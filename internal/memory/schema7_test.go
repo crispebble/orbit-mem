@@ -391,9 +391,9 @@ func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 		"learn_runs": {[]string{"id TEXT", "ticket_hash TEXT NOT NULL", "state TEXT NOT NULL", "created_at INTEGER NOT NULL",
 			"material_at INTEGER NOT NULL DEFAULT 0", "done_at INTEGER NOT NULL DEFAULT 0", "counts TEXT NOT NULL DEFAULT '{}'",
 			"shown_at INTEGER NOT NULL DEFAULT 0",
-			// 배우는 정리 보강(M-3): addColumns가 뒤에 붙인다.
+			// 배우는 정리의 잠금 표와 항목 상한 칸: addColumns가 뒤에 붙인다.
 			"host TEXT NOT NULL DEFAULT ''", "since_at INTEGER NOT NULL DEFAULT 0", "expires_at INTEGER NOT NULL DEFAULT 0",
-			"items INTEGER NOT NULL DEFAULT 0"}, []string{"id"}},
+			"items INTEGER NOT NULL DEFAULT 0", "cutoff_at INTEGER NOT NULL DEFAULT 0"}, []string{"id"}},
 		"learn_applied": {[]string{"item_key TEXT NOT NULL", "run_id TEXT NOT NULL", "applied_at INTEGER NOT NULL DEFAULT 0"}, []string{"item_key"}},
 	}
 	fresh := filepath.Join(t.TempDir(), "memory.db")
@@ -436,7 +436,7 @@ func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 	}
 }
 
-// assertLearnIndexes checks the learning cleanup's indexes (M-3): one live run at most, one row per ticket hash,
+// assertLearnIndexes checks the learning cleanup lock indexes: one live run at most, one row per ticket hash,
 // any number of finished ones.
 func assertLearnIndexes(t *testing.T, name string, db *sql.DB) {
 	t.Helper()
@@ -460,7 +460,7 @@ func assertLearnIndexes(t *testing.T, name string, db *sql.DB) {
 	}
 }
 
-// 스키마 7 보강(M-3) 전 모양의 7 DB(T1이 만든 표, 새 칸·색인 없음)도 열리고, 있던 줄은 남는다. 기한 칸이 없던 때의 살아 있는
+// 배우는 정리 칸을 붙이기 전 모양의 7 DB(T1이 만든 표, 새 칸·색인 없음)도 열리고, 있던 줄은 남는다. 기한 칸이 없던 때의 살아 있는
 // 줄은 아무도 쥐지 않은 표라 만료로 옮겨진다: 그런 줄이 둘이어도 살아 있는 하나 색인이 만들어진다.
 func TestOpen_보강_전_스키마7_DB도_열리고_있던_줄이_남는다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
@@ -473,7 +473,7 @@ func TestOpen_보강_전_스키마7_DB도_열리고_있던_줄이_남는다(t *t
 	for _, q := range []string{
 		`DROP INDEX learn_runs_live`, `DROP INDEX learn_runs_ticket`,
 		`ALTER TABLE learn_runs DROP COLUMN host`, `ALTER TABLE learn_runs DROP COLUMN since_at`,
-		`ALTER TABLE learn_runs DROP COLUMN expires_at`, `ALTER TABLE learn_runs DROP COLUMN items`,
+		`ALTER TABLE learn_runs DROP COLUMN expires_at`, `ALTER TABLE learn_runs DROP COLUMN items`, `ALTER TABLE learn_runs DROP COLUMN cutoff_at`,
 		`ALTER TABLE learn_applied DROP COLUMN applied_at`,
 		`INSERT INTO learn_runs(id, ticket_hash, state, created_at, done_at, counts) VALUES('lr-a','h-a','done',1,5,'{"stale":2}')`,
 		`INSERT INTO learn_runs(id, ticket_hash, state, created_at) VALUES('lr-b','h-b','open',2),('lr-c','h-c','material',3)`,
@@ -489,7 +489,7 @@ func TestOpen_보강_전_스키마7_DB도_열리고_있던_줄이_남는다(t *t
 	}
 	s, err = Open(path)
 	if err != nil {
-		t.Fatalf("open a schema 7 DB without the M-3 columns: %v", err)
+		t.Fatalf("open a schema 7 DB without the learning cleanup columns: %v", err)
 	}
 	defer s.Close()
 	if n, _ := s.Count(); n != 1 {

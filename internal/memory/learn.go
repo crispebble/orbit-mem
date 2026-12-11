@@ -39,6 +39,11 @@ const (
 	LearnMinSessions = 5
 	// LearnFirstLookback is how far back the first cleanup (none finished yet) looks for sessions.
 	LearnFirstLookback = 7 * 24 * time.Hour
+	// LearnSettle is how long before a ticket is taken a session must have started to be that ticket's: the
+	// ticket's cutoff is its taking time minus this. A session started later (the one the cleanup was asked
+	// in, which has one request so far, among them) belongs to the next ticket, whose sessions start right
+	// after this cutoff. So the runs' session ranges neither overlap nor leave a gap.
+	LearnSettle = 10 * time.Minute
 	// LearnMaterialTTL is how long a ticket waits for its material after it is taken.
 	LearnMaterialTTL = time.Hour
 	// LearnRunTTL is how long after it is taken a ticket must be finished, once its material was taken.
@@ -80,7 +85,7 @@ var (
 	ErrLearnNoMaterial = errors.New("learn: material not taken")
 )
 
-// learnSchemaTx adds what the learning cleanup needs to the schema 7 tables (M-3) on a fresh DB and on one
+// learnSchemaTx adds what the learning cleanup needs (the lock's indexes) to the schema 7 tables on a fresh DB and on one
 // schema 7 already made: the columns come from addColumns, this makes the indexes. Rows that were live before
 // the expires_at column existed have no deadline and no ticket anyone holds, so they are expired first; that
 // also lets learn_runs_live be made where an older build left two of them.
@@ -100,15 +105,17 @@ func learnSchemaTx(tx *sql.Tx) error {
 type LearnDueInfo struct {
 	Due        bool  `json:"due"`
 	LastDoneAt int64 `json:"lastDoneAt,omitempty"` // 마지막으로 끝낸 정리(Unix ms), 없으면 0
-	Since      int64 `json:"since"`                // 세션을 이 시각 뒤 시작한 것만 센다(Unix ms)
-	Sessions   int   `json:"sessions"`             // 그 뒤 시작한 사람 세션 수
+	Since      int64 `json:"since"`                // 세션을 이 시각 뒤 시작한 것만 센다(Unix ms): 직전 완료 표의 cutoff
+	Until      int64 `json:"until"`                // 이 시각까지 시작한 것만 센다: 지금 − LearnSettle
+	Sessions   int   `json:"sessions"`             // (Since, Until]에 시작한 사람 세션 수
 	Live       bool  `json:"live"`                 // 살아 있는 표가 있다
 }
 
 // LearnDue says whether the learning cleanup is due on host: the last finished cleanup is older than
 // LearnInterval or there is none, at least LearnMinSessions human sessions (activity rows of host started by
-// a person, with at least one request) started after it (in the last LearnFirstLookback when there is none),
-// and no live ticket. The caller gives the host whose sessions count; "" counts every host. It first expires
+// a person, with at least one request) started in (Since, Until], and no live ticket. Since is the cutoff of the
+// last finished ticket (LearnFirstLookback ago when there is none), Until is now minus LearnSettle: the range a
+// ticket taken now would get. The caller gives the host whose sessions count; "" counts every host. It first expires
 // the tickets whose time ran out (a write), as every learning call but LearnTicketValid does.
 func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
 	tx, err := s.db.Begin()
@@ -129,19 +136,21 @@ func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
 
 func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 	var d LearnDueInfo
-	if err := q.QueryRow(`SELECT COALESCE(MAX(done_at),0) FROM learn_runs WHERE state=?`, LearnStateDone).Scan(&d.LastDoneAt); err != nil {
+	// 직전 완료 표의 cutoff가 하한이다. cutoff 칸이 생기기 전에 끝난 줄은 그 끝낸 시각을 하한으로 쓴다.
+	err := q.QueryRow(`SELECT done_at, CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE state=?
+		ORDER BY done_at DESC LIMIT 1`, LearnStateDone).Scan(&d.LastDoneAt, &d.Since)
+	if errors.Is(err, sql.ErrNoRows) {
+		d.Since = now - LearnFirstLookback.Milliseconds()
+	} else if err != nil {
 		return d, err
 	}
-	d.Since = d.LastDoneAt
-	if d.Since == 0 {
-		d.Since = now - LearnFirstLookback.Milliseconds()
-	}
+	d.Until = now - LearnSettle.Milliseconds()
 	var live int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM learn_runs WHERE ` + learnLiveSQL).Scan(&live); err != nil {
 		return d, err
 	}
 	d.Live = live > 0
-	n, err := learnSessionCount(q, host, d.Since, now)
+	n, err := learnSessionCount(q, host, d.Since, d.Until)
 	if err != nil {
 		return d, err
 	}
@@ -166,7 +175,8 @@ type LearnTicket struct {
 	Ticket    string `json:"ticket"`
 	RunID     string `json:"runId"`
 	CreatedAt int64  `json:"createdAt"`
-	Since     int64  `json:"since"`     // 재료의 대상 세션은 이 시각 뒤 시작한 것
+	Since     int64  `json:"since"`     // 재료의 대상 세션은 이 시각 뒤에 시작해
+	Cutoff    int64  `json:"cutoff"`    // 이 시각까지 시작한 것(CreatedAt − LearnSettle). 다음 표의 Since가 된다
 	ExpiresAt int64  `json:"expiresAt"` // 이때까지 재료를 받지 않으면 만료
 }
 
@@ -199,9 +209,9 @@ func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
 	case !d.Due:
 		return LearnTicket{}, ErrLearnNotDue
 	}
-	tk.CreatedAt, tk.Since, tk.ExpiresAt = now, d.Since, now+LearnMaterialTTL.Milliseconds()
-	if _, err := tx.Exec(`INSERT INTO learn_runs(id, ticket_hash, state, created_at, host, since_at, expires_at) VALUES(?,?,?,?,?,?,?)`,
-		tk.RunID, learnTicketHash(tk.Ticket), LearnStateOpen, now, host, d.Since, tk.ExpiresAt); err != nil {
+	tk.CreatedAt, tk.Since, tk.Cutoff, tk.ExpiresAt = now, d.Since, d.Until, now+LearnMaterialTTL.Milliseconds()
+	if _, err := tx.Exec(`INSERT INTO learn_runs(id, ticket_hash, state, created_at, host, since_at, cutoff_at, expires_at) VALUES(?,?,?,?,?,?,?,?)`,
+		tk.RunID, learnTicketHash(tk.Ticket), LearnStateOpen, now, host, d.Since, tk.Cutoff, tk.ExpiresAt); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") { // 색인이 마지막 방어선이다: 트랜잭션 밖에서 넣은 줄과 겹쳤다
 			return LearnTicket{}, ErrLearnBusy
 		}
@@ -220,7 +230,7 @@ type learnRun struct {
 	id, hash, state, host string
 	createdAt, materialAt int64
 	doneAt, expiresAt     int64
-	sinceAt               int64
+	sinceAt, cutoffAt     int64
 	items                 int
 	counts                string
 }
@@ -229,11 +239,11 @@ func (r learnRun) live(now int64) bool {
 	return (r.state == LearnStateOpen || r.state == LearnStateMaterial) && r.expiresAt > now
 }
 
-const learnRunCols = `id, ticket_hash, state, host, created_at, material_at, done_at, expires_at, since_at, items, counts`
+const learnRunCols = `id, ticket_hash, state, host, created_at, material_at, done_at, expires_at, since_at, cutoff_at, items, counts`
 
 func scanLearnRun(row interface{ Scan(...any) error }) (learnRun, error) {
 	var r learnRun
-	err := row.Scan(&r.id, &r.hash, &r.state, &r.host, &r.createdAt, &r.materialAt, &r.doneAt, &r.expiresAt, &r.sinceAt, &r.items, &r.counts)
+	err := row.Scan(&r.id, &r.hash, &r.state, &r.host, &r.createdAt, &r.materialAt, &r.doneAt, &r.expiresAt, &r.sinceAt, &r.cutoffAt, &r.items, &r.counts)
 	return r, err
 }
 

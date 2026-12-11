@@ -156,9 +156,7 @@ func TestLearnMaterial_6만_자를_넘으면_오래된_세션부터_덜어_내�
 	if err != nil {
 		t.Fatal(err)
 	}
-	counted := m
-	counted.Runes = 0 // 센 글자 수는 자기 칸을 빼고 잰다
-	if m.Runes > LearnMaterialMaxRunes || m.Runes != utf8.RuneCountInString(mustJSON(t, counted)) {
+	if m.Runes > LearnMaterialMaxRunes || m.Runes != utf8.RuneCountInString(mustJSON(t, m)) {
 		t.Fatalf("runes %d", m.Runes)
 	}
 	if m.DroppedSessions == 0 || m.DroppedSessions+len(m.Sessions) != 8 {

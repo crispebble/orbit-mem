@@ -92,12 +92,16 @@ func TestLearnDue_처음에는_최근_7일_사람_세션이_5개_차야_때다(t
 
 func TestLearnDue_마지막_정리_뒤_24시간이_지나고_그_뒤_세션이_5개여야_때다(t *testing.T) {
 	s, c := newTestStore(t)
-	doneRun(t, s)
+	first := doneRun(t, s)
 	last := s.nowMs()
 	c.t = c.t.Add(time.Hour)
-	recentSessions(t, s, "after", 5) // 다섯 모두 정리 전에 시작했다(정리 시각 몇 분 앞)
+	// 다섯 모두 직전 표의 cutoff에 시작했다(그 표가 본 세션). 둘만 cutoff 바로 뒤로 옮긴다: 그 둘만 다음 정리의 몫이다.
+	recentSessions(t, s, "after", 5)
+	if _, err := s.DB().Exec(`UPDATE activity SET started_at=? WHERE session LIKE 'after-%'`, first.Cutoff); err != nil {
+		t.Fatal(err)
+	}
 	for _, sid := range []string{"after-0", "after-1"} {
-		if _, err := s.DB().Exec(`UPDATE activity SET started_at=? WHERE session=?`, last+1, sid); err != nil {
+		if _, err := s.DB().Exec(`UPDATE activity SET started_at=? WHERE session=?`, first.Cutoff+1, sid); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,12 +112,18 @@ func TestLearnDue_마지막_정리_뒤_24시간이_지나고_그_뒤_세션이_5
 	c.t = c.t.Add(2 * time.Hour)
 	d, err := s.LearnDue(learnHost)
 	if err != nil || d.Due {
-		t.Fatalf("sessions started before the last cleanup were counted: %+v %v", d, err)
+		t.Fatalf("sessions the last cleanup saw were counted: %+v %v", d, err)
 	}
-	if d.Sessions != 2 {
-		t.Fatalf("sessions after the last cleanup %d", d.Sessions)
+	if d.Sessions != 2 || d.Since != first.Cutoff {
+		t.Fatalf("sessions after the last cutoff %d (since %d, cutoff %d)", d.Sessions, d.Since, first.Cutoff)
 	}
-	humanSessions(t, s, learnHost, "more", s.nowMs()-3, s.nowMs()-2, s.nowMs()-1)
+	// LearnSettle 안에 시작한 세션은 아직 세지 않는다.
+	humanSessions(t, s, learnHost, "fresh", s.nowMs()-1, s.nowMs()-2, s.nowMs()-3)
+	if d, _ = s.LearnDue(learnHost); d.Due || d.Sessions != 2 {
+		t.Fatalf("sessions within the settle time counted: %+v", d)
+	}
+	min := time.Minute.Milliseconds()
+	humanSessions(t, s, learnHost, "more", s.nowMs()-20*min, s.nowMs()-19*min, s.nowMs()-18*min)
 	if d, _ = s.LearnDue(learnHost); !d.Due || d.Sessions != 5 {
 		t.Fatalf("25h and five sessions: %+v", d)
 	}

@@ -90,13 +90,13 @@ type LearnMaterial struct {
 	DroppedSessions int `json:"droppedSessions,omitempty"`
 	// DigestErrors is how many sessions' digests failed (left out).
 	DigestErrors int `json:"digestErrors,omitempty"`
-	// Runes is the characters of this material's JSON with Runes itself 0.
+	// Runes is the characters of this material's JSON, this field's own value included (at most LearnMaterialMaxRunes).
 	Runes int `json:"runes"`
 }
 
-// LearnMaterial gives the material of ticket's run: the human sessions of the run's host that started after
-// the run's lower bound (the last finished cleanup, or LearnFirstLookback before the ticket for the first) and
-// before the ticket, oldest first, each with the memories injected into it and saved in it and its digest
+// LearnMaterial gives the material of ticket's run: the human sessions of the run's host that started in
+// (Since, Cutoff] of its ticket (Since is the last finished ticket's cutoff, or LearnFirstLookback before the
+// ticket for the first; Cutoff is LearnSettle before the ticket), oldest first, each with the memories injected into it and saved in it and its digest
 // (o.Digest), and the duplicate candidates and memories without a topic. The first call moves the run to
 // the material state, its deadline to LearnRunTTL after the ticket was taken, and the run of misses to 0; a
 // later call gives the material again. Only a live ticket gets it (ErrLearnTicket, ErrLearnExpired,
@@ -152,13 +152,26 @@ func (s *Store) LearnMaterial(ticket string, o LearnOptions) (LearnMaterial, err
 }
 
 // fit leaves out the oldest sessions, then the tail of the topicless and duplicate lists, until the JSON is
-// at most LearnMaterialMaxRunes characters, and sets Runes.
+// at most LearnMaterialMaxRunes characters with Runes filled in, and sets Runes to that length.
 func (m *LearnMaterial) fit() {
+	// 재는 동안 Runes는 상한 값이다: 상한 이하의 어떤 값도 이보다 자릿수가 많지 않으니, 잰 길이가 상한 이하면 실제 값을
+	// 채운 뒤에도 상한 이하다.
 	measure := func() int {
-		m.Runes = 0
+		m.Runes = LearnMaterialMaxRunes
 		b, _ := json.Marshal(m)
 		return utf8.RuneCount(b)
 	}
+	defer func() {
+		// 자기 길이를 담는 칸이라 자릿수가 줄면 길이도 준다: 같아질 때까지 다시 잰다(값은 줄기만 해서 몇 번 안에 멈춘다).
+		for range 8 {
+			b, _ := json.Marshal(m)
+			if n := utf8.RuneCount(b); n != m.Runes {
+				m.Runes = n
+				continue
+			}
+			return
+		}
+	}()
 	n := measure()
 	for n > LearnMaterialMaxRunes {
 		switch {
@@ -183,7 +196,7 @@ var learnInjectKinds = []string{EventInjectSessionStart, EventInjectPrompt, Even
 
 func (s *Store) learnSessions(r learnRun, o LearnOptions) ([]LearnSession, error) {
 	rows, err := s.db.Query(`SELECT host, session, started_at FROM activity WHERE `+learnSessionsWhere+` ORDER BY started_at, session`,
-		r.sinceAt, r.createdAt, r.host, r.host)
+		r.sinceAt, r.cutoffAt, r.host, r.host)
 	if err != nil {
 		return nil, err
 	}
@@ -211,10 +224,11 @@ func (s *Store) learnSessions(r learnRun, o LearnOptions) ([]LearnSession, error
 // learnInjected is the distinct memory ids injected into a host session or its subagents (request keys
 // "<session>/<agent>"), in the order first injected, leaving out events of skipAgent.
 func learnInjected(q querier, host, session, skipAgent string) ([]string, error) {
-	rows, err := q.Query(`SELECT data FROM events WHERE kind IN (?,?,?,?) AND host=? AND (session=? OR substr(session,1,?)=?)
+	// 접두 비교의 길이는 SQLite가 센다(length·substr 모두 글자 단위): Go의 바이트 길이를 넘기면 ASCII가 아닌 세션 id에서 어긋난다.
+	rows, err := q.Query(`SELECT data FROM events WHERE kind IN (?,?,?,?) AND host=? AND (session=? OR substr(session,1,length(?)+1)=?||'/')
 		AND (?='' OR COALESCE(json_extract(data,'$.agentType'),'')<>?) ORDER BY id`,
 		learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3], host, session,
-		len(session)+1, session+"/", skipAgent, skipAgent)
+		session, session, skipAgent, skipAgent)
 	if err != nil {
 		return nil, err
 	}

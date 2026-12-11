@@ -60,6 +60,10 @@ const (
 //	stale:      MemoryID (required); Note
 //	topic:      MemoryID, Topic (required)
 //	link:       MemoryID, OtherID (required); Note
+//
+// A correction or a judgment changes no memory (it is an event), so it is taken even when its target holds
+// the user's words; only the kinds that change a memory (merge, stale, topic, link) are rejected for that.
+// A judgment is counted once per host, session and memory, whatever its verdict: the first one taken wins.
 type LearnItem struct {
 	Kind       string   `json:"kind"`
 	Host       string   `json:"host,omitempty"`
@@ -168,7 +172,7 @@ func (s *Store) learnTakePlace(runID string) (string, error) {
 func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string, string) {
 	switch it.Kind {
 	case LearnCorrection:
-		return nil, s.learnCorrection(runID, it)
+		return nil, s.learnCorrection(runID, it, o)
 	case LearnJudgment:
 		return nil, s.learnJudgment(runID, it, o)
 	case LearnMerge:
@@ -209,6 +213,14 @@ func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string
 	case LearnLink:
 		if it.MemoryID == "" || it.OtherID == "" || it.MemoryID == it.OtherID {
 			return nil, LearnRejectInvalid
+		}
+		if reason := s.learnTargets(it.MemoryID, it.OtherID); reason != "" {
+			return nil, reason
+		}
+		if linked, err := s.linked(it.MemoryID, it.OtherID); err != nil {
+			return nil, LearnRejectFailed
+		} else if linked { // 이미 이어져 있다: 할 일이 없으니 실패가 아니라 건너뜀이다
+			return nil, LearnRejectSkipped
 		}
 		return s.learnAuto(runID, it, ProposalLink, "배우는 정리 연결: ", []string{it.MemoryID, it.OtherID}, Payload{Note: it.Note})
 	}
@@ -267,7 +279,7 @@ func learnBasis(runID, note string) string {
 }
 
 // learnCorrection keeps a correction whose quote is in that session's utterance record, once.
-func (s *Store) learnCorrection(runID string, it LearnItem) string {
+func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) string {
 	quote := strings.Join(strings.Fields(it.Quote), " ")
 	if it.Host == "" || it.Session == "" || quote == "" || it.Target != "" && !slices.Contains(TargetKinds, it.TargetKind) {
 		return LearnRejectInvalid
@@ -277,7 +289,7 @@ func (s *Store) learnCorrection(runID string, it LearnItem) string {
 		if _, err := s.Get(it.Target); err != nil {
 			return LearnRejectNotLive
 		}
-		has, err := learnInjectedHas(s.db, it.Host, it.Session, it.Target, "")
+		has, err := learnInjectedHas(s.db, it.Host, it.Session, it.Target, o.SkipAgent)
 		if err != nil {
 			return LearnRejectFailed
 		}

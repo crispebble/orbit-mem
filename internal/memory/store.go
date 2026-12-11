@@ -130,12 +130,14 @@ func addColumns(db *sql.Tx) error {
 		// 발언의 세션과 전체 글 해시(스키마 7, 계획 D1). 옛 줄은 둘 다 빈 값이다: 원문이 없어 해시를 다시 만들 수 없다.
 		{"utterances", "session", "TEXT NOT NULL DEFAULT ''"},
 		{"utterances", "full_hash", "TEXT NOT NULL DEFAULT ''"},
-		// 배우는 정리의 잠금 표(스키마 7 보강 M-3, learn.go). 잡은 호스트, 대상 세션의 시작 하한, 만료 시각, 받은 결과 항목
-		// 수, 항목을 센 시각. 이 칸이 생기기 전의 줄은 만료 시각이 0이라 살아 있지 않다(learnSchemaTx).
+		// 배우는 정리의 잠금 표와 항목 상한(스키마 7에 이어 붙인 칸, learn.go). 잡은 호스트, 대상 세션의 시작 하한과 상한
+		// (cutoff), 만료 시각, 받은 결과 항목 수, 항목을 센 시각. 이 칸이 생기기 전의 줄은 만료 시각이 0이라 살아 있지
+		// 않다(learnSchemaTx).
 		{"learn_runs", "host", "TEXT NOT NULL DEFAULT ''"},
 		{"learn_runs", "since_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"learn_runs", "expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"learn_runs", "items", "INTEGER NOT NULL DEFAULT 0"},
+		{"learn_runs", "cutoff_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"learn_applied", "applied_at", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var n int
