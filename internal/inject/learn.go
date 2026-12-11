@@ -21,8 +21,12 @@ import (
 
 // CleanupInstruction is the one line that tells the session to start the cleanup agent in the background and
 // carries the lock ticket. It has no line break, asks nothing of the person and names no tool.
+//
+// The line is for the AI, not the person, so its language does not follow the person's setting: it is always the
+// Korean wording (the one measured in T0b, and the one the conductor's exception rule matches), through TIn as the
+// package's other AI-facing text is. The English value of the key is a translation kept so the catalogs match.
 func CleanupInstruction(ticket string) string {
-	return i18n.T("learn.instruction", ticket)
+	return i18n.TIn(i18n.KO, "learn.instruction", ticket)
 }
 
 // WithLine is the injection with line added after its text (on its own line). The ids and marks stay: a line

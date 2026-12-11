@@ -165,7 +165,7 @@ func cmdHook(a *app, args []string) error {
 	fs := a.flags("hook")
 	fs.SetOutput(io.Discard)
 	hostName := fs.String("host", "claude", "claude | codex")
-	pluginVersion := fs.String("plugin-version", "", "") // 플러그인 훅이 붙이는 플러그인 판: 시작 훅만 본다
+	pluginVersion := fs.String("plugin-version", "", "") // 플러그인 훅이 붙이는 플러그인 판: 판 안내 줄(시작 훅)과 정리 지시 가능 여부(모든 훅의 CleanupAgent)를 정한다
 	pos, err := parse(fs, args)
 	var ev hooks.Event
 	ok := err == nil && len(pos) == 1

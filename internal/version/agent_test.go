@@ -23,6 +23,9 @@ func TestAtLeast_점_구분_숫자로_비교하고_형식이_틀리면_거짓이
 		{"v0.21.0", "0.21.0", false},
 		{" 0.21.0", "0.21.0", false},
 		{"0.21.0-rc1", "0.21.0", false},
+		{"0.+21.0", "0.21.0", false}, // 부호가 있는 칸은 형식 오류다
+		{"+1.0.0", "0.21.0", false},
+		{"0.21.0", "0.+21.0", false},
 	} {
 		if got := AtLeast(c.have, c.min); got != c.want {
 			t.Errorf("AtLeast(%q, %q) = %v, 기대 %v", c.have, c.min, got, c.want)

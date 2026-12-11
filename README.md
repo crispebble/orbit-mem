@@ -179,9 +179,9 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 
 ### 도구 입력 문과 순위
 
-아래 키는 기억을 얼마나 정확히 고르는지와 어떤 순서로 내는지를 정한다. `autoMode`만 `orbit-mem config set`으로 바꾼다. 나머지는 `orbit-mem config`가 보이는 경로의 `config.json`을 고치고, 범위를 벗어난 값은 설정을 읽을 때 오류다.
+아래 키는 기억을 얼마나 정확히 고르는지와 어떤 순서로 내는지를 정한다. `orbit-mem config set <키> <값>`이 받는 키(모르는 키를 주면 오류 메시지가 목록을 보인다)는 그 명령으로 바꾸고, 받지 않는 키는 `orbit-mem config`가 보이는 경로의 `config.json`을 고치며, 범위를 벗어난 값은 설정을 읽을 때 오류다.
 
-설정 파일에 키가 적혀 있으면 그 값이 쓰이고, 기본값은 키가 없을 때만 적용된다. `orbit-mem install`과 `orbit-mem config set`은 설정을 저장할 때 모든 키를 파일에 적으므로, 한 번 저장한 파일은 그때의 값을 이어 쓴다. 기본값이 바뀐 키를 새 기본값으로 쓰려면 `config.json`에서 그 키의 줄을 지우거나 값을 고친다(`config set`은 이 표의 키 가운데 `autoMode`만 받는다).
+설정 파일에 키가 적혀 있으면 그 값이 쓰이고, 기본값은 키가 없을 때만 적용된다. `orbit-mem install`과 `orbit-mem config set`은 설정을 저장할 때 모든 키를 파일에 적으므로, 한 번 저장한 파일은 그때의 값을 이어 쓴다. 기본값이 바뀐 키를 새 기본값으로 쓰려면 `config.json`에서 그 키의 줄을 지우거나 값을 고친다(`config set`이 받는 키는 위와 같다).
 
 | 키 | 기본 | 범위 | 뜻 |
 | --- | --- | --- | --- |

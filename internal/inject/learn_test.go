@@ -36,8 +36,8 @@ func TestCleanupInstruction_한_줄이고_에이전트_백그라운드_표를_�
 		if strings.Count(line, testTicket) != 1 || !strings.Contains(line, "orbit-mem:cleanup") {
 			t.Fatalf("%s: 표 또는 에이전트 이름: %q", l, line)
 		}
-		bg := map[i18n.Lang]string{i18n.KO: "백그라운드", i18n.EN: "background"}[l]
-		if !strings.Contains(line, bg) {
+		// AI가 읽는 글이라 사람의 언어 설정과 상관없이 한국어 문구다.
+		if !strings.Contains(line, "백그라운드") || strings.Contains(line, "Carry on") {
 			t.Fatalf("%s: 백그라운드 말이 없다: %q", l, line)
 		}
 		i := strings.Index(line, testTicket)

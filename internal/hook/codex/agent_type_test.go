@@ -17,6 +17,9 @@ func TestCodex_서브에이전트_안의_도구_직전은_에이전트_종류를
 	if main.AgentType != "" {
 		t.Fatalf("메인 세션: %+v", main)
 	}
+	if onlyType := a.Plan(hook.PreTool, []byte(`{"session_id":"s-1","tool_name":"Bash","agent_type":"worker"}`)).Steps[0].Request; onlyType.AgentType != "" {
+		t.Fatalf("agent_id 없이 agent_type만: %q", onlyType.AgentType)
+	}
 	if noType := a.Plan(hook.PreTool, []byte(`{"session_id":"s-1","tool_name":"Bash","agent_id":"a-2"}`)).Steps[0].Request; noType.AgentType != "" {
 		t.Fatalf("종류를 주지 않으면 비운다: %q", noType.AgentType)
 	}
