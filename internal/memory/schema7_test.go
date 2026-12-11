@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -389,8 +390,11 @@ func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 			"asked_at INTEGER NOT NULL", "expires_at INTEGER NOT NULL"}, []string{"session", "old_id"}},
 		"learn_runs": {[]string{"id TEXT", "ticket_hash TEXT NOT NULL", "state TEXT NOT NULL", "created_at INTEGER NOT NULL",
 			"material_at INTEGER NOT NULL DEFAULT 0", "done_at INTEGER NOT NULL DEFAULT 0", "counts TEXT NOT NULL DEFAULT '{}'",
-			"shown_at INTEGER NOT NULL DEFAULT 0"}, []string{"id"}},
-		"learn_applied": {[]string{"item_key TEXT NOT NULL", "run_id TEXT NOT NULL"}, []string{"item_key"}},
+			"shown_at INTEGER NOT NULL DEFAULT 0",
+			// 배우는 정리 보강(M-3): addColumns가 뒤에 붙인다.
+			"host TEXT NOT NULL DEFAULT ''", "since_at INTEGER NOT NULL DEFAULT 0", "expires_at INTEGER NOT NULL DEFAULT 0",
+			"items INTEGER NOT NULL DEFAULT 0"}, []string{"id"}},
+		"learn_applied": {[]string{"item_key TEXT NOT NULL", "run_id TEXT NOT NULL", "applied_at INTEGER NOT NULL DEFAULT 0"}, []string{"item_key"}},
 	}
 	fresh := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(fresh)
@@ -428,5 +432,92 @@ func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO utterances(id, host, session, full_hash, at) VALUES('u-a','claude','s','h',1),('u-b','claude','s','h',2)`); err == nil {
 			t.Errorf("%s: two rows of one (host, session, full_hash)", name)
 		}
+		assertLearnIndexes(t, name, db)
+	}
+}
+
+// assertLearnIndexes checks the learning cleanup's indexes (M-3): one live run at most, one row per ticket hash,
+// any number of finished ones.
+func assertLearnIndexes(t *testing.T, name string, db *sql.DB) {
+	t.Helper()
+	for _, idx := range []string{"learn_runs_live", "learn_runs_ticket"} {
+		var sqlText string
+		if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&sqlText); err != nil || !strings.Contains(sqlText, "UNIQUE") {
+			t.Errorf("%s: index %s %q %v", name, idx, sqlText, err)
+		}
+	}
+	ins := `INSERT INTO learn_runs(id, ticket_hash, state, created_at, expires_at) VALUES(?,?,?,1,9)`
+	for _, row := range [][]string{{"lr-d1", "h-d1", "done"}, {"lr-d2", "h-d2", "done"}, {"lr-l1", "h-l1", "open"}} {
+		if _, err := db.Exec(ins, row[0], row[1], row[2]); err != nil {
+			t.Errorf("%s: %v: %v", name, row, err)
+		}
+	}
+	if _, err := db.Exec(ins, "lr-l2", "h-l2", "material"); err == nil {
+		t.Errorf("%s: two live runs", name)
+	}
+	if _, err := db.Exec(ins, "lr-d3", "h-d1", "done"); err == nil {
+		t.Errorf("%s: two runs of one ticket hash", name)
+	}
+}
+
+// 스키마 7 보강(M-3) 전 모양의 7 DB(T1이 만든 표, 새 칸·색인 없음)도 열리고, 있던 줄은 남는다. 기한 칸이 없던 때의 살아 있는
+// 줄은 아무도 쥐지 않은 표라 만료로 옮겨진다: 그런 줄이 둘이어도 살아 있는 하나 색인이 만들어진다.
+func TestOpen_보강_전_스키마7_DB도_열리고_있던_줄이_남는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로 한다", ""))
+	db := s.DB()
+	for _, q := range []string{
+		`DROP INDEX learn_runs_live`, `DROP INDEX learn_runs_ticket`,
+		`ALTER TABLE learn_runs DROP COLUMN host`, `ALTER TABLE learn_runs DROP COLUMN since_at`,
+		`ALTER TABLE learn_runs DROP COLUMN expires_at`, `ALTER TABLE learn_runs DROP COLUMN items`,
+		`ALTER TABLE learn_applied DROP COLUMN applied_at`,
+		`INSERT INTO learn_runs(id, ticket_hash, state, created_at, done_at, counts) VALUES('lr-a','h-a','done',1,5,'{"stale":2}')`,
+		`INSERT INTO learn_runs(id, ticket_hash, state, created_at) VALUES('lr-b','h-b','open',2),('lr-c','h-c','material',3)`,
+		`INSERT INTO learn_applied(item_key, run_id) VALUES('judgment:k','lr-a')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	s.Close()
+	if hasColumn(t, path, "learn_runs", "expires_at") {
+		t.Fatal("fixture still has the new columns")
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("open a schema 7 DB without the M-3 columns: %v", err)
+	}
+	defer s.Close()
+	if n, _ := s.Count(); n != 1 {
+		t.Fatalf("memories %d", n)
+	}
+	rows, err := s.DB().Query(`SELECT id, state, done_at, counts, expires_at FROM learn_runs ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var id, state, counts string
+		var done, exp int64
+		rows.Scan(&id, &state, &done, &counts, &exp)
+		got = append(got, fmt.Sprintf("%s|%s|%d|%s|%d", id, state, done, counts, exp))
+	}
+	rows.Close()
+	want := []string{`lr-a|done|5|{"stale":2}|0`, `lr-b|expired|0|{}|0`, `lr-c|expired|0|{}|0`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("runs\n got %v\nwant %v", got, want)
+	}
+	var applied int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM learn_applied WHERE item_key='judgment:k' AND applied_at=0`).Scan(&applied); err != nil || applied != 1 {
+		t.Fatalf("learn_applied %d %v", applied, err)
+	}
+	assertLearnIndexes(t, "보강 전 7 DB", s.DB())
+	// assertLearnIndexes가 넣은 살아 있는 줄(lr-l1)은 기한이 오래전이라 상태를 읽을 때 만료되고, 재료를 받지 않았으니 미실행 하나다.
+	if st, err := s.LearnStatus(); err != nil || st.LastDoneAt != 5 || st.Live != nil || st.Misses != 1 {
+		t.Fatalf("status %+v %v", st, err)
 	}
 }
