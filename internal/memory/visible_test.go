@@ -19,8 +19,8 @@ func viewer(t *testing.T, s *Store) Viewer {
 func TestViewer_폐기_거절_지움_만료_옛버전을_가른다(t *testing.T) {
 	s := supStore(t)
 	cur, _ := mustSave(t, s, userSays(KindRule, "보고는 한국어로", "보고 언어"))
-	// 같은 주제의 새 사용자 말이 옛 것을 낡음으로 대체한다.
-	next, _ := mustSave(t, s, userSays(KindRule, "보고는 한국어 존댓말로", "보고 언어"))
+	// 같은 주제의 새 사용자 말이 옛 것을 낡음으로 대체한다(사람의 저장이라 묻지 않는다, U-7).
+	next, _ := mustSave(t, s, personSays(KindRule, "보고는 한국어 존댓말로", "보고 언어"))
 	rej, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make", "빌드"))
 	if _, err := s.SetState(rej.ID, StateHidden, "아님"); err != nil {
 		t.Fatal(err)
@@ -89,8 +89,8 @@ func TestViewer_사용자_말_휘발은_만료여도_상태는_그대로이고_�
 func TestViewer_후계를_따라가_살아있는_것을_준다(t *testing.T) {
 	s := supStore(t)
 	a, _ := mustSave(t, s, userSays(KindRule, "빌드는 make", "빌드 명령"))
-	mustSave(t, s, userSays(KindRule, "빌드는 go build", "빌드 명령"))
-	c, _ := mustSave(t, s, userSays(KindRule, "빌드는 task build", "빌드 명령"))
+	mustSave(t, s, personSays(KindRule, "빌드는 go build", "빌드 명령"))
+	c, _ := mustSave(t, s, personSays(KindRule, "빌드는 task build", "빌드 명령"))
 	v := viewer(t, s)
 	// a는 b에게, b는 c에게 대체됐다: 살아 있는 끝은 c다.
 	old, _ := v.OfID(a.ID)

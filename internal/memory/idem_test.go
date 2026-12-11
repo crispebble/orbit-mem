@@ -262,12 +262,22 @@ func TestIdem_Replaces는_사용자_말과_믿을_수_없는_출처의_막기를
 	if _, err := s.Save(short); !errors.Is(err, ErrProtected) {
 		t.Fatalf("short path over the user's words err %v", err)
 	}
-	// 사용자 말을 함께 주면 바꾼다.
+	// 사용자 말을 함께 주면 막기는 지나지만, 사용자 말 규칙을 다른 본문으로 바꾸는 일이라 먼저 확인을 청한다(U-1): 아무것도
+	// 쓰지 않고 키도 남기지 않는다. 그 대화에서 물은 뒤의 확인을 실으면 바꾼다(U-2).
 	in.Who = Who{Actor: ActorAI, UserQuote: "그 규칙을 새 판으로 바꿔"}
 	in.Idem = &Idem{Key: "k4", Hash: "h"}
+	in.HostSession = "sess-1"
+	if m, rep, err := s.SaveWith(in); err != nil || m.ID != "" || len(rep.Asks) != 1 || rep.Asks[0].ID != q.ID {
+		t.Fatalf("with words: m %+v rep %+v err %v", m, rep, err)
+	}
+	if _, ok := saveRequestOf(t, s, "k4"); ok || mustGet(t, s, q.ID).State != StateConfirmed {
+		t.Fatal("the ask wrote")
+	}
+	w, _, _ := s.ConfirmWaitOf("sess-1", q.ID)
+	in.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
 	m, err := s.Save(in)
 	if err != nil {
-		t.Fatalf("with words %v", err)
+		t.Fatalf("with words and confirmation %v", err)
 	}
 	if o := mustGet(t, s, q.ID); o.State != StateStale || o.SupersededBy != m.ID {
 		t.Fatalf("old %+v", o)

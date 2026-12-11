@@ -83,6 +83,15 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 			nw, words = explicitGround, in.Who.quote()
 		}
 		out := decideReplace(replaceKind(m.Kind, old.Kind), nw, oldGround, sameSlot(m, old), auto, reverted)
+		confirmed := false
+		if out == OutcomeConfirmAsk {
+			if out, confirmed, err = settleAskTx(tx, in, old, m, now, &rep); err != nil {
+				return rep, err
+			}
+			if out == OutcomeConfirmAsk {
+				continue // 묻는 저장은 아무것도 쓰지 않는다: 부르는 쪽(save)이 트랜잭션째 되돌린다
+			}
+		}
 		trustBlocked := false
 		// 사용자 말 출처의 새 버전은 owner라 늘 지난다. 사람이 고른 Replaces도 여기서는 사용자 말이 아니다(지금처럼 막는다).
 		if out != OutcomeConflict && !mayOverride(newTrust, old.Trust, words) {
@@ -107,6 +116,8 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 		}
 		reason := "같은 주제의 새 판: " + m.Title
 		switch {
+		case confirmed:
+			reason = "사용자가 대화에서 확인한 말로 대체: " + m.Title // U-2
 		case nw == GroundQuote && in.Source.Kind == SourceQuote:
 			reason = "사용자 말로 대체: " + m.Title // D1: 새 말 자체가 근거다
 		case out == OutcomeAutoSupersede:
@@ -124,9 +135,38 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 				return rep, err
 			}
 		}
+		if confirmed {
+			if err := s.recordConfirmedReplaceTx(tx, before, m, in); err != nil {
+				return rep, err
+			}
+		}
 		rep.Superseded = append(rep.Superseded, id)
 	}
 	return rep, nil
+}
+
+// settleAskTx settles OutcomeConfirmAsk for the user's rule or decision old met by the user's words nw (U-1~U-7,
+// confirm.go): the same claim or a person's writing replaces it at once (OutcomeSupersede); a confirmation that
+// passes the three conditions replaces it too, confirmed true (the caller keeps it in the ledger); anything
+// else is an ask added to rep (with why the confirmation did not pass) and stays OutcomeConfirmAsk.
+func settleAskTx(tx *sql.Tx, in SaveInput, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
+	if askExempt(in, old, nw) {
+		return OutcomeSupersede, false, nil
+	}
+	a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body}
+	if in.Confirm != nil {
+		why, err := confirmTx(tx, in, old.ID, nw, now)
+		if err != nil {
+			return OutcomeConfirmAsk, false, err
+		}
+		if why == "" {
+			return OutcomeSupersede, true, nil
+		}
+		a.Refused = why
+	}
+	rep.Asks = append(rep.Asks, a)
+	rep.askHash = claimHash(nw.Title, nw.Body)
+	return OutcomeConfirmAsk, false, nil
 }
 
 // recordAutoReplaceTx keeps the automatic replacement of before (as it was) by nw as an auto proposal and its

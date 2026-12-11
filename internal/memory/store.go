@@ -386,6 +386,15 @@ type SaveInput struct {
 	// a long-lived server reads the setting again on every save, so a change applies from the next one. nil is
 	// the store's.
 	AutoMode *bool
+	// HostSession is the host's own id of the conversation the save came from, under which an ask to confirm a
+	// change of the user's rule or decision is kept and a confirmation is checked (U-1·U-2, D5). Empty when the
+	// caller does not know it (no host session id, or the MCP server's own run id stands in for one): no ask is
+	// kept and no confirmation passes. Unlike Session it is never a stand-in.
+	HostSession string
+	// Confirm is the user's answer to such an ask (confirmQuote, as the caller matched it in HostSession's
+	// utterances). nil: the save carries none, so a change of the user's rule or decision only asks. It passes
+	// only by the three conditions of confirm.go.
+	Confirm *ConfirmWords
 
 	noEvidence bool // 저장 뒤 증거 확정을 하지 않는다(승인 적용 중의 저장)
 }
@@ -488,17 +497,24 @@ type SaveReport struct {
 	// Revived is true when the save brought a rejected memory of its title back, confirmed. Its body stays
 	// the one it had (BodyKept says the save brought another).
 	Revived bool `json:"revived,omitempty"`
+	// Asks are the user's rules and decisions the save would have replaced with other words of the user (U-1):
+	// nothing was written (the memory returned is empty) and, for a known HostSession, a wait was kept for each.
+	// The caller asks the user and saves again with Replaces and Confirm, or drops it (DropConfirmWaits).
+	Asks []ConfirmAsk `json:"asks,omitempty"`
 
 	// Replayed is the earlier application of the save's idempotency key: nothing was written now.
 	Replayed *SaveRequest `json:"-"`
 
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
+	askHash   string   // Asks가 묻는 새 본문의 해시(confirm.go claimHash): 트랜잭션을 되돌린 뒤 대기 행에 남긴다
 }
 
 // SaveWith is Save that also supersedes, in the same transaction, the current value of
 // the same scope and topic and the memories in in.Supersedes, by the replacement table
 // (replace.go): the user's words replace anything (D1, no userQuote needed: the new words
-// are the ground); what an AI learned or an automation wrote does not replace the user's
+// are the ground) except the user's rule or decision with another claim, which a save by
+// other than the person only asks about (SaveReport.Asks, nothing written) until it carries
+// the user's confirmation (in.Confirm, confirm.go, U-1·U-2); what an AI learned or an automation wrote does not replace the user's
 // words and is marked as going against them instead — except, with the auto mode on, a fact
 // of the same kind whose verification ground is written down (whether or not the server read
 // it again), which replaces a user's fact outside the user scope as an automatic change kept
@@ -508,6 +524,9 @@ type SaveReport struct {
 // volatile memory (the user said it is for now) does not replace its topic's value.
 func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 	m, rep, err := s.save(in)
+	if err == nil && len(rep.Asks) > 0 { // 사용자 확인을 청한다(U-1): 기억은 쓰지 않았고 그 대화의 대기만 남긴다
+		return Memory{}, rep, s.keepAsks(in.HostSession, rep.askHash, rep.Asks)
+	}
 	if err != nil || rep.Replayed != nil || rep.Rejected != "" { // 다시 온 키·거절된 제목: 이번에는 아무것도 쓰지 않았다
 		return m, rep, err
 	}
@@ -643,6 +662,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			if rep, err = s.supersedeTx(tx, cur, in, false, now); err != nil {
 				return Memory{}, rep, err
 			}
+			if len(rep.Asks) > 0 { // 확인을 청한다: 출처·날을 더한 것까지 트랜잭션째 되돌린다(멱등 키도 남기지 않는다)
+				return Memory{}, rep, nil
+			}
 		}
 		// 같은 제목은 새 기억을 만들지 않고 출처만 더하므로 새 본문과 다른 칸(태그·주제 등)은 버려진다. 호출한 쪽이 성공으로 읽지 않게 알린다(S-1).
 		// supersedeTx가 rep를 다시 채우므로 그 뒤에 정한다.
@@ -718,6 +740,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	if rep, err = s.supersedeTx(tx, m, in, true, now); err != nil {
 		return Memory{}, rep, err
+	}
+	if len(rep.Asks) > 0 { // 확인을 청한다(U-1): 새 기억과 대체를 트랜잭션째 되돌린다(멱등 키도 남기지 않는다)
+		return Memory{}, rep, nil
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
 		return Memory{}, rep, err

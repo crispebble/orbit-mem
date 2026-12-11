@@ -6,6 +6,8 @@ package memory
 //
 // 지키는 것:
 //   - 규칙·결정은 사용자 말이 아닌 것으로 대체하지 않는다(C-4). 자동 모드를 켜도 같다.
+//   - 사용자 말 규칙·결정을 다른 본문의 사용자 말로 바꾸는 것은 대화에서 사용자가 맞다고 한 뒤에만이다(U-1·U-2,
+//     OutcomeConfirmAsk, confirm.go). 자동 모드 켬·끔과 무관하다. 같은 본문이나 사람의 저장은 묻지 않는다(U-7).
 //   - 사실은 근거가 적힌 검증 출처(서버가 다시 확인한 것 포함)일 때 자동 모드를 켠 경우에만 같은 범위·주제의 사용자 말 사실을
 //     대체한다(C-1·C-8). 꺼져 있으면 어긋남으로 두고 사용자가 옛 말을 유지할지 새 사실로 바꿀지 고른다. 대화로 배운 사실은
 //     대체하지 않는다(C-7). 사람의 방식·사정(user 범위) 사실은 대상이 아니다(C-1).
@@ -36,6 +38,10 @@ const (
 	// OutcomeRefuse refuses the whole save: a conflict with the memory the save named in Replaces (supersede.go
 	// turns OutcomeConflict into it there, as the save path always refused).
 	OutcomeRefuse
+	// OutcomeConfirmAsk is the user's words over a rule or decision of the user's words: the save writes nothing
+	// and asks the caller to confirm with the user (U-1), unless the claim is the same or a person wrote it (U-7),
+	// or it carries a confirmation that passes (U-2). supersedeTx settles it (confirm.go).
+	OutcomeConfirmAsk
 )
 
 func (o Outcome) String() string {
@@ -48,6 +54,8 @@ func (o Outcome) String() string {
 		return "conflict"
 	case OutcomeRefuse:
 		return "refuse"
+	case OutcomeConfirmAsk:
+		return "confirm_ask"
 	}
 	return "unknown"
 }
@@ -100,7 +108,9 @@ var (
 
 // replaceTable is read top to bottom; the first row that matches decides.
 var replaceTable = []replaceRow{
-	{nil, []NewGround{GroundQuote}, anyOld, false, OutcomeSupersede, OutcomeSupersede}, // 사용자 말은 무엇이든 대체한다(D1)
+	// 사용자 말 규칙·결정은 다른 사용자 말이어도 대화에서 확인한 뒤에만 바뀐다(U-1, 결정 m-86b293b57287). 자동 모드와 무관하다.
+	{[]string{KindRule, KindDecision}, []NewGround{GroundQuote}, []OldGround{OldQuote, OldQuoteUserScope}, false, OutcomeConfirmAsk, OutcomeConfirmAsk},
+	{nil, []NewGround{GroundQuote}, anyOld, false, OutcomeSupersede, OutcomeSupersede}, // 그 밖에는 사용자 말이 무엇이든 대체한다(D1)
 	{nil, notQuote, []OldGround{OldQuoteUserScope}, false, OutcomeConflict, OutcomeConflict},
 	{[]string{KindRule, KindDecision}, notQuote, []OldGround{OldQuote}, false, OutcomeConflict, OutcomeConflict},
 	// 자동 대체는 같은 범위·주제의 사실만이다(C-1): supersedes로 다른 자리를 지목하면 아래 줄(어긋남)로 떨어진다.
