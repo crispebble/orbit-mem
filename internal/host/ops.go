@@ -484,6 +484,10 @@ func (c *call) delegate() {
 	if task == "" || c.cfg.RecallMode() != config.RecallAuto {
 		return
 	}
+	// 정리 에이전트에게 주는 글에는 잠금 표 원문이 든다(gate.go): 저장하지 않는다. 그 에이전트는 위임 회상이 필요 없다.
+	if strings.EqualFold(strings.TrimSpace(c.req.AgentKind), CleanupAgentKind) {
+		return
+	}
 	if r := []rune(task); len(r) > maxTaskRunes {
 		task = string(r[:maxTaskRunes])
 	}

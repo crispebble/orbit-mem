@@ -4,6 +4,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -91,6 +92,9 @@ var sources = []string{host.SourceStartup, host.SourceResume, host.SourceFork, h
 // so recall looks from the same folder as the MCP server even after the session moves; without it,
 // the input's cwd.
 func (a Adapter) Plan(ev hook.Event, b []byte) hook.Plan {
+	if ev == hook.AgentGate { // 허용은 권한 판정을 건너뛰게 한다: 느슨한 읽기(대소문자 무시·중복 키)를 쓰지 않는다
+		return a.gatePlan(b)
+	}
 	var in input
 	_ = json.Unmarshal(b, &in) // 읽지 못하는 입력은 빈 입력이다
 	dir := ""
@@ -134,25 +138,121 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 	case hook.Stop: // 턴 끝: 작업 도중 보낸 글은 이때 기록에 있다(요청 훅 때는 아직 없다). 출력은 없다
 		req.Trail = in.TranscriptPath
 		return []hook.Step{{Op: host.OpTrail, Request: req}}
-	case hook.AgentGate:
-		return gateSteps(req, in)
 	}
 	return nil
 }
 
-// gateSteps are the gate op of an agent-starting tool call: the agent type exactly as the call names it (no
-// default: a call that names none is not the cleanup agent) and the prompt as the task the ticket is looked for
-// in. Another tool or an input that cannot be read has no step, so the hook prints nothing.
-func gateSteps(req host.Request, in input) []hook.Step {
-	if !slices.Contains(delegationTools, in.ToolName) {
-		return nil
+// gateInputKeys are the only keys the tool input of an allowed agent call may have. The first four are the
+// ones measured in the Agent calls the hook allowed (measure-b, Claude Code 2.1.340); name is the agent's
+// optional name. Any other key (model, isolation, cwd, mode, tools...) leaves the call undecided: the allowance
+// is safe only because the cleanup agent's own definition limits its tools, and a call that may change how the
+// agent runs is not the call that was measured.
+var gateInputKeys = []string{"description", "prompt", "subagent_type", "run_in_background", "name"}
+
+// exactObject reads one JSON object into its members by their exact keys. It fails (ok false) when b is not one
+// object, when a key comes twice, or when two keys are equal under Unicode case folding (strings.EqualFold:
+// what encoding/json would match a struct field by), so no spelling of a key can stand in for another or
+// override it.
+func exactObject(b []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
 	}
-	var d delegation
-	if json.Unmarshal(in.ToolInput, &d) != nil {
-		return nil
+	out := map[string]json.RawMessage{}
+	var keys []string
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		for _, seen := range keys {
+			if strings.EqualFold(seen, k) {
+				return nil, false
+			}
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		keys, out[k] = append(keys, k), v
 	}
-	req.AgentKind, req.Task = d.SubagentType, d.Prompt
-	return []hook.Step{{Op: host.OpGate, Request: req}}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := dec.Token(); err == nil { // 객체 뒤에 다른 값이 있다
+		return nil, false
+	}
+	return out, true
+}
+
+// stringOf is the member k of m when it is a JSON string; ok is false for another JSON value. A missing member
+// is "" and ok.
+func stringOf(m map[string]json.RawMessage, k string) (string, bool) {
+	raw, found := m[k]
+	if !found {
+		return "", true
+	}
+	var s string
+	return s, json.Unmarshal(raw, &s) == nil
+}
+
+// gatePlan reads the hook input of an agent-starting tool call for the gate op, by exact keys only (exactObject),
+// both the input and its tool_input. The step carries the agent type exactly as the call names it (no default: a
+// call that names none is not the cleanup agent) and the prompt as the task the ticket is looked for in. Another
+// tool, a tool input with a key outside gateInputKeys, a member of the wrong JSON type or an input that cannot be
+// read this way has no step, so the hook prints nothing. Only the measured tool-input shape is allowed: the
+// allowance leans on the cleanup agent's own tools list.
+func (a Adapter) gatePlan(b []byte) hook.Plan {
+	in, ok := exactObject(b)
+	if !ok {
+		return hook.Plan{}
+	}
+	var fields [3]string
+	for i, k := range []string{"tool_name", "session_id", "cwd"} {
+		if fields[i], ok = stringOf(in, k); !ok {
+			return hook.Plan{}
+		}
+	}
+	tool, session, cwd := fields[0], fields[1], fields[2]
+	if !slices.Contains(delegationTools, tool) {
+		return hook.Plan{}
+	}
+	ti, ok := exactObject(in["tool_input"])
+	if !ok {
+		return hook.Plan{}
+	}
+	for k := range ti {
+		if !slices.Contains(gateInputKeys, k) {
+			return hook.Plan{}
+		}
+	}
+	var call [4]string
+	for i, k := range []string{"subagent_type", "prompt", "description", "name"} {
+		if call[i], ok = stringOf(ti, k); !ok {
+			return hook.Plan{}
+		}
+	}
+	if raw, found := ti["run_in_background"]; found {
+		var v any
+		if json.Unmarshal(raw, &v) != nil {
+			return hook.Plan{}
+		}
+		switch v.(type) {
+		case bool, string:
+		default:
+			return hook.Plan{}
+		}
+	}
+	dir := ""
+	if a.getenv != nil {
+		dir = a.getenv(projectDirEnv)
+	}
+	if dir == "" {
+		dir = cwd
+	}
+	req := host.Request{Contract: host.Contract, Host: Host, Session: session, Cwd: dir, AgentKind: call[0], Task: call[1]}
+	return hook.Plan{Cwd: cwd, Steps: []hook.Step{{Op: host.OpGate, Request: req}}}
 }
 
 // names are Claude Code's hook event names.
