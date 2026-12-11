@@ -65,6 +65,13 @@ const (
 // ToolInput is the text of the tool call's input in tool-context (ToolInputText: a command, a path), an optional
 // field of contract 1 (명세 T-4). Without it the tool recall goes by the tool's name alone. It is read for the recall
 // only and kept nowhere (not in the result, the marks or the events): a command may hold a secret.
+//
+// Trail is where the host keeps its own record of the session's conversation (a file path), an optional field
+// of contract 1 in recall (계획 · 묻지 않고 알아서 하는 기억 관리 D2). With it, after a person's request the
+// assembly point's reader (Setup.Utterances) takes from that record what the person said that the prompt does
+// not carry (messages sent while a turn ran, question card answers) and records it under the request's
+// session. A trail that is missing, not yet written or unreadable is skipped: the result is the same as
+// without it. Only the reader knows the record's format.
 type Request struct {
 	Contract  int             `json:"contract,omitempty"` // 없으면 1
 	Host      string          `json:"host,omitempty"`     // 기록에만 쓴다
@@ -86,6 +93,7 @@ type Request struct {
 	AgentKind      string          `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
 	Prompt         string          `json:"prompt,omitempty"`    // recall
 	Origin         string          `json:"origin,omitempty"`    // recall, 없으면 user
+	Trail          string          `json:"trail,omitempty"`     // recall, 선택 칸: 호스트가 남기는 대화 기록 파일의 절대 경로
 	RequestID      string          `json:"requestId,omitempty"`
 	Tool           string          `json:"tool,omitempty"`      // tool-context
 	ToolInput      string          `json:"toolInput,omitempty"` // tool-context, 선택 칸: 도구 입력의 글(ToolInputText)

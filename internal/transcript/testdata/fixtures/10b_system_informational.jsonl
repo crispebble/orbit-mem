@@ -1,0 +1,2 @@
+{"_fixture": "10b_system_informational", "_note": "시스템 알림: type=system, subtype=informational", "_masked": "글자는 <TEXT len=N>로 가림, id는 idN으로 바꿈, 구조 키는 원래대로"}
+{"parentUuid": "id108", "isSidechain": false, "type": "system", "subtype": "informational", "content": "<TEXT len=110>", "isMeta": false, "timestamp": "2026-12-10T11:24:41.871Z", "uuid": "id109", "level": "notice", "tag": "<TEXT len=20>", "userType": "external", "entrypoint": "example-app", "cwd": "<PATH>", "sessionId": "id110", "version": "2.1.335", "gitBranch": "<PATH>", "slug": "<TEXT len=61>", "dataFlowOn": true}

@@ -261,12 +261,27 @@ func (c *call) statesOf(ids []string) map[string]string {
 // skipped when the computing runs past the time limit, and a quote of words not kept is not taken as the
 // user's. It runs even when opening the DB ran past the limit (the store is there; a DB this binary does
 // not read has none). A record that cannot be written is dropped; that quote is then saved as a candidate
-// with a notice.
+// with a notice. The record carries the request's session (the main session, not a subagent's key), so the
+// same words read again from the session's conversation record are the same record (계획 D2, V-6).
 func (c *call) utterance(words string) {
 	if c.store == nil {
 		return
 	}
-	_ = c.store.RecordUtterance(c.req.Host, "", words, c.store.Now())
+	_ = c.store.RecordUtterance(c.req.Host, c.req.Session, words, c.store.Now())
+}
+
+// hear has the assembly point's reader (Setup.Utterances) take from the conversation record the request
+// points to (Trail) what the person said beyond the request: messages sent while a turn ran and question
+// card answers reach no prompt hook as a person's request. It runs last in the record stage, after the
+// marks and the activity, so a slow read delays nothing else; like the other records it runs only while
+// the operation's time is left. Its error is dropped (V-10: a trail that is missing or unreadable leaves the
+// result as it is). A request without a session has no cursor to keep, so it is not read.
+func (c *call) hear() {
+	src := c.svc.setup.Utterances
+	if src == nil || strings.TrimSpace(c.req.Trail) == "" || c.req.Session == "" {
+		return
+	}
+	c.after = append(c.after, func() { _ = src.Record(c.store, c.req.Host, c.req.Session, c.req.Trail) })
 }
 
 // activity keeps the session in the activity log (under the session, not the subagent).
@@ -371,6 +386,7 @@ func (c *call) recall() (any, *Error) {
 	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial})
 	c.shown(memory.EventInjectPrompt, inj)
 	c.activity(memory.ActivityPrompt, words)
+	c.hear()
 	return recallOf(inj, limit), nil
 }
 
