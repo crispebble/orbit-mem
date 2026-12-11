@@ -305,6 +305,27 @@ type agentDef struct {
 	Tools       []string
 }
 
+// agentFields is the front matter of an agent definition, in order.
+var agentFields = []string{"name", "description", "tools"}
+
+// checkAgentValue limits a front matter value to a conservative set: plain text that every front matter
+// reader takes as one unquoted string. It refuses quotes, backticks, #, a colon followed by a space or at the
+// end, a leading >, and | & * ! { } [ ] % @ anywhere, ---, control characters, the Unicode line breaks
+// (U+0085, U+2028, U+2029) and spaces at either end.
+func checkAgentValue(v string) error {
+	switch {
+	case v == "":
+		return errors.New("empty")
+	case v != strings.TrimSpace(v) || strings.HasPrefix(v, ">") || strings.HasSuffix(v, ":"):
+		return errors.New("a space at an end, a leading > or a trailing colon")
+	case strings.Contains(v, "---") || strings.Contains(v, ": "):
+		return errors.New("--- or a colon followed by a space")
+	case strings.ContainsAny(v, "\"'`#|&*!{}[]%@\t\u0085  ") || controlRE.MatchString(v):
+		return errors.New("a character outside the plain text set")
+	}
+	return nil
+}
+
 // parseAgent reads source/agents/<name>.md: a front matter of name, description and tools (comma
 // separated, each from agentTools, none twice) and a body. It returns the body without the front matter.
 func parseAgent(name string, raw []byte) (agentDef, string, error) {
@@ -323,33 +344,35 @@ func parseAgent(name string, raw []byte) (agentDef, string, error) {
 	if !ok || strings.TrimSpace(body) == "" {
 		return fail("needs a front matter and a body")
 	}
+	// Exactly these three one-line fields in this order, tools last. The tools line is the safety guarantee
+	// and this parser is ours, not the host's: nothing the host's front matter reader could read another way
+	// (quotes, block or flow syntax, extra lines, odd line breaks) is allowed in the values before it.
+	lines := strings.Split(head, "\n")
+	if len(lines) != len(agentFields) {
+		return fail("front matter is exactly %s, one line each, in this order (no model, no disallowed tools)", strings.Join(agentFields, ", "))
+	}
 	var def agentDef
-	seen := map[string]bool{}
-	for _, line := range strings.Split(head, "\n") {
+	for i, line := range lines {
 		key, val, found := strings.Cut(line, ": ")
-		if !found || seen[key] {
-			return fail("front matter line %q", line)
+		if !found || key != agentFields[i] {
+			return fail("front matter line %d is %s: <value>, not %q", i+1, agentFields[i], line)
 		}
-		seen[key] = true
-		val = strings.TrimSpace(val)
+		if err := checkAgentValue(val); err != nil {
+			return fail("%s: %v", key, err)
+		}
 		switch key {
 		case "name":
 			def.Name = val
 		case "description":
 			def.Description = val
 		case "tools":
-			for _, t := range strings.Split(val, ",") {
-				def.Tools = append(def.Tools, strings.TrimSpace(t))
+			for _, t := range strings.Split(val, ", ") {
+				def.Tools = append(def.Tools, t)
 			}
-		default:
-			return fail("field %q is not allowed (no model, no disallowed tools)", key)
 		}
 	}
-	if def.Name != name || def.Description == "" || len(def.Tools) == 0 {
+	if def.Name != name || !nameRE.MatchString(def.Name) || def.Description == "" || len(def.Tools) == 0 {
 		return fail("needs name %s, a description and tools", name)
-	}
-	if len(def.Tools) > len(agentTools) {
-		return fail("%d tools, at most %d", len(def.Tools), len(agentTools))
 	}
 	for i, t := range def.Tools {
 		if !slices.Contains(agentTools, t) || slices.Contains(def.Tools[:i], t) {
