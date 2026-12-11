@@ -104,6 +104,11 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, err := s.DB().Exec(`INSERT INTO supersede_reverts(old_id, new_id, ledger_id, at) VALUES(?, ?, 'l-x', 1)`, other.ID, m.ID); err != nil {
 		t.Fatal(err)
 	}
+	// 옛 기억을 바꿀지 묻는 확인 대기(스키마 7). 이 표에 쓰는 길이 생기기 전이라 줄을 직접 넣는다. 다른 기억의 줄은 남는다.
+	if _, err := s.DB().Exec(`INSERT INTO confirm_waits(session, old_id, new_hash, asked_at, expires_at) VALUES('S1', ?, 'h', 1, 2), ('S1', ?, 'h', 1, 2)`,
+		m.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
 	var rowid int64
 	if err := s.DB().QueryRow(`SELECT rowid FROM memory_index WHERE memory_id=?`, m.ID).Scan(&rowid); err != nil {
 		t.Fatal(err)
@@ -152,7 +157,8 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Errorf("correction and memory.used events %d", n)
 	}
 	// 다른 기억의 행은 남는다.
-	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 {
+	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 ||
+		countOf(t, s, `SELECT COUNT(*) FROM confirm_waits WHERE old_id=?`, other.ID) != 1 {
 		t.Error("the other memory's rows went too")
 	}
 	// 세션 표시는 남김 목록(keepTables)이다: 지운 기억의 표시도 남는다(TestForget_세션_표시는_남기고_기억의_글은_담지_않는다).

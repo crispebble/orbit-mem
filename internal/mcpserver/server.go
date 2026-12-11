@@ -712,7 +712,7 @@ func (h handlers) checkQuote(src *memory.Source) (bool, int64, []string) {
 	if h.o.TrustLimit == memory.TrustOwner {
 		return true, h.s.Now().UnixMilli(), nil
 	}
-	m, at, err := h.s.MatchQuote(src.Excerpt)
+	m, at, err := h.s.MatchQuote("", "", src.Excerpt)
 	switch {
 	case err != nil:
 		src.Kind = memory.SourceSession
