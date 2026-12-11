@@ -6,15 +6,25 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 )
 
-// 자동 모드(명세 C-9)는 설정 명령으로 켜고 끈다. 기본은 꺼짐이고, 연 저장소의 정책에 실린다.
+// 자동 모드(명세 C-9)는 설정 명령으로 켜고 끈다. 기본은 켬(요구 A-1)이고, 연 저장소의 정책에 실린다.
 func TestAutoMode_설정_명령으로_켜고_끄며_저장소_정책에_실린다(t *testing.T) {
 	home(t)
 	s, err := openStore()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !s.Policy.AutoMode {
+		t.Fatal("기본이 꺼짐")
+	}
+	s.Close()
+	if _, errOut, code := run(t, "", "config", "set", "autoMode", "false"); code != 0 {
+		t.Fatalf("set false first: %s", errOut)
+	}
+	if s, err = openStore(); err != nil {
+		t.Fatal(err)
+	}
 	if s.Policy.AutoMode {
-		t.Fatal("기본이 켜짐")
+		t.Fatalf("끈 정책 = %+v", s.Policy)
 	}
 	s.Close()
 	if _, errOut, code := run(t, "", "config", "set", "autoMode", "true"); code != 0 {

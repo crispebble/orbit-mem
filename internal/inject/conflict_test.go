@@ -60,7 +60,7 @@ func lineOf(text, id string) string {
 func TestRecallLine_어긋남이_있으면_새_사실을_나란히_보인다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s)
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	want := sideMark + ": 「" + conflictNewTitle + "」(" + nw.ID + ")"
 	if !strings.Contains(line, want) {
@@ -74,7 +74,7 @@ func TestRecallLine_어긋남이_있으면_새_사실을_나란히_보인다(t *
 func TestRecallLine_자동_모드_끔이면_확인_지시가_세션에_쌍마다_한_번이다(t *testing.T) {
 	s := store(t)
 	old, _ := conflictPair(t, s, "Bash")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	SessionBundle(s, cfg, here, "claude", "A")
 	first := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{})
 	if !strings.Contains(lineOf(first.Text, old.ID), askMark) {
@@ -103,7 +103,7 @@ func TestRecallLine_자동_모드_끔이면_확인_지시가_세션에_쌍마다
 func TestRecallLine_도구_직전에_먼저_실리면_지시는_도구_줄에_붙고_요청_회상에는_다시_붙지_않는다(t *testing.T) {
 	s := store(t)
 	old, _ := conflictPair(t, s, "Bash")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	SessionBundle(s, cfg, here, "claude", "A")
 	tool := ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
 	if !strings.Contains(lineOf(tool.Text, old.ID), askMark) {
@@ -120,7 +120,7 @@ func TestRecallLine_도구_직전에_먼저_실리면_지시는_도구_줄에_�
 func TestRecallLine_자동_모드_켬이면_확인_지시가_없다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s, "Bash")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	cfg.AutoMode = true
 	SessionBundle(s, cfg, here, "claude", "A")
 	got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{})
@@ -142,7 +142,7 @@ func TestRecallLine_어긋남_없는_기억에는_아무것도_붙지_않는다(
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default()
+	cfg := autoModeOff()
 	req := PromptInjectionFor(s, cfg, here, "월요일 새벽 점검 일정을 알려 줘", "claude", "A", Options{})
 	line := lineOf(req.Text, plain.ID)
 	if line == "" || strings.Contains(line, sideMark) || strings.Contains(line, askMark) {
@@ -162,7 +162,7 @@ func TestRecallLine_사용자_말로_정하면_표시가_사라진다(t *testing
 		Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: "화요일이 맞아"}}}); err != nil {
 		t.Fatal(err)
 	}
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
 	if strings.Contains(lineOf(got.Text, old.ID), sideMark) {
 		t.Fatalf("풀린 어긋남이 남았습니다:\n%s", got.Text)
 	}
@@ -183,13 +183,13 @@ func TestSessionStart_핵심_기억에_어긋남이_있으면_새_사실과_확�
 	if err != nil || len(rep.Conflicts) != 1 {
 		t.Fatalf("%v %+v", err, rep)
 	}
-	got := SessionBundleWith(s, config.Default(), here, "claude", "A", nil)
+	got := SessionBundleWith(s, autoModeOff(), here, "claude", "A", nil)
 	if !strings.Contains(got.Text, sideMark+": 「답은 영어로 한다」("+nw.ID+")") || !strings.Contains(got.Text, askMark) {
 		t.Fatalf("핵심 줄:\n%s", got.Text)
 	}
 	RecordShown(s, "claude", "A", got)
 	// 같은 세션의 이어받기는 묶음을 그대로 돌려준다(같은 글).
-	if again := SessionBundleWith(s, config.Default(), here, "claude", "A", nil); again.Text != got.Text {
+	if again := SessionBundleWith(s, autoModeOff(), here, "claude", "A", nil); again.Text != got.Text {
 		t.Fatalf("묶음이 달라졌습니다:\n%s\n---\n%s", got.Text, again.Text)
 	}
 	// 어긋남이 없는 세션 시작에는 아무것도 붙지 않는다.
@@ -199,7 +199,7 @@ func TestSessionStart_핵심_기억에_어긋남이_있으면_새_사실과_확�
 	if _, err := clean.Pin(c2.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	if text := SessionBundleWith(clean, config.Default(), here, "claude", "A", nil).Text; strings.Contains(text, sideMark) || strings.Contains(text, askMark) {
+	if text := SessionBundleWith(clean, autoModeOff(), here, "claude", "A", nil).Text; strings.Contains(text, sideMark) || strings.Contains(text, askMark) {
 		t.Fatalf("어긋남 없는 핵심:\n%s", text)
 	}
 }
@@ -226,7 +226,7 @@ func verifiedReplace(t *testing.T, s *memory.Store, topic string) (old, nw memor
 func TestSessionStart_자동_대체_알림은_한_번만_나온다(t *testing.T) {
 	s := store(t)
 	old, nw := verifiedReplace(t, s, "빌드 명령")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	want := "사용자 말 사실 1건을 검증된 사실로 바꿨다: 「" + old.Title + "」 → 「" + nw.Title + "」"
 	first := SessionBundleWith(s, cfg, here, "claude", "A", nil)
 	if !strings.Contains(first.Text, want) {
@@ -251,7 +251,7 @@ func TestSessionStart_자동_대체_알림은_한_번만_나온다(t *testing.T)
 func TestSessionStart_자동_대체_알림은_요청과_도구_경로에서_표시를_쓰지_않는다(t *testing.T) {
 	s := store(t)
 	verifiedReplace(t, s, "빌드 명령")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	// 묶음이 없는 세션의 요청 회상은 세션 시작이 넣을 것을 가늠하려 세션 시작 글을 만들지만 알림 표시는 쓰지 않는다.
 	PromptInjectionFor(s, cfg, here, "빌드 명령을 알려 줘", "claude", "", Options{})
 	SessionStart(s, cfg, here)
@@ -281,7 +281,7 @@ func TestSessionStart_넘어간_어긋남_개수_줄은_0건이면_없다(t *tes
 		t.Fatalf("1건 줄이 없습니다:\n%s", text)
 	}
 	// 자동 모드가 꺼져 있으면 어긋남은 작업에 걸릴 때 묻는다: 개수 줄은 없다.
-	if text := SessionBundleWith(s, config.Default(), here, "claude", "C", nil).Text; strings.Contains(text, countMark) {
+	if text := SessionBundleWith(s, autoModeOff(), here, "claude", "C", nil).Text; strings.Contains(text, countMark) {
 		t.Fatalf("끔인데 줄이 있습니다:\n%s", text)
 	}
 }
@@ -317,7 +317,7 @@ func TestAutoMode_끈_뒤에도_이미_대체된_것은_그대로이고_새_어�
 	if err != nil || len(rep.Superseded) != 0 || len(rep.Conflicts) != 1 {
 		t.Fatalf("끈 뒤 어긋남: %v %+v", err, rep)
 	}
-	cfg := config.Default() // 끔
+	cfg := autoModeOff()
 	got := PromptInjectionFor(s, cfg, here, "make all 빌드는 어떻게 하지", "claude", "A", Options{})
 	line := lineOf(got.Text, oldOff.ID)
 	if !strings.Contains(line, sideMark+": 「"+newOff.Title+"」("+newOff.ID+")") || !strings.Contains(line, askMark) {
@@ -346,7 +346,7 @@ func TestRecallLine_자동_대체를_되돌린_뒤에도_현재_값은_하나이
 	if _, err := s.RevertChange(autoLine, memory.Who{}, "되돌림"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default()
+	cfg := autoModeOff()
 	got := PromptInjectionFor(s, cfg, here, "make all 빌드 명령을 알려 줘", "claude", "A", Options{})
 	if lineOf(got.Text, old.ID) == "" || lineOf(got.Text, nw.ID) != "" || strings.Contains(got.Text, sideMark) {
 		t.Fatalf("되돌린 뒤에는 옛 기억만, 표시 없이 실려야 합니다:\n%s", got.Text)
@@ -374,9 +374,17 @@ func TestSessionStart_자동_대체_알림_줄은_0건이면_없다(t *testing.T
 		t.Fatalf("0건인데 줄이 있습니다:\n%s", text)
 	}
 	conflictPair(t, s)
-	for i, cfg := range []config.Config{on, config.Default()} {
+	for i, cfg := range []config.Config{on, autoModeOff()} {
 		if text := SessionBundleWith(s, cfg, here, "claude", "B"+string(rune('0'+i)), nil).Text; strings.Contains(text, replaceMark) {
 			t.Fatalf("어긋남만 있는데 대체 줄이 있습니다(자동 모드 %v):\n%s", cfg.AutoMode, text)
 		}
 	}
+}
+
+// autoModeOff is the default configuration with the auto mode off. The auto mode is on by default (요구 A-1);
+// these tests check what happens when it is off, which is what the default was when they were written.
+func autoModeOff() config.Config {
+	c := config.Default()
+	c.AutoMode = false
+	return c
 }

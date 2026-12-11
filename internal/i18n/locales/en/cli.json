@@ -84,6 +84,8 @@
   "cli.import.done": "Imported %d · skipped %d · links %d",
   "cli.import.dry_run": "Preview only; nothing was written.",
   "cli.import.skipped": "line %d %s: skipped (%s)",
+  "cli.automode.migrate_failed": "orbit-mem: could not turn on auto mode in the settings file (it is unchanged; the next start tries again): %v",
+  "cli.automode.migrated": "Auto mode is on now: the autoMode false an earlier install wrote was changed to true once. The previous settings file is kept at %s. To turn it off: orbit-mem config set autoMode false",
   "cli.install.codex_hooks": "Codex runs plugin hooks only once you trust them: open /hooks in Codex and trust orbit-mem's hooks (again whenever they change)",
   "cli.install.done": "Memory is attached from the next session. Check the status: orbit-mem doctor",
   "cli.install.err.build": "could not build the local plugin in %s: %w",

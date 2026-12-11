@@ -419,6 +419,7 @@ func cmdInstall(a *app, args []string) (err error) {
 		s.Close()
 		return err
 	}
+	migrateAutoModeOnce(s, a.stdout) // 옛 install이 써 둔 autoMode false를 한 번 켠다(요구 A-2). 실패해도 설치는 잇는다
 	s.Close()
 	if *noHosts {
 		fmt.Fprintln(a.stdout, i18n.T("cli.install.hosts_skipped", source))

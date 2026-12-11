@@ -101,6 +101,7 @@ func cmdMCP(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	migrateAutoModeOnce(s, a.stderr) // 요구 A-2. stdout은 MCP 통로라 알림은 stderr로 낸다
 	ctx, cancel := signalContext()
 	defer cancel()
 	srv := mcpserver.New(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Version: version.Version,

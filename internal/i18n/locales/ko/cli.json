@@ -84,6 +84,8 @@
   "cli.import.done": "들여옴 %d · 건너뜀 %d · 연결 %d",
   "cli.import.dry_run": "미리 보기라 아무것도 쓰지 않았습니다.",
   "cli.import.skipped": "%d줄 %s: 건너뜀(%s)",
+  "cli.automode.migrate_failed": "orbit-mem: 설정 파일에서 자동 모드를 켜지 못했습니다(파일은 그대로이고 다음 시작에 다시 시도합니다): %v",
+  "cli.automode.migrated": "자동 모드를 켰습니다: 이전 install이 써 둔 autoMode false를 한 번 true로 바꿨습니다. 바꾸기 전 설정 파일은 %s에 있습니다. 끄려면: orbit-mem config set autoMode false",
   "cli.install.codex_hooks": "Codex는 신뢰한 플러그인 훅만 돌립니다: Codex에서 /hooks를 열어 orbit-mem 훅을 신뢰하세요(훅이 바뀌면 다시)",
   "cli.install.done": "새 세션부터 기억이 붙습니다. 상태 확인: orbit-mem doctor",
   "cli.install.err.build": "%s에 로컬 플러그인을 만들지 못했습니다: %w",
