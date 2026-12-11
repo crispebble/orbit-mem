@@ -36,7 +36,7 @@ func (e *quoteEnv) later() { e.now = e.now.Add(time.Minute) }
 func (e *quoteEnv) hear(words string) {
 	e.t.Helper()
 	e.later()
-	if err := e.s.RecordUtterance("claude", words); err != nil {
+	if err := e.s.RecordUtterance("claude", "", words, e.s.Now()); err != nil {
 		e.t.Fatal(err)
 	}
 }

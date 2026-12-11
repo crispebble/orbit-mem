@@ -16,14 +16,14 @@ import (
 
 func mustRecord(t *testing.T, s *Store, text string) {
 	t.Helper()
-	if err := s.RecordUtterance("host-x", text); err != nil {
+	if err := s.RecordUtterance("host-x", "", text, s.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func mustMatch(t *testing.T, s *Store, excerpt string) QuoteMatch {
 	t.Helper()
-	m, _, err := s.MatchQuote(excerpt)
+	m, _, err := s.MatchQuote("", "", excerpt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestRecordUtterance_여러_연결이_동시에_처음_기록해도_솔트�
 		go func() {
 			defer wg.Done()
 			<-start
-			if err := s.RecordUtterance("host-x", fmt.Sprintf("발언 번호 %d 는 서로 다른 낱말 묶음 %d 이다", i, i)); err != nil {
+			if err := s.RecordUtterance("host-x", "", fmt.Sprintf("발언 번호 %d 는 서로 다른 낱말 묶음 %d 이다", i, i), s.Now()); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -543,11 +543,11 @@ func TestMatchQuote_맞은_발언의_가장_늦은_시각을_준다(t *testing.T
 	want := c.t.UnixMilli()
 	c.t = c.t.Add(time.Hour)
 	mustRecord(t, s, "배포는 금요일 오후에 하지 말고 목요일까지 끝내 줘")
-	m, at, err := s.MatchQuote("로그 파일은 7일 지나면 지워도 돼")
+	m, at, err := s.MatchQuote("", "", "로그 파일은 7일 지나면 지워도 돼")
 	if err != nil || m != QuoteMatched || at != want {
 		t.Fatalf("= %s %d %v, want at %d", m, at, err, want)
 	}
-	if _, at, _ := s.MatchQuote("금요일에는 배포하지 않는다"); at != 0 {
+	if _, at, _ := s.MatchQuote("", "", "금요일에는 배포하지 않는다"); at != 0 {
 		t.Fatalf("not_found의 시각 = %d", at)
 	}
 }

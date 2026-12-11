@@ -26,7 +26,7 @@ func TestRecall_시간_한도를_넘겨도_사람_발언은_기록한다(t *test
 		t.Fatalf("한도 = %v", err)
 	}
 	e.svc.Wait()
-	if got, _, _ := s.MatchQuote("로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteMatched {
+	if got, _, _ := s.MatchQuote("", "", "로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteMatched {
 		t.Fatalf("시간 초과 뒤 발언 = %s", got)
 	}
 }
@@ -50,7 +50,7 @@ func TestRecall_사람_발언이_아니면_기록하지_않는다(t *testing.T) 
 	if n := utteranceCount(t, s); n != 0 {
 		t.Fatalf("사람 발언이 아닌데 %d건 기록했다", n)
 	}
-	if got, _, _ := s.MatchQuote("로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteUnchecked {
+	if got, _, _ := s.MatchQuote("", "", "로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteUnchecked {
 		t.Fatalf("기록이 없어야 한다: %s", got)
 	}
 
@@ -60,10 +60,10 @@ func TestRecall_사람_발언이_아니면_기록하지_않는다(t *testing.T) 
 	if n := utteranceCount(t, s); n != 1 {
 		t.Fatalf("사람 발언 기록 = %d", n)
 	}
-	if got, _, _ := s.MatchQuote("로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteMatched {
+	if got, _, _ := s.MatchQuote("", "", "로그 파일은 7일 지나면 지워도 돼"); got != memory.QuoteMatched {
 		t.Fatalf("사람 글 = %s", got)
 	}
-	if got, _, _ := s.MatchQuote("배포는 금요일 오후에 하지 마"); got != memory.QuoteNotFound {
+	if got, _, _ := s.MatchQuote("", "", "배포는 금요일 오후에 하지 마"); got != memory.QuoteNotFound {
 		t.Fatalf("붙여 넣은 틀 = %s", got)
 	}
 }

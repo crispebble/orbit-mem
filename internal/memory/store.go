@@ -127,6 +127,9 @@ func addColumns(db *sql.Tx) error {
 		// 별칭(스키마 6, Q-1)과 서버가 출처를 다시 확인했는지(스키마 6, C-1). 옛 버전이 넣은 줄은 별칭 없음·확인 안 함이다.
 		{"memories", "aliases", "TEXT NOT NULL DEFAULT '[]'"},
 		{"sources", "rechecked", "INTEGER NOT NULL DEFAULT 0"},
+		// 발언의 세션과 전체 글 해시(스키마 7, 계획 D1). 옛 줄은 둘 다 빈 값이다: 원문이 없어 해시를 다시 만들 수 없다.
+		{"utterances", "session", "TEXT NOT NULL DEFAULT ''"},
+		{"utterances", "full_hash", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, c.table, c.column).Scan(&n); err != nil {
@@ -140,6 +143,10 @@ func addColumns(db *sql.Tx) error {
 		}
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS retros_session ON retros(session) WHERE session <> ''`); err != nil {
+		return err
+	}
+	// 같은 (호스트, 세션, 글) 발언은 한 줄이다(RecordUtterance). 빈 해시(스키마 7 전의 줄)는 빼므로 옛 줄끼리 겹쳐도 된다.
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS utterances_full ON utterances(host, session, full_hash) WHERE full_hash <> ''`); err != nil {
 		return err
 	}
 	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS memories_topic ON memories(scope, topic) WHERE topic <> ''`)
@@ -167,6 +174,7 @@ CREATE TABLE IF NOT EXISTS lab_runs (
 // again: a DB a newer orbit-mem migrated meanwhile is left alone (ErrSchemaNewer), so
 // the meta schema.version it writes never goes down, and the one-time fills of an
 // upgrade (backfill6Tx) run only in the process that found the old version under the lock.
+// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill.
 // Any failure rolls the whole upgrade back: the DB keeps its old version and the next
 // write open tries again.
 func migrate(db *sql.DB) error {
@@ -189,7 +197,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow(lateObjectsSQL).Scan(&marks); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
-	if _, err := tx.Exec(schema + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + schema6); err != nil {
+	if _, err := tx.Exec(schema + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + schema6 + schema7); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
 	if err := addColumns(tx); err != nil {

@@ -266,7 +266,7 @@ func (c *call) utterance(words string) {
 	if c.store == nil {
 		return
 	}
-	_ = c.store.RecordUtterance(c.req.Host, words)
+	_ = c.store.RecordUtterance(c.req.Host, "", words, c.store.Now())
 }
 
 // activity keeps the session in the activity log (under the session, not the subagent).
