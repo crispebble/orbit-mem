@@ -336,9 +336,10 @@ func TestTranscriptHear_질문_카드_답은_선택지_이름과_직접_쓴_글�
 			t.Fatalf("said[%d] = %+v, want %+v", i, got.said[i], w)
 		}
 	}
-	// 카드가 아닌 도구의 결과, 짝이 안 맞는 호출, 서브에이전트 안의 카드, 답 칸이 글이 아닌 결과는 남기지 않는다.
+	// 카드가 아닌 도구의 결과, 짝이 안 맞는 호출, 서브에이전트 안의 카드, 답 칸이 글이 아닌 결과는 남기지 않는다. 다른 도구의
+	// 호출 줄에는 카드 도구 이름을 입력 글로 넣는다: 빠른 거름을 지나 이름 판정까지 가야 걸러지게 한다(거름을 끈 경로로도 돈다).
 	other := line(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{
-		map[string]any{"type": "tool_use", "id": "t-2", "name": "mcp__forms__ask", "input": map[string]any{}}}}})
+		map[string]any{"type": "tool_use", "id": "t-2", "name": "mcp__forms__ask", "input": map[string]any{"note": "AskUserQuestion 흉내"}}}}})
 	for name, lines := range map[string][][]byte{
 		"another tool":       {other, cardAnswer("t-2", res, nil)},
 		"unmatched id":       {askLine("t-1"), cardAnswer("t-9", res, nil)},
@@ -349,8 +350,10 @@ func TestTranscriptHear_질문_카드_답은_선택지_이름과_직접_쓴_글�
 		"meta answer":        {askLine("t-1"), cardAnswer("t-1", res, map[string]any{"isMeta": true})},
 		"answer after write": {cardAnswer("t-1", res, nil), askLine("t-1")}, // 부른 줄보다 앞선 답
 	} {
-		if got := hear(lines, "s-1", now, false); len(got.said) != 0 {
-			t.Errorf("%s: heard %q", name, texts(got.said))
+		for _, all := range []bool{false, true} {
+			if got := hear(lines, "s-1", now, all); len(got.said) != 0 {
+				t.Errorf("%s (all %v): heard %q", name, all, texts(got.said))
+			}
 		}
 	}
 }

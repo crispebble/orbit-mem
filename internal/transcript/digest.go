@@ -2,7 +2,6 @@ package transcript
 
 import (
 	"encoding/json"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -61,22 +60,19 @@ func (d Digest) Text() string {
 // Digest reads the transcript of session (host "" for any host) for a learning run. It finds the file
 // through the cursor table only (memory.Store.TranscriptPath) and reads its last DigestBytes whatever the
 // cursor says, so it does not depend on what a hook has read. It writes nothing. A session whose path is
-// not known, or whose file cannot be read, gives an empty digest and no error; an error is the DB's.
+// not known, or whose file cannot be read or is not a regular file (it is not opened), gives an empty
+// digest and no error; an error is the DB's.
 func (r Reader) Digest(s *memory.Store, host, session string) (Digest, error) {
 	d := Digest{Session: session}
 	path, err := s.TranscriptPath(host, session)
 	if err != nil || path == "" {
 		return d, err
 	}
-	f, err := os.Open(path)
-	if err != nil {
+	f, st, ok := openRegular(path)
+	if !ok {
 		return d, nil
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-		return d, nil
-	}
 	start := max(0, st.Size()-orDefault(r.DigestBytes, DefaultDigestBytes))
 	lines, from, _, err := readLines(f, start, st.Size(), true)
 	if err != nil {

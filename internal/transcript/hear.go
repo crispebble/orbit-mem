@@ -26,7 +26,8 @@ import (
 //     읽지 않는다(실측의 사람 글 49건은 모두 queued_command가 곁에 있었다).
 //  3. 질문 카드 답: 앞서 본 assistant 줄의 AskUserQuestion 호출(tool_use id)에 대한 tool_result 줄의 toolUseResult.answers.
 //     답 값이 그 카드의 선택지 이름(「(추천)」 표시는 뗀다)이면 고른 선택지, 여럿 고른 답(「, 」로 이은 이름들)은 이름마다,
-//     아니면 직접 쓴 글이다. 둘 다 사용자 말이다(2026-12-11 결정). 부른 줄을 보지 못한 답은 남기지 않는다.
+//     아니면 직접 쓴 글이다. 둘 다 사용자 말이다(2026-12-11 결정). 부른 줄을 보지 못한 답은 남기지 않는다. 그래서 부른 줄과
+//     답 줄이 서로 다른 읽기 구간에 걸리면(앞 읽기가 부른 줄까지 읽고 멈췄거나, 처음 읽기가 그 사이에서 시작했다) 그 답은 놓친다.
 //
 // 그 밖의 줄은 모두 남기지 않는다. 특히 origin이 없는 평문 user 줄(turnOrigin=sdk 등)은 사람 글인지 줄 구조로 확정할 수
 // 없어(실측: 같은 판에서도 origin이 없는 줄이 있다) 남기지 않는다. 요청 훅이 그 요청을 따로 기록한다.
@@ -55,6 +56,7 @@ type Said struct {
 	Text string
 	At   time.Time
 	Kind string
+	line int // 읽은 줄들 가운데 몇 번째 줄인가(한 번에 기록하는 양을 줄 경계에서 자를 때 쓴다)
 }
 
 // parent is the session a record carries on from (derived-from) and how; zero when none was found.
@@ -64,6 +66,7 @@ type parent struct{ session, via string }
 type heard struct {
 	said   []Said
 	parent parent
+	at     int // 지금 읽는 줄의 차례
 }
 
 // entry is the part of a record line the reader looks at. Lines of other shapes leave it mostly empty.
@@ -148,7 +151,7 @@ func mayKeep(l []byte) bool {
 func hear(lines [][]byte, session string, now time.Time, all bool) heard {
 	var h heard
 	asks := map[string]bool{}
-	for _, l := range lines {
+	for i, l := range lines {
 		if !all && !mayKeep(l) {
 			continue
 		}
@@ -156,6 +159,7 @@ func hear(lines [][]byte, session string, now time.Time, all bool) heard {
 		if json.Unmarshal(l, &e) != nil { // 칸의 꼴이 다른 줄은 사람 글로 확정할 수 없다
 			continue
 		}
+		h.at = i
 		h.take(&e, session, asks, now)
 	}
 	return h
@@ -199,9 +203,13 @@ func (h *heard) add(text string, at time.Time, kind string) {
 	if words = strings.TrimSpace(words); !ok || words == "" {
 		return
 	}
-	h.said = append(h.said, Said{Text: words, At: at, Kind: kind})
+	h.said = append(h.said, Said{Text: words, At: at, Kind: kind, line: h.at})
 }
 
+// parentOf is the session a derived-from line says this one carries on from: the first entry that is not
+// the session itself and whose via is one of continuations. With several such entries (a /clear of a session
+// that was compacted had clear and compact together) the first is taken; the measurements did not settle
+// which one is the parent.
 func parentOf(sessions []derived, own string) parent {
 	for _, d := range sessions {
 		if d.ID != "" && d.ID != own && slices.Contains(continuations, d.Via) {
