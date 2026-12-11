@@ -194,8 +194,7 @@ func utteranceSaltTx(tx *sql.Tx, create bool) ([]byte, error) {
 // It is safe with other connections writing the same DB at once: the record is one upsert under the unique
 // index utterances_full.
 func (s *Store) RecordUtterance(host, session, text string, at time.Time) error {
-	words, _ := quoteWords(MaskSecrets(text))
-	if len(words) == 0 {
+	if words, _ := quoteWords(MaskSecrets(text)); len(words) == 0 { // 쓰기 잠금을 잡기 전에 거른다
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -203,6 +202,19 @@ func (s *Store) RecordUtterance(host, session, text string, at time.Time) error 
 		return err
 	}
 	defer tx.Rollback()
+	if err := recordUtteranceTx(tx, host, session, text, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// recordUtteranceTx is RecordUtterance inside tx (the caller commits): a reader of a host's transcript
+// records what it heard in the same transaction as how far it read (AdvanceTranscript).
+func recordUtteranceTx(tx *sql.Tx, host, session, text string, at time.Time) error {
+	words, _ := quoteWords(MaskSecrets(text))
+	if len(words) == 0 {
+		return nil
+	}
 	salt, err := utteranceSaltTx(tx, true)
 	if err != nil {
 		return err
@@ -215,7 +227,7 @@ func (s *Store) RecordUtterance(host, session, text string, at time.Time) error 
 		return err
 	}
 	if id != newID { // 이미 있던 발언: 낱말이 같으니 조각도 이미 있다
-		return tx.Commit()
+		return nil
 	}
 	// 긴 발언은 조각이 수천 개다: 여러 줄을 한 문장으로 넣는다(요청 회상 훅이 응답 전에 기다린다).
 	keys := utteranceKeys(words)
@@ -229,7 +241,7 @@ func (s *Store) RecordUtterance(host, session, text string, at time.Time) error 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // MatchQuote compares the excerpt of a quote source, as the source will keep it (storedExcerpt), with the
