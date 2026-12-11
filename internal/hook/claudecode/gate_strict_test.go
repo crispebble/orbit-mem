@@ -49,6 +49,7 @@ func TestAgentGate_정확한_키와_측정한_칸만_허용한다(t *testing.T) 
 		"백그라운드 칸이 객체":   wrap(`"tool_name":"Agent",`, good+`,"run_in_background":{}`),
 		"도구 이름이 글이 아님":  wrap(`"tool_name":["Agent"],`, good),
 		"객체 뒤에 값":       wrap(`"tool_name":"Agent",`, good) + `{}`,
+		"객체 뒤에 깨진 글":    wrap(`"tool_name":"Agent",`, good) + ` garbage`,
 		"도구 입력이 객체가 아님": `{"tool_name":"Agent","tool_input":"` + tk + `"}`,
 		"도구 입력이 없음":     `{"tool_name":"Agent","prompt":"잠금 표: ` + tk + `","subagent_type":"orbit-mem:cleanup"}`,
 	}

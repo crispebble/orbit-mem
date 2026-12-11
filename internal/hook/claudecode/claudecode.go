@@ -6,6 +6,7 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 
@@ -180,7 +181,7 @@ func exactObject(b []byte) (map[string]json.RawMessage, bool) {
 	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
 		return nil, false
 	}
-	if _, err := dec.Token(); err == nil { // 객체 뒤에 다른 값이 있다
+	if _, err := dec.Token(); err != io.EOF { // 객체 뒤에 다른 값이나 깨진 글이 있다: 끝이어야만 읽은 것으로 본다
 		return nil, false
 	}
 	return out, true
