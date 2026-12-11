@@ -31,11 +31,15 @@ func New(getenv func(string) string) Adapter { return Adapter{getenv: getenv} }
 type input struct {
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
-	Prompt    string `json:"prompt"`     // UserPromptSubmit
-	Source    string `json:"source"`     // SessionStart: startup·resume·fork·clear·compact
-	ToolName  string `json:"tool_name"`  // PreToolUse
-	AgentID   string `json:"agent_id"`   // SubagentStart, 서브에이전트 안의 훅
-	AgentType string `json:"agent_type"` // SubagentStart: 서브에이전트 종류
+	// TranscriptPath is the session's conversation record (JSONL) that every hook input carries; the file
+	// may not exist yet at the session's first prompt. Only its path is passed on (recall's trail): the
+	// record's format is known to internal/transcript, which the reader the assembly point gives uses.
+	TranscriptPath string `json:"transcript_path"`
+	Prompt         string `json:"prompt"`     // UserPromptSubmit
+	Source         string `json:"source"`     // SessionStart: startup·resume·fork·clear·compact
+	ToolName       string `json:"tool_name"`  // PreToolUse
+	AgentID        string `json:"agent_id"`   // SubagentStart, 서브에이전트 안의 훅
+	AgentType      string `json:"agent_type"` // SubagentStart: 서브에이전트 종류
 	// ToolInput is the tool's input (PreToolUse). It is read, never changed: its text for the recall
 	// (host.ToolInputText) and a delegation tool's task.
 	ToolInput json.RawMessage `json:"tool_input"`
@@ -113,7 +117,8 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 		}
 		return []hook.Step{{Op: host.OpContext, Request: ctx}}
 	case hook.Prompt:
-		req.Prompt = in.Prompt // 사람 글 후보는 prompt 칸이다. 이 훅은 예약 작업·서브에이전트 보고·다른 세션 메시지에도 돌고 입력에 출처 칸이 없어, 사람 요청인지는 recall op가 판정한다(origin은 비운다)
+		req.Prompt = in.Prompt        // 사람 글 후보는 prompt 칸이다. 이 훅은 예약 작업·서브에이전트 보고·다른 세션 메시지에도 돌고 입력에 출처 칸이 없어, 사람 요청인지는 recall op가 판정한다(origin은 비운다)
+		req.Trail = in.TranscriptPath // 작업 도중 메시지·질문 카드 답은 이 훅의 prompt로 오지 않는다: recall이 기록에서 읽는다
 		return []hook.Step{{Op: host.OpRecall, Request: req}}
 	case hook.PreTool:
 		req.Tool = in.ToolName // 도구 입력은 바꾸지 않고 읽기만 한다

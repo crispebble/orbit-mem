@@ -24,11 +24,24 @@ type UpkeepFunc func(s *memory.Store, cfg config.Config)
 
 func (f UpkeepFunc) AfterSessionStart(s *memory.Store, cfg config.Config) { f(s, cfg) }
 
+// UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail), the one
+// way the host contract takes the person's words from it (계획 · 묻지 않고 알아서 하는 기억 관리 D2). Record
+// reads the part of the record at trail it has not read for host and session, and records in s what the
+// person said there (memory.Store.RecordUtterance, under host and session), with how far it read, in one
+// transaction. It must skip with no error a trail it cannot read, and write nothing then; it must not record
+// what the person did not say (tool results, hook contexts, task and system notices, other sessions' or
+// agents' messages). It runs in a recall's record stage, after the request's own words are recorded, and
+// shares the operation's time limit; its error is dropped.
+type UtteranceSource interface {
+	Record(s *memory.Store, host, session, trail string) error
+}
+
 // Setup is what the assembly point gives a Service: nothing in this package reads the environment.
 type Setup struct {
 	DB         string                        // 기억 DB 경로
 	LoadConfig func() (config.Config, error) // op마다 부른다. 없으면 기본 설정
 	Upkeep     Upkeep                        // 없어도 된다
+	Utterances UtteranceSource               // 대화 기록 읽기. 없으면 trail을 읽지 않는다
 	Launcher   string                        // 활동 기록의 launcher
 	Parent     string                        // 요청에 parent가 없을 때의 활동 부모
 	Now        func() time.Time              // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now

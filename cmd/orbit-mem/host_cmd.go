@@ -12,6 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/transcript"
 )
 
 // hostCreated is told of every host.Service this process makes. Tests use it to wait for the
@@ -20,8 +21,8 @@ var hostCreated func(*host.Service)
 
 // hostService is the assembly point of the host contract port: it gives a host.Service the DB
 // path, the settings, the upkeep (the daily copy and tidy, started behind a session's context),
-// the launcher and the parent session (ORBIT_PARENT). The port reads none of these from the
-// environment itself.
+// the reader of the hosts' conversation records (recall's trail), the launcher and the parent
+// session (ORBIT_PARENT). The port reads none of these from the environment itself.
 //
 // The `host` command and the old names (inject, tool) are a host that came through the contract:
 // who started its session is not known, so its launcher is "host". Only a hook is a person's own
@@ -45,8 +46,9 @@ func hostServiceWith(load func() (config.Config, error), launcher string) *host.
 			autoBackup(cfg)
 			autoTidy(cfg, s)
 		}),
-		Launcher: launcher,
-		Parent:   os.Getenv(parentEnv),
+		Utterances: transcript.Reader{},
+		Launcher:   launcher,
+		Parent:     os.Getenv(parentEnv),
 	})
 	if hostCreated != nil {
 		hostCreated(svc)
