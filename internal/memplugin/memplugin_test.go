@@ -47,7 +47,7 @@ func TestClaude_꼴(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "skills/memory/SKILL.md", "skills/proposals/SKILL.md"}
+	want := []string{".claude-plugin/plugin.json", ".mcp.json", "agents/cleanup.md", "hooks/hooks.json", "skills/memory/SKILL.md", "skills/proposals/SKILL.md"}
 	if got := files.Paths(); !slices.Equal(got, want) {
 		t.Fatalf("파일 %v", got)
 	}

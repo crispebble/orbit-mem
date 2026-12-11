@@ -71,14 +71,17 @@ type Hook struct {
 
 // Manifest is source/plugin.json. The version is orbit-mem's own (internal/version).
 type Manifest struct {
-	Name        string               `json:"name"`
-	DisplayName string               `json:"displayName"`
-	Description string               `json:"description"`
-	Author      string               `json:"author"`
-	Repository  string               `json:"repository"`
-	Skills      []string             `json:"skills"`
-	MCPServers  map[string]MCPServer `json:"mcpServers"`
-	Hooks       map[string][]Hook    `json:"hooks"`
+	Name        string   `json:"name"`
+	DisplayName string   `json:"displayName"`
+	Description string   `json:"description"`
+	Author      string   `json:"author"`
+	Repository  string   `json:"repository"`
+	Skills      []string `json:"skills"`
+	// Agents are the plugin's agent definitions (source/agents/<name>.md). Claude Code reads them; the
+	// Codex plugin carries none.
+	Agents     []string             `json:"agents"`
+	MCPServers map[string]MCPServer `json:"mcpServers"`
+	Hooks      map[string][]Hook    `json:"hooks"`
 }
 
 func parseManifest(b []byte) (Manifest, error) {
@@ -132,6 +135,13 @@ func (m Manifest) validate(version string) error {
 			return fail("skill %q", s)
 		}
 		seen[s] = true
+	}
+	seenAgent := map[string]bool{}
+	for _, a := range m.Agents {
+		if !nameRE.MatchString(a) || seenAgent[a] {
+			return fail("agent %q", a)
+		}
+		seenAgent[a] = true
 	}
 	for name, s := range m.MCPServers {
 		if !nameRE.MatchString(name) || s.Command == "" {
@@ -272,6 +282,98 @@ func (m Manifest) skills() (Files, error) {
 	return out, nil
 }
 
+// agentToolPrefix is how Claude Code names this plugin's MCP tools: mcp__plugin_<plugin>_<server>__<tool>
+// (plugin orbit-mem, server orbit-mem), as measured on an installed plugin.
+const agentToolPrefix = "mcp__plugin_" + Name + "_" + Name + "__"
+
+// agentTools are the only tools an agent definition may list: the cleanup agent's five. The list is what
+// keeps the agent from asking the user or starting another agent, and the cleanup agent allowance hook
+// leans on it, so a tool outside it fails the build.
+var agentTools = []string{
+	agentToolPrefix + "memory_learn_material",
+	agentToolPrefix + "memory_learn_report",
+	agentToolPrefix + "memory_learn_done",
+	agentToolPrefix + "memory_find",
+	agentToolPrefix + "memory_get",
+}
+
+// agentDef is the front matter of an agent definition. Only these three fields exist: a model line, a
+// disallowed-tools line or any other field fails the build.
+type agentDef struct {
+	Name        string
+	Description string
+	Tools       []string
+}
+
+// parseAgent reads source/agents/<name>.md: a front matter of name, description and tools (comma
+// separated, each from agentTools, none twice) and a body. It returns the body without the front matter.
+func parseAgent(name string, raw []byte) (agentDef, string, error) {
+	fail := func(f string, a ...any) (agentDef, string, error) {
+		return agentDef{}, "", fmt.Errorf("agents/%s.md: "+f, append([]any{name}, a...)...)
+	}
+	text := string(raw)
+	if controlRE.MatchString(strings.ReplaceAll(text, "\n", "")) {
+		return fail("control characters")
+	}
+	rest, ok := strings.CutPrefix(text, "---\n")
+	if !ok {
+		return fail("needs a front matter")
+	}
+	head, body, ok := strings.Cut(rest, "\n---\n")
+	if !ok || strings.TrimSpace(body) == "" {
+		return fail("needs a front matter and a body")
+	}
+	var def agentDef
+	seen := map[string]bool{}
+	for _, line := range strings.Split(head, "\n") {
+		key, val, found := strings.Cut(line, ": ")
+		if !found || seen[key] {
+			return fail("front matter line %q", line)
+		}
+		seen[key] = true
+		val = strings.TrimSpace(val)
+		switch key {
+		case "name":
+			def.Name = val
+		case "description":
+			def.Description = val
+		case "tools":
+			for _, t := range strings.Split(val, ",") {
+				def.Tools = append(def.Tools, strings.TrimSpace(t))
+			}
+		default:
+			return fail("field %q is not allowed (no model, no disallowed tools)", key)
+		}
+	}
+	if def.Name != name || def.Description == "" || len(def.Tools) == 0 {
+		return fail("needs name %s, a description and tools", name)
+	}
+	if len(def.Tools) > len(agentTools) {
+		return fail("%d tools, at most %d", len(def.Tools), len(agentTools))
+	}
+	for i, t := range def.Tools {
+		if !slices.Contains(agentTools, t) || slices.Contains(def.Tools[:i], t) {
+			return fail("tool %q is not allowed or listed twice", t)
+		}
+	}
+	return def, body, nil
+}
+
+func (m Manifest) agents() (Files, error) {
+	out := Files{}
+	for _, a := range m.Agents {
+		raw, err := sourceFS.ReadFile("source/agents/" + a + ".md")
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := parseAgent(a, raw); err != nil {
+			return nil, err
+		}
+		out["agents/"+a+".md"] = raw
+	}
+	return out, nil
+}
+
 func load(version string) (Manifest, Files, error) {
 	m, err := loadManifest()
 	if err != nil {
@@ -289,11 +391,18 @@ func (m Manifest) common(version string) map[string]any {
 }
 
 // Claude is the Claude Code plugin (paths relative to the plugin folder). Claude Code reads
-// .mcp.json and hooks/hooks.json at the plugin root by itself, and skills/ too.
+// .mcp.json and hooks/hooks.json at the plugin root by itself, and skills/ and agents/ too.
 func Claude(version string) (Files, error) {
 	m, out, err := load(version)
 	if err != nil {
 		return nil, err
+	}
+	agents, err := m.agents()
+	if err != nil {
+		return nil, err
+	}
+	for p, b := range agents {
+		out[p] = b
 	}
 	pj := m.common(version)
 	if m.Repository != "" {

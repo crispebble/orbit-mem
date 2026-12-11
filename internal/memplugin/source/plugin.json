@@ -5,6 +5,7 @@
   "author": "crispebble",
   "repository": "https://github.com/crispebble/orbit-mem",
   "skills": ["memory", "proposals"],
+  "agents": ["cleanup"],
   "mcpServers": {
     "orbit-mem": {
       "command": "/bin/sh",
