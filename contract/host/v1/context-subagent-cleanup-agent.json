@@ -1,0 +1,26 @@
+{
+  "name": "context-subagent-cleanup-agent",
+  "op": "context",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 1,
+    "host": "test",
+    "session": "s-1",
+    "agent": "a-1",
+    "cwd": "/tmp/orbit-contract",
+    "audience": "subagent",
+    "agentKind": "orbit-mem:cleanup"
+  },
+  "exit": 0,
+  "output": {
+    "text": "",
+    "memoryIds": [],
+    "budget": {
+      "chars": 0,
+      "limit": "$number"
+    },
+    "skipped": "cleanup-agent"
+  }
+}

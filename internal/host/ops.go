@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/inject"
@@ -237,6 +238,9 @@ func (c *call) injected(kind string, inj inject.Injection) {
 		return
 	}
 	data := map[string]any{"memoryIds": inj.MemoryIDs, "chars": inj.Chars}
+	if agent := c.agentType(); agent != "" { // 서브에이전트 안의 주입: 정리 재료가 정리 에이전트 자신의 주입을 가려내는 표지다
+		data["agentType"] = agent
+	}
 	if kind == memory.EventInjectSessionStart {
 		data["omitted"] = inj.Omitted
 	}
@@ -343,6 +347,9 @@ func (c *call) version() (any, *Error) {
 func (c *call) context() (any, *Error) {
 	if c.req.Audience == AudienceSubagent {
 		limit := inject.MaxSubagentRunes
+		if isCleanupAgent(c.req.AgentKind) { // DB도 열지 않는다: 그 에이전트가 읽는 재료에 자기 주입이 섞이지 않게 한다
+			return skipped(SkippedCleanup, limit), nil
+		}
 		if out, err, done := c.openRecall(limit); done {
 			return out, err
 		}
@@ -386,16 +393,74 @@ func (c *call) recall() (any, *Error) {
 		return out, err
 	}
 	c.relocate(false)
+	// 정리 지시는 회상 몫에서 그 줄만큼 빼서(Reserve) 훅 한도를 늘리지 않는다. 줄 길이는 표(43자)가 정하므로 자리표시 표로 몫을 먼저
+	// 계산하고, 잠금은 회상을 다 계산한 뒤 마지막에 잡는다: 계산이 한도를 넘겨 시간 초과가 되면 표만 잡혀 1시간 뒤 만료되는 일이 없다.
+	// 지시를 줄 때가 아니면 Reserve 0이라 이 변경 전과 글자 그대로다. 읽기 전용 판정은 참이었는데 잠금이 그새 남에게 간 드문 경우에만
+	// 비워 둔 몫(줄 길이)이 회상에 쓰이지 않고 남아, 그 요청의 회상 글이 옛것보다 짧을 수 있다(한도 안이고 지시만 빠진다).
+	wantInstruction := c.cleanupInstructionWanted()
+	reserve := 0
+	if wantInstruction {
+		reserve = utf8.RuneCountInString(inject.CleanupInstruction(strings.Repeat("A", ticketRunes))) + 1 // 회상 글과 줄 사이 줄바꿈
+	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
-	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial})
+	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve})
+	if wantInstruction && !c.late() {
+		if tk, err := c.store.LearnAcquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
+			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
+		}
+	}
 	c.shown(memory.EventInjectPrompt, inj)
 	c.activity(memory.ActivityPrompt, words)
 	c.hear()
 	return recallOf(inj, limit), nil
 }
 
+// cleanupInstructionWanted says whether this request is the one to carry the cleanup instruction (계획 D4·D5b, 명세
+// L-2·L-3), before the lock is taken. All of these hold:
+//
+//   - the hook may give it (Options.CleanupAgent: a host with the cleanup agent, a plugin that carries it) and the
+//     setting autoLearn is on; the recall setting does not matter;
+//   - the request is a main session's (not a subagent's) and the session has an activity row with no request in it
+//     yet. The row's request count goes up in the record stage, after this is computed, so 0 here is the session's
+//     first person's request; a session whose start was missed has no row and is left alone, and a compaction or a
+//     resume finds the requests the row already holds;
+//   - the cleanup is due, read without a write. The lock itself is taken by the caller (LearnAcquire) at the end.
+//
+// Every failure is "no instruction".
+func (c *call) cleanupInstructionWanted() bool {
+	if !c.opts.CleanupAgent || !c.cfg.AutoLearn || c.req.Agent != "" || c.req.Session == "" || c.late() {
+		return false
+	}
+	if n, found, err := c.store.SessionPromptCount(c.req.Host, c.req.Session); err != nil || !found || n != 0 {
+		return false
+	}
+	d, err := c.store.LearnDueReadOnly(c.req.Host)
+	return err == nil && d.Due
+}
+
+// isCleanupAgent says whether kind names the cleanup agent, as gate's delegation skip does: spaces around it and
+// letter case do not matter.
+func isCleanupAgent(kind string) bool {
+	return strings.EqualFold(strings.TrimSpace(kind), CleanupAgentKind)
+}
+
+// agentType is the kind of the subagent this request runs for: the kind a subagent start carries, or the type of
+// the subagent a tool call runs inside. "" for a main session.
+func (c *call) agentType() string {
+	if t := strings.TrimSpace(c.req.AgentType); t != "" {
+		return t
+	}
+	if c.req.Audience == AudienceSubagent {
+		return strings.TrimSpace(c.req.AgentKind)
+	}
+	return ""
+}
+
 func (c *call) toolContext() (any, *Error) {
 	limit := inject.MaxToolRunes
+	if isCleanupAgent(c.req.AgentType) {
+		return skipped(SkippedCleanup, limit), nil
+	}
 	if out, err, done := c.openRecall(limit); done {
 		return out, err
 	}
@@ -485,7 +550,7 @@ func (c *call) delegate() {
 		return
 	}
 	// 정리 에이전트에게 주는 글에는 잠금 표 원문이 든다(gate.go): 저장하지 않는다. 그 에이전트는 위임 회상이 필요 없다.
-	if strings.EqualFold(strings.TrimSpace(c.req.AgentKind), CleanupAgentKind) {
+	if isCleanupAgent(c.req.AgentKind) {
 		return
 	}
 	if r := []rune(task); len(r) > maxTaskRunes {

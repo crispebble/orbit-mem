@@ -25,8 +25,9 @@ const reviewNoticeFormat = reviewMark + " %d건 — 감사 목록(proposals stat
 // noticeTold is the automatic replacements a session start put in its notice: the time of the newest one per
 // scope, and the line that names them.
 type noticeTold struct {
-	at   map[string]int64
-	line string
+	at    map[string]int64
+	line  string
+	learn learnNotice
 }
 
 // autoNoticeLines are the notice lines of a session start that is making a bundle, and what to keep once the
@@ -43,11 +44,11 @@ type noticeTold struct {
 //
 // With the recall off no memory is put in, and no notice is told.
 func autoNoticeLines(s *memory.Store, cfg config.Config, pl place.Place) ([]string, noticeTold) {
-	var lines []string
 	var told noticeTold
 	if cfg.RecallMode() == config.RecallOff {
-		return nil, told
+		return learnLines(s, cfg, nil, &told), told
 	}
+	var lines []string
 	if got, err := s.AutoSupersedesUnnoticed(pl.Sees); err == nil && len(got) > 0 {
 		told.at = map[string]int64{}
 		var pairs []string
@@ -72,11 +73,21 @@ func autoNoticeLines(s *memory.Store, cfg config.Config, pl place.Place) ([]stri
 	if due, err := s.ReviewDueMemories(pl.Sees); err == nil && len(due) > 0 {
 		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, len(due)))
 	}
-	return lines, told
+	return learnLines(s, cfg, lines, &told), told
 }
 
-// keep records that the automatic replacements were told when the bundle's text holds the notice line.
+// learnLines puts the learning cleanup's lines (learn.go) after the notice lines, so a bundle too long for all of
+// them drops them first, and keeps what they need to be marked in told. They do not depend on the recall setting.
+func learnLines(s *memory.Store, cfg config.Config, lines []string, told *noticeTold) []string {
+	more, learn := learnNoticeLines(s, cfg.AutoLearn)
+	told.learn = learn
+	return append(lines, more...)
+}
+
+// keep records that the automatic replacements were told when the bundle's text holds the notice line, and
+// that the cleanup's lines were.
 func (t noticeTold) keep(s *memory.Store, text string) {
+	t.learn.keep(s, text)
 	if len(t.at) == 0 || !strings.Contains(text, t.line) {
 		return
 	}

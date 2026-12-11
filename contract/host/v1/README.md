@@ -66,7 +66,7 @@
 
 | 종료 코드 | 뜻 |
 | --- | --- |
-| `0` | 성공. 회상 op의 빈 결과(`skipped`: `no-db`·`schema-newer`·`schema-older`·`origin`·`not-person`)도 성공이다. |
+| `0` | 성공. 회상 op의 빈 결과(`skipped`: `no-db`·`schema-newer`·`schema-older`·`origin`·`not-person`·`cleanup-agent`)도 성공이다. |
 | `1` | 사용법이 아닌 오류: `contract`, `timeout`, `no-db`, `schema-newer`, `schema-older`, `unknown-tool`, `tool`, `internal`. |
 | `2` | 사용법 오류(`usage`): JSON 객체가 아닌 입력, 모르는 op, 모르는 값, 빠진 칸. |
 
@@ -78,6 +78,8 @@
 ## 위임 글
 
 서브에이전트에게 일을 맡기는 도구 직전의 `tool-context`에 `task`(위임 글)와 `agentKind`(서브에이전트 종류)를 실으면, 결과는 `task`가 없을 때와 같고(그 도구에 걸린 기억) 위임 글의 앞 2,000자를 세션 상태에 적는다(`tool-context-delegation`). 서브에이전트가 시작할 때의 `context`(`audience` `subagent`)는 `task`가 없으면 같은 `session`·같은 `agentKind`에서 먼저 적힌, 아직 다른 `agent`가 가져가지 않은 위임 글을 가져가 그 글로 묶음을 만든다(`context-subagent-delegated`). 같은 `agent`가 다시 부르면 가져간 글을 다시 쓴다. `task`가 있으면 그 글을 쓰고 적힌 위임 글은 건드리지 않는다(`context-subagent-task`). 짝이 없으면 상시 핵심 제목 줄만이다(`context-subagent`). `reset`·`session-end`는 그 세션의 위임 글을 지운다. 묶음은 위임 회상(2,400자 이하) 뒤 상시 핵심 제목 줄(600자 이하)이고 `budget.limit`은 3,000이다.
+
+선택 칸 `agentType`은 서브에이전트 안에서 도는 호스트 훅(도구 직전)의 에이전트 종류다(`agent`와 함께 온다). 일을 맡길 대상을 가리키는 `agentKind`와 다른 칸이고, 메인 세션의 요청에는 없다. `agentType`이 정리 에이전트(`orbit-mem:cleanup`, 앞뒤 공백·대소문자 무시)이면 `tool-context`는 `skipped: "cleanup-agent"`로 빈 문맥을 낸다. `context`(`audience` `subagent`)도 `agentKind`가 정리 에이전트이면 같다. 그 밖의 서브에이전트에서 낸 주입 사건에는 에이전트 종류가 `agentType`으로 남는다.
 
 ## 도구 입력
 

@@ -54,6 +54,11 @@ type Options struct {
 	// which the contract request cannot raise (its trust only lowers). Empty is agent (memory.ResolveTrust).
 	TrustLimit string
 	At         int64 // 활동 시각(Unix ms). 0이면 Start 때
+	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent (계획 · 묻지 않고 알아서 하는
+	// 기억 관리 D4): the assembly point works it out from the host and the plugin version the hook was called with, so a
+	// host with no such agent, or a plugin that does not carry it, never takes the lock. Without it a recall never
+	// gives the instruction, whatever the settings say. The JSON contract does not carry it.
+	CleanupAgent bool
 	// SessionNotes gives the note lines of a main session start (설계 보완 T-20). The context op calls it
 	// only when it builds the session's bundle anew (a new session, or a resume whose bundle holds a
 	// memory no longer current), and saves its lines at the end of the bundle, so a resumed session

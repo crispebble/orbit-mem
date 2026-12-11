@@ -1,0 +1,27 @@
+{
+  "name": "tool-context-cleanup-agent",
+  "op": "tool-context",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 1,
+    "host": "test",
+    "session": "s-1",
+    "agent": "a-1",
+    "cwd": "/tmp/orbit-contract",
+    "tool": "Bash",
+    "toolInput": "git status",
+    "agentType": "orbit-mem:cleanup"
+  },
+  "exit": 0,
+  "output": {
+    "text": "",
+    "memoryIds": [],
+    "budget": {
+      "chars": 0,
+      "limit": "$number"
+    },
+    "skipped": "cleanup-agent"
+  }
+}

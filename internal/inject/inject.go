@@ -73,6 +73,10 @@ type Options struct {
 	// NewsOnly leaves the recall for the request out and keeps the session news
 	// (correction and new memory lines): the request is a trivial one.
 	NewsOnly bool
+	// Reserve is how many runes of MaxHookRunes the caller keeps for lines it adds after the injection (the
+	// cleanup instruction): the work recall gets that much less, so the whole stays within MaxHookRunes. 0 is
+	// the injection as it was before the instruction existed, character for character.
+	Reserve int
 }
 
 // Not eligible for recall (subject): a volatile memory past its days, or an older value of a topic. The
@@ -546,7 +550,7 @@ func PromptInjectionFor(s *memory.Store, cfg config.Config, scope, prompt, host,
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		b.WriteString(recallEntries(s, cfg, pl, prompt, byID, &inj, toldInSession(s, host, session), idSet(bundleIDs), host, session, MaxHookRunes-runes(news)))
+		b.WriteString(recallEntries(s, cfg, pl, prompt, byID, &inj, toldInSession(s, host, session), idSet(bundleIDs), host, session, max(0, MaxHookRunes-opts.Reserve-runes(news))))
 	}
 	return inj.done(&b)
 }

@@ -62,7 +62,8 @@ const (
 // one this binary reads (so the model does not take an empty result for "no memories").
 const (
 	SkippedOrigin    = "origin"
-	SkippedNotPerson = "not-person" // 서브에이전트 보고·작업 알림·다른 세션 메시지·시스템 알림만 있는 요청
+	SkippedNotPerson = "not-person"    // 서브에이전트 보고·작업 알림·다른 세션 메시지·시스템 알림만 있는 요청
+	SkippedCleanup   = "cleanup-agent" // 정리 에이전트(CleanupAgentKind)에게는 기억을 넣지 않는다: 그 에이전트가 읽는 재료에 자기 주입이 섞이지 않게 한다
 )
 
 // Request is one contract request: the common fields and those of every operation (an operation
@@ -99,11 +100,16 @@ type Request struct {
 	// Task is the work handed to a subagent. In tool-context it is kept for the subagent of AgentKind that
 	// starts next in the session (the call hands work over); in context (audience subagent) it is the
 	// subagent's own task, and without it the kept one of the session and AgentKind that came first.
-	Task           string          `json:"task,omitempty"`
-	AgentKind      string          `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
-	Prompt         string          `json:"prompt,omitempty"`    // recall
-	Origin         string          `json:"origin,omitempty"`    // recall, 없으면 user
-	Trail          string          `json:"trail,omitempty"`     // recall(선택 칸)·trail: 호스트가 남기는 대화 기록 파일의 절대 경로
+	Task      string `json:"task,omitempty"`
+	AgentKind string `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
+	// AgentType is the kind of the subagent a tool-context request's hook runs inside (the host's own word for it), an
+	// optional field of contract 1 next to Agent: empty for a main session's hook. It is a different thing from
+	// AgentKind, the kind a delegation hands work to. The tool recall of the cleanup agent is skipped by it, and an
+	// injection event keeps it (data agentType) so the cleanup can leave its own injections out of its material.
+	AgentType      string          `json:"agentType,omitempty"`
+	Prompt         string          `json:"prompt,omitempty"` // recall
+	Origin         string          `json:"origin,omitempty"` // recall, 없으면 user
+	Trail          string          `json:"trail,omitempty"`  // recall(선택 칸)·trail: 호스트가 남기는 대화 기록 파일의 절대 경로
 	RequestID      string          `json:"requestId,omitempty"`
 	Tool           string          `json:"tool,omitempty"`      // tool-context
 	ToolInput      string          `json:"toolInput,omitempty"` // tool-context, 선택 칸: 도구 입력의 글(ToolInputText)
