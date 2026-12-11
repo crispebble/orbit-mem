@@ -30,10 +30,17 @@ const (
 	OpDelivered   = "delivered"
 	OpReset       = "reset"
 	OpSessionEnd  = "session-end"
+	// OpTrail reads the conversation record (Request.Trail) of a session into the user's utterances and gives
+	// OK: no recall, no injection, no activity (계획 · 묻지 않고 알아서 하는 기억 관리 D3). A host calls it when
+	// a turn ends.
+	OpTrail = "trail"
+	// OpGate says whether the agent a host is about to start (Request.AgentKind, its task in Request.Task)
+	// may start without the host asking: only orbit-mem's cleanup agent with a live learning ticket (gate.go).
+	OpGate = "gate"
 )
 
 // Ops are the operations in the order of the contract table.
-var Ops = []string{OpVersion, OpContext, OpRecall, OpToolContext, OpCall, OpDelivered, OpReset, OpSessionEnd}
+var Ops = []string{OpVersion, OpContext, OpRecall, OpToolContext, OpCall, OpDelivered, OpReset, OpSessionEnd, OpTrail, OpGate}
 
 // Context sources, audiences and request origins.
 const (
@@ -71,7 +78,10 @@ const (
 // assembly point's reader (Setup.Utterances) takes from that record what the person said that the prompt does
 // not carry (messages sent while a turn ran, question card answers) and records it under the request's
 // session. A trail that is missing, not yet written or unreadable is skipped: the result is the same as
-// without it. Only the reader knows the record's format.
+// without it. Only the reader knows the record's format. The trail op reads the same way with no recall.
+//
+// In gate, AgentKind is the agent the host is about to start, as the host names it, and Task its task: the
+// learning ticket is looked for in it and kept nowhere.
 type Request struct {
 	Contract  int             `json:"contract,omitempty"` // 없으면 1
 	Host      string          `json:"host,omitempty"`     // 기록에만 쓴다
@@ -93,7 +103,7 @@ type Request struct {
 	AgentKind      string          `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
 	Prompt         string          `json:"prompt,omitempty"`    // recall
 	Origin         string          `json:"origin,omitempty"`    // recall, 없으면 user
-	Trail          string          `json:"trail,omitempty"`     // recall, 선택 칸: 호스트가 남기는 대화 기록 파일의 절대 경로
+	Trail          string          `json:"trail,omitempty"`     // recall(선택 칸)·trail: 호스트가 남기는 대화 기록 파일의 절대 경로
 	RequestID      string          `json:"requestId,omitempty"`
 	Tool           string          `json:"tool,omitempty"`      // tool-context
 	ToolInput      string          `json:"toolInput,omitempty"` // tool-context, 선택 칸: 도구 입력의 글(ToolInputText)
@@ -172,7 +182,7 @@ type CallOut struct {
 	Result any    `json:"result"`
 }
 
-// OK is the result of delivered, reset and session-end.
+// OK is the result of delivered, reset, session-end and trail.
 type OK struct {
 	OK bool `json:"ok"`
 }

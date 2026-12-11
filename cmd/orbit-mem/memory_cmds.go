@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/crispebble/orbit-mem/internal/update"
 	"github.com/crispebble/orbit-mem/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -104,6 +105,12 @@ func cmdMCP(a *app, args []string) error {
 	migrateAutoModeOnce(s, a.stderr) // 요구 A-2. stdout은 MCP 통로라 알림은 stderr로 낸다
 	ctx, cancel := signalContext()
 	defer cancel()
+	// 호스트가 대화의 세션 id를 주면(Claude Code) 그 호스트의 대화다(D5): 저장 순간 대조가 실패하면 그 대화의 기록을 따라잡는다
+	// (transcript.Reader가 /clear 뒤의 새 세션까지 따라간다). 세션 id가 없으면 호스트를 모르는 것이고 따라잡지 않는다.
+	session, hostName := claudecode.MCPSession(os.Getenv), ""
+	if session != "" {
+		hostName = claudecode.Host
+	}
 	srv := mcpserver.New(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Version: version.Version,
 		Actor: actorOf(*actor, memory.ActorAI), TrustLimit: mcpTrustLimit, LoadProducts: func() (place.Map, error) {
 			cfg, err := loadConfig()
@@ -120,7 +127,7 @@ func cmdMCP(a *app, args []string) error {
 		LoadFindStripParticles: findStripParticlesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
 		// 한계: 그때 같은 대화에서 서버가 다시 뜨면 다른 세션으로 세어지고, 확정을 막는 것은 날 조건뿐이다.
-		Session: firstNonEmpty(claudecode.MCPSession(os.Getenv), "run-"+memory.NewID(""))})
+		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{}})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 

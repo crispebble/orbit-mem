@@ -229,6 +229,8 @@ var defaultHostTimeouts = map[string]time.Duration{
 	"delivered":    500 * time.Millisecond,
 	"reset":        500 * time.Millisecond,
 	"session-end":  500 * time.Millisecond,
+	"trail":        time.Second,            // 턴 끝의 대화 기록 읽기: 요청 훅의 recall과 같은 한도
+	"gate":         500 * time.Millisecond, // 에이전트 시작 직전의 허용 판정
 }
 
 // DefaultHostTimeouts is a copy of the default time limit of each host contract operation.
