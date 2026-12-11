@@ -52,18 +52,21 @@ func (h handlers) conversation(session string) []string {
 	return out
 }
 
-// confirmWords finds when the user said quote in this conversation, for a save that replaces memory oldID with
-// the user's confirmation (U-2): the latest matching utterance of the conversation's sessions. When none is found,
-// or the latest is not after the open ask, it catches up once with the conversation's record and looks again. A
-// failed match or a server that does not know its session gives SaidAt 0: the store then refuses (closed).
-func (h handlers) confirmWords(quote, oldID string) *memory.ConfirmWords {
+// confirmWords finds when the user said quote in this conversation, for a change that replaces the memories
+// oldIDs with the user's confirmation (U-2): the latest matching utterance of the conversation's sessions. When
+// none is found, or the latest is not after the latest open ask about them, it catches up once with the
+// conversation's record and looks again. A failed match or a server that does not know its session gives
+// SaidAt 0: the store then refuses (closed).
+func (h handlers) confirmWords(quote string, oldIDs ...string) *memory.ConfirmWords {
 	session := h.o.hostSession()
 	if session == "" {
 		return &memory.ConfirmWords{}
 	}
 	var asked int64
-	if w, ok, err := h.s.ConfirmWaitOf(session, oldID); err == nil && ok {
-		asked = w.AskedAt
+	for _, id := range oldIDs {
+		if w, ok, err := h.s.ConfirmWaitOf(session, id); err == nil && ok {
+			asked = max(asked, w.AskedAt)
+		}
 	}
 	var at int64
 	err := h.retried(func() (bool, error) {
@@ -143,4 +146,45 @@ func (h handlers) saveUnconfirmed(si memory.SaveInput, links []LinkIn) (SaveOut,
 	}
 	out.Warnings = append(out.Warnings, i18n.T("confirm.unconfirmed_saved"))
 	return out, nil
+}
+
+// updateConfirm is the confirmation a memory_update with the user's words quote carries, when the change would
+// replace the user's rule or decision by settling memory id's conflict pairs (memory.ConfirmTargets) and an ask
+// about one of them is open in this conversation: quote is then the user's answer to it, matched as confirmQuote
+// is. Else nil (the store asks first).
+func (h handlers) updateConfirm(id, quote string) *memory.ConfirmWords {
+	session := h.o.hostSession()
+	if quote == "" || session == "" {
+		return nil
+	}
+	targets, err := h.s.ConfirmTargets(id)
+	if err != nil {
+		return nil
+	}
+	var asked []string
+	for _, t := range targets {
+		if _, ok, err := h.s.ConfirmWaitOf(session, t); err == nil && ok {
+			asked = append(asked, t)
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	return h.confirmWords(quote, asked...)
+}
+
+// askUpdateText is the answer of a memory_update that changed nothing and asks: what to ask the user about each
+// memory, why a confirmation it carried did not pass, and whether the connection can check one.
+func (h handlers) askUpdateText(asks []memory.ConfirmAsk) string {
+	var lines []string
+	for _, a := range asks {
+		lines = append(lines, i18n.T("confirm.ask_update", memory.ClipRunes(a.Title, confirmGistRunes), a.ID))
+		if note := refusedNote(a.Refused); note != "" && !slices.Contains(lines, note) {
+			lines = append(lines, note)
+		}
+	}
+	if h.o.hostSession() == "" {
+		lines = append(lines, i18n.T("confirm.no_session"))
+	}
+	return strings.Join(lines, "\n")
 }

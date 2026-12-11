@@ -1004,11 +1004,12 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 			si.Confirm = h.confirmWords(in.ConfirmQuote, target)
 		}
 	case resolveSkip:
-		out, err := h.skip(target, si)
-		if err == nil { // 사용자가 아니라고 했다(U-4): 기억은 그대로이고 이 새 말을 묻던 대기만 닫는다
-			_, _ = h.s.DropConfirmWaits(si.HostSession, si)
+		// 사용자가 아니라고 했다(U-4): 기억은 그대로이고 이 새 말을 묻던 대기를 먼저 닫는다. 닫지 못하면 건너뛰기도 기록하지 않고
+		// 오류다: 열린 채 남은 대기에 뒤늦은 「응」이 확인으로 쓰이지 않게, 같은 호출을 다시 부르게 한다.
+		if _, err := h.s.DropConfirmWaits(si.HostSession, si); err != nil {
+			return SaveOut{}, err
 		}
-		return out, err
+		return h.skip(target, si)
 	}
 	return h.saveNow(si, in.Links)
 }
@@ -1109,7 +1110,7 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 	// 저장의 출처는 고침과 같은 트랜잭션에 근거로 붙는다: 등급은 통로 상한 아래에서 정하고, 믿을 수 없는 출처뿐이면
 	// 도메인이 owner·agent 기억의 고침을 거절한다(D7).
 	u := memory.UpdateInput{ID: id, Title: &title, Reason: "memory_save resolve update", Who: who, Idem: si.Idem,
-		Sources: []memory.Source{si.Source}, TrustLimit: h.o.TrustLimit}
+		Sources: []memory.Source{si.Source}, TrustLimit: h.o.TrustLimit, HostSession: si.HostSession}
 	if si.Body != "" {
 		body = si.Body
 		u.Body = &body
@@ -1140,6 +1141,9 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 		}
 	}
 	m, replay, err := h.s.UpdateWith(u)
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) { // 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙을 바꾼다: 먼저 묻는다(U-1)
+		return h.askOut(need.Asks), nil
+	}
 	if err != nil {
 		return SaveOut{}, err
 	}
@@ -1365,6 +1369,10 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if state != "" {
 			u.State = &state
 		}
+		// 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 바꾸면 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가
+		// 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
+		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
+		u.Confirm = h.updateConfirm(in.ID, quote)
 		m, err = h.s.Update(u)
 	case "reviewed":
 		m, err = h.s.Reviewed(in.ID, h.o.who(quote, ""))
@@ -1383,6 +1391,10 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	}
 	if err == nil && (len(in.Link) > 0 || len(in.Unlink) > 0) {
 		m, err = h.applyLinks(in.ID, in.Link, in.Unlink)
+	}
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
+		r, _ := toolError(errors.New(h.askUpdateText(need.Asks)))
+		return r, MemoryOut{}, nil
 	}
 	if err != nil {
 		r, _ := toolError(withNotes(err, notes))

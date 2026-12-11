@@ -1,11 +1,13 @@
 {
   "confirm.ask": "사용자 말로 정한 기억과 다릅니다. 사용자에게 「제가 기억하는 것(%s)과 다릅니다. 지금 말씀이 맞습니까?」라고 한 번 묻는다. 맞다고 하면 resolve supersede:%s와 confirmQuote(사용자 답 그대로)로 다시 부르고, 아니라고 하면 resolve skip",
-  "confirm.no_session": "이 연결은 대화의 세션을 몰라 확인을 대조할 수 없습니다: 사용자가 맞다고 해도 옛 기억을 바꾸지 못하고 새 말은 후보로 남습니다",
+  "confirm.no_session": "이 연결은 대화의 세션을 몰라 확인을 대조할 수 없습니다: 사용자가 맞다고 해서 resolve supersede와 confirmQuote로 다시 불러도 옛 기억은 바뀌지 않고, 그 새 말은 옛 기억과 어긋난 후보로 저장돼 사람이 감사 목록에서 고릅니다",
   "confirm.unconfirmed_saved": "대화의 세션을 몰라 사용자 확인을 대조하지 못해 옛 기억을 바꾸지 않았습니다. 새 말은 후보로 저장해 옛 기억과 어긋남으로 남겼고, 사람이 감사 목록에서 고릅니다",
   "confirm.refused.no_wait": "바꾸지 않았습니다: 이 대화에서 이 새 말로 확인을 청한 적이 없거나 이미 쓰였거나 닫혔습니다. 사용자에게 다시 묻고 답을 confirmQuote로 주세요",
   "confirm.refused.expired": "바꾸지 않았습니다: 확인을 청한 지 너무 오래됐습니다. 사용자에게 다시 묻고 답을 confirmQuote로 주세요",
   "confirm.refused.other_body": "바꾸지 않았습니다: 확인을 청한 새 말과 본문이 다릅니다. 이 본문으로 사용자에게 다시 묻고 답을 confirmQuote로 주세요",
   "confirm.refused.not_said": "바꾸지 않았습니다: confirmQuote가 이 대화의 최근 %d일 사용자 발언 기록에 없습니다. 사용자가 한 답 그대로를 주세요",
   "confirm.refused.before_ask": "바꾸지 않았습니다: confirmQuote는 확인을 청한 뒤 사용자가 한 말이어야 합니다. 사용자에게 묻고 그 답을 주세요",
-  "confirm.quote_needs_supersede": "%w: confirmQuote는 resolve supersede:<id>와 함께 줍니다(확인을 청한 답의 choices)"
+  "confirm.quote_needs_supersede": "%w: confirmQuote는 resolve supersede:<id>와 함께 줍니다(확인을 청한 답의 choices)",
+  "confirm.ask_update": "사용자 말로 정한 기억과 다릅니다. 사용자에게 「제가 기억하는 것(%s)과 다릅니다. 지금 말씀이 맞습니까?」라고 한 번 묻는다. 맞다고 하면 같은 memory_update를 사용자 답 그대로인 userQuote로 다시 부르고, 아니라고 하면 그대로 둔다(%s는 바뀌지 않았다)",
+  "confirm.err.needed": "사용자 말로 정한 규칙·결정을 바꾸는 변경이라 사용자 확인이 먼저입니다(아무것도 바꾸지 않았습니다)"
 }

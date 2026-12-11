@@ -169,6 +169,7 @@ func TestUserValue_사용자_말_기억이_낡거나_숨겨지면_풀린다(t *t
 }
 
 // 어긋남을 닫은 뒤 새 후보의 제목을 사용자 말(quote)로 다시 저장하면 새 쪽이 확정되고 옛 쪽을 대체하며 핵심(pin) 자리를 잇는다.
+// 옛 쪽이 사용자 말 규칙이라 AI의 재저장은 먼저 묻고(U-1), 물은 뒤의 확인을 실은 재저장이 그렇게 한다.
 func TestUserValue_사용자_말_재저장은_옛_핵심_자리를_새_쪽이_잇는다(t *testing.T) {
 	s := supStore(t)
 	rule, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "커밋 메시지는 영어로", Topic: "커밋 언어", Scope: ScopeGlobal,
@@ -182,7 +183,15 @@ func TestUserValue_사용자_말_재저장은_옛_핵심_자리를_새_쪽이_�
 	if err := s.ResolveFlag(openConflictID(t, s, cand.ID, rule.ID), "dismissed", Who{Actor: ActorUser}); err != nil {
 		t.Fatal(err)
 	}
-	cin.Source = Source{Kind: SourceQuote, Excerpt: "커밋 메시지는 이제 한글로 써"}
+	cin.Source, cin.HostSession = Source{Kind: SourceQuote, Excerpt: "커밋 메시지는 이제 한글로 써"}, confirmSession
+	if _, rep := mustSave(t, s, cin); len(rep.Asks) != 1 || rep.Asks[0].ID != rule.ID || stateOf(t, s, rule.ID).State != StateConfirmed {
+		t.Fatalf("묻지 않았습니다: %+v", rep)
+	}
+	w, ok, _ := s.ConfirmWaitOf(confirmSession, rule.ID)
+	if !ok {
+		t.Fatal("대기가 없습니다")
+	}
+	cin.Replaces, cin.Confirm = rule.ID, &ConfirmWords{SaidAt: w.AskedAt + 1}
 	mustSave(t, s, cin)
 	if got := stateOf(t, s, rule.ID); got.State != StateStale || got.SupersededBy != cand.ID {
 		t.Fatalf("옛 규칙 %+v", got)

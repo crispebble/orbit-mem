@@ -466,9 +466,14 @@ func (in *SaveInput) validate() error {
 // the confirmation kept in the ledger (A2). A save of the title of a hidden (rejected) memory writes
 // nothing and reports it (SaveReport.Rejected), unless its source is the user's quote checked against what
 // the user said after the rejection (SaveInput.QuoteMatched, QuoteAt), of at least three words: that brings
-// the memory back, confirmed (S-2).
+// the memory back, confirmed (S-2). A save that would replace the user's rule or decision with other words of
+// the user writes nothing and returns ErrConfirmNeeded (a ConfirmNeededError with the asks; SaveWith reports
+// them in SaveReport.Asks instead), so that no caller takes the empty memory for a saved one.
 func (s *Store) Save(in SaveInput) (Memory, error) {
-	m, _, err := s.SaveWith(in)
+	m, rep, err := s.SaveWith(in)
+	if err == nil && len(rep.Asks) > 0 {
+		return m, &ConfirmNeededError{Asks: rep.Asks, hash: rep.askHash}
+	}
 	return m, err
 }
 
@@ -662,6 +667,11 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			if rep, err = s.supersedeTx(tx, cur, in, false, now); err != nil {
 				return Memory{}, rep, err
 			}
+			if in.Source.Kind == SourceQuote { // 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 낡게 하면 먼저 묻는다(confirm.go)
+				if _, err := s.guardSettleTx(tx, in.confirmer(), cur, now, &rep); err != nil {
+					return Memory{}, rep, err
+				}
+			}
 			if len(rep.Asks) > 0 { // 확인을 청한다: 출처·날을 더한 것까지 트랜잭션째 되돌린다(멱등 키도 남기지 않는다)
 				return Memory{}, rep, nil
 			}
@@ -740,6 +750,11 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	if rep, err = s.supersedeTx(tx, m, in, true, now); err != nil {
 		return Memory{}, rep, err
+	}
+	if in.Source.Kind == SourceQuote {
+		if _, err := s.guardSettleTx(tx, in.confirmer(), m, now, &rep); err != nil {
+			return Memory{}, rep, err
+		}
 	}
 	if len(rep.Asks) > 0 { // 확인을 청한다(U-1): 새 기억과 대체를 트랜잭션째 되돌린다(멱등 키도 남기지 않는다)
 		return Memory{}, rep, nil
@@ -1064,6 +1079,11 @@ type UpdateInput struct {
 	// TrustLimit (the channel's highest, empty is agent) as a save's is.
 	Sources    []Source
 	TrustLimit string
+	// HostSession and Confirm are as a save's (SaveInput): when the user's words of the change would settle a
+	// conflict pair by putting the user's rule or decision out of date, the update asks first (ErrConfirmNeeded,
+	// the wait kept for HostSession) and goes through only with a confirmation that passes (confirm.go).
+	HostSession string
+	Confirm     *ConfirmWords
 }
 
 // Update edits a memory and records a new version. A writer other than the
@@ -1100,6 +1120,14 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, *SaveRequest, error) {
 		return m, replay, err
 	}
 	m, err := s.update(tx, in)
+	var need *ConfirmNeededError
+	if errors.As(err, &need) { // 아무것도 쓰지 않았다: 쓰기 잠금을 풀고 그 대화의 대기만 남긴다
+		_ = tx.Rollback()
+		if kerr := s.keepAsks(in.HostSession, need.hash, need.Asks); kerr != nil {
+			return Memory{}, nil, kerr
+		}
+		return Memory{}, nil, err
+	}
 	return m, nil, err
 }
 
@@ -1208,6 +1236,23 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if action == "" {
 		action = "update"
 	}
+	// 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 낡게 할 고침은 먼저 묻는다(U-1, confirm.go guardSettleTx): 아무것도 쓰지
+	// 않고 ErrConfirmNeeded. 확인이 지나가면 여기서 대체하고, 새 쪽이 후보였으면 확정한다(쌍 풀기가 하던 것).
+	quote := userWordsOf(in.Who, srcs)
+	var guarded SaveReport
+	if quote != "" {
+		replaced, err := s.guardSettleTx(tx, in.confirmer(), m, m.UpdatedAt, &guarded)
+		if err != nil {
+			return m, err
+		}
+		if len(guarded.Asks) > 0 {
+			return m, &ConfirmNeededError{Asks: guarded.Asks, hash: guarded.askHash}
+		}
+		if replaced && m.State == StateCandidate {
+			m.State = StateConfirmed
+			m.confirm(m.UpdatedAt)
+		}
+	}
 	if err := writeTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, err
 	}
@@ -1217,10 +1262,12 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if err := tx.Commit(); err != nil {
 		return m, err
 	}
+	if len(guarded.Superseded) > 0 { // 확인으로 대체한 쪽의 핵심 자리를 넘긴다(쌍 풀기가 하던 것). 그 쌍은 아래 쌍 풀기가 사용자 말로 닫는다
+		_, _ = s.inheritPin(m, guarded.Superseded, in.Who)
+	}
 	// 사용자 말(사용자 말 출처나 함께 준 말)이 어긋남 쌍의 어느 쪽에 닿았으면 쌍을 푼다(settleConflictsAfterQuote).
 	// 사용자 말로 확정했으면 표시를 상태로 닫기 전에 푼다: 먼저 닫으면 쌍을 찾지 못해 옛 쪽이 대체되지 않은 채 둘 다 확정으로
 	// 남고 핵심 자리도 넘어가지 않는다. 낡음·숨김은 표시를 그 상태로 먼저 닫아, 버린 새 쪽이 옛 쪽을 대체하지 않게 한다.
-	quote := userWordsOf(in.Who, srcs)
 	settled := false
 	if quote != "" && m.State == StateConfirmed {
 		// 다른 자리 쌍은 예전처럼 상태(확정)로 닫는다: 쌍 풀기에 맡기면 사용자 말로 닫혀, 다른 자리의 옛 쪽이 「사용자가 고른 값」이 된다.
@@ -1236,6 +1283,9 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	}
 	if quote != "" && !settled {
 		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
+	}
+	for _, id := range guarded.Superseded { // 대체한 쪽에 남은 다른 표시는 낡음으로 닫는다(저장의 대체와 같다)
+		s.closeFlagsOf(id, StateStale)
 	}
 	return s.Get(m.ID)
 }

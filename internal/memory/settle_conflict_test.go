@@ -78,7 +78,8 @@ func TestSettle_열린_쌍이_둘이면_같은_자리인_쪽만_낡는다(t *tes
 	}
 }
 
-// 같은 자리 대체에서 옛 쪽이 핵심(pin)이었으면 새 쪽이 그 자리를 이어받는다: 핵심 규칙이 조용히 빠지지 않는다.
+// 같은 자리 대체에서 옛 쪽이 핵심(pin)이었으면 새 쪽이 그 자리를 이어받는다: 핵심 규칙이 조용히 빠지지 않는다. 옛 쪽이 사용자 말
+// 규칙이라 사람의 고침으로 푼다(AI의 고침은 먼저 묻는다, confirm_settle_test.go).
 func TestSettle_같은_자리_대체는_옛_핵심의_자리를_새_쪽이_이어받는다(t *testing.T) {
 	s := supStore(t)
 	rule, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "커밋 메시지는 영어로", Topic: "커밋 언어", Scope: ScopeGlobal,
@@ -91,7 +92,11 @@ func TestSettle_같은_자리_대체는_옛_핵심의_자리를_새_쪽이_이�
 	if !hasConflictFlag(t, s, cand.ID, rule.ID) {
 		t.Fatal("어긋남 표시가 열리지 않았습니다")
 	}
-	quoteUpdate(t, s, cand.ID)
+	body := "사용자가 확인한 본문"
+	if _, err := s.Update(UpdateInput{ID: cand.ID, Body: &body, Who: Who{Actor: ActorUser, UserQuote: userWords},
+		Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}); err != nil {
+		t.Fatal(err)
+	}
 	if got := stateOf(t, s, rule.ID); got.State != StateStale || got.SupersededBy != cand.ID {
 		t.Fatalf("옛 규칙 %+v", got)
 	}

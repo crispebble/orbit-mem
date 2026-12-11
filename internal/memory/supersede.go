@@ -85,7 +85,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 		out := decideReplace(replaceKind(m.Kind, old.Kind), nw, oldGround, sameSlot(m, old), auto, reverted)
 		confirmed := false
 		if out == OutcomeConfirmAsk {
-			if out, confirmed, err = settleAskTx(tx, in, old, m, now, &rep); err != nil {
+			if out, confirmed, err = settleAskTx(tx, in.confirmer(), old, m, now, &rep); err != nil {
 				return rep, err
 			}
 			if out == OutcomeConfirmAsk {
@@ -136,7 +136,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 			}
 		}
 		if confirmed {
-			if err := s.recordConfirmedReplaceTx(tx, before, m, in); err != nil {
+			if err := s.recordConfirmedReplaceTx(tx, before, m, in.confirmer()); err != nil {
 				return rep, err
 			}
 		}
@@ -149,7 +149,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 // confirm.go): the same claim or a person's writing replaces it at once (OutcomeSupersede); a confirmation that
 // passes the three conditions replaces it too, confirmed true (the caller keeps it in the ledger); anything
 // else is an ask added to rep (with why the confirmation did not pass) and stays OutcomeConfirmAsk.
-func settleAskTx(tx *sql.Tx, in SaveInput, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
+func settleAskTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
 	if askExempt(in, old, nw) {
 		return OutcomeSupersede, false, nil
 	}

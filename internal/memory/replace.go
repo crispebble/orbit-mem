@@ -108,7 +108,7 @@ var (
 
 // replaceTable is read top to bottom; the first row that matches decides.
 var replaceTable = []replaceRow{
-	// 사용자 말 규칙·결정은 다른 사용자 말이어도 대화에서 확인한 뒤에만 바뀐다(U-1, 결정 m-86b293b57287). 자동 모드와 무관하다.
+	// 사용자 말 규칙·결정은 다른 사용자 말이어도 대화에서 확인한 뒤에만 바뀐다(명세 U-1). 자동 모드와 무관하다.
 	{[]string{KindRule, KindDecision}, []NewGround{GroundQuote}, []OldGround{OldQuote, OldQuoteUserScope}, false, OutcomeConfirmAsk, OutcomeConfirmAsk},
 	{nil, []NewGround{GroundQuote}, anyOld, false, OutcomeSupersede, OutcomeSupersede}, // 그 밖에는 사용자 말이 무엇이든 대체한다(D1)
 	{nil, notQuote, []OldGround{OldQuoteUserScope}, false, OutcomeConflict, OutcomeConflict},
