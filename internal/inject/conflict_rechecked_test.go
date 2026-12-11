@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -27,7 +26,7 @@ func TestRecallLine_다시_확인된_검증_사실과_어긋난_사용자_말_�
 	if m, _ := s.Get(old.ID); m.State != memory.StateConfirmed {
 		t.Fatalf("옛 사실 %+v", m)
 	}
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	if !strings.Contains(line, sideMark+": 「"+conflictNewTitle+"」("+nw.ID+")") || !strings.Contains(line, askMark) {
 		t.Fatalf("옛 기억 줄에 새 사실과 확인 지시가 없습니다:\n%s", got.Text)

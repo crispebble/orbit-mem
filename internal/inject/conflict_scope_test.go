@@ -46,7 +46,7 @@ func TestRecallLine_다른_프로젝트_범위의_새_쪽은_제목도_지시도
 	s := store(t)
 	core := pinnedRule(t, s, "답은 항상 한글로 한다")
 	foreign := candidateIn(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "다른 프로젝트의 영어 답 후보", Scope: otherHere}, core)
-	cfg := config.Default()
+	cfg := autoModeOff()
 	// 세션 시작의 핵심 줄.
 	start := SessionBundleWith(s, cfg, here, "claude", "A", nil)
 	if strings.Contains(start.Text, foreign.Title) || strings.Contains(start.Text, foreign.ID) || strings.Contains(start.Text, askMark) || strings.Contains(start.Text, sideMark) {
@@ -80,7 +80,7 @@ func TestRecallLine_만료된_새_쪽은_열흘_뒤에도_붙지_않는다(t *te
 		t.Fatal(err)
 	}
 	temp := candidateIn(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "이번 주만 화요일 배포", Scope: here, Retention: memory.RetentionVolatile, TTLDays: 1}, old)
-	cfg := config.Default()
+	cfg := autoModeOff()
 	if got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{}); !strings.Contains(lineOf(got.Text, old.ID), temp.Title) {
 		t.Fatalf("만료 전에는 보여야 합니다:\n%s", got.Text)
 	}
@@ -107,7 +107,7 @@ func TestRecallLine_다른_머리에_가려진_새_쪽과_거절된_새_쪽은_�
 	if _, err := s.SetState(rejected.ID, memory.StateHidden, "틀림"); err != nil {
 		t.Fatal(err)
 	}
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
 	if line := lineOf(got.Text, old.ID); line == "" || strings.Contains(line, masked.Title) || strings.Contains(line, rejected.Title) || strings.Contains(line, askMark) {
 		t.Fatalf("보일 수 없는 새 쪽이 붙었습니다:\n%s", got.Text)
 	}
@@ -155,7 +155,7 @@ func TestSessionStart_자동_대체_알림은_범위마다_자기_세션이_한_
 	oldB, nwB := replaceIn(t, s, otherHere, "시험 명령")
 	later(s, time.Minute)
 	oldA, nwA := replaceIn(t, s, here, "빌드 명령")
-	cfg := config.Default()
+	cfg := autoModeOff()
 	a := SessionBundleWith(s, cfg, here, "claude", "A1", nil).Text
 	if !strings.Contains(a, "「"+oldA.Title+"」 → 「"+nwA.Title+"」") || strings.Contains(a, oldB.Title) || strings.Contains(a, nwB.Title) {
 		t.Fatalf("A 프로젝트 세션:\n%s", a)
