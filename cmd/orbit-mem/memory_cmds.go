@@ -198,7 +198,7 @@ func cmdHook(a *app, args []string) error {
 	}
 	hooks.Runner{
 		Service: hostServiceWith(func() (config.Config, error) { return cfg, nil }, launcherHuman),
-		Options: host.Options{At: at},
+		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion)},
 		// 세션 묶음의 판·새 판·호스트 기억 안내 줄(호스트 기억은 훅 입력의 날 cwd로 본다). 묶음을 새로 만들 때만
 		// 불리고 묶음과 함께 저장된다(설계 보완 T-20). 재개는 묶음 안 기억이 현재 값이 아니게 됐을 때만 다시 만든다.
 		Notes: func(ev hooks.Event, plan hooks.Plan) []string {
@@ -215,6 +215,15 @@ func cmdHook(a *app, args []string) error {
 		},
 	}.Run(adapter, ev, in, a.stdout)
 	return nil
+}
+
+// cleanupAgentAllowed says whether the hook may tell a session to start the cleanup agent (계획 D4, 명세 L-3): the
+// host is Claude Code, the only host whose plugin carries it, and the plugin version the hook was called with
+// (--plugin-version, which every plugin hook already carries; there is no new flag, as an older binary drops a
+// hook that has a flag it does not know) is one that carries the agent. The Codex hook carries the same flag, so
+// the version alone would let a Codex session take a lock nothing could use.
+func cleanupAgentAllowed(hostName, pluginVersion string) bool {
+	return hostName == claudecode.Host && version.PluginCarriesLearnAgent(pluginVersion)
 }
 
 // hookDeadline is how long a hook waits for its input to end before it gives up without output.
@@ -554,6 +563,12 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoMode = b
+	case "autoLearn":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return i18n.Errorf("cli.config.err.bool", key, val)
+		}
+		cfg.AutoLearn = b
 	case "hostMemory":
 		cfg.HostMemory = val
 	case "recallChars", "ledgerWindowDays", "confirmSeenDays", "confirmFollowedVerified", "correctionRepeatSessions", "candidateExpiryDays", "taskRecallMinWords":
@@ -585,7 +600,7 @@ func cmdConfig(a *app, args []string) error {
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
 			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

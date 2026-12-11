@@ -79,6 +79,8 @@
 
 서브에이전트에게 일을 맡기는 도구 직전의 `tool-context`에 `task`(위임 글)와 `agentKind`(서브에이전트 종류)를 실으면, 결과는 `task`가 없을 때와 같고(그 도구에 걸린 기억) 위임 글의 앞 2,000자를 세션 상태에 적는다(`tool-context-delegation`). 서브에이전트가 시작할 때의 `context`(`audience` `subagent`)는 `task`가 없으면 같은 `session`·같은 `agentKind`에서 먼저 적힌, 아직 다른 `agent`가 가져가지 않은 위임 글을 가져가 그 글로 묶음을 만든다(`context-subagent-delegated`). 같은 `agent`가 다시 부르면 가져간 글을 다시 쓴다. `task`가 있으면 그 글을 쓰고 적힌 위임 글은 건드리지 않는다(`context-subagent-task`). 짝이 없으면 상시 핵심 제목 줄만이다(`context-subagent`). `reset`·`session-end`는 그 세션의 위임 글을 지운다. 묶음은 위임 회상(2,400자 이하) 뒤 상시 핵심 제목 줄(600자 이하)이고 `budget.limit`은 3,000이다.
 
+선택 칸 `agentType`은 서브에이전트 안에서 도는 호스트 훅(도구 직전)의 에이전트 종류다(`agent`와 함께 온다). 일을 맡길 대상을 가리키는 `agentKind`와 다른 칸이고, 메인 세션의 요청에는 없다. `agentType`이 정리 에이전트(`orbit-mem:cleanup`, 앞뒤 공백·대소문자 무시)이면 `tool-context`는 `skipped: "cleanup-agent"`로 빈 문맥을 낸다. `context`(`audience` `subagent`)도 `agentKind`가 정리 에이전트이면 같다. 그 밖의 서브에이전트에서 낸 주입 사건에는 에이전트 종류가 `agentType`으로 남는다.
+
 ## 도구 입력
 
 `tool-context`의 `toolInput`은 계약 1의 선택 칸이다(계약 버전은 그대로 1이다). 부르려는 도구 입력의 글 하나로, Bash면 명령, Edit·Read·Write면 `file_path`, 그 밖의 도구면 입력 객체의 문자열 값을 적힌 차례로 빈칸 하나로 이어 붙인 것이고, 앞뒤 빈칸을 떼고 2,000자에서 자른다. 줄 수 없으면 칸을 빼거나 빈 문자열로 둔다. 그러면 결과는 이 칸이 없던 때와 같다(도구 이름만으로 판정).

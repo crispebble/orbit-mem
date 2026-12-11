@@ -128,6 +128,9 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 	case hook.PreTool:
 		req.Tool = in.ToolName // 도구 입력은 바꾸지 않고 읽기만 한다
 		req.ToolInput = host.ToolInputText(in.ToolName, in.ToolInput)
+		if t := strings.TrimSpace(in.AgentType); in.AgentID != "" && t != "" { // 서브에이전트 안에서 도는 훅: 그 에이전트의 종류(위임 대상 agentKind와 다른 칸). 종류를 주지 않으면 비운다
+			req.AgentType = t
+		}
 		delegate(&req, in)
 		return []hook.Step{{Op: host.OpToolContext, Request: req}}
 	case hook.SubagentStart: // 입력에 위임 글이 없다: 같은 세션·같은 종류의 먼저 온 위임 글과 짝을 맞춘다(host)

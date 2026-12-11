@@ -110,6 +110,9 @@ func (Adapter) Plan(ev hook.Event, b []byte) hook.Plan {
 	case hook.PreTool:
 		req.Tool = in.ToolName
 		req.ToolInput = host.ToolInputText(in.ToolName, in.ToolInput)
+		if t := strings.TrimSpace(in.AgentType); in.AgentID != "" && t != "" { // 서브에이전트 안에서 도는 훅: 그 에이전트의 종류(위임 대상 agentKind와 다른 칸). 종류를 주지 않으면 비운다
+			req.AgentType = t
+		}
 		delegate(&req, in)
 		steps = []hook.Step{{Op: host.OpToolContext, Request: req}}
 	case hook.SubagentStart: // 서브에이전트 훅의 session_id는 부모 세션이다: 같은 세션·같은 종류의 위임 글과 짝을 맞춘다(host)
