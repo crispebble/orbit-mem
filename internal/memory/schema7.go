@@ -18,6 +18,10 @@ import "time"
 //   - learn_runs: 배우는 정리 한 번(표 ticket_hash로 가리킨다)의 상태와 시각, 센 수(counts, JSON).
 //   - learn_applied: 정리가 이미 반영한 항목. item_key는 세션·종류·대상·인용 해시로 만들어 표와 무관하게 유일하다:
 //     만료된 표 뒤의 다음 표가 같은 교정·판정을 다시 세지 않는다.
+//   - 배우는 정리의 잠금 표와 항목 상한을 위해 이어 붙인 칸(T6): addColumns가 learn_runs에 host·since_at·expires_at·
+//     items·cutoff_at을, learn_applied에 applied_at을
+//     뒤에 붙이고, learnSchemaTx(learn.go)가 learn_runs_ticket(ticket_hash 유일)과 learn_runs_live(살아 있는 줄 하나뿐인
+//     부분 유일 색인)를 만든다. 이미 7인 DB도 다음 열기에 같은 모양이 된다. 판 번호는 그대로 7이다.
 //
 // 이 판의 모양은 schema7_test.go의 TestSchema7_표와_칸의_모양이_D1과_같다가 굳힌다.
 const schema7 = `
