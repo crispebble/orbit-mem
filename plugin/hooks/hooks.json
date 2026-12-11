@@ -9,6 +9,16 @@
             "type": "command"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "p=$(command -v orbit-mem 2>/dev/null) || p=\"$HOME/.local/bin/orbit-mem\"; if [ -x \"$p\" ]; then \"$p\" hook agent-gate --host claude --plugin-version 0.20.0; fi",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": "Agent|Task"
       }
     ],
     "SessionEnd": [
@@ -32,6 +42,17 @@
           }
         ],
         "matcher": "startup|resume|clear|compact|fork"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "p=$(command -v orbit-mem 2>/dev/null) || p=\"$HOME/.local/bin/orbit-mem\"; if [ -x \"$p\" ]; then \"$p\" hook stop --host claude --plugin-version 0.20.0; fi",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
       }
     ],
     "SubagentStart": [

@@ -3,8 +3,38 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
+
+// TranscriptChildren gives the sessions of host whose cursor says they carry on from parent by one of vias
+// (TranscriptCursor.ParentVia), in session order. It is how a reader follows a conversation whose session id
+// changed while a process that knows only the old id kept running. It writes nothing.
+func (s *Store) TranscriptChildren(host, parent string, vias []string) ([]string, error) {
+	if parent == "" || len(vias) == 0 {
+		return nil, nil
+	}
+	q := `SELECT session FROM transcript_cursors WHERE host=? AND parent_session=? AND parent_via IN (?` +
+		strings.Repeat(",?", len(vias)-1) + `) ORDER BY session`
+	args := []any{host, parent}
+	for _, v := range vias {
+		args = append(args, v)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var session string
+		if err := rows.Scan(&session); err != nil {
+			return nil, err
+		}
+		out = append(out, session)
+	}
+	return out, rows.Err()
+}
 
 // 대화 기록의 읽은 위치(계획 · 묻지 않고 알아서 하는 기억 관리 D2, 표 transcript_cursors는 스키마 7). 호스트가 남긴 대화
 // 기록 파일에서 사람의 말을 읽는 쪽(internal/transcript)이 세션마다 어디까지 읽었는지를 여기 둔다. 이 패키지는 기록의

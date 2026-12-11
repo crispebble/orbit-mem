@@ -131,8 +131,28 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 		return []hook.Step{{Op: host.OpContext, Request: req}}
 	case hook.SessionEnd:
 		return []hook.Step{{Op: host.OpSessionEnd, Request: req}}
+	case hook.Stop: // 턴 끝: 작업 도중 보낸 글은 이때 기록에 있다(요청 훅 때는 아직 없다). 출력은 없다
+		req.Trail = in.TranscriptPath
+		return []hook.Step{{Op: host.OpTrail, Request: req}}
+	case hook.AgentGate:
+		return gateSteps(req, in)
 	}
 	return nil
+}
+
+// gateSteps are the gate op of an agent-starting tool call: the agent type exactly as the call names it (no
+// default: a call that names none is not the cleanup agent) and the prompt as the task the ticket is looked for
+// in. Another tool or an input that cannot be read has no step, so the hook prints nothing.
+func gateSteps(req host.Request, in input) []hook.Step {
+	if !slices.Contains(delegationTools, in.ToolName) {
+		return nil
+	}
+	var d delegation
+	if json.Unmarshal(in.ToolInput, &d) != nil {
+		return nil
+	}
+	req.AgentKind, req.Task = d.SubagentType, d.Prompt
+	return []hook.Step{{Op: host.OpGate, Request: req}}
 }
 
 // names are Claude Code's hook event names.
@@ -142,6 +162,22 @@ var names = map[hook.Event]string{
 	hook.PreTool:       "PreToolUse",
 	hook.SubagentStart: "SubagentStart",
 	hook.SessionEnd:    "SessionEnd",
+	hook.Stop:          "Stop",
+	hook.AgentGate:     "PreToolUse",
+}
+
+// allowReason is the reason Claude Code shows with a hook's allowance. It names no ticket.
+const allowReason = "orbit-mem cleanup agent with a live orbit-mem lock ticket"
+
+// Allow is the PreToolUse output that lets the tool call run without the permission check (permissionDecision
+// allow; measured: Claude Code's auto mode classifier let such a call through). Only AgentGate allows.
+func (a Adapter) Allow(ev hook.Event) string {
+	if ev != hook.AgentGate {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": names[ev],
+		"permissionDecision": "allow", "permissionDecisionReason": allowReason}})
+	return string(b)
 }
 
 // Output is the hookSpecificOutput Claude Code reads; an empty context prints nothing.

@@ -1,0 +1,6 @@
+{
+  "trail.quote.excerpts_not_found": "사용자 말로 인정하지 않았습니다: 발췌 %d개 가운데 %d개가 최근 %d일의 사용자 발언 기록에 없어 출처를 session(AI가 대화에서 배운 것)으로 바꿔 후보로 저장했습니다. 없는 발췌: %s",
+  "trail.user_quote.not_found": "userQuote를 사용자 말로 쓰지 않았습니다: 최근 %d일의 사용자 발언 기록에 없습니다. 사용자가 한 말 그대로를 주세요",
+  "trail.user_quote.unchecked": "userQuote 대조 못 함: 최근 %d일의 사용자 발언 기록이 없어 확인하지 않고 받았습니다",
+  "trail.user_quote.error": "userQuote를 사용자 말로 쓰지 않았습니다: 사용자 발언 기록과 대조하다 오류가 났습니다. 다시 해 보세요"
+}

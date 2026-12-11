@@ -1,0 +1,6 @@
+{
+  "trail.quote.excerpts_not_found": "Not taken as the user's words: of %d excerpts, %d are not in the user's utterances of the last %d days, so the source became session (learned by the AI) and the memory was saved as a candidate. Excerpts not found: %s",
+  "trail.user_quote.not_found": "userQuote was not used as the user's words: it is not in the user's utterances of the last %d days. Give the user's exact words",
+  "trail.user_quote.unchecked": "userQuote not checked: no user utterances of the last %d days are recorded, so it was taken unchecked",
+  "trail.user_quote.error": "userQuote was not used as the user's words: checking it against the user's utterances failed. Try again"
+}

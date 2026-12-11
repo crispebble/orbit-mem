@@ -982,7 +982,7 @@ func TestDecode_계약과_사용법(t *testing.T) {
 			t.Fatalf("%v = %v", f, err)
 		}
 	}
-	if !slices.Equal(host.Ops, []string{"version", "context", "recall", "tool-context", "call", "delivered", "reset", "session-end"}) {
+	if !slices.Equal(host.Ops, []string{"version", "context", "recall", "tool-context", "call", "delivered", "reset", "session-end", "trail", "gate"}) {
 		t.Fatalf("ops = %v", host.Ops)
 	}
 	// 설정의 시간 한도 표는 op 표와 같다.

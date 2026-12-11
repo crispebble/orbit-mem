@@ -95,37 +95,50 @@ func checkHooks(t *testing.T, files Files, path, host, version string) {
 		events = append(events, e)
 	}
 	slices.Sort(events)
-	// 서브에이전트 시작 훅은 두 호스트 모두에 건다(설계 11절: Codex 공식 훅 문서에 SubagentStart가 있다).
+	// 서브에이전트 시작 훅은 두 호스트 모두에 건다(설계 11절: Codex 공식 훅 문서에 SubagentStart가 있다). 턴 끝(Stop) 훅과
+	// 정리 에이전트 허용 훅은 Claude Code에만 건다(계획 T3: 대화 기록 꼴과 허용 출력 꼴을 아는 것은 Claude Code뿐이다).
 	want := []string{"PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "UserPromptSubmit"}
+	if host == "claude" {
+		want = []string{"PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStart", "UserPromptSubmit"}
+	}
 	if !slices.Equal(events, want) {
 		t.Fatalf("%s 훅 %v", path, events)
 	}
-	// 글자 상한(inject.Max*Runes) × 2 토큰: 한글은 글자당 토큰이 1을 넘을 수 있어 상한을 지키는 글이 잘리지 않게 한다.
-	for e, want := range map[string]struct {
+	type hookWant struct {
 		name    string
 		timeout int
-		limit   int // Codex additionalContextLimit(토큰), 0이면 칸이 없다
-	}{"SessionStart": {"session-start", 10, 12000}, "UserPromptSubmit": {"prompt", 5, 5000}, "PreToolUse": {"pre-tool", 5, 5000},
-		"SubagentStart": {"subagent-start", 5, 6000}, "SessionEnd": {"session-end", 3, 0}} {
+		limit   int    // Codex additionalContextLimit(토큰), 0이면 칸이 없다
+		matcher string // 그룹의 matcher
+	}
+	// 글자 상한(inject.Max*Runes) × 2 토큰: 한글은 글자당 토큰이 1을 넘을 수 있어 상한을 지키는 글이 잘리지 않게 한다.
+	wants := map[string][]hookWant{"SessionStart": {{"session-start", 10, 12000, "startup|resume|clear|compact|fork"}}, "UserPromptSubmit": {{"prompt", 5, 5000, ""}},
+		"PreToolUse": {{"pre-tool", 5, 5000, ""}}, "SubagentStart": {{"subagent-start", 5, 6000, ""}}, "SessionEnd": {{"session-end", 3, 0, ""}}}
+	if host == "claude" {
+		wants["PreToolUse"] = append(wants["PreToolUse"], hookWant{"agent-gate", 5, 0, "Agent|Task"})
+		wants["Stop"] = []hookWant{{"stop", 5, 0, ""}}
+	}
+	for e, ws := range wants {
 		g := h.Hooks[e]
-		if len(g) != 1 || len(g[0].Hooks) != 1 {
+		if len(g) != len(ws) {
 			t.Fatalf("%s %s: %+v", path, e, g)
 		}
-		hk := g[0].Hooks[0]
-		call := `"$p" hook ` + want.name + " --host " + host + " --plugin-version " + version
-		if hk.Type != "command" || hk.Timeout != want.timeout || hk.Async || !strings.Contains(hk.Command, call) || !strings.HasPrefix(hk.Command, "p=$(command -v orbit-mem ") {
-			t.Errorf("%s %s: %+v", path, e, hk)
-		}
-		if host == "codex" && want.limit > 0 {
-			if hk.ContextLimit == nil || *hk.ContextLimit != want.limit {
-				t.Errorf("%s %s: additionalContextLimit %v (want %d)", path, e, hk.ContextLimit, want.limit)
+		for i, want := range ws {
+			if len(g[i].Hooks) != 1 || g[i].Matcher != want.matcher {
+				t.Fatalf("%s %s[%d]: %+v", path, e, i, g[i])
 			}
-		} else if hk.ContextLimit != nil {
-			t.Errorf("%s %s: additionalContextLimit %d (이 호스트·사건에는 칸이 없다)", path, e, *hk.ContextLimit)
+			hk := g[i].Hooks[0]
+			call := `"$p" hook ` + want.name + " --host " + host + " --plugin-version " + version
+			if hk.Type != "command" || hk.Timeout != want.timeout || hk.Async || !strings.Contains(hk.Command, call) || !strings.HasPrefix(hk.Command, "p=$(command -v orbit-mem ") {
+				t.Errorf("%s %s: %+v", path, e, hk)
+			}
+			if host == "codex" && want.limit > 0 {
+				if hk.ContextLimit == nil || *hk.ContextLimit != want.limit {
+					t.Errorf("%s %s: additionalContextLimit %v (want %d)", path, e, hk.ContextLimit, want.limit)
+				}
+			} else if hk.ContextLimit != nil {
+				t.Errorf("%s %s: additionalContextLimit %d (이 호스트·사건에는 칸이 없다)", path, e, *hk.ContextLimit)
+			}
 		}
-	}
-	if h.Hooks["SessionStart"][0].Matcher != "startup|resume|clear|compact|fork" || h.Hooks["UserPromptSubmit"][0].Matcher != "" || h.Hooks["PreToolUse"][0].Matcher != "" {
-		t.Errorf("%s matcher %+v", path, h.Hooks)
 	}
 }
 

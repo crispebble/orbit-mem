@@ -37,7 +37,7 @@ func TestHostV1_짝_파일을_모두_읽고_이름이_겹치지_않는다(t *tes
 	}
 }
 
-func TestHostV1_op_여덟을_모두_덮는다(t *testing.T) {
+func TestHostV1_op_열을_모두_덮는다(t *testing.T) {
 	pairs, err := HostV1()
 	if err != nil {
 		t.Fatal(err)

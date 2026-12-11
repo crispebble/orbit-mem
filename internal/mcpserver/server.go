@@ -75,6 +75,13 @@ type Options struct {
 	// own run id; Tools.Call takes the request's session. Empty is a session not known (E-1). With the run id,
 	// a server started again in the same conversation counts as another session (only the day condition holds).
 	Session string
+	// Host is the host whose conversation this connection serves (the key the hooks keep its record's cursor
+	// under), set by the assembly point only when the host gave the conversation's session id (Session is then
+	// the host's). Empty: the conversation is not known and a quote that is not found is never caught up with.
+	Host string
+	// Transcript catches up with the conversation's record when a quote or a userQuote is not found (heard.go).
+	// nil: no catch-up.
+	Transcript Transcript
 }
 
 // checkMins are the scores of memory_save's judgment now: the threshold of its similar memories and the floor
@@ -177,7 +184,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			}
 			return map[string]any{"requested": len(in.IDs), "results": len(out.Items), "ids": ids}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 규칙·결정은 topic, 규칙은 appliesTo 필수, 본문 1,000자 이하. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 similar를 보고 choices 하나를 resolve로 주어 다시 부른다. 저장됐어도 near가 같은 주장이면 하나만 남긴다.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 similar를 보고 choices 하나를 resolve로 주어 다시 부른다. 저장됐어도 near가 같은 주장이면 하나만 남긴다.", Annotations: writeHints(false, false)},
 		track(h, "memory_save", h.save, func(in SaveIn, out SaveOut) map[string]any {
 			return saveData(in, out)
 		}))
@@ -251,6 +258,8 @@ type ForgetOut struct {
 	Forgotten []string `json:"forgotten"`
 	Touched   []string `json:"touched,omitempty"`
 	Note      string   `json:"note"`
+	// Warnings are what the check of the userQuote left to know (heard.go).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // forgetNote tells the AI what forgetting leaves behind, so it does not claim the text is gone everywhere.
@@ -260,12 +269,13 @@ const forgetNote = "백업 사본과, 다른 기억에 나눠지거나 복사된
 // forget forgets the memories for good through Store.Forget, which checks the id count, who writes
 // and the words. Every store error becomes a tool error; a missing id is named in its text.
 func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn) (*mcp.CallToolResult, ForgetOut, error) {
-	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(in.UserQuote, "")})
+	quote, notes := h.userWords(in.UserQuote) // 지우라는 말도 발언 기록과 대조한 것만 쓴다(V-8)
+	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, "")})
 	if err != nil {
-		r, _ := toolError(err)
+		r, _ := toolError(withNotes(err, notes))
 		return r, ForgetOut{}, nil
 	}
-	return nil, ForgetOut{Forgotten: res.Forgotten, Touched: res.Touched, Note: forgetNote}, nil
+	return nil, ForgetOut{Forgotten: res.Forgotten, Touched: res.Touched, Note: forgetNote, Warnings: notes}, nil
 }
 
 // FindIn is memory_find's input.
@@ -473,7 +483,11 @@ type SourceIn struct {
 	Kind    string `json:"kind" jsonschema:"quote(사용자 말)·file·command·session·host_memory·verification·work"`
 	Ref     string `json:"ref,omitempty" jsonschema:"절대경로·명령·세션 id"`
 	Excerpt string `json:"excerpt,omitempty" jsonschema:"quote면 그 말 그대로"`
-	Trust   string `json:"trust,omitempty" jsonschema:"untrusted(웹·도구 출력)·system으로만 낮춤"`
+	// Excerpts are more of the user's words for a quote source (V-7): each is checked, and only when all of them
+	// are found is the source the user's words.
+	// The schema gives it no description (tools/list stays within its size): the name and the answer's notice say it.
+	Excerpts []string `json:"excerpts,omitempty"`
+	Trust    string   `json:"trust,omitempty" jsonschema:"untrusted(웹·도구 출력)·system으로만 낮춤"`
 }
 
 // SaveIn is memory_save's input.
@@ -699,31 +713,50 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 
 // checkQuote checks a quote source against what the user said (S-4) and says whether it may count as the
 // user's checked words (memory.SaveInput.QuoteMatched), with what the caller should know. A source that is
-// not a quote is left alone. A save by a person's own channel (TrustLimit owner) is not checked: the person
-// wrote it. An excerpt not found in the user's recorded utterances is not taken as the user's words: src
-// becomes a session source, so the memory is saved as an AI's candidate; a check that fails does the same,
-// with its own notice (closed: a failure never lets a quote through). Only without utterances to compare
-// with (a host that does not record them) does the quote stay as it was, unchecked. The time is when the
-// user said it (memory.SaveInput.QuoteAt): the matched utterance's record time, or now for a person.
-func (h handlers) checkQuote(src *memory.Source) (bool, int64, []string) {
+// not a quote is left alone. Its excerpts are its excerpt and more (V-7): each is checked (heard, which catches
+// up with the conversation's record once when one is not found, V-5), and the source keeps them one per line.
+// A save by a person's own channel (TrustLimit owner) is not checked: the person wrote it. Unless every excerpt
+// is found in the user's recorded utterances, the quote is not taken as the user's words: src becomes a session
+// source, so the memory is saved as an AI's candidate, and the answer names the excerpts not found; a check that
+// fails does the same, with its own notice (closed: a failure never lets a quote through). Only without
+// utterances to compare with (a host that does not record them) does the quote stay as it was, unchecked. The
+// time is when the user said it (memory.SaveInput.QuoteAt): the latest matched utterance's record time, or now
+// for a person.
+func (h handlers) checkQuote(src *memory.Source, more []string) (bool, int64, []string) {
 	if src.Kind != memory.SourceQuote {
 		return false, 0, nil
 	}
+	texts := quoteTexts(src.Excerpt, more)
+	src.Excerpt = strings.Join(texts, "\n")
 	if h.o.TrustLimit == memory.TrustOwner {
 		return true, h.s.Now().UnixMilli(), nil
 	}
-	m, at, err := h.s.MatchQuote("", "", src.Excerpt)
-	switch {
-	case err != nil:
+	ms, at, err := h.heard(texts)
+	if err != nil {
 		src.Kind = memory.SourceSession
 		return false, 0, []string{i18n.T("memory.save.quote_error")}
-	case m == memory.QuoteMatched:
-		return true, at, nil
-	case m == memory.QuoteNotFound:
+	}
+	var missing []string
+	unchecked := false
+	for i, m := range ms {
+		switch m {
+		case memory.QuoteNotFound:
+			missing = append(missing, texts[i])
+		case memory.QuoteUnchecked:
+			unchecked = true
+		}
+	}
+	switch {
+	case len(missing) > 0 && len(texts) == 1:
 		src.Kind = memory.SourceSession
 		return false, 0, []string{i18n.T("memory.save.quote_not_found", memory.UtteranceDays)}
+	case len(missing) > 0:
+		src.Kind = memory.SourceSession
+		return false, 0, []string{i18n.T("trail.quote.excerpts_not_found", len(texts), len(missing), memory.UtteranceDays, clipped(missing))}
+	case unchecked:
+		return false, 0, []string{i18n.T("memory.save.quote_unchecked", memory.UtteranceDays)}
 	}
-	return false, 0, []string{i18n.T("memory.save.quote_unchecked", memory.UtteranceDays)}
+	return true, at, nil
 }
 
 // checkRuleApplies refuses a rule saved without saying whom it applies to (S3-R3): a person's way of
@@ -756,8 +789,12 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
-	if in.Source.Kind == memory.SourceQuote && strings.TrimSpace(in.Source.Excerpt) == "" {
+	if in.Source.Kind == memory.SourceQuote && len(quoteTexts(in.Source.Excerpt, in.Source.Excerpts)) == 0 {
 		r, _ := toolError(fmt.Errorf("quote 출처에는 사용자 말 그대로(excerpt)가 필요합니다"))
+		return r, SaveOut{}, nil
+	}
+	if len(in.Source.Excerpts) > 0 && in.Source.Kind != memory.SourceQuote || len(in.Source.Excerpts) > maxExcerpts {
+		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
 		return r, SaveOut{}, nil
 	}
 	if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
@@ -787,7 +824,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	// 사용자 말 대조(S-4)는 Screen보다 먼저 한다: Screen은 사용자 말 출처를 달리 다룬다(진행 상황 거부를 면하고 발췌를
 	// 치환하지 않는다). 기록에 없어 session으로 낮춘 출처는 AI 출처로 걸러야 한다.
 	var quoteWarns []string
-	si.QuoteMatched, si.QuoteAt, quoteWarns = h.checkQuote(&si.Source)
+	si.QuoteMatched, si.QuoteAt, quoteWarns = h.checkQuote(&si.Source, in.Source.Excerpts)
 	warns = append(warns, quoteWarns...)
 	// 재검토 주기는 3,650일까지 받지만, 사람이 아니고 사용자 말 출처도 아닌 저장이 길게 주면 재검토 후보 표시를 10년 미룰 수 있다
 	// (L-1): 365일로 자르고 알린다. 사용자 말 저장과 사람 통로는 상한 그대로다.
@@ -1229,6 +1266,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		return nil, MemoryOut{Memory: m}, nil
 	}
+	// 사용자 말(userQuote)은 발언 기록과 대조한 것만 쓴다(V-8): 기록에 없으면 빈 말로 고치므로, 사용자 말이 있어야 하는
+	// 변경(사용자 말 기억 고치기, 후보 확정)은 저장소가 거절한다.
+	quote, notes := h.userWords(in.UserQuote)
 	before, _ := h.s.Get(in.ID)
 	if in.ExpectedVersion != 0 && before.ID != "" && before.Version != in.ExpectedVersion {
 		r, _ := toolError(memory.ErrVersionConflict)
@@ -1243,7 +1283,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			}
 		}
 		u := memory.UpdateInput{ID: in.ID, ExpectedVersion: in.ExpectedVersion, Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Tools: in.Tools, Aliases: in.Aliases, Reason: in.Reason, Action: in.Action,
-			Who: h.o.who(in.UserQuote, "")}
+			Who: h.o.who(quote, "")}
 		if in.Body != nil || in.Kind != nil { // 고친 뒤의 종류·본문으로 본다
 			if cur, gerr := h.s.Get(in.ID); gerr == nil {
 				kind, body := cur.Kind, cur.Body
@@ -1281,17 +1321,17 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		m, err = h.s.Update(u)
 	case "reviewed":
-		m, err = h.s.Reviewed(in.ID, h.o.who(in.UserQuote, ""))
+		m, err = h.s.Reviewed(in.ID, h.o.who(quote, ""))
 	case "pin":
-		m, err = h.s.Pin(in.ID, h.o.who(in.UserQuote, ""))
+		m, err = h.s.Pin(in.ID, h.o.who(quote, ""))
 	case "unpin":
-		m, err = h.s.Unpin(in.ID, h.o.who(in.UserQuote, ""))
+		m, err = h.s.Unpin(in.ID, h.o.who(quote, ""))
 	case "supersede":
 		if in.SupersededBy == "" {
 			err = fmt.Errorf("supersede에는 supersededBy가 필요합니다")
 			break
 		}
-		m, err = h.s.SupersedeAs(in.ID, in.SupersededBy, in.Reason, h.o.who(in.UserQuote, ""))
+		m, err = h.s.SupersedeAs(in.ID, in.SupersededBy, in.Reason, h.o.who(quote, ""))
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
@@ -1299,9 +1339,10 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		m, err = h.applyLinks(in.ID, in.Link, in.Unlink)
 	}
 	if err != nil {
-		r, _ := toolError(err)
+		r, _ := toolError(withNotes(err, notes))
 		return r, MemoryOut{}, nil
 	}
+	warns = append(warns, notes...)
 	moved := before.ID != "" && (m.Scope != before.Scope || m.Project != before.Project)
 	if before.Pinned && !m.Pinned && in.Action != "unpin" {
 		why := "이 변경으로 확정된 user·제품 기억이 아니게 됐거나 핵심 한도(user 3,000자·제품마다 2,000자)를 넘었습니다"
@@ -1316,7 +1357,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if reason == "" {
 			reason = "memory_update로 적용 대상 옮김"
 		}
-		if lid, lerr := h.s.RecordEdit(before, fmt.Sprintf("적용 대상 옮김: %s → %s", place.AppliesTo(before.Scope), place.AppliesTo(m.Scope)), reason, h.o.who(in.UserQuote, "")); lerr != nil {
+		if lid, lerr := h.s.RecordEdit(before, fmt.Sprintf("적용 대상 옮김: %s → %s", place.AppliesTo(before.Scope), place.AppliesTo(m.Scope)), reason, h.o.who(quote, "")); lerr != nil {
 			warns = append(warns, "원장 기록 실패: "+lerr.Error())
 		} else {
 			warns = append(warns, "원장 "+lid+"에 남김(되돌리기: orbit-mem audit revert "+lid+")")
@@ -1398,9 +1439,17 @@ type DecideOut struct {
 	memory.DecideResult
 	Decided []memory.DecideResult `json:"decided,omitempty"`
 	Failed  []memory.BatchFailure `json:"failed,omitempty"`
+	// Warnings are what the check of the userQuote left to know (heard.go).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn) (*mcp.CallToolResult, DecideOut, error) {
+	// userQuote는 발언 기록과 대조한 것만 사용자 말로 쓴다(V-8, memory_update와 같은 대조).
+	quote, notes := "", []string(nil)
+	if strings.TrimSpace(in.UserQuote) != "" {
+		quote, notes = h.userWords(in.UserQuote)
+	}
+	in.UserQuote = quote
 	if in.Decision == "revert" || in.Decision == "dismiss" {
 		ids := in.IDs
 		if in.ID != "" {
@@ -1415,7 +1464,7 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 			res, err := h.auditDecide(id, in.Decision, in.Note, in.UserQuote)
 			if err != nil {
 				if len(ids) == 1 {
-					r, _ := toolError(err)
+					r, _ := toolError(withNotes(err, notes))
 					return r, DecideOut{}, nil
 				}
 				out.Failed = append(out.Failed, memory.BatchFailure{ID: id, Error: err.Error()})
@@ -1426,6 +1475,7 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 		if len(ids) == 1 {
 			out.DecideResult, out.Decided = out.Decided[0], nil
 		}
+		out.Warnings = notes
 		return nil, out, nil
 	}
 	if len(in.IDs) > 0 {
@@ -1460,22 +1510,25 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 		for _, f := range b.Failed {
 			msg += "\n- " + f.ID + ": " + f.Error
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, DecideOut{Decided: b.Decided, Failed: b.Failed}, nil
+		for _, n := range notes {
+			msg += "\n" + n
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, DecideOut{Decided: b.Decided, Failed: b.Failed, Warnings: notes}, nil
 	}
 	if in.ID == "" {
 		r, _ := toolError(fmt.Errorf("%w: id나 ids가 필요합니다", memory.ErrInvalid))
 		return r, DecideOut{}, nil
 	}
 	if err := h.needsWords(in.ID, in.UserQuote); err != nil {
-		r, _ := toolError(err)
+		r, _ := toolError(withNotes(err, notes))
 		return r, DecideOut{}, nil
 	}
 	res, err := h.s.Decide(memory.DecideInput{ID: in.ID, Decision: in.Decision, Title: in.Title, Body: in.Body, Note: in.Note, Who: h.o.who(in.UserQuote, "")})
 	if err != nil {
-		r, _ := toolError(err)
+		r, _ := toolError(withNotes(err, notes))
 		return r, DecideOut{}, nil
 	}
-	return nil, DecideOut{DecideResult: res}, nil
+	return nil, DecideOut{DecideResult: res, Warnings: notes}, nil
 }
 
 // auditDecide settles one audit item: revert an automatic change (by its

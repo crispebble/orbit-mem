@@ -58,6 +58,10 @@ func (c *call) compute(op string) (any, *Error) {
 		return c.reset()
 	case OpSessionEnd:
 		return c.sessionEnd()
+	case OpTrail:
+		return c.trail()
+	case OpGate:
+		return c.gate()
 	}
 	return nil, fail(CodeUsage)
 }

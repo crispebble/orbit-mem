@@ -239,7 +239,8 @@ func TestUpdateCheck_기본은_켜짐이고_옛_설정도_켜짐이다(t *testin
 // 비어 있으면 설계 표의 기본값이고, 저장할 때 기본값을 파일에 쓰지 않는다.
 func TestHostTimeout_기본값과_설정값(t *testing.T) {
 	want := map[string]time.Duration{"version": 500 * time.Millisecond, "context": 1500 * time.Millisecond, "recall": time.Second,
-		"tool-context": 500 * time.Millisecond, "call": 5 * time.Second, "delivered": 500 * time.Millisecond, "reset": 500 * time.Millisecond, "session-end": 500 * time.Millisecond}
+		"tool-context": 500 * time.Millisecond, "call": 5 * time.Second, "delivered": 500 * time.Millisecond, "reset": 500 * time.Millisecond, "session-end": 500 * time.Millisecond,
+		"trail": time.Second, "gate": 500 * time.Millisecond}
 	c := Default()
 	for op, d := range want {
 		if got := c.HostTimeout(op); got != d {

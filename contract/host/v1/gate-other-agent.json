@@ -1,0 +1,19 @@
+{
+  "name": "gate-other-agent",
+  "op": "gate",
+  "setup": {
+    "db": "none"
+  },
+  "input": {
+    "contract": 1,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "agentKind": "orbit-mem:cleanup2",
+    "task": "잠금 표: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  "exit": 0,
+  "output": {
+    "allow": false
+  }
+}

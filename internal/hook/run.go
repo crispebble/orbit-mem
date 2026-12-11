@@ -47,6 +47,14 @@ func (r Runner) Run(a Adapter, ev Event, input []byte, w io.Writer) {
 			if !last {
 				return
 			}
+			if g, ok := out.(host.Gate); ok { // 허용만 낸다. 허용하지 않으면 결정 없이 끝난다
+				if al, ok := a.(Allower); ok && g.Allow {
+					if s := al.Allow(ev); s != "" {
+						fmt.Fprintln(w, s)
+					}
+				}
+				return
+			}
 			res, ok := out.(host.Recall)
 			if !ok || res.Skipped != "" { // 읽지 못하는 DB(없음·새 판·옛 판)나 사람 요청이 아님: 빈 문맥
 				return
