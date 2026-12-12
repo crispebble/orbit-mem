@@ -14,7 +14,13 @@ import (
 // 패키지는 대화 기록을 읽지 않는다. 재료는 응답으로만 나가고 DB에는 쓰지 않는다(발화 원문을 남기지 않는다).
 
 // LearnMaterialMaxRunes is the most characters the material's JSON has: past it the oldest sessions are left out.
-const LearnMaterialMaxRunes = 60000
+//
+// The host saves a tool response longer than about 50,000 characters to a file and replaces the result with a
+// notice, and the cleanup agent has no tool that opens a file, so it would never read the material. Measured
+// on the host: a response of 49,197 characters came through and one of 55,090 did not (characters, not bytes
+// or tokens, are the edge). The response is this material plus the JSON around it, and the handler holds the
+// whole response to 45,000 characters, so the limit sits well under the edge.
+const LearnMaterialMaxRunes = 40000
 
 const (
 	// learnTopiclessLimit is how many memories without a topic the material lists, most recently changed first.
@@ -153,11 +159,17 @@ func (s *Store) LearnMaterial(ticket string, o LearnOptions) (LearnMaterial, err
 
 // fit leaves out the oldest sessions, then the tail of the topicless and duplicate lists, until the JSON is
 // at most LearnMaterialMaxRunes characters with Runes filled in, and sets Runes to that length.
-func (m *LearnMaterial) fit() {
+func (m *LearnMaterial) fit() { m.Refit(LearnMaterialMaxRunes) }
+
+// Refit leaves out more of the material, the same way fit does, until its JSON is at most limit characters
+// (limit is at most LearnMaterialMaxRunes in practice; a material already within it is left as it is).
+// It sets Runes to the length. The caller uses it when the response around the material is longer than the
+// limit allows.
+func (m *LearnMaterial) Refit(limit int) {
 	// 재는 동안 Runes는 상한 값이다: 상한 이하의 어떤 값도 이보다 자릿수가 많지 않으니, 잰 길이가 상한 이하면 실제 값을
 	// 채운 뒤에도 상한 이하다.
 	measure := func() int {
-		m.Runes = LearnMaterialMaxRunes
+		m.Runes = limit
 		b, _ := json.Marshal(m)
 		return utf8.RuneCount(b)
 	}
@@ -173,7 +185,7 @@ func (m *LearnMaterial) fit() {
 		}
 	}()
 	n := measure()
-	for n > LearnMaterialMaxRunes {
+	for n > limit {
 		switch {
 		case len(m.Sessions) > 0:
 			m.Sessions = m.Sessions[1:]

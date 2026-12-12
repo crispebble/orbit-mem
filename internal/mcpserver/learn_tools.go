@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
+	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -84,7 +86,19 @@ func (h handlers) learnMaterial(_ context.Context, _ *mcp.CallToolRequest, in Le
 	if h.sessionDigest() == nil {
 		out.DigestNote = i18n.T("learn.tool.no_digest")
 	}
+	// 재료 상한은 재료의 JSON만 센다. 껍데기(digestNote·키 이름)까지 합친 응답이 한도를 넘으면 껍데기 크기를 재료 상한에서
+	// 빼고 한 번 더 줄인다. 껍데기는 재료를 줄여도 그대로라 한 번이면 된다.
+	if shell := responseRunes(out) - m.Runes; m.Runes+shell > learnResponseMaxRunes {
+		m.Refit(learnResponseMaxRunes - shell)
+		out.LearnMaterial = m
+	}
 	return nil, out, nil
+}
+
+// responseRunes is the characters of the response content the SDK writes for out: its JSON.
+func responseRunes(out LearnMaterialOut) int {
+	b, _ := json.Marshal(out)
+	return utf8.RuneCount(b)
 }
 
 // learnReport hands the items to the store, which checks the ticket, the limit, the user's words and the
@@ -131,5 +145,7 @@ func addLearnTools(srv *mcp.Server, h handlers) {
 		}))
 }
 
-// learnResponseMaxRunes is a placeholder until the fix.
+// learnResponseMaxRunes is the most characters the material tool's response content has. The host saves a
+// longer response to a file the cleanup agent cannot open (see memory.LearnMaterialMaxRunes), so the response
+// is held under it as a whole, the JSON around the material included. A variable so a test can lower it.
 var learnResponseMaxRunes = 45000

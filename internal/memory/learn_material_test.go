@@ -142,10 +142,10 @@ func TestLearnMaterial_요지_함수가_없거나_실패하거나_비어도_된�
 	}
 }
 
-func TestLearnMaterial_6만_자를_넘으면_오래된_세션부터_덜어_내고_수를_적는다(t *testing.T) {
+func TestLearnMaterial_4만_자를_넘으면_오래된_세션부터_덜어_내고_수를_적는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	ids := recentSessions(t, s, "big", 8)
-	big := strings.Repeat("가", 9000) // 세션 하나에 9천 자: 여덟이면 넘는다
+	big := strings.Repeat("가", 9000) // 세션 하나에 9천 자: 다섯이면 넘는다
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
