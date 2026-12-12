@@ -38,9 +38,9 @@ func s3Store(t *testing.T) *memory.Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	// 이 묶음의 사용자 말 출처(quote(...))가 사용자 말 대조(S-4)를 통과하게 그 말들을 발언으로 남긴다: 이 묶음은 적용
-	// 대상과 핵심 승격만 본다.
-	for _, said := range []string{"x", "늘 지켜", "존댓말", "한국어", "배움"} {
-		if err := s.RecordUtterance("test", said); err != nil {
+	// 대상과 핵심 승격만 본다. memory_update의 userQuote도 발언 기록과 대조하므로(V-8) 그 말들도 남긴다.
+	for _, said := range []string{"x", "늘 지켜", "존댓말", "한국어", "배움", "전역으로 옮겨", "atlas 것", "그건 내려", "이 저장소 것", "제품으로"} {
+		if err := s.RecordUtterance("test", "", said, s.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}

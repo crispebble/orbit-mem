@@ -24,10 +24,17 @@ const (
 	PreTool       Event = "pre-tool"
 	SubagentStart Event = "subagent-start"
 	SessionEnd    Event = "session-end"
+	// Stop is the end of a turn: the session's conversation record is read into the user's utterances (the
+	// trail op), so words sent while the turn ran count before the next request. It prints nothing.
+	Stop Event = "stop"
+	// AgentGate runs right before the host starts an agent: an adapter whose host lets a hook allow the call
+	// (Allower) prints the allowance when the gate op allows it, and nothing otherwise. It is apart from
+	// PreTool, which only injects: it never reads the record and never injects.
+	AgentGate Event = "agent-gate"
 )
 
 // Events are the hook events in the order of the contract table.
-var Events = []Event{SessionStart, Prompt, PreTool, SubagentStart, SessionEnd}
+var Events = []Event{SessionStart, Prompt, PreTool, SubagentStart, SessionEnd, Stop, AgentGate}
 
 // ParseEvent reads a hook event name.
 func ParseEvent(name string) (Event, bool) {
@@ -57,4 +64,11 @@ type Adapter interface {
 	Plan(ev Event, input []byte) Plan
 	// Output is what the hook prints for a context; "" prints nothing.
 	Output(ev Event, text string) string
+}
+
+// Allower is the side of an adapter whose host lets a hook allow the call it runs before (AgentGate). An
+// adapter without it never allows anything. The hook prints Allow only for a gate result that allows; it
+// never prints a refusal, so a call that is not allowed goes to the host's own permission check.
+type Allower interface {
+	Allow(ev Event) string
 }

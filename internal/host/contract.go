@@ -30,10 +30,17 @@ const (
 	OpDelivered   = "delivered"
 	OpReset       = "reset"
 	OpSessionEnd  = "session-end"
+	// OpTrail reads the conversation record (Request.Trail) of a session into the user's utterances and gives
+	// OK: no recall, no injection, no activity (계획 · 묻지 않고 알아서 하는 기억 관리 D3). A host calls it when
+	// a turn ends.
+	OpTrail = "trail"
+	// OpGate says whether the agent a host is about to start (Request.AgentKind, its task in Request.Task)
+	// may start without the host asking: only orbit-mem's cleanup agent with a live learning ticket (gate.go).
+	OpGate = "gate"
 )
 
 // Ops are the operations in the order of the contract table.
-var Ops = []string{OpVersion, OpContext, OpRecall, OpToolContext, OpCall, OpDelivered, OpReset, OpSessionEnd}
+var Ops = []string{OpVersion, OpContext, OpRecall, OpToolContext, OpCall, OpDelivered, OpReset, OpSessionEnd, OpTrail, OpGate}
 
 // Context sources, audiences and request origins.
 const (
@@ -55,7 +62,8 @@ const (
 // one this binary reads (so the model does not take an empty result for "no memories").
 const (
 	SkippedOrigin    = "origin"
-	SkippedNotPerson = "not-person" // 서브에이전트 보고·작업 알림·다른 세션 메시지·시스템 알림만 있는 요청
+	SkippedNotPerson = "not-person"    // 서브에이전트 보고·작업 알림·다른 세션 메시지·시스템 알림만 있는 요청
+	SkippedCleanup   = "cleanup-agent" // 정리 에이전트(CleanupAgentKind)에게는 기억을 넣지 않는다: 그 에이전트가 읽는 재료에 자기 주입이 섞이지 않게 한다
 )
 
 // Request is one contract request: the common fields and those of every operation (an operation
@@ -65,6 +73,16 @@ const (
 // ToolInput is the text of the tool call's input in tool-context (ToolInputText: a command, a path), an optional
 // field of contract 1 (명세 T-4). Without it the tool recall goes by the tool's name alone. It is read for the recall
 // only and kept nowhere (not in the result, the marks or the events): a command may hold a secret.
+//
+// Trail is where the host keeps its own record of the session's conversation (a file path), an optional field
+// of contract 1 in recall (계획 · 묻지 않고 알아서 하는 기억 관리 D2). With it, after a person's request the
+// assembly point's reader (Setup.Utterances) takes from that record what the person said that the prompt does
+// not carry (messages sent while a turn ran, question card answers) and records it under the request's
+// session. A trail that is missing, not yet written or unreadable is skipped: the result is the same as
+// without it. Only the reader knows the record's format. The trail op reads the same way with no recall.
+//
+// In gate, AgentKind is the agent the host is about to start, as the host names it, and Task its task: the
+// learning ticket is looked for in it and kept nowhere.
 type Request struct {
 	Contract  int             `json:"contract,omitempty"` // 없으면 1
 	Host      string          `json:"host,omitempty"`     // 기록에만 쓴다
@@ -82,10 +100,16 @@ type Request struct {
 	// Task is the work handed to a subagent. In tool-context it is kept for the subagent of AgentKind that
 	// starts next in the session (the call hands work over); in context (audience subagent) it is the
 	// subagent's own task, and without it the kept one of the session and AgentKind that came first.
-	Task           string          `json:"task,omitempty"`
-	AgentKind      string          `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
-	Prompt         string          `json:"prompt,omitempty"`    // recall
-	Origin         string          `json:"origin,omitempty"`    // recall, 없으면 user
+	Task      string `json:"task,omitempty"`
+	AgentKind string `json:"agentKind,omitempty"` // tool-context with task, context(subagent): 서브에이전트 종류
+	// AgentType is the kind of the subagent a tool-context request's hook runs inside (the host's own word for it), an
+	// optional field of contract 1 next to Agent: empty for a main session's hook. It is a different thing from
+	// AgentKind, the kind a delegation hands work to. The tool recall of the cleanup agent is skipped by it, and an
+	// injection event keeps it (data agentType) so the cleanup can leave its own injections out of its material.
+	AgentType      string          `json:"agentType,omitempty"`
+	Prompt         string          `json:"prompt,omitempty"` // recall
+	Origin         string          `json:"origin,omitempty"` // recall, 없으면 user
+	Trail          string          `json:"trail,omitempty"`  // recall(선택 칸)·trail: 호스트가 남기는 대화 기록 파일의 절대 경로
 	RequestID      string          `json:"requestId,omitempty"`
 	Tool           string          `json:"tool,omitempty"`      // tool-context
 	ToolInput      string          `json:"toolInput,omitempty"` // tool-context, 선택 칸: 도구 입력의 글(ToolInputText)
@@ -164,7 +188,7 @@ type CallOut struct {
 	Result any    `json:"result"`
 }
 
-// OK is the result of delivered, reset and session-end.
+// OK is the result of delivered, reset, session-end and trail.
 type OK struct {
 	OK bool `json:"ok"`
 }

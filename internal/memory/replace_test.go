@@ -65,6 +65,7 @@ func TestReplace_표의_각_줄을_자동_모드_켬과_끔으로_가른다(t *t
 		S = OutcomeSupersede
 		A = OutcomeAutoSupersede
 		C = OutcomeConflict
+		K = OutcomeConfirmAsk
 	)
 	cases := []struct {
 		name     string
@@ -75,7 +76,12 @@ func TestReplace_표의_각_줄을_자동_모드_켬과_끔으로_가른다(t *t
 		reverted bool
 		off, on  Outcome
 	}{
-		{"사용자 말은 user 범위 사용자 말도 대체", KindRule, GroundQuote, OldQuoteUserScope, false, false, S, S},
+		{"사용자 말 규칙은 다른 사용자 말이면 확인", KindRule, GroundQuote, OldQuoteUserScope, false, false, K, K},
+		{"사용자 말 결정은 다른 사용자 말이면 확인", KindDecision, GroundQuote, OldQuote, false, false, K, K},
+		{"다른 자리의 사용자 말 결정도 확인", KindDecision, GroundQuote, OldQuote, true, false, K, K},
+		{"되돌린 사용자 말 규칙도 확인", KindRule, GroundQuote, OldQuote, false, true, K, K},
+		{"사용자 말은 user 범위 사용자 말 교훈도 대체", KindLesson, GroundQuote, OldQuoteUserScope, false, false, S, S},
+		{"사용자 말은 사용자 말이 아닌 규칙을 대체", KindRule, GroundQuote, OldOther, false, false, S, S},
 		{"사용자 말은 사용자 말 사실을 대체", KindFact, GroundQuote, OldQuote, false, false, S, S},
 		{"사용자 말은 그 밖도 대체", KindLesson, GroundQuote, OldOther, false, false, S, S},
 		{"사용자 말은 믿을 수 없는 옛 기억도 대체", KindDecision, GroundQuote, OldUntrusted, false, false, S, S},

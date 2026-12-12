@@ -1,0 +1,53 @@
+{
+  "name": "call-memory_save-confirm",
+  "op": "call",
+  "setup": {
+    "db": "memories",
+    "calls": [
+      {
+        "op": "call",
+        "input": {
+          "contract": 1,
+          "host": "test",
+          "session": "s-1",
+          "cwd": "/tmp/orbit-contract",
+          "name": "memory_save",
+          "args": {
+            "kind": "rule",
+            "appliesTo": "user",
+            "topic": "답 말투",
+            "title": "답 말투는 반말",
+            "body": "모든 답은 반말로 쓴다",
+            "source": {
+              "kind": "quote",
+              "excerpt": "앞으로 답은 반말로 해 줘"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "input": {
+    "contract": 1,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "name": "memory_save",
+    "args": {
+      "kind": "rule",
+      "appliesTo": "user",
+      "topic": "답 말투",
+      "title": "답 말투는 존댓말",
+      "body": "모든 답은 존댓말로 쓴다",
+      "source": {
+        "kind": "quote",
+        "excerpt": "아니 답은 존댓말로 해 줘"
+      }
+    }
+  },
+  "exit": 0,
+  "output": {
+    "name": "memory_save",
+    "result": "$any"
+  }
+}

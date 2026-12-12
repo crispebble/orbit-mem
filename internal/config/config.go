@@ -151,11 +151,18 @@ type Config struct {
 	// 후보가 약하게 걸린 확정 기억보다 앞선다. 끄려면 설정에서 false로 둔다.
 	RankByScore     bool    `json:"rankByScore"`
 	RankScoreMargin float64 `json:"rankScoreMargin"`
-	// 자동 모드(명세 C-9): 기본은 꺼짐이다. 켜면 근거가 적힌 검증 출처의 사실이 같은 범위·주제의 사용자 말 사실을
+	// 자동 모드(명세 C-9, 요구 A-1): 기본은 켬이다. 켜면 근거가 적힌 검증 출처의 사실이 같은 범위·주제의 사용자 말 사실을
 	// 스스로 대체한다(서버가 근거 파일을 다시 확인했든 아니든. 원장에 남아 감사 목록에서 되돌린다). 끄면 어느 쪽이든 어긋남으로
 	// 남기고 사용자가 고른다. 다시 확인했는지는 어긋남이 없을 때의 즉시 확정만 가른다. 규칙·결정은 어느 쪽이든 대체하지 않는다
-	// (memory/replace.go). 끄면 앞으로의 저장만 다시 묻는 쪽으로 돌아가고, 이미 대체된 것은 그대로다. 이 키가 없는 옛 파일은 꺼짐이다.
+	// (memory/replace.go). 끄면 앞으로의 저장만 다시 묻는 쪽으로 돌아가고, 이미 대체된 것은 그대로다. 파일이 없거나 이 키가 없으면 켬이다.
+	// 옛 버전의 install이 파일에 써 둔 false는 사용자가 고른 값이 아니라서, 새 실행 파일의 첫 install·MCP 서버 시작이 한 번만
+	// true로 옮긴다(요구 A-2, cmd/orbit-mem/automode_migrate.go). 그 뒤 사용자가 끈 false는 그대로다.
 	AutoMode bool `json:"autoMode"`
+	// 배우는 정리(계획 · 묻지 않고 알아서 하는 기억 관리 T8)를 켠다: 기본은 켬이다. 켜면 정리할 때가 되었을 때 세션의 첫 사람 요청에
+	// 정리 에이전트를 뒤에서 띄우라는 지시 한 줄이 붙고, 정리가 끝난 뒤 처음 시작하는 세션에 지난 정리 결과 한 줄이 나온다. 끄면
+	// 지시도 잠금도 없다(지난 결과가 아직 안 보였으면 한 번은 나온다). 회상 설정(recall)과 따로 돈다. 파일이 없거나 이 키가 없는 옛
+	// 파일은 켬이다.
+	AutoLearn bool `json:"autoLearn"`
 	// 찾기 질의의 조사 떼기(명세 Q-2): 켜면 memory_find가 질의의 어절마다 원래 낱말 뒤에 닫힌 조사·어미 목록(요청 회상과
 	// 같은 규칙, memory.StripParticlesQuery)을 뗀 어간을 더해 찾는다: 「배포를」은 「배포를 배포」로 찾는다. 끄면 질의를 쓴
 	// 그대로 찾는다. 기본은 꺼짐이고 이 키가 없는 옛 파일도 꺼짐이다. 공개 평가 묶음에서 켜면 지표는 같고 정답의 평균 순위가
@@ -227,6 +234,8 @@ var defaultHostTimeouts = map[string]time.Duration{
 	"delivered":    500 * time.Millisecond,
 	"reset":        500 * time.Millisecond,
 	"session-end":  500 * time.Millisecond,
+	"trail":        time.Second,            // 턴 끝의 대화 기록 읽기: 요청 훅의 recall과 같은 한도
+	"gate":         500 * time.Millisecond, // 에이전트 시작 직전의 허용 판정
 }
 
 // DefaultHostTimeouts is a copy of the default time limit of each host contract operation.
@@ -282,7 +291,7 @@ func Default() Config {
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
-		FindStripParticles: false}
+		AutoMode: true, AutoLearn: true, FindStripParticles: false}
 }
 
 // Validate checks values a person may have typed by hand.

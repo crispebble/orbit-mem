@@ -175,7 +175,7 @@ const Sample = "[orbit-mem 기억]\n- \"규칙\" <a> & 'b'\n\ttab"
 // the hooks have printed so far (inject.HookOutput, and the same bytes written out).
 func Output(t *testing.T, a hook.Adapter, names map[hook.Event]string) {
 	t.Helper()
-	for _, ev := range hook.Events {
+	for _, ev := range ContextEvents {
 		name, ok := names[ev]
 		if !ok {
 			t.Fatalf("no hook event name for %s", ev)
@@ -194,6 +194,10 @@ func Output(t *testing.T, a hook.Adapter, names map[hook.Event]string) {
 		}
 	}
 }
+
+// ContextEvents are the hook events whose last operation gives a recall-shaped result, the only ones that
+// print a context. Stop (trail: OK) and AgentGate (gate: an allowance, Allower) never do.
+var ContextEvents = []hook.Event{hook.SessionStart, hook.Prompt, hook.PreTool, hook.SubagentStart, hook.SessionEnd}
 
 // Names are the hook event names Claude Code and Codex both use.
 var Names = map[hook.Event]string{

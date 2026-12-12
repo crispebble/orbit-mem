@@ -43,10 +43,11 @@ func TestAC7_AI는_사용자_말_없이_사용자_인용_기억을_고치지_못
 	if !res.IsError {
 		t.Fatal("낡음 표시가 거절되지 않았습니다")
 	}
-	var upd MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 한글 존댓말로만", "userQuote": "그 규칙 제목을 '답은 한글 존댓말로만'으로 바꿔"}, &upd)
-	if upd.Memory.Title != "답은 한글 존댓말로만" {
-		t.Fatalf("사용자 말로 고치기: %+v", upd.Memory)
+	// 사용자 말이 있어도 주장(제목뿐인 규칙의 제목)을 바꾸는 고침은 먼저 사용자에게 묻는다(U-1). 물은 뒤의 확인으로 고치는 흐름은
+	// confirm_edit_test.go가 본다.
+	res = call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 한글 존댓말로만", "userQuote": "그 규칙 제목을 '답은 한글 존댓말로만'으로 바꿔"}, nil)
+	if got, _ := s.Get(rule.ID); !res.IsError || !strings.Contains(text(res), "제가 기억하는 것") || got.Title != rule.Title {
+		t.Fatalf("사용자 말로 고치기: %s %+v", text(res), got)
 	}
 	// 후보 확정도 사용자 말이 있어야 한다.
 	cand, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "배운 것", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})
@@ -162,8 +163,12 @@ func TestReview_AI_결정은_보호된_것에_사용자_말이_필요하다(t *t
 	if len(many.Failed) != 1 {
 		t.Fatalf("묶음 승인: %+v", many)
 	}
-	call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "userQuote": "그 규칙 이제 안 써, 정리해"}, nil)
-	if got, _ := s.Get(rule.ID); got.State != memory.StateStale {
+	// 사용자 말이 붙어도 세션을 모르는 연결은 대화 확인을 할 수 없어, 사용자 말 규칙은 바뀌지 않고 묻는다(U-1). 확인해 승인하는
+	// 길은 confirm_decide_test.go가 본다.
+	if res := call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "userQuote": "그 규칙 이제 안 써, 정리해"}, nil); !res.IsError {
+		t.Fatal("확인 없이 사용자 말 규칙을 바꾸는 승인이 지나갔습니다")
+	}
+	if got, _ := s.Get(rule.ID); got.State != memory.StateConfirmed {
 		t.Fatalf("사용자 말로 승인: %s", got.State)
 	}
 

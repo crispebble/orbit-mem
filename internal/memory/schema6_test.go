@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -72,6 +73,9 @@ func v5DB(t *testing.T, path string) v5Memories {
 	for _, q := range []string{
 		`DROP TABLE IF EXISTS sighting_sessions`, `DROP TABLE IF EXISTS utterances`, `DROP TABLE IF EXISTS utterance_shingles`,
 		`DROP TABLE IF EXISTS supersede_reverts`,
+		// 스키마 7 표도 스키마 5 DB에는 없다(utterances의 세션 칸은 표와 함께 없어진다).
+		`DROP TABLE IF EXISTS transcript_cursors`, `DROP TABLE IF EXISTS confirm_waits`,
+		`DROP TABLE IF EXISTS learn_runs`, `DROP TABLE IF EXISTS learn_applied`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -159,16 +163,16 @@ func TestOpen_스키마5_DB를_6으로_올리면_기억_수가_같고_새_표가
 	if n, _ := s.Count(); n != before {
 		t.Fatalf("memories %d after the upgrade, %d before", n, before)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 6, DB: 6, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "6" {
+	if v := s.Meta(metaSchemaVersion); v != "7" {
 		t.Fatalf("meta schema.version %q", v)
 	}
-	if v := userVersion(t, path); v != 6 {
+	if v := userVersion(t, path); v != 7 {
 		t.Fatalf("user_version %d", v)
 	}
-	for _, name := range schema6Tables {
+	for _, name := range append(slices.Clone(schema6Tables), schema7Tables...) {
 		if !hasTable(t, path, name) {
 			t.Errorf("no table %s", name)
 		}
@@ -324,7 +328,7 @@ func TestOpen_스키마6으로_올리기_전에_사본을_남긴다(t *testing.T
 	if err != nil || ci.SchemaVersion != 5 || ci.Memories != 6 {
 		t.Fatalf("copy %+v %v", ci, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "6" {
+	if v := s.Meta(metaSchemaVersion); v != "7" {
 		t.Fatalf("meta schema.version %q", v)
 	}
 }
@@ -373,7 +377,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 	if err := rawDB(t, path).QueryRow(`SELECT value FROM meta WHERE key='schema.version'`).Scan(&meta); err != nil || meta != "5" {
 		t.Fatalf("meta schema.version %q %v", meta, err)
 	}
-	for _, name := range schema6Tables {
+	for _, name := range append(slices.Clone(schema6Tables), schema7Tables...) {
 		if hasTable(t, path, name) {
 			t.Errorf("table %s left by a failed migration", name)
 		}
@@ -390,7 +394,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 			t.Errorf("%s changed by a failed migration: %+v → %+v", id, b, after[id])
 		}
 	}
-	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 6, DB: 5, State: SchemaOlder}) {
+	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 7, DB: 5, State: SchemaOlder}) {
 		t.Fatalf("read open %+v %v", info, err)
 	} else {
 		r.Close()
@@ -402,7 +406,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 		t.Fatalf("retry: %v", err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 6 {
+	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 7 {
 		t.Fatalf("schema after retry %+v %v", info, err)
 	}
 	if got := memStates(t, path)[f.candNoSight.ID].reviewAt; got != v5Updated+90*dayMs {

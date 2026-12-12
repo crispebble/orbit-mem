@@ -69,6 +69,7 @@ var forgetTables = []forgetTable{
 	{idColumn{"judgments", "memory_id"}, forgetDelete},
 	{idColumn{"audit_flags", "memory_id"}, forgetDelete},
 	{idColumn{"audit_flags", "other_id"}, forgetDelete},
+	{idColumn{"confirm_waits", "old_id"}, forgetDelete},        // 지운 기억을 바꿀지 묻는 확인은 물을 것이 없다(스키마 7)
 	{idColumn{"memory_index", "memory_id"}, forgetCustom},      // unindexTx: memory_fts 줄도 함께
 	{idColumn{"memory_index_late", "memory_id"}, forgetCustom}, // unindexTx
 	{idColumn{"activity", "session"}, forgetCustom},            // 일지에서 옮긴 줄: JournalSession(id)

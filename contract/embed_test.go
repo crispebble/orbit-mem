@@ -3,6 +3,7 @@ package contract
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestHostV1_짝_파일을_모두_읽고_이름이_겹치지_않는다(t *tes
 	}
 }
 
-func TestHostV1_op_여덟을_모두_덮는다(t *testing.T) {
+func TestHostV1_op_열을_모두_덮는다(t *testing.T) {
 	pairs, err := HostV1()
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +100,45 @@ func TestContract_tool_context_input_짝(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"`toolInput`", "`tool-context-input`", "Bash(git commit)"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("README에 %s가 없다", want)
+		}
+	}
+}
+
+// 대화 기록 경로(계획 · 묻지 않고 알아서 하는 기억 관리 D2)는 recall의 선택 칸 trail이다: 짝 recall-trail은 없는 파일을 가리켜도
+// 결과가 recall-user와 같음(V-10)을 고정하고, README가 칸과 짝을 적는다.
+func TestContract_recall_trail_짝(t *testing.T) {
+	pairs, err := HostV1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Pair{}
+	for _, p := range pairs {
+		byName[p.Name] = p
+	}
+	p, ok := byName["recall-trail"]
+	if !ok {
+		t.Fatal("no pair recall-trail")
+	}
+	req, herr := host.Decode(p.Input)
+	if herr != nil || p.Op != host.OpRecall || req.Trail == "" || req.Session == "" {
+		t.Fatalf("pair input %s (%v): %+v", p.Input, herr, req)
+	}
+	if _, err := os.Stat(req.Trail); err == nil {
+		t.Fatalf("trail %s must not exist", req.Trail)
+	}
+	user := byName["recall-user"]
+	userReq, _ := host.Decode(user.Input)
+	req.Trail = ""
+	if !reflect.DeepEqual(req, userReq) || !reflect.DeepEqual(p.Output, user.Output) || p.Exit != user.Exit || !reflect.DeepEqual(p.Setup, user.Setup) {
+		t.Fatalf("recall-trail must be recall-user with a trail:\n%+v\n%+v", p, user)
+	}
+	b, err := os.ReadFile("host/v1/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"`trail`", "`recall-trail`"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("README에 %s가 없다", want)
 		}

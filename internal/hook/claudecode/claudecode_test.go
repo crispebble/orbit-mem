@@ -59,6 +59,22 @@ var delegations = []hooktest.Case{
 
 const delegationTask = "결제 모듈 동시성 시험을 고친다. 경합을 실제로 일으키는 시험을 쓴다"
 
+// 요청 훅 입력의 대화 기록 경로(transcript_path)는 recall의 trail이 된다(계획 · 묻지 않고 알아서 하는 기억 관리 D2). 어댑터는
+// 경로만 넘기고 기록은 읽지 않는다(형식은 internal/transcript가 안다). 다른 훅은 넘기지 않는다.
+func TestClaudeCode_요청_훅의_transcript_path는_Trail이_된다(t *testing.T) {
+	hooktest.Plan(t, New(env(nil)), "claude", "",
+		hooktest.Case{Name: "prompt with a transcript path", Event: hook.Prompt,
+			Input: hooktest.In(map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "보고 한국어로", "transcript_path": "/tmp/orbit-contract/no-such-transcript.jsonl"}),
+			Want:  []hooktest.Want{{Pair: "recall-trail", Set: map[string]any{"origin": nil}}}},
+		hooktest.Case{Name: "session-start with a transcript path", Event: hook.SessionStart,
+			Input: hooktest.In(map[string]any{"hook_event_name": "SessionStart", "source": "startup", "transcript_path": "/tmp/x.jsonl"}),
+			Want:  []hooktest.Want{{Pair: "context-main-memories"}}},
+		hooktest.Case{Name: "pre-tool with a transcript path", Event: hook.PreTool,
+			Input: hooktest.In(map[string]any{"tool_name": "Bash", "transcript_path": "/tmp/x.jsonl"}),
+			Want:  []hooktest.Want{{Pair: "tool-context-bash"}}},
+	)
+}
+
 func TestClaudeCode_위임_도구의_입력은_task와_agentKind가_된다(t *testing.T) {
 	hooktest.Plan(t, New(env(nil)), "claude", "", delegations...)
 }

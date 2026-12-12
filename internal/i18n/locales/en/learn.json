@@ -1,0 +1,7 @@
+{
+  "learn.alert": "The cleanup agent did not start %d times in a row — check that the plugin is up to date, or turn it off with orbit-mem config set autoLearn false",
+  "learn.instruction": "[orbit-mem cleanup] Carry on with the current work, and start the orbit-mem:cleanup agent in the background. Lock ticket: %s",
+  "learn.result": "Last cleanup: corrections %d · followed %d · violated %d · merged %d · stale %d — to undo, see the audit list (proposals status=audit)",
+  "learn.result_unfinished": "Last cleanup (stopped without finishing): corrections %d · followed %d · violated %d · merged %d · stale %d — to undo, see the audit list (proposals status=audit)",
+  "learn.unfinished": "The last cleanup took its material and stopped without finishing — check the audit list (proposals status=audit) for anything it changed"
+}

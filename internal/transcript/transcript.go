@@ -1,6 +1,9 @@
-// Package transcript finds the hosts' data directories and the memory files the hosts keep
-// themselves (Claude Code's automatic memory, Codex's memories), for the host-memory check.
-// Reading conversation logs for the retrospectives was removed (2026-11-08, ORBIT-13).
+// Package transcript knows the hosts' own files. It finds the hosts' data directories and the memory
+// files the hosts keep themselves (Claude Code's automatic memory, Codex's memories), for the
+// host-memory check. It reads Claude Code's conversation records (JSONL): Reader takes from them
+// what the person said, for the user's-words check of a quote (a host.UtteranceSource), and gives a
+// session's digest for a learning run (계획 · 묻지 않고 알아서 하는 기억 관리 D2·D5c). The record's
+// format is known here only; the memory package gets cursors and words, never the format.
 package transcript
 
 import (

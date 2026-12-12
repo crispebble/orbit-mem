@@ -161,7 +161,7 @@ func TestSave_대체한_새_판이_승격을_이어받는다(t *testing.T) {
 	if _, err := s.Pin(old.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	next, rep := mustSave(t, s, userSays(KindDecision, "상단바는 제목 막대에", "상단바"))
+	next, rep := mustSave(t, s, personSays(KindDecision, "상단바는 제목 막대에", "상단바")) // 사람의 저장(U-7): 묻지 않고 대체
 	if len(rep.Superseded) != 1 || !next.Pinned || rep.Unpinned != "" {
 		t.Fatalf("next pinned %v rep %+v", next.Pinned, rep)
 	}
@@ -172,7 +172,7 @@ func TestSave_대체한_새_판이_승격을_이어받는다(t *testing.T) {
 	if _, err := s.Pin(fm.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	long := userSays(KindDecision, "상단바는 둘 다", "상단바")
+	long := personSays(KindDecision, "상단바는 둘 다", "상단바")
 	long.Body = strings.Repeat("마", 500)
 	last, rep := mustSave(t, s, long)
 	if last.Pinned || rep.Unpinned != next.ID {

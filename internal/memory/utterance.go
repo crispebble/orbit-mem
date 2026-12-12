@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"strings"
+	"time"
 	"unicode"
 )
 
 // 사용자 발언 기록과 사용자 말 대조(명세 · orbit-mem 기억 정확성과 회상 품질 개선 S-4). 요청 회상 훅이 사람 발언으로 가른
 // 글을 받을 때 낱말 조각의 해시만 남기고, memory_save의 사용자 말(quote) 출처 발췌를 그 기록과 맞춰 본다. 원문은 어디에도
-// 남기지 않는다(표·사건·오류 글). 세션도 호스트도 가리지 않고 대조하므로 MCP 서버가 세션을 몰라도 된다.
+// 남기지 않는다(표·사건·오류 글). 발언에는 호스트와 세션을 함께 남기고(스키마 7), 대조는 둘을 비우면 가리지 않으므로
+// 세션을 모르는 쪽(MCP 서버)은 지금처럼 전체와 대조한다.
 //
 // 대조 규칙(matchesUtterance). 발췌를 두 낱말 조각으로 나눠 한 발언의 기록과 견준다. 통과하려면 셋을 모두 만족해야 한다.
 //   - 첫 조각과 끝 조각이 그 발언에 있다. 처음이나 끝 낱말을 바꾸거나 지어낸 머리·꼬리를 붙이면 그 끝의 조각 하나만
@@ -132,6 +134,10 @@ func shingleKeys(words []string) []string {
 
 func wholeKey(words []string) string { return "w\x00" + strings.Join(words, "\x1f") }
 
+// fullKey is the key of a whole utterance for its identity (utterances.full_hash): all its words, however
+// many. Its prefix differs from the piece keys', so a full hash never equals a piece hash.
+func fullKey(words []string) string { return "f\x00" + strings.Join(words, "\x1f") }
+
 // utteranceKeys are the keys recorded for an utterance of words: the whole of a short one, else the pieces
 // of its first and its last maxUtteranceWords words (no piece across the part left out).
 func utteranceKeys(words []string) []string {
@@ -173,13 +179,22 @@ func utteranceSaltTx(tx *sql.Tx, create bool) ([]byte, error) {
 	return hex.DecodeString(v)
 }
 
-// RecordUtterance keeps what the user said (text, a person's words as the recall hook told them from host
-// messages) as the hashes of its pieces, for MatchQuote. The text itself is kept nowhere; secrets are masked
-// first, as an excerpt is. An utterance without words is not recorded. host names the host it came from
-// (kept with the record).
-func (s *Store) RecordUtterance(host, text string) error {
-	words, _ := quoteWords(MaskSecrets(text))
-	if len(words) == 0 {
+// RecordUtterance keeps what the user said (text, a person's words as a host told them: the recall hook from
+// host messages, or a reader of the host's transcript) as the hashes of its pieces, for MatchQuote. The text
+// itself is kept nowhere; secrets are masked first, as an excerpt is. An utterance without words is not
+// recorded. host names the host it came from and session the host's session ("" when unknown); both are kept
+// with the record. at is when it was said (for a transcript line, the line's time, not when it was read):
+// the 30-day window of MatchQuote and of the daily tidy counts from it.
+//
+// One (host, session, text) is one record (계획 D1): the same words again, from the same host and session,
+// only move the record's time to the later of the two. So an utterance the recall hook recorded and a reader
+// of the transcript reads again is not kept twice, and a second 「응」 is matched at its later time. Texts are
+// the same when their words are (quoteWords: case, width and punctuation do not count). Their identity is
+// kept as full_hash, an HMAC with this DB's salt like the pieces, so even a short text does not show (V-9).
+// It is safe with other connections writing the same DB at once: the record is one upsert under the unique
+// index utterances_full.
+func (s *Store) RecordUtterance(host, session, text string, at time.Time) error {
+	if words, _ := quoteWords(MaskSecrets(text)); len(words) == 0 { // 쓰기 잠금을 잡기 전에 거른다
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -187,13 +202,32 @@ func (s *Store) RecordUtterance(host, text string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := recordUtteranceTx(tx, host, session, text, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// recordUtteranceTx is RecordUtterance inside tx (the caller commits): a reader of a host's transcript
+// records what it heard in the same transaction as how far it read (AdvanceTranscript).
+func recordUtteranceTx(tx *sql.Tx, host, session, text string, at time.Time) error {
+	words, _ := quoteWords(MaskSecrets(text))
+	if len(words) == 0 {
+		return nil
+	}
 	salt, err := utteranceSaltTx(tx, true)
 	if err != nil {
 		return err
 	}
-	id := NewID("u-")
-	if _, err := tx.Exec(`INSERT INTO utterances(id, host, at) VALUES(?,?,?)`, id, host, s.nowMs()); err != nil {
+	newID := NewID("u-")
+	var id string
+	if err := tx.QueryRow(`INSERT INTO utterances(id, host, session, full_hash, at) VALUES(?,?,?,?,?)
+		ON CONFLICT(host, session, full_hash) WHERE full_hash <> '' DO UPDATE SET at = max(utterances.at, excluded.at)
+		RETURNING id`, newID, host, session, pieceHash(salt, fullKey(words)), at.UnixMilli()).Scan(&id); err != nil {
 		return err
+	}
+	if id != newID { // 이미 있던 발언: 낱말이 같으니 조각도 이미 있다
+		return nil
 	}
 	// 긴 발언은 조각이 수천 개다: 여러 줄을 한 문장으로 넣는다(요청 회상 훅이 응답 전에 기다린다).
 	keys := utteranceKeys(words)
@@ -207,18 +241,22 @@ func (s *Store) RecordUtterance(host, text string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // MatchQuote compares the excerpt of a quote source, as the source will keep it (storedExcerpt), with the
-// utterances of the last UtteranceDays days. It gives QuoteMatched with the record time (Unix ms) of the
-// latest utterance that has the excerpt, QuoteNotFound (time 0) when none has it or the excerpt has more than
-// maxUtteranceWords words, and QuoteUnchecked (time 0) when there is no utterance to compare with. An error
-// is neither: the caller must not take the quote as checked. It writes nothing.
-func (s *Store) MatchQuote(excerpt string) (QuoteMatch, int64, error) {
-	since := s.nowMs() - UtteranceDays*dayMs
+// utterances of the last UtteranceDays days. host and session narrow which utterances count: an empty host
+// means every host, an empty session every session (records made before schema 7 have no session, so only an
+// empty session reaches them). It gives QuoteMatched with the time (Unix ms) of the latest of those
+// utterances that has the excerpt, QuoteNotFound (time 0) when none has it or the excerpt has more than
+// maxUtteranceWords words, and QuoteUnchecked (time 0) when none of those utterances is recorded, so there is
+// nothing to compare with. An error is neither: the caller must not take the quote as checked. It writes
+// nothing.
+func (s *Store) MatchQuote(host, session, excerpt string) (QuoteMatch, int64, error) {
+	w := utteranceScope{since: s.nowMs() - UtteranceDays*dayMs, host: host, session: session}
+	where, args := w.sql("")
 	var recorded int
-	if err := s.db.QueryRow(`SELECT count(*) FROM utterances WHERE at >= ?`, since).Scan(&recorded); err != nil {
+	if err := s.db.QueryRow(`SELECT count(*) FROM utterances WHERE `+where, args...).Scan(&recorded); err != nil {
 		return "", 0, err
 	}
 	if recorded == 0 {
@@ -254,7 +292,7 @@ func (s *Store) MatchQuote(excerpt string) (QuoteMatch, int64, error) {
 		hashes[i] = pieceHash(salt, k)
 		distinct[hashes[i]] = true
 	}
-	has, at, err := utterancesWithTx(tx, since, distinct)
+	has, at, err := utterancesWithTx(tx, w, distinct)
 	if err != nil {
 		return "", 0, err
 	}
@@ -272,9 +310,28 @@ func (s *Store) MatchQuote(excerpt string) (QuoteMatch, int64, error) {
 	return QuoteMatched, best, nil
 }
 
-// utterancesWithTx finds, among the utterances recorded since, which of hashes each has (utterance id to
-// its hashes) and when each was recorded. The hashes go in chunks of matchChunk.
-func utterancesWithTx(tx *sql.Tx, since int64, hashes map[string]bool) (map[string]map[string]bool, map[string]int64, error) {
+// utteranceScope is which utterances MatchQuote compares with: said since, of host and of session, an empty
+// one meaning any.
+type utteranceScope struct {
+	since         int64
+	host, session string
+}
+
+// sql is the condition on the utterances table under alias (with its dot, or "" for none) and its arguments.
+func (w utteranceScope) sql(alias string) (string, []any) {
+	where, args := alias+"at >= ?", []any{w.since}
+	if w.host != "" {
+		where, args = where+" AND "+alias+"host = ?", append(args, w.host)
+	}
+	if w.session != "" {
+		where, args = where+" AND "+alias+"session = ?", append(args, w.session)
+	}
+	return where, args
+}
+
+// utterancesWithTx finds, among the utterances in scope w, which of hashes each has (utterance id to its
+// hashes) and when each was said. The hashes go in chunks of matchChunk.
+func utterancesWithTx(tx *sql.Tx, w utteranceScope, hashes map[string]bool) (map[string]map[string]bool, map[string]int64, error) {
 	list := make([]string, 0, len(hashes))
 	for h := range hashes {
 		list = append(list, h)
@@ -282,12 +339,12 @@ func utterancesWithTx(tx *sql.Tx, since int64, hashes map[string]bool) (map[stri
 	has, at := map[string]map[string]bool{}, map[string]int64{}
 	for start := 0; start < len(list); start += matchChunk {
 		chunk := list[start:min(start+matchChunk, len(list))]
-		args := []any{since}
+		where, args := w.sql("u.")
 		for _, h := range chunk {
 			args = append(args, h)
 		}
 		rows, err := tx.Query(`SELECT p.utterance_id, p.hash, u.at FROM utterance_shingles p JOIN utterances u ON u.id = p.utterance_id
-			WHERE u.at >= ? AND p.hash IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+			WHERE `+where+` AND p.hash IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...)
 		if err != nil {
 			return nil, nil, err
 		}

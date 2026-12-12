@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/crispebble/orbit-mem/internal/update"
 	"github.com/crispebble/orbit-mem/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -101,8 +102,15 @@ func cmdMCP(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	migrateAutoModeOnce(s, a.stderr) // 요구 A-2. stdout은 MCP 통로라 알림은 stderr로 낸다
 	ctx, cancel := signalContext()
 	defer cancel()
+	// 호스트가 대화의 세션 id를 주면(Claude Code) 그 호스트의 대화다(D5): 저장 순간 대조가 실패하면 그 대화의 기록을 따라잡는다
+	// (transcript.Reader가 /clear 뒤의 새 세션까지 따라간다). 세션 id가 없으면 호스트를 모르는 것이고 따라잡지 않는다.
+	session, hostName := claudecode.MCPSession(os.Getenv), ""
+	if session != "" {
+		hostName = claudecode.Host
+	}
 	srv := mcpserver.New(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Version: version.Version,
 		Actor: actorOf(*actor, memory.ActorAI), TrustLimit: mcpTrustLimit, LoadProducts: func() (place.Map, error) {
 			cfg, err := loadConfig()
@@ -119,7 +127,7 @@ func cmdMCP(a *app, args []string) error {
 		LoadFindStripParticles: findStripParticlesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
 		// 한계: 그때 같은 대화에서 서버가 다시 뜨면 다른 세션으로 세어지고, 확정을 막는 것은 날 조건뿐이다.
-		Session: firstNonEmpty(claudecode.MCPSession(os.Getenv), "run-"+memory.NewID(""))})
+		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{}})
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 
@@ -157,7 +165,7 @@ func cmdHook(a *app, args []string) error {
 	fs := a.flags("hook")
 	fs.SetOutput(io.Discard)
 	hostName := fs.String("host", "claude", "claude | codex")
-	pluginVersion := fs.String("plugin-version", "", "") // 플러그인 훅이 붙이는 플러그인 판: 시작 훅만 본다
+	pluginVersion := fs.String("plugin-version", "", "") // 플러그인 훅이 붙이는 플러그인 버전: 버전 안내 줄(시작 훅)과 정리 지시 가능 여부(모든 훅의 CleanupAgent)를 정한다
 	pos, err := parse(fs, args)
 	var ev hooks.Event
 	ok := err == nil && len(pos) == 1
@@ -190,7 +198,7 @@ func cmdHook(a *app, args []string) error {
 	}
 	hooks.Runner{
 		Service: hostServiceWith(func() (config.Config, error) { return cfg, nil }, launcherHuman),
-		Options: host.Options{At: at},
+		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion)},
 		// 세션 묶음의 판·새 판·호스트 기억 안내 줄(호스트 기억은 훅 입력의 날 cwd로 본다). 묶음을 새로 만들 때만
 		// 불리고 묶음과 함께 저장된다(설계 보완 T-20). 재개는 묶음 안 기억이 현재 값이 아니게 됐을 때만 다시 만든다.
 		Notes: func(ev hooks.Event, plan hooks.Plan) []string {
@@ -207,6 +215,15 @@ func cmdHook(a *app, args []string) error {
 		},
 	}.Run(adapter, ev, in, a.stdout)
 	return nil
+}
+
+// cleanupAgentAllowed says whether the hook may tell a session to start the cleanup agent (계획 D4, 명세 L-3): the
+// host is Claude Code, the only host whose plugin carries it, and the plugin version the hook was called with
+// (--plugin-version, which every plugin hook already carries; there is no new flag, as an older binary drops a
+// hook that has a flag it does not know) is one that carries the agent. The Codex hook carries the same flag, so
+// the version alone would let a Codex session take a lock nothing could use.
+func cleanupAgentAllowed(hostName, pluginVersion string) bool {
+	return hostName == claudecode.Host && version.PluginCarriesLearnAgent(pluginVersion)
 }
 
 // hookDeadline is how long a hook waits for its input to end before it gives up without output.
@@ -546,6 +563,12 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoMode = b
+	case "autoLearn":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return i18n.Errorf("cli.config.err.bool", key, val)
+		}
+		cfg.AutoLearn = b
 	case "hostMemory":
 		cfg.HostMemory = val
 	case "recallChars", "ledgerWindowDays", "confirmSeenDays", "confirmFollowedVerified", "correctionRepeatSessions", "candidateExpiryDays", "taskRecallMinWords":
@@ -577,7 +600,7 @@ func cmdConfig(a *app, args []string) error {
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
 			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

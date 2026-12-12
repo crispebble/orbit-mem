@@ -14,12 +14,14 @@ import (
 
 // quoteSave is a memory made of the user's own words; the topic puts it on one chain with its versions.
 // It moves the test clock on before each save: two memories saved in the same millisecond tie on created_at,
-// and the topic head is then picked by id, so which one is the current value would be random.
+// and the topic head is then picked by id, so which one is the current value would be random. The person saves
+// it (a command line): a later version of a user's rule then replaces the earlier one without asking (U-7), as
+// the chain these tests read needs; the AI's path asks first (confirm_test.go).
 func quoteSave(t *testing.T, s *memory.Store, title, topic string, ttlDays int) memory.Memory {
 	t.Helper()
 	advance(s, time.Second)
 	in := memory.SaveInput{Kind: memory.KindRule, Title: title, Topic: topic,
-		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}, Who: memory.Who{Actor: memory.ActorAI}}
+		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}, Who: memory.Who{Actor: memory.ActorUser}}
 	if ttlDays > 0 {
 		in.Retention, in.TTLDays = memory.RetentionVolatile, ttlDays
 	}
