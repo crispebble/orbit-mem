@@ -29,8 +29,18 @@ const (
 // LearnKinds are the result item kinds in the order a reader lists them.
 var LearnKinds = []string{LearnCorrection, LearnJudgment, LearnMerge, LearnStale, LearnTopic, LearnLink}
 
-// LearnCountRejected is the counts key of rejected items (the others are the item kinds).
+// LearnCountRejected is the counts key of rejected items (the others are the item kinds and LearnCountChanged).
 const LearnCountRejected = "rejected"
+
+// LearnCountChanged is the counts key of the memory changes the run holds against LearnMaxChangedMemories.
+const LearnCountChanged = "changed"
+
+// LearnMaxChangedMemories is how many memory changes one ticket makes in all its LearnReport calls (concurrent ones
+// too): a merge counts each memory it folds in, a stale and a topic one each, a link none (it changes no memory's
+// version). It is LearnMaxItems' size, so a run changes no more memories than a run of one-memory items could. The
+// item limit alone did not bound the memories: with merges of learnMaxAbsorb each, 50 items changed 500 (통합 검토
+// 지적 M1). A wrong or misled agent's damage per run is bounded by this, and every change stays revertible in the ledger.
+const LearnMaxChangedMemories = 50
 
 // learnMaxAbsorb is how many memories one merge item may fold into the one it keeps.
 const learnMaxAbsorb = 10
@@ -39,6 +49,7 @@ const learnMaxAbsorb = 10
 const (
 	LearnRejectInvalid        = "invalid"           // 종류를 모르거나 필요한 칸이 없다
 	LearnRejectOverLimit      = "over_limit"        // 표 하나당 LearnMaxItems를 넘었다
+	LearnRejectChangeLimit    = "over_change_limit" // 적용하면 표 하나가 바꾸는 기억이 LearnMaxChangedMemories를 넘는다
 	LearnRejectExpired        = "expired"           // 처리하는 사이 표가 만료됐다
 	LearnRejectProtected      = "protected"         // 대상이 사용자 말을 담은 기억이다
 	LearnRejectNotLive        = "not_live"          // 대상 기억이 없거나 살아 있지 않다(후보·확정이 아니다)
@@ -99,8 +110,9 @@ type LearnReportResult struct {
 // one of the run's LearnMaxItems places before it is checked, whatever comes of it, across all calls with the
 // ticket (concurrent ones too). It is rejected when it is invalid, targets a memory holding the user's words
 // (a merge's kept and absorbed memories, a link's two ends), quotes words not in that session's utterance
-// record, judges a memory not injected into that session or judges a pinned memory irrelevant, or was counted
-// before (a correction or a judgment of the same session, kind, target and quote, under any ticket). A
+// record, judges a memory not injected into that session or judges a pinned memory irrelevant, was counted
+// before (a correction or a judgment of the same session, kind, target and quote, under any ticket), or would take
+// the run's memory changes past LearnMaxChangedMemories (the whole item; the items applied before it stay). A
 // correction and a judgment are kept as events; a merge (one memory kept, the others superseded by it), stale,
 // topic and link are automatic changes in the ledger. Each applied or rejected item adds to the run's counts.
 // Only a live ticket's items are taken (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished); the time running
@@ -183,12 +195,16 @@ func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string
 		if reason := s.learnTargets(append([]string{it.MemoryID}, it.Absorb...)...); reason != "" {
 			return nil, reason
 		}
+		if reason := s.learnReserveChanges(runID, len(it.Absorb)); reason != "" {
+			return nil, reason
+		}
 		var ledger []string
 		for _, id := range it.Absorb {
 			m, _ := s.Get(id)
 			res, err := s.AutoApply(AutoInput{Kind: ProposalSupersede, Title: "배우는 정리 합침: " + ClipRunes(m.Title, 80),
 				Body: learnBasis(runID, it.Note), MemoryIDs: []string{id, it.MemoryID}, Who: Who{Actor: ActorAutomation}})
 			if err != nil {
+				s.learnReleaseChanges(runID, len(it.Absorb)-len(ledger))
 				return ledger, learnApplyReason(err)
 			}
 			ledger = append(ledger, res.LedgerID)
@@ -198,7 +214,7 @@ func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string
 		if it.MemoryID == "" {
 			return nil, LearnRejectInvalid
 		}
-		return s.learnAuto(runID, it, ProposalStale, "배우는 정리 낡음: ", []string{it.MemoryID}, Payload{})
+		return s.learnAuto(runID, it, ProposalStale, "배우는 정리 낡음: ", []string{it.MemoryID}, 1, Payload{})
 	case LearnTopic:
 		topic := strings.TrimSpace(it.Topic)
 		if it.MemoryID == "" || topic == "" {
@@ -209,7 +225,7 @@ func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string
 				return nil, LearnRejectHasTopic
 			}
 		}
-		return s.learnAuto(runID, it, ProposalEdit, "배우는 정리 주제: ", []string{it.MemoryID}, Payload{Topic: topic})
+		return s.learnAuto(runID, it, ProposalEdit, "배우는 정리 주제: ", []string{it.MemoryID}, 1, Payload{Topic: topic})
 	case LearnLink:
 		if it.MemoryID == "" || it.OtherID == "" || it.MemoryID == it.OtherID {
 			return nil, LearnRejectInvalid
@@ -222,23 +238,59 @@ func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string
 		} else if linked { // 이미 이어져 있다: 할 일이 없으니 실패가 아니라 건너뜀이다
 			return nil, LearnRejectSkipped
 		}
-		return s.learnAuto(runID, it, ProposalLink, "배우는 정리 연결: ", []string{it.MemoryID, it.OtherID}, Payload{Note: it.Note})
+		return s.learnAuto(runID, it, ProposalLink, "배우는 정리 연결: ", []string{it.MemoryID, it.OtherID}, 0, Payload{Note: it.Note})
 	}
 	return nil, LearnRejectInvalid
 }
 
-// learnAuto applies one memory change as an automatic change after the target check.
-func (s *Store) learnAuto(runID string, it LearnItem, kind, title string, ids []string, pl Payload) ([]string, string) {
+// learnAuto applies one memory change as an automatic change after the target check, holding changes of the run's
+// LearnMaxChangedMemories while it does (given back when it fails).
+func (s *Store) learnAuto(runID string, it LearnItem, kind, title string, ids []string, changes int, pl Payload) ([]string, string) {
 	if reason := s.learnTargets(ids...); reason != "" {
+		return nil, reason
+	}
+	if reason := s.learnReserveChanges(runID, changes); reason != "" {
 		return nil, reason
 	}
 	m, _ := s.Get(ids[0])
 	res, err := s.AutoApply(AutoInput{Kind: kind, Title: title + ClipRunes(m.Title, 80), Body: learnBasis(runID, it.Note),
 		MemoryIDs: ids, Payload: pl, Who: Who{Actor: ActorAutomation}})
 	if err != nil {
+		s.learnReleaseChanges(runID, changes)
 		return nil, learnApplyReason(err)
 	}
 	return []string{res.LedgerID}, ""
+}
+
+// learnChangedSQL is the run's held memory changes (counts LearnCountChanged), 0 before the first.
+const learnChangedSQL = `COALESCE(json_extract(counts, '$.` + LearnCountChanged + `'), 0)`
+
+// learnReserveChanges holds n of the run's LearnMaxChangedMemories memory changes before they are made, in one
+// statement, so concurrent callers (other connections too) never hold more than the limit together. It gives
+// LearnRejectChangeLimit when n do not fit, LearnRejectFailed when the write fails, "" when they are held. Holding
+// before the change, not counting the ledger after it, is what keeps two concurrent merges from both fitting.
+func (s *Store) learnReserveChanges(runID string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	res, err := s.db.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountChanged+`', `+learnChangedSQL+`+?)
+		WHERE id=? AND `+learnChangedSQL+`+?<=?`, n, runID, n, LearnMaxChangedMemories)
+	if err != nil {
+		return LearnRejectFailed
+	}
+	if k, _ := res.RowsAffected(); k != 1 {
+		return LearnRejectChangeLimit
+	}
+	return ""
+}
+
+// learnReleaseChanges gives back n held changes that were not made. A write that fails keeps them held: the run
+// may then change fewer memories than the limit, never more.
+func (s *Store) learnReleaseChanges(runID string, n int) {
+	if n <= 0 {
+		return
+	}
+	_, _ = s.db.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountChanged+`', MAX(`+learnChangedSQL+`-?, 0)) WHERE id=?`, n, runID)
 }
 
 // learnTargets checks the memories a change touches: each is live (candidate or confirmed) and none holds the
