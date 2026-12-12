@@ -447,14 +447,14 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 }
 
 // decideNext is, for each memory an approval of p would change, the memory it would become: the claim an ask
-// about it keeps. A stale, supersede or merge proposal puts memories out of date, replaced by the proposal's own
+// about it keeps. A stale, supersede, merge or direction proposal puts memories out of date, replaced by the proposal's own
 // claim, which stands for its content (kind, title, body, memories and the edit the approver adds) so that an
 // ask about one proposal does not confirm another. An edit, or a confirm or reclassify carrying an edit, changes
 // the claim of the memory itself.
 func (s *Store) decideNext(p Proposal, in DecideInput) (map[string]Memory, error) {
 	next := map[string]Memory{}
 	switch p.Kind {
-	case ProposalStale, ProposalSupersede, ProposalMerge:
+	case ProposalStale, ProposalSupersede, ProposalMerge, ProposalDirection:
 		ids := p.MemoryIDs
 		if p.Kind == ProposalSupersede && len(ids) > 0 {
 			ids = ids[:1] // 뒤 기억이 앞 기억을 대신한다: 바뀌는 것은 앞 기억뿐이다
@@ -485,6 +485,10 @@ func (s *Store) decideNext(p Proposal, in DecideInput) (map[string]Memory, error
 				if given(in.Body) {
 					m.Body = *in.Body
 				}
+			}
+			if p.Kind == ProposalReclassify && p.Payload.Kind != "" && p.Payload.Kind != m.Kind {
+				// 종류를 바꾸는 재분류는 제목·본문이 같아도 변경 주장이다: 종류를 낮추면 이후의 고침·대체가 확인을 건너뛴다(U-1).
+				m.Body += "\x00kind:" + p.Payload.Kind
 			}
 			next[id] = m
 		}
