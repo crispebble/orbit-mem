@@ -185,9 +185,23 @@ func (h handlers) pendingConfirm(quote string, ids ...string) *memory.ConfirmWor
 // askUpdateText is the answer of a memory_update that changed nothing and asks: what to ask the user about each
 // memory, why a confirmation it carried did not pass, and whether the connection can check one.
 func (h handlers) askUpdateText(asks []memory.ConfirmAsk) string {
+	return h.askText(false, asks)
+}
+
+// askDecideText is askUpdateText for a proposal_decide that approved nothing and asks: the proposal stays pending.
+func (h handlers) askDecideText(asks []memory.ConfirmAsk) string {
+	return h.askText(true, asks)
+}
+
+func (h handlers) askText(decide bool, asks []memory.ConfirmAsk) string {
 	var lines []string
 	for _, a := range asks {
-		lines = append(lines, i18n.T("confirm.ask_update", memory.ClipRunes(a.Title, confirmGistRunes), a.ID))
+		gist := memory.ClipRunes(a.Title, confirmGistRunes)
+		if decide {
+			lines = append(lines, i18n.T("confirm.ask_decide", gist, a.ID))
+		} else {
+			lines = append(lines, i18n.T("confirm.ask_update", gist, a.ID))
+		}
 		if note := refusedNote(a.Refused); note != "" && !slices.Contains(lines, note) {
 			lines = append(lines, note)
 		}

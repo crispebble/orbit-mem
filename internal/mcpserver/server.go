@@ -1574,7 +1574,19 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 		r, _ := toolError(withNotes(err, notes))
 		return r, DecideOut{}, nil
 	}
-	res, err := h.s.Decide(memory.DecideInput{ID: in.ID, Decision: in.Decision, Title: in.Title, Body: in.Body, Note: in.Note, Who: h.o.who(in.UserQuote, "")})
+	di := memory.DecideInput{ID: in.ID, Decision: in.Decision, Title: in.Title, Body: in.Body, Note: in.Note, Who: h.o.who(in.UserQuote, ""),
+		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession()}
+	if in.Decision == "approve" {
+		// 사용자 말 규칙·결정을 바꾸는 제안의 승인은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 넘긴다.
+		if p, perr := h.s.GetProposal(in.ID); perr == nil {
+			di.Confirm = h.pendingConfirm(in.UserQuote, p.MemoryIDs...)
+		}
+	}
+	res, err := h.s.Decide(di)
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
+		r, _ := toolError(errors.New(h.askDecideText(need.Asks)))
+		return r, DecideOut{}, nil
+	}
 	if err != nil {
 		r, _ := toolError(withNotes(err, notes))
 		return r, DecideOut{}, nil
