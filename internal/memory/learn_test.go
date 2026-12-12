@@ -146,7 +146,7 @@ func TestLearnAcquire_살아_있는_잠금은_하나뿐이고_때가_아니면_�
 	}
 }
 
-// 두 연결(두 프로세스와 같다)에서 여럿이 한꺼번에 잡아도 살아 있는 잠금은 하나다. 버전마다 새 DB로 여러 번 돈다.
+// 두 연결(두 프로세스와 같다)에서 여럿이 한꺼번에 잡아도 살아 있는 잠금은 하나다. 회차마다 새 DB로 여러 번 돈다.
 func TestLearnAcquire_동시에_잡아도_하나만_잡힌다(t *testing.T) {
 	for round := range 3 {
 		path := filepath.Join(t.TempDir(), "memory.db")

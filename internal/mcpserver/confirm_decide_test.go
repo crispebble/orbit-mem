@@ -69,3 +69,24 @@ func TestDecide_거절은_사용자_말_규칙이어도_묻지_않는다(t *test
 		t.Fatalf("거절: %s", got)
 	}
 }
+
+// 묶음(ids) 승인은 확인을 물을 수 없다: 확인이 필요한 제안은 실패 줄에 id와 함께 하나씩 id로 다시 부르라는 안내가 붙는다.
+func TestDecide_묶음_승인에서_확인이_필요한_제안은_하나씩_다시_부르라고_알린다(t *testing.T) {
+	e := newQuoteEnv(t, autoModes(false))
+	e.heardIn("A", oldRuleWords)
+	old := e.save(oldRule()).Memory
+	stale, err := e.s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡음", MemoryIDs: []string{old.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.heardIn("A", newRuleWords)
+	e.later()
+	res := call(t, e.cs, "proposal_decide", map[string]any{"ids": []string{stale.ID}, "decision": "approve", "userQuote": newRuleWords}, nil)
+	got := text(res)
+	if !strings.Contains(got, stale.ID) || !strings.Contains(got, "하나씩") {
+		t.Fatalf("하나씩 부르라는 안내가 없다: %q", got)
+	}
+	if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+		t.Fatalf("묶음 승인이 썼다: %+v", m)
+	}
+}

@@ -1,7 +1,7 @@
 package memory
 
 // 제안 승인(Decide)도 사용자 말 규칙·결정을 바꾸려면 대화 확인을 거친다(명세 U-1·U-8, 계획 T4). 사람이 저장한 사용자 말을 대상으로 한
-// 대기 제안(대체·낡음·고침·합침)을 사람이 아닌 쪽이 승인해도 확인 없이는 적용되지 않고, 확인을 청하며 제안은 대기로 남는다.
+// 대기 제안(대체·낡음·고침·합침·방향·재분류)을 사람이 아닌 쪽이 승인해도 확인 없이는 적용되지 않고, 확인을 청하며 제안은 대기로 남는다.
 
 import (
 	"errors"
@@ -61,6 +61,22 @@ func decideCases() []decideCase {
 			}
 			return r, p
 		}, func(t *testing.T, s *Store, r Memory) bool { return stateOf(t, s, r.ID).State == StateStale }},
+		{"방향", ProposalDirection, func(t *testing.T, s *Store) (Memory, Proposal) {
+			r := rule(t, s)
+			p, err := s.Propose(ProposalInput{Kind: ProposalDirection, Title: "말투 방향", Body: "앞으로 답은 존댓말로 쓴다", MemoryIDs: []string{r.ID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r, p
+		}, func(t *testing.T, s *Store, r Memory) bool { return stateOf(t, s, r.ID).State == StateStale }},
+		{"재분류", ProposalReclassify, func(t *testing.T, s *Store) (Memory, Proposal) {
+			r := rule(t, s)
+			p, err := s.Propose(ProposalInput{Kind: ProposalReclassify, Title: "사실로 낮춤", MemoryIDs: []string{r.ID}, Payload: Payload{Kind: KindFact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r, p
+		}, func(t *testing.T, s *Store, r Memory) bool { return stateOf(t, s, r.ID).Kind != KindRule }},
 	}
 }
 
@@ -192,4 +208,39 @@ func TestDecide_사람과_AI_추정_기억과_거절은_묻지_않는다(t *test
 			t.Fatal("적용되지 않았다")
 		}
 	})
+}
+
+// 같은 사용자 말 규칙에 대한 낡음 제안 A의 확인은 대체·합침·방향 제안 B를 확인하지 않는다(대기 해시는 제안 종류와 내용을 지닌다).
+func TestDecide_낡음_제안의_대기는_대체_합침_방향_제안을_확인하지_못한다(t *testing.T) {
+	s := supStore(t)
+	cs := decideCases()
+	r, stale := cs[1].make(t, s)
+	other, _ := mustSave(t, s, aiLearns(KindRule, "보조 규칙", "보조 주제"))
+	others := map[string]ProposalInput{
+		"대체": {Kind: ProposalSupersede, Title: "후보로 대체", MemoryIDs: []string{r.ID, other.ID}},
+		"합침": {Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{r.ID, other.ID}, Payload: Payload{MergedTitle: "합본", MergedBody: "합친 본문", Kind: KindRule}},
+		"방향": {Kind: ProposalDirection, Title: "말투 방향", Body: "앞으로 존댓말", MemoryIDs: []string{r.ID}},
+	}
+	who := Who{Actor: ActorAI, UserQuote: "응"}
+	_, err := decideAs(s, stale, who, nil)
+	needAsk(t, err, r.ID)
+	w := waitOf(t, s, r.ID)
+	for name, in := range others {
+		t.Run(name, func(t *testing.T) {
+			b, err := s.Propose(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decideAs(s, b, who, &ConfirmWords{SaidAt: w.AskedAt + 1}); needAsk(t, err, r.ID).Refused != ConfirmOtherBody {
+				t.Fatalf("다른 제안: %v", err)
+			}
+			if stateOf(t, s, r.ID).State == StateStale {
+				t.Fatal("낡음 제안의 확인으로 적용됐다")
+			}
+			// 물어서 대기가 바뀌었을 수 있어 다음 회차를 위해 낡음 제안으로 다시 묻는다.
+			_, err = decideAs(s, stale, who, nil)
+			needAsk(t, err, r.ID)
+			w = waitOf(t, s, r.ID)
+		})
+	}
 }

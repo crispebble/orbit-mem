@@ -1558,8 +1558,13 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 		b := h.s.DecideManyAs(allowed, in.Decision, in.Note, h.o.who(in.UserQuote, ""))
 		b.Failed = append(refused, b.Failed...)
 		msg := fmt.Sprintf("%d건 결정, %d건 실패", len(b.Decided), len(b.Failed))
+		asked := false
 		for _, f := range b.Failed {
 			msg += "\n- " + f.ID + ": " + f.Error
+			asked = asked || strings.Contains(f.Error, memory.ErrConfirmNeeded.Error())
+		}
+		if asked { // 묶음은 확인을 물을 수 없어 사용자에게 물을 길을 알린다
+			msg += "\n" + i18n.T("confirm.batch_one_by_one")
 		}
 		for _, n := range notes {
 			msg += "\n" + n

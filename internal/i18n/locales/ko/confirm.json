@@ -10,6 +10,7 @@
   "confirm.quote_needs_supersede": "%w: confirmQuote는 resolve supersede:<id>와 함께 줍니다(확인을 청한 답의 choices)",
   "confirm.ask_update": "사용자 말로 정한 기억과 다릅니다. 사용자에게 「제가 기억하는 것(%s)과 다릅니다. 지금 말씀이 맞습니까?」라고 한 번 묻는다. 맞다고 하면 같은 memory_update를 사용자 답 그대로인 userQuote로 다시 부르고, 아니라고 하면 그대로 둔다(%s는 바뀌지 않았다)",
   "confirm.ask_decide": "사용자 말로 정한 기억을 바꾸는 제안입니다. 사용자에게 「제가 기억하는 것(%s)을 이 제안대로 바꿔도 됩니까?」라고 한 번 묻는다. 맞다고 하면 같은 proposal_decide를 사용자 답 그대로인 userQuote로 다시 부르고, 아니라고 하면 그대로 둔다(%s는 바뀌지 않았고 제안은 대기로 남는다)",
+  "confirm.batch_one_by_one": "확인이 필요한 제안은 묶음으로 승인되지 않으니 하나씩 id로 다시 불러 사용자에게 물어라",
   "confirm.err.needed": "사용자 말로 정한 규칙·결정을 바꾸는 변경이라 사용자 확인이 먼저입니다(아무것도 바꾸지 않았습니다)",
   "confirm.err.ruling_kind": "사용자 말로 정한 규칙·결정의 종류(kind)는 사람만 바꿉니다(아무것도 바꾸지 않았습니다). 종류를 바꾸려면 사용자가 직접 바꾸게 하세요"
 }
