@@ -320,7 +320,7 @@ func TestLearnTools_대화_기록_읽기가_없으면_digest만_비고_이유가
 // 실제 transcript.Reader가 고정 자료(원문을 가린 실제 대화 기록 꼴)에서 digest를 낸다: 사용자 발화·답·도구 요지가 재료에 실린다.
 func TestLearnTools_실제_Reader의_digest가_고정_자료에서_재료에_실린다(t *testing.T) {
 	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
-	path := "../transcript/testdata/fixtures/01_human_typed.jsonl"
+	path := "../transcript/testdata/fixtures/04_midturn_human.jsonl"
 	if ok, err := e.s.AdvanceTranscript(learnTestHost, e.sessions[2], nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}, nil); err != nil || !ok {
 		t.Fatalf("cursor %v %v", ok, err)
 	}
@@ -330,8 +330,11 @@ func TestLearnTools_실제_Reader의_digest가_고정_자료에서_재료에_실
 	}
 	for i, s := range m.Sessions {
 		if i == 2 {
-			if s.Digest == nil || len(s.Digest.Prompts) == 0 || !strings.Contains(s.Digest.Prompts[0], "<TEXT len=249>") {
-				t.Fatalf("고정 자료의 사용자 발화가 digest에 없습니다: %+v", s.Digest)
+			if s.Digest == nil || len(s.Digest.Prompts) == 0 || len(s.Digest.Replies) == 0 || len(s.Digest.Tools) == 0 {
+				t.Fatalf("고정 자료의 사용자 발화·답·도구 요지가 digest에 모두 있어야 합니다: %+v", s.Digest)
+			}
+			if !strings.Contains(s.Digest.Prompts[0], "<TEXT len=") || !strings.Contains(strings.Join(s.Digest.Tools, " "), "mcp__example__tool") {
+				t.Fatalf("digest 내용 %+v", s.Digest)
 			}
 		} else if s.Digest != nil {
 			t.Fatalf("기록 위치가 없는 세션 %s에 digest가 있습니다", s.Session)
