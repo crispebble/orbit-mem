@@ -186,7 +186,7 @@ func TestOpen_스키마7로_올리기_전에_스키마6_사본을_남긴다(t *t
 	}
 }
 
-// 이행 트랜잭션이 끝에서 실패하면(모든 DDL과 열 추가 뒤, 판을 쓰는 meta UPDATE) DB는 스키마 6 그대로이고, 다시 열면
+// 이행 트랜잭션이 끝에서 실패하면(모든 DDL과 열 추가 뒤, 버전을 쓰는 meta UPDATE) DB는 스키마 6 그대로이고, 다시 열면
 // 이행을 다시 시도한다. 실패는 시험 DB의 meta 트리거로 넣는다.
 func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
@@ -282,7 +282,7 @@ func TestOpen_스키마6_DB를_두_번_열어도_채우기는_다시_돌지_않�
 			errs[i] = err
 		}()
 	}
-	time.Sleep(500 * time.Millisecond) // 둘 다 판을 읽고 사본을 만든 뒤 쓰기 잠금을 기다리게 한다
+	time.Sleep(500 * time.Millisecond) // 둘 다 버전을 읽고 사본을 만든 뒤 쓰기 잠금을 기다리게 한다
 	if _, err := conn.ExecContext(context.Background(), `COMMIT`); err != nil {
 		t.Fatal(err)
 	}

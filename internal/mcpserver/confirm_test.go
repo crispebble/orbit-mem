@@ -314,7 +314,7 @@ func TestSave_clear_뒤_이어진_세션의_말도_확인이다(t *testing.T) {
 func TestSaveHash_confirmQuote를_포함하고_없는_호출은_예전과_같다(t *testing.T) {
 	in := SaveIn{Kind: "rule", Title: "답은 존댓말로", Body: "모든 답은 존댓말로 쓴다", AppliesTo: "user", Topic: "답 말투",
 		Source: SourceIn{Kind: "quote", Excerpt: "답은 존댓말로 해"}, Resolve: " supersede:m-1 ", IdempotencyKey: "k"}
-	const before = "sha256:eabcb90ed32b0bfb528dcb2af6bdd0344c94a1a69287d8959f201259e287a0ad" // confirmQuote를 더하기 전 판이 낸 값
+	const before = "sha256:eabcb90ed32b0bfb528dcb2af6bdd0344c94a1a69287d8959f201259e287a0ad" // confirmQuote를 더하기 전 버전이 낸 값
 	if got := saveHash(in); got != before {
 		t.Fatalf("confirmQuote 없는 해시가 바뀌었다: %s", got)
 	}

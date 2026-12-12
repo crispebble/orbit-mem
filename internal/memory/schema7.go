@@ -4,7 +4,7 @@ import "time"
 
 // 스키마 7(계획 · 묻지 않고 알아서 하는 기억 관리 D1). 열과 표를 더하기만 하고 채우기는 없다: 옛 발언 기록은 세션과
 // 전체 글 해시가 빈 채 남고(원문이 없으니 해시를 다시 만들 수 없다), 30일 정리(PruneUtterances)로 사라진다. 스키마 6
-// 실행 파일은 판이 높은 DB를 거절하므로(ErrSchemaNewer) 되돌릴 때는 이행 전에 남긴 사본(Open의 before-schema)으로
+// 실행 파일은 버전이 높은 DB를 거절하므로(ErrSchemaNewer) 되돌릴 때는 이행 전에 남긴 사본(Open의 before-schema)으로
 // 돌아간다.
 //
 //   - utterances.session·utterances.full_hash는 addColumns가 더하고, 해시가 빈 값이 아닌 줄만 드는 부분 유일 색인
@@ -21,9 +21,9 @@ import "time"
 //   - 배우는 정리의 잠금 표와 항목 상한을 위해 이어 붙인 칸(T6): addColumns가 learn_runs에 host·since_at·expires_at·
 //     items·cutoff_at을, learn_applied에 applied_at을
 //     뒤에 붙이고, learnSchemaTx(learn.go)가 learn_runs_ticket(ticket_hash 유일)과 learn_runs_live(살아 있는 줄 하나뿐인
-//     부분 유일 색인)를 만든다. 이미 7인 DB도 다음 열기에 같은 모양이 된다. 판 번호는 그대로 7이다.
+//     부분 유일 색인)를 만든다. 이미 7인 DB도 다음 열기에 같은 모양이 된다. 버전 번호는 그대로 7이다.
 //
-// 이 판의 모양은 schema7_test.go의 TestSchema7_표와_칸의_모양이_D1과_같다가 굳힌다.
+// 이 버전의 모양은 schema7_test.go의 TestSchema7_표와_칸의_모양이_D1과_같다가 굳힌다.
 const schema7 = `
 CREATE TABLE IF NOT EXISTS transcript_cursors (
   host TEXT NOT NULL, session TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', anchor TEXT NOT NULL DEFAULT '',
