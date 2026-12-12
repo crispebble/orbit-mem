@@ -70,7 +70,7 @@ func TestTools_도구_목록이_정해진_이름과_같다(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	sort.Strings(names)
-	want := "activity_find,memory_find,memory_forget,memory_get,memory_save,memory_update,proposal_decide,proposals"
+	want := "activity_find,memory_find,memory_forget,memory_get,memory_learn_done,memory_learn_material,memory_learn_report,memory_save,memory_update,proposal_decide,proposals"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v", names)
 	}
