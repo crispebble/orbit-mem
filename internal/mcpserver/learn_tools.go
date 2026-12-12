@@ -130,3 +130,6 @@ func addLearnTools(srv *mcp.Server, h handlers) {
 			return map[string]any{"already": out.Already}
 		}))
 }
+
+// learnResponseMaxRunes is a placeholder until the fix.
+var learnResponseMaxRunes = 45000
