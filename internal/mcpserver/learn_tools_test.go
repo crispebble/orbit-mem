@@ -272,7 +272,7 @@ func TestLearnTools_보고는_51번째_항목부터_T6의_상한으로_거절한
 	}
 }
 
-func TestLearnTools_재료는_6만_룬_이하이고_세션의_넣은_기억과_저장한_기억을_준다(t *testing.T) {
+func TestLearnTools_재료는_4만_룬_이하이고_세션의_넣은_기억과_저장한_기억을_준다(t *testing.T) {
 	e := newLearnEnv(t, Options{})
 	a, _, _ := e.s.SaveWith(memory.SaveInput{Kind: memory.KindLesson, Title: "롤백은 이전 태그로 한다", Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
 	if err := e.s.RecordEvent(memory.Event{Kind: memory.EventInjectSessionStart, Host: learnTestHost, Session: e.sessions[4]}, map[string]any{"memoryIds": []string{a.ID}}); err != nil {
@@ -283,7 +283,7 @@ func TestLearnTools_재료는_6만_룬_이하이고_세션의_넣은_기억과_�
 	if res.IsError {
 		t.Fatalf("material: %s", text(res))
 	}
-	if n := utf8.RuneCountInString(text(res)); n > memory.LearnMaterialMaxRunes+2000 {
+	if n := utf8.RuneCountInString(text(res)); n > learnResponseMaxRunes {
 		t.Errorf("응답 글 %d룬: 한 번에 읽을 크기가 아닙니다", n)
 	}
 	m, _ := e.material(tk)

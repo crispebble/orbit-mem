@@ -124,7 +124,7 @@ func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받�
 	}
 }
 
-// 재료 JSON은 Runes를 채운 뒤에도 6만 자를 넘지 않고, Runes는 그 길이와 같다. 상한 바로 아래·위를 한 글자씩 훑는다:
+// 재료 JSON은 Runes를 채운 뒤에도 상한(4만 자)을 넘지 않고, Runes는 그 길이와 같다. 상한 바로 아래·위를 한 글자씩 훑는다:
 // Runes 칸의 자릿수만큼 길이가 바뀌는 경계가 이 안에 있다.
 func TestLearnMaterial_Runes를_채운_길이가_상한을_넘지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
