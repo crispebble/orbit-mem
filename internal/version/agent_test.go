@@ -33,11 +33,11 @@ func TestAtLeast_점_구분_숫자로_비교하고_형식이_틀리면_거짓이
 	}
 }
 
-func TestPluginCarriesLearnAgent_정리_에이전트를_싣는_판부터_참이다(t *testing.T) {
+func TestPluginCarriesLearnAgent_정리_에이전트를_싣는_버전부터_참이다(t *testing.T) {
 	if LearnAgentMinPluginVersion != "0.21.0" {
-		t.Fatalf("기준 판 %q", LearnAgentMinPluginVersion)
+		t.Fatalf("기준 버전 %q", LearnAgentMinPluginVersion)
 	}
 	if !PluginCarriesLearnAgent("0.21.0") || PluginCarriesLearnAgent("0.20.0") || PluginCarriesLearnAgent("") {
-		t.Fatal("판 경계")
+		t.Fatal("버전 경계")
 	}
 }

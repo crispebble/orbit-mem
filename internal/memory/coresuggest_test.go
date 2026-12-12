@@ -112,7 +112,7 @@ func TestSuggestCore_동점_순서와_빼는_것(t *testing.T) {
 	temp.Retention, temp.TTLDays = RetentionVolatile, 7
 	tm := save(temp)
 	old := save(userSays(KindRule, "보고는 영어로", "보고 언어"))
-	save(personSays(KindRule, "보고는 한국어로", "보고 언어")) // 같은 주제의 새 판이 옛 판을 대체한다(사람의 저장이라 묻지 않는다)
+	save(personSays(KindRule, "보고는 한국어로", "보고 언어")) // 같은 주제의 새 버전이 옛 버전을 대체한다(사람의 저장이라 묻지 않는다)
 	// 재검토일이 지나도록 시계를 옮긴다(supStore는 부를 때마다 1분씩 간다).
 	base := s.Now()
 	s.Now = func() time.Time { return base.Add(48 * time.Hour) }

@@ -191,7 +191,7 @@ func TestMigrateAutoMode_새_설치는_파일을_바꾸지_않고_표시만_남�
 		t.Fatalf("이미 켬인 파일이 바뀌었거나 표시가 없다:\n%s", b)
 	}
 
-	// autoMode 키가 없는 옛 파일(자동 모드 전 판이 쓴 것): 켬으로 읽고 파일은 그대로다.
+	// autoMode 키가 없는 옛 파일(자동 모드 전 버전이 쓴 것): 켬으로 읽고 파일은 그대로다.
 	h3 := home(t)
 	noKey := "{\n  \"inject\": \"full\"\n}\n"
 	p3 := writeConfig(t, h3, noKey)
@@ -345,7 +345,7 @@ func TestMigrateAutoMode_동시에_시작해도_한_프로세스만_파일을_�
 func TestInstall_끝에_자동_모드를_한_번_옮긴다(t *testing.T) {
 	f := newFakePC(t)
 	p := writeConfig(t, f.home, oldInstallConfig)
-	s := seed(t) // 옛 판이 만든 DB(옮김 표시 없음)
+	s := seed(t) // 옛 버전이 만든 DB(옮김 표시 없음)
 	if _, errOut, code := run(t, "", "install", "--dry-run", "--no-hosts", "--bin-dir", t.TempDir()); code != 0 {
 		t.Fatalf("dry-run: %s", errOut)
 	}

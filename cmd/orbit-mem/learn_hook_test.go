@@ -1,6 +1,6 @@
 package main
 
-// 배우는 정리 지시의 조립(계획 T8, D4): 지시는 Claude Code 호스트이고 훅이 받은 --plugin-version이 정리 에이전트를 싣는 판일 때만
+// 배우는 정리 지시의 조립(계획 T8, D4): 지시는 Claude Code 호스트이고 훅이 받은 --plugin-version이 정리 에이전트를 싣는 버전일 때만
 // 붙는다. 새 훅 플래그는 없다(--plugin-version은 이미 붙어 오는 값이다). 시험은 임시 ORBIT_HOME에서만 돈다.
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-func TestCleanupAgentAllowed_호스트와_플러그인_판으로_정한다(t *testing.T) {
+func TestCleanupAgentAllowed_호스트와_플러그인_버전으로_정한다(t *testing.T) {
 	for _, c := range []struct {
 		host, plugin string
 		want         bool
@@ -82,7 +82,7 @@ func firstPrompt(t *testing.T, hostName, pluginVersion string) (out string, lock
 	return out, locks
 }
 
-func TestHook_첫_요청의_지시는_Claude_Code이고_플러그인_판이_충분할_때만_붙는다(t *testing.T) {
+func TestHook_첫_요청의_지시는_Claude_Code이고_플러그인_버전이_충분할_때만_붙는다(t *testing.T) {
 	out, locks := firstPrompt(t, "claude", "0.21.0")
 	if !strings.Contains(out, "orbit-mem:cleanup") || locks != 1 {
 		t.Fatalf("0.21.0 훅: 지시 %q, 잠금 %d", out, locks)
