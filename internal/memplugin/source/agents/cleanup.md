@@ -12,7 +12,7 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
 
 1. `memory_learn_material`에 `{ticket}`을 넘겨 재료를 받는다. 재료는 정리 대상 세션별로 그 세션에 넣은 기억(`injected`), 그 세션이 저장한 기억(`saved`), 사용자 발화 발췌·답·도구 호출 요지(`digest`)와, 합칠 만한 중복 후보(`duplicates`), 주제 없는 기억(`topicless`)이다.
 2. 재료를 읽고 정리할 것을 고른다. 기억 하나가 판단에 걸리면 `memory_find`로 찾고 `memory_get`으로 본문과 출처를 읽는다. 재료의 제목만으로 합치거나 낡았다고 보지 않는다.
-3. 고른 항목을 모아 `memory_learn_report`에 한 번에 보고한다. 입력은 `{ticket, items}`이고 `items`는 아래 항목의 목록이다. 표 하나에 50개 이하로 담는다. 많으면 확실한 것부터 50개만 고른다.
+3. 고른 항목을 모아 `memory_learn_report`에 한 번에 보고한다. 입력은 `{ticket, items}`이고 `items`는 아래 항목의 목록이다. 표 하나에 50개 이하로 담는다. 많으면 확실한 것부터 50개만 고른다. `merge`가 흡수하는 기억과 `stale`·`topic` 대상은 표 하나에 모두 합쳐 50개까지 바뀌고, 넘기는 항목은 거절된다.
 4. 마지막에 `memory_learn_done`에 `{ticket}`을 넘겨 끝났음을 알린다. 보고할 항목이 없어도 부른다.
 
 ## 항목

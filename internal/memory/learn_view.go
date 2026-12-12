@@ -31,7 +31,7 @@ func (s *Store) LearnDueReadOnly(host string) (LearnDueInfo, error) {
 		return d, err
 	}
 	d.Live = live > 0
-	d.Due = !d.Live && (d.LastDoneAt == 0 || now-d.LastDoneAt > LearnInterval.Milliseconds()) && d.Sessions >= LearnMinSessions
+	d.Due = learnIsDue(d, now)
 	return d, nil
 }
 
@@ -46,17 +46,21 @@ func (s *Store) SessionPromptCount(host, session string) (prompts int, found boo
 	return prompts, err == nil, err
 }
 
-// LearnResult is what the latest finished cleanup that was not shown yet changed, for the one result line.
-// Followed and Violated are the use verdicts written while that run was open (the cleanup agent is what writes
+// LearnResult is what the latest ended cleanup (learnEndedSQL) that was not shown yet changed, for the one result
+// line. Followed and Violated are the use verdicts written while that run was open (the cleanup agent is what writes
 // them then); the run's own counts keep the verdicts together as judgment.
 type LearnResult struct {
-	RunID       string
+	RunID string
+	// DoneAt is when the run ended: its done time, or its deadline when it is Unfinished.
 	DoneAt      int64
 	Corrections int
 	Followed    int
 	Violated    int
 	Merged      int
 	Stale       int
+	// Unfinished says the run took its material and its time ran out without done. Its counts are of the items
+	// applied before that; the session start says it stopped unfinished, whatever they are.
+	Unfinished bool
 }
 
 // Total is the changes the line counts. Zero means there is nothing to tell.
@@ -74,14 +78,17 @@ type LearnView struct {
 	// AlertToken names the run of misses (the newest run that took its material): LearnAlertTold with it
 	// keeps the alert from showing again until a cleanup takes its material and then misses again.
 	AlertToken string
-	// Result is the latest finished run whose result was not shown, nil when there is none.
+	// Result is the latest ended run (finished, or unfinished after its material) whose result was not shown, nil
+	// when there is none. A run that missed its material is not one: the miss alert tells those.
 	Result *LearnResult
 }
 
 // LearnView reads the state. It writes nothing and runs on a store opened read only.
 func (s *Store) LearnView() (LearnView, error) {
 	var v LearnView
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(done_at),0) FROM learn_runs WHERE state=?`, LearnStateDone).Scan(&v.LastDoneAt); err != nil {
+	now := s.nowMs()
+	var err error
+	if v.LastDoneAt, err = learnLastEnd(s.db, now); err != nil {
 		return v, err
 	}
 	var misses string
@@ -101,9 +108,9 @@ func (s *Store) LearnView() (LearnView, error) {
 	v.Alert = v.Misses >= LearnAlertMisses && told != v.AlertToken
 	var r LearnResult
 	var created int64
-	var counts string
-	err := s.db.QueryRow(`SELECT id, created_at, done_at, counts FROM learn_runs WHERE state=? AND shown_at=0 ORDER BY done_at DESC LIMIT 1`,
-		LearnStateDone).Scan(&r.RunID, &created, &r.DoneAt, &counts)
+	var counts, state string
+	err = s.db.QueryRow(`SELECT id, created_at, `+learnEndAtSQL+`, counts, state FROM learn_runs WHERE `+learnEndedSQL+` AND shown_at=0
+		ORDER BY `+learnEndAtSQL+` DESC LIMIT 1`, now).Scan(&r.RunID, &created, &r.DoneAt, &counts, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
@@ -112,6 +119,7 @@ func (s *Store) LearnView() (LearnView, error) {
 	}
 	c := learnCounts(counts)
 	r.Corrections, r.Merged, r.Stale = c[LearnCorrection], c[LearnMerge], c[LearnStale]
+	r.Unfinished = state != LearnStateDone
 	rows, err := s.db.Query(`SELECT COALESCE(json_extract(data,'$.verdict'),''), COUNT(*) FROM events WHERE kind=? AND at>=? AND at<=? GROUP BY 1`,
 		EventMemoryUsed, created, r.DoneAt)
 	if err != nil {
@@ -135,17 +143,19 @@ func (s *Store) LearnView() (LearnView, error) {
 	return v, rows.Err()
 }
 
-// LearnShownThrough records that the result of finished run id, and of every finished run before it, was
-// shown: one write. ErrLearnTicket when id is not a finished run.
+// LearnShownThrough records that the result of ended run id (learnEndedSQL), and of every run that ended before it,
+// was shown: one write. ErrLearnTicket when id is not an ended run. An unfinished run is marked whether or not a
+// write has moved it to expired yet; the mark stays when one does.
 func (s *Store) LearnShownThrough(id string) error {
-	var doneAt int64
-	if err := s.db.QueryRow(`SELECT done_at FROM learn_runs WHERE id=? AND state=?`, id, LearnStateDone).Scan(&doneAt); err != nil {
+	now := s.nowMs()
+	var endAt int64
+	if err := s.db.QueryRow(`SELECT `+learnEndAtSQL+` FROM learn_runs WHERE id=? AND `+learnEndedSQL, id, now).Scan(&endAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrLearnTicket
 		}
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE learn_runs SET shown_at=? WHERE state=? AND shown_at=0 AND done_at<=?`, s.nowMs(), LearnStateDone, doneAt)
+	_, err := s.db.Exec(`UPDATE learn_runs SET shown_at=? WHERE shown_at=0 AND `+learnEndedSQL+` AND `+learnEndAtSQL+`<=?`, now, now, endAt)
 	return err
 }
 

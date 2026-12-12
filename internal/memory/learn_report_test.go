@@ -143,7 +143,7 @@ func TestLearnReport_같은_교정과_판정은_표가_달라도_한_번만_센�
 	wantResult(t, rs[1], true, "")
 	again := report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnJudgment, Host: learnHost, Session: ids[0], MemoryID: m.ID, Verdict: UsageViolated})
 	wantResult(t, again[0], false, LearnRejectRepeat)
-	c.t = c.t.Add(LearnRunTTL + time.Minute) // 첫 표는 끝내지 못하고 만료된다
+	c.t = c.t.Add(LearnRunTTL + LearnInterval + time.Minute) // 첫 표는 끝내지 못하고 만료되고, 24시간 뒤에 다음 표가 잡힌다
 	tk2, _ := materialRun(t, s, LearnOptions{})
 	rs = report(t, s, tk2, LearnOptions{}, items...)
 	wantResult(t, rs[0], false, LearnRejectRepeat)
@@ -258,6 +258,162 @@ func TestLearnReport_동시에_보내도_50개를_넘지_않는다(t *testing.T)
 	stores[0].DB().QueryRow(`SELECT items FROM learn_runs WHERE id=?`, tk.RunID).Scan(&items)
 	if taken != LearnMaxItems || over != 30 || items != LearnMaxItems {
 		t.Fatalf("taken %d over %d items column %d", taken, over, items)
+	}
+}
+
+// aiMemories saves n memories an AI learned, with titles that share no word so none is a duplicate of another.
+func aiMemories(t *testing.T, s *Store, tag string, n int) []string {
+	t.Helper()
+	var ids []string
+	for i := range n {
+		m, _ := mustSave(t, s, aiLearns(KindLesson, fmt.Sprintf("%s가%d 나%d 다%d", tag, i, i*7+1, i*13+2), ""))
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// supersededCount is how many memories are superseded.
+func supersededCount(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE superseded_by<>''`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// mergesOf makes one merge item per group of 1+learnMaxAbsorb ids: the first is kept, the rest are absorbed.
+func mergesOf(ids []string) []LearnItem {
+	var out []LearnItem
+	for i := 0; i+learnMaxAbsorb < len(ids); i += learnMaxAbsorb + 1 {
+		out = append(out, LearnItem{Kind: LearnMerge, MemoryID: ids[i], Absorb: ids[i+1 : i+1+learnMaxAbsorb]})
+	}
+	return out
+}
+
+// 지적 M1(검토자 재현): 자동 저장한 AI 기억 110개로 합침 항목 10개(항목마다 10개 흡수)를 보내면, 항목 상한(50)만으로는
+// 10개 모두 적용되어 기억 100개가 바뀐다. 표 하나가 바꾸는 기억은 여러 호출을 합쳐 50개까지이고, 넘기는 항목은 통째로 거절한다.
+// 이미 적용한 항목은 그대로이고, 기억을 바꾸지 않는 연결은 상한에 들지 않는다.
+func TestLearnReport_표_하나가_바꾸는_기억은_여러_호출을_합쳐_50개를_넘지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	ids := aiMemories(t, s, "합침", 110)
+	tk, _ := materialRun(t, s, LearnOptions{})
+	merges := mergesOf(ids)
+	if len(merges) != 10 {
+		t.Fatalf("시험 전제: 합침 항목 %d", len(merges))
+	}
+	rs := report(t, s, tk, LearnOptions{}, merges...)
+	for i, r := range rs {
+		if i < 5 {
+			wantResult(t, r, true, "")
+			continue
+		}
+		wantResult(t, r, false, LearnRejectChangeLimit)
+		if len(r.LedgerIDs) != 0 {
+			t.Fatalf("거절된 항목 %d에 원장 줄: %v", i, r.LedgerIDs)
+		}
+	}
+	if n := supersededCount(t, s); n != LearnMaxChangedMemories {
+		t.Fatalf("대체된 기억 %d, 상한 %d", n, LearnMaxChangedMemories)
+	}
+	// 다음 호출도 누적으로 센다: 낡음·주제는 거절되고, 기억을 바꾸지 않는 연결은 받는다.
+	more := report(t, s, tk, LearnOptions{},
+		LearnItem{Kind: LearnStale, MemoryID: ids[0]},
+		LearnItem{Kind: LearnTopic, MemoryID: ids[11], Topic: "merge-test"},
+		LearnItem{Kind: LearnLink, MemoryID: ids[0], OtherID: ids[11]},
+	)
+	wantResult(t, more[0], false, LearnRejectChangeLimit)
+	wantResult(t, more[1], false, LearnRejectChangeLimit)
+	wantResult(t, more[2], true, "")
+	if m := stateOf(t, s, ids[0]); m.State == StateStale {
+		t.Fatal("상한을 넘긴 낡음이 적용됐다")
+	}
+	res, err := s.LearnDone(tk.Ticket)
+	if err != nil || res.Counts[LearnMerge] != 5 || res.Counts[LearnCountRejected] != 7 || res.Counts[LearnCountChanged] != LearnMaxChangedMemories {
+		t.Fatalf("counts %v %v", res.Counts, err)
+	}
+}
+
+// 상한은 실제로 바뀐 기억만 센다: 적용 전에 거절된 항목은 자리를 쓰지 않고, 합침이 흡수 도중 멈추면 흡수하지 못한 몫을 돌려준다.
+func TestLearnReport_거절되거나_도중에_멈춘_합침은_바꾸지_못한_몫을_상한에서_돌려준다(t *testing.T) {
+	s, _ := newTestStore(t)
+	user, _ := mustSave(t, s, userSays(KindRule, "배포 창은 금요일 오후다", ""))
+	if p, _ := s.Protected(user.ID); !p {
+		t.Fatal("시험 전제: 사용자 말 기억이 아니다")
+	}
+	ids := aiMemories(t, s, "몫", 4)
+	tk, _ := materialRun(t, s, LearnOptions{})
+	rs := report(t, s, tk, LearnOptions{},
+		LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{user.ID, ids[1]}}, // 사용자 말: 적용 전에 거절
+		LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{ids[1]}},
+	)
+	wantResult(t, rs[0], false, LearnRejectProtected)
+	wantResult(t, rs[1], true, "")
+	if _, err := s.RevertChange(rs[1].LedgerIDs[0], Who{}, "틀린 합침"); err != nil {
+		t.Fatal(err)
+	}
+	// 되돌린 대체는 자동 변경이 다시 하지 않는다: ids[2]를 흡수한 뒤 ids[1]에서 멈춘다.
+	rs = report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{ids[2], ids[1]}})
+	if !rs[0].Applied || rs[0].Reason != LearnRejectSkipped || len(rs[0].LedgerIDs) != 1 {
+		t.Fatalf("도중에 멈춘 합침: %+v", rs[0])
+	}
+	var changed int
+	if err := s.DB().QueryRow(`SELECT COALESCE(json_extract(counts,'$.'||?),0) FROM learn_runs WHERE id=?`, LearnCountChanged, tk.RunID).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 2 { // 처음 합침 1(되돌림은 사람의 일이라 돌려주지 않는다) + 도중에 멈춘 합침 1
+		t.Fatalf("센 기억 변경 %d, 2여야 한다", changed)
+	}
+}
+
+// 두 연결에서 같은 표로 합침을 한꺼번에 보내도 바뀐 기억은 50개를 넘지 않는다.
+func TestLearnReport_동시에_보내도_바꾸는_기억은_50개를_넘지_않는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	var stores []*Store
+	for range 2 {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		stores = append(stores, st)
+	}
+	merges := mergesOf(aiMemories(t, stores[0], "동시", 8*(learnMaxAbsorb+1)))
+	tk, _ := materialRun(t, stores[0], LearnOptions{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	applied, over := 0, 0
+	var other []string
+	start := make(chan struct{})
+	for g, it := range merges {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			res, err := stores[g%2].LearnReport(tk.Ticket, []LearnItem{it}, LearnOptions{})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch r := res.Items[0]; {
+			case r.Applied && r.Reason == "":
+				applied++
+			case r.Reason == LearnRejectChangeLimit:
+				over++
+			default:
+				other = append(other, r.Reason)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if n := supersededCount(t, stores[0]); n > LearnMaxChangedMemories || n != applied*learnMaxAbsorb {
+		t.Fatalf("대체된 기억 %d, 적용 %d, 상한 %d", n, applied, LearnMaxChangedMemories)
+	}
+	if applied != 5 || over != 3 || len(other) != 0 {
+		t.Fatalf("적용 %d 거절 %d 그 밖 %v", applied, over, other)
 	}
 }
 

@@ -5,7 +5,9 @@ package inject
 //   - 지시(CleanupInstruction): 첫 사람 요청의 훅 주입 끝에 붙는 한 줄. 뒤에서 정리 에이전트를 백그라운드로 띄우라는 말과 잠금
 //     표를 담는다. 표 원문이 사는 곳은 이 줄뿐이다(DB에는 해시만 있다). 표는 앞뒤가 공백·구두점인 낱말로 둔다: 호스트의 허용 훅
 //     (host.gate)은 base64url 글자가 이어진 덩이 가운데 정확히 43자인 것을 표로 찾는다.
-//   - 지난 결과(learnResultLine): 정리가 끝난 뒤 처음 시작하는 세션의 알림 줄. 바뀐 것이 0이면 줄이 없다.
+//   - 지난 결과(learnResultLine): 정리가 끝난 뒤 처음 시작하는 세션의 알림 줄. 끝낸 정리는 바뀐 것이 0이면 줄이 없다. 재료를
+//     받고 끝내지 않은 채 만료된 정리는 바뀐 것이 있으면 끝내지 않았다는 결과 줄, 없으면 멈췄다는 줄이 늘 나온다: 에이전트가
+//     done을 건너뛰어도 사람이 그 정리를 한 번은 알게 한다(통합 검토 지적 M1). 어느 줄이든 정리마다 한 번이다(shown_at).
 //   - 미실행 알림(learnAlertLine): 정리를 시켰는데 에이전트가 세 번 연속 시작되지 않았을 때 한 번.
 //
 // 글은 i18n(learn.*)에서 읽어 사람의 언어를 따른다. 결과·알림 줄은 세션 시작의 알림 줄(notice.go)과 같은 자리·같은 글자 한도
@@ -47,8 +49,17 @@ func (in Injection) WithLine(line string) Injection {
 	return in
 }
 
-// learnResultLine is the line of the last cleanup's result.
+// learnResultLine is the line of the last cleanup's result, "" when there is nothing to tell: a finished run that
+// changed nothing the line counts. A run that stopped unfinished always has a line, with its counts when it has any.
 func learnResultLine(r memory.LearnResult) string {
+	switch {
+	case r.Unfinished && r.Total() == 0:
+		return i18n.T("learn.unfinished")
+	case r.Unfinished:
+		return i18n.T("learn.result_unfinished", r.Corrections, r.Followed, r.Violated, r.Merged, r.Stale)
+	case r.Total() == 0:
+		return ""
+	}
 	return i18n.T("learn.result", r.Corrections, r.Followed, r.Violated, r.Merged, r.Stale)
 }
 
@@ -78,8 +89,7 @@ func learnNoticeLines(s *memory.Store, autoLearn bool) ([]string, learnNotice) {
 	var lines []string
 	if v.Result != nil {
 		n.runID = v.Result.RunID
-		if v.Result.Total() > 0 {
-			n.resultLine = learnResultLine(*v.Result)
+		if n.resultLine = learnResultLine(*v.Result); n.resultLine != "" {
 			lines = append(lines, n.resultLine)
 		}
 	}

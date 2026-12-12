@@ -1,5 +1,7 @@
 {
   "learn.alert": "정리 에이전트가 %d번 연속 시작되지 않았다 — 플러그인이 최신인지 확인하거나 orbit-mem config set autoLearn false로 끈다",
   "learn.instruction": "[orbit-mem 정리] 하던 일은 그대로 이어 가고, 뒤에서 orbit-mem:cleanup 에이전트를 백그라운드로 띄워라. 잠금 표: %s",
-  "learn.result": "지난 정리: 교정 %d · 따름 %d · 어김 %d · 합침 %d · 낡음 %d — 되돌리려면 감사 목록(proposals status=audit)"
+  "learn.result": "지난 정리: 교정 %d · 따름 %d · 어김 %d · 합침 %d · 낡음 %d — 되돌리려면 감사 목록(proposals status=audit)",
+  "learn.result_unfinished": "지난 정리(끝내지 않고 멈춤): 교정 %d · 따름 %d · 어김 %d · 합침 %d · 낡음 %d — 되돌리려면 감사 목록(proposals status=audit)",
+  "learn.unfinished": "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다 — 바뀐 것이 있으면 감사 목록(proposals status=audit)에서 확인"
 }
