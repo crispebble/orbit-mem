@@ -262,26 +262,13 @@ func (s *Store) UserWordRulings(ids []string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-// AskBeforeEdit says whether editing memory id to title and body with the user's words (memory_save's resolve
-// update) must first be confirmed with the user, as replacing it would (U-1): id is a rule or decision that
-// carries the user's words and its claim changes. The writer w and the channel trustLimit exempt it as they
-// exempt a save (U-7). When it must, it keeps the wait for session as a save's ask does (none for an empty
-// session) and gives the ask, which the caller settles by a replacement (Replaces with Confirm) or drops; else
-// nil. It changes no memory.
-func (s *Store) AskBeforeEdit(id, title, body string, w Who, trustLimit, session string) ([]ConfirmAsk, error) {
-	if w.human() || trustLimit == TrustOwner {
-		return nil, nil
-	}
-	cur, err := s.Get(id)
-	if err != nil {
-		return nil, err
-	}
-	rulings, err := s.UserWordRulings([]string{id})
-	if err != nil || !rulings[id] || claimKey(cur.Title, cur.Body) == claimKey(title, body) {
-		return nil, err
-	}
-	asks := []ConfirmAsk{{ID: cur.ID, Title: cur.Title, Body: cur.Body}}
-	return asks, s.keepAsks(session, claimHash(strings.TrimSpace(title), body), asks)
+// isUserRulingTx says whether memory id is a rule or decision that carries the user's words (a quote source),
+// read in q: what only a confirmed conversation or the person changes (U-1).
+func isUserRulingTx(q querier, id string) (bool, error) {
+	var n int
+	err := q.QueryRow(`SELECT count(*) FROM memories m WHERE m.id=? AND m.kind IN (?,?)
+		AND EXISTS (SELECT 1 FROM sources c WHERE c.memory_id=m.id AND c.kind=?)`, id, KindRule, KindDecision, SourceQuote).Scan(&n)
+	return n > 0, err
 }
 
 // settleTargetsTx are the user's rules and decisions that settleConflictsAfterQuote would put out of date once
@@ -335,11 +322,9 @@ func settleTargetsTx(q querier, m Memory) ([]Memory, error) {
 			slices.ContainsFunc(out, func(x Memory) bool { return x.ID == o.ID }) {
 			continue
 		}
-		var quoted int
-		if err := q.QueryRow(`SELECT count(*) FROM sources WHERE memory_id=? AND kind=?`, o.ID, SourceQuote).Scan(&quoted); err != nil {
+		if ruling, err := isUserRulingTx(q, o.ID); err != nil {
 			return nil, err
-		}
-		if quoted > 0 {
+		} else if ruling {
 			out = append(out, o)
 		}
 	}

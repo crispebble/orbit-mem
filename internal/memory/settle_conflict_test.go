@@ -167,7 +167,12 @@ func TestSettle_다른_자리_쌍은_옛_쪽을_풀어도_새_쪽을_막지_않�
 		Source: Source{Kind: SourceQuote, Excerpt: "답은 한글 존댓말로"}, Who: Who{Actor: ActorAI}})
 	cand, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "이 프로젝트는 반말로 답한다", Topic: "말투 예외", Scope: replScope,
 		ConflictsWith: []string{rule.ID}, Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}})
-	quoteUpdate(t, s, rule.ID)
+	// 옛 쪽(사용자 말 규칙)에 사용자 말만 붙인다: 주장을 바꾸는 고침은 먼저 묻는다(U-1, confirm_edit_test.go).
+	tags := []string{"말투"}
+	if _, err := s.Update(UpdateInput{ID: rule.ID, Tags: &tags, Who: Who{Actor: ActorAI, UserQuote: userWords},
+		Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}); err != nil {
+		t.Fatal(err)
+	}
 	if at, res, ok := flagOf(t, s, cand.ID, rule.ID); !ok || at == 0 || res != "user_words" {
 		t.Fatalf("닫힌 표시 %d %q %v", at, res, ok)
 	}

@@ -76,8 +76,9 @@ func TestTools_도구_목록이_정해진_이름과_같다(t *testing.T) {
 	}
 }
 
+// 사람이 쓰는 연결이다: AI가 사용자 말 규칙의 본문을 바꾸면 먼저 사용자에게 묻는다(confirm_edit_test.go).
 func TestSave_찾기_읽기_고치기(t *testing.T) {
-	cs, _ := connect(t)
+	cs, _ := connectWith(t, Options{Project: "project:github.com/me/app", ProjectLabel: "github.com/me/app", Version: "test", Actor: memory.ActorUser})
 	var saved MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "커밋은 경로를 명시한다", "topic": "커밋 스테이징", "body": "git add -A 금지",
 		"scope": "project", "source": map[string]any{"kind": "quote", "excerpt": "커밋은 경로 명시해"}}, &saved)

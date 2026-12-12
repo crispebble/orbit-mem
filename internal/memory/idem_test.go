@@ -194,9 +194,22 @@ func TestIdem_update는_한_번만_적용하고_사용자_말_보호를_그대�
 	if _, ok := saveRequestOf(t, s, "k2"); ok {
 		t.Fatal("refused update recorded")
 	}
+	// 사용자 말로 본문(주장)을 바꾸는 고침은 먼저 묻고(U-1) 키를 기록하지 않는다. 물은 뒤의 확인을 실으면 같은 키로 한 번 적용한다.
 	withWords := Who{Actor: ActorAI, UserQuote: "그 규칙 본문을 바꿔"}
-	if got, _, err := s.UpdateWith(UpdateInput{ID: q.ID, Body: &body, Who: withWords, Idem: &Idem{Key: "k2", Hash: "h2"}}); err != nil || got.Body != body {
+	u := UpdateInput{ID: q.ID, Body: &body, Who: withWords, Idem: &Idem{Key: "k2", Hash: "h2"}, HostSession: "sess-1"}
+	if _, _, err := s.UpdateWith(u); !errors.Is(err, ErrConfirmNeeded) {
+		t.Fatalf("묻지 않았다: %v", err)
+	}
+	if _, ok := saveRequestOf(t, s, "k2"); ok {
+		t.Fatal("asked update recorded")
+	}
+	w, _, _ := s.ConfirmWaitOf("sess-1", q.ID)
+	u.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
+	if got, _, err := s.UpdateWith(u); err != nil || got.Body != body {
 		t.Fatalf("update with words %+v %v", got, err)
+	}
+	if _, ok := saveRequestOf(t, s, "k2"); !ok {
+		t.Fatal("applied update not recorded")
 	}
 }
 

@@ -148,21 +148,30 @@ func (h handlers) saveUnconfirmed(si memory.SaveInput, links []LinkIn) (SaveOut,
 	return out, nil
 }
 
-// updateConfirm is the confirmation a memory_update with the user's words quote carries, when the change would
-// replace the user's rule or decision by settling memory id's conflict pairs (memory.ConfirmTargets) and an ask
-// about one of them is open in this conversation: quote is then the user's answer to it, matched as confirmQuote
-// is. Else nil (the store asks first).
+// updateConfirm is the confirmation a memory_update of memory id with the user's words quote carries: the asks
+// it may meet are about id itself (its claim changes) and about the user's rules or decisions settling id's
+// conflict pairs would replace (memory.ConfirmTargets).
 func (h handlers) updateConfirm(id, quote string) *memory.ConfirmWords {
-	session := h.o.hostSession()
-	if quote == "" || session == "" {
+	if quote == "" || h.o.hostSession() == "" {
 		return nil
 	}
 	targets, err := h.s.ConfirmTargets(id)
 	if err != nil {
 		return nil
 	}
+	return h.pendingConfirm(quote, append(targets, id)...)
+}
+
+// pendingConfirm is the confirmation a memory_update with the user's words quote carries when an ask about one
+// of ids is open in this conversation: quote is then the user's answer to it, matched as confirmQuote is. Else
+// nil (the store asks first).
+func (h handlers) pendingConfirm(quote string, ids ...string) *memory.ConfirmWords {
+	session := h.o.hostSession()
+	if quote == "" || session == "" {
+		return nil
+	}
 	var asked []string
-	for _, t := range targets {
+	for _, t := range ids {
 		if _, ok, err := h.s.ConfirmWaitOf(session, t); err == nil && ok {
 			asked = append(asked, t)
 		}

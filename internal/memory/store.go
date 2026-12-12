@@ -751,11 +751,8 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if rep, err = s.supersedeTx(tx, m, in, true, now); err != nil {
 		return Memory{}, rep, err
 	}
-	if in.Source.Kind == SourceQuote {
-		if _, err := s.guardSettleTx(tx, in.confirmer(), m, now, &rep); err != nil {
-			return Memory{}, rep, err
-		}
-	}
+	// 새 기억에는 아직 어긋남 표시가 없어(표시는 커밋 뒤 SaveWith가 단다) 쌍 풀기 가드(guardSettleTx)를 부르지 않는다. 같은 제목
+	// 갈래만 기존 기억의 쌍을 푼다.
 	if len(rep.Asks) > 0 { // 확인을 청한다(U-1): 새 기억과 대체를 트랜잭션째 되돌린다(멱등 키도 남기지 않는다)
 		return Memory{}, rep, nil
 	}
@@ -1138,6 +1135,12 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if err != nil {
 		return m, err
 	}
+	// 고치기 전에 사용자 말 규칙·결정이었는지 본다: 이 고침이 붙이는 사용자 말 출처로 AI 추정이 그렇게 읽히면 안 된다(U-5).
+	orig := m
+	wasRuling, err := isUserRulingTx(tx, in.ID)
+	if err != nil {
+		return m, err
+	}
 	if in.ExpectedVersion != 0 && in.ExpectedVersion != m.Version {
 		return m, ErrVersionConflict
 	}
@@ -1236,22 +1239,28 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if action == "" {
 		action = "update"
 	}
-	// 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 낡게 할 고침은 먼저 묻는다(U-1, confirm.go guardSettleTx): 아무것도 쓰지
-	// 않고 ErrConfirmNeeded. 확인이 지나가면 여기서 대체하고, 새 쪽이 후보였으면 확정한다(쌍 풀기가 하던 것).
+	// 사용자 말 규칙·결정의 주장(본문·제목)을 바꾸는 고침과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 낡게 할 고침은
+	// 먼저 묻는다(U-1, confirm.go): 아무것도 쓰지 않고 ErrConfirmNeeded. 확인이 지나가면 고치고, 쌍의 대체는 여기서 하며 새 쪽이
+	// 후보였으면 확정한다(쌍 풀기가 하던 것). 사람의 고침과 같은 주장의 고침은 묻지 않는다(U-7).
 	quote := userWordsOf(in.Who, srcs)
 	var guarded SaveReport
-	if quote != "" {
-		replaced, err := s.guardSettleTx(tx, in.confirmer(), m, m.UpdatedAt, &guarded)
-		if err != nil {
+	if wasRuling && (m.State == StateCandidate || m.State == StateConfirmed) {
+		if _, _, err := settleAskTx(tx, in.confirmer(), orig, m, m.UpdatedAt, &guarded); err != nil {
 			return m, err
 		}
-		if len(guarded.Asks) > 0 {
-			return m, &ConfirmNeededError{Asks: guarded.Asks, hash: guarded.askHash}
+	}
+	replaced := false
+	if quote != "" { // 사용자 말이 없으면 쌍 풀기가 돌지 않는다
+		if replaced, err = s.guardSettleTx(tx, in.confirmer(), m, m.UpdatedAt, &guarded); err != nil {
+			return m, err
 		}
-		if replaced && m.State == StateCandidate {
-			m.State = StateConfirmed
-			m.confirm(m.UpdatedAt)
-		}
+	}
+	if len(guarded.Asks) > 0 {
+		return m, &ConfirmNeededError{Asks: guarded.Asks, hash: guarded.askHash}
+	}
+	if replaced && m.State == StateCandidate {
+		m.State = StateConfirmed
+		m.confirm(m.UpdatedAt)
 	}
 	if err := writeTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, err
@@ -1330,9 +1339,42 @@ func (s *Store) Supersede(oldID, newID, reason string) (Memory, error) {
 	return s.SupersedeAs(oldID, newID, reason, Who{})
 }
 
+// SupersedeInput is a replacement of OldID by NewID that a writer asks for (memory_update action supersede):
+// Who and TrustLimit are the writer and its channel, HostSession and Confirm as a save's (SaveInput).
+type SupersedeInput struct {
+	OldID, NewID, Reason string
+	Who                  Who
+	TrustLimit           string
+	HostSession          string
+	Confirm              *ConfirmWords
+}
+
+// SupersedeWith is SupersedeAs for a writer's own request, which goes through the conversation's confirmation
+// (U-1, confirm.go): a writer other than the person that replaces the user's rule or decision with another claim
+// gets ErrConfirmNeeded (a ConfirmNeededError, the wait kept for HostSession) and nothing changes, unless it
+// carries a confirmation that passes; that replacement is kept in the ledger like a confirmed save's.
+func (s *Store) SupersedeWith(in SupersedeInput) (Memory, error) {
+	c := confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}
+	m, err := s.supersedeAs(in.OldID, in.NewID, in.Reason, in.Who, &c)
+	if need := (*ConfirmNeededError)(nil); errors.As(err, &need) { // 트랜잭션은 이미 되돌렸다: 그 대화의 대기만 남긴다
+		if kerr := s.keepAsks(in.HostSession, need.hash, need.Asks); kerr != nil {
+			return Memory{}, kerr
+		}
+		return Memory{}, err
+	}
+	return m, err
+}
+
 // SupersedeAs marks old as stale, replaced by newID, by writer w: a writer
 // other than the person needs the user's words to replace what the user said.
+// It does not ask (the settling of a conflict pair calls it once the change is decided); a writer's own request
+// goes through SupersedeWith.
 func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) {
+	return s.supersedeAs(oldID, newID, reason, w, nil)
+}
+
+// supersedeAs is SupersedeAs; a non-nil gate first asks as SupersedeWith says.
+func (s *Store) supersedeAs(oldID, newID, reason string, w Who, gate *confirmer) (Memory, error) {
 	if _, err := getTx(s.db, newID); err != nil {
 		return Memory{}, err
 	}
@@ -1357,11 +1399,39 @@ func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) 
 	} else if !mayOverride(newTrust, m.Trust, w.quote()) {
 		return m, fmt.Errorf("%w: %s", ErrUntrusted, newID)
 	}
+	// 사용자 말 규칙·결정을 다른 주장으로 바꾸는 쓰는 쪽의 요청은 먼저 묻는다(U-1). 사람·같은 주장은 묻지 않는다(U-7).
+	before, confirmed := m, false
+	var nw Memory
+	if gate != nil && (m.State == StateCandidate || m.State == StateConfirmed) {
+		ruling, err := isUserRulingTx(tx, oldID)
+		if err != nil {
+			return m, err
+		}
+		if ruling {
+			if nw, err = getTx(tx, newID); err != nil {
+				return m, err
+			}
+			var rep SaveReport
+			out, ok, err := settleAskTx(tx, *gate, m, nw, s.nowMs(), &rep)
+			if err != nil {
+				return m, err
+			}
+			if out == OutcomeConfirmAsk {
+				return m, &ConfirmNeededError{Asks: rep.Asks, hash: rep.askHash}
+			}
+			confirmed = ok
+		}
+	}
 	m.State, m.SupersededBy, m.StaleReason = StateStale, newID, reason
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if err := writeTx(tx, m, "supersede", reason, m.UpdatedAt); err != nil {
 		return m, err
+	}
+	if confirmed {
+		if err := s.recordConfirmedReplaceTx(tx, before, nw, *gate); err != nil {
+			return m, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return m, err

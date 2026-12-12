@@ -1130,16 +1130,7 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 	if err := h.checkClaim(cur.Kind, body); err != nil {
 		return SaveOut{}, err
 	}
-	// 사용자 말 규칙·결정의 본문을 다른 사용자 말로 고치는 것은 대체와 같이 먼저 묻는다(U-1). 확인은 supersede 길로 받는다.
-	if quote != "" {
-		asks, err := h.s.AskBeforeEdit(id, title, body, who, h.o.TrustLimit, si.HostSession)
-		if err != nil {
-			return SaveOut{}, err
-		}
-		if len(asks) > 0 {
-			return h.askOut(asks), nil
-		}
-	}
+	// 사용자 말 규칙·결정의 주장을 바꾸거나 쌍 풀기로 낡게 하는 고침은 저장소가 먼저 묻는다(U-1). 확인은 supersede 길로 받는다.
 	m, replay, err := h.s.UpdateWith(u)
 	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) { // 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙을 바꾼다: 먼저 묻는다(U-1)
 		return h.askOut(need.Asks), nil
@@ -1385,7 +1376,8 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			err = fmt.Errorf("supersede에는 supersededBy가 필요합니다")
 			break
 		}
-		m, err = h.s.SupersedeAs(in.ID, in.SupersededBy, in.Reason, h.o.who(quote, ""))
+		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: h.o.who(quote, ""),
+			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: h.pendingConfirm(quote, in.ID)})
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
