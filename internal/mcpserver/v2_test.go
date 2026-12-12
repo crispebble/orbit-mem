@@ -6,6 +6,8 @@ package mcpserver
 import (
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 func quote(words string) map[string]any { return map[string]any{"kind": "quote", "excerpt": words} }
@@ -46,8 +48,9 @@ func TestSave_규칙_결정_본문이_1000자를_넘으면_나눠_저장하라�
 	}
 }
 
+// 사람이 쓰는 연결(actor user)의 저장이다: 사용자 말 결정을 다른 사용자 말로 바꾸는 AI의 저장은 먼저 확인을 청한다(confirm_test.go).
 func TestSave_supersedes와_같은_주제는_옛_판을_대체하고_응답에_싣는다(t *testing.T) {
-	cs, s := connect(t)
+	cs, s := connectWith(t, Options{Project: "project:github.com/me/app", ProjectLabel: "github.com/me/app", Version: "test", Actor: memory.ActorUser})
 	var a, b, c MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "상단바는 알약", "topic": "상단바 상태 표시", "source": quote("알약으로")}, &a)
 	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "제목 막대는 아일랜드", "topic": "제목 막대", "source": quote("아일랜드로")}, &b)

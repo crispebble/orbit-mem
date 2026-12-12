@@ -80,8 +80,15 @@ func TestAC1_사용자_인용_기억은_자동화가_고치지_못한다(t *test
 		t.Fatalf("거절된 자동 변경이 원장에 %d줄 남았습니다", n)
 	}
 
-	// 사용자 말을 함께 주면 허용되고, 그 말이 새 출처로 남는다.
-	m, err := s.Update(UpdateInput{ID: rule.ID, Title: &title, Who: Who{Actor: ActorAI, UserQuote: "제목을 고친 제목으로 바꿔", Ref: "claude:s1"}})
+	// 사용자 말을 함께 주면 허용되고, 그 말이 새 출처로 남는다. 주장(제목뿐인 규칙의 제목)을 바꾸므로 먼저 묻고(U-1), 물은 뒤의
+	// 확인을 실은 고침이 지나간다(confirm_edit_test.go).
+	u := UpdateInput{ID: rule.ID, Title: &title, Who: Who{Actor: ActorAI, UserQuote: "제목을 고친 제목으로 바꿔", Ref: "claude:s1"}, HostSession: confirmSession}
+	if _, err := s.Update(u); !errors.Is(err, ErrConfirmNeeded) {
+		t.Fatalf("묻지 않았습니다: %v", err)
+	}
+	w, _, _ := s.ConfirmWaitOf(confirmSession, rule.ID)
+	u.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
+	m, err := s.Update(u)
 	if err != nil || m.Title != title {
 		t.Fatalf("사용자 말로 고치기: %+v %v", m, err)
 	}

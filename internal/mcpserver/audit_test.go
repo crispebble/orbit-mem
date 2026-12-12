@@ -43,10 +43,11 @@ func TestAC7_AI는_사용자_말_없이_사용자_인용_기억을_고치지_못
 	if !res.IsError {
 		t.Fatal("낡음 표시가 거절되지 않았습니다")
 	}
-	var upd MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 한글 존댓말로만", "userQuote": "그 규칙 제목을 '답은 한글 존댓말로만'으로 바꿔"}, &upd)
-	if upd.Memory.Title != "답은 한글 존댓말로만" {
-		t.Fatalf("사용자 말로 고치기: %+v", upd.Memory)
+	// 사용자 말이 있어도 주장(제목뿐인 규칙의 제목)을 바꾸는 고침은 먼저 사용자에게 묻는다(U-1). 물은 뒤의 확인으로 고치는 흐름은
+	// confirm_edit_test.go가 본다.
+	res = call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 한글 존댓말로만", "userQuote": "그 규칙 제목을 '답은 한글 존댓말로만'으로 바꿔"}, nil)
+	if got, _ := s.Get(rule.ID); !res.IsError || !strings.Contains(text(res), "제가 기억하는 것") || got.Title != rule.Title {
+		t.Fatalf("사용자 말로 고치기: %s %+v", text(res), got)
 	}
 	// 후보 확정도 사용자 말이 있어야 한다.
 	cand, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "배운 것", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})

@@ -26,6 +26,14 @@ func userSays(kind, title, topic string) SaveInput {
 	return SaveInput{Kind: kind, Title: title, Topic: topic, Source: Source{Kind: SourceQuote, Excerpt: title}, Who: Who{Actor: ActorAI}}
 }
 
+// personSays is the user's words saved by the person (a command line: the writer is the person). It replaces the
+// user's rule or decision without asking (U-7), so tests that only need a replacement use it.
+func personSays(kind, title, topic string) SaveInput {
+	in := userSays(kind, title, topic)
+	in.Who = Who{Actor: ActorUser}
+	return in
+}
+
 func aiLearns(kind, title, topic string) SaveInput {
 	return SaveInput{Kind: kind, Title: title, Topic: topic, Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}}
 }
@@ -48,10 +56,11 @@ func stateOf(t *testing.T, s *Store, id string) Memory {
 	return m
 }
 
-func TestSave_새_사용자_말은_같은_주제의_옛_사용자_말을_userQuote_없이_대체한다(t *testing.T) {
+// 규칙·결정이 아닌 사용자 말은 지금처럼 묻지 않고 대체한다. 규칙·결정은 대화 확인을 거친다(confirm_test.go, U-1·U-2).
+func TestSave_새_사용자_말은_같은_주제의_옛_사용자_말_교훈을_userQuote_없이_대체한다(t *testing.T) {
 	s := supStore(t)
-	old, _ := mustSave(t, s, userSays(KindDecision, "상단바는 알약으로", "상단바 상태"))
-	cur, rep := mustSave(t, s, userSays(KindDecision, "상단바는 알약으로 하지 않는다", "상단바 상태"))
+	old, _ := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로", "상단바 상태"))
+	cur, rep := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로 하지 않는다", "상단바 상태"))
 	got := stateOf(t, s, old.ID)
 	if got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 		t.Fatalf("old=%+v rep=%+v", got, rep)
@@ -116,7 +125,7 @@ func TestSave_다른_범위의_같은_주제는_대체하지_않고_supersedes�
 	if stateOf(t, s, global.ID).State != StateConfirmed {
 		t.Fatal("another scope replaced")
 	}
-	in = userSays(KindDecision, "기본 모델은 C", "모델 선택")
+	in = personSays(KindDecision, "기본 모델은 C", "모델 선택") // 사람의 저장: 사용자 말 결정을 묻지 않고 바꾼다(U-7)
 	in.Scope = "project:github.com/me/app"
 	in.Supersedes = []string{global.ID, local.ID}
 	c, rep := mustSave(t, s, in)

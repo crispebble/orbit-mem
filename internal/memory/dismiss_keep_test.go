@@ -5,6 +5,7 @@ package memory
 // 가져가지 않는다. 새 값으로 바꾸는 것은 사용자 말로 새 쪽을 고를 때뿐이고, 그때 쌍은 한 상태로 닫힌다.
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -132,7 +133,8 @@ func TestDismiss_어긋남_표시가_없어도_같은_자리_사용자_말_사�
 }
 
 // N2: 새 후보를 사용자 말과 함께 확정(memory_update action=confirm + userQuote)하면 쌍이 한 상태로 닫힌다: 옛 쪽은 새 쪽으로
-// 대체되고, 새 쪽은 확정되며 옛 쪽의 핵심(pin) 자리를 이어받고, 표시는 사용자 말로 닫힌다.
+// 대체되고, 새 쪽은 확정되며 옛 쪽의 핵심(pin) 자리를 이어받고, 표시는 사용자 말로 닫힌다. 옛 쪽이 사용자 말 규칙이라 AI의 확정은
+// 먼저 묻고(U-1, confirm_settle_test.go), 물은 뒤의 사용자 말로 다시 확정했을 때 그렇게 된다.
 func TestDismiss_새_후보를_사용자_말로_확정하면_옛_쪽이_대체되고_핵심_자리가_넘어간다(t *testing.T) {
 	s := supStore(t)
 	rule, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "커밋 메시지는 영어로", Topic: "커밋 언어", Scope: ScopeGlobal,
@@ -146,8 +148,17 @@ func TestDismiss_새_후보를_사용자_말로_확정하면_옛_쪽이_대체�
 		t.Fatal("어긋남 표시가 열리지 않았습니다")
 	}
 	confirmed := StateConfirmed
-	if _, err := s.Update(UpdateInput{ID: cand.ID, State: &confirmed, Action: "confirm",
-		Who: Who{Actor: ActorAI, UserQuote: "이제부터 커밋 메시지는 한글로 써"}}); err != nil {
+	u := UpdateInput{ID: cand.ID, State: &confirmed, Action: "confirm",
+		Who: Who{Actor: ActorAI, UserQuote: "이제부터 커밋 메시지는 한글로 써"}, HostSession: confirmSession}
+	if _, err := s.Update(u); !errors.Is(err, ErrConfirmNeeded) || stateOf(t, s, rule.ID).State != StateConfirmed {
+		t.Fatalf("묻지 않았습니다: %v", err)
+	}
+	w, ok, _ := s.ConfirmWaitOf(confirmSession, rule.ID)
+	if !ok {
+		t.Fatal("대기가 없습니다")
+	}
+	u.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
+	if _, err := s.Update(u); err != nil {
 		t.Fatal(err)
 	}
 	if got := stateOf(t, s, rule.ID); got.State != StateStale || got.SupersededBy != cand.ID {

@@ -37,10 +37,20 @@ const maxExcerpts = 20
 // excerptClip is how much of a failed excerpt the answer repeats.
 const excerptClip = 60
 
+// hostSession is the host's own session id of this connection, "" when the server does not know it (none, or
+// its own run id standing in for one). Only such a session keeps an ask to confirm a change of the user's rule or
+// decision and passes a confirmation (D5, confirm.go).
+func (o Options) hostSession() string {
+	if strings.HasPrefix(o.Session, RunSessionPrefix) {
+		return ""
+	}
+	return o.Session
+}
+
 // canCatchUp says whether this connection knows its conversation: a host, the host's session id (not one the
 // server made itself) and a reader.
 func (o Options) canCatchUp() bool {
-	return o.Transcript != nil && o.Host != "" && o.Session != "" && !strings.HasPrefix(o.Session, RunSessionPrefix)
+	return o.Transcript != nil && o.Host != "" && o.hostSession() != ""
 }
 
 // matchAll matches each text against the user's utterances of every host and session: the results in order
@@ -62,12 +72,28 @@ func (h handlers) matchAll(texts []string) ([]memory.QuoteMatch, int64, error) {
 // heard matches texts by the rules in this file's head: when one is not matched it catches up once with the
 // conversation's record, if the connection knows it, and matches all again.
 func (h handlers) heard(texts []string) ([]memory.QuoteMatch, int64, error) {
-	ms, at, err := h.matchAll(texts)
-	if err != nil || !h.o.canCatchUp() || !slices.ContainsFunc(ms, func(m memory.QuoteMatch) bool { return m != memory.QuoteMatched }) {
-		return ms, at, err
+	var ms []memory.QuoteMatch
+	var at int64
+	err := h.retried(func() (bool, error) {
+		var err error
+		ms, at, err = h.matchAll(texts)
+		return !slices.ContainsFunc(ms, func(m memory.QuoteMatch) bool { return m != memory.QuoteMatched }), err
+	})
+	return ms, at, err
+}
+
+// retried runs try, a match against the recorded utterances that reports whether it found what it needs. When it
+// did not (and failed with no error) and the connection knows its conversation, it catches up once with the
+// conversation's record and runs try again: the last run's results are the caller's. A catch-up that fails
+// leaves the record as it was, so the second run gives what the first gave.
+func (h handlers) retried(try func() (bool, error)) error {
+	done, err := try()
+	if err != nil || done || !h.o.canCatchUp() {
+		return err
 	}
-	_, _ = h.o.Transcript.CatchUp(h.s, h.o.Host, h.o.Session) // 따라잡지 못해도 처음 대조와 같은 결과가 나온다
-	return h.matchAll(texts)
+	_, _ = h.o.Transcript.CatchUp(h.s, h.o.Host, h.o.Session)
+	_, err = try()
+	return err
 }
 
 // quoteTexts are the excerpts of a quote source: excerpt, then each of more, without the blank ones.

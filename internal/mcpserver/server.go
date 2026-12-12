@@ -184,7 +184,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			}
 			return map[string]any{"requested": len(in.IDs), "results": len(out.Items), "ids": ids}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 similar를 보고 choices 하나를 resolve로 주어 다시 부른다. 저장됐어도 near가 같은 주장이면 하나만 남긴다.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 답을 보고 choices 하나를 resolve로 다시 부른다. near가 같은 주장이면 하나만 남긴다.", Annotations: writeHints(false, false)},
 		track(h, "memory_save", h.save, func(in SaveIn, out SaveOut) map[string]any {
 			return saveData(in, out)
 		}))
@@ -502,7 +502,7 @@ type SaveIn struct {
 	AppliesTo string `json:"appliesTo,omitempty" jsonschema:"규칙은 필수(사람의 일하는 방식은 대개 user). user·product[:이름|:?]·repo[:키]. 비우면 폴더 기준"`
 	// Scope and Project are the old names, accepted for one version (0.14.x, S3 명세 2.5).
 	Scope   string   `json:"scope,omitempty" jsonschema:"옛 이름(global=user, project=repo)"`
-	Project string   `json:"project,omitempty" jsonschema:"옛 이름: 프로젝트 디렉터리"`
+	Project string   `json:"project,omitempty" jsonschema:"옛 이름(디렉터리)"`
 	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 사용자가 늘 지키라고 한 확정 기억만. 한도는 안내에"`
 	Source  SourceIn `json:"source"`
 	Links   []LinkIn `json:"links,omitempty" jsonschema:"함께 읽을 기억"`
@@ -519,6 +519,10 @@ type SaveIn struct {
 	// Resolve and IdempotencyKey are the save-time tidy of 설계 6.1 (handlers.tidy).
 	Resolve        string `json:"resolve,omitempty" jsonschema:"saved:false 뒤 고른 것: add·update:ID·supersede:ID·skip"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty" jsonschema:"같은 키는 한 번만 적용"`
+	// ConfirmQuote is the user's answer, word for word, to the ask of a save that would replace the user's rule
+	// or decision (SaveOut.Confirm, U-2), given with resolve supersede:<id>. The schema gives it no description
+	// (tools/list stays within its size): the ask names it.
+	ConfirmQuote string `json:"confirmQuote,omitempty"`
 }
 
 // LinkIn links to another memory.
@@ -797,6 +801,10 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
 		return r, SaveOut{}, nil
 	}
+	if err := checkConfirmQuote(in); err != nil {
+		r, _ := toolError(err)
+		return r, SaveOut{}, nil
+	}
 	if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
@@ -820,7 +828,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	si := memory.SaveInput{Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Scope: scope, Project: label,
 		Source: memory.Source{Kind: in.Source.Kind, Ref: in.Source.Ref, Excerpt: in.Source.Excerpt, Trust: in.Source.Trust}, TrustLimit: h.o.TrustLimit, ConflictsWith: in.ConflictsWith, Who: h.o.who("", ""),
 		Retention: in.Retention, TTLDays: in.TTLDays, ReviewAfterDays: in.ReviewAfterDays, Topic: in.Topic, Supersedes: in.Supersedes, Tools: in.Tools, Aliases: in.Aliases, Pin: in.Pin,
-		Session: h.o.Session}
+		Session: h.o.Session, HostSession: h.o.hostSession()}
 	// 사용자 말 대조(S-4)는 Screen보다 먼저 한다: Screen은 사용자 말 출처를 달리 다룬다(진행 상황 거부를 면하고 발췌를
 	// 치환하지 않는다). 기록에 없어 session으로 낮춘 출처는 AI 출처로 걸러야 한다.
 	var quoteWarns []string
@@ -880,13 +888,15 @@ const (
 
 // SaveOut is memory_save's result. Saved is always there: true when the memory was saved, updated or
 // superseded (Memory), false when nothing was written — similar memories to pick from (Similar, Choices),
-// or the caller picked skip (Resolve, Memory the one kept), or the title is a rejected memory's and the save
-// was not the user's checked words (Memory that rejected one, the reason in Warnings).
+// the user's rules or decisions it would replace with other words of the user, to confirm with the user first
+// (Confirm, Choices, U-1), or the caller picked skip (Resolve, Memory the one kept), or the title is a rejected
+// memory's and the save was not the user's checked words (Memory that rejected one, the reason in Warnings).
 type SaveOut struct {
 	Saved bool `json:"saved"`
 	MemoryOut
 	Resolve string       `json:"resolve,omitempty"`
 	Similar []SimilarOut `json:"similar,omitempty"`
+	Confirm []ConfirmOut `json:"confirm,omitempty"`
 	Choices []string     `json:"choices,omitempty"`
 	// Near is one line of the close memories (id and title, at most memory.SimilarLimit) beside a save that was
 	// not stopped, so the caller may merge or fix them (1-6 b6dn). Empty when there are none.
@@ -928,13 +938,26 @@ func parseResolve(r string) (string, string, error) {
 }
 
 // saveHash is the hash of a memory_save call's arguments for its idempotency key: the decoded input
-// written again as JSON (so key order and spacing do not matter), resolve in, the key itself out. The
-// host and session are not in it: a key is not bound to the caller (M7).
+// written again as JSON (so key order and spacing do not matter), resolve and confirmQuote in, the key itself
+// out. A call without confirmQuote hashes as it did before that field existed (omitempty), so a retry recorded
+// by an older binary still matches. The host and session are not in it: a key is not bound to the caller (M7).
 func saveHash(in SaveIn) string {
 	in.IdempotencyKey, in.Resolve = "", strings.TrimSpace(in.Resolve)
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// checkConfirmQuote refuses confirmQuote given without resolve supersede:<id>: the confirmation is of one
+// replacement the save names.
+func checkConfirmQuote(in SaveIn) error {
+	if strings.TrimSpace(in.ConfirmQuote) == "" {
+		return nil
+	}
+	if choice, _, err := parseResolve(in.Resolve); err != nil || choice != resolveSupersede {
+		return i18n.Errorf("confirm.quote_needs_supersede", memory.ErrInvalid)
+	}
+	return nil
 }
 
 // tidy saves si (the checked input of in) by the save-time tidy.
@@ -977,7 +1000,15 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 		return h.saveAsUpdate(target, in, si)
 	case resolveSupersede:
 		si.Replaces = target
+		if strings.TrimSpace(in.ConfirmQuote) != "" {
+			si.Confirm = h.confirmWords(in.ConfirmQuote, target)
+		}
 	case resolveSkip:
+		// 사용자가 아니라고 했다(U-4): 기억은 그대로이고 이 새 말을 묻던 대기를 먼저 닫는다. 닫지 못하면 건너뛰기도 기록하지 않고
+		// 오류다: 열린 채 남은 대기에 뒤늦은 「응」이 확인으로 쓰이지 않게, 같은 호출을 다시 부르게 한다.
+		if _, err := h.s.DropConfirmWaits(si.HostSession, si); err != nil {
+			return SaveOut{}, err
+		}
 		return h.skip(target, si)
 	}
 	return h.saveNow(si, in.Links)
@@ -1013,6 +1044,12 @@ func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) 
 	m, rep, err := h.s.SaveWith(si)
 	if err != nil {
 		return SaveOut{}, err
+	}
+	if len(rep.Asks) > 0 { // 사용자 말 규칙·결정을 바꾸려 한다: 아무것도 쓰지 않았고 사용자에게 먼저 묻는다(U-1)
+		if si.Confirm != nil && rep.Asks[0].Refused == memory.ConfirmNoSession {
+			return h.saveUnconfirmed(si, links)
+		}
+		return h.askOut(rep.Asks), nil
 	}
 	if rep.Rejected != "" { // 거절된 기억의 제목: 아무것도 쓰지 않았다(S-2). 링크도 걸지 않는다
 		reason := i18n.T("memory.save.rejected", rep.Rejected)
@@ -1073,7 +1110,7 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 	// 저장의 출처는 고침과 같은 트랜잭션에 근거로 붙는다: 등급은 통로 상한 아래에서 정하고, 믿을 수 없는 출처뿐이면
 	// 도메인이 owner·agent 기억의 고침을 거절한다(D7).
 	u := memory.UpdateInput{ID: id, Title: &title, Reason: "memory_save resolve update", Who: who, Idem: si.Idem,
-		Sources: []memory.Source{si.Source}, TrustLimit: h.o.TrustLimit}
+		Sources: []memory.Source{si.Source}, TrustLimit: h.o.TrustLimit, HostSession: si.HostSession}
 	if si.Body != "" {
 		body = si.Body
 		u.Body = &body
@@ -1093,7 +1130,11 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 	if err := h.checkClaim(cur.Kind, body); err != nil {
 		return SaveOut{}, err
 	}
+	// 사용자 말 규칙·결정의 주장을 바꾸거나 쌍 풀기로 낡게 하는 고침은 저장소가 먼저 묻는다(U-1). 확인은 supersede 길로 받는다.
 	m, replay, err := h.s.UpdateWith(u)
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) { // 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙을 바꾼다: 먼저 묻는다(U-1)
+		return h.askOut(need.Asks), nil
+	}
 	if err != nil {
 		return SaveOut{}, err
 	}
@@ -1319,6 +1360,10 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if state != "" {
 			u.State = &state
 		}
+		// 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 바꾸면 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가
+		// 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
+		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
+		u.Confirm = h.updateConfirm(in.ID, quote)
 		m, err = h.s.Update(u)
 	case "reviewed":
 		m, err = h.s.Reviewed(in.ID, h.o.who(quote, ""))
@@ -1331,12 +1376,17 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			err = fmt.Errorf("supersede에는 supersededBy가 필요합니다")
 			break
 		}
-		m, err = h.s.SupersedeAs(in.ID, in.SupersededBy, in.Reason, h.o.who(quote, ""))
+		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: h.o.who(quote, ""),
+			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: h.pendingConfirm(quote, in.ID)})
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
 	if err == nil && (len(in.Link) > 0 || len(in.Unlink) > 0) {
 		m, err = h.applyLinks(in.ID, in.Link, in.Unlink)
+	}
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
+		r, _ := toolError(errors.New(h.askUpdateText(need.Asks)))
+		return r, MemoryOut{}, nil
 	}
 	if err != nil {
 		r, _ := toolError(withNotes(err, notes))
