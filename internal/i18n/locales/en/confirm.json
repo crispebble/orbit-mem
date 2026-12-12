@@ -10,6 +10,7 @@
   "confirm.quote_needs_supersede": "%w: give confirmQuote with resolve supersede:<id> (the choices of the answer that asked)",
   "confirm.ask_update": "This differs from a memory set by the user's words. Ask the user once: \"This differs from what I remember (%s). Is what you said now right?\" If they say yes, call the same memory_update again with their answer word for word as userQuote; if no, leave it (%s was not changed)",
   "confirm.ask_decide": "This proposal changes a memory set by the user's words. Ask the user once: \"May I change what I remember (%s) as this proposal says?\" If they say yes, call the same proposal_decide again with their answer word for word as userQuote; if no, leave it (%s was not changed and the proposal stays pending)",
+  "confirm.batch_one_by_one": "A proposal that needs confirmation is not approved in a batch; call proposal_decide again one by one by id and ask the user",
   "confirm.err.needed": "this change replaces the user's rule or decision and needs the user's confirmation first (nothing was changed)",
   "confirm.err.ruling_kind": "only the person changes the kind of a rule or decision set by the user's words (nothing was changed); let the user change it"
 }
