@@ -153,6 +153,12 @@ func settleAskTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveR
 	if askExempt(in, old, nw) {
 		return OutcomeSupersede, false, nil
 	}
+	return askOrConfirmTx(tx, in, old, nw, now, rep)
+}
+
+// askOrConfirmTx is settleAskTx past the exemptions: a confirmation that passes gives (OutcomeSupersede, true);
+// anything else adds the ask to rep and gives OutcomeConfirmAsk.
+func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
 	a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body}
 	if in.Confirm != nil {
 		why, err := confirmTx(tx, in, old.ID, nw, now)

@@ -385,7 +385,8 @@ func TestConfirm_같은_확인으로_동시에_저장해도_대체는_한_번이
 	for i := range n {
 		c := open()
 		in := nw
-		in.Title = in.Title + strings.Repeat(" 다시", i) // 같은 제목 단축을 피해 저마다 새 기억으로 온다
+		// 같은 제목 단축을 피해 저마다 새 기억으로 오되, 확인이 묻은 제목(끝 문장부호를 뺀 정규화)은 같게 한다.
+		in.Title = in.Title + strings.Repeat(".", i)
 		in.Replaces, in.Confirm = o.ID, &ConfirmWords{SaidAt: w.AskedAt + 1}
 		wg.Add(1)
 		go func() {

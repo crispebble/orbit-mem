@@ -1141,6 +1141,10 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if err != nil {
 		return m, err
 	}
+	// 사용자 말 규칙·결정의 종류는 사람만 바꾼다: 사실로 낮추면 그 뒤의 고침·대체가 확인을 거치지 않는다(U-1).
+	if wasRuling && in.Kind != nil && *in.Kind != orig.Kind && !in.confirmer().human() {
+		return m, fmt.Errorf("%w: %s", ErrRulingKind, in.ID)
+	}
 	if in.ExpectedVersion != 0 && in.ExpectedVersion != m.Version {
 		return m, ErrVersionConflict
 	}
@@ -1244,8 +1248,8 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	// 후보였으면 확정한다(쌍 풀기가 하던 것). 사람의 고침과 같은 주장의 고침은 묻지 않는다(U-7).
 	quote := userWordsOf(in.Who, srcs)
 	var guarded SaveReport
-	if wasRuling && (m.State == StateCandidate || m.State == StateConfirmed) {
-		if _, _, err := settleAskTx(tx, in.confirmer(), orig, m, m.UpdatedAt, &guarded); err != nil {
+	if wasRuling && (m.State == StateCandidate || m.State == StateConfirmed) && !editExempt(in.confirmer(), orig, m) {
+		if _, _, err := askOrConfirmTx(tx, in.confirmer(), orig, m, m.UpdatedAt, &guarded); err != nil {
 			return m, err
 		}
 	}
@@ -1429,12 +1433,27 @@ func (s *Store) supersedeAs(oldID, newID, reason string, w Who, gate *confirmer)
 		return m, err
 	}
 	if confirmed {
+		// 사용자가 확인한 새 값은 확정이다(U-2): 후보였으면 같은 트랜잭션에서 확정한다(되돌리면 후보로 돌아간다, 원장).
+		if nw.State == StateCandidate {
+			nw.State = StateConfirmed
+			nw.Version++
+			nw.UpdatedAt = m.UpdatedAt
+			nw.confirm(nw.UpdatedAt)
+			if err := writeTx(tx, nw, "confirm", "사용자가 대화에서 확인한 대체", nw.UpdatedAt); err != nil {
+				return m, err
+			}
+		}
 		if err := s.recordConfirmedReplaceTx(tx, before, nw, *gate); err != nil {
 			return m, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return m, err
+	}
+	if confirmed { // 옛 기억의 핵심 자리를 새 값이 잇는다(저장·쌍 풀기의 대체와 같은 함수)
+		if heir, err := s.Get(newID); err == nil {
+			_, _ = s.inheritPin(heir, []string{oldID}, w)
+		}
 	}
 	return s.Get(oldID)
 }

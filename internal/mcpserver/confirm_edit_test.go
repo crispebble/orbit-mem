@@ -105,3 +105,31 @@ func TestUpdate_사람_통로와_AI_추정의_고침은_묻지_않는다(t *test
 		t.Fatalf("AI 추정의 고침: %s", got)
 	}
 }
+
+// 검토 재현 E7·E8: 종류를 사실로 낮춰 확인 문을 돌아가지 못한다. 종류 바꾸기는 다른 칸과 함께 보내도 거절되고, 그 뒤의 본문 고침과
+// supersede는 여전히 묻는다.
+func TestUpdate_AI는_사용자_말_규칙의_종류를_낮춰_확인을_돌아가지_못한다(t *testing.T) {
+	e := newQuoteEnv(t, autoModes(true))
+	e.heardIn("A", oldRuleWords)
+	old := e.save(oldRule()).Memory
+	other := ruleArgs("답은 존댓말", "모든 답은 존댓말로 쓴다", "")
+	other["topic"], other["source"] = "답 존댓말", map[string]any{"kind": "session", "ref": "test:s"}
+	nw := e.save(other).Memory
+	e.heardIn("A", newRuleWords)
+	for _, args := range []map[string]any{
+		{"id": old.ID, "kind": "fact", "userQuote": newRuleWords},
+		{"id": old.ID, "kind": "fact", "body": "모든 답은 존댓말로 쓴다", "title": "답 말투는 존댓말", "userQuote": newRuleWords},
+	} {
+		if got := e.updateErr(args); !strings.Contains(got, "종류") {
+			t.Fatalf("종류 바꾸기가 거절되지 않았다: %q", got)
+		}
+	}
+	if got, _ := e.s.Get(old.ID); got.Kind != memory.KindRule || got.Version != old.Version {
+		t.Fatalf("규칙이 바뀌었다: %+v", got)
+	}
+	asksUpdate(t, e.updateErr(map[string]any{"id": old.ID, "body": "모든 답은 존댓말로 쓴다", "userQuote": newRuleWords}))
+	asksUpdate(t, e.updateErr(map[string]any{"id": old.ID, "action": "supersede", "supersededBy": nw.ID, "userQuote": newRuleWords}))
+	if got, _ := e.s.Get(old.ID); got.State != memory.StateConfirmed || got.Body != "모든 답은 반말로 쓴다" {
+		t.Fatalf("규칙이 바뀌었다: %+v", got)
+	}
+}

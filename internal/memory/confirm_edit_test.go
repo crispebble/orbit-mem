@@ -3,6 +3,10 @@ package memory
 // 고치기(Update)와 대체(SupersedeWith)로 사용자 말 규칙·결정의 주장을 바꾸는 길도 대화 확인을 거친다(명세 U-1, 사용자 결정: 확인
 // 범위를 memory_update의 본문·제목 고치기와 supersede까지 넓힌다). 사람의 고침, 정규화한 본문이 같은 고침, AI 추정(사용자 말이
 // 아닌 기억)의 고침은 묻지 않는다(U-7·U-5). 어긋남 쌍 풀기의 둘째 갈래(옛 쪽에 사용자 말이 붙고 새 쪽이 확정)도 같다.
+//
+// 확인 문을 돌아가는 길도 닫는다(검토 재현 E7·E8, M1·M3). 사람이 아닌 쓰는 쪽은 사용자 말 규칙·결정의 종류를 바꾸지 못한다(종류를
+// 사실로 낮춘 뒤 본문을 고치거나 대체하면 확인 없이 지나가므로). 본문이 있는 규칙의 제목만 다른 뜻으로 바꾸는 고침도 묻는다. 확인으로
+// 대체하면 새 기억은 확정이고 옛 기억의 핵심 자리를 잇는다(U-2), 되돌리면 옛 기억이 돌아오고 새 기억은 후보다.
 
 import (
 	"errors"
@@ -203,5 +207,141 @@ func TestConfirm_확인으로_대체한_쪽의_다른_표시도_닫힌다(t *tes
 	}
 	if _, res, _ := flagOf(t, s, masking.ID, old.ID); res != "user_words" {
 		t.Fatalf("확인한 쌍의 사유 %q", res)
+	}
+}
+
+// 검토 재현 E7: 종류를 사실로 낮추는 고침은 거절한다. 다른 칸과 함께 보내도 아무것도 바뀌지 않는다. 사람과 AI 추정은 지금처럼 바꾼다.
+func TestConfirm_AI는_사용자_말_규칙의_종류를_바꾸지_못한다(t *testing.T) {
+	s := supStore(t)
+	rule, _ := mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+	fact := KindFact
+	words := Who{Actor: ActorAI, UserQuote: "아무 말"}
+	if _, err := s.Update(UpdateInput{ID: rule.ID, Kind: &fact, Who: words, HostSession: confirmSession}); !errors.Is(err, ErrRulingKind) {
+		t.Fatalf("종류만: %v", err)
+	}
+	body, title := "모든 답은 존댓말로 쓴다", "답 말투는 존댓말"
+	if _, err := s.Update(UpdateInput{ID: rule.ID, Kind: &fact, Title: &title, Body: &body, Who: words, HostSession: confirmSession}); !errors.Is(err, ErrRulingKind) {
+		t.Fatalf("종류와 본문·제목: %v", err)
+	}
+	if got := stateOf(t, s, rule.ID); got.Kind != KindRule || got.Version != rule.Version || got.Body != rule.Body {
+		t.Fatalf("규칙이 바뀌었다: %+v", got)
+	}
+	if n, _ := s.confirmWaitCount(); n != 0 {
+		t.Fatalf("대기 %d", n)
+	}
+	for name, u := range map[string]UpdateInput{"사람": {Who: Who{Actor: ActorUser}}, "사람_통로": {Who: words, TrustLimit: TrustOwner}} {
+		s := supStore(t)
+		rule, _ := mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+		u.ID, u.Kind = rule.ID, &fact
+		if got, err := s.Update(u); err != nil || got.Kind != KindFact {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+	guess, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "커밋은 작게", Body: "커밋은 작게 나눈다", Topic: "커밋 크기",
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+	lesson := KindLesson
+	if got, err := s.Update(UpdateInput{ID: guess.ID, Kind: &lesson, Who: Who{Actor: ActorAI}}); err != nil || got.Kind != KindLesson {
+		t.Fatalf("AI 추정의 종류: %+v %v", got, err)
+	}
+}
+
+// 검토 재현 E8: 종류를 낮추지 못하므로 그 뒤의 supersede도 확인 문을 지난다.
+func TestConfirm_종류를_낮춰_supersede를_돌아가지_못한다(t *testing.T) {
+	s := supStore(t)
+	rule, _ := mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+	nw, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "답은 존댓말", Body: "모든 답은 존댓말로 쓴다", Topic: "답 존댓말",
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+	words := Who{Actor: ActorAI, UserQuote: "아무 말"}
+	fact := KindFact
+	if _, err := s.Update(UpdateInput{ID: rule.ID, Kind: &fact, Who: words, HostSession: confirmSession}); !errors.Is(err, ErrRulingKind) {
+		t.Fatalf("종류: %v", err)
+	}
+	_, err := s.SupersedeWith(SupersedeInput{OldID: rule.ID, NewID: nw.ID, Who: words, HostSession: confirmSession})
+	needAsk(t, err, rule.ID)
+	if got := stateOf(t, s, rule.ID); got.State != StateConfirmed {
+		t.Fatalf("규칙이 낡았다: %+v", got)
+	}
+}
+
+// 검토 M1: 본문이 있는 사용자 말 규칙의 제목만 다른 뜻으로 바꾸어도 묻는다(본문과 제목이 어긋나지 않게). 정규화한 제목이 같은
+// 고침(띄어쓰기·끝 문장부호)은 묻지 않는다.
+func TestConfirm_사용자_말_규칙의_제목만_바꿔도_묻는다(t *testing.T) {
+	eachAutoMode(t, func(t *testing.T, s *Store) {
+		rule, _ := mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+		same := "답 말투는  반말."
+		if _, err := s.Update(UpdateInput{ID: rule.ID, Title: &same, Who: Who{Actor: ActorAI, UserQuote: "반말로"}, HostSession: confirmSession}); err != nil {
+			t.Fatalf("같은 제목: %v", err)
+		}
+		title := "답 말투는 존댓말"
+		u := UpdateInput{ID: rule.ID, Title: &title, Who: Who{Actor: ActorAI, UserQuote: "존댓말로"}, HostSession: confirmSession}
+		_, err := s.Update(u)
+		needAsk(t, err, rule.ID)
+		if got := stateOf(t, s, rule.ID); got.Title != same {
+			t.Fatalf("묻는 고침이 썼다: %+v", got)
+		}
+		// 다른 제목으로 청한 확인은 이 제목의 확인이 아니다.
+		other := "답 말투는 섞어서"
+		u2 := u
+		u2.Title, u2.Confirm = &other, &ConfirmWords{SaidAt: waitOf(t, s, rule.ID).AskedAt + 1}
+		if _, err := s.Update(u2); needAsk(t, err, rule.ID).Refused != ConfirmOtherBody {
+			t.Fatalf("다른 제목의 확인: %v", err)
+		}
+		// 그 고침이 대기를 다른 제목으로 바꿨으니 이 제목으로 다시 묻고, 그 뒤의 답으로 고친다.
+		_, err = s.Update(u)
+		needAsk(t, err, rule.ID)
+		u.Confirm = &ConfirmWords{SaidAt: waitOf(t, s, rule.ID).AskedAt + 1}
+		if _, err := s.Update(u); err != nil {
+			t.Fatal(err)
+		}
+		if got := stateOf(t, s, rule.ID); got.Title != title {
+			t.Fatalf("확인 뒤: %+v", got)
+		}
+	})
+}
+
+// 검토 M3(U-2): 확인으로 대체하면 후보였던 새 기억은 확정되고 옛 기억의 핵심 자리를 잇는다. 원장에서 되돌리면 옛 기억이 돌아오고
+// 새 기억은 후보다. 이미 확정된 새 기억은 그대로다.
+func TestConfirm_확인으로_supersede하면_새_기억이_확정되고_되돌릴_수_있다(t *testing.T) {
+	s := supStore(t)
+	rule, _ := mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+	if _, err := s.Pin(rule.ID, Who{UserQuote: "늘 지켜"}); err != nil {
+		t.Fatal(err)
+	}
+	nw, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "답은 존댓말", Body: "모든 답은 존댓말로 쓴다", Topic: "답 존댓말",
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+	in := SupersedeInput{OldID: rule.ID, NewID: nw.ID, Who: Who{Actor: ActorAI, UserQuote: "존댓말로"}, HostSession: confirmSession}
+	_, err := s.SupersedeWith(in)
+	needAsk(t, err, rule.ID)
+	in.Confirm = &ConfirmWords{SaidAt: waitOf(t, s, rule.ID).AskedAt + 1}
+	if _, err := s.SupersedeWith(in); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, s, nw.ID); got.State != StateConfirmed || !got.Pinned {
+		t.Fatalf("새 기억이 확정·핵심 승계되지 않았다: %+v", got)
+	}
+	lines := confirmedLines(t, s, rule.ID)
+	if len(lines) != 1 {
+		t.Fatalf("원장 %d줄", len(lines))
+	}
+	if _, err := s.RevertChange(lines[0].ID, Who{}, "잘못 확인함"); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(t, s, rule.ID).State != StateConfirmed || stateOf(t, s, nw.ID).State != StateCandidate {
+		t.Fatalf("되돌림: old %s new %s", stateOf(t, s, rule.ID).State, stateOf(t, s, nw.ID).State)
+	}
+
+	// 이미 확정된 새 기억은 그대로 확정이다(버전만 대체로 바뀌지 않는다).
+	s = supStore(t)
+	rule, _ = mustSave(t, s, userRuling(KindRule, "답 말투는 반말", "모든 답은 반말로 쓴다", "답 말투"))
+	done, _ := mustSave(t, s, userRuling(KindRule, "답은 존댓말", "모든 답은 존댓말로 쓴다", "답 존댓말"))
+	in = SupersedeInput{OldID: rule.ID, NewID: done.ID, Who: Who{Actor: ActorAI, UserQuote: "존댓말로"}, HostSession: confirmSession}
+	_, err = s.SupersedeWith(in)
+	needAsk(t, err, rule.ID)
+	in.Confirm = &ConfirmWords{SaidAt: waitOf(t, s, rule.ID).AskedAt + 1}
+	if _, err := s.SupersedeWith(in); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(t, s, done.ID); got.State != StateConfirmed || got.Version != done.Version {
+		t.Fatalf("확정된 새 기억: %+v", got)
 	}
 }

@@ -39,6 +39,11 @@ import (
 // must first be confirmed with the user (U-1): nothing was written. ConfirmNeededError carries the asks.
 var ErrConfirmNeeded = i18n.Err("confirm.err.needed")
 
+// ErrRulingKind means a writer other than the person tried to change the kind of the user's rule or decision:
+// a rule turned into a fact would no longer be asked about (U-1), so the kind of the user's ruling changes only
+// by the person. Nothing was written.
+var ErrRulingKind = i18n.Err("confirm.err.ruling_kind")
+
 // ConfirmNeededError is ErrConfirmNeeded with the user's rules or decisions to ask about. An Update returns it,
 // and so does Store.Save (SaveWith reports the asks in SaveReport.Asks instead). The waits are kept for a known
 // session, as a save's are.
@@ -131,9 +136,15 @@ func claimKey(title, body string) string {
 	return strings.Trim(TitleKey(text), " .。!?")
 }
 
-// claimHash is the hash an ask keeps of the new memory's claim.
+// titleKey is a title normalized as claimKey normalizes a body.
+func titleKey(title string) string {
+	return strings.Trim(TitleKey(title), " .。!?")
+}
+
+// claimHash is the hash an ask keeps of the new memory's claim and title: a confirmation asked about one title
+// does not confirm another (an edit that changes only the title asks too, editExempt).
 func claimHash(title, body string) string {
-	sum := sha256.Sum256([]byte("confirm\x00" + claimKey(title, body)))
+	sum := sha256.Sum256([]byte("confirm\x00" + claimKey(title, body) + "\x00" + titleKey(title)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -141,6 +152,13 @@ func claimHash(title, body string) string {
 // the same claim, or the person's own writing.
 func askExempt(c confirmer, old, nw Memory) bool {
 	return c.human() || claimKey(old.Title, old.Body) == claimKey(nw.Title, nw.Body)
+}
+
+// editExempt says whether the edit by c of the user's rule or decision old into nw goes without asking: the
+// person's own writing, or the same claim under the same title once normalized. Unlike a replacement, a title
+// that changes its meaning while the body stays asks: the title is what the recall line shows of the rule.
+func editExempt(c confirmer, old, nw Memory) bool {
+	return askExempt(c, old, nw) && (c.human() || titleKey(old.Title) == titleKey(nw.Title))
 }
 
 // confirmTx checks, in tx at now, the confirmation the change in carries for replacing old by nw by the three
