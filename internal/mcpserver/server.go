@@ -209,6 +209,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 		track(h, "activity_find", h.activity, func(in ActivityIn, out activity.Result) map[string]any {
 			return map[string]any{"query": memory.ClipRunes(memory.MaskSecrets(in.Query), 200), "project": in.Project, "results": len(out.Items)}
 		}))
+	addLearnTools(srv, h)
 	return srv
 }
 
