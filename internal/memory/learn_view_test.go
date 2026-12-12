@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"testing"
 	"time"
 )
@@ -177,5 +178,167 @@ func TestLearnView_연속_미실행_알림은_재료를_받은_정리_사이에_
 	misses("n")
 	if v, _ = s.LearnView(); !v.Alert {
 		t.Fatalf("새 연속의 알림: %+v", v)
+	}
+}
+
+// unfinished takes the material of a fresh run, reports items and lets the run expire without done. Nothing
+// writes the expiry: the run is still in the material state, as a session start's read-only view finds it.
+func unfinished(t *testing.T, s *Store, c *clock, items ...LearnItem) LearnTicket {
+	t.Helper()
+	tk := acquired(t, s)
+	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) > 0 {
+		report(t, s, tk, LearnOptions{}, items...)
+	}
+	c.t = c.t.Add(LearnRunTTL + time.Minute)
+	return tk
+}
+
+// 지적 M1: done 없이 만료된 표가 바꾼 것도 결과 줄로 한 번 알린다. 결과가 없으면 사용자가 아무 줄도 보지 못했다.
+func TestLearnView_재료를_받고_끝내지_않은_정리의_결과도_한_번_보인다(t *testing.T) {
+	s, c := newTestStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 옛 주소다", ""))
+	tk := acquired(t, s)
+	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})
+	if v, _ := s.LearnView(); v.Result != nil {
+		t.Fatalf("살아 있는 표의 결과는 아직 보이지 않는다: %+v", v.Result)
+	}
+	c.t = c.t.Add(LearnRunTTL + time.Minute)
+	ro, _, err := OpenReadOnly(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	ro.Now = c.now
+	v, err := ro.LearnView() // 만료를 아무도 쓰지 않은 채 읽기 전용 연결로 읽는다
+	if err != nil || v.Result == nil {
+		t.Fatalf("끝내지 않은 정리의 결과가 없다: %+v %v", v, err)
+	}
+	if r := v.Result; r.RunID != tk.RunID || !r.Unfinished || r.Stale != 1 || r.Total() != 1 || r.DoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() {
+		t.Fatalf("결과: %+v", r)
+	}
+	if v.LastDoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() {
+		t.Fatalf("마지막 정리 시각: %d", v.LastDoneAt)
+	}
+	if err := s.LearnShownThrough(tk.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ = s.LearnView(); v.Result != nil {
+		t.Fatalf("보인 뒤에는 없다: %+v", v.Result)
+	}
+	if _, err := s.LearnStatus(); err != nil { // 만료를 쓴 뒤에도 다시 나오지 않는다
+		t.Fatal(err)
+	}
+	if v, _ = s.LearnView(); v.Result != nil {
+		t.Fatalf("만료를 쓴 뒤 다시 나왔다: %+v", v.Result)
+	}
+}
+
+func TestLearnView_적용된_것_없이_끝내지_않은_정리도_결과_자리에_한_번_보인다(t *testing.T) {
+	s, c := newTestStore(t)
+	tk := unfinished(t, s, c, LearnItem{Kind: LearnStale, MemoryID: "m-없음"})
+	v, err := s.LearnView()
+	if err != nil || v.Result == nil || !v.Result.Unfinished || v.Result.Total() != 0 || v.Result.RunID != tk.RunID {
+		t.Fatalf("%+v %v", v.Result, err)
+	}
+	if v.Misses != 0 || v.Alert {
+		t.Fatalf("재료를 받은 표는 미실행이 아니다: %+v", v)
+	}
+	if err := s.LearnShownThrough(tk.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ = s.LearnView(); v.Result != nil {
+		t.Fatalf("한 번만: %+v", v.Result)
+	}
+}
+
+// 재료를 받지 않고 만료된 표는 결과 자리에 오지 않는다(미실행 알림의 몫이다). 끝낸 정리와 끝내지 않은 정리는 끝난 때 순서로 하나만 보인다.
+func TestLearnView_미실행은_결과가_아니고_가장_나중에_끝난_정리_하나만_보인다(t *testing.T) {
+	s, c := newTestStore(t)
+	acquired(t, s)
+	c.t = c.t.Add(LearnMaterialTTL + time.Minute)
+	if v, _ := s.LearnView(); v.Result != nil {
+		t.Fatalf("미실행이 결과로 보였다: %+v", v.Result)
+	}
+	if _, err := s.LearnStatus(); err != nil {
+		t.Fatal(err)
+	}
+	reported(t, s, c, `{"stale":1}`)
+	c.t = c.t.Add(LearnInterval + time.Hour)
+	late := unfinished(t, s, c)
+	v, _ := s.LearnView()
+	if v.Result == nil || v.Result.RunID != late.RunID {
+		t.Fatalf("가장 나중에 끝난 정리: %+v", v.Result)
+	}
+	if err := s.LearnShownThrough(late.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ = s.LearnView(); v.Result != nil {
+		t.Fatalf("앞선 정리도 닫혀야 한다: %+v", v.Result)
+	}
+}
+
+// 지적 L3: 읽기 판정(LearnDueReadOnly)과 쓰는 판정(LearnDue)은 같은 식을 쓴다. 표를 잡고·재료를 받고·끝내고·시간을 보내는 일을
+// 무작위로 섞어도 둘의 답(때·마지막 정리·하한·세션 수·살아 있는 표)이 같다. 읽기 판정을 먼저 부른다: LearnDue가 만료를 쓴다.
+func TestLearnDueReadOnly_무작위로_섞어도_LearnDue와_같은_답을_낸다(t *testing.T) {
+	for seed := range int64(8) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			s, c := newTestStore(t)
+			rng := rand.New(rand.NewSource(seed))
+			var live *LearnTicket
+			for step := range 60 {
+				switch rng.Intn(6) {
+				case 0:
+					recentSessions(t, s, fmt.Sprintf("s%d-%d", seed, step), 1+rng.Intn(3))
+				case 1:
+					if tk, err := s.LearnAcquire(learnHost); err == nil {
+						live = &tk
+					}
+				case 2:
+					if live != nil {
+						_, _ = s.LearnMaterial(live.Ticket, LearnOptions{})
+					}
+				case 3:
+					if live != nil && rng.Intn(2) == 0 {
+						_, _ = s.LearnDone(live.Ticket)
+					}
+				default:
+					c.t = c.t.Add(time.Duration(rng.Intn(30*60)) * time.Minute)
+				}
+				ro, err := s.LearnDueReadOnly(learnHost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rw, err := s.LearnDue(learnHost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ro != rw {
+					t.Fatalf("step %d: 읽기 %+v, 쓰기 %+v", step, ro, rw)
+				}
+			}
+		})
+	}
+}
+
+// 기한 칸이 생기기 전에 살아 있던 줄(expires_at 0, learnSchemaTx가 만료로 옮긴 것)은 재료를 받았어도 기한이 지난 것이 아니다:
+// 마지막 정리 시각도, 끝내지 않은 정리의 결과 줄도 만들지 않는다.
+func TestLearnView_기한이_없던_옛_줄은_끝내지_않은_정리로_세지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	if _, err := s.DB().Exec(`INSERT INTO learn_runs(id, ticket_hash, state, created_at, material_at, expires_at) VALUES('lr-old','h-old','expired',1,2,0)`); err != nil {
+		t.Fatal(err)
+	}
+	recentSessions(t, s, "a", LearnMinSessions)
+	v, err := s.LearnView()
+	if err != nil || v.Result != nil || v.LastDoneAt != 0 {
+		t.Fatalf("%+v %v", v, err)
+	}
+	if d, err := s.LearnDueReadOnly(learnHost); err != nil || !d.Due || d.LastDoneAt != 0 {
+		t.Fatalf("%+v %v", d, err)
 	}
 }

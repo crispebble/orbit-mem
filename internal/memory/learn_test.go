@@ -298,9 +298,80 @@ func TestLearn_재료를_받고_2시간_안에_끝내지_않으면_만료된다(
 	if _, err := s.LearnDone(tk.Ticket); !errors.Is(err, ErrLearnExpired) {
 		t.Fatalf("done after two hours: %v", err)
 	}
+	// 재료를 받고 만료된 표는 미실행이 아니라 끝내지 않은 정리다: 연속 미실행 수는 0이고, 마지막 정리 시각은 그 표의 만료 시각이다.
 	st, _ := s.LearnStatus()
-	if st.LastDoneAt != 0 || st.Misses != 0 {
+	if st.LastDoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() || st.Misses != 0 {
 		t.Fatalf("an executed run that expired: %+v", st)
+	}
+}
+
+// 지적 M1: 정리 에이전트가 재료를 받고 memory_learn_done을 부르지 않아도 24시간 간격이 걸린다. 걸리지 않으면 표가 만료될
+// 때마다(2시간) 새 표가 나가, 홀린 에이전트가 세션 시작마다 대량 변경을 되풀이할 수 있다. 다음 표는 끝내지 않은 표가 본 세션을
+// 다시 읽는다(구간을 건너뛰지 않는다): 그 표가 이미 바꾼 기억은 다시 바뀌지 않는다.
+func TestLearn_재료를_받고_끝내지_않은_채_만료된_표도_24시간_간격에_든다(t *testing.T) {
+	s, c := newTestStore(t)
+	first := doneRun(t, s)
+	c.t = c.t.Add(LearnInterval + time.Hour)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 옛 주소다", ""))
+	tk := acquired(t, s)
+	if tk.Since != first.Cutoff {
+		t.Fatalf("시험 전제: 하한은 직전 완료 표의 cutoff다: %d, %d", tk.Since, first.Cutoff)
+	}
+	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})[0], true, "")
+	c.t = c.t.Add(LearnRunTTL + time.Minute) // done 없이 만료
+	ended := tk.CreatedAt + LearnRunTTL.Milliseconds()
+	recentSessions(t, s, "next", LearnMinSessions)
+	ro, err := s.LearnDueReadOnly(learnHost)
+	if err != nil || ro.Due || ro.LastDoneAt != ended {
+		t.Fatalf("읽기 판정: 끝내지 않은 표 뒤 24시간 안은 때가 아니다: %+v %v", ro, err)
+	}
+	d, err := s.LearnDue(learnHost)
+	if err != nil || d.Due || d.LastDoneAt != ended || d.Since != tk.Since {
+		t.Fatalf("끝내지 않은 표 뒤 24시간 안은 때가 아니고, 하한은 옮기지 않는다: %+v %v (since %d)", d, err, tk.Since)
+	}
+	if _, err := s.LearnAcquire(learnHost); !errors.Is(err, ErrLearnNotDue) {
+		t.Fatalf("끝내지 않은 표 뒤 바로 잡혔다: %v", err)
+	}
+	c.t = time.UnixMilli(ended).Add(LearnInterval - time.Minute)
+	if _, err := s.LearnAcquire(learnHost); !errors.Is(err, ErrLearnNotDue) {
+		t.Fatalf("24시간 직전에 잡혔다: %v", err)
+	}
+	c.t = time.UnixMilli(ended).Add(LearnInterval + time.Minute)
+	next, err := s.LearnAcquire(learnHost)
+	if err != nil {
+		t.Fatalf("24시간 뒤: %v", err)
+	}
+	if next.Since != tk.Since {
+		t.Fatalf("다음 표는 끝내지 않은 표의 구간부터 다시 읽는다: since %d, 앞 표 since %d cutoff %d", next.Since, tk.Since, tk.Cutoff)
+	}
+	m, err := s.LearnMaterial(next.Ticket, LearnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Sessions) != 2*LearnMinSessions {
+		t.Fatalf("끝내지 않은 표의 세션도 다시 읽는다: %d", len(m.Sessions))
+	}
+	// 다시 읽어도 이미 바꾼 기억은 다시 바뀌지 않는다.
+	wantResult(t, report(t, s, next, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})[0], false, LearnRejectNotLive)
+}
+
+// 재료를 받지 않고 만료된 표(미실행)는 지금처럼 간격을 걸지 않는다: 연속 미실행 수로만 센다.
+func TestLearn_재료를_받지_않고_만료된_표는_간격을_걸지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	acquired(t, s)
+	c.t = c.t.Add(LearnMaterialTTL + time.Minute)
+	d, err := s.LearnDueReadOnly(learnHost)
+	if err != nil || !d.Due || d.LastDoneAt != 0 {
+		t.Fatalf("미실행 뒤 읽기 판정: %+v %v", d, err)
+	}
+	if _, err := s.LearnAcquire(learnHost); err != nil {
+		t.Fatalf("미실행 뒤 바로 잡혀야 한다: %v", err)
+	}
+	if st, _ := s.LearnStatus(); st.Misses != 1 || st.LastDoneAt != 0 {
+		t.Fatalf("status %+v", st)
 	}
 }
 

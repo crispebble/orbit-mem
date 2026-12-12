@@ -23,17 +23,23 @@ import (
 //   - 살아 있는 표(state open·material)는 DB 전체에 많아야 하나다. learn_runs_live 부분 유일 색인이 강제하고, 잡기는 쓰기
 //     잠금을 먼저 쥔 트랜잭션(_txlock=immediate) 안에서 때를 다시 보고 넣는다.
 //   - 표 원문은 DB·사건·오류 글 어디에도 남지 않는다. learn_runs.ticket_hash에는 SHA-256만 있다.
-//   - 마지막 정리 시각은 완료(LearnDone)한 표의 done_at 가운데 가장 늦은 것이다. 만료·거절은 그것을 바꾸지 않는다.
+//   - 마지막 정리 시각은 끝난 정리(learnEndedSQL)의 끝난 때 가운데 가장 늦은 것이다. 끝난 정리는 완료(LearnDone)한 표(끝난
+//     때 done_at)와, 재료를 받고 완료하지 않은 채 기한이 지난 표(끝난 때 expires_at)다. 재료를 받지 않고 만료된 표(미실행)는
+//     그것을 바꾸지 않는다. 에이전트가 done을 건너뛰어도 24시간 간격이 걸리게 하려는 것이다(통합 검토 지적 M1).
+//   - 다음 표의 대상 세션 하한(Since)은 완료한 표만 옮긴다. 끝내지 않은 표가 본 세션은 다음 표가 다시 읽는다: 구간을 건너뛰어
+//     잃지 않는 쪽이고, 이미 센 교정·판정은 learn_applied가, 이미 바꾼 기억은 대상 검사(살아 있지 않음)와 자동 변경 규칙이 막는다.
 //   - 만료는 읽는 쪽이 판정한다(expires_at ≤ 지금). 쓰는 함수는 먼저 지난 표를 expired로 옮기고, 재료를 받지 않은 채
 //     만료된 표마다 연속 미실행 수(meta learn.misses)를 하나 올린다. 재료를 받거나 완료하면 0이다.
 //
-// 실패 경로. 잡기가 겹치면 하나만 이기고 나머지는 ErrLearnBusy다. 표를 가진 에이전트가 사라지면 표는 기한에 만료되고 다음 때에
-// 다시 잡힌다. 결과를 반쯤 낸 뒤 만료되어도 적용된 변경은 원장에 자동 변경으로 남고(되돌릴 수 있다), 센 교정·판정은
-// learn_applied에 남아 다음 표가 다시 세지 않는다.
+// 실패 경로. 잡기가 겹치면 하나만 이기고 나머지는 ErrLearnBusy다. 표를 가진 에이전트가 재료를 받기 전에 사라지면 표는 기한에
+// 만료되고 다음 세션에서 다시 잡힌다. 재료를 받은 뒤 사라지면 끝내지 않은 정리로 끝나 24시간 뒤에 다시 잡힌다. 결과를 반쯤 낸 뒤
+// 만료되어도 적용된 변경은 원장에 자동 변경으로 남고(되돌릴 수 있다), 다음 세션 시작이 그 수를 한 번 알리며(learn_view.go),
+// 센 교정·판정은 learn_applied에 남아 다음 표가 다시 세지 않는다.
 
 // Learning cleanup timing and limits (계획 T6).
 const (
-	// LearnInterval is how long after the last finished cleanup the next one may start.
+	// LearnInterval is how long after the last cleanup ended the next one may start. A cleanup ends when it is
+	// finished, or when it took its material and its time ran out unfinished (learnEndedSQL).
 	LearnInterval = 24 * time.Hour
 	// LearnMinSessions is how many human sessions must have started since the last cleanup.
 	LearnMinSessions = 5
@@ -70,6 +76,23 @@ const metaLearnMisses = "learn.misses"
 // learnLiveSQL is the condition of a live row, the same expression the learn_runs_live index uses.
 const learnLiveSQL = `state IN ('open','material')`
 
+// learnEndedSQL is the condition of a run that ended as a cleanup, with one parameter, now: a finished run, or one that
+// took its material and whose time ran out without done. A run whose time ran out before its material (a miss) is not
+// one: the cleanup never ran. The second kind is matched by its deadline, not by the expired state, so a reader that
+// writes nothing (learn_view.go) gets the answer a writer gets after expireLearnTx. A row with no deadline
+// (expires_at 0, live before that column existed; learnSchemaTx expired it) never ran out, so it is not one either.
+const learnEndedSQL = `(state='done' OR (material_at>0 AND state<>'done' AND expires_at>0 AND expires_at<=?))`
+
+// learnEndAtSQL is when an ended run ended: done_at for a finished run, its deadline for one that ran out unfinished.
+const learnEndAtSQL = `(CASE WHEN state='done' THEN done_at ELSE expires_at END)`
+
+// learnLastEnd is when the last cleanup ended (learnEndedSQL), 0 when none did.
+func learnLastEnd(q querier, now int64) (int64, error) {
+	var at int64
+	err := q.QueryRow(`SELECT COALESCE(MAX(`+learnEndAtSQL+`),0) FROM learn_runs WHERE `+learnEndedSQL, now).Scan(&at)
+	return at, err
+}
+
 var (
 	// ErrLearnNotDue means a ticket was asked for when the cleanup is not due.
 	ErrLearnNotDue = errors.New("learn: not due")
@@ -104,17 +127,18 @@ func learnSchemaTx(tx *sql.Tx) error {
 // LearnDueInfo is whether the learning cleanup is due and what the answer was read from.
 type LearnDueInfo struct {
 	Due        bool  `json:"due"`
-	LastDoneAt int64 `json:"lastDoneAt,omitempty"` // 마지막으로 끝낸 정리(Unix ms), 없으면 0
+	LastDoneAt int64 `json:"lastDoneAt,omitempty"` // 마지막 정리가 끝난 때(Unix ms, learnLastEnd), 없으면 0
 	Since      int64 `json:"since"`                // 세션을 이 시각 뒤 시작한 것만 센다(Unix ms): 직전 완료 표의 cutoff
 	Until      int64 `json:"until"`                // 이 시각까지 시작한 것만 센다: 지금 − LearnSettle
 	Sessions   int   `json:"sessions"`             // (Since, Until]에 시작한 사람 세션 수
 	Live       bool  `json:"live"`                 // 살아 있는 표가 있다
 }
 
-// LearnDue says whether the learning cleanup is due on host: the last finished cleanup is older than
-// LearnInterval or there is none, at least LearnMinSessions human sessions (activity rows of host started by
-// a person, with at least one request) started in (Since, Until], and no live ticket. Since is the cutoff of the
-// last finished ticket (LearnFirstLookback ago when there is none), Until is now minus LearnSettle: the range a
+// LearnDue says whether the learning cleanup is due on host: the last cleanup ended more than LearnInterval ago or
+// none did (a run that took its material and ran out unfinished ended too; a miss did not), at least
+// LearnMinSessions human sessions (activity rows of host started by a person, with at least one request) started in
+// (Since, Until], and no live ticket. Since is the cutoff of the last finished ticket (LearnFirstLookback ago when
+// there is none; an unfinished run does not move it), Until is now minus LearnSettle: the range a
 // ticket taken now would get. The caller gives the host whose sessions count; "" counts every host. It first expires
 // the tickets whose time ran out (a write), as every learning call but LearnTicketValid does.
 func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
@@ -136,9 +160,14 @@ func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
 
 func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 	var d LearnDueInfo
-	// 직전 완료 표의 cutoff가 하한이다. cutoff 칸이 생기기 전에 끝난 줄은 그 끝낸 시각을 하한으로 쓴다.
-	err := q.QueryRow(`SELECT done_at, CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE state=?
-		ORDER BY done_at DESC LIMIT 1`, LearnStateDone).Scan(&d.LastDoneAt, &d.Since)
+	var err error
+	if d.LastDoneAt, err = learnLastEnd(q, now); err != nil {
+		return d, err
+	}
+	// 직전 완료 표의 cutoff가 하한이다. cutoff 칸이 생기기 전에 끝난 줄은 그 끝낸 시각을 하한으로 쓴다. 끝내지 않은 표는 하한을
+	// 옮기지 않는다: 그 표가 본 세션은 다음 표가 다시 읽는다(위 불변식).
+	err = q.QueryRow(`SELECT CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE state=?
+		ORDER BY done_at DESC LIMIT 1`, LearnStateDone).Scan(&d.Since)
 	if errors.Is(err, sql.ErrNoRows) {
 		d.Since = now - LearnFirstLookback.Milliseconds()
 	} else if err != nil {
@@ -155,8 +184,14 @@ func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 		return d, err
 	}
 	d.Sessions = n
-	d.Due = !d.Live && (d.LastDoneAt == 0 || now-d.LastDoneAt > LearnInterval.Milliseconds()) && d.Sessions >= LearnMinSessions
+	d.Due = learnIsDue(d, now)
 	return d, nil
+}
+
+// learnIsDue is the one rule of LearnDue and LearnDueReadOnly over the facts d holds: no live ticket, the last cleanup
+// ended more than LearnInterval before now or none did, and at least LearnMinSessions sessions to read.
+func learnIsDue(d LearnDueInfo, now int64) bool {
+	return !d.Live && (d.LastDoneAt == 0 || now-d.LastDoneAt > LearnInterval.Milliseconds()) && d.Sessions >= LearnMinSessions
 }
 
 // learnSessionsWhere selects the human sessions of a host (every host when it is "") that started after since
@@ -362,6 +397,7 @@ func learnCounts(raw string) map[string]int {
 
 // LearnState is the learning cleanup's state for the session start: the alert and the one result line.
 type LearnState struct {
+	// LastDoneAt is when the last cleanup ended (learnLastEnd), 0 when none did.
 	LastDoneAt int64 `json:"lastDoneAt,omitempty"`
 	// Misses is how many tickets in a row expired without taking their material (the cleanup was asked for and
 	// never ran). Taking material or finishing sets it back to 0.
@@ -370,7 +406,8 @@ type LearnState struct {
 	Alert bool `json:"alert"`
 	// Live is the live run, if any.
 	Live *LearnRunInfo `json:"live,omitempty"`
-	// Unshown is the latest finished run whose result line was not shown yet (LearnMarkShown).
+	// Unshown is the latest ended run (finished, or unfinished after its material) whose result line was not shown
+	// yet (LearnMarkShown).
 	Unshown *LearnRunInfo `json:"unshown,omitempty"`
 }
 
@@ -381,11 +418,12 @@ func (s *Store) LearnStatus() (LearnState, error) {
 		return LearnState{}, err
 	}
 	defer tx.Rollback()
-	if err := expireLearnTx(tx, s.nowMs()); err != nil {
+	now := s.nowMs()
+	if err := expireLearnTx(tx, now); err != nil {
 		return LearnState{}, err
 	}
 	var st LearnState
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(done_at),0) FROM learn_runs WHERE state=?`, LearnStateDone).Scan(&st.LastDoneAt); err != nil {
+	if st.LastDoneAt, err = learnLastEnd(tx, now); err != nil {
 		return st, err
 	}
 	var misses string
@@ -400,7 +438,8 @@ func (s *Store) LearnStatus() (LearnState, error) {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	if r, err := scanLearnRun(tx.QueryRow(`SELECT `+learnRunCols+` FROM learn_runs WHERE state=? AND shown_at=0 ORDER BY done_at DESC LIMIT 1`, LearnStateDone)); err == nil {
+	if r, err := scanLearnRun(tx.QueryRow(`SELECT `+learnRunCols+` FROM learn_runs WHERE `+learnEndedSQL+` AND shown_at=0
+		ORDER BY `+learnEndAtSQL+` DESC LIMIT 1`, now)); err == nil {
 		info := r.info()
 		st.Unshown = &info
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -409,10 +448,11 @@ func (s *Store) LearnStatus() (LearnState, error) {
 	return st, tx.Commit()
 }
 
-// LearnMarkShown records that the result line of finished run id was shown, once: it says whether this call
-// marked it (false when it was shown before, or id is not a finished run).
+// LearnMarkShown records that the result line of ended run id (learnEndedSQL) was shown, once: it says whether this
+// call marked it (false when it was shown before, or id is not an ended run).
 func (s *Store) LearnMarkShown(id string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE learn_runs SET shown_at=? WHERE id=? AND state=? AND shown_at=0`, s.nowMs(), id, LearnStateDone)
+	now := s.nowMs()
+	res, err := s.db.Exec(`UPDATE learn_runs SET shown_at=? WHERE id=? AND shown_at=0 AND `+learnEndedSQL, now, id, now)
 	if err != nil {
 		return false, err
 	}

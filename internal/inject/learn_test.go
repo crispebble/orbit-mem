@@ -206,3 +206,60 @@ func TestSessionBundle_결과도_알림도_없으면_학습_상태가_없는_저
 		}
 	}
 }
+
+// unfinishedRun makes a cleanup that took its material and expired without done, with the counts given, and moves
+// the store's clock past its deadline. Nothing writes the expiry, as at a session start.
+func unfinishedRun(t *testing.T, s *memory.Store, counts string) memory.LearnTicket {
+	t.Helper()
+	now := time.Date(2026, 10, 27, 9, 0, 0, 0, time.Local)
+	for i := range memory.LearnMinSessions {
+		id := fmt.Sprintf("due-u-%d", i)
+		if err := s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "claude", Session: id, Prompt: "요청 " + id, At: now.UnixMilli() - time.Hour.Milliseconds()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tk, err := s.LearnAcquire("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LearnMaterial(tk.Ticket, memory.LearnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE learn_runs SET counts=? WHERE id=?`, counts, tk.RunID); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(memory.LearnRunTTL + time.Minute)
+	s.Now = func() time.Time { return later }
+	return tk
+}
+
+// 지적 M1: 정리 에이전트가 memory_learn_done을 부르지 않고 표가 만료돼도, 그 표가 바꾼 것을 다음 세션 시작이 한 번 알린다.
+func TestSessionBundle_끝내지_않은_정리가_바꾼_것은_끝내지_않았다는_결과_줄로_한_번_난다(t *testing.T) {
+	inLang(t, i18n.KO)
+	s := store(t)
+	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
+	cfg := config.Default()
+	unfinishedRun(t, s, `{"merge":2,"stale":3,"rejected":1}`)
+	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	want := "지난 정리(끝내지 않고 멈춤): 교정 0 · 따름 0 · 어김 0 · 합침 2 · 낡음 3 — 되돌리려면 감사 목록(proposals status=audit)"
+	if !strings.Contains(got, want) {
+		t.Fatalf("결과 줄이 없다:\n%s", got)
+	}
+	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "지난 정리") {
+		t.Fatalf("한 번만 난다:\n%s", other)
+	}
+}
+
+func TestSessionBundle_적용된_것_없이_끝내지_않은_정리는_멈췄다는_줄이_한_번_난다(t *testing.T) {
+	inLang(t, i18n.KO)
+	s := store(t)
+	cfg := config.Default()
+	unfinishedRun(t, s, `{"rejected":4}`)
+	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "감사 목록(proposals status=audit)") {
+		t.Fatalf("멈췄다는 줄이 없다:\n%s", got)
+	}
+	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "멈췄다") {
+		t.Fatalf("한 번만 난다:\n%s", other)
+	}
+}
