@@ -346,6 +346,11 @@ type DecideInput struct {
 	// Who is who decides. The decision itself is the same for anyone; only a person (an empty Who is one) or a
 	// decision carrying the user's words counts as the user keeping a memory (L-1).
 	Who Who
+	// TrustLimit, HostSession and Confirm are what the approval carries for the conversation's confirmation of a
+	// change to the user's rule or decision (U-1, confirm.go); a person's approval needs none.
+	TrustLimit  string
+	HostSession string
+	Confirm     *ConfirmWords
 }
 
 // DecideResult says what changed.
