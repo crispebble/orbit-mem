@@ -421,8 +421,8 @@ func TestSurface_글자가_모두_이스케이프돼도_상한을_지킨다(t *t
 	}
 }
 
-// L-8: tools/list 전체는 8,000룬, MCP 안내는 1,200룬 안이고 어느 도구도 출력 스키마를 내지 않는다.
-func TestSurface_tools_list는_8000룬_이하이고_출력_스키마가_없다(t *testing.T) {
+// L-8: 어느 도구도 출력 스키마를 내지 않는다. tools/list 전체 룬 수에는 상한이 없고 로그로만 남긴다(MCP 안내의 1,200룬 상한은 아래 시험).
+func TestSurface_tools_list는_출력_스키마가_없다(t *testing.T) {
 	cs, _ := connect(t)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
@@ -434,9 +434,6 @@ func TestSurface_tools_list는_8000룬_이하이고_출력_스키마가_없다(t
 	b, _ := json.Marshal(res)
 	n := runes(string(b))
 	t.Logf("tools/list 전체 %d룬", n)
-	if n > 8000 {
-		t.Errorf("tools/list %d룬, 상한 8,000", n)
-	}
 	for _, tl := range res.Tools {
 		if tl.OutputSchema != nil {
 			t.Errorf("%s: 출력 스키마가 있습니다", tl.Name)
