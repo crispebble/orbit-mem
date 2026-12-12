@@ -163,8 +163,12 @@ func TestReview_AI_결정은_보호된_것에_사용자_말이_필요하다(t *t
 	if len(many.Failed) != 1 {
 		t.Fatalf("묶음 승인: %+v", many)
 	}
-	call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "userQuote": "그 규칙 이제 안 써, 정리해"}, nil)
-	if got, _ := s.Get(rule.ID); got.State != memory.StateStale {
+	// 사용자 말이 붙어도 세션을 모르는 연결은 대화 확인을 할 수 없어, 사용자 말 규칙은 바뀌지 않고 묻는다(U-1). 확인해 승인하는
+	// 길은 confirm_decide_test.go가 본다.
+	if res := call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "userQuote": "그 규칙 이제 안 써, 정리해"}, nil); !res.IsError {
+		t.Fatal("확인 없이 사용자 말 규칙을 바꾸는 승인이 지나갔습니다")
+	}
+	if got, _ := s.Get(rule.ID); got.State != memory.StateConfirmed {
 		t.Fatalf("사용자 말로 승인: %s", got.State)
 	}
 
