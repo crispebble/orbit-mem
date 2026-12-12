@@ -400,6 +400,9 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 			}
 		}
 	case "approve":
+		if err := s.confirmDecide(p, in); err != nil {
+			return res, err
+		}
 		before, err := s.snapshotFor(p)
 		if err != nil {
 			return res, err
@@ -441,6 +444,115 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 	_ = s.RecordEvent(Event{Kind: EventProposalDecided}, map[string]any{"proposalId": p.ID, "proposalKind": p.Kind,
 		"decision": decision, "waitMs": p.DecidedAt - p.CreatedAt})
 	return res, nil
+}
+
+// decideNext is, for each memory an approval of p would change, the memory it would become: the claim an ask
+// about it keeps. A stale, supersede or merge proposal puts memories out of date, replaced by the proposal's own
+// claim, which stands for its content (kind, title, body, memories and the edit the approver adds) so that an
+// ask about one proposal does not confirm another. An edit, or a confirm or reclassify carrying an edit, changes
+// the claim of the memory itself.
+func (s *Store) decideNext(p Proposal, in DecideInput) (map[string]Memory, error) {
+	next := map[string]Memory{}
+	switch p.Kind {
+	case ProposalStale, ProposalSupersede, ProposalMerge:
+		ids := p.MemoryIDs
+		if p.Kind == ProposalSupersede && len(ids) > 0 {
+			ids = ids[:1] // 뒤 기억이 앞 기억을 대신한다: 바뀌는 것은 앞 기억뿐이다
+		}
+		claim := Memory{Title: p.Title, Body: strings.Join([]string{p.Kind, p.Body, strings.Join(p.MemoryIDs, ","), p.Payload.MergedTitle, p.Payload.MergedBody}, "\x00")}
+		if in.Title != nil {
+			claim.Title = *in.Title
+		}
+		if in.Body != nil {
+			claim.Body += "\x00" + *in.Body
+		}
+		for _, id := range ids {
+			next[id] = claim
+		}
+	case ProposalEdit, ProposalConfirm, ProposalReclassify:
+		for _, id := range p.MemoryIDs {
+			m, err := getTx(s.db, id)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case p.Kind == ProposalEdit:
+				m = editedMemory(m, p.Payload, in.Title, in.Body)
+			case len(p.MemoryIDs) == 1: // 승인하며 고치는 것은 하나짜리 제안만 한다(apply와 같다)
+				if given(in.Title) {
+					m.Title = strings.TrimSpace(*in.Title)
+				}
+				if given(in.Body) {
+					m.Body = *in.Body
+				}
+			}
+			next[id] = m
+		}
+	}
+	return next, nil
+}
+
+// confirmDecide keeps the approval of p, by a writer other than the person, from changing the user's rule or
+// decision without the user's confirmation (U-1, U-8), as a save or an update is kept (confirm.go): for each
+// live rule or decision that carries the user's words and that the approval would change, it asks, writing
+// nothing and keeping the wait for HostSession (ErrConfirmNeeded), or, when the confirmation it carries passes,
+// uses the wait up. The person's approval, a decision that changes none of them, and a rejection never ask.
+func (s *Store) confirmDecide(p Proposal, in DecideInput) error {
+	c := confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}
+	if c.human() {
+		return nil
+	}
+	next, err := s.decideNext(p, in)
+	if err != nil || len(next) == 0 {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var rep SaveReport
+	var asked []ConfirmAsk
+	for _, id := range p.MemoryIDs {
+		nw, ok := next[id]
+		if !ok {
+			continue
+		}
+		old, err := getTx(tx, id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if old.State != StateCandidate && old.State != StateConfirmed {
+			continue
+		}
+		if ruling, err := isUserRulingTx(tx, id); err != nil {
+			return err
+		} else if !ruling {
+			continue
+		}
+		if (p.Kind == ProposalEdit || p.Kind == ProposalConfirm || p.Kind == ProposalReclassify) && editExempt(c, old, nw) {
+			continue // 주장을 바꾸지 않는 고침(태그·범위·주제만 옮기는 것)과 고치지 않는 확정은 묻지 않는다
+		}
+		rep.Asks = nil
+		if _, _, err := askOrConfirmTx(tx, c, old, nw, s.nowMs(), &rep); err != nil {
+			return err
+		}
+		asked = append(asked, rep.Asks...)
+		if len(rep.Asks) > 0 {
+			rep.askHash = claimHash(nw.Title, nw.Body)
+		}
+	}
+	if len(asked) > 0 {
+		_ = tx.Rollback()
+		hash := rep.askHash
+		if kerr := s.keepAsks(in.HostSession, hash, asked); kerr != nil {
+			return kerr
+		}
+		return &ConfirmNeededError{Asks: asked, hash: hash}
+	}
+	return tx.Commit()
 }
 
 // mergedTags is what a merged memory carries: the tags of the memories it
