@@ -7,6 +7,7 @@
   "confirm.refused.other_body": "바꾸지 않았습니다: 확인을 청한 변경과 이번 변경이 다릅니다(본문·제목·적용 대상·낡음·지움 가운데 하나라도). 이번 변경으로 사용자에게 다시 묻고 답을 %s로 주세요",
   "confirm.refused.not_said": "바꾸지 않았습니다: %s가 이 대화의 최근 %d일 사용자 발언 기록에 없습니다. 사용자가 한 답 그대로를 주세요",
   "confirm.refused.before_ask": "바꾸지 않았습니다: %s는 확인을 청한 뒤 사용자가 한 말이어야 합니다. 사용자에게 묻고 그 답을 주세요",
+  "confirm.refused.not_latest": "바꾸지 않았습니다: directive로 준 지시 문장이 이 대화에서 사용자가 가장 최근에 한 말이 아닙니다. 사용자에게 묻고 그 답을 주세요",
   "confirm.quote_needs_supersede": "%w: confirmQuote는 resolve supersede:<id>와 함께 줍니다(확인을 청한 답의 choices)",
   "confirm.ask_update": "사용자 말로 정한 기억과 다릅니다. 사용자에게 「제가 기억하는 것(%s)과 다릅니다. 지금 말씀이 맞습니까?」라고 한 번 묻는다. 맞다고 하면 같은 memory_update를 사용자 답 그대로인 userQuote로 다시 부르고, 아니라고 하면 같은 memory_update를 resolve skip으로 불러 확인 대기를 닫는다(%s는 바뀌지 않았다)",
   "confirm.ask_decide": "사용자 말로 정한 기억을 바꾸는 제안입니다. 사용자에게 「제가 기억하는 것(%s)을 이 제안대로 바꿔도 됩니까?」라고 한 번 묻는다. 맞다고 하면 같은 proposal_decide를 사용자 답 그대로인 userQuote로 다시 부르고, 아니라고 하면 그대로 둔다(%s는 바뀌지 않았고 제안은 대기로 남는다)",

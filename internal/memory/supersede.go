@@ -167,6 +167,12 @@ func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *Sa
 // with why the confirmation did not pass, and gives OutcomeConfirmAsk.
 func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep *SaveReport) (Outcome, bool, error) {
 	if in.Confirm != nil {
+		if in.Confirm.Explicit != "" && in.HostSession != "" { // 명시 지시: 묻지 않는다(explicit.go). 열려 있던 대기는 쓰인 것으로 닫는다
+			if _, err := tx.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id=?`, in.HostSession, a.ID); err != nil {
+				return OutcomeConfirmAsk, false, err
+			}
+			return OutcomeSupersede, true, nil
+		}
 		why, err := confirmTx(tx, in, a.ID, a.hash, now)
 		if err != nil {
 			return OutcomeConfirmAsk, false, err
@@ -175,6 +181,9 @@ func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep
 			return OutcomeSupersede, true, nil
 		}
 		a.Refused = why
+		if in.Confirm.NotLatest {
+			a.Refused = ConfirmNotLatest
+		}
 	}
 	rep.Asks = append(rep.Asks, a)
 	return OutcomeConfirmAsk, false, nil

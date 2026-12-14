@@ -89,6 +89,65 @@ func (h handlers) confirmWords(quote string, oldIDs ...string) *memory.ConfirmWo
 	return &memory.ConfirmWords{SaidAt: at}
 }
 
+// explicitWords is the exemption a call carries from asking (explicit.go, U-11·U-12), judged on the conversation
+// record caught up first: the person's typed skill call still being the last thing said in this conversation
+// (Explicit skill), or directive with a quote that is the conversation's latest person utterance (Explicit said).
+// A directive whose quote is not the latest gives NotLatest, so the ask says why. nil when neither applies (no
+// mark and no directive, a server that does not know its session): the change asks as it did. The judging is the
+// calling AI's; here only times and records are compared. Failure is closed: a record that cannot be read gives nil.
+func (h handlers) explicitWords(directive bool, quote string) *memory.ConfirmWords {
+	session := h.o.hostSession()
+	if session == "" || h.o.Host == "" {
+		return nil
+	}
+	now := h.s.Now().UnixMilli()
+	marked, err := h.s.HasExplicitMark(h.o.Host, now)
+	if err != nil || (!marked && !directive) {
+		return nil
+	}
+	sessions := h.conversation(session)
+	catch := func() {
+		if h.o.canCatchUp() { // 턴 도중 보낸 글·질문 카드 답은 요청 훅을 거치지 않아 대화 기록에만 있다
+			_, _ = h.o.Transcript.CatchUp(h.s, h.o.Host, h.o.Session)
+		}
+	}
+	if marked {
+		if ok, err := h.s.ExplicitTurn(h.o.Host, sessions, now); err == nil && ok {
+			catch()
+			if ok, err := h.s.ExplicitTurn(h.o.Host, sessions, now); err == nil && ok {
+				return &memory.ConfirmWords{Explicit: memory.ExplicitSkill}
+			}
+		}
+	}
+	if !directive || strings.TrimSpace(quote) == "" {
+		return nil
+	}
+	catch() // 지시 문장이 가장 최근 발언인지는 따라잡은 기록으로 본다(틀린 대조 때만 따라잡지 않는다)
+	latest, hash, err := h.s.LatestUtterance(h.o.Host, sessions)
+	if err != nil || latest == 0 {
+		return &memory.ConfirmWords{NotLatest: true}
+	}
+	for _, sess := range sessions {
+		if m, at, err := h.s.MatchQuote(h.o.Host, sess, quote); err == nil && m == memory.QuoteMatched && at == latest {
+			return &memory.ConfirmWords{Explicit: memory.ExplicitSaid, QuoteHash: hash}
+		}
+	}
+	return &memory.ConfirmWords{NotLatest: true}
+}
+
+// withExplicit adds the exemption ex (explicitWords) to the confirmation base a call already carries.
+func withExplicit(base, ex *memory.ConfirmWords) *memory.ConfirmWords {
+	if ex == nil {
+		return base
+	}
+	out := memory.ConfirmWords{}
+	if base != nil {
+		out = *base
+	}
+	out.Explicit, out.QuoteHash, out.NotLatest = ex.Explicit, ex.QuoteHash, ex.NotLatest
+	return &out
+}
+
 // askOut is the answer of a save that wrote nothing and asks: each memory with what to ask, the choices of
 // resolve, and why a confirmation it carried did not pass.
 func (h handlers) askOut(asks []memory.ConfirmAsk) SaveOut {
@@ -123,6 +182,8 @@ func refusedNote(why memory.ConfirmRefusal, param string) string {
 		return i18n.T("confirm.refused.not_said", param, memory.UtteranceDays)
 	case memory.ConfirmBeforeAsk:
 		return i18n.T("confirm.refused.before_ask", param)
+	case memory.ConfirmNotLatest:
+		return i18n.T("confirm.refused.not_latest")
 	}
 	return ""
 }

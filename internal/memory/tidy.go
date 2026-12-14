@@ -80,6 +80,7 @@ func (s *Store) Tidy(o TidyOptions) TidyResult {
 	fail(err)
 	_, err = s.PruneUtterances(UtteranceDays)
 	fail(err)
+	fail(s.PruneExplicitTurns(s.nowMs())) // 한 시간 지난 명시 지시 표시(explicit.*)
 	return r
 }
 

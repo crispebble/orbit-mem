@@ -105,6 +105,9 @@ const (
 	ConfirmNotSaid ConfirmRefusal = "not_said"
 	// ConfirmBeforeAsk: the confirming words were said when or before the ask was made.
 	ConfirmBeforeAsk ConfirmRefusal = "before_ask"
+	// ConfirmNotLatest: the call said the change was the user's own instruction (directive), but the sentence it gave
+	// is not the latest thing the user said in this conversation (explicit.go).
+	ConfirmNotLatest ConfirmRefusal = "not_latest"
 )
 
 // ConfirmAsk is a user's rule or decision a change would have changed without the user's confirmation: the
@@ -139,8 +142,40 @@ const (
 // ConfirmWords is the user's answer to an ask, as the caller found it: SaidAt is the time (Unix ms) of the
 // latest recorded utterance of the save's host session that has the confirming words, 0 when none has them.
 // The caller matches the words (MatchQuote over that session); the store compares the time with the ask.
+//
+// Explicit says the user needs no ask for this call (explicit.go): the caller checked the person's typed skill
+// call (ExplicitSkill) or that the call's sentence is the conversation's latest utterance (ExplicitSaid, whose
+// utterance hash is QuoteHash); the change then passes with no wait. NotLatest says the call claimed the latter
+// and the sentence was not the latest, so a change that does not pass says why.
 type ConfirmWords struct {
-	SaidAt int64
+	SaidAt    int64
+	Explicit  ExplicitKind
+	QuoteHash string
+	NotLatest bool
+}
+
+// explicitBody is the line a ledger entry keeps of a change that went without asking because of an explicit
+// instruction, "" for a change the user confirmed in the conversation.
+func (c confirmer) explicitBody() string {
+	if c.Confirm == nil || c.HostSession == "" {
+		return ""
+	}
+	switch c.Confirm.Explicit {
+	case ExplicitSkill:
+		return "명시 지시: 스킬(세션 " + c.HostSession + ")"
+	case ExplicitSaid:
+		return "명시 지시: 말(세션 " + c.HostSession + ", 문장 해시 " + ClipRunes(c.Confirm.QuoteHash, 12) + ")"
+	}
+	return ""
+}
+
+// confirmedNote is the body of the ledger line of a change the user confirmed: in the conversation, or by an
+// explicit instruction.
+func (c confirmer) confirmedNote() string {
+	if b := c.explicitBody(); b != "" {
+		return b
+	}
+	return "사용자가 대화에서 확인함(세션 " + c.HostSession + ")"
 }
 
 // ConfirmWait is one open ask (confirm_waits): in Session, whether OldID may be replaced by the memory whose
@@ -338,7 +373,7 @@ func (s *Store) DropConfirmWaitsOf(session string, ids ...string) (int, error) {
 // tx after the change is written: undoing the line (ledger.go revert) puts before back.
 func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) error {
 	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalStale, Title: "사용자 확인 낡음: " + before.Title,
-		Body: "사용자가 대화에서 확인함(세션 " + in.HostSession + ")", MemoryIDs: []string{before.ID},
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID},
 		Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
 	if err != nil {
 		return err
@@ -353,7 +388,7 @@ func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) 
 // (ledger.go) puts the old memory back and the new one to candidate.
 func (s *Store) recordConfirmedReplaceTx(tx *sql.Tx, before, nw Memory, in confirmer) error {
 	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: "사용자 확인 대체: " + before.Title + " → " + nw.Title,
-		Body: "사용자가 대화에서 확인함(세션 " + in.HostSession + ")", MemoryIDs: []string{before.ID, nw.ID},
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID, nw.ID},
 		Payload: Payload{Actor: in.Who.actor(), NewID: nw.ID}}, StatusApproved)
 	if err != nil {
 		return err

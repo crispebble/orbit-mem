@@ -253,6 +253,7 @@ type ForgetIn struct {
 	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수"`
 	Reason    string   `json:"reason,omitempty" jsonschema:"지우는 까닭(500자 이하, 비밀값 없이)"`
 	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 대기를 닫고 지우지 않음)"`
+	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 지우라고 직접 지시했으면 true(지시 문장은 userQuote)"`
 }
 
 // ForgetOut is memory_forget's result.
@@ -277,7 +278,7 @@ func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn)
 	quote, notes := h.userWords(in.UserQuote) // 지우라는 말도 발언 기록과 대조한 것만 쓴다(V-8)
 	// 사용자 말 규칙·결정을 지우면 저장소가 먼저 묻는다(U-10). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다.
 	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, ""),
-		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: h.pendingConfirm(quote, in.IDs...)})
+		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.IDs...), h.explicitWords(in.Directive, quote))})
 	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
 		r, _ := toolError(errors.New(h.askForgetText(need.Asks)))
 		return r, ForgetOut{}, nil
@@ -553,6 +554,9 @@ type SaveIn struct {
 	// or decision (SaveOut.Confirm, U-2), given with resolve supersede:<id>. The schema gives it no description
 	// (tools/list stays within its size): the ask names it.
 	ConfirmQuote string `json:"confirmQuote,omitempty"`
+	// Directive says the user just told the change in so many words (explicit.go, U-12); ConfirmQuote is then that
+	// sentence, and the change goes without asking when it is the user's latest message.
+	Directive bool `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 confirmQuote)"`
 }
 
 // LinkIn links to another memory.
@@ -981,7 +985,7 @@ func saveHash(in SaveIn) string {
 // checkConfirmQuote refuses confirmQuote given without resolve supersede:<id>: the confirmation is of one
 // replacement the save names.
 func checkConfirmQuote(in SaveIn) error {
-	if strings.TrimSpace(in.ConfirmQuote) == "" {
+	if strings.TrimSpace(in.ConfirmQuote) == "" || in.Directive {
 		return nil
 	}
 	if choice, _, err := parseResolve(in.Resolve); err != nil || choice != resolveSupersede {
@@ -996,6 +1000,8 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	if err != nil {
 		return SaveOut{}, err
 	}
+	explicit := h.explicitWords(in.Directive, in.ConfirmQuote)
+	si.Confirm = withExplicit(si.Confirm, explicit)
 	if key := in.IdempotencyKey; key != "" {
 		si.Idem = &memory.Idem{Key: key, Hash: saveHash(in)}
 		// 같은 키의 재시도는 고르기를 다시 받지 않는다. 실제 적용은 도메인이 쓰기 트랜잭션 안에서 다시 확인한다.
@@ -1031,7 +1037,7 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	case resolveSupersede:
 		si.Replaces = target
 		if strings.TrimSpace(in.ConfirmQuote) != "" {
-			si.Confirm = h.confirmWords(in.ConfirmQuote, target)
+			si.Confirm = withExplicit(h.confirmWords(in.ConfirmQuote, target), explicit)
 		}
 	case resolveSkip:
 		// 사용자가 아니라고 했다(U-4): 기억은 그대로이고 이 새 말을 묻던 대기를 먼저 닫는다. 닫지 못하면 건너뛰기도 기록하지 않고
@@ -1307,6 +1313,7 @@ type UpdateIn struct {
 	SupersededBy    string     `json:"supersededBy,omitempty" jsonschema:"supersede의 새 기억 id"`
 	Reason          string     `json:"reason,omitempty"`
 	UserQuote       string     `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억 변경·후보 확정 때 그 말"`
+	Directive       bool       `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 userQuote)"`
 	Tools           *[]string  `json:"tools,omitempty" jsonschema:"도구 트리거(빈 목록이면 없앰)"`
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
@@ -1414,7 +1421,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		// 사용자 말 규칙·결정의 주장·적용 대상을 바꾸거나 낡게 하는 고침(U-9)과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을
 		// 바꾸는 고침은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
 		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
-		u.Confirm = h.updateConfirm(in.ID, quote)
+		u.Confirm = withExplicit(h.updateConfirm(in.ID, quote), h.explicitWords(in.Directive, quote))
 		m, err = h.s.Update(u)
 	case "reviewed":
 		m, err = h.s.Reviewed(in.ID, h.o.who(quote, ""))
@@ -1428,7 +1435,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			break
 		}
 		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: h.o.who(quote, ""),
-			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: h.pendingConfirm(quote, in.ID)})
+			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.ID), h.explicitWords(in.Directive, quote))})
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
