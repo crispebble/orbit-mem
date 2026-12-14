@@ -196,7 +196,7 @@ func TestExpireCandidates_기록이_28일을_넘으면_안_쓰인_AI_후보를_�
 	if got, _ := s.Get(user.ID); got.State != StateCandidate {
 		t.Fatalf("사용자 말 후보가 후보가 아님: %s", got.State)
 	}
-	for d := 10; d < 17; d++ { // 이 PC를 여러 날 썼다
+	for d := 10; d < 17; d++ { // 이 컴퓨터를 여러 날 썼다
 		injectAt(t, s, "busy", start.Add(time.Duration(d)*24*time.Hour), "m-none")
 	}
 	c.t = start.Add(29 * 24 * time.Hour)

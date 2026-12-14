@@ -1,4 +1,4 @@
-// Command orbit-mem is the shared memory of this PC for AI hosts: memories with
+// Command orbit-mem is the shared memory of this computer for AI hosts: memories with
 // their sources, the activity log of host sessions, and its own Claude Code and
 // Codex plugin (the memory MCP server, hooks and skills) that it builds and
 // registers itself. A host without hooks or MCP uses orbit-mem host (the host

@@ -1,4 +1,4 @@
-// Package sqlitedb opens this PC's SQLite files (memory.db) the same way.
+// Package sqlitedb opens this computer's SQLite files (memory.db) the same way.
 package sqlitedb
 
 import (

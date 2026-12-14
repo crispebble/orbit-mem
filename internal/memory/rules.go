@@ -79,8 +79,8 @@ const (
 )
 
 // Policy holds the counts of the confirmation rules. FollowedVerified and
-// CorrectionSessions are E2: measured on a copy of this PC's memory database
-// (2026-11-01) and waiting for the user's decision; the defaults are the
+// CorrectionSessions are E2: measured on a copy of a real-use memory
+// database and waiting for the user's decision; the defaults are the
 // recommendation (계획 · AU-6 「E2」).
 type Policy struct {
 	SeenDays           int `json:"confirmSeenDays"`          // ① 세션도 날도 서로 다른 다시 나옴 수(지금 규칙 2, seenApartTx)

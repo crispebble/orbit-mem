@@ -1,4 +1,4 @@
-// Package install puts orbit-mem on this PC: the binary and orbit-mem's own plugin in the
+// Package install puts orbit-mem on this computer: the binary and orbit-mem's own plugin in the
 // hosts (hosts.go: Claude Code and Codex plugin commands, Codex's config.toml). It schedules
 // nothing.
 package install
@@ -16,7 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// Hosts are the host CLIs found on this PC. An empty path means not installed.
+// Hosts are the host CLIs found on this computer. An empty path means not installed.
 type Hosts struct {
 	Claude, Codex string
 	Run           func(name string, args ...string) (string, error)

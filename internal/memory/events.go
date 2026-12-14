@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS events_day ON events(day, kind);
 CREATE INDEX IF NOT EXISTS events_session ON events(session) WHERE session <> '';
 `
 
-// Event is one thing that happened on this PC, kept for the metrics.
+// Event is one thing that happened on this computer, kept for the metrics.
 type Event struct {
 	ID      int64           `json:"id"`
 	At      int64           `json:"at"`

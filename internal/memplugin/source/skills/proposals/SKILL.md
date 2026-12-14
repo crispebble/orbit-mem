@@ -27,7 +27,7 @@ description: orbit-mem 감사 목록(자동 변경, 어긋남, 반복 교정)을
 1. 감사 목록을 네 묶음으로 보인다. 묶음마다 머리에 이름과 건수를 쓴다.
    - 자동 변경(`changes`): 종류(confirm·merge·stale·supersede·link·retag·edit·reclassify·apply_file·revert), 제목, 확정이면 증거(`seen_days` 세션도 날도 다른 두 번 나옴, `followed_verified` 검증된 일에서 따름, `verified_fact` 서버가 근거를 다시 확인한 검증 사실), 효과 판정(관찰 중·도움됨·해로움·효과 없음·섞임), 날짜. 해로움으로 판정돼 스스로 되돌린 것(`autoReverted`)은 따로 짚는다.
    - 어긋남(`conflicts`): 후보 제목과 어긋나는 사용자 규칙 제목, 표시한 쪽과 이유.
-   - 반복 교정(`corrections`): 대상(기억·스킬·역할), 교정이 나온 세션 수와 기준, 최근 사용자 말. 스킬·역할, 서로 다른 작업 여럿에서 나온 절차(`procedure`)면 「하네스 개선 후보」로 짚는다(고치는 일은 orbit-code 개발 과정이다. 이 PC에서는 교정을 기억으로 바로 따른다).
+   - 반복 교정(`corrections`): 대상(기억·스킬·역할), 교정이 나온 세션 수와 기준, 최근 사용자 말. 스킬·역할, 서로 다른 작업 여럿에서 나온 절차(`procedure`)면 「하네스 개선 후보」로 짚는다(고치는 일은 orbit-code 개발 과정이다. orbit-mem만 쓰는 환경에서는 교정을 기억으로 바로 따른다).
    - 재검토 후보(`reviewDue`, 전체 수 `reviewDueCount`): 제목과 재검토일. 아직 맞다고 사용자가 말하면 그 말을 `userQuote`로 `memory_update action=reviewed`, 아니면 `action=stale`(낡음)로 한다.
    - 기준 횟수(`policy`)가 사용자 결정 대기(`policyPending`)면 그 사실을 한 줄로 알린다.
    - 대기열을 없애기 전에 남은 옛 제안 수(`pending`)가 있으면 한 줄로 알리고, 정리는 `orbit-mem proposals drain`(먼저 `orbit-mem backup`, 미리 보기는 `--dry-run`)으로 한다고 안내한다.

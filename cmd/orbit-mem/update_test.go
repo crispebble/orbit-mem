@@ -68,7 +68,7 @@ func updateSetup(t *testing.T, srv *httptest.Server) *updEnv {
 	oldT, oldR, oldH := updateTarget, updateReinstall, updateHostSteps
 	updateTarget = func() string { return e.target }
 	updateReinstall = func(bin string, out, errw io.Writer) error { e.reinstalled = append(e.reinstalled, bin); return nil }
-	updateHostSteps = func() []string { return nil } // 이 PC의 claude를 부르지 않는다
+	updateHostSteps = func() []string { return nil } // 이 컴퓨터의 claude를 부르지 않는다
 	t.Cleanup(func() { updateTarget, updateReinstall, updateHostSteps = oldT, oldR, oldH })
 	return e
 }

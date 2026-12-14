@@ -15,7 +15,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// thousand fills a store with 1,000 memories shaped like this PC's DB (2026-11-03): many
+// thousand fills a store with 1,000 memories shaped like a real-use DB: many
 // confirmed global rules with bodies around 574 characters, decisions, facts and lessons.
 func thousand(t *testing.T, s *memory.Store) []memory.Memory {
 	t.Helper()

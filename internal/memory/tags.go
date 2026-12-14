@@ -28,7 +28,7 @@ func IsImported(m Memory) bool {
 }
 
 // DomainPrefix starts the tag that puts a memory in a field-knowledge pack of
-// this PC (명세 · Orbit 3차 O3-5 「PC 기억 분야 묶음」): 분야:<이름>.
+// this computer (명세 · Orbit 3차 O3-5 「PC 기억 분야 묶음」): 분야:<이름>.
 const DomainPrefix = "분야:"
 
 // DomainOf is the field-knowledge pack a memory belongs to, or "".

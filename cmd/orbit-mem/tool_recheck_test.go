@@ -20,7 +20,7 @@ func TestTool_memory_save는_git_밖_폴더의_파일을_재확인하지_않는�
 	h := home(t)
 	base, _ := filepath.EvalSymlinks(t.TempDir())
 	fake := filepath.Join(base, "home")
-	t.Setenv("HOME", fake) // 이 아래부터 홈은 시험의 가짜 폴더다(홈 규칙과 git의 사용자 설정이 이 PC에 기대지 않게)
+	t.Setenv("HOME", fake) // 이 아래부터 홈은 시험의 가짜 폴더다(홈 규칙과 git의 사용자 설정이 이 컴퓨터에 기대지 않게)
 	t.Setenv("USERPROFILE", fake)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// 같은 주제의 사용자 말 사실을 두지 않는다: 자동 모드가 꺼진 기본 상태에서는 그 사실과 어긋나 재확인한 새 사실도 후보로

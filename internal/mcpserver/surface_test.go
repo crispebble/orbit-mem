@@ -43,7 +43,7 @@ func worstScope() string {
 	return "project:github.com/" + strings.Repeat("deep-path/", 11) + "repo-x"
 }
 
-// 이 PC의 실데이터 최대치를 닮은 자료를 만든다: 최악 find 8건 이상과 최악 한 건(출처 27개·links 10개).
+// 실사용 데이터 최대치를 닮은 자료를 만든다: 최악 find 8건 이상과 최악 한 건(출처 27개·links 10개).
 func seedWorst(t *testing.T, s *memory.Store) (worstID string) {
 	t.Helper()
 	var others []string
