@@ -46,7 +46,7 @@ var hostTags = []string{
 // `That "other Claude session" is an agent ...`. It is the host's own text and is
 // removed together with the block it follows. The paragraph runs to the next
 // blank line or the end of the text; a notice joined to a question by a single
-// newline is not told apart (no such case in one PC's records).
+// newline is not told apart (no such case in real-use records).
 var hostNoticePrefixes = []string{
 	"This came from another Claude session",
 	`That "other Claude session"`,
@@ -89,7 +89,7 @@ const maxTrivialDigits = 3
 // (text before it, or inside pasted content) does not make the prompt the host's.
 // A host tag that is never closed is a person's cut paste, and the words are the
 // rest from that tag on: the host always closes its blocks (some 2,500 prompts of
-// one PC's records, none without the closing tag).
+// real-use records, none without the closing tag).
 func PersonWords(prompt string) (words string, ok bool) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", true

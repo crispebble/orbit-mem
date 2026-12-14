@@ -251,7 +251,7 @@ func TestTools_호출을_사건으로_남긴다(t *testing.T) {
 type hints struct{ read, destructive, idempotent bool }
 
 // checkHints checks the annotations of each tool in want. Every Orbit tool
-// stays on this PC, so none is open-world.
+// stays on this computer, so none is open-world.
 func checkHints(t *testing.T, cs *mcp.ClientSession, want map[string]hints) {
 	t.Helper()
 	res, err := cs.ListTools(context.Background(), nil)

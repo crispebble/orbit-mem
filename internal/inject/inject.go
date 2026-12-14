@@ -360,7 +360,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 	}
 	if mode == config.RecallOnDemand {
 		// 요청 회상이 없는 판: 규칙이 들어올 다른 길이 없어 예전처럼 남는 칸을 확정 규칙 전문으로 채운다(명세 2.7 예외).
-		head := "[" + Label + " 기억 · 확정 규칙] 이 PC에서 사용자가 확정한 일하는 방식이다.\n"
+		head := "[" + Label + " 기억 · 확정 규칙] 사용자가 확정한 일하는 방식이다.\n"
 		omittedLine := func(n int) string {
 			return fmt.Sprintf("- 확정 규칙 %d개 더: 길이 때문에 여기 없다. 요청과 맞으면 회상으로 들어오고, memory_find로 찾는다.\n", n)
 		}

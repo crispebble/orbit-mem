@@ -17,7 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/project"
 )
 
-// productsOf is the product map of this PC's configuration (설계 · orbit-mem 2판 4.1). A configuration
+// productsOf is the product map of this computer's configuration (설계 · orbit-mem 2판 4.1). A configuration
 // that does not load has no products: memories saved then default to product:? (this folder only).
 func productsOf() place.Map {
 	cfg, err := loadConfig()
@@ -113,7 +113,7 @@ func cmdPlace(a *app, args []string) error {
 	return nil
 }
 
-// placeSuggest prints a first product map from this PC's repositories and work folders (S3-R5). It does
+// placeSuggest prints a first product map from this computer's repositories and work folders (S3-R5). It does
 // not write the configuration: a person puts it into config.json products and fixes the wrong lines.
 func placeSuggest(a *app, root string, asJSON bool) error {
 	home, _ := os.UserHomeDir()

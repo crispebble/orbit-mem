@@ -30,7 +30,7 @@ func paths() config.Paths { return config.Paths{Home: config.Home()} }
 
 func loadConfig() (config.Config, error) { return config.Load(paths().Config()) }
 
-// openStore opens this PC's memory database with the configured confirmation
+// openStore opens this computer's memory database with the configured confirmation
 // counts (A2). A configuration that does not load leaves the defaults.
 func openStore() (*memory.Store, error) {
 	s, err := memory.Open(paths().DB())

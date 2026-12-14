@@ -21,7 +21,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
-// Store is this PC's memory database (one SQLite file).
+// Store is this computer's memory database (one SQLite file).
 type Store struct {
 	db   *sql.DB
 	path string

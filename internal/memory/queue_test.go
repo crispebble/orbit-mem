@@ -167,7 +167,7 @@ func TestQ7_오래_쓰지_않은_후보는_낡음(t *testing.T) {
 	if got, _ := s.Get(prot.ID); got.State != StateCandidate {
 		t.Skipf("인용 출처를 더하면 확정되는 판: %s", got.State)
 	}
-	for d := 10; d < 17; d++ { // 기한 안에 이 PC를 여러 날 썼다
+	for d := 10; d < 17; d++ { // 기한 안에 이 컴퓨터를 여러 날 썼다
 		injectAt(t, s, "busy", start.Add(time.Duration(d)*24*time.Hour), "m-none")
 	}
 	c.t = start.Add(20 * 24 * time.Hour)
@@ -362,7 +362,7 @@ func TestQ8_그_뒤_바뀐_기억은_옛_고치기로_덮지_않는다(t *testin
 	}
 }
 
-// 검토 지적 3: 이 PC를 기한 동안 거의 쓰지 않았으면(쉬다 돌아옴) 후보를 낡음으로 하지 않는다.
+// 검토 지적 3: 이 컴퓨터를 기한 동안 거의 쓰지 않았으면(쉬다 돌아옴) 후보를 낡음으로 하지 않는다.
 func TestQ7_쉬다_돌아오면_하지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	start := c.t

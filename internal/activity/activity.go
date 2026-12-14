@@ -1,4 +1,4 @@
-// Package activity finds what sessions did on this PC: the activity log the memory hooks
+// Package activity finds what sessions did on this computer: the activity log the memory hooks
 // keep in memory.db. The old work record (work.db) is no longer read (2026-11-08, ORBIT-13);
 // the file is left as it is.
 package activity

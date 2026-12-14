@@ -6,7 +6,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// 시험이 이 PC의 실제 기억 DB나 홈을 열지 못하게 시험 전체에 임시 홈을 건다.
+	// 시험이 이 컴퓨터의 실제 기억 DB나 홈을 열지 못하게 시험 전체에 임시 홈을 건다.
 	tmp, err := os.MkdirTemp("", "orbit-mem-bench-test-")
 	if err != nil {
 		panic(err)

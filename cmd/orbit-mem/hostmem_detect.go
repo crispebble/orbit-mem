@@ -135,7 +135,7 @@ type hostWarning struct {
 	Reason string `json:"reason"`
 }
 
-// hostOverlap is one memory system besides orbit-mem on this PC.
+// hostOverlap is one memory system besides orbit-mem on this computer.
 type hostOverlap struct {
 	ID       string         `json:"id"`
 	Host     string         `json:"host"` // claude | codex

@@ -260,7 +260,7 @@ const DefaultCandidateExpiryDays = 28
 // guess is a short list in the audit, not a flood.
 const maxExpirePerRun = 50
 
-// activeDays is how many days of a window of days this PC must have been used
+// activeDays is how many days of a window of days this computer must have been used
 // for "not used" to mean something: a quarter of it, at most 7.
 func activeDays(days int) int { return max(1, min(7, days/4)) }
 
@@ -268,7 +268,7 @@ func activeDays(days int) int { return max(1, min(7, days/4)) }
 // candidates nobody used for days: not changed, not put into a session or a
 // request, not found or read, no usage verdict. A candidate holding the user's
 // words is left alone. Nothing happens while the injection log is shorter than
-// days (a new install has not had the chance to use them) or when this PC was
+// days (a new install has not had the chance to use them) or when this computer was
 // used on fewer than activeDays(days) days of that window (back from a break,
 // nothing had the chance either). At most maxExpirePerRun go stale at once.
 // 0 days turns it off; so does the caller when recall is not injected

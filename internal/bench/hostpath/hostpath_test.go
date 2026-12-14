@@ -19,7 +19,7 @@ import (
 var testHome string
 
 func TestMain(m *testing.M) {
-	// 시험이 이 PC의 실제 홈과 기억 DB를 열지 못하게 임시 홈을 건다.
+	// 시험이 이 컴퓨터의 실제 홈과 기억 DB를 열지 못하게 임시 홈을 건다.
 	tmp, err := os.MkdirTemp("", "orbit-mem-hostpath-test-")
 	if err != nil {
 		panic(err)
