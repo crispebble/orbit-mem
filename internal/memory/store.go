@@ -186,7 +186,8 @@ CREATE TABLE IF NOT EXISTS lab_runs (
 // again: a DB a newer orbit-mem migrated meanwhile is left alone (ErrSchemaNewer), so
 // the meta schema.version it writes never goes down, and the one-time fills of an
 // upgrade (backfill6Tx) run only in the process that found the old version under the lock.
-// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill.
+// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill. Every
+// write open also scrubs quotes from correction events (scrubCorrectionQuotesTx).
 // Any failure rolls the whole upgrade back: the DB keeps its old version and the next
 // write open tries again.
 func migrate(db *sql.DB) error {
@@ -213,6 +214,9 @@ func migrate(db *sql.DB) error {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
 	if err := addColumns(tx); err != nil {
+		return i18n.Errorf("memory.err.db_upgrade", err)
+	}
+	if err := scrubCorrectionQuotesTx(tx); err != nil { // 교정 사건은 인용 원문을 갖지 않는다. 옛 판 서버가 다시 써도 다음 쓰기 열기에 지운다
 		return i18n.Errorf("memory.err.db_upgrade", err)
 	}
 	switch {
@@ -472,7 +476,7 @@ func (in *SaveInput) validate() error {
 func (s *Store) Save(in SaveInput) (Memory, error) {
 	m, rep, err := s.SaveWith(in)
 	if err == nil && len(rep.Asks) > 0 {
-		return m, &ConfirmNeededError{Asks: rep.Asks, hash: rep.askHash}
+		return m, &ConfirmNeededError{Asks: rep.Asks}
 	}
 	return m, err
 }
@@ -511,7 +515,6 @@ type SaveReport struct {
 	Replayed *SaveRequest `json:"-"`
 
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
-	askHash   string   // Asks가 묻는 새 본문의 해시(confirm.go claimHash): 트랜잭션을 되돌린 뒤 대기 행에 남긴다
 }
 
 // SaveWith is Save that also supersedes, in the same transaction, the current value of
@@ -530,7 +533,7 @@ type SaveReport struct {
 func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 	m, rep, err := s.save(in)
 	if err == nil && len(rep.Asks) > 0 { // 사용자 확인을 청한다(U-1): 기억은 쓰지 않았고 그 대화의 대기만 남긴다
-		return Memory{}, rep, s.keepAsks(in.HostSession, rep.askHash, rep.Asks)
+		return Memory{}, rep, s.keepAsks(in.HostSession, rep.Asks)
 	}
 	if err != nil || rep.Replayed != nil || rep.Rejected != "" { // 다시 온 키·거절된 제목: 이번에는 아무것도 쓰지 않았다
 		return m, rep, err
@@ -1081,6 +1084,10 @@ type UpdateInput struct {
 	// the wait kept for HostSession) and goes through only with a confirmation that passes (confirm.go).
 	HostSession string
 	Confirm     *ConfirmWords
+	// Recorded, when set, receives the id of the ledger line Update left for a change of the user's rule or decision
+	// that passed the confirmation or an explicit instruction ("" when it left none): the caller then leaves no
+	// second line for the same change (an applies-to move).
+	Recorded *string
 }
 
 // Update edits a memory and records a new version. A writer other than the
@@ -1120,7 +1127,7 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, *SaveRequest, error) {
 	var need *ConfirmNeededError
 	if errors.As(err, &need) { // 아무것도 쓰지 않았다: 쓰기 잠금을 풀고 그 대화의 대기만 남긴다
 		_ = tx.Rollback()
-		if kerr := s.keepAsks(in.HostSession, need.hash, need.Asks); kerr != nil {
+		if kerr := s.keepAsks(in.HostSession, need.Asks); kerr != nil {
 			return Memory{}, nil, kerr
 		}
 		return Memory{}, nil, err
@@ -1243,15 +1250,28 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if action == "" {
 		action = "update"
 	}
-	// 사용자 말 규칙·결정의 주장(본문·제목)을 바꾸는 고침과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 낡게 할 고침은
-	// 먼저 묻는다(U-1, confirm.go): 아무것도 쓰지 않고 ErrConfirmNeeded. 확인이 지나가면 고치고, 쌍의 대체는 여기서 하며 새 쪽이
-	// 후보였으면 확정한다(쌍 풀기가 하던 것). 사람의 고침과 같은 주장의 고침은 묻지 않는다(U-7).
+	// 사용자 말 규칙·결정의 주장(본문·제목)이나 적용 대상을 바꾸는 고침, 그것을 낡게 하는 고침(U-9), 사용자 말이 어긋남 쌍을 풀며
+	// 사용자 말 규칙·결정을 낡게 할 고침은 먼저 묻는다(U-1, confirm.go): 아무것도 쓰지 않고 ErrConfirmNeeded. 대기는 이 고침이
+	// 바꾸는 것 전체의 해시를 지녀(changeOf), 본문 고침을 물은 대기로 낡게 하기가 지나가지 않는다. 확인이 지나가면 고치고, 쌍의
+	// 대체는 여기서 하며 새 쪽이 후보였으면 확정한다(쌍 풀기가 하던 것). 사람의 고침과 같은 주장의 고침은 묻지 않는다(U-7).
+	// 낡음은 상태를 먼저 바꾸므로 m이 아니라 orig의 상태로 본다: m만 보면 낡게 하는 고침이 이 문을 건너뛴다.
 	quote := userWordsOf(in.Who, srcs)
 	var guarded SaveReport
-	if wasRuling && (m.State == StateCandidate || m.State == StateConfirmed) && !editExempt(in.confirmer(), orig, m) {
-		if _, _, err := askOrConfirmTx(tx, in.confirmer(), orig, m, m.UpdatedAt, &guarded); err != nil {
+	leaving := live(orig.State) && !live(m.State)
+	confirmedLeave, confirmedEdit := false, false
+	var confirmedChanges []ConfirmChange
+	if c := in.confirmer(); wasRuling && !c.human() && ((live(m.State) && !editExempt(c, orig, m)) || leaving) {
+		changes, hash := changeOf(orig, m)
+		a := ConfirmAsk{ID: orig.ID, Title: orig.Title, Body: orig.Body, Changes: changes, hash: hash}
+		if slices.Contains(changes, ChangeScope) {
+			a.To = m.Scope
+		}
+		_, ok, err := askOrConfirmChangeTx(tx, c, a, m.UpdatedAt, &guarded)
+		if err != nil {
 			return m, err
 		}
+		confirmedLeave = ok && leaving
+		confirmedEdit, confirmedChanges = ok && !leaving, changes
 	}
 	replaced := false
 	if quote != "" { // 사용자 말이 없으면 쌍 풀기가 돌지 않는다
@@ -1260,7 +1280,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 		}
 	}
 	if len(guarded.Asks) > 0 {
-		return m, &ConfirmNeededError{Asks: guarded.Asks, hash: guarded.askHash}
+		return m, &ConfirmNeededError{Asks: guarded.Asks}
 	}
 	if replaced && m.State == StateCandidate {
 		m.State = StateConfirmed
@@ -1268,6 +1288,23 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	}
 	if err := writeTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, err
+	}
+	// 사용자가 확인했거나 명시 지시로 지나간 변경은 원장에 한 줄을 남겨 감사 목록에서 되돌린다(U-9). 낡음이 옮김과 함께여도 한 줄이다.
+	// 확인 없이 지나간 옮김(사람의 고침, 같은 주장)은 부르는 쪽이 남긴다(RecordEdit).
+	if confirmedLeave || confirmedEdit {
+		var lid string
+		var err error
+		if confirmedLeave {
+			lid, err = s.recordConfirmedStaleTx(tx, orig, in.confirmer())
+		} else {
+			lid, err = s.recordConfirmedEditTx(tx, orig, confirmedChanges, in.confirmer())
+		}
+		if err != nil {
+			return m, err
+		}
+		if in.Recorded != nil {
+			*in.Recorded = lid
+		}
 	}
 	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, m.UpdatedAt); err != nil {
 		return m, err
@@ -1361,7 +1398,7 @@ func (s *Store) SupersedeWith(in SupersedeInput) (Memory, error) {
 	c := confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}
 	m, err := s.supersedeAs(in.OldID, in.NewID, in.Reason, in.Who, &c)
 	if need := (*ConfirmNeededError)(nil); errors.As(err, &need) { // 트랜잭션은 이미 되돌렸다: 그 대화의 대기만 남긴다
-		if kerr := s.keepAsks(in.HostSession, need.hash, need.Asks); kerr != nil {
+		if kerr := s.keepAsks(in.HostSession, need.Asks); kerr != nil {
 			return Memory{}, kerr
 		}
 		return Memory{}, err
@@ -1421,7 +1458,7 @@ func (s *Store) supersedeAs(oldID, newID, reason string, w Who, gate *confirmer)
 				return m, err
 			}
 			if out == OutcomeConfirmAsk {
-				return m, &ConfirmNeededError{Asks: rep.Asks, hash: rep.askHash}
+				return m, &ConfirmNeededError{Asks: rep.Asks}
 			}
 			confirmed = ok
 		}

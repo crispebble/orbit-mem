@@ -221,8 +221,9 @@ type CorrectionInput struct {
 
 // RecordCorrection keeps a correction as an event. Its target (a memory, a
 // skill or a role) is what repeated corrections are counted by.
-// No orbit-mem path writes it since the retrospectives were removed (2026-11-08, ORBIT-13);
-// it keeps the event format the readers count, for old events and for tests.
+// learnCorrection writes it, once the quote is found in the session's utterance record.
+// The quote only proves the correction was said (it must not be empty); the event keeps
+// neither the quote nor a hash of it (2026-12-14), so the audit list never shows the person's words.
 func (s *Store) RecordCorrection(in CorrectionInput) error {
 	q := strings.Join(strings.Fields(in.Quote), " ")
 	if q == "" {
@@ -231,7 +232,7 @@ func (s *Store) RecordCorrection(in CorrectionInput) error {
 	if in.Target != "" && !slices.Contains(TargetKinds, in.TargetKind) {
 		return i18n.Errorf("memory.err.correction_target", ErrInvalid, strings.Join(TargetKinds, "|"))
 	}
-	data := map[string]any{"quote": ClipRunes(MaskSecrets(q), 300), "note": ClipRunes(MaskSecrets(in.Note), 200),
+	data := map[string]any{"note": ClipRunes(MaskSecrets(in.Note), 200),
 		"injected": in.Injected, "retroId": in.RetroID}
 	if in.OccurredAt > 0 {
 		data["occurredAt"] = in.OccurredAt
@@ -288,19 +289,18 @@ func (s *Store) RecordUsage(in UsageInput) error {
 
 // RepeatedCorrection is how often the user corrected the AI about one target.
 type RepeatedCorrection struct {
-	Key         string   `json:"key"` // correction:<종류>:<대상>
-	TargetKind  string   `json:"targetKind"`
-	Target      string   `json:"target"`
-	Title       string   `json:"title,omitempty"` // 기억이면 제목
-	Sessions    int      `json:"sessions"`        // 교정이 나온 서로 다른 세션 수(확인함 뒤)
-	Corrections int      `json:"corrections"`
-	Threshold   int      `json:"threshold"`
-	Over        bool     `json:"over"`
-	Harness     bool     `json:"harness"` // 스킬·역할: 하네스 개선 후보
-	First       int64    `json:"first"`
-	Last        int64    `json:"last"`
-	Quotes      []string `json:"quotes,omitempty"` // 최근 말부터 셋
-	AckedAt     int64    `json:"ackedAt,omitempty"`
+	Key         string `json:"key"` // correction:<종류>:<대상>
+	TargetKind  string `json:"targetKind"`
+	Target      string `json:"target"`
+	Title       string `json:"title,omitempty"` // 기억이면 제목
+	Sessions    int    `json:"sessions"`        // 교정이 나온 서로 다른 세션 수(확인함 뒤)
+	Corrections int    `json:"corrections"`
+	Threshold   int    `json:"threshold"`
+	Over        bool   `json:"over"`
+	Harness     bool   `json:"harness"` // 스킬·역할: 하네스 개선 후보
+	First       int64  `json:"first"`
+	Last        int64  `json:"last"`
+	AckedAt     int64  `json:"ackedAt,omitempty"`
 }
 
 func correctionKey(kind, target string) string { return "correction:" + kind + ":" + target }
@@ -340,7 +340,6 @@ func (s *Store) RepeatedCorrections(all bool) ([]RepeatedCorrection, error) {
 			continue
 		}
 		var d struct {
-			Quote      string `json:"quote"`
 			MemoryID   string `json:"memoryId"`
 			TargetKind string `json:"targetKind"`
 			Target     string `json:"target"`
@@ -375,9 +374,6 @@ func (s *Store) RepeatedCorrections(all bool) ([]RepeatedCorrection, error) {
 		a.sessions[sk] = true
 		a.r.Corrections++
 		a.r.First, a.r.Last = min(a.r.First, at), max(a.r.Last, at)
-		if q := strings.TrimSpace(d.Quote); q != "" {
-			a.r.Quotes = append([]string{q}, a.r.Quotes...)
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -391,9 +387,6 @@ func (s *Store) RepeatedCorrections(all bool) ([]RepeatedCorrection, error) {
 		r.Over = r.Sessions >= threshold
 		if !all && !r.Over {
 			continue
-		}
-		if len(r.Quotes) > 3 {
-			r.Quotes = r.Quotes[:3]
 		}
 		if r.TargetKind == TargetKindMemory {
 			if m, err := getTx(s.db, r.Target); err == nil {

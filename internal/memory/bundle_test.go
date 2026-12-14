@@ -76,7 +76,8 @@ func TestForget_세션_표시는_남기고_기억의_글은_담지_않는다(t *
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: "지워"}}); err != nil {
+	// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, confirm_change_test.go). 여기서 보는 것은 세션 표시다.
+	if _, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: Who{Actor: ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
 	if !s.SessionMarks("claude", "S1", MarkShown)[m.ID] || !s.SessionMarks("claude", "S1", MarkCorrection)[m.ID] {

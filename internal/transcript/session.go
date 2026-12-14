@@ -208,3 +208,95 @@ func (r Reader) CatchUp(s *memory.Store, host, session string) (bool, error) {
 	}
 	return applied, nil
 }
+
+// ErrNoRecord means the conversation's record was not read yet or cannot be opened, so nothing says what the person
+// said in it.
+var ErrNoRecord = errors.New("transcript: the conversation's record is not available")
+
+// ErrNotCaughtUp means the read stopped at its limits (maxCatchUpRounds) before the end of the record.
+var ErrNotCaughtUp = errors.New("transcript: the conversation's record was not read to its end")
+
+// CatchUpConfirmed is CatchUp for a caller that must know the record was read to its end (an exemption from asking
+// the user trusts that nothing the person said is still unread): it gives the session the conversation is in now
+// and nil only when the record of that session was found, opened and read to its end. A record not read before
+// (ErrNoRecord), a file that cannot be opened (ErrNoRecord), an unsettled session (ErrSessionUnsure), a read that
+// stops at its limits (ErrNotCaughtUp) and any error are failures: unlike CatchUp, none of them passes as
+// "nothing new".
+func (r Reader) CatchUpConfirmed(s *memory.Store, host, session string) (string, error) {
+	cur, trail, err := r.Current(s, host, session)
+	if err != nil {
+		return "", err
+	}
+	if cur == "" || trail == "" || !filepath.IsAbs(trail) {
+		return "", ErrNoRecord
+	}
+	f, _, ok := openRegular(trail)
+	if !ok {
+		return "", ErrNoRecord
+	}
+	for range maxCatchUpRounds {
+		res, err := r.read(s, host, cur, trail, true)
+		if err != nil {
+			f.Close()
+			return "", err
+		}
+		if res.Skipped || res.Failed { // 읽지 않고 건너뛴 바이트가 있다: 그 안의 사람 말을 모른다
+			f.Close()
+			return "", ErrNotCaughtUp
+		}
+		if !res.More {
+			defer f.Close()
+			if err := reachedEnd(s, host, cur, trail, f); err != nil {
+				return "", err
+			}
+			return cur, nil
+		}
+	}
+	f.Close()
+	return "", ErrNotCaughtUp
+}
+
+// reachedEnd checks, after a read that reported nothing skipped, that the cursor of session stands at the end of
+// the last whole line of the record (a line still being written is left for later): the check that catches a
+// path of Read that moved on without covering the part, whatever it reports.
+func reachedEnd(s *memory.Store, host, session, trail string, f *os.File) error {
+	st, err := f.Stat()
+	if err != nil {
+		return ErrNotCaughtUp
+	}
+	end, err := wholeEnd(f, st.Size())
+	if err != nil {
+		return ErrNotCaughtUp
+	}
+	c, found, err := s.TranscriptCursor(host, session)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		if end == 0 {
+			return nil
+		}
+		return ErrNotCaughtUp
+	case c.Path != trail || c.Offset < end:
+		return ErrNotCaughtUp
+	}
+	return nil
+}
+
+// wholeEnd is the offset just after the last newline in the first size bytes of f, 0 when there is none.
+func wholeEnd(f *os.File, size int64) (int64, error) {
+	const block = 64 << 10
+	buf := make([]byte, block)
+	for hi := size; hi > 0; {
+		lo := max(0, hi-block)
+		n, err := f.ReadAt(buf[:hi-lo], lo)
+		if err != nil && n != int(hi-lo) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return lo + int64(i) + 1, nil
+		}
+		hi = lo
+	}
+	return 0, nil
+}

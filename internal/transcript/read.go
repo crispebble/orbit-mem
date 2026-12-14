@@ -69,6 +69,12 @@ type Result struct {
 	Heard    int   // 그 구간에서 고른 사람 말의 수(같은 글은 한 행이라 새 행 수와 다를 수 있다)
 	Applied  bool  // 읽은 위치를 옮기고 발언을 기록했다(같은 구간을 먼저 반영한 다른 프로세스가 있으면 false)
 	More     bool  // 기록하는 양의 상한에 걸려 To 뒤에 읽은 줄을 남겼다: 다음 읽기가 To부터 이어 읽는다
+	// Skipped: the read began after where the unread part starts (the cursor's offset, or the file's start when
+	// the cursor could not be trusted), so some bytes were never looked at: the cursor fell too far behind, its
+	// anchor no longer matched (the file was rewritten) or there was none. Failed: the part could not be read.
+	// Hooks live with both (the record is a hint); a caller that must know nothing is unread (CatchUpConfirmed)
+	// does not.
+	Skipped, Failed bool
 }
 
 // Record is Read for the hosts' port (host.UtteranceSource): it keeps only the error.
@@ -86,6 +92,13 @@ func (r Reader) Record(s *memory.Store, host, session, trail string) error {
 // file (it is not opened: a FIFO would block) or empty. An error is the DB's; the cursor then has not moved
 // and the next Read reads the same part again.
 func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, error) {
+	return r.read(s, host, session, trail, false)
+}
+
+// read is Read; with strict a read that would skip bytes (Result.Skipped) writes nothing and leaves the cursor where
+// it was, so the same gap is found again by the next strict read instead of being covered over by the cursor
+// moving past it (CatchUpConfirmed).
+func (r Reader) read(s *memory.Store, host, session, trail string, strict bool) (Result, error) {
 	if session == "" || trail == "" || !filepath.IsAbs(trail) {
 		return Result{}, nil
 	}
@@ -100,8 +113,9 @@ func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, erro
 		return Result{}, err
 	}
 	start, fromEnd := int64(0), true
+	baseline := int64(0) // 아직 읽지 않은 곳이 시작하는 자리: 믿을 수 있는 읽은 위치, 아니면 파일 머리
 	if found && cur.Path == trail && anchorHolds(f, cur, size) {
-		start, fromEnd = cur.Offset, false
+		start, fromEnd, baseline = cur.Offset, false, cur.Offset
 	}
 	if fromEnd {
 		start = max(0, size-orDefault(r.FirstBytes, DefaultFirstBytes))
@@ -110,10 +124,14 @@ func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, erro
 	}
 	lines, from, to, err := readLines(f, start, size, fromEnd)
 	if err != nil {
-		return Result{}, nil
+		return Result{Failed: true}, nil
+	}
+	skipped := from > baseline
+	if strict && skipped {
+		return Result{From: from, To: to, Skipped: true}, nil
 	}
 	if len(lines) == 0 {
-		return Result{From: from, To: to}, nil // 새 온전한 줄이 없다
+		return Result{From: from, To: to, Skipped: skipped}, nil // 새 온전한 줄이 없다
 	}
 	now := s.Now()
 	h := hear(lines, session, now, false)
@@ -144,11 +162,18 @@ func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, erro
 	if found {
 		prev = &cur
 	}
+	// 읽은 위치가 건너뛴 곳을 넘어가면 뒤의 엄격한 읽기는 이 구멍을 볼 수 없으니 남긴다. 위치를 옮기기 전에 쓴다: 표시를 쓰지
+	// 못하면 위치를 옮기지 않아(Failed) 다음 읽기가 같은 구멍을 다시 보고, 표시만 쓰고 위치를 못 옮기면 과하게 묻는 쪽이다.
+	if skipped {
+		if err := s.NoteTranscriptGap(host, session); err != nil {
+			return Result{From: from, To: to, Skipped: skipped, Failed: true}, nil
+		}
+	}
 	applied, err := s.AdvanceTranscript(host, session, prev, next, heard)
 	if err != nil {
-		return Result{From: from, To: to}, err
+		return Result{From: from, To: to, Skipped: skipped}, err
 	}
-	return Result{From: from, To: to, Heard: len(said), Applied: applied, More: more}, nil
+	return Result{From: from, To: to, Heard: len(said), Applied: applied, More: more, Skipped: skipped}, nil
 }
 
 // within is how many of said (in line order) one Read records: whole lines while their utterances stay

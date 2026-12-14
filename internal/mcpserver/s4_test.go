@@ -13,7 +13,8 @@ import (
 )
 
 func TestS4_적용_대상_옮기기는_원장에_남고_되돌리면_핵심도_돌아온다(t *testing.T) {
-	cs, s := connectAs(t, "")
+	// 사람이 옮긴다: AI가 사용자 말 규칙의 적용 대상을 옮기면 먼저 묻는다(U-9, confirm_change_test.go). 여기서 보는 것은 원장과 핵심이다.
+	cs, s := connectAs(t, memory.ActorUser)
 	rule := quotedRule(t, s, "화면 일은 그 시스템의 UI 키트로 만든다")
 	if _, err := s.Pin(rule.ID, memory.Who{}); err != nil {
 		t.Fatal(err)

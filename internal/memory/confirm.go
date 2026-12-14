@@ -34,6 +34,12 @@ import (
 //
 // 대기 행에는 원문을 두지 않는다: 새 본문은 정규화한 글의 SHA-256 해시로만 남는다(V-9의 원칙). 새 본문은 저장할 기억의 글이지
 // 사용자 발화가 아니다.
+//
+// 낡게 하기·적용 대상 옮기기·지우기(명세 U-9·U-10, 계획 ORBIT-96 T2)도 같은 문을 지난다. 대기 행의 모양과 키(세션·옛 id)는 그대로
+// 두고(스키마 7, 오래 돌던 옛 서버도 같은 표를 쓴다), new_hash를 바꾸려는 변경 전체의 해시로 넓힌다: 본문·제목 고침과 대체는
+// 예전 그대로 claimHash(옛 서버가 남긴 대기와 DropConfirmWaits가 그대로 맞는다), 낡게 하기·옮기기·지우기는 changeHash, 한 고침이
+// 여러 가지를 함께 바꾸면 그 해시들을 섞은 하나다(changeOf). 그래서 다른 변경을 물은 대기로는 이 변경이 지나가지 않는다
+// (ConfirmOtherBody). 같은 기억을 다시 다른 변경으로 물으면 앞 대기를 덮어, 앞 변경은 다시 묻게 된다(닫힌 쪽으로 실패한다).
 
 // ErrConfirmNeeded means a change would replace the user's rule or decision with other words of the user and
 // must first be confirmed with the user (U-1): nothing was written. ConfirmNeededError carries the asks.
@@ -48,8 +54,7 @@ var ErrRulingKind = i18n.Err("confirm.err.ruling_kind")
 // and so does Store.Save (SaveWith reports the asks in SaveReport.Asks instead). The waits are kept for a known
 // session, as a save's are.
 type ConfirmNeededError struct {
-	Asks []ConfirmAsk
-	hash string // 묻는 새 주장의 해시(claimHash): 트랜잭션을 되돌린 뒤 대기 행에 남긴다
+	Asks []ConfirmAsk // 각 줄이 묻는 변경의 해시를 지닌다: 트랜잭션을 되돌린 뒤 대기 행에 남긴다(keepAsks)
 }
 
 func (e *ConfirmNeededError) Error() string {
@@ -100,23 +105,100 @@ const (
 	ConfirmNotSaid ConfirmRefusal = "not_said"
 	// ConfirmBeforeAsk: the confirming words were said when or before the ask was made.
 	ConfirmBeforeAsk ConfirmRefusal = "before_ask"
+	// ConfirmNotLatest: the call said the change was the user's own instruction (directive), but the sentence it gave
+	// is not the latest thing the user said in this conversation (explicit.go).
+	ConfirmNotLatest ConfirmRefusal = "not_latest"
+	// ConfirmOtherTarget: the call's explicit instruction names another memory to replace (ConfirmWords.Only); this
+	// one still needs the user's confirmation.
+	ConfirmOtherTarget ConfirmRefusal = "other_target"
 )
 
-// ConfirmAsk is a user's rule or decision a save would have replaced with other words of the user: the save
-// wrote nothing and asks the caller to confirm with the user (U-1). Refused says why the confirmation the save
-// carried did not pass, "" when it carried none.
+// ConfirmAsk is a user's rule or decision a change would have changed without the user's confirmation: the
+// change wrote nothing and asks the caller to confirm with the user (U-1, U-9, U-10). Refused says why the
+// confirmation the change carried did not pass, "" when it carried none. Changes names what an update or a
+// forget was about to do (empty for a save's replacement by other words); To is the scope a ChangeScope moves
+// it to, as stored (place.AppliesTo shows it).
 type ConfirmAsk struct {
 	ID      string         `json:"id"`
 	Title   string         `json:"title"`
 	Body    string         `json:"body,omitempty"`
 	Refused ConfirmRefusal `json:"refused,omitempty"`
+	// NotExplicit is why an explicit instruction the call carried did not pass this change (ConfirmNotLatest,
+	// ConfirmOtherTarget), "" when it carried none. It is told besides Refused: both may apply.
+	NotExplicit ConfirmRefusal  `json:"notExplicit,omitempty"`
+	Changes     []ConfirmChange `json:"changes,omitempty"`
+	To          string          `json:"to,omitempty"`
+	hash        string          // 묻는 변경의 해시(claimHash·changeHash): 대기 행의 new_hash가 된다
 }
+
+// ConfirmChange is one thing a change asks about the user's rule or decision.
+type ConfirmChange string
+
+const (
+	// ChangeEdit: the claim (body) or title changes.
+	ChangeEdit ConfirmChange = "edit"
+	// ChangeStale: it goes out of date (or otherwise stops being live).
+	ChangeStale ConfirmChange = "stale"
+	// ChangeScope: its applies-to (scope and project) moves; ConfirmAsk.To says where.
+	ChangeScope ConfirmChange = "scope"
+	// ChangeForget: it is deleted for good (Forget).
+	ChangeForget ConfirmChange = "forget"
+)
 
 // ConfirmWords is the user's answer to an ask, as the caller found it: SaidAt is the time (Unix ms) of the
 // latest recorded utterance of the save's host session that has the confirming words, 0 when none has them.
 // The caller matches the words (MatchQuote over that session); the store compares the time with the ask.
+//
+// Explicit says the user needs no ask for this call (explicit.go): the caller checked the person's typed skill
+// call (ExplicitSkill) or that the call's sentence is the conversation's latest utterance (ExplicitSaid, whose
+// utterance hash is QuoteHash); the change then passes with no wait. NotLatest says the call claimed the latter
+// and the sentence was not the latest, so a change that does not pass says why.
 type ConfirmWords struct {
-	SaidAt int64
+	SaidAt    int64
+	Explicit  ExplicitKind
+	QuoteHash string
+	NotLatest bool
+	// Only, when not nil, limits a spoken instruction (ExplicitSaid) to the changes of these memories (an empty
+	// list: to none): the user's instruction is about the memories the call names (a save's resolve
+	// supersede:<id>, an update's id, a decision's proposal), so it does not also settle, stale or replace another
+	// user rule or decision the change touches; that one asks as usual. A typed skill call is not limited.
+	Only []string
+}
+
+// allows says whether the explicit instruction covers the change of memory id.
+func (c *ConfirmWords) allows(id string) bool { return c.Only == nil || slices.Contains(c.Only, id) }
+
+// explicitBody is the line a ledger entry keeps of a change that went without asking because of an explicit
+// instruction, "" for a change the user confirmed in the conversation.
+func (c confirmer) explicitBody() string {
+	if c.Confirm == nil || c.HostSession == "" {
+		return ""
+	}
+	switch c.Confirm.Explicit {
+	case ExplicitSkill:
+		return "명시 지시: 스킬(세션 " + c.HostSession + ")"
+	case ExplicitSaid:
+		return "명시 지시: 말(세션 " + c.HostSession + ", 문장 해시 " + ClipRunes(c.Confirm.QuoteHash, 12) + ")"
+	}
+	return ""
+}
+
+// confirmedTitle is the lead of the ledger title of a change the user confirmed or told, so `orbit-mem ledger`
+// (first lines) shows which: 「명시 지시」 for an explicit instruction, 「사용자 확인」 for a confirmation in the conversation.
+func (c confirmer) confirmedTitle() string {
+	if c.explicitBody() != "" {
+		return "명시 지시"
+	}
+	return "사용자 확인"
+}
+
+// confirmedNote is the body of the ledger line of a change the user confirmed: in the conversation, or by an
+// explicit instruction.
+func (c confirmer) confirmedNote() string {
+	if b := c.explicitBody(); b != "" {
+		return b
+	}
+	return "사용자가 대화에서 확인함(세션 " + c.HostSession + ")"
 }
 
 // ConfirmWait is one open ask (confirm_waits): in Session, whether OldID may be replaced by the memory whose
@@ -148,6 +230,53 @@ func claimHash(title, body string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// changeHash is the hash an ask keeps of a change that is not a new claim: kind is its marker (stale, state,
+// forget, scope) and value what tells two such changes apart (the memory id, the scope moved to). It never
+// equals a claimHash, so an edit's ask does not confirm it and its ask does not confirm an edit.
+func changeHash(kind, value string) string {
+	sum := sha256.Sum256([]byte("confirm\x00change\x00" + kind + ":" + value))
+	return hex.EncodeToString(sum[:])
+}
+
+// mixHash is the one hash of a change made of several parts (their hashes, in a fixed order): one part is its
+// own hash, so an edit alone keeps claimHash.
+func mixHash(parts ...string) string {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	sum := sha256.Sum256([]byte("confirm\x00mix\x00" + strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// live says whether a memory in state is recalled (candidate or confirmed).
+func live(state string) bool { return state == StateCandidate || state == StateConfirmed }
+
+// changeOf is what turning old into nw changes of the user's rule or decision, and the hash of that whole
+// change an ask keeps: the claim or title (claimHash of nw), the applies-to (changeHash scope of nw's scope and
+// project), and leaving the live states (changeHash stale, or state for another state, of old's id), mixed in
+// that order. A change of none of them (tags, tools) is an edit of nw's claim.
+func changeOf(old, nw Memory) ([]ConfirmChange, string) {
+	var changes []ConfirmChange
+	var parts []string
+	if claimKey(old.Title, old.Body) != claimKey(nw.Title, nw.Body) || titleKey(old.Title) != titleKey(nw.Title) {
+		changes, parts = append(changes, ChangeEdit), append(parts, claimHash(nw.Title, nw.Body))
+	}
+	if old.Scope != nw.Scope || old.Project != nw.Project {
+		changes, parts = append(changes, ChangeScope), append(parts, changeHash("scope", nw.Scope+"\x00"+nw.Project))
+	}
+	if live(old.State) && !live(nw.State) {
+		h := changeHash("stale", old.ID)
+		if nw.State != StateStale {
+			h = changeHash("state", nw.State+"\x00"+old.ID)
+		}
+		changes, parts = append(changes, ChangeStale), append(parts, h)
+	}
+	if len(parts) == 0 {
+		return []ConfirmChange{ChangeEdit}, claimHash(nw.Title, nw.Body)
+	}
+	return changes, mixHash(parts...)
+}
+
 // askExempt says whether the change by c replaces the user's rule or decision old by nw without asking (U-7):
 // the same claim, or the person's own writing.
 func askExempt(c confirmer, old, nw Memory) bool {
@@ -155,15 +284,20 @@ func askExempt(c confirmer, old, nw Memory) bool {
 }
 
 // editExempt says whether the edit by c of the user's rule or decision old into nw goes without asking: the
-// person's own writing, or the same claim under the same title once normalized. Unlike a replacement, a title
-// that changes its meaning while the body stays asks: the title is what the recall line shows of the rule.
+// person's own writing, or the same claim under the same title once normalized and the same applies-to. Unlike
+// a replacement, a title that changes its meaning while the body stays asks: the title is what the recall line
+// shows of the rule. Moving the applies-to asks too (U-9): the rule would stop applying where the user set it.
 func editExempt(c confirmer, old, nw Memory) bool {
-	return askExempt(c, old, nw) && (c.human() || titleKey(old.Title) == titleKey(nw.Title))
+	if c.human() {
+		return true
+	}
+	return askExempt(c, old, nw) && titleKey(old.Title) == titleKey(nw.Title) && old.Scope == nw.Scope && old.Project == nw.Project
 }
 
-// confirmTx checks, in tx at now, the confirmation the change in carries for replacing old by nw by the three
-// conditions of this file's head. On a pass it deletes the wait (it is used once) and gives "".
-func confirmTx(tx *sql.Tx, in confirmer, oldID string, nw Memory, now int64) (ConfirmRefusal, error) {
+// confirmTx checks, in tx at now, the confirmation the change in carries for the change of oldID that hashes to
+// hash (claimHash or changeOf) by the three conditions of this file's head. On a pass it deletes the wait (it
+// is used once) and gives "".
+func confirmTx(tx *sql.Tx, in confirmer, oldID, hash string, now int64) (ConfirmRefusal, error) {
 	if in.HostSession == "" {
 		return ConfirmNoSession, nil
 	}
@@ -177,7 +311,7 @@ func confirmTx(tx *sql.Tx, in confirmer, oldID string, nw Memory, now int64) (Co
 		return "", err
 	case w.ExpiresAt <= now:
 		return ConfirmExpired, nil
-	case w.NewHash != claimHash(nw.Title, nw.Body):
+	case w.NewHash != hash:
 		return ConfirmOtherBody, nil
 	case in.Confirm.SaidAt == 0:
 		return ConfirmNotSaid, nil
@@ -188,11 +322,11 @@ func confirmTx(tx *sql.Tx, in confirmer, oldID string, nw Memory, now int64) (Co
 	return "", err
 }
 
-// keepAsks keeps an open wait for each ask of a save from session for the claim hash: a new one asked now, or,
-// when the same claim is already asked and still open, that one as it is (so words the user said after the
-// first ask still confirm it). An ask about another claim or past its expiry is asked anew. A session not
-// known keeps nothing.
-func (s *Store) keepAsks(session, hash string, asks []ConfirmAsk) error {
+// keepAsks keeps an open wait for each ask of a change from session for the hash the ask carries: a new one
+// asked now, or, when the same change is already asked and still open, that one as it is (so words the user
+// said after the first ask still confirm it). An ask about another change or past its expiry is asked anew. A
+// session not known keeps nothing.
+func (s *Store) keepAsks(session string, asks []ConfirmAsk) error {
 	if session == "" || len(asks) == 0 {
 		return nil
 	}
@@ -206,7 +340,7 @@ func (s *Store) keepAsks(session, hash string, asks []ConfirmAsk) error {
 		if _, err := tx.Exec(`INSERT INTO confirm_waits(session, old_id, new_hash, asked_at, expires_at) VALUES(?,?,?,?,?)
 			ON CONFLICT(session, old_id) DO UPDATE SET new_hash=excluded.new_hash, asked_at=excluded.asked_at, expires_at=excluded.expires_at
 			WHERE confirm_waits.new_hash <> excluded.new_hash OR confirm_waits.expires_at <= excluded.asked_at`,
-			session, a.ID, hash, now, now+ConfirmWaitTTL.Milliseconds()); err != nil {
+			session, a.ID, a.hash, now, now+ConfirmWaitTTL.Milliseconds()); err != nil {
 			return err
 		}
 	}
@@ -240,13 +374,84 @@ func (s *Store) DropConfirmWaits(session string, in SaveInput) (int, error) {
 	return int(n), err
 }
 
+// DropConfirmWaitsOf closes every wait of session about the memories ids, whatever change it asks about: the
+// user said no to the update or forget that asked (resolve skip), so a later 「응」 must not confirm it. One
+// wait is kept per session and memory, so this closes the ask the user answered; closing more only makes a
+// later change ask again. It changes no memory and says how many waits it closed.
+func (s *Store) DropConfirmWaitsOf(session string, ids ...string) (int, error) {
+	if session == "" || len(ids) == 0 {
+		return 0, nil
+	}
+	b, _ := json.Marshal(uniq(ids))
+	res, err := s.db.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id IN (SELECT value FROM json_each(?))`, session, string(b))
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// dropExplicitWaitTx closes, in tx with a change that really happened, the open wait of the session about memory id
+// when the change went through an explicit instruction (explicit.go): the instruction is its answer, so the wait
+// is used up as a confirmation's is, and a later old answer cannot be used for it again. A change that did not
+// happen never gets here, so its wait stays.
+func dropExplicitWaitTx(tx *sql.Tx, in confirmer, id string) error {
+	if in.explicitBody() == "" {
+		return nil
+	}
+	_, err := tx.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id=?`, in.HostSession, id)
+	return err
+}
+
+// recordConfirmedStaleTx keeps the change of before into nw that put the user's rule or decision out of date,
+// confirmed by the user in the conversation (or told by the user: explicit.go), as a stale proposal decided as
+// approved with its ledger line, in tx after the change is written: undoing the line (ledger.go revert) puts before
+// back. It gives the ledger id.
+func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) (string, error) {
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return "", err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalStale, Title: in.confirmedTitle() + " 낡음: " + before.Title,
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID},
+		Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
+	if err != nil {
+		return "", err
+	}
+	return s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
+}
+
+// recordConfirmedEditTx is recordConfirmedStaleTx for an edit of the user's rule or decision (its claim, title
+// or applies-to) that went through the confirmation or an explicit instruction: one edit proposal decided as
+// approved with its ledger line, so the audit list shows it and `audit revert` puts before back.
+func (s *Store) recordConfirmedEditTx(tx *sql.Tx, before Memory, changes []ConfirmChange, in confirmer) (string, error) {
+	what := "고침"
+	if slices.Contains(changes, ChangeScope) {
+		what = "적용 대상 옮김"
+		if slices.Contains(changes, ChangeEdit) {
+			what = "고침·적용 대상 옮김"
+		}
+	}
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return "", err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalEdit, Title: in.confirmedTitle() + " " + what + ": " + before.Title,
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID}, Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
+	if err != nil {
+		return "", err
+	}
+	return s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
+}
+
 // recordConfirmedReplaceTx keeps the replacement of before by nw that the user confirmed in the conversation as
 // a supersede proposal decided as approved (the user chose it, carried by the AI) with its ledger line, in tx
 // with the change. The line names the new memory (Payload.NewID) like an automatic replacement's, so undoing it
 // (ledger.go) puts the old memory back and the new one to candidate.
 func (s *Store) recordConfirmedReplaceTx(tx *sql.Tx, before, nw Memory, in confirmer) error {
-	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: "사용자 확인 대체: " + before.Title + " → " + nw.Title,
-		Body: "사용자가 대화에서 확인함(세션 " + in.HostSession + ")", MemoryIDs: []string{before.ID, nw.ID},
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: in.confirmedTitle() + " 대체: " + before.Title + " → " + nw.Title,
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID, nw.ID},
 		Payload: Payload{Actor: in.Who.actor(), NewID: nw.ID}}, StatusApproved)
 	if err != nil {
 		return err

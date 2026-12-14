@@ -363,7 +363,7 @@ func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) stri
 	if it.Target != "" {
 		target = it.TargetKind + ":" + it.Target
 	}
-	return s.learnOnce(runID, learnItemKey(it.Host, it.Session, LearnCorrection, target, quote), func() error {
+	return s.learnOnce(runID, it.Host, it.Session, LearnCorrection, target, quote, func() error {
 		return s.RecordCorrection(CorrectionInput{Quote: quote, Note: it.Note, Host: it.Host, Session: it.Session,
 			TargetKind: it.TargetKind, Target: it.Target, Injected: injected})
 	})
@@ -388,16 +388,27 @@ func (s *Store) learnJudgment(runID string, it LearnItem, o LearnOptions) string
 	if it.Verdict == UsageIrrelevant && m.Pinned {
 		return LearnRejectPinned
 	}
-	return s.learnOnce(runID, learnItemKey(it.Host, it.Session, LearnJudgment, it.MemoryID, ""), func() error {
+	return s.learnOnce(runID, it.Host, it.Session, LearnJudgment, it.MemoryID, "", func() error {
 		return s.RecordUsage(UsageInput{MemoryID: it.MemoryID, Verdict: it.Verdict, Verified: it.Verified, Note: it.Note,
 			Host: it.Host, Session: it.Session})
 	})
 }
 
-// learnOnce claims key in learn_applied and runs record; a key claimed before (any run) is already counted.
-// When record fails the claim is given back so a later run may count it. A crash between the claim and the
-// record loses that one count rather than counting it twice.
-func (s *Store) learnOnce(runID, key string, record func() error) string {
+// learnOnce claims the key of the item (learnItemKey) in learn_applied and runs record; a key claimed before (any
+// run) is already counted. When record fails the claim is given back so a later run may count it. A crash between
+// the claim and the record loses that one count rather than counting it twice. A row an earlier version left under
+// the old unsalted key (legacyLearnItemKey) counts as claimed too, so a re-sent item is not counted twice.
+func (s *Store) learnOnce(runID, host, session, kind, target, quote string, record func() error) string {
+	key, err := s.learnItemKey(host, session, kind, target, quote)
+	if err != nil {
+		return LearnRejectFailed
+	}
+	var old int
+	if err := s.db.QueryRow(`SELECT count(*) FROM learn_applied WHERE item_key=?`, legacyLearnItemKey(host, session, kind, target, quote)).Scan(&old); err != nil {
+		return LearnRejectFailed
+	} else if old > 0 {
+		return LearnRejectRepeat
+	}
 	res, err := s.db.Exec(`INSERT INTO learn_applied(item_key, run_id, applied_at) VALUES(?,?,?) ON CONFLICT(item_key) DO NOTHING`, key, runID, s.nowMs())
 	if err != nil {
 		return LearnRejectFailed
@@ -412,9 +423,27 @@ func (s *Store) learnOnce(runID, key string, record func() error) string {
 	return ""
 }
 
-// learnItemKey is the idempotency key of a counted item: a hash of host, session, kind, target and quote, so the
-// key itself keeps none of the user's words.
-func learnItemKey(host, session, kind, target, quote string) string {
+// learnItemKey is the idempotency key of a counted item: an HMAC with this DB's salt (the one the utterance
+// record uses) of host, session, kind, target and quote, so the key keeps none of the user's words and a short
+// quote cannot be guessed back from it by trying texts.
+func (s *Store) learnItemKey(host, session, kind, target, quote string) (string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	salt, err := utteranceSaltTx(tx, true)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return kind + ":" + pieceHash(salt, "learn\x00"+strings.Join([]string{host, session, kind, target, quote}, "\x00")), nil
+}
+
+// legacyLearnItemKey is the key earlier versions kept: a plain SHA-256 of the same parts. Only looked up, never written.
+func legacyLearnItemKey(host, session, kind, target, quote string) string {
 	h := sha256.Sum256([]byte(strings.Join([]string{host, session, kind, target, quote}, "\x00")))
 	return kind + ":" + hex.EncodeToString(h[:])
 }

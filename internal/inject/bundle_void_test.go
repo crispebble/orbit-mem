@@ -17,7 +17,8 @@ import (
 // forget forgets m as a person who asked for it.
 func forget(t *testing.T, s *memory.Store, m memory.Memory) {
 	t.Helper()
-	if _, err := s.Forget(memory.ForgetInput{IDs: []string{m.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "그 기억 지워"}}); err != nil {
+	// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+	if _, err := s.Forget(memory.ForgetInput{IDs: []string{m.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
 }

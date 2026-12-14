@@ -271,11 +271,25 @@ func (c *call) statesOf(ids []string) map[string]string {
 // not read has none). A record that cannot be written is dropped; that quote is then saved as a candidate
 // with a notice. The record carries the request's session (the main session, not a subagent's key), so the
 // same words read again from the session's conversation record are the same record (계획 D2, V-6).
+//
+// The same time marks the person's typed call of the memory skill (명세 U-11, memory.MarkExplicitTurn): the mark is judged on the
+// raw prompt the hook received, before PersonWords strips any tag blocks, and is later compared with the person's
+// utterances of the conversation, so its time is the utterance's own. A person's request that is not a skill call
+// clears the session's mark: the person went on to say something else, so the skill's turn is over.
 func (c *call) utterance(words string) {
 	if c.store == nil {
 		return
 	}
-	_ = c.store.RecordUtterance(c.req.Host, c.req.Session, words, c.store.Now())
+	at := c.store.Now()
+	_ = c.store.RecordUtterance(c.req.Host, c.req.Session, words, at)
+	if c.req.Session == "" {
+		return
+	}
+	if memory.IsSkillCall(c.req.Prompt) {
+		_ = c.store.MarkExplicitTurn(c.req.Host, c.req.Session, at.UnixMilli(), c.req.Prompt)
+		return
+	}
+	_ = c.store.ClearExplicitTurn(c.req.Host, c.req.Session)
 }
 
 // hear has the assembly point's reader (Setup.Utterances) take from the conversation record the request

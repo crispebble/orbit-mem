@@ -157,11 +157,23 @@ func settleAskTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveR
 }
 
 // askOrConfirmTx is settleAskTx past the exemptions: a confirmation that passes gives (OutcomeSupersede, true);
-// anything else adds the ask to rep and gives OutcomeConfirmAsk.
+// anything else adds the ask to rep and gives OutcomeConfirmAsk. The ask is about nw's claim (claimHash).
 func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
-	a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body}
+	return askOrConfirmChangeTx(tx, in, ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body, hash: claimHash(nw.Title, nw.Body)}, now, rep)
+}
+
+// askOrConfirmChangeTx is askOrConfirmTx for the change a carries (its hash, and what it changes for the ask's
+// text): a confirmation that passes for that hash gives (OutcomeSupersede, true); anything else adds a to rep,
+// with why the confirmation did not pass, and gives OutcomeConfirmAsk.
+func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep *SaveReport) (Outcome, bool, error) {
 	if in.Confirm != nil {
-		why, err := confirmTx(tx, in, old.ID, nw, now)
+		explicit := in.Confirm.Explicit != "" && in.HostSession != ""
+		if explicit && in.Confirm.allows(a.ID) {
+			// 명시 지시: 묻지 않는다(explicit.go). 열려 있던 대기는 그대로 둔다: 이 변경이 끝내 일어나지 않아도(믿음 등급이 막는 경우)
+			// 대기를 잃지 않고, 일어난 변경은 같은 말로 다시 지나가도 같은 변경이라 묻지 않는다.
+			return OutcomeSupersede, true, nil
+		}
+		why, err := confirmTx(tx, in, a.ID, a.hash, now)
 		if err != nil {
 			return OutcomeConfirmAsk, false, err
 		}
@@ -169,9 +181,14 @@ func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *Sa
 			return OutcomeSupersede, true, nil
 		}
 		a.Refused = why
+		switch { // 지시가 지나가지 못한 까닭도 함께 알린다: 대기 쪽 까닭과 둘 다 해당할 수 있다
+		case explicit: // 지시는 다른 기억을 가리킨다
+			a.NotExplicit = ConfirmOtherTarget
+		case in.Confirm.NotLatest:
+			a.NotExplicit = ConfirmNotLatest
+		}
 	}
 	rep.Asks = append(rep.Asks, a)
-	rep.askHash = claimHash(nw.Title, nw.Body)
 	return OutcomeConfirmAsk, false, nil
 }
 
