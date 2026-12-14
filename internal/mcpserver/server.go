@@ -153,11 +153,11 @@ func (o Options) who(quote, ref string) memory.Who {
 const maxAIReviewDays = 365
 
 const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾는다(결과는 id·제목 색인). 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 관련 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
-사용자가 "기억해"라고 하거나 다시 쓸 만한 사실·결정·교훈이 생기면 memory_save로 출처와 함께 남긴다. 사용자 말 그대로의 출처(kind=quote)면 바로 확정(사용자 발언 기록에 없으면 후보로 낮아진다. 여러 말은 excerpts에 하나씩 담아 각각 대조한다), 아니면 후보이고 증거가 쌓이면 스스로 확정된다. 같은 주제의 사용자 말과 어긋난 후보는 사용자가 고를 때까지 후보다. 함께 읽어야 할 기존 기억은 links로 잇는다. 틀린 기억은 memory_update로 고친다. 사용자 말을 담은 기억은 사용자가 바꾸라고 한 말을 userQuote로 줄 때만 고치고, 그중 규칙·결정을 바꾸면 응답의 confirm대로 사용자에게 한 번 묻고 그 답을 받은 뒤에만 바뀐다.
-규칙·결정은 topic(주제 키)이 있어야 하고, 규칙은 appliesTo(사람의 일하는 방식은 대개 user)가 있어야 하며, 본문은 한 주장에 1,000자 이하다. 아니면 거절된다. 주제가 다른 옛 판을 바꾸는 결정이면 supersedes에 그 id를 준다. 「이번엔」처럼 임시라는 말은 retention volatile로 남기고, 옛 결정을 바꾸는 말인지 애매하면 저장 전에 사용자에게 묻는다.
+"기억해"라고 하거나 다시 쓸 사실·결정·교훈이 생기면 memory_save로 출처와 함께 남긴다. 사용자 말 그대로의 출처(kind=quote)면 바로 확정(기록에 없으면 후보. 여러 말은 excerpts에 하나씩), 아니면 후보이고 증거가 쌓이면 확정된다. 사용자 말과 어긋난 후보는 사용자가 고를 때까지 후보다. 관련 기억은 links로 잇는다. 틀린 기억은 memory_update로 고친다. 사용자 말을 담은 기억은 바꾸라는 말을 userQuote로 줄 때만 고치고, 그중 규칙·결정을 AI가 바꾸면(forget 포함) confirm대로 사용자에게 한 번 묻는다. 답이 yes라고 네가 판단할 때만 그 답을 confirmQuote(memory_save)·userQuote로 주어 다시 부르고, 아니면 resolve skip. 방금 직접 시킨 변경은 directive true로 묻지 않는다.
+규칙·결정은 topic(주제 키)이 있어야 하고, 규칙은 appliesTo(사람의 일하는 방식은 대개 user)가 있어야 하며, 본문은 한 주장에 1,000자 이하다. 아니면 거절. 주제가 다른 옛 판을 바꾸면 supersedes에 그 id를 준다. 「이번엔」처럼 임시라는 말은 retention volatile로 남기고, 옛 결정을 바꾸는 말인지 애매하면 저장 전에 사용자에게 묻는다.
 pin은 사용자가 늘 지키라고 한 확정된 user·제품 기억만 상시 핵심에 올린다(한도 user 3,000자·제품마다 2,000자, 넘으면 거절). 도구를 부르기 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
-memory_forget은 기억을 DB에서 지우며 되돌릴 수 없다. 사용자가 지우라고 한 말이 있을 때만 그 말을 userQuote로 주어 부른다.
-proposals·proposal_decide는 감사용이라 사용자가 감사 목록을 요청할 때만 쓴다. 이전 세션·이어 할 일은 activity_find로 찾는다. 자세한 규칙은 memory·proposals 스킬에 있다.`
+memory_forget은 되돌릴 수 없다. 사용자가 지우라고 한 말이 있을 때만 그 말을 userQuote로 주어 부른다.
+proposals·proposal_decide는 감사용이라 사용자가 감사 목록을 요청할 때만 쓴다. 이전 세션·이어 할 일은 activity_find로 찾는다. 자세한 규칙은 memory·proposals 스킬에.`
 
 // New builds the server over the store.
 func New(s *memory.Store, o Options) *mcp.Server {
@@ -188,7 +188,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 		track(h, "memory_save", h.save, func(in SaveIn, out SaveOut) map[string]any {
 			return saveData(in, out)
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다. 사용자 말을 담은 기억(quote)을 바꾸거나 후보를 확정하면 그 말을 userQuote로 준다. 규칙·결정은 먼저 확인 요청이 오니 사용자 답을 받은 뒤 같은 호출을 다시 한다.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다. 사용자 말을 담은 기억(quote)을 바꾸거나 후보를 확정하면 그 말을 userQuote로 준다. AI가 규칙·결정을 바꾸면 먼저 확인 요청이 온다: 사용자 답이 yes라고 네가 판단하면 그 답을 userQuote로 주어 다시 부르고, 아니면 resolve skip. 사용자가 방금 직접 시켰으면 directive true.", Annotations: writeHints(false, false)},
 		track(h, "memory_update", h.update, func(in UpdateIn, out MemoryOut) map[string]any {
 			return map[string]any{"action": in.Action, "memoryId": in.ID}
 		}))
@@ -250,10 +250,10 @@ func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], 
 // ForgetIn is memory_forget's input.
 type ForgetIn struct {
 	IDs       []string `json:"ids" jsonschema:"지울 기억 id(1~20개)"`
-	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수"`
+	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수. 확인 요청 뒤에는 사용자의 yes 답"`
 	Reason    string   `json:"reason,omitempty" jsonschema:"지우는 까닭(500자 이하, 비밀값 없이)"`
-	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 대기를 닫고 지우지 않음)"`
-	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 지우라고 직접 지시했으면 true(지시 문장은 userQuote)"`
+	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 요청을 닫고 지우지 않음)"`
+	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 지우라고 직접 지시했으면 true(지시 문장은 userQuote, 그 말이 사용자의 마지막 메시지일 때만 묻지 않음)"`
 }
 
 // ForgetOut is memory_forget's result.
@@ -548,7 +548,7 @@ type SaveIn struct {
 	Supersedes []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`
 	Tools      []string `json:"tools,omitempty" jsonschema:"부르기 직전에 회상할 도구 이름·접두. Bash(git commit)은 입력에 그 낱말이 있을 때만"`
 	// Resolve and IdempotencyKey are the save-time tidy of 설계 6.1 (handlers.tidy).
-	Resolve        string `json:"resolve,omitempty" jsonschema:"saved:false 뒤 고른 것: add·update:ID·supersede:ID·skip"`
+	Resolve        string `json:"resolve,omitempty" jsonschema:"saved:false 뒤 고른 것: add·update:ID·supersede:ID·skip(확인 요청에도 skip=사용자가 아니라고 함)"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty" jsonschema:"같은 키는 한 번만 적용"`
 	// ConfirmQuote is the user's answer, word for word, to the ask of a save that would replace the user's rule
 	// or decision (SaveOut.Confirm, U-2), given with resolve supersede:<id>. The schema gives it no description
@@ -556,7 +556,7 @@ type SaveIn struct {
 	ConfirmQuote string `json:"confirmQuote,omitempty"`
 	// Directive says the user just told the change in so many words (explicit.go, U-12); ConfirmQuote is then that
 	// sentence, and the change goes without asking when it is the user's latest message.
-	Directive bool `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 confirmQuote)"`
+	Directive bool `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 confirmQuote, 대체는 resolve supersede:ID 필요)"`
 }
 
 // LinkIn links to another memory.
@@ -1316,7 +1316,7 @@ type UpdateIn struct {
 	Project         string     `json:"project,omitempty" jsonschema:"옛 이름: scope project의 디렉터리"`
 	SupersededBy    string     `json:"supersededBy,omitempty" jsonschema:"supersede의 새 기억 id"`
 	Reason          string     `json:"reason,omitempty"`
-	UserQuote       string     `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억 변경·후보 확정 때 그 말"`
+	UserQuote       string     `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억 변경·후보 확정 때 그 말. 확인 요청 뒤에는 사용자의 yes 답"`
 	Directive       bool       `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 userQuote)"`
 	Tools           *[]string  `json:"tools,omitempty" jsonschema:"도구 트리거(빈 목록이면 없앰)"`
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
