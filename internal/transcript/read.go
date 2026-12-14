@@ -162,12 +162,16 @@ func (r Reader) read(s *memory.Store, host, session, trail string, strict bool) 
 	if found {
 		prev = &cur
 	}
+	// 읽은 위치가 건너뛴 곳을 넘어가면 뒤의 엄격한 읽기는 이 구멍을 볼 수 없으니 남긴다. 위치를 옮기기 전에 쓴다: 표시를 쓰지
+	// 못하면 위치를 옮기지 않아(Failed) 다음 읽기가 같은 구멍을 다시 보고, 표시만 쓰고 위치를 못 옮기면 과하게 묻는 쪽이다.
+	if skipped {
+		if err := s.NoteTranscriptGap(host, session); err != nil {
+			return Result{From: from, To: to, Skipped: skipped, Failed: true}, nil
+		}
+	}
 	applied, err := s.AdvanceTranscript(host, session, prev, next, heard)
 	if err != nil {
 		return Result{From: from, To: to, Skipped: skipped}, err
-	}
-	if skipped { // 읽은 위치가 건너뛴 곳을 넘어갔다: 뒤의 엄격한 읽기는 이 구멍을 볼 수 없으니 남긴다
-		_ = s.NoteTranscriptGap(host, session)
 	}
 	return Result{From: from, To: to, Heard: len(said), Applied: applied, More: more, Skipped: skipped}, nil
 }
