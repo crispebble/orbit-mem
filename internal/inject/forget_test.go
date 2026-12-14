@@ -21,7 +21,8 @@ func TestForget_다음_세션_시작_묶음에서_지운_핵심_기억이_빠진
 	if got := SessionStart(s, cfg, here); !strings.Contains(got, gone.Title) {
 		t.Fatalf("the pinned memory is not in the session start:\n%s", got)
 	}
-	if _, err := s.Forget(memory.ForgetInput{IDs: []string{gone.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "그 기억 지워"}}); err != nil {
+	// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+	if _, err := s.Forget(memory.ForgetInput{IDs: []string{gone.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
 	got := SessionStart(s, cfg, here)
@@ -48,7 +49,8 @@ func TestForget_대체한_새_판을_지워도_옛_판이_세션_시작과_프�
 		if _, err := s.Supersede(old.ID, newer.ID, "새 판으로 바뀜"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Forget(memory.ForgetInput{IDs: []string{newer.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "새 판 지워"}}); err != nil {
+		// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+		if _, err := s.Forget(memory.ForgetInput{IDs: []string{newer.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 			t.Fatal(err)
 		}
 	}

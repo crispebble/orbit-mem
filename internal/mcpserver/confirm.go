@@ -98,7 +98,7 @@ func (h handlers) askOut(asks []memory.ConfirmAsk) SaveOut {
 		out.Confirm = append(out.Confirm, ConfirmOut{ID: a.ID, Title: a.Title, Summary: memory.ClipRunes(firstLine(a.Body), confirmSummaryRunes),
 			Ask: i18n.T("confirm.ask", gist, a.ID)})
 		out.Choices = append(out.Choices, resolveSupersede+":"+a.ID)
-		if note := refusedNote(a.Refused); note != "" && !slices.Contains(out.Warnings, note) {
+		if note := refusedNote(a.Refused, "confirmQuote"); note != "" && !slices.Contains(out.Warnings, note) {
 			out.Warnings = append(out.Warnings, note)
 		}
 	}
@@ -109,19 +109,20 @@ func (h handlers) askOut(asks []memory.ConfirmAsk) SaveOut {
 	return out
 }
 
-// refusedNote is why a confirmation did not pass, for the caller.
-func refusedNote(why memory.ConfirmRefusal) string {
+// refusedNote is why a confirmation did not pass, for the caller: param is the input that carries the user's
+// answer in the tool that asked (memory_save's confirmQuote, the others' userQuote).
+func refusedNote(why memory.ConfirmRefusal, param string) string {
 	switch why {
 	case memory.ConfirmNoWait:
-		return i18n.T("confirm.refused.no_wait")
+		return i18n.T("confirm.refused.no_wait", param)
 	case memory.ConfirmExpired:
-		return i18n.T("confirm.refused.expired")
+		return i18n.T("confirm.refused.expired", param)
 	case memory.ConfirmOtherBody:
-		return i18n.T("confirm.refused.other_body")
+		return i18n.T("confirm.refused.other_body", param)
 	case memory.ConfirmNotSaid:
-		return i18n.T("confirm.refused.not_said", memory.UtteranceDays)
+		return i18n.T("confirm.refused.not_said", param, memory.UtteranceDays)
 	case memory.ConfirmBeforeAsk:
-		return i18n.T("confirm.refused.before_ask")
+		return i18n.T("confirm.refused.before_ask", param)
 	}
 	return ""
 }
@@ -183,15 +184,24 @@ func (h handlers) pendingConfirm(quote string, ids ...string) *memory.ConfirmWor
 	return h.confirmWords(quote, asked...)
 }
 
+// askTool is the tool whose answer askText writes: what the no-session note tells the caller to do instead.
+type askTool int
+
+const (
+	askUpdate askTool = iota
+	askDecide
+	askForget
+)
+
 // askUpdateText is the answer of a memory_update that changed nothing and asks: what to ask the user about each
 // memory, why a confirmation it carried did not pass, and whether the connection can check one.
 func (h handlers) askUpdateText(asks []memory.ConfirmAsk) string {
-	return h.askText(false, asks)
+	return h.askText(askUpdate, asks)
 }
 
 // askDecideText is askUpdateText for a proposal_decide that approved nothing and asks: the proposal stays pending.
 func (h handlers) askDecideText(asks []memory.ConfirmAsk) string {
-	return h.askText(true, asks)
+	return h.askText(askDecide, asks)
 }
 
 // askForgetText is the answer of a memory_forget that forgot nothing and asks (U-10): the ids that need the
@@ -201,7 +211,7 @@ func (h handlers) askForgetText(asks []memory.ConfirmAsk) string {
 	for i, a := range asks {
 		ids[i] = a.ID
 	}
-	return i18n.T("confirm.forget_held", strings.Join(ids, ", ")) + "\n" + h.askText(false, asks)
+	return i18n.T("confirm.forget_held", strings.Join(ids, ", ")) + "\n" + h.askText(askForget, asks)
 }
 
 // changeText says what an update was about to change of a memory (ConfirmAsk.Changes) for the ask, "" for a
@@ -224,12 +234,12 @@ func changeText(a memory.ConfirmAsk) string {
 	return strings.Join(parts, ", ")
 }
 
-func (h handlers) askText(decide bool, asks []memory.ConfirmAsk) string {
+func (h handlers) askText(tool askTool, asks []memory.ConfirmAsk) string {
 	var lines []string
 	for _, a := range asks {
 		gist := memory.ClipRunes(a.Title, confirmGistRunes)
 		switch what := changeText(a); {
-		case decide:
+		case tool == askDecide:
 			lines = append(lines, i18n.T("confirm.ask_decide", gist, a.ID))
 		case slices.Contains(a.Changes, memory.ChangeForget):
 			lines = append(lines, i18n.T("confirm.ask_forget", gist, a.ID))
@@ -238,12 +248,20 @@ func (h handlers) askText(decide bool, asks []memory.ConfirmAsk) string {
 		default:
 			lines = append(lines, i18n.T("confirm.ask_update", gist, a.ID))
 		}
-		if note := refusedNote(a.Refused); note != "" && !slices.Contains(lines, note) {
+		if note := refusedNote(a.Refused, "userQuote"); note != "" && !slices.Contains(lines, note) {
 			lines = append(lines, note)
 		}
 	}
 	if h.o.hostSession() == "" {
-		lines = append(lines, i18n.T("confirm.no_session"))
+		// 세션을 모르면 이 연결에서는 확인이 지나갈 수 없다: 묻고 「응」으로 다시 부르는 고리를 돌지 않게, 사람이 직접 할 길을 알린다.
+		switch tool {
+		case askDecide:
+			lines = append(lines, i18n.T("confirm.no_session_decide"))
+		case askForget:
+			lines = append(lines, i18n.T("confirm.no_session_forget"))
+		default:
+			lines = append(lines, i18n.T("confirm.no_session_update"))
+		}
 	}
 	return strings.Join(lines, "\n")
 }

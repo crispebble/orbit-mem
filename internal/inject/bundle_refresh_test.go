@@ -85,7 +85,8 @@ var changes = []change{
 			return pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 		},
 		func(t *testing.T, s *memory.Store, m memory.Memory) string {
-			if _, err := s.Forget(memory.ForgetInput{IDs: []string{m.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "그 기억 지워"}}); err != nil {
+			// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+			if _, err := s.Forget(memory.ForgetInput{IDs: []string{m.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 				t.Fatal(err)
 			}
 			return ""
@@ -221,7 +222,8 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	if _, err := s.SetState(a.ID, memory.StateConfirmed, "되돌림"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Forget(memory.ForgetInput{IDs: []string{b.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "그 기억 지워"}}); err != nil {
+	// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+	if _, err := s.Forget(memory.ForgetInput{IDs: []string{b.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
 	if third := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(third.MemoryIDs, b.ID) {
@@ -357,7 +359,8 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 			t.Fatalf("준비가 어긋났습니다: 정정 줄이 없습니다\n%s", p.Text)
 		}
 		RecordShown(s, "claude", "s1", p)
-		if _, err := s.Forget(memory.ForgetInput{IDs: []string{cur.ID}, Who: memory.Who{Actor: memory.ActorAI, UserQuote: "그 기억 지워"}}); err != nil {
+		// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
+		if _, err := s.Forget(memory.ForgetInput{IDs: []string{cur.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 			t.Fatal(err)
 		}
 		for _, resume := range []bool{false, true} {

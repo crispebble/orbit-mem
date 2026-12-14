@@ -175,3 +175,42 @@ func TestForget_건너뛰면_대기가_닫히고_지우지_않는다(t *testing.
 		t.Fatalf("건너뛰기가 지웠다: %v", err)
 	}
 }
+
+// 세션을 모르는 연결(세션 없음, 실행 id)에서는 고침·지우기의 확인이 지나갈 수 없다: 묻는 답이 그것을 알리고 사람이 직접 할 CLI
+// 명령을 일러, 부른 AI가 묻고 「응」으로 다시 부르는 고리를 돌지 않게 한다. 확인을 실어 다시 불러도 바뀌지 않는다.
+func TestUpdate_세션을_모르면_묻는_답이_사람이_직접_할_길을_알린다(t *testing.T) {
+	for _, session := range []string{"", RunSessionPrefix + "abc"} {
+		e := newQuoteEnv(t, Options{Project: "project:x", Version: "test", Session: session})
+		e.hear(oldRuleWords)
+		old := e.save(oldRule()).Memory
+		e.hear("그 규칙 이제 안 써")
+		stale := map[string]any{"id": old.ID, "action": "stale", "userQuote": "그 규칙 이제 안 써"}
+		asksAbout(t, e.updateErr(stale), old.Title, "세션을 몰라", "orbit-mem stale "+"<id>")
+		got := e.forgetErr(map[string]any{"ids": []string{old.ID}, "userQuote": "그 규칙 이제 안 써"})
+		asksAbout(t, got, old.Title, "세션을 몰라", "orbit-mem forget <id>")
+		if strings.Contains(got, "confirmQuote") {
+			t.Fatalf("%q: 지우기의 답이 memory_save의 입력을 일렀다: %q", session, got)
+		}
+		e.hear("네")
+		if e.updateErr(with(stale, "userQuote", "네")) == "" || e.forgetErr(map[string]any{"ids": []string{old.ID}, "userQuote": "네"}) == "" {
+			t.Fatalf("%q: 세션을 모르는데 확인이 지나갔다", session)
+		}
+		if m, err := e.s.Get(old.ID); err != nil || m.State != memory.StateConfirmed {
+			t.Fatalf("%q: 바뀌었다: %+v %v", session, m, err)
+		}
+	}
+}
+
+// 고침·지우기에서 확인이 지나가지 않은 까닭은 그 도구의 답 입력(userQuote)을 이르고, memory_save의 confirmQuote를 이르지 않는다.
+func TestUpdate_확인이_거절된_까닭은_userQuote를_이른다(t *testing.T) {
+	e := newQuoteEnv(t, autoModes(false))
+	e.heardIn("A", oldRuleWords)
+	old := e.save(oldRule()).Memory
+	e.heardIn("A", "그 규칙 이제 안 써")
+	args := map[string]any{"id": old.ID, "action": "stale", "userQuote": "그 규칙 이제 안 써"}
+	e.updateErr(args)
+	got := e.updateErr(args) // 물기 전 말로 다시 부른다: before_ask
+	if !strings.Contains(got, "userQuote는 확인을 청한 뒤") || strings.Contains(got, "confirmQuote") {
+		t.Fatalf("거절 까닭: %q", got)
+	}
+}
