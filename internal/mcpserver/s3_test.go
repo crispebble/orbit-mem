@@ -196,9 +196,12 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	if res := call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "action": "pin", "userQuote": "늘 지켜"}, nil); res.IsError {
 		t.Fatalf("pin after unpin: %s", text(res))
 	}
-	// 핵심 기억을 승격할 수 없는 자리(이 저장소)로 옮기면 핵심에서 빠졌다고 알린다.
+	// 핵심 기억을 승격할 수 없는 자리(이 저장소)로 옮기면 핵심에서 빠졌다고 알린다. 사람이 옮긴다: AI가 사용자 말 규칙의 적용
+	// 대상을 옮기면 먼저 묻는다(U-9, confirm_change_test.go).
+	person := connectServer(t, New(s, Options{Project: deskRepo, ProjectLabel: strings.TrimPrefix(deskRepo, "project:"), Git: true, Version: "test",
+		Products: s3Map(), Actor: memory.ActorUser}))
 	var moved MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "appliesTo": "repo", "userQuote": "이 저장소 것"}, &moved)
+	call(t, person, "memory_update", map[string]any{"id": third.Memory.ID, "appliesTo": "repo", "userQuote": "이 저장소 것"}, &moved)
 	if moved.Memory.Pinned || !strings.Contains(strings.Join(moved.Warnings, " "), "상시 핵심에서 빠짐") {
 		t.Fatalf("moved out of the core: %v %v", moved.Memory.Pinned, moved.Warnings)
 	}

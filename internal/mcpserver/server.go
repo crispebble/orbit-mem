@@ -252,6 +252,7 @@ type ForgetIn struct {
 	IDs       []string `json:"ids" jsonschema:"지울 기억 id(1~20개)"`
 	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수"`
 	Reason    string   `json:"reason,omitempty" jsonschema:"지우는 까닭(500자 이하, 비밀값 없이)"`
+	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 대기를 닫고 지우지 않음)"`
 }
 
 // ForgetOut is memory_forget's result.
@@ -270,13 +271,41 @@ const forgetNote = "백업 사본과, 다른 기억에 나눠지거나 복사된
 // forget forgets the memories for good through Store.Forget, which checks the id count, who writes
 // and the words. Every store error becomes a tool error; a missing id is named in its text.
 func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn) (*mcp.CallToolResult, ForgetOut, error) {
+	if done, r, out := h.skipForget(in); done {
+		return r, out, nil
+	}
 	quote, notes := h.userWords(in.UserQuote) // 지우라는 말도 발언 기록과 대조한 것만 쓴다(V-8)
-	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, "")})
+	// 사용자 말 규칙·결정을 지우면 저장소가 먼저 묻는다(U-10). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다.
+	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, ""),
+		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: h.pendingConfirm(quote, in.IDs...)})
+	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
+		r, _ := toolError(errors.New(h.askForgetText(need.Asks)))
+		return r, ForgetOut{}, nil
+	}
 	if err != nil {
 		r, _ := toolError(withNotes(err, notes))
 		return r, ForgetOut{}, nil
 	}
 	return nil, ForgetOut{Forgotten: res.Forgotten, Touched: res.Touched, Note: forgetNote, Warnings: notes}, nil
+}
+
+// skipForget handles a memory_forget with resolve: skip (the user said no to the ask, U-10) closes this
+// conversation's waits about the ids and forgets nothing; any other resolve is refused. done is false when the
+// call has no resolve.
+func (h handlers) skipForget(in ForgetIn) (bool, *mcp.CallToolResult, ForgetOut) {
+	switch strings.TrimSpace(in.Resolve) {
+	case "":
+		return false, nil, ForgetOut{}
+	case resolveSkip:
+		n, err := h.s.DropConfirmWaitsOf(h.o.hostSession(), in.IDs...)
+		if err != nil { // 닫지 못하면 오류다: 열린 채 남은 대기에 뒤늦은 「응」이 확인으로 쓰이지 않게 다시 부르게 한다
+			r, _ := toolError(err)
+			return true, r, ForgetOut{}
+		}
+		return true, nil, ForgetOut{Forgotten: []string{}, Note: i18n.T("confirm.skipped", n)}
+	}
+	r, _ := toolError(i18n.Errorf("confirm.resolve_skip_only", memory.ErrInvalid))
+	return true, r, ForgetOut{}
 }
 
 // FindIn is memory_find's input.
@@ -1282,6 +1311,7 @@ type UpdateIn struct {
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
+	Resolve         string     `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 대기를 닫고 바꾸지 않음)"`
 }
 
 // edits says whether the update changes the memory itself (not only its links).
@@ -1295,6 +1325,26 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	var warns []string
 	if err := h.checkLinks(in.ID, linkIDs(in.Link)...); err != nil {
 		r, _ := toolError(err)
+		return r, MemoryOut{}, nil
+	}
+	switch strings.TrimSpace(in.Resolve) {
+	case "":
+	case resolveSkip:
+		// 사용자가 아니라고 했다(U-9): 그 기억을 묻던 이 대화의 대기를 닫고 아무것도 바꾸지 않는다. 닫지 못하면 오류다(memory_save의
+		// 건너뛰기와 같다): 열린 채 남은 대기에 뒤늦은 「응」이 확인으로 쓰이지 않게 다시 부르게 한다.
+		cur, err := h.s.Get(in.ID)
+		if err != nil {
+			r, _ := toolError(err)
+			return r, MemoryOut{}, nil
+		}
+		n, err := h.s.DropConfirmWaitsOf(h.o.hostSession(), in.ID)
+		if err != nil {
+			r, _ := toolError(err)
+			return r, MemoryOut{}, nil
+		}
+		return nil, MemoryOut{Memory: cur, Warnings: []string{i18n.T("confirm.skipped", n)}}, nil
+	default:
+		r, _ := toolError(i18n.Errorf("confirm.resolve_skip_only", memory.ErrInvalid))
 		return r, MemoryOut{}, nil
 	}
 	if !in.edits() && (len(in.Link) > 0 || len(in.Unlink) > 0) {
@@ -1361,8 +1411,8 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if state != "" {
 			u.State = &state
 		}
-		// 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을 바꾸면 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가
-		// 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
+		// 사용자 말 규칙·결정의 주장·적용 대상을 바꾸거나 낡게 하는 고침(U-9)과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을
+		// 바꾸는 고침은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
 		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
 		u.Confirm = h.updateConfirm(in.ID, quote)
 		m, err = h.s.Update(u)

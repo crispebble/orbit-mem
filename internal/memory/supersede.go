@@ -157,11 +157,17 @@ func settleAskTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveR
 }
 
 // askOrConfirmTx is settleAskTx past the exemptions: a confirmation that passes gives (OutcomeSupersede, true);
-// anything else adds the ask to rep and gives OutcomeConfirmAsk.
+// anything else adds the ask to rep and gives OutcomeConfirmAsk. The ask is about nw's claim (claimHash).
 func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *SaveReport) (Outcome, bool, error) {
-	a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body}
+	return askOrConfirmChangeTx(tx, in, ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body, hash: claimHash(nw.Title, nw.Body)}, now, rep)
+}
+
+// askOrConfirmChangeTx is askOrConfirmTx for the change a carries (its hash, and what it changes for the ask's
+// text): a confirmation that passes for that hash gives (OutcomeSupersede, true); anything else adds a to rep,
+// with why the confirmation did not pass, and gives OutcomeConfirmAsk.
+func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep *SaveReport) (Outcome, bool, error) {
 	if in.Confirm != nil {
-		why, err := confirmTx(tx, in, old.ID, nw, now)
+		why, err := confirmTx(tx, in, a.ID, a.hash, now)
 		if err != nil {
 			return OutcomeConfirmAsk, false, err
 		}
@@ -171,7 +177,6 @@ func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *Sa
 		a.Refused = why
 	}
 	rep.Asks = append(rep.Asks, a)
-	rep.askHash = claimHash(nw.Title, nw.Body)
 	return OutcomeConfirmAsk, false, nil
 }
 

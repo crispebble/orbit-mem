@@ -536,25 +536,31 @@ func (s *Store) confirmDecide(p Proposal, in DecideInput) error {
 		} else if !ruling {
 			continue
 		}
-		if (p.Kind == ProposalEdit || p.Kind == ProposalConfirm || p.Kind == ProposalReclassify) && editExempt(c, old, nw) {
-			continue // 주장을 바꾸지 않는 고침(태그·범위·주제만 옮기는 것)과 고치지 않는 확정은 묻지 않는다
-		}
 		rep.Asks = nil
-		if _, _, err := askOrConfirmTx(tx, c, old, nw, s.nowMs(), &rep); err != nil {
+		if p.Kind == ProposalEdit || p.Kind == ProposalConfirm || p.Kind == ProposalReclassify {
+			if editExempt(c, old, nw) {
+				continue // 주장·제목·적용 대상을 바꾸지 않는 고침(태그·주제만 옮기는 것)과 고치지 않는 확정은 묻지 않는다
+			}
+			// 고침 제안은 memory_update의 고침과 같은 변경 해시로 묻는다(본문만이면 예전 claimHash, 적용 대상을 옮기면 섞은 해시, U-9).
+			changes, hash := changeOf(old, nw)
+			a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body, Changes: changes, hash: hash}
+			if slices.Contains(changes, ChangeScope) {
+				a.To = nw.Scope
+			}
+			if _, _, err := askOrConfirmChangeTx(tx, c, a, s.nowMs(), &rep); err != nil {
+				return err
+			}
+		} else if _, _, err := askOrConfirmTx(tx, c, old, nw, s.nowMs(), &rep); err != nil {
 			return err
 		}
 		asked = append(asked, rep.Asks...)
-		if len(rep.Asks) > 0 {
-			rep.askHash = claimHash(nw.Title, nw.Body)
-		}
 	}
 	if len(asked) > 0 {
 		_ = tx.Rollback()
-		hash := rep.askHash
-		if kerr := s.keepAsks(in.HostSession, hash, asked); kerr != nil {
+		if kerr := s.keepAsks(in.HostSession, asked); kerr != nil {
 			return kerr
 		}
-		return &ConfirmNeededError{Asks: asked, hash: hash}
+		return &ConfirmNeededError{Asks: asked}
 	}
 	return tx.Commit()
 }

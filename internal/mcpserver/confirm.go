@@ -6,6 +6,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // 규칙·결정의 대화 확인(계획 · 묻지 않고 알아서 하는 기억 관리 T4, 명세 U-1~U-7, D5). 판정은 memory(confirm.go)가 하고, 여기서는
@@ -149,7 +150,7 @@ func (h handlers) saveUnconfirmed(si memory.SaveInput, links []LinkIn) (SaveOut,
 }
 
 // updateConfirm is the confirmation a memory_update of memory id with the user's words quote carries: the asks
-// it may meet are about id itself (its claim changes) and about the user's rules or decisions settling id's
+// it may meet are about id itself (its claim or applies-to changes, or it goes stale) and about the user's rules or decisions settling id's
 // conflict pairs would replace (memory.ConfirmTargets).
 func (h handlers) updateConfirm(id, quote string) *memory.ConfirmWords {
 	if quote == "" || h.o.hostSession() == "" {
@@ -193,13 +194,48 @@ func (h handlers) askDecideText(asks []memory.ConfirmAsk) string {
 	return h.askText(true, asks)
 }
 
+// askForgetText is the answer of a memory_forget that forgot nothing and asks (U-10): the ids that need the
+// user's confirmation, then what to ask about each.
+func (h handlers) askForgetText(asks []memory.ConfirmAsk) string {
+	ids := make([]string, len(asks))
+	for i, a := range asks {
+		ids[i] = a.ID
+	}
+	return i18n.T("confirm.forget_held", strings.Join(ids, ", ")) + "\n" + h.askText(false, asks)
+}
+
+// changeText says what an update was about to change of a memory (ConfirmAsk.Changes) for the ask, "" for a
+// change of its claim alone, which keeps the edit's own ask.
+func changeText(a memory.ConfirmAsk) string {
+	if len(a.Changes) == 0 || slices.Equal(a.Changes, []memory.ConfirmChange{memory.ChangeEdit}) {
+		return ""
+	}
+	var parts []string
+	for _, c := range a.Changes {
+		switch c {
+		case memory.ChangeEdit:
+			parts = append(parts, i18n.T("confirm.change.edit"))
+		case memory.ChangeStale:
+			parts = append(parts, i18n.T("confirm.change.stale"))
+		case memory.ChangeScope:
+			parts = append(parts, i18n.T("confirm.change.scope", place.AppliesTo(a.To)))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 func (h handlers) askText(decide bool, asks []memory.ConfirmAsk) string {
 	var lines []string
 	for _, a := range asks {
 		gist := memory.ClipRunes(a.Title, confirmGistRunes)
-		if decide {
+		switch what := changeText(a); {
+		case decide:
 			lines = append(lines, i18n.T("confirm.ask_decide", gist, a.ID))
-		} else {
+		case slices.Contains(a.Changes, memory.ChangeForget):
+			lines = append(lines, i18n.T("confirm.ask_forget", gist, a.ID))
+		case what != "":
+			lines = append(lines, i18n.T("confirm.ask_change", what, gist, what, a.ID))
+		default:
 			lines = append(lines, i18n.T("confirm.ask_update", gist, a.ID))
 		}
 		if note := refusedNote(a.Refused); note != "" && !slices.Contains(lines, note) {
