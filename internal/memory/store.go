@@ -186,7 +186,8 @@ CREATE TABLE IF NOT EXISTS lab_runs (
 // again: a DB a newer orbit-mem migrated meanwhile is left alone (ErrSchemaNewer), so
 // the meta schema.version it writes never goes down, and the one-time fills of an
 // upgrade (backfill6Tx) run only in the process that found the old version under the lock.
-// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill.
+// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill. Every
+// write open also scrubs quotes from correction events (scrubCorrectionQuotesTx).
 // Any failure rolls the whole upgrade back: the DB keeps its old version and the next
 // write open tries again.
 func migrate(db *sql.DB) error {

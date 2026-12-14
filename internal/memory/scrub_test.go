@@ -150,3 +150,56 @@ func TestScrub_반복_교정_집계는_인용이_있든_없든_같다(t *testing
 		t.Fatalf("집계가 다릅니다: %+v %+v", x, y)
 	}
 }
+
+func TestScrub_data가_깨진_교정_사건이_있어도_쓰기_열기는_성공하고_그_줄은_그대로다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO events(at,day,kind,host,session,scope,data) VALUES(1,'2026-12-01',?,'h','s','','{bad')`, EventCorrection); err != nil {
+		t.Fatal(err)
+	}
+	r, err := w.db.Exec(`INSERT INTO events(at,day,kind,host,session,scope,data) VALUES(1,'2026-12-01',?,'h','s','',?)`, EventCorrection, `{"quote":"사용자 말","target":"x"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, _ := r.LastInsertId()
+	w.Close()
+
+	w, err = Open(path)
+	if err != nil {
+		t.Fatalf("깨진 줄 때문에 쓰기 열기가 실패했습니다: %v", err)
+	}
+	defer w.Close()
+	var bad string
+	if err := w.db.QueryRow(`SELECT data FROM events WHERE kind=? AND data='{bad'`, EventCorrection).Scan(&bad); err != nil {
+		t.Fatalf("깨진 줄이 바뀌거나 사라졌습니다: %v", err)
+	}
+	if d := eventData(t, w.db, good); d["quote"] != nil {
+		t.Fatalf("멀쩡한 줄의 quote가 남았습니다: %v", d)
+	}
+}
+
+func TestScrub_OpenRead는_quote를_지우지_않는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := w.db.Exec(`INSERT INTO events(at,day,kind,host,session,scope,data) VALUES(1,'2026-12-01',?,'h','s','',?)`, EventCorrection, `{"quote":"사용자 말"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.LastInsertId()
+	w.Close()
+
+	ro, _, err := OpenRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, ok := eventData(t, ro.db, id)["quote"]; !ok {
+		t.Fatal("OpenRead가 quote를 지웠습니다")
+	}
+}
