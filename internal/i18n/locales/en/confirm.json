@@ -8,6 +8,7 @@
   "confirm.refused.not_said": "Not changed: %s is not in this conversation's user utterances of the last %d days. Give the user's answer word for word",
   "confirm.refused.before_ask": "Not changed: %s must be what the user said after the confirmation was asked. Ask the user and give that answer",
   "confirm.refused.not_latest": "Not changed: the sentence given with directive is not the latest thing the user said in this conversation. Ask the user and give that answer",
+  "confirm.refused.other_target": "Not changed: a directive replaces without asking only the memory named by resolve supersede:<id>. Ask the user about this one and give that answer",
   "confirm.quote_needs_supersede": "%w: give confirmQuote with resolve supersede:<id> (the choices of the answer that asked)",
   "confirm.ask_update": "This differs from a memory set by the user's words. Ask the user once: \"This differs from what I remember (%s). Is what you said now right?\" If they say yes, call the same memory_update again with their answer word for word as userQuote; if no, call the same memory_update with resolve skip to close the wait (%s was not changed)",
   "confirm.ask_decide": "This proposal changes a memory set by the user's words. Ask the user once: \"May I change what I remember (%s) as this proposal says?\" If they say yes, call the same proposal_decide again with their answer word for word as userQuote; if no, leave it (%s was not changed and the proposal stays pending)",

@@ -4,38 +4,62 @@ package mcpserver
 // 사용자 말 규칙·결정의 변경(U-1·U-8·U-9·U-10)이 묻지 않고 지나간다. 표시가 낡았거나 뒤에 사람 말이 있으면 지금처럼 묻는다.
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/transcript"
 )
 
 // cloneTrail is a Transcript that follows a /clear: the conversation went on in cur, and a catch-up records
-// what the person said while the turn ran (words, at when) in cur.
+// what the person said while the turn ran (words, at when) in cur. fail is what the read reports when it cannot
+// read the record to its end (ErrSessionUnsure, ErrNoRecord, a read error).
 type cloneTrail struct {
 	cur   string
 	words string
 	at    time.Time
 	calls int
+	fail  error
 }
 
 func (f *cloneTrail) CatchUp(s *memory.Store, host, session string) (bool, error) {
+	_, err := f.CatchUpConfirmed(s, host, session)
+	return err == nil, err
+}
+
+func (f *cloneTrail) CatchUpConfirmed(s *memory.Store, host, session string) (string, error) {
 	f.calls++
-	if f.words == "" {
-		return false, nil
+	if f.fail != nil {
+		return "", f.fail
 	}
-	w := f.words
-	f.words = ""
-	return true, s.RecordUtterance(host, f.cur, w, f.at)
+	cur := f.cur
+	if cur == "" {
+		cur = session
+	}
+	if f.words != "" {
+		w := f.words
+		f.words = ""
+		if err := s.RecordUtterance(host, cur, w, f.at); err != nil {
+			return "", err
+		}
+	}
+	return cur, nil
 }
 
 func (f *cloneTrail) Current(_ *memory.Store, _, session string) (string, string, error) {
+	if f.fail != nil {
+		return "", "", f.fail
+	}
 	if f.cur == "" {
 		return session, "", nil
 	}
 	return f.cur, "", nil
 }
+
+// plainTrail is a Transcript with only the old catch-up (it cannot say the record was read to its end).
+type plainTrail struct{ fakeTrail }
 
 const skillWords = "/orbit-mem:memory " + newRuleWords
 
@@ -209,5 +233,191 @@ func TestExplicit_수정_낡음_지우기도_같은_문을_지난다(t *testing.
 	e3.heardIn("A", "그리고 다른 얘기")
 	if got := e3.updateErr(map[string]any{"id": old3.ID, "action": "stale", "reason": "x", "userQuote": "그 규칙은 이제 지워", "directive": true}); !strings.Contains(got, "가장 최근") {
 		t.Fatalf("최근 말이 아닌데: %q", got)
+	}
+}
+
+// H1: 대화 기록을 끝까지 읽었다고 확인되지 않으면 표시도 지시도 지나가지 못하고 묻는다(닫힌 쪽).
+func TestExplicit_기록을_끝까지_읽지_못하면_스킬도_지시도_묻는다(t *testing.T) {
+	for name, f := range map[string]*cloneTrail{
+		"읽기 오류":         {fail: errors.New("읽기 실패")},
+		"현재 세션 불확실":     {fail: transcript.ErrSessionUnsure},
+		"기록 없음(트레일 없음)": {fail: transcript.ErrNoRecord},
+		"한도에서 멈춤":       {fail: transcript.ErrNotCaughtUp},
+	} {
+		e, old := explicitEnv(t, f)
+		e.heardIn("A", newRuleWords)
+		e.skillTurn("A")
+		e.save(newRule())
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 스킬 턴이 옛 규칙을 바꿨다: %+v", name, m)
+		}
+		e.save(with(newRule(), "directive", true, "confirmQuote", skillWords, "resolve", resolveSupersede+":"+old.ID))
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 지시가 옛 규칙을 바꿨다: %+v", name, m)
+		}
+	}
+	// 읽었다고 말하지 못하는 읽는 쪽(옛 CatchUp만)과 따라잡을 수 없는 연결도 같다.
+	for name, o := range map[string]Options{
+		"CatchUpConfirmed 없음": {Project: "project:x", Version: "test", Host: "claude", Session: "A", Transcript: &plainTrail{}},
+		"읽는 쪽 없음":             {Project: "project:x", Version: "test", Host: "claude", Session: "A"},
+		"실행 id 세션":            {Project: "project:x", Version: "test", Host: "claude", Session: "run-1", Transcript: &cloneTrail{}},
+	} {
+		e := newQuoteEnv(t, o)
+		sess := o.Session
+		e.heardIn(sess, oldRuleWords)
+		old := e.save(oldRule()).Memory
+		e.heardIn(sess, newRuleWords)
+		e.skillTurn(sess)
+		e.save(newRule())
+		e.save(with(newRule(), "directive", true, "confirmQuote", skillWords, "resolve", resolveSupersede+":"+old.ID))
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 옛 규칙이 바뀌었다: %+v", name, m)
+		}
+	}
+}
+
+func (e *quoteEnv) editLines() []string {
+	e.t.Helper()
+	rows, err := e.s.DB().Query(`SELECT kind || '|' || body FROM proposals WHERE status='approved' AND kind IN ('edit','stale') ORDER BY created_at`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var l string
+		_ = rows.Scan(&l)
+		out = append(out, l)
+	}
+	return out
+}
+
+// H2: 확인이나 명시 지시로 지나간 고침·옮김·낡음은 모두 원장에 한 줄을 남기고(명시 지시 사유와 함께), 낡음과 옮김이 함께여도 한 줄이다.
+func TestExplicit_지나간_고침과_옮김은_원장에_한_줄을_남긴다(t *testing.T) {
+	e, old := explicitEnv(t, &cloneTrail{})
+	e.skillTurn("A")
+	if got := e.updateErr(map[string]any{"id": old.ID, "body": "모든 답은 존댓말로 쓴다", "title": "답 말투는 존댓말", "userQuote": newRuleWords}); got != "" {
+		t.Fatalf("스킬 턴의 고침이 물었다: %s", got)
+	}
+	lines := e.editLines()
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "edit|명시 지시: 스킬") {
+		t.Fatalf("원장 줄 = %v", lines)
+	}
+	// 옮김
+	e2, old2 := explicitEnv(t, &cloneTrail{})
+	e2.skillTurn("A")
+	if got := e2.updateErr(map[string]any{"id": old2.ID, "appliesTo": "repo", "userQuote": newRuleWords}); got != "" {
+		t.Fatalf("스킬 턴의 옮김이 물었다: %s", got)
+	}
+	if lines := e2.editLines(); len(lines) != 1 || !strings.Contains(lines[0], "명시 지시: 스킬") {
+		t.Fatalf("옮김의 원장 줄 = %v", lines)
+	}
+	// 낡음과 옮김을 함께: 한 줄
+	e3, old3 := explicitEnv(t, &cloneTrail{})
+	e3.skillTurn("A")
+	if got := e3.updateErr(map[string]any{"id": old3.ID, "action": "stale", "reason": "x", "appliesTo": "repo", "userQuote": newRuleWords}); got != "" {
+		t.Fatalf("낡음+옮김: %s", got)
+	}
+	if lines := e3.editLines(); len(lines) != 1 || !strings.HasPrefix(lines[0], "stale|명시 지시: 스킬") {
+		t.Fatalf("낡음+옮김의 원장 줄 = %v", lines)
+	}
+}
+
+// H2: 일반 대화 확인(U-9)으로 지나간 고침도 같은 줄을 남긴다.
+func TestUpdate_대화_확인으로_지나간_고침도_원장에_한_줄을_남긴다(t *testing.T) {
+	e := newQuoteEnv(t, autoModes(false))
+	e.heardIn("A", oldRuleWords)
+	old := e.save(oldRule()).Memory
+	e.heardIn("A", newRuleWords)
+	edit := func(words string) string {
+		return e.updateErr(map[string]any{"id": old.ID, "body": "모든 답은 존댓말로 쓴다", "title": "답 말투는 존댓말", "userQuote": words})
+	}
+	asksUpdate(t, edit(newRuleWords))
+	e.heardIn("A", "네 바꿔 주세요")
+	if got := edit("네 바꿔 주세요"); got != "" {
+		t.Fatalf("확인 뒤: %s", got)
+	}
+	if lines := e.editLines(); len(lines) != 1 || !strings.HasPrefix(lines[0], "edit|사용자가 대화에서 확인함") {
+		t.Fatalf("원장 줄 = %v", lines)
+	}
+}
+
+// M1: proposal_decide 승인도 명시 지시로 묻지 않고 지나간다. 묶음(ids)은 그대로 하나씩 부르라고 한다.
+func TestExplicit_proposal_decide_승인도_같은_문을_지난다(t *testing.T) {
+	e, old := explicitEnv(t, &cloneTrail{})
+	stale, err := e.s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡음", MemoryIDs: []string{old.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.heardIn("A", newRuleWords)
+	if got := e.decideErr(map[string]any{"id": stale.ID, "decision": "approve", "userQuote": newRuleWords}); got == "" {
+		t.Fatal("표시도 지시도 없는데 승인이 지나갔다")
+	}
+	e.skillTurn("A")
+	e.later()
+	res := call(t, e.cs, "proposal_decide", map[string]any{"ids": []string{stale.ID}, "decision": "approve", "userQuote": newRuleWords}, nil)
+	if !strings.Contains(text(res), "하나씩") {
+		t.Fatalf("묶음이 지나갔다: %q", text(res))
+	}
+	if got := e.decideErr(map[string]any{"id": stale.ID, "decision": "approve", "userQuote": newRuleWords}); got != "" {
+		t.Fatalf("스킬 턴의 승인이 물었다: %s", got)
+	}
+	if m, _ := e.s.Get(old.ID); m.State != memory.StateStale {
+		t.Fatalf("%+v", m)
+	}
+	// directive
+	e2, old2 := explicitEnv(t, &cloneTrail{})
+	stale2, _ := e2.s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡음", MemoryIDs: []string{old2.ID}})
+	e2.heardIn("A", "그 제안 승인해")
+	if got := e2.decideErr(map[string]any{"id": stale2.ID, "decision": "approve", "userQuote": "그 제안 승인해", "directive": true}); got != "" {
+		t.Fatalf("directive 승인이 물었다: %s", got)
+	}
+}
+
+// M2: directive 저장은 resolve supersede:<id>가 지목한 기억만 묻지 않고 대체한다. 지목이 없거나 다른 기억은 묻는다.
+func TestExplicit_directive_저장은_지목한_기억만_대체한다(t *testing.T) {
+	e, first := explicitEnv(t, &cloneTrail{})
+	other := ruleArgs("로그 출력 길이", "로그는 한 줄로 출력한다", "로그는 한 줄로 찍어 줘")
+	other["topic"] = "로그 길이"
+	e.heardIn("A", "로그는 한 줄로 찍어 줘")
+	second := e.save(other).Memory
+	if second.State != memory.StateConfirmed {
+		t.Fatalf("second %+v", second)
+	}
+	e.heardIn("A", newRuleWords)
+	nw := newRule()
+	nw["supersedes"] = []string{second.ID}
+	// 지목 없이는 묻는다
+	if out := e.save(with(nw, "directive", true, "confirmQuote", newRuleWords)); out.Saved {
+		t.Fatalf("지목 없는 directive가 지나갔다: %+v", out)
+	}
+	// 첫째만 지목하면 둘째는 여전히 묻는다(아무것도 쓰지 않는다)
+	out := e.save(with(nw, "directive", true, "confirmQuote", newRuleWords, "resolve", resolveSupersede+":"+first.ID))
+	if out.Saved || len(out.Confirm) != 1 || out.Confirm[0].ID != second.ID || !hasWarning(out, "지목한 기억만") {
+		t.Fatalf("지목하지 않은 기억이 묻지 않고 지나갔다: %+v", out)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if m, _ := e.s.Get(id); m.State != memory.StateConfirmed {
+			t.Fatalf("%s가 바뀌었다: %+v", id, m)
+		}
+	}
+}
+
+// 열린 대기는 명시 지시가 지나간 뒤에도 지우지 않는다(변경이 끝내 일어나지 않아도 잃지 않는다).
+func TestExplicit_명시_지시는_열린_대기를_지우지_않는다(t *testing.T) {
+	e, old := explicitEnv(t, &cloneTrail{})
+	e.heardIn("A", newRuleWords)
+	if out := e.save(newRule()); out.Saved {
+		t.Fatal("물어야 한다")
+	}
+	if !e.waits(old.ID) {
+		t.Fatal("대기가 없다")
+	}
+	e.skillTurn("A")
+	if out := e.save(newRule()); !out.Saved {
+		t.Fatalf("스킬 턴이 물었다: %+v", out)
+	}
+	if !e.waits(old.ID) {
+		t.Fatal("명시 지시가 대기를 지웠다")
 	}
 }

@@ -278,7 +278,7 @@ func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn)
 	quote, notes := h.userWords(in.UserQuote) // 지우라는 말도 발언 기록과 대조한 것만 쓴다(V-8)
 	// 사용자 말 규칙·결정을 지우면 저장소가 먼저 묻는다(U-10). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다.
 	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, ""),
-		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.IDs...), h.explicitWords(in.Directive, quote))})
+		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.IDs...), h.explicitWords(in.Directive, quote, ""))})
 	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
 		r, _ := toolError(errors.New(h.askForgetText(need.Asks)))
 		return r, ForgetOut{}, nil
@@ -1000,7 +1000,11 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	if err != nil {
 		return SaveOut{}, err
 	}
-	explicit := h.explicitWords(in.Directive, in.ConfirmQuote)
+	only := memory.OnlyNone // directive가 대체를 지시하는 기억은 resolve supersede:<id>가 지목한 하나뿐이다
+	if choice == resolveSupersede {
+		only = target
+	}
+	explicit := h.explicitWords(in.Directive, in.ConfirmQuote, only)
 	si.Confirm = withExplicit(si.Confirm, explicit)
 	if key := in.IdempotencyKey; key != "" {
 		si.Idem = &memory.Idem{Key: key, Hash: saveHash(in)}
@@ -1327,6 +1331,7 @@ func (in UpdateIn) edits() bool {
 }
 
 func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn) (*mcp.CallToolResult, MemoryOut, error) {
+	var recorded string // 저장소가 확인·명시 지시로 지나간 변경에 남긴 원장 줄(memory.UpdateInput.Recorded)
 	var m memory.Memory
 	var err error
 	var warns []string
@@ -1421,7 +1426,8 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		// 사용자 말 규칙·결정의 주장·적용 대상을 바꾸거나 낡게 하는 고침(U-9)과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을
 		// 바꾸는 고침은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
 		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
-		u.Confirm = withExplicit(h.updateConfirm(in.ID, quote), h.explicitWords(in.Directive, quote))
+		u.Confirm = withExplicit(h.updateConfirm(in.ID, quote), h.explicitWords(in.Directive, quote, ""))
+		u.Recorded = &recorded
 		m, err = h.s.Update(u)
 	case "reviewed":
 		m, err = h.s.Reviewed(in.ID, h.o.who(quote, ""))
@@ -1435,7 +1441,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			break
 		}
 		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: h.o.who(quote, ""),
-			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.ID), h.explicitWords(in.Directive, quote))})
+			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.ID), h.explicitWords(in.Directive, quote, ""))})
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
@@ -1452,6 +1458,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	}
 	warns = append(warns, notes...)
 	moved := before.ID != "" && (m.Scope != before.Scope || m.Project != before.Project)
+	if recorded != "" { // 확인이나 명시 지시로 지나간 변경은 저장소가 한 줄을 남겼다: 옮김의 줄을 또 남기지 않는다
+		warns = append(warns, "원장 "+recorded+"에 남김(되돌리기: orbit-mem audit revert "+recorded+")")
+	}
 	if before.Pinned && !m.Pinned && in.Action != "unpin" {
 		why := "이 변경으로 확정된 user·제품 기억이 아니게 됐거나 핵심 한도(user 3,000자·제품마다 2,000자)를 넘었습니다"
 		if moved {
@@ -1460,7 +1469,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 orbit-mem audit revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
 	// 적용 대상 옮기기는 원장에 한 줄을 남긴다(S4 명세 1.1): 감사 목록에 보이고 audit revert로 되돌린다.
-	if moved {
+	if moved && recorded == "" {
 		reason := strings.TrimSpace(in.Reason)
 		if reason == "" {
 			reason = "memory_update로 적용 대상 옮김"
@@ -1539,6 +1548,7 @@ type DecideIn struct {
 	Note     string   `json:"note,omitempty" jsonschema:"결정 이유"`
 	// UserQuote is the user's words behind a decision on something the user said (A2).
 	UserQuote string `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억에 닿는 결정이면 그 말"`
+	Directive bool   `json:"directive,omitempty" jsonschema:"사용자가 방금 이 결정을 직접 지시했으면 true(지시 문장은 userQuote, 하나씩 id로만)"`
 }
 
 // DecideOut is proposal_decide's result: one decision, or with ids what was
@@ -1641,7 +1651,7 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 	if in.Decision == "approve" {
 		// 사용자 말 규칙·결정을 바꾸는 제안의 승인은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 넘긴다.
 		if p, perr := h.s.GetProposal(in.ID); perr == nil {
-			di.Confirm = h.pendingConfirm(in.UserQuote, p.MemoryIDs...)
+			di.Confirm = withExplicit(h.pendingConfirm(in.UserQuote, p.MemoryIDs...), h.explicitWords(in.Directive, in.UserQuote, ""))
 		}
 	}
 	res, err := h.s.Decide(di)

@@ -1084,6 +1084,10 @@ type UpdateInput struct {
 	// the wait kept for HostSession) and goes through only with a confirmation that passes (confirm.go).
 	HostSession string
 	Confirm     *ConfirmWords
+	// Recorded, when set, receives the id of the ledger line Update left for a change of the user's rule or decision
+	// that passed the confirmation or an explicit instruction ("" when it left none): the caller then leaves no
+	// second line for the same change (an applies-to move).
+	Recorded *string
 }
 
 // Update edits a memory and records a new version. A writer other than the
@@ -1254,7 +1258,8 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	quote := userWordsOf(in.Who, srcs)
 	var guarded SaveReport
 	leaving := live(orig.State) && !live(m.State)
-	confirmedLeave := false
+	confirmedLeave, confirmedEdit := false, false
+	var confirmedChanges []ConfirmChange
 	if c := in.confirmer(); wasRuling && !c.human() && ((live(m.State) && !editExempt(c, orig, m)) || leaving) {
 		changes, hash := changeOf(orig, m)
 		a := ConfirmAsk{ID: orig.ID, Title: orig.Title, Body: orig.Body, Changes: changes, hash: hash}
@@ -1266,6 +1271,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 			return m, err
 		}
 		confirmedLeave = ok && leaving
+		confirmedEdit, confirmedChanges = ok && !leaving, changes
 	}
 	replaced := false
 	if quote != "" { // 사용자 말이 없으면 쌍 풀기가 돌지 않는다
@@ -1283,9 +1289,21 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if err := writeTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, err
 	}
-	if confirmedLeave { // 사용자가 확인한 낡음은 원장에 남겨 감사 목록에서 되돌린다(U-9). 옮김의 원장 줄은 부르는 쪽이 남긴다(RecordEdit)
-		if err := s.recordConfirmedStaleTx(tx, orig, in.confirmer()); err != nil {
+	// 사용자가 확인했거나 명시 지시로 지나간 변경은 원장에 한 줄을 남겨 감사 목록에서 되돌린다(U-9). 낡음이 옮김과 함께여도 한 줄이다.
+	// 확인 없이 지나간 옮김(사람의 고침, 같은 주장)은 부르는 쪽이 남긴다(RecordEdit).
+	if confirmedLeave || confirmedEdit {
+		var lid string
+		var err error
+		if confirmedLeave {
+			lid, err = s.recordConfirmedStaleTx(tx, orig, in.confirmer())
+		} else {
+			lid, err = s.recordConfirmedEditTx(tx, orig, confirmedChanges, in.confirmer())
+		}
+		if err != nil {
 			return m, err
+		}
+		if in.Recorded != nil {
+			*in.Recorded = lid
 		}
 	}
 	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, m.UpdatedAt); err != nil {

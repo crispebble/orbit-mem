@@ -89,15 +89,43 @@ func (h handlers) confirmWords(quote string, oldIDs ...string) *memory.ConfirmWo
 	return &memory.ConfirmWords{SaidAt: at}
 }
 
-// explicitWords is the exemption a call carries from asking (explicit.go, U-11·U-12), judged on the conversation
-// record caught up first: the person's typed skill call still being the last thing said in this conversation
-// (Explicit skill), or directive with a quote that is the conversation's latest person utterance (Explicit said).
-// A directive whose quote is not the latest gives NotLatest, so the ask says why. nil when neither applies (no
-// mark and no directive, a server that does not know its session): the change asks as it did. The judging is the
-// calling AI's; here only times and records are compared. Failure is closed: a record that cannot be read gives nil.
-func (h handlers) explicitWords(directive bool, quote string) *memory.ConfirmWords {
+// confirmedTranscript is a Transcript that can say it read the conversation's record to its end: CatchUpConfirmed
+// gives the session the conversation is in now and nil only then. An exemption from asking (explicitWords)
+// trusts that no later person utterance is unread, so it takes only this and fails closed on anything else (the
+// plain CatchUp reports "nothing new" for a record it could not read).
+type confirmedTranscript interface {
+	CatchUpConfirmed(s *memory.Store, host, session string) (string, error)
+}
+
+// caughtUp reads the conversation's record to its end and gives the sessions that are the conversation's (the
+// session the server was started in, and the one it went on in after a /clear). It is false, with nothing to
+// trust, when the connection does not know its conversation, the reader cannot confirm, the record is missing,
+// the current session is unsettled, a read fails or it stops at its limits.
+func (h handlers) caughtUp() ([]string, bool) {
 	session := h.o.hostSession()
-	if session == "" || h.o.Host == "" {
+	ct, ok := h.o.Transcript.(confirmedTranscript)
+	if !ok || !h.o.canCatchUp() {
+		return nil, false
+	}
+	cur, err := ct.CatchUpConfirmed(h.s, h.o.Host, h.o.Session)
+	if err != nil || cur == "" {
+		return nil, false
+	}
+	if cur == session {
+		return []string{session}, true
+	}
+	return []string{session, cur}, true
+}
+
+// explicitWords is the exemption a call carries from asking (explicit.go, U-11·U-12), judged on the conversation
+// record read to its end first: the person's typed skill call still being the last thing said in this conversation
+// (Explicit skill), or directive with a quote that is the conversation's latest person utterance (Explicit said,
+// limited to the memory only names, see ConfirmWords.Only). A directive whose quote is not the latest gives
+// NotLatest, so the ask says why. nil when neither applies, and whenever the record cannot be confirmed read (no
+// session, no trail, an unsettled session, a failed or limited read): the change then asks as it did. The judging
+// is the calling AI's; here only times and records are compared.
+func (h handlers) explicitWords(directive bool, quote, only string) *memory.ConfirmWords {
+	if h.o.hostSession() == "" || h.o.Host == "" {
 		return nil
 	}
 	now := h.s.Now().UnixMilli()
@@ -105,31 +133,25 @@ func (h handlers) explicitWords(directive bool, quote string) *memory.ConfirmWor
 	if err != nil || (!marked && !directive) {
 		return nil
 	}
-	sessions := h.conversation(session)
-	catch := func() {
-		if h.o.canCatchUp() { // 턴 도중 보낸 글·질문 카드 답은 요청 훅을 거치지 않아 대화 기록에만 있다
-			_, _ = h.o.Transcript.CatchUp(h.s, h.o.Host, h.o.Session)
-		}
+	sessions, ok := h.caughtUp()
+	if !ok {
+		return nil
 	}
 	if marked {
 		if ok, err := h.s.ExplicitTurn(h.o.Host, sessions, now); err == nil && ok {
-			catch()
-			if ok, err := h.s.ExplicitTurn(h.o.Host, sessions, now); err == nil && ok {
-				return &memory.ConfirmWords{Explicit: memory.ExplicitSkill}
-			}
+			return &memory.ConfirmWords{Explicit: memory.ExplicitSkill}
 		}
 	}
 	if !directive || strings.TrimSpace(quote) == "" {
 		return nil
 	}
-	catch() // 지시 문장이 가장 최근 발언인지는 따라잡은 기록으로 본다(틀린 대조 때만 따라잡지 않는다)
 	latest, hash, err := h.s.LatestUtterance(h.o.Host, sessions)
 	if err != nil || latest == 0 {
 		return &memory.ConfirmWords{NotLatest: true}
 	}
 	for _, sess := range sessions {
 		if m, at, err := h.s.MatchQuote(h.o.Host, sess, quote); err == nil && m == memory.QuoteMatched && at == latest {
-			return &memory.ConfirmWords{Explicit: memory.ExplicitSaid, QuoteHash: hash}
+			return &memory.ConfirmWords{Explicit: memory.ExplicitSaid, QuoteHash: hash, Only: only}
 		}
 	}
 	return &memory.ConfirmWords{NotLatest: true}
@@ -144,7 +166,7 @@ func withExplicit(base, ex *memory.ConfirmWords) *memory.ConfirmWords {
 	if base != nil {
 		out = *base
 	}
-	out.Explicit, out.QuoteHash, out.NotLatest = ex.Explicit, ex.QuoteHash, ex.NotLatest
+	out.Explicit, out.QuoteHash, out.NotLatest, out.Only = ex.Explicit, ex.QuoteHash, ex.NotLatest, ex.Only
 	return &out
 }
 
@@ -184,6 +206,8 @@ func refusedNote(why memory.ConfirmRefusal, param string) string {
 		return i18n.T("confirm.refused.before_ask", param)
 	case memory.ConfirmNotLatest:
 		return i18n.T("confirm.refused.not_latest")
+	case memory.ConfirmOtherTarget:
+		return i18n.T("confirm.refused.other_target")
 	}
 	return ""
 }

@@ -208,3 +208,41 @@ func (r Reader) CatchUp(s *memory.Store, host, session string) (bool, error) {
 	}
 	return applied, nil
 }
+
+// ErrNoRecord means the conversation's record was not read yet or cannot be opened, so nothing says what the person
+// said in it.
+var ErrNoRecord = errors.New("transcript: the conversation's record is not available")
+
+// ErrNotCaughtUp means the read stopped at its limits (maxCatchUpRounds) before the end of the record.
+var ErrNotCaughtUp = errors.New("transcript: the conversation's record was not read to its end")
+
+// CatchUpConfirmed is CatchUp for a caller that must know the record was read to its end (an exemption from asking
+// the user trusts that nothing the person said is still unread): it gives the session the conversation is in now
+// and nil only when the record of that session was found, opened and read to its end. A record not read before
+// (ErrNoRecord), a file that cannot be opened (ErrNoRecord), an unsettled session (ErrSessionUnsure), a read that
+// stops at its limits (ErrNotCaughtUp) and any error are failures: unlike CatchUp, none of them passes as
+// "nothing new".
+func (r Reader) CatchUpConfirmed(s *memory.Store, host, session string) (string, error) {
+	cur, trail, err := r.Current(s, host, session)
+	if err != nil {
+		return "", err
+	}
+	if cur == "" || trail == "" || !filepath.IsAbs(trail) {
+		return "", ErrNoRecord
+	}
+	f, _, ok := openRegular(trail)
+	if !ok {
+		return "", ErrNoRecord
+	}
+	f.Close()
+	for range maxCatchUpRounds {
+		res, err := r.Read(s, host, cur, trail)
+		if err != nil {
+			return "", err
+		}
+		if !res.More {
+			return cur, nil
+		}
+	}
+	return "", ErrNotCaughtUp
+}

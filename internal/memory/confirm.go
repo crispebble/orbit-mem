@@ -108,6 +108,9 @@ const (
 	// ConfirmNotLatest: the call said the change was the user's own instruction (directive), but the sentence it gave
 	// is not the latest thing the user said in this conversation (explicit.go).
 	ConfirmNotLatest ConfirmRefusal = "not_latest"
+	// ConfirmOtherTarget: the call's explicit instruction names another memory to replace (ConfirmWords.Only); this
+	// one still needs the user's confirmation.
+	ConfirmOtherTarget ConfirmRefusal = "other_target"
 )
 
 // ConfirmAsk is a user's rule or decision a change would have changed without the user's confirmation: the
@@ -152,7 +155,13 @@ type ConfirmWords struct {
 	Explicit  ExplicitKind
 	QuoteHash string
 	NotLatest bool
+	// Only, when not empty, limits Explicit to the change of that one memory: a save that carries the user's
+	// instruction replaces the memory it names (resolve supersede:<id>) and no other. OnlyNone limits it to none.
+	Only string
 }
+
+// OnlyNone is ConfirmWords.Only for a call that named no memory: its explicit instruction passes no change.
+const OnlyNone = "\x00"
 
 // explicitBody is the line a ledger entry keeps of a change that went without asking because of an explicit
 // instruction, "" for a change the user confirmed in the conversation.
@@ -369,17 +378,36 @@ func (s *Store) DropConfirmWaitsOf(session string, ids ...string) (int, error) {
 }
 
 // recordConfirmedStaleTx keeps the change of before into nw that put the user's rule or decision out of date,
-// confirmed by the user in the conversation, as a stale proposal decided as approved with its ledger line, in
-// tx after the change is written: undoing the line (ledger.go revert) puts before back.
-func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) error {
+// confirmed by the user in the conversation (or told by the user: explicit.go), as a stale proposal decided as
+// approved with its ledger line, in tx after the change is written: undoing the line (ledger.go revert) puts before
+// back. It gives the ledger id.
+func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) (string, error) {
 	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalStale, Title: "사용자 확인 낡음: " + before.Title,
 		Body: in.confirmedNote(), MemoryIDs: []string{before.ID},
 		Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
-	return err
+	return s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
+}
+
+// recordConfirmedEditTx is recordConfirmedStaleTx for an edit of the user's rule or decision (its claim, title
+// or applies-to) that went through the confirmation or an explicit instruction: one edit proposal decided as
+// approved with its ledger line, so the audit list shows it and `audit revert` puts before back.
+func (s *Store) recordConfirmedEditTx(tx *sql.Tx, before Memory, changes []ConfirmChange, in confirmer) (string, error) {
+	what := "고침"
+	if slices.Contains(changes, ChangeScope) {
+		what = "적용 대상 옮김"
+		if slices.Contains(changes, ChangeEdit) {
+			what = "고침·적용 대상 옮김"
+		}
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalEdit, Title: "사용자 확인 " + what + ": " + before.Title,
+		Body: in.confirmedNote(), MemoryIDs: []string{before.ID}, Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
+	if err != nil {
+		return "", err
+	}
+	return s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
 }
 
 // recordConfirmedReplaceTx keeps the replacement of before by nw that the user confirmed in the conversation as

@@ -167,10 +167,10 @@ func askOrConfirmTx(tx *sql.Tx, in confirmer, old, nw Memory, now int64, rep *Sa
 // with why the confirmation did not pass, and gives OutcomeConfirmAsk.
 func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep *SaveReport) (Outcome, bool, error) {
 	if in.Confirm != nil {
-		if in.Confirm.Explicit != "" && in.HostSession != "" { // 명시 지시: 묻지 않는다(explicit.go). 열려 있던 대기는 쓰인 것으로 닫는다
-			if _, err := tx.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id=?`, in.HostSession, a.ID); err != nil {
-				return OutcomeConfirmAsk, false, err
-			}
+		explicit := in.Confirm.Explicit != "" && in.HostSession != ""
+		if explicit && (in.Confirm.Only == "" || in.Confirm.Only == a.ID) {
+			// 명시 지시: 묻지 않는다(explicit.go). 열려 있던 대기는 그대로 둔다: 이 변경이 끝내 일어나지 않아도(믿음 등급이 막는 경우)
+			// 대기를 잃지 않고, 일어난 변경은 같은 말로 다시 지나가도 같은 변경이라 묻지 않는다.
 			return OutcomeSupersede, true, nil
 		}
 		why, err := confirmTx(tx, in, a.ID, a.hash, now)
@@ -181,7 +181,10 @@ func askOrConfirmChangeTx(tx *sql.Tx, in confirmer, a ConfirmAsk, now int64, rep
 			return OutcomeSupersede, true, nil
 		}
 		a.Refused = why
-		if in.Confirm.NotLatest {
+		switch {
+		case explicit: // 지시는 다른 기억을 가리킨다
+			a.Refused = ConfirmOtherTarget
+		case in.Confirm.NotLatest:
 			a.Refused = ConfirmNotLatest
 		}
 	}

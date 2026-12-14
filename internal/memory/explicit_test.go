@@ -22,6 +22,9 @@ func TestIsSkillCall_인자가_있는_스킬_호출만_표시다(t *testing.T) {
 		"<command-message>orbit-mem:memory</command-message>\n<command-name>/orbit-mem:memory</command-name>\n<command-args></command-args>":        false,
 		"<command-message>orbit-mem:memory</command-message>\n<command-name>/orbit-mem:memory</command-name>":                                       false,
 		"": false,
+		"/orbit-mem:memory\n<system-reminder>x</system-reminder>":    false, // 알림 블록은 인자가 아니다
+		"/orbit-mem:memory 인자\n<system-reminder>x</system-reminder>": true,
+		"<system-reminder>x</system-reminder>\n/orbit-mem:memory 인자": true,
 	} {
 		if got := IsSkillCall(in); got != want {
 			t.Errorf("IsSkillCall(%q) = %v, want %v", in, got, want)
@@ -147,4 +150,31 @@ func TestTidy_한_시간_지난_명시_지시_표시를_지운다(t *testing.T) 
 		t.Fatalf("남은 표시 = %v", keys)
 	}
 	s.Tidy(TidyOptions{LedgerWindowDays: 1})
+}
+
+// 알림 블록이 붙은 호출의 인자에는 알림 글이 들어가지 않아, 기록의 같은 호출 줄(알림 없음)이 표시를 깨지 않는다.
+func TestExplicitTurn_알림_블록은_자기_기록_줄_해시에_들어가지_않는다(t *testing.T) {
+	s, at := explicitEnv(t)
+	prompt := "/orbit-mem:memory 반말로 바꿔줘\n<system-reminder>호스트 알림</system-reminder>"
+	if err := s.MarkExplicitTurn("claude", "B", ms(at), prompt); err != nil {
+		t.Fatal(err)
+	}
+	echo := "<command-message>orbit-mem:memory</command-message>\n<command-name>/orbit-mem:memory</command-name>\n<command-args>반말로 바꿔줘</command-args>"
+	if err := s.RecordUtterance("claude", "B", echo, at.Add(10*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ExplicitTurn("claude", []string{"B"}, ms(at)); err != nil || !ok {
+		t.Fatalf("알림이 해시를 어긋나게 했다 = %v, %v", ok, err)
+	}
+}
+
+func TestClearExplicitTurn_다른_세션의_표시는_그대로다(t *testing.T) {
+	s, at := explicitEnv(t)
+	_ = s.MarkExplicitTurn("claude", "B", ms(at), "/orbit-mem:memory 인자")
+	if err := s.ClearExplicitTurn("claude", "none"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.ExplicitTurn("claude", []string{"B"}, ms(at)); !ok {
+		t.Fatal("다른 세션의 표시가 지워졌다")
+	}
 }

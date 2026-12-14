@@ -38,6 +38,9 @@ const metaExplicitPrefix = "explicit."
 // skillName is the skill whose typed call is the mark; the host sends it as typed, `/<plugin>:<skill> <args>`.
 const skillName = "orbit-mem:memory"
 
+// reminderBlock is a system notice the host appends to a prompt (the same shape inject.PersonWords strips).
+var reminderBlock = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
+
 var skillTagCall = regexp.MustCompile(`(?s)^(?:<command-message>[^<]*</command-message>\s*)?<command-name>/` + regexp.QuoteMeta(skillName) +
 	`</command-name>\s*(?:<command-args>(.*?)</command-args>)?\s*$`)
 
@@ -46,7 +49,8 @@ var skillTagCall = regexp.MustCompile(`(?s)^(?:<command-message>[^<]*</command-m
 // `<command-name>` form, which is read too. The prompt is judged as the host sent it, before inject.PersonWords
 // strips any tag blocks.
 func skillArgs(prompt string) (string, bool) {
-	p := strings.TrimSpace(prompt)
+	// 호스트가 요청 뒤에 붙이는 알림 블록은 사람 글이 아니다: 걷어낸 글로 판정하고 인자에도 넣지 않는다(PersonWords와 같다).
+	p := strings.TrimSpace(reminderBlock.ReplaceAllString(prompt, ""))
 	if m := skillTagCall.FindStringSubmatch(p); m != nil {
 		return strings.TrimSpace(m[1]), true
 	}
@@ -102,6 +106,10 @@ func (s *Store) MarkExplicitTurn(host, session string, at int64, prompt string) 
 
 // ClearExplicitTurn drops the mark of session: a later person request that is not a skill call ends it.
 func (s *Store) ClearExplicitTurn(host, session string) error {
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM meta WHERE key=?`, explicitKey(host, session)).Scan(&n); err != nil || n == 0 {
+		return err // 표시가 없으면 쓰기 잠금을 잡지 않는다(대부분의 요청이다)
+	}
 	_, err := s.db.Exec(`DELETE FROM meta WHERE key=?`, explicitKey(host, session))
 	return err
 }
