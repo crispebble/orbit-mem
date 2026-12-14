@@ -154,8 +154,5 @@ func (a *app) printCorrection(r memory.RepeatedCorrection) {
 	if r.Harness {
 		line += " · " + i18n.T("cli.audit.harness")
 	}
-	if len(r.Quotes) > 0 {
-		line += " — \"" + oneLine(r.Quotes[0], 60) + "\""
-	}
 	fmt.Fprintln(a.stdout, line)
 }

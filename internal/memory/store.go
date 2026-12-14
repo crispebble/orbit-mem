@@ -215,6 +215,9 @@ func migrate(db *sql.DB) error {
 	if err := addColumns(tx); err != nil {
 		return i18n.Errorf("memory.err.db_upgrade", err)
 	}
+	if err := scrubCorrectionQuotesTx(tx); err != nil { // 교정 사건은 인용 원문을 갖지 않는다. 옛 판 서버가 다시 써도 다음 쓰기 열기에 지운다
+		return i18n.Errorf("memory.err.db_upgrade", err)
+	}
 	switch {
 	case v < 6: // 스키마 6 채우기는 v를 잠금 안에서 읽었으므로 한 번만 돈다. 기억 전부를 다시 색인하므로 아래 두 갈래를 포함한다
 		if err := backfill6Tx(tx); err != nil {
