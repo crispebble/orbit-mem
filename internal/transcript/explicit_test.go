@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,4 +92,78 @@ func TestCatchUpConfirmed_스킬_호출의_기록_줄은_표시를_깨지_않고
 	if ok, _ := s.ExplicitTurn(host, []string{"A"}, hook.UnixMilli()); ok {
 		t.Fatal("턴 도중 보낸 글이 있는데 표시가 산다")
 	}
+}
+
+func bigFiller(n int) []byte {
+	return filler(n)
+}
+
+// H1(2차): 읽지 않고 건너뛰는 읽기는 Skipped로 알리고, 엄격한 읽기는 읽은 위치를 옮기지 않아 같은 구멍을 다시 찾는다.
+func TestRead_건너뛴_바이트를_알리고_엄격한_읽기는_위치를_옮기지_않는다(t *testing.T) {
+	r := Reader{ReadBytes: 3000, FirstBytes: 3000}
+	for name, rewrite := range map[string]bool{"읽은 위치가 뒤처짐": false, "앵커가 어긋남": true} {
+		s, dir := testStore(t), t.TempDir()
+		a := filepath.Join(dir, "A.jsonl")
+		start := said("예전 말", 1)
+		writeLines(t, a, start)
+		readAs(t, s, "A", a)
+		before, _, _ := s.TranscriptCursor(host, "A")
+		lines := [][]byte{start, said("표시 뒤 턴 도중 보낸 글", 5)}
+		if rewrite {
+			lines = [][]byte{[]byte("{}"), said("표시 뒤 턴 도중 보낸 글", 5)}
+		}
+		for i := 0; i < 30; i++ {
+			lines = append(lines, bigFiller(150))
+		}
+		writeLines(t, a, lines...)
+		res, err := r.read(s, host, "A", a, true)
+		if err != nil || !res.Skipped {
+			t.Fatalf("%s: 엄격한 읽기 = %+v %v", name, res, err)
+		}
+		if after, _, _ := s.TranscriptCursor(host, "A"); after != before {
+			t.Fatalf("%s: 엄격한 읽기가 읽은 위치를 옮겼다", name)
+		}
+		if _, err := r.CatchUpConfirmed(s, host, "A"); !errors.Is(err, ErrNotCaughtUp) {
+			t.Fatalf("%s: 확인 = %v", name, err)
+		}
+		// 훅의 읽기는 건너뛰고 읽은 위치를 옮기며, 그 구멍을 남긴다.
+		res, err = r.Read(s, host, "A", a)
+		if err != nil || !res.Skipped {
+			t.Fatalf("%s: 훅 읽기 = %+v %v", name, res, err)
+		}
+		if _, err := r.CatchUpConfirmed(s, host, "A"); err != nil {
+			t.Fatalf("%s: 구멍을 덮은 뒤의 엄격한 읽기 = %v", name, err)
+		}
+		if !s.ExplicitGapAfter(host, []string{"A"}, 0) {
+			t.Fatalf("%s: 구멍이 남지 않았다", name)
+		}
+	}
+}
+
+// 읽은 위치가 기록 끝에 닿지 않으면(어떤 길로든 건너뛰었으면) 읽었다고 하지 않는다.
+func TestCatchUpConfirmed_읽은_위치가_끝에_닿지_않으면_실패다(t *testing.T) {
+	s, dir := testStore(t), t.TempDir()
+	a := filepath.Join(dir, "A.jsonl")
+	writeLines(t, a, said("처음", 1), said("둘째", 2))
+	readAs(t, s, "A", a)
+	c, _, _ := s.TranscriptCursor(host, "A")
+	// 읽은 위치를 뒤로 물려 놓으면(읽은 위치 칸이 어긋난 DB) 끝에 닿지 않은 것이다.
+	short := c
+	short.Offset = 1
+	if _, err := s.AdvanceTranscript(host, "A", &c, short, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reachedEnd(s, host, "A", a, mustOpen(t, a)); !errors.Is(err, ErrNotCaughtUp) {
+		t.Fatalf("끝에 닿지 않은 읽은 위치 = %v", err)
+	}
+}
+
+func mustOpen(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
 }

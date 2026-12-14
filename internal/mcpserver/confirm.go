@@ -149,6 +149,9 @@ func (h handlers) explicitWords(directive bool, quote, only string) *memory.Conf
 	if err != nil || latest == 0 {
 		return &memory.ConfirmWords{NotLatest: true}
 	}
+	if h.s.ExplicitGapAfter(h.o.Host, sessions, latest) { // 건너뛴 기록이 있으면 이 말이 가장 최근인지 알 수 없다
+		return nil
+	}
 	for _, sess := range sessions {
 		if m, at, err := h.s.MatchQuote(h.o.Host, sess, quote); err == nil && m == memory.QuoteMatched && at == latest {
 			return &memory.ConfirmWords{Explicit: memory.ExplicitSaid, QuoteHash: hash, Only: only}

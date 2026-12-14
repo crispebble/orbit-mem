@@ -142,7 +142,7 @@ func (s *Store) ExplicitTurn(host string, sessions []string, now int64) (bool, e
 			mark, own = at, h
 		}
 	}
-	if mark == 0 || now-mark > ExplicitTTL.Milliseconds() {
+	if mark == 0 || now-mark > ExplicitTTL.Milliseconds() || s.ExplicitGapAfter(host, sessions, mark) {
 		return false, nil
 	}
 	b, _ := json.Marshal(sessions)
@@ -186,4 +186,38 @@ func (s *Store) HasExplicitMark(host string, now int64) (bool, error) {
 	err := s.db.QueryRow(`SELECT count(*) FROM meta WHERE substr(key,1,?)=? AND CAST(substr(value, 1, instr(value||':', ':')-1) AS INTEGER) >= ?`,
 		len(prefix), prefix, now-ExplicitTTL.Milliseconds()).Scan(&n)
 	return n > 0, err
+}
+
+// metaGapPrefix keys the notes of a conversation record read past a part it did not look at (NoteTranscriptGap). It
+// starts with metaExplicitPrefix so the daily tidy drops it after ExplicitTTL, and its tilde keeps it out of a
+// host's own marks (explicitKey).
+const metaGapPrefix = metaExplicitPrefix + "~gap."
+
+// NoteTranscriptGap keeps that a read of the record of session (of host) moved its cursor past bytes it never
+// looked at, now: the person may have said something there that no utterance record has. An explicit instruction
+// (ExplicitTurn, ExplicitGapAfter) then cannot be sure of what the person said since, as a strict read alone
+// cannot see a gap an earlier read already covered.
+func (s *Store) NoteTranscriptGap(host, session string) error {
+	_, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		metaGapPrefix+host+"."+session, strconv.FormatInt(s.nowMs(), 10)+":")
+	return err
+}
+
+// ExplicitGapAfter says whether a read of the record of any of sessions skipped a part at or after ref (Unix ms).
+// A failure is true (closed).
+func (s *Store) ExplicitGapAfter(host string, sessions []string, ref int64) bool {
+	for _, sess := range sessions {
+		var v string
+		err := s.db.QueryRow(`SELECT value FROM meta WHERE key=?`, metaGapPrefix+host+"."+sess).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return true
+		}
+		a, _, _ := strings.Cut(v, ":")
+		if at, err := strconv.ParseInt(a, 10, 64); err != nil || at >= ref {
+			return true
+		}
+	}
+	return false
 }

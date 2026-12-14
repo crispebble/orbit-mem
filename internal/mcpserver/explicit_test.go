@@ -4,7 +4,10 @@ package mcpserver
 // 사용자 말 규칙·결정의 변경(U-1·U-8·U-9·U-10)이 묻지 않고 지나간다. 표시가 낡았거나 뒤에 사람 말이 있으면 지금처럼 묻는다.
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -419,5 +422,107 @@ func TestExplicit_명시_지시는_열린_대기를_지우지_않는다(t *testi
 	}
 	if !e.waits(old.ID) {
 		t.Fatal("명시 지시가 대기를 지웠다")
+	}
+}
+
+// H1(2차): 진짜 읽는 쪽이 읽지 않고 건너뛴 바이트가 있으면(읽은 위치가 너무 뒤처짐, 기록이 다시 쓰여 앵커가 어긋남) 그 안의 사람 말을 모르니
+// 스킬 표시도 directive도 묻는다.
+func hostLine(at time.Time, text string) string {
+	b, _ := json.Marshal(map[string]any{"type": "user", "isSidechain": false, "uuid": "u", "timestamp": at.UTC().Format(time.RFC3339Nano),
+		"origin": map[string]any{"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk",
+		"message": map[string]any{"role": "user", "content": text}})
+	return string(b) + "\n"
+}
+
+func fillerLines(n int) string {
+	b, _ := json.Marshal(map[string]any{"type": "user", "toolUseResult": "x", "message": map[string]any{"role": "user",
+		"content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t", "content": strings.Repeat("x", 200)}}}})
+	return strings.Repeat(string(b)+"\n", n)
+}
+
+func TestExplicit_읽지_않고_건너뛴_기록이_있으면_스킬도_지시도_묻는다(t *testing.T) {
+	for name, rewrite := range map[string]bool{"읽은 위치가 너무 뒤처짐": false, "기록이 다시 쓰여 앵커가 어긋남": true} {
+		path := filepath.Join(t.TempDir(), "A.jsonl")
+		r := transcript.Reader{ReadBytes: 3000, FirstBytes: 3000}
+		e := newQuoteEnv(t, Options{Project: "project:x", Version: "test", Host: "claude", Session: "A", Transcript: r})
+		e.heardIn("A", oldRuleWords)
+		old := e.save(oldRule()).Memory
+		e.heardIn("A", newRuleWords)
+		start := hostLine(e.now.Add(-time.Hour), "예전 말")
+		if err := os.WriteFile(path, []byte(start), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Read(e.s, "claude", "A", path); err != nil { // 훅이 남긴 읽은 위치
+			t.Fatal(err)
+		}
+		e.skillTurn("A")
+		said := hostLine(e.now.Add(time.Minute), "아니 잠깐 그건 빼 줘") // 표시 뒤 턴 도중 보낸 글
+		body := said + fillerLines(40)                           // 뒤에 상한보다 큰 채움이 붙는다
+		if rewrite {
+			body = "{}\n" + body // 앞이 바뀌어 읽은 위치의 앵커가 어긋난다
+		} else {
+			body = start + body
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e.save(newRule())
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 건너뛴 기록이 있는데 스킬 턴이 바꿨다: %+v", name, m)
+		}
+		e.save(with(newRule(), "directive", true, "confirmQuote", skillWords, "resolve", resolveSupersede+":"+old.ID))
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 건너뛴 기록이 있는데 지시가 바꿨다: %+v", name, m)
+		}
+		if !e.s.ExplicitGapAfter("claude", []string{"A"}, e.now.UnixMilli()) {
+			t.Fatalf("%s: 건너뛴 구멍이 남지 않았다", name)
+		}
+		// 앞의 확인 대조가 따라잡느라 읽은 위치를 건너뛴 곳 너머로 옮겼다. 그 구멍은 남아 있어 그 뒤의 스킬 턴도 묻는다.
+		if _, err := r.Read(e.s, "claude", "A", path); err != nil {
+			t.Fatal(err)
+		}
+		e.save(newRule())
+		if m, _ := e.s.Get(old.ID); m.State != memory.StateConfirmed {
+			t.Fatalf("%s: 건너뛴 구멍을 덮은 뒤 스킬 턴이 바꿨다: %+v", name, m)
+		}
+	}
+}
+
+// 새 edit 원장 줄도 되돌려진다: audit revert가 쓰는 RevertChange가 본문·제목과 적용 대상을 이전 판으로 돌린다.
+func TestExplicit_고침과_옮김의_원장_줄을_되돌리면_이전_판이_돌아온다(t *testing.T) {
+	for name, args := range map[string]map[string]any{
+		"본문·제목": {"body": "모든 답은 존댓말로 쓴다", "title": "답 말투는 존댓말", "userQuote": newRuleWords},
+		"적용 대상": {"appliesTo": "repo", "userQuote": newRuleWords},
+	} {
+		e, old := explicitEnv(t, &cloneTrail{})
+		e.skillTurn("A")
+		args["id"] = old.ID
+		if got := e.updateErr(args); got != "" {
+			t.Fatalf("%s: %s", name, got)
+		}
+		changed, _ := e.s.Get(old.ID)
+		if changed.Version != old.Version+1 && changed.Version <= old.Version {
+			t.Fatalf("%s: 바뀌지 않았다: %+v", name, changed)
+		}
+		entries, err := e.s.Ledger(memory.LedgerFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lid string
+		for _, le := range entries {
+			if le.ProposalKind == memory.ProposalEdit && len(le.Targets) == 1 && le.Targets[0] == old.ID {
+				lid = le.ID
+			}
+		}
+		if lid == "" {
+			t.Fatalf("%s: 원장 줄이 없다: %+v", name, entries)
+		}
+		if _, err := e.s.RevertChange(lid, memory.Who{Actor: memory.ActorUser}, "되돌림 시험"); err != nil {
+			t.Fatalf("%s: 되돌리기: %v", name, err)
+		}
+		back, _ := e.s.Get(old.ID)
+		if back.Title != old.Title || back.Body != old.Body || back.Scope != old.Scope || back.Project != old.Project || back.State != memory.StateConfirmed {
+			t.Fatalf("%s: 이전 판이 아니다:\n되돌린 %+v\n이전 %+v", name, back, old)
+		}
 	}
 }
