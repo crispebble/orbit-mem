@@ -152,12 +152,12 @@ func (o Options) who(quote, ref string) memory.Who {
 // maxAIReviewDays is the longest review cadence a save that is neither the person's nor the user's words may give.
 const maxAIReviewDays = 365
 
-const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾는다(결과는 id·제목 색인). 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 관련 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
-"기억해"라고 하거나 다시 쓸 사실·결정·교훈이 생기면 memory_save로 출처와 함께 남긴다. 사용자 말 그대로의 출처(kind=quote)면 바로 확정(기록에 없으면 후보. 여러 말은 excerpts에 하나씩), 아니면 후보이고 증거가 쌓이면 확정된다. 사용자 말과 어긋난 후보는 사용자가 고를 때까지 후보다. 관련 기억은 links로 잇는다. 틀린 기억은 memory_update로 고친다. 사용자 말을 담은 기억은 바꾸라는 말을 userQuote로 줄 때만 고치고, 그중 규칙·결정을 AI가 바꾸면(forget 포함) confirm대로 사용자에게 한 번 묻는다. 답이 yes라고 네가 판단할 때만 그 답을 confirmQuote(memory_save)·userQuote로 주어 다시 부르고, 아니면 resolve skip. 방금 직접 시킨 변경은 directive true로 묻지 않는다.
+const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾는다. 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
+"기억해"라고 하거나 다시 쓸 사실·결정·교훈이 생기면 memory_save로 출처와 함께 남긴다. 사용자 말 그대로의 출처(kind=quote)면 바로 확정(기록에 없으면 후보. 여러 말은 excerpts에 하나씩), 아니면 후보이고 증거가 쌓이면 확정된다. 관련 기억은 links로 잇는다. 틀린 기억은 memory_update로 고친다. 사용자 말을 담은 기억은 바꾸라는 말을 userQuote로 줄 때만 고치고, 그중 규칙·결정을 AI가 바꾸면(forget 포함) confirm대로 사용자에게 묻는다. 답이 yes일 때만 그 답을 confirmQuote(memory_save)·userQuote로 주어 다시 부르고(서버는 물은 뒤의 말인지만 본다), 아니면 resolve skip. 방금 직접 시킨 변경은 directive true와 그 문장(사용자의 마지막 메시지)이면 묻지 않는다.
 규칙·결정은 topic(주제 키)이 있어야 하고, 규칙은 appliesTo(사람의 일하는 방식은 대개 user)가 있어야 하며, 본문은 한 주장에 1,000자 이하다. 아니면 거절. 주제가 다른 옛 판을 바꾸면 supersedes에 그 id를 준다. 「이번엔」처럼 임시라는 말은 retention volatile로 남기고, 옛 결정을 바꾸는 말인지 애매하면 저장 전에 사용자에게 묻는다.
-pin은 사용자가 늘 지키라고 한 확정된 user·제품 기억만 상시 핵심에 올린다(한도 user 3,000자·제품마다 2,000자, 넘으면 거절). 도구를 부르기 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
+pin은 사용자가 늘 지키라고 한 확정된 user·제품 기억만 상시 핵심에 올린다(user 3,000자·제품 2,000자). 도구를 부르기 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
 memory_forget은 되돌릴 수 없다. 사용자가 지우라고 한 말이 있을 때만 그 말을 userQuote로 주어 부른다.
-proposals·proposal_decide는 감사용이라 사용자가 감사 목록을 요청할 때만 쓴다. 이전 세션·이어 할 일은 activity_find로 찾는다. 자세한 규칙은 memory·proposals 스킬에.`
+proposals·proposal_decide는 감사용이라 사용자가 요청할 때만 쓴다. 이전 세션은 activity_find로 찾는다. 자세한 규칙은 memory·proposals 스킬에.`
 
 // New builds the server over the store.
 func New(s *memory.Store, o Options) *mcp.Server {
@@ -184,15 +184,15 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			}
 			return map[string]any{"requested": len(in.IDs), "results": len(out.Items), "ids": ids}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 답을 보고 choices 하나를 resolve로 다시 부른다. near가 같은 주장이면 하나만 남긴다.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 답을 보고 choices 하나를 resolve로 다시 부른다. near가 같은 주장이면 하나만 남긴다. 사용자 확인 답은 yes일 때만 confirmQuote로 준다(서버는 물은 뒤의 말인지만 본다).", Annotations: writeHints(false, false)},
 		track(h, "memory_save", h.save, func(in SaveIn, out SaveOut) map[string]any {
 			return saveData(in, out)
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다. 사용자 말을 담은 기억(quote)을 바꾸거나 후보를 확정하면 그 말을 userQuote로 준다. AI가 규칙·결정을 바꾸면 먼저 확인 요청이 온다: 사용자 답이 yes라고 네가 판단하면 그 답을 userQuote로 주어 다시 부르고, 아니면 resolve skip. 사용자가 방금 직접 시켰으면 directive true.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다. 사용자 말을 담은 기억(quote)을 바꾸거나 후보를 확정하면 그 말을 userQuote로 준다. AI가 규칙·결정을 바꾸면 먼저 확인 요청이 온다: 사용자 답이 yes라고 네가 판단하면 그 답을 userQuote로 주어 다시 부르고, 아니면 resolve skip. 서버는 물은 뒤의 말인지만 본다. 사용자가 방금 직접 시켰으면 directive true(그 문장은 사용자의 마지막 메시지).", Annotations: writeHints(false, false)},
 		track(h, "memory_update", h.update, func(in UpdateIn, out MemoryOut) map[string]any {
 			return map[string]any{"action": in.Action, "memoryId": in.ID}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_forget", Description: "기억을 DB에서 완전히 지운다(되돌릴 수 없다). 틀리거나 낡은 기억은 먼저 memory_update(stale·supersede)로 고친다. 사용자가 지우라고 한 말을 userQuote로 줄 때만 부른다.", Annotations: writeHints(true, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_forget", Description: "기억을 DB에서 완전히 지운다(되돌릴 수 없다). 틀리거나 낡은 기억은 먼저 memory_update(stale·supersede)로 고친다. 사용자가 지우라고 한 말을 userQuote로 줄 때만 부른다. 확인 답은 yes일 때만 준다(서버는 물은 뒤의 말인지만 본다).", Annotations: writeHints(true, false)},
 		track(h, "memory_forget", h.forget, func(in ForgetIn, out ForgetOut) map[string]any {
 			// 개수만 남긴다. userQuote·reason·제목은 지우려던 글이라 사건에도 넣지 않는다.
 			return map[string]any{"count": len(in.IDs)}
@@ -201,7 +201,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 		track(h, "proposals", h.proposals, func(in ProposalsIn, out ProposalsOut) map[string]any {
 			return map[string]any{"status": in.Status, "results": len(out.Items)}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "proposal_decide", Description: "감사 항목 결정: revert(자동 변경 되돌리기)·dismiss(어긋남·반복 교정 닫기). 사용자 답을 받은 뒤에만 부른다. approve·reject는 옛 대기 제안만.", Annotations: writeHints(true, true)},
+	addPlain(srv, &mcp.Tool{Name: "proposal_decide", Description: "감사 항목 결정: revert(자동 변경 되돌리기)·dismiss(어긋남·반복 교정 닫기). 사용자 답을 받은 뒤에만 부른다(yes일 때만, 서버는 물은 뒤의 말인지만 본다). approve·reject는 옛 대기 제안만.", Annotations: writeHints(true, true)},
 		track(h, "proposal_decide", h.decide, func(in DecideIn, out DecideOut) map[string]any {
 			return map[string]any{"decision": in.Decision, "proposalId": in.ID, "ids": len(in.IDs), "failed": len(out.Failed)}
 		}))
@@ -253,7 +253,7 @@ type ForgetIn struct {
 	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수. 확인 요청 뒤에는 사용자의 yes 답"`
 	Reason    string   `json:"reason,omitempty" jsonschema:"지우는 까닭(500자 이하, 비밀값 없이)"`
 	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 요청을 닫고 지우지 않음)"`
-	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 지우라고 직접 지시했으면 true(지시 문장은 userQuote, 그 말이 사용자의 마지막 메시지일 때만 묻지 않음)"`
+	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함(여러 id 모두 해당)"`
 }
 
 // ForgetOut is memory_forget's result.
@@ -278,7 +278,7 @@ func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn)
 	quote, notes := h.userWords(in.UserQuote) // 지우라는 말도 발언 기록과 대조한 것만 쓴다(V-8)
 	// 사용자 말 규칙·결정을 지우면 저장소가 먼저 묻는다(U-10). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다.
 	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who(quote, ""),
-		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.IDs...), h.explicitWords(in.Directive, quote, ""))})
+		TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.IDs...), h.explicitWords(in.Directive, quote, nil))})
 	if need := (*memory.ConfirmNeededError)(nil); errors.As(err, &need) {
 		r, _ := toolError(errors.New(h.askForgetText(need.Asks)))
 		return r, ForgetOut{}, nil
@@ -556,7 +556,7 @@ type SaveIn struct {
 	ConfirmQuote string `json:"confirmQuote,omitempty"`
 	// Directive says the user just told the change in so many words (explicit.go, U-12); ConfirmQuote is then that
 	// sentence, and the change goes without asking when it is the user's latest message.
-	Directive bool `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 confirmQuote, 대체는 resolve supersede:ID 필요)"`
+	Directive bool `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. confirmQuote는 사용자의 가장 최근 메시지여야 함(대체는 resolve supersede:ID 필요)"`
 }
 
 // LinkIn links to another memory.
@@ -1000,9 +1000,9 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	if err != nil {
 		return SaveOut{}, err
 	}
-	only := memory.OnlyNone // directive가 대체를 지시하는 기억은 resolve supersede:<id>가 지목한 하나뿐이다
+	only := []string{} // directive가 대체를 지시하는 기억은 resolve supersede:<id>가 지목한 하나뿐이다
 	if choice == resolveSupersede {
-		only = target
+		only = []string{target}
 	}
 	explicit := h.explicitWords(in.Directive, in.ConfirmQuote, only)
 	si.Confirm = withExplicit(si.Confirm, explicit)
@@ -1317,7 +1317,7 @@ type UpdateIn struct {
 	SupersededBy    string     `json:"supersededBy,omitempty" jsonschema:"supersede의 새 기억 id"`
 	Reason          string     `json:"reason,omitempty"`
 	UserQuote       string     `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억 변경·후보 확정 때 그 말. 확인 요청 뒤에는 사용자의 yes 답"`
-	Directive       bool       `json:"directive,omitempty" jsonschema:"사용자가 방금 이 변경을 직접 지시했으면 true(지시 문장은 userQuote)"`
+	Directive       bool       `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함"`
 	Tools           *[]string  `json:"tools,omitempty" jsonschema:"도구 트리거(빈 목록이면 없앰)"`
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
@@ -1426,7 +1426,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		// 사용자 말 규칙·결정의 주장·적용 대상을 바꾸거나 낡게 하는 고침(U-9)과, 사용자 말이 어긋남 쌍을 풀며 사용자 말 규칙·결정을
 		// 바꾸는 고침은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 함께 넘긴다(confirmQuote와 같은 대조).
 		u.TrustLimit, u.HostSession = h.o.TrustLimit, h.o.hostSession()
-		u.Confirm = withExplicit(h.updateConfirm(in.ID, quote), h.explicitWords(in.Directive, quote, ""))
+		u.Confirm = withExplicit(h.updateConfirm(in.ID, quote), h.explicitWords(in.Directive, quote, []string{in.ID}))
 		u.Recorded = &recorded
 		m, err = h.s.Update(u)
 	case "reviewed":
@@ -1441,7 +1441,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			break
 		}
 		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: h.o.who(quote, ""),
-			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.ID), h.explicitWords(in.Directive, quote, ""))})
+			TrustLimit: h.o.TrustLimit, HostSession: h.o.hostSession(), Confirm: withExplicit(h.pendingConfirm(quote, in.ID), h.explicitWords(in.Directive, quote, []string{in.ID}))})
 	default:
 		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
 	}
@@ -1548,7 +1548,7 @@ type DecideIn struct {
 	Note     string   `json:"note,omitempty" jsonschema:"결정 이유"`
 	// UserQuote is the user's words behind a decision on something the user said (A2).
 	UserQuote string `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억에 닿는 결정이면 그 말"`
-	Directive bool   `json:"directive,omitempty" jsonschema:"사용자가 방금 이 결정을 직접 지시했으면 true(지시 문장은 userQuote, 하나씩 id로만)"`
+	Directive bool   `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함(id 하나씩)"`
 }
 
 // DecideOut is proposal_decide's result: one decision, or with ids what was
@@ -1651,7 +1651,7 @@ func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn)
 	if in.Decision == "approve" {
 		// 사용자 말 규칙·결정을 바꾸는 제안의 승인은 저장소가 먼저 묻는다(U-1). 그 대기가 열려 있으면 userQuote가 물은 뒤의 답인지를 넘긴다.
 		if p, perr := h.s.GetProposal(in.ID); perr == nil {
-			di.Confirm = withExplicit(h.pendingConfirm(in.UserQuote, p.MemoryIDs...), h.explicitWords(in.Directive, in.UserQuote, ""))
+			di.Confirm = withExplicit(h.pendingConfirm(in.UserQuote, p.MemoryIDs...), h.explicitWords(in.Directive, in.UserQuote, append([]string{}, p.MemoryIDs...)))
 		}
 	}
 	res, err := h.s.Decide(di)

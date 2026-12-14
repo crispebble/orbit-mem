@@ -406,8 +406,9 @@ func TestExplicit_directive_저장은_지목한_기억만_대체한다(t *testin
 	}
 }
 
-// 열린 대기는 명시 지시가 지나간 뒤에도 지우지 않는다(변경이 끝내 일어나지 않아도 잃지 않는다).
-func TestExplicit_명시_지시는_열린_대기를_지우지_않는다(t *testing.T) {
+// 명시 지시로 변경이 실제로 일어나면 그 기억의 열린 대기는 쓰인 것으로 닫힌다: 되돌린 뒤 물은 앞의 옛 답으로는 다시 지나가지 못한다.
+// (바뀌지 않으면 대기를 지우지 않는 것은 지우는 곳이 변경을 적은 줄(record*Tx)뿐이라는 짜임이 지킨다.)
+func TestExplicit_명시_지시로_바뀌면_대기가_닫히고_되돌린_뒤_옛_답은_다시_묻는다(t *testing.T) {
 	e, old := explicitEnv(t, &cloneTrail{})
 	e.heardIn("A", newRuleWords)
 	if out := e.save(newRule()); out.Saved {
@@ -417,11 +418,95 @@ func TestExplicit_명시_지시는_열린_대기를_지우지_않는다(t *testi
 		t.Fatal("대기가 없다")
 	}
 	e.skillTurn("A")
-	if out := e.save(newRule()); !out.Saved {
+	out := e.save(newRule())
+	if !out.Saved {
 		t.Fatalf("스킬 턴이 물었다: %+v", out)
 	}
-	if !e.waits(old.ID) {
-		t.Fatal("명시 지시가 대기를 지웠다")
+	if e.waits(old.ID) {
+		t.Fatal("바뀐 뒤에도 대기가 남았다")
+	}
+	entries, _ := e.s.Ledger(memory.LedgerFilter{})
+	var lid string
+	for _, le := range entries {
+		if le.ProposalKind == memory.ProposalSupersede {
+			lid = le.ID
+		}
+	}
+	if _, err := e.s.RevertChange(lid, memory.Who{Actor: memory.ActorUser}, "되돌림"); err != nil {
+		t.Fatal(err)
+	}
+	// 같은 대화에서 물은 뒤 한 옛 답(newRuleWords가 다시 가장 최근)을 확인으로 다시 실어도 묻는다.
+	e.heardIn("A", "네 그렇게 해 주세요")
+	out = e.save(confirmed(newRule(), old.ID, "네 그렇게 해 주세요"))
+	if out.Saved || !hasWarning(out, "확인을 청한 적이 없") {
+		t.Fatalf("옛 답이 다시 지나갔다: %+v", out)
+	}
+}
+
+// U-13: update·decide의 directive는 대상 기억에만 닿는다. 사용자 말을 붙인 후보 A의 확정이 다른 사용자 말 규칙 B를 낡게 하는 쌍 풀기는
+// directive로 묻지 않고 지나가지 못하고(B는 묻는다), 사용자가 스킬을 직접 친 차례는 모두 지나간다.
+func TestExplicit_update의_directive는_쌍_풀기로_닿는_다른_사용자_규칙은_묻는다(t *testing.T) {
+	e := newQuoteEnv(t, autoModes(false))
+	old, cand := candidateOver(t, e)
+	e.heardIn("A", newRuleWords)
+	got := e.updateErr(map[string]any{"id": cand.ID, "action": "confirm", "userQuote": newRuleWords, "directive": true})
+	asksUpdate(t, got)
+	stillAsIs(t, e, old, cand)
+	// 스킬 차례는 사용자가 직접 시킨 것이라 둘 다 지나간다.
+	o := autoModes(false)
+	o.Transcript = &cloneTrail{}
+	e2 := newQuoteEnv(t, o)
+	old2, cand2 := candidateOver(t, e2)
+	e2.heardIn("A", newRuleWords)
+	e2.skillTurn("A")
+	if got := e2.updateErr(map[string]any{"id": cand2.ID, "action": "confirm", "userQuote": newRuleWords}); got != "" {
+		t.Fatalf("스킬 차례가 물었다: %s", got)
+	}
+	replacedByCand(t, e2, old2, cand2)
+}
+
+// 명시 지시 변경의 원장 제목은 「명시 지시 …」, 대화 확인은 「사용자 확인 …」이라 `orbit-mem ledger`의 첫 줄만 봐도 알 수 있다.
+func TestExplicit_원장_제목이_명시_지시와_대화_확인을_가른다(t *testing.T) {
+	titles := func(e *quoteEnv) string {
+		var b string
+		if err := e.s.DB().QueryRow(`SELECT coalesce(group_concat(title, '|'), '') FROM proposals WHERE status='approved'`).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	e, old := explicitEnv(t, &cloneTrail{})
+	e.skillTurn("A")
+	e.save(newRule())
+	if got := titles(e); !strings.Contains(got, "명시 지시 대체: ") || strings.Contains(got, "사용자 확인") {
+		t.Fatalf("제목 = %q", got)
+	}
+	e2, old2 := explicitEnv(t, &cloneTrail{})
+	e2.skillTurn("A")
+	e2.updateErr(map[string]any{"id": old2.ID, "action": "stale", "reason": "x", "userQuote": newRuleWords})
+	if got := titles(e2); !strings.Contains(got, "명시 지시 낡음: ") {
+		t.Fatalf("제목 = %q", got)
+	}
+	e3 := newQuoteEnv(t, autoModes(false))
+	e3.heardIn("A", oldRuleWords)
+	old3 := e3.save(oldRule()).Memory
+	e3.heardIn("A", newRuleWords)
+	e3.save(newRule())
+	e3.heardIn("A", "네 바꿔 주세요")
+	e3.save(confirmed(newRule(), old3.ID, "네 바꿔 주세요"))
+	if got := titles(e3); !strings.Contains(got, "사용자 확인 대체: ") || strings.Contains(got, "명시 지시") {
+		t.Fatalf("제목 = %q", got)
+	}
+	_ = old
+}
+
+// 지시가 지나가지 못한 까닭과 대기 쪽 까닭이 함께 해당하면 둘 다 알린다.
+func TestExplicit_directive가_막힌_까닭과_대기_까닭을_함께_알린다(t *testing.T) {
+	e, old := explicitEnv(t, &cloneTrail{})
+	e.heardIn("A", newRuleWords)
+	e.heardIn("A", "다른 얘기인데 로그는 짧게")
+	out := e.save(with(newRule(), "directive", true, "confirmQuote", newRuleWords, "resolve", resolveSupersede+":"+old.ID))
+	if out.Saved || !hasWarning(out, "가장 최근") || !hasWarning(out, "확인을 청한 적이 없") {
+		t.Fatalf("두 까닭이 모두 있어야 한다: %+v", out.Warnings)
 	}
 }
 

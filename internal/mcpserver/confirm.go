@@ -120,11 +120,11 @@ func (h handlers) caughtUp() ([]string, bool) {
 // explicitWords is the exemption a call carries from asking (explicit.go, U-11·U-12), judged on the conversation
 // record read to its end first: the person's typed skill call still being the last thing said in this conversation
 // (Explicit skill), or directive with a quote that is the conversation's latest person utterance (Explicit said,
-// limited to the memory only names, see ConfirmWords.Only). A directive whose quote is not the latest gives
+// limited to the memories only names, see ConfirmWords.Only; nil is not limited). A directive whose quote is not the latest gives
 // NotLatest, so the ask says why. nil when neither applies, and whenever the record cannot be confirmed read (no
 // session, no trail, an unsettled session, a failed or limited read): the change then asks as it did. The judging
 // is the calling AI's; here only times and records are compared.
-func (h handlers) explicitWords(directive bool, quote, only string) *memory.ConfirmWords {
+func (h handlers) explicitWords(directive bool, quote string, only []string) *memory.ConfirmWords {
 	if h.o.hostSession() == "" || h.o.Host == "" {
 		return nil
 	}
@@ -182,8 +182,10 @@ func (h handlers) askOut(asks []memory.ConfirmAsk) SaveOut {
 		out.Confirm = append(out.Confirm, ConfirmOut{ID: a.ID, Title: a.Title, Summary: memory.ClipRunes(firstLine(a.Body), confirmSummaryRunes),
 			Ask: i18n.T("confirm.ask", gist, a.ID)})
 		out.Choices = append(out.Choices, resolveSupersede+":"+a.ID)
-		if note := refusedNote(a.Refused, "confirmQuote"); note != "" && !slices.Contains(out.Warnings, note) {
-			out.Warnings = append(out.Warnings, note)
+		for _, why := range []memory.ConfirmRefusal{a.Refused, a.NotExplicit} {
+			if note := refusedNote(why, "confirmQuote"); note != "" && !slices.Contains(out.Warnings, note) {
+				out.Warnings = append(out.Warnings, note)
+			}
 		}
 	}
 	out.Choices = append(out.Choices, resolveSkip)
@@ -336,8 +338,10 @@ func (h handlers) askText(tool askTool, asks []memory.ConfirmAsk) string {
 		default:
 			lines = append(lines, i18n.T("confirm.ask_update", gist, a.ID))
 		}
-		if note := refusedNote(a.Refused, "userQuote"); note != "" && !slices.Contains(lines, note) {
-			lines = append(lines, note)
+		for _, why := range []memory.ConfirmRefusal{a.Refused, a.NotExplicit} {
+			if note := refusedNote(why, "userQuote"); note != "" && !slices.Contains(lines, note) {
+				lines = append(lines, note)
+			}
 		}
 	}
 	if h.o.hostSession() == "" {

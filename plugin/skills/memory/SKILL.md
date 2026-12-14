@@ -71,9 +71,9 @@ orbit-mem 기억은 이 컴퓨터에만 있다. 세션 시작에는 상시 핵�
 
 - 사용자 말(출처 `quote`)을 담은 규칙·결정을 AI가 바꾸면 사용자에게 한 번 먼저 묻는다. 묻는 변경은 본문·제목 고침, 대체, 어긋남 쌍 정리, `action=stale`, 적용 대상(`appliesTo`) 옮김, `memory_forget`, `proposal_decide`의 단일 승인이다. `memory_save`가 `saved: false`와 `confirm`·`choices`를 주거나 `memory_update`·`memory_forget`·`proposal_decide`가 확인을 청하는 오류를 주면, 응답이 보인 기억(요지)을 보이며 사용자에게 한 번 묻는다(「제가 기억하는 것(제목)과 다릅니다. 지금 말씀이 맞습니까?」, 지울 때는 「지울까요?」). 묻기 전에 다시 부르지 않는다.
 - 답이 yes인지는 부르는 쪽(당신)이 판단한다. 서버는 그 답이 이 대화에서 물은 뒤에 실제로 나온 말인지만 본다. yes라고 판단할 때만 답 그대로를 넘긴다: 저장은 `resolve: supersede:<id>`와 `confirmQuote`로, `memory_update`·`memory_forget`·`proposal_decide`는 같은 호출을 `userQuote`로 다시 부른다. 사용자가 아니라고 하면 `resolve: skip`(`memory_save`·`memory_update`·`memory_forget`)으로 요청을 닫는다.
-- 묻지 않는 경우: 사용자가 방금 그 변경을 직접 지시한 호출은 `directive: true`와 그 지시 문장(저장은 `confirmQuote`, 나머지는 `userQuote`)을 주면 되고, 그 문장이 이 대화에서 사용자의 마지막 메시지와 맞을 때만 통과한다(`memory_save`는 `resolve: supersede:<id>`로 대체할 하나도 지목한다). 사용자가 `/orbit-mem:memory <인자>`를 직접 친 차례의 변경은 묻지 않는다(그다음 사용자 메시지까지, 최대 1시간. 그 차례에 시작한 하위 에이전트도 같다). 대화 기록을 끊김 없이 읽지 못했으면 묻는다.
+- 묻지 않는 경우: 사용자가 방금 그 변경을 직접 지시한 호출은 `directive: true`와 그 지시 문장(저장은 `confirmQuote`, 나머지는 `userQuote`)을 주면 되고, 그 문장이 이 대화에서 사용자의 마지막 메시지와 맞을 때만 통과한다(`memory_save`는 `resolve: supersede:<id>`로 대체할 하나도 지목하고, `memory_update`·`proposal_decide`는 그 대상 기억에만 닿는다. `memory_forget`은 준 `ids` 모두에 닿는다). 사용자가 `/orbit-mem:memory <인자>`를 직접 친 차례의 변경은 묻지 않는다(그다음 사용자 메시지까지, 최대 1시간. 그 차례에 시작한 하위 에이전트도 같다). 대화 기록을 끊김 없이 읽지 못했으면 묻는다.
 - 호스트가 세션 id를 주지 않는 연결에서는 확인을 받을 수 없다. 사용자에게 `orbit-mem edit|stale|forget <id>` 또는 `orbit-mem proposals approve <id>`를 직접 실행하게 안내한다.
-- 확인했거나 명시 지시로 바뀐 규칙·결정은 원장에 한 줄(「사용자가 대화에서 확인함」·「명시 지시: 스킬/말」)이 남아 사람이 감사 목록에서 되돌릴 수 있다. `memory_forget`은 되돌릴 수 없어 원장 줄이 없다. 규칙·결정의 `kind`는 AI가 바꾸지 못한다.
+- 확인했거나 명시 지시로 바뀐 규칙·결정은 원장에 한 줄(제목 「사용자 확인 …」 또는 「명시 지시 …」, 본문 「사용자가 대화에서 확인함」·「명시 지시: 스킬/말」)이 남아 사람이 감사 목록에서 되돌릴 수 있다. `memory_forget`은 되돌릴 수 없어 원장 줄이 없다. 규칙·결정의 `kind`는 AI가 바꾸지 못한다.
 - 사용자 말을 `quote` 출처로 남길 때 말이 여럿이면 `source.excerpts`에 하나씩 담는다. 모두 사용자 발언 기록에 있어야 사용자 말이다.
 
 ### 보존 등급

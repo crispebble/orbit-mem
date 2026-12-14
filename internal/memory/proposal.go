@@ -432,6 +432,11 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 		if res.LedgerID, err = s.recordLedger(p, before, res); err != nil {
 			return res, i18n.Errorf("memory.err.ledger_write", err)
 		}
+		// 명시 지시로 지나간 승인은 그 대화의 열린 대기를 쓴 것으로 닫는다(실제로 적용된 뒤에만).
+		if c := (confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}); c.explicitBody() != "" && len(p.MemoryIDs) > 0 {
+			b, _ := json.Marshal(uniq(p.MemoryIDs))
+			_, _ = s.db.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id IN (SELECT value FROM json_each(?))`, in.HostSession, string(b))
+		}
 	default:
 		return res, i18n.Errorf("memory.err.decision_is", ErrInvalid)
 	}

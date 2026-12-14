@@ -119,13 +119,16 @@ const (
 // forget was about to do (empty for a save's replacement by other words); To is the scope a ChangeScope moves
 // it to, as stored (place.AppliesTo shows it).
 type ConfirmAsk struct {
-	ID      string          `json:"id"`
-	Title   string          `json:"title"`
-	Body    string          `json:"body,omitempty"`
-	Refused ConfirmRefusal  `json:"refused,omitempty"`
-	Changes []ConfirmChange `json:"changes,omitempty"`
-	To      string          `json:"to,omitempty"`
-	hash    string          // 묻는 변경의 해시(claimHash·changeHash): 대기 행의 new_hash가 된다
+	ID      string         `json:"id"`
+	Title   string         `json:"title"`
+	Body    string         `json:"body,omitempty"`
+	Refused ConfirmRefusal `json:"refused,omitempty"`
+	// NotExplicit is why an explicit instruction the call carried did not pass this change (ConfirmNotLatest,
+	// ConfirmOtherTarget), "" when it carried none. It is told besides Refused: both may apply.
+	NotExplicit ConfirmRefusal  `json:"notExplicit,omitempty"`
+	Changes     []ConfirmChange `json:"changes,omitempty"`
+	To          string          `json:"to,omitempty"`
+	hash        string          // 묻는 변경의 해시(claimHash·changeHash): 대기 행의 new_hash가 된다
 }
 
 // ConfirmChange is one thing a change asks about the user's rule or decision.
@@ -155,13 +158,15 @@ type ConfirmWords struct {
 	Explicit  ExplicitKind
 	QuoteHash string
 	NotLatest bool
-	// Only, when not empty, limits Explicit to the change of that one memory: a save that carries the user's
-	// instruction replaces the memory it names (resolve supersede:<id>) and no other. OnlyNone limits it to none.
-	Only string
+	// Only, when not nil, limits a spoken instruction (ExplicitSaid) to the changes of these memories (an empty
+	// list: to none): the user's instruction is about the memories the call names (a save's resolve
+	// supersede:<id>, an update's id, a decision's proposal), so it does not also settle, stale or replace another
+	// user rule or decision the change touches; that one asks as usual. A typed skill call is not limited.
+	Only []string
 }
 
-// OnlyNone is ConfirmWords.Only for a call that named no memory: its explicit instruction passes no change.
-const OnlyNone = "\x00"
+// allows says whether the explicit instruction covers the change of memory id.
+func (c *ConfirmWords) allows(id string) bool { return c.Only == nil || slices.Contains(c.Only, id) }
 
 // explicitBody is the line a ledger entry keeps of a change that went without asking because of an explicit
 // instruction, "" for a change the user confirmed in the conversation.
@@ -176,6 +181,15 @@ func (c confirmer) explicitBody() string {
 		return "명시 지시: 말(세션 " + c.HostSession + ", 문장 해시 " + ClipRunes(c.Confirm.QuoteHash, 12) + ")"
 	}
 	return ""
+}
+
+// confirmedTitle is the lead of the ledger title of a change the user confirmed or told, so `orbit-mem ledger`
+// (first lines) shows which: 「명시 지시」 for an explicit instruction, 「사용자 확인」 for a confirmation in the conversation.
+func (c confirmer) confirmedTitle() string {
+	if c.explicitBody() != "" {
+		return "명시 지시"
+	}
+	return "사용자 확인"
 }
 
 // confirmedNote is the body of the ledger line of a change the user confirmed: in the conversation, or by an
@@ -377,12 +391,27 @@ func (s *Store) DropConfirmWaitsOf(session string, ids ...string) (int, error) {
 	return int(n), err
 }
 
+// dropExplicitWaitTx closes, in tx with a change that really happened, the open wait of the session about memory id
+// when the change went through an explicit instruction (explicit.go): the instruction is its answer, so the wait
+// is used up as a confirmation's is, and a later old answer cannot be used for it again. A change that did not
+// happen never gets here, so its wait stays.
+func dropExplicitWaitTx(tx *sql.Tx, in confirmer, id string) error {
+	if in.explicitBody() == "" {
+		return nil
+	}
+	_, err := tx.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id=?`, in.HostSession, id)
+	return err
+}
+
 // recordConfirmedStaleTx keeps the change of before into nw that put the user's rule or decision out of date,
 // confirmed by the user in the conversation (or told by the user: explicit.go), as a stale proposal decided as
 // approved with its ledger line, in tx after the change is written: undoing the line (ledger.go revert) puts before
 // back. It gives the ledger id.
 func (s *Store) recordConfirmedStaleTx(tx *sql.Tx, before Memory, in confirmer) (string, error) {
-	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalStale, Title: "사용자 확인 낡음: " + before.Title,
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return "", err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalStale, Title: in.confirmedTitle() + " 낡음: " + before.Title,
 		Body: in.confirmedNote(), MemoryIDs: []string{before.ID},
 		Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
 	if err != nil {
@@ -402,7 +431,10 @@ func (s *Store) recordConfirmedEditTx(tx *sql.Tx, before Memory, changes []Confi
 			what = "고침·적용 대상 옮김"
 		}
 	}
-	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalEdit, Title: "사용자 확인 " + what + ": " + before.Title,
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return "", err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalEdit, Title: in.confirmedTitle() + " " + what + ": " + before.Title,
 		Body: in.confirmedNote(), MemoryIDs: []string{before.ID}, Payload: Payload{Actor: in.Who.actor()}}, StatusApproved)
 	if err != nil {
 		return "", err
@@ -415,7 +447,10 @@ func (s *Store) recordConfirmedEditTx(tx *sql.Tx, before Memory, changes []Confi
 // with the change. The line names the new memory (Payload.NewID) like an automatic replacement's, so undoing it
 // (ledger.go) puts the old memory back and the new one to candidate.
 func (s *Store) recordConfirmedReplaceTx(tx *sql.Tx, before, nw Memory, in confirmer) error {
-	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: "사용자 확인 대체: " + before.Title + " → " + nw.Title,
+	if err := dropExplicitWaitTx(tx, in, before.ID); err != nil {
+		return err
+	}
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: in.confirmedTitle() + " 대체: " + before.Title + " → " + nw.Title,
 		Body: in.confirmedNote(), MemoryIDs: []string{before.ID, nw.ID},
 		Payload: Payload{Actor: in.Who.actor(), NewID: nw.ID}}, StatusApproved)
 	if err != nil {
