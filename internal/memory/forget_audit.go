@@ -192,8 +192,10 @@ func scrubLedgerLineTx(tx *sql.Tx, l auditLine, ids []string) error {
 	return err
 }
 
-// scrubBefore drops from b the snapshots that are one of ids or point at one (a superseded_by, a link) and
-// adds the ids it lost to b.Forgotten. It says whether b changed. Created and the ids in targets stay.
+// scrubBefore drops from b the snapshots that are one of ids or point at one (a superseded_by, a link) and the
+// sources taken off one of ids that b keeps whole (SourcesGone: their excerpt is the forgotten memory's words), and
+// adds the ids it lost to b.Forgotten. It says whether b changed. Created and the ids in targets stay, as do the
+// bare ids of sources and links (SourceIDs, Links, LinksGone): they hold no text, and Forget deletes their rows.
 func scrubBefore(b *LedgerBefore, ids []string) bool {
 	changed := false
 	var lost []string
@@ -214,6 +216,16 @@ func scrubBefore(b *LedgerBefore, ids []string) bool {
 		lost = append(lost, refs...)
 	}
 	b.Memories = kept
+	gone := b.SourcesGone[:0:0]
+	for _, g := range b.SourcesGone {
+		if slices.Contains(ids, g.MemoryID) {
+			changed = true
+			lost = append(lost, g.MemoryID)
+			continue
+		}
+		gone = append(gone, g)
+	}
+	b.SourcesGone = gone
 	for _, id := range ids {
 		if slices.Contains(b.Created, id) {
 			lost = append(lost, id)

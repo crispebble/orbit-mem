@@ -229,8 +229,7 @@ func TestForgetAudit_지운_기억이_든_원장_줄을_되돌리면_까닭을_�
 	}
 }
 
-// 관찰 대상으로만 담긴 기억을 지워도 그 줄이 「지운 기억이 든 줄」이 되지 않는다. 파일 대상 줄이라 되돌리기는 그 까닭으로만
-// 거절된다(계획 P-1).
+// 관찰 대상으로만 담긴 기억을 지워도 그 줄이 「지운 기억이 든 줄」이 되지 않아 파일 되돌리기가 된다.
 func TestForgetAudit_관찰_대상으로만_담긴_원장_줄은_지운_기억으로_막히지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := candidate(t, s, "관찰만 하는 기억")
@@ -255,8 +254,11 @@ func TestForgetAudit_관찰_대상으로만_담긴_원장_줄은_지운_기억�
 	if e.Change != fmt.Sprintf(forgetLedgerChange, m.ID) || len(e.Before.Forgotten) != 0 {
 		t.Fatalf("change=%q forgotten=%v", e.Change, e.Before.Forgotten)
 	}
-	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌려"); !errors.Is(err, ErrNotRevertable) || errors.Is(err, ErrLedgerForgotten) {
+	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌려"); err != nil {
 		t.Fatalf("RevertChange = %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "옛 지침\n" {
+		t.Fatalf("파일 = %q", got)
 	}
 }
 

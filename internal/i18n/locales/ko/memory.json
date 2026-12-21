@@ -110,7 +110,7 @@
   "memory.err.rejected.invisible": "보이지 않는 유니코드 문자(폭 없는 문자·방향 제어 문자 등)가 있어 저장하지 않습니다. 그 문자를 빼고 다시 주세요",
   "memory.save.topic_made": "주제(topic)를 비워 서버가 제목으로 새 주제 %s를 만들어 저장했습니다. 이 저장은 아무것도 대체하지 않았습니다. 기존 주제의 값을 바꾸는 것이면 그 topic이나 supersedes로 다시 저장하세요",
   "memory.save.applies_default": "규칙에 appliesTo가 없어 폴더 기준 범위(%s)로 저장했습니다. 맞지 않으면 memory_update appliesTo로 고치세요",
-  "memory.err.not_revertable": "되돌릴 수 없는 변경입니다(파일을 바꾼 줄)",
+  "memory.err.not_revertable": "되돌릴 수 없는 변경입니다(줄에 되돌릴 내용이 없음)",
   "memory.err.revert_conflict": "%w: 변경 %s 뒤에 기억 %s가 다시 바뀌었습니다(지금 판 %d, 되돌릴 판 %d, 뒤의 변경 %s). 그 판을 복원(restore)하세요",
   "memory.err.session_nothing": "%w: 세션 %q에 되돌릴 변경이 없습니다",
   "memory.err.no_version": "%w: 기억 %s에 판 %d이 없습니다"

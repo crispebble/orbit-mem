@@ -110,7 +110,7 @@
   "memory.err.rejected.invisible": "not saved: the text has invisible Unicode characters (zero-width, direction controls and the like); give it again without them",
   "memory.save.topic_made": "the topic was empty, so the server made the new topic %s from the title and saved under it; this save replaced nothing. To change the value of an existing topic, save again with that topic or with supersedes",
   "memory.save.applies_default": "the rule had no appliesTo, so it was saved for the folder's scope (%s); fix it with memory_update appliesTo if that is wrong",
-  "memory.err.not_revertable": "the change cannot be reverted (it changed a file)",
+  "memory.err.not_revertable": "the change cannot be reverted (its line holds no content to bring back)",
   "memory.err.revert_conflict": "%w: after change %s, memory %s changed again (version now %d, version to bring back %d, later changes %s); restore that version instead",
   "memory.err.session_nothing": "%w: session %q has no change to revert",
   "memory.err.no_version": "%w: memory %s has no version %d"
