@@ -45,6 +45,7 @@ func hostServiceWith(load func() (config.Config, error), launcher string) *host.
 		Upkeep: host.UpkeepFunc(func(s *memory.Store, cfg config.Config) {
 			autoBackup(cfg)
 			autoTidy(cfg, s)
+			autoBridge(s)
 		}),
 		Utterances: transcript.Reader{},
 		Launcher:   launcher,

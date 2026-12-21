@@ -20,7 +20,7 @@ func fakeTidy(t *testing.T) *[][]string {
 	calls := &[][]string{}
 	old := startBackground
 	startBackground = func(args ...string) error {
-		if len(args) > 0 && args[0] == "tidy" {
+		if len(args) > 1 && args[0] == "tidy" && args[1] == "auto" {
 			mu.Lock()
 			defer mu.Unlock()
 			*calls = append(*calls, args)
