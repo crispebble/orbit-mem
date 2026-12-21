@@ -428,7 +428,7 @@ func TestSurface_tools_list는_출력_스키마가_없다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Tools) != 11 {
+	if len(res.Tools) != 9 {
 		t.Fatalf("도구 %d개", len(res.Tools))
 	}
 	b, _ := json.Marshal(res)

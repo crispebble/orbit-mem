@@ -139,9 +139,8 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 		return []hook.Step{{Op: host.OpContext, Request: req}}
 	case hook.SessionEnd:
 		return []hook.Step{{Op: host.OpSessionEnd, Request: req}}
-	case hook.Stop: // 턴 끝: 작업 도중 보낸 글은 이때 기록에 있다(요청 훅 때는 아직 없다). 출력은 없다
-		req.Trail = in.TranscriptPath
-		return []hook.Step{{Op: host.OpTrail, Request: req}}
+	case hook.Stop: // 옛 hooks.json의 `hook stop`: 발언 대조가 없어져 할 일이 없다. 아무것도 하지 않고 성공한다(명세 6절)
+		return nil
 	}
 	return nil
 }

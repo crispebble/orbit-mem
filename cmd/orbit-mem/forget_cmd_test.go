@@ -195,3 +195,22 @@ func TestBackupRestore_지운_기억_확인이_실패해도_미리_보기를_보
 		t.Fatalf("code %d", code)
 	}
 }
+
+// F-1·P-13: 에이전트 셸(CLAUDECODE=1·AI_AGENT·CODEX_THREAD_ID 가운데 하나)에서는 --yes가 있어도 영구 삭제하지 않고 「사람 터미널에서 실행하세요」로 거절한다.
+func TestForgetCmd_에이전트_셸이면_거절하고_아무것도_지우지_않는다(t *testing.T) {
+	for _, env := range [][2]string{{"CLAUDECODE", "1"}, {"AI_AGENT", "claude-code/2.1"}, {"CODEX_THREAD_ID", "t-1"}} {
+		t.Run(env[0], func(t *testing.T) {
+			home(t)
+			s := seed(t)
+			m := forgetSeed(t, s, "지울 기억")
+			t.Setenv(env[0], env[1])
+			out, errOut, code := run(t, "", "forget", m.ID, "--yes")
+			if code != 1 || out != "" || !strings.Contains(errOut, "CLAUDECODE") {
+				t.Fatalf("code %d out %q err %q", code, out, errOut)
+			}
+			if _, err := s.Get(m.ID); err != nil {
+				t.Fatalf("지워졌다: %v", err)
+			}
+		})
+	}
+}

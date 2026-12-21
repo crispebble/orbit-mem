@@ -3,3 +3,4 @@
 /orbit-mem.exe
 *.test
 .DS_Store
+/cmd/orbit-mem/orbit-mem

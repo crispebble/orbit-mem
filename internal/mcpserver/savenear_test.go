@@ -27,7 +27,7 @@ func TestSave_막지_않고_저장하면_가까운_기억_id와_제목을_점수
 	}
 	far := saveMCP(t, cs, nearArgs("커밋 메시지는 한글로 쓴다")).Memory.ID
 	out := saveMCP(t, cs, nearArgs(nearProbe))
-	if !out.Saved || len(out.Similar) != 0 || out.Near == "" {
+	if !out.Saved || out.Near == "" {
 		t.Fatalf("saved with close memories: %+v", out)
 	}
 	if !strings.HasPrefix(out.Near, i18n.TIn(i18n.KO, "memory.save.near", "")) {
@@ -60,7 +60,7 @@ func TestSave_아주_비슷한_기억은_near_앞에_서고_같은_제목_resolv
 	if !strong.Saved || !strings.HasPrefix(strings.SplitN(strong.Near, ": ", 2)[1], base.Memory.ID) {
 		t.Fatalf("strong similar save: %+v", strong)
 	}
-	added := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "add"))
+	added := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1]))
 	if !added.Saved || added.Near != "" {
 		t.Fatalf("resolve add: %+v", added)
 	}

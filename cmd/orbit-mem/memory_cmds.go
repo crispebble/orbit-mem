@@ -116,13 +116,6 @@ func cmdMCP(a *app, args []string) error {
 			cfg, err := loadConfig()
 			return cfg.Products, err
 		}, LoadSaveSimilarMin: saveSimilarMinOf, LoadSaveNearMin: saveNearMinOf,
-		// 자동 모드(C-9)는 저장마다 설정을 다시 읽어 바꾸면 다음 저장부터 적용된다. 읽지 못하면 뜰 때 읽은 정책이다.
-		LoadPolicy: func() memory.Policy {
-			if cfg, err := loadConfig(); err == nil {
-				return policyOf(cfg)
-			}
-			return s.Policy
-		},
 		// 찾기 질의의 조사 떼기(Q-2)도 찾을 때마다 설정을 다시 읽는다. 읽지 못하면 기본값(끔)이다.
 		LoadFindStripParticles: findStripParticlesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).

@@ -218,7 +218,7 @@ func TestThin_edit_stale(t *testing.T) {
 	}
 	m, err := s.Get(b.ID)
 	h, _ := s.History(b.ID)
-	if err != nil || m.State != memory.StateRemoved || h[len(h)-1].Action != "stale" || h[len(h)-1].Reason != "옮김" {
+	if err != nil || m.State != memory.StateRemoved || h[len(h)-1].Action != "remove" || h[len(h)-1].Reason != "옮김" {
 		t.Fatalf("낡음은 지우지 않고 이력에 남긴다: %+v %+v %v", m, h, err)
 	}
 }

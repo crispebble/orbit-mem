@@ -107,7 +107,7 @@ var (
 	versionRE = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 	controlRE = regexp.MustCompile("[\x00-\x08\x0b-\x1f\x7f]")
 	// hookEvents are the events both hosts know (Claude Code and Codex hooks.json).
-	hookEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd", "PreToolUse", "PostToolUse", "SubagentStart"}
+	hookEvents = []string{"SessionStart", "UserPromptSubmit", "SessionEnd", "PreToolUse", "PostToolUse", "SubagentStart"}
 )
 
 // contextEvents are the events whose output is model context: the only ones Codex applies

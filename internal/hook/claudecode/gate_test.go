@@ -31,14 +31,10 @@ func agentInput(tool, kind, prompt string) string {
 	return string(b)
 }
 
-func TestStop_기록_경로를_trail_op로_옮긴다(t *testing.T) {
-	p := New(env(nil)).Plan(hook.Stop, []byte(stopInput))
-	if len(p.Steps) != 1 || p.Steps[0].Op != host.OpTrail {
+// 발언 대조가 없어져 Stop 훅은 할 일이 없다(명세 · orbit-mem 2판 6절). 옛 hooks.json의 `hook stop`은 받되 아무 단계도 만들지 않는다.
+func TestStop_옛_훅은_아무_단계도_만들지_않는다(t *testing.T) {
+	if p := New(env(nil)).Plan(hook.Stop, []byte(stopInput)); len(p.Steps) != 0 {
 		t.Fatalf("plan %+v", p)
-	}
-	r := p.Steps[0].Request
-	if r.Host != Host || r.Session != "s-1" || r.Trail != "/u/.claude/projects/-w/s-1.jsonl" || r.Prompt != "" {
-		t.Fatalf("request %+v", r)
 	}
 }
 

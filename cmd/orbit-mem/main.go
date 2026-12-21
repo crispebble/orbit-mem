@@ -51,7 +51,11 @@ func commands() []command {
 		{"show", "usage.show", cmdShow},
 		{"list", "usage.list", cmdList},
 		{"edit", "usage.edit", cmdEdit},
-		{"stale", "usage.stale", cmdStale},
+		{"remove", "usage.remove", cmdRemove},
+		{"stale", "usage.stale", cmdRemove}, // remove의 옛 이름
+		{"revert", "usage.revert", cmdRevert},
+		{"restore", "usage.restore", cmdRestore},
+		{"history", "usage.history", cmdHistory},
 		{"forget", "usage.forget", cmdForget},
 		{"export", "usage.export", cmdExport},
 		{"import", "usage.import", cmdImport},

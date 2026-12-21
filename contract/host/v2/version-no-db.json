@@ -1,0 +1,25 @@
+{
+  "name": "version-no-db",
+  "op": "version",
+  "setup": {
+    "db": "none"
+  },
+  "input": {
+    "contract": 2,
+    "host": "test"
+  },
+  "exit": 0,
+  "output": {
+    "binary": "$string",
+    "contract": 2,
+    "contracts": [
+      1,
+      2
+    ],
+    "schema": "$number",
+    "db": {
+      "schema": 0,
+      "state": "missing"
+    }
+  }
+}

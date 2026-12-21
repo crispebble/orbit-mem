@@ -127,6 +127,9 @@ func addColumns(db *sql.Tx) error {
 		{"memories", "topic_seat", "TEXT NOT NULL DEFAULT ''"},
 		// 대화 기록 경로의 기기(스키마 8, 계획 P-6). 옛 줄은 이 기기의 것이라 빈 값이다.
 		{"transcript_cursors", "device", "TEXT NOT NULL DEFAULT ''"},
+		// 멱등 키를 처음 적용한 변경의 원장 줄(스키마 8 안에서 더함, 계획 P-11). 같은 키의 재시도가 그 변경 id를 그대로 싣는다.
+		// 옛 줄은 빈 값이다.
+		{"save_requests", "change_id", "TEXT NOT NULL DEFAULT ''"},
 		// 배우는 정리의 잠금 표와 항목 상한(스키마 7에 이어 붙인 칸, learn.go). 잡은 호스트, 대상 세션의 시작 하한과 상한
 		// (cutoff), 만료 시각, 받은 결과 항목 수, 항목을 센 시각. 이 칸이 생기기 전의 줄은 만료 시각이 0이라 살아 있지
 		// 않다(learnSchemaTx).
@@ -334,6 +337,9 @@ func TitleKey(title string) string { return strings.Join(strings.Fields(Normaliz
 
 // SaveInput is a new memory with its source.
 type SaveInput struct {
+	// Links are the memories the saved one links to, made in the save's own transaction: they are part of its
+	// change (one ledger line), so reverting the save takes them too.
+	Links    []LinkTo
 	Kind     string
 	Title    string
 	Body     string
@@ -559,6 +565,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		if err := rep.finish(s, tx, cs, change, who); err != nil {
 			return Memory{}, rep, err
 		}
+		if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
+			return Memory{}, rep, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Memory{}, rep, err
@@ -675,6 +684,9 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		if err := savePinTx(tx, in, existingID, now); err != nil {
 			return "", rep, err
 		}
+		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
+			return "", rep, err
+		}
 		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
 			return "", rep, err
 		}
@@ -742,6 +754,9 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		}
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
+		return "", rep, err
+	}
+	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
 		return "", rep, err
 	}
 	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
@@ -1154,6 +1169,10 @@ type UpdateInput struct {
 	Who             Who    // 비우면 사람. Who.UserQuote가 있으면 그 말이 고친 기억의 사용자 말 출처로 남는다
 	ExpectState     string // 비우지 않으면 지금 상태가 이것일 때만 고친다(자동 확정이 겹치지 않게)
 	Idem            *Idem  // 멱등 키: 같은 키·같은 해시로 다시 오면 쓰지 않고 지금 기억을 돌려준다(idem.go)
+	// Link and Unlink are links to make and remove in the update's own transaction: part of its change (one ledger
+	// line), so reverting the update brings them back.
+	Link   []LinkTo
+	Unlink []UnlinkOf
 	// Sources are new grounds of the change, attached in its transaction. Their trust is set under
 	// TrustLimit (the channel's highest, empty is agent) as a save's is.
 	Sources    []Source
@@ -1220,6 +1239,9 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	if err != nil {
 		return m, rep, err
 	}
+	if err := relinkTx(tx, in.ID, in.Link, in.Unlink, s.nowMs()); err != nil {
+		return m, rep, err
+	}
 	kind := in.changeKind
 	if kind == "" {
 		kind = ChangeUpdate
@@ -1229,6 +1251,9 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	}
 	// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
 	if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
+		return m, rep, err
+	}
+	if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
 		return m, rep, err
 	}
 	for _, id := range cs.order {

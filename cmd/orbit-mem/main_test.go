@@ -164,7 +164,7 @@ func TestMCP_stdio로_도구를_부른다(t *testing.T) {
 		t.Fatalf("find result: %s", b)
 	}
 	// MCP 응답 글은 AI가 읽으므로 언어 설정(기본 영어)과 무관하게 한국어다.
-	res, _ = cs.CallTool(ctx, &mcp.CallToolParams{Name: "proposal_decide", Arguments: map[string]any{"id": "p-none", "decision": "approve"}})
+	res, _ = cs.CallTool(ctx, &mcp.CallToolParams{Name: "memory_revert", Arguments: map[string]any{"change": "l-none"}})
 	if res == nil || !res.IsError || !strings.ContainsFunc(res.Content[0].(*mcp.TextContent).Text, func(r rune) bool { return r >= 0xAC00 && r <= 0xD7A3 }) {
 		t.Fatalf("not found: %+v", res.Content[0])
 	}

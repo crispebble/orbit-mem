@@ -266,7 +266,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 		out := w.save(verifiedArgs("배포는 release.sh", "배포 명령", ref, excerpt))
 		got := map[string]any{"state": out.Memory.State, "trust": out.Memory.Trust, "warnings": out.Warnings, "rewrites": out.Rewrites,
 			"conflicts": len(out.Conflicts), "oldConflict": slices.Contains(out.Conflicts, w.old.ID), "oldSuperseded": slices.Contains(out.Superseded, w.old.ID), "superseded": len(out.Superseded),
-			"similar": len(out.Similar), "resolve": out.Resolve, "choices": out.Choices, "near": out.Near != ""}
+			"near": out.Near != ""}
 		b, _ := json.Marshal(got)
 		return string(b)
 	}
