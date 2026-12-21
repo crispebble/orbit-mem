@@ -19,7 +19,7 @@ func cmdAudit(a *app, args []string) error {
 	}
 	fs := a.flags("audit")
 	days := fs.Int("days", 14, i18n.T("flag.audit.days"))
-	note := fs.String("note", "", i18n.T("flag.edit.note"))
+	_ = fs.String("note", "", i18n.T("flag.edit.note")) // 옛 인자: 받기만 한다
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -55,15 +55,7 @@ func cmdAudit(a *app, args []string) error {
 		if len(pos) != 1 {
 			return errUsage
 		}
-		res, err := s.RevertChange(pos[0], who, *note)
-		if err != nil {
-			return err
-		}
-		if *asJSON {
-			return a.json(res)
-		}
-		fmt.Fprintln(a.stdout, i18n.T("cli.audit.reverted", pos[0], res.LedgerID))
-		return nil
+		return revertCommand(a, pos, "", *asJSON)
 	case "dismiss":
 		if len(pos) != 1 {
 			return errUsage
@@ -103,17 +95,6 @@ func (a *app) printAudit(au memory.Audit, days int) {
 		}
 		fmt.Fprintln(a.stdout, line)
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.audit.conflicts"))
-	if len(au.Conflicts) == 0 {
-		fmt.Fprintln(a.stdout, "  "+i18n.T("cli.audit.none"))
-	}
-	for _, c := range au.Conflicts {
-		fmt.Fprintf(a.stdout, "  %s %s (%s) ↔ %s (%s)", c.ID, oneLine(c.Title, 50), c.MemoryID, oneLine(c.OtherTitle, 50), c.OtherID)
-		if c.Note != "" {
-			fmt.Fprint(a.stdout, " — "+oneLine(c.Note, 80))
-		}
-		fmt.Fprintln(a.stdout)
-	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.audit.corrections", au.Policy.CorrectionSessions))
 	if len(au.Corrections) == 0 {
 		fmt.Fprintln(a.stdout, "  "+i18n.T("cli.audit.none"))
@@ -138,7 +119,6 @@ func (a *app) printAudit(au memory.Audit, days int) {
 		fmt.Fprintln(a.stdout, "  "+i18n.T("cli.audit.review_due_hint"))
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.audit.pending", au.Pending))
-	fmt.Fprintln(a.stdout, i18n.T("cli.audit.policy", au.Policy.SeenDays, au.Policy.FollowedVerified, au.Policy.CorrectionSessions))
 }
 
 func (a *app) printCorrection(r memory.RepeatedCorrection) {

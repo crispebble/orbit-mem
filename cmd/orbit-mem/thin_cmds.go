@@ -213,29 +213,6 @@ func cmdEdit(a *app, args []string) error {
 	return a.printUpdated(out, *asJSON)
 }
 
-func cmdStale(a *app, args []string) error {
-	fs := a.flags("stale")
-	note := fs.String("note", "", i18n.T("flag.edit.note"))
-	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return errUsage
-	}
-	t, s, err := tools()
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	out, err := t.Update(mcpserver.UpdateIn{ID: pos[0], Action: "stale", Reason: *note})
-	if err != nil {
-		return err
-	}
-	return a.printUpdated(out, *asJSON)
-}
-
 func cmdExport(a *app, args []string) error {
 	fs := a.flags("export")
 	format := fs.String("format", "jsonl", "jsonl | md")
@@ -484,6 +461,12 @@ type forgetResult struct {
 	Touched   []string `json:"touched,omitempty"`
 }
 
+// agentShell says whether this shell belongs to an AI agent: Claude Code's shell tool sets CLAUDECODE=1, other agent
+// shells AI_AGENT, and Codex's CODEX_THREAD_ID (명세 22절·계획 P-13). A person's own terminal has none of them.
+func agentShell() bool {
+	return os.Getenv("CLAUDECODE") == "1" || strings.TrimSpace(os.Getenv("AI_AGENT")) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != ""
+}
+
 // cmdForget deletes memories for good. A person runs it: it first shows each memory's id and title, and
 // without --yes it changes nothing (on a terminal it asks). It calls Store.Forget itself instead of the MCP
 // tool, as core --pin does: the writer is ORBIT_ACTOR (default user). Only the person forgets here: an AI or an
@@ -504,6 +487,9 @@ func cmdForget(a *app, args []string) error {
 	}
 	if actorOf("", memory.ActorUser) != memory.ActorUser {
 		return i18n.Errorf("cli.forget.not_person")
+	}
+	if agentShell() {
+		return i18n.Errorf("cli.forget.agent_shell")
 	}
 	s, err := openStore()
 	if err != nil {
