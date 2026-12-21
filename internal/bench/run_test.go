@@ -9,6 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestRun은_세션마다_Start를_먼저_부르고_사례는_파일_순서대로_돈다(t *testing.T) {
@@ -25,6 +26,7 @@ func TestRun은_세션마다_Start를_먼저_부르고_사례는_파일_순서�
 }
 
 func TestRun은_회상마다_새_DB_사본에서_연다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	p := prepare(t, `{"id":"c1","session":"s1","prompt":"p1"}`)
 	var paths []string
 	var closed int
@@ -65,6 +67,7 @@ func TestRun은_회상마다_새_DB_사본에서_연다(t *testing.T) {
 }
 
 func TestRun은_회상이_오류를_내면_사례_id와_함께_멈춘다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	p := prepare(t, `{"id":"c1","session":"s1","prompt":"p1"},{"id":"c2","session":"s1","kind":"duplicate","save":{"kind":"fact","title":"x"}}`)
 	f := func(db string, set *bench.Set) (bench.Env, error) {
 		var calls []string
@@ -116,6 +119,7 @@ func TestRun_같은_세션의_두번째_시작_사례는_시작_회상을_다시
 // 압축(compact)·지우기(clear) 뒤 시작은 훅이 표시를 먼저 비우고(reset) 시작 회상을 부른다(hook/claudecode). 재생도 같은
 // 차례로 부른다. 비울 수 없는 회상 경로로 그런 사례를 돌리면 조용히 넘기지 않고 멈춘다.
 func TestRun_압축과_지우기_시작_사례는_표시를_비우고_시작_회상을_부른다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	_, calls := runFake(t, `
 	 {"id":"c1","session":"s1","kind":"start","source":"startup"},
 	 {"id":"c2","session":"s1","prompt":"p1"},
@@ -158,6 +162,7 @@ func (n noReset) Subagent(s, cwd, t string) (bench.Shown, error) { return n.f.Su
 // 재생 사본에는 실제 세션이 남긴 세션 묶음·세션 표시·위임 글이 있다. 그대로 두면 재생 세션 id가 같을 때 얼린 묶음을
 // 다시 받아, 재생이 잰 주입이 그 실행의 것이 아니게 된다. 실행은 사본을 열기 전에 그 표를 비운다. 원본 DB는 그대로다.
 func TestRun_재생_사본은_세션_묶음과_표시를_비우고_시작한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	src := filepath.Join(t.TempDir(), "memory.db")
 	s, err := memory.Open(src)
@@ -234,6 +239,7 @@ func (s sourced) StartFrom(session, cwd, source string) (bench.Shown, error) {
 // 시작 사례의 출처(startup·resume·compact·clear 등)는 기록대로 시작 회상에 실린다. 기록된 시작이 없는 세션의 첫 시작은
 // 출처가 비어 있다. 출처를 받는 경로가 아니면 지금처럼 Start를 부른다.
 func TestRun_시작_사례의_출처를_시작_회상에_넘긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	p := prepare(t, `
 	 {"id":"c1","session":"s1","kind":"start","source":"resume"},
 	 {"id":"c2","session":"s1","prompt":"p1"},

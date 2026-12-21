@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 발언 기록의 세션과 전체 글 해시(스키마 7, 계획 D1·T1, V-1·V-9). 발언은 모두 지어낸 중립 문구다.
@@ -143,6 +145,7 @@ func TestRecordUtterance_전체_글_해시는_DB_소금으로_만들어_원문�
 
 // 같은 DB를 따로 연 여러 연결이 같은 (호스트, 세션, 글)을 동시에 기록해도 한 행이고 at은 가장 늦은 것이다.
 func TestRecordUtterance_같은_발언을_여러_연결이_동시에_기록해도_한_행이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	base := time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)
 	const n = 8

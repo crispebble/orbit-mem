@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memplugin"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
 
@@ -24,6 +25,7 @@ type fakePC struct {
 
 func newFakePC(t *testing.T, hosts ...string) *fakePC {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	if runtime.GOOS == "windows" {
 		t.Skip("가짜 호스트는 /bin/sh로 돈다")
 	}

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // AU-6(ONID-131) 증거 확정: 사용자 인용 보호, 증거 ①②③, 자동 변경의 원장과 되돌리기,
@@ -460,6 +462,7 @@ func ptr[T any](v T) *T { return &v }
 
 // AC-8: 스키마 3 → 4 이전은 행을 그대로 두고 새 표를 더한다.
 func TestAC8_스키마_3을_4로_올린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {

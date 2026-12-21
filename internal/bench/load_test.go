@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestParse는_틀린_사례_파일을_거절한다(t *testing.T) {
@@ -70,6 +71,7 @@ func TestParse는_seed를_글자나_숫자로_받는다(t *testing.T) {
 }
 
 func TestPrepare는_기억을_고정_id로_넣고_칸을_옮긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Parse([]byte(`{"now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","seed":"s","memories":[
 	 {"key":"rule","kind":"rule","scope":"here","quote":true,"title":"규칙 하나","body":"본문","ageDays":10,"followed":2,"topic":"주제  A"},
@@ -137,6 +139,7 @@ func TestPrepare는_기억을_고정_id로_넣고_칸을_옮긴다(t *testing.T)
 }
 
 func TestPrepare는_pinned를_상시_핵심으로_올리고_followed를_사건으로_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Parse([]byte(`{"now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","seed":"s","memories":[
 	 {"key":"core","kind":"rule","scope":"global","quote":true,"title":"늘 지킨다","followed":3,"pinned":true}],"cases":[]}`))
@@ -165,6 +168,7 @@ func TestPrepare는_pinned를_상시_핵심으로_올리고_followed를_사건�
 }
 
 func TestPrepare는_같은_종류_범위_제목이_조용히_버려지면_오류다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Parse([]byte(`{"now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","memories":[
 	 {"key":"a","kind":"fact","scope":"global","title":"같은 제목"},
@@ -178,6 +182,7 @@ func TestPrepare는_같은_종류_범위_제목이_조용히_버려지면_오류
 }
 
 func TestPrepare는_같은_제목의_옛_판을_범위를_달리해_둔다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Parse([]byte(`{"now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","memories":[
 	 {"key":"new","kind":"decision","scope":"global","title":"기본 모델","topic":"모델","ageDays":1},
@@ -201,6 +206,7 @@ func writeDB(t *testing.T) (dir, path string) {
 }
 
 func TestPrepare는_DB_사본에서_id를_확인하고_원본은_쓰지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	_, path := writeDB(t)
 	// 쓰는 연결을 열어 둔 채 WAL 프레임이 남은 원본: 닫으면 WAL이 정리되므로 닫지 않는다.
 	w, err := memory.Open(path)
@@ -265,6 +271,7 @@ func sums(t *testing.T, path string) map[string]string {
 }
 
 func TestPrepare는_DB에_없는_id를_가리키면_오류다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	_, path := writeDB(t)
 	w, err := memory.Open(path)
 	if err != nil {
@@ -283,6 +290,7 @@ func TestPrepare는_DB에_없는_id를_가리키면_오류다(t *testing.T) {
 }
 
 func TestPrepare는_DB도_기억도_없거나_둘_다_있으면_오류다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	_, path := writeDB(t)
 	none, _ := bench.Parse([]byte(`{"now":"2026-11-03T09:00:00Z","cwd":"/x","cases":[]}`))
 	if _, err := bench.Prepare(none, ""); err == nil {
@@ -301,6 +309,7 @@ func TestPrepare는_DB도_기억도_없거나_둘_다_있으면_오류다(t *tes
 // memory_fts or save_requests, no sources.trust, meta and user_version 4) with one memory.
 func v4Source(t *testing.T, path, title string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	w, err := memory.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -365,6 +374,7 @@ func TestPrepare는_판_4_DB의_사본을_지금_판으로_올리고_원본은_�
 }
 
 func TestPrepare는_실행_파일보다_새_판인_DB를_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	_, path := writeDB(t)
 	w, err := memory.Open(path)
 	if err != nil {

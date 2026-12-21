@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func store(t *testing.T) *memory.Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
 		t.Fatal(err)

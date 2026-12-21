@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const replScope = "project:github.com/o/r"
@@ -489,6 +491,7 @@ func TestEvidence_서버가_다시_확인_못한_검증_사실은_즉시_확정�
 
 // 두 연결이 같은 사용자 말 사실을 재확인 사실로 동시에 바꾼다: 옛 사실의 자동 대체 원장 줄은 하나이고, 주제의 현재값은 하나다.
 func TestSave_두_연결이_같은_사용자_말_사실을_동시에_자동_대체해도_원장_줄은_하나다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for round := range 5 {
 		path := filepath.Join(t.TempDir(), "memory.db")
 		var stores []*Store

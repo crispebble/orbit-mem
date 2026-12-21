@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const module = "github.com/crispebble/orbit-mem/internal/"
@@ -158,6 +160,7 @@ func legacySymbols(t *testing.T) ([]string, []string) {
 // exportData maps every dependency of the package to its compiled export data (go list -export).
 func exportData(t *testing.T) map[string]string {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	cmd := exec.Command("go", "list", "-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}", ".")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

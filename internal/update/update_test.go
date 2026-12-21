@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestCompare_숫자로_비교한다(t *testing.T) {
@@ -93,6 +95,7 @@ func (f *fake) count(sub string) int {
 }
 
 func newFake(t *testing.T, tag string) *fake {
+	testtier.Heavy(t, "localhost server")
 	f := &fake{latestTag: tag, archives: map[string][]byte{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -415,6 +418,7 @@ func TestCheckDaily_실패해도_조용히_하루_한_번만_시도한다(t *tes
 }
 
 func TestCheckDaily_제한_시간_안에_돌아온다(t *testing.T) {
+	testtier.Heavy(t, "localhost server")
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(3 * time.Second) }))
 	defer slow.Close()
 	start := time.Now()

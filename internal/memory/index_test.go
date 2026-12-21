@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 검색 색인(판 5, 설계 7절, ORBIT-25 a2): memory_index·memory_fts는 기억 쓰기와 같은 트랜잭션에서 맞추고,
@@ -84,6 +86,7 @@ func ftsHits(t *testing.T, s *Store, match string) int {
 // memory_index, memory_fts or save_requests, no sources.trust, meta and user_version 4.
 func v4DB(t *testing.T, path string, titlesToKeep ...string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +140,7 @@ func oldBinaryWrites(t *testing.T, path, changeID string, add int) []string {
 }
 
 func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표와_새_열이_꼴에_있다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	if SchemaVersion != 7 {
 		t.Fatalf("SchemaVersion %d", SchemaVersion)
 	}
@@ -308,6 +312,7 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 }
 
 func TestIndex_옛_실행_파일이_쓴_기억은_늦은_기억으로_잡히고_버전은_meta_그대로다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -359,6 +364,7 @@ func TestIndex_옛_실행_파일이_쓴_기억은_늦은_기억으로_잡히고_
 }
 
 func TestIndex_다음_쓰기_트랜잭션이_늦은_줄을_한_번에_200개까지_채운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -394,6 +400,7 @@ func TestIndex_다음_쓰기_트랜잭션이_늦은_줄을_한_번에_200개까�
 }
 
 func TestIndex_열기와_읽기_op는_늦은_줄을_채우지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -427,6 +434,7 @@ func TestIndex_열기와_읽기_op는_늦은_줄을_채우지_않는다(t *testi
 }
 
 func TestReindex_색인을_비우고_다시_만들며_멱등이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -571,6 +579,7 @@ func TestIndex_판4_사본으로_복구된_DB에서도_열려_있던_저장소�
 }
 
 func TestIndex_두_연결이_동시에_써도_색인_줄은_기억마다_하나이고_늦은_줄이_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {
@@ -619,6 +628,7 @@ func TestIndex_두_연결이_동시에_써도_색인_줄은_기억마다_하나�
 }
 
 func TestReadCopyInfo_판은_meta_schema_version을_읽는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -663,6 +673,7 @@ func TestIndexMigrate_판4_이전이_실패하면_표도_채우기도_남지_않
 }
 
 func TestIndex_VACUUM과_VACUUM_INTO_사본에서도_색인_줄과_FTS_rowid가_맞는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	s, err := Open(path)
@@ -701,6 +712,7 @@ func TestIndex_VACUUM과_VACUUM_INTO_사본에서도_색인_줄과_FTS_rowid가_
 }
 
 func TestFillIndex_늦은_줄을_한도만큼_채우고_0이면_전부_채운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {

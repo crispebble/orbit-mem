@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/bench"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // keepCases is a replay-like file: s1 starts with a request (the run makes its session start before it), s2 with a
@@ -64,6 +65,7 @@ func TestKeep_세션으로_거르면_그_세션의_사례만_파일_순서대로
 // 시작하는 세션의 첫 시작(실행이 그 세션의 첫 사례 앞에 부르는 것)은 그 첫 사례의 시각에 선 시작 사례로 남는다. 중복
 // 저장 사례 앞에서는 세션 시작을 부르지 않으므로 그 뒤 첫 사례가 기준이다.
 func TestKeep_시작만_남기면_시작_사례가_없는_세션의_첫_시작을_그_시각에_세운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	full := prepare(t, keepCases)
 	set := keepSet(t)
 	if _, err := set.Keep(nil, []string{bench.KindStart}); err != nil {

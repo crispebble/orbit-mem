@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -539,6 +540,7 @@ func TestSave_L16_중복_사례를_다시_저장해도_같은_내용_기억이_�
 // 같은 키의 두 연결(같은 DB 파일을 따로 연 두 서버)이 동시에 부르면 한 번만 적용한다(M7): 키 확인과 기록은
 // 기억 쓰기와 같은 트랜잭션이다. 같은 제목 단축이 겹침을 가리지 않게 출처 수와 판본까지 본다.
 func TestSave_같은_키를_두_연결이_동시에_부르면_한_번만_적용한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := t.TempDir() + "/m.db"
 	var sessions []*mcp.ClientSession
 	var stores []*memory.Store

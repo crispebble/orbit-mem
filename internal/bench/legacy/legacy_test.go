@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/legacy"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // toolHome is the home the go tool runs with (its build and module caches), kept before the tests move HOME.
@@ -51,6 +52,7 @@ const smallSet = `{
 
 func prepare(t *testing.T, src string) *bench.Prepared {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	set, err := bench.Parse([]byte(src))
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +67,7 @@ func prepare(t *testing.T, src string) *bench.Prepared {
 
 func open(t *testing.T, p *bench.Prepared) (bench.Recaller, string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := p.Copy()
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +219,7 @@ func TestLegacy_새_기억_줄은_세션에_한_번만_나온다(t *testing.T) {
 }
 
 func TestLegacy_원본_DB는_쓰지_않고_사본에만_세션을_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	// 원본: 다른 DB 파일. bench.Prepare가 읽기 전용으로 복사하고 legacy는 Prepared.Copy만 연다.
 	base := prepare(t, smallSet)
 	src, err := base.Copy()

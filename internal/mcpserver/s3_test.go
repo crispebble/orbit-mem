@@ -12,6 +12,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -32,6 +33,7 @@ func connectAt(t *testing.T, s *memory.Store, scope string) *mcp.ClientSession {
 
 func s3Store(t *testing.T) *memory.Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

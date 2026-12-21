@@ -16,6 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // fakeBackground records the background runs a test asks for instead of starting a process.
@@ -294,6 +295,7 @@ func TestBackup_목록과_상태(t *testing.T) {
 
 func liveTitles(t *testing.T, h string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(filepath.Join(h, "memory.db"))+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)

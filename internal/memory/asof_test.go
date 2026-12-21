@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 1-6 b6r 2차: 재생 사례는 나중에 뜬 DB 사본 위에서 돈다. Rewinder는 사본을 사례 시각의 상태로 맞춘다: 그 뒤에 만든
@@ -45,6 +46,7 @@ func historyFixture(t *testing.T) (path string, a, b Memory, at []int64) {
 // dump is every row of the tables the history keeps, as text, sorted.
 func dump(t *testing.T, path string) map[string][]string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sqlitedb.OpenWith(path, sqlitedb.Options{Existing: true})
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,7 @@ func dump(t *testing.T, path string) map[string][]string {
 
 func rewound(t *testing.T, path string) (*History, *Rewinder) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	h, err := ReadHistory(path)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +86,7 @@ func rewound(t *testing.T, path string) (*History, *Rewinder) {
 
 func readAt(t *testing.T, path string) *Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, _, err := OpenReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +212,7 @@ func TestRewind_앞뒤로_오가도_지금으로_맞추면_원래_사본과_같�
 // liveLinkIDs is the ids of the links alive in the copy, read straight from the table.
 func liveLinkIDs(t *testing.T, path string) []string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sqlitedb.OpenWith(path, sqlitedb.Options{Existing: true})
 	if err != nil {
 		t.Fatal(err)

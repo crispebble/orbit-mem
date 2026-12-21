@@ -8,10 +8,13 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func supStore(t *testing.T) *Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

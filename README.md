@@ -416,11 +416,14 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 ## 개발
 
 ```bash
-go test ./...
-go vet ./...
+make test-light                            # 가벼운 층 전체: 형식·vet·go test -short
+make test-affected PKG=./internal/memory   # 바뀐 패키지와 그것을 쓰는 패키지(SHORT=1이면 가벼운 시험만)
+make release-check                         # 릴리스 전: 무거운 층 전체·스크립트 시험·판 일치
 go build -o dist/orbit-mem ./cmd/orbit-mem
 GOOS=windows GOARCH=amd64 go build -o dist/orbit-mem.exe ./cmd/orbit-mem
 ```
+
+시험 층과 도는 때는 `AGENTS.md`의 「시험」에 있다. DB·하위 프로세스·localhost 서버를 쓰는 시험은 `testtier.Heavy`로 표지를 붙여 `-short`에서 건너뛴다. 성능 시험(`Benchmark*`)은 어느 `make` 목표에도 없다.
 
 | 패키지 | 내용 |
 | --- | --- |
@@ -479,4 +482,4 @@ go run ./cmd/orbit-mem plugin build --repo .
 
 `scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
 
-릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.
+발행 전에 `make release-check`를 돈다(형식·vet·`go test -count=1 ./...`·`scripts/affected_test.sh`·`scripts/install_test.sh`·판 일치). 릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.

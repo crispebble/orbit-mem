@@ -12,6 +12,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // forget forgets m as a person who asked for it.
@@ -27,6 +28,7 @@ func forget(t *testing.T, s *memory.Store, m memory.Memory) {
 // holds, and that the request after it (and after a resume) does not tell it again.
 func voidOnce(t *testing.T, s *memory.Store, m memory.Memory, why string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	cfg := config.Default()
 	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	void := voidOf(p.Text)
@@ -52,6 +54,7 @@ const recallPrompt = "codex exec를 백그라운드에서 돌렸더니 멈춰요
 // recalled starts session s1 and puts m in it by the work recall of recallPrompt alone (m is not in the bundle).
 func recalled(t *testing.T, s *memory.Store, m memory.Memory) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	cfg := config.Default()
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 	if b := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(b.MemoryIDs, m.ID) {

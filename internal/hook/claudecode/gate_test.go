@@ -12,6 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/hook"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // Stop 훅과 정리 에이전트 허용 훅(계획 T3). 입력은 실측한 Claude Code 2.1.340의 훅 입력 키 그대로다(measure-a: Stop 입력 칸,
@@ -92,6 +93,7 @@ func TestAllow_PreToolUse_허용_출력(t *testing.T) {
 // runner runs one hook of the adapter on a Service over db.
 func runHook(t *testing.T, db string, ev hook.Event, input string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	svc := host.New(host.Setup{DB: db, LoadConfig: func() (config.Config, error) { return config.Default(), nil }})
 	var out bytes.Buffer
 	hook.Runner{Service: svc}.Run(New(env(nil)), ev, []byte(input), &out)
@@ -101,6 +103,7 @@ func runHook(t *testing.T, db string, ev hook.Event, input string) string {
 
 func liveTicket(t *testing.T, db string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(db)
 	if err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // publicRun runs one recall path over the public set and gives its report, with the ids of the memory keys.
@@ -17,6 +18,7 @@ func publicRun(t *testing.T, name string) (bench.RunReport, *bench.Set, func(key
 // publicRunWith is publicRun with the factory itself, for a test that wraps a path.
 func publicRunWith(t *testing.T, f bench.Factory) (bench.RunReport, *bench.Set, func(key string) string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Read(publicSet)
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // injectedEvent records that ids were put into session (a host request key: "<session>" or "<session>/<agent>").
@@ -173,6 +175,7 @@ func TestLearnMaterial_4만_자를_넘으면_오래된_세션부터_덜어_내�
 
 // 재료(대화 발췌)는 응답으로만 나가고 DB 파일(WAL 포함)에는 쓰이지 않는다.
 func TestLearnMaterial_재료는_DB에_쓰지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {

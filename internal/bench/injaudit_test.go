@@ -8,6 +8,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 명세 2절·F-6: 기록된 주입 사건(inject.*)마다 그 시각에 이미 낡은 기억이 실렸는지 센다. 낡기 전 주입은 세지 않고, 낡은
@@ -15,6 +16,7 @@ import (
 // 세지 않는다. 지운 기억은 지운 시각(forgotten) 뒤의 주입이면 gone으로 세고, 그 전 주입은 그때 상태를 알 수 없어 따로
 // 센다(unknown). 원본 DB는 바뀌지 않는다.
 func TestAuditInjections_주입_시각에_낡은_기억을_센다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := memory.Open(path)

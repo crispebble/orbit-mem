@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // recallFixtures is the fixed recall-quality set (testdata/recall_fixtures.json).
@@ -43,6 +44,7 @@ type recallFixtures struct {
 // TestRecallFixtures runs the fixed set through the work recall with no model:
 // a change to recall that moves any answer shows up here.
 func TestRecallFixtures(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	b, err := os.ReadFile(filepath.Join("testdata", "recall_fixtures.json"))
 	if err != nil {
 		t.Fatal(err)

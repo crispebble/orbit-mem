@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // sessionsOf is the sessions memory id came up again in, from the table the confirmation counts (E-1).
@@ -34,6 +35,7 @@ const sessionSaveInput = `{"kind":"lesson","title":"codex exec는 stdin을 닫�
 // 「세션/agent」는 앞 세션으로 접힌다: 같은 세션의 하위 에이전트 둘이 날을 넘겨 저장해도 확정되지 않고,
 // 다른 세션이 다른 날 저장하면 확정된다.
 func TestCall_memory_save는_요청_세션을_다시_나온_기록에_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

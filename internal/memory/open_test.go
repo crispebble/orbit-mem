@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 읽기 열기(설계 10.2, ORBIT-23 G1): 읽기 op는 이전·사본 없이 열고, DB 판은 meta schema.version으로 맞춘다.
@@ -20,6 +21,7 @@ import (
 // orbit-mem (an older or a newer binary) would leave it.
 func rawDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path))
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +43,7 @@ func rawExec(t *testing.T, path, q string) {
 // fileShape is everything a migration would change: the schema objects, user_version and the meta rows.
 func fileShape(t *testing.T, path string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +72,7 @@ func metaVersion(t *testing.T, path string) string {
 // meta, user_version 3, no audit tables and no retros.session column.
 func legacyDB(t *testing.T, path string, titlesToKeep ...string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +146,7 @@ func TestOpenRead_파일이_없으면_만들지_않고_missing으로_알린다(t
 }
 
 func TestOpenRead_표_없는_파일은_empty이고_표를_만들지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite") // readOpens의 함수 값으로 연다: 검사가 따라가지 않는다
 	for _, o := range readOpens {
 		path := filepath.Join(t.TempDir(), "memory.db")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -162,6 +167,7 @@ func TestOpenRead_표_없는_파일은_empty이고_표를_만들지_않는다(t 
 }
 
 func TestOpenRead_최신_DB는_ok이고_meta가_없으면_user_version을_판으로_본다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -189,6 +195,7 @@ func TestOpenRead_최신_DB는_ok이고_meta가_없으면_user_version을_판으
 }
 
 func TestOpenReadOnly_쓰기를_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -219,6 +226,7 @@ func TestOpenReadOnly_쓰기를_거절한다(t *testing.T) {
 // 훅의 기한(4초) 안에서 끝나야 하므로, 읽기 op는 다른 프로세스의 쓰기를 기다리지 않고 읽고,
 // 표시·사건 같은 쓰기는 300ms만 기다리다 포기한다(실패하면 표시 없이 넘어간다).
 func TestOpenRead_다른_연결이_쓰기_잠금을_쥐어도_읽기는_되고_쓰기는_300ms쯤_기다리다_실패한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -273,6 +281,7 @@ func TestOpenRead_다른_연결이_쓰기_잠금을_쥐어도_읽기는_되고_�
 }
 
 func TestOpenRead_meta_판이_실행_파일보다_높으면_newer로_알리고_DB를_바꾸지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	newer := SchemaVersion + 1
 	for _, o := range readOpens {
 		home := t.TempDir()
@@ -299,6 +308,7 @@ func TestOpenRead_meta_판이_실행_파일보다_높으면_newer로_알리고_D
 }
 
 func TestOpen_DB가_실행_파일보다_새로우면_이전하지_않고_ErrSchemaNewer(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	w, err := Open(path)
@@ -326,6 +336,7 @@ func TestOpen_DB가_실행_파일보다_새로우면_이전하지_않고_ErrSche
 }
 
 func TestOpen_이전이_meta_판을_쓰고_올리기만_한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	want := strconv.Itoa(SchemaVersion)
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
@@ -360,6 +371,7 @@ func TestOpen_이전이_meta_판을_쓰고_올리기만_한다(t *testing.T) {
 // Open이 판을 본 뒤 이전 트랜잭션을 잡기 전에 새 실행 파일이 이전할 수 있다. 이전은 쓰기 잠금 안에서
 // 판을 다시 보고, 더 새로운 판을 낮추지 않는다.
 func TestMigrate_쓰기_잠금_안에서_더_새로운_판을_만나면_낮추지_않고_ErrSchemaNewer(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -381,6 +393,7 @@ func TestMigrate_쓰기_잠금_안에서_더_새로운_판을_만나면_낮추�
 // 옛 실행 파일(0.16 이하)은 열 때마다 user_version을 자기 판으로 다시 쓴다. 판의 정본은 meta라서,
 // 그 뒤에도 새 실행 파일이 매번 사본·이전을 하지 않는다.
 func TestNeedsSchemaChange_옛_실행_파일이_user_version을_되돌려도_meta_판이_맞으면_거짓(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	s, err := Open(path)

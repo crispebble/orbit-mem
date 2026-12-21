@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 type clock struct{ t time.Time }
@@ -16,6 +18,7 @@ func (c *clock) now() time.Time { return c.t }
 
 func newTestStore(t *testing.T) (*Store, *clock) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	c := &clock{t: time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)}
 	s, err := Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
@@ -151,6 +154,7 @@ func TestFind_범위와_종류와_상태로_거른다(t *testing.T) {
 }
 
 func TestOpen_권한은_본인만(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	s, err := Open(filepath.Join(dir, "sub", "memory.db"))
 	if err != nil {
@@ -209,6 +213,7 @@ func TestSnapshot_이름을_정한_사본은_순환에서_빠진다(t *testing.T
 }
 
 func TestSave_두_연결이_동시에_써도_잠금_오류가_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "m.db")
 	a, _ := Open(path)
 	b, _ := Open(path)
@@ -233,6 +238,7 @@ func TestSave_두_연결이_동시에_써도_잠금_오류가_없다(t *testing.
 }
 
 func TestOpen_경로에_특수문자가_있어도_연다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(filepath.Join(t.TempDir(), "a#b?c%d", "m.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +261,7 @@ func TestMaskSecrets(t *testing.T) {
 
 // 스키마 2(활동 표가 없던 때)의 DB를 열면 3으로 올라가고, 기억은 그대로이며 activity 표가 생긴다.
 func TestOpen_스키마_2를_3으로_올린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {

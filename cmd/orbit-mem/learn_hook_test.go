@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestCleanupAgentAllowed_호스트와_플러그인_버전으로_정한다(t *testing.T) {
@@ -36,6 +37,7 @@ func TestCleanupAgentAllowed_호스트와_플러그인_버전으로_정한다(t 
 // dueHome makes a home whose DB has five human sessions two hours old: the cleanup is due.
 func dueHome(t *testing.T) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	home(t)
 	s, err := openStore()
 	if err != nil {
@@ -56,6 +58,7 @@ func dueHome(t *testing.T) {
 
 func firstPrompt(t *testing.T, hostName, pluginVersion string) (out string, locks int) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	dueHome(t)
 	args := func(ev string) []string {
 		a := []string{"hook", ev, "--host", hostName}

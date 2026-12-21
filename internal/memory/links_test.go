@@ -4,6 +4,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func saved(t *testing.T, s *Store, title string) Memory {
@@ -121,6 +123,7 @@ func TestLinks_살아_있는_연결과_사건(t *testing.T) {
 
 // 끝 기준 10: 연결 표가 없던 옛 DB를 열면 표만 더해지고 기존 기억은 그대로다.
 func TestOpen_옛_DB에_연결_표만_더한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 스키마 7 이행(계획 · 묻지 않고 알아서 하는 기억 관리 D1, T1): 6 → 7은 열·표 추가뿐이고 채우기가 없다. 옛 발언 기록은
@@ -29,6 +31,7 @@ var schema7Tables = []string{"transcript_cursors", "confirm_waits", "learn_runs"
 // utterances.full_hash (nor the index on them), meta and user_version 6, with memories and recorded utterances.
 func v6DB(t *testing.T, path string) v6Fixture {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -380,6 +383,7 @@ func tableColumns(t *testing.T, db *sql.DB, table string) (cols []string, pk []s
 // D1이 정한 스키마 7의 모양(과 사용자가 더한 대화 기록 이어짐 두 칸)을 굳힌다: 새 DB와 6에서 올린 DB가 같아야 한다.
 // 칸을 바꾸려면 이 시험과 계획 D1을 함께 고친다.
 func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	want := map[string]struct{ cols, pk []string }{
 		"utterances": {[]string{"id TEXT", "host TEXT NOT NULL DEFAULT ''", "at INTEGER NOT NULL",
 			"session TEXT NOT NULL DEFAULT ''", "full_hash TEXT NOT NULL DEFAULT ''"}, []string{"id"}},
@@ -463,6 +467,7 @@ func assertLearnIndexes(t *testing.T, name string, db *sql.DB) {
 // 배우는 정리 칸을 붙이기 전 모양의 7 DB(T1이 만든 표, 새 칸·색인 없음)도 열리고, 있던 줄은 남는다. 기한 칸이 없던 때의 살아 있는
 // 줄은 아무도 쥐지 않은 표라 만료로 옮겨진다: 그런 줄이 둘이어도 살아 있는 하나 색인이 만들어진다.
 func TestOpen_보강_전_스키마7_DB도_열리고_있던_줄이_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
