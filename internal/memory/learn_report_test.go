@@ -307,8 +307,9 @@ func TestLearnReport_표_하나가_바꾸는_기억은_여러_호출을_합쳐_5
 	}
 }
 
-// 상한은 실제로 바뀐 기억만 센다: 적용 전에 거절된 항목은 자리를 쓰지 않고, 합침이 흡수 도중 멈추면 흡수하지 못한 몫을 돌려준다.
-func TestLearnReport_거절되거나_도중에_멈춘_합침은_바꾸지_못한_몫을_상한에서_돌려준다(t *testing.T) {
+// 상한은 실제로 바뀐 기억만 센다: 적용 전에 거절된 항목은 자리를 쓰지 않는다. 되돌린 흡수가 든 합침은 항목 전체가 건너뛰어지고
+// (항목 하나는 SAVEPOINT 하나라 반쯤 적용되지 않는다, 계획 P-9) 몫을 쓰지 않는다.
+func TestLearnReport_거절되거나_되돌린_흡수가_든_합침은_몫을_쓰지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	user, _ := mustSave(t, s, userSays(KindRule, "배포 창은 금요일 오후다", ""))
 	if p, _ := s.Protected(user.ID); !p {
@@ -325,17 +326,20 @@ func TestLearnReport_거절되거나_도중에_멈춘_합침은_바꾸지_못한
 	if _, err := s.RevertChange(rs[1].LedgerIDs[0], Who{}, "틀린 합침"); err != nil {
 		t.Fatal(err)
 	}
-	// 되돌린 대체는 자동 변경이 다시 하지 않는다: ids[2]를 흡수한 뒤 ids[1]에서 멈춘다.
+	// 되돌린 대체는 정리가 다시 하지 않는다: ids[1]이 든 합침은 ids[2]까지 통째로 건너뛴다.
 	rs = report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{ids[2], ids[1]}})
-	if !rs[0].Applied || rs[0].Reason != LearnRejectSkipped || len(rs[0].LedgerIDs) != 1 {
-		t.Fatalf("도중에 멈춘 합침: %+v", rs[0])
+	if rs[0].Applied || rs[0].Reason != LearnRejectSkipped || len(rs[0].LedgerIDs) != 0 {
+		t.Fatalf("되돌린 흡수가 든 합침: %+v", rs[0])
+	}
+	if stateOf(t, s, ids[2]).State != StateCurrent {
+		t.Fatal("건너뛴 합침이 반쯤 적용됐다")
 	}
 	var changed int
 	if err := s.DB().QueryRow(`SELECT COALESCE(json_extract(counts,'$.'||?),0) FROM learn_runs WHERE id=?`, LearnCountChanged, tk.RunID).Scan(&changed); err != nil {
 		t.Fatal(err)
 	}
-	if changed != 2 { // 처음 합침 1(되돌림은 사람의 일이라 돌려주지 않는다) + 도중에 멈춘 합침 1
-		t.Fatalf("센 기억 변경 %d, 2여야 한다", changed)
+	if changed != 1 { // 처음 합침 1(되돌림은 사람의 일이라 돌려주지 않는다), 건너뛴 합침 0
+		t.Fatalf("센 기억 변경 %d, 1이어야 한다", changed)
 	}
 }
 
@@ -390,8 +394,8 @@ func TestLearnReport_동시에_보내도_바꾸는_기억은_50개를_넘지_않
 	}
 }
 
-// 합침·낡음·주제·연결은 자동 변경으로 원장에 남고, 사람이 audit revert(RevertChange)로 되돌린다.
-func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되돌려진다(t *testing.T) {
+// 합침·낡음·주제·연결은 보고 한 번의 원장 한 줄(정리 통로, automation)에 남고, 사람이 audit revert(RevertChange)로 통째로 되돌린다.
+func TestLearnReport_기억_변경은_정리_통로의_한_줄로_남고_사람이_통째로_되돌린다(t *testing.T) {
 	s, _ := newTestStore(t)
 	keep, _ := mustSave(t, s, aiLearns(KindLesson, "배포 전에는 드라이런을 먼저 돌린다", ""))
 	absorb, _ := mustSave(t, s, aiLearns(KindLesson, "배포 전에 드라이런을 먼저 돌려야 한다", ""))
@@ -422,16 +426,17 @@ func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되�
 	if m := stateOf(t, s, bare.ID); m.Topic != "test-env" || len(m.Links) != 1 {
 		t.Fatalf("topic/link %+v", m)
 	}
+	change := rs[0].LedgerIDs[0]
 	for _, r := range rs[:4] {
-		e, err := s.LedgerEntry(r.LedgerIDs[0])
-		if err != nil || !s.isAuto(e) {
-			t.Fatalf("ledger %s auto=%v %v", r.LedgerIDs[0], s.isAuto(e), err)
+		if r.LedgerIDs[0] != change {
+			t.Fatalf("item %d의 변경 %v, 보고 한 번은 변경 하나다", r.Index, r.LedgerIDs)
 		}
 	}
-	for i := 3; i >= 0; i-- { // 나중 변경부터 되돌린다
-		if _, err := s.RevertChange(rs[i].LedgerIDs[0], Who{}, "틀린 정리"); err != nil {
-			t.Fatalf("revert item %d: %v", i, err)
-		}
+	if e, err := s.LedgerEntry(change); err != nil || e.Actor != ActorAutomation || e.Channel != ChannelLearnReport {
+		t.Fatalf("ledger %s %+v %v", change, e, err)
+	}
+	if _, err := s.RevertChange(change, Who{}, "틀린 정리"); err != nil {
+		t.Fatalf("revert report: %v", err)
 	}
 	if m := stateOf(t, s, absorb.ID); m.State != StateCurrent || m.SupersededBy != "" {
 		t.Fatalf("absorbed after revert %+v", m)
@@ -445,29 +450,6 @@ func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되�
 	res, _ := s.LearnDone(tk.Ticket)
 	if res.Counts[LearnMerge] != 1 || res.Counts[LearnStale] != 1 || res.Counts[LearnTopic] != 1 || res.Counts[LearnLink] != 1 || res.Counts[LearnCountRejected] != 1 {
 		t.Fatalf("counts %v", res.Counts)
-	}
-}
-
-// 회귀: 효과 원장이 해롭다고 판정한 정리 변경은 하루 정리(RevertHarmfulAuto)가 다른 자동 변경처럼 되돌리고 그 되돌림도 원장에 남긴다.
-func TestLearnReport_해롭다고_판정된_정리_변경은_하루_정리가_되돌리고_원장에_남긴다(t *testing.T) {
-	s, _ := newTestStore(t)
-	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 옛 주소다", ""))
-	tk, _ := materialRun(t, s, LearnOptions{})
-	rs := report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: m.ID})
-	wantResult(t, rs[0], true, "")
-	if _, err := s.DB().Exec(`UPDATE ledger SET verdict=? WHERE id=?`, VerdictHarmful, rs[0].LedgerIDs[0]); err != nil {
-		t.Fatal(err)
-	}
-	reverts, err := s.RevertHarmfulAuto()
-	if err != nil || len(reverts) != 1 || reverts[0].Error != "" || reverts[0].RevertID == "" {
-		t.Fatalf("reverts %+v %v", reverts, err)
-	}
-	if got := stateOf(t, s, m.ID); got.State != StateCurrent {
-		t.Fatalf("state after the tidy %s", got.State)
-	}
-	e, err := s.LedgerEntry(reverts[0].RevertID)
-	if err != nil || e.RevertOf != rs[0].LedgerIDs[0] || !s.isAuto(e) {
-		t.Fatalf("revert line %+v %v", e, err)
 	}
 }
 

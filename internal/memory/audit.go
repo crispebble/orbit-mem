@@ -579,8 +579,11 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		limit = 100
 	}
 	from := s.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
-	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, p.title, p.payload FROM ledger l JOIN proposals p ON p.id=l.proposal_id
-		WHERE p.status=? AND l.at>=? ORDER BY l.at DESC, l.rowid DESC LIMIT ?`, StatusAuto, from, limit)
+	// 자동 변경: 자동 제안(스키마 8 전)과, 제안 없이 남은 원장 줄(recordChangeTx) 가운데 사람이 아닌 쪽이 한 변경.
+	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, COALESCE(p.title, ''), COALESCE(p.payload, '{}') FROM ledger l
+		LEFT JOIN proposals p ON p.id=l.proposal_id
+		WHERE (p.status=? OR (l.proposal_id IS NULL AND l.actor<>'' AND l.actor<>?)) AND l.at>=? ORDER BY l.at DESC, l.rowid DESC LIMIT ?`,
+		StatusAuto, ActorUser, from, limit)
 	if err != nil {
 		return a, err
 	}
@@ -593,6 +596,13 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		}
 		var pl Payload
 		_ = json.Unmarshal([]byte(payload), &pl)
+		if pl.Actor == "" {
+			pl.Actor = e.Actor
+		}
+		if title == "" { // 제안 없는 줄: 종류와 까닭의 첫 줄
+			first, _, _ := strings.Cut(strings.TrimSpace(e.Basis), "\n")
+			title = strings.TrimSpace(e.ProposalKind + " " + ClipRunes(first, 120))
+		}
 		a.Changes = append(a.Changes, AuditChange{LedgerID: e.ID, ProposalID: e.ProposalID, Kind: e.ProposalKind, Title: title,
 			Evidence: pl.Evidence, Actor: pl.Actor, At: e.At, Targets: e.Targets, Change: ClipRunes(e.Change, 2000), Verdict: e.Verdict,
 			RevertedBy: e.RevertedBy, RevertOf: e.RevertOf})

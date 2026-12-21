@@ -170,7 +170,8 @@ func (o Options) who(quote, ref string) memory.Who {
 	if actor == "" {
 		actor = memory.ActorAI
 	}
-	return memory.Who{Actor: actor, UserQuote: quote, Ref: ref}
+	// 세션·호스트는 원장 줄에 남아 세션 되돌리기(RevertSession)가 그 세션의 변경을 찾는다.
+	return memory.Who{Actor: actor, UserQuote: quote, Ref: ref, Session: o.Session, Host: o.Host}
 }
 
 // maxAIReviewDays is the longest review cadence a save that is neither the person's nor the user's words may give.
@@ -1154,6 +1155,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	var m memory.Memory
 	var err error
 	var warns []string
+	var urep memory.UpdateReport
 	if err := h.checkLinks(in.ID, linkIDs(in.Link)...); err != nil {
 		r, _ := toolError(err)
 		return r, MemoryOut{}, nil
@@ -1229,7 +1231,6 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if state != "" {
 			u.State = &state
 		}
-		var urep memory.UpdateReport
 		m, urep, err = h.s.UpdateWith(u)
 		warns = append(warns, unpinnedWarning(urep.Unpinned)...)
 	case "reviewed":
@@ -1263,17 +1264,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 orbit-mem audit revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
-	// 적용 대상 옮기기는 원장에 한 줄을 남긴다(S4 명세 1.1): 감사 목록에 보이고 audit revert로 되돌린다.
-	if moved {
-		reason := strings.TrimSpace(in.Reason)
-		if reason == "" {
-			reason = "memory_update로 적용 대상 옮김"
-		}
-		if lid, lerr := h.s.RecordEdit(before, fmt.Sprintf("적용 대상 옮김: %s → %s", place.AppliesTo(before.Scope), place.AppliesTo(m.Scope)), reason, who); lerr != nil {
-			warns = append(warns, "원장 기록 실패: "+lerr.Error())
-		} else {
-			warns = append(warns, "원장 "+lid+"에 남김(되돌리기: orbit-mem audit revert "+lid+")")
-		}
+	// 적용 대상 옮기기는 고침과 같은 트랜잭션의 원장 줄에 남았다(UpdateWith): 감사 목록에 보이고 audit revert로 되돌린다.
+	if moved && urep.ChangeID != "" {
+		warns = append(warns, "원장 "+urep.ChangeID+"에 남김(되돌리기: orbit-mem audit revert "+urep.ChangeID+")")
 	}
 	return nil, MemoryOut{Memory: m, Warnings: warns}, nil
 }

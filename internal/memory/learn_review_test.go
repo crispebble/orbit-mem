@@ -106,11 +106,12 @@ func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받�
 	for _, sid := range ids[:3] {
 		items = append(items, LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: user.ID, Verdict: UsageFollowed, Verified: true})
 	}
+	lines := countRows(t, s, "ledger")
 	for _, r := range report(t, s, tk, LearnOptions{}, items...) {
 		wantResult(t, r, true, "")
 	}
-	if n := countRows(t, s, "ledger"); n != 0 {
-		t.Fatalf("ledger lines %d", n)
+	if n := countRows(t, s, "ledger"); n != lines {
+		t.Fatalf("ledger lines %d → %d", lines, n)
 	}
 	got := stateOf(t, s, user.ID)
 	if got.State != StateCurrent || got.Version != user.Version {

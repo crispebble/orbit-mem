@@ -86,7 +86,7 @@ func (s *Store) DrainPendingWith(o DrainOptions) (DrainResult, error) {
 			ids = nil
 		}
 		out, err := s.SubmitChange(ProposalInput{Kind: p.Kind, Title: p.Title, Body: originalBody(p), MemoryIDs: ids,
-			Payload: p.Payload, RetroID: p.RetroID}, Who{Actor: ActorAutomation})
+			Payload: p.Payload, RetroID: p.RetroID}, Who{Actor: ActorAutomation, Channel: ChannelCLI}) // 사람이 부른 대기열 정리 명령이 자동화의 제안을 적용한다
 		switch {
 		case err == nil && out.Applied:
 			it.Status, it.AppliedAs, it.LedgerID = StatusSettled, out.Proposal.ID, out.LedgerID

@@ -181,7 +181,7 @@ func TestDecideLink_이미_이어짐(t *testing.T) {
 	if res.Proposal.Status != StatusSettled || res.LedgerID != "" || res.Link != "" {
 		t.Errorf("결과: %+v", res)
 	}
-	if ledger, _ := s.Ledger(LedgerFilter{}); len(ledger) != 0 {
+	if ledger := proposalLines(t, s); len(ledger) != 0 {
 		t.Errorf("원장 줄: %+v", ledger)
 	}
 }

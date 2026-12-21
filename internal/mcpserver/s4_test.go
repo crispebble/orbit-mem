@@ -36,9 +36,10 @@ func TestS4_적용_대상_옮기기는_원장에_남고_되돌리면_핵심도_�
 		t.Fatal(err)
 	}
 	var line memory.LedgerEntry
-	for _, l := range lines {
-		if len(l.Targets) == 1 && l.Targets[0] == rule.ID {
+	for _, l := range lines { // 최신부터: 옮긴 고침의 줄(저장·pin 줄보다 뒤)
+		if len(l.Targets) == 1 && l.Targets[0] == rule.ID && l.ProposalKind == memory.ChangeUpdate {
 			line = l
+			break
 		}
 	}
 	if line.ID == "" || !strings.Contains(line.Change, "적용 대상") && !strings.Contains(line.Change, "범위") {
@@ -73,13 +74,13 @@ func TestS4_사용자_말_없는_AI의_옮기기는_감사_목록에_자동_변�
 	if !found {
 		t.Fatalf("move not in the audit list: %+v", a.Changes)
 	}
-	// 옮기지 않은 고치기(제목만)는 예전처럼 원장에 남지 않는다.
+	// 옮기지 않은 고치기(제목만)도 원장 한 줄이다(명세 · orbit-mem 2판 AC-17: 모든 기억 변경).
 	n := len(mustLedger(t, s))
 	if res := call(t, cs, "memory_update", map[string]any{"id": m.ID, "title": "빌드는 make로만 한다"}, nil); res.IsError {
 		t.Fatal(text(res))
 	}
-	if len(mustLedger(t, s)) != n {
-		t.Fatal("title edit wrote a ledger line")
+	if got := len(mustLedger(t, s)); got != n+1 {
+		t.Fatalf("title edit wrote %d ledger lines, want 1", got-n)
 	}
 }
 

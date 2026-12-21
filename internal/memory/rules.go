@@ -34,6 +34,13 @@ type Who struct {
 	Channel   string
 	UserQuote string // 사용자 말 그대로. 주면 바꾼 기억에 사용자 말 출처로 남는다
 	Ref       string // 그 말의 위치(호스트:세션 id 같은 것)
+	// Session and Host are where the writer works (the host's session id and the host's name): the ledger line
+	// of the change keeps them, and a session revert finds the changes by Session (RevertSession).
+	Session string
+	Host    string
+	// byCaller says the caller keeps the ledger line of the write itself (a proposal's approval writes one line
+	// for all the writes it makes): the write then records no line of its own (finishChangeTx).
+	byCaller bool
 }
 
 func (w Who) actor() string {

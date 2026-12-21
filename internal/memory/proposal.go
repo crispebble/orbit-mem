@@ -410,8 +410,10 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 		if err := s.finish(&p, StatusApproved, in.Note); err != nil {
 			return res, err
 		}
-		if res.LedgerID, err = s.recordLedger(p, before, res); err != nil {
-			return res, i18n.Errorf("memory.err.ledger_write", err)
+		if p.Kind != ProposalRevert { // 되돌리기는 제 줄을 이미 남겼다
+			if res.LedgerID, err = s.recordLedger(p, before, res); err != nil {
+				return res, i18n.Errorf("memory.err.ledger_write", err)
+			}
 		}
 	default:
 		return res, i18n.Errorf("memory.err.decision_is", ErrInvalid)
@@ -456,15 +458,16 @@ func (s *Store) finish(p *Proposal, status, note string) error {
 }
 
 func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
+	// 적용하는 쓰기는 결정한 쪽의 통로로 읽힌다(쓰기 정책 표, 계획 T3 「T2b에서 넘어온 것」). 원장 줄은 제안 승인이 한 줄로
+	// 남기므로(recordLedger) 안쪽 쓰기는 따로 줄을 남기지 않는다.
+	w := in.Who
+	w.byCaller = true
 	switch p.Kind {
 	case ProposalConfirm:
 		for _, id := range p.MemoryIDs {
 			confirmed := StateCurrent
-			u := UpdateInput{ID: id, State: &confirmed, Reason: "제안 승인 " + p.ID, Action: "confirm"}
-			if in.Who.quote() != "" {
-				// 사용자 말로 승인했으면 그 말로 확정한다: 어긋남 쌍이 사용자가 고른 쪽으로 한 번에 풀린다(settleConflictsAfterQuote).
-				u.Who = in.Who
-			}
+			// 사용자 말로 승인했으면 그 말로 확정한다: 어긋남 쌍이 사용자가 고른 쪽으로 한 번에 풀린다(settleConflictsAfterQuote).
+			u := UpdateInput{ID: id, State: &confirmed, Reason: "제안 승인 " + p.ID, Action: "confirm", Who: w}
 			if p.Status == StatusAuto {
 				// 자동 확정은 현재값일 때만: 그사이 대체되거나 치워졌으면 되살리지 않는다.
 				u.ExpectState, u.Reason = StateCurrent, "자동 확정 "+p.ID+": "+p.Payload.Evidence
@@ -479,7 +482,8 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 	case ProposalStale:
 		for _, id := range p.MemoryIDs {
-			if _, err := s.SetState(id, StateRemoved, "제안 승인 "+p.ID+": "+p.Title); err != nil {
+			removed := StateRemoved
+			if _, err := s.Update(UpdateInput{ID: id, State: &removed, Reason: "제안 승인 " + p.ID + ": " + p.Title, Action: StateRemoved, Who: w}); err != nil {
 				return err
 			}
 			res.Changed = append(res.Changed, id)
@@ -487,7 +491,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	case ProposalReclassify:
 		for _, id := range p.MemoryIDs {
 			k := p.Payload.Kind
-			if _, err := s.Update(UpdateInput{ID: id, Kind: &k, Title: in.Title, Body: in.Body, Reason: "재분류 " + p.ID, Action: "reclassify"}); err != nil {
+			if _, err := s.Update(UpdateInput{ID: id, Kind: &k, Title: in.Title, Body: in.Body, Reason: "재분류 " + p.ID, Action: "reclassify", Who: w}); err != nil {
 				return err
 			}
 			res.Changed = append(res.Changed, id)
@@ -534,14 +538,14 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 			return err
 		}
 		m, err := s.Save(SaveInput{Kind: kind, Title: title, Body: body, Tags: tags, Aliases: aliases, Scope: scope, State: state,
-			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}})
+			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}, Who: w})
 		if err != nil {
 			return err
 		}
 		if slices.Contains(p.MemoryIDs, m.ID) {
 			// 합친 제목이 합치는 기억 하나의 제목과 같으면 Save는 그 기억을 돌려준다. 새로 만들지 않고 그 기억에
 			// 합친 본문·태그를 새 판으로 쌓는다(옛 판은 원장으로 되돌린다).
-			u := UpdateInput{ID: m.ID, Reason: "합침 " + p.ID, Action: "merge"}
+			u := UpdateInput{ID: m.ID, Reason: "합침 " + p.ID, Action: "merge", Who: w}
 			if strings.TrimSpace(body) != "" { // 합친 본문이 없으면 지금 본문을 지우지 않는다
 				u.Body = &body
 			}
@@ -575,7 +579,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 			}
 		}
 		if m.State != state {
-			if m, err = s.SetState(m.ID, state, "제안 승인 "+p.ID); err != nil {
+			if m, err = s.Update(UpdateInput{ID: m.ID, State: &state, Reason: "제안 승인 " + p.ID, Action: state, Who: w}); err != nil {
 				return err
 			}
 		}
@@ -583,7 +587,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 			if id == m.ID {
 				continue
 			}
-			if _, err := s.Supersede(id, m.ID, "합침 "+p.ID); err != nil {
+			if _, err := s.SupersedeAs(id, m.ID, "합침 "+p.ID, w); err != nil {
 				return err
 			}
 			res.Changed = append(res.Changed, id)
@@ -595,7 +599,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 		next := editedMemory(m, p.Payload, in.Title, in.Body)
 		// 고치는 것만 넘긴다: 자리·주제만 옮기는 고치기(이전 계획)는 제목 검사·태그 정리를 거치지 않는다(S4 검토 A7).
-		u := UpdateInput{ID: m.ID, Reason: "제안 승인 " + p.ID, Action: "edit"}
+		u := UpdateInput{ID: m.ID, Reason: "제안 승인 " + p.ID, Action: "edit", Who: w}
 		if p.Payload.Title != "" || given(in.Title) {
 			u.Title = &next.Title
 		}
@@ -616,7 +620,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 		res.Changed = append(res.Changed, m.ID)
 	case ProposalSupersede:
-		if _, err := s.Supersede(p.MemoryIDs[0], p.MemoryIDs[1], "대체 "+p.ID+": "+p.Title); err != nil {
+		if _, err := s.SupersedeAs(p.MemoryIDs[0], p.MemoryIDs[1], "대체 "+p.ID+": "+p.Title, w); err != nil {
 			return err
 		}
 		res.Changed = append(res.Changed, p.MemoryIDs[0])
@@ -624,7 +628,16 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if given(in.Title) || given(in.Body) {
 			return i18n.Errorf("memory.err.revert_no_edit", ErrInvalid)
 		}
-		return s.revert(p, res)
+		// 옛 되돌림 제안(스키마 8 전에 대기에 남은 것)도 새 되돌리기로 한다: 되돌리기가 제 원장 줄을 남긴다.
+		r, err := s.revertChange(p.Payload.LedgerID, in.Who, p.Body)
+		if err != nil {
+			return err
+		}
+		res.Changed, res.LedgerID = r.Changed, r.ChangeID
+		if len(r.Unlinked) > 0 {
+			res.Link = r.Unlinked[0]
+		}
+		return nil
 	case ProposalLink:
 		if given(in.Title) || given(in.Body) {
 			return i18n.Errorf("memory.err.link_no_edit", ErrInvalid)

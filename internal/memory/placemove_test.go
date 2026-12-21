@@ -56,7 +56,7 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 	}
 	seen := 0
 	for _, c := range a.Changes {
-		if c.Kind == ProposalEdit {
+		if c.Kind == ChangeMapMove {
 			seen++
 		}
 	}

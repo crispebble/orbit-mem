@@ -51,7 +51,8 @@ func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으�
 		t.Fatalf("revert original %+v", m)
 	}
 	for _, id := range rep.Applied[0].Parts {
-		if mustGet(t, s, id).State != StateRemoved {
+		// 원본을 대체한 조각은 원본에 다시 대체되고(명세 10절 「대체는 새 기억이 superseded로」), 나머지 조각은 치운다.
+		if mustGet(t, s, id).State == StateCurrent {
 			t.Fatalf("revert part %s still live", id)
 		}
 	}

@@ -211,10 +211,10 @@ type ReviewResult struct {
 	Expired int `json:"expired"` // 날이 지난 휘발 기억을 낡음으로 바꿈
 }
 
-// ReviewDue settles the lifecycle: an expired volatile memory is marked stale
-// as an automatic change (in the ledger), the user's words included. A memory
-// past its review date gets no proposal; recall marks it 「재검토 후보」 and the
-// AI checks it with the user while working (설계 · orbit-mem 2판 18.3).
+// ReviewDue settles the lifecycle: an expired volatile memory is removed by the daily tidy (ChannelDaily, one
+// ledger line each, kind ChangeExpire), the user's words included (명세 · orbit-mem 2판 10절 「만료되면 removed」). A
+// memory past its review date gets no proposal; recall marks it 「재검토 후보」 and the AI checks it with the user
+// while working (설계 · orbit-mem 2판 18.3).
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
 	live, err := s.List(StateCurrent)
@@ -227,14 +227,14 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 		if m.Freshness(now) != FreshExpired {
 			continue
 		}
-		out, err := s.SubmitChange(ProposalInput{Kind: ProposalStale, Title: "휘발 기억의 날이 지남: " + m.Title,
-			Body: fmt.Sprintf("휘발 기억(%s)이 %s에 끝났습니다.", m.ID, Day(time.UnixMilli(m.ExpiresAt))), MemoryIDs: []string{m.ID}},
-			Who{Actor: ActorAutomation})
+		removed := StateRemoved
+		_, err := s.Update(UpdateInput{ID: m.ID, State: &removed, Action: StateRemoved, ExpectState: StateCurrent,
+			Reason: fmt.Sprintf("휘발 기억의 날이 지남: %s에 끝났습니다.", Day(time.UnixMilli(m.ExpiresAt))),
+			Who:    Who{Actor: ActorAutomation, Channel: ChannelDaily}, changeKind: ChangeExpire})
 		switch {
-		case err == nil && out.Applied:
+		case err == nil:
 			res.Expired++
-		case err == nil: // 적용되지 않은 까닭이 있으면(자동 변경 규칙이 건너뜀) 다음 날 다시 본다
-		case !errors.Is(err, ErrDuplicateProposal) && !errors.Is(err, ErrAutoSkip):
+		case !errors.Is(err, ErrAutoSkip): // 그사이 다른 쪽이 바꿨으면 할 일이 없다
 			errs = append(errs, err)
 		}
 	}
@@ -268,7 +268,12 @@ func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 	if w.actor() != ActorUser {
 		reason += " (" + w.actor() + ")"
 	}
+	cs := beginChange(tx)
+	defer cs.close(tx)
 	if err := writeTx(tx, m, "reviewed", reason, now); err != nil {
+		return m, err
+	}
+	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w); err != nil {
 		return m, err
 	}
 	if err := tx.Commit(); err != nil {

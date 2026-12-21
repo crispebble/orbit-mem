@@ -105,6 +105,24 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 		return Link{}, false, err
 	}
 	defer tx.Rollback()
+	l, created, err := linkTx(tx, in, s.nowMs())
+	if err != nil || !created {
+		return l, created, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Link{}, false, err
+	}
+	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
+	return l, true, nil
+}
+
+// linkTx makes the link of in (checked by Link) in tx, at now, unless the two memories are linked already (then it
+// gives that link and false). In a transaction that collects a change (beginChange) the link is kept as made by it,
+// so undoing the change removes it (revert.go).
+func linkTx(tx *sql.Tx, in LinkInput, now int64) (Link, bool, error) {
+	if in.Kind == "" {
+		in.Kind = LinkRelated
+	}
 	for _, id := range []string{in.From, in.To} {
 		if _, err := getTx(tx, id); err != nil {
 			return Link{}, false, err
@@ -119,15 +137,15 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 		return Link{}, false, err
 	}
 	l = Link{ID: NewID("l-"), A: a, B: b, Kind: in.Kind, Note: ClipRunes(MaskSecrets(in.Note), 300), Origin: in.Origin,
-		OriginRef: in.OriginRef, CreatedAt: s.nowMs()}
+		OriginRef: in.OriginRef, CreatedAt: now}
 	if _, err := tx.Exec(`INSERT INTO memory_links(`+linkCols+`) VALUES(?,?,?,?,?,?,?,?)`,
 		l.ID, l.A, l.B, l.Kind, l.Note, l.Origin, l.OriginRef, l.CreatedAt); err != nil {
 		return Link{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Link{}, false, err
+	if cs := changeOf(tx); cs != nil {
+		cs.links = append(cs.links, l.ID)
+		cs.linkEnds = append(cs.linkEnds, l.A, l.B)
 	}
-	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
 	return l, true, nil
 }
 

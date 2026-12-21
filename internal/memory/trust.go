@@ -153,12 +153,17 @@ func insertSourceTx(ex execQuerier, srcID, memoryID string, src Source, at int64
 	return err
 }
 
+// insertSourceRowTx writes one source row. In a transaction that collects a change (beginChange) the source is
+// kept as attached by it, so undoing the change takes it off again (revert.go).
 func insertSourceRowTx(ex execQuerier, srcID, memoryID string, src Source, at int64) error {
 	trust := storedTrust(src)
 	if trust != "" {
 		_, err := ex.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at,trust) VALUES(?,?,?,?,?,?,?,?)`,
 			srcID, memoryID, src.Kind, src.Ref, src.Excerpt, src.Hash, at, trust)
 		if !noTrustColumn(err) {
+			if err == nil {
+				noteSource(ex, srcID, memoryID)
+			}
 			return err
 		}
 		if Untrusted(trust) {
@@ -167,6 +172,9 @@ func insertSourceRowTx(ex execQuerier, srcID, memoryID string, src Source, at in
 	}
 	_, err := ex.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at) VALUES(?,?,?,?,?,?,?)`,
 		srcID, memoryID, src.Kind, src.Ref, src.Excerpt, src.Hash, at)
+	if err == nil {
+		noteSource(ex, srcID, memoryID)
+	}
 	return err
 }
 

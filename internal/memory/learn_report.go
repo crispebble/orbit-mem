@@ -2,15 +2,17 @@ package memory
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
 
 // 배우는 정리의 결과 적용(계획 T6, D7). 항목 검증(사용자 말 보호·표 하나당 상한·멱등)은 이 파일의 LearnReport 한 곳에서만
-// 한다. 기억을 바꾸는 항목(합침·낡음·주제·연결)은 AutoApply를 거쳐 자동 변경으로 원장에 남고 `audit revert`(RevertChange)로
-// 되돌린다. 사용자 말을 담은 기억은 정리가 바꾸지 않는다(learnTargets, Store.Protected). 교정·판정은 기억을 바꾸지 않는
+// 한다. 기억을 바꾸는 항목(합침·낡음·주제·연결)은 보고 한 번이 변경 하나다: 한 트랜잭션에 항목마다 SAVEPOINT를 두고 원장 한
+// 줄로 남아 Revert로 통째로 되돌린다(계획 P-9). 사용자 말을 담은 기억은 정리가 바꾸지 않는다(learnTargets, Store.Protected). 교정·판정은 기억을 바꾸지 않는
 // 사건(correction·memory.used)이라 보호 대상이 아니다: 사용자 규칙을 따랐는지·어겼는지가 바로 그 판정이다.
 // 정리가 사용자에게 무엇을 묻는 길은 없다.
 
@@ -103,17 +105,18 @@ type LearnReportResult struct {
 	Items []LearnItemResult `json:"items"`
 }
 
-// LearnReport checks and applies the cleanup agent's result items for ticket, each on its own. An item takes
-// one of the run's LearnMaxItems places before it is checked, whatever comes of it, across all calls with the
-// ticket (concurrent ones too). It is rejected when it is invalid, targets a memory holding the user's words
-// (a merge's kept and absorbed memories, a link's two ends), judges a memory not injected into that session or
-// judges a pinned memory irrelevant, was counted
-// before (a correction or a judgment of the same session, kind, target and quote, under any ticket), or would take
-// the run's memory changes past LearnMaxChangedMemories (the whole item; the items applied before it stay). A
-// correction and a judgment are kept as events; a merge (one memory kept, the others superseded by it), stale,
-// topic and link are automatic changes in the ledger. Each applied or rejected item adds to the run's counts.
-// Only a live ticket's items are taken (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished); the time running
-// out midway rejects the rest as expired.
+// LearnReport checks and applies the cleanup agent's result items for ticket. An item takes one of the run's
+// LearnMaxItems places before it is checked, whatever comes of it, across all calls with the ticket (concurrent
+// ones too). It is rejected when it is invalid, targets a memory holding the user's words (a merge's kept and
+// absorbed memories, a link's two ends), judges a memory not injected into that session or judges a pinned memory
+// irrelevant, was counted before (a correction or a judgment of the same session, kind, target and quote, under any
+// ticket), was reverted before (the same memory change of an earlier report), or would take the run's memory changes
+// past LearnMaxChangedMemories. A correction and a judgment are kept as events. The items that change memories
+// (merge, stale, topic, link) are one change: one transaction with a SAVEPOINT per item, so an item that fails is
+// rolled back alone (its reserved changes too) and the rest land as one ledger line of the cleanup's channel
+// (ChannelLearnReport), which a revert undoes whole (명세 · orbit-mem 2판 AC-12, 계획 P-9). Each applied or rejected
+// item adds to the run's counts. Only a live ticket's items are taken (ErrLearnTicket, ErrLearnExpired,
+// ErrLearnFinished); the time running out midway rejects the rest as expired.
 func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (LearnReportResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -132,27 +135,40 @@ func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (L
 		return LearnReportResult{}, err
 	}
 	out := LearnReportResult{Items: make([]LearnItemResult, 0, len(items))}
+	var batch []int // 기억을 바꾸는 항목: 한 트랜잭션에서 한 변경으로
 	for i, it := range items {
 		res := LearnItemResult{Index: i, Kind: it.Kind}
 		if reason, err := s.learnTakePlace(r.id); err != nil {
 			return out, err
 		} else if reason != "" {
 			res.Reason = reason
+		} else if learnChangesMemory(it.Kind) {
+			batch = append(batch, i)
 		} else {
-			res.LedgerIDs, res.Reason = s.learnApply(r.id, it, o)
-			res.Applied = len(res.LedgerIDs) > 0 || res.Reason == ""
+			_, res.Reason = s.learnApply(r.id, it, o)
+			res.Applied = res.Reason == ""
 		}
+		out.Items = append(out.Items, res)
+	}
+	if err := s.learnApplyChange(r.id, items, batch, out.Items); err != nil {
+		return out, err
+	}
+	for i, res := range out.Items {
 		key := LearnCountRejected
 		if res.Applied {
-			key = it.Kind
+			key = items[i].Kind
 		}
 		if _, err := s.db.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.'||?, COALESCE(json_extract(counts, '$.'||?),0)+1) WHERE id=?`,
 			key, key, r.id); err != nil {
 			return out, err
 		}
-		out.Items = append(out.Items, res)
 	}
 	return out, nil
+}
+
+// learnChangesMemory says whether an item of kind changes memories (and so goes into the report's one change).
+func learnChangesMemory(kind string) bool {
+	return kind == LearnMerge || kind == LearnStale || kind == LearnTopic || kind == LearnLink
 }
 
 // learnTakePlace takes one of the run's item places in one statement, so concurrent callers never take more
@@ -176,101 +192,243 @@ func (s *Store) learnTakePlace(runID string) (string, error) {
 	return LearnRejectExpired, nil
 }
 
-// learnApply checks and applies one item that holds a place. It gives the ledger lines of a memory change
-// and the reject reason ("" when applied).
+// learnApply checks and keeps one item that changes no memory (a correction, a judgment) and gives the reject
+// reason ("" when kept). The items that change memories go through learnApplyChange.
 func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string, string) {
 	switch it.Kind {
 	case LearnCorrection:
 		return nil, s.learnCorrection(runID, it, o)
 	case LearnJudgment:
 		return nil, s.learnJudgment(runID, it, o)
-	case LearnMerge:
-		if it.MemoryID == "" || len(it.Absorb) == 0 || len(it.Absorb) > learnMaxAbsorb || slices.Contains(it.Absorb, it.MemoryID) ||
-			len(uniq(it.Absorb)) != len(it.Absorb) {
-			return nil, LearnRejectInvalid
-		}
-		if reason := s.learnTargets(append([]string{it.MemoryID}, it.Absorb...)...); reason != "" {
-			return nil, reason
-		}
-		if reason := s.learnReserveChanges(runID, len(it.Absorb)); reason != "" {
-			return nil, reason
-		}
-		var ledger []string
-		for _, id := range it.Absorb {
-			m, _ := s.Get(id)
-			res, err := s.AutoApply(AutoInput{Kind: ProposalSupersede, Title: "배우는 정리 합침: " + ClipRunes(m.Title, 80),
-				Body: learnBasis(runID, it.Note), MemoryIDs: []string{id, it.MemoryID}, Who: Who{Actor: ActorAutomation}})
-			if err != nil {
-				s.learnReleaseChanges(runID, len(it.Absorb)-len(ledger))
-				return ledger, learnApplyReason(err)
-			}
-			ledger = append(ledger, res.LedgerID)
-		}
-		return ledger, ""
-	case LearnStale:
-		if it.MemoryID == "" {
-			return nil, LearnRejectInvalid
-		}
-		return s.learnAuto(runID, it, ProposalStale, "배우는 정리 낡음: ", []string{it.MemoryID}, 1, Payload{})
-	case LearnTopic:
-		topic := strings.TrimSpace(it.Topic)
-		if it.MemoryID == "" || topic == "" {
-			return nil, LearnRejectInvalid
-		}
-		if m, err := s.Get(it.MemoryID); err == nil && m.Topic != "" {
-			if p, _ := s.Protected(it.MemoryID); !p { // 보호가 먼저다: 사용자 말 기억이면 아래에서 protected로 거절한다
-				return nil, LearnRejectHasTopic
-			}
-		}
-		return s.learnAuto(runID, it, ProposalEdit, "배우는 정리 주제: ", []string{it.MemoryID}, 1, Payload{Topic: topic})
-	case LearnLink:
-		if it.MemoryID == "" || it.OtherID == "" || it.MemoryID == it.OtherID {
-			return nil, LearnRejectInvalid
-		}
-		if reason := s.learnTargets(it.MemoryID, it.OtherID); reason != "" {
-			return nil, reason
-		}
-		if linked, err := s.linked(it.MemoryID, it.OtherID); err != nil {
-			return nil, LearnRejectFailed
-		} else if linked { // 이미 이어져 있다: 할 일이 없으니 실패가 아니라 건너뜀이다
-			return nil, LearnRejectSkipped
-		}
-		return s.learnAuto(runID, it, ProposalLink, "배우는 정리 연결: ", []string{it.MemoryID, it.OtherID}, 0, Payload{Note: it.Note})
 	}
 	return nil, LearnRejectInvalid
 }
 
-// learnAuto applies one memory change as an automatic change after the target check, holding changes of the run's
-// LearnMaxChangedMemories while it does (given back when it fails).
-func (s *Store) learnAuto(runID string, it LearnItem, kind, title string, ids []string, changes int, pl Payload) ([]string, string) {
-	if reason := s.learnTargets(ids...); reason != "" {
-		return nil, reason
+// learnApplyChange applies the memory items idx of items in one transaction, each under its own SAVEPOINT, and
+// writes the one ledger line of those applied; results[i] gets each item's outcome. An item rejected or failing
+// midway is rolled back to its SAVEPOINT, with the changes it reserved of the run's limit. The cleanup agent's
+// writes go by its own channel (ChannelLearnReport), so the write policy table holds for them.
+func (s *Store) learnApplyChange(runID string, items []LearnItem, idx []int, results []LearnItemResult) error {
+	if len(idx) == 0 {
+		return nil
 	}
-	if reason := s.learnReserveChanges(runID, changes); reason != "" {
-		return nil, reason
-	}
-	m, _ := s.Get(ids[0])
-	res, err := s.AutoApply(AutoInput{Kind: kind, Title: title + ClipRunes(m.Title, 80), Body: learnBasis(runID, it.Note),
-		MemoryIDs: ids, Payload: pl, Who: Who{Actor: ActorAutomation}})
+	who := Who{Actor: ActorAutomation, Channel: ChannelLearnReport}
+	var posts []updatePost
+	var links []Link
+	err := s.inTx(func(tx *sql.Tx) error {
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		var applied []int
+		var keys []string
+		for _, i := range idx {
+			sp := fmt.Sprintf("learn_item_%d", i)
+			if _, err := tx.Exec(`SAVEPOINT ` + sp); err != nil {
+				return err
+			}
+			mark := cs.mark()
+			got, err := s.learnApplyTx(tx, runID, items[i], who)
+			if err != nil {
+				got.reason = learnApplyReason(err)
+			}
+			if got.reason != "" {
+				if _, err := tx.Exec(`ROLLBACK TO ` + sp); err != nil {
+					return err
+				}
+				cs.rollbackTo(mark)
+				results[i].Reason = got.reason
+			} else {
+				applied = append(applied, i)
+				keys = append(keys, got.keys...)
+				posts = append(posts, got.posts...)
+				links = append(links, got.links...)
+			}
+			if _, err := tx.Exec(`RELEASE ` + sp); err != nil {
+				return err
+			}
+		}
+		if len(applied) == 0 {
+			return nil
+		}
+		id, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeLearnReport, Basis: learnBasis(runID, ""),
+			Notes: map[string]any{learnNoteItems: keys}}, who)
+		if err != nil {
+			return err
+		}
+		for _, i := range applied {
+			results[i].Applied, results[i].Reason, results[i].LedgerIDs = true, "", []string{id}
+		}
+		return nil
+	})
 	if err != nil {
-		s.learnReleaseChanges(runID, changes)
-		return nil, learnApplyReason(err)
+		for _, i := range idx { // 트랜잭션 전체가 되돌아갔다
+			results[i].Applied, results[i].LedgerIDs = false, nil
+			if results[i].Reason == "" {
+				results[i].Reason = LearnRejectFailed
+			}
+		}
+		return err
 	}
-	return []string{res.LedgerID}, ""
+	for _, p := range posts {
+		s.afterUpdate(p)
+	}
+	for _, l := range links {
+		_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
+	}
+	return nil
+}
+
+// learnNoteItems is the notes key of a report's ledger line listing what each applied item changed (learnItemKeys):
+// an item a person reverted is not applied again (learnUndoneTx).
+const learnNoteItems = "items"
+
+// learnApplied is what one memory item did in the report's transaction, or why it did not (reason).
+type learnApplied struct {
+	reason string
+	keys   []string
+	posts  []updatePost
+	links  []Link
+}
+
+// learnApplyTx checks and applies one memory item in tx.
+func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who) (learnApplied, error) {
+	var out learnApplied
+	reject := func(r string) (learnApplied, error) { out.reason = r; return out, nil }
+	basis := learnBasis(runID, it.Note)
+	switch it.Kind {
+	case LearnMerge:
+		if it.MemoryID == "" || len(it.Absorb) == 0 || len(it.Absorb) > learnMaxAbsorb || slices.Contains(it.Absorb, it.MemoryID) ||
+			len(uniq(it.Absorb)) != len(it.Absorb) {
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnTargetsTx(tx, append([]string{it.MemoryID}, it.Absorb...)...); reason != "" {
+			return reject(reason)
+		}
+		for _, id := range it.Absorb {
+			out.keys = append(out.keys, "merge|"+it.MemoryID+"|"+id)
+		}
+		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
+			out.reason = LearnRejectSkipped
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, len(it.Absorb)); reason != "" {
+			return reject(reason)
+		}
+		for _, id := range it.Absorb {
+			if err := s.supersedeInTx(tx, id, it.MemoryID, "배우는 정리 합침: "+basis, who); err != nil {
+				return out, err
+			}
+		}
+	case LearnStale:
+		if it.MemoryID == "" {
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnTargetsTx(tx, it.MemoryID); reason != "" {
+			return reject(reason)
+		}
+		out.keys = []string{"stale|" + it.MemoryID}
+		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
+			out.reason = LearnRejectSkipped
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
+			return reject(reason)
+		}
+		removed := StateRemoved
+		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, State: &removed, Action: StateRemoved, ExpectState: StateCurrent,
+			Reason: "배우는 정리 낡음: " + basis, Who: who})
+		if err != nil {
+			return out, err
+		}
+		if post != nil {
+			out.posts = append(out.posts, *post)
+		}
+	case LearnTopic:
+		topic := strings.TrimSpace(it.Topic)
+		if it.MemoryID == "" || topic == "" {
+			return reject(LearnRejectInvalid)
+		}
+		if m, err := getTx(tx, it.MemoryID); err == nil && m.Topic != "" {
+			if p, _ := protectedTx(tx, it.MemoryID); !p { // 보호가 먼저다: 사용자 말 기억이면 아래에서 protected로 거절한다
+				return reject(LearnRejectHasTopic)
+			}
+		}
+		if reason := learnTargetsTx(tx, it.MemoryID); reason != "" {
+			return reject(reason)
+		}
+		out.keys = []string{"topic|" + it.MemoryID + "|" + TopicKey(topic)}
+		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
+			out.reason = LearnRejectSkipped
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
+			return reject(reason)
+		}
+		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, Topic: &topic, Action: "edit", ExpectState: StateCurrent,
+			Reason: "배우는 정리 주제: " + basis, Who: who})
+		if err != nil {
+			return out, err
+		}
+		if post != nil {
+			out.posts = append(out.posts, *post)
+		}
+	case LearnLink:
+		if it.MemoryID == "" || it.OtherID == "" || it.MemoryID == it.OtherID {
+			return reject(LearnRejectInvalid)
+		}
+		if ScreenEntry([]string{it.Note}, nil) != nil { // 쪽지는 기억과 함께 보이는 글이다(Link와 같은 입구 검사)
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnTargetsTx(tx, it.MemoryID, it.OtherID); reason != "" {
+			return reject(reason)
+		}
+		a, b := pair(it.MemoryID, it.OtherID)
+		out.keys = []string{"link|" + a + "|" + b}
+		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
+			out.reason = LearnRejectSkipped
+			return out, err
+		}
+		l, created, err := linkTx(tx, LinkInput{From: it.MemoryID, To: it.OtherID, Note: it.Note, Origin: LinkOriginRetro, OriginRef: runID}, s.nowMs())
+		if err != nil {
+			return out, err
+		}
+		if !created { // 이미 이어져 있다: 할 일이 없으니 실패가 아니라 건너뜀이다
+			return reject(LearnRejectSkipped)
+		}
+		out.links = append(out.links, l)
+	default:
+		return reject(LearnRejectInvalid)
+	}
+	return out, nil
+}
+
+// learnUndoneTx says whether one of the item keys was applied by an earlier report whose change was reverted: the
+// cleanup does not do again what a person or the conversation AI undid.
+func learnUndoneTx(tx *sql.Tx, keys []string) (bool, error) {
+	for _, k := range keys {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger WHERE proposal_kind=? AND reverted_by<>'' AND notes LIKE ?`,
+			ChangeLearnReport, `%"`+k+`"%`).Scan(&n); err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // learnChangedSQL is the run's held memory changes (counts LearnCountChanged), 0 before the first.
 const learnChangedSQL = `COALESCE(json_extract(counts, '$.` + LearnCountChanged + `'), 0)`
 
-// learnReserveChanges holds n of the run's LearnMaxChangedMemories memory changes before they are made, in one
-// statement, so concurrent callers (other connections too) never hold more than the limit together. It gives
-// LearnRejectChangeLimit when n do not fit, LearnRejectFailed when the write fails, "" when they are held. Holding
-// before the change, not counting the ledger after it, is what keeps two concurrent merges from both fitting.
-func (s *Store) learnReserveChanges(runID string, n int) string {
+// learnReserveChangesTx holds n of the run's LearnMaxChangedMemories memory changes in tx before they are made, so
+// concurrent callers never hold more than the limit together (their transactions run one after the other). It
+// gives LearnRejectChangeLimit when n do not fit, "" when they are held. An item rolled back to its SAVEPOINT gives
+// them back with it.
+func learnReserveChangesTx(tx *sql.Tx, runID string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	res, err := s.db.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountChanged+`', `+learnChangedSQL+`+?)
+	res, err := tx.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountChanged+`', `+learnChangedSQL+`+?)
 		WHERE id=? AND `+learnChangedSQL+`+?<=?`, n, runID, n, LearnMaxChangedMemories)
 	if err != nil {
 		return LearnRejectFailed
@@ -281,26 +439,17 @@ func (s *Store) learnReserveChanges(runID string, n int) string {
 	return ""
 }
 
-// learnReleaseChanges gives back n held changes that were not made. A write that fails keeps them held: the run
-// may then change fewer memories than the limit, never more.
-func (s *Store) learnReleaseChanges(runID string, n int) {
-	if n <= 0 {
-		return
-	}
-	_, _ = s.db.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountChanged+`', MAX(`+learnChangedSQL+`-?, 0)) WHERE id=?`, n, runID)
-}
-
-// learnTargets checks the memories a change touches: each is live (candidate or confirmed) and none holds the
-// user's words (Store.Protected). It is the only check of that: AutoApply changes the user's words too.
-func (s *Store) learnTargets(ids ...string) string {
+// learnTargetsTx checks the memories a change touches: each is current and none holds the user's words
+// (protectedTx). It is the only check of that: the write policy lets the cleanup change the user's words too.
+func learnTargetsTx(tx *sql.Tx, ids ...string) string {
 	for _, id := range ids {
-		m, err := s.Get(id)
+		m, err := getTx(tx, id)
 		if err != nil || m.State != StateCurrent {
 			return LearnRejectNotLive
 		}
 	}
 	for _, id := range ids {
-		if p, err := s.Protected(id); err != nil {
+		if p, err := protectedTx(tx, id); err != nil {
 			return LearnRejectFailed
 		} else if p {
 			return LearnRejectProtected

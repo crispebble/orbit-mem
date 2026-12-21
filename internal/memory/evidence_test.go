@@ -34,8 +34,10 @@ func ledgerOf(t *testing.T, s *Store, proposalID string) LedgerEntry {
 	return LedgerEntry{}
 }
 
+// auto is in as an automation's change applied by the person's command (the pending queue drain, the only way an
+// automation's proposal is still applied): the write policy reads the command line channel.
 func auto(in AutoInput) AutoInput {
-	in.Who = Who{Actor: ActorAutomation}
+	in.Who = Who{Actor: ActorAutomation, Channel: ChannelCLI}
 	return in
 }
 
@@ -113,53 +115,6 @@ func TestAC3_옛_교정_사건도_기억_대상으로_센다(t *testing.T) {
 	}
 }
 
-// AC-4: 효과 원장이 해로움으로 판정한 자동 변경은 스스로 되돌리고 알린다.
-func TestAC4_해로움_판정_자동_변경은_되돌리고_알린다(t *testing.T) {
-	s, c := newTestStore(t)
-	a := candidate(t, s, "가")
-	b := candidate(t, s, "나")
-	res, err := s.AutoApply(auto(AutoInput{Kind: ProposalStale, Title: "낡음: 가", MemoryIDs: []string{a.ID}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	userLine := approveEdit(t, s, b.ID, "사람이 고친 나")
-	if _, err := s.DB().Exec(`UPDATE ledger SET verdict=? WHERE id IN (?,?)`, VerdictHarmful, res.LedgerID, userLine); err != nil {
-		t.Fatal(err)
-	}
-	c.t = c.t.Add(time.Hour)
-	reverted, err := s.RevertHarmfulAuto()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reverted) != 1 || reverted[0].LedgerID != res.LedgerID || reverted[0].Error != "" {
-		t.Fatalf("reverted = %+v", reverted)
-	}
-	if got, _ := s.Get(a.ID); got.State != StateCurrent {
-		t.Fatalf("되돌린 뒤 %s", got.State)
-	}
-	if e, _ := s.LedgerEntry(userLine); e.RevertedBy != "" {
-		t.Fatal("사람이 승인한 변경은 자동으로 되돌리지 않는다")
-	}
-	evs, _ := s.Events(EventFilter{FromDay: "2000-01-01", ToDay: "2100-01-01", KindPrefix: EventAutoReverted})
-	if len(evs) != 1 {
-		t.Fatalf("알림 사건 %d건", len(evs))
-	}
-	audit, _ := s.Audit(AuditFilter{})
-	found := false
-	for _, ch := range audit.Changes {
-		if ch.LedgerID == res.LedgerID && ch.RevertedBy != "" && ch.AutoReverted {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("감사 목록에 자동 되돌림이 없습니다: %+v", audit.Changes)
-	}
-	// 두 번 돌려도 다시 되돌리지 않는다.
-	if again, _ := s.RevertHarmfulAuto(); len(again) != 0 {
-		t.Fatalf("again = %+v", again)
-	}
-}
-
 // 자동 변경 종류마다 원장에 남고 되돌릴 수 있다.
 func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) {
 	s, _ := newTestStore(t)
@@ -201,10 +156,14 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalApplyFile, Title: "반영", Payload: Payload{Path: "/x/AGENTS.md", Content: "x"}})); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("apply_file: %v", err)
 	}
-	// 자동화는 사람이 승인한 변경을 되돌리지 못한다.
+	// 되돌리기는 쓰기 정책 표가 정한다: 하루 정리 통로는 되돌리지 못하고, 대화 AI는 사람이 승인한 변경도 되돌린다
+	// (「사람만」 제한 없음, 명세 · orbit-mem 2판 10절).
 	userLine := approveEdit(t, s, a.ID, "사람이 고친 가")
-	if _, err := s.RevertChange(userLine, Who{Actor: ActorAutomation}, "자동"); !errors.Is(err, ErrProtected) {
-		t.Fatalf("자동화가 사람 변경을 되돌림: %v", err)
+	if _, err := s.RevertChange(userLine, Who{Actor: ActorAutomation}, "자동"); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("하루 정리 통로의 되돌리기: %v", err)
+	}
+	if _, err := s.RevertChange(userLine, Who{Actor: ActorAI}, "대화 AI"); err != nil {
+		t.Fatalf("대화 AI가 사람 변경을 되돌리지 못함: %v", err)
 	}
 }
 
@@ -257,7 +216,7 @@ func TestReview_대신하는_기억이_인용이어도_자동_대체를_되돌�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RevertChange(res.LedgerID, Who{Actor: ActorAutomation}, "해로움"); err != nil {
+	if _, err := s.RevertChange(res.LedgerID, Who{}, "해로움"); err != nil {
 		t.Fatalf("자동 되돌림: %v", err)
 	}
 	if got, _ := s.Get(old.ID); got.State != StateCurrent {

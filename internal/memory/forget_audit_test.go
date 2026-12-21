@@ -183,18 +183,15 @@ func TestForgetAudit_감사_목록에_지운_기억의_제목과_본문이_없�
 }
 
 func TestForgetAudit_자동_되돌림_사건의_제목을_비우고_ledgerId는_둔다(t *testing.T) {
-	s, c := newTestStore(t)
+	s, _ := newTestStore(t)
 	a := candidate(t, s, "사건 비밀 제목")
 	res, err := s.AutoApply(auto(AutoInput{Kind: ProposalStale, Title: "낡음: 사건 비밀 제목", MemoryIDs: []string{a.ID}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB().Exec(`UPDATE ledger SET verdict=? WHERE id=?`, VerdictHarmful, res.LedgerID); err != nil {
+	// 해로움 자동 되돌림은 2판에서 걷어냈다: 앞 판이 남긴 사건이 DB에 남아 있다.
+	if err := s.RecordEvent(Event{Kind: EventAutoReverted}, map[string]any{"ledgerId": res.LedgerID, "title": "낡음: 사건 비밀 제목"}); err != nil {
 		t.Fatal(err)
-	}
-	c.t = c.t.Add(time.Hour)
-	if r, err := s.RevertHarmfulAuto(); err != nil || len(r) != 1 || r[0].Error != "" {
-		t.Fatalf("RevertHarmfulAuto = %+v %v", r, err)
 	}
 	forgetHuman(t, s, a.ID)
 
@@ -232,7 +229,9 @@ func TestForgetAudit_지운_기억이_든_원장_줄을_되돌리면_까닭을_�
 	}
 }
 
-func TestForgetAudit_관찰_대상으로만_담긴_원장_줄은_되돌릴_수_있다(t *testing.T) {
+// 관찰 대상으로만 담긴 기억을 지워도 그 줄이 「지운 기억이 든 줄」이 되지 않는다. 파일 대상 줄이라 되돌리기는 그 까닭으로만
+// 거절된다(계획 P-1).
+func TestForgetAudit_관찰_대상으로만_담긴_원장_줄은_지운_기억으로_막히지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := candidate(t, s, "관찰만 하는 기억")
 	path := filepath.Join(t.TempDir(), "AGENTS.md")
@@ -256,11 +255,8 @@ func TestForgetAudit_관찰_대상으로만_담긴_원장_줄은_되돌릴_수_�
 	if e.Change != fmt.Sprintf(forgetLedgerChange, m.ID) || len(e.Before.Forgotten) != 0 {
 		t.Fatalf("change=%q forgotten=%v", e.Change, e.Before.Forgotten)
 	}
-	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌려"); err != nil {
+	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌려"); !errors.Is(err, ErrNotRevertable) || errors.Is(err, ErrLedgerForgotten) {
 		t.Fatalf("RevertChange = %v", err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "옛 지침\n" {
-		t.Fatalf("파일 = %q", got)
 	}
 }
 
@@ -281,9 +277,13 @@ func TestForgetAudit_하루_정리는_끝까지_돈다(t *testing.T) {
 	forgetHuman(t, s, a.ID)
 	c.t = c.t.Add(time.Hour)
 
+	// 해로움 판정·자동 되돌림은 걷어냈다: 지운 기억이 든 해로운 줄이 있어도 하루 정리는 오류 없이 끝까지 돈다.
 	r := s.Tidy(TidyOptions{})
-	if len(r.Errors) != 1 || !strings.Contains(r.Errors[0], res.LedgerID) {
+	if len(r.Errors) != 0 || r.Reverted != 0 {
 		t.Fatalf("Errors = %v", r.Errors)
+	}
+	if e, _ := s.LedgerEntry(res.LedgerID); e.RevertedBy != "" {
+		t.Fatal("하루 정리가 되돌렸다")
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM save_requests`); n != 0 {
 		t.Fatalf("뒤 단계가 돌지 않았습니다: save_requests %d", n)
@@ -363,8 +363,13 @@ func TestForgetAudit_이어진_되돌림_줄은_id가_글에_없어도_비운다
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev, err := s.RevertChange(res.LedgerID, Who{}, "되돌려")
-	if err != nil {
+	// 파일 줄의 되돌림은 앞 판이 남긴 것이다(2판은 파일 줄을 되돌리지 않는다, 계획 P-1).
+	rev := DecideResult{LedgerID: "l-old-revert"}
+	if err := insertLedgerTx(s.DB(), LedgerEntry{ID: rev.LedgerID, At: 1, Day: "2026-11-01", ProposalKind: ProposalRevert, TargetKind: TargetInstruction,
+		Targets: []string{path}, RevertOf: res.LedgerID, Change: "파일: " + path}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE ledger SET reverted_by=? WHERE id=?`, rev.LedgerID, res.LedgerID); err != nil {
 		t.Fatal(err)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM ledger WHERE id=? AND instr(targets||observe||before, ?)>0`, rev.LedgerID, m.ID); n != 0 {
@@ -447,14 +452,13 @@ func TestRevert_적용_직전에_원장_줄을_다시_읽어_지운_기억이_�
 	if err != nil {
 		t.Fatal(err)
 	}
-	// RevertChange의 검사를 지난 뒤 Forget이 끼어든 상황: revert는 쓰기 트랜잭션 안에서 다시 읽고 다시 본다.
+	// Forget이 끼어든 뒤의 되돌리기: Revert는 쓰기 트랜잭션 안에서 줄을 읽고 다시 본다.
 	forgetHuman(t, s, a.ID)
-	var dr DecideResult
-	err = s.revert(Proposal{ID: "p-시험", Payload: Payload{LedgerID: res.LedgerID}}, &dr)
+	r, err := s.Revert(res.LedgerID, Who{})
 	if !errors.Is(err, ErrLedgerForgotten) {
 		t.Fatalf("revert = %v", err)
 	}
-	if len(dr.Changed) != 0 {
-		t.Fatalf("바뀐 기억 %v", dr.Changed)
+	if len(r.Changed) != 0 {
+		t.Fatalf("바뀐 기억 %v", r.Changed)
 	}
 }

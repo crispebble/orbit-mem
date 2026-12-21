@@ -478,6 +478,10 @@ type SaveReport struct {
 	// did not give, or gave with the stored value, is not listed. Change them with Update.
 	FieldsKept []string `json:"fieldsKept,omitempty"`
 
+	// ChangeID is the ledger line of the save (명세 · orbit-mem 2판 AC-1·10절): revert it to undo the save with
+	// everything it replaced. Empty when the save wrote nothing (a replayed idempotency key).
+	ChangeID string `json:"changeId,omitempty"`
+
 	// Replayed is the earlier application of the save's idempotency key: nothing was written now.
 	Replayed *SaveRequest `json:"-"`
 
@@ -507,10 +511,7 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 	for _, id := range rep.Superseded {
 		s.closeFlagsOf(id, StateSuperseded)
 	}
-	// 상시 핵심: 요청한 승격은 저장과 같은 트랜잭션에서 했다. 아니면 대체한 핵심 기억의 자리를 새 판이 이어받는다(S3 명세 2.6).
-	if !in.Pin {
-		m, rep.Unpinned = s.inheritPin(m, rep.Superseded, in.Who)
-	}
+	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 판이 잇는 것도 저장 트랜잭션 안에서 했다(finishChangeTx).
 	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
 	if in.Source.Kind == SourceQuote {
 		if changed, gone := s.settleConflictsAfterQuote(m.ID, in.Source.Excerpt); changed {
@@ -570,9 +571,19 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		return Memory{}, rep, err
 	}
 	defer tx.Rollback()
+	cs := beginChange(tx)
+	defer cs.close(tx)
 	action := ApplySave
 	if in.Replaces != "" {
 		action = ApplySupersede
+	}
+	change := Change{Kind: ChangeSave}
+	if in.Replaces != "" || len(in.Supersedes) > 0 {
+		change.Kind = ChangeSupersede
+	}
+	who := in.Who
+	if strings.TrimSpace(who.Session) == "" {
+		who.Session = in.Session
 	}
 	// 멱등 키: 같은 트랜잭션에서 먼저 본다. 적용된 키면 쓰지 않고 기록한 기억을 지금 상태로 돌려준다.
 	if rep.Replayed, err = replayTx(tx, in.Idem, action); err != nil {
@@ -632,6 +643,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
 			return Memory{}, rep, err
 		}
+		if err := rep.finish(s, tx, cs, change, who); err != nil {
+			return Memory{}, rep, err
+		}
 		if err := tx.Commit(); err != nil {
 			return Memory{}, rep, err
 		}
@@ -662,6 +676,7 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases)); err != nil {
 		return Memory{}, rep, err
 	}
+	noteCreatedTx(tx, m.ID)
 	if err := addSourceTx(tx, m.ID, in.Source, now); err != nil {
 		return Memory{}, rep, err
 	}
@@ -704,11 +719,28 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
 		return Memory{}, rep, err
 	}
+	if err := rep.finish(s, tx, cs, change, who); err != nil {
+		return Memory{}, rep, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Memory{}, rep, err
 	}
 	m, err = s.Get(m.ID)
 	return m, rep, err
+}
+
+// finish writes the save's ledger line in tx (finishChangeTx) and says in rep what it holds: the change id, and
+// a pinned memory the save replaced whose core place the new value could not take (Unpinned).
+func (rep *SaveReport) finish(s *Store, tx *sql.Tx, cs *changeSet, c Change, who Who) error {
+	id, err := s.finishChangeTx(tx, cs, c, who)
+	if err != nil {
+		return err
+	}
+	rep.ChangeID = id
+	if len(cs.dropped) > 0 {
+		rep.Unpinned = cs.dropped[0].Memory
+	}
+	return nil
 }
 
 // sameTitleTx is the current memory a save of in's kind, scope and title (key) goes to, or "" for a new memory. Of
@@ -963,6 +995,11 @@ func writeTx(tx *sql.Tx, m Memory, action, reason string, now int64) error {
 // that moves a memory into a seat held by another one, or the other way round. The caller that tells the result
 // (Update) hands a pinned loser's core place to the winner.
 func writeSeatTx(tx *sql.Tx, m Memory, action, reason string, now int64) ([]Displaced, error) {
+	// 변경 기록부가 붙은 트랜잭션이면 고치기 직전의 판을 원장 줄 몫으로 남긴다(revert.go). 자리를 빼앗겨 대체되는 기억도
+	// 여기를 지나므로 밀려난 기억이 빠지지 않는다(계획 T3, T1 검토 F4).
+	if err := noteBeforeTx(tx, m.ID); err != nil {
+		return nil, err
+	}
 	// 상시 핵심은 현재값인 user·제품 기억이 한도 안에 있을 때만이다: 옮기거나 늘리면 핵심에서 빠진다(S3).
 	// 대체·치움은 핵심 층이 현재값만 읽어 빠지고, 표시는 남겨 대체한 새 판이 그 자리를 잇게 한다.
 	if m.Pinned && action != "pin" && m.State == StateCurrent && !stillPinned(tx, m) {
@@ -1100,6 +1137,9 @@ type UpdateInput struct {
 	// TrustLimit (the channel's highest, empty is agent) as a save's is.
 	Sources    []Source
 	TrustLimit string
+	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
+	// (the daily tidy's expiry and map move); empty is update or remove.
+	changeKind string
 }
 
 // Update edits a memory and records a new version. Any writer changes any memory, the user's words included,
@@ -1123,6 +1163,9 @@ type UpdateReport struct {
 	// Unpinned is a pinned memory among them whose core place the memory now in the seat could not take (past
 	// the limit): it stays out of the core.
 	Unpinned string
+	// ChangeID is the ledger line of the update (명세 · orbit-mem 2판 AC-1): revert it to undo the update with the
+	// memories it put out of their seat. Empty when nothing was written (an edit that changes nothing, a replay).
+	ChangeID string
 }
 
 // UpdateWith is Update that also says what else it did (UpdateReport). For an idempotency key that came before
@@ -1150,29 +1193,55 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		m, err := s.Get(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
-	m, displaced, err := s.update(tx, in)
-	if err != nil || len(displaced) == 0 {
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	m, post, err := s.update(tx, in)
+	if err != nil {
 		return m, rep, err
 	}
-	// 고침은 이미 남았다: 핵심 자리 잇기는 할 수 있는 만큼 한다(저장의 대체와 같다, SaveWith).
-	for _, d := range displaced {
-		rep.Superseded = append(rep.Superseded, d.Before.ID)
-		s.closeFlagsOf(d.Before.ID, StateSuperseded)
-		winner, err := s.Get(d.Winner)
-		if err != nil {
-			continue
+	kind := in.changeKind
+	if kind == "" {
+		kind = ChangeUpdate
+		if in.State != nil && *in.State == StateRemoved {
+			kind = ChangeRemove
 		}
-		if _, gone := s.inheritPin(winner, []string{d.Before.ID}, in.Who); gone != "" {
-			rep.Unpinned = gone
+	}
+	// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
+	if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
+		return m, rep, err
+	}
+	for _, id := range cs.order {
+		if b := cs.before[id]; id != in.ID && b.State == StateCurrent {
+			if cur, err := getTx(tx, id); err == nil && cur.State == StateSuperseded {
+				rep.Superseded = append(rep.Superseded, id)
+			}
 		}
+	}
+	if len(cs.dropped) > 0 {
+		rep.Unpinned = cs.dropped[0].Memory
+	}
+	if err := tx.Commit(); err != nil {
+		return m, rep, err
+	}
+	if post != nil {
+		s.afterUpdate(*post)
+	}
+	for _, id := range rep.Superseded {
+		s.closeFlagsOf(id, StateSuperseded)
 	}
 	m, err = s.Get(m.ID)
 	return m, rep, err
 }
 
-// update is the body of Update in its transaction tx, which it commits.
+// updatePost is what an update does after its commit: the conflict marks it settles (afterUpdate).
+type updatePost struct {
+	m     Memory
+	quote string
+}
 
-func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, []Displaced, error) {
+// update is the body of Update in its transaction tx; the caller commits it and then runs afterUpdate with the
+// post it gives (nil for an update that changed nothing).
+func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) {
 	m, err := getTx(tx, in.ID)
 	if err != nil {
 		return m, nil, err
@@ -1277,10 +1346,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, []Displaced, error) 
 		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.nowMs()); err != nil {
 			return m, nil, err
 		}
-		if err := tx.Commit(); err != nil {
-			return m, nil, err
-		}
-		got, err := s.Get(m.ID)
+		got, err := getTx(tx, m.ID)
 		return got, nil, err
 	}
 	m.Version++
@@ -1293,16 +1359,18 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, []Displaced, error) 
 		action = "update"
 	}
 	quote := userWordsOf(in.Who, srcs)
-	displaced, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt)
-	if err != nil {
+	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
 	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return m, nil, err
-	}
+	return m, &updatePost{m: m, quote: quote}, nil
+}
+
+// afterUpdate settles, after an update's commit, the conflict marks its user's words or its new state touch.
+func (s *Store) afterUpdate(p updatePost) {
+	m, quote := p.m, p.quote
 	// 사용자 말(사용자 말 출처나 함께 준 말)이 어긋남 쌍의 어느 쪽에 닿았으면 쌍을 푼다(settleConflictsAfterQuote).
 	// 사용자 말로 확정했으면 표시를 상태로 닫기 전에 푼다: 먼저 닫으면 쌍을 찾지 못해 옛 쪽이 대체되지 않은 채 둘 다 확정으로
 	// 남고 핵심 자리도 넘어가지 않는다. 낡음·숨김은 표시를 그 상태로 먼저 닫아, 버린 새 쪽이 옛 쪽을 대체하지 않게 한다.
@@ -1321,8 +1389,6 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, []Displaced, error) 
 	if quote != "" && !settled {
 		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
 	}
-	got, err := s.Get(m.ID)
-	return got, displaced, err
 }
 
 // confirmsReview says whether an update is a confirmation of the memory for its review date: every edit of what
@@ -1400,63 +1466,63 @@ type SupersedeInput struct {
 // without asking, and the new value takes the old one's core place when it fits (inheritPin, as a save's
 // replacement does).
 func (s *Store) SupersedeWith(in SupersedeInput) (Memory, error) {
-	m, err := s.SupersedeAs(in.OldID, in.NewID, in.Reason, in.Who)
-	if err != nil {
-		return m, err
-	}
-	if heir, err := s.Get(in.NewID); err == nil {
-		_, _ = s.inheritPin(heir, []string{in.OldID}, in.Who)
-	}
-	return s.Get(in.OldID)
+	// 핵심 자리 잇기는 대체 트랜잭션 안에서 한다(finishChangeTx).
+	return s.SupersedeAs(in.OldID, in.NewID, in.Reason, in.Who)
 }
 
 // SupersedeAs marks old as stale, replaced by newID, by writer w. Sources of the new memory that are all
 // untrusted do not put an owner or agent memory out of date (ErrUntrusted); the user's words w carries, if any,
-// stay on the old memory as a quote source.
+// stay on the old memory as a quote source. It is one change with its ledger line.
 func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) {
-	if _, err := getTx(s.db, newID); err != nil {
-		return Memory{}, err
-	}
-	if oldID == newID {
-		return Memory{}, ErrInvalid
-	}
-	tx, err := s.db.Begin()
+	err := s.inTx(func(tx *sql.Tx) error {
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if err := s.supersedeInTx(tx, oldID, newID, reason, w); err != nil {
+			return err
+		}
+		_, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeSupersede, Basis: reason}, w)
+		return err
+	})
 	if err != nil {
 		return Memory{}, err
 	}
-	defer tx.Rollback()
+	return s.Get(oldID)
+}
+
+// supersedeInTx is the body of SupersedeAs in tx, for a caller that writes the ledger line of a larger change.
+func (s *Store) supersedeInTx(tx *sql.Tx, oldID, newID, reason string, w Who) error {
+	if oldID == newID {
+		return ErrInvalid
+	}
+	if _, err := getTx(tx, newID); err != nil {
+		return err
+	}
 	m, err := getTx(tx, oldID)
 	if err != nil {
-		return m, err
+		return err
 	}
 	if err := attachQuoteTx(tx, w, s.nowMs(), oldID); err != nil {
-		return m, err
+		return err
 	}
 	// 출처가 믿을 수 없는 것뿐인 기억은 사용자 말 없이 owner·agent 기억을 대체하지 못한다(쓰기 규칙 표, D7).
 	newTrust, err := memoryTrustTx(tx, newID)
 	if err != nil {
-		return m, err
+		return err
 	}
 	if w.quote() != "" {
 		newTrust = TrustOwner
 	}
 	permit, err := checkWrite(w, OpSupersede, newTrust)
 	if err != nil {
-		return m, err
+		return err
 	}
 	if !permit.mayWriteOver(m.Trust) {
-		return m, fmt.Errorf("%w: %s", ErrUntrusted, newID)
+		return fmt.Errorf("%w: %s", ErrUntrusted, newID)
 	}
 	m.State, m.SupersededBy, m.StaleReason = StateSuperseded, newID, reason
 	m.Version++
 	m.UpdatedAt = s.nowMs()
-	if err := writeTx(tx, m, "supersede", reason, m.UpdatedAt); err != nil {
-		return m, err
-	}
-	if err := tx.Commit(); err != nil {
-		return m, err
-	}
-	return s.Get(oldID)
+	return writeTx(tx, m, "supersede", reason, m.UpdatedAt)
 }
 
 // History lists every version of a memory, oldest first.

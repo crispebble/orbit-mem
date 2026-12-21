@@ -68,7 +68,12 @@ func TestQ4_방향_지침파일_되돌리기(t *testing.T) {
 	if err != nil || !stale.Applied {
 		t.Fatal(stale, err)
 	}
+	// 하루 정리 통로의 자동화는 되돌리지 못한다(쓰기 정책 표의 되돌리기 칸). 사람이 부른 대기열 정리는 된다.
 	out, err = s.SubmitChange(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: stale.LedgerID}}, Who{Actor: ActorAutomation})
+	if err != nil || out.Applied || out.Reason == "" {
+		t.Fatalf("revert by the daily channel %+v %v", out, err)
+	}
+	out, err = s.SubmitChange(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: stale.LedgerID}}, Who{Actor: ActorAutomation, Channel: ChannelCLI})
 	if err != nil || !out.Applied {
 		t.Fatalf("revert auto %+v %v", out, err)
 	}
@@ -76,8 +81,9 @@ func TestQ4_방향_지침파일_되돌리기(t *testing.T) {
 		t.Fatalf("되돌린 낡음: %s", got.State)
 	}
 	userLine := approveEdit(t, s, c.ID, "사람이 고친 가")
-	out, err = s.SubmitChange(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: userLine}}, Who{Actor: ActorAutomation})
-	if err != nil || out.Applied || !out.AskUser {
+	// 사람이 한 변경도 정책이 허락한 통로면 되돌린다(「사람만 되돌림」 제한을 걷어냄, 명세 10절).
+	out, err = s.SubmitChange(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: userLine}}, Who{Actor: ActorAutomation, Channel: ChannelCLI})
+	if err != nil || !out.Applied || out.AskUser {
 		t.Fatalf("revert human %+v %v", out, err)
 	}
 	noPending(t, s)

@@ -14,14 +14,18 @@ const SessionStateDays = 30
 
 // TidyOptions are the settings the daily tidy reads.
 type TidyOptions struct {
-	LedgerWindowDays int       // 변경 효과를 보는 기간(일), 1 미만이면 1
+	// LedgerWindowDays was the period the change effects were judged over. The judging was removed (명세 · orbit-mem
+	// 2판 6절); the setting stays read until the settings cleanup (계획 T9) and the tidy ignores it.
+	LedgerWindowDays int
 	Products         place.Map // product:? 기억을 옮길 제품 지도
 }
 
 // TidyResult is what one tidy did. A failed step does not stop the others.
 type TidyResult struct {
-	Judged    int      `json:"judged"`    // 관찰 기간이 끝나 판정한 변경
-	Reverted  int      `json:"reverted"`  // 해롭다고 판정돼 되돌린 자동 변경
+	// Judged and Reverted counted the effect judging and its automatic undo, removed in 2판(명세 6절). They stay 0
+	// until the tidy's output is reworded with the CLI (계획 T9).
+	Judged    int      `json:"judged"`
+	Reverted  int      `json:"reverted"`
 	Closed    int      `json:"closed"`    // 닫은 끝난 제안
 	Reviewed  int      `json:"reviewed"`  // 기한이 지나 낡음으로 바꾼 휘발 기억
 	Moved     int      `json:"moved"`     // 제품 지도로 옮긴 product:? 기억
@@ -29,11 +33,10 @@ type TidyResult struct {
 	Errors    []string `json:"errors"`
 }
 
-// Tidy runs the model-free tidy: it judges the changes whose observation window ended and
-// reverts the automatic changes judged harmful, closes the settled proposals, marks expired
-// volatile memories stale, moves product:? memories onto the product map and drops old
-// session bundles and idempotency keys. Every change it makes to a memory is an automatic
-// change in the ledger.
+// Tidy runs the model-free tidy: it closes the settled proposals, removes expired volatile memories, moves
+// product:? memories onto the product map and drops old session bundles and idempotency keys. Every change it
+// makes to a memory is a ledger line of the daily channel (ChannelDaily), which the person or the conversation
+// AI reverts. It judges nothing and undoes nothing by itself (명세 · orbit-mem 2판 6절).
 func (s *Store) Tidy(o TidyOptions) TidyResult {
 	r := TidyResult{Errors: []string{}}
 	fail := func(err error) {
@@ -41,18 +44,7 @@ func (s *Store) Tidy(o TidyOptions) TidyResult {
 			r.Errors = append(r.Errors, err.Error())
 		}
 	}
-	n, err := s.JudgeLedger(max(o.LedgerWindowDays, 1))
-	r.Judged = n
-	fail(err)
-	reverts, err := s.RevertHarmfulAuto()
-	fail(err)
-	for _, rv := range reverts {
-		if rv.Error != "" {
-			r.Errors = append(r.Errors, rv.LedgerID+": "+rv.Error)
-			continue
-		}
-		r.Reverted++
-	}
+	var err error
 	r.Closed, err = s.CloseSettled()
 	fail(err)
 	rev, err := s.ReviewDue()

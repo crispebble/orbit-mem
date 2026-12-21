@@ -155,40 +155,54 @@ func stillPinned(q querier, m Memory) bool {
 
 // Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Any writer pins
 // without the user's words (명세 · orbit-mem 2판 11절); words who carries stay on the memory as a quote source.
-func (s *Store) Pin(id string, who Who) (Memory, error) { return s.setPinned(id, true, who, true) }
+func (s *Store) Pin(id string, who Who) (Memory, error) {
+	m, _, err := s.setPin(id, true, who, true)
+	return m, err
+}
 
 // Unpin takes a memory out of the core. It stays confirmed and comes through the work recall. Like Pin it
 // needs no user's words.
-func (s *Store) Unpin(id string, who Who) (Memory, error) { return s.setPinned(id, false, who, true) }
+func (s *Store) Unpin(id string, who Who) (Memory, error) {
+	m, _, err := s.setPin(id, false, who, true)
+	return m, err
+}
 
-// setPinned pins or unpins memory id; withWords keeps the user's words who carries on it (a writer's own pin,
-// not a core place passed on by a replacement).
-func (s *Store) setPinned(id string, on bool, who Who, withWords bool) (Memory, error) {
-	tx, err := s.db.Begin() // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
-	if err != nil {
-		return Memory{}, err
-	}
-	defer tx.Rollback()
-	m, err := getTx(tx, id)
-	if err != nil {
-		return m, err
-	}
-	if m.Pinned == on {
-		return s.Get(id)
-	}
-	now := s.nowMs()
-	if withWords {
-		if err := attachQuoteTx(tx, who, now, id); err != nil {
-			return m, err
+// SetPin is Pin (on) or Unpin that also gives the change's ledger line ("" when the memory already was so and
+// nothing was written).
+func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) { return s.setPin(id, on, who, true) }
+
+// setPin pins or unpins memory id in one transaction with its ledger line; withWords keeps the user's words who
+// carries on it (a writer's own pin, not a core place passed on by a replacement).
+func (s *Store) setPin(id string, on bool, who Who, withWords bool) (Memory, string, error) {
+	var change string
+	err := s.inTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+		m, err := getTx(tx, id)
+		if err != nil || m.Pinned == on {
+			return err
 		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		now := s.nowMs()
+		if withWords {
+			if err := attachQuoteTx(tx, who, now, id); err != nil {
+				return err
+			}
+		}
+		if err := pinTx(tx, &m, on, who, now); err != nil {
+			return err
+		}
+		kind := ChangePin
+		if !on {
+			kind = ChangeUnpin
+		}
+		change, err = s.finishChangeTx(tx, cs, Change{Kind: kind}, who)
+		return err
+	})
+	if err != nil {
+		return Memory{}, "", err
 	}
-	if err := pinTx(tx, &m, on, who, now); err != nil {
-		return m, err
-	}
-	if err := tx.Commit(); err != nil {
-		return m, err
-	}
-	return s.Get(id)
+	m, err := s.Get(id)
+	return m, change, err
 }
 
 // pinTx pins or unpins m in tx, checking the layer and its limit when pinning.
@@ -231,7 +245,7 @@ func (s *Store) inheritPin(m Memory, superseded []string, who Who) (Memory, stri
 		return m, ""
 	}
 	// 사용자의 새 말이 옛 핵심을 대체했으면 새 판이 그 자리를 잇는다: 저장 자체가 근거라 사용자 말을 다시 묻지 않는다.
-	if pm, err := s.setPinned(m.ID, true, who, false); err == nil {
+	if pm, _, err := s.setPin(m.ID, true, who, false); err == nil {
 		return pm, ""
 	}
 	return m, gone

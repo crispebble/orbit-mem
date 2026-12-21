@@ -88,7 +88,7 @@ func TestLedger_승인하면_한_줄이_남고_대상과_변경이_보인다(t *
 	if res.LedgerID == "" {
 		t.Fatal("no ledger id")
 	}
-	rows, _ := s.Ledger(LedgerFilter{})
+	rows := proposalLines(t, s)
 	if len(rows) != 1 {
 		t.Fatalf("ledger = %+v", rows)
 	}
@@ -101,7 +101,7 @@ func TestLedger_승인하면_한_줄이_남고_대상과_변경이_보인다(t *
 	b := candidate(t, s, "나 교훈")
 	pb, _ := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "나 확정", MemoryIDs: []string{b.ID}})
 	s.Decide(DecideInput{ID: pb.ID, Decision: "reject"})
-	if rows, _ := s.Ledger(LedgerFilter{}); len(rows) != 1 {
+	if rows := proposalLines(t, s); len(rows) != 1 {
 		t.Fatalf("rejection recorded: %d", len(rows))
 	}
 }
@@ -165,86 +165,6 @@ func approveEdit(t *testing.T, s *Store, id, title string) string {
 	return res.LedgerID
 }
 
-func TestLedger_관찰_기간이_지나면_판정한다(t *testing.T) {
-	const window = 7
-	day := 24 * time.Hour
-	cases := []struct {
-		name     string
-		before   int // 변경 전 나쁜 신호
-		after    int
-		verdict  string
-		evidence bool
-	}{
-		{"줄면 도움됨", 3, 1, VerdictHelped, true},
-		{"늘면 해로움", 1, 2, VerdictHarmful, true},
-		{"같으면 효과 없음", 2, 2, VerdictNoEffect, true},
-		{"신호가 없으면 증거 없음", 0, 0, VerdictNoEffect, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s, clk := newTestStore(t)
-			m := candidate(t, s, "대상 규칙")
-			start := clk.t
-			// 변경 전·후 각각 세 세션에 넣고, 앞 세션들에 나쁜 신호를 붙인다.
-			for i := 0; i < 3; i++ {
-				at := start.Add(-time.Duration(i+1) * day)
-				sess := "s-b" + string(rune('a'+i))
-				injectAt(t, s, sess, at, m.ID)
-				if i < c.before {
-					signal(t, s, EventCorrection, sess, m.ID, "", at.Add(time.Minute))
-				}
-			}
-			id := approveEdit(t, s, m.ID, "고친 규칙")
-			for i := 0; i < 3; i++ {
-				at := start.Add(time.Duration(i+1) * day)
-				sess := "s-a" + string(rune('a'+i))
-				injectAt(t, s, sess, at, m.ID)
-				if i < c.after {
-					signal(t, s, EventMemoryUsed, sess, m.ID, "violated", at.Add(time.Minute))
-				}
-			}
-			clk.t = start.Add(6 * day)
-			if n, _ := s.JudgeLedger(window); n != 0 {
-				t.Fatal("judged before the window ended")
-			}
-			clk.t = start.Add(window*day + time.Minute)
-			if n, err := s.JudgeLedger(window); err != nil || n != 1 {
-				t.Fatalf("judged %d %v", n, err)
-			}
-			e, _ := s.LedgerEntry(id)
-			if e.Verdict != c.verdict || e.Evidence != c.evidence || e.JudgedAt == 0 {
-				t.Fatalf("entry = %+v", e)
-			}
-			if e.Observation.Before.Bad != c.before || e.Observation.After.Bad != c.after {
-				t.Fatalf("observation = %+v", e.Observation)
-			}
-		})
-	}
-}
-
-func TestLedger_같은_대상을_같은_기간에_건드리면_섞임(t *testing.T) {
-	s, clk := newTestStore(t)
-	m := candidate(t, s, "대상")
-	other := candidate(t, s, "다른 대상")
-	start := clk.t
-	first := approveEdit(t, s, m.ID, "첫 고침")
-	clk.t = start.Add(48 * time.Hour)
-	second := approveEdit(t, s, m.ID, "둘째 고침")
-	alone := approveEdit(t, s, other.ID, "따로 고침")
-	clk.t = start.Add(10 * 24 * time.Hour)
-	if _, err := s.JudgeLedger(7); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{first, second} {
-		if e, _ := s.LedgerEntry(id); e.Verdict != VerdictMixed {
-			t.Fatalf("%s = %+v", id, e)
-		}
-	}
-	if e, _ := s.LedgerEntry(alone); e.Verdict == VerdictMixed || e.Verdict == VerdictPending {
-		t.Fatalf("alone = %+v", e)
-	}
-}
-
 func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := candidate(t, s, "원래 제목")
@@ -272,21 +192,16 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 		t.Fatalf("reverting twice: %v", err)
 	}
 
-	// 파일: 바꾸기 전 내용으로, 그 뒤 바뀌었으면 멈춘다.
+	// 파일: 파일 대상 줄은 되돌릴 수 없다고 분명히 거절하고 파일을 건드리지 않는다(계획 P-1).
 	path := filepath.Join(t.TempDir(), "AGENTS.md")
 	os.WriteFile(path, []byte("옛\n"), 0o644)
 	pf, _ := s.Propose(ProposalInput{Kind: ProposalApplyFile, Title: "반영", Payload: Payload{Path: path, Content: "새\n"}})
 	rf, _ := s.Decide(DecideInput{ID: pf.ID, Decision: "approve"})
 	pr, _ := s.Propose(ProposalInput{Kind: ProposalRevert, Title: "파일 되돌리기", Payload: Payload{LedgerID: rf.LedgerID}})
-	os.WriteFile(path, []byte("사람이 고침\n"), 0o644)
-	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); !errors.Is(err, ErrFileChanged) {
-		t.Fatalf("changed file: %v", err)
+	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); !errors.Is(err, ErrNotRevertable) {
+		t.Fatalf("file line: %v", err)
 	}
-	os.WriteFile(path, []byte("새\n"), 0o644)
-	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "옛\n" {
+	if b, _ := os.ReadFile(path); string(b) != "새\n" {
 		t.Fatalf("file = %q", b)
 	}
 
@@ -298,7 +213,8 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 	if _, err := s.Decide(DecideInput{ID: prm.ID, Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(rm.Created); got.State != StateRemoved {
+	// 합친 기억은 되살린 원본에 다시 대체된다(명세 10절 「대체는 옛 기억 current·새 기억 superseded」).
+	if got, _ := s.Get(rm.Created); got.State == StateCurrent {
 		t.Fatalf("merged = %+v", got)
 	}
 	for _, id := range []string{x.ID, y.ID} {
@@ -391,44 +307,6 @@ func TestLedger_되돌리기는_그_뒤에_바뀐_기억을_덮지_않는다(t *
 	}
 }
 
-func TestLedger_파일과_기억을_함께_되돌리다_멈춰도_다시_승인하면_끝난다(t *testing.T) {
-	s, _ := newTestStore(t)
-	m := candidate(t, s, "규칙")
-	path := filepath.Join(t.TempDir(), "AGENTS.md")
-	os.WriteFile(path, []byte("옛\n"), 0o644)
-	p, _ := s.Propose(ProposalInput{Kind: ProposalApplyFile, Title: "반영", MemoryIDs: []string{m.ID}, Payload: Payload{Path: path, Content: "새\n"}})
-	res, _ := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
-	pr, _ := s.Propose(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: res.LedgerID}})
-	// 파일만 먼저 옛 내용이 된 상태(앞선 승인이 중간에 멈춤)에서 다시 승인한다.
-	os.WriteFile(path, []byte("옛\n"), 0o644)
-	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); err != nil {
-		t.Fatalf("retry after partial revert: %v", err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "옛\n" {
-		t.Fatalf("file = %q", b)
-	}
-}
-
-func TestLedger_새로_만든_기억은_변경_전이_없어_증거_없음(t *testing.T) {
-	s, clk := newTestStore(t)
-	start := clk.t
-	p, _ := s.Propose(ProposalInput{Kind: ProposalDirection, Title: "새 방향", Body: "이유"})
-	res, _ := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
-	for i := 0; i < 3; i++ {
-		at := start.Add(time.Duration(i+1) * 24 * time.Hour)
-		sess := "s" + string(rune('a'+i))
-		injectAt(t, s, sess, at, res.Created)
-		if i == 0 {
-			signal(t, s, EventMemoryUsed, sess, res.Created, "violated", at.Add(time.Minute))
-		}
-	}
-	clk.t = start.Add(8 * 24 * time.Hour)
-	s.JudgeLedger(7)
-	if e, _ := s.LedgerEntry(res.LedgerID); e.Verdict != VerdictNoEffect || e.Evidence {
-		t.Fatalf("new memory judged without a before period: %+v", e)
-	}
-}
-
 func TestOpen_옛_DB를_여러_프로세스가_동시에_처음_열어도_된다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	db, _ := sql.Open("sqlite", "file:"+path)
@@ -490,22 +368,19 @@ func TestPruneSessionState_오래된_묶음만_지우고_옛_회고_표는_그�
 	}
 }
 
-func TestLedger_같은_세션의_교정과_어김은_나쁜_신호_한_번이다(t *testing.T) {
-	s, clk := newTestStore(t)
-	m := candidate(t, s, "대상")
-	start := clk.t
-	before := start.Add(-24 * time.Hour)
-	injectAt(t, s, "s-b", before, m.ID)
-	signal(t, s, EventCorrection, "s-b", m.ID, "", before.Add(time.Minute))
-	id := approveEdit(t, s, m.ID, "고침")
-	after := start.Add(24 * time.Hour)
-	injectAt(t, s, "s-a", after, m.ID)
-	signal(t, s, EventCorrection, "s-a", m.ID, "", after.Add(time.Minute))
-	signal(t, s, EventMemoryUsed, "s-a", m.ID, "violated", after.Add(2*time.Minute))
-	clk.t = start.Add(8 * 24 * time.Hour)
-	s.JudgeLedger(7)
-	e, _ := s.LedgerEntry(id)
-	if e.Observation.Before.Bad != 1 || e.Observation.After.Bad != 1 || e.Verdict != VerdictNoEffect {
-		t.Fatalf("entry = %+v", e)
+// proposalLines are the ledger lines proposals made (the approvals), newest first: since 2판 every save and update
+// writes its own line besides.
+func proposalLines(t *testing.T, s *Store) []LedgerEntry {
+	t.Helper()
+	rows, err := s.Ledger(LedgerFilter{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	var out []LedgerEntry
+	for _, e := range rows {
+		if e.ProposalID != "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }

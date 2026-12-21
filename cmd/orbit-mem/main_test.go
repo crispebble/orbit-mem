@@ -308,8 +308,9 @@ func TestLedger_승인한_변경을_보여_준다(t *testing.T) {
 		t.Fatalf("ledger: %s", out)
 	}
 	out, _, _ = run(t, "", "ledger", "--json")
+	// 저장도 원장 한 줄이다(명세 · orbit-mem 2판 AC-17): 최신 줄이 승인한 변경이다.
 	var rows []struct{ ID, Verdict string }
-	if json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 1 || rows[0].ID != res.LedgerID {
+	if json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 2 || rows[0].ID != res.LedgerID {
 		t.Fatalf("json: %s", out)
 	}
 }
