@@ -457,3 +457,22 @@ func TestLearnCleanup_반복_교정은_정리_보고로도_센다(t *testing.T) 
 		t.Fatalf("교정 사건 %d", n)
 	}
 }
+
+// 다른 기억의 주제를 핵심 기억의 주제 자리로 옮기는 고침은 그 핵심 기억을 대체한다: 다섯 개에 센다.
+func TestLearnCleanup_핵심_자리로_주제를_옮기는_고침도_다섯_개에_센다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 6)
+	mover, _ := mustSave(t, s, userSays(KindRule, "자리를 뺏을 규칙", "other-seat"))
+	tk, _ := materialRun(t, s, LearnOptions{})
+	for i := range 5 {
+		wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[i].ID})[0], true, "")
+	}
+	rs := report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnEdit, MemoryID: mover.ID, Topic: "rule-5"})
+	wantResult(t, rs[0], false, LearnRejectCoreLimit)
+	if m := mustGet(t, s, pins[5].ID); m.State != StateCurrent || !m.Pinned {
+		t.Fatalf("거절된 고침이 핵심 기억을 대체했다: %+v", m)
+	}
+	if mustGet(t, s, mover.ID).Topic != "other-seat" {
+		t.Fatal("거절된 고침이 주제를 바꿨다")
+	}
+}

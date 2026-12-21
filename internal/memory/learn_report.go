@@ -347,8 +347,12 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if n <= 0 {
 			return true
 		}
-		if n > coreLeft || learnReserveCoreTx(tx, runID, n) != "" {
+		if n > coreLeft {
 			out.reason = LearnRejectCoreLimit
+			return false
+		}
+		if reason := learnReserveCoreTx(tx, runID, n); reason != "" {
+			out.reason = reason
 			return false
 		}
 		out.coreDown += n
@@ -444,12 +448,17 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
 			return reject(reason)
 		}
+		displacedBefore := pinnedSupersededByTx(tx, it.MemoryID)
 		_, post, err := s.update(tx, upd)
 		if err != nil {
 			return out, err
 		}
 		if post == nil { // 바뀐 것이 없다
 			return reject(LearnRejectSkipped)
+		}
+		// 주제를 핵심 기억의 자리로 옮기면 그 핵심 기억이 대체된다(update가 알려 주지 않아 이 항목 앞뒤로 센다).
+		if !takeCore(pinnedSupersededByTx(tx, it.MemoryID) - displacedBefore) {
+			return out, nil
 		}
 		if after, err := getTx(tx, it.MemoryID); err != nil {
 			return out, err
@@ -659,6 +668,13 @@ func learnEditInput(runID string, it LearnItem, who Who, basis string) (UpdateIn
 		in.Sources = []Source{{Kind: SourceSession, Ref: it.Host + ":" + it.Session}}
 	}
 	return in, any
+}
+
+// pinnedSupersededByTx is how many pinned memories were superseded by memory id.
+func pinnedSupersededByTx(tx *sql.Tx, id string) int {
+	var n int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE superseded_by=? AND state=? AND pinned=1`, id, StateSuperseded).Scan(&n)
+	return n
 }
 
 // pinnedCountTx is how many of the memories ids are pinned now.
