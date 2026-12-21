@@ -52,7 +52,7 @@ const LearnMaxChangedMemories = 50
 // learnMaxAbsorb is how many memories one merge item may fold into the one it keeps.
 const learnMaxAbsorb = 10
 
-// LearnMaxCoreDown is how many memories one LearnReport call may take out of the core (unpin, remove, a merge's
+// LearnMaxCoreDown is how many memories one cleanup (a ticket, over all its reports and each call too) may take out of the core (unpin, remove, a merge's
 // absorbed ones, a supersede's old one, when they are pinned): the sixth and later items are rejected (명세 · orbit-mem
 // 2판 10절·AC-29, Hermes #105921: a cleanup once removed four standing rules in one run).
 const LearnMaxCoreDown = 5
@@ -325,24 +325,37 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 	var out learnApplied
 	reject := func(r string) (learnApplied, error) { out.reason = r; return out, nil }
 	basis := learnBasis(runID, it.Note)
-	// skip says whether an earlier report's change of one of keys was reverted: then this item is not done again.
+	// skip says whether an earlier report's change of one of keys (raw item keys) was reverted: then this item is not
+	// done again. The ledger holds the keys hashed (learnKeyHash).
 	skip := func(keys ...string) (bool, error) {
-		undone, err := learnUndoneTx(tx, keys)
+		var look []string
+		for _, k := range keys {
+			look = append(look, learnKeyHash(k))
+			if strings.HasPrefix(k, "stale|") { // 0.22의 낡음 줄은 해시 없이 남았다
+				look = append(look, k)
+			}
+		}
+		undone, err := learnUndoneTx(tx, look)
 		if err != nil || undone {
 			out.reason = LearnRejectSkipped
 		}
 		return undone, err
 	}
-	// takeOutOfCore holds the places of the pinned memories among ids against the call's limit.
-	takeOutOfCore := func(ids ...string) bool {
-		n := pinnedCountTx(tx, ids...)
-		if n > coreLeft {
+	// takeCore holds n of the places of memories leaving the core: this call's (coreLeft) and the run's
+	// (LearnMaxCoreDown over all its reports). It says whether they were held; the reason is set when not.
+	takeCore := func(n int) bool {
+		if n <= 0 {
+			return true
+		}
+		if n > coreLeft || learnReserveCoreTx(tx, runID, n) != "" {
 			out.reason = LearnRejectCoreLimit
 			return false
 		}
-		out.coreDown = n
+		out.coreDown += n
 		return true
 	}
+	// takeOutOfCore holds the places of the pinned memories among ids.
+	takeOutOfCore := func(ids ...string) bool { return takeCore(pinnedCountTx(tx, ids...)) }
 	switch it.Kind {
 	case LearnAdd, LearnSupersede:
 		in, ok := learnSaveInput(runID, it, who)
@@ -369,6 +382,12 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if it.Kind == LearnSupersede && !takeOutOfCore(it.MemoryID) {
 			return out, nil
 		}
+		if err := CheckClaim(in.Kind, in.Body); err != nil {
+			return out, err
+		}
+		if err := ScreenShape(in.Title, in.Body, false); err != nil {
+			return out, err
+		}
 		given, err := in.prepare()
 		if err != nil {
 			return out, err
@@ -376,13 +395,16 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if reason := learnReserveChangesTx(tx, runID, changes); reason != "" {
 			return reject(reason)
 		}
-		mark := changeOf(tx).mark()
-		_, rep, err := s.saveTx(tx, in, given)
+		id, rep, err := s.saveTx(tx, in, given)
 		if err != nil {
 			return out, err
 		}
-		if changeOf(tx).mark() == mark { // 같은 제목·같은 본문이라 바뀐 것이 없다
+		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && len(rep.Superseded) == 0 { // 같은 제목·같은 본문: 출처만 붙었다
 			return reject(LearnRejectSkipped)
+		}
+		// 같은 자리의 핵심 규칙을 대체하면 그 핵심 기억이 핵심에서 빠진다(새 기억이 pin을 이어도 센다). 지목한 것은 위에서 셌다.
+		if !takeOutOfCore(slices.DeleteFunc(slices.Clone(rep.Superseded), func(x string) bool { return x == it.MemoryID })...) {
+			return out, nil
 		}
 		out.closed = rep.Superseded
 	case LearnEdit:
@@ -392,6 +414,27 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		}
 		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
 			return reject(reason)
+		}
+		before, err := getTx(tx, it.MemoryID)
+		if err != nil {
+			return out, err
+		}
+		kind, body := before.Kind, before.Body
+		if it.MemoryKind != "" {
+			kind = it.MemoryKind
+		}
+		if it.Body != "" {
+			body = it.Body
+		}
+		if it.Body != "" || it.MemoryKind != "" { // 고친 뒤의 종류와 본문이 상한을 지킨다
+			if err := CheckClaim(kind, body); err != nil {
+				return out, err
+			}
+		}
+		if it.Title != "" || it.Body != "" {
+			if err := ScreenShape(strings.TrimSpace(it.Title), it.Body, false); err != nil {
+				return out, err
+			}
 		}
 		sum := sha256.Sum256([]byte(strings.Join([]string{it.Title, it.Body, it.Topic, it.MemoryKind, it.AppliesTo, strings.Join(it.Tags, "\x00")}, "\x01")))
 		out.keys = []string{"edit|" + it.MemoryID + "|" + hex.EncodeToString(sum[:6])}
@@ -407,6 +450,11 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		}
 		if post == nil { // 바뀐 것이 없다
 			return reject(LearnRejectSkipped)
+		}
+		if after, err := getTx(tx, it.MemoryID); err != nil {
+			return out, err
+		} else if before.Pinned && !after.Pinned && !takeCore(1) { // 범위·종류·본문을 바꿔 핵심에서 빠졌다
+			return out, nil
 		}
 		out.posts = append(out.posts, *post)
 	case LearnRemove:
@@ -544,7 +592,17 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 	default:
 		return reject(LearnRejectInvalid)
 	}
+	for i, k := range out.keys {
+		out.keys[i] = learnKeyHash(k)
+	}
 	return out, nil
+}
+
+// learnKeyHash is the key an item leaves in the ledger line's notes: the first 16 hex digits of the SHA-256 of its
+// raw key, so a title's _, %, " or \ cannot make the later LIKE lookup (learnUndoneTx) miss or match wrongly.
+func learnKeyHash(raw string) string {
+	h := sha256.Sum256([]byte(raw))
+	return "k1|" + hex.EncodeToString(h[:8])
 }
 
 // learnSaveInput is the save an add or a supersede item asks for, grounded in the session the agent read (host and
@@ -628,6 +686,26 @@ func learnUndoneTx(tx *sql.Tx, keys []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// LearnCountCoreDown is the counts key of the memories the run took out of the core, held against LearnMaxCoreDown.
+const LearnCountCoreDown = "coredown"
+
+const learnCoreDownSQL = `COALESCE(json_extract(counts, '$.` + LearnCountCoreDown + `'), 0)`
+
+// learnReserveCoreTx holds n of the run's LearnMaxCoreDown core places in tx, so the limit holds over all the
+// reports of one cleanup, not each call alone. An item rolled back to its SAVEPOINT gives them back. It gives
+// LearnRejectCoreLimit when n do not fit, "" when held.
+func learnReserveCoreTx(tx *sql.Tx, runID string, n int) string {
+	res, err := tx.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountCoreDown+`', `+learnCoreDownSQL+`+?)
+		WHERE id=? AND `+learnCoreDownSQL+`+?<=?`, n, runID, n, LearnMaxCoreDown)
+	if err != nil {
+		return LearnRejectFailed
+	}
+	if k, _ := res.RowsAffected(); k != 1 {
+		return LearnRejectCoreLimit
+	}
+	return ""
 }
 
 // learnChangedSQL is the run's held memory changes (counts LearnCountChanged), 0 before the first.

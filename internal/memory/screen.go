@@ -169,24 +169,12 @@ func (in *SaveInput) screenEntry() error {
 // before it saves, such as an import that skips what the check refuses instead of stopping.
 func ScreenSave(in SaveInput) error { return in.screenEntry() }
 
-// Screen checks a memory a host's AI saves during a conversation and rewrites
-// the relative time in its title and body to absolute dates. Only time counted
-// from now is rewritten ("3주 뒤"): an expression counted from an event ("배포 3일 전")
-// stays and is listed in the returned notes as not changed. Months move without
-// overflowing (one month after January 31 is February 28). It returns the
-// notes, or a *RejectError (ErrRejected) for what is not kept: secrets,
-// raw logs, transcripts, instructions aimed at the model and, unless the
-// user's own words, temporary progress. The source excerpt stays as given, and
-// so does a copy of it inside the title or body.
-func Screen(in *SaveInput, now time.Time) ([]string, error) {
-	text := in.Title + "\n" + in.Body
-	reject := func(reason string) ([]string, error) { return nil, &RejectError{Reason: reason} }
-	if MaskSecrets(in.Source.Excerpt) != in.Source.Excerpt {
-		return reject(RejectSecret)
-	}
-	if err := in.screenEntry(); err != nil {
-		return nil, err
-	}
+// ScreenShape is the part of the save screen that looks at what a title and a body are: raw logs, a transcript and,
+// unless they are the user's own words (userWords), temporary progress. Every path that writes a title or body
+// calls it (a save through Screen, the cleanup report's items). It gives a *RejectError (ErrRejected) or nil.
+func ScreenShape(title, body string, userWords bool) error {
+	text := title + "\n" + body
+	reject := func(reason string) error { return &RejectError{Reason: reason} }
 	lines := strings.Split(text, "\n")
 	logs := 0
 	roles := map[string]bool{}
@@ -209,12 +197,45 @@ func Screen(in *SaveInput, now time.Time) ([]string, error) {
 	if roleLines >= 2 && len(roles) >= 2 {
 		return reject(RejectTranscript)
 	}
-	if in.Source.Kind != SourceQuote {
+	if !userWords {
 		for _, re := range progress {
-			if re.MatchString(in.Title) || re.MatchString(in.Body) {
+			if re.MatchString(title) || re.MatchString(body) {
 				return reject(RejectProgress)
 			}
 		}
+	}
+	return nil
+}
+
+// CheckClaim refuses a rule or a decision whose body is longer than MaxClaimRunes (ErrInvalid, with the reason). The
+// MCP tools and the cleanup report both call it.
+func CheckClaim(kind, body string) error {
+	if (kind == KindRule || kind == KindDecision) && utf8.RuneCountInString(body) > MaxClaimRunes {
+		return fmt.Errorf("%w: 규칙·결정 본문은 %d자 이하입니다(지금 %d자). 한 기억에 주장 하나만 담는다: 주장마다 나눠 저장하고, 긴 경위는 문서 링크로 대신한다",
+			ErrInvalid, MaxClaimRunes, utf8.RuneCountInString(body))
+	}
+	return nil
+}
+
+// Screen checks a memory a host's AI saves during a conversation and rewrites
+// the relative time in its title and body to absolute dates. Only time counted
+// from now is rewritten ("3주 뒤"): an expression counted from an event ("배포 3일 전")
+// stays and is listed in the returned notes as not changed. Months move without
+// overflowing (one month after January 31 is February 28). It returns the
+// notes, or a *RejectError (ErrRejected) for what is not kept: secrets,
+// raw logs, transcripts, instructions aimed at the model and, unless the
+// user's own words, temporary progress. The source excerpt stays as given, and
+// so does a copy of it inside the title or body.
+func Screen(in *SaveInput, now time.Time) ([]string, error) {
+	reject := func(reason string) ([]string, error) { return nil, &RejectError{Reason: reason} }
+	if MaskSecrets(in.Source.Excerpt) != in.Source.Excerpt {
+		return reject(RejectSecret)
+	}
+	if err := in.screenEntry(); err != nil {
+		return nil, err
+	}
+	if err := ScreenShape(in.Title, in.Body, in.Source.Kind == SourceQuote); err != nil {
+		return nil, err
 	}
 	// 규칙은 언제나 맞는 일하는 방식이라 바꾸지 않는다: 「배포 3일 전」은 사건 기준이고, 제목이 날마다 바뀌면 다른 날
 	// 다시 저장한 같은 규칙이 한 제목으로 모이지 않는다(증거 ① 「세션도 날도 서로 다른 다시 나옴」).

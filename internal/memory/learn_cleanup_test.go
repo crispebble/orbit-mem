@@ -163,10 +163,172 @@ func TestLearnCleanup_보고_한_번에_상시_핵심_내리기와_치움은_다
 	if !mustGet(t, s, pins[5].ID).Pinned || stateNow(t, s, pins[5].ID) != StateCurrent || !mustGet(t, s, pins[6].ID).Pinned {
 		t.Fatal("6번째부터는 그대로여야 한다")
 	}
-	// 다음 보고는 다시 5개를 쓴다: 한도는 보고 한 번의 것이다.
+	// 같은 표의 다음 보고는 남은 몫만 쓴다: 5개를 이미 썼으니 더 내릴 수 없다(정리 한 번 단위).
 	rs = report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[5].ID}, LearnItem{Kind: LearnUnpin, MemoryID: pins[6].ID})
+	wantResult(t, rs[0], false, LearnRejectCoreLimit)
+	wantResult(t, rs[1], false, LearnRejectCoreLimit)
+}
+
+// 몫은 표 하나(정리 한 번)의 것이고, 다른 표는 다시 5개를 쓴다. 되돌려진 항목의 몫은 쓰이지 않는다.
+func TestLearnCleanup_상시_핵심_몫은_보고가_아니라_정리_한_번_단위다(t *testing.T) {
+	s, c := newTestStore(t)
+	pins := pinnedUserRules(t, s, 8)
+	tk, _ := materialRun(t, s, LearnOptions{})
+	for _, r := range report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[0].ID}, LearnItem{Kind: LearnUnpin, MemoryID: pins[1].ID},
+		LearnItem{Kind: LearnUnpin, MemoryID: pins[2].ID}) {
+		wantResult(t, r, true, "")
+	}
+	rs := report(t, s, tk, LearnOptions{},
+		LearnItem{Kind: LearnUnpin, MemoryID: pins[3].ID}, LearnItem{Kind: LearnUnpin, MemoryID: pins[4].ID},
+		LearnItem{Kind: LearnUnpin, MemoryID: pins[5].ID}, // 몫 밖
+		LearnItem{Kind: LearnUnpin, MemoryID: "m-none"},   // 없는 기억은 몫을 쓰지 않는다
+	)
 	wantResult(t, rs[0], true, "")
 	wantResult(t, rs[1], true, "")
+	wantResult(t, rs[2], false, LearnRejectCoreLimit)
+	wantResult(t, rs[3], false, LearnRejectNotLive)
+	if _, err := s.LearnDone(tk.Ticket); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(LearnInterval + 2*LearnSettle)
+	tk2, _ := materialRun(t, s, LearnOptions{})
+	wantResult(t, report(t, s, tk2, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[5].ID})[0], true, "")
+}
+
+// 셈 밖으로 새던 핵심 이탈: pin된 기억의 edit가 pin을 꺼도, 핵심 규칙을 같은 주제의 add가 대체해도 5개에 센다.
+func TestLearnCleanup_고침과_더하기로_핵심에서_빠지는_것도_다섯_개에_센다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 8)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	for i := range 5 {
+		wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[i].ID})[0], true, "")
+	}
+	move := LearnItem{Kind: LearnEdit, MemoryID: pins[5].ID, AppliesTo: "repo:abc"} // 저장소 범위로 옮기면 핵심에서 빠진다
+	replace := addItem(ids[0], "새 상시 규칙 6번", "대체하는 본문")
+	replace.MemoryKind, replace.Topic = KindRule, "rule-6"
+	rs := report(t, s, tk, LearnOptions{}, move, replace)
+	wantResult(t, rs[0], false, LearnRejectCoreLimit)
+	wantResult(t, rs[1], false, LearnRejectCoreLimit)
+	if m := mustGet(t, s, pins[5].ID); !m.Pinned || m.Scope == "project:abc" || m.Version != 2 {
+		t.Fatalf("거절된 고침이 남았다: %+v", m)
+	}
+	if stateNow(t, s, pins[6].ID) != StateCurrent {
+		t.Fatal("거절된 더하기가 핵심 규칙을 대체했다")
+	}
+}
+
+// 같은 제목·같은 본문 add는 바뀐 것이 없으니 건너뛴다. 출처만 붙는 경우도 원장 줄과 몫을 쓰지 않는다.
+func TestLearnCleanup_같은_제목과_본문의_add는_건너뛴다(t *testing.T) {
+	s, _ := newTestStore(t)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	first := addItem(ids[0], "릴리스 노트는 Atlas에 쓴다", "릴리스 노트 위치는 Atlas다")
+	wantResult(t, report(t, s, tk, LearnOptions{}, first)[0], true, "")
+	n, mems := ledgerLines(t, s), countRows(t, s, "memories")
+	second := first
+	second.Session = ids[1]
+	rs := report(t, s, tk, LearnOptions{}, second)
+	wantResult(t, rs[0], false, LearnRejectSkipped)
+	if ledgerLines(t, s) != n || countRows(t, s, "memories") != mems || len(rs[0].LedgerIDs) != 0 {
+		t.Fatal("건너뛴 add가 원장 줄이나 기억을 남겼다")
+	}
+	third := first
+	third.Body = "릴리스 노트 위치는 Atlas의 노트 페이지다" // 본문이 다르면 새 판이다
+	wantResult(t, report(t, s, tk, LearnOptions{}, third)[0], true, "")
+}
+
+// 규칙·결정 본문은 1,000자까지다: 정리 보고의 add·supersede·edit도 같은 상한을 탄다(edit는 고친 뒤의 종류 기준).
+func TestLearnCleanup_규칙과_결정_본문은_1000자를_넘으면_거절한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "낡은 사실", ""))
+	fact, _ := mustSave(t, s, aiLearns(KindFact, "긴 본문의 사실", ""))
+	rule, _ := mustSave(t, s, aiLearns(KindRule, "짧은 규칙", "short-rule"))
+	tk, ids := materialRun(t, s, LearnOptions{})
+	mems, lines := countRows(t, s, "memories"), ledgerLines(t, s)
+	long := strings.Repeat("가", 1500)
+	addRule := addItem(ids[0], "긴 규칙", long)
+	addRule.MemoryKind, addRule.Topic = KindRule, "long"
+	sup := addRule
+	sup.Kind, sup.MemoryID, sup.Title = LearnSupersede, old.ID, "긴 대체 규칙"
+	rs := report(t, s, tk, LearnOptions{}, addRule, sup,
+		LearnItem{Kind: LearnEdit, MemoryID: rule.ID, Body: long},                       // 규칙을 길게
+		LearnItem{Kind: LearnEdit, MemoryID: fact.ID, Body: long, MemoryKind: KindRule}, // 종류를 규칙으로 바꾸며 긴 본문
+	)
+	for _, r := range rs {
+		wantResult(t, r, false, LearnRejectInvalid)
+	}
+	if countRows(t, s, "memories") != mems || ledgerLines(t, s) != lines || stateNow(t, s, old.ID) != StateCurrent ||
+		mustGet(t, s, rule.ID).Version != 1 || mustGet(t, s, fact.ID).Kind != KindFact {
+		t.Fatal("거절된 항목이 무언가를 바꿨다")
+	}
+	// 사실은 길어도 되고, 1,000자 딱 맞는 규칙도 된다.
+	okFact := addItem(ids[0], "긴 사실", long)
+	okRule := addItem(ids[0], "딱 맞는 규칙", strings.Repeat("나", 1000))
+	okRule.MemoryKind, okRule.Topic = KindRule, "exact"
+	rs = report(t, s, tk, LearnOptions{}, okFact, okRule)
+	wantResult(t, rs[0], true, "")
+	wantResult(t, rs[1], true, "")
+}
+
+// 로그·대화 전사·지금 일의 진행 상태는 정리 보고의 add·supersede·edit도 거절한다(save와 같은 검사).
+func TestLearnCleanup_로그와_전사와_진행_상태는_screened로_거절한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "낡은 사실", ""))
+	other, _ := mustSave(t, s, aiLearns(KindFact, "고칠 사실", ""))
+	tk, ids := materialRun(t, s, LearnOptions{})
+	mems, lines := countRows(t, s, "memories"), ledgerLines(t, s)
+	logs := "2026-12-21 10:00:01 INFO a\n2026-12-21 10:00:02 INFO b\n2026-12-21 10:00:03 ERROR c"
+	talk := "사용자: 배포해 줘\n어시스턴트: 네"
+	sup := addItem(ids[0], "진행 중", "지금 배포 작업 중이다 80% 진행")
+	sup.Kind, sup.MemoryID = LearnSupersede, old.ID
+	rs := report(t, s, tk, LearnOptions{},
+		addItem(ids[0], "진행 상태", "마이그레이션 진행률 80"),
+		addItem(ids[0], "로그", logs),
+		addItem(ids[0], "전사", talk),
+		sup,
+		LearnItem{Kind: LearnEdit, MemoryID: other.ID, Body: "단계 3/5 완료"},
+	)
+	for _, r := range rs {
+		wantResult(t, r, false, LearnRejectScreened)
+	}
+	if countRows(t, s, "memories") != mems || ledgerLines(t, s) != lines || stateNow(t, s, old.ID) != StateCurrent || mustGet(t, s, other.ID).Version != 1 {
+		t.Fatal("거절된 항목이 무언가를 바꿨다")
+	}
+}
+
+// 정리에는 폴더가 없어 product:?(폴더 기준)는 받지 않는다: add·supersede·edit 모두 invalid이고 아무것도 바뀌지 않는다.
+func TestLearnCleanup_appliesTo_product_물음표는_invalid로_거절한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "낡은 사실", ""))
+	tk, ids := materialRun(t, s, LearnOptions{})
+	mems, lines := countRows(t, s, "memories"), ledgerLines(t, s)
+	add := addItem(ids[0], "폴더 기준 사실", "본문")
+	add.AppliesTo = "product:?"
+	sup := add
+	sup.Kind, sup.MemoryID = LearnSupersede, old.ID
+	rs := report(t, s, tk, LearnOptions{}, add, sup, LearnItem{Kind: LearnEdit, MemoryID: old.ID, AppliesTo: "product:?"})
+	for _, r := range rs {
+		wantResult(t, r, false, LearnRejectInvalid)
+	}
+	if countRows(t, s, "memories") != mems || ledgerLines(t, s) != lines || mustGet(t, s, old.ID).Version != 1 || mustGet(t, s, old.ID).Scope == "product:?" {
+		t.Fatal("거절된 항목이 무언가를 바꿨다")
+	}
+}
+
+// 항목 키는 해시로 남아 제목의 _·%·"·\가 되돌림 조회를 틀리게 하지 않는다.
+func TestLearnCleanup_제목에_특수문자가_든_add도_되돌리면_다시_하지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	item := addItem(ids[0], `배포_100% "안전" \ 규칙`, "본문")
+	rs := report(t, s, tk, LearnOptions{}, item)
+	wantResult(t, rs[0], true, "")
+	mustRevert(t, s, rs[0].LedgerIDs[0], Who{})
+	if _, err := s.LearnDone(tk.Ticket); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(LearnInterval + 2*LearnSettle)
+	tk2, ids2 := materialRun(t, s, LearnOptions{})
+	item.Session = ids2[0]
+	wantResult(t, report(t, s, tk2, LearnOptions{}, item)[0], false, LearnRejectSkipped)
 }
 
 // 합침이 흡수하는 핵심 기억과 대체가 가리키는 핵심 기억도 같은 5개에 든다.

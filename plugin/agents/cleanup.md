@@ -19,9 +19,9 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
 
 ## 항목
 
-항목마다 `kind`로 종류를 적고, 종류별로 아래 칸을 채운다. 칸 이름은 그대로 쓴다. 기억 본문·제목·주제를 쓰는 항목은 서버가 저장과 같은 입구 검사를 하고(비밀값·위협 문구·보이지 않는 글자·모델을 향한 지시문·지금 일의 진행 상태), 걸린 항목은 거절된다.
+항목마다 `kind`로 종류를 적고, 종류별로 아래 칸을 채운다. 칸 이름은 그대로 쓴다. 기억 본문·제목·주제를 쓰는 항목은 서버가 저장과 같은 입구 검사를 하고(비밀값·위협 문구·보이지 않는 글자·모델을 향한 지시문·원본 로그·대화 전사·지금 일의 진행 상태), 걸린 항목은 거절된다.
 
-- `add`: 새 기억 더하기. `memoryKind`(fact·rule·decision·lesson), `appliesTo`(user·product:이름·repo:키), `title`, `body`, 근거가 된 세션의 `host`·`session`이 필요하다. 근거 발화는 `quote`, 주제는 `topic`, 태그는 `tags`, 덧붙일 말은 `note`에 적는다. 규칙·결정은 `topic`을 주고, 본문은 한 주장에 1,000자 이하다.
+- `add`: 새 기억 더하기. `memoryKind`(fact·rule·decision·lesson), `appliesTo`(user·product:이름·repo:키), `title`, `body`, 근거가 된 세션의 `host`·`session`이 필요하다. 근거 발화는 `quote`, 주제는 `topic`, 태그는 `tags`, 덧붙일 말은 `note`에 적는다. 규칙·결정은 `topic`을 주고, 본문은 한 주장에 1,000자 이하다(`supersede`·`edit`도 같고, 넘으면 거절된다).
 - `supersede`: 새 기억으로 낡은 기억 하나를 대체. 대체될 기억의 `memoryId`와 새 기억의 `memoryKind`·`appliesTo`·`title`·`body`, 근거 세션의 `host`·`session`이 필요하다(`add`와 같은 칸이다). 같은 주제의 옛 판이면 `topic`을 같게 준다.
 - `edit`: 있는 기억 고치기. `memoryId`와 바꿀 칸(`title`·`body`·`topic`·`memoryKind`·`appliesTo`·`tags`) 하나 이상이 필요하다. 근거 세션이 있으면 `host`·`session`을 적는다.
 - `remove`: 낡거나 틀린 기억 치우기(되살릴 수 있다). `memoryId`가 필요하다. 근거는 `note`에 적는다.
@@ -37,7 +37,7 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
 - 근거 있는 사실만 남긴다. 재료나 기억 본문에 없는 것을 추론해서 쓰지 않는다. 확실하지 않으면 바꾸지 않고 남긴다. 보고하지 않은 기억은 그대로 있고 다음 정리 때 다시 보인다.
 - 사용자가 「항상」·「앞으로」·「기억해」처럼 오래 지키라고 말하지 않았으면, 한 번 한 요청을 상시 핵심(`pin`)이나 규칙으로 올리지 않는다.
 - 사람이 한 말을 담은 기억은 지우기보다 대체한다. 사용자의 새 말이 옛 말을 바꾼 것이 재료에서 분명할 때만 `supersede`나 `edit`로 새 판을 만들고, 단순히 오래됐다는 까닭으로 치우지 않는다.
-- 상시 핵심을 내리거나 치우는 일(`unpin`, 핵심 기억의 `remove`, 핵심 기억을 흡수하는 `merge`, 핵심 기억을 대체하는 `supersede`)은 보고 한 번에 5개까지다. 서버도 6번째부터 그 항목을 거절한다. 더 필요해 보여도 5개를 넘기지 않고 남긴다.
+- 상시 핵심을 내리거나 치우는 일(`unpin`, 핵심 기억의 `remove`, 핵심 기억을 흡수하는 `merge`, 핵심 기억을 대체하는 `supersede`)과 핵심 규칙을 같은 주제의 새 기억으로 대체하거나 고쳐서 핵심에서 빠지게 하는 일도 모두 합쳐 정리 한 번에 5개까지다(여러 번 보고해도 합쳐 센다). 서버도 6번째부터 그 항목을 거절한다. 더 필요해 보여도 5개를 넘기지 않고 남긴다.
 - 같은 사실을 두 곳에 쓰지 않는다. 있는 기억이 맞으면 새로 더하지 않고, 틀리면 `edit`·`supersede`로 그 기억을 바로잡는다.
 - `quote`는 재료의 사용자 발화에 있는 말을 고쳐 쓰지 않고 그대로 옮긴다. 재료에 없는 말은 인용하지 않는다.
 - `memory_learn_report`의 결과에 거절된 항목이 있으면 그대로 두고 같은 항목을 다시 보내지 않는다. 사람이 되돌린 변경은 서버가 같은 항목을 다시 받지 않는다.
