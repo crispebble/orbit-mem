@@ -53,7 +53,7 @@ flowchart LR
 | P-13 | 영구 삭제 거절의 「에이전트 셸」 판정은 `CLAUDECODE=1`·`AI_AGENT`(Claude Code 셸에서 확인)·`CODEX_THREAD_ID`(Codex 소스로 확인, T0) 중 하나가 있을 때 | F-1 전제(명세 22절) |
 | P-14 | AC-44(비테스트 Go 줄 수 감소)는 단계 ① 끝에 잰다. 단계 ②는 재서 보고만 한다 | 단계 ②는 포트·Postgres 어댑터가 새로 들어온다. 명세가 시점을 정하지 않아 이렇게 읽었다(승인 때 뒤집을 수 있음) |
 | P-15 | 플러그인 파일의 정본은 `internal/memplugin/source/`와 `internal/memplugin/memplugin.go`(훅 목록 `hookEvents`, `:110`)이고 `plugin/`은 생성물이다. 계획의 플러그인 변경은 모두 정본을 고치고 생성 명령으로 `plugin/`을 다시 만든다 | 시험이 생성물과 정본을 대조한다(`memplugin/repo_test.go:12`) |
-| P-16 | 이전 때 겹친 현재값 조정은 예외 없이 명세 13절대로 가장 최근 쪽을 현재값으로 둔다. 사용자가 전에 되돌렸던 쌍의 수는 T0이 재서 이전 보고에 따로 적는다 | 사용자 결정(2026-12-21 질문 카드 「명세대로 최신 쪽」). 바뀐 것은 알림과 되돌리기로 받친다 |
+| P-16 | 이전 때 겹친 현재값 조정은 예외 없이 명세 13절대로 가장 최근 쪽을 현재값으로 둔다. 종류 무리가 다른 열린 어긋남 쌍도 같다(사용자 결정 2026-12-21 「명세 13절대로 최신 쪽」, 사용자 말 결정이 더 최근의 AI 추론 사실에 대체되는 경우도 같고, 원장 줄로 되돌릴 수 있음). 사용자가 전에 되돌렸던 쌍의 수는 T0이 재서 이전 보고에 따로 적는다 | 사용자 결정(2026-12-21 질문 카드 「명세대로 최신 쪽」). 바뀐 것은 알림과 되돌리기로 받친다 |
 
 ## 파일
 
@@ -142,6 +142,7 @@ flowchart LR
   - `Revert(changeID, who)`: P-1 꼴의 before로 되돌린다(연결·출처 포함). 대상이 뒤에 다시 바뀌었으면 거절하고 지금 판·대상 판·뒤 변경 id. 이전 전 원장 줄도 같은 경로. 파일 대상 줄은 거절. 되돌리기도 변경.
   - `RevertSession(sessionID, who)`: 최신부터 거꾸로, 하나라도 못 하면 아무것도 안 함.
   - `Restore(id, version, who)`: 늘 새 판으로, pin은 `pinIfFits`.
+  - T1 검토에서 넘어온 것(F4): `writeTx` 경로(Update·되돌림·`sightTx`)의 `settleSeatTx`가 낸 자리 빼앗김(`displaced`)을 버리지 말고 원장 줄과 pin 잇기(`PinInherit`)로 남긴다.
   - `JudgeLedger`(`ledger.go:653`)·`RevertHarmfulAuto`(`auto.go:348`)·「사람만 되돌림」 제한을 지운다. 판단은 순수 함수로(P-10).
   - 응답에 넣을 변경 id를 저장 결과 구조체에 싣는다(T6이 MCP 응답에 옮김).
   - 대체 경로의 원장 줄에 T4의 `PinInherit.Dropped`를 `notes.pin_dropped`로 남긴다.
@@ -174,6 +175,9 @@ flowchart LR
 - 끝 조건: 공통 끝 조건, `go test ./internal/inject/... ./internal/host/... -count=1` 통과(주입 길이 시험 포함).
 - 결정: 세션 시작 = 상시 핵심 + 「바뀐 것」(지난 사람 세션 시작 뒤 다른 세션·정리 에이전트가 바꾼 사용자 말 출처 기억·상시 핵심 변경과 `pin_dropped`, 「대체·고침·치움 + 제목 40자 + 변경 id」 최대 5줄 + 나머지 건수 + 「되돌리려면 말씀하세요」) + 판 불일치·새 판·「먼저 찾는 곳」 줄. 본 표시는 보는 곳별(판 8 안에서 더함, P-11). 「최근 결정 5개」·넘어간 어긋남·해로운 변경 되돌림·감사 목록 안내 줄 제거. 같은 세션 같은 기억 재주입 금지. 요청 훅 「이 세션 중 바뀐 것」 유지, 「새 기억」 기준은 다른 세션이 저장한 사용자 말 출처 기억. 회상 순위 「확정 먼저」 → 「사용자 말 출처 먼저」(`rank.go:28-46`), `recall=on_demand`는 상시 핵심만(`inject.go:285,361`). 갈무리 줄: 사람 요청 10·20…번째(서브에이전트 제외), 200자 이하, `nudgeInterval`(기본 10, 0이면 끔, 저장소 메타, P-12), 요청 훅 2,500자 안. 세션 시작 6,000자.
 - 덮는 기준: AC-18, AC-19, AC-23, AC-25, AC-27, AC-33, AC-28의 「바뀐 것」 표시 부분
+- T1 검토에서 넘어온 것(낮음): `matchText`(`recallmatch.go:214`)·`haystack`(`search.go:71`)도 `wordTags`를 써서 「AI 추론」 표시 태그를 점수에서 뺀다.
+- T1 검토에서 넘어온 것(F8): 이전 보고(`schema8.report`, 조정 목록·되돌림 계획·열린 세션 재시작)를 첫 「바뀐 것」 덩이가 싣는다. 특히 사용자 말 기억이 대체된 조정은 반드시 보인다.
+- T1에서 넘어온 것: (가) 예전 후보 406개가 current가 되어 회상 판정 묶음 적중이 27→24로 떨어졌다(T1이 bench 기준 파일을 새로 만듦). 회상 순위를 「사용자 말 출처 먼저」로 바꾸며 이 하락을 되찾는지 `bench recall`로 확인한다. AC-43 판정은 T9에서 계획의 0.22 기준값과 한다(T1이 다시 만든 기준 파일이 아님). (나) 공개 자료 `ops-dec-queue`의 ageDays를 12→8로 바꿨다(「최근 결정 5개」에 예전 후보가 끼어 전제가 깨짐). 「최근 결정」 줄을 없애면서 이 사례의 전제를 다시 보고, 필요하면 원래 값으로 되돌린다.
 
 ### T8 다른 기억 공존·읽기 다리
 - 역할: orbit-code:worker · 검토: orbit-code:reviewer
@@ -282,6 +286,7 @@ T0(2026-12-21, 0.22.0 설치본, 실제 DB 사본, 원본은 읽기만).
 | pin | 34개, 모두 confirmed | sqlite3 질의 |
 | 세션 시작 주입(이 저장소 폴더, `text` 칸) | 1,292자, 기억 8개 | `orbit-mem inject session-start --host codex --cwd <저장소>` |
 | 원장 | 1,030줄, 파일 대상 1줄(`apply_file`) | sqlite3 질의 |
+| T1 뒤 bench 기준 파일 | `baseline-current.json`·`baseline-legacy.json`을 T1이 다시 만들었다. legacy는 train이 87ab0fb와 같고 test·전체가 다르다(같은 자리 AI 기억 쌍 7개를 스키마 8 유일 색인이 하나로 만들기 때문, T1 검토 F3). 공개 자료 `ops-dec-queue` ageDays 12→8(T1 검토가 정당한 전제 수정으로 판정, T5에서 다시 봄). AC-43은 이 표의 0.22 값과 비교한다 | T1 보고·검토 |
 | Codex 셸 에이전트 표지 | `CODEX_THREAD_ID`·`CODEX_SESSION_ID`(셸 도구 호출마다 주입, openai/codex `codex-rs/protocol/src/shell_environment.rs:7,173-174`, `core/src/exec_env.rs:41-42`). 실제 실행 확인은 안 함 | 소스 읽기 |
 
 ## 이 계획의 검토
