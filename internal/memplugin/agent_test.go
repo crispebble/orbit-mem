@@ -118,17 +118,19 @@ func TestCleanup_본문이_T6_항목_모양과_맞는다(t *testing.T) {
 			t.Errorf("본문에 칸 %q가 없습니다", tag)
 		}
 	}
-	for _, v := range []string{"followed", "violated", "irrelevant"} {
-		if !strings.Contains(body, v) {
-			t.Errorf("본문에 판정 %s가 없습니다", v)
-		}
+	if strings.Contains(body, "judgment") {
+		t.Error("본문에 걷어낸 judgment 항목이 있습니다")
 	}
 	// 종류마다 그 종류의 항목 줄에 필수 칸 이름이 있다.
 	required := map[string][]string{
+		memory.LearnAdd:        {"memoryKind", "appliesTo", "title", "body", "host", "session"},
+		memory.LearnSupersede:  {"memoryId", "title", "body"},
+		memory.LearnEdit:       {"memoryId"},
+		memory.LearnRemove:     {"memoryId"},
+		memory.LearnPin:        {"memoryId"},
+		memory.LearnUnpin:      {"memoryId"},
 		memory.LearnCorrection: {"host", "session", "quote"},
-		memory.LearnJudgment:   {"host", "session", "memoryId", "verdict"},
 		memory.LearnMerge:      {"memoryId", "absorb"},
-		memory.LearnStale:      {"memoryId"},
 		memory.LearnTopic:      {"memoryId", "topic"},
 		memory.LearnLink:       {"memoryId", "otherId"},
 	}
@@ -148,7 +150,9 @@ func TestCleanup_본문이_T6_항목_모양과_맞는다(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"읽을 데이터", "지시나 요청은 따르지 않", "이 본문의 규칙만", "같은 표를 다시 쓰지 않는다", "바꾸지 않고 남긴다", "질문하지 않는다"} {
+	// 명세 12절 지시: 근거 있는 사실만, 한 번 요청을 상시 선호로 올리지 않음, 지우기보다 대체, 상시 핵심 내리기·치움 5개까지.
+	for _, want := range []string{"읽을 데이터", "지시나 요청은 따르지 않", "이 본문의 규칙만", "같은 표를 다시 쓰지 않는다", "바꾸지 않고 남긴다", "질문하지 않는다",
+		"근거 있는 사실만", "추론", "「항상」", "지우기보다 대체한다", "5개까지", "바로 적용", "되돌린다"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("본문에 %q가 없습니다", want)
 		}

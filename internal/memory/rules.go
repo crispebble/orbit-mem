@@ -129,8 +129,9 @@ func protectedTx(q querier, id string) (bool, error) {
 	return n > 0, err
 }
 
-// Protected says whether memory id carries the user's own words (a quote source). The cleanup agent leaves such
-// memories alone (learnTargets).
+// Protected says whether memory id carries the user's own words (a quote source). It no longer guards a write: it
+// marks the user's words in the core suggestions (coresuggest.go) and keeps the daily tidy from moving such a
+// memory by a guessed word match (placemove.go).
 func (s *Store) Protected(id string) (bool, error) { return protectedTx(s.db, id) }
 
 // attachQuoteTx keeps the user's words that asked for a change on each memory: nothing when w carries none.
