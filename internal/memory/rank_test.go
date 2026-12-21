@@ -128,7 +128,8 @@ func TestFindScore_제목_일치가_주제태그_일치보다_주제태그_일�
 	title := saveDoc(t, s, "배포 순서", "먼저 본다", "")
 	topic := saveDoc(t, s, "순서 하나", "먼저 본다", "배포")
 	tag := saveDoc(t, s, "순서 둘", "먼저 본다", "", "배포")
-	body := saveDoc(t, s, "순서 셋", "배포 먼저 본다", "")
+	// 본문 칸은 길이를 본다: 몇 낱말짜리 본문의 언급은 주제보다 크게 친다. 칸의 차례는 보통 길이(기준 150 토큰)에서 본다.
+	body := saveDoc(t, s, "순서 셋", spreadBody(150, "배포"), "")
 	for i := 0; i < 5; i++ {
 		filler(t, s, i+1) // 1~5: 「배포」는 5번에만
 	}
@@ -416,5 +417,74 @@ func TestFindScored_범위를_주면_그_범위의_기억만_점수와_함께_�
 		if len(got) != 1 || got[0].Memory.ID != in.ID || got[0].Score < 0.9 {
 			t.Fatalf("%+v: got %+v", f, got)
 		}
+	}
+}
+
+// spreadBody is a body of about n words that are all different from the query words, with mentions placed in
+// the middle of it.
+func spreadBody(n int, mentions ...string) string {
+	ws := make([]string, 0, n+len(mentions))
+	for i := range n {
+		ws = append(ws, fmt.Sprintf("w%d", i))
+		if i%(n/(len(mentions)+1)+1) == n/(len(mentions)+1) && len(mentions) > 0 {
+			ws, mentions = append(ws, mentions[0]), mentions[1:]
+		}
+	}
+	return strings.Join(append(ws, mentions...), " ")
+}
+
+func TestFindScore_제목에_맞는_짧은_기억이_낱말이_본문에_흩어진_긴_기억보다_앞선다(t *testing.T) {
+	s, _ := newTestStore(t)
+	short := saveDoc(t, s, "배포 롤백", "이전 판으로 되돌린다", "")
+	long := saveDoc(t, s, "온갖 메모", spreadBody(1500, "배포", "롤백", "절차"), "")
+	for i := 0; i < 5; i++ {
+		filler(t, s, i+1)
+	}
+	const q = "배포 롤백 절차"
+	a, b := scoreOf(t, s, q, short.ID), scoreOf(t, s, q, long.ID)
+	if !(a > b) {
+		t.Fatalf("제목에 맞는 짧은 기억 %.3f ≤ 흩어진 긴 기억 %.3f", a, b)
+	}
+}
+
+func TestFindScore_본문에만_답이_있는_보통_길이_기억도_찾힌다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "운영 메모", spreadBody(150, "롤백", "절차"), "")
+	for i := 0; i < 30; i++ {
+		filler(t, s, i)
+	}
+	got, err := s.FindScored(FindInput{Query: "롤백 절차", AllProjects: true, Limit: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || got[0].Memory.ID != m.ID || got[0].Score < 0.3 {
+		t.Fatalf("본문에만 답이 있는 기억이 1위(점수 0.3 이상)가 아니다: %+v", got)
+	}
+}
+
+func TestFindScore_무관한_긴_기억이_늘어도_점수가_그대로다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "운영 메모", spreadBody(150, "롤백", "절차"), "")
+	const q = "롤백 절차"
+	before := scoreOf(t, s, q, m.ID)
+	for i := 0; i < 40; i++ {
+		saveDoc(t, s, fmt.Sprintf("긴 글 %d", i), spreadBody(1000), "")
+	}
+	if after := scoreOf(t, s, q, m.ID); math.Abs(after-before) > 1e-9 {
+		t.Fatalf("무관한 기억 40개 뒤 점수 %.6f → %.6f", before, after)
+	}
+}
+
+func TestFindScore_긴_기억이라도_제목이_맞으면_앞선다(t *testing.T) {
+	s, _ := newTestStore(t)
+	titled := saveDoc(t, s, "배포 롤백 절차", spreadBody(1500), "")
+	mention := saveDoc(t, s, "온갖 메모", spreadBody(150, "배포", "롤백", "절차"), "")
+	for i := 0; i < 5; i++ {
+		filler(t, s, i+1)
+	}
+	const q = "배포 롤백 절차"
+	a, b := scoreOf(t, s, q, titled.ID), scoreOf(t, s, q, mention.ID)
+	if !(a > b) {
+		t.Fatalf("제목이 맞는 긴 기억 %.3f ≤ 본문에 언급만 한 기억 %.3f", a, b)
 	}
 }

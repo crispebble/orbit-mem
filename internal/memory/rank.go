@@ -12,11 +12,22 @@ import (
 // FTS5의 bm25()는 쓰지 않는다: IDF 바닥(1e-6) 때문에 기억이 한두 건이면 모든 점수가 한 값으로 무너지고,
 // 결과 안에서 최소·최대로 맞추면 1건은 늘 1, 2건은 1과 0이 된다.
 //
-// 질의 토큰 t마다 기억 d의 일치 q(t,d)를 칸별로 보고 가장 큰 값을 쓴다.
+// 질의 토큰 t마다 기억 d의 일치 q(t,d)는 BM25F 꼴이다: 칸마다 맞은 수를 그 칸의 길이로 나눠 무게를 곱해 더한 뒤
+// 포화시킨다.
 //
-//	q(t,d) = max_칸 m(t,칸) × (B + (1−B) × w(칸))
-//	m = 1(같은 토큰) · prefixMatch(접두로만 맞음, 라틴 낱말과 한 글자) · 0
-//	w = 제목 1, 주제·태그 2/3, 본문 1/3 (제목 3 : 주제·태그 2 : 본문 1), B = exactFloor
+//	x = Σ_칸 w(칸) × tf(t,칸) ÷ (1 − b(칸) + b(칸) × len(칸) ÷ ref(칸))
+//	q(t,d) = min(1, x ÷ (k1 + x) × (k1 + w(제목)) ÷ w(제목))
+//	tf = 같은 토큰의 수, 같은 토큰이 없고 접두로만 맞으면(라틴 낱말과 한 글자) prefixMatch
+//	len = 그 칸의 색인 토큰 수, k1 = 1.2
+//	칸      w     b     ref
+//	제목    3     0.3   20
+//	주제·태그 2   0.3   8
+//	본문    0.75  0.75  150
+//
+// 길이를 보는 것은 긴 글이 낱말을 우연히 담기 때문이다. 길이를 보지 않던 때에는 본문에 한 번 나온 낱말이 제목의 91%를
+// 받아, 1만 자짜리 기억이 거의 모든 질의에 맞았고 기억이 많아지면 정답이 긴 기억에 밀렸다. 기준 길이 ref는 저장소의
+// 평균 길이가 아니라 상수다: 평균을 쓰면 무관한 기억이 늘 때마다 같은 기억의 점수가 흔들린다. q는 제목에 기준 길이로
+// 한 번 나오면 1이 된다. 그보다 짧은 칸은 더 받지만 1에서 잘린다.
 //
 // 질의 토큰의 무게는 BM25의 음수 없는 IDF 꼴로, d 자신은 세지 않는다(leave-one-out). 그래야 기억이 1건일 때도 「다른 기억
 // 대비 얼마나 드문가」가 정의되고, 무관한 기억이 늘어도 같은 기억의 점수가 흔들리지 않는다.
@@ -34,23 +45,30 @@ import (
 //
 //	score(d) = Σ_t idf(t,d) × q(t,d) / Σ_t idf(t,d)
 //
-// 같은 내용을 다시 질의하면 모든 토큰이 어느 칸에든 그대로 있어 B + (1−B)/3 이상(0.9 이상)이 된다. 낱말 하나만
-// 겹치면 그 토큰의 무게 몫만 받는다. 기억이 많아 흔한 토큰은 idf가 작아 몫이 줄어든다.
+// 낱말 하나만 겹치면 그 토큰의 무게 몫만 받는다. 기억이 많아 흔한 토큰은 idf가 작아 몫이 줄어든다. 본문에만 있는 낱말은
+// 본문이 길수록 몫이 작다(기준 길이에서 한 번 q ≈ 0.54).
 
 const (
 	// findTokenLimit은 질의 토큰 상한이다(넘는 뒤 어절은 버린다). OR 토큰 수백 개면 FTS가 느려진다.
 	findTokenLimit = 60
-	// exactFloor(B)는 어느 칸에서든 그대로 맞은 토큰이 받는 바닥 몫이다. 남은 몫이 칸 무게를 가른다.
-	exactFloor = 0.86
-	// prefixMatch는 접두로만 맞은 토큰(deploy → deployment)의 몫이다.
+	// prefixMatch는 접두로만 맞은 토큰(deploy → deployment)이 세는 맞은 수다: 같은 토큰 한 번의 절반이다.
 	prefixMatch = 0.5
 	// idfPrior는 IDF에 더하는 가상 기억 수다. 기억이 몇 건뿐일 때 「다른 기억 하나에 있다」만으로 토큰이
 	// 흔한 낱말처럼 취급되지 않게 한다. 기억이 많아지면 영향이 사라진다.
 	idfPrior = 10
+	// bm25K1 is how fast repeated mentions of a token stop adding to q.
+	bm25K1 = 1.2
 )
 
-// fieldWeight는 칸(제목, 주제·태그, 본문)의 무게를 제목 1로 맞춘 값이다.
-var fieldWeight = [3]float64{1, 2.0 / 3, 1.0 / 3}
+// fieldParam is how one field (title, topic and tags, body) counts in q (see above).
+type fieldParam struct {
+	weight float64 // w
+	b      float64 // how much the length of the field takes from a mention, 0 (nothing) to 1
+	ref    float64 // the field length in index tokens at which a mention counts as its weight
+}
+
+// fieldParams are the parameters of the title, the topic and tags, and the body, in the order of fieldTokens.
+var fieldParams = [3]fieldParam{{3, 0.3, 20}, {2, 0.3, 8}, {0.75, 0.75, 150}}
 
 // queryToken은 점수용 질의 토큰이다. prefix면 그 글로 시작하는 토큰에도 낮게 맞는다.
 type queryToken struct {
@@ -96,30 +114,39 @@ func tokensOf(title, topic, tags, aliases, body string) fieldTokens {
 	return fieldTokens{strings.Fields(ti), strings.Fields(ke), strings.Fields(bo)}
 }
 
-func tokenMatch(t queryToken, toks []string) float64 {
-	best := 0.0
+// termFreq is how many times t stands in toks: the count of the same token, or prefixMatch when t only
+// starts one (a prefix token).
+func termFreq(t queryToken, toks []string) float64 {
+	n, prefixed := 0, false
 	for _, x := range toks {
 		if x == t.text {
-			return 1
-		}
-		if t.prefix && strings.HasPrefix(x, t.text) {
-			best = prefixMatch
+			n++
+		} else if t.prefix && !prefixed && strings.HasPrefix(x, t.text) {
+			prefixed = true
 		}
 	}
-	return best
+	if n == 0 && prefixed {
+		return prefixMatch
+	}
+	return float64(n)
 }
 
 // matches는 질의 토큰마다 q(t,d)다. 하나도 맞지 않으면 false.
 func matches(qs []queryToken, f fieldTokens) ([]float64, bool) {
 	v := make([]float64, len(qs))
 	hit := false
+	title := fieldParams[0].weight
 	for i, t := range qs {
-		for k := range f {
-			if m := tokenMatch(t, f[k]); m > 0 {
-				v[i] = math.Max(v[i], m*(exactFloor+(1-exactFloor)*fieldWeight[k]))
+		x := 0.0
+		for k, p := range fieldParams {
+			if tf := termFreq(t, f[k]); tf > 0 {
+				x += p.weight * tf / (1 - p.b + p.b*float64(len(f[k]))/p.ref)
 			}
 		}
-		hit = hit || v[i] > 0
+		if x > 0 {
+			v[i] = math.Min(1, x/(bm25K1+x)*(bm25K1+title)/title)
+			hit = true
+		}
 	}
 	return v, hit
 }
