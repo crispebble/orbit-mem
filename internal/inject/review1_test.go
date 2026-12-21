@@ -183,3 +183,122 @@ func TestF5_정리_보고의_add_항목도_추가_줄로_나온다(t *testing.T)
 		t.Fatalf("정리 보고의 add가 추가 줄로 안 나온다:\n%s", c.Text)
 	}
 }
+
+// 검토 2회차 N2(검토자 재현): 훅 1이 묶음을 다시 만든 뒤 다른 세션이 핵심을 고치고, 옛 묶음을 읽은 훅 2가 다시 만들어도
+// 묶음을 바꾼 것은 훅 1이다. 훅 2가 원장 자리를 옮기지 않아 요청 훅이 그 고침을 한 번 알린다.
+func TestN2_옛_묶음을_읽은_훅의_다시_만들기가_원장_자리를_옮기지_못한다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	keep := pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다", Topic: "존댓말"})
+	gone := pinned(t, s, memory.SaveInput{Title: "곧 치울 핵심", Topic: "곧 치움"})
+	first := SessionBundle(s, cfg, here, "claude", "A")
+	if _, err := s.SetState(gone.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	SessionBundle(s, cfg, here, "claude", "A") // 훅 1: 다시 만들어 저장한다
+	editAs(t, s, keep.ID, "다른 세션이 나중에 고친 본문", aiB)
+	if _, rebuilt := rebuildBundle(s, cfg, here, "claude", "A", first.MemoryIDs, nil); !rebuilt {
+		t.Fatal("훅 2의 다시 만들기가 일어나야 한다(저장은 못 한다)")
+	}
+	p := PromptInjectionFor(s, cfg, here, "배포 순서가 어떻게 되지", "claude", "A", Options{NewsOnly: true})
+	if strings.Count(p.Text, "상시 핵심 바뀜") != 1 {
+		t.Fatalf("나중의 고침을 한 번 알려야 한다:\n%s", p.Text)
+	}
+}
+
+// reportOf runs items as one cleanup report and returns its change id.
+func reportOf(t *testing.T, s *memory.Store, items []memory.LearnItem) string {
+	t.Helper()
+	now := s.Now().UnixMilli()
+	for i := range memory.LearnMinSessions {
+		if err := s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "claude", Session: fmt.Sprintf("due-%d", i), Prompt: "요청", At: now - time.Hour.Milliseconds()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tk, err := s.LearnAcquire("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LearnMaterial(tk.Ticket, memory.LearnOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.LearnReport(tk.Ticket, items, memory.LearnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range res.Items {
+		if !it.Applied {
+			t.Fatalf("항목이 적용되지 않았다: %+v", res.Items)
+		}
+	}
+	return res.Items[0].LedgerIDs[0]
+}
+
+// N3·N4: 정리 보고 하나는 변경 하나다. 기억이 여럿이어도 줄 하나이고 보인 수 1, 대표 줄은 사용자 말 대체이며 나머지는 라벨별 수다.
+func TestN3_N4_정리_보고_하나는_한_줄이고_대표_줄은_사용자_말_대체다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	aiCore, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "AI가 배운 핵심 사실", Body: "본문", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession, Ref: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin(aiCore.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	rule := quoteRule(t, s, "릴리스 노트는 영어로 쓴다", "릴리스 노트 언어")
+	SessionBundle(s, cfg, here, "claude", "A")
+	id := reportOf(t, s, []memory.LearnItem{
+		{Kind: memory.LearnEdit, Host: "claude", Session: "due-0", MemoryID: aiCore.ID, Body: "고친 본문", Note: "근거"}, // 핵심 AI 기억 고침이 먼저 기록된다
+		{Kind: memory.LearnSupersede, Host: "claude", Session: "due-0", Quote: "한국어로 써 달라고 했다", MemoryID: rule.ID, MemoryKind: memory.KindRule, AppliesTo: "user",
+			Title: "릴리스 노트는 한국어로 쓴다", Body: "영어로 쓰지 않는다", Topic: "릴리스 노트 언어", Note: "근거"},
+	})
+	c := SessionBundle(s, cfg, here, "claude", "C")
+	if c.ChangesShown != 1 {
+		t.Fatalf("변경 하나가 보인 수 1이어야 한다: %d\n%s", c.ChangesShown, c.Text)
+	}
+	if !strings.Contains(c.Text, "- 대체 「릴리스 노트는 영어로 쓴다」 — "+id) || !strings.Contains(c.Text, " 외 ") || strings.Contains(c.Text, "\n- 외 ") {
+		t.Fatalf("대표 줄이 사용자 말 대체여야 하고 나머지는 외 …로 붙는다:\n%s", c.Text)
+	}
+}
+
+// N4: 「외 N건」은 변경 수이고 줄 수가 아니다(여섯 변경 가운데 둘이 기억 여럿을 건드려도 외 1건).
+func TestN4_외_건수는_변경_단위다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	var ms []memory.Memory
+	for i := 0; i < 8; i++ {
+		ms = append(ms, quoteRule(t, s, fmt.Sprintf("규칙 %c 하나", 'A'+i), fmt.Sprintf("주제 %c", 'A'+i)))
+	}
+	SessionBundle(s, cfg, here, "claude", "A")
+	for i := 0; i < 4; i++ { // 변경 넷: 하나씩
+		editAs(t, s, ms[i].ID, "고침", aiB)
+	}
+	reportOf(t, s, []memory.LearnItem{ // 변경 하나가 기억 둘
+		{Kind: memory.LearnEdit, Host: "claude", Session: "due-0", MemoryID: ms[4].ID, Body: "정리가 고침", Note: "근거"},
+		{Kind: memory.LearnEdit, Host: "claude", Session: "due-0", MemoryID: ms[5].ID, Body: "정리가 고침", Note: "근거"},
+	})
+	c := SessionBundle(s, cfg, here, "claude", "C")
+	// 변경 다섯(하나씩 넷 + 보고 하나): 다섯 줄이고 외 건수가 없다. 기억 수(여섯)로 세면 외 1건이 붙는다.
+	if c.ChangesShown != 5 || strings.Contains(c.Text, "외 1건") || strings.Contains(c.Text, "\n- 외 ") {
+		t.Fatalf("변경 5개: 보인 %d\n%s", c.ChangesShown, c.Text)
+	}
+}
+
+// N6: 핵심 자리를 못 지킨 까닭마다 줄 글이 다르다.
+func TestN6_핵심에서_빠진_까닭마다_줄_글이_다르다(t *testing.T) {
+	for reason, want := range map[string]string{memory.PinReasonCoreFull: "한도 초과", memory.PinReasonNotPinnable: "올릴 수 없는 기억", "": "까닭 미상", "새 까닭": "까닭 미상"} {
+		if got := pinDropWord(reason); got != want {
+			t.Errorf("pinDropWord(%q) = %q, want %q", reason, got, want)
+		}
+		g := memory.ChangeGroup{ChangeID: "l-1", Lines: []memory.ChangeLine{
+			{ChangeID: "l-1", Title: "대체된 규칙", Label: memory.ChangeLabelSupersede},
+			{ChangeID: "l-1", Title: "후계", Label: memory.ChangeLabelPinDropped, Reason: reason}}}
+		if line := changeLine(g); line != "- 대체 「대체된 규칙」 — l-1 · 상시 핵심에서 빠짐("+want+")" {
+			t.Errorf("줄 %q", line)
+		}
+		only := memory.ChangeGroup{ChangeID: "l-2", Lines: []memory.ChangeLine{{ChangeID: "l-2", Title: "후계", Label: memory.ChangeLabelPinDropped, Reason: reason}}}
+		if line := changeLine(only); line != "- 상시 핵심에서 빠짐("+want+") 「후계」 — l-2" {
+			t.Errorf("단독 줄 %q", line)
+		}
+	}
+}

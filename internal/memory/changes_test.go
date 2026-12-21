@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -169,5 +170,32 @@ func TestGroupChanges_변경_하나는_기억이_여럿이어도_한_묶음이�
 	g := GroupChanges(lines)
 	if len(g) != 2 || g[0].ChangeID != "l-2" || len(g[0].Lines) != 3 || g[0].Lines[0].Label != ChangeLabelSupersede || g[0].Lines[2].Label != ChangeLabelPinDropped || g[1].ChangeID != "l-1" {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// T5 검토 2회차 N3: 한 변경의 대표 줄과 변경의 차례는 우선순위다(이전 조정의 사용자 말 대체 > 사용자 말 대체·치움 > 사용자 말
+// 고침·추가 > 상시 핵심 변경 > 나머지). 같은 우선순위 안에서는 앞선 차례(최신순)를 지킨다.
+func TestGroupChanges_대표_줄과_변경_차례는_우선순위다(t *testing.T) {
+	core := aiMem("m-core", "핵심 AI 기억", StateCurrent, true)
+	rule := quoteMem("m-rule", "사용자 말 규칙", StateCurrent, false)
+	report := line("l-report", "", ChannelLearnReport, ChangeLearnReport, []Memory{core, rule}) // 핵심 AI 고침이 먼저 기록된다
+	var entries []LedgerEntry
+	entries = append(entries, report)
+	for i, id := range []string{"m-c1", "m-c2", "m-c3", "m-c4", "m-c5"} {
+		entries = append(entries, line(fmt.Sprintf("l-core%d", i), "B", ChannelConversation, ChangeUpdate, []Memory{aiMem(id, "핵심 "+id, StateCurrent, true)}))
+	}
+	now := map[string]Memory{"m-core": aiMem("m-core", "핵심 AI 기억", StateCurrent, true), "m-rule": quoteMem("m-rule", "사용자 말 규칙", StateSuperseded, false)}
+	for _, id := range []string{"m-c1", "m-c2", "m-c3", "m-c4", "m-c5"} {
+		now[id] = aiMem(id, "핵심 "+id, StateCurrent, true)
+	}
+	groups := GroupChanges(PickChanges(entries, now, PickOptions{}))
+	if len(groups) != 6 || groups[0].ChangeID != "l-report" {
+		t.Fatalf("사용자 말 대체가 든 변경이 맨 앞이어야 한다(가장 오래됐어도): %+v", groups)
+	}
+	if first := groups[0].Lines[0]; first.Memory != "m-rule" || first.Label != ChangeLabelSupersede {
+		t.Fatalf("대표 줄이 사용자 말 대체가 아니다: %+v", groups[0].Lines)
+	}
+	if groups[1].ChangeID != "l-core4" || groups[5].ChangeID != "l-core0" {
+		t.Fatalf("같은 우선순위는 최신순이다: %s … %s", groups[1].ChangeID, groups[5].ChangeID)
 	}
 }

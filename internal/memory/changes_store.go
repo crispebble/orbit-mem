@@ -109,19 +109,6 @@ func (s *Store) MarkSessionLedgerRow(host, session string, row int64) error {
 	return s.MarkSession(host, session, MarkLedgerRow, "r"+strconv.FormatInt(row, 10))
 }
 
-// ReplaceSessionLedgerRow starts the session's ledger row over at row: a bundle made anew in its place (a resume whose
-// bundle held a memory no longer current) already holds every change up to row, so the request hook tells only what
-// comes after.
-func (s *Store) ReplaceSessionLedgerRow(host, session string, row int64) error {
-	if session == "" {
-		return nil
-	}
-	if _, err := s.db.Exec(`DELETE FROM session_marks WHERE host=? AND session=? AND kind=?`, host, session, MarkLedgerRow); err != nil {
-		return err
-	}
-	return s.MarkSessionLedgerRow(host, session, row)
-}
-
 // SessionLedgerRow is the ledger row the session's bundle was made at, false for a session that has none (one
 // whose bundle was made before this was kept).
 func (s *Store) SessionLedgerRow(host, session string) (int64, bool) {
@@ -223,9 +210,20 @@ func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
 	return out, rows.Err()
 }
 
+// cannotPin says a change of this kind never puts a memory into the core, whatever it was before: only these are left
+// unread under CoreOnly. Anything else may (a save of a title again with pin, a replacement, a merge, a restore, a
+// revert of an unpin), and when it is not known the memory is read.
+func cannotPin(kind string) bool {
+	switch kind {
+	case ChangeLink, ChangeUnlink, ChangeReviewed, ChangeExpire, ChangeMapMove, ChangeProductRename, ChangeUpdate, ChangeRemove, ChangeUnpin:
+		return true
+	}
+	return false
+}
+
 // memoriesOf reads, as they are now, the memories the lines of entries that o would tell touch. A change that is
 // not tellable, is of the session o leaves out, or was already told is not read at all, and with CoreOnly a memory
-// is read only when its change could touch the core (it was pinned before, was created, or the change kind may pin).
+// is left unread only when it was not in the core and its change kind cannot put it there (cannotPin).
 // One that cannot be read (forgotten) is left out, and PickChanges leaves its line out.
 func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memory {
 	out := map[string]Memory{}
@@ -247,9 +245,8 @@ func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memo
 			}
 			continue
 		}
-		maypin := e.ProposalKind == ChangePin || e.ProposalKind == ChangeLearnReport || e.ProposalKind == ChangeRestore || e.ProposalKind == ChangeRevert
 		for _, b := range e.Before.Memories {
-			if b.Pinned || maypin {
+			if b.Pinned || !cannotPin(e.ProposalKind) {
 				read(b.ID)
 			}
 		}

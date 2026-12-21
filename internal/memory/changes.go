@@ -131,7 +131,7 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 	seen := map[string]bool{}
 	heirOf := map[string]bool{} // 이 변경이 대체한 기억의 후계(같은 변경이 만든 것)
 	for _, b := range e.Before.Memories {
-		if a, ok := after(b.ID); ok && a.SupersededBy != "" && b.State == StateCurrent {
+		if a, ok := after(b.ID); ok && a.SupersededBy != "" && b.State == StateCurrent && b.Pinned { // 핵심 자리를 이은 후계만
 			heirOf[a.SupersededBy] = true
 		}
 	}
@@ -201,7 +201,29 @@ type ChangeGroup struct {
 	Lines    []ChangeLine
 }
 
-// GroupChanges gathers lines (PickChanges's order) by change, in the order each change first appears.
+// lineRank is how much a person should hear of a line first: the migration's replacement of the user's words, then
+// a replacement or put-away of the user's words, then another change of the user's words, then a change of the
+// core, then the rest. A line that says a core place was lost goes after the lines of the memory itself (rank 5).
+func lineRank(l ChangeLine) int {
+	switch {
+	case l.Label == ChangeLabelPinDropped:
+		return 5
+	case l.Migration && l.Label == ChangeLabelSupersede && l.userWords:
+		return 0
+	case l.userWords && (l.Label == ChangeLabelSupersede || l.Label == ChangeLabelRemove):
+		return 1
+	case l.userWords:
+		return 2
+	case l.Core:
+		return 3
+	}
+	return 4
+}
+
+// GroupChanges gathers lines (PickChanges's order, newest change first) by change. Inside a change the lines go by
+// lineRank (the first is the one a person reads), the order of the lines kept among equals; the changes go by the
+// rank of their first line, then newest first, so what a person most wants to hear is not pushed past the lines
+// shown by newer changes of less weight.
 func GroupChanges(lines []ChangeLine) []ChangeGroup {
 	var out []ChangeGroup
 	at := map[string]int{}
@@ -214,11 +236,10 @@ func GroupChanges(lines []ChangeLine) []ChangeGroup {
 		}
 		out[i].Lines = append(out[i].Lines, l)
 	}
-	// 한 변경의 첫 줄은 기억이 바뀐 줄이다: 핵심에서 빠짐은 그 뒤에 말한다.
 	for i := range out {
-		sort.SliceStable(out[i].Lines, func(a, b int) bool {
-			return out[i].Lines[a].Label != ChangeLabelPinDropped && out[i].Lines[b].Label == ChangeLabelPinDropped
-		})
+		ls := out[i].Lines
+		sort.SliceStable(ls, func(a, b int) bool { return lineRank(ls[a]) < lineRank(ls[b]) })
 	}
+	sort.SliceStable(out, func(a, b int) bool { return lineRank(out[a].Lines[0]) < lineRank(out[b].Lines[0]) })
 	return out
 }

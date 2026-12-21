@@ -122,12 +122,7 @@ func TestPublicSet_폐기된_기억_주입_사례가_0건이다(t *testing.T) {
 			t.Errorf("사례 %s: 재개 시작에 현재 값이 아닌 id %v (%v)", c.ID, res.Start.Dead, res.Start.DeadWhy)
 		}
 	}
-	byPath := map[string]bench.PathStat{"start": run.All.Paths.Start, "request": run.All.Paths.Request, "tool": run.All.Paths.Tool, "subagent": run.All.Paths.Subagent}
-	for name, p := range byPath {
-		if p.Dead != 0 || p.DeadCalls != 0 {
-			t.Errorf("경로 %s: 현재 값이 아닌 id %d개(호출 %d, 까닭 %v), 0이어야 한다", name, p.Dead, p.DeadCalls, p.DeadByWhy)
-		}
-	}
+	noDeadPaths(t, run)
 }
 
 // 바뀐 기억이 없으면 재개는 얼린 묶음을 그대로 돌려준다(명세 F-1, 프롬프트 캐시). 압축 뒤에는 세션 표시를 비워 같은 기억을
@@ -155,4 +150,24 @@ func TestPublicSet_바뀐_것이_없는_재개는_같은_묶음이고_압축_뒤
 	if !ok || req.Request == nil || !slices.Contains(req.Request.IDs, idOf("ops-fact-backup")) {
 		t.Errorf("압축 뒤 같은 요청: 회상이 %+v, 사실 ops-fact-backup을 다시 넣어야 한다", req.Request)
 	}
+}
+
+// noDeadPaths fails when a path put in a memory that was not a current value, per path (시작·요청·도구·서브에이전트).
+func noDeadPaths(t *testing.T, run bench.RunReport) {
+	t.Helper()
+	byPath := map[string]bench.PathStat{"start": run.All.Paths.Start, "request": run.All.Paths.Request, "tool": run.All.Paths.Tool, "subagent": run.All.Paths.Subagent}
+	for name, p := range byPath {
+		if p.Dead != 0 || p.DeadCalls != 0 {
+			t.Errorf("경로 %s: 현재 값이 아닌 id %d개(호출 %d, 까닭 %v), 0이어야 한다", name, p.Dead, p.DeadCalls, p.DeadByWhy)
+		}
+	}
+}
+
+// 경로별 폐기 주입 0건은 공개 묶음 전체에서도 지킨다(재개 사례만 작은 자료로 옮겼다).
+func TestPublicSet_공개_묶음_전체에서_경로별_폐기_주입이_0건이다(t *testing.T) {
+	run, set, _ := publicRun(t, paths.Current)
+	if len(run.Cases) != len(set.Cases) || run.All.Paths.Start.Calls == 0 || run.All.Paths.Request.Calls == 0 || run.All.Paths.Tool.Calls == 0 || run.All.Paths.Subagent.Calls == 0 {
+		t.Fatalf("경로마다 호출이 있어야 0이 의미가 있다: %+v", run.All.Paths)
+	}
+	noDeadPaths(t, run)
 }

@@ -135,16 +135,23 @@ func reportLine(r memory.Schema8Report, shown int) string {
 func changeLine(g memory.ChangeGroup) string {
 	first := g.Lines[0]
 	line := fmt.Sprintf("- %s 「%s」 — %s", changeWhat(first), clipTitle(first.Title, changeTitleRunes), g.ChangeID)
-	more, dropped := 0, ""
+	counts := map[memory.ChangeLabel]int{}
+	dropped := ""
 	for _, l := range g.Lines[1:] {
 		if l.Label == memory.ChangeLabelPinDropped {
 			dropped = pinDropWord(l.Reason)
 		} else {
-			more++
+			counts[l.Label]++
 		}
 	}
-	if more > 0 {
-		line += fmt.Sprintf(" 외 기억 %d개", more)
+	var rest []string
+	for _, lab := range []memory.ChangeLabel{memory.ChangeLabelSupersede, memory.ChangeLabelRemove, memory.ChangeLabelEdit, memory.ChangeLabelAdd, memory.ChangeLabelPin, memory.ChangeLabelUnpin} {
+		if n := counts[lab]; n > 0 {
+			rest = append(rest, fmt.Sprintf("%s %d", changeWhat(memory.ChangeLine{Label: lab}), n))
+		}
+	}
+	if len(rest) > 0 {
+		line += " 외 " + strings.Join(rest, "·")
 	}
 	if dropped != "" {
 		line += " · 상시 핵심에서 빠짐(" + dropped + ")"

@@ -262,3 +262,112 @@ func TestMemoriesOf_알린_변경과_핵심일_수_없는_기억은_읽지_않�
 		}
 	}
 }
+
+// T5 검토 2회차 N1: 핵심에 오르는 길은 모두 요청 훅(CoreChangesSince)에 나온다. 거르는 쪽은 「핵심일 수 없음이 분명한 것」뿐이다.
+func TestCoreChangesSince_이미_있는_기억이든_새_기억이든_핵심에_오르는_모든_길이_나온다(t *testing.T) {
+	cases := map[string]func(t *testing.T, s *Store, p Memory) (want string){
+		"같은_제목을_pin으로_다시_저장": func(t *testing.T, s *Store, p Memory) string {
+			if _, err := s.Save(SaveInput{Kind: p.Kind, Title: p.Title, Body: p.Body, Topic: p.Topic, Scope: ScopeGlobal, Pin: true, Source: Source{Kind: SourceQuote, Excerpt: p.Title}, Who: otherSession}); err != nil {
+				t.Fatal(err)
+			}
+			return p.ID
+		},
+		"pin_동작": func(t *testing.T, s *Store, p Memory) string {
+			if _, err := s.Pin(p.ID, otherSession); err != nil {
+				t.Fatal(err)
+			}
+			return p.ID
+		},
+		"핵심이_아닌_옛_기억을_pin으로_대체": func(t *testing.T, s *Store, p Memory) string {
+			m, err := s.Save(SaveInput{Kind: KindRule, Title: "대체하는 핵심", Body: "본문", Topic: "다른 주제", Scope: ScopeGlobal, Pin: true, Supersedes: []string{p.ID},
+				Source: Source{Kind: SourceQuote, Excerpt: "대체"}, Who: otherSession})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.ID
+		},
+		"새_기억을_pin으로_저장": func(t *testing.T, s *Store, p Memory) string {
+			m, err := s.Save(SaveInput{Kind: KindRule, Title: "새 핵심", Body: "본문", Topic: "새 주제", Scope: ScopeGlobal, Pin: true, Source: Source{Kind: SourceQuote, Excerpt: "새"}, Who: otherSession})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.ID
+		},
+		"다른_세션의_내림을_되돌려_핵심에_올림": func(t *testing.T, s *Store, p Memory) string {
+			if _, err := s.Pin(p.ID, Who{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Unpin(p.ID, Who{Actor: ActorAI, Session: "C", Host: "claude"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.RevertSession("C", otherSession); err != nil {
+				t.Fatal(err)
+			}
+			return p.ID
+		},
+	}
+	for name, do := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := openTemp(t)
+			p := quoteSave(t, s, "핵심이 아니던 규칙", "원래 주제") // 핵심이 아니다
+			head, _ := s.LedgerHead()
+			if err := s.MarkSessionLedgerRow("claude", "A", head); err != nil {
+				t.Fatal(err)
+			}
+			want := do(t, s, p)
+			lines, err := s.CoreChangesSince("claude", "A", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, l := range lines {
+				found = found || l.Memory == want
+			}
+			if !found {
+				t.Fatalf("%s가 요청 훅의 핵심 변경에 없다: %+v", want, lines)
+			}
+		})
+	}
+}
+
+// T5 검토 2회차 N2: 묶음을 바꾸는 것과 원장 자리를 바꾸는 것은 한 트랜잭션이고, 실제로 바꾼 쪽만 자리를 남긴다. 남기는 자리는
+// 그 묶음을 만들 때 읽은 자리라, 만든 뒤 저장 전에 들어온 변경도 요청 훅이 알린다.
+func TestReplaceSessionBundleAt_실제로_바꾼_쪽만_원장_자리를_남긴다(t *testing.T) {
+	s := openTemp(t)
+	core := quoteSave(t, s, "핵심 규칙", "핵심")
+	if _, err := s.Pin(core.ID, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSessionBundleAt("claude", "A", "옛 묶음", []string{core.ID, "m-gone"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	// 훅 1이 만든 묶음(원장 자리 5)이 먼저 들어간다.
+	done, err := s.ReplaceSessionBundleAt("claude", "A", "새 묶음 1", []string{core.ID}, []string{"m-gone"}, 5)
+	if err != nil || !done {
+		t.Fatalf("첫 바꾸기 %v %v", done, err)
+	}
+	if row, _ := s.SessionLedgerRow("claude", "A"); row != 5 {
+		t.Fatalf("자리 %d, 5여야 한다", row)
+	}
+	// 같은 옛 묶음을 읽은 훅 2(더 늦은 자리 9)는 바꾸지 못하고, 자리도 건드리지 않는다.
+	done, err = s.ReplaceSessionBundleAt("claude", "A", "새 묶음 2", []string{core.ID}, []string{"m-gone"}, 9)
+	if err != nil || done {
+		t.Fatalf("둘째 바꾸기가 바꿨다고 한다: %v %v", done, err)
+	}
+	if row, _ := s.SessionLedgerRow("claude", "A"); row != 5 {
+		t.Fatalf("바꾸지 못한 훅이 자리를 옮겼다: %d", row)
+	}
+	if text, _, _ := s.SessionBundle("claude", "A"); text != "새 묶음 1" {
+		t.Fatalf("묶음 %q", text)
+	}
+	// 처음 저장도 같다: 먼저 저장된 묶음의 자리만 남는다.
+	if err := s.SaveSessionBundleAt("claude", "B", "먼저", nil, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSessionBundleAt("claude", "B", "나중", nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := s.SessionLedgerRow("claude", "B"); row != 3 {
+		t.Fatalf("저장하지 못한 훅이 자리를 남겼다: %d", row)
+	}
+}

@@ -164,8 +164,7 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, scope, host, session 
 	head, _ := s.LedgerHead() // 묶음을 만들기 전의 원장 자리: 요청 훅은 이 뒤의 상시 핵심 변경을 알린다
 	inj, told := buildBundle(s, cfg, scope, host, session, notes)
 	if session != "" { // 빈 묶음도 남긴다: 세션이 언제 시작했는지가 정정·새 기억 줄의 기준이다
-		_ = s.SaveSessionBundle(host, session, inj.Text, inj.MemoryIDs)
-		_ = s.MarkSessionLedgerRow(host, session, head)
+		_ = s.SaveSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, head)
 	}
 	told.keep(s, inj.Text) // 묶음이 정해진 뒤에 알린 것으로 센다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)
@@ -199,9 +198,9 @@ func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 	}
 	// 다른 훅이 먼저 바꿨거나 쓰기가 실패하면(잠금 대기 초과 등) 저장은 건너뛰고 방금 만든 글을 돌려준다. 그때 저장된 글은
 	// 먼저 들어간 다시 만들기이거나 옛 묶음일 수 있다: 옛 묶음이면 다음 재개가 다시 판정해 다시 만든다.
-	_ = s.ReplaceSessionBundle(host, session, inj.Text, inj.MemoryIDs, dropped)
-	_ = s.ReplaceSessionLedgerRow(host, session, head) // 새 묶음이 이미 반영한 변경은 요청 훅이 다시 알리지 않는다
-	told.keep(s, inj.Text)                             // 이 글은 세션이 받는다
+	// 새 묶음이 이미 반영한 변경은 요청 훅이 다시 알리지 않는다: 바꾼 쪽만, 그 묶음을 만들기 전에 읽은 원장 자리를 한 트랜잭션에 남긴다.
+	_, _ = s.ReplaceSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, dropped, head)
+	told.keep(s, inj.Text) // 이 글은 세션이 받는다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)
 	return inj, true
 }
