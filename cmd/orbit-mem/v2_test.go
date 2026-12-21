@@ -6,8 +6,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -94,36 +92,5 @@ func TestAC8_다른_세션의_저장이_요청과_PreToolUse_훅에_들어간다
 	}
 	if other, _, _ := run(t, strings.Replace(in, "write_page", "read", 1), "hook", "pre-tool", "--host", "codex"); strings.TrimSpace(other) != "" {
 		t.Fatalf("another tool: %s", other)
-	}
-}
-
-func TestDoctor_호스트_자체_기억이_켜져_있으면_경고한다(t *testing.T) {
-	home(t)
-	claude, codex := t.TempDir(), t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", claude)
-	t.Setenv("CODEX_HOME", codex)
-	t.Setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")
-	problems := func() string {
-		out, _, _ := run(t, "", "doctor", "--json")
-		var rep struct{ Problems []struct{ ID, Fix string } }
-		if err := json.Unmarshal([]byte(out), &rep); err != nil {
-			t.Fatalf("doctor %q: %v", out, err)
-		}
-		var ids []string
-		for _, p := range rep.Problems {
-			ids = append(ids, p.ID+"="+p.Fix)
-		}
-		return strings.Join(ids, "\n")
-	}
-	os.WriteFile(filepath.Join(claude, "settings.json"), []byte(`{"autoMemoryEnabled": true}`), 0o600)
-	os.WriteFile(filepath.Join(codex, "config.toml"), []byte("[features]\nmemories = true\n"), 0o600)
-	got := problems()
-	if !strings.Contains(got, "claude-auto-memory=") || !strings.Contains(got, "autoMemoryEnabled") || !strings.Contains(got, "codex-memories=") {
-		t.Fatalf("problems:\n%s", got)
-	}
-	os.WriteFile(filepath.Join(claude, "settings.json"), []byte(`{"autoMemoryEnabled": false, "autoDreamEnabled": false}`), 0o600)
-	os.WriteFile(filepath.Join(codex, "config.toml"), []byte("[features]\nmemories = false\n\n[memories]\ngenerate_memories = false\nuse_memories = false\n"), 0o600)
-	if got := problems(); strings.Contains(got, "claude-auto-memory") || strings.Contains(got, "codex-memories") {
-		t.Fatalf("off but warned:\n%s", got)
 	}
 }

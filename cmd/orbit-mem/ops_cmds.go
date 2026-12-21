@@ -305,21 +305,15 @@ func cmdInstall(a *app, args []string) (err error) {
 	}
 	res.DryRun, res.Home = *dry, paths().Home
 	asked := false
-	// ask fills the questions for the user (설계 · orbit-mem 2판 17.4) and the files it could not
-	// read. It never turns anything off: the user decides.
+	// ask collects the settings files the other-memory check could not read. It asks the user nothing and turns
+	// nothing off (명세 · orbit-mem 2판 17절); askUser stays an empty list.
 	ask := func() {
 		if asked {
 			return
 		}
 		asked = true
-		cfg, cerr := loadConfig()
-		if cerr != nil {
-			res.Warnings = append(res.Warnings, hostWarning{Path: paths().Config(), Reason: cerr.Error()})
-			cfg = config.Default()
-		}
-		ov, warns := overlapsToAsk(cfg, "")
+		_, warns := hostMemoryOverlaps("")
 		res.Warnings = append(res.Warnings, warns...)
-		res.AskUser = askUsers(ov)
 	}
 	if *asJSON {
 		// 사람이 읽는 진행 줄은 stderr로 보내고, stdout에는 성공이든 실패든 결과 JSON 하나만 낸다.
@@ -344,7 +338,6 @@ func cmdInstall(a *app, args []string) (err error) {
 		res.Binary, res.Steps = dst, steps
 		ask()
 		if !*asJSON {
-			a.printAskUser(res.AskUser)
 			for _, w := range res.Warnings {
 				fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.status.warning", w.Path, w.Reason))
 			}
@@ -593,6 +586,9 @@ type doctorReport struct {
 	Update         updateStatus       `json:"update"`
 	Schema         *memory.SchemaInfo `json:"schema,omitempty"` // 기억 DB의 판과 이 실행 파일의 판(DB가 없으면 빠진다)
 	Problems       []problem          `json:"problems"`
+	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
+	// MCP server). Information only: orbit-mem does not ask to turn them off.
+	OtherMemory []hostOverlap `json:"otherMemory"`
 }
 
 // updateStatus is the version part of doctor: the newest version is the cached answer of the
@@ -769,29 +765,13 @@ func cmdDoctor(a *app, args []string) error {
 			add("codex-hooks-untrusted", i18n.T("cli.doctor.fix.codex_hooks"))
 		}
 	}
-	// 기억은 orbit-mem 하나만 쓴다(설계 · orbit-mem 2판 9절·17절). 사용자가 유지하기로 했으면(hostMemory keep) 문제로 세지 않는다.
-	ov, warns := overlapsToAsk(cfg, "")
+	// 다른 기억(Claude auto memory·Codex memories·기억 플러그인)은 문제가 아니라 정보다(명세 · orbit-mem 2판 17절):
+	// 켜진 것만 otherMemory에 담고 끄라고 하지 않는다.
+	ov, warns := hostMemoryOverlaps("")
+	rep.OtherMemory = []hostOverlap{}
 	for _, o := range ov {
-		fix := o.Off
-		if o.LockedBy != "" {
-			fix = i18n.T("cli.doctor.fix.locked", o.LockedBy)
-		}
-		name := o.ID[strings.Index(o.ID, ":")+1:]
-		switch {
-		case o.ID == overlapClaude && o.LockedBy == "":
-			add("claude-auto-memory", i18n.T("cli.doctor.fix.claude_auto_memory", o.Off, o.Settings), o.Settings)
-		case o.ID == overlapClaude:
-			add("claude-auto-memory", fix, o.LockedBy)
-		case o.ID == overlapCodex:
-			add("codex-memories", i18n.T("cli.doctor.fix.codex_memories", o.Off, o.Settings), o.Settings)
-		case o.Host == "claude" && o.Kind == kindPlugin:
-			add("claude-memory-plugin", fix, name)
-		case o.Host == "claude":
-			add("claude-memory-mcp", fix, name, o.Name)
-		case o.Kind == kindPlugin:
-			add("codex-memory-plugin", fix, name)
-		default:
-			add("codex-memory-mcp", fix, name, o.Name)
+		if o.On {
+			rep.OtherMemory = append(rep.OtherMemory, o)
 		}
 	}
 	for _, w := range warns {
@@ -826,6 +806,9 @@ func cmdDoctor(a *app, args []string) error {
 	}
 	if len(rep.Problems) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.no_problems"))
+	}
+	for _, o := range rep.OtherMemory {
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.other_memory", o.ID, o.Name, orNone(o.Settings)))
 	}
 	for _, pr := range rep.Problems {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.problem", pr.Message, pr.Fix))
