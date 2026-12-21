@@ -600,14 +600,15 @@ func cmdConfig(a *app, args []string) error {
 		cfg.AutoLearn = b
 	case "hostMemory":
 		cfg.HostMemory = val
-	case "recallChars", "ledgerWindowDays", "confirmSeenDays", "confirmFollowedVerified", "correctionRepeatSessions", "candidateExpiryDays", "taskRecallMinWords":
+	case "recallChars", "ledgerWindowDays", "confirmSeenDays", "confirmFollowedVerified", "correctionRepeatSessions", "candidateExpiryDays", "taskRecallMinWords", "recallMaxLines":
 		n, err := strconv.Atoi(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*int{"recallChars": &cfg.RecallChars, "ledgerWindowDays": &cfg.LedgerWindowDays,
 			"confirmSeenDays": &cfg.ConfirmSeenDays, "confirmFollowedVerified": &cfg.ConfirmFollowedVerified, "correctionRepeatSessions": &cfg.CorrectionRepeatSessions,
-			"candidateExpiryDays": &cfg.CandidateExpiryDays, "taskRecallMinWords": &cfg.TaskRecallMinWords}[key] = n
+			"candidateExpiryDays": &cfg.CandidateExpiryDays, "taskRecallMinWords": &cfg.TaskRecallMinWords,
+			"recallMaxLines": &cfg.RecallMaxLines}[key] = n
 	case "saveSimilarMin":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
@@ -620,16 +621,18 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		cfg.SaveNearMin = f // 범위·NaN은 config.Save의 검증이 거절한다
-	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare":
+	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare",
+		"recallCandidateMinScore", "recallCandidateMinRelative":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*float64{"recallMinScore": &cfg.RecallMinScore, "recallMinCoverage": &cfg.RecallMinCoverage, "recallMinRelative": &cfg.RecallMinRelative,
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
-			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
+			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare,
+			"recallCandidateMinScore": &cfg.RecallCandidateMinScore, "recallCandidateMinRelative": &cfg.RecallCandidateMinRelative}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·recallCandidateMinScore·recallCandidateMinRelative·recallMaxLines·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

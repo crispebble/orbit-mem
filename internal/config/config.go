@@ -124,6 +124,13 @@ type Config struct {
 	// 미만인 것은 뺀다. 확정을 앞에 두는 순서 때문에 약하게 맞은 기억이 3줄에 끼는 것을 막는다. 0 < x ≤ 1. 이 키가 없는 옛
 	// 파일은 기본값이다.
 	RecallMinRelative float64 `json:"recallMinRelative"`
+	// 요청 회상의 후보 단(계획 T11b): 확실한 단에 들지 않은 기억 가운데 찾기 점수가 recallCandidateMinScore 이상이고, 지금
+	// 자리에서 보이는 기억 전체의 1위 점수의 recallCandidateMinRelative배 이상이며, 맞은 낱말이 둘 이상이거나 맞은 비율이
+	// 0.3 이상인 것을 제목과 id만 덧붙인다. 0 < x ≤ 1. recallMaxLines는 두 단을 합친 줄 수 상한이고(3~10), 확실한 단의
+	// 상한(3줄)과 같은 3으로 두면 후보 단이 꺼진다. 이 키들이 없는 옛 파일은 기본값이다.
+	RecallCandidateMinScore    float64 `json:"recallCandidateMinScore"`
+	RecallCandidateMinRelative float64 `json:"recallCandidateMinRelative"`
+	RecallMaxLines             int     `json:"recallMaxLines"`
 	// 위임 회상의 문턱(설계 보완, 계획 1-6 b6 T1): 위임 글은 길고 여러 주제라 맞은 비율을 쓰지 않는다. 위임 글의 내용 낱말
 	// (명령형 어미·위임 머리 낱말·항목 번호를 뺀 것, memory.TaskWords) 가운데 taskRecallMinWords개 이상이 맞고, 찾기 점수가
 	// taskRecallMinScore 이상이며, 1위 점수의 taskRecallMinRelative배 이상인 기억만 넣는다. 점수·배는 0 < x ≤ 1, 낱말 수는
@@ -193,10 +200,14 @@ const (
 	DefaultRecallMinCoverage        = 0.25
 	DefaultRecallMinCoverageOneWord = 0.3
 	DefaultRecallMinRelative        = 0.9
-	DefaultTaskRecallMinScore       = 0.1
-	DefaultTaskRecallMinWords       = 3
-	DefaultTaskRecallMinRelative    = 0.3
-	DefaultTaskRecallMinTitleShare  = 0.05
+	// DefaultRecallCandidateMinScore·DefaultRecallCandidateMinRelative·DefaultRecallMaxLines는 후보 단의 기본값이다(계획 T11b).
+	DefaultRecallCandidateMinScore    = 0.2
+	DefaultRecallCandidateMinRelative = 0.6
+	DefaultRecallMaxLines             = 5
+	DefaultTaskRecallMinScore         = 0.1
+	DefaultTaskRecallMinWords         = 3
+	DefaultTaskRecallMinRelative      = 0.3
+	DefaultTaskRecallMinTitleShare    = 0.05
 	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
 	// 겹치지 않는 기억은 0점이라 막힌다. 제목에 맞은 낱말은 1에 가깝고, 본문에만 있는 낱말은 본문이 길수록 낮다(한 번 나온
 	// 낱말이면 본문이 약 170 토큰을 넘을 때 0.5 아래). 그래서 긴 본문에만 걸린 기억은 막힌다. 공개 평가 묶음의 도구 사례는
@@ -214,6 +225,13 @@ const (
 const (
 	MinTaskRecallMinWords = 2
 	MaxTaskRecallMinWords = 40
+)
+
+// MinRecallMaxLines and MaxRecallMaxLines bound recallMaxLines. The least is the sure tier's own lines (3), which
+// leaves no room for candidates; the character limit of the recall keeps the most from growing the injection.
+const (
+	MinRecallMaxLines = 3
+	MaxRecallMaxLines = 10
 )
 
 // MaxPromptRecallChars is the length of the work recall of one request (설계 4절 B1 ≤500자). recallChars can only lower it.
@@ -293,6 +311,7 @@ func Default() Config {
 		ConfirmSeenDays: 2, ConfirmFollowedVerified: 2, CorrectionRepeatSessions: 3, CandidateExpiryDays: 28, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
 		SaveSimilarMin: memory.DefaultSimilarMin, SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
+		RecallCandidateMinScore: DefaultRecallCandidateMinScore, RecallCandidateMinRelative: DefaultRecallCandidateMinRelative, RecallMaxLines: DefaultRecallMaxLines,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
 		AutoMode: true, AutoLearn: true, FindStripParticles: false}
@@ -342,6 +361,15 @@ func (c Config) Validate() error {
 	}
 	if !(c.RecallMinRelative > 0 && c.RecallMinRelative <= 1) {
 		return i18n.Errorf("config.err.recall_min_relative", c.RecallMinRelative)
+	}
+	if !(c.RecallCandidateMinScore > 0 && c.RecallCandidateMinScore <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_score", c.RecallCandidateMinScore)
+	}
+	if !(c.RecallCandidateMinRelative > 0 && c.RecallCandidateMinRelative <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_relative", c.RecallCandidateMinRelative)
+	}
+	if c.RecallMaxLines < MinRecallMaxLines || c.RecallMaxLines > MaxRecallMaxLines {
+		return i18n.Errorf("config.err.recall_max_lines", MinRecallMaxLines, MaxRecallMaxLines, c.RecallMaxLines)
 	}
 	if !(c.RecallMinCoverageOneWord > 0 && c.RecallMinCoverageOneWord <= 1) {
 		return i18n.Errorf("config.err.recall_min_coverage_one_word", c.RecallMinCoverageOneWord)
