@@ -25,5 +25,15 @@
   "metrics.legacy_stale": "낡음",
   "metrics.legacy_by": "%s %d",
   "metrics.legacy": "- 옛 기억 정리: 대상 %d개 중 판정 %d개",
-  "metrics.legacy_left": ", 남음 %d개"
+  "metrics.legacy_left": ", 남음 %d개",
+  "metrics.track.off": "- 지표 수집이 꺼져 있음. 켜기: orbit-mem config set metrics true",
+  "metrics.track.head": "[지표 수집]",
+  "metrics.track.writes": "- 쓰기: 저장 %d · 고침 %d · 대체 %d · 치움 %d · 복원 %d · pin %d · unpin %d (통로: %s)",
+  "metrics.track.reverts": "- 되돌리기 %d건 (1시간 안 %d · 1일 %d · 7일 %d · 그 뒤 %d; 되돌려진 통로: %s), 7일 안 되돌림 %d/%d (%s), 7일 지난 변경만 %d/%d (%s)",
+  "metrics.track.cleanup": "- 정리 보고 %d번: 적용 %s; 거절 %s; 7일 안 되돌린 항목 %d",
+  "metrics.track.bridge": "- auto memory 파일: 새로 %d · 바뀜 %d (같은 기간 orbit-mem 새 저장 %d)",
+  "metrics.track.lines": "- 갈무리 줄 %d번(뒤에 저장·고침 %d) · 바뀐 것 %d덩이 %d변경(뒤에 되돌림 %d)",
+  "metrics.track.injection": "- 주입: 세션 시작 %d번 평균 %d자 · 요청 %d번 평균 %d자 · 재주입 %d",
+  "metrics.track.recall": "- 회상: 요청 %d/%d, 보인 기억 %d(후보 %d), 그 가운데 읽음 %d(후보 %d)",
+  "metrics.track.find": "- memory_find %d번(0건 %d), 읽은 순위 1:%d 2:%d 3:%d 4-8:%d 9+:%d, 놓침(근사) %d, 잇지 못한 memory_get %d"
 }

@@ -1,0 +1,82 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
+)
+
+func TestMetrics_설정은_기본_꺼짐이고_config_set으로_켠다(t *testing.T) {
+	home(t)
+	seed(t)
+	out, _, code := run(t, "", "config", "show")
+	if code != 0 || !strings.Contains(out, `"metrics": false`) {
+		t.Fatalf("show %d %s", code, out)
+	}
+	out, _, code = run(t, "", "stats")
+	if code != 0 || !strings.Contains(out, "orbit-mem config set metrics true") {
+		t.Fatalf("stats %d %s", code, out)
+	}
+	if _, errs, code := run(t, "", "config", "set", "metrics", "maybe"); code == 0 {
+		t.Fatalf("bool이 아닌 값: %s", errs)
+	}
+	if _, errs, code := run(t, "", "config", "set", "metrics", "true"); code != 0 {
+		t.Fatal(errs)
+	}
+	s := seed(t)
+	if !s.MetricsEnabled() {
+		t.Fatal("켠 설정이 저장소에 이어지지 않았다")
+	}
+	out, _, code = run(t, "", "stats", "--json")
+	var rep struct {
+		Tracking struct {
+			Enabled bool `json:"enabled"`
+		} `json:"tracking"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &rep) != nil || !rep.Tracking.Enabled {
+		t.Fatalf("stats --json %d %s", code, out)
+	}
+	_, errs, _ := run(t, "", "config", "set", "nope", "1")
+	if !strings.Contains(errs, "metrics") {
+		t.Fatalf("모르는 키 안내에 metrics가 없다: %s", errs)
+	}
+}
+
+func TestMetrics_읽기_다리_다시_훑기는_새로_생긴_수를_남긴다(t *testing.T) {
+	h := home(t)
+	dir := filepath.Join(h, "no-claude", "projects", "-x", "memory")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.md"), []byte("# 제목표지\n본문표지\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := seed(t)
+	bridge := func() []memory.Event {
+		if _, errs, code := run(t, "", "tidy", "bridge"); code != 0 {
+			t.Fatal(errs)
+		}
+		evs, err := s.Events(memory.EventFilter{FromDay: "2000-01-01", ToDay: "2999-12-31", KindPrefix: memory.EventMetricBridge})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	if evs := bridge(); len(evs) != 0 {
+		t.Fatalf("꺼져 있는데 %v", evs)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.md"), []byte("# 둘째\n내용\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errs, code := run(t, "", "config", "set", "metrics", "true"); code != 0 {
+		t.Fatal(errs)
+	}
+	evs := bridge()
+	if len(evs) != 1 || string(evs[0].Data) != `{"changed":0,"new":1}` {
+		t.Fatalf("events %+v", evs)
+	}
+}
