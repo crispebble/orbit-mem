@@ -600,22 +600,8 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
 		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
 		// 휘발 기억에 들어가지 않는다.
-		_ = tx.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at LIMIT 1`,
-			in.Kind, in.Scope, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile).Scan(&existingID)
-	}
-	if existingID != "" {
-		before, err := getTx(tx, existingID)
-		if err != nil {
+		if existingID, err = sameTitleTx(tx, in, key); err != nil {
 			return Memory{}, rep, err
-		}
-		// 같은 제목의 다른 본문은 그 기억의 고침이다: 쓰기 규칙 표가 이번 저장의 믿음 등급으로 덮을 수 있는지 본다. 믿을 수 없는
-		// 출처가 믿을 수 있는 기억을 덮을 수 없으면 본문을 바꾸지 않고 곁에 새 기억(믿을 수 없음 표시)을 만든다(명세 7절·10절).
-		permit, err := checkWrite(in.Who, OpEdit, in.saveTrust())
-		if err != nil {
-			return Memory{}, rep, err
-		}
-		if strings.TrimSpace(in.Body) != "" && BodyKey(in.Body) != BodyKey(before.Body) && !permit.mayWriteOver(before.Trust) {
-			existingID = ""
 		}
 	}
 	if existingID != "" {
@@ -723,6 +709,49 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	m, err = s.Get(m.ID)
 	return m, rep, err
+}
+
+// sameTitleTx is the current memory a save of in's kind, scope and title (key) goes to, or "" for a new memory. Of
+// the current memories of that kind, scope, title and volatility (a volatile save lies over a lasting value and a
+// lasting save does not go into one that expires, 명세 10절), oldest first, it is the first the save may write to:
+// one whose body is the save's (or the save brings none), so only the source is added, or one the write policy
+// lets this save write over (writePolicy OpEdit with the save's trust). A trusted memory an untrusted save may not
+// write over is passed by, and an untrusted memory already beside it takes the save instead, so saving the same
+// untrusted text again does not make one more memory each time (명세 7절·10절).
+func sameTitleTx(tx *sql.Tx, in SaveInput, key string) (string, error) {
+	permit, err := checkWrite(in.Who, OpEdit, in.saveTrust())
+	if err != nil {
+		return "", err
+	}
+	rows, err := tx.Query(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
+		in.Kind, in.Scope, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close() // 다 읽고 닫은 뒤에 기억을 읽는다: 연결 하나를 쥔 채 다시 읽으면 막힌다
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	noBody := strings.TrimSpace(in.Body) == ""
+	for _, id := range ids {
+		m, err := getTx(tx, id)
+		if err != nil {
+			return "", err
+		}
+		if noBody || BodyKey(in.Body) == BodyKey(m.Body) || permit.mayWriteOver(m.Trust) {
+			return id, nil
+		}
+	}
+	return "", nil
 }
 
 // givenLifecycle is the retention, ttlDays and reviewAfterDays the caller gave, before validate fills the

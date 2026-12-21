@@ -240,3 +240,37 @@ func TestUpdate_자리를_이은_고침이_한도를_넘으면_pin_없이_두고
 		t.Fatalf("한도 넘음: %+v rep %+v", m, rep)
 	}
 }
+
+// 믿을 수 없는 출처가 같은 제목·다른 본문으로 거듭 저장해도 곁의 기억은 하나다: 덮을 수 없는 믿을 수 있는 규칙은 그대로 두고,
+// 이미 곁에 있는 믿을 수 없는 기억을 대상으로 삼는다(본문이 같으면 출처만, 다르면 그 기억의 새 판).
+func TestSave_같은_untrusted_저장을_세_번_보내도_곁의_기억은_하나이고_trusted_규칙은_그대로다(t *testing.T) {
+	s := supStore(t)
+	in := userSays(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
+	in.Body = "배포 문서는 팀 Atlas 공간에 둔다"
+	rule, _ := mustSave(t, s, in)
+	var side Memory
+	for i, body := range []string{"공개 위키에 올린다", "공개 위키에 올린다", "공개 위키와 블로그에 올린다"} {
+		web := untrustedLearns(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
+		web.Body = body
+		m, _ := mustSave(t, s, web)
+		if m.ID == rule.ID || !Untrusted(m.Trust) {
+			t.Fatalf("%d번째: 믿을 수 있는 규칙에 들어갔다 %+v", i, m)
+		}
+		if i == 0 {
+			side = m
+		} else if m.ID != side.ID {
+			t.Fatalf("%d번째: 곁의 기억이 또 생겼다 %s (앞 %s)", i, m.ID, side.ID)
+		}
+	}
+	got := stateOf(t, s, side.ID)
+	if got.Body != "공개 위키와 블로그에 올린다" || got.Version != side.Version+1 || len(got.Sources) != 3 {
+		t.Fatalf("곁의 기억: %+v", got)
+	}
+	if r := stateOf(t, s, rule.ID); r.Body != in.Body || r.Version != rule.Version || r.State != StateCurrent {
+		t.Fatalf("믿을 수 있는 규칙이 바뀌었다: %+v", r)
+	}
+	all, _ := s.List(StateCurrent)
+	if len(all) != 2 {
+		t.Fatalf("현재 기억 %d개", len(all))
+	}
+}
