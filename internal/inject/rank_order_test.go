@@ -19,9 +19,9 @@ import (
 // 하나만 앞이라 하고 이행적이다. 켠 쪽은 문턱 0.1과 격자 간격 0.05의 경계(차가 정확히 문턱)를 지난다.
 func TestRank_비교는_전순서다(t *testing.T) {
 	var keys []rankKey
-	for i := 0; i <= 10; i++ {
-		for mask := 0; mask < 8; mask++ {
-			keys = append(keys, rankKey{score: float64(i) * 0.05, userWords: mask&1 != 0, reviewDue: mask&2 != 0, rule: mask&4 != 0})
+	for i := 0; i <= 12; i++ {
+		for mask := 0; mask < 16; mask++ { // 0.025 간격: 한 칸(0.05) 안의 둘과 칸을 넘는 둘이 모두 생긴다
+			keys = append(keys, rankKey{score: float64(i) * 0.025, userWords: mask&1 != 0, reviewDue: mask&2 != 0, rule: mask&4 != 0, local: mask&8 != 0})
 		}
 	}
 	for _, byScore := range []bool{true, false} {

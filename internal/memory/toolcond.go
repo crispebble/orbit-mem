@@ -187,10 +187,10 @@ func runAt(words, want []string, start int) int {
 	return -1
 }
 
-// ToolInputScores are the recall scores (0~1) of ms against a tool input, by memory id, for the tool input gate
-// (명세 T-1): the score function of the recall of a request (tokens scored as FindScored scores them with
+// ToolInputScores are the recall scores (0~1) of ms against a tool input, by memory id, for the order of the
+// tool recall: the score function of the recall of a request (tokens scored as FindScored scores them with
 // SkipUnknownTokens, rank.go) over the title, topic, tags, aliases and body of ms, with the input's meaningful words
-// (MeaningfulWords) as the query. It differs from the request's score in three ways:
+// (MeaningfulWords) as the query. It differs from the request's score in two ways:
 //   - The query leaves out one-character Latin and digit words (RecallQuery keeps them). In a command they are
 //     flags and counts (-m, -n, =1), and as prefix tokens they match any memory with a word that starts so: on a
 //     sample, 「go test ./x -count=1」 scored an unrelated lesson 0.45 by its 1 and a number of a date in its body.
@@ -200,6 +200,27 @@ func runAt(words, want []string, start int) int {
 //
 // A memory that shares no token with the input is left out (score 0); an input with no words gives none.
 func ToolInputScores(ms []Memory, input string) map[string]float64 {
+	if r := toolRanker(ms, input); r != nil {
+		return r.scores()
+	}
+	return nil
+}
+
+// ToolInputShares are the matched shares (0~1) of ms against a tool input, by memory id, for the tool input
+// gate (명세 T-1): the share of the input's words, weighed by IDF, that a memory holds anywhere (a word it holds
+// only as the start of a longer one counts half). It reads the same words and weights as ToolInputScores but
+// looks at no length, field or repeat: the gate asks whether a memory bears on the input at all, and a long
+// body does not make it bear less.
+func ToolInputShares(ms []Memory, input string) map[string]float64 {
+	if r := toolRanker(ms, input); r != nil {
+		return r.shares()
+	}
+	return nil
+}
+
+// toolRanker has every memory of ms that shares a token with the input, or is nil when there is nothing to
+// match.
+func toolRanker(ms []Memory, input string) *ranker {
 	qs := scoreTokens(strings.Join(MeaningfulWords(input), " "))
 	if len(qs) == 0 || len(ms) == 0 {
 		return nil
@@ -211,7 +232,7 @@ func ToolInputScores(ms []Memory, input string) map[string]float64 {
 		r.add(m.ID, tokensOf(m.Title, m.Topic, tags, aliasesJSON(m.Aliases), m.Body))
 	}
 	r.total = len(ms)
-	return r.scores()
+	return r
 }
 
 // TriggeredByInput says whether calling tool with input should recall m. A trigger that names the tool with no

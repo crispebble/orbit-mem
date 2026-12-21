@@ -69,7 +69,7 @@ const markToolCall = "tool.call"
 // condition, Bash(git commit), matches only when its words are in input, whatever the settings; with no input it
 // matches by the tool's name (memory.Memory.TriggeredByInput, 명세 T-2·T-4). With toolInputGate on (the default) and an input,
 // a memory that is not a rule of the user's words (a lesson, fact or decision, or an inferred rule) comes only when its recall
-// score against input (memory.ToolInputScores) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
+// matched share of input (memory.ToolInputShares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
 func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, tool, input string) Injection {
 	var inj Injection
@@ -96,13 +96,13 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	// 매기고, 문을 지날 기억이 있을 때 한 번만 센다.
 	hasInput := strings.TrimSpace(input) != ""
 	gate := cfg.ToolInputGate && hasInput
-	var scores map[string]float64
-	scored := false
-	inputScores := func() map[string]float64 {
-		if !scored {
-			scores, scored = memory.ToolInputScores(active, input), true
+	var shares map[string]float64
+	shared := false
+	inputShares := func() map[string]float64 {
+		if !shared {
+			shares, shared = memory.ToolInputShares(active, input), true
 		}
-		return scores
+		return shares
 	}
 	for _, m := range active {
 		if len(m.Tools) == 0 || given[m.ID] || asked[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
@@ -114,7 +114,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		}
 		if gate && !userRule(m) {
 			// 막힌 기억은 넣은 것도 가리킨 것도 아니다: 표시를 남기지 않아 관련 있는 입력의 호출에서 다시 후보가 된다.
-			if inputScores()[m.ID] < cfg.ToolInputMinScore {
+			if inputShares()[m.ID] < cfg.ToolInputMinScore {
 				continue
 			}
 		}
@@ -124,16 +124,17 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		return inj.done(&b)
 	}
 	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 사용자 말 규칙은 점수 단계에서
-	// 밀리지 않는다, 명세 T-2), 그다음 이 장소, 최근 고침, id다.
-	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputScores)다. 입력이 없으면 점수가 없어(0) 점수 단계는 아무것도 가르지 않고,
+	// 밀리지 않는다, 명세 T-2), 그다음 최근 고침, id다. 이 장소는 순위 규칙이 점수 칸 안에서 본다(rankByScore를 끄면 점수 다음).
+	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputScores, 입력 문이 보는 맞은 몫과 달리 길이를 본다)다. 입력이 없으면 점수가 없어(0) 점수 단계는 아무것도 가르지 않고,
 	// rankByScore를 끄면 점수는 쓰이지 않는다: 둘 다 사용자 말 출처가 먼저인 지금 순서다.
 	policy := rankPolicyOf(cfg)
 	var rankScores map[string]float64
-	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다(입력 문이 이미 센 것은 그대로 쓴다)
-		rankScores = inputScores()
+	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다
+		rankScores = memory.ToolInputScores(active, input)
 	}
 	key := func(h hit) rankKey {
-		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: userRule(h.m)}
+		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: userRule(h.m),
+			local: pl.Local(h.m.Scope, h.m.Project, nil)}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
@@ -144,12 +145,12 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		if first, decided := policy.beforeTool(ka, kc); decided {
 			return first
 		}
-		// 문턱 안의 점수 차는 위에서 가려지지 않는다: 점수를 꼬리 앞에 두어야 비교가 전순서다(rankHits의 꼬리도 점수부터다).
+		// 점수를 끄면 policy가 점수를 가리지 않는다: 점수, 이 장소 순은 꼬리가 한다(켠 때는 위에서 이미 가렸다).
 		if sa, sc := math.Round(ka.score*1e9), math.Round(kc.score*1e9); sa != sc {
 			return sa > sc
 		}
-		if la, lc := pl.Local(a.m.Scope, a.m.Project, nil), pl.Local(c.m.Scope, c.m.Project, nil); la != lc {
-			return la
+		if ka.local != kc.local {
+			return ka.local
 		}
 		if a.m.UpdatedAt != c.m.UpdatedAt {
 			return a.m.UpdatedAt > c.m.UpdatedAt

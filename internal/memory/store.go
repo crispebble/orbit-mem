@@ -1736,6 +1736,7 @@ func rankFind(in FindInput, read findRead) []Hit {
 	all, scores, empty := read.all, read.scores, read.empty
 	type ranked struct {
 		Hit
+		bin  int     // 점수 칸(ScoreBin): 작은 점수 차는 상태·장소보다 앞서지 않는다
 		key  float64 // 비교용으로 반올림한 점수: 같은 값의 부동소수점 오차가 순위를 가르지 않게
 		here bool
 	}
@@ -1765,12 +1766,12 @@ func rankFind(in FindInput, read findRead) []Hit {
 				continue
 			}
 		}
-		hits = append(hits, ranked{Hit{m, score}, math.Round(score * 1e9), !empty && in.here(m)})
+		hits = append(hits, ranked{Hit{m, score}, ScoreBin(score), math.Round(score * 1e9), !empty && in.here(m)})
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, b := hits[i], hits[j]
-		if a.key != b.key {
-			return a.key > b.key
+		if a.bin != b.bin {
+			return a.bin > b.bin
 		}
 		// 현재값을 대체된·치운 기억보다 앞에 둔다(states로 함께 찾을 때).
 		if ca, cb := a.Memory.State == StateCurrent, b.Memory.State == StateCurrent; ca != cb {
@@ -1778,6 +1779,9 @@ func rankFind(in FindInput, read findRead) []Hit {
 		}
 		if a.here != b.here {
 			return a.here
+		}
+		if a.key != b.key {
+			return a.key > b.key
 		}
 		if a.Memory.UpdatedAt != b.Memory.UpdatedAt {
 			return a.Memory.UpdatedAt > b.Memory.UpdatedAt

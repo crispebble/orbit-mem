@@ -16,9 +16,10 @@ import (
 // 포화시킨다.
 //
 //	x = Σ_칸 w(칸) × tf(t,칸) ÷ (1 − b(칸) + b(칸) × len(칸) ÷ ref(칸))
-//	q(t,d) = min(1, x ÷ (k1 + x) × (k1 + w(제목)) ÷ w(제목))
-//	tf = 같은 토큰의 수, 같은 토큰이 없고 접두로만 맞으면(라틴 낱말과 한 글자) prefixMatch
-//	len = 그 칸의 색인 토큰 수, k1 = 1.2
+//	sat(x) = min(1, x ÷ (k1 + x) × (k1 + w(제목)) ÷ w(제목))
+//	q(t,d) = max(sat(x), prefixMatch × sat(x′))
+//	tf = 같은 토큰의 수. x′는 접두로만 맞는 토큰(라틴 낱말과 한 글자)이 있는 칸의 tf에 1을 더한 x다
+//	len = 그 칸의 색인 토큰 수(주제·태그 칸은 별칭 토큰을 빼고 센다: 별칭은 맞은 수에만 든다), k1 = 1.2
 //	칸      w     b     ref
 //	제목    3     0.3   20
 //	주제·태그 2   0.3   8
@@ -27,7 +28,8 @@ import (
 // 길이를 보는 것은 긴 글이 낱말을 우연히 담기 때문이다. 길이를 보지 않던 때에는 본문에 한 번 나온 낱말이 제목의 91%를
 // 받아, 1만 자짜리 기억이 거의 모든 질의에 맞았고 기억이 많아지면 정답이 긴 기억에 밀렸다. 기준 길이 ref는 저장소의
 // 평균 길이가 아니라 상수다: 평균을 쓰면 무관한 기억이 늘 때마다 같은 기억의 점수가 흔들린다. q는 제목에 기준 길이로
-// 한 번 나오면 1이 된다. 그보다 짧은 칸은 더 받지만 1에서 잘린다.
+// 한 번 나오면 1이 된다. 그보다 짧은 칸은 더 받지만 1에서 잘린다. 접두 일치의 절반은 포화 뒤에 곱한다: 앞에서
+// 곱하면 짧은 칸에서 포화에 묻혀 사라진다.
 //
 // 질의 토큰의 무게는 BM25의 음수 없는 IDF 꼴로, d 자신은 세지 않는다(leave-one-out). 그래야 기억이 1건일 때도 「다른 기억
 // 대비 얼마나 드문가」가 정의되고, 무관한 기억이 늘어도 같은 기억의 점수가 흔들리지 않는다.
@@ -51,7 +53,7 @@ import (
 const (
 	// findTokenLimit은 질의 토큰 상한이다(넘는 뒤 어절은 버린다). OR 토큰 수백 개면 FTS가 느려진다.
 	findTokenLimit = 60
-	// prefixMatch는 접두로만 맞은 토큰(deploy → deployment)이 세는 맞은 수다: 같은 토큰 한 번의 절반이다.
+	// prefixMatch는 접두로만 맞은 토큰(deploy → deployment)의 몫이다: 같은 토큰 한 번의 절반.
 	prefixMatch = 0.5
 	// idfPrior는 IDF에 더하는 가상 기억 수다. 기억이 몇 건뿐일 때 「다른 기억 하나에 있다」만으로 토큰이
 	// 흔한 낱말처럼 취급되지 않게 한다. 기억이 많아지면 영향이 사라진다.
@@ -105,50 +107,91 @@ func candidateMatch(qs []queryToken) string {
 	return strings.Join(parts, " OR ")
 }
 
-// fieldTokens는 기억의 칸별 색인 토큰이다: 제목, 주제·태그, 본문.
-type fieldTokens [3][]string
+// fieldTokens는 기억의 칸별 색인 토큰이다.
+type fieldTokens struct {
+	toks [3][]string // 제목, 주제·태그·별칭, 본문
+	// aliases is how many tokens of the second field are the aliases'. They count as mentions but not in the
+	// length of the field: a memory given more names must not rank lower for the names it already had.
+	aliases int
+}
 
 // tokensOf는 기억 글을 색인과 같은 가공으로 칸별 토큰으로 만든다.
 func tokensOf(title, topic, tags, aliases, body string) fieldTokens {
 	ti, ke, bo := indexFields(title, topic, tags, aliases, body)
-	return fieldTokens{strings.Fields(ti), strings.Fields(ke), strings.Fields(bo)}
+	return splitFields(ti, ke, bo, aliases)
 }
 
-// termFreq is how many times t stands in toks: the count of the same token, or prefixMatch when t only
-// starts one (a prefix token).
-func termFreq(t queryToken, toks []string) float64 {
-	n, prefixed := 0, false
-	for _, x := range toks {
-		if x == t.text {
-			n++
-		} else if t.prefix && !prefixed && strings.HasPrefix(x, t.text) {
-			prefixed = true
-		}
+// splitFields are the field tokens of the three index texts of a memory and its aliases column.
+func splitFields(title, keys, body, aliases string) fieldTokens {
+	f := fieldTokens{toks: [3][]string{strings.Fields(title), strings.Fields(keys), strings.Fields(body)}}
+	if a := parseAliases(aliases); len(a) > 0 {
+		f.aliases = len(indexTokens(strings.Join(a, " ")))
 	}
-	if n == 0 && prefixed {
-		return prefixMatch
-	}
-	return float64(n)
+	return f
 }
 
-// matches는 질의 토큰마다 q(t,d)다. 하나도 맞지 않으면 false.
-func matches(qs []queryToken, f fieldTokens) ([]float64, bool) {
-	v := make([]float64, len(qs))
-	hit := false
+// length is the length of field k in index tokens.
+func (f fieldTokens) length(k int) float64 {
+	if k == 1 {
+		return float64(len(f.toks[k]) - f.aliases)
+	}
+	return float64(len(f.toks[k]))
+}
+
+// saturate is q of a weighted, length-normalized mention count x.
+func saturate(x float64) float64 {
 	title := fieldParams[0].weight
-	for i, t := range qs {
-		x := 0.0
-		for k, p := range fieldParams {
-			if tf := termFreq(t, f[k]); tf > 0 {
-				x += p.weight * tf / (1 - p.b + p.b*float64(len(f[k]))/p.ref)
+	return math.Min(1, x/(bm25K1+x)*(bm25K1+title)/title)
+}
+
+// matches는 질의 토큰마다 q(t,d)와 맞음 m(t,d)를 센다: m은 어느 칸이든 같은 토큰이 있으면 1, 접두로만 맞으면
+// prefixMatch, 없으면 0이고 길이를 보지 않는다. 하나도 맞지 않으면 hit가 false다. 칸마다 토큰을 한 번만 훑는다.
+func (r *ranker) matches(f fieldTokens) (q, m []float64, hit bool) {
+	n := len(r.qs)
+	clear(r.count)
+	clear(r.begins)
+	for k, toks := range f.toks {
+		for _, x := range toks {
+			if i, ok := r.index[x]; ok {
+				r.count[i][k]++
+			}
+			for _, i := range r.prefixes {
+				if t := r.qs[i].text; len(x) > len(t) && strings.HasPrefix(x, t) {
+					r.begins[i][k] = true
+				}
 			}
 		}
-		if x > 0 {
-			v[i] = math.Min(1, x/(bm25K1+x)*(bm25K1+title)/title)
-			hit = true
+	}
+	for i := range n {
+		exact, all := 0.0, 0.0
+		same := false
+		for k, p := range fieldParams {
+			c, begins := r.count[i][k], r.begins[i][k]
+			if c == 0 && !begins {
+				continue
+			}
+			w := p.weight / (1 - p.b + p.b*f.length(k)/p.ref)
+			exact += w * float64(c)
+			if begins { // 접두 일치는 칸마다 한 번으로 센다
+				c++
+			}
+			all += w * float64(c)
+			same = same || r.count[i][k] > 0
+		}
+		if all == 0 {
+			continue
+		}
+		if q == nil {
+			both := make([]float64, 2*n)
+			q, m, hit = both[:n:n], both[n:], true
+		}
+		q[i] = math.Max(saturate(exact), prefixMatch*saturate(all))
+		m[i] = prefixMatch
+		if same {
+			m[i] = 1
 		}
 	}
-	return v, hit
+	return q, m, hit
 }
 
 // ranker는 한 질의의 후보와 그 통계(기억 수, 토큰마다 맞는 기억 수)다.
@@ -158,11 +201,26 @@ type ranker struct {
 	qs          []queryToken
 	total       int
 	df          []int
-	docs        map[string][]float64
+	docs        map[string]docMatch
+	index       map[string]int // query token text to its place in qs
+	prefixes    []int          // the places of the prefix tokens
+	count       [][3]int       // scratch of matches: mentions per token and field
+	begins      [][3]bool      // scratch of matches: a longer token starts with the query token
 }
 
+// docMatch is q(t,d) and m(t,d) of one memory, per query token (see matches).
+type docMatch struct{ q, m []float64 }
+
 func newRanker(qs []queryToken) *ranker {
-	return &ranker{qs: qs, df: make([]int, len(qs)), docs: map[string][]float64{}}
+	r := &ranker{qs: qs, df: make([]int, len(qs)), docs: map[string]docMatch{}, index: make(map[string]int, len(qs)),
+		count: make([][3]int, len(qs)), begins: make([][3]bool, len(qs))}
+	for i, t := range qs {
+		r.index[t.text] = i
+		if t.prefix {
+			r.prefixes = append(r.prefixes, i)
+		}
+	}
+	return r
 }
 
 // add는 기억 하나를 본다. 한 토큰도 맞지 않으면 후보가 아니다. 같은 기억은 한 번만 센다.
@@ -170,19 +228,19 @@ func (r *ranker) add(id string, f fieldTokens) {
 	if _, ok := r.docs[id]; ok {
 		return
 	}
-	v, ok := matches(r.qs, f)
+	q, m, ok := r.matches(f)
 	if !ok {
 		return
 	}
-	r.docs[id] = v
-	for i, x := range v {
+	r.docs[id] = docMatch{q, m}
+	for i, x := range q {
 		if x > 0 {
 			r.df[i]++
 		}
 	}
 }
 
-// score는 후보 하나의 0~1 점수다.
+// score는 후보 하나의 0~1 점수다. v는 그 후보의 q(점수) 또는 m(맞은 몫)이다.
 func (r *ranker) score(v []float64) float64 {
 	total := max(r.total, len(r.docs))
 	others := float64(total-1) + idfPrior
@@ -208,15 +266,34 @@ func (r *ranker) score(v []float64) float64 {
 // scores는 후보마다 점수다.
 func (r *ranker) scores() map[string]float64 {
 	out := make(map[string]float64, len(r.docs))
-	for id, v := range r.docs {
-		out[id] = r.score(v)
+	for id, d := range r.docs {
+		out[id] = r.score(d.q)
 	}
 	return out
 }
 
+// shares is the matched share of every candidate: Σ idf × m / Σ idf, the score with lengths, fields and repeats
+// left out.
+func (r *ranker) shares() map[string]float64 {
+	out := make(map[string]float64, len(r.docs))
+	for id, d := range r.docs {
+		out[id] = r.score(d.m)
+	}
+	return out
+}
+
+// scoreStep is the width of the score steps the ranks compare (ScoreBin): a smaller difference does not decide
+// an order alone.
+const scoreStep = 0.05
+
+// ScoreBin is the step of width scoreStep a score (0~1, or a score with a margin added) falls in, higher for a
+// higher score. The ranks of a find and of the recalls order by it before the other things they look at, and by
+// the score itself only after those.
+func ScoreBin(score float64) int { return int(math.Floor(score/scoreStep + 1e-9)) }
+
 // ftsCandidatesSQL은 색인이 지금 글과 맞는 후보다. 늦은 기억(표시가 있거나 색인 글이 낡은 기억)은 빼고 따로 훑는다.
 // MATCH가 바깥 고리이고 나머지는 rowid·기본 키로 찾으므로 후보 수에 비례한다.
-const ftsCandidatesSQL = `SELECT i.memory_id, f.title, f.keys, f.body FROM memory_fts f
+const ftsCandidatesSQL = `SELECT i.memory_id, f.title, f.keys, f.body, m.aliases FROM memory_fts f
 	JOIN memory_index i ON i.rowid = f.rowid JOIN memories m ON m.id = i.memory_id
 	WHERE memory_fts MATCH ? AND i.indexed_at = CAST(m.updated_at AS TEXT)
 	AND NOT EXISTS (SELECT 1 FROM memory_index_late l WHERE l.memory_id = i.memory_id)`
@@ -257,12 +334,12 @@ func queryScores(q querier, qs []queryToken, skipUnknown bool, step func()) (map
 			return nil, err
 		}
 		for rows.Next() {
-			var id, ti, ke, bo string
-			if err := rows.Scan(&id, &ti, &ke, &bo); err != nil {
+			var id, ti, ke, bo, al string
+			if err := rows.Scan(&id, &ti, &ke, &bo, &al); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			r.add(id, fieldTokens{strings.Fields(ti), strings.Fields(ke), strings.Fields(bo)})
+			r.add(id, splitFields(ti, ke, bo, al))
 		}
 		err = rows.Err()
 		rows.Close()

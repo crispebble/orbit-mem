@@ -5,7 +5,9 @@ package inject
 // 꺼지고 지금 동작이다.
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,5 +149,28 @@ func TestToolInjection_toolInputGate를_끄면_지금_동작이다(t *testing.T)
 	without := ToolInjection(s, cfg, here, "claude", "S2", "Bash", "")
 	if with.Text != without.Text || !slices.Equal(with.MemoryIDs, without.MemoryIDs) || len(with.MemoryIDs) != 3 {
 		t.Fatalf("with input %v:\n%s\nwithout %v:\n%s", with.MemoryIDs, with.Text, without.MemoryIDs, without.Text)
+	}
+}
+
+// longLesson is a body of n words that holds mentions once each, in the middle.
+func longLesson(n int, mentions string) string {
+	var b strings.Builder
+	for i := range n {
+		if i == n/2 {
+			b.WriteString(mentions + " ")
+		}
+		fmt.Fprintf(&b, "w%d ", i)
+	}
+	return b.String()
+}
+
+// 입력 문은 본문 길이를 보지 않는다: 입력의 낱말이 긴 본문에만 있는 교훈도 붙고, 낱말이 겹치지 않는 긴 교훈은 막힌다.
+func TestToolInjection_긴_본문에만_낱말이_있는_교훈도_입력_문을_지난다(t *testing.T) {
+	s := store(t)
+	long := saveOn(t, s, memory.KindLesson, "동기화할 때 겪은 일", longLesson(600, "rsync backup"), []string{"Bash"}, false)
+	saveOn(t, s, memory.KindLesson, "질의를 고칠 때 겪은 일", longLesson(600, "jq filter"), []string{"Bash"}, false)
+	got := ToolInjection(s, config.Default(), here, "claude", "S", "Bash", "rsync -a src/ backup")
+	if !slices.Equal(got.MemoryIDs, []string{long.ID}) {
+		t.Fatalf("ids %v, want %s only:\n%s", got.MemoryIDs, long.ID, got.Text)
 	}
 }

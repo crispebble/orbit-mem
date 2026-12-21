@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,8 +129,8 @@ func TestFindScore_제목_일치가_주제태그_일치보다_주제태그_일�
 	title := saveDoc(t, s, "배포 순서", "먼저 본다", "")
 	topic := saveDoc(t, s, "순서 하나", "먼저 본다", "배포")
 	tag := saveDoc(t, s, "순서 둘", "먼저 본다", "", "배포")
-	// 본문 칸은 길이를 본다: 몇 낱말짜리 본문의 언급은 주제보다 크게 친다. 칸의 차례는 보통 길이(기준 150 토큰)에서 본다.
-	body := saveDoc(t, s, "순서 셋", spreadBody(150, "배포"), "")
+	// 본문 칸은 길이를 본다: 토큰 넷 안팎까지의 본문은 언급이 주제보다 크게 쳐지고, 열 토큰이면 칸의 차례가 선다.
+	body := saveDoc(t, s, "순서 셋", spreadBody(9, "배포"), "")
 	for i := 0; i < 5; i++ {
 		filler(t, s, i+1) // 1~5: 「배포」는 5번에만
 	}
@@ -486,5 +487,82 @@ func TestFindScore_긴_기억이라도_제목이_맞으면_앞선다(t *testing.
 	a, b := scoreOf(t, s, q, titled.ID), scoreOf(t, s, q, mention.ID)
 	if !(a > b) {
 		t.Fatalf("제목이 맞는 긴 기억 %.3f ≤ 본문에 언급만 한 기억 %.3f", a, b)
+	}
+}
+
+func saveWithAliases(t *testing.T, s *Store, title, topic string, tags, aliases []string) Memory {
+	t.Helper()
+	m, err := s.Save(SaveInput{Kind: KindFact, Title: title, Topic: topic, Tags: tags, Aliases: aliases, Scope: ScopeGlobal,
+		Source: Source{Kind: SourceSession, Ref: "rank"}})
+	if err != nil {
+		t.Fatalf("save %q: %v", title, err)
+	}
+	return m
+}
+
+func TestFindScore_별칭을_더해도_주제_일치_점수가_내려가지_않는다(t *testing.T) {
+	var scores []float64
+	for _, n := range []int{0, 3, 10} {
+		s, _ := newTestStore(t)
+		var aliases []string
+		for i := range n {
+			aliases = append(aliases, fmt.Sprintf("다른 이름 %d번", i))
+		}
+		m := saveWithAliases(t, s, "운영 메모", "롤백", nil, aliases)
+		scores = append(scores, scoreOf(t, s, "롤백", m.ID))
+	}
+	if scores[1] < scores[0] || scores[2] < scores[0] {
+		t.Fatalf("별칭 0·3·10개의 주제 일치 점수 %v: 내려가면 안 된다", scores)
+	}
+}
+
+// 태그가 같은 수인 두 기억에서, 질의 낱말이 태그에 있는 것과 별칭에만 있는 것의 점수가 같다.
+func TestFindScore_별칭으로만_맞아도_태그로_맞은_것과_같은_값이다(t *testing.T) {
+	s, _ := newTestStore(t)
+	tagged := saveWithAliases(t, s, "운영 메모 하나", "", []string{"롤백"}, nil)
+	aliased := saveWithAliases(t, s, "운영 메모 둘", "", []string{"점검"}, []string{"롤백"})
+	a, b := scoreOf(t, s, "롤백", tagged.ID), scoreOf(t, s, "롤백", aliased.ID)
+	if a <= 0 || math.Abs(a-b) > 1e-9 {
+		t.Fatalf("태그 일치 %.6f, 별칭 일치 %.6f", a, b)
+	}
+}
+
+func TestFindScore_접두로만_맞은_낱말은_짧은_제목에서도_절반을_넘지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "deployment", "", "")
+	if sc := scoreOf(t, s, "deploy", m.ID); !(sc > 0 && sc <= 0.5) {
+		t.Fatalf("접두 일치 점수 %.4f, 0 초과 0.5 이하여야 함", sc)
+	}
+}
+
+// 길이가 같은 본문에서 같은 토큰의 수가 같으면, 접두로 맞는 낱말이 섞인 쪽이 낮지 않다.
+func TestFindScore_같은_토큰에_접두_일치가_더해져도_점수가_내려가지_않는다(t *testing.T) {
+	for _, body := range []string{"deploy", "deploy deploy"} {
+		score := func(extra string) float64 {
+			s, _ := newTestStore(t)
+			m := saveDoc(t, s, "운영 메모", spreadBody(150)+" "+body+" "+extra, "")
+			return scoreOf(t, s, "deploy", m.ID)
+		}
+		if plain, mixed := score("rollback"), score("deployment"); mixed < plain {
+			t.Fatalf("%q: 같은 토큰만 %.4f, 접두가 섞이면 %.4f", body, plain, mixed)
+		}
+	}
+}
+
+func TestFind_같은_점수_칸이면_현재값_이_장소_원래_점수_차례다(t *testing.T) {
+	here := &place.Place{Products: []string{"demo"}}
+	mem := func(id, scope, state string) Memory { return Memory{ID: id, Scope: scope, State: state} }
+	read := findRead{
+		all: []Memory{mem("far", ScopeGlobal, StateCurrent), mem("here", "product:demo", StateCurrent),
+			mem("old", "product:demo", StateSuperseded), mem("higher", ScopeGlobal, StateCurrent), mem("next", ScopeGlobal, StateCurrent)},
+		// far·here·old는 0.60~0.65 칸, higher는 그 칸에서 far보다 높다, next는 위 칸이다.
+		scores: map[string]float64{"far": 0.61, "here": 0.60, "old": 0.645, "higher": 0.62, "next": 0.66},
+	}
+	var got []string
+	for _, h := range rankFind(FindInput{Place: here, AllProjects: true}, read) {
+		got = append(got, h.Memory.ID)
+	}
+	if want := []string{"next", "here", "higher", "far", "old"}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
 	}
 }

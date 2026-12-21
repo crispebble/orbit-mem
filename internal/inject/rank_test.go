@@ -134,3 +134,28 @@ func TestRank_찾기가_낸_기억도_사용자_말_출처가_AI_추론보다_�
 		t.Fatalf("order %v, want [%s %s]", got, said.ID, ai.ID)
 	}
 }
+
+// 점수 차가 0.05 칸 안이면 재검토 지남이 뒤다. 재검토 지남 기억의 점수가 더 높다.
+func TestRank_같은_점수_칸이면_재검토_지남이_뒤다(t *testing.T) {
+	s := store(t)
+	fresh := saveRank(t, s, "최근 확정 기억", true, false)
+	due := saveRank(t, s, "재검토 지난 확정 기억", true, true)
+	later(s, 48*time.Hour)
+	hits := []memory.RecallHit{{Memory: due, Score: 0.64, Coverage: 0.5}, {Memory: fresh, Score: 0.61, Coverage: 0.5}}
+	if got, want := rankIDs(t, s, ranked(), hits), []string{fresh.ID, due.ID}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+}
+
+// 점수 차가 0.05 칸 안이면 이 장소의 기억이 전역 기억보다 앞이다.
+func TestRank_같은_점수_칸이면_이_장소가_먼저다(t *testing.T) {
+	s := store(t)
+	global := save(t, s, memory.KindLesson, "전역 교훈", "전역 교훈", memory.ScopeGlobal, true)
+	local := save(t, s, memory.KindLesson, "제품 교훈", "제품 교훈", "product:demo", true)
+	hits := []memory.RecallHit{{Memory: global, Score: 0.64, Coverage: 0.5}, {Memory: local, Score: 0.61, Coverage: 0.5}}
+	vw, _ := s.Viewer()
+	got := rankHits(s, ranked(), vw, place.Place{Products: []string{"demo"}}, "", hits)
+	if got[0].Memory.ID != local.ID {
+		t.Fatalf("first %s, want the product memory %s", got[0].Memory.ID, local.ID)
+	}
+}

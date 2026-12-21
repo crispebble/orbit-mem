@@ -121,3 +121,69 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 		t.Errorf("정답이 상위 8개에 든 요청 %d/%d, 기준 %.0f%% 이상", found, total, minTop8*100)
 	}
 }
+
+// paddedBodies are ms with every body made about length characters: common work words around the body, the
+// same for the same seed.
+func paddedBodies(seed int64, ms []bench.MemorySpec, length int) []bench.MemorySpec {
+	rng := rand.New(rand.NewSource(seed))
+	out := slices.Clone(ms)
+	for i := range out {
+		var head, tail strings.Builder
+		for chars := utf8.RuneCountInString(out[i].Body); chars < length; {
+			w := scaleWords[rng.Intn(len(scaleWords))] + scaleTails[rng.Intn(len(scaleTails))] + " "
+			if rng.Intn(2) == 0 {
+				head.WriteString(w)
+			} else {
+				tail.WriteString(w)
+			}
+			chars += utf8.RuneCountInString(w)
+		}
+		out[i].Body = strings.TrimSpace(head.String() + out[i].Body + " " + tail.String())
+	}
+	return out
+}
+
+// toolHits are the tool cases of the public set, with memories as given, that brought every expected memory.
+func toolHits(t *testing.T, memories func([]bench.MemorySpec) []bench.MemorySpec) []string {
+	t.Helper()
+	set, err := bench.Read(publicSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Memories = memories(set.Memories)
+	p, err := bench.Prepare(set, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	rep, err := bench.Run(p, factory(t, paths.Current))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	for _, c := range p.Set.Cases {
+		want[c.ID] = c.Expect
+	}
+	var hits []string
+	for _, r := range rep.Runs[0].Cases {
+		if r.Tool == nil || len(want[r.ID]) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(want[r.ID], func(id string) bool { return !slices.Contains(r.Tool.IDs, id) }) {
+			hits = append(hits, r.ID)
+		}
+	}
+	return hits
+}
+
+// 공개 묶음의 본문은 거의 비어 있어, 도구 입력 문이 본문 길이에 따라 기억을 막아도 보이지 않는다. 실제 본문 길이(약 400자)로
+// 채워도 도구 직전에 정답이 오는 사례가 같아야 한다.
+func TestScale_본문을_약_400자로_채워도_도구_적중이_같다(t *testing.T) {
+	fixHome(t)
+	plain := toolHits(t, func(ms []bench.MemorySpec) []bench.MemorySpec { return ms })
+	padded := toolHits(t, func(ms []bench.MemorySpec) []bench.MemorySpec { return paddedBodies(1, ms, 400) })
+	t.Logf("tool hits: %d plain, %d padded", len(plain), len(padded))
+	if len(plain) == 0 || !slices.Equal(plain, padded) {
+		t.Errorf("도구 적중: 채우기 전 %v, 채운 뒤 %v", plain, padded)
+	}
+}
