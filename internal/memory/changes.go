@@ -171,7 +171,7 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		// 사용자 말로 새로 만든 기억, 정리 에이전트가 보고로 더한 기억, 상시 핵심에 오른 새 기억이 「추가」 줄이다(AC-28).
 		// 핵심만 보는 줄은 핵심만이다.
 		if a.Pinned || (!o.CoreOnly && (hasUserWords(now[id]) || e.Channel == ChannelLearnReport)) {
-			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: a.Pinned, At: e.At})
+			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: a.Pinned, userWords: hasUserWords(now[id]), At: e.At})
 		}
 	}
 	return out

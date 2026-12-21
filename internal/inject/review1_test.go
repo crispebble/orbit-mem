@@ -302,3 +302,29 @@ func TestN6_핵심에서_빠진_까닭마다_줄_글이_다르다(t *testing.T) 
 		}
 	}
 }
+
+// N8 (나): 대표 줄 뒤의 나머지는 라벨별 수로 적는다.
+func TestN8_나머지는_라벨별_수로_적는다(t *testing.T) {
+	lines := []memory.ChangeLine{{ChangeID: "l-1", Title: "대표", Label: memory.ChangeLabelSupersede}}
+	for _, l := range []memory.ChangeLabel{memory.ChangeLabelEdit, memory.ChangeLabelSupersede, memory.ChangeLabelEdit, memory.ChangeLabelRemove} {
+		lines = append(lines, memory.ChangeLine{ChangeID: "l-1", Title: "나머지", Label: l})
+	}
+	if got, want := changeLine(memory.ChangeGroup{ChangeID: "l-1", Lines: lines}), "- 대체 「대표」 — l-1 외 대체 1·치움 1·고침 2"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+// N8 (다): 요청 훅이 알리는 기준은 묶음을 만들기 전에 읽은 원장 자리다. 만드는 사이(만든 뒤 저장 전)에 다른 세션이 핵심을
+// 고쳐도 그 변경은 묶음에 없으므로 뒤 요청 훅이 알린다.
+func TestN8_묶음을_만드는_사이에_들어온_핵심_변경도_요청_훅이_알린다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	core := pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다", Topic: "존댓말"})
+	afterBuild = func() { editAs(t, s, core.ID, "만드는 사이에 다른 세션이 고친 본문", aiB) }
+	t.Cleanup(func() { afterBuild = nil })
+	SessionBundle(s, cfg, here, "claude", "A")
+	afterBuild = nil
+	if p := PromptInjectionFor(s, cfg, here, "배포 순서가 어떻게 되지", "claude", "A", Options{NewsOnly: true}); strings.Count(p.Text, "상시 핵심 바뀜") != 1 {
+		t.Fatalf("묶음을 만드는 사이의 변경을 알려야 한다:\n%s", p.Text)
+	}
+}

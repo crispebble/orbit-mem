@@ -199,3 +199,14 @@ func TestGroupChanges_대표_줄과_변경_차례는_우선순위다(t *testing.
 		t.Fatalf("같은 우선순위는 최신순이다: %s … %s", groups[1].ChangeID, groups[5].ChangeID)
 	}
 }
+
+// N9: 사용자 말로 새로 만든 「추가」는 사용자 말 고침·추가 순위라 핵심 AI 기억의 고침보다 앞이다.
+func TestGroupChanges_사용자_말로_새로_만든_추가는_핵심_변경보다_앞이다(t *testing.T) {
+	core := aiMem("m-core", "핵심 AI 기억", StateCurrent, true)
+	e := line("l-1", "", ChannelLearnReport, ChangeLearnReport, []Memory{core}, "m-new")
+	now := map[string]Memory{"m-core": aiMem("m-core", "핵심 AI 기억", StateCurrent, true), "m-new": quoteMem("m-new", "사용자가 말한 새 규칙", StateCurrent, false)}
+	g := GroupChanges(PickChanges([]LedgerEntry{e}, now, PickOptions{}))
+	if len(g) != 1 || len(g[0].Lines) != 2 || g[0].Lines[0].Label != ChangeLabelAdd || g[0].Lines[0].Memory != "m-new" {
+		t.Fatalf("%+v", g)
+	}
+}

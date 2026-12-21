@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -223,7 +224,8 @@ func cannotPin(kind string) bool {
 
 // memoriesOf reads, as they are now, the memories the lines of entries that o would tell touch. A change that is
 // not tellable, is of the session o leaves out, or was already told is not read at all, and with CoreOnly a memory
-// is left unread only when it was not in the core and its change kind cannot put it there (cannotPin).
+// is left unread only when its change kind cannot put it there (cannotPin) and the change held no core memory at
+// all (a memory that moves to the topic of a core memory takes its place).
 // One that cannot be read (forgotten) is left out, and PickChanges leaves its line out.
 func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memory {
 	out := map[string]Memory{}
@@ -245,8 +247,10 @@ func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memo
 			}
 			continue
 		}
+		// 핵심 자리를 가진 기억이 이 변경에 하나라도 있으면 다른 기억이 그 자리를 이을 수 있다(주제를 옮기면 pin을 잇는다).
+		inCore := slices.ContainsFunc(e.Before.Memories, func(b Memory) bool { return b.Pinned })
 		for _, b := range e.Before.Memories {
-			if b.Pinned || !cannotPin(e.ProposalKind) {
+			if b.Pinned || inCore || !cannotPin(e.ProposalKind) {
 				read(b.ID)
 			}
 		}

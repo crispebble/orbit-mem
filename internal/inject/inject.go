@@ -125,6 +125,10 @@ func (in Injection) done(b *strings.Builder) Injection {
 	return in
 }
 
+// afterBuild is a test's hook between making a new bundle and keeping it: a change another session makes there is
+// not in the bundle, so the request hook must tell it (the row kept is the one read before the bundle was made).
+var afterBuild func()
+
 // SessionBundle is the fixed session-start bundle (설계 「작업 기준 회상」의
 // 고정 묶음): built once per session and handed back unchanged when the same
 // session resumes, so the host's prompt cache holds. A compaction or /clear calls
@@ -163,6 +167,9 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, scope, host, session 
 	}
 	head, _ := s.LedgerHead() // 묶음을 만들기 전의 원장 자리: 요청 훅은 이 뒤의 상시 핵심 변경을 알린다
 	inj, told := buildBundle(s, cfg, scope, host, session, notes)
+	if afterBuild != nil {
+		afterBuild()
+	}
 	if session != "" { // 빈 묶음도 남긴다: 세션이 언제 시작했는지가 정정·새 기억 줄의 기준이다
 		_ = s.SaveSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, head)
 	}

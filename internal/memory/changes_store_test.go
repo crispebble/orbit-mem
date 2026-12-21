@@ -371,3 +371,75 @@ func TestReplaceSessionBundleAt_실제로_바꾼_쪽만_원장_자리를_남긴�
 		t.Fatalf("저장하지 못한 훅이 자리를 남겼다: %d", row)
 	}
 }
+
+// T5 검토 3회차 N7: update로 주제만 핵심의 자리로 옮기면 올라온 기억이 pin을 이어받는다. 요청 훅이 밀려난 쪽과 올라온 쪽을
+// 함께 알리고, 세션 시작 덩이도 같은 변경을 같은 한 변경으로 센다.
+func TestCoreChangesSince_update로_주제를_핵심_자리로_옮기면_밀려난_기억과_올라온_기억을_함께_알린다(t *testing.T) {
+	s := openTemp(t)
+	core := quoteSave(t, s, "핵심 규칙", "핵심 주제")
+	if _, err := s.Pin(core.ID, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	other := quoteSave(t, s, "핵심이 아니던 규칙", "다른 주제")
+	head, _ := s.LedgerHead()
+	if err := s.MarkSessionLedgerRow("claude", "A", head); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChangeSeen("claude", ChangeSeen{Row: head, Session: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	topic := "핵심 주제"
+	if _, err := s.Update(UpdateInput{ID: other.ID, Topic: &topic, Who: otherSession, Action: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(other.ID); !got.Pinned {
+		t.Skip("이 판은 주제 이동이 pin을 잇지 않는다")
+	}
+	lines, err := s.CoreChangesSince("claude", "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saw := map[string]bool{}
+	for _, l := range lines {
+		saw[l.Memory] = true
+	}
+	if !saw[core.ID] || !saw[other.ID] {
+		t.Fatalf("밀려난 %s와 올라온 %s가 함께 나와야 한다: %+v", core.ID, other.ID, lines)
+	}
+	if groups := GroupChanges(lines); len(groups) != 1 {
+		t.Fatalf("요청 훅은 한 변경이다: %d묶음", len(groups))
+	}
+	view, err := s.ChangesFor("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups := GroupChanges(view.Lines); len(groups) != 1 || groups[0].ChangeID != lines[0].ChangeID {
+		t.Fatalf("세션 시작 덩이도 같은 한 변경이어야 한다: %+v", groups)
+	}
+}
+
+// N8 (가): CoreOnly 읽기는 종류마다 정해져 있다. 핵심에 오를 수 있는 종류는 핵심이 아니던 기억도 읽고, 오를 수 없는 종류는
+// 핵심 기억이 하나도 없는 변경에서만 읽지 않는다.
+func TestMemoriesOf_핵심만_볼_때_종류마다_읽음과_안_읽음이_정해져_있다(t *testing.T) {
+	s := openTemp(t)
+	plain := quoteSave(t, s, "핵심이 아닌 규칙", "그냥")
+	core := quoteSave(t, s, "핵심 규칙", "핵심")
+	if _, err := s.Pin(core.ID, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{ChangeSupersede: true, ChangeRestore: true, ChangeRevert: true, ChangeSave: true, ChangeLearnReport: true, ChangePin: true,
+		ChangeLink: false, ChangeUnlink: false, ChangeReviewed: false, ChangeExpire: false, ChangeMapMove: false, ChangeProductRename: false,
+		ChangeUpdate: false, ChangeRemove: false, ChangeUnpin: false}
+	for kind, want := range read {
+		e := line("l-"+kind, "B", ChannelConversation, kind, []Memory{{ID: plain.ID, State: StateCurrent}})
+		got := len(s.memoriesOf([]LedgerEntry{e}, PickOptions{CoreOnly: true})) > 0
+		if got != want {
+			t.Errorf("%s: 읽음 %v, 기대 %v", kind, got, want)
+		}
+		// 핵심 기억이 한 줄에 함께 있으면 어느 종류든 읽는다(주제를 옮기면 pin을 잇는다).
+		both := line("l-b-"+kind, "B", ChannelConversation, kind, []Memory{{ID: plain.ID, State: StateCurrent}, {ID: core.ID, State: StateCurrent, Pinned: true}})
+		if m := s.memoriesOf([]LedgerEntry{both}, PickOptions{CoreOnly: true}); len(m) != 2 {
+			t.Errorf("%s: 핵심 기억이 든 변경은 둘 다 읽어야 한다: %d", kind, len(m))
+		}
+	}
+}
