@@ -29,7 +29,8 @@ const (
 	// Name is the name of the recall path in a report.
 	Name = "hostpath"
 	// SimilarName tells where Similar comes from: the judgment a save meets (memory.Store.SaveCheck), the
-	// same one memory_save runs, with the saveSimilarMin of the settings.
+	// same one memory_save runs, with the saveNearMin of the settings and the similarity threshold of the path
+	// (similarMinKey).
 	SimilarName = "save-check"
 
 	hostName = "bench" // host 칸: 기록에만 쓰인다
@@ -83,7 +84,7 @@ func Factory(db string, set *bench.Set) (bench.Env, error) { return FactoryWith(
 // FactoryWith is the bench.Factory of this path with the settings of o.
 func FactoryWith(o Options) bench.Factory {
 	return func(db string, set *bench.Set) (bench.Env, error) {
-		cfg, err := applySet(config.Default(), o.Set)
+		cfg, similarMin, err := applySet(config.Default(), o.Set)
 		if err != nil {
 			return bench.Env{}, err
 		}
@@ -96,7 +97,7 @@ func FactoryWith(o Options) bench.Factory {
 		return bench.Env{
 			Recaller: r,
 			Finder:   finder{svc: svc, at: c},
-			Similar:  similar{db: db, at: c, mins: memory.CheckMins{Similar: cfg.SaveSimilarMin, Near: cfg.SaveNearMin}},
+			Similar:  similar{db: db, at: c, mins: memory.CheckMins{Similar: similarMin, Near: cfg.SaveNearMin}},
 			SetNow:   func(t time.Time) { c.t = t },
 			Change:   func(id, state string) error { return change(db, c, id, state) },
 			Close: func() error {
@@ -339,7 +340,7 @@ func (f finder) Find(cwd, query string, limit int) ([]string, error) {
 }
 
 // similar is the "similar memories" step of a save, the judgment memory_save runs before it writes
-// (memory.Store.SaveCheck, read only, on a read of the DB copy), with the saveSimilarMin of the
+// (memory.Store.SaveCheck, read only, on a read of the DB copy), with the similarity threshold of the
 // settings. A same-title or same-topic verdict names the memory the save would add its source to or
 // supersede: it counts as the memory found, because with it the save leaves one memory of that content,
 // not two (design L-16), and a wrong one would merge or replace a different memory in silence. Otherwise

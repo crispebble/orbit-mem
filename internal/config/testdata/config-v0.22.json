@@ -1,0 +1,48 @@
+{
+  "autoBackup": false,
+  "autoLearn": false,
+  "autoMode": false,
+  "autoTidy": false,
+  "backupKeep": 9,
+  "candidateExpiryDays": 61,
+  "claudeMarketplace": "example-owner/example-marketplace",
+  "confirmFollowedVerified": 7,
+  "confirmSeenDays": 6,
+  "correctionRepeatSessions": 5,
+  "findStripParticles": true,
+  "hostMemory": "keep",
+  "hostTimeouts": {
+    "recall": "2s"
+  },
+  "hosts": [
+    "claude"
+  ],
+  "inject": "full",
+  "language": "ko",
+  "ledgerWindowDays": 11,
+  "products": {
+    "example": {
+      "match": [
+        "github.com/example-owner/example"
+      ]
+    }
+  },
+  "rankByScore": false,
+  "rankScoreMargin": 0.2,
+  "recall": "auto",
+  "recallChars": 400,
+  "recallMinCoverage": 0.31,
+  "recallMinCoverageOneWord": 0.32,
+  "recallMinRelative": 0.81,
+  "recallMinScore": 0.33,
+  "recentDecisions": 12,
+  "saveNearMin": 0.24,
+  "saveSimilarMin": 0.77,
+  "taskRecallMinRelative": 0.34,
+  "taskRecallMinScore": 0.12,
+  "taskRecallMinTitleShare": 0.07,
+  "taskRecallMinWords": 4,
+  "toolInputGate": false,
+  "toolInputMinScore": 0.6,
+  "updateCheck": false
+}

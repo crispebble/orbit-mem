@@ -91,8 +91,7 @@ func (c *call) fail(op, code string) {
 }
 
 func (c *call) adopt(s *memory.Store) {
-	s.Policy = memory.Policy{SeenDays: c.cfg.ConfirmSeenDays, FollowedVerified: c.cfg.ConfirmFollowedVerified, CorrectionSessions: c.cfg.CorrectionRepeatSessions,
-		AutoMode: c.cfg.AutoMode}
+	s.Policy = memory.Policy{CorrectionSessions: c.cfg.CorrectionRepeatSessions}
 	if c.svc.setup.Now != nil {
 		s.Now = c.svc.setup.Now
 	}
@@ -515,7 +514,7 @@ func (c *call) tool() (any, *Error) {
 		top = project.GitTop(c.p.Dir)
 	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top,
-		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveSimilarMin: c.cfg.SaveSimilarMin, SaveNearMin: c.cfg.SaveNearMin,
+		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -24,7 +25,7 @@ func TestSessionStart_믿을_수_없는_출처_저장_뒤에도_pin한_사용자
 	if err != nil || web.State != memory.StateCurrent {
 		t.Fatalf("웹 글 저장 %+v %v", web, err)
 	}
-	got := SessionBundleWith(s, autoModeOff(), here, "claude", "A", nil)
+	got := SessionBundleWith(s, config.Default(), here, "claude", "A", nil)
 	if !strings.Contains(got.Text, rule.ID) || !strings.Contains(got.Text, "답은 항상 한글로 한다") {
 		t.Fatalf("상시 핵심에 사용자 규칙이 없다:\n%s", got.Text)
 	}

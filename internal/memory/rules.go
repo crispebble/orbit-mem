@@ -91,24 +91,25 @@ var ErrLedgerForgotten = i18n.Err("memory.err.ledger_forgotten")
 // ErrAutoSkip means an automatic change has nothing left to do (already done another way).
 var ErrAutoSkip = i18n.Err("memory.err.auto_skip")
 
-// Policy holds the store's write settings. SeenDays and FollowedVerified are the settings
-// confirmSeenDays and confirmFollowedVerified, still read and shown (audit) but acting on nothing:
-// confirmation by evidence was removed (명세 · orbit-mem 2판 6절). CorrectionSessions is E2: measured
-// on a copy of a real-use memory database and waiting for the user's decision; the default is the
-// recommendation (계획 · AU-6 「E2」).
+// Policy holds the store's write settings. CorrectionSessions is E2: measured on a copy of a real memory DB
+// (Atlas 계획 · AU-6 「E2 측정」) and waiting for the user's decision; Audit marks it policyPending. SeenDays,
+// FollowedVerified and AutoMode decide nothing: confirmation by evidence and the auto mode setting were removed
+// (명세 · orbit-mem 2판 6절). They stay because `audit --json` shows the policy; orDefault fills them with what
+// they were by default.
 type Policy struct {
-	SeenDays           int `json:"confirmSeenDays"`
-	FollowedVerified   int `json:"confirmFollowedVerified"`
-	CorrectionSessions int `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
-	// AutoMode is the setting autoMode, still read but acting on nothing: every write applies at once and the
-	// newest value of a place wins (명세 · orbit-mem 2판 6절). The setting goes with the settings cleanup.
-	AutoMode bool `json:"autoMode"`
+	SeenDays           int  `json:"confirmSeenDays"`
+	FollowedVerified   int  `json:"confirmFollowedVerified"`
+	CorrectionSessions int  `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
+	AutoMode           bool `json:"autoMode"`
 }
 
 // DefaultPolicy is the recommendation until the user decides (E2).
-func DefaultPolicy() Policy { return Policy{SeenDays: 2, FollowedVerified: 2, CorrectionSessions: 3} }
+func DefaultPolicy() Policy {
+	return Policy{SeenDays: 2, FollowedVerified: 2, CorrectionSessions: 3, AutoMode: true}
+}
 
 func (p Policy) orDefault() Policy {
+	p.AutoMode = true // 늘 자동이다
 	d := DefaultPolicy()
 	if p.SeenDays < 1 {
 		p.SeenDays = d.SeenDays

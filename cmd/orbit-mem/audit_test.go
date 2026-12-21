@@ -84,7 +84,7 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 
 func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 	home(t)
-	if _, errOut, code := run(t, "", "config", "set", "confirmFollowedVerified", "4"); code != 0 {
+	if _, errOut, code := run(t, "", "config", "set", "correctionRepeatSessions", "4"); code != 0 {
 		t.Fatalf("set: %s", errOut)
 	}
 	if _, _, code := run(t, "", "config", "set", "correctionRepeatSessions", "0"); code == 0 {
@@ -95,7 +95,7 @@ func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if s.Policy.FollowedVerified != 4 || s.Policy.SeenDays != 2 || s.Policy.CorrectionSessions != 3 {
+	if s.Policy.CorrectionSessions != 4 {
 		t.Fatalf("policy = %+v", s.Policy)
 	}
 }

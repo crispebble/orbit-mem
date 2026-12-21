@@ -120,26 +120,6 @@ func TestCall_memory_save_비슷한_기억은_저장을_막지_않고_near로_�
 	}
 }
 
-// 설정 saveSimilarMin이 host call의 문턱이다(조립 지점이 설정 값을 넘긴다).
-func TestCall_memory_save_문턱은_설정_saveSimilarMin이다(t *testing.T) {
-	e := newEnv(t)
-	s := e.store()
-	e.cfg.SaveSimilarMin = 0.99
-	a := e.adapter("c-1")
-	for _, args := range []string{
-		`{"kind":"lesson","appliesTo":"user","title":"배포 스크립트는 드라이런을 먼저 돌린다","body":"운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다","source":{"kind":"session","ref":"x:s"}}`,
-		`{"kind":"lesson","appliesTo":"user","title":"배포 스크립트는 드라이런이 먼저다","body":"운영 배포 스크립트는 처음 돌릴 때 드라이런으로 바뀌는 것을 먼저 본 뒤에 실제로 돌린다","source":{"kind":"session","ref":"x:s"}}`,
-	} {
-		out, err := a.do(host.OpCall, map[string]any{"name": "memory_save", "args": json.RawMessage(args)})
-		if err != nil || !out.(host.CallOut).Result.(mcpserver.SaveOut).Saved {
-			t.Fatalf("문턱 0.99에서 저장하지 않았다: %v %v", out, err)
-		}
-	}
-	if ms, _ := s.List(memory.StateCurrent); len(ms) != 2 {
-		t.Errorf("기억 %d개", len(ms))
-	}
-}
-
 // 가까운 기억(1-6 b6dn): host call memory_save도 막지 않은 저장에 near 한 줄을 붙이고, 하한은 설정 saveNearMin이다
 // (조립 지점이 설정 값을 넘긴다). 두 제목의 비슷함은 0.365다(mcpserver savenear_test.go).
 func TestCall_memory_save_막지_않은_저장에_가까운_기억을_붙이고_하한은_설정_saveNearMin이다(t *testing.T) {

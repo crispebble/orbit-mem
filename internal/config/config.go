@@ -63,30 +63,21 @@ func (c Config) RecallMode() string {
 
 // Config is this computer's settings. Keys of earlier versions that are gone (the retrospective
 // settings retroHost·sessionRetro·graphTidy*·legacy*·applyTargets·pluginSource… removed
-// 2026-11-08, and orbit-code's old work settings) are ignored when read and kept as they
-// were in the file when saved.
+// 2026-11-08, orbit-code's old work settings, and the ones 2판 removed: see Removed) are ignored when read and
+// kept as they were in the file when saved.
 type Config struct {
-	Language         string   `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
-	Inject           string   `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
-	Recall           string   `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
-	RecentDecisions  int      `json:"recentDecisions"`    // 세션 시작에 넣을 최근 결정 제목 수
-	BackupKeep       int      `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
-	AutoBackup       bool     `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
-	AutoTidy         bool     `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
-	Hosts            []string `json:"hosts"`              // 연결한 호스트(claude, codex)
-	RecallChars      int      `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
-	LedgerWindowDays int      `json:"ledgerWindowDays"`   // 변경 효과를 보는 변경 전·후 기간(일)
+	Language         string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
+	Inject           string `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
+	Recall           string `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
+	BackupKeep       int    `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
+	AutoBackup       bool   `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
+	AutoTidy         bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
+	RecallChars      int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
+	LedgerWindowDays int    `json:"ledgerWindowDays"`   // 회상 순위의 마지막 동점 기준(따름−무관)을 세는 기간(일)
 
-	// 확정 규칙(A2, 계획 · AU-6). 후보가 스스로 확정되는 증거의 횟수와 반복 교정 표시 기준.
-	// confirmFollowedVerified·correctionRepeatSessions는 E2: 실사용 기억 DB 사본으로 잰
-	// 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
-	ConfirmSeenDays          int `json:"confirmSeenDays"`          // ① 세션도 날도 서로 다른 다시 나옴 수(지금 규칙 2)
-	ConfirmFollowedVerified  int `json:"confirmFollowedVerified"`  // ② 회상돼 따랐고 검증 통과·교정 없는 세션 수
-	CorrectionRepeatSessions int `json:"correctionRepeatSessions"` // 같은 대상 교정이 나온 세션 수가 이 이상이면 표시
-
-	// 후보 기한(설계 · orbit-mem 2판 18.4): 이 날 수 동안 넣지도 찾지도 고치지도 않은 후보는 하루 정리(tidy)가 낡음으로
-	// 돌린다(원장에 남아 되돌릴 수 있다). 사용자 말 출처 기억은 대상이 아니다. 0이면 끈다.
-	CandidateExpiryDays int `json:"candidateExpiryDays"`
+	// 반복 교정 표시 기준(A2, 계획 · AU-6): 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. E2: 실사용 기억 DB 사본으로
+	// 잰 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
+	CorrectionRepeatSessions int `json:"correctionRepeatSessions"`
 
 	// 겹치는 기억(설계 · orbit-mem 2판 17절): ask(기본, 비어 있어도 같음)면 install·세션 시작 훅이 사용자에게 끌지 묻게 하고,
 	// keep이면 사용자가 유지하기로 정한 것이라 더 묻지 않는다.
@@ -105,12 +96,9 @@ type Config struct {
 	// host 계약의 시간 한도(설계 · 지연 회상·호스트 계약 10.1): op 이름 → Go 기간 글(예 "1.5s"). 빠진 op는 기본값이다.
 	// 이 판이 모르는 op 키(뒤 판의 op)는 검사하지 않고 무시하며, 저장할 때 그대로 남는다.
 	HostTimeouts map[string]string `json:"hostTimeouts,omitempty"`
-	// 저장 때 정리(설계 6.1, 계획 D8): memory_save가 같은 범위의 기억을 「비슷하다」고 보고 저장 전에 고르게 하는
-	// 저장 때 비슷함 점수(0~1, 두 기억 사이 낱말 두 방향 덮음의 기하 평균)의 문턱. 막는 판정이라 엄격하게 둔다(1-6 b6db): 그 밑은
-	// 가까운 기억(SaveNearMin)이 맡는다. 0 < x ≤ 1. 이 키가 없는 옛 파일은 기본값(memory.DefaultSimilarMin)이다.
-	SaveSimilarMin float64 `json:"saveSimilarMin"`
-	// 가까운 기억(1-6 b6dn): memory_save가 막지 않고 저장할 때 같은 범위의 기억 가운데 이 점수(같은 비슷함) 이상인 것을
-	// 최대 3개 id·제목 한 줄로 붙인다. 0 < x ≤ 1. saveSimilarMin 이상이면 붙는 것이 없다. 이 키가 없는 옛 파일은 기본값(memory.DefaultNearMin)이다.
+	// 가까운 기억(1-6 b6dn): memory_save가 저장할 때 같은 범위의 기억 가운데 저장 때 비슷함 점수(0~1, 두 기억 사이 낱말 두 방향
+	// 덮음의 기하 평균)가 이 값 이상인 것을 최대 3개 id·제목 한 줄로 붙인다. 0 < x ≤ 1. 이 키가 없는 옛 파일은
+	// 기본값(memory.DefaultNearMin)이다.
 	SaveNearMin float64 `json:"saveNearMin"`
 	// 요청 회상의 두 문턱(설계 · 지연 회상·호스트 계약·어댑터 5.1 4단계): 기억은 찾기 점수(0~1, memory.RecallQuery로 찾은
 	// 점수)가 recallMinScore 이상이고 요청의 뜻 있는 낱말 중 맞은 비율(0~1)이 recallMinCoverage 이상일 때만 요청 회상에 든다.
@@ -151,13 +139,6 @@ type Config struct {
 	// 후보가 약하게 걸린 확정 기억보다 앞선다. 끄려면 설정에서 false로 둔다.
 	RankByScore     bool    `json:"rankByScore"`
 	RankScoreMargin float64 `json:"rankScoreMargin"`
-	// 자동 모드(명세 C-9, 요구 A-1): 기본은 켬이다. 켜면 근거가 적힌 검증 출처의 사실이 같은 범위·주제의 사용자 말 사실을
-	// 스스로 대체한다(서버가 근거 파일을 다시 확인했든 아니든. 원장에 남아 감사 목록에서 되돌린다). 끄면 어느 쪽이든 어긋남으로
-	// 남기고 사용자가 고른다. 규칙·결정은 어느 쪽이든 대체하지 않는다
-	// (memory 대체 정책 표, supersede.go). 끄면 앞으로의 저장만 다시 묻는 쪽으로 돌아가고, 이미 대체된 것은 그대로다. 파일이 없거나 이 키가 없으면 켬이다.
-	// 옛 버전의 install이 파일에 써 둔 false는 사용자가 고른 값이 아니라서, 새 실행 파일의 첫 install·MCP 서버 시작이 한 번만
-	// true로 옮긴다(요구 A-2, cmd/orbit-mem/automode_migrate.go). 그 뒤 사용자가 끈 false는 그대로다.
-	AutoMode bool `json:"autoMode"`
 	// 배우는 정리(계획 · 묻지 않고 알아서 하는 기억 관리 T8)를 켠다: 기본은 켬이다. 켜면 정리할 때가 되었을 때 세션의 첫 사람 요청에
 	// 정리 에이전트를 뒤에서 띄우라는 지시 한 줄이 붙고, 정리가 끝난 뒤 처음 시작하는 세션에 지난 정리 결과 한 줄이 나온다. 끄면
 	// 지시도 잠금도 없다(지난 결과가 아직 안 보였으면 한 번은 나온다). 회상 설정(recall)과 따로 돈다. 파일이 없거나 이 키가 없는 옛
@@ -284,14 +265,14 @@ const maxRecallChars = 9000
 
 // Default is the starting configuration.
 func Default() Config {
-	return Config{Language: string(i18n.EN), Inject: InjectFull, RecentDecisions: 5, BackupKeep: 14, AutoBackup: true, AutoTidy: true, Hosts: []string{"claude", "codex"},
+	return Config{Language: string(i18n.EN), Inject: InjectFull, BackupKeep: 14, AutoBackup: true, AutoTidy: true,
 		RecallChars: MaxPromptRecallChars, LedgerWindowDays: 7,
-		ConfirmSeenDays: 2, ConfirmFollowedVerified: 2, CorrectionRepeatSessions: 3, CandidateExpiryDays: 28, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
-		SaveSimilarMin: memory.DefaultSimilarMin, SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
+		CorrectionRepeatSessions: 3, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
+		SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
-		AutoMode: true, AutoLearn: true, FindStripParticles: false}
+		AutoLearn: true, FindStripParticles: false}
 }
 
 // Validate checks values a person may have typed by hand.
@@ -305,8 +286,8 @@ func (c Config) Validate() error {
 	if _, ok := recallRank[c.Recall]; c.Recall != "" && !ok {
 		return i18n.Errorf("config.err.recall", c.Recall)
 	}
-	if c.RecentDecisions < 0 || c.RecentDecisions > 20 || c.BackupKeep < 1 {
-		return i18n.Errorf("config.err.recent_backup")
+	if c.BackupKeep < 1 {
+		return i18n.Errorf("config.err.backup_keep")
 	}
 	if c.RecallChars < 100 || c.RecallChars > maxRecallChars {
 		return i18n.Errorf("config.err.recall_chars", maxRecallChars, c.RecallChars)
@@ -320,12 +301,6 @@ func (c Config) Validate() error {
 	// 마켓 출처는 claude 명령의 인자로 넘어간다: 옵션처럼 읽히거나 앞뒤 빈칸·제어 문자가 든 값은 받지 않는다(폴더 이름 안의 빈칸은 된다).
 	if m := c.ClaudeMarketplace; strings.HasPrefix(m, "-") || strings.TrimSpace(m) != m || strings.ContainsFunc(m, unicode.IsControl) {
 		return i18n.Errorf("config.err.claude_marketplace", m)
-	}
-	if c.CandidateExpiryDays < 0 || c.CandidateExpiryDays > 365 {
-		return i18n.Errorf("config.err.candidate_expiry", c.CandidateExpiryDays)
-	}
-	if !(c.SaveSimilarMin > 0 && c.SaveSimilarMin <= 1) { // NaN도 거절한다
-		return i18n.Errorf("config.err.save_similar_min", c.SaveSimilarMin)
 	}
 	if !(c.SaveNearMin > 0 && c.SaveNearMin <= 1) { // NaN도 거절한다
 		return i18n.Errorf("config.err.save_near_min", c.SaveNearMin)
@@ -371,13 +346,22 @@ func (c Config) Validate() error {
 	if err := c.Products.Validate(); err != nil {
 		return err
 	}
-	for _, n := range []int{c.ConfirmSeenDays, c.ConfirmFollowedVerified, c.CorrectionRepeatSessions} {
-		if n < 1 || n > 30 {
-			return i18n.Errorf("config.err.evidence")
-		}
+	if n := c.CorrectionRepeatSessions; n < 1 || n > 30 {
+		return i18n.Errorf("config.err.correction_sessions")
 	}
 	return nil
 }
+
+// removedKeys are the settings 2판 removed (명세 · orbit-mem 2판 AC-41): nothing reads them any more.
+var removedKeys = map[string]bool{
+	"autoMode": true, "candidateExpiryDays": true, "confirmFollowedVerified": true, "confirmSeenDays": true,
+	"hosts": true, "recentDecisions": true, "saveSimilarMin": true,
+}
+
+// Removed says whether key is a setting an earlier version had and this one removed. A settings file that holds
+// one still loads, its value unchecked, and Save keeps the value as it does any key it does not know, so an
+// older executable reading the same file still finds what its user chose.
+func Removed(key string) bool { return removedKeys[key] }
 
 // Language is the language setting of the configuration file, read even when
 // the rest of the file does not validate (so its errors are in that language).
