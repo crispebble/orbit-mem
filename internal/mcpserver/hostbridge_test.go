@@ -4,6 +4,7 @@ package mcpserver
 // memory_get이 본문을 준다. 시험은 실제 ~/.claude를 읽지 않고 임시 폴더를 설정 폴더로 쓴다.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,5 +239,29 @@ func TestMemoryFind_Bridge_기억_결과가_한도를_채워도_다리_항목_�
 	}
 	if len(out.Items) != 8 || bridge != 2 {
 		t.Fatalf("%d items, %d from the bridge", len(out.Items), bridge)
+	}
+}
+
+// N-7: 죽은 줄이 후보 창보다 많아도 뒤의 살아 있는 파일이 바로 찾히고, 죽은 줄을 봤으면 다음 세션 시작이 바로 다시 훑게 한다.
+func TestMemoryFind_Bridge_죽은_줄_마흔_개_뒤의_살아_있는_파일도_바로_찾힌다(t *testing.T) {
+	cfg := resolvedTemp(t)
+	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
+	var dead []string
+	for i := 0; i < 40; i++ {
+		dead = append(dead, putHostFile(t, cfg, "-w-app", fmt.Sprintf("d%02d.md", i), "# 죽은 "+fmt.Sprint(i)+"\nwombatword 죽은 메모\n", time.Duration(i+1)*time.Minute))
+	}
+	putHostFile(t, cfg, "-w-app", "live.md", "# 산 메모\nwombatword 산 메모\n", 5*time.Hour)
+	hostbridge.Rescan(s, hostbridge.Options{ConfigDir: cfg, Known: []string{"/w/app"}})
+	for _, p := range dead {
+		os.Remove(p)
+	}
+	s.BridgeMarkTried()
+	var out FindOut
+	call(t, cs, "memory_find", map[string]any{"query": "wombatword"}, &out)
+	if len(out.Items) != 1 || out.Items[0].Title != "산 메모" {
+		t.Fatalf("%+v", out.Items)
+	}
+	if s.Meta("hostbridge.tried_at") != "" {
+		t.Fatal("a dead line was seen but the next session start would not rescan")
 	}
 }

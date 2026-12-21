@@ -338,3 +338,25 @@ func TestAlive_없거나_30일이_지난_파일은_아니다(t *testing.T) {
 		t.Fatal("gone")
 	}
 }
+
+// N-8: 상한에 밀려 색인에서 빠진 것은 지워진 수가 아니라 넘친 수다.
+func TestBridge_상한에_밀린_것은_지워진_수가_0이다(t *testing.T) {
+	cfg, s := resolvedTemp(t), newStore(t)
+	for i := 0; i < MaxFiles; i++ {
+		put(t, cfg, "-w-app", fmt.Sprintf("o%03d.md", i), fmt.Sprintf("# O%d\n낱말\n", i), time.Duration(i+10)*time.Minute)
+	}
+	if res, err := Rescan(s, opts(cfg)); err != nil || res.Indexed != MaxFiles {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for i := 0; i < 3; i++ {
+		put(t, cfg, "-w-app", fmt.Sprintf("n%d.md", i), fmt.Sprintf("# N%d\n낱말\n", i), time.Duration(i+1)*time.Minute)
+	}
+	res, err := Rescan(s, opts(cfg))
+	if err != nil || res.Removed != 0 || res.Capped != 3 || res.New != 3 || res.Indexed != MaxFiles {
+		t.Fatalf("%+v %v", res, err)
+	}
+	os.Remove(filepath.Join(cfg, "projects", "-w-app", "memory", "n0.md"))
+	if res, _ = Rescan(s, opts(cfg)); res.Removed != 1 {
+		t.Fatalf("a deleted file is counted removed: %+v", res)
+	}
+}

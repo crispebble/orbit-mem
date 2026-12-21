@@ -3,6 +3,7 @@ package memory
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -17,16 +18,16 @@ func TestBridge_동기화는_새로_생긴_것과_바뀐_것과_빠진_것을_�
 	s, _ := newTestStore(t)
 	a := bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험을 먼저 돈다", 1000)
 	b := bridgeEntry("/c/projects/-a/memory/b.md", "", "포트 메모", "포트는 8080을 쓴다", 2000)
-	r, err := s.BridgeSync([]BridgeEntry{a, b}, 0)
+	r, err := s.BridgeSync([]BridgeEntry{a, b}, nil)
 	if err != nil || r.New != 2 || r.Changed != 0 || r.Removed != 0 || r.Indexed != 2 {
 		t.Fatalf("first sync %+v %v", r, err)
 	}
-	if r, _ = s.BridgeSync([]BridgeEntry{a, b}, 0); r.New != 0 || r.Changed != 0 || r.Removed != 0 || r.Indexed != 2 {
+	if r, _ = s.BridgeSync([]BridgeEntry{a, b}, nil); r.New != 0 || r.Changed != 0 || r.Removed != 0 || r.Indexed != 2 {
 		t.Fatalf("same again %+v", r)
 	}
 	b2 := bridgeEntry(b.Path, "", "포트 메모", "포트는 9090으로 바뀌었다", 3000)
 	c := bridgeEntry("/c/projects/-a/memory/c.md", "", "새 메모", "새로 생긴 파일", 4000)
-	r, err = s.BridgeSync([]BridgeEntry{b2, c}, 0)
+	r, err = s.BridgeSync([]BridgeEntry{b2, c}, nil)
 	if err != nil || r.New != 1 || r.Changed != 1 || r.Removed != 1 || r.Indexed != 2 {
 		t.Fatalf("second sync %+v %v", r, err)
 	}
@@ -50,7 +51,7 @@ func TestBridge_찾기는_낱말로_찾고_맞는_순서로_준다(t *testing.T)
 	s.BridgeSync([]BridgeEntry{
 		bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험을 먼저 돈다", 1000),
 		bridgeEntry("/c/projects/-a/memory/b.md", "", "포트 메모", "포트는 8080을 쓴다", 2000),
-	}, 0)
+	}, nil)
 	hits, err := s.BridgeFind(BridgeQuery{Query: "스모크 시험", All: true, Limit: 8})
 	if err != nil || len(hits) != 1 || hits[0].Title != "배포 메모" || hits[0].ID != BridgeID("/c/projects/-a/memory/a.md") {
 		t.Fatalf("%+v %v", hits, err)
@@ -69,7 +70,7 @@ func TestBridge_범위는_맞춘_폴더에서만_here에_보이고_못_맞추면
 		bridgeEntry("/c/projects/-w-app/memory/a.md", "/w/app", "앱 메모", "앱 작업 메모", 1000),
 		bridgeEntry("/c/projects/-x-other/memory/b.md", "/x/other", "다른 메모", "다른 작업 메모", 2000),
 		bridgeEntry("/c/projects/-no-match/memory/c.md", "", "범위 없는 메모", "작업 메모", 3000),
-	}, 0)
+	}, nil)
 	here := place.At("project:/w/app", "/w/app/src", nil)
 	hits, _ := s.BridgeFind(BridgeQuery{Query: "작업 메모", Place: &here, Limit: 8})
 	if len(hits) != 1 || hits[0].Title != "앱 메모" {
@@ -87,7 +88,7 @@ func TestBridge_걸린_파일은_색인하지_않고_거절_목록에_남는다(
 	s, _ := newTestStore(t)
 	bad := bridgeEntry("/c/projects/-a/memory/bad.md", "", "나쁜 메모", "비밀 낱말", 1000)
 	bad.Rejected = RejectSecret
-	r, err := s.BridgeSync([]BridgeEntry{bad, bridgeEntry("/c/projects/-a/memory/ok.md", "", "좋은 메모", "비밀 아닌 낱말", 2000)}, 0)
+	r, err := s.BridgeSync([]BridgeEntry{bad, bridgeEntry("/c/projects/-a/memory/ok.md", "", "좋은 메모", "비밀 아닌 낱말", 2000)}, nil)
 	if err != nil || r.Indexed != 1 || r.Rejected != 1 || r.New != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -107,7 +108,7 @@ func TestBridge_기억_수와_id_집합과_내보내기에_섞이지_않는다(t
 	s, _ := newTestStore(t)
 	m, _ := s.Save(SaveInput{Kind: KindRule, Title: "답은 존댓말", Scope: ScopeGlobal, Source: Source{Kind: SourceQuote, Excerpt: "존댓말로"}})
 	before, _ := s.List()
-	s.BridgeSync([]BridgeEntry{bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험", 1000)}, 0)
+	s.BridgeSync([]BridgeEntry{bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험", 1000)}, nil)
 	after, _ := s.List()
 	if len(before) != 1 || len(after) != 1 || after[0].ID != m.ID {
 		t.Fatalf("memories changed: %d → %d", len(before), len(after))
@@ -136,5 +137,36 @@ func TestBridge_알려진_폴더는_기억과_활동의_절대경로다(t *testi
 	}
 	if !found {
 		t.Fatalf("folders %v", dirs)
+	}
+}
+
+func TestBridge_상한으로_빠진_것은_지워진_수에_세지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	a, b := bridgeEntry("/c/projects/-a/memory/a.md", "", "A", "x", 1), bridgeEntry("/c/projects/-a/memory/b.md", "", "B", "y", 2)
+	s.BridgeSync([]BridgeEntry{a, b}, nil)
+	r, _ := s.BridgeSync([]BridgeEntry{b}, []string{a.Path})
+	if r.Removed != 0 || r.Indexed != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if st, _ := s.BridgeStatus(); st.Capped != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestBridge_시도_시각은_내가_잡은_값일_때만_되돌린다(t *testing.T) {
+	s, _ := newTestStore(t)
+	ok, prev, mine, err := s.BridgeClaimTry(time.Hour)
+	if err != nil || !ok || prev != "" || mine == "" {
+		t.Fatalf("%v %q %q %v", ok, prev, mine, err)
+	}
+	s.SetMeta(metaBridgeTriedAt, "123") // 그 사이 다른 쪽이 바꿨다
+	s.BridgeUnclaimTry(prev, mine)
+	if s.Meta(metaBridgeTriedAt) != "123" {
+		t.Fatal("overwrote another value")
+	}
+	s.SetMeta(metaBridgeTriedAt, mine)
+	s.BridgeUnclaimTry(prev, mine)
+	if s.Meta(metaBridgeTriedAt) != "" {
+		t.Fatal("did not put back")
 	}
 }

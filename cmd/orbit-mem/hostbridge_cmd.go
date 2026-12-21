@@ -55,12 +55,12 @@ const bridgeStale = 6 * time.Hour
 // hook never reads the host's files itself. It runs whatever autoTidy says: the bridge is not part of the tidy
 // setting. Checking costs one meta read; nothing here can fail the hook.
 func autoBridge(s *memory.Store) {
-	claimed, prev, err := s.BridgeClaimTry(bridgeStale) // 하나만 이긴다: 동시에 시작한 세션이 여럿이어도 프로세스는 하나다
+	claimed, prev, mine, err := s.BridgeClaimTry(bridgeStale) // 하나만 이긴다: 동시에 시작한 세션이 여럿이어도 프로세스는 하나다
 	if err != nil || !claimed {
 		return // DB 잠금 같은 실패도 훅을 막지 않는다
 	}
 	if err := startBackground("tidy", "bridge"); err != nil {
-		_ = s.BridgeUnclaimTry(prev) // 못 띄웠으면 다음 세션이 다시 시도한다
+		_ = s.BridgeUnclaimTry(prev, mine) // 못 띄웠으면 다음 세션이 다시 시도한다
 	}
 }
 

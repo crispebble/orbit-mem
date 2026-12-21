@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,9 +86,9 @@ type BridgeSyncResult struct {
 
 // BridgeSync makes the index hold exactly entries, in one transaction: a path not seen before is new, a path whose
 // hash differs is changed, a path in the index and not in entries is removed. The folder, title and time of an
-// unchanged file are brought up to date without counting it as changed. capped is how many recent files the scan left
-// out over its file limit; it is kept for doctor.
-func (s *Store) BridgeSync(entries []BridgeEntry, capped int) (BridgeSyncResult, error) {
+// unchanged file are brought up to date without counting it as changed. capped are the paths of the files the scan
+// left out over its file limit: they leave the index but are not counted removed, and their number is kept for doctor.
+func (s *Store) BridgeSync(entries []BridgeEntry, capped []string) (BridgeSyncResult, error) {
 	var r BridgeSyncResult
 	err := s.inTx(func(tx *sql.Tx) error {
 		r = BridgeSyncResult{}
@@ -148,11 +149,11 @@ func (s *Store) BridgeSync(entries []BridgeEntry, capped int) (BridgeSyncResult,
 			if _, err := tx.Exec(`DELETE FROM host_memory_files WHERE path=?`, path); err != nil {
 				return err
 			}
-			if hash != "" {
+			if hash != "" && !slices.Contains(capped, path) {
 				r.Removed++
 			}
 		}
-		for k, v := range map[string]string{metaBridgeSyncedAt: strconv.FormatInt(now, 10), metaBridgeCapped: strconv.Itoa(capped)} {
+		for k, v := range map[string]string{metaBridgeSyncedAt: strconv.FormatInt(now, 10), metaBridgeCapped: strconv.Itoa(len(capped))} {
 			if _, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
 				return err
 			}
@@ -171,6 +172,9 @@ type BridgeQuery struct {
 	All        bool
 	GlobalOnly bool
 	Limit      int
+	// Keep, when set, is asked of the hits best first and drops the ones it refuses before Limit counts, so a caller
+	// that checks the files can pass over any number of dead lines.
+	Keep func(BridgeFile) bool
 }
 
 // BridgeFind finds bridge files by the words of the query, best first. A file needs at least half of the query's
@@ -242,8 +246,10 @@ func (s *Store) BridgeFind(q BridgeQuery) ([]BridgeFile, error) {
 		limit = 8
 	}
 	out := make([]BridgeFile, 0, min(limit, len(hits)))
-	for i := 0; i < len(hits) && i < limit; i++ {
-		out = append(out, hits[i].f)
+	for i := 0; i < len(hits) && len(out) < limit; i++ {
+		if q.Keep == nil || q.Keep(hits[i].f) {
+			out = append(out, hits[i].f)
+		}
 	}
 	return out, nil
 }
@@ -325,27 +331,35 @@ func (s *Store) BridgeSyncedAt() int64 {
 
 // BridgeClaimTry takes the right to start a rescan: in one statement it sets the attempt time to now when none is
 // recorded or the last one is older than stale, and says whether this call set it. Of several sessions starting
-// together only one gets true. prev is the value before, for BridgeUnclaimTry.
-func (s *Store) BridgeClaimTry(stale time.Duration) (claimed bool, prev string, err error) {
+// together only one gets true. prev is the value before and mine the one it set, for BridgeUnclaimTry.
+func (s *Store) BridgeClaimTry(stale time.Duration) (claimed bool, prev, mine string, err error) {
 	prev = s.Meta(metaBridgeTriedAt)
 	now := s.Now()
+	mine = strconv.FormatInt(now.UnixMilli(), 10)
 	res, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(meta.value AS INTEGER) < ?`,
-		metaBridgeTriedAt, strconv.FormatInt(now.UnixMilli(), 10), now.Add(-stale).UnixMilli())
+		metaBridgeTriedAt, mine, now.Add(-stale).UnixMilli())
 	if err != nil {
-		return false, prev, err
+		return false, prev, mine, err
 	}
 	n, err := res.RowsAffected()
-	return n == 1, prev, err
+	return n == 1, prev, mine, err
 }
 
-// BridgeUnclaimTry puts the attempt time back to prev (what BridgeClaimTry returned) when the rescan could not be
-// started, so the next session tries again.
-func (s *Store) BridgeUnclaimTry(prev string) error {
+// BridgeUnclaimTry puts the attempt time back to prev when the rescan could not be started, so the next session
+// tries again. It does so only while the value is still mine (what BridgeClaimTry set): a later attempt is left.
+func (s *Store) BridgeUnclaimTry(prev, mine string) error {
 	if prev == "" {
-		_, err := s.db.Exec(`DELETE FROM meta WHERE key=?`, metaBridgeTriedAt)
+		_, err := s.db.Exec(`DELETE FROM meta WHERE key=? AND value=?`, metaBridgeTriedAt, mine)
 		return err
 	}
-	return s.SetMeta(metaBridgeTriedAt, prev)
+	_, err := s.db.Exec(`UPDATE meta SET value=? WHERE key=? AND value=?`, prev, metaBridgeTriedAt, mine)
+	return err
+}
+
+// BridgeClearTried forgets the attempt time, so the next session start rescans at once.
+func (s *Store) BridgeClearTried() error {
+	_, err := s.db.Exec(`DELETE FROM meta WHERE key=?`, metaBridgeTriedAt)
+	return err
 }
 
 // BridgeMarkTried records that a rescan was attempted just now, whatever came of it.

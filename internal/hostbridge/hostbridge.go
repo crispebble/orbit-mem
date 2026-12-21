@@ -42,7 +42,7 @@ const summaryRunes = 300
 
 // Index is the part of the memory store the bridge uses; *memory.Store is one.
 type Index interface {
-	BridgeSync(entries []memory.BridgeEntry, capped int) (memory.BridgeSyncResult, error)
+	BridgeSync(entries []memory.BridgeEntry, capped []string) (memory.BridgeSyncResult, error)
 	BridgeGet(id string) (memory.BridgeFile, error)
 }
 
@@ -188,9 +188,11 @@ func Rescan(idx Index, o Options) (Result, error) {
 		}
 		return cands[i].path < cands[j].path
 	})
-	capped := 0
+	var cappedPaths []string
 	if len(cands) > MaxFiles {
-		capped = len(cands) - MaxFiles
+		for _, c := range cands[MaxFiles:] {
+			cappedPaths = append(cappedPaths, c.path)
+		}
 		cands = cands[:MaxFiles]
 	}
 	var entries []memory.BridgeEntry
@@ -209,8 +211,8 @@ func Rescan(idx Index, o Options) (Result, error) {
 		}
 		entries = append(entries, e)
 	}
-	r, err := idx.BridgeSync(entries, capped)
-	return Result{New: r.New, Changed: r.Changed, Removed: r.Removed, Indexed: r.Indexed, Rejected: r.Rejected, Capped: capped}, err
+	r, err := idx.BridgeSync(entries, cappedPaths)
+	return Result{New: r.New, Changed: r.Changed, Removed: r.Removed, Indexed: r.Indexed, Rejected: r.Rejected, Capped: len(cappedPaths)}, err
 }
 
 // knownByName maps the encoded name of each known folder to the folder. The folder is kept as a real path (a session
@@ -276,7 +278,10 @@ func Read(idx Index, id string, o Options) (File, error) {
 	return File{ID: bf.ID, Path: bf.Path, Dir: bf.Dir, Title: f.Title, Body: f.Body, MTime: fi.ModTime()}, nil
 }
 
-var errTooBig = errors.New("file too big")
+var (
+	errTooBig     = errors.New("file too big")
+	errNotRegular = errors.New("not a regular file")
+)
 
 type parsed struct {
 	Title, Description, Body, hash string
@@ -303,11 +308,20 @@ func (p parsed) summary() string {
 // readFile reads and parses a host memory file: its front matter (name, description) and body. The title is the
 // front matter's name, else the first "# " heading, else the file name.
 func readFile(path string) (parsed, error) {
-	fh, err := os.Open(path)
+	// 이름을 확인한 뒤 파일이 링크나 FIFO로 바뀌어도 따르거나 멈추지 않는다: 링크를 따르지 않고 열고(openNoFollow),
+	// 연 파일이 앞서 본 일반 파일 그대로인지 본다.
+	seen, err := os.Lstat(path)
+	if err != nil || !seen.Mode().IsRegular() {
+		return parsed{}, errNotRegular
+	}
+	fh, err := openNoFollow(path)
 	if err != nil {
 		return parsed{}, err
 	}
 	defer fh.Close()
+	if st, err := fh.Stat(); err != nil || !st.Mode().IsRegular() || !os.SameFile(seen, st) {
+		return parsed{}, errNotRegular
+	}
 	b, err := io.ReadAll(io.LimitReader(fh, maxFileBytes+1))
 	if err != nil {
 		return parsed{}, err
