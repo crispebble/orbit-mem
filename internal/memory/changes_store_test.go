@@ -159,3 +159,34 @@ func TestHaveUserWords_사용자_말_출처가_있는_기억만_가린다(t *tes
 		t.Fatalf("%v %v", got, err)
 	}
 }
+
+// T3·T7 검토에서 넘어온 것: 감사 목록의 변경은 「바뀐 것」과 같은 기준(PickChanges)으로 좁힌다. 사람 명령·AI 사실만 건드린
+// 변경은 보이지 않는다.
+func TestAudit_변경은_바뀐_것과_같은_기준으로_좁힌다(t *testing.T) {
+	s := openTemp(t)
+	said := quoteSave(t, s, "응답은 한국어로 쓴다", "응답 언어")
+	ai, err := s.Save(SaveInput{Kind: KindFact, Title: "AI가 배운 사실", Body: "본문", Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editBody(t, s, said.ID, "다른 세션이 고침", otherSession)
+	shown := lastLedger(t, s)
+	editBody(t, s, ai.ID, "AI 사실을 AI가 고침", otherSession)
+	editBody(t, s, said.ID, "사람이 고침", Who{})
+	au, err := s.Audit(AuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(au.Changes) != 1 || au.Changes[0].LedgerID != shown {
+		t.Fatalf("감사 목록 변경 %+v, %s만 있어야 한다", au.Changes, shown)
+	}
+}
+
+func lastLedger(t *testing.T, s *Store) string {
+	t.Helper()
+	es, err := s.Ledger(LedgerFilter{Limit: 1})
+	if err != nil || len(es) == 0 {
+		t.Fatal(err)
+	}
+	return es[0].ID
+}

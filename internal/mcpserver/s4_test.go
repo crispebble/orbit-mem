@@ -52,9 +52,10 @@ func TestS4_적용_대상_옮기기는_원장에_남고_되돌리면_핵심도_�
 	}
 }
 
-func TestS4_사용자_말_없는_AI의_옮기기는_감사_목록에_자동_변경으로_나온다(t *testing.T) {
+func TestS4_사용자_말_출처_기억을_AI가_옮기면_감사_목록에_자동_변경으로_나온다(t *testing.T) {
 	cs, s := connectAs(t, "")
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 make로 한다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession, Excerpt: "x"}})
+	// 감사 목록은 사용자 말 출처나 상시 핵심을 건드린 변경만 싣는다(「바뀐 것」과 같은 기준).
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 make로 한다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "빌드는 make로 해"}})
 	if err != nil {
 		t.Fatal(err)
 	}

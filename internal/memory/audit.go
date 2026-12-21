@@ -579,11 +579,14 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		limit = 100
 	}
 	from := s.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
+	// 읽기가 열려 있는 동안 다른 질의를 못 하므로 먼저 읽는다. 제안 없는 새 줄은 「바뀐 것」과 같은 기준(PickChanges)으로 좁힌다: 사람 명령·하루 정리와 사용자 말 출처도 상시 핵심도
+	// 아닌 기억만 건드린 변경은 감사할 것이 아니다(계획 T3·T7 검토에서 넘어온 것).
+	picked := s.pickedChangeIDs(from)
 	// 자동 변경: 자동 제안(스키마 8 전)과, 제안 없이 남은 원장 줄(recordChangeTx) 가운데 사람이 아닌 쪽이 한 변경.
 	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, COALESCE(p.title, ''), COALESCE(p.payload, '{}') FROM ledger l
 		LEFT JOIN proposals p ON p.id=l.proposal_id
 		WHERE (p.status=? OR (l.proposal_id IS NULL AND l.actor<>'' AND l.actor<>?)) AND l.at>=? ORDER BY l.at DESC, l.rowid DESC LIMIT ?`,
-		StatusAuto, ActorUser, from, limit)
+		StatusAuto, ActorUser, from, 1<<30)
 	if err != nil {
 		return a, err
 	}
@@ -593,6 +596,12 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		if err != nil {
 			rows.Close()
 			return a, err
+		}
+		if e.ProposalID == "" && !picked[e.ID] {
+			continue
+		}
+		if len(a.Changes) == limit {
+			break
 		}
 		var pl Payload
 		_ = json.Unmarshal([]byte(payload), &pl)
@@ -656,6 +665,19 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		a.ReviewDue = append(a.ReviewDue, AuditReview{ID: m.ID, Kind: m.Kind, State: m.State, AppliesTo: m.AppliesTo, Title: ClipRunes(m.Title, auditReviewTitleRunes), ReviewAt: ReviewDate(m)})
 	}
 	return a, nil
+}
+
+// pickedChangeIDs are the ids of the ledger lines made since from (ms) that PickChanges would tell (no session left out).
+func (s *Store) pickedChangeIDs(from int64) map[string]bool {
+	out := map[string]bool{}
+	entries, err := s.ledgerAfterAt(from - 1)
+	if err != nil {
+		return out
+	}
+	for _, l := range PickChanges(entries, s.memoriesOf(entries), PickOptions{}) {
+		out[l.ChangeID] = true
+	}
+	return out
 }
 
 func prefixed(p, cols string) string {
