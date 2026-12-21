@@ -53,6 +53,8 @@
   "cli.doctor.no_problems": "문제를 찾지 못했습니다.",
   "cli.doctor.path_binary": "PATH의 orbit-mem(훅과 MCP 서버가 부름): %s",
   "cli.doctor.problem": "! %s\n  → %s",
+  "cli.doctor.bridge": "읽기 다리: Claude auto memory 파일 %d개를 memory_find용으로 색인했고, 입구 검사에 걸려 뺀 것이 %d개입니다.",
+  "cli.doctor.bridge_rejected": "  색인하지 않음: %s (%s)",
   "cli.doctor.other_memory": "다른 기억이 켜져 있음: %s(%s), 설정 %s. orbit-mem은 함께 쓰며 끄라고 하지 않습니다.",
   "cli.doctor.problem.claude-plugin-disabled": "Claude Code 플러그인 %s가 꺼져 있습니다",
   "cli.doctor.problem.claude-plugin-duplicate": "orbit-mem 플러그인이 여러 마켓에서 깔려 있습니다: %s. 훅과 MCP 서버가 두 벌로 돕니다",
@@ -419,5 +421,6 @@
   "cli.forget.touched": "이 기억들은 낡음 그대로 둡니다. 대체한 기억을 지웠습니다: %s",
   "cli.backup.restore_forgotten": "이 사본에는 지운 기억(%d개)이 있어 복구하면 돌아옵니다. 계속 지워 두려면 복구한 뒤 다시 forget하세요.",
   "cli.backup.restore_forgotten_unchecked": "이 사본에 지운 기억이 있는지 확인하지 못했습니다(%v). 복구하면 지운 기억이 돌아올 수 있습니다.",
-  "cli.migrate.rejected": "입구 검사에 걸려 건너뜀: %s 「%s」 — %s"
+  "cli.migrate.rejected": "입구 검사에 걸려 건너뜀: %s 「%s」 — %s",
+  "hostbridge.err.gone": "호스트 기억 파일이 없거나 30일이 지났거나 입구 검사를 더는 통과하지 못합니다"
 }

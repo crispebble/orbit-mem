@@ -93,6 +93,12 @@ func tidyAuto(a *app, args []string) error {
 	if len(r.Errors) > 0 {
 		tidyLog(p, "error: "+strings.Join(r.Errors, "; "))
 	}
+	// 읽기 다리: 하루 정리 옆에서 호스트 기억 파일을 다시 훑는다. 실패해도 정리는 끝난 일이다.
+	if b, err := rescanBridge(s, cfg); err != nil {
+		tidyLog(p, "bridge: "+err.Error())
+	} else {
+		tidyLog(p, fmt.Sprintf("bridge new %d changed %d removed %d indexed %d rejected %d", b.New, b.Changed, b.Removed, b.Indexed, b.Rejected))
+	}
 	return nil
 }
 

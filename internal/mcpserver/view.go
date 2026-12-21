@@ -111,6 +111,9 @@ type FindItem struct {
 	Tags      []string `json:"tags,omitempty"`
 	Pinned    bool     `json:"pinned,omitempty"`
 	Trust     string   `json:"trust,omitempty"` // 믿을 수 없는 기억(untrusted·system)만
+	// Source is "host_memory" for a line of the read bridge (a Claude auto memory file, id h-…, bridge.go), empty for
+	// orbit-mem's own memories.
+	Source string `json:"source,omitempty"`
 	// Note marks a line that is not a current value ("폐기됨"·"만료됨"·"옛 버전"), or a current one due for review
 	// (reviewNote). A current line otherwise has none.
 	Note string `json:"note,omitempty"`

@@ -367,6 +367,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		}
 		out.Items = append(out.Items, findItemWith(m, detail, note, conflict))
 	}
+	out.Items = h.withBridge(out.Items, in, states, here, detail, f.Limit) // 읽기 다리: 호스트 기억 파일 줄(bridge.go)
 	return nil, out, nil
 }
 
@@ -397,6 +398,15 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 	peers := h.peers(v)
 	cv, _ := v.WithConflicts(in.IDs) // 어긋남은 읽을 기억 전부를 질의 하나로 읽는다(C-5). 연결의 상대에는 붙이지 않는다
 	for _, id := range in.IDs {
+		if memory.IsBridgeID(id) { // 읽기 다리의 호스트 기억 파일(bridge.go)
+			v, err := h.bridgeGet(id, in.Full)
+			if err != nil {
+				r, _ := toolError(err)
+				return r, out, nil
+			}
+			out.Items = append(out.Items, v)
+			continue
+		}
 		m, err := h.s.Get(id)
 		if err != nil {
 			r, _ := toolError(err)

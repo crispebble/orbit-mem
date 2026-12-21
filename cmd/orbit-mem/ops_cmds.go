@@ -589,6 +589,9 @@ type doctorReport struct {
 	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
 	// MCP server). Information only: orbit-mem does not ask to turn them off.
 	OtherMemory []hostOverlap `json:"otherMemory"`
+	// HostBridge is the read bridge's index: how many Claude auto memory files it holds and which ones the entry check
+	// kept out (path and reason, never their text). Absent when there is no memory DB yet.
+	HostBridge *memory.BridgeStatus `json:"hostBridge,omitempty"`
 }
 
 // updateStatus is the version part of doctor: the newest version is the cached answer of the
@@ -703,6 +706,9 @@ func cmdDoctor(a *app, args []string) error {
 		}
 		rep.Tidy.LastDay = s.Meta(memory.MetaTidyDay)
 		rep.Activity.Sessions = s.ActivityCount()
+		if st, err := s.BridgeStatus(); err == nil { // 읽기 다리 색인(옛 판 DB에는 표가 없어 못 읽으면 줄을 뺀다)
+			rep.HostBridge = &st
+		}
 	} else {
 		add("db-missing", "orbit-mem install")
 	}
@@ -809,6 +815,12 @@ func cmdDoctor(a *app, args []string) error {
 	}
 	for _, o := range rep.OtherMemory {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.other_memory", o.ID, o.Name, orNone(o.Settings)))
+	}
+	if b := rep.HostBridge; b != nil {
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.bridge", b.Indexed, len(b.Rejected)))
+		for _, r := range b.Rejected {
+			fmt.Fprintln(a.stdout, i18n.T("cli.doctor.bridge_rejected", r.Path, r.Rejected))
+		}
 	}
 	for _, pr := range rep.Problems {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.problem", pr.Message, pr.Fix))
