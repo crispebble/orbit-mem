@@ -6,6 +6,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -300,15 +301,32 @@ func TestRestore_이전_전_판으로_복원하고_이전_전_원장_줄도_되�
 	}
 }
 
-// P-1: 파일 대상 줄(apply_file)은 「되돌릴 수 없음」으로 분명히 거절한다.
-func TestRevert_파일_대상_줄은_되돌릴_수_없다(t *testing.T) {
+// 파일 대상 줄(apply_file)도 되돌린다: 그 뒤 파일이 바뀌지 않았으면(해시) 바꾸기 전 내용으로 쓰고, 그 되돌리기도 다시 되돌린다.
+// 그 뒤 바뀐 파일은 덮지 않고 거절한다(0.22 동작, 계획 T3 검토 2).
+func TestRevert_파일_대상_줄은_해시를_확인하고_되돌리며_그_되돌리기도_되돌린다(t *testing.T) {
 	s := supStore(t)
-	if err := insertLedgerTx(s.DB(), LedgerEntry{ID: "l-file", At: 1, Day: "2026-11-01", ProposalKind: ProposalApplyFile, TargetKind: TargetInstruction,
-		Targets: []string{"/tmp/AGENTS.md"}, Before: LedgerBefore{File: &FileBefore{Path: "/tmp/AGENTS.md", Content: "옛"}}}); err != nil {
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	if err := os.WriteFile(path, []byte("옛\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Revert("l-file", Who{}); !errors.Is(err, ErrNotRevertable) {
-		t.Fatalf("파일 줄: %v", err)
+	p, _ := s.Propose(ProposalInput{Kind: ProposalApplyFile, Title: "반영", Payload: Payload{Path: path, Content: "새\n"}})
+	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() string { b, _ := os.ReadFile(path); return string(b) }
+	os.WriteFile(path, []byte("사람이 고침\n"), 0o644)
+	if _, err := s.Revert(res.LedgerID, Who{}); !errors.Is(err, ErrFileChanged) || read() != "사람이 고침\n" {
+		t.Fatalf("바뀐 파일: %v %q", err, read())
+	}
+	os.WriteFile(path, []byte("새\n"), 0o644)
+	r := mustRevert(t, s, res.LedgerID, Who{})
+	if read() != "옛\n" {
+		t.Fatalf("되돌린 파일 %q", read())
+	}
+	mustRevert(t, s, r.ChangeID, Who{})
+	if read() != "새\n" {
+		t.Fatalf("되돌리기를 되돌린 파일 %q", read())
 	}
 	if _, err := s.Revert("l-none", Who{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("없는 줄: %v", err)
@@ -489,6 +507,54 @@ func TestLedger_기억_변경_경로마다_원장_한_줄을_남긴다(t *testin
 		}
 	})
 	_ = pinID
+	// 원장 줄을 못 쓰면 그 쓰기도 남지 않는다(한 트랜잭션): 원장 넣기를 트리거로 막고 경로마다 본다.
+	t.Run("ledger_failure_leaves_no_write", func(t *testing.T) {
+		x, _ := mustSave(t, s, userSays(KindRule, "답은 존댓말로 한다", "말투 원장"))
+		z, _ := mustSave(t, s, aiLearns(KindFact, "원장 시험의 다른 사실", "다른 원장"))
+		b := "원장 전 본문"
+		_, rep, err := s.UpdateWith(UpdateInput{ID: z.ID, Body: &b, Who: aiIn("s-1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB().Exec(`CREATE TRIGGER block_ledger BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'ledger blocked'); END`); err != nil {
+			t.Fatal(err)
+		}
+		defer s.DB().Exec(`DROP TRIGGER block_ledger`)
+		count := func(q string) int {
+			var n int
+			_ = s.DB().QueryRow(q).Scan(&n)
+			return n
+		}
+		mems, vers, links := count(`SELECT COUNT(*) FROM memories`), count(`SELECT COUNT(*) FROM memory_versions`), count(`SELECT COUNT(*) FROM memory_links WHERE removed_at=0`)
+		body := "막힌 고침"
+		for name, do := range map[string]func() error{
+			"save": func() error { _, _, err := s.SaveWith(aiLearns(KindFact, "막힌 새 사실", "막힘")); return err },
+			"update": func() error {
+				_, _, err := s.UpdateWith(UpdateInput{ID: z.ID, Body: &body, Who: aiIn("s-1")})
+				return err
+			},
+			"pin": func() error { _, _, err := s.SetPin(x.ID, true, aiIn("s-1")); return err },
+			"link": func() error {
+				_, _, err := s.Link(LinkInput{From: x.ID, To: z.ID, Origin: LinkOriginAI, Who: aiIn("s-1")})
+				return err
+			},
+			"supersede": func() error { _, err := s.SupersedeAs(z.ID, x.ID, "막힘", aiIn("s-1")); return err },
+			"reviewed":  func() error { _, err := s.Reviewed(z.ID, aiIn("s-1")); return err },
+			"revert":    func() error { _, err := s.Revert(rep.ChangeID, aiIn("s-1")); return err },
+			"restore":   func() error { _, err := s.RestoreVersion(z.ID, 1, aiIn("s-1")); return err },
+		} {
+			if err := do(); err == nil {
+				t.Errorf("%s: 원장을 못 썼는데 성공했다", name)
+			}
+		}
+		if count(`SELECT COUNT(*) FROM memories`) != mems || count(`SELECT COUNT(*) FROM memory_versions`) != vers ||
+			count(`SELECT COUNT(*) FROM memory_links WHERE removed_at=0`) != links {
+			t.Fatal("원장을 못 쓴 쓰기가 남았다")
+		}
+		if got := mustGet(t, s, z.ID); got.Body != b || got.State != StateCurrent || mustGet(t, s, x.ID).Pinned {
+			t.Fatalf("z %q %s, x pinned %v", got.Body, got.State, mustGet(t, s, x.ID).Pinned)
+		}
+	})
 }
 
 // AC-17: product rename은 한 변경이라 통째로 되돌려진다.
@@ -588,7 +654,7 @@ func TestLearnReport_보고_한_번은_변경_하나이고_대화_AI가_되돌�
 	n := ledgerLines(t, s)
 	rs := report(t, s, tk, LearnOptions{},
 		LearnItem{Kind: LearnMerge, MemoryID: keep.ID, Absorb: []string{absorb.ID}},
-		LearnItem{Kind: LearnStale, MemoryID: old.ID},
+		LearnItem{Kind: LearnRemove, MemoryID: old.ID},
 		LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "test-env"},
 		LearnItem{Kind: LearnLink, MemoryID: bare.ID, OtherID: end.ID},
 	)
@@ -630,7 +696,7 @@ func TestLearnReport_적용하다_실패한_항목만_되돌리고_나머지는_
 	rs := report(t, s, tk, LearnOptions{},
 		// weak는 대체되지만 strong은 믿을 수 없는 기억이 대체하지 못한다: 항목 전체가 되돌아간다.
 		LearnItem{Kind: LearnMerge, MemoryID: keep.ID, Absorb: []string{weak.ID, strong.ID}},
-		LearnItem{Kind: LearnStale, MemoryID: other.ID},
+		LearnItem{Kind: LearnRemove, MemoryID: other.ID},
 	)
 	if rs[0].Applied || rs[0].Reason == "" {
 		t.Fatalf("실패한 합침 %+v", rs[0])

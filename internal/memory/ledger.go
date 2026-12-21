@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -188,6 +189,7 @@ type Change struct {
 	Session    string
 	Host       string
 	Connection string // 비우면 ConnectionLocal
+	TargetKind string // 비우면 기억(TargetMemory). 내용 없이 파일만 가리키는 줄은 파일 종류로 남아 되돌릴 수 없다
 	// Targets are the memories the change touched. The version each has after the change goes into
 	// Before.After, so an undo sees whether one changed again since.
 	Targets []string
@@ -228,6 +230,12 @@ func insertChangeTx(tx dbtx, c Change, now int64) (string, error) {
 			return "", err
 		}
 		e.Before.After[id] = m.Version
+	}
+	if c.TargetKind != "" {
+		e.TargetKind = c.TargetKind
+	}
+	if f := c.Before.File; f != nil && len(e.Targets) == 0 {
+		e.TargetKind = FileTarget(f.Path) // 파일만 되돌린 줄: 그 줄을 다시 되돌리면 파일을 쓴다
 	}
 	if err := insertLedgerTx(tx, e); err != nil {
 		return "", err
@@ -414,6 +422,32 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 	if res.Created != "" {
 		before.Created = append(before.Created, res.Created)
 	}
+	// 승인이 한 쓰기들이 모은 것(Who.collect)을 이 한 줄에 합친다: 자리를 빼앗긴 기억, 붙인 출처, 이은 연결도 함께
+	// 되돌려진다(T3 검토 6).
+	var extraTargets []string
+	if c := res.collect; c != nil {
+		for _, id := range c.order {
+			if !slices.ContainsFunc(before.Memories, func(m Memory) bool { return m.ID == id }) && !slices.Contains(before.Created, id) {
+				before.Memories = append(before.Memories, c.before[id])
+			}
+		}
+		for _, id := range c.created {
+			if !slices.Contains(before.Created, id) {
+				before.Created = append(before.Created, id)
+			}
+		}
+		before.SourceIDs = append(before.SourceIDs, c.sources...)
+		before.SourcesGone = append(before.SourcesGone, c.sourcesGone...)
+		before.Links = append(before.Links, c.links...)
+		before.LinksGone = append(before.LinksGone, c.linksGone...)
+		for _, id := range c.sources {
+			extraTargets = append(extraTargets, c.owners[id])
+		}
+		extraTargets = append(extraTargets, c.linkEnds...)
+		if len(c.dropped) > 0 {
+			e.Notes = map[string]any{NotePinDropped: c.dropped}
+		}
+	}
 	if p.Kind != ProposalRevert && p.Payload.Activity != "" {
 		before.Activity = p.Payload.Activity
 		host, session, _ := strings.Cut(p.Payload.Activity, "\x00")
@@ -458,7 +492,7 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 			memIDs = append(memIDs, l.A, l.B)
 		}
 	}
-	memIDs = uniq(memIDs)
+	memIDs = uniq(append(memIDs, extraTargets...))
 	before.After = map[string]int{}
 	for _, id := range memIDs {
 		if m, err := getTx(q, id); err == nil {

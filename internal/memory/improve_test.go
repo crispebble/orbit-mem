@@ -192,16 +192,21 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 		t.Fatalf("reverting twice: %v", err)
 	}
 
-	// 파일: 파일 대상 줄은 되돌릴 수 없다고 분명히 거절하고 파일을 건드리지 않는다(계획 P-1).
+	// 파일: 바꾸기 전 내용으로, 그 뒤 바뀌었으면 멈춘다(0.22 동작, 명세 7절 「어떤 변경이든 되돌릴 수 없게 된다」는 실패).
 	path := filepath.Join(t.TempDir(), "AGENTS.md")
 	os.WriteFile(path, []byte("옛\n"), 0o644)
 	pf, _ := s.Propose(ProposalInput{Kind: ProposalApplyFile, Title: "반영", Payload: Payload{Path: path, Content: "새\n"}})
 	rf, _ := s.Decide(DecideInput{ID: pf.ID, Decision: "approve"})
 	pr, _ := s.Propose(ProposalInput{Kind: ProposalRevert, Title: "파일 되돌리기", Payload: Payload{LedgerID: rf.LedgerID}})
-	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); !errors.Is(err, ErrNotRevertable) {
-		t.Fatalf("file line: %v", err)
+	os.WriteFile(path, []byte("사람이 고침\n"), 0o644)
+	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); !errors.Is(err, ErrFileChanged) {
+		t.Fatalf("changed file: %v", err)
 	}
-	if b, _ := os.ReadFile(path); string(b) != "새\n" {
+	os.WriteFile(path, []byte("새\n"), 0o644)
+	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "옛\n" {
 		t.Fatalf("file = %q", b)
 	}
 
@@ -214,8 +219,8 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 		t.Fatal(err)
 	}
 	// 합친 기억은 되살린 원본에 다시 대체된다(명세 10절 「대체는 옛 기억 current·새 기억 superseded」).
-	if got, _ := s.Get(rm.Created); got.State == StateCurrent {
-		t.Fatalf("merged = %+v", got)
+	if got, _ := s.Get(rm.Created); got.State != StateSuperseded || (got.SupersededBy != x.ID && got.SupersededBy != y.ID) {
+		t.Fatalf("merged = %s → %s, x %s y %s", got.State, got.SupersededBy, x.ID, y.ID)
 	}
 	for _, id := range []string{x.ID, y.ID} {
 		if got, _ := s.Get(id); got.State != StateCurrent || got.SupersededBy != "" {
@@ -383,4 +388,25 @@ func proposalLines(t *testing.T, s *Store) []LedgerEntry {
 		}
 	}
 	return out
+}
+
+// 파일만 먼저 옛 내용이 된 상태(앞선 되돌리기가 파일을 쓰고 커밋 전에 멈춤)에서 다시 되돌리면 끝난다(0.22 동작).
+func TestLedger_파일과_기억을_함께_되돌리다_멈춰도_다시_승인하면_끝난다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := candidate(t, s, "규칙")
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	os.WriteFile(path, []byte("옛\n"), 0o644)
+	p, _ := s.Propose(ProposalInput{Kind: ProposalApplyFile, Title: "반영", MemoryIDs: []string{m.ID}, Payload: Payload{Path: path, Content: "새\n"}})
+	res, _ := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+	pr, _ := s.Propose(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: res.LedgerID}})
+	os.WriteFile(path, []byte("옛\n"), 0o644)
+	if _, err := s.Decide(DecideInput{ID: pr.ID, Decision: "approve"}); err != nil {
+		t.Fatalf("retry after partial revert: %v", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "옛\n" {
+		t.Fatalf("file = %q", b)
+	}
+	if e, _ := s.LedgerEntry(res.LedgerID); e.RevertedBy == "" {
+		t.Fatal("다시 승인한 되돌리기가 줄에 붙지 않았다")
+	}
 }

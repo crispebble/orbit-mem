@@ -349,6 +349,9 @@ type DecideInput struct {
 
 // DecideResult says what changed.
 type DecideResult struct {
+	// collect gathers what the writes of the approval changed, for its one ledger line (recordLedgerTx).
+	collect *changeSet
+
 	Proposal Proposal `json:"proposal,omitzero"`
 	Changed  []string `json:"changed,omitempty"`  // 바뀐 기억 id
 	Created  string   `json:"created,omitempty"`  // 새로 만든 기억 id
@@ -461,7 +464,10 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	// 적용하는 쓰기는 결정한 쪽의 통로로 읽힌다(쓰기 정책 표, 계획 T3 「T2b에서 넘어온 것」). 원장 줄은 제안 승인이 한 줄로
 	// 남기므로(recordLedger) 안쪽 쓰기는 따로 줄을 남기지 않는다.
 	w := in.Who
-	w.byCaller = true
+	if res.collect == nil {
+		res.collect = newChangeSet()
+	}
+	w.collect = res.collect
 	switch p.Kind {
 	case ProposalConfirm:
 		for _, id := range p.MemoryIDs {
@@ -633,7 +639,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if err != nil {
 			return err
 		}
-		res.Changed, res.LedgerID = r.Changed, r.ChangeID
+		res.Changed, res.LedgerID, res.File = r.Changed, r.ChangeID, r.File
 		if len(r.Unlinked) > 0 {
 			res.Link = r.Unlinked[0]
 		}

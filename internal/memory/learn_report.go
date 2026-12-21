@@ -8,27 +8,33 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// 배우는 정리의 결과 적용(계획 T6, D7). 항목 검증(사용자 말 보호·표 하나당 상한·멱등)은 이 파일의 LearnReport 한 곳에서만
-// 한다. 기억을 바꾸는 항목(합침·낡음·주제·연결)은 보고 한 번이 변경 하나다: 한 트랜잭션에 항목마다 SAVEPOINT를 두고 원장 한
-// 줄로 남아 Revert로 통째로 되돌린다(계획 P-9). 사용자 말을 담은 기억은 정리가 바꾸지 않는다(learnTargets, Store.Protected). 교정·판정은 기억을 바꾸지 않는
-// 사건(correction·memory.used)이라 보호 대상이 아니다: 사용자 규칙을 따랐는지·어겼는지가 바로 그 판정이다.
+// 배우는 정리의 결과 적용(명세 · orbit-mem 2판 12절, 계획 T7). 항목 검증(입구 검사·표 하나당 상한·상시 핵심 한도·멱등)은 이 파일의
+// LearnReport 한 곳에서만 한다. 기억을 바꾸는 항목(더하기·대체·고침·치움·pin·합침·주제·연결)은 승인 없이 바로 적용되고, 보고 한 번이
+// 변경 하나다: 한 트랜잭션에 항목마다 SAVEPOINT를 두고 원장 한 줄로 남아 Revert로 통째로 되돌린다(계획 P-9). 바뀐 것은 다음 사람 세션
+// 시작의 「바뀐 것」으로 알리고 사람·대화 AI가 되돌린다(명세 F-3). 교정은 기억을 바꾸지 않는 사건(correction)이다.
 // 정리가 사용자에게 무엇을 묻는 길은 없다.
 
-// Kinds of a learning cleanup result item. D8: there is no conflict kind; conflicts come from the
-// existing conflict marks only. Stale for long-unused candidates is the daily tidy's (L-17), not this.
+// Kinds of a learning cleanup result item. D8: there is no conflict kind; conflicts come from the existing conflict
+// marks only. A use verdict (judgment) is not one: evidence confirmation is gone (명세 · orbit-mem 2판 6절).
 const (
-	LearnCorrection = "correction" // 사용자가 AI를 고친 말
-	LearnJudgment   = "judgment"   // 세션에 넣은 기억의 따름 판정(followed·violated·irrelevant)
+	LearnAdd        = "add"        // 새 기억 더하기
+	LearnSupersede  = "supersede"  // 새 기억으로 다른 기억(MemoryID)을 대체
+	LearnEdit       = "edit"       // 기억 고치기
+	LearnRemove     = "remove"     // 기억 치우기(되살릴 수 있음)
+	LearnPin        = "pin"        // 상시 핵심에 올리기
+	LearnUnpin      = "unpin"      // 상시 핵심에서 내리기
 	LearnMerge      = "merge"      // 하나(MemoryID)를 남기고 나머지(Absorb)를 그것으로 대체
-	LearnStale      = "stale"      // 내용이 낡은 기억
 	LearnTopic      = "topic"      // 주제 없는 기억에 주제 달기
 	LearnLink       = "link"       // 두 기억 잇기
+	LearnCorrection = "correction" // 사용자가 AI를 고친 말
 )
 
 // LearnKinds are the result item kinds in the order a reader lists them.
-var LearnKinds = []string{LearnCorrection, LearnJudgment, LearnMerge, LearnStale, LearnTopic, LearnLink}
+var LearnKinds = []string{LearnAdd, LearnSupersede, LearnEdit, LearnRemove, LearnPin, LearnUnpin, LearnMerge, LearnTopic, LearnLink, LearnCorrection}
 
 // LearnCountRejected is the counts key of rejected items (the others are the item kinds and LearnCountChanged).
 const LearnCountRejected = "rejected"
@@ -46,34 +52,45 @@ const LearnMaxChangedMemories = 50
 // learnMaxAbsorb is how many memories one merge item may fold into the one it keeps.
 const learnMaxAbsorb = 10
 
+// LearnMaxCoreDown is how many memories one cleanup (a ticket, over all its reports and each call too) may take out of the core (unpin, remove, a merge's
+// absorbed ones, a supersede's old one, when they are pinned): the sixth and later items are rejected (명세 · orbit-mem
+// 2판 10절·AC-29, Hermes #105921: a cleanup once removed four standing rules in one run).
+const LearnMaxCoreDown = 5
+
 // Reasons a result item is not applied: machine codes; the caller words them.
 const (
 	LearnRejectInvalid     = "invalid"           // 종류를 모르거나 필요한 칸이 없다
 	LearnRejectOverLimit   = "over_limit"        // 표 하나당 LearnMaxItems를 넘었다
 	LearnRejectChangeLimit = "over_change_limit" // 적용하면 표 하나가 바꾸는 기억이 LearnMaxChangedMemories를 넘는다
+	LearnRejectCoreLimit   = "over_core_limit"   // 이 보고에서 상시 핵심을 내리거나 치운 기억이 LearnMaxCoreDown를 넘는다
+	LearnRejectCoreFull    = "core_full"         // pin이 그 층의 상시 핵심 한도를 넘는다
+	LearnRejectScreened    = "screened"          // 입구 검사가 거절했다(비밀값·위협 문구·보이지 않는 글자·진행 상태 따위)
+	LearnRejectUntrusted   = "untrusted"         // 쓰기 규칙: 믿을 수 없는 출처가 믿을 수 있는 기억을 바꾸거나 pin하려 했다
+	LearnRejectNotAllowed  = "not_allowed"       // 쓰기 규칙이 정리 보고에 허락하지 않는 동작이다
 	LearnRejectExpired     = "expired"           // 처리하는 사이 표가 만료됐다
-	LearnRejectProtected   = "protected"         // 대상이 사용자 말을 담은 기억이다
-	LearnRejectNotLive     = "not_live"          // 대상 기억이 없거나 살아 있지 않다(후보·확정이 아니다)
-	LearnRejectNotInjected = "not_injected"      // 판정 대상이 그 세션에 넣은 기억이 아니다
-	LearnRejectPinned      = "irrelevant_pinned" // 「무관」 판정은 상시 핵심에 내리지 않는다
-	LearnRejectRepeat      = "already_counted"   // 같은 교정·판정을 이미 셌다(표가 달라도)
+	LearnRejectNotLive     = "not_live"          // 대상 기억이 없거나 살아 있지 않다(현재값이 아니다)
+	LearnRejectQuote       = "quote_mismatch"    // 교정 인용이 그 세션의 대화 요지에 없다(요지를 읽지 못한 때도)
+	LearnRejectRepeat      = "already_counted"   // 같은 교정을 이미 셌다(표가 달라도)
 	LearnRejectHasTopic    = "has_topic"         // 이미 주제가 있다
-	LearnRejectSkipped     = "skipped"           // 자동 변경 규칙이 건너뛰었다(이미 됨, 사람이 거절·되돌림)
+	LearnRejectSkipped     = "skipped"           // 할 일이 없다(이미 됨)거나 사람·대화 AI가 되돌린 같은 변경이다
 	LearnRejectFailed      = "failed"            // 적용하다 오류가 났다
 )
 
 // LearnItem is one result of the cleanup agent. Which fields count depends on Kind:
 //
-//	correction: Host, Session, Quote (required); TargetKind (memory|skill|role) and Target; Note
-//	judgment:   Host, Session, MemoryID, Verdict (followed|violated|irrelevant) (required); Verified; Note
+//	add:        MemoryKind, Title, Body, AppliesTo, Host, Session (required); Topic, Tags, Quote (the session's words that
+//	            ground it), Note
+//	supersede:  MemoryID (the old one it replaces) and the fields of add (required)
+//	edit:       MemoryID and at least one of Title, Body, Topic, MemoryKind, AppliesTo, Tags (required); Host, Session, Note
+//	remove:     MemoryID (required); Note
+//	pin, unpin: MemoryID (required); Note
 //	merge:      MemoryID (kept), Absorb (1 to 10 others folded into it) (required); Note
-//	stale:      MemoryID (required); Note
 //	topic:      MemoryID, Topic (required)
 //	link:       MemoryID, OtherID (required); Note
+//	correction: Host, Session, Quote (required, and found in that session's digest); TargetKind (memory|skill|role) and Target; Note
 //
-// A correction or a judgment changes no memory (it is an event), so it is taken even when its target holds
-// the user's words; only the kinds that change a memory (merge, stale, topic, link) are rejected for that.
-// A judgment is counted once per host, session and memory, whatever its verdict: the first one taken wins.
+// Every item that writes goes through the entry check and the write policy of the cleanup report channel as any write
+// does; a correction changes no memory (it is an event).
 type LearnItem struct {
 	Kind       string   `json:"kind"`
 	Host       string   `json:"host,omitempty"`
@@ -82,8 +99,11 @@ type LearnItem struct {
 	TargetKind string   `json:"targetKind,omitempty"`
 	Target     string   `json:"target,omitempty"`
 	MemoryID   string   `json:"memoryId,omitempty"`
-	Verdict    string   `json:"verdict,omitempty"`
-	Verified   bool     `json:"verified,omitempty"` // 판정: 그 세션의 일이 실행 검증(시험·빌드)을 통과했다
+	MemoryKind string   `json:"memoryKind,omitempty"` // add·supersede·edit: fact|rule|decision|lesson …(memory.Kinds)
+	AppliesTo  string   `json:"appliesTo,omitempty"`  // add·supersede·edit: user | product:<이름> | repo:<키>
+	Title      string   `json:"title,omitempty"`
+	Body       string   `json:"body,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 	Absorb     []string `json:"absorb,omitempty"`
 	OtherID    string   `json:"otherId,omitempty"`
 	Topic      string   `json:"topic,omitempty"`
@@ -105,18 +125,19 @@ type LearnReportResult struct {
 	Items []LearnItemResult `json:"items"`
 }
 
-// LearnReport checks and applies the cleanup agent's result items for ticket. An item takes one of the run's
-// LearnMaxItems places before it is checked, whatever comes of it, across all calls with the ticket (concurrent
-// ones too). It is rejected when it is invalid, targets a memory holding the user's words (a merge's kept and
-// absorbed memories, a link's two ends), judges a memory not injected into that session or judges a pinned memory
-// irrelevant, was counted before (a correction or a judgment of the same session, kind, target and quote, under any
-// ticket), was reverted before (the same memory change of an earlier report), or would take the run's memory changes
-// past LearnMaxChangedMemories. A correction and a judgment are kept as events. The items that change memories
-// (merge, stale, topic, link) are one change: one transaction with a SAVEPOINT per item, so an item that fails is
-// rolled back alone (its reserved changes too) and the rest land as one ledger line of the cleanup's channel
-// (ChannelLearnReport), which a revert undoes whole (명세 · orbit-mem 2판 AC-12, 계획 P-9). Each applied or rejected
-// item adds to the run's counts. Only a live ticket's items are taken (ErrLearnTicket, ErrLearnExpired,
-// ErrLearnFinished); the time running out midway rejects the rest as expired.
+// LearnReport checks and applies the cleanup agent's result items for ticket, at once and without a person's
+// approval (명세 · orbit-mem 2판 F-3). An item takes one of the run's LearnMaxItems places before it is checked,
+// whatever comes of it, across all calls with the ticket (concurrent ones too). It is rejected when it is invalid, fails
+// the entry check or the write policy as any write does, targets a memory that is not current, was counted before (a
+// correction of the same session, target and quote, under any ticket), quotes words the session's digest does not
+// hold, was reverted before (the same memory change of an earlier report: the cleanup does not do again what a person
+// or the conversation AI undid), takes the core place of a sixth memory in this call (LearnMaxCoreDown), or would take
+// the run's memory changes past LearnMaxChangedMemories. A correction is kept as an event. The items that change
+// memories are one change: one transaction with a SAVEPOINT per item, so an item that fails is rolled back alone (its
+// reserved changes too) and the rest land as one ledger line of the cleanup's channel (ChannelLearnReport), which a
+// revert undoes whole (AC-12, 계획 P-9). Each applied or rejected item adds to the run's counts. Only a live
+// ticket's items are taken (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished); the time running out midway rejects
+// the rest as expired.
 func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (LearnReportResult, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -145,7 +166,7 @@ func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (L
 		} else if learnChangesMemory(it.Kind) {
 			batch = append(batch, i)
 		} else {
-			_, res.Reason = s.learnApply(r.id, it, o)
+			res.Reason = s.learnApply(r.id, it, o)
 			res.Applied = res.Reason == ""
 		}
 		out.Items = append(out.Items, res)
@@ -168,7 +189,7 @@ func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (L
 
 // learnChangesMemory says whether an item of kind changes memories (and so goes into the report's one change).
 func learnChangesMemory(kind string) bool {
-	return kind == LearnMerge || kind == LearnStale || kind == LearnTopic || kind == LearnLink
+	return slices.Contains(LearnKinds, kind) && kind != LearnCorrection
 }
 
 // learnTakePlace takes one of the run's item places in one statement, so concurrent callers never take more
@@ -192,16 +213,13 @@ func (s *Store) learnTakePlace(runID string) (string, error) {
 	return LearnRejectExpired, nil
 }
 
-// learnApply checks and keeps one item that changes no memory (a correction, a judgment) and gives the reject
-// reason ("" when kept). The items that change memories go through learnApplyChange.
-func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) ([]string, string) {
-	switch it.Kind {
-	case LearnCorrection:
-		return nil, s.learnCorrection(runID, it, o)
-	case LearnJudgment:
-		return nil, s.learnJudgment(runID, it, o)
+// learnApply checks and keeps one item that changes no memory (a correction) and gives the reject reason ("" when
+// kept). The items that change memories go through learnApplyChange.
+func (s *Store) learnApply(runID string, it LearnItem, o LearnOptions) string {
+	if it.Kind == LearnCorrection {
+		return s.learnCorrection(runID, it, o)
 	}
-	return nil, LearnRejectInvalid
+	return LearnRejectInvalid
 }
 
 // learnApplyChange applies the memory items idx of items in one transaction, each under its own SAVEPOINT, and
@@ -215,7 +233,10 @@ func (s *Store) learnApplyChange(runID string, items []LearnItem, idx []int, res
 	who := Who{Actor: ActorAutomation, Channel: ChannelLearnReport}
 	var posts []updatePost
 	var links []Link
+	var closed []string
 	err := s.inTx(func(tx *sql.Tx) error {
+		posts, links, closed = nil, nil, nil // 트랜잭션을 다시 돌리면 처음부터
+		coreLeft := LearnMaxCoreDown
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		var applied []int
@@ -226,7 +247,7 @@ func (s *Store) learnApplyChange(runID string, items []LearnItem, idx []int, res
 				return err
 			}
 			mark := cs.mark()
-			got, err := s.learnApplyTx(tx, runID, items[i], who)
+			got, err := s.learnApplyTx(tx, runID, items[i], who, coreLeft)
 			if err != nil {
 				got.reason = learnApplyReason(err)
 			}
@@ -238,6 +259,8 @@ func (s *Store) learnApplyChange(runID string, items []LearnItem, idx []int, res
 				results[i].Reason = got.reason
 			} else {
 				applied = append(applied, i)
+				coreLeft -= got.coreDown
+				closed = append(closed, got.closed...)
 				keys = append(keys, got.keys...)
 				posts = append(posts, got.posts...)
 				links = append(links, got.links...)
@@ -271,6 +294,9 @@ func (s *Store) learnApplyChange(runID string, items []LearnItem, idx []int, res
 	for _, p := range posts {
 		s.afterUpdate(p)
 	}
+	for _, id := range closed {
+		s.closeFlagsOf(id, StateSuperseded)
+	}
 	for _, l := range links {
 		_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
 	}
@@ -287,28 +313,232 @@ type learnApplied struct {
 	keys   []string
 	posts  []updatePost
 	links  []Link
+	// closed are the memories the item superseded: their conflict marks close after the commit (closeFlagsOf).
+	closed []string
+	// coreDown is how many pinned memories the item took out of the core (LearnMaxCoreDown).
+	coreDown int
 }
 
-// learnApplyTx checks and applies one memory item in tx.
-func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who) (learnApplied, error) {
+// learnApplyTx checks and applies one memory item in tx. coreLeft is how many more pinned memories this call may take
+// out of the core (LearnMaxCoreDown less what its earlier items took).
+func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, coreLeft int) (learnApplied, error) {
 	var out learnApplied
 	reject := func(r string) (learnApplied, error) { out.reason = r; return out, nil }
 	basis := learnBasis(runID, it.Note)
+	// skip says whether an earlier report's change of one of keys (raw item keys) was reverted: then this item is not
+	// done again. The ledger holds the keys hashed (learnKeyHash).
+	skip := func(keys ...string) (bool, error) {
+		var look []string
+		for _, k := range keys {
+			look = append(look, learnKeyHash(k))
+			if strings.HasPrefix(k, "stale|") { // 0.22의 낡음 줄은 해시 없이 남았다
+				look = append(look, k)
+			}
+		}
+		undone, err := learnUndoneTx(tx, look)
+		if err != nil || undone {
+			out.reason = LearnRejectSkipped
+		}
+		return undone, err
+	}
+	// takeCore holds n of the places of memories leaving the core: this call's (coreLeft) and the run's
+	// (LearnMaxCoreDown over all its reports). It says whether they were held; the reason is set when not.
+	takeCore := func(n int) bool {
+		if n <= 0 {
+			return true
+		}
+		if n > coreLeft {
+			out.reason = LearnRejectCoreLimit
+			return false
+		}
+		if reason := learnReserveCoreTx(tx, runID, n); reason != "" {
+			out.reason = reason
+			return false
+		}
+		out.coreDown += n
+		return true
+	}
+	// takeOutOfCore holds the places of the pinned memories among ids.
+	takeOutOfCore := func(ids ...string) bool { return takeCore(pinnedCountTx(tx, ids...)) }
 	switch it.Kind {
+	case LearnAdd, LearnSupersede:
+		in, ok := learnSaveInput(runID, it, who)
+		if !ok {
+			return reject(LearnRejectInvalid)
+		}
+		changes := 1
+		if it.Kind == LearnSupersede {
+			if it.MemoryID == "" {
+				return reject(LearnRejectInvalid)
+			}
+			if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
+				return reject(reason)
+			}
+			out.keys = []string{"supersede|" + it.MemoryID}
+			in.Supersedes = []string{it.MemoryID}
+			changes = 2
+		} else {
+			out.keys = []string{"add|" + in.Scope + "|" + TitleKey(in.Title)}
+		}
+		if undone, err := skip(out.keys...); err != nil || undone {
+			return out, err
+		}
+		if it.Kind == LearnSupersede && !takeOutOfCore(it.MemoryID) {
+			return out, nil
+		}
+		if err := CheckClaim(in.Kind, in.Body); err != nil {
+			return out, err
+		}
+		if err := ScreenShape(in.Title, in.Body, false); err != nil {
+			return out, err
+		}
+		given, err := in.prepare()
+		if err != nil {
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, changes); reason != "" {
+			return reject(reason)
+		}
+		id, rep, err := s.saveTx(tx, in, given)
+		if err != nil {
+			return out, err
+		}
+		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && len(rep.Superseded) == 0 { // 같은 제목·같은 본문: 출처만 붙었다
+			return reject(LearnRejectSkipped)
+		}
+		// 같은 자리의 핵심 규칙을 대체하면 그 핵심 기억이 핵심에서 빠진다(새 기억이 pin을 이어도 센다). 지목한 것은 위에서 셌다.
+		if !takeOutOfCore(slices.DeleteFunc(slices.Clone(rep.Superseded), func(x string) bool { return x == it.MemoryID })...) {
+			return out, nil
+		}
+		out.closed = rep.Superseded
+	case LearnEdit:
+		upd, ok := learnEditInput(runID, it, who, basis)
+		if !ok {
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
+			return reject(reason)
+		}
+		before, err := getTx(tx, it.MemoryID)
+		if err != nil {
+			return out, err
+		}
+		kind, body := before.Kind, before.Body
+		if it.MemoryKind != "" {
+			kind = it.MemoryKind
+		}
+		if it.Body != "" {
+			body = it.Body
+		}
+		if it.Body != "" || it.MemoryKind != "" { // 고친 뒤의 종류와 본문이 상한을 지킨다
+			if err := CheckClaim(kind, body); err != nil {
+				return out, err
+			}
+		}
+		if it.Title != "" || it.Body != "" {
+			if err := ScreenShape(strings.TrimSpace(it.Title), it.Body, false); err != nil {
+				return out, err
+			}
+		}
+		sum := sha256.Sum256([]byte(strings.Join([]string{it.Title, it.Body, it.Topic, it.MemoryKind, it.AppliesTo, strings.Join(it.Tags, "\x00")}, "\x01")))
+		out.keys = []string{"edit|" + it.MemoryID + "|" + hex.EncodeToString(sum[:6])}
+		if undone, err := skip(out.keys...); err != nil || undone {
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
+			return reject(reason)
+		}
+		displacedBefore := pinnedSupersededByTx(tx, it.MemoryID)
+		_, post, err := s.update(tx, upd)
+		if err != nil {
+			return out, err
+		}
+		if post == nil { // 바뀐 것이 없다
+			return reject(LearnRejectSkipped)
+		}
+		// 주제를 핵심 기억의 자리로 옮기면 그 핵심 기억이 대체된다(update가 알려 주지 않아 이 항목 앞뒤로 센다).
+		if !takeCore(pinnedSupersededByTx(tx, it.MemoryID) - displacedBefore) {
+			return out, nil
+		}
+		if after, err := getTx(tx, it.MemoryID); err != nil {
+			return out, err
+		} else if before.Pinned && !after.Pinned && !takeCore(1) { // 범위·종류·본문을 바꿔 핵심에서 빠졌다
+			return out, nil
+		}
+		out.posts = append(out.posts, *post)
+	case LearnRemove:
+		if it.MemoryID == "" {
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
+			return reject(reason)
+		}
+		out.keys = []string{"remove|" + it.MemoryID}
+		if undone, err := skip("remove|"+it.MemoryID, "stale|"+it.MemoryID); err != nil || undone { // 0.22의 낡음(stale) 줄도 같은 변경이다
+			return out, err
+		}
+		if !takeOutOfCore(it.MemoryID) {
+			return out, nil
+		}
+		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
+			return reject(reason)
+		}
+		removed := StateRemoved
+		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, State: &removed, Action: StateRemoved, ExpectState: StateCurrent,
+			Reason: "배우는 정리 치움: " + basis, Who: who})
+		if err != nil {
+			return out, err
+		}
+		if post != nil {
+			out.posts = append(out.posts, *post)
+		}
+	case LearnPin, LearnUnpin:
+		if it.MemoryID == "" {
+			return reject(LearnRejectInvalid)
+		}
+		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
+			return reject(reason)
+		}
+		m, err := getTx(tx, it.MemoryID)
+		if err != nil {
+			return out, err
+		}
+		on := it.Kind == LearnPin
+		if m.Pinned == on { // 이미 그 상태다
+			return reject(LearnRejectSkipped)
+		}
+		out.keys = []string{it.Kind + "|" + it.MemoryID}
+		if undone, err := skip(out.keys...); err != nil || undone {
+			return out, err
+		}
+		if !on && !takeOutOfCore(it.MemoryID) {
+			return out, nil
+		}
+		if _, err := checkWrite(who, OpPin, m.Trust); err != nil {
+			return out, err
+		}
+		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
+			return reject(reason)
+		}
+		if err := pinTx(tx, &m, on, who, s.nowMs()); err != nil {
+			return out, err
+		}
 	case LearnMerge:
 		if it.MemoryID == "" || len(it.Absorb) == 0 || len(it.Absorb) > learnMaxAbsorb || slices.Contains(it.Absorb, it.MemoryID) ||
 			len(uniq(it.Absorb)) != len(it.Absorb) {
 			return reject(LearnRejectInvalid)
 		}
-		if reason := learnTargetsTx(tx, append([]string{it.MemoryID}, it.Absorb...)...); reason != "" {
+		if reason := learnLiveTx(tx, append([]string{it.MemoryID}, it.Absorb...)...); reason != "" {
 			return reject(reason)
 		}
 		for _, id := range it.Absorb {
 			out.keys = append(out.keys, "merge|"+it.MemoryID+"|"+id)
 		}
-		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
-			out.reason = LearnRejectSkipped
+		if undone, err := skip(out.keys...); err != nil || undone {
 			return out, err
+		}
+		if !takeOutOfCore(it.Absorb...) {
+			return out, nil
 		}
 		if reason := learnReserveChangesTx(tx, runID, len(it.Absorb)); reason != "" {
 			return reject(reason)
@@ -318,46 +548,20 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who) (l
 				return out, err
 			}
 		}
-	case LearnStale:
-		if it.MemoryID == "" {
-			return reject(LearnRejectInvalid)
-		}
-		if reason := learnTargetsTx(tx, it.MemoryID); reason != "" {
-			return reject(reason)
-		}
-		out.keys = []string{"stale|" + it.MemoryID}
-		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
-			out.reason = LearnRejectSkipped
-			return out, err
-		}
-		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
-			return reject(reason)
-		}
-		removed := StateRemoved
-		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, State: &removed, Action: StateRemoved, ExpectState: StateCurrent,
-			Reason: "배우는 정리 낡음: " + basis, Who: who})
-		if err != nil {
-			return out, err
-		}
-		if post != nil {
-			out.posts = append(out.posts, *post)
-		}
+		out.closed = slices.Clone(it.Absorb)
 	case LearnTopic:
 		topic := strings.TrimSpace(it.Topic)
 		if it.MemoryID == "" || topic == "" {
 			return reject(LearnRejectInvalid)
 		}
-		if m, err := getTx(tx, it.MemoryID); err == nil && m.Topic != "" {
-			if p, _ := protectedTx(tx, it.MemoryID); !p { // 보호가 먼저다: 사용자 말 기억이면 아래에서 protected로 거절한다
-				return reject(LearnRejectHasTopic)
-			}
-		}
-		if reason := learnTargetsTx(tx, it.MemoryID); reason != "" {
+		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
 			return reject(reason)
 		}
+		if m, err := getTx(tx, it.MemoryID); err == nil && m.Topic != "" {
+			return reject(LearnRejectHasTopic)
+		}
 		out.keys = []string{"topic|" + it.MemoryID + "|" + TopicKey(topic)}
-		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
-			out.reason = LearnRejectSkipped
+		if undone, err := skip(out.keys...); err != nil || undone {
 			return out, err
 		}
 		if reason := learnReserveChangesTx(tx, runID, 1); reason != "" {
@@ -376,15 +580,14 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who) (l
 			return reject(LearnRejectInvalid)
 		}
 		if ScreenEntry([]string{it.Note}, nil) != nil { // 쪽지는 기억과 함께 보이는 글이다(Link와 같은 입구 검사)
-			return reject(LearnRejectInvalid)
+			return reject(LearnRejectScreened)
 		}
-		if reason := learnTargetsTx(tx, it.MemoryID, it.OtherID); reason != "" {
+		if reason := learnLiveTx(tx, it.MemoryID, it.OtherID); reason != "" {
 			return reject(reason)
 		}
 		a, b := pair(it.MemoryID, it.OtherID)
 		out.keys = []string{"link|" + a + "|" + b}
-		if undone, err := learnUndoneTx(tx, out.keys); err != nil || undone {
-			out.reason = LearnRejectSkipped
+		if undone, err := skip(out.keys...); err != nil || undone {
 			return out, err
 		}
 		l, created, err := linkTx(tx, LinkInput{From: it.MemoryID, To: it.OtherID, Note: it.Note, Origin: LinkOriginRetro, OriginRef: runID}, s.nowMs())
@@ -398,7 +601,91 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who) (l
 	default:
 		return reject(LearnRejectInvalid)
 	}
+	for i, k := range out.keys {
+		out.keys[i] = learnKeyHash(k)
+	}
 	return out, nil
+}
+
+// learnKeyHash is the key an item leaves in the ledger line's notes: the first 16 hex digits of the SHA-256 of its
+// raw key, so a title's _, %, " or \ cannot make the later LIKE lookup (learnUndoneTx) miss or match wrongly.
+func learnKeyHash(raw string) string {
+	h := sha256.Sum256([]byte(raw))
+	return "k1|" + hex.EncodeToString(h[:8])
+}
+
+// learnSaveInput is the save an add or a supersede item asks for, grounded in the session the agent read (host and
+// session are required, as the words it stands on when it gives them). ok is false for a missing or unknown field.
+// The entry check and the write policy are the save's own (SaveInput.prepare).
+func learnSaveInput(runID string, it LearnItem, who Who) (SaveInput, bool) {
+	scope, ok := place.ScopeOf(strings.TrimSpace(it.AppliesTo))
+	title := strings.TrimSpace(it.Title)
+	if !ok || scope == place.ScopeUnknown || it.Host == "" || it.Session == "" || it.MemoryKind == "" || title == "" || strings.TrimSpace(it.Body) == "" {
+		return SaveInput{}, false
+	}
+	return SaveInput{Kind: it.MemoryKind, Title: title, Body: it.Body, Tags: it.Tags, Scope: scope, Topic: it.Topic,
+		Source: Source{Kind: SourceSession, Ref: it.Host + ":" + it.Session, Excerpt: ClipRunes(MaskSecrets(strings.Join(strings.Fields(it.Quote), " ")), 300)},
+		Who:    who, Session: it.Session}, true
+}
+
+// learnEditInput is the update an edit item asks for: only the fields given change. ok is false when it names
+// none, or when the applies-to or the memory kind is not one the store knows.
+func learnEditInput(runID string, it LearnItem, who Who, basis string) (UpdateInput, bool) {
+	in := UpdateInput{ID: it.MemoryID, Action: "edit", ExpectState: StateCurrent, Reason: "배우는 정리 고침: " + basis, Who: who}
+	any := false
+	if it.MemoryID == "" {
+		return in, false
+	}
+	if t := strings.TrimSpace(it.Title); t != "" {
+		in.Title, any = &t, true
+	}
+	if it.Body != "" {
+		b := it.Body
+		in.Body, any = &b, true
+	}
+	if t := strings.TrimSpace(it.Topic); t != "" {
+		in.Topic, any = &t, true
+	}
+	if it.MemoryKind != "" {
+		if !validKind(it.MemoryKind) {
+			return in, false
+		}
+		k := it.MemoryKind
+		in.Kind, any = &k, true
+	}
+	if it.AppliesTo != "" {
+		scope, ok := place.ScopeOf(strings.TrimSpace(it.AppliesTo))
+		if !ok || scope == place.ScopeUnknown {
+			return in, false
+		}
+		in.Scope, any = &scope, true
+	}
+	if len(it.Tags) > 0 {
+		tags := it.Tags
+		in.Tags, any = &tags, true
+	}
+	if it.Host != "" && it.Session != "" {
+		in.Sources = []Source{{Kind: SourceSession, Ref: it.Host + ":" + it.Session}}
+	}
+	return in, any
+}
+
+// pinnedSupersededByTx is how many pinned memories were superseded by memory id.
+func pinnedSupersededByTx(tx *sql.Tx, id string) int {
+	var n int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE superseded_by=? AND state=? AND pinned=1`, id, StateSuperseded).Scan(&n)
+	return n
+}
+
+// pinnedCountTx is how many of the memories ids are pinned now.
+func pinnedCountTx(tx *sql.Tx, ids ...string) int {
+	n := 0
+	for _, id := range ids {
+		if m, err := getTx(tx, id); err == nil && m.Pinned {
+			n++
+		}
+	}
+	return n
 }
 
 // learnUndoneTx says whether one of the item keys was applied by an earlier report whose change was reverted: the
@@ -415,6 +702,26 @@ func learnUndoneTx(tx *sql.Tx, keys []string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// LearnCountCoreDown is the counts key of the memories the run took out of the core, held against LearnMaxCoreDown.
+const LearnCountCoreDown = "coredown"
+
+const learnCoreDownSQL = `COALESCE(json_extract(counts, '$.` + LearnCountCoreDown + `'), 0)`
+
+// learnReserveCoreTx holds n of the run's LearnMaxCoreDown core places in tx, so the limit holds over all the
+// reports of one cleanup, not each call alone. An item rolled back to its SAVEPOINT gives them back. It gives
+// LearnRejectCoreLimit when n do not fit, "" when held.
+func learnReserveCoreTx(tx *sql.Tx, runID string, n int) string {
+	res, err := tx.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+LearnCountCoreDown+`', `+learnCoreDownSQL+`+?)
+		WHERE id=? AND `+learnCoreDownSQL+`+?<=?`, n, runID, n, LearnMaxCoreDown)
+	if err != nil {
+		return LearnRejectFailed
+	}
+	if k, _ := res.RowsAffected(); k != 1 {
+		return LearnRejectCoreLimit
+	}
+	return ""
 }
 
 // learnChangedSQL is the run's held memory changes (counts LearnCountChanged), 0 before the first.
@@ -439,20 +746,14 @@ func learnReserveChangesTx(tx *sql.Tx, runID string, n int) string {
 	return ""
 }
 
-// learnTargetsTx checks the memories a change touches: each is current and none holds the user's words
-// (protectedTx). It is the only check of that: the write policy lets the cleanup change the user's words too.
-func learnTargetsTx(tx *sql.Tx, ids ...string) string {
+// learnLiveTx checks the memories a change touches: each is a current memory. It gives the reject reason or "". A
+// memory holding the user's words is changed like any other (명세 · orbit-mem 2판 6절): the change is told to the
+// person at the next session start and reverted at a word.
+func learnLiveTx(q querier, ids ...string) string {
 	for _, id := range ids {
-		m, err := getTx(tx, id)
+		m, err := getTx(q, id)
 		if err != nil || m.State != StateCurrent {
 			return LearnRejectNotLive
-		}
-	}
-	for _, id := range ids {
-		if p, err := protectedTx(tx, id); err != nil {
-			return LearnRejectFailed
-		} else if p {
-			return LearnRejectProtected
 		}
 	}
 	return ""
@@ -460,12 +761,20 @@ func learnTargetsTx(tx *sql.Tx, ids ...string) string {
 
 func learnApplyReason(err error) string {
 	switch {
-	case errors.Is(err, ErrProtected):
-		return LearnRejectProtected
 	case errors.Is(err, ErrAutoSkip), errors.Is(err, ErrDuplicateProposal):
 		return LearnRejectSkipped
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrForgotten):
 		return LearnRejectNotLive
+	case errors.Is(err, ErrRejected):
+		return LearnRejectScreened
+	case errors.Is(err, ErrCoreFull):
+		return LearnRejectCoreFull
+	case errors.Is(err, ErrUntrusted):
+		return LearnRejectUntrusted
+	case errors.Is(err, ErrNotAllowed), errors.Is(err, ErrProtected):
+		return LearnRejectNotAllowed
+	case errors.Is(err, ErrInvalid):
+		return LearnRejectInvalid
 	}
 	return LearnRejectFailed
 }
@@ -475,12 +784,16 @@ func learnBasis(runID, note string) string {
 	return strings.TrimSpace("배우는 정리 " + runID + "\n" + ClipRunes(MaskSecrets(note), 300))
 }
 
-// learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session; the user's
-// utterances are no longer recorded to match it against.
+// learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session, so it is matched
+// against the digest of the user's words in that session (quoteInDigest, 명세 F-2): an item whose quote the digest does
+// not hold is rejected, as one the digest could not be read for.
 func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) string {
 	quote := strings.Join(strings.Fields(it.Quote), " ")
 	if it.Host == "" || it.Session == "" || quote == "" || it.Target != "" && !slices.Contains(TargetKinds, it.TargetKind) {
 		return LearnRejectInvalid
+	}
+	if !quoteInDigest(o, it.Host, it.Session, quote) {
+		return LearnRejectQuote
 	}
 	injected := ""
 	if it.Target != "" && it.TargetKind == TargetKindMemory {
@@ -503,31 +816,6 @@ func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) stri
 	return s.learnOnce(runID, it.Host, it.Session, LearnCorrection, target, quote, func() error {
 		return s.RecordCorrection(CorrectionInput{Quote: quote, Note: it.Note, Host: it.Host, Session: it.Session,
 			TargetKind: it.TargetKind, Target: it.Target, Injected: injected})
-	})
-}
-
-// learnJudgment keeps the use verdict of a memory injected into that session, once per session and memory.
-func (s *Store) learnJudgment(runID string, it LearnItem, o LearnOptions) string {
-	if it.Host == "" || it.Session == "" || it.MemoryID == "" || !slices.Contains(UsageVerdicts, it.Verdict) {
-		return LearnRejectInvalid
-	}
-	m, err := s.Get(it.MemoryID)
-	if err != nil {
-		return LearnRejectNotLive
-	}
-	has, err := learnInjectedHas(s.db, it.Host, it.Session, it.MemoryID, o.SkipAgent)
-	if err != nil {
-		return LearnRejectFailed
-	}
-	if !has {
-		return LearnRejectNotInjected
-	}
-	if it.Verdict == UsageIrrelevant && m.Pinned {
-		return LearnRejectPinned
-	}
-	return s.learnOnce(runID, it.Host, it.Session, LearnJudgment, it.MemoryID, "", func() error {
-		return s.RecordUsage(UsageInput{MemoryID: it.MemoryID, Verdict: it.Verdict, Verified: it.Verified, Note: it.Note,
-			Host: it.Host, Session: it.Session})
 	})
 }
 
@@ -582,4 +870,22 @@ func (s *Store) learnItemKey(host, session, kind, target, quote string) (string,
 func legacyLearnItemKey(host, session, kind, target, quote string) string {
 	h := sha256.Sum256([]byte(strings.Join([]string{host, session, kind, target, quote}, "\x00")))
 	return kind + ":" + hex.EncodeToString(h[:])
+}
+
+// quoteInDigest says whether quote (white space folded) is in the words the person said in the session, as the
+// session digest gives them (Prompts). A digest that cannot be read, or none, holds nothing.
+func quoteInDigest(o LearnOptions, host, session, quote string) bool {
+	if o.Digest == nil || quote == "" {
+		return false
+	}
+	d, err := o.Digest(host, session)
+	if err != nil {
+		return false
+	}
+	for _, p := range d.Prompts {
+		if strings.Contains(strings.Join(strings.Fields(p), " "), quote) {
+			return true
+		}
+	}
+	return false
 }

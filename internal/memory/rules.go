@@ -38,9 +38,10 @@ type Who struct {
 	// of the change keeps them, and a session revert finds the changes by Session (RevertSession).
 	Session string
 	Host    string
-	// byCaller says the caller keeps the ledger line of the write itself (a proposal's approval writes one line
-	// for all the writes it makes): the write then records no line of its own (finishChangeTx).
-	byCaller bool
+	// collect, when set, is where a write puts what it changed instead of writing its own ledger line: a proposal's
+	// approval writes one line for all the writes it makes (recordLedgerTx), with the memories they put out of
+	// their seat and the sources and links they attached (finishChangeTx).
+	collect *changeSet
 }
 
 func (w Who) actor() string {
@@ -128,8 +129,9 @@ func protectedTx(q querier, id string) (bool, error) {
 	return n > 0, err
 }
 
-// Protected says whether memory id carries the user's own words (a quote source). The cleanup agent leaves such
-// memories alone (learnTargets).
+// Protected says whether memory id carries the user's own words (a quote source). It no longer guards a write: it
+// marks the user's words in the core suggestions (coresuggest.go) and keeps the daily tidy from moving such a
+// memory by a guessed word match (placemove.go).
 func (s *Store) Protected(id string) (bool, error) { return protectedTx(s.db, id) }
 
 // attachQuoteTx keeps the user's words that asked for a change on each memory: nothing when w carries none.

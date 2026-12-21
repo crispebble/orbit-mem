@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/activity"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -896,10 +895,6 @@ func unlinkOfs(in []UnlinkIn) []memory.UnlinkOf {
 	return out
 }
 
-// maxClaimRunes bounds the body of a rule or decision: one memory holds one claim, so a
-// later value replaces all of it (설계 · orbit-mem 2판 4.3.1, AC-9).
-const maxClaimRunes = 1000
-
 // checkAliases refuses aliases past the limits or with a secret in them, with the reason (the domain would
 // refuse them too, without one): they are never cut silently.
 func checkAliases(aliases []string) error {
@@ -915,13 +910,8 @@ func checkAliases(aliases []string) error {
 	return nil
 }
 
-func (h handlers) checkClaim(kind, body string) error {
-	if (kind == memory.KindRule || kind == memory.KindDecision) && utf8.RuneCountInString(body) > maxClaimRunes {
-		return fmt.Errorf("%w: 규칙·결정 본문은 %d자 이하입니다(지금 %d자). 한 기억에 주장 하나만 담는다: 주장마다 나눠 저장하고, 긴 경위는 문서 링크로 대신한다",
-			memory.ErrInvalid, maxClaimRunes, utf8.RuneCountInString(body))
-	}
-	return nil
-}
+// checkClaim is memory.CheckClaim: the one limit of a rule's or a decision's body, which the cleanup report holds too.
+func (h handlers) checkClaim(kind, body string) error { return memory.CheckClaim(kind, body) }
 
 // UpdateIn is memory_update's input.
 type UpdateIn struct {

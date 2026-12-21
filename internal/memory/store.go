@@ -542,24 +542,78 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 
 func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	var rep SaveReport
-	given := givenLifecycle{Retention: strings.TrimSpace(in.Retention), TTLDays: in.TTLDays, ReviewAfterDays: in.ReviewAfterDays} // validate가 기본값을 채우기 전의 값
-	if err := in.validate(); err != nil {
+	given, err := in.prepare()
+	if err != nil {
 		return Memory{}, rep, err
 	}
-	if err := in.resolveSources(); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return Memory{}, rep, err
 	}
-	if err := in.screenEntry(); err != nil {
+	defer tx.Rollback()
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	id, rep, err := s.saveTx(tx, in, given)
+	if err != nil {
 		return Memory{}, rep, err
 	}
-	if _, err := checkWrite(in.Who, OpAdd, in.saveTrust()); err != nil {
-		return Memory{}, rep, err
-	}
-	if len(in.Supersedes) > 0 || in.Replaces != "" {
-		if _, err := checkWrite(in.Who, OpSupersede, in.saveTrust()); err != nil && errors.Is(err, ErrNotAllowed) {
+	if rep.Replayed == nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+		change, who := in.ledgerChange()
+		if err := rep.finish(s, tx, cs, change, who); err != nil {
 			return Memory{}, rep, err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return Memory{}, rep, err
+	}
+	m, err := s.Get(id)
+	return m, rep, err
+}
+
+// prepare checks a save before any transaction: the fields, the sources' trust, the entry check and the write
+// policy. It gives the lifecycle fields the writer gave, which validate then fills with defaults.
+func (in *SaveInput) prepare() (givenLifecycle, error) {
+	given := givenLifecycle{Retention: strings.TrimSpace(in.Retention), TTLDays: in.TTLDays, ReviewAfterDays: in.ReviewAfterDays} // validate가 기본값을 채우기 전의 값
+	if err := in.validate(); err != nil {
+		return given, err
+	}
+	if err := in.resolveSources(); err != nil {
+		return given, err
+	}
+	if err := in.screenEntry(); err != nil {
+		return given, err
+	}
+	if _, err := checkWrite(in.Who, OpAdd, in.saveTrust()); err != nil {
+		return given, err
+	}
+	if len(in.Supersedes) > 0 || in.Replaces != "" {
+		if _, err := checkWrite(in.Who, OpSupersede, in.saveTrust()); err != nil && errors.Is(err, ErrNotAllowed) {
+			return given, err
+		}
+	}
+	return given, nil
+}
+
+// ledgerChange is the change a save is on its ledger line and who made it: the session defaults to the save's.
+func (in SaveInput) ledgerChange() (Change, Who) {
+	change := Change{Kind: ChangeSave}
+	if in.Replaces != "" || len(in.Supersedes) > 0 {
+		change.Kind = ChangeSupersede
+	}
+	who := in.Who
+	if strings.TrimSpace(who.Session) == "" {
+		who.Session = in.Session
+	}
+	return change, who
+}
+
+// saveTx is the writes of a save in tx, which the caller opened with its change set and finishes with the ledger
+// line and the commit (save; a cleanup report's add and supersede items, which are one change with the others).
+// in went through prepare. It gives the id of the memory saved or taken by title; rep.Replayed is set when an
+// idempotency key had applied the save before, and nothing was written.
+func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, SaveReport, error) {
+	var rep SaveReport
+	var err error
 	now := s.nowMs()
 	at := in.At
 	if at == 0 {
@@ -569,42 +623,23 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if day == "" {
 		day = Day(s.Now())
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Memory{}, rep, err
-	}
-	defer tx.Rollback()
-	cs := beginChange(tx)
-	defer cs.close(tx)
 	action := ApplySave
 	if in.Replaces != "" {
 		action = ApplySupersede
 	}
-	change := Change{Kind: ChangeSave}
-	if in.Replaces != "" || len(in.Supersedes) > 0 {
-		change.Kind = ChangeSupersede
-	}
-	who := in.Who
-	if strings.TrimSpace(who.Session) == "" {
-		who.Session = in.Session
-	}
 	// 멱등 키: 같은 트랜잭션에서 먼저 본다. 적용된 키면 쓰지 않고 기록한 기억을 지금 상태로 돌려준다.
 	if rep.Replayed, err = replayTx(tx, in.Idem, action); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	if rep.Replayed != nil {
-		if err := tx.Commit(); err != nil {
-			return Memory{}, rep, err
-		}
-		m, err := s.Get(rep.Replayed.MemoryID)
-		return m, rep, err
+		return rep.Replayed.MemoryID, rep, nil
 	}
 	for _, id := range append(slices.Clone(in.Supersedes), in.Replaces) { // 없는 기억을 지목하면 아무것도 쓰지 않는다
 		if id == "" {
 			continue
 		}
 		if _, err := getTx(tx, id); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 	}
 	key := TitleKey(in.Title)
@@ -615,25 +650,25 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
 		// 휘발 기억에 들어가지 않는다.
 		if existingID, err = sameTitleTx(tx, in, key); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 	}
 	if existingID != "" {
 		before, err := getTx(tx, existingID)
 		if err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		changed, err := sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
 		if err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		cur, err := getTx(tx, existingID)
 		if err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		if cur.State == StateCurrent { // 다시 저장으로 자리를 잃었으면(더 새 판이 자리에 있었음) 아무것도 대체하지 않는다
 			if rep, err = s.supersedeTx(tx, cur, in, now); err != nil {
-				return Memory{}, rep, err
+				return "", rep, err
 			}
 		}
 		// 본문 밖의 칸(태그·주제 등)은 같은 제목 저장이 바꾸지 않는다: 호출한 쪽이 적용된 것으로 읽지 않게 알린다(S-1).
@@ -641,27 +676,20 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		rep.BodyChanged = changed
 		rep.FieldsKept = keptFields(before, in, given)
 		if err := savePinTx(tx, in, existingID, now); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
-		if err := rep.finish(s, tx, cs, change, who); err != nil {
-			return Memory{}, rep, err
-		}
-		if err := tx.Commit(); err != nil {
-			return Memory{}, rep, err
-		}
-		m, err := s.Get(existingID)
-		return m, rep, err
+		return existingID, rep, nil
 	}
 
 	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
 		if in.Topic, err = newTopicTx(tx, in.Scope, in.Title); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 		rep.TopicMade = in.Topic
 	}
@@ -680,39 +708,39 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at,legacy_id,
 		retention,review_days,review_at,expires_at,topic,tools,aliases) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Kind, m.Scope, m.Project, m.State, m.Title, key, m.Body, string(tags), 1, m.CreatedAt, m.UpdatedAt, legacy,
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases)); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	noteCreatedTx(tx, m.ID)
 	if err := addSourceTx(tx, m.ID, in.Source, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	for _, src := range in.Extra {
 		if !contains(SourceKinds, src.Kind) {
-			return Memory{}, rep, ErrInvalid
+			return "", rep, ErrInvalid
 		}
 		if err := addSourceTx(tx, m.ID, src, now); err != nil {
-			return Memory{}, rep, err
+			return "", rep, err
 		}
 	}
 	if err := recordCreationSessionTx(tx, m.ID, in.Session, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	if err := versionTx(tx, m, "create", "", now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	if err := syncIndexTx(tx, m.ID); err != nil { // 색인: 새 기억의 줄과 늦은 줄(쓰기 트랜잭션 끝)
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	made := rep.TopicMade
 	if rep, err = s.supersedeTx(tx, m, in, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	rep.TopicMade = made
 	// 같은 자리(범위·종류 무리·주제)의 옛 현재값은 여기서 새 기억에 자리를 내준다(최신이 이긴다, seat.go). 휘발·믿을 수
 	// 없는 출처의 저장은 자리를 차지하지 않아 아무것도 대체하지 않는다(seatOf).
 	displaced, err := settleSeatTx(tx, m.ID, now)
 	if err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	for _, d := range displaced {
 		if d.Winner == m.ID && !slices.Contains(rep.Superseded, d.Before.ID) {
@@ -720,22 +748,15 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		}
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
 	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
-		return Memory{}, rep, err
+		return "", rep, err
 	}
-	if err := rep.finish(s, tx, cs, change, who); err != nil {
-		return Memory{}, rep, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Memory{}, rep, err
-	}
-	m, err = s.Get(m.ID)
-	return m, rep, err
+	return m.ID, rep, nil
 }
 
 // finish writes the save's ledger line in tx (finishChangeTx) and says in rep what it holds: the change id, and

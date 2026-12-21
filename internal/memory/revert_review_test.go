@@ -1,0 +1,248 @@
+package memory
+
+// T3 검토 고침(1회차): 되돌리기·복원이 재검토일·만료일·주제 자리·입구 검사·영구 삭제와 맞물리는 곳.
+
+import (
+	"errors"
+	"slices"
+	"testing"
+)
+
+const badBody = "abc​‮ 숨은 글자" // 보이지 않는 유니코드: 입구 검사가 거절한다
+
+// 검토 1: 되돌리기가 뗀 출처는 원장 줄(SourcesGone)에 통째로 남는다. 그 기억을 영구 삭제하면 그 글도 원장에서 빠진다.
+func TestForget_되돌린_출처가_있는_기억을_지우면_원장에_그_글이_남지_않는다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	in := aiLearns(KindFact, "빌드는 make로 한다", "빌드")
+	in.Source = Source{Kind: SourceQuote, Excerpt: "비밀스러운사용자말XYZ"}
+	in.Who = aiIn("s-1")
+	_, rep := mustSave(t, s, in)
+	r := mustRevert(t, s, rep.ChangeID, aiIn("s-2"))
+	if e := mustLine(t, s, r.ChangeID); len(e.Before.SourcesGone) == 0 {
+		t.Fatalf("시험 전제: 되돌리기 줄에 뗀 출처가 없다 %+v", e.Before)
+	}
+	forgetHuman(t, s, m.ID)
+	var n int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM ledger WHERE instr(before||change||basis, '비밀스러운사용자말XYZ')>0`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("지운 기억의 출처 글이 원장 %d줄에 남았다", n)
+	}
+	if e := mustLine(t, s, r.ChangeID); !slices.Contains(e.Before.Forgotten, m.ID) || len(e.Before.SourcesGone) != 0 || len(e.Before.SourceIDs) != 0 {
+		t.Fatalf("되돌리기 줄 %+v", e.Before)
+	}
+}
+
+// 검토 3: 재검토함을 되돌리면 재검토일도 그 전으로 돌아간다. 복원은 한 번의 확인이라 재검토일을 지금부터 다시 센다.
+func TestRevert_재검토함을_되돌리면_재검토일도_돌아가고_복원은_새로_센다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	if _, err := s.DB().Exec(`UPDATE memories SET review_at=1000 WHERE id=?`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reviewed(m.ID, aiIn("s-1")); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	_ = s.DB().QueryRow(`SELECT id FROM ledger WHERE proposal_kind=? ORDER BY rowid DESC LIMIT 1`, ChangeReviewed).Scan(&line)
+	mustRevert(t, s, line, aiIn("s-2"))
+	if got := mustGet(t, s, m.ID); got.ReviewAt != 1000 {
+		t.Fatalf("되돌린 재검토일 %d, 1000이어야 한다", got.ReviewAt)
+	}
+	rr, err := s.RestoreVersion(m.ID, 1, aiIn("s-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rr.Memory; got.ReviewAt <= s.nowMs() || got.ReviewAt > s.nowMs()+int64(DefaultReviewDays+1)*dayMs {
+		t.Fatalf("복원한 재검토일 %d", got.ReviewAt)
+	}
+}
+
+// 검토 4: 만료로 치운 휘발 기억을 되돌리거나 복원하면 만료일을 지금부터 새로 잡아, 다음 하루 정리가 다시 치우지 않는다.
+func TestRevert_되돌린_만료와_복원은_다음_하루_정리를_지나도_남는다(t *testing.T) {
+	s := supStore(t)
+	expire := func(id string) string {
+		t.Helper()
+		if _, err := s.DB().Exec(`UPDATE memories SET expires_at=1 WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := s.ReviewDue(); err != nil || res.Expired != 1 {
+			t.Fatalf("만료 %+v %v", res, err)
+		}
+		var line string
+		_ = s.DB().QueryRow(`SELECT id FROM ledger WHERE proposal_kind=? ORDER BY rowid DESC LIMIT 1`, ChangeExpire).Scan(&line)
+		return line
+	}
+	in := aiLearns(KindRule, "이번 주는 리뷰를 건너뛴다", "리뷰")
+	in.Retention, in.TTLDays = RetentionVolatile, 3
+	v, _ := mustSave(t, s, in)
+	r := mustRevert(t, s, expire(v.ID), Who{})
+	got := mustGet(t, s, v.ID)
+	if got.State != StateCurrent || got.ExpiresAt <= s.nowMs() || !slices.Contains(r.ExpiryReset, v.ID) {
+		t.Fatalf("되돌린 만료 %s expires %d reset %v", got.State, got.ExpiresAt, r.ExpiryReset)
+	}
+	if e := mustLine(t, s, r.ChangeID); e.Notes[NoteExpiryReset] == nil {
+		t.Fatalf("원장 notes에 expiry_reset이 없다: %v", e.Notes)
+	}
+	if res, _ := s.ReviewDue(); res.Expired != 0 || stateNow(t, s, v.ID) != StateCurrent {
+		t.Fatalf("다음 하루 정리가 되돌린 기억을 다시 치웠다 %+v", res)
+	}
+	expire(v.ID)
+	// 치운 판(만료일이 지난 판)을 복원한다. 1판은 만료일이 아직 앞이라 그대로 복원된다.
+	rr, err := s.RestoreVersion(v.ID, mustGet(t, s, v.ID).Version, Who{})
+	if err != nil || !rr.ExpiryReset || rr.Memory.ExpiresAt <= s.nowMs() {
+		t.Fatalf("복원 %+v %v", rr, err)
+	}
+	if e := mustLine(t, s, rr.ChangeID); e.Notes[NoteExpiryReset] == nil {
+		t.Fatalf("복원 줄 notes %v", e.Notes)
+	}
+	if res, _ := s.ReviewDue(); res.Expired != 0 || stateNow(t, s, v.ID) != StateCurrent {
+		t.Fatalf("다음 하루 정리가 복원한 기억을 다시 치웠다 %+v", res)
+	}
+}
+
+// 검토 5: 되돌리기가 주제 자리를 되찾을 때 그 줄 뒤에 같은 자리에 들어온 기억이 있으면 말없이 밀어내지 않고 거절한다.
+func TestRevert_줄_뒤에_같은_자리에_들어온_기억이_있으면_거절한다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	top := "배포"
+	_, a, err := s.UpdateWith(UpdateInput{ID: x.ID, Topic: &top, Who: aiIn("s-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "빌드는 just로 한다", Topic: "빌드", Source: Source{Kind: SourceSession, Ref: "s"}, Who: aiIn("s-2")})
+	_, err = s.Revert(a.ChangeID, aiIn("s-3"))
+	var c *RevertConflict
+	if !errors.As(err, &c) || c.Memory != y.ID {
+		t.Fatalf("뒤에 자리에 든 기억: %v", err)
+	}
+	if stateNow(t, s, y.ID) != StateCurrent || mustGet(t, s, x.ID).Topic != TopicKey(top) {
+		t.Fatal("거절한 되돌리기가 무언가를 바꿨다")
+	}
+}
+
+// 검토 5: 그 줄 뒤에 바뀌지 않은 자리 주인을 밀어내는 되돌리기·복원은 되고, 밀려난 기억을 결과에 싣는다.
+func TestRevert_줄_전부터_있던_자리_주인을_밀어내면_결과에_싣고_복원도_같다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	top := "배포"
+	_, a, err := s.UpdateWith(UpdateInput{ID: x.ID, Topic: &top, Who: aiIn("s-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "빌드는 just로 한다", Topic: "빌드", Source: Source{Kind: SourceSession, Ref: "s"}, Who: aiIn("s-2")})
+	// y를 그 줄보다 앞선 주인으로 만든다(원장 없이 들어온 옛 자리 주인과 같은 모양).
+	at := mustLine(t, s, a.ChangeID).At
+	if _, err := s.DB().Exec(`UPDATE memories SET created_at=?, updated_at=? WHERE id=?`, at-1, at-1, y.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM ledger WHERE targets LIKE ? AND rowid > (SELECT rowid FROM ledger WHERE id=?)`, `%"`+y.ID+`"%`, a.ChangeID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Revert(a.ChangeID, aiIn("s-3"))
+	if err != nil || !slices.Equal(r.Displaced, []string{y.ID}) {
+		t.Fatalf("되돌림 %+v %v", r, err)
+	}
+	if got := mustGet(t, s, y.ID); got.State != StateSuperseded || got.SupersededBy != x.ID {
+		t.Fatalf("밀려난 y %s → %s", got.State, got.SupersededBy)
+	}
+	// 복원: x를 배포 판(2판)으로 되살리면 빌드 자리가 비고, y의 1판을 복원하면 그 자리를 x에서 되찾는다.
+	if _, err := s.RestoreVersion(x.ID, 2, aiIn("s-3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreVersion(x.ID, 1, aiIn("s-3")); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := s.RestoreVersion(y.ID, 1, aiIn("s-3"))
+	if err != nil || !slices.Equal(rr.Displaced, []string{x.ID}) {
+		t.Fatalf("복원 %+v %v", rr, err)
+	}
+}
+
+// 검토 7: 복원은 입구 검사를 통과하는 판이면 늘 된다. 걸리는 판은 쓰지 않고 걸린 검사와 함께 거절한다.
+func TestRestore_입구_검사에_걸리는_판은_쓰지_않고_거절한다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	b := "깨끗한 본문"
+	if _, _, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &b, Who: aiIn("s-1")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot, '$.body', ?) WHERE memory_id=? AND version=1`, badBody, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	n := ledgerLines(t, s)
+	_, err := s.RestoreVersion(m.ID, 1, aiIn("s-2"))
+	var rej *RejectError
+	if !errors.As(err, &rej) || rej.Reason != RejectInvisible {
+		t.Fatalf("입구 검사에 걸린 복원: %v", err)
+	}
+	if got := mustGet(t, s, m.ID); got.Body != b || ledgerLines(t, s) != n {
+		t.Fatalf("거절한 복원이 썼다: %q", got.Body)
+	}
+}
+
+// 검토 7: 되돌리기도 쓰기 전에 입구 검사를 거친다(원장 before에 든 글도 밖에서 들어온 글로 본다).
+func TestRevert_입구_검사에_걸리는_판으로는_되돌리지_않는다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	b := "깨끗한 본문"
+	_, rep, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &b, Who: aiIn("s-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE ledger SET before=json_set(before, '$.memories[0].body', ?) WHERE id=?`, badBody, rep.ChangeID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Revert(rep.ChangeID, aiIn("s-2"))
+	var rej *RejectError
+	if !errors.As(err, &rej) || rej.Reason != RejectInvisible {
+		t.Fatalf("입구 검사에 걸린 되돌리기: %v", err)
+	}
+	if got := mustGet(t, s, m.ID); got.Body != b {
+		t.Fatalf("거절한 되돌리기가 썼다: %q", got.Body)
+	}
+}
+
+// 검토 8: 다른 세션이 그 기억에 연결만 이었으면(판이 오르지 않음) 세션 되돌리기는 막히지 않는다.
+func TestRevertSession_다른_세션이_연결만_이은_뒤에도_세션_되돌리기가_된다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	z, _ := mustSave(t, s, aiLearns(KindFact, "다른 사실", "다른"))
+	first := x.Body
+	b := "빌드는 just로 한다"
+	if _, _, err := s.UpdateWith(UpdateInput{ID: x.ID, Body: &b, Who: aiIn("s-a")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Link(LinkInput{From: x.ID, To: z.ID, Origin: LinkOriginAI, Who: aiIn("s-b")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevertSession("s-a", aiIn("s-c")); err != nil {
+		t.Fatalf("세션 되돌리기: %v", err)
+	}
+	if got := mustGet(t, s, x.ID); got.Body != first || len(got.Links) != 1 {
+		t.Fatalf("세션 되돌림 뒤 %q links %d", got.Body, len(got.Links))
+	}
+}
+
+// 검토 6: 제안 적용(AutoApply)이 다른 기억의 주제 자리를 빼앗으면 밀려난 기억도 제안의 원장 줄에 들어 함께 돌아온다.
+func TestAutoApply_자리를_빼앗긴_기억도_RevertChange로_돌아온다(t *testing.T) {
+	s := supStore(t)
+	y, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	x, _ := mustSave(t, s, aiLearns(KindFact, "다른 사실이다", "다른"))
+	res, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "주제 옮김", MemoryIDs: []string{x.ID}, Payload: Payload{Topic: "빌드"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, y.ID); got.State != StateSuperseded || got.SupersededBy != x.ID {
+		t.Fatalf("시험 전제: y가 밀려나지 않았다 %s", got.State)
+	}
+	if e := mustLine(t, s, res.LedgerID); !slices.ContainsFunc(e.Before.Memories, func(m Memory) bool { return m.ID == y.ID }) {
+		t.Fatalf("밀려난 기억이 제안 줄에 없다: %v", e.Targets)
+	}
+	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌려"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, y.ID); got.State != StateCurrent || got.SupersededBy != "" {
+		t.Fatalf("되돌린 뒤 y %s → %s", got.State, got.SupersededBy)
+	}
+}

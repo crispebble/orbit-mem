@@ -50,20 +50,13 @@ func eventCount(t *testing.T, s *Store, kind string) int {
 	return n
 }
 
-func TestLearnReport_판정은_그_세션에_넣은_기억에만_받고_무관은_상시_핵심에_받지_않는다(t *testing.T) {
-	s, _ := newTestStore(t)
-	recalled, _ := mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로 한다", ""))
-	pinned, _ := mustSave(t, s, aiLearns(KindRule, "답은 존댓말로", "reply-tone"))
-	if _, err := s.DB().Exec(`UPDATE memories SET pinned=1 WHERE id=?`, pinned.ID); err != nil {
-		t.Fatal(err)
-	}
-	notIn, _ := mustSave(t, s, aiLearns(KindLesson, "넣지 않은 기억", ""))
-	onlyAgent, _ := mustSave(t, s, aiLearns(KindLesson, "정리 에이전트만 받은 기억", ""))
-	ids := recentSessions(t, s, "j", 5)
-	sid := ids[0]
-	injectedEvent(t, s, EventInjectPrompt, sid, map[string]any{"memoryIds": []string{recalled.ID, pinned.ID}})
-	injectedEvent(t, s, EventInjectSubagent, sid+"/cleanup", map[string]any{"memoryIds": []string{onlyAgent.ID}, "agentType": "cleanup-kind"})
-	o := LearnOptions{SkipAgent: "cleanup-kind"}
+// 판정·교정의 멱등 키는 표와 무관하다: 만료된 표에서 센 것을 다음 표가 다시 세지 않는다.
+func TestLearnReport_같은_교정은_표가_달라도_한_번만_센다(t *testing.T) {
+	s, c := newTestStore(t)
+	ids := recentSessions(t, s, "i", 5)
+	said := "배포는 금요일 오후에 하지 말라고 했잖아"
+	o := digestWith(said)
+	items := []LearnItem{{Kind: LearnCorrection, Host: learnHost, Session: ids[0], Quote: said}}
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
@@ -71,62 +64,19 @@ func TestLearnReport_판정은_그_세션에_넣은_기억에만_받고_무관�
 	if _, err := s.LearnMaterial(tk.Ticket, o); err != nil {
 		t.Fatal(err)
 	}
-	rs := report(t, s, tk, o,
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: recalled.ID, Verdict: UsageIrrelevant},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: pinned.ID, Verdict: UsageIrrelevant},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: pinned.ID, Verdict: UsageFollowed},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: notIn.ID, Verdict: UsageFollowed},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: onlyAgent.ID, Verdict: UsageFollowed},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: ids[1], MemoryID: recalled.ID, Verdict: UsageFollowed},
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: recalled.ID, Verdict: "maybe"},
-	)
-	wantResult(t, rs[0], true, "")
-	wantResult(t, rs[1], false, LearnRejectPinned)
-	wantResult(t, rs[2], true, "")
-	wantResult(t, rs[3], false, LearnRejectNotInjected)
-	wantResult(t, rs[4], false, LearnRejectNotInjected)
-	wantResult(t, rs[5], false, LearnRejectNotInjected)
-	wantResult(t, rs[6], false, LearnRejectInvalid)
-	if n := eventCount(t, s, EventMemoryUsed); n != 2 {
-		t.Fatalf("usage events %d", n)
-	}
-}
-
-// 판정·교정의 멱등 키는 표와 무관하다: 만료된 표에서 센 것을 다음 표가 다시 세지 않는다.
-func TestLearnReport_같은_교정과_판정은_표가_달라도_한_번만_센다(t *testing.T) {
-	s, c := newTestStore(t)
-	m, _ := mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로 한다", ""))
-	ids := recentSessions(t, s, "i", 5)
-	injectedEvent(t, s, EventInjectPrompt, ids[0], map[string]any{"memoryIds": []string{m.ID}})
-	said := "배포는 금요일 오후에 하지 말라고 했잖아"
-	items := []LearnItem{
-		{Kind: LearnJudgment, Host: learnHost, Session: ids[0], MemoryID: m.ID, Verdict: UsageFollowed},
-		{Kind: LearnCorrection, Host: learnHost, Session: ids[0], Quote: said},
-	}
-	tk, err := s.LearnAcquire(learnHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	rs := report(t, s, tk, LearnOptions{}, items...)
-	wantResult(t, rs[0], true, "")
-	wantResult(t, rs[1], true, "")
-	again := report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnJudgment, Host: learnHost, Session: ids[0], MemoryID: m.ID, Verdict: UsageViolated})
-	wantResult(t, again[0], false, LearnRejectRepeat)
+	wantResult(t, report(t, s, tk, o, items...)[0], true, "")
+	wantResult(t, report(t, s, tk, o, items...)[0], false, LearnRejectRepeat)
 	c.t = c.t.Add(LearnRunTTL + LearnInterval + time.Minute) // 첫 표는 끝내지 못하고 만료되고, 24시간 뒤에 다음 표가 잡힌다
-	tk2, _ := materialRun(t, s, LearnOptions{})
-	rs = report(t, s, tk2, LearnOptions{}, items...)
-	wantResult(t, rs[0], false, LearnRejectRepeat)
-	wantResult(t, rs[1], false, LearnRejectRepeat)
-	if eventCount(t, s, EventMemoryUsed) != 1 || eventCount(t, s, EventCorrection) != 1 {
-		t.Fatalf("counted twice: usage %d correction %d", eventCount(t, s, EventMemoryUsed), eventCount(t, s, EventCorrection))
+	tk2, _ := materialRun(t, s, o)
+	wantResult(t, report(t, s, tk2, o, items...)[0], false, LearnRejectRepeat)
+	if eventCount(t, s, EventCorrection) != 1 {
+		t.Fatalf("counted twice: correction %d", eventCount(t, s, EventCorrection))
 	}
 }
 
-// 사용자 말을 담은 기억은 합침(남는 쪽·흡수되는 쪽)·낡음·주제·연결(양 끝) 어느 것으로도 바뀌지 않는다.
-func TestLearnReport_사용자_말_기억은_어느_종류로도_바꾸지_못한다(t *testing.T) {
+// 명세 6절: 사용자 말 기억 보호는 걷어냈다. 정리 보고는 사용자 말을 담은 기억도 합침·치움·주제·연결로 바꾸고, 그 변경은 원장
+// 한 줄로 남아 되돌릴 수 있다(알림은 T5의 「바뀐 것」).
+func TestLearnReport_사용자_말_기억도_다른_기억처럼_바뀌고_되돌릴_수_있다(t *testing.T) {
 	s, _ := newTestStore(t)
 	user, _ := mustSave(t, s, userSays(KindRule, "배포는 금요일 오후에 하지 않는다", ""))
 	if p, _ := s.Protected(user.ID); !p {
@@ -136,27 +86,19 @@ func TestLearnReport_사용자_말_기억은_어느_종류로도_바꾸지_못�
 	ai2, _ := mustSave(t, s, aiLearns(KindLesson, "시험은 임시 폴더에서 돈다", ""))
 	tk, _ := materialRun(t, s, LearnOptions{})
 	rs := report(t, s, tk, LearnOptions{},
-		LearnItem{Kind: LearnMerge, MemoryID: user.ID, Absorb: []string{ai1.ID}},
-		LearnItem{Kind: LearnMerge, MemoryID: ai1.ID, Absorb: []string{ai2.ID, user.ID}},
-		LearnItem{Kind: LearnStale, MemoryID: user.ID},
-		LearnItem{Kind: LearnTopic, MemoryID: user.ID, Topic: "deploy-day"},
-		LearnItem{Kind: LearnLink, MemoryID: user.ID, OtherID: ai1.ID},
-		LearnItem{Kind: LearnLink, MemoryID: ai1.ID, OtherID: user.ID},
+		LearnItem{Kind: LearnMerge, MemoryID: ai1.ID, Absorb: []string{user.ID}},
+		LearnItem{Kind: LearnTopic, MemoryID: ai2.ID, Topic: "tmp-dir"},
+		LearnItem{Kind: LearnLink, MemoryID: ai2.ID, OtherID: ai1.ID},
 	)
 	for _, r := range rs {
-		wantResult(t, r, false, LearnRejectProtected)
+		wantResult(t, r, true, "")
 	}
-	for _, m := range []Memory{user, ai1, ai2} {
-		id := m.ID
-		got := stateOf(t, s, id)
-		if got.Version != 1 || got.State == StateSuperseded || got.Topic != m.Topic || len(got.Links) != 0 {
-			t.Fatalf("%s changed: %+v", id, got)
-		}
+	if got := stateOf(t, s, user.ID); got.State != StateSuperseded || got.SupersededBy != ai1.ID {
+		t.Fatalf("사용자 말 기억이 합쳐지지 않았다: %+v", got)
 	}
-	var proposals int
-	s.DB().QueryRow(`SELECT COUNT(*) FROM proposals`).Scan(&proposals)
-	if proposals != 0 {
-		t.Fatalf("proposals left by rejected items: %d", proposals)
+	mustRevert(t, s, rs[0].LedgerIDs[0], aiIn("s-1"))
+	if got := stateOf(t, s, user.ID); got.State != StateCurrent {
+		t.Fatalf("되돌린 뒤 %+v", got)
 	}
 }
 
@@ -166,7 +108,7 @@ func TestLearnReport_표_하나당_50개를_넘는_항목은_거절한다(t *tes
 	batch := func(n int) []LearnItem {
 		var out []LearnItem
 		for i := range n {
-			out = append(out, LearnItem{Kind: LearnStale, MemoryID: fmt.Sprintf("m-none-%d", i)})
+			out = append(out, LearnItem{Kind: LearnRemove, MemoryID: fmt.Sprintf("m-none-%d", i)})
 		}
 		return out
 	}
@@ -207,7 +149,7 @@ func TestLearnReport_동시에_보내도_50개를_넘지_않는다(t *testing.T)
 			<-start
 			var items []LearnItem
 			for i := range 10 {
-				items = append(items, LearnItem{Kind: LearnStale, MemoryID: fmt.Sprintf("m-none-%d-%d", g, i)})
+				items = append(items, LearnItem{Kind: LearnRemove, MemoryID: fmt.Sprintf("m-none-%d-%d", g, i)})
 			}
 			res, err := stores[g%2].LearnReport(tk.Ticket, items, LearnOptions{})
 			if err != nil {
@@ -291,7 +233,7 @@ func TestLearnReport_표_하나가_바꾸는_기억은_여러_호출을_합쳐_5
 	}
 	// 다음 호출도 누적으로 센다: 낡음·주제는 거절되고, 기억을 바꾸지 않는 연결은 받는다.
 	more := report(t, s, tk, LearnOptions{},
-		LearnItem{Kind: LearnStale, MemoryID: ids[0]},
+		LearnItem{Kind: LearnRemove, MemoryID: ids[0]},
 		LearnItem{Kind: LearnTopic, MemoryID: ids[11], Topic: "merge-test"},
 		LearnItem{Kind: LearnLink, MemoryID: ids[0], OtherID: ids[11]},
 	)
@@ -311,17 +253,17 @@ func TestLearnReport_표_하나가_바꾸는_기억은_여러_호출을_합쳐_5
 // (항목 하나는 SAVEPOINT 하나라 반쯤 적용되지 않는다, 계획 P-9) 몫을 쓰지 않는다.
 func TestLearnReport_거절되거나_되돌린_흡수가_든_합침은_몫을_쓰지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	user, _ := mustSave(t, s, userSays(KindRule, "배포 창은 금요일 오후다", ""))
-	if p, _ := s.Protected(user.ID); !p {
-		t.Fatal("시험 전제: 사용자 말 기억이 아니다")
+	user, _ := mustSave(t, s, aiLearns(KindFact, "치운 기억", ""))
+	if _, err := s.SetState(user.ID, StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
 	}
 	ids := aiMemories(t, s, "몫", 4)
 	tk, _ := materialRun(t, s, LearnOptions{})
 	rs := report(t, s, tk, LearnOptions{},
-		LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{user.ID, ids[1]}}, // 사용자 말: 적용 전에 거절
+		LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{user.ID, ids[1]}}, // 현재값이 아니다: 적용 전에 거절
 		LearnItem{Kind: LearnMerge, MemoryID: ids[0], Absorb: []string{ids[1]}},
 	)
-	wantResult(t, rs[0], false, LearnRejectProtected)
+	wantResult(t, rs[0], false, LearnRejectNotLive)
 	wantResult(t, rs[1], true, "")
 	if _, err := s.RevertChange(rs[1].LedgerIDs[0], Who{}, "틀린 합침"); err != nil {
 		t.Fatal(err)
@@ -405,7 +347,7 @@ func TestLearnReport_기억_변경은_정리_통로의_한_줄로_남고_사람�
 	tk, _ := materialRun(t, s, LearnOptions{})
 	rs := report(t, s, tk, LearnOptions{},
 		LearnItem{Kind: LearnMerge, MemoryID: keep.ID, Absorb: []string{absorb.ID}, Note: "같은 교훈"},
-		LearnItem{Kind: LearnStale, MemoryID: old.ID, Note: "주소가 바뀌었다"},
+		LearnItem{Kind: LearnRemove, MemoryID: old.ID, Note: "주소가 바뀌었다"},
 		LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "test-env"},
 		LearnItem{Kind: LearnLink, MemoryID: bare.ID, OtherID: end.ID, Note: "시험 환경"},
 		LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "other"}, // 이미 주제가 생겼다
@@ -448,7 +390,7 @@ func TestLearnReport_기억_변경은_정리_통로의_한_줄로_남고_사람�
 		t.Fatalf("topic/link after revert %+v", m)
 	}
 	res, _ := s.LearnDone(tk.Ticket)
-	if res.Counts[LearnMerge] != 1 || res.Counts[LearnStale] != 1 || res.Counts[LearnTopic] != 1 || res.Counts[LearnLink] != 1 || res.Counts[LearnCountRejected] != 1 {
+	if res.Counts[LearnMerge] != 1 || res.Counts[LearnRemove] != 1 || res.Counts[LearnTopic] != 1 || res.Counts[LearnLink] != 1 || res.Counts[LearnCountRejected] != 1 {
 		t.Fatalf("counts %v", res.Counts)
 	}
 }
@@ -464,7 +406,7 @@ func TestLearnReport_알_수_없는_종류와_빈_칸은_거절한다(t *testing
 		LearnItem{Kind: LearnMerge, MemoryID: a.ID, Absorb: []string{a.ID}},
 		LearnItem{Kind: LearnLink, MemoryID: a.ID, OtherID: a.ID},
 		LearnItem{Kind: LearnTopic, MemoryID: a.ID},
-		LearnItem{Kind: LearnStale, MemoryID: "m-none"},
+		LearnItem{Kind: LearnRemove, MemoryID: "m-none"},
 	)
 	for i, want := range []string{LearnRejectInvalid, LearnRejectInvalid, LearnRejectInvalid, LearnRejectInvalid, LearnRejectInvalid, LearnRejectInvalid, LearnRejectNotLive} {
 		wantResult(t, rs[i], false, want)
