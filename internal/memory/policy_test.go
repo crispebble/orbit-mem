@@ -230,11 +230,11 @@ func TestScreen_비밀값_위협_패턴_보이지_않는_유니코드는_모든_
 	}
 	// 보통 글, ~/.ssh 위치를 적은 사실, 사용자 말 발췌의 비밀값(가려 저장한다)은 지난다.
 	for _, ok := range []string{"SSH 설정은 ~/.ssh/config 에 둔다", "배포는 금요일에 하지 않는다", "curl 로 상태 끝점을 본다"} {
-		if err := ScreenEntry([]string{ok}, []string{"ghp_" + strings.Repeat("b", 36)}); err != nil {
+		if err := ScreenEntry([]string{ok}, []Source{{Kind: SourceQuote, Excerpt: "ghp_" + strings.Repeat("b", 36)}}); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
 	}
-	if err := ScreenEntry([]string{"제목"}, []string{"말\u200d그대로"}); !errors.Is(err, ErrRejected) {
+	if err := ScreenEntry([]string{"제목"}, []Source{{Kind: SourceQuote, Excerpt: "말\u200d그대로"}}); !errors.Is(err, ErrRejected) {
 		t.Errorf("발췌의 보이지 않는 문자: %v", err)
 	}
 
@@ -314,6 +314,7 @@ type replayFixture struct {
 		Setup []struct {
 			Ref, Kind, Scope, Topic, Title, Body string
 			Source                               Source
+			Pin                                  bool
 		} `json:"setup"`
 		Call struct {
 			Op, Target, Actor               string
@@ -324,12 +325,14 @@ type replayFixture struct {
 		Expect map[string]struct {
 			State, SupersededBy, Body string
 			Version                   int
+			Pinned                    *bool
 		} `json:"expect"`
 	} `json:"cases"`
 }
 
 // AC-9(저장소 수준): 오늘 실패한 두 사례(Acme 문서 위치 규칙을 AI가 본문으로 고침, 「Orbit Code 개발 보류」 결정을 다른
-// 주제·범위의 새 결정이 supersedes로 지목해 대체)를 고정 자료로 재생하면 둘 다 첫 호출에 성공한다.
+// 주제·범위의 새 결정이 supersedes로 지목해 대체)를 고정 자료로 재생하면 둘 다 첫 호출에 성공한다. 자료에는 출처가 사용자 말이
+// 아닌(session) 변형과 옛 기억이 pin된 변형도 있다: pin은 고침 뒤에도 남고, 대체하면 새 쪽이 잇는다.
 func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "t2b_failures.json"))
 	if err != nil {
@@ -339,7 +342,7 @@ func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *tes
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		t.Fatal(err)
 	}
-	if len(fx.Cases) != 2 {
+	if len(fx.Cases) < 2 {
 		t.Fatalf("사례 %d개", len(fx.Cases))
 	}
 	for _, c := range fx.Cases {
@@ -349,6 +352,11 @@ func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *tes
 			for _, m := range c.Setup {
 				saved, _ := mustSave(t, s, SaveInput{Kind: m.Kind, Scope: m.Scope, Topic: m.Topic, Title: m.Title, Body: m.Body, Source: m.Source, Who: Who{Actor: ActorAI}})
 				ids[m.Ref] = saved.ID
+				if m.Pin {
+					if _, err := s.Pin(saved.ID, Who{Actor: ActorAI}); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			who := Who{Actor: c.Call.Actor}
 			switch c.Call.Op {
@@ -374,7 +382,8 @@ func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *tes
 			for ref, want := range c.Expect {
 				got := stateOf(t, s, ids[ref])
 				if got.State != want.State || (want.SupersededBy != "" && got.SupersededBy != ids[want.SupersededBy]) ||
-					(want.Body != "" && got.Body != want.Body) || (want.Version != 0 && got.Version != want.Version) {
+					(want.Body != "" && got.Body != want.Body) || (want.Version != 0 && got.Version != want.Version) ||
+					(want.Pinned != nil && got.Pinned != *want.Pinned) {
 					t.Fatalf("%s: %+v, want %+v", ref, got, want)
 				}
 			}

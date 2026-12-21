@@ -96,6 +96,10 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.From == in.To {
 		return Link{}, false, i18n.Errorf("memory.err.link_self", ErrInvalid)
 	}
+	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다(명세 · orbit-mem 2판 10절).
+	if err := ScreenEntry([]string{in.Note}, nil); err != nil {
+		return Link{}, false, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Link{}, false, err

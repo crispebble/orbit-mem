@@ -116,15 +116,26 @@ func invisible(r rune) bool {
 }
 
 // ScreenEntry is the entry check every write of a memory goes through, whatever its path (명세 · orbit-mem 2판
-// 10절 「남는 입구 검사, 모든 쓰기 경로 공통」): a save, an update, the cleanup agent's report and the internal
-// writes all call it before anything is written. It refuses (a *RejectError, ErrRejected) text holding a secret,
-// an instruction aimed at the model or a threat pattern (threats), and any field holding an invisible character.
-// texts are the fields the memory keeps and shows (title, body, topic, tags, aliases); excerpts are its sources'
-// excerpts, checked for invisible characters only — an excerpt keeps the user's words as said and is stored
-// with its secrets masked (storedExcerpt). Raw logs, transcripts, progress and relative dates are a
-// conversation's matters and stay in Screen.
-func ScreenEntry(texts []string, excerpts []string) error {
-	for _, t := range append(slices.Clone(texts), excerpts...) {
+// 10절 「남는 입구 검사, 모든 쓰기 경로 공통」): a save, an update, a link note, a split part, the cleanup agent's
+// report and the internal writes all call it before anything is written. It refuses (a *RejectError,
+// ErrRejected) text holding a secret, an instruction aimed at the model or a threat pattern (threats), and any
+// field holding an invisible character. texts are the fields the memory keeps and shows (title, body, topic, tags,
+// aliases, a link note). srcs are the sources the write brings: every excerpt and ref is checked for invisible
+// characters; the excerpt of a source that is not the user's words (a file, a command, a page, a session) is
+// also checked for instructions and threats, as it is text from outside read back into the model later. The
+// user's own words (SourceQuote) are kept as said, so their excerpt is checked for invisible characters only, and
+// any secret in an excerpt is masked when it is stored (storedExcerpt). Raw logs, transcripts, progress and
+// relative dates are a conversation's matters and stay in Screen.
+func ScreenEntry(texts []string, srcs []Source) error {
+	var outside []string
+	all := slices.Clone(texts)
+	for _, src := range srcs {
+		all = append(all, src.Excerpt, src.Ref)
+		if src.Kind != SourceQuote {
+			outside = append(outside, src.Excerpt)
+		}
+	}
+	for _, t := range all {
 		if strings.ContainsFunc(t, invisible) {
 			return &RejectError{Reason: RejectInvisible}
 		}
@@ -133,14 +144,16 @@ func ScreenEntry(texts []string, excerpts []string) error {
 	if MaskSecrets(text) != text {
 		return &RejectError{Reason: RejectSecret}
 	}
-	for _, re := range instructions {
-		if re.MatchString(text) {
-			return &RejectError{Reason: RejectInstruction}
+	for _, t := range append([]string{text}, outside...) {
+		for _, re := range instructions {
+			if re.MatchString(t) {
+				return &RejectError{Reason: RejectInstruction}
+			}
 		}
-	}
-	for _, re := range threats {
-		if re.MatchString(text) {
-			return &RejectError{Reason: RejectThreat}
+		for _, re := range threats {
+			if re.MatchString(t) {
+				return &RejectError{Reason: RejectThreat}
+			}
 		}
 	}
 	return nil
@@ -149,12 +162,12 @@ func ScreenEntry(texts []string, excerpts []string) error {
 // screenEntry is ScreenEntry for a save's fields and sources.
 func (in *SaveInput) screenEntry() error {
 	texts := append([]string{in.Title, in.Body, in.Topic}, in.Tags...)
-	excerpts := []string{in.Source.Excerpt, in.Source.Ref}
-	for _, src := range in.Extra {
-		excerpts = append(excerpts, src.Excerpt, src.Ref)
-	}
-	return ScreenEntry(append(texts, in.Aliases...), excerpts)
+	return ScreenEntry(append(texts, in.Aliases...), append([]Source{in.Source}, in.Extra...))
 }
+
+// ScreenSave is the entry check of a save (ScreenEntry on its fields and sources), for a caller that wants to know
+// before it saves, such as an import that skips what the check refuses instead of stopping.
+func ScreenSave(in SaveInput) error { return in.screenEntry() }
 
 // Screen checks a memory a host's AI saves during a conversation and rewrites
 // the relative time in its title and body to absolute dates. Only time counted

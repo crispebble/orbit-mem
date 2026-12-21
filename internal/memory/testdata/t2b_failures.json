@@ -5,32 +5,227 @@
       "name": "acme-doc-location",
       "why": "사용자 말 출처의 문서 위치 규칙을 AI가 memory_update 본문으로 고친다. 0.22는 사용자 말과 확인을 요구해 한 번에 고치지 못했다.",
       "setup": [
-        {"ref": "old", "kind": "rule", "scope": "product:acme", "topic": "acme/doc-location",
-         "title": "Acme 문서는 팀 Atlas 공간에 둔다",
-         "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
-         "source": {"kind": "quote", "excerpt": "웨이비자 문서는 팀 공간에 써 줘"}}
+        {
+          "ref": "old",
+          "kind": "rule",
+          "scope": "product:acme",
+          "topic": "acme/doc-location",
+          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "source": {
+            "kind": "quote",
+            "excerpt": "웨이비자 문서는 팀 공간에 써 줘"
+          }
+        }
       ],
-      "call": {"op": "update", "target": "old", "actor": "ai",
-               "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."},
-      "expect": {"old": {"state": "current", "version": 2,
-                         "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."}}
+      "call": {
+        "op": "update",
+        "target": "old",
+        "actor": "ai",
+        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+      },
+      "expect": {
+        "old": {
+          "state": "current",
+          "version": 2,
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+        }
+      }
     },
     {
       "name": "orbit-code-hold-superseded",
       "why": "「Orbit Code 개발 보류」 결정(appliesTo user, topic agents-env/direction, 사용자 말)을 다른 주제·범위의 새 결정이 supersedes로 직접 지목해 대체한다. 0.22는 사용자 말 결정을 AI가 대체하지 못해 어긋남으로 남겼다.",
       "setup": [
-        {"ref": "old", "kind": "decision", "scope": "global", "topic": "agents-env/direction",
-         "title": "Orbit Code 개발 보류",
-         "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
-         "source": {"kind": "quote", "excerpt": "오빗 코드는 일단 보류하자"}}
+        {
+          "ref": "old",
+          "kind": "decision",
+          "scope": "global",
+          "topic": "agents-env/direction",
+          "title": "Orbit Code 개발 보류",
+          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "source": {
+            "kind": "quote",
+            "excerpt": "오빗 코드는 일단 보류하자"
+          }
+        }
       ],
-      "call": {"op": "save", "actor": "ai", "kind": "decision", "scope": "product:orbit-code", "topic": "orbit-code/direction",
-               "title": "Orbit Code 개발 재개",
-               "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
-               "supersedes": ["old"],
-               "source": {"kind": "quote", "excerpt": "오빗 코드 다시 만들자"}},
-      "expect": {"old": {"state": "superseded", "supersededBy": "new"},
-                 "new": {"state": "current"}}
+      "call": {
+        "op": "save",
+        "actor": "ai",
+        "kind": "decision",
+        "scope": "product:orbit-code",
+        "topic": "orbit-code/direction",
+        "title": "Orbit Code 개발 재개",
+        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "supersedes": [
+          "old"
+        ],
+        "source": {
+          "kind": "quote",
+          "excerpt": "오빗 코드 다시 만들자"
+        }
+      },
+      "expect": {
+        "old": {
+          "state": "superseded",
+          "supersededBy": "new"
+        },
+        "new": {
+          "state": "current"
+        }
+      }
+    },
+    {
+      "name": "acme-doc-location-session",
+      "why": "같은 사례에서 옛 기억과 새 호출의 출처가 사용자 말이 아니라 대화(session)인 변형.",
+      "setup": [
+        {
+          "ref": "old",
+          "kind": "rule",
+          "scope": "product:acme",
+          "topic": "acme/doc-location",
+          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "source": {
+            "kind": "session",
+            "ref": "claude:s-1"
+          }
+        }
+      ],
+      "call": {
+        "op": "update",
+        "target": "old",
+        "actor": "ai",
+        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+      },
+      "expect": {
+        "old": {
+          "state": "current",
+          "version": 2,
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+        }
+      }
+    },
+    {
+      "name": "acme-doc-location-pinned",
+      "why": "같은 사례에서 옛 기억이 상시 핵심에 pin된 변형. 고침은 pin을 두고, 대체는 새 쪽이 pin을 잇는다. pin이 판 하나를 쓰므로 고친 뒤 판은 3이다.",
+      "setup": [
+        {
+          "ref": "old",
+          "kind": "rule",
+          "scope": "product:acme",
+          "topic": "acme/doc-location",
+          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "source": {
+            "kind": "quote",
+            "excerpt": "웨이비자 문서는 팀 공간에 써 줘"
+          },
+          "pin": true
+        }
+      ],
+      "call": {
+        "op": "update",
+        "target": "old",
+        "actor": "ai",
+        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+      },
+      "expect": {
+        "old": {
+          "state": "current",
+          "version": 3,
+          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다.",
+          "pinned": true
+        }
+      }
+    },
+    {
+      "name": "orbit-code-hold-superseded-session",
+      "why": "같은 사례에서 옛 기억과 새 호출의 출처가 사용자 말이 아니라 대화(session)인 변형.",
+      "setup": [
+        {
+          "ref": "old",
+          "kind": "decision",
+          "scope": "global",
+          "topic": "agents-env/direction",
+          "title": "Orbit Code 개발 보류",
+          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "source": {
+            "kind": "session",
+            "ref": "claude:s-1"
+          }
+        }
+      ],
+      "call": {
+        "op": "save",
+        "actor": "ai",
+        "kind": "decision",
+        "scope": "product:orbit-code",
+        "topic": "orbit-code/direction",
+        "title": "Orbit Code 개발 재개",
+        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "supersedes": [
+          "old"
+        ],
+        "source": {
+          "kind": "session",
+          "ref": "claude:s-2"
+        }
+      },
+      "expect": {
+        "old": {
+          "state": "superseded",
+          "supersededBy": "new"
+        },
+        "new": {
+          "state": "current"
+        }
+      }
+    },
+    {
+      "name": "orbit-code-hold-superseded-pinned",
+      "why": "같은 사례에서 옛 기억이 상시 핵심에 pin된 변형. 고침은 pin을 두고, 대체는 새 쪽이 pin을 잇는다.",
+      "setup": [
+        {
+          "ref": "old",
+          "kind": "decision",
+          "scope": "global",
+          "topic": "agents-env/direction",
+          "title": "Orbit Code 개발 보류",
+          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "source": {
+            "kind": "quote",
+            "excerpt": "오빗 코드는 일단 보류하자"
+          },
+          "pin": true
+        }
+      ],
+      "call": {
+        "op": "save",
+        "actor": "ai",
+        "kind": "decision",
+        "scope": "product:orbit-code",
+        "topic": "orbit-code/direction",
+        "title": "Orbit Code 개발 재개",
+        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "supersedes": [
+          "old"
+        ],
+        "source": {
+          "kind": "quote",
+          "excerpt": "오빗 코드 다시 만들자"
+        }
+      },
+      "expect": {
+        "old": {
+          "state": "superseded",
+          "supersededBy": "new"
+        },
+        "new": {
+          "state": "current",
+          "pinned": true
+        }
+      }
     }
   ]
 }

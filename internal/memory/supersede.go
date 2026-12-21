@@ -33,10 +33,8 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, now int64) (Save
 	if len(targets) == 0 {
 		return rep, nil
 	}
-	newTrust, err := memoryTrustTx(tx, m.ID)
-	if err != nil {
-		return rep, err
-	}
+	// 이번 저장의 믿음 등급으로 판단한다: 같은 제목 경로의 m은 예전 출처를 가진 기억이라 그 등급은 이번 저장의 것이 아니다.
+	newTrust := in.saveTrust()
 	if in.Who.quote() != "" { // 함께 준 사용자 말은 사용자 말 출처처럼 믿는다(owner)
 		newTrust = TrustOwner
 	}

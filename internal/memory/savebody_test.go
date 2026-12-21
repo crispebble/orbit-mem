@@ -28,7 +28,8 @@ func TestSave_같은_제목_다른_칸은_FieldsKept로_알린다(t *testing.T) 
 	}
 
 	diff := base
-	diff.Tags, diff.Topic, diff.Tools, diff.Retention, diff.ReviewAfterDays, diff.Source.Ref = []string{"다른"}, "다른 주제", []string{"Edit"}, RetentionVolatile, 60, "s-4"
+	// 휘발로 바꾼 저장은 같은 제목이어도 다른 기억이라(휘발은 얹힌다) 보존 등급 칸은 normal로 본다.
+	diff.Tags, diff.Topic, diff.Tools, diff.Retention, diff.ReviewAfterDays, diff.Source.Ref = []string{"다른"}, "다른 주제", []string{"Edit"}, "normal", 60, "s-4"
 	_, rep, err = s.SaveWith(diff)
 	if err != nil {
 		t.Fatal(err)

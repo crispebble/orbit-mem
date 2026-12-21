@@ -982,9 +982,7 @@ func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) 
 		}
 	}
 	out := SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, Superseded: rep.Superseded, Conflicts: rep.Conflicts}}
-	if rep.Unpinned != "" {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("상시 핵심에서 빠짐: 대체한 %s는 핵심이었으나 새 판이 한도를 넘어 핵심에 들지 못했습니다. 핵심을 줄이고 memory_update action=pin으로 승격하세요", rep.Unpinned))
-	}
+	out.Warnings = append(out.Warnings, unpinnedWarning(rep.Unpinned)...)
 	if si.Replaces != "" && rep.Replayed == nil && !slices.Contains(rep.Superseded, si.Replaces) {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.not_replaced", si.Replaces))
 	}
@@ -995,6 +993,15 @@ func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) 
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}
 	return out, nil
+}
+
+// unpinnedWarning is the warning for a pinned memory a save or an update put out of its place whose core place
+// the new value could not take (past the limit); none when id is empty.
+func unpinnedWarning(id string) []string {
+	if id == "" {
+		return nil
+	}
+	return []string{fmt.Sprintf("상시 핵심에서 빠짐: 대체한 %s는 핵심이었으나 새 판이 한도를 넘어 핵심에 들지 못했습니다. 핵심을 줄이고 memory_update action=pin으로 승격하세요", id)}
 }
 
 // saveAsUpdate applies resolve update:<id>: the memory id takes the title, body, tags, topic, tools and aliases of
@@ -1037,12 +1044,12 @@ func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveO
 	if err := h.checkClaim(cur.Kind, body); err != nil {
 		return SaveOut{}, err
 	}
-	m, replay, err := h.s.UpdateWith(u)
+	m, urep, err := h.s.UpdateWith(u)
 	if err != nil {
 		return SaveOut{}, err
 	}
-	var warns []string
-	if replay == nil && in.Pin && !m.Pinned { // 고침은 이미 적용·기록됐다: 승격하지 못한 것은 오류가 아니라 알림이다
+	warns := unpinnedWarning(urep.Unpinned)
+	if urep.Replayed == nil && in.Pin && !m.Pinned { // 고침은 이미 적용·기록됐다: 승격하지 못한 것은 오류가 아니라 알림이다
 		if _, err := h.s.Pin(id, who); err != nil {
 			warns = append(warns, i18n.T("memory.save.not_pinned", id, err))
 		}
@@ -1222,7 +1229,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if state != "" {
 			u.State = &state
 		}
-		m, err = h.s.Update(u)
+		var urep memory.UpdateReport
+		m, urep, err = h.s.UpdateWith(u)
+		warns = append(warns, unpinnedWarning(urep.Unpinned)...)
 	case "reviewed":
 		m, err = h.s.Reviewed(in.ID, who)
 	case "pin":

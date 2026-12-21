@@ -221,6 +221,18 @@ func checkParts(mem Memory, parts []PlanPart) string {
 		}
 		seen[t] = true
 	}
+	// 조각의 제목·주제는 늘 새 글이라 기억과 같은 입구 검사를 거친다(명세 10절). 본문은 원래 본문을 자른 것이면 이미 저장된
+	// 글이라 다시 보지 않고(isCut), AI가 다시 쓴 것이면 본다.
+	cut := isCut(mem.Body, parts)
+	for i, p := range parts {
+		texts := []string{p.Title, p.Topic}
+		if !cut {
+			texts = append(texts, p.Body)
+		}
+		if err := ScreenEntry(texts, nil); err != nil {
+			return fmt.Sprintf("split: part %d is refused by the entry check: %v", i+1, err)
+		}
+	}
 	return ""
 }
 

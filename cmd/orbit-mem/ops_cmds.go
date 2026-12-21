@@ -88,6 +88,9 @@ func cmdMigrate(a *app, args []string) error {
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.migrate.by_state_kind", counts(rep.ByState), counts(rep.ByKind)))
 	fmt.Fprintln(a.stdout, i18n.T("cli.migrate.sources", rep.Sources, rep.FilesSame, rep.FilesChanged, rep.FilesUnknown, rep.ToJudge, rep.Absorbed))
+	for _, r := range rep.Rejected {
+		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.rejected", r.ID, r.Title, r.Reason))
+	}
 	return nil
 }
 

@@ -128,10 +128,10 @@ func TestUpdate_출처를_붙이지_못하면_고침도_되돌린다(t *testing.
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		got, replay, err := s.UpdateWith(UpdateInput{ID: m.ID, Title: &title, Who: Who{Actor: ActorAI}, Idem: idem,
+		got, urep, err := s.UpdateWith(UpdateInput{ID: m.ID, Title: &title, Who: Who{Actor: ActorAI}, Idem: idem,
 			Sources: []Source{{Kind: SourceFile, Ref: "/tmp/runbook.md"}}})
-		if err != nil || (replay != nil) != (i == 1) || got.Version != m.Version+1 || len(got.Sources) != 2 {
-			t.Fatalf("try %d: %+v replay %v %v", i, got, replay, err)
+		if err != nil || (urep.Replayed != nil) != (i == 1) || got.Version != m.Version+1 || len(got.Sources) != 2 {
+			t.Fatalf("try %d: %+v replay %v %v", i, got, urep.Replayed, err)
 		}
 	}
 }

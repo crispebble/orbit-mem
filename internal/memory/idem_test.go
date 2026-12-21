@@ -169,15 +169,15 @@ func TestIdem_update는_한_번만_적용하고_사용자_말_기억도_고친�
 	m := saveDoc(t, s, "고칠 기억", "옛 본문", "")
 	body := "새 본문"
 	idem := &Idem{Key: "k1", Hash: "h1"}
-	got, replay, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, ExpectedVersion: m.Version, Who: ai, Idem: idem})
-	if err != nil || got.Body != body || replay != nil {
-		t.Fatalf("update %+v %+v %v", got, replay, err)
+	got, urep, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, ExpectedVersion: m.Version, Who: ai, Idem: idem})
+	if err != nil || got.Body != body || urep.Replayed != nil {
+		t.Fatalf("update %+v %+v %v", got, urep.Replayed, err)
 	}
 	versions := versionsOf(t, s, m.ID)
 	// 다시 오면 판본 확인(ExpectedVersion은 이제 낡음)보다 먼저 기록을 보고 지금 기억을 돌려준다.
-	got, replay, err = s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, ExpectedVersion: m.Version, Who: ai, Idem: idem})
-	if err != nil || got.Version != m.Version+1 || replay == nil || replay.Action != ApplyUpdate || versionsOf(t, s, m.ID) != versions {
-		t.Fatalf("replay %+v %+v %v", got, replay, err)
+	got, urep, err = s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, ExpectedVersion: m.Version, Who: ai, Idem: idem})
+	if err != nil || got.Version != m.Version+1 || urep.Replayed == nil || urep.Replayed.Action != ApplyUpdate || versionsOf(t, s, m.ID) != versions {
+		t.Fatalf("replay %+v %+v %v", got, urep.Replayed, err)
 	}
 	if r, ok := saveRequestOf(t, s, "k1"); !ok || r.MemoryID != m.ID || r.Action != ApplyUpdate {
 		t.Fatalf("record %+v", r)
@@ -192,8 +192,8 @@ func TestIdem_update는_한_번만_적용하고_사용자_말_기억도_고친�
 	if got, _, err := s.UpdateWith(k2); err != nil || got.Body != body {
 		t.Fatalf("update of the user's words %+v %v", got, err)
 	}
-	if _, replay, err := s.UpdateWith(k2); err != nil || replay == nil {
-		t.Fatalf("replay of the user's words %+v %v", replay, err)
+	if _, urep, err := s.UpdateWith(k2); err != nil || urep.Replayed == nil {
+		t.Fatalf("replay of the user's words %+v %v", urep.Replayed, err)
 	}
 }
 
