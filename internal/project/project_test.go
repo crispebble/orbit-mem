@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestNormalizeRemote_주소_모양이_달라도_같은_키(t *testing.T) {
@@ -22,6 +24,7 @@ func TestNormalizeRemote_주소_모양이_달라도_같은_키(t *testing.T) {
 }
 
 func TestResolve_원격이_없으면_저장소_최상위_경로(t *testing.T) {
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}
@@ -41,6 +44,7 @@ func TestResolve_원격이_없으면_저장소_최상위_경로(t *testing.T) {
 }
 
 func TestResolve_git이_아니면_경로(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	p := Resolve(dir)
 	if p.Scope == "" || p.Label == "" {
@@ -53,6 +57,7 @@ func TestResolve_git이_아니면_경로(t *testing.T) {
 
 // S3-R4(명세 2.2b): 원격이 없는 저장소의 worktree는 주 저장소 경로를 키로 쓰고, 세션 폴더와 git·임시 여부를 안다.
 func TestResolve_원격_없는_worktree는_주_저장소_키를_쓴다(t *testing.T) {
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}
@@ -105,6 +110,7 @@ func TestIsTemp_임시_폴더(t *testing.T) {
 
 // 검토 지적(2026-11-04): 주 저장소 경로는 연결된 worktree일 때만 쓴다. 서브모듈은 그 checkout 최상위가 키다.
 func TestResolve_서브모듈은_checkout_최상위가_키다(t *testing.T) {
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}
@@ -131,6 +137,7 @@ func TestResolve_서브모듈은_checkout_최상위가_키다(t *testing.T) {
 
 // 홈 자체가 저장소(dotfiles)면 홈 아래 폴더는 git 밖 폴더로 본다(S3-R1 ④).
 func TestResolve_홈_저장소_아래는_폴더다(t *testing.T) {
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}

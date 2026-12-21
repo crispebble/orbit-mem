@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 런처 시험은 launchd로 뜬 앱처럼 PATH가 /usr/bin:/bin뿐인 환경(env -i)에서 생성된 명령을 /bin/sh로 돌린다.
@@ -41,6 +43,7 @@ func fakeBin(t *testing.T, dir, who string) {
 
 func (e launcherEnv) run(t *testing.T, shArgs ...string) (stdout, stderr string, code int) {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	path := "/usr/bin:/bin"
 	if e.pathD != "" {
 		path = e.pathD + ":" + path

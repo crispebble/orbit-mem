@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // E-1·E-2(명세 · orbit-mem 기억 정확성과 회상 품질 개선): AI가 배운 것은 서로 다른 세션에서, 다른 날 다시 나왔을 때만
@@ -199,6 +201,7 @@ func TestEvidence_들여온_후보의_날은_legacy_세션_하나로_센다(t *t
 // 두 연결이 같은 제목을 동시에 여러 날 저장한다. 한 세션의 하위 에이전트 둘이면 끝까지 확정되지 않고, 세션이 다르면
 // 확정되며 확정 원장 줄은 하나다(다시 나온 줄은 하나도 잃지 않는다).
 func TestEvidence_두_연결이_동시에_저장해도_같은_세션이면_확정되지_않고_확정은_한_번이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for _, c := range []struct {
 		name     string
 		sessions [2]string

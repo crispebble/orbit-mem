@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/hostpath"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 재생의 세션 상태(Task 01b): 실행은 사본에 남아 있던 세션 상태를 실행 전에 한 번 비우고, 재생이 스스로 만든 묶음·표시는
@@ -25,6 +26,7 @@ type history struct {
 
 func newHistory(t *testing.T, src string) *history {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(src)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +74,7 @@ func (h *history) close() { h.s.Close() }
 // replay runs the host path over the cases on a copy of src.
 func replay(t *testing.T, src string, set *bench.Set) *bench.Report {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	p, err := bench.Prepare(set, src)
 	if err != nil {
 		t.Fatal(err)

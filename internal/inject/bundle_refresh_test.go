@@ -14,6 +14,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // pinned saves a user's rule in the global core: the session bundle (recall auto) holds the core.
@@ -234,6 +235,7 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 // 두 훅(다른 연결)이 같은 세션을 같은 때 다시 시작한다. 둘 다 묶음을 다시 만들지만 저장은 한쪽만 되고, 둘이 돌려준 글과
 // 저장된 글이 같으며 시작 시각과 표시는 하나다. 경합을 실제로 일으키려고 여러 세션에서 되풀이한다.
 func TestSessionBundle_동시에_두_번_다시_만들어도_결과가_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "m.db")
 	clock := time.Date(2026, 10, 27, 9, 0, 0, 0, time.Local)
 	now := func() time.Time { return clock }

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 사용자 발언 기록과 사용자 말 대조(명세 S-4). 발언과 발췌는 모두 지어낸 중립 문구다.
@@ -77,6 +79,7 @@ func dumpRows(t *testing.T, s *Store) string {
 }
 
 func TestRecordUtterance_원문은_남기지_않고_조각_해시만_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "memory.db")
 	s, err := Open(path)
@@ -250,6 +253,7 @@ func TestMatchQuote_고정_묶음을_조각_크기와_문턱이_가른다(t *tes
 // 같은 DB 파일을 따로 연 네 연결이 동시에 처음 발언을 기록해도 솔트는 하나로 정해진다: 네 연결이 읽는 솔트가 같고,
 // 어느 연결이 남긴 발언이든 한 연결에서 대조된다.
 func TestRecordUtterance_여러_연결이_동시에_처음_기록해도_솔트는_하나다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 4 {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 저장 전 판정(설계 6.1, T-26). SaveCheck는 같은 제목 → 같은 주제 → 같은 scope의 비슷한 기억 순으로 보고,
@@ -176,6 +178,7 @@ func TestSaveCheck_요약은_200룬_이하_한_줄이고_주제를_싣는다(t *
 }
 
 func TestSaveCheck_판정은_읽기만_한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {

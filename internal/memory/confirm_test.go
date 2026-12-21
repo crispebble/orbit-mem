@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const confirmSession = "sess-1"
@@ -365,6 +367,7 @@ func TestConfirm_건너뛰면_대기만_닫힌다(t *testing.T) {
 
 // 한 번 쓴 확인은 다시 쓰이지 않는다: 여러 연결이 같은 확인으로 동시에 저장해도 원장의 확인 대체는 한 줄이다.
 func TestConfirm_같은_확인으로_동시에_저장해도_대체는_한_번이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "m.db")
 	open := func() *Store {
 		s, err := Open(path)

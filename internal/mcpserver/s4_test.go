@@ -10,6 +10,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestS4_적용_대상_옮기기는_원장에_남고_되돌리면_핵심도_돌아온다(t *testing.T) {
@@ -94,6 +95,7 @@ func mustLedger(t *testing.T, s *memory.Store) []memory.LedgerEntry {
 
 // S4 검토 A10(b): MCP 감사 목록의 「A — B」 검사도 설정의 제품 지도를 쓴다.
 func TestS4_MCP_감사의_두_주제_검사는_제품_지도를_쓴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

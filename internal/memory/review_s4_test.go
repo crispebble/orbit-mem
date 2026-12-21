@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 type planOutcome struct{ id, action, skip string }
@@ -287,6 +289,7 @@ func TestReviewA7_옮기기는_지저분한_태그와_긴_제목을_건드리지
 }
 
 func TestOldShape_summary_열이_없는_DB를_열면_열을_더하고_옛_꼴_INSERT도_된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "m.db")
 	s, err := Open(path)
 	if err != nil {

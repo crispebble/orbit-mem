@@ -14,6 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 var testHome string
@@ -49,6 +50,7 @@ func open(t *testing.T) fixture { return openWith(t, nil) }
 
 func openWith(t *testing.T, overrides map[string]string) fixture {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	set, err := bench.Parse([]byte(setJSON))
 	if err != nil {
@@ -105,6 +107,7 @@ func TestStart와_Subagent와_Tool은_오류없이_Shown을_낸다(t *testing.T)
 // 같은 세션의 재개 시작은 묶음 안 기억이 그 사이 낡았으면 묶음을 다시 만든다(명세 F-1, inject.SessionBundleWith). 0.19.0은
 // 얼린 묶음을 그대로 다시 줘서 그 기억이 그 호출의 Dead로 나왔다. 이제 재개·새 세션·압축 뒤 시작 모두 Dead가 없다.
 func TestHostpath_재개_시작은_낡은_기억을_뺀_묶음을_내고_Dead가_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	f := open(t)
 	// 세션 묶음(recall auto)에는 상시 핵심만 든다: 사용자 범위의 확정 기억 하나를 올려 둔다.
 	core := f.p.IDOf("deploy")
@@ -165,6 +168,7 @@ func TestHostpath_재개_시작은_낡은_기억을_뺀_묶음을_내고_Dead가
 // 묶음에 든 기억을 지우면, 재개 시작은 그 기억을 뺀 묶음을 다시 만든다. 0.19.0은 사본에 없는 그 id를 까닭 gone의 Dead로
 // 냈다. 사본에 없는 id를 gone으로 세는 것은 TestDead_사본에_없는_id는_까닭_gone이다가 지킨다.
 func TestHostpath_지운_기억이_든_묶음은_재개_시작에서_빠지고_Dead가_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	f := open(t)
 	core := f.p.IDOf("deploy")
 	st, err := memory.Open(f.db)
@@ -290,6 +294,7 @@ func TestSimilar는_덮어쓴_saveSimilarMin과_saveNearMin을_따른다(t *test
 }
 
 func TestOptions의_덮어쓰기는_설정_검사를_따른다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for _, tc := range []struct{ key, val string }{{"nope", "1"}, {"saveSimilarMin", "2"}, {"saveSimilarMin", "abc"}, {"recallChars", "5"}} {
 		if err := hostpath.CheckSet(map[string]string{tc.key: tc.val}); err == nil {
 			t.Errorf("%s=%s was accepted", tc.key, tc.val)
@@ -309,6 +314,7 @@ func TestOptions의_덮어쓰기는_설정_검사를_따른다(t *testing.T) {
 
 // 위임 묶음에서 상시 핵심(A층)의 기억은 핵심 제목 줄 몫(Lead)으로 가른다.
 func TestSubagent는_상시_핵심을_Lead로_가른다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	set, err := bench.Parse([]byte(`{"about":"t","now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","seed":"s",
 	 "memories":[{"key":"core","kind":"rule","scope":"global","quote":true,"pinned":true,"title":"존댓말로 답한다","topic":"말투","ageDays":9},
@@ -401,6 +407,7 @@ func mustSet(t *testing.T) *bench.Set {
 // 어댑터 대조: 호스트 계약 경로(Request)는 지금 inject를 직접 부른 것과 같은 id를 낸다(host는 그 위의 얇은 층이다).
 // 옛 판(87ab0fb)과 같음은 보지 않는다: 옛 회상은 baseline-legacy.json의 엄격 비교가 지킨다.
 func TestRequest가_inject를_직접_부른_것과_같은_id를_낸다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	f := open(t)
 	const prompt = "pnpm으로 설치해 줘"
 	got, err := f.env.Recaller.Request("s-same", "/bench/app", prompt)
@@ -446,6 +453,7 @@ func TestRequest는_사람이_아닌_글을_회상하지_않는다(t *testing.T)
 // 재생의 도구 사례는 사례의 input을 계약의 toolInput으로 넘긴다(명세 T-1·T-4). --set으로 켠 도구 입력 문이 그 글로 판정해, 후보
 // 교훈은 관련 없는 명령에서 빠지고 관련 있는 명령에서 든다. 기본은 켠 상태이고, 끄면 지금처럼 도구 이름만으로 든다.
 func TestTool은_사례_입력을_toolInput으로_넘기고_set의_도구_입력_문을_따른다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	const toolSet = `{"about":"t","now":"2026-11-03T09:00:00+09:00","cwd":"/bench/app","seed":"s",
 "memories":[{"key":"lock","kind":"lesson","scope":"global","title":"pnpm install은 lock 파일을 고친다","body":"설치 뒤 pnpm-lock.yaml 변경을 확인한다","tools":["Bash"],"ageDays":1}],
 "cases":[{"id":"c1","origin":"user","kind":"request","prompt":"설치","expect":[]}]}`

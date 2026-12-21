@@ -9,10 +9,12 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/activity"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // host 계약 v1(ORBIT-23 a3, T-25): 호스트가 CLI로 부르는 도구에 activity_find가 든다. 이름은 orbit-mem 이름뿐이다.
 func TestHostTools_activity_find를_받고_다른_이름은_받지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	want := []string{"memory_find", "memory_get", "memory_save", "memory_update", "activity_find"}
 	if !slices.Equal(HostTools, want) {
 		t.Fatalf("HostTools = %v", HostTools)
@@ -29,6 +31,7 @@ func TestHostTools_activity_find를_받고_다른_이름은_받지_않는다(t *
 
 // activity_find도 다른 도구처럼 그 호스트·세션의 tool.activity_find 사건을 남긴다(결과 수와 세션 id).
 func TestCall_activity_find는_활동을_찾고_사건을_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

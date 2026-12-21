@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 type rec map[string]any
 
 func legacyDB(t *testing.T, records []rec, observations []rec) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "knowledge-auto.sqlite")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {

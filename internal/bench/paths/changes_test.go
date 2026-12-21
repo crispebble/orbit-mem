@@ -6,6 +6,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const changing = `{"now":"2026-11-01T00:00:00Z","cwd":"/bench/app","seed":"s",
@@ -16,6 +17,7 @@ const changing = `{"now":"2026-11-01T00:00:00Z","cwd":"/bench/app","seed":"s",
 
 // 옛 회상도 사례의 changes를 사본에 적용한다. 건너뛰면 낡은 기억이 그대로 나와 그 사례가 「틀림」으로 굳는다.
 func TestLegacy는_사례의_changes를_사본에_적용한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ORBIT_HOME", t.TempDir())
 	set, err := bench.Parse([]byte(changing))

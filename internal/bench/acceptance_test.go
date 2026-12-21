@@ -5,6 +5,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 수용 기준을 판정 전용 묶음(holdout_set.json)의 한 번 판정으로 단언한다(계획 1-6 b6 2차). 판정은 d62c9ea의 규칙·기본값으로
@@ -22,6 +23,7 @@ import (
 
 // L-5: 정답이 없는 요청(사람 아닌 글 포함)에 아무것도 넣지 않는 비율 ≥90%.
 func TestHoldoutAcceptance_L5_넣지_않음은_90퍼센트_이상이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Read(holdoutSet)
 	if err != nil {

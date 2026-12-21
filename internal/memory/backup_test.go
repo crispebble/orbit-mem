@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func saveFact(t *testing.T, s *Store, title string) {
@@ -22,6 +23,7 @@ func saveFact(t *testing.T, s *Store, title string) {
 
 func titles(t *testing.T, path string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +45,7 @@ func titles(t *testing.T, path string) string {
 
 func userVersion(t *testing.T, path string) int {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +161,7 @@ func mustList(t *testing.T, dir string) []backup.Copy {
 
 // 훅·회고·사람이 같은 순간에 불러도 사본은 하나만 만들고 깨지지 않는다(잠금).
 func TestDailyBackup_동시에_불러도_사본은_하나만_만든다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	dir := filepath.Join(home, "backups")
@@ -233,6 +237,7 @@ func TestDailyBackup_동시에_불러도_사본은_하나만_만든다(t *testin
 // user_version 3 and no audit tables.
 func oldSchema(t *testing.T, path string, titlesToKeep ...string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +281,7 @@ func TestOpen_스키마를_바꾸기_전에_사본을_남긴다(t *testing.T) {
 }
 
 func TestOpen_열이_빠진_옛_DB도_스키마_이전으로_본다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	s, err := Open(path)
@@ -297,6 +303,7 @@ func TestOpen_열이_빠진_옛_DB도_스키마_이전으로_본다(t *testing.T
 }
 
 func TestOpen_새_DB나_최신_스키마면_사본을_만들지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	for i := 0; i < 3; i++ {
@@ -329,6 +336,7 @@ func TestOpen_사본을_못_만들면_스키마를_바꾸지_않는다(t *testin
 // --- 복구 ---
 
 func TestRestore_바꾸기_전_DB를_남기고_사본으로_바꾼다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	dir := filepath.Join(home, "backups")
@@ -373,6 +381,7 @@ func TestRestore_바꾸기_전_DB를_남기고_사본으로_바꾼다(t *testing
 }
 
 func TestRestore_깨진_사본이면_바꾸지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	dir := filepath.Join(home, "backups")
@@ -408,6 +417,7 @@ func TestRestore_깨진_사본이면_바꾸지_않는다(t *testing.T) {
 }
 
 func TestRestore_기억_DB가_아닌_파일은_받지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	s, err := Open(filepath.Join(home, "memory.db"))
 	if err != nil {
@@ -447,6 +457,7 @@ func TestCopyInfo_사본의_기억_수와_스키마_판(t *testing.T) {
 
 // 이름을 정한 사본은 같은 초에 여러 번 찍어도(여러 프로세스가 함께 찍어도) 앞 사본을 덮지 않는다.
 func TestSnapshot_같은_초에_함께_찍어도_모두_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	dir := filepath.Join(home, "backups")

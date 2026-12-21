@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func eventData(t *testing.T, db *sql.DB, id int64) map[string]any {
@@ -41,6 +43,7 @@ func TestScrub_새_교정_사건의_data에는_인용도_해시도_없다(t *tes
 }
 
 func TestScrub_쓰기로_열면_옛_교정_사건의_quote만_지우고_두_번째_열기는_바꾸지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -152,6 +155,7 @@ func TestScrub_반복_교정_집계는_인용이_있든_없든_같다(t *testing
 }
 
 func TestScrub_data가_깨진_교정_사건이_있어도_쓰기_열기는_성공하고_그_줄은_그대로다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -182,6 +186,7 @@ func TestScrub_data가_깨진_교정_사건이_있어도_쓰기_열기는_성공
 }
 
 func TestScrub_OpenRead는_quote를_지우지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {

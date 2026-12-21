@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 훅 fail-open(설계 10.2, 15절 L-10, ORBIT-23 D5): 시간 초과·DB 잠금·판 불일치·옛 꼴 DB에서도 훅은 빈 문맥으로
@@ -58,6 +59,7 @@ const slack = time.Second
 // failHome is a home with a memory DB that gives every recall hook a context: a pinned user rule.
 func failHome(t *testing.T) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	h := home(t)
 	trackHost(t) // 시간 한도를 넘긴 op 고루틴이 끝난 뒤에 시험이 돌아온다
 	s, err := openStore()
@@ -100,6 +102,7 @@ func eachHook(t *testing.T, f func(t *testing.T, c hookCase, hostName string)) {
 
 func rawConn(t *testing.T, path string) *sql.DB {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path))
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +141,7 @@ func TestHook_시간_한도를_넘기면_빈_출력으로_성공한다(t *testin
 // connection reads, sqlite.org/wal.html §9), or a WAL write transaction (BEGIN IMMEDIATE: reads go on).
 func lock(t *testing.T, path, how string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db := rawConn(t, path)
 	conn, err := db.Conn(context.Background())
 	if err != nil {
@@ -240,6 +244,7 @@ func TestHook_옛_꼴_DB를_이전하지도_사본을_만들지도_않는다(t *
 // indexes), user_version and meta rows, and the files of the home (copies under backups/).
 func homeShape(t *testing.T, h string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(filepath.Join(h, "memory.db"))+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)

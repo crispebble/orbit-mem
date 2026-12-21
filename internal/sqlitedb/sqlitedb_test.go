@@ -8,11 +8,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 옛 판의 DB는 롤백 저널이다. WAL로 바꾸는 PRAGMA는 SQLite의 바쁨 대기를 거치지 않고 곧바로
 // SQLITE_BUSY를 내므로, 여러 프로세스(훅·MCP·회고)가 같은 순간 처음 열어도 모두 열려야 한다.
 func TestOpen_롤백_저널_DB를_여럿이_동시에_열어도_WAL로_열린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for round := 0; round < 30; round++ {
 		path := filepath.Join(t.TempDir(), "old.db")
 		old, _ := sql.Open("sqlite", "file:"+path)
@@ -43,6 +46,7 @@ func TestOpen_롤백_저널_DB를_여럿이_동시에_열어도_WAL로_열린다
 }
 
 func TestOpen_잠금이_바쁨_대기보다_길면_오류를_낸다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "old.db")
 	holder, _ := sql.Open("sqlite", "file:"+path)
 	defer holder.Close()
@@ -65,6 +69,7 @@ func TestOpen_잠금이_바쁨_대기보다_길면_오류를_낸다(t *testing.T
 }
 
 func TestOpen_한_연결과_요청한_PRAGMA를_쓴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	db, err := Open(filepath.Join(t.TempDir(), "sub", "new.db"), time.Second, "foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,7 @@ func TestOpen_한_연결과_요청한_PRAGMA를_쓴다(t *testing.T) {
 // tool leaves it, so a test sees whether opening it switched it to WAL.
 func rollbackDB(t *testing.T, path string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", FileURI(path))
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +100,7 @@ func rollbackDB(t *testing.T, path string) {
 
 func journalMode(t *testing.T, path string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", FileURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +116,7 @@ func journalMode(t *testing.T, path string) string {
 // walHolder opens path in WAL and holds its write lock (BEGIN IMMEDIATE) until the test ends.
 func walHolder(t *testing.T, path string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := Open(path, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +134,7 @@ func walHolder(t *testing.T, path string) {
 }
 
 func TestOpenWith_기본은_Open과_같이_폴더와_파일을_만들고_WAL로_연다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "sub", "new.db")
 	db, err := OpenWith(path, Options{Busy: time.Second, Pragmas: []string{"foreign_keys(1)"}})
 	if err != nil {
@@ -146,6 +155,7 @@ func TestOpenWith_기본은_Open과_같이_폴더와_파일을_만들고_WAL로_
 }
 
 func TestOpenWith_있는_파일만_여는_길은_파일이_없으면_만들지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for _, o := range []Options{{Busy: time.Second, Existing: true}, {Busy: time.Second, ReadOnly: true}} {
 		dir := filepath.Join(t.TempDir(), "sub")
 		path := filepath.Join(dir, "none.db")

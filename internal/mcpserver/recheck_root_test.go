@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 재확인 루트(명세 C-1·E-4): memory_save가 서버가 직접 읽는 파일은 세션 폴더가 속한 git 작업 트리의 최상위 아래뿐이다. 세션 폴더는
@@ -46,6 +47,7 @@ func newRootEnv(t *testing.T) rootEnv {
 
 func gitRun(t *testing.T, args ...string) {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	cmd := exec.Command("git", args...)
 	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -93,6 +95,7 @@ func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
 	old  memory.Memory
 } {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	type way = struct {
 		save saver
 		s    *memory.Store

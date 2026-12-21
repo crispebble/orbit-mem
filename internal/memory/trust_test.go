@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // untrustedLearns is what an AI saved from text it does not trust (a web page, a tool's output).
@@ -398,6 +399,7 @@ func TestTrust_믿을_수_없는_기억의_회상_표시(t *testing.T) {
 }
 
 func TestTrust_두_연결이_동시에_증거를_쌓고_확정을_시도해도_믿을_수_없는_기억은_후보로_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {

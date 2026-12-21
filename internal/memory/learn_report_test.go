@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // materialRun makes five sessions, takes the lock and the material. It gives the ticket and the sessions.
@@ -212,6 +214,7 @@ func TestLearnReport_표_하나당_50개를_넘는_항목은_거절한다(t *tes
 
 // 두 연결에서 같은 표로 한꺼번에 보내도 받은 항목은 50개를 넘지 않는다.
 func TestLearnReport_동시에_보내도_50개를_넘지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {
@@ -368,6 +371,7 @@ func TestLearnReport_거절되거나_도중에_멈춘_합침은_바꾸지_못한
 
 // 두 연결에서 같은 표로 합침을 한꺼번에 보내도 바뀐 기억은 50개를 넘지 않는다.
 func TestLearnReport_동시에_보내도_바꾸는_기억은_50개를_넘지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {
