@@ -326,4 +326,3 @@ func (s *Store) mapMoveOnly(in AutoInput) error {
 	}
 	return nil
 }
-

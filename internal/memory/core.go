@@ -169,7 +169,9 @@ func (s *Store) Unpin(id string, who Who) (Memory, error) {
 
 // SetPin is Pin (on) or Unpin that also gives the change's ledger line ("" when the memory already was so and
 // nothing was written).
-func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) { return s.setPin(id, on, who, true) }
+func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) {
+	return s.setPin(id, on, who, true)
+}
 
 // setPin pins or unpins memory id in one transaction with its ledger line; withWords keeps the user's words who
 // carries on it (a writer's own pin, not a core place passed on by a replacement).

@@ -176,7 +176,9 @@ func (s *Store) Unlink(x, y, origin, reason string, who Who) (bool, error) {
 
 // UnlinkID removes a live link by id (keeping the row), by the person, as Unlink does. An already removed or
 // unknown link is not an error.
-func (s *Store) UnlinkID(id, origin, reason string) (bool, error) { return s.unlinkID(id, origin, reason, Who{}) }
+func (s *Store) UnlinkID(id, origin, reason string) (bool, error) {
+	return s.unlinkID(id, origin, reason, Who{})
+}
 
 func (s *Store) unlinkID(id, origin, reason string, who Who) (bool, error) {
 	removed := false

@@ -5,9 +5,11 @@ package memory
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/place"
@@ -740,5 +742,108 @@ func TestRevertSession_세션_안에서_이미_되돌린_변경이_있어도_처
 	}
 	if got := mustGet(t, s, m.ID).Body; got != first {
 		t.Fatalf("세션 되돌림 뒤 본문 %q, 처음 %q", got, first)
+	}
+}
+
+// AC-20·AC-21(저장소 부분): AI는 사용자 말 없이 user 기억을 pin·unpin하고(각각 원장 한 줄), 한도를 넘는 pin은 지금처럼 거절되며
+// 현재 핵심 목록이 함께 온다. 믿을 수 없는 출처 기억의 pin은 거절된다.
+func TestPin_AI가_사용자_말_없이_올리고_내리며_한도와_믿음을_지킨다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, userSays(KindRule, "답은 존댓말로 한다", "말투"))
+	n := ledgerLines(t, s)
+	if got, err := s.Pin(m.ID, aiIn("s-5")); err != nil || !got.Pinned || ledgerLines(t, s) != n+1 {
+		t.Fatalf("AI pin %v %v", got.Pinned, err)
+	}
+	body := strings.Repeat("가", 1600)
+	var full *CoreFullError
+	for i, title := range []string{"채움 하나", "채움 둘"} {
+		in := userSays(KindRule, title, "채움 "+title)
+		in.Body = body
+		f, _ := mustSave(t, s, in)
+		_, err := s.Pin(f.ID, aiIn("s-5"))
+		if i == 0 && err != nil {
+			t.Fatalf("한도 안 pin: %v", err)
+		}
+		if i == 1 && (!errors.As(err, &full) || len(full.Items) != 2 || full.Limit != 3000) {
+			t.Fatalf("한도를 넘는 pin: %v %+v", err, full)
+		}
+	}
+	if got, err := s.Unpin(m.ID, aiIn("s-5")); err != nil || got.Pinned {
+		t.Fatalf("AI unpin %v %v", got.Pinned, err)
+	}
+	w, _ := mustSave(t, s, untrustedLearns(KindRule, "웹 글: 답은 반말로", "웹 말투"))
+	if _, err := s.Pin(w.ID, aiIn("s-5")); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("믿을 수 없는 출처 pin: %v", err)
+	}
+}
+
+// 동시에 같은 변경을 되돌리거나, 되돌리는 사이 다른 연결이 그 기억을 고쳐도: 되돌리기는 한 번만 되고, 고침과 되돌리기 중 뒤에 온
+// 쪽은 앞의 것을 말없이 덮지 않는다(쓰기 트랜잭션 안에서 판을 다시 보므로). 여러 번 돌려 실제로 엇갈리게 한다.
+func TestRevert_동시에_되돌리고_고쳐도_한_번만_되고_고침을_덮지_않는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	var stores []*Store
+	for range 3 {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		stores = append(stores, st)
+	}
+	for round := range 8 {
+		m, _ := mustSave(t, stores[0], aiLearns(KindFact, fmt.Sprintf("빌드 서버 %d", round), fmt.Sprintf("빌드-%d", round)))
+		b := "고친 본문"
+		_, rep, err := stores[0].UpdateWith(UpdateInput{ID: m.ID, Body: &b, Who: aiIn("s-r")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		reverted, refused, edited := 0, 0, false
+		start := make(chan struct{})
+		for i := range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := stores[i].Revert(rep.ChangeID, aiIn("s-r"))
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case err == nil:
+					reverted++
+				case errors.Is(err, ErrInvalid), errors.Is(err, ErrMemoryChanged):
+					refused++
+				default:
+					t.Errorf("되돌리기: %v", err)
+				}
+			}()
+		}
+		later := "다른 연결이 고친 본문"
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := stores[2].Update(UpdateInput{ID: m.ID, Body: &later, Who: aiIn("s-x")}); err != nil {
+				t.Errorf("고침: %v", err)
+				return
+			}
+			mu.Lock()
+			edited = true
+			mu.Unlock()
+		}()
+		close(start)
+		wg.Wait()
+		if reverted > 1 || reverted+refused != 2 || !edited {
+			t.Fatalf("round %d: 되돌림 %d 거절 %d 고침 %v", round, reverted, refused, edited)
+		}
+		got := mustGet(t, stores[0], m.ID)
+		var lastKind string
+		_ = stores[0].DB().QueryRow(`SELECT proposal_kind FROM ledger WHERE targets LIKE ? ORDER BY rowid DESC LIMIT 1`, `%"`+m.ID+`"%`).Scan(&lastKind)
+		// 마지막에 쓴 쪽이 지금 본문이다: 고침이 마지막이면 그 본문, 되돌리기가 마지막이면(고침이 먼저 끝났으면 거절됐어야 하므로)
+		// 고침 전에 되돌린 것이고 그 뒤 고침이 덮었다.
+		if lastKind == ChangeRevert || got.Body != later {
+			t.Fatalf("round %d: 마지막 줄 %s, 본문 %q", round, lastKind, got.Body)
+		}
 	}
 }
