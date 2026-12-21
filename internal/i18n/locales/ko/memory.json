@@ -25,6 +25,7 @@
   "memory.err.forget_automation": "자동화는 기억을 지우지 않습니다",
   "memory.err.forget_words": "AI는 기억을 영구 삭제하지 못합니다. 치우려면 memory_update로 낡음(stale)이나 숨김으로 바꾸세요. 영구 삭제는 사람이 터미널에서 orbit-mem forget으로 합니다",
   "memory.err.forgotten": "지운 기억입니다(DB에서 완전히 삭제됨)",
+  "memory.err.claim_too_long": "%w: 규칙·결정 본문은 %d자 이하입니다(지금 %d자). 한 기억에 주장 하나만 담는다: 주장마다 나눠 저장하고, 긴 경위는 문서 링크로 대신한다",
   "memory.err.invalid": "입력이 올바르지 않습니다",
   "memory.err.ledger_forgotten": "지운 기억이 든 변경이라 되돌릴 수 없습니다",
   "memory.err.ledger_write": "변경은 반영했지만 원장에 남기지 못했습니다: %w",

@@ -25,6 +25,7 @@
   "memory.err.forget_automation": "an automation does not forget memories",
   "memory.err.forget_words": "an AI does not delete memories for good. To put one away, use memory_update to make it stale or hidden; the person deletes for good with orbit-mem forget in a terminal",
   "memory.err.forgotten": "the memory was forgotten (deleted for good)",
+  "memory.err.claim_too_long": "%w: the body of a rule or a decision is at most %d characters (now %d). One memory holds one claim: save each claim apart and point to a document for the long story",
   "memory.err.invalid": "invalid input",
   "memory.err.ledger_forgotten": "the change cannot be reverted: a memory it changed was forgotten",
   "memory.err.ledger_write": "the change was applied but could not be recorded in the ledger: %w",
