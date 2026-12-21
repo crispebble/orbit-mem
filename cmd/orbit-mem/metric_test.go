@@ -80,3 +80,26 @@ func TestMetrics_읽기_다리_다시_훑기는_새로_생긴_수를_남긴다(t
 		t.Fatalf("events %+v", evs)
 	}
 }
+
+func TestMetrics_켤_때와_끌_때를_남긴다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	set := func(v string) {
+		if _, errs, code := run(t, "", "config", "set", "metrics", v); code != 0 {
+			t.Fatal(errs)
+		}
+	}
+	set("true")
+	set("true")
+	if ps := s.MetricPeriods(); len(ps) != 1 || ps[0].To != 0 {
+		t.Fatalf("on: %+v", ps)
+	}
+	set("false")
+	if ps := s.MetricPeriods(); len(ps) != 1 || ps[0].To == 0 {
+		t.Fatalf("off: %+v", ps)
+	}
+	evs, err := s.Events(memory.EventFilter{FromDay: "2000-01-01", ToDay: "2999-12-31"})
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("설정만으로는 사건을 쓰지 않는다: %v %v", evs, err)
+	}
+}

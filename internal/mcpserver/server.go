@@ -249,7 +249,7 @@ func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], 
 		}
 		d["ok"] = ok
 		e := memory.Event{Kind: memory.EventToolPrefix + name, Scope: h.o.Project}
-		if h.s.MetricsEnabled() { // 회상과 잇는 지표(찾은 뒤·보인 뒤 읽음)에는 세션이 필요하다
+		if h.s.Collecting() { // 회상과 잇는 지표(찾은 뒤·보인 뒤 읽음)에는 세션이 필요하다
 			e.Session, e.Host = h.o.Session, h.o.Host
 		}
 		_ = h.s.RecordEvent(e, d)

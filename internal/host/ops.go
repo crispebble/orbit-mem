@@ -251,12 +251,15 @@ func (c *call) injected(kind string, inj inject.Injection) {
 	if states := c.statesOf(inj.MemoryIDs); len(states) > 0 {
 		data["states"] = states
 	}
-	if c.store.MetricsEnabled() { // 지표 칸은 이미 쓰는 사건에 더한다: 훅의 쓰기 수가 늘지 않는다
+	if c.store.Collecting() { // 지표 칸은 이미 쓰는 사건에 더한다: 훅의 쓰기 수가 늘지 않는다
 		if ids := shownChanges(inj); len(ids) > 0 {
 			data["changeIds"] = ids
 		}
 		if inj.NudgeShown {
 			data["nudge"] = true
+		}
+		if len(inj.TitleIDs) > 0 {
+			data["titleIds"] = inj.TitleIDs
 		}
 		if ids := recallCandidates(inj); len(ids) > 0 && kind == memory.EventInjectPrompt {
 			data["candidates"] = ids
@@ -267,7 +270,7 @@ func (c *call) injected(kind string, inj inject.Injection) {
 
 // unusedShown keeps, for the metrics, a 갈무리 line or a 「바뀐 것」 block of an injection that leaves no use event.
 func (c *call) unusedShown(inj inject.Injection) {
-	e := memory.Event{Host: c.req.Host, Session: c.req.key(), Scope: c.p.Scope}
+	e := memory.Event{Host: c.req.Host, Session: c.req.key()}
 	if inj.NudgeShown {
 		e.Kind = memory.EventMetricNudge
 		c.store.RecordMetric(e, nil)
@@ -281,13 +284,18 @@ func (c *call) unusedShown(inj inject.Injection) {
 // changeLineID is the change id at the end of a line of the 「바뀐 것」 block (「제목」 — l-…).
 var changeLineID = regexp.MustCompile(`」 — (l-[0-9a-f]+)`)
 
-// shownChanges are the ids of the changes the injection's 「바뀐 것」 block showed, nil when it showed none.
+// shownChanges are the ids of the changes the injection's 「바뀐 것」 block showed, nil when it showed none. Only
+// the text from the block's head on is read: a memory above it may quote a line of the same form.
 func shownChanges(inj inject.Injection) []string {
 	if inj.ChangesShown == 0 {
 		return nil
 	}
+	_, block, found := strings.Cut(inj.Text, inject.ChangedHead)
+	if !found {
+		return nil
+	}
 	var ids []string
-	for _, m := range changeLineID.FindAllStringSubmatch(inj.Text, inj.ChangesShown) {
+	for _, m := range changeLineID.FindAllStringSubmatch(block, inj.ChangesShown) {
 		ids = append(ids, m[1])
 	}
 	return ids

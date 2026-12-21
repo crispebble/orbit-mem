@@ -93,6 +93,9 @@ type Injection struct {
 	// made (changesBlock, NudgeLine): the one place a count can be taken.
 	ChangesShown int
 	NudgeShown   bool
+	// TitleIDs are the ids among MemoryIDs given by their title alone, not their words: the tool recall's pointer
+	// line, the request's 정정·새 기억 lines and a subagent's role lines. The metrics read it.
+	TitleIDs []string
 	// marks are what the session is told once (memory.Mark*), kept by RecordShown.
 	marks map[string][]string
 }
@@ -616,6 +619,7 @@ told:
 					inj.mark(memory.MarkCorrection, old.ID)
 					inj.mark(memory.MarkNew, cur.ID) // 바뀐 버전의 제목은 이 세션에 들어갔다: 요청 회상이 다시 내지 않는다(본문은 도구 직전이 줄 수 있다)
 					inj.MemoryIDs = append(inj.MemoryIDs, cur.ID)
+					inj.TitleIDs = append(inj.TitleIDs, cur.ID)
 					named[cur.ID] = true
 					continue
 				}
@@ -692,6 +696,7 @@ told:
 		}
 		inj.mark(memory.MarkNew, m.ID)
 		inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
+		inj.TitleIDs = append(inj.TitleIDs, m.ID)
 		named[m.ID] = true
 	}
 	if n == 0 {

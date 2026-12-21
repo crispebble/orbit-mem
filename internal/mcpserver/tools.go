@@ -212,6 +212,7 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 		data = map[string]any{}
 	}
 	data["ok"] = err == nil
+	t.h.s.Collecting() // 설정 파일을 손으로 켠 경우 첫 지표 자료보다 앞서 켠 시각을 남긴다
 	_ = t.h.s.RecordEvent(memory.Event{Kind: memory.EventToolPrefix + name, Host: host, Session: session, Scope: t.h.o.Project}, data)
 	return out, err
 }

@@ -94,3 +94,61 @@ func TestMetric_켜면_바뀐것_갈무리_reset을_남기고_글은_넣지_않�
 		t.Fatalf("total %+v (memory %s)", tot, m.ID)
 	}
 }
+
+// 「바뀐 것」의 변경 id는 덩이 머리 뒤에서만 읽는다: 상시 핵심 본문이 같은 꼴을 인용해도 세지 않는다.
+func TestMetric_핵심_본문의_같은_꼴은_바뀐_것으로_세지_않는다(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Metrics = true
+	s := e.store()
+	pin(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "인용하는 규칙", Body: "예: - 대체 「제목」 — l-deadbeef0000", Scope: memory.ScopeGlobal})
+	m := save(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "바뀔 사실", Body: "처음", Scope: memory.ScopeGlobal})
+	started(e.adapter("S0"), host.SourceStartup)
+	body := "고침"
+	if _, err := s.Update(memory.UpdateInput{ID: m.ID, Body: &body, Action: "edit", Who: memory.Who{Actor: memory.ActorAI, Channel: memory.ChannelConversation, Session: "other"}}); err != nil {
+		t.Fatal(err)
+	}
+	started(e.adapter("S1"), host.SourceStartup)
+	e.svc.Wait()
+	for _, ev := range events(t, s) {
+		if strings.Contains(string(ev.Data), "deadbeef") {
+			t.Fatalf("본문의 인용을 셌다: %s", ev.Data)
+		}
+		if ev.Session == "S1" && ev.Kind == memory.EventInjectSessionStart && !strings.Contains(string(ev.Data), `"changeIds":["l-`) {
+			t.Fatalf("바뀐 것 id가 없다: %s", ev.Data)
+		}
+	}
+}
+
+// 도구 직전의 가리킴 줄은 제목만 준 것이다: 지표를 켰을 때만 주입 사건에 그 id를 따로 남긴다.
+func TestMetric_제목만_준_id는_켰을_때만_사건에_남는다(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		e := newEnv(t)
+		e.cfg.Metrics = on
+		s := e.store()
+		for i := 0; i < 4; i++ {
+			save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: fmt.Sprintf("도구 규칙 %d", i), Topic: fmt.Sprintf("도구 %d", i), Scope: memory.ScopeGlobal, Tools: []string{"Deploy"}})
+		}
+		e.adapter("S1").recall(host.OpToolContext, map[string]any{"tool": "Deploy"})
+		e.svc.Wait()
+		var data string
+		for _, ev := range events(t, s) {
+			if ev.Kind == memory.EventInjectTool {
+				data = string(ev.Data)
+			}
+		}
+		var d struct {
+			MemoryIDs []string `json:"memoryIds"`
+			TitleIDs  []string `json:"titleIds"`
+		}
+		if err := json.Unmarshal([]byte(data), &d); err != nil {
+			t.Fatal(data, err)
+		}
+		want := 0
+		if on {
+			want = 2 // 본문 2개(MaxToolMemories), 나머지 2개는 가리킴 줄
+		}
+		if len(d.MemoryIDs) != 4 || len(d.TitleIDs) != want {
+			t.Fatalf("on=%v data %s", on, data)
+		}
+	}
+}

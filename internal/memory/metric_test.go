@@ -95,3 +95,25 @@ func TestLearnReport_지표_사건은_종류별_적용과_거절_까닭을_id와
 		}
 	}
 }
+
+// 손으로 config.json을 켠 경우에는 첫 지표 쓰기 때 켠 시각이 남는다. 지표 사건의 scope 칸은 비운다.
+func TestCollecting_첫_지표_쓰기에_켠_시각을_남기고_scope는_비운다(t *testing.T) {
+	s, _ := newTestStore(t)
+	if s.Collecting() || len(s.MetricPeriods()) != 0 {
+		t.Fatal("꺼져 있으면 아무것도 남기지 않는다")
+	}
+	s.Metrics = func() bool { return true }
+	s.RecordMetric(Event{Kind: EventMetricBridge, Scope: "project:x"}, nil)
+	ps := s.MetricPeriods()
+	if len(ps) != 1 || ps[0].From != s.Now().UnixMilli() || ps[0].To != 0 {
+		t.Fatalf("periods %+v", ps)
+	}
+	s.RecordMetric(Event{Kind: EventMetricBridge}, nil)
+	if len(s.MetricPeriods()) != 1 {
+		t.Fatal("열린 구간은 하나다")
+	}
+	var scope string
+	if err := s.DB().QueryRow(`SELECT scope FROM events WHERE kind=? ORDER BY id LIMIT 1`, EventMetricBridge).Scan(&scope); err != nil || scope != "" {
+		t.Fatalf("scope %q %v", scope, err)
+	}
+}

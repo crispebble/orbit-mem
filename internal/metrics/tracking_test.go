@@ -22,6 +22,11 @@ func tracked(t *testing.T) *memory.Store {
 	t.Helper()
 	s := store(t, time.Date(2026, 3, 1, 9, 0, 0, 0, time.Local))
 	s.Metrics = func() bool { return true }
+	clock(s, "2026-01-01", 0, 0)
+	if err := s.MarkMetrics(true); err != nil { // 시험의 모든 시각보다 앞서 켰다
+		t.Fatal(err)
+	}
+	clock(s, "2026-03-01", 9, 0)
 	return s
 }
 
@@ -34,7 +39,7 @@ func must[T any](v T, err error) T {
 
 func record(t *testing.T, s *memory.Store, kind, session string, data any) {
 	t.Helper()
-	if err := s.RecordEvent(memory.Event{Kind: kind, Session: session}, data); err != nil {
+	if err := s.RecordEvent(memory.Event{Kind: kind, Host: "claude", Session: session}, data); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -243,7 +248,7 @@ func TestTracking_주입_찾기_갈무리_바뀐것_다리_정리(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"tracking":{"enabled":true,"days":[{"day":"2026-03-01"`, `"total":{`, `"injection":{"sessionStarts":2`, `"findRank":{"1":1,"2":1}`, `"cleanup":[{"run":"lr-1"`} {
+	for _, key := range []string{`"tracking":{"enabled":true,"periods":[{"from":`, `"days":[{"day":"2026-03-01"`, `"total":{`, `"injection":{"sessionStarts":2`, `"findRank":{"1":1,"2":1}`, `"cleanup":[{"run":"lr-1"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("json에 %s가 없다:\n%s", key, b)
 		}

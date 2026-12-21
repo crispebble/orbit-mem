@@ -645,6 +645,16 @@ func cmdConfig(a *app, args []string) error {
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err
 	}
+	if key == "metrics" { // 지표 집계는 켜져 있던 구간만 센다: 켠 때와 끈 때를 저장소에 남긴다
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if err := s.MarkMetrics(cfg.Metrics); err != nil {
+			return err
+		}
+	}
 	if key == "language" {
 		i18n.Set(i18n.Resolve(os.Getenv(i18n.EnvVar), cfg.Language))
 	}

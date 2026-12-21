@@ -4,6 +4,9 @@ package memory
 // 넣고 기억·요청·대화의 글은 넣지 않는다. 원장에서 셀 수 있는 것(쓰기·되돌리기)은 사건을 만들지 않고 원장에서 센다.
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -31,11 +34,109 @@ func (s *Store) MetricsEnabled() bool { return s.Metrics != nil && s.Metrics() }
 
 // RecordMetric keeps a metric event while the collection is on, and nothing otherwise. A failure to write is
 // dropped: a metric never fails the work that made it. data must hold no words of a memory, a request or a
-// conversation.
+// conversation; the event's scope is left empty, since a scope names a product or a repository.
 func (s *Store) RecordMetric(e Event, data any) {
-	if s.MetricsEnabled() {
+	if s.Collecting() {
+		e.Scope = ""
 		_ = s.RecordEvent(e, data)
 	}
+}
+
+// MetricPeriod is one stretch the collection was on, in Unix milliseconds: From included, To excluded (0 while
+// it is still on).
+type MetricPeriod struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to,omitempty"`
+}
+
+// Has says whether at (ms) is in the period.
+func (p MetricPeriod) Has(at int64) bool { return at >= p.From && (p.To == 0 || at < p.To) }
+
+// The periods are in meta, not in events: the daily tidy removes old metric events and must not forget when the
+// collection was on.
+const metaMetricPeriods = "metrics.periods"
+
+// MetricPeriods are the stretches the collection was on, oldest first.
+func (s *Store) MetricPeriods() []MetricPeriod {
+	var ps []MetricPeriod
+	_ = json.Unmarshal([]byte(s.Meta(metaMetricPeriods)), &ps)
+	return ps
+}
+
+// MarkMetrics keeps that the collection is on or off from now: on opens a period when none is open, off closes
+// the open one. Otherwise nothing changes.
+func (s *Store) MarkMetrics(on bool) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		var raw string
+		if err := tx.QueryRow(`SELECT value FROM meta WHERE key=?`, metaMetricPeriods).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var ps []MetricPeriod
+		_ = json.Unmarshal([]byte(raw), &ps)
+		open := len(ps) > 0 && ps[len(ps)-1].To == 0
+		switch {
+		case on && !open:
+			ps = append(ps, MetricPeriod{From: s.nowMs()})
+		case !on && open:
+			ps[len(ps)-1].To = s.nowMs()
+		default:
+			return nil
+		}
+		b, err := json.Marshal(ps)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, metaMetricPeriods, string(b))
+		return err
+	})
+}
+
+// Collecting is MetricsEnabled for a caller about to write a metric: when the collection is on and no period is
+// open (the setting was turned on by editing config.json), one opens now. Off, it reads and writes nothing. It is
+// called before the event is recorded, so the event is inside the period.
+func (s *Store) Collecting() bool {
+	if !s.MetricsEnabled() {
+		return false
+	}
+	if ps := s.MetricPeriods(); len(ps) == 0 || ps[len(ps)-1].To != 0 {
+		_ = s.MarkMetrics(true)
+	}
+	return true
+}
+
+// SessionParents maps each session that carries an earlier one on by one of vias to that session, from the
+// transcript cursors. It writes nothing.
+func (s *Store) SessionParents(vias []string) (map[string]string, error) {
+	b, err := json.Marshal(vias)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT session, parent_session FROM transcript_cursors
+		WHERE parent_session<>'' AND parent_via IN (SELECT value FROM json_each(?)) ORDER BY updated_at`, string(b))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var session, parent string
+		if err := rows.Scan(&session, &parent); err != nil {
+			return nil, err
+		}
+		out[session] = parent
+	}
+	return out, rows.Err()
+}
+
+// HousekeepingChange says whether a ledger line of this kind is upkeep and not a memory somebody wrote: the
+// schema migration's and the import's settling of a place, the daily tidy's expiry and moves, a product rename,
+// a review and the links. The metrics count these apart from the writes.
+func HousekeepingChange(kind string) bool {
+	switch kind {
+	case ChangeMigrateSeat, ChangeImportSeat, ChangeExpire, ChangeMapMove, ChangeProductRename, ChangeReviewed, ChangeLink, ChangeUnlink:
+		return true
+	}
+	return false
 }
 
 // PruneMetricEvents removes the metric events (EventMetricPrefix) older than days and says how many. The other
@@ -64,6 +165,7 @@ const (
 // WriteEffect is what one change did to one memory: when (Day), by which way (Channel), how (Op), and the memory's
 // kind and the form of its scope (ScopeForm).
 type WriteEffect struct {
+	At                            int64
 	Day, Channel, Op, Kind, Scope string
 }
 
@@ -82,8 +184,8 @@ func ScopeForm(scope string) string {
 
 // WriteEffects says what each change of entries (oldest first, up to the newest line of the ledger) did to the
 // memories it touched; now are those memories as they are. What a memory was after a change is the next change's
-// before, else what it is now. Undo lines are not writes (they are counted as reverts), nor are the lines of the
-// removed harness lab; a memory that cannot be read any more is left out.
+// before, else what it is now. Undo lines are not writes (they are counted as reverts), nor are upkeep lines
+// (HousekeepingChange) and those of the removed harness lab; a memory that cannot be read any more is left out.
 func WriteEffects(entries []LedgerEntry, now map[string]Memory) []WriteEffect {
 	next := map[string]Memory{}
 	var out []WriteEffect
@@ -96,9 +198,9 @@ func WriteEffects(entries []LedgerEntry, now map[string]Memory) []WriteEffect {
 			m, ok := now[id]
 			return m, ok
 		}
-		if e.ProposalKind != ChangeRevert && e.ProposalKind != LedgerKindLab {
+		if e.ProposalKind != ChangeRevert && e.ProposalKind != LedgerKindLab && !HousekeepingChange(e.ProposalKind) {
 			add := func(op string, m Memory) {
-				out = append(out, WriteEffect{Day: e.Day, Channel: e.Channel, Op: op, Kind: m.Kind, Scope: ScopeForm(m.Scope)})
+				out = append(out, WriteEffect{At: e.At, Day: e.Day, Channel: e.Channel, Op: op, Kind: m.Kind, Scope: ScopeForm(m.Scope)})
 			}
 			heir := false // 핵심 기억을 대체한 변경: 새 기억이 pin을 이은 것은 따로 올린 것이 아니다
 			for _, b := range e.Before.Memories {
