@@ -47,7 +47,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	rule := forgetQuote(t, s, "커밋 메시지는 영어로")
 	other := forgetQuote(t, s, "답은 한글 존댓말로")
 	m, err := s.Save(SaveInput{Kind: KindFact, Title: "orbit-cc는 살아 있는 일이다", Body: "폐기한 일", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1"})
+		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1", State: StateCandidate}) // 후보라야 sightings 줄이 생긴다
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,9 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, _, err := s.Link(LinkInput{From: other.ID, To: m.ID, Origin: LinkOriginUser}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordJudgment(Judgment{MemoryID: m.ID, Title: m.Title, Verdict: VerdictKeep}); err != nil {
+	// 옛 회고가 남긴 판정 줄(judgments): 쓰는 길은 없어졌지만 표와 줄은 남는다.
+	if _, err := s.db.Exec(`INSERT INTO judgments(id,at,retro_id,session,memory_id,kind,title,excerpt,verdict,reason,proposal_id,user_decision,user_note,decided_at)
+		VALUES('j-1',1,'','',?,'',?,'','keep','','','','',0)`, m.ID, m.Title); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.FlagConflict(m.ID, rule.ID, "규칙과 어긋남", Who{}); err != nil {

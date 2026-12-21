@@ -222,7 +222,11 @@ func TestFind_같은_점수면_확정_다음_지금_제품_다음_최신이다(t
 	q := Source{Kind: SourceQuote, Excerpt: "q"}
 	save := func(title, scope string, src Source) Memory {
 		c.t = c.t.Add(time.Hour)
-		m, err := s.Save(SaveInput{Kind: KindFact, Title: title, Scope: scope, Source: src})
+		in := SaveInput{Kind: KindFact, Title: title, Scope: scope, Source: src}
+		if src.Kind == SourceSession { // 후보로 둔다: 후보가 남은 DB의 순위를 본다
+			in.State = StateCandidate
+		}
+		m, err := s.Save(in)
 		if err != nil {
 			t.Fatal(err)
 		}

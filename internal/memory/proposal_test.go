@@ -8,9 +8,11 @@ import (
 	"testing"
 )
 
+// candidate saves an AI's lesson as a candidate: saves start confirmed now (명세 · orbit-mem 2판 6절), and the
+// candidates a DB still holds keep their behavior.
 func candidate(t *testing.T, s *Store, title string) Memory {
 	t.Helper()
-	m, err := s.Save(SaveInput{Kind: KindLesson, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}})
+	m, err := s.Save(SaveInput{Kind: KindLesson, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}, State: StateCandidate})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,69 +45,6 @@ func TestOpen_옛_DB에_2차_열과_표를_더한다(t *testing.T) {
 	}
 }
 
-func TestJudgment_거절은_기억없이_사유와_남고_최근_거절로_읽힌다(t *testing.T) {
-	s, c := newTestStore(t)
-	if _, err := s.RecordJudgment(Judgment{RetroID: "r-1", Kind: KindFact, Title: "일회성 경로", Verdict: VerdictReject, Reason: "그 사안에만 맞는 사실"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.RecordJudgment(Judgment{RetroID: "r-1", Kind: KindFact, Title: "아무 사유 없음", Verdict: VerdictReject}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("reject without reason: %v", err)
-	}
-	if _, err := s.RecordJudgment(Judgment{RetroID: "r-1", Kind: KindFact, Title: "이상한 판정", Verdict: "maybe"}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("bad verdict: %v", err)
-	}
-	c.t = c.t.Add(time.Hour)
-	m := candidate(t, s, "남길 교훈")
-	if _, err := s.RecordJudgment(Judgment{RetroID: "r-1", MemoryID: m.ID, Kind: m.Kind, Title: m.Title, Verdict: VerdictKeep}); err != nil {
-		t.Fatal(err)
-	}
-	rej, err := recentRejections(s, 10)
-	if err != nil || len(rej) != 1 || rej[0].Title != "일회성 경로" || rej[0].Reason != "그 사안에만 맞는 사실" {
-		t.Fatalf("rejections = %+v %v", rej, err)
-	}
-}
-
-func TestJudgment_사용자가_거절하거나_고쳐서_승인하면_같은_기록에_붙는다(t *testing.T) {
-	s, _ := newTestStore(t)
-	a := candidate(t, s, "가 후보")
-	b := candidate(t, s, "나 후보")
-	for _, m := range []Memory{a, b} {
-		if _, err := s.RecordJudgment(Judgment{RetroID: "r-1", MemoryID: m.ID, Kind: m.Kind, Title: m.Title, Verdict: VerdictKeep, Reason: "다시 쓸 것"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pa, _ := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "가 확정", MemoryIDs: []string{a.ID}})
-	pb, _ := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "나 확정", MemoryIDs: []string{b.ID}})
-	if _, err := s.Decide(DecideInput{ID: pa.ID, Decision: "reject", Note: "이건 사실이 아니다"}); err != nil {
-		t.Fatal(err)
-	}
-	title := "나 고친 제목"
-	if _, err := s.Decide(DecideInput{ID: pb.ID, Decision: "approve", Title: &title, Note: "제목이 모호"}); err != nil {
-		t.Fatal(err)
-	}
-	ja, _ := judgmentsFor(s, a.ID)
-	if len(ja) != 1 || ja[0].UserDecision != "reject" || ja[0].UserNote != "이건 사실이 아니다" || ja[0].ProposalID != pa.ID || ja[0].Verdict != VerdictKeep {
-		t.Fatalf("a = %+v", ja)
-	}
-	jb, _ := judgmentsFor(s, b.ID)
-	if len(jb) != 1 || jb[0].UserDecision != "edit" || jb[0].UserNote != "제목이 모호" {
-		t.Fatalf("b = %+v", jb)
-	}
-	rej, _ := recentRejections(s, 10)
-	if len(rej) != 2 {
-		t.Fatalf("recent rejections = %+v", rej)
-	}
-	// 기억 판정이 없는 제안의 거절도 제안마다 한 줄로 남는다.
-	pd, _ := s.Propose(ProposalInput{Kind: ProposalDirection, Title: "방향", Body: "이유"})
-	if _, err := s.Decide(DecideInput{ID: pd.ID, Decision: "reject", Note: "지금은 아님"}); err != nil {
-		t.Fatal(err)
-	}
-	rej, _ = recentRejections(s, 10)
-	if len(rej) != 3 || rej[0].ProposalID != pd.ID || rej[0].UserNote != "지금은 아님" || rej[0].Kind != ProposalDirection {
-		t.Fatalf("direction rejection = %+v", rej)
-	}
-}
-
 func TestProposal_고치기_제안은_제목_본문_태그_범위를_바꾼다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := candidate(t, s, "모호한 교훈")
@@ -571,15 +508,4 @@ func TestLedger_같은_세션의_교정과_어김은_나쁜_신호_한_번이다
 	if e.Observation.Before.Bad != 1 || e.Observation.After.Bad != 1 || e.Verdict != VerdictNoEffect {
 		t.Fatalf("entry = %+v", e)
 	}
-}
-
-// judgmentsFor lists a memory's judgments, oldest first (the retrospectives read them; the tests still do).
-func judgmentsFor(s *Store, memoryID string) ([]Judgment, error) {
-	return s.judgments(`WHERE memory_id=? ORDER BY at, rowid`, memoryID)
-}
-
-// recentRejections lists the newest n rejections — by a retrospective, or by the user rejecting or
-// editing a proposal — newest first.
-func recentRejections(s *Store, n int) ([]Judgment, error) {
-	return s.judgments(`WHERE verdict='reject' OR user_decision IN ('reject','edit') ORDER BY MAX(at, decided_at) DESC, rowid DESC LIMIT ?`, n)
 }

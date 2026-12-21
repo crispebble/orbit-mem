@@ -220,11 +220,9 @@ type ReviewResult struct {
 }
 
 // ReviewDue settles the lifecycle: an expired volatile memory is marked stale
-// as an automatic change (in the ledger). One holding the user's words stays
-// as it is: recall already leaves it out. A memory past its review date gets
-// no proposal; recall marks it 「재검토 후보」 and the AI checks it with the
-// user while working (설계 · orbit-mem 2판 18.3). Old candidates go stale by
-// ExpireCandidates.
+// as an automatic change (in the ledger), the user's words included. A memory
+// past its review date gets no proposal; recall marks it 「재검토 후보」 and the
+// AI checks it with the user while working (설계 · orbit-mem 2판 18.3).
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
 	live, err := s.List(StateCandidate, StateConfirmed)
@@ -252,89 +250,10 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 	return res, errors.Join(errs...)
 }
 
-// DefaultCandidateExpiryDays is how long a candidate may go unused before it
-// goes stale (설정 candidateExpiryDays).
-const DefaultCandidateExpiryDays = 28
-
-// maxExpirePerRun caps how many candidates one run marks stale, so a wrong
-// guess is a short list in the audit, not a flood.
-const maxExpirePerRun = 50
-
-// activeDays is how many days of a window of days this computer must have been used
-// for "not used" to mean something: a quarter of it, at most 7.
-func activeDays(days int) int { return max(1, min(7, days/4)) }
-
-// ExpireCandidates marks stale, as automatic changes kept in the ledger, the
-// candidates nobody used for days: not changed, not put into a session or a
-// request, not found or read, no usage verdict. A candidate holding the user's
-// words is left alone. Nothing happens while the injection log is shorter than
-// days (a new install has not had the chance to use them) or when this computer was
-// used on fewer than activeDays(days) days of that window (back from a break,
-// nothing had the chance either). At most maxExpirePerRun go stale at once.
-// 0 days turns it off; so does the caller when recall is not injected
-// (inject rules·off never puts candidates in). It returns how many went stale.
-func (s *Store) ExpireCandidates(days int) (int, error) {
-	if days <= 0 {
-		return 0, nil
-	}
-	last, _, err := s.LastUse()
-	if err != nil {
-		return 0, err
-	}
-	cutoff := s.Now().AddDate(0, 0, -days).UnixMilli()
-	var earliest int64
-	var active int
-	if err := s.db.QueryRow(`SELECT COALESCE(MIN(at),0) FROM events WHERE kind IN (?,?)`, EventInjectSessionStart, EventInjectPrompt).Scan(&earliest); err != nil {
-		return 0, err
-	}
-	if err := s.db.QueryRow(`SELECT COUNT(DISTINCT day) FROM events WHERE at>=?`, cutoff).Scan(&active); err != nil {
-		return 0, err
-	}
-	if earliest == 0 || earliest > cutoff || active < activeDays(days) {
-		return 0, nil
-	}
-	cands, err := s.List(StateCandidate)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	var errs []error
-	for _, m := range cands {
-		if m.CreatedAt >= cutoff || m.UpdatedAt >= cutoff || last[m.ID] >= cutoff {
-			continue
-		}
-		if p, err := s.Protected(m.ID); err != nil || p {
-			continue
-		}
-		used := last[m.ID]
-		if used < m.UpdatedAt {
-			used = m.UpdatedAt
-		}
-		_, err := s.AutoApply(AutoInput{Kind: ProposalStale, Title: fmt.Sprintf("%d일 동안 쓰지 않은 후보: %s", days, m.Title),
-			Body:      fmt.Sprintf("후보(%s)를 %s 뒤로 넣지도 찾지도 고치지도 않았습니다. 아직 맞으면 되돌립니다(후보로 돌아오고 다시 낡음으로 하지 않습니다).", m.ID, Day(time.UnixMilli(used))),
-			MemoryIDs: []string{m.ID}, Who: Who{Actor: ActorAutomation}})
-		switch {
-		case err == nil:
-			n++
-			if n >= maxExpirePerRun {
-				return n, errors.Join(errs...)
-			}
-		case !errors.Is(err, ErrAutoSkip) && !errors.Is(err, ErrDuplicateProposal) && !errors.Is(err, ErrProtected):
-			errs = append(errs, fmt.Errorf("%s: %w", m.ID, err))
-		}
-	}
-	return n, errors.Join(errs...)
-}
-
 // Reviewed records that a memory was looked at and still holds: its review
 // date moves on by its cadence (90 days when it has none) from now. It keeps
-// the memory's content, so it is not a change to what the user said. It is the
-// user's confirmation (L-1): a writer other than the person needs the user's
-// words (ErrConfirmNeedsWords), or the AI could clear the review mark of a memory alone.
+// the memory's content. Any writer may mark it (명세 · orbit-mem 2판 6절: 「reviewed는 아무나」).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
-	if !w.human() && w.quote() == "" {
-		return Memory{}, fmt.Errorf("%w: %s", ErrConfirmNeedsWords, id)
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Memory{}, err

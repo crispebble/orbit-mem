@@ -175,7 +175,7 @@ func TestViewer_후계_사슬이_돌면_끝내고_없다고_한다(t *testing.T)
 func TestViewer_후보_상태의_후계도_살아있는_것으로_인정한다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userSays(KindFact, "옛 값", "값"))
-	cand, _ := mustSave(t, s, aiLearns(KindFact, "후보 값", "다른 값"))
+	cand, _ := mustSave(t, s, asCandidate(aiLearns(KindFact, "후보 값", "다른 값")))
 	chainTo(t, s, old.ID, cand.ID)
 	if got := stateOf(t, s, cand.ID); got.State != StateCandidate {
 		t.Fatalf("후보여야 한다: %q", got.State)

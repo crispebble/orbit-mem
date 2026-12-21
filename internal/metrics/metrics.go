@@ -49,15 +49,6 @@ type Usage struct {
 	TopIrrelevant []Count `json:"topIrrelevant,omitempty"`
 }
 
-// Writes are the retrospectives' write verdicts and the user's answers.
-type Writes struct {
-	Keep         int `json:"keep"`
-	Hold         int `json:"hold"`
-	Reject       int `json:"reject"`
-	UserRejected int `json:"userRejected"`
-	UserEdited   int `json:"userEdited"`
-}
-
 // Find is memory_find use.
 type Find struct {
 	Total        int     `json:"total"`
@@ -120,7 +111,6 @@ type Report struct {
 	Tools        map[string]int       `json:"tools"`
 	Usage        Usage                `json:"usage"`
 	Ledger       memory.LedgerSummary `json:"ledger"`
-	Writes       Writes               `json:"writes"`
 	Graph        Graph                `json:"graph"`
 	States       map[string]int       `json:"states"` // 지금 기억 수(상태별)
 	Legacy       memory.LegacyCount   `json:"legacy"` // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
@@ -365,11 +355,6 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 	if b, ok := s.LegacyBaseline(); ok {
 		r.LegacyBaseline = &b
 	}
-	jc, err := s.JudgmentCounts(startMs, endMs)
-	if err != nil {
-		return r, err
-	}
-	r.Writes = Writes{Keep: jc[memory.VerdictKeep], Hold: jc[memory.VerdictHold], Reject: jc[memory.VerdictReject], UserRejected: jc["user_reject"], UserEdited: jc["user_edit"]}
 	return r, nil
 }
 
@@ -440,8 +425,6 @@ func RenderIn(r Report, lg i18n.Lang) string {
 	b.WriteString(i18n.TIn(lg, "metrics.proposals", p.Created, p.Approved, p.Edited, p.Rejected, p.Pending, p.OldestPendingDays) + "\n")
 	sc := r.Sources
 	b.WriteString(i18n.TIn(lg, "metrics.sources", sc.Detected, sc.Proposals, sc.Kept, sc.Absent, sc.Gone, sc.OK, sc.Edit, sc.Stale) + "\n")
-	w := r.Writes
-	b.WriteString(i18n.TIn(lg, "metrics.writes", w.Keep, w.Hold, w.Reject, w.UserRejected, w.UserEdited) + "\n")
 	l := r.Ledger
 	b.WriteString(i18n.TIn(lg, "metrics.ledger", l.Changes,
 		l.Judged[memory.VerdictHelped], l.Judged[memory.VerdictHarmful], l.Judged[memory.VerdictNoEffect], l.Judged[memory.VerdictMixed], l.Evidence, l.Pending) + "\n")

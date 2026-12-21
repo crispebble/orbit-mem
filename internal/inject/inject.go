@@ -297,7 +297,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 	}
 	pl := at(cfg, scope)
 	vw, _ := s.Viewer()
-	conflicts := newConflictReaderAll(s, cfg, host, session, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
+	conflicts := newConflictReaderAll(s, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
 	var core strings.Builder
 	layer := func(scope, heading string) {
@@ -318,10 +318,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 			body.WriteString(entry)
 			used += runes(entry)
 			// 어긋남 줄은 핵심 한도에 세지 않는다: 한도는 사용자가 늘 지키라고 한 글의 몫이고, 이 줄은 그 글을 믿어도 되는지 알린다.
-			if note, info := conflicts.note(m.ID); note != "" {
-				body.WriteString(note)
-				inj.markAsked(info)
-			}
+			body.WriteString(conflicts.note(m.ID))
 			inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
 		}
 		if used > 0 {
@@ -407,14 +404,11 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 	} else {
 		room -= runes(reverts) + 1
 	}
-	recent, recentIDs, recentAsked := recentDecisionsLine(decisions, cfg.RecentDecisions, room-1, conflicts)
+	recent, recentIDs := recentDecisionsLine(decisions, cfg.RecentDecisions, room-1, conflicts)
 	b.WriteString(find)
 	if recent != "" {
 		b.WriteString(recent + "\n")
 		inj.MemoryIDs = append(inj.MemoryIDs, recentIDs...)
-		for _, info := range recentAsked {
-			inj.markAsked(info)
-		}
 	}
 	if reverts != "" {
 		b.WriteString(reverts + "\n")
@@ -430,18 +424,15 @@ func runes(s string) int { return utf8.RuneCountInString(s) }
 // recentDecisionsLine is the titles and ids of up to n decisions, in the order given, on one line of at
 // most min(maxDecisionRunes, room) runes, each title cut to decisionTitleRunes. No body: memory_get has it.
 // A decision with an open conflict carries the note of the newer value in brackets after its id. It is ""
-// when not even the first fits. The notes of the decisions it names come back so the caller marks their
-// questions asked once the line is in.
-func recentDecisionsLine(decisions []memory.Memory, n, room int, conflicts conflictReader) (string, []string, []conflictInfo) {
+// when not even the first fits.
+func recentDecisionsLine(decisions []memory.Memory, n, room int, conflicts conflictReader) (string, []string) {
 	limit := min(maxDecisionRunes, room)
 	line := "[" + Label + " 기억 · 최근 결정] 본문은 memory_get — "
 	var ids []string
-	var infos []conflictInfo
 	for i := 0; i < len(decisions) && i < n; i++ {
 		entry := fmt.Sprintf("%s(%s)", clipTitle(decisions[i].Title, decisionTitleRunes), decisions[i].ID)
-		info, has := conflicts.of(decisions[i].ID)
-		if has {
-			entry += " [" + info.text + "]"
+		if text, has := conflicts.of(decisions[i].ID); has {
+			entry += " [" + text + "]"
 		}
 		if i > 0 {
 			entry = " · " + entry
@@ -451,14 +442,11 @@ func recentDecisionsLine(decisions []memory.Memory, n, room int, conflicts confl
 		}
 		line += entry
 		ids = append(ids, decisions[i].ID)
-		if has {
-			infos = append(infos, info)
-		}
 	}
 	if len(ids) == 0 {
-		return "", nil, nil
+		return "", nil
 	}
-	return line, ids, infos
+	return line, ids
 }
 
 // revertLine says how many harmful automatic changes the daily tidy undid lately (효과 원장이
@@ -975,7 +963,7 @@ func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt st
 			shownIDs = append(shownIDs, it.m.ID)
 		}
 	}
-	conflicts := newConflictReader(s, cfg, host, session, shownIDs, pl)
+	conflicts := newConflictReader(s, shownIDs, pl)
 	budget := min(cfg.PromptRecallChars(), limit)
 	head := recallHead + "\n"
 	used := runes(head)
@@ -988,7 +976,6 @@ func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt st
 			break
 		}
 		var line string
-		var info conflictInfo // 이 줄이 묻는 쌍: 줄이 실릴 때만 표시한다
 		if it.domain != "" {
 			n := 0
 			for _, m := range byID {
@@ -1000,9 +987,7 @@ func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt st
 			line = fmt.Sprintf("- 분야 「%s」 신호 %d개 · 가장 맞은 것 「%s」 %s — memory_find tags=%s%s\n",
 				it.domain, n, clipTitle(best.Title, newsTitleRunes), best.ID, memory.DomainPrefix, it.domain)
 		} else {
-			var note string
-			note, info = conflicts.note(it.m.ID)
-			line = recallLine(it.m, now, note)
+			line = recallLine(it.m, now, conflicts.note(it.m.ID))
 		}
 		if used+runes(line) > budget {
 			break
@@ -1016,7 +1001,6 @@ func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt st
 		}
 		inj.MemoryIDs = append(inj.MemoryIDs, it.m.ID)
 		inj.mark(memory.MarkShown, it.m.ID)
-		inj.markAsked(info)
 		if first < 0 {
 			first, top = len(lines)-1, it.m
 		}

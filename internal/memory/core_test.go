@@ -25,7 +25,7 @@ func TestPin_확정된_user_제품_기억만_승격한다(t *testing.T) {
 	prod := userSays(KindDecision, "왼쪽 얇은 레일 유지", "레일")
 	prod.Scope = "product:orbit-code-desktop"
 	pm, _ := mustSave(t, s, prod)
-	cand, _ := mustSave(t, s, aiLearns(KindRule, "AI가 배운 규칙", "배운 것"))
+	cand, _ := mustSave(t, s, asCandidate(aiLearns(KindRule, "AI가 배운 규칙", "배운 것")))
 	repo := userSays(KindRule, "이 저장소는 make로 빌드", "빌드")
 	repo.Scope, repo.Project = "project:github.com/a/b", "github.com/a/b"
 	rm, _ := mustSave(t, s, repo)
@@ -141,7 +141,7 @@ func TestSave_pin이_넘치면_아무것도_저장하지_않는다(t *testing.T)
 		t.Fatalf("saved %d → %d", len(before), len(after))
 	}
 	// 후보는 pin으로 저장할 수 없다(확정이 먼저다).
-	ai := aiLearns(KindLesson, "배운 것", "")
+	ai := asCandidate(aiLearns(KindLesson, "배운 것", ""))
 	ai.Pin = true
 	if _, _, err := s.SaveWith(ai); err == nil {
 		t.Fatal("candidate saved with pin")
@@ -235,26 +235,4 @@ func mustCore(t *testing.T, s *Store, scope string) []Memory {
 		t.Fatal(err)
 	}
 	return c
-}
-
-// 사용자 말을 담은 기억은 AI가 사용자 말 없이 올리거나 내리지 못한다(A2).
-func TestPin_사용자_말_기억은_AI가_사용자_말_없이_올리고_내리지_못한다(t *testing.T) {
-	s := supStore(t)
-	m, _ := mustSave(t, s, userSays(KindRule, "답은 존댓말", "말투"))
-	if _, err := s.Pin(m.ID, Who{Actor: ActorAI}); !errors.Is(err, ErrProtected) {
-		t.Fatalf("AI pin without quote: %v", err)
-	}
-	if got, err := s.Pin(m.ID, Who{Actor: ActorAI, UserQuote: "늘 지켜"}); err != nil || !got.Pinned {
-		t.Fatalf("AI pin with quote: %v", err)
-	}
-	if _, err := s.Unpin(m.ID, Who{Actor: ActorAI}); !errors.Is(err, ErrProtected) || !pinned(t, s, m.ID) {
-		t.Fatalf("AI unpin without quote: %v", err)
-	}
-	// AI가 배운 확정 기억(사용자 말이 아님)은 AI가 올리고 내린다.
-	ai := aiLearns(KindFact, "빌드는 make", "")
-	ai.State = StateConfirmed
-	am, _ := mustSave(t, s, ai)
-	if got, err := s.Pin(am.ID, Who{Actor: ActorAI}); err != nil || !got.Pinned {
-		t.Fatalf("AI pin of AI memory: %v", err)
-	}
 }

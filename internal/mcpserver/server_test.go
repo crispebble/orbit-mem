@@ -89,7 +89,7 @@ func TestSave_찾기_읽기_고치기(t *testing.T) {
 	call(t, cs, "memory_save", map[string]any{"kind": "lesson", "title": "시험은 단독으로 돌린다",
 		"source": map[string]any{"kind": "session", "ref": "claude:abc"}}, &cand)
 	// 적용 대상을 비우면 이 폴더의 제품이고, 제품 지도가 없으면 product:?(이 폴더에서만)다(설계 · orbit-mem 2판 D3).
-	if cand.Memory.State != "candidate" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" {
+	if cand.Memory.State != "confirmed" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" { // 새 저장은 늘 확정
 		t.Fatalf("cand = %+v", cand.Memory)
 	}
 
@@ -376,11 +376,8 @@ func TestSave_거부_목록과_상대_시간과_보존_등급(t *testing.T) {
 	// 재검토함: 내용은 그대로 두고 재검토일만 민다.
 	before, _ := s.Get(out.Memory.ID)
 	var upd MemoryOut
-	// 재검토함은 사용자 확인이다(L-1): 사용자 말 없이 AI가 보내면 거절한다.
-	if res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed"}, nil); !res.IsError {
-		t.Fatalf("사용자 말 없는 reviewed가 통과했습니다: %s", text(res))
-	}
-	res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed", "userQuote": "아직 맞다"}, &upd)
+	// 재검토함은 아무나 한다(명세 · orbit-mem 2판 6절): AI가 사용자 말 없이 보내도 된다.
+	res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed"}, &upd)
 	if res.IsError || upd.Memory.Version != before.Version+1 || upd.Memory.Title != before.Title {
 		t.Fatalf("reviewed = %s %+v", text(res), upd)
 	}

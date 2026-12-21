@@ -45,18 +45,12 @@ func TestForget_되돌린_대체_쌍은_어느_쪽을_지워도_남는다(t *tes
 		if _, err := s.Forget(ForgetInput{IDs: []string{cur.ID}}); err != nil {
 			t.Fatal(err)
 		}
-		next, rep := mustSave(t, s, checkedFact("빌드 명령은 go vet", "빌드 명령"))
+		_, rep := mustSave(t, s, checkedFact("빌드 명령은 go vet", "빌드 명령"))
 		if len(rep.Superseded) != 0 || !slices.Contains(rep.Conflicts, old.ID) {
 			t.Fatalf("저장 결과 %+v", rep)
 		}
 		if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
 			t.Fatalf("old %+v", got)
-		}
-		if why, err := s.confirmBlocked(next.ID); why == blockRevertedReplace || err != nil { // 어긋남 표시는 저장이 달았다
-			t.Fatalf("남은 쌍 줄이 다른 새 기억을 막았다 %q %v", why, err)
-		}
-		if why, err := s.confirmBlocked(other.ID); why != "" || err != nil {
-			t.Fatalf("관계없는 기억이 막혔다 %q %v", why, err)
 		}
 		swap, rep := mustSave(t, s, checkedFact("배포는 목요일", "배포 요일"))
 		if !slices.Contains(rep.Superseded, other.ID) || stateOf(t, s, swap.ID).State != StateConfirmed {
@@ -64,15 +58,12 @@ func TestForget_되돌린_대체_쌍은_어느_쪽을_지워도_남는다(t *tes
 		}
 	})
 	t.Run("옛 기억을 지움", func(t *testing.T) {
-		s, old, cur := pair(t)
+		s, old, _ := pair(t)
 		if _, err := s.Forget(ForgetInput{IDs: []string{old.ID}}); err != nil {
 			t.Fatal(err)
 		}
 		if n := count(t, s, "old_id", old.ID); n != 1 {
 			t.Fatalf("쌍 줄 %d", n)
-		}
-		if why, err := s.confirmBlocked(cur.ID); why != blockRevertedReplace || err != nil {
-			t.Fatalf("막는 까닭 %q %v", why, err)
 		}
 	})
 }

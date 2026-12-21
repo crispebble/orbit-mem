@@ -25,7 +25,7 @@ func toolUse(name string, input map[string]any) []byte {
 
 func cursorAt(t *testing.T, s *memory.Store, session, path string) {
 	t.Helper()
-	if ok, err := s.AdvanceTranscript(host, session, nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}, nil); err != nil || !ok {
+	if ok, err := s.AdvanceTranscript(host, session, nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}); err != nil || !ok {
 		t.Fatalf("cursor %v %v", ok, err)
 	}
 }
@@ -75,8 +75,8 @@ func TestDigest_사람_말과_답과_도구_요지를_가려_준다(t *testing.T
 		t.Fatalf("text:\n%s", text)
 	}
 	// DB에는 쓰지 않는다.
-	if after, _, _ := s.TranscriptCursor(host, "s-1"); after != before || uttCount(t, s) != 0 {
-		t.Fatalf("digest wrote: %+v → %+v, utterances %d", before, after, uttCount(t, s))
+	if after, _, _ := s.TranscriptCursor(host, "s-1"); after != before {
+		t.Fatalf("digest wrote: %+v → %+v", before, after)
 	}
 }
 

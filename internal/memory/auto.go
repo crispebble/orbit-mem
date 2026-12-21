@@ -34,7 +34,7 @@ type AutoInput struct {
 	Payload   Payload
 	RetroID   string
 	Who       Who    // 비우면 자동화
-	Evidence  string // 확정의 증거(EvidenceSeenDays…). 확정은 증거가 있어야 한다
+	Evidence  string // 확정의 까닭. 원장의 제안에 남는다
 	// MapMove is a move by the product map (S3-R5): an edit that only takes one product:? memory to
 	// product:<name>. The map the person wrote is its ground, so it moves a memory holding the user's
 	// words too; its content does not change.
@@ -43,15 +43,12 @@ type AutoInput struct {
 	// topic, or a supersession by the newer memory that source precedence allows. Its content does not
 	// change, so it moves a memory holding the user's words too.
 	PlanMove bool
-
-	// autoMode, when set, is the auto mode a confirm change is checked under (confirmBlockedUnder) instead of the
-	// store's policy: the auto mode of the save that asked for the confirmation.
-	autoMode *bool
 }
 
-// AutoApply applies one automatic change: it checks the rules (what the user
-// said stays, confirmation needs evidence), keeps a proposal row with status
-// auto, applies it and writes the ledger line. The result's LedgerID undoes it.
+// AutoApply applies one automatic change: it checks that the change still has something to do and was not
+// turned down before, keeps a proposal row with status auto, applies it and writes the ledger line. It changes
+// the user's words too (명세 · orbit-mem 2판 6절); words in.Who carries stay on the changed memories. The
+// result's LedgerID undoes it.
 func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if in.Who.Actor == "" {
 		in.Who.Actor = ActorAutomation
@@ -59,27 +56,9 @@ func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if !slices.Contains(AutoKinds, in.Kind) {
 		return DecideResult{}, i18n.Errorf("memory.err.auto_kind", ErrInvalid, in.Kind, strings.Join(AutoKinds, "|"))
 	}
-	explicit := len(in.MemoryIDs) > 0
 	pi := ProposalInput{Kind: in.Kind, Title: in.Title, Body: in.Body, MemoryIDs: in.MemoryIDs, Payload: in.Payload, RetroID: in.RetroID}
 	if err := s.prepare(&pi); err != nil {
 		return DecideResult{}, err
-	}
-	if in.Kind == ProposalRetag && !explicit {
-		// 태그 묶기는 뺄 태그를 가진 기억 모두를 고른다. 사용자 인용 기억은 사용자 말 없이 건너뛴다.
-		if in.Who.quote() == "" && !in.Who.human() {
-			var keep []string
-			for _, id := range pi.MemoryIDs {
-				if p, err := s.Protected(id); err != nil {
-					return DecideResult{}, err
-				} else if !p {
-					keep = append(keep, id)
-				}
-			}
-			if len(keep) == 0 {
-				return DecideResult{}, fmt.Errorf("%w: %s", ErrAutoSkip, in.Title)
-			}
-			pi.MemoryIDs = keep
-		}
 	}
 	// 사람이 거절한 제안이나 되돌린 자동 변경은 자동화가 다시 하지 않는다.
 	if err := s.notAgain(pi); err != nil {
@@ -93,19 +72,19 @@ func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 		if err := s.mapMoveOnly(in); err != nil {
 			return DecideResult{}, err
 		}
-		targets = nil // 범위만 옮긴다: 사용자 말을 바꾸지 않는다
+		targets = nil // 범위만 옮긴다: 사용자 말 출처를 붙이지 않는다
 	}
 	if in.PlanMove {
 		if err := s.planMoveOnly(in); err != nil {
 			return DecideResult{}, err
 		}
-		targets = nil // 자리·주제만 옮기거나 출처 우선순위가 허락한 대체다: 사용자 말을 바꾸지 않는다
+		targets = nil // 자리·주제만 옮기거나 출처 우선순위가 허락한 대체다: 사용자 말 출처를 붙이지 않는다
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return DecideResult{}, err
 	}
-	err = guardTx(tx, in.Who, s.nowMs(), targets...)
+	err = attachQuoteTx(tx, in.Who, s.nowMs(), targets...)
 	if err == nil {
 		err = tx.Commit()
 	} else {
@@ -114,12 +93,8 @@ func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, err
 	}
-	ev, err := s.autoReady(in, pi)
-	if err != nil {
+	if err := s.autoReady(in, pi); err != nil {
 		return DecideResult{}, err
-	}
-	if ev != "" {
-		in.Evidence = ev
 	}
 	pi.Payload.Actor, pi.Payload.Evidence = in.Who.actor(), in.Evidence
 	p, err := s.insertProposal(pi, StatusAuto)
@@ -155,38 +130,18 @@ func (s *Store) notAgain(pi ProposalInput) error {
 	return nil
 }
 
-// autoReady checks that an automatic change still has something to do, and
-// for a confirmation returns its evidence.
-func (s *Store) autoReady(in AutoInput, pi ProposalInput) (string, error) {
-	evidence := ""
+// autoReady checks that an automatic change still has something to do: a confirmation needs candidates, the
+// other changes live memories.
+func (s *Store) autoReady(in AutoInput, pi ProposalInput) error {
 	switch in.Kind {
 	case ProposalConfirm:
 		for _, id := range pi.MemoryIDs {
 			m, err := getTx(s.db, id)
 			if err != nil {
-				return "", err
+				return err
 			}
 			if m.State != StateCandidate {
-				return "", fmt.Errorf("%w: %s", ErrAutoSkip, id)
-			}
-			ev, err := s.EvidenceFor(id)
-			if err != nil {
-				return "", err
-			}
-			if ev == "" {
-				return "", fmt.Errorf("%w: %s", ErrNoEvidence, id)
-			}
-			auto := s.Policy.AutoMode
-			if in.autoMode != nil {
-				auto = *in.autoMode
-			}
-			if why, err := s.confirmBlockedUnder(id, auto); err != nil {
-				return "", err
-			} else if why != "" {
-				return "", fmt.Errorf("%w: %s (%s)", ErrAutoSkip, id, why)
-			}
-			if evidence == "" {
-				evidence = ev
+				return fmt.Errorf("%w: %s", ErrAutoSkip, id)
 			}
 		}
 	case ProposalStale, ProposalSupersede, ProposalEdit, ProposalReclassify:
@@ -197,14 +152,14 @@ func (s *Store) autoReady(in AutoInput, pi ProposalInput) (string, error) {
 		for _, id := range ids {
 			m, err := getTx(s.db, id)
 			if err != nil {
-				return "", err
+				return err
 			}
 			if m.State != StateCandidate && m.State != StateConfirmed {
-				return "", fmt.Errorf("%w: %s", ErrAutoSkip, id)
+				return fmt.Errorf("%w: %s", ErrAutoSkip, id)
 			}
 		}
 	}
-	return evidence, nil
+	return nil
 }
 
 // applyRecorded applies a stored proposal and writes its ledger line. A change
@@ -307,7 +262,7 @@ func (s *Store) RevertChange(ref string, w Who, reason string) (DecideResult, er
 	if err != nil {
 		return DecideResult{}, err
 	}
-	err = guardTx(tx, w, s.nowMs(), ids...)
+	err = attachQuoteTx(tx, w, s.nowMs(), ids...)
 	if err == nil {
 		err = tx.Commit()
 	} else {
@@ -396,14 +351,11 @@ type ChangeOutcome struct {
 	Changed  []string `json:"changed,omitempty"`
 }
 
-// SubmitChange is how an automation hands in a change. A change to what the
-// user said (a quoted memory, an instruction file, a change the person made)
-// without the user's words is not applied: the caller asks the user while
-// working and comes back with the user's words. A confirmation without
-// evidence leaves the candidate as it is, and a direction is the
-// retrospective's report, not a memory change. Everything else is applied at
-// once and kept in the ledger, where the person undoes what is wrong. No
-// pending proposal is made.
+// SubmitChange is how an automation hands in a change. An instruction file and
+// the undo of a change the person made are not applied: the caller asks the
+// user. A direction is the retrospective's report, not a memory change.
+// Everything else, the user's words included, is applied at once and kept in
+// the ledger, where the person undoes what is wrong. No pending proposal is made.
 func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 	if w.Actor == "" {
 		w.Actor = ActorAutomation
@@ -416,12 +368,7 @@ func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 		switch {
 		case err == nil:
 			return ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}, nil
-		case errors.Is(err, ErrProtected):
-			// 자동 변경인데 막혔으면 되돌릴 기억이 그 사이 사용자 말을 담게 된 것이다.
-			if e, lerr := s.ledgerFor(in.Payload.LedgerID); lerr == nil && s.isAuto(e) {
-				id := strings.TrimPrefix(err.Error(), ErrProtected.Error()+": ")
-				return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.ask_user", id)}, nil
-			}
+		case errors.Is(err, ErrProtected): // 사람이 한 변경은 사람만 되돌린다(RevertChange)
 			return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.revert_human", in.Payload.LedgerID)}, nil
 		}
 		return ChangeOutcome{}, err
@@ -434,38 +381,9 @@ func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 	if !slices.Contains(AutoKinds, in.Kind) {
 		return ChangeOutcome{}, i18n.Errorf("memory.err.proposal_kind_title", ErrInvalid, strings.Join(ProposalKinds, "|"))
 	}
-	// 여러 기억의 낡음은 사용자 말을 담은 기억만 빼고 적용한다: 그 하나 때문에 나머지 정리가 사라지지 않게.
-	var held []string
-	if in.Kind == ProposalStale && len(in.MemoryIDs) > 1 && w.quote() == "" && !w.human() {
-		var keep []string
-		for _, id := range in.MemoryIDs {
-			if p, err := s.Protected(id); err != nil {
-				return ChangeOutcome{}, err
-			} else if p {
-				held = append(held, id)
-			} else {
-				keep = append(keep, id)
-			}
-		}
-		if len(held) > 0 && len(keep) > 0 {
-			in.MemoryIDs = keep
-		} else {
-			held = nil
-		}
-	}
 	res, err := s.AutoApply(AutoInput{Kind: in.Kind, Title: in.Title, Body: in.Body, MemoryIDs: in.MemoryIDs, Payload: in.Payload, RetroID: in.RetroID, Who: w})
-	switch {
-	case err == nil:
-		out := ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}
-		if len(held) > 0 {
-			out.AskUser, out.Reason = true, i18n.T("memory.reason.ask_user", strings.Join(held, ", "))
-		}
-		return out, nil
-	case errors.Is(err, ErrProtected):
-		id := strings.TrimPrefix(err.Error(), ErrProtected.Error()+": ")
-		return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.ask_user", id)}, nil
-	case errors.Is(err, ErrNoEvidence):
-		return ChangeOutcome{Reason: i18n.T("memory.reason.no_evidence")}, nil
+	if err == nil {
+		return ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}, nil
 	}
 	return ChangeOutcome{Reason: errText(err)}, err
 }

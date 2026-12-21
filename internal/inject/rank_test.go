@@ -40,7 +40,7 @@ func saveRank(t *testing.T, s *memory.Store, title string, confirmed, reviewDue 
 	if confirmed {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: title}
 	}
-	in := memory.SaveInput{Kind: memory.KindLesson, Title: title, Body: title, Scope: memory.ScopeGlobal, Topic: title, Source: src}
+	in := memory.SaveInput{Kind: memory.KindLesson, Title: title, Body: title, Scope: memory.ScopeGlobal, Topic: title, Source: src, State: candidateUnless(confirmed)}
 	if reviewDue {
 		in.ReviewAfterDays = 1
 	}

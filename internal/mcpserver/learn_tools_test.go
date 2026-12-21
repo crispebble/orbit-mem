@@ -321,7 +321,7 @@ func TestLearnTools_대화_기록_읽기가_없으면_digest만_비고_이유가
 func TestLearnTools_실제_Reader의_digest가_고정_자료에서_재료에_실린다(t *testing.T) {
 	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
 	path := "../transcript/testdata/fixtures/04_midturn_human.jsonl"
-	if ok, err := e.s.AdvanceTranscript(learnTestHost, e.sessions[2], nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}, nil); err != nil || !ok {
+	if ok, err := e.s.AdvanceTranscript(learnTestHost, e.sessions[2], nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}); err != nil || !ok {
 		t.Fatalf("cursor %v %v", ok, err)
 	}
 	m, raw := e.material(e.ticket())

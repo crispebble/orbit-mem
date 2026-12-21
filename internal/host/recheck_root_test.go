@@ -60,11 +60,11 @@ func verified(t *testing.T, cwd, file string, start bool) bool {
 	}
 	r := out.(host.CallOut).Result.(mcpserver.SaveOut)
 	replaced := slices.Contains(r.Superseded, old.ID)
-	confirmed := r.Memory.State == memory.StateConfirmed
-	if confirmed && !replaced {
-		t.Errorf("대체 %v 확정 %v", replaced, confirmed)
+	checked := recheckedOf(t, s, r.Memory.ID) // 응답은 재확인 여부를 말하지 않는다: 출처 줄의 rechecked로 본다
+	if checked && !replaced {
+		t.Errorf("대체 %v 재확인 %v", replaced, checked)
 	}
-	return confirmed
+	return checked
 }
 
 func TestCall_memory_save의_재확인_루트는_cwd가_속한_작업_트리_최상위다(t *testing.T) {
@@ -98,4 +98,15 @@ func TestCall_memory_save의_재확인_루트는_cwd가_속한_작업_트리_최
 			t.Errorf("시작 %v: 홈 아래 git 밖 폴더를 cwd로 줬는데 재확인했다", start)
 		}
 	}
+}
+
+// recheckedOf says whether the server read again the file a verification source of memory id names (the
+// sources row's rechecked).
+func recheckedOf(t *testing.T, s *memory.Store, id string) bool {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM sources WHERE memory_id=? AND rechecked=1`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
 }

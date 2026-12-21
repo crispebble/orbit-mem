@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,30 +31,6 @@ func quotedRule(t *testing.T, s *memory.Store, title string) memory.Memory {
 	return m
 }
 
-func TestAC7_AI는_사용자_말_없이_사용자_인용_기억을_고치지_못한다(t *testing.T) {
-	cs, s := connectAs(t, "")
-	rule := quotedRule(t, s, "답은 한글 존댓말")
-	res := call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 영어"}, nil)
-	if !res.IsError || !strings.Contains(text(res), "사용자") {
-		t.Fatalf("보호되지 않았습니다: %s", text(res))
-	}
-	res = call(t, cs, "memory_update", map[string]any{"id": rule.ID, "action": "stale", "reason": "낡음"}, nil)
-	if !res.IsError {
-		t.Fatal("낡음 표시가 거절되지 않았습니다")
-	}
-	// 사용자 말이 있어도 주장(제목뿐인 규칙의 제목)을 바꾸는 고침은 먼저 사용자에게 묻는다(U-1). 물은 뒤의 확인으로 고치는 흐름은
-	// confirm_edit_test.go가 본다.
-	res = call(t, cs, "memory_update", map[string]any{"id": rule.ID, "title": "답은 한글 존댓말로만", "userQuote": "그 규칙 제목을 '답은 한글 존댓말로만'으로 바꿔"}, nil)
-	if got, _ := s.Get(rule.ID); !res.IsError || !strings.Contains(text(res), "제가 기억하는 것") || got.Title != rule.Title {
-		t.Fatalf("사용자 말로 고치기: %s %+v", text(res), got)
-	}
-	// 후보 확정도 사용자 말이 있어야 한다.
-	cand, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "배운 것", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})
-	if res := call(t, cs, "memory_update", map[string]any{"id": cand.ID, "action": "confirm"}, nil); !res.IsError {
-		t.Fatal("AI가 증거·사용자 말 없이 확정했습니다")
-	}
-}
-
 func TestAC7_사람_연결은_사용자_인용_기억을_고친다(t *testing.T) {
 	cs, s := connectAs(t, memory.ActorUser)
 	rule := quotedRule(t, s, "답은 한글 존댓말")
@@ -71,12 +46,12 @@ func TestAC7_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	clock := time.Date(2026, 11, 1, 9, 0, 0, 0, time.Local)
 	s.Now = func() time.Time { return clock }
 	rule := quotedRule(t, s, "배포는 직전 승인")
-	in := memory.SaveInput{Kind: memory.KindLesson, Title: "launchd plist는 지우고 다시 건다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}, Session: "s-1"}
+	// 옛 후보의 자동 확정 한 줄(감사 목록의 자동 변경). 새 저장은 늘 확정이라 후보를 직접 만든다.
+	in := memory.SaveInput{Kind: memory.KindLesson, Title: "launchd plist는 지우고 다시 건다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}, Session: "s-1", State: memory.StateCandidate}
 	m, _ := s.Save(in)
 	clock = clock.Add(24 * time.Hour)
-	in.Session = "s-2" // 증거 ①은 다른 세션·다른 날이다
-	if got, _ := s.Save(in); got.State != memory.StateConfirmed {
-		t.Fatalf("증거 ① 확정 안 됨: %s", got.State)
+	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalConfirm, Title: "자동 확정: " + m.Title, MemoryIDs: []string{m.ID}, Evidence: "seen_days"}); err != nil || stateOfMem(t, s, m.ID) != memory.StateConfirmed {
+		t.Fatalf("자동 확정 안 됨: %v", err)
 	}
 	other, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "배포는 묻지 않는다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})
 	flag, err := s.FlagConflict(other.ID, rule.ID, "사용자 규칙과 반대", memory.Who{Actor: memory.ActorAutomation})
@@ -93,7 +68,7 @@ func TestAC7_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	var out ProposalsOut
 	call(t, cs, "proposals", map[string]any{"status": "audit"}, &out)
 	a := out.Audit
-	if a == nil || len(a.Changes) != 1 || a.Changes[0].Kind != memory.ProposalConfirm || a.Changes[0].Evidence != memory.EvidenceSeenDays {
+	if a == nil || len(a.Changes) != 1 || a.Changes[0].Kind != memory.ProposalConfirm || a.Changes[0].Evidence != "seen_days" {
 		t.Fatalf("changes = %+v", a)
 	}
 	if len(a.Conflicts) != 1 || a.Conflicts[0].ID != flag.ID || a.Conflicts[0].OtherTitle != rule.Title {
@@ -147,39 +122,12 @@ func TestResolveActor_서버_옵션과_환경(t *testing.T) {
 
 var _ = context.Background
 
-// 검토 M-1: 사람이 아닌 쪽(AI)은 사용자 말 없이 사용자 인용 기억에 닿는 제안을 승인하거나 어긋남 표시를 닫지 못한다.
-func TestReview_AI_결정은_보호된_것에_사용자_말이_필요하다(t *testing.T) {
-	cs, s := connectAs(t, "")
-	rule := quotedRule(t, s, "답은 한글 존댓말")
-	p, err := s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡음", MemoryIDs: []string{rule.ID}})
+// stateOfMem is the state memory id has now.
+func stateOfMem(t *testing.T, s *memory.Store, id string) string {
+	t.Helper()
+	m, err := s.Get(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve"}, nil); !res.IsError {
-		t.Fatal("사용자 말 없이 승인됐습니다")
-	}
-	var many DecideOut
-	call(t, cs, "proposal_decide", map[string]any{"ids": []string{p.ID}, "decision": "approve"}, &many)
-	if len(many.Failed) != 1 {
-		t.Fatalf("묶음 승인: %+v", many)
-	}
-	// 사용자 말이 붙어도 세션을 모르는 연결은 대화 확인을 할 수 없어, 사용자 말 규칙은 바뀌지 않고 묻는다(U-1). 확인해 승인하는
-	// 길은 confirm_decide_test.go가 본다.
-	if res := call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "userQuote": "그 규칙 이제 안 써, 정리해"}, nil); !res.IsError {
-		t.Fatal("확인 없이 사용자 말 규칙을 바꾸는 승인이 지나갔습니다")
-	}
-	if got, _ := s.Get(rule.ID); got.State != memory.StateConfirmed {
-		t.Fatalf("사용자 말로 승인: %s", got.State)
-	}
-
-	cand, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "후보", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})
-	other := quotedRule(t, s, "다른 규칙")
-	f, _ := s.FlagConflict(cand.ID, other.ID, "어긋남", memory.Who{Actor: memory.ActorAutomation})
-	if res := call(t, cs, "proposal_decide", map[string]any{"id": f.ID, "decision": "dismiss"}, nil); !res.IsError {
-		t.Fatal("사용자 말 없이 어긋남을 닫았습니다")
-	}
-	call(t, cs, "proposal_decide", map[string]any{"id": f.ID, "decision": "dismiss", "userQuote": "그건 어긋나는 거 아니야"}, nil)
-	if fl, _ := s.OpenFlags(); len(fl) != 0 {
-		t.Fatalf("flags = %+v", fl)
-	}
+	return m.State
 }

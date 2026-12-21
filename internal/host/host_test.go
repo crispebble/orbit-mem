@@ -612,7 +612,8 @@ func TestCall_다섯_도구와_모르는_이름(t *testing.T) {
 	}
 }
 
-// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다: AI는 사용자 말 기억을 사용자 말 없이 고치지 못한다.
+// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다. AI도 사람도 사용자 말 기억을 사용자 말 없이 고친다(명세 ·
+// orbit-mem 2판 6절). 판 이력에 쓴 쪽이 남는다.
 func TestCall_쓰는_쪽은_Go_선택지다(t *testing.T) {
 	e := newEnv(t)
 	a := e.adapter("c-1")
@@ -622,8 +623,8 @@ func TestCall_쓰는_쪽은_Go_선택지다(t *testing.T) {
 	}
 	id := out.(host.CallOut).Result.(mcpserver.SaveOut).Memory.ID
 	edit := map[string]any{"name": "memory_update", "args": json.RawMessage(`{"id":"` + id + `","title":"보고는 영어로"}`)}
-	if _, err := a.do(host.OpCall, edit); err == nil || err.Code != host.CodeTool {
-		t.Fatalf("AI가 사용자 말 기억을 고쳤다: %v", err)
+	if _, err := a.do(host.OpCall, edit); err != nil {
+		t.Fatalf("AI가 고치지 못했다: %v", err)
 	}
 	a.opts.Actor = memory.ActorUser
 	if _, err := a.do(host.OpCall, edit); err != nil {

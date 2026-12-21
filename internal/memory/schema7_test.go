@@ -39,8 +39,13 @@ func v6DB(t *testing.T, path string) v6Fixture {
 	mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로", ""))
 	mustSave(t, s, aiLearns(KindFact, "드라이런 먼저 돌린다", ""))
 	f := v6Fixture{said: []string{"로그 파일은 7일 지나면 지워도 돼", "배포는 금요일 오후에 하지 마", "응"}}
-	for _, w := range f.said {
-		if err := s.RecordUtterance("claude", "", w, s.Now()); err != nil {
+	// 스키마 6 판이 남긴 발언 기록(조각 해시)을 흉내 낸다. 이 판은 발언을 더 기록하지 않지만, 옛 줄은 이전 뒤에도 남아야 한다.
+	for i, w := range f.said {
+		id := fmt.Sprintf("u-v6-%d", i)
+		if _, err := s.DB().Exec(`INSERT INTO utterances(id, host, session, full_hash, at) VALUES(?,?,'','',?)`, id, "claude", s.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB().Exec(`INSERT INTO utterance_shingles(hash, utterance_id) VALUES(?,?)`, fmt.Sprintf("h-%d-%d", i, len(w)), id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -137,23 +142,6 @@ func TestOpen_스키마6_DB를_7로_올리면_기억과_발언이_같고_새_표
 	var filled int
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM utterances WHERE session<>'' OR full_hash<>''`).Scan(&filled); err != nil || filled != 0 {
 		t.Fatalf("old utterances given a session or a hash: %d %v", filled, err)
-	}
-	// 옛 기록은 세션을 가리지 않는 대조에 그대로 쓰이고, 세션을 준 대조에는 그 세션의 기록이 아니다.
-	if m, _, err := s.MatchQuote("", "", f.said[0]); err != nil || m != QuoteMatched {
-		t.Fatalf("old utterance, any session: %s %v", m, err)
-	}
-	if m, _, err := s.MatchQuote("claude", "", f.said[1]); err != nil || m != QuoteMatched {
-		t.Fatalf("old utterance, its host: %s %v", m, err)
-	}
-	if m, _, err := s.MatchQuote("", "s-1", f.said[0]); err != nil || m != QuoteUnchecked {
-		t.Fatalf("old utterance, a session: %s %v", m, err)
-	}
-	// 같은 글을 이제 세션과 함께 기록하면 옛 줄(해시 빈 값)과 겹치지 않고 새 줄 하나가 생긴다.
-	if err := s.RecordUtterance("claude", "s-1", f.said[2], s.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if n := countRows(t, s, "utterances"); n != f.utterances+1 {
-		t.Fatalf("utterances %d after a new record", n)
 	}
 }
 

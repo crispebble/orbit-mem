@@ -26,6 +26,9 @@ func TestInjected_주입_기록에_기억_상태가_남는다(t *testing.T) {
 		return m
 	}
 	cand, conf, stale, hidden := save("후보 기억", memory.SourceSession), save("확정 기억", memory.SourceQuote), save("낡은 기억", memory.SourceQuote), save("숨긴 기억", memory.SourceQuote)
+	if _, err := s.SetState(cand.ID, memory.StateCandidate, "옛 후보"); err != nil { // 새 저장은 늘 확정이라 후보를 직접 만든다
+		t.Fatal(err)
+	}
 	if _, err := s.SetState(stale.ID, memory.StateStale, "낡음"); err != nil {
 		t.Fatal(err)
 	}

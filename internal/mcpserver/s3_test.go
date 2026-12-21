@@ -37,13 +37,6 @@ func s3Store(t *testing.T) *memory.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	// 이 묶음의 사용자 말 출처(quote(...))가 사용자 말 대조(S-4)를 통과하게 그 말들을 발언으로 남긴다: 이 묶음은 적용
-	// 대상과 핵심 승격만 본다. memory_update의 userQuote도 발언 기록과 대조하므로(V-8) 그 말들도 남긴다.
-	for _, said := range []string{"x", "늘 지켜", "존댓말", "한국어", "배움", "전역으로 옮겨", "atlas 것", "그건 내려", "이 저장소 것", "제품으로"} {
-		if err := s.RecordUtterance("test", "", said, s.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	return s
 }
 
@@ -172,11 +165,8 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	}
 	var second MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "둘째 핵심", "topic": "둘째", "appliesTo": "user", "body": strings.Repeat("나", 990), "source": quote("x")}, &second)
-	// 사용자 말을 담은 기억이라 AI는 사용자 말(userQuote)과 함께 올린다(A2).
-	if res := call(t, cs, "memory_update", map[string]any{"id": second.Memory.ID, "action": "pin"}, nil); !res.IsError {
-		t.Fatal("AI pinned the user's words without userQuote")
-	}
-	if res := call(t, cs, "memory_update", map[string]any{"id": second.Memory.ID, "action": "pin", "userQuote": "늘 지켜"}, nil); res.IsError {
+	// 사용자 말을 담은 기억도 AI가 사용자 말 없이 올린다(명세 · orbit-mem 2판 11절).
+	if res := call(t, cs, "memory_update", map[string]any{"id": second.Memory.ID, "action": "pin"}, nil); res.IsError {
 		t.Fatalf("pin: %s", text(res))
 	}
 	var third MemoryOut

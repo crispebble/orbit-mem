@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 지금 세션 찾기와 저장 순간 따라잡기(계획 · 묻지 않고 알아서 하는 기억 관리 T3). MCP 서버는 뜰 때 받은 세션 id(A)만 안다.
+// 지금 세션 찾기(계획 · 묻지 않고 알아서 하는 기억 관리 T3). MCP 서버는 뜰 때 받은 세션 id(A)만 안다.
 // /clear 뒤에도 서버 프로세스는 그대로라 그 id는 낡는다(실측: 훅의 session_id는 새 값 B가 되고 서버의 환경 변수는 A 그대로).
 // 새 세션의 기록 파일 머리에는 derived-from 줄(sessions[{id:A, via:clear}])이 있다. 그래서 A에서 시작해 이어진 세션을 따라간다.
 //
@@ -26,7 +26,7 @@ import (
 //
 // 안전 실패: 한 세션에 이어진 세션이 둘 이상이거나, 고리가 있거나, maxHops를 넘으면 ErrSessionUnsure로 멈추고 아무 기록도
 // 읽지 않는다. 추측해서 다른 대화의 기록을 읽지 않는다. 이어진 세션을 못 찾았을 때 A 그대로 읽는 것은 안전하다: A 자신의
-// 기록이라 거기 있는 사람 말은 A에서 한 말이다(B의 말을 놓칠 뿐이고, 놓친 인용은 후보로 내려간다).
+// 기록이라 거기 있는 사람 말은 A에서 한 말이다(B의 말을 놓칠 뿐이다).
 //
 // fork·resume은 따르지 않는다: 이 둘은 새 프로세스로 뜨고 그 프로세스가 새 id를 받는다(실측). A를 이어받은 다른 대화의 기록은
 // A를 아는 서버의 것이 아니다. compact는 따른다: -p에서는 id가 그대로였지만 실제 기록에 다른 파일로 이어진 compact 연결이 있어,
@@ -43,8 +43,6 @@ const (
 	maxScanFiles = 64
 	// scanSlack is how much older than the parent's last read a continuation's file may look (clock steps).
 	scanSlack = time.Minute
-	// maxCatchUpRounds bounds the reads of one CatchUp when each stops at the record limits (Result.More).
-	maxCatchUpRounds = 4
 )
 
 // ErrSessionUnsure means the session a conversation is in now could not be settled: more than one session
@@ -182,121 +180,4 @@ func carriesOn(path, parent string, n int64) bool {
 		}
 	}
 	return false
-}
-
-// CatchUp reads what the record of the conversation that started as session has that was not read yet, and
-// records the person's words in it under the session the record belongs to (Read), for a save whose quote was
-// not found. The session is the one Current settles; a record not read before or an unsettled session reads
-// nothing (ErrSessionUnsure is returned). It reads again while a read stops at its limits (Result.More), at
-// most maxCatchUpRounds times: a save waits for it, and no hook time limit applies. It reports whether
-// anything new was recorded.
-func (r Reader) CatchUp(s *memory.Store, host, session string) (bool, error) {
-	cur, trail, err := r.Current(s, host, session)
-	if err != nil || trail == "" {
-		return false, err
-	}
-	applied := false
-	for range maxCatchUpRounds {
-		res, err := r.Read(s, host, cur, trail)
-		if err != nil {
-			return applied, err
-		}
-		applied = applied || (res.Applied && res.Heard > 0)
-		if !res.More {
-			break
-		}
-	}
-	return applied, nil
-}
-
-// ErrNoRecord means the conversation's record was not read yet or cannot be opened, so nothing says what the person
-// said in it.
-var ErrNoRecord = errors.New("transcript: the conversation's record is not available")
-
-// ErrNotCaughtUp means the read stopped at its limits (maxCatchUpRounds) before the end of the record.
-var ErrNotCaughtUp = errors.New("transcript: the conversation's record was not read to its end")
-
-// CatchUpConfirmed is CatchUp for a caller that must know the record was read to its end (an exemption from asking
-// the user trusts that nothing the person said is still unread): it gives the session the conversation is in now
-// and nil only when the record of that session was found, opened and read to its end. A record not read before
-// (ErrNoRecord), a file that cannot be opened (ErrNoRecord), an unsettled session (ErrSessionUnsure), a read that
-// stops at its limits (ErrNotCaughtUp) and any error are failures: unlike CatchUp, none of them passes as
-// "nothing new".
-func (r Reader) CatchUpConfirmed(s *memory.Store, host, session string) (string, error) {
-	cur, trail, err := r.Current(s, host, session)
-	if err != nil {
-		return "", err
-	}
-	if cur == "" || trail == "" || !filepath.IsAbs(trail) {
-		return "", ErrNoRecord
-	}
-	f, _, ok := openRegular(trail)
-	if !ok {
-		return "", ErrNoRecord
-	}
-	for range maxCatchUpRounds {
-		res, err := r.read(s, host, cur, trail, true)
-		if err != nil {
-			f.Close()
-			return "", err
-		}
-		if res.Skipped || res.Failed { // 읽지 않고 건너뛴 바이트가 있다: 그 안의 사람 말을 모른다
-			f.Close()
-			return "", ErrNotCaughtUp
-		}
-		if !res.More {
-			defer f.Close()
-			if err := reachedEnd(s, host, cur, trail, f); err != nil {
-				return "", err
-			}
-			return cur, nil
-		}
-	}
-	f.Close()
-	return "", ErrNotCaughtUp
-}
-
-// reachedEnd checks, after a read that reported nothing skipped, that the cursor of session stands at the end of
-// the last whole line of the record (a line still being written is left for later): the check that catches a
-// path of Read that moved on without covering the part, whatever it reports.
-func reachedEnd(s *memory.Store, host, session, trail string, f *os.File) error {
-	st, err := f.Stat()
-	if err != nil {
-		return ErrNotCaughtUp
-	}
-	end, err := wholeEnd(f, st.Size())
-	if err != nil {
-		return ErrNotCaughtUp
-	}
-	c, found, err := s.TranscriptCursor(host, session)
-	switch {
-	case err != nil:
-		return err
-	case !found:
-		if end == 0 {
-			return nil
-		}
-		return ErrNotCaughtUp
-	case c.Path != trail || c.Offset < end:
-		return ErrNotCaughtUp
-	}
-	return nil
-}
-
-// wholeEnd is the offset just after the last newline in the first size bytes of f, 0 when there is none.
-func wholeEnd(f *os.File, size int64) (int64, error) {
-	const block = 64 << 10
-	buf := make([]byte, block)
-	for hi := size; hi > 0; {
-		lo := max(0, hi-block)
-		n, err := f.ReadAt(buf[:hi-lo], lo)
-		if err != nil && n != int(hi-lo) {
-			return 0, err
-		}
-		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
-			return lo + int64(i) + 1, nil
-		}
-		hi = lo
-	}
-	return 0, nil
 }

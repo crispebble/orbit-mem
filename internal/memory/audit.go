@@ -29,27 +29,17 @@ PRAGMA user_version=4;
 
 // Kinds of marks on a memory.
 const (
-	FlagConflict = "conflict" // 후보가 사용자 규칙과 어긋남(감사 목록에 보인다)
-	FlagHold     = "hold"     // 사람이 확정을 후보로 내림: 자동화가 다시 확정하지 않는다
+	FlagConflict = "conflict" // 새 기억이 사용자 규칙과 어긋남(감사 목록에 보인다)
+	FlagHold     = "hold"     // 옛 판이 남긴 표시: 사람이 확정을 후보로 내림. 이 판은 새로 달지 않는다
 )
 
 // resolutionKeepOld is the resolution of a same-place conflict mark closed by the user's words on its old side:
-// the person kept the old value, so the newer candidate of the pair is not confirmed automatically (blockKeptOld).
+// the person kept the old value. revertedOldTx then keeps anything but the user's words from replacing it.
 const resolutionKeepOld = "keep_old"
 
 // resolutionDismissed is the resolution of a mark the person closed from the audit list (ResolveFlag). On a
 // conflict it means the same as resolutionKeepOld: the old value stays. The record keeps which control closed it.
 const resolutionDismissed = "dismissed"
-
-// holdConfirm keeps the person's choice to put a memory back to candidate.
-func (s *Store) holdConfirm(memoryID string, w Who) {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM audit_flags WHERE memory_id=? AND kind=? AND resolved_at=0`, memoryID, FlagHold).Scan(&n)
-	if n > 0 {
-		return
-	}
-	_, _ = s.db.Exec(`INSERT INTO audit_flags(id,kind,memory_id,note,actor,at) VALUES(?,?,?,?,?,?)`, NewID("f-"), FlagHold, memoryID, "사람이 후보로 내림", w.actor(), s.nowMs())
-}
 
 // Correction targets.
 const (
@@ -97,7 +87,7 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 	if err != nil {
 		return Flag{}, err
 	}
-	if m.State != StateCandidate {
+	if !live(m.State) { // 새 저장은 늘 확정이라 확정 기억에도 단다(명세 · orbit-mem 2판 6절)
 		return Flag{}, i18n.Errorf("memory.err.flag_candidate", ErrInvalid, memoryID)
 	}
 	if ruleID == memoryID {
@@ -119,10 +109,9 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 }
 
 // ResolveFlag closes a mark with how it was settled (dismissed, confirmed, hidden…). Closing a conflict as
-// dismissed keeps the old value: nothing is replaced, and with the auto mode off the newer candidate of a
-// same-place pair whose old side is the user's confirmed words never confirms itself afterwards
-// (confirmBlockedUnder, blockUserValue). Only the user's words on the newer side make it the current value then
-// (settleConflictsAfterQuote reads the dismissed pair as a kept one).
+// dismissed keeps the old value: nothing is replaced, and only the user's words replace it afterwards
+// (revertedOldTx). The user's words on the newer side make it the current value then (settleConflictsAfterQuote
+// reads the dismissed pair as a kept one).
 func (s *Store) ResolveFlag(id, resolution string, w Who) error {
 	res, err := s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=?, resolved_by=? WHERE id=? AND resolved_at=0`, s.nowMs(), resolution, w.actor(), id)
 	if err != nil {
@@ -198,7 +187,7 @@ func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
 	}
 }
 
-// closeFlagsOf settles the open marks of a memory that is no longer a candidate.
+// closeFlagsOf settles the open marks of a memory that left the live states or was confirmed from a candidate.
 func (s *Store) closeFlagsOf(memoryID, resolution string) {
 	_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE memory_id=? AND resolved_at=0`, s.nowMs(), resolution, memoryID)
 }
@@ -261,8 +250,7 @@ type UsageInput struct {
 	OccurredAt int64
 }
 
-// RecordUsage keeps a usage verdict as an event and, when it is evidence ②,
-// checks whether the candidate is now confirmed.
+// RecordUsage keeps a usage verdict as an event.
 // No orbit-mem path writes it since the retrospectives were removed (2026-11-08, ORBIT-13);
 // it keeps the event format the readers count, for old events and for tests.
 func (s *Store) RecordUsage(in UsageInput) error {
@@ -276,13 +264,7 @@ func (s *Store) RecordUsage(in UsageInput) error {
 	if in.OccurredAt > 0 {
 		data["occurredAt"] = in.OccurredAt
 	}
-	if err := s.RecordEvent(Event{Kind: EventMemoryUsed, Day: in.Day, Host: in.Host, Session: in.Session}, data); err != nil {
-		return err
-	}
-	if in.Verdict == UsageFollowed && in.Verified {
-		_, _, _ = s.ConfirmByEvidence(in.MemoryID)
-	}
-	return nil
+	return s.RecordEvent(Event{Kind: EventMemoryUsed, Day: in.Day, Host: in.Host, Session: in.Session}, data)
 }
 
 // --- 반복 교정 ---
@@ -852,7 +834,7 @@ func (s *Store) OpenConflictCount() (int, error) {
 //   - id is the newer side, another place: only the mark is closed; both stay as they are, and the newer one is
 //     left to the rules of its own save or edit (nothing here confirms it).
 //   - id is the old side, same place, the newer one a candidate: the person kept the old value. The mark is
-//     closed as resolutionKeepOld and confirmBlocked keeps the newer candidate from confirming itself later; the
+//     closed as resolutionKeepOld and revertedOldTx keeps the old one from being replaced but by the user's words; the
 //     user's words on that candidate afterwards (a changed mind) replace the old one as in the first case.
 //   - id is the newer side and was put out of date or rejected with the user's words: the open mark was closed
 //     by that state (closeFlagsOf) before this runs, and a pair closed as kept is left as it is.

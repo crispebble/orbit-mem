@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -244,19 +243,16 @@ func TestReviewAt_기계적_쓰기는_재검토일을_밀지_않는다(t *testin
 }
 
 // L-1: 재검토함(Reviewed)은 사용자 확인이다. 사람이 아니고 사용자 말도 없으면 거절하고, 사용자 말 기억이어도 마찬가지다.
-func TestReviewed_사람이_아니고_사용자_말도_없으면_거절한다(t *testing.T) {
+// reviewed는 아무나 한다(명세 · orbit-mem 2판 6절): AI가 사용자 말 없이 해도 재검토일이 밀린다.
+func TestReviewed_AI도_사용자_말_없이_한다(t *testing.T) {
 	s, c := newTestStore(t)
 	m, _ := mustSave(t, s, userSays(KindFact, "릴리스는 금요일 오후에 나간다", ""))
-	start := reviewAtOf(t, s, m.ID)
 	c.t = c.t.Add(95 * 24 * time.Hour)
-	if _, err := s.Reviewed(m.ID, Who{Actor: ActorAI}); !errors.Is(err, ErrConfirmNeedsWords) {
-		t.Fatalf("err = %v, want ErrConfirmNeedsWords", err)
+	if got := stateOf(t, s, m.ID); got.Freshness(c.t) != FreshReviewDue {
+		t.Fatalf("재검토 후보가 아닙니다: %s", got.Freshness(c.t))
 	}
-	if got := stateOf(t, s, m.ID); got.ReviewAt != start || got.Freshness(c.t) != FreshReviewDue {
-		t.Fatalf("거절했는데 재검토일이 밀렸습니다: %d → %d", start, got.ReviewAt)
-	}
-	if _, err := s.Reviewed(m.ID, Who{Actor: ActorAI, UserQuote: "아직 맞아"}); err != nil {
-		t.Fatalf("사용자 말이 있으면 된다: %v", err)
+	if _, err := s.Reviewed(m.ID, Who{Actor: ActorAI}); err != nil {
+		t.Fatalf("AI의 reviewed: %v", err)
 	}
 	if got, want := reviewAtOf(t, s, m.ID), c.t.UnixMilli()+90*day; got != want {
 		t.Fatalf("재검토일 %d, want %d", got, want)
@@ -324,33 +320,6 @@ func TestUpdate_재검토일이_없는_기억은_AI_수정이_시계를_되감�
 	mustSave(t, s, inSession(aiLearns(KindLesson, "배포 전에 린트를 돌린다", ""), "sess-a"))
 	if got := reviewAtOf(t, s, m.ID); got != prev+90*day {
 		t.Fatalf("재등장: 재검토일 %d, want %d", got, prev+90*day)
-	}
-}
-
-// 사용자 말로 확정 생성된 기억이 후보로 내려온 뒤에도 만든 세션 줄은 확정 증거 ①(서로 다른 세션·날 두 번)로 세지 않는다.
-func TestEvidence_만든_세션_줄은_확정_증거로_세지_않는다(t *testing.T) {
-	s, c := newTestStore(t)
-	// 사용자 말 출처의 후보는 자동 확정되지 않으므로(사람을 기다린다), 만든 세션 줄이 생기는 다른 길인 확정 상태로 만든 AI 기억으로 본다.
-	q := inSession(aiLearns(KindLesson, "배포 전에 린트를 돌린다", ""), "sess-a")
-	q.State = StateConfirmed
-	m, _ := mustSave(t, s, q)
-	// 확정을 낡음으로 했다가 되살리면 후보다(사람이 확정을 후보로 내리면 보류가 남아 증거 시험이 되지 않는다).
-	if _, err := s.SetState(m.ID, StateStale, "낡음"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SetState(m.ID, StateCandidate, "되살림"); err != nil {
-		t.Fatal(err)
-	}
-	c.t = c.t.Add(24 * time.Hour)
-	mustSave(t, s, inSession(aiLearns(KindLesson, "배포 전에 린트를 돌린다", ""), "sess-b"))
-	if got := stateNow(t, s, m.ID); got != StateCandidate {
-		t.Fatalf("만든 세션 줄이 증거로 셌습니다: %s", got)
-	}
-	// 실제로 다른 세션·다른 날 두 번째가 오면 확정된다.
-	c.t = c.t.Add(24 * time.Hour)
-	mustSave(t, s, inSession(aiLearns(KindLesson, "배포 전에 린트를 돌린다", ""), "sess-c"))
-	if got := stateNow(t, s, m.ID); got != StateConfirmed {
-		t.Fatalf("다른 세션·다른 날 두 번인데 확정되지 않았습니다: %s", got)
 	}
 }
 

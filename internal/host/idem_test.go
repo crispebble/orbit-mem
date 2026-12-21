@@ -113,7 +113,7 @@ func TestCall_memory_save_비슷한_기억은_고르기를_돌려준다(t *testi
 	if got["saved"] != false || got["similar"] == nil || got["choices"] == nil {
 		t.Fatalf("got %v", got)
 	}
-	if ms, _ := s.List(memory.StateCandidate); len(ms) != 1 {
+	if ms, _ := s.List(memory.StateConfirmed); len(ms) != 1 {
 		t.Errorf("기억 %d개", len(ms))
 	}
 }
@@ -133,7 +133,7 @@ func TestCall_memory_save_문턱은_설정_saveSimilarMin이다(t *testing.T) {
 			t.Fatalf("문턱 0.99에서 저장하지 않았다: %v %v", out, err)
 		}
 	}
-	if ms, _ := s.List(memory.StateCandidate); len(ms) != 2 {
+	if ms, _ := s.List(memory.StateConfirmed); len(ms) != 2 {
 		t.Errorf("기억 %d개", len(ms))
 	}
 }

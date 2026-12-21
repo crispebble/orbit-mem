@@ -70,7 +70,7 @@ func saveTool(t *testing.T, s *memory.Store, title, body, scope string, tools []
 	if confirmed {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: title}
 	}
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: body, Scope: scope, Topic: title, Tools: tools, Source: src})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: body, Scope: scope, Topic: title, Tools: tools, Source: src, State: candidateUnless(confirmed)})
 	if err != nil {
 		t.Fatal(err)
 	}

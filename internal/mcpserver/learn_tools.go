@@ -37,17 +37,11 @@ type LearnMaterialOut struct {
 	DigestNote string `json:"digestNote,omitempty"`
 }
 
-// digestReader is what Options.Transcript gives besides the catch-up when it can read a session's record
-// for the material (transcript.Reader).
-type digestReader interface {
-	Digest(s *memory.Store, host, session string) (transcript.Digest, error)
-}
-
 // sessionDigest adapts the connection's transcript reader to memory.SessionDigest, or gives nil when it has
 // none (the material then leaves every digest out). The digest is computed on the spot and written nowhere.
 func (h handlers) sessionDigest() memory.SessionDigest {
-	r, ok := h.o.Transcript.(digestReader)
-	if !ok {
+	r := h.o.Transcript
+	if r == nil {
 		return nil
 	}
 	return func(host, session string) (memory.LearnDigest, error) {

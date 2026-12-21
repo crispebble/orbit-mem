@@ -67,16 +67,16 @@ func TestCall_memory_save는_다시_확인된_근거도_자동_모드_끔이면_
 		}
 		return out.(host.CallOut).Result.(mcpserver.SaveOut)
 	}
-	// 대조군: 어긋남이 없는 주제는 서버가 파일을 읽어 확인해 즉시 확정된다(이 시험에서 재확인이 실제로 일어난다).
-	if c := saveVerified("릴리스 점검은 release.sh", "릴리스 점검"); c.Memory.State != memory.StateConfirmed {
-		t.Fatalf("재확인이 일어나지 않았다: %s", c.Memory.State)
+	// 대조군: 서버가 파일을 읽어 확인한다(이 시험에서 재확인이 실제로 일어난다).
+	if c := saveVerified("릴리스 점검은 release.sh", "릴리스 점검"); !recheckedOf(t, s, c.Memory.ID) {
+		t.Fatalf("재확인이 일어나지 않았다: %+v", c.Memory)
 	}
 	r := saveVerified("배포는 release.sh", "배포 명령")
 	if !slices.Contains(r.Conflicts, old.ID) || slices.Contains(r.Superseded, old.ID) {
 		t.Fatalf("어긋남으로 남지 않았다: %+v", r.MemoryOut)
 	}
-	if r.Memory.State != memory.StateCandidate {
-		t.Fatalf("새 사실이 확정됐다: %s", r.Memory.State)
+	if r.Memory.State != memory.StateConfirmed { // 새 저장은 늘 확정이다(명세 · orbit-mem 2판 6절)
+		t.Fatalf("새 사실 %s", r.Memory.State)
 	}
 	if got, err := s.Get(old.ID); err != nil || got.State != memory.StateConfirmed || got.SupersededBy != "" {
 		t.Fatalf("옛 사실이 바뀌었다: %+v %v", got, err)

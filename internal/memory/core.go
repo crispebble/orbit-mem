@@ -151,15 +151,17 @@ func stillPinned(q querier, m Memory) bool {
 	return pinnable(m) == nil && coreRoomTx(q, m) == nil
 }
 
-// Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Pinning a memory
-// that holds the user's words needs the user's words (who.UserQuote), like any change to it (A2).
+// Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Any writer pins
+// without the user's words (명세 · orbit-mem 2판 11절); words who carries stay on the memory as a quote source.
 func (s *Store) Pin(id string, who Who) (Memory, error) { return s.setPinned(id, true, who, true) }
 
-// Unpin takes a memory out of the core. It stays confirmed and comes through the work recall. Unpinning a
-// memory that holds the user's words needs the user's words too.
+// Unpin takes a memory out of the core. It stays confirmed and comes through the work recall. Like Pin it
+// needs no user's words.
 func (s *Store) Unpin(id string, who Who) (Memory, error) { return s.setPinned(id, false, who, true) }
 
-func (s *Store) setPinned(id string, on bool, who Who, guard bool) (Memory, error) {
+// setPinned pins or unpins memory id; withWords keeps the user's words who carries on it (a writer's own pin,
+// not a core place passed on by a replacement).
+func (s *Store) setPinned(id string, on bool, who Who, withWords bool) (Memory, error) {
 	tx, err := s.db.Begin() // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
 	if err != nil {
 		return Memory{}, err
@@ -173,8 +175,8 @@ func (s *Store) setPinned(id string, on bool, who Who, guard bool) (Memory, erro
 		return s.Get(id)
 	}
 	now := s.nowMs()
-	if guard {
-		if err := guardTx(tx, who, now, id); err != nil {
+	if withWords {
+		if err := attachQuoteTx(tx, who, now, id); err != nil {
 			return m, err
 		}
 	}

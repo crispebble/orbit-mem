@@ -193,15 +193,12 @@ func TestCore_suggest는_제안만_내고_pin이_적용한다(t *testing.T) {
 	}
 }
 
-// 검토 지적(2026-11-04): AI가 core --pin을 부르면 사용자 말 기억은 --quote가 있어야 승격되고 그 말이 출처로 남는다.
-func TestCore_pin을_AI가_부르면_사용자_말이_필요하다(t *testing.T) {
+// AI가 core --pin을 부르면 사용자 말 없이 승격되고(명세 · orbit-mem 2판 11절), --quote를 주면 그 말이 출처로 남는다.
+func TestCore_pin을_AI가_부르면_quote는_출처로_남는다(t *testing.T) {
 	home(t)
 	s := seed(t)
 	m, _ := s.Save(memory.SaveInput{Kind: "rule", Title: "답은 존댓말", Source: memory.Source{Kind: "quote", Excerpt: "존댓말로"}})
 	t.Setenv("ORBIT_ACTOR", memory.ActorAI)
-	if _, _, code := run(t, "", "core", "--pin", m.ID); code == 0 {
-		t.Fatal("AI pinned the user's words without a quote")
-	}
 	if out, errOut, code := run(t, "", "core", "--pin", m.ID, "--quote", "존댓말은 늘 지켜"); code != 0 {
 		t.Fatalf("%d %s %s", code, out, errOut)
 	}

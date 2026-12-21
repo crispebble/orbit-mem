@@ -16,8 +16,9 @@ func saveForgettable(t *testing.T, s *memory.Store, title string) string {
 	return m.ID
 }
 
+// 사람의 통로(actor user)가 지운다: AI의 memory_forget은 userQuote를 받지 않아 늘 거절된다(명세 · orbit-mem 2판 6절, F-1).
 func TestForgetTool_말과_함께_부르면_지우고_안내를_돌려준다(t *testing.T) {
-	cs, s := connectAs(t, "")
+	cs, s := connectAs(t, memory.ActorUser)
 	a, b := saveForgettable(t, s, "지울 기억 하나"), saveForgettable(t, s, "지울 기억 둘")
 	var out ForgetOut
 	res := call(t, cs, "memory_forget", map[string]any{"ids": []string{a, b}, "userQuote": "그 둘은 지워줘", "reason": "틀린 내용"}, &out)
@@ -102,7 +103,7 @@ func TestForgetTool_지운_뒤_다른_기억의_get과_find가_오류_없이_돈
 }
 
 func TestForgetTool_호출_사건에_말과_이유를_남기지_않는다(t *testing.T) {
-	cs, s := connectAs(t, "")
+	cs, s := connectAs(t, memory.ActorUser)
 	id := saveForgettable(t, s, "사건 시험 기억")
 	const quote, reason = "독특한사용자말", "독특한이유글"
 	if res := call(t, cs, "memory_forget", map[string]any{"ids": []string{id}, "userQuote": quote, "reason": reason}, nil); res.IsError {
@@ -122,7 +123,7 @@ func TestForgetTool_호출_사건에_말과_이유를_남기지_않는다(t *tes
 }
 
 func TestForgetTool_기억_셋을_한_번에_지우면_셋_다_없고_찾아지지_않는다(t *testing.T) {
-	cs, s := connectAs(t, "")
+	cs, s := connectAs(t, memory.ActorUser)
 	ids := []string{saveForgettable(t, s, "셋 지우기 가나다"), saveForgettable(t, s, "셋 지우기 라마바"), saveForgettable(t, s, "셋 지우기 사아자")}
 	keep := saveForgettable(t, s, "셋 지우기 남는 기억")
 	var out ForgetOut

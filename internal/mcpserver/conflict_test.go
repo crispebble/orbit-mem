@@ -18,8 +18,9 @@ func conflictOf(t *testing.T, s *memory.Store) (old, nw memory.Memory) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 새 쪽은 후보로 둔다: 후보가 남은 DB의 어긋남 쌍을 본다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
 	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "배포는 화요일 오전에 한다", Topic: "배포 일정", Scope: memory.ScopeGlobal,
-		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}})
+		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, State: memory.StateCandidate})
 	if err != nil || len(rep.Conflicts) != 1 {
 		t.Fatalf("어긋남이 남지 않았습니다: %v %+v", err, rep)
 	}

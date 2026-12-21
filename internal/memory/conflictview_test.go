@@ -16,8 +16,9 @@ import (
 func conflictPair(t *testing.T, s *Store, topic string) (old, nw Memory) {
 	t.Helper()
 	old, _ = mustSave(t, s, userFact("배포는 금요일에 한다 "+topic, topic))
+	// 새 쪽은 후보로 둔다: 후보가 남은 DB의 어긋남 쌍을 본다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
 	nw, rep := mustSave(t, s, SaveInput{Kind: KindFact, Title: "배포는 화요일에 한다 " + topic, Topic: topic, Scope: replScope,
-		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}})
+		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}, State: StateCandidate})
 	if !slices.Contains(rep.Conflicts, old.ID) || !hasConflictFlag(t, s, nw.ID, old.ID) {
 		t.Fatalf("어긋남이 남지 않았습니다: %+v", rep)
 	}

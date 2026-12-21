@@ -65,7 +65,6 @@ func TestReplace_표의_각_줄을_자동_모드_켬과_끔으로_가른다(t *t
 		S = OutcomeSupersede
 		A = OutcomeAutoSupersede
 		C = OutcomeConflict
-		K = OutcomeConfirmAsk
 	)
 	cases := []struct {
 		name     string
@@ -76,10 +75,10 @@ func TestReplace_표의_각_줄을_자동_모드_켬과_끔으로_가른다(t *t
 		reverted bool
 		off, on  Outcome
 	}{
-		{"사용자 말 규칙은 다른 사용자 말이면 확인", KindRule, GroundQuote, OldQuoteUserScope, false, false, K, K},
-		{"사용자 말 결정은 다른 사용자 말이면 확인", KindDecision, GroundQuote, OldQuote, false, false, K, K},
-		{"다른 자리의 사용자 말 결정도 확인", KindDecision, GroundQuote, OldQuote, true, false, K, K},
-		{"되돌린 사용자 말 규칙도 확인", KindRule, GroundQuote, OldQuote, false, true, K, K},
+		{"사용자 말 규칙은 다른 사용자 말이면 묻지 않고 대체", KindRule, GroundQuote, OldQuoteUserScope, false, false, S, S},
+		{"사용자 말 결정은 다른 사용자 말이면 묻지 않고 대체", KindDecision, GroundQuote, OldQuote, false, false, S, S},
+		{"다른 자리의 사용자 말 결정도 대체", KindDecision, GroundQuote, OldQuote, true, false, S, S},
+		{"되돌린 사용자 말 규칙도 사용자 말이면 대체", KindRule, GroundQuote, OldQuote, false, true, S, S},
 		{"사용자 말은 user 범위 사용자 말 교훈도 대체", KindLesson, GroundQuote, OldQuoteUserScope, false, false, S, S},
 		{"사용자 말은 사용자 말이 아닌 규칙을 대체", KindRule, GroundQuote, OldOther, false, false, S, S},
 		{"사용자 말은 사용자 말 사실을 대체", KindFact, GroundQuote, OldQuote, false, false, S, S},
@@ -190,7 +189,7 @@ func TestSave_자동_모드_끔이면_명령_출력_근거의_검증_사실은_�
 	if n := len(autoReplaceLines(t, s, old.ID)); n != 0 {
 		t.Fatalf("원장 %d줄", n)
 	}
-	if c := stateOf(t, s, cur.ID); c.State != StateCandidate {
+	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed { // 새 저장은 늘 확정이다(명세 · orbit-mem 2판 6절)
 		t.Fatalf("new state %s", c.State)
 	}
 	// 저장 하나의 자동 모드 끔은 저장소의 켬보다 앞선다(설정을 저장마다 다시 읽는 서버).
@@ -221,8 +220,8 @@ func TestSave_자동_모드_켬이면_근거_적힌_검증_사실이_대체한�
 			if n := len(autoReplaceLines(t, s, old.ID)); n != 1 {
 				t.Fatalf("원장 %d줄", n)
 			}
-			// 서버가 다시 확인하지 못한 근거는 즉시 확정되지 않는다(E-4).
-			if st := stateOf(t, s, cur.ID).State; st != StateCandidate {
+			// 새 저장은 근거를 다시 확인했든 아니든 확정이다(명세 · orbit-mem 2판 6절).
+			if st := stateOf(t, s, cur.ID).State; st != StateConfirmed {
 				t.Fatalf("new state %s", st)
 			}
 		})
@@ -306,14 +305,11 @@ func TestSave_세션_출처_사실은_사용자_말_사실을_대체하지_않�
 	}
 }
 
-// 발언 기록이 없는 호스트(대조 못 함)의 사용자 말 출처는 지금처럼 사용자 말 근거다(명세 S-4 「지금 동작 유지」). 기록에서 찾지
-// 못한 말은 이 저장에 오기 전에 이미 session으로 낮춰졌다.
-func TestSave_대조_못한_사용자_말은_지금처럼_옛_사용자_말을_대체한다(t *testing.T) {
+// 사용자 말 출처는 대조 없이 사용자 말 근거다(발언 대조를 걷어냄, 명세 · orbit-mem 2판 6절).
+func TestSave_사용자_말은_대조_없이_옛_사용자_말을_대체한다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userFact("저장소 기본 가지는 main", "기본 가지"))
-	in := userFact("저장소 기본 가지는 trunk", "기본 가지")
-	in.QuoteMatched = false
-	cur, rep := mustSave(t, s, in)
+	cur, rep := mustSave(t, s, userFact("저장소 기본 가지는 trunk", "기본 가지"))
 	if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 		t.Fatalf("old %+v rep %+v", got, rep)
 	}
@@ -390,23 +386,14 @@ func TestRevert_자동_사실_대체를_되돌리면_옛_것은_확정_새_것�
 			if err := s.DB().QueryRow(`SELECT ledger_id FROM supersede_reverts WHERE old_id=? AND new_id=?`, old.ID, cur.ID).Scan(&ledgerID); err != nil || ledgerID != line.ID {
 				t.Fatalf("되돌린 쌍 %q %v", ledgerID, err)
 			}
-			// 그 새 기억은 증거로도(검증 사실 즉시 확정) 다시 확정되지 않는다.
-			if _, ok, err := s.ConfirmByEvidence(cur.ID); ok || err != nil {
-				t.Fatalf("confirm ok=%v err=%v", ok, err)
-			}
-			if why, _ := s.confirmBlocked(cur.ID); why != blockRevertedReplace {
-				t.Fatalf("막는 까닭 %q", why)
-			}
-			if _, err := s.ConfirmCandidates(); err != nil || stateOf(t, s, cur.ID).State != StateCandidate {
-				t.Fatalf("일괄 확정 뒤 %s %v", stateOf(t, s, cur.ID).State, err)
-			}
 			// 같은 새 기억을 같은 근거로 다시 저장하며 옛 기억을 지목해도 다시 대체하지 않는다.
 			again := c.in("빌드 명령은 go build", "빌드 명령")
 			again.Supersedes = []string{old.ID}
 			if m, rep := mustSave(t, s, again); m.ID != cur.ID || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
 				t.Fatalf("다시 저장 %+v %+v", m, rep)
 			}
-			if got := stateOf(t, s, old.ID); got.State != StateConfirmed || stateOf(t, s, cur.ID).State != StateCandidate {
+			// 새 기억은 다시 저장돼 확정된다(저장은 늘 확정이다). 옛 기억은 그대로다.
+			if got := stateOf(t, s, old.ID); got.State != StateConfirmed || stateOf(t, s, cur.ID).State != StateConfirmed {
 				t.Fatalf("다시 저장 뒤 old %s new %s", got.State, stateOf(t, s, cur.ID).State)
 			}
 			// 되돌림을 다시 되돌리면 옛 기억은 다시 대체된 채가 되고 쌍 기록이 빠진다. 새 기억은 그 사이 다시 저장돼 버전이
@@ -434,12 +421,12 @@ func TestRevert_즉시_확정과_같은_제목_재저장_뒤에도_되돌리기�
 	s.Policy.AutoMode = true
 	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
 	cur, _ := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
-	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed || c.Version < 2 {
+	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed {
 		t.Fatalf("즉시 확정 %+v", c)
 	}
 	again := checkedFact("빌드 명령은 go build", "빌드 명령")
 	again.Session = "s-2"
-	if m, _ := mustSave(t, s, again); m.ID != cur.ID || m.Version <= 2 {
+	if m, _ := mustSave(t, s, again); m.ID != cur.ID || m.Version < 2 {
 		t.Fatalf("재저장 %+v", m)
 	}
 	before := stateOf(t, s, cur.ID).Version
@@ -449,41 +436,6 @@ func TestRevert_즉시_확정과_같은_제목_재저장_뒤에도_되돌리기�
 	}
 	if got := stateOf(t, s, cur.ID); got.State != StateCandidate || got.Version != before+1 {
 		t.Fatalf("new %+v (before v%d)", got, before)
-	}
-}
-
-func TestEvidence_서버가_다시_확인_못한_검증_사실은_즉시_확정하지_않는다(t *testing.T) {
-	s := supStore(t)
-	stated, _ := mustSave(t, s, statedFact("시험은 go test ./...", ""))
-	if stated.State != StateCandidate {
-		t.Fatalf("state %s", stated.State)
-	}
-	if ev, err := s.EvidenceFor(stated.ID); ev != "" || err != nil {
-		t.Fatalf("증거 %q %v", ev, err)
-	}
-	checked, _ := mustSave(t, s, checkedFact("빌드는 go build ./...", ""))
-	if checked.State != StateConfirmed {
-		t.Fatalf("checked state %s", checked.State)
-	}
-	var rechecked int
-	if err := s.DB().QueryRow(`SELECT rechecked FROM sources WHERE memory_id=? AND kind=?`, checked.ID, SourceVerification).Scan(&rechecked); err != nil || rechecked != 1 {
-		t.Fatalf("rechecked %d %v", rechecked, err)
-	}
-	if err := s.DB().QueryRow(`SELECT rechecked FROM sources WHERE memory_id=?`, stated.ID).Scan(&rechecked); err != nil || rechecked != 0 {
-		t.Fatalf("stated rechecked %d %v", rechecked, err)
-	}
-	// 재확인한 검증 출처가 뒤에 붙으면 그때 확정된다.
-	if _, err := s.Save(checkedFact("시험은 go test ./...", "")); err != nil {
-		t.Fatal(err)
-	}
-	if st := stateOf(t, s, stated.ID).State; st != StateConfirmed {
-		t.Fatalf("재확인 뒤 state %s", st)
-	}
-	// user 범위 사실은 재확인이어도 즉시 확정하지 않는다(지금 동작).
-	g := checkedFact("편집기는 vim", "")
-	g.Scope = ScopeGlobal
-	if m, _ := mustSave(t, s, g); m.State != StateCandidate {
-		t.Fatalf("user fact state %s", m.State)
 	}
 }
 
@@ -693,10 +645,6 @@ func TestRevert_되돌린_옛_기억은_제목을_바꾼_새_기억으로도_다
 		}
 		if n := len(autoReplaceLines(t, s, old.ID)); n != 1 {
 			t.Fatalf("원장 %d줄", n)
-		}
-		var live int
-		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE topic=? AND state='confirmed'`, "빌드 명령").Scan(&live); err != nil || live != 1 {
-			t.Fatalf("확정된 현재값 %d %v", live, err)
 		}
 		// 사용자 말이면 대체한다.
 		if _, rep := mustSave(t, s, userFact("빌드 명령은 make release", "빌드 명령")); !slices.Contains(rep.Superseded, old.ID) {

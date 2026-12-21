@@ -17,12 +17,12 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	s := seed(t)
 	clock := time.Now().Add(-72 * time.Hour) // 확인함은 지금 시각으로 남는다: 사건은 그 전이다
 	s.Now = func() time.Time { return clock }
-	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1"}
+	// 옛 후보의 자동 확정 한 줄(감사 목록의 자동 변경). 새 저장은 늘 확정이라 후보를 직접 만든다.
+	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1", State: memory.StateCandidate}
 	m, _ := s.Save(in)
 	clock = clock.Add(24 * time.Hour)
-	in.Session = "s-2" // 증거 ①은 다른 세션·다른 날이다
-	if got, _ := s.Save(in); got.State != memory.StateConfirmed {
-		t.Fatalf("state %s", got.State)
+	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalConfirm, Title: "자동 확정: " + m.Title, MemoryIDs: []string{m.ID}, Evidence: "seen_days"}); err != nil {
+		t.Fatal(err)
 	}
 	for _, sess := range []string{"a", "b", "c"} {
 		if err := s.RecordCorrection(memory.CorrectionInput{Quote: "리뷰어가 근거 없이 승인했어", Session: sess, TargetKind: memory.TargetKindRole, Target: "orbit-code:reviewer"}); err != nil {

@@ -69,22 +69,19 @@ func appendBytes(t *testing.T, path string, b []byte) {
 	}
 }
 
-func uttCount(t *testing.T, s *memory.Store) int {
+// heardIn are the person's words hear finds in the whole record at path, for session: what a read takes as the
+// person's (no longer kept anywhere).
+func heardIn(t *testing.T, path, session string) string {
 	t.Helper()
-	var n int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM utterances`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-func matched(t *testing.T, s *memory.Store, session, quote string) bool {
-	t.Helper()
-	m, _, err := s.MatchQuote(host, session, quote)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m == memory.QuoteMatched
+	var texts []string
+	for _, sd := range hear(bytes.Split(bytes.TrimRight(b, "\n"), []byte("\n")), session, now, false).said {
+		texts = append(texts, sd.Text)
+	}
+	return strings.Join(texts, "\n")
 }
 
 func mustRead(t *testing.T, r Reader, s *memory.Store, session, path string) Result {
@@ -121,23 +118,20 @@ func TestTranscriptRead_고정_자료를_이은_기록에서_사람_글만_남�
 	if !res.Applied || res.Heard != 5 {
 		t.Fatalf("result %+v", res)
 	}
-	if n := uttCount(t, s); n != 5 {
-		t.Fatalf("utterances %d, want 5", n)
-	}
 	for _, q := range []string{"가린 말 01 249 자리 글이다", "가린 말 02 16 자리 글이다", "가린 말 03a 10 자리 글이다",
 		"가린 말 03b 25 자리 글이다", "가린 말 04 21 자리 글이다"} {
-		if !matched(t, s, "s-1", q) {
-			t.Errorf("%q not recorded", q)
+		if !strings.Contains(heardIn(t, path, "s-1"), q) {
+			t.Errorf("%q not taken as the person's", q)
 		}
 	}
-	// 거른 줄의 글(도구 결과, 서브에이전트 일 설명, -p 글, 이어받은 대화의 sdk 줄, 압축 요약)은 대조되지 않는다.
+	// 거른 줄의 글(도구 결과, 서브에이전트 일 설명, -p 글, 이어받은 대화의 sdk 줄, 압축 요약)은 사람 말이 아니다.
 	for _, q := range []string{"가린 말 05 21 자리 글이다", "가린 말 09b 456 자리 글이다", "가린 말 04b 27 자리 글이다",
 		"가린 말 11 53 자리 글이다", "This session is being continued 가린 말 08 18431 자리 글이다"} {
-		if matched(t, s, "s-1", q) {
-			t.Errorf("%q recorded", q)
+		if strings.Contains(heardIn(t, path, "s-1"), q) {
+			t.Errorf("%q taken as the person's", q)
 		}
 	}
-	// 원문은 DB 어디에도 없다(조각 해시와 읽은 위치만).
+	// 원문은 DB 어디에도 없다(읽은 위치만).
 	db, err := os.ReadFile(s.Path())
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +153,6 @@ func TestTranscriptRead_첫_읽기는_끝에서_상한만큼만_읽는다(t *tes
 	res := mustRead(t, r, s, "s-1", path)
 	if !res.Applied || res.Heard != 1 || res.To != st.Size() {
 		t.Fatalf("result %+v (size %d)", res, st.Size())
-	}
-	if matched(t, s, "s-1", "상한 앞에 있던 오래된 요청이다") || !matched(t, s, "s-1", "상한 안에 든 최근 요청이다") {
-		t.Fatal("wrong part read")
 	}
 	cur, found, err := s.TranscriptCursor(host, "s-1")
 	if err != nil || !found || cur.Path != path || cur.Offset != st.Size() || cur.Anchor == "" || strings.Contains(cur.Anchor, "최근") {
@@ -190,9 +181,6 @@ func TestTranscriptRead_이어_읽기는_새_줄만_읽는다(t *testing.T) {
 	if !res.Applied || res.Heard != 2 || res.From != before.Offset {
 		t.Fatalf("second %+v", res)
 	}
-	if n := uttCount(t, s); n != 3 {
-		t.Fatalf("utterances %d", n)
-	}
 }
 
 // 쓰는 중인 마지막 줄(줄바꿈 없음)은 읽지 않고 다음 읽기에서 온전한 줄로 읽는다.
@@ -207,7 +195,7 @@ func TestTranscriptRead_덜_쓴_마지막_줄은_다음에_읽는다(t *testing.
 		t.Fatalf("first %+v", res)
 	}
 	appendBytes(t, path, append(full[len(full)/2:], '\n'))
-	if res := mustRead(t, Reader{}, s, "s-1", path); res.Heard != 1 || !matched(t, s, "s-1", "쓰는 중이던 요청이 이제 끝났다") {
+	if res := mustRead(t, Reader{}, s, "s-1", path); res.Heard != 1 {
 		t.Fatalf("second %+v", res)
 	}
 }
@@ -224,9 +212,6 @@ func TestTranscriptRead_파일이_바뀌면_끝에서_다시_읽는다(t *testin
 	res := mustRead(t, Reader{}, s, "s-1", path)
 	if !res.Applied || res.From != 0 || res.Heard != 2 {
 		t.Fatalf("rewritten %+v", res)
-	}
-	if n := uttCount(t, s); n != 3 {
-		t.Fatalf("utterances %d", n)
 	}
 	// 같은 길이로 다시 쓰였어도 표지가 다르면 안다.
 	writeLines(t, path, said("처음 파일의 요청이다", 1), said("새로 쓰인 파일의 다른 요청이야", 3))
@@ -259,7 +244,7 @@ func TestTranscriptRead_새_줄이_상한보다_많으면_끝부터_읽는다(t 
 	}
 	appendBytes(t, path, b.Bytes())
 	res := mustRead(t, r, s, "s-1", path)
-	if !res.Applied || res.Heard != 1 || !matched(t, s, "s-1", "한참 뒤의 최근 요청이다") || matched(t, s, "s-1", "중간에 묻힌 요청이다") {
+	if !res.Applied || res.Heard != 1 {
 		t.Fatalf("result %+v", res)
 	}
 }
@@ -290,8 +275,8 @@ func TestTranscriptRead_경로가_없거나_못_읽으면_건너뛴다(t *testin
 	}
 	var n int
 	s.DB().QueryRow(`SELECT count(*) FROM transcript_cursors`).Scan(&n)
-	if n != 0 || uttCount(t, s) != 0 {
-		t.Fatalf("cursors %d utterances %d", n, uttCount(t, s))
+	if n != 0 {
+		t.Fatalf("cursors %d", n)
 	}
 }
 
@@ -335,29 +320,6 @@ func TestTranscriptRead_여러_프로세스가_함께_읽어도_한_번만_반�
 		if applied != 1 {
 			t.Fatalf("round %d: %d readers applied", round, applied)
 		}
-		if got := uttCount(t, stores[0]); got != round+2 {
-			t.Fatalf("round %d: utterances %d", round, got)
-		}
-	}
-}
-
-// 요청 훅이 그 세션에 이미 기록한 요청을 대화 기록에서 다시 읽어도 한 행이다(V-6). 다른 세션(이어받은 대화의 새 세션)은
-// 따로 기록된다.
-func TestTranscriptRead_요청_훅이_기록한_발언은_다시_기록하지_않는다(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s-1.jsonl")
-	writeLines(t, path, said("로그 파일은 7일 지나면 지워도 돼", 1))
-	s := testStore(t)
-	if err := s.RecordUtterance(host, "s-1", "로그 파일은 7일 지나면 지워도 돼", now); err != nil {
-		t.Fatal(err)
-	}
-	if res := mustRead(t, Reader{}, s, "s-1", path); !res.Applied || res.Heard != 1 {
-		t.Fatalf("result %+v", res)
-	}
-	if n := uttCount(t, s); n != 1 {
-		t.Fatalf("utterances %d", n)
-	}
-	if res := mustRead(t, Reader{}, s, "s-2", path); !res.Applied || uttCount(t, s) != 2 {
-		t.Fatalf("other session %+v", res)
 	}
 }
 
@@ -385,12 +347,12 @@ func TestTranscriptRead_앞_세션을_읽은_위치에_남긴다(t *testing.T) {
 	}
 }
 
-// 기록 쓰기가 실패하면 오류를 돌려주고 위치는 그대로다(다음 읽기가 다시 읽는다). 호출자(요청 훅)는 이 오류를 버린다.
+// 위치 쓰기가 실패하면 오류를 돌려주고 위치는 그대로다(다음 읽기가 다시 읽는다). 호출자(요청 훅)는 이 오류를 버린다.
 func TestTranscriptRead_기록을_못_쓰면_오류이고_위치는_그대로다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s-1.jsonl")
 	writeLines(t, path, said("기록되지 못할 요청이다", 1))
 	s := testStore(t)
-	if _, err := s.DB().Exec(`CREATE TRIGGER no_utt BEFORE INSERT ON utterances BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+	if _, err := s.DB().Exec(`CREATE TRIGGER no_cursor BEFORE INSERT ON transcript_cursors BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := (Reader{}).Read(s, host, "s-1", path); err == nil {

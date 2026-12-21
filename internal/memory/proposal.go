@@ -78,7 +78,7 @@ type Payload struct {
 	Evidence    string   `json:"evidence,omitempty"`    // 자동 확정의 증거(seen_days·followed_verified·verified_fact)
 	Actor       string   `json:"actor,omitempty"`       // 자동 변경·되돌리기를 한 쪽(user·ai·automation)
 	Activity    string   `json:"activity,omitempty"`    // stale: 일지를 옮긴 활동 기록 줄(host\x00session, S4-8)
-	// NewID is, on a supersede kept by a save's automatic replacement (replace.go), the new memory that replaced
+	// NewID is, on a supersede kept by a save's automatic replacement (replaceTable), the new memory that replaced
 	// the old one (MemoryIDs[0]). Undoing it puts that memory back to candidate and keeps the pair in
 	// supersede_reverts. It is not in the ledger line's before, whose version check would otherwise stop the
 	// undo once the new memory is confirmed or saved again.
@@ -346,11 +346,6 @@ type DecideInput struct {
 	// Who is who decides. The decision itself is the same for anyone; only a person (an empty Who is one) or a
 	// decision carrying the user's words counts as the user keeping a memory (L-1).
 	Who Who
-	// TrustLimit, HostSession and Confirm are what the approval carries for the conversation's confirmation of a
-	// change to the user's rule or decision (U-1, confirm.go); a person's approval needs none.
-	TrustLimit  string
-	HostSession string
-	Confirm     *ConfirmWords
 }
 
 // DecideResult says what changed.
@@ -400,9 +395,6 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 			}
 		}
 	case "approve":
-		if err := s.confirmDecide(p, in); err != nil {
-			return res, err
-		}
 		before, err := s.snapshotFor(p)
 		if err != nil {
 			return res, err
@@ -432,142 +424,13 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 		if res.LedgerID, err = s.recordLedger(p, before, res); err != nil {
 			return res, i18n.Errorf("memory.err.ledger_write", err)
 		}
-		// 명시 지시로 지나간 승인은 그 대화의 열린 대기를 쓴 것으로 닫는다(실제로 적용된 뒤에만).
-		if c := (confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}); c.explicitBody() != "" && len(p.MemoryIDs) > 0 {
-			b, _ := json.Marshal(uniq(p.MemoryIDs))
-			_, _ = s.db.Exec(`DELETE FROM confirm_waits WHERE session=? AND old_id IN (SELECT value FROM json_each(?))`, in.HostSession, string(b))
-		}
 	default:
 		return res, i18n.Errorf("memory.err.decision_is", ErrInvalid)
 	}
 	res.Proposal = p
-	if decision != "approve" {
-		if err := s.attachDecision(p, decision, ClipRunes(MaskSecrets(in.Note), 300)); err != nil {
-			return res, i18n.Errorf("memory.err.judgment_attach", err)
-		}
-	}
 	_ = s.RecordEvent(Event{Kind: EventProposalDecided}, map[string]any{"proposalId": p.ID, "proposalKind": p.Kind,
 		"decision": decision, "waitMs": p.DecidedAt - p.CreatedAt})
 	return res, nil
-}
-
-// decideNext is, for each memory an approval of p would change, the memory it would become: the claim an ask
-// about it keeps. A stale, supersede, merge or direction proposal puts memories out of date, replaced by the proposal's own
-// claim, which stands for its content (kind, title, body, memories and the edit the approver adds) so that an
-// ask about one proposal does not confirm another. An edit, or a confirm or reclassify carrying an edit, changes
-// the claim of the memory itself.
-func (s *Store) decideNext(p Proposal, in DecideInput) (map[string]Memory, error) {
-	next := map[string]Memory{}
-	switch p.Kind {
-	case ProposalStale, ProposalSupersede, ProposalMerge, ProposalDirection:
-		ids := p.MemoryIDs
-		if p.Kind == ProposalSupersede && len(ids) > 0 {
-			ids = ids[:1] // 뒤 기억이 앞 기억을 대신한다: 바뀌는 것은 앞 기억뿐이다
-		}
-		claim := Memory{Title: p.Title, Body: strings.Join([]string{p.Kind, p.Body, strings.Join(p.MemoryIDs, ","), p.Payload.MergedTitle, p.Payload.MergedBody}, "\x00")}
-		if in.Title != nil {
-			claim.Title = *in.Title
-		}
-		if in.Body != nil {
-			claim.Body += "\x00" + *in.Body
-		}
-		for _, id := range ids {
-			next[id] = claim
-		}
-	case ProposalEdit, ProposalConfirm, ProposalReclassify:
-		for _, id := range p.MemoryIDs {
-			m, err := getTx(s.db, id)
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case p.Kind == ProposalEdit:
-				m = editedMemory(m, p.Payload, in.Title, in.Body)
-			case len(p.MemoryIDs) == 1: // 승인하며 고치는 것은 하나짜리 제안만 한다(apply와 같다)
-				if given(in.Title) {
-					m.Title = strings.TrimSpace(*in.Title)
-				}
-				if given(in.Body) {
-					m.Body = *in.Body
-				}
-			}
-			if p.Kind == ProposalReclassify && p.Payload.Kind != "" && p.Payload.Kind != m.Kind {
-				// 종류를 바꾸는 재분류는 제목·본문이 같아도 변경 주장이다: 종류를 낮추면 이후의 고침·대체가 확인을 건너뛴다(U-1).
-				m.Body += "\x00kind:" + p.Payload.Kind
-			}
-			next[id] = m
-		}
-	}
-	return next, nil
-}
-
-// confirmDecide keeps the approval of p, by a writer other than the person, from changing the user's rule or
-// decision without the user's confirmation (U-1, U-8), as a save or an update is kept (confirm.go): for each
-// live rule or decision that carries the user's words and that the approval would change, it asks, writing
-// nothing and keeping the wait for HostSession (ErrConfirmNeeded), or, when the confirmation it carries passes,
-// uses the wait up. The person's approval, a decision that changes none of them, and a rejection never ask.
-func (s *Store) confirmDecide(p Proposal, in DecideInput) error {
-	c := confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}
-	if c.human() {
-		return nil
-	}
-	next, err := s.decideNext(p, in)
-	if err != nil || len(next) == 0 {
-		return err
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var rep SaveReport
-	var asked []ConfirmAsk
-	for _, id := range p.MemoryIDs {
-		nw, ok := next[id]
-		if !ok {
-			continue
-		}
-		old, err := getTx(tx, id)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if old.State != StateCandidate && old.State != StateConfirmed {
-			continue
-		}
-		if ruling, err := isUserRulingTx(tx, id); err != nil {
-			return err
-		} else if !ruling {
-			continue
-		}
-		rep.Asks = nil
-		if p.Kind == ProposalEdit || p.Kind == ProposalConfirm || p.Kind == ProposalReclassify {
-			if editExempt(c, old, nw) {
-				continue // 주장·제목·적용 대상을 바꾸지 않는 고침(태그·주제만 옮기는 것)과 고치지 않는 확정은 묻지 않는다
-			}
-			// 고침 제안은 memory_update의 고침과 같은 변경 해시로 묻는다(본문만이면 예전 claimHash, 적용 대상을 옮기면 섞은 해시, U-9).
-			changes, hash := changeOf(old, nw)
-			a := ConfirmAsk{ID: old.ID, Title: old.Title, Body: old.Body, Changes: changes, hash: hash}
-			if slices.Contains(changes, ChangeScope) {
-				a.To = nw.Scope
-			}
-			if _, _, err := askOrConfirmChangeTx(tx, c, a, s.nowMs(), &rep); err != nil {
-				return err
-			}
-		} else if _, _, err := askOrConfirmTx(tx, c, old, nw, s.nowMs(), &rep); err != nil {
-			return err
-		}
-		asked = append(asked, rep.Asks...)
-	}
-	if len(asked) > 0 {
-		_ = tx.Rollback()
-		if kerr := s.keepAsks(in.HostSession, asked); kerr != nil {
-			return kerr
-		}
-		return &ConfirmNeededError{Asks: asked}
-	}
-	return tx.Commit()
 }
 
 // mergedTags is what a merged memory carries: the tags of the memories it
@@ -606,17 +469,6 @@ func (s *Store) finish(p *Proposal, status, note string) error {
 func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	switch p.Kind {
 	case ProposalConfirm:
-		// 사람이 아닌 쪽이 사용자 말 없이 옛 대기 확정 제안을 승인하는 것은 자동 확정과 같다: 같은 자리의 사용자 말 값이 막는
-		// 후보(confirmBlockedUnder의 blockUserValue)는 확정하지 않는다. 하나라도 막히면 아무것도 확정하지 않는다.
-		if p.Status != StatusAuto && !in.Who.human() && in.Who.quote() == "" {
-			for _, id := range p.MemoryIDs {
-				if held, err := userValueHeld(s.db, id, s.nowMs(), s.Policy.AutoMode); err != nil {
-					return err
-				} else if held {
-					return fmt.Errorf("%w: %s", ErrProtected, id)
-				}
-			}
-		}
 		for _, id := range p.MemoryIDs {
 			confirmed := StateConfirmed
 			u := UpdateInput{ID: id, State: &confirmed, Reason: "제안 승인 " + p.ID, Action: "confirm"}
@@ -685,25 +537,15 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if p.Kind == ProposalMerge {
 			aliases = mergedAliases(s, p.MemoryIDs)
 		}
-		// 자동화가 합친 기억은 합친 기억이 모두 확정일 때만 확정이다. 후보가 섞이면 후보로 남아 증거를 기다린다.
+		// 합친 기억은 늘 확정이다(후보 단계는 걷어냈다, 명세 · orbit-mem 2판 6절). 출처 등급은 합친 기억들 가운데 가장 높은
+		// 등급이라 믿을 수 없는 것뿐이면 그 등급으로 남는다(D7).
 		state := StateConfirmed
-		if p.Status == StatusAuto {
-			for _, id := range p.MemoryIDs {
-				if m, err := getTx(s.db, id); err == nil && m.State == StateCandidate {
-					state = StateCandidate
-				}
-			}
-		}
-		// 합친 기억은 합친 기억들 가운데 가장 높은 등급이다: 믿을 수 없는 것뿐이면 그 등급으로 후보에 둔다(D7, 확정 길 ⑤).
 		trust, err := trustOfAll(s.db, p.MemoryIDs)
 		if err != nil {
 			return err
 		}
-		if Untrusted(trust) {
-			state = StateCandidate
-		}
 		m, err := s.Save(SaveInput{Kind: kind, Title: title, Body: body, Tags: tags, Aliases: aliases, Scope: scope, State: state,
-			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}, noEvidence: true})
+			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}})
 		if err != nil {
 			return err
 		}

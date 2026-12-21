@@ -69,7 +69,7 @@ func TestSave_자동_모드를_켜면_서버가_파일을_읽어_확인한_검�
 		t.Fatal(err)
 	}
 	// 자동 모드 끔: 파일에 없는 발췌·상대경로의 근거도, 서버가 읽어 확인한 근거도 사용자 말 사실을 대체하지 않고 어긋남으로
-	// 알린다. 새 사실은 후보로 남아 현재 값을 빼앗지 않는다.
+	// 알린다. 새 사실은 확정으로 저장된다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
 	old := userFactAt(t, s, "빌드는 make all", "빌드 명령")
 	for _, args := range []map[string]any{
 		verifiedArgs("빌드는 go build ./...", "빌드 명령", file, "build: go build ./..."),
@@ -78,7 +78,7 @@ func TestSave_자동_모드를_켜면_서버가_파일을_읽어_확인한_검�
 	} {
 		out := save(args)
 		if got, _ := s.Get(old.ID); !slices.Contains(out.Conflicts, old.ID) || slices.Contains(out.Superseded, old.ID) || got.State != memory.StateConfirmed ||
-			out.Memory.State != memory.StateCandidate {
+			out.Memory.State != memory.StateConfirmed {
 			t.Fatalf("%v: %+v", args["source"], out.MemoryOut)
 		}
 	}
@@ -121,14 +121,14 @@ func TestSave_설정을_다시_읽는_서버는_자동_모드_변경을_다음_�
 	}
 	on.Store(true)
 	out := save(verifiedArgs("시험은 go test -race ./...", "시험 명령", "go test -race ./...", "ok  github.com/me/app  1.2s"))
-	if !slices.Contains(out.Superseded, old.ID) || out.Memory.State != memory.StateCandidate {
+	if !slices.Contains(out.Superseded, old.ID) || recheckedOf(t, s, out.Memory.ID) {
 		t.Fatalf("켬: %+v", out.MemoryOut)
 	}
 }
 
 // 재확인은 그 저장의 작업 트리 안 파일만 본다: 폴더 밖 절대경로, 폴더 안에서 밖을 가리키는 링크(파일·중간 디렉터리), ..로 나가는
-// 경로, 점 폴더·점 파일 아래, 작업 트리를 모를 때는 모두 재확인이 아니다. 그때 사용자 말 사실은 대체되지 않고 새 기억은 즉시
-// 확정되지 않는다(자동 모드를 켜서 비교한다: 끄면 재확인 여부와 관계없이 어긋남이라 응답이 같다). 응답이 왜 재확인이 안 됐는지
+// 경로, 점 폴더·점 파일 아래, 작업 트리를 모를 때는 모두 재확인이 아니다. 재확인 여부는 출처 줄의 rechecked로 본다(자동 모드를
+// 켜서 비교한다: 끄면 재확인 여부와 관계없이 어긋남이라 응답이 같다). 응답이 왜 재확인이 안 됐는지
 // 가르지 않는 것은 recheck_root_test.go가 본다.
 func TestSave_작업_폴더_밖이나_점_폴더의_파일은_재확인하지_않는다(t *testing.T) {
 	base := realDir(t, t.TempDir())
@@ -165,9 +165,20 @@ func TestSave_작업_폴더_밖이나_점_폴더의_파일은_재확인하지_�
 		old := userFactAt(t, s, "배포는 make deploy", "배포 명령")
 		out := save(verifiedArgs("배포는 release.sh", "배포 명령", c.path, line))
 		ok := c.name == "작업 폴더 안 보통 파일"
-		// 자동 모드를 켜면 근거가 적힌 사실은 재확인이 아니어도 대체한다: 재확인은 즉시 확정만 가른다.
-		if !slices.Contains(out.Superseded, old.ID) || (out.Memory.State == memory.StateConfirmed) != ok {
+		// 자동 모드를 켜면 근거가 적힌 사실은 재확인이 아니어도 대체한다.
+		if !slices.Contains(out.Superseded, old.ID) || recheckedOf(t, s, out.Memory.ID) != ok {
 			t.Errorf("%s: superseded %v state %s", c.name, out.Superseded, out.Memory.State)
 		}
 	}
+}
+
+// recheckedOf says whether the server read again the file a verification source of memory id names (the
+// sources row's rechecked): the response no longer tells it, since every save is confirmed.
+func recheckedOf(t *testing.T, s *memory.Store, id string) bool {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM sources WHERE memory_id=? AND rechecked=1`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n > 0
 }

@@ -202,24 +202,6 @@ func TestSave_resolve_update는_그_기억을_고치고_새_출처를_근거로_
 	}
 }
 
-func TestSave_resolve_update는_사용자_말_기억을_사용자_말_없이_고치지_못한다(t *testing.T) {
-	cs, s := connect(t)
-	quote := saveMCP(t, cs, with(deployArgs(deployBase[0], deployBase[1]), "source", map[string]any{"kind": "quote", "excerpt": "배포는 드라이런 먼저"}))
-	msg := saveErr(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+quote.Memory.ID))
-	if !strings.Contains(msg, "userQuote") && !strings.Contains(msg, "사용자") {
-		t.Errorf("guard message = %s", msg)
-	}
-	if got, _ := s.Get(quote.Memory.ID); got.Title != deployBase[0] || got.Version != quote.Memory.Version || len(got.Sources) != 1 {
-		t.Errorf("바뀌었다: %+v", got)
-	}
-	// 새 출처가 사용자 말 그대로면 그 말이 근거다(D1).
-	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+quote.Memory.ID,
-		"source", map[string]any{"kind": "quote", "excerpt": "드라이런이 먼저라고 고쳐 줘"}))
-	if out.Memory.Title != deployReword[0] {
-		t.Errorf("quote update = %+v", out.Memory)
-	}
-}
-
 func TestSave_resolve_supersede는_옛_판을_낡게_하고_새로_저장한다(t *testing.T) {
 	cs, s := connect(t)
 	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
@@ -244,7 +226,7 @@ func TestSave_믿을_수_없는_출처의_supersede는_거절한다(t *testing.T
 	if msg == "" {
 		t.Fatal("no message")
 	}
-	if got, _ := s.Get(orig.Memory.ID); got.State != memory.StateCandidate || len(live(t, s)) != 1 {
+	if got, _ := s.Get(orig.Memory.ID); got.State != memory.StateConfirmed || len(live(t, s)) != 1 {
 		t.Errorf("옛 판 %s, live %d", got.State, len(live(t, s)))
 	}
 }
@@ -606,6 +588,9 @@ func TestSave_같은_키의_재시도는_고르기를_다시_받지_않는다(t 
 func TestSave_resolve_update의_pin은_승격하지_못하면_알린다(t *testing.T) {
 	cs, s := connect(t)
 	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
+	if _, err := s.SetState(orig.Memory.ID, memory.StateCandidate, "옛 후보"); err != nil { // 새 저장은 늘 확정이라 후보를 직접 만든다
+		t.Fatal(err)
+	}
 	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+orig.Memory.ID, "pin", true))
 	if !out.Saved || out.Memory.Title != deployReword[0] || out.Memory.Pinned || !strings.Contains(strings.Join(out.Warnings, " "), "update:"+orig.Memory.ID) {
 		t.Fatalf("pin candidate = %+v", out)

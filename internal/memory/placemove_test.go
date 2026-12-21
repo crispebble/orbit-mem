@@ -82,7 +82,7 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 	}
 }
 
-// 범위만 옮기는 예외는 product:? → product:<이름>에만 있다. 사용자 말 기억의 다른 자동 고치기는 여전히 막힌다.
+// 범위만 옮기는 예외(지도 옮기기)는 product:? → product:<이름>에만 있다.
 func TestAutoApply_지도_옮기기_예외는_범위만이다(t *testing.T) {
 	s := supStore(t)
 	in := userSays(KindRule, "답은 존댓말", "말투")
@@ -92,9 +92,6 @@ func TestAutoApply_지도_옮기기_예외는_범위만이다(t *testing.T) {
 		if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: pl, MapMove: true}); err == nil {
 			t.Fatalf("map move accepted %+v", pl)
 		}
-	}
-	if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "product:a"}}); err == nil {
-		t.Fatal("protected memory edited without the map move")
 	}
 	if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "product:a"}, MapMove: true}); err != nil {
 		t.Fatal(err)

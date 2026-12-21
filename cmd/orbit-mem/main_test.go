@@ -114,8 +114,8 @@ func TestProposals_연결_제안의_근거와_결과(t *testing.T) {
 func TestProposals_하나씩_검토(t *testing.T) {
 	home(t)
 	s := seed(t)
-	a, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "가", Source: memory.Source{Kind: "session"}})
-	b, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "나", Source: memory.Source{Kind: "session"}})
+	a, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "가", Source: memory.Source{Kind: "session"}, State: memory.StateCandidate})
+	b, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "나", Source: memory.Source{Kind: "session"}, State: memory.StateCandidate})
 	s.Propose(memory.ProposalInput{Kind: "confirm", Title: "가 확정", MemoryIDs: []string{a.ID}})
 	s.Propose(memory.ProposalInput{Kind: "confirm", Title: "나 확정", MemoryIDs: []string{b.ID}})
 	out, _, code := run(t, "a\nr\n", "proposals", "review")
@@ -394,8 +394,8 @@ func TestHook_plugin_version이_다르면_시작_문맥에_한_줄(t *testing.T)
 func TestProposals_drain은_대기를_닫고_미리보기는_바꾸지_않는다(t *testing.T) {
 	home(t)
 	s := seed(t)
-	a, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "가", Source: memory.Source{Kind: "session"}})
-	b, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "나", Source: memory.Source{Kind: "session"}})
+	a, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "가", Source: memory.Source{Kind: "session"}, State: memory.StateCandidate})
+	b, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "나", Source: memory.Source{Kind: "session"}, State: memory.StateCandidate})
 	confirm, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: "가 확정", MemoryIDs: []string{a.ID}})
 	link, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalLink, Title: "잇기", MemoryIDs: []string{a.ID, b.ID}, Payload: memory.Payload{Note: "basis: 같은 결정"}})
 
@@ -412,19 +412,19 @@ func TestProposals_drain은_대기를_닫고_미리보기는_바꾸지_않는다
 		DryRun bool               `json:"dryRun"`
 		Result memory.DrainResult `json:"result"`
 	}
-	if code != 0 || json.Unmarshal([]byte(out), &v) != nil || v.DryRun || v.Result.Applied != 1 || v.Result.Dropped != 1 {
+	if code != 0 || json.Unmarshal([]byte(out), &v) != nil || v.DryRun || v.Result.Applied != 2 || v.Result.Dropped != 0 { // 후보 확정도 증거 없이 적용된다(명세 · orbit-mem 2판 6절)
 		t.Fatalf("drain: %d %s %s", code, out, errOut)
 	}
 	if n := s.PendingCount(); n != 0 {
 		t.Fatalf("대기 %d", n)
 	}
-	if p, _ := s.GetProposal(confirm.ID); p.Status != memory.StatusDropped {
+	if p, _ := s.GetProposal(confirm.ID); p.Status != memory.StatusSettled {
 		t.Fatalf("confirm %+v", p)
 	}
 	if p, _ := s.GetProposal(link.ID); p.Status != memory.StatusSettled {
 		t.Fatalf("link %+v", p)
 	}
-	if got, _ := s.Get(a.ID); got.State != memory.StateCandidate || len(got.Links) != 1 {
+	if got, _ := s.Get(a.ID); got.State != memory.StateConfirmed || len(got.Links) != 1 {
 		t.Fatalf("a %+v", got)
 	}
 }

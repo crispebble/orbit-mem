@@ -169,14 +169,12 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	for _, h := range hits[:min(len(hits), MaxToolMemories)] {
 		maybe = append(maybe, h.m.ID)
 	}
-	// 서브에이전트의 키(session)로 부른 호출은 그 서브에이전트가 처음 보는 것이라 지시를 한 번 더 받는다. 의도한 동작이다.
-	conflicts := newConflictReader(s, cfg, host, session, maybe, pl)
+	conflicts := newConflictReader(s, maybe, pl)
 	for _, h := range hits {
 		if brought == MaxToolMemories {
 			break
 		}
-		note, info := conflicts.note(h.m.ID)
-		line := toolLine(h.m, note, h.due)
+		line := toolLine(h.m, conflicts.note(h.m.ID), h.due)
 		n := runes(line)
 		// 세션 합계에서 멈춘다(설계 5.2절): 순서를 건너뛰어 더 짧은 기억을 넣지 않는다.
 		if callUsed+n > MaxToolCallRunes || used+n > room {
@@ -188,7 +186,6 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		brought++
 		inj.MemoryIDs = append(inj.MemoryIDs, h.m.ID)
 		inj.mark(memory.MarkTool, h.m.ID)
-		inj.markAsked(info)
 	}
 	var rest []memory.Memory
 	for _, h := range hits[brought:] { // 넣은 것은 hits 앞에서부터다

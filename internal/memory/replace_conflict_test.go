@@ -9,7 +9,7 @@ import (
 )
 
 // 사용자 말 사실 + 같은 범위·주제의 다시 확인된 검증 사실. 저장 한 번 안에서 어긋남이 열린 뒤에 즉시 확정을 판정하므로(store.go
-// 의 FlagConflict → ConfirmByEvidence) 새 사실은 후보로 남고 옛 사실이 주제의 현재 값으로 남는다.
+// 의 FlagConflict) 옛 사실은 그대로이고 어긋남 표시가 열린다.
 func TestSave_자동_모드_끔이면_다시_확인된_검증_사실은_사용자_말_사실을_대체하지_않고_어긋남으로_남는다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
@@ -21,8 +21,8 @@ func TestSave_자동_모드_끔이면_다시_확인된_검증_사실은_사용�
 	if !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
 		t.Fatalf("저장 보고 %+v", rep)
 	}
-	if c := stateOf(t, s, cur.ID); c.State != StateCandidate {
-		t.Fatalf("새 사실이 스스로 확정돼 현재 값을 빼앗았다: %s", c.State)
+	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed { // 새 저장은 늘 확정이다(명세 · orbit-mem 2판 6절)
+		t.Fatalf("새 사실 %s", c.State)
 	}
 	if !hasConflictFlag(t, s, cur.ID, old.ID) {
 		t.Fatal("어긋남 표시가 열리지 않았다")
@@ -45,7 +45,7 @@ func TestSettle_다시_확인된_사실과_어긋난_뒤_사용자가_고른_쪽
 	t.Run("가_사용자가_옛_말을_유지한다", func(t *testing.T) {
 		s := supStore(t)
 		old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-		cur, _ := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
+		cur, _ := mustSave(t, s, asCandidate(checkedFact("빌드 명령은 go build", "빌드 명령")))
 		if stateOf(t, s, cur.ID).State != StateCandidate || !hasConflictFlag(t, s, cur.ID, old.ID) {
 			t.Fatal("어긋남이 열리지 않았다")
 		}
@@ -56,14 +56,14 @@ func TestSettle_다시_확인된_사실과_어긋난_뒤_사용자가_고른_쪽
 		if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
 			t.Fatalf("옛 값이 바뀌었다: %+v", got)
 		}
-		// 같은 새 사실이 다시 확인돼 저장돼도 스스로 확정해 옛 값을 가리지 않는다.
+		// 같은 새 사실을 다시 저장하면 새 사실은 확정되지만(저장은 늘 확정이다, 명세 · orbit-mem 2판 6절) 옛 값을 대체하지 않는다.
 		again := checkedFact("빌드 명령은 go build", "빌드 명령")
 		again.Session = "s-2"
-		if m, _ := mustSave(t, s, again); m.ID != cur.ID || m.State != StateCandidate {
+		if m, _ := mustSave(t, s, again); m.ID != cur.ID || m.State != StateConfirmed {
 			t.Fatalf("재저장 %+v", m)
 		}
-		if why, err := s.confirmBlocked(cur.ID); err != nil || why != blockKeptOld {
-			t.Fatalf("confirmBlocked %q %v", why, err)
+		if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
+			t.Fatalf("재저장 뒤 옛 값 %+v", got)
 		}
 		if n := len(autoReplaceLines(t, s, old.ID)); n != 0 {
 			t.Fatalf("자동 대체 원장 %d줄", n)
@@ -150,31 +150,11 @@ func TestSave_자동_모드_켬이어도_user_범위_규칙_결정_다른_자리
 	}
 }
 
-// 어긋남 표시를 쓰지 못해도(쓰기 실패) 새 사실은 즉시 확정돼 주제의 현재 값을 빼앗지 않는다: 이 저장에서 어긋남이 생겼으면
-// 즉시 확정을 시도하지 않는다.
-func TestSave_어긋남_표시를_쓰지_못해도_새_사실이_즉시_확정되지_않는다(t *testing.T) {
-	s := supStore(t)
-	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-	if _, err := s.DB().Exec(`CREATE TRIGGER audit_flags_block BEFORE INSERT ON audit_flags BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
-		t.Fatal(err)
-	}
-	cur, rep := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
-	if !slices.Contains(rep.Conflicts, old.ID) {
-		t.Fatalf("어긋남이 보고되지 않았다 %+v", rep)
-	}
-	if c := stateOf(t, s, cur.ID); c.State != StateCandidate {
-		t.Fatalf("새 사실이 확정돼 현재 값을 빼앗았다: %s", c.State)
-	}
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
-		t.Fatalf("옛 사실이 바뀌었다: %+v", got)
-	}
-}
-
 // 사용자가 옛 사실을 유지하기로 한 뒤에는 자동 모드를 켜고 다시 확인된 검증 사실을 저장해도 그 옛 사실은 자동 대체되지 않는다.
 func TestSave_옛_사실을_유지하기로_한_뒤에는_자동_모드_켬이어도_대체하지_않는다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-	cur, _ := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
+	cur, _ := mustSave(t, s, asCandidate(checkedFact("빌드 명령은 go build", "빌드 명령")))
 	quoteUpdate(t, s, old.ID)
 	if _, res, ok := flagOf(t, s, cur.ID, old.ID); !ok || res != resolutionKeepOld {
 		t.Fatalf("유지 표시가 없다 %q %v", res, ok)

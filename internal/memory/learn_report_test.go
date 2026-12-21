@@ -50,31 +50,6 @@ func eventCount(t *testing.T, s *Store, kind string) int {
 	return n
 }
 
-func TestLearnReport_교정은_그_세션_발언에_있는_인용만_센다(t *testing.T) {
-	s, _ := newTestStore(t)
-	tk, ids := materialRun(t, s, LearnOptions{})
-	said := "배포는 금요일 오후에 하지 말라고 했잖아"
-	if err := s.RecordUtterance(learnHost, ids[1], said, s.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordUtterance(learnHost, ids[2], "로그는 일주일 지나면 지워도 된다고 했어", s.Now()); err != nil {
-		t.Fatal(err)
-	}
-	rs := report(t, s, tk, LearnOptions{},
-		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[1], Quote: said, TargetKind: TargetKindSkill, Target: "deploy"},
-		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[1], Quote: "로그는 일주일 지나면 지워도 된다고 했어"}, // 다른 세션의 말
-		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[1], Quote: "배포는 금요일 오전에 하라고 했잖아"},    // 지어낸 말
-		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[3], Quote: said},                     // 발언 기록이 없는 세션
-	)
-	wantResult(t, rs[0], true, "")
-	wantResult(t, rs[1], false, LearnRejectQuote)
-	wantResult(t, rs[2], false, LearnRejectQuote)
-	wantResult(t, rs[3], false, LearnRejectQuoteUnchecked)
-	if n := eventCount(t, s, EventCorrection); n != 1 {
-		t.Fatalf("correction events %d", n)
-	}
-}
-
 func TestLearnReport_판정은_그_세션에_넣은_기억에만_받고_무관은_상시_핵심에_받지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	recalled, _ := mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로 한다", ""))
@@ -124,9 +99,6 @@ func TestLearnReport_같은_교정과_판정은_표가_달라도_한_번만_센�
 	ids := recentSessions(t, s, "i", 5)
 	injectedEvent(t, s, EventInjectPrompt, ids[0], map[string]any{"memoryIds": []string{m.ID}})
 	said := "배포는 금요일 오후에 하지 말라고 했잖아"
-	if err := s.RecordUtterance(learnHost, ids[0], said, s.Now()); err != nil {
-		t.Fatal(err)
-	}
 	items := []LearnItem{
 		{Kind: LearnJudgment, Host: learnHost, Session: ids[0], MemoryID: m.ID, Verdict: UsageFollowed},
 		{Kind: LearnCorrection, Host: learnHost, Session: ids[0], Quote: said},
@@ -460,10 +432,10 @@ func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되�
 			t.Fatalf("revert item %d: %v", i, err)
 		}
 	}
-	if m := stateOf(t, s, absorb.ID); m.State != StateCandidate || m.SupersededBy != "" {
+	if m := stateOf(t, s, absorb.ID); m.State != StateConfirmed || m.SupersededBy != "" {
 		t.Fatalf("absorbed after revert %+v", m)
 	}
-	if m := stateOf(t, s, old.ID); m.State != StateCandidate {
+	if m := stateOf(t, s, old.ID); m.State != StateConfirmed {
 		t.Fatalf("stale after revert %+v", m)
 	}
 	if m := stateOf(t, s, bare.ID); m.Topic != "" || len(m.Links) != 0 {
@@ -489,7 +461,7 @@ func TestLearnReport_해롭다고_판정된_정리_변경은_하루_정리가_�
 	if err != nil || len(reverts) != 1 || reverts[0].Error != "" || reverts[0].RevertID == "" {
 		t.Fatalf("reverts %+v %v", reverts, err)
 	}
-	if got := stateOf(t, s, m.ID); got.State != StateCandidate {
+	if got := stateOf(t, s, m.ID); got.State != StateConfirmed {
 		t.Fatalf("state after the tidy %s", got.State)
 	}
 	e, err := s.LedgerEntry(reverts[0].RevertID)

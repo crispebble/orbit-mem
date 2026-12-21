@@ -118,7 +118,7 @@ func TestIdem_키와_해시가_비면_입력_오류다(t *testing.T) {
 func TestIdem_실패한_저장은_기록하지_않아_같은_키로_다시_할_수_있다(t *testing.T) {
 	s, _ := newTestStore(t)
 	in := idemSave("핵심에 못 오르는 후보", "k1", "h1")
-	in.Pin = true // 후보는 핵심에 오르지 못한다: 저장 전체가 거절된다
+	in.State, in.Pin = StateCandidate, true // 후보는 핵심에 오르지 못한다: 저장 전체가 거절된다
 	if _, err := s.Save(in); err == nil {
 		t.Fatal("pin of a candidate saved")
 	}
@@ -164,7 +164,7 @@ func TestIdem_skip은_아무것도_쓰지_않고_키만_기록한다(t *testing.
 	}
 }
 
-func TestIdem_update는_한_번만_적용하고_사용자_말_보호를_그대로_거친다(t *testing.T) {
+func TestIdem_update는_한_번만_적용하고_사용자_말_기억도_고친다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := saveDoc(t, s, "고칠 기억", "옛 본문", "")
 	body := "새 본문"
@@ -186,30 +186,14 @@ func TestIdem_update는_한_번만_적용하고_사용자_말_보호를_그대�
 	if again, err := s.Update(UpdateInput{ID: m.ID, Body: &body, Who: ai, Idem: idem}); err != nil || again.Version != m.Version+1 {
 		t.Fatalf("Update replay %+v %v", again, err)
 	}
-	// 사용자 말 기억: AI가 사용자 말 없이 고치면 거절되고 키는 기록되지 않는다.
+	// 사용자 말 기억도 AI가 사용자 말 없이 고치고(명세 · orbit-mem 2판 6절), 같은 키로 한 번만 적용한다.
 	q := quoted(t, s, "사용자 말 규칙")
-	if _, _, err := s.UpdateWith(UpdateInput{ID: q.ID, Body: &body, Who: ai, Idem: &Idem{Key: "k2", Hash: "h"}}); !errors.Is(err, ErrProtected) {
-		t.Fatalf("protected err %v", err)
+	k2 := UpdateInput{ID: q.ID, Body: &body, Who: ai, Idem: &Idem{Key: "k2", Hash: "h2"}}
+	if got, _, err := s.UpdateWith(k2); err != nil || got.Body != body {
+		t.Fatalf("update of the user's words %+v %v", got, err)
 	}
-	if _, ok := saveRequestOf(t, s, "k2"); ok {
-		t.Fatal("refused update recorded")
-	}
-	// 사용자 말로 본문(주장)을 바꾸는 고침은 먼저 묻고(U-1) 키를 기록하지 않는다. 물은 뒤의 확인을 실으면 같은 키로 한 번 적용한다.
-	withWords := Who{Actor: ActorAI, UserQuote: "그 규칙 본문을 바꿔"}
-	u := UpdateInput{ID: q.ID, Body: &body, Who: withWords, Idem: &Idem{Key: "k2", Hash: "h2"}, HostSession: "sess-1"}
-	if _, _, err := s.UpdateWith(u); !errors.Is(err, ErrConfirmNeeded) {
-		t.Fatalf("묻지 않았다: %v", err)
-	}
-	if _, ok := saveRequestOf(t, s, "k2"); ok {
-		t.Fatal("asked update recorded")
-	}
-	w, _, _ := s.ConfirmWaitOf("sess-1", q.ID)
-	u.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
-	if got, _, err := s.UpdateWith(u); err != nil || got.Body != body {
-		t.Fatalf("update with words %+v %v", got, err)
-	}
-	if _, ok := saveRequestOf(t, s, "k2"); !ok {
-		t.Fatal("applied update not recorded")
+	if _, replay, err := s.UpdateWith(k2); err != nil || replay == nil {
+		t.Fatalf("replay of the user's words %+v %v", replay, err)
 	}
 }
 
@@ -243,21 +227,10 @@ func TestIdem_Replaces는_옛_판을_같은_트랜잭션에서_낡게_하고_한
 	}
 }
 
-func TestIdem_Replaces는_사용자_말과_믿을_수_없는_출처의_막기를_그대로_거친다(t *testing.T) {
+// 직접 고른 옛 판(Replaces)은 사용자 말 기억이어도 대체하지만(명세 · orbit-mem 2판 6절), 출처가 믿을 수 없는 것뿐인 새 판의
+// 막기(D7)는 그대로다: 거절이고 아무것도 쓰지 않으며 키도 남기지 않는다.
+func TestIdem_Replaces는_사용자_말도_대체하고_믿을_수_없는_출처는_막는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	q := quoted(t, s, "사용자 말 판")
-	in := idemSave("AI가 바꾼 판", "k1", "h1")
-	in.Replaces = q.ID
-	if _, err := s.Save(in); !errors.Is(err, ErrProtected) {
-		t.Fatalf("AI over the user's words err %v", err)
-	}
-	if n, _ := s.Count(); n != 1 || mustGet(t, s, q.ID).State != StateConfirmed {
-		t.Fatalf("refused supersede wrote: count %d", n)
-	}
-	if _, ok := saveRequestOf(t, s, "k1"); ok {
-		t.Fatal("refused supersede recorded")
-	}
-	// 출처가 믿을 수 없는 것뿐인 새 판은 agent 기억을 낡게 하지 못한다(D7): 대체 대신 거절이다.
 	agent := saveDoc(t, s, "AI가 배운 판", "본문", "")
 	web := idemSave("웹 글이 바꾼 판", "k2", "h")
 	web.Source = Source{Kind: SourceFile, Ref: "web", Trust: TrustUntrusted}
@@ -265,35 +238,24 @@ func TestIdem_Replaces는_사용자_말과_믿을_수_없는_출처의_막기를
 	if _, err := s.Save(web); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("untrusted over agent err %v", err)
 	}
-	if n, _ := s.Count(); n != 2 || mustGet(t, s, agent.ID).State != StateCandidate {
+	if n, _ := s.Count(); n != 1 || mustGet(t, s, agent.ID).State != StateConfirmed {
 		t.Fatalf("refused untrusted supersede wrote: count %d", n)
 	}
-	// 같은 제목 단축 길에서도 막기를 거친다.
-	short := idemSave("AI가 배운 판", "k3", "h")
-	short.Source = Source{Kind: SourceFile, Ref: "web", Trust: TrustUntrusted}
-	short.Replaces = q.ID
-	if _, err := s.Save(short); !errors.Is(err, ErrProtected) {
-		t.Fatalf("short path over the user's words err %v", err)
+	if _, ok := saveRequestOf(t, s, "k2"); ok {
+		t.Fatal("refused supersede recorded")
 	}
-	// 사용자 말을 함께 주면 막기는 지나지만, 사용자 말 규칙을 다른 본문으로 바꾸는 일이라 먼저 확인을 청한다(U-1): 아무것도
-	// 쓰지 않고 키도 남기지 않는다. 그 대화에서 물은 뒤의 확인을 실으면 바꾼다(U-2).
-	in.Who = Who{Actor: ActorAI, UserQuote: "그 규칙을 새 판으로 바꿔"}
-	in.Idem = &Idem{Key: "k4", Hash: "h"}
-	in.HostSession = "sess-1"
-	if m, rep, err := s.SaveWith(in); err != nil || m.ID != "" || len(rep.Asks) != 1 || rep.Asks[0].ID != q.ID {
-		t.Fatalf("with words: m %+v rep %+v err %v", m, rep, err)
-	}
-	if _, ok := saveRequestOf(t, s, "k4"); ok || mustGet(t, s, q.ID).State != StateConfirmed {
-		t.Fatal("the ask wrote")
-	}
-	w, _, _ := s.ConfirmWaitOf("sess-1", q.ID)
-	in.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
+	q := quoted(t, s, "사용자 말 판")
+	in := idemSave("AI가 바꾼 판", "k1", "h1")
+	in.Replaces = q.ID
 	m, err := s.Save(in)
 	if err != nil {
-		t.Fatalf("with words and confirmation %v", err)
+		t.Fatalf("AI over the user's words err %v", err)
 	}
 	if o := mustGet(t, s, q.ID); o.State != StateStale || o.SupersededBy != m.ID {
 		t.Fatalf("old %+v", o)
+	}
+	if r, ok := saveRequestOf(t, s, "k1"); !ok || r.MemoryID != m.ID {
+		t.Fatalf("record %+v", r)
 	}
 }
 

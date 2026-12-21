@@ -6,8 +6,6 @@ package memory
 //   - 사람이 아닌 쪽은 사용자 말이 있어야 지우고, 자동화는 늘 거절한다(하루 정리·자동 변경은 기억을 지우지 못한다).
 //   - 지운 id와 legacy_id는 forgotten에 남아 들여오기·옮기기·저장 재시도로 되살아나지 않는다. 제목·본문은 남기지 않는다.
 //   - 지운 기억이 대체한 옛 판은 낡음 그대로 두고 대체 표시만 비운다. 옛 판의 판 이력은 고쳐 쓰지 않는다(명세 7절).
-//   - 사람이 아닌 쪽(사람 통로 제외)이 사용자 말 규칙·결정을 지우려 하면 대화에서 한 번 묻고(명세 U-10, confirm.go), 확인이 지나가지
-//     않은 것이 하나라도 있으면 아무것도 지우지 않고 그 id들을 ConfirmNeededError로 알린다. 그 대화의 대기만 남긴다.
 // 되돌리기: 이 동작은 되돌릴 수 없다. 잘못 지웠으면 그 전 백업 사본으로 backup restore한다(명세 5.4).
 
 import (
@@ -71,7 +69,7 @@ var forgetTables = []forgetTable{
 	{idColumn{"judgments", "memory_id"}, forgetDelete},
 	{idColumn{"audit_flags", "memory_id"}, forgetDelete},
 	{idColumn{"audit_flags", "other_id"}, forgetDelete},
-	{idColumn{"confirm_waits", "old_id"}, forgetDelete},        // 지운 기억을 바꿀지 묻는 확인은 물을 것이 없다(스키마 7)
+	{idColumn{"confirm_waits", "old_id"}, forgetDelete},        // 옛 판이 남긴 확인 대기 줄(스키마 7). 이 판은 쓰지 않는다
 	{idColumn{"memory_index", "memory_id"}, forgetCustom},      // unindexTx: memory_fts 줄도 함께
 	{idColumn{"memory_index_late", "memory_id"}, forgetCustom}, // unindexTx
 	{idColumn{"activity", "session"}, forgetCustom},            // 일지에서 옮긴 줄: JournalSession(id)
@@ -92,8 +90,8 @@ var keepTables = []idColumn{
 	{"save_requests", "memory_id"}, // 같은 키의 재시도를 「지웠다」로 거절하는 근거. 30일 정리에 맡긴다
 	{"forgotten", "id"},            // 되살아남을 막는 기록 자체
 	// 되돌린 자동 대체 쌍(C-3)은 어느 쪽을 지워도 줄이 id만 남는다. 사람이 그 대체를 되돌린 판단은 두 기억이 없어져도
-	// 그대로다: 옛 기억을 지우면 새 기억의 자동 확정을 계속 막고(confirmBlocked, new_id), 새 기억을 지우면 같은 옛 기억을 다른
-	// 기억이 다시 자동 대체하지 못하게 계속 막는다(revertedOldTx, old_id). 줄은 id·원장 id·시각뿐이라 지운 기억의 글은 남지
+	// 그대로다: 새 기억을 지우면 같은 옛 기억을 다른 기억이 다시 자동 대체하지 못하게 계속 막는다(revertedOldTx, old_id).
+	// 줄은 id·원장 id·시각뿐이라 지운 기억의 글은 남지
 	// 않는다. 지운 id는 forgotten에 남아 되살아나지 않으므로 남은 줄이 다른 기억에 걸리지 않는다.
 	{"supersede_reverts", "old_id"},
 	{"supersede_reverts", "new_id"},
@@ -104,11 +102,6 @@ type ForgetInput struct {
 	IDs    []string // 1~20개. 같은 id는 한 번만 센다
 	Reason string   // 500자 이하, 비밀값 없이. forgotten에 남는다
 	Who    Who      // 사람이 아니면 Who.UserQuote(500자 이하, 비밀값 없이)가 있어야 한다. 자동화는 늘 거절한다
-	// TrustLimit, HostSession and Confirm are as an update's (UpdateInput): a writer other than the person (or the
-	// person's channel, TrustLimit owner) that forgets the user's rule or decision asks first (U-10).
-	TrustLimit  string
-	HostSession string
-	Confirm     *ConfirmWords
 }
 
 // ForgetResult is what Forget did.
@@ -133,10 +126,7 @@ func (e *ForgetMissingError) Unwrap() error { return ErrNotFound }
 // error is ErrForgetNeedsWords, which is ErrProtected too; an automation is refused with
 // ErrForgetAutomation. 0 or more than 20 ids, or a quote or reason over 500 characters, is ErrInvalid; a
 // quote or reason holding a secret is a *RejectError (RejectSecret). An id that is not there makes it a
-// *ForgetMissingError and nothing is forgotten. A writer other than the person or the person's channel that
-// forgets a rule or decision carrying the user's words, without a confirmation that passes for forgetting it
-// (confirm.go, U-10), gets a *ConfirmNeededError naming those memories and nothing is forgotten; the wait of
-// each is kept for in.HostSession.
+// *ForgetMissingError and nothing is forgotten.
 //
 // A memory outside the set that the forgotten ones superseded stays stale: its superseded_by is cleared and
 // its stale reason says the successor was forgotten, without a new version (ForgetResult.Touched). Ledger
@@ -156,15 +146,6 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 	legacy, err := legacyIDsTx(tx, ids)
 	if err != nil {
 		return ForgetResult{}, err
-	}
-	if asks, err := confirmForgetTx(tx, in, ids, now); err != nil {
-		return ForgetResult{}, err
-	} else if len(asks) > 0 { // 아무것도 지우지 않았다: 쓰기 잠금을 풀고 그 대화의 대기만 남긴다
-		_ = tx.Rollback()
-		if kerr := s.keepAsks(in.HostSession, asks); kerr != nil {
-			return ForgetResult{}, kerr
-		}
-		return ForgetResult{}, &ConfirmNeededError{Asks: asks}
 	}
 	touched, err := clearSuccessorTx(tx, ids)
 	if err != nil {
@@ -202,35 +183,6 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 		return ForgetResult{}, err
 	}
 	return ForgetResult{Forgotten: ids, Touched: touched}, nil
-}
-
-// confirmForgetTx asks, in tx at now, about each of ids that is a rule or decision carrying the user's words,
-// unless the writer is the person or the person's channel (U-7): a confirmation that passes for forgetting it
-// (changeHash forget of its id) uses its wait up; any other is an ask in the result, and the caller then
-// forgets nothing. Every id is checked, so the result names all that need the user's confirmation.
-func confirmForgetTx(tx *sql.Tx, in ForgetInput, ids []string, now int64) ([]ConfirmAsk, error) {
-	c := confirmer{Who: in.Who, TrustLimit: in.TrustLimit, HostSession: in.HostSession, Confirm: in.Confirm}
-	if c.human() {
-		return nil, nil
-	}
-	var rep SaveReport
-	for _, id := range ids {
-		// 낡은 규칙·결정도 묻는다: 지우기는 되돌릴 수 없어, 사용자가 정한 말의 이력까지 사라진다.
-		if ruling, err := isUserRulingTx(tx, id); err != nil {
-			return nil, err
-		} else if !ruling {
-			continue
-		}
-		m, err := getTx(tx, id)
-		if err != nil {
-			return nil, err
-		}
-		a := ConfirmAsk{ID: m.ID, Title: m.Title, Body: m.Body, Changes: []ConfirmChange{ChangeForget}, hash: changeHash("forget", m.ID)}
-		if _, _, err := askOrConfirmChangeTx(tx, c, a, now, &rep); err != nil {
-			return nil, err
-		}
-	}
-	return rep.Asks, nil
 }
 
 // check validates the input before any transaction and gives the ids without repeats, in order.

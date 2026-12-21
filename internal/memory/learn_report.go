@@ -10,15 +10,14 @@ import (
 
 // 배우는 정리의 결과 적용(계획 T6, D7). 항목 검증(사용자 말 보호·표 하나당 상한·멱등)은 이 파일의 LearnReport 한 곳에서만
 // 한다. 기억을 바꾸는 항목(합침·낡음·주제·연결)은 AutoApply를 거쳐 자동 변경으로 원장에 남고 `audit revert`(RevertChange)로
-// 되돌린다. 보호 검사는 AutoApply의 「사용자 말은 남는다」가 쓰는 protectedTx(Store.Protected)를 그대로 부른다: 여기서 먼저
-// 거절하는 것은 제안 줄을 남기지 않기 위해서이고, AutoApply의 guardTx가 한 번 더 막는다. 교정·판정은 기억을 바꾸지 않는
+// 되돌린다. 사용자 말을 담은 기억은 정리가 바꾸지 않는다(learnTargets, Store.Protected). 교정·판정은 기억을 바꾸지 않는
 // 사건(correction·memory.used)이라 보호 대상이 아니다: 사용자 규칙을 따랐는지·어겼는지가 바로 그 판정이다.
 // 정리가 사용자에게 무엇을 묻는 길은 없다.
 
 // Kinds of a learning cleanup result item. D8: there is no conflict kind; conflicts come from the
 // existing conflict marks only. Stale for long-unused candidates is the daily tidy's (L-17), not this.
 const (
-	LearnCorrection = "correction" // 사용자가 AI를 고친 말: 그 세션 발언 기록에 있는 인용만
+	LearnCorrection = "correction" // 사용자가 AI를 고친 말
 	LearnJudgment   = "judgment"   // 세션에 넣은 기억의 따름 판정(followed·violated·irrelevant)
 	LearnMerge      = "merge"      // 하나(MemoryID)를 남기고 나머지(Absorb)를 그것으로 대체
 	LearnStale      = "stale"      // 내용이 낡은 기억
@@ -47,20 +46,18 @@ const learnMaxAbsorb = 10
 
 // Reasons a result item is not applied: machine codes; the caller words them.
 const (
-	LearnRejectInvalid        = "invalid"           // 종류를 모르거나 필요한 칸이 없다
-	LearnRejectOverLimit      = "over_limit"        // 표 하나당 LearnMaxItems를 넘었다
-	LearnRejectChangeLimit    = "over_change_limit" // 적용하면 표 하나가 바꾸는 기억이 LearnMaxChangedMemories를 넘는다
-	LearnRejectExpired        = "expired"           // 처리하는 사이 표가 만료됐다
-	LearnRejectProtected      = "protected"         // 대상이 사용자 말을 담은 기억이다
-	LearnRejectNotLive        = "not_live"          // 대상 기억이 없거나 살아 있지 않다(후보·확정이 아니다)
-	LearnRejectQuote          = "quote_not_found"   // 교정 인용이 그 세션 발언 기록에 없다
-	LearnRejectQuoteUnchecked = "quote_unchecked"   // 그 세션의 발언 기록이 없어 인용을 맞춰 볼 수 없다
-	LearnRejectNotInjected    = "not_injected"      // 판정 대상이 그 세션에 넣은 기억이 아니다
-	LearnRejectPinned         = "irrelevant_pinned" // 「무관」 판정은 상시 핵심에 내리지 않는다
-	LearnRejectRepeat         = "already_counted"   // 같은 교정·판정을 이미 셌다(표가 달라도)
-	LearnRejectHasTopic       = "has_topic"         // 이미 주제가 있다
-	LearnRejectSkipped        = "skipped"           // 자동 변경 규칙이 건너뛰었다(이미 됨, 사람이 거절·되돌림)
-	LearnRejectFailed         = "failed"            // 적용하다 오류가 났다
+	LearnRejectInvalid     = "invalid"           // 종류를 모르거나 필요한 칸이 없다
+	LearnRejectOverLimit   = "over_limit"        // 표 하나당 LearnMaxItems를 넘었다
+	LearnRejectChangeLimit = "over_change_limit" // 적용하면 표 하나가 바꾸는 기억이 LearnMaxChangedMemories를 넘는다
+	LearnRejectExpired     = "expired"           // 처리하는 사이 표가 만료됐다
+	LearnRejectProtected   = "protected"         // 대상이 사용자 말을 담은 기억이다
+	LearnRejectNotLive     = "not_live"          // 대상 기억이 없거나 살아 있지 않다(후보·확정이 아니다)
+	LearnRejectNotInjected = "not_injected"      // 판정 대상이 그 세션에 넣은 기억이 아니다
+	LearnRejectPinned      = "irrelevant_pinned" // 「무관」 판정은 상시 핵심에 내리지 않는다
+	LearnRejectRepeat      = "already_counted"   // 같은 교정·판정을 이미 셌다(표가 달라도)
+	LearnRejectHasTopic    = "has_topic"         // 이미 주제가 있다
+	LearnRejectSkipped     = "skipped"           // 자동 변경 규칙이 건너뛰었다(이미 됨, 사람이 거절·되돌림)
+	LearnRejectFailed      = "failed"            // 적용하다 오류가 났다
 )
 
 // LearnItem is one result of the cleanup agent. Which fields count depends on Kind:
@@ -109,8 +106,8 @@ type LearnReportResult struct {
 // LearnReport checks and applies the cleanup agent's result items for ticket, each on its own. An item takes
 // one of the run's LearnMaxItems places before it is checked, whatever comes of it, across all calls with the
 // ticket (concurrent ones too). It is rejected when it is invalid, targets a memory holding the user's words
-// (a merge's kept and absorbed memories, a link's two ends), quotes words not in that session's utterance
-// record, judges a memory not injected into that session or judges a pinned memory irrelevant, was counted
+// (a merge's kept and absorbed memories, a link's two ends), judges a memory not injected into that session or
+// judges a pinned memory irrelevant, was counted
 // before (a correction or a judgment of the same session, kind, target and quote, under any ticket), or would take
 // the run's memory changes past LearnMaxChangedMemories (the whole item; the items applied before it stay). A
 // correction and a judgment are kept as events; a merge (one memory kept, the others superseded by it), stale,
@@ -294,8 +291,7 @@ func (s *Store) learnReleaseChanges(runID string, n int) {
 }
 
 // learnTargets checks the memories a change touches: each is live (candidate or confirmed) and none holds the
-// user's words (protectedTx, the check AutoApply's guard makes). It is the only guard of a merge's kept memory:
-// AutoApply guards only the superseded side of a supersede (D7 counts both sides as targets).
+// user's words (Store.Protected). It is the only check of that: AutoApply changes the user's words too.
 func (s *Store) learnTargets(ids ...string) string {
 	for _, id := range ids {
 		m, err := s.Get(id)
@@ -330,7 +326,8 @@ func learnBasis(runID, note string) string {
 	return strings.TrimSpace("배우는 정리 " + runID + "\n" + ClipRunes(MaskSecrets(note), 300))
 }
 
-// learnCorrection keeps a correction whose quote is in that session's utterance record, once.
+// learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session; the user's
+// utterances are no longer recorded to match it against.
 func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) string {
 	quote := strings.Join(strings.Fields(it.Quote), " ")
 	if it.Host == "" || it.Session == "" || quote == "" || it.Target != "" && !slices.Contains(TargetKinds, it.TargetKind) {
@@ -349,15 +346,6 @@ func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) stri
 		if has {
 			injected = "yes"
 		}
-	}
-	match, _, err := s.MatchQuote(it.Host, it.Session, quote)
-	switch {
-	case err != nil:
-		return LearnRejectFailed
-	case match == QuoteUnchecked:
-		return LearnRejectQuoteUnchecked
-	case match != QuoteMatched:
-		return LearnRejectQuote
 	}
 	target := ""
 	if it.Target != "" {
@@ -423,8 +411,7 @@ func (s *Store) learnOnce(runID, host, session, kind, target, quote string, reco
 	return ""
 }
 
-// learnItemKey is the idempotency key of a counted item: an HMAC with this DB's salt (the one the utterance
-// record uses) of host, session, kind, target and quote, so the key keeps none of the user's words and a short
+// learnItemKey is the idempotency key of a counted item: an HMAC with this DB's salt (utteranceSaltTx) of host, session, kind, target and quote, so the key keeps none of the user's words and a short
 // quote cannot be guessed back from it by trying texts.
 func (s *Store) learnItemKey(host, session, kind, target, quote string) (string, error) {
 	tx, err := s.db.Begin()

@@ -38,7 +38,7 @@ func cmdTidy(a *app, args []string) error {
 	if a.wantJSON(*asJSON) {
 		return a.json(r)
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Judged, r.Reverted, r.Confirmed, r.Closed, r.Reviewed, r.Expired, r.Moved))
+	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved))
 	if r.DeadLinks > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.tidy.deadlinks", r.DeadLinks))
 	}
@@ -48,11 +48,9 @@ func cmdTidy(a *app, args []string) error {
 	return nil
 }
 
-// tidyOptions maps the settings onto the tidy: long-unused candidates go stale only when
-// recall is injected (recall auto, old inject full); with on_demand·off a candidate had no chance to be used.
+// tidyOptions maps the settings onto the tidy.
 func tidyOptions(cfg config.Config) memory.TidyOptions {
-	return memory.TidyOptions{LedgerWindowDays: cfg.LedgerWindowDays, CandidateExpiryDays: cfg.CandidateExpiryDays,
-		ExpireCandidates: cfg.RecallMode() == config.RecallAuto, Products: cfg.Products}
+	return memory.TidyOptions{LedgerWindowDays: cfg.LedgerWindowDays, Products: cfg.Products}
 }
 
 // tidyAuto is the background run the session-start hook starts. The process that marks
@@ -90,8 +88,8 @@ func tidyAuto(a *app, args []string) error {
 		return nil
 	}
 	r := s.Tidy(tidyOptions(cfg))
-	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d confirmed %d closed %d reviewed %d expired %d moved %d deadLinks %d",
-		r.Judged, r.Reverted, r.Confirmed, r.Closed, r.Reviewed, r.Expired, r.Moved, r.DeadLinks))
+	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d closed %d reviewed %d moved %d deadLinks %d",
+		r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved, r.DeadLinks))
 	if len(r.Errors) > 0 {
 		tidyLog(p, "error: "+strings.Join(r.Errors, "; "))
 	}

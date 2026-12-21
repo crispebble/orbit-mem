@@ -42,7 +42,7 @@ func TestTool_memory_save는_git_밖_폴더의_파일을_재확인하지_않는�
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	save := func(cwd, ref string) string {
+	save := func(cwd, ref string) bool {
 		t.Helper()
 		in, _ := json.Marshal(map[string]any{"kind": "fact", "title": "배포 자격 " + cwd, "topic": "배포 명령", "appliesTo": "repo:github.com/me/app",
 			"source": map[string]any{"kind": "verification", "ref": ref, "excerpt": line}})
@@ -53,17 +53,27 @@ func TestTool_memory_save는_git_밖_폴더의_파일을_재확인하지_않는�
 		if code != 0 || json.Unmarshal([]byte(out), &r) != nil {
 			t.Fatalf("save %s: code %d out %q err %q (%s)", cwd, code, out, errOut, h)
 		}
-		return r.Memory.State
+		// 응답은 재확인 여부를 말하지 않는다(새 저장은 늘 확정): 출처 줄의 rechecked로 본다.
+		s, err := openStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var n int
+		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM sources WHERE memory_id=? AND rechecked=1`, r.Memory.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n > 0
 	}
-	if got := save(repo, write(filepath.Join(repo, "creds"))); got != memory.StateConfirmed {
-		t.Fatalf("대조군: 저장소 안 파일의 상태 %s", got)
+	if !save(repo, write(filepath.Join(repo, "creds"))) {
+		t.Fatal("대조군: 저장소 안 파일을 재확인하지 못했다")
 	}
 	aws := filepath.Join(fake, ".aws")
-	if got := save(aws, write(filepath.Join(aws, "credentials"))); got != memory.StateCandidate {
-		t.Errorf("점 폴더를 --cwd로 줬는데 상태 %s", got)
+	if save(aws, write(filepath.Join(aws, "credentials"))) {
+		t.Error("점 폴더를 --cwd로 줬는데 재확인했다")
 	}
 	work := filepath.Join(fake, "work")
-	if got := save(work, write(filepath.Join(work, "notes"))); got != memory.StateCandidate {
-		t.Errorf("홈 아래 git 밖 폴더를 --cwd로 줬는데 상태 %s", got)
+	if save(work, write(filepath.Join(work, "notes"))) {
+		t.Error("홈 아래 git 밖 폴더를 --cwd로 줬는데 재확인했다")
 	}
 }

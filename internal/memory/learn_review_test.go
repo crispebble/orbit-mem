@@ -95,9 +95,6 @@ func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받�
 	for _, sid := range ids[:3] {
 		injectedEvent(t, s, EventInjectPrompt, sid, map[string]any{"memoryIds": []string{user.ID}})
 	}
-	if err := s.RecordUtterance(learnHost, ids[0], said, s.Now()); err != nil {
-		t.Fatal(err)
-	}
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
@@ -197,9 +194,6 @@ func TestLearnReport_ASCII가_아닌_세션과_정리_에이전트_주입을_판
 	injectedEvent(t, s, EventInjectPrompt, sid+"나", map[string]any{"memoryIds": []string{own.ID}})
 	injectedEvent(t, s, EventInjectSubagent, sid+"/정리", map[string]any{"memoryIds": []string{own.ID}, "agentType": "cleanup-kind"})
 	said := "롤백은 이전 태그로 하라고 했잖아"
-	if err := s.RecordUtterance(learnHost, sid, said, s.Now()); err != nil {
-		t.Fatal(err)
-	}
 	o := LearnOptions{SkipAgent: "cleanup-kind"}
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {

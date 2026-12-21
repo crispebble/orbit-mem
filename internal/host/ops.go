@@ -263,40 +263,10 @@ func (c *call) statesOf(ids []string) map[string]string {
 	return states
 }
 
-// utterance keeps what a person said (words, as inject.PersonWords told them from the host's blocks) for
-// the check of the user's words a memory_save quote gets (S-4): only the hashes of its pieces are kept.
-// It is written at once, before the recall is computed, not in the record stage: the record stage is
-// skipped when the computing runs past the time limit, and a quote of words not kept is not taken as the
-// user's. It runs even when opening the DB ran past the limit (the store is there; a DB this binary does
-// not read has none). A record that cannot be written is dropped; that quote is then saved as a candidate
-// with a notice. The record carries the request's session (the main session, not a subagent's key), so the
-// same words read again from the session's conversation record are the same record (계획 D2, V-6).
-//
-// The same time marks the person's typed call of the memory skill (명세 U-11, memory.MarkExplicitTurn): the mark is judged on the
-// raw prompt the hook received, before PersonWords strips any tag blocks, and is later compared with the person's
-// utterances of the conversation, so its time is the utterance's own. A person's request that is not a skill call
-// clears the session's mark: the person went on to say something else, so the skill's turn is over.
-func (c *call) utterance(words string) {
-	if c.store == nil {
-		return
-	}
-	at := c.store.Now()
-	_ = c.store.RecordUtterance(c.req.Host, c.req.Session, words, at)
-	if c.req.Session == "" {
-		return
-	}
-	if memory.IsSkillCall(c.req.Prompt) {
-		_ = c.store.MarkExplicitTurn(c.req.Host, c.req.Session, at.UnixMilli(), c.req.Prompt)
-		return
-	}
-	_ = c.store.ClearExplicitTurn(c.req.Host, c.req.Session)
-}
-
-// hear has the assembly point's reader (Setup.Utterances) take from the conversation record the request
-// points to (Trail) what the person said beyond the request: messages sent while a turn ran and question
-// card answers reach no prompt hook as a person's request. It runs last in the record stage, after the
-// marks and the activity, so a slow read delays nothing else; like the other records it runs only while
-// the operation's time is left. Its error is dropped (V-10: a trail that is missing or unreadable leaves the
+// hear has the assembly point's reader (Setup.Utterances) read the conversation record the request points to
+// (Trail) and keep how far it read with the record's path, which the cleanup material's digest reads. It runs
+// last in the record stage, after the marks and the activity, so a slow read delays nothing else; like the
+// other records it runs only while the operation's time is left. Its error is dropped (V-10: a trail that is missing or unreadable leaves the
 // result as it is). A request without a session has no cursor to keep, so it is not read.
 func (c *call) hear() {
 	src := c.svc.setup.Utterances
@@ -402,7 +372,6 @@ func (c *call) recall() (any, *Error) {
 		c.request = text
 	}
 	out, err, done := c.openRecall(limit)
-	c.utterance(words) // 열기가 한도를 넘겼어도(c.store가 있으면) 남긴다
 	if done {
 		return out, err
 	}

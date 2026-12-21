@@ -28,7 +28,7 @@ func save(t *testing.T, s *memory.Store, kind, title, body, scope string, quote 
 	if quote {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: title}
 	}
-	m, err := s.Save(memory.SaveInput{Kind: kind, Title: title, Body: body, Scope: scope, Source: src})
+	m, err := s.Save(memory.SaveInput{Kind: kind, Title: title, Body: body, Scope: scope, Source: src, State: candidateUnless(quote)})
 	if err != nil {
 		t.Fatal(err)
 	}

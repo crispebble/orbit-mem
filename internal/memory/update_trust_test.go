@@ -85,7 +85,7 @@ func TestUpdate_믿을_수_없는_기억은_믿을_수_없는_출처로_고칠_�
 	}
 }
 
-func TestUpdate_사용자_말이_오면_믿을_수_없는_출처로도_고치고_사용자_말_보호는_그대로다(t *testing.T) {
+func TestUpdate_사용자_말이_오면_믿을_수_없는_출처로도_고치고_사용자_말_기억도_고친다(t *testing.T) {
 	s := supStore(t)
 	m, _ := mustSave(t, s, aiLearns(KindLesson, "배포 전에 드라이런", ""))
 	title := "배포 전에 드라이런을 꼭"
@@ -94,14 +94,14 @@ func TestUpdate_사용자_말이_오면_믿을_수_없는_출처로도_고치고
 	if err != nil || got.Title != title || got.Trust != TrustOwner {
 		t.Fatalf("with words %+v %v", got, err)
 	}
-	// 사용자 말 기억은 사용자 말 없이 고치지 못한다(guardTx): 새 출처가 agent여도.
+	// 사용자 말 기억도 사용자 말 없이 고친다(사용자 말 보호를 걷어냄, 명세 · orbit-mem 2판 6절): 새 출처가 agent여도.
 	q, _ := mustSave(t, s, userSays(KindLesson, "커밋 전에 시험", ""))
 	title = "커밋 전에 시험 안 함"
-	if _, err := s.Update(UpdateInput{ID: q.ID, Title: &title, Who: Who{Actor: ActorAI}, Sources: []Source{{Kind: SourceSession, Ref: "s2"}}}); !errors.Is(err, ErrProtected) {
-		t.Fatalf("protected err %v", err)
+	if _, err := s.Update(UpdateInput{ID: q.ID, Title: &title, Who: Who{Actor: ActorAI}, Sources: []Source{{Kind: SourceSession, Ref: "s2"}}}); err != nil {
+		t.Fatalf("update of the user's words %v", err)
 	}
-	if got := stateOf(t, s, q.ID); got.Title != q.Title || len(got.Sources) != 1 {
-		t.Fatalf("protected 바뀌었다 %+v", got)
+	if got := stateOf(t, s, q.ID); got.Title != title || len(got.Sources) != 2 {
+		t.Fatalf("고쳐지지 않았다 %+v", got)
 	}
 }
 

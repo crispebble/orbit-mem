@@ -3,7 +3,6 @@ package memory
 import (
 	"errors"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 )
@@ -40,99 +39,6 @@ func auto(in AutoInput) AutoInput {
 	return in
 }
 
-// AC-1: 사용자 인용 기억을 자동화가 고치려 하면 거절된다.
-func TestAC1_사용자_인용_기억은_자동화가_고치지_못한다(t *testing.T) {
-	s, _ := newTestStore(t)
-	rule := quoted(t, s, "답은 한글 존댓말로")
-	other := quoted(t, s, "커밋은 경로를 명시해")
-	cand := candidate(t, s, "AI가 배운 것")
-	title := "고친 제목"
-
-	for _, actor := range []string{ActorAI, ActorAutomation} {
-		if _, err := s.Update(UpdateInput{ID: rule.ID, Title: &title, Who: Who{Actor: actor}}); !errors.Is(err, ErrProtected) {
-			t.Fatalf("%s 고치기: %v", actor, err)
-		}
-		stale := StateStale
-		if _, err := s.Update(UpdateInput{ID: rule.ID, State: &stale, Who: Who{Actor: actor}}); !errors.Is(err, ErrProtected) {
-			t.Fatalf("%s 낡음: %v", actor, err)
-		}
-		if _, err := s.SupersedeAs(rule.ID, cand.ID, "대체", Who{Actor: actor}); !errors.Is(err, ErrProtected) {
-			t.Fatalf("%s 대체: %v", actor, err)
-		}
-	}
-	cases := []AutoInput{
-		{Kind: ProposalStale, Title: "낡음", MemoryIDs: []string{rule.ID}},
-		{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{rule.ID, cand.ID}, Payload: Payload{MergedTitle: "합친 것", MergedBody: "본문"}},
-		{Kind: ProposalSupersede, Title: "대체", MemoryIDs: []string{rule.ID, cand.ID}},
-		{Kind: ProposalLink, Title: "연결", MemoryIDs: []string{rule.ID, other.ID}, Payload: Payload{Note: "같은 결정"}},
-		{Kind: ProposalRetag, Title: "태그", MemoryIDs: []string{rule.ID}, Payload: Payload{ToTags: []string{"말투"}}},
-	}
-	for _, c := range cases {
-		if _, err := s.AutoApply(auto(c)); !errors.Is(err, ErrProtected) {
-			t.Fatalf("%s: %v", c.Kind, err)
-		}
-	}
-	got, _ := s.Get(rule.ID)
-	if got.Version != rule.Version || got.State != StateConfirmed || got.Title != rule.Title || len(got.Links) != 0 || len(got.Tags) != 0 {
-		t.Fatalf("보호된 기억이 바뀌었습니다: %+v", got)
-	}
-	if n := len(mustLedger(t, s)); n != 0 {
-		t.Fatalf("거절된 자동 변경이 원장에 %d줄 남았습니다", n)
-	}
-
-	// 사용자 말을 함께 주면 허용되고, 그 말이 새 출처로 남는다. 주장(제목뿐인 규칙의 제목)을 바꾸므로 먼저 묻고(U-1), 물은 뒤의
-	// 확인을 실은 고침이 지나간다(confirm_edit_test.go).
-	u := UpdateInput{ID: rule.ID, Title: &title, Who: Who{Actor: ActorAI, UserQuote: "제목을 고친 제목으로 바꿔", Ref: "claude:s1"}, HostSession: confirmSession}
-	if _, err := s.Update(u); !errors.Is(err, ErrConfirmNeeded) {
-		t.Fatalf("묻지 않았습니다: %v", err)
-	}
-	w, _, _ := s.ConfirmWaitOf(confirmSession, rule.ID)
-	u.Confirm = &ConfirmWords{SaidAt: w.AskedAt + 1}
-	m, err := s.Update(u)
-	if err != nil || m.Title != title {
-		t.Fatalf("사용자 말로 고치기: %+v %v", m, err)
-	}
-	if !slices.ContainsFunc(m.Sources, func(src Source) bool {
-		return src.Kind == SourceQuote && src.Excerpt == "제목을 고친 제목으로 바꿔"
-	}) {
-		t.Fatalf("사용자 말 출처가 없습니다: %+v", m.Sources)
-	}
-	// 사람(user)은 그대로 고친다.
-	body := "사람이 고친 본문"
-	if _, err := s.Update(UpdateInput{ID: rule.ID, Body: &body}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAC1_AI는_사용자_말_없이_후보를_확정하지_못한다(t *testing.T) {
-	s, _ := newTestStore(t)
-	cand := candidate(t, s, "후보")
-	confirmed := StateConfirmed
-	if _, err := s.Update(UpdateInput{ID: cand.ID, State: &confirmed, Who: Who{Actor: ActorAI}}); !errors.Is(err, ErrConfirmNeedsWords) {
-		t.Fatalf("AI 확정: %v", err)
-	}
-	m, err := s.Update(UpdateInput{ID: cand.ID, State: &confirmed, Who: Who{Actor: ActorAI, UserQuote: "그거 맞아, 기억해"}})
-	if err != nil || m.State != StateConfirmed {
-		t.Fatalf("사용자 말로 확정: %+v %v", m, err)
-	}
-}
-
-func TestAC1_자동화_태그_묶기는_사용자_인용_기억을_건너뛴다(t *testing.T) {
-	s, _ := newTestStore(t)
-	rule, _ := s.Save(SaveInput{Kind: KindRule, Title: "보호 규칙", Tags: []string{"ui"}, Scope: ScopeGlobal, Source: Source{Kind: SourceQuote, Excerpt: "보호 규칙이야"}})
-	learned := taggedMemory(t, s, "배운 것", "ui")
-	res, err := s.AutoApply(auto(AutoInput{Kind: ProposalRetag, Title: "UI 태그 묶기", Payload: Payload{FromTags: []string{"ui"}, ToTags: []string{"화면"}}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(res.Changed, []string{learned.ID}) {
-		t.Fatalf("changed = %v", res.Changed)
-	}
-	if got, _ := s.Get(rule.ID); !slices.Equal(got.Tags, []string{"ui"}) {
-		t.Fatalf("보호된 기억 태그가 바뀌었습니다: %v", got.Tags)
-	}
-}
-
 func mustLedger(t *testing.T, s *Store) []LedgerEntry {
 	t.Helper()
 	all, err := s.Ledger(LedgerFilter{})
@@ -140,143 +46,6 @@ func mustLedger(t *testing.T, s *Store) []LedgerEntry {
 		t.Fatal(err)
 	}
 	return all
-}
-
-// AC-2 ①: 서로 다른 세션·다른 날 다시 나오면 확정되고 원장에 남으며, 되돌리면 후보로 돌아온다.
-func TestAC2_다른_날_다시_나온_후보는_확정되고_원장에_남고_되돌리면_후보로(t *testing.T) {
-	s, c := newTestStore(t)
-	in := SaveInput{Kind: KindLesson, Title: "codex exec는 stdin을 닫는다", Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "claude:a"}, Session: "a"}
-	first, _ := s.Save(in)
-	c.t = c.t.Add(24 * time.Hour)
-	in.Session = "b"
-	again, err := s.Save(in)
-	if err != nil || again.State != StateConfirmed {
-		t.Fatalf("다음 날: %+v %v", again, err)
-	}
-	all := mustLedger(t, s)
-	if len(all) != 1 || all[0].ProposalKind != ProposalConfirm || !slices.Equal(all[0].Targets, []string{first.ID}) {
-		t.Fatalf("원장 = %+v", all)
-	}
-	p, err := s.GetProposal(all[0].ProposalID)
-	if err != nil || p.Status != StatusAuto || p.Payload.Evidence != EvidenceSeenDays || p.Payload.Actor != ActorAutomation {
-		t.Fatalf("자동 변경 기록 = %+v %v", p, err)
-	}
-
-	res, err := s.RevertChange(all[0].ID, Who{}, "틀린 확정")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Get(first.ID); got.State != StateCandidate {
-		t.Fatalf("되돌린 뒤 상태 %s", got.State)
-	}
-	if e, _ := s.LedgerEntry(all[0].ID); e.RevertedBy != res.LedgerID {
-		t.Fatalf("reverted_by = %q, revert line %q", e.RevertedBy, res.LedgerID)
-	}
-	// 사람이 되돌린 자동 확정은 다시 자동으로 확정하지 않는다.
-	c.t = c.t.Add(24 * time.Hour)
-	third, _ := s.Save(in)
-	if third.State != StateCandidate {
-		t.Fatalf("되돌린 기억이 다시 확정됐습니다: %s", third.State)
-	}
-	if n, err := s.ConfirmCandidates(); err != nil || n != 0 {
-		t.Fatalf("sweep %d %v", n, err)
-	}
-}
-
-// AC-2 ②: 회상돼 따랐고 검증을 통과했으며 교정이 없었던 세션이 기준 횟수 이상이면 확정.
-func TestAC2_따르고_검증_통과한_세션이_기준_이상이면_확정(t *testing.T) {
-	s, c := newTestStore(t)
-	s.Policy.FollowedVerified = 2
-	m := candidate(t, s, "회상된 교훈")
-	use := func(session, verdict string, verified bool) {
-		t.Helper()
-		if err := s.RecordUsage(UsageInput{MemoryID: m.ID, Session: session, Verdict: verdict, Verified: verified}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	use("s1", UsageFollowed, true)
-	use("s2", UsageFollowed, false) // 검증이 없는 세션은 세지 않는다
-	// 교정이 있었던 세션은 세지 않는다(회고는 교정을 사용 판정보다 먼저 남긴다).
-	if err := s.RecordCorrection(CorrectionInput{Quote: "그거 아니야", Session: "s3", TargetKind: TargetKindMemory, Target: m.ID}); err != nil {
-		t.Fatal(err)
-	}
-	use("s3", UsageFollowed, true)
-	use("s5", UsageViolated, false)
-	use("s5", UsageFollowed, true) // 같은 세션에 어김이 있으면 세지 않는다
-	if got, _ := s.Get(m.ID); got.State != StateCandidate {
-		t.Fatalf("기준 전인데 확정: %s", got.State)
-	}
-	c.t = c.t.Add(time.Hour)
-	use("s4", UsageFollowed, true)
-	got, _ := s.Get(m.ID)
-	if got.State != StateConfirmed {
-		t.Fatalf("기준을 넘었는데 %s", got.State)
-	}
-	e := mustLedger(t, s)[0]
-	if p, _ := s.GetProposal(e.ProposalID); p.Payload.Evidence != EvidenceFollowedVerified {
-		t.Fatalf("evidence = %q", p.Payload.Evidence)
-	}
-}
-
-// AC-2 ③: 작업 검증이 직접 확인한 프로젝트 사실은 바로 확정된다(원장에 남는다). 서버가 근거를 다시 확인한 것만이다(E-4):
-// 근거만 적힌 검증 출처는 후보로 남는다(TestEvidence_서버가_다시_확인_못한_검증_사실은_즉시_확정하지_않는다).
-func TestAC2_작업_검증이_확인한_프로젝트_사실은_확정(t *testing.T) {
-	s, _ := newTestStore(t)
-	stated, err := s.Save(SaveInput{Kind: KindFact, Title: "이 저장소 빌드는 go build ./...", Scope: "project:github.com/o/r",
-		Source: Source{Kind: SourceVerification, Ref: "work:w-1", Excerpt: "go build ./... ok"}})
-	if err != nil || stated.State != StateCandidate {
-		t.Fatalf("근거만 적힌 검증 사실 %s %v", stated.State, err)
-	}
-	m, err := s.Save(SaveInput{Kind: KindFact, Title: "이 저장소 시험은 go test ./...", Scope: "project:github.com/o/r",
-		Source: Source{Kind: SourceVerification, Ref: "/repo/Makefile", Excerpt: "test: go test ./...", Rechecked: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.State != StateConfirmed {
-		t.Fatalf("state = %s", m.State)
-	}
-	if e := mustLedger(t, s); len(e) != 1 {
-		t.Fatalf("원장 %d줄", len(e))
-	}
-	// 전역 범위나 사실이 아닌 종류는 검증 출처만으로 확정하지 않는다.
-	g, _ := s.Save(SaveInput{Kind: KindLesson, Title: "검증된 교훈", Scope: "project:github.com/o/r", Source: Source{Kind: SourceVerification, Ref: "work:w-1"}})
-	if g.State != StateCandidate {
-		t.Fatalf("교훈 state = %s", g.State)
-	}
-}
-
-// AC-5: 사용자 규칙과 어긋난다고 표시된 후보는 자동 확정하지 않고 감사 목록에 보인다.
-func TestAC5_어긋남_표시된_후보는_자동_확정하지_않는다(t *testing.T) {
-	s, c := newTestStore(t)
-	rule := quoted(t, s, "배포는 직전 승인")
-	in := SaveInput{Kind: KindLesson, Title: "배포는 묻지 않고 한다", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}, Session: "s-1"}
-	m, _ := s.Save(in)
-	f, err := s.FlagConflict(m.ID, rule.ID, "사용자 규칙과 반대", Who{Actor: ActorAutomation})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.t = c.t.Add(24 * time.Hour)
-	in.Session = "s-2" // 다른 세션·다른 날: 표시가 없으면 확정될 증거다
-	if again, _ := s.Save(in); again.State != StateCandidate {
-		t.Fatalf("어긋난 후보가 확정됐습니다")
-	}
-	a, err := s.Audit(AuditFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(a.Conflicts) != 1 || a.Conflicts[0].ID != f.ID || a.Conflicts[0].MemoryID != m.ID || a.Conflicts[0].OtherID != rule.ID {
-		t.Fatalf("conflicts = %+v", a.Conflicts)
-	}
-	// 사람이 표시를 풀면 다음 증거 확인에서 확정된다.
-	if err := s.ResolveFlag(f.ID, "dismissed", Who{}); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := s.ConfirmCandidates(); err != nil || n != 1 {
-		t.Fatalf("sweep %d %v", n, err)
-	}
-	if a, _ := s.Audit(AuditFilter{}); len(a.Conflicts) != 0 {
-		t.Fatalf("풀린 표시가 남았습니다: %+v", a.Conflicts)
-	}
 }
 
 // AC-3: 반복 교정이 기준을 넘으면 표시되고, 스킬·역할이면 하네스 개선 후보로 읽힌다.
@@ -421,9 +190,12 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	if got, _ := s.Get(a.ID); len(got.Links) != 0 {
 		t.Fatalf("되돌린 link가 남았습니다: %+v", got.Links)
 	}
-	// 증거 없는 자동 확정은 받지 않는다.
-	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); !errors.Is(err, ErrNoEvidence) {
-		t.Fatalf("증거 없는 확정: %v", err)
+	// 후보의 자동 확정은 증거 없이 된다(증거 확정을 걷어냄, 명세 · orbit-mem 2판 6절). 다시 하면 할 일이 없다.
+	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); err != nil || stateOf(t, s, a.ID).State != StateConfirmed {
+		t.Fatalf("후보의 확정: %v", err)
+	}
+	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); !errors.Is(err, ErrAutoSkip) {
+		t.Fatalf("확정된 기억의 확정: %v", err)
 	}
 	// 파일 반영은 자동 종류가 아니다(실험실이 도움됨으로 판정한 하네스 변경만 따로 적용된다).
 	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalApplyFile, Title: "반영", Payload: Payload{Path: "/x/AGENTS.md", Content: "x"}})); !errors.Is(err, ErrInvalid) {
@@ -493,64 +265,6 @@ func TestAC8_스키마_3을_4로_올린다(t *testing.T) {
 	var check string
 	if err := s.DB().QueryRow(`PRAGMA integrity_check`).Scan(&check); err != nil || check != "ok" {
 		t.Fatalf("integrity %q %v", check, err)
-	}
-}
-
-// 검토 H-1: 사람이 후보로 내린 기억은 자동화가 다시 확정하지 않는다.
-func TestReview_사람이_후보로_내린_기억은_다시_자동_확정하지_않는다(t *testing.T) {
-	s, c := newTestStore(t)
-	in := SaveInput{Kind: KindLesson, Title: "두 날 본 교훈", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}, Session: "s-1"}
-	m, _ := s.Save(in)
-	c.t = c.t.Add(24 * time.Hour)
-	in.Session = "s-2"
-	if got, _ := s.Save(in); got.State != StateConfirmed {
-		t.Fatalf("state %s", got.State)
-	}
-	cand := StateCandidate
-	if _, err := s.Update(UpdateInput{ID: m.ID, State: &cand, Action: "restore"}); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := s.ConfirmCandidates(); err != nil || n != 0 {
-		t.Fatalf("다시 확정 %d %v", n, err)
-	}
-	if a, _ := s.Audit(AuditFilter{}); len(a.Conflicts) != 0 {
-		t.Fatalf("보류 표시는 어긋남 목록에 보이지 않는다: %+v", a.Conflicts)
-	}
-	// 사람이 확정하면 보류는 풀린다.
-	conf := StateConfirmed
-	if got, err := s.Update(UpdateInput{ID: m.ID, State: &conf}); err != nil || got.State != StateConfirmed {
-		t.Fatalf("사람 확정 %+v %v", got, err)
-	}
-}
-
-// 검토 H-2: 저장과 같은 호출로 단 어긋남 표시는 증거 확인보다 먼저 걸린다(같은 제목이 다른 날 다시 나와도).
-func TestReview_저장의_어긋남_표시는_확정보다_먼저(t *testing.T) {
-	s, c := newTestStore(t)
-	rule := quoted(t, s, "배포는 직전 승인")
-	in := SaveInput{Kind: KindLesson, Title: "배포는 묻지 않는다", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}, Session: "s-1"}
-	if _, err := s.Save(in); err != nil {
-		t.Fatal(err)
-	}
-	c.t = c.t.Add(24 * time.Hour)
-	in.Session = "s-2" // 다른 세션·다른 날: 표시가 없으면 확정될 증거다
-	in.ConflictsWith, in.Who = []string{rule.ID}, Who{Actor: ActorAutomation}
-	got, err := s.Save(in)
-	if err != nil || got.State != StateCandidate {
-		t.Fatalf("어긋남 표시보다 확정이 먼저였습니다: %+v %v", got, err)
-	}
-	if fl, _ := s.OpenFlags(); len(fl) != 1 || fl[0].OtherID != rule.ID || fl[0].Actor != ActorAutomation {
-		t.Fatalf("flags = %+v", fl)
-	}
-}
-
-// 검토 M-4: 사용자 말 없는 AI 확정은 확정 전용 오류로 알린다.
-func TestReview_AI_확정_거절은_확정_오류로(t *testing.T) {
-	s, _ := newTestStore(t)
-	cand := candidate(t, s, "후보")
-	conf := StateConfirmed
-	_, err := s.Update(UpdateInput{ID: cand.ID, State: &conf, Who: Who{Actor: ActorAI}})
-	if !errors.Is(err, ErrConfirmNeedsWords) || errors.Is(err, ErrProtected) {
-		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -39,7 +39,7 @@ func TestSettle_새_쪽이_다른_자리면_옛_쪽을_대체하지_않고_표�
 		t.Fatal(err)
 	}
 	cand, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "이 프로젝트는 반말로 답한다", Topic: "말투 예외", Scope: replScope,
-		ConflictsWith: []string{rule.ID}, Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}})
+		ConflictsWith: []string{rule.ID}, Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}, State: StateCandidate})
 	if !hasConflictFlag(t, s, cand.ID, rule.ID) {
 		t.Fatal("어긋남 표시가 열리지 않았습니다")
 	}
@@ -121,52 +121,13 @@ func TestSettle_대체가_막히면_쌍을_닫지_않는다(t *testing.T) {
 	}
 }
 
-// 같은 자리 쌍에서 옛 쪽에 사용자 말이 붙어 닫히면 사용자가 옛 값을 유지한 것이라, 새 쪽은 다른 날·다른 세션에 다시 나와도
-// 스스로 확정하지 않는다. 그 새 쪽에 나중에 사용자 말이 붙으면(마음을 바꿈) 새 쪽이 이긴다.
-func TestSettle_옛_값을_유지한_쌍의_새_쪽은_스스로_확정하지_않는다(t *testing.T) {
-	s, c := newTestStore(t)
-	old, _ := mustSave(t, s, userFact("배포는 금요일에 한다", "배포 요일"))
-	nin := SaveInput{Kind: KindFact, Title: "배포는 화요일에 한다", Topic: "배포 요일", Scope: replScope, Who: Who{Actor: ActorAI},
-		Source: Source{Kind: SourceSession, Ref: "s"}, Session: "a"}
-	nw, _ := mustSave(t, s, nin)
-	if !hasConflictFlag(t, s, nw.ID, old.ID) {
-		t.Fatal("어긋남 표시가 열리지 않았습니다")
-	}
-	quoteUpdate(t, s, old.ID)
-	if at, res, ok := flagOf(t, s, nw.ID, old.ID); !ok || at == 0 || res != resolutionKeepOld {
-		t.Fatalf("닫힌 표시 %d %q %v", at, res, ok)
-	}
-	if why, err := s.confirmBlocked(nw.ID); err != nil || why != blockKeptOld {
-		t.Fatalf("confirmBlocked %q %v", why, err)
-	}
-	for _, session := range []string{"b", "c"} { // 다른 날·다른 세션에 두 번 다시 저장
-		c.t = c.t.Add(24 * time.Hour)
-		nin.Session = session
-		again, _ := mustSave(t, s, nin)
-		if again.State != StateCandidate {
-			t.Fatalf("세션 %s: 옛 값을 유지한 쌍의 새 쪽이 스스로 확정됐습니다: %+v", session, again)
-		}
-	}
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
-		t.Fatalf("사용자가 다시 확인한 옛 값이 가려졌습니다: %+v", got)
-	}
-	// 마음을 바꿔 새 쪽에도 사용자 말을 붙이면 1번의 길로 새 쪽이 이긴다.
-	quoteUpdate(t, s, nw.ID)
-	if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != nw.ID {
-		t.Fatalf("old %+v", got)
-	}
-	if got := stateOf(t, s, nw.ID); got.State != StateConfirmed {
-		t.Fatalf("new %+v", got)
-	}
-}
-
 // 다른 자리 쌍은 둘 다 현재 값이라 옛 쪽에 사용자 말이 붙어도 새 쪽을 막지 않는다.
 func TestSettle_다른_자리_쌍은_옛_쪽을_풀어도_새_쪽을_막지_않는다(t *testing.T) {
 	s := supStore(t)
 	rule, _ := mustSave(t, s, SaveInput{Kind: KindRule, Title: "답은 한글 존댓말로", Topic: "말투", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceQuote, Excerpt: "답은 한글 존댓말로"}, Who: Who{Actor: ActorAI}})
 	cand, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "이 프로젝트는 반말로 답한다", Topic: "말투 예외", Scope: replScope,
-		ConflictsWith: []string{rule.ID}, Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}})
+		ConflictsWith: []string{rule.ID}, Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}, State: StateCandidate})
 	// 옛 쪽(사용자 말 규칙)에 사용자 말만 붙인다: 주장을 바꾸는 고침은 먼저 묻는다(U-1, confirm_edit_test.go).
 	tags := []string{"말투"}
 	if _, err := s.Update(UpdateInput{ID: rule.ID, Tags: &tags, Who: Who{Actor: ActorAI, UserQuote: userWords},
@@ -175,9 +136,6 @@ func TestSettle_다른_자리_쌍은_옛_쪽을_풀어도_새_쪽을_막지_않�
 	}
 	if at, res, ok := flagOf(t, s, cand.ID, rule.ID); !ok || at == 0 || res != "user_words" {
 		t.Fatalf("닫힌 표시 %d %q %v", at, res, ok)
-	}
-	if why, err := s.confirmBlocked(cand.ID); err != nil || why != "" {
-		t.Fatalf("다른 자리 쌍이 새 쪽을 막았습니다 %q %v", why, err)
 	}
 }
 
@@ -232,7 +190,7 @@ func TestRevert_가리는_쪽이_후보면_가려짐_쌍을_열지_않는다(t *
 	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
 	mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
 	cand, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "빌드 명령은 task build", Topic: "빌드 명령", Scope: replScope,
-		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}})
+		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s"}, State: StateCandidate})
 	if cand.State != StateCandidate {
 		t.Fatalf("후보여야 합니다: %+v", cand)
 	}

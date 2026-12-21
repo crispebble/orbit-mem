@@ -183,18 +183,3 @@ func TestTopicHeads_날이_지난_임시_기억은_현재값이_아니다(t *tes
 		t.Fatal("an expired temporary value hides the old one")
 	}
 }
-
-func TestSave_거절된_같은_제목으로_돌아오면_대체하지_않는다(t *testing.T) {
-	s := supStore(t)
-	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make", "빌드"))
-	h, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 bazel", "다른"))
-	hidden := StateHidden
-	if _, err := s.Update(UpdateInput{ID: h.ID, State: &hidden}); err != nil {
-		t.Fatal(err)
-	}
-	in := aiLearns(KindFact, "빌드는 bazel", "다른")
-	in.Supersedes = []string{x.ID}
-	if _, rep := mustSave(t, s, in); len(rep.Superseded) != 0 || stateOf(t, s, x.ID).State != StateCandidate {
-		t.Fatalf("a rejected memory replaced a live one: %+v", rep)
-	}
-}

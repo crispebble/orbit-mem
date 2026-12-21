@@ -135,19 +135,19 @@ func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
 }
 
 // rechecked says whether saving a verified fact whose evidence is file, from session folder dir, made the server's
-// own check hold: the new memory was confirmed at once. With the auto mode on the user's words are replaced either
-// way (a stated fact does too), so only the confirmation tells; a confirmed fact has always replaced them.
+// own check hold: its source row is marked rechecked. With the auto mode on the user's words are replaced either
+// way (a stated fact does too), so only that mark tells; a rechecked fact has always replaced them.
 func (e rootEnv) rechecked(t *testing.T, dir, file string) bool {
 	t.Helper()
 	var results []bool
-	for name, w := range e.paths(t, dir, true) { // 재확인 여부는 자동 모드를 켠 상태의 즉시 확정으로 본다
+	for name, w := range e.paths(t, dir, true) { // 재확인 여부는 출처 줄의 rechecked로 본다(자동 모드 켬)
 		out := w.save(verifiedArgs("배포는 release.sh", "배포 명령", file, rootLine))
 		replaced := slices.Contains(out.Superseded, w.old.ID)
-		confirmed := out.Memory.State == memory.StateConfirmed
-		if confirmed && !replaced {
-			t.Errorf("%s: 대체 %v 확정 %v", name, replaced, confirmed)
+		checked := recheckedOf(t, w.s, out.Memory.ID)
+		if checked && !replaced {
+			t.Errorf("%s: 대체 %v 재확인 %v", name, replaced, checked)
 		}
-		results = append(results, confirmed)
+		results = append(results, checked)
 	}
 	if results[0] != results[1] {
 		t.Errorf("길마다 다르다: %v", results)
@@ -295,7 +295,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 		}
 	}
 	// 기준선이 비어 있지 않은 응답인지(견줄 것이 있는지) 본다.
-	if !strings.Contains(baseline, `"state":"candidate"`) || !strings.Contains(baseline, `"oldConflict":true`) {
+	if !strings.Contains(baseline, `"state":"confirmed"`) || !strings.Contains(baseline, `"oldConflict":true`) {
 		t.Errorf("기준선 %s", baseline)
 	}
 }

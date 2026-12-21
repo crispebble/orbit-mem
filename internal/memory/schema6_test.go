@@ -40,14 +40,15 @@ func v5DB(t *testing.T, path string) v5Memories {
 	var f v5Memories
 	f.confirmed, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "배포 창은 화요일이다", Body: "화요일 오전에만 배포한다", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceQuote, Excerpt: "배포 창은 화요일이다"}})
+	// 스키마 5 판의 AI 저장은 후보였다: 그 모양을 그대로 만든다.
 	f.cand, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "드라이런 먼저 돌린다", Body: "배포 스크립트는 드라이런으로 확인한다", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
-	f.candNoSight, _ = mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로", ""))
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
+	f.candNoSight, _ = mustSave(t, s, asCandidate(aiLearns(KindLesson, "롤백은 이전 태그로", "")))
 	f.volatile, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "이번 주 동결", Scope: ScopeGlobal, Retention: RetentionVolatile, TTLDays: 3,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
 	f.durable, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "저장소 이름 규칙", Scope: ScopeGlobal, Retention: RetentionDurable,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
-	f.stale, _ = mustSave(t, s, aiLearns(KindFact, "옛 빌드 명령", ""))
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
+	f.stale, _ = mustSave(t, s, asCandidate(aiLearns(KindFact, "옛 빌드 명령", "")))
 	if _, err := s.SetState(f.stale.ID, StateStale, "낡음"); err != nil {
 		t.Fatal(err)
 	}
@@ -532,14 +533,14 @@ func TestRewind_다시_나온_세션_기록도_그_시각까지만_있다(t *tes
 	if err := r.To(at[1] + 1); err != nil {
 		t.Fatal(err)
 	}
-	// 후보 저장도 세션을 모르는 줄(legacy) 하나를 남기므로 기억마다 그 줄과 넣은 줄, 둘이다.
-	if count(a.ID) != 2 || count(b.ID) != 0 {
+	// 확정으로 만든 기억은 세션을 모르면 줄을 남기지 않으므로 기억마다 넣은 줄 하나다.
+	if count(a.ID) != 1 || count(b.ID) != 0 {
 		t.Fatalf("sighting_sessions at t2: a %d b %d", count(a.ID), count(b.ID))
 	}
 	if err := r.To(at[3] + 1); err != nil {
 		t.Fatal(err)
 	}
-	if count(a.ID) != 2 || count(b.ID) != 2 {
+	if count(a.ID) != 1 || count(b.ID) != 1 {
 		t.Fatalf("sighting_sessions now: a %d b %d", count(a.ID), count(b.ID))
 	}
 }

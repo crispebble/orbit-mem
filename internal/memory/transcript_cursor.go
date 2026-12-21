@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"time"
 )
 
 // TranscriptChildren gives the sessions of host whose cursor says they carry on from parent by one of vias
@@ -64,13 +63,6 @@ type TranscriptCursor struct {
 	UpdatedAt                int64 // Unix ms, AdvanceTranscript가 쓴 때
 }
 
-// Heard is one thing the user said, as a reader of the transcript told it from the host's lines: the
-// words and when they were said (the line's time, not when it was read).
-type Heard struct {
-	Text string
-	At   time.Time
-}
-
 // TranscriptCursor gives the cursor of host and session and whether there is one.
 func (s *Store) TranscriptCursor(host, session string) (TranscriptCursor, bool, error) {
 	var c TranscriptCursor
@@ -102,12 +94,11 @@ func (s *Store) TranscriptPath(host, session string) (string, error) {
 }
 
 // AdvanceTranscript moves the cursor of host and session from from (nil: there was none when the reading
-// began) to to, and records heard (RecordUtterance under the same host and session) in the same
-// transaction. It reports whether it did: false, with nothing written, when the cursor is no longer from
+// began) to to. It reports whether it did: false, with nothing written, when the cursor is no longer from
 // (another process read the same part first, or made the first cursor). Two cursors are the same when their
 // path, offset and anchor are; the parent and the time are not compared. to.UpdatedAt is ignored: the
 // store's clock sets it. An error writes nothing either. An empty session is ErrNoSession.
-func (s *Store) AdvanceTranscript(host, session string, from *TranscriptCursor, to TranscriptCursor, heard []Heard) (bool, error) {
+func (s *Store) AdvanceTranscript(host, session string, from *TranscriptCursor, to TranscriptCursor) (bool, error) {
 	if session == "" {
 		return false, ErrNoSession
 	}
@@ -132,11 +123,6 @@ func (s *Store) AdvanceTranscript(host, session string, from *TranscriptCursor, 
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return false, err
-	}
-	for _, h := range heard {
-		if err := recordUtteranceTx(tx, host, session, h.Text, h.At); err != nil {
-			return false, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

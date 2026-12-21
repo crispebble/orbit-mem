@@ -142,9 +142,6 @@ func TestCompute_사용_판정_원장_쓰기_판정_회상_글자수_회고_비�
 	rec("2026-10-22", memory.Event{Kind: memory.EventInjectPrompt, Session: "s1"}, map[string]any{"memoryIds": []string{}, "chars": 0})
 	rec("2026-10-22", memory.Event{Kind: memory.EventInjectPrompt, Session: "s1"}, map[string]any{"memoryIds": []string{b.ID}, "chars": 200})
 	at(s, "2026-10-23", 11)
-	s.RecordJudgment(memory.Judgment{Kind: "fact", Title: "가", Verdict: memory.VerdictKeep})
-	s.RecordJudgment(memory.Judgment{Kind: "fact", Title: "나", Verdict: memory.VerdictHold})
-	s.RecordJudgment(memory.Judgment{Kind: "fact", Title: "다", Verdict: memory.VerdictReject, Reason: "일회성"})
 	p, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalEdit, Title: "고치기", MemoryIDs: []string{a.ID}, Payload: memory.Payload{Title: "고친 교훈"}})
 	s.Decide(memory.DecideInput{ID: p.ID, Decision: "approve"})
 	pr, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalDirection, Title: "방향"})
@@ -166,12 +163,8 @@ func TestCompute_사용_판정_원장_쓰기_판정_회상_글자수_회고_비�
 	if rep.Ledger.Changes != 1 || rep.Ledger.Pending != 1 {
 		t.Errorf("ledger = %+v", rep.Ledger)
 	}
-	w := rep.Writes
-	if w.Keep != 1 || w.Hold != 1 || w.Reject != 1 || w.UserRejected != 1 || w.UserEdited != 0 {
-		t.Errorf("writes = %+v", w)
-	}
 	text := Render(rep)
-	for _, want := range []string{"Usage verdicts: followed 2 · violated 2 · irrelevant 1", "고친 교훈", "Effect ledger: 1 changes", "observing now 1", "Write verdicts: keep 1 · hold 1 · reject 1", "rejected by user 1",
+	for _, want := range []string{"Usage verdicts: followed 2 · violated 2 · irrelevant 1", "고친 교훈", "Effect ledger: 1 changes", "observing now 1",
 		"average injected prompt 400 chars"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("render missing %q:\n%s", want, text)
@@ -274,11 +267,11 @@ func TestCompute_옛_기억_정리_지표(t *testing.T) {
 	if l := rep.Legacy; l.Total != 3 || l.Judged != 2 || l.Left != 1 || l.By["keep"] != 1 || l.By["stale"] != 1 {
 		t.Fatalf("옛 기억 지표: %+v", l)
 	}
-	if rep.States["candidate"] != 3 || rep.States["stale"] != 1 {
+	if rep.States["confirmed"] != 3 || rep.States["stale"] != 1 { // 새 저장은 늘 확정
 		t.Fatalf("상태별 기억 수: %+v", rep.States)
 	}
 	out := Render(rep)
-	for _, want := range []string{"Legacy cleanup: 3 targets, 2 judged(kept 1 · stale 1), 1 left", "Memory states: candidate 3 · confirmed 0 · stale 1 · hidden 0 (legacy cleanup started 2026-10-31: candidate 4 · confirmed 0 · stale 0 · hidden 0)"} {
+	for _, want := range []string{"Legacy cleanup: 3 targets, 2 judged(kept 1 · stale 1), 1 left", "Memory states: candidate 0 · confirmed 3 · stale 1 · hidden 0 (legacy cleanup started 2026-10-31: candidate 4 · confirmed 0 · stale 0 · hidden 0)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q가 없습니다:\n%s", want, out)
 		}

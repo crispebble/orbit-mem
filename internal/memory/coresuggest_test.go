@@ -29,7 +29,7 @@ func TestSuggestCore_교정과_어김이_많은_규칙부터_한도_안에서_�
 	long := userSays(KindRule, "긴 규칙", "긴")
 	long.Body = strings.Repeat("나", 1100)
 	lm := save(long)
-	cand := save(aiLearns(KindRule, "후보 규칙", "후보"))
+	cand := save(asCandidate(aiLearns(KindRule, "후보 규칙", "후보")))
 	dec := save(userSays(KindDecision, "user 결정은 핵심 후보가 아니다", "결정"))
 	for i := 0; i < 2; i++ {
 		if err := s.RecordCorrection(CorrectionInput{Quote: "존댓말 쓰라고", TargetKind: TargetKindMemory, Target: corrected.ID}); err != nil {
