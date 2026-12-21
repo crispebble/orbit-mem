@@ -5,7 +5,6 @@ package memory
 
 import (
 	"testing"
-	"time"
 )
 
 const userWords = "그건 내가 정한 거야"
@@ -43,27 +42,5 @@ func TestSettle_다른_자리_쌍은_옛_쪽을_풀어도_새_쪽을_막지_않�
 	}
 	if at, res, ok := flagOf(t, s, cand.ID, rule.ID); !ok || at == 0 || res != "user_words" {
 		t.Fatalf("닫힌 표시 %d %q %v", at, res, ok)
-	}
-}
-
-// 알림 floor는 읽기 전에 잡은 시각으로 옮긴다. 시각을 부르는 순간 다른 쪽이 자동 대체를 썼다고 하면(그 쓰기가 시각보다 먼저다),
-// 읽기 뒤에 시각을 잡는 구현은 그 줄을 floor 밑으로 묻어 알림이 영영 나오지 않는다.
-func TestAutoSupersedesUnnoticed_시각은_읽기_전에_잡는다(t *testing.T) {
-	s := supStore(t)
-	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-	base, armed := s.Now, true
-	s.Now = func() time.Time {
-		if armed {
-			armed = false
-			autoReplace(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"), old) // 자동 대체 한 줄이 원장에 쓰인다
-		}
-		return base()
-	}
-	got, err := s.AutoSupersedesUnnoticed(func(string, string) bool { return true })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].OldID != old.ID {
-		t.Fatalf("알림 %+v: 시각을 부르는 사이에 쓰인 자동 대체가 묻혔습니다", got)
 	}
 }

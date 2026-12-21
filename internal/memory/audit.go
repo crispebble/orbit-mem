@@ -564,7 +564,7 @@ type Audit struct {
 }
 
 // PolicyPendingKeys are the configuration keys still waiting for the user (E2).
-var PolicyPendingKeys = []string{"confirmFollowedVerified", "correctionRepeatSessions"}
+var PolicyPendingKeys = []string{"correctionRepeatSessions"}
 
 // Audit reads the audit list: recent automatic changes, open conflict marks,
 // repeated corrections over the threshold, and how many proposals wait.
@@ -848,16 +848,6 @@ func (s *Store) collectConflicts(out map[string][]string, query string, args ...
 		}
 	}
 	return rows.Err()
-}
-
-// OpenConflictCount is how many open conflict pairs have a live value on both sides: what the session start
-// counts in one line when the auto mode lets conflicts pass without asking (명세 4.3).
-func (s *Store) OpenConflictCount() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.other_id, f.memory_id FROM audit_flags f
-		JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
-		WHERE f.kind=? AND f.resolved_at=0 AND n.state='current' AND o.state='current')`, FlagConflict).Scan(&n)
-	return n, err
 }
 
 // settleConflictsAfterQuote settles the open conflict pairs of memory id after the user's own words were added to
