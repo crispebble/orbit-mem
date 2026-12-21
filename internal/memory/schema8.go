@@ -117,6 +117,15 @@ type Schema8Report struct {
 	Adjusted []SeatAdjust   `json:"adjusted"` // 겹친 현재값 조정
 }
 
+// Moved says the migration had memories to move (a database that was empty when it was migrated has nothing to tell).
+func (r Schema8Report) Moved() bool {
+	n := 0
+	for _, c := range r.Before {
+		n += c
+	}
+	return n > 0
+}
+
 // Schema8ReportOf reads the report the schema 8 migration left, if any.
 func (s *Store) Schema8ReportOf() (Schema8Report, bool) {
 	var r Schema8Report

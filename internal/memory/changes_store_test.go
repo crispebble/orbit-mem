@@ -1,0 +1,161 @@
+package memory
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func openTemp(t *testing.T) *Store {
+	t.Helper()
+	s, _ := newTestStore(t)
+	return s
+}
+
+func quoteSave(t *testing.T, s *Store, title, topic string) Memory {
+	t.Helper()
+	m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: "본문 " + title, Topic: topic, Scope: ScopeGlobal,
+		Source: Source{Kind: SourceQuote, Excerpt: title}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func editBody(t *testing.T, s *Store, id, body string, w Who) {
+	t.Helper()
+	if _, err := s.Update(UpdateInput{ID: id, Body: &body, Who: w, Action: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var otherSession = Who{Actor: ActorAI, Session: "B", Host: "claude"}
+
+func TestChangesFor_표시가_없는_보는_곳은_지금부터_시작하고_표시는_뒤로_가지_않는다(t *testing.T) {
+	s := openTemp(t)
+	r := quoteSave(t, s, "응답은 한국어로 쓴다", "응답 언어")
+	editBody(t, s, r.ID, "예전에 고친 본문", otherSession) // 표시를 만들기 전의 변경: 이 보는 곳은 처음이라 알 일이 아니다
+	view, err := s.ChangesFor("claude")
+	if err != nil || len(view.Lines) != 0 || view.Report != nil {
+		t.Fatalf("처음 보는 곳이 옛 변경을 받았다: %+v %v", view, err)
+	}
+	if err := s.SetChangeSeen("claude", ChangeSeen{Row: view.Head, Session: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	editBody(t, s, r.ID, "그 뒤에 고친 본문", otherSession)
+	view, _ = s.ChangesFor("claude")
+	if len(view.Lines) != 1 || view.Lines[0].Label != ChangeLabelEdit {
+		t.Fatalf("그 뒤의 변경이 안 나온다: %+v", view)
+	}
+	// 표시는 뒤로 가지 않는다: 느린 세션 시작이 더 새 표시를 되돌리지 못한다.
+	if err := s.SetChangeSeen("claude", ChangeSeen{Row: view.Head, Session: "C"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChangeSeen("claude", ChangeSeen{Row: 1, Session: "slow"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ChangeSeenOf("claude"); got.Row != view.Head || got.Session != "C" {
+		t.Fatalf("표시가 뒤로 갔다: %+v", got)
+	}
+	// 보는 곳마다 따로다.
+	if _, ok := s.ChangeSeenOf("codex"); ok {
+		t.Fatal("다른 보는 곳의 표시가 생겼다")
+	}
+}
+
+func TestChangesFor_이전한_DB의_첫_보는_곳은_이전_보고와_사용자_말_대체를_받는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	f := v7DB(t, path)
+	// 어긋남 쌍에서 진 쪽(조정으로 대체됨)에 사용자 말 출처를 달아 둔다: 사용자 말 기억이 대체된 조정과 같은 꼴이다.
+	db := rawDB(t, path)
+	if _, err := db.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at) VALUES('src-t5',?,?, '', '사용자가 한 말', '', 1)`, f.lose, SourceQuote); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	view, err := s.ChangesFor("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Report == nil || len(view.Report.Adjusted) == 0 {
+		t.Fatalf("이전 보고가 없다: %+v", view.Report)
+	}
+	found := false
+	for _, l := range view.Lines {
+		if l.Memory == f.lose && l.Label == ChangeLabelSupersede && l.Migration {
+			found = true
+		}
+	}
+	if !found || !view.Lines[0].Migration {
+		t.Fatalf("사용자 말 기억이 대체된 조정이 맨 앞에 안 나온다: %+v", view.Lines)
+	}
+	// 보고를 알렸다고 표시하면 다음에는 보고가 없다.
+	if err := s.SetChangeSeen("claude", ChangeSeen{Row: view.Head, Session: "A", Report: true}); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.ChangesFor("claude"); again.Report != nil || len(again.Lines) != 0 {
+		t.Fatalf("한 번 알린 뒤 다시 나온다: %+v", again)
+	}
+	// 다른 보는 곳은 자기 몫을 따로 받는다.
+	if other, _ := s.ChangesFor("codex"); other.Report == nil {
+		t.Fatal("다른 보는 곳의 보고가 없다")
+	}
+}
+
+func TestChangesFor_비어_있던_DB의_이전은_알릴_보고가_없다(t *testing.T) {
+	s := openTemp(t)
+	if view, _ := s.ChangesFor("claude"); view.Report != nil {
+		t.Fatalf("빈 DB의 이전 보고: %+v", view.Report)
+	}
+}
+
+func TestSessionLedgerRow_묶음을_만든_때의_원장_자리를_남기고_가장_앞의_것을_쓴다(t *testing.T) {
+	s := openTemp(t)
+	if _, ok := s.SessionLedgerRow("claude", "S1"); ok {
+		t.Fatal("표시 없는 세션")
+	}
+	if err := s.MarkSessionLedgerRow("claude", "S1", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkSessionLedgerRow("claude", "S1", 9); err != nil { // 두 훅이 겹쳐 다시 남겨도 앞의 자리다
+		t.Fatal(err)
+	}
+	if row, ok := s.SessionLedgerRow("claude", "S1"); !ok || row != 7 {
+		t.Fatalf("원장 자리 %d %v", row, ok)
+	}
+}
+
+func TestNudgeInterval_기본_10이고_0은_끔이며_음수는_거절한다(t *testing.T) {
+	s := openTemp(t)
+	if s.NudgeInterval() != DefaultNudgeInterval || DefaultNudgeInterval != 10 {
+		t.Fatalf("기본 %d", s.NudgeInterval())
+	}
+	for _, n := range []int{0, 3, 25} {
+		if err := s.SetNudgeInterval(n); err != nil || s.NudgeInterval() != n {
+			t.Fatalf("%d: %d %v", n, s.NudgeInterval(), err)
+		}
+	}
+	if err := s.SetNudgeInterval(-1); err == nil {
+		t.Fatal("음수를 받았다")
+	}
+	_ = s.SetMeta(metaNudgeInterval, "깨진 값")
+	if s.NudgeInterval() != DefaultNudgeInterval {
+		t.Fatalf("깨진 값 %d", s.NudgeInterval())
+	}
+}
+
+func TestHaveUserWords_사용자_말_출처가_있는_기억만_가린다(t *testing.T) {
+	s := openTemp(t)
+	said := quoteSave(t, s, "사용자가 말한 규칙", "말한 것")
+	ai, err := s.Save(SaveInput{Kind: KindFact, Title: "AI가 배운 사실", Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.HaveUserWords([]string{said.ID, ai.ID, "m-none"})
+	if err != nil || !got[said.ID] || got[ai.ID] || got["m-none"] {
+		t.Fatalf("%v %v", got, err)
+	}
+}

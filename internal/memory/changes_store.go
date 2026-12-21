@@ -1,0 +1,262 @@
+package memory
+
+// 「바뀐 것」을 읽고 본 곳을 남기는 저장 함수(명세 · orbit-mem 2판 12절, 계획 T5·P-11·P-12). 무엇을 고를지는 PickChanges가 정하고,
+// 여기는 원장·기억을 읽어 건네고 보는 곳별 표시를 meta에 남기기만 한다. 표 하나를 더하지 않는다: 본 표시는 판 8 안의 meta 줄이다.
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+)
+
+// ChangeSeen is how far a place that shows the changes (one viewer: the host of a person's session) has told
+// them: Row is the newest ledger row told, Session the session that told them (its own changes are not told to
+// the next one: the person watched them), Report says the schema 8 migration's report was told.
+type ChangeSeen struct {
+	Row     int64  `json:"row"`
+	Session string `json:"session,omitempty"`
+	Report  bool   `json:"report,omitempty"`
+}
+
+const metaChangeSeen = "notice.changes_seen:"
+
+// ChangeSeenOf reads the mark of viewer, false when it has none yet.
+func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
+	var c ChangeSeen
+	raw := s.Meta(metaChangeSeen + viewer)
+	if raw == "" || json.Unmarshal([]byte(raw), &c) != nil {
+		return ChangeSeen{}, false
+	}
+	return c, true
+}
+
+// SetChangeSeen keeps the mark of viewer. A mark never moves back: a slower session start that read the ledger
+// earlier does not undo a newer one's.
+func (s *Store) SetChangeSeen(viewer string, c ChangeSeen) error {
+	if old, ok := s.ChangeSeenOf(viewer); ok && old.Row > c.Row {
+		return nil
+	}
+	b, _ := json.Marshal(c)
+	return s.SetMeta(metaChangeSeen+viewer, string(b))
+}
+
+// ChangesView is what a viewer's session start tells: the lines to tell (all of them, newest first, the caller
+// shows the first few), the ledger row to keep as told once they are shown, and the migration's report when it
+// was not told to this viewer yet.
+type ChangesView struct {
+	Lines  []ChangeLine
+	Head   int64
+	Report *Schema8Report
+}
+
+// ChangesFor reads the changes viewer has not been told (PickChanges, without the session of its last session
+// start). A viewer with no mark has been told nothing: it hears of the changes since the schema 8 migration when
+// the database was migrated (its report is part of the first notice), else of none (it starts from now).
+func (s *Store) ChangesFor(viewer string) (ChangesView, error) {
+	head, err := s.ledgerHead()
+	if err != nil {
+		return ChangesView{}, err
+	}
+	seen, marked := s.ChangeSeenOf(viewer)
+	rep, migrated := s.Schema8ReportOf()
+	migrated = migrated && rep.Moved() // 비어 있던 DB의 이전은 알릴 것이 없다
+	from := seen.Row
+	if !marked {
+		from = head
+		if migrated {
+			from = 0
+		}
+	}
+	entries, top, err := s.ledgerAfterRow(from)
+	if err != nil {
+		return ChangesView{}, err
+	}
+	view := ChangesView{Head: max(head, top)}
+	if migrated && !seen.Report {
+		view.Report = &rep
+	}
+	view.Lines = PickChanges(entries, s.memoriesOf(entries), PickOptions{ExcludeSession: seen.Session})
+	return view, nil
+}
+
+// MarkLedgerRow is the session mark kind that keeps the ledger row a session's bundle was made at ("r" and the row
+// as an id): the changes after it are what the request hook tells the session.
+const MarkLedgerRow = "ledger_row"
+
+// LedgerHead is the newest row of the ledger, 0 when it is empty.
+func (s *Store) LedgerHead() (int64, error) { return s.ledgerHead() }
+
+// MarkSessionLedgerRow keeps that the session's bundle was made when the ledger stood at row.
+func (s *Store) MarkSessionLedgerRow(host, session string, row int64) error {
+	return s.MarkSession(host, session, MarkLedgerRow, "r"+strconv.FormatInt(row, 10))
+}
+
+// SessionLedgerRow is the ledger row the session's bundle was made at, false for a session that has none (one
+// whose bundle was made before this was kept).
+func (s *Store) SessionLedgerRow(host, session string) (int64, bool) {
+	best, found := int64(0), false
+	for mark := range s.SessionMarks(host, session, MarkLedgerRow) {
+		n, err := strconv.ParseInt(strings.TrimPrefix(mark, "r"), 10, 64)
+		if err != nil {
+			continue
+		}
+		if !found || n < best {
+			best, found = n, true
+		}
+	}
+	return best, found
+}
+
+// sessionEntries are the ledger lines made since the session's bundle: after its ledger row, else after its time.
+func (s *Store) sessionEntries(host, session string) ([]LedgerEntry, error) {
+	if row, ok := s.SessionLedgerRow(host, session); ok {
+		entries, _, err := s.ledgerAfterRow(row)
+		return entries, err
+	}
+	return s.ledgerAfterAt(s.SessionBundleAt(host, session))
+}
+
+// CoreChangesSince reads the changes of the always-on core that other sessions made since the bundle of the
+// session, except the ones in told: what the request hook tells the session once (PickChanges with CoreOnly).
+func (s *Store) CoreChangesSince(host, session string, told map[string]bool) ([]ChangeLine, error) {
+	entries, err := s.sessionEntries(host, session)
+	if err != nil {
+		return nil, err
+	}
+	return PickChanges(entries, s.memoriesOf(entries), PickOptions{ExcludeSession: session, CoreOnly: true, Told: told}), nil
+}
+
+// TouchedBySession lists the memories the changes of the session touched since its bundle.
+func (s *Store) TouchedBySession(host, session string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if session == "" {
+		return out, nil
+	}
+	entries, err := s.sessionEntries(host, session)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Session == session {
+			for _, id := range e.Targets {
+				out[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) ledgerHead() (int64, error) {
+	var head int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM ledger`).Scan(&head)
+	return head, err
+}
+
+// ledgerAfterRow reads the ledger lines after row, oldest first, and the newest row read.
+func (s *Store) ledgerAfterRow(row int64) ([]LedgerEntry, int64, error) {
+	rows, err := s.db.Query(`SELECT `+ledgerCols+`, rowid FROM ledger WHERE rowid>? ORDER BY rowid`, row)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []LedgerEntry
+	top := row
+	for rows.Next() {
+		var rowid int64
+		e, err := scanLedgerWith(rows, &rowid)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, e)
+		top = max(top, rowid)
+	}
+	return out, top, rows.Err()
+}
+
+// ledgerAfterAt reads the ledger lines made after at (ms), oldest first.
+func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
+	rows, err := s.db.Query(`SELECT `+ledgerCols+` FROM ledger WHERE at>? ORDER BY rowid`, at)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LedgerEntry
+	for rows.Next() {
+		e, err := scanLedger(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// memoriesOf reads, as they are now, the memories the tellable lines among entries touched. One that cannot be
+// read (forgotten) is left out, and PickChanges leaves its line out.
+func (s *Store) memoriesOf(entries []LedgerEntry) map[string]Memory {
+	out := map[string]Memory{}
+	for _, e := range entries {
+		if !tellableChange(e) {
+			continue
+		}
+		for _, id := range e.Targets {
+			if _, ok := out[id]; ok {
+				continue
+			}
+			if m, err := s.Get(id); err == nil {
+				out[id] = m
+			}
+		}
+	}
+	return out
+}
+
+// DefaultNudgeInterval is how many requests of a person pass between two lines that ask the session to keep what
+// is worth keeping (명세 12절).
+const DefaultNudgeInterval = 10
+
+const metaNudgeInterval = "nudge.interval"
+
+// NudgeInterval is the setting nudgeInterval, kept in the store (계획 P-12): DefaultNudgeInterval when never set, 0
+// when the line is off.
+func (s *Store) NudgeInterval() int {
+	raw := s.Meta(metaNudgeInterval)
+	if raw == "" {
+		return DefaultNudgeInterval
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return DefaultNudgeInterval
+	}
+	return n
+}
+
+// SetNudgeInterval keeps nudgeInterval: 0 turns the line off, a negative value is refused.
+func (s *Store) SetNudgeInterval(n int) error {
+	if n < 0 {
+		return ErrInvalid
+	}
+	return s.SetMeta(metaNudgeInterval, strconv.Itoa(n))
+}
+
+// HaveUserWords says, of ids, which memories have the user's own words (a source of kind quote) as a source.
+func (s *Store) HaveUserWords(ids []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	b, _ := json.Marshal(ids)
+	rows, err := s.db.Query(`SELECT DISTINCT memory_id FROM sources WHERE kind=? AND memory_id IN (SELECT value FROM json_each(?))`, SourceQuote, string(b))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
