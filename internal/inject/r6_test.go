@@ -35,9 +35,9 @@ func TestR6_세션_시작에는_상시_핵심만_넣고_먼저_찾는_곳을_알
 			t.Fatalf("non-core rule %s in session start:\n%s", r.Title, in.Text)
 		}
 	}
-	// 핵심 밖 결정은 「최근 결정」 제목 줄로만 온다(1-6 b6r): 본문은 없다.
-	if !strings.Contains(in.Text, userCore.ID) || !strings.Contains(in.Text, deskCore.ID) || !strings.Contains(in.Text, recentHead+" 본문은 memory_get — "+dec.Title+"("+dec.ID+")") {
-		t.Fatalf("core missing or no decision title line in:\n%s", in.Text)
+	// 핵심 밖 결정은 세션 시작에 오지 않는다(「최근 결정」 줄은 2판이 걷어냈다): 요청 회상·찾기로 온다.
+	if !strings.Contains(in.Text, userCore.ID) || !strings.Contains(in.Text, deskCore.ID) || strings.Contains(in.Text, dec.ID) || strings.Contains(in.Text, "최근 결정") {
+		t.Fatalf("core missing or a decision came in:\n%s", in.Text)
 	}
 	// 먼저 찾는 곳: 개수 없는 고정 글 한 줄(7판 4절).
 	if !strings.Contains(in.Text, wantFindLine) || strings.Contains(in.Text, "30개") {
@@ -63,13 +63,18 @@ func TestR6_세션_시작에는_상시_핵심만_넣고_먼저_찾는_곳을_알
 	}
 }
 
-// inject: rules는 요청 회상이 없어 예전처럼 남는 칸을 확정 규칙으로 채운다.
-func TestR6_inject_rules는_규칙을_채운다(t *testing.T) {
+// inject: rules(on_demand)는 요청 회상이 없고 상시 핵심만 든다(명세 · orbit-mem 2판 6절). 남는 칸을 규칙으로 채우지 않는다.
+func TestR6_inject_rules는_상시_핵심만_든다(t *testing.T) {
 	s := store(t)
 	cfg := s3Config()
 	cfg.Inject = config.InjectRules
 	r := saveIn(t, s, memory.KindRule, "답은 존댓말", memory.ScopeGlobal, "", "말투")
-	if in := SessionStartInjection(s, cfg, s3Folders(t)["시안 폴더"]); !strings.Contains(in.Text, r.ID) {
+	core := saveIn(t, s, memory.KindRule, "핵심: 보고는 짧게", memory.ScopeGlobal, "", "보고")
+	if _, err := s.Pin(core.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	in := SessionStartInjection(s, cfg, s3Folders(t)["시안 폴더"])
+	if strings.Contains(in.Text, r.ID) || !strings.Contains(in.Text, core.ID) || in.Omitted != 0 {
 		t.Fatalf("rules mode:\n%s", in.Text)
 	}
 }

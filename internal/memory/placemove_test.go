@@ -49,7 +49,8 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 	if m := mustGet(t, s, draft.ID); m.Title != draft.Title || m.Body != draft.Body {
 		t.Fatalf("content changed %+v", m)
 	}
-	// 감사 목록에 보인다.
+	// 감사 목록은 「바뀐 것」과 같은 기준이라(PickChanges) 하루 정리의 옮기기는 사용자 말도 상시 핵심도 아닌 기억이면 싣지 않는다.
+	// 원장 줄은 남고 되돌릴 수 있다(아래).
 	a, err := s.Audit(AuditFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 			seen++
 		}
 	}
-	if seen != 2 {
+	if seen != 0 {
 		t.Fatalf("audit changes %+v", a.Changes)
 	}
 	// 되돌리면 product:?로 돌아오고, 다시 돌려도 옮기지 않는다.

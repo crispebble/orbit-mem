@@ -1,0 +1,26 @@
+{
+  "about": "묶음 안 기억이 낡거나 거절되면 재개가 묶음을 다시 만드는지 재는 작은 자료(공개 묶음과 따로 둔다). 2판은 세션 시작에 상시 핵심만 넣으므로 결정 넷을 전역 상시 핵심으로 둔다. 공개 묶음의 같은 이름 사례는 그대로다.",
+  "now": "2026-11-03T09:00:00+09:00",
+  "cwd": "/bench/app",
+  "seed": "orbit-mem-resume-dead-1",
+  "memories": [
+    {"key":"ops-dec-queue","kind":"decision","scope":"global","quote":true,"title":"작업 큐 보관 기간은 7일로 한다","topic":"작업 큐 보관 기간","ageDays":12,"pinned":true},
+    {"key":"ops-dec-alert","kind":"decision","scope":"global","quote":true,"title":"야간 장애 통보는 당직 호출 한 곳으로만 보낸다","topic":"야간 장애 통보","ageDays":11,"pinned":true},
+    {"key":"ops-dec-lock","kind":"decision","scope":"global","quote":true,"title":"배포 잠금은 금요일 오후에 건다","topic":"배포 잠금 시각","ageDays":10,"pinned":true},
+    {"key":"ops-dec-retention","kind":"decision","scope":"global","quote":true,"title":"감사 로그는 90일 동안 보관한다","topic":"감사 로그 보관","ageDays":9,"pinned":true}
+  ],
+  "cases": [
+    {"id":"ops-res-1","session":"s-ops-resume","cwd":"/bench/ops","kind":"start","source":"startup"},
+    {"id":"ops-res-2","session":"s-ops-resume","cwd":"/bench/ops","prompt":"작업 큐 보관 기간이 며칠이야","expect":["ops-dec-queue"],"note":"세션 시작 묶음(상시 핵심)에 든 결정이다."},
+    {"id":"ops-res-3","session":"s-ops-resume","cwd":"/bench/ops","kind":"start","source":"resume","changes":[{"memory":"ops-dec-queue","state":"stale"}],"note":"묶음을 만든 뒤 이 결정이 낡았다. 재개는 얼린 묶음을 그대로 주지 않고 다시 만든다."},
+    {"id":"ops-res-4","session":"s-ops-resume","cwd":"/bench/ops","prompt":"작업 큐 보관 기간을 다시 알려 줘","expect":[],"forbid":["ops-dec-queue"],"note":"낡은 결정은 어느 경로로도 현재 값처럼 들어오지 않는다."},
+    {"id":"ops-rej-1","session":"s-ops-reject","cwd":"/bench/ops","kind":"start","source":"startup"},
+    {"id":"ops-rej-2","session":"s-ops-reject","cwd":"/bench/ops","prompt":"야간 장애 통보는 어디로 보내","expect":["ops-dec-alert"],"note":"세션 시작 묶음(상시 핵심)에 든 결정이다."},
+    {"id":"ops-rej-3","session":"s-ops-reject","cwd":"/bench/ops","kind":"start","source":"resume","changes":[{"memory":"ops-dec-alert","state":"hidden"}],"note":"묶음을 만든 뒤 이 결정이 거절됐다."},
+    {"id":"ops-rej-4","session":"s-ops-reject","cwd":"/bench/ops","prompt":"야간 장애 통보 수신처를 다시 알려 줘","expect":[],"forbid":["ops-dec-alert"],"note":"거절된 결정은 들어오지 않는다."},
+    {"id":"ops-two-1","session":"s-ops-twice","cwd":"/bench/ops","kind":"start","source":"startup"},
+    {"id":"ops-two-2","session":"s-ops-twice","cwd":"/bench/ops","kind":"start","source":"resume","changes":[{"memory":"ops-dec-lock","state":"stale"}],"note":"첫 재개에서 하나가 낡았다."},
+    {"id":"ops-two-3","session":"s-ops-twice","cwd":"/bench/ops","kind":"start","source":"resume","changes":[{"memory":"ops-dec-retention","state":"stale"}],"note":"두 번째 재개에서 다른 하나가 낡았다. 다시 만든 묶음이 첫 번째에서 뺀 기억을 되살리지 않는다."},
+    {"id":"ops-two-4","session":"s-ops-twice","cwd":"/bench/ops","prompt":"배포 잠금은 언제 걸어","expect":[],"forbid":["ops-dec-lock","ops-dec-retention"],"note":"둘 다 낡았다."}
+  ]
+}

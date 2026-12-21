@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -110,52 +109,5 @@ func TestRecallLine_다른_머리에_가려진_새_쪽과_거절된_새_쪽은_�
 	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
 	if line := lineOf(got.Text, old.ID); line == "" || strings.Contains(line, masked.Title) || strings.Contains(line, rejected.Title) || strings.Contains(line, askMark) {
 		t.Fatalf("보일 수 없는 새 쪽이 붙었습니다:\n%s", got.Text)
-	}
-}
-
-// 쌍 질의에서 옛 쪽의 상태 조건을 지우면 낡은 옛 쪽의 쌍이 남아 개수 줄이 0이 되지 않는다.
-func TestSessionStart_옛_쪽이_대체된_뒤에는_넘어간_어긋남_개수_줄이_0건이다(t *testing.T) {
-	s := store(t)
-	old, _ := conflictPair(t, s)
-	on := config.Default()
-	on.AutoMode = true
-	if text := SessionBundleWith(s, on, here, "claude", "A", nil).Text; !strings.Contains(text, "넘어간 어긋남 1건") {
-		t.Fatalf("1건 줄이 없습니다:\n%s", text)
-	}
-	if _, err := s.SetState(old.ID, memory.StateSuperseded, "낡음"); err != nil {
-		t.Fatal(err)
-	}
-	if text := SessionBundleWith(s, on, here, "claude", "B", nil).Text; strings.Contains(text, "넘어간 어긋남") {
-		t.Fatalf("옛 쪽이 낡았는데 줄이 있습니다:\n%s", text)
-	}
-}
-
-// replaceIn is autoReplaceIn (conflict_test.go): a user's fact replaced by a checked fact as an automatic change.
-func replaceIn(t *testing.T, s *memory.Store, scope, topic string) (old, nw memory.Memory) {
-	t.Helper()
-	return autoReplaceIn(t, s, scope, topic)
-}
-
-func TestSessionStart_자동_대체_알림은_범위마다_자기_세션이_한_번씩_받고_다른_프로젝트_제목은_싣지_않는다(t *testing.T) {
-	s := store(t)
-	// B 범위의 대체가 더 앞서야 한다: 표시점이 하나뿐이면 A가 받는 순간 B의 것도 받은 것이 돼 사라진다.
-	oldB, nwB := replaceIn(t, s, otherHere, "시험 명령")
-	later(s, time.Minute)
-	oldA, nwA := replaceIn(t, s, here, "빌드 명령")
-	cfg := autoModeOff()
-	a := SessionBundleWith(s, cfg, here, "claude", "A1", nil).Text
-	if !strings.Contains(a, "「"+oldA.Title+"」 → 「"+nwA.Title+"」") || strings.Contains(a, oldB.Title) || strings.Contains(a, nwB.Title) {
-		t.Fatalf("A 프로젝트 세션:\n%s", a)
-	}
-	// A가 받았어도 B 프로젝트의 세션은 자기 것을 받는다. A 것은 싣지 않는다.
-	b := SessionBundleWith(s, cfg, otherHere, "claude", "B1", nil).Text
-	if !strings.Contains(b, "「"+oldB.Title+"」 → 「"+nwB.Title+"」") || strings.Contains(b, oldA.Title) || strings.Contains(b, nwA.Title) {
-		t.Fatalf("B 프로젝트 세션:\n%s", b)
-	}
-	// 각자 한 번씩만 받는다.
-	for _, c := range []struct{ scope, session string }{{here, "A2"}, {otherHere, "B2"}} {
-		if text := SessionBundleWith(s, cfg, c.scope, "claude", c.session, nil).Text; strings.Contains(text, "검증된 사실로 바꿨다") {
-			t.Fatalf("%s에 다시 나왔습니다:\n%s", c.scope, text)
-		}
 	}
 }

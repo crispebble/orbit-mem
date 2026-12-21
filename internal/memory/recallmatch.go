@@ -211,7 +211,7 @@ func Coverage(m Memory, words []string) (float64, []string) {
 // matchText is m's title, topic, body, tags and aliases, normalized, one per line: the text Coverage matches.
 func matchText(m Memory) string {
 	parts := []string{Normalize(m.Title), Normalize(m.Topic), Normalize(m.Body)}
-	for _, t := range m.Tags {
+	for _, t := range wordTags(m.Tags) { // 「AI 추론」 표시는 낱말이 아니다(wordTags)
 		parts = append(parts, Normalize(t))
 	}
 	for _, a := range m.Aliases {

@@ -1,15 +1,43 @@
 package memory
 
-import "encoding/json"
+import (
+	"database/sql"
+	"encoding/json"
+	"strconv"
+)
 
 // SaveSessionBundle keeps the first session-start context made for a session.
 // Later calls for the same session keep the first one, so the context stays
 // the same for the whole session and the host's prompt cache holds. Only
 // ReplaceSessionBundle changes it, when a memory in it stopped being current.
 func (s *Store) SaveSessionBundle(host, session, text string, ids []string) error {
+	return s.SaveSessionBundleAt(host, session, text, ids, -1)
+}
+
+// SaveSessionBundleAt is SaveSessionBundle that also keeps the ledger row the bundle was made at (a negative row
+// keeps none), in the same transaction and only when this call is the one that kept the bundle: a hook whose bundle
+// lost the race leaves the winner's row alone.
+func (s *Store) SaveSessionBundleAt(host, session, text string, ids []string, row int64) error {
 	b, _ := json.Marshal(nonNil(ids))
-	_, err := s.db.Exec(`INSERT INTO session_bundles(host,session,text,memory_ids,at) VALUES(?,?,?,?,?) ON CONFLICT(host,session) DO NOTHING`,
-		host, session, text, string(b), s.nowMs())
+	return s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO session_bundles(host,session,text,memory_ids,at) VALUES(?,?,?,?,?) ON CONFLICT(host,session) DO NOTHING`,
+			host, session, text, string(b), s.nowMs())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 || row < 0 {
+			return err
+		}
+		return markLedgerRowTx(tx, host, session, row, s.nowMs())
+	})
+}
+
+// markLedgerRowTx replaces the session's ledger row mark with row.
+func markLedgerRowTx(tx *sql.Tx, host, session string, row, now int64) error {
+	if _, err := tx.Exec(`DELETE FROM session_marks WHERE host=? AND session=? AND kind=?`, host, session, MarkLedgerRow); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, "r"+strconv.FormatInt(row, 10), MarkLedgerRow, now)
 	return err
 }
 
@@ -46,14 +74,22 @@ func (s *Store) PruneSessionState(days int) error {
 // session news can still tell the session once why they left. The return is nil whether or not it replaced;
 // only a failed write is an error.
 func (s *Store) ReplaceSessionBundle(host, session, text string, ids, dropped []string) error {
+	_, err := s.ReplaceSessionBundleAt(host, session, text, ids, dropped, -1)
+	return err
+}
+
+// ReplaceSessionBundleAt is ReplaceSessionBundle that says whether it replaced, and when it did keeps row (the
+// ledger row the new bundle was made at; negative keeps none) as the session's mark in the same transaction. A call
+// that did not replace leaves the mark alone: the bundle kept is another hook's, made at its own row.
+func (s *Store) ReplaceSessionBundleAt(host, session, text string, ids, dropped []string, row int64) (bool, error) {
 	if session == "" || len(dropped) == 0 {
-		return nil
+		return false, nil
 	}
 	newIDs, _ := json.Marshal(nonNil(ids))
 	gone, _ := json.Marshal(nonNil(dropped))
 	tx, err := s.db.Begin() // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	// 옛 묶음 글을 비교하는 대신 뺀 id가 아직 있는지를 본다: 같은 옛 묶음을 읽은 두 훅이 만든 글은 같으므로, 먼저 들어간
@@ -62,18 +98,23 @@ func (s *Store) ReplaceSessionBundle(host, session, text string, ids, dropped []
 		AND NOT EXISTS (SELECT 1 FROM json_each(?) d WHERE d.value NOT IN (SELECT value FROM json_each(session_bundles.memory_ids)))`,
 		text, string(newIDs), host, session, string(gone))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return err
+		return false, err
 	}
 	now := s.nowMs()
 	for _, id := range dropped {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, id, MarkBundle, now); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if row >= 0 {
+		if err := markLedgerRowTx(tx, host, session, row, now); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // NotCurrent lists, in the order given, the ids that do not show as a current value now (Of): stale, rejected,
