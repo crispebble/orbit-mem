@@ -110,7 +110,9 @@ type changeSet struct {
 }
 
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
-type changeMark struct{ order, created, sources, gone, links, linksGone, ends, dropped int }
+type changeMark struct {
+	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
+}
 
 var changeSets sync.Map // *sql.Tx → *changeSet
 
@@ -167,7 +169,8 @@ func changeOf(q any) *changeSet {
 }
 
 func (cs *changeSet) mark() changeMark {
-	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped)}
+	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
+		len(cs.displaced), len(cs.expiryReset)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -181,6 +184,7 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.order, cs.created, cs.sources = cs.order[:m.order], cs.created[:m.created], cs.sources[:m.sources]
 	cs.sourcesGone, cs.links, cs.linksGone = cs.sourcesGone[:m.gone], cs.links[:m.links], cs.linksGone[:m.linksGone]
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
+	cs.displaced, cs.expiryReset = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset]
 }
 
 func (cs *changeSet) empty() bool {
