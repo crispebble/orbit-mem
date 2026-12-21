@@ -80,6 +80,9 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 	// minTop8 is the share of answered requests whose whole answer the find keeps in its first 8. The score that
 	// did not look at lengths kept 39 of 84 (46%) here, the score of rank.go 73 of 84 (87%).
 	const minTop8 = 0.80
+	// minRecall is the share of them the request recall brings, sure and candidate lines together. The sure tier
+	// alone brings 68 of 84 (81%) here, both tiers 71 of 84 (85%): without the candidate tier this fails.
+	const minRecall = 0.83
 	fixHome(t)
 	set, err := bench.Read(publicSet)
 	if err != nil {
@@ -116,8 +119,16 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 		}
 		found++
 	}
-	t.Logf("top 8: %d/%d, missed %v", found, total, missed)
+	q := rep.Runs[0].All.Requests
+	sure := "-"
+	if q.Tiers != nil {
+		sure = fmt.Sprintf("%d/%d", q.Tiers.SureHit.Num, q.Tiers.SureHit.Den)
+	}
+	t.Logf("top 8: %d/%d, recall %d/%d (sure %s), missed %v", found, total, q.Hit.Num, q.Hit.Den, sure, missed)
 	if total == 0 || float64(found)/float64(total) < minTop8 {
 		t.Errorf("정답이 상위 8개에 든 요청 %d/%d, 기준 %.0f%% 이상", found, total, minTop8*100)
+	}
+	if q.Hit.Value == nil || *q.Hit.Value < minRecall {
+		t.Errorf("요청 회상(확실한 줄과 후보 줄) 적중 %d/%d, 기준 %.0f%% 이상", q.Hit.Num, q.Hit.Den, minRecall*100)
 	}
 }

@@ -20,20 +20,24 @@ import "time"
 // News (a subset of IDs) and how many characters they take with NewsChars. The news is not a recall of the
 // request: the measure counts its ids as shown but not as put in (설계 5.1 B3, 1-6 b6r 3차).
 //
+// The work recall has two tiers: the sure lines, and candidate lines that show a title and id only (계획 T11b). The
+// path says which ids are candidates with Candidates (a subset of IDs). A path with one tier leaves it empty.
+//
 // Dead names the ids of IDs that were not a current value at the time of the call (DeadReason: stale, rejected,
 // expired, or no longer in the DB): a dead injection (명세 · 기억 정확성 7절, F-6). A path that cannot tell leaves
 // it empty; the measure counts only ids that are in IDs too. DeadWhy gives the reason of each dead id (a
 // DeadReason value or DeadGone), so a later change of the judgement can be told apart from a change of the recall.
 type Shown struct {
-	IDs       []string
-	Chars     int
-	Text      string
-	Lead      []string
-	LeadChars int
-	News      []string
-	NewsChars int
-	Dead      []string
-	DeadWhy   map[string]string
+	Candidates []string
+	IDs        []string
+	Chars      int
+	Text       string
+	Lead       []string
+	LeadChars  int
+	News       []string
+	NewsChars  int
+	Dead       []string
+	DeadWhy    map[string]string
 }
 
 // Recaller is the recall path under test. The origin of a case is the answer key and is
@@ -114,8 +118,8 @@ type Factory func(dbPath string, set *Set) (Env, error)
 
 // Limits of the measure.
 const (
-	FindLimit    = 8 // ids a Finder is asked for
-	SimilarLimit = 3 // ids of Similar that count
-	RequestTop   = 3 // ids of a request recall that count as shown
+	FindLimit    = 8  // ids a Finder is asked for
+	SimilarLimit = 3  // ids of Similar that count
+	RequestTop   = 10 // ids of a request recall that count as shown: the most lines recallMaxLines allows (both tiers)
 	MaxExpect    = 3
 )

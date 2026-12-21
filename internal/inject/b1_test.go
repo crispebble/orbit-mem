@@ -324,6 +324,7 @@ func TestB1_문턱_두_값의_경계(t *testing.T) {
 	} {
 		cfg := config.Default()
 		cfg.RecallMinScore, cfg.RecallMinCoverage = c.score, c.cover
+		cfg.RecallMaxLines = 3 // 확실한 단의 문만 본다: 후보 단은 이 문턱 밑의 기억도 제목으로 보인다
 		got := strings.Contains(PromptInjection(s, cfg, here, prompt).Text, m.ID)
 		if got != c.want {
 			t.Errorf("%s: 나옴 %v, want %v", c.name, got, c.want)

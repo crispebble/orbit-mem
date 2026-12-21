@@ -66,9 +66,31 @@ type Requests struct {
 	News          News `json:"news"`
 	Recover       Rate `json:"recover"`
 	RecoverMissed Rate `json:"recoverMissed"`
-	B2Chars       Dist `json:"b2Chars"`
-	SessionChars  Dist `json:"sessionChars"`
-	StartChars    Dist `json:"startChars"`
+	// Tiers splits the request recall by its two tiers; nil when no request of the part got a candidate line.
+	Tiers        *Tiers `json:"tiers,omitempty"`
+	B2Chars      Dist   `json:"b2Chars"`
+	SessionChars Dist   `json:"sessionChars"`
+	StartChars   Dist   `json:"startChars"`
+}
+
+// Tiers is the request recall by tier. The other numbers of Requests count both tiers together.
+type Tiers struct {
+	// SureHit is Requests.Hit without any candidate line, of this request or an earlier one of the session.
+	SureHit Rate `json:"sureHit"`
+	// Sure is the sure lines and the tool recall; Candidate is the candidate lines alone.
+	Sure      Tier `json:"sure"`
+	Candidate Tier `json:"candidate"`
+}
+
+// Tier is what one tier put in: its ids against the answers, the ids per request that got a recall, and the cases
+// with no answer it stayed out of.
+type Tier struct {
+	Lines      int  `json:"lines"`
+	Correct    int  `json:"correct"`
+	Neutral    int  `json:"neutral"`
+	Wrong      Rate `json:"wrong"`
+	PerRequest Dist `json:"perRequest"`
+	Empty      Rate `json:"empty"`
 }
 
 // News is the session news (B3) of the request hooks: the lines that tell a session what changed since its
@@ -356,9 +378,9 @@ func (g *groupAcc) group() Group {
 		Wrong: wrongRate(g.wrong, g.injected), Forbid: g.forbid, ForbidCases: g.forbidCases, Empty: rate(g.emptyNum, g.emptyDen), Chars: dist(g.chars), NotYet: g.notYet}
 }
 
-// Compute measures outcomes. Shown is layer A of the session + what the request hooks (B1, B3) of the
-// session's earlier requests put in + this request's session news (B3) + the first 3 of its work recall (B1)
-// + its B2: a memory is told a session once (설계 L-2), so one put in earlier is still in front of the model,
+// Compute measures outcomes. Shown is layer A of the session + what the request hooks (B1, B3) and tool calls
+// (B2) of the session's earlier requests put in + this request's session news (B3) + its work recall (B1, both
+// tiers, RequestTop ids at most) + its B2: a memory is told a session once (설계 L-2), so one put in earlier is still in front of the model,
 // and a news line names the memory with its id like a recall line. The wrong recall, the put in, the left
 // empty and the characters per request count only what this request recalled (B1 without the news, B2): the
 // news is measured apart (News, 1-6 b6r 3차).
@@ -369,8 +391,12 @@ func Compute(outs []Outcome) Metrics {
 	var b2Chars, startChars, sessionChars []int
 	var hitByStart, recNum, recDen, missNum, missDen int
 	var dupCases, dupHitNum, dupHitDen, dupBlockNum, dupNearNum, dupNoneDen, dupForbid, dupNearForbid int
-	sessions := map[string]int{}     // key → characters so far
-	earlier := map[string][]string{} // key → what the work recall (B1) of the session's earlier requests put in
+	var sureAcc, candAcc tierAcc
+	var sureHitNum int
+	var tiered bool
+	earlierSure := map[string][]string{} // key → earlier without the candidate lines
+	sessions := map[string]int{}         // key → characters so far
+	earlier := map[string][]string{}     // key → what the work recall (B1) of the session's earlier requests put in
 	var hitByEarlier, hitByNews int
 	var news News
 	var newsChars []int
@@ -403,6 +429,15 @@ func Compute(outs []Outcome) Metrics {
 				newsChars = append(newsChars, newsCharsOf(o.B1))
 			}
 			recalled := union(top(recall, RequestTop), idsOf(o.B2))
+			cands := intersect(recall, candidatesOf(o.B1))
+			sure := minus(recall, cands)
+			tiered = tiered || len(cands) > 0
+			// 도구 호출만 있는 사례는 확실한 줄·후보 줄의 요청당 수에 들지 않는다.
+			sureAcc.add(c, union(sure, idsOf(o.B2)), o.B1 != nil, len(sure) == 0 && charsOf(o.B2) == 0 && len(idsOf(o.B2)) == 0 && (recallChars == 0 || len(cands) > 0))
+			candAcc.add(c, cands, o.B1 != nil, len(cands) == 0)
+			if len(c.Expect) > 0 && covers(union(o.Start.IDs, earlierSure[o.Key], told, top(sure, RequestTop), idsOf(o.B2)), c.Expect) {
+				sureHitNum++
+			}
 			own := union(told, recalled)
 			shown := union(o.Start.IDs, earlier[o.Key], own)
 			if len(c.Expect) > 0 {
@@ -456,7 +491,9 @@ func Compute(outs []Outcome) Metrics {
 				startChars = append(startChars, o.Start.Chars)
 			}
 			sessions[o.Key] += charsOf(o.B1) + charsOf(o.B2)
-			earlier[o.Key] = union(earlier[o.Key], idsOf(o.B1))
+			// 도구 직전이 준 기억도 세션 문맥에 남는다: 요청 회상은 그것을 다시 주지 않는다.
+			earlier[o.Key] = union(earlier[o.Key], idsOf(o.B1), idsOf(o.B2))
+			earlierSure[o.Key] = union(earlierSure[o.Key], minus(idsOf(o.B1), candidatesOf(o.B1)), idsOf(o.B2))
 		case KindSubagent:
 			lead := intersect(idsOf(o.Sub), leadOf(o.Sub))
 			recall := minus(idsOf(o.Sub), lead)
@@ -502,18 +539,65 @@ func Compute(outs []Outcome) Metrics {
 			}
 		}
 	}
+	var tiers *Tiers
+	if tiered {
+		tiers = &Tiers{SureHit: rate(sureHitNum, req.hitDen), Sure: sureAcc.tier(), Candidate: candAcc.tier()}
+	}
 	news.Chars = dist(newsChars)
 	for _, k := range order {
 		sessionChars = append(sessionChars, sessions[k])
 	}
 	return Metrics{
-		Requests: Requests{Group: req.group(), HitByStart: hitByStart, HitByEarlier: hitByEarlier, HitByNews: hitByNews, News: news, Recover: rate(recNum, recDen), RecoverMissed: rate(missNum, missDen),
+		Requests: Requests{Group: req.group(), HitByStart: hitByStart, HitByEarlier: hitByEarlier, HitByNews: hitByNews, News: news, Tiers: tiers, Recover: rate(recNum, recDen), RecoverMissed: rate(missNum, missDen),
 			B2Chars: dist(b2Chars), SessionChars: dist(sessionChars), StartChars: dist(startChars)},
 		Subagent: Subagents{Group: sub.group(), HitByLead: hitByLead, LeadChars: dist(subLead)},
 		Duplicates: Duplicates{Cases: dupCases, Hit: rate(dupHitNum, dupHitDen), WrongBlock: rate(dupBlockNum, dupNoneDen),
 			NearOffered: rate(dupNearNum, dupNoneDen), Forbid: dupForbid, NearForbid: dupNearForbid},
 		Paths: Paths{Start: pStart.stat(), Request: pRequest.stat(), Tool: pTool.stat(), Subagent: pSub.stat()},
 	}
+}
+
+// candidatesOf is the candidate ids of a request step (those of IDs that Candidates names).
+func candidatesOf(s *Shown) []string {
+	if s == nil || len(s.Candidates) == 0 {
+		return nil
+	}
+	return intersect(s.IDs, s.Candidates)
+}
+
+// tierAcc adds up one tier over the request cases.
+type tierAcc struct {
+	lines, correct, neutral, wrong, emptyNum, emptyDen int
+	per                                                []int
+}
+
+// add counts the ids one tier put in for case c. recalled says the case's request was recalled (a case with a
+// prompt), so its count goes in PerRequest; empty says the tier put nothing before the model.
+func (a *tierAcc) add(c Case, ids []string, recalled, empty bool) {
+	a.lines += len(ids)
+	for _, id := range ids {
+		switch {
+		case slices.Contains(c.Expect, id):
+			a.correct++
+		case slices.Contains(c.Allow, id):
+			a.neutral++
+		default:
+			a.wrong++
+		}
+	}
+	if recalled {
+		a.per = append(a.per, len(ids))
+	}
+	if len(c.Expect) == 0 {
+		a.emptyDen++
+		if empty {
+			a.emptyNum++
+		}
+	}
+}
+
+func (a *tierAcc) tier() Tier {
+	return Tier{Lines: a.lines, Correct: a.correct, Neutral: a.neutral, Wrong: wrongRate(a.wrong, a.lines), PerRequest: dist(a.per), Empty: rate(a.emptyNum, a.emptyDen)}
 }
 
 // countIn is how many of ids are in set.
