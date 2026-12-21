@@ -163,8 +163,6 @@ type memoryStore struct {
 
 func offCommand(id string) string { return "orbit-mem host-memory off --only " + id }
 
-const keepCommand = "orbit-mem config set hostMemory keep"
-
 // claudeConfigDir is Claude Code's settings folder: $CLAUDE_CONFIG_DIR, else ~/.claude.
 func claudeConfigDir() string {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {

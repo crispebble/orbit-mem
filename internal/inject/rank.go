@@ -24,27 +24,33 @@ func rankPolicyOf(cfg config.Config) rankPolicy {
 // rankKey is what the first three steps of the rank rule read of one hit. score is 0 for a hit with none
 // (a tool call with no input).
 type rankKey struct {
-	score     float64
-	confirmed bool
+	score float64
+	// userWords is set for a memory whose source is the user's own words (trust owner): 「사용자 말 출처 먼저」
+	// (명세 · orbit-mem 2판 6절). There is no confirmed state any more, so it is what tells what the user said from
+	// what an AI inferred.
+	userWords bool
 	reviewDue bool
-	// rule is set for a confirmed rule: the tool recall (beforeTool) keeps it ahead of every memory that is not one.
+	// rule is set for a current rule: the tool recall (beforeTool) keeps it ahead of every memory that is not one.
 	rule bool
 }
+
+// userWordsOf says whether m's source is the user's own words: the highest trust of its sources is the owner's.
+func userWordsOf(m memory.Memory) bool { return m.Trust == memory.TrustOwner }
 
 // scoreEps keeps the rounding error of two equal floating-point scores from deciding an order or a margin.
 const scoreEps = 1e-9
 
 // before is the first three steps of the order, best first: (1) with byScore, a score gap larger than the
-// margin puts the higher score first; (2) a confirmed memory comes before a candidate; (3) with equal scores
-// and equal confirmation a memory past its review day comes after (명세 R-3). decided is false when none of
+// margin puts the higher score first; (2) a memory of the user's words comes before one an AI inferred; (3) with
+// equal scores and equal source a memory past its review day comes after (명세 R-3). decided is false when none of
 // them tells a from b; the caller's own tail breaks that tie.
 //
-// With byScore off step 1 is skipped, so the order is confirmed first and then score (in the tail), as before
+// With byScore off step 1 is skipped, so the order is the user's words first and then score (in the tail), as before
 // the rank rule existed, except that step 3 always applies: a memory past its review day comes after an
 // otherwise equal one whatever the settings say.
 //
-// The order is total: with byScore it is the descending order of "score, plus the margin when confirmed" (a
-// score gap above the margin decides, inside it the confirmed one is ahead, and a gap of exactly the margin
+// The order is total: with byScore it is the descending order of "score, plus the margin when the user's words" (a
+// score gap above the margin decides, inside it the one of the user's words is ahead, and a gap of exactly the margin
 // counts as inside), then step 3 on equal scores. The gap is measured with scoreEps while the callers' tails
 // compare scores rounded to 1e-9, so two scores that straddle a rounding boundary 1e-9 apart may be ordered by
 // step 3 rather than by the tail; that is below any score a find gives.
@@ -52,8 +58,8 @@ func (p rankPolicy) before(a, b rankKey) (first, decided bool) {
 	if d := a.score - b.score; p.byScore && math.Abs(d) > p.margin+scoreEps {
 		return d > 0, true
 	}
-	if a.confirmed != b.confirmed {
-		return a.confirmed, true
+	if a.userWords != b.userWords {
+		return a.userWords, true
 	}
 	if math.Abs(a.score-b.score) <= scoreEps && a.reviewDue != b.reviewDue {
 		return !a.reviewDue, true
@@ -61,11 +67,11 @@ func (p rankPolicy) before(a, b rankKey) (first, decided bool) {
 	return false, false
 }
 
-// beforeTool is before for the tool recall: a confirmed rule comes before every memory that is not one, whatever
-// their scores. A confirmed rule is brought by the tool's name alone (명세 T-2), so a memory that merely bears
-// on the input (a lesson, fact or decision, or a candidate) must not push it out of the two lines a call has;
-// among confirmed rules, and among the others, the order is before's. The request and the delegated recall
-// have no such class: step 1 applies to a confirmed memory there too. Total, as the classes are ordered first.
+// beforeTool is before for the tool recall: a rule comes before every memory that is not one, whatever
+// their scores. A rule is brought by the tool's name alone (명세 T-2), so a memory that merely bears
+// on the input (a lesson, fact or decision) must not push it out of the two lines a call has;
+// among rules, and among the others, the order is before's. The request and the delegated recall
+// have no such class: step 1 applies to a rule there too. Total, as the classes are ordered first.
 func (p rankPolicy) beforeTool(a, b rankKey) (first, decided bool) {
 	if a.rule != b.rule {
 		return a.rule, true
@@ -91,7 +97,7 @@ func rankHits(s *memory.Store, cfg config.Config, _ memory.Viewer, pl place.Plac
 	key := func(x float64) float64 { return math.Round(x * 1e9) } // 같은 값의 부동소수점 오차가 순위를 가르지 않게
 	policy := rankPolicyOf(cfg)
 	rk := func(h memory.RecallHit) rankKey {
-		return rankKey{score: h.Score, confirmed: h.Memory.State == memory.StateCurrent, reviewDue: h.Memory.Freshness(now) == memory.FreshReviewDue}
+		return rankKey{score: h.Score, userWords: userWordsOf(h.Memory), reviewDue: h.Memory.Freshness(now) == memory.FreshReviewDue}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i].Memory, hits[j].Memory

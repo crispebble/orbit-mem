@@ -91,7 +91,7 @@ Claude Code auto memory·Codex memories·다른 기억 플러그인이 켜져 �
 
 - **orbit-mem**: 다른 호스트·다른 저장소에서도 알아야 할 것 — 사람의 일하는 방식, 결정, 제품 사실, 문서 위치.
 - **호스트 자체 메모(auto memory)**: 이 저장소에서만 쓰는 작업 메모.
-- orbit-mem은 최근 30일에 바뀐 Claude auto memory 파일도 찾기 대상으로 읽는다(`h-` id, 출처 `host_memory`). 주입하지는 않고 그 파일을 쓰지도 않는다.
+- orbit-mem은 최근 30일에 바뀐 Claude auto memory 파일도 `memory_find` 결과에 섞어 보인다. 그 줄은 id가 `h-`로 시작하고 `source`가 `host_memory`이며(`kind`도 `host_memory`), `memory_get`이 그 파일의 지금 본문을 준다. 기본 `scope=here`에는 폴더가 맞은 파일만, 폴더를 못 맞춘 파일은 `scope=all`에만 나온다. `kinds`·`tags`나 current 밖 `states`로 거르면 이 줄은 빠진다. 파일은 세션 시작 때(마지막 훑기가 6시간 넘게 묵었을 때) 뒤에서, 그리고 하루 정리 때 다시 훑으므로 방금 만든 파일은 몇 시간 늦게 찾힐 수 있고, 지워졌거나 30일이 지난 파일은 훑기 전에도 결과에서 빠진다. 색인은 최근 500개까지다. orbit-mem은 그 파일을 읽기만 하고 고치거나 지우지 않으며, 세션 시작·요청·도구 직전 주입에도 넣지 않는다. 고칠 일이 있으면 그 파일의 주인(auto memory)이 한다.
 
 ## 활동 기록
 

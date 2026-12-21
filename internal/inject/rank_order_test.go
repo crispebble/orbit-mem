@@ -21,7 +21,7 @@ func TestRank_비교는_전순서다(t *testing.T) {
 	var keys []rankKey
 	for i := 0; i <= 10; i++ {
 		for mask := 0; mask < 8; mask++ {
-			keys = append(keys, rankKey{score: float64(i) * 0.05, confirmed: mask&1 != 0, reviewDue: mask&2 != 0, rule: mask&4 != 0})
+			keys = append(keys, rankKey{score: float64(i) * 0.05, userWords: mask&1 != 0, reviewDue: mask&2 != 0, rule: mask&4 != 0})
 		}
 	}
 	for _, byScore := range []bool{true, false} {
@@ -88,8 +88,8 @@ func TestRank_입력_순서가_달라도_결과가_같다(t *testing.T) {
 	}
 }
 
-// 스위치를 끄고 재검토 지남이 없으면 확정이 먼저, 그다음 점수, 맞은 비율, 고친 시각(새것 먼저), id 순이다.
-func TestRank_꺼짐은_재검토_지남이_없으면_확정_점수_맞은_비율_고친_시각_id_순이다(t *testing.T) {
+// 스위치를 끄고 재검토 지남이 없으면 사용자 말 출처가 먼저, 그다음 점수, 맞은 비율, 고친 시각(새것 먼저), id 순이다.
+func TestRank_꺼짐은_재검토_지남이_없으면_사용자_말_출처_점수_맞은_비율_고친_시각_id_순이다(t *testing.T) {
 	s := store(t)
 	rng := rand.New(rand.NewSource(11))
 	hits := rankMix(t, s, 12, rng, false)
@@ -97,7 +97,7 @@ func TestRank_꺼짐은_재검토_지남이_없으면_확정_점수_맞은_비�
 	want := slices.Clone(hits)
 	sort.SliceStable(want, func(i, j int) bool {
 		a, c := want[i], want[j]
-		if ca, cc := a.Memory.State == memory.StateCurrent, c.Memory.State == memory.StateCurrent; ca != cc {
+		if ca, cc := userWordsOf(a.Memory), userWordsOf(c.Memory); ca != cc {
 			return ca
 		}
 		if round(a.Score) != round(c.Score) {

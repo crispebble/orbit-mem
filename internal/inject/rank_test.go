@@ -114,3 +114,23 @@ func TestRank_입력_문을_지난_두_기억도_같은_순위_규칙을_쓴다(
 		t.Fatalf("gate on: order %v, want %v", got, want)
 	}
 }
+
+// 명세 · orbit-mem 2판 6절: 점수가 문턱 안이면 사용자 말 출처가 AI가 추론한 것보다 앞이다. 찾기가 낸 기억(Memory.Trust가 찬 채)으로 잰다.
+func TestRank_찾기가_낸_기억도_사용자_말_출처가_AI_추론보다_앞이다(t *testing.T) {
+	s := store(t)
+	ai := saveRank(t, s, "배포 순서 점검 절차 정리", false, false)
+	said := saveRank(t, s, "배포 순서 점검 절차 확인", true, false)
+	hits, err := s.RecallHits("배포 순서 점검 절차")
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("hits %v %v", hits, err)
+	}
+	for _, h := range hits {
+		if want := h.Memory.ID == said.ID; userWordsOf(h.Memory) != want {
+			t.Fatalf("%s: userWords %v", h.Memory.ID, userWordsOf(h.Memory))
+		}
+	}
+	got := rankIDs(t, s, rankedOff(), hits)
+	if len(got) != 2 || got[0] != said.ID || got[1] != ai.ID {
+		t.Fatalf("order %v, want [%s %s]", got, said.ID, ai.ID)
+	}
+}

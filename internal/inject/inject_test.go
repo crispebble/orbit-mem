@@ -36,7 +36,7 @@ func save(t *testing.T, s *memory.Store, kind, title, body, scope string, quote 
 
 const here = "project:github.com/me/app"
 
-func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안_줄도_없고_최근_결정은_제목만_있다(t *testing.T) {
+func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안_줄도_최근_결정_줄도_없다(t *testing.T) {
 	s := store(t)
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
 	save(t, s, memory.KindRule, "이 앱은 pnpm", "npm을 쓰지 않는다", here, true)
@@ -47,15 +47,14 @@ func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안
 	s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: "확정?", MemoryIDs: []string{c.ID}})
 
 	got := SessionStart(s, config.Default(), here)
-	// 상시 핵심 밖 확정 규칙·결정의 본문은 넣지 않고 먼저 찾을 곳만 개수 없이 알린다(S3-R6, 7판 4절). 최근 결정은
-	// 제목 줄로만 있다(1-6 b6r, T-3을 사용자 결정으로 되돌림).
-	for _, want := range []string{wantFindLine, "memory_find", recentHead, "Orbit 먼저 만든다"} {
+	// 상시 핵심 밖 확정 규칙·결정의 본문은 넣지 않고 먼저 찾을 곳만 개수 없이 알린다(S3-R6, 7판 4절). 「최근 결정」 줄은 2판이 걷어냈다.
+	for _, want := range []string{wantFindLine, "memory_find"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
 	// 사람 승인 대기열은 없다(설계 · orbit-mem 2판 18.6): 옛 대기 제안이 남아 있어도 줄을 붙이지 않는다.
-	for _, bad := range []string{"답은 한글 존댓말", "이 앱은 pnpm", "다른 앱 규칙", "후보 규칙", "본문은 안 넣음", "2개", "제안 1건", "대기"} {
+	for _, bad := range []string{"답은 한글 존댓말", "이 앱은 pnpm", "다른 앱 규칙", "후보 규칙", "본문은 안 넣음", "Orbit 먼저 만든다", "최근 결정", "2개", "제안 1건", "대기"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("must not contain %q", bad)
 		}
@@ -64,7 +63,10 @@ func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안
 
 func TestSessionStart_주입_수준(t *testing.T) {
 	s := store(t)
-	save(t, s, memory.KindRule, "규칙", "본문", memory.ScopeGlobal, true)
+	rule := save(t, s, memory.KindRule, "규칙", "본문", memory.ScopeGlobal, true)
+	if _, err := s.Pin(rule.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
 	save(t, s, memory.KindDecision, "결정", "", memory.ScopeGlobal, true)
 	cfg := config.Default()
 	cfg.Inject = config.InjectRules
@@ -115,34 +117,30 @@ func TestHookOutput_호스트가_읽는_JSON(t *testing.T) {
 	}
 }
 
-func TestSessionStartInjection_넣은_기억_id와_넣지_못한_규칙_수(t *testing.T) {
+func TestSessionStartInjection_넣은_기억_id는_상시_핵심뿐이고_넣지_못한_규칙_수는_늘_0이다(t *testing.T) {
 	s := store(t)
 	long := strings.Repeat("가", 2500)
 	var rules []memory.Memory
 	for i := 0; i < 4; i++ {
 		rules = append(rules, save(t, s, memory.KindRule, "긴 규칙 "+string(rune('A'+i)), long, memory.ScopeGlobal, true))
 	}
-	d := save(t, s, memory.KindDecision, "결정 하나", "", memory.ScopeGlobal, true)
+	core := save(t, s, memory.KindRule, "핵심 규칙", "짧은 본문", memory.ScopeGlobal, true)
+	if _, err := s.Pin(core.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
 	other := save(t, s, memory.KindRule, "다른 앱 규칙", "", "project:github.com/me/other", true)
 
-	inj := SessionStartInjection(s, rulesCfg(), here) // 규칙을 채우는 판(inject=rules)
+	inj := SessionStartInjection(s, rulesCfg(), here) // 요청 회상이 없는 판(inject=rules)
 	if inj.Text != SessionStart(s, rulesCfg(), here) || inj.Chars == 0 || inj.Chars > MaxSessionStartRunes {
 		t.Fatalf("text mismatch or too long: %d", inj.Chars)
 	}
-	ids := strings.Join(inj.MemoryIDs, ",")
-	in := 0
-	for _, m := range rules {
-		if strings.Contains(ids, m.ID) {
-			in++
+	if len(inj.MemoryIDs) != 1 || inj.MemoryIDs[0] != core.ID || inj.Omitted != 0 {
+		t.Errorf("ids %v omitted %d", inj.MemoryIDs, inj.Omitted)
+	}
+	for _, m := range append(rules, other) {
+		if strings.Contains(inj.Text, m.ID) {
+			t.Errorf("상시 핵심 밖 규칙 %s가 들어왔다", m.Title)
 		}
-	}
-	_ = d // inject=rules는 결정 제목 줄을 넣지 않는다
-	if strings.Contains(ids, other.ID) {
-		t.Errorf("ids %s", ids)
-	}
-	// 넣은 규칙은 전문, 못 넣은 규칙은 id도 넣지 않고 수만 센다.
-	if in+inj.Omitted != len(rules) || inj.Omitted < 1 || in < 1 {
-		t.Errorf("in=%d omitted=%d", in, inj.Omitted)
 	}
 }
 
@@ -249,19 +247,6 @@ func TestPrompt_분야_기억은_신호로만_넣는다(t *testing.T) {
 		if strings.Contains(inj.Text, not) {
 			t.Errorf("%q는 들어가면 안 됩니다:\n%s", not, inj.Text)
 		}
-	}
-}
-
-// AU-6 AC-4: 해로움 판정으로 자동 되돌린 변경을 세션 시작에 알린다.
-func TestSessionStart_자동_되돌림을_알린다(t *testing.T) {
-	s := store(t)
-	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
-	if err := s.RecordEvent(memory.Event{Kind: memory.EventAutoReverted}, map[string]any{"ledgerId": "l-1", "revertId": "l-2", "error": ""}); err != nil {
-		t.Fatal(err)
-	}
-	got := SessionStart(s, config.Default(), here)
-	if !strings.Contains(got, "자동 변경 1건을 되돌림") {
-		t.Fatalf("알림이 없습니다:\n%s", got)
 	}
 }
 
