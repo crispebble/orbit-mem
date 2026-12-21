@@ -24,7 +24,7 @@ func cmdRevert(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	if (len(pos) == 1) == (*session != "") || len(pos) > 1 {
+	if (len(pos) == 1) == (*session != "") || len(pos) > 1 || (*session != "" && *note != "") { // 세션 되돌리기는 줄마다 이유를 남기지 않는다
 		return errUsage
 	}
 	return revertCommand(a, pos, *session, *note, *asJSON)

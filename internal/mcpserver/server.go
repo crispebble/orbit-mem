@@ -874,9 +874,13 @@ func (h handlers) replay(r memory.SaveRequest, links []LinkIn) (SaveOut, error) 
 	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: h.changeOf(r)}}, err
 }
 
-// changeOf finds the ledger line of the write an idempotency key recorded: the nearest in time to the record, among the
+// changeOf gives the ledger line of the write an idempotency key recorded. A key recorded before the line was kept
+// with it is looked up: the nearest in time to the record, among the
 // lines that hold a version of its memory. Empty when none is near (a record of before the ledger kept every change).
 func (h handlers) changeOf(r memory.SaveRequest) string {
+	if r.ChangeID != "" { // 키와 함께 기록한 처음 호출의 변경 id
+		return r.ChangeID
+	}
 	at := r.At
 	lines, err := h.s.Ledger(memory.LedgerFilter{FromMs: at - 10000, ToMs: at + 10000})
 	if err != nil {

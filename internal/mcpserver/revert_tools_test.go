@@ -200,14 +200,11 @@ func TestCallV1_옛_인자를_무시하고_경고한다(t *testing.T) {
 func TestTool_모든_update_갈래의_응답에_변경_id가_있다(t *testing.T) {
 	cs, _ := connect(t)
 	a := saveMCP(t, cs, with(ruleArgs("답은 존댓말", "존댓말"), "appliesTo", "user"))
-	for _, act := range []string{"pin", "unpin", "reviewed", "remove"} {
-		var u MemoryOut
+	for _, act := range []string{"pin", "unpin", "reviewed", "restore", "remove"} {
+		var u MemoryOut // 갈래마다 새로 선언한다: 앞 갈래의 changeId가 남아 통과하지 않게
 		args := map[string]any{"id": a.Memory.ID, "action": act}
-		if act == "reviewed" {
-			call(t, cs, "memory_update", map[string]any{"id": a.Memory.ID, "action": "restore", "version": 1}, &u) // 치운 적 없어도 새 판
-			if u.ChangeID == "" {
-				t.Fatalf("restore 응답에 변경 id가 없다")
-			}
+		if act == "restore" {
+			args["version"] = 1
 		}
 		if res := call(t, cs, "memory_update", args, &u); res.IsError || u.ChangeID == "" {
 			t.Fatalf("%s: %s %+v", act, text(res), u)
@@ -306,5 +303,37 @@ func TestCallV1_resolve를_0_22_뜻대로_옮긴다(t *testing.T) {
 	sup := do(map[string]any{"kind": "fact", "title": "배포는 목요일", "source": map[string]any{"kind": "session", "ref": "t:1"}, "resolve": "supersede:" + old.Memory.ID})
 	if !slices.Contains(sup.Superseded, old.Memory.ID) {
 		t.Fatalf("supersede가 supersedes로 옮겨지지 않았다: %+v", sup)
+	}
+	// 검토 R-2: 옮긴 resolve에는 「무시했습니다」 경고를 달지 않고 옮겼다는 경고 하나만 단다.
+	for name, w := range map[string][]string{"skip": sk.Warnings, "update": up.Warnings, "supersede": sup.Warnings} {
+		var moved int
+		for _, x := range w {
+			if strings.Contains(x, "resolve") && strings.Contains(x, "무시했습니다") && !strings.Contains(x, "skip") {
+				t.Errorf("%s: 옮긴 resolve에 무시 경고가 있다: %q", name, x)
+			}
+			if strings.Contains(x, "resolve") {
+				moved++
+			}
+		}
+		if moved != 1 {
+			t.Errorf("%s: resolve 경고 %d개(1이어야 함): %v", name, moved, w)
+		}
+	}
+}
+
+// 검토 R-4: 키 기록이 처음 호출의 변경 id를 함께 들고 있어, 같은 기억을 다른 변경이 고친 뒤 재시도해도 처음 변경 id를 싣는다
+// (시각으로 짐작하지 않는다: 처음 줄의 시각을 멀리 옮겨도 같다).
+func TestTool_재시도는_사이에_다른_변경이_있어도_처음의_변경_id를_싣는다(t *testing.T) {
+	cs, s := connect(t)
+	args := with(ruleArgs("답은 존댓말", "존댓말"), "idempotencyKey", "k-exact")
+	first := saveMCP(t, cs, args)
+	if _, err := s.DB().Exec(`UPDATE ledger SET at=at-60000 WHERE id=?`, first.ChangeID); err != nil {
+		t.Fatal(err)
+	}
+	var u MemoryOut
+	call(t, cs, "memory_update", map[string]any{"id": first.Memory.ID, "body": "반말"}, &u)
+	again := saveMCP(t, cs, args)
+	if again.ChangeID != first.ChangeID || again.ChangeID == u.ChangeID {
+		t.Fatalf("again %q first %q between %q", again.ChangeID, first.ChangeID, u.ChangeID)
 	}
 }

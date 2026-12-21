@@ -84,10 +84,19 @@ func legacyInput(name string, input []byte) ([]byte, []string, error) {
 			if k == "resolve" && name == "memory_save" {
 				var r string
 				if json.Unmarshal(raw, &r) == nil {
-					if id, ok := strings.CutPrefix(strings.TrimSpace(r), "supersede:"); ok && strings.TrimSpace(id) != "" {
+					choice, id, _ := strings.Cut(strings.TrimSpace(r), ":")
+					id = strings.TrimSpace(id)
+					switch {
+					case choice == "supersede" && id != "": // 옮긴다: 무시했다는 경고 대신 옮겼다는 경고 하나
 						var cur []string
 						_ = json.Unmarshal(m["supersedes"], &cur)
-						m["supersedes"], _ = json.Marshal(append(cur, strings.TrimSpace(id)))
+						m["supersedes"], _ = json.Marshal(append(cur, id))
+						warns = append(warns, "resolve supersede:"+id+"는 supersedes로 옮겼습니다")
+						delete(m, k)
+						continue
+					case choice == "skip" || choice == "update": // CallV1이 그 뜻대로 처리하고 경고를 단다
+						delete(m, k)
+						continue
 					}
 				}
 			}

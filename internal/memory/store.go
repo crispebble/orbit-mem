@@ -127,6 +127,9 @@ func addColumns(db *sql.Tx) error {
 		{"memories", "topic_seat", "TEXT NOT NULL DEFAULT ''"},
 		// 대화 기록 경로의 기기(스키마 8, 계획 P-6). 옛 줄은 이 기기의 것이라 빈 값이다.
 		{"transcript_cursors", "device", "TEXT NOT NULL DEFAULT ''"},
+		// 멱등 키를 처음 적용한 변경의 원장 줄(스키마 8 안에서 더함, 계획 P-11). 같은 키의 재시도가 그 변경 id를 그대로 싣는다.
+		// 옛 줄은 빈 값이다.
+		{"save_requests", "change_id", "TEXT NOT NULL DEFAULT ''"},
 		// 배우는 정리의 잠금 표와 항목 상한(스키마 7에 이어 붙인 칸, learn.go). 잡은 호스트, 대상 세션의 시작 하한과 상한
 		// (cutoff), 만료 시각, 받은 결과 항목 수, 항목을 센 시각. 이 칸이 생기기 전의 줄은 만료 시각이 0이라 살아 있지
 		// 않다(learnSchemaTx).
@@ -560,6 +563,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if rep.Replayed == nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
 		change, who := in.ledgerChange()
 		if err := rep.finish(s, tx, cs, change, who); err != nil {
+			return Memory{}, rep, err
+		}
+		if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
 			return Memory{}, rep, err
 		}
 	}
@@ -1245,6 +1251,9 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	}
 	// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
 	if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
+		return m, rep, err
+	}
+	if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
 		return m, rep, err
 	}
 	for _, id := range cs.order {

@@ -140,3 +140,20 @@ func TestCoreCmd_quote는_무시하고_경고한다(t *testing.T) {
 		t.Fatal("pin이 안 됐다")
 	}
 }
+
+// 검토 R-3: --session은 되돌리기 줄마다 이유를 남기지 않으므로 --note와 함께 쓰면 거절하고 아무것도 되돌리지 않는다.
+func TestRevertCmd_session과_note는_함께_못_쓴다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	m := forgetSeed(t, s, "원래 제목")
+	title := "바뀐 제목"
+	if _, _, err := s.UpdateWith(memory.UpdateInput{ID: m.ID, Title: &title, Who: memory.Who{Actor: memory.ActorAI, Session: "sess-n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := run(t, "", "revert", "--session", "sess-n", "--note", "이유"); code != 2 {
+		t.Fatalf("code %d, want 2", code)
+	}
+	if got, _ := s.Get(m.ID); got.Title != "바뀐 제목" {
+		t.Fatalf("되돌려졌다: %q", got.Title)
+	}
+}

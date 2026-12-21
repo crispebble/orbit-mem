@@ -42,6 +42,9 @@ type SaveRequest struct {
 	MemoryID string // 저장·고친·건너뛴 기억(supersede면 새 판)
 	Action   string
 	At       int64 // 적용한 시각(ms)
+	// ChangeID is the ledger line of the write the key was first applied by ("" for a key recorded before the ledger line
+	// was kept with it, or for a write that made no line).
+	ChangeID string
 }
 
 // ErrIdempotencyConflict is a write that comes again with an applied key but other arguments.
@@ -71,7 +74,7 @@ func noSaveRequests(err error) bool {
 func saveRequestTx(q querier, key string) (SaveRequest, bool, error) {
 	r := SaveRequest{Key: key}
 	var at string
-	err := q.QueryRow(`SELECT args_hash, memory_id, action, at FROM save_requests WHERE key=?`, key).Scan(&r.Hash, &r.MemoryID, &r.Action, &at)
+	err := q.QueryRow(`SELECT args_hash, memory_id, action, at, change_id FROM save_requests WHERE key=?`, key).Scan(&r.Hash, &r.MemoryID, &r.Action, &at, &r.ChangeID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows), noSaveRequests(err):
 		return SaveRequest{}, false, nil
@@ -113,6 +116,18 @@ func recordTx(tx execQuerier, idem *Idem, memoryID, action string, now int64) er
 	}
 	_, err := tx.Exec(`INSERT INTO save_requests(key, args_hash, memory_id, action, at) VALUES(?,?,?,?,?)`,
 		idem.Key, idem.Hash, memoryID, action, strconv.FormatInt(now, 10))
+	if noSaveRequests(err) {
+		return nil
+	}
+	return err
+}
+
+// keepChangeTx keeps the ledger line of the write under its key, in the write's transaction (after the line is made).
+func keepChangeTx(tx execQuerier, idem *Idem, change string) error {
+	if idem == nil || change == "" {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE save_requests SET change_id=? WHERE key=?`, change, idem.Key)
 	if noSaveRequests(err) {
 		return nil
 	}
