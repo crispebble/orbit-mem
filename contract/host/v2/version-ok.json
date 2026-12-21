@@ -12,6 +12,10 @@
   "output": {
     "binary": "$string",
     "contract": 2,
+    "contracts": [
+      1,
+      2
+    ],
     "schema": "$number",
     "db": {
       "schema": "$number",

@@ -79,7 +79,7 @@ orbit-mem 기억은 이 컴퓨터의 모든 호스트·세션·서브에이전�
 | `reviewed` | 아직 맞다고 확인했다 |
 | `pin` · `unpin` | 상시 핵심에 올린다 · 내린다 |
 
-- 고친 이유는 `reason`에 적는다. 저장·고침 응답의 `changeId`를 기억해 둔다.
+- 고친 이유는 `reason`에 적는다. 저장·고침(edit·remove·restore·pin·unpin·reviewed) 응답의 `changeId`를 기억해 둔다. `link`·`unlink`는 `edit`·`remove`와만 함께 준다(그 고침과 같은 변경이 된다). `memory_get history: true`의 판마다 그 판을 만든 `changeId`가 있다.
 - **되돌리기**: `memory_revert(change: <changeId>)`는 그 변경이 바꾼 기억 모두(대체는 옛 기억이 현재값으로, pin도 함께)를 바꾸기 전 판으로 돌린다. `memory_revert(session: <세션 id>)`는 그 세션의 변경을 최신부터 모두 돌리고, 하나라도 못 하면 아무것도 안 한다. 뒤에 다시 바뀐 기억이 있으면 거절하며 지금 판·대상 판·뒤의 변경 id를 보이니, 원하는 판을 `memory_update action=restore version`으로 되살린다. 되돌리기도 변경이라 다시 되돌릴 수 있다.
 - 「바뀐 것」 줄(세션 시작)에 다른 세션·정리 에이전트가 바꾼 사용자 말 기억이 보이면, 사용자가 되돌리라고 할 때 그 변경 id로 `memory_revert`한다.
 - 영구 삭제 도구는 없다. 지워 달라는 말에는 `action=remove`로 치우고, 정말 DB에서 지우려면 사용자가 터미널에서 `orbit-mem forget <id>`를 직접 실행하게 알린다(AI의 셸에서는 거절된다).

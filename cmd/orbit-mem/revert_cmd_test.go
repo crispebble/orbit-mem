@@ -68,7 +68,75 @@ func TestCoreCmd_pin은_사용자_말_인자_없이_된다(t *testing.T) {
 	if got, _ := s.Get(m.ID); !got.Pinned {
 		t.Fatal("pin이 안 됐다")
 	}
-	if _, _, code := run(t, "", "core", "--pin", m.ID, "--quote", "x"); code == 0 {
-		t.Fatalf("--quote를 받았다: code %d", code)
+}
+
+// 검토 M-5: audit revert와 revert는 --note 이유를 되돌리기 줄에 남기고, 제안 id(p-…)도 받고, 결정 사건을 남긴다.
+func TestRevertCmd_note와_제안_id와_결정_사건(t *testing.T) {
+	home(t)
+	s := seed(t)
+	m := forgetSeed(t, s, "원래 제목")
+	for i, args := range [][]string{{"audit", "revert"}, {"revert"}} {
+		title := "바뀐 제목 " + string(rune('A'+i))
+		_, rep, err := s.UpdateWith(memory.UpdateInput{ID: m.ID, Title: &title, Who: memory.Who{Actor: memory.ActorAI}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := rep.ChangeID
+		if i == 1 { // 제안 id로 가리킨다
+			if _, err := s.DB().Exec(`UPDATE ledger SET proposal_id='p-test1' WHERE id=?`, rep.ChangeID); err != nil {
+				t.Fatal(err)
+			}
+			ref = "p-test1"
+		}
+		out, errOut, code := run(t, "", append(args, ref, "--note", "틀림 "+title)...)
+		if code != 0 {
+			t.Fatalf("%v: %d %q %q", args, code, out, errOut)
+		}
+		var basis string
+		_ = s.DB().QueryRow(`SELECT basis FROM ledger WHERE revert_of=?`, rep.ChangeID).Scan(&basis)
+		if !strings.Contains(basis, "틀림 "+title) {
+			t.Fatalf("%v: 되돌리기 줄에 이유가 없다: %q", args, basis)
+		}
+	}
+	var n int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE kind=?`, memory.EventProposalDecided).Scan(&n)
+	if n != 2 {
+		t.Fatalf("결정 사건 %d, want 2", n)
+	}
+}
+
+// 검토 L-1: revert --session의 되돌리기 줄에는 되돌린 세션 id를 달지 않는다. restore는 늘 새 판이다.
+func TestRevertCmd_session_되돌리기_줄은_세션을_달지_않는다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	m := forgetSeed(t, s, "원래 제목")
+	title := "바뀐 제목"
+	if _, _, err := s.UpdateWith(memory.UpdateInput{ID: m.ID, Title: &title, Who: memory.Who{Actor: memory.ActorAI, Session: "sess-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := run(t, "", "revert", "--session", "sess-x"); code != 0 {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	var n int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM ledger WHERE session='sess-x' AND revert_of<>''`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("되돌리기 줄 %d개가 세션 sess-x를 달았다", n)
+	}
+	if got, _ := s.Get(m.ID); got.Title != "원래 제목" {
+		t.Fatalf("제목 %q", got.Title)
+	}
+}
+
+// 검토 L-2: core --pin --quote는 받되 무시하고 경고 한 줄을 낸다.
+func TestCoreCmd_quote는_무시하고_경고한다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	m, _ := s.Save(memory.SaveInput{Kind: "rule", Title: "늘 존댓말", Topic: "말투", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: "quote", Excerpt: "늘 존댓말"}})
+	_, errOut, code := run(t, "", "core", "--pin", m.ID, "--quote", "x")
+	if code != 0 || !strings.Contains(errOut, "--quote") {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+	if got, _ := s.Get(m.ID); !got.Pinned {
+		t.Fatal("pin이 안 됐다")
 	}
 }

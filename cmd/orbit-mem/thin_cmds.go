@@ -139,7 +139,7 @@ func cmdShow(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.memory.link", l))
 	}
 	for _, v := range out.History[m.ID] {
-		fmt.Fprintf(a.stdout, "v%d %s %s %s\n", v.Version, time.UnixMilli(v.At).Format("2006-01-02 15:04"), v.Action, v.Reason)
+		fmt.Fprintf(a.stdout, "v%d %s %s %s %s\n", v.Version.Version, time.UnixMilli(v.At).Format("2006-01-02 15:04"), v.Action, v.Reason, v.ChangeID)
 	}
 	return nil
 }

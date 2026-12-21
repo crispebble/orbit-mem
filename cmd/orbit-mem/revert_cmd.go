@@ -18,6 +18,7 @@ import (
 func cmdRevert(a *app, args []string) error {
 	fs := a.flags("revert")
 	session := fs.String("session", "", i18n.T("flag.revert.session"))
+	note := fs.String("note", "", i18n.T("flag.edit.note"))
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -26,22 +27,27 @@ func cmdRevert(a *app, args []string) error {
 	if (len(pos) == 1) == (*session != "") || len(pos) > 1 {
 		return errUsage
 	}
-	return revertCommand(a, pos, *session, *asJSON)
+	return revertCommand(a, pos, *session, *note, *asJSON)
 }
 
-// revertCommand reverts the change pos[0], or every change of session, and tells the result.
-func revertCommand(a *app, pos []string, session string, asJSON bool) error {
+// revertCommand reverts the change pos[0] (a ledger line id, or the id of the proposal it came from), or every change of
+// session, and tells the result. note is the reason kept on the undo's ledger line. The undo's own session is left empty:
+// the session reverted is not the session the person's command runs in.
+func revertCommand(a *app, pos []string, session, note string, asJSON bool) error {
 	s, err := openStore()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	who := memory.Who{Actor: actorOf("", memory.ActorUser), Session: session}
+	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
 	var res memory.RevertResult
 	if session != "" {
 		res, err = s.RevertSession(session, who)
 	} else {
-		res, err = s.Revert(pos[0], who)
+		var d memory.DecideResult
+		if d, err = s.RevertChange(pos[0], who, note); err == nil {
+			res = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
+		}
 	}
 	if err != nil {
 		return err

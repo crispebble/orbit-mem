@@ -185,10 +185,12 @@ type DBSchema struct {
 
 // VersionOut is the result of version.
 type VersionOut struct {
-	Binary   string   `json:"binary"`
-	Contract int      `json:"contract"`
-	Schema   int      `json:"schema"`
-	DB       DBSchema `json:"db"`
+	Binary   string `json:"binary"`
+	Contract int    `json:"contract"`
+	// Contracts are the contract versions this binary accepts (Contracts); Contract is the one the call spoke.
+	Contracts []int    `json:"contracts"`
+	Schema    int      `json:"schema"`
+	DB        DBSchema `json:"db"`
 }
 
 // CallOut is the result of call: the tool's own result, as the MCP tool gives it.

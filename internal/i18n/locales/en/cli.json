@@ -425,6 +425,8 @@
   "cli.forget.not_person": "Only the person deletes for good (ORBIT_ACTOR is not user). Nothing deleted. Run it from the person's own terminal. An AI puts a memory away with memory_update action=remove",
   "cli.forget.agent_shell": "Run it from a person's own terminal: nothing is deleted for good from an AI agent's shell (CLAUDECODE, AI_AGENT, CODEX_THREAD_ID). Nothing deleted. An AI puts a memory away with remove",
   "flag.revert.session": "every change of this session, newest first (nothing is done if one cannot be undone)",
+  "flag.core.quote": "old argument: accepted and ignored (a pin needs no user's words)",
+  "cli.core.quote_ignored": "--quote is not used any more and was ignored (a pin needs no user's words).",
   "cli.revert.done": "Reverted: %s (revert change %s, memories changed %s)",
   "cli.revert.pin_dropped": "%s: could not give the core place back (%s)",
   "cli.restore.done": "Restored %s to version %d (new version %d, change %s)",

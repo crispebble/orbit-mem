@@ -245,17 +245,23 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 // date moves on by its cadence (90 days when it has none) from now. It keeps
 // the memory's content. Any writer may mark it (명세 · orbit-mem 2판 6절: 「reviewed는 아무나」).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
+	m, _, err := s.ReviewedWith(id, w)
+	return m, err
+}
+
+// ReviewedWith is Reviewed that also gives the ledger line of the change.
+func (s *Store) ReviewedWith(id string, w Who) (Memory, string, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return Memory{}, err
+		return Memory{}, "", err
 	}
 	defer tx.Rollback()
 	m, err := getTx(tx, id)
 	if err != nil {
-		return m, err
+		return m, "", err
 	}
 	if m.State != StateCurrent {
-		return m, i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
+		return m, "", i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 	}
 	if m.ReviewDays <= 0 {
 		m.ReviewDays = DefaultReviewDays
@@ -271,13 +277,15 @@ func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 	cs := beginChange(tx)
 	defer cs.close(tx)
 	if err := writeTx(tx, m, "reviewed", reason, now); err != nil {
-		return m, err
+		return m, "", err
 	}
-	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w); err != nil {
-		return m, err
+	change, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w)
+	if err != nil {
+		return m, "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return m, err
+		return m, "", err
 	}
-	return s.Get(id)
+	m, err = s.Get(id)
+	return m, change, err
 }

@@ -19,7 +19,7 @@ func cmdAudit(a *app, args []string) error {
 	}
 	fs := a.flags("audit")
 	days := fs.Int("days", 14, i18n.T("flag.audit.days"))
-	_ = fs.String("note", "", i18n.T("flag.edit.note")) // 옛 인자: 받기만 한다
+	note := fs.String("note", "", i18n.T("flag.edit.note"))
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -55,7 +55,7 @@ func cmdAudit(a *app, args []string) error {
 		if len(pos) != 1 {
 			return errUsage
 		}
-		return revertCommand(a, pos, "", *asJSON)
+		return revertCommand(a, pos, "", *note, *asJSON)
 	case "dismiss":
 		if len(pos) != 1 {
 			return errUsage

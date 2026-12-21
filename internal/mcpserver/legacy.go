@@ -27,6 +27,20 @@ func (t Tools) CallV1(name string, input []byte, host, session string) (any, err
 	if err != nil {
 		return nil, err
 	}
+	// 0.22의 resolve 고르기를 지킨다: skip은 아무것도 쓰지 않고, update:<id>는 그 기억의 edit로 옮긴다.
+	if name == "memory_save" {
+		if choice, id := legacyResolve(input); choice == "skip" || choice == "update" {
+			return t.legacyResolved(choice, id, in, warns, host, session)
+		}
+	}
+	if name == "memory_update" && legacyResolveRaw(input) == "skip" {
+		var u UpdateIn
+		if err := json.Unmarshal(in, &u); err != nil {
+			return nil, err
+		}
+		m, err := t.h.s.Get(u.ID)
+		return MemoryOut{Memory: m, Warnings: append(warns, "resolve skip: 아무것도 바꾸지 않았습니다")}, err
+	}
 	out, err := t.Call(name, in, host, session)
 	if err != nil || len(warns) == 0 {
 		return out, err
@@ -106,4 +120,58 @@ func legacyInput(name string, input []byte) ([]byte, []string, error) {
 	}
 	out, err := json.Marshal(m)
 	return out, warns, err
+}
+
+// legacyResolveRaw is the resolve string of a v1 input ("" when none).
+func legacyResolveRaw(input []byte) string {
+	var m struct {
+		Resolve string `json:"resolve"`
+	}
+	_ = json.Unmarshal(input, &m)
+	return strings.TrimSpace(m.Resolve)
+}
+
+// legacyResolve splits a v1 memory_save resolve into its choice (add, update, supersede, skip) and the memory it names.
+func legacyResolve(input []byte) (choice, id string) {
+	choice, id, _ = strings.Cut(legacyResolveRaw(input), ":")
+	return strings.TrimSpace(choice), strings.TrimSpace(id)
+}
+
+// legacyResolved answers the two v1 choices that 2판 has no input for. skip writes nothing and says so (skipped), the
+// memory it names (or none) as it is. update:<id> edits that memory with the save's title, body, tags, tools and
+// aliases (what the save leaves empty stays), through memory_update, so it is one change with a changeId.
+func (t Tools) legacyResolved(choice, id string, in []byte, warns []string, host, session string) (any, error) {
+	if choice == "skip" {
+		out := SaveOut{Skipped: true, MemoryOut: MemoryOut{Warnings: append(warns, "resolve skip: 아무것도 저장하지 않았습니다")}}
+		if id != "" {
+			if m, err := t.h.s.Get(id); err == nil {
+				out.Memory = m
+			}
+		}
+		return out, nil
+	}
+	if id == "" {
+		return nil, fmt.Errorf("%w: resolve update에는 고칠 기억 id가 필요합니다(update:<id>)", memory.ErrInvalid)
+	}
+	var save map[string]json.RawMessage
+	if err := json.Unmarshal(in, &save); err != nil {
+		return nil, err
+	}
+	upd := map[string]any{"id": id, "reason": "memory_save resolve update(계약 1)"}
+	for _, k := range []string{"title", "body", "tags", "tools", "aliases", "link"} {
+		if v, ok := save[k]; ok {
+			upd[k] = v
+		}
+	}
+	if v, ok := save["links"]; ok {
+		upd["link"] = v
+	}
+	b, _ := json.Marshal(upd)
+	out, err := t.Call("memory_update", b, host, session)
+	if err != nil {
+		return nil, err
+	}
+	mo := out.(MemoryOut)
+	mo.Warnings = append(slices.Clone(mo.Warnings), append(warns, "resolve update:"+id+"는 그 기억의 memory_update edit로 옮겼습니다")...)
+	return SaveOut{Saved: true, MemoryOut: mo}, nil
 }

@@ -425,6 +425,8 @@
   "cli.forget.not_person": "영구 삭제는 사람만 합니다(ORBIT_ACTOR가 user가 아님). 아무것도 지우지 않았습니다. 사람이 자기 터미널에서 실행하세요. AI는 memory_update action=remove로 치웁니다",
   "cli.forget.agent_shell": "사람 터미널에서 실행하세요: AI 에이전트의 셸(CLAUDECODE·AI_AGENT·CODEX_THREAD_ID)에서는 영구 삭제하지 않습니다. 아무것도 지우지 않았습니다. AI는 remove로 치웁니다",
   "flag.revert.session": "이 세션의 변경을 최신부터 모두(하나라도 못 하면 아무것도 안 함)",
+  "flag.core.quote": "옛 인자: 받기만 하고 무시한다(사용자 말 없이 승격된다)",
+  "cli.core.quote_ignored": "--quote는 2판에서 쓰이지 않아 무시했습니다(승격에 사용자 말이 필요 없습니다).",
   "cli.revert.done": "되돌렸습니다: %s (되돌리기 변경 %s, 바뀐 기억 %s)",
   "cli.revert.pin_dropped": "%s: 상시 핵심 자리를 돌려주지 못했습니다(%s)",
   "cli.restore.done": "%s를 판 %d로 복원했습니다(새 판 %d, 변경 %s)",

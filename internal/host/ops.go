@@ -316,7 +316,7 @@ func (c *call) activityEvent(kind, prompt string) memory.ActivityEvent {
 }
 
 func (c *call) version() (any, *Error) {
-	out := VersionOut{Binary: version.Version, Contract: c.req.Contract, Schema: memory.SchemaVersion} // 부른 쪽이 말한 판(1·2)
+	out := VersionOut{Binary: version.Version, Contract: c.req.Contract, Contracts: Contracts, Schema: memory.SchemaVersion} // 부른 쪽이 말한 판(1·2)
 	s, info, err := memory.OpenReadOnly(c.svc.setup.DB)
 	if err != nil && info.State != memory.SchemaMissing {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}

@@ -1,5 +1,6 @@
-// Package mcpserver is orbit-mem's MCP server: six tools to find, read, save and fix
-// memories and to see and decide proposals, and activity_find over the activity log.
+// Package mcpserver is orbit-mem's MCP server: memory_find and memory_get to read, memory_save and memory_update to
+// write without asking, memory_revert to undo any change, activity_find over the activity log and the cleanup agent's
+// three tools. It has no tool that deletes for good (that is the person's command, orbit-mem forget).
 package mcpserver
 
 import (
@@ -50,10 +51,9 @@ type Options struct {
 	// LoadProducts, when set, reads the product map on every call instead of Products: a long-lived server
 	// follows a config.json changed after it started, like the hooks do.
 	LoadProducts func() (place.Map, error)
-	// SaveSimilarMin is the similarity score (0~1, two-way token cover between the two memories) a memory of the same scope needs for memory_save to show it as
-	// similar and save nothing until the caller picks (config saveSimilarMin, 설계 6.1). 0 or less is
-	// memory.DefaultSimilarMin. LoadSaveSimilarMin, when set, reads it on every save instead (a long-lived
-	// server follows config.json like LoadProducts).
+	// SaveSimilarMin is the old threshold at which memory_save stopped on a similar memory (config saveSimilarMin).
+	// A save no longer stops (명세 · orbit-mem 2판 6절): the close memories only show in near, by SaveNearMin, so the value is read
+	// and kept for the setting but decides nothing. LoadSaveSimilarMin reads it on every call like LoadProducts.
 	SaveSimilarMin     float64
 	LoadSaveSimilarMin func() float64
 	// SaveNearMin is the floor (0~1, the same score) of the close memories memory_save shows beside a save it
@@ -61,10 +61,6 @@ type Options struct {
 	// set, reads it on every save instead.
 	SaveNearMin     float64
 	LoadSaveNearMin func() float64
-	// LoadPolicy, when set, reads the confirmation and replacement policy on every save, so the auto mode
-	// (config autoMode, 명세 C-9) applies from the next save of a long-lived server. Unset, the store's
-	// Policy (read when the store was opened) decides.
-	LoadPolicy func() memory.Policy
 	// LoadFindStripParticles, when set, says on every memory_find whether the stems of the query's words are
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
 	// not (the setting's default).
@@ -262,7 +258,7 @@ type FindIn struct {
 	Query  string   `json:"query,omitempty" jsonschema:"찾을 말. 비우면 최근 것부터"`
 	Kinds  []string `json:"kinds,omitempty" jsonschema:"rule·fact·decision·lesson·journal"`
 	Scope  string   `json:"scope,omitempty" jsonschema:"here(기본, 이 폴더에서 보이는 것)·global(user만)·all"`
-	States []string `json:"states,omitempty" jsonschema:"candidate·confirmed·stale(기본 앞 둘)·hidden. 만료·옛 버전은 stale을 주면 보임"`
+	States []string `json:"states,omitempty" jsonschema:"current(기본)·superseded(대체됨)·removed(치움). 옛 이름 candidate·confirmed(=current)·stale·hidden도 받아 읽는다"`
 	Tags   []string `json:"tags,omitempty" jsonschema:"하나라도 가진 기억만"`
 	Limit  int      `json:"limit,omitempty" jsonschema:"기본 8, 최대 30"`
 	Detail string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
@@ -383,8 +379,8 @@ type GetIn struct {
 
 // GetOut is memory_get's result.
 type GetOut struct {
-	Items   []MemoryView                `json:"items"`
-	History map[string][]memory.Version `json:"history,omitempty"`
+	Items   []MemoryView             `json:"items"`
+	History map[string][]VersionView `json:"history,omitempty"`
 	// Aliases are the aliases of the memories that have some, by id, only for a read with full: the default
 	// view is cut to its budget (view.go), which aliases would exceed.
 	Aliases map[string][]string `json:"aliases,omitempty"`
@@ -427,12 +423,40 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		}
 		if in.History {
 			if out.History == nil {
-				out.History = map[string][]memory.Version{}
+				out.History = map[string][]VersionView{}
 			}
-			out.History[id], _ = h.s.History(id)
+			out.History[id] = h.versionViews(id)
 		}
 	}
 	return nil, out, nil
+}
+
+// VersionView is a version in memory_get's history with the change that made it (명세 15절 「판 목록과 변경 id」). ChangeID
+// is empty for a version no ledger line names (made before the ledger kept every change).
+type VersionView struct {
+	memory.Version
+	ChangeID string `json:"changeId,omitempty"`
+}
+
+// versionViews reads the versions of memory id with the ledger line that made each: the line whose result holds that
+// version of the memory (LedgerBefore.After); the oldest line wins when a revert of it holds the same number.
+func (h handlers) versionViews(id string) []VersionView {
+	vs, _ := h.s.History(id)
+	made := map[int]string{}
+	if lines, err := h.s.Ledger(memory.LedgerFilter{}); err == nil { // 최신순이라 거꾸로 훑어 가장 오래된 줄이 이긴다
+		for i := len(lines) - 1; i >= 0; i-- {
+			if v, ok := lines[i].Before.After[id]; ok {
+				if _, seen := made[v]; !seen {
+					made[v] = lines[i].ID
+				}
+			}
+		}
+	}
+	out := make([]VersionView, len(vs))
+	for i, v := range vs {
+		out[i] = VersionView{Version: v, ChangeID: made[v.Version]}
+	}
+	return out
 }
 
 // peers gives the title and the note of the memory at the other end of a link (view.go linkPeers). An id
@@ -484,7 +508,7 @@ type SaveIn struct {
 	// Scope and Project are the old names, accepted for one version (0.14.x, S3 명세 2.5).
 	Scope   string   `json:"scope,omitempty" jsonschema:"옛 이름(global=user, project=repo)"`
 	Project string   `json:"project,omitempty" jsonschema:"옛 이름(디렉터리)"`
-	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 사용자가 늘 지키라고 한 확정 기억만. 한도는 안내에"`
+	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 늘 지킬 user·제품 기억만(믿을 수 없는 출처는 안 됨). 한도는 안내에"`
 	Source  SourceIn `json:"source"`
 	Links   []LinkIn `json:"links,omitempty" jsonschema:"함께 읽을 기억"`
 	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle (기획 · Orbit Code K15).
@@ -785,6 +809,8 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 // SaveOut is memory_save's result: Saved is always true (the call either writes or fails).
 type SaveOut struct {
 	Saved bool `json:"saved"`
+	// Skipped is set only for a contract 1 call that asked resolve skip: nothing was written (legacy.go).
+	Skipped bool `json:"skipped,omitempty"`
 	MemoryOut
 	// Near is one line of the close memories (id and title, at most memory.SimilarLimit) beside the save, so the
 	// caller may merge or fix them (1-6 b6dn). Empty when there are none.
@@ -842,8 +868,30 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 // replay draws again, as it is now, the memory an earlier call with the same key applied to, with the
 // links of this call (linking is idempotent, so the result never comes without them).
 func (h handlers) replay(r memory.SaveRequest, links []LinkIn) (SaveOut, error) {
+	// 처음 호출이 이미 이은 연결은 이미 이어져 있어 다시 걸어도 변경이 생기지 않는다(같은 키로 처음에 안 주던 연결을 더 주면 그것만
+	// 새 변경이다). 응답에는 처음 호출의 변경 id를 싣는다.
 	m, err := h.applyLinks(r.MemoryID, links, nil)
-	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m}}, err
+	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: h.changeOf(r)}}, err
+}
+
+// changeOf finds the ledger line of the write an idempotency key recorded: the nearest in time to the record, among the
+// lines that hold a version of its memory. Empty when none is near (a record of before the ledger kept every change).
+func (h handlers) changeOf(r memory.SaveRequest) string {
+	at := r.At
+	lines, err := h.s.Ledger(memory.LedgerFilter{FromMs: at - 10000, ToMs: at + 10000})
+	if err != nil {
+		return ""
+	}
+	best, bestGap := "", int64(1)<<62
+	for _, e := range lines {
+		if _, ok := e.Before.After[r.MemoryID]; !ok || e.RevertOf != "" {
+			continue
+		}
+		if gap := max(e.At-at, at-e.At); gap < bestGap {
+			best, bestGap = e.ID, gap
+		}
+	}
+	return best
 }
 
 // saveNow saves si, whose links are made in the save's own transaction (one change).
@@ -917,7 +965,7 @@ func (h handlers) checkClaim(kind, body string) error { return memory.CheckClaim
 type UpdateIn struct {
 	ID              string     `json:"id"`
 	ExpectedVersion int        `json:"expectedVersion,omitempty" jsonschema:"읽은 버전(다르면 거절. 주지 않으면 검사하지 않음)"`
-	Action          string     `json:"action,omitempty" jsonschema:"edit(기본)·remove(치움)·restore(version의 판을 새 판으로)·reviewed·pin·unpin"`
+	Action          string     `json:"action,omitempty" jsonschema:"edit(기본)·remove(치움)·restore(version의 판을 새 판으로)·reviewed·pin·unpin. link·unlink는 edit·remove와만"`
 	Version         int        `json:"version,omitempty" jsonschema:"restore할 판 번호(memory_get history)"`
 	Kind            *string    `json:"kind,omitempty"`
 	Title           *string    `json:"title,omitempty"`
@@ -962,6 +1010,12 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		return fail(err)
 	}
 	link, unlink := linkTos(in.Link), unlinkOfs(in.Unlink)
+	switch in.Action {
+	case actionRestore, actionReviewed, actionPin, actionUnpin: // 연결은 고침(edit·remove)과 같은 변경에만 싣는다
+		if len(link)+len(unlink) > 0 {
+			return fail(fmt.Errorf("%w: link·unlink는 edit·remove와만 함께 줍니다(%s에는 따로 부릅니다)", memory.ErrInvalid, in.Action))
+		}
+	}
 	if !in.edits() && (len(link) > 0 || len(unlink) > 0) { // 연결만 바꾸는 호출도 변경 하나다
 		if _, err := h.s.Get(in.ID); err != nil {
 			return fail(err)
@@ -980,7 +1034,6 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	if in.ExpectedVersion != 0 && before.ID != "" && before.Version != in.ExpectedVersion {
 		return fail(memory.ErrVersionConflict)
 	}
-	linked := false // 연결을 고침과 같은 변경에 실었는가
 	switch in.Action {
 	case "", actionEdit, actionRemove:
 		if in.Aliases != nil {
@@ -990,7 +1043,6 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		u := memory.UpdateInput{ID: in.ID, ExpectedVersion: in.ExpectedVersion, Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Tools: in.Tools, Aliases: in.Aliases, Reason: in.Reason, Action: in.Action,
 			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink}
-		linked = true
 		if in.Body != nil || in.Kind != nil { // 고친 뒤의 종류·본문으로 본다
 			if cur, gerr := h.s.Get(in.ID); gerr == nil {
 				kind, body := cur.Kind, cur.Body
@@ -1039,18 +1091,13 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			warns = append(warns, i18n.T("memory.update.restore_unpinned", in.ID, in.Version, vr.PinReason))
 		}
 	case actionReviewed:
-		m, err = h.s.Reviewed(in.ID, who)
+		m, change, err = h.s.ReviewedWith(in.ID, who)
 	case actionPin:
-		m, err = h.s.Pin(in.ID, who)
+		m, change, err = h.s.SetPin(in.ID, true, who)
 	case actionUnpin:
-		m, err = h.s.Unpin(in.ID, who)
+		m, change, err = h.s.SetPin(in.ID, false, who)
 	default:
 		err = fmt.Errorf("%w: action은 edit·remove·restore·reviewed·pin·unpin입니다", memory.ErrInvalid)
-	}
-	if err == nil && !linked && (len(link) > 0 || len(unlink) > 0) { // 고침이 아닌 동작(pin 등)의 연결은 변경이 따로다
-		if _, err = h.s.Relink(in.ID, link, unlink, who); err == nil {
-			m, err = h.s.Get(in.ID)
-		}
 	}
 	if err != nil {
 		return fail(err)

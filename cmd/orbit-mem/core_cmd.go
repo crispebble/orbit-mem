@@ -19,6 +19,7 @@ func cmdCore(a *app, args []string) error {
 	suggest := fs.Bool("suggest", false, i18n.T("flag.core.suggest"))
 	scope := fs.String("scope", "", i18n.T("flag.core.scope"))
 	pin := fs.String("pin", "", i18n.T("flag.core.pin"))
+	quote := fs.String("quote", "", i18n.T("flag.core.quote")) // 옛 인자: 받기만 하고 무시한다
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -32,6 +33,9 @@ func cmdCore(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if *quote != "" {
+		fmt.Fprintln(a.stderr, i18n.T("cli.core.quote_ignored"))
+	}
 	if *pin != "" {
 		return corePin(a, s, *pin, *asJSON)
 	}

@@ -62,6 +62,8 @@
 
 공통 칸 `trust`는 글 하나(`owner`·`agent`·`untrusted`·`system`)다. `call`의 저장이 남기는 출처 등급을 이번 호출만 그 값까지 낮춘다(`call-memory_save-trust-lowered`). 통로의 상한(host call은 `agent`)보다 올리지는 못한다. 다른 꼴(객체·숫자·배열)이나 모르는 값은 어느 op에서든 사용법 오류(종료 `2`)다(`usage-bad-trust`).
 
+`version`의 결과에는 `contract`(이 호출이 말한 판)와 `contracts`(이 실행 파일이 받는 판의 목록, 지금 `[1, 2]`)가 있다.
+
 ## 종료 코드와 오류 꼴
 
 | 종료 코드 | 뜻 |

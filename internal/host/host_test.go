@@ -804,7 +804,7 @@ func TestVersion_정상_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"binary":"` + version.Version + `","contract":1,"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
+	want := `{"binary":"` + version.Version + `","contract":1,"contracts":[1,2],"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
 	if mustJSON(out) != want {
 		t.Fatalf("version = %s\nwant %s", mustJSON(out), want)
 	}

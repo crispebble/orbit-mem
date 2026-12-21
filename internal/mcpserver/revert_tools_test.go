@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -192,5 +193,118 @@ func TestCallV1_옛_인자를_무시하고_경고한다(t *testing.T) {
 	}
 	if _, err := tools.CallV1("memory_update", []byte(`{"id":"`+id+`","action":"supersede","supersededBy":"m-x"}`), "host-x", "s-1"); err == nil {
 		t.Fatal("옛 supersede를 받았다")
+	}
+}
+
+// 검토 H-2: memory_update의 모든 갈래(pin·unpin·reviewed·restore·remove)가 변경 id를 돌려주고, 그 id로 되돌린다.
+func TestTool_모든_update_갈래의_응답에_변경_id가_있다(t *testing.T) {
+	cs, _ := connect(t)
+	a := saveMCP(t, cs, with(ruleArgs("답은 존댓말", "존댓말"), "appliesTo", "user"))
+	for _, act := range []string{"pin", "unpin", "reviewed", "remove"} {
+		var u MemoryOut
+		args := map[string]any{"id": a.Memory.ID, "action": act}
+		if act == "reviewed" {
+			call(t, cs, "memory_update", map[string]any{"id": a.Memory.ID, "action": "restore", "version": 1}, &u) // 치운 적 없어도 새 판
+			if u.ChangeID == "" {
+				t.Fatalf("restore 응답에 변경 id가 없다")
+			}
+		}
+		if res := call(t, cs, "memory_update", args, &u); res.IsError || u.ChangeID == "" {
+			t.Fatalf("%s: %s %+v", act, text(res), u)
+		}
+	}
+}
+
+// 검토 M-2: pin·unpin·reviewed·restore와 link·unlink를 함께 주면 도구 오류다(edit·remove만 연결을 같은 변경에 싣는다).
+func TestTool_pin_같은_갈래와_연결을_함께_주면_거절한다(t *testing.T) {
+	cs, _ := connect(t)
+	a := saveMCP(t, cs, ruleArgs("답은 존댓말", "존댓말"))
+	b := saveMCP(t, cs, with(deployArgs("배포는 화요일", "배포는 화요일"), "kind", "fact"))
+	for _, act := range []string{"pin", "unpin", "reviewed", "restore"} {
+		args := map[string]any{"id": a.Memory.ID, "action": act, "version": 1, "link": []map[string]any{{"id": b.Memory.ID}}}
+		if res := call(t, cs, "memory_update", args, nil); !res.IsError || !strings.Contains(text(res), "link") {
+			t.Errorf("%s+link를 받았다: %s", act, text(res))
+		}
+	}
+}
+
+// 검토 H-2: memory_get history의 각 판에 그 판을 만든 변경 id가 있다.
+func TestTool_get_history에_판마다_변경_id가_있다(t *testing.T) {
+	cs, _ := connect(t)
+	a := saveMCP(t, cs, ruleArgs("답은 존댓말", "존댓말"))
+	var u MemoryOut
+	call(t, cs, "memory_update", map[string]any{"id": a.Memory.ID, "body": "반말"}, &u)
+	var got GetOut
+	call(t, cs, "memory_get", map[string]any{"ids": []string{a.Memory.ID}, "history": true}, &got)
+	h := got.History[a.Memory.ID]
+	if len(h) != 2 || h[0].ChangeID != a.ChangeID || h[1].ChangeID != u.ChangeID {
+		t.Fatalf("history %+v, want %s %s", h, a.ChangeID, u.ChangeID)
+	}
+}
+
+// 검토 L-4: 같은 idempotencyKey의 재시도는 처음 호출의 변경 id를 싣고 원장에 줄을 더하지 않는다.
+func TestTool_같은_키_재시도는_처음의_변경_id를_싣고_줄을_더하지_않는다(t *testing.T) {
+	cs, s := connect(t)
+	peer := saveMCP(t, cs, with(deployArgs("릴리스 노트는 Atlas", "노트"), "kind", "fact"))
+	args := with(ruleArgs("답은 존댓말", "존댓말"), "idempotencyKey", "k-1", "links", []map[string]any{{"id": peer.Memory.ID}})
+	first := saveMCP(t, cs, args)
+	n, _ := s.Ledger(memory.LedgerFilter{})
+	again := saveMCP(t, cs, args)
+	m, _ := s.Ledger(memory.LedgerFilter{})
+	if first.ChangeID == "" || again.ChangeID != first.ChangeID || len(m) != len(n) {
+		t.Fatalf("first %q again %q 줄 %d→%d", first.ChangeID, again.ChangeID, len(n), len(m))
+	}
+}
+
+// 검토 M-1: states 설명은 2판 이름이다.
+func TestSchema_states_설명은_2판_이름이다(t *testing.T) {
+	cs, _ := connect(t)
+	res, _ := cs.ListTools(context.Background(), nil)
+	for _, tl := range res.Tools {
+		if tl.Name != "memory_find" {
+			continue
+		}
+		b, _ := json.Marshal(tl.InputSchema)
+		for _, want := range []string{"current", "superseded", "removed"} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("states 설명에 %s가 없다", want)
+			}
+		}
+		if strings.Contains(string(b), "candidate·confirmed·stale(기본") {
+			t.Error("옛 states 설명이 남았다")
+		}
+	}
+}
+
+// 검토 M-3: v1 resolve — supersede:<id>는 supersedes로, skip은 아무것도 쓰지 않고, update:<id>는 그 기억의 edit로 옮긴다.
+func TestCallV1_resolve를_0_22_뜻대로_옮긴다(t *testing.T) {
+	_, s := connect(t)
+	tools := NewTools(s, Options{Project: appScope, ProjectLabel: "github.com/me/app", Actor: memory.ActorAI})
+	old, err := tools.Save(SaveIn{Kind: "fact", Title: "배포는 화요일", Source: SourceIn{Kind: "session", Ref: "t:1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(in map[string]any) SaveOut {
+		t.Helper()
+		b, _ := json.Marshal(in)
+		out, err := tools.CallV1("memory_save", b, "h", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(SaveOut)
+	}
+	n0, _ := s.Ledger(memory.LedgerFilter{})
+	sk := do(map[string]any{"kind": "fact", "title": "새 것", "source": map[string]any{"kind": "session", "ref": "t:1"}, "resolve": "skip"})
+	n1, _ := s.Ledger(memory.LedgerFilter{})
+	if !sk.Skipped || sk.Saved || len(n1) != len(n0) || !strings.Contains(strings.Join(sk.Warnings, ""), "skip") {
+		t.Fatalf("skip: %+v 줄 %d→%d", sk, len(n0), len(n1))
+	}
+	up := do(map[string]any{"kind": "fact", "title": "배포는 수요일", "body": "수요일", "source": map[string]any{"kind": "session", "ref": "t:1"}, "resolve": "update:" + old.Memory.ID})
+	if !up.Saved || up.Memory.ID != old.Memory.ID || up.Memory.Title != "배포는 수요일" || up.ChangeID == "" {
+		t.Fatalf("update: %+v", up)
+	}
+	sup := do(map[string]any{"kind": "fact", "title": "배포는 목요일", "source": map[string]any{"kind": "session", "ref": "t:1"}, "resolve": "supersede:" + old.Memory.ID})
+	if !slices.Contains(sup.Superseded, old.Memory.ID) {
+		t.Fatalf("supersede가 supersedes로 옮겨지지 않았다: %+v", sup)
 	}
 }
