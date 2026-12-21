@@ -11,7 +11,10 @@ import (
 
 func TestSessionStart_전문_꼴은_그대로다(t *testing.T) {
 	s := store(t)
-	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
+	m := save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
+	if _, err := s.Pin(m.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
 	if SessionStart(s, rulesCfg(), here) != SessionStartInjectionWith(s, rulesCfg(), here, Options{}).Text {
 		t.Fatal("the full form changed")
 	}
@@ -22,9 +25,9 @@ func TestSessionStart_전문_꼴은_그대로다(t *testing.T) {
 
 func TestSessionStart_같은_주제는_최신_규칙만_넣는다(t *testing.T) {
 	s := store(t)
-	old, _ := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 영어로", Topic: "보고 언어", Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 영어로"}})
+	old := pinned(t, s, memory.SaveInput{Title: "보고는 영어로", Topic: "보고 언어"})
 	s.Now = func() time.Time { return time.Date(2026, 10, 28, 9, 0, 0, 0, time.Local) }
-	cur, _ := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 한국어로", Topic: "보고 언어", Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 한국어로"}})
+	cur, _ := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 한국어로", Topic: "보고 언어", Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 한국어로"}}) // 대체한 기억이 pin을 잇는다
 	if got := SessionStartInjection(s, rulesCfg(), here).Text; strings.Contains(got, old.ID) || !strings.Contains(got, cur.ID) {
 		t.Fatalf("%s", got)
 	}
@@ -32,7 +35,10 @@ func TestSessionStart_같은_주제는_최신_규칙만_넣는다(t *testing.T) 
 
 func TestBundle_호스트마다_묶음을_따로_남긴다(t *testing.T) {
 	s := store(t)
-	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
+	m := save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
+	if _, err := s.Pin(m.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
 	a := SessionBundleWith(s, rulesCfg(), here, "orbit-code", "s1", nil)
 	b := SessionBundleWith(s, rulesCfg(), here, "orbit-code", "s1", nil)
 	if a.Text != b.Text || !strings.Contains(a.Text, "반말을 쓰지 않는다") {
@@ -40,8 +46,8 @@ func TestBundle_호스트마다_묶음을_따로_남긴다(t *testing.T) {
 	}
 }
 
-// rulesCfg is the old key inject=rules (recall=on_demand): the one mode whose session start still fills in
-// confirmed rules, in full (S3-R6, 진행 결정 D1·D3).
+// rulesCfg is the old key inject=rules (recall=on_demand): the mode with no request recall, whose session start
+// carries the core only (명세 · orbit-mem 2판 6절).
 func rulesCfg() config.Config {
 	cfg := config.Default()
 	cfg.Inject = config.InjectRules

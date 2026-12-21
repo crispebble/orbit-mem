@@ -84,6 +84,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	vw, _ := s.Viewer()
 	given := s.SessionMarks(host, session, memory.MarkTool)
 	told := s.SessionMarks(host, session, markToolMore)
+	asked := s.SessionMarks(host, session, memory.MarkShown) // 요청 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33)
 	pl := at(cfg, scope)
 	type hit struct {
 		m     memory.Memory
@@ -104,7 +105,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		return scores
 	}
 	for _, m := range active {
-		if len(m.Tools) == 0 || given[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
+		if len(m.Tools) == 0 || given[m.ID] || asked[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
 			continue
 		}
 		exact, ok := m.TriggeredByInput(tool, input)
@@ -132,7 +133,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		rankScores = inputScores()
 	}
 	key := func(h hit) rankKey {
-		return rankKey{score: rankScores[h.m.ID], confirmed: h.m.State == memory.StateCurrent, reviewDue: h.due, rule: confirmedRule(h.m)}
+		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: confirmedRule(h.m)}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]

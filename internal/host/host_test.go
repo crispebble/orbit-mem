@@ -206,8 +206,8 @@ func TestContext_main은_SessionBundle과_같고_시작을_기록한다(t *testi
 	if got.Text != want.Text || !slices.Equal(got.MemoryIDs, want.MemoryIDs) || got.Text == "" {
 		t.Fatalf("context = %+v\nwant %+v", got, want)
 	}
-	// 핵심 밖 결정은 「최근 결정」 제목 줄로만 든다(1-6 b6r).
-	if !slices.Contains(got.MemoryIDs, rule.ID) || !slices.Contains(got.MemoryIDs, dec.ID) || !strings.Contains(got.Text, dec.Title+"("+dec.ID+")") || got.Skipped != "" {
+	// 핵심 밖 결정은 세션 시작에 들지 않는다(「최근 결정」 줄은 2판이 걷어냈다).
+	if !slices.Contains(got.MemoryIDs, rule.ID) || slices.Contains(got.MemoryIDs, dec.ID) || strings.Contains(got.Text, dec.ID) || got.Skipped != "" {
 		t.Fatalf("context = %+v", got)
 	}
 	if got.Budget.Chars != want.Chars || got.Budget.Limit != inject.MaxSessionStartRunes {

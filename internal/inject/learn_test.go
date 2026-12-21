@@ -131,7 +131,7 @@ func TestSessionBundle_지난_정리_결과_줄은_끝난_뒤_처음_시작하�
 	before := SessionBundleWith(s, cfg, here, "claude", "S0", nil).Text
 	finishedRun(t, s, `{"correction":2,"judgment":3,"merge":1,"stale":4,"rejected":9}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	want := "지난 정리: 교정 2 · 따름 0 · 어김 0 · 합침 1 · 낡음 4 — 되돌리려면 감사 목록"
+	want := "지난 정리: 교정 2 · 따름 0 · 어김 0 · 합침 1 · 낡음 4"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
 	}
@@ -241,7 +241,7 @@ func TestSessionBundle_끝내지_않은_정리가_바꾼_것은_끝내지_않았
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"merge":2,"stale":3,"rejected":1}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	want := "지난 정리(끝내지 않고 멈춤): 교정 0 · 따름 0 · 어김 0 · 합침 2 · 낡음 3 — 되돌리려면 감사 목록(proposals status=audit)"
+	want := "지난 정리(끝내지 않고 멈춤): 교정 0 · 따름 0 · 어김 0 · 합침 2 · 낡음 3"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
 	}
@@ -256,7 +256,7 @@ func TestSessionBundle_적용된_것_없이_끝내지_않은_정리는_멈췄다
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"rejected":4}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "감사 목록(proposals status=audit)") {
+	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "「바뀐 것」 줄의 변경 id로 되돌린다") || strings.Contains(got, "감사 목록") {
 		t.Fatalf("멈췄다는 줄이 없다:\n%s", got)
 	}
 	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "멈췄다") {

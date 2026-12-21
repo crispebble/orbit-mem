@@ -385,6 +385,12 @@ func (c *call) recall() (any, *Error) {
 	if wantInstruction {
 		reserve = utf8.RuneCountInString(inject.CleanupInstruction(strings.Repeat("A", ticketRunes))) + 1 // 회상 글과 줄 사이 줄바꿈
 	}
+	// 갈무리 줄(명세 12절)도 회상 몫에서 그 줄만큼 빼서 훅 한도를 늘리지 않는다. 한 요청이 정리 지시와 갈무리 줄을 함께 받을
+	// 수도 있어 둘의 몫을 더한다.
+	nudge := c.nudgeLine()
+	if nudge != "" {
+		reserve += inject.NudgeReserve()
+	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
 	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve})
 	if wantInstruction && !c.late() {
@@ -392,10 +398,26 @@ func (c *call) recall() (any, *Error) {
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
 		}
 	}
+	inj = inj.WithNudge(nudge)
 	c.shown(memory.EventInjectPrompt, inj)
 	c.activity(memory.ActivityPrompt, words)
 	c.hear()
 	return recallOf(inj, limit), nil
+}
+
+// nudgeLine is the 갈무리 line this request carries, "" when it is not one of the session's interval (inject.NudgeLine).
+// It is for a main session's request (not a subagent's) of a session that has an activity row (its start was seen):
+// that row's request count, read before this request is added to it, tells which request this is. With the recall
+// off nothing is put in, so no line either. Every failure is "no line".
+func (c *call) nudgeLine() string {
+	if c.cfg.RecallMode() == config.RecallOff || c.req.Agent != "" || c.req.Session == "" || c.late() {
+		return ""
+	}
+	n, found, err := c.store.SessionPromptCount(c.req.Host, c.req.Session)
+	if err != nil || !found {
+		return ""
+	}
+	return inject.NudgeLine(c.store.NudgeInterval(), n)
 }
 
 // cleanupInstructionWanted says whether this request is the one to carry the cleanup instruction (계획 D4·D5b, 명세

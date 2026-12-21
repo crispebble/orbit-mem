@@ -6,7 +6,6 @@ package inject
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -158,86 +157,6 @@ func autoReplaceIn(t *testing.T, s *memory.Store, scope, topic string) (old, nw 
 		t.Fatal(err)
 	}
 	return old, nw
-}
-
-func TestSessionStart_자동_대체_알림은_한_번만_나온다(t *testing.T) {
-	s := store(t)
-	old, nw := verifiedReplace(t, s, "빌드 명령")
-	cfg := autoModeOff()
-	want := "사용자 말 사실 1건을 검증된 사실로 바꿨다: 「" + old.Title + "」 → 「" + nw.Title + "」"
-	first := SessionBundleWith(s, cfg, here, "claude", "A", nil)
-	if !strings.Contains(first.Text, want) {
-		t.Fatalf("알림이 없습니다 (%q):\n%s", want, first.Text)
-	}
-	// 같은 세션을 이어받으면 같은 글이고, 다른 새 세션에는 다시 나오지 않는다.
-	if resumed := SessionBundleWith(s, cfg, here, "claude", "A", nil); resumed.Text != first.Text {
-		t.Fatalf("이어받은 묶음이 달라졌습니다:\n%s", resumed.Text)
-	}
-	if next := SessionBundleWith(s, cfg, here, "claude", "B", nil); strings.Contains(next.Text, "검증된 사실로 바꿨다") {
-		t.Fatalf("알린 뒤 다시 나왔습니다:\n%s", next.Text)
-	}
-	// 새로 자동 대체되면 그것만 나온다.
-	later(s, time.Minute)
-	old2, nw2 := verifiedReplace(t, s, "시험 명령")
-	third := SessionBundleWith(s, cfg, here, "claude", "C", nil)
-	if !strings.Contains(third.Text, "「"+old2.Title+"」 → 「"+nw2.Title+"」") || strings.Contains(third.Text, old.Title) {
-		t.Fatalf("새 대체만 나와야 합니다:\n%s", third.Text)
-	}
-}
-
-func TestSessionStart_자동_대체_알림은_요청과_도구_경로에서_표시를_쓰지_않는다(t *testing.T) {
-	s := store(t)
-	verifiedReplace(t, s, "빌드 명령")
-	cfg := autoModeOff()
-	// 묶음이 없는 세션의 요청 회상은 세션 시작이 넣을 것을 가늠하려 세션 시작 글을 만들지만 알림 표시는 쓰지 않는다.
-	PromptInjectionFor(s, cfg, here, "빌드 명령을 알려 줘", "claude", "", Options{})
-	SessionStart(s, cfg, here)
-	SessionStartInjection(s, cfg, here)
-	ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
-	if at := s.AutoNoticeAt(here); at != 0 {
-		t.Fatalf("세션 시작 밖에서 표시를 썼습니다: %d", at)
-	}
-	if first := SessionBundleWith(s, cfg, here, "claude", "A", nil); !strings.Contains(first.Text, "검증된 사실로 바꿨다") {
-		t.Fatalf("세션 시작에는 나와야 합니다:\n%s", first.Text)
-	}
-	if s.AutoNoticeAt(here) == 0 {
-		t.Fatal("세션 시작이 표시를 쓰지 않았습니다")
-	}
-}
-
-func TestSessionStart_넘어간_어긋남_개수_줄은_0건이면_없다(t *testing.T) {
-	const countMark = "묻지 않고 넘어간 어긋남"
-	s := store(t)
-	on := config.Default()
-	on.AutoMode = true
-	if text := SessionBundleWith(s, on, here, "claude", "A", nil).Text; strings.Contains(text, countMark) {
-		t.Fatalf("0건인데 줄이 있습니다:\n%s", text)
-	}
-	conflictPair(t, s)
-	if text := SessionBundleWith(s, on, here, "claude", "B", nil).Text; !strings.Contains(text, countMark+" 1건") {
-		t.Fatalf("1건 줄이 없습니다:\n%s", text)
-	}
-	// 자동 모드가 꺼져 있으면 어긋남은 작업에 걸릴 때 묻는다: 개수 줄은 없다.
-	if text := SessionBundleWith(s, autoModeOff(), here, "claude", "C", nil).Text; strings.Contains(text, countMark) {
-		t.Fatalf("끔인데 줄이 있습니다:\n%s", text)
-	}
-}
-
-// 자동 대체가 한 건도 없으면 세션 시작에 자동 대체 알림 줄이 없다: 어긋남만 있어도(끔·켬 모두) 「바꿨다」고 알리지 않는다.
-func TestSessionStart_자동_대체_알림_줄은_0건이면_없다(t *testing.T) {
-	const replaceMark = "검증된 사실로 바꿨다"
-	s := store(t)
-	on := config.Default()
-	on.AutoMode = true
-	if text := SessionBundleWith(s, on, here, "claude", "A", nil).Text; strings.Contains(text, replaceMark) {
-		t.Fatalf("0건인데 줄이 있습니다:\n%s", text)
-	}
-	conflictPair(t, s)
-	for i, cfg := range []config.Config{on, autoModeOff()} {
-		if text := SessionBundleWith(s, cfg, here, "claude", "B"+string(rune('0'+i)), nil).Text; strings.Contains(text, replaceMark) {
-			t.Fatalf("어긋남만 있는데 대체 줄이 있습니다(자동 모드 %v):\n%s", cfg.AutoMode, text)
-		}
-	}
 }
 
 // autoModeOff is the default configuration with the auto mode off. The auto mode is on by default (요구 A-1);
