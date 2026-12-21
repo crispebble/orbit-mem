@@ -725,3 +725,32 @@ func TestSchema8_함께_열어도_이전_전_사본은_모두_스키마7이고_�
 		}
 	}
 }
+
+// 「AI 추론」 표시는 사람이 보는 출처 표시라 낱말 신호가 아니다: 비슷함 점수와 찾기 색인 글에 들어가지 않는다.
+func TestSchema8_InferredTag는_비슷함_점수와_찾기_색인에_들어가지_않는다(t *testing.T) {
+	plain := memoryTokens("배포 창은 화요일", "배포", []string{"운영"}, "화요일 오전에만 배포한다")
+	marked := memoryTokens("배포 창은 화요일", "배포", []string{"운영", InferredTag}, "화요일 오전에만 배포한다")
+	if !slices.Equal(plain.list, marked.list) {
+		t.Fatalf("비슷함 낱말 %v vs %v", plain.list, marked.list)
+	}
+	other := memoryTokens("캐시는 5분", "캐시", []string{InferredTag}, "")
+	alone := memoryTokens("캐시는 5분", "캐시", nil, "")
+	if similarity(marked, other) != similarity(plain, alone) {
+		t.Fatalf("표시 태그만 같은 두 기억의 비슷함 %v, 표시 없이 %v", similarity(marked, other), similarity(plain, alone))
+	}
+	a1, b1, c1 := indexFields("배포 창", "배포", `["운영"]`, `[]`, "본문")
+	a2, b2, c2 := indexFields("배포 창", "배포", `["운영","`+InferredTag+`"]`, `[]`, "본문")
+	if a1 != a2 || b1 != b2 || c1 != c2 {
+		t.Fatalf("색인 글 %q vs %q", b1, b2)
+	}
+	s := supStore(t)
+	in := aiLearns(KindLesson, "롤백은 이전 태그로", "rollback")
+	in.Tags = []string{InferredTag}
+	m, _ := mustSave(t, s, in)
+	if got, err := s.Find(FindInput{Query: "추론"}); err != nil || slices.ContainsFunc(got, func(x Memory) bool { return x.ID == m.ID }) {
+		t.Fatalf("표시 태그 낱말로 찾혔다 %v %v", got, err)
+	}
+	if got, err := s.Find(FindInput{Tags: []string{InferredTag}}); err != nil || !slices.ContainsFunc(got, func(x Memory) bool { return x.ID == m.ID }) {
+		t.Fatalf("표시 태그로 거르지 못한다 %v %v", got, err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -84,6 +85,17 @@ func noIndexTable(err error) bool {
 	return strings.Contains(msg, "no such table: memory_index") || strings.Contains(msg, "no such table: memory_fts")
 }
 
+// wordTags are the tags that are words of a memory: InferredTag is a mark of where the memory came from (the
+// schema 8 migration put it on the former candidates) for a person to see and filter by, not a word of what the
+// memory says, so the find index and the similarity score leave it out. Otherwise every former candidate would look
+// alike by that tag alone.
+func wordTags(tags []string) []string {
+	if !slices.Contains(tags, InferredTag) {
+		return tags
+	}
+	return slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return t == InferredTag })
+}
+
 // indexFields are the three FTS texts of a memory. The aliases (a JSON array, as the column holds them) go into
 // the second text with the topic and tags, so a word only an alias has finds the memory at the weight of a tag.
 func indexFields(title, topic, tags, aliases, body string) (string, string, string) {
@@ -91,7 +103,7 @@ func indexFields(title, topic, tags, aliases, body string) (string, string, stri
 	if json.Unmarshal([]byte(tags), &ts) != nil {
 		ts = []string{tags}
 	}
-	ts = append([]string{topic}, ts...)
+	ts = append([]string{topic}, wordTags(ts)...)
 	// 별칭 칸의 글이 JSON 배열이 아니면 별칭이 없는 것이다(태그처럼 통째로 색인하지 않는다).
 	ts = append(ts, parseAliases(aliases)...)
 	return indexText(title), indexText(strings.Join(ts, " ")), indexText(body)

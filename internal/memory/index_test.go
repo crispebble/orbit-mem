@@ -44,7 +44,7 @@ func wantIndexed(t *testing.T, s *Store, id string) {
 	t.Helper()
 	m := mustGet(t, s, id)
 	r := indexOf(t, s, id)
-	keys := indexText(strings.Join(append([]string{m.Topic}, m.Tags...), " "))
+	keys := indexText(strings.Join(append([]string{m.Topic}, wordTags(m.Tags)...), " ")) // 「AI 추론」 표시는 색인하지 않는다
 	if !r.has || r.indexedAt != r.updatedAt || r.indexedAt != strconv.FormatInt(m.UpdatedAt, 10) || r.fts == "" {
 		t.Fatalf("%s not indexed: %+v (updated_at %d)", id, r, m.UpdatedAt)
 	}
