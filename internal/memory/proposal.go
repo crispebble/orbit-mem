@@ -411,7 +411,7 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 			return res, err
 		}
 		if p.Kind != ProposalRevert { // 되돌리기는 제 줄을 이미 남겼다
-			if res.LedgerID, err = s.recordLedger(p, before, res); err != nil {
+			if res.LedgerID, err = s.recordLedger(p, before, res, in.Who); err != nil {
 				return res, i18n.Errorf("memory.err.ledger_write", err)
 			}
 		}
@@ -642,7 +642,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if given(in.Title) || given(in.Body) {
 			return i18n.Errorf("memory.err.link_no_edit", ErrInvalid)
 		}
-		l, created, err := s.Link(LinkInput{From: p.MemoryIDs[0], To: p.MemoryIDs[1], Note: p.Payload.Note, Origin: LinkOriginRetro, OriginRef: p.ID})
+		l, created, err := s.Link(LinkInput{From: p.MemoryIDs[0], To: p.MemoryIDs[1], Note: p.Payload.Note, Origin: LinkOriginRetro, OriginRef: p.ID, Who: w})
 		if err != nil {
 			return err
 		}

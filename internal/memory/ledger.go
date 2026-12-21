@@ -386,9 +386,9 @@ func fileBefore(path string) *FileBefore {
 	return f
 }
 
-// recordLedger writes the line for an approved proposal.
-func (s *Store) recordLedger(p Proposal, before LedgerBefore, res DecideResult) (string, error) {
-	return s.recordLedgerTx(s.db, p, before, res)
+// recordLedger writes the line for an approved proposal applied by w.
+func (s *Store) recordLedger(p Proposal, before LedgerBefore, res DecideResult, w Who) (string, error) {
+	return s.recordLedgerTx(s.db, p, before, res, w)
 }
 
 // dbtx is a database or a transaction.
@@ -397,8 +397,10 @@ type dbtx interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
-// recordLedgerTx writes the ledger line within q (a transaction, so a change and its line land together).
-func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res DecideResult) (string, error) {
+// recordLedgerTx writes the ledger line within q (a transaction, so a change and its line land together). The
+// line's actor is the proposal's (who made the change), else w's; its channel, session and host are those of w,
+// who applied it (명세 · orbit-mem 2판 10절 「누가·세션·호스트·연결」).
+func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res DecideResult, w Who) (string, error) {
 	e := LedgerEntry{ID: NewID("l-"), At: s.nowMs(), ProposalID: p.ID, ProposalKind: p.Kind, TargetKind: TargetMemory, Verdict: VerdictPending}
 	e.Day = Day(time.UnixMilli(e.At))
 	var change strings.Builder
@@ -478,7 +480,10 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 		e.RevertOf = p.Payload.LedgerID
 	}
 	e.Before = before
-	e.Actor = p.Payload.Actor
+	e.Actor, e.Channel, e.Session, e.Host = p.Payload.Actor, w.channel(), strings.TrimSpace(w.Session), strings.TrimSpace(w.Host)
+	if e.Actor == "" {
+		e.Actor = w.actor()
+	}
 	if err := insertLedgerTx(q, e); err != nil {
 		return "", err
 	}

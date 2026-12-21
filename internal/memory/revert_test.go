@@ -644,3 +644,101 @@ func TestLearnReport_적용하다_실패한_항목만_되돌리고_나머지는_
 		t.Fatalf("되돌린 항목의 기억이 줄에 남았다: %v", e.Targets)
 	}
 }
+
+// AC-17: 연결 잇기·떼기도 기억 변경이라 원장 한 줄이고, 그 줄을 되돌리면 연결이 떨어지거나 다시 붙는다.
+func TestLedger_연결_잇기와_떼기도_원장_한_줄이고_되돌린다(t *testing.T) {
+	s := supStore(t)
+	a, _ := mustSave(t, s, aiLearns(KindFact, "배포는 화요일", "배포"))
+	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	n := ledgerLines(t, s)
+	l, made, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-7")})
+	if err != nil || !made || ledgerLines(t, s) != n+1 {
+		t.Fatalf("잇기 %v %v, 줄 %d", made, err, ledgerLines(t, s)-n)
+	}
+	var linkLine string
+	_ = s.DB().QueryRow(`SELECT id FROM ledger ORDER BY rowid DESC LIMIT 1`).Scan(&linkLine)
+	e := mustLine(t, s, linkLine)
+	if e.ProposalKind != ChangeLink || e.Session != "s-7" || !slices.Equal(e.Before.Links, []string{l.ID}) {
+		t.Fatalf("잇기 줄 %+v", e)
+	}
+	if _, made, _ := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-7")}); made || ledgerLines(t, s) != n+1 {
+		t.Fatal("이미 이어진 쌍이 줄을 남겼다")
+	}
+	mustRevert(t, s, linkLine, aiIn("s-7"))
+	if len(mustGet(t, s, a.ID).Links) != 0 {
+		t.Fatal("잇기 되돌림 뒤에도 연결이 남았다")
+	}
+	l, _, _ = s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-7")})
+	n = ledgerLines(t, s)
+	if removed, err := s.Unlink(a.ID, b.ID, LinkOriginAI, "관련 없음", aiIn("s-7")); err != nil || !removed || ledgerLines(t, s) != n+1 {
+		t.Fatalf("떼기 %v %v", removed, err)
+	}
+	var unlinkLine string
+	_ = s.DB().QueryRow(`SELECT id FROM ledger ORDER BY rowid DESC LIMIT 1`).Scan(&unlinkLine)
+	if e := mustLine(t, s, unlinkLine); e.ProposalKind != ChangeUnlink || !slices.Equal(e.Before.LinksGone, []string{l.ID}) {
+		t.Fatalf("떼기 줄 %+v", e)
+	}
+	mustRevert(t, s, unlinkLine, aiIn("s-7"))
+	if got := mustGet(t, s, a.ID).Links; len(got) != 1 || got[0].ID != l.ID {
+		t.Fatalf("떼기 되돌림 뒤 연결 %+v", got)
+	}
+}
+
+// 옛 제안 승인 경로의 줄도 승인한 쪽의 통로·세션·호스트를 남긴다(계획 T3 「T2b에서 넘어온 것」).
+func TestLedger_제안_승인_줄도_승인한_쪽의_통로와_세션을_남긴다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindLesson, "모호한 교훈", "교훈"))
+	p, err := s.Propose(ProposalInput{Kind: ProposalEdit, Title: "문구 고치기", MemoryIDs: []string{m.ID}, Payload: Payload{Title: "분명한 교훈"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve", Who: aiIn("s-3")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := mustLine(t, s, res.LedgerID)
+	if e.Channel != ChannelConversation || e.Session != "s-3" || e.Host != "claude-code" || e.Actor != ActorAI {
+		t.Fatalf("제안 승인 줄 %+v", e)
+	}
+}
+
+// AC-15의 「대상 기억」은 그 변경이 쓴 기억이다: 연결 줄은 두 끝 기억을 쓰지 않으니, 끝 기억이 뒤에 고쳐졌어도 연결은 되돌린다.
+func TestRevert_연결_줄은_끝_기억이_뒤에_고쳐져도_되돌린다(t *testing.T) {
+	s := supStore(t)
+	a, _ := mustSave(t, s, aiLearns(KindFact, "배포는 화요일", "배포"))
+	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	if _, _, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-8")}); err != nil {
+		t.Fatal(err)
+	}
+	var linkLine string
+	_ = s.DB().QueryRow(`SELECT id FROM ledger ORDER BY rowid DESC LIMIT 1`).Scan(&linkLine)
+	body := "배포는 화요일 오전"
+	if _, err := s.Update(UpdateInput{ID: a.ID, Body: &body, Who: aiIn("s-8")}); err != nil {
+		t.Fatal(err)
+	}
+	mustRevert(t, s, linkLine, aiIn("s-8"))
+	if got := mustGet(t, s, a.ID); len(got.Links) != 0 || got.Body != body {
+		t.Fatalf("연결 되돌림 뒤 links %v body %q", got.Links, got.Body)
+	}
+}
+
+// AC-14 경계: 세션 안에서 고침 둘 가운데 뒤의 것을 이미 되돌렸어도, 세션 되돌리기는 남은 고침을 되돌려 처음 본문으로 돌아간다.
+func TestRevertSession_세션_안에서_이미_되돌린_변경이_있어도_처음으로_돌아간다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+	first := m.Body
+	for _, b := range []string{"빌드 서버는 b2", "빌드 서버는 b3"} {
+		if _, err := s.Update(UpdateInput{ID: m.ID, Body: &b, Who: aiIn("s-9")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var last string
+	_ = s.DB().QueryRow(`SELECT id FROM ledger WHERE session='s-9' ORDER BY rowid DESC LIMIT 1`).Scan(&last)
+	mustRevert(t, s, last, aiIn("s-9"))
+	if _, err := s.RevertSession("s-9", Who{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, s, m.ID).Body; got != first {
+		t.Fatalf("세션 되돌림 뒤 본문 %q, 처음 %q", got, first)
+	}
+}

@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
@@ -68,6 +69,9 @@ type LinkInput struct {
 	Note      string
 	Origin    string
 	OriginRef string // AI면 세션, 회고면 제안 id
+	// Who is the writer: the link is one change with its own ledger line (ChangeLink) that keeps who made it, in
+	// which session and host. Empty is the person.
+	Who Who
 }
 
 func pair(x, y string) (string, string) {
@@ -85,7 +89,8 @@ func scanLink(row interface{ Scan(...any) error }) (Link, error) {
 	return l, err
 }
 
-// Link links two memories. A live link of the same pair is returned as is (created=false).
+// Link links two memories, as one change with its ledger line (ChangeLink, 명세 · orbit-mem 2판 AC-17): reverting
+// the line removes the link. A live link of the same pair is returned as is (created=false) and writes nothing.
 func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.Kind == "" {
 		in.Kind = LinkRelated
@@ -105,9 +110,14 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 		return Link{}, false, err
 	}
 	defer tx.Rollback()
+	cs := beginChange(tx)
+	defer cs.close(tx)
 	l, created, err := linkTx(tx, in, s.nowMs())
 	if err != nil || !created {
 		return l, created, err
+	}
+	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who); err != nil {
+		return Link{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Link{}, false, err
@@ -149,8 +159,9 @@ func linkTx(tx *sql.Tx, in LinkInput, now int64) (Link, bool, error) {
 	return l, true, nil
 }
 
-// Unlink removes the live link between two memories (keeping the row). No link is not an error.
-func (s *Store) Unlink(x, y, origin, reason string) (bool, error) {
+// Unlink removes the live link between two memories (keeping the row), by writer who, as one change with its
+// ledger line (ChangeUnlink): reverting the line brings the link back. No link is not an error and writes nothing.
+func (s *Store) Unlink(x, y, origin, reason string, who Who) (bool, error) {
 	a, b := pair(x, y)
 	var id string
 	err := s.db.QueryRow(`SELECT id FROM memory_links WHERE a=? AND b=? AND removed_at=0`, a, b).Scan(&id)
@@ -160,18 +171,36 @@ func (s *Store) Unlink(x, y, origin, reason string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.UnlinkID(id, origin, reason)
+	return s.unlinkID(id, origin, reason, who)
 }
 
-// UnlinkID removes a live link by id (keeping the row). An already removed or unknown link is not an error.
-func (s *Store) UnlinkID(id, origin, reason string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=? AND removed_at=0`,
-		s.nowMs(), origin, ClipRunes(MaskSecrets(reason), 300), id)
-	if err != nil {
+// UnlinkID removes a live link by id (keeping the row), by the person, as Unlink does. An already removed or
+// unknown link is not an error.
+func (s *Store) UnlinkID(id, origin, reason string) (bool, error) { return s.unlinkID(id, origin, reason, Who{}) }
+
+func (s *Store) unlinkID(id, origin, reason string, who Who) (bool, error) {
+	removed := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		var a, b string
+		if err := tx.QueryRow(`SELECT a, b FROM memory_links WHERE id=? AND removed_at=0`, id).Scan(&a, &b); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`,
+			s.nowMs(), origin, ClipRunes(MaskSecrets(reason), 300), id); err != nil {
+			return err
+		}
+		cs.linksGone = append(cs.linksGone, id)
+		cs.linkEnds = append(cs.linkEnds, a, b)
+		removed = true
+		_, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeUnlink, Basis: strings.TrimSpace("연결 뗌 " + a + " — " + b + "\n" + ClipRunes(MaskSecrets(reason), 300))}, who)
+		return err
+	})
+	if err != nil || !removed {
 		return false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
 	}
 	_ = s.RecordEvent(Event{Kind: EventMemoryUnlinked}, map[string]any{"linkId": id, "origin": origin})
 	return true, nil

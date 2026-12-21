@@ -66,7 +66,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, _, err := s.Link(LinkInput{From: m.ID, To: other.ID, Origin: LinkOriginAI}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Unlink(m.ID, other.ID, LinkOriginAI, "뗌"); err != nil {
+	if _, err := s.Unlink(m.ID, other.ID, LinkOriginAI, "뗌", Who{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Link(LinkInput{From: other.ID, To: m.ID, Origin: LinkOriginUser}); err != nil {

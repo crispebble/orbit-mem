@@ -59,7 +59,7 @@ func TestUnlink_지우지_않고_뗀_기록을_남긴다(t *testing.T) {
 	a, b := saved(t, s, "A 기억"), saved(t, s, "B 기억")
 	l, _, _ := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI})
 	c.t = c.t.Add(60e9)
-	removed, err := s.Unlink(b.ID, a.ID, LinkOriginAI, "관련 없음")
+	removed, err := s.Unlink(b.ID, a.ID, LinkOriginAI, "관련 없음", Who{})
 	if err != nil || !removed {
 		t.Fatalf("떼기: %v %v", removed, err)
 	}
@@ -74,7 +74,7 @@ func TestUnlink_지우지_않고_뗀_기록을_남긴다(t *testing.T) {
 	if at != c.t.UnixMilli() || origin != LinkOriginAI || reason != "관련 없음" {
 		t.Errorf("뗀 기록: %d %s %s", at, origin, reason)
 	}
-	if removed, err := s.Unlink(a.ID, b.ID, LinkOriginAI, ""); err != nil || removed {
+	if removed, err := s.Unlink(a.ID, b.ID, LinkOriginAI, "", Who{}); err != nil || removed {
 		t.Errorf("없는 연결 떼기는 아무것도 하지 않습니다: %v %v", removed, err)
 	}
 	l2, created, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginRetro, OriginRef: "p-1"})
@@ -107,7 +107,7 @@ func TestLinks_살아_있는_연결과_사건(t *testing.T) {
 	a, b, c := saved(t, s, "A 기억"), saved(t, s, "B 기억"), saved(t, s, "C 기억")
 	_, _, _ = s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI})
 	_, _, _ = s.Link(LinkInput{From: b.ID, To: c.ID, Origin: LinkOriginUser})
-	_, _ = s.Unlink(a.ID, b.ID, LinkOriginUser, "")
+	_, _ = s.Unlink(a.ID, b.ID, LinkOriginUser, "", Who{})
 	ls, err := s.Links()
 	if err != nil || len(ls) != 1 || ls[0].Origin != LinkOriginUser {
 		t.Fatalf("살아 있는 연결: %+v %v", ls, err)

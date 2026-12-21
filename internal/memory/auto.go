@@ -187,7 +187,7 @@ func (s *Store) applyRecorded(p *Proposal, in DecideInput) (DecideResult, error)
 		before.Memories = slices.DeleteFunc(before.Memories, func(m Memory) bool { return !slices.Contains(res.Changed, m.ID) })
 	}
 	if p.Kind != ProposalRevert { // 되돌리기는 제 원장 줄을 이미 남겼다
-		if res.LedgerID, err = s.recordLedger(*p, before, res); err != nil {
+		if res.LedgerID, err = s.recordLedger(*p, before, res, in.Who); err != nil {
 			return res, i18n.Errorf("memory.err.ledger_write", err)
 		}
 	}

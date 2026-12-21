@@ -45,6 +45,8 @@ const (
 	ChangeMapMove       = "map_move"       // 하루 정리의 product:? 옮기기
 	ChangeExpire        = "expire"         // 하루 정리의 휘발 만료
 	ChangeProductRename = "product_rename" // 제품 이름 바꾸기 전체
+	ChangeLink          = "link"           // 연결 잇기
+	ChangeUnlink        = "unlink"         // 연결 떼기
 )
 
 // NotePinDropped is the notes key of a change after which a memory that was in the core is not any more although
@@ -789,6 +791,18 @@ func lineRefusal(e LedgerEntry, f revertFacts) error {
 	return nil
 }
 
+// writtenMemories are the memories undoing line e writes: the ones it kept before (changed or not, as a replacement's
+// keeper takes its seat back) and the ones it made. A memory that is only an end of a link or the owner of a source
+// the line attached is not written by the undo, so its later changes do not stop it (the rule the undo had before
+// schema 8 too).
+func writtenMemories(e LedgerEntry) []string {
+	var ids []string
+	for _, m := range e.Before.Memories {
+		ids = append(ids, m.ID)
+	}
+	return uniq(append(ids, e.Before.Created...))
+}
+
 // targetVersion is the version undoing e would put memory id back to: its version before e, 0 for one e made.
 func targetVersion(e LedgerEntry, id string) int {
 	for _, m := range e.Before.Memories {
@@ -807,7 +821,7 @@ func revertRefusal(e LedgerEntry, f revertFacts) error {
 	if e.RevertedBy != "" {
 		return i18n.Errorf("memory.err.already_reverted", ErrInvalid, e.RevertedBy)
 	}
-	for _, id := range lineMemories(e) {
+	for _, id := range writtenMemories(e) {
 		if v, ok := e.Before.After[id]; ok && f.Now[id] != v {
 			return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: f.Later[e.ID][id]}
 		}
@@ -844,7 +858,7 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 		if err := lineRefusal(e, f); err != nil {
 			return err
 		}
-		for _, id := range lineMemories(e) {
+		for _, id := range writtenMemories(e) {
 			var outside []string
 			for _, l := range f.Later[e.ID][id] {
 				if !inAll[l] {
@@ -857,8 +871,8 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 		}
 	}
 	seen := map[string]bool{}
-	for _, e := range all { // 최신부터: 기억마다 그 세션이 마지막으로 남긴 판
-		for _, id := range lineMemories(e) {
+	for _, e := range all { // 최신부터: 기억마다 그 세션이 마지막으로 남긴 판(되돌린 줄·되돌리기 줄도 판을 남겼다)
+		for _, id := range writtenMemories(e) {
 			v, ok := e.Before.After[id]
 			if !ok || seen[id] {
 				continue
@@ -917,22 +931,24 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if m.Tags == nil {
 			m.Tags = []string{}
 		}
-		// pin은 판과 함께 한 번에 쓴다: writeSeatTx가 자리·한도를 보고 맞지 않으면 pin 없이 둔다(stillPinned).
-		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", snap.Pinned
+		// 판을 pin 없이 먼저 쓰고(자리를 잡는다), 그 판이 pin이었으면 pinIfFits로 자리가 있을 때만 다시 올린다: 한도를 넘어도
+		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」).
+		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", false
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
 		reason := fmt.Sprintf("판 %d 복원", version)
 		if err := writeTx(tx, m, "restore", reason, now); err != nil {
 			return err
 		}
-		if got, err := getTx(tx, id); err != nil {
-			return err
-		} else if snap.Pinned && !got.Pinned {
-			res.PinReason = PinReasonCoreFull
-			if pinnable(got) != nil {
-				res.PinReason = PinReasonNotPinnable
+		if snap.Pinned {
+			pinned, why, err := s.pinIfFits(tx, id, who)
+			if err != nil {
+				return err
 			}
-			cs.dropped = append(cs.dropped, PinDrop{Memory: id, Reason: res.PinReason})
+			if !pinned {
+				res.PinReason = why
+				cs.dropped = append(cs.dropped, PinDrop{Memory: id, Reason: why})
+			}
 		}
 		res.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeRestore, Basis: reason}, who)
 		return err

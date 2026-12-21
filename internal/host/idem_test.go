@@ -38,7 +38,7 @@ func TestCall_공통_칸_idempotencyKey는_memory_save의_args에_합친다(t *t
 	if r, ok, _ := s.SaveRequest("k-host"); !ok || r.MemoryID != id || r.Action != memory.ApplySave {
 		t.Fatalf("공통 칸 키가 기록되지 않았다: %+v %v", r, ok)
 	}
-	if _, err := s.Unlink(id, otherID, memory.LinkOriginAI, "시험"); err != nil {
+	if _, err := s.Unlink(id, otherID, memory.LinkOriginAI, "시험", memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
 	second := result(map[string]any{"name": "memory_save", "args": json.RawMessage(args), "idempotencyKey": "k-host"})

@@ -106,7 +106,7 @@ func (s *Store) journalToActivity(id string, dry bool) (PlanResult, error) {
 	if err != nil {
 		return r, err
 	}
-	if r.LedgerID, err = s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{cur}}, DecideResult{}); err != nil {
+	if r.LedgerID, err = s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{cur}}, DecideResult{}, Who{Actor: ActorAI}); err != nil {
 		return r, err
 	}
 	if err := tx.Commit(); err != nil {

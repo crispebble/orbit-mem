@@ -327,7 +327,7 @@ func (s *Store) splitTx(mem Memory, parts []PlanPart, scope, project string, pi 
 	if err != nil {
 		return nil, "", err
 	}
-	lid, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{s0}, Created: ids}, DecideResult{})
+	lid, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{s0}, Created: ids}, DecideResult{}, Who{Actor: ActorAI})
 	if err != nil {
 		return nil, "", err
 	}

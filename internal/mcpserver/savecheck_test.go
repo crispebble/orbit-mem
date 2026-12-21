@@ -237,7 +237,7 @@ func TestSave_같은_키로_다시_부르면_한_번만_적용하고_링크를_�
 	other := saveMCP(t, cs, with(deployArgs("Docker로 DB를 띄운다", "시험 데이터베이스는 컨테이너다"), "kind", "fact"))
 	args := with(deployArgs(deployBase[0], deployBase[1]), "idempotencyKey", "k-save", "links", []map[string]any{{"id": other.Memory.ID, "note": "함께"}})
 	first := saveMCP(t, cs, args)
-	if _, err := s.Unlink(first.Memory.ID, other.Memory.ID, memory.LinkOriginAI, "시험"); err != nil {
+	if _, err := s.Unlink(first.Memory.ID, other.Memory.ID, memory.LinkOriginAI, "시험", memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
 	second := saveMCP(t, cs, args)

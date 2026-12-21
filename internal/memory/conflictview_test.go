@@ -141,7 +141,7 @@ func autoReplace(t *testing.T, s *Store, nw SaveInput, old Memory) Memory {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{old}}, DecideResult{}); err != nil {
+	if _, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{old}}, DecideResult{}, Who{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

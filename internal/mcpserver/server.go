@@ -597,12 +597,12 @@ func (h handlers) applyLinks(id string, link []LinkIn, unlink []UnlinkIn) (memor
 		if l.ID == id {
 			continue // 같은 제목 기억에 합쳐져 자기 자신을 가리키게 된 연결
 		}
-		if _, _, err := h.s.Link(memory.LinkInput{From: id, To: l.ID, Note: l.Note, Origin: memory.LinkOriginAI}); err != nil {
+		if _, _, err := h.s.Link(memory.LinkInput{From: id, To: l.ID, Note: l.Note, Origin: memory.LinkOriginAI, Who: h.o.who("", "")}); err != nil {
 			return memory.Memory{}, err
 		}
 	}
 	for _, u := range unlink {
-		if _, err := h.s.Unlink(id, u.ID, memory.LinkOriginAI, u.Reason); err != nil {
+		if _, err := h.s.Unlink(id, u.ID, memory.LinkOriginAI, u.Reason, h.o.who("", "")); err != nil {
 			return memory.Memory{}, err
 		}
 	}
