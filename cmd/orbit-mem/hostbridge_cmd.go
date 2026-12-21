@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,14 +51,17 @@ func productFolders(m place.Map) []string {
 const bridgeStale = 6 * time.Hour
 
 // autoBridge is the session-start hook's part of the read bridge (명세 · orbit-mem 2판 17절): when the last rescan
-// is missing or older than bridgeStale it starts `orbit-mem tidy bridge` as its own process and does not wait; the
+// attempt is missing or older than bridgeStale it takes the attempt time in one conditional statement and starts `orbit-mem tidy bridge` as its own process and does not wait; the
 // hook never reads the host's files itself. It runs whatever autoTidy says: the bridge is not part of the tidy
 // setting. Checking costs one meta read; nothing here can fail the hook.
 func autoBridge(s *memory.Store) {
-	if at := s.BridgeSyncedAt(); at != 0 && s.Now().Sub(time.UnixMilli(at)) <= bridgeStale {
-		return
+	claimed, prev, err := s.BridgeClaimTry(bridgeStale) // 하나만 이긴다: 동시에 시작한 세션이 여럿이어도 프로세스는 하나다
+	if err != nil || !claimed {
+		return // DB 잠금 같은 실패도 훅을 막지 않는다
 	}
-	_ = startBackground("tidy", "bridge")
+	if err := startBackground("tidy", "bridge"); err != nil {
+		_ = s.BridgeUnclaimTry(prev) // 못 띄웠으면 다음 세션이 다시 시도한다
+	}
 }
 
 // tidyBridge is the background run autoBridge starts: it rescans and logs the result to logs/tidy.log. It never fails.
@@ -83,13 +88,18 @@ func tidyBridge(a *app, args []string) error {
 	return nil
 }
 
-// logBridge rescans and writes one line to logs/tidy.log: a folder that cannot be read is told as an error and leaves
-// the index as it was.
+// logBridge rescans, marks the attempt and writes one line to logs/tidy.log. A host with no config folder (or no
+// projects folder) has nothing to scan: that is no error and logs nothing, and the index it already holds is left as
+// it was. Any other failure to read is logged as an error; the attempt time is kept either way, so the session start
+// does not launch another scan for six hours.
 func logBridge(p config.Paths, s *memory.Store, cfg config.Config) {
 	b, err := rescanBridge(s, cfg)
-	if err != nil {
+	_ = s.BridgeMarkTried()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
 		tidyLog(p, "bridge: "+err.Error())
-		return
+	default:
+		tidyLog(p, fmt.Sprintf("bridge new %d changed %d removed %d indexed %d rejected %d capped %d", b.New, b.Changed, b.Removed, b.Indexed, b.Rejected, b.Capped))
 	}
-	tidyLog(p, fmt.Sprintf("bridge new %d changed %d removed %d indexed %d rejected %d capped %d", b.New, b.Changed, b.Removed, b.Indexed, b.Rejected, b.Capped))
 }

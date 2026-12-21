@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -32,6 +33,9 @@ CREATE TABLE IF NOT EXISTS host_memory_files (
 const (
 	metaBridgeSyncedAt = "hostbridge.synced_at"
 	metaBridgeCapped   = "hostbridge.capped"
+	// metaBridgeTriedAt is when a rescan was last asked for or finished, whatever its outcome (Unix ms). It gates the
+	// session-start launch; metaBridgeSyncedAt is only a rescan that succeeded.
+	metaBridgeTriedAt = "hostbridge.tried_at"
 )
 
 // bridgeIDPrefix starts the id of a bridge file; the rest is a hash of its path.
@@ -260,6 +264,7 @@ func (s *Store) BridgeGet(id string) (BridgeFile, error) {
 type BridgeStatus struct {
 	Indexed  int          `json:"indexed"`
 	SyncedAt int64        `json:"syncedAt,omitempty"` // Unix ms of the last sync, 0 when none ran
+	TriedAt  int64        `json:"triedAt,omitempty"`  // Unix ms of the last rescan attempt, successful or not
 	Capped   int          `json:"capped,omitempty"`   // files the last sync left out over its file limit
 	Rejected []BridgeFile `json:"rejected"`           // the files the entry check refused (path and reason, no text)
 }
@@ -286,6 +291,7 @@ func (s *Store) BridgeStatus() (BridgeStatus, error) {
 		return st, err
 	}
 	st.SyncedAt = s.BridgeSyncedAt()
+	st.TriedAt, _ = strconv.ParseInt(s.Meta(metaBridgeTriedAt), 10, 64)
 	st.Capped, _ = strconv.Atoi(s.Meta(metaBridgeCapped))
 	return st, nil
 }
@@ -315,4 +321,34 @@ func (s *Store) KnownFolders() ([]string, error) {
 func (s *Store) BridgeSyncedAt() int64 {
 	n, _ := strconv.ParseInt(s.Meta(metaBridgeSyncedAt), 10, 64)
 	return n
+}
+
+// BridgeClaimTry takes the right to start a rescan: in one statement it sets the attempt time to now when none is
+// recorded or the last one is older than stale, and says whether this call set it. Of several sessions starting
+// together only one gets true. prev is the value before, for BridgeUnclaimTry.
+func (s *Store) BridgeClaimTry(stale time.Duration) (claimed bool, prev string, err error) {
+	prev = s.Meta(metaBridgeTriedAt)
+	now := s.Now()
+	res, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(meta.value AS INTEGER) < ?`,
+		metaBridgeTriedAt, strconv.FormatInt(now.UnixMilli(), 10), now.Add(-stale).UnixMilli())
+	if err != nil {
+		return false, prev, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, prev, err
+}
+
+// BridgeUnclaimTry puts the attempt time back to prev (what BridgeClaimTry returned) when the rescan could not be
+// started, so the next session tries again.
+func (s *Store) BridgeUnclaimTry(prev string) error {
+	if prev == "" {
+		_, err := s.db.Exec(`DELETE FROM meta WHERE key=?`, metaBridgeTriedAt)
+		return err
+	}
+	return s.SetMeta(metaBridgeTriedAt, prev)
+}
+
+// BridgeMarkTried records that a rescan was attempted just now, whatever came of it.
+func (s *Store) BridgeMarkTried() error {
+	return s.SetMeta(metaBridgeTriedAt, strconv.FormatInt(s.Now().UnixMilli(), 10))
 }

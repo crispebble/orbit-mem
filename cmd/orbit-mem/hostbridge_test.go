@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,13 +158,13 @@ func TestBridge_세션_시작은_묵었을_때만_분리_프로세스로_훑기�
 	if st, _ := s.BridgeStatus(); st.Indexed != 0 {
 		t.Fatal("the hook scanned in its own process")
 	}
-	// 훑은 뒤 5시간이면 띄우지 않고, 7시간이면 띄운다.
+	// 마지막으로 확인한 지 5시간이면 띄우지 않고, 7시간이면 띄운다.
 	for _, c := range []struct {
 		ago  time.Duration
 		want bool
 	}{{5 * time.Hour, false}, {7 * time.Hour, true}} {
 		calls = nil
-		if _, err := s.DB().Exec(`INSERT INTO meta(key,value) VALUES('hostbridge.synced_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		if _, err := s.DB().Exec(`INSERT INTO meta(key,value) VALUES('hostbridge.tried_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 			fmt.Sprint(time.Now().Add(-c.ago).UnixMilli())); err != nil {
 			t.Fatal(err)
 		}
@@ -235,5 +236,123 @@ func TestInstall_json_도움말은_askUser가_빈_목록임을_말한다(t *test
 		if strings.Contains(errOut, "questions to put to the user") || strings.Contains(errOut, "물을 질문") {
 			t.Fatalf("%s: %s", lang, errOut)
 		}
+	}
+}
+
+func countStarts(t *testing.T, fail func(n int) error) (*int, *sync.Mutex) {
+	t.Helper()
+	n, mu := new(int), new(sync.Mutex)
+	old := startBackground
+	startBackground = func(args ...string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(args) == 2 && args[0] == "tidy" && args[1] == "bridge" {
+			*n++
+			if fail != nil {
+				return fail(*n)
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { startBackground = old })
+	return n, mu
+}
+
+// 설정 폴더가 없는 PC: 훑기는 「훑을 것 없음」이라 오류를 남기지 않고 확인 시각을 남겨, 두 번째 세션 시작은 띄우지 않는다.
+func TestBridge_설정_폴더가_없으면_두_번째_세션_시작은_훑기를_띄우지_않는다(t *testing.T) {
+	h := newHostPC(t)
+	seed(t)
+	if err := os.RemoveAll(h.claude); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := countStarts(t, nil)
+	start := func(id string) {
+		run(t, `{"cwd":"`+h.proj+`","session_id":"`+id+`","source":"startup"}`, "hook", "session-start", "--host", "claude")
+	}
+	start("n1")
+	if *n != 1 {
+		t.Fatalf("first start: %d", *n)
+	}
+	if _, errOut, code := run(t, "", "tidy", "bridge"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if b, err := os.ReadFile(filepath.Join(paths().Logs(), "tidy.log")); err == nil && strings.Contains(string(b), "bridge:") {
+		t.Fatalf("an error for a missing folder:\n%s", b)
+	}
+	start("n2")
+	if *n != 1 {
+		t.Fatalf("second start launched again: %d", *n)
+	}
+}
+
+// 읽지 못한 다른 이유(권한 등)는 오류로 남기되 확인 시각은 남는다. 이미 있던 색인은 지우지 않는다.
+func TestBridge_못_읽어도_확인_시각은_남기고_색인은_지우지_않는다(t *testing.T) {
+	h := newHostPC(t)
+	s := seed(t)
+	bridgeFile(t, h, h.proj, "a.md", "# 메모\n유지 낱말\n", time.Hour)
+	run(t, "", "tidy", "bridge")
+	if st, _ := s.BridgeStatus(); st.Indexed != 1 {
+		t.Fatalf("%+v", st)
+	}
+	if err := os.Chmod(filepath.Join(h.claude, "projects"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(h.claude, "projects"), 0o755) })
+	s.DB().Exec(`DELETE FROM meta WHERE key='hostbridge.tried_at'`)
+	run(t, "", "tidy", "bridge")
+	if st, _ := s.BridgeStatus(); st.Indexed != 1 || st.TriedAt == 0 {
+		t.Fatalf("%+v", st)
+	}
+	if b, _ := os.ReadFile(filepath.Join(paths().Logs(), "tidy.log")); !strings.Contains(string(b), "bridge:") {
+		t.Fatalf("an unreadable folder left no error:\n%s", b)
+	}
+}
+
+// 동시에 시작한 두 세션 중 하나만 띄운다.
+func TestBridge_동시에_시작한_두_세션_중_하나만_띄운다(t *testing.T) {
+	newHostPC(t)
+	s1 := seed(t)
+	s2, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s2.Close() })
+	n, _ := countStarts(t, nil)
+	var wg sync.WaitGroup
+	for _, s := range []*memory.Store{s1, s2, s1, s2} {
+		wg.Add(1)
+		go func(s *memory.Store) { defer wg.Done(); autoBridge(s) }(s)
+	}
+	wg.Wait()
+	if *n != 1 {
+		t.Fatalf("launched %d times", *n)
+	}
+}
+
+// 띄우기에 실패하면 다음 세션이 다시 띄운다.
+func TestBridge_띄우기에_실패하면_다음_세션이_다시_띄운다(t *testing.T) {
+	h := newHostPC(t)
+	seed(t)
+	n, _ := countStarts(t, func(n int) error {
+		if n == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	})
+	start := func(id string) int {
+		out, _, code := run(t, `{"cwd":"`+h.proj+`","session_id":"`+id+`","source":"startup"}`, "hook", "session-start", "--host", "claude")
+		if code != 0 {
+			t.Fatalf("hook %d %q", code, out)
+		}
+		return *n
+	}
+	if got := start("r1"); got != 1 {
+		t.Fatalf("%d", got)
+	}
+	if got := start("r2"); got != 2 {
+		t.Fatalf("a failed launch was not tried again: %d", got)
+	}
+	if got := start("r3"); got != 2 {
+		t.Fatalf("launched again after success: %d", got)
 	}
 }
