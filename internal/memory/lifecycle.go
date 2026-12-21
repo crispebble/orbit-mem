@@ -192,8 +192,15 @@ func (h TopicHeads) Superseding(m Memory) string {
 // confirmed memory takes its newest candidate or stale one, so an older value
 // does not come back when the newest one is marked stale. Rejected (hidden)
 // memories and volatile ones past their days do not count, so a temporary value
-// leads only while it lasts.
+// leads only while it lasts. A memory whose sources are all untrusted or system never leads (명세 · orbit-mem 2판
+// 10절: it takes no topic's place): saves are confirmed whatever their source, so without this a web page saved
+// last would hide the user's rule of the same topic, pinned or not.
 func (s *Store) TopicHeads() (TopicHeads, error) {
+	// 출처 등급을 먼저 다 읽는다: 줄을 연 채 다른 질의를 하면 연결 하나에서 막힌다.
+	trusts, err := readTrusts(s.db, `memory_id IN (SELECT id FROM memories WHERE topic<>'')`)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(`SELECT scope, topic, id FROM memories WHERE topic<>'' AND state IN ('candidate','confirmed','stale')
 		AND NOT (expires_at>0 AND expires_at<=?) ORDER BY state='confirmed' DESC, created_at DESC, id`, s.nowMs())
 	if err != nil {
@@ -206,6 +213,9 @@ func (s *Store) TopicHeads() (TopicHeads, error) {
 		if err := rows.Scan(&scope, &topic, &id); err != nil {
 			return nil, err
 		}
+		if t, ok := trusts[id]; ok && Untrusted(t) {
+			continue
+		}
 		if k := topicKeyOf(scope, topic); h[k] == "" {
 			h[k] = id
 		}
@@ -216,7 +226,6 @@ func (s *Store) TopicHeads() (TopicHeads, error) {
 // ReviewResult counts what ReviewDue did.
 type ReviewResult struct {
 	Expired int `json:"expired"` // 날이 지난 휘발 기억을 낡음으로 바꿈
-	Held    int `json:"held"`    // 날이 지났지만 사용자 말을 담아 그대로 둠(회상에서는 이미 빠진다)
 }
 
 // ReviewDue settles the lifecycle: an expired volatile memory is marked stale
@@ -241,8 +250,7 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 		switch {
 		case err == nil && out.Applied:
 			res.Expired++
-		case err == nil:
-			res.Held++
+		case err == nil: // 적용되지 않은 까닭이 있으면(자동 변경 규칙이 건너뜀) 다음 날 다시 본다
 		case !errors.Is(err, ErrDuplicateProposal) && !errors.Is(err, ErrAutoSkip):
 			errs = append(errs, err)
 		}

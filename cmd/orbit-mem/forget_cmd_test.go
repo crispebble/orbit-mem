@@ -72,23 +72,30 @@ func TestForgetCmd_없는_id가_있으면_아무것도_지우지_않고_알린�
 	}
 }
 
-func TestForgetCmd_ORBIT_ACTOR가_ai면_quote_없이는_yes라도_거절한다(t *testing.T) {
+// 영구 삭제는 사람만 한다(명세 · orbit-mem 2판 20절 F-1): ORBIT_ACTOR가 ai·automation이면 --quote·--yes가 있어도
+// 아무것도 지우지 않고 사람 터미널에서 하라고 알린다.
+func TestForgetCmd_ORBIT_ACTOR가_사람이_아니면_quote가_있어도_거절한다(t *testing.T) {
 	home(t)
-	t.Setenv("ORBIT_ACTOR", "ai")
 	s := seed(t)
 	m := forgetSeed(t, s, "지울 기억")
-	_, errOut, code := run(t, "", "forget", m.ID, "--yes")
-	if code == 0 || errOut == "" {
-		t.Fatalf("code %d, stderr %q", code, errOut)
+	for _, actor := range []string{memory.ActorAI, memory.ActorAutomation} {
+		t.Setenv("ORBIT_ACTOR", actor)
+		for _, args := range [][]string{{"forget", m.ID, "--yes"}, {"forget", m.ID, "--yes", "--quote", "지워"}} {
+			_, errOut, code := run(t, "", args...)
+			if code == 0 || !strings.Contains(errOut, "ORBIT_ACTOR") {
+				t.Fatalf("%s %v: code %d, stderr %q", actor, args, code, errOut)
+			}
+			if _, err := s.Get(m.ID); err != nil {
+				t.Fatalf("%s %v: 지워졌다: %v", actor, args, err)
+			}
+		}
 	}
-	if _, err := s.Get(m.ID); err != nil {
-		t.Fatalf("quote 없이 지워졌다: %v", err)
-	}
-	if _, errOut, code = run(t, "", "forget", m.ID, "--yes", "--quote", "지워"); code != 0 {
-		t.Fatalf("quote가 있는데 거절: %d %q", code, errOut)
+	t.Setenv("ORBIT_ACTOR", memory.ActorUser)
+	if _, errOut, code := run(t, "", "forget", m.ID, "--yes"); code != 0 {
+		t.Fatalf("사람은 지운다: %d %q", code, errOut)
 	}
 	if _, err := s.Get(m.ID); err == nil {
-		t.Fatal("quote를 줬는데 지우지 않았다")
+		t.Fatal("사람이 지웠는데 남았다")
 	}
 }
 

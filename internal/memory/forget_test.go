@@ -26,7 +26,7 @@ func countOf(t *testing.T, s *Store, query string, args ...any) int {
 	return n
 }
 
-// eventsOf counts the correction and memory.used events that point at id, as cleanVerifiedUses finds them.
+// eventsOf counts the correction and memory.used events that point at id, as forgetEventsTx finds them.
 func eventsOf(t *testing.T, s *Store, id string) int {
 	t.Helper()
 	return countOf(t, s, `SELECT COUNT(*) FROM events WHERE kind IN (?,?) AND (data LIKE ? OR data LIKE ?)`,

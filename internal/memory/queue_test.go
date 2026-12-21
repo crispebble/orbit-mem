@@ -97,7 +97,7 @@ func TestQ5_재검토와_휘발은_대기_제안을_만들지_않는다(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Expired != 2 || got.Held != 0 {
+	if got.Expired != 2 {
 		t.Fatalf("got %+v", got)
 	}
 	for _, id := range []string{v.ID, vq.ID} {

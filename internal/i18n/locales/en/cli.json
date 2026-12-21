@@ -423,6 +423,7 @@
   "cli.forget.kept": "This cannot be undone. Backup copies, exported files and text copied into other memories are not touched. To get them back, run backup restore with a copy made before.",
   "cli.forget.ask": "Delete them for good? [y/N] ",
   "cli.forget.need_yes": "Nothing deleted. Run it again with --yes to delete.",
+  "cli.forget.not_person": "Only the person deletes for good (ORBIT_ACTOR is not user). Nothing deleted. Run it from the person's own terminal. An AI puts a memory away with memory_update (stale or hidden)",
   "cli.forget.cancelled": "Cancelled. Nothing deleted.",
   "cli.forget.done": "Deleted %d memories for good: %s",
   "cli.forget.touched": "These memories stay stale; the one that replaced them was deleted: %s",

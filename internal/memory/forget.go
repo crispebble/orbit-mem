@@ -317,8 +317,8 @@ func forgetCustomTx(tx *sql.Tx, table string, ids []string) error {
 	return fmt.Errorf("forget: no way to clear %s", table) // forgetTables에 custom 표를 더하고 여기를 빠뜨린 것
 }
 
-// forgetEventsTx deletes the correction and memory.used events that point at one of ids, the ones
-// cleanVerifiedUses counts. The other events keep the id (명세 5.3 「id만 남김」).
+// forgetEventsTx deletes the correction and memory.used events that point at one of ids: they hold what was said
+// about the memory. The other events keep the id (명세 5.3 「id만 남김」).
 func forgetEventsTx(tx *sql.Tx, ids []string) error {
 	var gone []int64
 	for _, id := range ids {
