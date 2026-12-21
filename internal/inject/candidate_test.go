@@ -14,13 +14,13 @@ import (
 
 const candidatePrompt = "kafka consumer lag alert threshold"
 
-// candidateStore holds one memory that answers candidatePrompt in full (sure) and one that shares three of its
+// candidateStore holds one memory that answers candidatePrompt in full (sure) and one that shares four of its
 // five words (below the sure tier's relative floor, inside the candidate tier's).
 func candidateStore(t *testing.T) (s *memory.Store, sure, maybe memory.Memory) {
 	t.Helper()
 	s = store(t)
 	sure = save(t, s, memory.KindFact, "kafka consumer lag alert threshold", "Page when the lag stays above ten thousand for five minutes, checked by the on call person every morning before the standup meeting starts.", memory.ScopeGlobal, true)
-	maybe = save(t, s, memory.KindLesson, "kafka consumer lag dashboard", "Read the partition view first.", memory.ScopeGlobal, false)
+	maybe = save(t, s, memory.KindLesson, "kafka consumer lag alert dashboard", "Read the partition view first.", memory.ScopeGlobal, false)
 	save(t, s, memory.KindFact, "the office coffee machine", "Descale it monthly.", memory.ScopeGlobal, false)
 	return s, sure, maybe
 }
@@ -41,7 +41,7 @@ func TestCandidate_확실한_줄_뒤에_후보를_제목과_id만_보인다(t *t
 	if inj.SureLines != 1 || inj.CandidateLines != 1 || !slices.Equal(inj.CandidateIDs, []string{maybe.ID}) {
 		t.Errorf("sure %d candidate %d %v", inj.SureLines, inj.CandidateLines, inj.CandidateIDs)
 	}
-	want := candidateHead + "\n- kafka consumer lag dashboard — " + maybe.ID + " · AI 추론"
+	want := candidateHead + "\n- kafka consumer lag alert dashboard — " + maybe.ID + " · AI 추론"
 	if !strings.HasSuffix(inj.Text, want) {
 		t.Errorf("text does not end with the candidate line:\n%s", inj.Text)
 	}
@@ -150,7 +150,7 @@ func TestCandidate_Reserve를_뺀_훅_상한을_지킨다(t *testing.T) {
 func TestCandidate_보인_후보는_다음_요청에_다시_내지_않고_도구_직전은_본문을_준다(t *testing.T) {
 	s := store(t)
 	save(t, s, memory.KindFact, "kafka consumer lag alert threshold", "x", memory.ScopeGlobal, true)
-	maybe := saveOn(t, s, memory.KindLesson, "kafka consumer lag dashboard", "Read the partition view first.", []string{"Bash"}, true)
+	maybe := saveOn(t, s, memory.KindLesson, "kafka consumer lag alert dashboard", "Read the partition view first.", []string{"Bash"}, true)
 	cfg := config.Default()
 	cfg.ToolInputGate = false
 	first := recallIn(t, s, cfg, "S", candidatePrompt)
