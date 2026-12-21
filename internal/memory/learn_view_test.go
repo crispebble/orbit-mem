@@ -204,7 +204,7 @@ func TestLearnView_재료를_받고_끝내지_않은_정리의_결과도_한_번
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})
+	report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnRemove, MemoryID: old.ID})
 	if v, _ := s.LearnView(); v.Result != nil {
 		t.Fatalf("살아 있는 표의 결과는 아직 보이지 않는다: %+v", v.Result)
 	}
@@ -241,7 +241,7 @@ func TestLearnView_재료를_받고_끝내지_않은_정리의_결과도_한_번
 
 func TestLearnView_적용된_것_없이_끝내지_않은_정리도_결과_자리에_한_번_보인다(t *testing.T) {
 	s, c := newTestStore(t)
-	tk := unfinished(t, s, c, LearnItem{Kind: LearnStale, MemoryID: "m-없음"})
+	tk := unfinished(t, s, c, LearnItem{Kind: LearnRemove, MemoryID: "m-없음"})
 	v, err := s.LearnView()
 	if err != nil || v.Result == nil || !v.Result.Unfinished || v.Result.Total() != 0 || v.Result.RunID != tk.RunID {
 		t.Fatalf("%+v %v", v.Result, err)

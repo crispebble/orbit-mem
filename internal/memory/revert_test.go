@@ -588,7 +588,7 @@ func TestLearnReport_보고_한_번은_변경_하나이고_대화_AI가_되돌�
 	n := ledgerLines(t, s)
 	rs := report(t, s, tk, LearnOptions{},
 		LearnItem{Kind: LearnMerge, MemoryID: keep.ID, Absorb: []string{absorb.ID}},
-		LearnItem{Kind: LearnStale, MemoryID: old.ID},
+		LearnItem{Kind: LearnRemove, MemoryID: old.ID},
 		LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "test-env"},
 		LearnItem{Kind: LearnLink, MemoryID: bare.ID, OtherID: end.ID},
 	)
@@ -630,7 +630,7 @@ func TestLearnReport_적용하다_실패한_항목만_되돌리고_나머지는_
 	rs := report(t, s, tk, LearnOptions{},
 		// weak는 대체되지만 strong은 믿을 수 없는 기억이 대체하지 못한다: 항목 전체가 되돌아간다.
 		LearnItem{Kind: LearnMerge, MemoryID: keep.ID, Absorb: []string{weak.ID, strong.ID}},
-		LearnItem{Kind: LearnStale, MemoryID: other.ID},
+		LearnItem{Kind: LearnRemove, MemoryID: other.ID},
 	)
 	if rs[0].Applied || rs[0].Reason == "" {
 		t.Fatalf("실패한 합침 %+v", rs[0])

@@ -12,7 +12,7 @@ import (
 
 // Roles of a digest turn.
 const (
-	RoleUser      = "user"      // 사람의 말(발언 기록과 같은 규칙으로 고른 것)
+	RoleUser      = "user"      // 사람의 말(요청 훅이 고르는 것과 같은 규칙으로 고른 것)
 	RoleAssistant = "assistant" // 어시스턴트 답의 글(생각은 뺀다)
 	RoleTool      = "tool"      // 도구 호출 요지: 이름과 입력의 앞부분(결과는 넣지 않는다)
 )

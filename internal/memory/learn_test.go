@@ -264,7 +264,7 @@ func TestLearn_재료를_1시간_안에_받지_않으면_만료되고_마지막_
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); !errors.Is(err, ErrLearnExpired) {
 		t.Fatalf("material after an hour: %v", err)
 	}
-	if _, err := s.LearnReport(tk.Ticket, []LearnItem{{Kind: LearnStale, MemoryID: "m-x"}}, LearnOptions{}); !errors.Is(err, ErrLearnExpired) {
+	if _, err := s.LearnReport(tk.Ticket, []LearnItem{{Kind: LearnRemove, MemoryID: "m-x"}}, LearnOptions{}); !errors.Is(err, ErrLearnExpired) {
 		t.Fatalf("report on an expired ticket: %v", err)
 	}
 	if _, err := s.LearnDone(tk.Ticket); !errors.Is(err, ErrLearnExpired) {
@@ -320,7 +320,7 @@ func TestLearn_재료를_받고_끝내지_않은_채_만료된_표도_24시간_�
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})[0], true, "")
+	wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnRemove, MemoryID: old.ID})[0], true, "")
 	c.t = c.t.Add(LearnRunTTL + time.Minute) // done 없이 만료
 	ended := tk.CreatedAt + LearnRunTTL.Milliseconds()
 	recentSessions(t, s, "next", LearnMinSessions)
@@ -355,7 +355,7 @@ func TestLearn_재료를_받고_끝내지_않은_채_만료된_표도_24시간_�
 		t.Fatalf("끝내지 않은 표의 세션도 다시 읽는다: %d", len(m.Sessions))
 	}
 	// 다시 읽어도 이미 바꾼 기억은 다시 바뀌지 않는다.
-	wantResult(t, report(t, s, next, LearnOptions{}, LearnItem{Kind: LearnStale, MemoryID: old.ID})[0], false, LearnRejectNotLive)
+	wantResult(t, report(t, s, next, LearnOptions{}, LearnItem{Kind: LearnRemove, MemoryID: old.ID})[0], false, LearnRejectNotLive)
 }
 
 // 재료를 받지 않고 만료된 표(미실행)는 지금처럼 간격을 걸지 않는다: 연속 미실행 수로만 센다.
@@ -397,7 +397,7 @@ func TestLearnDone_두_번_불러도_한_번만_반영되고_활동_기록에_�
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.LearnReport(tk.Ticket, []LearnItem{{Kind: LearnStale, MemoryID: "m-none"}}, LearnOptions{}); err != nil {
+	if _, err := s.LearnReport(tk.Ticket, []LearnItem{{Kind: LearnRemove, MemoryID: "m-none"}}, LearnOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(time.Minute)

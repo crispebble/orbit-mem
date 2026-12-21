@@ -57,7 +57,8 @@ type LearnResult struct {
 	Followed    int
 	Violated    int
 	Merged      int
-	Stale       int
+	// Stale is the memories the run put away (its remove items; a 0.22 run's stale items too).
+	Stale int
 	// Unfinished says the run took its material and its time ran out without done. Its counts are of the items
 	// applied before that; the session start says it stopped unfinished, whatever they are.
 	Unfinished bool
@@ -118,7 +119,7 @@ func (s *Store) LearnView() (LearnView, error) {
 		return v, err
 	}
 	c := learnCounts(counts)
-	r.Corrections, r.Merged, r.Stale = c[LearnCorrection], c[LearnMerge], c[LearnStale]
+	r.Corrections, r.Merged, r.Stale = c[LearnCorrection], c[LearnMerge], c[LearnRemove]+c["stale"]
 	r.Unfinished = state != LearnStateDone
 	rows, err := s.db.Query(`SELECT COALESCE(json_extract(data,'$.verdict'),''), COUNT(*) FROM events WHERE kind=? AND at>=? AND at<=? GROUP BY 1`,
 		EventMemoryUsed, created, r.DoneAt)
