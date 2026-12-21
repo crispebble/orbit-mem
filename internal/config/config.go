@@ -175,6 +175,8 @@ type Config struct {
 // 틀린 회상 6/98 6.1%·넣지 않음 43/46 93.5%다. 고를 때는 요청 적중 77/91·틀린 회상 7/104·넣지 않음 42/46·위임 적중 4/21(당시
 // 정의)이었고, deploy-fact를 6개 사례의 허용으로 낮춘 라벨 변경(2026-11-09, 사용자 결정)·위임 제목 몫 문턱(b7f)·지표 정의
 // 변경을 거쳐 지금 값이 됐다. 아래 비교 값은 고를 때의 것이다.
+//   - 아래 「같은 결과」 구간은 칸 길이를 보지 않던 점수 식에서 잰 것이다. 지금 식(memory의 rank.go)에서도 기본값의 공개 묶음
+//     지표는 같다.
 //   - recallMinScore 0.3: 저장소가 모르는 낱말을 빼고 재는 회상 점수에서 0.2~0.35가 같은 결과인 평탄 구간의 가운데다(0.4부터
 //     적중이 준다).
 //   - recallMinCoverage 0.25·recallMinCoverageOneWord 0.3: 한 낱말 비율을 0.25로 내리면 틀린 회상이 14.7%로, 0.35로 올리면
@@ -195,9 +197,11 @@ const (
 	DefaultTaskRecallMinWords       = 3
 	DefaultTaskRecallMinRelative    = 0.3
 	DefaultTaskRecallMinTitleShare  = 0.05
-	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 점수가 낱말이
-	// 겹치는지에 따라 거의 이진이라 0.5는 입력과 낱말이 겹치지 않는 기억을 막고, 겹치는 기억은 지난다. 값을 올릴수록 무관
-	// 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의 문턱(DefaultRecallMinScore)과는 따로 둔다.
+	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
+	// 겹치지 않는 기억은 0점이라 막힌다. 제목에 맞은 낱말은 1에 가깝고, 본문에만 있는 낱말은 본문이 길수록 낮다(한 번 나온
+	// 낱말이면 본문이 약 170 토큰을 넘을 때 0.5 아래). 그래서 긴 본문에만 걸린 기억은 막힌다. 공개 평가 묶음의 도구 사례는
+	// 0.2~0.7에서 결과가 같다. 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
+	// 문턱(DefaultRecallMinScore)과는 따로 둔다.
 	DefaultToolInputMinScore = 0.5
 	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음과 실제
 	// 기록 재생에서 0.1~0.2가 같은 결과여서 그 가운데 가장 작은 값을 쓴다(명세 R-2).
