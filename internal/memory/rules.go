@@ -180,8 +180,7 @@ type channelCell struct {
 var channelTable = map[string]map[string]channelCell{
 	ChannelConversation: {
 		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpRemove: {true, ""}, OpRevert: {true, ""}, OpPin: {true, ""},
-		// F-1 가: AI는 치움만 하고 영구 삭제는 사람 명령만이다. MCP memory_forget은 도구 정리(계획 T6)와 함께 빠지고,
-		// 그때까지 Forget은 사용자 말을 받은 대화의 영구 삭제를 옛 규칙대로 받는다(forget.go).
+		// F-1 가: AI는 치움만 하고 영구 삭제는 사람 명령만이다(MCP에 영구 삭제 도구가 없다).
 		OpForget: {false, "F-1: AI는 치움(remove)만"},
 	},
 	ChannelLearnReport: {

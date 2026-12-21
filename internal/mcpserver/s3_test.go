@@ -129,11 +129,11 @@ func TestSave_scope_별칭은_한_판_동안_받고_경고한다(t *testing.T) {
 	// memory_update도 옛 scope로 옮길 수 있고, 새 appliesTo로도 옮긴다.
 	var u MemoryOut
 	// 사용자 말을 담은 기억이라 옮기려면 사용자 말(userQuote)이 필요하다(A2).
-	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "scope": "global", "userQuote": "전역으로 옮겨"}, &u)
+	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "scope": "global"}, &u)
 	if u.Memory.AppliesTo != "user" {
 		t.Fatalf("update alias: %+v", u.Memory)
 	}
-	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "appliesTo": "product:atlas", "userQuote": "atlas 것"}, &u)
+	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "appliesTo": "product:atlas"}, &u)
 	if u.Memory.AppliesTo != "product:atlas" {
 		t.Fatalf("update appliesTo: %+v", u.Memory)
 	}
@@ -171,7 +171,7 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	}
 	var third MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "셋째 핵심", "topic": "셋째", "appliesTo": "user", "body": strings.Repeat("다", 990), "source": quote("x")}, &third)
-	res := call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "action": "pin", "userQuote": "늘 지켜"}, nil)
+	res := call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "action": "pin"}, nil)
 	if !res.IsError || !strings.Contains(text(res), big.Memory.ID) || !strings.Contains(text(res), second.Memory.ID) {
 		t.Fatalf("over limit: %v %s", res.IsError, text(res))
 	}
@@ -180,10 +180,10 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	if !res.IsError || len(mustList(t, s)) != n {
 		t.Fatalf("save pin over limit: %v %s", res.IsError, text(res))
 	}
-	if res := call(t, cs, "memory_update", map[string]any{"id": big.Memory.ID, "action": "unpin", "userQuote": "그건 내려"}, nil); res.IsError {
+	if res := call(t, cs, "memory_update", map[string]any{"id": big.Memory.ID, "action": "unpin"}, nil); res.IsError {
 		t.Fatal(text(res))
 	}
-	if res := call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "action": "pin", "userQuote": "늘 지켜"}, nil); res.IsError {
+	if res := call(t, cs, "memory_update", map[string]any{"id": third.Memory.ID, "action": "pin"}, nil); res.IsError {
 		t.Fatalf("pin after unpin: %s", text(res))
 	}
 	// 핵심 기억을 승격할 수 없는 자리(이 저장소)로 옮기면 핵심에서 빠졌다고 알린다. 사람이 옮긴다: AI가 사용자 말 규칙의 적용
@@ -191,7 +191,7 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	person := connectServer(t, New(s, Options{Project: deskRepo, ProjectLabel: strings.TrimPrefix(deskRepo, "project:"), Git: true, Version: "test",
 		Products: s3Map(), Actor: memory.ActorUser}))
 	var moved MemoryOut
-	call(t, person, "memory_update", map[string]any{"id": third.Memory.ID, "appliesTo": "repo", "userQuote": "이 저장소 것"}, &moved)
+	call(t, person, "memory_update", map[string]any{"id": third.Memory.ID, "appliesTo": "repo"}, &moved)
 	if moved.Memory.Pinned || !strings.Contains(strings.Join(moved.Warnings, " "), "상시 핵심에서 빠짐") {
 		t.Fatalf("moved out of the core: %v %v", moved.Memory.Pinned, moved.Warnings)
 	}

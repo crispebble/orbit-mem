@@ -210,11 +210,14 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 		return done(usageError(DetailUnknownOp, op))
 	}
 	if req.Contract == 0 {
-		req.Contract = Contract
+		req.Contract = ContractV1
 	}
-	if req.Contract != Contract {
+	if !slices.Contains(Contracts, req.Contract) {
 		return done(&Error{Code: CodeContract, Message: fmt.Sprintf("contract %d is not %d", req.Contract, Contract),
 			Detail: &Detail{Reason: DetailContract, Args: []string{strconv.Itoa(req.Contract), strconv.Itoa(Contract)}}})
+	}
+	if op == OpTrail && req.Contract >= Contract { // 계약 2에는 trail op가 없다(기록 경로는 recall의 trail 칸이 남긴다)
+		return done(usageError(DetailUnknownOp, op))
 	}
 	if err := check(op, &req); err != nil {
 		return done(err)

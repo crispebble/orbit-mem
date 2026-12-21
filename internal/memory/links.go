@@ -280,3 +280,75 @@ AND ((x.state=? AND y.state IN (?,?)) OR (y.state=? AND x.state IN (?,?)))`,
 		StateCurrent, StateSuperseded, StateRemoved).Scan(&n)
 	return n, err
 }
+
+// LinkTo is a link to make beside a save or an update: the memory the written one links to, and a note.
+type LinkTo struct {
+	ID   string
+	Note string
+}
+
+// UnlinkOf is a link to remove beside an update: the memory at its other end, and why.
+type UnlinkOf struct {
+	ID     string
+	Reason string
+}
+
+// relinkTx links and unlinks memory id with the memories of link and unlink, by an AI's hand (LinkOriginAI), in tx.
+// In a transaction that collects a change (beginChange) the links are part of that change, so a save or an update
+// and its links are one ledger line and reverting it takes the links too. A link to itself is skipped (a save that
+// merged into the memory it names), a pair already linked and a pair not linked change nothing. A note is checked
+// like a memory's text (ScreenEntry).
+func relinkTx(tx *sql.Tx, id string, link []LinkTo, unlink []UnlinkOf, now int64) error {
+	for _, l := range link {
+		if l.ID == id {
+			continue
+		}
+		if err := ScreenEntry([]string{l.Note}, nil); err != nil {
+			return err
+		}
+		if _, _, err := linkTx(tx, LinkInput{From: id, To: l.ID, Note: l.Note, Origin: LinkOriginAI}, now); err != nil {
+			return err
+		}
+	}
+	cs := changeOf(tx)
+	for _, u := range unlink {
+		a, b := pair(id, u.ID)
+		var lid string
+		err := tx.QueryRow(`SELECT id FROM memory_links WHERE a=? AND b=? AND removed_at=0`, a, b).Scan(&lid)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`,
+			now, LinkOriginAI, ClipRunes(MaskSecrets(u.Reason), 300), lid); err != nil {
+			return err
+		}
+		if cs != nil {
+			cs.linksGone = append(cs.linksGone, lid)
+			cs.linkEnds = append(cs.linkEnds, a, b)
+		}
+	}
+	return nil
+}
+
+// Relink links and unlinks memory id as one change with one ledger line (ChangeLink), by writer who: the line of a
+// memory_update that only changes links. It returns the change id, empty when nothing changed.
+func (s *Store) Relink(id string, link []LinkTo, unlink []UnlinkOf, who Who) (string, error) {
+	var change string
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := getTx(tx, id); err != nil {
+			return err
+		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if err := relinkTx(tx, id, link, unlink, s.nowMs()); err != nil {
+			return err
+		}
+		var err error
+		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + id}, who)
+		return err
+	})
+	return change, err
+}

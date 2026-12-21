@@ -1,5 +1,7 @@
 # host 계약 v1 짝 파일
 
+계약 2가 나온 뒤에도 한 판 동안 받는다(`contract`가 1이거나 없음). 계약 1의 호출은 확인 필드(`confirmQuote`·`userQuote`·`directive`)와 `resolve`를 무시하고 `result.warnings`에 경고를 싣고(`call-memory_save-confirm-fields-ignored`), 판 번호 없는 옛 `restore`는 아무것도 하지 않고 경고하며, `trail` op는 대화 기록 경로만 남긴다. 새 호스트는 `contract/host/v2/`를 쓴다.
+
 이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다(설계 · 지연 회상·호스트 계약 10.2). Go 시험(`cmd/orbit-mem/host_contract_test.go`)과 TypeScript 어댑터 시험이 같은 파일을 읽는다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다.
 
 ## 짝 꼴

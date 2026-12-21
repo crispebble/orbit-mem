@@ -1,6 +1,6 @@
 {
-  "name": "context-contract-2",
-  "op": "context",
+  "name": "call-memory_get-missing",
+  "op": "call",
   "setup": {
     "db": "empty"
   },
@@ -9,11 +9,17 @@
     "host": "test",
     "session": "s-1",
     "cwd": "/tmp/orbit-contract",
-    "source": "startup"
+    "name": "memory_get",
+    "args": {
+      "ids": [
+        "m-000000000000"
+      ]
+    }
   },
   "exit": 1,
   "output": {
     "error": "$string",
-    "code": "contract"
+    "code": "tool",
+    "name": "memory_get"
   }
 }

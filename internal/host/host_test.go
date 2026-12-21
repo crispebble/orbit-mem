@@ -756,7 +756,7 @@ func TestDB_판_상태별_결과(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := out.(host.VersionOut)
-			if v.Binary != version.Version || v.Contract != host.Contract || v.Schema != memory.SchemaVersion || v.DB.State != c.state {
+			if v.Binary != version.Version || v.Contract != host.ContractV1 || v.Schema != memory.SchemaVersion || v.DB.State != c.state {
 				t.Fatalf("version = %+v", v)
 			}
 			e.svc.Wait()
@@ -970,9 +970,9 @@ func TestDecode_계약과_사용법(t *testing.T) {
 			}
 		}
 	}
-	two, _ := host.Decode([]byte(`{"contract":2,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
 	if _, err := e.svc.Do(host.OpContext, two, host.Options{}); err == nil || err.Code != host.CodeContract || err.Exit() != 1 {
-		t.Fatalf("contract 2 = %v", err)
+		t.Fatalf("contract 3 = %v", err)
 	}
 	if _, err := e.svc.Do("ingest-session", req, host.Options{}); err == nil || err.Code != host.CodeUsage {
 		t.Fatalf("unknown op = %v", err)
@@ -1165,7 +1165,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	e.store()
 	a := e.adapter("s")
 	_, broken := host.Decode([]byte(`not json`))
-	two, _ := host.Decode([]byte(`{"contract":2,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
 	errOf := func(op string, req host.Request) *host.Error {
 		_, err := e.svc.Do(op, req, host.Options{})
 		return err
@@ -1178,7 +1178,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	}{
 		{"broken json", broken, host.CodeUsage, host.Detail{Reason: host.DetailInput}},
 		{"unknown op", errOf("ingest-session", a.request(nil)), host.CodeUsage, host.Detail{Reason: host.DetailUnknownOp, Args: []string{"ingest-session"}}},
-		{"contract 2", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"2", "1"}}},
+		{"contract 3", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"3", "2"}}},
 		{"bad source", errOf(host.OpContext, a.request(map[string]any{"source": "later"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"source", "later"}}},
 		{"bad audience", errOf(host.OpContext, a.request(map[string]any{"audience": "team"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"audience", "team"}}},
 		{"bad origin", errOf(host.OpRecall, a.request(map[string]any{"origin": "bot"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"origin", "bot"}}},

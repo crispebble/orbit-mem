@@ -334,6 +334,9 @@ func TitleKey(title string) string { return strings.Join(strings.Fields(Normaliz
 
 // SaveInput is a new memory with its source.
 type SaveInput struct {
+	// Links are the memories the saved one links to, made in the save's own transaction: they are part of its
+	// change (one ledger line), so reverting the save takes them too.
+	Links    []LinkTo
 	Kind     string
 	Title    string
 	Body     string
@@ -640,6 +643,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		if err := savePinTx(tx, in, existingID, now); err != nil {
 			return Memory{}, rep, err
 		}
+		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
+			return Memory{}, rep, err
+		}
 		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
 			return Memory{}, rep, err
 		}
@@ -714,6 +720,9 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		}
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
+		return Memory{}, rep, err
+	}
+	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
 		return Memory{}, rep, err
 	}
 	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
@@ -1133,6 +1142,10 @@ type UpdateInput struct {
 	Who             Who    // 비우면 사람. Who.UserQuote가 있으면 그 말이 고친 기억의 사용자 말 출처로 남는다
 	ExpectState     string // 비우지 않으면 지금 상태가 이것일 때만 고친다(자동 확정이 겹치지 않게)
 	Idem            *Idem  // 멱등 키: 같은 키·같은 해시로 다시 오면 쓰지 않고 지금 기억을 돌려준다(idem.go)
+	// Link and Unlink are links to make and remove in the update's own transaction: part of its change (one ledger
+	// line), so reverting the update brings them back.
+	Link   []LinkTo
+	Unlink []UnlinkOf
 	// Sources are new grounds of the change, attached in its transaction. Their trust is set under
 	// TrustLimit (the channel's highest, empty is agent) as a save's is.
 	Sources    []Source
@@ -1197,6 +1210,9 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	defer cs.close(tx)
 	m, post, err := s.update(tx, in)
 	if err != nil {
+		return m, rep, err
+	}
+	if err := relinkTx(tx, in.ID, in.Link, in.Unlink, s.nowMs()); err != nil {
 		return m, rep, err
 	}
 	kind := in.changeKind

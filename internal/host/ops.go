@@ -316,7 +316,7 @@ func (c *call) activityEvent(kind, prompt string) memory.ActivityEvent {
 }
 
 func (c *call) version() (any, *Error) {
-	out := VersionOut{Binary: version.Version, Contract: Contract, Schema: memory.SchemaVersion}
+	out := VersionOut{Binary: version.Version, Contract: c.req.Contract, Schema: memory.SchemaVersion} // 부른 쪽이 말한 판(1·2)
 	s, info, err := memory.OpenReadOnly(c.svc.setup.DB)
 	if err != nil && info.State != memory.SchemaMissing {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}
@@ -455,7 +455,7 @@ func (c *call) toolContext() (any, *Error) {
 }
 
 // writeTools are the call tools that write: they open the DB for writing (migrating it).
-var writeTools = []string{"memory_save", "memory_update"}
+var writeTools = []string{"memory_save", "memory_update", "memory_revert"}
 
 func (c *call) tool() (any, *Error) {
 	name := c.req.Name
@@ -501,7 +501,11 @@ func (c *call) tool() (any, *Error) {
 			return nil, &Error{Code: CodeInternal, Message: lerr.Error()}
 		}
 	}
-	out, terr := t.Call(name, c.req.callArgs(), c.req.Host, c.req.key())
+	callTool := t.Call
+	if c.req.Contract < Contract { // 계약 1: 옛 인자(확인 필드·resolve·옛 action)를 받아 경고한다(mcpserver/legacy.go)
+		callTool = t.CallV1
+	}
+	out, terr := callTool(name, c.req.callArgs(), c.req.Host, c.req.key())
 	if terr != nil {
 		return nil, &Error{Code: CodeTool, Message: terr.Error(), Name: name}
 	}

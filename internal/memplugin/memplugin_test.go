@@ -41,13 +41,13 @@ func mustJSON(t *testing.T, files Files, path string, v any) {
 }
 
 // 끝 기준: Claude 꼴은 plugin.json(name orbit-mem, 판, 설명), .mcp.json(서버 orbit-mem: orbit-mem mcp),
-// hooks/hooks.json(세 훅), skills/memory·proposals다. 절대경로를 박지 않는다.
+// hooks/hooks.json(세 훅), skills/memory다(감사 목록 스킬은 없다). 절대경로를 박지 않는다.
 func TestClaude_꼴(t *testing.T) {
 	files, err := Claude("0.4.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{".claude-plugin/plugin.json", ".mcp.json", "agents/cleanup.md", "hooks/hooks.json", "skills/memory/SKILL.md", "skills/proposals/SKILL.md"}
+	want := []string{".claude-plugin/plugin.json", ".mcp.json", "agents/cleanup.md", "hooks/hooks.json", "skills/memory/SKILL.md"}
 	if got := files.Paths(); !slices.Equal(got, want) {
 		t.Fatalf("파일 %v", got)
 	}
@@ -65,11 +65,23 @@ func TestClaude_꼴(t *testing.T) {
 		t.Fatalf(".mcp.json %v", mcp)
 	}
 	checkHooks(t, files, "hooks/hooks.json", "claude", "0.4.0")
-	if s := string(files["skills/proposals/SKILL.md"]); !strings.Contains(s, "name: proposals") || !strings.Contains(s, "orbit-mem proposals") || strings.Contains(s, "orb proposals") {
-		t.Fatalf("proposals 스킬:\n%s", s)
+	if _, ok := files["skills/proposals/SKILL.md"]; ok {
+		t.Fatal("proposals 스킬이 남았다")
 	}
 	if s := string(files["skills/memory/SKILL.md"]); !strings.Contains(s, "name: memory") || strings.Contains(s, "orbit-code") {
 		t.Fatalf("memory 스킬:\n%s", s)
+	}
+	// 명세 17절·P-15: 묻고 yes면 지침 대신 쓰기·되돌리기·역할 분담 지침이다.
+	s := string(files["skills/memory/SKILL.md"])
+	for _, want := range []string{"memory_revert", "역할 분담", "auto memory", "묻지 않고 바로"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("memory 스킬에 %q가 없다", want)
+		}
+	}
+	for _, gone := range []string{"confirmQuote", "userQuote", "directive", "resolve", "memory_forget", "proposal_decide", "yes"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("memory 스킬에 옛 지침 %q가 남았다", gone)
+		}
 	}
 	for p, b := range files {
 		if strings.Contains(string(b), "/Users/") || strings.Contains(string(b), "{{") {
@@ -95,11 +107,11 @@ func checkHooks(t *testing.T, files Files, path, host, version string) {
 		events = append(events, e)
 	}
 	slices.Sort(events)
-	// 서브에이전트 시작 훅은 두 호스트 모두에 건다(설계 11절: Codex 공식 훅 문서에 SubagentStart가 있다). 턴 끝(Stop) 훅과
-	// 정리 에이전트 허용 훅은 Claude Code에만 건다(계획 T3: 대화 기록 꼴과 허용 출력 꼴을 아는 것은 Claude Code뿐이다).
+	// 서브에이전트 시작 훅은 두 호스트 모두에 건다(설계 11절: Codex 공식 훅 문서에 SubagentStart가 있다). 턴 끝(Stop) 훅은 없다
+	// (명세 6절: 발언 대조가 없어졌다). 정리 에이전트 허용 훅은 Claude Code에만 건다(허용 출력 꼴을 아는 것은 Claude Code뿐이다).
 	want := []string{"PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "UserPromptSubmit"}
 	if host == "claude" {
-		want = []string{"PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStart", "UserPromptSubmit"}
+		want = []string{"PreToolUse", "SessionEnd", "SessionStart", "SubagentStart", "UserPromptSubmit"}
 	}
 	if !slices.Equal(events, want) {
 		t.Fatalf("%s 훅 %v", path, events)
@@ -115,7 +127,6 @@ func checkHooks(t *testing.T, files Files, path, host, version string) {
 		"PreToolUse": {{"pre-tool", 5, 5000, ""}}, "SubagentStart": {{"subagent-start", 5, 6000, ""}}, "SessionEnd": {{"session-end", 3, 0, ""}}}
 	if host == "claude" {
 		wants["PreToolUse"] = append(wants["PreToolUse"], hookWant{"agent-gate", 5, 0, "Agent|Task"})
-		wants["Stop"] = []hookWant{{"stop", 5, 0, ""}}
 	}
 	for e, ws := range wants {
 		g := h.Hooks[e]
@@ -149,7 +160,7 @@ func TestCodex_꼴(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{".codex-plugin/plugin.json", "codex/mcp.json", "hooks/codex.json", "skills/memory/SKILL.md", "skills/proposals/SKILL.md"}
+	want := []string{".codex-plugin/plugin.json", "codex/mcp.json", "hooks/codex.json", "skills/memory/SKILL.md"}
 	if got := files.Paths(); !slices.Equal(got, want) {
 		t.Fatalf("파일 %v", got)
 	}
@@ -383,9 +394,9 @@ func TestValidate_codexContextLimit(t *testing.T) {
 		t.Fatalf("글을 받지 않는 사건에 칸: %v", err)
 	}
 	m = load()
-	m.Hooks["Stop"] = []Hook{{Hook: "stop", CodexContextLimit: 100}}
+	m.Hooks["Stop"] = []Hook{{Hook: "stop"}}
 	if err := m.validate("0.4.0"); err == nil {
-		t.Fatal("Stop에 칸")
+		t.Fatal("Stop 훅은 더 받지 않는다")
 	}
 	m = load()
 	m.Hooks["SubagentStart"][0].CodexContextLimit = -1

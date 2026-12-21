@@ -1,0 +1,109 @@
+package mcpserver
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
+)
+
+// 호스트 계약 v1 받기(명세 · orbit-mem 2판 14절): v1을 말하는 호스트는 한 판 동안 옛 인자를 그대로 보낼 수 있다. 확인 필드는
+// 무시하고 경고 한 줄, 옛 resolve·conflictsWith도 무시하고 경고(supersede:<id>는 supersedes로 옮긴다), 옛 action stale은 remove로,
+// 후보로 되돌리던 옛 restore(판 번호 없음)는 아무것도 하지 않고 경고한다. states의 옛 값은 memory_find가 늘 대응표로 읽는다
+// (memory.LegacyStateFilter). 이 파일은 v2 도구의 모양을 건드리지 않고 입력만 고쳐 준다.
+
+// legacyConfirmFields are the confirmation fields of before: ignored in a v1 call, with a warning.
+var legacyConfirmFields = []string{"confirmQuote", "userQuote", "directive"}
+
+// legacyGoneFields are the other inputs v2 no longer has.
+var legacyGoneFields = []string{"resolve", "conflictsWith", "supersededBy"}
+
+// CallV1 is Call for a host that speaks contract 1. See legacyInput for what it does with the old inputs; the
+// warnings it gives come back in the warnings of a memory_save or memory_update result.
+func (t Tools) CallV1(name string, input []byte, host, session string) (any, error) {
+	in, warns, err := legacyInput(name, input)
+	if err != nil {
+		return nil, err
+	}
+	out, err := t.Call(name, in, host, session)
+	if err != nil || len(warns) == 0 {
+		return out, err
+	}
+	switch o := out.(type) {
+	case SaveOut:
+		o.Warnings = append(slices.Clone(o.Warnings), warns...)
+		return o, nil
+	case MemoryOut:
+		o.Warnings = append(slices.Clone(o.Warnings), warns...)
+		return o, nil
+	}
+	return out, nil
+}
+
+// legacyInput turns the input of a v1 call to name into one v2 takes, with the warnings to give. An input that is
+// not a JSON object is left as it is (the tool says so). A memory_update that cannot mean anything now (an old
+// supersede) is an error that names what to use.
+func legacyInput(name string, input []byte) ([]byte, []string, error) {
+	if name != "memory_save" && name != "memory_update" {
+		return input, nil, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(input, &m); err != nil || m == nil {
+		return input, nil, nil
+	}
+	var warns []string
+	var confirm []string
+	for _, k := range legacyConfirmFields {
+		if _, ok := m[k]; ok {
+			confirm = append(confirm, k)
+			delete(m, k)
+		}
+	}
+	if len(confirm) > 0 {
+		warns = append(warns, fmt.Sprintf("확인 필드(%s)는 2판에서 쓰이지 않아 무시했습니다: 사용자 확인 없이 바로 저장·고칩니다", strings.Join(confirm, "·")))
+	}
+	var gone []string
+	for _, k := range legacyGoneFields {
+		if raw, ok := m[k]; ok {
+			if k == "resolve" && name == "memory_save" {
+				var r string
+				if json.Unmarshal(raw, &r) == nil {
+					if id, ok := strings.CutPrefix(strings.TrimSpace(r), "supersede:"); ok && strings.TrimSpace(id) != "" {
+						var cur []string
+						_ = json.Unmarshal(m["supersedes"], &cur)
+						m["supersedes"], _ = json.Marshal(append(cur, strings.TrimSpace(id)))
+					}
+				}
+			}
+			if k == "supersededBy" {
+				return nil, nil, fmt.Errorf("%w: supersede는 없어졌습니다. memory_save의 supersedes로 새 기억이 옛 기억을 대체하게 하세요", memory.ErrInvalid)
+			}
+			gone = append(gone, k)
+			delete(m, k)
+		}
+	}
+	if len(gone) > 0 {
+		warns = append(warns, fmt.Sprintf("%s는 2판에서 없어져 무시했습니다", strings.Join(gone, "·")))
+	}
+	if name == "memory_update" {
+		var action string
+		_ = json.Unmarshal(m["action"], &action)
+		switch {
+		case action == "stale":
+			m["action"], _ = json.Marshal(actionRemove)
+			warns = append(warns, "action stale은 2판에서 remove입니다(치움). remove로 받았습니다")
+		case action == "confirm":
+			m["action"], _ = json.Marshal(actionEdit)
+			warns = append(warns, "action confirm은 2판에서 없어졌습니다(저장하면 바로 현재 값). 아무것도 바꾸지 않았습니다")
+		case action == "supersede":
+			return nil, nil, fmt.Errorf("%w: supersede는 없어졌습니다. memory_save의 supersedes로 새 기억이 옛 기억을 대체하게 하세요", memory.ErrInvalid)
+		case action == "restore" && m["version"] == nil:
+			m["action"], _ = json.Marshal(actionEdit)
+			warns = append(warns, "restore는 2판에서 되살릴 판 번호(version)가 있어야 합니다. 후보로 되돌리던 옛 restore는 아무것도 하지 않았습니다")
+		}
+	}
+	out, err := json.Marshal(m)
+	return out, warns, err
+}
