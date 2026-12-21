@@ -1,0 +1,23 @@
+{
+  "name": "call-memory_revert-unknown-change",
+  "op": "call",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 2,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "name": "memory_revert",
+    "args": {
+      "change": "l-없음"
+    }
+  },
+  "exit": 1,
+  "output": {
+    "error": "$string",
+    "code": "tool",
+    "name": "memory_revert"
+  }
+}

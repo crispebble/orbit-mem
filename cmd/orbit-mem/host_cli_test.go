@@ -139,7 +139,7 @@ func TestHost_사용법_계약_오류_글은_두_벌_카탈로그에서_나온�
 	}{
 		{"input", `[1]`, []string{"host", "context"}, "cli.host.err.usage.input", nil},
 		{"unknown-op", `{}`, []string{"host", "nonsense"}, "cli.host.err.usage.unknown_op", []any{"nonsense"}},
-		{"contract", `{"contract":7}`, []string{"host", "context"}, "cli.host.err.contract", []any{"7", "1"}},
+		{"contract", `{"contract":7}`, []string{"host", "context"}, "cli.host.err.contract", []any{"7", "2"}},
 		{"bad-value", `{"host":"h","session":"s","source":"zzz"}`, []string{"host", "context"}, "cli.host.err.usage.bad_value", []any{"source", "zzz"}},
 		{"missing", `{}`, []string{"host", "call"}, "cli.host.err.usage.missing", []any{"name"}},
 	}

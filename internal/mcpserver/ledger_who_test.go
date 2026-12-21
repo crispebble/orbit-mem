@@ -35,8 +35,8 @@ func TestLedger_MCP_저장과_연결은_연결의_세션과_호스트를_원장�
 			}
 		}
 	}
-	if mine != 2 { // 저장 한 줄 + 연결 한 줄
-		t.Fatalf("세션 sess-42의 줄 %d, 2여야 한다: %+v", mine, lines)
+	if mine != 1 { // 저장과 연결이 한 변경이다(명세 · orbit-mem 2판 10절)
+		t.Fatalf("세션 sess-42의 줄 %d, 1이어야 한다: %+v", mine, lines)
 	}
 	if _, err := s.RevertSession("sess-42", memory.Who{}); err != nil {
 		t.Fatal(err)

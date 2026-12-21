@@ -1,0 +1,19 @@
+{
+  "name": "usage-trail-op",
+  "op": "trail",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 2,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "trail": "/tmp/orbit-contract/no-such-transcript.jsonl"
+  },
+  "exit": 2,
+  "output": {
+    "error": "$string",
+    "code": "usage"
+  }
+}

@@ -1,5 +1,7 @@
 # host 계약 v1 짝 파일
 
+계약 2가 나온 뒤에도 한 판 동안 받는다(`contract`가 1이거나 없음). 계약 1의 호출은 확인 필드(`confirmQuote`·`userQuote`·`directive`)와 `resolve`를 무시하고 `result.warnings`에 경고를 싣고(`call-memory_save-confirm-fields-ignored`), 판 번호 없는 옛 `restore`는 아무것도 하지 않고 경고하며, `trail` op는 대화 기록 경로만 남긴다. 새 호스트는 `contract/host/v2/`를 쓴다.
+
 이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다(설계 · 지연 회상·호스트 계약 10.2). Go 시험(`cmd/orbit-mem/host_contract_test.go`)과 TypeScript 어댑터 시험이 같은 파일을 읽는다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다.
 
 ## 짝 꼴
@@ -61,6 +63,8 @@
 공통 칸 `idempotencyKey`는 `call`의 `memory_save`에서 `args`에 `idempotencyKey`가 없을 때만 `args`에 합친다(`args`가 이긴다). 같은 키·같은 인자로 다시 부르면 한 번만 적용하고 그 기억을 지금 상태로 다시 돌려준다(`call-memory_save-idempotent`). 같은 키에 다른 인자는 도구 오류(`tool`)다. 저장할 기억과 비슷한 기억이 있으면 `memory_save`는 저장하지 않고 성공(종료 `0`)으로 고르기를 돌려주고(`call-memory_save-similar`) (`call memory_save`는 종료 `0`이어도 `result.saved`가 `false`면 저장되지 않았으므로, 호출자는 `saved`를 확인하고 `false`면 `similar`·`choices`를 보고 `resolve`를 넣어 다시 부른다), `args.resolve`로 고른 것을 적용한다(`call-memory_save-resolve`). 막지 않고 저장했는데 같은 범위에 가까운 기억(비슷함 점수가 설정 `saveNearMin` 이상)이 있으면 `result.near`에 그 id·제목을 최대 3개 한 줄로 붙인다(`call-memory_save-near`). 없으면 그 키가 없다. 사용자 말 규칙·결정을 다른 사용자 말로 바꾸려는 저장도 아무것도 쓰지 않고 성공으로 돌려준다: `result.saved`가 `false`이고 `result.confirm`에 옛 기억의 id·제목·요지와 사용자에게 물을 말(`ask`)이 실린다(`call-memory_save-confirm`). 사용자가 맞다고 하면 `args.resolve` `supersede:<id>`와 사용자 답 그대로인 `args.confirmQuote`로 다시 부른다. 그 답이 요청의 `session`에서 물은 뒤의 사용자 발언 기록에 있을 때만 대체하고, 아니면 `result.warnings`에 사유를 싣고 다시 묻는다. `confirmQuote`를 `supersede:<id>` 없이 주면 도구 오류다. 결과 꼴은 MCP `memory_save`와 같고 짝은 봉투만 대조한다.
 
 공통 칸 `trust`는 글 하나(`owner`·`agent`·`untrusted`·`system`)다. `call`의 저장이 남기는 출처 등급을 이번 호출만 그 값까지 낮춘다(`call-memory_save-trust-lowered`). 통로의 상한(host call은 `agent`)보다 올리지는 못한다. 다른 꼴(객체·숫자·배열)이나 모르는 값은 어느 op에서든 사용법 오류(종료 `2`)다(`usage-bad-trust`).
+
+`version`의 결과에는 `contract`(이 호출이 말한 판)와 `contracts`(이 실행 파일이 받는 판의 목록)가 있다.
 
 ## 종료 코드와 오류 꼴
 

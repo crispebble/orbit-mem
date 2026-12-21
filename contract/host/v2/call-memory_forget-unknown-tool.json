@@ -1,0 +1,23 @@
+{
+  "name": "call-memory_forget-unknown-tool",
+  "op": "call",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 2,
+    "host": "test",
+    "name": "memory_forget",
+    "args": {
+      "ids": [
+        "m-x"
+      ]
+    }
+  },
+  "exit": 1,
+  "output": {
+    "error": "$string",
+    "code": "unknown-tool",
+    "name": "memory_forget"
+  }
+}

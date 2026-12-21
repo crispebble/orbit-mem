@@ -211,8 +211,7 @@ func ScreenShape(title, body string, userWords bool) error {
 // MCP tools and the cleanup report both call it.
 func CheckClaim(kind, body string) error {
 	if (kind == KindRule || kind == KindDecision) && utf8.RuneCountInString(body) > MaxClaimRunes {
-		return fmt.Errorf("%w: 규칙·결정 본문은 %d자 이하입니다(지금 %d자). 한 기억에 주장 하나만 담는다: 주장마다 나눠 저장하고, 긴 경위는 문서 링크로 대신한다",
-			ErrInvalid, MaxClaimRunes, utf8.RuneCountInString(body))
+		return i18n.Errorf("memory.err.claim_too_long", ErrInvalid, MaxClaimRunes, utf8.RuneCountInString(body))
 	}
 	return nil
 }

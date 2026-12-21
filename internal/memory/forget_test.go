@@ -129,7 +129,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Fatal("setup lacks the events or the journal activity row")
 	}
 
-	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "폐기한 일", Who: Who{Actor: ActorAI, UserQuote: "지워"}})
+	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "폐기한 일", Who: Who{UserQuote: "지워"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if err := s.DB().QueryRow(`SELECT COALESCE(legacy_id,''), quote, actor, reason FROM forgotten WHERE id=?`, m.ID).Scan(&legacy, &quote, &actor, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorAI || reason != "폐기한 일" {
+	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorUser || reason != "폐기한 일" {
 		t.Fatalf("forgotten row %q %q %q %q", legacy, quote, actor, reason)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 1 {
@@ -214,6 +214,20 @@ func TestForget_AI가_말_없이_부르면_거절하고_아무것도_안_지운�
 		if strings.Contains(err.Error(), ErrProtected.Error()) {
 			t.Errorf("quote %q: the message speaks of a quote memory: %v", q, err)
 		}
+	}
+	mustExist(t, s, m.ID)
+	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 0 {
+		t.Fatalf("forgotten rows %d", n)
+	}
+}
+
+// F-1(명세 · orbit-mem 2판 20절): 대화 AI는 사용자 말을 받았다고 해도 영구 삭제하지 못한다. 사람 명령만이다.
+func TestForget_AI는_사용자_말이_있어도_거절한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := forgetQuote(t, s, "지우면 안 되는 규칙")
+	_, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: "지워"}})
+	if !errors.Is(err, ErrForgetNeedsWords) || !errors.Is(err, ErrProtected) {
+		t.Fatalf("got %v", err)
 	}
 	mustExist(t, s, m.ID)
 	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 0 {
@@ -417,7 +431,7 @@ func TestForget_말이나_이유에_비밀값이_있으면_거절한다(t *testi
 	m := forgetQuote(t, s, "남을 규칙")
 	secret := "ghp_abcdefghijklmnopqrstuvwxyz0123"
 	for _, in := range []ForgetInput{
-		{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: "지워 " + secret}},
+		{IDs: []string{m.ID}, Who: Who{UserQuote: "지워 " + secret}},
 		{IDs: []string{m.ID}, Reason: "토큰 " + secret},
 	} {
 		_, err := s.Forget(in)
@@ -428,7 +442,7 @@ func TestForget_말이나_이유에_비밀값이_있으면_거절한다(t *testi
 	}
 	for _, in := range []ForgetInput{
 		{IDs: []string{m.ID}, Reason: strings.Repeat("가", 501)},
-		{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: strings.Repeat("가", 501)}},
+		{IDs: []string{m.ID}, Who: Who{UserQuote: strings.Repeat("가", 501)}},
 	} {
 		if _, err := s.Forget(in); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("501 characters: %v", err)

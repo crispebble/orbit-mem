@@ -19,7 +19,7 @@ func cmdCore(a *app, args []string) error {
 	suggest := fs.Bool("suggest", false, i18n.T("flag.core.suggest"))
 	scope := fs.String("scope", "", i18n.T("flag.core.scope"))
 	pin := fs.String("pin", "", i18n.T("flag.core.pin"))
-	quote := fs.String("quote", "", i18n.T("flag.core.quote"))
+	quote := fs.String("quote", "", i18n.T("flag.core.quote")) // 옛 인자: 받기만 하고 무시한다
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -33,8 +33,11 @@ func cmdCore(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if *quote != "" {
+		fmt.Fprintln(a.stderr, i18n.T("cli.core.quote_ignored"))
+	}
 	if *pin != "" {
-		return corePin(a, s, *pin, *quote, *asJSON)
+		return corePin(a, s, *pin, *asJSON)
 	}
 	if !*suggest {
 		return errUsage
@@ -116,8 +119,8 @@ func why(c memory.CoreCandidate) string {
 }
 
 // corePin pins the listed memories one by one and says what each became.
-func corePin(a *app, s *memory.Store, list, quote string, asJSON bool) error {
-	who := memory.Who{Actor: actorOf("", memory.ActorUser), UserQuote: strings.TrimSpace(quote)}
+func corePin(a *app, s *memory.Store, list string, asJSON bool) error {
+	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
 	type result struct {
 		ID     string `json:"id"`
 		Pinned bool   `json:"pinned"`

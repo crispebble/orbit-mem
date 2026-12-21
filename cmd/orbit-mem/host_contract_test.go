@@ -68,12 +68,18 @@ func resolvedStdin(t *testing.T, raw json.RawMessage, outs []any) string {
 	return string(b)
 }
 
-// 계약 짝 파일(contract/host/v1)을 `orbit-mem host <op>`로 그대로 돌려 종료 코드와 출력을 대조한다.
+// 계약 짝 파일(contract/host/v2, 한 판 동안 받는 v1도)을 `orbit-mem host <op>`로 그대로 돌려 종료 코드와 출력을 대조한다.
 func TestHostContractPairs(t *testing.T) {
-	pairs, err := contract.HostV1()
-	if err != nil {
-		t.Fatal(err)
+	for name, load := range map[string]func() ([]contract.Pair, error){"v1": contract.HostV1, "v2": contract.HostV2} {
+		pairs, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) { runHostPairs(t, pairs) })
 	}
+}
+
+func runHostPairs(t *testing.T, pairs []contract.Pair) {
 	for _, p := range pairs {
 		t.Run(p.Name, func(t *testing.T) {
 			home(t)

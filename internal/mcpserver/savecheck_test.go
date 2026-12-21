@@ -116,122 +116,6 @@ func TestSave_비슷한_기억이_있어도_저장하고_near에_상위_3을_보
 	}
 }
 
-func TestSave_같은_제목과_같은_주제는_고르기_없이_저장한다(t *testing.T) {
-	cs, s := connect(t)
-	first := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	if !first.Saved || first.Memory.ID == "" {
-		t.Fatalf("first = %+v", first)
-	}
-	same := saveMCP(t, cs, deployArgs(deployBase[0], deployReword[1]))
-	if !same.Saved || same.Memory.ID != first.Memory.ID || len(same.Similar) != 0 {
-		t.Fatalf("같은 제목 단축 = %+v", same)
-	}
-	dec := map[string]any{"kind": "decision", "title": "기억 문턱은 0.68이다", "body": "저장 때 비슷한 기억 문턱", "topic": "저장 문턱", "source": map[string]any{"kind": "session", "ref": "t:s1"}}
-	old := saveMCP(t, cs, dec)
-	nw := saveMCP(t, cs, with(dec, "title", "기억 문턱은 0.7이다", "body", "저장 때 비슷한 기억 문턱을 올린다"))
-	if !nw.Saved || nw.Memory.ID == old.Memory.ID || !slices.Contains(nw.Superseded, old.Memory.ID) || len(nw.Choices) != 0 {
-		t.Fatalf("같은 주제 대체 = %+v", nw)
-	}
-	if n := len(live(t, s)); n != 2 {
-		t.Errorf("live = %d", n)
-	}
-}
-
-func TestSave_resolve_add는_비슷해도_새로_저장한다(t *testing.T) {
-	cs, s := connect(t)
-	saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "add"))
-	if !out.Saved || out.Memory.ID == "" || len(live(t, s)) != 2 {
-		t.Fatalf("add = %+v, live %d", out, len(live(t, s)))
-	}
-}
-
-func TestSave_resolve_update는_그_기억을_고치고_새_출처를_근거로_더한다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	link := saveMCP(t, cs, with(deployArgs("Docker로 DB를 띄운다", "시험 데이터베이스는 컨테이너다"), "kind", "fact"))
-	args := with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+orig.Memory.ID, "tags", []string{"배포"},
-		"source", map[string]any{"kind": "file", "ref": "/tmp/runbook.md"}, "links", []map[string]any{{"id": link.Memory.ID}})
-	out := saveMCP(t, cs, args)
-	if !out.Saved || out.Memory.ID != orig.Memory.ID || out.Memory.Title != deployReword[0] || out.Memory.Body != deployReword[1] ||
-		out.Memory.Version != orig.Memory.Version+1 || !slices.Equal(out.Memory.Tags, []string{"배포"}) {
-		t.Fatalf("update = %+v", out.Memory)
-	}
-	got, _ := s.Get(orig.Memory.ID)
-	refs := []string{}
-	for _, src := range got.Sources {
-		refs = append(refs, src.Ref)
-	}
-	if !slices.Contains(refs, "/tmp/runbook.md") || !slices.Contains(refs, "t:s1") {
-		t.Errorf("sources = %v", refs)
-	}
-	if len(got.Links) != 1 || got.Links[0].MemoryID != link.Memory.ID {
-		t.Errorf("links = %+v", got.Links)
-	}
-	if len(live(t, s)) != 2 {
-		t.Errorf("update가 기억을 더 만들었다")
-	}
-	if msg := saveErr(t, cs, with(args, "resolve", "update:m-none")); msg == "" {
-		t.Error("없는 id")
-	}
-}
-
-func TestSave_resolve_supersede는_옛_판을_낡게_하고_새로_저장한다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "supersede:"+orig.Memory.ID))
-	old, _ := s.Get(orig.Memory.ID)
-	if !out.Saved || out.Memory.ID == orig.Memory.ID || old.State != memory.StateSuperseded || old.SupersededBy != out.Memory.ID ||
-		!slices.Contains(out.Superseded, orig.Memory.ID) || strings.Contains(strings.Join(out.Warnings, " "), "supersede:") {
-		t.Fatalf("supersede = %+v, old %s→%s", out, old.State, old.SupersededBy)
-	}
-	// 이미 낡은 판을 고르면 새 판은 저장되지만 아무것도 대체하지 않았다고 알린다.
-	again := saveMCP(t, cs, with(deployArgs("배포 스크립트 드라이런은 먼저", deployReword[1]), "resolve", "supersede:"+orig.Memory.ID))
-	if !again.Saved || len(again.Superseded) != 0 || !strings.Contains(strings.Join(again.Warnings, " "), "supersede:"+orig.Memory.ID) {
-		t.Errorf("stale target = %+v", again)
-	}
-}
-
-func TestSave_믿을_수_없는_출처의_supersede는_거절한다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	msg := saveErr(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "supersede:"+orig.Memory.ID,
-		"source", map[string]any{"kind": "file", "ref": "https://example.com/x", "trust": "untrusted"}))
-	if msg == "" {
-		t.Fatal("no message")
-	}
-	if got, _ := s.Get(orig.Memory.ID); got.State != memory.StateCurrent || len(live(t, s)) != 1 {
-		t.Errorf("옛 판 %s, live %d", got.State, len(live(t, s)))
-	}
-}
-
-func TestSave_resolve_skip은_아무것도_쓰지_않고_그_기억을_돌려준다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	for _, r := range []string{"skip", "skip:" + orig.Memory.ID} {
-		out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", r))
-		if out.Saved || out.Resolve != "skip" || out.Memory.ID != orig.Memory.ID || out.Memory.Version != orig.Memory.Version {
-			t.Fatalf("%s = %+v", r, out)
-		}
-	}
-	if got, _ := s.Get(orig.Memory.ID); got.Version != orig.Memory.Version || len(got.Sources) != 1 || len(live(t, s)) != 1 {
-		t.Errorf("skip이 썼다: %+v", got)
-	}
-}
-
-func TestSave_모르는_resolve는_도구_오류다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	for _, r := range []string{"merge", "update:", "supersede", "add:" + orig.Memory.ID, "supersede:m-none", "skip:m-none"} {
-		if msg := saveErr(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", r)); !strings.Contains(msg, "resolve") && !strings.Contains(msg, "m-none") {
-			t.Errorf("%s: %s", r, msg)
-		}
-	}
-	if len(live(t, s)) != 1 {
-		t.Error("잘못된 resolve가 썼다")
-	}
-}
-
 func TestSave_같은_키로_다시_부르면_한_번만_적용하고_링크를_다시_건다(t *testing.T) {
 	cs, s := connect(t)
 	other := saveMCP(t, cs, with(deployArgs("Docker로 DB를 띄운다", "시험 데이터베이스는 컨테이너다"), "kind", "fact"))
@@ -249,29 +133,6 @@ func TestSave_같은_키로_다시_부르면_한_번만_적용하고_링크를_�
 	}
 	if got, _ := s.Get(first.Memory.ID); len(got.Sources) != 1 || len(live(t, s)) != 2 {
 		t.Errorf("다시 적용했다: sources %d, live %d", len(got.Sources), len(live(t, s)))
-	}
-	// resolve마다 한 번(비슷한 기억은 저장을 막지 않으므로 고르기는 부르는 쪽이 resolve로 직접 준다)
-	probe := deployArgs(deployReword[0], deployReword[1])
-	upd := with(probe, "idempotencyKey", "k-upd", "resolve", "update:"+first.Memory.ID)
-	a := saveMCP(t, cs, upd)
-	b := saveMCP(t, cs, upd)
-	if a.Memory.Version != first.Memory.Version+1 || b.Memory.Version != a.Memory.Version || !b.Saved {
-		t.Errorf("update twice = %d %d", a.Memory.Version, b.Memory.Version)
-	}
-	sup := with(probe, "idempotencyKey", "k-sup", "resolve", "supersede:"+first.Memory.ID)
-	c := saveMCP(t, cs, sup)
-	d := saveMCP(t, cs, sup)
-	if c.Memory.ID != d.Memory.ID || !d.Saved || len(live(t, s)) != 2 {
-		t.Errorf("supersede twice = %s %s live %d", c.Memory.ID, d.Memory.ID, len(live(t, s)))
-	}
-	skip := with(deployArgs("배포 스크립트 드라이런은 먼저", deployReword[1]), "idempotencyKey", "k-skip", "resolve", "skip")
-	e := saveMCP(t, cs, skip)
-	f := saveMCP(t, cs, skip)
-	if e.Saved || f.Saved || e.Memory.ID != c.Memory.ID || f.Memory.ID != e.Memory.ID || f.Resolve != "skip" {
-		t.Errorf("skip twice = %+v / %+v", e, f)
-	}
-	if r, ok, _ := s.SaveRequest("k-skip"); !ok || r.Action != memory.ApplySkip {
-		t.Errorf("skip 기록 = %+v %v", r, ok)
 	}
 	if _, ok, _ := s.SaveRequest("k-probe-none"); ok {
 		t.Error("없는 키")
@@ -299,10 +160,9 @@ func TestSave_MCP와_host_call_Tools_Call은_같은_값이다(t *testing.T) {
 	tl := NewTools(s, Options{Project: appScope, ProjectLabel: "github.com/me/app", Actor: memory.ActorAI})
 	other := saveMCP(t, cs, with(deployArgs("Docker로 DB를 띄운다", "시험 데이터베이스는 컨테이너다"), "kind", "fact"))
 	saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	keyed := with(deployArgs(deployReword[0], deployReword[1]), "idempotencyKey", "k-same", "resolve", "add", "links", []map[string]any{{"id": other.Memory.ID}})
+	keyed := with(deployArgs(deployReword[0], deployReword[1]), "idempotencyKey", "k-same", "links", []map[string]any{{"id": other.Memory.ID}})
 	saveMCP(t, cs, keyed) // 처음 적용. 아래 두 호출은 아무것도 쓰지 않는다(같은 키, skip). 키 없는 저장은 부를 때마다 쓰므로 견주지 않는다
-	probe := deployArgs("배포 스크립트 드라이런은 먼저", deployReword[1])
-	for _, args := range []map[string]any{keyed, with(probe, "resolve", "skip")} {
+	for _, args := range []map[string]any{keyed} {
 		in, _ := json.Marshal(args)
 		got, err := tl.Call("memory_save", in, "claude", "s1")
 		if err != nil {
@@ -318,7 +178,7 @@ func TestSave_MCP와_host_call_Tools_Call은_같은_값이다(t *testing.T) {
 		raw2, _ := json.Marshal(res.StructuredContent)
 		_ = json.Unmarshal(raw2, &b)
 		if !reflect.DeepEqual(a, b) {
-			t.Errorf("%v: Tools.Call과 MCP가 다르다:\n%s\n%s", args["resolve"], raw, raw2)
+			t.Errorf("%v: Tools.Call과 MCP가 다르다:\n%s\n%s", args["idempotencyKey"], raw, raw2)
 		}
 	}
 }
@@ -402,28 +262,13 @@ func TestSave_L16_중복_사례를_다시_저장해도_같은_내용_기억이_�
 	for _, c := range set.Cases {
 		cs, s := connect(t)
 		var others []string
-		allowed := map[string]bool{}
 		for _, o := range set.Others {
-			id := saveMCP(t, cs, with(o.args(), "resolve", "add")).Memory.ID
+			id := saveMCP(t, cs, o.args()).Memory.ID
 			others = append(others, id)
-			if slices.Contains(c.AllowOthers, o.Title) {
-				allowed[id] = true
-			}
-		}
-		if len(allowed) != len(c.AllowOthers) {
-			t.Fatalf("%s: allowOthers %v가 others에 없다", c.Name, c.AllowOthers)
 		}
 		orig := saveMCP(t, cs, c.Original.args())
 		if !orig.Saved {
-			for _, m := range orig.Similar {
-				if !allowed[m.ID] {
-					t.Fatalf("%s: 원래 기억이 고르기를 받았다(무관한 기억과 비슷함): %+v", c.Name, orig.Similar)
-				}
-			}
-			t.Logf("%s: 원래 기억이 같은 주장의 기억(allowOthers)과 비슷하다: %+v", c.Name, orig.Similar)
-			if orig = saveMCP(t, cs, with(c.Original.args(), "resolve", "add")); !orig.Saved {
-				t.Fatalf("%s: add로도 저장되지 않았다: %+v", c.Name, orig)
-			}
+			t.Fatalf("%s: 원래 기억이 저장되지 않았다: %+v", c.Name, orig)
 		}
 	variants:
 		for i, v := range c.Variants {
@@ -495,7 +340,7 @@ func TestSave_같은_키를_두_연결이_동시에_부르면_한_번만_적용�
 	}
 	for round := 0; round < 8; round++ {
 		args := with(deployArgs(fmt.Sprintf("동시 저장 %d번 기억", round), fmt.Sprintf("두 연결이 같은 키로 %d번째 저장을 부른다", round)),
-			"idempotencyKey", fmt.Sprintf("k-race-%d", round), "resolve", "add")
+			"idempotencyKey", fmt.Sprintf("k-race-%d", round))
 		ids := make([]string, 2)
 		errs := make([]string, 2)
 		var wg sync.WaitGroup
@@ -525,58 +370,5 @@ func TestSave_같은_키를_두_연결이_동시에_부르면_한_번만_적용�
 	}
 	if n := len(live(t, stores[0])); n != 8 {
 		t.Errorf("live = %d", n)
-	}
-}
-
-// 같은 키의 재시도는 판정보다 먼저 기록을 본다: 적용한 뒤 그 기억의 제목이 바뀌어도(같은 제목 단축이 안 되어도)
-// 고르기를 다시 받지 않고 기록한 기억을 지금 상태로 받는다.
-func TestSave_같은_키의_재시도는_고르기를_다시_받지_않는다(t *testing.T) {
-	cs, _ := connect(t)
-	args := with(deployArgs(deployBase[0], deployBase[1]), "idempotencyKey", "k-retitle")
-	first := saveMCP(t, cs, args)
-	var upd MemoryOut
-	if res := call(t, cs, "memory_update", map[string]any{"id": first.Memory.ID, "title": deployReword[0]}, &upd); res.IsError {
-		t.Fatal(text(res))
-	}
-	again := saveMCP(t, cs, args)
-	if !again.Saved || again.Memory.ID != first.Memory.ID || again.Memory.Title != deployReword[0] || len(again.Similar) != 0 {
-		t.Fatalf("retry = %+v", again)
-	}
-}
-
-// resolve update로 고친 기억에 pin을 함께 주어도 승격하지 못하면(믿을 수 없는 출처, 상시 핵심 한도 초과) 고침은 남고 pin은
-// 없으며 경고가 그 사실을 알린다.
-func TestSave_resolve_update의_pin은_승격하지_못하면_알린다(t *testing.T) {
-	for _, why := range []string{"untrusted", "limit"} {
-		t.Run(why, func(t *testing.T) {
-			cs, s := connect(t)
-			orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-			switch why {
-			case "untrusted": // 출처가 믿을 수 없는 것뿐인 기억은 pin이 안 된다
-				if _, err := s.DB().Exec(`UPDATE sources SET trust=? WHERE memory_id=?`, memory.TrustUntrusted, orig.Memory.ID); err != nil {
-					t.Fatal(err)
-				}
-			case "limit": // user 상시 핵심을 한도 가까이 채운다
-				fill, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "긴 상시 규칙", Body: strings.Repeat("가", memory.UserCoreRunes-50), Topic: "긴 규칙",
-					Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "긴 상시 규칙"}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := s.Pin(fill.ID, memory.Who{Actor: memory.ActorUser}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			args := with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+orig.Memory.ID, "pin", true)
-			if why == "untrusted" { // 고침의 새 출처도 믿을 수 없는 것이다: 믿을 수 있는 출처를 더하면 pin이 된다
-				args["source"] = map[string]any{"kind": "session", "ref": "t:s1", "trust": memory.TrustUntrusted}
-			}
-			out := saveMCP(t, cs, args)
-			if !out.Saved || out.Memory.Title != deployReword[0] || out.Memory.Pinned || !strings.Contains(strings.Join(out.Warnings, " "), "update:"+orig.Memory.ID) {
-				t.Fatalf("pin %s = %+v", why, out)
-			}
-			if got, _ := s.Get(orig.Memory.ID); got.Pinned || got.Title != deployReword[0] {
-				t.Errorf("got %+v", got)
-			}
-		})
 	}
 }

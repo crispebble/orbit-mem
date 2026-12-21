@@ -1,5 +1,6 @@
-// Package mcpserver is orbit-mem's MCP server: six tools to find, read, save and fix
-// memories and to see and decide proposals, and activity_find over the activity log.
+// Package mcpserver is orbit-mem's MCP server: memory_find and memory_get to read, memory_save and memory_update to
+// write without asking, memory_revert to undo any change, activity_find over the activity log and the cleanup agent's
+// three tools. It has no tool that deletes for good (that is the person's command, orbit-mem forget).
 package mcpserver
 
 import (
@@ -50,10 +51,9 @@ type Options struct {
 	// LoadProducts, when set, reads the product map on every call instead of Products: a long-lived server
 	// follows a config.json changed after it started, like the hooks do.
 	LoadProducts func() (place.Map, error)
-	// SaveSimilarMin is the similarity score (0~1, two-way token cover between the two memories) a memory of the same scope needs for memory_save to show it as
-	// similar and save nothing until the caller picks (config saveSimilarMin, 설계 6.1). 0 or less is
-	// memory.DefaultSimilarMin. LoadSaveSimilarMin, when set, reads it on every save instead (a long-lived
-	// server follows config.json like LoadProducts).
+	// SaveSimilarMin is the old threshold at which memory_save stopped on a similar memory (config saveSimilarMin).
+	// A save no longer stops (명세 · orbit-mem 2판 6절): the close memories only show in near, by SaveNearMin, so the value is read
+	// and kept for the setting but decides nothing. LoadSaveSimilarMin reads it on every call like LoadProducts.
 	SaveSimilarMin     float64
 	LoadSaveSimilarMin func() float64
 	// SaveNearMin is the floor (0~1, the same score) of the close memories memory_save shows beside a save it
@@ -61,10 +61,6 @@ type Options struct {
 	// set, reads it on every save instead.
 	SaveNearMin     float64
 	LoadSaveNearMin func() float64
-	// LoadPolicy, when set, reads the confirmation and replacement policy on every save, so the auto mode
-	// (config autoMode, 명세 C-9) applies from the next save of a long-lived server. Unset, the store's
-	// Policy (read when the store was opened) decides.
-	LoadPolicy func() memory.Policy
 	// LoadFindStripParticles, when set, says on every memory_find whether the stems of the query's words are
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
 	// not (the setting's default).
@@ -176,22 +172,17 @@ func (o Options) who(quote, ref string) memory.Who {
 // maxAIReviewDays is the longest review cadence a save that is neither the person's nor the user's words may give.
 const maxAIReviewDays = 365
 
-const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾는다. 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
-"기억해"라고 하거나 다시 쓸 사실·결정·교훈이 생기면 memory_save로 출처와 함께 남긴다. 사용자 말 그대로의 출처(kind=quote)면 바로 확정(기록에 없으면 후보. 여러 말은 excerpts에 하나씩), 아니면 후보이고 증거가 쌓이면 확정된다. 관련 기억은 links로 잇는다. 틀린 기억은 memory_update로 고친다. 사용자 말을 담은 기억은 바꾸라는 말을 userQuote로 줄 때만 고치고, 그중 규칙·결정을 AI가 바꾸면(forget 포함) confirm대로 사용자에게 묻는다. 답이 yes일 때만 그 답을 confirmQuote(memory_save)·userQuote로 주어 다시 부르고(서버는 물은 뒤의 말인지만 본다), 아니면 resolve skip. 방금 직접 시킨 변경은 directive true와 그 문장(사용자의 마지막 메시지)이면 묻지 않는다.
-규칙·결정은 topic(주제 키)이 있어야 하고, 규칙은 appliesTo(사람의 일하는 방식은 대개 user)가 있어야 하며, 본문은 한 주장에 1,000자 이하다. 아니면 거절. 주제가 다른 옛 판을 바꾸면 supersedes에 그 id를 준다. 「이번엔」처럼 임시라는 말은 retention volatile로 남기고, 옛 결정을 바꾸는 말인지 애매하면 저장 전에 사용자에게 묻는다.
-pin은 사용자가 늘 지키라고 한 확정된 user·제품 기억만 상시 핵심에 올린다(user 3,000자·제품 2,000자). 도구를 부르기 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
-memory_forget은 되돌릴 수 없다. 사용자가 지우라고 한 말이 있을 때만 그 말을 userQuote로 주어 부른다.
-proposals·proposal_decide는 감사용이라 사용자가 요청할 때만 쓴다. 이전 세션은 activity_find로 찾는다. 자세한 규칙은 memory·proposals 스킬에.`
+const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾고, 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
+쓰기: 다시 쓸 사실·결정·교훈이 생기면 사용자에게 묻지 않고 memory_save로 출처와 함께 바로 남기고(관련 기억은 links로 잇는다), 틀린 기억은 memory_update로 고친다. 근거 있는 사실만, 선언문으로(명령형 금지), 한 기억에 주장 하나(본문 1,000자 이하). 규칙·결정은 topic이 있어야 하고, 같은 범위의 같은 topic은 새 기억이 옛 기억을 대체한다(topic이 다르면 supersedes). 「이번엔」 같은 임시는 retention volatile. 도구 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
+되돌리기: 저장·고침 응답의 changeId를 memory_revert(change), 한 세션의 변경은 memory_revert(session). 판은 memory_update action=restore version, 치우기는 action=remove. 영구 삭제는 사람의 터미널 명령 orbit-mem forget뿐이다.
+역할 분담: 다른 호스트·저장소에서도 알아야 할 것(사람의 방식, 결정, 제품 사실, 문서 위치)은 orbit-mem에, 이 저장소에서만 쓰는 작업 메모는 호스트 자체 메모(auto memory)에. pin은 늘 지킬 user·제품 기억만. 이전 세션은 activity_find.`
 
 // New builds the server over the store.
 func New(s *memory.Store, o Options) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "orbit-mem", Version: o.Version}, &mcp.ServerOptions{Instructions: instructions})
 	h := handlers{s: s, o: o}
-	// memory_save and memory_update only add: an edit, stale or supersede keeps
-	// every earlier version. memory_forget is the one tool that deletes a
-	// memory for good, and only on the user's words (Store.Forget). proposal_decide
-	// can overwrite or remove a user's file (apply_file, revert); a decided
-	// proposal is not decided again.
+	// 모든 변경은 판과 원장 한 줄에 남아 memory_revert로 되돌릴 수 있다. 영구 삭제 도구는 없다(명세 F-1): 그것은 사람의
+	// 터미널 명령(orbit-mem forget)만 한다.
 	addPlain(srv, &mcp.Tool{Name: "memory_find", Description: "기억을 찾는다. 설계·결정·규칙·문서 위치·작업 방식이 애매할 때 먼저 부른다. 결과는 색인이니 쓰기 전에 memory_get으로 읽는다.", Annotations: readHints()},
 		track(h, "memory_find", h.find, func(in FindIn, out FindOut) map[string]any {
 			ids := make([]string, 0, len(out.Items))
@@ -208,26 +199,17 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			}
 			return map[string]any{"requested": len(in.IDs), "results": len(out.Items), "ids": ids}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 남긴다. 사용자 말(quote)이면 확정, 아니면 후보. 비밀값·로그·전사·지시문·진행 상태는 거절. saved:false면 답을 보고 choices 하나를 resolve로 다시 부른다. near가 같은 주장이면 하나만 남긴다. 사용자 확인 답은 yes일 때만 confirmQuote로 준다(서버는 물은 뒤의 말인지만 본다).", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_save", Description: "기억을 출처와 함께 바로 남긴다(사용자 확인 없이). 같은 범위·종류 무리·topic의 옛 현재값은 새 기억이 대체한다. 비밀값·로그·전사·지시문·진행 상태는 거절. near는 비슷한 현재 기억이니 같은 주장이면 합치거나 그 topic·supersedes로 다시 저장. 응답의 changeId로 memory_revert.", Annotations: writeHints(false, false)},
 		track(h, "memory_save", h.save, func(in SaveIn, out SaveOut) map[string]any {
 			return saveData(in, out)
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다. 사용자 말을 담은 기억(quote)을 바꾸거나 후보를 확정하면 그 말을 userQuote로 준다. AI가 규칙·결정을 바꾸면 먼저 확인 요청이 온다: 사용자 답이 yes라고 네가 판단하면 그 답을 userQuote로 주어 다시 부르고, 아니면 resolve skip. 서버는 물은 뒤의 말인지만 본다. 사용자가 방금 직접 시켰으면 directive true(그 문장은 사용자의 마지막 메시지).", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_update", Description: "기억을 고친다(사용자 확인 없이). action: edit(기본)·remove(치움, 되살릴 수 있음)·restore(version의 판을 새 판으로)·reviewed·pin·unpin. 응답의 changeId로 memory_revert.", Annotations: writeHints(false, false)},
 		track(h, "memory_update", h.update, func(in UpdateIn, out MemoryOut) map[string]any {
 			return map[string]any{"action": in.Action, "memoryId": in.ID}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_forget", Description: "기억을 DB에서 완전히 지운다(되돌릴 수 없다). 틀리거나 낡은 기억은 먼저 memory_update(stale·supersede)로 고친다. 사용자가 지우라고 한 말을 userQuote로 줄 때만 부른다. 확인 답은 yes일 때만 준다(서버는 물은 뒤의 말인지만 본다).", Annotations: writeHints(true, false)},
-		track(h, "memory_forget", h.forget, func(in ForgetIn, out ForgetOut) map[string]any {
-			// 개수만 남긴다. userQuote·reason·제목은 지우려던 글이라 사건에도 넣지 않는다.
-			return map[string]any{"count": len(in.IDs)}
-		}))
-	addPlain(srv, &mcp.Tool{Name: "proposals", Description: "감사용 목록. 기본은 최근 자동 변경·어긋남·반복 교정. 사용자가 요청할 때만 부른다.", Annotations: readHints()},
-		track(h, "proposals", h.proposals, func(in ProposalsIn, out ProposalsOut) map[string]any {
-			return map[string]any{"status": in.Status, "results": len(out.Items)}
-		}))
-	addPlain(srv, &mcp.Tool{Name: "proposal_decide", Description: "감사 항목 결정: revert(자동 변경 되돌리기)·dismiss(어긋남·반복 교정 닫기). 사용자 답을 받은 뒤에만 부른다(yes일 때만, 서버는 물은 뒤의 말인지만 본다). approve·reject는 옛 대기 제안만.", Annotations: writeHints(true, true)},
-		track(h, "proposal_decide", h.decide, func(in DecideIn, out DecideOut) map[string]any {
-			return map[string]any{"decision": in.Decision, "proposalId": in.ID, "ids": len(in.IDs), "failed": len(out.Failed)}
+	addPlain(srv, &mcp.Tool{Name: "memory_revert", Description: "변경을 되돌린다. change는 저장·고침 응답의 changeId(그 변경이 바꾼 기억 모두를 바꾸기 전 판으로), session은 그 세션의 변경을 최신부터 모두. 뒤에 다시 바뀐 기억이 있으면 거절하고 지금 판·뒤의 변경을 보인다(그 판은 memory_update restore). 되돌리기도 변경이라 다시 되돌릴 수 있다.", Annotations: writeHints(false, false)},
+		track(h, "memory_revert", h.revert, func(in RevertIn, out memory.RevertResult) map[string]any {
+			return map[string]any{"changes": len(out.Changes), "reverted": len(out.Reverted), "session": in.Session != ""}
 		}))
 	addPlain(srv, &mcp.Tool{Name: "activity_find", Description: "세션 활동 기록(언제·호스트·프로젝트·요청)을 최신순으로 찾는다.", Annotations: readHints()},
 		track(h, "activity_find", h.activity, func(in ActivityIn, out activity.Result) map[string]any {
@@ -271,49 +253,12 @@ func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], 
 	}
 }
 
-// ForgetIn is memory_forget's input. UserQuote, Resolve and Directive are the confirmation inputs of before:
-// still accepted so older callers do not fail on the schema, and ignored (UserQuote included, so a forget by
-// other than the person is refused for want of the user's words, memory.ErrForgetNeedsWords).
-type ForgetIn struct {
-	IDs       []string `json:"ids" jsonschema:"지울 기억 id(1~20개)"`
-	UserQuote string   `json:"userQuote,omitempty" jsonschema:"사용자가 지우라고 한 말 그대로. AI는 필수. 확인 요청 뒤에는 사용자의 yes 답"`
-	Reason    string   `json:"reason,omitempty" jsonschema:"지우는 까닭(500자 이하, 비밀값 없이)"`
-	Resolve   string   `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 요청을 닫고 지우지 않음)"`
-	Directive bool     `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함(여러 id 모두 해당)"`
-}
-
-// ForgetOut is memory_forget's result.
-type ForgetOut struct {
-	Forgotten []string `json:"forgotten"`
-	Touched   []string `json:"touched,omitempty"`
-	Note      string   `json:"note"`
-}
-
-// forgetNote tells the AI what forgetting leaves behind, so it does not claim the text is gone everywhere.
-// Like the tool descriptions it is read by the AI, so it is not in the locale catalog.
-const forgetNote = "백업 사본과, 다른 기억에 나눠지거나 복사된 글은 지우지 않았다."
-
-// forget forgets the memories for good through Store.Forget, which checks the id count, who writes
-// and the words. Every store error becomes a tool error; a missing id is named in its text. resolve skip
-// forgets nothing (the caller was told no).
-func (h handlers) forget(_ context.Context, _ *mcp.CallToolRequest, in ForgetIn) (*mcp.CallToolResult, ForgetOut, error) {
-	if strings.TrimSpace(in.Resolve) == resolveSkip {
-		return nil, ForgetOut{Forgotten: []string{}, Note: forgetNote}, nil
-	}
-	res, err := h.s.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason, Who: h.o.who("", "")})
-	if err != nil {
-		r, _ := toolError(err)
-		return r, ForgetOut{}, nil
-	}
-	return nil, ForgetOut{Forgotten: res.Forgotten, Touched: res.Touched, Note: forgetNote}, nil
-}
-
 // FindIn is memory_find's input.
 type FindIn struct {
 	Query  string   `json:"query,omitempty" jsonschema:"찾을 말. 비우면 최근 것부터"`
 	Kinds  []string `json:"kinds,omitempty" jsonschema:"rule·fact·decision·lesson·journal"`
 	Scope  string   `json:"scope,omitempty" jsonschema:"here(기본, 이 폴더에서 보이는 것)·global(user만)·all"`
-	States []string `json:"states,omitempty" jsonschema:"candidate·confirmed·stale(기본 앞 둘)·hidden. 만료·옛 버전은 stale을 주면 보임"`
+	States []string `json:"states,omitempty" jsonschema:"current(기본)·superseded(대체됨)·removed(치움). 옛 이름 candidate·confirmed(=current)·stale·hidden도 받아 읽는다"`
 	Tags   []string `json:"tags,omitempty" jsonschema:"하나라도 가진 기억만"`
 	Limit  int      `json:"limit,omitempty" jsonschema:"기본 8, 최대 30"`
 	Detail string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
@@ -434,8 +379,8 @@ type GetIn struct {
 
 // GetOut is memory_get's result.
 type GetOut struct {
-	Items   []MemoryView                `json:"items"`
-	History map[string][]memory.Version `json:"history,omitempty"`
+	Items   []MemoryView             `json:"items"`
+	History map[string][]VersionView `json:"history,omitempty"`
 	// Aliases are the aliases of the memories that have some, by id, only for a read with full: the default
 	// view is cut to its budget (view.go), which aliases would exceed.
 	Aliases map[string][]string `json:"aliases,omitempty"`
@@ -478,12 +423,40 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		}
 		if in.History {
 			if out.History == nil {
-				out.History = map[string][]memory.Version{}
+				out.History = map[string][]VersionView{}
 			}
-			out.History[id], _ = h.s.History(id)
+			out.History[id] = h.versionViews(id)
 		}
 	}
 	return nil, out, nil
+}
+
+// VersionView is a version in memory_get's history with the change that made it (명세 15절 「판 목록과 변경 id」). ChangeID
+// is empty for a version no ledger line names (made before the ledger kept every change).
+type VersionView struct {
+	memory.Version
+	ChangeID string `json:"changeId,omitempty"`
+}
+
+// versionViews reads the versions of memory id with the ledger line that made each: the line whose result holds that
+// version of the memory (LedgerBefore.After); the oldest line wins when a revert of it holds the same number.
+func (h handlers) versionViews(id string) []VersionView {
+	vs, _ := h.s.History(id)
+	made := map[int]string{}
+	if lines, err := h.s.Ledger(memory.LedgerFilter{}); err == nil { // 최신순이라 거꾸로 훑어 가장 오래된 줄이 이긴다
+		for i := len(lines) - 1; i >= 0; i-- {
+			if v, ok := lines[i].Before.After[id]; ok {
+				if _, seen := made[v]; !seen {
+					made[v] = lines[i].ID
+				}
+			}
+		}
+	}
+	out := make([]VersionView, len(vs))
+	for i, v := range vs {
+		out[i] = VersionView{Version: v, ChangeID: made[v.Version]}
+	}
+	return out
 }
 
 // peers gives the title and the note of the memory at the other end of a link (view.go linkPeers). An id
@@ -535,26 +508,18 @@ type SaveIn struct {
 	// Scope and Project are the old names, accepted for one version (0.14.x, S3 명세 2.5).
 	Scope   string   `json:"scope,omitempty" jsonschema:"옛 이름(global=user, project=repo)"`
 	Project string   `json:"project,omitempty" jsonschema:"옛 이름(디렉터리)"`
-	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 사용자가 늘 지키라고 한 확정 기억만. 한도는 안내에"`
+	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 늘 지킬 user·제품 기억만(믿을 수 없는 출처는 안 됨). 한도는 안내에"`
 	Source  SourceIn `json:"source"`
 	Links   []LinkIn `json:"links,omitempty" jsonschema:"함께 읽을 기억"`
-	// ConflictsWith marks the new candidate as going against these rules of the user (A2).
-	ConflictsWith []string `json:"conflictsWith,omitempty" jsonschema:"어긋나는 사용자 규칙 id"`
 	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle (기획 · Orbit Code K15).
 	Retention       string `json:"retention,omitempty" jsonschema:"volatile(이번 주만)·normal(기본)·durable"`
 	TTLDays         int    `json:"ttlDays,omitempty" jsonschema:"volatile 유지일(1~7)"`
 	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수"`
 	Topic           string `json:"topic,omitempty" jsonschema:"주제 키. 규칙·결정은 필수"`
 	// Supersedes and Tools are 설계 · orbit-mem 2판 4.2·6절.
-	Supersedes []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`
-	Tools      []string `json:"tools,omitempty" jsonschema:"부르기 직전에 회상할 도구 이름·접두. Bash(git commit)은 입력에 그 낱말이 있을 때만"`
-	// Resolve and IdempotencyKey are the save-time tidy of 설계 6.1 (handlers.tidy).
-	Resolve        string `json:"resolve,omitempty" jsonschema:"saved:false 뒤 고른 것: add·update:ID·supersede:ID·skip(확인 요청에도 skip=사용자가 아니라고 함)"`
-	IdempotencyKey string `json:"idempotencyKey,omitempty" jsonschema:"같은 키는 한 번만 적용"`
-	// ConfirmQuote and Directive are the confirmation inputs of before: still accepted so older callers do not fail
-	// on the schema, and ignored (a save replaces the user's words without asking, 명세 · orbit-mem 2판 6절).
-	ConfirmQuote string `json:"confirmQuote,omitempty"`
-	Directive    bool   `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. confirmQuote는 사용자의 가장 최근 메시지여야 함(대체는 resolve supersede:ID 필요)"`
+	Supersedes     []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`
+	Tools          []string `json:"tools,omitempty" jsonschema:"부르기 직전에 회상할 도구 이름·접두. Bash(git commit)은 입력에 그 낱말이 있을 때만"`
+	IdempotencyKey string   `json:"idempotencyKey,omitempty" jsonschema:"같은 키는 한 번만 적용"`
 }
 
 // LinkIn links to another memory.
@@ -610,7 +575,9 @@ func (h handlers) applyLinks(id string, link []LinkIn, unlink []UnlinkIn) (memor
 
 // MemoryOut is a single memory result.
 type MemoryOut struct {
-	Memory memory.Memory `json:"memory,omitzero"` // memory_save가 고르기를 돌려줄 때만 없다
+	Memory memory.Memory `json:"memory,omitzero"`
+	// ChangeID is the ledger line of the save or the update (memory_revert undoes it). Empty when nothing was written.
+	ChangeID string `json:"changeId,omitempty"`
 	// Rewrites are the relative times memory_save turned into dates ("3주 뒤 → 2026-11-24") and the ones it
 	// left as they were because they count from an event, not from now ("배포 3일 전 → 바꾸지 않음(사건 기준)").
 	Rewrites []string `json:"rewrites,omitempty"`
@@ -789,10 +756,6 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
-	if err := h.checkLinks("", in.ConflictsWith...); err != nil {
-		r, _ := toolError(err)
-		return r, SaveOut{}, nil
-	}
 	if err := h.checkClaim(in.Kind, in.Body); err != nil {
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
@@ -802,7 +765,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		return r, SaveOut{}, nil
 	}
 	si := memory.SaveInput{Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Scope: scope, Project: label,
-		Source: memory.Source{Kind: in.Source.Kind, Ref: in.Source.Ref, Excerpt: in.Source.Excerpt, Trust: in.Source.Trust}, TrustLimit: h.o.TrustLimit, ConflictsWith: in.ConflictsWith, Who: h.o.who("", ""),
+		Source: memory.Source{Kind: in.Source.Kind, Ref: in.Source.Ref, Excerpt: in.Source.Excerpt, Trust: in.Source.Trust}, TrustLimit: h.o.TrustLimit, Who: h.o.who("", ""), Links: linkTos(in.Links),
 		Retention: in.Retention, TTLDays: in.TTLDays, ReviewAfterDays: in.ReviewAfterDays, Topic: in.Topic, Supersedes: in.Supersedes, Tools: in.Tools, Aliases: in.Aliases, Pin: in.Pin,
 		Session: h.o.Session}
 	joinQuote(&si.Source, in.Source.Excerpts) // Screen보다 먼저: Screen은 사용자 말 출처의 발췌를 한 덩이로 본다
@@ -839,88 +802,42 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	return nil, out, nil
 }
 
-// 저장 때 정리(설계 6.1, ORBIT-25 G10, 계획 D8·D9·M7). memory_save(MCP·host call·tool이 모두 이 처리기를 지난다)는
-// 저장하기 전에 도메인 판정(memory.Store.SaveCheck)을 본다: 비슷한 기억은 저장을 막지 않고 저장한 뒤 가까운 기억 줄(near)로
-// 알린다(명세 · orbit-mem 2판 6절). 부르는 쪽이 resolve로 고르면 그대로 적용한다(resolve는 도구 정리 때 빠진다).
-// idempotencyKey가 있으면 인자 해시와 함께 도메인에 넘겨 적용된 쓰기를 한 번만 하고, 같은 키가 다시 오면 기록한
-// 기억을 지금 상태로 다시 그려 돌려준다(링크는 멱등으로 다시 건다). 내부 Save는 이 판정을 하지 않는다.
+// 저장은 막지 않는다(명세 · orbit-mem 2판 6절): 같은 범위·종류 무리·주제의 옛 현재값은 새 기억이 대체하고, 비슷한 기억은 저장한 뒤
+// 가까운 기억 줄(near)로 알린다. idempotencyKey가 있으면 인자 해시와 함께 도메인에 넘겨 적용된 쓰기를 한 번만 하고, 같은 키가 다시 오면
+// 기록한 기억을 지금 상태로 다시 그려 돌려준다(링크는 멱등으로 다시 건다).
 
-// The choices of resolve.
-const (
-	resolveAdd       = "add"
-	resolveUpdate    = "update"
-	resolveSupersede = "supersede"
-	resolveSkip      = "skip"
-)
-
-// SaveOut is memory_save's result. Saved is always there: true when the memory was saved, updated or
-// superseded (Memory), false only when the caller picked skip (Resolve, Memory the one kept). Similar and Choices
-// are no longer filled — a similar memory does not stop a save and shows in Near — and go with the tool cleanup.
+// SaveOut is memory_save's result: Saved is always true (the call either writes or fails).
 type SaveOut struct {
 	Saved bool `json:"saved"`
+	// Skipped is set only for a contract 1 call that asked resolve skip: nothing was written (legacy.go).
+	Skipped bool `json:"skipped,omitempty"`
 	MemoryOut
-	Resolve string       `json:"resolve,omitempty"`
-	Similar []SimilarOut `json:"similar,omitempty"`
-	Choices []string     `json:"choices,omitempty"`
-	// Near is one line of the close memories (id and title, at most memory.SimilarLimit) beside a save that was
-	// not stopped, so the caller may merge or fix them (1-6 b6dn). Empty when there are none.
+	// Near is one line of the close memories (id and title, at most memory.SimilarLimit) beside the save, so the
+	// caller may merge or fix them (1-6 b6dn). Empty when there are none.
 	Near string `json:"near,omitempty"`
-}
-
-// SimilarOut is a memory like the one about to be saved. Its score stays inside (M5).
-type SimilarOut struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary,omitempty"` // 본문 한 줄, 200자 이하
-	Topic   string `json:"topic,omitempty"`
-	Trust   string `json:"trust,omitempty"` // 믿을 수 없는 기억(untrusted·system)만
 }
 
 // saveData is the use event data of a memory_save call.
 func saveData(in SaveIn, out SaveOut) map[string]any {
-	action, _, _ := parseResolve(in.Resolve)
 	return map[string]any{"kind": in.Kind, "sourceKind": in.Source.Kind, "state": out.Memory.State, "memoryId": out.Memory.ID,
-		"saved": out.Saved, "similar": len(out.Similar), "near": out.Near != "", "resolve": action}
+		"saved": out.Saved, "near": out.Near != ""}
 }
 
-// parseResolve splits resolve into its choice and the memory it names: add, update:<id>, supersede:<id>,
-// skip or skip:<id>. Empty is no choice yet.
-func parseResolve(r string) (string, string, error) {
-	r = strings.TrimSpace(r)
-	if r == "" {
-		return "", "", nil
-	}
-	choice, id, named := strings.Cut(r, ":")
-	choice, id = strings.TrimSpace(choice), strings.TrimSpace(id)
-	switch {
-	case choice == resolveAdd && !named,
-		choice == resolveSkip && (!named || id != ""),
-		(choice == resolveUpdate || choice == resolveSupersede) && id != "":
-		return choice, id, nil
-	}
-	return "", "", i18n.Errorf("memory.save.resolve", memory.ErrInvalid, r)
-}
-
-// saveHash is the hash of a memory_save call's arguments for its idempotency key: the decoded input
-// written again as JSON (so key order and spacing do not matter), resolve and the ignored confirmQuote in, the
-// key itself out. A call without confirmQuote hashes as it did before that field existed (omitempty), so a
-// retry recorded by an older binary still matches. The host and session are not in it: a key is not bound to the caller (M7).
+// saveHash is the hash of a memory_save call's arguments for its idempotency key: the decoded input written again as
+// JSON (so key order and spacing do not matter), the key itself out. The host and session are not in it: a key is not
+// bound to the caller (M7).
 func saveHash(in SaveIn) string {
-	in.IdempotencyKey, in.Resolve = "", strings.TrimSpace(in.Resolve)
+	in.IdempotencyKey = ""
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// tidy saves si (the checked input of in) by the save-time tidy.
+// tidy saves si (the checked input of in).
 func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
-	choice, target, err := parseResolve(in.Resolve)
-	if err != nil {
-		return SaveOut{}, err
-	}
 	if key := in.IdempotencyKey; key != "" {
 		si.Idem = &memory.Idem{Key: key, Hash: saveHash(in)}
-		// 같은 키의 재시도는 고르기를 다시 받지 않는다. 실제 적용은 도메인이 쓰기 트랜잭션 안에서 다시 확인한다.
+		// 같은 키의 재시도는 다시 쓰지 않는다. 실제 적용은 도메인이 쓰기 트랜잭션 안에서 다시 확인한다.
 		r, ok, err := h.s.SaveRequest(key)
 		if err != nil {
 			return SaveOut{}, err
@@ -932,58 +849,67 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 			return h.replay(r, in.Links)
 		}
 	}
-	switch choice {
-	case "":
-		// 비슷한 기억은 저장을 막지 않고 가까운 기억 줄로 알린다(명세 · orbit-mem 2판 6절): 막는 문턱을 두지 않아 하한 이상인 것이
-		// 모두 점수 순으로 Near에 온다. 같은 내용이면 부른 AI가 합치거나 고치고, 같은 주제를 바꾸는 것이면 그 주제나 supersedes로
-		// 다시 저장한다.
-		mins := h.o.checkMins()
-		mins.Similar = math.Inf(1)
-		chk, err := h.s.SaveCheck(si, mins)
-		if err != nil {
-			return SaveOut{}, err
-		}
-		out, err := h.saveNow(si, in.Links)
-		if err != nil {
-			return SaveOut{}, err
-		}
-		out.Near = nearLine(nearOf(chk.Near, out))
-		return out, nil
-	case resolveUpdate:
-		return h.saveAsUpdate(target, in, si)
-	case resolveSupersede:
-		si.Replaces = target
-	case resolveSkip:
-		return h.skip(target, si)
+	// 비슷한 기억은 막지 않고 가까운 기억 줄로 알린다: 하한 이상인 것이 모두 점수 순으로 Near에 온다. 같은 내용이면 부른 AI가
+	// 합치거나 고치고, 같은 주제를 바꾸는 것이면 그 주제나 supersedes로 다시 저장한다.
+	mins := h.o.checkMins()
+	mins.Similar = math.Inf(1)
+	chk, err := h.s.SaveCheck(si, mins)
+	if err != nil {
+		return SaveOut{}, err
 	}
-	return h.saveNow(si, in.Links)
+	out, err := h.saveNow(si)
+	if err != nil {
+		return SaveOut{}, err
+	}
+	out.Near = nearLine(nearOf(chk.Near, out))
+	return out, nil
 }
 
 // replay draws again, as it is now, the memory an earlier call with the same key applied to, with the
 // links of this call (linking is idempotent, so the result never comes without them).
 func (h handlers) replay(r memory.SaveRequest, links []LinkIn) (SaveOut, error) {
-	if r.Action == memory.ApplySkip {
-		m, err := h.s.Get(r.MemoryID)
-		return SaveOut{Resolve: resolveSkip, MemoryOut: MemoryOut{Memory: m}}, err
-	}
+	// 처음 호출이 이미 이은 연결은 이미 이어져 있어 다시 걸어도 변경이 생기지 않는다(같은 키로 처음에 안 주던 연결을 더 주면 그것만
+	// 새 변경이다). 응답에는 처음 호출의 변경 id를 싣는다.
 	m, err := h.applyLinks(r.MemoryID, links, nil)
-	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m}}, err
+	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: h.changeOf(r)}}, err
 }
 
-// saveNow saves si (with its idempotency key and the memory it replaces, if any) and links the result.
-func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) {
+// changeOf gives the ledger line of the write an idempotency key recorded. A key recorded before the line was kept
+// with it is looked up: the nearest in time to the record, among the
+// lines that hold a version of its memory. Empty when none is near (a record of before the ledger kept every change).
+func (h handlers) changeOf(r memory.SaveRequest) string {
+	if r.ChangeID != "" { // 키와 함께 기록한 처음 호출의 변경 id
+		return r.ChangeID
+	}
+	at := r.At
+	lines, err := h.s.Ledger(memory.LedgerFilter{FromMs: at - 10000, ToMs: at + 10000})
+	if err != nil {
+		return ""
+	}
+	best, bestGap := "", int64(1)<<62
+	for _, e := range lines {
+		if _, ok := e.Before.After[r.MemoryID]; !ok || e.RevertOf != "" {
+			continue
+		}
+		if gap := max(e.At-at, at-e.At); gap < bestGap {
+			best, bestGap = e.ID, gap
+		}
+	}
+	return best
+}
+
+// saveNow saves si, whose links are made in the save's own transaction (one change).
+func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	m, rep, err := h.s.SaveWith(si)
 	if err != nil {
 		return SaveOut{}, err
 	}
-	if len(links) > 0 || rep.Replayed != nil {
-		if m, err = h.applyLinks(m.ID, links, nil); err != nil {
-			return SaveOut{}, err
-		}
+	if rep.Replayed != nil {
+		return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m}}, nil
 	}
-	out := SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, Superseded: rep.Superseded, Conflicts: rep.Conflicts}}
+	out := SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, Superseded: rep.Superseded, Conflicts: rep.Conflicts, ChangeID: rep.ChangeID}}
 	out.Warnings = append(out.Warnings, unpinnedWarning(rep.Unpinned)...)
-	if si.Replaces != "" && rep.Replayed == nil && !slices.Contains(rep.Superseded, si.Replaces) {
+	if si.Replaces != "" && !slices.Contains(rep.Superseded, si.Replaces) {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.not_replaced", si.Replaces))
 	}
 	if rep.TopicMade != "" {
@@ -1004,91 +930,21 @@ func unpinnedWarning(id string) []string {
 	return []string{fmt.Sprintf("상시 핵심에서 빠짐: 대체한 %s는 핵심이었으나 새 판이 한도를 넘어 핵심에 들지 못했습니다. 핵심을 줄이고 memory_update action=pin으로 승격하세요", id)}
 }
 
-// saveAsUpdate applies resolve update:<id>: the memory id takes the title, body, tags, topic, tools and aliases of
-// the save (what the save leaves empty stays) by the Update path; the save's source is added to it, in the same
-// transaction, as one more ground. A source that is the user's own words is the userQuote of the change (D1).
-func (h handlers) saveAsUpdate(id string, in SaveIn, si memory.SaveInput) (SaveOut, error) {
-	if !slices.Contains(memory.SourceKinds, si.Source.Kind) { // 일반 저장과 같은 안내
-		return SaveOut{}, i18n.Errorf("memory.err.source_kind", memory.ErrInvalid, strings.Join(memory.SourceKinds, "|"))
+// linkTos are the links of a call as the domain's (the memory a link goes to, and its note).
+func linkTos(in []LinkIn) []memory.LinkTo {
+	out := make([]memory.LinkTo, len(in))
+	for i, l := range in {
+		out[i] = memory.LinkTo{ID: l.ID, Note: l.Note}
 	}
-	cur, err := h.s.Get(id)
-	if err != nil {
-		return SaveOut{}, err
-	}
-	quote := ""
-	if si.Source.Kind == memory.SourceQuote {
-		quote = si.Source.Excerpt
-	}
-	who := h.o.who(quote, "")
-	title, body := si.Title, cur.Body
-	// 저장의 출처는 고침과 같은 트랜잭션에 근거로 붙는다: 등급은 통로 상한 아래에서 정하고, 믿을 수 없는 출처뿐이면
-	// 도메인이 owner·agent 기억의 고침을 거절한다(D7).
-	u := memory.UpdateInput{ID: id, Title: &title, Reason: "memory_save resolve update", Who: who, Idem: si.Idem,
-		Sources: []memory.Source{si.Source}, TrustLimit: h.o.TrustLimit}
-	if si.Body != "" {
-		body = si.Body
-		u.Body = &body
-	}
-	if si.Tags != nil {
-		u.Tags = &si.Tags
-	}
-	if si.Tools != nil {
-		u.Tools = &si.Tools
-	}
-	if len(si.Aliases) > 0 {
-		u.Aliases = &si.Aliases
-	}
-	if si.Topic != "" {
-		u.Topic = &si.Topic
-	}
-	if err := h.checkClaim(cur.Kind, body); err != nil {
-		return SaveOut{}, err
-	}
-	m, urep, err := h.s.UpdateWith(u)
-	if err != nil {
-		return SaveOut{}, err
-	}
-	warns := unpinnedWarning(urep.Unpinned)
-	if urep.Replayed == nil && in.Pin && !m.Pinned { // 고침은 이미 적용·기록됐다: 승격하지 못한 것은 오류가 아니라 알림이다
-		if _, err := h.s.Pin(id, who); err != nil {
-			warns = append(warns, i18n.T("memory.save.not_pinned", id, err))
-		}
-	}
-	if m, err = h.applyLinks(id, in.Links, nil); err != nil {
-		return SaveOut{}, err
-	}
-	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, Warnings: warns}}, nil
+	return out
 }
 
-// skip applies resolve skip: nothing is written and the memory kept comes back. Plain skip keeps the most
-// similar memory (or the one of the same title or topic); skip:<id> names it. With a key the choice is
-// recorded so the same call comes back the same.
-func (h handlers) skip(id string, si memory.SaveInput) (SaveOut, error) {
-	if id == "" {
-		chk, err := h.s.SaveCheck(si, h.o.checkMins())
-		if err != nil {
-			return SaveOut{}, err
-		}
-		switch {
-		case len(chk.Similar) > 0:
-			id = chk.Similar[0].ID
-		case len(chk.Existing) > 0:
-			id = chk.Existing[0]
-		default:
-			return SaveOut{Resolve: resolveSkip}, nil // 남겨 둘 비슷한 기억이 이제 없다: 쓰지 않는다
-		}
+func unlinkOfs(in []UnlinkIn) []memory.UnlinkOf {
+	out := make([]memory.UnlinkOf, len(in))
+	for i, u := range in {
+		out[i] = memory.UnlinkOf{ID: u.ID, Reason: u.Reason}
 	}
-	var m memory.Memory
-	var err error
-	if si.Idem != nil {
-		m, _, err = h.s.RecordSkip(*si.Idem, id)
-	} else {
-		m, err = h.s.Get(id)
-	}
-	if err != nil {
-		return SaveOut{}, err
-	}
-	return SaveOut{Resolve: resolveSkip, MemoryOut: MemoryOut{Memory: m}}, nil
+	return out
 }
 
 // checkAliases refuses aliases past the limits or with a secret in them, with the reason (the domain would
@@ -1112,8 +968,9 @@ func (h handlers) checkClaim(kind, body string) error { return memory.CheckClaim
 // UpdateIn is memory_update's input.
 type UpdateIn struct {
 	ID              string     `json:"id"`
-	ExpectedVersion int        `json:"expectedVersion,omitempty" jsonschema:"읽은 버전(바뀌었으면 거절)"`
-	Action          string     `json:"action,omitempty" jsonschema:"edit(기본)·confirm·stale·supersede·restore·reviewed·pin·unpin"`
+	ExpectedVersion int        `json:"expectedVersion,omitempty" jsonschema:"읽은 버전(다르면 거절. 주지 않으면 검사하지 않음)"`
+	Action          string     `json:"action,omitempty" jsonschema:"edit(기본)·remove(치움)·restore(version의 판을 새 판으로)·reviewed·pin·unpin. link·unlink는 edit·remove와만"`
+	Version         int        `json:"version,omitempty" jsonschema:"restore할 판 번호(memory_get history)"`
 	Kind            *string    `json:"kind,omitempty"`
 	Title           *string    `json:"title,omitempty"`
 	Body            *string    `json:"body,omitempty"`
@@ -1121,70 +978,75 @@ type UpdateIn struct {
 	AppliesTo       string     `json:"appliesTo,omitempty" jsonschema:"옮길 대상"`
 	Scope           string     `json:"scope,omitempty" jsonschema:"옛 이름(global=user, project=repo)"`
 	Project         string     `json:"project,omitempty" jsonschema:"옛 이름: scope project의 디렉터리"`
-	SupersededBy    string     `json:"supersededBy,omitempty" jsonschema:"supersede의 새 기억 id"`
 	Reason          string     `json:"reason,omitempty"`
-	UserQuote       string     `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억 변경·후보 확정 때 그 말. 확인 요청 뒤에는 사용자의 yes 답"`
-	Directive       bool       `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함"`
 	Tools           *[]string  `json:"tools,omitempty" jsonschema:"도구 트리거(빈 목록이면 없앰)"`
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
-	Resolve         string     `json:"resolve,omitempty" jsonschema:"skip: 사용자가 아니라고 함(확인 대기를 닫고 바꾸지 않음)"`
 }
 
-// UpdateIn's UserQuote, Directive and Resolve are the confirmation inputs of before: still accepted so older
-// callers do not fail on the schema. UserQuote and Directive are ignored (a change needs no user's words,
-// 명세 · orbit-mem 2판 6절); resolve skip changes nothing, as the caller was told no.
+// The actions of memory_update (명세 · orbit-mem 2판 15절). confirm, stale and supersede are gone: a save is current,
+// stale is remove, and a replacement is memory_save's supersedes.
+const (
+	actionEdit     = "edit"
+	actionRemove   = "remove"
+	actionRestore  = "restore"
+	actionReviewed = "reviewed"
+	actionPin      = "pin"
+	actionUnpin    = "unpin"
+)
 
 // edits says whether the update changes the memory itself (not only its links).
 func (in UpdateIn) edits() bool {
-	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != "" || in.SupersededBy != ""
+	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != ""
 }
 
 func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn) (*mcp.CallToolResult, MemoryOut, error) {
 	var m memory.Memory
 	var err error
 	var warns []string
-	var urep memory.UpdateReport
-	if err := h.checkLinks(in.ID, linkIDs(in.Link)...); err != nil {
+	var change string
+	fail := func(err error) (*mcp.CallToolResult, MemoryOut, error) {
 		r, _ := toolError(err)
 		return r, MemoryOut{}, nil
 	}
-	if strings.TrimSpace(in.Resolve) == resolveSkip { // 부른 쪽이 바꾸지 말라고 들었다: 아무것도 바꾸지 않는다
-		cur, err := h.s.Get(in.ID)
-		if err != nil {
-			r, _ := toolError(err)
-			return r, MemoryOut{}, nil
-		}
-		return nil, MemoryOut{Memory: cur}, nil
+	if err := h.checkLinks(in.ID, linkIDs(in.Link)...); err != nil {
+		return fail(err)
 	}
-	if !in.edits() && (len(in.Link) > 0 || len(in.Unlink) > 0) {
+	link, unlink := linkTos(in.Link), unlinkOfs(in.Unlink)
+	switch in.Action {
+	case actionRestore, actionReviewed, actionPin, actionUnpin: // 연결은 고침(edit·remove)과 같은 변경에만 싣는다
+		if len(link)+len(unlink) > 0 {
+			return fail(fmt.Errorf("%w: link·unlink는 edit·remove와만 함께 줍니다(%s에는 따로 부릅니다)", memory.ErrInvalid, in.Action))
+		}
+	}
+	if !in.edits() && (len(link) > 0 || len(unlink) > 0) { // 연결만 바꾸는 호출도 변경 하나다
 		if _, err := h.s.Get(in.ID); err != nil {
-			r, _ := toolError(err)
-			return r, MemoryOut{}, nil
+			return fail(err)
 		}
-		if m, err = h.applyLinks(in.ID, in.Link, in.Unlink); err != nil {
-			r, _ := toolError(err)
-			return r, MemoryOut{}, nil
+		if change, err = h.s.Relink(in.ID, link, unlink, h.o.who("", "")); err != nil {
+			return fail(err)
 		}
-		return nil, MemoryOut{Memory: m}, nil
+		m, err = h.s.Get(in.ID)
+		if err != nil {
+			return fail(err)
+		}
+		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
 	}
 	who := h.o.who("", "")
 	before, _ := h.s.Get(in.ID)
 	if in.ExpectedVersion != 0 && before.ID != "" && before.Version != in.ExpectedVersion {
-		r, _ := toolError(memory.ErrVersionConflict)
-		return r, MemoryOut{}, nil
+		return fail(memory.ErrVersionConflict)
 	}
 	switch in.Action {
-	case "", "edit", "confirm", "restore", "stale":
+	case "", actionEdit, actionRemove:
 		if in.Aliases != nil {
 			if err := checkAliases(*in.Aliases); err != nil {
-				r, _ := toolError(err)
-				return r, MemoryOut{}, nil
+				return fail(err)
 			}
 		}
 		u := memory.UpdateInput{ID: in.ID, ExpectedVersion: in.ExpectedVersion, Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Tools: in.Tools, Aliases: in.Aliases, Reason: in.Reason, Action: in.Action,
-			Who: who, TrustLimit: h.o.TrustLimit}
+			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink}
 		if in.Body != nil || in.Kind != nil { // 고친 뒤의 종류·본문으로 본다
 			if cur, gerr := h.s.Get(in.ID); gerr == nil {
 				kind, body := cur.Kind, cur.Body
@@ -1195,8 +1057,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 					body = *in.Body
 				}
 				if err := h.checkClaim(kind, body); err != nil {
-					r, _ := toolError(err)
-					return r, MemoryOut{}, nil
+					return fail(err)
 				}
 			}
 		}
@@ -1210,210 +1071,80 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			}
 			sc, label, w, serr := h.appliesTo(strings.TrimSpace(in.AppliesTo), in.Scope, in.Project, false, text)
 			if serr != nil {
-				r, _ := toolError(serr)
-				return r, MemoryOut{}, nil
+				return fail(serr)
 			}
 			u.Scope, u.Project = &sc, &label
 			warns = w
 		}
-		// 옛 동작 이름: confirm·restore는 현재값으로, stale은 치움으로 둔다(동작 이름 정리는 계약 v2에서).
-		state := map[string]string{"confirm": memory.StateCurrent, "restore": memory.StateCurrent, "stale": memory.StateRemoved}[in.Action]
-		if state != "" {
+		if in.Action == actionRemove {
+			state := memory.StateRemoved
 			u.State = &state
 		}
+		var urep memory.UpdateReport
 		m, urep, err = h.s.UpdateWith(u)
+		change = urep.ChangeID
 		warns = append(warns, unpinnedWarning(urep.Unpinned)...)
-	case "reviewed":
-		m, err = h.s.Reviewed(in.ID, who)
-	case "pin":
-		m, err = h.s.Pin(in.ID, who)
-	case "unpin":
-		m, err = h.s.Unpin(in.ID, who)
-	case "supersede":
-		if in.SupersededBy == "" {
-			err = fmt.Errorf("supersede에는 supersededBy가 필요합니다")
-			break
+	case actionRestore:
+		if in.Version <= 0 {
+			return fail(fmt.Errorf("%w: restore에는 되살릴 판 번호(version)가 필요합니다(memory_get history로 본다)", memory.ErrInvalid))
 		}
-		m, err = h.s.SupersedeWith(memory.SupersedeInput{OldID: in.ID, NewID: in.SupersededBy, Reason: in.Reason, Who: who,
-			TrustLimit: h.o.TrustLimit})
+		var vr memory.VersionRestore
+		vr, err = h.s.RestoreVersion(in.ID, in.Version, who)
+		m, change = vr.Memory, vr.ChangeID
+		if err == nil && vr.PinReason != "" {
+			warns = append(warns, i18n.T("memory.update.restore_unpinned", in.ID, in.Version, vr.PinReason))
+		}
+	case actionReviewed:
+		m, change, err = h.s.ReviewedWith(in.ID, who)
+	case actionPin:
+		m, change, err = h.s.SetPin(in.ID, true, who)
+	case actionUnpin:
+		m, change, err = h.s.SetPin(in.ID, false, who)
 	default:
-		err = fmt.Errorf("action은 edit·confirm·stale·supersede·restore·reviewed·pin·unpin입니다")
-	}
-	if err == nil && (len(in.Link) > 0 || len(in.Unlink) > 0) {
-		m, err = h.applyLinks(in.ID, in.Link, in.Unlink)
+		err = fmt.Errorf("%w: action은 edit·remove·restore·reviewed·pin·unpin입니다", memory.ErrInvalid)
 	}
 	if err != nil {
-		r, _ := toolError(err)
-		return r, MemoryOut{}, nil
+		return fail(err)
 	}
 	moved := before.ID != "" && (m.Scope != before.Scope || m.Project != before.Project)
-	if before.Pinned && !m.Pinned && in.Action != "unpin" {
-		why := "이 변경으로 확정된 user·제품 기억이 아니게 됐거나 핵심 한도(user 3,000자·제품마다 2,000자)를 넘었습니다"
+	if before.Pinned && !m.Pinned && in.Action != actionUnpin && in.Action != actionRemove {
+		why := "이 변경으로 user·제품 기억이 아니게 됐거나 핵심 한도(user 3,000자·제품마다 2,000자)를 넘었습니다"
 		if moved {
 			why = fmt.Sprintf("적용 대상을 %s에서 %s로 옮겨 상시 핵심이 없는 층이 됐거나 그 층의 한도를 넘었습니다", place.AppliesTo(before.Scope), place.AppliesTo(m.Scope))
 		}
-		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 orbit-mem audit revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
+		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 memory_revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
-	// 적용 대상 옮기기는 고침과 같은 트랜잭션의 원장 줄에 남았다(UpdateWith): 감사 목록에 보이고 audit revert로 되돌린다.
-	if moved && urep.ChangeID != "" {
-		warns = append(warns, "원장 "+urep.ChangeID+"에 남김(되돌리기: orbit-mem audit revert "+urep.ChangeID+")")
+	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
+}
+
+// RevertIn is memory_revert's input: a change (the changeId of a save or an update) or a session, one of them.
+type RevertIn struct {
+	Change  string `json:"change,omitempty" jsonschema:"되돌릴 변경 id(저장·고침 응답의 changeId)"`
+	Session string `json:"session,omitempty" jsonschema:"그 세션의 변경을 최신부터 모두 되돌린다(하나라도 못 하면 아무것도 안 함)"`
+}
+
+// revert undoes a change or a session's changes through Store.Revert and Store.RevertSession, which check the write
+// policy, refuse a change a later one built on (with the version now, the version the revert would put back and the
+// later change ids) and write the revert as a change of its own.
+func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn) (*mcp.CallToolResult, memory.RevertResult, error) {
+	change, session := strings.TrimSpace(in.Change), strings.TrimSpace(in.Session)
+	if (change == "") == (session == "") {
+		r, _ := toolError(fmt.Errorf("%w: change와 session 가운데 하나만 줍니다", memory.ErrInvalid))
+		return r, memory.RevertResult{}, nil
 	}
-	return nil, MemoryOut{Memory: m, Warnings: warns}, nil
-}
-
-// ProposalsIn is proposals' input.
-type ProposalsIn struct {
-	Status string `json:"status,omitempty" jsonschema:"audit(기본)·auto·pending·approved·rejected·settled·dropped·all"`
-	Days   int    `json:"days,omitempty" jsonschema:"audit 조회 일수(기본 14)"`
-}
-
-// ProposalView is a proposal with the memories it concerns.
-type ProposalView struct {
-	memory.Proposal
-	Memories []Summary `json:"memories,omitempty"`
-}
-
-// ProposalsOut is proposals' result.
-type ProposalsOut struct {
-	Items []ProposalView `json:"items"`
-	Audit *memory.Audit  `json:"audit,omitempty"` // status=audit
-}
-
-func (h handlers) proposals(_ context.Context, _ *mcp.CallToolRequest, in ProposalsIn) (*mcp.CallToolResult, ProposalsOut, error) {
-	status := in.Status
-	switch status {
-	case "all":
-		status = ""
-	case "", "audit": // 기본은 감사 목록: 사람 승인 대기열은 없다(설계 · orbit-mem 2판 18.6)
-		var names []string // 「A — B」 검사의 제품 이름(S4-12): 이 컴퓨터 설정의 제품 지도
-		if m, perr := h.o.products(); perr == nil {
-			for n := range m {
-				names = append(names, n)
-			}
-		}
-		a, err := h.s.Audit(memory.AuditFilter{Days: in.Days, Products: names})
-		if err != nil {
-			r, _ := toolError(err)
-			return r, ProposalsOut{}, nil
-		}
-		return nil, ProposalsOut{Items: []ProposalView{}, Audit: &a}, nil
-	}
-	ps, err := h.s.Proposals(status)
-	if err != nil {
-		r, _ := toolError(err)
-		return r, ProposalsOut{}, nil
-	}
-	out := ProposalsOut{Items: []ProposalView{}}
-	for _, p := range ps {
-		v := ProposalView{Proposal: p}
-		for _, id := range p.MemoryIDs {
-			if m, err := h.s.Get(id); err == nil {
-				v.Memories = append(v.Memories, summarize(m))
-			}
-		}
-		out.Items = append(out.Items, v)
-	}
-	return nil, out, nil
-}
-
-// DecideIn is proposal_decide's input.
-type DecideIn struct {
-	ID       string   `json:"id,omitempty" jsonschema:"결정할 항목 하나"`
-	IDs      []string `json:"ids,omitempty" jsonschema:"같은 답으로 여럿을 결정"`
-	Decision string   `json:"decision" jsonschema:"revert·dismiss·approve·reject"`
-	Title    *string  `json:"title,omitempty" jsonschema:"고쳐서 승인할 제목"`
-	Body     *string  `json:"body,omitempty" jsonschema:"고쳐서 승인할 본문"`
-	Note     string   `json:"note,omitempty" jsonschema:"결정 이유"`
-	// UserQuote and Directive are the confirmation inputs of before: still accepted so older callers do not fail
-	// on the schema, and ignored (명세 · orbit-mem 2판 6절).
-	UserQuote string `json:"userQuote,omitempty" jsonschema:"사용자 말을 담은 기억에 닿는 결정이면 그 말"`
-	Directive bool   `json:"directive,omitempty" jsonschema:"사용자가 방금 직접 지시했으면 true. userQuote는 사용자의 가장 최근 메시지여야 함(id 하나씩)"`
-}
-
-// DecideOut is proposal_decide's result: one decision, or with ids what was
-// decided and what failed with its reason.
-type DecideOut struct {
-	memory.DecideResult
-	Decided []memory.DecideResult `json:"decided,omitempty"`
-	Failed  []memory.BatchFailure `json:"failed,omitempty"`
-}
-
-func (h handlers) decide(_ context.Context, _ *mcp.CallToolRequest, in DecideIn) (*mcp.CallToolResult, DecideOut, error) {
 	who := h.o.who("", "")
-	if in.Decision == "revert" || in.Decision == "dismiss" {
-		ids := in.IDs
-		if in.ID != "" {
-			ids = append([]string{in.ID}, ids...)
-		}
-		if len(ids) == 0 || in.Title != nil || in.Body != nil {
-			r, _ := toolError(fmt.Errorf("%w: %s에는 id(또는 ids)만 줍니다", memory.ErrInvalid, in.Decision))
-			return r, DecideOut{}, nil
-		}
-		out := DecideOut{}
-		for _, id := range ids {
-			res, err := h.auditDecide(id, in.Decision, in.Note, who)
-			if err != nil {
-				if len(ids) == 1 {
-					r, _ := toolError(err)
-					return r, DecideOut{}, nil
-				}
-				out.Failed = append(out.Failed, memory.BatchFailure{ID: id, Error: err.Error()})
-				continue
-			}
-			out.Decided = append(out.Decided, res)
-		}
-		if len(ids) == 1 {
-			out.DecideResult, out.Decided = out.Decided[0], nil
-		}
-		return nil, out, nil
+	var res memory.RevertResult
+	var err error
+	if change != "" {
+		res, err = h.s.Revert(change, who)
+	} else {
+		res, err = h.s.RevertSession(session, who)
 	}
-	if len(in.IDs) > 0 {
-		if in.Title != nil || in.Body != nil {
-			r, _ := toolError(fmt.Errorf("%w: 고쳐서 승인은 하나씩 id로 합니다", memory.ErrInvalid))
-			return r, DecideOut{}, nil
-		}
-		if in.Decision != "approve" && in.Decision != "reject" {
-			r, _ := toolError(fmt.Errorf("%w: decision은 approve 또는 reject", memory.ErrInvalid))
-			return r, DecideOut{}, nil
-		}
-		ids := in.IDs
-		if in.ID != "" {
-			ids = append([]string{in.ID}, ids...)
-		}
-		if !slices.ContainsFunc(ids, func(id string) bool { return strings.TrimSpace(id) != "" }) {
-			r, _ := toolError(fmt.Errorf("%w: 결정할 제안 id가 비었습니다", memory.ErrInvalid))
-			return r, DecideOut{}, nil
-		}
-		b := h.s.DecideManyAs(ids, in.Decision, in.Note, who)
-		msg := fmt.Sprintf("%d건 결정, %d건 실패", len(b.Decided), len(b.Failed))
-		for _, f := range b.Failed {
-			msg += "\n- " + f.ID + ": " + f.Error
-		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, DecideOut{Decided: b.Decided, Failed: b.Failed}, nil
-	}
-	if in.ID == "" {
-		r, _ := toolError(fmt.Errorf("%w: id나 ids가 필요합니다", memory.ErrInvalid))
-		return r, DecideOut{}, nil
-	}
-	res, err := h.s.Decide(memory.DecideInput{ID: in.ID, Decision: in.Decision, Title: in.Title, Body: in.Body, Note: in.Note, Who: who})
 	if err != nil {
 		r, _ := toolError(err)
-		return r, DecideOut{}, nil
+		return r, memory.RevertResult{}, nil
 	}
-	return nil, DecideOut{DecideResult: res}, nil
-}
-
-// auditDecide settles one audit item by w: revert an automatic change (by its proposal or ledger id), or
-// dismiss a conflict mark or a repeated correction. None of them needs the user's words.
-func (h handlers) auditDecide(id, decision, note string, w memory.Who) (memory.DecideResult, error) {
-	switch {
-	case decision == "revert":
-		return h.s.RevertChange(id, w, note)
-	case strings.HasPrefix(id, "correction:"):
-		return memory.DecideResult{}, h.s.Acknowledge(id, w)
-	default:
-		return memory.DecideResult{}, h.s.ResolveFlag(id, "dismissed", w)
-	}
+	return nil, res, nil
 }
 
 // folderOf is the session folder a person reads in a message: the folder, else the scope key.

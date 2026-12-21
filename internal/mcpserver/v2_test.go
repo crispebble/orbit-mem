@@ -59,7 +59,7 @@ func TestSave_규칙_결정_본문이_1000자를_넘으면_나눠_저장하라�
 	}
 	var ok MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "appliesTo": "user", "title": "짧은 규칙", "topic": "짧은 것", "body": strings.Repeat("가", 1000), "source": quote("x")}, &ok)
-	if res := call(t, cs, "memory_update", map[string]any{"id": ok.Memory.ID, "body": long, "userQuote": "길게 고쳐"}, nil); !res.IsError || !strings.Contains(text(res), "나눠") {
+	if res := call(t, cs, "memory_update", map[string]any{"id": ok.Memory.ID, "body": long}, nil); !res.IsError || !strings.Contains(text(res), "나눠") {
 		t.Fatalf("long edit: %v %s", res.IsError, text(res))
 	}
 }
@@ -99,14 +99,14 @@ func TestSave_도구_트리거를_저장하고_고친다(t *testing.T) {
 		t.Fatalf("tools %v", m.Memory.Tools)
 	}
 	var u MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": m.Memory.ID, "tools": []string{"mcp__atlas__*"}, "userQuote": "atlas 도구 전부에 걸어"}, &u)
+	call(t, cs, "memory_update", map[string]any{"id": m.Memory.ID, "tools": []string{"mcp__atlas__*"}}, &u)
 	if strings.Join(u.Memory.Tools, ",") != "mcp__atlas__*" {
 		t.Fatalf("tools %v", u.Memory.Tools)
 	}
 }
 
-func TestInstructions_임시인_말과_애매하면_묻기를_안내한다(t *testing.T) {
-	for _, want := range []string{"topic", "supersedes", "volatile", "묻는다", "1,000자", "tools"} {
+func TestInstructions_쓰기와_되돌리기와_역할_분담을_안내한다(t *testing.T) {
+	for _, want := range []string{"topic", "supersedes", "volatile", "1,000자", "tools", "memory_revert", "orbit-mem forget", "auto memory", "묻지 않고"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions lack %q", want)
 		}
@@ -121,7 +121,7 @@ func TestSave_공백_주제는_빈_주제로_읽고_종류만_바꾼_긴_본문�
 	}
 	var f MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "lesson", "title": "긴 교훈", "body": strings.Repeat("가", 1001), "source": quote("x")}, &f)
-	if res := call(t, cs, "memory_update", map[string]any{"id": f.Memory.ID, "kind": "rule", "userQuote": "규칙으로"}, nil); !res.IsError || !strings.Contains(text(res), "나눠") {
+	if res := call(t, cs, "memory_update", map[string]any{"id": f.Memory.ID, "kind": "rule"}, nil); !res.IsError || !strings.Contains(text(res), "나눠") {
 		t.Fatalf("kind change let a long rule in: %s", text(res))
 	}
 }

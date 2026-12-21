@@ -13,7 +13,7 @@ import (
 
 // host 계약 v1(ORBIT-23 a3, T-25): 호스트가 CLI로 부르는 도구에 activity_find가 든다. 이름은 orbit-mem 이름뿐이다.
 func TestHostTools_activity_find를_받고_다른_이름은_받지_않는다(t *testing.T) {
-	want := []string{"memory_find", "memory_get", "memory_save", "memory_update", "activity_find"}
+	want := []string{"memory_find", "memory_get", "memory_save", "memory_update", "memory_revert", "activity_find"}
 	if !slices.Equal(HostTools, want) {
 		t.Fatalf("HostTools = %v", HostTools)
 	}
