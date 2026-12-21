@@ -17,8 +17,19 @@ func publicRun(t *testing.T, name string) (bench.RunReport, *bench.Set, func(key
 // publicRunWith is publicRun with the factory itself, for a test that wraps a path.
 func publicRunWith(t *testing.T, f bench.Factory) (bench.RunReport, *bench.Set, func(key string) string) {
 	t.Helper()
+	return runSet(t, publicSet, f)
+}
+
+// resumeDeadSet is the small set of the 「묶음 안 기억이 낡으면 재개가 다시 만든다」 test: the memories that stand in the
+// session start bundle are core memories (2판 puts only the core there), which the public set, a set of the editions to
+// be compared, does not carry.
+const resumeDeadSet = "testdata/resume_dead_set.json"
+
+// runSet runs one recall path over the set at file.
+func runSet(t *testing.T, file string, f bench.Factory) (bench.RunReport, *bench.Set, func(key string) string) {
+	t.Helper()
 	fixHome(t)
-	set, err := bench.Read(publicSet)
+	set, err := bench.Read(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +84,7 @@ func resultOf(run bench.RunReport, id string) (bench.CaseResult, bool) {
 // 묶음 안 기억이 낡거나 거절되는 꼴이다(사례의 changes). 0이 아무것도 재지 않아서 나온 0이 아니도록 같이 본다: 바뀐
 // 기억은 그 세션의 앞 시작 묶음에 실려 있었고, 다시 간 묶음에는 없고, 그 시작에 현재 값이 아닌 id가 없다.
 func TestPublicSet_폐기된_기억_주입_사례가_0건이다(t *testing.T) {
-	run, set, idOf := publicRun(t, paths.Current)
+	run, set, idOf := runSet(t, resumeDeadSet, factory(t, paths.Current))
 	var changed []bench.Case
 	for _, c := range set.Cases {
 		if len(c.Changes) > 0 {

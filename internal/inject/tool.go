@@ -68,8 +68,8 @@ const markToolCall = "tool.call"
 // input is the text of the call's input (host.ToolInputText; "" when the host gives none). A trigger with an input
 // condition, Bash(git commit), matches only when its words are in input, whatever the settings; with no input it
 // matches by the tool's name (memory.Memory.TriggeredByInput, 명세 T-2·T-4). With toolInputGate on (the default) and an input,
-// a memory that is not a confirmed rule (a lesson, fact or decision, or any candidate) comes only when its recall
-// score against input (memory.ToolInputScores) is at least toolInputMinScore (명세 T-1); confirmed rules come by
+// a memory that is not a rule of the user's words (a lesson, fact or decision, or an inferred rule) comes only when its recall
+// score against input (memory.ToolInputScores) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
 func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, tool, input string) Injection {
 	var inj Injection
@@ -112,7 +112,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		if !ok {
 			continue
 		}
-		if gate && !confirmedRule(m) {
+		if gate && !userRule(m) {
 			// 막힌 기억은 넣은 것도 가리킨 것도 아니다: 표시를 남기지 않아 관련 있는 입력의 호출에서 다시 후보가 된다.
 			if inputScores()[m.ID] < cfg.ToolInputMinScore {
 				continue
@@ -123,17 +123,17 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if len(hits) == 0 {
 		return inj.done(&b)
 	}
-	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 확정 규칙은 점수 단계에서
+	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 사용자 말 규칙은 점수 단계에서
 	// 밀리지 않는다, 명세 T-2), 그다음 이 장소, 최근 고침, id다.
 	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputScores)다. 입력이 없으면 점수가 없어(0) 점수 단계는 아무것도 가르지 않고,
-	// rankByScore를 끄면 점수는 쓰이지 않는다: 둘 다 확정이 먼저인 지금 순서다.
+	// rankByScore를 끄면 점수는 쓰이지 않는다: 둘 다 사용자 말 출처가 먼저인 지금 순서다.
 	policy := rankPolicyOf(cfg)
 	var rankScores map[string]float64
 	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다(입력 문이 이미 센 것은 그대로 쓴다)
 		rankScores = inputScores()
 	}
 	key := func(h hit) rankKey {
-		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: confirmedRule(h.m)}
+		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: userRule(h.m)}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
@@ -219,10 +219,11 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	return inj
 }
 
-// confirmedRule says whether m comes by the tool's name alone under the tool input gate (명세 T-1·T-2): a rule the
-// user confirmed is a standing instruction for the tool, the rest are recalled only when they bear on the input.
-func confirmedRule(m memory.Memory) bool {
-	return m.Kind == memory.KindRule && m.State == memory.StateCurrent
+// userRule says whether m comes by the tool's name alone under the tool input gate (명세 T-1·T-2): a rule of the
+// user's own words is a standing instruction for the tool, the rest (an AI's inferred rule too) are recalled only
+// when they bear on the input.
+func userRule(m memory.Memory) bool {
+	return m.Kind == memory.KindRule && m.State == memory.StateCurrent && userWordsOf(m)
 }
 
 // toolHead is the head line of a tool recall, the tool name cut to maxToolNameRunes.
@@ -288,7 +289,7 @@ func toolLine(m memory.Memory, conflict string, due bool) string {
 // toolState is the state word of a tool memory line, with the untrusted note (D7) when the memory's
 // sources are all untrusted.
 func toolState(m memory.Memory, due bool) string {
-	s := "확정" // 현재값(스키마 8에는 후보가 없다)
+	s := sourceWord(m)
 	if due {
 		s += " · " + reviewMark
 	}

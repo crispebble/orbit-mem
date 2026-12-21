@@ -168,3 +168,34 @@ func TestAC33_같은_세션에서_같은_기억은_도구_직전과_요청_훅�
 		}
 	}
 }
+
+// AC-33, 요청 회상 뒤 도구 방향: 요청 훅이 먼저 넣은 기억은 이어진 도구 직전에 다시 들어가지 않는다(요청 쪽에서 한 번, 도구 쪽에서 0번).
+func TestAC33_요청_회상이_먼저_넣은_기억은_이어진_도구_직전에_다시_들어가지_않는다(t *testing.T) {
+	e := newEnv(t)
+	s := e.store()
+	rule := save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "릴리스 노트는 한국어로 쓴다", Body: "영어로 쓰지 않는다", Topic: "릴리스 노트 언어",
+		Scope: memory.ScopeGlobal, Tools: []string{"mcp__atlas__write_page"}})
+	a := e.adapter("S1")
+	started(a, host.SourceStartup)
+	r := a.recall(host.OpRecall, map[string]any{"prompt": "릴리스 노트는 한국어로 쓰나요"})
+	e.svc.Wait()
+	if !strings.Contains(r.Text, rule.ID) {
+		t.Fatalf("준비가 어긋났다: 요청 회상이 기억을 넣지 않았다:\n%s", r.Text)
+	}
+	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__atlas__write_page"}); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Wait()
+	ids := injectedIDs(t, s, "S1")
+	count := func(kind string) (n int) {
+		for _, id := range ids[kind] {
+			if id == rule.ID {
+				n++
+			}
+		}
+		return
+	}
+	if count(memory.EventInjectPrompt) != 1 || count(memory.EventInjectTool) != 0 {
+		t.Fatalf("요청 %d번, 도구 %d번 (%v)", count(memory.EventInjectPrompt), count(memory.EventInjectTool), ids)
+	}
+}

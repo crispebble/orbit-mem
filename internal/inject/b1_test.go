@@ -197,7 +197,7 @@ func TestB3_정정과_새_기억으로_알린_기억은_reset_뒤_다시_허용�
 	}
 }
 
-var recallLinePat = regexp.MustCompile(`^- (.+) — (m-[0-9a-f]+) · (규칙|사실|결정|교훈) (확정|후보)`)
+var recallLinePat = regexp.MustCompile(`^- (.+) — (m-[0-9a-f]+) · (규칙|사실|결정|교훈) (사용자 말|AI 추론)`)
 
 // 4절 표 B1: 머리말 포함 500자 이하, 기억 줄 3개까지, 가장 확실한 1개만 요약 한 줄(160자 이하), 제목은 80자까지.
 // recallChars가 더 작으면 그것을 따른다.

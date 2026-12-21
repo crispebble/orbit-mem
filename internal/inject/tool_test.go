@@ -302,7 +302,7 @@ func TestToolInjection_짧은_기억은_자르지_않고_지금_꼴_그대로다
 	m := saveTool(t, s, "문서는 공간에 쓴다", "write_page 전에 위치를 확인한다", memory.ScopeGlobal, []string{docsTool}, true)
 	got := ToolInjection(s, config.Default(), here, "claude", "S", docsTool, "")
 	want := "[" + Label + " 기억 · " + docsTool + " 호출 직전] 걸린 기억을 확인하고 따른다. 본문은 memory_get\n" +
-		"- 문서는 공간에 쓴다 (" + m.ID + " · 규칙 확정)\n  write_page 전에 위치를 확인한다"
+		"- 문서는 공간에 쓴다 (" + m.ID + " · 규칙 사용자 말)\n  write_page 전에 위치를 확인한다"
 	if got.Text != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got.Text, want)
 	}

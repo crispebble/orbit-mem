@@ -93,7 +93,7 @@ func TestPickChanges_상시_핵심_변경은_사용자_말이_아니어도_고�
 		"m-heir":    aiMem("m-heir", "후계 규칙", StateCurrent, false),
 	}
 	got := labelsOf(PickChanges(entries, now, PickOptions{CoreOnly: true}))
-	want := []string{"l-drop:m-heir:pin_dropped", "l-drop:m-p:supersede", "l-add:m-addcore:add", "l-unpin:m-un:edit", "l-edit:m-core:edit"}
+	want := []string{"l-drop:m-heir:pin_dropped", "l-drop:m-p:supersede", "l-add:m-addcore:add", "l-unpin:m-un:unpin", "l-edit:m-core:edit"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v want %v", got, want)
 	}
@@ -126,5 +126,48 @@ func TestPickChanges_이전_조정은_사용자_말이_대체된_줄을_먼저_�
 	got := PickChanges([]LedgerEntry{mig, later}, now, PickOptions{})
 	if len(got) != 2 || got[0].ChangeID != "l-mig" || !got[0].Migration {
 		t.Fatalf("got %v", labelsOf(got))
+	}
+}
+
+func TestPickChanges_사용자_말로_새로_만든_기억도_추가_줄이고_대체의_후계와_AI_기억은_아니다(t *testing.T) {
+	old := quoteMem("m-old", "옛 규칙", StateCurrent, true)
+	entries := []LedgerEntry{
+		line("l-user", "B", ChannelConversation, ChangeSave, nil, "m-said"),
+		line("l-ai", "B", ChannelConversation, ChangeSave, nil, "m-inferred"),
+		line("l-report", "", ChannelLearnReport, ChangeLearnReport, nil, "m-report"),
+		line("l-sup", "B", ChannelConversation, ChangeSupersede, []Memory{old}, "m-heir"),
+	}
+	oldNow := quoteMem("m-old", "옛 규칙", StateSuperseded, false)
+	oldNow.SupersededBy = "m-heir"
+	now := map[string]Memory{
+		"m-said": quoteMem("m-said", "사용자가 말한 새 규칙", StateCurrent, false), "m-inferred": aiMem("m-inferred", "AI 추론", StateCurrent, false),
+		"m-report": quoteMem("m-report", "보고가 낸 사용자 말 기억", StateCurrent, false), "m-old": oldNow, "m-heir": aiMem("m-heir", "후계", StateCurrent, true),
+	}
+	got := labelsOf(PickChanges(entries, now, PickOptions{}))
+	want := []string{"l-sup:m-old:supersede", "l-report:m-report:add", "l-user:m-said:add"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	if got := PickChanges(entries[:2], now, PickOptions{CoreOnly: true}); len(got) != 0 {
+		t.Fatalf("핵심만 보는 줄에 핵심이 아닌 추가가 나왔다: %v", labelsOf(got))
+	}
+}
+
+func TestPickChanges_pin과_pin_dropped는_올림_내림_까닭을_구분한다(t *testing.T) {
+	m := aiMem("m-1", "핵심 후보", StateCurrent, false)
+	pinned := aiMem("m-1", "핵심 후보", StateCurrent, true)
+	e := line("l-pin", "B", ChannelConversation, ChangePin, []Memory{m})
+	e.Notes = map[string]any{NotePinDropped: []any{map[string]any{"memory": "m-1", "reason": PinReasonCoreFull}}}
+	got := PickChanges([]LedgerEntry{e}, map[string]Memory{"m-1": pinned}, PickOptions{})
+	if len(got) != 2 || got[0].Label != ChangeLabelPinDropped || got[0].Reason != PinReasonCoreFull || got[1].Label != ChangeLabelPin {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestGroupChanges_변경_하나는_기억이_여럿이어도_한_묶음이고_핵심에서_빠짐은_뒤다(t *testing.T) {
+	lines := []ChangeLine{{ChangeID: "l-2", Label: ChangeLabelPinDropped}, {ChangeID: "l-2", Label: ChangeLabelSupersede}, {ChangeID: "l-1", Label: ChangeLabelEdit}, {ChangeID: "l-2", Label: ChangeLabelRemove}}
+	g := GroupChanges(lines)
+	if len(g) != 2 || g[0].ChangeID != "l-2" || len(g[0].Lines) != 3 || g[0].Lines[0].Label != ChangeLabelSupersede || g[0].Lines[2].Label != ChangeLabelPinDropped || g[1].ChangeID != "l-1" {
+		t.Fatalf("%+v", g)
 	}
 }

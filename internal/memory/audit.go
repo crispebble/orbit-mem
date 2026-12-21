@@ -674,7 +674,7 @@ func (s *Store) pickedChangeIDs(from int64) map[string]bool {
 	if err != nil {
 		return out
 	}
-	for _, l := range PickChanges(entries, s.memoriesOf(entries), PickOptions{}) {
+	for _, l := range PickChanges(entries, s.memoriesOf(entries, PickOptions{}), PickOptions{}) {
 		out[l.ChangeID] = true
 	}
 	return out

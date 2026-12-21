@@ -88,19 +88,26 @@ func changesBlock(s *memory.Store, host, session string) changesTold {
 	if len(view.Lines) == 0 && view.Report == nil {
 		return c
 	}
+	groups := memory.GroupChanges(view.Lines) // 변경 하나가 한 줄이다: 기억이 여럿이어도 한 줄로 센다
 	var b strings.Builder
 	b.WriteString(changedHead + "\n")
-	if view.Report != nil {
-		fmt.Fprintf(&b, "- 2판 이전: 같은 자리의 현재값 %d건을 가장 최근 쪽만 남겼다. 열린 세션은 다시 시작한다.\n", len(view.Report.Adjusted))
-	}
-	for i, l := range view.Lines {
+	var shownMigration int
+	var lines strings.Builder
+	for i, g := range groups {
 		if i == maxChangeLines {
 			break
 		}
-		b.WriteString(changeLine(l) + "\n")
+		lines.WriteString(changeLine(g) + "\n")
 		c.shown++
+		if g.Lines[0].Migration {
+			shownMigration++
+		}
 	}
-	if c.rest = len(view.Lines) - c.shown; c.rest > 0 {
+	if view.Report != nil {
+		b.WriteString(reportLine(*view.Report, shownMigration) + "\n")
+	}
+	b.WriteString(lines.String())
+	if c.rest = len(groups) - c.shown; c.rest > 0 {
 		fmt.Fprintf(&b, "- 외 %d건\n", c.rest)
 	}
 	b.WriteString(changedTail)
@@ -108,16 +115,74 @@ func changesBlock(s *memory.Store, host, session string) changesTold {
 	return c
 }
 
-// changeLine is one line of the block: what happened, the title and the change id.
-func changeLine(l memory.ChangeLine) string {
-	what := map[memory.ChangeLabel]string{
-		memory.ChangeLabelSupersede:  "대체",
-		memory.ChangeLabelEdit:       "고침",
-		memory.ChangeLabelRemove:     "치움",
-		memory.ChangeLabelAdd:        "상시 핵심 추가",
-		memory.ChangeLabelPinDropped: "상시 핵심에서 빠짐(한도)",
-	}[l.Label]
-	return fmt.Sprintf("- %s 「%s」 — %s", what, clipTitle(l.Title, changeTitleRunes), l.ChangeID)
+// reportLine is the schema 8 migration's report in the first block (명세 13절): how many memories it moved, the
+// same-place current values it settled (and how many of them the lines below show), how to read the rest, and the
+// way back.
+func reportLine(r memory.Schema8Report, shown int) string {
+	moved := 0
+	for _, n := range r.Before {
+		moved += n
+	}
+	line := fmt.Sprintf("- 2판 이전: 기억 %d개를 새 상태로 옮겼다.", moved)
+	if n := len(r.Adjusted); n > 0 {
+		line += fmt.Sprintf(" 겹친 현재값 %d건은 가장 최근 쪽만 남겼다(%d건 중 아래에 %d건, 나머지는 orbit-mem history로 본다).", n, n, min(shown, n))
+	}
+	return line + " 열린 세션은 다시 시작한다. 되돌리려면 이전 전 백업(before-schema)을 복구한다."
+}
+
+// changeLine is one line of the block: one change, what happened to its first memory, the title and the change id,
+// with the other memories it touched counted and a core place it could not keep said.
+func changeLine(g memory.ChangeGroup) string {
+	first := g.Lines[0]
+	line := fmt.Sprintf("- %s 「%s」 — %s", changeWhat(first), clipTitle(first.Title, changeTitleRunes), g.ChangeID)
+	more, dropped := 0, ""
+	for _, l := range g.Lines[1:] {
+		if l.Label == memory.ChangeLabelPinDropped {
+			dropped = pinDropWord(l.Reason)
+		} else {
+			more++
+		}
+	}
+	if more > 0 {
+		line += fmt.Sprintf(" 외 기억 %d개", more)
+	}
+	if dropped != "" {
+		line += " · 상시 핵심에서 빠짐(" + dropped + ")"
+	}
+	return line
+}
+
+// changeWhat is what happened to the memory of line l, as the block says it.
+func changeWhat(l memory.ChangeLine) string {
+	switch l.Label {
+	case memory.ChangeLabelSupersede:
+		return "대체"
+	case memory.ChangeLabelRemove:
+		return "치움"
+	case memory.ChangeLabelAdd:
+		if l.Core {
+			return "상시 핵심 추가"
+		}
+		return "추가"
+	case memory.ChangeLabelPin:
+		return "상시 핵심에 올림"
+	case memory.ChangeLabelUnpin:
+		return "상시 핵심에서 내림"
+	case memory.ChangeLabelPinDropped:
+		return "상시 핵심에서 빠짐(" + pinDropWord(l.Reason) + ")"
+	}
+	return "고침"
+}
+
+// pinDropWord is why a core place was lost, in a person's words.
+func pinDropWord(reason string) string {
+	switch reason {
+	case memory.PinReasonCoreFull:
+		return "한도 초과"
+	case memory.PinReasonNotPinnable:
+		return "올릴 수 없는 기억"
+	}
+	return "까닭 미상"
 }
 
 // learnLines puts the learning cleanup's lines (learn.go) after the notice lines, so a bundle too long for all of

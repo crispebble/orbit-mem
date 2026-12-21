@@ -186,6 +186,7 @@ func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 	if changed, err := vw.NotCurrent(ids); err != nil || len(changed) == 0 {
 		return Injection{}, false
 	}
+	head, _ := s.LedgerHead()
 	inj, told := buildBundle(s, cfg, scope, host, session, notes)
 	var dropped []string
 	for _, id := range ids {
@@ -199,7 +200,8 @@ func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 	// 다른 훅이 먼저 바꿨거나 쓰기가 실패하면(잠금 대기 초과 등) 저장은 건너뛰고 방금 만든 글을 돌려준다. 그때 저장된 글은
 	// 먼저 들어간 다시 만들기이거나 옛 묶음일 수 있다: 옛 묶음이면 다음 재개가 다시 판정해 다시 만든다.
 	_ = s.ReplaceSessionBundle(host, session, inj.Text, inj.MemoryIDs, dropped)
-	told.keep(s, inj.Text) // 이 글은 세션이 받는다
+	_ = s.ReplaceSessionLedgerRow(host, session, head) // 새 묶음이 이미 반영한 변경은 요청 훅이 다시 알리지 않는다
+	told.keep(s, inj.Text)                             // 이 글은 세션이 받는다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)
 	return inj, true
 }
@@ -679,7 +681,7 @@ told:
 		return fresh[i].ID < fresh[j].ID
 	})
 	for _, m := range fresh {
-		if !add(fmt.Sprintf("- 새 기억: %s — %s · %s 확정\n", clipTitle(m.Title, newsTitleRunes), m.ID, kindName(m.Kind))) {
+		if !add(fmt.Sprintf("- 새 기억: %s — %s · %s %s\n", clipTitle(m.Title, newsTitleRunes), m.ID, kindName(m.Kind), sourceWord(m))) {
 			break
 		}
 		inj.mark(memory.MarkNew, m.ID)
@@ -704,8 +706,12 @@ func coreChangeWhat(l memory.ChangeLine) string {
 		return "치움"
 	case memory.ChangeLabelAdd:
 		return "추가됨"
+	case memory.ChangeLabelPin:
+		return "핵심에 올림"
+	case memory.ChangeLabelUnpin:
+		return "핵심에서 내림"
 	case memory.ChangeLabelPinDropped:
-		return "한도로 빠짐"
+		return "한도로 빠짐(" + pinDropWord(l.Reason) + ")"
 	}
 	return "고침"
 }
@@ -901,7 +907,7 @@ const reviewMark = "재검토 후보"
 // a memory due for review and of one whose sources are all untrusted (D7). conflict is the note line of
 // a memory with an open conflict (conflictInfo.line), "" for one without; it goes right under the title line.
 func recallLine(m memory.Memory, now time.Time, conflict string) string {
-	state := "확정" // 현재값(스키마 8에는 후보가 없다). 줄 꼴은 주입 개편(계획 T5) 전까지 그대로 둔다
+	state := sourceWord(m)
 	if m.Freshness(now) == memory.FreshReviewDue {
 		state += " · " + reviewMark
 	}
@@ -1002,13 +1008,22 @@ func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt st
 		return ""
 	}
 	if first >= 0 {
-		// 가장 확실한 기억 하나만 요약 한 줄(본문 앞부분, 확정 규칙이면 규칙 자체)을 남는 글자 수 안에서 붙인다.
+		// 가장 맞은 기억 하나만 요약 한 줄(본문 앞부분)을 남는 글자 수 안에서 붙인다.
 		room := min(recallSummaryRunes, budget-used-3)
 		if text := strings.Join(strings.Fields(top.Body), " "); text != "" && room >= minSummaryRunes {
 			lines[first] += "  " + clipTitle(text, room) + "\n"
 		}
 	}
 	return head + strings.Join(lines, "")
+}
+
+// sourceWord says where a current memory comes from, on a recall line: the user's own words, or what an AI inferred.
+// There is no confirmed state any more (명세 · orbit-mem 2판 6절), so the line does not say 「확정」.
+func sourceWord(m memory.Memory) string {
+	if userWordsOf(m) {
+		return "사용자 말"
+	}
+	return "AI 추론"
 }
 
 func kindName(k string) string {

@@ -76,15 +76,15 @@ func TestToolInjection_확정된_교훈_사실_결정도_입력과_관련이_없
 	}
 }
 
-// 확정 규칙은 입력과 관련이 없어도 도구 이름으로 붙는다. 같은 글의 후보 규칙은 확정 규칙이 아니라 입력 문을 지난다.
-func TestToolInjection_확정_규칙은_도구_이름만으로_붙는다(t *testing.T) {
+// 사용자 말 규칙은 입력과 관련이 없어도 도구 이름으로 붙는다. 같은 글의 AI 추론 규칙은 입력 문을 지난다.
+func TestToolInjection_사용자_말_규칙은_도구_이름만으로_붙는다(t *testing.T) {
 	s := store(t)
 	rule := saveOn(t, s, memory.KindRule, "셸 명령의 결과는 요약해서 보고한다", "출력 전체를 붙이지 않는다", []string{"Bash"}, true)
 	cand := saveOn(t, s, memory.KindRule, "셸 명령은 작업 폴더를 적어 부른다", "cd에 기대지 않는다", []string{"Bash"}, false)
 	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "ls -la")
-	// 스키마 8에는 후보가 없다: 옛 후보 규칙도 현재값 규칙이라 둘 다 도구 이름으로 붙는다.
-	if want := []string{rule.ID, cand.ID}; !slices.Equal(slices.Sorted(slices.Values(got.MemoryIDs)), slices.Sorted(slices.Values(want))) {
-		t.Fatalf("ids %v, want both current rules %s %s:\n%s", got.MemoryIDs, rule.ID, cand.ID, got.Text)
+	// AI가 추론한 규칙은 사용자 말 규칙이 아니라 입력 문을 지난다: 입력과 관련 없으면 붙지 않는다(T5 검토 F1).
+	if !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
+		t.Fatalf("ids %v, want only the user's-words rule %s (not %s):\n%s", got.MemoryIDs, rule.ID, cand.ID, got.Text)
 	}
 }
 

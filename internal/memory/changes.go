@@ -1,6 +1,9 @@
 package memory
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"sort"
+)
 
 // 「바뀐 것」 고르기(명세 · orbit-mem 2판 12절, 계획 T5·P-10). 세션 시작과 요청 훅이 알릴 변경을 원장 줄에서 고르는 판단은
 // *sql.Tx도 저장소도 모르는 순수 함수(PickChanges)이고, 원장과 기억을 읽는 일은 ChangesSince 하나에 모았다.
@@ -15,6 +18,8 @@ const (
 	ChangeLabelEdit       ChangeLabel = "edit"
 	ChangeLabelRemove     ChangeLabel = "remove"
 	ChangeLabelAdd        ChangeLabel = "add"
+	ChangeLabelPin        ChangeLabel = "pin"   // 상시 핵심에 올림
+	ChangeLabelUnpin      ChangeLabel = "unpin" // 상시 핵심에서 내림
 	ChangeLabelPinDropped ChangeLabel = "pin_dropped"
 )
 
@@ -25,6 +30,8 @@ type ChangeLine struct {
 	Memory   string
 	Title    string
 	Label    ChangeLabel
+	// Reason is why a core place was lost (PinDrop.Reason) on a ChangeLabelPinDropped line.
+	Reason string
 	// Core says the memory is (or was) in the always-on core.
 	Core bool
 	// Migration marks a line of the schema 8 migration's adjustments (ChangeMigrateSeat).
@@ -118,10 +125,16 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 			id = d.Memory
 		}
 		if m, ok := after(id); ok {
-			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: m.Title, Label: ChangeLabelPinDropped, Core: true, At: e.At})
+			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: m.Title, Label: ChangeLabelPinDropped, Reason: d.Reason, Core: true, At: e.At})
 		}
 	}
 	seen := map[string]bool{}
+	heirOf := map[string]bool{} // 이 변경이 대체한 기억의 후계(같은 변경이 만든 것)
+	for _, b := range e.Before.Memories {
+		if a, ok := after(b.ID); ok && a.SupersededBy != "" && b.State == StateCurrent {
+			heirOf[a.SupersededBy] = true
+		}
+	}
 	for _, b := range e.Before.Memories {
 		a, ok := after(b.ID)
 		if !ok || seen[b.ID] {
@@ -135,6 +148,10 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		}
 		label := ChangeLabelEdit
 		switch {
+		case e.ProposalKind == ChangePin && !b.Pinned && a.Pinned:
+			label = ChangeLabelPin
+		case e.ProposalKind == ChangeUnpin && b.Pinned && !a.Pinned:
+			label = ChangeLabelUnpin
 		case a.State == StateSuperseded && b.State == StateCurrent:
 			label = ChangeLabelSupersede
 		case a.State == StateRemoved && b.State != StateRemoved:
@@ -147,8 +164,14 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		if seen[id] {
 			continue
 		}
-		if a, ok := after(id); ok && a.Pinned {
-			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: true, At: e.At})
+		a, ok := after(id)
+		if !ok || heirOf[id] {
+			continue // 대체로 생긴 새 기억은 대체한 줄이 말한다
+		}
+		// 사용자 말로 새로 만든 기억, 정리 에이전트가 보고로 더한 기억, 상시 핵심에 오른 새 기억이 「추가」 줄이다(AC-28).
+		// 핵심만 보는 줄은 핵심만이다.
+		if a.Pinned || (!o.CoreOnly && (hasUserWords(now[id]) || e.Channel == ChannelLearnReport)) {
+			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: a.Pinned, At: e.At})
 		}
 	}
 	return out
@@ -169,4 +192,33 @@ func pinDropsOf(notes map[string]any) []PinDrop {
 		return nil
 	}
 	return drops
+}
+
+// ChangeGroup is the lines of one change: a change counts once however many memories it touched (a cleanup report,
+// a replacement with the core place it passed on). Lines[0] is the one a person reads first.
+type ChangeGroup struct {
+	ChangeID string
+	Lines    []ChangeLine
+}
+
+// GroupChanges gathers lines (PickChanges's order) by change, in the order each change first appears.
+func GroupChanges(lines []ChangeLine) []ChangeGroup {
+	var out []ChangeGroup
+	at := map[string]int{}
+	for _, l := range lines {
+		i, ok := at[l.ChangeID]
+		if !ok {
+			i = len(out)
+			at[l.ChangeID] = i
+			out = append(out, ChangeGroup{ChangeID: l.ChangeID})
+		}
+		out[i].Lines = append(out[i].Lines, l)
+	}
+	// 한 변경의 첫 줄은 기억이 바뀐 줄이다: 핵심에서 빠짐은 그 뒤에 말한다.
+	for i := range out {
+		sort.SliceStable(out[i].Lines, func(a, b int) bool {
+			return out[i].Lines[a].Label != ChangeLabelPinDropped && out[i].Lines[b].Label == ChangeLabelPinDropped
+		})
+	}
+	return out
 }

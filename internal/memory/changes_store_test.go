@@ -1,7 +1,9 @@
 package memory
 
 import (
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -189,4 +191,74 @@ func lastLedger(t *testing.T, s *Store) string {
 		t.Fatal(err)
 	}
 	return es[0].ID
+}
+
+// T5 검토 F4: 표시는 뒤로 가지 않고 Report는 OR로 합친다. 읽고 비교한 뒤 쓰기는 한 트랜잭션이라 두 연결이 겹쳐도 같다.
+func TestSetChangeSeen_Report는_합치고_두_연결이_겹쳐도_표시가_뒤로_가지_않는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	a, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := a.SetChangeSeen("claude", ChangeSeen{Row: 5, Session: "A", Report: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetChangeSeen("claude", ChangeSeen{Row: 7, Session: "B"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.ChangeSeenOf("claude"); got.Row != 7 || got.Session != "B" || !got.Report {
+		t.Fatalf("더 새 표시가 보고 표시를 잃었다: %+v", got)
+	}
+	if err := a.SetChangeSeen("claude", ChangeSeen{Row: 3, Session: "old", Report: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := b.ChangeSeenOf("claude"); got.Row != 7 || got.Session != "B" {
+		t.Fatalf("표시가 뒤로 갔다: %+v", got)
+	}
+	var wg sync.WaitGroup
+	for i := 1; i <= 40; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s := a
+			if i%2 == 0 {
+				s = b
+			}
+			if err := s.SetChangeSeen("codex", ChangeSeen{Row: int64(i), Session: fmt.Sprint(i), Report: i == 13}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got, _ := a.ChangeSeenOf("codex"); got.Row != 40 || got.Session != "40" || !got.Report {
+		t.Fatalf("동시 호출 뒤 %+v, 행 40·보고 표시가 남아야 한다", got)
+	}
+}
+
+// T5 검토 F10: 이미 알린 변경과 내 세션의 변경은 기억을 읽기 전에 거른다. 핵심만 보는 줄은 핵심일 수 없는 기억을 읽지 않는다.
+func TestMemoriesOf_알린_변경과_핵심일_수_없는_기억은_읽지_않는다(t *testing.T) {
+	s := openTemp(t)
+	plain := quoteSave(t, s, "그냥 규칙", "그냥")
+	editBody(t, s, plain.ID, "다른 세션이 고침", otherSession)
+	es, _, _ := s.ledgerAfterRow(0)
+	var edit LedgerEntry
+	for _, e := range es {
+		if e.Session == "B" {
+			edit = e
+		}
+	}
+	if got := s.memoriesOf(es, PickOptions{}); len(got) == 0 {
+		t.Fatal("기본으로는 읽는다")
+	}
+	for name, o := range map[string]PickOptions{"알린 변경": {Told: map[string]bool{edit.ID: true}}, "내 세션": {ExcludeSession: "B"}, "핵심만": {CoreOnly: true}} {
+		if got := s.memoriesOf([]LedgerEntry{edit}, o); len(got) != 0 {
+			t.Errorf("%s: 기억을 읽었다 %v", name, got)
+		}
+	}
 }

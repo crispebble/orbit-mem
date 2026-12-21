@@ -4,7 +4,9 @@ package memory
 // 여기는 원장·기억을 읽어 건네고 보는 곳별 표시를 meta에 남기기만 한다. 표 하나를 더하지 않는다: 본 표시는 판 8 안의 meta 줄이다.
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -30,14 +32,29 @@ func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
 	return c, true
 }
 
-// SetChangeSeen keeps the mark of viewer. A mark never moves back: a slower session start that read the ledger
-// earlier does not undo a newer one's.
+// SetChangeSeen keeps the mark of viewer, in one write transaction (the read, the comparison and the write do not
+// let another connection in between). A mark never moves back: a slower session start that read the ledger
+// earlier does not undo a newer one's row and session. Report is the OR of both: once told, always told.
 func (s *Store) SetChangeSeen(viewer string, c ChangeSeen) error {
-	if old, ok := s.ChangeSeenOf(viewer); ok && old.Row > c.Row {
-		return nil
-	}
-	b, _ := json.Marshal(c)
-	return s.SetMeta(metaChangeSeen+viewer, string(b))
+	return s.inTx(func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRow(`SELECT value FROM meta WHERE key=?`, metaChangeSeen+viewer).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var old ChangeSeen
+		if raw != "" && json.Unmarshal([]byte(raw), &old) == nil {
+			if old.Row > c.Row {
+				old.Report = old.Report || c.Report
+				c = old
+			} else {
+				c.Report = c.Report || old.Report
+			}
+		}
+		b, _ := json.Marshal(c)
+		_, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, metaChangeSeen+viewer, string(b))
+		return err
+	})
 }
 
 // ChangesView is what a viewer's session start tells: the lines to tell (all of them, newest first, the caller
@@ -75,7 +92,8 @@ func (s *Store) ChangesFor(viewer string) (ChangesView, error) {
 	if migrated && !seen.Report {
 		view.Report = &rep
 	}
-	view.Lines = PickChanges(entries, s.memoriesOf(entries), PickOptions{ExcludeSession: seen.Session})
+	opts := PickOptions{ExcludeSession: seen.Session}
+	view.Lines = PickChanges(entries, s.memoriesOf(entries, opts), opts)
 	return view, nil
 }
 
@@ -89,6 +107,19 @@ func (s *Store) LedgerHead() (int64, error) { return s.ledgerHead() }
 // MarkSessionLedgerRow keeps that the session's bundle was made when the ledger stood at row.
 func (s *Store) MarkSessionLedgerRow(host, session string, row int64) error {
 	return s.MarkSession(host, session, MarkLedgerRow, "r"+strconv.FormatInt(row, 10))
+}
+
+// ReplaceSessionLedgerRow starts the session's ledger row over at row: a bundle made anew in its place (a resume whose
+// bundle held a memory no longer current) already holds every change up to row, so the request hook tells only what
+// comes after.
+func (s *Store) ReplaceSessionLedgerRow(host, session string, row int64) error {
+	if session == "" {
+		return nil
+	}
+	if _, err := s.db.Exec(`DELETE FROM session_marks WHERE host=? AND session=? AND kind=?`, host, session, MarkLedgerRow); err != nil {
+		return err
+	}
+	return s.MarkSessionLedgerRow(host, session, row)
 }
 
 // SessionLedgerRow is the ledger row the session's bundle was made at, false for a session that has none (one
@@ -123,7 +154,8 @@ func (s *Store) CoreChangesSince(host, session string, told map[string]bool) ([]
 	if err != nil {
 		return nil, err
 	}
-	return PickChanges(entries, s.memoriesOf(entries), PickOptions{ExcludeSession: session, CoreOnly: true, Told: told}), nil
+	opts := PickOptions{ExcludeSession: session, CoreOnly: true, Told: told}
+	return PickChanges(entries, s.memoriesOf(entries, opts), opts), nil
 }
 
 // TouchedBySession lists the memories the changes of the session touched since its bundle.
@@ -191,20 +223,43 @@ func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
 	return out, rows.Err()
 }
 
-// memoriesOf reads, as they are now, the memories the tellable lines among entries touched. One that cannot be
-// read (forgotten) is left out, and PickChanges leaves its line out.
-func (s *Store) memoriesOf(entries []LedgerEntry) map[string]Memory {
+// memoriesOf reads, as they are now, the memories the lines of entries that o would tell touch. A change that is
+// not tellable, is of the session o leaves out, or was already told is not read at all, and with CoreOnly a memory
+// is read only when its change could touch the core (it was pinned before, was created, or the change kind may pin).
+// One that cannot be read (forgotten) is left out, and PickChanges leaves its line out.
+func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memory {
 	out := map[string]Memory{}
+	read := func(id string) {
+		if _, ok := out[id]; ok {
+			return
+		}
+		if m, err := s.Get(id); err == nil {
+			out[id] = m
+		}
+	}
 	for _, e := range entries {
-		if !tellableChange(e) {
+		if !tellableChange(e) || o.Told[e.ID] || (o.ExcludeSession != "" && e.Session == o.ExcludeSession) {
 			continue
 		}
-		for _, id := range e.Targets {
-			if _, ok := out[id]; ok {
-				continue
+		if !o.CoreOnly {
+			for _, id := range e.Targets {
+				read(id)
 			}
-			if m, err := s.Get(id); err == nil {
-				out[id] = m
+			continue
+		}
+		maypin := e.ProposalKind == ChangePin || e.ProposalKind == ChangeLearnReport || e.ProposalKind == ChangeRestore || e.ProposalKind == ChangeRevert
+		for _, b := range e.Before.Memories {
+			if b.Pinned || maypin {
+				read(b.ID)
+			}
+		}
+		for _, id := range e.Before.Created {
+			read(id)
+		}
+		for _, d := range pinDropsOf(e.Notes) {
+			read(d.Memory)
+			if d.Heir != "" {
+				read(d.Heir)
 			}
 		}
 	}

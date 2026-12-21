@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -486,6 +487,9 @@ func (a *app) review(s *memory.Store) error {
 	return nil
 }
 
+// nudgeIntervalKey is the config key kept in the store, not in config.json (계획 P-12).
+const nudgeIntervalKey = "nudgeInterval"
+
 func cmdConfig(a *app, args []string) error {
 	cfg, err := loadConfig()
 	if err != nil {
@@ -493,13 +497,45 @@ func cmdConfig(a *app, args []string) error {
 	}
 	if len(args) == 0 || args[0] == "show" {
 		fmt.Fprintln(a.stdout, "# "+paths().Config())
-		return a.json(cfg)
+		// 기억 뜻에 닿는 설정은 저장소 메타에 있다(계획 P-12): 설정 파일의 값과 함께 보인다.
+		raw, _ := json.Marshal(cfg)
+		var all map[string]any
+		_ = json.Unmarshal(raw, &all)
+		if s, err := openStore(); err == nil {
+			all["nudgeInterval"] = s.NudgeInterval()
+			s.Close()
+		}
+		return a.json(all)
+	}
+	if args[0] == "get" && len(args) == 2 && args[1] == nudgeIntervalKey {
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		fmt.Fprintln(a.stdout, s.NudgeInterval())
+		return nil
 	}
 	if args[0] != "set" || len(args) != 3 {
 		return errUsage
 	}
 	key, val := args[1], args[2]
 	switch key {
+	case nudgeIntervalKey:
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return i18n.Errorf("cli.config.err.number", key, val)
+		}
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if err := s.SetNudgeInterval(n); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, i18n.T("cli.config.saved", key, val))
+		return nil
 	case "language":
 		l, ok := i18n.Parse(val)
 		if !ok {
@@ -593,7 +629,7 @@ func cmdConfig(a *app, args []string) error {
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
 			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err
