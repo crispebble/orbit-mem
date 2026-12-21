@@ -481,3 +481,32 @@ func TestSave_자동_대체의_원장을_쓰지_못하면_저장_전체가_되�
 		t.Fatalf("제안 %d %v", props, err)
 	}
 }
+
+// 자동 대체를 되돌리면 옛 기억이 다시 현재값이고 새 기억은 옛 기억에 대체된다(명세 · orbit-mem 2판 AC-11). 같은 자리라
+// 옛 기억이 주제 자리를 되찾고, 자리는 하나만 남는다(undoAutoReplaceTx).
+func TestRevert_자동_사실_대체를_되돌리면_옛_것이_현재값이고_새_것은_옛_것에_대체된다(t *testing.T) {
+	s := supStore(t)
+	s.Policy.AutoMode = true
+	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
+	cur, rep := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
+	if !slices.Contains(rep.Superseded, old.ID) || len(autoReplaceLines(t, s, old.ID)) != 1 {
+		t.Fatalf("자동 대체가 없다: %+v", rep)
+	}
+	res := revertAuto(t, s, old.ID)
+	if got := stateOf(t, s, old.ID); got.State != StateCurrent || got.SupersededBy != "" {
+		t.Fatalf("옛 것 %+v", got)
+	}
+	if got := stateOf(t, s, cur.ID); got.State != StateSuperseded || got.SupersededBy != old.ID {
+		t.Fatalf("새 것 %+v", got)
+	}
+	if !slices.Contains(res.Changed, cur.ID) || !slices.Contains(res.Changed, old.ID) {
+		t.Fatalf("되돌림 결과 %+v", res)
+	}
+	var seats int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE topic_seat<>'' AND id IN (?,?)`, old.ID, cur.ID).Scan(&seats)
+	var holder string
+	_ = s.DB().QueryRow(`SELECT id FROM memories WHERE topic_seat<>'' AND id IN (?,?)`, old.ID, cur.ID).Scan(&holder)
+	if seats != 1 || holder != old.ID {
+		t.Fatalf("자리 %d개, 가진 쪽 %s", seats, holder)
+	}
+}

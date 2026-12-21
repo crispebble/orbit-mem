@@ -384,3 +384,43 @@ func TestHistory_ClearSessionState는_임시_사본만_세션_표를_비운다(t
 		t.Fatalf("after clear: bundles %d marks %d memories %d", b, k, n)
 	}
 }
+
+// 이전된 DB의 판 스냅숏은 스키마 8 전의 상태(confirmed·stale)를 담고 있다(다시 쓰지 않는다). ReadHistory는 그것을
+// decodeSnapshot으로 풀어, 첫 판 시각으로 되감아도 상태 트리거에 걸리지 않고 StateAt이 새 상태를 준다(계획 P-3).
+func TestRewind_이전된_고정_DB를_첫_판_시각으로_되감으면_새_상태다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	f := v7DB(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := MarkThrowawayCopy(path); err != nil {
+		t.Fatal(err)
+	}
+	h, err := ReadHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := h.mems[f.oldBuild].versions[0].at
+	if m, ok := h.StateAt(f.oldBuild, first); !ok || m.State != StateCurrent {
+		t.Fatalf("첫 판의 상태 %q %v", m.State, ok)
+	}
+	last := h.mems[f.oldBuild].versions[len(h.mems[f.oldBuild].versions)-1].at
+	if m, ok := h.StateAt(f.oldBuild, last); !ok || m.State != StateSuperseded {
+		t.Fatalf("마지막 판의 상태 %q %v", m.State, ok)
+	}
+	r, err := h.Rewind(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.To(first); err != nil {
+		t.Fatalf("Rewind.To: %v", err)
+	}
+	for id, st := range rawStates(t, path) {
+		if !ValidState(st) {
+			t.Errorf("%s: 되감은 상태 %q", id, st)
+		}
+	}
+}

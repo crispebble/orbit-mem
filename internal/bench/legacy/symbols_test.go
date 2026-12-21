@@ -39,6 +39,8 @@ var allowed = map[string]bool{
 	"memory.Memory": true, "memory.Memory.*": true, "memory.Usage.Followed": true, "memory.Usage.Irrelevant": true,
 	"memory.MarkShown": true, "memory.MarkNew": true, "memory.MarkTool": true, "memory.MarkCorrection": true,
 	"memory.ScopeGlobal": true, "memory.StateCurrent": true, "memory.StateSuperseded": true, "memory.StateRemoved": true,
+	// 스키마 8 DB를 옛 상태로 되돌려 보는 데 쓰는 값과 거르개(oldstate.go). 행동은 없다.
+	"memory.InferredTag": true, "memory.LegacyStateFilter": true, "memory.Untrusted": true,
 	"memory.KindRule": true, "memory.KindDecision": true, "memory.KindFact": true, "memory.KindLesson": true, "memory.KindJournal": true,
 	// cwd → 범위는 호스트와 같은 길.
 	"place.*": true, "project.Resolve": true, "project.Project": true, "project.Project.Dir": true, "project.Project.Scope": true,

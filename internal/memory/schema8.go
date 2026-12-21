@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // 스키마 8(명세 · orbit-mem 2판 13절, 계획 T1·P-1~P-7·P-16). 기억 상태를 current·superseded·removed 셋으로 바꾸고,
@@ -79,6 +80,28 @@ type SeatAdjust struct {
 	Seat     string `json:"seat,omitempty"`
 	LedgerID string `json:"ledgerId"`
 	Pinned   bool   `json:"pinned,omitempty"` // 진 쪽이 상시 핵심이었다
+}
+
+// markInferred puts InferredTag on the tags of a memory that was a candidate, keeping the tag limit (maxTags): when
+// the tags are full, the oldest tag (the first) moves to the aliases, which find the memory as a tag does, so no
+// word that found the memory is lost. When the aliases are full too (MaxAliases) or the tag is too long for an
+// alias, nothing changes and the memory goes without the mark (changed false). A memory that has the mark already
+// is left as it is.
+func markInferred(tags, aliases []string) (newTags, newAliases []string, changed bool) {
+	if slices.Contains(tags, InferredTag) {
+		return tags, aliases, false
+	}
+	if len(tags) < maxTags {
+		return append(slices.Clone(tags), InferredTag), aliases, true
+	}
+	oldest := tags[0]
+	if len(aliases) >= MaxAliases || utf8.RuneCountInString(oldest) > MaxAliasRunes {
+		return tags, aliases, false
+	}
+	if !slices.Contains(aliases, oldest) {
+		aliases = append(slices.Clone(aliases), oldest)
+	}
+	return append(slices.Clone(tags[1:maxTags]), InferredTag), aliases, true
 }
 
 // metaSchema8Report is the meta key holding the migration's report (JSON of Schema8Report), written once by
@@ -270,35 +293,36 @@ func mapStatesTx(tx *sql.Tx) error {
 		}
 	}
 	// 후보에 「AI 추론」 태그를 단다. 태그 칸이 JSON 배열이 아니면 그 태그 하나로 둔다.
-	cands, err := tx.Query(`SELECT id, tags FROM memories WHERE state=?`, legacyCandidate)
+	cands, err := tx.Query(`SELECT id, tags, aliases FROM memories WHERE state=?`, legacyCandidate)
 	if err != nil {
 		return err
 	}
-	type tagged struct{ id, tags string }
+	type tagged struct{ id, tags, aliases string }
 	var marks []tagged
 	for cands.Next() {
-		var id, tags string
-		if err := cands.Scan(&id, &tags); err != nil {
+		var id, tags, aliases string
+		if err := cands.Scan(&id, &tags, &aliases); err != nil {
 			cands.Close()
 			return err
 		}
 		var ts []string
 		_ = json.Unmarshal([]byte(tags), &ts)
-		if slices.Contains(ts, InferredTag) {
+		nt, na, changed := markInferred(ts, parseAliases(aliases))
+		if !changed {
 			continue
 		}
-		b, _ := json.Marshal(append(nonNil(ts), InferredTag))
-		marks = append(marks, tagged{id, string(b)})
+		b, _ := json.Marshal(nonNil(nt))
+		marks = append(marks, tagged{id, string(b), aliasesJSON(na)})
 	}
 	cands.Close()
 	if err := cands.Err(); err != nil {
 		return err
 	}
 	for _, m := range marks {
-		if _, err := tx.Exec(`UPDATE memories SET tags=? WHERE id=?`, m.tags, m.id); err != nil {
+		if _, err := tx.Exec(`UPDATE memories SET tags=?, aliases=? WHERE id=?`, m.tags, m.aliases, m.id); err != nil {
 			return err
 		}
-		late[m.id] = true // 태그가 색인 글에 들어가므로 다시 색인한다
+		late[m.id] = true // 태그·별칭이 색인 글에 들어가므로 다시 색인한다
 	}
 	for _, q := range []struct {
 		sql  string
@@ -426,7 +450,7 @@ func settleSeatsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
 			}
 			out = append(out, adj)
 		}
-		if _, err := tx.Exec(`UPDATE memories SET topic_seat=? WHERE id=?`, seat, winner.ID); err != nil {
+		if err := setSeatTx(tx, winner.ID, seat); err != nil { // 늦은 색인 표시를 남기지 않는다
 			return nil, err
 		}
 	}

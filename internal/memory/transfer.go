@@ -60,6 +60,9 @@ func ValidMemoryID(id string) bool { return memoryIDForm.MatchString(id) }
 // and that change is kept as one ledger line (ChangeImportSeat, channel cli) that undoes it. With dry, it only
 // says what it would do. Links are left to the caller (both ends must be there first).
 func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
+	if m.State == legacyCandidate { // 0.22의 후보는 이전처럼 「AI 추론」 표시를 단다(markInferred)
+		m.Tags, m.Aliases, _ = markInferred(cleanTags(m.Tags), m.Aliases)
+	}
 	m.State = legacyState(m.State, m.SupersededBy != "")
 	m.Title = strings.TrimSpace(m.Title)
 	if !ValidMemoryID(m.ID) || !validKind(m.Kind) || m.Title == "" || strings.ContainsAny(m.Title, "\r\n") ||

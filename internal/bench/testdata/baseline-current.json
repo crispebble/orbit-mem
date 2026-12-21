@@ -354,7 +354,7 @@
             "value": 1
           },
           "forbid": 0,
-          "nearForbid": 2
+          "nearForbid": 3
         },
         "paths": {
           "start": {
@@ -558,7 +558,7 @@
             "value": 0.8333
           },
           "forbid": 0,
-          "nearForbid": 3
+          "nearForbid": 4
         },
         "paths": {
           "start": {
@@ -4499,8 +4499,9 @@
           "session": "dup-paging",
           "kind": "duplicate",
           "part": "train",
-          "similar": [
-            "m-000000000044"
+          "near": [
+            "m-000000000044",
+            "m-000000000043"
           ]
         },
         {
@@ -5316,7 +5317,7 @@
           "session": "s3-dup-docker-en",
           "kind": "duplicate",
           "part": "test",
-          "similar": [
+          "near": [
             "m-000000000212"
           ]
         },
@@ -5325,8 +5326,9 @@
           "session": "s3-dup-docker-en",
           "kind": "duplicate",
           "part": "test",
-          "similar": [
-            "m-000000000212"
+          "near": [
+            "m-000000000212",
+            "m-000000000219"
           ]
         },
         {
@@ -5344,8 +5346,7 @@
           "kind": "duplicate",
           "part": "test",
           "near": [
-            "m-000000000113",
-            "m-000000000188"
+            "m-000000000113"
           ]
         },
         {

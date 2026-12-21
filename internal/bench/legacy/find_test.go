@@ -56,11 +56,11 @@ func TestEnv의_찾기는_87ab0fb_memory_find처럼_점수_상태_범위로_고�
 		limit int
 		want  []string
 	}{
-		{"운영 배포", bench.FindLimit, []string{"deploy-title", "deploy-body"}},  // 같은 3점: 스키마 8에는 후보가 없어 둘 다 현재값이고, 그다음 기준으로 가른다
+		{"운영 배포", bench.FindLimit, []string{"deploy-body", "deploy-title"}},  // 같은 3점: 확정이 후보보다 앞
 		{"배포를 확인", bench.FindLimit, []string{"deploy-title", "deploy-body"}}, // 한글 낱말 앞부분 0.5점: 1.5 > 0.5
 		{"pnpm install", bench.FindLimit, []string{"pnpm"}},                  // 낱말 안의 부분 글자도 맞는다
-		{"운영 배포", 1, []string{"deploy-title"}},                               // 상한
-		{"운영 배포", 0, []string{"deploy-title", "deploy-body"}},                // 0은 기본 8
+		{"운영 배포", 1, []string{"deploy-body"}},                                // 상한
+		{"운영 배포", 0, []string{"deploy-body", "deploy-title"}},                // 0은 기본 8
 	} {
 		got, err := env.Finder.Find("/bench/app", c.query, c.limit)
 		if err != nil {
@@ -102,8 +102,8 @@ func TestEnv의_찾기는_다른_폴더에서는_그_폴더의_기억을_본다(
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 셋 다 3점이다. 스키마 8에는 후보가 없어 셋 다 현재값이고, 제목 점수와 그다음 기준으로 가른다.
-	if want := ids(p, "deploy-other", "deploy-title", "deploy-body"); !slices.Equal(got, want) {
+	// 셋 다 3점이다. 확정(deploy-other·deploy-body)이 앞이고, 그 둘은 제목 점수(2 > 0) 순이다.
+	if want := ids(p, "deploy-other", "deploy-body", "deploy-title"); !slices.Equal(got, want) {
 		t.Errorf("Find in /bench/other = %v", keysOfIDs(p, got))
 	}
 }

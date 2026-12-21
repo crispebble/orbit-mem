@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -259,10 +260,17 @@ func Open(path string) (*Store, error) {
 		return nil, schemaNewerError(info.DB)
 	}
 	// 스키마를 바꾸기 전에는 하루 한 번 규칙과 관계없이 사본을 남긴다(ONID-136). 사본을 못 만들면 바꾸지 않는다.
+	// 사본 이름에 이전 전 판을 넣는다(before-schema-v7-…): backup list가 이름으로 판을 보인다. 사본은 쓰기 잠금 밖에서 뜨므로
+	// (VACUUM INTO는 트랜잭션 안에서 돌지 않는다) 그사이 다른 프로세스가 먼저 이전했을 수 있다. 그러면 이 사본은 이전 전
+	// 판이 아니므로 지운다: 먼저 이전한 프로세스가 이전 전 사본을 남겼다.
 	if info.State == SchemaOlder {
-		if _, err := snapshot(db, schemaBackupDir(path), "before-schema", time.Now()); err != nil {
+		cp, err := snapshot(db, schemaBackupDir(path), fmt.Sprintf("before-schema-v%d", info.DB), time.Now())
+		if err != nil {
 			db.Close()
 			return nil, i18n.Errorf("memory.err.schema_backup", err)
+		}
+		if ci, err := ReadCopyInfo(cp); err == nil && ci.SchemaVersion > info.DB {
+			_ = os.Remove(cp)
 		}
 	}
 	if err := migrate(db); err != nil {

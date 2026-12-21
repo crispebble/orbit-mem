@@ -87,6 +87,10 @@ func (s *Store) RenameProduct(from, to string, dry bool, between func() error) (
 		if err := indexTx(tx, m.ID); err != nil { // updated_at이 바뀌었으니 색인 줄도 맞춘다
 			return res, err
 		}
+		// 범위가 바뀌었으니 주제 자리도 새 범위로 맞춘다(seat.go). 옮겨 간 범위에 같은 자리의 현재값이 있으면 최신이 이긴다.
+		if _, err := settleSeatTx(tx, m.ID, now); err != nil {
+			return res, err
+		}
 		if err := versionTx(tx, m, "rename", reason, now); err != nil {
 			return res, err
 		}

@@ -211,3 +211,27 @@ func TestRenameProduct_동시에_저장해도_잃거나_어긋나지_않는다(t
 		}
 	}
 }
+
+// 제품 이름을 바꾸면 주제 자리도 새 범위로 옮겨 간다: 새 범위의 같은 주제 저장이 옮겨 온 옛 값을 대체하고, 새 범위의
+// 현재값은 하나다.
+func TestRenameProduct_주제_자리도_새_범위로_옮겨_같은_자리_현재값은_하나다(t *testing.T) {
+	s := supStore(t)
+	a, _ := mustSave(t, s, SaveInput{Kind: KindDecision, Title: "배포는 화요일", Topic: "deploy", Scope: "product:old", Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+	if _, err := s.RenameProduct("old", "new", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	var seat string
+	_ = s.DB().QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, a.ID).Scan(&seat)
+	if seat != "product:new|"+GroupRule+"|deploy" {
+		t.Fatalf("옮긴 뒤 자리 %q", seat)
+	}
+	b, _ := mustSave(t, s, SaveInput{Kind: KindDecision, Title: "배포는 수요일", Topic: "deploy", Scope: "product:new", Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
+	if got := stateOf(t, s, a.ID); got.State != StateSuperseded || got.SupersededBy != b.ID {
+		t.Fatalf("옮겨 온 옛 값 %+v", got)
+	}
+	var n int
+	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE scope='product:new' AND topic='deploy' AND state='current'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("새 범위의 현재값 %d", n)
+	}
+}

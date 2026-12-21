@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/backup"
 )
 
 // 스키마 8 이전(명세 · orbit-mem 2판 13절·AC-38~41, 계획 T1). 고정 시험 DB는 이 판으로 만든 뒤 스키마 7이 남긴 꼴로
@@ -619,5 +621,107 @@ func TestSchema8_legacyState는_대응표_그대로다(t *testing.T) {
 	}
 	if !errors.Is(ErrSeatTaken, ErrSeatTaken) {
 		t.Error("ErrSeatTaken")
+	}
+}
+
+func TestSchema8_markInferred는_태그_한도를_지키고_밀려난_태그를_별칭으로_옮긴다(t *testing.T) {
+	ten := []string{"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"}
+	if tags, al, ok := markInferred([]string{"a"}, nil); !ok || !slices.Equal(tags, []string{"a", InferredTag}) || len(al) != 0 {
+		t.Fatalf("자리 있음 %v %v %v", tags, al, ok)
+	}
+	tags, al, ok := markInferred(ten, []string{"x"})
+	if !ok || len(tags) != maxTags || tags[len(tags)-1] != InferredTag || slices.Contains(tags, "t0") || !slices.Equal(al, []string{"x", "t0"}) {
+		t.Fatalf("태그 가득 %v %v %v", tags, al, ok)
+	}
+	fullAliases := []string{"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"}
+	if tags, al, ok := markInferred(ten, fullAliases); ok || !slices.Equal(tags, ten) || !slices.Equal(al, fullAliases) {
+		t.Fatalf("별칭도 가득이면 그대로 %v %v %v", tags, al, ok)
+	}
+	if _, _, ok := markInferred([]string{InferredTag}, nil); ok {
+		t.Fatal("이미 단 표시를 다시 달았다")
+	}
+}
+
+func TestSchema8_태그가_가득한_후보도_이전과_들여오기에서_태그_한도_안에_표시를_단다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	f := v7DB(t, path)
+	ten := `["t0","t1","t2","t3","t4","t5","t6","t7","t8","t9"]`
+	if _, err := rawDB(t, path).Exec(`UPDATE memories SET tags=? WHERE id=?`, ten, f.cand); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m := mustGet(t, s, f.cand)
+	if len(m.Tags) != maxTags || !slices.Contains(m.Tags, InferredTag) || slices.Contains(m.Tags, "t0") || !slices.Contains(m.Aliases, "t0") {
+		t.Fatalf("이전한 후보 %v %v", m.Tags, m.Aliases)
+	}
+	// 0.22 export의 후보 줄도 같은 대응표로 받는다.
+	in := Memory{ID: "m-imp1", Kind: KindLesson, Scope: ScopeGlobal, State: "candidate", Title: "들인 후보", Tags: []string{"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"}, CreatedAt: 1, UpdatedAt: 1}
+	if got, err := s.Import(in, "0.22 export", false); err != nil || got != ImportDone {
+		t.Fatalf("들여오기 %s %v", got, err)
+	}
+	im := mustGet(t, s, "m-imp1")
+	if im.State != StateCurrent || len(im.Tags) != maxTags || !slices.Contains(im.Tags, InferredTag) || !slices.Contains(im.Aliases, "t0") {
+		t.Fatalf("들인 후보 %+v", im)
+	}
+	short := Memory{ID: "m-imp2", Kind: KindLesson, Scope: ScopeGlobal, State: "candidate", Title: "짧은 후보", CreatedAt: 1, UpdatedAt: 1}
+	if _, err := s.Import(short, "0.22 export", false); err != nil {
+		t.Fatal(err)
+	}
+	if im := mustGet(t, s, "m-imp2"); !slices.Equal(im.Tags, []string{InferredTag}) {
+		t.Fatalf("짧은 후보 태그 %v", im.Tags)
+	}
+}
+
+func TestSchema8_이전은_색인_늦은_표시를_남기지_않는다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	v7DB(t, path)
+	if _, err := rawDB(t, path).Exec(`DELETE FROM memory_index_late`); err != nil { // 고정 DB를 만든 쓰기가 남긴 표시
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n := countRows(t, s, "memory_index_late"); n != 0 {
+		t.Fatalf("늦은 표시 %d", n)
+	}
+	if n, err := s.StaleIndexCount(); err != nil || n != 0 {
+		t.Fatalf("늦은 색인 %d %v", n, err)
+	}
+}
+
+func TestSchema8_함께_열어도_이전_전_사본은_모두_스키마7이고_이름에_판이_있다(t *testing.T) {
+	for round := range 3 {
+		path := filepath.Join(t.TempDir(), "memory.db")
+		v7DB(t, path)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if s, err := Open(path); err == nil {
+					s.Close()
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		list, err := backup.List(filepath.Join(filepath.Dir(path), "backups"))
+		if err != nil || len(list) == 0 {
+			t.Fatalf("round %d: 사본 %v %v", round, list, err)
+		}
+		for _, c := range list {
+			ci, err := ReadCopyInfo(c.Path)
+			if err != nil || ci.SchemaVersion != 7 || !strings.HasPrefix(c.Name, "before-schema-v7-") || c.Kind != backup.KindSnapshot {
+				t.Errorf("round %d: %s 판 %d %v", round, c.Name, ci.SchemaVersion, err)
+			}
+		}
 	}
 }

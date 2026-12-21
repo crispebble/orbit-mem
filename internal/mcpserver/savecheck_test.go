@@ -583,3 +583,40 @@ func TestSave_같은_키의_재시도는_고르기를_다시_받지_않는다(t 
 		t.Fatalf("retry = %+v", again)
 	}
 }
+
+// resolve update로 고친 기억에 pin을 함께 주어도 승격하지 못하면(믿을 수 없는 출처, 상시 핵심 한도 초과) 고침은 남고 pin은
+// 없으며 경고가 그 사실을 알린다.
+func TestSave_resolve_update의_pin은_승격하지_못하면_알린다(t *testing.T) {
+	for _, why := range []string{"untrusted", "limit"} {
+		t.Run(why, func(t *testing.T) {
+			cs, s := connect(t)
+			orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
+			switch why {
+			case "untrusted": // 출처가 믿을 수 없는 것뿐인 기억은 pin이 안 된다
+				if _, err := s.DB().Exec(`UPDATE sources SET trust=? WHERE memory_id=?`, memory.TrustUntrusted, orig.Memory.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "limit": // user 상시 핵심을 한도 가까이 채운다
+				fill, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "긴 상시 규칙", Body: strings.Repeat("가", memory.UserCoreRunes-50), Topic: "긴 규칙",
+					Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "긴 상시 규칙"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Pin(fill.ID, memory.Who{Actor: memory.ActorUser}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+orig.Memory.ID, "pin", true)
+			if why == "untrusted" { // 고침의 새 출처도 믿을 수 없는 것이다: 믿을 수 있는 출처를 더하면 pin이 된다
+				args["source"] = map[string]any{"kind": "session", "ref": "t:s1", "trust": memory.TrustUntrusted}
+			}
+			out := saveMCP(t, cs, args)
+			if !out.Saved || out.Memory.Title != deployReword[0] || out.Memory.Pinned || !strings.Contains(strings.Join(out.Warnings, " "), "update:"+orig.Memory.ID) {
+				t.Fatalf("pin %s = %+v", why, out)
+			}
+			if got, _ := s.Get(orig.Memory.ID); got.Pinned || got.Title != deployReword[0] {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}

@@ -94,7 +94,7 @@ func coreLimit(scope string) int {
 }
 
 // excluded is internal/inject/inject.go:72-80 at 87ab0fb.
-func excluded(m memory.Memory, now time.Time, heads memory.TopicHeads) string {
+func excluded(m memory.Memory, now time.Time, heads topicHeads) string {
 	if freshness(m, now) == freshExpired {
 		return excludedExpired
 	}
@@ -167,12 +167,12 @@ func sessionBundle(s *memory.Store, products place.Map, scope, host, session str
 func sessionStart(s *memory.Store, products place.Map, scope string) injection {
 	var inj injection
 	var b strings.Builder
-	confirmed, err := s.List(memory.StateCurrent)
+	confirmed, err := listOld(s, oldConfirmed)
 	if err != nil {
 		return inj.done(&b)
 	}
 	pl := placeAt(products, scope)
-	heads, _ := s.TopicHeads()
+	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
 	var core strings.Builder
@@ -297,11 +297,11 @@ func revertLine(s *memory.Store) string {
 
 // candidatesAt is internal/inject/inject.go:370-401 at 87ab0fb (CandidatesAt, full form).
 func candidatesAt(s *memory.Store, pl place.Place, bundle []string) (map[string]memory.Memory, map[string]string, error) {
-	active, err := s.List(memory.StateCurrent)
+	active, err := listOld(s, oldCandidate, oldConfirmed)
 	if err != nil {
 		return nil, nil, err
 	}
-	heads, _ := s.TopicHeads()
+	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	inBundle := map[string]bool{}
 	for _, id := range bundle {
@@ -319,7 +319,7 @@ func candidatesAt(s *memory.Store, pl place.Place, bundle []string) (map[string]
 			out[m.ID] = "journal"
 		case why != "":
 			out[m.ID] = why
-		case m.Kind == memory.KindRule && m.State == memory.StateCurrent && !domain && inBundle[m.ID],
+		case m.Kind == memory.KindRule && m.State == oldConfirmed && !domain && inBundle[m.ID],
 			m.Pinned && inBundle[m.ID]:
 			out[m.ID] = "session_rule"
 		default:
@@ -390,8 +390,8 @@ func sessionNews(s *memory.Store, inj *injection, host, session string, bundleID
 		if corrected[id] {
 			continue
 		}
-		old, err := s.Get(id)
-		if err != nil || old.State != memory.StateSuperseded || old.SupersededBy == "" || old.UpdatedAt <= at {
+		old, err := getOld(s, id)
+		if err != nil || old.State != oldStale || old.SupersededBy == "" || old.UpdatedAt <= at {
 			continue
 		}
 		cur, live := liveSuccessor(s, old)
@@ -409,7 +409,7 @@ func sessionNews(s *memory.Store, inj *injection, host, session string, bundleID
 	var fresh []memory.Memory
 	for id := range since {
 		m, live := byID[id]
-		if !live || m.State != memory.StateCurrent || told[id] || named[id] || memory.DomainOf(m) != "" {
+		if !live || m.State != oldConfirmed || told[id] || named[id] || memory.DomainOf(m) != "" {
 			continue
 		}
 		fresh = append(fresh, m)
@@ -448,11 +448,11 @@ func liveSuccessor(s *memory.Store, old memory.Memory) (memory.Memory, bool) {
 		if next == "" {
 			return memory.Memory{}, false
 		}
-		m, err := s.Get(next)
+		m, err := getOld(s, next)
 		if err != nil {
 			return memory.Memory{}, false
 		}
-		if m.State == memory.StateCurrent {
+		if m.State == oldCandidate || m.State == oldConfirmed {
 			return m, true
 		}
 		next = m.SupersededBy
@@ -488,7 +488,7 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
 		// 후보(AI가 배운 것)는 회상에 쓰되 확정보다 뒤에 둔다(A2 확정 규칙).
-		if ca, cc := byID[a.Doc.ID].State == memory.StateCurrent, byID[c.Doc.ID].State == memory.StateCurrent; ca != cc {
+		if ca, cc := byID[a.Doc.ID].State == oldConfirmed, byID[c.Doc.ID].State == oldConfirmed; ca != cc {
 			return ca
 		}
 		if a.Score != c.Score {
@@ -522,13 +522,16 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 			continue
 		}
 		state := "확정"
+		if m.State == oldCandidate {
+			state = "후보"
+		}
 		if freshness(m, now) == freshReviewDue {
 			state += " · 재검토일 지남"
 		}
 		line := fmt.Sprintf("- %s (%s · %s %s)\n", m.Title, m.ID, kindName(m.Kind), state)
 		body := ""
 		clip := recallBodyRunes
-		if m.Kind == memory.KindRule && m.State == memory.StateCurrent {
+		if m.Kind == memory.KindRule && m.State == oldConfirmed {
 			clip = ruleBodyRunes
 		}
 		if text := strings.Join(strings.Fields(m.Body), " "); text != "" {
@@ -610,7 +613,7 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 	if err != nil || len(active) == 0 {
 		return inj.done(&b)
 	}
-	heads, _ := s.TopicHeads()
+	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	given := s.SessionMarks(host, session, memory.MarkTool)
 	pl := placeAt(products, scope)
@@ -635,7 +638,7 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 		if a.exact != c.exact {
 			return a.exact
 		}
-		if ca, cc := a.m.State == memory.StateCurrent, c.m.State == memory.StateCurrent; ca != cc {
+		if ca, cc := a.m.State == oldConfirmed, c.m.State == oldConfirmed; ca != cc {
 			return ca
 		}
 		if la, lc := pl.Local(a.m.Scope, a.m.Project, nil), pl.Local(c.m.Scope, c.m.Project, nil); la != lc {
@@ -652,6 +655,9 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 		}
 		m := h.m
 		state := "확정"
+		if m.State == oldCandidate {
+			state = "후보"
+		}
 		line := fmt.Sprintf("- %s (%s · %s %s)\n", m.Title, m.ID, kindName(m.Kind), state)
 		if used+runes(line) > maxToolRunes {
 			break
@@ -692,7 +698,7 @@ func subagentStart(s *memory.Store) injection {
 	if err != nil || len(core) == 0 {
 		return inj.done(&b)
 	}
-	heads, _ := s.TopicHeads()
+	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	var body strings.Builder
 	used := 0
