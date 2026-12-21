@@ -83,11 +83,11 @@ func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받�
 	// 사용자 말 출처를 가진 후보(인용 대조에서 낮아진 것과 같은 모양). 사람의 보류 표시 없이 줄만 후보로 둔다: 확정을
 	// 막는 것이 보호 검사뿐이게.
 	user, _ := mustSave(t, s, userSays(KindRule, "배포는 금요일 오후에 하지 않는다", "deploy-day"))
-	if _, err := s.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, StateCandidate, user.ID); err != nil {
+	if _, err := s.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, StateCurrent, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	user = stateOf(t, s, user.ID)
-	if p, _ := s.Protected(user.ID); !p || user.State != StateCandidate {
+	if p, _ := s.Protected(user.ID); !p || user.State != StateCurrent {
 		t.Fatalf("fixture: protected %v state %s", p, user.State)
 	}
 	ids := recentSessions(t, s, "u", 5)
@@ -113,7 +113,7 @@ func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받�
 		t.Fatalf("ledger lines %d", n)
 	}
 	got := stateOf(t, s, user.ID)
-	if got.State != StateCandidate || got.Version != user.Version {
+	if got.State != StateCurrent || got.Version != user.Version {
 		t.Fatalf("memory changed: state %s version %d (was %d)", got.State, got.Version, user.Version)
 	}
 	if eventCount(t, s, EventMemoryUsed) != 3 || eventCount(t, s, EventCorrection) != 1 {

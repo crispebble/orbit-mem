@@ -47,7 +47,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	rule := forgetQuote(t, s, "커밋 메시지는 영어로")
 	other := forgetQuote(t, s, "답은 한글 존댓말로")
 	m, err := s.Save(SaveInput{Kind: KindFact, Title: "orbit-cc는 살아 있는 일이다", Body: "폐기한 일", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1", State: StateCandidate}) // 후보라야 sightings 줄이 생긴다
+		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1", State: StateCurrent}) // 후보라야 sightings 줄이 생긴다
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,13 +102,8 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, err := s.DB().Exec(`INSERT INTO sighting_sessions(memory_id, session, day, at) VALUES(?, 'S1', '2026-10-27', 1)`, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	// 되돌린 자동 대체 쌍의 새 쪽(스키마 6). 쌍을 만드는 길(자동 대체 → 되돌림)은 replace_test.go가 본다.
-	if _, err := s.DB().Exec(`INSERT INTO supersede_reverts(old_id, new_id, ledger_id, at) VALUES(?, ?, 'l-x', 1)`, other.ID, m.ID); err != nil {
-		t.Fatal(err)
-	}
-	// 옛 기억을 바꿀지 묻는 확인 대기(스키마 7). 이 표에 쓰는 길이 생기기 전이라 줄을 직접 넣는다. 다른 기억의 줄은 남는다.
-	if _, err := s.DB().Exec(`INSERT INTO confirm_waits(session, old_id, new_hash, asked_at, expires_at) VALUES('S1', ?, 'h', 1, 2), ('S1', ?, 'h', 1, 2)`,
-		m.ID, other.ID); err != nil {
+	// 날로만 센 다시 나온 기록(스키마 5). 새 저장은 후보 단계가 없어 이 표에 쓰지 않으므로 줄을 직접 넣는다.
+	if _, err := s.DB().Exec(`INSERT OR IGNORE INTO sightings(memory_id, day) VALUES(?, '2026-10-27')`, m.ID); err != nil {
 		t.Fatal(err)
 	}
 	var rowid int64
@@ -159,8 +154,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Errorf("correction and memory.used events %d", n)
 	}
 	// 다른 기억의 행은 남는다.
-	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 ||
-		countOf(t, s, `SELECT COUNT(*) FROM confirm_waits WHERE old_id=?`, other.ID) != 1 {
+	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 {
 		t.Error("the other memory's rows went too")
 	}
 	// 세션 표시는 남김 목록(keepTables)이다: 지운 기억의 표시도 남는다(TestForget_세션_표시는_남기고_기억의_글은_담지_않는다).
@@ -320,7 +314,7 @@ func TestForget_새_판을_지우면_옛_판의_대체_표시가_비고_낡음�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SupersededBy != "" || got.State != StateStale || got.StaleReason != forgetSuccessorGone {
+	if got.SupersededBy != "" || got.State != StateSuperseded || got.StaleReason != forgetSuccessorGone {
 		t.Fatalf("old version %+v", got)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM memory_versions WHERE memory_id=?`, a.ID); n != versions {
@@ -360,7 +354,7 @@ func TestForget_대체_사슬_가운데를_지우면_앞쪽만_고친다(t *test
 	if err != nil || !slices.Equal(res.Touched, []string{a.ID}) {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if got, err := s.Get(a.ID); err != nil || got.SupersededBy != "" || got.State != StateStale {
+	if got, err := s.Get(a.ID); err != nil || got.SupersededBy != "" || got.State != StateSuperseded {
 		t.Fatalf("a %+v %v", got, err)
 	}
 	after, err := s.Get(c.ID)

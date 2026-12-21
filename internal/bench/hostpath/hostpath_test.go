@@ -127,7 +127,7 @@ func TestHostpath_재개_시작은_낡은_기억을_뺀_묶음을_내고_Dead가
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(core, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(core, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

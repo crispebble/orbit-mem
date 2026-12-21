@@ -38,7 +38,7 @@ var allowed = map[string]bool{
 	// 기억의 값과 이름(행동 없음).
 	"memory.Memory": true, "memory.Memory.*": true, "memory.Usage.Followed": true, "memory.Usage.Irrelevant": true,
 	"memory.MarkShown": true, "memory.MarkNew": true, "memory.MarkTool": true, "memory.MarkCorrection": true,
-	"memory.ScopeGlobal": true, "memory.StateCandidate": true, "memory.StateConfirmed": true, "memory.StateStale": true,
+	"memory.ScopeGlobal": true, "memory.StateCurrent": true, "memory.StateSuperseded": true, "memory.StateRemoved": true,
 	"memory.KindRule": true, "memory.KindDecision": true, "memory.KindFact": true, "memory.KindLesson": true, "memory.KindJournal": true,
 	// cwd → 범위는 호스트와 같은 길.
 	"place.*": true, "project.Resolve": true, "project.Project": true, "project.Project.Dir": true, "project.Project.Scope": true,

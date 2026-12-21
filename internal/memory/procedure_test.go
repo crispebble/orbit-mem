@@ -32,7 +32,7 @@ func TestProcedure_절차_교훈은_서로_다른_작업_기준_수부터_반복
 		s.AddSource(proc.ID, work(ref))
 	}
 	s.AddSource(proc.ID, Source{Kind: SourceSession, Ref: "claude:s-9"}) // 작업이 아닌 출처는 세지 않는다
-	if _, err := s.SetState(gone.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(gone.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	if hc, _ := s.RepeatedProcedures(false); len(hc) != 0 {

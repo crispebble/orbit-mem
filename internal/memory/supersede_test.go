@@ -62,7 +62,7 @@ func TestSave_새_사용자_말은_같은_주제의_옛_사용자_말_교훈을_
 	old, _ := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로", "상단바 상태"))
 	cur, rep := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로 하지 않는다", "상단바 상태"))
 	got := stateOf(t, s, old.ID)
-	if got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
+	if got.State != StateSuperseded || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 		t.Fatalf("old=%+v rep=%+v", got, rep)
 	}
 	h, _ := s.History(old.ID)
@@ -77,30 +77,11 @@ func TestSave_새_사용자_말은_같은_주제의_옛_사용자_말_교훈을_
 	}
 }
 
-func TestSave_AI가_배운_것은_사용자_말을_대체하지_않고_어긋남으로_표시한다(t *testing.T) {
-	s := supStore(t)
-	user, _ := mustSave(t, s, userSays(KindRule, "보고는 한국어로", "보고 언어"))
-	ai, rep := mustSave(t, s, aiLearns(KindRule, "보고는 영어로", "보고 언어"))
-	if stateOf(t, s, user.ID).State != StateConfirmed || len(rep.Superseded) != 0 || !slices.Contains(rep.Conflicts, user.ID) {
-		t.Fatalf("user rule replaced or no conflict: rep=%+v", rep)
-	}
-	flags, _ := s.OpenFlags()
-	if len(flags) != 1 || flags[0].MemoryID != ai.ID || flags[0].OtherID != user.ID {
-		t.Fatalf("flags = %+v", flags)
-	}
-	// supersedes로 지목해도 같다.
-	_, rep = mustSave(t, s, SaveInput{Kind: KindRule, Title: "보고는 일본어로", Topic: "다른 주제", Supersedes: []string{user.ID},
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}})
-	if stateOf(t, s, user.ID).State != StateConfirmed || !slices.Contains(rep.Conflicts, user.ID) {
-		t.Fatalf("explicit supersedes replaced the user's words: %+v", rep)
-	}
-}
-
 func TestSave_AI가_배운_것끼리는_대체한다(t *testing.T) {
 	s := supStore(t)
 	a, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make", "빌드 명령"))
 	b, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 go build", "빌드 명령"))
-	if got := stateOf(t, s, a.ID); got.State != StateStale || got.SupersededBy != b.ID {
+	if got := stateOf(t, s, a.ID); got.State != StateSuperseded || got.SupersededBy != b.ID {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -111,7 +92,7 @@ func TestSave_임시인_말은_대체하지_않는다(t *testing.T) {
 	in := userSays(KindRule, "이번 주만 보고는 영어로", "보고 언어")
 	in.Retention = RetentionVolatile
 	_, rep := mustSave(t, s, in)
-	if stateOf(t, s, old.ID).State != StateConfirmed || len(rep.Superseded) != 0 {
+	if stateOf(t, s, old.ID).State != StateCurrent || len(rep.Superseded) != 0 {
 		t.Fatalf("volatile replaced: %+v", rep)
 	}
 }
@@ -122,7 +103,7 @@ func TestSave_다른_범위의_같은_주제는_대체하지_않고_supersedes�
 	in := userSays(KindDecision, "이 앱 기본 모델은 B", "기본 모델")
 	in.Scope = "project:github.com/me/app"
 	local, _ := mustSave(t, s, in)
-	if stateOf(t, s, global.ID).State != StateConfirmed {
+	if stateOf(t, s, global.ID).State != StateCurrent {
 		t.Fatal("another scope replaced")
 	}
 	in = personSays(KindDecision, "기본 모델은 C", "모델 선택") // 사람의 저장: 사용자 말 결정을 묻지 않고 바꾼다(U-7)

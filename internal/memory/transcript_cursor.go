@@ -36,14 +36,14 @@ func (s *Store) TranscriptChildren(host, parent string, vias []string) ([]string
 }
 
 // 대화 기록의 읽은 위치(계획 · 묻지 않고 알아서 하는 기억 관리 D2, 표 transcript_cursors는 스키마 7). 호스트가 남긴 대화
-// 기록 파일에서 사람의 말을 읽는 쪽(internal/transcript)이 세션마다 어디까지 읽었는지를 여기 둔다. 이 패키지는 기록의
-// 형식을 모르고 대화 기록 읽기를 가져오지 않는다(순환 방지): 위치와 들은 발언만 받는다.
+// 기록 파일을 읽는 쪽(internal/transcript)이 세션마다 어느 파일을 어디까지 읽었는지를 여기 둔다. 스키마 8부터 이 표는
+// 세션 → 대화 기록 파일 경로를 찾는 데만 쓰이고(정리 재료의 대화 요지, transcript/digest.go) 발언은 기록하지 않는다(계획
+// P-6). 기기 칸(device)은 스키마 8이 더했고, 이 판의 쓰기는 비워 둔다(이 기기의 줄). 이 패키지는 기록의 형식을 모르고
+// 대화 기록 읽기를 가져오지 않는다(순환 방지): 위치만 받는다.
 //
-// 불변식: 한 (host, session)의 위치는 앞으로만 가고, 같은 구간은 한 번만 반영된다. 읽는 쪽은 읽기 전에 본 위치를 from으로
-// 주고, AdvanceTranscript는 위치가 아직 그대로일 때만(비교 후 갱신, ClaimDay 꼴) 새 위치와 그 구간의 발언을 한 트랜잭션에
-// 쓴다. 두 프로세스가 같은 구간을 함께 읽으면 먼저 쓴 쪽만 반영되고 늦은 쪽은 아무것도 쓰지 않는다. 발언 하나라도 쓰지
-// 못하면 위치도 옮기지 않으므로 다음 읽기가 그 구간을 다시 읽는다(발언은 (host, session, 전체 글 해시)로 한 행이라 다시
-// 읽어도 늘지 않는다).
+// 불변식: 한 (host, session)의 위치는 앞으로만 간다. 읽는 쪽은 읽기 전에 본 위치를 from으로 주고, AdvanceTranscript는
+// 위치가 아직 그대로일 때만(비교 후 갱신, ClaimDay 꼴) 새 위치를 쓴다. 두 프로세스가 같은 구간을 함께 읽으면 먼저 쓴
+// 쪽만 반영되고 늦은 쪽은 아무것도 쓰지 않는다.
 
 // ErrNoSession is the error of AdvanceTranscript for an empty session: one cursor row would then be shared
 // by every session of the host.

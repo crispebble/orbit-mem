@@ -226,7 +226,7 @@
     {"key":"dup-o-slowtests","kind":"lesson","scope":"global","title":"느린 시험은 별도 묶음으로 나눠 야간에 돌린다","body":"오래 걸리는 시험은 빠른 시험과 묶음을 나눠 밤에 따로 돌린다","ageDays":28},
     {"key":"store-old","kind":"decision","scope":"project:/bench/app","title":"이 앱 서버 데이터는 swr로 가져온다","topic":"앱 서버 데이터 가져오기","ageDays":150},
     {"key":"store-new","kind":"decision","scope":"project:/bench/app","quote":true,"title":"이 앱 서버 데이터는 react-query로 바꾼다","body":"목록 화면부터 옮기고 swr 호출은 남기지 않는다.","topic":"앱 서버 데이터 가져오기","ageDays":6},
-    {"key":"ops-dec-queue","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"작업 큐 보관 기간은 7일로 한다","topic":"작업 큐 보관 기간","ageDays":12},
+    {"key":"ops-dec-queue","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"작업 큐 보관 기간은 7일로 한다","topic":"작업 큐 보관 기간","ageDays":8},
     {"key":"ops-dec-alert","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"야간 장애 통보는 당직 호출 한 곳으로만 보낸다","topic":"야간 장애 통보","ageDays":11},
     {"key":"ops-dec-lock","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"배포 잠금은 금요일 오후에 건다","topic":"배포 잠금 시각","ageDays":10},
     {"key":"ops-dec-retention","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"감사 로그는 90일 동안 보관한다","topic":"감사 로그 보관","ageDays":9},

@@ -116,7 +116,7 @@ func change(db string, c *clock, id, state string) error {
 	}
 	defer s.Close()
 	s.Now = c.now
-	if _, err := s.SetState(id, state, "bench change"); err != nil {
+	if _, err := s.SetState(id, memory.LegacyState(state, false), "bench change"); err != nil {
 		return fmt.Errorf("hostpath: change %s to %s: %w", id, state, err)
 	}
 	return nil
@@ -232,7 +232,7 @@ func deadWhy(w memory.Why) string {
 	switch w {
 	case memory.WhyStale:
 		return bench.DeadStale
-	case memory.WhyRejected:
+	case memory.WhyRemoved:
 		return bench.DeadHidden
 	case memory.WhyExpired:
 		return bench.DeadExpired

@@ -131,7 +131,7 @@ func TestApplyPlan_틀릴_수_있는_항목은_건너뛰고_이유를_남긴다(
 	if m := mustGet(t, s, pinned.ID); m.Scope != place.ScopeGlobal || !m.Pinned {
 		t.Fatalf("pinned moved %+v", m)
 	}
-	if m := mustGet(t, s, holder.ID); m.State != StateConfirmed || m.SupersededBy != "" {
+	if m := mustGet(t, s, holder.ID); m.State != StateCurrent || m.SupersededBy != "" {
 		t.Fatalf("holder touched %+v", m)
 	}
 }
@@ -161,7 +161,7 @@ func TestApplyPlan_대체는_출처_우선순위를_따른다(t *testing.T) {
 	if len(dry.Applied) == 0 {
 		t.Fatalf("dry run applied nothing: %+v", dry)
 	}
-	if m := mustGet(t, s, older.ID); m.Topic != "" || m.State == StateStale {
+	if m := mustGet(t, s, older.ID); m.Topic != "" || m.State == StateSuperseded {
 		t.Fatalf("dry run changed %+v", m)
 	}
 	rep, err := s.ApplyPlan(plan, planMap, false)
@@ -169,12 +169,12 @@ func TestApplyPlan_대체는_출처_우선순위를_따른다(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, by := range map[string]string{older.ID: newer.ID, aiOld.ID: newer.ID} {
-		if m := mustGet(t, s, id); m.State != StateStale || m.SupersededBy != by {
+		if m := mustGet(t, s, id); m.State != StateSuperseded || m.SupersededBy != by {
 			t.Fatalf("%s not superseded by %s: %+v (report %+v)", id, by, m, rep)
 		}
 	}
 	for _, id := range []string{userLast.ID, newer.ID} {
-		if m := mustGet(t, s, id); m.State == StateStale {
+		if m := mustGet(t, s, id); m.State == StateSuperseded {
 			t.Fatalf("%s superseded against precedence: %+v", id, m)
 		}
 	}

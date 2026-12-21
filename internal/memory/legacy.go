@@ -29,7 +29,7 @@ func (s *Store) LegacyJudged() (map[string]string, error) {
 // LegacyLeft is the old memories (not journals) still candidate or confirmed
 // without a judgment.
 func (s *Store) LegacyLeft(judged map[string]string) ([]Memory, error) {
-	active, err := s.List(StateCandidate, StateConfirmed)
+	active, err := s.List(StateCurrent)
 	if err != nil {
 		return nil, err
 	}

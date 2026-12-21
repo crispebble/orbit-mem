@@ -117,7 +117,7 @@ func (m *Memory) confirm(now int64) {
 // days, before a write that is no confirmation moves the last change: otherwise the fallback of Freshness would
 // follow the change and an alias fix by the AI would rewind the clock. Call it before UpdatedAt is moved.
 func (m *Memory) holdReview() {
-	if m.ReviewAt == 0 && m.Retention != RetentionVolatile && m.UpdatedAt > 0 && (m.State == StateCandidate || m.State == StateConfirmed) {
+	if m.ReviewAt == 0 && m.Retention != RetentionVolatile && m.UpdatedAt > 0 && (m.State == StateCurrent) {
 		m.ReviewAt = m.UpdatedAt + DefaultReviewDays*dayMs
 	}
 }
@@ -169,10 +169,13 @@ func AgeWeight(m Memory, now time.Time) float64 {
 	return 0.25
 }
 
-// TopicHeads maps each (scope, topic) to its newest memory: the current value.
+// TopicHeads maps each (scope, kind group, topic) to its newest memory: the current value. The key has the kind
+// group as the topic seat has (seatOf): a fact and a rule of one topic are two places, and neither hides the other.
 type TopicHeads map[string]string
 
-func topicKeyOf(scope, topic string) string { return scope + "\x00" + topic }
+func topicKeyOf(scope, kind, topic string) string {
+	return scope + "\x00" + KindGroup(kind) + "\x00" + topic
+}
 
 // Superseding is the newer memory of m's topic that recall serves instead of
 // m, or "" when m is the current value or has no topic.
@@ -180,19 +183,16 @@ func (h TopicHeads) Superseding(m Memory) string {
 	if m.Topic == "" {
 		return ""
 	}
-	if head := h[topicKeyOf(m.Scope, m.Topic)]; head != m.ID {
+	if head := h[topicKeyOf(m.Scope, m.Kind, m.Topic)]; head != m.ID {
 		return head
 	}
 	return ""
 }
 
-// TopicHeads reads the current value of every topic: the newest confirmed
-// memory with that topic in its scope, so a candidate (what an AI learned)
-// never hides a confirmed value or the user's own words. A topic with no
-// confirmed memory takes its newest candidate or stale one, so an older value
-// does not come back when the newest one is marked stale. Rejected (hidden)
-// memories and volatile ones past their days do not count, so a temporary value
-// leads only while it lasts. A memory whose sources are all untrusted or system never leads (명세 · orbit-mem 2판
+// TopicHeads reads the current value of every place (scope, kind group, topic): the newest current memory there,
+// which is the topic seat's holder (seat.go) or a newer volatile one that lies over it while it lasts. A place
+// with no current memory takes its newest superseded or removed one, so an older value does not come back when
+// the newest one is put away. Volatile memories past their days do not count. A memory whose sources are all untrusted or system never leads (명세 · orbit-mem 2판
 // 10절: it takes no topic's place): saves are confirmed whatever their source, so without this a web page saved
 // last would hide the user's rule of the same topic, pinned or not.
 func (s *Store) TopicHeads() (TopicHeads, error) {
@@ -201,22 +201,22 @@ func (s *Store) TopicHeads() (TopicHeads, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT scope, topic, id FROM memories WHERE topic<>'' AND state IN ('candidate','confirmed','stale')
-		AND NOT (expires_at>0 AND expires_at<=?) ORDER BY state='confirmed' DESC, created_at DESC, id`, s.nowMs())
+	rows, err := s.db.Query(`SELECT scope, kind, topic, id FROM memories WHERE topic<>''
+		AND NOT (expires_at>0 AND expires_at<=?) ORDER BY state=? DESC, created_at DESC, id`, s.nowMs(), StateCurrent)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	h := TopicHeads{}
 	for rows.Next() {
-		var scope, topic, id string
-		if err := rows.Scan(&scope, &topic, &id); err != nil {
+		var scope, kind, topic, id string
+		if err := rows.Scan(&scope, &kind, &topic, &id); err != nil {
 			return nil, err
 		}
 		if t, ok := trusts[id]; ok && Untrusted(t) {
 			continue
 		}
-		if k := topicKeyOf(scope, topic); h[k] == "" {
+		if k := topicKeyOf(scope, kind, topic); h[k] == "" {
 			h[k] = id
 		}
 	}
@@ -234,7 +234,7 @@ type ReviewResult struct {
 // AI checks it with the user while working (설계 · orbit-mem 2판 18.3).
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
-	live, err := s.List(StateCandidate, StateConfirmed)
+	live, err := s.List(StateCurrent)
 	if err != nil {
 		return res, err
 	}
@@ -271,7 +271,7 @@ func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 	if err != nil {
 		return m, err
 	}
-	if m.State != StateCandidate && m.State != StateConfirmed {
+	if m.State != StateCurrent {
 		return m, i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 	}
 	if m.ReviewDays <= 0 {

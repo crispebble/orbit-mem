@@ -25,7 +25,7 @@ func seedDeadLink(t *testing.T) {
 	if _, _, err := s.Link(memory.LinkInput{From: live.ID, To: dead.ID, Origin: memory.LinkOriginUser}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(dead.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(dead.ID, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 }

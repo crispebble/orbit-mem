@@ -167,7 +167,7 @@ func sessionBundle(s *memory.Store, products place.Map, scope, host, session str
 func sessionStart(s *memory.Store, products place.Map, scope string) injection {
 	var inj injection
 	var b strings.Builder
-	confirmed, err := s.List(memory.StateConfirmed)
+	confirmed, err := s.List(memory.StateCurrent)
 	if err != nil {
 		return inj.done(&b)
 	}
@@ -297,7 +297,7 @@ func revertLine(s *memory.Store) string {
 
 // candidatesAt is internal/inject/inject.go:370-401 at 87ab0fb (CandidatesAt, full form).
 func candidatesAt(s *memory.Store, pl place.Place, bundle []string) (map[string]memory.Memory, map[string]string, error) {
-	active, err := s.List(memory.StateCandidate, memory.StateConfirmed)
+	active, err := s.List(memory.StateCurrent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -319,7 +319,7 @@ func candidatesAt(s *memory.Store, pl place.Place, bundle []string) (map[string]
 			out[m.ID] = "journal"
 		case why != "":
 			out[m.ID] = why
-		case m.Kind == memory.KindRule && m.State == memory.StateConfirmed && !domain && inBundle[m.ID],
+		case m.Kind == memory.KindRule && m.State == memory.StateCurrent && !domain && inBundle[m.ID],
 			m.Pinned && inBundle[m.ID]:
 			out[m.ID] = "session_rule"
 		default:
@@ -391,7 +391,7 @@ func sessionNews(s *memory.Store, inj *injection, host, session string, bundleID
 			continue
 		}
 		old, err := s.Get(id)
-		if err != nil || old.State != memory.StateStale || old.SupersededBy == "" || old.UpdatedAt <= at {
+		if err != nil || old.State != memory.StateSuperseded || old.SupersededBy == "" || old.UpdatedAt <= at {
 			continue
 		}
 		cur, live := liveSuccessor(s, old)
@@ -409,7 +409,7 @@ func sessionNews(s *memory.Store, inj *injection, host, session string, bundleID
 	var fresh []memory.Memory
 	for id := range since {
 		m, live := byID[id]
-		if !live || m.State != memory.StateConfirmed || told[id] || named[id] || memory.DomainOf(m) != "" {
+		if !live || m.State != memory.StateCurrent || told[id] || named[id] || memory.DomainOf(m) != "" {
 			continue
 		}
 		fresh = append(fresh, m)
@@ -452,7 +452,7 @@ func liveSuccessor(s *memory.Store, old memory.Memory) (memory.Memory, bool) {
 		if err != nil {
 			return memory.Memory{}, false
 		}
-		if m.State == memory.StateCandidate || m.State == memory.StateConfirmed {
+		if m.State == memory.StateCurrent {
 			return m, true
 		}
 		next = m.SupersededBy
@@ -488,7 +488,7 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
 		// 후보(AI가 배운 것)는 회상에 쓰되 확정보다 뒤에 둔다(A2 확정 규칙).
-		if ca, cc := byID[a.Doc.ID].State == memory.StateConfirmed, byID[c.Doc.ID].State == memory.StateConfirmed; ca != cc {
+		if ca, cc := byID[a.Doc.ID].State == memory.StateCurrent, byID[c.Doc.ID].State == memory.StateCurrent; ca != cc {
 			return ca
 		}
 		if a.Score != c.Score {
@@ -522,16 +522,13 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 			continue
 		}
 		state := "확정"
-		if m.State == memory.StateCandidate {
-			state = "후보"
-		}
 		if freshness(m, now) == freshReviewDue {
 			state += " · 재검토일 지남"
 		}
 		line := fmt.Sprintf("- %s (%s · %s %s)\n", m.Title, m.ID, kindName(m.Kind), state)
 		body := ""
 		clip := recallBodyRunes
-		if m.Kind == memory.KindRule && m.State == memory.StateConfirmed {
+		if m.Kind == memory.KindRule && m.State == memory.StateCurrent {
 			clip = ruleBodyRunes
 		}
 		if text := strings.Join(strings.Fields(m.Body), " "); text != "" {
@@ -638,7 +635,7 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 		if a.exact != c.exact {
 			return a.exact
 		}
-		if ca, cc := a.m.State == memory.StateConfirmed, c.m.State == memory.StateConfirmed; ca != cc {
+		if ca, cc := a.m.State == memory.StateCurrent, c.m.State == memory.StateCurrent; ca != cc {
 			return ca
 		}
 		if la, lc := pl.Local(a.m.Scope, a.m.Project, nil), pl.Local(c.m.Scope, c.m.Project, nil); la != lc {
@@ -655,9 +652,6 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 		}
 		m := h.m
 		state := "확정"
-		if m.State == memory.StateCandidate {
-			state = "후보"
-		}
 		line := fmt.Sprintf("- %s (%s · %s %s)\n", m.Title, m.ID, kindName(m.Kind), state)
 		if used+runes(line) > maxToolRunes {
 			break

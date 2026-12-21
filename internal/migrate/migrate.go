@@ -95,15 +95,10 @@ func mapRecord(r legacyRecord) (kind, state string, tags []string) {
 		kind = memory.KindFact
 		tags = append(tags, "옛:"+r.Kind)
 	}
-	switch {
-	case r.Lifecycle == "RETIRED":
-		state = memory.StateStale
-	case r.Kind == "ISSUE" || r.Kind == "NOTE" || r.Kind == "QUESTION":
-		state = memory.StateCandidate
-	case r.Kind == "CORRECTION" || r.Status == "VERIFIED":
-		state = memory.StateConfirmed
-	default:
-		state = memory.StateCandidate
+	// 옛 Knowledge의 은퇴는 치움, 나머지는 현재값이다(스키마 8에는 후보 단계가 없다).
+	state = memory.StateCurrent
+	if r.Lifecycle == "RETIRED" {
+		state = memory.StateRemoved
 	}
 	if len(tags) > 10 { // 옛 태그 10개 + 옛:KIND가 넘치면 옛:KIND를 남긴다
 		tags = append(tags[:9], tags[len(tags)-1])
@@ -274,7 +269,7 @@ func Run(s *memory.Store, o Options) (Report, error) {
 		rep.ByState[state]++
 		rep.ByKind[kind]++
 		rep.Sources += len(sources) + 1
-		if len(changed) > 0 && state != memory.StateStale {
+		if len(changed) > 0 && state != memory.StateRemoved {
 			rep.ToJudge++
 		}
 		if o.DryRun {
@@ -291,7 +286,7 @@ func Run(s *memory.Store, o Options) (Report, error) {
 		for _, ab := range absorbed {
 			_, _ = s.DB().Exec(`INSERT INTO absorbed(path,hash,at) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash`, ab[0], ab[1], time.Now().UnixMilli())
 		}
-		if state == memory.StateStale && r.RetireReason != "" {
+		if state == memory.StateRemoved && r.RetireReason != "" {
 			reason := "옛 Knowledge에서 은퇴: " + r.RetireReason
 			_, _ = s.Update(memory.UpdateInput{ID: m.ID, State: &state, Reason: reason, Action: "migrate"})
 		}

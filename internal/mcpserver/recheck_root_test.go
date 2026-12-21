@@ -265,7 +265,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 		w := e.paths(t, dir, false)["mcp"] // 기본 상태(자동 모드 끔)의 응답
 		out := w.save(verifiedArgs("배포는 release.sh", "배포 명령", ref, excerpt))
 		got := map[string]any{"state": out.Memory.State, "trust": out.Memory.Trust, "warnings": out.Warnings, "rewrites": out.Rewrites,
-			"conflicts": len(out.Conflicts), "oldConflict": slices.Contains(out.Conflicts, w.old.ID), "superseded": out.Superseded,
+			"conflicts": len(out.Conflicts), "oldConflict": slices.Contains(out.Conflicts, w.old.ID), "oldSuperseded": slices.Contains(out.Superseded, w.old.ID), "superseded": len(out.Superseded),
 			"similar": len(out.Similar), "resolve": out.Resolve, "choices": out.Choices, "near": out.Near != ""}
 		b, _ := json.Marshal(got)
 		return string(b)
@@ -284,7 +284,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 		{"점 파일", repo, filepath.Join(repo, ".env"), rootLine},
 		{"없는 파일", repo, filepath.Join(repo, "none"), rootLine},
 		{"상대경로", repo, "Makefile", rootLine},
-		{"서버가 읽어 확인한 근거(자동 모드 끔이라 사용자 말 사실과 어긋남으로 같다)", repo, good, rootLine},
+		{"서버가 읽어 확인한 근거(같은 자리라 사용자 말 사실을 대체하는 것이 같다)", repo, good, rootLine},
 		{"디렉터리", repo, filepath.Join(repo, "sub"), rootLine},
 		{"git 밖 점 폴더를 작업 폴더로", filepath.Join(e.home, ".aws"), aws, rootLine},
 		{"git 밖 폴더를 작업 폴더로", filepath.Join(e.home, "work"), plain, rootLine},
@@ -295,7 +295,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 		}
 	}
 	// 기준선이 비어 있지 않은 응답인지(견줄 것이 있는지) 본다.
-	if !strings.Contains(baseline, `"state":"confirmed"`) || !strings.Contains(baseline, `"oldConflict":true`) {
+	if !strings.Contains(baseline, `"state":"current"`) || !strings.Contains(baseline, `"oldSuperseded":true`) {
 		t.Errorf("기준선 %s", baseline)
 	}
 }

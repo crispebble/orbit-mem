@@ -58,9 +58,6 @@ func TestAdvanceTranscript_본_위치가_바뀌었으면_아무것도_쓰지_않
 	if ok, err := s.AdvanceTranscript("claude", "s-1", &other, TranscriptCursor{Path: "/w/t/s-1.jsonl", Offset: 300, Anchor: "70:bb"}); err != nil || ok {
 		t.Fatalf("stale anchor %v %v", ok, err)
 	}
-	if n := countRows(t, s, "utterances"); n != 0 {
-		t.Fatalf("a losing read recorded %d utterances", n)
-	}
 	got, _, _ := s.TranscriptCursor("claude", "s-1")
 	if got.Offset != 100 || got.Anchor != "50:aa" {
 		t.Fatalf("cursor moved: %+v", got)

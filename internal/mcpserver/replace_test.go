@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -55,75 +54,6 @@ func userFactAt(t *testing.T, s *memory.Store, title, topic string) memory.Memor
 func verifiedArgs(title, topic, ref, excerpt string) map[string]any {
 	return map[string]any{"kind": "fact", "title": title, "topic": topic, "appliesTo": replaceApplies,
 		"source": map[string]any{"kind": "verification", "ref": ref, "excerpt": excerpt}}
-}
-
-func TestSave_자동_모드를_켜면_서버가_파일을_읽어_확인한_검증_출처도_사용자_말_사실을_자동_대체하고_끄면_어긋남으로_알린다(t *testing.T) {
-	dir := realDir(t, t.TempDir()) // 작업 트리 최상위(재확인이 인정하는 루트)
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s, save := replaceServer(t, Options{Dir: dir, Top: dir})
-	file := filepath.Join(dir, "Makefile")
-	const marker = "다른줄표식-zq81"
-	if err := os.WriteFile(file, []byte("# "+marker+"\nbuild:\n\tgo build ./cmd/app\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// 자동 모드 끔: 파일에 없는 발췌·상대경로의 근거도, 서버가 읽어 확인한 근거도 사용자 말 사실을 대체하지 않고 어긋남으로
-	// 알린다. 새 사실은 확정으로 저장된다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
-	old := userFactAt(t, s, "빌드는 make all", "빌드 명령")
-	for _, args := range []map[string]any{
-		verifiedArgs("빌드는 go build ./...", "빌드 명령", file, "build: go build ./..."),
-		verifiedArgs("빌드는 go build ./cmd/app", "빌드 명령", "Makefile", "build: go build ./cmd/app"),
-		verifiedArgs("빌드 대상은 ./cmd/app 하나", "빌드 명령", file, "build:\n  go build ./cmd/app"), // 서버가 읽어 확인한다
-	} {
-		out := save(args)
-		if got, _ := s.Get(old.ID); !slices.Contains(out.Conflicts, old.ID) || slices.Contains(out.Superseded, old.ID) || got.State != memory.StateConfirmed ||
-			out.Memory.State != memory.StateConfirmed {
-			t.Fatalf("%v: %+v", args["source"], out.MemoryOut)
-		}
-	}
-	// 자동 모드 켬: 서버가 읽어 확인한 근거는 같은 범위·주제의 사용자 말 사실을 자동 대체하고 바로 확정된다.
-	s.Policy.AutoMode = true
-	out := save(verifiedArgs("빌드 대상은 ./cmd/app", "빌드 명령", file, "build:\n  go build ./cmd/app"))
-	if !slices.Contains(out.Superseded, old.ID) {
-		t.Fatalf("not replaced: %+v", out.MemoryOut)
-	}
-	if got, _ := s.Get(old.ID); got.State != memory.StateStale || got.SupersededBy != out.Memory.ID {
-		t.Fatalf("old %+v", got)
-	}
-	if out.Memory.State != memory.StateConfirmed {
-		t.Fatalf("new state %s", out.Memory.State)
-	}
-	var rechecked int
-	var excerpt string
-	if err := s.DB().QueryRow(`SELECT rechecked, excerpt FROM sources WHERE memory_id=?`, out.Memory.ID).Scan(&rechecked, &excerpt); err != nil ||
-		rechecked != 1 || excerpt != "build:\n  go build ./cmd/app" {
-		t.Fatalf("source rechecked %d excerpt %q %v", rechecked, excerpt, err)
-	}
-	// 읽은 파일의 다른 줄은 기억·출처·이력·사건·원장 어디에도 없다.
-	for _, q := range []string{`SELECT COUNT(*) FROM sources WHERE excerpt LIKE ? OR ref LIKE ?`, `SELECT COUNT(*) FROM memories WHERE body LIKE ? OR title LIKE ?`,
-		`SELECT COUNT(*) FROM memory_versions WHERE snapshot LIKE ? OR reason LIKE ?`, `SELECT COUNT(*) FROM events WHERE data LIKE ? OR kind LIKE ?`,
-		`SELECT COUNT(*) FROM ledger WHERE change LIKE ? OR basis LIKE ?`, `SELECT COUNT(*) FROM proposals WHERE body LIKE ? OR title LIKE ?`} {
-		var n int
-		if err := s.DB().QueryRow(q, "%"+marker+"%", "%"+marker+"%").Scan(&n); err != nil || n != 0 {
-			t.Fatalf("%s: %d %v", q, n, err)
-		}
-	}
-}
-
-func TestSave_설정을_다시_읽는_서버는_자동_모드_변경을_다음_저장부터_따른다(t *testing.T) {
-	var on atomic.Bool
-	s, save := replaceServer(t, Options{LoadPolicy: func() memory.Policy { return memory.Policy{AutoMode: on.Load()} }})
-	s.Policy.AutoMode = true // 서버가 뜰 때 읽은 값보다 다시 읽은 값이 앞선다
-	old := userFactAt(t, s, "시험은 make test", "시험 명령")
-	if out := save(verifiedArgs("시험은 go test ./...", "시험 명령", "go test ./...", "ok  github.com/me/app  0.3s")); !slices.Contains(out.Conflicts, old.ID) {
-		t.Fatalf("끔: %+v", out.MemoryOut)
-	}
-	on.Store(true)
-	out := save(verifiedArgs("시험은 go test -race ./...", "시험 명령", "go test -race ./...", "ok  github.com/me/app  1.2s"))
-	if !slices.Contains(out.Superseded, old.ID) || recheckedOf(t, s, out.Memory.ID) {
-		t.Fatalf("켬: %+v", out.MemoryOut)
-	}
 }
 
 // 재확인은 그 저장의 작업 트리 안 파일만 본다: 폴더 밖 절대경로, 폴더 안에서 밖을 가리키는 링크(파일·중간 디렉터리), ..로 나가는

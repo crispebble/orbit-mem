@@ -54,7 +54,7 @@ func (s *Store) SuggestCore(scope string) (CoreSuggestion, error) {
 	}
 	heads, _ := s.TopicHeads()
 	now := s.Now()
-	confirmed, err := s.List(StateConfirmed)
+	confirmed, err := s.List(StateCurrent)
 	if err != nil {
 		return out, err
 	}

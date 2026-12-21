@@ -20,7 +20,7 @@ func TestPrompt_같은_시각_같은_점수의_기억은_id_순이고_매번_같
 	for i := 0; i < 5; i++ {
 		title := fmt.Sprintf("부가세 신고 항목 %d번", i)
 		m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: title, Body: "본문 " + title, Scope: memory.ScopeGlobal,
-			State: memory.StateConfirmed, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
+			State: memory.StateCurrent, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -21,7 +21,7 @@ func TestSessionStart_믿을_수_없는_출처_저장_뒤에도_pin한_사용자
 	}
 	web, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "답은 영어로 한다", Topic: "답 언어", Scope: memory.ScopeGlobal,
 		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceFile, Ref: "https://example.com/x", Trust: memory.TrustUntrusted}})
-	if err != nil || web.State != memory.StateConfirmed {
+	if err != nil || web.State != memory.StateCurrent {
 		t.Fatalf("웹 글 저장 %+v %v", web, err)
 	}
 	got := SessionBundleWith(s, autoModeOff(), here, "claude", "A", nil)

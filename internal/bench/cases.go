@@ -104,7 +104,8 @@ type Case struct {
 	At string `json:"at,omitempty"`
 }
 
-// Change is the move of one memory to a state (memory.StateStale or memory.StateHidden) before a case.
+// Change is the move of one memory to a state (memory.StateSuperseded or memory.StateRemoved, or the names of
+// before schema 8, stale and hidden, read by memory.LegacyState) before a case.
 type Change struct {
 	Memory string `json:"memory"` // key (a set with memories) or id (a DB given)
 	State  string `json:"state"`
@@ -221,7 +222,8 @@ func Parse(b []byte) (*Set, error) {
 		if !slices.Contains(memory.Kinds, m.Kind) {
 			return nil, fmt.Errorf("memory %q: kind %q", m.Key, m.Kind)
 		}
-		if m.State != "" && !slices.Contains(memory.States, m.State) {
+		// 사례 파일은 스키마 8 전의 상태 이름(candidate·confirmed·stale·hidden)도 쓴다: 대응표로 읽는다.
+		if m.State != "" && !slices.Contains(memory.States, memory.LegacyState(m.State, false)) {
 			return nil, fmt.Errorf("memory %q: state %q", m.Key, m.State)
 		}
 		if m.Scope == ScopeHere && s.CWD == "" {
@@ -293,8 +295,9 @@ func (s *Set) checkCase(c Case, keys map[string]bool) error {
 		return errors.New("changes are for a start case only")
 	}
 	for _, ch := range c.Changes {
-		if ch.State != memory.StateStale && ch.State != memory.StateHidden {
-			return fmt.Errorf("change of %q to %q: the state is stale or hidden", ch.Memory, ch.State)
+		// 사례 파일은 스키마 8 전의 이름(stale·hidden)도 쓴다: 둘 다 치움(removed)으로 읽는다.
+		if st := memory.LegacyState(ch.State, false); st != memory.StateSuperseded && st != memory.StateRemoved {
+			return fmt.Errorf("change of %q to %q: the state is superseded or removed (stale or hidden)", ch.Memory, ch.State)
 		}
 		if len(s.Memories) > 0 && !keys[ch.Memory] {
 			return fmt.Errorf("no memory with key %q", ch.Memory)

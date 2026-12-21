@@ -96,7 +96,7 @@ func legacyWithChange(db string, set *bench.Set) (bench.Env, error) {
 		}
 		defer s.Close()
 		s.Now = func() time.Time { return now }
-		if _, err := s.SetState(id, state, "bench change"); err != nil {
+		if _, err := s.SetState(id, memory.LegacyState(state, false), "bench change"); err != nil {
 			return fmt.Errorf("legacy: change %s to %s: %w", id, state, err)
 		}
 		return nil

@@ -51,7 +51,7 @@ func TestSaveCheck_가까운_기억은_점수_순_최대_3개이고_같은_범�
 	}
 	other := saveDocIn(t, s, "project:onidot", "배포 공지는 하루 전에 팀 채널에 올린다", "")
 	stale := saveDoc(t, s, "배포 공지 하루 전 팀 채널", "", "")
-	if _, err := s.SetState(stale.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(stale.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	probe := checkIn("배포 공지는 하루 전에 팀 채널로 알린다", "", "")

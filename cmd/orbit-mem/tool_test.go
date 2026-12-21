@@ -19,7 +19,7 @@ func TestTool_MCP_없는_호스트가_기억_도구를_CLI로_부른다(t *testi
 	var saved struct {
 		Memory memory.Memory `json:"memory"`
 	}
-	if code != 0 || json.Unmarshal([]byte(out), &saved) != nil || saved.Memory.State != memory.StateConfirmed { // 새 저장은 늘 확정
+	if code != 0 || json.Unmarshal([]byte(out), &saved) != nil || saved.Memory.State != memory.StateCurrent { // 새 저장은 늘 확정
 		t.Fatalf("save: code %d out %q err %q", code, out, errOut)
 	}
 	out, _, code = run(t, `{"query":"codex stdin"}`, append([]string{"tool", "memory_find"}, args...)...)
@@ -36,7 +36,7 @@ func TestTool_MCP_없는_호스트가_기억_도구를_CLI로_부른다(t *testi
 		Memory memory.Memory `json:"memory"`
 	}
 	_ = json.Unmarshal([]byte(out), &q)
-	if q.Memory.State != memory.StateConfirmed {
+	if q.Memory.State != memory.StateCurrent {
 		t.Fatalf("quote: %s", out)
 	}
 	// AI도 사용자 말 기억을 사용자 말 없이 고친다(명세 · orbit-mem 2판 6절).

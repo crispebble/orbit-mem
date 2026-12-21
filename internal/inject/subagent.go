@@ -201,7 +201,7 @@ func oldVersions(s *memory.Store, th thresholds, pl place.Place, task string, li
 		}
 	}
 	count(live, false)
-	if old, err := th.hits(s, task, memory.StateStale); err == nil {
+	if old, err := th.hits(s, task, memory.StateSuperseded, memory.StateRemoved); err == nil {
 		count(old, true)
 	}
 	return n

@@ -204,7 +204,7 @@ func TestLegacy_새_기억_줄은_세션에_한_번만_나온다(t *testing.T) {
 	check(t, "start")(r.Start("s1", "/bench/app"))
 	// 세션이 시작한 뒤 다른 곳에서 확정된 기억(같은 DB에 다른 연결로 넣는다).
 	newID := saveLater(t, db, p.Set, memory.SaveInput{Kind: memory.KindRule, Scope: memory.ScopeGlobal, Title: "릴리스 노트는 사용자 말로 쓴다",
-		State: memory.StateConfirmed, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "릴리스 노트는 사용자 말로 쓴다"}})
+		State: memory.StateCurrent, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "릴리스 노트는 사용자 말로 쓴다"}})
 	first := check(t, "first")(r.Request("s1", "/bench/app", "아무 관련 없는 질문 하나"))
 	if !slices.Contains(first.IDs, newID) {
 		t.Fatalf("the new memory line is missing: %v\n%s", first.IDs, first.Text)

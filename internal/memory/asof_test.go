@@ -36,7 +36,7 @@ func historyFixture(t *testing.T) (path string, a, b Memory, at []int64) {
 		t.Fatal(err)
 	}
 	at = append(at, tick())
-	if _, err := s.SetState(a.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(a.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	return s.Path(), a, b, at
@@ -104,7 +104,7 @@ func TestRewind_사례_시각의_기억만_그_시각의_판으로_있다(t *tes
 	}
 	s := readAt(t, path)
 	got, err := s.Get(a.ID)
-	if err != nil || got.Title != "배포 창 규칙 고친 판" || got.State == StateStale || got.Version != 2 {
+	if err != nil || got.Title != "배포 창 규칙 고친 판" || got.State == StateSuperseded || got.Version != 2 {
 		t.Fatalf("a at t2: %+v %v", got, err)
 	}
 	if _, err := s.Get(b.ID); err == nil {
@@ -322,13 +322,13 @@ func TestHistory_StateAt은_그_시각의_버전과_상태를_돌려준다(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, ok := h.StateAt(a.ID, at[0]); !ok || m.Title != "배포 창 규칙 첫 판" || m.State == StateStale || m.Version != 1 {
+	if m, ok := h.StateAt(a.ID, at[0]); !ok || m.Title != "배포 창 규칙 첫 판" || m.State == StateSuperseded || m.Version != 1 {
 		t.Fatalf("a at t1: %+v %v", m, ok)
 	}
-	if m, ok := h.StateAt(a.ID, at[2]); !ok || m.Title != "배포 창 규칙 고친 판" || m.State == StateStale || m.Topic != "배포 창" {
+	if m, ok := h.StateAt(a.ID, at[2]); !ok || m.Title != "배포 창 규칙 고친 판" || m.State == StateSuperseded || m.Topic != "배포 창" {
 		t.Fatalf("a at t3: %+v %v", m, ok)
 	}
-	if m, ok := h.StateAt(a.ID, at[3]); !ok || m.State != StateStale || m.StaleReason != "낡음" || m.ID != a.ID {
+	if m, ok := h.StateAt(a.ID, at[3]); !ok || m.State != StateSuperseded || m.StaleReason != "낡음" || m.ID != a.ID {
 		t.Fatalf("a at t4: %+v %v", m, ok)
 	}
 	if _, ok := h.StateAt(b.ID, at[1]); ok {

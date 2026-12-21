@@ -29,7 +29,9 @@ func conflictPair(t *testing.T, s *memory.Store, tools ...string) (old, nw memor
 		t.Fatal(err)
 	}
 	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: conflictNewTitle, Body: "오전 배포 창으로 바뀌었다", Topic: "배포 일정", Scope: here,
-		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, State: memory.StateCandidate})
+		// 새 쪽은 믿을 수 없는 출처(웹 글)다: 주제 자리를 차지하지 않아 옛 사용자 말을 대체하지 못하고 어긋남으로 남는다. 믿을 수
+		// 있는 새 저장은 같은 자리의 옛 값을 대체한다(최신이 이긴다, memory/seat.go).
+		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s", Trust: memory.TrustUntrusted}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,43 +203,6 @@ func TestSessionStart_넘어간_어긋남_개수_줄은_0건이면_없다(t *tes
 	// 자동 모드가 꺼져 있으면 어긋남은 작업에 걸릴 때 묻는다: 개수 줄은 없다.
 	if text := SessionBundleWith(s, autoModeOff(), here, "claude", "C", nil).Text; strings.Contains(text, countMark) {
 		t.Fatalf("끔인데 줄이 있습니다:\n%s", text)
-	}
-}
-
-// 자동 대체를 되돌린 뒤: 옛 기억은 확정, 새 기억은 후보로 같은 주제에 남는다. 현재 값은 주제의 머리 하나(확정이 앞선다)라 회상에는
-// 옛 기억만 실린다. 되돌린 옛 기억에 제목만 바꿔 다시 오는 새 기억은 어긋남으로 남아 옛 기억 줄 옆에 보인다.
-func TestRecallLine_자동_대체를_되돌린_뒤에도_현재_값은_하나이고_제목만_바꾼_새_기억은_어긋남으로_보인다(t *testing.T) {
-	s := store(t)
-	old, nw := verifiedReplace(t, s, "빌드 명령")
-	var autoLine string
-	entries, err := s.Ledger(memory.LedgerFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if e.ProposalKind == memory.ProposalSupersede {
-			autoLine = e.ID
-		}
-	}
-	if _, err := s.RevertChange(autoLine, memory.Who{}, "되돌림"); err != nil {
-		t.Fatal(err)
-	}
-	cfg := autoModeOff()
-	got := PromptInjectionFor(s, cfg, here, "make all 빌드 명령을 알려 줘", "claude", "A", Options{})
-	if lineOf(got.Text, old.ID) == "" || lineOf(got.Text, nw.ID) != "" || strings.Contains(got.Text, sideMark) {
-		t.Fatalf("되돌린 뒤에는 옛 기억만, 표시 없이 실려야 합니다:\n%s", got.Text)
-	}
-	renamed, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 go build를 쓴다 빌드 명령", Topic: "빌드 명령", Scope: here,
-		Who:    memory.Who{Actor: memory.ActorAI},
-		Source: memory.Source{Kind: memory.SourceVerification, Ref: "/repo/Makefile", Excerpt: "build: go build ./...", Rechecked: true},
-		State:  memory.StateCandidate}) // 후보로 둔다: 후보가 남은 DB의 어긋남 줄을 본다(새 저장은 늘 확정)
-	// 되돌린 옛 기억은 대체하지 않고 어긋남으로 두고, 후보로 내려 앉은 앞의 새 기억은 이 저장이 대체한다.
-	if err != nil || len(rep.Conflicts) != 1 || rep.Conflicts[0] != old.ID || len(rep.Superseded) != 1 || rep.Superseded[0] != nw.ID {
-		t.Fatalf("제목만 바꾼 새 기억은 옛 기억과 어긋남이어야 합니다: %v %+v", err, rep)
-	}
-	got = PromptInjectionFor(s, cfg, here, "make all 빌드 명령을 알려 줘", "claude", "B", Options{})
-	if line := lineOf(got.Text, old.ID); !strings.Contains(line, sideMark+": 「"+renamed.Title+"」("+renamed.ID+")") {
-		t.Fatalf("어긋남이 붙지 않았습니다:\n%s", got.Text)
 	}
 }
 

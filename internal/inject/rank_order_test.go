@@ -97,7 +97,7 @@ func TestRank_꺼짐은_재검토_지남이_없으면_확정_점수_맞은_비�
 	want := slices.Clone(hits)
 	sort.SliceStable(want, func(i, j int) bool {
 		a, c := want[i], want[j]
-		if ca, cc := a.Memory.State == memory.StateConfirmed, c.Memory.State == memory.StateConfirmed; ca != cc {
+		if ca, cc := a.Memory.State == memory.StateCurrent, c.Memory.State == memory.StateCurrent; ca != cc {
 			return ca
 		}
 		if round(a.Score) != round(c.Score) {

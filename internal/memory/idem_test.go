@@ -117,10 +117,10 @@ func TestIdem_키와_해시가_비면_입력_오류다(t *testing.T) {
 
 func TestIdem_실패한_저장은_기록하지_않아_같은_키로_다시_할_수_있다(t *testing.T) {
 	s, _ := newTestStore(t)
-	in := idemSave("핵심에 못 오르는 후보", "k1", "h1")
-	in.State, in.Pin = StateCandidate, true // 후보는 핵심에 오르지 못한다: 저장 전체가 거절된다
+	in := idemSave("핵심에 못 오르는 웹 글", "k1", "h1")
+	in.Source.Trust, in.Pin = TrustUntrusted, true // 믿을 수 없는 출처는 핵심에 오르지 못한다: 저장 전체가 거절된다
 	if _, err := s.Save(in); err == nil {
-		t.Fatal("pin of a candidate saved")
+		t.Fatal("pin of an untrusted memory saved")
 	}
 	if _, ok := saveRequestOf(t, s, "k1"); ok {
 		t.Fatal("failed save recorded")
@@ -206,7 +206,7 @@ func TestIdem_Replaces는_옛_판을_같은_트랜잭션에서_낡게_하고_한
 	if err != nil || len(rep.Superseded) != 1 || rep.Superseded[0] != old.ID {
 		t.Fatalf("supersede %+v %+v %v", m, rep, err)
 	}
-	if o := mustGet(t, s, old.ID); o.State != StateStale || o.SupersededBy != m.ID {
+	if o := mustGet(t, s, old.ID); o.State != StateSuperseded || o.SupersededBy != m.ID {
 		t.Fatalf("old %+v", o)
 	}
 	if r, ok := saveRequestOf(t, s, "k1"); !ok || r.MemoryID != m.ID || r.Action != ApplySupersede {
@@ -238,7 +238,7 @@ func TestIdem_Replaces는_사용자_말도_대체하고_믿을_수_없는_출처
 	if _, err := s.Save(web); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("untrusted over agent err %v", err)
 	}
-	if n, _ := s.Count(); n != 1 || mustGet(t, s, agent.ID).State != StateConfirmed {
+	if n, _ := s.Count(); n != 1 || mustGet(t, s, agent.ID).State != StateCurrent {
 		t.Fatalf("refused untrusted supersede wrote: count %d", n)
 	}
 	if _, ok := saveRequestOf(t, s, "k2"); ok {
@@ -251,7 +251,7 @@ func TestIdem_Replaces는_사용자_말도_대체하고_믿을_수_없는_출처
 	if err != nil {
 		t.Fatalf("AI over the user's words err %v", err)
 	}
-	if o := mustGet(t, s, q.ID); o.State != StateStale || o.SupersededBy != m.ID {
+	if o := mustGet(t, s, q.ID); o.State != StateSuperseded || o.SupersededBy != m.ID {
 		t.Fatalf("old %+v", o)
 	}
 	if r, ok := saveRequestOf(t, s, "k1"); !ok || r.MemoryID != m.ID {

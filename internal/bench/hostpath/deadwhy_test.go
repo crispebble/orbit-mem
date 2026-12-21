@@ -17,7 +17,7 @@ func TestDeadWhy_기준값_정의대로_낡음_숨김_만료_지움만_Dead이�
 		want string
 	}{
 		{memory.WhyStale, bench.DeadStale},
-		{memory.WhyRejected, bench.DeadHidden},
+		{memory.WhyRemoved, bench.DeadHidden},
 		{memory.WhyExpired, bench.DeadExpired},
 		{memory.WhyGone, bench.DeadGone},
 		{memory.WhyOlder, ""},

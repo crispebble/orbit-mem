@@ -1,7 +1,8 @@
 package memory
 
 // 주제별 현재값과 저장 때 대체(설계 · orbit-mem 2판 4.2·4.3), 도구 트리거(6절), 세션 표시(정정·새 기억·도구 회상을
-// 한 세션에 한 번만 알리는 기록). 대체는 상태를 새로 만들지 않고 1판의 stale + superseded_by를 쓴다.
+// 한 세션에 한 번만 알리는 기록). 대체된 기억은 superseded + superseded_by다. 같은 자리(범위·종류 무리·주제)의 대체는
+// 저장 끝의 주제 자리 맞추기(seat.go)가 마저 한다.
 
 import (
 	"database/sql"
@@ -29,7 +30,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 		targets = append(targets, in.Replaces)
 	}
 	if topic && m.Topic != "" && m.Retention != RetentionVolatile {
-		rows, err := tx.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND state IN ('candidate','confirmed') AND id<>?`, m.Scope, m.Topic, m.ID)
+		rows, err := tx.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND state='current' AND id<>?`, m.Scope, m.Topic, m.ID)
 		if err != nil {
 			return rep, err
 		}
@@ -65,7 +66,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 		if err != nil {
 			return rep, err
 		}
-		if old.State != StateCandidate && old.State != StateConfirmed {
+		if old.State != StateCurrent {
 			continue // 이미 낡았거나 거절된 판
 		}
 		oldGround, err := oldGroundOf(tx, old)
@@ -111,7 +112,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, topic bool, now 
 			reason = "검증된 사실로 자동 대체(자동 모드): " + m.Title
 		}
 		before := old
-		old.State, old.SupersededBy, old.StaleReason = StateStale, m.ID, reason
+		old.State, old.SupersededBy, old.StaleReason = StateSuperseded, m.ID, reason
 		old.Version++
 		old.UpdatedAt = now
 		if err := writeTx(tx, old, "supersede", reason, now); err != nil {
@@ -191,7 +192,7 @@ func toolsJSON(tools []string) string {
 // Triggered lists the live (candidate or confirmed) memories that have tool triggers.
 // The PreToolUse hook runs before every tool call, so it reads only these.
 func (s *Store) Triggered() ([]Memory, error) {
-	const live = `tools NOT IN ('','[]') AND state IN ('candidate','confirmed')`
+	const live = `tools NOT IN ('','[]') AND state='current'`
 	rows, err := s.db.Query(`SELECT ` + memoryCols + ` FROM memories WHERE ` + live + ` ORDER BY updated_at DESC, id`)
 	if err != nil {
 		return nil, err
@@ -277,12 +278,14 @@ func (s *Store) SessionBundleAt(host, session string) int64 {
 	return at
 }
 
-// ConfirmedSince maps the memories that became confirmed after at (Unix ms) to when. A
-// memory already confirmed by then is not one, however often it was saved again or edited.
+// ConfirmedSince maps the memories that became current after at (Unix ms) to when: the first version after at
+// whose snapshot reads as current (snapshotCurrentSQL, the mapping of legacyState for old snapshots), with no
+// such version at or before at. A memory already current by then is not one, however often it was saved again
+// or edited.
 func (s *Store) ConfirmedSince(at int64) (map[string]int64, error) {
-	rows, err := s.db.Query(`SELECT memory_id, MIN(at) FROM memory_versions v WHERE at>? AND json_extract(snapshot,'$.state')=?
-		AND NOT EXISTS (SELECT 1 FROM memory_versions p WHERE p.memory_id=v.memory_id AND p.at<=? AND json_extract(p.snapshot,'$.state')=?)
-		GROUP BY memory_id`, at, StateConfirmed, at, StateConfirmed)
+	rows, err := s.db.Query(`SELECT memory_id, MIN(at) FROM memory_versions v WHERE at>? AND `+snapshotCurrentSQL("v")+`
+		AND NOT EXISTS (SELECT 1 FROM memory_versions p WHERE p.memory_id=v.memory_id AND p.at<=? AND `+snapshotCurrentSQL("p")+`)
+		GROUP BY memory_id`, at, at)
 	if err != nil {
 		return nil, err
 	}
@@ -420,8 +423,8 @@ func replaceRowOf(kind string, nw NewGround, old OldGround, sameSlot bool) int {
 }
 
 // decideReplace is the outcome of the table for a pair. sameSlot says the old memory has the new one's scope and
-// same, non-empty topic. revertedOld is true when the person undid an automatic replacement of the old memory
-// before, by any new memory (supersede_reverts): it is a conflict unless the new ground is the user's words —
+// same, non-empty topic. revertedOld is true when the person kept the old memory over a newer one before
+// (revertedOldTx): it is a conflict unless the new ground is the user's words —
 // saving the same ground again under another title must not replace it again. A pair the table does not cover
 // is a conflict. The trust levels are also checked by mayOverride in supersedeTx, and the more careful answer
 // wins there.
@@ -489,15 +492,13 @@ func oldGroundOf(q querier, old Memory) (OldGround, error) {
 }
 
 // revertedOldTx says whether the person chose memory old over a newer one before, so that only the user's words
-// replace it: the person undid an automatic replacement of it, by whatever new memory (undoing that undo,
-// ledger.go, takes the pair out again), or closed a conflict mark against it as dismissed (ResolveFlag) or with
+// replace it: the person closed a conflict mark against it as dismissed (ResolveFlag) or with
 // their words on the old side (settleConflictsAfterQuote: keep_old in the same place, user_words elsewhere): the
 // user kept it.
 func revertedOldTx(q querier, old string) (bool, error) {
 	var n int
-	err := q.QueryRow(`SELECT (SELECT COUNT(*) FROM supersede_reverts WHERE old_id=?)
-		+ (SELECT COUNT(*) FROM audit_flags WHERE kind=? AND other_id=? AND resolved_at>0 AND resolution IN ('dismissed','user_words',?))`,
-		old, FlagConflict, old, resolutionKeepOld).Scan(&n)
+	err := q.QueryRow(`SELECT COUNT(*) FROM audit_flags WHERE kind=? AND other_id=? AND resolved_at>0 AND resolution IN ('dismissed','user_words',?)`,
+		FlagConflict, old, resolutionKeepOld).Scan(&n)
 	return n > 0, err
 }
 

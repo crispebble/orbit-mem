@@ -135,15 +135,13 @@ func (s *Store) notAgain(pi ProposalInput) error {
 func (s *Store) autoReady(in AutoInput, pi ProposalInput) error {
 	switch in.Kind {
 	case ProposalConfirm:
+		// 스키마 8에는 후보가 없다(명세 · orbit-mem 2판 13절): 확정할 기억이 없으니 늘 건너뛴다.
 		for _, id := range pi.MemoryIDs {
-			m, err := getTx(s.db, id)
-			if err != nil {
+			if _, err := getTx(s.db, id); err != nil {
 				return err
 			}
-			if m.State != StateCandidate {
-				return fmt.Errorf("%w: %s", ErrAutoSkip, id)
-			}
 		}
+		return fmt.Errorf("%w: %v", ErrAutoSkip, pi.MemoryIDs)
 	case ProposalStale, ProposalSupersede, ProposalEdit, ProposalReclassify:
 		ids := pi.MemoryIDs
 		if in.Kind == ProposalSupersede {
@@ -154,7 +152,7 @@ func (s *Store) autoReady(in AutoInput, pi ProposalInput) error {
 			if err != nil {
 				return err
 			}
-			if m.State != StateCandidate && m.State != StateConfirmed {
+			if m.State != StateCurrent {
 				return fmt.Errorf("%w: %s", ErrAutoSkip, id)
 			}
 		}

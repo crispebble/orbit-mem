@@ -133,11 +133,9 @@ func importMemory(s *memory.Store, set *Set, m MemorySpec, id string, now time.T
 	if m.Quote {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: m.Title}
 	}
+	state = memory.LegacyState(state, false) // 사례 파일은 스키마 8 전의 상태 이름도 쓴다
 	if state == "" {
-		state = memory.StateCandidate
-		if m.Quote {
-			state = memory.StateConfirmed
-		}
+		state = memory.StateCurrent
 	}
 	retention, ok := memory.NormalizeRetention(m.Retention)
 	if !ok {

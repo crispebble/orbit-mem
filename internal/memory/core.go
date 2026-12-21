@@ -58,7 +58,7 @@ func CoreUsed(core []Memory) int {
 func (s *Store) Core(scope string) ([]Memory, error) { return coreTx(s.db, scope) }
 
 func coreTx(q querier, scope string) ([]Memory, error) {
-	rows, err := q.Query(`SELECT `+memoryCols+` FROM memories WHERE scope=? AND pinned=1 AND state='confirmed' ORDER BY updated_at DESC, id`, scope)
+	rows, err := q.Query(`SELECT `+memoryCols+` FROM memories WHERE scope=? AND pinned=1 AND state='current' ORDER BY updated_at DESC, id`, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func coreTx(q querier, scope string) ([]Memory, error) {
 		return nil, err
 	}
 	rows.Close()
-	return out, fillTrust(q, out, `memory_id IN (SELECT id FROM memories WHERE scope=? AND pinned=1 AND state='confirmed')`, scope)
+	return out, fillTrust(q, out, `memory_id IN (SELECT id FROM memories WHERE scope=? AND pinned=1 AND state='current')`, scope)
 }
 
 // ErrCoreFull is a pin past the limit of its core layer.
@@ -116,7 +116,7 @@ func pinnable(m Memory) error {
 	if CoreLimit(m.Scope) == 0 {
 		return i18n.Errorf("memory.err.pin_layer", ErrInvalid, place.AppliesTo(m.Scope))
 	}
-	if m.State != StateConfirmed {
+	if m.State != StateCurrent {
 		return i18n.Errorf("memory.err.pin_state", ErrInvalid, m.State)
 	}
 	if Untrusted(m.Trust) { // 출처가 믿을 수 없는 것뿐인 기억은 핵심에 오르지 않는다(D7)

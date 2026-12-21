@@ -51,6 +51,9 @@ type LedgerBefore struct {
 	// Forgotten are the memories Forget removed that this change held (a snapshot, a created memory or a
 	// reference in a snapshot). The change cannot be undone any more (revertableErr).
 	Forgotten []string `json:"forgotten,omitempty"`
+	// SourceIDs are the sources this change attached (sources.id): undoing it takes them off again, so a change
+	// of where a memory comes from is undone with its text (계획 P-1).
+	SourceIDs []string `json:"sourceIds,omitempty"`
 }
 
 // ErrMemoryChanged means a memory changed again after the change being undone.
@@ -93,7 +96,29 @@ type LedgerEntry struct {
 	LessonID     string       `json:"lessonId,omitempty"`
 	RevertOf     string       `json:"revertOf,omitempty"`
 	RevertedBy   string       `json:"revertedBy,omitempty"`
+	// Actor, Channel, Session, Host and Connection say who made the change, by which way (ChannelConversation and
+	// the others), in which session of which host, over which connection (ConnectionLocal in this version). The
+	// lines of before schema 8 have empty values but the connection, which the migration set to local.
+	Actor      string `json:"actor,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Connection string `json:"connection,omitempty"`
+	// Notes are facts about the change that are not memories, such as notes.pin_dropped (a JSON object).
+	Notes map[string]any `json:"notes,omitempty"`
 }
+
+// Channels of a change: the way it came (계획 P-8). The write policy decides by them, and the ledger keeps them.
+const (
+	ChannelConversation = "conversation" // 대화 중 AI(주 대화·서브에이전트)
+	ChannelLearnReport  = "learn_report" // 정리 에이전트의 보고
+	ChannelDaily        = "daily"        // 하루 정리(모델 없음): 휘발 만료, 범위 옮기기, 스키마 이전의 조정
+	ChannelCLI          = "cli"          // 사람의 명령
+)
+
+// ConnectionLocal is the connection of a change made by this computer's own orbit-mem (the only one in this
+// version; the next one adds device tokens and connectors).
+const ConnectionLocal = "local"
 
 // FileTarget says whether a file is part of the harness (the plugin's skills
 // and roles) or an instruction file.
@@ -106,22 +131,105 @@ func FileTarget(path string) string {
 	return TargetInstruction
 }
 
-const ledgerCols = `id,at,day,proposal_id,proposal_kind,target_kind,targets,observe,change,basis,before,verdict,evidence,observation,judged_at,lesson_id,revert_of,reverted_by`
+// ledgerCols are the ledger columns this version reads and writes, in the order scanLedger reads them.
+// proposal_id is NULL on a change that no proposal made (schema 8, recordChangeTx).
+const ledgerCols = `id,at,day,proposal_id,proposal_kind,target_kind,targets,observe,change,basis,before,verdict,evidence,observation,judged_at,lesson_id,revert_of,reverted_by,actor,channel,session,host,connection,notes`
 
-func scanLedger(row interface{ Scan(...any) error }) (LedgerEntry, error) {
-	var e LedgerEntry
-	var targets, observe, before, obs string
-	var evidence int
-	if err := row.Scan(&e.ID, &e.At, &e.Day, &e.ProposalID, &e.ProposalKind, &e.TargetKind, &targets, &observe, &e.Change, &e.Basis,
-		&before, &e.Verdict, &evidence, &obs, &e.JudgedAt, &e.LessonID, &e.RevertOf, &e.RevertedBy); err != nil {
-		return e, err
+func scanLedger(row interface{ Scan(...any) error }) (LedgerEntry, error) { return scanLedgerWith(row) }
+
+// insertLedgerTx writes ledger line e as it is (its before as JSON, its notes as a JSON object or "").
+func insertLedgerTx(q dbtx, e LedgerEntry) error {
+	targets, _ := json.Marshal(nonNil(e.Targets))
+	observe, _ := json.Marshal(nonNil(e.Observe))
+	bb, _ := json.Marshal(e.Before)
+	obs, _ := json.Marshal(e.Observation)
+	notes := ""
+	if len(e.Notes) > 0 {
+		b, err := json.Marshal(e.Notes)
+		if err != nil {
+			return err
+		}
+		notes = string(b)
 	}
-	e.Evidence = evidence == 1
-	_ = json.Unmarshal([]byte(targets), &e.Targets)
-	_ = json.Unmarshal([]byte(observe), &e.Observe)
-	_ = json.Unmarshal([]byte(before), &e.Before)
-	_ = json.Unmarshal([]byte(obs), &e.Observation)
-	return e, nil
+	var proposal any
+	if e.ProposalID != "" {
+		proposal = e.ProposalID
+	}
+	if e.Connection == "" {
+		e.Connection = ConnectionLocal
+	}
+	evidence := 0
+	if e.Evidence {
+		evidence = 1
+	}
+	_, err := q.Exec(`INSERT INTO ledger(`+ledgerCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ID, e.At, e.Day, proposal, e.ProposalKind, e.TargetKind, string(targets), string(observe), e.Change, e.Basis,
+		string(bb), e.Verdict, evidence, string(obs), e.JudgedAt, e.LessonID, e.RevertOf, e.RevertedBy,
+		e.Actor, e.Channel, e.Session, e.Host, e.Connection, notes)
+	return err
+}
+
+// Change is one change of memories as recordChangeTx keeps it in the ledger (명세 · orbit-mem 2판 10절
+// 「되돌리기」): what kind of change it is (Kind, kept in proposal_kind), who made it and how, the memories it
+// touched and what they were before. A change is written in the transaction of the change itself, so the two
+// land together or not at all.
+type Change struct {
+	Kind       string // 변경 종류(예: ChangeMigrateSeat). 원장의 proposal_kind 칸에 남는다
+	Actor      string // ActorUser·ActorAI·ActorAutomation
+	Channel    string // ChannelConversation 등
+	Session    string
+	Host       string
+	Connection string // 비우면 ConnectionLocal
+	// Targets are the memories the change touched. The version each has after the change goes into
+	// Before.After, so an undo sees whether one changed again since.
+	Targets []string
+	Before  LedgerBefore
+	Summary string // 무엇이 바뀌었나(원장의 change 칸)
+	Basis   string // 까닭(원장의 basis 칸)
+	Notes   map[string]any
+	// RevertOf is the change this one undoes; its line gets reverted_by.
+	RevertOf string
+}
+
+// ChangeMigrateSeat is the kind of change the schema 8 migration keeps for each current value it superseded
+// because a newer memory held the same place (schema8.go).
+const ChangeMigrateSeat = "migrate_seat"
+
+// ChangeImportSeat is the kind of change Import keeps when the memory it adds and a memory already there were
+// both current in one place and the older one was superseded (transfer.go).
+const ChangeImportSeat = "import_seat"
+
+// recordChangeTx writes change c as one ledger line in tx and returns its id. The line has no proposal
+// (proposal_id NULL) and no verdict (""): it is not judged. Before.After is filled with the version each target
+// has in tx now. It fails, and so the caller's transaction with it, when a target cannot be read.
+func (s *Store) recordChangeTx(tx dbtx, c Change) (string, error) {
+	return insertChangeTx(tx, c, s.nowMs())
+}
+
+// insertChangeTx is recordChangeTx at time now (ms), for the schema 8 migration, which has no Store.
+func insertChangeTx(tx dbtx, c Change, now int64) (string, error) {
+	e := LedgerEntry{ID: NewID("l-"), At: now, ProposalKind: c.Kind, TargetKind: TargetMemory, Targets: uniq(c.Targets),
+		Change: c.Summary, Basis: c.Basis, Before: c.Before, RevertOf: c.RevertOf,
+		Actor: c.Actor, Channel: c.Channel, Session: c.Session, Host: c.Host, Connection: c.Connection, Notes: c.Notes}
+	e.Day = Day(time.UnixMilli(e.At))
+	e.Observe = e.Targets
+	e.Before.After = map[string]int{}
+	for _, id := range e.Targets {
+		m, err := getTx(tx, id)
+		if err != nil {
+			return "", err
+		}
+		e.Before.After[id] = m.Version
+	}
+	if err := insertLedgerTx(tx, e); err != nil {
+		return "", err
+	}
+	if e.RevertOf != "" {
+		if _, err := tx.Exec(`UPDATE ledger SET reverted_by=? WHERE id=?`, e.ID, e.RevertOf); err != nil {
+			return "", err
+		}
+	}
+	return e.ID, nil
 }
 
 // LedgerEntry reads one line of the ledger.
@@ -376,13 +484,8 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 		e.RevertOf = p.Payload.LedgerID
 	}
 	e.Before = before
-	targets, _ := json.Marshal(nonNil(e.Targets))
-	observe, _ := json.Marshal(nonNil(e.Observe))
-	bb, _ := json.Marshal(e.Before)
-	obs, _ := json.Marshal(e.Observation)
-	if _, err := q.Exec(`INSERT INTO ledger(`+ledgerCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, e.At, e.Day, e.ProposalID, e.ProposalKind, e.TargetKind, string(targets), string(observe), e.Change, e.Basis,
-		string(bb), e.Verdict, 0, string(obs), 0, "", e.RevertOf, ""); err != nil {
+	e.Actor = p.Payload.Actor
+	if err := insertLedgerTx(q, e); err != nil {
 		return "", err
 	}
 	if e.RevertOf != "" {
@@ -477,22 +580,16 @@ func (s *Store) revert(p Proposal, res *DecideResult) error {
 		if err != nil {
 			return err
 		}
-		m.State, m.StaleReason = StateStale, "되돌림 "+p.ID
+		m.State, m.StaleReason = StateRemoved, "되돌림 "+p.ID
 		m.Version++
 		m.UpdatedAt = now
-		if err := writeTx(tx, m, StateStale, "되돌림 "+p.ID, now); err != nil {
+		if err := writeTx(tx, m, "remove", "되돌림 "+p.ID, now); err != nil {
 			return err
 		}
 		res.Changed = append(res.Changed, id)
 	}
 	if err := undoAutoReplaceTx(tx, e, p.ID, now, res); err != nil {
 		return err
-	}
-	// 자동 대체의 되돌림을 다시 되돌리면 옛 기억은 위에서 다시 대체된 채가 되고, 그 되돌림이 남긴 쌍은 뺀다.
-	if e.RevertOf != "" {
-		if _, err := tx.Exec(`DELETE FROM supersede_reverts WHERE ledger_id=?`, e.RevertOf); err != nil {
-			return err
-		}
 	}
 	// 파일은 기억을 모두 확인한 뒤, 기억을 확정하기 전에 쓴다. 쓰고 나서 기억 쪽이
 	// 실패하면 다음 승인이 「이미 옛 내용」으로 보고 기억만 마저 되돌린다.
@@ -551,10 +648,10 @@ func (s *Store) revert(p Proposal, res *DecideResult) error {
 }
 
 // undoAutoReplaceTx finishes, in tx, the undo of ledger line e when it is a save's automatic replacement
-// (recordAutoReplaceTx): the old memory came back above; the new one (Payload.NewID) goes back to candidate if
-// it was confirmed, whatever its version, and the pair goes into supersede_reverts, so the pair is not replaced
-// again by itself and the new memory is not confirmed again by its evidence (C-3). A new memory that was
-// forgotten left nothing to do (Forget emptied the proposal's payload).
+// (recordAutoReplaceTx): the old memory came back above; the new one (Payload.NewID), if it is still current,
+// is superseded by the old one whatever its version (the old one is the latest value again: 명세 · orbit-mem 2판
+// AC-11). Putting the old memory back usually took its topic seat already, which supersedes the new one there
+// (seat.go). A new memory that was forgotten left nothing to do (Forget emptied the proposal's payload).
 func undoAutoReplaceTx(tx *sql.Tx, e LedgerEntry, revertID string, now int64, res *DecideResult) error {
 	var kind, ids, payload string
 	err := tx.QueryRow(`SELECT kind, memory_ids, payload FROM proposals WHERE id=?`, e.ProposalID).Scan(&kind, &ids, &payload)
@@ -576,17 +673,16 @@ func undoAutoReplaceTx(tx *sql.Tx, e LedgerEntry, revertID string, now int64, re
 	} else if err != nil {
 		return err
 	}
-	if m.State == StateConfirmed {
-		m.State = StateCandidate
+	if m.State == StateCurrent {
+		m.State, m.SupersededBy, m.StaleReason = StateSuperseded, mids[0], "자동 대체 되돌림 "+revertID
 		m.Version++
 		m.UpdatedAt = now
 		if err := writeTx(tx, m, "revert", "자동 대체 되돌림 "+revertID, now); err != nil {
 			return err
 		}
 		res.Changed = append(res.Changed, m.ID)
-	}
-	if _, err = tx.Exec(`INSERT OR IGNORE INTO supersede_reverts(old_id, new_id, ledger_id, at) VALUES(?,?,?,?)`, mids[0], m.ID, e.ID, now); err != nil {
-		return err
+	} else if m.SupersededBy == mids[0] && !contains(res.Changed, m.ID) {
+		res.Changed = append(res.Changed, m.ID) // 옛 기억이 자리를 되찾으며 대체했다
 	}
 	return flagMaskedRevertTx(tx, mids[0], m.ID, now)
 }
@@ -600,12 +696,11 @@ func undoAutoReplaceTx(tx *sql.Tx, e LedgerEntry, revertID string, now int64, re
 // stands over it, or when the pair is already open.
 func flagMaskedRevertTx(tx *sql.Tx, restoredID, revertedNewID string, now int64) error {
 	m, err := getTx(tx, restoredID)
-	if err != nil || m.Topic == "" || (m.State != StateCandidate && m.State != StateConfirmed) {
+	if err != nil || m.Topic == "" || (m.State != StateCurrent) {
 		return nil
 	}
 	var other string
-	// 가리는 쪽은 확정 값뿐이다: 후보는 주제 머리가 되지 못해 확정을 가리지 못한다(TopicHeads).
-	err = tx.QueryRow(`SELECT id FROM memories WHERE scope=? AND topic=? AND id NOT IN (?,?) AND state='confirmed'
+	err = tx.QueryRow(`SELECT id FROM memories WHERE scope=? AND topic=? AND id NOT IN (?,?) AND state='current'
 		ORDER BY created_at DESC, id LIMIT 1`, m.Scope, m.Topic, restoredID, revertedNewID).Scan(&other)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -810,11 +905,11 @@ func (s *Store) observe(obs *Observation, ids []string) error {
 // revert, as a conflict the audit list shows (S4 검토 A4). The same open mark is not added twice.
 func flagSlotTx(tx *sql.Tx, id, actor string, now int64) error {
 	m, err := getTx(tx, id)
-	if err != nil || m.Topic == "" || (m.Kind != KindRule && m.Kind != KindDecision) || (m.State != StateCandidate && m.State != StateConfirmed) {
+	if err != nil || m.Topic == "" || (m.Kind != KindRule && m.Kind != KindDecision) || (m.State != StateCurrent) {
 		return err
 	}
 	var other string
-	err = tx.QueryRow(`SELECT id FROM memories WHERE scope=? AND topic=? AND id<>? AND state IN ('candidate','confirmed') ORDER BY created_at LIMIT 1`, m.Scope, m.Topic, m.ID).Scan(&other)
+	err = tx.QueryRow(`SELECT id FROM memories WHERE scope=? AND topic=? AND id<>? AND state='current' ORDER BY created_at LIMIT 1`, m.Scope, m.Topic, m.ID).Scan(&other)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {

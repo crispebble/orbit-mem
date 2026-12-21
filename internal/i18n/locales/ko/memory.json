@@ -80,6 +80,8 @@
   "memory.err.tool_count": "%w: 도구 트리거는 %d개까지입니다",
   "memory.err.ttl_volatile_only": "%w: 만료일(ttlDays)은 휘발 기억에만 줍니다",
   "memory.err.usage_verdict": "%w: 사용 판정에는 기억 id와 %s 중 하나가 필요합니다",
+  "memory.err.seat_taken": "같은 범위·종류 무리·주제에 이미 현재값이 있습니다",
+  "memory.err.state_value": "%w: 상태는 current·superseded·removed 가운데 하나여야 합니다",
   "memory.err.version_conflict": "다른 곳에서 먼저 고쳤습니다. 다시 읽고 고쳐 주세요",
   "memory.err.volatile_days": "%w: 휘발 기억은 1~%d일입니다",
   "memory.forget.count": "%w: 지울 기억 id는 1~%d개입니다",
@@ -106,7 +108,5 @@
   "memory.save.not_replaced": "supersede:%s는 아무것도 대체하지 않았습니다: 그 기억은 이미 낡았거나 거절된 판이거나, 같은 제목이라 새 출처를 그 기억에 더했습니다",
   "memory.save.body_kept": "본문은 바뀌지 않았습니다: 같은 제목의 기억 %s가 이미 있어 출처와 다시 나온 날만 더했습니다. 본문을 고치려면 memory_update를 부르세요",
   "memory.save.fields_kept": "바뀌지 않은 칸: %s. 같은 제목의 기억 %s가 이미 있어 새 값을 반영하지 않았습니다. 고치려면 memory_update를 부르세요",
-  "memory.save.not_pinned": "update:%s는 적용했으나 상시 핵심에 올리지 못했습니다: %v",
-  "memory.save.revived": "거절했던 기억 %s를 같은 제목의 저장으로 되살려 확정했습니다",
-  "memory.save.revived_body_kept": "거절했던 기억 %s를 같은 제목의 저장으로 되살려 확정했습니다. 본문은 거절했던 때의 것이 남았고 새 본문은 반영하지 않았습니다. 고치려면 memory_update를 부르세요"
+  "memory.save.not_pinned": "update:%s는 적용했으나 상시 핵심에 올리지 못했습니다: %v"
 }

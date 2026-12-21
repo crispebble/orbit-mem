@@ -27,7 +27,7 @@ func JournalSession(id string) string { return "journal:" + id }
 // JournalsToActivity moves every live journal to the activity log (dry: report only).
 func (s *Store) JournalsToActivity(dry bool) (PlanReport, error) {
 	rep := PlanReport{Applied: []PlanResult{}, Skipped: []PlanResult{}, Conflicts: []PlanResult{}}
-	rows, err := s.db.Query(`SELECT id FROM memories WHERE kind=? AND state IN ('candidate','confirmed') ORDER BY created_at, id`, KindJournal)
+	rows, err := s.db.Query(`SELECT id FROM memories WHERE kind=? AND state='current' ORDER BY created_at, id`, KindJournal)
 	if err != nil {
 		return rep, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) journalToActivity(id string, dry bool) (PlanResult, error) {
 	if err != nil {
 		return r, err
 	}
-	if cur.Kind != KindJournal || (cur.State != StateCandidate && cur.State != StateConfirmed) || cur.Pinned {
+	if cur.Kind != KindJournal || cur.State != StateCurrent || cur.Pinned {
 		r.Skip = "not live: " + cur.State
 		return r, nil
 	}
@@ -96,10 +96,10 @@ func (s *Store) journalToActivity(id string, dry bool) (PlanResult, error) {
 	}
 	now := s.nowMs()
 	next := cur
-	next.State, next.StaleReason = StateStale, JournalReason+": "+session
+	next.State, next.StaleReason = StateRemoved, JournalReason+": "+session
 	next.Version++
 	next.UpdatedAt = now
-	if err := writeTx(tx, next, StateStale, next.StaleReason, now); err != nil {
+	if err := writeTx(tx, next, "remove", next.StaleReason, now); err != nil {
 		return r, err
 	}
 	p, err := s.insertProposalTx(tx, pi, StatusAuto)
@@ -112,7 +112,7 @@ func (s *Store) journalToActivity(id string, dry bool) (PlanResult, error) {
 	if err := tx.Commit(); err != nil {
 		return r, err
 	}
-	s.closeFlagsOf(id, StateStale) // 낡은 기억에 열린 감사 표시를 남기지 않는다(재검토 N4)
+	s.closeFlagsOf(id, StateRemoved) // 치운 기억에 열린 감사 표시를 남기지 않는다(재검토 N4)
 	return r, nil
 }
 

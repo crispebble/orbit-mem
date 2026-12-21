@@ -132,7 +132,7 @@ type Graph struct {
 }
 
 func graphNow(s *memory.Store) (Graph, error) {
-	ms, err := s.List(memory.StateCandidate, memory.StateConfirmed, memory.StateStale) // 숨김(거절한 후보)은 뺀다
+	ms, err := s.List(memory.StateCurrent, memory.StateSuperseded) // 치움(옛 거절한 후보 포함)은 뺀다
 	if err != nil {
 		return Graph{}, err
 	}
@@ -430,8 +430,12 @@ func RenderIn(r Report, lg i18n.Lang) string {
 		l.Judged[memory.VerdictHelped], l.Judged[memory.VerdictHarmful], l.Judged[memory.VerdictNoEffect], l.Judged[memory.VerdictMixed], l.Evidence, l.Pending) + "\n")
 	g := r.Graph
 	b.WriteString(i18n.TIn(lg, "metrics.graph", g.Memories, g.Clusters, g.Other, pct(g.OtherRate), g.Untagged, g.Links, g.TopicTags) + "\n")
-	states := func(m map[string]int) string {
-		return i18n.TIn(lg, "metrics.states", m[memory.StateCandidate], m[memory.StateConfirmed], m[memory.StateStale], m[memory.StateHidden])
+	states := func(raw map[string]int) string {
+		m := map[string]int{} // 옛 회고가 meta에 남긴 수는 스키마 8 전의 상태 이름이다: 대응표로 읽는다
+		for k, v := range raw {
+			m[memory.LegacyState(k, false)] += v
+		}
+		return i18n.TIn(lg, "metrics.states", m[memory.StateCurrent], m[memory.StateSuperseded], m[memory.StateRemoved])
 	}
 	b.WriteString(i18n.TIn(lg, "metrics.states_line", states(r.States)))
 	if lb := r.LegacyBaseline; lb != nil {

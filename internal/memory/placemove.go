@@ -34,7 +34,7 @@ func (s *Store) MoveUnknownIn(m place.Map, home string) ([]Moved, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
-	live, err := s.List(StateCandidate, StateConfirmed)
+	live, err := s.List(StateCurrent)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +79,6 @@ func (s *Store) MoveUnknownIn(m place.Map, home string) ([]Moved, error) {
 // liveTopicIn says whether another live memory holds the topic in the scope.
 func (s *Store) liveTopicIn(scope, topic, except string) bool {
 	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND id<>? AND state IN ('candidate','confirmed')`, scope, topic, except).Scan(&n)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND id<>? AND state='current'`, scope, topic, except).Scan(&n)
 	return n > 0
 }

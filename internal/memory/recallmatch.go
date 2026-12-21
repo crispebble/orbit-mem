@@ -118,8 +118,8 @@ func knownIn(tx *sql.Tx, qs []queryToken, want, known map[string]bool) error {
 		return err
 	}
 	// 글만 읽는다(memoriesTx의 신뢰·출처는 쓰지 않는다). 살아 있는 기억만 본다.
-	rows, err := tx.Query(`SELECT title, topic, body, tags FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND state IN (?, ?)`,
-		string(list), StateCandidate, StateConfirmed)
+	rows, err := tx.Query(`SELECT title, topic, body, tags FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND state=?`,
+		string(list), StateCurrent)
 	if err != nil {
 		return err
 	}

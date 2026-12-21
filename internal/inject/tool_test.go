@@ -167,8 +167,9 @@ func TestToolInjection_정확_일치_확정_이_제품_최신_순이고_넣지_�
 
 	// 가리키기 줄은 아직 가리키지 않은 기억만: 첫 호출이 남은 셋을 가리켰으니 둘째 호출은 다시 가리키지 않는다.
 	// 가리킨 기억은 후보로 남아 다음 호출에 줄로 들어온다.
-	want := [][]string{ids(exact, localNew, localOld, globalConfirmed, candidate), ids(localOld, globalConfirmed), ids(candidate)}
-	wantMore := []string{pointerLine([]memory.Memory{localOld, globalConfirmed, candidate}, 0), "", ""}
+	// 스키마 8에는 후보가 없어 「전역 후보 최신」도 현재값이다: 정확 일치, 이 제품(새 → 옛), 전역(새 → 옛) 순이다.
+	want := [][]string{ids(exact, localNew, localOld, candidate, globalConfirmed), ids(localOld, candidate), ids(globalConfirmed)}
+	wantMore := []string{pointerLine([]memory.Memory{localOld, candidate, globalConfirmed}, 0), "", ""}
 	for i := range want {
 		got := ToolInjection(s, cfg, here, "claude", "S", docsTool, "")
 		_, _, more := toolParts(t, got.Text)
@@ -256,7 +257,7 @@ func TestToolInjection_세션_합계는_지운_기억과_숨긴_기억을_한_�
 		t.Fatalf("first: %v", first.MemoryIDs)
 	}
 	RecordShown(s, "claude", "S", first)
-	if _, err := s.SetState(shown.ID, memory.StateHidden, "시험"); err != nil {
+	if _, err := s.SetState(shown.ID, memory.StateRemoved, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	// 호출 표시가 없는 옛 판 세션: 넣은 기억(지운 n개 + 숨긴 하나)을 한 줄 최대로 센 것이 바닥이다. 세션 합계를 채워

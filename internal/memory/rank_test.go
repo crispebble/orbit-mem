@@ -206,13 +206,13 @@ func TestFind_빈_질의는_색인을_거치지_않고_확정_다음_최신_순�
 		if err != nil {
 			t.Fatalf("%q: %v", qs, err)
 		}
-		want := []string{d.ID, a.ID, b.ID} // 확정(새 → 옛) 다음 후보, 지금 제품은 보지 않는다
+		want := []string{d.ID, b.ID, a.ID} // 모두 현재값이라 새 것부터(스키마 8에는 후보가 없다), 지금 제품은 보지 않는다
 		var ids []string
 		for _, m := range got {
 			ids = append(ids, m.ID)
 		}
 		if strings.Join(ids, ",") != strings.Join(want, ",") {
-			t.Errorf("%q: %v, want 새 확정, 옛 확정, 새 후보", qs, titlesOf(got))
+			t.Errorf("%q: %v, want 새 확정, 새 옛 후보, 옛 확정", qs, titlesOf(got))
 		}
 	}
 }
@@ -224,7 +224,7 @@ func TestFind_같은_점수면_확정_다음_지금_제품_다음_최신이다(t
 		c.t = c.t.Add(time.Hour)
 		in := SaveInput{Kind: KindFact, Title: title, Scope: scope, Source: src}
 		if src.Kind == SourceSession { // 후보로 둔다: 후보가 남은 DB의 순위를 본다
-			in.State = StateCandidate
+			in.State = StateCurrent
 		}
 		m, err := s.Save(in)
 		if err != nil {
@@ -241,13 +241,13 @@ func TestFind_같은_점수면_확정_다음_지금_제품_다음_최신이다(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{confHere.ID, confGlobalNew.ID, confGlobalOld.ID, candHere.ID}
+	want := []string{confHere.ID, candHere.ID, confGlobalNew.ID, confGlobalOld.ID} // 옛 후보도 현재값이다: 지금 제품, 새 것 순
 	var ids []string
 	for _, m := range got {
 		ids = append(ids, m.ID)
 	}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
-		t.Fatalf("순위 %v, want 다(확정·여기), 라(확정·새), 나(확정·옛), 가(후보)", titlesOf(got))
+		t.Fatalf("순위 %v, want 다(여기·새), 가(여기·옛), 라(새), 나(옛)", titlesOf(got))
 	}
 }
 

@@ -65,7 +65,7 @@ func TestToolInjection_확정된_교훈_사실_결정도_입력과_관련이_없
 	var others []memory.Memory
 	for _, k := range []string{memory.KindLesson, memory.KindFact, memory.KindDecision} {
 		m := saveOn(t, s, k, "jq 필터 규약 "+k, "빈 필터는 점 하나로 적는다", []string{"Bash"}, true)
-		if m.State != memory.StateConfirmed {
+		if m.State != memory.StateCurrent {
 			t.Fatalf("%s saved as %s", k, m.State)
 		}
 		others = append(others, m)
@@ -82,8 +82,9 @@ func TestToolInjection_확정_규칙은_도구_이름만으로_붙는다(t *test
 	rule := saveOn(t, s, memory.KindRule, "셸 명령의 결과는 요약해서 보고한다", "출력 전체를 붙이지 않는다", []string{"Bash"}, true)
 	cand := saveOn(t, s, memory.KindRule, "셸 명령은 작업 폴더를 적어 부른다", "cd에 기대지 않는다", []string{"Bash"}, false)
 	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "ls -la")
-	if !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
-		t.Fatalf("ids %v, want the confirmed rule %s only (candidate %s gated):\n%s", got.MemoryIDs, rule.ID, cand.ID, got.Text)
+	// 스키마 8에는 후보가 없다: 옛 후보 규칙도 현재값 규칙이라 둘 다 도구 이름으로 붙는다.
+	if want := []string{rule.ID, cand.ID}; !slices.Equal(slices.Sorted(slices.Values(got.MemoryIDs)), slices.Sorted(slices.Values(want))) {
+		t.Fatalf("ids %v, want both current rules %s %s:\n%s", got.MemoryIDs, rule.ID, cand.ID, got.Text)
 	}
 }
 

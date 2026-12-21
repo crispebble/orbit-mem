@@ -295,7 +295,7 @@ func (s *Store) learnReleaseChanges(runID string, n int) {
 func (s *Store) learnTargets(ids ...string) string {
 	for _, id := range ids {
 		m, err := s.Get(id)
-		if err != nil || m.State != StateCandidate && m.State != StateConfirmed {
+		if err != nil || m.State != StateCurrent {
 			return LearnRejectNotLive
 		}
 	}

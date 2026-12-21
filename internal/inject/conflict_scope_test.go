@@ -104,7 +104,7 @@ func TestRecallLine_다른_머리에_가려진_새_쪽과_거절된_새_쪽은_�
 		t.Fatal(err)
 	}
 	rejected := candidateIn(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "거절한 후보", Scope: here}, old)
-	if _, err := s.SetState(rejected.ID, memory.StateHidden, "틀림"); err != nil {
+	if _, err := s.SetState(rejected.ID, memory.StateRemoved, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
@@ -122,7 +122,7 @@ func TestSessionStart_옛_쪽이_대체된_뒤에는_넘어간_어긋남_개수_
 	if text := SessionBundleWith(s, on, here, "claude", "A", nil).Text; !strings.Contains(text, "넘어간 어긋남 1건") {
 		t.Fatalf("1건 줄이 없습니다:\n%s", text)
 	}
-	if _, err := s.SetState(old.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(old.ID, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	if text := SessionBundleWith(s, on, here, "claude", "B", nil).Text; strings.Contains(text, "넘어간 어긋남") {

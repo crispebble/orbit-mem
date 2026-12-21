@@ -42,21 +42,23 @@ func v5DB(t *testing.T, path string) v5Memories {
 		Source: Source{Kind: SourceQuote, Excerpt: "배포 창은 화요일이다"}})
 	// 스키마 5 판의 AI 저장은 후보였다: 그 모양을 그대로 만든다.
 	f.cand, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "드라이런 먼저 돌린다", Body: "배포 스크립트는 드라이런으로 확인한다", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCurrent})
 	f.candNoSight, _ = mustSave(t, s, asCandidate(aiLearns(KindLesson, "롤백은 이전 태그로", "")))
 	f.volatile, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "이번 주 동결", Scope: ScopeGlobal, Retention: RetentionVolatile, TTLDays: 3,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCurrent})
 	f.durable, _ = mustSave(t, s, SaveInput{Kind: KindFact, Title: "저장소 이름 규칙", Scope: ScopeGlobal, Retention: RetentionDurable,
-		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCandidate})
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: Who{Actor: ActorAI}, State: StateCurrent})
 	f.stale, _ = mustSave(t, s, asCandidate(aiLearns(KindFact, "옛 빌드 명령", "")))
-	if _, err := s.SetState(f.stale.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(f.stale.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	db := s.DB()
+	downgradeTo7(t, db) // 스키마 7 꼴(옛 상태·지울 표 넷)에서 시작해 5로 더 내린다
 	for _, q := range []struct {
 		sql  string
 		args []any
 	}{
+		{`UPDATE memories SET state='candidate' WHERE id IN (?,?)`, []any{f.cand.ID, f.candNoSight.ID}},
 		{`UPDATE memories SET created_at=?, updated_at=?`, []any{v5Created, v5Created}},
 		{`UPDATE memories SET updated_at=? WHERE id IN (?,?)`, []any{v5Updated, f.cand.ID, f.candNoSight.ID}},
 		// 스키마 5에서 재검토 주기가 없던 기억은 review_at이 0이다(영구는 저장할 때 정해졌다).
@@ -147,7 +149,9 @@ func hasColumn(t *testing.T, path, table, column string) bool {
 	return n == 1
 }
 
-var schema6Tables = []string{"sighting_sessions", "utterances", "utterance_shingles", "supersede_reverts"}
+// schema6Tables are the tables schema 6 added that schema 8 keeps (utterances, utterance_shingles and
+// supersede_reverts are dropped by schema 8, schema8DroppedTables).
+var schema6Tables = []string{"sighting_sessions"}
 
 func TestOpen_스키마5_DB를_6으로_올리면_기억_수가_같고_새_표가_있다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
@@ -164,14 +168,19 @@ func TestOpen_스키마5_DB를_6으로_올리면_기억_수가_같고_새_표가
 	if n, _ := s.Count(); n != before {
 		t.Fatalf("memories %d after the upgrade, %d before", n, before)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "7" {
+	if v := s.Meta(metaSchemaVersion); v != "8" {
 		t.Fatalf("meta schema.version %q", v)
 	}
-	if v := userVersion(t, path); v != 7 {
+	if v := userVersion(t, path); v != 8 {
 		t.Fatalf("user_version %d", v)
+	}
+	for _, name := range schema8DroppedTables {
+		if hasTable(t, path, name) {
+			t.Errorf("table %s left after the upgrade", name)
+		}
 	}
 	for _, name := range append(slices.Clone(schema6Tables), schema7Tables...) {
 		if !hasTable(t, path, name) {
@@ -329,7 +338,7 @@ func TestOpen_스키마6으로_올리기_전에_사본을_남긴다(t *testing.T
 	if err != nil || ci.SchemaVersion != 5 || ci.Memories != 6 {
 		t.Fatalf("copy %+v %v", ci, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "7" {
+	if v := s.Meta(metaSchemaVersion); v != "8" {
 		t.Fatalf("meta schema.version %q", v)
 	}
 }
@@ -338,7 +347,7 @@ func TestOpen_업그레이드_뒤_확정_기억의_상태는_그대로다(t *tes
 	path := filepath.Join(t.TempDir(), "memory.db")
 	f := v5DB(t, path)
 	before := memStates(t, path)
-	if before[f.confirmed.ID].state != StateConfirmed || before[f.cand.ID].state != StateCandidate || before[f.stale.ID].state != StateStale {
+	if before[f.confirmed.ID].state != legacyConfirmed || before[f.cand.ID].state != legacyCandidate || before[f.stale.ID].state != legacyStale {
 		t.Fatalf("fixture states %+v", before)
 	}
 	s, err := Open(path)
@@ -349,8 +358,9 @@ func TestOpen_업그레이드_뒤_확정_기억의_상태는_그대로다(t *tes
 	after := memStates(t, path)
 	for id, b := range before {
 		a := after[id]
-		// 채우기는 재검토일만 정한다: 상태·버전·고친 시각(마지막 확인의 근거)은 바꾸지 않는다.
-		if a.state != b.state || a.version != b.version || a.updatedAt != b.updatedAt {
+		// 채우기는 재검토일만 정한다: 버전·고친 시각(마지막 확인의 근거)은 바꾸지 않는다. 상태는 스키마 8 대응표로만
+		// 바뀐다(판을 올리지 않는다, 계획 P-7). 고정 자료의 낡음은 후계가 없다.
+		if a.state != legacyState(b.state, false) || a.version != b.version || a.updatedAt != b.updatedAt {
 			t.Errorf("%s: %+v → %+v", id, b, a)
 		}
 	}
@@ -395,7 +405,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 			t.Errorf("%s changed by a failed migration: %+v → %+v", id, b, after[id])
 		}
 	}
-	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 7, DB: 5, State: SchemaOlder}) {
+	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 8, DB: 5, State: SchemaOlder}) {
 		t.Fatalf("read open %+v %v", info, err)
 	} else {
 		r.Close()
@@ -407,7 +417,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 		t.Fatalf("retry: %v", err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 7 {
+	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 8 {
 		t.Fatalf("schema after retry %+v %v", info, err)
 	}
 	if got := memStates(t, path)[f.candNoSight.ID].reviewAt; got != v5Updated+90*dayMs {
@@ -481,8 +491,18 @@ func TestOpen_두_번_열어도_채우기는_한_번만_돈다(t *testing.T) {
 	if len(got) != n {
 		t.Fatalf("reindexed %d memories, want %d: %v", len(got), n, got)
 	}
+	// 후보였던 기억은 스키마 8 이전이 「AI 추론」 태그를 달며 한 번 더 색인한다(schema8.go mapStatesTx).
+	inferred := map[string]bool{}
+	if rows, err := rawDB(t, path).Query(`SELECT id FROM memories WHERE tags LIKE ?`, "%"+InferredTag+"%"); err == nil {
+		for rows.Next() {
+			var id string
+			_ = rows.Scan(&id)
+			inferred[id] = true
+		}
+		rows.Close()
+	}
 	for id, c := range got {
-		if c != 1 {
+		if c != 1 && !(c == 2 && inferred[id]) {
 			t.Errorf("%s reindexed %d times", id, c)
 		}
 	}
@@ -503,7 +523,7 @@ func TestOpen_두_번_열어도_채우기는_한_번만_돈다(t *testing.T) {
 	}
 	s.Close()
 	for id, c := range probes() {
-		if c != 1 {
+		if c != 1 && !(c == 2 && inferred[id]) {
 			t.Errorf("%s reindexed %d times after reopening", id, c)
 		}
 	}

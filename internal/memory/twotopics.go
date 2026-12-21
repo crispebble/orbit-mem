@@ -31,7 +31,7 @@ var trailingParen = regexp.MustCompile(`\s*\([^()]*\)\s*$`)
 // TwoTopicTitles lists the live rules and decisions whose title glues two topics; products are the
 // names of the product map.
 func (s *Store) TwoTopicTitles(products []string) ([]TwoTopicTitle, error) {
-	rows, err := s.db.Query(`SELECT id,kind,title,scope FROM memories WHERE kind IN (?,?) AND state IN ('candidate','confirmed') AND title LIKE '% — %' ORDER BY created_at, id`,
+	rows, err := s.db.Query(`SELECT id,kind,title,scope FROM memories WHERE kind IN (?,?) AND state='current' AND title LIKE '% — %' ORDER BY created_at, id`,
 		KindRule, KindDecision)
 	if err != nil {
 		return nil, err

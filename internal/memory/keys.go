@@ -28,8 +28,8 @@ func titleKey(title string) string {
 	return strings.Trim(TitleKey(title), " .。!?")
 }
 
-// live says whether a memory in state is recalled (candidate or confirmed).
-func live(state string) bool { return state == StateCandidate || state == StateConfirmed }
+// live says whether a memory in state is recalled (current).
+func live(state string) bool { return state == StateCurrent }
 
 // metaUtteranceSalt is the meta key holding this DB's HMAC key (hex). It is made by the first use and never
 // changed: a new key would leave every kept hash unmatchable. The key name stays as the utterance record named

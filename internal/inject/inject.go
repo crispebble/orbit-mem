@@ -291,7 +291,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 	if mode == config.RecallOff {
 		return inj.done(&b)
 	}
-	confirmed, err := s.List(memory.StateConfirmed)
+	confirmed, err := s.List(memory.StateCurrent)
 	if err != nil {
 		return inj.done(&b)
 	}
@@ -475,7 +475,7 @@ func PromptInjection(s *memory.Store, cfg config.Config, scope, prompt string) I
 // CandidatesAt is CandidatesFor at a place resolved by the product map. A memory of the session's core
 // layers is in the bundle and left out like a session rule.
 func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, error) {
-	active, err := s.List(memory.StateCandidate, memory.StateConfirmed)
+	active, err := s.List(memory.StateCurrent)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -651,7 +651,7 @@ told:
 		case old.ExpiresAt > at && old.Freshness(now) == memory.FreshExpired:
 			// 사용자 말의 휘발 기억은 만료돼도 상태·고친 시각이 그대로라 만료 시각으로 가른다
 			line = voidLine(old.ID, old.Title, voidExpired)
-		case old.UpdatedAt <= at || (old.State != memory.StateStale && old.State != memory.StateHidden):
+		case old.UpdatedAt <= at || old.State == memory.StateCurrent:
 			continue
 		default:
 			if old.SupersededBy != "" {
@@ -675,7 +675,7 @@ told:
 				}
 			}
 			why := voidStale
-			if old.State == memory.StateHidden {
+			if old.State == memory.StateRemoved {
 				why = voidHidden
 			}
 			line = voidLine(old.ID, old.Title, why)
@@ -689,7 +689,7 @@ told:
 	var fresh []memory.Memory
 	for id := range since {
 		m, live := byID[id]
-		if !live || m.State != memory.StateConfirmed || told[id] || named[id] || memory.DomainOf(m) != "" {
+		if !live || m.State != memory.StateCurrent || told[id] || named[id] || memory.DomainOf(m) != "" {
 			continue
 		}
 		fresh = append(fresh, m)
@@ -905,10 +905,7 @@ const reviewMark = "재검토 후보"
 // a memory due for review and of one whose sources are all untrusted (D7). conflict is the note line of
 // a memory with an open conflict (conflictInfo.line), "" for one without; it goes right under the title line.
 func recallLine(m memory.Memory, now time.Time, conflict string) string {
-	state := "확정"
-	if m.State == memory.StateCandidate {
-		state = "후보"
-	}
+	state := "확정" // 현재값(스키마 8에는 후보가 없다). 줄 꼴은 주입 개편(계획 T5) 전까지 그대로 둔다
 	if m.Freshness(now) == memory.FreshReviewDue {
 		state += " · " + reviewMark
 	}

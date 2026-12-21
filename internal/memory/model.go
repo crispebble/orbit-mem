@@ -14,12 +14,15 @@ const (
 	KindJournal  = "journal"  // 일지: 그날 한 일, 회고가 쓴다
 )
 
-// States of memory.
+// States of memory (명세 · orbit-mem 2판 8·13절). A memory is current (recalled, the latest value of its
+// place), superseded (a newer memory replaced it: SupersededBy names it) or removed (put away by a writer or by
+// its days running out; it can be restored). No other value is stored: a schema 8 trigger refuses any other
+// state (schema8.go). The states before schema 8 (candidate, confirmed, stale, hidden) are read only through
+// legacyState and legacyStateFilter (states.go).
 const (
-	StateCandidate = "candidate" // 후보
-	StateConfirmed = "confirmed" // 확정
-	StateStale     = "stale"     // 낡음
-	StateHidden    = "hidden"    // 거절한 후보. 같은 제안이 다시 나오지 않게 남긴다
+	StateCurrent    = "current"    // 현재값
+	StateSuperseded = "superseded" // 새 기억이 대체함
+	StateRemoved    = "removed"    // 치움: 어디에도 안 보이고 되살릴 수 있음
 )
 
 // Source kinds.
@@ -44,7 +47,7 @@ const ScopeGlobal = place.ScopeGlobal
 
 var (
 	Kinds       = []string{KindRule, KindFact, KindDecision, KindLesson, KindJournal}
-	States      = []string{StateCandidate, StateConfirmed, StateStale, StateHidden}
+	States      = []string{StateCurrent, StateSuperseded, StateRemoved}
 	SourceKinds = []string{SourceQuote, SourceFile, SourceCommand, SourceSession, SourceHostMemory, SourceLegacy, SourceVerification, SourceWork}
 )
 
@@ -52,6 +55,9 @@ var (
 	ErrNotFound        = i18n.Err("memory.err.not_found")
 	ErrVersionConflict = i18n.Err("memory.err.version_conflict")
 	ErrInvalid         = i18n.Err("memory.err.invalid")
+	// ErrSeatTaken means a write would leave two current memories in one topic seat (seat.go). The write paths
+	// settle the seat before they write it, so it means a seat holder changed outside them.
+	ErrSeatTaken = i18n.Err("memory.err.seat_taken")
 )
 
 // Source is where a memory came from.

@@ -132,7 +132,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		rankScores = inputScores()
 	}
 	key := func(h hit) rankKey {
-		return rankKey{score: rankScores[h.m.ID], confirmed: h.m.State == memory.StateConfirmed, reviewDue: h.due, rule: confirmedRule(h.m)}
+		return rankKey{score: rankScores[h.m.ID], confirmed: h.m.State == memory.StateCurrent, reviewDue: h.due, rule: confirmedRule(h.m)}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
@@ -221,7 +221,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 // confirmedRule says whether m comes by the tool's name alone under the tool input gate (명세 T-1·T-2): a rule the
 // user confirmed is a standing instruction for the tool, the rest are recalled only when they bear on the input.
 func confirmedRule(m memory.Memory) bool {
-	return m.Kind == memory.KindRule && m.State == memory.StateConfirmed
+	return m.Kind == memory.KindRule && m.State == memory.StateCurrent
 }
 
 // toolHead is the head line of a tool recall, the tool name cut to maxToolNameRunes.
@@ -287,10 +287,7 @@ func toolLine(m memory.Memory, conflict string, due bool) string {
 // toolState is the state word of a tool memory line, with the untrusted note (D7) when the memory's
 // sources are all untrusted.
 func toolState(m memory.Memory, due bool) string {
-	s := "확정"
-	if m.State == memory.StateCandidate {
-		s = "후보"
-	}
+	s := "확정" // 현재값(스키마 8에는 후보가 없다)
 	if due {
 		s += " · " + reviewMark
 	}
@@ -326,7 +323,7 @@ func toolSessionUsed(s *memory.Store, host, session string, active []memory.Memo
 		m, ok := byID[id]
 		if !ok {
 			got, err := s.Get(id)
-			if err != nil || got.State == memory.StateHidden {
+			if err != nil || got.State == memory.StateRemoved {
 				lines += MaxToolMemoryRunes
 				continue
 			}

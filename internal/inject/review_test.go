@@ -139,13 +139,13 @@ func TestSessionStart_재검토_후보_개수_줄은_0건이면_없다(t *testin
 	if got := SessionBundleWith(s, cfg, here, "claude", "D", nil).Text; !strings.Contains(got, countMark+"1건") {
 		t.Fatalf("확인한 뒤 1건이어야 합니다:\n%s", got)
 	}
-	if _, err := s.SetState(own.ID, memory.StateStale, "시험"); err != nil {
+	if _, err := s.SetState(own.ID, memory.StateSuperseded, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	// 남은 전역 기억을 폐기하면 0건이다.
-	all, _ := s.List(memory.StateConfirmed)
+	all, _ := s.List(memory.StateCurrent)
 	for _, m := range all {
-		if _, err := s.SetState(m.ID, memory.StateStale, "시험"); err != nil {
+		if _, err := s.SetState(m.ID, memory.StateSuperseded, "시험"); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -80,6 +80,8 @@
   "memory.err.tool_count": "%w: at most %d tool triggers",
   "memory.err.ttl_volatile_only": "%w: only a volatile memory takes ttlDays",
   "memory.err.usage_verdict": "%w: a usage verdict needs a memory id and one of %s",
+  "memory.err.seat_taken": "another current memory already holds this topic's place",
+  "memory.err.state_value": "%w: the state is not one of current, superseded, removed",
   "memory.err.version_conflict": "it was changed elsewhere first; read it again and retry",
   "memory.err.volatile_days": "%w: a volatile memory lasts 1 to %d days",
   "memory.forget.count": "%w: forget takes 1 to %d memory ids",
@@ -106,7 +108,5 @@
   "memory.save.not_replaced": "supersede:%s replaced nothing: that memory is already out of date or rejected, or it has the same title and took the new source",
   "memory.save.body_kept": "The body was not changed: a memory with the same title (%s) already exists, so only the source and the day it came again were added. To edit the body, call memory_update",
   "memory.save.fields_kept": "Fields not changed: %s. A memory with the same title (%s) already exists, so the new value was not applied. To change them, call memory_update",
-  "memory.save.not_pinned": "update:%s was applied but the memory was not put into the core: %v",
-  "memory.save.revived": "The rejected memory %s was brought back by a save of its title and confirmed",
-  "memory.save.revived_body_kept": "The rejected memory %s was brought back by a save of its title and confirmed. Its body is still the one it had when rejected; the new body was not applied. To change it, call memory_update"
+  "memory.save.not_pinned": "update:%s was applied but the memory was not put into the core: %v"
 }

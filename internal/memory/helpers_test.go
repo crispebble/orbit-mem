@@ -17,6 +17,6 @@ func stateNow(t *testing.T, s *Store, id string) string {
 // asCandidate is in saved as a candidate: the state saves no longer start in (명세 · orbit-mem 2판 6절), kept for
 // the behavior of the candidates a DB still holds.
 func asCandidate(in SaveInput) SaveInput {
-	in.State = StateCandidate
+	in.State = StateCurrent
 	return in
 }

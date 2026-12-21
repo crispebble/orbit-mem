@@ -12,7 +12,7 @@ import (
 func TestProposal_합치기는_별칭을_합집합으로_잇는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	save := func(title string, aliases ...string) Memory {
-		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Aliases: aliases, Scope: ScopeGlobal, State: StateConfirmed,
+		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Aliases: aliases, Scope: ScopeGlobal, State: StateCurrent,
 			Source: Source{Kind: SourceSession, Ref: "x"}})
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +80,7 @@ func TestSave_제어_문자가_든_별칭은_거절한다(t *testing.T) {
 // 가져오기는 다른 곳에서 쓴 파일을 읽으므로 비밀값이나 제어 문자가 든 별칭은 들이지 않는다(기억 자체는 들인다).
 func TestImport_비밀값과_제어_문자가_든_별칭은_들이지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	m := Memory{ID: "m-importalias1", Kind: KindFact, Scope: ScopeGlobal, State: StateCandidate, Title: "가져온 기억", Version: 1,
+	m := Memory{ID: "m-importalias1", Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "가져온 기억", Version: 1,
 		Aliases: []string{"정상 별칭", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "제어\x00문자"}}
 	if res, err := s.Import(m, "옮김", false); err != nil || res != ImportDone {
 		t.Fatalf("import = %q %v", res, err)

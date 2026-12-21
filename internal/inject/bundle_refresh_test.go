@@ -48,7 +48,7 @@ var changes = []change{
 			return pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 		},
 		func(t *testing.T, s *memory.Store, m memory.Memory) string {
-			if _, err := s.SetState(m.ID, memory.StateStale, "폐기"); err != nil {
+			if _, err := s.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 				t.Fatal(err)
 			}
 			return ""
@@ -60,7 +60,7 @@ var changes = []change{
 		},
 		func(t *testing.T, s *memory.Store, m memory.Memory) string {
 			later(s, 48*time.Hour)
-			if got, _ := s.Get(m.ID); got.State != memory.StateConfirmed || got.Freshness(s.Now()) != memory.FreshExpired {
+			if got, _ := s.Get(m.ID); got.State != memory.StateCurrent || got.Freshness(s.Now()) != memory.FreshExpired {
 				t.Fatalf("준비가 어긋났습니다: %+v", got)
 			}
 			return ""
@@ -75,7 +75,7 @@ var changes = []change{
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := s.Get(m.ID); got.State != memory.StateStale || got.SupersededBy != cur.ID {
+			if got, _ := s.Get(m.ID); got.State != memory.StateSuperseded || got.SupersededBy != cur.ID {
 				t.Fatalf("준비가 어긋났습니다: %+v", got)
 			}
 			return cur.ID
@@ -132,7 +132,7 @@ func TestSessionBundle_바뀐_기억이_없으면_같은_글을_돌려준다(t *
 	at := s.SessionBundleAt("claude", "s1")
 	later(s, time.Hour)
 	// 묶음 밖 기억이 낡고, 묶음 안 기억은 본문만 고쳐지고(상태는 그대로), 새 핵심이 생겨도 묶음 안 기억의 보임은 그대로다.
-	if _, err := s.SetState(out.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(out.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	body := "반말을 쓰지 않는다. 존댓말로 끝까지"
@@ -166,7 +166,7 @@ func TestSessionBundle_다시_만들어도_세션_시작_시각과_표시를_지
 	}
 	RecordShown(s, "claude", "s1", p)
 	later(s, time.Hour)
-	if _, err := s.SetState(gone.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(gone.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	fresh := save(t, s, memory.KindRule, "세션 중에 확정된 규칙", "", memory.ScopeGlobal, true)
@@ -195,7 +195,7 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	b := pinned(t, s, memory.SaveInput{Title: "배포는 금요일에 하지 않는다"})
 	SessionBundle(s, cfg, here, "claude", "s1")
 	later(s, time.Hour)
-	if _, err := s.SetState(a.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(a.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	once := SessionBundle(s, cfg, here, "claude", "s1")
@@ -205,7 +205,7 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	RecordShown(s, "claude", "s1", p)
 	later(s, time.Hour)
-	if _, err := s.SetState(b.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(b.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	twice := SessionBundle(s, cfg, here, "claude", "s1")
@@ -219,7 +219,7 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	// 되돌려 다시 현재 값이 된 기억은 다음 다시 만들기에 돌아와도 된다.
 	RecordShown(s, "claude", "s1", q)
 	later(s, time.Hour)
-	if _, err := s.SetState(a.ID, memory.StateConfirmed, "되돌림"); err != nil {
+	if _, err := s.SetState(a.ID, memory.StateCurrent, "되돌림"); err != nil {
 		t.Fatal(err)
 	}
 	// 사람이 지운다: AI가 사용자 말 규칙을 지우면 먼저 묻는다(U-10, memory/confirm_change_test.go).
@@ -259,7 +259,7 @@ func TestSessionBundle_동시에_두_번_다시_만들어도_결과가_같다(t 
 		m := pinned(t, s1, memory.SaveInput{Title: fmt.Sprintf("임시 규칙 %d", i)})
 		SessionBundle(s1, cfg, here, "claude", session)
 		at := s1.SessionBundleAt("claude", session)
-		if _, err := s1.SetState(m.ID, memory.StateStale, "폐기"); err != nil {
+		if _, err := s1.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
@@ -377,7 +377,7 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 		old := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 		SessionBundle(s, cfg, here, "claude", "s1")
 		later(s, time.Hour)
-		if _, err := s.SetState(old.ID, memory.StateStale, "폐기"); err != nil {
+		if _, err := s.SetState(old.ID, memory.StateSuperseded, "폐기"); err != nil {
 			t.Fatal(err)
 		}
 		p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})

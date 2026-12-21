@@ -58,7 +58,7 @@ func TestSave_supersedes와_같은_주제는_옛_판을_대체하고_응답에_�
 		"supersedes": []string{b.Memory.ID}, "source": quote("알약은 안 해")}, &c)
 	for _, id := range []string{a.Memory.ID, b.Memory.ID} {
 		m, _ := s.Get(id)
-		if m.State != "stale" || m.SupersededBy != c.Memory.ID {
+		if m.State != "superseded" || m.SupersededBy != c.Memory.ID {
 			t.Fatalf("%s = %s by %s", id, m.State, m.SupersededBy)
 		}
 		if !strings.Contains(strings.Join(c.Superseded, ","), id) {

@@ -260,7 +260,7 @@ func kindName(k string) string {
 }
 
 func stateName(s string) string {
-	if !contains([]string{memory.StateCandidate, memory.StateConfirmed, memory.StateStale, memory.StateHidden}, s) {
+	if !contains(memory.States, s) {
 		return s
 	}
 	return i18n.T("state." + s)

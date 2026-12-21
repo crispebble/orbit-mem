@@ -111,15 +111,15 @@ func TestPrepare는_기억을_고정_id로_넣고_칸을_옮긴다(t *testing.T)
 	if rule.CreatedAt != at || rule.UpdatedAt != at {
 		t.Errorf("ageDays: created %d updated %d, want %d", rule.CreatedAt, rule.UpdatedAt, at)
 	}
-	if rule.Scope != "project:/bench/app" || rule.State != memory.StateConfirmed || rule.Topic != memory.TopicKey("주제  A") {
+	if rule.Scope != "project:/bench/app" || rule.State != memory.StateCurrent || rule.Topic != memory.TopicKey("주제  A") {
 		t.Errorf("rule %+v", rule)
 	}
 	vol, _ := s.Get("m-000000000002")
-	if vol.Retention != memory.RetentionVolatile || vol.ExpiresAt != vol.CreatedAt+2*day || vol.State != memory.StateCandidate {
+	if vol.Retention != memory.RetentionVolatile || vol.ExpiresAt != vol.CreatedAt+2*day || vol.State != memory.StateCurrent {
 		t.Errorf("vol %+v", vol)
 	}
 	dur, _ := s.Get("m-000000000003")
-	if dur.Retention != memory.RetentionDurable || dur.ReviewAt != dur.CreatedAt+30*day || dur.State != memory.StateStale || len(dur.Tools) != 2 {
+	if dur.Retention != memory.RetentionDurable || dur.ReviewAt != dur.CreatedAt+30*day || dur.State != memory.StateRemoved || len(dur.Tools) != 2 {
 		t.Errorf("dur %+v", dur)
 	}
 	core, err := s.Core("project:/bench/app")

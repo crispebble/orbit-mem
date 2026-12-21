@@ -91,7 +91,7 @@ func rankHits(s *memory.Store, cfg config.Config, _ memory.Viewer, pl place.Plac
 	key := func(x float64) float64 { return math.Round(x * 1e9) } // 같은 값의 부동소수점 오차가 순위를 가르지 않게
 	policy := rankPolicyOf(cfg)
 	rk := func(h memory.RecallHit) rankKey {
-		return rankKey{score: h.Score, confirmed: h.Memory.State == memory.StateConfirmed, reviewDue: h.Memory.Freshness(now) == memory.FreshReviewDue}
+		return rankKey{score: h.Score, confirmed: h.Memory.State == memory.StateCurrent, reviewDue: h.Memory.Freshness(now) == memory.FreshReviewDue}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i].Memory, hits[j].Memory

@@ -148,7 +148,7 @@ func TestLearnReport_사용자_말_기억은_어느_종류로도_바꾸지_못�
 	}
 	for _, id := range []string{user.ID, ai1.ID, ai2.ID} {
 		got := stateOf(t, s, id)
-		if got.Version != 1 || got.State == StateStale || got.Topic != "" || len(got.Links) != 0 {
+		if got.Version != 1 || got.State == StateSuperseded || got.Topic != "" || len(got.Links) != 0 {
 			t.Fatalf("%s changed: %+v", id, got)
 		}
 	}
@@ -297,7 +297,7 @@ func TestLearnReport_표_하나가_바꾸는_기억은_여러_호출을_합쳐_5
 	wantResult(t, more[0], false, LearnRejectChangeLimit)
 	wantResult(t, more[1], false, LearnRejectChangeLimit)
 	wantResult(t, more[2], true, "")
-	if m := stateOf(t, s, ids[0]); m.State == StateStale {
+	if m := stateOf(t, s, ids[0]); m.State == StateSuperseded {
 		t.Fatal("상한을 넘긴 낡음이 적용됐다")
 	}
 	res, err := s.LearnDone(tk.Ticket)
@@ -415,7 +415,7 @@ func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되�
 	if m := stateOf(t, s, absorb.ID); m.SupersededBy != keep.ID {
 		t.Fatalf("absorbed %+v", m)
 	}
-	if m := stateOf(t, s, old.ID); m.State != StateStale {
+	if m := stateOf(t, s, old.ID); m.State != StateRemoved {
 		t.Fatalf("stale %+v", m)
 	}
 	if m := stateOf(t, s, bare.ID); m.Topic != "test-env" || len(m.Links) != 1 {
@@ -432,10 +432,10 @@ func TestLearnReport_기억_변경은_자동_변경으로_원장에_남고_되�
 			t.Fatalf("revert item %d: %v", i, err)
 		}
 	}
-	if m := stateOf(t, s, absorb.ID); m.State != StateConfirmed || m.SupersededBy != "" {
+	if m := stateOf(t, s, absorb.ID); m.State != StateCurrent || m.SupersededBy != "" {
 		t.Fatalf("absorbed after revert %+v", m)
 	}
-	if m := stateOf(t, s, old.ID); m.State != StateConfirmed {
+	if m := stateOf(t, s, old.ID); m.State != StateCurrent {
 		t.Fatalf("stale after revert %+v", m)
 	}
 	if m := stateOf(t, s, bare.ID); m.Topic != "" || len(m.Links) != 0 {
@@ -461,7 +461,7 @@ func TestLearnReport_해롭다고_판정된_정리_변경은_하루_정리가_�
 	if err != nil || len(reverts) != 1 || reverts[0].Error != "" || reverts[0].RevertID == "" {
 		t.Fatalf("reverts %+v %v", reverts, err)
 	}
-	if got := stateOf(t, s, m.ID); got.State != StateConfirmed {
+	if got := stateOf(t, s, m.ID); got.State != StateCurrent {
 		t.Fatalf("state after the tidy %s", got.State)
 	}
 	e, err := s.LedgerEntry(reverts[0].RevertID)

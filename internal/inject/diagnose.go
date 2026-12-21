@@ -84,11 +84,11 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case err != nil:
 		add(StageStored, No, "not_found")
 		return d
-	case m.State == memory.StateHidden:
+	case m.State == memory.StateRemoved:
 		d.Title = m.Title
 		add(StageStored, No, "hidden")
 		return d
-	case m.State == memory.StateStale:
+	case m.State == memory.StateSuperseded:
 		d.Title = m.Title
 		add(StageStored, No, "stale", m.StaleReason, m.SupersededBy)
 		return d
@@ -106,7 +106,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	vw, _ := s.Viewer()
 	// 세션 묶음에 든 상시 핵심과 확정 규칙(recall=on_demand 판, 분야 규칙 빼고)은 세션 시작으로 들어간다(S3-R6).
 	// 묶음에 없는 규칙은 요청 회상 길로 본다.
-	sessionRule := m.State == memory.StateConfirmed && slices.Contains(bundle, m.ID) &&
+	sessionRule := m.State == memory.StateCurrent && slices.Contains(bundle, m.ID) &&
 		(m.Pinned || m.Kind == memory.KindRule && memory.DomainOf(m) == "")
 	switch reason := why[m.ID]; {
 	case sessionRule && (reason == "" || reason == "session_rule"):

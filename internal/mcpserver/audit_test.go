@@ -47,11 +47,12 @@ func TestAC7_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	s.Now = func() time.Time { return clock }
 	rule := quotedRule(t, s, "배포는 직전 승인")
 	// 옛 후보의 자동 확정 한 줄(감사 목록의 자동 변경). 새 저장은 늘 확정이라 후보를 직접 만든다.
-	in := memory.SaveInput{Kind: memory.KindLesson, Title: "launchd plist는 지우고 다시 건다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}, Session: "s-1", State: memory.StateCandidate}
+	in := memory.SaveInput{Kind: memory.KindLesson, Title: "launchd plist는 지우고 다시 건다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}, Session: "s-1", State: memory.StateCurrent}
 	m, _ := s.Save(in)
 	clock = clock.Add(24 * time.Hour)
-	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalConfirm, Title: "자동 확정: " + m.Title, MemoryIDs: []string{m.ID}, Evidence: "seen_days"}); err != nil || stateOfMem(t, s, m.ID) != memory.StateConfirmed {
-		t.Fatalf("자동 확정 안 됨: %v", err)
+	// 자동 변경 한 줄: 스키마 8에는 후보가 없어 확정 대신 재분류 자동 변경을 쓴다.
+	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalReclassify, Title: "자동 재분류: " + m.Title, MemoryIDs: []string{m.ID}, Payload: memory.Payload{Kind: memory.KindFact}}); err != nil || stateOfMem(t, s, m.ID) != memory.StateCurrent {
+		t.Fatalf("자동 변경 안 됨: %v", err)
 	}
 	other, _ := s.Save(memory.SaveInput{Kind: memory.KindLesson, Title: "배포는 묻지 않는다", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession}})
 	flag, err := s.FlagConflict(other.ID, rule.ID, "사용자 규칙과 반대", memory.Who{Actor: memory.ActorAutomation})
@@ -68,7 +69,7 @@ func TestAC7_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	var out ProposalsOut
 	call(t, cs, "proposals", map[string]any{"status": "audit"}, &out)
 	a := out.Audit
-	if a == nil || len(a.Changes) != 1 || a.Changes[0].Kind != memory.ProposalConfirm || a.Changes[0].Evidence != "seen_days" {
+	if a == nil || len(a.Changes) != 1 || a.Changes[0].Kind != memory.ProposalReclassify {
 		t.Fatalf("changes = %+v", a)
 	}
 	if len(a.Conflicts) != 1 || a.Conflicts[0].ID != flag.ID || a.Conflicts[0].OtherTitle != rule.Title {
@@ -80,7 +81,7 @@ func TestAC7_감사_목록과_되돌리기와_확인함(t *testing.T) {
 
 	var dec DecideOut
 	call(t, cs, "proposal_decide", map[string]any{"id": a.Changes[0].ProposalID, "decision": "revert", "note": "아직 이르다"}, &dec)
-	if got, _ := s.Get(m.ID); got.State != memory.StateCandidate {
+	if got, _ := s.Get(m.ID); got.State != memory.StateCurrent {
 		t.Fatalf("되돌린 뒤 %s (%+v)", got.State, dec)
 	}
 	call(t, cs, "proposal_decide", map[string]any{"id": flag.ID, "decision": "dismiss"}, nil)

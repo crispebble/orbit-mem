@@ -52,7 +52,7 @@ func cmdCore(a *app, args []string) error {
 		for name := range cfg.Products {
 			seen["product:"+name] = true
 		}
-		if ms, err := s.List(memory.StateConfirmed); err == nil {
+		if ms, err := s.List(memory.StateCurrent); err == nil {
 			for _, m := range ms {
 				if place.ProductOf(m.Scope) != "" {
 					seen[m.Scope] = true

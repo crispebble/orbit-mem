@@ -11,8 +11,8 @@ import (
 // Why a memory put in was not a current value at the time (DeadReason). A replay and the audit of the recorded
 // injections judge by the same rule, so the two can be compared pair by pair.
 const (
-	DeadStale   = "stale"   // 낡음: 대체된 것도 이 상태다(memory/supersede.go)
-	DeadHidden  = "hidden"  // 거절된 후보
+	DeadStale   = "stale"   // 대체됨(superseded). 기준값 파일이 이 이름을 쓴다
+	DeadHidden  = "hidden"  // 치움(removed): 옛 거절 후보·만료·수동 낡음. 기준값 파일이 이 이름을 쓴다
 	DeadExpired = "expired" // 날이 지난 휘발 기억(사용자 말이라 상태를 바꾸지 않은 것도)
 	DeadGone    = "gone"    // 그 시각에 이미 지운 기억(재생: 사본에 없음, 감사: 지운 시각이 주입보다 앞섬)
 )
@@ -22,9 +22,9 @@ const (
 // topic that is still live).
 func DeadReason(m memory.Memory, at int64) string {
 	switch {
-	case m.State == memory.StateStale:
+	case m.State == memory.StateSuperseded:
 		return DeadStale
-	case m.State == memory.StateHidden:
+	case m.State == memory.StateRemoved:
 		return DeadHidden
 	case m.Freshness(time.UnixMilli(at)) == memory.FreshExpired:
 		return DeadExpired

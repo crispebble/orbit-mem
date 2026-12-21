@@ -20,11 +20,11 @@ const (
 	ImportForgotten = "forgotten" // 지운 기억이다(id나 legacy_id가 forgotten에 있다): 되살리지 않고 건너뛴다
 )
 
-// Export reads every memory in the given states (all but hidden when none are given) with
-// its sources, days and links, oldest first.
+// Export reads every memory in the given states (all when none are given) with its sources, days and links,
+// oldest first.
 func (s *Store) Export(states ...string) ([]Memory, error) {
 	if len(states) == 0 {
-		states = []string{StateCandidate, StateConfirmed, StateStale}
+		states = States
 	}
 	list, err := s.List(states...)
 	if err != nil {
@@ -53,10 +53,14 @@ var memoryIDForm = regexp.MustCompile(`^m-[0-9A-Za-z]+$`)
 func ValidMemoryID(id string) bool { return memoryIDForm.MatchString(id) }
 
 // Import adds an exported memory as it was: the same id, kind, scope, state, texts, times
-// and sources, with one history entry "import" (reason). It never changes a memory that is
-// already there. With dry, it only says what it would do. Links are left to the caller
-// (both ends must be there first).
+// and sources, with one history entry "import" (reason). A state of before schema 8 (an export of 0.22) is read
+// by legacyState, as an old snapshot is. It never changes a memory that is already there, except one rule: the
+// current value of a topic stays one (seat.go). When the imported memory and a memory already there are both
+// current in the same place, the one changed later (updated_at) stays current and the other is superseded by it,
+// and that change is kept as one ledger line (ChangeImportSeat, channel cli) that undoes it. With dry, it only
+// says what it would do. Links are left to the caller (both ends must be there first).
 func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
+	m.State = legacyState(m.State, m.SupersededBy != "")
 	m.Title = strings.TrimSpace(m.Title)
 	if !ValidMemoryID(m.ID) || !validKind(m.Kind) || m.Title == "" || strings.ContainsAny(m.Title, "\r\n") ||
 		utf8.RuneCountInString(m.Title) > 200 || len(m.Body) > 32<<10 || !validScope(m.Scope) || !contains(States, m.State) {
@@ -80,8 +84,9 @@ func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
 	if n > 0 {
 		return ImportExists, nil
 	}
-	if m.State != StateHidden {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE kind=? AND scope=? AND title_key=? AND state<>?`, m.Kind, m.Scope, TitleKey(m.Title), StateHidden).Scan(&n); err != nil {
+	// 치운 기억(옛 숨김·만료 포함)은 같은 제목이 있어도 들인다: 어디에도 보이지 않아 겹쳐 보이지 않는다.
+	if m.State != StateRemoved {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE kind=? AND scope=? AND title_key=? AND state<>?`, m.Kind, m.Scope, TitleKey(m.Title), StateRemoved).Scan(&n); err != nil {
 			return "", err
 		}
 		if n > 0 {
@@ -143,6 +148,19 @@ func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
 	}
 	if err := versionTx(tx, m, "import", reason, now); err != nil {
 		return "", err
+	}
+	// 출처가 다 붙은 뒤에 주제 자리를 맞춘다: 믿을 수 없는 출처뿐인 기억은 자리를 차지하지 않는다.
+	displaced, err := settleSeatTx(tx, m.ID, now)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range displaced {
+		if _, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
+			Targets: []string{d.Before.ID, d.Winner}, Before: LedgerBefore{Memories: []Memory{d.Before}},
+			Summary: "들여오기: 같은 자리의 현재값 " + d.Before.ID + "를 더 새 " + d.Winner + "가 대체함",
+			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason}); err != nil {
+			return "", err
+		}
 	}
 	return ImportDone, tx.Commit()
 }

@@ -79,8 +79,7 @@ type Payload struct {
 	Actor       string   `json:"actor,omitempty"`       // 자동 변경·되돌리기를 한 쪽(user·ai·automation)
 	Activity    string   `json:"activity,omitempty"`    // stale: 일지를 옮긴 활동 기록 줄(host\x00session, S4-8)
 	// NewID is, on a supersede kept by a save's automatic replacement (replaceTable), the new memory that replaced
-	// the old one (MemoryIDs[0]). Undoing it puts that memory back to candidate and keeps the pair in
-	// supersede_reverts. It is not in the ledger line's before, whose version check would otherwise stop the
+	// the old one (MemoryIDs[0]). Undoing it supersedes that memory by the old one again. It is not in the ledger line's before, whose version check would otherwise stop the
 	// undo once the new memory is confirmed or saved again.
 	NewID string `json:"newId,omitempty"`
 }
@@ -373,17 +372,7 @@ func (s *Store) Decide(in DecideInput) (DecideResult, error) {
 		decision = "edit"
 	}
 	switch in.Decision {
-	case "reject":
-		if p.Kind == ProposalConfirm {
-			for _, id := range p.MemoryIDs {
-				if m, err := getTx(s.db, id); err == nil && m.State == StateCandidate {
-					if _, err := s.SetState(id, StateHidden, "제안 거절: "+in.Note); err != nil {
-						return res, err
-					}
-					res.Changed = append(res.Changed, id)
-				}
-			}
-		}
+	case "reject": // 거절은 기억을 바꾸지 않는다: 스키마 8에는 숨길 후보가 없다
 		if err := s.finish(&p, StatusRejected, in.Note); err != nil {
 			return res, err
 		}
@@ -470,15 +459,15 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	switch p.Kind {
 	case ProposalConfirm:
 		for _, id := range p.MemoryIDs {
-			confirmed := StateConfirmed
+			confirmed := StateCurrent
 			u := UpdateInput{ID: id, State: &confirmed, Reason: "제안 승인 " + p.ID, Action: "confirm"}
 			if in.Who.quote() != "" {
 				// 사용자 말로 승인했으면 그 말로 확정한다: 어긋남 쌍이 사용자가 고른 쪽으로 한 번에 풀린다(settleConflictsAfterQuote).
 				u.Who = in.Who
 			}
 			if p.Status == StatusAuto {
-				// 자동 확정은 후보일 때만: 다른 프로세스가 먼저 확정했으면 겹쳐 쓰지 않는다.
-				u.ExpectState, u.Reason = StateCandidate, "자동 확정 "+p.ID+": "+p.Payload.Evidence
+				// 자동 확정은 현재값일 때만: 그사이 대체되거나 치워졌으면 되살리지 않는다.
+				u.ExpectState, u.Reason = StateCurrent, "자동 확정 "+p.ID+": "+p.Payload.Evidence
 			}
 			if len(p.MemoryIDs) == 1 {
 				u.Title, u.Body = in.Title, in.Body
@@ -490,7 +479,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 	case ProposalStale:
 		for _, id := range p.MemoryIDs {
-			if _, err := s.SetState(id, StateStale, "제안 승인 "+p.ID+": "+p.Title); err != nil {
+			if _, err := s.SetState(id, StateRemoved, "제안 승인 "+p.ID+": "+p.Title); err != nil {
 				return err
 			}
 			res.Changed = append(res.Changed, id)
@@ -524,7 +513,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 		if p.Kind == ProposalMerge {
 			for _, id := range p.MemoryIDs {
-				if m, err := getTx(s.db, id); err != nil || m.State != StateCandidate && m.State != StateConfirmed {
+				if m, err := getTx(s.db, id); err != nil || m.State != StateCurrent {
 					return errMergeGone
 				}
 			}
@@ -539,7 +528,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		}
 		// 합친 기억은 늘 확정이다(후보 단계는 걷어냈다, 명세 · orbit-mem 2판 6절). 출처 등급은 합친 기억들 가운데 가장 높은
 		// 등급이라 믿을 수 없는 것뿐이면 그 등급으로 남는다(D7).
-		state := StateConfirmed
+		state := StateCurrent
 		trust, err := trustOfAll(s.db, p.MemoryIDs)
 		if err != nil {
 			return err
@@ -585,8 +574,8 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 				}
 			}
 		}
-		if m.State != state && state == StateConfirmed {
-			if m, err = s.SetState(m.ID, StateConfirmed, "제안 승인 "+p.ID); err != nil {
+		if m.State != state {
+			if m, err = s.SetState(m.ID, state, "제안 승인 "+p.ID); err != nil {
 				return err
 			}
 		}
@@ -735,13 +724,8 @@ func (s *Store) CloseSettled() (int, error) {
 		if p.Kind != ProposalConfirm {
 			continue
 		}
-		settled := true
-		for _, id := range p.MemoryIDs {
-			if m, err := getTx(s.db, id); err == nil && m.State == StateCandidate {
-				settled = false
-			}
-		}
-		if settled {
+		// 스키마 8에는 후보가 없어 확정 제안이 기다릴 것이 없다(명세 · orbit-mem 2판 13절).
+		if settled := true; settled {
 			if err := s.finish(&p, StatusSettled, "후보가 이미 정리됨"); err != nil {
 				return n, err
 			}
@@ -852,7 +836,7 @@ func (s *Store) prepareRetag(in *ProposalInput) error {
 		if len(in.Payload.FromTags) == 0 {
 			return i18n.Errorf("memory.err.need_ids_or_from", ErrInvalid)
 		}
-		all, err := s.list([]string{StateCandidate, StateConfirmed, StateStale}) // 숨김(거절한 후보)은 뺀다
+		all, err := s.list(States) // 숨김(거절한 후보)은 뺀다
 		if err != nil {
 			return err
 		}

@@ -32,7 +32,7 @@ func renameFixture(t *testing.T) (*Store, map[string]Memory) {
 	if _, err := s.Pin(out["core"].ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	for key, state := range map[string]string{"stale": StateStale, "hidden": StateHidden} {
+	for key, state := range map[string]string{"stale": StateSuperseded, "hidden": StateRemoved} {
 		if _, err := s.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, state, out[key].ID); err != nil {
 			t.Fatal(err)
 		}

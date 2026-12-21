@@ -15,7 +15,7 @@ func TestSuggestCore_교정과_어김이_많은_규칙부터_한도_안에서_�
 	withBody := func(in SaveInput) SaveInput { in.Body = body; return in }
 	corrected := save(withBody(userSays(KindRule, "답은 존댓말", "말투")))
 	violated := aiLearns(KindRule, "커밋 경로 명시", "커밋")
-	violated.State, violated.Body = StateConfirmed, body
+	violated.State, violated.Body = StateCurrent, body
 	vm := save(violated)
 	followed := save(withBody(userSays(KindRule, "문서는 Atlas에", "문서")))
 	quiet := save(withBody(userSays(KindRule, "조용한 규칙", "조용")))
@@ -29,7 +29,10 @@ func TestSuggestCore_교정과_어김이_많은_규칙부터_한도_안에서_�
 	long := userSays(KindRule, "긴 규칙", "긴")
 	long.Body = strings.Repeat("나", 1100)
 	lm := save(long)
-	cand := save(asCandidate(aiLearns(KindRule, "후보 규칙", "후보")))
+	cand := save(aiLearns(KindRule, "치운 규칙", "후보")) // 치운 기억은 핵심 후보가 아니다
+	if _, err := s.SetState(cand.ID, StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
 	dec := save(userSays(KindDecision, "user 결정은 핵심 후보가 아니다", "결정"))
 	for i := 0; i < 2; i++ {
 		if err := s.RecordCorrection(CorrectionInput{Quote: "존댓말 쓰라고", TargetKind: TargetKindMemory, Target: corrected.ID}); err != nil {

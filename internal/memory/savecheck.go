@@ -91,7 +91,7 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	}
 	if in.LegacyID == "" { // 들여오기는 Save가 단축하지 않는다
 		var id string
-		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state IN ('candidate','confirmed','hidden') ORDER BY created_at LIMIT 1`,
+		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state='current' ORDER BY created_at LIMIT 1`,
 			in.Kind, in.Scope, TitleKey(in.Title)).Scan(&id)
 		switch {
 		case err == nil:
@@ -154,7 +154,7 @@ func bestSimilar(list []Similar) []Similar {
 
 // topicValues are the current (candidate, confirmed) memories of scope and topic, oldest first.
 func (s *Store) topicValues(scope, topic string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND state IN ('candidate','confirmed') ORDER BY created_at, id`, scope, topic)
+	rows, err := s.db.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND state='current' ORDER BY created_at, id`, scope, topic)
 	if err != nil {
 		return nil, err
 	}

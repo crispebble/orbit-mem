@@ -215,7 +215,7 @@ func TestCompute_기억_그래프_지표(t *testing.T) {
 	b := save("B", "Orbit", "ui")
 	save("C", "imported:server-knowledge")
 	hidden := save("D", "studio")
-	if _, err := s.SetState(hidden.ID, memory.StateHidden, "거절"); err != nil {
+	if _, err := s.SetState(hidden.ID, memory.StateRemoved, "거절"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Link(memory.LinkInput{From: a.ID, To: b.ID, Origin: memory.LinkOriginAI}); err != nil {
@@ -257,7 +257,7 @@ func TestCompute_옛_기억_정리_지표(t *testing.T) {
 	if err := s.SetMeta("legacy_baseline", `{"day":"2026-10-31","states":{"candidate":4}}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(b.ID, memory.StateStale, "제안 승인"); err != nil {
+	if _, err := s.SetState(b.ID, memory.StateSuperseded, "제안 승인"); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Compute(s, "2026-10-25", "2026-10-31")
@@ -267,11 +267,11 @@ func TestCompute_옛_기억_정리_지표(t *testing.T) {
 	if l := rep.Legacy; l.Total != 3 || l.Judged != 2 || l.Left != 1 || l.By["keep"] != 1 || l.By["stale"] != 1 {
 		t.Fatalf("옛 기억 지표: %+v", l)
 	}
-	if rep.States["confirmed"] != 3 || rep.States["stale"] != 1 { // 새 저장은 늘 확정
+	if rep.States[memory.StateCurrent] != 3 || rep.States[memory.StateSuperseded] != 1 { // 새 저장은 늘 현재값
 		t.Fatalf("상태별 기억 수: %+v", rep.States)
 	}
 	out := Render(rep)
-	for _, want := range []string{"Legacy cleanup: 3 targets, 2 judged(kept 1 · stale 1), 1 left", "Memory states: candidate 0 · confirmed 3 · stale 1 · hidden 0 (legacy cleanup started 2026-10-31: candidate 4 · confirmed 0 · stale 0 · hidden 0)"} {
+	for _, want := range []string{"Legacy cleanup: 3 targets, 2 judged(kept 1 · stale 1), 1 left", "Memory states: current 3 · superseded 1 · removed 0 (legacy cleanup started 2026-10-31: current 4 · superseded 0 · removed 0)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q가 없습니다:\n%s", want, out)
 		}

@@ -18,10 +18,11 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	clock := time.Now().Add(-72 * time.Hour) // 확인함은 지금 시각으로 남는다: 사건은 그 전이다
 	s.Now = func() time.Time { return clock }
 	// 옛 후보의 자동 확정 한 줄(감사 목록의 자동 변경). 새 저장은 늘 확정이라 후보를 직접 만든다.
-	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1", State: memory.StateCandidate}
+	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1", State: memory.StateCurrent}
 	m, _ := s.Save(in)
 	clock = clock.Add(24 * time.Hour)
-	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalConfirm, Title: "자동 확정: " + m.Title, MemoryIDs: []string{m.ID}, Evidence: "seen_days"}); err != nil {
+	// 스키마 8에는 후보가 없어 확정 대신 재분류 자동 변경으로 감사 목록의 한 줄을 만든다.
+	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalReclassify, Title: "자동 재분류: " + m.Title, MemoryIDs: []string{m.ID}, Payload: memory.Payload{Kind: memory.KindFact}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, sess := range []string{"a", "b", "c"} {
@@ -43,7 +44,7 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	if _, errOut, code := run(t, "", "audit", "revert", a.Changes[0].LedgerID); code != 0 {
 		t.Fatalf("revert: %s", errOut)
 	}
-	if got, _ := s.Get(m.ID); got.State != memory.StateCandidate {
+	if got, _ := s.Get(m.ID); got.State != memory.StateCurrent {
 		t.Fatalf("되돌린 뒤 %s", got.State)
 	}
 	if _, errOut, code := run(t, "", "audit", "dismiss", a.Corrections[0].Key); code != 0 {
@@ -64,8 +65,9 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 새 쪽은 믿을 수 없는 출처라 자리를 차지하지 않고 어긋남으로 남는다(믿을 수 있는 저장은 대체한다).
 	nw, _, err := s.SaveWith(memory.SaveInput{Kind: "fact", Title: "배포는 화요일에 한다", Topic: "배포 요일", Scope: "project:github.com/o/r",
-		Source: memory.Source{Kind: "session", Ref: "s"}})
+		Source: memory.Source{Kind: "session", Ref: "s", Trust: memory.TrustUntrusted}})
 	if err != nil {
 		t.Fatal(err)
 	}

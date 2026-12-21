@@ -93,7 +93,7 @@ func TestReviewN5_나누기_직전에_바뀐_원래_기억은_나누지_않는�
 	if err != nil || len(rep.Applied) != 0 || len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0].Skip, "changed") {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	if got := mustGet(t, s, m.ID); got.State == StateStale || got.Body != "다른 사람이 고친 본문" {
+	if got := mustGet(t, s, m.ID); got.State == StateSuperseded || got.Body != "다른 사람이 고친 본문" {
 		t.Fatalf("original overwritten: %+v", got)
 	}
 }

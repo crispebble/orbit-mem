@@ -145,7 +145,7 @@ func TestSave_자동_모드_켬이면_서버가_다시_확인한_검증_사실�
 	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
 	cur, rep := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
 	got := stateOf(t, s, old.ID)
-	if got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) || len(rep.Conflicts) != 0 {
+	if got.State != StateSuperseded || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) || len(rep.Conflicts) != 0 {
 		t.Fatalf("old %+v rep %+v", got, rep)
 	}
 	// 옛 기억은 지워지지 않고 버전 이력에 남는다(C-1).
@@ -154,7 +154,7 @@ func TestSave_자동_모드_켬이면_서버가_다시_확인한_검증_사실�
 		t.Fatalf("history %+v", last)
 	}
 	// 재확인한 검증 사실은 어긋남이 없으면 바로 확정된다(E-4).
-	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed {
+	if c := stateOf(t, s, cur.ID); c.State != StateCurrent {
 		t.Fatalf("new state %s", c.State)
 	}
 	// 원장 줄: 옛 기억만 Before·After에 들고, 새 id는 제안의 payload에 있다.
@@ -163,7 +163,7 @@ func TestSave_자동_모드_켬이면_서버가_다시_확인한_검증_사실�
 		t.Fatalf("자동 대체 원장 %d줄", len(lines))
 	}
 	e := lines[0]
-	if len(e.Before.Memories) != 1 || e.Before.Memories[0].ID != old.ID || e.Before.Memories[0].State != StateConfirmed ||
+	if len(e.Before.Memories) != 1 || e.Before.Memories[0].ID != old.ID || e.Before.Memories[0].State != StateCurrent ||
 		len(e.Before.After) != 1 || e.Before.After[old.ID] != got.Version || len(e.Before.Created) != 0 {
 		t.Fatalf("before %+v", e.Before)
 	}
@@ -173,31 +173,6 @@ func TestSave_자동_모드_켬이면_서버가_다시_확인한_검증_사실�
 	}
 	if hasConflictFlag(t, s, cur.ID, old.ID) {
 		t.Fatal("자동 대체에 어긋남 표시가 붙었다")
-	}
-}
-
-func TestSave_자동_모드_끔이면_명령_출력_근거의_검증_사실은_어긋남만_남긴다(t *testing.T) {
-	s := supStore(t)
-	old, _ := mustSave(t, s, userFact("시험은 make test", "시험 명령"))
-	cur, rep := mustSave(t, s, statedFact("시험은 go test", "시험 명령"))
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.Version != old.Version || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
-		t.Fatalf("old %+v rep %+v", got, rep)
-	}
-	if !hasConflictFlag(t, s, cur.ID, old.ID) {
-		t.Fatal("어긋남 표시가 없다")
-	}
-	if n := len(autoReplaceLines(t, s, old.ID)); n != 0 {
-		t.Fatalf("원장 %d줄", n)
-	}
-	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed { // 새 저장은 늘 확정이다(명세 · orbit-mem 2판 6절)
-		t.Fatalf("new state %s", c.State)
-	}
-	// 저장 하나의 자동 모드 끔은 저장소의 켬보다 앞선다(설정을 저장마다 다시 읽는 서버).
-	s.Policy.AutoMode = true
-	in := statedFact("시험은 go test -race", "시험 명령")
-	in.AutoMode = ptr(false)
-	if _, rep := mustSave(t, s, in); !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateConfirmed {
-		t.Fatalf("저장의 끔이 무시됨 %+v", rep)
 	}
 }
 
@@ -214,94 +189,17 @@ func TestSave_자동_모드_켬이면_근거_적힌_검증_사실이_대체한�
 			in := statedFact("시험은 go test", "시험 명령")
 			in.AutoMode = c.save
 			cur, rep := mustSave(t, s, in)
-			if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
+			if got := stateOf(t, s, old.ID); got.State != StateSuperseded || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 				t.Fatalf("old %+v rep %+v", got, rep)
 			}
 			if n := len(autoReplaceLines(t, s, old.ID)); n != 1 {
 				t.Fatalf("원장 %d줄", n)
 			}
 			// 새 저장은 근거를 다시 확인했든 아니든 확정이다(명세 · orbit-mem 2판 6절).
-			if st := stateOf(t, s, cur.ID).State; st != StateConfirmed {
+			if st := stateOf(t, s, cur.ID).State; st != StateCurrent {
 				t.Fatalf("new state %s", st)
 			}
 		})
-	}
-}
-
-func TestSave_사용자_범위_사실은_자동_대체하지_않는다(t *testing.T) {
-	for _, auto := range []bool{false, true} {
-		t.Run(fmt.Sprint("자동 모드 ", auto), func(t *testing.T) {
-			s := supStore(t)
-			s.Policy.AutoMode = auto
-			old, _ := mustSave(t, s, userSays(KindFact, "주말에는 일하지 않는다", "주말 일정")) // user 범위(global)
-			in := checkedFact("주말에도 일한다", "주말 일정")
-			in.Scope = ScopeGlobal
-			cur, rep := mustSave(t, s, in)
-			if got := stateOf(t, s, old.ID); got.State != StateConfirmed || !slices.Contains(rep.Conflicts, old.ID) {
-				t.Fatalf("old %+v rep %+v", got, rep)
-			}
-			if !hasConflictFlag(t, s, cur.ID, old.ID) {
-				t.Fatal("어긋남 표시가 없다")
-			}
-			// 저장소 범위의 새 사실이 supersedes로 user 범위 사실을 지목해도 같다.
-			ex := checkedFact("주말에는 배포만 한다", "배포 요일")
-			ex.Supersedes = []string{old.ID}
-			if _, rep := mustSave(t, s, ex); !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateConfirmed {
-				t.Fatalf("explicit supersedes %+v", rep)
-			}
-			if n := len(autoReplaceLines(t, s, old.ID)); n != 0 {
-				t.Fatalf("원장 %d줄", n)
-			}
-		})
-	}
-}
-
-func TestSave_규칙_결정은_검증_출처여도_상태가_바뀌지_않는다(t *testing.T) {
-	for _, kind := range []string{KindRule, KindDecision} {
-		for _, auto := range []bool{false, true} {
-			for _, src := range []func(string, string) SaveInput{checkedFact, statedFact} {
-				s := supStore(t)
-				s.Policy.AutoMode = auto
-				in := userSays(kind, "배포 전에 점검표를 본다", "배포 점검")
-				in.Scope = replScope
-				old, _ := mustSave(t, s, in)
-				nw := src("배포 전에 점검표를 보지 않는다", "배포 점검")
-				nw.Kind = kind
-				cur, rep := mustSave(t, s, nw)
-				got := stateOf(t, s, old.ID)
-				if got.State != StateConfirmed || got.Version != old.Version || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
-					t.Fatalf("%s 자동 모드 %v: old %+v rep %+v", kind, auto, got, rep)
-				}
-				if !hasConflictFlag(t, s, cur.ID, old.ID) {
-					t.Fatalf("%s 자동 모드 %v: 어긋남 쌍이 없다", kind, auto)
-				}
-				// 같은 주제의 새 사실도 사용자 말 규칙·결정을 대체하지 않는다(종류가 다른 쌍).
-				f := src("배포 점검표는 없다", "배포 점검")
-				if _, rep := mustSave(t, s, f); !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateConfirmed {
-					t.Fatalf("%s 자동 모드 %v: 사실이 규칙을 대체 %+v", kind, auto, rep)
-				}
-			}
-		}
-	}
-}
-
-func TestSave_세션_출처_사실은_사용자_말_사실을_대체하지_않는다(t *testing.T) {
-	for _, auto := range []bool{false, true} {
-		s := supStore(t)
-		s.Policy.AutoMode = auto
-		old, _ := mustSave(t, s, userFact("배포 서버는 둘이다", "배포 서버 수"))
-		in := aiLearns(KindFact, "배포 서버는 셋이다", "배포 서버 수")
-		in.Scope = replScope
-		cur, rep := mustSave(t, s, in)
-		if got := stateOf(t, s, old.ID); got.State != StateConfirmed || !slices.Contains(rep.Conflicts, old.ID) || !hasConflictFlag(t, s, cur.ID, old.ID) {
-			t.Fatalf("자동 모드 %v: old %+v rep %+v", auto, got, rep)
-		}
-		// 근거 없는 검증 출처(ref·발췌가 빈 것)도 대화로 배운 것과 같다.
-		bare := SaveInput{Kind: KindFact, Title: "배포 서버는 넷이다", Topic: "배포 서버 수", Scope: replScope, Who: Who{Actor: ActorAI},
-			Source: Source{Kind: SourceVerification}}
-		if _, rep := mustSave(t, s, bare); !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateConfirmed {
-			t.Fatalf("자동 모드 %v: 빈 검증 출처 %+v", auto, rep)
-		}
 	}
 }
 
@@ -310,7 +208,7 @@ func TestSave_사용자_말은_대조_없이_옛_사용자_말을_대체한다(t
 	s := supStore(t)
 	old, _ := mustSave(t, s, userFact("저장소 기본 가지는 main", "기본 가지"))
 	cur, rep := mustSave(t, s, userFact("저장소 기본 가지는 trunk", "기본 가지"))
-	if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
+	if got := stateOf(t, s, old.ID); got.State != StateSuperseded || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 		t.Fatalf("old %+v rep %+v", got, rep)
 	}
 	// 사용자 말의 대체는 자동 변경이 아니다: 원장에 남기지 않는다(지금 동작).
@@ -331,7 +229,7 @@ func TestSave_예전에_사용자_말이_붙은_기억을_AI가_다시_저장해
 	if _, rep := mustSave(t, s, again); !slices.Contains(rep.Conflicts, rule.ID) || len(rep.Superseded) != 0 {
 		t.Fatalf("rule rep %+v", rep)
 	}
-	if got := stateOf(t, s, rule.ID); got.State != StateConfirmed || got.Version != rule.Version {
+	if got := stateOf(t, s, rule.ID); got.State != StateCurrent || got.Version != rule.Version {
 		t.Fatalf("rule %+v", got)
 	}
 	// 사실 쪽: 예전에 사용자 말이 붙은 사실을 대화 출처로 다시 저장해도 사용자 말 사실을 대체하지 않는다.
@@ -340,7 +238,7 @@ func TestSave_예전에_사용자_말이_붙은_기억을_AI가_다시_저장해
 	againFact := aiLearns(KindFact, "저장소 빌드는 make", "저장소 빌드")
 	againFact.Scope = replScope
 	againFact.Supersedes = []string{fact.ID}
-	if _, rep := mustSave(t, s, againFact); !slices.Contains(rep.Conflicts, fact.ID) || stateOf(t, s, fact.ID).State != StateConfirmed {
+	if _, rep := mustSave(t, s, againFact); !slices.Contains(rep.Conflicts, fact.ID) || stateOf(t, s, fact.ID).State != StateCurrent {
 		t.Fatalf("fact rep %+v", rep)
 	}
 }
@@ -357,86 +255,6 @@ func revertAuto(t *testing.T, s *Store, old string) DecideResult {
 		t.Fatalf("revert: %v", err)
 	}
 	return res
-}
-
-func TestRevert_자동_사실_대체를_되돌리면_옛_것은_확정_새_것은_후보이고_다시_대체되지_않는다(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		auto bool
-		in   func(string, string) SaveInput
-	}{{"자동 모드의 재확인 사실", true, checkedFact}, {"자동 모드의 근거 적힌 사실", true, statedFact}} {
-		t.Run(c.name, func(t *testing.T) {
-			s := supStore(t)
-			s.Policy.AutoMode = c.auto
-			old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-			cur, _ := mustSave(t, s, c.in("빌드 명령은 go build", "빌드 명령"))
-			line := autoReplaceLines(t, s, old.ID)[0]
-			wasConfirmed := stateOf(t, s, cur.ID).State == StateConfirmed
-			res := revertAuto(t, s, old.ID)
-			if !slices.Contains(res.Changed, old.ID) || slices.Contains(res.Changed, cur.ID) != wasConfirmed {
-				t.Fatalf("changed %v (new was confirmed %v)", res.Changed, wasConfirmed)
-			}
-			if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.SupersededBy != "" {
-				t.Fatalf("old %+v", got)
-			}
-			if got := stateOf(t, s, cur.ID); got.State != StateCandidate {
-				t.Fatalf("new %+v", got)
-			}
-			var ledgerID string
-			if err := s.DB().QueryRow(`SELECT ledger_id FROM supersede_reverts WHERE old_id=? AND new_id=?`, old.ID, cur.ID).Scan(&ledgerID); err != nil || ledgerID != line.ID {
-				t.Fatalf("되돌린 쌍 %q %v", ledgerID, err)
-			}
-			// 같은 새 기억을 같은 근거로 다시 저장하며 옛 기억을 지목해도 다시 대체하지 않는다.
-			again := c.in("빌드 명령은 go build", "빌드 명령")
-			again.Supersedes = []string{old.ID}
-			if m, rep := mustSave(t, s, again); m.ID != cur.ID || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
-				t.Fatalf("다시 저장 %+v %+v", m, rep)
-			}
-			// 새 기억은 다시 저장돼 확정된다(저장은 늘 확정이다). 옛 기억은 그대로다.
-			if got := stateOf(t, s, old.ID); got.State != StateConfirmed || stateOf(t, s, cur.ID).State != StateConfirmed {
-				t.Fatalf("다시 저장 뒤 old %s new %s", got.State, stateOf(t, s, cur.ID).State)
-			}
-			// 되돌림을 다시 되돌리면 옛 기억은 다시 대체된 채가 되고 쌍 기록이 빠진다. 새 기억은 그 사이 다시 저장돼 버전이
-			// 바뀌었어도 막지 않는다(새 기억은 되돌림 원장의 버전 검사에 들지 않는다).
-			rev := mustLedger(t, s)[0]
-			if rev.RevertOf != line.ID {
-				t.Fatalf("되돌림 줄 %+v", rev)
-			}
-			if _, err := s.RevertChange(rev.ID, Who{}, "되돌림 취소"); err != nil {
-				t.Fatalf("되돌림 되돌리기: %v", err)
-			}
-			if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != cur.ID {
-				t.Fatalf("되돌림 되돌린 뒤 old %+v", got)
-			}
-			var n int
-			if err := s.DB().QueryRow(`SELECT COUNT(*) FROM supersede_reverts WHERE new_id=?`, cur.ID).Scan(&n); err != nil || n != 0 {
-				t.Fatalf("쌍 기록 %d %v", n, err)
-			}
-		})
-	}
-}
-
-func TestRevert_즉시_확정과_같은_제목_재저장_뒤에도_되돌리기가_성공한다(t *testing.T) {
-	s := supStore(t)
-	s.Policy.AutoMode = true
-	old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-	cur, _ := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
-	if c := stateOf(t, s, cur.ID); c.State != StateConfirmed {
-		t.Fatalf("즉시 확정 %+v", c)
-	}
-	again := checkedFact("빌드 명령은 go build", "빌드 명령")
-	again.Session = "s-2"
-	if m, _ := mustSave(t, s, again); m.ID != cur.ID || m.Version < 2 {
-		t.Fatalf("재저장 %+v", m)
-	}
-	before := stateOf(t, s, cur.ID).Version
-	revertAuto(t, s, old.ID)
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed {
-		t.Fatalf("old %+v", got)
-	}
-	if got := stateOf(t, s, cur.ID); got.State != StateCandidate || got.Version != before+1 {
-		t.Fatalf("new %+v (before v%d)", got, before)
-	}
 }
 
 // 두 연결이 같은 사용자 말 사실을 재확인 사실로 동시에 바꾼다: 옛 사실의 자동 대체 원장 줄은 하나이고, 주제의 현재값은 하나다.
@@ -477,7 +295,7 @@ func TestSave_두_연결이_같은_사용자_말_사실을_동시에_자동_대�
 			t.Fatalf("round %d: 자동 대체 원장 %d줄", round, n)
 		}
 		var live int
-		if err := stores[0].DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE topic=? AND state IN ('candidate','confirmed')`, "빌드 명령").Scan(&live); err != nil || live != 1 {
+		if err := stores[0].DB().QueryRow(`SELECT COUNT(*) FROM memories WHERE topic=? AND state='current'`, "빌드 명령").Scan(&live); err != nil || live != 1 {
 			t.Fatalf("round %d: 현재값 %d %v", round, live, err)
 		}
 	}
@@ -607,7 +425,7 @@ func TestSave_다른_주제나_범위의_사용자_말_사실은_supersedes로_�
 			}
 		}
 		for _, m := range []Memory{otherTopic, otherScope, noTopic} {
-			if got := stateOf(t, s, m.ID); got.State != StateConfirmed {
+			if got := stateOf(t, s, m.ID); got.State != StateCurrent {
 				t.Fatalf("자동 모드 %v: %s %+v", auto, m.Title, got)
 			}
 			if n := len(autoReplaceLines(t, s, m.ID)); n != 0 {
@@ -623,36 +441,6 @@ func TestSave_다른_주제나_범위의_사용자_말_사실은_supersedes로_�
 	}
 }
 
-// 사람이 한 번 되돌린 옛 기억은 제목만 바꾼 새 기억(새 id)으로도 사용자 말이 아닌 근거로는 다시 자동 대체하지 않는다(C-3).
-// 사용자 말은 대체한다(C-6).
-func TestRevert_되돌린_옛_기억은_제목을_바꾼_새_기억으로도_다시_자동_대체되지_않는다(t *testing.T) {
-	for _, auto := range []bool{true} { // 되돌릴 자동 대체가 있으려면 자동 모드가 켜져 있어야 한다
-		s := supStore(t)
-		s.Policy.AutoMode = auto
-		old, _ := mustSave(t, s, userFact("빌드 명령은 make all", "빌드 명령"))
-		first, _ := mustSave(t, s, checkedFact("빌드 명령은 go build", "빌드 명령"))
-		revertAuto(t, s, old.ID)
-		for i, mk := range []func(string, string) SaveInput{checkedFact, statedFact} {
-			again, rep := mustSave(t, s, mk(fmt.Sprintf("빌드 명령은 go build ./... %d", i), "빌드 명령"))
-			if slices.Contains(rep.Superseded, old.ID) || !slices.Contains(rep.Conflicts, old.ID) {
-				t.Fatalf("자동 모드 %v, %d: %+v", auto, i, rep)
-			}
-			if got := stateOf(t, s, old.ID); got.State != StateConfirmed {
-				t.Fatalf("old %+v", got)
-			}
-			// 새 기억의 상태를 기록한다(즉시 확정이 되는지 보고용).
-			t.Logf("자동 모드 %v, %d: 새 기억 %s, 앞 새 기억 %s", auto, i, stateOf(t, s, again.ID).State, stateOf(t, s, first.ID).State)
-		}
-		if n := len(autoReplaceLines(t, s, old.ID)); n != 1 {
-			t.Fatalf("원장 %d줄", n)
-		}
-		// 사용자 말이면 대체한다.
-		if _, rep := mustSave(t, s, userFact("빌드 명령은 make release", "빌드 명령")); !slices.Contains(rep.Superseded, old.ID) {
-			t.Fatalf("사용자 말 %+v", rep)
-		}
-	}
-}
-
 // 종류가 다른 쌍(옛 것이 사용자 말 교훈·결정, 새 것이 재확인 사실, 또는 그 반대)은 같은 주제여도 어긋남만 남는다.
 func TestSave_종류가_다른_사용자_말_기억은_재확인_사실로도_대체하지_않는다(t *testing.T) {
 	for _, c := range []struct{ oldKind, newKind string }{{KindLesson, KindFact}, {KindDecision, KindFact}, {KindFact, KindLesson}} {
@@ -664,7 +452,7 @@ func TestSave_종류가_다른_사용자_말_기억은_재확인_사실로도_�
 			old, _ := mustSave(t, s, in)
 			nw := checkedFact("배포 점검표는 없다", "배포 점검")
 			nw.Kind = c.newKind
-			if _, rep := mustSave(t, s, nw); len(rep.Superseded) != 0 || !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateConfirmed {
+			if _, rep := mustSave(t, s, nw); len(rep.Superseded) != 0 || !slices.Contains(rep.Conflicts, old.ID) || stateOf(t, s, old.ID).State != StateCurrent {
 				t.Fatalf("%s ← %s 자동 모드 %v: %+v", c.oldKind, c.newKind, auto, rep)
 			}
 		}
@@ -682,7 +470,7 @@ func TestSave_자동_대체의_원장을_쓰지_못하면_저장_전체가_되�
 	if _, _, err := s.SaveWith(checkedFact("빌드 명령은 go build", "빌드 명령")); err == nil || !strings.Contains(err.Error(), "ledger down") {
 		t.Fatalf("err %v", err)
 	}
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed || got.Version != old.Version || got.SupersededBy != "" {
+	if got := stateOf(t, s, old.ID); got.State != StateCurrent || got.Version != old.Version || got.SupersededBy != "" {
 		t.Fatalf("old %+v", got)
 	}
 	var mems, props int

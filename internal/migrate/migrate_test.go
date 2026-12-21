@@ -126,12 +126,12 @@ func TestMigrate_상태와_종류를_설계표대로_옮긴다(t *testing.T) {
 			t.Errorf("%s: kind=%s state=%s, want %s %s", id, got[id].Kind, got[id].State, kind, state)
 		}
 	}
-	check("a", "fact", "confirmed")
-	check("b", "decision", "candidate")
-	check("c", "rule", "confirmed")
-	check("d", "fact", "candidate")
-	check("e", "fact", "candidate")
-	check("f", "lesson", "stale")
+	check("a", "fact", "current")
+	check("b", "decision", "current")
+	check("c", "rule", "current")
+	check("d", "fact", "current")
+	check("e", "fact", "current")
+	check("f", "lesson", "removed")
 	if !contains(got["d"].Tags, "옛:ISSUE") || !contains(got["e"].Tags, "옛:NOTE") || !contains(got["d"].Tags, "t") {
 		t.Errorf("legacy kind tags: %v %v", got["d"].Tags, got["e"].Tags)
 	}

@@ -43,12 +43,12 @@ func TestSaveCheck_같은_종류_범위_제목이면_단축_판정이고_그_기
 	if r.Verdict != CheckSameTitle || len(r.Existing) != 1 || r.Existing[0] != m.ID || len(r.Similar) != 0 {
 		t.Fatalf("same title: %+v", r)
 	}
-	// 거절된(hidden) 판도 Save가 단축하니 같은 제목이다.
-	if _, err := s.SetState(m.ID, StateHidden, "거절"); err != nil {
+	// 치운 판은 Save가 제목으로 찾지 않으니(새 기억이 된다) 같은 제목이 아니다.
+	if _, err := s.SetState(m.ID, StateRemoved, "치움"); err != nil {
 		t.Fatal(err)
 	}
-	if r := mustCheck(t, s, checkIn("배포 스크립트는 드라이런이 먼저", "", ""), 0); r.Verdict != CheckSameTitle || r.Existing[0] != m.ID {
-		t.Fatalf("hidden same title: %+v", r)
+	if r := mustCheck(t, s, checkIn("배포 스크립트는 드라이런이 먼저", "", ""), 0); r.Verdict == CheckSameTitle {
+		t.Fatalf("removed same title: %+v", r)
 	}
 	// 종류가 다르면 같은 제목 단축이 아니다(Save도 새로 만든다).
 	in := checkIn("배포 스크립트는 드라이런이 먼저", "", "")
@@ -84,7 +84,7 @@ func TestSaveCheck_같은_범위_주제의_현재값이_있으면_대체_판정�
 		t.Fatalf("other scope: %+v", r)
 	}
 	// 낡은 판만 남은 주제는 현재값이 없다.
-	if _, err := s.SetState(old.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(old.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustCheck(t, s, checkIn("배포는 아무 날", "", "배포 요일"), 0); r.Verdict == CheckSameTopic {
@@ -119,7 +119,7 @@ func TestSaveCheck_비슷한_기억은_같은_범위의_후보_확정에서_점�
 	far := saveDoc(t, s, "커밋 메시지는 한글로", "커밋 메시지 제목과 본문은 한글로 쓰고 배포 이야기는 넣지 않는다", "")
 	other := saveDocIn(t, s, "project:onidot", "배포 스크립트는 드라이런이 먼저다", body)
 	stale := saveDoc(t, s, "배포 스크립트 드라이런", body, "")
-	if _, err := s.SetState(stale.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(stale.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	r := mustCheck(t, s, checkIn("배포 스크립트는 드라이런을 먼저 돌린다", body, ""), 0.3)

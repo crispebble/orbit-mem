@@ -27,7 +27,7 @@ func TestQ3_고치기와_재분류는_바로_적용되고_되돌린다(t *testin
 	if err != nil || !out.Applied || out.LedgerID == "" {
 		t.Fatalf("edit %+v %v", out, err)
 	}
-	if got, _ := s.Get(c.ID); got.Title != "새 제목" || got.State != StateCandidate {
+	if got, _ := s.Get(c.ID); got.Title != "새 제목" || got.State != StateCurrent {
 		t.Fatalf("edit: %+v", got)
 	}
 	if _, err := s.RevertChange(out.LedgerID, Who{}, "틀림"); err != nil {
@@ -72,7 +72,7 @@ func TestQ4_방향_지침파일_되돌리기(t *testing.T) {
 	if err != nil || !out.Applied {
 		t.Fatalf("revert auto %+v %v", out, err)
 	}
-	if got, _ := s.Get(c.ID); got.State != StateCandidate {
+	if got, _ := s.Get(c.ID); got.State != StateCurrent {
 		t.Fatalf("되돌린 낡음: %s", got.State)
 	}
 	userLine := approveEdit(t, s, c.ID, "사람이 고친 가")
@@ -101,11 +101,11 @@ func TestQ5_재검토와_휘발은_대기_제안을_만들지_않는다(t *testi
 		t.Fatalf("got %+v", got)
 	}
 	for _, id := range []string{v.ID, vq.ID} {
-		if m, _ := s.Get(id); m.State != StateStale {
+		if m, _ := s.Get(id); m.State != StateRemoved {
 			t.Fatalf("volatile %s = %s", id, m.State)
 		}
 	}
-	if m, _ := s.Get(d.ID); m.State != StateConfirmed {
+	if m, _ := s.Get(d.ID); m.State != StateCurrent {
 		t.Fatalf("%s = %s", d.ID, m.State)
 	}
 	noPending(t, s)
@@ -129,28 +129,28 @@ func TestQ8_쌓인_대기를_정리한다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Applied != 4 || res.Dropped != 1 || len(res.Items) != 5 {
+	if res.Applied != 3 || res.Dropped != 2 || len(res.Items) != 5 { // 확정 제안은 스키마 8에서 할 것이 없어 닫힌다
 		t.Fatalf("res %+v", res)
 	}
 	noPending(t, s)
-	want := map[string]string{pConfirm.ID: StatusSettled, pLink.ID: StatusSettled, pStale.ID: StatusSettled, pDir.ID: StatusDropped, pRe.ID: StatusSettled}
+	want := map[string]string{pConfirm.ID: StatusDropped, pLink.ID: StatusSettled, pStale.ID: StatusSettled, pDir.ID: StatusDropped, pRe.ID: StatusSettled}
 	for id, st := range want {
 		p, _ := s.GetProposal(id)
 		if p.Status != st || !strings.HasPrefix(p.Note, "대기열 정리") {
 			t.Fatalf("%s(%s): %s %q", id, p.Kind, p.Status, p.Note)
 		}
 	}
-	if got, _ := s.Get(a.ID); got.State != StateConfirmed || len(got.Links) != 1 {
+	if got, _ := s.Get(a.ID); got.State != StateCurrent || len(got.Links) != 1 {
 		t.Fatalf("a %+v", got)
 	}
 	if got, _ := s.Get(b.ID); got.Kind != KindFact {
 		t.Fatalf("b %+v", got)
 	}
-	if got, _ := s.Get(rule.ID); got.State != StateStale {
+	if got, _ := s.Get(rule.ID); got.State != StateRemoved {
 		t.Fatalf("rule %+v", got)
 	}
 	after, _ := s.Proposals("")
-	if len(after) != len(before)+4 { // 옛 행은 남고, 적용한 넷은 자동 변경 행이 새로 생긴다
+	if len(after) != len(before)+3 { // 옛 행은 남고, 적용한 셋은 자동 변경 행이 새로 생긴다(확정 제안은 닫힘)
 		t.Fatalf("rows %d → %d", len(before), len(after))
 	}
 	again, err := s.DrainPending()

@@ -67,7 +67,7 @@ func TestThin_터미널과_파이프(t *testing.T) {
 func TestThin_search_show_list(t *testing.T) {
 	home(t)
 	s, a, b := thinSeed(t)
-	if _, err := s.Update(memory.UpdateInput{ID: b.ID, Action: "stale", State: ptr(memory.StateStale), Reason: "옮김"}); err != nil {
+	if _, err := s.Update(memory.UpdateInput{ID: b.ID, Action: "stale", State: ptr(memory.StateSuperseded), Reason: "옮김"}); err != nil {
 		t.Fatal(err)
 	}
 	var found struct {
@@ -78,7 +78,7 @@ func TestThin_search_show_list(t *testing.T) {
 		t.Fatalf("낡은 기억은 --stale일 때만: %+v", found)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "search", "서버A", "--stale")), &found)
-	if len(found.Items) != 1 || found.Items[0].State != "stale" {
+	if len(found.Items) != 1 || found.Items[0].State != "superseded" {
 		t.Fatalf("--stale: %+v", found)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "search", "--kind", "fact", "--stale", "-n", "5")), &found)
@@ -137,7 +137,7 @@ func TestThin_search_show_list(t *testing.T) {
 func TestThin_list_state_hidden은_숨긴_기억을_낸다(t *testing.T) {
 	home(t)
 	s, a, b := thinSeed(t)
-	if _, err := s.SetState(b.ID, memory.StateHidden, "아님"); err != nil {
+	if _, err := s.SetState(b.ID, memory.StateRemoved, "아님"); err != nil {
 		t.Fatal(err)
 	}
 	var found struct{ Items []struct{ ID, Note string } }
@@ -213,12 +213,12 @@ func TestThin_edit_stale(t *testing.T) {
 		t.Fatalf("--body와 --body-file은 함께 쓰지 않는다: %d", code)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "stale", b.ID, "--note", "옮김")), &res)
-	if res.Memory.State != memory.StateStale {
+	if res.Memory.State != memory.StateRemoved { // stale 명령은 치움이다
 		t.Fatalf("stale: %+v", res.Memory)
 	}
 	m, err := s.Get(b.ID)
 	h, _ := s.History(b.ID)
-	if err != nil || m.State != memory.StateStale || h[len(h)-1].Action != "stale" || h[len(h)-1].Reason != "옮김" {
+	if err != nil || m.State != memory.StateRemoved || h[len(h)-1].Action != "stale" || h[len(h)-1].Reason != "옮김" {
 		t.Fatalf("낡음은 지우지 않고 이력에 남긴다: %+v %+v %v", m, h, err)
 	}
 }

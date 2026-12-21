@@ -126,7 +126,7 @@ func TestAC4_세션_도중_대체된_기억은_정정으로_알리고_compact는
 	later(s, time.Hour)
 	cur, _ := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 한국어로", Body: "한국어로 쓴다", Topic: "보고 언어",
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 한국어로"}})
-	if got, _ := s.Get(old.ID); got.State != memory.StateStale || got.SupersededBy != cur.ID {
+	if got, _ := s.Get(old.ID); got.State != memory.StateSuperseded || got.SupersededBy != cur.ID {
 		t.Fatalf("old = %+v", got)
 	}
 	p := PromptInjectionFor(s, config.Default(), here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})

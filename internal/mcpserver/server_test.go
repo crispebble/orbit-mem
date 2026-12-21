@@ -82,14 +82,14 @@ func TestSave_찾기_읽기_고치기(t *testing.T) {
 	var saved MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "커밋은 경로를 명시한다", "topic": "커밋 스테이징", "body": "git add -A 금지",
 		"scope": "project", "source": map[string]any{"kind": "quote", "excerpt": "커밋은 경로 명시해"}}, &saved)
-	if saved.Memory.State != "confirmed" || saved.Memory.Scope != "project:github.com/me/app" {
+	if saved.Memory.State != "current" || saved.Memory.Scope != "project:github.com/me/app" {
 		t.Fatalf("saved = %+v", saved.Memory)
 	}
 	var cand MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "lesson", "title": "시험은 단독으로 돌린다",
 		"source": map[string]any{"kind": "session", "ref": "claude:abc"}}, &cand)
 	// 적용 대상을 비우면 이 폴더의 제품이고, 제품 지도가 없으면 product:?(이 폴더에서만)다(설계 · orbit-mem 2판 D3).
-	if cand.Memory.State != "confirmed" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" { // 새 저장은 늘 확정
+	if cand.Memory.State != "current" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" { // 새 저장은 늘 확정
 		t.Fatalf("cand = %+v", cand.Memory)
 	}
 
@@ -117,7 +117,7 @@ func TestSave_찾기_읽기_고치기(t *testing.T) {
 	}
 	var stale MemoryOut
 	call(t, cs, "memory_update", map[string]any{"id": cand.Memory.ID, "action": "stale", "reason": "더 이상 맞지 않음"}, &stale)
-	if stale.Memory.State != "stale" {
+	if stale.Memory.State != "removed" { // 옛 동작 이름 stale은 치움이다
 		t.Fatalf("stale = %+v", stale.Memory)
 	}
 }
@@ -151,7 +151,7 @@ func TestProposals_보기와_결정(t *testing.T) {
 		t.Fatalf("dec = %+v", dec)
 	}
 	got, _ := s.Get(m.ID)
-	if got.State != "confirmed" || got.Title != "고친 후보" {
+	if got.State != "current" || got.Title != "고친 후보" {
 		t.Fatalf("memory = %+v", got)
 	}
 }
@@ -234,7 +234,7 @@ func TestTools_호출을_사건으로_남긴다(t *testing.T) {
 		t.Errorf("hit find = %+v", finds[1])
 	}
 	saves := ev["tool.memory_save"]
-	if len(saves) != 1 || saves[0]["sourceKind"] != "quote" || saves[0]["state"] != "confirmed" {
+	if len(saves) != 1 || saves[0]["sourceKind"] != "quote" || saves[0]["state"] != "current" {
 		t.Errorf("saves = %+v", saves)
 	}
 	if gets := ev["tool.memory_get"]; len(gets) != 1 || gets[0]["ok"] != false {

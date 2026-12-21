@@ -59,7 +59,7 @@ func cmdSearch(a *app, args []string) error {
 		in.Scope = "all"
 	}
 	if *stale {
-		in.States = []string{memory.StateCandidate, memory.StateConfirmed, memory.StateStale}
+		in.States = memory.States
 	}
 	return a.find(in, *asJSON)
 }

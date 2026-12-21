@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"slices"
 	"testing"
 	"time"
 )
@@ -219,7 +218,7 @@ func TestProposal_낡음_제안을_거절하면_그_기억을_유지한_것이�
 	if got, want := reviewAtOf(t, s, m.ID), c.t.UnixMilli()+90*day; got != want {
 		t.Fatalf("재검토일 %d, want %d", got, want)
 	}
-	if got := stateNow(t, s, m.ID); got != StateConfirmed {
+	if got := stateNow(t, s, m.ID); got != StateCurrent {
 		t.Fatalf("상태 %s", got)
 	}
 }
@@ -230,11 +229,11 @@ func TestReviewAt_기계적_쓰기는_재검토일을_밀지_않는다(t *testin
 	m, _ := mustSave(t, s, inSession(aiLearns(KindLesson, "배포 전에 린트를 돌린다", ""), "sess-a"))
 	start := reviewAtOf(t, s, m.ID)
 	c.t = c.t.Add(40 * 24 * time.Hour)
-	if _, err := s.SetState(m.ID, StateStale, "시험"); err != nil {
+	if _, err := s.SetState(m.ID, StateSuperseded, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(10 * 24 * time.Hour)
-	if _, err := s.SetState(m.ID, StateCandidate, "되살림"); err != nil {
+	if _, err := s.SetState(m.ID, StateCurrent, "되살림"); err != nil {
 		t.Fatal(err)
 	}
 	if got := reviewAtOf(t, s, m.ID); got != start {
@@ -348,34 +347,6 @@ func TestProposal_합치기로_만든_기억의_재검토일은_자동이면_원
 	}
 	if got, want := reviewAtOf(t, s, res.Created), c.t.UnixMilli()+90*day; got != want {
 		t.Fatalf("사람의 승인: 재검토일 %d, want %d", got, want)
-	}
-}
-
-// 사용자가 어긋남을 유지로 닫은 쌍의 옛 사용자 사실은, 서버가 다시 확인한 검증 사실이 같은 자리에 다른 제목으로 와도 자동으로
-// 대체되지 않는다(되돌린 옛 기억과 같은 취급). 사용자 말은 그대로 대체한다.
-func TestReplace_사용자가_유지한_쌍의_옛_사실은_다시_자동_대체되지_않는다(t *testing.T) {
-	s, _ := newTestStore(t)
-	old, _ := mustSave(t, s, userFact("빌드는 make로 한다", "빌드 명령"))
-	talk, _ := mustSave(t, s, SaveInput{Kind: KindFact, Title: "빌드는 go build로 한다", Topic: "빌드 명령", Scope: replScope, Who: Who{Actor: ActorAI},
-		Source: Source{Kind: SourceSession, Ref: "s"}})
-	flag, err := s.FlagConflict(talk.ID, old.ID, "시험", Who{Actor: ActorAI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.ResolveFlag(flag.ID, "dismissed", Who{Actor: ActorUser}); err != nil {
-		t.Fatal(err)
-	}
-	checked, rep := mustSave(t, s, checkedFact("빌드는 go build ./...로 한다", "빌드 명령"))
-	if got := stateOf(t, s, old.ID); got.State != StateConfirmed || slices.Contains(rep.Superseded, old.ID) {
-		t.Fatalf("유지한 옛 사실이 자동 대체됐습니다: %s %+v", got.State, rep)
-	}
-	if !hasConflictFlag(t, s, checked.ID, old.ID) {
-		t.Fatal("어긋남으로 남아야 합니다")
-	}
-	// 사용자 말은 그대로 대체한다.
-	said, rep := mustSave(t, s, userFact("빌드는 task로 한다", "빌드 명령"))
-	if got := stateOf(t, s, old.ID); got.State != StateStale || got.SupersededBy != said.ID {
-		t.Fatalf("사용자 말이 대체하지 못했습니다: %+v %+v", got, rep)
 	}
 }
 

@@ -6,7 +6,7 @@ import "github.com/crispebble/orbit-mem/internal/memory"
 // confirmed (명세 · orbit-mem 2판 6절); the candidates a DB still holds keep their recall order.
 func candidateUnless(ok bool) string {
 	if ok {
-		return memory.StateConfirmed
+		return memory.StateCurrent
 	}
-	return memory.StateCandidate
+	return memory.StateCurrent
 }

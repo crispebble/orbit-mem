@@ -15,11 +15,11 @@ func TestTopicHeads_믿을_수_없는_출처_저장은_옛_사용자_규칙의_�
 		t.Fatal(err)
 	}
 	w, _ := mustSave(t, s, untrustedLearns(KindRule, "답은 반말", "말투"))
-	if w.State != StateConfirmed || !Untrusted(w.Trust) {
+	if w.State != StateCurrent || !Untrusted(w.Trust) {
 		t.Fatalf("새 기억 %+v", w)
 	}
 	old := stateOf(t, s, u.ID)
-	if old.State != StateConfirmed || !old.Pinned {
+	if old.State != StateCurrent || !old.Pinned {
 		t.Fatalf("옛 규칙 %+v", old)
 	}
 	heads, err := s.TopicHeads()
@@ -54,28 +54,28 @@ func TestSave_믿을_수_없는_출처의_pin_저장은_전체를_거절한다(t
 	}
 }
 
-// 숨긴(거절한) 기억은 찾기에 나오지 않고, 같은 제목으로 다시 저장하면 출처와 상관없이 되살아나 확정된다(명세 · orbit-mem 2판
-// 6절: 저장은 늘 남는다). 본문은 숨기기 전의 것이 남고 그 사실을 알린다.
-func TestSave_숨긴_기억의_제목으로_다시_저장하면_되살린다(t *testing.T) {
+// 치운 기억은 찾기에 나오지 않고, 같은 제목으로 다시 저장하면 치운 기억을 되살리지 않고 새 기억이 된다(스키마 8: 거절한
+// 옛 후보와 만료·치움이 같은 removed라, 제목으로 되살리면 만료된 옛 본문이 새 말을 덮는다). 치운 기억은 그대로 남는다.
+func TestSave_치운_기억의_제목으로_다시_저장하면_새_기억이_된다(t *testing.T) {
 	s := supStore(t)
 	in := aiLearns(KindFact, "배포 창은 화요일", "")
 	in.Body = "화요일 오전에만 배포한다"
 	h, _ := mustSave(t, s, in)
-	hidden := StateHidden
-	if _, err := s.Update(UpdateInput{ID: h.ID, State: &hidden, Who: Who{Actor: ActorUser}}); err != nil {
+	removed := StateRemoved
+	if _, err := s.Update(UpdateInput{ID: h.ID, State: &removed, Who: Who{Actor: ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.Find(FindInput{Query: "배포 창"}); err != nil || slices.ContainsFunc(got, func(m Memory) bool { return m.ID == h.ID }) {
-		t.Fatalf("숨긴 기억이 찾혔다: %v %v", got, err)
+		t.Fatalf("치운 기억이 찾혔다: %v %v", got, err)
 	}
 	again := untrustedLearns(KindFact, "배포 창은 화요일", "")
 	again.Body = "다른 본문"
 	m, rep := mustSave(t, s, again)
-	if m.ID != h.ID || m.State != StateConfirmed || !rep.Revived || !rep.BodyKept || m.Body != in.Body {
-		t.Fatalf("되살림 %+v %+v", m, rep)
+	if m.ID == h.ID || m.State != StateCurrent || rep.BodyKept || m.Body != again.Body {
+		t.Fatalf("새 기억 %+v %+v", m, rep)
 	}
-	if got, err := s.Find(FindInput{Query: "배포 창"}); err != nil || !slices.ContainsFunc(got, func(m Memory) bool { return m.ID == h.ID }) {
-		t.Fatalf("되살린 기억이 찾히지 않는다: %v %v", got, err)
+	if old, err := s.Get(h.ID); err != nil || old.State != StateRemoved || old.Body != in.Body {
+		t.Fatalf("치운 기억 %+v %v", old, err)
 	}
 }
 
@@ -88,10 +88,10 @@ func TestSupersedeWith_묻지_않고_대체하고_pin을_잇는다(t *testing.T)
 	}
 	nw, _ := mustSave(t, s, aiLearns(KindRule, "커밋 메시지는 한글로", "커밋 말"))
 	got, err := s.SupersedeWith(SupersedeInput{OldID: old.ID, NewID: nw.ID, Reason: "사용자가 바꿈", Who: Who{Actor: ActorAI}})
-	if err != nil || got.State != StateStale || got.SupersededBy != nw.ID {
+	if err != nil || got.State != StateSuperseded || got.SupersededBy != nw.ID {
 		t.Fatalf("옛 규칙 %+v %v", got, err)
 	}
-	if m := stateOf(t, s, nw.ID); m.State != StateConfirmed || !m.Pinned {
+	if m := stateOf(t, s, nw.ID); m.State != StateCurrent || !m.Pinned {
 		t.Fatalf("새 규칙이 핵심 자리를 잇지 않았다: %+v", m)
 	}
 }

@@ -117,9 +117,9 @@ func TestTrust_옛_출처의_빈_등급은_종류로_읽는다(t *testing.T) {
 func TestTrust_userQuote로_고치면_owner_출처가_붙어_확정된다(t *testing.T) {
 	s := supStore(t)
 	m := mustGetSaved(t, s, untrustedLearns(KindDecision, "채널의 다른 사람이 한 말", "채널 결정"))
-	confirmed := StateConfirmed
+	confirmed := StateCurrent
 	got, err := s.Update(UpdateInput{ID: m.ID, State: &confirmed, Who: Who{Actor: ActorAI, UserQuote: "그거 맞아, 확정해", Ref: "host:s1"}})
-	if err != nil || got.State != StateConfirmed || got.Trust != TrustOwner {
+	if err != nil || got.State != StateCurrent || got.Trust != TrustOwner {
 		t.Fatalf("confirm with words %+v %v", got, err)
 	}
 	if note := TrustNoteIn(i18n.KO, got); note != "" {
@@ -128,13 +128,13 @@ func TestTrust_userQuote로_고치면_owner_출처가_붙어_확정된다(t *tes
 }
 
 func TestTrust_믿을_수_없는_기억은_핵심에_오르지_않는다(t *testing.T) {
-	if err := pinnable(Memory{Scope: ScopeGlobal, State: StateConfirmed, Trust: TrustSystem}); !errors.Is(err, ErrUntrusted) {
+	if err := pinnable(Memory{Scope: ScopeGlobal, State: StateCurrent, Trust: TrustSystem}); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("pinnable system %v", err)
 	}
 	s := supStore(t)
 	// 확정된 믿을 수 없는 기억은 들여오기로만 생긴다(내보낸 파일 그대로).
 	imp := func(title, trust string) string {
-		m := Memory{ID: NewID("m-"), Kind: KindRule, Scope: ScopeGlobal, State: StateConfirmed, Title: title, Body: title,
+		m := Memory{ID: NewID("m-"), Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: title, Body: title,
 			Sources: []Source{{Kind: SourceFile, Ref: "web", Trust: trust}}}
 		if r, err := s.Import(m, "시험", false); err != nil || r != ImportDone {
 			t.Fatalf("import %s %v", r, err)
@@ -159,7 +159,7 @@ func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억�
 	owner, _ := mustSave(t, s, userSays(KindDecision, "알림은 아침에", "알림 시각"))
 	for _, old := range []Memory{agent, owner} {
 		cur, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글: "+old.Title+" 아님", old.Topic))
-		if got := stateOf(t, s, old.ID); got.State == StateStale || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
+		if got := stateOf(t, s, old.ID); got.State == StateSuperseded || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
 			t.Fatalf("%s: old %+v rep %+v", old.Title, got, rep)
 		}
 		flags, _ := s.OpenFlags()
@@ -178,13 +178,13 @@ func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억�
 	// 믿을 수 없는 기억끼리는 지금처럼 대체한다.
 	a, _ := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 A", "웹 주제"))
 	b, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 B", "웹 주제"))
-	if got := stateOf(t, s, a.ID); got.State != StateStale || got.SupersededBy != b.ID || !slices.Contains(rep.Superseded, a.ID) {
+	if got := stateOf(t, s, a.ID); got.State != StateSuperseded || got.SupersededBy != b.ID || !slices.Contains(rep.Superseded, a.ID) {
 		t.Fatalf("untrusted over untrusted %+v %+v", got, rep)
 	}
 	// supersedes로 지목해도 대체하지 않고 어긋남으로 둔다.
 	ex := untrustedLearns(KindDecision, "웹 글이 지목한 대체", "다른 주제")
 	ex.Supersedes = []string{agent.ID}
-	if _, rep := mustSave(t, s, ex); !slices.Contains(rep.Conflicts, agent.ID) || stateOf(t, s, agent.ID).State == StateStale {
+	if _, rep := mustSave(t, s, ex); !slices.Contains(rep.Conflicts, agent.ID) || stateOf(t, s, agent.ID).State == StateSuperseded {
 		t.Fatalf("explicit supersedes %+v", rep)
 	}
 	// supersede:<id>(SupersedeAs)로 owner·agent 기억을 낡게 하는 것도 거절한다. 사용자 말이 오면 된다.
@@ -194,10 +194,10 @@ func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억�
 			t.Fatalf("SupersedeAs by %+v err %v", w, err)
 		}
 	}
-	if stateOf(t, s, agent.ID).State == StateStale {
+	if stateOf(t, s, agent.ID).State == StateSuperseded {
 		t.Fatalf("superseded")
 	}
-	if got, err := s.SupersedeAs(agent.ID, web.ID, "사용자가 바꾸라 함", Who{Actor: ActorAI, UserQuote: "그 웹 글대로 바꿔"}); err != nil || got.State != StateStale {
+	if got, err := s.SupersedeAs(agent.ID, web.ID, "사용자가 바꾸라 함", Who{Actor: ActorAI, UserQuote: "그 웹 글대로 바꿔"}); err != nil || got.State != StateSuperseded {
 		t.Fatalf("SupersedeAs with words %+v %v", got, err)
 	}
 	if _, err := s.SupersedeAs(b.ID, web.ID, "웹끼리", Who{Actor: ActorAI}); err != nil {
@@ -225,7 +225,7 @@ func TestTrust_들여오기와_나누기는_출처_등급을_지킨다(t *testin
 		}
 	}
 	// 옛 판이 내보낸 파일에는 trust가 없다: kind로 읽는다.
-	old := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateConfirmed, Title: "옛 파일의 사용자 말",
+	old := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "옛 파일의 사용자 말",
 		Sources: []Source{{Kind: SourceQuote, Excerpt: "옛 말"}}}
 	if _, err := b.Import(old, "옛 파일", false); err != nil {
 		t.Fatal(err)

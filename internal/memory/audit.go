@@ -134,7 +134,7 @@ func (s *Store) ResolveFlag(id, resolution string, w Who) error {
 // confirmKept moves the review date of a live memory the user decided to keep (L-1). It is a best effort after
 // the decision is written: a memory that is gone or not live is left, and a failure does not undo the decision.
 func (s *Store) confirmKept(id string, w Who) {
-	if m, err := getTx(s.db, id); err == nil && (m.State == StateCandidate || m.State == StateConfirmed) {
+	if m, err := getTx(s.db, id); err == nil && (m.State == StateCurrent) {
 		_, _ = s.Reviewed(id, w)
 	}
 }
@@ -177,7 +177,7 @@ func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
 	rows.Close() // 다 읽고 닫은 뒤에 다른 기억을 읽는다: 연결 하나를 쥔 채 다시 읽으면 막힌다
 	var away []string
 	for _, f := range open {
-		if o, err := getTx(s.db, f.other); err == nil && (o.State == StateCandidate || o.State == StateConfirmed) && sameSlot(m, o) {
+		if o, err := getTx(s.db, f.other); err == nil && (o.State == StateCurrent) && sameSlot(m, o) {
 			continue
 		}
 		away = append(away, f.flag)
@@ -397,8 +397,8 @@ func sortRepeated(out []RepeatedCorrection) []RepeatedCorrection {
 // (Policy.CorrectionSessions) come back.
 func (s *Store) RepeatedProcedures(all bool) ([]RepeatedCorrection, error) {
 	rows, err := s.db.Query(`SELECT m.id, m.title, m.tags, src.ref, src.at FROM memories m JOIN sources src ON src.memory_id=m.id
-		WHERE m.kind=? AND m.state IN (?,?) AND src.kind=? AND src.ref<>'' ORDER BY src.at, src.rowid`,
-		KindLesson, StateCandidate, StateConfirmed, SourceWork)
+		WHERE m.kind=? AND m.state=? AND src.kind=? AND src.ref<>'' ORDER BY src.at, src.rowid`,
+		KindLesson, StateCurrent, SourceWork)
 	if err != nil {
 		return nil, err
 	}
@@ -656,20 +656,28 @@ func prefixed(p, cols string) string {
 	return strings.Join(parts, ",")
 }
 
+// scanLedgerWith reads a row of ledgerCols, then the extra columns into extra. The before is read by
+// decodeLedgerBefore, so the states of the memories it holds are schema 8's.
 func scanLedgerWith(row interface{ Scan(...any) error }, extra ...any) (LedgerEntry, error) {
 	var e LedgerEntry
-	var targets, observe, before, obs string
+	var targets, observe, before, obs, notes string
+	var proposal sql.NullString
 	var evidence int
-	dst := []any{&e.ID, &e.At, &e.Day, &e.ProposalID, &e.ProposalKind, &e.TargetKind, &targets, &observe, &e.Change, &e.Basis,
-		&before, &e.Verdict, &evidence, &obs, &e.JudgedAt, &e.LessonID, &e.RevertOf, &e.RevertedBy}
+	dst := []any{&e.ID, &e.At, &e.Day, &proposal, &e.ProposalKind, &e.TargetKind, &targets, &observe, &e.Change, &e.Basis,
+		&before, &e.Verdict, &evidence, &obs, &e.JudgedAt, &e.LessonID, &e.RevertOf, &e.RevertedBy,
+		&e.Actor, &e.Channel, &e.Session, &e.Host, &e.Connection, &notes}
 	if err := row.Scan(append(dst, extra...)...); err != nil {
 		return e, err
 	}
+	e.ProposalID = proposal.String
 	e.Evidence = evidence == 1
 	_ = json.Unmarshal([]byte(targets), &e.Targets)
 	_ = json.Unmarshal([]byte(observe), &e.Observe)
-	_ = json.Unmarshal([]byte(before), &e.Before)
+	e.Before = decodeLedgerBefore(before)
 	_ = json.Unmarshal([]byte(obs), &e.Observation)
+	if notes != "" {
+		_ = json.Unmarshal([]byte(notes), &e.Notes)
+	}
 	return e, nil
 }
 
@@ -698,7 +706,7 @@ func (s *Store) RecentAutoReverts(sinceMs int64) int {
 // newer, disagreeing value beside it. A mark whose old side went stale (the user replaced it) is not open here:
 // there is no current value left to warn about.
 const openConflictQuery = `SELECT f.other_id, f.memory_id FROM audit_flags f JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
-	WHERE f.kind=? AND f.resolved_at=0 AND f.other_id<>'' AND n.state IN ('candidate','confirmed') AND o.state IN ('candidate','confirmed')`
+	WHERE f.kind=? AND f.resolved_at=0 AND f.other_id<>'' AND n.state='current' AND o.state='current'`
 
 // conflictChunk is how many ids one OpenConflictsOf query binds, well under SQLite's variable limit.
 const conflictChunk = 400
@@ -816,7 +824,7 @@ func (s *Store) OpenConflictCount() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.other_id, f.memory_id FROM audit_flags f
 		JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
-		WHERE f.kind=? AND f.resolved_at=0 AND n.state IN ('candidate','confirmed') AND o.state IN ('candidate','confirmed'))`, FlagConflict).Scan(&n)
+		WHERE f.kind=? AND f.resolved_at=0 AND n.state='current' AND o.state='current')`, FlagConflict).Scan(&n)
 	return n, err
 }
 
@@ -871,7 +879,7 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 		quote = "사용자 말"
 	}
 	w := Who{Actor: ActorAI, UserQuote: quote}
-	live := func(m Memory) bool { return m.State == StateCandidate || m.State == StateConfirmed }
+	live := func(m Memory) bool { return m.State == StateCurrent }
 	keepPin := func(heirID, replacedID string) {
 		if heir, err := s.Get(heirID); err == nil {
 			if _, gone := s.inheritPin(heir, []string{replacedID}, w); gone != "" {
@@ -893,24 +901,16 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 				continue // 막힌 쌍은 열어 둔다
 			}
 			changed = true
-			if nw.State == StateCandidate {
-				confirmed := StateConfirmed
-				if _, err := s.Update(UpdateInput{ID: nw.ID, State: &confirmed, Who: w, Reason: "사용자 말로 정함"}); err != nil {
-					continue
-				}
-			}
 			keepPin(p.newID, p.oldID)
 		case p.closed:
 			continue // 닫힌 쌍은 마음을 바꾼 위 갈래에서만 다시 다룬다
-		case p.oldID == id && inPlace && nw.State == StateConfirmed:
+		case p.oldID == id && inPlace && nw.State == StateCurrent:
 			// 되돌린 자동 대체의 옛 기억을 다른 현재 값이 가리고 있었다: 가리던 쪽을 옛 쪽으로 대체해 옛 쪽을 현재 값으로 만든다.
 			if _, err := s.SupersedeAs(p.newID, p.oldID, "사용자 말로 대체: "+old.Title, w); err != nil {
 				continue
 			}
 			changed = true
 			keepPin(p.oldID, p.newID)
-		case p.oldID == id && inPlace && nw.State == StateCandidate:
-			resolution = resolutionKeepOld
 		}
 		// 마음을 바꿔 닫힌 옛 값 유지 쌍은 사유만 사용자 말로 바꾼다(닫은 때는 그대로).
 		_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=CASE WHEN resolved_at=0 THEN ? ELSE resolved_at END,

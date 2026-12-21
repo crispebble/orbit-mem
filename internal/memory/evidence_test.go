@@ -13,7 +13,7 @@ import (
 func quoted(t *testing.T, s *Store, title string) Memory {
 	t.Helper()
 	m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceQuote, Excerpt: title + " 해"}})
-	if err != nil || m.State != StateConfirmed {
+	if err != nil || m.State != StateCurrent {
 		t.Fatalf("quoted %+v %v", m, err)
 	}
 	return m
@@ -134,7 +134,7 @@ func TestAC4_해로움_판정_자동_변경은_되돌리고_알린다(t *testing
 	if len(reverted) != 1 || reverted[0].LedgerID != res.LedgerID || reverted[0].Error != "" {
 		t.Fatalf("reverted = %+v", reverted)
 	}
-	if got, _ := s.Get(a.ID); got.State != StateCandidate {
+	if got, _ := s.Get(a.ID); got.State != StateCurrent {
 		t.Fatalf("되돌린 뒤 %s", got.State)
 	}
 	if e, _ := s.LedgerEntry(userLine); e.RevertedBy != "" {
@@ -175,13 +175,13 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(cc.ID); got.State != StateStale || got.SupersededBy != b.ID {
+	if got, _ := s.Get(cc.ID); got.State != StateSuperseded || got.SupersededBy != b.ID {
 		t.Fatalf("supersede: %+v", got)
 	}
 	if _, err := s.RevertChange(sup.LedgerID, Who{}, "틀림"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(cc.ID); got.State != StateCandidate || got.SupersededBy != "" {
+	if got, _ := s.Get(cc.ID); got.State != StateCurrent || got.SupersededBy != "" {
 		t.Fatalf("되돌린 supersede: %+v", got)
 	}
 	if _, err := s.RevertChange(link.Proposal.ID, Who{}, "틀림"); err != nil {
@@ -190,9 +190,9 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	if got, _ := s.Get(a.ID); len(got.Links) != 0 {
 		t.Fatalf("되돌린 link가 남았습니다: %+v", got.Links)
 	}
-	// 후보의 자동 확정은 증거 없이 된다(증거 확정을 걷어냄, 명세 · orbit-mem 2판 6절). 다시 하면 할 일이 없다.
-	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); err != nil || stateOf(t, s, a.ID).State != StateConfirmed {
-		t.Fatalf("후보의 확정: %v", err)
+	// 스키마 8에는 후보가 없어 확정 제안은 늘 건너뛴다(명세 · orbit-mem 2판 13절).
+	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); !errors.Is(err, ErrAutoSkip) || stateOf(t, s, a.ID).State != StateCurrent {
+		t.Fatalf("확정 제안: %v", err)
 	}
 	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); !errors.Is(err, ErrAutoSkip) {
 		t.Fatalf("확정된 기억의 확정: %v", err)
@@ -205,26 +205,6 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	userLine := approveEdit(t, s, a.ID, "사람이 고친 가")
 	if _, err := s.RevertChange(userLine, Who{Actor: ActorAutomation}, "자동"); !errors.Is(err, ErrProtected) {
 		t.Fatalf("자동화가 사람 변경을 되돌림: %v", err)
-	}
-}
-
-// AC-6: 회상에서 후보는 확정 뒤에 온다(memory_find 정렬).
-func TestAC6_찾기에서_같은_점수면_확정이_후보보다_앞선다(t *testing.T) {
-	s, c := newTestStore(t)
-	cand := candidate(t, s, "배포 순서 메모")
-	c.t = c.t.Add(time.Hour)
-	_ = cand
-	conf := quoted(t, s, "배포 순서 규칙")
-	c.t = c.t.Add(time.Hour)
-	if _, err := s.Update(UpdateInput{ID: cand.ID, Body: ptr("최근 고침")}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Find(FindInput{Query: "배포 순서"})
-	if err != nil || len(got) != 2 {
-		t.Fatalf("find %+v %v", got, err)
-	}
-	if got[0].ID != conf.ID {
-		t.Fatalf("확정이 먼저가 아닙니다: %s, %s", got[0].Title, got[1].Title)
 	}
 }
 
@@ -280,7 +260,7 @@ func TestReview_대신하는_기억이_인용이어도_자동_대체를_되돌�
 	if _, err := s.RevertChange(res.LedgerID, Who{Actor: ActorAutomation}, "해로움"); err != nil {
 		t.Fatalf("자동 되돌림: %v", err)
 	}
-	if got, _ := s.Get(old.ID); got.State != StateCandidate {
+	if got, _ := s.Get(old.ID); got.State != StateCurrent {
 		t.Fatalf("state %s", got.State)
 	}
 }

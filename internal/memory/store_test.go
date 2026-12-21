@@ -33,7 +33,7 @@ func TestSave_내말_인용이면_바로_확정(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.State != StateConfirmed || m.Version != 1 || len(m.Sources) != 1 {
+	if m.State != StateCurrent || m.Version != 1 || len(m.Sources) != 1 {
 		t.Fatalf("got %+v", m)
 	}
 }
@@ -46,7 +46,7 @@ func TestSave_인용이_아니어도_확정으로_시작한다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.State != StateConfirmed {
+	if m.State != StateCurrent {
 		t.Fatalf("state = %s", m.State)
 	}
 }
@@ -79,7 +79,7 @@ func TestSupersede_옛_기억은_낡음이_되고_새_기억을_가리킨다(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != StateStale || got.SupersededBy != nw.ID {
+	if got.State != StateSuperseded || got.SupersededBy != nw.ID {
 		t.Fatalf("got %+v", got)
 	}
 }

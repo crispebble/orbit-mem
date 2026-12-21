@@ -94,7 +94,7 @@ func TestLedger_승인하면_한_줄이_남고_대상과_변경이_보인다(t *
 	}
 	e := rows[0]
 	if e.ProposalID != p.ID || e.TargetKind != TargetMemory || len(e.Targets) != 1 || e.Targets[0] != a.ID || e.Verdict != VerdictPending ||
-		!strings.Contains(e.Change, "+상태: confirmed") || !strings.Contains(e.Basis, "회고 근거") || !strings.Contains(e.Basis, "r-9") {
+		!strings.Contains(e.Basis, "회고 근거") || !strings.Contains(e.Basis, "r-9") {
 		t.Fatalf("entry = %+v", e)
 	}
 	// 거절은 원장에 남지 않는다.
@@ -260,7 +260,7 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(m.ID); got.Title != "원래 제목" || got.State != StateCandidate {
+	if got, _ := s.Get(m.ID); got.Title != "원래 제목" || got.State != StateCurrent {
 		t.Fatalf("memory = %+v", got)
 	}
 	orig, _ := s.LedgerEntry(id)
@@ -298,11 +298,11 @@ func TestLedger_되돌리기는_기억과_파일을_바꾸기_전으로(t *testi
 	if _, err := s.Decide(DecideInput{ID: prm.ID, Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(rm.Created); got.State != StateStale {
+	if got, _ := s.Get(rm.Created); got.State != StateRemoved {
 		t.Fatalf("merged = %+v", got)
 	}
 	for _, id := range []string{x.ID, y.ID} {
-		if got, _ := s.Get(id); got.State != StateCandidate || got.SupersededBy != "" {
+		if got, _ := s.Get(id); got.State != StateCurrent || got.SupersededBy != "" {
 			t.Fatalf("restored = %+v", got)
 		}
 	}

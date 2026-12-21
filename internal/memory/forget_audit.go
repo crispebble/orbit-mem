@@ -152,9 +152,11 @@ func queryAuditLines(tx *sql.Tx, query string, args ...any) ([]auditLine, error)
 	for rows.Next() {
 		var l auditLine
 		var targets, observe string
-		if err := rows.Scan(&l.id, &l.proposalID, &targets, &observe, &l.before, &l.revertOf, &l.revertedBy); err != nil {
+		var proposal sql.NullString // 제안 없이 남은 변경(스키마 8)은 NULL이다
+		if err := rows.Scan(&l.id, &proposal, &targets, &observe, &l.before, &l.revertOf, &l.revertedBy); err != nil {
 			return nil, err
 		}
+		l.proposalID = proposal.String
 		l.text = targets + "\n" + observe + "\n" + l.before
 		out = append(out, l)
 	}

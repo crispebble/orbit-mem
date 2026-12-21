@@ -63,7 +63,7 @@ func with(args map[string]any, kv ...any) map[string]any {
 
 func live(t *testing.T, s *memory.Store) []memory.Memory {
 	t.Helper()
-	ms, err := s.List(memory.StateCandidate, memory.StateConfirmed)
+	ms, err := s.List(memory.StateCurrent, memory.StateCurrent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestSave_resolve_supersede는_옛_판을_낡게_하고_새로_저장한다(
 	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
 	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "supersede:"+orig.Memory.ID))
 	old, _ := s.Get(orig.Memory.ID)
-	if !out.Saved || out.Memory.ID == orig.Memory.ID || old.State != memory.StateStale || old.SupersededBy != out.Memory.ID ||
+	if !out.Saved || out.Memory.ID == orig.Memory.ID || old.State != memory.StateSuperseded || old.SupersededBy != out.Memory.ID ||
 		!slices.Contains(out.Superseded, orig.Memory.ID) || strings.Contains(strings.Join(out.Warnings, " "), "supersede:") {
 		t.Fatalf("supersede = %+v, old %s→%s", out, old.State, old.SupersededBy)
 	}
@@ -226,7 +226,7 @@ func TestSave_믿을_수_없는_출처의_supersede는_거절한다(t *testing.T
 	if msg == "" {
 		t.Fatal("no message")
 	}
-	if got, _ := s.Get(orig.Memory.ID); got.State != memory.StateConfirmed || len(live(t, s)) != 1 {
+	if got, _ := s.Get(orig.Memory.ID); got.State != memory.StateCurrent || len(live(t, s)) != 1 {
 		t.Errorf("옛 판 %s, live %d", got.State, len(live(t, s)))
 	}
 }
@@ -581,21 +581,5 @@ func TestSave_같은_키의_재시도는_고르기를_다시_받지_않는다(t 
 	again := saveMCP(t, cs, args)
 	if !again.Saved || again.Memory.ID != first.Memory.ID || again.Memory.Title != deployReword[0] || len(again.Similar) != 0 {
 		t.Fatalf("retry = %+v", again)
-	}
-}
-
-// update에 pin을 주면 고친 뒤 승격한다. 후보라 올리지 못하면 고침은 그대로 두고 알린다(오류로 되돌리지 않는다).
-func TestSave_resolve_update의_pin은_승격하지_못하면_알린다(t *testing.T) {
-	cs, s := connect(t)
-	orig := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	if _, err := s.SetState(orig.Memory.ID, memory.StateCandidate, "옛 후보"); err != nil { // 새 저장은 늘 확정이라 후보를 직접 만든다
-		t.Fatal(err)
-	}
-	out := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "update:"+orig.Memory.ID, "pin", true))
-	if !out.Saved || out.Memory.Title != deployReword[0] || out.Memory.Pinned || !strings.Contains(strings.Join(out.Warnings, " "), "update:"+orig.Memory.ID) {
-		t.Fatalf("pin candidate = %+v", out)
-	}
-	if got, _ := s.Get(orig.Memory.ID); got.Pinned || got.Title != deployReword[0] {
-		t.Errorf("got %+v", got)
 	}
 }

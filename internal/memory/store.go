@@ -92,13 +92,6 @@ CREATE TABLE IF NOT EXISTS judgments (
   verdict TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', proposal_id TEXT NOT NULL DEFAULT '',
   user_decision TEXT NOT NULL DEFAULT '', user_note TEXT NOT NULL DEFAULT '', decided_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS judgments_memory ON judgments(memory_id) WHERE memory_id <> '';
-CREATE TABLE IF NOT EXISTS ledger (
-  id TEXT PRIMARY KEY, at INTEGER NOT NULL, day TEXT NOT NULL, proposal_id TEXT NOT NULL, proposal_kind TEXT NOT NULL,
-  target_kind TEXT NOT NULL, targets TEXT NOT NULL DEFAULT '[]', observe TEXT NOT NULL DEFAULT '[]',
-  change TEXT NOT NULL DEFAULT '', basis TEXT NOT NULL DEFAULT '', before TEXT NOT NULL DEFAULT '{}',
-  verdict TEXT NOT NULL, evidence INTEGER NOT NULL DEFAULT 0, observation TEXT NOT NULL DEFAULT '{}', judged_at INTEGER NOT NULL DEFAULT 0,
-  lesson_id TEXT NOT NULL DEFAULT '', revert_of TEXT NOT NULL DEFAULT '', reverted_by TEXT NOT NULL DEFAULT '');
-CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
 CREATE TABLE IF NOT EXISTS session_marks (
   host TEXT NOT NULL, session TEXT NOT NULL, memory_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(host, session, kind, memory_id));
@@ -127,9 +120,11 @@ func addColumns(db *sql.Tx) error {
 		// 별칭(스키마 6, Q-1)과 서버가 출처를 다시 확인했는지(스키마 6, C-1). 옛 버전이 넣은 줄은 별칭 없음·확인 안 함이다.
 		{"memories", "aliases", "TEXT NOT NULL DEFAULT '[]'"},
 		{"sources", "rechecked", "INTEGER NOT NULL DEFAULT 0"},
-		// 발언의 세션과 전체 글 해시(스키마 7, 계획 D1). 옛 줄은 둘 다 빈 값이다: 원문이 없어 해시를 다시 만들 수 없다.
-		{"utterances", "session", "TEXT NOT NULL DEFAULT ''"},
-		{"utterances", "full_hash", "TEXT NOT NULL DEFAULT ''"},
+		// 주제 자리(스키마 8, 계획 P-5): 자리를 차지한 현재값만 「범위|종류 무리|주제」, 나머지는 빈 값(seat.go). 부분 유일
+		// 색인은 이전이 자리를 맞춘 뒤 만든다(schema8Guards).
+		{"memories", "topic_seat", "TEXT NOT NULL DEFAULT ''"},
+		// 대화 기록 경로의 기기(스키마 8, 계획 P-6). 옛 줄은 이 기기의 것이라 빈 값이다.
+		{"transcript_cursors", "device", "TEXT NOT NULL DEFAULT ''"},
 		// 배우는 정리의 잠금 표와 항목 상한(스키마 7에 이어 붙인 칸, learn.go). 잡은 호스트, 대상 세션의 시작 하한과 상한
 		// (cutoff), 만료 시각, 받은 결과 항목 수, 항목을 센 시각. 이 칸이 생기기 전의 줄은 만료 시각이 0이라 살아 있지
 		// 않다(learnSchemaTx).
@@ -152,10 +147,6 @@ func addColumns(db *sql.Tx) error {
 		}
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS retros_session ON retros(session) WHERE session <> ''`); err != nil {
-		return err
-	}
-	// 같은 (호스트, 세션, 글) 발언은 한 줄이다(옛 판의 발언 기록). 빈 해시(스키마 7 전의 줄)는 빼므로 옛 줄끼리 겹쳐도 된다.
-	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS utterances_full ON utterances(host, session, full_hash) WHERE full_hash <> ''`); err != nil {
 		return err
 	}
 	if err := learnSchemaTx(db); err != nil {
@@ -185,8 +176,9 @@ CREATE TABLE IF NOT EXISTS lab_runs (
 // SQLITE_BUSY at once instead of waiting. Under that lock it reads the schema version
 // again: a DB a newer orbit-mem migrated meanwhile is left alone (ErrSchemaNewer), so
 // the meta schema.version it writes never goes down, and the one-time fills of an
-// upgrade (backfill6Tx) run only in the process that found the old version under the lock.
-// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill. Every
+// upgrade (backfill6Tx, migrate8Tx) run only in the process that found the old version under the lock.
+// Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill; 7 → 8 maps the states, rebuilds
+// the ledger and settles the topic seats (schema8.go). Every
 // write open also scrubs quotes from correction events (scrubCorrectionQuotesTx).
 // Any failure rolls the whole upgrade back: the DB keeps its old version and the next
 // write open tries again.
@@ -210,7 +202,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow(lateObjectsSQL).Scan(&marks); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
-	if _, err := tx.Exec(schema + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + schema6 + schema7); err != nil {
+	if _, err := tx.Exec(schema + schema8Ledger + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + schema6 + schema7); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
 	if err := addColumns(tx); err != nil {
@@ -232,6 +224,15 @@ func migrate(db *sql.DB) error {
 		if err := markStaleTx(tx); err != nil {
 			return i18n.Errorf("memory.err.db_upgrade", err)
 		}
+	}
+	// 스키마 8 변환도 v를 잠금 안에서 읽었으므로 한 번만 돈다. 스키마 6 채우기 뒤에 돈다: 그 채우기는 옛 상태를 읽는다.
+	if v < 8 {
+		if err := migrate8Tx(tx, time.Now().UnixMilli()); err != nil {
+			return i18n.Errorf("memory.err.db_upgrade", err)
+		}
+	}
+	if _, err := tx.Exec(schema8Guards); err != nil { // 판 8 DB에 빠진 트리거·색인이 있으면 다시 만든다
+		return i18n.Errorf("memory.err.db_upgrade", err)
 	}
 	if _, err := tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		metaSchemaVersion, strconv.Itoa(SchemaVersion)); err != nil {
@@ -439,10 +440,9 @@ func (in *SaveInput) validate() error {
 	return in.validateLifecycle()
 }
 
-// Save stores a memory with its source, confirmed whatever the source (명세 · orbit-mem 2판 6절: there is no
-// candidate step any more). Saving the same title (same kind and scope) again adds the source, the session and
-// the day, and confirms the memory if it was a candidate. A save of the title of a hidden (rejected) memory
-// brings it back, confirmed, with the body it had (SaveReport.Revived, BodyKept).
+// Save stores a memory with its source, current whatever the source (명세 · orbit-mem 2판 6절: there is no
+// candidate step). Saving the title of a current memory (same kind and scope) again adds the source, the session
+// and the day. A save of the title of a superseded or removed memory makes a new memory.
 func (s *Store) Save(in SaveInput) (Memory, error) {
 	m, _, err := s.SaveWith(in)
 	return m, err
@@ -465,9 +465,6 @@ type SaveReport struct {
 	// value and were therefore not applied: tags, topic, tools, aliases, retention, ttlDays, reviewAfterDays. A field the save
 	// did not give, or gave with the stored value, is not listed. Change them with Update.
 	FieldsKept []string `json:"fieldsKept,omitempty"`
-	// Revived is true when the save brought a rejected memory of its title back, confirmed. Its body stays
-	// the one it had (BodyKept says the save brought another).
-	Revived bool `json:"revived,omitempty"`
 
 	// Replayed is the earlier application of the save's idempotency key: nothing was written now.
 	Replayed *SaveRequest `json:"-"`
@@ -490,7 +487,7 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 		return m, rep, err
 	}
 	for _, id := range rep.Superseded {
-		s.closeFlagsOf(id, StateStale)
+		s.closeFlagsOf(id, StateSuperseded)
 	}
 	// 상시 핵심: 요청한 승격은 저장과 같은 트랜잭션에서 했다. 아니면 대체한 핵심 기억의 자리를 새 판이 이어받는다(S3 명세 2.6).
 	if !in.Pin {
@@ -570,15 +567,12 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	key := TitleKey(in.Title)
 	var existingID string
 	if in.LegacyID == "" {
-		_ = tx.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state IN ('candidate','confirmed','hidden') ORDER BY created_at LIMIT 1`,
-			in.Kind, in.Scope, key).Scan(&existingID)
+		// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
+		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
+		_ = tx.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state=? ORDER BY created_at LIMIT 1`,
+			in.Kind, in.Scope, key, StateCurrent).Scan(&existingID)
 	}
 	if existingID != "" {
-		prev, err := getTx(tx, existingID)
-		if err != nil {
-			return Memory{}, rep, err
-		}
-		revive := prev.State == StateHidden
 		if err := sightTx(tx, existingID, in.Source, in.Session, day, now); err != nil {
 			return Memory{}, rep, err
 		}
@@ -586,7 +580,7 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		if err != nil {
 			return Memory{}, rep, err
 		}
-		if cur.State == StateCandidate || cur.State == StateConfirmed { // 거절된(hidden) 판은 아무것도 대체하지 않는다
+		if cur.State == StateCurrent { // 다시 저장으로 자리를 잃었으면(더 새 판이 자리에 있었음) 아무것도 대체하지 않는다
 			if rep, err = s.supersedeTx(tx, cur, in, false, now); err != nil {
 				return Memory{}, rep, err
 			}
@@ -597,7 +591,6 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			rep.BodyKept = true
 		}
 		rep.FieldsKept = keptFields(cur, in, given)
-		rep.Revived = revive
 		if err := savePinTx(tx, in, existingID, now); err != nil {
 			return Memory{}, rep, err
 		}
@@ -613,7 +606,7 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 
 	state := in.State
 	if state == "" {
-		state = StateConfirmed
+		state = StateCurrent
 	}
 	m := Memory{ID: NewID("m-"), Kind: in.Kind, Scope: in.Scope, Project: in.Project, State: state, Title: in.Title,
 		Body: in.Body, Tags: in.Tags, Version: 1, CreatedAt: at, UpdatedAt: now, LegacyID: in.LegacyID, Tools: in.Tools, Aliases: in.Aliases}
@@ -639,11 +632,7 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			return Memory{}, rep, err
 		}
 	}
-	if state == StateCandidate {
-		if err := recordSightingTx(tx, m.ID, in.Session, day, now); err != nil {
-			return Memory{}, rep, err
-		}
-	} else if err := recordCreationSessionTx(tx, m.ID, in.Session, now); err != nil {
+	if err := recordCreationSessionTx(tx, m.ID, in.Session, now); err != nil {
 		return Memory{}, rep, err
 	}
 	if err := versionTx(tx, m, "create", "", now); err != nil {
@@ -654,6 +643,20 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	if rep, err = s.supersedeTx(tx, m, in, true, now); err != nil {
 		return Memory{}, rep, err
+	}
+	// 대체 표가 어긋남으로 둔 같은 자리의 옛 현재값도 여기서 새 기억에 자리를 내준다(최신이 이긴다, seat.go). 표는 자리가
+	// 다른 지목(supersedes)과 믿을 수 없는 출처의 저장(자리를 차지하지 않음)에만 남는다.
+	displaced, err := settleSeatTx(tx, m.ID, now)
+	if err != nil {
+		return Memory{}, rep, err
+	}
+	for _, d := range displaced {
+		if d.Winner != m.ID {
+			continue
+		}
+		rep.Superseded = append(rep.Superseded, d.Before.ID)
+		rep.Conflicts = slices.DeleteFunc(rep.Conflicts, func(id string) bool { return id == d.Before.ID })
+		rep.untrusted = slices.DeleteFunc(rep.untrusted, func(id string) bool { return id == d.Before.ID })
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
 		return Memory{}, rep, err
@@ -777,21 +780,10 @@ func sightTx(tx *sql.Tx, id string, src Source, session, day string, now int64) 
 	if err := recordSightingTx(tx, m.ID, session, day, now); err != nil {
 		return err
 	}
-	next, reason := m.State, "다시 나옴: "+day
-	switch m.State {
-	case StateCandidate:
-		next = StateConfirmed
-	case StateHidden:
-		next, reason = StateConfirmed, "다시 저장해 되살림: "+day
-	}
-	if confirmed && next == StateConfirmed {
+	if confirmed && m.State == StateCurrent {
 		m.confirm(now)
 	}
-	action := "seen"
-	if next != m.State {
-		m.State = next
-		action = "confirm"
-	}
+	action, reason := "seen", "다시 나옴: "+day
 	m.Version++
 	m.UpdatedAt = now
 	return writeTx(tx, m, action, reason, now)
@@ -842,9 +834,9 @@ func truncateBytes(s string, n int) string {
 }
 
 func writeTx(tx *sql.Tx, m Memory, action, reason string, now int64) error {
-	// 상시 핵심은 확정된 user·제품 기억이 한도 안에 있을 때만이다: 옮기거나 늘리거나 후보로 내리면 핵심에서 빠진다(S3).
-	// 낡음(대체·낡음 표시)은 핵심 층이 확정만 읽어 빠지고, 표시는 남겨 대체한 새 판이 그 자리를 잇게 한다.
-	if m.Pinned && action != "pin" && m.State != StateStale && m.State != StateHidden && !stillPinned(tx, m) {
+	// 상시 핵심은 현재값인 user·제품 기억이 한도 안에 있을 때만이다: 옮기거나 늘리면 핵심에서 빠진다(S3).
+	// 대체·치움은 핵심 층이 현재값만 읽어 빠지고, 표시는 남겨 대체한 새 판이 그 자리를 잇게 한다.
+	if m.Pinned && action != "pin" && m.State == StateCurrent && !stillPinned(tx, m) {
 		m.Pinned = false
 	}
 	tags, _ := json.Marshal(m.Tags)
@@ -852,6 +844,10 @@ func writeTx(tx *sql.Tx, m Memory, action, reason string, now int64) error {
 		retention=?,review_days=?,review_at=?,expires_at=?,topic=?,tools=?,aliases=?,pinned=? WHERE id=?`,
 		m.Kind, m.Scope, m.Project, m.State, m.Title, TitleKey(m.Title), m.Body, string(tags), m.Version, m.UpdatedAt, m.SupersededBy, m.StaleReason,
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases), m.Pinned, m.ID); err != nil {
+		return err
+	}
+	// 주제 자리는 고친 기억이 들어간 뒤에 맞춘다: 같은 자리의 옛 현재값은 여기서 대체된다(seat.go).
+	if _, err := settleSeatTx(tx, m.ID, now); err != nil {
 		return err
 	}
 	if err := syncIndexTx(tx, m.ID); err != nil { // 색인: 고친 기억의 줄과 늦은 줄(쓰기 트랜잭션 끝)
@@ -1025,7 +1021,6 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if in.ExpectState != "" && m.State != in.ExpectState {
 		return m, fmt.Errorf("%w: %s %s", ErrAutoSkip, in.ID, m.State)
 	}
-	prevState := m.State
 	m.holdReview() // 고치기 전의 상태와 고친 시각으로 굳힌다: 확인이 아닌 수정이 90일 시계를 되감지 못하게
 	// 고침의 새 출처: 출처가 믿을 수 없는 것뿐인 고침은 사용자 말 없이 owner·agent 기억을 고쳐 쓰지 못한다(D7,
 	// 대체와 같은 규칙). 출처는 고침과 같은 트랜잭션에 붙어, 붙이지 못하면 고침도 남지 않는다.
@@ -1091,10 +1086,10 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	}
 	if in.State != nil {
 		if !contains(States, *in.State) {
-			return m, ErrInvalid
+			return m, i18n.Errorf("memory.err.state_value", ErrInvalid)
 		}
 		m.State = *in.State
-		if m.State != StateStale {
+		if m.State != StateSuperseded {
 			m.SupersededBy, m.StaleReason = "", ""
 		} else if in.Reason != "" {
 			m.StaleReason = in.Reason
@@ -1102,7 +1097,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	}
 	m.Version++
 	m.UpdatedAt = s.nowMs()
-	if confirmsReview(in, srcs) && (m.State == StateCandidate || m.State == StateConfirmed) {
+	if confirmsReview(in, srcs) && m.State == StateCurrent {
 		m.confirm(m.UpdatedAt)
 	}
 	action := in.Action
@@ -1123,7 +1118,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	// 사용자 말로 확정했으면 표시를 상태로 닫기 전에 푼다: 먼저 닫으면 쌍을 찾지 못해 옛 쪽이 대체되지 않은 채 둘 다 확정으로
 	// 남고 핵심 자리도 넘어가지 않는다. 낡음·숨김은 표시를 그 상태로 먼저 닫아, 버린 새 쪽이 옛 쪽을 대체하지 않게 한다.
 	settled := false
-	if quote != "" && m.State == StateConfirmed {
+	if quote != "" && m.State == StateCurrent {
 		// 다른 자리 쌍은 예전처럼 상태(확정)로 닫는다: 쌍 풀기에 맡기면 사용자 말로 닫혀, 다른 자리의 옛 쪽이 「사용자가 고른 값」이 된다.
 		s.closeOtherPlaceFlagsOf(m, m.State)
 		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
@@ -1131,7 +1126,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	}
 	// 표시는 새 쪽이 살아 있지 않게 됐거나(낡음·숨김) 옛 후보가 확정될 때 닫는다. 확정 기억의 보통 고침은 닫지 않는다: 새 저장이
 	// 늘 확정이라, 상태만 보고 닫으면 태그 하나 고친 것으로 어긋남이 사라진다.
-	if !live(m.State) || (prevState == StateCandidate && m.State == StateConfirmed) {
+	if !live(m.State) {
 		s.closeFlagsOf(m.ID, m.State)
 	}
 	if quote != "" && !settled {
@@ -1150,7 +1145,7 @@ func confirmsReview(in UpdateInput, srcs []Source) bool {
 	}
 	edits := in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
 		in.Scope != nil || in.Project != nil || in.Topic != nil || len(srcs) > 0
-	return edits || (in.State != nil && *in.State == StateConfirmed)
+	return edits || (in.State != nil && *in.State == StateCurrent)
 }
 
 // userWordsOf is the user's words a change carries: the words given with it, else a quote source's excerpt; ""
@@ -1230,7 +1225,7 @@ func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) 
 	} else if !mayOverride(newTrust, m.Trust, w.quote()) {
 		return m, fmt.Errorf("%w: %s", ErrUntrusted, newID)
 	}
-	m.State, m.SupersededBy, m.StaleReason = StateStale, newID, reason
+	m.State, m.SupersededBy, m.StaleReason = StateSuperseded, newID, reason
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if err := writeTx(tx, m, "supersede", reason, m.UpdatedAt); err != nil {
@@ -1256,7 +1251,7 @@ func (s *Store) History(id string) ([]Version, error) {
 		if err := rows.Scan(&v.Version, &v.Action, &v.Reason, &v.At, &snap); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(snap), &v.Memory)
+		v.Memory, _ = decodeSnapshot([]byte(snap))
 		out = append(out, v)
 	}
 	if len(out) == 0 {
@@ -1341,9 +1336,9 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 		if err != nil {
 			return nil, err
 		}
-		asked := in.States
+		asked := legacyStateFilter(in.States)
 		if len(asked) == 0 {
-			asked = []string{StateCandidate, StateConfirmed}
+			asked = []string{StateCurrent}
 		}
 		read.all = slices.DeleteFunc(read.all, func(m Memory) bool {
 			if in.Current {
@@ -1364,17 +1359,14 @@ type findRead struct {
 }
 
 func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
-	states := in.States
+	states := legacyStateFilter(in.States)
 	if len(states) == 0 {
-		states = []string{StateCandidate, StateConfirmed}
+		states = []string{StateCurrent}
 	}
-	if in.WithNotCurrent {
-		// 후보·확정 중 현재 값이 아닌 것도 읽어야 하므로 두 상태를 더한다. 요청하지 않은 상태의 현재 값은 FindScored가 거른다.
-		for _, st := range []string{StateCandidate, StateConfirmed} {
-			if !contains(states, st) {
-				states = append(slices.Clone(states), st)
-			}
-		}
+	if in.WithNotCurrent && !contains(states, StateCurrent) {
+		// 현재값 상태인데 회상의 현재 값이 아닌 것(같은 주제의 더 새 휘발 판에 가린 것 등)도 읽어야 하므로 current를 더한다.
+		// 요청하지 않은 상태의 현재 값은 FindScored가 거른다.
+		states = append(slices.Clone(states), StateCurrent)
 	}
 	// 빈 질의(공백뿐)는 색인을 거치지 않고 모두 1점이다. 토큰이 없는 질의(기호뿐)는 아무것도 맞지 않는다.
 	r := findRead{empty: strings.TrimSpace(in.Query) == ""}
@@ -1446,8 +1438,8 @@ func rankFind(in FindInput, read findRead) []Hit {
 		if a.key != b.key {
 			return a.key > b.key
 		}
-		// 후보는 회상에 쓰되 확정보다 뒤에 둔다(A2).
-		if ca, cb := a.Memory.State == StateConfirmed, b.Memory.State == StateConfirmed; ca != cb {
+		// 현재값을 대체된·치운 기억보다 앞에 둔다(states로 함께 찾을 때).
+		if ca, cb := a.Memory.State == StateCurrent, b.Memory.State == StateCurrent; ca != cb {
 			return ca
 		}
 		if a.here != b.here {

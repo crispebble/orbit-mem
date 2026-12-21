@@ -25,7 +25,7 @@ func TestPin_확정된_user_제품_기억만_승격한다(t *testing.T) {
 	prod := userSays(KindDecision, "왼쪽 얇은 레일 유지", "레일")
 	prod.Scope = "product:orbit-code-desktop"
 	pm, _ := mustSave(t, s, prod)
-	cand, _ := mustSave(t, s, asCandidate(aiLearns(KindRule, "AI가 배운 규칙", "배운 것")))
+	cand, _ := mustSave(t, s, untrustedLearns(KindRule, "웹 글이 말한 규칙", "배운 것")) // 믿을 수 없는 출처는 pin이 안 된다
 	repo := userSays(KindRule, "이 저장소는 make로 빌드", "빌드")
 	repo.Scope, repo.Project = "project:github.com/a/b", "github.com/a/b"
 	rm, _ := mustSave(t, s, repo)
@@ -140,11 +140,11 @@ func TestSave_pin이_넘치면_아무것도_저장하지_않는다(t *testing.T)
 	if after, _ := s.List(); len(after) != len(before) {
 		t.Fatalf("saved %d → %d", len(before), len(after))
 	}
-	// 후보는 pin으로 저장할 수 없다(확정이 먼저다).
-	ai := asCandidate(aiLearns(KindLesson, "배운 것", ""))
+	// 믿을 수 없는 출처뿐인 저장은 pin으로 저장할 수 없다.
+	ai := untrustedLearns(KindLesson, "배운 것", "")
 	ai.Pin = true
 	if _, _, err := s.SaveWith(ai); err == nil {
-		t.Fatal("candidate saved with pin")
+		t.Fatal("untrusted saved with pin")
 	}
 	// 한도 안이면 저장과 함께 승격된다.
 	ok := userSays(KindRule, "짧은 핵심", "짧은")
@@ -215,15 +215,15 @@ func TestPin_옮기거나_늘리거나_내리면_핵심에서_빠진다(t *testi
 	if m, err := s.Update(UpdateInput{ID: user.ID, Body: &long, Who: Who{}}); err != nil || m.Pinned {
 		t.Fatalf("grown: %v %v", m.Pinned, err)
 	}
-	// 후보로 되돌리거나 낡음으로 돌리면 빠지고, 다시 확정해도 저절로 돌아오지 않는다.
+	// 치우면 핵심에서 빠진다(핵심 층은 현재값만 읽는다).
 	other := pinnedOne("사용자 핵심 둘", ScopeGlobal, "짧다")
-	cand := StateCandidate
-	if m, err := s.Update(UpdateInput{ID: other.ID, State: &cand, Who: Who{}}); err != nil || m.Pinned {
-		t.Fatalf("restored to candidate: %v %v", m.Pinned, err)
+	removed := StateRemoved
+	if _, err := s.Update(UpdateInput{ID: other.ID, State: &removed, Who: Who{}}); err != nil {
+		t.Fatalf("removed: %v", err)
 	}
 	for _, c := range mustCore(t, s, ScopeGlobal) {
 		if c.ID == other.ID {
-			t.Fatal("candidate still in the core")
+			t.Fatal("removed memory still in the core")
 		}
 	}
 }

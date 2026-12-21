@@ -46,20 +46,20 @@ func TestMemoryFindGet_재검토_후보는_빼지_않고_표시만_한다(t *tes
 		t.Fatal(err)
 	}
 	got := find()
-	if it, ok := got[m.ID]; !ok || it.Note != "재검토 후보" || it.State != memory.StateConfirmed {
+	if it, ok := got[m.ID]; !ok || it.Note != "재검토 후보" || it.State != memory.StateCurrent {
 		t.Fatalf("find: 빠졌거나 표시가 없습니다: %+v", got)
 	}
 	if got[fresh.ID].Note != "" {
 		t.Fatalf("확인한 기억에 표시가 있습니다: %+v", got[fresh.ID])
 	}
-	if v := get(m.ID); v.Review != "재검토 후보" || v.State != memory.StateConfirmed || v.Notice != "" {
+	if v := get(m.ID); v.Review != "재검토 후보" || v.State != memory.StateCurrent || v.Notice != "" {
 		t.Fatalf("get: %+v", v)
 	}
 	if v := get(fresh.ID); v.Review != "" {
 		t.Fatalf("확인한 기억의 get에 표시가 있습니다: %+v", v)
 	}
 	// 폐기된 기억은 폐기됨이 먼저다: 재검토 표시를 덮어쓰지 않는다.
-	if _, err := s.SetState(m.ID, memory.StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(m.ID, memory.StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	var out FindOut

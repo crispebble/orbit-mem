@@ -358,15 +358,17 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		r, _ := toolError(err)
 		return r, FindOut{}, nil
 	}
-	// 기본 조회는 현재 값만 보인다. states에 stale이나 hidden을 주면 사람이 지난 값을 보려는 것이라 거르지 않고 줄마다 표시한다.
-	// stale을 주면 상태가 후보·확정이어도 만료됐거나 옛 버전인 기억까지 나온다(명세 F-3). 현재 값은 요청한 상태일 때만 나온다.
-	withStale := slices.Contains(in.States, memory.StateStale)
-	marked := withStale || slices.Contains(in.States, memory.StateHidden)
+	// 기본 조회는 현재 값만 보인다. states에 superseded나 removed(옛 이름 stale·hidden도 받는다)를 주면 사람이 지난 값을 보려는
+	// 것이라 거르지 않고 줄마다 표시하고, 상태가 current여도 만료됐거나 옛 버전인 기억까지 나온다(명세 F-3). 현재 값은 요청한
+	// 상태일 때만 나온다.
+	states := memory.LegacyStateFilter(in.States)
+	withStale := slices.Contains(states, memory.StateSuperseded) || slices.Contains(states, memory.StateRemoved)
+	marked := withStale
 	query := in.Query
 	if h.o.LoadFindStripParticles != nil && h.o.LoadFindStripParticles() {
 		query = memory.StripParticlesQuery(query)
 	}
-	f := memory.FindInput{Query: query, Kinds: in.Kinds, States: in.States, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
+	f := memory.FindInput{Query: query, Kinds: in.Kinds, States: states, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
 	// 어긋남 칸의 보임 판정은 찾기 범위와 별개로 지금 자리를 본다: global로 찾아도 다른 프로젝트 기억의 제목은 싣지 않는다.
 	here := h.o.here()
 	seeFrom := &here
@@ -1018,12 +1020,7 @@ func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) 
 	if si.Replaces != "" && rep.Replayed == nil && !slices.Contains(rep.Superseded, si.Replaces) {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.not_replaced", si.Replaces))
 	}
-	switch {
-	case rep.Revived && rep.BodyKept: // 되살린 기억은 거절했던 때의 본문 그대로다
-		out.Warnings = append(out.Warnings, i18n.T("memory.save.revived_body_kept", m.ID))
-	case rep.Revived:
-		out.Warnings = append(out.Warnings, i18n.T("memory.save.revived", m.ID))
-	case rep.BodyKept:
+	if rep.BodyKept {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.body_kept", m.ID))
 	}
 	if len(rep.FieldsKept) > 0 {
@@ -1153,7 +1150,7 @@ func (h handlers) checkTopic(in SaveIn, scope string) error {
 	if (in.Kind != memory.KindRule && in.Kind != memory.KindDecision) || memory.TopicKey(in.Topic) != "" {
 		return nil
 	}
-	live, err := h.s.List(memory.StateCandidate, memory.StateConfirmed)
+	live, err := h.s.List(memory.StateCurrent)
 	if err != nil {
 		return err
 	}
@@ -1306,7 +1303,8 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			u.Scope, u.Project = &sc, &label
 			warns = w
 		}
-		state := map[string]string{"confirm": memory.StateConfirmed, "restore": memory.StateCandidate, "stale": memory.StateStale}[in.Action]
+		// 옛 동작 이름: confirm·restore는 현재값으로, stale은 치움으로 둔다(동작 이름 정리는 계약 v2에서).
+		state := map[string]string{"confirm": memory.StateCurrent, "restore": memory.StateCurrent, "stale": memory.StateRemoved}[in.Action]
 		if state != "" {
 			u.State = &state
 		}

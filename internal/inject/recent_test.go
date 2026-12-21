@@ -31,7 +31,10 @@ func TestA층_최근_결정_줄은_확정_결정의_제목과_id만_최근_것�
 		decs = append(decs, save(t, s, memory.KindDecision, fmt.Sprintf("결정 %d 제목", i), fmt.Sprintf("결정 본문 %d", i), memory.ScopeGlobal, true))
 	}
 	tick(s)
-	cand := save(t, s, memory.KindDecision, "후보 결정", "", memory.ScopeGlobal, false)
+	cand := save(t, s, memory.KindDecision, "치운 결정", "", memory.ScopeGlobal, false)
+	if _, err := s.SetState(cand.ID, memory.StateRemoved, "치움"); err != nil { // 치운 결정은 넣지 않는다
+		t.Fatal(err)
+	}
 	other := save(t, s, memory.KindDecision, "다른 앱 결정", "", "project:github.com/me/other", true)
 	rule := save(t, s, memory.KindRule, "확정 규칙", "", memory.ScopeGlobal, true)
 	pinned := save(t, s, memory.KindDecision, "핵심 결정", "핵심 본문", memory.ScopeGlobal, true)
