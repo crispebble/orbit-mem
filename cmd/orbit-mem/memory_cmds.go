@@ -41,6 +41,11 @@ func openStore() (*memory.Store, error) {
 	if cfg, err := loadConfig(); err == nil {
 		s.Policy = policyOf(cfg)
 	}
+	// 설정 파일을 쓸 때마다 다시 읽는다: 오래 사는 MCP 서버도 config set metrics를 따른다. 읽지 못하면 끔이다.
+	s.Metrics = func() bool {
+		cfg, err := loadConfig()
+		return err == nil && cfg.Metrics
+	}
 	return s, nil
 }
 
@@ -592,6 +597,12 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoMode = b
+	case "metrics":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return i18n.Errorf("cli.config.err.bool", key, val)
+		}
+		cfg.Metrics = b
 	case "autoLearn":
 		b, err := strconv.ParseBool(val)
 		if err != nil {
@@ -629,7 +640,7 @@ func cmdConfig(a *app, args []string) error {
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
 			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval·metrics")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

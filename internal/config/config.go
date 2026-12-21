@@ -168,6 +168,9 @@ type Config struct {
 	// 그대로 찾는다. 기본은 꺼짐이고 이 키가 없는 옛 파일도 꺼짐이다. 공개 평가 묶음에서 켜면 지표는 같고 정답의 평균 순위가
 	// 조금 나빠져(0.19 → 0.20, 원래 낱말을 남긴 꼴) 평가가 낫다고 보일 때까지 끈다.
 	FindStripParticles bool `json:"findStripParticles"`
+	// 실사용 지표 수집(계획 T10, 명세 F-10): 기본은 꺼짐이고 설치·업데이트가 켜지 않는다. 켜면 훅·도구가 id·종류·수·시간만
+	// 사건으로 남기고(글은 넣지 않는다) orbit-mem stats가 보인다. 아무것도 이 컴퓨터 밖으로 나가지 않는다.
+	Metrics bool `json:"metrics"`
 }
 
 // 회상 문턱의 기본값(계획 1-6 b6 2차). 공개 평가 묶음 전체(internal/bench/testdata/public_set.json, 학습용과 옛 판정용 모두

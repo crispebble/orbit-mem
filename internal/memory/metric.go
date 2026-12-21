@@ -1,0 +1,189 @@
+package memory
+
+// 지표 수집의 저장 쪽(계획 T10, 명세 F-10·AC-32·34). 지표는 설정 metrics를 켰을 때만 남긴다. 사건에는 id·종류·범위 꼴·통로·수·시간만
+// 넣고 기억·요청·대화의 글은 넣지 않는다. 원장에서 셀 수 있는 것(쓰기·되돌리기)은 사건을 만들지 않고 원장에서 센다.
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/place"
+)
+
+// Kinds of the events that exist only for the usage metrics. They are written only while the collection is on, and
+// the daily tidy removes them after MetricEventDays. What the events the features themselves read gain for the
+// metrics is a field on them, never one of these kinds.
+const (
+	EventMetricPrefix      = "metric."
+	EventMetricReset       = "metric.reset"        // 압축·clear: 그 세션의 「이미 넣은 기억」이 처음부터다
+	EventMetricNudge       = "metric.nudge"        // 갈무리 줄(주입 사건을 남기지 않는 요청만)
+	EventMetricChanges     = "metric.changes"      // 「바뀐 것」(주입 사건을 남기지 않는 세션 시작만)
+	EventMetricBridge      = "metric.bridge"       // 읽기 다리가 새로 보거나 바뀐 것으로 본 파일 수
+	EventMetricLearnReport = "metric.learn_report" // 정리 보고 한 번의 항목 종류별 적용·거절 수
+)
+
+// MetricEventDays is how long a metric event is kept.
+const MetricEventDays = 180
+
+// MetricsEnabled says whether the usage metrics are collected (Store.Metrics; off when unset).
+func (s *Store) MetricsEnabled() bool { return s.Metrics != nil && s.Metrics() }
+
+// RecordMetric keeps a metric event while the collection is on, and nothing otherwise. A failure to write is
+// dropped: a metric never fails the work that made it. data must hold no words of a memory, a request or a
+// conversation.
+func (s *Store) RecordMetric(e Event, data any) {
+	if s.MetricsEnabled() {
+		_ = s.RecordEvent(e, data)
+	}
+}
+
+// PruneMetricEvents removes the metric events (EventMetricPrefix) older than days and says how many. The other
+// events are left: ranking, the audit and the diagnosis read them.
+func (s *Store) PruneMetricEvents(days int) (int, error) {
+	before := s.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
+	res, err := s.db.Exec(`DELETE FROM events WHERE substr(kind,1,?)=? AND at<?`, len(EventMetricPrefix), EventMetricPrefix, before)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// Ways a memory was written, as the metrics count them.
+const (
+	WriteSave      = "save"      // 새 기억
+	WriteEdit      = "edit"      // 고침
+	WriteSupersede = "supersede" // 대체된 옛 기억
+	WriteRemove    = "remove"    // 치움
+	WriteRestore   = "restore"   // 지난 기억을 다시 현재값으로
+	WritePin       = "pin"
+	WriteUnpin     = "unpin"
+)
+
+// WriteEffect is what one change did to one memory: when (Day), by which way (Channel), how (Op), and the memory's
+// kind and the form of its scope (ScopeForm).
+type WriteEffect struct {
+	Day, Channel, Op, Kind, Scope string
+}
+
+// ScopeForm is the form of a scope without its name: user, product, repo or unknown.
+func ScopeForm(scope string) string {
+	switch {
+	case scope == place.ScopeGlobal:
+		return "user"
+	case place.ProductOf(scope) != "":
+		return "product"
+	case strings.HasPrefix(scope, "project:"):
+		return "repo"
+	}
+	return "unknown"
+}
+
+// WriteEffects says what each change of entries (oldest first, up to the newest line of the ledger) did to the
+// memories it touched; now are those memories as they are. What a memory was after a change is the next change's
+// before, else what it is now. Undo lines are not writes (they are counted as reverts), nor are the lines of the
+// removed harness lab; a memory that cannot be read any more is left out.
+func WriteEffects(entries []LedgerEntry, now map[string]Memory) []WriteEffect {
+	next := map[string]Memory{}
+	var out []WriteEffect
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		after := func(id string) (Memory, bool) {
+			if m, ok := next[id]; ok {
+				return m, true
+			}
+			m, ok := now[id]
+			return m, ok
+		}
+		if e.ProposalKind != ChangeRevert && e.ProposalKind != LedgerKindLab {
+			add := func(op string, m Memory) {
+				out = append(out, WriteEffect{Day: e.Day, Channel: e.Channel, Op: op, Kind: m.Kind, Scope: ScopeForm(m.Scope)})
+			}
+			heir := false // 핵심 기억을 대체한 변경: 새 기억이 pin을 이은 것은 따로 올린 것이 아니다
+			for _, b := range e.Before.Memories {
+				a, ok := after(b.ID)
+				if !ok {
+					continue
+				}
+				switch {
+				case a.State == StateSuperseded && b.State != StateSuperseded:
+					add(WriteSupersede, b)
+					heir = heir || b.Pinned
+				case a.State == StateRemoved && b.State != StateRemoved:
+					add(WriteRemove, b)
+				case a.State == StateCurrent && b.State != StateCurrent:
+					add(WriteRestore, a)
+				case a.Title != b.Title || a.Body != b.Body || a.Kind != b.Kind || a.Scope != b.Scope || a.Topic != b.Topic || !slices.Equal(a.Tags, b.Tags):
+					add(WriteEdit, a)
+				}
+				if a.State == StateCurrent && b.State == StateCurrent && a.Pinned != b.Pinned {
+					if a.Pinned {
+						add(WritePin, a)
+					} else {
+						add(WriteUnpin, a)
+					}
+				}
+			}
+			for _, id := range e.Before.Created {
+				if a, ok := after(id); ok {
+					add(WriteSave, a)
+					if a.Pinned && !heir {
+						add(WritePin, a)
+					}
+				}
+			}
+		}
+		for _, b := range e.Before.Memories {
+			next[b.ID] = b
+		}
+	}
+	return out
+}
+
+// learnMetric is one item kind of a cleanup report in its metric event.
+type learnMetric struct {
+	Kind     string         `json:"kind"`
+	Applied  int            `json:"applied"`
+	Rejected map[string]int `json:"rejected,omitempty"`
+}
+
+// recordLearnMetric keeps what became of the items of one report: counts by item kind and reject reason, the run
+// and the ledger line of its change. An item kind is the agent's own string, so one that is not in LearnKinds is
+// counted as "unknown" and its text is not kept.
+func (s *Store) recordLearnMetric(runID string, items []LearnItem, results []LearnItemResult) {
+	if !s.MetricsEnabled() {
+		return
+	}
+	by := map[string]*learnMetric{}
+	change := ""
+	for i, res := range results {
+		kind := items[i].Kind
+		if !slices.Contains(LearnKinds, kind) {
+			kind = "unknown"
+		}
+		m := by[kind]
+		if m == nil {
+			m = &learnMetric{Kind: kind}
+			by[kind] = m
+		}
+		if res.Applied {
+			m.Applied++
+			if len(res.LedgerIDs) > 0 {
+				change = res.LedgerIDs[0]
+			}
+			continue
+		}
+		if m.Rejected == nil {
+			m.Rejected = map[string]int{}
+		}
+		m.Rejected[res.Reason]++
+	}
+	list := []learnMetric{}
+	for _, k := range append(slices.Clone(LearnKinds), "unknown") {
+		if m := by[k]; m != nil {
+			list = append(list, *m)
+		}
+	}
+	s.RecordMetric(Event{Kind: EventMetricLearnReport}, map[string]any{"run": runID, "changeId": change, "items": list})
+}

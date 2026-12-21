@@ -31,6 +31,9 @@ type Store struct {
 	// Policy holds the counts of the confirmation rules (A2). Open sets the
 	// defaults; the command line sets the configured ones.
 	Policy Policy
+	// Metrics, when set, says whether the usage metrics are collected (config metrics). The assembly points set it;
+	// nil is off. It is asked at each use, so a long-lived server follows the settings file.
+	Metrics func() bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()

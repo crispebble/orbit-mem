@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -96,6 +97,8 @@ func (c *call) adopt(s *memory.Store) {
 	if c.svc.setup.Now != nil {
 		s.Now = c.svc.setup.Now
 	}
+	on := c.cfg.Metrics
+	s.Metrics = func() bool { return on }
 	c.store = s
 }
 
@@ -235,6 +238,7 @@ func (c *call) injected(kind string, inj inject.Injection) {
 	if mode == config.RecallOff ||
 		(kind == memory.EventInjectPrompt && (mode != config.RecallAuto || strings.TrimSpace(c.request) == "")) ||
 		((kind == memory.EventInjectTool || kind == memory.EventInjectSubagent) && len(inj.MemoryIDs) == 0) {
+		c.unusedShown(inj)
 		return
 	}
 	data := map[string]any{"memoryIds": inj.MemoryIDs, "chars": inj.Chars}
@@ -247,8 +251,52 @@ func (c *call) injected(kind string, inj inject.Injection) {
 	if states := c.statesOf(inj.MemoryIDs); len(states) > 0 {
 		data["states"] = states
 	}
+	if c.store.MetricsEnabled() { // 지표 칸은 이미 쓰는 사건에 더한다: 훅의 쓰기 수가 늘지 않는다
+		if ids := shownChanges(inj); len(ids) > 0 {
+			data["changeIds"] = ids
+		}
+		if inj.NudgeShown {
+			data["nudge"] = true
+		}
+		if ids := recallCandidates(inj); len(ids) > 0 && kind == memory.EventInjectPrompt {
+			data["candidates"] = ids
+		}
+	}
 	_ = c.store.RecordEvent(memory.Event{Kind: kind, Host: c.req.Host, Session: c.req.key(), Scope: c.p.Scope}, data)
 }
+
+// unusedShown keeps, for the metrics, a 갈무리 line or a 「바뀐 것」 block of an injection that leaves no use event.
+func (c *call) unusedShown(inj inject.Injection) {
+	e := memory.Event{Host: c.req.Host, Session: c.req.key(), Scope: c.p.Scope}
+	if inj.NudgeShown {
+		e.Kind = memory.EventMetricNudge
+		c.store.RecordMetric(e, nil)
+	}
+	if ids := shownChanges(inj); len(ids) > 0 {
+		e.Kind = memory.EventMetricChanges
+		c.store.RecordMetric(e, map[string]any{"changeIds": ids})
+	}
+}
+
+// changeLineID is the change id at the end of a line of the 「바뀐 것」 block (「제목」 — l-…).
+var changeLineID = regexp.MustCompile(`」 — (l-[0-9a-f]+)`)
+
+// shownChanges are the ids of the changes the injection's 「바뀐 것」 block showed, nil when it showed none.
+func shownChanges(inj inject.Injection) []string {
+	if inj.ChangesShown == 0 {
+		return nil
+	}
+	var ids []string
+	for _, m := range changeLineID.FindAllStringSubmatch(inj.Text, inj.ChangesShown) {
+		ids = append(ids, m[1])
+	}
+	return ids
+}
+
+// recallCandidates are the ids the request recall showed as candidates (title and id only), the rest of its ids
+// being the sure lines. The recall has one kind of line so far, so there are none; an injection that tells the two
+// apart gives its candidate ids here, and the metrics count each tier.
+func recallCandidates(inject.Injection) []string { return nil }
 
 // statesOf is the state each memory had when the event was recorded (id to state), kept in the use
 // event so the lateness of a retired memory can be measured later. It runs after the answer is sent
@@ -586,6 +634,8 @@ func (c *call) reset() (any, *Error) {
 	if err := c.store.ResetSession(c.req.Host, c.req.Session); err != nil {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}
 	}
+	// 지표: 압축 뒤에 같은 기억이 다시 들어가는 것은 재주입이 아니다.
+	c.store.RecordMetric(memory.Event{Kind: memory.EventMetricReset, Host: c.req.Host, Session: c.req.Session}, nil)
 	return OK{OK: true}, nil
 }
 
