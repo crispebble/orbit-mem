@@ -462,8 +462,9 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 }
 
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
-// be undone (a memory changed again by a change of another session, a file line, a forgotten memory) nothing is
-// changed and the refusal names it. A change of the session and the revert of it in the same session cancel out
+// be undone (a memory changed again by a change of another session, a forgotten memory) nothing is changed and the
+// refusal names it. A session holding a file line is refused too (ErrNotRevertable): a file written is not taken
+// back by the database rollback, so revert its changes one by one. A change of the session and the revert of it in the same session cancel out
 // and are left as they are, as is a change someone already reverted.
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	var res RevertResult
@@ -526,6 +527,9 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, r
 		// 내용」으로 보고 기억만 마저 되돌린다. 이 되돌리기를 되돌릴 때 쓸 내용은 쓰기 전 내용이다.
 		if c.Before.File, err = file.apply(); err != nil {
 			return err
+		}
+		if c.Before.File == nil {
+			c.TargetKind = FileTarget(e.Before.File.Path) // 파일 줄이지만 되돌릴 내용이 없다: 다시 되돌리면 ErrNotRevertable
 		}
 		res.File = e.Before.File.Path
 	}
@@ -621,6 +625,9 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 	})
 	// 원장 before의 글도 밖에서 들어온 글로 보고, 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
 	for _, snap := range sorted {
+		if v, ok := e.Before.After[snap.ID]; ok && v == snap.Version {
+			continue // 쓰지 않는 판(아래와 같은 기준)은 검사하지 않는다
+		}
 		if err := screenSnapshot(snap); err != nil {
 			return nil, fmt.Errorf("%w (%s %s)", err, snap.ID, e.ID)
 		}
@@ -907,6 +914,10 @@ type fileUndo struct {
 	f     FileBefore
 	write bool
 	now   FileBefore // 되돌리기 전 내용: 이 되돌리기를 되돌릴 때 쓴다
+	// unknown says the content before this undo cannot be known (the file was back already and the line's proposal
+	// does not hold the content the change wrote): the undo's line then keeps no file, and undoing it is refused
+	// rather than guessing an empty or absent file over the person's.
+	unknown bool
 }
 
 // fileUndoStep decides, from the file's hash now alone (계획 P-10), whether undoing f writes the file (it is as the
@@ -928,7 +939,8 @@ func fileUndoStep(f FileBefore, nowHash string) (write bool, err error) {
 
 // planFileUndo reads the file of line e and decides its undo (fileUndoStep), keeping the content it has now for
 // the undo of this undo. When it is back to the old content already, the content the change wrote is read from
-// the line's proposal (apply_file keeps it), if any.
+// the line's proposal (apply_file keeps it) only when that proposal is for the same path and its content has the
+// hash the change left; else it is unknown (fileUndo.unknown).
 func planFileUndo(tx *sql.Tx, e LedgerEntry) (*fileUndo, error) {
 	f := *e.Before.File
 	write, err := fileUndoStep(f, FileHash(f.Path))
@@ -947,10 +959,12 @@ func planFileUndo(tx *sql.Tx, e LedgerEntry) (*fileUndo, error) {
 		}
 		return u, nil
 	}
-	u.now.Absent = true
+	u.unknown = true
 	if e.ProposalID != "" {
-		if p, err := scanProposal(tx.QueryRow(`SELECT `+proposalCols+` FROM proposals WHERE id=?`, e.ProposalID)); err == nil && p.Kind == ProposalApplyFile {
-			u.now.Content, u.now.Absent = p.Payload.Content, false
+		p, err := scanProposal(tx.QueryRow(`SELECT `+proposalCols+` FROM proposals WHERE id=?`, e.ProposalID))
+		if err == nil && p.Kind == ProposalApplyFile && p.Payload.Path == f.Path && p.Payload.Content != "" &&
+			hashBytes([]byte(p.Payload.Content)) == f.AfterHash {
+			u.now.Content, u.unknown = p.Payload.Content, false
 		}
 	}
 	return u, nil
@@ -970,6 +984,9 @@ func (u *fileUndo) apply() (*FileBefore, error) {
 		} else if err := writeFileAtomic(target, []byte(u.f.Content)); err != nil {
 			return nil, err
 		}
+	}
+	if u.unknown {
+		return nil, nil
 	}
 	now := u.now
 	now.AfterHash = FileHash(u.f.Path)
@@ -1099,6 +1116,10 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 	for _, e := range set {
 		if err := lineRefusal(e, f); err != nil {
 			return err
+		}
+		if e.Before.File != nil || (e.TargetKind != TargetMemory && e.TargetKind != "") {
+			// 파일은 DB 롤백으로 돌아오지 않아 「하나라도 못 하면 아무것도 안 함」을 지킬 수 없다: 줄마다 Revert로.
+			return i18n.Errorf("memory.err.session_file", ErrNotRevertable, e.ID)
 		}
 		for _, id := range writtenMemories(e) {
 			var outside []string

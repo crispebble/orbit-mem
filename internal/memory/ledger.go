@@ -189,6 +189,7 @@ type Change struct {
 	Session    string
 	Host       string
 	Connection string // 비우면 ConnectionLocal
+	TargetKind string // 비우면 기억(TargetMemory). 내용 없이 파일만 가리키는 줄은 파일 종류로 남아 되돌릴 수 없다
 	// Targets are the memories the change touched. The version each has after the change goes into
 	// Before.After, so an undo sees whether one changed again since.
 	Targets []string
@@ -229,6 +230,9 @@ func insertChangeTx(tx dbtx, c Change, now int64) (string, error) {
 			return "", err
 		}
 		e.Before.After[id] = m.Version
+	}
+	if c.TargetKind != "" {
+		e.TargetKind = c.TargetKind
 	}
 	if f := c.Before.File; f != nil && len(e.Targets) == 0 {
 		e.TargetKind = FileTarget(f.Path) // 파일만 되돌린 줄: 그 줄을 다시 되돌리면 파일을 쓴다
