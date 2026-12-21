@@ -50,7 +50,7 @@ flowchart LR
 | P-10 | 새 코드의 판단(쓰기 정책, 되돌리기 가능 판정, 바뀐 것 고르기)은 `*sql.Tx`를 모르는 순수 함수로, SQL은 몇 개의 저장 함수에 모은다. 새 쓰기는 `inTx(func(tx) error)` 하나로 감싸고 트랜잭션 안에 DB 밖 부작용을 두지 않는다. 새 패키지는 `Store.DB()`를 직접 쓰지 않는다 | 단계 ②(포트·Postgres 직렬화 재시도)가 옮기는 양을 줄인다 |
 | P-11 | 단계 ① 안에서 스키마를 더 바꾸는 일(T5 본 표시, T8 읽기 다리 색인)은 릴리스 전까지 판 8 안에서 더하기만 한다(`schema7.go:21-25` 선례) | 판 번호를 함부로 올리지 않는다 |
 | P-12 | 「기억 뜻에 닿는 설정」(`nudgeInterval` 등)은 저장소 메타에 둔다(명세 8절) | 단계 ②에서 다시 옮기지 않게 |
-| P-13 | 영구 삭제 거절의 「에이전트 셸」 판정은 `CLAUDECODE=1` 또는 `AI_AGENT`가 있을 때(Claude Code 셸에서 확인). Codex 값은 T0에서 확인 | F-1 전제(명세 22절) |
+| P-13 | 영구 삭제 거절의 「에이전트 셸」 판정은 `CLAUDECODE=1`·`AI_AGENT`(Claude Code 셸에서 확인)·`CODEX_THREAD_ID`(Codex 소스로 확인, T0) 중 하나가 있을 때 | F-1 전제(명세 22절) |
 | P-14 | AC-44(비테스트 Go 줄 수 감소)는 단계 ① 끝에 잰다. 단계 ②는 재서 보고만 한다 | 단계 ②는 포트·Postgres 어댑터가 새로 들어온다. 명세가 시점을 정하지 않아 이렇게 읽었다(승인 때 뒤집을 수 있음) |
 | P-15 | 플러그인 파일의 정본은 `internal/memplugin/source/`와 `internal/memplugin/memplugin.go`(훅 목록 `hookEvents`, `:110`)이고 `plugin/`은 생성물이다. 계획의 플러그인 변경은 모두 정본을 고치고 생성 명령으로 `plugin/`을 다시 만든다 | 시험이 생성물과 정본을 대조한다(`memplugin/repo_test.go:12`) |
 | P-16 | 이전 때 겹친 현재값 조정은 예외 없이 명세 13절대로 가장 최근 쪽을 현재값으로 둔다. 사용자가 전에 되돌렸던 쌍의 수는 T0이 재서 이전 보고에 따로 적는다 | 사용자 결정(2026-12-21 질문 카드 「명세대로 최신 쪽」). 바뀐 것은 알림과 되돌리기로 받친다 |
@@ -123,6 +123,7 @@ flowchart LR
 - 끝 조건: 공통 끝 조건과 아래 시험 통과.
 - 결정: `writePolicy(channel, op, trust)`(P-8). 대체는 같은 범위 + 종류 무리 + 같은 주제(`topic_seat`). 휘발은 대체하지 않고 얹힌다. 서버가 만든 주제로는 대체하지 않고 `near`(0.69)로만 알림. 믿을 수 없는 출처는 대체·pin 불가, 주제 자리 차지 안 함. 정규화 본문이 같으면 판을 안 올림, 다르면 같은 제목이라도 새 판. 규칙의 적용 대상이 비면 폴더 기준 범위로 저장하고 알림. 입구 검사에 Hermes 위협 패턴·보이지 않는 유니코드(모든 쓰기 경로 공통 함수). 사용자 말 휘발의 만료 예외 제거. 오늘 실패한 두 사례를 고정 시험 자료로(사람 말은 같은 꼴의 시험 문장).
 - 시험: 공통 끝 조건, `go test ./internal/memory/... -count=1 -run 'Save|Update|Supersede|Screen|Trust|Policy|Volatile|Replay'`
+- T2a 검토에서 넘어온 것: (N-2) 같은 주제의 AI 저장 뒤 pin된 사용자 규칙이 상시 핵심에서 사라지지 않는다(새 쪽이 대체하며 pin을 잇는다) 시험. (N-5) `confirmsReview`(`store.go:1147`)가 모든 수정·다시 저장을 확인으로 센다.
 - 덮는 기준: AC-2~8, AC-9 중 저장소 수준 재생(도구 호출 재생은 T9)
 
 ### T4 상시 핵심 pin·unpin
@@ -165,6 +166,7 @@ flowchart LR
 - 끝 조건: 공통 끝 조건, `go test ./internal/memory/... ./internal/mcpserver/... ./internal/transcript/... ./internal/memplugin/... -count=1 -run 'Learn|Cleanup|Digest|Plugin'` 통과.
 - 결정: 도구 다섯 개 그대로. 보고 항목 add·supersede·edit·remove·pin·unpin·merge·topic·link·correction, `judgment` 뺌. 항목마다 입구 검사·pin 한도, 보고 한 번에 상시 핵심 내리기·치움 5개(6번째부터 거절), channel 정리 보고·actor automation, 보고 한 번 = 변경 하나(T3의 SAVEPOINT 묶음 사용). 반복 교정 표시는 남기고 교정 인용은 대화 요지와 맞춰 본다(F-2). 대화 요지는 `transcript_cursors`의 경로로(P-6). 지시문은 명세 12절.
 - 덮는 기준: AC-29, AC-30, AC-31, AC-13의 정리 보고 쪽(대체·치움 항목)
+- T2a 검토에서 넘어온 것: (N-6) `learnCorrection`(`learn_report.go:331`)이 교정 인용을 그 세션 대화 요지와 맞춰 보고, 맞지 않으면 그 항목을 거절한다(F-2).
 
 ### T5 바뀐 것·주입·회상 순위·갈무리 줄
 - 역할: orbit-code:worker · 검토: orbit-code:reviewer
@@ -187,6 +189,7 @@ flowchart LR
 - 결정:
   - 걷어낸 키(`autoMode`·`confirm*`·`candidateExpiryDays`·`recentDecisions`·`saveSimilarMin` 등)가 든 `config.json`을 읽어도 오류 없음, `config set <걷어낸 키>`는 「없어진 설정」 오류(`memory_cmds.go:603`).
   - README를 2판 동작으로(353행 낡은 문장 포함).
+  - 릴리스 노트에 출력 키 삭제를 적는다: `tidy --json`의 `confirmed`·`expired`, `stats --json`의 `writes`(T2a 검토 N-4).
   - 비테스트 Go 줄 수와 걷어낸 패키지 목록(P-14). `bench recall`을 2판으로 돌려 T0 기준과 비교(모자라면 멈추고 묻는다).
   - 여러 작업에 걸친 기준을 끝에서 끝 시험으로 확인한다: AC-1(MCP 고침 응답에 변경 id), AC-9(두 사례를 2판 MCP 도구 호출로 재생), AC-12(정리 보고 한 번 되돌리기), AC-13(정리 보고 대체·치움을 대화 AI가 되돌림), AC-28(정리 보고가 다음 세션 「바뀐 것」에 나옴).
 - 덮는 기준: AC-41(설정), AC-43, AC-44, 교차 확인 AC-1·9·12·13·28
@@ -264,7 +267,22 @@ flowchart LR
 | 단계 ② 세부 | 진행자가 단계 ① 끝에 다시 써서 승인받음 | 단계 ① 끝 |
 
 ## 기준값
-(T0이 채운다)
+
+T0(2026-12-21, 0.22.0 설치본, 실제 DB 사본, 원본은 읽기만).
+
+| 항목 | 값 | 명령 |
+| --- | --- | --- |
+| 회상 적중(공개 묶음, 지금 경로 all) | 95/104, 91.3% | `orbit-mem bench recall --cases internal/bench/testdata/public_set.json --recall current,legacy --split all` |
+| 틀린 회상 | 6/112, 5.4% | 같은 명령 |
+| 판정 부분(test) | 적중 27/31 87.1%, 틀린 회상 2/30 6.7% | 같은 명령 |
+| 상태별 | candidate 406, confirmed 1,106, stale 513(후계 있음 171·없음 342), hidden 0, 합 2,025 | sqlite3 질의 |
+| 같은 범위·종류 무리·주제 겹침 | 4묶음(모두 product:acme 규칙·결정) | sqlite3 질의 |
+| 열린 어긋남 | 7쌍(그중 2쌍은 위 겹침과 같음) | `audit_flags` |
+| 사용자가 되돌렸거나 보류한 쌍 | 0(`supersede_reverts` 0, hold 0) | P-16 영향 없음 |
+| pin | 34개, 모두 confirmed | sqlite3 질의 |
+| 세션 시작 주입(이 저장소 폴더, `text` 칸) | 1,292자, 기억 8개 | `orbit-mem inject session-start --host codex --cwd <저장소>` |
+| 원장 | 1,030줄, 파일 대상 1줄(`apply_file`) | sqlite3 질의 |
+| Codex 셸 에이전트 표지 | `CODEX_THREAD_ID`·`CODEX_SESSION_ID`(셸 도구 호출마다 주입, openai/codex `codex-rs/protocol/src/shell_environment.rs:7,173-174`, `core/src/exec_env.rs:41-42`). 실제 실행 확인은 안 함 | 소스 읽기 |
 
 ## 이 계획의 검토
 
