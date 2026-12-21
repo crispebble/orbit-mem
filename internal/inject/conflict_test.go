@@ -29,9 +29,11 @@ func conflictPair(t *testing.T, s *memory.Store, tools ...string) (old, nw memor
 		t.Fatal(err)
 	}
 	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: conflictNewTitle, Body: "오전 배포 창으로 바뀌었다", Topic: "배포 일정", Scope: here,
-		// 새 쪽은 믿을 수 없는 출처(웹 글)다: 주제 자리를 차지하지 않아 옛 사용자 말을 대체하지 못하고 어긋남으로 남는다. 믿을 수
-		// 있는 새 저장은 같은 자리의 옛 값을 대체한다(최신이 이긴다, memory/seat.go).
-		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s", Trust: memory.TrustUntrusted}})
+		// 새 쪽은 믿을 수 없는 출처(웹 글)다: 주제 자리를 차지하지 않는다. 믿을 수 있는 새 저장은 같은 자리의 옛 값을 대체한다(최신이
+		// 이긴다, memory/seat.go).
+		// supersedes로 지목해도 쓰기 규칙 표가 믿을 수 있는 옛 기억의 대체를 막아 어긋남 표시로 남는다(저장이 어긋남을 남기는 유일한 길).
+		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s", Trust: memory.TrustUntrusted},
+		Supersedes: []string{old.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,21 +126,36 @@ func TestRecallLine_사용자_말로_정하면_표시가_사라진다(t *testing
 	}
 }
 
-// verifiedReplace saves a user's fact and then a checked fact on its topic with the auto mode on, so the second
-// replaces the first by itself (with the mode off it would be a conflict).
+// verifiedReplace saves a user's fact and a checked fact, and replaces the first by the second as an automatic change
+// that names the new memory (an auto supersede kept in the ledger): the kind of line the auto mode of before 2판 wrote.
+// Saves no longer write such lines, but a database keeps them and the session start still tells them.
 func verifiedReplace(t *testing.T, s *memory.Store, topic string) (old, nw memory.Memory) {
 	t.Helper()
-	s.Policy.AutoMode = true
-	old, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 make all로 한다 " + topic, Topic: topic, Scope: here,
+	return autoReplaceIn(t, s, here, topic)
+}
+
+// autoReplaceIn is verifiedReplace in scope.
+func autoReplaceIn(t *testing.T, s *memory.Store, scope, topic string) (old, nw memory.Memory) {
+	t.Helper()
+	old, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 make all로 한다 " + topic, Topic: topic, Scope: scope,
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "빌드는 make all로 한다 " + topic}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 go build로 한다 " + topic, Topic: topic, Scope: here,
+	// 새 쪽은 다른 주제로 저장해 자리로는 대체하지 않고, 자동 변경(제안 + 원장 줄)이 대체하게 한다.
+	nw, err = s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 go build로 한다 " + topic, Topic: topic + " 새 판", Scope: scope,
 		Who:    memory.Who{Actor: memory.ActorAI},
 		Source: memory.Source{Kind: memory.SourceVerification, Ref: "/repo/Makefile", Excerpt: "build: go build ./...", Rechecked: true}})
-	if err != nil || len(rep.Superseded) != 1 {
-		t.Fatalf("자동 대체가 일어나지 않았습니다: %v %+v", err, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalSupersede, Title: "자동 대체: " + old.Title + " → " + nw.Title,
+		MemoryIDs: []string{old.ID, nw.ID}, Payload: memory.Payload{Actor: memory.ActorAI, NewID: nw.ID}, Who: memory.Who{Actor: memory.ActorAI}})
+	if err != nil || res.LedgerID == "" {
+		t.Fatalf("자동 대체가 일어나지 않았습니다: %v %+v", err, res)
+	}
+	if nw, err = s.Get(nw.ID); err != nil {
+		t.Fatal(err)
 	}
 	return old, nw
 }

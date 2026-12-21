@@ -37,9 +37,6 @@ func TestUserValue_다른_자리_쌍은_사용자_말_확정에서_확정_사유
 	if at, res, ok := flagOf(t, s, cand.ID, rule.ID); !ok || at == 0 || res != StateCurrent {
 		t.Fatalf("닫힌 표시 %d %q %v", at, res, ok)
 	}
-	if picked, err := revertedOldTx(s.DB(), rule.ID); err != nil || picked {
-		t.Fatalf("다른 자리 옛 규칙이 골라진 값이 됐습니다 %v %v", picked, err)
-	}
 	if got := stateOf(t, s, rule.ID); got.State != StateCurrent {
 		t.Fatalf("다른 자리 옛 규칙 %+v", got)
 	}

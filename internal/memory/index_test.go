@@ -242,9 +242,9 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 	in.Body, in.Tags = "설계서를 먼저 읽는다", []string{"ops", "배포"}
 	m, _ := mustSave(t, s, in)
 	wantIndexed(t, s, m.ID)
-	// 2) 같은 제목 다시 저장(sightTx → writeTx).
+	// 2) 같은 제목 다시 저장(sightTx → writeTx): 본문이 달라 새 판이 된다(같은 본문은 판을 올리지 않는다).
 	again := aiLearns(KindDecision, "배포 절차 deploy", "release-flow")
-	again.Source.Ref = "s2"
+	again.Source.Ref, again.Body = "s2", "설계서를 먼저 읽고 배포한다"
 	m2, _ := mustSave(t, s, again)
 	if m2.ID != m.ID || m2.UpdatedAt == m.UpdatedAt {
 		t.Fatalf("sight: %+v", m2)

@@ -5,7 +5,6 @@ package memory
 // 오래 쓰지 않은 후보는 낡음이 된다(설계 · orbit-mem 2판 18.4).
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -120,22 +119,6 @@ func (m *Memory) holdReview() {
 	if m.ReviewAt == 0 && m.Retention != RetentionVolatile && m.UpdatedAt > 0 && (m.State == StateCurrent) {
 		m.ReviewAt = m.UpdatedAt + DefaultReviewDays*dayMs
 	}
-}
-
-// confirmCheckTx says whether memory id coming up again in session is a confirmation: it is when the session
-// is a known one and the memory was not seen in it before (recordSightingTx and the creation of a confirmed
-// memory write the session). A session not known (legacySession of before schema 6, or none) and a subagent
-// of the session (SessionKey) are not another session. Call it before the sighting is written.
-func confirmCheckTx(tx *sql.Tx, id, session string) (bool, error) {
-	key := SessionKey(session)
-	if key == "" || key == legacySession {
-		return false, nil
-	}
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM sighting_sessions WHERE memory_id=? AND session=?`, id, key).Scan(&n); err != nil {
-		return false, err
-	}
-	return n == 0, nil
 }
 
 // Freshness says whether a memory has run out (volatile past its days) or is

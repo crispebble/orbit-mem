@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -70,9 +69,10 @@ func live(t *testing.T, s *memory.Store) []memory.Memory {
 	return ms
 }
 
-// 거의 같은 기억 넷은 서로의 낱말을 흔한 낱말로 만들어 점수를 깎는다(D4 IDF, 잰 값 0.56~0.58). 상위 3을 보려고
-// 이 시험만 문턱을 Options로 0.4에 둔다. 기본 문턱의 고르기는 아래 시험들과 L-16 사례가 본다.
-func TestSave_비슷한_기억이_있으면_저장하지_않고_상위_3과_고를_것을_돌려준다(t *testing.T) {
+// 비슷한 기억은 저장을 막지 않는다(명세 · orbit-mem 2판 6절 「비슷한 기억 막기는 걷어내고 near 줄과 점수는 남김」): 저장하고,
+// 가까운 기억 줄(near)에 점수 순 상위 3을 싣는다. 점수·고를 것은 응답에 없다. 거의 같은 기억 넷은 서로의 낱말을 흔한 낱말로
+// 만들어 점수를 깎는다(D4 IDF, 잰 값 0.56~0.58): 상위 3을 보려고 이 시험만 문턱을 Options로 0.4에 둔다.
+func TestSave_비슷한_기억이_있어도_저장하고_near에_상위_3을_보인다(t *testing.T) {
 	cs, s := connectWith(t, Options{Project: appScope, ProjectLabel: "github.com/me/app", SaveSimilarMin: 0.4})
 	long := strings.Repeat("운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다. ", 6)
 	var ids []string
@@ -81,7 +81,10 @@ func TestSave_비슷한_기억이_있으면_저장하지_않고_상위_3과_고�
 		if i == 0 {
 			body = long
 		}
-		out := saveMCP(t, cs, with(deployArgs(title, body), "resolve", "add"))
+		out := saveMCP(t, cs, deployArgs(title, body))
+		if !out.Saved {
+			t.Fatalf("%d번째 저장이 막혔습니다: %+v", i, out)
+		}
 		ids = append(ids, out.Memory.ID)
 	}
 	before := len(live(t, s))
@@ -94,51 +97,22 @@ func TestSave_비슷한_기억이_있으면_저장하지_않고_상위_3과_고�
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Saved || out.Memory.ID != "" || len(out.Similar) != memory.SimilarLimit {
-		t.Fatalf("saved:false + 3 similar expected: %s", raw)
+	if !out.Saved || out.Memory.ID == "" || len(live(t, s)) != before+1 {
+		t.Fatalf("저장되지 않았습니다: %s", raw)
 	}
-	for _, field := range []string{`"saved":false`, `"similar":`, `"choices":`} {
-		if !strings.Contains(string(raw), field) {
-			t.Errorf("%s 없음: %s", field, raw)
+	n := 0
+	for _, id := range ids {
+		if strings.Contains(out.Near, id) {
+			n++
 		}
 	}
-	for _, field := range []string{`"memory"`, `"score"`, `"kind"`} { // 점수는 내부 값이다(M5), 기억 칸은 저장했을 때만
+	if n != memory.SimilarLimit {
+		t.Errorf("near에 비슷한 기억 %d개, want %d: %q", n, memory.SimilarLimit, out.Near)
+	}
+	for _, field := range []string{`"similar":`, `"choices":`, `"score"`} { // 점수는 내부 값이다(M5)
 		if strings.Contains(string(raw), field) {
 			t.Errorf("%s가 있다: %s", field, raw)
 		}
-	}
-	want := []string{"add"}
-	for _, m := range out.Similar {
-		if !slices.Contains(ids, m.ID) || m.Title == "" || m.Summary == "" {
-			t.Errorf("similar = %+v", m)
-		}
-		if utf8.RuneCountInString(m.Summary) > 200 || strings.Contains(m.Summary, "\n") {
-			t.Errorf("summary %d룬: %q", utf8.RuneCountInString(m.Summary), m.Summary)
-		}
-		want = append(want, "update:"+m.ID)
-	}
-	for _, m := range out.Similar {
-		want = append(want, "supersede:"+m.ID)
-	}
-	want = append(want, "skip")
-	if !slices.Equal(out.Choices, want) {
-		t.Errorf("choices = %v, want %v", out.Choices, want)
-	}
-	if n := len(live(t, s)); n != before {
-		t.Errorf("saved:false가 기억을 썼다: %d → %d", before, n)
-	}
-	// 주제를 싣는다: 주제 있는 비슷한 기억(같은 주제 값이 아니도록 다른 주제로 저장)
-	cs, _ = connect(t)
-	topical := saveMCP(t, cs, with(deployArgs("배포 스크립트 드라이런 규칙", deployBase[1]), "kind", "decision", "topic", "배포 드라이런", "resolve", "add"))
-	again := saveMCP(t, cs, with(deployArgs("배포 스크립트 드라이런 먼저", deployReword[1]), "kind", "decision", "topic", "배포 순서"))
-	found := false
-	for _, m := range again.Similar {
-		if m.ID == topical.Memory.ID {
-			found = m.Topic == "배포 드라이런"
-		}
-	}
-	if again.Saved || !found {
-		t.Errorf("주제 있는 비슷한 기억이 topic과 함께 오지 않았다: %+v", again)
 	}
 }
 
@@ -276,12 +250,9 @@ func TestSave_같은_키로_다시_부르면_한_번만_적용하고_링크를_�
 	if got, _ := s.Get(first.Memory.ID); len(got.Sources) != 1 || len(live(t, s)) != 2 {
 		t.Errorf("다시 적용했다: sources %d, live %d", len(got.Sources), len(live(t, s)))
 	}
-	// resolve마다 한 번
+	// resolve마다 한 번(비슷한 기억은 저장을 막지 않으므로 고르기는 부르는 쪽이 resolve로 직접 준다)
 	probe := deployArgs(deployReword[0], deployReword[1])
-	if out := saveMCP(t, cs, with(probe, "idempotencyKey", "k-probe")); out.Saved {
-		t.Fatalf("probe saved: %+v", out)
-	}
-	upd := with(probe, "idempotencyKey", "k-probe", "resolve", "update:"+first.Memory.ID) // saved:false는 기록하지 않아 같은 키로 고른다
+	upd := with(probe, "idempotencyKey", "k-upd", "resolve", "update:"+first.Memory.ID)
 	a := saveMCP(t, cs, upd)
 	b := saveMCP(t, cs, upd)
 	if a.Memory.Version != first.Memory.Version+1 || b.Memory.Version != a.Memory.Version || !b.Saved {
@@ -329,9 +300,9 @@ func TestSave_MCP와_host_call_Tools_Call은_같은_값이다(t *testing.T) {
 	other := saveMCP(t, cs, with(deployArgs("Docker로 DB를 띄운다", "시험 데이터베이스는 컨테이너다"), "kind", "fact"))
 	saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
 	keyed := with(deployArgs(deployReword[0], deployReword[1]), "idempotencyKey", "k-same", "resolve", "add", "links", []map[string]any{{"id": other.Memory.ID}})
-	saveMCP(t, cs, keyed) // 처음 적용. 아래 세 호출은 아무것도 쓰지 않는다(고르기, 같은 키, skip)
+	saveMCP(t, cs, keyed) // 처음 적용. 아래 두 호출은 아무것도 쓰지 않는다(같은 키, skip). 키 없는 저장은 부를 때마다 쓰므로 견주지 않는다
 	probe := deployArgs("배포 스크립트 드라이런은 먼저", deployReword[1])
-	for _, args := range []map[string]any{probe, keyed, with(probe, "resolve", "skip")} {
+	for _, args := range []map[string]any{keyed, with(probe, "resolve", "skip")} {
 		in, _ := json.Marshal(args)
 		got, err := tl.Call("memory_save", in, "claude", "s1")
 		if err != nil {
@@ -469,48 +440,37 @@ func TestSave_L16_중복_사례를_다시_저장해도_같은_내용_기억이_�
 			if ids := cur(); len(ids) == 1 {
 				t.Logf("%s · %s: 지금 기억과의 점수 %.3f (-1은 같은 제목·주제)", c.Name, v.How, scoreOf(t, s, v, ids[0]))
 			}
+			before := cur()
 			out := saveMCP(t, cs, v.args())
-			switch {
-			case out.Saved && len(cur()) == 1:
+			if !out.Saved {
+				t.Errorf("%s · %s: 저장되지 않았다(비슷한 기억은 저장을 막지 않는다): %+v", c.Name, v.How, out)
+				break
+			}
+			if len(cur()) == 1 {
 				caught["바로 합침"]++ // 같은 제목 단축이나 같은 주제 대체
 				t.Logf("%s · %s: 바로 합침(%s)", c.Name, v.How, out.Memory.ID)
 				continue
-			case out.Saved:
-				t.Errorf("%s · %s: 고르기 없이 새 기억이 생겼다 (%s)", c.Name, v.How, out.Memory.ID)
+			}
+			// 비슷한 기억은 저장을 막지 않고 가까운 기억 줄로 알린다(명세 · orbit-mem 2판 6절): 원래 기억이 그 줄에 있어야 한다.
+			if len(before) != 1 || !strings.Contains(out.Near, before[0]) {
+				t.Errorf("%s · %s: near에 원래 기억이 없다: %q", c.Name, v.How, out.Near)
 				caught["놓침"]++
 				break variants
 			}
-			ids := cur()
-			if len(ids) != 1 {
-				t.Errorf("%s · %s: 현재값 %v", c.Name, v.How, ids)
-				break
+			caught["가까운 줄"]++
+			// 부른 AI가 그 줄을 보고 합친 것처럼 새 기억을 치워, 다음 변형도 원래 기억 하나와 견준다.
+			removed := memory.StateRemoved
+			if _, err := s.Update(memory.UpdateInput{ID: out.Memory.ID, State: &removed, Who: memory.Who{Actor: memory.ActorAI}}); err != nil {
+				t.Fatal(err)
 			}
-			var hit bool
-			for _, m := range out.Similar {
-				hit = hit || m.ID == ids[0]
-			}
-			if !hit {
-				t.Errorf("%s · %s: similar에 원래 기억이 없다: %+v", c.Name, v.How, out.Similar)
-				continue
-			}
-			caught["고르기"]++
-			resolve := "skip"
-			if i%2 == 1 {
-				resolve = "update:" + ids[0]
-			}
-			if r := saveMCP(t, cs, with(v.args(), "resolve", resolve)); r.Memory.ID != ids[0] {
-				t.Errorf("%s · %s · %s = %+v", c.Name, v.How, resolve, r.Memory)
-			}
-			if after := cur(); len(after) != 1 {
-				t.Errorf("%s · %s: %s 뒤 현재값 %v", c.Name, v.How, resolve, after)
-			}
+			_ = i
 		}
 		if n := len(live(t, s)); n != len(set.Others)+1 {
 			t.Errorf("%s: 현재값 %d, want %d (무관한 기억은 그대로)", c.Name, n, len(set.Others)+1)
 		}
 	}
 	t.Logf("사례 %d개, 변형 %d개: %v", len(set.Cases), variants, caught)
-	if caught["놓침"] > 0 || caught["고르기"]+caught["바로 합침"] != variants {
+	if caught["놓침"] > 0 || caught["가까운 줄"]+caught["바로 합침"] != variants {
 		t.Errorf("못 잡은 변형이 있다: %v (변형 %d개)", caught, variants)
 	}
 	if variants < 15 {

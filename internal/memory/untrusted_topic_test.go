@@ -71,7 +71,7 @@ func TestSave_치운_기억의_제목으로_다시_저장하면_새_기억이_�
 	again := untrustedLearns(KindFact, "배포 창은 화요일", "")
 	again.Body = "다른 본문"
 	m, rep := mustSave(t, s, again)
-	if m.ID == h.ID || m.State != StateCurrent || rep.BodyKept || m.Body != again.Body {
+	if m.ID == h.ID || m.State != StateCurrent || rep.BodyChanged || m.Body != again.Body {
 		t.Fatalf("새 기억 %+v %+v", m, rep)
 	}
 	if old, err := s.Get(h.ID); err != nil || old.State != StateRemoved || old.Body != in.Body {

@@ -2,13 +2,15 @@ package memory
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 확정 규칙(A2, 설계 · orbit-code 자율 완수와 학습 「확정 규칙」, 계획 · AU-6). 규칙은 이 저장 계층에 있다:
-// 회고든 다른 자동화든 이 API를 거치면 같은 규칙을 지킨다.
+// 쓰기 규칙(명세 · orbit-mem 2판 10절, 계획 P-8·P-10). 누가(통로) 무엇을(동작) 어떤 믿음 등급으로 쓰는지에 따라 되는지를
+// 표 하나(writePolicy)가 정한다. 규칙은 이 저장 계층에 있다: 대화·정리 보고·하루 정리·사람 명령 어느 통로로 오든 이
+// API를 거치면 같은 규칙을 지킨다.
 
 // Who writes: the person (CLI), the AI in a host conversation,
 // or an automation such as the daily tidy. A tool argument never sets it; the
@@ -26,7 +28,10 @@ var Actors = []string{ActorUser, ActorAI, ActorAutomation}
 // it. No change needs the words any more (명세 · orbit-mem 2판 6절) except a forget by other than the person;
 // words given stay on the changed memory as a quote source.
 type Who struct {
-	Actor     string // 비우면 사람(user)
+	Actor string // 비우면 사람(user)
+	// Channel is the way the change came (ChannelConversation, ChannelLearnReport, ChannelDaily, ChannelCLI): the
+	// write policy decides by it (계획 P-8). Empty is read from Actor (channel).
+	Channel   string
 	UserQuote string // 사용자 말 그대로. 주면 바꾼 기억에 사용자 말 출처로 남는다
 	Ref       string // 그 말의 위치(호스트:세션 id 같은 것)
 }
@@ -40,11 +45,26 @@ func (w Who) actor() string {
 
 func (w Who) human() bool { return w.actor() == ActorUser }
 
+// channel is the channel of the change: the one given, else the one the actor writes by — the person by the
+// command line, the AI in a conversation, an automation by the daily tidy (the cleanup agent's report names its
+// own channel, as two automations cannot be told apart by the actor, 계획 P-8).
+func (w Who) channel() string {
+	if w.Channel != "" {
+		return w.Channel
+	}
+	switch w.actor() {
+	case ActorAI:
+		return ChannelConversation
+	case ActorAutomation:
+		return ChannelDaily
+	}
+	return ChannelCLI
+}
+
 func (w Who) quote() string { return strings.TrimSpace(w.UserQuote) }
 
 // ErrProtected means a change was refused because of what the user said or did: a forget without the user's
-// words (forgetWordsError), an automation's undo of a change the person made, a save's choice to replace that
-// the replacement table refuses.
+// words (forgetWordsError), an automation's undo of a change the person made.
 var ErrProtected = i18n.Err("memory.err.protected")
 
 // ErrForgetNeedsWords means a writer other than the person tried to forget memories without the user's
@@ -72,10 +92,8 @@ type Policy struct {
 	SeenDays           int `json:"confirmSeenDays"`
 	FollowedVerified   int `json:"confirmFollowedVerified"`
 	CorrectionSessions int `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
-	// AutoMode is the setting autoMode (C-9; the setting is on by default, config.Default, while a zero Policy here
-	// is off): on, a verified fact with a written ground replaces the user's words on its own, whether or not the
-	// server read the ground again, kept in the ledger to be undone (replaceTable). Off, it stays a conflict.
-	// Rules and decisions are never replaced that way.
+	// AutoMode is the setting autoMode, still read but acting on nothing: every write applies at once and the
+	// newest value of a place wins (명세 · orbit-mem 2판 6절). The setting goes with the settings cleanup.
 	AutoMode bool `json:"autoMode"`
 }
 
@@ -103,8 +121,8 @@ func protectedTx(q querier, id string) (bool, error) {
 	return n > 0, err
 }
 
-// Protected says whether memory id carries the user's own words (a quote source). The replacement table reads
-// it (oldGroundOf), and the cleanup agent leaves such memories alone (learnTargets).
+// Protected says whether memory id carries the user's own words (a quote source). The cleanup agent leaves such
+// memories alone (learnTargets).
 func (s *Store) Protected(id string) (bool, error) { return protectedTx(s.db, id) }
 
 // attachQuoteTx keeps the user's words that asked for a change on each memory: nothing when w carries none.
@@ -118,4 +136,113 @@ func attachQuoteTx(tx *sql.Tx, w Who, now int64, ids ...string) error {
 		}
 	}
 	return nil
+}
+
+// Write operations the policy table knows (명세 · orbit-mem 2판 10절 표의 칸).
+const (
+	OpAdd       = "add"       // 새 기억
+	OpEdit      = "edit"      // 고침(범위 옮기기 포함)
+	OpSupersede = "supersede" // 다른 기억을 대체함(supersedes·Replaces·대체 동작)
+	OpRemove    = "remove"    // 치움(removed, 되살릴 수 있음)
+	OpForget    = "forget"    // 영구 삭제
+	OpRevert    = "revert"    // 되돌리기·판 복원
+	OpPin       = "pin"       // 상시 핵심에 올림
+)
+
+// Permit is what the write policy allows for one write.
+type Permit struct {
+	// Allowed says the operation may be done at all by this channel with this trust.
+	Allowed bool
+	// Seat says the memory written may hold its topic seat (seat.go), and so replace the seat's holder: false for
+	// a write that stands on untrusted sources only, which is kept current and found beside the holder.
+	Seat bool
+	// OverTrusted says the write may write over or replace a memory believed as owner or agent. A memory that is
+	// itself untrusted may always be written over by an allowed write.
+	OverTrusted bool
+}
+
+// channelCell is one cell of the channel table: allowed or not, with the limit the code path that writes on that
+// channel holds (kept here so that the table reads as the spec does).
+type channelCell struct {
+	allowed bool
+	note    string
+}
+
+// channelTable is the table of 명세 · orbit-mem 2판 10절 by channel (rows) and operation (cells). A channel or an
+// operation not in it is refused.
+var channelTable = map[string]map[string]channelCell{
+	ChannelConversation: {
+		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpRemove: {true, ""}, OpRevert: {true, ""}, OpPin: {true, ""},
+		// F-1 가: AI는 치움만 하고 영구 삭제는 사람 명령만이다. MCP memory_forget은 도구 정리(계획 T6)와 함께 빠지고,
+		// 그때까지 Forget은 사용자 말을 받은 대화의 영구 삭제를 옛 규칙대로 받는다(forget.go).
+		OpForget: {false, "F-1: AI는 치움(remove)만"},
+	},
+	ChannelLearnReport: {
+		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpPin: {true, ""},
+		OpRemove: {true, "상시 핵심 내리기·치움은 보고 한 번에 5개까지(보고 실행이 센다, 계획 P-8)"},
+		OpForget: {false, ""}, OpRevert: {false, "되돌리기는 사람·대화 AI가 한다"},
+	},
+	ChannelDaily: {
+		OpEdit:   {true, "product:? 기억을 제품 지도로 옮기기만"},
+		OpRemove: {true, "날이 지난 휘발 기억의 만료만"},
+		OpAdd:    {false, ""}, OpSupersede: {false, ""}, OpForget: {false, ""}, OpRevert: {false, ""}, OpPin: {false, ""},
+	},
+	ChannelCLI: {
+		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpRemove: {true, ""}, OpForget: {true, ""}, OpRevert: {true, ""}, OpPin: {true, ""},
+	},
+}
+
+// trustCell is what a write standing on one class of trust may do with an operation the channel allows.
+type trustCell struct {
+	allowed, seat, overTrusted bool
+}
+
+// trustTable is the row 「믿을 수 없는 출처」 of 명세 · orbit-mem 2판 10절 against the trusted rest: an untrusted write
+// is kept current with its mark but takes no topic seat, replaces or writes over no trusted memory, and never goes
+// into the core (D7). The trust of a write is the highest of the sources it stands on, owner when the user's words
+// come with it.
+var trustTable = map[bool]map[string]trustCell{
+	false: { // 믿을 수 있음(owner·agent)
+		OpAdd: {true, true, true}, OpEdit: {true, true, true}, OpSupersede: {true, true, true}, OpRemove: {true, true, true},
+		OpForget: {true, true, true}, OpRevert: {true, true, true}, OpPin: {true, true, true},
+	},
+	true: { // 믿을 수 없음(untrusted·system)
+		OpAdd: {true, false, false}, OpEdit: {true, false, false}, OpSupersede: {true, false, false}, OpRemove: {true, false, false},
+		OpForget: {true, false, false}, OpRevert: {true, false, false}, OpPin: {false, false, false},
+	},
+}
+
+// writePolicy is the write policy (계획 P-8): what channel may do with op when the write stands on trust (a trust
+// level of trust.go; "" is agent). It is a pure function of its arguments and reads no database (계획 P-10), so
+// the same table holds whatever store is behind it. The callers in this package check it before they write:
+// save (add, supersede), update (edit, remove), the replacement of a named memory (supersede), the topic seat
+// (seatOf), pin (core.go) and forget.
+func writePolicy(channel, op, trust string) Permit {
+	c, ok := channelTable[channel][op]
+	if !ok || !c.allowed {
+		return Permit{}
+	}
+	t := trustTable[Untrusted(trust)][op]
+	return Permit{Allowed: t.allowed, Seat: t.seat, OverTrusted: t.overTrusted}
+}
+
+// mayWriteOver says whether a write allowed with permit p may write over or replace a memory of trust cur.
+func (p Permit) mayWriteOver(cur string) bool {
+	return p.Allowed && (p.OverTrusted || Untrusted(cur))
+}
+
+// ErrNotAllowed means the write policy does not allow the operation on the channel it came by (writePolicy).
+var ErrNotAllowed = i18n.Err("memory.err.not_allowed")
+
+// checkWrite is writePolicy for writer w, as an error: ErrNotAllowed when the channel may not do op at all,
+// ErrUntrusted when it may but not standing on trust (an untrusted pin).
+func checkWrite(w Who, op, trust string) (Permit, error) {
+	if c := channelTable[w.channel()][op]; !c.allowed {
+		return Permit{}, fmt.Errorf("%w: %s %s", ErrNotAllowed, w.channel(), op)
+	}
+	p := writePolicy(w.channel(), op, trust)
+	if !p.Allowed {
+		return p, ErrUntrusted
+	}
+	return p, nil
 }

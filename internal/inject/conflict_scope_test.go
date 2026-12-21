@@ -130,23 +130,10 @@ func TestSessionStart_옛_쪽이_대체된_뒤에는_넘어간_어긋남_개수_
 	}
 }
 
-// replaceIn saves a user's fact and then a checked fact on its topic in scope with the auto mode on: the second
-// replaces the first by itself.
+// replaceIn is autoReplaceIn (conflict_test.go): a user's fact replaced by a checked fact as an automatic change.
 func replaceIn(t *testing.T, s *memory.Store, scope, topic string) (old, nw memory.Memory) {
 	t.Helper()
-	s.Policy.AutoMode = true
-	old, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 make all로 한다 " + topic, Topic: topic, Scope: scope,
-		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "빌드는 make all로 한다 " + topic}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "빌드는 go build로 한다 " + topic, Topic: topic, Scope: scope,
-		Who:    memory.Who{Actor: memory.ActorAI},
-		Source: memory.Source{Kind: memory.SourceVerification, Ref: "/repo/Makefile", Excerpt: "build: go build ./...", Rechecked: true}})
-	if err != nil || len(rep.Superseded) != 1 {
-		t.Fatalf("자동 대체가 일어나지 않았습니다: %v %+v", err, rep)
-	}
-	return old, nw
+	return autoReplaceIn(t, s, scope, topic)
 }
 
 func TestSessionStart_자동_대체_알림은_범위마다_자기_세션이_한_번씩_받고_다른_프로젝트_제목은_싣지_않는다(t *testing.T) {

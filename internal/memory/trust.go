@@ -235,13 +235,6 @@ func trustOfAll(q querier, ids []string) (string, error) {
 	return out, nil
 }
 
-// mayOverride says whether what stands on trust next may replace or write over a memory of trust cur: what
-// is all untrusted or system does not touch a memory of the owner or an agent (D7) unless the user's words
-// (userWords) come with it. Supersede, a save's Replaces and an update's new sources all ask here.
-func mayOverride(next, cur, userWords string) bool {
-	return !Untrusted(next) || Untrusted(cur) || strings.TrimSpace(userWords) != ""
-}
-
 // resolveTrusts gives srcs their trust under limit (as a save's sources) and says the highest of them ("" for
 // none). A kind this version does not know is ErrInvalid.
 func resolveTrusts(limit string, srcs []Source) ([]Source, string, error) {

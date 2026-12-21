@@ -146,9 +146,10 @@ func TestLearnReport_사용자_말_기억은_어느_종류로도_바꾸지_못�
 	for _, r := range rs {
 		wantResult(t, r, false, LearnRejectProtected)
 	}
-	for _, id := range []string{user.ID, ai1.ID, ai2.ID} {
+	for _, m := range []Memory{user, ai1, ai2} {
+		id := m.ID
 		got := stateOf(t, s, id)
-		if got.Version != 1 || got.State == StateSuperseded || got.Topic != "" || len(got.Links) != 0 {
+		if got.Version != 1 || got.State == StateSuperseded || got.Topic != m.Topic || len(got.Links) != 0 {
 			t.Fatalf("%s changed: %+v", id, got)
 		}
 	}

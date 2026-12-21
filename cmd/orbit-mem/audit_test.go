@@ -65,9 +65,10 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 새 쪽은 믿을 수 없는 출처라 자리를 차지하지 않고 어긋남으로 남는다(믿을 수 있는 저장은 대체한다).
+	// 새 쪽은 믿을 수 없는 출처이고 옛 쪽을 supersedes로 지목한다: 쓰기 규칙 표가 대체를 막아 어긋남으로 남는다(믿을 수 있는
+	// 저장은 대체한다).
 	nw, _, err := s.SaveWith(memory.SaveInput{Kind: "fact", Title: "배포는 화요일에 한다", Topic: "배포 요일", Scope: "project:github.com/o/r",
-		Source: memory.Source{Kind: "session", Ref: "s", Trust: memory.TrustUntrusted}})
+		Source: memory.Source{Kind: "session", Ref: "s", Trust: memory.TrustUntrusted}, Supersedes: []string{old.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}

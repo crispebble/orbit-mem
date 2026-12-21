@@ -191,8 +191,10 @@ func (in ForgetInput) check() ([]string, error) {
 	if ids = uniq(ids); len(ids) == 0 {
 		return nil, i18n.Errorf("memory.forget.count", ErrInvalid, maxForgetIDs)
 	}
-	switch {
-	case in.Who.actor() == ActorAutomation:
+	// 쓰기 규칙 표(rules.go writePolicy): 영구 삭제는 사람 명령만이고 정리 보고·하루 정리는 늘 거절한다. 대화(AI)의 칸도 표에서는
+	// 거절(F-1)이지만, MCP memory_forget이 도구 정리(계획 T6)로 빠질 때까지는 사용자 말을 받은 대화의 영구 삭제를 옛 규칙대로 받는다.
+	switch ch := in.Who.channel(); {
+	case in.Who.actor() == ActorAutomation || (ch != ChannelConversation && !channelTable[ch][OpForget].allowed):
 		return nil, ErrForgetAutomation
 	case !in.Who.human() && in.Who.quote() == "": // 알 수 없는 actor도 사람이 아니다
 		return nil, forgetWordsError{}

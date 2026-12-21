@@ -8,14 +8,15 @@ import (
 	"testing"
 )
 
-// conflictPair makes an old user fact and a new fact of the same topic from an untrusted source (a web page): such a
-// save takes no topic seat (seatOf) and does not replace the user's fact, so the two stay as a conflict. A trusted
-// save of the same place replaces the old value instead (최신이 이긴다, seat.go).
+// conflictPair makes an old user fact and a new fact from an untrusted source (a web page) that names it in
+// supersedes: the write policy does not let it replace a trusted memory (writePolicy), so the two stay as a
+// conflict mark — the only way a save still leaves one. A trusted save of the same place replaces the old value
+// instead (최신이 이긴다, seat.go).
 func conflictPair(t *testing.T, s *Store, topic string) (old, nw Memory) {
 	t.Helper()
 	old, _ = mustSave(t, s, userFact("배포는 금요일에 한다 "+topic, topic))
 	nw, rep := mustSave(t, s, SaveInput{Kind: KindFact, Title: "배포는 화요일에 한다 " + topic, Topic: topic, Scope: replScope,
-		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s", Trust: TrustUntrusted}})
+		Who: Who{Actor: ActorAI}, Source: Source{Kind: SourceSession, Ref: "s", Trust: TrustUntrusted}, Supersedes: []string{old.ID}})
 	if !slices.Contains(rep.Conflicts, old.ID) || !hasConflictFlag(t, s, nw.ID, old.ID) {
 		t.Fatalf("어긋남이 남지 않았습니다: %+v", rep)
 	}
@@ -84,9 +85,8 @@ func TestViewer_WithConflicts는_현재_값의_Conflicts만_채우고_DB를_더_
 
 func TestAutoSupersedesSince는_알림_표시_뒤의_자동_대체만_주고_되돌린_것은_뺀다(t *testing.T) {
 	s := supStore(t)
-	s.Policy.AutoMode = true // 자동 대체는 자동 모드를 켰을 때만 일어난다
 	old, _ := mustSave(t, s, userFact("빌드는 make all", "빌드 명령"))
-	cur, _ := mustSave(t, s, checkedFact("빌드는 go build", "빌드 명령"))
+	cur := autoReplace(t, s, checkedFact("빌드는 go build", "빌드 명령"), old)
 	if got, err := s.AutoSupersedesSince(0); err != nil || len(got) != 1 || got[0].OldID != old.ID || got[0].NewID != cur.ID ||
 		got[0].OldTitle != "빌드는 make all" || got[0].NewTitle != "빌드는 go build" {
 		t.Fatalf("got %+v %v", got, err)
@@ -106,7 +106,7 @@ func TestAutoSupersedesSince는_알림_표시_뒤의_자동_대체만_주고_되
 	}
 	// 알리기 전에 사람이 되돌린 대체는 알릴 것이 아니다.
 	old2, _ := mustSave(t, s, userFact("시험은 make test", "시험 명령"))
-	mustSave(t, s, checkedFact("시험은 go test", "시험 명령"))
+	autoReplace(t, s, checkedFact("시험은 go test", "시험 명령"), old2)
 	lines := autoReplaceLines(t, s, old2.ID)
 	if len(lines) != 1 {
 		t.Fatalf("원장 %d", len(lines))
@@ -121,15 +121,43 @@ func TestAutoSupersedesSince는_알림_표시_뒤의_자동_대체만_주고_되
 
 const otherScope = "project:github.com/o/other"
 
+// autoReplace saves nw, which takes old's topic seat, and keeps the replacement as an automatic change the way the
+// auto mode of before 2판 did: an auto supersede proposal naming the new memory and its ledger line holding old as
+// it was. Saves no longer write such lines, but a database keeps them, and the session start still tells them
+// (AutoSupersedesUnnoticed), so its readers are tested on lines made this way.
+func autoReplace(t *testing.T, s *Store, nw SaveInput, old Memory) Memory {
+	t.Helper()
+	m, rep := mustSave(t, s, nw)
+	if !slices.Contains(rep.Superseded, old.ID) {
+		t.Fatalf("자리를 잇지 않았습니다: %+v", rep)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	p, err := s.insertProposalTx(tx, ProposalInput{Kind: ProposalSupersede, Title: "자동 대체: " + old.Title + " → " + m.Title,
+		MemoryIDs: []string{old.ID, m.ID}, Payload: Payload{Actor: ActorAI, NewID: m.ID}}, StatusAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{old}}, DecideResult{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 func inScope(in SaveInput, scope string) SaveInput { in.Scope = scope; return in }
 
 func TestAutoSupersedesUnnoticed_범위마다_표시점이_따로여서_한_범위가_받아도_다른_범위는_받는다(t *testing.T) {
 	s := supStore(t)
-	s.Policy.AutoMode = true
 	oldA, _ := mustSave(t, s, userFact("빌드는 make all", "빌드 명령"))
-	mustSave(t, s, checkedFact("빌드는 go build", "빌드 명령"))
+	autoReplace(t, s, checkedFact("빌드는 go build", "빌드 명령"), oldA)
 	oldB, _ := mustSave(t, s, inScope(userFact("시험은 make test", "시험 명령"), otherScope))
-	mustSave(t, s, inScope(checkedFact("시험은 go test", "시험 명령"), otherScope))
+	autoReplace(t, s, inScope(checkedFact("시험은 go test", "시험 명령"), otherScope), oldB)
 	seesA := func(scope, _ string) bool { return scope == replScope }
 	seesB := func(scope, _ string) bool { return scope == otherScope }
 	got, err := s.AutoSupersedesUnnoticed(seesA)
@@ -154,8 +182,7 @@ func TestAutoSupersedesUnnoticed_범위마다_표시점이_따로여서_한_범�
 
 func TestAutoSupersedesUnnoticed_자동_대체가_하나도_없으면_표시점을_앞으로_옮겨_원장을_다시_훑지_않는다(t *testing.T) {
 	s := supStore(t)
-	s.Policy.AutoMode = true
-	mustSave(t, s, userFact("빌드는 make all", "빌드 명령"))
+	old, _ := mustSave(t, s, userFact("빌드는 make all", "빌드 명령"))
 	if got, err := s.AutoSupersedesUnnoticed(func(string, string) bool { return true }); err != nil || len(got) != 0 {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -163,7 +190,7 @@ func TestAutoSupersedesUnnoticed_자동_대체가_하나도_없으면_표시점�
 		t.Fatal("읽은 자리 표시가 없습니다")
 	}
 	// 그 뒤 생긴 자동 대체는 그대로 받는다.
-	mustSave(t, s, checkedFact("빌드는 go build", "빌드 명령"))
+	autoReplace(t, s, checkedFact("빌드는 go build", "빌드 명령"), old)
 	if got, _ := s.AutoSupersedesUnnoticed(func(string, string) bool { return true }); len(got) != 1 {
 		t.Fatalf("표시점 뒤의 대체를 놓쳤습니다: %+v", got)
 	}

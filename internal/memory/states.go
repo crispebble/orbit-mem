@@ -127,7 +127,8 @@ func KindGroup(kind string) string {
 // memoryTrustTx reads it (agent when it has no source).
 func seatOf(m Memory, trust string) string {
 	group := KindGroup(m.Kind)
-	if m.State != StateCurrent || m.Retention == RetentionVolatile || m.Topic == "" || group == "" || Untrusted(trust) {
+	// 믿음 등급이 자리를 가르는 것은 쓰기 규칙 표의 믿음 칸(rules.go writePolicy의 Seat)이다: 통로와 상관없다.
+	if m.State != StateCurrent || m.Retention == RetentionVolatile || m.Topic == "" || group == "" || !writePolicy(ChannelCLI, OpAdd, trust).Seat {
 		return ""
 	}
 	return m.Scope + "|" + group + "|" + m.Topic

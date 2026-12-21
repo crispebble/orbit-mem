@@ -7,11 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -757,20 +756,14 @@ func joinQuote(src *memory.Source, more []string) {
 	}
 }
 
-// checkRuleApplies refuses a rule saved without saying whom it applies to (S3-R3): a person's way of
-// working is usually user, and a rule bound to this folder by default would be missing everywhere else.
-// The refusal names the choices and this folder's products.
-func (h handlers) checkRuleApplies(in SaveIn) error {
+// ruleAppliesDefault is the warning for a rule saved without saying whom it applies to: it is saved for the
+// folder's scope (appliesTo's default) and the caller is told, not refused (명세 · orbit-mem 2판 10절 「규칙에 적용
+// 대상이 비면 폴더 기준 범위를 쓰고 응답에 알린다」).
+func ruleAppliesDefault(in SaveIn, scope string) []string {
 	if in.Kind != memory.KindRule || strings.TrimSpace(in.AppliesTo) != "" || in.Scope != "" {
 		return nil
 	}
-	here := h.o.here()
-	products := "없음(제품 지도에 이 폴더가 없다)"
-	if len(here.Products) > 0 {
-		products = "product:" + strings.Join(here.Products, ", product:")
-	}
-	return fmt.Errorf("%w: 규칙(kind=rule)은 appliesTo가 있어야 저장합니다. 고를 것: user(모든 일 — 사람의 일하는 방식은 대개 이것), product:<이름>(한 제품), repo(이 저장소), product:?(이 폴더와 그 아래). 이 폴더(%s)의 제품: %s",
-		memory.ErrInvalid, folderOf(here), products)
+	return []string{i18n.T("memory.save.applies_default", place.AppliesTo(scope))}
 }
 
 func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*mcp.CallToolResult, SaveOut, error) {
@@ -778,15 +771,12 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(fmt.Errorf("legacy 출처는 orbit-mem migrate만 씁니다"))
 		return r, SaveOut{}, nil
 	}
-	if err := h.checkRuleApplies(in); err != nil {
-		r, _ := toolError(err)
-		return r, SaveOut{}, nil
-	}
 	scope, label, warns, err := h.appliesTo(strings.TrimSpace(in.AppliesTo), in.Scope, in.Project, true, in.Title+"\n"+in.Body)
 	if err != nil {
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
+	warns = append(ruleAppliesDefault(in, scope), warns...)
 	if in.Source.Kind == memory.SourceQuote && len(quoteTexts(in.Source.Excerpt, in.Source.Excerpts)) == 0 {
 		r, _ := toolError(fmt.Errorf("quote 출처에는 사용자 말 그대로(excerpt)가 필요합니다"))
 		return r, SaveOut{}, nil
@@ -811,10 +801,6 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
-	if err := h.checkTopic(in, scope); err != nil {
-		r, _ := toolError(err)
-		return r, SaveOut{}, nil
-	}
 	si := memory.SaveInput{Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Scope: scope, Project: label,
 		Source: memory.Source{Kind: in.Source.Kind, Ref: in.Source.Ref, Excerpt: in.Source.Excerpt, Trust: in.Source.Trust}, TrustLimit: h.o.TrustLimit, ConflictsWith: in.ConflictsWith, Who: h.o.who("", ""),
 		Retention: in.Retention, TTLDays: in.TTLDays, ReviewAfterDays: in.ReviewAfterDays, Topic: in.Topic, Supersedes: in.Supersedes, Tools: in.Tools, Aliases: in.Aliases, Pin: in.Pin,
@@ -831,11 +817,6 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	// 없어 근거 적힘으로 남는다. 재확인이 안 된 까닭은 응답에 내지 않는다(경로마다 다른 답이 파일 유무를 알려 주지 않게).
 	if si.Source.Kind == memory.SourceVerification {
 		si.Source.Rechecked = memory.RecheckExcerpt(h.o.recheckRoots(), si.Source.Ref, si.Source.Excerpt)
-	}
-	// 자동 모드(C-9)는 저장마다 다시 읽는다: 여러 요청이 함께 오므로 저장소의 Policy를 바꾸지 않고 이 저장에만 싣는다.
-	if h.o.LoadPolicy != nil {
-		auto := h.o.LoadPolicy().AutoMode
-		si.AutoMode = &auto
 	}
 	// 파일 출처는 그때의 해시를 남겨 두어, 파일이 바뀌면 회고의 근거 판정이 낡음 후보를 가린다.
 	if si.Source.Kind == memory.SourceFile && filepath.IsAbs(si.Source.Ref) {
@@ -859,8 +840,8 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 }
 
 // 저장 때 정리(설계 6.1, ORBIT-25 G10, 계획 D8·D9·M7). memory_save(MCP·host call·tool이 모두 이 처리기를 지난다)는
-// 저장하기 전에 도메인 판정(memory.Store.SaveCheck)을 본다: 같은 제목·같은 주제면 지금처럼 저장하고(단축·대체),
-// 같은 범위에 비슷한 기억만 있으면 저장하지 않고 고르기를 돌려준다. 부르는 쪽이 resolve로 고르면 그대로 적용한다.
+// 저장하기 전에 도메인 판정(memory.Store.SaveCheck)을 본다: 비슷한 기억은 저장을 막지 않고 저장한 뒤 가까운 기억 줄(near)로
+// 알린다(명세 · orbit-mem 2판 6절). 부르는 쪽이 resolve로 고르면 그대로 적용한다(resolve는 도구 정리 때 빠진다).
 // idempotencyKey가 있으면 인자 해시와 함께 도메인에 넘겨 적용된 쓰기를 한 번만 하고, 같은 키가 다시 오면 기록한
 // 기억을 지금 상태로 다시 그려 돌려준다(링크는 멱등으로 다시 건다). 내부 Save는 이 판정을 하지 않는다.
 
@@ -873,8 +854,8 @@ const (
 )
 
 // SaveOut is memory_save's result. Saved is always there: true when the memory was saved, updated or
-// superseded (Memory), false when nothing was written — similar memories to pick from (Similar, Choices),
-// or the caller picked skip (Resolve, Memory the one kept).
+// superseded (Memory), false only when the caller picked skip (Resolve, Memory the one kept). Similar and Choices
+// are no longer filled — a similar memory does not stop a save and shows in Near — and go with the tool cleanup.
 type SaveOut struct {
 	Saved bool `json:"saved"`
 	MemoryOut
@@ -953,18 +934,19 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	}
 	switch choice {
 	case "":
-		chk, err := h.s.SaveCheck(si, h.o.checkMins())
+		// 비슷한 기억은 저장을 막지 않고 가까운 기억 줄로 알린다(명세 · orbit-mem 2판 6절): 막는 문턱을 두지 않아 하한 이상인 것이
+		// 모두 점수 순으로 Near에 온다. 같은 내용이면 부른 AI가 합치거나 고치고, 같은 주제를 바꾸는 것이면 그 주제나 supersedes로
+		// 다시 저장한다.
+		mins := h.o.checkMins()
+		mins.Similar = math.Inf(1)
+		chk, err := h.s.SaveCheck(si, mins)
 		if err != nil {
 			return SaveOut{}, err
-		}
-		if chk.Verdict == memory.CheckSimilar {
-			return similarOut(chk.Similar), nil
 		}
 		out, err := h.saveNow(si, in.Links)
 		if err != nil {
 			return SaveOut{}, err
 		}
-		// 막지 않은 저장에만 가까운 기억을 붙인다: 같은 내용이면 부른 AI가 합치거나 고친다(1-6 b6dn).
 		out.Near = nearLine(nearOf(chk.Near, out))
 		return out, nil
 	case resolveUpdate:
@@ -975,20 +957,6 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 		return h.skip(target, si)
 	}
 	return h.saveNow(si, in.Links)
-}
-
-// similarOut is the answer that saves nothing: the similar memories and the choices of resolve.
-func similarOut(sim []memory.Similar) SaveOut {
-	out := SaveOut{Choices: []string{resolveAdd}}
-	for _, m := range sim {
-		out.Similar = append(out.Similar, SimilarOut{ID: m.ID, Title: m.Title, Summary: m.Summary, Topic: m.Topic, Trust: untrustedOf(memory.Memory{Trust: m.Trust})})
-		out.Choices = append(out.Choices, resolveUpdate+":"+m.ID)
-	}
-	for _, m := range sim {
-		out.Choices = append(out.Choices, resolveSupersede+":"+m.ID)
-	}
-	out.Choices = append(out.Choices, resolveSkip)
-	return out
 }
 
 // replay draws again, as it is now, the memory an earlier call with the same key applied to, with the
@@ -1020,8 +988,8 @@ func (h handlers) saveNow(si memory.SaveInput, links []LinkIn) (SaveOut, error) 
 	if si.Replaces != "" && rep.Replayed == nil && !slices.Contains(rep.Superseded, si.Replaces) {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.not_replaced", si.Replaces))
 	}
-	if rep.BodyKept {
-		out.Warnings = append(out.Warnings, i18n.T("memory.save.body_kept", m.ID))
+	if rep.TopicMade != "" {
+		out.Warnings = append(out.Warnings, i18n.T("memory.save.topic_made", rep.TopicMade))
 	}
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
@@ -1141,60 +1109,6 @@ func (h handlers) checkClaim(kind, body string) error {
 			memory.ErrInvalid, maxClaimRunes, utf8.RuneCountInString(body))
 	}
 	return nil
-}
-
-// checkTopic refuses a rule or decision without a topic and shows the topics of the
-// scope and the three current values most like the new one, so the caller picks the
-// slot (설계 · orbit-mem 2판 4.2).
-func (h handlers) checkTopic(in SaveIn, scope string) error {
-	if (in.Kind != memory.KindRule && in.Kind != memory.KindDecision) || memory.TopicKey(in.Topic) != "" {
-		return nil
-	}
-	live, err := h.s.List(memory.StateCurrent)
-	if err != nil {
-		return err
-	}
-	var topics []string
-	type near struct {
-		m     memory.Memory
-		score float64
-	}
-	var similar []near
-	here := h.o.here()
-	for _, m := range live {
-		if m.Scope != scope && !here.Sees(m.Scope, m.Project) {
-			continue
-		}
-		if m.Topic != "" && m.Scope == scope && !slices.Contains(topics, m.Topic) && len(topics) < 30 {
-			topics = append(topics, m.Topic)
-		}
-		if m.Kind != memory.KindRule && m.Kind != memory.KindDecision {
-			continue
-		}
-		if r := memory.Relevance(m.Doc(), in.Title+" "+in.Body); r.Score > 0 {
-			similar = append(similar, near{m, r.Score})
-		}
-	}
-	sort.SliceStable(similar, func(i, j int) bool { return similar[i].score > similar[j].score })
-	var b strings.Builder
-	fmt.Fprintf(&b, "%v: 규칙·결정에는 topic(주제 키)이 필요합니다. 같은 주제의 옛 값은 이 저장이 대체합니다.", memory.ErrInvalid)
-	if len(topics) > 0 {
-		b.WriteString("\n이 범위의 기존 주제: " + strings.Join(topics, " · "))
-	}
-	if len(similar) > 0 {
-		b.WriteString("\n비슷한 현재값(같은 주제면 그 topic을 쓰고, 바꾸는 것이면 supersedes에 id를 준다):")
-		for i, n := range similar {
-			if i == 3 {
-				break
-			}
-			topic := n.m.Topic
-			if topic == "" {
-				topic = "주제 없음"
-			}
-			fmt.Fprintf(&b, "\n- %s · %s · topic %s", n.m.ID, n.m.Title, topic)
-		}
-	}
-	return errors.New(b.String())
 }
 
 // UpdateIn is memory_update's input.

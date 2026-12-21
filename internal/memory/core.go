@@ -119,7 +119,9 @@ func pinnable(m Memory) error {
 	if m.State != StateCurrent {
 		return i18n.Errorf("memory.err.pin_state", ErrInvalid, m.State)
 	}
-	if Untrusted(m.Trust) { // 출처가 믿을 수 없는 것뿐인 기억은 핵심에 오르지 않는다(D7)
+	// 출처가 믿을 수 없는 것뿐인 기억은 핵심에 오르지 않는다(쓰기 규칙 표의 믿음 칸, D7). 통로 칸은 pin을 부른 쪽이 정하고
+	// 여기서는 모든 통로에 같은 믿음 칸만 본다.
+	if !writePolicy(ChannelCLI, OpPin, m.Trust).Allowed {
 		return fmt.Errorf("%w: %s", ErrUntrusted, m.ID)
 	}
 	return nil

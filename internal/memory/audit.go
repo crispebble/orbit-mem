@@ -919,3 +919,9 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 	}
 	return changed, unpinned
 }
+
+// sameSlot says whether old is in the place of nw for a conflict mark: the same scope and the same, non-empty
+// topic. The marks of before 2판 were made by that test, so they are settled by it too.
+func sameSlot(nw, old Memory) bool {
+	return nw.Topic != "" && old.Scope == nw.Scope && TopicKey(old.Topic) == TopicKey(nw.Topic)
+}

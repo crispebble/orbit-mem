@@ -92,8 +92,8 @@ func TestCall_공통_칸_idempotencyKey는_memory_save의_args에_합친다(t *t
 	}
 }
 
-// 비슷한 기억이 있으면 host call도 저장하지 않고 고르기를 돌려준다(MCP와 같은 결과, 종료 0).
-func TestCall_memory_save_비슷한_기억은_고르기를_돌려준다(t *testing.T) {
+// 비슷한 기억이 있어도 host call은 저장하고 가까운 기억 줄(near)로 알린다(명세 · orbit-mem 2판 6절, MCP와 같은 결과, 종료 0).
+func TestCall_memory_save_비슷한_기억은_저장을_막지_않고_near로_알린다(t *testing.T) {
 	e := newEnv(t)
 	s := e.store()
 	a := e.adapter("c-1")
@@ -108,12 +108,14 @@ func TestCall_memory_save_비슷한_기억은_고르기를_돌려준다(t *testi
 		_ = json.Unmarshal(b, &v)
 		return v
 	}
-	save(`{"kind":"lesson","appliesTo":"user","title":"배포 스크립트는 드라이런을 먼저 돌린다","body":"운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다","source":{"kind":"session","ref":"x:s"}}`)
+	first := save(`{"kind":"lesson","appliesTo":"user","title":"배포 스크립트는 드라이런을 먼저 돌린다","body":"운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다","source":{"kind":"session","ref":"x:s"}}`)
 	got := save(`{"kind":"lesson","appliesTo":"user","title":"배포 스크립트는 드라이런이 먼저다","body":"운영 배포 스크립트는 처음 돌릴 때 드라이런으로 바뀌는 것을 먼저 본 뒤에 실제로 돌린다","source":{"kind":"session","ref":"x:s"}}`)
-	if got["saved"] != false || got["similar"] == nil || got["choices"] == nil {
+	firstID := first["memory"].(map[string]any)["id"].(string)
+	near, _ := got["near"].(string)
+	if got["saved"] != true || got["similar"] != nil || got["choices"] != nil || !strings.Contains(near, firstID) {
 		t.Fatalf("got %v", got)
 	}
-	if ms, _ := s.List(memory.StateCurrent); len(ms) != 1 {
+	if ms, _ := s.List(memory.StateCurrent); len(ms) != 2 {
 		t.Errorf("기억 %d개", len(ms))
 	}
 }

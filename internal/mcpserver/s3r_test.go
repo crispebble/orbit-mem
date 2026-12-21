@@ -4,6 +4,7 @@ package mcpserver
 // 규칙은 적용 대상 필수(S3-R3), 찾기도 상위 폴더 기억을 본다(S3-R2).
 
 import (
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"strings"
 	"testing"
 
@@ -70,27 +71,29 @@ func TestSave_여러_제품_폴더는_글에_이름이_하나면_그_제품이�
 	}
 }
 
-func TestSave_규칙은_적용_대상이_없으면_거절하고_고를_것을_보인다(t *testing.T) {
+// 명세 · orbit-mem 2판 10절: 규칙에 적용 대상이 비면 거절하지 않고 폴더 기준 범위(appliesTo의 기본값)로 저장하고 응답에 알린다.
+func TestSave_규칙은_적용_대상이_없으면_폴더_기준_범위로_저장하고_알린다(t *testing.T) {
 	s := s3Store(t)
+	var out SaveOut
 	res := call(t, connectIn(t, s, parent, "/w/onidot", false, false), "memory_save",
-		map[string]any{"kind": "rule", "title": "답은 존댓말", "topic": "말투", "source": quote("존댓말")}, nil)
-	msg := text(res)
-	for _, want := range []string{"appliesTo", "user", "product:<이름>", "repo", "product:?", "product:atlas", "product:orbit-code-desktop"} {
-		if !res.IsError || !strings.Contains(msg, want) {
-			t.Fatalf("missing %q: %v %s", want, res.IsError, msg)
-		}
+		map[string]any{"kind": "rule", "title": "답은 존댓말", "topic": "말투", "source": quote("존댓말")}, &out)
+	if res.IsError || !out.Saved || out.Memory.Scope != "product:?" {
+		t.Fatalf("rule without appliesTo: %s", text(res))
 	}
-	if all, _ := s.List(); len(all) != 0 {
-		t.Fatalf("saved %d", len(all))
+	warns := strings.Join(out.Warnings, "\n")
+	if !strings.Contains(warns, "appliesTo") || !strings.Contains(warns, "product:?") {
+		t.Fatalf("알림이 없다: %v", out.Warnings)
 	}
-	// 적용 대상을 주거나 옛 scope를 주면 저장된다. 다른 종류는 기본값을 따른다.
+	// 적용 대상을 주거나 옛 scope를 주면 그대로 저장되고 이 알림은 없다. 다른 종류는 기본값을 따른다.
 	for _, in := range []map[string]any{
 		{"kind": "rule", "appliesTo": "user", "title": "답은 존댓말", "topic": "말투", "source": quote("존댓말")},
 		{"kind": "rule", "scope": "global", "title": "보고는 한국어", "topic": "보고", "source": quote("한국어")},
 		{"kind": "lesson", "title": "배운 것", "source": quote("배움")},
 	} {
-		if res := call(t, connectIn(t, s, parent, "/w/onidot", false, false), "memory_save", in, nil); res.IsError {
-			t.Fatalf("%v: %s", in, text(res))
+		var o SaveOut
+		if res := call(t, connectIn(t, s, parent, "/w/onidot", false, false), "memory_save", in, &o); res.IsError ||
+			strings.Contains(strings.Join(o.Warnings, "\n"), i18n.T("memory.save.applies_default", "")[:20]) {
+			t.Fatalf("%v: %s %v", in, text(res), o.Warnings)
 		}
 	}
 }

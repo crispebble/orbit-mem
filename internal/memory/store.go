@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Store is this computer's memory database (one SQLite file).
@@ -354,8 +355,9 @@ type SaveInput struct {
 	TTLDays int
 	// ReviewAfterDays is the review cadence (durable 90 when 0, normal none when 0).
 	ReviewAfterDays int
-	// Topic groups the values of one thing: recall serves only the newest of a topic, and
-	// saving a new value supersedes the current one of the same scope and topic (SaveWith).
+	// Topic groups the values of one thing: recall serves only the newest of a topic, and a new value of the same
+	// scope, kind group and topic takes the topic seat from the current one (seat.go). A rule or a decision saved
+	// without one gets a new topic made from its title, which replaces nothing (SaveReport.TopicMade).
 	Topic string
 	// Supersedes are older memories (any scope) the new one replaces in the same transaction.
 	Supersedes []string
@@ -376,17 +378,13 @@ type SaveInput struct {
 	// recorded without writing; the same key with another hash is ErrIdempotencyConflict (idem.go).
 	Idem *Idem
 	// Replaces is an older memory the save puts out of date in the same transaction, chosen by the writer: the
-	// choice is the ground, so the user's words are replaced too. The save is refused whole when the new sources
-	// are all untrusted and the old ones are not.
+	// user's words are replaced too. The save is refused whole when the write policy does not let it replace the
+	// old one (new sources all untrusted and the old ones not, ErrUntrusted).
 	Replaces string
 	// Session is the conversation the save came from (the host's session id, or the MCP server's run when the
 	// host gives none). The sighting it records counts under SessionKey(Session): a later save in another
 	// session is a confirmation of the memory for its review date (L-1). Empty is a session not known.
 	Session string
-	// AutoMode, when set, is the auto mode (C-9) this save is decided under instead of the store's Policy.AutoMode:
-	// a long-lived server reads the setting again on every save, so a change applies from the next one. nil is
-	// the store's.
-	AutoMode *bool
 }
 
 func validKind(k string) bool { return contains(Kinds, k) }
@@ -450,7 +448,10 @@ func (in *SaveInput) validate() error {
 
 // Save stores a memory with its source, current whatever the source (명세 · orbit-mem 2판 6절: there is no
 // candidate step). Saving the title of a current memory (same kind and scope) again adds the source, the session
-// and the day. A save of the title of a superseded or removed memory makes a new memory.
+// and the day, and is a confirmation of it; a body that differs from the stored one once normalized (BodyKey)
+// becomes a new version, the same body makes none (명세 10절). A save of the title of a superseded or removed
+// memory makes a new memory. Every save goes through the entry check (ScreenEntry) and the write policy
+// (writePolicy) first and writes nothing when they refuse.
 func (s *Store) Save(in SaveInput) (Memory, error) {
 	m, _, err := s.SaveWith(in)
 	return m, err
@@ -463,12 +464,15 @@ type SaveReport struct {
 	// may not replace (a fact of another scope or topic included), an owner·agent memory an untrusted new one met,
 	// or an old memory whose automatic replacement the person undid (replaceTable).
 	Conflicts []string `json:"conflicts,omitempty"`
-	// Unpinned is a pinned memory this save superseded whose core place the new value could not take (past the limit).
+	// Unpinned is a pinned memory this save superseded whose core place the new value could not take (past the
+	// limit): the new value stays out of the core and the old one is no longer current.
 	Unpinned string `json:"unpinned,omitempty"`
-	// BodyKept is true when the save took the title of a memory that already exists and brought a body that
-	// differs from the stored one: only the source and the day it came again were added, the body did not
-	// change. A save without a body never sets it.
-	BodyKept bool `json:"bodyKept,omitempty"`
+	// TopicMade is the topic the server made from the title for a rule or a decision saved without one: a new key
+	// of its scope, so the save replaced nothing by it (명세 · orbit-mem 2판 10절). Empty when the save gave one.
+	TopicMade string `json:"topicMade,omitempty"`
+	// BodyChanged is true when the save took the title of a memory that already exists and its body, normalized
+	// (BodyKey), differed from the stored one: the memory took the new body as a new version.
+	BodyChanged bool `json:"bodyChanged,omitempty"`
 	// FieldsKept names the other fields of that same-title save that were given, differ from the stored
 	// value and were therefore not applied: tags, topic, tools, aliases, retention, ttlDays, reviewAfterDays. A field the save
 	// did not give, or gave with the stored value, is not listed. Change them with Update.
@@ -480,15 +484,21 @@ type SaveReport struct {
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
 }
 
-// SaveWith is Save that also supersedes, in the same transaction, the current value of
-// the same scope and topic and the memories in in.Supersedes and in.Replaces, by the replacement
-// table (replaceTable): the user's words replace anything (D1), and so does a memory the writer
-// chose in in.Replaces; what an AI learned or an automation wrote does not replace the user's
-// words and is marked as going against them instead — except, with the auto mode on, a fact
-// of the same kind whose verification ground is written down, which replaces a user's fact
-// outside the user scope as an automatic change kept in the ledger, to be undone from the audit
-// list (C-1·C-3·C-8). Rules and decisions are never replaced that way. A volatile memory (the
-// user said it is for now) does not replace its topic's value.
+// saveTrust is the trust a save stands on: the highest of its sources' trusts, as resolveSources gave them.
+func (in SaveInput) saveTrust() string {
+	t := in.Source.Trust
+	for _, src := range in.Extra {
+		t = higherTrust(t, src.Trust)
+	}
+	return t
+}
+
+// SaveWith is Save that also replaces, in the same transaction, the current value of its topic seat (the same
+// scope, kind group and topic, seat.go) and the memories in in.Supersedes and in.Replaces, whatever their sources
+// (명세 · orbit-mem 2판 10절 「최신이 이긴다」). It does not replace by a topic the server made (TopicMade), by a
+// volatile save (the user said it is for now: it lies over the value while it lasts) or by a save standing on
+// untrusted sources only (writePolicy: it is kept current beside the value and replaces no trusted memory). A
+// pinned memory it replaces hands its core place to the new value when that fits (inheritPin, else Unpinned).
 func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 	m, rep, err := s.save(in)
 	if err != nil || rep.Replayed != nil { // 다시 온 키: 이번에는 아무것도 쓰지 않았다
@@ -534,6 +544,17 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	if err := in.resolveSources(); err != nil {
 		return Memory{}, rep, err
+	}
+	if err := in.screenEntry(); err != nil {
+		return Memory{}, rep, err
+	}
+	if _, err := checkWrite(in.Who, OpAdd, in.saveTrust()); err != nil {
+		return Memory{}, rep, err
+	}
+	if len(in.Supersedes) > 0 || in.Replaces != "" {
+		if _, err := checkWrite(in.Who, OpSupersede, in.saveTrust()); err != nil && errors.Is(err, ErrNotAllowed) {
+			return Memory{}, rep, err
+		}
 	}
 	now := s.nowMs()
 	at := in.At
@@ -581,7 +602,12 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			in.Kind, in.Scope, key, StateCurrent).Scan(&existingID)
 	}
 	if existingID != "" {
-		if err := sightTx(tx, existingID, in.Source, in.Session, day, now); err != nil {
+		before, err := getTx(tx, existingID)
+		if err != nil {
+			return Memory{}, rep, err
+		}
+		changed, err := sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
+		if err != nil {
 			return Memory{}, rep, err
 		}
 		cur, err := getTx(tx, existingID)
@@ -589,16 +615,14 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			return Memory{}, rep, err
 		}
 		if cur.State == StateCurrent { // 다시 저장으로 자리를 잃었으면(더 새 판이 자리에 있었음) 아무것도 대체하지 않는다
-			if rep, err = s.supersedeTx(tx, cur, in, false, now); err != nil {
+			if rep, err = s.supersedeTx(tx, cur, in, now); err != nil {
 				return Memory{}, rep, err
 			}
 		}
-		// 같은 제목은 새 기억을 만들지 않고 출처만 더하므로 새 본문과 다른 칸(태그·주제 등)은 버려진다. 호출한 쪽이 성공으로 읽지 않게 알린다(S-1).
+		// 본문 밖의 칸(태그·주제 등)은 같은 제목 저장이 바꾸지 않는다: 호출한 쪽이 적용된 것으로 읽지 않게 알린다(S-1).
 		// supersedeTx가 rep를 다시 채우므로 그 뒤에 정한다.
-		if nb := strings.TrimSpace(in.Body); nb != "" && nb != strings.TrimSpace(cur.Body) {
-			rep.BodyKept = true
-		}
-		rep.FieldsKept = keptFields(cur, in, given)
+		rep.BodyChanged = changed
+		rep.FieldsKept = keptFields(before, in, given)
 		if err := savePinTx(tx, in, existingID, now); err != nil {
 			return Memory{}, rep, err
 		}
@@ -612,6 +636,12 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		return m, rep, err
 	}
 
+	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
+		if in.Topic, err = newTopicTx(tx, in.Scope, in.Title); err != nil {
+			return Memory{}, rep, err
+		}
+		rep.TopicMade = in.Topic
+	}
 	state := in.State
 	if state == "" {
 		state = StateCurrent
@@ -649,22 +679,21 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if err := syncIndexTx(tx, m.ID); err != nil { // 색인: 새 기억의 줄과 늦은 줄(쓰기 트랜잭션 끝)
 		return Memory{}, rep, err
 	}
-	if rep, err = s.supersedeTx(tx, m, in, true, now); err != nil {
+	made := rep.TopicMade
+	if rep, err = s.supersedeTx(tx, m, in, now); err != nil {
 		return Memory{}, rep, err
 	}
-	// 대체 표가 어긋남으로 둔 같은 자리의 옛 현재값도 여기서 새 기억에 자리를 내준다(최신이 이긴다, seat.go). 표는 자리가
-	// 다른 지목(supersedes)과 믿을 수 없는 출처의 저장(자리를 차지하지 않음)에만 남는다.
+	rep.TopicMade = made
+	// 같은 자리(범위·종류 무리·주제)의 옛 현재값은 여기서 새 기억에 자리를 내준다(최신이 이긴다, seat.go). 휘발·믿을 수
+	// 없는 출처의 저장은 자리를 차지하지 않아 아무것도 대체하지 않는다(seatOf).
 	displaced, err := settleSeatTx(tx, m.ID, now)
 	if err != nil {
 		return Memory{}, rep, err
 	}
 	for _, d := range displaced {
-		if d.Winner != m.ID {
-			continue
+		if d.Winner == m.ID && !slices.Contains(rep.Superseded, d.Before.ID) {
+			rep.Superseded = append(rep.Superseded, d.Before.ID)
 		}
-		rep.Superseded = append(rep.Superseded, d.Before.ID)
-		rep.Conflicts = slices.DeleteFunc(rep.Conflicts, func(id string) bool { return id == d.Before.ID })
-		rep.untrusted = slices.DeleteFunc(rep.untrusted, func(id string) bool { return id == d.Before.ID })
 	}
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
 		return Memory{}, rep, err
@@ -753,9 +782,9 @@ func recordSightingTx(tx *sql.Tx, id, session, day string, now int64) error {
 	return err
 }
 
-// recordCreationSessionTx records the session a memory that was not made a candidate (confirmed by the user's words
-// at once) was made in, in sighting_sessions only: it is no sighting day, but a later save of the same memory in that
-// session is the same session, not a confirmation (confirmCheckTx). A session not known records nothing.
+// recordCreationSessionTx records the session a memory was made in, in sighting_sessions only: it is no sighting
+// day, but it keeps which sessions a memory came from (the cleanup agent's material reads them). A session not
+// known records nothing.
 func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 	key := SessionKey(session)
 	if key == "" {
@@ -766,36 +795,74 @@ func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 	return err
 }
 
-// sightTx records that memory id came up again in session on day with src. The save confirms a candidate and
-// brings a rejected (hidden) memory back, confirmed (명세 · orbit-mem 2판 6절: a save always lands). A stale
-// memory is not brought back by its title: the save path does not look it up.
-func sightTx(tx *sql.Tx, id string, src Source, session, day string, now int64) error {
+// sightTx records that memory id came up again in session on day with src, the save of its title once more. It
+// is a confirmation of the memory for its review date whatever the session (명세 · orbit-mem 2판 6절 「모든 수정·다시
+// 저장을 확인으로 센다」). body is the save's body: one that differs from the stored body once normalized (BodyKey)
+// replaces it as a new version and changed is true; the same body or none changes nothing of the memory and makes
+// no version, only the source and the sighting are added (명세 10절 「정규화한 본문이 같으면 판을 올리지 않는다」).
+// The save path looks up current memories only, so a superseded or removed one never comes back by its title.
+func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
 	m, err := getTx(tx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := addSourceTx(tx, m.ID, src, now); err != nil {
-		return err
-	}
-	m.holdReview()
-	// 확인인가(L-1): 사용자 말로 다시 저장했거나, 이 기억이 아직 나온 적 없는 다른 세션에서 다시 나왔을 때다. 같은 세션의 재등장은 아니다.
-	confirmed := src.Kind == SourceQuote
-	if !confirmed {
-		if confirmed, err = confirmCheckTx(tx, m.ID, session); err != nil {
-			return err
-		}
+		return false, err
 	}
 	if err := recordSightingTx(tx, m.ID, session, day, now); err != nil {
-		return err
+		return false, err
 	}
-	if confirmed && m.State == StateCurrent {
+	if m.State == StateCurrent {
 		m.confirm(now)
 	}
-	action, reason := "seen", "다시 나옴: "+day
-	m.Version++
-	m.UpdatedAt = now
-	return writeTx(tx, m, action, reason, now)
+	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
+		m.Body = body
+		m.Version++
+		m.UpdatedAt = now
+		return true, writeTx(tx, m, "update", "다시 저장: 새 본문 "+day, now)
+	}
+	// 같은 본문: 판을 올리지 않는다. 확인은 재검토일에만 남는다(판 스냅숏에 들지 않는 칸이다).
+	if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, m.ReviewAt, m.ID); err != nil {
+		return false, err
+	}
+	return false, syncIndexTx(tx, m.ID)
 }
+
+// BodyKey is the normalized form two bodies are compared by: Unicode NFC, line ends and runs of spaces made one
+// space, trimmed. Two bodies with the same key say the same thing, so a save or an edit of one over the other
+// makes no new version. Case and punctuation count.
+func BodyKey(body string) string { return strings.Join(strings.Fields(norm.NFC.String(body)), " ") }
+
+// newTopicTx is a topic for a rule or a decision of scope saved without one: the title's key (TopicKey, at most
+// newTopicRunes characters), with "-2", "-3", ... when a current memory of scope already has it. A made topic is
+// new in its scope, so the save takes a seat of its own and replaces nothing by a topic it did not choose (명세 ·
+// orbit-mem 2판 10절 「서버가 정한 주제로는 대체하지 않는다」).
+func newTopicTx(q querier, scope, title string) (string, error) {
+	base := TopicKey(title)
+	if r := []rune(base); len(r) > newTopicRunes {
+		base = strings.TrimSpace(string(r[:newTopicRunes]))
+	}
+	if base == "" {
+		base = "topic"
+	}
+	for n := 1; ; n++ {
+		topic := base
+		if n > 1 {
+			topic = fmt.Sprintf("%s-%d", base, n)
+		}
+		var hit int
+		err := q.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND state=?`, scope, topic, StateCurrent).Scan(&hit)
+		if err != nil {
+			return "", err
+		}
+		if hit == 0 {
+			return topic, nil
+		}
+	}
+}
+
+// newTopicRunes is the most characters of a topic made from a title.
+const newTopicRunes = 60
 
 // AddSource attaches another source to an existing memory without a new version.
 func (s *Store) AddSource(id string, src Source) error {
@@ -981,8 +1048,11 @@ type UpdateInput struct {
 }
 
 // Update edits a memory and records a new version. Any writer changes any memory, the user's words included,
-// without the user's words or a confirmation (명세 · orbit-mem 2판 6절): every version stays in the history. Only
-// the trust levels hold: sources that are all untrusted do not rewrite an owner or agent memory (ErrUntrusted).
+// without the user's words or a confirmation (명세 · orbit-mem 2판 6절): every version stays in the history. What
+// holds is the entry check (ScreenEntry: the new title, body, topic, tags, aliases and sources) and the write
+// policy (writePolicy: edit, or remove for a move to removed): sources that are all untrusted do not rewrite an
+// owner or agent memory (ErrUntrusted). An edit that changes nothing once normalized (the same body by BodyKey,
+// every other field as it is, no new source) makes no version and returns the memory as it is.
 func (s *Store) Update(in UpdateInput) (Memory, error) {
 	m, _, err := s.UpdateWith(in)
 	return m, err
@@ -1036,9 +1106,24 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	if err != nil {
 		return m, err
 	}
-	if len(srcs) > 0 && !mayOverride(srcTrust, m.Trust, in.Who.quote()) {
+	if err := in.screenEntry(srcs); err != nil {
+		return m, err
+	}
+	op := OpEdit
+	if in.State != nil && *in.State == StateRemoved {
+		op = OpRemove
+	}
+	if in.Who.quote() != "" { // 함께 준 사용자 말은 사용자 말 출처처럼 믿는다(owner)
+		srcTrust = TrustOwner
+	}
+	permit, err := checkWrite(in.Who, op, srcTrust)
+	if err != nil {
+		return m, err
+	}
+	if len(srcs) > 0 && !permit.mayWriteOver(m.Trust) {
 		return m, fmt.Errorf("%w: %s", ErrUntrusted, in.ID)
 	}
+	before := m
 	if err := attachQuoteTx(tx, in.Who, s.nowMs(), in.ID); err != nil {
 		return m, err
 	}
@@ -1103,6 +1188,16 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 			m.StaleReason = in.Reason
 		}
 	}
+	if (in.Action == "" || in.Action == "edit" || in.Action == "update") && len(srcs) == 0 && in.Who.quote() == "" && sameContent(before, m) {
+		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다(명세 · orbit-mem 2판 10절).
+		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.nowMs()); err != nil {
+			return m, err
+		}
+		if err := tx.Commit(); err != nil {
+			return m, err
+		}
+		return s.Get(m.ID)
+	}
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs) && m.State == StateCurrent {
@@ -1143,17 +1238,41 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, error) {
 	return s.Get(m.ID)
 }
 
-// confirmsReview says whether an update is a confirmation of the memory (L-1): the user's words are behind it
-// (given with it or a quote source) or the person made it (Actor user, named: a Who left empty is no one in
-// particular, as the automatic changes and proposals pass it), and it changes what the memory says, adds a
-// source or confirms it. A change of state alone and an AI's edit without the user's words are not.
+// confirmsReview says whether an update is a confirmation of the memory for its review date: every edit of what
+// the memory says or a new source is, whoever makes it (명세 · orbit-mem 2판 6절 「모든 수정·다시 저장을 확인으로 센다」,
+// 16절). A change of state alone (a removal, a revival) is not: it says nothing new about the memory. The caller
+// makes no version for an edit that changes nothing (sameContent), so such an edit confirms nothing either.
 func confirmsReview(in UpdateInput, srcs []Source) bool {
-	if in.Who.Actor != ActorUser && userWordsOf(in.Who, srcs) == "" {
-		return false
-	}
-	edits := in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
+	return in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
 		in.Scope != nil || in.Project != nil || in.Topic != nil || len(srcs) > 0
-	return edits || (in.State != nil && *in.State == StateCurrent)
+}
+
+// sameContent says whether b says what a says: the same body by BodyKey and every other field an edit can change
+// as it is.
+func sameContent(a, b Memory) bool {
+	return a.Kind == b.Kind && a.Title == b.Title && BodyKey(a.Body) == BodyKey(b.Body) && slices.Equal(a.Tags, b.Tags) &&
+		slices.Equal(a.Tools, b.Tools) && slices.Equal(a.Aliases, b.Aliases) && a.Scope == b.Scope && a.Project == b.Project &&
+		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason
+}
+
+// screenEntry is ScreenEntry for the fields an update gives and its new sources srcs.
+func (in UpdateInput) screenEntry(srcs []Source) error {
+	var texts, excerpts []string
+	for _, p := range []*string{in.Title, in.Body, in.Topic} {
+		if p != nil {
+			texts = append(texts, *p)
+		}
+	}
+	for _, p := range []*[]string{in.Tags, in.Aliases} {
+		if p != nil {
+			texts = append(texts, *p...)
+		}
+	}
+	for _, src := range srcs {
+		excerpts = append(excerpts, src.Excerpt, src.Ref)
+	}
+	excerpts = append(excerpts, in.Who.UserQuote)
+	return ScreenEntry(texts, excerpts)
 }
 
 // userWordsOf is the user's words a change carries: the words given with it, else a quote source's excerpt; ""
@@ -1227,10 +1346,19 @@ func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) 
 	if err := attachQuoteTx(tx, w, s.nowMs(), oldID); err != nil {
 		return m, err
 	}
-	// 출처가 믿을 수 없는 것뿐인 기억은 사용자 말 없이 owner·agent 기억을 낡게 하지 못한다(D7).
-	if newTrust, err := memoryTrustTx(tx, newID); err != nil {
+	// 출처가 믿을 수 없는 것뿐인 기억은 사용자 말 없이 owner·agent 기억을 대체하지 못한다(쓰기 규칙 표, D7).
+	newTrust, err := memoryTrustTx(tx, newID)
+	if err != nil {
 		return m, err
-	} else if !mayOverride(newTrust, m.Trust, w.quote()) {
+	}
+	if w.quote() != "" {
+		newTrust = TrustOwner
+	}
+	permit, err := checkWrite(w, OpSupersede, newTrust)
+	if err != nil {
+		return m, err
+	}
+	if !permit.mayWriteOver(m.Trust) {
 		return m, fmt.Errorf("%w: %s", ErrUntrusted, newID)
 	}
 	m.State, m.SupersededBy, m.StaleReason = StateSuperseded, newID, reason

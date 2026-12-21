@@ -5,7 +5,6 @@ package mcpserver
 // 없는 기억에 trust를 싣는다.
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -71,19 +70,20 @@ func TestSave_resolve_update는_출처를_붙이지_못하면_고치지_않고_�
 	}
 }
 
-func TestSave_비슷한_기억_요약은_믿을_수_없는_기억에만_trust를_싣는다(t *testing.T) {
+// 가까운 기억 줄은 믿을 수 없는 기억에만 등급 표시를 단다(저장은 막지 않는다).
+func TestSave_가까운_기억_줄은_믿을_수_없는_기억에만_등급을_단다(t *testing.T) {
 	cs, _ := connect(t)
-	saveMCP(t, cs, with(deployArgs(deployBase[0], deployBase[1]), "source", webTrust))
+	web := saveMCP(t, cs, with(deployArgs(deployBase[0], deployBase[1]), "source", webTrust))
 	out := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1]))
-	if out.Saved || len(out.Similar) != 1 || out.Similar[0].Trust != memory.TrustUntrusted {
-		t.Fatalf("similar = %+v", out)
+	mark := untrustedOf(memory.Memory{Trust: memory.TrustUntrusted})
+	if !out.Saved || !strings.Contains(out.Near, web.Memory.ID) || mark == "" || !strings.Contains(out.Near, "("+mark+")") {
+		t.Fatalf("near = %+v", out)
 	}
 	cs2, _ := connect(t)
-	saveMCP(t, cs2, deployArgs(deployBase[0], deployBase[1]))
-	res := call(t, cs2, "memory_save", deployArgs(deployReword[0], deployReword[1]), nil)
-	raw, _ := json.Marshal(res.StructuredContent)
-	if !strings.Contains(string(raw), `"similar":[`) || strings.Contains(string(raw), `"trust"`) {
-		t.Fatalf("agent similar = %s", raw)
+	agent := saveMCP(t, cs2, deployArgs(deployBase[0], deployBase[1]))
+	out2 := saveMCP(t, cs2, deployArgs(deployReword[0], deployReword[1]))
+	if !strings.Contains(out2.Near, agent.Memory.ID) || strings.Contains(out2.Near, "("+mark+")") {
+		t.Fatalf("agent near = %+v", out2)
 	}
 }
 

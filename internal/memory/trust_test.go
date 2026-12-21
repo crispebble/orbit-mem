@@ -153,33 +153,34 @@ func TestTrust_믿을_수_없는_기억은_핵심에_오르지_않는다(t *test
 	}
 }
 
-func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_어긋남으로_남는다(t *testing.T) {
+// AC-7(명세 · orbit-mem 2판 10절): 믿을 수 없는 출처로 같은 주제 기억을 저장하면 옛 현재값(owner·agent)은 그대로이고, 새 기억은
+// 현재값으로 저장되되 주제 자리를 차지하지 않아 「외부 출처」 표시(Trust)로 함께 찾힌다. 믿을 수 없는 기억끼리도 주제로는
+// 대체하지 않는다(같은 주제 현재값 수를 셀 때 빠진다).
+func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_함께_찾힌다(t *testing.T) {
 	s := supStore(t)
 	agent, _ := mustSave(t, s, aiLearns(KindDecision, "배포는 금요일에 하지 않는다", "배포 요일"))
 	owner, _ := mustSave(t, s, userSays(KindDecision, "알림은 아침에", "알림 시각"))
 	for _, old := range []Memory{agent, owner} {
 		cur, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글: "+old.Title+" 아님", old.Topic))
-		if got := stateOf(t, s, old.ID); got.State == StateSuperseded || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
-			t.Fatalf("%s: old %+v rep %+v", old.Title, got, rep)
+		if got := stateOf(t, s, old.ID); got.State != StateCurrent || len(rep.Superseded) != 0 || cur.State != StateCurrent || !Untrusted(cur.Trust) {
+			t.Fatalf("%s: old %+v new %+v rep %+v", old.Title, got, cur, rep)
 		}
-		flags, _ := s.OpenFlags()
-		if !slices.ContainsFunc(flags, func(f Flag) bool { return f.Kind == "conflict" && f.MemoryID == cur.ID && f.OtherID == old.ID }) {
-			t.Fatalf("%s: no conflict mark %+v", old.Title, flags)
+		found, err := s.Find(FindInput{Query: old.Topic})
+		if err != nil || !slices.ContainsFunc(found, func(m Memory) bool { return m.ID == cur.ID && Untrusted(m.Trust) }) ||
+			!slices.ContainsFunc(found, func(m Memory) bool { return m.ID == old.ID }) {
+			t.Fatalf("%s: 함께 찾히지 않는다 %+v %v", old.Title, found, err)
 		}
 	}
-	// 표시 쪽지는 i18n 키의 한국어 글이다(곁의 「사용자 말과 어긋남」처럼 기록은 한 언어로 남는다).
-	flags, _ := s.OpenFlags()
-	if !slices.ContainsFunc(flags, func(f Flag) bool {
-		return f.OtherID == agent.ID && f.Note == i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
-	}) ||
-		i18n.TIn(i18n.EN, "memory.conflict.untrusted_topic") == "memory.conflict.untrusted_topic" {
-		t.Fatalf("untrusted conflict note %+v", flags)
-	}
-	// 믿을 수 없는 기억끼리는 지금처럼 대체한다.
 	a, _ := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 A", "웹 주제"))
 	b, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 B", "웹 주제"))
-	if got := stateOf(t, s, a.ID); got.State != StateSuperseded || got.SupersededBy != b.ID || !slices.Contains(rep.Superseded, a.ID) {
+	if got := stateOf(t, s, a.ID); got.State != StateCurrent || len(rep.Superseded) != 0 || stateOf(t, s, b.ID).State != StateCurrent {
 		t.Fatalf("untrusted over untrusted %+v %+v", got, rep)
+	}
+	// 믿을 수 없는 기억끼리는 supersedes로 지목하면 대체한다(옛 것도 믿을 수 없으므로 쓰기 규칙 표가 막지 않는다).
+	c := untrustedLearns(KindDecision, "웹 글 C", "웹 주제")
+	c.Supersedes = []string{a.ID}
+	if _, rep := mustSave(t, s, c); !slices.Contains(rep.Superseded, a.ID) {
+		t.Fatalf("untrusted supersedes untrusted %+v", rep)
 	}
 	// supersedes로 지목해도 대체하지 않고 어긋남으로 둔다.
 	ex := untrustedLearns(KindDecision, "웹 글이 지목한 대체", "다른 주제")
