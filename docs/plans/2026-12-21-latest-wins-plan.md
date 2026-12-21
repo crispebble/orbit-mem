@@ -123,10 +123,12 @@ flowchart LR
 - 끝 조건: 공통 끝 조건과 아래 시험 통과.
 - 결정: `writePolicy(channel, op, trust)`(P-8). 대체는 같은 범위 + 종류 무리 + 같은 주제(`topic_seat`). 휘발은 대체하지 않고 얹힌다. 서버가 만든 주제로는 대체하지 않고 `near`(0.69)로만 알림. 믿을 수 없는 출처는 대체·pin 불가, 주제 자리 차지 안 함. 정규화 본문이 같으면 판을 안 올림, 다르면 같은 제목이라도 새 판. 규칙의 적용 대상이 비면 폴더 기준 범위로 저장하고 알림. 입구 검사에 Hermes 위협 패턴·보이지 않는 유니코드(모든 쓰기 경로 공통 함수). 사용자 말 휘발의 만료 예외 제거. 오늘 실패한 두 사례를 고정 시험 자료로(사람 말은 같은 꼴의 시험 문장).
 - 시험: 공통 끝 조건, `go test ./internal/memory/... -count=1 -run 'Save|Update|Supersede|Screen|Trust|Policy|Volatile|Replay'`
+- T2b 검토에서 정함: 응답 `near`는 하한 0.22·상위 3개인 기존 동작을 그대로 둔다(명세 6절 「near 줄과 비슷함 점수는 남김」). 명세 10절의 0.69는 「비슷한 현재 기억이 있으면 near에 반드시 보인다」의 문턱으로 읽는다. 대화 AI 영구 삭제의 사용자 말 예외(`forget.go:194`)는 T6에서 MCP `memory_forget`을 걷어낼 때 닫는다(정책 표와 맞춤).
 - T2a 검토에서 넘어온 것: (N-2) 같은 주제의 AI 저장 뒤 pin된 사용자 규칙이 상시 핵심에서 사라지지 않는다(새 쪽이 대체하며 pin을 잇는다) 시험. (N-5) `confirmsReview`(`store.go:1147`)가 모든 수정·다시 저장을 확인으로 센다.
 - 덮는 기준: AC-2~8, AC-9 중 저장소 수준 재생(도구 호출 재생은 T9)
 
 ### T4 상시 핵심 pin·unpin
+- 실행 중 바뀜(2026-12-21): AI pin·unpin(T2a), 「확정만」→current(T1), 믿을 수 없는 출처 pin 거절·대체 때 pin 잇기·`Unpinned` 알림(T2b)이 앞 작업에서 끝났다. 남은 `pinIfFits`와 AC-20·21·24 시험 확인은 T3에 합쳐 한 번에 한다.
 - 역할: orbit-code:worker · 검토: orbit-code:reviewer
 - 파일: 위 파일 표의 T4 줄
 - 끝 조건: 공통 끝 조건과 `go test ./internal/memory/... -count=1 -run 'Core|Pin'` 통과.
@@ -142,6 +144,7 @@ flowchart LR
   - `Revert(changeID, who)`: P-1 꼴의 before로 되돌린다(연결·출처 포함). 대상이 뒤에 다시 바뀌었으면 거절하고 지금 판·대상 판·뒤 변경 id. 이전 전 원장 줄도 같은 경로. 파일 대상 줄은 거절. 되돌리기도 변경.
   - `RevertSession(sessionID, who)`: 최신부터 거꾸로, 하나라도 못 하면 아무것도 안 함.
   - `Restore(id, version, who)`: 늘 새 판으로, pin은 `pinIfFits`.
+  - T2b에서 넘어온 것: 제안 적용 경로(`proposal.go:463,536,552,614`)가 `Who`를 넘기지 않아 사람 통로(cli)로 읽힌다. 원장에 channel을 남기는 김에 automation·learn_report 통로를 넘긴다.
   - T1 검토에서 넘어온 것(F4): `writeTx` 경로(Update·되돌림·`sightTx`)의 `settleSeatTx`가 낸 자리 빼앗김(`displaced`)을 버리지 말고 원장 줄과 pin 잇기(`PinInherit`)로 남긴다.
   - `JudgeLedger`(`ledger.go:653`)·`RevertHarmfulAuto`(`auto.go:348`)·「사람만 되돌림」 제한을 지운다. 판단은 순수 함수로(P-10).
   - 응답에 넣을 변경 id를 저장 결과 구조체에 싣는다(T6이 MCP 응답에 옮김).
@@ -167,6 +170,7 @@ flowchart LR
 - 끝 조건: 공통 끝 조건, `go test ./internal/memory/... ./internal/mcpserver/... ./internal/transcript/... ./internal/memplugin/... -count=1 -run 'Learn|Cleanup|Digest|Plugin'` 통과.
 - 결정: 도구 다섯 개 그대로. 보고 항목 add·supersede·edit·remove·pin·unpin·merge·topic·link·correction, `judgment` 뺌. 항목마다 입구 검사·pin 한도, 보고 한 번에 상시 핵심 내리기·치움 5개(6번째부터 거절), channel 정리 보고·actor automation, 보고 한 번 = 변경 하나(T3의 SAVEPOINT 묶음 사용). 반복 교정 표시는 남기고 교정 인용은 대화 요지와 맞춰 본다(F-2). 대화 요지는 `transcript_cursors`의 경로로(P-6). 지시문은 명세 12절.
 - 덮는 기준: AC-29, AC-30, AC-31, AC-13의 정리 보고 쪽(대체·치움 항목)
+- T2b에서 넘어온 것: 정리 보고(`learn_report.go:202,254`)가 `Who.Channel`을 `learn_report`로 넘겨 정책 표의 정리 보고 칸을 타게 한다. 보고의 add·edit 항목도 입구 검사(AC-8)를 거치는지 시험한다.
 - T2a 검토에서 넘어온 것: (N-6) `learnCorrection`(`learn_report.go:331`)이 교정 인용을 그 세션 대화 요지와 맞춰 보고, 맞지 않으면 그 항목을 거절한다(F-2).
 
 ### T5 바뀐 것·주입·회상 순위·갈무리 줄
