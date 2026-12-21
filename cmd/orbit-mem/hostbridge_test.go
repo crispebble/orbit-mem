@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,9 @@ func bridgeFile(t *testing.T, h hostPC, dir, name, text string, age time.Duratio
 	at := time.Now().Add(-age)
 	if err := os.Chtimes(p, at, at); err != nil {
 		t.Fatal(err)
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real // 다리는 실제 경로를 쓴다
 	}
 	return p
 }
@@ -121,5 +125,115 @@ func TestBridge_알려진_폴더는_제품_지도의_폴더_줄도_쓰고_못_�
 	}
 	if got := titles("all"); !strings.Contains(got, "제품 폴더") || !strings.Contains(got, "모르는 폴더") {
 		t.Fatalf("all: %q", got)
+	}
+}
+
+// N-1(b): 세션 시작 Upkeep은 마지막 훑기가 없거나 6시간 넘게 묵었을 때만 훑기를 분리 프로세스로 띄운다. 훅 안에서 훑지 않고,
+// autoTidy=false여도 이 문은 따로 돈다.
+func TestBridge_세션_시작은_묵었을_때만_분리_프로세스로_훑기를_띄운다(t *testing.T) {
+	h := newHostPC(t)
+	s := seed(t)
+	bridgeFile(t, h, h.proj, "a.md", "# 메모\npangolinword 메모\n", time.Hour)
+	write(t, paths().Config(), `{"autoTidy":false}`)
+	var calls [][]string
+	old := startBackground
+	startBackground = func(args ...string) error { calls = append(calls, args); return nil }
+	t.Cleanup(func() { startBackground = old })
+	start := func(id string) {
+		run(t, `{"cwd":"`+h.proj+`","session_id":"`+id+`","source":"startup"}`, "hook", "session-start", "--host", "claude")
+	}
+	has := func() bool {
+		for _, c := range calls {
+			if len(c) == 2 && c[0] == "tidy" && c[1] == "bridge" {
+				return true
+			}
+		}
+		return false
+	}
+	start("u1")
+	if !has() {
+		t.Fatalf("never scanned but not started: %v", calls)
+	}
+	if st, _ := s.BridgeStatus(); st.Indexed != 0 {
+		t.Fatal("the hook scanned in its own process")
+	}
+	// 훑은 뒤 5시간이면 띄우지 않고, 7시간이면 띄운다.
+	for _, c := range []struct {
+		ago  time.Duration
+		want bool
+	}{{5 * time.Hour, false}, {7 * time.Hour, true}} {
+		calls = nil
+		if _, err := s.DB().Exec(`INSERT INTO meta(key,value) VALUES('hostbridge.synced_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			fmt.Sprint(time.Now().Add(-c.ago).UnixMilli())); err != nil {
+			t.Fatal(err)
+		}
+		start("u-" + c.ago.String())
+		if has() != c.want {
+			t.Fatalf("synced %v ago: started=%v calls=%v", c.ago, has(), calls)
+		}
+	}
+	// 띄운 프로세스(tidy bridge)가 훑는다.
+	if _, errOut, code := run(t, "", "tidy", "bridge"); code != 0 {
+		t.Fatalf("tidy bridge %d %s", code, errOut)
+	}
+	if st, _ := s.BridgeStatus(); st.Indexed != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// 띄우기가 실패해도 훅은 성공한다(fail-open).
+func TestHook_훑기를_띄우지_못해도_세션_시작은_성공한다(t *testing.T) {
+	h := newHostPC(t)
+	seed(t)
+	old := startBackground
+	startBackground = func(args ...string) error { return os.ErrPermission }
+	t.Cleanup(func() { startBackground = old })
+	out, _, code := run(t, `{"cwd":"`+h.proj+`","session_id":"f1","source":"startup"}`, "hook", "session-start", "--host", "claude")
+	if code != 0 {
+		t.Fatalf("%d %q", code, out)
+	}
+}
+
+// N-1(c): 손으로 돌리는 orbit-mem tidy도 훑는다.
+func TestBridge_손으로_돌리는_tidy도_훑는다(t *testing.T) {
+	h := newHostPC(t)
+	s := seed(t)
+	bridgeFile(t, h, h.proj, "a.md", "# 메모\n수동 낱말\n", time.Hour)
+	if _, errOut, code := run(t, "", "tidy"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if st, _ := s.BridgeStatus(); st.Indexed != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// N-5: doctor --json의 otherMemory에는 끄는 명령(off)이 없다. host-memory status에는 남는다.
+func TestDoctor_otherMemory에는_끄는_명령이_없다(t *testing.T) {
+	h := newHostPC(t)
+	write(t, h.settings(), `{"autoMemoryEnabled": true}`)
+	out, _, _ := run(t, "", "doctor", "--json")
+	var rep struct {
+		OtherMemory []map[string]any `json:"otherMemory"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.OtherMemory) == 0 {
+		t.Fatalf("%v %s", err, out)
+	}
+	for _, o := range rep.OtherMemory {
+		if _, has := o["off"]; has {
+			t.Fatalf("off in %v", o)
+		}
+	}
+	if st, _, _ := run(t, "", "host-memory", "status", "--json"); !strings.Contains(st, `"off"`) {
+		t.Fatalf("host-memory status lost off: %s", st)
+	}
+}
+
+func TestInstall_json_도움말은_askUser가_빈_목록임을_말한다(t *testing.T) {
+	for _, lang := range []string{"en", "ko"} {
+		t.Setenv("ORBIT_LANG", lang)
+		_, errOut, _ := run(t, "", "install", "--help")
+		if strings.Contains(errOut, "questions to put to the user") || strings.Contains(errOut, "물을 질문") {
+			t.Fatalf("%s: %s", lang, errOut)
+		}
 	}
 }

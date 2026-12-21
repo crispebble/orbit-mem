@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/hostbridge"
@@ -41,4 +43,53 @@ func productFolders(m place.Map) []string {
 		}
 	}
 	return out
+}
+
+// bridgeStale is how long the index may go unsynced before a session start asks for a rescan.
+const bridgeStale = 6 * time.Hour
+
+// autoBridge is the session-start hook's part of the read bridge (명세 · orbit-mem 2판 17절): when the last rescan
+// is missing or older than bridgeStale it starts `orbit-mem tidy bridge` as its own process and does not wait; the
+// hook never reads the host's files itself. It runs whatever autoTidy says: the bridge is not part of the tidy
+// setting. Checking costs one meta read; nothing here can fail the hook.
+func autoBridge(s *memory.Store) {
+	if at := s.BridgeSyncedAt(); at != 0 && s.Now().Sub(time.UnixMilli(at)) <= bridgeStale {
+		return
+	}
+	_ = startBackground("tidy", "bridge")
+}
+
+// tidyBridge is the background run autoBridge starts: it rescans and logs the result to logs/tidy.log. It never fails.
+func tidyBridge(a *app, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	p := paths()
+	if _, err := os.Stat(p.DB()); err != nil { // 설치 전: 기억 DB를 만들지 않는다
+		return nil
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		tidyLog(p, "config: "+err.Error())
+		return nil
+	}
+	s, err := openStore()
+	if err != nil {
+		tidyLog(p, "open: "+err.Error())
+		return nil
+	}
+	defer s.Close()
+	logBridge(p, s, cfg)
+	return nil
+}
+
+// logBridge rescans and writes one line to logs/tidy.log: a folder that cannot be read is told as an error and leaves
+// the index as it was.
+func logBridge(p config.Paths, s *memory.Store, cfg config.Config) {
+	b, err := rescanBridge(s, cfg)
+	if err != nil {
+		tidyLog(p, "bridge: "+err.Error())
+		return
+	}
+	tidyLog(p, fmt.Sprintf("bridge new %d changed %d removed %d indexed %d rejected %d capped %d", b.New, b.Changed, b.Removed, b.Indexed, b.Rejected, b.Capped))
 }

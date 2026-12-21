@@ -31,7 +31,8 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 	if len(in.Kinds) > 0 || len(in.Tags) > 0 || (len(states) > 0 && !slices.Contains(states, memory.StateCurrent)) {
 		return items
 	}
-	q := memory.BridgeQuery{Query: in.Query, Limit: limit}
+	// 색인에서 넉넉히 고른 뒤, 파일이 없어졌거나 30일이 지난 줄은 빼고 다음 후보로 채운다(명세 17절).
+	q := memory.BridgeQuery{Query: in.Query, Limit: max(limit*4, 30)}
 	switch in.Scope {
 	case "", "here":
 		q.Place = &here
@@ -41,7 +42,18 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 		q.All = true
 	}
 	files, err := h.s.BridgeFind(q) // 다리 색인을 못 읽어도 찾기는 기억 결과만으로 이어진다
-	if err != nil || len(files) == 0 {
+	if err != nil {
+		return items
+	}
+	now := h.s.Now()
+	alive := files[:0]
+	for _, f := range files {
+		if hostbridge.Alive(f.Path, now) && len(alive) < limit {
+			alive = append(alive, f)
+		}
+	}
+	files = alive
+	if len(files) == 0 {
 		return items
 	}
 	room := limit - len(items)

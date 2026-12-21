@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS host_memory_files (
 `
 
 // metaBridgeSyncedAt is the meta key of the last sync's time (Unix ms).
-const metaBridgeSyncedAt = "hostbridge.synced_at"
+const (
+	metaBridgeSyncedAt = "hostbridge.synced_at"
+	metaBridgeCapped   = "hostbridge.capped"
+)
 
 // bridgeIDPrefix starts the id of a bridge file; the rest is a hash of its path.
 const bridgeIDPrefix = "h-"
@@ -78,8 +81,9 @@ type BridgeSyncResult struct {
 
 // BridgeSync makes the index hold exactly entries, in one transaction: a path not seen before is new, a path whose
 // hash differs is changed, a path in the index and not in entries is removed. The folder, title and time of an
-// unchanged file are brought up to date without counting it as changed.
-func (s *Store) BridgeSync(entries []BridgeEntry) (BridgeSyncResult, error) {
+// unchanged file are brought up to date without counting it as changed. capped is how many recent files the scan left
+// out over its file limit; it is kept for doctor.
+func (s *Store) BridgeSync(entries []BridgeEntry, capped int) (BridgeSyncResult, error) {
 	var r BridgeSyncResult
 	err := s.inTx(func(tx *sql.Tx) error {
 		r = BridgeSyncResult{}
@@ -144,8 +148,12 @@ func (s *Store) BridgeSync(entries []BridgeEntry) (BridgeSyncResult, error) {
 				r.Removed++
 			}
 		}
-		_, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, metaBridgeSyncedAt, strconv.FormatInt(now, 10))
-		return err
+		for k, v := range map[string]string{metaBridgeSyncedAt: strconv.FormatInt(now, 10), metaBridgeCapped: strconv.Itoa(capped)} {
+			if _, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return r, err
 }
@@ -252,6 +260,7 @@ func (s *Store) BridgeGet(id string) (BridgeFile, error) {
 type BridgeStatus struct {
 	Indexed  int          `json:"indexed"`
 	SyncedAt int64        `json:"syncedAt,omitempty"` // Unix ms of the last sync, 0 when none ran
+	Capped   int          `json:"capped,omitempty"`   // files the last sync left out over its file limit
 	Rejected []BridgeFile `json:"rejected"`           // the files the entry check refused (path and reason, no text)
 }
 
@@ -276,7 +285,8 @@ func (s *Store) BridgeStatus() (BridgeStatus, error) {
 	if err := rows.Err(); err != nil {
 		return st, err
 	}
-	st.SyncedAt, _ = strconv.ParseInt(s.Meta(metaBridgeSyncedAt), 10, 64)
+	st.SyncedAt = s.BridgeSyncedAt()
+	st.Capped, _ = strconv.Atoi(s.Meta(metaBridgeCapped))
 	return st, nil
 }
 
@@ -299,4 +309,10 @@ func (s *Store) KnownFolders() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, rows.Err()
+}
+
+// BridgeSyncedAt is when the index was last synced (Unix ms), 0 when it never was.
+func (s *Store) BridgeSyncedAt() int64 {
+	n, _ := strconv.ParseInt(s.Meta(metaBridgeSyncedAt), 10, 64)
+	return n
 }

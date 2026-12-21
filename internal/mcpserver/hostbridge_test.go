@@ -14,6 +14,16 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
+// resolvedTemp is a temporary folder with its links resolved: the bridge keeps real paths.
+func resolvedTemp(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func putHostFile(t *testing.T, cfg, enc, name, text string, age time.Duration) string {
 	t.Helper()
 	p := filepath.Join(cfg, "projects", enc, "memory", name)
@@ -33,7 +43,7 @@ func putHostFile(t *testing.T, cfg, enc, name, text string, age time.Duration) s
 // AC-36 · TestMemoryFind_Bridge: 30일 안 파일의 낱말로 찾으면 h- id·host_memory 출처로 찾히고 memory_get이 본문을 준다.
 // 30일이 지난 파일·지워진 파일·비밀값이 든 파일은 찾히지 않는다.
 func TestMemoryFind_Bridge_호스트_기억_파일이_섞여_찾히고_memory_get이_본문을_준다(t *testing.T) {
-	cfg := t.TempDir()
+	cfg := resolvedTemp(t)
 	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
 	fresh := putHostFile(t, cfg, "-w-app", "ports.md", "---\nname: 앱 포트\ndescription: 개발 서버 포트\n---\n개발 서버는 zebrafinch 포트 8080을 쓴다\n", time.Hour)
 	putHostFile(t, cfg, "-w-app", "old.md", "# 옛 포트\nzebrafinch 옛 설명\n", 40*24*time.Hour)
@@ -67,16 +77,22 @@ func TestMemoryFind_Bridge_호스트_기억_파일이_섞여_찾히고_memory_ge
 		len(g.Items[0].Sources) != 1 || g.Items[0].Sources[0].Kind != memory.SourceHostMemory || g.Items[0].Sources[0].Ref != fresh {
 		t.Fatalf("get: %+v", g.Items)
 	}
-	// 파일이 지워지면 다음 훑기 전이라도 memory_get은 본문을 주지 않는다. 훑은 뒤에는 찾히지도 않는다.
+	// 파일이 지워지면 다음 훑기 전이라도 찾히지 않고 읽히지도 않는다(명세 17절: 지워졌거나 30일이 지난 파일은 색인에서 뺀다).
+	var goneID string
+	for _, it := range out.Items {
+		if it.Title == "사라질 메모" {
+			goneID = it.ID
+		}
+	}
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
-	for _, it := range out.Items {
-		if it.Title == "사라질 메모" {
-			if res := call(t, cs, "memory_get", map[string]any{"ids": []string{it.ID}}, nil); !res.IsError {
-				t.Fatalf("a deleted file was read: %s", text(res))
-			}
-		}
+	call(t, cs, "memory_find", map[string]any{"query": "zebrafinch"}, &out)
+	if len(out.Items) != 1 || out.Items[0].Title != "앱 포트" {
+		t.Fatalf("a deleted file is found before the rescan: %+v", out.Items)
+	}
+	if res := call(t, cs, "memory_get", map[string]any{"ids": []string{goneID}}, nil); !res.IsError {
+		t.Fatalf("a deleted file was read: %s", text(res))
 	}
 	hostbridge.Rescan(s, hostbridge.Options{ConfigDir: cfg, Known: []string{"/w/app"}})
 	call(t, cs, "memory_find", map[string]any{"query": "zebrafinch"}, &out)
@@ -85,8 +101,65 @@ func TestMemoryFind_Bridge_호스트_기억_파일이_섞여_찾히고_memory_ge
 	}
 }
 
+// N-1(a): 고른 줄이 파일 없음·30일 지남이면 빼고 다음 후보로 채운다.
+func TestMemoryFind_Bridge_죽은_줄은_빼고_다음_후보로_채운다(t *testing.T) {
+	cfg := resolvedTemp(t)
+	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
+	var ps []string
+	for i, n := range []string{"a", "b", "c"} { // a가 가장 새것이라 먼저 고르는 줄이 죽은 줄이다
+		ps = append(ps, putHostFile(t, cfg, "-w-app", n+".md", "# "+n+" 메모\nmongoose "+n+" 메모\n", time.Duration(i+1)*time.Hour))
+	}
+	hostbridge.Rescan(s, hostbridge.Options{ConfigDir: cfg, Known: []string{"/w/app"}})
+	os.Remove(ps[0])
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	os.Chtimes(ps[1], old, old)
+	var out FindOut
+	call(t, cs, "memory_find", map[string]any{"query": "mongoose", "limit": 1}, &out)
+	if len(out.Items) != 1 || out.Items[0].Title != "c 메모" {
+		t.Fatalf("%+v", out.Items)
+	}
+}
+
+// N-3: h- id는 읽기 전용이다. 쓰기 도구의 대상·supersedes·links에 주면 오류이고 기억도 원장도 그대로다.
+func TestBridgeID_쓰기_도구에_주면_오류이고_기억과_원장이_그대로다(t *testing.T) {
+	cfg := resolvedTemp(t)
+	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "기준 사실", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := putHostFile(t, cfg, "-w-app", "a.md", "# 다리 메모\nbridgeword\n", time.Hour)
+	hostbridge.Rescan(s, hostbridge.Options{ConfigDir: cfg, Known: []string{"/w/app"}})
+	h := memory.BridgeID(p)
+	count := func() (int, int) {
+		var a, b int
+		s.DB().QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&a)
+		s.DB().QueryRow(`SELECT COUNT(*) FROM ledger`).Scan(&b)
+		return a, b
+	}
+	m0, l0 := count()
+	for name, c := range map[string]struct {
+		tool string
+		args map[string]any
+	}{
+		"update edit":     {"memory_update", map[string]any{"id": h, "action": "edit", "body": "바꿈"}},
+		"update pin":      {"memory_update", map[string]any{"id": h, "action": "pin"}},
+		"update remove":   {"memory_update", map[string]any{"id": h, "action": "remove"}},
+		"update link":     {"memory_update", map[string]any{"id": m.ID, "link": []map[string]any{{"id": h}}}},
+		"save supersedes": {"memory_save", map[string]any{"kind": "fact", "title": "새 사실", "body": "내용", "appliesTo": "user", "supersedes": []string{h}, "source": map[string]any{"kind": "session", "ref": "s"}}},
+		"save links":      {"memory_save", map[string]any{"kind": "fact", "title": "새 사실2", "body": "내용", "appliesTo": "user", "links": []map[string]any{{"id": h}}, "source": map[string]any{"kind": "session", "ref": "s"}}},
+	} {
+		res := call(t, cs, c.tool, c.args, nil)
+		if !res.IsError {
+			t.Errorf("%s: no error: %s", name, text(res))
+		}
+		if m1, l1 := count(); m1 != m0 || l1 != l0 {
+			t.Errorf("%s: memories %d→%d ledger %d→%d", name, m0, m1, l0, l1)
+		}
+	}
+}
 func TestMemoryFind_Bridge_범위는_here에서_맞춘_폴더만_all에서는_모두_보인다(t *testing.T) {
-	cfg := t.TempDir()
+	cfg := resolvedTemp(t)
 	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
 	putHostFile(t, cfg, "-w-app", "a.md", "# 이 앱\nquokka 이 앱 메모\n", time.Hour)
 	putHostFile(t, cfg, "-x-other", "b.md", "# 다른 곳\nquokka 다른 곳 메모\n", time.Hour)
@@ -113,7 +186,7 @@ func TestMemoryFind_Bridge_범위는_here에서_맞춘_폴더만_all에서는_�
 }
 
 func TestMemoryFind_Bridge_기억_결과_뒤에_표시와_함께_섞이고_걸러_찾을_때는_빠진다(t *testing.T) {
-	cfg := t.TempDir()
+	cfg := resolvedTemp(t)
 	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
 	m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "okapi 서버 포트는 8080", Scope: memory.ScopeGlobal,
 		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}})
@@ -143,7 +216,7 @@ func TestMemoryFind_Bridge_기억_결과_뒤에_표시와_함께_섞이고_걸�
 
 // 기억 결과가 한도를 다 채워도 다리 항목은 한도의 4분의 1(여덟 개면 둘)을 얻는다.
 func TestMemoryFind_Bridge_기억_결과가_한도를_채워도_다리_항목_자리가_남는다(t *testing.T) {
-	cfg := t.TempDir()
+	cfg := resolvedTemp(t)
 	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
 	for i := 0; i < 12; i++ {
 		if _, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "binturong 사실 " + string(rune('가'+i)), Scope: memory.ScopeGlobal,

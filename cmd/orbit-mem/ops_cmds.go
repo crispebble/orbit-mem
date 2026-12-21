@@ -588,7 +588,7 @@ type doctorReport struct {
 	Problems       []problem          `json:"problems"`
 	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
 	// MCP server). Information only: orbit-mem does not ask to turn them off.
-	OtherMemory []hostOverlap `json:"otherMemory"`
+	OtherMemory []otherMemory `json:"otherMemory"`
 	// HostBridge is the read bridge's index: how many Claude auto memory files it holds and which ones the entry check
 	// kept out (path and reason, never their text). Absent when there is no memory DB yet.
 	HostBridge *memory.BridgeStatus `json:"hostBridge,omitempty"`
@@ -640,6 +640,19 @@ type codexStatus struct {
 	Plugin       string `json:"plugin"` // installed | missing
 	Enabled      bool   `json:"enabled"`
 	HooksTrusted bool   `json:"hooksTrusted"`
+}
+
+// otherMemory is a memory system besides orbit-mem that is on, as doctor tells it: what it is and where it is set,
+// without the command that turns it off (orbit-mem does not ask to; host-memory status has that command).
+type otherMemory struct {
+	ID       string        `json:"id"`
+	Host     string        `json:"host"`
+	Kind     string        `json:"kind"`
+	Name     string        `json:"name"`
+	On       bool          `json:"on"`
+	Settings string        `json:"settings"`
+	Source   *settingValue `json:"source,omitempty"`
+	LockedBy string        `json:"lockedBy,omitempty"`
 }
 
 // problem is one thing to fix, with one line that fixes it.
@@ -774,10 +787,10 @@ func cmdDoctor(a *app, args []string) error {
 	// 다른 기억(Claude auto memory·Codex memories·기억 플러그인)은 문제가 아니라 정보다(명세 · orbit-mem 2판 17절):
 	// 켜진 것만 otherMemory에 담고 끄라고 하지 않는다.
 	ov, warns := hostMemoryOverlaps("")
-	rep.OtherMemory = []hostOverlap{}
+	rep.OtherMemory = []otherMemory{}
 	for _, o := range ov {
 		if o.On {
-			rep.OtherMemory = append(rep.OtherMemory, o)
+			rep.OtherMemory = append(rep.OtherMemory, otherMemory{ID: o.ID, Host: o.Host, Kind: o.Kind, Name: o.Name, On: o.On, Settings: o.Settings, Source: o.Source, LockedBy: o.LockedBy})
 		}
 	}
 	for _, w := range warns {
@@ -818,6 +831,9 @@ func cmdDoctor(a *app, args []string) error {
 	}
 	if b := rep.HostBridge; b != nil {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.bridge", b.Indexed, len(b.Rejected)))
+		if b.Capped > 0 {
+			fmt.Fprintln(a.stdout, i18n.T("cli.doctor.bridge_capped", b.Capped))
+		}
 		for _, r := range b.Rejected {
 			fmt.Fprintln(a.stdout, i18n.T("cli.doctor.bridge_rejected", r.Path, r.Rejected))
 		}

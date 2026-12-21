@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,7 +42,7 @@ const summaryRunes = 300
 
 // Index is the part of the memory store the bridge uses; *memory.Store is one.
 type Index interface {
-	BridgeSync(entries []memory.BridgeEntry) (memory.BridgeSyncResult, error)
+	BridgeSync(entries []memory.BridgeEntry, capped int) (memory.BridgeSyncResult, error)
 	BridgeGet(id string) (memory.BridgeFile, error)
 }
 
@@ -94,6 +95,13 @@ func EncodeDir(path string) string {
 	return b.String()
 }
 
+// MaxFiles is the most files the index holds: the most recently changed ones. The ones over it are counted in
+// Result.Capped and shown by doctor.
+const MaxFiles = 500
+
+// futureSlack is how far ahead of now a file's modified time may be before the file is skipped (clock skew).
+const futureSlack = time.Hour
+
 // Result is what a rescan did, for the daily tidy's log and for the later count of new and changed files.
 type Result struct {
 	New      int // files the bridge saw for the first time
@@ -101,26 +109,94 @@ type Result struct {
 	Removed  int // files taken out of the index (deleted, or past the window)
 	Indexed  int // files in the index now
 	Rejected int // files the entry check refused, kept out of the index
+	Capped   int // recent files left out because the index holds MaxFiles
 }
 
-// Rescan reads the host memory files changed within the window and makes the index hold exactly them. A file the
-// entry check refuses is kept out of the index and listed for doctor. A file that cannot be read is skipped. A
-// scan that finds no config folder indexes nothing.
+// candidate is a file the scan may read.
+type candidate struct {
+	path  string
+	mtime time.Time
+}
+
+// isDir says whether path is a directory itself, not a link to one.
+func isDir(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.IsDir()
+}
+
+// inWindow says whether a file modified at t is read at now: within the window and not in the future.
+func inWindow(t, now time.Time) bool {
+	return now.Sub(t) <= Window && t.Sub(now) <= futureSlack
+}
+
+// Alive says whether the host memory file at path can still be read: a regular file (not a link) directly in a
+// memory folder of a project folder (neither a link), changed within the window and not in the future.
+func Alive(path string, now time.Time) bool {
+	mem := filepath.Dir(path)
+	proj := filepath.Dir(mem)
+	if filepath.Ext(path) != ".md" || filepath.Base(mem) != "memory" || filepath.Base(filepath.Dir(proj)) != "projects" || !isDir(mem) || !isDir(proj) {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular() && inWindow(fi.ModTime(), now)
+}
+
+// Rescan reads the host memory files changed within the window and makes the index hold exactly them (the MaxFiles
+// most recent). A file the entry check refuses is kept out of the index and listed for doctor. A file that cannot
+// be read is skipped, and so is a file dated in the future. The config folder is resolved once (a link to it is
+// followed); below it only real directories are walked. When the projects folder cannot be read at all the index is
+// left as it is and an error comes back, so a missing folder is not mistaken for no files.
 func Rescan(idx Index, o Options) (Result, error) {
 	now := o.now()
 	known := knownByName(o.Known)
-	files, _ := filepath.Glob(filepath.Join(o.dir(), "projects", "*", "memory", "*.md"))
-	sort.Strings(files)
+	base, err := filepath.EvalSymlinks(o.dir())
+	if err != nil {
+		return Result{}, err
+	}
+	projects := filepath.Join(base, "projects")
+	if !isDir(projects) {
+		return Result{}, fs.ErrNotExist
+	}
+	pdirs, err := os.ReadDir(projects)
+	if err != nil {
+		return Result{}, err
+	}
+	var cands []candidate
+	for _, pd := range pdirs {
+		mem := filepath.Join(projects, pd.Name(), "memory")
+		if !pd.IsDir() || !isDir(mem) {
+			continue
+		}
+		files, err := os.ReadDir(mem)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if !f.Type().IsRegular() || filepath.Ext(f.Name()) != ".md" {
+				continue
+			}
+			fi, err := f.Info()
+			if err != nil || !inWindow(fi.ModTime(), now) {
+				continue
+			}
+			cands = append(cands, candidate{filepath.Join(mem, f.Name()), fi.ModTime()})
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].mtime.Equal(cands[j].mtime) {
+			return cands[i].mtime.After(cands[j].mtime)
+		}
+		return cands[i].path < cands[j].path
+	})
+	capped := 0
+	if len(cands) > MaxFiles {
+		capped = len(cands) - MaxFiles
+		cands = cands[:MaxFiles]
+	}
 	var entries []memory.BridgeEntry
-	for _, p := range files {
-		fi, err := os.Lstat(p)
-		if err != nil || !fi.Mode().IsRegular() { // a link is not followed: the bridge reads what the host wrote there
-			continue
-		}
-		if now.Sub(fi.ModTime()) > Window {
-			continue
-		}
-		e := memory.BridgeEntry{Path: p, MTime: fi.ModTime().UnixMilli(), Dir: known[filepath.Base(filepath.Dir(filepath.Dir(p)))]}
+	for _, c := range cands {
+		p := c.path
+		e := memory.BridgeEntry{Path: p, MTime: c.mtime.UnixMilli(), Dir: known[filepath.Base(filepath.Dir(filepath.Dir(p)))]}
 		f, err := readFile(p)
 		switch {
 		case errors.Is(err, errTooBig):
@@ -133,8 +209,8 @@ func Rescan(idx Index, o Options) (Result, error) {
 		}
 		entries = append(entries, e)
 	}
-	r, err := idx.BridgeSync(entries)
-	return Result(r), err
+	r, err := idx.BridgeSync(entries, capped)
+	return Result{New: r.New, Changed: r.Changed, Removed: r.Removed, Indexed: r.Indexed, Rejected: r.Rejected, Capped: capped}, err
 }
 
 // knownByName maps the encoded name of each known folder to the folder. The folder is kept as a real path (a session
@@ -186,11 +262,11 @@ func Read(idx Index, id string, o Options) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	if filepath.Ext(bf.Path) != ".md" || filepath.Base(filepath.Dir(bf.Path)) != "memory" {
+	if !Alive(bf.Path, o.now()) {
 		return File{}, ErrGone
 	}
 	fi, err := os.Lstat(bf.Path)
-	if err != nil || !fi.Mode().IsRegular() || o.now().Sub(fi.ModTime()) > Window {
+	if err != nil {
 		return File{}, ErrGone
 	}
 	f, err := readFile(bf.Path)

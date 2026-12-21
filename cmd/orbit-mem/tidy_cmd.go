@@ -19,6 +19,9 @@ func cmdTidy(a *app, args []string) error {
 	if len(args) > 0 && args[0] == "auto" {
 		return tidyAuto(a, args[1:])
 	}
+	if len(args) > 0 && args[0] == "bridge" {
+		return tidyBridge(a, args[1:])
+	}
 	fs := a.flags("tidy")
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	if pos, err := parse(fs, args); err != nil || len(pos) != 0 {
@@ -35,6 +38,7 @@ func cmdTidy(a *app, args []string) error {
 	defer s.Close()
 	_ = s.SetMeta(memory.MetaTidyDay, memory.Day(s.Now())) // 오늘 뒤에서 다시 돌지 않게 한다
 	r := s.Tidy(tidyOptions(cfg))
+	logBridge(paths(), s, cfg) // 손으로 돌려도 읽기 다리를 다시 훑는다
 	if a.wantJSON(*asJSON) {
 		return a.json(r)
 	}
@@ -94,11 +98,7 @@ func tidyAuto(a *app, args []string) error {
 		tidyLog(p, "error: "+strings.Join(r.Errors, "; "))
 	}
 	// 읽기 다리: 하루 정리 옆에서 호스트 기억 파일을 다시 훑는다. 실패해도 정리는 끝난 일이다.
-	if b, err := rescanBridge(s, cfg); err != nil {
-		tidyLog(p, "bridge: "+err.Error())
-	} else {
-		tidyLog(p, fmt.Sprintf("bridge new %d changed %d removed %d indexed %d rejected %d", b.New, b.Changed, b.Removed, b.Indexed, b.Rejected))
-	}
+	logBridge(p, s, cfg)
 	return nil
 }
 
