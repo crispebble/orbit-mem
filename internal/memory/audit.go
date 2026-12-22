@@ -581,7 +581,7 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 	from := s.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
 	// 읽기가 열려 있는 동안 다른 질의를 못 하므로 먼저 읽는다. 제안 없는 새 줄은 「바뀐 것」과 같은 기준(PickChanges)으로 좁힌다: 사람 명령·하루 정리와 사용자 말 출처도 상시 핵심도
 	// 아닌 기억만 건드린 변경은 감사할 것이 아니다(계획 T3·T7 검토에서 넘어온 것).
-	picked := s.pickedChangeIDs(from)
+	picked := s.pickedChangeTitles(from)
 	// 자동 변경: 자동 제안(스키마 8 전)과, 제안 없이 남은 원장 줄(recordChangeTx) 가운데 사람이 아닌 쪽이 한 변경.
 	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, COALESCE(p.title, ''), COALESCE(p.payload, '{}') FROM ledger l
 		LEFT JOIN proposals p ON p.id=l.proposal_id
@@ -597,7 +597,8 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 			rows.Close()
 			return a, err
 		}
-		if e.ProposalID == "" && !picked[e.ID] {
+		changed, ok := picked[e.ID]
+		if e.ProposalID == "" && !ok {
 			continue
 		}
 		if len(a.Changes) == limit {
@@ -608,9 +609,8 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		if pl.Actor == "" {
 			pl.Actor = e.Actor
 		}
-		if title == "" { // 제안 없는 줄: 종류와 까닭의 첫 줄
-			first, _, _ := strings.Cut(strings.TrimSpace(e.Basis), "\n")
-			title = strings.TrimSpace(e.ProposalKind + " " + ClipRunes(first, 120))
+		if title == "" { // 제안 없는 줄: 바뀐 기억의 제목. 종류는 Kind가 말한다
+			title = ClipRunes(changed, 120)
 		}
 		a.Changes = append(a.Changes, AuditChange{LedgerID: e.ID, ProposalID: e.ProposalID, Kind: e.ProposalKind, Title: title,
 			Evidence: pl.Evidence, Actor: pl.Actor, At: e.At, Targets: e.Targets, Change: ClipRunes(e.Change, 2000), Verdict: e.Verdict,
@@ -667,15 +667,16 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 	return a, nil
 }
 
-// pickedChangeIDs are the ids of the ledger lines made since from (ms) that PickChanges would tell (no session left out).
-func (s *Store) pickedChangeIDs(from int64) map[string]bool {
-	out := map[string]bool{}
+// pickedChangeTitles are the ledger lines made since from (ms) that PickChanges would tell (no session left out):
+// the title of the memory a person reads first (GroupChanges) by the id of the line.
+func (s *Store) pickedChangeTitles(from int64) map[string]string {
+	out := map[string]string{}
 	entries, err := s.ledgerAfterAt(from - 1)
 	if err != nil {
 		return out
 	}
-	for _, l := range PickChanges(entries, s.memoriesOf(entries, PickOptions{}), PickOptions{}) {
-		out[l.ChangeID] = true
+	for _, g := range GroupChanges(PickChanges(entries, s.memoriesOf(entries, PickOptions{}), PickOptions{})) {
+		out[g.ChangeID] = g.Lines[0].Title
 	}
 	return out
 }

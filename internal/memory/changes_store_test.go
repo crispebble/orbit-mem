@@ -184,6 +184,9 @@ func TestAudit_변경은_바뀐_것과_같은_기준으로_좁힌다(t *testing.
 	if len(au.Changes) != 1 || au.Changes[0].LedgerID != shown {
 		t.Fatalf("감사 목록 변경 %+v, %s만 있어야 한다", au.Changes, shown)
 	}
+	if au.Changes[0].Title != "응답은 한국어로 쓴다" {
+		t.Errorf("감사 목록의 제목은 바뀐 기억의 제목이어야 한다: %q", au.Changes[0].Title)
+	}
 }
 
 func lastLedger(t *testing.T, s *Store) string {
