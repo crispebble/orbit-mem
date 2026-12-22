@@ -57,8 +57,9 @@ func ValidMemoryID(id string) bool { return memoryIDForm.MatchString(id) }
 // by legacyState, as an old snapshot is. It never changes a memory that is already there, except one rule: the
 // current value of a topic stays one (seat.go). When the imported memory and a memory already there are both
 // current in the same place, the one changed later (updated_at) stays current and the other is superseded by it,
-// and that change is kept as one ledger line (ChangeImportSeat, channel cli) that undoes it. With dry, it only
-// says what it would do. Links are left to the caller (both ends must be there first).
+// and that change is kept as one ledger line (ChangeImportSeat, channel cli) that undoes it. A core place of the
+// superseded one goes to the other as in a save's replacement, or the line says why not (NotePinDropped). With
+// dry, it only says what it would do. Links are left to the caller (both ends must be there first).
 func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
 	if m.State == legacyCandidate { // 0.22의 후보는 이전처럼 「AI 추론」 표시를 단다(markInferred)
 		m.Tags, m.Aliases, _ = markInferred(cleanTags(m.Tags), m.Aliases)
@@ -158,8 +159,16 @@ func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
 		return "", err
 	}
 	for _, d := range displaced {
+		before, drops, err := s.passSeatPinTx(tx, d.Before, d.Winner, Who{Actor: ActorUser, Channel: ChannelCLI})
+		if err != nil {
+			return "", err
+		}
+		var notes map[string]any
+		if len(drops) > 0 {
+			notes = map[string]any{NotePinDropped: drops}
+		}
 		if _, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
-			Targets: []string{d.Before.ID, d.Winner}, Before: LedgerBefore{Memories: []Memory{d.Before}},
+			Targets: []string{d.Before.ID, d.Winner}, Before: LedgerBefore{Memories: before}, Notes: notes,
 			Summary: "들여오기: 같은 자리의 현재값 " + d.Before.ID + "를 더 새 " + d.Winner + "가 대체함",
 			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason}); err != nil {
 			return "", err
