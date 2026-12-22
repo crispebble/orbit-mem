@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
 
@@ -43,6 +44,7 @@ var (
 // a tool-trigger rule, a candidate, and (for the correction line) a decision a later save replaces.
 func newGoldenWorld(t *testing.T) *goldenWorld {
 	t.Helper()
+	testtier.Heavy(t, "SQLite, process")
 	h := home(t)
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

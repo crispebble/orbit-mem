@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/bench"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // out is what a fake recall step shows: memory keys and characters.
@@ -117,6 +118,7 @@ func setJSON(cases string) string {
 // prepare reads a set of the ten memories and the cases and makes its DB.
 func prepare(t *testing.T, cases string) *bench.Prepared {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Parse([]byte(setJSON(cases)))
 	if err != nil {
@@ -145,6 +147,7 @@ func runFakeLead(t *testing.T, cases string, s script, l leads, k keyed) (*bench
 // runFakeDead is runFakeLead with the Dead of the steps.
 func runFakeDead(t *testing.T, cases string, s script, l leads, d deads, k keyed) (*bench.Report, *[]string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	p := prepare(t, cases)
 	k.idOf = p.IDOf
 	var calls []string

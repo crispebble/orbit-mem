@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // hostPC is a fake HOME with Claude Code's and Codex's settings folders, a project folder
@@ -23,6 +24,7 @@ type hostPC struct{ home, claude, codex, proj, managed string }
 
 func newHostPC(t *testing.T) hostPC {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	home(t)
 	h := hostPC{home: t.TempDir()}
 	h.claude, h.codex = filepath.Join(h.home, ".claude"), filepath.Join(h.home, ".codex")

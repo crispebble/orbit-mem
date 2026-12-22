@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 var now = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -25,6 +26,7 @@ func resolvedTemp(t *testing.T) string {
 
 func newStore(t *testing.T) *memory.Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
 		t.Fatal(err)

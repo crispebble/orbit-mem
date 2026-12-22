@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,6 +24,11 @@ func TestMain(m *testing.M) {
 		os.Unsetenv(k)
 	}
 	code := m.Run()
+	// -short는 가벼운 층만 돈다. 표지(testtier.Heavy) 없는 시험이 명령을 불러 이 공용 홈에 DB를 만들었으면 실패한다.
+	if _, err := os.Stat(filepath.Join(tmp, "memory.db")); err == nil && testing.Short() && code == 0 {
+		fmt.Fprintln(os.Stderr, "-short: a test without testtier.Heavy opened the database in the shared $ORBIT_HOME")
+		code = 1
+	}
 	os.RemoveAll(tmp)
 	os.Exit(code)
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 멱등 저장(계획 D9·M7). 같은 idempotencyKey로 다시 오면 한 번만 적용한다: 키 확인과 기록은 기억 쓰기와 같은
@@ -260,6 +261,7 @@ func TestIdem_Replaces는_사용자_말도_대체하고_믿을_수_없는_출처
 }
 
 func TestIdem_같은_키로_두_연결이_동시에_저장해도_기억은_하나다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {

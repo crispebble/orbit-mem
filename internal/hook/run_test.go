@@ -16,6 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/hook"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 실행기는 호스트를 모른다: 시험은 가짜 어댑터로 본다(설계 · 포트-어댑터, ORBIT-23 D5).
@@ -49,6 +50,7 @@ type world struct {
 
 func newWorld(t *testing.T, withDB bool) *world {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	w := &world{t: t, db: filepath.Join(t.TempDir(), "memory.db"), cfg: config.Default()}
 	if withDB {
 		s, err := memory.Open(w.db)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // folderState is every file of a folder with its sha256: a file made next to the source shows up.
@@ -55,6 +56,7 @@ func sameFolder(t *testing.T, before, after map[string]string) {
 // and SQLite removes the -wal and the -shm.
 func walDB(t *testing.T, open bool) (dir, path, id string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	dir = t.TempDir()
 	path = filepath.Join(dir, "memory.db")
@@ -96,6 +98,7 @@ func walDB(t *testing.T, open bool) (dir, path, id string) {
 
 func hasMemory(t *testing.T, db, id string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, _, err := memory.OpenReadOnly(db)
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +141,7 @@ func TestPrepare는_DB_원본_폴더에_아무것도_만들거나_바꾸지_않�
 // onlyInWAL checks the premise of the open case: the DB file alone does not hold the memory.
 func onlyInWAL(t *testing.T, path, id string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +233,7 @@ func TestCopyDB는_끝내_바뀌는_원본이면_사본_없이_오류다(t *test
 }
 
 func TestCopyDB는_없는_원본이면_오류다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	if err := bench.CopyDB(filepath.Join(t.TempDir(), "missing.db"), filepath.Join(t.TempDir(), "c.db")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("err = %v", err)
 	}

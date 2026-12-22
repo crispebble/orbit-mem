@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func aiIn(session string) Who { return Who{Actor: ActorAI, Session: session, Host: "claude-code"} }
@@ -846,6 +847,7 @@ func TestPin_AI가_사용자_말_없이_올리고_내리며_한도와_믿음을_
 // 동시에 같은 변경을 되돌리거나, 되돌리는 사이 다른 연결이 그 기억을 고쳐도: 되돌리기는 한 번만 되고, 고침과 되돌리기 중 뒤에 온
 // 쪽은 앞의 것을 말없이 덮지 않는다(쓰기 트랜잭션 안에서 판을 다시 보므로). 여러 번 돌려 실제로 엇갈리게 한다.
 func TestRevert_동시에_되돌리고_고쳐도_한_번만_되고_고침을_덮지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 3 {

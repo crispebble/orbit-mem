@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func openTemp(t *testing.T) *Store {
@@ -195,6 +197,7 @@ func lastLedger(t *testing.T, s *Store) string {
 
 // T5 검토 F4: 표시는 뒤로 가지 않고 Report는 OR로 합친다. 읽고 비교한 뒤 쓰기는 한 트랜잭션이라 두 연결이 겹쳐도 같다.
 func TestSetChangeSeen_Report는_합치고_두_연결이_겹쳐도_표시가_뒤로_가지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	a, err := Open(path)
 	if err != nil {

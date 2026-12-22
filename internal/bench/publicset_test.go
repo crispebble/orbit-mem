@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // -update-golden rewrites only baseline-current.json. The legacy baseline is compared strictly and
@@ -190,6 +191,7 @@ func TestHoldoutSetData(t *testing.T) {
 // measure runs one recall path on a fresh copy of the public set and returns its report JSON.
 func measure(t *testing.T, f bench.Factory) []byte {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Read(publicSet)
 	if err != nil {

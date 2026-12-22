@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench/hostpath"
 	"github.com/crispebble/orbit-mem/internal/bench/legacy"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 1-6 b6r 2차: 재생 사례는 나중에 뜬 DB 위에서 돈다. 사례에 시각(at)이 있으면 그 시각에 있던 기억만 보이고, 그 뒤에 만든
@@ -27,6 +28,7 @@ const timedJSON = `{"about":"t","now":"2026-11-03T09:00:00+09:00","cwd":"/bench/
 ]}`
 
 func TestTimed_사례_시각에_없던_기억은_보이지_않고_없던_정답으로_센다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	set, err := bench.Parse([]byte(timedJSON))
 	if err != nil {
@@ -76,6 +78,7 @@ func TestTimed_사례_시각은_모두에_있거나_모두에_없다(t *testing.
 }
 
 func TestTimed_시계를_못_옮기는_경로는_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	set, err := bench.Parse([]byte(timedJSON))
 	if err != nil {
@@ -110,6 +113,7 @@ const newsJSON = `{"about":"t","now":"2026-11-03T09:00:00+09:00","cwd":"/bench/a
 ]}`
 
 func TestNews_두_경로_모두_세션_소식_몫을_따로_넘긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	set, err := bench.Parse([]byte(newsJSON))
 	if err != nil {
@@ -155,6 +159,7 @@ func TestNews_두_경로_모두_세션_소식_몫을_따로_넘긴다(t *testing
 // 기억을 뺀 묶음을 다시 만들고(명세 F-1. 0.19.0은 얼린 묶음을 그대로 줘 이 호출만 Dead였다), 압축 뒤 시작도 새 묶음이라
 // 세 시작 모두 Dead가 없다. 같은 사본과 사례로 다시 돌리면 같은 보고가 나온다.
 func TestHostpath_재생은_같은_사본과_사례로_같은_경로_지표를_낸다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	src := filepath.Join(t.TempDir(), "memory.db")
 	s, err := memory.Open(src)

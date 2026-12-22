@@ -13,10 +13,12 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func gitRepo(t *testing.T, dir, remote string) {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

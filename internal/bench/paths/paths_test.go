@@ -9,6 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench/hostpath"
 	"github.com/crispebble/orbit-mem/internal/bench/legacy"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const small = `{"now":"2026-11-01T00:00:00Z","cwd":"/bench/app","seed":"s",
@@ -20,6 +21,7 @@ const small = `{"now":"2026-11-01T00:00:00Z","cwd":"/bench/app","seed":"s",
 
 func prepared(t *testing.T) *bench.Prepared {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ORBIT_HOME", t.TempDir())
 	set, err := bench.Parse([]byte(small))
@@ -35,6 +37,7 @@ func prepared(t *testing.T) *bench.Prepared {
 }
 
 func TestFactories는_이름대로_조립하고_겹친_이름은_한_번만_쓴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fs, err := paths.Factories([]string{paths.Current, " legacy ", paths.Current})
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +118,7 @@ func TestFactories의_Env는_찾기를_갖추고_Close가_연_것을_다_닫는�
 // too (87ab0fb memory_find), so a change of the current code cannot move the legacy baseline.
 // Close closes what it opened, once.
 func TestLegacy는_지금_경로를_열지_않고_자기가_연_것만_닫는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	p := prepared(t)
 	opened, closed := map[string]int{}, map[string]int{}
 	counting := func(name string, env bench.Env, err error) (bench.Env, error) {
@@ -167,6 +171,7 @@ func TestLegacy는_지금_경로를_열지_않고_자기가_연_것만_닫는다
 
 // 설정 덮어쓰기는 지금 경로에만 닿는다. 옛 회상은 얼린 사본이라 설정을 읽지 않는다.
 func TestFactoriesWith는_덮어쓰기를_지금_경로에만_건다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	p := prepared(t)
 	opts := paths.Options{Set: map[string]string{"saveSimilarMin": "2"}}
 	fs, err := paths.FactoriesWith([]string{paths.Legacy}, opts)

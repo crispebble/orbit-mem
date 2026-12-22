@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const day = int64(24 * time.Hour / time.Millisecond)
@@ -103,6 +105,7 @@ func TestSave_주제는_정규화해_남기고_같은_범위의_최신_판이_�
 }
 
 func TestOpen_옛_판_DB에는_열을_더하고_사본을_남기며_옛_판이_쓴_줄은_기본값이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "memory.db")
 	s, err := Open(path)

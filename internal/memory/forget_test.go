@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func forgetQuote(t *testing.T, s *Store, title string) Memory {
@@ -548,6 +550,7 @@ func TestForgottenInCopy_깨진_사본은_오류다(t *testing.T) {
 
 // README의 스키마 절이 이 동작을 말한다: forgotten 표가 없는 기존 DB를 처음 쓰기로 열면 사본이 하나 생기고 표가 생긴다.
 func TestOpen_forgotten_표가_없는_DB는_before_schema_사본_하나를_남기고_표를_만든다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	s, err := Open(path)

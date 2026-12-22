@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // 읽기·찾기 사건에 세션을 붙이는 것은 지표를 켰을 때뿐이다: 끄면 사건은 예전 그대로다.
 func TestTrack_세션은_지표를_켰을_때만_사건에_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for _, on := range []bool{false, true} {
 		s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 		if err != nil {

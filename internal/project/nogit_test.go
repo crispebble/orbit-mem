@@ -6,11 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // gitIn runs a real git for a test's setup (before countingGit, or counted apart).
 func gitIn(t *testing.T, args ...string) {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}

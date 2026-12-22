@@ -6,6 +6,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // publicRun runs one recall path over the public set and gives its report, with the ids of the memory keys.
@@ -28,6 +29,7 @@ const resumeDeadSet = "testdata/resume_dead_set.json"
 // runSet runs one recall path over the set at file.
 func runSet(t *testing.T, file string, f bench.Factory) (bench.RunReport, *bench.Set, func(key string) string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Read(file)
 	if err != nil {

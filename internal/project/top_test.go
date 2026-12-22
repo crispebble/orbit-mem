@@ -5,11 +5,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // gitFor gives a runner of git for a test. The environment is fixed so no user git setting is read.
 func gitFor(t *testing.T) func(args ...string) {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}

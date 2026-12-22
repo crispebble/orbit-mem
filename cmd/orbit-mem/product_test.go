@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // productConfig is a hand-written config.json with a product map and a key orbit-mem does not know.
@@ -34,6 +35,7 @@ type renameFixture struct {
 
 func setupRename(t *testing.T) renameFixture {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	h := home(t)
 	f := renameFixture{home: h, config: filepath.Join(h, "config.json")}
 	if err := os.WriteFile(f.config, []byte(productConfig), 0o600); err != nil {
@@ -61,6 +63,7 @@ func setupRename(t *testing.T) renameFixture {
 
 func (f renameFixture) scopes(t *testing.T) map[string]string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(f.home, "memory.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +175,7 @@ func TestProductRename_미리_보기는_아무것도_바꾸지_않고_사본도_
 }
 
 func TestProductRename_옛_키가_없거나_새_키가_있거나_새_자리에_기억이_있으면_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	cases := []struct {
 		name string
 		args []string

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 쓰기 규칙 표는 명세 10절 표 그대로다: 통로 × 동작 × 믿음 등급마다 되는지, 자리를 차지하는지, 믿을 수 있는 기억을 덮는지.
@@ -394,6 +396,7 @@ func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *tes
 // 두 연결(같은 DB를 연 두 저장소)이 같은 자리(범위·종류 무리·주제)에 동시에 저장해도 현재값은 하나이고 나머지는 대체됐다:
 // 자리는 쓰기 트랜잭션 안에서 맞추고(seat.go) 부분 유일 색인이 겹침을 막는다. 한 번 지나는 것으로는 부족해 여러 번 돈다.
 func TestSeat_두_연결이_같은_자리에_동시에_저장해도_현재값은_하나다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "m.db")
 	a, err := Open(path)
 	if err != nil {
