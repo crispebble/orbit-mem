@@ -189,18 +189,6 @@ func TestPromptInjection_작업_회상은_순위대로_글자_수_안에서_묶�
 	if len(inj.MemoryIDs) != 2 || inj.MemoryIDs[0] != p.ID || inj.MemoryIDs[1] != g.ID {
 		t.Fatalf("project first: %v (p=%s g=%s)\n%s", inj.MemoryIDs, p.ID, g.ID, inj.Text)
 	}
-	// 같은 점수·같은 범위면 사용 판정(따름 − 상관없음)이 높은 것이 먼저다.
-	s2 := store(t)
-	a := save(t, s2, memory.KindLesson, "codex exec 백그라운드 stdin 닫기", "가", memory.ScopeGlobal, false)
-	b := save(t, s2, memory.KindLesson, "codex exec 백그라운드 stdin 닫기 두번째", "나", memory.ScopeGlobal, false)
-	for i, v := range []string{memory.UsageIrrelevant, memory.UsageIrrelevant} {
-		s2.RecordEvent(memory.Event{Kind: memory.EventMemoryUsed, Session: "s" + string(rune('0'+i))}, map[string]any{"memoryId": b.ID, "verdict": v})
-	}
-	s2.RecordEvent(memory.Event{Kind: memory.EventMemoryUsed, Session: "s9"}, map[string]any{"memoryId": a.ID, "verdict": memory.UsageFollowed})
-	inj = PromptInjection(s2, cfg, here, "codex exec 백그라운드 stdin")
-	if len(inj.MemoryIDs) != 2 || inj.MemoryIDs[0] != a.ID {
-		t.Fatalf("usage order: %v (a=%s)", inj.MemoryIDs, a.ID)
-	}
 	// 글자 수 상한: 요약은 남는 글자 수 안에서만, 줄이 안 들어가면 멈춘다.
 	s3 := store(t)
 	var ids []string

@@ -85,9 +85,8 @@ func optionsFor(dir string) Options {
 type saver func(args map[string]any) SaveOut
 
 // paths opens a store and gives the ways in for a session folder: the MCP server and Tools.Call (what the host
-// call and the tool command run). Each has its own store, with the user's fact the verified one may replace, under
-// the auto mode auto.
-func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
+// call and the tool command run). Each has its own store, with the user's fact the verified one may replace.
+func (e rootEnv) paths(t *testing.T, dir string) map[string]struct {
 	save saver
 	s    *memory.Store
 	old  memory.Memory
@@ -100,7 +99,6 @@ func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
 	}
 	out := map[string]way{}
 	cs, s := connectWith(t, optionsFor(dir))
-	s.Policy.AutoMode = auto
 	out["mcp"] = way{func(args map[string]any) SaveOut {
 		t.Helper()
 		var r SaveOut
@@ -115,7 +113,6 @@ func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s2.Close() })
-	s2.Policy.AutoMode = auto
 	tl := NewTools(s2, optionsFor(dir))
 	out["tools"] = way{func(args map[string]any) SaveOut {
 		t.Helper()
@@ -135,12 +132,12 @@ func (e rootEnv) paths(t *testing.T, dir string, auto bool) map[string]struct {
 }
 
 // rechecked says whether saving a verified fact whose evidence is file, from session folder dir, made the server's
-// own check hold: its source row is marked rechecked. With the auto mode on the user's words are replaced either
-// way (a stated fact does too), so only that mark tells; a rechecked fact has always replaced them.
+// own check hold: its source row is marked rechecked. The user's words are replaced either way (a stated fact does
+// too), so only that mark tells; a rechecked fact has always replaced them.
 func (e rootEnv) rechecked(t *testing.T, dir, file string) bool {
 	t.Helper()
 	var results []bool
-	for name, w := range e.paths(t, dir, true) { // 재확인 여부는 출처 줄의 rechecked로 본다(자동 모드 켬)
+	for name, w := range e.paths(t, dir) { // 재확인 여부는 출처 줄의 rechecked로 본다
 		out := w.save(verifiedArgs("배포는 release.sh", "배포 명령", file, rootLine))
 		replaced := slices.Contains(out.Superseded, w.old.ID)
 		checked := recheckedOf(t, w.s, out.Memory.ID)
@@ -262,7 +259,7 @@ func TestSave_재확인이_안_된_까닭은_응답에_드러나지_않는다(t 
 	plain := e.file(t, filepath.Join(e.home, "work", "notes"))
 	view := func(dir, ref, excerpt string) string {
 		t.Helper()
-		w := e.paths(t, dir, false)["mcp"] // 기본 상태(자동 모드 끔)의 응답
+		w := e.paths(t, dir)["mcp"]
 		out := w.save(verifiedArgs("배포는 release.sh", "배포 명령", ref, excerpt))
 		got := map[string]any{"state": out.Memory.State, "trust": out.Memory.Trust, "warnings": out.Warnings, "rewrites": out.Rewrites,
 			"conflicts": len(out.Conflicts), "oldConflict": slices.Contains(out.Conflicts, w.old.ID), "oldSuperseded": slices.Contains(out.Superseded, w.old.ID), "superseded": len(out.Superseded),

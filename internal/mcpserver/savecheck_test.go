@@ -71,9 +71,9 @@ func live(t *testing.T, s *memory.Store) []memory.Memory {
 
 // 비슷한 기억은 저장을 막지 않는다(명세 · orbit-mem 2판 6절 「비슷한 기억 막기는 걷어내고 near 줄과 점수는 남김」): 저장하고,
 // 가까운 기억 줄(near)에 점수 순 상위 3을 싣는다. 점수·고를 것은 응답에 없다. 거의 같은 기억 넷은 서로의 낱말을 흔한 낱말로
-// 만들어 점수를 깎는다(D4 IDF, 잰 값 0.56~0.58): 상위 3을 보려고 이 시험만 문턱을 Options로 0.4에 둔다.
+// 만들어 점수를 깎는다(D4 IDF, 잰 값 0.56~0.58).
 func TestSave_비슷한_기억이_있어도_저장하고_near에_상위_3을_보인다(t *testing.T) {
-	cs, s := connectWith(t, Options{Project: appScope, ProjectLabel: "github.com/me/app", SaveSimilarMin: 0.4})
+	cs, s := connectWith(t, Options{Project: appScope, ProjectLabel: "github.com/me/app"})
 	long := strings.Repeat("운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다. ", 6)
 	var ids []string
 	for i, title := range []string{deployBase[0], "배포 스크립트는 드라이런부터 돌린다", "배포 스크립트 드라이런을 먼저 한다", "배포 스크립트는 먼저 드라이런으로 본다"} {
@@ -180,19 +180,6 @@ func TestSave_MCP와_host_call_Tools_Call은_같은_값이다(t *testing.T) {
 		if !reflect.DeepEqual(a, b) {
 			t.Errorf("%v: Tools.Call과 MCP가 다르다:\n%s\n%s", args["idempotencyKey"], raw, raw2)
 		}
-	}
-}
-
-func TestSave_문턱은_Options의_saveSimilarMin을_쓴다(t *testing.T) {
-	cs, s := connectWith(t, Options{Project: appScope, ProjectLabel: "github.com/me/app", SaveSimilarMin: 0.99})
-	saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
-	if out := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1])); !out.Saved || len(live(t, s)) != 2 {
-		t.Errorf("문턱 0.99에서 고르기를 냈다: %+v", out)
-	}
-	cs2, s2 := connectWith(t, Options{Project: appScope, ProjectLabel: "github.com/me/app", LoadSaveSimilarMin: func() float64 { return 0.99 }})
-	saveMCP(t, cs2, deployArgs(deployBase[0], deployBase[1]))
-	if out := saveMCP(t, cs2, deployArgs(deployReword[0], deployReword[1])); !out.Saved || len(live(t, s2)) != 2 {
-		t.Errorf("LoadSaveSimilarMin을 읽지 않았다: %+v", out)
 	}
 }
 

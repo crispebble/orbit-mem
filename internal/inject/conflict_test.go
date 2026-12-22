@@ -63,7 +63,7 @@ func lineOf(text, id string) string {
 func TestRecallLine_어긋남이_있으면_새_사실을_나란히_보인다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s)
-	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	want := sideMark + ": 「" + conflictNewTitle + "」(" + nw.ID + ")"
 	if !strings.Contains(line, want) {
@@ -74,16 +74,15 @@ func TestRecallLine_어긋남이_있으면_새_사실을_나란히_보인다(t *
 	}
 }
 
-func TestRecallLine_자동_모드_켬이면_확인_지시가_없다(t *testing.T) {
+func TestRecallLine_확인_지시가_없다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s, "Bash")
-	cfg := autoModeOff()
-	cfg.AutoMode = true
+	cfg := config.Default()
 	SessionBundle(s, cfg, here, "claude", "A")
 	got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	if !strings.Contains(line, sideMark+": 「"+conflictNewTitle+"」("+nw.ID+")") || strings.Contains(line, askMark) {
-		t.Fatalf("켬: 나란히는 보이고 지시는 없어야 합니다:\n%s", got.Text)
+		t.Fatalf("나란히는 보이고 지시는 없어야 합니다:\n%s", got.Text)
 	}
 	tool := ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
 	if !strings.Contains(tool.Text, sideMark) || strings.Contains(tool.Text, askMark) {
@@ -99,7 +98,7 @@ func TestRecallLine_어긋남_없는_기억에는_아무것도_붙지_않는다(
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := autoModeOff()
+	cfg := config.Default()
 	req := PromptInjectionFor(s, cfg, here, "월요일 새벽 점검 일정을 알려 줘", "claude", "A", Options{})
 	line := lineOf(req.Text, plain.ID)
 	if line == "" || strings.Contains(line, sideMark) || strings.Contains(line, askMark) {
@@ -119,7 +118,7 @@ func TestRecallLine_사용자_말로_정하면_표시가_사라진다(t *testing
 		Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: "화요일이 맞아"}}}); err != nil {
 		t.Fatal(err)
 	}
-	got := PromptInjectionFor(s, autoModeOff(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
 	if strings.Contains(lineOf(got.Text, old.ID), sideMark) {
 		t.Fatalf("풀린 어긋남이 남았습니다:\n%s", got.Text)
 	}
@@ -157,12 +156,4 @@ func autoReplaceIn(t *testing.T, s *memory.Store, scope, topic string) (old, nw 
 		t.Fatal(err)
 	}
 	return old, nw
-}
-
-// autoModeOff is the default configuration with the auto mode off. The auto mode is on by default (요구 A-1);
-// these tests check what happens when it is off, which is what the default was when they were written.
-func autoModeOff() config.Config {
-	c := config.Default()
-	c.AutoMode = false
-	return c
 }

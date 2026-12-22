@@ -317,13 +317,13 @@ func TestLedger_승인한_변경을_보여_준다(t *testing.T) {
 
 func TestConfig_2차_키를_설정한다(t *testing.T) {
 	home(t)
-	for _, kv := range [][2]string{{"recallChars", "1500"}, {"ledgerWindowDays", "14"}, {"autoTidy", "false"}} {
+	for _, kv := range [][2]string{{"recallChars", "1500"}, {"autoTidy", "false"}} {
 		if _, errOut, code := run(t, "", "config", "set", kv[0], kv[1]); code != 0 {
 			t.Fatalf("%s: %s", kv[0], errOut)
 		}
 	}
 	cfg, err := loadConfig()
-	if err != nil || cfg.AutoTidy || cfg.RecallChars != 1500 || cfg.LedgerWindowDays != 14 {
+	if err != nil || cfg.AutoTidy || cfg.RecallChars != 1500 {
 		t.Fatalf("cfg = %+v %v", cfg, err)
 	}
 	if _, _, code := run(t, "", "config", "set", "recallChars", "50"); code != 1 {
@@ -509,28 +509,5 @@ func TestConfig_saveNearMin을_설정한다(t *testing.T) {
 	}
 	if saveNearMinOf() != 0.3 {
 		t.Fatalf("saveNearMinOf = %v", saveNearMinOf())
-	}
-}
-
-func TestConfig_saveSimilarMin을_설정한다(t *testing.T) {
-	home(t)
-	if _, errOut, code := run(t, "", "config", "set", "saveSimilarMin", "0.7"); code != 0 {
-		t.Fatalf("set: %s", errOut)
-	}
-	cfg, err := loadConfig()
-	if err != nil || cfg.SaveSimilarMin != 0.7 {
-		t.Fatalf("cfg = %v %v", cfg.SaveSimilarMin, err)
-	}
-	out, _, _ := run(t, "", "config")
-	if !strings.Contains(out, `"saveSimilarMin": 0.7`) {
-		t.Fatalf("config show: %s", out)
-	}
-	for _, bad := range []string{"0", "1.5", "-1", "abc"} {
-		if _, _, code := run(t, "", "config", "set", "saveSimilarMin", bad); code != 1 {
-			t.Fatalf("%q accepted: %d", bad, code)
-		}
-	}
-	if cfg, _ := loadConfig(); cfg.SaveSimilarMin != 0.7 {
-		t.Fatalf("bad value changed the file: %v", cfg.SaveSimilarMin)
 	}
 }

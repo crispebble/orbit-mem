@@ -9,7 +9,7 @@ import (
 // SaveSessionBundle keeps the first session-start context made for a session.
 // Later calls for the same session keep the first one, so the context stays
 // the same for the whole session and the host's prompt cache holds. Only
-// ReplaceSessionBundle changes it, when a memory in it stopped being current.
+// ReplaceSessionBundleAt changes it, when a memory in it stopped being current.
 func (s *Store) SaveSessionBundle(host, session, text string, ids []string) error {
 	return s.SaveSessionBundleAt(host, session, text, ids, -1)
 }
@@ -62,7 +62,7 @@ func (s *Store) PruneSessionState(days int) error {
 	return err
 }
 
-// ReplaceSessionBundle puts text and ids in the place of a session's bundle that holds a memory no longer
+// ReplaceSessionBundleAt puts text and ids in the place of a session's bundle that holds a memory no longer
 // shown as a current value (명세 F-1); dropped are the ids the new bundle took out. It keeps the bundle's start
 // time: the session's correction and new memory lines are measured from it.
 //
@@ -71,16 +71,10 @@ func (s *Store) PruneSessionState(days int) error {
 // bundle a compaction or /clear made anew since is left alone in the same way. A session with no bundle gets
 // none. With no dropped id it writes nothing: such a bundle cannot be told apart from any other, so it could
 // overwrite one it was not made from. When it replaces, the same transaction marks dropped MarkBundle, so the
-// session news can still tell the session once why they left. The return is nil whether or not it replaced;
-// only a failed write is an error.
-func (s *Store) ReplaceSessionBundle(host, session, text string, ids, dropped []string) error {
-	_, err := s.ReplaceSessionBundleAt(host, session, text, ids, dropped, -1)
-	return err
-}
-
-// ReplaceSessionBundleAt is ReplaceSessionBundle that says whether it replaced, and when it did keeps row (the
-// ledger row the new bundle was made at; negative keeps none) as the session's mark in the same transaction. A call
-// that did not replace leaves the mark alone: the bundle kept is another hook's, made at its own row.
+// session news can still tell the session once why they left, and keeps row (the ledger row the new bundle was
+// made at; negative keeps none) as the session's mark. A call that did not replace leaves the mark alone: the
+// bundle kept is another hook's, made at its own row. It says whether it replaced; only a failed write is an
+// error.
 func (s *Store) ReplaceSessionBundleAt(host, session, text string, ids, dropped []string, row int64) (bool, error) {
 	if session == "" || len(dropped) == 0 {
 		return false, nil

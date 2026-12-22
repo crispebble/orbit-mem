@@ -51,11 +51,6 @@ type Options struct {
 	// LoadProducts, when set, reads the product map on every call instead of Products: a long-lived server
 	// follows a config.json changed after it started, like the hooks do.
 	LoadProducts func() (place.Map, error)
-	// SaveSimilarMin is the old threshold at which memory_save stopped on a similar memory (config saveSimilarMin).
-	// A save no longer stops (명세 · orbit-mem 2판 6절): the close memories only show in near, by SaveNearMin, so the value is read
-	// and kept for the setting but decides nothing. LoadSaveSimilarMin reads it on every call like LoadProducts.
-	SaveSimilarMin     float64
-	LoadSaveSimilarMin func() float64
 	// SaveNearMin is the floor (0~1, the same score) of the close memories memory_save shows beside a save it
 	// does not stop (config saveNearMin, 1-6 b6dn). 0 or less is memory.DefaultNearMin. LoadSaveNearMin, when
 	// set, reads it on every save instead.
@@ -103,13 +98,10 @@ func quoteTexts(excerpt string, more []string) []string {
 	return out
 }
 
-// checkMins are the scores of memory_save's judgment now: the threshold of its similar memories and the floor
-// of its close ones.
+// checkMins is the floor of the close memories memory_save shows now. A save stops on no similar memory
+// (명세 · orbit-mem 2판 6절), so the threshold of the similar ones is set where it is used.
 func (o Options) checkMins() memory.CheckMins {
-	m := memory.CheckMins{Similar: o.SaveSimilarMin, Near: o.SaveNearMin}
-	if o.LoadSaveSimilarMin != nil {
-		m.Similar = o.LoadSaveSimilarMin()
-	}
+	m := memory.CheckMins{Near: o.SaveNearMin}
 	if o.LoadSaveNearMin != nil {
 		m.Near = o.LoadSaveNearMin()
 	}
@@ -268,32 +260,9 @@ type FindIn struct {
 	Detail string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
 }
 
-// Summary is a short view of a memory in a list.
-type Summary struct {
-	ID        string   `json:"id"`
-	Kind      string   `json:"kind"`
-	State     string   `json:"state"`
-	Scope     string   `json:"scope"`
-	AppliesTo string   `json:"appliesTo"`
-	Pinned    bool     `json:"pinned,omitempty"`
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary,omitempty"`
-	Tags      []string `json:"tags,omitempty"`
-	Version   int      `json:"version"`
-	UpdatedAt int64    `json:"updatedAt"`
-}
-
 // FindOut is memory_find's result: index lines (view.go).
 type FindOut struct {
 	Items []FindItem `json:"items"`
-}
-
-func summarize(m memory.Memory) Summary {
-	r := []rune(m.Body)
-	if len(r) > 200 {
-		r = append(r[:200], '…')
-	}
-	return Summary{ID: m.ID, Kind: m.Kind, State: m.State, Scope: m.Scope, AppliesTo: m.AppliesTo, Pinned: m.Pinned, Title: m.Title, Summary: string(r), Tags: m.Tags, Version: m.Version, UpdatedAt: m.UpdatedAt}
 }
 
 func toolError(err error) (*mcp.CallToolResult, error) {
@@ -1159,12 +1128,4 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 		return r, memory.RevertResult{}, nil
 	}
 	return nil, res, nil
-}
-
-// folderOf is the session folder a person reads in a message: the folder, else the scope key.
-func folderOf(p place.Place) string {
-	if p.Dir != "" {
-		return p.Dir
-	}
-	return p.Label()
 }

@@ -27,7 +27,7 @@
   "cli.bench.recall_bad": "알 수 없는 회상 경로 %q (current, legacy)",
   "cli.bench.db_both": "사례 파일에 memories가 있으니 --db를 주지 마세요",
   "cli.bench.db_needed": "사례 파일에 memories가 없으니 --db가 필요합니다",
-  "cli.bench.similar": "Similar(중복 묶음): 지금 = %s(저장이 보는 판정 memory.SaveCheck, saveSimilarMin 문턱의 막음 후보와 saveNearMin 하한의 가까운 기억), 옛 = find-proxy(초안으로 얼린 memory_find)",
+  "cli.bench.similar": "Similar(중복 묶음): 지금 = %s(memory.SaveCheck: 평가 전용 문턱 saveSimilarMin의 막음 후보(제품은 저장을 막지 않는다)와 saveNearMin 하한의 가까운 기억), 옛 = find-proxy(초안으로 얼린 memory_find)",
   "cli.bench.report_written": "보고를 썼습니다: %s",
   "cli.bench.out_in_repo": "--out이 git 작업 트리 안입니다(%s): 저장소 밖 폴더를 고르세요",
   "cli.bench.no_sessions": "projects 폴더에서 요청이 있는 세션을 찾지 못했습니다",

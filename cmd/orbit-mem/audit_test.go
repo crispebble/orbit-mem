@@ -36,6 +36,11 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &a) != nil || len(a.Changes) != 1 || len(a.Corrections) != 1 {
 		t.Fatalf("audit json (%d): %s", code, out)
 	}
+	// 정책은 실제로 쓰는 값만 싣는다.
+	var raw struct{ Policy map[string]any }
+	if json.Unmarshal([]byte(out), &raw) != nil || len(raw.Policy) != 1 || raw.Policy["correctionRepeatSessions"] == nil {
+		t.Fatalf("policy: %v", raw.Policy)
+	}
 	out, _, code = run(t, "", "audit", "--days", "3650")
 	if code != 0 || !strings.Contains(out, a.Changes[0].LedgerID) || !strings.Contains(out, "orbit-code:reviewer") {
 		t.Fatalf("audit text: %s", out)
@@ -84,7 +89,7 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 
 func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 	home(t)
-	if _, errOut, code := run(t, "", "config", "set", "confirmFollowedVerified", "4"); code != 0 {
+	if _, errOut, code := run(t, "", "config", "set", "correctionRepeatSessions", "4"); code != 0 {
 		t.Fatalf("set: %s", errOut)
 	}
 	if _, _, code := run(t, "", "config", "set", "correctionRepeatSessions", "0"); code == 0 {
@@ -95,7 +100,7 @@ func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if s.Policy.FollowedVerified != 4 || s.Policy.SeenDays != 2 || s.Policy.CorrectionSessions != 3 {
+	if s.Policy.CorrectionSessions != 4 {
 		t.Fatalf("policy = %+v", s.Policy)
 	}
 }

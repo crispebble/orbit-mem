@@ -145,13 +145,6 @@ func signal(t *testing.T, s *Store, kind, session, id, verdict string, at time.T
 	}
 }
 
-func injectAt(t *testing.T, s *Store, session string, at time.Time, ids ...string) {
-	t.Helper()
-	if err := s.RecordEvent(Event{Kind: EventInjectSessionStart, At: at.UnixMilli(), Day: Day(at), Session: session}, map[string]any{"memoryIds": ids}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func approveEdit(t *testing.T, s *Store, id, title string) string {
 	t.Helper()
 	p, err := s.Propose(ProposalInput{Kind: ProposalEdit, Title: "고치기 " + title, MemoryIDs: []string{id}, Payload: Payload{Title: title}})
@@ -258,31 +251,6 @@ func TestUsage_기간_안의_사용_판정을_기억마다_센다(t *testing.T) 
 	}
 	if u["m-a"] != (Usage{Followed: 1, Irrelevant: 2}) || u["m-b"] != (Usage{Violated: 1}) || u["m-c"] != (Usage{}) {
 		t.Fatalf("usage = %+v", u)
-	}
-}
-
-func TestLastUse_주입_읽기_찾기_사용판정을_마지막_사용으로_본다(t *testing.T) {
-	s, clk := newTestStore(t)
-	old := clk.t.AddDate(0, 0, -40)
-	injectAt(t, s, "s0", old, "m-old")
-	injectAt(t, s, "s1", clk.t.AddDate(0, 0, -2), "m-inj")
-	s.RecordEvent(Event{Kind: EventToolPrefix + "memory_get"}, map[string]any{"ok": true, "ids": []string{"m-get"}})
-	s.RecordEvent(Event{Kind: EventToolPrefix + "memory_find"}, map[string]any{"ok": true, "ids": []string{"m-find"}})
-	signal(t, s, EventMemoryUsed, "s2", "m-used", "followed", clk.t.AddDate(0, 0, -1))
-	last, earliest, err := s.LastUse()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if earliest != old.UnixMilli() {
-		t.Fatalf("earliest = %d", earliest)
-	}
-	for _, id := range []string{"m-old", "m-inj", "m-get", "m-find", "m-used"} {
-		if last[id] == 0 {
-			t.Fatalf("%s missing: %v", id, last)
-		}
-	}
-	if last["m-old"] != old.UnixMilli() {
-		t.Fatalf("old = %d", last["m-old"])
 	}
 }
 

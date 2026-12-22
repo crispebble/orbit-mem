@@ -10,8 +10,8 @@ import (
 )
 
 // 검증 출처의 재확인(명세 C-1·E-4): memory_save는 검증 출처의 근거가 절대경로 파일이면 서버가 그 파일을 직접 읽어 발췌가
-// 있는지 본다. 있으면 재확인한 근거라 어긋남이 없을 때 바로 확정된다. 같은 범위·주제의 사용자 말 사실은 자동 모드가 꺼져 있으면
-// 재확인한 근거로도 대체하지 않고 어긋남으로 남기며, 자동 모드를 켜면 대체한다. 읽은 파일의 다른 내용은 어디에도 남지 않는다.
+// 있는지 본다. 있으면 출처에 재확인을 남긴다. 재확인 여부는 저장과 대체를 바꾸지 않는다: 같은 범위·주제의 옛 사실은
+// 어느 쪽이든 대체된다. 읽은 파일의 다른 내용은 어디에도 남지 않는다.
 
 const replaceApplies = "repo:github.com/me/app"
 
@@ -57,8 +57,7 @@ func verifiedArgs(title, topic, ref, excerpt string) map[string]any {
 }
 
 // 재확인은 그 저장의 작업 트리 안 파일만 본다: 폴더 밖 절대경로, 폴더 안에서 밖을 가리키는 링크(파일·중간 디렉터리), ..로 나가는
-// 경로, 점 폴더·점 파일 아래, 작업 트리를 모를 때는 모두 재확인이 아니다. 재확인 여부는 출처 줄의 rechecked로 본다(자동 모드를
-// 켜서 비교한다: 끄면 재확인 여부와 관계없이 어긋남이라 응답이 같다). 응답이 왜 재확인이 안 됐는지
+// 경로, 점 폴더·점 파일 아래, 작업 트리를 모를 때는 모두 재확인이 아니다. 재확인 여부는 출처 줄의 rechecked로 본다. 응답이 왜 재확인이 안 됐는지
 // 가르지 않는 것은 recheck_root_test.go가 본다.
 func TestSave_작업_폴더_밖이나_점_폴더의_파일은_재확인하지_않는다(t *testing.T) {
 	base := realDir(t, t.TempDir())
@@ -91,11 +90,10 @@ func TestSave_작업_폴더_밖이나_점_폴더의_파일은_재확인하지_�
 		{"작업 폴더 안 보통 파일", root, filepath.Join(root, "Makefile")},
 	} {
 		s, save := replaceServer(t, Options{Dir: c.dir, Top: c.dir})
-		s.Policy.AutoMode = true
 		old := userFactAt(t, s, "배포는 make deploy", "배포 명령")
 		out := save(verifiedArgs("배포는 release.sh", "배포 명령", c.path, line))
 		ok := c.name == "작업 폴더 안 보통 파일"
-		// 자동 모드를 켜면 근거가 적힌 사실은 재확인이 아니어도 대체한다.
+		// 근거가 적힌 사실은 재확인이 아니어도 대체한다.
 		if !slices.Contains(out.Superseded, old.ID) || recheckedOf(t, s, out.Memory.ID) != ok {
 			t.Errorf("%s: superseded %v state %s", c.name, out.Superseded, out.Memory.State)
 		}
