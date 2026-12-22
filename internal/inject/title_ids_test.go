@@ -75,3 +75,13 @@ func TestRecallTitleIDs_요약이_붙은_줄만_본문을_준_것이다(t *testi
 		t.Errorf("분야 줄: sure %d title %v of %v\n%s", inj.SureLines, inj.RecallTitleIDs, inj.MemoryIDs, inj.Text)
 	}
 }
+
+// 위임 회상도 요약을 붙이지 못한 기억은 제목만 준 것이다.
+func TestTitleIDs_위임_회상의_요약_없는_줄(t *testing.T) {
+	s := store(t)
+	save(t, s, memory.KindLesson, "결제 모듈 동시성 시험은 경합을 실제로 일으킨다", "", memory.ScopeGlobal, true)
+	inj := SubagentStart(s, config.Default(), memory.ScopeGlobal, subTask)
+	if len(inj.MemoryIDs) != 1 || !slices.Equal(inj.TitleIDs, inj.MemoryIDs) {
+		t.Errorf("title %v ids %v\n%s", inj.TitleIDs, inj.MemoryIDs, inj.Text)
+	}
+}

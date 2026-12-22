@@ -42,7 +42,7 @@ func cmdTidy(a *app, args []string) error {
 	if a.wantJSON(*asJSON) {
 		return a.json(r)
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved))
+	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Closed, r.Reviewed, r.Moved))
 	if r.DeadLinks > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.tidy.deadlinks", r.DeadLinks))
 	}

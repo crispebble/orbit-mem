@@ -94,7 +94,8 @@ type Injection struct {
 	ChangesShown int
 	NudgeShown   bool
 	// TitleIDs are the ids among MemoryIDs given by their title alone, not their words: the tool recall's pointer
-	// line, the request's 정정·새 기억 lines and a subagent's role lines. The metrics read it.
+	// line, the request's 정정·새 기억 lines, a subagent's role lines and its task recall without a summary. The metrics
+	// read it.
 	TitleIDs []string
 	// SureLines and CandidateLines are how many lines of the work recall came from each tier, and CandidateIDs the
 	// memories of the candidate lines (title and id only), the last ids of MemoryIDs. A metric reads them: how many

@@ -531,7 +531,9 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 		}
 		return l
 	}
-	given := map[string]map[string]bool{} // 훅의 세션 키 → 본문까지 들어간 기억(압축·clear로 비운다): 재주입 판정
+	// 훅의 세션 키 → 본문까지 들어간 기억(압축·clear로 비운다): 재주입 판정. 값은 세션 시작 뒤에도 준 적이 있는가다: 세션 시작의
+	// 핵심 규칙을 도구 직전에 한 번 더 주는 것은 정해진 동작이라 재주입이 아니다.
+	given := map[string]map[string]bool{}
 	// give notes what an injection put in: ids all it named, body those given with their words. count says whether
 	// a body given again is a re-injection (t nil: outside the period asked).
 	give := func(e memory.Event, ids, body []string, t *Tally, count bool) {
@@ -547,10 +549,11 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			given[e.Session] = map[string]bool{}
 		}
 		for _, id := range body {
-			if given[e.Session][id] && t != nil && count {
+			later, was := given[e.Session][id]
+			if was && (later || e.Kind != memory.EventInjectTool) && t != nil && count {
 				t.Injection.Reinjections++
 			}
-			given[e.Session][id] = true
+			given[e.Session][id] = later || e.Kind != memory.EventInjectSessionStart
 		}
 	}
 	changedShown := map[string]int64{} // 보인 변경 → 처음 보인 시각

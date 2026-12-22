@@ -163,6 +163,8 @@ func taskRecall(s *memory.Store, cfg config.Config, pl place.Place, task string,
 			b.WriteString(line)
 			left -= runes(line)
 			inj.mark(memory.MarkBody, e.m.ID)
+		} else {
+			inj.TitleIDs = append(inj.TitleIDs, e.m.ID)
 		}
 		inj.MemoryIDs = append(inj.MemoryIDs, e.m.ID)
 		inj.mark(memory.MarkShown, e.m.ID)

@@ -376,7 +376,7 @@
   "cli.core.why_quote": "user's words",
   "cli.core.pin_ok": "pinned: %s",
   "usage.tidy": "orbit-mem tidy [--json]   # run the daily model-free tidy now (the session-start hook runs it once a day)",
-  "cli.tidy.done": "Tidied: judged %d, reverted %d harmful automatic changes, closed %d proposals, removed %d expired memories, moved %d to products",
+  "cli.tidy.done": "Tidied: closed %d proposals, removed %d expired memories, moved %d to products",
   "cli.tidy.deadlinks": "Links from a live memory to a superseded or removed one: %d",
   "cli.tidy.error": "error: %s",
   "cli.doctor.recall": "Recall %s · work recall %d chars · daily tidy %s (last %s)",

@@ -113,6 +113,22 @@ func TestTracking_제목만_준_회상_줄은_회상_수에_들고_재주입_판
 	}
 }
 
+// 세션 시작에 본문이 든 핵심 규칙을 도구 직전이 다시 주는 것은 정해진 동작이다(도구를 부를 때 떠올리게 한다): 재주입이 아니다.
+// 그 뒤에 또 주면 재주입이다.
+func TestTracking_세션_시작의_핵심을_도구_직전이_다시_주는_것은_재주입이_아니다(t *testing.T) {
+	s := tracked(t)
+	clock(s, "2026-03-01", 9, 0)
+	host(t, s, memory.EventInjectSessionStart, "claude", "A", map[string]any{"memoryIds": []string{"m-core"}})
+	host(t, s, memory.EventInjectTool, "claude", "A", map[string]any{"memoryIds": []string{"m-core"}})
+	if n := total(t, s, "2026-03-01", "2026-03-01").Injection.Reinjections; n != 0 {
+		t.Errorf("reinjections %d, want 0", n)
+	}
+	host(t, s, memory.EventInjectTool, "claude", "A", map[string]any{"memoryIds": []string{"m-core"}})
+	if n := total(t, s, "2026-03-01", "2026-03-01").Injection.Reinjections; n != 1 {
+		t.Errorf("reinjections %d, want 1", n)
+	}
+}
+
 func TestTracking_새_기억과_정정_줄은_회상_수에_넣지_않고_후보는_센다(t *testing.T) {
 	s := tracked(t)
 	clock(s, "2026-03-01", 9, 0)

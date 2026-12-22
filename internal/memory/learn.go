@@ -392,6 +392,9 @@ func (r learnRun) info() LearnRunInfo {
 func learnCounts(raw string) map[string]int {
 	out := map[string]int{}
 	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil { // 「null」은 맵을 nil로 만든다: 부르는 쪽이 더해 쓴다
+		out = map[string]int{}
+	}
 	return out
 }
 

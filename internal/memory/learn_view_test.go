@@ -333,3 +333,14 @@ func TestLearnView_기한이_없던_옛_줄은_끝내지_않은_정리로_세지
 		t.Fatalf("%+v %v", d, err)
 	}
 }
+
+// 수가 없는 정리(null이나 빈 값)도 읽을 수 있고, 부르는 쪽이 더해 쓸 수 있다.
+func TestLearnCounts_빈_값도_더해_쓸_수_있다(t *testing.T) {
+	for _, raw := range []string{"null", "", "{}", "[]"} {
+		c := learnCounts(raw)
+		c[LearnRemove]++
+		if c[LearnRemove] != 1 {
+			t.Errorf("%q: %v", raw, c)
+		}
+	}
+}
