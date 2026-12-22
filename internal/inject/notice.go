@@ -128,7 +128,7 @@ func reportLine(r memory.Schema8Report, shown int) string {
 	}
 	line := fmt.Sprintf("- 2판 이전: 기억 %d개를 새 상태로 옮겼다.", moved)
 	if n := len(r.Adjusted); n > 0 {
-		line += fmt.Sprintf(" 겹친 현재값 %d건은 가장 최근 쪽만 남겼다(%d건 중 아래에 %d건, 나머지는 orbit-mem history로 본다).", n, n, min(shown, n))
+		line += fmt.Sprintf(" 겹친 현재값 %d건은 가장 최근 쪽만 남겼다(%d건 중 아래에 %d건, 나머지는 orbit-mem ledger로 본다).", n, n, min(shown, n))
 	}
 	return line + " 열린 세션은 다시 시작한다. 옛 판으로 돌아가려면 세션을 모두 닫고 backups의 before-schema 사본을 memory.db 자리에 복사한 뒤 옛 판을 설치한다(backup restore로는 돌아가지 않는다)."
 }
