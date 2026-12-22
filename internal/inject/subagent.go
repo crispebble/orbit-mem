@@ -37,7 +37,8 @@ const (
 
 // SubagentStart is what a subagent gets when it starts: the recall for its task (none without a task or
 // a match) and then the title lines of the user core. The ids are in the order of the text; all of them
-// are marked shown for the subagent's own session key.
+// are marked shown for the subagent's own session key, and the task recall's memories that got a summary
+// memory.MarkBody too.
 func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injection {
 	var inj Injection
 	var b strings.Builder
@@ -161,6 +162,7 @@ func taskRecall(s *memory.Store, cfg config.Config, pl place.Place, task string,
 			line := "  " + clipTitle(e.summary, room) + "\n"
 			b.WriteString(line)
 			left -= runes(line)
+			inj.mark(memory.MarkBody, e.m.ID)
 		}
 		inj.MemoryIDs = append(inj.MemoryIDs, e.m.ID)
 		inj.mark(memory.MarkShown, e.m.ID)

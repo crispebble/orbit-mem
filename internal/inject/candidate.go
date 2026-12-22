@@ -391,7 +391,8 @@ func planRecall(s *memory.Store, cfg config.Config, pl place.Place, prompt strin
 	return p
 }
 
-// put writes the recall's text and records in inj what it brought: what a sure line brought is marked shown; a
+// put writes the recall's text and records in inj what it brought: what a sure line brought is marked shown, and the
+// memory whose summary it gave memory.MarkBody too (the tool recall brings the body of the others); a
 // candidate is marked memory.MarkCandidate, so it is not offered as a candidate again, a sure line of a later
 // request and the tool recall can still bring its body.
 func (p recallPlan) put(inj *Injection) string {
@@ -406,6 +407,8 @@ func (p recallPlan) put(inj *Injection) string {
 		inj.mark(memory.MarkShown, it.m.ID)
 		if p.sure.summary == "" || i != p.sure.first {
 			inj.RecallTitleIDs = append(inj.RecallTitleIDs, it.m.ID)
+		} else {
+			inj.mark(memory.MarkBody, it.m.ID)
 		}
 	}
 	for _, id := range p.listed {
