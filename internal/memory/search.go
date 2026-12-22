@@ -68,7 +68,7 @@ func termScore(term, haystack string) float64 {
 func haystack(d Doc) (title, all string) {
 	title = Normalize(d.Title)
 	parts := []string{title, Normalize(d.Body)}
-	for _, t := range d.Tags {
+	for _, t := range wordTags(d.Tags) { // 「AI 추론」 표시는 낱말이 아니다(wordTags)
 		parts = append(parts, Normalize(t))
 	}
 	return title, strings.Join(parts, "\n")

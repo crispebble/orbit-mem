@@ -12,7 +12,7 @@ import (
 // confirmed), not a journal, not volatile, past their review date, and not an older value of a topic. sees narrows
 // them to the memories a place sees (place.Place.Sees); nil keeps all. Oldest review date first, then id.
 func (s *Store) ReviewDueMemories(sees func(scope, project string) bool) ([]Memory, error) {
-	live, err := s.List(StateCandidate, StateConfirmed)
+	live, err := s.List(StateCurrent)
 	if err != nil {
 		return nil, err
 	}

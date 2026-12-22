@@ -8,10 +8,10 @@ func TestTidy_살아있는_기억이_폐기된_기억을_가리키는_연결_수
 	s, _ := newTestStore(t)
 	live1, live2 := candidate(t, s, "산 기억 하나"), candidate(t, s, "산 기억 둘")
 	stale, hidden := candidate(t, s, "낡은 기억"), candidate(t, s, "숨긴 기억")
-	if _, err := s.SetState(stale.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(stale.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(hidden.ID, StateHidden, "거절"); err != nil {
+	if _, err := s.SetState(hidden.ID, StateRemoved, "거절"); err != nil {
 		t.Fatal(err)
 	}
 	link := func(x, y string) string {
@@ -32,7 +32,7 @@ func TestTidy_살아있는_기억이_폐기된_기억을_가리키는_연결_수
 	if n, err := s.DeadLinkCount(); err != nil || n != 4 {
 		t.Fatalf("DeadLinkCount = %d, %v", n, err)
 	}
-	if r := s.Tidy(TidyOptions{LedgerWindowDays: 7}); r.DeadLinks != 4 {
+	if r := s.Tidy(TidyOptions{}); r.DeadLinks != 4 {
 		t.Fatalf("DeadLinks = %d (%+v)", r.DeadLinks, r)
 	}
 	// 뗀 연결은 세지 않는다.
@@ -48,11 +48,11 @@ func TestTidy_살아있는_기억이_폐기된_기억을_가리키는_연결_수
 func TestStatesOf_id_묶음의_상태를_한_번에_읽는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	a, b := candidate(t, s, "가"), candidate(t, s, "나")
-	if _, err := s.SetState(b.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(b.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.StatesOf([]string{a.ID, b.ID, "m-gone"})
-	if err != nil || len(got) != 2 || got[a.ID] != StateCandidate || got[b.ID] != StateStale {
+	if err != nil || len(got) != 2 || got[a.ID] != StateCurrent || got[b.ID] != StateSuperseded {
 		t.Fatalf("got = %v, %v", got, err)
 	}
 	if got, err := s.StatesOf(nil); err != nil || len(got) != 0 {

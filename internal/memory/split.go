@@ -105,11 +105,11 @@ func (s *Store) planSplit(it PlanItem, m place.Map, run *planRun, dry bool) (Pla
 		return r, err
 	}
 	r.From = place.AppliesTo(mem.Scope)
-	if mem.State == StateStale && strings.HasPrefix(mem.StaleReason, SplitReason) {
+	if mem.State == StateSuperseded && strings.HasPrefix(mem.StaleReason, SplitReason) {
 		r.Skip = "already there"
 		return r, nil
 	}
-	if mem.State != StateCandidate && mem.State != StateConfirmed {
+	if mem.State != StateCurrent {
 		r.Skip = "not live: " + mem.State
 		return r, nil
 	}
@@ -221,6 +221,18 @@ func checkParts(mem Memory, parts []PlanPart) string {
 		}
 		seen[t] = true
 	}
+	// 조각의 제목·주제는 늘 새 글이라 기억과 같은 입구 검사를 거친다(명세 10절). 본문은 원래 본문을 자른 것이면 이미 저장된
+	// 글이라 다시 보지 않고(isCut), AI가 다시 쓴 것이면 본다.
+	cut := isCut(mem.Body, parts)
+	for i, p := range parts {
+		texts := []string{p.Title, p.Topic}
+		if !cut {
+			texts = append(texts, p.Body)
+		}
+		if err := ScreenEntry(texts, nil); err != nil {
+			return fmt.Sprintf("split: part %d is refused by the entry check: %v", i+1, err)
+		}
+	}
 	return ""
 }
 
@@ -240,7 +252,7 @@ func (s *Store) splitTx(mem Memory, parts []PlanPart, scope, project string, pi 
 	if err != nil {
 		return nil, "", err
 	}
-	if s0.Version != mem.Version || (s0.State != StateCandidate && s0.State != StateConfirmed) {
+	if s0.Version != mem.Version || (s0.State != StateCurrent) {
 		return nil, "", fmt.Errorf("%w: checked v%d, now v%d %s", errSplitChanged, mem.Version, s0.Version, s0.State)
 	}
 	mem = s0
@@ -261,6 +273,16 @@ func (s *Store) splitTx(mem Memory, parts []PlanPart, scope, project string, pi 
 		srcs = append(srcs, x)
 	}
 	rows.Close()
+	// 나눈 조각은 서로 다른 주제여야 한다: 같은 자리에 둘이 들면 주제 자리 맞추기(seat.go)가 한 조각을 대체해 버린다.
+	seen := map[string]bool{}
+	for _, p := range parts {
+		if k := TopicKey(p.Topic); k != "" {
+			if seen[k] {
+				return nil, "", fmt.Errorf("%w: two parts share the topic %q", ErrInvalid, k)
+			}
+			seen[k] = true
+		}
+	}
 	var ids []string
 	for _, p := range parts {
 		n := mem
@@ -288,25 +310,31 @@ func (s *Store) splitTx(mem Memory, parts []PlanPart, scope, project string, pi 
 		}
 		ids = append(ids, n.ID)
 	}
-	mem.State, mem.SupersededBy = StateStale, ids[0]
+	mem.State, mem.SupersededBy = StateSuperseded, ids[0]
 	mem.StaleReason = SplitReason + ": " + strings.Join(ids, ", ")
 	mem.Version++
 	mem.UpdatedAt = now
 	if err := writeTx(tx, mem, ProposalSplit, mem.StaleReason, now); err != nil {
 		return nil, "", err
 	}
+	// 원래 기억이 자리를 비운 뒤에 조각이 자리를 잡는다(같은 자리의 다른 옛 현재값은 조각이 대체한다).
+	for _, id := range ids {
+		if _, err := settleSeatTx(tx, id, now); err != nil {
+			return nil, "", err
+		}
+	}
 	p, err := s.insertProposalTx(tx, pi, StatusAuto)
 	if err != nil {
 		return nil, "", err
 	}
-	lid, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{s0}, Created: ids}, DecideResult{})
+	lid, err := s.recordLedgerTx(tx, p, LedgerBefore{Memories: []Memory{s0}, Created: ids}, DecideResult{}, Who{Actor: ActorAI})
 	if err != nil {
 		return nil, "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, "", err
 	}
-	s.closeFlagsOf(mem.ID, StateStale) // 나눈 원래 기억에 열린 감사 표시를 남기지 않는다(재검토 N4)
+	s.closeFlagsOf(mem.ID, StateSuperseded) // 나눈 원래 기억에 열린 감사 표시를 남기지 않는다(재검토 N4)
 	return ids, lid, nil
 }
 

@@ -111,6 +111,9 @@ type FindItem struct {
 	Tags      []string `json:"tags,omitempty"`
 	Pinned    bool     `json:"pinned,omitempty"`
 	Trust     string   `json:"trust,omitempty"` // 믿을 수 없는 기억(untrusted·system)만
+	// Source is "host_memory" for a line of the read bridge (a Claude auto memory file, id h-…, bridge.go), empty for
+	// orbit-mem's own memories.
+	Source string `json:"source,omitempty"`
 	// Note marks a line that is not a current value ("폐기됨"·"만료됨"·"옛 버전"), or a current one due for review
 	// (reviewNote). A current line otherwise has none.
 	Note string `json:"note,omitempty"`
@@ -190,11 +193,11 @@ func findItemWith(m memory.Memory, detail, note, conflict string) FindItem {
 	return it
 }
 
-// whyNote is the short mark of a memory that is not a current value; "" for a current one. A rejected
-// candidate reads as discarded, like a stale one.
+// whyNote is the short mark of a memory that is not a current value; "" for a current one. A removed memory
+// reads as discarded, like a superseded one.
 func whyNote(w memory.Why) string {
 	switch w {
-	case memory.WhyStale, memory.WhyRejected:
+	case memory.WhyStale, memory.WhyRemoved:
 		return "폐기됨"
 	case memory.WhyExpired:
 		return "만료됨"
@@ -242,7 +245,7 @@ func noticeOf(m memory.Memory, w memory.Why, successor string) string {
 	if n == "" {
 		return ""
 	}
-	if r := clip(oneLine(m.StaleReason), getStaleRunes); r != "" && (w == memory.WhyStale || w == memory.WhyRejected) {
+	if r := clip(oneLine(m.StaleReason), getStaleRunes); r != "" && (w == memory.WhyStale || w == memory.WhyRemoved) {
 		n += " (사유: " + r + ")"
 	}
 	if successor != "" {

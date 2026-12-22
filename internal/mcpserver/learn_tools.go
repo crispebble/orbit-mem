@@ -24,7 +24,7 @@ type LearnTicketIn struct {
 }
 
 // LearnReportIn is memory_learn_report's input. Each item has the fields of memory.LearnItem; the cleanup
-// agent's definition tells which kind needs which.
+// agent's definition tells which kind needs which. The items are applied at once, as one change (명세 · orbit-mem 2판 F-3).
 type LearnReportIn struct {
 	Ticket string             `json:"ticket"`
 	Items  []memory.LearnItem `json:"items"`
@@ -37,17 +37,11 @@ type LearnMaterialOut struct {
 	DigestNote string `json:"digestNote,omitempty"`
 }
 
-// digestReader is what Options.Transcript gives besides the catch-up when it can read a session's record
-// for the material (transcript.Reader).
-type digestReader interface {
-	Digest(s *memory.Store, host, session string) (transcript.Digest, error)
-}
-
 // sessionDigest adapts the connection's transcript reader to memory.SessionDigest, or gives nil when it has
 // none (the material then leaves every digest out). The digest is computed on the spot and written nowhere.
 func (h handlers) sessionDigest() memory.SessionDigest {
-	r, ok := h.o.Transcript.(digestReader)
-	if !ok {
+	r := h.o.Transcript
+	if r == nil {
 		return nil
 	}
 	return func(host, session string) (memory.LearnDigest, error) {
@@ -101,8 +95,8 @@ func responseRunes(out LearnMaterialOut) int {
 	return utf8.RuneCount(b)
 }
 
-// learnReport hands the items to the store, which checks the ticket, the limit, the user's words and the
-// ledger. A rejected item is in the result with its reason; only a ticket the store refuses is a tool error.
+// learnReport hands the items to the store, which checks the ticket, the limits, the entry check, the write policy
+// and the quotes against the session digest, applies them as one change and writes the ledger. A rejected item is in the result with its reason; only a ticket the store refuses is a tool error.
 func (h handlers) learnReport(_ context.Context, _ *mcp.CallToolRequest, in LearnReportIn) (*mcp.CallToolResult, memory.LearnReportResult, error) {
 	res, err := h.s.LearnReport(in.Ticket, in.Items, h.learnOptions())
 	if err != nil {
@@ -129,7 +123,7 @@ func addLearnTools(srv *mcp.Server, h handlers) {
 		track(h, "memory_learn_material", h.learnMaterial, func(_ LearnTicketIn, out LearnMaterialOut) map[string]any {
 			return map[string]any{"sessions": len(out.Sessions), "runes": out.Runes, "digestErrors": out.DigestErrors}
 		}))
-	addPlain(srv, &mcp.Tool{Name: "memory_learn_report", Description: "정리 에이전트 전용(잠금 표 필요). 정리 결과 항목(50개 이하)을 보고한다.", Annotations: writeHints(false, false)},
+	addPlain(srv, &mcp.Tool{Name: "memory_learn_report", Description: "정리 에이전트 전용(잠금 표 필요). 정리 결과 항목(50개 이하)을 보고한다. 항목은 승인 없이 바로 적용되고 보고 한 번이 변경 하나로 남는다.", Annotations: writeHints(false, false)},
 		track(h, "memory_learn_report", h.learnReport, func(in LearnReportIn, out memory.LearnReportResult) map[string]any {
 			applied := 0
 			for _, it := range out.Items {

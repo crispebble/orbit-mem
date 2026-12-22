@@ -66,8 +66,8 @@ func TestB1_같은_세션_같은_요청_두_번째는_0자이고_reset_뒤에는
 	}
 }
 
-// 공개 묶음 st-3: 도구 직전에 넣은 기억도 요청이 직접 물으면 요청 회상에 나온다(도구 표시는 빼지 않는다).
-func TestB1_도구_직전에_넣은_기억도_요청이_물으면_나온다(t *testing.T) {
+// AC-33(명세 · orbit-mem 2판): 도구 직전에 넣은 기억은 요청이 직접 물어도 같은 세션에서 요청 회상이 다시 넣지 않는다.
+func TestB1_도구_직전에_넣은_기억은_요청_회상이_같은_세션에_다시_넣지_않는다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
 	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
@@ -81,8 +81,35 @@ func TestB1_도구_직전에_넣은_기억도_요청이_물으면_나온다(t *t
 		t.Fatalf("도구 직전에 없습니다:\n%s", tool.Text)
 	}
 	RecordShown(s, "claude", "A", tool)
-	if got := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "A", Options{}); !strings.Contains(b1Of(got.Text), m.ID) {
-		t.Fatalf("도구 직전에 본 기억이 요청 회상에서 빠졌습니다:\n%s", got.Text)
+	if got := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "A", Options{}); strings.Contains(got.Text, m.ID) {
+		t.Fatalf("도구 직전에 넣은 기억이 요청 회상으로 다시 들어왔습니다:\n%s", got.Text)
+	}
+	// 다른 세션에는 그대로 들어간다.
+	if other := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "B", Options{}); !strings.Contains(b1Of(other.Text), m.ID) {
+		t.Fatalf("다른 세션의 요청 회상에서 빠졌습니다:\n%s", other.Text)
+	}
+}
+
+// AC-33의 반대 방향: 요청 회상이 넣은 기억은 같은 세션의 도구 직전이 다시 넣지 않는다.
+func TestB1_요청_회상이_넣은_기억은_도구_직전이_같은_세션에_다시_넣지_않는다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
+		Tools: []string{"mcp__atlas__write_page"}, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Atlas에"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	SessionBundle(s, cfg, here, "claude", "A")
+	p := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "A", Options{})
+	if !strings.Contains(b1Of(p.Text), m.ID) {
+		t.Fatalf("준비가 어긋났습니다:\n%s", p.Text)
+	}
+	RecordShown(s, "claude", "A", p)
+	if tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__atlas__write_page", ""); strings.Contains(tool.Text, m.ID) {
+		t.Fatalf("요청 회상이 넣은 기억이 도구 직전으로 다시 들어왔습니다:\n%s", tool.Text)
+	}
+	if other := ToolInjection(s, cfg, here, "claude", "B", "mcp__atlas__write_page", ""); !strings.Contains(other.Text, m.ID) {
+		t.Fatalf("다른 세션의 도구 직전에서 빠졌습니다:\n%s", other.Text)
 	}
 }
 
@@ -170,7 +197,7 @@ func TestB3_정정과_새_기억으로_알린_기억은_reset_뒤_다시_허용�
 	}
 }
 
-var recallLinePat = regexp.MustCompile(`^- (.+) — (m-[0-9a-f]+) · (규칙|사실|결정|교훈) (확정|후보)`)
+var recallLinePat = regexp.MustCompile(`^- (.+) — (m-[0-9a-f]+) · (규칙|사실|결정|교훈) (사용자 말|AI 추론)`)
 
 // 4절 표 B1: 머리말 포함 500자 이하, 기억 줄 3개까지, 가장 확실한 1개만 요약 한 줄(160자 이하), 제목은 80자까지.
 // recallChars가 더 작으면 그것을 따른다.
@@ -297,6 +324,7 @@ func TestB1_문턱_두_값의_경계(t *testing.T) {
 	} {
 		cfg := config.Default()
 		cfg.RecallMinScore, cfg.RecallMinCoverage = c.score, c.cover
+		cfg.RecallMaxLines = 3 // 확실한 단의 문만 본다: 후보 단은 이 문턱 밑의 기억도 제목으로 보인다
 		got := strings.Contains(PromptInjection(s, cfg, here, prompt).Text, m.ID)
 		if got != c.want {
 			t.Errorf("%s: 나옴 %v, want %v", c.name, got, c.want)
@@ -371,7 +399,10 @@ func TestB1_분야_기억은_분야_한_줄로_든다(t *testing.T) {
 // 기억이 1위로 올라 들어오지 않는다. 이미 말한 기억(told)을 1위로 세는 것과 같은 규칙이다(L-2).
 func TestB1_상대_문턱의_1위는_세션_묶음에_든_기억도_센다(t *testing.T) {
 	s := store(t)
-	strong := save(t, s, memory.KindDecision, "pnpm 설치 캐시 정리 순서", "store prune 다음 설치", here, true)
+	strong := save(t, s, memory.KindDecision, "pnpm 설치 캐시 정리 순서", "store prune 다음 설치", memory.ScopeGlobal, true)
+	if _, err := s.Pin(strong.ID, memory.Who{}); err != nil { // 상시 핵심은 세션 묶음에 든다
+		t.Fatal(err)
+	}
 	weak := save(t, s, memory.KindFact, "캐시는 매주 비운다", "", here, false)
 	prompt := "pnpm 설치 캐시 정리"
 	var ws, ss float64
@@ -391,7 +422,7 @@ func TestB1_상대_문턱의_1위는_세션_묶음에_든_기억도_센다(t *te
 	cfg.RecallMinScore, cfg.RecallMinCoverage, cfg.RecallMinCoverageOneWord, cfg.RecallMinRelative = 0.01, 0.01, 0.01, ws/ss+1e-6
 	bundle := SessionBundle(s, cfg, here, "claude", "S")
 	if !slices.Contains(bundle.MemoryIDs, strong.ID) {
-		t.Fatalf("강한 결정이 묶음(최근 결정 줄)에 없습니다:\n%s", bundle.Text)
+		t.Fatalf("강한 결정이 묶음(상시 핵심)에 없습니다:\n%s", bundle.Text)
 	}
 	got := PromptInjectionFor(s, cfg, here, prompt, "claude", "S", Options{})
 	if slices.Contains(got.MemoryIDs, weak.ID) || slices.Contains(got.MemoryIDs, strong.ID) {

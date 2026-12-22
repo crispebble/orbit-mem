@@ -24,8 +24,9 @@ const (
 	PreTool       Event = "pre-tool"
 	SubagentStart Event = "subagent-start"
 	SessionEnd    Event = "session-end"
-	// Stop is the end of a turn: the session's conversation record is read into the user's utterances (the
-	// trail op), so words sent while the turn ran count before the next request. It prints nothing.
+	// Stop is the end of a turn. orbit-mem no longer installs a Stop hook (there is no utterance check left to
+	// catch up), but a hooks.json written by an older version still runs `hook stop`: it is accepted and does
+	// nothing, so the host's hook never fails.
 	Stop Event = "stop"
 	// AgentGate runs right before the host starts an agent: an adapter whose host lets a hook allow the call
 	// (Allower) prints the allowance when the gate op allows it, and nothing otherwise. It is apart from

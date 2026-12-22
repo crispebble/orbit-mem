@@ -27,7 +27,7 @@ func TestSave_막지_않고_저장하면_가까운_기억_id와_제목을_점수
 	}
 	far := saveMCP(t, cs, nearArgs("커밋 메시지는 한글로 쓴다")).Memory.ID
 	out := saveMCP(t, cs, nearArgs(nearProbe))
-	if !out.Saved || len(out.Similar) != 0 || out.Near == "" {
+	if !out.Saved || out.Near == "" {
 		t.Fatalf("saved with close memories: %+v", out)
 	}
 	if !strings.HasPrefix(out.Near, i18n.TIn(i18n.KO, "memory.save.near", "")) {
@@ -51,15 +51,16 @@ func TestSave_막지_않고_저장하면_가까운_기억_id와_제목을_점수
 	}
 }
 
-func TestSave_막을_때_같은_제목_resolve_add_가까운_것이_없을_때는_near가_없다(t *testing.T) {
+// 아주 비슷한 기억(막던 문턱 이상)도 저장을 막지 않고 near 줄 맨 앞에 선다. resolve add·같은 제목·가까운 것이 없을 때는 near가 없다.
+func TestSave_아주_비슷한_기억은_near_앞에_서고_같은_제목_resolve_add_가까운_것이_없을_때는_near가_없다(t *testing.T) {
 	cs, _ := connect(t)
-	saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
+	base := saveMCP(t, cs, deployArgs(deployBase[0], deployBase[1]))
 	saveMCP(t, cs, nearArgs("배포 공지는 하루 전에 올린다"))
-	blocked := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1]))
-	if blocked.Saved || blocked.Near != "" {
-		t.Fatalf("blocked save: %+v", blocked)
+	strong := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1]))
+	if !strong.Saved || !strings.HasPrefix(strings.SplitN(strong.Near, ": ", 2)[1], base.Memory.ID) {
+		t.Fatalf("strong similar save: %+v", strong)
 	}
-	added := saveMCP(t, cs, with(deployArgs(deployReword[0], deployReword[1]), "resolve", "add"))
+	added := saveMCP(t, cs, deployArgs(deployReword[0], deployReword[1]))
 	if !added.Saved || added.Near != "" {
 		t.Fatalf("resolve add: %+v", added)
 	}

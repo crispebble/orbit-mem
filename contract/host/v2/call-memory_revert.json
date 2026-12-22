@@ -1,0 +1,42 @@
+{
+  "name": "call-memory_revert",
+  "op": "call",
+  "setup": {
+    "db": "memories",
+    "calls": [
+      {
+        "op": "call",
+        "input": {
+          "contract": 2,
+          "host": "test",
+          "session": "s-1",
+          "cwd": "/tmp/orbit-contract",
+          "name": "memory_save",
+          "args": {
+            "kind": "lesson",
+            "title": "계약 시험의 교훈",
+            "source": {
+              "kind": "session",
+              "ref": "test:s-1"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "input": {
+    "contract": 2,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "name": "memory_revert",
+    "args": {
+      "change": "$calls[0].result.changeId"
+    }
+  },
+  "exit": 0,
+  "output": {
+    "name": "memory_revert",
+    "result": "$any"
+  }
+}

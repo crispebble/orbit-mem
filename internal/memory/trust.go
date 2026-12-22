@@ -153,12 +153,17 @@ func insertSourceTx(ex execQuerier, srcID, memoryID string, src Source, at int64
 	return err
 }
 
+// insertSourceRowTx writes one source row. In a transaction that collects a change (beginChange) the source is
+// kept as attached by it, so undoing the change takes it off again (revert.go).
 func insertSourceRowTx(ex execQuerier, srcID, memoryID string, src Source, at int64) error {
 	trust := storedTrust(src)
 	if trust != "" {
 		_, err := ex.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at,trust) VALUES(?,?,?,?,?,?,?,?)`,
 			srcID, memoryID, src.Kind, src.Ref, src.Excerpt, src.Hash, at, trust)
 		if !noTrustColumn(err) {
+			if err == nil {
+				noteSource(ex, srcID, memoryID)
+			}
 			return err
 		}
 		if Untrusted(trust) {
@@ -167,6 +172,9 @@ func insertSourceRowTx(ex execQuerier, srcID, memoryID string, src Source, at in
 	}
 	_, err := ex.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at) VALUES(?,?,?,?,?,?,?)`,
 		srcID, memoryID, src.Kind, src.Ref, src.Excerpt, src.Hash, at)
+	if err == nil {
+		noteSource(ex, srcID, memoryID)
+	}
 	return err
 }
 
@@ -233,13 +241,6 @@ func trustOfAll(q querier, ids []string) (string, error) {
 		out = higherTrust(out, t)
 	}
 	return out, nil
-}
-
-// mayOverride says whether what stands on trust next may replace or write over a memory of trust cur: what
-// is all untrusted or system does not touch a memory of the owner or an agent (D7) unless the user's words
-// (userWords) come with it. Supersede, a save's Replaces and an update's new sources all ask here.
-func mayOverride(next, cur, userWords string) bool {
-	return !Untrusted(next) || Untrusted(cur) || strings.TrimSpace(userWords) != ""
 }
 
 // resolveTrusts gives srcs their trust under limit (as a save's sources) and says the highest of them ("" for

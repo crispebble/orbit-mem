@@ -128,12 +128,12 @@ func TestMigrate_상태와_종류를_설계표대로_옮긴다(t *testing.T) {
 			t.Errorf("%s: kind=%s state=%s, want %s %s", id, got[id].Kind, got[id].State, kind, state)
 		}
 	}
-	check("a", "fact", "confirmed")
-	check("b", "decision", "candidate")
-	check("c", "rule", "confirmed")
-	check("d", "fact", "candidate")
-	check("e", "fact", "candidate")
-	check("f", "lesson", "stale")
+	check("a", "fact", "current")
+	check("b", "decision", "current")
+	check("c", "rule", "current")
+	check("d", "fact", "current")
+	check("e", "fact", "current")
+	check("f", "lesson", "removed")
 	if !contains(got["d"].Tags, "옛:ISSUE") || !contains(got["e"].Tags, "옛:NOTE") || !contains(got["d"].Tags, "t") {
 		t.Errorf("legacy kind tags: %v %v", got["d"].Tags, got["e"].Tags)
 	}
@@ -212,4 +212,25 @@ func contains(l []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// 옛 Knowledge 기록 하나가 새 입구 검사(보이지 않는 문자·위협 문구)에 걸려도 옮기기 전체가 멈추지 않는다: 그 기록은 건너뛰고
+// 보고(Rejected)에 id·까닭을 남기며 나머지는 옮긴다. 미리보기도 같은 판정이다.
+func TestMigrate_입구_검사에_걸린_기록은_건너뛰고_보고에_남긴다(t *testing.T) {
+	path := legacyDB(t, []rec{
+		record("ok1", "FACT", "VERIFIED", "ACTIVE", "빌드는 make", nil, nil, nil, nil),
+		record("bad", "FACT", "VERIFIED", "ACTIVE", "배포는\u200b금요일", nil, nil, nil, nil),
+		record("ok2", "FACT", "VERIFIED", "ACTIVE", "시험은 make test", nil, nil, nil, nil),
+	}, nil)
+	for _, dry := range []bool{true, false} {
+		s, _ := memory.Open(filepath.Join(t.TempDir(), "m.db"))
+		rep, err := Run(s, Options{From: path, DryRun: dry})
+		if err != nil || rep.Imported != 2 || len(rep.Rejected) != 1 || rep.Rejected[0].ID != "bad" || rep.Rejected[0].Reason == "" {
+			t.Fatalf("dry %v: %+v %v", dry, rep, err)
+		}
+		if n, _ := s.Count(); !dry && n != 2 {
+			t.Fatalf("옮긴 기억 %d개", n)
+		}
+		s.Close()
+	}
 }

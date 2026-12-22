@@ -112,13 +112,9 @@ func (t Tools) Update(in UpdateIn) (MemoryOut, error) {
 	return out, asError(res)
 }
 
-// Forget runs memory_forget; the error is the tool error text.
-//
-// Nothing calls it yet. It is not part of the host contract (HostTools): the spec leaves memory_forget out
-// of the host on purpose. NewTools fills an empty actor with user, so wiring this function to another entry
-// point would delete without a word. Check the actor before connecting it anywhere.
-func (t Tools) Forget(in ForgetIn) (ForgetOut, error) {
-	res, out, _ := t.h.forget(context.Background(), nil, in)
+// Revert runs memory_revert: the change or the session named in the input is undone.
+func (t Tools) Revert(in RevertIn) (memory.RevertResult, error) {
+	res, out, _ := t.h.revert(context.Background(), nil, in)
 	return out, asError(res)
 }
 
@@ -129,8 +125,8 @@ func (t Tools) Activity(in ActivityIn) (activity.Result, error) {
 
 // HostTools are the memory tools a host without an MCP client calls through
 // the CLI (`orbit-mem tool <name>`, `orbit-mem host call`): the same input and
-// output as the MCP tools, under orbit-mem's own names only (host 계약 v1, T-25).
-var HostTools = []string{"memory_find", "memory_get", "memory_save", "memory_update", "activity_find"}
+// output as the MCP tools, under orbit-mem's own names only (host 계약 v2). There is no tool that deletes for good.
+var HostTools = []string{"memory_find", "memory_get", "memory_save", "memory_update", "memory_revert", "activity_find"}
 
 // Call runs one host tool on its MCP input and records the call as the
 // "tool.<name>" event of that host and session (설계 「측정」), which the
@@ -187,6 +183,14 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 				out, data = r, map[string]any{"action": in.Action, "memoryId": in.ID}
 			}
 		}
+	case "memory_revert":
+		var in RevertIn
+		if err = decode(input, &in); err == nil {
+			var r memory.RevertResult
+			if r, err = t.Revert(in); err == nil {
+				out, data = r, map[string]any{"changes": len(r.Changes), "reverted": len(r.Reverted), "session": in.Session != ""}
+			}
+		}
 	case "activity_find":
 		var in ActivityIn
 		if err = decode(input, &in); err == nil {
@@ -208,6 +212,7 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 		data = map[string]any{}
 	}
 	data["ok"] = err == nil
+	t.h.s.Collecting() // 설정 파일을 손으로 켠 경우 첫 지표 자료보다 앞서 켠 시각을 남긴다
 	_ = t.h.s.RecordEvent(memory.Event{Kind: memory.EventToolPrefix + name, Host: host, Session: session, Scope: t.h.o.Project}, data)
 	return out, err
 }

@@ -22,6 +22,11 @@ func cmdStats(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if _, err := loadConfig(); err == nil { // 읽지 못하는 설정은 끈 것이 아니다
+		if err := s.CloseOffMetrics(); err != nil {
+			return err
+		}
+	}
 	var from, to string
 	if *week != "" {
 		start, err := time.ParseInLocation("2006-01-02", *week, time.Local)

@@ -105,7 +105,7 @@ func (s *Store) TaskRecallHitsIn(task string, states ...string) ([]RecallHit, er
 		return hits, err
 	}
 	if len(states) == 0 {
-		states = []string{StateCandidate, StateConfirmed}
+		states = []string{StateCurrent}
 	}
 	var n int
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(states)), ",")

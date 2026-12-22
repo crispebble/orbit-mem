@@ -3,7 +3,7 @@
 // orbit-mem and the TypeScript adapter tests read these same files, so the two sides cannot drift.
 //
 // The rules a reader needs to run a pair without Go (its shape, how each setup is made, the
-// placeholders and the exit codes) are in host/v1/README.md. In short, a pair is
+// placeholders and the exit codes) are in host/v2/README.md (host/v1/README.md for the older contract). In short, a pair is
 // {name, op, setup, input, exit, output}:
 //
 //   - setup.db: "none" (no database file; the default), "empty" (what `orbit-mem migrate` makes in an
@@ -30,6 +30,9 @@ import (
 
 //go:embed host/v1/*.json
 var hostV1 embed.FS
+
+//go:embed host/v2/*.json
+var hostV2 embed.FS
 
 // Pair is one pair file.
 type Pair struct {
@@ -58,16 +61,21 @@ type Call struct {
 // Placeholders are the strings that stand for a value in a pair's output (see Match).
 var Placeholders = []string{"$string", "$nonEmptyString", "$number", "$array", "$nonEmptyArray", "$any"}
 
-// HostV1 reads every pair of the host contract v1, ordered by file name.
-func HostV1() ([]Pair, error) {
-	names, err := fs.Glob(hostV1, "host/v1/*.json")
+// HostV1 reads every pair of the host contract v1 (still accepted for one release), ordered by file name.
+func HostV1() ([]Pair, error) { return readPairs(hostV1, "host/v1") }
+
+// HostV2 reads every pair of the host contract v2, ordered by file name.
+func HostV2() ([]Pair, error) { return readPairs(hostV2, "host/v2") }
+
+func readPairs(hostFS embed.FS, dir string) ([]Pair, error) {
+	names, err := fs.Glob(hostFS, dir+"/*.json")
 	if err != nil {
 		return nil, err
 	}
 	sort.Strings(names)
 	var pairs []Pair
 	for _, n := range names {
-		b, err := hostV1.ReadFile(n)
+		b, err := hostFS.ReadFile(n)
 		if err != nil {
 			return nil, err
 		}

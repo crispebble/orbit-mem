@@ -46,7 +46,7 @@ func wantIndexed(t *testing.T, s *Store, id string) {
 	t.Helper()
 	m := mustGet(t, s, id)
 	r := indexOf(t, s, id)
-	keys := indexText(strings.Join(append([]string{m.Topic}, m.Tags...), " "))
+	keys := indexText(strings.Join(append([]string{m.Topic}, wordTags(m.Tags)...), " ")) // 「AI 추론」 표시는 색인하지 않는다
 	if !r.has || r.indexedAt != r.updatedAt || r.indexedAt != strconv.FormatInt(m.UpdatedAt, 10) || r.fts == "" {
 		t.Fatalf("%s not indexed: %+v (updated_at %d)", id, r, m.UpdatedAt)
 	}
@@ -124,7 +124,7 @@ func oldBinaryWrites(t *testing.T, path, changeID string, add int) []string {
 		id := NewID("m-")
 		ti := fmt.Sprintf("옛 실행 파일 기억 %d", i)
 		if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-			VALUES(?,?,?,'',?,?,?,?,'["old"]',1,?,?)`, id, KindFact, ScopeGlobal, StateCandidate, ti, TitleKey(ti), "본문 "+ti, 1700000000000+i, 1700000000000+i); err != nil {
+			VALUES(?,?,?,'',?,?,?,?,'["old"]',1,?,?)`, id, KindFact, ScopeGlobal, StateCurrent, ti, TitleKey(ti), "본문 "+ti, 1700000000000+i, 1700000000000+i); err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, id)
@@ -141,7 +141,7 @@ func oldBinaryWrites(t *testing.T, path, changeID string, add int) []string {
 
 func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표와_새_열이_꼴에_있다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
-	if SchemaVersion != 7 {
+	if SchemaVersion != 8 {
 		t.Fatalf("SchemaVersion %d", SchemaVersion)
 	}
 	want, err := expectedShape()
@@ -167,14 +167,14 @@ func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표�
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
 	var uv int
-	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 7 {
+	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 8 {
 		t.Fatalf("user_version %d %v", uv, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "7" {
+	if v := s.Meta(metaSchemaVersion); v != "8" {
 		t.Fatalf("meta %q", v)
 	}
 	// 옛 줄은 빈 등급(''), 새 열을 모르는 옛 실행 파일의 INSERT도 그대로 된다.
@@ -196,7 +196,7 @@ func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표�
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if info != (SchemaInfo{Binary: 7, DB: 4, State: SchemaOlder}) {
+	if info != (SchemaInfo{Binary: 8, DB: 4, State: SchemaOlder}) {
 		t.Fatalf("v4 info %+v", info)
 	}
 	if ok := hasIndexTables(t, r); ok {
@@ -220,7 +220,7 @@ func TestIndexMigrate_판4_DB를_열면_사본을_남기고_지금_버전으로_
 	if ci, err := ReadCopyInfo(copies[0]); err != nil || ci.SchemaVersion != 4 || ci.Memories != 3 {
 		t.Fatalf("copy %+v %v", ci, err)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
 	n, _ := s.Count()
@@ -246,9 +246,9 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 	in.Body, in.Tags = "설계서를 먼저 읽는다", []string{"ops", "배포"}
 	m, _ := mustSave(t, s, in)
 	wantIndexed(t, s, m.ID)
-	// 2) 같은 제목 다시 저장(sightTx → writeTx).
+	// 2) 같은 제목 다시 저장(sightTx → writeTx): 본문이 달라 새 판이 된다(같은 본문은 판을 올리지 않는다).
 	again := aiLearns(KindDecision, "배포 절차 deploy", "release-flow")
-	again.Source.Ref = "s2"
+	again.Source.Ref, again.Body = "s2", "설계서를 먼저 읽고 배포한다"
 	m2, _ := mustSave(t, s, again)
 	if m2.ID != m.ID || m2.UpdatedAt == m.UpdatedAt {
 		t.Fatalf("sight: %+v", m2)
@@ -263,7 +263,7 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 	if ftsHits(t, s, `"rollback"`) != 1 || ftsHits(t, s, `"설계 계서"`) != 0 {
 		t.Fatal("update did not replace the indexed body")
 	}
-	hidden := StateHidden
+	hidden := StateRemoved
 	if _, err := s.Update(UpdateInput{ID: m.ID, State: &hidden, Reason: "숨김"}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 		wantIndexed(t, s, id)
 	}
 	// 5) 들여오기(transfer.go INSERT): 내보낸 updated_at을 그대로 쓴다.
-	imp := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateConfirmed, Title: "들여온 기억", Body: "가져온 본문",
+	imp := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "들여온 기억", Body: "가져온 본문",
 		Tags: []string{"imported"}, Topic: "import-topic", Version: 3, CreatedAt: 1600000000000, UpdatedAt: 1600000000500}
 	if res, err := s.Import(imp, "옮김", false); err != nil || res != ImportDone {
 		t.Fatalf("import %s %v", res, err)
@@ -685,7 +685,7 @@ func TestIndex_VACUUM과_VACUUM_INTO_사본에서도_색인_줄과_FTS_rowid가_
 		saveFact(t, s, fmt.Sprintf("기억 %d 설계서를", i))
 	}
 	ms, _ := s.List()
-	hidden := StateHidden
+	hidden := StateRemoved
 	if _, err := s.Update(UpdateInput{ID: ms[2].ID, State: &hidden}); err != nil {
 		t.Fatal(err)
 	}

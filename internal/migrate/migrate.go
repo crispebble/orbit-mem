@@ -38,6 +38,17 @@ type Report struct {
 	FilesUnknown int            `json:"filesUnknown"`
 	ToJudge      int            `json:"toJudge"` // 근거 파일이 바뀐 기억: 출처 해시를 비워 두어 하루 회고가 다시 판정한다
 	Absorbed     int            `json:"absorbed"`
+	// Rejected are the records the entry check of a save refuses (memory.ScreenSave: a secret, an instruction, a
+	// threat pattern, an invisible character): they are left out and the rest goes on, so one old record does not
+	// stop the move. They are not counted in Imported, ByState, ByKind or Sources.
+	Rejected []RejectedRecord `json:"rejected,omitempty"`
+}
+
+// RejectedRecord is an old record the entry check refused, with why.
+type RejectedRecord struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Reason string `json:"reason"`
 }
 
 type legacyRecord struct {
@@ -95,15 +106,10 @@ func mapRecord(r legacyRecord) (kind, state string, tags []string) {
 		kind = memory.KindFact
 		tags = append(tags, "옛:"+r.Kind)
 	}
-	switch {
-	case r.Lifecycle == "RETIRED":
-		state = memory.StateStale
-	case r.Kind == "ISSUE" || r.Kind == "NOTE" || r.Kind == "QUESTION":
-		state = memory.StateCandidate
-	case r.Kind == "CORRECTION" || r.Status == "VERIFIED":
-		state = memory.StateConfirmed
-	default:
-		state = memory.StateCandidate
+	// 옛 Knowledge의 은퇴는 치움, 나머지는 현재값이다(스키마 8에는 후보 단계가 없다).
+	state = memory.StateCurrent
+	if r.Lifecycle == "RETIRED" {
+		state = memory.StateRemoved
 	}
 	if len(tags) > 10 { // 옛 태그 10개 + 옛:KIND가 넘치면 옛:KIND를 남긴다
 		tags = append(tags[:9], tags[len(tags)-1])
@@ -270,28 +276,34 @@ func Run(s *memory.Store, o Options) (Report, error) {
 		for _, p := range r.Links.PageIDs {
 			sources = append(sources, memory.Source{Kind: memory.SourceLegacy, Ref: "wiki:" + p, Excerpt: "옛 Wiki 문서 " + p + "와 연결된 기억"})
 		}
+		createdDay := memory.Day(time.UnixMilli(r.Created.At))
+		first := memory.Source{Kind: memory.SourceLegacy, Ref: "knowledge:" + r.ID, Excerpt: "옛 Knowledge " + r.Kind + "/" + r.Status, At: r.Created.At}
+		si := memory.SaveInput{Kind: kind, Title: r.Title, Body: r.Body, Tags: tags, Scope: memory.ScopeGlobal,
+			State: state, LegacyID: r.ID, Source: first, Extra: sources, Day: createdDay, At: r.Created.At}
+		// 입구 검사에 걸린 옛 기록은 건너뛰고 보고에 남긴다: 한 건 때문에 옮기기 전체가 멈추지 않게(미리보기도 같은 판정).
+		if err := memory.ScreenSave(si); err != nil {
+			rep.Rejected = append(rep.Rejected, RejectedRecord{ID: r.ID, Title: r.Title, Reason: err.Error()})
+			continue
+		}
 		rep.Imported++
 		rep.ByState[state]++
 		rep.ByKind[kind]++
 		rep.Sources += len(sources) + 1
-		if len(changed) > 0 && state != memory.StateStale {
+		if len(changed) > 0 && state != memory.StateRemoved {
 			rep.ToJudge++
 		}
 		if o.DryRun {
 			continue
 		}
-		createdDay := memory.Day(time.UnixMilli(r.Created.At))
-		first := memory.Source{Kind: memory.SourceLegacy, Ref: "knowledge:" + r.ID, Excerpt: "옛 Knowledge " + r.Kind + "/" + r.Status, At: r.Created.At}
 		// 기억과 출처는 한 트랜잭션으로 남긴다(중간에 끊겨도 반쪽 기록이 없다).
-		m, err := s.Save(memory.SaveInput{Kind: kind, Title: r.Title, Body: r.Body, Tags: tags, Scope: memory.ScopeGlobal,
-			State: state, LegacyID: r.ID, Source: first, Extra: sources, Day: createdDay, At: r.Created.At})
+		m, err := s.Save(si)
 		if err != nil {
 			return rep, i18n.Errorf("migrate.err.move_failed", r.ID, r.Title, err)
 		}
 		for _, ab := range absorbed {
 			_, _ = s.DB().Exec(`INSERT INTO absorbed(path,hash,at) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET hash=excluded.hash`, ab[0], ab[1], time.Now().UnixMilli())
 		}
-		if state == memory.StateStale && r.RetireReason != "" {
+		if state == memory.StateRemoved && r.RetireReason != "" {
 			reason := "옛 Knowledge에서 은퇴: " + r.RetireReason
 			_, _ = s.Update(memory.UpdateInput{ID: m.ID, State: &state, Reason: reason, Action: "migrate"})
 		}

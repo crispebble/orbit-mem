@@ -1,0 +1,27 @@
+{
+  "name": "call-memory_save-change-id",
+  "op": "call",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 2,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "name": "memory_save",
+    "args": {
+      "kind": "lesson",
+      "title": "변경 id가 오는 저장",
+      "source": {
+        "kind": "session",
+        "ref": "test:s-1"
+      }
+    }
+  },
+  "exit": 0,
+  "output": {
+    "name": "memory_save",
+    "result": "$any"
+  }
+}

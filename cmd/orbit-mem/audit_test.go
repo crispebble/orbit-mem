@@ -17,12 +17,13 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	s := seed(t)
 	clock := time.Now().Add(-72 * time.Hour) // 확인함은 지금 시각으로 남는다: 사건은 그 전이다
 	s.Now = func() time.Time { return clock }
-	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1"}
+	// 옛 후보의 자동 확정 한 줄(감사 목록의 자동 변경). 새 저장은 늘 확정이라 후보를 직접 만든다.
+	in := memory.SaveInput{Kind: "lesson", Title: "plist는 지우고 다시 건다", Source: memory.Source{Kind: "session"}, Session: "s-1", State: memory.StateCurrent}
 	m, _ := s.Save(in)
 	clock = clock.Add(24 * time.Hour)
-	in.Session = "s-2" // 증거 ①은 다른 세션·다른 날이다
-	if got, _ := s.Save(in); got.State != memory.StateConfirmed {
-		t.Fatalf("state %s", got.State)
+	// 스키마 8에는 후보가 없어 확정 대신 재분류 자동 변경으로 감사 목록의 한 줄을 만든다.
+	if _, err := s.AutoApply(memory.AutoInput{Kind: memory.ProposalReclassify, Title: "자동 재분류: " + m.Title, MemoryIDs: []string{m.ID}, Payload: memory.Payload{Kind: memory.KindFact}}); err != nil {
+		t.Fatal(err)
 	}
 	for _, sess := range []string{"a", "b", "c"} {
 		if err := s.RecordCorrection(memory.CorrectionInput{Quote: "리뷰어가 근거 없이 승인했어", Session: sess, TargetKind: memory.TargetKindRole, Target: "orbit-code:reviewer"}); err != nil {
@@ -35,6 +36,11 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &a) != nil || len(a.Changes) != 1 || len(a.Corrections) != 1 {
 		t.Fatalf("audit json (%d): %s", code, out)
 	}
+	// 정책은 실제로 쓰는 값만 싣는다.
+	var raw struct{ Policy map[string]any }
+	if json.Unmarshal([]byte(out), &raw) != nil || len(raw.Policy) != 1 || raw.Policy["correctionRepeatSessions"] == nil {
+		t.Fatalf("policy: %v", raw.Policy)
+	}
 	out, _, code = run(t, "", "audit", "--days", "3650")
 	if code != 0 || !strings.Contains(out, a.Changes[0].LedgerID) || !strings.Contains(out, "orbit-code:reviewer") {
 		t.Fatalf("audit text: %s", out)
@@ -43,7 +49,7 @@ func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	if _, errOut, code := run(t, "", "audit", "revert", a.Changes[0].LedgerID); code != 0 {
 		t.Fatalf("revert: %s", errOut)
 	}
-	if got, _ := s.Get(m.ID); got.State != memory.StateCandidate {
+	if got, _ := s.Get(m.ID); got.State != memory.StateCurrent {
 		t.Fatalf("되돌린 뒤 %s", got.State)
 	}
 	if _, errOut, code := run(t, "", "audit", "dismiss", a.Corrections[0].Key); code != 0 {
@@ -64,8 +70,10 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 새 쪽은 믿을 수 없는 출처이고 옛 쪽을 supersedes로 지목한다: 쓰기 규칙 표가 대체를 막아 어긋남으로 남는다(믿을 수 있는
+	// 저장은 대체한다).
 	nw, _, err := s.SaveWith(memory.SaveInput{Kind: "fact", Title: "배포는 화요일에 한다", Topic: "배포 요일", Scope: "project:github.com/o/r",
-		Source: memory.Source{Kind: "session", Ref: "s"}})
+		Source: memory.Source{Kind: "session", Ref: "s", Trust: memory.TrustUntrusted}, Supersedes: []string{old.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +89,7 @@ func TestAudit_어긋남_dismiss는_옛_값_유지로_알린다(t *testing.T) {
 
 func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 	home(t)
-	if _, errOut, code := run(t, "", "config", "set", "confirmFollowedVerified", "4"); code != 0 {
+	if _, errOut, code := run(t, "", "config", "set", "correctionRepeatSessions", "4"); code != 0 {
 		t.Fatalf("set: %s", errOut)
 	}
 	if _, _, code := run(t, "", "config", "set", "correctionRepeatSessions", "0"); code == 0 {
@@ -92,7 +100,7 @@ func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if s.Policy.FollowedVerified != 4 || s.Policy.SeenDays != 2 || s.Policy.CorrectionSessions != 3 {
+	if s.Policy.CorrectionSessions != 4 {
 		t.Fatalf("policy = %+v", s.Policy)
 	}
 }

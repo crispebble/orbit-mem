@@ -2,7 +2,6 @@ package memory
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -95,7 +94,7 @@ func TestSave_주제는_정규화해_남기고_같은_범위의_최신_판이_�
 		t.Fatalf("heads = %+v", heads)
 	}
 	// 최신 판이 낡아도 옛 판이 다시 살아나지 않는다.
-	if _, err := s.SetState(cur.ID, StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(cur.ID, StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	heads, _ = s.TopicHeads()
@@ -122,7 +121,7 @@ func TestOpen_옛_판_DB에는_열을_더하고_사본을_남기며_옛_판이_�
 	}
 	// 옛 판 실행 파일이 쓰는 꼴 그대로 넣는다.
 	if _, err := s.DB().Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at,legacy_id)
-		VALUES('m-old','fact','global','','candidate','옛 판','옛 판','','[]',1,1,1,NULL)`); err != nil {
+		VALUES('m-old','fact','global','','current','옛 판','옛 판','','[]',1,1,1,NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -135,9 +134,8 @@ func TestOpen_옛_판_DB에는_열을_더하고_사본을_남기며_옛_판이_�
 	if err != nil || m.Retention != "" || m.ReviewAt != 0 || m.ExpiresAt != 0 || m.Topic != "" {
 		t.Fatalf("old row: %v %+v", err, m)
 	}
-	entries, _ := os.ReadDir(filepath.Join(dir, "backups"))
-	if len(entries) != 1 {
-		t.Fatalf("schema backup copies = %d", len(entries))
+	if copies := mustList(t, filepath.Join(dir, "backups")); len(copies) != 1 { // 잠금 파일은 사본이 아니다
+		t.Fatalf("schema backup copies = %+v", copies)
 	}
 	// 옛 판 실행 파일의 고치기(열 이름을 대어 UPDATE)는 새 열을 건드리지 않는다.
 	v, _ := s.Save(SaveInput{Kind: KindFact, Title: "새 판", Retention: RetentionDurable, Topic: "t", Source: Source{Kind: SourceSession}})
@@ -160,58 +158,5 @@ func TestReviewed는_재검토일을_다시_민다(t *testing.T) {
 	}
 	if m.ReviewAt != c.t.UnixMilli()+5*day || m.Freshness(c.t) != FreshOK {
 		t.Fatalf("review_at = %d", m.ReviewAt)
-	}
-}
-
-func TestTopicHeads_후보는_확정된_주제를_가리지_못한다(t *testing.T) {
-	s, c := newTestStore(t)
-	user, _ := s.Save(SaveInput{Kind: KindRule, Title: "보고는 한국어로", Topic: "보고 언어", Source: Source{Kind: SourceQuote, Excerpt: "보고는 한국어로 해"}})
-	c.t = c.t.Add(time.Hour)
-	ai, _ := s.Save(SaveInput{Kind: KindRule, Title: "보고는 영어로", Topic: "보고 언어", Source: Source{Kind: SourceSession}})
-	heads, _ := s.TopicHeads()
-	if heads.Superseding(user) != "" || heads.Superseding(ai) != user.ID {
-		t.Fatalf("heads = %+v", heads)
-	}
-	// 확정된 새 판은 옛 확정 판을 대신한다.
-	c.t = c.t.Add(time.Hour)
-	newer, _ := s.Save(SaveInput{Kind: KindRule, Title: "보고는 한국어 존댓말로", Topic: "보고 언어", Source: Source{Kind: SourceQuote, Excerpt: "존댓말로"}})
-	heads, _ = s.TopicHeads()
-	if heads.Superseding(user) != newer.ID {
-		t.Fatalf("heads = %+v", heads)
-	}
-}
-
-func TestExpireCandidates_기록이_28일을_넘으면_안_쓰인_AI_후보를_낡게_하고_사용자_말_후보는_둔다(t *testing.T) {
-	s, c := newTestStore(t)
-	start := c.t
-	injectAt(t, s, "s0", start, "m-none") // 기록이 28일보다 오래됐다
-	ai, err := s.Save(SaveInput{Kind: KindLesson, Title: "안 쓴 AI 후보", Source: Source{Kind: SourceSession}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	user, err := s.Save(SaveInput{Kind: KindLesson, Title: "사용자 말 후보", Source: Source{Kind: SourceSession}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddSource(user.ID, Source{Kind: SourceQuote, Excerpt: "이건 사용자 말"}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.Get(user.ID); got.State != StateCandidate {
-		t.Fatalf("사용자 말 후보가 후보가 아님: %s", got.State)
-	}
-	for d := 10; d < 17; d++ { // 이 컴퓨터를 여러 날 썼다
-		injectAt(t, s, "busy", start.Add(time.Duration(d)*24*time.Hour), "m-none")
-	}
-	c.t = start.Add(29 * 24 * time.Hour)
-
-	n, err := s.ExpireCandidates(28)
-	if err != nil || n != 1 {
-		t.Fatalf("n = %d %v", n, err)
-	}
-	if got, _ := s.Get(ai.ID); got.State != StateStale {
-		t.Fatalf("AI 후보 = %s", got.State)
-	}
-	if got, _ := s.Get(user.ID); got.State != StateCandidate {
-		t.Fatalf("사용자 말 후보 = %s", got.State)
 	}
 }

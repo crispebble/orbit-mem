@@ -21,7 +21,7 @@ func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으�
 	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: orig.Version, AppliesTo: "product:forma", Basis: "ai:두 주장",
 		Split: []PlanPart{{Title: "화면은 그 시스템의 UI 키트로 만든다", Topic: "ui 키트 사용", Body: a}, {Title: "UI 키트끼리 가져다 쓰지 않는다", Topic: "ui 키트 간 의존", Body: "  " + b + "\n"}}}}}
 	dry, err := s.ApplyPlan(plan, planMap, true)
-	if err != nil || len(dry.Applied) != 1 || mustGet(t, s, orig.ID).State == StateStale {
+	if err != nil || len(dry.Applied) != 1 || mustGet(t, s, orig.ID).State == StateSuperseded {
 		t.Fatalf("dry %+v %v", dry, err)
 	}
 	rep, err := s.ApplyPlan(plan, planMap, false)
@@ -37,7 +37,7 @@ func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으�
 		}
 	}
 	old := mustGet(t, s, orig.ID)
-	if old.State != StateStale || old.SupersededBy != rep.Applied[0].Parts[0] || !strings.Contains(old.StaleReason, "나눔") || old.Body != orig.Body {
+	if old.State != StateSuperseded || old.SupersededBy != rep.Applied[0].Parts[0] || !strings.Contains(old.StaleReason, "나눔") || old.Body != orig.Body {
 		t.Fatalf("original %+v", old)
 	}
 	again, err := s.ApplyPlan(plan, planMap, false)
@@ -51,7 +51,8 @@ func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으�
 		t.Fatalf("revert original %+v", m)
 	}
 	for _, id := range rep.Applied[0].Parts {
-		if mustGet(t, s, id).State != StateStale {
+		// 원본을 대체한 조각은 원본에 다시 대체되고(명세 10절 「대체는 새 기억이 superseded로」), 나머지 조각은 치운다.
+		if mustGet(t, s, id).State == StateCurrent {
 			t.Fatalf("revert part %s still live", id)
 		}
 	}

@@ -19,6 +19,9 @@ func cmdTidy(a *app, args []string) error {
 	if len(args) > 0 && args[0] == "auto" {
 		return tidyAuto(a, args[1:])
 	}
+	if len(args) > 0 && args[0] == "bridge" {
+		return tidyBridge(a, args[1:])
+	}
 	fs := a.flags("tidy")
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	if pos, err := parse(fs, args); err != nil || len(pos) != 0 {
@@ -35,10 +38,11 @@ func cmdTidy(a *app, args []string) error {
 	defer s.Close()
 	_ = s.SetMeta(memory.MetaTidyDay, memory.Day(s.Now())) // 오늘 뒤에서 다시 돌지 않게 한다
 	r := s.Tidy(tidyOptions(cfg))
+	logBridge(paths(), s, cfg) // 손으로 돌려도 읽기 다리를 다시 훑는다
 	if a.wantJSON(*asJSON) {
 		return a.json(r)
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Judged, r.Reverted, r.Confirmed, r.Closed, r.Reviewed, r.Expired, r.Moved))
+	fmt.Fprintln(a.stdout, i18n.T("cli.tidy.done", r.Closed, r.Reviewed, r.Moved))
 	if r.DeadLinks > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.tidy.deadlinks", r.DeadLinks))
 	}
@@ -48,11 +52,9 @@ func cmdTidy(a *app, args []string) error {
 	return nil
 }
 
-// tidyOptions maps the settings onto the tidy: long-unused candidates go stale only when
-// recall is injected (recall auto, old inject full); with on_demand·off a candidate had no chance to be used.
+// tidyOptions maps the settings onto the tidy.
 func tidyOptions(cfg config.Config) memory.TidyOptions {
-	return memory.TidyOptions{LedgerWindowDays: cfg.LedgerWindowDays, CandidateExpiryDays: cfg.CandidateExpiryDays,
-		ExpireCandidates: cfg.RecallMode() == config.RecallAuto, Products: cfg.Products}
+	return memory.TidyOptions{Products: cfg.Products}
 }
 
 // tidyAuto is the background run the session-start hook starts. The process that marks
@@ -90,11 +92,13 @@ func tidyAuto(a *app, args []string) error {
 		return nil
 	}
 	r := s.Tidy(tidyOptions(cfg))
-	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d confirmed %d closed %d reviewed %d expired %d moved %d deadLinks %d",
-		r.Judged, r.Reverted, r.Confirmed, r.Closed, r.Reviewed, r.Expired, r.Moved, r.DeadLinks))
+	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d closed %d reviewed %d moved %d deadLinks %d",
+		r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved, r.DeadLinks))
 	if len(r.Errors) > 0 {
 		tidyLog(p, "error: "+strings.Join(r.Errors, "; "))
 	}
+	// 읽기 다리: 하루 정리 옆에서 호스트 기억 파일을 다시 훑는다. 실패해도 정리는 끝난 일이다.
+	logBridge(p, s, cfg)
 	return nil
 }
 

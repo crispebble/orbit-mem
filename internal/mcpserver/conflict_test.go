@@ -18,8 +18,12 @@ func conflictOf(t *testing.T, s *memory.Store) (old, nw memory.Memory) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 새 쪽은 후보로 둔다: 후보가 남은 DB의 어긋남 쌍을 본다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
 	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "배포는 화요일 오전에 한다", Topic: "배포 일정", Scope: memory.ScopeGlobal,
-		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}})
+		// 새 쪽은 믿을 수 없는 출처이고 옛 사용자 말을 supersedes로 지목한다: 쓰기 규칙 표가 대체를 막아 어긋남으로 남는다(믿을 수
+		// 있는 저장은 대체한다).
+		Who: memory.Who{Actor: memory.ActorAI}, Source: memory.Source{Kind: memory.SourceSession, Ref: "s", Trust: memory.TrustUntrusted},
+		Supersedes: []string{old.ID}})
 	if err != nil || len(rep.Conflicts) != 1 {
 		t.Fatalf("어긋남이 남지 않았습니다: %v %+v", err, rep)
 	}
@@ -50,7 +54,7 @@ func TestMemoryGet_어긋나는_새_사실을_보인다(t *testing.T) {
 		t.Fatalf("어긋남이 없는 기억에 붙었습니다: %+v %+v", byID[nw.ID], byID[plain.ID])
 	}
 	// 폐기된 기억에는 경고 머리가 따로 있어 어긋남 줄을 붙이지 않는다.
-	if _, err := s.SetState(old.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(old.ID, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	var stale GetOut // 새 값에 풀어야 한다: 같은 값에 다시 풀면 빠진 칸이 앞의 값으로 남는다
@@ -86,7 +90,7 @@ func TestMemoryFindGet_보일_수_없는_새_쪽의_제목은_conflict에_싣지
 	}
 	foreign := cand("다른 프로젝트 후보 제목", "project:github.com/me/other", "", nil)
 	rejected := cand("거절한 후보 제목", memory.ScopeGlobal, "", nil)
-	if _, err := s.SetState(rejected.ID, memory.StateHidden, "틀림"); err != nil {
+	if _, err := s.SetState(rejected.ID, memory.StateRemoved, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	cand("다른 머리에 가려진 제목", memory.ScopeGlobal, "다른 주제", nil)

@@ -37,10 +37,10 @@ func TestRecallLine_재검토_후보는_빼지_않고_표시만_한다(t *testin
 		t.Fatalf("90일 안인데 표시가 있거나 기억이 없습니다:\n%s", got.Text)
 	}
 	later(s, 91*24*time.Hour)
-	// 요청 회상: 빠지지 않고, 상태는 확정 그대로이며, 표시가 붙는다.
+	// 요청 회상: 빠지지 않고, 출처 표시 그대로이며, 표시가 붙는다.
 	got := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "B", Options{})
 	line := lineOf(got.Text, m.ID)
-	if line == "" || !strings.Contains(line, "확정 · "+reviewMark) {
+	if line == "" || !strings.Contains(line, "사용자 말 · "+reviewMark) {
 		t.Fatalf("요청 회상 줄:\n%s", got.Text)
 	}
 	if strings.Contains(got.Text, "재검토일 지남") {
@@ -48,7 +48,7 @@ func TestRecallLine_재검토_후보는_빼지_않고_표시만_한다(t *testin
 	}
 	// 도구 직전 회상도 같다.
 	tool := ToolInjection(s, cfg, here, "claude", "C", "Bash", "")
-	if line := lineOf(tool.Text, m.ID); line == "" || !strings.Contains(line, "확정 · "+reviewMark) {
+	if line := lineOf(tool.Text, m.ID); line == "" || !strings.Contains(line, "사용자 말 · "+reviewMark) {
 		t.Fatalf("도구 직전 줄:\n%s", tool.Text)
 	}
 	// 위임(서브에이전트 시작)도 같다.
@@ -139,13 +139,13 @@ func TestSessionStart_재검토_후보_개수_줄은_0건이면_없다(t *testin
 	if got := SessionBundleWith(s, cfg, here, "claude", "D", nil).Text; !strings.Contains(got, countMark+"1건") {
 		t.Fatalf("확인한 뒤 1건이어야 합니다:\n%s", got)
 	}
-	if _, err := s.SetState(own.ID, memory.StateStale, "시험"); err != nil {
+	if _, err := s.SetState(own.ID, memory.StateSuperseded, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	// 남은 전역 기억을 폐기하면 0건이다.
-	all, _ := s.List(memory.StateConfirmed)
+	all, _ := s.List(memory.StateCurrent)
 	for _, m := range all {
-		if _, err := s.SetState(m.ID, memory.StateStale, "시험"); err != nil {
+		if _, err := s.SetState(m.ID, memory.StateSuperseded, "시험"); err != nil {
 			t.Fatal(err)
 		}
 	}

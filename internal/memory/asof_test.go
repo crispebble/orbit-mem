@@ -37,7 +37,7 @@ func historyFixture(t *testing.T) (path string, a, b Memory, at []int64) {
 		t.Fatal(err)
 	}
 	at = append(at, tick())
-	if _, err := s.SetState(a.ID, StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(a.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	return s.Path(), a, b, at
@@ -108,7 +108,7 @@ func TestRewind_사례_시각의_기억만_그_시각의_판으로_있다(t *tes
 	}
 	s := readAt(t, path)
 	got, err := s.Get(a.ID)
-	if err != nil || got.Title != "배포 창 규칙 고친 판" || got.State == StateStale || got.Version != 2 {
+	if err != nil || got.Title != "배포 창 규칙 고친 판" || got.State == StateSuperseded || got.Version != 2 {
 		t.Fatalf("a at t2: %+v %v", got, err)
 	}
 	if _, err := s.Get(b.ID); err == nil {
@@ -327,13 +327,13 @@ func TestHistory_StateAt은_그_시각의_버전과_상태를_돌려준다(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, ok := h.StateAt(a.ID, at[0]); !ok || m.Title != "배포 창 규칙 첫 판" || m.State == StateStale || m.Version != 1 {
+	if m, ok := h.StateAt(a.ID, at[0]); !ok || m.Title != "배포 창 규칙 첫 판" || m.State == StateSuperseded || m.Version != 1 {
 		t.Fatalf("a at t1: %+v %v", m, ok)
 	}
-	if m, ok := h.StateAt(a.ID, at[2]); !ok || m.Title != "배포 창 규칙 고친 판" || m.State == StateStale || m.Topic != "배포 창" {
+	if m, ok := h.StateAt(a.ID, at[2]); !ok || m.Title != "배포 창 규칙 고친 판" || m.State == StateSuperseded || m.Topic != "배포 창" {
 		t.Fatalf("a at t3: %+v %v", m, ok)
 	}
-	if m, ok := h.StateAt(a.ID, at[3]); !ok || m.State != StateStale || m.StaleReason != "낡음" || m.ID != a.ID {
+	if m, ok := h.StateAt(a.ID, at[3]); !ok || m.State != StateSuperseded || m.StaleReason != "낡음" || m.ID != a.ID {
 		t.Fatalf("a at t4: %+v %v", m, ok)
 	}
 	if _, ok := h.StateAt(b.ID, at[1]); ok {
@@ -387,5 +387,45 @@ func TestHistory_ClearSessionState는_임시_사본만_세션_표를_비운다(t
 	}
 	if b, k, n := count(); b != 0 || k != 0 || n != 1 {
 		t.Fatalf("after clear: bundles %d marks %d memories %d", b, k, n)
+	}
+}
+
+// 이전된 DB의 판 스냅숏은 스키마 8 전의 상태(confirmed·stale)를 담고 있다(다시 쓰지 않는다). ReadHistory는 그것을
+// decodeSnapshot으로 풀어, 첫 판 시각으로 되감아도 상태 트리거에 걸리지 않고 StateAt이 새 상태를 준다(계획 P-3).
+func TestRewind_이전된_고정_DB를_첫_판_시각으로_되감으면_새_상태다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	f := v7DB(t, path)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := MarkThrowawayCopy(path); err != nil {
+		t.Fatal(err)
+	}
+	h, err := ReadHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := h.mems[f.oldBuild].versions[0].at
+	if m, ok := h.StateAt(f.oldBuild, first); !ok || m.State != StateCurrent {
+		t.Fatalf("첫 판의 상태 %q %v", m.State, ok)
+	}
+	last := h.mems[f.oldBuild].versions[len(h.mems[f.oldBuild].versions)-1].at
+	if m, ok := h.StateAt(f.oldBuild, last); !ok || m.State != StateSuperseded {
+		t.Fatalf("마지막 판의 상태 %q %v", m.State, ok)
+	}
+	r, err := h.Rewind(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.To(first); err != nil {
+		t.Fatalf("Rewind.To: %v", err)
+	}
+	for id, st := range rawStates(t, path) {
+		if !ValidState(st) {
+			t.Errorf("%s: 되감은 상태 %q", id, st)
+		}
 	}
 }

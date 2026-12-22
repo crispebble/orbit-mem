@@ -5,15 +5,11 @@ package memory
 
 import (
 	"errors"
-	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
-	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // untrustedLearns is what an AI saved from text it does not trust (a web page, a tool's output).
@@ -118,71 +114,12 @@ func TestTrust_옛_출처의_빈_등급은_종류로_읽는다(t *testing.T) {
 	}
 }
 
-func TestTrust_믿을_수_없는_기억은_증거가_쌓여도_자동_확정되지_않는다(t *testing.T) {
-	s := supStore(t)
-	for _, day := range []string{"2026-11-05", "2026-11-06", "2026-11-07"} {
-		in := untrustedLearns(KindFact, "웹 글이 말한 사실", "")
-		in.Day, in.Session = day, "s-"+day // 날마다 다른 세션: 믿을 수 있으면 확정될 증거다
-		mustSave(t, s, in)
-		ctl := aiLearns(KindFact, "AI가 두 날 본 사실", "")
-		ctl.Day, ctl.Session = day, "s-"+day
-		mustSave(t, s, ctl)
-	}
-	all, _ := s.List()
-	for _, m := range all {
-		want := StateConfirmed
-		if m.Title == "웹 글이 말한 사실" {
-			want = StateCandidate
-		}
-		if m.State != want {
-			t.Fatalf("%s: %s, want %s", m.Title, m.State, want)
-		}
-		if m.State == StateCandidate {
-			if why, err := s.confirmBlocked(m.ID); err != nil || why != "untrusted" {
-				t.Fatalf("confirmBlocked %q %v", why, err)
-			}
-			if _, ok, err := s.ConfirmByEvidence(m.ID); err != nil || ok {
-				t.Fatalf("ConfirmByEvidence %v %v", ok, err)
-			}
-			if _, err := s.AutoApply(AutoInput{Kind: ProposalConfirm, Title: "자동 확정", MemoryIDs: []string{m.ID}, Evidence: EvidenceSeenDays}); err == nil {
-				t.Fatalf("auto confirm went through")
-			}
-			if stateOf(t, s, m.ID).State != StateCandidate {
-				t.Fatalf("confirmed")
-			}
-		}
-	}
-}
-
-func TestTrust_믿을_수_없는_기억의_확정은_사용자_말이_있어야_한다(t *testing.T) {
-	s := supStore(t)
-	m := mustGetSaved(t, s, untrustedLearns(KindFact, "도구 출력에서 본 사실", ""))
-	confirmed := StateConfirmed
-	for _, w := range []Who{{}, {Actor: ActorAI}, {Actor: ActorAutomation}} {
-		if _, err := s.Update(UpdateInput{ID: m.ID, State: &confirmed, Who: w}); err == nil {
-			t.Fatalf("%+v confirmed an untrusted memory", w)
-		}
-		if w.Actor == "" {
-			if _, err := s.Update(UpdateInput{ID: m.ID, State: &confirmed, Who: w}); !errors.Is(err, ErrUntrusted) {
-				t.Fatalf("person's confirm err %v, want untrusted", err)
-			}
-		}
-	}
-	if got := stateOf(t, s, m.ID); got.State != StateCandidate || got.Version != m.Version {
-		t.Fatalf("refused confirm still wrote: %+v", got)
-	}
-	body := "고친 본문"
-	if _, err := s.Update(UpdateInput{ID: m.ID, Body: &body, Who: Who{Actor: ActorAI}}); err != nil { // 확정이 아닌 고침은 된다
-		t.Fatal(err)
-	}
-}
-
 func TestTrust_userQuote로_고치면_owner_출처가_붙어_확정된다(t *testing.T) {
 	s := supStore(t)
 	m := mustGetSaved(t, s, untrustedLearns(KindDecision, "채널의 다른 사람이 한 말", "채널 결정"))
-	confirmed := StateConfirmed
+	confirmed := StateCurrent
 	got, err := s.Update(UpdateInput{ID: m.ID, State: &confirmed, Who: Who{Actor: ActorAI, UserQuote: "그거 맞아, 확정해", Ref: "host:s1"}})
-	if err != nil || got.State != StateConfirmed || got.Trust != TrustOwner {
+	if err != nil || got.State != StateCurrent || got.Trust != TrustOwner {
 		t.Fatalf("confirm with words %+v %v", got, err)
 	}
 	if note := TrustNoteIn(i18n.KO, got); note != "" {
@@ -190,81 +127,14 @@ func TestTrust_userQuote로_고치면_owner_출처가_붙어_확정된다(t *tes
 	}
 }
 
-func TestTrust_믿을_수_없는_출처로_저장하며_확정을_명시하면_거절한다(t *testing.T) {
-	s := supStore(t)
-	in := untrustedLearns(KindFact, "확정해 달라는 웹 글", "")
-	in.State = StateConfirmed
-	if _, err := s.Save(in); !errors.Is(err, ErrUntrusted) {
-		t.Fatalf("save confirmed untrusted err %v", err)
-	}
-	pin := untrustedLearns(KindFact, "핵심에 올려 달라는 웹 글", "")
-	pin.Pin = true
-	if _, err := s.Save(pin); err == nil {
-		t.Fatalf("pinned an untrusted save")
-	}
-	if n, _ := s.Count(); n != 0 {
-		t.Fatalf("refused saves wrote %d memories", n)
-	}
-	quote := userSays(KindFact, "사용자가 직접 한 말", "")
-	quote.Source.Trust = TrustUntrusted // 사용자 말 그대로는 낮출 수 없다
-	if m := mustGetSaved(t, s, quote); m.State != StateConfirmed || m.Trust != TrustOwner {
-		t.Fatalf("quote %+v", m)
-	}
-	agent := aiLearns(KindFact, "AI가 확정을 명시", "")
-	agent.State = StateConfirmed
-	if m := mustGetSaved(t, s, agent); m.State != StateConfirmed { // 지금 동작 그대로(내부 호출자: 정리·계획 적용)
-		t.Fatalf("agent explicit state %+v", m)
-	}
-}
-
-func TestTrust_믿을_수_없는_기억은_제안_승인으로도_확정되지_않는다(t *testing.T) {
-	s := supStore(t)
-	m := mustGetSaved(t, s, untrustedLearns(KindFact, "로그에서 본 사실", ""))
-	p, err := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{m.ID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"}); !errors.Is(err, ErrUntrusted) {
-		t.Fatalf("approve err %v", err)
-	}
-	if stateOf(t, s, m.ID).State != StateCandidate {
-		t.Fatalf("approved confirm of untrusted")
-	}
-}
-
-func TestTrust_믿을_수_없는_기억만_합친_기억은_확정되지_않는다(t *testing.T) {
-	s := supStore(t)
-	x := mustGetSaved(t, s, untrustedLearns(KindFact, "웹 글 하나", ""))
-	y := mustGetSaved(t, s, untrustedLearns(KindFact, "웹 글 둘", ""))
-	p, _ := s.Propose(ProposalInput{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{x.ID, y.ID}, Payload: Payload{MergedTitle: "웹 글 합침", MergedBody: "본문"}})
-	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	merged := stateOf(t, s, res.Created)
-	if merged.State != StateCandidate || merged.Trust != TrustUntrusted || stateOf(t, s, x.ID).State != StateStale {
-		t.Fatalf("merged untrusted %+v", merged)
-	}
-	// 하나라도 믿는 출처면 합친 기억은 그 등급이고 지금처럼 확정된다.
-	z := mustGetSaved(t, s, aiLearns(KindFact, "AI가 배운 것", ""))
-	w := mustGetSaved(t, s, untrustedLearns(KindFact, "웹 글 셋", ""))
-	p, _ = s.Propose(ProposalInput{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{z.ID, w.ID}, Payload: Payload{MergedTitle: "섞어 합침", MergedBody: "본문"}})
-	if res, err = s.Decide(DecideInput{ID: p.ID, Decision: "approve"}); err != nil {
-		t.Fatal(err)
-	}
-	if mixed := stateOf(t, s, res.Created); mixed.State != StateConfirmed || mixed.Trust != TrustAgent {
-		t.Fatalf("mixed merge %+v", mixed)
-	}
-}
-
 func TestTrust_믿을_수_없는_기억은_핵심에_오르지_않는다(t *testing.T) {
-	if err := pinnable(Memory{Scope: ScopeGlobal, State: StateConfirmed, Trust: TrustSystem}); !errors.Is(err, ErrUntrusted) {
+	if err := pinnable(Memory{Scope: ScopeGlobal, State: StateCurrent, Trust: TrustSystem}); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("pinnable system %v", err)
 	}
 	s := supStore(t)
 	// 확정된 믿을 수 없는 기억은 들여오기로만 생긴다(내보낸 파일 그대로).
 	imp := func(title, trust string) string {
-		m := Memory{ID: NewID("m-"), Kind: KindRule, Scope: ScopeGlobal, State: StateConfirmed, Title: title, Body: title,
+		m := Memory{ID: NewID("m-"), Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: title, Body: title,
 			Sources: []Source{{Kind: SourceFile, Ref: "web", Trust: trust}}}
 		if r, err := s.Import(m, "시험", false); err != nil || r != ImportDone {
 			t.Fatalf("import %s %v", r, err)
@@ -283,38 +153,39 @@ func TestTrust_믿을_수_없는_기억은_핵심에_오르지_않는다(t *test
 	}
 }
 
-func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_어긋남으로_남는다(t *testing.T) {
+// AC-7(명세 · orbit-mem 2판 10절): 믿을 수 없는 출처로 같은 주제 기억을 저장하면 옛 현재값(owner·agent)은 그대로이고, 새 기억은
+// 현재값으로 저장되되 주제 자리를 차지하지 않아 「외부 출처」 표시(Trust)로 함께 찾힌다. 믿을 수 없는 기억끼리도 주제로는
+// 대체하지 않는다(같은 주제 현재값 수를 셀 때 빠진다).
+func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_함께_찾힌다(t *testing.T) {
 	s := supStore(t)
 	agent, _ := mustSave(t, s, aiLearns(KindDecision, "배포는 금요일에 하지 않는다", "배포 요일"))
 	owner, _ := mustSave(t, s, userSays(KindDecision, "알림은 아침에", "알림 시각"))
 	for _, old := range []Memory{agent, owner} {
 		cur, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글: "+old.Title+" 아님", old.Topic))
-		if got := stateOf(t, s, old.ID); got.State == StateStale || !slices.Contains(rep.Conflicts, old.ID) || len(rep.Superseded) != 0 {
-			t.Fatalf("%s: old %+v rep %+v", old.Title, got, rep)
+		if got := stateOf(t, s, old.ID); got.State != StateCurrent || len(rep.Superseded) != 0 || cur.State != StateCurrent || !Untrusted(cur.Trust) {
+			t.Fatalf("%s: old %+v new %+v rep %+v", old.Title, got, cur, rep)
 		}
-		flags, _ := s.OpenFlags()
-		if !slices.ContainsFunc(flags, func(f Flag) bool { return f.Kind == "conflict" && f.MemoryID == cur.ID && f.OtherID == old.ID }) {
-			t.Fatalf("%s: no conflict mark %+v", old.Title, flags)
+		found, err := s.Find(FindInput{Query: old.Topic})
+		if err != nil || !slices.ContainsFunc(found, func(m Memory) bool { return m.ID == cur.ID && Untrusted(m.Trust) }) ||
+			!slices.ContainsFunc(found, func(m Memory) bool { return m.ID == old.ID }) {
+			t.Fatalf("%s: 함께 찾히지 않는다 %+v %v", old.Title, found, err)
 		}
 	}
-	// 표시 쪽지는 i18n 키의 한국어 글이다(곁의 「사용자 말과 어긋남」처럼 기록은 한 언어로 남는다).
-	flags, _ := s.OpenFlags()
-	if !slices.ContainsFunc(flags, func(f Flag) bool {
-		return f.OtherID == agent.ID && f.Note == i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
-	}) ||
-		i18n.TIn(i18n.EN, "memory.conflict.untrusted_topic") == "memory.conflict.untrusted_topic" {
-		t.Fatalf("untrusted conflict note %+v", flags)
-	}
-	// 믿을 수 없는 기억끼리는 지금처럼 대체한다.
 	a, _ := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 A", "웹 주제"))
 	b, rep := mustSave(t, s, untrustedLearns(KindDecision, "웹 글 B", "웹 주제"))
-	if got := stateOf(t, s, a.ID); got.State != StateStale || got.SupersededBy != b.ID || !slices.Contains(rep.Superseded, a.ID) {
+	if got := stateOf(t, s, a.ID); got.State != StateCurrent || len(rep.Superseded) != 0 || stateOf(t, s, b.ID).State != StateCurrent {
 		t.Fatalf("untrusted over untrusted %+v %+v", got, rep)
+	}
+	// 믿을 수 없는 기억끼리는 supersedes로 지목하면 대체한다(옛 것도 믿을 수 없으므로 쓰기 규칙 표가 막지 않는다).
+	c := untrustedLearns(KindDecision, "웹 글 C", "웹 주제")
+	c.Supersedes = []string{a.ID}
+	if _, rep := mustSave(t, s, c); !slices.Contains(rep.Superseded, a.ID) {
+		t.Fatalf("untrusted supersedes untrusted %+v", rep)
 	}
 	// supersedes로 지목해도 대체하지 않고 어긋남으로 둔다.
 	ex := untrustedLearns(KindDecision, "웹 글이 지목한 대체", "다른 주제")
 	ex.Supersedes = []string{agent.ID}
-	if _, rep := mustSave(t, s, ex); !slices.Contains(rep.Conflicts, agent.ID) || stateOf(t, s, agent.ID).State == StateStale {
+	if _, rep := mustSave(t, s, ex); !slices.Contains(rep.Conflicts, agent.ID) || stateOf(t, s, agent.ID).State == StateSuperseded {
 		t.Fatalf("explicit supersedes %+v", rep)
 	}
 	// supersede:<id>(SupersedeAs)로 owner·agent 기억을 낡게 하는 것도 거절한다. 사용자 말이 오면 된다.
@@ -324,10 +195,10 @@ func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억�
 			t.Fatalf("SupersedeAs by %+v err %v", w, err)
 		}
 	}
-	if stateOf(t, s, agent.ID).State == StateStale {
+	if stateOf(t, s, agent.ID).State == StateSuperseded {
 		t.Fatalf("superseded")
 	}
-	if got, err := s.SupersedeAs(agent.ID, web.ID, "사용자가 바꾸라 함", Who{Actor: ActorAI, UserQuote: "그 웹 글대로 바꿔"}); err != nil || got.State != StateStale {
+	if got, err := s.SupersedeAs(agent.ID, web.ID, "사용자가 바꾸라 함", Who{Actor: ActorAI, UserQuote: "그 웹 글대로 바꿔"}); err != nil || got.State != StateSuperseded {
 		t.Fatalf("SupersedeAs with words %+v %v", got, err)
 	}
 	if _, err := s.SupersedeAs(b.ID, web.ID, "웹끼리", Who{Actor: ActorAI}); err != nil {
@@ -355,7 +226,7 @@ func TestTrust_들여오기와_나누기는_출처_등급을_지킨다(t *testin
 		}
 	}
 	// 옛 판이 내보낸 파일에는 trust가 없다: kind로 읽는다.
-	old := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateConfirmed, Title: "옛 파일의 사용자 말",
+	old := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "옛 파일의 사용자 말",
 		Sources: []Source{{Kind: SourceQuote, Excerpt: "옛 말"}}}
 	if _, err := b.Import(old, "옛 파일", false); err != nil {
 		t.Fatal(err)
@@ -395,58 +266,5 @@ func TestTrust_믿을_수_없는_기억의_회상_표시(t *testing.T) {
 	}
 	if note := TrustNoteIn(i18n.EN, Memory{Trust: TrustUntrusted}); !strings.Contains(note, "untrusted") {
 		t.Fatalf("en note %q", note)
-	}
-}
-
-func TestTrust_두_연결이_동시에_증거를_쌓고_확정을_시도해도_믿을_수_없는_기억은_후보로_남는다(t *testing.T) {
-	testtier.Heavy(t, "SQLite")
-	path := filepath.Join(t.TempDir(), "memory.db")
-	var stores []*Store
-	for range 2 {
-		s, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		stores = append(stores, s)
-	}
-	first, err := stores[0].Save(untrustedLearns(KindFact, "여러 날 나온 웹 글", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	errs := make(chan error, 400)
-	confirmed := StateConfirmed
-	for w, s := range stores {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			for i := range 20 {
-				in := untrustedLearns(KindFact, "여러 날 나온 웹 글", "")
-				in.Day = fmt.Sprintf("2026-12-%02d", 1+(i+w*7)%28) // 다른 세션·다른 날: 증거(SeenDays)가 쌓인다
-				in.Session = fmt.Sprintf("s-%d-%d", w, i)
-				if _, err := s.Save(in); err != nil {
-					errs <- err
-				}
-				if _, err := s.Update(UpdateInput{ID: first.ID, State: &confirmed}); !errors.Is(err, ErrUntrusted) {
-					errs <- fmt.Errorf("update confirm: %v", err)
-				}
-				if _, err := s.Pin(first.ID, Who{}); err == nil {
-					errs <- fmt.Errorf("pinned a candidate")
-				}
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-	got, err := stores[1].Get(first.ID)
-	if err != nil || got.State != StateCandidate || got.Trust != TrustUntrusted || got.Pinned || len(got.Days) < 2 {
-		t.Fatalf("after the race %+v %v", got, err)
 	}
 }

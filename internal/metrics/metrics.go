@@ -49,15 +49,6 @@ type Usage struct {
 	TopIrrelevant []Count `json:"topIrrelevant,omitempty"`
 }
 
-// Writes are the retrospectives' write verdicts and the user's answers.
-type Writes struct {
-	Keep         int `json:"keep"`
-	Hold         int `json:"hold"`
-	Reject       int `json:"reject"`
-	UserRejected int `json:"userRejected"`
-	UserEdited   int `json:"userEdited"`
-}
-
 // Find is memory_find use.
 type Find struct {
 	Total        int     `json:"total"`
@@ -120,10 +111,10 @@ type Report struct {
 	Tools        map[string]int       `json:"tools"`
 	Usage        Usage                `json:"usage"`
 	Ledger       memory.LedgerSummary `json:"ledger"`
-	Writes       Writes               `json:"writes"`
 	Graph        Graph                `json:"graph"`
-	States       map[string]int       `json:"states"` // 지금 기억 수(상태별)
-	Legacy       memory.LegacyCount   `json:"legacy"` // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
+	States       map[string]int       `json:"states"`   // 지금 기억 수(상태별)
+	Legacy       memory.LegacyCount   `json:"legacy"`   // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
+	Tracking     Tracking             `json:"tracking"` // 실사용 지표(설정 metrics, 계획 T10)
 	// 옛 기억 정리를 시작하기 전 상태별 기억 수(끝 기준 3의 「전」). 시작하지 않았으면 nil
 	LegacyBaseline *memory.LegacyBaseline `json:"legacyBaseline,omitempty"`
 }
@@ -142,7 +133,7 @@ type Graph struct {
 }
 
 func graphNow(s *memory.Store) (Graph, error) {
-	ms, err := s.List(memory.StateCandidate, memory.StateConfirmed, memory.StateStale) // 숨김(거절한 후보)은 뺀다
+	ms, err := s.List(memory.StateCurrent, memory.StateSuperseded) // 치움(옛 거절한 후보 포함)은 뺀다
 	if err != nil {
 		return Graph{}, err
 	}
@@ -365,11 +356,9 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 	if b, ok := s.LegacyBaseline(); ok {
 		r.LegacyBaseline = &b
 	}
-	jc, err := s.JudgmentCounts(startMs, endMs)
-	if err != nil {
+	if r.Tracking, err = track(s, from, to); err != nil {
 		return r, err
 	}
-	r.Writes = Writes{Keep: jc[memory.VerdictKeep], Hold: jc[memory.VerdictHold], Reject: jc[memory.VerdictReject], UserRejected: jc["user_reject"], UserEdited: jc["user_edit"]}
 	return r, nil
 }
 
@@ -440,15 +429,17 @@ func RenderIn(r Report, lg i18n.Lang) string {
 	b.WriteString(i18n.TIn(lg, "metrics.proposals", p.Created, p.Approved, p.Edited, p.Rejected, p.Pending, p.OldestPendingDays) + "\n")
 	sc := r.Sources
 	b.WriteString(i18n.TIn(lg, "metrics.sources", sc.Detected, sc.Proposals, sc.Kept, sc.Absent, sc.Gone, sc.OK, sc.Edit, sc.Stale) + "\n")
-	w := r.Writes
-	b.WriteString(i18n.TIn(lg, "metrics.writes", w.Keep, w.Hold, w.Reject, w.UserRejected, w.UserEdited) + "\n")
 	l := r.Ledger
 	b.WriteString(i18n.TIn(lg, "metrics.ledger", l.Changes,
 		l.Judged[memory.VerdictHelped], l.Judged[memory.VerdictHarmful], l.Judged[memory.VerdictNoEffect], l.Judged[memory.VerdictMixed], l.Evidence, l.Pending) + "\n")
 	g := r.Graph
 	b.WriteString(i18n.TIn(lg, "metrics.graph", g.Memories, g.Clusters, g.Other, pct(g.OtherRate), g.Untagged, g.Links, g.TopicTags) + "\n")
-	states := func(m map[string]int) string {
-		return i18n.TIn(lg, "metrics.states", m[memory.StateCandidate], m[memory.StateConfirmed], m[memory.StateStale], m[memory.StateHidden])
+	states := func(raw map[string]int) string {
+		m := map[string]int{} // 옛 회고가 meta에 남긴 수는 스키마 8 전의 상태 이름이다: 대응표로 읽는다
+		for k, v := range raw {
+			m[memory.LegacyState(k, false)] += v
+		}
+		return i18n.TIn(lg, "metrics.states", m[memory.StateCurrent], m[memory.StateSuperseded], m[memory.StateRemoved])
 	}
 	b.WriteString(i18n.TIn(lg, "metrics.states_line", states(r.States)))
 	if lb := r.LegacyBaseline; lb != nil {
@@ -470,5 +461,6 @@ func RenderIn(r Report, lg i18n.Lang) string {
 		}
 		b.WriteString(i18n.TIn(lg, "metrics.legacy_left", l.Left) + "\n")
 	}
+	renderTracking(&b, lg, r.Tracking)
 	return b.String()
 }

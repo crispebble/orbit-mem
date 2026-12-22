@@ -21,15 +21,16 @@ func saved(t *testing.T, s *Store, title string) Memory {
 func TestLink_양쪽에서_보이고_같은_쌍은_하나(t *testing.T) {
 	s, _ := newTestStore(t)
 	a, b := saved(t, s, "A 기억"), saved(t, s, "B 기억")
-	l, created, err := s.Link(LinkInput{From: b.ID, To: a.ID, Note: "같은 결정 token=sk-abcdefghijklmnop1234", Origin: LinkOriginAI, OriginRef: "claude:s1"})
+	// 비밀값이 든 쪽지는 입구 검사가 거절한다(명세 · orbit-mem 2판 10절, TestLink_연결_쪽지도_입구_검사를_거친다).
+	if _, _, err := s.Link(LinkInput{From: b.ID, To: a.ID, Note: "같은 결정 token=sk-abcdefghijklmnop1234", Origin: LinkOriginAI}); !errors.Is(err, ErrRejected) {
+		t.Fatalf("비밀값 쪽지: %v", err)
+	}
+	l, created, err := s.Link(LinkInput{From: b.ID, To: a.ID, Note: "같은 결정", Origin: LinkOriginAI, OriginRef: "claude:s1"})
 	if err != nil || !created {
 		t.Fatalf("잇기: %v %v", created, err)
 	}
 	if l.A >= l.B {
 		t.Errorf("양 끝을 id 순으로 맞추지 않았습니다: %s %s", l.A, l.B)
-	}
-	if l.Note == "같은 결정 token=sk-abcdefghijklmnop1234" {
-		t.Error("근거 글의 비밀값을 가리지 않았습니다")
 	}
 	again, created, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI})
 	if err != nil || created || again.ID != l.ID {
@@ -60,7 +61,7 @@ func TestUnlink_지우지_않고_뗀_기록을_남긴다(t *testing.T) {
 	a, b := saved(t, s, "A 기억"), saved(t, s, "B 기억")
 	l, _, _ := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI})
 	c.t = c.t.Add(60e9)
-	removed, err := s.Unlink(b.ID, a.ID, LinkOriginAI, "관련 없음")
+	removed, err := s.Unlink(b.ID, a.ID, LinkOriginAI, "관련 없음", Who{})
 	if err != nil || !removed {
 		t.Fatalf("떼기: %v %v", removed, err)
 	}
@@ -75,7 +76,7 @@ func TestUnlink_지우지_않고_뗀_기록을_남긴다(t *testing.T) {
 	if at != c.t.UnixMilli() || origin != LinkOriginAI || reason != "관련 없음" {
 		t.Errorf("뗀 기록: %d %s %s", at, origin, reason)
 	}
-	if removed, err := s.Unlink(a.ID, b.ID, LinkOriginAI, ""); err != nil || removed {
+	if removed, err := s.Unlink(a.ID, b.ID, LinkOriginAI, "", Who{}); err != nil || removed {
 		t.Errorf("없는 연결 떼기는 아무것도 하지 않습니다: %v %v", removed, err)
 	}
 	l2, created, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginRetro, OriginRef: "p-1"})
@@ -108,7 +109,7 @@ func TestLinks_살아_있는_연결과_사건(t *testing.T) {
 	a, b, c := saved(t, s, "A 기억"), saved(t, s, "B 기억"), saved(t, s, "C 기억")
 	_, _, _ = s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI})
 	_, _, _ = s.Link(LinkInput{From: b.ID, To: c.ID, Origin: LinkOriginUser})
-	_, _ = s.Unlink(a.ID, b.ID, LinkOriginUser, "")
+	_, _ = s.Unlink(a.ID, b.ID, LinkOriginUser, "", Who{})
 	ls, err := s.Links()
 	if err != nil || len(ls) != 1 || ls[0].Origin != LinkOriginUser {
 		t.Fatalf("살아 있는 연결: %+v %v", ls, err)

@@ -187,22 +187,15 @@ func runAt(words, want []string, start int) int {
 	return -1
 }
 
-// ToolInputScores are the recall scores (0~1) of ms against a tool input, by memory id, for the tool input gate
-// (명세 T-1): the score function of the recall of a request (tokens scored as FindScored scores them with
-// SkipUnknownTokens, rank.go) over the title, topic, tags, aliases and body of ms, with the input's meaningful words
-// (MeaningfulWords) as the query. It differs from the request's score in three ways:
-//   - The query leaves out one-character Latin and digit words (RecallQuery keeps them). In a command they are
-//     flags and counts (-m, -n, =1), and as prefix tokens they match any memory with a word that starts so: on a
-//     sample, 「go test ./x -count=1」 scored an unrelated lesson 0.45 by its 1 and a number of a date in its body.
-//   - The token weights (IDF) are counted over ms, not over the store, and 의 is not taken off a one-syllable noun
-//     the store knows (resolveGenitives, which a command or a path hardly holds). Both would need a read of the
-//     store, and the tool recall runs before every tool call with only the triggered memories read.
-//
-// A memory that shares no token with the input is left out (score 0); an input with no words gives none.
-func ToolInputScores(ms []Memory, input string) map[string]float64 {
+// ToolInputMatch is what the memories of a tool recall share with the input of the call. MatchToolInput reads
+// their texts once; the gate takes Shares and the order takes Scores from it.
+type ToolInputMatch struct{ r *ranker } // r is nil when there is nothing to match
+
+// MatchToolInput matches ms against a tool input.
+func MatchToolInput(ms []Memory, input string) ToolInputMatch {
 	qs := scoreTokens(strings.Join(MeaningfulWords(input), " "))
 	if len(qs) == 0 || len(ms) == 0 {
-		return nil
+		return ToolInputMatch{}
 	}
 	r := newRanker(qs)
 	r.skipUnknown = true
@@ -211,7 +204,43 @@ func ToolInputScores(ms []Memory, input string) map[string]float64 {
 		r.add(m.ID, tokensOf(m.Title, m.Topic, tags, aliasesJSON(m.Aliases), m.Body))
 	}
 	r.total = len(ms)
-	return r.scores()
+	return ToolInputMatch{r}
+}
+
+// Scores are the recall scores (0~1) of the memories against the tool input, by memory id, for the order of the
+// tool recall: the score function of the recall of a request (tokens scored as FindScored scores them with
+// SkipUnknownTokens, rank.go) over the title, topic, tags, aliases and body of ms, with the input's meaningful words
+// (MeaningfulWords) as the query. It differs from the request's score in two ways:
+//   - The query leaves out one-character Latin and digit words (RecallQuery keeps them). In a command they are
+//     flags and counts (-m, -n, =1), and as prefix tokens they match any memory with a word that starts so: on a
+//     sample, 「go test ./x -count=1」 scored an unrelated lesson 0.45 by its 1 and a number of a date in its body.
+//   - The token weights (IDF) are counted over ms, not over the store, and 의 is not taken off a one-syllable noun
+//     the store knows (resolveGenitives, which a command or a path hardly holds). Both would need a read of the
+//     store, and the tool recall runs before every tool call with only the triggered memories read.
+//
+// A memory that shares no token with the input is left out (score 0); an input with no words gives none.
+func (t ToolInputMatch) Scores() map[string]float64 {
+	if t.r == nil {
+		return nil
+	}
+	return t.r.scores()
+}
+
+// Shares are the matched shares (0~1) of the memories against the tool input, by memory id, for the tool input
+// gate (명세 T-1): the share of the input's words, weighed by IDF, that a memory holds anywhere (a word it holds
+// only as the start of a longer one counts half). It reads the same words and weights as Scores but looks at no
+// length, field or repeat: the gate asks whether a memory bears on the input at all, and a long body does not
+// make it bear less.
+func (t ToolInputMatch) Shares() map[string]float64 {
+	if t.r == nil {
+		return nil
+	}
+	return t.r.shares()
+}
+
+// ToolInputScores is MatchToolInput(ms, input).Scores().
+func ToolInputScores(ms []Memory, input string) map[string]float64 {
+	return MatchToolInput(ms, input).Scores()
 }
 
 // TriggeredByInput says whether calling tool with input should recall m. A trigger that names the tool with no

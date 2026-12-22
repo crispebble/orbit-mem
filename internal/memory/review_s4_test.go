@@ -27,7 +27,7 @@ func outcomes(rep PlanReport) []planOutcome {
 func liveHolders(t *testing.T, s *Store, scope, topic string) int {
 	t.Helper()
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND state IN ('candidate','confirmed')`, scope, topic).Scan(&n); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND state='current'`, scope, topic).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -168,55 +168,6 @@ func TestReviewA3_대체도_계획_뒤_바뀐_기억은_건너뛰고_같은_항�
 	}
 }
 
-func TestReviewA4_되돌려서_한_자리에_현재값이_둘이면_감사_목록에_어긋남으로_남긴다(t *testing.T) {
-	s := supStore(t)
-	a, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Atlas 댓글 밑줄", "")))
-	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: a.ID, Version: a.Version, Topic: "댓글 표시", Basis: "ai"}}}, planMap, false)
-	if err != nil || len(rep.Applied) != 1 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	if _, err := s.Update(UpdateInput{ID: a.ID, Topic: ptr("다른 주제")}); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Atlas 댓글 배경", "댓글 표시")))
-	// 사람이 a의 판 4를 고쳐서 원장 줄은 그대로 되돌릴 수 없다: 판을 맞춘 다른 경우로 본다.
-	c, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Forma 버튼", "")))
-	rep, err = s.ApplyPlan(Plan{Items: []PlanItem{{ID: c.ID, Version: c.Version, Topic: "버튼 모양", Basis: "ai"}}}, planMap, false)
-	if err != nil || len(rep.Applied) != 1 {
-		t.Fatalf("%+v %v", rep, err)
-	}
-	_ = b
-	// c를 옮긴 뒤 같은 자리에 같은 주제가 하나 더 생겼다가, c의 주제 주기를 되돌렸다가 다시 되돌리면 둘이 된다.
-	d, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Forma 버튼 둥글게", "")))
-	if _, err := s.RevertChange(rep.Applied[0].LedgerID, Who{}, "되돌림"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Update(UpdateInput{ID: d.ID, Topic: ptr("버튼 모양")}); err != nil {
-		t.Fatal(err)
-	}
-	var revertLine string
-	if err := s.db.QueryRow(`SELECT id FROM ledger WHERE revert_of=?`, rep.Applied[0].LedgerID).Scan(&revertLine); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.RevertChange(revertLine, Who{}, "되돌림의 되돌림"); err != nil {
-		t.Fatal(err)
-	}
-	if liveHolders(t, s, c.Scope, "버튼 모양") != 2 {
-		t.Fatal("setup: expected two current values")
-	}
-	au, err := s.Audit(AuditFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, f := range au.Conflicts {
-		found = found || (f.MemoryID == c.ID && f.OtherID == d.ID) || (f.MemoryID == d.ID && f.OtherID == c.ID)
-	}
-	if !found {
-		t.Fatalf("no conflict in the audit list: %+v", au.Conflicts)
-	}
-}
-
 func TestReviewA5_일지_옮기기를_되돌린_것을_되돌리면_활동_줄이_돌아온다(t *testing.T) {
 	s := supStore(t)
 	j := journal(t, s, SaveInput{Title: "2026-11-03 하루 회고", Body: "정리만 했다", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
@@ -225,14 +176,14 @@ func TestReviewA5_일지_옮기기를_되돌린_것을_되돌리면_활동_줄�
 		t.Fatalf("%+v %v", rep, err)
 	}
 	res, err := s.RevertChange(rep.Applied[0].LedgerID, Who{}, "되돌림")
-	if err != nil || s.ActivityCount() != 0 || mustGet(t, s, j.ID).State == StateStale {
+	if err != nil || s.ActivityCount() != 0 || mustGet(t, s, j.ID).State == StateRemoved {
 		t.Fatalf("revert: %v %d", err, s.ActivityCount())
 	}
 	if _, err := s.RevertChange(res.LedgerID, Who{}, "되돌림의 되돌림"); err != nil {
 		t.Fatal(err)
 	}
 	acts, _ := s.Activities(ActivityFilter{})
-	if mustGet(t, s, j.ID).State != StateStale || len(acts) != 1 || acts[0].Session != JournalSession(j.ID) || acts[0].Summary != j.Body || acts[0].Host != JournalHost {
+	if mustGet(t, s, j.ID).State != StateRemoved || len(acts) != 1 || acts[0].Session != JournalSession(j.ID) || acts[0].Summary != j.Body || acts[0].Host != JournalHost {
 		t.Fatalf("revert of revert: %s %+v", mustGet(t, s, j.ID).State, acts)
 	}
 }
@@ -263,7 +214,7 @@ func TestReviewA6_원장을_못_쓰면_나누기와_일지_옮기기는_아무�
 		t.Fatal("journal move without a ledger succeeded")
 	}
 	if count(`SELECT COUNT(*) FROM memories`) != memories || count(`SELECT COUNT(*) FROM proposals`) != proposals || s.ActivityCount() != 0 ||
-		mustGet(t, s, m.ID).State == StateStale || mustGet(t, s, j.ID).State == StateStale {
+		mustGet(t, s, m.ID).State == StateSuperseded || mustGet(t, s, j.ID).State == StateRemoved {
 		t.Fatal("half state left")
 	}
 }

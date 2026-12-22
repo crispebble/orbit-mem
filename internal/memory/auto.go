@@ -22,7 +22,8 @@ const StatusAuto = "auto"
 // ledger keeps the version before (설계 · orbit-mem 2판 18.3).
 var AutoKinds = []string{ProposalConfirm, ProposalMerge, ProposalStale, ProposalSupersede, ProposalLink, ProposalRetag, ProposalEdit, ProposalReclassify}
 
-// EventAutoReverted is an automatic change the ledger judged harmful and the store undid.
+// EventAutoReverted is an automatic change the ledger judged harmful and the store undid. Nothing writes it since
+// the judging was removed (명세 · orbit-mem 2판 6절); the events of before stay and the audit still reads them.
 const EventAutoReverted = "audit.auto_reverted"
 
 // AutoInput is one automatic change.
@@ -33,8 +34,8 @@ type AutoInput struct {
 	MemoryIDs []string
 	Payload   Payload
 	RetroID   string
-	Who       Who    // 비우면 자동화
-	Evidence  string // 확정의 증거(EvidenceSeenDays…). 확정은 증거가 있어야 한다
+	Who       Who    // 비우면 사람 명령이 부른 자동화(아래 AutoApply)
+	Evidence  string // 확정의 까닭. 원장의 제안에 남는다
 	// MapMove is a move by the product map (S3-R5): an edit that only takes one product:? memory to
 	// product:<name>. The map the person wrote is its ground, so it moves a memory holding the user's
 	// words too; its content does not change.
@@ -43,43 +44,28 @@ type AutoInput struct {
 	// topic, or a supersession by the newer memory that source precedence allows. Its content does not
 	// change, so it moves a memory holding the user's words too.
 	PlanMove bool
-
-	// autoMode, when set, is the auto mode a confirm change is checked under (confirmBlockedUnder) instead of the
-	// store's policy: the auto mode of the save that asked for the confirmation.
-	autoMode *bool
 }
 
-// AutoApply applies one automatic change: it checks the rules (what the user
-// said stays, confirmation needs evidence), keeps a proposal row with status
-// auto, applies it and writes the ledger line. The result's LedgerID undoes it.
+// AutoApply applies one automatic change: it checks that the change still has something to do and was not
+// turned down before, keeps a proposal row with status auto, applies it and writes the ledger line. It changes
+// the user's words too (명세 · orbit-mem 2판 6절); words in.Who carries stay on the changed memories. The
+// result's LedgerID undoes it.
+//
+// AutoApply is reached only from commands the person runs (the pending queue drain, plan apply): an empty Who is
+// an automation's change applied by the person's command, so the write policy reads the command line channel.
 func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if in.Who.Actor == "" {
 		in.Who.Actor = ActorAutomation
+		if in.Who.Channel == "" {
+			in.Who.Channel = ChannelCLI
+		}
 	}
 	if !slices.Contains(AutoKinds, in.Kind) {
 		return DecideResult{}, i18n.Errorf("memory.err.auto_kind", ErrInvalid, in.Kind, strings.Join(AutoKinds, "|"))
 	}
-	explicit := len(in.MemoryIDs) > 0
 	pi := ProposalInput{Kind: in.Kind, Title: in.Title, Body: in.Body, MemoryIDs: in.MemoryIDs, Payload: in.Payload, RetroID: in.RetroID}
 	if err := s.prepare(&pi); err != nil {
 		return DecideResult{}, err
-	}
-	if in.Kind == ProposalRetag && !explicit {
-		// 태그 묶기는 뺄 태그를 가진 기억 모두를 고른다. 사용자 인용 기억은 사용자 말 없이 건너뛴다.
-		if in.Who.quote() == "" && !in.Who.human() {
-			var keep []string
-			for _, id := range pi.MemoryIDs {
-				if p, err := s.Protected(id); err != nil {
-					return DecideResult{}, err
-				} else if !p {
-					keep = append(keep, id)
-				}
-			}
-			if len(keep) == 0 {
-				return DecideResult{}, fmt.Errorf("%w: %s", ErrAutoSkip, in.Title)
-			}
-			pi.MemoryIDs = keep
-		}
 	}
 	// 사람이 거절한 제안이나 되돌린 자동 변경은 자동화가 다시 하지 않는다.
 	if err := s.notAgain(pi); err != nil {
@@ -93,19 +79,19 @@ func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 		if err := s.mapMoveOnly(in); err != nil {
 			return DecideResult{}, err
 		}
-		targets = nil // 범위만 옮긴다: 사용자 말을 바꾸지 않는다
+		targets = nil // 범위만 옮긴다: 사용자 말 출처를 붙이지 않는다
 	}
 	if in.PlanMove {
 		if err := s.planMoveOnly(in); err != nil {
 			return DecideResult{}, err
 		}
-		targets = nil // 자리·주제만 옮기거나 출처 우선순위가 허락한 대체다: 사용자 말을 바꾸지 않는다
+		targets = nil // 자리·주제만 옮기거나 출처 우선순위가 허락한 대체다: 사용자 말 출처를 붙이지 않는다
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return DecideResult{}, err
 	}
-	err = guardTx(tx, in.Who, s.nowMs(), targets...)
+	err = attachQuoteTx(tx, in.Who, s.nowMs(), targets...)
 	if err == nil {
 		err = tx.Commit()
 	} else {
@@ -114,19 +100,15 @@ func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, err
 	}
-	ev, err := s.autoReady(in, pi)
-	if err != nil {
+	if err := s.autoReady(in, pi); err != nil {
 		return DecideResult{}, err
-	}
-	if ev != "" {
-		in.Evidence = ev
 	}
 	pi.Payload.Actor, pi.Payload.Evidence = in.Who.actor(), in.Evidence
 	p, err := s.insertProposal(pi, StatusAuto)
 	if err != nil {
 		return DecideResult{}, err
 	}
-	res, err := s.applyRecorded(&p, DecideInput{ID: p.ID, Decision: "approve"})
+	res, err := s.applyRecorded(&p, DecideInput{ID: p.ID, Decision: "approve", Who: in.Who})
 	if err != nil {
 		return res, err
 	}
@@ -155,40 +137,18 @@ func (s *Store) notAgain(pi ProposalInput) error {
 	return nil
 }
 
-// autoReady checks that an automatic change still has something to do, and
-// for a confirmation returns its evidence.
-func (s *Store) autoReady(in AutoInput, pi ProposalInput) (string, error) {
-	evidence := ""
+// autoReady checks that an automatic change still has something to do: a confirmation needs candidates, the
+// other changes live memories.
+func (s *Store) autoReady(in AutoInput, pi ProposalInput) error {
 	switch in.Kind {
 	case ProposalConfirm:
+		// 스키마 8에는 후보가 없다(명세 · orbit-mem 2판 13절): 확정할 기억이 없으니 늘 건너뛴다.
 		for _, id := range pi.MemoryIDs {
-			m, err := getTx(s.db, id)
-			if err != nil {
-				return "", err
-			}
-			if m.State != StateCandidate {
-				return "", fmt.Errorf("%w: %s", ErrAutoSkip, id)
-			}
-			ev, err := s.EvidenceFor(id)
-			if err != nil {
-				return "", err
-			}
-			if ev == "" {
-				return "", fmt.Errorf("%w: %s", ErrNoEvidence, id)
-			}
-			auto := s.Policy.AutoMode
-			if in.autoMode != nil {
-				auto = *in.autoMode
-			}
-			if why, err := s.confirmBlockedUnder(id, auto); err != nil {
-				return "", err
-			} else if why != "" {
-				return "", fmt.Errorf("%w: %s (%s)", ErrAutoSkip, id, why)
-			}
-			if evidence == "" {
-				evidence = ev
+			if _, err := getTx(s.db, id); err != nil {
+				return err
 			}
 		}
+		return fmt.Errorf("%w: %v", ErrAutoSkip, pi.MemoryIDs)
 	case ProposalStale, ProposalSupersede, ProposalEdit, ProposalReclassify:
 		ids := pi.MemoryIDs
 		if in.Kind == ProposalSupersede {
@@ -197,14 +157,14 @@ func (s *Store) autoReady(in AutoInput, pi ProposalInput) (string, error) {
 		for _, id := range ids {
 			m, err := getTx(s.db, id)
 			if err != nil {
-				return "", err
+				return err
 			}
-			if m.State != StateCandidate && m.State != StateConfirmed {
-				return "", fmt.Errorf("%w: %s", ErrAutoSkip, id)
+			if m.State != StateCurrent {
+				return fmt.Errorf("%w: %s", ErrAutoSkip, id)
 			}
 		}
 	}
-	return evidence, nil
+	return nil
 }
 
 // applyRecorded applies a stored proposal and writes its ledger line. A change
@@ -226,8 +186,10 @@ func (s *Store) applyRecorded(p *Proposal, in DecideInput) (DecideResult, error)
 	if p.Kind == ProposalRetag {
 		before.Memories = slices.DeleteFunc(before.Memories, func(m Memory) bool { return !slices.Contains(res.Changed, m.ID) })
 	}
-	if res.LedgerID, err = s.recordLedger(*p, before, res); err != nil {
-		return res, i18n.Errorf("memory.err.ledger_write", err)
+	if p.Kind != ProposalRevert { // 되돌리기는 제 원장 줄을 이미 남겼다
+		if res.LedgerID, err = s.recordLedger(*p, before, res, in.Who); err != nil {
+			return res, i18n.Errorf("memory.err.ledger_write", err)
+		}
 	}
 	res.Proposal = *p
 	return res, nil
@@ -265,123 +227,29 @@ func (s *Store) ledgerFor(ref string) (LedgerEntry, error) {
 	return s.LedgerEntry(id)
 }
 
-// isAuto says whether a ledger line was an automatic change.
+// isAuto says whether a ledger line was an automatic change (a proposal kept with status auto). Lines written by
+// recordChangeTx have no proposal and are not.
 func (s *Store) isAuto(e LedgerEntry) bool {
 	var status string
 	_ = s.db.QueryRow(`SELECT status FROM proposals WHERE id=?`, e.ProposalID).Scan(&status)
 	return status == StatusAuto
 }
 
-// RevertChange undoes one ledger line (by its id or its proposal's id): the
-// memories go back to the version before it (an automatic confirmation goes
-// back to candidate). The undo is itself a ledger line. An automation may only
-// undo automatic changes.
+// RevertChange undoes one ledger line, by its id or by the id of the proposal it came from, with Revert: the
+// undo is a change of its own, for any writer the write policy lets revert (the restriction of an automation to
+// automatic changes and of the person's changes to the person is gone, 명세 · orbit-mem 2판 10절). reason goes into
+// the undo's ledger line. The result carries the undo's line (LedgerID) and the memories it wrote.
 func (s *Store) RevertChange(ref string, w Who, reason string) (DecideResult, error) {
 	e, err := s.ledgerFor(ref)
 	if err != nil {
 		return DecideResult{}, err
 	}
-	// 제안 줄을 넣기 전에 거절한다: 지운 기억이 든 변경은 되돌릴 수 없고, 거절한 시도가 제안 표에 남으면 안 된다.
-	if err := revertableErr(e.Before); err != nil {
-		return DecideResult{}, err
-	}
-	if !w.human() && !s.isAuto(e) {
-		return DecideResult{}, fmt.Errorf("%w: %s", ErrProtected, e.ID)
-	}
-	title := "되돌림: " + e.ProposalKind + " " + e.ID
-	if p, err := s.GetProposal(e.ProposalID); err == nil {
-		title = "되돌림: " + p.Title
-	}
-	pi := ProposalInput{Kind: ProposalRevert, Title: title, Body: strings.TrimSpace(reason), Payload: Payload{LedgerID: e.ID, Actor: w.actor()}}
-	if err := s.prepare(&pi); err != nil {
-		return DecideResult{}, err
-	}
-	// 그 변경이 실제로 바꾼 기억만 본다(대체의 대신하는 기억처럼 바뀌지 않은 쪽은 되돌려도 그대로다).
-	var ids []string
-	for _, m := range e.Before.Memories {
-		if v, ok := e.Before.After[m.ID]; !ok || v != m.Version {
-			ids = append(ids, m.ID)
-		}
-	}
-	tx, err := s.db.Begin()
+	r, err := s.revertChange(e.ID, w, reason)
 	if err != nil {
 		return DecideResult{}, err
 	}
-	err = guardTx(tx, w, s.nowMs(), ids...)
-	if err == nil {
-		err = tx.Commit()
-	} else {
-		tx.Rollback()
-	}
-	if err != nil {
-		return DecideResult{}, err
-	}
-	status := StatusApproved // 사람, 또는 사람의 말을 전하는 AI
-	if w.actor() == ActorAutomation {
-		status = StatusAuto
-	}
-	p, err := s.insertProposal(pi, status)
-	if err != nil {
-		return DecideResult{}, err
-	}
-	p.Note = strings.TrimSpace(reason)
-	_, _ = s.db.Exec(`UPDATE proposals SET note=? WHERE id=?`, p.Note, p.ID)
-	res, err := s.applyRecorded(&p, DecideInput{ID: p.ID, Decision: "approve"})
-	if err != nil {
-		return res, err
-	}
-	_ = s.RecordEvent(Event{Kind: EventProposalDecided}, map[string]any{"proposalId": p.ID, "proposalKind": p.Kind, "decision": "revert", "actor": w.actor()})
-	return res, nil
-}
-
-// AutoRevert is one harmful automatic change the store undid (or could not).
-type AutoRevert struct {
-	LedgerID string `json:"ledgerId"`
-	RevertID string `json:"revertId,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Error    string `json:"error,omitempty"`
-}
-
-// RevertHarmfulAuto undoes every automatic change the ledger judged harmful
-// and not undone yet, and leaves an event for each so the person hears of it.
-// A change that cannot be undone (the memory changed again) is reported once.
-func (s *Store) RevertHarmfulAuto() ([]AutoRevert, error) {
-	rows, err := s.db.Query(`SELECT l.id, p.title FROM ledger l JOIN proposals p ON p.id=l.proposal_id
-		WHERE l.verdict=? AND l.reverted_by='' AND p.status=? AND l.revert_of='' ORDER BY l.at`, VerdictHarmful, StatusAuto)
-	if err != nil {
-		return nil, err
-	}
-	type line struct{ id, title string }
-	var todo []line
-	for rows.Next() {
-		var l line
-		if rows.Scan(&l.id, &l.title) == nil {
-			todo = append(todo, l)
-		}
-	}
-	rows.Close()
-	var out []AutoRevert
-	for _, l := range todo {
-		if s.autoRevertTried(l.id) {
-			continue
-		}
-		r := AutoRevert{LedgerID: l.id, Title: l.title}
-		res, err := s.RevertChange(l.id, Who{Actor: ActorAutomation}, "효과 원장 판정 해로움: 자동 되돌림")
-		if err != nil {
-			r.Error = err.Error()
-		} else {
-			r.RevertID = res.LedgerID
-		}
-		_ = s.RecordEvent(Event{Kind: EventAutoReverted}, map[string]any{"ledgerId": r.LedgerID, "revertId": r.RevertID, "title": ClipRunes(r.Title, 200), "error": r.Error})
-		out = append(out, r)
-	}
-	return out, nil
-}
-
-func (s *Store) autoRevertTried(ledgerID string) bool {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM events WHERE kind=? AND data LIKE ?`, EventAutoReverted, `%"ledgerId":"`+ledgerID+`"%`).Scan(&n)
-	return n > 0
+	_ = s.RecordEvent(Event{Kind: EventProposalDecided}, map[string]any{"ledgerId": e.ID, "revertId": r.ChangeID, "decision": "revert", "actor": w.actor()})
+	return DecideResult{LedgerID: r.ChangeID, Changed: r.Changed}, nil
 }
 
 // ChangeOutcome says what happened to a change an automation submitted. A
@@ -396,14 +264,11 @@ type ChangeOutcome struct {
 	Changed  []string `json:"changed,omitempty"`
 }
 
-// SubmitChange is how an automation hands in a change. A change to what the
-// user said (a quoted memory, an instruction file, a change the person made)
-// without the user's words is not applied: the caller asks the user while
-// working and comes back with the user's words. A confirmation without
-// evidence leaves the candidate as it is, and a direction is the
-// retrospective's report, not a memory change. Everything else is applied at
-// once and kept in the ledger, where the person undoes what is wrong. No
-// pending proposal is made.
+// SubmitChange is how an automation hands in a change. An instruction file and
+// the undo of a change the person made are not applied: the caller asks the
+// user. A direction is the retrospective's report, not a memory change.
+// Everything else, the user's words included, is applied at once and kept in
+// the ledger, where the person undoes what is wrong. No pending proposal is made.
 func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 	if w.Actor == "" {
 		w.Actor = ActorAutomation
@@ -415,14 +280,9 @@ func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 		res, err := s.RevertChange(in.Payload.LedgerID, w, in.Body)
 		switch {
 		case err == nil:
-			return ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}, nil
-		case errors.Is(err, ErrProtected):
-			// 자동 변경인데 막혔으면 되돌릴 기억이 그 사이 사용자 말을 담게 된 것이다.
-			if e, lerr := s.ledgerFor(in.Payload.LedgerID); lerr == nil && s.isAuto(e) {
-				id := strings.TrimPrefix(err.Error(), ErrProtected.Error()+": ")
-				return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.ask_user", id)}, nil
-			}
-			return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.revert_human", in.Payload.LedgerID)}, nil
+			return ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Changed: res.Changed}, nil
+		case errors.Is(err, ErrNotAllowed): // 쓰기 정책 표가 이 통로의 되돌리기를 허락하지 않는다
+			return ChangeOutcome{Reason: err.Error()}, nil
 		}
 		return ChangeOutcome{}, err
 	case ProposalApplyFile:
@@ -434,38 +294,9 @@ func (s *Store) SubmitChange(in ProposalInput, w Who) (ChangeOutcome, error) {
 	if !slices.Contains(AutoKinds, in.Kind) {
 		return ChangeOutcome{}, i18n.Errorf("memory.err.proposal_kind_title", ErrInvalid, strings.Join(ProposalKinds, "|"))
 	}
-	// 여러 기억의 낡음은 사용자 말을 담은 기억만 빼고 적용한다: 그 하나 때문에 나머지 정리가 사라지지 않게.
-	var held []string
-	if in.Kind == ProposalStale && len(in.MemoryIDs) > 1 && w.quote() == "" && !w.human() {
-		var keep []string
-		for _, id := range in.MemoryIDs {
-			if p, err := s.Protected(id); err != nil {
-				return ChangeOutcome{}, err
-			} else if p {
-				held = append(held, id)
-			} else {
-				keep = append(keep, id)
-			}
-		}
-		if len(held) > 0 && len(keep) > 0 {
-			in.MemoryIDs = keep
-		} else {
-			held = nil
-		}
-	}
 	res, err := s.AutoApply(AutoInput{Kind: in.Kind, Title: in.Title, Body: in.Body, MemoryIDs: in.MemoryIDs, Payload: in.Payload, RetroID: in.RetroID, Who: w})
-	switch {
-	case err == nil:
-		out := ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}
-		if len(held) > 0 {
-			out.AskUser, out.Reason = true, i18n.T("memory.reason.ask_user", strings.Join(held, ", "))
-		}
-		return out, nil
-	case errors.Is(err, ErrProtected):
-		id := strings.TrimPrefix(err.Error(), ErrProtected.Error()+": ")
-		return ChangeOutcome{AskUser: true, Reason: i18n.T("memory.reason.ask_user", id)}, nil
-	case errors.Is(err, ErrNoEvidence):
-		return ChangeOutcome{Reason: i18n.T("memory.reason.no_evidence")}, nil
+	if err == nil {
+		return ChangeOutcome{Applied: true, LedgerID: res.LedgerID, Proposal: res.Proposal, Changed: res.Changed}, nil
 	}
 	return ChangeOutcome{Reason: errText(err)}, err
 }
@@ -494,24 +325,4 @@ func (s *Store) mapMoveOnly(in AutoInput) error {
 		return fmt.Errorf("%w: map move takes product:? only, not %s", ErrInvalid, m.Scope)
 	}
 	return nil
-}
-
-// RecordEdit leaves a ledger line for a direct edit that already happened (memory_update moving a
-// memory's applies-to, S4 명세 1.1·3.1): before is the memory as it was. An edit by someone other
-// than the person is kept as an automatic change, so the audit list shows it; `audit revert` undoes
-// it either way (applies-to, topic and the core flag come back, ledger.go revert).
-func (s *Store) RecordEdit(before Memory, title, basis string, w Who) (string, error) {
-	status := StatusApproved
-	if !w.human() {
-		status = StatusAuto
-	}
-	if q := w.quote(); q != "" {
-		basis = strings.TrimSpace(basis + "\n사용자 말: " + q)
-	}
-	pi := ProposalInput{Kind: ProposalEdit, Title: title, Body: basis, MemoryIDs: []string{before.ID}, Payload: Payload{Actor: w.actor()}}
-	p, err := s.insertProposal(pi, status)
-	if err != nil {
-		return "", err
-	}
-	return s.recordLedger(p, LedgerBefore{Memories: []Memory{before}}, DecideResult{})
 }

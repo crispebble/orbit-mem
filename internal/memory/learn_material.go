@@ -289,7 +289,7 @@ func learnSaved(q querier, session string) ([]string, error) {
 // learnDuplicatesAndTopicless reads the live memories once: the pairs where a memory saved in a target
 // session is alike another live memory of its scope, and the live memories without a topic (journals aside).
 func (s *Store) learnDuplicatesAndTopicless(sessions []LearnSession) ([]LearnDuplicate, []LearnBrief, error) {
-	live, err := s.list([]string{StateCandidate, StateConfirmed})
+	live, err := s.list([]string{StateCurrent})
 	if err != nil {
 		return nil, nil, err
 	}

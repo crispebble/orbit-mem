@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,13 +41,17 @@ func openStore() (*memory.Store, error) {
 	if cfg, err := loadConfig(); err == nil {
 		s.Policy = policyOf(cfg)
 	}
+	// 설정 파일을 쓸 때마다 다시 읽는다: 오래 사는 MCP 서버도 config set metrics를 따른다. 읽지 못하면 끔이다.
+	s.Metrics = func() bool {
+		cfg, err := loadConfig()
+		return err == nil && cfg.Metrics
+	}
 	return s, nil
 }
 
-// policyOf is the confirmation and replacement policy of the configuration (A2 counts, autoMode C-9).
+// policyOf is the write policy of the configuration (the repeated-correction count, A2).
 func policyOf(cfg config.Config) memory.Policy {
-	return memory.Policy{SeenDays: cfg.ConfirmSeenDays, FollowedVerified: cfg.ConfirmFollowedVerified, CorrectionSessions: cfg.CorrectionRepeatSessions,
-		AutoMode: cfg.AutoMode}
+	return memory.Policy{CorrectionSessions: cfg.CorrectionRepeatSessions}
 }
 
 // 통로마다 출처 등급의 상한(결정 D6): 조립 지점이 값으로 넣는다. 도메인은 호스트 이름을 모르고, 상한은
@@ -102,7 +107,6 @@ func cmdMCP(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
-	migrateAutoModeOnce(s, a.stderr) // 요구 A-2. stdout은 MCP 통로라 알림은 stderr로 낸다
 	ctx, cancel := signalContext()
 	defer cancel()
 	// 호스트가 대화의 세션 id를 주면(Claude Code) 그 호스트의 대화다(D5): 저장 순간 대조가 실패하면 그 대화의 기록을 따라잡는다
@@ -115,14 +119,7 @@ func cmdMCP(a *app, args []string) error {
 		Actor: actorOf(*actor, memory.ActorAI), TrustLimit: mcpTrustLimit, LoadProducts: func() (place.Map, error) {
 			cfg, err := loadConfig()
 			return cfg.Products, err
-		}, LoadSaveSimilarMin: saveSimilarMinOf, LoadSaveNearMin: saveNearMinOf,
-		// 자동 모드(C-9)는 저장마다 설정을 다시 읽어 바꾸면 다음 저장부터 적용된다. 읽지 못하면 뜰 때 읽은 정책이다.
-		LoadPolicy: func() memory.Policy {
-			if cfg, err := loadConfig(); err == nil {
-				return policyOf(cfg)
-			}
-			return s.Policy
-		},
+		}, LoadSaveNearMin: saveNearMinOf,
 		// 찾기 질의의 조사 떼기(Q-2)도 찾을 때마다 설정을 다시 읽는다. 읽지 못하면 기본값(끔)이다.
 		LoadFindStripParticles: findStripParticlesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
@@ -199,13 +196,13 @@ func cmdHook(a *app, args []string) error {
 	hooks.Runner{
 		Service: hostServiceWith(func() (config.Config, error) { return cfg, nil }, launcherHuman),
 		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion)},
-		// 세션 묶음의 판·새 판·호스트 기억 안내 줄(호스트 기억은 훅 입력의 날 cwd로 본다). 묶음을 새로 만들 때만
+		// 세션 묶음의 판·새 판 안내 줄. 묶음을 새로 만들 때만
 		// 불리고 묶음과 함께 저장된다(설계 보완 T-20). 재개는 묶음 안 기억이 현재 값이 아니게 됐을 때만 다시 만든다.
 		Notes: func(ev hooks.Event, plan hooks.Plan) []string {
 			if ev != hooks.SessionStart {
 				return nil
 			}
-			return []string{versionNote(*pluginVersion), updateNote(check), hostMemoryNote(cfg, plan.Cwd)}
+			return []string{versionNote(*pluginVersion), updateNote(check)}
 		},
 		Failed: func(op string, e *host.Error) {
 			if e.Code == host.CodeTimeout && !timedOut {
@@ -260,7 +257,7 @@ func kindName(k string) string {
 }
 
 func stateName(s string) string {
-	if !contains([]string{memory.StateCandidate, memory.StateConfirmed, memory.StateStale, memory.StateHidden}, s) {
+	if !contains(memory.States, s) {
 		return s
 	}
 	return i18n.T("state." + s)
@@ -493,6 +490,9 @@ func (a *app) review(s *memory.Store) error {
 	return nil
 }
 
+// nudgeIntervalKey is the config key kept in the store, not in config.json (계획 P-12).
+const nudgeIntervalKey = "nudgeInterval"
+
 func cmdConfig(a *app, args []string) error {
 	cfg, err := loadConfig()
 	if err != nil {
@@ -500,13 +500,45 @@ func cmdConfig(a *app, args []string) error {
 	}
 	if len(args) == 0 || args[0] == "show" {
 		fmt.Fprintln(a.stdout, "# "+paths().Config())
-		return a.json(cfg)
+		// 기억 뜻에 닿는 설정은 저장소 메타에 있다(계획 P-12): 설정 파일의 값과 함께 보인다.
+		raw, _ := json.Marshal(cfg)
+		var all map[string]any
+		_ = json.Unmarshal(raw, &all)
+		if s, err := openStore(); err == nil {
+			all["nudgeInterval"] = s.NudgeInterval()
+			s.Close()
+		}
+		return a.json(all)
+	}
+	if args[0] == "get" && len(args) == 2 && args[1] == nudgeIntervalKey {
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		fmt.Fprintln(a.stdout, s.NudgeInterval())
+		return nil
 	}
 	if args[0] != "set" || len(args) != 3 {
 		return errUsage
 	}
 	key, val := args[1], args[2]
 	switch key {
+	case nudgeIntervalKey:
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return i18n.Errorf("cli.config.err.number", key, val)
+		}
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if err := s.SetNudgeInterval(n); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, i18n.T("cli.config.saved", key, val))
+		return nil
 	case "language":
 		l, ok := i18n.Parse(val)
 		if !ok {
@@ -531,10 +563,6 @@ func cmdConfig(a *app, args []string) error {
 		default:
 			return i18n.Errorf("config.err.recall", val)
 		}
-	case "recentDecisions":
-		if _, err := fmt.Sscanf(val, "%d", &cfg.RecentDecisions); err != nil {
-			return err
-		}
 	case "backupKeep":
 		if _, err := fmt.Sscanf(val, "%d", &cfg.BackupKeep); err != nil {
 			return err
@@ -557,53 +585,60 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoTidy = b
-	case "autoMode":
+	case "metrics":
 		b, err := strconv.ParseBool(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
-		cfg.AutoMode = b
+		cfg.Metrics = b
 	case "autoLearn":
 		b, err := strconv.ParseBool(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoLearn = b
-	case "hostMemory":
-		cfg.HostMemory = val
-	case "recallChars", "ledgerWindowDays", "confirmSeenDays", "confirmFollowedVerified", "correctionRepeatSessions", "candidateExpiryDays", "taskRecallMinWords":
+	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords", "recallMaxLines":
 		n, err := strconv.Atoi(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
-		*map[string]*int{"recallChars": &cfg.RecallChars, "ledgerWindowDays": &cfg.LedgerWindowDays,
-			"confirmSeenDays": &cfg.ConfirmSeenDays, "confirmFollowedVerified": &cfg.ConfirmFollowedVerified, "correctionRepeatSessions": &cfg.CorrectionRepeatSessions,
-			"candidateExpiryDays": &cfg.CandidateExpiryDays, "taskRecallMinWords": &cfg.TaskRecallMinWords}[key] = n
-	case "saveSimilarMin":
-		f, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return i18n.Errorf("cli.config.err.number", key, val)
-		}
-		cfg.SaveSimilarMin = f // 범위는 config.Save의 검증이 거절한다
+		*map[string]*int{"recallChars": &cfg.RecallChars,
+			"correctionRepeatSessions": &cfg.CorrectionRepeatSessions, "taskRecallMinWords": &cfg.TaskRecallMinWords,
+			"recallMaxLines": &cfg.RecallMaxLines}[key] = n
 	case "saveNearMin":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		cfg.SaveNearMin = f // 범위·NaN은 config.Save의 검증이 거절한다
-	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare":
+	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare",
+		"recallCandidateMinScore", "recallCandidateMinRelative":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*float64{"recallMinScore": &cfg.RecallMinScore, "recallMinCoverage": &cfg.RecallMinCoverage, "recallMinRelative": &cfg.RecallMinRelative,
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
-			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
+			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare,
+			"recallCandidateMinScore": &cfg.RecallCandidateMinScore, "recallCandidateMinRelative": &cfg.RecallCandidateMinRelative}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·recentDecisions·backupKeep·autoBackup·autoTidy·autoMode·autoLearn·recallChars·ledgerWindowDays·confirmSeenDays·confirmFollowedVerified·correctionRepeatSessions·candidateExpiryDays·saveSimilarMin·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck")
+		if config.Removed(key) {
+			return i18n.Errorf("cli.config.err.removed_key", key)
+		}
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·recallCandidateMinScore·recallCandidateMinRelative·recallMaxLines·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval·metrics")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err
+	}
+	if key == "metrics" { // 지표 집계는 켜져 있던 구간만 센다: 켠 때와 끈 때를 저장소에 남긴다
+		s, err := openStore()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if err := s.MarkMetrics(cfg.Metrics); err != nil {
+			return err
+		}
 	}
 	if key == "language" {
 		i18n.Set(i18n.Resolve(os.Getenv(i18n.EnvVar), cfg.Language))

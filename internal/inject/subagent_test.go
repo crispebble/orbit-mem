@@ -132,7 +132,7 @@ func TestSubagentStart_옛_판은_한_줄로_알리고_id는_넣지_않는다(t 
 		Title: "결제 모듈 동시성 시험은 모의 경합으로 고친다", Body: "결제 모듈 동시성 시험을 모의 경합으로 고친다"})
 	cur := subSave(t, s, memory.SaveInput{Kind: memory.KindDecision, Topic: "결제 동시성 시험 방식",
 		Title: "결제 모듈 동시성 시험은 경합을 실제로 일으킨다", Body: "결제 모듈 동시성 시험은 경합을 실제로 일으킨다"})
-	if got, _ := s.Get(old.ID); got.State != memory.StateStale {
+	if got, _ := s.Get(old.ID); got.State != memory.StateSuperseded {
 		t.Fatalf("old state %s", got.State)
 	}
 	inj := SubagentStart(s, config.Default(), memory.ScopeGlobal, subTask)

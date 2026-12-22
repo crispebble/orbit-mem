@@ -177,7 +177,7 @@ func TestHostpath_재생은_같은_사본과_사례로_같은_경로_지표를_�
 		t.Fatal(err)
 	}
 	clock = time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
-	if _, err := s.SetState(core.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(core.ID, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -228,7 +228,7 @@ func TestHostpath_재생은_같은_사본과_사례로_같은_경로_지표를_�
 	if after, _, err := memory.OpenReadOnly(src); err != nil {
 		t.Fatal(err)
 	} else {
-		list, _ := after.List(memory.StateStale)
+		list, _ := after.List(memory.StateSuperseded)
 		after.Close()
 		if len(list) != 1 {
 			t.Fatalf("source changed: %v", list)

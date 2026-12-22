@@ -1,8 +1,9 @@
 package main
 
-// 겹치는 기억(설계 · orbit-mem 2판 9절·17절): 기억은 orbit-mem 하나만 쓴다. 판정은 hostmem_detect.go의
-// hostMemoryOverlaps 하나다. 끌지는 사용자가 정한다: install과 세션 시작 훅은 묻게만 하고, 끄는 것은
-// 사용자가 동의한 뒤 host-memory off가 한다. 어떤 명령도 기억 파일을 지우지 않는다.
+// 다른 기억과 함께 쓰기(명세 · orbit-mem 2판 17절): orbit-mem은 켜진 다른 기억(Claude auto memory·Codex
+// memories·기억 플러그인)을 문제로 보지 않고 끄라고 묻지 않는다. 켜진 것은 hostMemoryOverlaps 하나가 판정하고
+// doctor와 host-memory status가 정보로만 보인다. host-memory off·on은 사용자가 직접 부를 때만 설정을 바꾼다.
+// 어떤 명령도 기억 파일을 지우지 않는다.
 
 import (
 	"encoding/json"
@@ -15,103 +16,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// overlapsToAsk are the overlaps that are on, to put to the user: none once they chose to
-// keep them (hostMemory keep).
-func overlapsToAsk(cfg config.Config, cwd string) ([]hostOverlap, []hostWarning) {
-	if cfg.HostMemory == config.HostMemoryKeep {
-		return nil, nil
-	}
-	all, warns := hostMemoryOverlaps(cwd)
-	var on []hostOverlap
-	for _, o := range all {
-		if o.On {
-			on = append(on, o)
-		}
-	}
-	return on, warns
-}
-
-// askUser is one question install puts to the user through their agent (17.4).
+// askUser is the shape of one entry of install --json's askUser list. Install asks nothing about other memory
+// systems any more (명세 · orbit-mem 2판 17절), so the list is always empty; the field stays so the contract a
+// setup agent reads does not break.
 type askUser struct {
 	ID        string `json:"id"`
 	Question  string `json:"question"`
 	Reason    string `json:"reason"`
-	Apply     string `json:"apply"`               // the command to run once the user agrees; empty when blockedBy
-	BlockedBy string `json:"blockedBy,omitempty"` // a project or managed settings file keeps it on: orbit-mem does not change it
+	Apply     string `json:"apply"`
+	BlockedBy string `json:"blockedBy,omitempty"`
 	Keep      string `json:"keep"`
-}
-
-func hostTitle(h string) string {
-	if h == "codex" {
-		return "Codex"
-	}
-	return "Claude Code"
-}
-
-func overlapQuestion(o hostOverlap) string {
-	switch {
-	case o.ID == overlapClaude:
-		return i18n.T("cli.hostmem.ask.claude")
-	case o.ID == overlapCodex:
-		return i18n.T("cli.hostmem.ask.codex")
-	case o.Kind == kindMCP:
-		return i18n.T("cli.hostmem.ask.mcp", hostTitle(o.Host), o.ID[strings.Index(o.ID, ":")+1:], o.Name)
-	}
-	return i18n.T("cli.hostmem.ask.plugin", hostTitle(o.Host), o.ID[strings.Index(o.ID, ":")+1:], o.Name)
-}
-
-func askUsers(ov []hostOverlap) []askUser {
-	out := []askUser{}
-	for _, o := range ov {
-		q := askUser{ID: o.ID, Question: overlapQuestion(o), Reason: i18n.T("cli.hostmem.ask.reason"), Apply: o.Off, Keep: keepCommand}
-		switch {
-		case o.LockedBy != "":
-			q.Apply, q.BlockedBy = "", o.LockedBy
-			q.Reason = i18n.T("cli.hostmem.ask.reason_locked", o.LockedBy)
-		case o.Manual:
-			q.Reason = i18n.T("cli.hostmem.ask.reason_manual")
-		}
-		out = append(out, q)
-	}
-	return out
-}
-
-// printAskUser is the 「check with the user」 block at the end of install.
-func (a *app) printAskUser(asks []askUser) {
-	if len(asks) == 0 {
-		return
-	}
-	fmt.Fprintln(a.stdout)
-	fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.ask.head"))
-	for _, q := range asks {
-		if q.BlockedBy != "" {
-			fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.ask.line_locked", q.Question, q.BlockedBy))
-			continue
-		}
-		fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.ask.line", q.Question, q.Apply))
-	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.ask.tail", i18n.T("cli.hostmem.ask.reason"), keepCommand))
-}
-
-// hostMemoryNote is the session-start note line while a memory system overlaps orbit-mem and the
-// user has not chosen to keep it (17.4), else "". The AI reads it and asks the user.
-func hostMemoryNote(cfg config.Config, cwd string) string {
-	if cfg.RecallMode() == config.RecallOff {
-		return ""
-	}
-	ov, _ := overlapsToAsk(cfg, cwd)
-	if len(ov) == 0 {
-		return ""
-	}
-	ids := make([]string, len(ov))
-	for i, o := range ov {
-		ids[i] = o.ID
-	}
-	return i18n.T("cli.hostmem.note", strings.Join(ids, ", "), keepCommand)
 }
 
 // hostChange is one value host-memory off changed, kept so on can put back only that.
@@ -228,13 +145,6 @@ type hostOutcome struct {
 	Manual    []hostResult `json:"manual,omitempty"` // off: the host turns it off itself; file is its command
 }
 
-func hostMemorySetting(cfg config.Config) string {
-	if cfg.HostMemory == "" {
-		return config.HostMemoryAsk
-	}
-	return cfg.HostMemory
-}
-
 func cmdHostMemory(a *app, args []string) error {
 	fs := a.flags("host-memory")
 	host := fs.String("host", "all", "claude | codex | all")
@@ -249,10 +159,6 @@ func cmdHostMemory(a *app, args []string) error {
 	}
 	if len(pos) != 1 || !slices.Contains([]string{"status", "off", "on"}, pos[0]) || !slices.Contains([]string{"claude", "codex", "all"}, *host) {
 		return errUsage
-	}
-	cfg, err := loadConfig()
-	if err != nil {
-		return err
 	}
 	all, warns := hostMemoryOverlaps("")
 	known := map[string]bool{}
@@ -281,7 +187,7 @@ func cmdHostMemory(a *app, args []string) error {
 				sel = append(sel, o)
 			}
 		}
-		return a.printHostStatus(sel, warns, hostMemorySetting(cfg), a.wantJSON(*asJSON))
+		return a.printHostStatus(sel, warns, a.wantJSON(*asJSON))
 	case "off":
 		out, err := hostOff(all, pick)
 		if err != nil {
@@ -468,12 +374,12 @@ func writeSettings(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, setting string, asJSON bool) error {
+func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, asJSON bool) error {
 	if asJSON {
 		if ov == nil {
 			ov = []hostOverlap{}
 		}
-		return a.json(map[string]any{"setting": setting, "overlaps": ov, "warnings": warns})
+		return a.json(map[string]any{"overlaps": ov, "warnings": warns})
 	}
 	if len(ov) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.none"))
@@ -496,7 +402,6 @@ func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, setting str
 	for _, w := range warns {
 		fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.status.warning", w.Path, w.Reason))
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.status.setting", setting))
 	return nil
 }
 

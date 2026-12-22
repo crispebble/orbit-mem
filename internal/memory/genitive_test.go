@@ -89,7 +89,7 @@ func TestRecallWords_기억에_X가_없으면_X의는_그대로_남는다(t *tes
 	saveDoc(t, s, "칸막이 너비는 넓게", "", "")      // 「칸」으로 시작하는 낱말이지만 통째 낱말 칸이 아니다
 	saveDoc(t, s, "숨김 상태 기억은 안 보인다", "", "") // 낡음·숨김 기억은 살아 있는 기억이 아니다
 	hidden := saveDoc(t, s, "칸 너비 규칙", "", "")
-	if _, err := s.SetState(hidden.ID, StateHidden, "시험"); err != nil {
+	if _, err := s.SetState(hidden.ID, StateRemoved, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	words, err := s.RecallWords("칸의 너비 규칙")

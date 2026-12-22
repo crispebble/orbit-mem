@@ -6,14 +6,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 턴 끝(Stop) 훅과 정리 에이전트 허용 훅의 조립(계획 T3). 시험은 임시 ORBIT_HOME에서만 돈다.
 
-// Stop 훅은 기록을 읽어 사람 말을 남기고 아무것도 출력하지 않는다(V-6). 같은 기록을 다시 읽어도 두 번 남지 않는다.
-func TestHook_stop은_기록을_읽고_출력하지_않는다(t *testing.T) {
+// 옛 hooks.json의 `hook stop`은 받되 아무것도 하지 않는다: 기록을 읽지 않고 읽은 위치도 남기지 않으며 출력도 없다(명세 6절).
+func TestHook_stop은_아무것도_하지_않고_성공한다(t *testing.T) {
 	h := failHome(t)
 	trail := filepath.Join(h, "s-stop.jsonl")
 	line := `{"type":"user","origin":{"kind":"human"},"turnOrigin":"human","timestamp":"` + time.Now().UTC().Format(time.RFC3339) +
@@ -32,12 +30,8 @@ func TestHook_stop은_기록을_읽고_출력하지_않는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if m, _, _ := s.MatchQuote("claude", "s-stop", "작업 도중에 보낸 말도 기억해 줘"); m != memory.QuoteMatched {
-		t.Fatalf("not recorded: %s", m)
-	}
-	var n int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM utterances WHERE session='s-stop'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("utterances %d %v", n, err)
+	if cur, found, err := s.TranscriptCursor("claude", "s-stop"); err != nil || found {
+		t.Fatalf("stop 훅이 기록 경로를 남겼다: %+v %v %v", cur, found, err)
 	}
 	// 기록 경로가 없거나 파일이 없어도 정상 종료다(V-10). Codex는 이 훅이 없지만 불려도 조용히 끝난다.
 	for _, c := range []struct{ in, host string }{

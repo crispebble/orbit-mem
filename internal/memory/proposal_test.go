@@ -8,41 +8,15 @@ import (
 	"testing"
 )
 
+// candidate saves an AI's lesson as a candidate: saves start confirmed now (명세 · orbit-mem 2판 6절), and the
+// candidates a DB still holds keep their behavior.
 func candidate(t *testing.T, s *Store, title string) Memory {
 	t.Helper()
-	m, err := s.Save(SaveInput{Kind: KindLesson, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}})
+	m, err := s.Save(SaveInput{Kind: KindLesson, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "x"}, State: StateCurrent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m
-}
-
-func TestProposal_후보_확정_승인과_거절(t *testing.T) {
-	s, _ := newTestStore(t)
-	a := candidate(t, s, "가")
-	b := candidate(t, s, "나")
-	pa, err := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "가 확정", MemoryIDs: []string{a.ID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pb, _ := s.Propose(ProposalInput{Kind: ProposalConfirm, Title: "나 확정", MemoryIDs: []string{b.ID}})
-
-	if _, err := s.Decide(DecideInput{ID: pa.ID, Decision: "approve"}); err != nil {
-		t.Fatal(err)
-	}
-	if m, _ := s.Get(a.ID); m.State != StateConfirmed {
-		t.Fatalf("approved candidate state = %s", m.State)
-	}
-	if _, err := s.Decide(DecideInput{ID: pb.ID, Decision: "reject", Note: "틀림"}); err != nil {
-		t.Fatal(err)
-	}
-	if m, _ := s.Get(b.ID); m.State != StateHidden {
-		t.Fatalf("rejected candidate state = %s", m.State)
-	}
-	pending, _ := s.Proposals(StatusPending)
-	if len(pending) != 0 {
-		t.Fatalf("pending = %d", len(pending))
-	}
 }
 
 func TestProposal_고쳐서_승인하면_제목과_본문이_바뀐다(t *testing.T) {
@@ -54,7 +28,7 @@ func TestProposal_고쳐서_승인하면_제목과_본문이_바뀐다(t *testin
 		t.Fatal(err)
 	}
 	m, _ := s.Get(a.ID)
-	if m.Title != title || m.Body != body || m.State != StateConfirmed {
+	if m.Title != title || m.Body != body || m.State != StateCurrent {
 		t.Fatalf("got %+v", m)
 	}
 }
@@ -85,7 +59,7 @@ func TestProposal_낡음_정리와_합치기(t *testing.T) {
 
 	p1, _ := s.Propose(ProposalInput{Kind: ProposalStale, Title: "낡음", MemoryIDs: []string{a.ID}})
 	s.Decide(DecideInput{ID: p1.ID, Decision: "approve"})
-	if m, _ := s.Get(a.ID); m.State != StateStale {
+	if m, _ := s.Get(a.ID); m.State != StateRemoved {
 		t.Fatalf("stale: %s", m.State)
 	}
 
@@ -99,11 +73,11 @@ func TestProposal_낡음_정리와_합치기(t *testing.T) {
 		t.Fatal("merge must create a memory")
 	}
 	merged, _ := s.Get(res.Created)
-	if merged.State != StateConfirmed || merged.Title != "규칙 둘과 셋" {
+	if merged.State != StateCurrent || merged.Title != "규칙 둘과 셋" {
 		t.Fatalf("merged = %+v", merged)
 	}
 	for _, id := range []string{b.ID, c.ID} {
-		if m, _ := s.Get(id); m.State != StateStale || m.SupersededBy != res.Created {
+		if m, _ := s.Get(id); m.State != StateSuperseded || m.SupersededBy != res.Created {
 			t.Fatalf("old %s = %+v", id, m)
 		}
 	}
@@ -158,7 +132,7 @@ func TestProposal_방향_제안을_승인하면_결정으로_남는다(t *testin
 		t.Fatal(err)
 	}
 	m, _ := s.Get(res.Created)
-	if m.Kind != KindDecision || m.State != StateConfirmed {
+	if m.Kind != KindDecision || m.State != StateCurrent {
 		t.Fatalf("got %+v", m)
 	}
 }
@@ -221,7 +195,7 @@ func TestProposal_파일_반영에는_본문_덮어쓰기를_받지_않는다(t 
 func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억에_쌓는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	save := func(title string, tags ...string) Memory {
-		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Tags: tags, Scope: ScopeGlobal, State: StateConfirmed,
+		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Tags: tags, Scope: ScopeGlobal, State: StateCurrent,
 			Source: Source{Kind: SourceSession, Ref: "x"}})
 		if err != nil {
 			t.Fatal(err)
@@ -250,10 +224,10 @@ func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억�
 		t.Fatal(err)
 	}
 	m, _ := s.Get(cur.ID)
-	if res.Created != "" || m.Body != "git add -A 금지" || strings.Join(m.Tags, ",") != "git,커밋,space:onidot" || m.State != StateConfirmed {
+	if res.Created != "" || m.Body != "git add -A 금지" || strings.Join(m.Tags, ",") != "git,커밋,space:onidot" || m.State != StateCurrent {
 		t.Fatalf("같은 제목 합치기 created=%q %+v", res.Created, m)
 	}
-	if o, _ := s.Get(old.ID); o.State != StateStale || o.SupersededBy != cur.ID {
+	if o, _ := s.Get(old.ID); o.State != StateSuperseded || o.SupersededBy != cur.ID {
 		t.Fatalf("합쳐진 옛 기억 %+v", o)
 	}
 	rv, err := s.Propose(ProposalInput{Kind: ProposalRevert, Title: "되돌리기", Payload: Payload{LedgerID: res.LedgerID}})
@@ -266,7 +240,7 @@ func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억�
 	if m, _ := s.Get(cur.ID); m.Body != cur.Body || strings.Join(m.Tags, ",") != "git" {
 		t.Errorf("되돌린 지금 기억 %+v", m)
 	}
-	if o, _ := s.Get(old.ID); o.State != StateConfirmed || o.SupersededBy != "" {
+	if o, _ := s.Get(old.ID); o.State != StateCurrent || o.SupersededBy != "" {
 		t.Errorf("되돌린 옛 기억 %+v", o)
 	}
 }
@@ -276,7 +250,7 @@ func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억�
 func TestProposal_합칠_기억이_이미_정리됐거나_본문이_없을_때(t *testing.T) {
 	s, _ := newTestStore(t)
 	save := func(title string) Memory {
-		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Tags: []string{"git"}, Scope: ScopeGlobal, State: StateConfirmed,
+		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Tags: []string{"git"}, Scope: ScopeGlobal, State: StateCurrent,
 			Source: Source{Kind: SourceSession, Ref: "x"}})
 		if err != nil {
 			t.Fatal(err)
@@ -285,14 +259,14 @@ func TestProposal_합칠_기억이_이미_정리됐거나_본문이_없을_때(t
 	}
 	a, b, c := save("가"), save("나"), save("다")
 	p, _ := s.Propose(ProposalInput{Kind: ProposalMerge, Title: "가나", MemoryIDs: []string{a.ID, b.ID}, Payload: Payload{MergedTitle: "가나", MergedBody: "합친"}})
-	if _, err := s.SetState(b.ID, StateStale, "다른 길로 정리"); err != nil {
+	if _, err := s.SetState(b.ID, StateSuperseded, "다른 길로 정리"); err != nil {
 		t.Fatal(err)
 	}
 	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
 	if err != nil || res.Proposal.Status != StatusSettled || res.Created != "" {
 		t.Fatalf("이미 정리된 합치기 %+v %v", res, err)
 	}
-	if m, _ := s.Get(a.ID); m.State != StateConfirmed {
+	if m, _ := s.Get(a.ID); m.State != StateCurrent {
 		t.Fatalf("반영하지 않아야 합니다: %+v", m)
 	}
 	p, _ = s.Propose(ProposalInput{Kind: ProposalMerge, Title: "가다", MemoryIDs: []string{a.ID, c.ID}, Payload: Payload{MergedTitle: "가"}})

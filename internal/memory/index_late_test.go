@@ -107,7 +107,7 @@ func indexedStore(t *testing.T, n int) (*Store, string) {
 	for i := range n {
 		ti := fmt.Sprintf("일반 기억 %d 커밋 규칙", i)
 		if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-			VALUES(?,?,?,'',?,?,?,?,'["t"]',1,?,?)`, fmt.Sprintf("m-%06d", i), KindFact, ScopeGlobal, StateConfirmed, ti, TitleKey(ti),
+			VALUES(?,?,?,'',?,?,?,?,'["t"]',1,?,?)`, fmt.Sprintf("m-%06d", i), KindFact, ScopeGlobal, StateCurrent, ti, TitleKey(ti),
 			"본문 "+ti, 1700000000000+i, 1700000000000+i); err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestIndexLate_옛_실행_파일이_memories만_고쳐도_늦은_줄로_잡�
 		`UPDATE OR ABORT memories SET body='옛 판 고침 legacyedit 하나', updated_at=updated_at+1 WHERE id='m-000003'`,
 		`UPDATE OR ROLLBACK memories SET body='옛 판 고침 legacyedit 둘', updated_at=updated_at+1 WHERE id='m-000003'`,
 		`INSERT OR ABORT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-			VALUES('m-old-1','fact','global','','candidate','옛 판 새 기억','옛 판 새 기억','본문 legacyedit','["old"]',1,1800000000000,1800000000000)`,
+			VALUES('m-old-1','fact','global','','current','옛 판 새 기억','옛 판 새 기억','본문 legacyedit','["old"]',1,1800000000000,1800000000000)`,
 		`PRAGMA user_version=4`,
 	} {
 		if _, err := db.Exec(q); err != nil {
@@ -246,7 +246,7 @@ func TestFindScored_질의가_있으면_점수가_붙은_후보만_읽는다(t *
 	s, _ := indexedStore(t, 30)
 	// 다른 글자의 기억 하나를 읽으면 실패하게 만든다: version 칸에 정수가 아닌 글(scanMemory가 읽지 못한다).
 	if _, err := s.DB().Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-		VALUES('m-poison','fact','global','','confirmed','상관없는 독 기억','상관없는 독 기억','zzz','[]','poison',1700000009999,1700000009999)`); err != nil {
+		VALUES('m-poison','fact','global','','current','상관없는 독 기억','상관없는 독 기억','zzz','[]','poison',1700000009999,1700000009999)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.FillIndex(0); err != nil { // 늦은 줄이 아니게 색인해 둔다

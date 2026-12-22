@@ -132,7 +132,7 @@ func TestSave_별칭이_한도를_넘으면_버리지_않고_거절한다(t *tes
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
 	}
-	if got, _ := s.List(StateCandidate); len(got) != 0 {
+	if got, _ := s.List(StateCurrent); len(got) != 0 {
 		t.Errorf("rejected saves left memories: %d", len(got))
 	}
 }

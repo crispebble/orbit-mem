@@ -28,10 +28,13 @@ func TestInjected_주입_기록에_기억_상태가_남는다(t *testing.T) {
 		return m
 	}
 	cand, conf, stale, hidden := save("후보 기억", memory.SourceSession), save("확정 기억", memory.SourceQuote), save("낡은 기억", memory.SourceQuote), save("숨긴 기억", memory.SourceQuote)
-	if _, err := s.SetState(stale.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(cand.ID, memory.StateCurrent, "옛 후보"); err != nil { // 새 저장은 늘 확정이라 후보를 직접 만든다
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(hidden.ID, memory.StateHidden, "거절"); err != nil {
+	if _, err := s.SetState(stale.ID, memory.StateSuperseded, "낡음"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetState(hidden.ID, memory.StateRemoved, "거절"); err != nil {
 		t.Fatal(err)
 	}
 	c := &call{req: Request{Host: "host-x", Session: "s-1"}, store: s}
@@ -49,7 +52,7 @@ func TestInjected_주입_기록에_기억_상태가_남는다(t *testing.T) {
 	if err := json.Unmarshal(evs[0].Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{cand.ID: memory.StateCandidate, conf.ID: memory.StateConfirmed, stale.ID: memory.StateStale, hidden.ID: memory.StateHidden}
+	want := map[string]string{cand.ID: memory.StateCurrent, conf.ID: memory.StateCurrent, stale.ID: memory.StateSuperseded, hidden.ID: memory.StateRemoved}
 	if len(d.MemoryIDs) != 5 || d.Chars != 9 || len(d.States) != 4 {
 		t.Fatalf("data = %s", evs[0].Data)
 	}

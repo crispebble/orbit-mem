@@ -20,7 +20,7 @@ func TestPrompt_같은_시각_같은_점수의_기억은_id_순이고_매번_같
 	for i := 0; i < 5; i++ {
 		title := fmt.Sprintf("부가세 신고 항목 %d번", i)
 		m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: title, Body: "본문 " + title, Scope: memory.ScopeGlobal,
-			State: memory.StateConfirmed, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
+			State: memory.StateCurrent, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,8 +28,9 @@ func TestPrompt_같은_시각_같은_점수의_기억은_id_순이고_매번_같
 	}
 	slices.Sort(all)
 	first := PromptInjection(s, config.Default(), here, "부가세 신고 항목 확인")
-	if !slices.Equal(first.MemoryIDs, all[:maxRecallLines]) {
-		t.Fatalf("id 순 앞 %d개가 아닙니다: %v, 기대 %v\n%s", maxRecallLines, first.MemoryIDs, all[:maxRecallLines], first.Text)
+	// 확실한 줄 3개 뒤에 후보 줄 2개가 이어지고, 두 단 모두 id 순이다.
+	if !slices.Equal(first.MemoryIDs, all) || first.SureLines != maxRecallLines {
+		t.Fatalf("id 순이 아닙니다(확실한 줄 %d): %v, 기대 %v\n%s", first.SureLines, first.MemoryIDs, all, first.Text)
 	}
 	for i := 0; i < 20; i++ {
 		got := PromptInjection(s, config.Default(), here, "부가세 신고 항목 확인")

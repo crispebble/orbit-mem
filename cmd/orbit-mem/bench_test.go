@@ -519,13 +519,13 @@ func TestBench_audit_injections는_원본을_바꾸지_않고_낡은_주입을_�
 		t.Fatalf("no --db: exit %d, want the usage error", code)
 	}
 	db, s := openedDB(t)
-	list, err := s.List(memory.StateConfirmed)
+	list, err := s.List(memory.StateCurrent)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("fixture: %v %v", list, err)
 	}
 	id := list[0].ID
 	s.Now = func() time.Time { return time.Now().Add(time.Hour) }
-	if _, err := s.SetState(id, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(id, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	s.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }

@@ -40,7 +40,7 @@ func saveRank(t *testing.T, s *memory.Store, title string, confirmed, reviewDue 
 	if confirmed {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: title}
 	}
-	in := memory.SaveInput{Kind: memory.KindLesson, Title: title, Body: title, Scope: memory.ScopeGlobal, Topic: title, Source: src}
+	in := memory.SaveInput{Kind: memory.KindLesson, Title: title, Body: title, Scope: memory.ScopeGlobal, Topic: title, Source: src, State: candidateUnless(confirmed)}
 	if reviewDue {
 		in.ReviewAfterDays = 1
 	}
@@ -75,21 +75,6 @@ func TestRank_점수_차가_문턱보다_크면_후보가_약한_확정보다_�
 	}
 }
 
-func TestRank_문턱_안이면_확정이_앞이다(t *testing.T) {
-	s := store(t)
-	confirmed := saveRank(t, s, "조금 덜 맞는 확정 기억", true, false)
-	cand := saveRank(t, s, "조금 더 맞는 후보 기억", false, false)
-	hits := []memory.RecallHit{{Memory: cand, Score: 0.8, Coverage: 0.5}, {Memory: confirmed, Score: 0.72, Coverage: 0.5}}
-	if got, want := rankIDs(t, s, ranked(), hits), []string{confirmed.ID, cand.ID}; !slices.Equal(got, want) {
-		t.Fatalf("order %v, want %v", got, want)
-	}
-	// 차가 문턱과 같으면 큰 차가 아니다(문턱보다 커야 점수가 앞선다).
-	hits = []memory.RecallHit{{Memory: cand, Score: 0.8}, {Memory: confirmed, Score: 0.7}}
-	if got, want := rankIDs(t, s, ranked(), hits), []string{confirmed.ID, cand.ID}; !slices.Equal(got, want) {
-		t.Fatalf("at margin: order %v, want %v", got, want)
-	}
-}
-
 func TestRank_점수와_확정이_같으면_재검토_후보가_뒤다(t *testing.T) {
 	s := store(t)
 	// 재검토 후보가 더 늦게 고쳐졌다: 마지막 판정(고친 시각)이 재검토 표시를 가리지 않는다는 시험이다.
@@ -113,19 +98,6 @@ func TestRank_점수와_확정이_같으면_재검토_후보가_뒤다(t *testin
 	}
 }
 
-func TestRank_rankByScore를_끄면_지금_순위와_같다(t *testing.T) {
-	s := store(t)
-	weak := saveRank(t, s, "약하게 걸린 확정 기억", true, false)
-	strong := saveRank(t, s, "잘 맞는 후보 기억", false, false)
-	strong2 := saveRank(t, s, "더 잘 맞는 후보 기억", false, false)
-	hits := []memory.RecallHit{{Memory: strong, Score: 0.8, Coverage: 0.5}, {Memory: strong2, Score: 0.9, Coverage: 0.5}, {Memory: weak, Score: 0.4, Coverage: 0.5}}
-	cfg := rankedOff()
-	// 꺼짐의 순위: 확정이 먼저, 그다음 점수.
-	if got, want := rankIDs(t, s, cfg, hits), []string{weak.ID, strong2.ID, strong.ID}; !slices.Equal(got, want) {
-		t.Fatalf("order %v, want %v", got, want)
-	}
-}
-
 // 기본 설정(입력 문 켬)에서 두 기억이 모두 문턱을 넘으면 도구 직전 순위도 같은 규칙이다: 입력과 훨씬 잘 맞는 후보 교훈이
 // 약하게 맞는 확정 교훈보다 앞선다. 입력 문이 약한 쪽을 거르지 않았다는 것도 함께 본다.
 func TestRank_입력_문을_지난_두_기억도_같은_순위_규칙을_쓴다(t *testing.T) {
@@ -143,54 +115,71 @@ func TestRank_입력_문을_지난_두_기억도_같은_순위_규칙을_쓴다(
 	}
 }
 
-// 도구 직전 회상도 같은 순위 규칙이다: 확정 규칙이 아닌 기억끼리는 입력과 훨씬 잘 맞는 후보 교훈이 약하게 맞는 확정 교훈보다
-// 앞서고(점수 차가 문턱보다 큼), rankByScore를 끄거나 입력이 없으면 확정이 앞선 지금 순서다.
-func TestRank_도구_직전_회상도_같은_순위_규칙을_쓴다(t *testing.T) {
+// 명세 · orbit-mem 2판 6절: 점수가 문턱 안이면 사용자 말 출처가 AI가 추론한 것보다 앞이다. 찾기가 낸 기억(Memory.Trust가 찬 채)으로 잰다.
+func TestRank_찾기가_낸_기억도_사용자_말_출처가_AI_추론보다_앞이다(t *testing.T) {
 	s := store(t)
-	weak := saveOn(t, s, memory.KindLesson, "빗금 하나로 결과가 갈리는 일이 있다", "경로 끝을 살핀다", []string{"Bash"}, true)
-	strong := saveOn(t, s, memory.KindLesson, "rsync 원본 경로 끝에 빗금을 붙인다", "빗금이 없으면 폴더째 복사된다", []string{"Bash"}, false)
-	n := 0
-	order := func(cfg config.Config, input string) []string {
-		cfg.ToolInputGate = false // 이 시험은 순위만 본다: 입력 문이 약한 기억을 먼저 거르지 않게 끈다
-		n++                       // 호출마다 다른 세션이라 앞 호출의 표시가 남지 않는다
-		return ToolInjection(s, cfg, here, "claude", "S"+string(rune('a'+n)), "Bash", input).MemoryIDs
+	ai := saveRank(t, s, "배포 순서 점검 절차 정리", false, false)
+	said := saveRank(t, s, "배포 순서 점검 절차 확인", true, false)
+	hits, err := s.RecallHits("배포 순서 점검 절차")
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("hits %v %v", hits, err)
 	}
-	const input = "rsync -av 원본 경로 빗금 대상"
-	on := ranked()
-	if got, want := order(on, input), []string{strong.ID, weak.ID}; !slices.Equal(got, want) {
-		t.Fatalf("on: order %v, want %v", got, want)
+	for _, h := range hits {
+		if want := h.Memory.ID == said.ID; userWordsOf(h.Memory) != want {
+			t.Fatalf("%s: userWords %v", h.Memory.ID, userWordsOf(h.Memory))
+		}
 	}
-	if got, want := order(config.Default(), input), []string{strong.ID, weak.ID}; !slices.Equal(got, want) {
-		t.Fatalf("default: order %v, want %v", got, want)
-	}
-	if got, want := order(rankedOff(), input), []string{weak.ID, strong.ID}; !slices.Equal(got, want) {
-		t.Fatalf("off: order %v, want %v", got, want)
-	}
-	if got, want := order(on, ""), []string{weak.ID, strong.ID}; !slices.Equal(got, want) {
-		t.Fatalf("no input: order %v, want %v", got, want)
+	got := rankIDs(t, s, rankedOff(), hits)
+	if len(got) != 2 || got[0] != said.ID || got[1] != ai.ID {
+		t.Fatalf("order %v, want [%s %s]", got, said.ID, ai.ID)
 	}
 }
 
-// 기본 설정(켬, 문턱 0.1)의 순서: 점수 차가 문턱보다 크면 약하게 걸린 확정보다 잘 맞는 후보가 앞서고, 차가 문턱 안이면
-// 확정이 앞선다. 재검토 지남은 점수와 확정이 같을 때만 뒤로 간다.
-func TestRank_기본_설정은_점수_차가_문턱보다_클_때만_후보가_확정_앞이다(t *testing.T) {
-	if cfg := config.Default(); !cfg.RankByScore || cfg.RankScoreMargin != 0.1 {
-		t.Fatalf("default rankByScore %v margin %v, want on and 0.1", cfg.RankByScore, cfg.RankScoreMargin)
-	}
+// 점수 차가 0.05 칸 안이면 재검토 지남이 뒤다. 재검토 지남 기억의 점수가 더 높다.
+func TestRank_같은_점수_칸이면_재검토_지남이_뒤다(t *testing.T) {
 	s := store(t)
-	weak := saveRank(t, s, "약하게 걸린 확정 기억", true, false)
-	strong := saveRank(t, s, "잘 맞는 후보 기억", false, false)
-	near := saveRank(t, s, "조금 덜 맞는 확정 기억", true, false)
-	cand := saveRank(t, s, "조금 더 맞는 후보 기억", false, false)
-	def := config.Default()
-	// 점수 차 0.4가 문턱 0.1보다 크다: 후보가 앞선다.
-	hits := []memory.RecallHit{{Memory: weak, Score: 0.4, Coverage: 0.5}, {Memory: strong, Score: 0.8, Coverage: 0.5}}
-	if got, want := rankIDs(t, s, def, hits), []string{strong.ID, weak.ID}; !slices.Equal(got, want) {
-		t.Fatalf("large gap: order %v, want %v", got, want)
+	fresh := saveRank(t, s, "최근 확정 기억", true, false)
+	due := saveRank(t, s, "재검토 지난 확정 기억", true, true)
+	later(s, 48*time.Hour)
+	hits := []memory.RecallHit{{Memory: due, Score: 0.64, Coverage: 0.5}, {Memory: fresh, Score: 0.61, Coverage: 0.5}}
+	if got, want := rankIDs(t, s, ranked(), hits), []string{fresh.ID, due.ID}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
 	}
-	// 점수 차 0.08이 문턱 안이다: 확정이 앞선다.
-	hits = []memory.RecallHit{{Memory: cand, Score: 0.8, Coverage: 0.5}, {Memory: near, Score: 0.72, Coverage: 0.5}}
-	if got, want := rankIDs(t, s, def, hits), []string{near.ID, cand.ID}; !slices.Equal(got, want) {
-		t.Fatalf("small gap: order %v, want %v", got, want)
+}
+
+// 점수 차가 0.05 칸 안이면 이 장소의 기억이 전역 기억보다 앞이다.
+func TestRank_같은_점수_칸이면_이_장소가_먼저다(t *testing.T) {
+	s := store(t)
+	global := save(t, s, memory.KindLesson, "전역 교훈", "전역 교훈", memory.ScopeGlobal, true)
+	local := save(t, s, memory.KindLesson, "제품 교훈", "제품 교훈", "product:demo", true)
+	hits := []memory.RecallHit{{Memory: global, Score: 0.64, Coverage: 0.5}, {Memory: local, Score: 0.61, Coverage: 0.5}}
+	vw, _ := s.Viewer()
+	got := rankHits(s, ranked(), vw, place.Place{Products: []string{"demo"}}, "", hits)
+	if got[0].Memory.ID != local.ID {
+		t.Fatalf("first %s, want the product memory %s", got[0].Memory.ID, local.ID)
+	}
+}
+
+// 점수 차가 rankScoreMargin 안이면 사용자 말 기억이 AI 추론 기억보다 앞이고, 문턱에 칸 폭(0.05)을 더한 것보다 크면 점수가 큰 쪽이
+// 앞이다. 재검토 지남과 장소는 둘이 같다.
+func TestRank_점수_차가_문턱_안이면_사용자_말이_앞이고_크게_벌어지면_점수가_앞이다(t *testing.T) {
+	s := store(t)
+	said := saveRank(t, s, "사용자가 말한 기억", true, false)
+	ai := saveRank(t, s, "AI가 추론한 기억", false, false)
+	for _, c := range []struct {
+		said, ai  float64
+		userFirst bool
+	}{
+		{0.50, 0.60, true}, {0.52, 0.60, true}, {0.30, 0.40, true}, {0.549, 0.601, true},
+		{0.45, 0.61, false}, {0.30, 0.46, false},
+	} {
+		hits := []memory.RecallHit{{Memory: ai, Score: c.ai, Coverage: 0.5}, {Memory: said, Score: c.said, Coverage: 0.5}}
+		want := []string{ai.ID, said.ID}
+		if c.userFirst {
+			want = []string{said.ID, ai.ID}
+		}
+		if got := rankIDs(t, s, ranked(), hits); !slices.Equal(got, want) {
+			t.Errorf("user %.3f, inferred %.3f: order %v, want %v", c.said, c.ai, got, want)
+		}
 	}
 }

@@ -133,17 +133,21 @@ func importMemory(s *memory.Store, set *Set, m MemorySpec, id string, now time.T
 	if m.Quote {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: m.Title}
 	}
+	// 사례 파일은 스키마 8 전의 상태 이름을 쓰고, 상태를 비운 AI 기억(사용자 말 아님)은 옛 판에서 후보였다. 스키마 8 이전처럼
+	// 후보는 현재값에 「AI 추론」 태그를 달아 둔다(고정 사본 legacy가 그 태그로 옛 후보를 알아본다).
+	tags := m.Tags
+	if state == "candidate" || (state == "" && !m.Quote) {
+		tags = append(slices.Clone(tags), memory.InferredTag)
+	}
+	state = memory.LegacyState(state, false)
 	if state == "" {
-		state = memory.StateCandidate
-		if m.Quote {
-			state = memory.StateConfirmed
-		}
+		state = memory.StateCurrent
 	}
 	retention, ok := memory.NormalizeRetention(m.Retention)
 	if !ok {
 		return fmt.Errorf("retention %q", m.Retention)
 	}
-	mem := memory.Memory{ID: id, Kind: m.Kind, Scope: scope, State: state, Title: m.Title, Body: m.Body, Tags: m.Tags, Version: 1,
+	mem := memory.Memory{ID: id, Kind: m.Kind, Scope: scope, State: state, Title: m.Title, Body: m.Body, Tags: tags, Version: 1,
 		CreatedAt: atMs, UpdatedAt: atMs, Retention: retention, Topic: m.Topic, Tools: m.Tools, Sources: []memory.Source{src}}
 	switch {
 	case retention == memory.RetentionVolatile:

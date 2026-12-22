@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,8 @@ func TestFindScore_제목_일치가_주제태그_일치보다_주제태그_일�
 	title := saveDoc(t, s, "배포 순서", "먼저 본다", "")
 	topic := saveDoc(t, s, "순서 하나", "먼저 본다", "배포")
 	tag := saveDoc(t, s, "순서 둘", "먼저 본다", "", "배포")
-	body := saveDoc(t, s, "순서 셋", "배포 먼저 본다", "")
+	// 본문 칸은 길이를 본다: 토큰 넷 안팎까지의 본문은 언급이 주제보다 크게 쳐지고, 열 토큰이면 칸의 차례가 선다.
+	body := saveDoc(t, s, "순서 셋", spreadBody(9, "배포"), "")
 	for i := 0; i < 5; i++ {
 		filler(t, s, i+1) // 1~5: 「배포」는 5번에만
 	}
@@ -207,13 +209,13 @@ func TestFind_빈_질의는_색인을_거치지_않고_확정_다음_최신_순�
 		if err != nil {
 			t.Fatalf("%q: %v", qs, err)
 		}
-		want := []string{d.ID, a.ID, b.ID} // 확정(새 → 옛) 다음 후보, 지금 제품은 보지 않는다
+		want := []string{d.ID, b.ID, a.ID} // 모두 현재값이라 새 것부터(스키마 8에는 후보가 없다), 지금 제품은 보지 않는다
 		var ids []string
 		for _, m := range got {
 			ids = append(ids, m.ID)
 		}
 		if strings.Join(ids, ",") != strings.Join(want, ",") {
-			t.Errorf("%q: %v, want 새 확정, 옛 확정, 새 후보", qs, titlesOf(got))
+			t.Errorf("%q: %v, want 새 확정, 새 옛 후보, 옛 확정", qs, titlesOf(got))
 		}
 	}
 }
@@ -223,7 +225,11 @@ func TestFind_같은_점수면_확정_다음_지금_제품_다음_최신이다(t
 	q := Source{Kind: SourceQuote, Excerpt: "q"}
 	save := func(title, scope string, src Source) Memory {
 		c.t = c.t.Add(time.Hour)
-		m, err := s.Save(SaveInput{Kind: KindFact, Title: title, Scope: scope, Source: src})
+		in := SaveInput{Kind: KindFact, Title: title, Scope: scope, Source: src}
+		if src.Kind == SourceSession { // 후보로 둔다: 후보가 남은 DB의 순위를 본다
+			in.State = StateCurrent
+		}
+		m, err := s.Save(in)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,13 +244,13 @@ func TestFind_같은_점수면_확정_다음_지금_제품_다음_최신이다(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{confHere.ID, confGlobalNew.ID, confGlobalOld.ID, candHere.ID}
+	want := []string{confHere.ID, candHere.ID, confGlobalNew.ID, confGlobalOld.ID} // 옛 후보도 현재값이다: 지금 제품, 새 것 순
 	var ids []string
 	for _, m := range got {
 		ids = append(ids, m.ID)
 	}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
-		t.Fatalf("순위 %v, want 다(확정·여기), 라(확정·새), 나(확정·옛), 가(후보)", titlesOf(got))
+		t.Fatalf("순위 %v, want 다(여기·새), 가(여기·옛), 라(새), 나(옛)", titlesOf(got))
 	}
 }
 
@@ -414,5 +420,165 @@ func TestFindScored_범위를_주면_그_범위의_기억만_점수와_함께_�
 		if len(got) != 1 || got[0].Memory.ID != in.ID || got[0].Score < 0.9 {
 			t.Fatalf("%+v: got %+v", f, got)
 		}
+	}
+}
+
+// spreadBody is a body of about n words that are all different from the query words, with mentions placed in
+// the middle of it.
+func spreadBody(n int, mentions ...string) string {
+	ws := make([]string, 0, n+len(mentions))
+	for i := range n {
+		ws = append(ws, fmt.Sprintf("w%d", i))
+		if i%(n/(len(mentions)+1)+1) == n/(len(mentions)+1) && len(mentions) > 0 {
+			ws, mentions = append(ws, mentions[0]), mentions[1:]
+		}
+	}
+	return strings.Join(append(ws, mentions...), " ")
+}
+
+func TestFindScore_제목에_맞는_짧은_기억이_낱말이_본문에_흩어진_긴_기억보다_앞선다(t *testing.T) {
+	s, _ := newTestStore(t)
+	short := saveDoc(t, s, "배포 롤백", "이전 판으로 되돌린다", "")
+	long := saveDoc(t, s, "온갖 메모", spreadBody(1500, "배포", "롤백", "절차"), "")
+	for i := 0; i < 5; i++ {
+		filler(t, s, i+1)
+	}
+	const q = "배포 롤백 절차"
+	a, b := scoreOf(t, s, q, short.ID), scoreOf(t, s, q, long.ID)
+	if !(a > b) {
+		t.Fatalf("제목에 맞는 짧은 기억 %.3f ≤ 흩어진 긴 기억 %.3f", a, b)
+	}
+}
+
+func TestFindScore_본문에만_답이_있는_보통_길이_기억도_찾힌다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "운영 메모", spreadBody(150, "롤백", "절차"), "")
+	for i := 0; i < 30; i++ {
+		filler(t, s, i)
+	}
+	got, err := s.FindScored(FindInput{Query: "롤백 절차", AllProjects: true, Limit: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || got[0].Memory.ID != m.ID || got[0].Score < 0.3 {
+		t.Fatalf("본문에만 답이 있는 기억이 1위(점수 0.3 이상)가 아니다: %+v", got)
+	}
+}
+
+func TestFindScore_무관한_긴_기억이_늘어도_점수가_그대로다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "운영 메모", spreadBody(150, "롤백", "절차"), "")
+	const q = "롤백 절차"
+	before := scoreOf(t, s, q, m.ID)
+	for i := 0; i < 40; i++ {
+		saveDoc(t, s, fmt.Sprintf("긴 글 %d", i), spreadBody(1000), "")
+	}
+	if after := scoreOf(t, s, q, m.ID); math.Abs(after-before) > 1e-9 {
+		t.Fatalf("무관한 기억 40개 뒤 점수 %.6f → %.6f", before, after)
+	}
+}
+
+func TestFindScore_긴_기억이라도_제목이_맞으면_앞선다(t *testing.T) {
+	s, _ := newTestStore(t)
+	titled := saveDoc(t, s, "배포 롤백 절차", spreadBody(1500), "")
+	mention := saveDoc(t, s, "온갖 메모", spreadBody(150, "배포", "롤백", "절차"), "")
+	for i := 0; i < 5; i++ {
+		filler(t, s, i+1)
+	}
+	const q = "배포 롤백 절차"
+	a, b := scoreOf(t, s, q, titled.ID), scoreOf(t, s, q, mention.ID)
+	if !(a > b) {
+		t.Fatalf("제목이 맞는 긴 기억 %.3f ≤ 본문에 언급만 한 기억 %.3f", a, b)
+	}
+}
+
+func saveWithAliases(t *testing.T, s *Store, title, topic string, tags, aliases []string) Memory {
+	t.Helper()
+	m, err := s.Save(SaveInput{Kind: KindFact, Title: title, Topic: topic, Tags: tags, Aliases: aliases, Scope: ScopeGlobal,
+		Source: Source{Kind: SourceSession, Ref: "rank"}})
+	if err != nil {
+		t.Fatalf("save %q: %v", title, err)
+	}
+	return m
+}
+
+func TestFindScore_별칭을_더해도_주제_일치_점수가_내려가지_않는다(t *testing.T) {
+	var scores []float64
+	for _, n := range []int{0, 3, 10} {
+		s, _ := newTestStore(t)
+		var aliases []string
+		for i := range n {
+			aliases = append(aliases, fmt.Sprintf("다른 이름 %d번", i))
+		}
+		m := saveWithAliases(t, s, "운영 메모", "롤백", nil, aliases)
+		scores = append(scores, scoreOf(t, s, "롤백", m.ID))
+	}
+	if scores[1] < scores[0] || scores[2] < scores[0] {
+		t.Fatalf("별칭 0·3·10개의 주제 일치 점수 %v: 내려가면 안 된다", scores)
+	}
+}
+
+// 태그가 같은 수인 두 기억에서, 질의 낱말이 태그에 있는 것과 별칭에만 있는 것의 점수가 같다.
+func TestFindScore_별칭으로만_맞아도_태그로_맞은_것과_같은_값이다(t *testing.T) {
+	s, _ := newTestStore(t)
+	tagged := saveWithAliases(t, s, "운영 메모 하나", "", []string{"롤백"}, nil)
+	aliased := saveWithAliases(t, s, "운영 메모 둘", "", []string{"점검"}, []string{"롤백"})
+	a, b := scoreOf(t, s, "롤백", tagged.ID), scoreOf(t, s, "롤백", aliased.ID)
+	if a <= 0 || math.Abs(a-b) > 1e-9 {
+		t.Fatalf("태그 일치 %.6f, 별칭 일치 %.6f", a, b)
+	}
+}
+
+func TestFindScore_접두로만_맞은_낱말은_짧은_제목에서도_절반을_넘지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "deployment", "", "")
+	if sc := scoreOf(t, s, "deploy", m.ID); !(sc > 0 && sc <= 0.5) {
+		t.Fatalf("접두 일치 점수 %.4f, 0 초과 0.5 이하여야 함", sc)
+	}
+}
+
+// 길이가 같은 본문에서 같은 토큰의 수가 같으면, 접두로 맞는 낱말이 섞인 쪽이 낮지 않다.
+func TestFindScore_같은_토큰에_접두_일치가_더해져도_점수가_내려가지_않는다(t *testing.T) {
+	for _, body := range []string{"deploy", "deploy deploy"} {
+		score := func(extra string) float64 {
+			s, _ := newTestStore(t)
+			m := saveDoc(t, s, "운영 메모", spreadBody(150)+" "+body+" "+extra, "")
+			return scoreOf(t, s, "deploy", m.ID)
+		}
+		if plain, mixed := score("rollback"), score("deployment"); mixed < plain {
+			t.Fatalf("%q: 같은 토큰만 %.4f, 접두가 섞이면 %.4f", body, plain, mixed)
+		}
+	}
+}
+
+// 제목에는 더 긴 낱말로, 긴 본문에는 같은 낱말로 있는 기억은, 제목만 같고 본문이 없는 기억보다 낮지 않고 본문만 같은 기억보다
+// 높다: 긴 본문의 같은 낱말 하나가 제목의 접두 일치를 지우지 않는다.
+func TestFindScore_제목_접두_일치에_긴_본문의_같은_토큰이_더해져도_점수가_내려가지_않는다(t *testing.T) {
+	score := func(title, body string) float64 { // 저장소를 따로 써서 같은 제목이 한 기억으로 합쳐지지 않게
+		s, _ := newTestStore(t)
+		return scoreOf(t, s, "deploy", saveDoc(t, s, title, body, "").ID)
+	}
+	long := spreadBody(600, "deploy")
+	a, b, c := score("deployment", long), score("deployment", spreadBody(600)), score("운영 메모", long)
+	if a < b || a <= c {
+		t.Fatalf("둘 다 %.4f, 제목 접두만 %.4f, 본문만 %.4f", a, b, c)
+	}
+}
+
+func TestFind_같은_점수_칸이면_현재값_이_장소_원래_점수_차례다(t *testing.T) {
+	here := &place.Place{Products: []string{"demo"}}
+	mem := func(id, scope, state string) Memory { return Memory{ID: id, Scope: scope, State: state} }
+	read := findRead{
+		all: []Memory{mem("far", ScopeGlobal, StateCurrent), mem("here", "product:demo", StateCurrent),
+			mem("old", "product:demo", StateSuperseded), mem("higher", ScopeGlobal, StateCurrent), mem("next", ScopeGlobal, StateCurrent)},
+		// far·here·old는 0.60~0.65 칸, higher는 그 칸에서 far보다 높다, next는 위 칸이다.
+		scores: map[string]float64{"far": 0.61, "here": 0.60, "old": 0.645, "higher": 0.62, "next": 0.66},
+	}
+	var got []string
+	for _, h := range rankFind(FindInput{Place: here, AllProjects: true}, read) {
+		got = append(got, h.Memory.ID)
+	}
+	if want := []string{"next", "here", "higher", "far", "old"}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
 	}
 }

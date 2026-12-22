@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
@@ -68,6 +69,9 @@ type LinkInput struct {
 	Note      string
 	Origin    string
 	OriginRef string // AI면 세션, 회고면 제안 id
+	// Who is the writer: the link is one change with its own ledger line (ChangeLink) that keeps who made it, in
+	// which session and host. Empty is the person.
+	Who Who
 }
 
 func pair(x, y string) (string, string) {
@@ -85,7 +89,8 @@ func scanLink(row interface{ Scan(...any) error }) (Link, error) {
 	return l, err
 }
 
-// Link links two memories. A live link of the same pair is returned as is (created=false).
+// Link links two memories, as one change with its ledger line (ChangeLink, 명세 · orbit-mem 2판 AC-17): reverting
+// the line removes the link. A live link of the same pair is returned as is (created=false) and writes nothing.
 func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.Kind == "" {
 		in.Kind = LinkRelated
@@ -96,11 +101,38 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.From == in.To {
 		return Link{}, false, i18n.Errorf("memory.err.link_self", ErrInvalid)
 	}
+	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다(명세 · orbit-mem 2판 10절).
+	if err := ScreenEntry([]string{in.Note}, nil); err != nil {
+		return Link{}, false, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Link{}, false, err
 	}
 	defer tx.Rollback()
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	l, created, err := linkTx(tx, in, s.nowMs())
+	if err != nil || !created {
+		return l, created, err
+	}
+	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who); err != nil {
+		return Link{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Link{}, false, err
+	}
+	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
+	return l, true, nil
+}
+
+// linkTx makes the link of in (checked by Link) in tx, at now, unless the two memories are linked already (then it
+// gives that link and false). In a transaction that collects a change (beginChange) the link is kept as made by it,
+// so undoing the change removes it (revert.go).
+func linkTx(tx *sql.Tx, in LinkInput, now int64) (Link, bool, error) {
+	if in.Kind == "" {
+		in.Kind = LinkRelated
+	}
 	for _, id := range []string{in.From, in.To} {
 		if _, err := getTx(tx, id); err != nil {
 			return Link{}, false, err
@@ -115,20 +147,21 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 		return Link{}, false, err
 	}
 	l = Link{ID: NewID("l-"), A: a, B: b, Kind: in.Kind, Note: ClipRunes(MaskSecrets(in.Note), 300), Origin: in.Origin,
-		OriginRef: in.OriginRef, CreatedAt: s.nowMs()}
+		OriginRef: in.OriginRef, CreatedAt: now}
 	if _, err := tx.Exec(`INSERT INTO memory_links(`+linkCols+`) VALUES(?,?,?,?,?,?,?,?)`,
 		l.ID, l.A, l.B, l.Kind, l.Note, l.Origin, l.OriginRef, l.CreatedAt); err != nil {
 		return Link{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Link{}, false, err
+	if cs := changeOf(tx); cs != nil {
+		cs.links = append(cs.links, l.ID)
+		cs.linkEnds = append(cs.linkEnds, l.A, l.B)
 	}
-	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
 	return l, true, nil
 }
 
-// Unlink removes the live link between two memories (keeping the row). No link is not an error.
-func (s *Store) Unlink(x, y, origin, reason string) (bool, error) {
+// Unlink removes the live link between two memories (keeping the row), by writer who, as one change with its
+// ledger line (ChangeUnlink): reverting the line brings the link back. No link is not an error and writes nothing.
+func (s *Store) Unlink(x, y, origin, reason string, who Who) (bool, error) {
 	a, b := pair(x, y)
 	var id string
 	err := s.db.QueryRow(`SELECT id FROM memory_links WHERE a=? AND b=? AND removed_at=0`, a, b).Scan(&id)
@@ -138,18 +171,38 @@ func (s *Store) Unlink(x, y, origin, reason string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.UnlinkID(id, origin, reason)
+	return s.unlinkID(id, origin, reason, who)
 }
 
-// UnlinkID removes a live link by id (keeping the row). An already removed or unknown link is not an error.
+// UnlinkID removes a live link by id (keeping the row), by the person, as Unlink does. An already removed or
+// unknown link is not an error.
 func (s *Store) UnlinkID(id, origin, reason string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=? AND removed_at=0`,
-		s.nowMs(), origin, ClipRunes(MaskSecrets(reason), 300), id)
-	if err != nil {
+	return s.unlinkID(id, origin, reason, Who{})
+}
+
+func (s *Store) unlinkID(id, origin, reason string, who Who) (bool, error) {
+	removed := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		var a, b string
+		if err := tx.QueryRow(`SELECT a, b FROM memory_links WHERE id=? AND removed_at=0`, id).Scan(&a, &b); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`,
+			s.nowMs(), origin, ClipRunes(MaskSecrets(reason), 300), id); err != nil {
+			return err
+		}
+		cs.linksGone = append(cs.linksGone, id)
+		cs.linkEnds = append(cs.linkEnds, a, b)
+		removed = true
+		_, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeUnlink, Basis: strings.TrimSpace("연결 뗌 " + a + " — " + b + "\n" + ClipRunes(MaskSecrets(reason), 300))}, who)
+		return err
+	})
+	if err != nil || !removed {
 		return false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
 	}
 	_ = s.RecordEvent(Event{Kind: EventMemoryUnlinked}, map[string]any{"linkId": id, "origin": origin})
 	return true, nil
@@ -212,18 +265,90 @@ func (s *Store) Links() ([]Link, error) {
 	return out, rows.Err()
 }
 
-// DeadLinkCount counts the live (not removed) links with a live memory (candidate or confirmed) at one end
-// and a memory that is not a current value (stale or hidden) at the other, once per link whichever end is which.
+// DeadLinkCount counts the live (not removed) links with a current memory at one end and a memory that is not
+// current (superseded or removed) at the other, once per link whichever end is which.
 // A link between two live or two dead memories is not counted. A forgotten memory is gone with its links, so
-// it is not counted; a volatile memory past its days counts only once its state has become stale.
+// it is not counted; a volatile memory past its days counts only once its state has become removed.
 // It measures how late the dead memories were cut from the graph (명세 · 기억 정확성 F-6).
 func (s *Store) DeadLinkCount() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM memory_links l
 JOIN memories x ON x.id=l.a JOIN memories y ON y.id=l.b
 WHERE l.removed_at=0
-AND ((x.state IN (?,?) AND y.state IN (?,?)) OR (y.state IN (?,?) AND x.state IN (?,?)))`,
-		StateCandidate, StateConfirmed, StateStale, StateHidden,
-		StateCandidate, StateConfirmed, StateStale, StateHidden).Scan(&n)
+AND ((x.state=? AND y.state IN (?,?)) OR (y.state=? AND x.state IN (?,?)))`,
+		StateCurrent, StateSuperseded, StateRemoved,
+		StateCurrent, StateSuperseded, StateRemoved).Scan(&n)
 	return n, err
+}
+
+// LinkTo is a link to make beside a save or an update: the memory the written one links to, and a note.
+type LinkTo struct {
+	ID   string
+	Note string
+}
+
+// UnlinkOf is a link to remove beside an update: the memory at its other end, and why.
+type UnlinkOf struct {
+	ID     string
+	Reason string
+}
+
+// relinkTx links and unlinks memory id with the memories of link and unlink, by an AI's hand (LinkOriginAI), in tx.
+// In a transaction that collects a change (beginChange) the links are part of that change, so a save or an update
+// and its links are one ledger line and reverting it takes the links too. A link to itself is skipped (a save that
+// merged into the memory it names), a pair already linked and a pair not linked change nothing. A note is checked
+// like a memory's text (ScreenEntry).
+func relinkTx(tx *sql.Tx, id string, link []LinkTo, unlink []UnlinkOf, now int64) error {
+	for _, l := range link {
+		if l.ID == id {
+			continue
+		}
+		if err := ScreenEntry([]string{l.Note}, nil); err != nil {
+			return err
+		}
+		if _, _, err := linkTx(tx, LinkInput{From: id, To: l.ID, Note: l.Note, Origin: LinkOriginAI}, now); err != nil {
+			return err
+		}
+	}
+	cs := changeOf(tx)
+	for _, u := range unlink {
+		a, b := pair(id, u.ID)
+		var lid string
+		err := tx.QueryRow(`SELECT id FROM memory_links WHERE a=? AND b=? AND removed_at=0`, a, b).Scan(&lid)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`,
+			now, LinkOriginAI, ClipRunes(MaskSecrets(u.Reason), 300), lid); err != nil {
+			return err
+		}
+		if cs != nil {
+			cs.linksGone = append(cs.linksGone, lid)
+			cs.linkEnds = append(cs.linkEnds, a, b)
+		}
+	}
+	return nil
+}
+
+// Relink links and unlinks memory id as one change with one ledger line (ChangeLink), by writer who: the line of a
+// memory_update that only changes links. It returns the change id, empty when nothing changed.
+func (s *Store) Relink(id string, link []LinkTo, unlink []UnlinkOf, who Who) (string, error) {
+	var change string
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := getTx(tx, id); err != nil {
+			return err
+		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if err := relinkTx(tx, id, link, unlink, s.nowMs()); err != nil {
+			return err
+		}
+		var err error
+		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + id}, who)
+		return err
+	})
+	return change, err
 }

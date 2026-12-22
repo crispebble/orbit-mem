@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -91,11 +92,12 @@ func (c *call) fail(op, code string) {
 }
 
 func (c *call) adopt(s *memory.Store) {
-	s.Policy = memory.Policy{SeenDays: c.cfg.ConfirmSeenDays, FollowedVerified: c.cfg.ConfirmFollowedVerified, CorrectionSessions: c.cfg.CorrectionRepeatSessions,
-		AutoMode: c.cfg.AutoMode}
+	s.Policy = memory.Policy{CorrectionSessions: c.cfg.CorrectionRepeatSessions}
 	if c.svc.setup.Now != nil {
 		s.Now = c.svc.setup.Now
 	}
+	on := c.cfg.Metrics
+	s.Metrics = func() bool { return on }
 	c.store = s
 }
 
@@ -235,6 +237,7 @@ func (c *call) injected(kind string, inj inject.Injection) {
 	if mode == config.RecallOff ||
 		(kind == memory.EventInjectPrompt && (mode != config.RecallAuto || strings.TrimSpace(c.request) == "")) ||
 		((kind == memory.EventInjectTool || kind == memory.EventInjectSubagent) && len(inj.MemoryIDs) == 0) {
+		c.unusedShown(inj)
 		return
 	}
 	data := map[string]any{"memoryIds": inj.MemoryIDs, "chars": inj.Chars}
@@ -247,7 +250,57 @@ func (c *call) injected(kind string, inj inject.Injection) {
 	if states := c.statesOf(inj.MemoryIDs); len(states) > 0 {
 		data["states"] = states
 	}
+	if c.store.Collecting() { // 지표 칸은 이미 쓰는 사건에 더한다: 훅의 쓰기 수가 늘지 않는다
+		if ids := shownChanges(inj); len(ids) > 0 {
+			data["changeIds"] = ids
+		}
+		if inj.NudgeShown {
+			data["nudge"] = true
+		}
+		if len(inj.TitleIDs) > 0 {
+			data["titleIds"] = inj.TitleIDs
+		}
+		if len(inj.RecallTitleIDs) > 0 {
+			data["recallTitleIds"] = inj.RecallTitleIDs
+		}
+		if len(inj.CandidateIDs) > 0 {
+			data["candidates"] = inj.CandidateIDs
+		}
+	}
 	_ = c.store.RecordEvent(memory.Event{Kind: kind, Host: c.req.Host, Session: c.req.key(), Scope: c.p.Scope}, data)
+}
+
+// unusedShown keeps, for the metrics, a 갈무리 line or a 「바뀐 것」 block of an injection that leaves no use event.
+func (c *call) unusedShown(inj inject.Injection) {
+	e := memory.Event{Host: c.req.Host, Session: c.req.key()}
+	if inj.NudgeShown {
+		e.Kind = memory.EventMetricNudge
+		c.store.RecordMetric(e, nil)
+	}
+	if ids := shownChanges(inj); len(ids) > 0 {
+		e.Kind = memory.EventMetricChanges
+		c.store.RecordMetric(e, map[string]any{"changeIds": ids})
+	}
+}
+
+// changeLineID is the change id at the end of a line of the 「바뀐 것」 block (「제목」 — l-…).
+var changeLineID = regexp.MustCompile(`」 — (l-[0-9a-f]+)`)
+
+// shownChanges are the ids of the changes the injection's 「바뀐 것」 block showed, nil when it showed none. Only
+// the text from the block's head on is read: a memory above it may quote a line of the same form.
+func shownChanges(inj inject.Injection) []string {
+	if inj.ChangesShown == 0 {
+		return nil
+	}
+	_, block, found := strings.Cut(inj.Text, inject.ChangedHead)
+	if !found {
+		return nil
+	}
+	var ids []string
+	for _, m := range changeLineID.FindAllStringSubmatch(block, inj.ChangesShown) {
+		ids = append(ids, m[1])
+	}
+	return ids
 }
 
 // statesOf is the state each memory had when the event was recorded (id to state), kept in the use
@@ -263,40 +316,10 @@ func (c *call) statesOf(ids []string) map[string]string {
 	return states
 }
 
-// utterance keeps what a person said (words, as inject.PersonWords told them from the host's blocks) for
-// the check of the user's words a memory_save quote gets (S-4): only the hashes of its pieces are kept.
-// It is written at once, before the recall is computed, not in the record stage: the record stage is
-// skipped when the computing runs past the time limit, and a quote of words not kept is not taken as the
-// user's. It runs even when opening the DB ran past the limit (the store is there; a DB this binary does
-// not read has none). A record that cannot be written is dropped; that quote is then saved as a candidate
-// with a notice. The record carries the request's session (the main session, not a subagent's key), so the
-// same words read again from the session's conversation record are the same record (계획 D2, V-6).
-//
-// The same time marks the person's typed call of the memory skill (명세 U-11, memory.MarkExplicitTurn): the mark is judged on the
-// raw prompt the hook received, before PersonWords strips any tag blocks, and is later compared with the person's
-// utterances of the conversation, so its time is the utterance's own. A person's request that is not a skill call
-// clears the session's mark: the person went on to say something else, so the skill's turn is over.
-func (c *call) utterance(words string) {
-	if c.store == nil {
-		return
-	}
-	at := c.store.Now()
-	_ = c.store.RecordUtterance(c.req.Host, c.req.Session, words, at)
-	if c.req.Session == "" {
-		return
-	}
-	if memory.IsSkillCall(c.req.Prompt) {
-		_ = c.store.MarkExplicitTurn(c.req.Host, c.req.Session, at.UnixMilli(), c.req.Prompt)
-		return
-	}
-	_ = c.store.ClearExplicitTurn(c.req.Host, c.req.Session)
-}
-
-// hear has the assembly point's reader (Setup.Utterances) take from the conversation record the request
-// points to (Trail) what the person said beyond the request: messages sent while a turn ran and question
-// card answers reach no prompt hook as a person's request. It runs last in the record stage, after the
-// marks and the activity, so a slow read delays nothing else; like the other records it runs only while
-// the operation's time is left. Its error is dropped (V-10: a trail that is missing or unreadable leaves the
+// hear has the assembly point's reader (Setup.Utterances) read the conversation record the request points to
+// (Trail) and keep how far it read with the record's path, which the cleanup material's digest reads. It runs
+// last in the record stage, after the marks and the activity, so a slow read delays nothing else; like the
+// other records it runs only while the operation's time is left. Its error is dropped (V-10: a trail that is missing or unreadable leaves the
 // result as it is). A request without a session has no cursor to keep, so it is not read.
 func (c *call) hear() {
 	src := c.svc.setup.Utterances
@@ -346,7 +369,7 @@ func (c *call) activityEvent(kind, prompt string) memory.ActivityEvent {
 }
 
 func (c *call) version() (any, *Error) {
-	out := VersionOut{Binary: version.Version, Contract: Contract, Schema: memory.SchemaVersion}
+	out := VersionOut{Binary: version.Version, Contract: c.req.Contract, Contracts: Contracts, Schema: memory.SchemaVersion} // 부른 쪽이 말한 판(1·2)
 	s, info, err := memory.OpenReadOnly(c.svc.setup.DB)
 	if err != nil && info.State != memory.SchemaMissing {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}
@@ -402,7 +425,6 @@ func (c *call) recall() (any, *Error) {
 		c.request = text
 	}
 	out, err, done := c.openRecall(limit)
-	c.utterance(words) // 열기가 한도를 넘겼어도(c.store가 있으면) 남긴다
 	if done {
 		return out, err
 	}
@@ -416,6 +438,12 @@ func (c *call) recall() (any, *Error) {
 	if wantInstruction {
 		reserve = utf8.RuneCountInString(inject.CleanupInstruction(strings.Repeat("A", ticketRunes))) + 1 // 회상 글과 줄 사이 줄바꿈
 	}
+	// 갈무리 줄(명세 12절)도 회상 몫에서 그 줄만큼 빼서 훅 한도를 늘리지 않는다. 한 요청이 정리 지시와 갈무리 줄을 함께 받을
+	// 수도 있어 둘의 몫을 더한다.
+	nudge := c.nudgeLine()
+	if nudge != "" {
+		reserve += inject.NudgeReserve()
+	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
 	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve})
 	if wantInstruction && !c.late() {
@@ -423,10 +451,26 @@ func (c *call) recall() (any, *Error) {
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
 		}
 	}
+	inj = inj.WithNudge(nudge)
 	c.shown(memory.EventInjectPrompt, inj)
 	c.activity(memory.ActivityPrompt, words)
 	c.hear()
 	return recallOf(inj, limit), nil
+}
+
+// nudgeLine is the 갈무리 line this request carries, "" when it is not one of the session's interval (inject.NudgeLine).
+// It is for a main session's request (not a subagent's) of a session that has an activity row (its start was seen):
+// that row's request count, read before this request is added to it, tells which request this is. With the recall
+// off nothing is put in, so no line either. Every failure is "no line".
+func (c *call) nudgeLine() string {
+	if c.cfg.RecallMode() == config.RecallOff || c.req.Agent != "" || c.req.Session == "" || c.late() {
+		return ""
+	}
+	n, found, err := c.store.SessionPromptCount(c.req.Host, c.req.Session)
+	if err != nil || !found {
+		return ""
+	}
+	return inject.NudgeLine(c.store.NudgeInterval(), n)
 }
 
 // cleanupInstructionWanted says whether this request is the one to carry the cleanup instruction (계획 D4·D5b, 명세
@@ -486,7 +530,7 @@ func (c *call) toolContext() (any, *Error) {
 }
 
 // writeTools are the call tools that write: they open the DB for writing (migrating it).
-var writeTools = []string{"memory_save", "memory_update"}
+var writeTools = []string{"memory_save", "memory_update", "memory_revert"}
 
 func (c *call) tool() (any, *Error) {
 	name := c.req.Name
@@ -524,7 +568,7 @@ func (c *call) tool() (any, *Error) {
 		top = project.GitTop(c.p.Dir)
 	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top,
-		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveSimilarMin: c.cfg.SaveSimilarMin, SaveNearMin: c.cfg.SaveNearMin,
+		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error
@@ -532,7 +576,11 @@ func (c *call) tool() (any, *Error) {
 			return nil, &Error{Code: CodeInternal, Message: lerr.Error()}
 		}
 	}
-	out, terr := t.Call(name, c.req.callArgs(), c.req.Host, c.req.key())
+	callTool := t.Call
+	if c.req.Contract < Contract { // 계약 1: 옛 인자(확인 필드·resolve·옛 action)를 받아 경고한다(mcpserver/legacy.go)
+		callTool = t.CallV1
+	}
+	out, terr := callTool(name, c.req.callArgs(), c.req.Host, c.req.key())
 	if terr != nil {
 		return nil, &Error{Code: CodeTool, Message: terr.Error(), Name: name}
 	}
@@ -591,6 +639,8 @@ func (c *call) reset() (any, *Error) {
 	if err := c.store.ResetSession(c.req.Host, c.req.Session); err != nil {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}
 	}
+	// 지표: 압축 뒤에 같은 기억이 다시 들어가는 것은 재주입이 아니다.
+	c.store.RecordMetric(memory.Event{Kind: memory.EventMetricReset, Host: c.req.Host, Session: c.req.Session}, nil)
 	return OK{OK: true}, nil
 }
 

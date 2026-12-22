@@ -76,51 +76,36 @@ func TestLearn_표의_세션_구획은_겹치지도_비지도_않는다(t *testi
 	}
 }
 
-// 사용자 말 기억이 대상인 교정·판정은 받는다(사건일 뿐 기억을 바꾸지 않는다). 「따름+검증」을 세 세션에서 받아도 사용자 말을 담은
-// 후보는 확정되지 않고, 원장에 기억 변경 줄이 생기지 않으며, 기억의 상태·버전은 그대로다.
-func TestLearnReport_사용자_말_기억이_대상인_교정과_판정은_받되_기억은_바뀌지_않는다(t *testing.T) {
+func TestLearnReport_사용자_말_기억이_대상인_교정은_받되_기억은_바뀌지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	// 사용자 말 출처를 가진 후보(인용 대조에서 낮아진 것과 같은 모양). 사람의 보류 표시 없이 줄만 후보로 둔다: 확정을
-	// 막는 것이 보호 검사뿐이게.
 	user, _ := mustSave(t, s, userSays(KindRule, "배포는 금요일 오후에 하지 않는다", "deploy-day"))
-	if _, err := s.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, StateCandidate, user.ID); err != nil {
-		t.Fatal(err)
-	}
-	user = stateOf(t, s, user.ID)
-	if p, _ := s.Protected(user.ID); !p || user.State != StateCandidate {
-		t.Fatalf("fixture: protected %v state %s", p, user.State)
-	}
 	ids := recentSessions(t, s, "u", 5)
 	said := "금요일 오후 배포는 하지 말라고 했잖아"
+	o := digestWith(said)
 	for _, sid := range ids[:3] {
 		injectedEvent(t, s, EventInjectPrompt, sid, map[string]any{"memoryIds": []string{user.ID}})
-	}
-	if err := s.RecordUtterance(learnHost, ids[0], said, s.Now()); err != nil {
-		t.Fatal(err)
 	}
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
+	if _, err := s.LearnMaterial(tk.Ticket, o); err != nil {
 		t.Fatal(err)
 	}
 	items := []LearnItem{{Kind: LearnCorrection, Host: learnHost, Session: ids[0], Quote: said, TargetKind: TargetKindMemory, Target: user.ID}}
-	for _, sid := range ids[:3] {
-		items = append(items, LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: user.ID, Verdict: UsageFollowed, Verified: true})
-	}
-	for _, r := range report(t, s, tk, LearnOptions{}, items...) {
+	lines := countRows(t, s, "ledger")
+	for _, r := range report(t, s, tk, o, items...) {
 		wantResult(t, r, true, "")
 	}
-	if n := countRows(t, s, "ledger"); n != 0 {
-		t.Fatalf("ledger lines %d", n)
+	if n := countRows(t, s, "ledger"); n != lines {
+		t.Fatalf("ledger lines %d → %d", lines, n)
 	}
 	got := stateOf(t, s, user.ID)
-	if got.State != StateCandidate || got.Version != user.Version {
+	if got.State != StateCurrent || got.Version != user.Version {
 		t.Fatalf("memory changed: state %s version %d (was %d)", got.State, got.Version, user.Version)
 	}
-	if eventCount(t, s, EventMemoryUsed) != 3 || eventCount(t, s, EventCorrection) != 1 {
-		t.Fatalf("events: usage %d correction %d", eventCount(t, s, EventMemoryUsed), eventCount(t, s, EventCorrection))
+	if eventCount(t, s, EventCorrection) != 1 {
+		t.Fatalf("events: correction %d", eventCount(t, s, EventCorrection))
 	}
 }
 
@@ -185,7 +170,7 @@ func TestLearnReport_이미_이어진_연결은_건너뛴다(t *testing.T) {
 
 // 세션 id가 ASCII가 아니어도 서브에이전트 요청 키(「세션/에이전트」)의 주입을 그 세션 것으로 보고, 이름이 그 세션으로 시작하는
 // 다른 세션은 섞지 않는다. 교정도 판정처럼 정리 에이전트 자신의 주입을 넣은 기억으로 치지 않는다.
-func TestLearnReport_ASCII가_아닌_세션과_정리_에이전트_주입을_판정과_교정이_같이_다룬다(t *testing.T) {
+func TestLearnReport_ASCII가_아닌_세션과_정리_에이전트_주입을_교정이_다룬다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m, _ := mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로 한다", ""))
 	own, _ := mustSave(t, s, aiLearns(KindLesson, "정리 에이전트만 받은 기억", ""))
@@ -197,10 +182,8 @@ func TestLearnReport_ASCII가_아닌_세션과_정리_에이전트_주입을_판
 	injectedEvent(t, s, EventInjectPrompt, sid+"나", map[string]any{"memoryIds": []string{own.ID}})
 	injectedEvent(t, s, EventInjectSubagent, sid+"/정리", map[string]any{"memoryIds": []string{own.ID}, "agentType": "cleanup-kind"})
 	said := "롤백은 이전 태그로 하라고 했잖아"
-	if err := s.RecordUtterance(learnHost, sid, said, s.Now()); err != nil {
-		t.Fatal(err)
-	}
-	o := LearnOptions{SkipAgent: "cleanup-kind"}
+	o := digestWith(said)
+	o.SkipAgent = "cleanup-kind"
 	tk, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
@@ -213,11 +196,9 @@ func TestLearnReport_ASCII가_아닌_세션과_정리_에이전트_주입을_판
 		t.Fatalf("injected %+v", ss)
 	}
 	rs := report(t, s, tk, o,
-		LearnItem{Kind: LearnJudgment, Host: learnHost, Session: sid, MemoryID: m.ID, Verdict: UsageFollowed},
 		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: sid, Quote: said, TargetKind: TargetKindMemory, Target: own.ID},
 	)
 	wantResult(t, rs[0], true, "")
-	wantResult(t, rs[1], true, "")
 	evs, err := s.Events(EventFilter{FromDay: "0000", ToDay: "9999", KindPrefix: EventCorrection})
 	if err != nil || len(evs) != 1 || !strings.Contains(string(evs[0].Data), `"injected":"no"`) {
 		t.Fatalf("correction events %v %v", evs, err)

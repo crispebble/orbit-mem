@@ -22,7 +22,7 @@ func TestViewer_폐기_거절_지움_만료_옛버전을_가른다(t *testing.T)
 	// 같은 주제의 새 사용자 말이 옛 것을 낡음으로 대체한다(사람의 저장이라 묻지 않는다, U-7).
 	next, _ := mustSave(t, s, personSays(KindRule, "보고는 한국어 존댓말로", "보고 언어"))
 	rej, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make", "빌드"))
-	if _, err := s.SetState(rej.ID, StateHidden, "아님"); err != nil {
+	if _, err := s.SetState(rej.ID, StateRemoved, "아님"); err != nil {
 		t.Fatal(err)
 	}
 	gone, _ := mustSave(t, s, userSays(KindFact, "곧 지울 것", "지울 것"))
@@ -43,7 +43,7 @@ func TestViewer_폐기_거절_지움_만료_옛버전을_가른다(t *testing.T)
 	}{
 		{"대체돼 낡음", cur.ID, WhyStale},
 		{"대체한 새 값", next.ID, WhyCurrent},
-		{"거절한 후보", rej.ID, WhyRejected},
+		{"거절한 후보", rej.ID, WhyRemoved},
 		{"지운 기억", gone.ID, WhyGone},
 		{"없는 id", "m-없음", WhyGone},
 		{"임시 값이 머리라 옛 버전", base.ID, WhyOlder},
@@ -78,7 +78,7 @@ func TestViewer_사용자_말_휘발은_만료여도_상태는_그대로이고_�
 	at := s.Now().Add(48 * time.Hour)
 	s.Now = func() time.Time { return at }
 	got, vis := viewer(t, s).OfID(m.ID)
-	if got.State != StateConfirmed {
+	if got.State != StateCurrent {
 		t.Fatalf("상태가 바뀌었다: %q", got.State)
 	}
 	if vis.Why != WhyExpired || vis.Current() {
@@ -104,7 +104,7 @@ func TestViewer_후계를_따라가_살아있는_것을_준다(t *testing.T) {
 		t.Fatalf("현재 값에는 후계가 없다: %q", vis.Successor)
 	}
 	// 끝 c를 낡게 하고 후계가 없으면 이어갈 곳이 없다.
-	if _, err := s.SetState(c.ID, StateStale, "x"); err != nil {
+	if _, err := s.SetState(c.ID, StateSuperseded, "x"); err != nil {
 		t.Fatal(err)
 	}
 	v = viewer(t, s)
@@ -131,7 +131,7 @@ func TestViewer_재검토일이_지나면_표시하되_현재_값이다(t *testi
 func chainTo(t *testing.T, s *Store, ids ...string) {
 	t.Helper()
 	for i := 0; i+1 < len(ids); i++ {
-		if _, err := s.db.Exec(`UPDATE memories SET state='stale', superseded_by=? WHERE id=?`, ids[i+1], ids[i]); err != nil {
+		if _, err := s.db.Exec(`UPDATE memories SET state='superseded', superseded_by=? WHERE id=?`, ids[i+1], ids[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,9 +175,9 @@ func TestViewer_후계_사슬이_돌면_끝내고_없다고_한다(t *testing.T)
 func TestViewer_후보_상태의_후계도_살아있는_것으로_인정한다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userSays(KindFact, "옛 값", "값"))
-	cand, _ := mustSave(t, s, aiLearns(KindFact, "후보 값", "다른 값"))
+	cand, _ := mustSave(t, s, asCandidate(aiLearns(KindFact, "후보 값", "다른 값")))
 	chainTo(t, s, old.ID, cand.ID)
-	if got := stateOf(t, s, cand.ID); got.State != StateCandidate {
+	if got := stateOf(t, s, cand.ID); got.State != StateCurrent {
 		t.Fatalf("후보여야 한다: %q", got.State)
 	}
 	if got, ok := viewer(t, s).Successor(stateOf(t, s, old.ID)); !ok || got.ID != cand.ID {

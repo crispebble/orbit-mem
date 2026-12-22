@@ -29,27 +29,17 @@ PRAGMA user_version=4;
 
 // Kinds of marks on a memory.
 const (
-	FlagConflict = "conflict" // 후보가 사용자 규칙과 어긋남(감사 목록에 보인다)
-	FlagHold     = "hold"     // 사람이 확정을 후보로 내림: 자동화가 다시 확정하지 않는다
+	FlagConflict = "conflict" // 새 기억이 사용자 규칙과 어긋남(감사 목록에 보인다)
+	FlagHold     = "hold"     // 옛 판이 남긴 표시: 사람이 확정을 후보로 내림. 이 판은 새로 달지 않는다
 )
 
 // resolutionKeepOld is the resolution of a same-place conflict mark closed by the user's words on its old side:
-// the person kept the old value, so the newer candidate of the pair is not confirmed automatically (blockKeptOld).
+// the person kept the old value. revertedOldTx then keeps anything but the user's words from replacing it.
 const resolutionKeepOld = "keep_old"
 
 // resolutionDismissed is the resolution of a mark the person closed from the audit list (ResolveFlag). On a
 // conflict it means the same as resolutionKeepOld: the old value stays. The record keeps which control closed it.
 const resolutionDismissed = "dismissed"
-
-// holdConfirm keeps the person's choice to put a memory back to candidate.
-func (s *Store) holdConfirm(memoryID string, w Who) {
-	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM audit_flags WHERE memory_id=? AND kind=? AND resolved_at=0`, memoryID, FlagHold).Scan(&n)
-	if n > 0 {
-		return
-	}
-	_, _ = s.db.Exec(`INSERT INTO audit_flags(id,kind,memory_id,note,actor,at) VALUES(?,?,?,?,?,?)`, NewID("f-"), FlagHold, memoryID, "사람이 후보로 내림", w.actor(), s.nowMs())
-}
 
 // Correction targets.
 const (
@@ -97,7 +87,7 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 	if err != nil {
 		return Flag{}, err
 	}
-	if m.State != StateCandidate {
+	if !live(m.State) { // 새 저장은 늘 확정이라 확정 기억에도 단다(명세 · orbit-mem 2판 6절)
 		return Flag{}, i18n.Errorf("memory.err.flag_candidate", ErrInvalid, memoryID)
 	}
 	if ruleID == memoryID {
@@ -119,10 +109,9 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 }
 
 // ResolveFlag closes a mark with how it was settled (dismissed, confirmed, hidden…). Closing a conflict as
-// dismissed keeps the old value: nothing is replaced, and with the auto mode off the newer candidate of a
-// same-place pair whose old side is the user's confirmed words never confirms itself afterwards
-// (confirmBlockedUnder, blockUserValue). Only the user's words on the newer side make it the current value then
-// (settleConflictsAfterQuote reads the dismissed pair as a kept one).
+// dismissed keeps the old value: nothing is replaced, and only the user's words replace it afterwards
+// (revertedOldTx). The user's words on the newer side make it the current value then (settleConflictsAfterQuote
+// reads the dismissed pair as a kept one).
 func (s *Store) ResolveFlag(id, resolution string, w Who) error {
 	res, err := s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=?, resolved_by=? WHERE id=? AND resolved_at=0`, s.nowMs(), resolution, w.actor(), id)
 	if err != nil {
@@ -145,7 +134,7 @@ func (s *Store) ResolveFlag(id, resolution string, w Who) error {
 // confirmKept moves the review date of a live memory the user decided to keep (L-1). It is a best effort after
 // the decision is written: a memory that is gone or not live is left, and a failure does not undo the decision.
 func (s *Store) confirmKept(id string, w Who) {
-	if m, err := getTx(s.db, id); err == nil && (m.State == StateCandidate || m.State == StateConfirmed) {
+	if m, err := getTx(s.db, id); err == nil && (m.State == StateCurrent) {
 		_, _ = s.Reviewed(id, w)
 	}
 }
@@ -188,7 +177,7 @@ func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
 	rows.Close() // 다 읽고 닫은 뒤에 다른 기억을 읽는다: 연결 하나를 쥔 채 다시 읽으면 막힌다
 	var away []string
 	for _, f := range open {
-		if o, err := getTx(s.db, f.other); err == nil && (o.State == StateCandidate || o.State == StateConfirmed) && sameSlot(m, o) {
+		if o, err := getTx(s.db, f.other); err == nil && (o.State == StateCurrent) && sameSlot(m, o) {
 			continue
 		}
 		away = append(away, f.flag)
@@ -198,7 +187,7 @@ func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
 	}
 }
 
-// closeFlagsOf settles the open marks of a memory that is no longer a candidate.
+// closeFlagsOf settles the open marks of a memory that left the live states or was confirmed from a candidate.
 func (s *Store) closeFlagsOf(memoryID, resolution string) {
 	_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE memory_id=? AND resolved_at=0`, s.nowMs(), resolution, memoryID)
 }
@@ -261,8 +250,7 @@ type UsageInput struct {
 	OccurredAt int64
 }
 
-// RecordUsage keeps a usage verdict as an event and, when it is evidence ②,
-// checks whether the candidate is now confirmed.
+// RecordUsage keeps a usage verdict as an event.
 // No orbit-mem path writes it since the retrospectives were removed (2026-11-08, ORBIT-13);
 // it keeps the event format the readers count, for old events and for tests.
 func (s *Store) RecordUsage(in UsageInput) error {
@@ -276,13 +264,7 @@ func (s *Store) RecordUsage(in UsageInput) error {
 	if in.OccurredAt > 0 {
 		data["occurredAt"] = in.OccurredAt
 	}
-	if err := s.RecordEvent(Event{Kind: EventMemoryUsed, Day: in.Day, Host: in.Host, Session: in.Session}, data); err != nil {
-		return err
-	}
-	if in.Verdict == UsageFollowed && in.Verified {
-		_, _, _ = s.ConfirmByEvidence(in.MemoryID)
-	}
-	return nil
+	return s.RecordEvent(Event{Kind: EventMemoryUsed, Day: in.Day, Host: in.Host, Session: in.Session}, data)
 }
 
 // --- 반복 교정 ---
@@ -415,8 +397,8 @@ func sortRepeated(out []RepeatedCorrection) []RepeatedCorrection {
 // (Policy.CorrectionSessions) come back.
 func (s *Store) RepeatedProcedures(all bool) ([]RepeatedCorrection, error) {
 	rows, err := s.db.Query(`SELECT m.id, m.title, m.tags, src.ref, src.at FROM memories m JOIN sources src ON src.memory_id=m.id
-		WHERE m.kind=? AND m.state IN (?,?) AND src.kind=? AND src.ref<>'' ORDER BY src.at, src.rowid`,
-		KindLesson, StateCandidate, StateConfirmed, SourceWork)
+		WHERE m.kind=? AND m.state=? AND src.kind=? AND src.ref<>'' ORDER BY src.at, src.rowid`,
+		KindLesson, StateCurrent, SourceWork)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +564,7 @@ type Audit struct {
 }
 
 // PolicyPendingKeys are the configuration keys still waiting for the user (E2).
-var PolicyPendingKeys = []string{"confirmFollowedVerified", "correctionRepeatSessions"}
+var PolicyPendingKeys = []string{"correctionRepeatSessions"}
 
 // Audit reads the audit list: recent automatic changes, open conflict marks,
 // repeated corrections over the threshold, and how many proposals wait.
@@ -597,8 +579,14 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 		limit = 100
 	}
 	from := s.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
-	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, p.title, p.payload FROM ledger l JOIN proposals p ON p.id=l.proposal_id
-		WHERE p.status=? AND l.at>=? ORDER BY l.at DESC, l.rowid DESC LIMIT ?`, StatusAuto, from, limit)
+	// 읽기가 열려 있는 동안 다른 질의를 못 하므로 먼저 읽는다. 제안 없는 새 줄은 「바뀐 것」과 같은 기준(PickChanges)으로 좁힌다: 사람 명령·하루 정리와 사용자 말 출처도 상시 핵심도
+	// 아닌 기억만 건드린 변경은 감사할 것이 아니다(계획 T3·T7 검토에서 넘어온 것).
+	picked := s.pickedChangeTitles(from)
+	// 자동 변경: 자동 제안(스키마 8 전)과, 제안 없이 남은 원장 줄(recordChangeTx) 가운데 사람이 아닌 쪽이 한 변경.
+	rows, err := s.db.Query(`SELECT `+prefixed("l.", ledgerCols)+`, COALESCE(p.title, ''), COALESCE(p.payload, '{}') FROM ledger l
+		LEFT JOIN proposals p ON p.id=l.proposal_id
+		WHERE (p.status=? OR (l.proposal_id IS NULL AND l.actor<>'' AND l.actor<>?)) AND l.at>=? ORDER BY l.at DESC, l.rowid DESC LIMIT ?`,
+		StatusAuto, ActorUser, from, 1<<30)
 	if err != nil {
 		return a, err
 	}
@@ -609,8 +597,21 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 			rows.Close()
 			return a, err
 		}
+		changed, ok := picked[e.ID]
+		if e.ProposalID == "" && !ok {
+			continue
+		}
+		if len(a.Changes) == limit {
+			break
+		}
 		var pl Payload
 		_ = json.Unmarshal([]byte(payload), &pl)
+		if pl.Actor == "" {
+			pl.Actor = e.Actor
+		}
+		if title == "" { // 제안 없는 줄: 바뀐 기억의 제목. 종류는 Kind가 말한다
+			title = ClipRunes(changed, 120)
+		}
 		a.Changes = append(a.Changes, AuditChange{LedgerID: e.ID, ProposalID: e.ProposalID, Kind: e.ProposalKind, Title: title,
 			Evidence: pl.Evidence, Actor: pl.Actor, At: e.At, Targets: e.Targets, Change: ClipRunes(e.Change, 2000), Verdict: e.Verdict,
 			RevertedBy: e.RevertedBy, RevertOf: e.RevertOf})
@@ -666,6 +667,20 @@ func (s *Store) Audit(f AuditFilter) (Audit, error) {
 	return a, nil
 }
 
+// pickedChangeTitles are the ledger lines made since from (ms) that PickChanges would tell (no session left out):
+// the title of the memory a person reads first (GroupChanges) by the id of the line.
+func (s *Store) pickedChangeTitles(from int64) map[string]string {
+	out := map[string]string{}
+	entries, err := s.ledgerAfterAt(from - 1)
+	if err != nil {
+		return out
+	}
+	for _, g := range GroupChanges(PickChanges(entries, s.memoriesOf(entries, PickOptions{}), PickOptions{})) {
+		out[g.ChangeID] = g.Lines[0].Title
+	}
+	return out
+}
+
 func prefixed(p, cols string) string {
 	parts := strings.Split(cols, ",")
 	for i := range parts {
@@ -674,20 +689,28 @@ func prefixed(p, cols string) string {
 	return strings.Join(parts, ",")
 }
 
+// scanLedgerWith reads a row of ledgerCols, then the extra columns into extra. The before is read by
+// decodeLedgerBefore, so the states of the memories it holds are schema 8's.
 func scanLedgerWith(row interface{ Scan(...any) error }, extra ...any) (LedgerEntry, error) {
 	var e LedgerEntry
-	var targets, observe, before, obs string
+	var targets, observe, before, obs, notes string
+	var proposal sql.NullString
 	var evidence int
-	dst := []any{&e.ID, &e.At, &e.Day, &e.ProposalID, &e.ProposalKind, &e.TargetKind, &targets, &observe, &e.Change, &e.Basis,
-		&before, &e.Verdict, &evidence, &obs, &e.JudgedAt, &e.LessonID, &e.RevertOf, &e.RevertedBy}
+	dst := []any{&e.ID, &e.At, &e.Day, &proposal, &e.ProposalKind, &e.TargetKind, &targets, &observe, &e.Change, &e.Basis,
+		&before, &e.Verdict, &evidence, &obs, &e.JudgedAt, &e.LessonID, &e.RevertOf, &e.RevertedBy,
+		&e.Actor, &e.Channel, &e.Session, &e.Host, &e.Connection, &notes}
 	if err := row.Scan(append(dst, extra...)...); err != nil {
 		return e, err
 	}
+	e.ProposalID = proposal.String
 	e.Evidence = evidence == 1
 	_ = json.Unmarshal([]byte(targets), &e.Targets)
 	_ = json.Unmarshal([]byte(observe), &e.Observe)
-	_ = json.Unmarshal([]byte(before), &e.Before)
+	e.Before = decodeLedgerBefore(before)
 	_ = json.Unmarshal([]byte(obs), &e.Observation)
+	if notes != "" {
+		_ = json.Unmarshal([]byte(notes), &e.Notes)
+	}
 	return e, nil
 }
 
@@ -716,7 +739,7 @@ func (s *Store) RecentAutoReverts(sinceMs int64) int {
 // newer, disagreeing value beside it. A mark whose old side went stale (the user replaced it) is not open here:
 // there is no current value left to warn about.
 const openConflictQuery = `SELECT f.other_id, f.memory_id FROM audit_flags f JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
-	WHERE f.kind=? AND f.resolved_at=0 AND f.other_id<>'' AND n.state IN ('candidate','confirmed') AND o.state IN ('candidate','confirmed')`
+	WHERE f.kind=? AND f.resolved_at=0 AND f.other_id<>'' AND n.state='current' AND o.state='current'`
 
 // conflictChunk is how many ids one OpenConflictsOf query binds, well under SQLite's variable limit.
 const conflictChunk = 400
@@ -828,16 +851,6 @@ func (s *Store) collectConflicts(out map[string][]string, query string, args ...
 	return rows.Err()
 }
 
-// OpenConflictCount is how many open conflict pairs have a live value on both sides: what the session start
-// counts in one line when the auto mode lets conflicts pass without asking (명세 4.3).
-func (s *Store) OpenConflictCount() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT f.other_id, f.memory_id FROM audit_flags f
-		JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
-		WHERE f.kind=? AND f.resolved_at=0 AND n.state IN ('candidate','confirmed') AND o.state IN ('candidate','confirmed'))`, FlagConflict).Scan(&n)
-	return n, err
-}
-
 // settleConflictsAfterQuote settles the open conflict pairs of memory id after the user's own words were added to
 // it (a quote source on a save or an edit), so the value the person chose is the current one (명세 C-6). A pair
 // replaces a memory only in the same place (sameSlot: the same scope and the same, non-empty topic): a mark may
@@ -852,7 +865,7 @@ func (s *Store) OpenConflictCount() (int, error) {
 //   - id is the newer side, another place: only the mark is closed; both stay as they are, and the newer one is
 //     left to the rules of its own save or edit (nothing here confirms it).
 //   - id is the old side, same place, the newer one a candidate: the person kept the old value. The mark is
-//     closed as resolutionKeepOld and confirmBlocked keeps the newer candidate from confirming itself later; the
+//     closed as resolutionKeepOld and revertedOldTx keeps the old one from being replaced but by the user's words; the
 //     user's words on that candidate afterwards (a changed mind) replace the old one as in the first case.
 //   - id is the newer side and was put out of date or rejected with the user's words: the open mark was closed
 //     by that state (closeFlagsOf) before this runs, and a pair closed as kept is left as it is.
@@ -889,7 +902,7 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 		quote = "사용자 말"
 	}
 	w := Who{Actor: ActorAI, UserQuote: quote}
-	live := func(m Memory) bool { return m.State == StateCandidate || m.State == StateConfirmed }
+	live := func(m Memory) bool { return m.State == StateCurrent }
 	keepPin := func(heirID, replacedID string) {
 		if heir, err := s.Get(heirID); err == nil {
 			if _, gone := s.inheritPin(heir, []string{replacedID}, w); gone != "" {
@@ -911,24 +924,16 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 				continue // 막힌 쌍은 열어 둔다
 			}
 			changed = true
-			if nw.State == StateCandidate {
-				confirmed := StateConfirmed
-				if _, err := s.Update(UpdateInput{ID: nw.ID, State: &confirmed, Who: w, Reason: "사용자 말로 정함"}); err != nil {
-					continue
-				}
-			}
 			keepPin(p.newID, p.oldID)
 		case p.closed:
 			continue // 닫힌 쌍은 마음을 바꾼 위 갈래에서만 다시 다룬다
-		case p.oldID == id && inPlace && nw.State == StateConfirmed:
+		case p.oldID == id && inPlace && nw.State == StateCurrent:
 			// 되돌린 자동 대체의 옛 기억을 다른 현재 값이 가리고 있었다: 가리던 쪽을 옛 쪽으로 대체해 옛 쪽을 현재 값으로 만든다.
 			if _, err := s.SupersedeAs(p.newID, p.oldID, "사용자 말로 대체: "+old.Title, w); err != nil {
 				continue
 			}
 			changed = true
 			keepPin(p.oldID, p.newID)
-		case p.oldID == id && inPlace && nw.State == StateCandidate:
-			resolution = resolutionKeepOld
 		}
 		// 마음을 바꿔 닫힌 옛 값 유지 쌍은 사유만 사용자 말로 바꾼다(닫은 때는 그대로).
 		_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=CASE WHEN resolved_at=0 THEN ? ELSE resolved_at END,
@@ -936,4 +941,10 @@ func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpin
 			s.nowMs(), resolutionKeepOld, resolutionDismissed, resolution, ActorUser, p.flag)
 	}
 	return changed, unpinned
+}
+
+// sameSlot says whether old is in the place of nw for a conflict mark: the same scope and the same, non-empty
+// topic. The marks of before 2판 were made by that test, so they are settled by it too.
+func sameSlot(nw, old Memory) bool {
+	return nw.Topic != "" && old.Scope == nw.Scope && TopicKey(old.Topic) == TopicKey(nw.Topic)
 }

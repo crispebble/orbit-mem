@@ -20,7 +20,7 @@ func TestReplaceSessionBundle_옛_묶음이_이미_바뀌었으면_고치지_않
 	}
 	at := s.SessionBundleAt("h", "s1")
 	c.t = c.t.Add(time.Hour)
-	if err := s.ReplaceSessionBundle("h", "s1", "다시 만든 묶음", []string{"m-2"}, []string{"m-1"}); err != nil {
+	if _, err := s.ReplaceSessionBundleAt("h", "s1", "다시 만든 묶음", []string{"m-2"}, []string{"m-1"}, -1); err != nil {
 		t.Fatal(err)
 	}
 	if text, ids, _ := s.SessionBundle("h", "s1"); text != "다시 만든 묶음" || !slices.Equal(ids, []string{"m-2"}) || s.SessionBundleAt("h", "s1") != at {
@@ -30,7 +30,7 @@ func TestReplaceSessionBundle_옛_묶음이_이미_바뀌었으면_고치지_않
 		t.Fatalf("뺀 기억 표시 %v", marks)
 	}
 	// 같은 옛 묶음을 읽고 늦게 온 다시 만들기: 저장된 묶음은 이미 m-1이 없으니 고치지 않는다.
-	if err := s.ReplaceSessionBundle("h", "s1", "늦게 온 묶음", []string{"m-2", "m-3"}, []string{"m-1"}); err != nil {
+	if _, err := s.ReplaceSessionBundleAt("h", "s1", "늦게 온 묶음", []string{"m-2", "m-3"}, []string{"m-1"}, -1); err != nil {
 		t.Fatal(err)
 	}
 	if text, _, _ := s.SessionBundle("h", "s1"); text != "다시 만든 묶음" {
@@ -40,7 +40,7 @@ func TestReplaceSessionBundle_옛_묶음이_이미_바뀌었으면_고치지_않
 	if err := s.ResetSession("h", "s1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReplaceSessionBundle("h", "s1", "지운 뒤 묶음", nil, []string{"m-2"}); err != nil {
+	if _, err := s.ReplaceSessionBundleAt("h", "s1", "지운 뒤 묶음", nil, []string{"m-2"}, -1); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok := s.SessionBundle("h", "s1"); ok || len(s.SessionMarks("h", "s1", MarkBundle)) != 0 {
@@ -55,7 +55,7 @@ func TestReplaceSessionBundle_뺀_기억이_없으면_아무것도_쓰지_않는
 		t.Fatal(err)
 	}
 	for _, dropped := range [][]string{nil, {}} {
-		if err := s.ReplaceSessionBundle("h", "s1", "덮을 묶음", []string{"m-2"}, dropped); err != nil {
+		if _, err := s.ReplaceSessionBundleAt("h", "s1", "덮을 묶음", []string{"m-2"}, dropped, -1); err != nil {
 			t.Fatal(err)
 		}
 		if text, ids, _ := s.SessionBundle("h", "s1"); text != "첫 묶음" || !slices.Equal(ids, []string{"m-1"}) {
@@ -136,7 +136,7 @@ func TestReplaceSessionBundle_동시에_고쳐도_한쪽만_적용된다(t *test
 			go func() {
 				defer wg.Done()
 				<-start
-				errs[i] = s.ReplaceSessionBundle("h", session, fmt.Sprintf("묶음 %d", i), []string{"m-2"}, []string{"m-1"})
+				_, errs[i] = s.ReplaceSessionBundleAt("h", session, fmt.Sprintf("묶음 %d", i), []string{"m-2"}, []string{"m-1"}, -1)
 			}()
 		}
 		close(start)

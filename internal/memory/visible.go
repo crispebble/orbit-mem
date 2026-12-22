@@ -14,12 +14,12 @@ import (
 type Why string
 
 const (
-	WhyCurrent  Why = ""
-	WhyStale    Why = "stale"               // 낡음(대체된 것 포함)
-	WhyRejected Why = "rejected"            // 거절한 후보
-	WhyGone     Why = "gone"                // 지웠거나 없는 id
-	WhyExpired  Why = "expired"             // 날이 지난 휘발 기억. 글은 inject.ExcludedExpired와 같다
-	WhyOlder    Why = "superseded_by_topic" // 같은 범위·주제의 더 새 값이 있다. 글은 inject.ExcludedSuperseded와 같다
+	WhyCurrent Why = ""
+	WhyStale   Why = "stale"               // 대체됨(superseded)
+	WhyRemoved Why = "removed"             // 치움(removed): 거절한 옛 후보도 이 상태다
+	WhyGone    Why = "gone"                // 지웠거나 없는 id
+	WhyExpired Why = "expired"             // 날이 지난 휘발 기억. 글은 inject.ExcludedExpired와 같다
+	WhyOlder   Why = "superseded_by_topic" // 같은 범위·주제의 더 새 값이 있다. 글은 inject.ExcludedSuperseded와 같다
 )
 
 // maxSuccessorHops bounds the walk along superseded_by, so a broken chain cannot loop.
@@ -120,10 +120,10 @@ func (v Viewer) ShownSides(oldID string, pl *place.Place) []Memory {
 // current uses it, and asks for a successor only for the memory it shows whole.
 func (v Viewer) Why(m Memory) Why {
 	switch {
-	case m.State == StateStale:
+	case m.State == StateSuperseded:
 		return WhyStale
-	case m.State == StateHidden:
-		return WhyRejected
+	case m.State == StateRemoved:
+		return WhyRemoved
 	case m.Freshness(v.now) == FreshExpired:
 		return WhyExpired
 	case v.heads.Superseding(m) != "":
@@ -142,7 +142,7 @@ func (v Viewer) OfID(id string) (Memory, Visibility) {
 	return m, v.Of(m)
 }
 
-// Successor follows superseded_by from m to the live (candidate or confirmed) value that replaces it now,
+// Successor follows superseded_by from m to the current value that replaces it now,
 // a few steps at most. false when m has no replacement, the chain ends in nothing live, or a step cannot be read.
 func (v Viewer) Successor(m Memory) (Memory, bool) {
 	n, ok, _ := v.LiveSuccessor(m)
@@ -165,7 +165,7 @@ func (v Viewer) LiveSuccessor(m Memory) (Memory, bool, error) {
 		if err != nil {
 			return Memory{}, false, err
 		}
-		if n.State == StateCandidate || n.State == StateConfirmed {
+		if n.State == StateCurrent {
 			return n, true, nil
 		}
 		next = n.SupersededBy

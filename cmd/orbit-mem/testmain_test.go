@@ -19,6 +19,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("ORBIT_HOME", tmp)
+	// 시험을 에이전트의 셸에서 돌려도 forget이 「사람 터미널」로 읽히게 에이전트 셸 표시를 지운다(agentShell을 보는 시험은 따로 건다).
+	for _, k := range []string{"CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID"} {
+		os.Unsetenv(k)
+	}
 	code := m.Run()
 	// -short는 가벼운 층만 돈다. 표지(testtier.Heavy) 없는 시험이 명령을 불러 이 공용 홈에 DB를 만들었으면 실패한다.
 	if _, err := os.Stat(filepath.Join(tmp, "memory.db")); err == nil && testing.Short() && code == 0 {

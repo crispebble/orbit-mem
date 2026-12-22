@@ -1,0 +1,30 @@
+{
+  "name": "call-memory_save-confirm-fields-ignored",
+  "op": "call",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 1,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "name": "memory_save",
+    "args": {
+      "kind": "lesson",
+      "title": "옛 확인 필드가 달린 저장",
+      "source": {
+        "kind": "session",
+        "ref": "test:s-1"
+      },
+      "confirmQuote": "응",
+      "directive": true,
+      "resolve": "add"
+    }
+  },
+  "exit": 0,
+  "output": {
+    "name": "memory_save",
+    "result": "$any"
+  }
+}

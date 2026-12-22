@@ -1,8 +1,8 @@
 package memory
 
 // 제품 이름 바꾸기(2026-11-05, 옛 제품 이름 폐기): 제품 지도의 키를 바꿀 때 그 제품에 묶인 기억(product:<옛>)을
-// 모두 product:<새>로 옮긴다. 판단이 아니라 이름 바꾸기라 자동 변경(원장)으로 남기지 않고, 기억마다 판을 올려
-// 이력(action rename)에 남긴다.
+// 모두 product:<새>로 옮긴다. 기억마다 판을 올려 이력(action rename)에 남기고, 바꾸기 전체가 원장 한 줄(ChangeProductRename)
+// 이라 통째로만 되돌린다(명세 · orbit-mem 2판 AC-17). 되돌려도 설정 파일의 제품 지도는 그대로다: 지도는 사람이 다시 바꾼다.
 //
 // 지키는 것:
 //   - 한 트랜잭션이다. 사이에 끼우는 일(설정 파일 쓰기)이 실패하면 아무것도 옮기지 않는다.
@@ -21,6 +21,8 @@ type ProductRename struct {
 	To       string          `json:"to"`
 	DryRun   bool            `json:"dryRun"`
 	Memories []RenamedMemory `json:"memories"`
+	// ChangeID is the ledger line of the whole rename (empty in a dry run or when nothing moved).
+	ChangeID string `json:"changeId,omitempty"`
 }
 
 // RenamedMemory is one memory a product rename moved.
@@ -44,6 +46,8 @@ func (s *Store) RenameProduct(from, to string, dry bool, between func() error) (
 		return res, err
 	}
 	defer tx.Rollback()
+	cs := beginChange(tx)
+	defer cs.close(tx)
 	var taken int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=?`, res.To).Scan(&taken); err != nil {
 		return res, err
@@ -80,11 +84,19 @@ func (s *Store) RenameProduct(from, to string, dry bool, between func() error) (
 			continue
 		}
 		// writeTx는 쓰지 않는다: 승격을 다시 판정하지 않고 범위만 바꾼다(같은 기억들이 같은 한도 안에서 옮겨 간다).
+		// 그래서 바꾸기 전 판은 여기서 원장 몫으로 남긴다.
+		if err := noteBeforeTx(tx, m.ID); err != nil {
+			return res, err
+		}
 		m.Scope, m.Version, m.UpdatedAt = res.To, m.Version+1, now
 		if _, err := tx.Exec(`UPDATE memories SET scope=?, version=?, updated_at=? WHERE id=?`, m.Scope, m.Version, m.UpdatedAt, m.ID); err != nil {
 			return res, err
 		}
 		if err := indexTx(tx, m.ID); err != nil { // updated_at이 바뀌었으니 색인 줄도 맞춘다
+			return res, err
+		}
+		// 범위가 바뀌었으니 주제 자리도 새 범위로 맞춘다(seat.go). 옮겨 간 범위에 같은 자리의 현재값이 있으면 최신이 이긴다.
+		if _, err := settleSeatTx(tx, m.ID, now); err != nil {
 			return res, err
 		}
 		if err := versionTx(tx, m, "rename", reason, now); err != nil {
@@ -93,6 +105,9 @@ func (s *Store) RenameProduct(from, to string, dry bool, between func() error) (
 	}
 	if dry {
 		return res, nil
+	}
+	if res.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeProductRename, Basis: reason}, Who{}); err != nil {
+		return res, err
 	}
 	if between != nil {
 		if err := between(); err != nil {

@@ -12,7 +12,7 @@ import (
 func TestProposal_합치기는_별칭을_합집합으로_잇는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	save := func(title string, aliases ...string) Memory {
-		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Aliases: aliases, Scope: ScopeGlobal, State: StateConfirmed,
+		m, err := s.Save(SaveInput{Kind: KindRule, Title: title, Body: title + " 본문", Aliases: aliases, Scope: ScopeGlobal, State: StateCurrent,
 			Source: Source{Kind: SourceSession, Ref: "x"}})
 		if err != nil {
 			t.Fatal(err)
@@ -60,26 +60,6 @@ func TestProposal_합치기는_별칭을_합집합으로_잇는다(t *testing.T)
 	}
 }
 
-// 사용자 말로 확정된 기억의 별칭은 사용자 말 없이 AI가 바꾸지 못한다(본문·태그와 같은 보호).
-func TestUpdate_사용자_말_기억의_별칭은_AI가_말_없이_바꾸지_못한다(t *testing.T) {
-	s, _ := newTestStore(t)
-	q, err := s.Save(SaveInput{Kind: KindRule, Title: "커밋은 경로를 명시한다", Scope: ScopeGlobal, Aliases: []string{"커밋 규칙"},
-		Source: Source{Kind: SourceQuote, Excerpt: "커밋은 경로를 명시해"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	next := []string{"바꾼 별칭"}
-	if _, err := s.Update(UpdateInput{ID: q.ID, Aliases: &next, Who: Who{Actor: ActorAI}, Sources: []Source{{Kind: SourceSession, Ref: "s2"}}}); !errors.Is(err, ErrProtected) {
-		t.Fatalf("AI update without the user's words = %v, want ErrProtected", err)
-	}
-	if got := getAliased(t, s, q.ID); strings.Join(got.Aliases, "|") != "커밋 규칙" {
-		t.Fatalf("aliases changed: %v", got.Aliases)
-	}
-	if _, err := s.Update(UpdateInput{ID: q.ID, Aliases: &next, Who: Who{Actor: ActorAI, UserQuote: "별칭을 바꿔 줘"}, Sources: []Source{{Kind: SourceSession, Ref: "s3"}}}); err != nil {
-		t.Fatalf("with the user's words: %v", err)
-	}
-}
-
 // 제어 문자가 든 별칭은 거절한다(태그는 제어 문자를 받지만 별칭은 색인과 응답에 그대로 실리므로 막는다). 공백류(탭·줄바꿈)는
 // 공백 하나로 접는다.
 func TestSave_제어_문자가_든_별칭은_거절한다(t *testing.T) {
@@ -100,7 +80,7 @@ func TestSave_제어_문자가_든_별칭은_거절한다(t *testing.T) {
 // 가져오기는 다른 곳에서 쓴 파일을 읽으므로 비밀값이나 제어 문자가 든 별칭은 들이지 않는다(기억 자체는 들인다).
 func TestImport_비밀값과_제어_문자가_든_별칭은_들이지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	m := Memory{ID: "m-importalias1", Kind: KindFact, Scope: ScopeGlobal, State: StateCandidate, Title: "가져온 기억", Version: 1,
+	m := Memory{ID: "m-importalias1", Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "가져온 기억", Version: 1,
 		Aliases: []string{"정상 별칭", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "제어\x00문자"}}
 	if res, err := s.Import(m, "옮김", false); err != nil || res != ImportDone {
 		t.Fatalf("import = %q %v", res, err)

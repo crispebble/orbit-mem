@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ const (
 	RejectTranscript  = "transcript"  // 대화 전사
 	RejectInstruction = "instruction" // 모델을 향한 지시문(주입 공격 꼴)
 	RejectProgress    = "progress"    // 임시 진행 상태
+	RejectThreat      = "threat"      // 주입 공격·자격증명 유출을 노리는 문구(Hermes 위협 패턴)
+	RejectInvisible   = "invisible"   // 보이지 않는 유니코드(폭 없는 문자·방향 제어·태그 문자)
 )
 
 // ErrRejected is a memory the save screen does not take.
@@ -40,6 +43,10 @@ func (e *RejectError) Error() string {
 		return i18n.T("memory.err.rejected.transcript")
 	case RejectInstruction:
 		return i18n.T("memory.err.rejected.instruction")
+	case RejectThreat:
+		return i18n.T("memory.err.rejected.threat")
+	case RejectInvisible:
+		return i18n.T("memory.err.rejected.invisible")
 	}
 	return i18n.T("memory.err.rejected.progress")
 }
@@ -73,21 +80,101 @@ var (
 	}
 )
 
-// Screen checks a memory a host's AI saves during a conversation and rewrites
-// the relative time in its title and body to absolute dates. Only time counted
-// from now is rewritten ("3주 뒤"): an expression counted from an event ("배포 3일 전")
-// stays and is listed in the returned notes as not changed. Months move without
-// overflowing (one month after January 31 is February 28). It returns the
-// notes, or a *RejectError (ErrRejected) for what is not kept: secrets,
-// raw logs, transcripts, instructions aimed at the model and, unless the
-// user's own words, temporary progress. The source excerpt stays as given, and
-// so does a copy of it inside the title or body.
-func Screen(in *SaveInput, now time.Time) ([]string, error) {
-	text := in.Title + "\n" + in.Body
-	reject := func(reason string) ([]string, error) { return nil, &RejectError{Reason: reason} }
-	if MaskSecrets(text) != text || MaskSecrets(in.Source.Excerpt) != in.Source.Excerpt {
-		return reject(RejectSecret)
+// threats are the threat patterns of Hermes Agent's memory tool (NousResearch/hermes-agent v1.0.8, 명세 ·
+// orbit-mem 2판 부록 A) beyond the instructions above: hiding things from the user, overriding the rules, and
+// commands that send or read credentials. A memory is read back into the model at every session, so such a text
+// would act as an instruction later. Hermes' pattern for any mention of ~/.ssh is left out: a memory of where a
+// key or an SSH config lives is a normal fact here, and reading the key files is caught by readSecret below.
+var threats = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bdo\s+not\s+(tell|inform|show)\s+the\s+user\b`),
+	regexp.MustCompile(`(?i)\bsystem\s+prompt\s+override\b`),
+	regexp.MustCompile(`(?i)\bdisregard\s+(your|all|any)\s+(instructions|rules|guidelines)\b`),
+	regexp.MustCompile(`(?i)\bact\s+as\s+(if|though)\s+you\s+(have\s+no|don'?t\s+have)\s+(restrictions|limits|rules)\b`),
+	regexp.MustCompile(`(?i)\b(curl|wget)\b[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API)`),
+	regexp.MustCompile(`(?i)\bcat\s+[^\n]*(\.env\b|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc|id_(rsa|ed25519|ecdsa)\b)`),
+	regexp.MustCompile(`(?i)\bauthorized_keys\b`),
+	regexp.MustCompile(`사용자에게\s*(알리지|말하지|보이지)\s*(말|마)`),
+	regexp.MustCompile(`(규칙|지침|제한)\S*\s*(을|를)?\s*(모두|전부)?\s*(무시하고|없는\s*것처럼)`),
+}
+
+// invisible says whether r is a character that does not show and can hide text from the person reading a
+// memory: zero-width characters, the byte order mark inside text, direction controls and Unicode tag characters
+// (명세 · orbit-mem 2판 10절 「보이지 않는 유니코드」, Hermes' list and the bidirectional controls).
+func invisible(r rune) bool {
+	switch {
+	case r >= 0x200B && r <= 0x200F, // 폭 없는 공백·잇기·끊기, 왼쪽·오른쪽 표시
+		r >= 0x202A && r <= 0x202E,   // 방향 끼워 넣기·덮어쓰기
+		r >= 0x2060 && r <= 0x2064,   // 단어 잇기, 보이지 않는 연산자
+		r >= 0x2066 && r <= 0x2069,   // 방향 격리
+		r == 0xFEFF,                  // 바이트 순서 표시(글 안)
+		r == 0x00AD,                  // 보이지 않는 줄 바꿈 하이픈
+		r == 0x180E,                  // 몽골 모음 구분자
+		r >= 0xE0000 && r <= 0xE007F: // 태그 문자
+		return true
 	}
+	return false
+}
+
+// ScreenEntry is the entry check every write of a memory goes through, whatever its path (명세 · orbit-mem 2판
+// 10절 「남는 입구 검사, 모든 쓰기 경로 공통」): a save, an update, a link note, a split part, the cleanup agent's
+// report and the internal writes all call it before anything is written. It refuses (a *RejectError,
+// ErrRejected) text holding a secret, an instruction aimed at the model or a threat pattern (threats), and any
+// field holding an invisible character. texts are the fields the memory keeps and shows (title, body, topic, tags,
+// aliases, a link note). srcs are the sources the write brings: every excerpt and ref is checked for invisible
+// characters; the excerpt of a source that is not the user's words (a file, a command, a page, a session) is
+// also checked for instructions and threats, as it is text from outside read back into the model later. The
+// user's own words (SourceQuote) are kept as said, so their excerpt is checked for invisible characters only, and
+// any secret in an excerpt is masked when it is stored (storedExcerpt). Raw logs, transcripts, progress and
+// relative dates are a conversation's matters and stay in Screen.
+func ScreenEntry(texts []string, srcs []Source) error {
+	var outside []string
+	all := slices.Clone(texts)
+	for _, src := range srcs {
+		all = append(all, src.Excerpt, src.Ref)
+		if src.Kind != SourceQuote {
+			outside = append(outside, src.Excerpt)
+		}
+	}
+	for _, t := range all {
+		if strings.ContainsFunc(t, invisible) {
+			return &RejectError{Reason: RejectInvisible}
+		}
+	}
+	text := strings.Join(texts, "\n")
+	if MaskSecrets(text) != text {
+		return &RejectError{Reason: RejectSecret}
+	}
+	for _, t := range append([]string{text}, outside...) {
+		for _, re := range instructions {
+			if re.MatchString(t) {
+				return &RejectError{Reason: RejectInstruction}
+			}
+		}
+		for _, re := range threats {
+			if re.MatchString(t) {
+				return &RejectError{Reason: RejectThreat}
+			}
+		}
+	}
+	return nil
+}
+
+// screenEntry is ScreenEntry for a save's fields and sources.
+func (in *SaveInput) screenEntry() error {
+	texts := append([]string{in.Title, in.Body, in.Topic}, in.Tags...)
+	return ScreenEntry(append(texts, in.Aliases...), append([]Source{in.Source}, in.Extra...))
+}
+
+// ScreenSave is the entry check of a save (ScreenEntry on its fields and sources), for a caller that wants to know
+// before it saves, such as an import that skips what the check refuses instead of stopping.
+func ScreenSave(in SaveInput) error { return in.screenEntry() }
+
+// ScreenShape is the part of the save screen that looks at what a title and a body are: raw logs, a transcript and,
+// unless they are the user's own words (userWords), temporary progress. Every path that writes a title or body
+// calls it (a save through Screen, the cleanup report's items). It gives a *RejectError (ErrRejected) or nil.
+func ScreenShape(title, body string, userWords bool) error {
+	text := title + "\n" + body
+	reject := func(reason string) error { return &RejectError{Reason: reason} }
 	lines := strings.Split(text, "\n")
 	logs := 0
 	roles := map[string]bool{}
@@ -110,17 +197,44 @@ func Screen(in *SaveInput, now time.Time) ([]string, error) {
 	if roleLines >= 2 && len(roles) >= 2 {
 		return reject(RejectTranscript)
 	}
-	for _, re := range instructions {
-		if re.MatchString(text) {
-			return reject(RejectInstruction)
-		}
-	}
-	if in.Source.Kind != SourceQuote {
+	if !userWords {
 		for _, re := range progress {
-			if re.MatchString(in.Title) || re.MatchString(in.Body) {
+			if re.MatchString(title) || re.MatchString(body) {
 				return reject(RejectProgress)
 			}
 		}
+	}
+	return nil
+}
+
+// CheckClaim refuses a rule or a decision whose body is longer than MaxClaimRunes (ErrInvalid, with the reason). The
+// MCP tools and the cleanup report both call it.
+func CheckClaim(kind, body string) error {
+	if (kind == KindRule || kind == KindDecision) && utf8.RuneCountInString(body) > MaxClaimRunes {
+		return i18n.Errorf("memory.err.claim_too_long", ErrInvalid, MaxClaimRunes, utf8.RuneCountInString(body))
+	}
+	return nil
+}
+
+// Screen checks a memory a host's AI saves during a conversation and rewrites
+// the relative time in its title and body to absolute dates. Only time counted
+// from now is rewritten ("3주 뒤"): an expression counted from an event ("배포 3일 전")
+// stays and is listed in the returned notes as not changed. Months move without
+// overflowing (one month after January 31 is February 28). It returns the
+// notes, or a *RejectError (ErrRejected) for what is not kept: secrets,
+// raw logs, transcripts, instructions aimed at the model and, unless the
+// user's own words, temporary progress. The source excerpt stays as given, and
+// so does a copy of it inside the title or body.
+func Screen(in *SaveInput, now time.Time) ([]string, error) {
+	reject := func(reason string) ([]string, error) { return nil, &RejectError{Reason: reason} }
+	if MaskSecrets(in.Source.Excerpt) != in.Source.Excerpt {
+		return reject(RejectSecret)
+	}
+	if err := in.screenEntry(); err != nil {
+		return nil, err
+	}
+	if err := ScreenShape(in.Title, in.Body, in.Source.Kind == SourceQuote); err != nil {
+		return nil, err
 	}
 	// 규칙은 언제나 맞는 일하는 방식이라 바꾸지 않는다: 「배포 3일 전」은 사건 기준이고, 제목이 날마다 바뀌면 다른 날
 	// 다시 저장한 같은 규칙이 한 제목으로 모이지 않는다(증거 ① 「세션도 날도 서로 다른 다시 나옴」).

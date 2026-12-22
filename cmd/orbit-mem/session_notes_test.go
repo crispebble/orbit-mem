@@ -62,11 +62,11 @@ func TestHook_안내_줄은_묶음과_함께_저장되고_resume은_바이트_�
 	}
 }
 
-// (4) 핵심이 한도까지 찬 자료에 세 안내 줄(판 → 새 판 → 겹치는 호스트 기억, 이 차례)이 붙어도 세션 시작 문맥은
+// (4) 핵심이 한도까지 찬 자료에 안내 줄 둘(판 → 새 판, 이 차례)이 붙어도 세션 시작 문맥은
 // 6,000자 이하이고 resume도 같다.
-func TestHook_세_안내_줄은_차례대로_묶음에_들고_6000자_이하다(t *testing.T) {
+func TestHook_안내_줄은_차례대로_묶음에_들고_6000자_이하다(t *testing.T) {
 	h := newHostPC(t)
-	write(t, h.settings(), `{"enabledPlugins": {"claude-mem@thedotmack": true}}`)
+	write(t, h.settings(), `{"enabledPlugins": {"claude-mem@thedotmack": true}}`) // 다른 기억이 켜져 있어도 줄이 늘지 않는다
 	writeCache(t, os.Getenv("ORBIT_HOME"), time.Now(), nextVersion())
 	fakeUpdateBG(t)
 	s := seed(t)
@@ -79,9 +79,9 @@ func TestHook_세_안내_줄은_차례대로_묶음에_들고_6000자_이하다(
 	}
 	out := startHook(t, "f1", "startup", "--plugin-version", "0.0.1")
 	ctx := eventContext(t, out, "SessionStart")
-	v, u, m := strings.Index(ctx, versionLine("0.0.1")), strings.Index(ctx, "`orbit-mem update`"), strings.Index(ctx, "host-memory off")
-	if n := utf8.RuneCountInString(ctx); n > 6000 || !strings.Contains(ctx, "규칙 0") || v < 0 || u < v || m < u {
-		t.Fatalf("session start %d chars (version %d update %d host memory %d):\n%s", n, v, u, m, ctx)
+	v, u := strings.Index(ctx, versionLine("0.0.1")), strings.Index(ctx, "`orbit-mem update`")
+	if n := utf8.RuneCountInString(ctx); n > 6000 || !strings.Contains(ctx, "규칙 0") || v < 0 || u < v || strings.Contains(ctx, "host-memory") {
+		t.Fatalf("session start %d chars (version %d update %d):\n%s", n, v, u, ctx)
 	}
 	if again := startHook(t, "f1", "resume", "--plugin-version", "0.0.2"); again != out {
 		t.Fatalf("resume changed:\n%s", again)

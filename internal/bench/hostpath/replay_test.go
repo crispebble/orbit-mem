@@ -55,7 +55,7 @@ func (h *history) pinned(at, scope, title string) string {
 func (h *history) stale(at, id string) {
 	h.t.Helper()
 	h.at(at)
-	if _, err := h.s.SetState(id, memory.StateStale, "낡음"); err != nil {
+	if _, err := h.s.SetState(id, memory.StateSuperseded, "낡음"); err != nil {
 		h.t.Fatal(err)
 	}
 }

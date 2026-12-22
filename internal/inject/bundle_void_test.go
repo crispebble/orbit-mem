@@ -105,7 +105,7 @@ func TestPromptNews_낡음_무효_줄을_낸_뒤_지워도_다시_나오지_않�
 	m := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 	SessionBundle(s, cfg, here, "claude", "s1")
 	later(s, time.Hour)
-	if _, err := s.SetState(m.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
@@ -130,7 +130,7 @@ func TestPromptNews_세션_시작_전에_낡거나_만료된_기억에는_무효
 	s := store(t)
 	cfg := config.Default()
 	stale := save(t, s, memory.KindLesson, "옛 교훈은 이렇다", "", memory.ScopeGlobal, false)
-	if _, err := s.SetState(stale.ID, memory.StateStale, "폐기"); err != nil {
+	if _, err := s.SetState(stale.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
 	expired, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "이번 주 배포 창은 화요일", Retention: memory.RetentionVolatile, TTLDays: 1,
@@ -156,7 +156,7 @@ func TestPromptNews_요청_회상으로_넣은_기억이_세션_중_낡거나_�
 		m := save(t, s, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "", memory.ScopeGlobal, false)
 		recalled(t, s, m)
 		later(s, time.Hour)
-		if _, err := s.SetState(m.ID, memory.StateStale, "폐기"); err != nil {
+		if _, err := s.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 			t.Fatal(err)
 		}
 		voidOnce(t, s, m, voidStale)

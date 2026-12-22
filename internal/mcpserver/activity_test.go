@@ -90,8 +90,8 @@ func TestTools_얇은_CLI용(t *testing.T) {
 	if _, err := tools.Get(GetIn{IDs: []string{"m-none"}}); err == nil {
 		t.Fatal("없는 id")
 	}
-	stale := "stale"
-	if out, err := tools.Update(UpdateIn{ID: m.ID, Action: stale, Reason: "옮김"}); err != nil || out.Memory.State != memory.StateStale {
+	stale := "remove"
+	if out, err := tools.Update(UpdateIn{ID: m.ID, Action: stale, Reason: "옮김"}); err != nil || out.Memory.State != memory.StateRemoved {
 		t.Fatalf("Update %+v %v", out, err)
 	}
 	if _, err := tools.Activity(ActivityIn{Project: "all"}); err != nil {

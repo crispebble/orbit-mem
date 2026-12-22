@@ -36,63 +36,21 @@ func TestSave_내말_인용이면_바로_확정(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.State != StateConfirmed || m.Version != 1 || len(m.Sources) != 1 {
+	if m.State != StateCurrent || m.Version != 1 || len(m.Sources) != 1 {
 		t.Fatalf("got %+v", m)
 	}
 }
 
-func TestSave_인용이_아니면_후보로_시작한다(t *testing.T) {
+// 새 저장은 출처와 상관없이 확정으로 시작한다(명세 · orbit-mem 2판 6절: 후보 단계를 걷어냄).
+func TestSave_인용이_아니어도_확정으로_시작한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m, err := s.Save(SaveInput{Kind: KindLesson, Title: "codex exec는 stdin을 닫는다", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceSession, Ref: "claude:abc"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.State != StateCandidate {
+	if m.State != StateCurrent {
 		t.Fatalf("state = %s", m.State)
-	}
-}
-
-// E-1: 날만 달라서는 안 되고 세션도 달라야 한다(같은 세션의 날 넘김은 TestEvidence_같은_세션에서_날만_넘겨_두번_저장하면_확정되지_않는다).
-func TestSave_후보는_다른_세션에서_다른_날_다시_나오면_확정된다(t *testing.T) {
-	s, c := newTestStore(t)
-	in := SaveInput{Kind: KindLesson, Title: "codex exec는 stdin을 닫는다", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}, Session: "s-1"}
-	first, _ := s.Save(in)
-	in.Session = "s-2"
-	again, err := s.Save(in) // 같은 날
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.ID != first.ID || again.State != StateCandidate {
-		t.Fatalf("same day: %+v", again)
-	}
-	c.t = c.t.Add(24 * time.Hour)
-	third, _ := s.Save(in)
-	if third.ID != first.ID || third.State != StateConfirmed {
-		t.Fatalf("next day: %+v", third)
-	}
-	if len(third.Days) != 2 {
-		t.Fatalf("days = %v", third.Days)
-	}
-}
-
-func TestSave_숨긴_후보와_같은_제목은_다시_올라오지_않는다(t *testing.T) {
-	s, _ := newTestStore(t)
-	in := SaveInput{Kind: KindFact, Title: "쓸모없는 사실", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}}
-	m, _ := s.Save(in)
-	if _, err := s.SetState(m.ID, StateHidden, "거절"); err != nil {
-		t.Fatal(err)
-	}
-	again, err := s.Save(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.ID != m.ID || again.State != StateHidden {
-		t.Fatalf("hidden came back: %+v", again)
-	}
-	found, _ := s.Find(FindInput{Query: "쓸모없는"})
-	if len(found) != 0 {
-		t.Fatalf("hidden must not be found: %+v", found)
 	}
 }
 
@@ -124,7 +82,7 @@ func TestSupersede_옛_기억은_낡음이_되고_새_기억을_가리킨다(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != StateStale || got.SupersededBy != nw.ID {
+	if got.State != StateSuperseded || got.SupersededBy != nw.ID {
 		t.Fatalf("got %+v", got)
 	}
 }

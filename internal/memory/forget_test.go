@@ -28,7 +28,7 @@ func countOf(t *testing.T, s *Store, query string, args ...any) int {
 	return n
 }
 
-// eventsOf counts the correction and memory.used events that point at id, as cleanVerifiedUses finds them.
+// eventsOf counts the correction and memory.used events that point at id, as forgetEventsTx finds them.
 func eventsOf(t *testing.T, s *Store, id string) int {
 	t.Helper()
 	return countOf(t, s, `SELECT COUNT(*) FROM events WHERE kind IN (?,?) AND (data LIKE ? OR data LIKE ?)`,
@@ -49,7 +49,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	rule := forgetQuote(t, s, "커밋 메시지는 영어로")
 	other := forgetQuote(t, s, "답은 한글 존댓말로")
 	m, err := s.Save(SaveInput{Kind: KindFact, Title: "orbit-cc는 살아 있는 일이다", Body: "폐기한 일", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1"})
+		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1", State: StateCurrent}) // 후보라야 sightings 줄이 생긴다
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +68,15 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, _, err := s.Link(LinkInput{From: m.ID, To: other.ID, Origin: LinkOriginAI}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Unlink(m.ID, other.ID, LinkOriginAI, "뗌"); err != nil {
+	if _, err := s.Unlink(m.ID, other.ID, LinkOriginAI, "뗌", Who{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Link(LinkInput{From: other.ID, To: m.ID, Origin: LinkOriginUser}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordJudgment(Judgment{MemoryID: m.ID, Title: m.Title, Verdict: VerdictKeep}); err != nil {
+	// 옛 회고가 남긴 판정 줄(judgments): 쓰는 길은 없어졌지만 표와 줄은 남는다.
+	if _, err := s.db.Exec(`INSERT INTO judgments(id,at,retro_id,session,memory_id,kind,title,excerpt,verdict,reason,proposal_id,user_decision,user_note,decided_at)
+		VALUES('j-1',1,'','',?,'',?,'','keep','','','','',0)`, m.ID, m.Title); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.FlagConflict(m.ID, rule.ID, "규칙과 어긋남", Who{}); err != nil {
@@ -102,13 +104,8 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if _, err := s.DB().Exec(`INSERT INTO sighting_sessions(memory_id, session, day, at) VALUES(?, 'S1', '2026-10-27', 1)`, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	// 되돌린 자동 대체 쌍의 새 쪽(스키마 6). 쌍을 만드는 길(자동 대체 → 되돌림)은 replace_test.go가 본다.
-	if _, err := s.DB().Exec(`INSERT INTO supersede_reverts(old_id, new_id, ledger_id, at) VALUES(?, ?, 'l-x', 1)`, other.ID, m.ID); err != nil {
-		t.Fatal(err)
-	}
-	// 옛 기억을 바꿀지 묻는 확인 대기(스키마 7). 이 표에 쓰는 길이 생기기 전이라 줄을 직접 넣는다. 다른 기억의 줄은 남는다.
-	if _, err := s.DB().Exec(`INSERT INTO confirm_waits(session, old_id, new_hash, asked_at, expires_at) VALUES('S1', ?, 'h', 1, 2), ('S1', ?, 'h', 1, 2)`,
-		m.ID, other.ID); err != nil {
+	// 날로만 센 다시 나온 기록(스키마 5). 새 저장은 후보 단계가 없어 이 표에 쓰지 않으므로 줄을 직접 넣는다.
+	if _, err := s.DB().Exec(`INSERT OR IGNORE INTO sightings(memory_id, day) VALUES(?, '2026-10-27')`, m.ID); err != nil {
 		t.Fatal(err)
 	}
 	var rowid int64
@@ -134,7 +131,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Fatal("setup lacks the events or the journal activity row")
 	}
 
-	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "폐기한 일", Who: Who{Actor: ActorAI, UserQuote: "지워"}})
+	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "폐기한 일", Who: Who{UserQuote: "지워"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +156,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Errorf("correction and memory.used events %d", n)
 	}
 	// 다른 기억의 행은 남는다.
-	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 ||
-		countOf(t, s, `SELECT COUNT(*) FROM confirm_waits WHERE old_id=?`, other.ID) != 1 {
+	if eventsOf(t, s, other.ID) != 1 || countOf(t, s, `SELECT COUNT(*) FROM session_marks WHERE memory_id=?`, other.ID) != 1 {
 		t.Error("the other memory's rows went too")
 	}
 	// 세션 표시는 남김 목록(keepTables)이다: 지운 기억의 표시도 남는다(TestForget_세션_표시는_남기고_기억의_글은_담지_않는다).
@@ -193,7 +189,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if err := s.DB().QueryRow(`SELECT COALESCE(legacy_id,''), quote, actor, reason FROM forgotten WHERE id=?`, m.ID).Scan(&legacy, &quote, &actor, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorAI || reason != "폐기한 일" {
+	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorUser || reason != "폐기한 일" {
 		t.Fatalf("forgotten row %q %q %q %q", legacy, quote, actor, reason)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 1 {
@@ -220,6 +216,20 @@ func TestForget_AI가_말_없이_부르면_거절하고_아무것도_안_지운�
 		if strings.Contains(err.Error(), ErrProtected.Error()) {
 			t.Errorf("quote %q: the message speaks of a quote memory: %v", q, err)
 		}
+	}
+	mustExist(t, s, m.ID)
+	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 0 {
+		t.Fatalf("forgotten rows %d", n)
+	}
+}
+
+// F-1(명세 · orbit-mem 2판 20절): 대화 AI는 사용자 말을 받았다고 해도 영구 삭제하지 못한다. 사람 명령만이다.
+func TestForget_AI는_사용자_말이_있어도_거절한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := forgetQuote(t, s, "지우면 안 되는 규칙")
+	_, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: "지워"}})
+	if !errors.Is(err, ErrForgetNeedsWords) || !errors.Is(err, ErrProtected) {
+		t.Fatalf("got %v", err)
 	}
 	mustExist(t, s, m.ID)
 	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 0 {
@@ -320,7 +330,7 @@ func TestForget_새_판을_지우면_옛_판의_대체_표시가_비고_낡음�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SupersededBy != "" || got.State != StateStale || got.StaleReason != forgetSuccessorGone {
+	if got.SupersededBy != "" || got.State != StateSuperseded || got.StaleReason != forgetSuccessorGone {
 		t.Fatalf("old version %+v", got)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM memory_versions WHERE memory_id=?`, a.ID); n != versions {
@@ -360,7 +370,7 @@ func TestForget_대체_사슬_가운데를_지우면_앞쪽만_고친다(t *test
 	if err != nil || !slices.Equal(res.Touched, []string{a.ID}) {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if got, err := s.Get(a.ID); err != nil || got.SupersededBy != "" || got.State != StateStale {
+	if got, err := s.Get(a.ID); err != nil || got.SupersededBy != "" || got.State != StateSuperseded {
 		t.Fatalf("a %+v %v", got, err)
 	}
 	after, err := s.Get(c.ID)
@@ -423,7 +433,7 @@ func TestForget_말이나_이유에_비밀값이_있으면_거절한다(t *testi
 	m := forgetQuote(t, s, "남을 규칙")
 	secret := "ghp_abcdefghijklmnopqrstuvwxyz0123"
 	for _, in := range []ForgetInput{
-		{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: "지워 " + secret}},
+		{IDs: []string{m.ID}, Who: Who{UserQuote: "지워 " + secret}},
 		{IDs: []string{m.ID}, Reason: "토큰 " + secret},
 	} {
 		_, err := s.Forget(in)
@@ -434,7 +444,7 @@ func TestForget_말이나_이유에_비밀값이_있으면_거절한다(t *testi
 	}
 	for _, in := range []ForgetInput{
 		{IDs: []string{m.ID}, Reason: strings.Repeat("가", 501)},
-		{IDs: []string{m.ID}, Who: Who{Actor: ActorAI, UserQuote: strings.Repeat("가", 501)}},
+		{IDs: []string{m.ID}, Who: Who{UserQuote: strings.Repeat("가", 501)}},
 	} {
 		if _, err := s.Forget(in); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("501 characters: %v", err)

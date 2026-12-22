@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -68,8 +69,8 @@ const markToolCall = "tool.call"
 // input is the text of the call's input (host.ToolInputText; "" when the host gives none). A trigger with an input
 // condition, Bash(git commit), matches only when its words are in input, whatever the settings; with no input it
 // matches by the tool's name (memory.Memory.TriggeredByInput, 명세 T-2·T-4). With toolInputGate on (the default) and an input,
-// a memory that is not a confirmed rule (a lesson, fact or decision, or any candidate) comes only when its recall
-// score against input (memory.ToolInputScores) is at least toolInputMinScore (명세 T-1); confirmed rules come by
+// a memory that is not a rule of the user's words (a lesson, fact or decision, or an inferred rule) comes only when its recall
+// matched share of input (memory.ToolInputMatch.Shares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
 func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, tool, input string) Injection {
 	var inj Injection
@@ -84,6 +85,8 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	vw, _ := s.Viewer()
 	given := s.SessionMarks(host, session, memory.MarkTool)
 	told := s.SessionMarks(host, session, markToolMore)
+	// 요청 회상·위임 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33). 제목만 보인 기억은 여기서 본문을 준다.
+	asked := s.SessionMarks(host, session, memory.MarkBody)
 	pl := at(cfg, scope)
 	type hit struct {
 		m     memory.Memory
@@ -95,25 +98,20 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	// 매기고, 문을 지날 기억이 있을 때 한 번만 센다.
 	hasInput := strings.TrimSpace(input) != ""
 	gate := cfg.ToolInputGate && hasInput
-	var scores map[string]float64
-	scored := false
-	inputScores := func() map[string]float64 {
-		if !scored {
-			scores, scored = memory.ToolInputScores(active, input), true
-		}
-		return scores
-	}
+	// 문과 순서가 같은 것을 본다: 기억의 글은 한 호출에 한 번만 토큰으로 나눈다.
+	match := sync.OnceValue(func() memory.ToolInputMatch { return memory.MatchToolInput(active, input) })
+	inputShares := sync.OnceValue(func() map[string]float64 { return match().Shares() })
 	for _, m := range active {
-		if len(m.Tools) == 0 || given[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
+		if len(m.Tools) == 0 || given[m.ID] || asked[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
 			continue
 		}
 		exact, ok := m.TriggeredByInput(tool, input)
 		if !ok {
 			continue
 		}
-		if gate && !confirmedRule(m) {
+		if gate && !userRule(m) {
 			// 막힌 기억은 넣은 것도 가리킨 것도 아니다: 표시를 남기지 않아 관련 있는 입력의 호출에서 다시 후보가 된다.
-			if inputScores()[m.ID] < cfg.ToolInputMinScore {
+			if inputShares()[m.ID] < cfg.ToolInputMinScore {
 				continue
 			}
 		}
@@ -122,17 +120,19 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if len(hits) == 0 {
 		return inj.done(&b)
 	}
-	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 확정 규칙은 점수 단계에서
-	// 밀리지 않는다, 명세 T-2), 그다음 이 장소, 최근 고침, id다.
-	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputScores)다. 입력이 없으면 점수가 없어(0) 점수 단계는 아무것도 가르지 않고,
-	// rankByScore를 끄면 점수는 쓰이지 않는다: 둘 다 확정이 먼저인 지금 순서다.
+	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 사용자 말 규칙은 점수 단계에서
+	// 밀리지 않는다, 명세 T-2), 그다음 최근 고침, id다.
+	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputMatch.Scores, 입력 문이 보는 맞은 몫과 달리 길이를 본다)다. 입력이 없거나
+	// rankByScore를 끄면 점수는 0이다. 켠 쪽은 사용자 말 출처에 더하는 rankScoreMargin이 칸 폭 이상이면(기본값) 그 기억이 한 칸
+	// 위라 먼저이고, 끈 쪽은 늘 사용자 말 출처가 먼저다.
 	policy := rankPolicyOf(cfg)
 	var rankScores map[string]float64
-	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다(입력 문이 이미 센 것은 그대로 쓴다)
-		rankScores = inputScores()
+	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다
+		rankScores = match().Scores()
 	}
 	key := func(h hit) rankKey {
-		return rankKey{score: rankScores[h.m.ID], confirmed: h.m.State == memory.StateConfirmed, reviewDue: h.due, rule: confirmedRule(h.m)}
+		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: userRule(h.m),
+			local: pl.Local(h.m.Scope, h.m.Project, nil)}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, c := hits[i], hits[j]
@@ -143,12 +143,12 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		if first, decided := policy.beforeTool(ka, kc); decided {
 			return first
 		}
-		// 문턱 안의 점수 차는 위에서 가려지지 않는다: 점수를 꼬리 앞에 두어야 비교가 전순서다(rankHits의 꼬리도 점수부터다).
+		// 점수를 끄면 policy가 점수를 가리지 않는다: 점수, 이 장소 순은 꼬리가 한다(켠 때는 위에서 이미 가렸다).
 		if sa, sc := math.Round(ka.score*1e9), math.Round(kc.score*1e9); sa != sc {
 			return sa > sc
 		}
-		if la, lc := pl.Local(a.m.Scope, a.m.Project, nil), pl.Local(c.m.Scope, c.m.Project, nil); la != lc {
-			return la
+		if ka.local != kc.local {
+			return ka.local
 		}
 		if a.m.UpdatedAt != c.m.UpdatedAt {
 			return a.m.UpdatedAt > c.m.UpdatedAt
@@ -169,14 +169,12 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	for _, h := range hits[:min(len(hits), MaxToolMemories)] {
 		maybe = append(maybe, h.m.ID)
 	}
-	// 서브에이전트의 키(session)로 부른 호출은 그 서브에이전트가 처음 보는 것이라 지시를 한 번 더 받는다. 의도한 동작이다.
-	conflicts := newConflictReader(s, cfg, host, session, maybe, pl)
+	conflicts := newConflictReader(s, maybe, pl)
 	for _, h := range hits {
 		if brought == MaxToolMemories {
 			break
 		}
-		note, info := conflicts.note(h.m.ID)
-		line := toolLine(h.m, note, h.due)
+		line := toolLine(h.m, conflicts.note(h.m.ID), h.due)
 		n := runes(line)
 		// 세션 합계에서 멈춘다(설계 5.2절): 순서를 건너뛰어 더 짧은 기억을 넣지 않는다.
 		if callUsed+n > MaxToolCallRunes || used+n > room {
@@ -188,7 +186,6 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		brought++
 		inj.MemoryIDs = append(inj.MemoryIDs, h.m.ID)
 		inj.mark(memory.MarkTool, h.m.ID)
-		inj.markAsked(info)
 	}
 	var rest []memory.Memory
 	for _, h := range hits[brought:] { // 넣은 것은 hits 앞에서부터다
@@ -210,6 +207,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if len(pointed) > 0 {
 		b.WriteString(pointer + "\n")
 		inj.MemoryIDs = append(inj.MemoryIDs, pointed...)
+		inj.TitleIDs = append(inj.TitleIDs, pointed...)
 		inj.mark(markToolMore, pointed...)
 	}
 	inj = inj.done(&b)
@@ -221,10 +219,11 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	return inj
 }
 
-// confirmedRule says whether m comes by the tool's name alone under the tool input gate (명세 T-1·T-2): a rule the
-// user confirmed is a standing instruction for the tool, the rest are recalled only when they bear on the input.
-func confirmedRule(m memory.Memory) bool {
-	return m.Kind == memory.KindRule && m.State == memory.StateConfirmed
+// userRule says whether m comes by the tool's name alone under the tool input gate (명세 T-1·T-2): a rule of the
+// user's own words is a standing instruction for the tool, the rest (an AI's inferred rule too) are recalled only
+// when they bear on the input.
+func userRule(m memory.Memory) bool {
+	return m.Kind == memory.KindRule && m.State == memory.StateCurrent && userWordsOf(m)
 }
 
 // toolHead is the head line of a tool recall, the tool name cut to maxToolNameRunes.
@@ -290,10 +289,7 @@ func toolLine(m memory.Memory, conflict string, due bool) string {
 // toolState is the state word of a tool memory line, with the untrusted note (D7) when the memory's
 // sources are all untrusted.
 func toolState(m memory.Memory, due bool) string {
-	s := "확정"
-	if m.State == memory.StateCandidate {
-		s = "후보"
-	}
+	s := sourceWord(m)
 	if due {
 		s += " · " + reviewMark
 	}
@@ -329,7 +325,7 @@ func toolSessionUsed(s *memory.Store, host, session string, active []memory.Memo
 		m, ok := byID[id]
 		if !ok {
 			got, err := s.Get(id)
-			if err != nil || got.State == memory.StateHidden {
+			if err != nil || got.State == memory.StateRemoved {
 				lines += MaxToolMemoryRunes
 				continue
 			}

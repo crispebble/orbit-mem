@@ -130,7 +130,7 @@ func TestHostpath_재개_시작은_낡은_기억을_뺀_묶음을_내고_Dead가
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetState(core, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(core, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -235,7 +235,7 @@ func TestFinder는_질의의_기억_id를_낸다(t *testing.T) {
 	}
 }
 
-// 중복 후보는 실제 저장이 보는 판정(memory.Store.SaveCheck)이다. 같은 제목은 Existing, 비슷한 기억은 Similar로 센다.
+// 중복 후보는 memory.Store.SaveCheck의 판정이고, 비슷함 문턱은 평가에만 있다. 같은 제목은 Existing, 비슷한 기억은 Similar로 센다.
 func TestSimilar는_저장_판정을_쓰고_이름에_밝힌다(t *testing.T) {
 	f := open(t)
 	n, ok := f.env.Similar.(interface{ Name() string })

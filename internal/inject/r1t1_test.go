@@ -34,6 +34,7 @@ func TestB1_한_낱말만_맞은_기억은_한_낱말_비율_문턱을_넘어야
 	// 맞은 낱말이 둘 이상이면 recallMinCoverage(0.25)를 쓴다: 여덟 중 둘.
 	cfg = config.Default()
 	cfg.RecallMinScore, cfg.RecallMinRelative = 0.01, 0.01
+	cfg.RecallMaxLines = 3 // 확실한 단의 문만 본다
 	prompt := "배포 노트 화면 버튼 캐시 정리 순서 확인"
 	if !in(cfg, prompt, two.ID) {
 		t.Fatal("낱말 여덟 중 둘(0.25)은 들어야 합니다")

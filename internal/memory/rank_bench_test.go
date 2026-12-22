@@ -39,7 +39,7 @@ func benchStore(b *testing.B, n int) *Store {
 	for i := range n {
 		ti := fmt.Sprintf("%s %d", text(5), i)
 		if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-			VALUES(?,?,?,'',?,?,?,?,'["bench"]',1,?,?)`, NewID("m-"), KindFact, ScopeGlobal, StateConfirmed, ti, TitleKey(ti), text(40),
+			VALUES(?,?,?,'',?,?,?,?,'["bench"]',1,?,?)`, NewID("m-"), KindFact, ScopeGlobal, StateCurrent, ti, TitleKey(ti), text(40),
 			1700000000000+i, 1700000000000+i); err != nil {
 			b.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func BenchmarkFind_옛_훑기_3000건(b *testing.B) {
 	s := benchStore(b, 3000)
 	b.ResetTimer()
 	for range b.N {
-		all, err := s.list([]string{StateCandidate, StateConfirmed})
+		all, err := s.list([]string{StateCurrent, StateCurrent})
 		if err != nil {
 			b.Fatal(err)
 		}

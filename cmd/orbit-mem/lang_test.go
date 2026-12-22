@@ -104,12 +104,12 @@ func TestLang_JSON_출력은_언어와_무관하다(t *testing.T) {
 	}
 	t.Setenv("ORBIT_LANG", "en")
 	out, _, _ := run(t, "", "search", "--all")
-	if !strings.Contains(out, "rule·confirmed") {
+	if !strings.Contains(out, "rule·current") {
 		t.Fatalf("names: %q", out)
 	}
 	t.Setenv("ORBIT_LANG", "ko")
 	out, _, _ = run(t, "", "search", "--all")
-	if !strings.Contains(out, "규칙·확정") {
+	if !strings.Contains(out, "규칙·현재") {
 		t.Fatalf("names ko: %q", out)
 	}
 }

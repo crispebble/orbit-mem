@@ -67,7 +67,7 @@ func TestThin_터미널과_파이프(t *testing.T) {
 func TestThin_search_show_list(t *testing.T) {
 	home(t)
 	s, a, b := thinSeed(t)
-	if _, err := s.Update(memory.UpdateInput{ID: b.ID, Action: "stale", State: ptr(memory.StateStale), Reason: "옮김"}); err != nil {
+	if _, err := s.Update(memory.UpdateInput{ID: b.ID, Action: "stale", State: ptr(memory.StateSuperseded), Reason: "옮김"}); err != nil {
 		t.Fatal(err)
 	}
 	var found struct {
@@ -78,7 +78,7 @@ func TestThin_search_show_list(t *testing.T) {
 		t.Fatalf("낡은 기억은 --stale일 때만: %+v", found)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "search", "서버A", "--stale")), &found)
-	if len(found.Items) != 1 || found.Items[0].State != "stale" {
+	if len(found.Items) != 1 || found.Items[0].State != "superseded" {
 		t.Fatalf("--stale: %+v", found)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "search", "--kind", "fact", "--stale", "-n", "5")), &found)
@@ -137,7 +137,7 @@ func TestThin_search_show_list(t *testing.T) {
 func TestThin_list_state_hidden은_숨긴_기억을_낸다(t *testing.T) {
 	home(t)
 	s, a, b := thinSeed(t)
-	if _, err := s.SetState(b.ID, memory.StateHidden, "아님"); err != nil {
+	if _, err := s.SetState(b.ID, memory.StateRemoved, "아님"); err != nil {
 		t.Fatal(err)
 	}
 	var found struct{ Items []struct{ ID, Note string } }
@@ -213,12 +213,12 @@ func TestThin_edit_stale(t *testing.T) {
 		t.Fatalf("--body와 --body-file은 함께 쓰지 않는다: %d", code)
 	}
 	json.Unmarshal([]byte(runOK(t, "", "stale", b.ID, "--note", "옮김")), &res)
-	if res.Memory.State != memory.StateStale {
+	if res.Memory.State != memory.StateRemoved { // stale 명령은 치움이다
 		t.Fatalf("stale: %+v", res.Memory)
 	}
 	m, err := s.Get(b.ID)
 	h, _ := s.History(b.ID)
-	if err != nil || m.State != memory.StateStale || h[len(h)-1].Action != "stale" || h[len(h)-1].Reason != "옮김" {
+	if err != nil || m.State != memory.StateRemoved || h[len(h)-1].Action != "remove" || h[len(h)-1].Reason != "옮김" {
 		t.Fatalf("낡음은 지우지 않고 이력에 남긴다: %+v %+v %v", m, h, err)
 	}
 }
@@ -287,6 +287,60 @@ func TestThin_export_import_왕복(t *testing.T) {
 	json.Unmarshal([]byte(runOK(t, "", "import", bad)), &rep)
 	if len(rep.Imported) != 0 || len(rep.Skipped) != 2 || rep.Skipped[0].Reason != "invalid" || rep.Skipped[1].Reason != "invalid" {
 		t.Fatalf("틀린 줄은 건너뛴다: %+v", rep)
+	}
+}
+
+// 들인 기억이 같은 자리의 옛 핵심 기억을 대체했는데 핵심에 들지 못하면, 어느 기억이 왜 빠졌는지 결과가 말한다.
+func TestThin_import는_핵심_자리를_잇지_못한_기억과_까닭을_보인다(t *testing.T) {
+	home(t)
+	s, _, _ := thinSeed(t)
+	old, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "로그는 7일 보관", Topic: "log-retention", Scope: memory.ScopeGlobal,
+		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "로그는 7일 보관"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin(old.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	file := func(id, title, body string, after int64) string {
+		at := time.Now().UnixMilli() + after // 이미 있는 쪽보다 나중에 바뀐 기억이라 자리를 얻는다
+		b, _ := json.Marshal(memory.Memory{ID: id, Kind: memory.KindDecision, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: title, Body: body,
+			Topic: "log-retention", CreatedAt: at, UpdatedAt: at})
+		p := filepath.Join(t.TempDir(), id+".jsonl")
+		if err := os.WriteFile(p, append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var rep struct {
+		Imported   []string
+		PinDropped []memory.PinDrop
+	}
+	fits := runOK(t, "", "import", file("m-fits", "로그는 14일 보관", "", 60_000))
+	if strings.Contains(fits, "pinDropped") {
+		t.Fatalf("이은 자리를 빠졌다고 한다: %s", fits)
+	}
+	json.Unmarshal([]byte(runOK(t, "", "import", "--json", file("m-long", "로그는 30일 보관", strings.Repeat("나", 3000), 120_000))), &rep)
+	want := memory.PinDrop{Memory: "m-fits", Heir: "m-long", Reason: memory.PinReasonCoreFull}
+	if len(rep.Imported) != 1 || len(rep.PinDropped) != 1 || rep.PinDropped[0] != want {
+		t.Fatalf("%+v, 기대 %+v", rep, want)
+	}
+	if _, err := s.Update(memory.UpdateInput{ID: "m-long", Body: ptr("짧게"), Reason: "줄임"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin("m-long", memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	onTerminal(t)
+	out := runOK(t, "", "import", file("m-long2", "로그는 60일 보관", strings.Repeat("다", 3000), 180_000))
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "m-long2") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "m-long ") || strings.Contains(line, memory.PinReasonCoreFull) || !strings.Contains(line, "limit") {
+		t.Fatalf("사람용 줄에 빠진 기억과 까닭이 없다: %q", out)
 	}
 }
 

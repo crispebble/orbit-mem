@@ -25,7 +25,7 @@ func toolUse(name string, input map[string]any) []byte {
 
 func cursorAt(t *testing.T, s *memory.Store, session, path string) {
 	t.Helper()
-	if ok, err := s.AdvanceTranscript(host, session, nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}, nil); err != nil || !ok {
+	if ok, err := s.AdvanceTranscript(host, session, nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}); err != nil || !ok {
 		t.Fatalf("cursor %v %v", ok, err)
 	}
 }
@@ -75,8 +75,8 @@ func TestDigest_사람_말과_답과_도구_요지를_가려_준다(t *testing.T
 		t.Fatalf("text:\n%s", text)
 	}
 	// DB에는 쓰지 않는다.
-	if after, _, _ := s.TranscriptCursor(host, "s-1"); after != before || uttCount(t, s) != 0 {
-		t.Fatalf("digest wrote: %+v → %+v, utterances %d", before, after, uttCount(t, s))
+	if after, _, _ := s.TranscriptCursor(host, "s-1"); after != before {
+		t.Fatalf("digest wrote: %+v → %+v", before, after)
 	}
 }
 
@@ -133,5 +133,33 @@ func TestDigest_길이_상한을_지킨다(t *testing.T) {
 	small, err := Reader{DigestBytes: 4000}.Digest(s, host, "s-1")
 	if err != nil || !small.Cut {
 		t.Fatalf("byte limit: %+v %v", small.Cut, err)
+	}
+}
+
+// AC-31: 이전 뒤의 새 세션에서도 정리 재료의 대화 요지가 비어 있지 않다. 요지는 읽은 위치 표에서 경로만 찾는다: 훅이 남긴 경로로도,
+// 옛 판이 남긴 믿을 수 없는 위치·앵커를 가진 줄로도 파일 끝에서 읽는다(P-6).
+func TestDigest_이전_뒤에도_경로만으로_요지가_비어_있지_않다(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "memory.db")
+	path := filepath.Join(dir, "s-new.jsonl")
+	writeLines(t, path, said("롤백은 이전 태그로 해 줘", 1), assistantText("네."), said("배포 전에 시험부터 돌려", 2))
+	s := newStore(t, dbPath)
+	if err := (Reader{}).Record(s, host, "s-new", path); err != nil { // 훅 때 경로가 남는다
+		t.Fatal(err)
+	}
+	// 옛 판이 남긴 위치: 파일과 맞지 않는 읽은 위치와 앵커.
+	legacy := filepath.Join(dir, "s-old.jsonl")
+	writeLines(t, legacy, said("옛 세션의 요청", 1))
+	if _, err := s.DB().Exec(`INSERT INTO transcript_cursors(host, session, path, offset, anchor, updated_at) VALUES(?,?,?,?,?,?)`,
+		host, "s-old", legacy, 999999, "9:zzzz", 1); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s = newStore(t, dbPath) // 다시 연다
+	for session, want := range map[string]string{"s-new": "user: 롤백은 이전 태그로 해 줘", "s-old": "user: 옛 세션의 요청"} {
+		d, err := Reader{}.Digest(s, host, session)
+		if err != nil || len(d.Turns) == 0 || !strings.Contains(d.Text(), want) {
+			t.Fatalf("%s: digest %+v %v", session, d, err)
+		}
 	}
 }

@@ -132,9 +132,15 @@ func ReadHistory(path string) (*History, error) {
 			continue
 		}
 		v := versionHistory{at: asInt(r[col("memory_versions", "at")]), row: r}
-		if err := json.Unmarshal([]byte(asString(r[col("memory_versions", "snapshot")])), &v.snap); err != nil {
+		// 스냅숏은 decodeSnapshot으로 읽는다: 스키마 8 전의 판은 옛 상태를 담고 있고(다시 쓰지 않는다), rowAt이 그 상태를
+		// memories에 넣으면 상태 트리거가 막는다(계획 P-3).
+		snap, err := decodeSnapshot([]byte(asString(r[col("memory_versions", "snapshot")])))
+		if err != nil {
 			return nil, fmt.Errorf("history: snapshot of %v: %w", r[0], err)
 		}
+		v.snap = versionSnapshot{Kind: snap.Kind, Scope: snap.Scope, State: snap.State, Title: snap.Title, Body: snap.Body, Tags: snap.Tags,
+			Version: snap.Version, UpdatedAt: snap.UpdatedAt, SupersededBy: snap.SupersededBy, StaleReason: snap.StaleReason,
+			Pinned: snap.Pinned, Aliases: snap.Aliases}
 		m.versions = append(m.versions, v)
 	}
 	for _, r := range rows["sources"] {

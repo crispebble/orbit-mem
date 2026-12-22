@@ -67,7 +67,7 @@ func TestMemoryFind_기본은_만료_휘발과_주제의_옛_버전을_뺀다(t 
 	if _, ok := got[base.ID]; !ok {
 		t.Errorf("만료로 머리가 사라졌는데 옛 값이 돌아오지 않았습니다: %v", got)
 	}
-	if m, _ := s.Get(tmp.ID); m.State != memory.StateConfirmed {
+	if m, _ := s.Get(tmp.ID); m.State != memory.StateCurrent {
 		t.Errorf("사용자 말 출처의 상태가 바뀌었습니다: %s", m.State)
 	}
 }
@@ -77,7 +77,7 @@ func TestMemoryFind_states_stale이면_폐기됨_만료됨_표시가_붙는다(t
 	base := quoteSave(t, s, "기본은 A", "기본값", 0)
 	tmp := quoteSave(t, s, "이번 주만 B", "기본값", 1)
 	dead := quoteSave(t, s, "곧 낡을 것", "낡을 것", 0)
-	if _, err := s.SetState(dead.ID, memory.StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(dead.ID, memory.StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	live := quoteSave(t, s, "그대로 맞는 것", "맞는 것", 0)
@@ -149,7 +149,7 @@ func TestMemoryGet_폐기된_기억은_상태_사유_후계를_머리에_보인�
 	advance(s, 48*time.Hour)
 	got = GetOut{}
 	call(t, cs, "memory_get", map[string]any{"ids": []string{tmp.ID}}, &got)
-	if !strings.Contains(got.Items[0].Notice, "만료됨") || got.Items[0].State != memory.StateConfirmed {
+	if !strings.Contains(got.Items[0].Notice, "만료됨") || got.Items[0].State != memory.StateCurrent {
 		t.Errorf("만료된 기억: state=%s notice=%q", got.Items[0].State, got.Items[0].Notice)
 	}
 }
@@ -159,7 +159,7 @@ func TestMemoryGet_연결의_폐기된_상대는_폐기됨과_후계를_보인�
 	old := quoteSave(t, s, "빌드는 make", "빌드 명령", 0)
 	next := quoteSave(t, s, "빌드는 task build", "빌드 명령", 0)
 	orphan := quoteSave(t, s, "곧 낡을 것", "낡을 것", 0)
-	if _, err := s.SetState(orphan.ID, memory.StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(orphan.ID, memory.StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	ok := quoteSave(t, s, "살아 있는 것", "살아 있음", 0)
@@ -193,7 +193,7 @@ func TestMemoryGet_연결의_폐기된_상대는_폐기됨과_후계를_보인�
 // hide marks a memory as a rejected candidate, the way a person discards one.
 func hide(t *testing.T, s *memory.Store, m memory.Memory) {
 	t.Helper()
-	if _, err := s.SetState(m.ID, memory.StateHidden, "아님"); err != nil {
+	if _, err := s.SetState(m.ID, memory.StateRemoved, "아님"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -217,7 +217,7 @@ func TestMemoryFind_states_stale만_주면_만료와_옛_버전이_나오고_현
 	tmp := quoteSave(t, s, "이번 주만 B", "기본값", 7)
 	short := quoteSave(t, s, "하루만 C", "하루 값", 1)
 	dead := quoteSave(t, s, "곧 낡을 것", "낡을 것", 0)
-	if _, err := s.SetState(dead.ID, memory.StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(dead.ID, memory.StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	live := quoteSave(t, s, "그대로 맞는 것", "맞는 것", 0)

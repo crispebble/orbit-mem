@@ -23,7 +23,7 @@ const (
 	CheckNew       = "new"        // 비슷한 것이 없다: 바로 저장한다
 	CheckSameTitle = "same-title" // Save가 Existing[0]에 출처와 날을 더한다(같은 종류·범위·제목)
 	CheckSameTopic = "same-topic" // Save가 Existing(같은 범위·주제의 현재값)을 대체한다
-	CheckSimilar   = "similar"    // 같은 범위에 비슷한 기억(Similar)이 있다: 저장하지 않고 고르게 한다
+	CheckSimilar   = "similar"    // 같은 범위에 문턱 이상으로 비슷한 기억(Similar)이 있다. 저장을 막는 것은 부르는 쪽이 정한다(2판의 저장은 막지 않는다)
 )
 
 // SimilarLimit is how many similar memories SaveCheck returns at most.
@@ -47,8 +47,10 @@ const DefaultSimilarMin = 0.69
 // holdout4_dup까지 다섯 묶음 모두 옛 판 이상이고 0.24부터 같은 사례로 떨어진다: 그대로 둔다.
 const DefaultNearMin = 0.22
 
-// CheckMins are the scores of SaveCheck. Similar is the score that stops a save (0 or less: DefaultSimilarMin),
-// Near the floor of the close memories shown beside a save that goes on (0 or less: DefaultNearMin).
+// CheckMins are the scores of SaveCheck. Similar is the score of a memory so like the new one that it counts as the
+// same claim (0 or less: DefaultSimilarMin); a caller that stops no save (memory_save since 2판, 명세 6절) gives
+// +Inf, so every memory over Near comes in Near ranked by score. Near is the floor of the close memories shown
+// beside a save (0 or less: DefaultNearMin).
 type CheckMins struct {
 	Similar float64
 	Near    float64
@@ -77,7 +79,7 @@ type SaveCheckResult struct {
 }
 
 // SaveCheck says, only reading, what saving in would meet: the same title (Save adds the source to that
-// memory), the current value of the same scope and topic (Save supersedes it), or else the candidate and
+// memory), the current value of the same scope, kind group and topic (Save takes its topic seat), or else the candidate and
 // confirmed memories of the same scope whose similarity to the new one (similar.go) is mins.Similar or more, best
 // SimilarLimit first. When none is, the save goes on and Near holds, the same way, the memories of mins.Near or
 // more: close ones the caller may merge or fix after it. An input Save refuses is refused with the same error.
@@ -91,7 +93,7 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	}
 	if in.LegacyID == "" { // 들여오기는 Save가 단축하지 않는다
 		var id string
-		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state IN ('candidate','confirmed','hidden') ORDER BY created_at LIMIT 1`,
+		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state='current' ORDER BY created_at LIMIT 1`,
 			in.Kind, in.Scope, TitleKey(in.Title)).Scan(&id)
 		switch {
 		case err == nil:
@@ -100,8 +102,8 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 			return SaveCheckResult{}, err
 		}
 	}
-	if in.Topic != "" && in.Retention != RetentionVolatile { // supersedeTx와 같은 조건
-		ids, err := s.topicValues(in.Scope, in.Topic)
+	if in.Topic != "" && in.Retention != RetentionVolatile && KindGroup(in.Kind) != "" { // 주제 자리(seat.go)와 같은 조건
+		ids, err := s.topicValues(in.Scope, in.Topic, in.Kind)
 		if err != nil {
 			return SaveCheckResult{}, err
 		}
@@ -152,20 +154,29 @@ func bestSimilar(list []Similar) []Similar {
 	return list
 }
 
-// topicValues are the current (candidate, confirmed) memories of scope and topic, oldest first.
-func (s *Store) topicValues(scope, topic string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND state IN ('candidate','confirmed') ORDER BY created_at, id`, scope, topic)
+// topicValues are the current memories of scope and topic in kind's kind group (the ones a save of kind takes the
+// topic seat from, seat.go), oldest first.
+func (s *Store) topicValues(scope, topic, kind string) ([]string, error) {
+	var kinds []string
+	for _, k := range Kinds {
+		if KindGroup(k) == KindGroup(kind) {
+			kinds = append(kinds, k)
+		}
+	}
+	rows, err := s.db.Query(`SELECT id, kind FROM memories WHERE scope=? AND topic=? AND state='current' ORDER BY created_at, id`, scope, TopicKey(topic))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, k string
+		if err := rows.Scan(&id, &k); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		if slices.Contains(kinds, k) {
+			ids = append(ids, id)
+		}
 	}
 	return ids, rows.Err()
 }

@@ -21,7 +21,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 	j1 := journal(t, s, SaveInput{Title: "2026-11-03 하루 회고", Body: "Atlas 댓글 밑줄을 고쳤다.\n시험 실패 0", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
 	j2 := journal(t, s, onidotFolder(SaveInput{Title: "2026-11-04 하루 회고", Body: "사용자가 말한 그대로: 오늘은 정리만", Source: Source{Kind: SourceQuote, Excerpt: "오늘은 정리만"}, Who: Who{Actor: ActorAI}}))
 	old := journal(t, s, SaveInput{Title: "옛 일지", Body: "x", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
-	if _, err := s.SetState(old.ID, StateStale, "이미 낡음"); err != nil {
+	if _, err := s.SetState(old.ID, StateSuperseded, "이미 낡음"); err != nil {
 		t.Fatal(err)
 	}
 	rule, _ := mustSave(t, s, aiLearns(KindLesson, "일지 아닌 교훈", ""))
@@ -30,7 +30,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 	if err != nil || len(dry.Applied) != 2 || dry.Applied[0].LedgerID != "" {
 		t.Fatalf("dry %+v %v", dry, err)
 	}
-	if n := s.ActivityCount(); n != 0 || mustGet(t, s, j1.ID).State == StateStale {
+	if n := s.ActivityCount(); n != 0 || mustGet(t, s, j1.ID).State == StateSuperseded {
 		t.Fatalf("dry run changed something: %d", n)
 	}
 	rep, err := s.JournalsToActivity(false)
@@ -52,7 +52,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 			t.Fatalf("activity of %s: %+v", j.ID, a)
 		}
 		got := mustGet(t, s, j.ID)
-		if got.State != StateStale || !strings.Contains(got.StaleReason, "활동 기록으로 옮김") || got.Body != j.Body {
+		if got.State != StateRemoved || !strings.Contains(got.StaleReason, "활동 기록으로 옮김") || got.Body != j.Body {
 			t.Fatalf("journal %s after: %+v", j.ID, got)
 		}
 	}
@@ -62,7 +62,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 	if a, _ := s.Activities(ActivityFilter{Query: "밑줄"}); len(a) != 1 || a[0].Session != "journal:"+j1.ID {
 		t.Fatalf("summary is searchable: %+v", a)
 	}
-	if mustGet(t, s, rule.ID).State == StateStale || mustGet(t, s, old.ID).StaleReason != "이미 낡음" {
+	if mustGet(t, s, rule.ID).State == StateSuperseded || mustGet(t, s, old.ID).StaleReason != "이미 낡음" {
 		t.Fatal("touched a memory that is not a live journal")
 	}
 	// 다시 돌리면 0건.
@@ -80,7 +80,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 	if _, err := s.RevertChange(lid, Who{}, "되돌림"); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustGet(t, s, j1.ID); got.State == StateStale || s.ActivityCount() != 1 {
+	if got := mustGet(t, s, j1.ID); got.State == StateSuperseded || s.ActivityCount() != 1 {
 		t.Fatalf("revert: %s, %d activities", got.State, s.ActivityCount())
 	}
 	third, err := s.JournalsToActivity(false)

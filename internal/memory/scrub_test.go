@@ -93,7 +93,7 @@ func TestScrub_쓰기로_열면_옛_교정_사건의_quote만_지우고_두_번�
 	}
 	var v string
 	w.db.QueryRow(`SELECT value FROM meta WHERE key=?`, metaSchemaVersion).Scan(&v)
-	if v != "7" {
+	if v != "8" {
 		t.Fatalf("스키마 판 = %s", v)
 	}
 	// 옛 판 서버가 다시 쓰면 다음 열기에 지워진다. 한 번 더 열어도 바뀐 줄이 없다.

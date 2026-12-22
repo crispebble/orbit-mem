@@ -72,7 +72,7 @@ func sizedStore(b *testing.B, n int) (*Store, []string) {
 		}
 		ids[i] = NewID("m-")
 		if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at)
-			VALUES(?,?,?,'',?,?,?,?,'["bench"]',1,?,?)`, ids[i], KindFact, ScopeGlobal, StateConfirmed, ti, TitleKey(ti), body,
+			VALUES(?,?,?,'',?,?,?,?,'["bench"]',1,?,?)`, ids[i], KindFact, ScopeGlobal, StateCurrent, ti, TitleKey(ti), body,
 			1700000000000+i, 1700000000000+i); err != nil {
 			b.Fatal(err)
 		}

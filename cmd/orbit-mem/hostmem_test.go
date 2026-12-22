@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,7 +67,6 @@ func read(t *testing.T, path string) string {
 }
 
 type statusOut struct {
-	Setting  string `json:"setting"`
 	Overlaps []struct {
 		ID, Host, Settings, Off string
 		On                      bool
@@ -110,12 +110,15 @@ func TestHostMemory_status는_겹침과_저장소를_보이고_파일을_바꾸�
 	write(t, h.toml(), "[features]\nmemories = true\n")
 	write(t, filepath.Join(h.codex, "memories", "MEMORY.md"), "12345")
 	write(t, filepath.Join(h.home, ".claude-mem", "claude-mem.db"), "1234567")
+	for _, args := range [][]string{{"host-memory", "status", "--json"}, {"host-memory", "status"}} {
+		out, _, _ := run(t, "", args...)
+		if strings.Contains(out, "hostMemory") || strings.Contains(out, `"setting"`) {
+			t.Fatalf("%v names a removed setting:\n%s", args, out)
+		}
+	}
 	st := hostStatus(t)
 	if got := onIDs(st); !slices.Equal(got, []string{"claude-auto-memory", "claude-plugin:claude-mem@thedotmack", "codex-memories"}) {
 		t.Fatalf("on: %v", got)
-	}
-	if st.Setting != "ask" {
-		t.Fatalf("setting %q", st.Setting)
 	}
 	want := map[string][2]int64{"claude-auto-memory": {2, 13}, "codex-memories": {1, 5}, "claude-plugin:claude-mem@thedotmack": {1, 7}}
 	for _, o := range st.Overlaps {
@@ -291,100 +294,65 @@ func TestHostMemory_기억_플러그인은_이름으로_찾고_orbit_mem은_빼�
 	}
 }
 
-// HM-6
-func TestInstall_겹치는_기억을_사용자에게_묻고_바꾸지_않는다(t *testing.T) {
-	newFakePC(t, "claude")
-	claude := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", claude)
-	t.Setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")
-	settings := filepath.Join(claude, "settings.json")
-	write(t, settings, `{"model": "opus"}`)
+// HM-6 · AC-35: Claude Code auto memory·Codex memories·기억 플러그인이 모두 켜져 있어도 install은 끄라고 묻지 않고 그 설정을 바꾸지 않는다.
+func TestInstall_다른_기억이_켜져_있어도_묻지_않고_askUser는_빈_목록이다(t *testing.T) {
+	h := newHostPC(t)
+	claudeSettings := `{"autoMemoryEnabled": true, "enabledPlugins": {"claude-mem@thedotmack": true}}`
+	codexToml := "[features]\nmemories = true\n"
+	write(t, h.settings(), claudeSettings)
+	write(t, h.toml(), codexToml)
 	dest := t.TempDir()
-	type asks struct {
-		AskUser []struct{ ID, Question, Reason, Apply, Keep string } `json:"askUser"`
-	}
-	parse := func(out string) asks {
-		var v asks
-		if err := json.Unmarshal([]byte(out), &v); err != nil {
-			t.Fatalf("install json %q: %v", out, err)
-		}
-		return v
-	}
 	out, errOut, code := run(t, "", "install", "--json", "--bin-dir", dest)
 	if code != 0 {
 		t.Fatalf("%d %s %s", code, out, errOut)
 	}
-	v := parse(out)
-	if len(v.AskUser) != 1 {
-		t.Fatalf("askUser %+v", v)
+	var v struct {
+		AskUser *[]json.RawMessage `json:"askUser"`
 	}
-	a := v.AskUser[0]
-	if a.ID != "claude-auto-memory" || a.Question == "" || a.Reason == "" || a.Apply != "orbit-mem host-memory off --only claude-auto-memory" || a.Keep != "orbit-mem config set hostMemory keep" {
-		t.Fatalf("ask %+v", a)
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.AskUser == nil || len(*v.AskUser) != 0 {
+		t.Fatalf("askUser is not an empty list: %v\n%s", err, out)
 	}
-	if read(t, settings) != `{"model": "opus"}` {
-		t.Fatal("install changed Claude settings")
+	if read(t, h.settings()) != claudeSettings || read(t, h.toml()) != codexToml {
+		t.Fatal("install changed a host settings file")
 	}
-	human, _, _ := run(t, "", "install", "--bin-dir", dest)
-	if !strings.Contains(human, "Check with the user") || !strings.Contains(human, a.Question) || !strings.Contains(human, a.Apply) || !strings.Contains(human, a.Keep) {
-		t.Fatalf("human install:\n%s", human)
-	}
-	dryOut, _, _ := run(t, "", "install", "--dry-run", "--json", "--bin-dir", dest)
-	if dry := parse(dryOut); len(dry.AskUser) != 1 {
-		t.Fatalf("dry-run askUser %+v", dry)
-	}
-	run(t, "", "config", "set", "hostMemory", "keep")
-	o, _, _ := run(t, "", "install", "--json", "--bin-dir", dest)
-	if !strings.Contains(o, `"askUser": []`) {
-		t.Fatalf("keep still asks:\n%s", o)
-	}
-	if h, _, _ := run(t, "", "install", "--bin-dir", dest); strings.Contains(h, "Check with the user") {
-		t.Fatalf("keep still asks:\n%s", h)
+	for _, args := range [][]string{{"install", "--bin-dir", dest}, {"install", "--dry-run", "--bin-dir", dest}} {
+		human, _, _ := run(t, "", args...)
+		if strings.Contains(human, "Check with the user") || strings.Contains(human, "host-memory off") || strings.Contains(human, "Turn it off?") {
+			t.Fatalf("human install asks:\n%s", human)
+		}
 	}
 }
 
-func TestInstall_한국어로는_질문도_한국어다(t *testing.T) {
+func TestInstall_한국어로도_끄라는_질문이_없다(t *testing.T) {
 	newFakePC(t)
 	claude := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	t.Setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")
 	t.Setenv("ORBIT_LANG", "ko")
 	out, _, _ := run(t, "", "install", "--dry-run", "--bin-dir", t.TempDir())
-	if !strings.Contains(out, "사용자에게 확인할 것") || !strings.Contains(out, "끌까요?") {
+	if strings.Contains(out, "사용자에게 확인할 것") || strings.Contains(out, "끌까요?") {
 		t.Fatalf("%s", out)
 	}
 }
 
-// HM-7
-func TestHook_세션_시작은_겹치는_기억을_한_줄_알리고_keep이면_조용하다(t *testing.T) {
+// HM-7 · AC-35: 세션 시작은 다른 기억이 켜져 있어도 그에 관한 줄을 넣지 않는다.
+func TestHook_세션_시작은_다른_기억이_켜져_있어도_끄라는_줄을_넣지_않는다(t *testing.T) {
 	h := newHostPC(t)
 	s := seed(t)
 	s.Save(memory.SaveInput{Kind: "rule", Title: "답은 존댓말", Source: memory.Source{Kind: "quote", Excerpt: "존댓말로"}})
-	start := func(session string) string {
-		out, _, _ := run(t, `{"cwd":"/tmp","session_id":"`+session+`","source":"startup"}`, "hook", "session-start", "--host", "claude")
-		return eventContext(t, out, "SessionStart")
+	write(t, h.settings(), `{"autoMemoryEnabled": true, "enabledPlugins": {"claude-mem@thedotmack": true}}`)
+	write(t, h.toml(), "[features]\nmemories = true\n")
+	out, _, _ := run(t, `{"cwd":"/tmp","session_id":"b","source":"startup"}`, "hook", "session-start", "--host", "claude")
+	ctx := eventContext(t, out, "SessionStart")
+	if strings.Contains(ctx, "host-memory") || strings.Contains(ctx, "hostMemory") || strings.Contains(ctx, "overlap") {
+		t.Fatalf("session start asks about other memories:\n%s", ctx)
 	}
-	write(t, h.settings(), `{"autoMemoryEnabled": false, "autoDreamEnabled": false}`)
-	if ctx := start("a"); strings.Contains(ctx, "host-memory") {
-		t.Fatalf("no overlap but noted:\n%s", ctx)
-	}
-	write(t, h.settings(), `{"enabledPlugins": {"claude-mem@thedotmack": true}}`)
-	ctx := start("b")
-	last := ctx[strings.LastIndex(strings.TrimRight(ctx, "\n"), "\n")+1:]
-	if !strings.Contains(last, "claude-auto-memory") || !strings.Contains(last, "claude-plugin:claude-mem@thedotmack") ||
-		!strings.Contains(last, "orbit-mem host-memory off") || !strings.Contains(last, "orbit-mem config set hostMemory keep") {
-		t.Fatalf("last line %q of:\n%s", last, ctx)
-	}
-	if strings.Count(ctx, "host-memory off") != 1 {
-		t.Fatalf("noted more than once:\n%s", ctx)
-	}
-	run(t, "", "config", "set", "hostMemory", "keep")
-	if ctx := start("c"); strings.Contains(ctx, "host-memory") {
-		t.Fatalf("keep but noted:\n%s", ctx)
+	if !strings.Contains(read(t, h.settings()), `"autoMemoryEnabled": true`) {
+		t.Fatal("the hook changed the settings")
 	}
 }
 
-func TestHook_겹침_줄과_판_줄을_더해도_세션_시작은_6000자_이하다(t *testing.T) {
+func TestHook_판_줄을_더해도_세션_시작은_6000자_이하다(t *testing.T) {
 	h := newHostPC(t)
 	write(t, h.settings(), `{"enabledPlugins": {"claude-mem@thedotmack": true}}`)
 	write(t, h.toml(), "[features]\nmemories = true\n")
@@ -394,51 +362,51 @@ func TestHook_겹침_줄과_판_줄을_더해도_세션_시작은_6000자_이하
 	}
 	out, _, _ := run(t, `{"cwd":"/tmp","session_id":"s1","source":"startup"}`, "hook", "session-start", "--host", "claude", "--plugin-version", "0.0.1")
 	ctx := eventContext(t, out, "SessionStart")
-	if n := utf8.RuneCountInString(ctx); n > 6000 || !strings.Contains(ctx, "0.0.1") || !strings.Contains(ctx, "host-memory off") {
+	if n := utf8.RuneCountInString(ctx); n > 6000 || !strings.Contains(ctx, "0.0.1") {
 		t.Fatalf("session start %d chars:\n%s", n, ctx)
 	}
 }
 
-// HM-8
-func TestDoctor_기억_플러그인도_문제로_보이고_고치는_법은_명령이다(t *testing.T) {
+// HM-8 · AC-35: doctor는 켜진 다른 기억을 정보로만 보이고 문제로 세지 않는다.
+func TestDoctor_다른_기억은_정보로만_보이고_문제로_세지_않는다(t *testing.T) {
 	h := newHostPC(t)
-	write(t, h.settings(), `{"autoMemoryEnabled": false, "enabledPlugins": {"claude-mem@thedotmack": true}}`)
-	problems := func() map[string]string {
-		out, _, _ := run(t, "", "doctor", "--json")
-		var rep struct{ Problems []struct{ ID, Fix string } }
-		if err := json.Unmarshal([]byte(out), &rep); err != nil {
-			t.Fatalf("doctor %q: %v", out, err)
+	write(t, h.settings(), `{"autoMemoryEnabled": true, "enabledPlugins": {"claude-mem@thedotmack": true}}`)
+	write(t, h.toml(), "[features]\nmemories = true\n")
+	out, _, _ := run(t, "", "doctor", "--json")
+	var rep struct {
+		Problems    []struct{ ID, Fix string }
+		OtherMemory []struct {
+			ID string
+			On bool
+		} `json:"otherMemory"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("doctor %q: %v", out, err)
+	}
+	for _, p := range rep.Problems {
+		if strings.Contains(p.ID, "memor") && p.ID != "host-settings-unreadable" {
+			t.Fatalf("a memory system is counted as a problem: %+v", rep.Problems)
 		}
-		m := map[string]string{}
-		for _, p := range rep.Problems {
-			m[p.ID] = p.Fix
+	}
+	var on []string
+	for _, o := range rep.OtherMemory {
+		if o.On {
+			on = append(on, o.ID)
 		}
-		return m
 	}
-	got := problems()
-	if fix := got["claude-memory-plugin"]; !strings.Contains(fix, "orbit-mem host-memory off --only claude-plugin:claude-mem@thedotmack") {
-		t.Fatalf("problems %v", got)
+	slices.Sort(on)
+	if !slices.Equal(on, []string{"claude-auto-memory", "claude-plugin:claude-mem@thedotmack", "codex-memories"}) {
+		t.Fatalf("otherMemory on: %v\n%s", on, out)
 	}
-	if _, ok := got["claude-auto-memory"]; ok {
-		t.Fatalf("auto memory is off: %v", got)
+	old := outputIsTerminal
+	outputIsTerminal = func(io.Writer) bool { return true } // 사람이 읽는 글로 본다
+	t.Cleanup(func() { outputIsTerminal = old })
+	human, _, _ := run(t, "", "doctor")
+	if !strings.Contains(human, "claude-auto-memory") || strings.Contains(human, "host-memory off") {
+		t.Fatalf("doctor text:\n%s", human)
 	}
-	write(t, h.settings(), `{}`)
-	if fix := problems()["claude-auto-memory"]; !strings.Contains(fix, "orbit-mem host-memory off --only claude-auto-memory") {
-		t.Fatalf("fix %q", fix)
-	}
-	run(t, "", "config", "set", "hostMemory", "keep")
-	if got := problems(); got["claude-auto-memory"] != "" || got["claude-memory-plugin"] != "" {
-		t.Fatalf("keep but warned: %v", got)
-	}
-}
-
-func TestConfig_hostMemory는_keep과_ask만_받는다(t *testing.T) {
-	home(t)
-	if _, _, code := run(t, "", "config", "set", "hostMemory", "off"); code == 0 {
-		t.Fatal("accepted off")
-	}
-	if _, _, code := run(t, "", "config", "set", "hostMemory", "ask"); code != 0 {
-		t.Fatal("refused ask")
+	if !strings.Contains(read(t, h.settings()), `"autoMemoryEnabled": true`) {
+		t.Fatal("doctor changed the settings")
 	}
 }
 
@@ -611,8 +579,8 @@ func TestHostMemory_읽지_못한_설정은_경고로_남고_판정은_이어진
 		t.Fatalf("%d %s", code, out)
 	}
 	ins, _, _ := run(t, "", "install", "--dry-run", "--json", "--no-hosts", "--bin-dir", t.TempDir())
-	if !strings.Contains(ins, h.settings()) || !strings.Contains(ins, "codex-memories") {
-		t.Fatalf("install json without the warning: %s", ins)
+	if !strings.Contains(ins, h.settings()) || strings.Contains(ins, "codex-memories") {
+		t.Fatalf("install json without the warning (or with a question): %s", ins)
 	}
 	doc, _, _ := run(t, "", "doctor", "--json")
 	if !strings.Contains(doc, "host-settings-unreadable") {
@@ -631,7 +599,7 @@ func TestInstall_json은_실패해도_JSON_하나를_낸다(t *testing.T) {
 		Error   string
 		AskUser []askUser
 	}
-	if code != 1 || json.Unmarshal([]byte(out), &res) != nil || res.OK || res.Error == "" || len(res.AskUser) != 1 || errOut == "" {
+	if code != 1 || json.Unmarshal([]byte(out), &res) != nil || res.OK || res.Error == "" || len(res.AskUser) != 0 || errOut == "" {
 		t.Fatalf("%d out=%q err=%q", code, out, errOut)
 	}
 	out, _, code = run(t, "", "install", "--json", "--no-such-flag")
@@ -669,10 +637,6 @@ func TestHostMemory_Claude_MCP_기억_서버는_알리고_끄기는_호스트에
 	write(t, state, strings.Replace(stateText, `"mcpServers": {"cloud"`, `"disabledMcpServers": ["cloud"], "mcpServers": {"cloud"`, 1))
 	if c := overlapByID(t, "claude-mcp:cloud"); c.On {
 		t.Fatalf("disabled for this project but on: %+v", c)
-	}
-	ins, _, _ := run(t, "", "install", "--dry-run", "--json", "--no-hosts", "--bin-dir", t.TempDir())
-	if !strings.Contains(ins, "claude mcp remove kg --scope user") {
-		t.Fatalf("install askUser: %s", ins)
 	}
 }
 

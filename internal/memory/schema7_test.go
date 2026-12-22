@@ -25,7 +25,8 @@ type v6Fixture struct {
 	said       []string
 }
 
-var schema7Tables = []string{"transcript_cursors", "confirm_waits", "learn_runs", "learn_applied"}
+// schema7Tables are the tables schema 7 added that schema 8 keeps (confirm_waits is dropped by schema 8).
+var schema7Tables = []string{"transcript_cursors", "learn_runs", "learn_applied"}
 
 // v6DB makes path look like a memory DB schema 6 left: no schema 7 tables, no utterances.session or
 // utterances.full_hash (nor the index on them), meta and user_version 6, with memories and recorded utterances.
@@ -41,9 +42,15 @@ func v6DB(t *testing.T, path string) v6Fixture {
 		Source: Source{Kind: SourceQuote, Excerpt: "배포 창은 화요일이다"}})
 	mustSave(t, s, aiLearns(KindLesson, "롤백은 이전 태그로", ""))
 	mustSave(t, s, aiLearns(KindFact, "드라이런 먼저 돌린다", ""))
+	downgradeTo7(t, s.DB()) // 스키마 7 꼴(옛 상태·지울 표 넷)에서 시작해 6으로 더 내린다
 	f := v6Fixture{said: []string{"로그 파일은 7일 지나면 지워도 돼", "배포는 금요일 오후에 하지 마", "응"}}
-	for _, w := range f.said {
-		if err := s.RecordUtterance("claude", "", w, s.Now()); err != nil {
+	// 스키마 6 판이 남긴 발언 기록(조각 해시)을 흉내 낸다. 이 판은 발언을 더 기록하지 않지만, 옛 줄은 이전 뒤에도 남아야 한다.
+	for i, w := range f.said {
+		id := fmt.Sprintf("u-v6-%d", i)
+		if _, err := s.DB().Exec(`INSERT INTO utterances(id, host, session, full_hash, at) VALUES(?,?,'','',?)`, id, "claude", s.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB().Exec(`INSERT INTO utterance_shingles(hash, utterance_id) VALUES(?,?)`, fmt.Sprintf("h-%d-%d", i, len(w)), id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,13 +120,14 @@ func TestOpen_스키마6_DB를_7로_올리면_기억과_발언이_같고_새_표
 	if n, _ := s.Count(); n != f.memories {
 		t.Fatalf("memories %d after the upgrade, %d before", n, f.memories)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
+	// 6에서 열면 7을 지나 8까지 간다. 옛 발언 기록 표와 조각 표는 스키마 8이 표째 지운다(계획 P-6).
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "7" {
+	if v := s.Meta(metaSchemaVersion); v != "8" {
 		t.Fatalf("meta schema.version %q", v)
 	}
-	if v := userVersion(t, path); v != 7 {
+	if v := userVersion(t, path); v != 8 {
 		t.Fatalf("user_version %d", v)
 	}
 	for _, name := range schema7Tables {
@@ -127,36 +135,10 @@ func TestOpen_스키마6_DB를_7로_올리면_기억과_발언이_같고_새_표
 			t.Errorf("no table %s", name)
 		}
 	}
-	if !hasColumn(t, path, "utterances", "session") || !hasColumn(t, path, "utterances", "full_hash") {
-		t.Fatal("schema 7 columns of utterances missing")
-	}
-	// 옛 발언 기록은 세션도 전체 글 해시도 빈 채 남는다(채우지 않는다): 조각도 그대로다.
-	if n := countRows(t, s, "utterances"); n != f.utterances {
-		t.Fatalf("utterances %d, want %d", n, f.utterances)
-	}
-	if n := countRows(t, s, "utterance_shingles"); n != f.shingles {
-		t.Fatalf("shingles %d, want %d", n, f.shingles)
-	}
-	var filled int
-	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM utterances WHERE session<>'' OR full_hash<>''`).Scan(&filled); err != nil || filled != 0 {
-		t.Fatalf("old utterances given a session or a hash: %d %v", filled, err)
-	}
-	// 옛 기록은 세션을 가리지 않는 대조에 그대로 쓰이고, 세션을 준 대조에는 그 세션의 기록이 아니다.
-	if m, _, err := s.MatchQuote("", "", f.said[0]); err != nil || m != QuoteMatched {
-		t.Fatalf("old utterance, any session: %s %v", m, err)
-	}
-	if m, _, err := s.MatchQuote("claude", "", f.said[1]); err != nil || m != QuoteMatched {
-		t.Fatalf("old utterance, its host: %s %v", m, err)
-	}
-	if m, _, err := s.MatchQuote("", "s-1", f.said[0]); err != nil || m != QuoteUnchecked {
-		t.Fatalf("old utterance, a session: %s %v", m, err)
-	}
-	// 같은 글을 이제 세션과 함께 기록하면 옛 줄(해시 빈 값)과 겹치지 않고 새 줄 하나가 생긴다.
-	if err := s.RecordUtterance("claude", "s-1", f.said[2], s.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if n := countRows(t, s, "utterances"); n != f.utterances+1 {
-		t.Fatalf("utterances %d after a new record", n)
+	for _, name := range schema8DroppedTables {
+		if hasTable(t, path, name) {
+			t.Errorf("table %s left after the upgrade", name)
+		}
 	}
 }
 
@@ -184,7 +166,7 @@ func TestOpen_스키마7로_올리기_전에_스키마6_사본을_남긴다(t *t
 	if got := utteranceRows(t, copies[0]); len(got) != f.utterances {
 		t.Fatalf("utterances in the copy %v", got)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "7" {
+	if v := s.Meta(metaSchemaVersion); v != "8" {
 		t.Fatalf("meta schema.version %q", v)
 	}
 }
@@ -194,7 +176,7 @@ func TestOpen_스키마7로_올리기_전에_스키마6_사본을_남긴다(t *t
 func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	f := v6DB(t, path)
-	rawExec(t, path, `CREATE TRIGGER fail7 BEFORE UPDATE ON meta WHEN NEW.key='schema.version' AND NEW.value='7'
+	rawExec(t, path, `CREATE TRIGGER fail7 BEFORE UPDATE ON meta WHEN NEW.key='schema.version' AND NEW.value='8'
 		BEGIN SELECT RAISE(ABORT, 'schema 7 test failure'); END`)
 	beforeMem := memStates(t, path)
 	beforeUtt := utteranceRows(t, path)
@@ -233,7 +215,7 @@ func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *test
 	if after := utteranceRows(t, path); !slices.Equal(after, beforeUtt) {
 		t.Fatalf("utterances changed by a failed migration:\n%v\n%v", beforeUtt, after)
 	}
-	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 7, DB: 6, State: SchemaOlder}) {
+	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 8, DB: 6, State: SchemaOlder}) {
 		t.Fatalf("read open %+v %v", info, err)
 	} else {
 		r.Close()
@@ -245,7 +227,7 @@ func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *test
 		t.Fatalf("retry: %v", err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 7, DB: 7, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
 		t.Fatalf("schema after retry %+v %v", info, err)
 	}
 	if n, _ := s.Count(); n != f.memories {
@@ -262,7 +244,7 @@ func TestOpen_스키마6_DB를_두_번_열어도_채우기는_다시_돌지_않�
 	rawExec(t, path, `CREATE TABLE probe7 (memory_id TEXT NOT NULL);
 		CREATE TRIGGER probe7_index AFTER UPDATE ON memory_index BEGIN INSERT INTO probe7 VALUES(NEW.memory_id); END;
 		UPDATE memories SET review_at=0`)
-	beforeUtt := utteranceRows(t, path)
+	_ = utteranceRows(t, path) // 고정 자료의 발언 기록(스키마 8이 지운다)
 
 	lock := rawDB(t, path)
 	conn, err := lock.Conn(context.Background())
@@ -306,25 +288,17 @@ func TestOpen_스키마6_DB를_두_번_열어도_채우기는_다시_돌지_않�
 		if probes != 0 || reviewed != 0 {
 			t.Fatalf("%s: the schema 6 fill ran again: reindexed %d, review dates %d", when, probes, reviewed)
 		}
-		after := utteranceRows(t, path)
-		if len(after) != len(beforeUtt) {
-			t.Fatalf("%s: utterances %v", when, after)
+		if hasTable(t, path, "utterances") { // 옛 발언 기록은 스키마 8이 표째 지운다
+			t.Fatalf("%s: utterances left", when)
 		}
-		for i := range after { // 줄마다 id·호스트·시각이 같고, 세션과 해시는 빈 값이다
-			parts := strings.Split(after[i], "|")
-			old := strings.Split(beforeUtt[i], "|")
-			if parts[0] != old[0] || parts[1] != old[1] || parts[4] != old[4] || parts[2] != "" || parts[3] != "" {
-				t.Errorf("%s: utterance %q, was %q", when, after[i], beforeUtt[i])
-			}
-		}
-		if v := userVersion(t, path); v != 7 {
+		if v := userVersion(t, path); v != 8 {
 			t.Fatalf("%s: user_version %d", when, v)
 		}
 	}
 	check("after two opens")
 	copies, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "backups", "before-schema-*"))
 
-	// 스키마 7 DB를 다시 열면 이행이 없다: 사본도 새로 생기지 않는다.
+	// 스키마 8 DB를 다시 열면 이행이 없다: 사본도 새로 생기지 않는다.
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -380,18 +354,16 @@ func tableColumns(t *testing.T, db *sql.DB, table string) (cols []string, pk []s
 	return cols, pk
 }
 
-// D1이 정한 스키마 7의 모양(과 사용자가 더한 대화 기록 이어짐 두 칸)을 굳힌다: 새 DB와 6에서 올린 DB가 같아야 한다.
+// D1이 정한 스키마 7의 모양(과 사용자가 더한 대화 기록 이어짐 두 칸, 스키마 8의 기기 칸) 가운데 스키마 8이 남긴 표를
+// 굳힌다: 새 DB와 6에서 올린 DB가 같아야 한다.
 // 칸을 바꾸려면 이 시험과 계획 D1을 함께 고친다.
 func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	want := map[string]struct{ cols, pk []string }{
-		"utterances": {[]string{"id TEXT", "host TEXT NOT NULL DEFAULT ''", "at INTEGER NOT NULL",
-			"session TEXT NOT NULL DEFAULT ''", "full_hash TEXT NOT NULL DEFAULT ''"}, []string{"id"}},
 		"transcript_cursors": {[]string{"host TEXT NOT NULL", "session TEXT NOT NULL", "path TEXT NOT NULL DEFAULT ''",
 			"anchor TEXT NOT NULL DEFAULT ''", "offset INTEGER NOT NULL DEFAULT 0", "updated_at INTEGER NOT NULL",
-			"parent_session TEXT NOT NULL DEFAULT ''", "parent_via TEXT NOT NULL DEFAULT ''"}, []string{"host", "session"}},
-		"confirm_waits": {[]string{"session TEXT NOT NULL", "old_id TEXT NOT NULL", "new_hash TEXT NOT NULL",
-			"asked_at INTEGER NOT NULL", "expires_at INTEGER NOT NULL"}, []string{"session", "old_id"}},
+			"parent_session TEXT NOT NULL DEFAULT ''", "parent_via TEXT NOT NULL DEFAULT ''",
+			"device TEXT NOT NULL DEFAULT ''"}, []string{"host", "session"}}, // 기기 칸은 스키마 8(계획 P-6)
 		"learn_runs": {[]string{"id TEXT", "ticket_hash TEXT NOT NULL", "state TEXT NOT NULL", "created_at INTEGER NOT NULL",
 			"material_at INTEGER NOT NULL DEFAULT 0", "done_at INTEGER NOT NULL DEFAULT 0", "counts TEXT NOT NULL DEFAULT '{}'",
 			"shown_at INTEGER NOT NULL DEFAULT 0",
@@ -421,20 +393,11 @@ func TestSchema7_표와_칸의_모양이_D1과_같다(t *testing.T) {
 				t.Errorf("%s %s:\n got %v pk %v\nwant %v pk %v", name, table, cols, pk, w.cols, w.pk)
 			}
 		}
-		// (host, session, full_hash) 부분 유일 색인: 옛 줄(빈 해시)은 몇이든 겹쳐도 된다.
-		var sqlText string
-		if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='index' AND name='utterances_full'`).Scan(&sqlText); err != nil {
-			t.Fatalf("%s: no utterances_full index: %v", name, err)
-		}
-		norm := strings.Join(strings.Fields(sqlText), " ")
-		if !strings.Contains(norm, "UNIQUE INDEX") || !strings.Contains(norm, "utterances(host, session, full_hash)") || !strings.Contains(norm, "WHERE full_hash <> ''") {
-			t.Errorf("%s: utterances_full %q", name, norm)
-		}
-		if _, err := db.Exec(`INSERT INTO utterances(id, host, at) VALUES('u-old-1','claude',1),('u-old-2','claude',1)`); err != nil {
-			t.Errorf("%s: old rows with an empty hash: %v", name, err)
-		}
-		if _, err := db.Exec(`INSERT INTO utterances(id, host, session, full_hash, at) VALUES('u-a','claude','s','h',1),('u-b','claude','s','h',2)`); err == nil {
-			t.Errorf("%s: two rows of one (host, session, full_hash)", name)
+		// 스키마 7이 더한 발언 기록·확인 대기 표는 스키마 8이 지운다.
+		for _, tb := range []string{"utterances", "confirm_waits"} {
+			if hasTable(t, path, tb) {
+				t.Errorf("%s: table %s left", name, tb)
+			}
 		}
 		assertLearnIndexes(t, name, db)
 	}

@@ -10,19 +10,12 @@ import (
 //
 //   - sighting_sessions: 다시 나온 기록을 (기억, 세션, 날)로 둔다. AI가 배운 것은 세션과 날이 모두 다른 두 번이어야
 //     확정한다(E-1). 옛 표 sightings는 (기억, 날)만 알아 그대로 두고 계속 쓴다.
-//   - utterances·utterance_shingles: 사용자 발언의 조각 해시(원문은 남기지 않는다). 사용자 말 출처 대조(S-4).
-//   - supersede_reverts: 되돌린 자동 대체 쌍. 같은 쌍을 다시 자동 대체하지 않는다(C-3).
+//   - utterances·utterance_shingles(발언 조각 해시)와 supersede_reverts(되돌린 자동 대체 쌍)도 이 판이 더했으나 스키마 8이
+//     지운다(schema8.go). 이 문장은 더는 그 표를 만들지 않는다.
 //   - memories.aliases(별칭, Q-1), sources.rechecked(서버가 출처를 다시 확인함, C-1)는 addColumns가 더한다.
 const schema6 = `
 CREATE TABLE IF NOT EXISTS sighting_sessions (memory_id TEXT NOT NULL, session TEXT NOT NULL, day TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY(memory_id, session, day)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS utterances (id TEXT PRIMARY KEY, host TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS utterances_at ON utterances(at);
-CREATE TABLE IF NOT EXISTS utterance_shingles (hash TEXT NOT NULL, utterance_id TEXT NOT NULL,
-  PRIMARY KEY(hash, utterance_id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS utterance_shingles_u ON utterance_shingles(utterance_id);
-CREATE TABLE IF NOT EXISTS supersede_reverts (old_id TEXT NOT NULL, new_id TEXT NOT NULL, ledger_id TEXT NOT NULL DEFAULT '',
-  at INTEGER NOT NULL, PRIMARY KEY(old_id, new_id)) WITHOUT ROWID;
 PRAGMA user_version=6;
 `
 
@@ -36,7 +29,7 @@ const legacySession = "legacy"
 // lock is below 6, so of two processes opening the same old DB together only the first fills.
 //
 //  1. Every old sighting goes into sighting_sessions under legacySession, at 0.
-//  2. A live (candidate or confirmed), not volatile memory without a review date gets the last check plus
+//  2. A live (candidate or confirmed: it runs before the schema 8 states, schema8.go), not volatile memory without a review date gets the last check plus
 //     DefaultReviewDays (L-1): the latest of its creation, its last change and its last sighting day.
 //     State, version and updated_at stay (E-3); nothing goes into memory_versions.
 //  3. Every memory is marked late and then indexed again, so the index of every memory follows this
@@ -61,7 +54,7 @@ func backfill6Tx(tx *sql.Tx) error {
 // local calendar day); a day that does not parse is left out.
 func fillReviewAtTx(tx *sql.Tx) error {
 	rows, err := tx.Query(`SELECT m.id, max(m.created_at, m.updated_at), (SELECT max(s.day) FROM sightings s WHERE s.memory_id = m.id)
-		FROM memories m WHERE m.review_at = 0 AND m.retention <> ? AND m.state IN (?, ?)`, RetentionVolatile, StateCandidate, StateConfirmed)
+		FROM memories m WHERE m.review_at = 0 AND m.retention <> ? AND m.state IN (?, ?, ?)`, RetentionVolatile, legacyCandidate, legacyConfirmed, StateCurrent)
 	if err != nil {
 		return err
 	}

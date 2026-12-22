@@ -73,7 +73,7 @@ func newGoldenWorld(t *testing.T) *goldenWorld {
 	w.save("decision", memory.SaveInput{Kind: "decision", Scope: "product:demo", Title: "배포 전에 스모크 시험을 돈다", Body: "배포 전 확인 절차", Topic: "배포 절차", Source: quote("스모크 먼저"), At: at(7)}, false)
 	w.save("old", memory.SaveInput{Kind: "decision", Scope: "product:demo", Title: "시험은 모의 DB로 돈다", Body: "시험 DB는 모의로", Topic: "시험 DB", Source: quote("모의 DB로"), At: at(6)}, false)
 	w.save("tool", memory.SaveInput{Kind: "rule", Scope: "product:demo", Title: "문서는 Atlas 공간에 쓴다", Body: "write_page 전에 위치를 확인한다", Topic: "문서 위치", Tools: []string{"mcp__atlas__write_page"}, Source: quote("Atlas에 써"), At: at(5)}, false)
-	w.save("candidate", memory.SaveInput{Kind: "lesson", Scope: "product:demo", Title: "배포 스크립트는 드라이런이 먼저", Body: "배포 스크립트를 처음 돌릴 때는 드라이런으로 본다", Tags: []string{"배포"}, Source: memory.Source{Kind: "session", Ref: "golden"}, At: at(4)}, false)
+	w.save("candidate", memory.SaveInput{Kind: "lesson", Scope: "product:demo", Title: "배포 스크립트는 드라이런이 먼저", Body: "배포 스크립트를 처음 돌릴 때는 드라이런으로 본다", Tags: []string{"배포"}, Source: memory.Source{Kind: "session", Ref: "golden"}, At: at(4), State: memory.StateCurrent}, false)
 	return w
 }
 
@@ -313,7 +313,7 @@ func TestRecallGoldenToolMemoryFind(t *testing.T) {
 	for _, it := range res.Items {
 		got = append(got, w.ids[it.ID])
 	}
-	want := []string{"decision", "old", "candidate"}
+	want := []string{"decision", "candidate", "old"} // 옛 후보도 현재값이라 확정 먼저 갈래가 없다
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("ids %v, want %v", got, want)
 	}

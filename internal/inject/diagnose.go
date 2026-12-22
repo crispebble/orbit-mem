@@ -84,11 +84,11 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case err != nil:
 		add(StageStored, No, "not_found")
 		return d
-	case m.State == memory.StateHidden:
+	case m.State == memory.StateRemoved:
 		d.Title = m.Title
 		add(StageStored, No, "hidden")
 		return d
-	case m.State == memory.StateStale:
+	case m.State == memory.StateSuperseded:
 		d.Title = m.Title
 		add(StageStored, No, "stale", m.StaleReason, m.SupersededBy)
 		return d
@@ -106,7 +106,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	vw, _ := s.Viewer()
 	// 세션 묶음에 든 상시 핵심과 확정 규칙(recall=on_demand 판, 분야 규칙 빼고)은 세션 시작으로 들어간다(S3-R6).
 	// 묶음에 없는 규칙은 요청 회상 길로 본다.
-	sessionRule := m.State == memory.StateConfirmed && slices.Contains(bundle, m.ID) &&
+	sessionRule := m.State == memory.StateCurrent && slices.Contains(bundle, m.ID) &&
 		(m.Pinned || m.Kind == memory.KindRule && memory.DomainOf(m) == "")
 	switch reason := why[m.ID]; {
 	case sessionRule && (reason == "" || reason == "session_rule"):
@@ -148,14 +148,8 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		}
 	} else if strings.TrimSpace(in.Prompt) == "" {
 		add(StageSelected, Unknown, "no_prompt")
-	} else if words, score, cover, matched := recallMeasures(s, m, in.Prompt); !passes(cfg, words, score, cover, matched) {
-		th := requestThresholds(cfg)
-		add(StageSelected, No, "weak_match", strings.Join(matched, " "), strings.Join(words, " "),
-			fmt.Sprintf("%.2f", score), fmt.Sprintf("%.2f", th.score), fmt.Sprintf("%.2f", cover), fmt.Sprintf("%.2f", th.coverFor(len(matched))))
-	} else if _, floor := recallFloor(s, requestThresholds(cfg), in.Prompt, byID, idSet(bundle)); score < floor {
-		add(StageSelected, No, "below_top", fmt.Sprintf("%.2f", score), fmt.Sprintf("%.2f", floor), fmt.Sprintf("%.2f", recallRelative(cfg)))
 	} else {
-		add(StageSelected, Yes, "matched", fmt.Sprintf("%.2f", score))
+		d.selected(s, cfg, m, in.Prompt, byID, idSet(bundle))
 	}
 
 	// 주입됨: 이 세션에 넣은 기록이 있으면 그것이 증거다. 없으면 지금 같은 요청으로 묶음을 다시 만들어 본다(넣지 않음).
@@ -170,14 +164,27 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case selected == Yes && d.Path == "session_rules":
 		add(StageInjected, Unknown, "would_inject_rules")
 	case selected == Yes:
-		inj := PromptInjectionFor(s, cfg, in.Scope, in.Prompt, in.Host, in.Session, in.Options)
+		inj, plan := requestInjection(s, cfg, in.Scope, in.Prompt, in.Host, in.Session, in.Options)
 		if i := slices.Index(inj.MemoryIDs, m.ID); i >= 0 {
-			add(StageInjected, Unknown, "would_inject", fmt.Sprint(i+1))
-		} else if toldInSession(s, in.Host, in.Session)[m.ID] {
-			add(StageInjected, No, "already_shown") // 같은 기억은 세션당 한 번(compact·clear 뒤에는 다시)
-		} else {
-			add(StageInjected, No, "over_budget", fmt.Sprint(maxRecallLines), fmt.Sprint(min(cfg.PromptRecallChars(), MaxHookRunes)))
+			code := "would_inject"
+			if plan.passed[m.ID] && slices.Contains(inj.CandidateIDs, m.ID) { // 확실한 단 문턱은 넘었지만 확실한 줄이 다 찼다
+				code = "would_inject_title"
+			}
+			add(StageInjected, Unknown, code, fmt.Sprint(i+1))
+			break
 		}
+		code := "already_shown" // 같은 기억은 세션당 한 번(compact·clear 뒤에는 다시)
+		if !toldInSession(s, in.Host, in.Session)[m.ID] {
+			code = plan.heldBack(m, s.SessionMarks(in.Host, in.Session, memory.MarkCandidate)[m.ID])
+		}
+		var args []string
+		switch code {
+		case "domain_line":
+			args = []string{memory.DomainOf(m)}
+		case "over_budget":
+			args = []string{fmt.Sprint(max(maxRecallLines, candidateGateOf(cfg).maxLines)), fmt.Sprint(min(cfg.PromptRecallChars(), MaxHookRunes))}
+		}
+		add(StageInjected, No, code, args...)
 	case selected == Unknown:
 		add(StageInjected, Unknown, "no_prompt")
 	default:
@@ -220,6 +227,40 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		add(StageUsed, Unknown, "no_evidence")
 	}
 	return d
+}
+
+// selected adds the selection stage of m for a request: the sure tier (both thresholds and the relative floor),
+// else the candidate tier. A memory neither takes keeps the sure tier's reason, with a note on the candidate tier.
+func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
+	add := func(status, code string, args ...string) {
+		d.Stages = append(d.Stages, Stage{Name: StageSelected, Status: status, Code: code, Args: args})
+	}
+	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
+	th := requestThresholds(cfg)
+	words, score, cover, matched := recallMeasures(s, m, prompt)
+	strong := passes(cfg, words, score, cover, matched)
+	_, floor := recallFloor(s, th, prompt, byID, held)
+	if strong && score >= floor {
+		add(Yes, "matched", num(score))
+		return
+	}
+	gate := candidateGateOf(cfg)
+	top := topScore(th.found(s, prompt), byID, held)
+	switch {
+	case !gate.on():
+		d.Notes = append(d.Notes, Note{Code: "candidate_off", Args: []string{fmt.Sprint(gate.maxLines)}})
+	case len(words) >= minRecallWords && gate.pass(memory.RecallHit{Score: score, Coverage: cover, Matched: matched}, top):
+		add(Yes, "candidate", num(score))
+		return
+	default:
+		d.Notes = append(d.Notes, Note{Code: "candidate_miss", Args: []string{num(score), num(max(0, gate.floor(top))), fmt.Sprint(len(matched)), num(cover)}})
+	}
+	if !strong {
+		add(No, "weak_match", strings.Join(matched, " "), strings.Join(words, " "),
+			num(score), num(th.score), num(cover), num(th.coverFor(len(matched))))
+		return
+	}
+	add(No, "below_top", num(score), num(floor), num(recallRelative(cfg)))
 }
 
 func (d *Diagnosis) finish() {

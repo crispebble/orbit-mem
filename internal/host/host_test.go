@@ -210,8 +210,8 @@ func TestContext_main은_SessionBundle과_같고_시작을_기록한다(t *testi
 	if got.Text != want.Text || !slices.Equal(got.MemoryIDs, want.MemoryIDs) || got.Text == "" {
 		t.Fatalf("context = %+v\nwant %+v", got, want)
 	}
-	// 핵심 밖 결정은 「최근 결정」 제목 줄로만 든다(1-6 b6r).
-	if !slices.Contains(got.MemoryIDs, rule.ID) || !slices.Contains(got.MemoryIDs, dec.ID) || !strings.Contains(got.Text, dec.Title+"("+dec.ID+")") || got.Skipped != "" {
+	// 핵심 밖 결정은 세션 시작에 들지 않는다(「최근 결정」 줄은 2판이 걷어냈다).
+	if !slices.Contains(got.MemoryIDs, rule.ID) || slices.Contains(got.MemoryIDs, dec.ID) || strings.Contains(got.Text, dec.ID) || got.Skipped != "" {
 		t.Fatalf("context = %+v", got)
 	}
 	if got.Budget.Chars != want.Chars || got.Budget.Limit != inject.MaxSessionStartRunes {
@@ -616,7 +616,8 @@ func TestCall_다섯_도구와_모르는_이름(t *testing.T) {
 	}
 }
 
-// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다: AI는 사용자 말 기억을 사용자 말 없이 고치지 못한다.
+// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다. AI도 사람도 사용자 말 기억을 사용자 말 없이 고친다(명세 ·
+// orbit-mem 2판 6절). 판 이력에 쓴 쪽이 남는다.
 func TestCall_쓰는_쪽은_Go_선택지다(t *testing.T) {
 	e := newEnv(t)
 	a := e.adapter("c-1")
@@ -626,8 +627,8 @@ func TestCall_쓰는_쪽은_Go_선택지다(t *testing.T) {
 	}
 	id := out.(host.CallOut).Result.(mcpserver.SaveOut).Memory.ID
 	edit := map[string]any{"name": "memory_update", "args": json.RawMessage(`{"id":"` + id + `","title":"보고는 영어로"}`)}
-	if _, err := a.do(host.OpCall, edit); err == nil || err.Code != host.CodeTool {
-		t.Fatalf("AI가 사용자 말 기억을 고쳤다: %v", err)
+	if _, err := a.do(host.OpCall, edit); err != nil {
+		t.Fatalf("AI가 고치지 못했다: %v", err)
 	}
 	a.opts.Actor = memory.ActorUser
 	if _, err := a.do(host.OpCall, edit); err != nil {
@@ -760,7 +761,7 @@ func TestDB_판_상태별_결과(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := out.(host.VersionOut)
-			if v.Binary != version.Version || v.Contract != host.Contract || v.Schema != memory.SchemaVersion || v.DB.State != c.state {
+			if v.Binary != version.Version || v.Contract != host.ContractV1 || v.Schema != memory.SchemaVersion || v.DB.State != c.state {
 				t.Fatalf("version = %+v", v)
 			}
 			e.svc.Wait()
@@ -808,7 +809,7 @@ func TestVersion_정상_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"binary":"` + version.Version + `","contract":1,"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
+	want := `{"binary":"` + version.Version + `","contract":1,"contracts":[1,2],"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
 	if mustJSON(out) != want {
 		t.Fatalf("version = %s\nwant %s", mustJSON(out), want)
 	}
@@ -974,9 +975,9 @@ func TestDecode_계약과_사용법(t *testing.T) {
 			}
 		}
 	}
-	two, _ := host.Decode([]byte(`{"contract":2,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
 	if _, err := e.svc.Do(host.OpContext, two, host.Options{}); err == nil || err.Code != host.CodeContract || err.Exit() != 1 {
-		t.Fatalf("contract 2 = %v", err)
+		t.Fatalf("contract 3 = %v", err)
 	}
 	if _, err := e.svc.Do("ingest-session", req, host.Options{}); err == nil || err.Code != host.CodeUsage {
 		t.Fatalf("unknown op = %v", err)
@@ -1169,7 +1170,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	e.store()
 	a := e.adapter("s")
 	_, broken := host.Decode([]byte(`not json`))
-	two, _ := host.Decode([]byte(`{"contract":2,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
 	errOf := func(op string, req host.Request) *host.Error {
 		_, err := e.svc.Do(op, req, host.Options{})
 		return err
@@ -1182,7 +1183,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	}{
 		{"broken json", broken, host.CodeUsage, host.Detail{Reason: host.DetailInput}},
 		{"unknown op", errOf("ingest-session", a.request(nil)), host.CodeUsage, host.Detail{Reason: host.DetailUnknownOp, Args: []string{"ingest-session"}}},
-		{"contract 2", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"2", "1"}}},
+		{"contract 3", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"3", "2"}}},
 		{"bad source", errOf(host.OpContext, a.request(map[string]any{"source": "later"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"source", "later"}}},
 		{"bad audience", errOf(host.OpContext, a.request(map[string]any{"audience": "team"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"audience", "team"}}},
 		{"bad origin", errOf(host.OpRecall, a.request(map[string]any{"origin": "bot"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"origin", "bot"}}},

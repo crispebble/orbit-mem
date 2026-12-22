@@ -49,18 +49,19 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 	if m := mustGet(t, s, draft.ID); m.Title != draft.Title || m.Body != draft.Body {
 		t.Fatalf("content changed %+v", m)
 	}
-	// 감사 목록에 보인다.
+	// 감사 목록은 「바뀐 것」과 같은 기준이라(PickChanges) 하루 정리의 옮기기는 사용자 말도 상시 핵심도 아닌 기억이면 싣지 않는다.
+	// 원장 줄은 남고 되돌릴 수 있다(아래).
 	a, err := s.Audit(AuditFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := 0
 	for _, c := range a.Changes {
-		if c.Kind == ProposalEdit {
+		if c.Kind == ChangeMapMove {
 			seen++
 		}
 	}
-	if seen != 2 {
+	if seen != 0 {
 		t.Fatalf("audit changes %+v", a.Changes)
 	}
 	// 되돌리면 product:?로 돌아오고, 다시 돌려도 옮기지 않는다.
@@ -82,7 +83,7 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 	}
 }
 
-// 범위만 옮기는 예외는 product:? → product:<이름>에만 있다. 사용자 말 기억의 다른 자동 고치기는 여전히 막힌다.
+// 범위만 옮기는 예외(지도 옮기기)는 product:? → product:<이름>에만 있다.
 func TestAutoApply_지도_옮기기_예외는_범위만이다(t *testing.T) {
 	s := supStore(t)
 	in := userSays(KindRule, "답은 존댓말", "말투")
@@ -92,9 +93,6 @@ func TestAutoApply_지도_옮기기_예외는_범위만이다(t *testing.T) {
 		if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: pl, MapMove: true}); err == nil {
 			t.Fatalf("map move accepted %+v", pl)
 		}
-	}
-	if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "product:a"}}); err == nil {
-		t.Fatal("protected memory edited without the map move")
 	}
 	if _, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "x", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "product:a"}, MapMove: true}); err != nil {
 		t.Fatal(err)

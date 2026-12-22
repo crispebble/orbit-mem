@@ -1,7 +1,7 @@
 package memory
 
 // 갇힌 기억 옮기기(S3-R5, 명세 2.10): 제품 지도가 생기거나 바뀌면 product:? 기억을 다시 판정해 제품으로 옮긴다.
-// 자동 변경(edit, 범위만)으로 제안 표·원장에 남아 감사 목록에서 되돌린다.
+// 하루 정리 통로(ChannelDaily)의 고침(범위만)으로 기억마다 원장 한 줄(ChangeMapMove)에 남고, 사람·대화 AI가 그 줄로 되돌린다.
 
 import (
 	"errors"
@@ -34,7 +34,7 @@ func (s *Store) MoveUnknownIn(m place.Map, home string) ([]Moved, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
-	live, err := s.List(StateCandidate, StateConfirmed)
+	live, err := s.List(StateCurrent)
 	if err != nil {
 		return nil, err
 	}
@@ -61,24 +61,45 @@ func (s *Store) MoveUnknownIn(m place.Map, home string) ([]Moved, error) {
 		if mem.Topic != "" && s.liveTopicIn(scope, mem.Topic, mem.ID) {
 			continue
 		}
-		res, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "제품 지도로 옮김: " + mem.Title,
-			Body:      fmt.Sprintf("product:?(%s) → %s. 제품 지도(config products)가 이 폴더를 이 제품으로 정한다.", mem.Project, scope),
-			MemoryIDs: []string{mem.ID}, Payload: Payload{Scope: scope}, MapMove: true})
+		// 사람이 되돌린 옮기기는 다시 하지 않는다.
+		if undone, err := s.mapMoveUndone(mem.ID); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", mem.ID, err))
+			continue
+		} else if undone {
+			continue
+		}
+		project := "" // 제품 범위의 기억은 폴더를 들고 다니지 않는다(옛 지도 옮기기와 같다)
+		_, rep, err := s.UpdateWith(UpdateInput{ID: mem.ID, Scope: &scope, Project: &project, Action: "edit", ExpectState: StateCurrent,
+			Reason: fmt.Sprintf("제품 지도로 옮김: product:?(%s) → %s. 제품 지도(config products)가 이 폴더를 이 제품으로 정한다.", mem.Project, scope),
+			Who:    Who{Actor: ActorAutomation, Channel: ChannelDaily}, changeKind: ChangeMapMove})
 		switch {
-		case errors.Is(err, ErrAutoSkip), errors.Is(err, ErrDuplicateProposal):
+		case errors.Is(err, ErrAutoSkip):
 			continue
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s: %w", mem.ID, err))
 			continue
 		}
-		out = append(out, Moved{ID: mem.ID, Title: mem.Title, Folder: mem.Project, From: place.ScopeUnknown, To: scope, LedgerID: res.LedgerID})
+		out = append(out, Moved{ID: mem.ID, Title: mem.Title, Folder: mem.Project, From: place.ScopeUnknown, To: scope, LedgerID: rep.ChangeID})
 	}
 	return out, errors.Join(errs...)
+}
+
+// mapMoveUndone says whether a move of memory id by the product map was reverted before: a map move line
+// (ChangeMapMove) or, before schema 8, the automatic edit proposal the move was kept as.
+func (s *Store) mapMoveUndone(id string) (bool, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE proposal_kind=? AND reverted_by<>'' AND targets LIKE ?`,
+		ChangeMapMove, `%"`+id+`"%`).Scan(&n); err != nil || n > 0 {
+		return n > 0, err
+	}
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM proposals p JOIN ledger l ON l.proposal_id=p.id WHERE p.status=? AND p.kind=?
+		AND p.title LIKE '제품 지도로 옮김:%' AND p.memory_ids LIKE ? AND l.reverted_by<>''`, StatusAuto, ProposalEdit, `%"`+id+`"%`).Scan(&n)
+	return n > 0, err
 }
 
 // liveTopicIn says whether another live memory holds the topic in the scope.
 func (s *Store) liveTopicIn(scope, topic, except string) bool {
 	var n int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND id<>? AND state IN ('candidate','confirmed')`, scope, topic, except).Scan(&n)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND id<>? AND state='current'`, scope, topic, except).Scan(&n)
 	return n > 0
 }

@@ -79,7 +79,7 @@ func here(cwd string, products place.Map) place.Place {
 // (internal/mcpserver/server.go:206-235, handlers.find, scope here): candidates and confirmed memories
 // this place sees, best first. Kinds and tags were empty and are not copied.
 func find(s *memory.Store, pl place.Place, query string, limit int) ([]memory.Memory, error) {
-	all, err := s.List(memory.StateCandidate, memory.StateConfirmed)
+	all, err := listOld(s, oldCandidate, oldConfirmed)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func find(s *memory.Store, pl place.Place, query string, limit int) ([]memory.Me
 			return a.r.Score > b.r.Score
 		}
 		// 후보는 회상에 쓰되 확정보다 뒤에 둔다(A2).
-		if ca, cb := a.m.State == memory.StateConfirmed, b.m.State == memory.StateConfirmed; ca != cb {
+		if ca, cb := a.m.State == oldConfirmed, b.m.State == oldConfirmed; ca != cb {
 			return ca
 		}
 		if a.r.Title != b.r.Title {

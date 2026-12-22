@@ -72,26 +72,25 @@ func TestTools_도구_목록이_정해진_이름과_같다(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	sort.Strings(names)
-	want := "activity_find,memory_find,memory_forget,memory_get,memory_learn_done,memory_learn_material,memory_learn_report,memory_save,memory_update,proposal_decide,proposals"
+	want := "activity_find,memory_find,memory_get,memory_learn_done,memory_learn_material,memory_learn_report,memory_revert,memory_save,memory_update"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v", names)
 	}
 }
 
-// 사람이 쓰는 연결이다: AI가 사용자 말 규칙의 본문을 바꾸면 먼저 사용자에게 묻는다(confirm_edit_test.go).
 func TestSave_찾기_읽기_고치기(t *testing.T) {
 	cs, _ := connectWith(t, Options{Project: "project:github.com/me/app", ProjectLabel: "github.com/me/app", Version: "test", Actor: memory.ActorUser})
 	var saved MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "커밋은 경로를 명시한다", "topic": "커밋 스테이징", "body": "git add -A 금지",
 		"scope": "project", "source": map[string]any{"kind": "quote", "excerpt": "커밋은 경로 명시해"}}, &saved)
-	if saved.Memory.State != "confirmed" || saved.Memory.Scope != "project:github.com/me/app" {
+	if saved.Memory.State != "current" || saved.Memory.Scope != "project:github.com/me/app" {
 		t.Fatalf("saved = %+v", saved.Memory)
 	}
 	var cand MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "lesson", "title": "시험은 단독으로 돌린다",
 		"source": map[string]any{"kind": "session", "ref": "claude:abc"}}, &cand)
 	// 적용 대상을 비우면 이 폴더의 제품이고, 제품 지도가 없으면 product:?(이 폴더에서만)다(설계 · orbit-mem 2판 D3).
-	if cand.Memory.State != "candidate" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" {
+	if cand.Memory.State != "current" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" { // 새 저장은 늘 확정
 		t.Fatalf("cand = %+v", cand.Memory)
 	}
 
@@ -108,18 +107,17 @@ func TestSave_찾기_읽기_고치기(t *testing.T) {
 	}
 
 	var upd MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": saved.Memory.ID, "expectedVersion": 1, "body": "git add -A·git commit -a 금지", "reason": "보강",
-		"userQuote": "git commit -a도 금지라고 더해"}, &upd)
+	call(t, cs, "memory_update", map[string]any{"id": saved.Memory.ID, "expectedVersion": 1, "body": "git add -A·git commit -a 금지", "reason": "보강"}, &upd)
 	if upd.Memory.Version != 2 {
 		t.Fatalf("upd = %+v", upd.Memory)
 	}
-	res := call(t, cs, "memory_update", map[string]any{"id": saved.Memory.ID, "expectedVersion": 1, "body": "x", "userQuote": "x로 바꿔"}, nil)
+	res := call(t, cs, "memory_update", map[string]any{"id": saved.Memory.ID, "expectedVersion": 1, "body": "x"}, nil)
 	if !res.IsError || !strings.Contains(text(res), "먼저 고쳤습니다") {
 		t.Fatalf("conflict not reported: %s", text(res))
 	}
 	var stale MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": cand.Memory.ID, "action": "stale", "reason": "더 이상 맞지 않음"}, &stale)
-	if stale.Memory.State != "stale" {
+	call(t, cs, "memory_update", map[string]any{"id": cand.Memory.ID, "action": "remove", "reason": "더 이상 맞지 않음"}, &stale)
+	if stale.Memory.State != "removed" { // 옛 동작 이름 stale은 치움이다
 		t.Fatalf("stale = %+v", stale.Memory)
 	}
 }
@@ -129,76 +127,6 @@ func TestSave_잘못된_입력은_도구_오류로_알린다(t *testing.T) {
 	res := call(t, cs, "memory_save", map[string]any{"kind": "todo", "title": "x", "source": map[string]any{"kind": "quote"}}, nil)
 	if !res.IsError {
 		t.Fatal("bad kind accepted")
-	}
-}
-
-func TestProposals_보기와_결정(t *testing.T) {
-	cs, s := connect(t)
-	m, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "후보", Scope: "global", Source: memory.Source{Kind: "session"}})
-	p, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: "후보 확정", MemoryIDs: []string{m.ID}})
-	// 기본은 감사 목록이다(설계 · orbit-mem 2판 18.6). 남은 옛 대기 제안은 status=pending으로 본다.
-	var audit ProposalsOut
-	call(t, cs, "proposals", map[string]any{}, &audit)
-	if audit.Audit == nil || len(audit.Items) != 0 {
-		t.Fatalf("default = %+v", audit)
-	}
-	var list ProposalsOut
-	call(t, cs, "proposals", map[string]any{"status": "pending"}, &list)
-	if len(list.Items) != 1 || list.Items[0].ID != p.ID || len(list.Items[0].Memories) != 1 {
-		t.Fatalf("list = %+v", list)
-	}
-	var dec DecideOut
-	call(t, cs, "proposal_decide", map[string]any{"id": p.ID, "decision": "approve", "title": "고친 후보"}, &dec)
-	if dec.Proposal.Status != "approved" {
-		t.Fatalf("dec = %+v", dec)
-	}
-	got, _ := s.Get(m.ID)
-	if got.State != "confirmed" || got.Title != "고친 후보" {
-		t.Fatalf("memory = %+v", got)
-	}
-}
-
-func TestProposalDecide_ids로_여럿을_결정하고_실패한_것은_이유와_돌려준다(t *testing.T) {
-	cs, s := connect(t)
-	var ids []string
-	for _, title := range []string{"가", "나", "다"} {
-		m, _ := s.Save(memory.SaveInput{Kind: "fact", Title: title, Scope: "global", Source: memory.Source{Kind: "session"}})
-		p, _ := s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: title + " 확정", MemoryIDs: []string{m.ID}})
-		ids = append(ids, p.ID)
-	}
-	s.Decide(memory.DecideInput{ID: ids[1], Decision: "reject"})
-
-	var dec DecideOut
-	res := call(t, cs, "proposal_decide", map[string]any{"ids": append(ids, "p-없음"), "decision": "approve", "note": "묶음"}, &dec)
-	if res.IsError {
-		t.Fatalf("batch must not be a tool error: %s", text(res))
-	}
-	if len(dec.Decided) != 2 || len(dec.Failed) != 2 || dec.Proposal.ID != "" {
-		t.Fatalf("dec = %+v", dec)
-	}
-	if !strings.Contains(text(res), "2건 결정") || !strings.Contains(text(res), "2건 실패") {
-		t.Fatalf("text = %s", text(res))
-	}
-	pending, _ := s.Proposals(memory.StatusPending)
-	if len(pending) != 0 {
-		t.Fatalf("pending = %+v", pending)
-	}
-
-	res = call(t, cs, "proposal_decide", map[string]any{"ids": []string{ids[0]}, "decision": "approve", "title": "고침"}, nil)
-	if !res.IsError || !strings.Contains(text(res), "하나씩") {
-		t.Fatalf("editing in a batch must fail: %s", text(res))
-	}
-	res = call(t, cs, "proposal_decide", map[string]any{"decision": "approve"}, nil)
-	if !res.IsError {
-		t.Fatalf("no id must fail: %s", text(res))
-	}
-	res = call(t, cs, "proposal_decide", map[string]any{"ids": []string{" ", ""}, "decision": "approve"}, nil)
-	if !res.IsError {
-		t.Fatalf("blank ids must fail: %s", text(res))
-	}
-	res = call(t, cs, "proposal_decide", map[string]any{"ids": []string{ids[2]}, "decision": "maybe"}, nil)
-	if !res.IsError || !strings.Contains(text(res), "approve 또는 reject") {
-		t.Fatalf("a bad decision must fail as a whole: %s", text(res))
 	}
 }
 
@@ -236,7 +164,7 @@ func TestTools_호출을_사건으로_남긴다(t *testing.T) {
 		t.Errorf("hit find = %+v", finds[1])
 	}
 	saves := ev["tool.memory_save"]
-	if len(saves) != 1 || saves[0]["sourceKind"] != "quote" || saves[0]["state"] != "confirmed" {
+	if len(saves) != 1 || saves[0]["sourceKind"] != "quote" || saves[0]["state"] != "current" {
 		t.Errorf("saves = %+v", saves)
 	}
 	if gets := ev["tool.memory_get"]; len(gets) != 1 || gets[0]["ok"] != false {
@@ -296,13 +224,11 @@ func checkHints(t *testing.T, cs *mcp.ClientSession, want map[string]hints) {
 func TestToolAnnotations(t *testing.T) {
 	cs, _ := connect(t)
 	checkHints(t, cs, map[string]hints{
-		"memory_find":     {read: true},
-		"memory_get":      {read: true},
-		"proposals":       {read: true},
-		"memory_save":     {},
-		"memory_update":   {},
-		"memory_forget":   {destructive: true},
-		"proposal_decide": {destructive: true, idempotent: true},
+		"memory_find":   {read: true},
+		"memory_get":    {read: true},
+		"memory_save":   {},
+		"memory_update": {},
+		"memory_revert": {},
 	})
 }
 
@@ -378,11 +304,8 @@ func TestSave_거부_목록과_상대_시간과_보존_등급(t *testing.T) {
 	// 재검토함: 내용은 그대로 두고 재검토일만 민다.
 	before, _ := s.Get(out.Memory.ID)
 	var upd MemoryOut
-	// 재검토함은 사용자 확인이다(L-1): 사용자 말 없이 AI가 보내면 거절한다.
-	if res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed"}, nil); !res.IsError {
-		t.Fatalf("사용자 말 없는 reviewed가 통과했습니다: %s", text(res))
-	}
-	res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed", "userQuote": "아직 맞다"}, &upd)
+	// 재검토함은 아무나 한다(명세 · orbit-mem 2판 6절): AI가 사용자 말 없이 보내도 된다.
+	res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed"}, &upd)
 	if res.IsError || upd.Memory.Version != before.Version+1 || upd.Memory.Title != before.Title {
 		t.Fatalf("reviewed = %s %+v", text(res), upd)
 	}

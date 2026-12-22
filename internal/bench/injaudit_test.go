@@ -43,7 +43,7 @@ func TestAuditInjections_주입_시각에_낡은_기억을_센다(t *testing.T) 
 	tick(time.Hour)
 	inject(memory.EventInjectSessionStart, "s1", a.ID, b.ID, gone.ID) // 모두 살아 있을 때
 	staleAt := tick(time.Hour)
-	if _, err := s.SetState(a.ID, memory.StateStale, "낡음"); err != nil {
+	if _, err := s.SetState(a.ID, memory.StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Forget(memory.ForgetInput{IDs: []string{gone.ID}, Reason: "시험"}); err != nil {

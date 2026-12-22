@@ -24,14 +24,11 @@ type UpkeepFunc func(s *memory.Store, cfg config.Config)
 
 func (f UpkeepFunc) AfterSessionStart(s *memory.Store, cfg config.Config) { f(s, cfg) }
 
-// UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail), the one
-// way the host contract takes the person's words from it (계획 · 묻지 않고 알아서 하는 기억 관리 D2). Record
-// reads the part of the record at trail it has not read for host and session, and records in s what the
-// person said there (memory.Store.RecordUtterance, under host and session), with how far it read, in one
-// transaction. It must skip with no error a trail it cannot read, and write nothing then; it must not record
-// what the person did not say (tool results, hook contexts, task and system notices, other sessions' or
-// agents' messages). It runs in a recall's record stage, after the request's own words are recorded, and
-// shares the operation's time limit; its error is dropped.
+// UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail)
+// (계획 · 묻지 않고 알아서 하는 기억 관리 D2). Record reads the part of the record at trail it has not read for
+// host and session and keeps in s how far it read, with the record's path and the session it carries on from
+// (memory.Store.AdvanceTranscript). It must skip with no error a trail it cannot read, and write nothing then.
+// It runs in a recall's record stage and shares the operation's time limit; its error is dropped.
 type UtteranceSource interface {
 	Record(s *memory.Store, host, session, trail string) error
 }
@@ -213,11 +210,14 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 		return done(usageError(DetailUnknownOp, op))
 	}
 	if req.Contract == 0 {
-		req.Contract = Contract
+		req.Contract = ContractV1
 	}
-	if req.Contract != Contract {
+	if !slices.Contains(Contracts, req.Contract) {
 		return done(&Error{Code: CodeContract, Message: fmt.Sprintf("contract %d is not %d", req.Contract, Contract),
 			Detail: &Detail{Reason: DetailContract, Args: []string{strconv.Itoa(req.Contract), strconv.Itoa(Contract)}}})
+	}
+	if op == OpTrail && req.Contract >= Contract { // 계약 2에는 trail op가 없다(기록 경로는 recall의 trail 칸이 남긴다)
+		return done(usageError(DetailUnknownOp, op))
 	}
 	if err := check(op, &req); err != nil {
 		return done(err)

@@ -32,7 +32,7 @@ func TestDecideMany_여럿을_결정하고_실패는_이유와_함께_돌려준�
 		t.Fatalf("reasons = %v", reasons)
 	}
 	for _, id := range []string{a.ID, c.ID} {
-		if m, _ := s.Get(id); m.State != StateConfirmed {
+		if m, _ := s.Get(id); m.State != StateCurrent {
 			t.Fatalf("%s state = %s", id, m.State)
 		}
 	}

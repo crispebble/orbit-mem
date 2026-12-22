@@ -143,7 +143,7 @@ func (s *Store) slotTaken(run *planRun, scope, topic, id string) (string, error)
 	if other, ok := run.slots[key]; ok && other != id && !run.leaving[other] {
 		return other, nil
 	}
-	rows, err := s.db.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND id<>? AND state IN ('candidate','confirmed') ORDER BY created_at, id`, scope, topic, id)
+	rows, err := s.db.Query(`SELECT id FROM memories WHERE scope=? AND topic=? AND id<>? AND state='current' ORDER BY created_at, id`, scope, topic, id)
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +183,7 @@ func (s *Store) planPlace(it PlanItem, m place.Map, run *planRun, dry bool) (Pla
 		return r, err
 	}
 	r.From = place.AppliesTo(mem.Scope)
-	if mem.State != StateCandidate && mem.State != StateConfirmed {
+	if mem.State != StateCurrent {
 		r.Skip = "not live: " + mem.State
 		return r, nil
 	}
@@ -302,14 +302,14 @@ func (s *Store) supersedeVerdict(it PlanItem, run *planRun) (string, Memory, Mem
 		if by == nw.ID {
 			return "already there", old, nw, nil
 		}
-		return "not live: " + StateStale, old, nw, nil
+		return "not live: " + StateSuperseded, old, nw, nil
 	}
 	switch {
-	case old.State == StateStale && old.SupersededBy == nw.ID:
+	case old.State == StateSuperseded && old.SupersededBy == nw.ID:
 		return "already there", old, nw, nil
-	case old.State != StateCandidate && old.State != StateConfirmed:
+	case old.State != StateCurrent:
 		return "not live: " + old.State, old, nw, nil
-	case nw.State != StateCandidate && nw.State != StateConfirmed:
+	case nw.State != StateCurrent:
 		return "replacement not live: " + nw.State, old, nw, nil
 	case old.Pinned:
 		return "pinned: a person replaces a core memory", old, nw, nil

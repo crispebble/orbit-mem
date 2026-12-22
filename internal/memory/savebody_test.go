@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestSave_같은_제목_다른_칸은_FieldsKept로_알린다(t *testing.T) 
 	same := base
 	same.Tags, same.Topic, same.Source.Ref = []string{" 배포 "}, " 배포  창", "s-2"
 	_, rep, err := s.SaveWith(same)
-	if err != nil || len(rep.FieldsKept) != 0 || rep.BodyKept {
+	if err != nil || len(rep.FieldsKept) != 0 || rep.BodyChanged {
 		t.Fatalf("같은 값인데 알렸습니다: %v %+v", err, rep)
 	}
 	none := SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "s-3"}}
@@ -27,7 +28,8 @@ func TestSave_같은_제목_다른_칸은_FieldsKept로_알린다(t *testing.T) 
 	}
 
 	diff := base
-	diff.Tags, diff.Topic, diff.Tools, diff.Retention, diff.ReviewAfterDays, diff.Source.Ref = []string{"다른"}, "다른 주제", []string{"Edit"}, RetentionVolatile, 60, "s-4"
+	// 휘발로 바꾼 저장은 같은 제목이어도 다른 기억이라(휘발은 얹힌다) 보존 등급 칸은 normal로 본다.
+	diff.Tags, diff.Topic, diff.Tools, diff.Retention, diff.ReviewAfterDays, diff.Source.Ref = []string{"다른"}, "다른 주제", []string{"Edit"}, "normal", 60, "s-4"
 	_, rep, err = s.SaveWith(diff)
 	if err != nil {
 		t.Fatal(err)
@@ -38,52 +40,58 @@ func TestSave_같은_제목_다른_칸은_FieldsKept로_알린다(t *testing.T) 
 	}
 }
 
-// 같은 제목으로 다시 저장할 때 새 본문은 반영되지 않는다. 그 사실을 SaveReport가 알려야 한다(S-1).
-func TestSave_같은_제목_다른_본문이면_BodyKept를_알린다(t *testing.T) {
+// AC-3: 같은 제목으로 다시 저장할 때 정규화한 본문이 다르면 같은 기억의 새 판이 되고, 같으면(앞뒤·줄 바꿈 공백 차이) 판을 올리지
+// 않고 성공으로 답한다. 본문을 주지 않으면 비교할 것이 없어 판이 오르지 않는다. 출처는 어느 쪽이든 더해진다.
+func TestSave_같은_제목_다른_본문이면_새_판이고_같은_본문이면_판을_올리지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	first, _, err := s.SaveWith(SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Body: "화요일 오전", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceSession, Ref: "s-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// 본문이 다르면 알린다. 출처는 지금처럼 더해진다.
 	m, rep, err := s.SaveWith(SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Body: "화요일 오후로 바뀜", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceSession, Ref: "s-2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != first.ID {
-		t.Fatalf("같은 제목은 같은 기억이어야 합니다: %s != %s", m.ID, first.ID)
+	if m.ID != first.ID || !rep.BodyChanged || m.Body != "화요일 오후로 바뀜" || m.Version != first.Version+1 || len(m.Sources) != 2 {
+		t.Fatalf("다른 본문이 새 판이 아니다: %+v %+v", m, rep)
 	}
-	if !rep.BodyKept {
-		t.Errorf("본문이 다른데 BodyKept가 false입니다")
+	for i, body := range []string{" 화요일  오후로\n바뀜 \n", ""} {
+		again, rep, err := s.SaveWith(SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Body: body, Scope: ScopeGlobal,
+			Source: Source{Kind: SourceSession, Ref: fmt.Sprintf("s-%d", i+3)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.Version != m.Version || rep.BodyChanged || again.Body != m.Body || len(again.Sources) != 3+i {
+			t.Fatalf("본문 %q: 판이 올랐거나 출처가 없다: %+v %+v", body, again, rep)
+		}
+		hist, err := s.History(m.ID)
+		if err != nil || len(hist) != m.Version {
+			t.Fatalf("판 이력 %d개, 판 %d: %v", len(hist), m.Version, err)
+		}
 	}
-	if m.Body != "화요일 오전" {
-		t.Errorf("본문이 바뀌었습니다: %q", m.Body)
-	}
-	if len(m.Sources) != 2 {
-		t.Errorf("출처가 더해지지 않았습니다: %d개", len(m.Sources))
-	}
+}
 
-	// 본문이 같으면 알리지 않는다(앞뒤 공백 차이는 같은 본문이다).
-	_, rep, err = s.SaveWith(SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Body: " 화요일 오전\n", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "s-3"}})
+// AC-3(memory_update): 정규화한 본문이 같고 다른 칸도 그대로인 고침은 판을 올리지 않고 성공한다. 다른 본문이면 새 판이다.
+func TestUpdate_같은_본문의_고침은_판을_올리지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m, err := s.Save(SaveInput{Kind: KindFact, Title: "빌드는 make", Body: "make all 로 빌드한다", Scope: ScopeGlobal,
+		Source: Source{Kind: SourceSession, Ref: "s-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.BodyKept {
-		t.Errorf("본문이 같은데 BodyKept가 true입니다")
+	same := "make all 로\n빌드한다 "
+	for _, action := range []string{"", "edit"} { // memory_update는 action edit을 넘긴다
+		got, err := s.Update(UpdateInput{ID: m.ID, Body: &same, Action: action, Who: Who{Actor: ActorAI}})
+		if err != nil || got.Version != m.Version || got.Body != m.Body {
+			t.Fatalf("같은 본문 고침(action %q) %+v %v", action, got, err)
+		}
 	}
-
-	// 새 저장에 본문이 없으면 비교할 것이 없어 알리지 않는다.
-	_, rep, err = s.SaveWith(SaveInput{Kind: KindFact, Title: "배포 창은 화요일", Scope: ScopeGlobal,
-		Source: Source{Kind: SourceSession, Ref: "s-4"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rep.BodyKept {
-		t.Errorf("새 본문이 없는데 BodyKept가 true입니다")
+	diff := "go build 로 빌드한다"
+	got, err := s.Update(UpdateInput{ID: m.ID, Body: &diff, Who: Who{Actor: ActorAI}})
+	if err != nil || got.Version != m.Version+1 || got.Body != diff {
+		t.Fatalf("다른 본문 고침 %+v %v", got, err)
 	}
 }
 

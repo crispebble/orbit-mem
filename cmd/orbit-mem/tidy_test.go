@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -21,7 +20,7 @@ func fakeTidy(t *testing.T) *[][]string {
 	calls := &[][]string{}
 	old := startBackground
 	startBackground = func(args ...string) error {
-		if len(args) > 0 && args[0] == "tidy" {
+		if len(args) > 1 && args[0] == "tidy" && args[1] == "auto" {
 			mu.Lock()
 			defer mu.Unlock()
 			*calls = append(*calls, args)
@@ -118,36 +117,12 @@ func TestHook_autoTidy를_끄면_정리를_띄우지도_돌리지도_않는다(t
 	}
 }
 
-// 끝난 기준 4: inject가 full이 아니면 후보 기한 낡음이 돌지 않는다.
-func TestTidy_inject가_full이_아니면_후보_기한_낡음을_넣지_않는다(t *testing.T) {
-	for inj, want := range map[string]bool{config.InjectFull: true, config.InjectRules: false, config.InjectOff: false} {
-		cfg := config.Default()
-		cfg.Inject = inj
-		if got := tidyOptions(cfg).ExpireCandidates; got != want {
-			t.Fatalf("inject %s: ExpireCandidates = %v", inj, got)
-		}
-	}
-	// 새 키 recall도 같은 뜻이다(T-27): auto만 돈다.
-	for recall, want := range map[string]bool{config.RecallAuto: true, config.RecallOnDemand: false, config.RecallOff: false} {
-		cfg := config.Default()
-		cfg.Recall = recall
-		if got := tidyOptions(cfg).ExpireCandidates; got != want {
-			t.Fatalf("recall %s: ExpireCandidates = %v", recall, got)
-		}
-	}
-	cfg := config.Default()
-	cfg.CandidateExpiryDays, cfg.LedgerWindowDays = 10, 3
-	if o := tidyOptions(cfg); o.CandidateExpiryDays != 10 || o.LedgerWindowDays != 3 {
-		t.Fatalf("options = %+v", o)
-	}
-}
-
 // 사람이 부르는 orbit-mem tidy는 날과 관계없이 지금 정리하고, 그날 표시도 남긴다.
 func TestTidy_사람이_부르면_지금_정리하고_결과를_낸다(t *testing.T) {
 	home(t)
 	s := seed(t)
 	out, errOut, code := run(t, "", "tidy", "--json")
-	if code != 0 || !strings.Contains(out, `"expired"`) {
+	if code != 0 || !strings.Contains(out, `"reviewed"`) {
 		t.Fatalf("code %d out %q err %q", code, out, errOut)
 	}
 	if s.Meta(memory.MetaTidyDay) != memory.Day(time.Now()) {

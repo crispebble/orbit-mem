@@ -151,8 +151,8 @@ func TestTrail_기록만_읽고_회상과_활동은_남기지_않는다(t *testi
 		t.Fatalf("out %s", b)
 	}
 	e.svc.Wait()
-	if m, _, _ := s.MatchQuote("host-x", "s-1", "작업 중에 보낸 말은 꼭 남겨 줘"); m != memory.QuoteMatched {
-		t.Fatalf("not recorded: %s", m)
+	if cur, found, err := s.TranscriptCursor("host-x", "s-1"); err != nil || !found || cur.Path != trail {
+		t.Fatalf("cursor %+v %v %v", cur, found, err)
 	}
 	if evs := events(t, s); len(evs) != 0 {
 		t.Fatalf("events %v", kinds(evs))
@@ -160,13 +160,13 @@ func TestTrail_기록만_읽고_회상과_활동은_남기지_않는다(t *testi
 	if acts := activities(t, s); len(acts) != 0 {
 		t.Fatalf("activities %v", acts)
 	}
-	// 같은 기록을 다시 읽어도(요청 훅이 이미 읽은 뒤의 Stop 등) 발언은 한 번만 남는다.
-	n := utteranceCount(t, s)
+	// 같은 기록을 다시 읽어도(요청 훅이 이미 읽은 뒤의 Stop 등) 읽은 위치는 그대로다.
+	before, _, _ := s.TranscriptCursor("host-x", "s-1")
 	if _, err := a.do(host.OpTrail, map[string]any{"trail": trail}); err != nil {
 		t.Fatal(err)
 	}
-	if utteranceCount(t, s) != n {
-		t.Fatal("recorded twice")
+	if after, _, _ := s.TranscriptCursor("host-x", "s-1"); after.Offset != before.Offset || after.Path != before.Path {
+		t.Fatalf("cursor moved %+v → %+v", before, after)
 	}
 }
 
@@ -189,7 +189,7 @@ func TestTrail_경로나_세션이_없으면_건너뛴다(t *testing.T) {
 			t.Fatalf("%v: %v %v", c, out, err)
 		}
 	}
-	if n := utteranceCount(t, s); n != 0 {
-		t.Fatalf("utterances %d", n)
+	if _, found, err := s.TranscriptCursor("host-x", "s-1"); err != nil || found {
+		t.Fatalf("cursor written %v %v", found, err)
 	}
 }

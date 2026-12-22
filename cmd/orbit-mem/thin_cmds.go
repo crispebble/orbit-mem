@@ -26,7 +26,7 @@ func tools() (mcpserver.Tools, *memory.Store, error) {
 		return mcpserver.Tools{}, nil, err
 	}
 	p := sessionProject()
-	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveSimilarMin: saveSimilarMinOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf}), s, nil
+	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf}), s, nil
 }
 
 func (a *app) printSummaries(items []mcpserver.FindItem) {
@@ -59,7 +59,7 @@ func cmdSearch(a *app, args []string) error {
 		in.Scope = "all"
 	}
 	if *stale {
-		in.States = []string{memory.StateCandidate, memory.StateConfirmed, memory.StateStale}
+		in.States = memory.States
 	}
 	return a.find(in, *asJSON)
 }
@@ -139,7 +139,7 @@ func cmdShow(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.memory.link", l))
 	}
 	for _, v := range out.History[m.ID] {
-		fmt.Fprintf(a.stdout, "v%d %s %s %s\n", v.Version, time.UnixMilli(v.At).Format("2006-01-02 15:04"), v.Action, v.Reason)
+		fmt.Fprintf(a.stdout, "v%d %s %s %s %s\n", v.Version.Version, time.UnixMilli(v.At).Format("2006-01-02 15:04"), v.Action, v.Reason, v.ChangeID)
 	}
 	return nil
 }
@@ -207,29 +207,6 @@ func cmdEdit(a *app, args []string) error {
 	}
 	defer s.Close()
 	out, err := t.Update(in)
-	if err != nil {
-		return err
-	}
-	return a.printUpdated(out, *asJSON)
-}
-
-func cmdStale(a *app, args []string) error {
-	fs := a.flags("stale")
-	note := fs.String("note", "", i18n.T("flag.edit.note"))
-	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return errUsage
-	}
-	t, s, err := tools()
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	out, err := t.Update(mcpserver.UpdateIn{ID: pos[0], Action: "stale", Reason: *note})
 	if err != nil {
 		return err
 	}
@@ -356,6 +333,17 @@ type importReport struct {
 	Skipped  []importSkip `json:"skipped"`
 	Linked   int          `json:"linked"`
 	Snapshot string       `json:"snapshot,omitempty"`
+	// PinDropped are the memories that left the always-on core because the one that replaced them in their topic
+	// could not take the place.
+	PinDropped []memory.PinDrop `json:"pinDropped,omitempty"`
+}
+
+// importPinDropLine says, for a person, which memory lost its core place in an import and why.
+func importPinDropLine(d memory.PinDrop) string {
+	if d.Reason == memory.PinReasonCoreFull {
+		return i18n.T("cli.import.pin_dropped_full", d.Memory, d.Heir)
+	}
+	return i18n.T("cli.import.pin_dropped", d.Memory, d.Heir)
 }
 
 // cmdImport adds the memories of an exported jsonl: a new id is added as it was (history
@@ -402,14 +390,15 @@ func cmdImport(a *app, args []string) error {
 			rep.Skipped = append(rep.Skipped, importSkip{Line: line, Reason: memory.ImportInvalid})
 			continue
 		}
-		res, err := s.Import(m, reason, *dry)
+		res, err := s.ImportWith(m, reason, *dry)
 		if err != nil {
 			return err
 		}
-		if res != memory.ImportDone {
-			rep.Skipped = append(rep.Skipped, importSkip{ID: m.ID, Line: line, Reason: res})
+		if res.Status != memory.ImportDone {
+			rep.Skipped = append(rep.Skipped, importSkip{ID: m.ID, Line: line, Reason: res.Status})
 			continue
 		}
+		rep.PinDropped = append(rep.PinDropped, res.PinDropped...)
 		rep.Imported = append(rep.Imported, m.ID)
 		added = append(added, m)
 	}
@@ -435,6 +424,9 @@ func cmdImport(a *app, args []string) error {
 	fmt.Fprintln(a.stdout, i18n.T("cli.import.done", len(rep.Imported), len(rep.Skipped), rep.Linked))
 	for _, sk := range rep.Skipped {
 		fmt.Fprintln(a.stdout, i18n.T("cli.import.skipped", sk.Line, sk.ID, sk.Reason))
+	}
+	for _, d := range rep.PinDropped {
+		fmt.Fprintln(a.stdout, importPinDropLine(d))
 	}
 	if *dry {
 		fmt.Fprintln(a.stdout, i18n.T("cli.import.dry_run"))
@@ -484,10 +476,17 @@ type forgetResult struct {
 	Touched   []string `json:"touched,omitempty"`
 }
 
+// agentShell says whether this shell belongs to an AI agent: Claude Code's shell tool sets CLAUDECODE=1, other agent
+// shells AI_AGENT, and Codex's CODEX_THREAD_ID (명세 22절·계획 P-13). A person's own terminal has none of them.
+func agentShell() bool {
+	return os.Getenv("CLAUDECODE") == "1" || strings.TrimSpace(os.Getenv("AI_AGENT")) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != ""
+}
+
 // cmdForget deletes memories for good. A person runs it: it first shows each memory's id and title, and
 // without --yes it changes nothing (on a terminal it asks). It calls Store.Forget itself instead of the MCP
-// tool, as core --pin does: the writer is the actor flag/ORBIT_ACTOR (default user), so an AI that runs
-// it from a shell (ORBIT_ACTOR=ai) needs --quote, and an automation is refused (명세 5.2).
+// tool, as core --pin does: the writer is ORBIT_ACTOR (default user). Only the person forgets here: an AI or an
+// automation that runs it from a shell (ORBIT_ACTOR=ai·automation) is refused before anything is read, with or
+// without --quote (명세 · orbit-mem 2판 20절 F-1: AI는 치움만, 영구 삭제는 사람만).
 func cmdForget(a *app, args []string) error {
 	fs := a.flags("forget")
 	reason := fs.String("reason", "", i18n.T("flag.forget.reason"))
@@ -500,6 +499,12 @@ func cmdForget(a *app, args []string) error {
 	}
 	if len(ids) == 0 {
 		return errUsage
+	}
+	if actorOf("", memory.ActorUser) != memory.ActorUser {
+		return i18n.Errorf("cli.forget.not_person")
+	}
+	if agentShell() {
+		return i18n.Errorf("cli.forget.agent_shell")
 	}
 	s, err := openStore()
 	if err != nil {

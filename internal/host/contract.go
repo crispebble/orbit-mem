@@ -17,8 +17,17 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// Contract is the contract version this package speaks.
-const Contract = 1
+// Contract is the newest contract version this package speaks (2). A request that names no version is read as
+// contract 1 (Request.Contract); version 1 is still accepted for one release (명세 · orbit-mem 2판 14절).
+const Contract = 2
+
+// ContractV1 is the older version still accepted: the confirmation fields of memory_save and memory_update are
+// ignored with a warning, the trail op records the conversation record's path only, and an old restore (without a
+// version) does nothing and warns.
+const ContractV1 = 1
+
+// Contracts are the contract versions a request may name.
+var Contracts = []int{ContractV1, Contract}
 
 // Operations (설계 10.1).
 const (
@@ -30,9 +39,9 @@ const (
 	OpDelivered   = "delivered"
 	OpReset       = "reset"
 	OpSessionEnd  = "session-end"
-	// OpTrail reads the conversation record (Request.Trail) of a session into the user's utterances and gives
-	// OK: no recall, no injection, no activity (계획 · 묻지 않고 알아서 하는 기억 관리 D3). A host calls it when
-	// a turn ends.
+	// OpTrail keeps the path of a session's conversation record (Request.Trail) and gives OK: no recall, no
+	// injection, no activity. Contract 1 only: contract 2 has no trail op (the recall op's trail field keeps the
+	// path), and orbit-mem's own Stop hook no longer calls it.
 	OpTrail = "trail"
 	// OpGate says whether the agent a host is about to start (Request.AgentKind, its task in Request.Task)
 	// may start without the host asking: only orbit-mem's cleanup agent with a live learning ticket (gate.go).
@@ -84,7 +93,7 @@ const (
 // In gate, AgentKind is the agent the host is about to start, as the host names it, and Task its task: the
 // learning ticket is looked for in it and kept nowhere.
 type Request struct {
-	Contract  int             `json:"contract,omitempty"` // 없으면 1
+	Contract  int             `json:"contract,omitempty"` // 없으면 1(옛 판). 1과 2를 받는다
 	Host      string          `json:"host,omitempty"`     // 기록에만 쓴다
 	Session   string          `json:"session,omitempty"`
 	Agent     string          `json:"agent,omitempty"` // 서브에이전트 id
@@ -176,10 +185,12 @@ type DBSchema struct {
 
 // VersionOut is the result of version.
 type VersionOut struct {
-	Binary   string   `json:"binary"`
-	Contract int      `json:"contract"`
-	Schema   int      `json:"schema"`
-	DB       DBSchema `json:"db"`
+	Binary   string `json:"binary"`
+	Contract int    `json:"contract"`
+	// Contracts are the contract versions this binary accepts (Contracts); Contract is the one the call spoke.
+	Contracts []int    `json:"contracts"`
+	Schema    int      `json:"schema"`
+	DB        DBSchema `json:"db"`
 }
 
 // CallOut is the result of call: the tool's own result, as the MCP tool gives it.

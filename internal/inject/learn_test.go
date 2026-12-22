@@ -131,7 +131,7 @@ func TestSessionBundle_지난_정리_결과_줄은_끝난_뒤_처음_시작하�
 	before := SessionBundleWith(s, cfg, here, "claude", "S0", nil).Text
 	finishedRun(t, s, `{"correction":2,"judgment":3,"merge":1,"stale":4,"rejected":9}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	want := "지난 정리: 교정 2 · 따름 0 · 어김 0 · 합침 1 · 낡음 4 — 되돌리려면 감사 목록"
+	want := "지난 정리: 치움 4 · 합침 1 · 교정 2"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
 	}
@@ -151,7 +151,7 @@ func TestSessionBundle_바뀐_것이_0이면_결과_줄이_없고_보인_것으�
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
 	cfg := config.Default()
 	before := SessionBundleWith(s, cfg, here, "claude", "S0", nil).Text
-	finishedRun(t, s, `{"topic":3,"link":1,"rejected":2}`) // 교정·판정·합침·낡음이 없다
+	finishedRun(t, s, `{"judgment":3,"rejected":2,"changed":0}`) // 적용된 항목이 없다(0.22의 판정은 세지 않는다)
 	if got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; got != strings.TrimSpace(before) {
 		t.Fatalf("0건이면 이전과 같은 글이다:\n%s", got)
 	}
@@ -166,7 +166,7 @@ func TestSessionBundle_결과_줄은_회상이_꺼져도_나오고_정리를_꺼
 	finishedRun(t, s, `{"stale":1}`)
 	cfg := config.Default()
 	cfg.Recall, cfg.Inject, cfg.AutoLearn = config.RecallOff, config.InjectOff, false
-	if got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; !strings.Contains(got, "낡음") && !strings.Contains(got, "stale 1") {
+	if got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; !strings.Contains(got, i18n.T("learn.count.remove", 1)) {
 		t.Fatalf("회상이 꺼져도 결과 줄은 나온다:\n%s", got)
 	}
 }
@@ -241,7 +241,7 @@ func TestSessionBundle_끝내지_않은_정리가_바꾼_것은_끝내지_않았
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"merge":2,"stale":3,"rejected":1}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	want := "지난 정리(끝내지 않고 멈춤): 교정 0 · 따름 0 · 어김 0 · 합침 2 · 낡음 3 — 되돌리려면 감사 목록(proposals status=audit)"
+	want := "지난 정리(끝내지 않고 멈춤): 치움 3 · 합침 2"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
 	}
@@ -256,10 +256,28 @@ func TestSessionBundle_적용된_것_없이_끝내지_않은_정리는_멈췄다
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"rejected":4}`)
 	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
-	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "감사 목록(proposals status=audit)") {
+	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "「바뀐 것」 줄의 변경 id로 되돌린다") || strings.Contains(got, "감사 목록") {
 		t.Fatalf("멈췄다는 줄이 없다:\n%s", got)
 	}
 	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "멈췄다") {
 		t.Fatalf("한 번만 난다:\n%s", other)
+	}
+}
+
+// 2판 보고가 하는 일(더함·대체·고침·치움·핵심 올림·내림 따위)만 있어도 결과 줄이 나고, 0인 항목은 말하지 않는다.
+func TestSessionBundle_지난_정리_결과_줄은_2판_보고의_항목_수를_말한다(t *testing.T) {
+	for lang, want := range map[i18n.Lang]string{
+		i18n.KO: "지난 정리: 더함 2 · 대체 1 · 고침 3 · 핵심 올림 1 · 핵심 내림 1 · 주제 1 · 연결 2",
+		i18n.EN: "Last cleanup: added 2 · replaced 1 · edited 3 · pinned 1 · unpinned 1 · topics 1 · links 2",
+	} {
+		t.Run(string(lang), func(t *testing.T) {
+			inLang(t, lang)
+			s := store(t)
+			finishedRun(t, s, `{"add":2,"supersede":1,"edit":3,"pin":1,"unpin":1,"topic":1,"link":2,"rejected":1,"changed":9,"coredown":1}`)
+			got := SessionBundleWith(s, config.Default(), here, "claude", "S1", nil).Text
+			if !strings.Contains(got, want+"\n") && !strings.HasSuffix(got, want) {
+				t.Fatalf("want %q:\n%s", want, got)
+			}
+		})
 	}
 }

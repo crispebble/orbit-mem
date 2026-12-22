@@ -1,7 +1,8 @@
 package inject
 
-// 세션 시작의 알림 줄(명세 C-2, 4.3): 자동 대체를 한 번 알리는 줄과, 자동 모드에서 묻지 않고 넘어간 어긋남 개수 줄. 둘 다
-// 0건이면 줄이 없다. 알림은 새 세션을 만드는 세션 시작(buildBundle)에서만 쓰고, 묶음이 확정된 뒤에 표시한다.
+// 세션 시작의 알림(명세 · orbit-mem 2판 12절, 계획 T5): 「바뀐 것」 한 덩이와 재검토 후보 줄, 정리의 줄(learn.go). 알림은 새
+// 세션을 만드는 세션 시작(buildBundle)에서만 쓰고, 묶음이 확정된 뒤에 알린 것으로 센다. 「최근 결정」·넘어간 어긋남·해로운
+// 변경 되돌림·감사 목록 안내 줄은 걷어냈다: 뒤집힌 결정이 계속 주입된 길이었고, 바뀐 것은 이 덩이가 대신 알린다.
 
 import (
 	"fmt"
@@ -13,67 +14,185 @@ import (
 )
 
 const (
-	// maxAutoNoticePairs is how many replacements the notice line names; the rest are counted.
-	maxAutoNoticePairs = 2
-	// autoNoticeTitleRunes is how much of each title the notice line shows.
-	autoNoticeTitleRunes = 30
+	// maxChangeLines is how many changes the block names; the rest are counted (명세 12절).
+	maxChangeLines = 5
+	// changeTitleRunes is how much of a title a change line shows (명세 12절: 40자).
+	changeTitleRunes = 40
+	// changedHead heads the block of the session start.
+	changedHead = "[" + Label + " 기억 · 바뀐 것] 지난 세션 뒤 다른 세션·정리 에이전트가 바꾼 것이다."
+	// changedTail ends it: what the person can say.
+	changedTail = "되돌리려면 말씀하세요(변경 id로 memory_revert)."
 )
 
 // reviewNoticeFormat is the session start's count line of the memories due for review (명세 L-3).
-const reviewNoticeFormat = reviewMark + " %d건 — 감사 목록(proposals status=audit)에서 확인"
+const reviewNoticeFormat = reviewMark + " %d건 — 쓰기 전에 맞는지 보고, 맞으면 memory_update action=reviewed"
 
-// noticeTold is the automatic replacements a session start put in its notice: the time of the newest one per
-// scope, and the line that names them.
+// noticeTold is what a session start's notice lines keep once the bundle is settled: the changes block and the
+// cleanup's lines.
 type noticeTold struct {
-	at    map[string]int64
-	line  string
-	learn learnNotice
+	changes changesTold
+	learn   learnNotice
 }
 
-// autoNoticeLines are the notice lines of a session start that is making a bundle, and what to keep once the
-// bundle is settled. A line that did not fit in the bundle, or a bundle that was thrown away, keeps nothing: the
-// next session start tells it.
+// changesTold is the changes block of a session start and where its viewer stands after it.
+type changesTold struct {
+	viewer, session string
+	seen            memory.ChangeSeen // 이 세션 시작 전의 표시
+	head            int64
+	report          bool   // 이전 보고를 이 덩이가 싣는다
+	block           string // 덩이 글. 알릴 것이 없으면 ""
+	shown, rest     int
+}
+
+// noticeLines are the notice lines of a session start that is making a bundle, and what to keep once the bundle
+// is settled. A line that did not fit in the bundle, or a bundle that was thrown away, keeps nothing: the next
+// session start tells it. Every element is kept whole; the changes block is one element.
 //
-//   - 자동 대체: 「사용자 말 사실 n건을 검증된 사실로 바꿨다: 「옛」 → 「새」」. 옛 기억이 이 자리에서 보이는 범위의 대체만이고,
-//     알린 시각은 범위마다 따로 센다: 한 프로젝트의 세션이 받았다고 다른 프로젝트의 세션이 못 받는 일이 없다.
-//   - 넘어간 어긋남: 자동 모드가 켜져 있고 열린 어긋남 쌍이 있으면 개수 한 줄. 끄면 어긋남은 작업에 걸릴 때 묻는다. 개수는
-//     자동 모드를 켜기 전에 생긴 쌍도 센다(쌍이 언제 생겼는지는 남지 않는다).
-//   - 재검토 후보: 마지막 확인 뒤 90일이 지난 기억이 이 자리에서 보이는 범위에 있으면 개수 한 줄(L-3). 0건이면 줄이 없다. 무엇을
-//     기억해야 하는 줄이 아니라서 묶음에 실렸는지 표시하지 않고, 개수는 줄이 만들어질 때마다 새로 센다. 한도가 모자라 줄을 자르면
-//     뒤 줄부터 빠지므로 이 줄은 앞의 두 줄 뒤, 호출한 쪽의 안내 줄(버전·갱신·겹침) 앞이다.
+//   - 바뀐 것: 이 보는 곳(호스트)의 지난 사람 세션 시작 뒤 다른 세션·정리 에이전트가 바꾼 사용자 말 출처 기억·상시 핵심
+//     변경(memory.PickChanges). 첫 덩이는 스키마 8 이전 보고도 싣는다.
+//   - 재검토 후보: 마지막 확인 뒤 90일이 지난 기억이 이 자리에서 보이는 범위에 있으면 개수 한 줄(L-3). 0건이면 줄이 없다.
+//     한도가 모자라 줄을 자르면 뒤 줄부터 빠지므로 바뀐 것 다음, 호출한 쪽의 안내 줄(버전·갱신·겹침) 앞이다.
 //
 // With the recall off no memory is put in, and no notice is told.
-func autoNoticeLines(s *memory.Store, cfg config.Config, pl place.Place) ([]string, noticeTold) {
+func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, session string) ([]string, noticeTold) {
 	var told noticeTold
 	if cfg.RecallMode() == config.RecallOff {
 		return learnLines(s, cfg, nil, &told), told
 	}
 	var lines []string
-	if got, err := s.AutoSupersedesUnnoticed(pl.Sees); err == nil && len(got) > 0 {
-		told.at = map[string]int64{}
-		var pairs []string
-		for i, a := range got {
-			if i < maxAutoNoticePairs {
-				pairs = append(pairs, fmt.Sprintf("「%s」 → 「%s」", clipTitle(a.OldTitle, autoNoticeTitleRunes), clipTitle(a.NewTitle, autoNoticeTitleRunes)))
-			}
-			told.at[a.Scope] = max(told.at[a.Scope], a.At)
-		}
-		told.line = fmt.Sprintf("사용자 말 사실 %d건을 검증된 사실로 바꿨다: %s", len(got), strings.Join(pairs, ", "))
-		if n := len(got) - len(pairs); n > 0 {
-			told.line += fmt.Sprintf(" 외 %d건", n)
-		}
-		told.line += " — 되돌리려면 감사 목록(proposals status=audit)"
-		lines = append(lines, told.line)
-	}
-	if cfg.AutoMode {
-		if n, err := s.OpenConflictCount(); err == nil && n > 0 {
-			lines = append(lines, fmt.Sprintf("묻지 않고 넘어간 어긋남 %d건 — 감사 목록(proposals status=audit)에서 확인", n))
+	if c := changesBlock(s, host, session); c.viewer != "" {
+		told.changes = c
+		if c.block != "" {
+			lines = append(lines, c.block)
 		}
 	}
 	if due, err := s.ReviewDueMemories(pl.Sees); err == nil && len(due) > 0 {
 		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, len(due)))
 	}
 	return learnLines(s, cfg, lines, &told), told
+}
+
+// ChangedHead is the first line of the 「바뀐 것」 block, for a reader of the injected text (the metrics).
+const ChangedHead = changedHead
+
+// changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
+// the block is made, so what is shown (changesTold.shown) is counted here and nowhere else.
+func changesBlock(s *memory.Store, host, session string) changesTold {
+	viewer := strings.TrimSpace(host)
+	if viewer == "" {
+		viewer = "default"
+	}
+	view, err := s.ChangesFor(viewer)
+	if err != nil { // 읽지 못하면 알리지도, 표시를 옮기지도 않는다: 다음 세션 시작이 다시 본다
+		return changesTold{}
+	}
+	seen, _ := s.ChangeSeenOf(viewer)
+	c := changesTold{viewer: viewer, session: session, seen: seen, head: view.Head, report: view.Report != nil}
+	if len(view.Lines) == 0 && view.Report == nil {
+		return c
+	}
+	groups := memory.GroupChanges(view.Lines) // 변경 하나가 한 줄이다: 기억이 여럿이어도 한 줄로 센다
+	var b strings.Builder
+	b.WriteString(changedHead + "\n")
+	var shownMigration int
+	var lines strings.Builder
+	for i, g := range groups {
+		if i == maxChangeLines {
+			break
+		}
+		lines.WriteString(changeLine(g) + "\n")
+		c.shown++
+		if g.Lines[0].Migration {
+			shownMigration++
+		}
+	}
+	if view.Report != nil {
+		b.WriteString(reportLine(*view.Report, shownMigration) + "\n")
+	}
+	b.WriteString(lines.String())
+	if c.rest = len(groups) - c.shown; c.rest > 0 {
+		fmt.Fprintf(&b, "- 외 %d건\n", c.rest)
+	}
+	b.WriteString(changedTail)
+	c.block = b.String()
+	return c
+}
+
+// reportLine is the schema 8 migration's report in the first block (명세 13절): how many memories it moved, the
+// same-place current values it settled (and how many of them the lines below show), how to read the rest, and the
+// way back.
+func reportLine(r memory.Schema8Report, shown int) string {
+	moved := 0
+	for _, n := range r.Before {
+		moved += n
+	}
+	line := fmt.Sprintf("- 2판 이전: 기억 %d개를 새 상태로 옮겼다.", moved)
+	if n := len(r.Adjusted); n > 0 {
+		line += fmt.Sprintf(" 겹친 현재값 %d건은 가장 최근 쪽만 남겼다(%d건 중 아래에 %d건, 나머지는 orbit-mem ledger로 본다).", n, n, min(shown, n))
+	}
+	return line + " 열린 세션은 다시 시작한다. 옛 판으로 돌아가려면 세션을 모두 닫고 backups의 before-schema 사본을 memory.db 자리에 복사한 뒤 옛 판을 설치한다(backup restore로는 돌아가지 않는다)."
+}
+
+// changeLine is one line of the block: one change, what happened to its first memory, the title and the change id,
+// with the other memories it touched counted and a core place it could not keep said.
+func changeLine(g memory.ChangeGroup) string {
+	first := g.Lines[0]
+	line := fmt.Sprintf("- %s 「%s」 — %s", changeWhat(first), clipTitle(first.Title, changeTitleRunes), g.ChangeID)
+	counts := map[memory.ChangeLabel]int{}
+	dropped := ""
+	for _, l := range g.Lines[1:] {
+		if l.Label == memory.ChangeLabelPinDropped {
+			dropped = pinDropWord(l.Reason)
+		} else {
+			counts[l.Label]++
+		}
+	}
+	var rest []string
+	for _, lab := range []memory.ChangeLabel{memory.ChangeLabelSupersede, memory.ChangeLabelRemove, memory.ChangeLabelEdit, memory.ChangeLabelAdd, memory.ChangeLabelPin, memory.ChangeLabelUnpin} {
+		if n := counts[lab]; n > 0 {
+			rest = append(rest, fmt.Sprintf("%s %d", changeWhat(memory.ChangeLine{Label: lab}), n))
+		}
+	}
+	if len(rest) > 0 {
+		line += " 외 " + strings.Join(rest, "·")
+	}
+	if dropped != "" {
+		line += " · 상시 핵심에서 빠짐(" + dropped + ")"
+	}
+	return line
+}
+
+// changeWhat is what happened to the memory of line l, as the block says it.
+func changeWhat(l memory.ChangeLine) string {
+	switch l.Label {
+	case memory.ChangeLabelSupersede:
+		return "대체"
+	case memory.ChangeLabelRemove:
+		return "치움"
+	case memory.ChangeLabelAdd:
+		if l.Core {
+			return "상시 핵심 추가"
+		}
+		return "추가"
+	case memory.ChangeLabelPin:
+		return "상시 핵심에 올림"
+	case memory.ChangeLabelUnpin:
+		return "상시 핵심에서 내림"
+	case memory.ChangeLabelPinDropped:
+		return "상시 핵심에서 빠짐(" + pinDropWord(l.Reason) + ")"
+	}
+	return "고침"
+}
+
+// pinDropWord is why a core place was lost, in a person's words.
+func pinDropWord(reason string) string {
+	switch reason {
+	case memory.PinReasonCoreFull:
+		return "한도 초과"
+	case memory.PinReasonNotPinnable:
+		return "올릴 수 없는 기억"
+	}
+	return "까닭 미상"
 }
 
 // learnLines puts the learning cleanup's lines (learn.go) after the notice lines, so a bundle too long for all of
@@ -84,14 +203,21 @@ func learnLines(s *memory.Store, cfg config.Config, lines []string, told *notice
 	return append(lines, more...)
 }
 
-// keep records that the automatic replacements were told when the bundle's text holds the notice line, and
-// that the cleanup's lines were.
+// keep records what the bundle's text told: the viewer's place in the ledger when the block is in the text (or
+// there was nothing to tell), and the cleanup's lines.
 func (t noticeTold) keep(s *memory.Store, text string) {
 	t.learn.keep(s, text)
-	if len(t.at) == 0 || !strings.Contains(text, t.line) {
+	c := t.changes
+	if c.viewer == "" || (c.block != "" && !strings.Contains(text, c.block)) {
 		return
 	}
-	for scope, at := range t.at {
-		_ = s.SetAutoNoticeAt(scope, at)
+	_ = s.SetChangeSeen(c.viewer, memory.ChangeSeen{Row: c.head, Session: c.session, Report: c.seen.Report || c.report})
+}
+
+// shownIn is how many change lines the text shows (0 when the block did not make it into the bundle).
+func (c changesTold) shownIn(text string) int {
+	if c.block == "" || !strings.Contains(text, c.block) {
+		return 0
 	}
+	return c.shown
 }

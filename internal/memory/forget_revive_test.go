@@ -48,7 +48,7 @@ func TestImport_지운_legacy_id만_같아도_forgotten으로_건너뛴다(t *te
 	s, _ := newTestStore(t)
 	m := reviveSave(t, s, "옛 기억", "legacy-revive-1")
 	reviveForget(t, s, m.ID)
-	other := Memory{ID: "m-other0001", Kind: KindFact, Scope: ScopeGlobal, State: StateConfirmed, Title: "옛 기억 다른 id",
+	other := Memory{ID: "m-other0001", Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "옛 기억 다른 id",
 		Body: "본문", LegacyID: "legacy-revive-1"}
 	if res, err := s.Import(other, "옮김", false); err != nil || res != ImportForgotten {
 		t.Fatalf("import = %q %v", res, err)
@@ -62,7 +62,7 @@ func TestImport_지운_기억을_가리키는_대체_표시는_비우고_들여�
 	s, _ := newTestStore(t)
 	gone := reviveSave(t, s, "지울 새 판", "")
 	reviveForget(t, s, gone.ID)
-	old := Memory{ID: "m-oldver001", Kind: KindFact, Scope: ScopeGlobal, State: StateStale, Title: "옛 판", Body: "본문",
+	old := Memory{ID: "m-oldver001", Kind: KindFact, Scope: ScopeGlobal, State: StateSuperseded, Title: "옛 판", Body: "본문",
 		SupersededBy: gone.ID, StaleReason: "새 판이 대체함"}
 	if res, err := s.Import(old, "옮김", false); err != nil || res != ImportDone {
 		t.Fatalf("import = %q %v", res, err)
@@ -71,7 +71,7 @@ func TestImport_지운_기억을_가리키는_대체_표시는_비우고_들여�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SupersededBy != "" || got.State != StateStale || got.StaleReason != forgetSuccessorGone {
+	if got.SupersededBy != "" || got.State != StateSuperseded || got.StaleReason != forgetSuccessorGone {
 		t.Fatalf("got superseded_by=%q state=%q reason=%q", got.SupersededBy, got.State, got.StaleReason)
 	}
 }
@@ -146,7 +146,7 @@ func TestImport_forgotten_표가_없는_DB에서도_들여온다(t *testing.T) {
 	if _, err := s.DB().Exec(`DROP TABLE forgotten`); err != nil {
 		t.Fatal(err)
 	}
-	m := Memory{ID: "m-notable001", Kind: KindFact, Scope: ScopeGlobal, State: StateConfirmed, Title: "표 없는 DB 들여오기", Body: "본문"}
+	m := Memory{ID: "m-notable001", Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "표 없는 DB 들여오기", Body: "본문"}
 	if res, err := s.Import(m, "옮김", false); err != nil || res != ImportDone {
 		t.Fatalf("import = %q %v", res, err)
 	}

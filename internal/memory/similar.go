@@ -49,7 +49,7 @@ type tokenSet struct {
 // memoryTokens is the word set of a memory's title, topic, tags and body (similarWords of each).
 func memoryTokens(title, topic string, tags []string, body string) tokenSet {
 	s := tokenSet{has: map[string]bool{}}
-	for _, part := range []string{title, strings.Join(append([]string{topic}, tags...), " "), body} {
+	for _, part := range []string{title, strings.Join(append([]string{topic}, wordTags(tags)...), " "), body} {
 		for _, w := range similarWords(part) {
 			if !s.has[w] {
 				s.has[w] = true

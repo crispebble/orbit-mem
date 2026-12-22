@@ -46,20 +46,20 @@ func TestMemoryFindGet_재검토_후보는_빼지_않고_표시만_한다(t *tes
 		t.Fatal(err)
 	}
 	got := find()
-	if it, ok := got[m.ID]; !ok || it.Note != "재검토 후보" || it.State != memory.StateConfirmed {
+	if it, ok := got[m.ID]; !ok || it.Note != "재검토 후보" || it.State != memory.StateCurrent {
 		t.Fatalf("find: 빠졌거나 표시가 없습니다: %+v", got)
 	}
 	if got[fresh.ID].Note != "" {
 		t.Fatalf("확인한 기억에 표시가 있습니다: %+v", got[fresh.ID])
 	}
-	if v := get(m.ID); v.Review != "재검토 후보" || v.State != memory.StateConfirmed || v.Notice != "" {
+	if v := get(m.ID); v.Review != "재검토 후보" || v.State != memory.StateCurrent || v.Notice != "" {
 		t.Fatalf("get: %+v", v)
 	}
 	if v := get(fresh.ID); v.Review != "" {
 		t.Fatalf("확인한 기억의 get에 표시가 있습니다: %+v", v)
 	}
 	// 폐기된 기억은 폐기됨이 먼저다: 재검토 표시를 덮어쓰지 않는다.
-	if _, err := s.SetState(m.ID, memory.StateStale, "틀림"); err != nil {
+	if _, err := s.SetState(m.ID, memory.StateSuperseded, "틀림"); err != nil {
 		t.Fatal(err)
 	}
 	var out FindOut
@@ -94,32 +94,5 @@ func TestMemorySave_AI가_준_재검토_주기는_365일로_자르고_알린다(
 		"source": map[string]any{"kind": "quote", "excerpt": "엔진은 자체 포크를 쓴다"}}, &user)
 	if res.IsError || user.Memory.ReviewDays != 3650 {
 		t.Fatalf("사용자 말 저장은 상한 그대로여야 합니다: %s %+v", text(res), user)
-	}
-}
-
-// L-3: 감사 목록(proposals status=audit)에 reviewDue·reviewDueCount가 실리고 제목은 80룬쯤으로 잘린다.
-func TestProposals_감사_목록에_재검토_후보가_실리고_제목은_잘린다(t *testing.T) {
-	cs, s := connect(t)
-	long := strings.Repeat("가", 150)
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: long, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "x"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out ProposalsOut
-	call(t, cs, "proposals", map[string]any{"status": "audit"}, &out)
-	if out.Audit == nil || out.Audit.ReviewDueCount != 0 {
-		t.Fatalf("0건이어야 합니다: %+v", out.Audit)
-	}
-	advance(s, 91*24*time.Hour)
-	out = ProposalsOut{}
-	res := call(t, cs, "proposals", map[string]any{"status": "audit"}, &out)
-	if out.Audit == nil || out.Audit.ReviewDueCount != 1 || len(out.Audit.ReviewDue) != 1 || out.Audit.ReviewDue[0].ID != m.ID {
-		t.Fatalf("재검토 후보가 없습니다: %s", text(res))
-	}
-	if n := len([]rune(out.Audit.ReviewDue[0].Title)); n > 81 { // 80룬과 자른 표시(…)
-		t.Fatalf("제목 %d룬, 80룬쯤으로 잘려야 합니다", n)
-	}
-	if !strings.Contains(text(res), `"reviewDueCount"`) {
-		t.Fatalf("응답에 reviewDueCount가 없습니다: %s", text(res))
 	}
 }

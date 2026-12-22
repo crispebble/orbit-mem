@@ -70,7 +70,7 @@ func saveTool(t *testing.T, s *memory.Store, title, body, scope string, tools []
 	if confirmed {
 		src = memory.Source{Kind: memory.SourceQuote, Excerpt: title}
 	}
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: body, Scope: scope, Topic: title, Tools: tools, Source: src})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: body, Scope: scope, Topic: title, Tools: tools, Source: src, State: candidateUnless(confirmed)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestToolInjection_가리키기_줄은_5개_400자까지이고_넘친_것은
 	}
 }
 
-func TestToolInjection_정확_일치_확정_이_제품_최신_순이고_넣지_못한_것은_다음_호출_후보다(t *testing.T) {
+func TestToolInjection_정확_일치_사용자_말_이_제품_최신_순이고_넣지_못한_것은_다음_호출_후보다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
 	cfg.Products = place.Map{"docs": {Match: []string{"github.com/me/app"}}}
@@ -167,6 +167,7 @@ func TestToolInjection_정확_일치_확정_이_제품_최신_순이고_넣지_�
 
 	// 가리키기 줄은 아직 가리키지 않은 기억만: 첫 호출이 남은 셋을 가리켰으니 둘째 호출은 다시 가리키지 않는다.
 	// 가리킨 기억은 후보로 남아 다음 호출에 줄로 들어온다.
+	// 순서: 정확 일치, 사용자 말 출처(이 제품 새 → 옛, 전역), AI가 추론한 것(「전역 후보 최신」)(명세 · orbit-mem 2판 6절).
 	want := [][]string{ids(exact, localNew, localOld, globalConfirmed, candidate), ids(localOld, globalConfirmed), ids(candidate)}
 	wantMore := []string{pointerLine([]memory.Memory{localOld, globalConfirmed, candidate}, 0), "", ""}
 	for i := range want {
@@ -256,7 +257,7 @@ func TestToolInjection_세션_합계는_지운_기억과_숨긴_기억을_한_�
 		t.Fatalf("first: %v", first.MemoryIDs)
 	}
 	RecordShown(s, "claude", "S", first)
-	if _, err := s.SetState(shown.ID, memory.StateHidden, "시험"); err != nil {
+	if _, err := s.SetState(shown.ID, memory.StateRemoved, "시험"); err != nil {
 		t.Fatal(err)
 	}
 	// 호출 표시가 없는 옛 판 세션: 넣은 기억(지운 n개 + 숨긴 하나)을 한 줄 최대로 센 것이 바닥이다. 세션 합계를 채워
@@ -301,7 +302,7 @@ func TestToolInjection_짧은_기억은_자르지_않고_지금_꼴_그대로다
 	m := saveTool(t, s, "문서는 공간에 쓴다", "write_page 전에 위치를 확인한다", memory.ScopeGlobal, []string{docsTool}, true)
 	got := ToolInjection(s, config.Default(), here, "claude", "S", docsTool, "")
 	want := "[" + Label + " 기억 · " + docsTool + " 호출 직전] 걸린 기억을 확인하고 따른다. 본문은 memory_get\n" +
-		"- 문서는 공간에 쓴다 (" + m.ID + " · 규칙 확정)\n  write_page 전에 위치를 확인한다"
+		"- 문서는 공간에 쓴다 (" + m.ID + " · 규칙 사용자 말)\n  write_page 전에 위치를 확인한다"
 	if got.Text != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got.Text, want)
 	}
