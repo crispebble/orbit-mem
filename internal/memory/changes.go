@@ -205,22 +205,27 @@ type ChangeGroup struct {
 }
 
 // lineRank is how much a person should hear of a line first: the migration's replacement of the user's words, then
-// a replacement or put-away of the user's words, then another change of the user's words, then a change of the
-// core, then the rest. A line that says a core place was lost goes after the lines of the memory itself (rank 5).
+// a replacement or put-away of the user's words, then one of a core memory, then another change of the user's words,
+// then another change of the core, then the rest. A line that says a core place was lost goes after the lines of the
+// memory itself (the last rank). A core memory's replacement comes before the user's words because the memory that
+// took its core place has a line too, as an edit: the person must read first what was replaced, not what took over.
 func lineRank(l ChangeLine) int {
+	gone := l.Label == ChangeLabelSupersede || l.Label == ChangeLabelRemove
 	switch {
 	case l.Label == ChangeLabelPinDropped:
-		return 5
+		return 6
 	case l.Migration && l.Label == ChangeLabelSupersede && l.userWords:
 		return 0
-	case l.userWords && (l.Label == ChangeLabelSupersede || l.Label == ChangeLabelRemove):
+	case l.userWords && gone:
 		return 1
-	case l.userWords:
+	case l.Core && gone:
 		return 2
-	case l.Core:
+	case l.userWords:
 		return 3
+	case l.Core:
+		return 4
 	}
-	return 4
+	return 5
 }
 
 // GroupChanges gathers lines (PickChanges's order, newest change first) by change. Inside a change the lines go by

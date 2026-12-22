@@ -250,3 +250,22 @@ func TestPickChanges_핵심만_보는_줄은_대체된_옛_기억이_핵심이_�
 		t.Fatalf("got %v want %v", got, want)
 	}
 }
+
+// 핵심 기억이 대체되면 그 자리를 이은 기억(pin만 바뀌어 「고침」)이 같은 줄에 함께 나온다. 사람이 먼저 알 것은 대체된 쪽이다.
+func TestGroupChanges_핵심_기억의_대체와_치움은_자리를_이은_기억의_고침보다_앞이다(t *testing.T) {
+	for _, gone := range []ChangeLabel{ChangeLabelSupersede, ChangeLabelRemove} {
+		for name, words := range map[string]bool{"이은 쪽이 AI 기억": false, "이은 쪽이 사용자 말": true} {
+			g := GroupChanges([]ChangeLine{
+				{ChangeID: "l-1", Memory: "m-heir", Label: ChangeLabelEdit, Core: true, userWords: words},
+				{ChangeID: "l-1", Memory: "m-old", Label: gone, Core: true}})
+			if len(g) != 1 || g[0].Lines[0].Memory != "m-old" {
+				t.Errorf("%s, %s: %+v", gone, name, g)
+			}
+		}
+	}
+	// 사용자 말의 대체는 여전히 다른 모든 줄보다 앞이다.
+	g := GroupChanges([]ChangeLine{{ChangeID: "l-1", Memory: "m-core", Label: ChangeLabelSupersede, Core: true}, {ChangeID: "l-1", Memory: "m-said", Label: ChangeLabelRemove, userWords: true}})
+	if g[0].Lines[0].Memory != "m-said" {
+		t.Errorf("사용자 말 치움이 뒤로 갔다: %+v", g)
+	}
+}

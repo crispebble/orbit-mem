@@ -81,6 +81,8 @@
   "cli.hook.timeout": "시간이 걸려 넘어갑니다",
   "cli.import.done": "들여옴 %d · 건너뜀 %d · 연결 %d",
   "cli.import.dry_run": "미리 보기라 아무것도 쓰지 않았습니다.",
+  "cli.import.pin_dropped": "%s: 상시 핵심에서 빠졌습니다. 대체한 기억 %s는 상시 핵심에 올릴 수 없습니다",
+  "cli.import.pin_dropped_full": "%s: 상시 핵심에서 빠졌습니다. 대체한 기억 %s가 상시 핵심 한도를 넘습니다",
   "cli.import.skipped": "%d줄 %s: 건너뜀(%s)",
   "cli.install.codex_hooks": "Codex는 신뢰한 플러그인 훅만 돌립니다: Codex에서 /hooks를 열어 orbit-mem 훅을 신뢰하세요(훅이 바뀌면 다시)",
   "cli.install.done": "새 세션부터 기억이 붙습니다. 상태 확인: orbit-mem doctor",

@@ -236,9 +236,6 @@ func pinTx(tx *sql.Tx, m *Memory, on bool, who Who, now int64) error {
 // keeps: before, the versions undoing the line puts back (loser, and heir when this call pinned it), and drops,
 // the place heir could not take (NotePinDropped). Call it once every memory of the change that leaves the core has
 // left it, or the limit counts places that are about to be free.
-//
-// heir comes first in before: an undo writes the current ones in this order, so heir gives up its core place, and
-// loses a topic seat both want, before loser is written. The other way round heir would take the seat back.
 func (s *Store) passSeatPinTx(tx *sql.Tx, loser Memory, heir string, w Who) (before []Memory, drops []PinDrop, err error) {
 	before = []Memory{loser}
 	if loser.State != StateCurrent || !loser.Pinned {
@@ -258,7 +255,7 @@ func (s *Store) passSeatPinTx(tx *sql.Tx, loser Memory, heir string, w Who) (bef
 	if !pinned {
 		return before, []PinDrop{{Memory: loser.ID, Heir: heir, Reason: reason}}, nil
 	}
-	return []Memory{was, loser}, nil, nil
+	return append(before, was), nil, nil
 }
 
 // inheritPin passes the core place of the pinned memories a save superseded to the new value when it fits,

@@ -314,8 +314,9 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 }
 
 // inheritPinsTx passes, for every memory the change made superseded while it was a current pinned one, its core
-// place to the memory now superseding it when that is current, not pinned and fits (명세 11절 「대체로 생긴 새 기억은
-// 옛 기억의 pin을 잇는다. 한도를 넘으면 pin 없이 두고 알린다」). One that does not fit is kept in cs.dropped.
+// place to the memory at the end of its successors (heirTx: the change may have superseded the successor too) when
+// that is current, not pinned and fits (명세 11절 「대체로 생긴 새 기억은 옛 기억의 pin을 잇는다. 한도를 넘으면 pin 없이
+// 두고 알린다」). One that does not fit, or that the change itself put away, is kept in cs.dropped.
 func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, w Who) error {
 	for _, id := range slices.Clone(cs.order) {
 		b := cs.before[id]
@@ -331,13 +332,19 @@ func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, w Who) error {
 		if cur.State != StateSuperseded || cur.SupersededBy == "" {
 			continue
 		}
-		heir, err := getTx(tx, cur.SupersededBy)
+		heir, err := heirTx(tx, cur)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		} else if err != nil {
 			return err
 		}
-		if heir.State != StateCurrent || heir.Pinned {
+		if heir.State != StateCurrent {
+			// 이 변경이 치운 후계면 핵심 자리는 이 변경이 없앤 것이라 남긴다(pinIfFits가 까닭을 준다). 전부터 현재값이 아니던
+			// 후계는 되돌리기가 옛 상태로 돌아간 것이라 잃은 것이 아니다.
+			if _, wrote := cs.before[heir.ID]; !wrote && !slices.Contains(cs.created, heir.ID) {
+				continue
+			}
+		} else if heir.Pinned {
 			continue
 		}
 		pinned, reason, err := s.pinIfFits(tx, heir.ID, w)
@@ -349,6 +356,22 @@ func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, w Who) error {
 		}
 	}
 	return nil
+}
+
+// heirTx is the memory that stands in the place of superseded memory m now: its successor, or the successor's own when
+// that was superseded as well, and so on. It is not current when the last one was put away. ErrNotFound when a
+// successor was forgotten.
+func heirTx(tx *sql.Tx, m Memory) (Memory, error) {
+	seen := map[string]bool{}
+	for m.State == StateSuperseded && m.SupersededBy != "" && !seen[m.ID] { // seen: 손으로 고친 DB의 고리에서 멈춘다
+		seen[m.ID] = true
+		next, err := getTx(tx, m.SupersededBy)
+		if err != nil {
+			return m, err
+		}
+		m = next
+	}
+	return m, nil
 }
 
 // pinIfFits pins memory id in tx when it can be in the core and fits its layer's limit, and says whether it is
@@ -559,8 +582,8 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, r
 }
 
 // undoTx writes, in tx, the undo of line e: the memories it made first (so they leave their topic seat and core
-// place), then the memories it changed back to their before, those that were not current first. It gives the
-// memories it wrote.
+// place), then the memories it changed back to their before: those that were not current first, then those that were
+// not in the core, then those that were. It gives the memories it wrote.
 func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) ([]string, error) {
 	now := s.nowMs()
 	why := "되돌림 " + e.ID
@@ -615,18 +638,20 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 		}
 		changed = append(changed, id)
 	}
-	// 현재값이 아닌 쪽으로 되돌리는 기억을 먼저 쓴다: 자리와 상시 핵심 한도가 되돌린 현재값에 비게 한다.
-	sorted := slices.Clone(snaps)
-	slices.SortStableFunc(sorted, func(a, b Memory) int {
-		ac, bc := a.State == StateCurrent, b.State == StateCurrent
+	// 자리를 내놓는 기억을 먼저 쓴다. 현재값이 아닌 쪽으로 돌아가는 기억은 주제 자리와 핵심 한도를 비우고, pin 없이 돌아가는
+	// 현재값(핵심 자리를 이었던 기억)은 핵심 한도를 비운다. 핵심이던 기억을 끝에 쓰므로 한도에 걸리지 않고, 이은 기억과 주제
+	// 자리가 같아도(이전·들여오기의 조정) 나중에 쓴 옛 기억이 자리를 얻는다.
+	undoRank := func(m Memory) int {
 		switch {
-		case ac == bc:
+		case m.State != StateCurrent:
 			return 0
-		case !ac:
-			return -1
+		case !m.Pinned:
+			return 1
 		}
-		return 1
-	})
+		return 2
+	}
+	sorted := slices.Clone(snaps)
+	slices.SortStableFunc(sorted, func(a, b Memory) int { return undoRank(a) - undoRank(b) })
 	// 원장 before의 글도 밖에서 들어온 글로 보고, 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
 	for _, snap := range sorted {
 		if v, ok := e.Before.After[snap.ID]; ok && v == snap.Version {

@@ -333,6 +333,17 @@ type importReport struct {
 	Skipped  []importSkip `json:"skipped"`
 	Linked   int          `json:"linked"`
 	Snapshot string       `json:"snapshot,omitempty"`
+	// PinDropped are the memories that left the always-on core because the one that replaced them in their topic
+	// could not take the place.
+	PinDropped []memory.PinDrop `json:"pinDropped,omitempty"`
+}
+
+// importPinDropLine says, for a person, which memory lost its core place in an import and why.
+func importPinDropLine(d memory.PinDrop) string {
+	if d.Reason == memory.PinReasonCoreFull {
+		return i18n.T("cli.import.pin_dropped_full", d.Memory, d.Heir)
+	}
+	return i18n.T("cli.import.pin_dropped", d.Memory, d.Heir)
 }
 
 // cmdImport adds the memories of an exported jsonl: a new id is added as it was (history
@@ -379,14 +390,15 @@ func cmdImport(a *app, args []string) error {
 			rep.Skipped = append(rep.Skipped, importSkip{Line: line, Reason: memory.ImportInvalid})
 			continue
 		}
-		res, err := s.Import(m, reason, *dry)
+		res, err := s.ImportWith(m, reason, *dry)
 		if err != nil {
 			return err
 		}
-		if res != memory.ImportDone {
-			rep.Skipped = append(rep.Skipped, importSkip{ID: m.ID, Line: line, Reason: res})
+		if res.Status != memory.ImportDone {
+			rep.Skipped = append(rep.Skipped, importSkip{ID: m.ID, Line: line, Reason: res.Status})
 			continue
 		}
+		rep.PinDropped = append(rep.PinDropped, res.PinDropped...)
 		rep.Imported = append(rep.Imported, m.ID)
 		added = append(added, m)
 	}
@@ -412,6 +424,9 @@ func cmdImport(a *app, args []string) error {
 	fmt.Fprintln(a.stdout, i18n.T("cli.import.done", len(rep.Imported), len(rep.Skipped), rep.Linked))
 	for _, sk := range rep.Skipped {
 		fmt.Fprintln(a.stdout, i18n.T("cli.import.skipped", sk.Line, sk.ID, sk.Reason))
+	}
+	for _, d := range rep.PinDropped {
+		fmt.Fprintln(a.stdout, importPinDropLine(d))
 	}
 	if *dry {
 		fmt.Fprintln(a.stdout, i18n.T("cli.import.dry_run"))
