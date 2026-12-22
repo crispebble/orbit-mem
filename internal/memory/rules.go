@@ -92,33 +92,17 @@ var ErrLedgerForgotten = i18n.Err("memory.err.ledger_forgotten")
 var ErrAutoSkip = i18n.Err("memory.err.auto_skip")
 
 // Policy holds the store's write settings. CorrectionSessions is E2: measured on a copy of a real memory DB
-// (Atlas 계획 · AU-6 「E2 측정」) and waiting for the user's decision; Audit marks it policyPending. SeenDays,
-// FollowedVerified and AutoMode decide nothing: confirmation by evidence and the auto mode setting were removed
-// (명세 · orbit-mem 2판 6절). They stay because `audit --json` shows the policy; orDefault fills them with what
-// they were by default.
+// (Atlas 계획 · AU-6 「E2 측정」) and waiting for the user's decision; Audit marks it policyPending.
 type Policy struct {
-	SeenDays           int  `json:"confirmSeenDays"`
-	FollowedVerified   int  `json:"confirmFollowedVerified"`
-	CorrectionSessions int  `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
-	AutoMode           bool `json:"autoMode"`
+	CorrectionSessions int `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
 }
 
 // DefaultPolicy is the recommendation until the user decides (E2).
-func DefaultPolicy() Policy {
-	return Policy{SeenDays: 2, FollowedVerified: 2, CorrectionSessions: 3, AutoMode: true}
-}
+func DefaultPolicy() Policy { return Policy{CorrectionSessions: 3} }
 
 func (p Policy) orDefault() Policy {
-	p.AutoMode = true // 늘 자동이다
-	d := DefaultPolicy()
-	if p.SeenDays < 1 {
-		p.SeenDays = d.SeenDays
-	}
-	if p.FollowedVerified < 1 {
-		p.FollowedVerified = d.FollowedVerified
-	}
 	if p.CorrectionSessions < 1 {
-		p.CorrectionSessions = d.CorrectionSessions
+		p.CorrectionSessions = DefaultPolicy().CorrectionSessions
 	}
 	return p
 }
