@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 스키마 8 이전(명세 · orbit-mem 2판 13절·AC-38~41, 계획 T1). 고정 시험 DB는 이 판으로 만든 뒤 스키마 7이 남긴 꼴로
@@ -88,6 +89,7 @@ type v7Fixture struct {
 // and a ledger line whose before holds a confirmed and a candidate memory.
 func v7DB(t *testing.T, path string) v7Fixture {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -563,6 +565,7 @@ func TestSchema8_022_export_줄을_대응표로_들이고_같은_자리는_최�
 }
 
 func TestSchema8_스키마7_사본을_backup_restore하면_다음_열기에_다시_이전한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	v7 := filepath.Join(dir, "v7", "memory.db")
 	if err := os.MkdirAll(filepath.Dir(v7), 0o700); err != nil {
