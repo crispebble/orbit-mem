@@ -40,6 +40,14 @@ func (benchWording) NotYet(requests, subagents int) string {
 	return i18n.T("bench.report.not_yet", requests, subagents)
 }
 
+func (benchWording) SureTier(hit string, lines, correct, neutral, wrong int, perRequest, empty string) string {
+	return i18n.T("bench.report.sure_tier", hit, lines, correct, neutral, wrong, perRequest, empty)
+}
+
+func (benchWording) CandidateTier(lines, correct, neutral, wrong int, perRequest, empty string) string {
+	return i18n.T("bench.report.candidate_tier", lines, correct, neutral, wrong, perRequest, empty)
+}
+
 func (benchWording) Wrong(rate string, injected, correct, neutral, wrong, forbid, forbidCases int) string {
 	return i18n.T("bench.report.wrong", rate, injected, correct, neutral, wrong, forbid, forbidCases)
 }

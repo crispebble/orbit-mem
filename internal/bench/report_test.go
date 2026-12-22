@@ -122,6 +122,12 @@ func (tagWording) TestSize(b bench.Bundles, p bench.Points) string { return tag(
 func (tagWording) Requests(n int) string                           { return tag("requests", n) }
 func (tagWording) Hit(r string, n, e, s int) string                { return tag("hit", r, n, e, s) }
 func (tagWording) NotYet(q, g int) string                          { return tag("notYet", q, g) }
+func (tagWording) SureTier(h string, l, c, n, w int, p, e string) string {
+	return tag("sureTier", h, l, c, n, w, p, e)
+}
+func (tagWording) CandidateTier(l, c, n, w int, p, e string) string {
+	return tag("candidateTier", l, c, n, w, p, e)
+}
 func (tagWording) Wrong(r string, i, c, n, w, f, fc int) string {
 	return tag("wrong", r, i, c, n, w, f, fc)
 }

@@ -58,12 +58,13 @@ type RunReport struct {
 // Seen is what a step showed: the ids in order and the characters, of them the session news of a request, and the
 // ids it put in that were not a current value then (Dead) with the reason of each the path gave (DeadWhy).
 type Seen struct {
-	IDs       []string          `json:"ids"`
-	Chars     int               `json:"chars"`
-	News      []string          `json:"news,omitempty"`
-	NewsChars int               `json:"newsChars,omitempty"`
-	Dead      []string          `json:"dead,omitempty"`
-	DeadWhy   map[string]string `json:"deadWhy,omitempty"`
+	IDs        []string          `json:"ids"`
+	Candidates []string          `json:"candidates,omitempty"`
+	Chars      int               `json:"chars"`
+	News       []string          `json:"news,omitempty"`
+	NewsChars  int               `json:"newsChars,omitempty"`
+	Dead       []string          `json:"dead,omitempty"`
+	DeadWhy    map[string]string `json:"deadWhy,omitempty"`
 }
 
 func seen(s Shown) Seen {
@@ -77,7 +78,7 @@ func seen(s Shown) Seen {
 			why[id] = w
 		}
 	}
-	return Seen{IDs: nonNil(s.IDs), Chars: s.Chars, News: newsOf(&s), NewsChars: newsCharsOf(&s), Dead: dead, DeadWhy: why}
+	return Seen{IDs: nonNil(s.IDs), Candidates: candidatesOf(&s), Chars: s.Chars, News: newsOf(&s), NewsChars: newsCharsOf(&s), Dead: dead, DeadWhy: why}
 }
 
 func seenPtr(s *Shown) *Seen {
@@ -142,6 +143,9 @@ type Wording interface {
 	Requests(n int) string
 	Hit(rate string, byStart, byEarlier, byNews int) string
 	NotYet(requests, subagents int) string // answered cases whose answer was made after the case
+	// SureTier and CandidateTier are the two tiers of the request recall (Tiers), given when it has candidates.
+	SureTier(hit string, lines, correct, neutral, wrong int, perRequest, empty string) string
+	CandidateTier(lines, correct, neutral, wrong int, perRequest, empty string) string
 	Wrong(rate string, injected, correct, neutral, wrong, forbid, forbidCases int) string
 	Recover(rate, everyMissed string) string
 	Empty(rate string) string
@@ -229,6 +233,11 @@ func metricsText(b *strings.Builder, w Wording, part string, m Metrics) {
 		w.Duplicate(d.Cases, pct(w, d.Hit), pct(w, d.WrongBlock), pct(w, d.NearOffered), d.Forbid, d.NearForbid),
 	} {
 		b.WriteString("  " + line + "\n")
+	}
+	if t := q.Tiers; t != nil {
+		s, c := t.Sure, t.Candidate
+		b.WriteString("  " + w.SureTier(pct(w, t.SureHit), s.Lines, s.Correct, s.Neutral, s.Lines-s.Correct-s.Neutral, distText(w, s.PerRequest), pct(w, s.Empty)) + "\n")
+		b.WriteString("  " + w.CandidateTier(c.Lines, c.Correct, c.Neutral, c.Lines-c.Correct-c.Neutral, distText(w, c.PerRequest), pct(w, c.Empty)) + "\n")
 	}
 	for _, p := range []struct {
 		name string

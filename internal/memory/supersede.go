@@ -143,6 +143,7 @@ const (
 	MarkNew        = "new"        // 새 기억 줄로 알림
 	MarkTool       = "tool"       // 도구 호출 직전에 넣음
 	MarkBundle     = "bundle"     // 세션 묶음에 넣었다가 다시 만들 때 뺌(ReplaceSessionBundleAt)
+	MarkCandidate  = "candidate"  // 요청 회상의 후보 줄로 제목만 보임: 본문은 아직 주지 않았다
 )
 
 // MarkSession records that the session was given ids as kind.

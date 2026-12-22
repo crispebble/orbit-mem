@@ -597,32 +597,35 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoLearn = b
-	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords":
+	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords", "recallMaxLines":
 		n, err := strconv.Atoi(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*int{"recallChars": &cfg.RecallChars,
-			"correctionRepeatSessions": &cfg.CorrectionRepeatSessions, "taskRecallMinWords": &cfg.TaskRecallMinWords}[key] = n
+			"correctionRepeatSessions": &cfg.CorrectionRepeatSessions, "taskRecallMinWords": &cfg.TaskRecallMinWords,
+			"recallMaxLines": &cfg.RecallMaxLines}[key] = n
 	case "saveNearMin":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		cfg.SaveNearMin = f // 범위·NaN은 config.Save의 검증이 거절한다
-	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare":
+	case "recallMinScore", "recallMinCoverage", "recallMinRelative", "recallMinCoverageOneWord", "taskRecallMinScore", "taskRecallMinRelative", "taskRecallMinTitleShare",
+		"recallCandidateMinScore", "recallCandidateMinRelative":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*float64{"recallMinScore": &cfg.RecallMinScore, "recallMinCoverage": &cfg.RecallMinCoverage, "recallMinRelative": &cfg.RecallMinRelative,
 			"recallMinCoverageOneWord": &cfg.RecallMinCoverageOneWord, "taskRecallMinScore": &cfg.TaskRecallMinScore, "taskRecallMinRelative": &cfg.TaskRecallMinRelative,
-			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
+			"taskRecallMinTitleShare": &cfg.TaskRecallMinTitleShare,
+			"recallCandidateMinScore": &cfg.RecallCandidateMinScore, "recallCandidateMinRelative": &cfg.RecallCandidateMinRelative}[key] = f // 범위·NaN은 config.Save의 검증이 거절한다
 	default:
 		if config.Removed(key) {
 			return i18n.Errorf("cli.config.err.removed_key", key)
 		}
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval·metrics")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·recallCandidateMinScore·recallCandidateMinRelative·recallMaxLines·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval·metrics")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

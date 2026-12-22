@@ -107,6 +107,13 @@ type Config struct {
 	// 미만인 것은 뺀다. 확정을 앞에 두는 순서 때문에 약하게 맞은 기억이 3줄에 끼는 것을 막는다. 0 < x ≤ 1. 이 키가 없는 옛
 	// 파일은 기본값이다.
 	RecallMinRelative float64 `json:"recallMinRelative"`
+	// 요청 회상의 후보 단(계획 T11b): 확실한 단에 들지 않은 기억 가운데 찾기 점수가 recallCandidateMinScore 이상이고, 지금
+	// 자리에서 보이는 기억 전체의 1위 점수의 recallCandidateMinRelative배 이상이며, 맞은 낱말이 둘 이상이거나 맞은 비율이
+	// 0.3 이상인 것을 제목과 id만 덧붙인다. 0 < x ≤ 1. recallMaxLines는 두 단을 합친 줄 수 상한이고(3~10), 확실한 단의
+	// 상한(3줄)과 같은 3으로 두면 후보 단이 꺼진다. 이 키들이 없는 옛 파일은 기본값이다.
+	RecallCandidateMinScore    float64 `json:"recallCandidateMinScore"`
+	RecallCandidateMinRelative float64 `json:"recallCandidateMinRelative"`
+	RecallMaxLines             int     `json:"recallMaxLines"`
 	// 위임 회상의 문턱(설계 보완, 계획 1-6 b6 T1): 위임 글은 길고 여러 주제라 맞은 비율을 쓰지 않는다. 위임 글의 내용 낱말
 	// (명령형 어미·위임 머리 낱말·항목 번호를 뺀 것, memory.TaskWords) 가운데 taskRecallMinWords개 이상이 맞고, 찾기 점수가
 	// taskRecallMinScore 이상이며, 1위 점수의 taskRecallMinRelative배 이상인 기억만 넣는다. 점수·배는 0 < x ≤ 1, 낱말 수는
@@ -154,6 +161,8 @@ type Config struct {
 // 틀린 회상 6/98 6.1%·넣지 않음 43/46 93.5%다. 고를 때는 요청 적중 77/91·틀린 회상 7/104·넣지 않음 42/46·위임 적중 4/21(당시
 // 정의)이었고, deploy-fact를 6개 사례의 허용으로 낮춘 라벨 변경(2026-11-09, 사용자 결정)·위임 제목 몫 문턱(b7f)·지표 정의
 // 변경을 거쳐 지금 값이 됐다. 아래 비교 값은 고를 때의 것이다.
+//   - 아래 「같은 결과」 구간은 칸 길이를 보지 않던 점수 식에서 잰 것이다. 지금 식(memory의 rank.go)에서도 기본값의 공개 묶음
+//     지표는 같다.
 //   - recallMinScore 0.3: 저장소가 모르는 낱말을 빼고 재는 회상 점수에서 0.2~0.35가 같은 결과인 평탄 구간의 가운데다(0.4부터
 //     적중이 준다).
 //   - recallMinCoverage 0.25·recallMinCoverageOneWord 0.3: 한 낱말 비율을 0.25로 내리면 틀린 회상이 14.7%로, 0.35로 올리면
@@ -170,13 +179,19 @@ const (
 	DefaultRecallMinCoverage        = 0.25
 	DefaultRecallMinCoverageOneWord = 0.3
 	DefaultRecallMinRelative        = 0.9
-	DefaultTaskRecallMinScore       = 0.1
-	DefaultTaskRecallMinWords       = 3
-	DefaultTaskRecallMinRelative    = 0.3
-	DefaultTaskRecallMinTitleShare  = 0.05
-	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 점수가 낱말이
-	// 겹치는지에 따라 거의 이진이라 0.5는 입력과 낱말이 겹치지 않는 기억을 막고, 겹치는 기억은 지난다. 값을 올릴수록 무관
-	// 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의 문턱(DefaultRecallMinScore)과는 따로 둔다.
+	// DefaultRecallCandidateMinScore·DefaultRecallCandidateMinRelative·DefaultRecallMaxLines는 후보 단의 기본값이다(계획 T11b).
+	DefaultRecallCandidateMinScore    = 0.2
+	DefaultRecallCandidateMinRelative = 0.6
+	DefaultRecallMaxLines             = 5
+	DefaultTaskRecallMinScore         = 0.1
+	DefaultTaskRecallMinWords         = 3
+	DefaultTaskRecallMinRelative      = 0.3
+	DefaultTaskRecallMinTitleShare    = 0.05
+	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
+	// 겹치지 않는 기억은 0점이라 막힌다. 제목에 맞은 낱말은 1에 가깝고, 본문에만 있는 낱말은 본문이 길수록 낮다(한 번 나온
+	// 낱말이면 본문이 약 170 토큰을 넘을 때 0.5 아래). 그래서 긴 본문에만 걸린 기억은 막힌다. 공개 평가 묶음의 도구 사례는
+	// 0.2~0.7에서 결과가 같다. 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
+	// 문턱(DefaultRecallMinScore)과는 따로 둔다.
 	DefaultToolInputMinScore = 0.5
 	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음과 실제
 	// 기록 재생에서 0.1~0.2가 같은 결과여서 그 가운데 가장 작은 값을 쓴다(명세 R-2).
@@ -189,6 +204,13 @@ const (
 const (
 	MinTaskRecallMinWords = 2
 	MaxTaskRecallMinWords = 40
+)
+
+// MinRecallMaxLines and MaxRecallMaxLines bound recallMaxLines. The least is the sure tier's own lines (3), which
+// leaves no room for candidates; the character limit of the recall keeps the most from growing the injection.
+const (
+	MinRecallMaxLines = 3
+	MaxRecallMaxLines = 10
 )
 
 // MaxPromptRecallChars is the length of the work recall of one request (설계 4절 B1 ≤500자). recallChars can only lower it.
@@ -262,6 +284,7 @@ func Default() Config {
 		CorrectionRepeatSessions: 3, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
 		SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
+		RecallCandidateMinScore: DefaultRecallCandidateMinScore, RecallCandidateMinRelative: DefaultRecallCandidateMinRelative, RecallMaxLines: DefaultRecallMaxLines,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
 		AutoLearn: true, FindStripParticles: false}
@@ -299,6 +322,15 @@ func (c Config) Validate() error {
 	}
 	if !(c.RecallMinRelative > 0 && c.RecallMinRelative <= 1) {
 		return i18n.Errorf("config.err.recall_min_relative", c.RecallMinRelative)
+	}
+	if !(c.RecallCandidateMinScore > 0 && c.RecallCandidateMinScore <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_score", c.RecallCandidateMinScore)
+	}
+	if !(c.RecallCandidateMinRelative > 0 && c.RecallCandidateMinRelative <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_relative", c.RecallCandidateMinRelative)
+	}
+	if c.RecallMaxLines < MinRecallMaxLines || c.RecallMaxLines > MaxRecallMaxLines {
+		return i18n.Errorf("config.err.recall_max_lines", MinRecallMaxLines, MaxRecallMaxLines, c.RecallMaxLines)
 	}
 	if !(c.RecallMinCoverageOneWord > 0 && c.RecallMinCoverageOneWord <= 1) {
 		return i18n.Errorf("config.err.recall_min_coverage_one_word", c.RecallMinCoverageOneWord)

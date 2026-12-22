@@ -79,7 +79,7 @@ func (p rankPolicy) beforeTool(a, b rankKey) (first, decided bool) {
 	return p.before(a, b)
 }
 
-// rankHits orders the hits of a recall, best first (see recallHits): the rank rule (rankPolicy.before), then
+// rankHits orders the hits of a recall, best first (see recallHitsOf): the rank rule (rankPolicy.before), then
 // find score, share of the request's words, this place's own before the user's (S3 명세 2.8), age (newer
 // first), last edit, id. A memory is past its review
 // day by its own review date and the clock (Memory.Freshness), which is a single comparison, so rankHits makes

@@ -27,9 +27,9 @@
         "requests": {
           "cases": 108,
           "hit": {
-            "num": 58,
+            "num": 62,
             "den": 73,
-            "value": 0.7945
+            "value": 0.8493
           },
           "injected": 180,
           "correct": 74,
@@ -73,9 +73,9 @@
             "value": 0.8889
           },
           "recoverMissed": {
-            "num": 13,
-            "den": 14,
-            "value": 0.9286
+            "num": 9,
+            "den": 10,
+            "value": 0.9
           },
           "b2Chars": {
             "n": 18,
@@ -232,9 +232,9 @@
         "requests": {
           "cases": 46,
           "hit": {
-            "num": 24,
+            "num": 26,
             "den": 31,
-            "value": 0.7742
+            "value": 0.8387
           },
           "injected": 82,
           "correct": 28,
@@ -258,7 +258,7 @@
             "max": 978
           },
           "hitByStart": 1,
-          "hitByEarlier": 1,
+          "hitByEarlier": 0,
           "hitByNews": 0,
           "news": {
             "requests": 0,
@@ -278,9 +278,9 @@
             "value": 0.8333
           },
           "recoverMissed": {
-            "num": 6,
-            "den": 7,
-            "value": 0.8571
+            "num": 4,
+            "den": 5,
+            "value": 0.8
           },
           "b2Chars": {
             "n": 7,
@@ -437,9 +437,9 @@
         "requests": {
           "cases": 154,
           "hit": {
-            "num": 82,
+            "num": 88,
             "den": 104,
-            "value": 0.7885
+            "value": 0.8462
           },
           "injected": 262,
           "correct": 102,
@@ -463,7 +463,7 @@
             "max": 978
           },
           "hitByStart": 1,
-          "hitByEarlier": 1,
+          "hitByEarlier": 0,
           "hitByNews": 0,
           "news": {
             "requests": 0,
@@ -483,9 +483,9 @@
             "value": 0.8667
           },
           "recoverMissed": {
-            "num": 19,
-            "den": 21,
-            "value": 0.9048
+            "num": 13,
+            "den": 15,
+            "value": 0.8667
           },
           "b2Chars": {
             "n": 25,

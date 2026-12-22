@@ -176,6 +176,7 @@ func (r *recaller) do(op string, req host.Request) (bench.Shown, error) {
 	shown := bench.Shown{IDs: ids, Chars: len([]rune(rec.Text)), Text: rec.Text}
 	if op == host.OpRecall { // 요청 훅: 앞의 「이 세션 중 바뀐 것」(B3) 몫을 회상(B1)과 나눈다
 		shown.News, shown.NewsChars = inject.NewsShare(rec.Text, ids)
+		shown.Candidates = inject.CandidateShare(rec.Text, ids)
 	}
 	var err error
 	if shown.Dead, shown.DeadWhy, err = r.dead(ids); err != nil {
