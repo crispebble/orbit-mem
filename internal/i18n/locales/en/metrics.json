@@ -25,5 +25,18 @@
   "metrics.top_item": "- %s (%s) %d times",
   "metrics.usage": "- Usage verdicts: followed %d · violated %d · irrelevant %d",
   "metrics.usage_irrelevant": "- Irrelevant: %s",
-  "metrics.usage_violated": "- Violated: %s"
+  "metrics.usage_violated": "- Violated: %s",
+  "metrics.track.off": "- Usage metrics are off. Turn them on: orbit-mem config set metrics true",
+  "metrics.track.head": "[Usage metrics]",
+  "metrics.track.writes": "- Writes: saved %d · edited %d · superseded %d · removed %d · restored %d · pin %d · unpin %d (by channel: %s)",
+  "metrics.track.reverts": "- %d reverts (within 1h %d · 1d %d · 7d %d · later %d; reverted channel: %s), %d redone",
+  "metrics.track.cleanup": "- %d cleanup reports: applied %s; rejected %s; items reverted within 7 days %d",
+  "metrics.track.bridge": "- auto memory files: %d new · %d changed (new orbit-mem saves in the period %d)",
+  "metrics.track.lines": "- Nudge line %d times (followed by a save or edit %d/%d) · changes block %d times with %d changes (%d reverted later)",
+  "metrics.track.injection": "- Injected: %d session starts, average %d chars · %d requests, average %d chars · %d re-injections",
+  "metrics.track.recall": "- Recall: %d/%d requests, %d memories shown (%d candidates), read %d/%d (candidates %d/%d)",
+  "metrics.track.find": "- memory_find %d calls (%d empty), rank read 1:%d 2:%d 3:%d 4-8:%d 9+:%d, missed by recall (approx.) %d, memory_get not matched to a session %d",
+  "metrics.track.ratio": "- Reverted within 7 days: conversation %d/%d · cleanup %d/%d · CLI %d/%d (changes older than 7 days only %d/%d · %d/%d · %d/%d)",
+  "metrics.track.auto": "- Upkeep (left out of writes and ratios) %d: %s",
+  "metrics.track.unlinked": "- Read and follow leave out %d recalled memories and %d nudge lines of hosts whose sessions cannot be matched"
 }

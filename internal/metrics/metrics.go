@@ -112,8 +112,9 @@ type Report struct {
 	Usage        Usage                `json:"usage"`
 	Ledger       memory.LedgerSummary `json:"ledger"`
 	Graph        Graph                `json:"graph"`
-	States       map[string]int       `json:"states"` // 지금 기억 수(상태별)
-	Legacy       memory.LegacyCount   `json:"legacy"` // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
+	States       map[string]int       `json:"states"`   // 지금 기억 수(상태별)
+	Legacy       memory.LegacyCount   `json:"legacy"`   // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
+	Tracking     Tracking             `json:"tracking"` // 실사용 지표(설정 metrics, 계획 T10)
 	// 옛 기억 정리를 시작하기 전 상태별 기억 수(끝 기준 3의 「전」). 시작하지 않았으면 nil
 	LegacyBaseline *memory.LegacyBaseline `json:"legacyBaseline,omitempty"`
 }
@@ -355,6 +356,9 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 	if b, ok := s.LegacyBaseline(); ok {
 		r.LegacyBaseline = &b
 	}
+	if r.Tracking, err = track(s, from, to); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
@@ -457,5 +461,6 @@ func RenderIn(r Report, lg i18n.Lang) string {
 		}
 		b.WriteString(i18n.TIn(lg, "metrics.legacy_left", l.Left) + "\n")
 	}
+	renderTracking(&b, lg, r.Tracking)
 	return b.String()
 }

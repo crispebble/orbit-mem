@@ -52,6 +52,7 @@ func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injec
 	if role != "" {
 		b.WriteString(role)
 		inj.MemoryIDs = append(inj.MemoryIDs, coreIDs...)
+		inj.TitleIDs = append(inj.TitleIDs, coreIDs...)
 		inj.mark(memory.MarkShown, coreIDs...)
 	}
 	return inj.done(&b)

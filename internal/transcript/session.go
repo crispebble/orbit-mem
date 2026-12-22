@@ -36,6 +36,9 @@ import (
 // process started under the old one keeps running.
 var followVias = []string{"clear", "compact"}
 
+// FollowVias are those words, for a reader that joins the sessions of one conversation.
+func FollowVias() []string { return slices.Clone(followVias) }
+
 const (
 	// maxHops bounds how many continuations Current follows.
 	maxHops = 16

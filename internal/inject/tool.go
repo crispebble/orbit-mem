@@ -208,6 +208,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if len(pointed) > 0 {
 		b.WriteString(pointer + "\n")
 		inj.MemoryIDs = append(inj.MemoryIDs, pointed...)
+		inj.TitleIDs = append(inj.TitleIDs, pointed...)
 		inj.mark(markToolMore, pointed...)
 	}
 	inj = inj.done(&b)

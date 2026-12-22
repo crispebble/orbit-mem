@@ -72,6 +72,9 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 	return learnLines(s, cfg, lines, &told), told
 }
 
+// ChangedHead is the first line of the 「바뀐 것」 block, for a reader of the injected text (the metrics).
+const ChangedHead = changedHead
+
 // changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
 // the block is made, so what is shown (changesTold.shown) is counted here and nowhere else.
 func changesBlock(s *memory.Store, host, session string) changesTold {
