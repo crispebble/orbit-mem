@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func webSource(trust string) Source {
@@ -154,6 +156,7 @@ func TestUpdate_등급_칸이_없는_DB는_낮춘_출처의_고침을_통째로_
 }
 
 func TestUpdate_같은_키로_두_연결이_동시에_고쳐도_고침과_출처는_한_번이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 2 {

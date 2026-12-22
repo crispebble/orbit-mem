@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 늦은 줄 표시와 한 시점 찾기(ORBIT-25 후속 6·9a): 쓰기 끝과 찾기는 기억 전부를 훑지 않고, 옛 실행 파일이 memories만
@@ -91,6 +93,7 @@ func isFullScan(detail string) bool {
 // indexedStore is a store of n memories made with SQL and indexed (no late rows).
 func indexedStore(t *testing.T, n int) (*Store, string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -262,6 +265,7 @@ func TestFindScored_질의가_있으면_점수가_붙은_후보만_읽는다(t *
 }
 
 func TestFindScored_읽는_도중_다른_연결이_써도_한_시점의_결과다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	opens := append([]readOpen{{"Open", func(p string) (*Store, SchemaInfo, error) {
 		s, err := Open(p)
 		return s, SchemaInfo{State: SchemaOK}, err
@@ -337,6 +341,7 @@ func hitsText(hs []Hit) string {
 }
 
 func TestFindScored_읽기_열기와_읽기_전용에서도_늦은_줄까지_같은_결과이고_채우지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	w, err := Open(path)
 	if err != nil {
@@ -378,6 +383,7 @@ func dropLate(t *testing.T, db interface {
 }
 
 func TestIndexLate_늦은_표시가_없는_판5_DB는_쓰기_열기가_사본을_남기고_표시를_채운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	home := t.TempDir()
 	path := filepath.Join(home, "memory.db")
 	s, err := Open(path)
@@ -437,6 +443,7 @@ func TestIndexLate_늦은_표시가_없는_판5_DB는_쓰기_열기가_사본을
 }
 
 func TestIndexLate_열려_있던_저장소의_DB에서_표시가_사라져도_쓰기와_찾기가_되고_다음_열기가_맞춘다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	a, err := Open(path)
 	if err != nil {

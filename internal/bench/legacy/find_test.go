@@ -6,6 +6,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/legacy"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // findSet은 얼린 찾기(87ab0fb memory_find)를 보는 묶음이다. 점수는 87ab0fb Relevance로 손으로 셌다:
@@ -29,6 +30,7 @@ const findSet = `{
 
 func openEnv(t *testing.T, p *bench.Prepared) bench.Env {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := p.Copy()
 	if err != nil {
 		t.Fatal(err)

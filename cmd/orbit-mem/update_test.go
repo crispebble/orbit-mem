@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/update"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
@@ -27,6 +28,7 @@ import (
 // releaseServer is a fake GitHub: the newest tag is latest, and its archive holds body.
 func releaseServer(t *testing.T, latest, body string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
+	testtier.Heavy(t, "localhost server")
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
@@ -61,6 +63,7 @@ type updEnv struct {
 
 func updateSetup(t *testing.T, srv *httptest.Server) *updEnv {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	home(t)
 	t.Setenv("ORBIT_MEM_BASE_URL", srv.URL)
 	e := &updEnv{target: filepath.Join(t.TempDir(), "orbit-mem")}
@@ -334,6 +337,7 @@ func TestHook_요청_훅은_갱신을_요청하지_않는다(t *testing.T) {
 
 // 서버가 영영 응답하지 않거나 거절해도 훅은 네트워크를 건드리지 않고 기본 문맥을 그대로 0.5초 안에 낸다.
 func TestHook_서버가_막혀도_기본_문맥을_바로_낸다(t *testing.T) {
+	testtier.Heavy(t, "localhost server")
 	block := make(chan struct{})
 	var hits atomic.Int32
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); <-block }))

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -25,6 +26,7 @@ func saveFact(t *testing.T, s *memory.Store, title, body string, aliases []strin
 // connectWith is connect with the options o over a store at path that seed fills first.
 func connectSeeded(t *testing.T, path string, o Options, seed func(*memory.Store)) *mcp.ClientSession {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(path)
 	if err != nil {
 		t.Fatal(err)

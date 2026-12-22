@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func hookIn(session, cwd, prompt string) string {
@@ -20,6 +21,7 @@ func hookIn(session, cwd, prompt string) string {
 
 func activities(t *testing.T) []memory.Activity {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := openStore()
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +53,7 @@ func hook(t *testing.T, stdin string, args ...string) string {
 // real git. It gives the file's line count so far (시간에 기대지 않고 git 실행 수를 센다).
 func countingGit(t *testing.T) func() int {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if runtime.GOOS == "windows" {
 		t.Skip("가짜 git이 셸 스크립트라 Windows에서는 돌지 않는다(실행 수 세기는 unix에서 본다)")
 	}

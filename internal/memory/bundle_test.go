@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 다시 만든 묶음은 그 묶음을 읽은 뒤 아무도 고치지 않았을 때만 들어간다: 뺀 기억을 저장된 묶음이 아직 갖고 있어야 한다.
@@ -103,6 +105,7 @@ func TestForget_세션_표시는_남기고_기억의_글은_담지_않는다(t *
 
 // 여러 연결이 같은 옛 묶음에서 다시 만든 묶음을 한꺼번에 넣는다. 하나만 들어가고 나머지는 아무것도 바꾸지 않는다.
 func TestReplaceSessionBundle_동시에_고쳐도_한쪽만_적용된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	var stores []*Store
 	for range 4 {

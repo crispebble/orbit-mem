@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 type hookFile struct {
@@ -273,6 +275,7 @@ func TestWrite와_Diff(t *testing.T) {
 // 끝 기준: 훅 명령은 sh에서 PATH의 orbit-mem을 부른다. 없으면 시작 훅만 설치 안내 JSON을 내고 모두 종료 0,
 // 있으면 그 orbit-mem을 인자와 함께 부르고, 그 orbit-mem이 실패해도 안내가 섞이지 않는다.
 func TestHook_sh_꼴(t *testing.T) {
+	testtier.Heavy(t, "process")
 	if runtime.GOOS == "windows" {
 		t.Skip("sh 꼴")
 	}

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 스키마 6 이행(명세 6.3, L-1 기본값, Q-3, E-3): 5 → 6은 표·열 추가와 채우기·다시 색인을 한 트랜잭션에서 한다.
@@ -33,6 +35,7 @@ const (
 // cadence, and an index that matches the memories with no late marks.
 func v5DB(t *testing.T, path string) v5Memories {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)

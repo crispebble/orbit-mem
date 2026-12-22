@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // countingGit puts a git in front of PATH that writes one line per run to a file and then runs
@@ -14,6 +16,7 @@ import (
 // 시간에 기대지 않고 git 실행 수를 센다(간헐 실패 a8b: 훅 한도 안에서 git이 여러 번 돌았다).
 func countingGit(t *testing.T, body string) func() int {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if runtime.GOOS == "windows" {
 		t.Skip("가짜 git이 셸 스크립트라 Windows에서는 돌지 않는다(실행 수 세기는 unix에서 본다)")
 	}

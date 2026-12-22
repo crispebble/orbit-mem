@@ -8,11 +8,13 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func connectOpts(t *testing.T, o Options) (*mcp.ClientSession, *memory.Store) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +103,7 @@ func TestSave_AI는_등급을_낮출_수_있고_모르는_값은_도구_오류�
 
 // 사람 CLI 통로(Tools)는 상한 owner를 조립 지점이 넣는다. Lower는 이번 호출 상한을 낮추기만 한다.
 func TestTools_상한을_넣으면_owner이고_Lower는_낮추기만_한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

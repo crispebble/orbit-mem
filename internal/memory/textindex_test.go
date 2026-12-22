@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // FTS5 색인 가공 글, 찾기 질의 토큰과 후보 MATCH 글(설계 7절, ORBIT-25).
@@ -132,6 +133,7 @@ func TestQueryTokens_점수용_토큰은_중복이_없다(t *testing.T) {
 
 func ftsDB(t *testing.T) *sql.DB {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(filepath.Join(t.TempDir(), "fts.db")))
 	if err != nil {
 		t.Fatal(err)

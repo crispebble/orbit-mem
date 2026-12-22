@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 대화 기록 읽기와 읽은 위치(계획 T2·D2, 명세 V-3·V-6·V-9·V-10). DB와 기록 파일은 모두 t.TempDir() 안에 만든다.
@@ -19,6 +20,7 @@ const host = "claude"
 
 func newStore(t *testing.T, path string) *memory.Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(path)
 	if err != nil {
 		t.Fatal(err)

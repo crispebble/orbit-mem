@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestOpen_옛_DB에_2차_열과_표를_더한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -281,6 +284,7 @@ func TestLedger_되돌리기는_그_뒤에_바뀐_기억을_덮지_않는다(t *
 }
 
 func TestOpen_옛_DB를_여러_프로세스가_동시에_처음_열어도_된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	db, _ := sql.Open("sqlite", "file:"+path)
 	db.Exec(`CREATE TABLE retros (id TEXT PRIMARY KEY, kind TEXT NOT NULL, period TEXT NOT NULL, status TEXT NOT NULL, host TEXT NOT NULL DEFAULT '',

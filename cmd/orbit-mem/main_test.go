@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,6 +26,7 @@ func run(t *testing.T, stdin string, args ...string) (string, string, int) {
 
 func home(t *testing.T) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite home")
 	h := t.TempDir()
 	t.Setenv("ORBIT_HOME", h)
 	t.Setenv("ORBIT_LANG", "")         // 이 컴퓨터의 언어 설정과 무관하게 기본(영어)으로 돈다
@@ -41,6 +43,7 @@ func home(t *testing.T) string {
 
 func seed(t *testing.T) *memory.Store {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := openStore()
 	if err != nil {
 		t.Fatal(err)
