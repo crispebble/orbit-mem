@@ -79,19 +79,14 @@ func TestSessionPromptCount_사람_요청_수와_행_유무를_구별한다(t *t
 	}
 }
 
-// reported finishes a run whose counts are given; the usage verdicts are written while the run is open.
-func reported(t *testing.T, s *Store, c *clock, counts string, verdicts ...string) LearnTicket {
+// reported finishes a run whose counts are given.
+func reported(t *testing.T, s *Store, c *clock, counts string) LearnTicket {
 	t.Helper()
 	tk := acquired(t, s)
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(time.Minute)
-	for _, v := range verdicts {
-		if err := s.RecordEvent(Event{Kind: EventMemoryUsed}, map[string]any{"memoryId": "m-x", "verdict": v}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if _, err := s.DB().Exec(`UPDATE learn_runs SET counts=? WHERE ticket_hash=?`, counts, learnTicketHash(tk.Ticket)); err != nil {
 		t.Fatal(err)
 	}
@@ -102,20 +97,16 @@ func reported(t *testing.T, s *Store, c *clock, counts string, verdicts ...strin
 	return tk
 }
 
-func TestLearnView_끝난_마지막_정리의_결과를_센다_따름과_어김은_그_정리_동안의_판정이다(t *testing.T) {
+func TestLearnView_끝난_마지막_정리의_결과를_항목_종류별로_센다(t *testing.T) {
 	s, c := newTestStore(t)
-	// 정리 밖에서 낸 판정은 세지 않는다.
-	if err := s.RecordEvent(Event{Kind: EventMemoryUsed}, map[string]any{"memoryId": "m-y", "verdict": UsageFollowed}); err != nil {
-		t.Fatal(err)
-	}
-	c.t = c.t.Add(time.Minute)
-	reported(t, s, c, `{"correction":2,"judgment":3,"merge":1,"stale":4,"topic":5,"rejected":1}`, UsageFollowed, UsageFollowed, UsageViolated)
+	reported(t, s, c, `{"add":1,"correction":2,"judgment":3,"merge":1,"remove":1,"stale":4,"topic":5,"rejected":1,"changed":7,"coredown":1}`)
 	v, err := s.LearnView()
 	if err != nil || v.Result == nil {
 		t.Fatalf("%+v %v", v, err)
 	}
 	r := v.Result
-	if r.Corrections != 2 || r.Followed != 2 || r.Violated != 1 || r.Merged != 1 || r.Stale != 4 || r.Total() != 10 {
+	if r.Counts[LearnAdd] != 1 || r.Counts[LearnCorrection] != 2 || r.Counts[LearnMerge] != 1 || r.Counts[LearnRemove] != 5 ||
+		r.Counts[LearnTopic] != 5 || r.Total() != 14 {
 		t.Fatalf("결과 수: %+v", r)
 	}
 }
@@ -126,7 +117,7 @@ func TestLearnShownThrough_결과를_한_번만_보이게_하고_그_앞의_것�
 	c.t = c.t.Add(48 * time.Hour)
 	reported(t, s, c, `{"stale":1}`)
 	v, _ := s.LearnView()
-	if v.Result == nil || v.Result.Stale != 1 {
+	if v.Result == nil || v.Result.Counts[LearnRemove] != 1 {
 		t.Fatalf("가장 나중 정리가 보인다: %+v", v.Result)
 	}
 	if err := s.LearnShownThrough(v.Result.RunID); err != nil {
@@ -219,7 +210,7 @@ func TestLearnView_재료를_받고_끝내지_않은_정리의_결과도_한_번
 	if err != nil || v.Result == nil {
 		t.Fatalf("끝내지 않은 정리의 결과가 없다: %+v %v", v, err)
 	}
-	if r := v.Result; r.RunID != tk.RunID || !r.Unfinished || r.Stale != 1 || r.Total() != 1 || r.DoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() {
+	if r := v.Result; r.RunID != tk.RunID || !r.Unfinished || r.Counts[LearnRemove] != 1 || r.Total() != 1 || r.DoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() {
 		t.Fatalf("결과: %+v", r)
 	}
 	if v.LastDoneAt != tk.CreatedAt+LearnRunTTL.Milliseconds() {
