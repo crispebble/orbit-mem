@@ -76,6 +76,7 @@ func TestCross_AC9_실패했던_사례는_MCP_도구_첫_호출에_성공한다(
 			}
 			Expect map[string]struct {
 				State, SupersededBy, Body string
+				Version                   int
 				Pinned                    *bool
 			}
 		}
@@ -146,7 +147,8 @@ func TestCross_AC9_실패했던_사례는_MCP_도구_첫_호출에_성공한다(
 					t.Fatal(err)
 				}
 				if got.State != want.State || (want.SupersededBy != "" && got.SupersededBy != ids[want.SupersededBy]) ||
-					(want.Body != "" && got.Body != want.Body) || (want.Pinned != nil && got.Pinned != *want.Pinned) {
+					(want.Body != "" && got.Body != want.Body) || (want.Version != 0 && got.Version != want.Version) ||
+					(want.Pinned != nil && got.Pinned != *want.Pinned) {
 					t.Errorf("%s: %+v, want %+v", ref, got, want)
 				}
 			}
