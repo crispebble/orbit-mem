@@ -187,3 +187,68 @@ func TestScale_본문을_약_400자로_채워도_도구_적중이_같다(t *test
 		t.Errorf("도구 적중: 채우기 전 %v, 채운 뒤 %v", plain, padded)
 	}
 }
+
+// taskIDs are the expected memories the delegated recall brought, "<case> <id>" per memory, over the holdout set
+// with memories as given.
+func taskIDs(t *testing.T, memories func([]bench.MemorySpec) []bench.MemorySpec) []string {
+	t.Helper()
+	set, err := bench.Read(holdoutSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Memories = memories(set.Memories)
+	p, err := bench.Prepare(set, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	rep, err := bench.Run(p, factory(t, paths.Current))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	for _, c := range p.Set.Cases {
+		want[c.ID] = c.Expect
+	}
+	var got []string
+	for _, r := range rep.Runs[0].Cases {
+		if r.Sub == nil {
+			continue
+		}
+		for _, id := range want[r.ID] {
+			if slices.Contains(r.Sub.IDs, id) {
+				got = append(got, r.ID+" "+id)
+			}
+		}
+	}
+	return got
+}
+
+// 긴 본문은 그 기억의 점수를 낮춘다. 위임 회상의 점수 문턱(taskRecallMinScore)이 그 때문에 제목·본문에 걸리던 기억을 떨어뜨리면
+// 안 된다: 본문 뒤에 위임 글과 겹치지 않는 낱말을 붙여 약 4,000자로 늘려도 위임에 오는 정답이 같아야 한다.
+func TestScale_본문이_약_4000자로_길어져도_위임_적중이_같다(t *testing.T) {
+	fixHome(t)
+	long := func(ms []bench.MemorySpec) []bench.MemorySpec {
+		out := slices.Clone(ms)
+		for i := range out {
+			if out[i].Pinned { // 상시 핵심은 글자 한도가 있다
+				continue
+			}
+			var b strings.Builder
+			b.WriteString(out[i].Body)
+			for n, chars := 0, utf8.RuneCountInString(out[i].Body); chars < 4000; n++ {
+				w := fmt.Sprintf(" zz%dq%d", i, n)
+				b.WriteString(w)
+				chars += len(w)
+			}
+			out[i].Body = strings.TrimSpace(b.String())
+		}
+		return out
+	}
+	plain := taskIDs(t, func(ms []bench.MemorySpec) []bench.MemorySpec { return ms })
+	padded := taskIDs(t, long)
+	t.Logf("delegated hits: %d plain, %d long", len(plain), len(padded))
+	if len(plain) == 0 || !slices.Equal(plain, padded) {
+		t.Errorf("위임 적중: 늘리기 전 %v, 늘린 뒤 %v", plain, padded)
+	}
+}

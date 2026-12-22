@@ -136,10 +136,12 @@ type Config struct {
 	// (memory.RecallHit.TitleShare)이 taskRecallMinTitleShare 미만이면 넣지 않는다. 0 < x ≤ 1. 이 키가 없는 옛 파일은 기본값이다.
 	TaskRecallMinTitleShare float64 `json:"taskRecallMinTitleShare"`
 	// 도구 입력 문(명세 T-1): 기본은 켬이다. 켜면 도구 직전 회상은 호스트가 도구 입력(명령·경로)을 준 호출에서, 확정된 규칙이 아닌 기억
-	// (교훈·사실·결정, 그리고 모든 후보)을 그 입력과의 회상 점수(요청 회상과 같은 점수 함수)가 toolInputMinScore 이상일 때만
+	// (교훈·사실·결정, 그리고 모든 후보)을 그 입력에 대한 맞은 몫(memory.ToolInputShares: 입력의 뜻 있는 낱말 가운데 그 기억에
+	// 있는 것의 IDF 비율. 칸·길이·반복은 보지 않고, 더 긴 낱말의 앞부분으로만 있으면 절반)이 toolInputMinScore 이상일 때만
 	// 넣는다. 끄면 그 기억들도 도구 이름만으로 판정한다. 입력 조건(tools 칸의 Bash(git commit), T-2)은 이 스위치와 관계없이
 	// 지킨다. 문턱 기본값은 0.5다. toolInputMinScore는 0 < x ≤ 1이고, 이 키가 없는 옛 파일은 기본값이다.
-	// IDF는 도구 트리거가 달린 기억 집합 기준이라(memory.ToolInputScores) 요청 회상의 점수와 값이 다를 수 있다.
+	// IDF는 도구 트리거가 달린 기억 집합 기준이라 요청 회상의 점수와 값이 다를 수 있다. 문을 지난 기억의 순서는 길이를 보는
+	// 점수(memory.ToolInputScores)가 정한다.
 	ToolInputGate     bool    `json:"toolInputGate"`
 	ToolInputMinScore float64 `json:"toolInputMinScore"`
 	// 순위 스위치(명세 R-1): 스위치는 점수 단계 하나만 켜고 끈다. 켜면 회상 순위(요청·위임·도구 직전)는 점수를
@@ -183,8 +185,11 @@ type Config struct {
 //   - recallMinCoverage 0.25·recallMinCoverageOneWord 0.3: 한 낱말 비율을 0.25로 내리면 틀린 회상이 14.7%로, 0.35로 올리면
 //     적중이 73/91로 바뀐다.
 //   - recallMinRelative 0.9: 0.85와 같은 결과다.
-//   - 위임 taskRecallMinWords 3: 2면 틀린 회상 35%, 4면 적중 1/21. taskRecallMinScore 0.1(0.05~0.15 같음)·
-//     taskRecallMinRelative 0.3(0.25~0.35 같음).
+//   - 위임 taskRecallMinWords 3: 2면 틀린 회상 35%, 4면 적중 1/21. taskRecallMinRelative 0.3(0.25~0.35 같음).
+//   - 위임 taskRecallMinScore 0.07: 공개 묶음의 위임 지표는 0.03~0.1에서 같다. 지금 점수 식은 본문이 길수록 점수를 낮춰,
+//     0.1이면 holdout 묶음의 본문을 약 4,000자로 늘렸을 때 위임에 오던 정답 30개 중 13개가 11개로 준다(0.08이면 12개).
+//     0.07이면 13개가 그대로다. 저장소에 두지 않는 긴 본문 개발 묶음 하나에서는 0.1보다 틀린 위임 회상이 4건 늘고 적중은
+//     같다(식을 바꾸기 전의 틀린 수와 같다).
 //   - 위임 taskRecallMinTitleShare 0.05(계획 1-6 b7f): 위 세 문턱은 기억 207개짜리 공개 묶음에서 골라, 기억 1,326개 저장소의
 //     긴 위임 글(내용 낱말 36~40개)에서는 아무 기억이나 통과했다. 재생 묶음 학습용(사람 미검토 정답표 초안)에서 위임 회상
 //     맞음 24·틀림 309/334 → 맞음 17·틀림 4/25(적중 5/43 → 2/43, 넣지 않음 0/24 → 22/24). 0.045면 틀림 8/34, 0.055면 맞음
@@ -194,14 +199,14 @@ const (
 	DefaultRecallMinCoverage        = 0.25
 	DefaultRecallMinCoverageOneWord = 0.3
 	DefaultRecallMinRelative        = 0.9
-	DefaultTaskRecallMinScore       = 0.1
+	DefaultTaskRecallMinScore       = 0.07
 	DefaultTaskRecallMinWords       = 3
 	DefaultTaskRecallMinRelative    = 0.3
 	DefaultTaskRecallMinTitleShare  = 0.05
-	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 점수 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
-	// 겹치지 않는 기억은 0점이라 막힌다. 제목에 맞은 낱말은 1에 가깝고, 본문에만 있는 낱말은 본문이 길수록 낮다(한 번 나온
-	// 낱말이면 본문이 약 170 토큰을 넘을 때 0.5 아래). 그래서 긴 본문에만 걸린 기억은 막힌다. 공개 평가 묶음의 도구 사례는
-	// 0.2~0.7에서 결과가 같다. 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
+	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 맞은 몫 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
+	// 겹치지 않는 기억은 0이라 막히고, 긴 본문에만 낱말이 있는 기억은 길이 때문에 막히지 않는다. 공개 평가 묶음의 도구
+	// 사례는 0.2~0.7에서 적중이 같고(20/20), 틀린 주입은 0.2에서 2건, 0.5~0.55에서 1건, 0.7에서 0건이다. 본문을 약 400자로
+	// 채우면 세 경우 모두 틀린 주입이 2건 많고 적중은 같다. 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
 	// 문턱(DefaultRecallMinScore)과는 따로 둔다.
 	DefaultToolInputMinScore = 0.5
 	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음과 실제
