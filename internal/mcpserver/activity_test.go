@@ -8,11 +8,13 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/activity"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func connectWith(t *testing.T, o Options) (*mcp.ClientSession, *memory.Store) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)

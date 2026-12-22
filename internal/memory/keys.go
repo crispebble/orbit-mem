@@ -6,27 +6,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"strings"
 )
 
-// 여러 쓰기 경로가 함께 쓰는 정규화 키와 솔트 해시. 사용자 말 확인·발언 대조를 걷어낼 때(명세 · orbit-mem 2판 6절) 그
-// 파일들에서 쓰이던 것만 옮겼다.
-
-// claimKey is the claim of a memory once normalized: its body (Normalize, spaces collapsed, the sentence's
-// punctuation at the ends dropped), or its title when it has no body. Two saves with the same claimKey say the
-// same thing.
-func claimKey(title, body string) string {
-	text := body
-	if strings.TrimSpace(text) == "" {
-		text = title
-	}
-	return strings.Trim(TitleKey(text), " .。!?")
-}
-
-// titleKey is a title normalized as claimKey normalizes a body.
-func titleKey(title string) string {
-	return strings.Trim(TitleKey(title), " .。!?")
-}
+// 여러 파일이 함께 쓰는 도우미: 현재 값 판정, 출처에 남기는 발췌, 이 DB의 솔트 해시.
 
 // live says whether a memory in state is recalled (current).
 func live(state string) bool { return state == StateCurrent }

@@ -27,16 +27,6 @@ func productsOf() place.Map {
 	return cfg.Products
 }
 
-// saveSimilarMinOf is the similar-memory threshold of memory_save in the configuration (config saveSimilarMin).
-// An unreadable configuration gives 0, which the handler reads as the default (memory.DefaultSimilarMin).
-func saveSimilarMinOf() float64 {
-	cfg, err := loadConfig()
-	if err != nil {
-		return 0
-	}
-	return cfg.SaveSimilarMin
-}
-
 // saveNearMinOf is the floor of memory_save's close memories in the configuration (config saveNearMin).
 // An unreadable configuration gives 0, which the handler reads as the default (memory.DefaultNearMin).
 func saveNearMinOf() float64 {

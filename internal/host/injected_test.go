@@ -7,11 +7,13 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // F-6: 주입 사건에는 사건을 기록할 때 읽은 id별 기억 상태가 남는다(기존 칸은 그대로).
 // 묶음 재전달에 기대지 않고 injected()에 네 상태의 기억과 없는 id를 직접 준다.
 func TestInjected_주입_기록에_기억_상태가_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
 		t.Fatal(err)

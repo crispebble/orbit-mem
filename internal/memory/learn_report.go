@@ -184,6 +184,7 @@ func (s *Store) LearnReport(ticket string, items []LearnItem, o LearnOptions) (L
 			return out, err
 		}
 	}
+	s.recordLearnMetric(r.id, items, out.Items)
 	return out, nil
 }
 

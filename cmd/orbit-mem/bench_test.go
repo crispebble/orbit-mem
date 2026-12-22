@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const (
@@ -152,6 +153,7 @@ func sums(t *testing.T, db string) map[string][32]byte {
 
 func openedDB(t *testing.T) (string, *memory.Store) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	db := filepath.Join(t.TempDir(), "src.db")
 	s, err := memory.Open(db)
 	if err != nil {

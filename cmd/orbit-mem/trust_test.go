@@ -6,10 +6,12 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func savedTrust(t *testing.T, out string) string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	var saved struct {
 		Memory memory.Memory `json:"memory"`
 	}

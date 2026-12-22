@@ -11,6 +11,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // recallFixtures is the fixed recall-quality set (testdata/recall_fixtures.json).
@@ -43,6 +44,7 @@ type recallFixtures struct {
 // TestRecallFixtures runs the fixed set through the work recall with no model:
 // a change to recall that moves any answer shows up here.
 func TestRecallFixtures(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	b, err := os.ReadFile(filepath.Join("testdata", "recall_fixtures.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +91,6 @@ func TestRecallFixtures(t *testing.T) {
 	for _, c := range fx.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			cfg := config.Default()
-			cfg.RecentDecisions = 0 // 요청 회상(B1) 줄의 고정 사례다: 결정이 세션 시작 「최근 결정」 줄로 빠지지 않게 한다
 			inj := PromptInjectionWith(s, cfg, fx.Scope, c.Prompt, Options{})
 			var got []string
 			for _, id := range inj.MemoryIDs {

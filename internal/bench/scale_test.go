@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // scaleDistractors is how many generated memories the scale test mixes into the public set: with the public
@@ -77,9 +78,13 @@ func scaleMemories(seed int64, n int, bodyWords []string) []bench.MemorySpec {
 // 규모 시험: 기억이 많고 긴 본문이 섞여도 찾기가 정답을 상위 8개 안에 둔다. 공개 묶음만으로는 기억이 적고 본문이 짧아
 // 긴 기억이 아무 요청에나 앞서는 결함이 보이지 않는다.
 func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8개에_든다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	// minTop8 is the share of answered requests whose whole answer the find keeps in its first 8. The score that
 	// did not look at lengths kept 39 of 84 (46%) here, the score of rank.go 73 of 84 (87%).
 	const minTop8 = 0.80
+	// minRecall is the share of them the request recall brings, sure and candidate lines together. The sure tier
+	// alone brings 68 of 84 (81%) here, both tiers 71 of 84 (85%): without the candidate tier this fails.
+	const minRecall = 0.83
 	fixHome(t)
 	set, err := bench.Read(publicSet)
 	if err != nil {
@@ -116,9 +121,21 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 		}
 		found++
 	}
-	t.Logf("top 8: %d/%d, missed %v", found, total, missed)
+	q := rep.Runs[0].All.Requests
+	if q.Tiers == nil {
+		t.Fatal("요청 회상에 후보 줄이 하나도 없습니다")
+	}
+	sure := fmt.Sprintf("%d/%d", q.Tiers.SureHit.Num, q.Tiers.SureHit.Den)
+	// 후보 단이 정답을 더 가져오지 않으면 합친 적중은 확실한 단만의 적중과 같다.
+	if q.Tiers.SureHit.Num >= q.Hit.Num {
+		t.Errorf("확실한 단만의 적중 %s가 합친 적중 %d/%d보다 적지 않습니다", sure, q.Hit.Num, q.Hit.Den)
+	}
+	t.Logf("top 8: %d/%d, recall %d/%d (sure %s), missed %v", found, total, q.Hit.Num, q.Hit.Den, sure, missed)
 	if total == 0 || float64(found)/float64(total) < minTop8 {
 		t.Errorf("정답이 상위 8개에 든 요청 %d/%d, 기준 %.0f%% 이상", found, total, minTop8*100)
+	}
+	if q.Hit.Value == nil || *q.Hit.Value < minRecall {
+		t.Errorf("요청 회상(확실한 줄과 후보 줄) 적중 %d/%d, 기준 %.0f%% 이상", q.Hit.Num, q.Hit.Den, minRecall*100)
 	}
 }
 
@@ -146,6 +163,7 @@ func paddedBodies(seed int64, ms []bench.MemorySpec, length int) []bench.MemoryS
 // toolHits are the tool cases of the public set, with memories as given, that brought every expected memory.
 func toolHits(t *testing.T, memories func([]bench.MemorySpec) []bench.MemorySpec) []string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	set, err := bench.Read(publicSet)
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +210,7 @@ func TestScale_본문을_약_400자로_채워도_도구_적중이_같다(t *test
 // with memories as given.
 func taskIDs(t *testing.T, memories func([]bench.MemorySpec) []bench.MemorySpec) []string {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	set, err := bench.Read(holdoutSet)
 	if err != nil {
 		t.Fatal(err)

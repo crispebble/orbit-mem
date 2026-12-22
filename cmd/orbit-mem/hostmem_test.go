@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // hostPC is a fake HOME with Claude Code's and Codex's settings folders, a project folder
@@ -23,6 +24,7 @@ type hostPC struct{ home, claude, codex, proj, managed string }
 
 func newHostPC(t *testing.T) hostPC {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	home(t)
 	h := hostPC{home: t.TempDir()}
 	h.claude, h.codex = filepath.Join(h.home, ".claude"), filepath.Join(h.home, ".codex")
@@ -65,7 +67,6 @@ func read(t *testing.T, path string) string {
 }
 
 type statusOut struct {
-	Setting  string `json:"setting"`
 	Overlaps []struct {
 		ID, Host, Settings, Off string
 		On                      bool
@@ -109,12 +110,15 @@ func TestHostMemory_status는_겹침과_저장소를_보이고_파일을_바꾸�
 	write(t, h.toml(), "[features]\nmemories = true\n")
 	write(t, filepath.Join(h.codex, "memories", "MEMORY.md"), "12345")
 	write(t, filepath.Join(h.home, ".claude-mem", "claude-mem.db"), "1234567")
+	for _, args := range [][]string{{"host-memory", "status", "--json"}, {"host-memory", "status"}} {
+		out, _, _ := run(t, "", args...)
+		if strings.Contains(out, "hostMemory") || strings.Contains(out, `"setting"`) {
+			t.Fatalf("%v names a removed setting:\n%s", args, out)
+		}
+	}
 	st := hostStatus(t)
 	if got := onIDs(st); !slices.Equal(got, []string{"claude-auto-memory", "claude-plugin:claude-mem@thedotmack", "codex-memories"}) {
 		t.Fatalf("on: %v", got)
-	}
-	if st.Setting != "ask" {
-		t.Fatalf("setting %q", st.Setting)
 	}
 	want := map[string][2]int64{"claude-auto-memory": {2, 13}, "codex-memories": {1, 5}, "claude-plugin:claude-mem@thedotmack": {1, 7}}
 	for _, o := range st.Overlaps {
@@ -403,16 +407,6 @@ func TestDoctor_다른_기억은_정보로만_보이고_문제로_세지_않는�
 	}
 	if !strings.Contains(read(t, h.settings()), `"autoMemoryEnabled": true`) {
 		t.Fatal("doctor changed the settings")
-	}
-}
-
-func TestConfig_hostMemory는_keep과_ask만_받는다(t *testing.T) {
-	home(t)
-	if _, _, code := run(t, "", "config", "set", "hostMemory", "off"); code == 0 {
-		t.Fatal("accepted off")
-	}
-	if _, _, code := run(t, "", "config", "set", "hostMemory", "ask"); code != 0 {
-		t.Fatal("refused ask")
 	}
 }
 

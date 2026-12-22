@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
@@ -146,13 +145,6 @@ type hostOutcome struct {
 	Manual    []hostResult `json:"manual,omitempty"` // off: the host turns it off itself; file is its command
 }
 
-func hostMemorySetting(cfg config.Config) string {
-	if cfg.HostMemory == "" {
-		return config.HostMemoryAsk
-	}
-	return cfg.HostMemory
-}
-
 func cmdHostMemory(a *app, args []string) error {
 	fs := a.flags("host-memory")
 	host := fs.String("host", "all", "claude | codex | all")
@@ -167,10 +159,6 @@ func cmdHostMemory(a *app, args []string) error {
 	}
 	if len(pos) != 1 || !slices.Contains([]string{"status", "off", "on"}, pos[0]) || !slices.Contains([]string{"claude", "codex", "all"}, *host) {
 		return errUsage
-	}
-	cfg, err := loadConfig()
-	if err != nil {
-		return err
 	}
 	all, warns := hostMemoryOverlaps("")
 	known := map[string]bool{}
@@ -199,7 +187,7 @@ func cmdHostMemory(a *app, args []string) error {
 				sel = append(sel, o)
 			}
 		}
-		return a.printHostStatus(sel, warns, hostMemorySetting(cfg), a.wantJSON(*asJSON))
+		return a.printHostStatus(sel, warns, a.wantJSON(*asJSON))
 	case "off":
 		out, err := hostOff(all, pick)
 		if err != nil {
@@ -386,12 +374,12 @@ func writeSettings(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, setting string, asJSON bool) error {
+func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, asJSON bool) error {
 	if asJSON {
 		if ov == nil {
 			ov = []hostOverlap{}
 		}
-		return a.json(map[string]any{"setting": setting, "overlaps": ov, "warnings": warns})
+		return a.json(map[string]any{"overlaps": ov, "warnings": warns})
 	}
 	if len(ov) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.none"))
@@ -414,7 +402,6 @@ func (a *app) printHostStatus(ov []hostOverlap, warns []hostWarning, setting str
 	for _, w := range warns {
 		fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.status.warning", w.Path, w.Reason))
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.hostmem.status.setting", setting))
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 수용 기준을 판정 전용 묶음(holdout_set.json)의 한 번 판정으로 단언한다(계획 1-6 b6 2차). 판정은 d62c9ea의 규칙·기본값으로
@@ -20,8 +21,10 @@ import (
 // 1차의 공개 묶음 판정용 L-7 단언은 뺐다: 2차에서 공개 묶음 전체를 문턱 고르기에 썼으니 그 판정용은 개발 자료이고, 개발
 // 자료의 값은 baseline-current.json이 그대로 지킨다.
 
-// L-5: 정답이 없는 요청(사람 아닌 글 포함)에 아무것도 넣지 않는 비율 ≥90%.
+// L-5: 정답이 없는 요청(사람 아닌 글 포함)에 아무것도 넣지 않는 비율 ≥90%. 후보 줄(계획 T11b)까지 넣은 값과 확실한 줄만의
+// 값이 모두 넘어야 한다.
 func TestHoldoutAcceptance_L5_넣지_않음은_90퍼센트_이상이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	fixHome(t)
 	set, err := bench.Read(holdoutSet)
 	if err != nil {
@@ -39,5 +42,10 @@ func TestHoldoutAcceptance_L5_넣지_않음은_90퍼센트_이상이다(t *testi
 	r := rep.Runs[0].All.Requests.Empty
 	if r.Den == 0 || r.Value == nil || *r.Value < 0.9 {
 		t.Errorf("판정 묶음 넣지 않음 %d/%d, 기준 ≥90%%", r.Num, r.Den)
+	}
+	if tiers := rep.Runs[0].All.Requests.Tiers; tiers != nil {
+		if s := tiers.Sure.Empty; s.Den == 0 || s.Value == nil || *s.Value < 0.9 {
+			t.Errorf("판정 묶음 확실한 단의 넣지 않음 %d/%d, 기준 ≥90%%", s.Num, s.Den)
+		}
 	}
 }

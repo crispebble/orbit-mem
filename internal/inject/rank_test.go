@@ -159,3 +159,27 @@ func TestRank_같은_점수_칸이면_이_장소가_먼저다(t *testing.T) {
 		t.Fatalf("first %s, want the product memory %s", got[0].Memory.ID, local.ID)
 	}
 }
+
+// 점수 차가 rankScoreMargin 안이면 사용자 말 기억이 AI 추론 기억보다 앞이고, 문턱에 칸 폭(0.05)을 더한 것보다 크면 점수가 큰 쪽이
+// 앞이다. 재검토 지남과 장소는 둘이 같다.
+func TestRank_점수_차가_문턱_안이면_사용자_말이_앞이고_크게_벌어지면_점수가_앞이다(t *testing.T) {
+	s := store(t)
+	said := saveRank(t, s, "사용자가 말한 기억", true, false)
+	ai := saveRank(t, s, "AI가 추론한 기억", false, false)
+	for _, c := range []struct {
+		said, ai  float64
+		userFirst bool
+	}{
+		{0.50, 0.60, true}, {0.52, 0.60, true}, {0.30, 0.40, true}, {0.549, 0.601, true},
+		{0.45, 0.61, false}, {0.30, 0.46, false},
+	} {
+		hits := []memory.RecallHit{{Memory: ai, Score: c.ai, Coverage: 0.5}, {Memory: said, Score: c.said, Coverage: 0.5}}
+		want := []string{ai.ID, said.ID}
+		if c.userFirst {
+			want = []string{said.ID, ai.ID}
+		}
+		if got := rankIDs(t, s, ranked(), hits); !slices.Equal(got, want) {
+			t.Errorf("user %.3f, inferred %.3f: order %v, want %v", c.said, c.ai, got, want)
+		}
+	}
+}

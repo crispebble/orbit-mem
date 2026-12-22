@@ -18,6 +18,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
 
@@ -108,6 +109,7 @@ type env struct {
 // empty folder so a service that read the environment would show up there.
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	trap := t.TempDir()
 	t.Setenv("ORBIT_HOME", trap)
 	t.Cleanup(func() {
@@ -129,6 +131,7 @@ func (e *env) adapter(session string) fakeAdapter {
 // store opens the DB for setup and checks (a write open: it makes the DB).
 func (e *env) store() *memory.Store {
 	e.t.Helper()
+	testtier.Heavy(e.t, "SQLite")
 	s, err := memory.Open(e.db)
 	if err != nil {
 		e.t.Fatal(err)
@@ -138,6 +141,7 @@ func (e *env) store() *memory.Store {
 }
 
 func (e *env) where() string {
+	testtier.Heavy(e.t, "SQLite")
 	p := project.Resolve(e.dir)
 	if p.Dir != "" {
 		return p.Dir
@@ -706,6 +710,7 @@ func TestDelivered_Reset_SessionEnd는_기록한다(t *testing.T) {
 
 func setMeta(t *testing.T, db, version string) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	s, err := memory.Open(db)
 	if err != nil {
 		t.Fatal(err)
@@ -1213,6 +1218,7 @@ func jsonInt(n int) string { return mustJSON(n) }
 // holdWriteLock makes another connection hold the DB's write lock until the returned func runs.
 func holdWriteLock(t *testing.T, db string) func() {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	ctx := context.Background()
 	other, err := sql.Open("sqlite", "file:"+db)
 	if err != nil {

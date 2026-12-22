@@ -32,7 +32,7 @@ func TestTidy_살아있는_기억이_폐기된_기억을_가리키는_연결_수
 	if n, err := s.DeadLinkCount(); err != nil || n != 4 {
 		t.Fatalf("DeadLinkCount = %d, %v", n, err)
 	}
-	if r := s.Tidy(TidyOptions{LedgerWindowDays: 7}); r.DeadLinks != 4 {
+	if r := s.Tidy(TidyOptions{}); r.DeadLinks != 4 {
 		t.Fatalf("DeadLinks = %d (%+v)", r.DeadLinks, r)
 	}
 	// 뗀 연결은 세지 않는다.

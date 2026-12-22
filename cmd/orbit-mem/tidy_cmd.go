@@ -54,7 +54,7 @@ func cmdTidy(a *app, args []string) error {
 
 // tidyOptions maps the settings onto the tidy.
 func tidyOptions(cfg config.Config) memory.TidyOptions {
-	return memory.TidyOptions{LedgerWindowDays: cfg.LedgerWindowDays, Products: cfg.Products}
+	return memory.TidyOptions{Products: cfg.Products}
 }
 
 // tidyAuto is the background run the session-start hook starts. The process that marks

@@ -93,6 +93,18 @@ type Injection struct {
 	// made (changesBlock, NudgeLine): the one place a count can be taken.
 	ChangesShown int
 	NudgeShown   bool
+	// TitleIDs are the ids among MemoryIDs given by their title alone, not their words: the tool recall's pointer
+	// line, the request's 정정·새 기억 lines and a subagent's role lines. The metrics read it.
+	TitleIDs []string
+	// SureLines and CandidateLines are how many lines of the work recall came from each tier, and CandidateIDs the
+	// memories of the candidate lines (title and id only), the last ids of MemoryIDs. A metric reads them: how many
+	// candidates were later read with memory_get in the same session (계획 T10).
+	SureLines      int
+	CandidateLines int
+	CandidateIDs   []string
+	// RecallTitleIDs are the memories of the sure lines given by their title alone: every sure line but the one that
+	// got the summary. They are not in TitleIDs, whose lines are no recall.
+	RecallTitleIDs []string
 	// marks are what the session is told once (memory.Mark*), kept by RecordShown.
 	marks map[string][]string
 }
@@ -449,15 +461,22 @@ func PromptInjectionWith(s *memory.Store, cfg config.Config, scope, prompt strin
 // It tells the session, once, what changed since its bundle was made (B3, sessionNews): a memory of the
 // session superseded meanwhile (a correction line), one that no longer holds with nothing live in its place
 // (a void line: stale or rejected, expired, forgotten) and memories confirmed elsewhere after the session
-// started (new memory lines), 3 lines and maxNewsRunes at most. Then the work recall (B1, recallEntries):
+// started (new memory lines), 3 lines and maxNewsRunes at most. Then the work recall (B1, planRecall):
 // the memories that pass both thresholds, leaving out what the session already has (its bundle and what
-// the work recall or the news told it; not what a tool call brought). The whole stays within
+// the work recall, the news or a tool call gave it). The whole stays within
 // MaxHookRunes. RecordShown keeps what it told; a compaction or /clear (ResetSession) forgets it.
 func PromptInjectionFor(s *memory.Store, cfg config.Config, scope, prompt, host, session string, opts Options) Injection {
+	inj, _ := requestInjection(s, cfg, scope, prompt, host, session, opts)
+	return inj
+}
+
+// requestInjection is PromptInjectionFor with what the work recall decided, which the diagnosis reads (Diagnose).
+func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, session string, opts Options) (Injection, recallPlan) {
 	var inj Injection
+	var plan recallPlan
 	var b strings.Builder
 	if cfg.RecallMode() != config.RecallAuto || (strings.TrimSpace(prompt) == "" && !opts.NewsOnly) {
-		return inj.done(&b)
+		return inj.done(&b), plan
 	}
 	_, bundleIDs, ok := s.SessionBundle(host, session)
 	if !ok { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
@@ -466,7 +485,7 @@ func PromptInjectionFor(s *memory.Store, cfg config.Config, scope, prompt, host,
 	pl := at(cfg, scope)
 	byID, _, err := CandidatesAt(s, pl, opts, bundleIDs)
 	if err != nil {
-		return inj.done(&b)
+		return inj.done(&b), plan
 	}
 	news := ""
 	if ok {
@@ -474,9 +493,12 @@ func PromptInjectionFor(s *memory.Store, cfg config.Config, scope, prompt, host,
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		b.WriteString(recallEntries(s, cfg, pl, prompt, byID, &inj, toldInSession(s, host, session), idSet(bundleIDs), host, session, max(0, MaxHookRunes-opts.Reserve-runes(news))))
+		plan = planRecall(s, cfg, pl, prompt, byID, recallSession{
+			told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate),
+			held: idSet(bundleIDs)}, max(0, MaxHookRunes-opts.Reserve-runes(news)))
+		b.WriteString(plan.put(&inj))
 	}
-	return inj.done(&b)
+	return inj.done(&b), plan
 }
 
 // toldInSession are the memories the session was given by an earlier work recall, session news line or tool call:
@@ -543,7 +565,7 @@ func voidLine(id, title, why string) string {
 // sessionNews is the correction, void and new memory lines of a session (B3), heading included, or "".
 // Lines that do not fit wait for a later request: only what was told is marked.
 //
-// What the session was given (its bundle, what the work recall, the news and a tool call put in, and what a
+// What the session was given (its bundle, what the work recall (candidate titles too), the news and a tool call put in, and what a
 // rebuilt bundle took out) and has changed since is told once a memory (MarkCorrection): a correction line when
 // a live value replaces it, else a void line when it went stale or rejected after the session started, expired
 // after then, or was forgotten.
@@ -558,7 +580,7 @@ func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleID
 		told[id] = true
 	}
 	// 다시 만든 묶음에서 뺀 기억(MarkBundle)은 묶음 id에 없지만 세션은 옛 묶음으로 이미 받았다.
-	for _, kind := range []string{memory.MarkShown, memory.MarkNew, memory.MarkTool, memory.MarkBundle} {
+	for _, kind := range []string{memory.MarkShown, memory.MarkCandidate, memory.MarkNew, memory.MarkTool, memory.MarkBundle} {
 		for id := range s.SessionMarks(host, session, kind) {
 			told[id] = true
 		}
@@ -616,6 +638,7 @@ told:
 					inj.mark(memory.MarkCorrection, old.ID)
 					inj.mark(memory.MarkNew, cur.ID) // 바뀐 버전의 제목은 이 세션에 들어갔다: 요청 회상이 다시 내지 않는다(본문은 도구 직전이 줄 수 있다)
 					inj.MemoryIDs = append(inj.MemoryIDs, cur.ID)
+					inj.TitleIDs = append(inj.TitleIDs, cur.ID)
 					named[cur.ID] = true
 					continue
 				}
@@ -692,6 +715,7 @@ told:
 		}
 		inj.mark(memory.MarkNew, m.ID)
 		inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
+		inj.TitleIDs = append(inj.TitleIDs, m.ID)
 		named[m.ID] = true
 	}
 	if n == 0 {
@@ -842,16 +866,12 @@ func recallRelative(cfg config.Config) float64 {
 	return orDefault(cfg.RecallMinRelative, config.DefaultRecallMinRelative)
 }
 
-// recallHits are the memories of byID, less those the session was told, that pass both thresholds
-// (설계 5.1 3·4단계) and the relative floor (recallFloor), best first by the rank rule (rankPolicy: a find
-// score gap beyond the margin first when rankByScore is on, else the user's words before an AI inference),
-// then find score, share of the request's words, this place's own before the user's (S3 명세 2.8), age
-// (newer first), net usage (followed − irrelevant) over the ledger window, last edit, id.
-func recallHits(s *memory.Store, cfg config.Config, th thresholds, pl place.Place, prompt string, byID map[string]memory.Memory, told, held map[string]bool) []memory.RecallHit {
-	return recallHitsOf(s, cfg, th, pl, prompt, th.found(s, prompt), byID, told, held)
-}
-
-// recallHitsOf is recallHits over found, the live memories prompt matched (thresholds.found).
+// recallHitsOf are the memories of byID among found (the live memories prompt matched, thresholds.found), less
+// those the session was told, that pass both thresholds (설계 5.1 3·4단계) and the relative floor (recallFloor),
+// best first by the rank rule (rankPolicy: with rankByScore on, the find score in steps with the user's words
+// favored by the margin, then the review day, this place, the user's words and the raw score, else the user's
+// words before an AI inference), then find score, share of the request's words, this place's own before the
+// user's (S3 명세 2.8), age (newer first), last edit, id.
 func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Place, prompt string, found []memory.RecallHit, byID map[string]memory.Memory, told, held map[string]bool) []memory.RecallHit {
 	hits, floor := floorOf(th, found, byID, held)
 	kept := hits[:0]
@@ -921,106 +941,6 @@ func recallLine(m memory.Memory, now time.Time, conflict string) string {
 		state += " · " + note
 	}
 	return fmt.Sprintf("- %s — %s · %s %s\n", clipTitle(m.Title, recallTitleRunes), m.ID, kindName(m.Kind), state) + conflict
-}
-
-// recallEntries is the work recall of a request (B1, 설계 5.1 5단계): the heading, then at most
-// maxRecallLines lines in rank order, a domain's memories as one line that counts its signals and says
-// how to find them, and under the first memory line one summary line (its body's start). All of it
-// stays within cfg.PromptRecallChars and limit. Memories already named in this injection or told in
-// the session are left out; what it lists is marked shown.
-func recallEntries(s *memory.Store, cfg config.Config, pl place.Place, prompt string, byID map[string]memory.Memory, inj *Injection, told, held map[string]bool, host, session string, limit int) string {
-	skip := map[string]bool{}
-	for id := range told {
-		skip[id] = true
-	}
-	for _, id := range inj.MemoryIDs {
-		skip[id] = true
-	}
-	hits := recallHits(s, cfg, requestThresholds(cfg), pl, prompt, byID, skip, held)
-	if len(hits) == 0 {
-		return ""
-	}
-	// 분야 지식은 본문 대신 분야 한 줄(가장 맞은 기억 하나의 제목·id)로 든다(분야 순서는 그 분야의 가장 앞선 기억 자리).
-	type item struct {
-		m      memory.Memory
-		domain string
-		ids    []string
-	}
-	var items []item
-	domainAt := map[string]int{}
-	for _, h := range hits {
-		d := memory.DomainOf(h.Memory)
-		if d == "" {
-			items = append(items, item{m: h.Memory})
-			continue
-		}
-		if i, ok := domainAt[d]; ok {
-			items[i].ids = append(items[i].ids, h.Memory.ID)
-			continue
-		}
-		domainAt[d] = len(items)
-		items = append(items, item{domain: d, ids: []string{h.Memory.ID}})
-	}
-	// 어긋남은 줄로 실릴 기억(앞 maxRecallLines개)만 한 번에 읽는다: 어긋남이 없으면 질의 하나가 늘 뿐이다.
-	var shownIDs []string
-	for _, it := range items {
-		if it.domain == "" && len(shownIDs) < maxRecallLines {
-			shownIDs = append(shownIDs, it.m.ID)
-		}
-	}
-	conflicts := newConflictReader(s, shownIDs, pl)
-	budget := min(cfg.PromptRecallChars(), limit)
-	head := recallHead + "\n"
-	used := runes(head)
-	now := s.Now()
-	var lines []string
-	first := -1 // 요약을 붙일 첫 기억 줄
-	var top memory.Memory
-	for _, it := range items {
-		if len(lines) == maxRecallLines {
-			break
-		}
-		var line string
-		if it.domain != "" {
-			n := 0
-			for _, m := range byID {
-				if memory.DomainOf(m) == it.domain {
-					n++
-				}
-			}
-			best := byID[it.ids[0]] // 그 분야에서 가장 앞선(가장 맞은) 기억: 제목과 id만, 본문은 넣지 않는다
-			line = fmt.Sprintf("- 분야 「%s」 신호 %d개 · 가장 맞은 것 「%s」 %s — memory_find tags=%s%s\n",
-				it.domain, n, clipTitle(best.Title, newsTitleRunes), best.ID, memory.DomainPrefix, it.domain)
-		} else {
-			line = recallLine(it.m, now, conflicts.note(it.m.ID))
-		}
-		if used+runes(line) > budget {
-			break
-		}
-		used += runes(line)
-		lines = append(lines, line)
-		if it.domain != "" {
-			inj.MemoryIDs = append(inj.MemoryIDs, it.ids[0]) // 줄이 제목과 id를 든 기억
-			inj.mark(memory.MarkShown, it.ids...)            // 분야 줄이 가리킨 기억: 같은 세션에 같은 줄을 다시 내지 않는다
-			continue
-		}
-		inj.MemoryIDs = append(inj.MemoryIDs, it.m.ID)
-		inj.mark(memory.MarkShown, it.m.ID)
-		if first < 0 {
-			first, top = len(lines)-1, it.m
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	if first >= 0 {
-		// 가장 맞은 기억 하나만 요약 한 줄(본문 앞부분)을 남는 글자 수 안에서 붙인다.
-		room := min(recallSummaryRunes, budget-used-3)
-		if text := strings.Join(strings.Fields(top.Body), " "); text != "" && room >= minSummaryRunes {
-			lines[first] += "  " + clipTitle(text, room) + "\n"
-		}
-	}
-	return head + strings.Join(lines, "")
 }
 
 // sourceWord says where a current memory comes from, on a recall line: the user's own words, or what an AI inferred.

@@ -91,8 +91,8 @@ func TestF7_이전_보고_줄은_조정_수와_보이는_수_복구_길을_말�
 		want   []string
 		not    []string
 	}{
-		"조정 0건": {`{"before":{"confirmed":3},"after":{"current":3},"adjusted":[]}`, []string{"기억 3개", "이전 전 백업"}, []string{"겹친", "건 중"}},
-		"조정 있음": {`{"before":{"confirmed":9},"after":{"current":9},"adjusted":[{"memory":"m-a"},{"memory":"m-b"}]}`, []string{"겹친 현재값 2건", "건 중", "orbit-mem history", "이전 전 백업", "다시 시작"}, nil},
+		"조정 0건": {`{"before":{"confirmed":3},"after":{"current":3},"adjusted":[]}`, []string{"기억 3개", "before-schema 사본", "backup restore로는 돌아가지 않는다"}, []string{"겹친", "건 중"}},
+		"조정 있음": {`{"before":{"confirmed":9},"after":{"current":9},"adjusted":[{"memory":"m-a"},{"memory":"m-b"}]}`, []string{"겹친 현재값 2건", "건 중", "orbit-mem history", "before-schema 사본", "다시 시작"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := store(t)

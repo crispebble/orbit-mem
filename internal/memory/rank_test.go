@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 찾기 점수(결정 D4)의 성질 시험. 점수는 0~1이고, 기억 수와 결과 수에 흔들리지 않으며, 같은 내용이면 높고
@@ -320,6 +321,7 @@ func TestFind_FTS_문법_글자가_든_질의도_오류_없이_찾는다(t *test
 // 옛 실행 파일(색인을 모름)이 SQL로 고친 기억은 새 글로 찾고 옛 글로는 찾지 않는다. 늦은 기억도 색인된 기억과
 // 같은 점수 함수를 받는다: 채운 뒤에도 점수가 같다.
 func TestFind_늦은_기억은_훑어서_새_글로_찾고_옛_글로는_못_찾으며_점수는_색인된_뒤와_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	s, err := Open(path)
 	if err != nil {
@@ -546,6 +548,20 @@ func TestFindScore_같은_토큰에_접두_일치가_더해져도_점수가_내�
 		if plain, mixed := score("rollback"), score("deployment"); mixed < plain {
 			t.Fatalf("%q: 같은 토큰만 %.4f, 접두가 섞이면 %.4f", body, plain, mixed)
 		}
+	}
+}
+
+// 제목에는 더 긴 낱말로, 긴 본문에는 같은 낱말로 있는 기억은, 제목만 같고 본문이 없는 기억보다 낮지 않고 본문만 같은 기억보다
+// 높다: 긴 본문의 같은 낱말 하나가 제목의 접두 일치를 지우지 않는다.
+func TestFindScore_제목_접두_일치에_긴_본문의_같은_토큰이_더해져도_점수가_내려가지_않는다(t *testing.T) {
+	score := func(title, body string) float64 { // 저장소를 따로 써서 같은 제목이 한 기억으로 합쳐지지 않게
+		s, _ := newTestStore(t)
+		return scoreOf(t, s, "deploy", saveDoc(t, s, title, body, "").ID)
+	}
+	long := spreadBody(600, "deploy")
+	a, b, c := score("deployment", long), score("deployment", spreadBody(600)), score("운영 메모", long)
+	if a < b || a <= c {
+		t.Fatalf("둘 다 %.4f, 제목 접두만 %.4f, 본문만 %.4f", a, b, c)
 	}
 }
 

@@ -70,7 +70,7 @@ func TestLoad_작업_기록_키는_읽을_때_무시하고_저장할_때_보존�
 
 func TestDefault_2차_설정_기본값(t *testing.T) {
 	c := Default()
-	if c.RecallChars != MaxPromptRecallChars || c.LedgerWindowDays != 7 || c.CandidateExpiryDays != 28 {
+	if c.RecallChars != MaxPromptRecallChars {
 		t.Fatalf("defaults = %+v", c)
 	}
 }
@@ -81,7 +81,7 @@ func TestLoad_옛_설정_파일에는_2차_기본값이_채워진다(t *testing.
 		t.Fatal(err)
 	}
 	c, err := Load(p)
-	if err != nil || !c.AutoTidy || c.RecallChars != MaxPromptRecallChars || c.LedgerWindowDays != 7 {
+	if err != nil || !c.AutoTidy || c.RecallChars != MaxPromptRecallChars {
 		t.Fatalf("got %+v %v", c, err)
 	}
 }
@@ -90,8 +90,6 @@ func TestValidate_2차_설정_범위(t *testing.T) {
 	for _, f := range []func(*Config){
 		func(c *Config) { c.RecallChars = 99 },
 		func(c *Config) { c.RecallChars = 9001 },
-		func(c *Config) { c.LedgerWindowDays = 0 },
-		func(c *Config) { c.LedgerWindowDays = 91 },
 	} {
 		c := Default()
 		f(&c)
@@ -183,7 +181,7 @@ func TestLanguage_손으로_쓴_언어도_읽고_맞춰_둔다(t *testing.T) {
 
 func TestSave_모르는_키는_보존(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	raw := `{"language":"en","work":"off","workStaleAfter":"72h","workTestCommands":{"go":"go test ./..."},"hostMemory":"keep"}`
+	raw := `{"language":"en","work":"off","workStaleAfter":"72h","workTestCommands":{"go":"go test ./..."},"hostTimeouts":{"recall":"2s"}}`
 	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +189,7 @@ func TestSave_모르는_키는_보존(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Language, c.HostMemory = "ko", ""
+	c.Language, c.HostTimeouts = "ko", nil
 	if err := Save(p, c); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +204,7 @@ func TestSave_모르는_키는_보존(t *testing.T) {
 	if got["language"] != "ko" {
 		t.Fatalf("아는 키는 덮어씁니다: %s", b)
 	}
-	if _, ok := got["hostMemory"]; ok {
+	if _, ok := got["hostTimeouts"]; ok {
 		t.Fatalf("비운 아는 키는 지웁니다: %s", b)
 	}
 }
@@ -314,48 +312,6 @@ func TestValidate_hostTimeouts는_아는_op의_잘못된_기간만_거절하고_
 	}
 	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `"ingest-session": "2s"`) {
 		t.Fatalf("모르는 op 키를 잃었다: %s", b)
-	}
-}
-
-// 저장 때 정리(설계 6.1, 계획 D8)의 비슷한 기억 문턱: 기본은 도메인 기본값, 0 < x ≤ 1만 받는다.
-// 이 키가 없는 옛 설정 파일은 기본값으로 읽히고, 옛 판 실행 파일은 이 키를 모르는 키로 두고 저장할 때 남긴다.
-func TestSaveSimilarMin_기본값과_범위(t *testing.T) {
-	if got := Default().SaveSimilarMin; got != memory.DefaultSimilarMin {
-		t.Fatalf("default = %v, want %v", got, memory.DefaultSimilarMin)
-	}
-	p := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(p, []byte(`{"inject":"full"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if c, err := Load(p); err != nil || c.SaveSimilarMin != memory.DefaultSimilarMin {
-		t.Fatalf("old file = %v %v", c.SaveSimilarMin, err)
-	}
-	for _, bad := range []float64{0, -0.1, 1.01, 2} {
-		c := Default()
-		c.SaveSimilarMin = bad
-		err := c.Validate()
-		if err == nil || !strings.Contains(err.Error(), "saveSimilarMin") {
-			t.Errorf("%v accepted or unclear: %v", bad, err)
-		}
-	}
-	for _, good := range []float64{0.01, 0.5, 1} {
-		c := Default()
-		c.SaveSimilarMin = good
-		if err := c.Validate(); err != nil {
-			t.Errorf("%v: %v", good, err)
-		}
-	}
-	if err := os.WriteFile(p, []byte(`{"saveSimilarMin":0}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(p); err == nil {
-		t.Fatal("saveSimilarMin 0 in the file was accepted")
-	}
-	if err := os.WriteFile(p, []byte(`{"saveSimilarMin":0.75}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if c, err := Load(p); err != nil || c.SaveSimilarMin != 0.75 {
-		t.Fatalf("0.75 = %v %v", c.SaveSimilarMin, err)
 	}
 }
 

@@ -17,11 +17,15 @@ import (
 
 // rescanBridge is the read bridge's part of the daily tidy (명세 · orbit-mem 2판 17절): it reads the Claude auto
 // memory files changed in the last 30 days again, so a file that was deleted or has passed 30 days leaves the index
-// and a new or changed one joins it. It writes nothing to the host's folder. The result carries the number of files
-// the bridge saw new or changed, which the usage metrics count later (this change records no event).
+// and a new or changed one joins it. It writes nothing to the host's folder. The number of files the bridge saw new
+// or changed is kept for the usage metrics.
 func rescanBridge(s *memory.Store, cfg config.Config) (hostbridge.Result, error) {
 	known, _ := s.KnownFolders() // 못 읽어도 폴더를 못 맞출 뿐이다: 파일은 scope=all로 찾힌다
-	return hostbridge.Rescan(s, hostbridge.Options{Known: append(known, productFolders(cfg.Products)...)})
+	r, err := hostbridge.Rescan(s, hostbridge.Options{Known: append(known, productFolders(cfg.Products)...)})
+	if err == nil && r.New+r.Changed > 0 {
+		s.RecordMetric(memory.Event{Kind: memory.EventMetricBridge}, map[string]any{"new": r.New, "changed": r.Changed})
+	}
+	return r, err
 }
 
 // productFolders are the folder lines of the product map that name one folder (no glob): the folder of a product

@@ -63,34 +63,20 @@ func (c Config) RecallMode() string {
 
 // Config is this computer's settings. Keys of earlier versions that are gone (the retrospective
 // settings retroHost·sessionRetro·graphTidy*·legacy*·applyTargets·pluginSource… removed
-// 2026-11-08, and orbit-code's old work settings) are ignored when read and kept as they
-// were in the file when saved.
+// 2026-11-08, orbit-code's old work settings, and the ones 2판 removed: see Removed) are ignored when read and
+// kept as they were in the file when saved.
 type Config struct {
-	Language         string   `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
-	Inject           string   `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
-	Recall           string   `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
-	RecentDecisions  int      `json:"recentDecisions"`    // 세션 시작에 넣을 최근 결정 제목 수
-	BackupKeep       int      `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
-	AutoBackup       bool     `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
-	AutoTidy         bool     `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
-	Hosts            []string `json:"hosts"`              // 연결한 호스트(claude, codex)
-	RecallChars      int      `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
-	LedgerWindowDays int      `json:"ledgerWindowDays"`   // 변경 효과를 보는 변경 전·후 기간(일)
+	Language    string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
+	Inject      string `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
+	Recall      string `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
+	BackupKeep  int    `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
+	AutoBackup  bool   `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
+	AutoTidy    bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
+	RecallChars int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
 
-	// 확정 규칙(A2, 계획 · AU-6). 후보가 스스로 확정되는 증거의 횟수와 반복 교정 표시 기준.
-	// confirmFollowedVerified·correctionRepeatSessions는 E2: 실사용 기억 DB 사본으로 잰
-	// 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
-	ConfirmSeenDays          int `json:"confirmSeenDays"`          // ① 세션도 날도 서로 다른 다시 나옴 수(지금 규칙 2)
-	ConfirmFollowedVerified  int `json:"confirmFollowedVerified"`  // ② 회상돼 따랐고 검증 통과·교정 없는 세션 수
-	CorrectionRepeatSessions int `json:"correctionRepeatSessions"` // 같은 대상 교정이 나온 세션 수가 이 이상이면 표시
-
-	// 후보 기한(설계 · orbit-mem 2판 18.4): 이 날 수 동안 넣지도 찾지도 고치지도 않은 후보는 하루 정리(tidy)가 낡음으로
-	// 돌린다(원장에 남아 되돌릴 수 있다). 사용자 말 출처 기억은 대상이 아니다. 0이면 끈다.
-	CandidateExpiryDays int `json:"candidateExpiryDays"`
-
-	// 겹치는 기억(설계 · orbit-mem 2판 17절): ask(기본, 비어 있어도 같음)면 install·세션 시작 훅이 사용자에게 끌지 묻게 하고,
-	// keep이면 사용자가 유지하기로 정한 것이라 더 묻지 않는다.
-	HostMemory string `json:"hostMemory,omitempty"`
+	// 반복 교정 표시 기준(A2, 계획 · AU-6): 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. E2: 실사용 기억 DB 사본으로
+	// 잰 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
+	CorrectionRepeatSessions int `json:"correctionRepeatSessions"`
 
 	// 새 판 알림: 세션 시작 훅이 하루 한 번 이하로 최신 판을 확인해 새 판이 있으면 문맥 끝에 안내 한 줄을 붙인다. false면 요청하지 않는다.
 	UpdateCheck bool `json:"updateCheck"`
@@ -105,12 +91,9 @@ type Config struct {
 	// host 계약의 시간 한도(설계 · 지연 회상·호스트 계약 10.1): op 이름 → Go 기간 글(예 "1.5s"). 빠진 op는 기본값이다.
 	// 이 판이 모르는 op 키(뒤 판의 op)는 검사하지 않고 무시하며, 저장할 때 그대로 남는다.
 	HostTimeouts map[string]string `json:"hostTimeouts,omitempty"`
-	// 저장 때 정리(설계 6.1, 계획 D8): memory_save가 같은 범위의 기억을 「비슷하다」고 보고 저장 전에 고르게 하는
-	// 저장 때 비슷함 점수(0~1, 두 기억 사이 낱말 두 방향 덮음의 기하 평균)의 문턱. 막는 판정이라 엄격하게 둔다(1-6 b6db): 그 밑은
-	// 가까운 기억(SaveNearMin)이 맡는다. 0 < x ≤ 1. 이 키가 없는 옛 파일은 기본값(memory.DefaultSimilarMin)이다.
-	SaveSimilarMin float64 `json:"saveSimilarMin"`
-	// 가까운 기억(1-6 b6dn): memory_save가 막지 않고 저장할 때 같은 범위의 기억 가운데 이 점수(같은 비슷함) 이상인 것을
-	// 최대 3개 id·제목 한 줄로 붙인다. 0 < x ≤ 1. saveSimilarMin 이상이면 붙는 것이 없다. 이 키가 없는 옛 파일은 기본값(memory.DefaultNearMin)이다.
+	// 가까운 기억(1-6 b6dn): memory_save가 저장할 때 같은 범위의 기억 가운데 저장 때 비슷함 점수(0~1, 두 기억 사이 낱말 두 방향
+	// 덮음의 기하 평균)가 이 값 이상인 것을 최대 3개 id·제목 한 줄로 붙인다. 0 < x ≤ 1. 이 키가 없는 옛 파일은
+	// 기본값(memory.DefaultNearMin)이다.
 	SaveNearMin float64 `json:"saveNearMin"`
 	// 요청 회상의 두 문턱(설계 · 지연 회상·호스트 계약·어댑터 5.1 4단계): 기억은 찾기 점수(0~1, memory.RecallQuery로 찾은
 	// 점수)가 recallMinScore 이상이고 요청의 뜻 있는 낱말 중 맞은 비율(0~1)이 recallMinCoverage 이상일 때만 요청 회상에 든다.
@@ -124,6 +107,13 @@ type Config struct {
 	// 미만인 것은 뺀다. 확정을 앞에 두는 순서 때문에 약하게 맞은 기억이 3줄에 끼는 것을 막는다. 0 < x ≤ 1. 이 키가 없는 옛
 	// 파일은 기본값이다.
 	RecallMinRelative float64 `json:"recallMinRelative"`
+	// 요청 회상의 후보 단(계획 T11b): 확실한 단에 들지 않은 기억 가운데 찾기 점수가 recallCandidateMinScore 이상이고, 지금
+	// 자리에서 보이는 기억 전체의 1위 점수의 recallCandidateMinRelative배 이상이며, 맞은 낱말이 둘 이상이거나 맞은 비율이
+	// 0.3 이상인 것을 제목과 id만 덧붙인다. 0 < x ≤ 1. recallMaxLines는 두 단을 합친 줄 수 상한이고(3~10), 확실한 단의
+	// 상한(3줄)과 같은 3으로 두면 후보 단이 꺼진다. 이 키들이 없는 옛 파일은 기본값이다.
+	RecallCandidateMinScore    float64 `json:"recallCandidateMinScore"`
+	RecallCandidateMinRelative float64 `json:"recallCandidateMinRelative"`
+	RecallMaxLines             int     `json:"recallMaxLines"`
 	// 위임 회상의 문턱(설계 보완, 계획 1-6 b6 T1): 위임 글은 길고 여러 주제라 맞은 비율을 쓰지 않는다. 위임 글의 내용 낱말
 	// (명령형 어미·위임 머리 낱말·항목 번호를 뺀 것, memory.TaskWords) 가운데 taskRecallMinWords개 이상이 맞고, 찾기 점수가
 	// taskRecallMinScore 이상이며, 1위 점수의 taskRecallMinRelative배 이상인 기억만 넣는다. 점수·배는 0 < x ≤ 1, 낱말 수는
@@ -136,31 +126,27 @@ type Config struct {
 	// (memory.RecallHit.TitleShare)이 taskRecallMinTitleShare 미만이면 넣지 않는다. 0 < x ≤ 1. 이 키가 없는 옛 파일은 기본값이다.
 	TaskRecallMinTitleShare float64 `json:"taskRecallMinTitleShare"`
 	// 도구 입력 문(명세 T-1): 기본은 켬이다. 켜면 도구 직전 회상은 호스트가 도구 입력(명령·경로)을 준 호출에서, 확정된 규칙이 아닌 기억
-	// (교훈·사실·결정, 그리고 모든 후보)을 그 입력에 대한 맞은 몫(memory.ToolInputShares: 입력의 뜻 있는 낱말 가운데 그 기억에
-	// 있는 것의 IDF 비율. 칸·길이·반복은 보지 않고, 더 긴 낱말의 앞부분으로만 있으면 절반)이 toolInputMinScore 이상일 때만
+	// (교훈·사실·결정, 그리고 모든 후보)을 그 입력에 대한 맞은 몫(memory.ToolInputMatch.Shares: 입력의 뜻 있는 낱말 가운데 그 기억에
+	// 있는 것의 IDF 비율. 도구 조건이 달린 어느 기억에도 없는 낱말은 뺀다. 칸·길이·반복은 보지 않고, 더 긴 낱말의 앞부분으로만 있으면 절반)이 toolInputMinScore 이상일 때만
 	// 넣는다. 끄면 그 기억들도 도구 이름만으로 판정한다. 입력 조건(tools 칸의 Bash(git commit), T-2)은 이 스위치와 관계없이
 	// 지킨다. 문턱 기본값은 0.5다. toolInputMinScore는 0 < x ≤ 1이고, 이 키가 없는 옛 파일은 기본값이다.
 	// IDF는 도구 트리거가 달린 기억 집합 기준이라 요청 회상의 점수와 값이 다를 수 있다. 문을 지난 기억의 순서는 길이를 보는
-	// 점수(memory.ToolInputScores)가 정한다.
+	// 점수(memory.ToolInputMatch.Scores)가 정한다.
 	ToolInputGate     bool    `json:"toolInputGate"`
 	ToolInputMinScore float64 `json:"toolInputMinScore"`
 	// 순위 스위치(명세 R-1): 스위치는 점수 단계 하나만 켜고 끈다. 켜면 회상 순위(요청·위임·도구 직전)는 점수를
 	// 0.05 칸(memory.ScoreBin)으로 묶어 큰 칸을 먼저 두고, 사용자 말 기억의 점수에는 rankScoreMargin을 더해 칸을 정한다. 같은 칸에서는
-	// 재검토 지남이 뒤, 이 장소가 먼저, 그다음 원래 점수다. 끄면 확정이 먼저이고 그다음 점수다.
-	// 점수와 확정이 같을 때 재검토 지남(Memory.ReviewAt이 지난 기억)을 뒤로 보내는 것(R-3)은 스위치와 관계없이 늘 적용된다.
-	// 도구 직전 회상에서는 확정된 규칙이 점수 단계에서 밀리지 않는다(명세 T-2). rankScoreMargin은 0 < x ≤ 1이고, 이 키가 없는
+	// 재검토 지남이 뒤, 이 장소가 먼저, 사용자 말 출처가 먼저, 그다음 원래 점수다. 그래서 재검토 지남과 장소가 같으면 사용자 말
+	// 기억은 점수가 rankScoreMargin만큼 높은 AI 추론 기억보다 앞이고, 칸의 자리에 따라 rankScoreMargin+0.05 미만까지 높은
+	// 것보다도 앞일 수 있다. 그보다 크면 점수가 앞선다. rankScoreMargin을 칸 폭(0.05)보다 작게 해도 같은 칸이면 사용자 말이
+	// 먼저라 우대 폭이 그 값까지 좁아지지 않는다. 끄면 사용자 말 출처가 먼저이고 그다음 점수다.
+	// 점수와 출처가 같을 때 재검토 지남(Memory.ReviewAt이 지난 기억)을 뒤로 보내는 것(R-3)은 스위치와 관계없이 늘 적용된다.
+	// 도구 직전 회상에서는 사용자 말 규칙이 점수 단계에서 밀리지 않는다(명세 T-2). rankScoreMargin은 0 < x ≤ 1이고, 이 키가 없는
 	// 옛 파일은 기본값이다. 기본은 켬(0.1)이다(R-2): 켜도 공개 평가 묶음의 요청 적중은 내려가지 않고 틀린 회상도 늘지 않으며
 	// 실제 기록 재생의 경로별 글자 수는 그대로다(0.1~0.2는 같은 결과, 0.05는 요청 회상의 몇 호출이 바뀐다). 켜면 점수가 높은
-	// 후보가 약하게 걸린 확정 기억보다 앞선다. 끄려면 설정에서 false로 둔다.
+	// AI 추론 기억이 약하게 걸린 사용자 말 기억보다 앞선다. 끄려면 설정에서 false로 둔다.
 	RankByScore     bool    `json:"rankByScore"`
 	RankScoreMargin float64 `json:"rankScoreMargin"`
-	// 자동 모드(명세 C-9, 요구 A-1): 기본은 켬이다. 켜면 근거가 적힌 검증 출처의 사실이 같은 범위·주제의 사용자 말 사실을
-	// 스스로 대체한다(서버가 근거 파일을 다시 확인했든 아니든. 원장에 남아 감사 목록에서 되돌린다). 끄면 어느 쪽이든 어긋남으로
-	// 남기고 사용자가 고른다. 규칙·결정은 어느 쪽이든 대체하지 않는다
-	// (memory 대체 정책 표, supersede.go). 끄면 앞으로의 저장만 다시 묻는 쪽으로 돌아가고, 이미 대체된 것은 그대로다. 파일이 없거나 이 키가 없으면 켬이다.
-	// 옛 버전의 install이 파일에 써 둔 false는 사용자가 고른 값이 아니라서, 새 실행 파일의 첫 install·MCP 서버 시작이 한 번만
-	// true로 옮긴다(요구 A-2, cmd/orbit-mem/automode_migrate.go). 그 뒤 사용자가 끈 false는 그대로다.
-	AutoMode bool `json:"autoMode"`
 	// 배우는 정리(계획 · 묻지 않고 알아서 하는 기억 관리 T8)를 켠다: 기본은 켬이다. 켜면 정리할 때가 되었을 때 세션의 첫 사람 요청에
 	// 정리 에이전트를 뒤에서 띄우라는 지시 한 줄이 붙고, 정리가 끝난 뒤 처음 시작하는 세션에 지난 정리 결과 한 줄이 나온다. 끄면
 	// 지시도 잠금도 없다(지난 결과가 아직 안 보였으면 한 번은 나온다). 회상 설정(recall)과 따로 돈다. 파일이 없거나 이 키가 없는 옛
@@ -171,6 +157,9 @@ type Config struct {
 	// 그대로 찾는다. 기본은 꺼짐이고 이 키가 없는 옛 파일도 꺼짐이다. 공개 평가 묶음에서 켜면 지표는 같고 정답의 평균 순위가
 	// 조금 나빠져(0.19 → 0.20, 원래 낱말을 남긴 꼴) 평가가 낫다고 보일 때까지 끈다.
 	FindStripParticles bool `json:"findStripParticles"`
+	// 실사용 지표 수집(계획 T10, 명세 F-10): 기본은 꺼짐이고 설치·업데이트가 켜지 않는다. 켜면 훅·도구가 id·종류·수·시간만
+	// 사건으로 남기고(글은 넣지 않는다) orbit-mem stats가 보인다. 아무것도 이 컴퓨터 밖으로 나가지 않는다.
+	Metrics bool `json:"metrics"`
 }
 
 // 회상 문턱의 기본값(계획 1-6 b6 2차). 공개 평가 묶음 전체(internal/bench/testdata/public_set.json, 학습용과 옛 판정용 모두
@@ -189,24 +178,25 @@ type Config struct {
 //   - 위임 taskRecallMinScore 0.07: 공개 묶음의 위임 지표는 0.03~0.1에서 같다. 지금 점수 식은 본문이 길수록 점수를 낮춰,
 //     0.1이면 holdout 묶음의 본문을 약 4,000자로 늘렸을 때 위임에 오던 정답 30개 중 13개가 11개로 준다(0.08이면 12개).
 //     0.07이면 13개가 그대로다. 저장소에 두지 않는 긴 본문 개발 묶음 하나에서는 0.1보다 틀린 위임 회상이 4건 늘고 적중은
-//     같다(식을 바꾸기 전의 틀린 수와 같다).
-//   - 위임 taskRecallMinTitleShare 0.05(계획 1-6 b7f): 위 세 문턱은 기억 207개짜리 공개 묶음에서 골라, 기억 1,326개 저장소의
-//     긴 위임 글(내용 낱말 36~40개)에서는 아무 기억이나 통과했다. 재생 묶음 학습용(사람 미검토 정답표 초안)에서 위임 회상
-//     맞음 24·틀림 309/334 → 맞음 17·틀림 4/25(적중 5/43 → 2/43, 넣지 않음 0/24 → 22/24). 0.045면 틀림 8/34, 0.055면 맞음
-//     14. 학습용을 세션 반반으로 나눠도 두 쪽 모두 틀림이 줄었다(194 → 0, 109 → 4). 공개 묶음 전체는 결과가 같다.
+//     같다.
 const (
 	DefaultRecallMinScore           = 0.3
 	DefaultRecallMinCoverage        = 0.25
 	DefaultRecallMinCoverageOneWord = 0.3
 	DefaultRecallMinRelative        = 0.9
-	DefaultTaskRecallMinScore       = 0.07
-	DefaultTaskRecallMinWords       = 3
-	DefaultTaskRecallMinRelative    = 0.3
-	DefaultTaskRecallMinTitleShare  = 0.05
+	// DefaultRecallCandidateMinScore·DefaultRecallCandidateMinRelative·DefaultRecallMaxLines는 후보 단의 기본값이다(계획 T11b).
+	DefaultRecallCandidateMinScore    = 0.2
+	DefaultRecallCandidateMinRelative = 0.6
+	DefaultRecallMaxLines             = 5
+	DefaultTaskRecallMinScore         = 0.07
+	DefaultTaskRecallMinWords         = 3
+	DefaultTaskRecallMinRelative      = 0.3
+	DefaultTaskRecallMinTitleShare    = 0.05
 	// DefaultToolInputMinScore는 도구 입력 문(toolInputGate)의 맞은 몫 문턱이다. 스위치는 기본으로 켜져 있다. 입력과 낱말이
 	// 겹치지 않는 기억은 0이라 막히고, 긴 본문에만 낱말이 있는 기억은 길이 때문에 막히지 않는다. 공개 평가 묶음의 도구
-	// 사례는 0.2~0.7에서 적중이 같고(20/20), 틀린 주입은 0.2에서 2건, 0.5~0.55에서 1건, 0.7에서 0건이다. 본문을 약 400자로
-	// 채우면 세 경우 모두 틀린 주입이 2건 많고 적중은 같다. 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
+	// 사례는 0.2~0.7에서 적중이 같다(20/20). 틀린 주입(도구 사례에 실렸는데 정답에도 허용에도 없는 기억 수)은 0.2에서 2,
+	// 0.5·0.55에서 1, 0.7에서 0이고, 본문을 약 400자로 채우면(internal/bench/scale_test.go의 paddedBodies, 씨앗 1) 4, 2, 1이다.
+	// 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
 	// 문턱(DefaultRecallMinScore)과는 따로 둔다.
 	DefaultToolInputMinScore = 0.5
 	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음과 실제
@@ -220,6 +210,13 @@ const (
 const (
 	MinTaskRecallMinWords = 2
 	MaxTaskRecallMinWords = 40
+)
+
+// MinRecallMaxLines and MaxRecallMaxLines bound recallMaxLines. The least is the sure tier's own lines (3), which
+// leaves no room for candidates; the character limit of the recall keeps the most from growing the injection.
+const (
+	MinRecallMaxLines = 3
+	MaxRecallMaxLines = 10
 )
 
 // MaxPromptRecallChars is the length of the work recall of one request (설계 4절 B1 ≤500자). recallChars can only lower it.
@@ -281,12 +278,6 @@ func (c Config) ClaudeMarketplaceSource() string {
 	return c.ClaudeMarketplace
 }
 
-// HostMemory values.
-const (
-	HostMemoryAsk  = "ask"
-	HostMemoryKeep = "keep"
-)
-
 // maxRecallChars is the largest recallChars a file may hold (files written before the work recall
 // was bounded keep loading, the old default 1000 among them). The work recall itself uses PromptRecallChars,
 // MaxPromptRecallChars at most, which is also the default.
@@ -294,14 +285,15 @@ const maxRecallChars = 9000
 
 // Default is the starting configuration.
 func Default() Config {
-	return Config{Language: string(i18n.EN), Inject: InjectFull, RecentDecisions: 5, BackupKeep: 14, AutoBackup: true, AutoTidy: true, Hosts: []string{"claude", "codex"},
-		RecallChars: MaxPromptRecallChars, LedgerWindowDays: 7,
-		ConfirmSeenDays: 2, ConfirmFollowedVerified: 2, CorrectionRepeatSessions: 3, CandidateExpiryDays: 28, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
-		SaveSimilarMin: memory.DefaultSimilarMin, SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
+	return Config{Language: string(i18n.EN), Inject: InjectFull, BackupKeep: 14, AutoBackup: true, AutoTidy: true,
+		RecallChars:              MaxPromptRecallChars,
+		CorrectionRepeatSessions: 3, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
+		SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
+		RecallCandidateMinScore: DefaultRecallCandidateMinScore, RecallCandidateMinRelative: DefaultRecallCandidateMinRelative, RecallMaxLines: DefaultRecallMaxLines,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
-		AutoMode: true, AutoLearn: true, FindStripParticles: false}
+		AutoLearn: true, FindStripParticles: false}
 }
 
 // Validate checks values a person may have typed by hand.
@@ -315,27 +307,15 @@ func (c Config) Validate() error {
 	if _, ok := recallRank[c.Recall]; c.Recall != "" && !ok {
 		return i18n.Errorf("config.err.recall", c.Recall)
 	}
-	if c.RecentDecisions < 0 || c.RecentDecisions > 20 || c.BackupKeep < 1 {
-		return i18n.Errorf("config.err.recent_backup")
+	if c.BackupKeep < 1 {
+		return i18n.Errorf("config.err.backup_keep")
 	}
 	if c.RecallChars < 100 || c.RecallChars > maxRecallChars {
 		return i18n.Errorf("config.err.recall_chars", maxRecallChars, c.RecallChars)
 	}
-	if c.LedgerWindowDays < 1 || c.LedgerWindowDays > 90 {
-		return i18n.Errorf("config.err.ledger_window")
-	}
-	if c.HostMemory != "" && c.HostMemory != HostMemoryAsk && c.HostMemory != HostMemoryKeep {
-		return i18n.Errorf("config.err.host_memory", c.HostMemory)
-	}
 	// 마켓 출처는 claude 명령의 인자로 넘어간다: 옵션처럼 읽히거나 앞뒤 빈칸·제어 문자가 든 값은 받지 않는다(폴더 이름 안의 빈칸은 된다).
 	if m := c.ClaudeMarketplace; strings.HasPrefix(m, "-") || strings.TrimSpace(m) != m || strings.ContainsFunc(m, unicode.IsControl) {
 		return i18n.Errorf("config.err.claude_marketplace", m)
-	}
-	if c.CandidateExpiryDays < 0 || c.CandidateExpiryDays > 365 {
-		return i18n.Errorf("config.err.candidate_expiry", c.CandidateExpiryDays)
-	}
-	if !(c.SaveSimilarMin > 0 && c.SaveSimilarMin <= 1) { // NaN도 거절한다
-		return i18n.Errorf("config.err.save_similar_min", c.SaveSimilarMin)
 	}
 	if !(c.SaveNearMin > 0 && c.SaveNearMin <= 1) { // NaN도 거절한다
 		return i18n.Errorf("config.err.save_near_min", c.SaveNearMin)
@@ -348,6 +328,15 @@ func (c Config) Validate() error {
 	}
 	if !(c.RecallMinRelative > 0 && c.RecallMinRelative <= 1) {
 		return i18n.Errorf("config.err.recall_min_relative", c.RecallMinRelative)
+	}
+	if !(c.RecallCandidateMinScore > 0 && c.RecallCandidateMinScore <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_score", c.RecallCandidateMinScore)
+	}
+	if !(c.RecallCandidateMinRelative > 0 && c.RecallCandidateMinRelative <= 1) {
+		return i18n.Errorf("config.err.recall_candidate_min_relative", c.RecallCandidateMinRelative)
+	}
+	if c.RecallMaxLines < MinRecallMaxLines || c.RecallMaxLines > MaxRecallMaxLines {
+		return i18n.Errorf("config.err.recall_max_lines", MinRecallMaxLines, MaxRecallMaxLines, c.RecallMaxLines)
 	}
 	if !(c.RecallMinCoverageOneWord > 0 && c.RecallMinCoverageOneWord <= 1) {
 		return i18n.Errorf("config.err.recall_min_coverage_one_word", c.RecallMinCoverageOneWord)
@@ -381,13 +370,22 @@ func (c Config) Validate() error {
 	if err := c.Products.Validate(); err != nil {
 		return err
 	}
-	for _, n := range []int{c.ConfirmSeenDays, c.ConfirmFollowedVerified, c.CorrectionRepeatSessions} {
-		if n < 1 || n > 30 {
-			return i18n.Errorf("config.err.evidence")
-		}
+	if n := c.CorrectionRepeatSessions; n < 1 || n > 30 {
+		return i18n.Errorf("config.err.correction_sessions")
 	}
 	return nil
 }
+
+// removedKeys are the settings 2판 removed (명세 · orbit-mem 2판 AC-41): nothing reads them any more.
+var removedKeys = map[string]bool{
+	"autoMode": true, "candidateExpiryDays": true, "confirmFollowedVerified": true, "confirmSeenDays": true,
+	"hostMemory": true, "hosts": true, "ledgerWindowDays": true, "recentDecisions": true, "saveSimilarMin": true,
+}
+
+// Removed says whether key is a setting an earlier version had and this one removed. A settings file that holds
+// one still loads, its value unchecked, and Save keeps the value as it does any key it does not know, so an
+// older executable reading the same file still finds what its user chose.
+func Removed(key string) bool { return removedKeys[key] }
 
 // Language is the language setting of the configuration file, read even when
 // the rest of the file does not validate (so its errors are in that language).

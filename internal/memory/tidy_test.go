@@ -58,7 +58,7 @@ func TestTidy_오래된_세션_묶음을_지운다(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.t = c.t.Add(2 * 24 * time.Hour)
-	if r := s.Tidy(TidyOptions{LedgerWindowDays: 7}); len(r.Errors) != 0 {
+	if r := s.Tidy(TidyOptions{}); len(r.Errors) != 0 {
 		t.Fatalf("errors = %v", r.Errors)
 	}
 	if _, _, ok := s.SessionBundle("claude", "old"); ok {

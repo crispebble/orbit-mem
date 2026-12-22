@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 대화 기록의 읽은 위치(계획 · 묻지 않고 알아서 하는 기억 관리 D2, T2, V-6·V-9). 발언은 모두 지어낸 중립 문구다.
@@ -74,6 +76,7 @@ func TestAdvanceTranscript_본_위치가_바뀌었으면_아무것도_쓰지_않
 // 두 프로세스(연결)가 같은 위치에서 같은 구간을 함께 읽고 쓰면 하나만 반영된다. 경합은 매번 다르게 엇갈리므로 여러 번
 // 일으킨다.
 func TestAdvanceTranscript_여러_연결이_같은_구간을_함께_써도_하나만_반영된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "memory.db")
 	const n = 8
 	var stores []*Store

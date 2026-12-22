@@ -31,6 +31,9 @@ type Store struct {
 	// Policy holds the counts of the confirmation rules (A2). Open sets the
 	// defaults; the command line sets the configured ones.
 	Policy Policy
+	// Metrics, when set, says whether the usage metrics are collected (config metrics). The assembly points set it;
+	// nil is off. It is asked at each use, so a long-lived server follows the settings file.
+	Metrics func() bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()
@@ -1498,22 +1501,6 @@ func (s *Store) SetState(id, state, reason string) (Memory, error) {
 // Supersede marks old as stale, replaced by newID (by the person).
 func (s *Store) Supersede(oldID, newID, reason string) (Memory, error) {
 	return s.SupersedeAs(oldID, newID, reason, Who{})
-}
-
-// SupersedeInput is a replacement of OldID by NewID that a writer asks for (memory_update action supersede):
-// Who and TrustLimit are the writer and its channel.
-type SupersedeInput struct {
-	OldID, NewID, Reason string
-	Who                  Who
-	TrustLimit           string
-}
-
-// SupersedeWith is SupersedeAs for a writer's own request: it replaces the old memory, the user's words included,
-// without asking, and the new value takes the old one's core place when it fits (inheritPin, as a save's
-// replacement does).
-func (s *Store) SupersedeWith(in SupersedeInput) (Memory, error) {
-	// 핵심 자리 잇기는 대체 트랜잭션 안에서 한다(finishChangeTx).
-	return s.SupersedeAs(in.OldID, in.NewID, in.Reason, in.Who)
 }
 
 // SupersedeAs marks old as stale, replaced by newID, by writer w. Sources of the new memory that are all

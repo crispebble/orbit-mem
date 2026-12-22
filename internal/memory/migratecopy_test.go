@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func TestMigrateCopy는_옛_판_사본을_올리고_백업을_만들지_않는다(t *testing.T) {
@@ -36,6 +38,7 @@ func TestMigrateCopy는_옛_판_사본을_올리고_백업을_만들지_않는�
 }
 
 func TestMigrateCopy는_새_판_DB를_건드리지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "bench.db")
 	s, err := Open(path)
 	if err != nil {
@@ -54,6 +57,7 @@ func TestMigrateCopy는_새_판_DB를_건드리지_않는다(t *testing.T) {
 }
 
 func TestMigrateCopy는_없는_파일을_만들지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	path := filepath.Join(t.TempDir(), "missing.db")
 	if _, err := MigrateCopy(path); err == nil {
 		t.Error("no error for a missing file")

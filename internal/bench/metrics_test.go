@@ -6,7 +6,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 )
 
-func TestHit는_A층과_B1_앞_3개와_B2의_합집합으로_잰다(t *testing.T) {
+func TestHit는_A층과_B1의_모든_줄과_B2의_합집합으로_잰다(t *testing.T) {
 	rep, _ := runFake(t, `
 	 {"id":"h1","session":"s1","prompt":"p1","expect":["a","b"]},
 	 {"id":"h2","session":"s1","prompt":"p2","expect":["c"]},
@@ -14,14 +14,14 @@ func TestHit는_A층과_B1_앞_3개와_B2의_합집합으로_잰다(t *testing.T
 	 {"id":"h4","session":"s2","prompt":"p4"}`, script{
 		"start:s1": {[]string{"a"}, 50},
 		"req:p1":   {[]string{"f", "g", "b"}, 200},
-		"req:p2":   {[]string{"d", "h", "i", "c"}, 300}, // c는 넷째: 보인 것이 아니다
+		"req:p2":   {[]string{"d", "h", "i", "c"}, 300}, // c는 넷째: 후보 줄까지 세니 보인 것이다
 		"tool:t3":  {[]string{"e"}, 80},
 	}, keyed{})
 	m := rep.Runs[0].All.Requests
 	if m.Cases != 4 {
 		t.Errorf("cases = %d", m.Cases)
 	}
-	wantRate(t, "hit", m.Hit, 2, 3, f64(0.6667))
+	wantRate(t, "hit", m.Hit, 3, 3, f64(1))
 	if m.HitByStart != 1 {
 		t.Errorf("hitByStart = %d, want 1 (h1 needs a from layer A)", m.HitByStart)
 	}
@@ -35,6 +35,22 @@ func TestHit는_A층과_B1_앞_3개와_B2의_합집합으로_잰다(t *testing.T
 	wantDist(t, "b2 chars", m.B2Chars, 1, 80, 80, 80)
 	wantDist(t, "session chars", m.SessionChars, 2, 315, 315, 550) // s1 50+200+300, s2 0+80+0
 	wantDist(t, "start chars", m.StartChars, 2, 25, 25, 50)
+}
+
+// 요청 회상에서 보인 것으로 세는 id는 앞 RequestTop개까지다. 묶음의 기억이 RequestTop개라, 첫 id를 두 번 넣어
+// 마지막 id를 상한 너머 자리에 둔다.
+func TestHit는_B1의_RequestTop개_너머의_id를_세지_않는다(t *testing.T) {
+	ids := []string{"a", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
+	if len(ids) != bench.RequestTop+1 {
+		t.Fatalf("RequestTop %d", bench.RequestTop)
+	}
+	rep, _ := runFake(t, `
+	 {"id":"h1","session":"s1","prompt":"p1","expect":["i"]},
+	 {"id":"h2","session":"s2","prompt":"p2","expect":["j"]}`, script{
+		"req:p1": {ids, 500},
+		"req:p2": {ids, 500},
+	}, keyed{})
+	wantRate(t, "hit", rep.Runs[0].All.Requests.Hit, 1, 2, f64(0.5))
 }
 
 func TestWrong은_허용을_중립으로_센다_forbid는_따로_센다_같은_id는_한_번(t *testing.T) {
@@ -237,7 +253,7 @@ func TestHit는_같은_세션_앞_요청들의_B1이_넣은_것도_보인_것으
 	 {"id":"e4","session":"s1","prompt":"p4","tool":"t4","expect":["f"]},
 	 {"id":"e5","session":"s1","prompt":"p5","expect":["f"]},
 	 {"id":"e6","session":"s2","prompt":"p6","expect":["d"]}`, script{
-		"req:p1":  {[]string{"a", "b", "c", "d"}, 100}, // d는 넷째: 이 요청에서는 보인 것이 아니지만 넣긴 했다
+		"req:p1":  {[]string{"a", "b", "c", "d"}, 100}, // d는 넷째 줄
 		"req:p2":  {[]string{}, 0},
 		"req:p3":  {[]string{"e"}, 50},
 		"req:p4":  {[]string{}, 0},
@@ -247,10 +263,10 @@ func TestHit는_같은_세션_앞_요청들의_B1이_넣은_것도_보인_것으
 	}, keyed{})
 	m := rep.Runs[0].All.Requests
 	// e1 맞음(a는 첫째), e2 맞음(앞 요청이 넷째로 넣은 d), e3 맞음(a·d는 앞서, e는 이번), e4 맞음(B2),
-	// e5 놓침(앞 요청의 B2는 세지 않는다), e6 놓침(다른 세션).
-	wantRate(t, "hit", m.Hit, 4, 6, f64(0.6667))
-	if m.HitByEarlier != 2 {
-		t.Errorf("hitByEarlier = %d, want 2 (e2, e3)", m.HitByEarlier)
+	// e5 맞음(앞 요청의 도구 직전이 준 f), e6 놓침(다른 세션).
+	wantRate(t, "hit", m.Hit, 5, 6, f64(0.8333))
+	if m.HitByEarlier != 3 {
+		t.Errorf("hitByEarlier = %d, want 3 (e2, e3, e5)", m.HitByEarlier)
 	}
 	if m.HitByStart != 0 {
 		t.Errorf("hitByStart = %d, want 0", m.HitByStart)

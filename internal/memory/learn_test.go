@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const learnHost = "host-a"
@@ -148,6 +150,7 @@ func TestLearnAcquire_살아_있는_잠금은_하나뿐이고_때가_아니면_�
 
 // 두 연결(두 프로세스와 같다)에서 여럿이 한꺼번에 잡아도 살아 있는 잠금은 하나다. 회차마다 새 DB로 여러 번 돈다.
 func TestLearnAcquire_동시에_잡아도_하나만_잡힌다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	for round := range 3 {
 		path := filepath.Join(t.TempDir(), "memory.db")
 		var stores []*Store
@@ -194,6 +197,7 @@ func TestLearnAcquire_동시에_잡아도_하나만_잡힌다(t *testing.T) {
 
 // 표 원문은 DB 파일 어디에도(WAL 포함) 없고 오류 글에도 없다. DB에는 해시만 있다.
 func TestLearn_표_원문은_DB와_오류에_남지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "memory.db")
 	s, err := Open(path)

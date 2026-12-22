@@ -30,8 +30,9 @@ import (
 // 쪽만 변환하고, 다음 쪽은 판 8을 읽고 건너뛴다.
 //
 // 되돌리는 법: 0.22 실행 파일은 판 8 DB를 열지 않는다(ErrSchemaNewer). 되돌리려면 Open이 이전 전에 남긴 사본
-// (backups/의 before-schema)을 backup restore로 되살린다. 그 뒤의 변경은 잃는다. 겹친 현재값 조정 하나만 되돌리려면 그
-// 원장 줄(ChangeMigrateSeat)을 되돌린다.
+// (backups/의 before-schema)을 손으로 memory.db 자리에 복사하고 옛 실행 파일을 쓴다. backup restore로는 되지 않는다: 옛 판은
+// 판 8 DB를 열지 못해 거절하고, 이 판은 되살린 사본을 곧바로 다시 8로 올린다. 사본 뒤의 변경은 잃는다. 겹친 현재값 조정
+// 하나만 되돌리려면 그 원장 줄(ChangeMigrateSeat)을 되돌린다.
 
 // schema8Ledger is the ledger as schema 8 makes it. proposal_id may be NULL: a change that no proposal made
 // (recordChangeTx) has none. The columns after reverted_by say who made the change and how (LedgerEntry).

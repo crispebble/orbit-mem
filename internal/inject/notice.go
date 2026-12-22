@@ -72,6 +72,9 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 	return learnLines(s, cfg, lines, &told), told
 }
 
+// ChangedHead is the first line of the 「바뀐 것」 block, for a reader of the injected text (the metrics).
+const ChangedHead = changedHead
+
 // changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
 // the block is made, so what is shown (changesTold.shown) is counted here and nowhere else.
 func changesBlock(s *memory.Store, host, session string) changesTold {
@@ -127,7 +130,7 @@ func reportLine(r memory.Schema8Report, shown int) string {
 	if n := len(r.Adjusted); n > 0 {
 		line += fmt.Sprintf(" 겹친 현재값 %d건은 가장 최근 쪽만 남겼다(%d건 중 아래에 %d건, 나머지는 orbit-mem history로 본다).", n, n, min(shown, n))
 	}
-	return line + " 열린 세션은 다시 시작한다. 되돌리려면 이전 전 백업(before-schema)을 복구한다."
+	return line + " 열린 세션은 다시 시작한다. 옛 판으로 돌아가려면 세션을 모두 닫고 backups의 before-schema 사본을 memory.db 자리에 복사한 뒤 옛 판을 설치한다(backup restore로는 돌아가지 않는다)."
 }
 
 // changeLine is one line of the block: one change, what happened to its first memory, the title and the change id,

@@ -60,6 +60,9 @@ type PickOptions struct {
 //   - is or was in the always-on core (before or after the change), or
 //   - is new and put into the core in the same change (ChangeLabelAdd).
 //
+// A replacement the cleanup agent reports is told whatever the old memory's source. The memory that replaced
+// an old one is not told again as new when the old one's replacement line is told.
+//
 // A core place a change could not keep (notes.pin_dropped) is a line of its own, before the memory lines of that
 // change. The migration's adjustment that put out a memory of the user's words comes before every other line: the
 // first notice must show it. What the memory was after a change is the next change's before (the version it
@@ -129,12 +132,7 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		}
 	}
 	seen := map[string]bool{}
-	heirOf := map[string]bool{} // 이 변경이 대체한 기억의 후계(같은 변경이 만든 것)
-	for _, b := range e.Before.Memories {
-		if a, ok := after(b.ID); ok && a.SupersededBy != "" && b.State == StateCurrent && b.Pinned { // 핵심 자리를 이은 후계만
-			heirOf[a.SupersededBy] = true
-		}
-	}
+	heirOf := map[string]bool{} // 「대체」 줄이 나온 옛 기억의 후계
 	for _, b := range e.Before.Memories {
 		a, ok := after(b.ID)
 		if !ok || seen[b.ID] {
@@ -143,7 +141,9 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		seen[b.ID] = true
 		core := b.Pinned || a.Pinned
 		words := hasUserWords(now[b.ID]) // 판 스냅숏은 출처를 싣지 않는다: 지금 기억의 출처로 본다
-		if !core && (o.CoreOnly || !words) {
+		replaced := a.State == StateSuperseded && b.State == StateCurrent
+		// 정리 에이전트가 보고한 대체는 사용자 말이 아닌 기억이어도 알린다(AC-28).
+		if !core && (o.CoreOnly || !words && !(replaced && e.Channel == ChannelLearnReport)) {
 			continue
 		}
 		label := ChangeLabelEdit
@@ -152,10 +152,13 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 			label = ChangeLabelPin
 		case e.ProposalKind == ChangeUnpin && b.Pinned && !a.Pinned:
 			label = ChangeLabelUnpin
-		case a.State == StateSuperseded && b.State == StateCurrent:
+		case replaced:
 			label = ChangeLabelSupersede
 		case a.State == StateRemoved && b.State != StateRemoved:
 			label = ChangeLabelRemove
+		}
+		if label == ChangeLabelSupersede && a.SupersededBy != "" {
+			heirOf[a.SupersededBy] = true
 		}
 		out = append(out, ChangeLine{ChangeID: e.ID, Memory: b.ID, Title: a.Title, Label: label, Core: core,
 			Migration: e.ProposalKind == ChangeMigrateSeat, userWords: words, At: e.At})

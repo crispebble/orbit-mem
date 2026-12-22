@@ -14,16 +14,13 @@ const SessionStateDays = 30
 
 // TidyOptions are the settings the daily tidy reads.
 type TidyOptions struct {
-	// LedgerWindowDays was the period the change effects were judged over. The judging was removed (명세 · orbit-mem
-	// 2판 6절); the setting stays read until the settings cleanup (계획 T9) and the tidy ignores it.
-	LedgerWindowDays int
-	Products         place.Map // product:? 기억을 옮길 제품 지도
+	Products place.Map // product:? 기억을 옮길 제품 지도
 }
 
 // TidyResult is what one tidy did. A failed step does not stop the others.
 type TidyResult struct {
-	// Judged and Reverted counted the effect judging and its automatic undo, removed in 2판(명세 6절). They stay 0
-	// until the tidy's output is reworded with the CLI (계획 T9).
+	// Judged and Reverted counted the effect judging and its automatic undo, removed in 2판(명세 6절). They are
+	// always 0 and stay so that a reader of the JSON output still finds them.
 	Judged    int      `json:"judged"`
 	Reverted  int      `json:"reverted"`
 	Closed    int      `json:"closed"`    // 닫은 끝난 제안
@@ -58,6 +55,9 @@ func (s *Store) Tidy(o TidyOptions) TidyResult {
 	fail(s.PruneSessionState(SessionStateDays))
 	_, err = s.PruneSaveRequests(SaveRequestDays)
 	fail(err)
+	_, err = s.PruneMetricEvents(MetricEventDays)
+	fail(err)
+	fail(s.CloseOffMetrics())
 	return r
 }
 

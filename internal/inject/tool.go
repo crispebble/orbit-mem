@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -69,7 +70,7 @@ const markToolCall = "tool.call"
 // condition, Bash(git commit), matches only when its words are in input, whatever the settings; with no input it
 // matches by the tool's name (memory.Memory.TriggeredByInput, 명세 T-2·T-4). With toolInputGate on (the default) and an input,
 // a memory that is not a rule of the user's words (a lesson, fact or decision, or an inferred rule) comes only when its recall
-// matched share of input (memory.ToolInputShares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
+// matched share of input (memory.ToolInputMatch.Shares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
 func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, tool, input string) Injection {
 	var inj Injection
@@ -96,14 +97,9 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	// 매기고, 문을 지날 기억이 있을 때 한 번만 센다.
 	hasInput := strings.TrimSpace(input) != ""
 	gate := cfg.ToolInputGate && hasInput
-	var shares map[string]float64
-	shared := false
-	inputShares := func() map[string]float64 {
-		if !shared {
-			shares, shared = memory.ToolInputShares(active, input), true
-		}
-		return shares
-	}
+	// 문과 순서가 같은 것을 본다: 기억의 글은 한 호출에 한 번만 토큰으로 나눈다.
+	match := sync.OnceValue(func() memory.ToolInputMatch { return memory.MatchToolInput(active, input) })
+	inputShares := sync.OnceValue(func() map[string]float64 { return match().Shares() })
 	for _, m := range active {
 		if len(m.Tools) == 0 || given[m.ID] || asked[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
 			continue
@@ -124,13 +120,14 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		return inj.done(&b)
 	}
 	// 순서는 이름이 정확히 맞은 것이 먼저이고, 그 안에서 순위 규칙(rankPolicy.beforeTool: 요청 회상과 같되 사용자 말 규칙은 점수 단계에서
-	// 밀리지 않는다, 명세 T-2), 그다음 최근 고침, id다. 이 장소는 순위 규칙이 점수 칸 안에서 본다(rankByScore를 끄면 점수 다음).
-	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputScores, 입력 문이 보는 맞은 몫과 달리 길이를 본다)다. 입력이 없으면 점수가 없어(0) 점수 단계는 아무것도 가르지 않고,
-	// rankByScore를 끄면 점수는 쓰이지 않는다: 둘 다 사용자 말 출처가 먼저인 지금 순서다.
+	// 밀리지 않는다, 명세 T-2), 그다음 최근 고침, id다.
+	// 순위의 점수는 도구 입력과의 점수(memory.ToolInputMatch.Scores, 입력 문이 보는 맞은 몫과 달리 길이를 본다)다. 입력이 없거나
+	// rankByScore를 끄면 점수는 0이다. 켠 쪽은 사용자 말 출처에 더하는 rankScoreMargin이 칸 폭 이상이면(기본값) 그 기억이 한 칸
+	// 위라 먼저이고, 끈 쪽은 늘 사용자 말 출처가 먼저다.
 	policy := rankPolicyOf(cfg)
 	var rankScores map[string]float64
 	if policy.byScore && hasInput && len(hits) > 1 { // 하나면 가를 것이 없다: 점수를 세지 않는다
-		rankScores = memory.ToolInputScores(active, input)
+		rankScores = match().Scores()
 	}
 	key := func(h hit) rankKey {
 		return rankKey{score: rankScores[h.m.ID], userWords: userWordsOf(h.m), reviewDue: h.due, rule: userRule(h.m),
@@ -209,6 +206,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if len(pointed) > 0 {
 		b.WriteString(pointer + "\n")
 		inj.MemoryIDs = append(inj.MemoryIDs, pointed...)
+		inj.TitleIDs = append(inj.TitleIDs, pointed...)
 		inj.mark(markToolMore, pointed...)
 	}
 	inj = inj.done(&b)

@@ -13,12 +13,14 @@ import (
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // countingGit puts a git in front of PATH that writes one line per run to a file and then runs the
 // real git (with body before it, if any). It gives the file's line count so far (시간에 기대지 않고 git 실행 수를 센다).
 func countingGit(t *testing.T, body ...string) func() int {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if runtime.GOOS == "windows" {
 		t.Skip("가짜 git이 셸 스크립트라 Windows에서는 돌지 않는다(실행 수 세기는 unix에서 본다)")
 	}
@@ -47,6 +49,7 @@ func countingGit(t *testing.T, body ...string) func() int {
 // gitRepo makes a repository in a new temporary folder (with the remote if one is given) and gives its real path.
 func gitRepo(t *testing.T, remote string) string {
 	t.Helper()
+	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 없음")
 	}
