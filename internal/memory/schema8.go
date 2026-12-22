@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -15,7 +16,9 @@ import (
 //
 // 지키는 것(이전이 끝났을 때, 어떤 순서·실패에서도):
 //   - 기억 수와 id 집합이 이전 전과 같다(줄을 지우거나 만들지 않는다). 상태만 대응표로 바뀌고, 겹친 현재값의 진 쪽만
-//     superseded로 새 판을 쌓는다.
+//     superseded로, 그 상시 핵심 자리를 이은 쪽만 pin으로 새 판을 쌓는다. 한 기억은 많아야 한 번 고쳐진다.
+//   - 진 쪽의 상시 핵심 자리는 끝에 남은 현재값이 잇거나, 못 잇는 까닭이 그 조정 줄의 notes.pin_dropped에 남는다(AC-40).
+//     말없이 사라지지 않는다.
 //   - 원장 줄 수 = 이전 전 줄 수 + 조정 줄 수. 원장을 다시 만들기 전후 줄 수가 다르면 이전 전체가 되돌아간다.
 //   - 이전 전 원장 줄의 before(되돌릴 자료)는 글자 그대로 남는다. 읽을 때 decodeLedgerBefore가 옛 상태를 푼다.
 //   - 판 이력(memory_versions)은 다시 쓰지 않는다. 상태만 바꾼 기억은 판도 고친 시각도 그대로다(P-7: 판을 올리면 이전 전
@@ -80,7 +83,12 @@ type SeatAdjust struct {
 	Reason   string `json:"reason"`
 	Seat     string `json:"seat,omitempty"`
 	LedgerID string `json:"ledgerId"`
-	Pinned   bool   `json:"pinned,omitempty"` // 진 쪽이 상시 핵심이었다
+}
+
+// seatAdjust is a SeatAdjust whose ledger line is not written yet: loser as it was before, and winner.
+type seatAdjust struct {
+	loser, winner Memory
+	reason, seat  string
 }
 
 // markInferred puts InferredTag on the tags of a memory that was a candidate, keeping the tag limit (maxTags): when
@@ -159,16 +167,19 @@ func migrate8Tx(tx *sql.Tx, now int64) error {
 	if err := mapStatesTx(tx); err != nil {
 		return err
 	}
-	adj, err := settleConflictPairsTx(tx, now)
+	pairs, err := settleConflictPairsTx(tx, now)
 	if err != nil {
 		return err
 	}
-	rep.Adjusted = append(rep.Adjusted, adj...)
-	adj, err = settleSeatsTx(tx, now)
+	seats, err := settleSeatsTx(tx, now)
 	if err != nil {
 		return err
 	}
-	rep.Adjusted = append(rep.Adjusted, adj...)
+	// 핵심 자리는 대체가 모두 끝난 뒤에 잇는다. 먼저 이으면 이은 기억의 고친 때가 지금이 되어 다음 승부를 이기고(P-16은 이전
+	// 전의 때로 가른다), 아직 대체하지 않은 진 쪽까지 한도에 들고, 사슬에서 거쳐 가는 기억에 pin이 남는다.
+	if rep.Adjusted, err = recordAdjustsTx(tx, append(pairs, seats...), now); err != nil {
+		return err
+	}
 	for _, t := range schema8DroppedTables {
 		if _, err := tx.Exec(`DROP TABLE IF EXISTS ` + t); err != nil {
 			return err
@@ -380,7 +391,7 @@ func mapStatesTx(tx *sql.Tx) error {
 // later (updated_at, then created_at, then id) stays current and the other is superseded by it (명세 13절,
 // P-16: no exception). The mark is closed as resolved by the migration. A pair whose side an earlier pair
 // already superseded is left to the seat pass.
-func settleConflictPairsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
+func settleConflictPairsTx(tx *sql.Tx, now int64) ([]seatAdjust, error) {
 	rows, err := tx.Query(`SELECT f.id, f.memory_id, f.other_id FROM audit_flags f JOIN memories n ON n.id=f.memory_id JOIN memories o ON o.id=f.other_id
 		WHERE f.kind=? AND f.resolved_at=0 AND f.other_id<>'' AND n.state=? AND o.state=? ORDER BY f.at, f.id`, FlagConflict, StateCurrent, StateCurrent)
 	if err != nil {
@@ -400,7 +411,7 @@ func settleConflictPairsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var out []SeatAdjust
+	var out []seatAdjust
 	for _, p := range pairs {
 		a, err := getTx(tx, p.a)
 		if err != nil {
@@ -417,22 +428,21 @@ func settleConflictPairsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
 		if newerThan(b, a) {
 			winner, loser = b, a
 		}
-		adj, err := adjustTx(tx, loser, winner, "conflict", "", now)
-		if err != nil {
+		if err := displaceTx(tx, loser, winner, now); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=?, resolved_by=? WHERE id=?`,
 			now, "schema8_latest", ActorAutomation, p.flag); err != nil {
 			return nil, err
 		}
-		out = append(out, adj)
+		out = append(out, seatAdjust{loser: loser, winner: winner, reason: "conflict"})
 	}
 	return out, nil
 }
 
 // settleSeatsTx gives every current memory its topic seat (seatOf). Where a place has more than one, the one
-// changed last (newerThan) keeps it and the others are superseded by it, each with its ledger line.
-func settleSeatsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
+// changed last (newerThan) keeps it and the others are superseded by it.
+func settleSeatsTx(tx *sql.Tx, now int64) ([]seatAdjust, error) {
 	live, err := listTx(tx, []string{StateCurrent}) // 출처 등급까지 채운다(출처 없는 기억은 agent)
 	if err != nil {
 		return nil, err
@@ -448,17 +458,16 @@ func settleSeatsTx(tx *sql.Tx, now int64) ([]SeatAdjust, error) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var out []SeatAdjust
+	var out []seatAdjust
 	for _, seat := range keys {
 		ms := seats[seat]
 		sort.SliceStable(ms, func(i, j int) bool { return newerThan(ms[i], ms[j]) })
 		winner := ms[0]
 		for _, loser := range ms[1:] {
-			adj, err := adjustTx(tx, loser, winner, "seat", seat, now)
-			if err != nil {
+			if err := displaceTx(tx, loser, winner, now); err != nil {
 				return nil, err
 			}
-			out = append(out, adj)
+			out = append(out, seatAdjust{loser: loser, winner: winner, reason: "seat", seat: seat})
 		}
 		if err := setSeatTx(tx, winner.ID, seat); err != nil { // 늦은 색인 표시를 남기지 않는다
 			return nil, err
@@ -479,24 +488,43 @@ func newerThan(a, b Memory) bool {
 	return a.ID > b.ID
 }
 
-// adjustTx supersedes loser by winner as one change of the migration: a new version of loser (action
-// "supersede") and one ledger line (ChangeMigrateSeat, actor automation, channel daily) whose before holds loser
-// as it was, so undoing the line puts it back.
-func adjustTx(tx *sql.Tx, loser, winner Memory, reason, seat string, now int64) (SeatAdjust, error) {
-	before := loser
-	why := "스키마 8 이전: 같은 자리의 더 새 현재값 " + winner.ID + "가 대체함"
-	if reason == "conflict" {
-		why = "스키마 8 이전: 열린 어긋남 쌍에서 더 새 " + winner.ID + "가 대체함"
+// recordAdjustsTx ends the adjustments the two settling passes made, in their order: the core place of each loser
+// goes to the current memory at the end of its chain of successors (passSeatPinTx), and each gets one ledger line
+// (ChangeMigrateSeat, actor automation, channel daily) whose undo puts back what that adjustment changed. A memory
+// is a loser once and an heir only at the end of a chain, so no memory is written by two lines: any one line can be
+// undone while the others stand.
+func recordAdjustsTx(tx *sql.Tx, adj []seatAdjust, now int64) ([]SeatAdjust, error) {
+	// 저장소는 아직 열리지 않았다. pin 규칙(pinIfFits)이 저장소에서 쓰는 것은 시계뿐이다.
+	s := &Store{Now: func() time.Time { return time.UnixMilli(now) }}
+	next := make(map[string]string, len(adj))
+	for _, a := range adj {
+		next[a.loser.ID] = a.winner.ID
 	}
-	if err := displaceTx(tx, loser, winner, now); err != nil {
-		return SeatAdjust{}, err
+	var out []SeatAdjust
+	for _, a := range adj {
+		heir := a.winner.ID
+		for next[heir] != "" { // 대체되는 것은 현재값뿐이고 이긴 쪽은 그때 현재값이었으므로 고리는 없다
+			heir = next[heir]
+		}
+		before, drops, err := s.passSeatPinTx(tx, a.loser, heir, Who{Actor: ActorAutomation, Channel: ChannelDaily})
+		if err != nil {
+			return nil, err
+		}
+		why := "스키마 8 이전: 같은 자리의 더 새 현재값 " + a.winner.ID + "가 대체함"
+		if a.reason == "conflict" {
+			why = "스키마 8 이전: 열린 어긋남 쌍에서 더 새 " + a.winner.ID + "가 대체함"
+		}
+		notes := map[string]any{"migration": "schema8", "reason": a.reason}
+		if len(drops) > 0 {
+			notes[NotePinDropped] = drops
+		}
+		id, err := insertChangeTx(tx, Change{Kind: ChangeMigrateSeat, Actor: ActorAutomation, Channel: ChannelDaily,
+			Targets: []string{a.loser.ID, a.winner.ID, heir}, Before: LedgerBefore{Memories: before},
+			Summary: "대체: " + a.loser.Title + " → " + a.winner.Title, Basis: why, Notes: notes}, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, SeatAdjust{Loser: a.loser.ID, Winner: a.winner.ID, Reason: a.reason, Seat: a.seat, LedgerID: id})
 	}
-	id, err := insertChangeTx(tx, Change{Kind: ChangeMigrateSeat, Actor: ActorAutomation, Channel: ChannelDaily,
-		Targets: []string{loser.ID, winner.ID}, Before: LedgerBefore{Memories: []Memory{before}},
-		Summary: "대체: " + loser.Title + " → " + winner.Title, Basis: why,
-		Notes: map[string]any{"migration": "schema8", "reason": reason}}, now)
-	if err != nil {
-		return SeatAdjust{}, err
-	}
-	return SeatAdjust{Loser: loser.ID, Winner: winner.ID, Reason: reason, Seat: seat, LedgerID: id, Pinned: loser.Pinned}, nil
+	return out, nil
 }

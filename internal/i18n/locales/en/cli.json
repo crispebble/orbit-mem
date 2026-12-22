@@ -81,6 +81,8 @@
   "cli.hook.timeout": "taking too long, skipping",
   "cli.import.done": "Imported %d · skipped %d · links %d",
   "cli.import.dry_run": "Preview only; nothing was written.",
+  "cli.import.pin_dropped": "%s is no longer in the always-on core: %s replaced it and cannot be in the core",
+  "cli.import.pin_dropped_full": "%s is no longer in the always-on core: %s replaced it and does not fit the core limit",
   "cli.import.skipped": "line %d %s: skipped (%s)",
   "cli.install.codex_hooks": "Codex runs plugin hooks only once you trust them: open /hooks in Codex and trust orbit-mem's hooks (again whenever they change)",
   "cli.install.done": "Memory is attached from the next session. Check the status: orbit-mem doctor",

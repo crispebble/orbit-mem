@@ -75,6 +75,7 @@ func (s *Store) DailyBackup(o BackupOptions) (BackupResult, error) {
 		return r, err
 	}
 	r.Made = true
+	sweepTempCopies(o.Dir)
 	removed, _ := backup.Prune(o.Dir, backup.PrefixMemory, o.Keep)
 	r.Removed = append(r.Removed, removed...)
 	return r, nil
@@ -124,30 +125,109 @@ func (s *Store) Snapshot(dir, name string) (string, error) {
 	return snapshot(s.db, dir, name, s.Now())
 }
 
-// snapshot never overwrites: two copies in the same second (two processes included)
-// get -2, -3… VACUUM INTO refuses a file that exists, so a lost race tries the next name.
+// snapshot writes the copy under a temp name of its own and gives it its name only when it is whole (placeCopy), so
+// nobody ever sees or removes a half-written copy. It never overwrites: two copies in the same second (two
+// processes included) get -2, -3…
 func snapshot(db *sql.DB, dir, name string, now time.Time) (string, error) {
+	tmp, err := copyToTemp(db, dir)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp) // 이름을 얻은 뒤에는 이미 없다
+	return nameCopy(tmp, dir, name, now)
+}
+
+// Temp files of copies being written: tempCopyPrefix, a random part, ".tmp". No listing or rotation of the copies
+// (internal/backup) knows the form. One that is tempCopyStale old was left by a process that died.
+const (
+	tempCopyPrefix = ".snapshot-"
+	tempCopyStale  = time.Hour
+)
+
+// copyToTemp writes a consistent copy of db to a new temp file in dir (made when missing), readable by the user only.
+// It also clears the temp files dead processes left (sweepTempCopies). The caller removes the file it is given.
+func copyToTemp(db *sql.DB, dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", i18n.Errorf("memory.err.copy", err)
 	}
+	sweepTempCopies(dir)
+	f, err := os.CreateTemp(dir, tempCopyPrefix+"*.tmp") // 이름은 이 호출만의 것이고 권한은 0600이다
+	if err != nil {
+		return "", i18n.Errorf("memory.err.copy", err)
+	}
+	tmp := f.Name()
+	err = f.Close()
+	if err == nil {
+		_, err = db.Exec(`VACUUM INTO ?`, tmp) // 빈 파일에는 쓴다
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", i18n.Errorf("memory.err.copy", err)
+	}
+	return tmp, nil
+}
+
+// sweepTempCopies removes the temp copies in dir that no living process can still be writing. If one were (a machine
+// asleep in the middle of a copy), that copy fails to get its name and its caller changes nothing.
+func sweepTempCopies(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), tempCopyPrefix) || !e.Type().IsRegular() {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > tempCopyStale {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// nameCopy gives the whole copy at tmp the first free name <name>-YYYYMMDDTHHMMSS[-N].sqlite in dir.
+func nameCopy(tmp, dir, name string, now time.Time) (string, error) {
 	base := filepath.Join(dir, name+"-"+now.Local().Format("20060102T150405"))
 	for i := 1; i <= 100; i++ {
 		dst := base + ".sqlite"
 		if i > 1 {
 			dst = fmt.Sprintf("%s-%d.sqlite", base, i)
 		}
-		if _, err := os.Stat(dst); err == nil {
-			continue
+		err := placeCopy(tmp, dst)
+		if errors.Is(err, os.ErrExist) {
+			continue // 다른 사본이 가진 이름이다
 		}
-		if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
-			if _, serr := os.Stat(dst); serr == nil {
-				continue // 다른 프로세스가 같은 이름을 먼저 썼다
-			}
+		if err != nil {
 			return "", i18n.Errorf("memory.err.copy", err)
 		}
-		return dst, os.Chmod(dst, 0o600)
+		return dst, nil
 	}
 	return "", i18n.Errorf("memory.err.copy", errors.New("too many copies in one second"))
+}
+
+// linkFile is os.Link; a test swaps it for a file system without hard links.
+var linkFile = os.Link
+
+// placeCopy moves tmp to dst, or fails with os.ErrExist when dst is there: a rename alone would overwrite another
+// process's copy. A hard link does it in one step on macOS, Linux and Windows. On a file system without hard links
+// the name is taken first with an empty file only this call can have made, which the rename then replaces.
+func placeCopy(tmp, dst string) error {
+	err := linkFile(tmp, dst)
+	if err == nil {
+		_ = os.Remove(tmp) // 남아도 임시 이름이라 나중에 치워진다
+		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	err = f.Close()
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(dst) // 이 호출이 만든 빈 파일이다
+	}
+	return err
 }
 
 // --- 스키마 이전 전 사본 ---
@@ -219,6 +299,65 @@ func needsSchemaChange(db *sql.DB) (bool, error) {
 // schemaBackupDir is where Open keeps the copy before a schema change: the backups
 // folder next to the DB (config.Paths.Backups for the PC's memory.db).
 func schemaBackupDir(path string) string { return filepath.Join(filepath.Dir(path), "backups") }
+
+// schemaLockWait is how long Open waits for another process that is copying or changing the schema now.
+var schemaLockWait = writeBusy
+
+// migrateWithCopy changes the schema of the DB at path (older than this binary) after a copy of it is kept in the
+// backups folder. No copy, no change: any failure to make the copy or give it its name is returned before migrate.
+//
+// The processes that open an old DB together take turns by the lock of the backups folder, and the ones after the
+// first find the schema changed, so there is one copy. The lock only saves copies: when it cannot be taken (held too
+// long, a file system without locks) every process still makes its own copy first, and migrate converts once by
+// the DB's own write lock.
+func migrateWithCopy(db *sql.DB, path string) error {
+	dir := schemaBackupDir(path)
+	if unlock, ok, err := backup.Lock(dir, schemaLockWait); err == nil && ok {
+		defer unlock()
+	}
+	info, err := schemaInfo(db) // 기다리는 동안 앞 프로세스가 바꿨을 수 있다
+	if err != nil {
+		return i18n.Errorf("memory.err.db_open", err)
+	}
+	if info.State == SchemaOlder {
+		if err := copyBeforeSchema(db, dir, info.DB); err != nil {
+			return i18n.Errorf("memory.err.schema_backup", err)
+		}
+	}
+	return migrate(db)
+}
+
+// copyBeforeSchema keeps a copy of db, read as schema version from, as before-schema-v<N>-….sqlite: N is the version
+// the copy really holds (backup list shows it by the name). The copy is made outside the DB's write lock (VACUUM
+// INTO does not run in a transaction), so another process may have changed the schema since from was read. A copy
+// that already has this binary's schema is no copy of before: it is dropped while it still has its temp name, so no
+// named copy, this process's or another's, is ever removed.
+func copyBeforeSchema(db *sql.DB, dir string, from int) error {
+	tmp, err := copyToTemp(db, dir)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // 이름을 얻은 뒤에는 이미 없다
+	v, err := copyVersion(tmp)
+	if err != nil {
+		return i18n.Errorf("memory.err.copy", err)
+	}
+	if v > from && v >= SchemaVersion {
+		return nil
+	}
+	_, err = nameCopy(tmp, dir, fmt.Sprintf("before-schema-v%d", v), time.Now())
+	return err
+}
+
+// copyVersion is the schema version of the copy at path, opened read only.
+func copyVersion(path string) (int, error) {
+	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return dbVersion(db)
+}
 
 // --- 복구 ---
 

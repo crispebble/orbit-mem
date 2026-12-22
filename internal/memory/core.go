@@ -230,6 +230,34 @@ func pinTx(tx *sql.Tx, m *Memory, on bool, who Who, now int64) error {
 	return writeTx(tx, *m, action, reason, now)
 }
 
+// passSeatPinTx passes the core place of loser, the version a memory had before tx superseded it, on to heir, the
+// current memory that stands in its place now, by the rule of every replacement (pinIfFits). It is for the changes
+// that settle a place without a changeSet (the schema 8 migration, Import), and gives what their ledger line
+// keeps: before, the versions undoing the line puts back (loser, and heir when this call pinned it), and drops,
+// the place heir could not take (NotePinDropped). Call it once every memory of the change that leaves the core has
+// left it, or the limit counts places that are about to be free.
+func (s *Store) passSeatPinTx(tx *sql.Tx, loser Memory, heir string, w Who) (before []Memory, drops []PinDrop, err error) {
+	before = []Memory{loser}
+	if loser.State != StateCurrent || !loser.Pinned {
+		return before, nil, nil
+	}
+	was, err := getTx(tx, heir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if was.Pinned {
+		return before, nil, nil
+	}
+	pinned, reason, err := s.pinIfFits(tx, heir, w)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !pinned {
+		return before, []PinDrop{{Memory: loser.ID, Heir: heir, Reason: reason}}, nil
+	}
+	return append(before, was), nil, nil
+}
+
 // inheritPin passes the core place of the pinned memories a save superseded to the new value when it fits,
 // and says which pinned one left the core when it does not.
 func (s *Store) inheritPin(m Memory, superseded []string, who Who) (Memory, string) {

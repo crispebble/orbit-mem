@@ -432,6 +432,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 // 기다리게 하고(다른 연결이 쥔 잠금), 잠금 안에서 다시 읽은 버전으로 뒤의 쪽이 채우기를 건너뛰는지 본다. 다시 색인한
 // 횟수는 시험 DB의 트리거가 memory_index UPDATE마다 남기는 줄로 센다.
 func TestOpen_두_번_열어도_채우기는_한_번만_돈다(t *testing.T) {
+	noSchemaTurns(t) // 둘 다 옛 판을 읽은 채 쓰기 잠금까지 가야 한다
 	path := filepath.Join(t.TempDir(), "memory.db")
 	f := v5DB(t, path)
 	rawExec(t, path, `CREATE TABLE probe6 (memory_id TEXT NOT NULL);

@@ -290,6 +290,60 @@ func TestThin_export_import_왕복(t *testing.T) {
 	}
 }
 
+// 들인 기억이 같은 자리의 옛 핵심 기억을 대체했는데 핵심에 들지 못하면, 어느 기억이 왜 빠졌는지 결과가 말한다.
+func TestThin_import는_핵심_자리를_잇지_못한_기억과_까닭을_보인다(t *testing.T) {
+	home(t)
+	s, _, _ := thinSeed(t)
+	old, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "로그는 7일 보관", Topic: "log-retention", Scope: memory.ScopeGlobal,
+		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "로그는 7일 보관"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin(old.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	file := func(id, title, body string, after int64) string {
+		at := time.Now().UnixMilli() + after // 이미 있는 쪽보다 나중에 바뀐 기억이라 자리를 얻는다
+		b, _ := json.Marshal(memory.Memory{ID: id, Kind: memory.KindDecision, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: title, Body: body,
+			Topic: "log-retention", CreatedAt: at, UpdatedAt: at})
+		p := filepath.Join(t.TempDir(), id+".jsonl")
+		if err := os.WriteFile(p, append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var rep struct {
+		Imported   []string
+		PinDropped []memory.PinDrop
+	}
+	fits := runOK(t, "", "import", file("m-fits", "로그는 14일 보관", "", 60_000))
+	if strings.Contains(fits, "pinDropped") {
+		t.Fatalf("이은 자리를 빠졌다고 한다: %s", fits)
+	}
+	json.Unmarshal([]byte(runOK(t, "", "import", "--json", file("m-long", "로그는 30일 보관", strings.Repeat("나", 3000), 120_000))), &rep)
+	want := memory.PinDrop{Memory: "m-fits", Heir: "m-long", Reason: memory.PinReasonCoreFull}
+	if len(rep.Imported) != 1 || len(rep.PinDropped) != 1 || rep.PinDropped[0] != want {
+		t.Fatalf("%+v, 기대 %+v", rep, want)
+	}
+	if _, err := s.Update(memory.UpdateInput{ID: "m-long", Body: ptr("짧게"), Reason: "줄임"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin("m-long", memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	onTerminal(t)
+	out := runOK(t, "", "import", file("m-long2", "로그는 60일 보관", strings.Repeat("다", 3000), 180_000))
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "m-long2") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "m-long ") || strings.Contains(line, memory.PinReasonCoreFull) || !strings.Contains(line, "limit") {
+		t.Fatalf("사람용 줄에 빠진 기억과 까닭이 없다: %q", out)
+	}
+}
+
 // 끝 기준: activity는 activity_find와 같은 결과(새 기록 + 옛 work.db, 최신순)를 준다.
 func TestThin_activity(t *testing.T) {
 	home(t)
