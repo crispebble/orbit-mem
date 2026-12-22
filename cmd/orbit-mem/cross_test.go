@@ -287,8 +287,8 @@ func TestCross_AC28_정리_보고는_다음_세션_시작의_바뀐_것에_나�
 	if !ok {
 		t.Fatalf("「바뀐 것」이 없다:\n%s", ctx)
 	}
-	// 변경 하나는 한 줄이다: 첫 항목(대체)의 제목과 변경 id, 나머지(추가 2, 상시 핵심에 올린 고침 1)는 수로 온다.
-	for _, want := range []string{"- 대체 「릴리스 노트는 영어로 쓴다」 — " + change, "고침 1", "추가 2"} {
+	// 변경 하나는 한 줄이다: 첫 항목(대체)의 제목과 변경 id, 나머지(추가 1, 상시 핵심에 올린 고침 1)는 수로 온다. 대체로 생긴 새 기억은 「추가」가 아니다.
+	for _, want := range []string{"- 대체 「릴리스 노트는 영어로 쓴다」 — " + change, "고침 1", "추가 1"} {
 		if !strings.Contains(changed, want) {
 			t.Errorf("바뀐 것에 %q가 없다:\n%s", want, changed)
 		}

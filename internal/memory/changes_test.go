@@ -210,3 +210,43 @@ func TestGroupChanges_사용자_말로_새로_만든_추가는_핵심_변경보�
 		t.Fatalf("%+v", g)
 	}
 }
+
+// 대체 줄이 나온 변경의 후계는 「추가」로 다시 세지 않는다. 핵심이 아닌 기억의 대체도, 정리 보고의 대체도 같다.
+func TestPickChanges_대체_줄이_나오면_후계는_추가_줄이_아니다(t *testing.T) {
+	superseded := func(m Memory, heir string) Memory { m.State, m.SupersededBy = StateSuperseded, heir; return m }
+	for name, c := range map[string]struct {
+		channel string
+		old     Memory
+		heir    Memory
+		want    []string
+	}{
+		"대화에서 사용자 말 기억을 대체": {ChannelConversation, quoteMem("m-old", "옛", StateCurrent, false),
+			quoteMem("m-heir", "새", StateCurrent, false), []string{"l-1:m-old:supersede"}},
+		"정리 보고가 사용자 말 기억을 대체": {ChannelLearnReport, quoteMem("m-old", "옛", StateCurrent, false),
+			aiMem("m-heir", "새", StateCurrent, false), []string{"l-1:m-old:supersede"}},
+		"정리 보고가 AI 기억을 대체": {ChannelLearnReport, aiMem("m-old", "옛", StateCurrent, false),
+			aiMem("m-heir", "새", StateCurrent, false), []string{"l-1:m-old:supersede"}},
+		// 대체 줄이 나오지 않으면 「추가」가 말한다.
+		"대화에서 사용자 말 새 기억이 AI 기억을 대체": {ChannelConversation, aiMem("m-old", "옛", StateCurrent, false),
+			quoteMem("m-heir", "새", StateCurrent, false), []string{"l-1:m-heir:add"}},
+	} {
+		entries := []LedgerEntry{line("l-1", "B", c.channel, ChangeSupersede, []Memory{c.old}, c.heir.ID)}
+		now := map[string]Memory{c.old.ID: superseded(c.old, c.heir.ID), c.heir.ID: c.heir}
+		if got := labelsOf(PickChanges(entries, now, PickOptions{})); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v want %v", name, got, c.want)
+		}
+	}
+}
+
+// 핵심만 보는 줄의 규칙은 그대로다: 핵심이 아닌 옛 기억의 대체는 정리 보고여도 나오지 않고, 핵심에 오른 새 기억은 「추가」다.
+func TestPickChanges_핵심만_보는_줄은_대체된_옛_기억이_핵심이_아니면_새_핵심을_추가로_말한다(t *testing.T) {
+	old := aiMem("m-old", "옛", StateCurrent, false)
+	oldNow := aiMem("m-old", "옛", StateSuperseded, false)
+	oldNow.SupersededBy = "m-heir"
+	now := map[string]Memory{"m-old": oldNow, "m-heir": aiMem("m-heir", "새 핵심", StateCurrent, true)}
+	entries := []LedgerEntry{line("l-1", "B", ChannelLearnReport, ChangeLearnReport, []Memory{old}, "m-heir")}
+	got := labelsOf(PickChanges(entries, now, PickOptions{CoreOnly: true}))
+	if want := []string{"l-1:m-heir:add"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
