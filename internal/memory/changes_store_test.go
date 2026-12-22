@@ -69,7 +69,7 @@ func TestChangesFor_표시가_없는_보는_곳은_지금부터_시작하고_표
 func TestChangesFor_이전한_DB의_첫_보는_곳은_이전_보고와_사용자_말_대체를_받는다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	f := v7DB(t, path)
-	// 어긋남 쌍에서 진 쪽(조정으로 대체됨)에 사용자 말 출처를 달아 둔다: 사용자 말 기억이 대체된 조정과 같은 꼴이다.
+	// 어긋남 쌍에서 진 쪽(조정으로 대체됨)에 사용자 말 출처를 달아 둔다: 사용자 말 기억이 대체된 조정은 첫 보는 곳의 「바뀐 것」에 나와야 한다.
 	db := rawDB(t, path)
 	if _, err := db.Exec(`INSERT INTO sources(id,memory_id,kind,ref,excerpt,hash,at) VALUES('src-t5',?,?, '', '사용자가 한 말', '', 1)`, f.lose, SourceQuote); err != nil {
 		t.Fatal(err)
