@@ -23,6 +23,11 @@ import (
 // revertDays is how soon an undo counts against a change.
 const revertDays = 7
 
+// stateLookbackDays is how many days before the period asked the events are read from. What a session had been
+// given, recalled and shown decides what a later event counts as, so a day's numbers are the same whichever day
+// the query starts on. A session resumed after more than this is judged from what the last stateLookbackDays show.
+const stateLookbackDays = 7
+
 // maxSessionHops bounds how many /clear and compaction links a session is followed back through.
 const maxSessionHops = 16
 
@@ -175,8 +180,8 @@ func (c *counter) period(at int64) int {
 	return -1
 }
 
-// line is the ledger line id, when it was written while the collection was on.
-func (c *counter) line(id string) (memory.LedgerEntry, bool) {
+// entry is the ledger line id, whether or not the collection was on when it was written.
+func (c *counter) entry(id string) (memory.LedgerEntry, bool) {
 	e, ok := c.lines[id]
 	if !ok {
 		var err error
@@ -185,7 +190,13 @@ func (c *counter) line(id string) (memory.LedgerEntry, bool) {
 		}
 		c.lines[id] = e
 	}
-	return e, c.period(e.At) >= 0
+	return e, true
+}
+
+// line is the ledger line id, when it was written while the collection was on.
+func (c *counter) line(id string) (memory.LedgerEntry, bool) {
+	e, ok := c.entry(id)
+	return e, ok && c.period(e.At) >= 0
 }
 
 // conversation is the session a session key belongs to: a subagent's key "<session>/<agent>" is its session, and a
@@ -207,12 +218,13 @@ func (c *counter) conversation(key string) string {
 }
 
 // standing says whether change e is undone now: its chain of undos (an undo, the undo of that undo, …) has an odd
-// length. first is when it was first undone.
+// length. first is when it was first undone. The whole chain is read: an undo made while the collection was off is
+// not counted as one, but the change it undid is undone all the same.
 func (c *counter) standing(e memory.LedgerEntry) (reverted bool, first int64) {
 	n := 0
 	for seen := map[string]bool{}; e.RevertedBy != "" && !seen[e.RevertedBy]; n++ {
 		seen[e.RevertedBy] = true
-		u, ok := c.line(e.RevertedBy)
+		u, ok := c.entry(e.RevertedBy)
 		if !ok {
 			break
 		}
@@ -366,11 +378,11 @@ func (c *counter) undo(t *Tally, e memory.LedgerEntry) {
 	root, depth := e, 0
 	for seen := map[string]bool{}; root.ProposalKind == memory.ChangeRevert && root.RevertOf != "" && !seen[root.ID]; depth++ {
 		seen[root.ID] = true
-		prev, ok := c.line(root.RevertOf)
-		if prev.ID == "" || !ok && prev.ProposalKind == memory.ChangeRevert {
+		prev, ok := c.entry(root.RevertOf)
+		if !ok {
 			return
 		}
-		root = prev // 켜기 전의 변경을 켠 뒤에 되돌린 것은 되돌리기로 센다
+		root = prev // 세는 것은 e다: 사슬의 앞 줄이 꺼져 있던 때의 것이어도 되돌리기·다시 살리기로 센다
 	}
 	switch {
 	case depth == 0:
@@ -414,6 +426,31 @@ type sessionLog struct {
 	missed   map[string]bool
 }
 
+// cleanupCalls follows the learning cleanup of each conversation. The cleanup agent is a subagent, so its finds and
+// reads carry the session of the conversation that started it: from the material call to the done call they are
+// not the conversation's. An agent that dies never calls done, so the span ends at the latest when the ticket
+// expires (memory.LearnRunTTL from a moment no later than the material call). The conversation's own finds and
+// reads made inside the span are left out too; the events do not tell the two apart.
+type cleanupCalls map[string]int64 // 대화 → 빼기가 끝나는 시각(ms)
+
+// skip notes the learning calls and says whether e is a find or a read made inside a cleanup.
+func (k cleanupCalls) skip(e memory.Event, conv string, ok bool) bool {
+	if e.Session == "" {
+		return false
+	}
+	switch e.Kind {
+	case memory.EventToolPrefix + "memory_learn_material":
+		if ok {
+			k[conv] = e.At + memory.LearnRunTTL.Milliseconds()
+		}
+	case memory.EventToolPrefix + "memory_learn_done":
+		delete(k, conv)
+	case memory.EventToolPrefix + "memory_find", memory.EventToolPrefix + "memory_get":
+		return e.At < k[conv]
+	}
+	return false
+}
+
 // joinable says whether a tool call's session can be matched with the hooks' session: the MCP server makes up its
 // own id when the host gave none.
 func joinable(session string) bool {
@@ -450,24 +487,40 @@ func without(ids []string, out ...[]string) []string {
 	return left
 }
 
+// linkedHosts are the hosts whose tool calls carry a session, so that reads and follow-ups can be joined to what
+// was shown. Claude Code always gives one. All tool events tell it, not only those of the period asked.
+func (c *counter) linkedHosts() (map[string]bool, error) {
+	calls, err := c.s.Events(memory.EventFilter{ToDay: "9999-12-31", KindPrefix: memory.EventToolPrefix})
+	if err != nil {
+		return nil, err
+	}
+	linked := map[string]bool{claudecode.Host: true}
+	for _, e := range calls {
+		if c.period(e.At) >= 0 && e.Host != "" && joinable(e.Session) {
+			linked[e.Host] = true
+		}
+	}
+	return linked, nil
+}
+
 // events counts the injections, the recall and find use, the lines shown and the metric events. ledger are the
-// lines counted.
+// lines counted. It reads from stateLookbackDays before the period: every event shapes what is known of its
+// session, and only those of a day in the period (c.day) are counted.
 func (c *counter) events(ledger []memory.LedgerEntry) error {
-	all, err := c.s.Events(memory.EventFilter{FromDay: c.from, ToDay: "9999-12-31"})
+	from := dayStart(c.from).AddDate(0, 0, -stateLookbackDays).Format("2006-01-02")
+	all, err := c.s.Events(memory.EventFilter{FromDay: from, ToDay: "9999-12-31"})
 	if err != nil {
 		return err
 	}
 	var evs []memory.Event
-	// 도구 호출에 세션이 실려 오는 호스트만 읽음·따름을 이을 수 있다. Claude Code는 세션을 늘 준다.
-	linkedHosts := map[string]bool{claudecode.Host: true}
 	for _, e := range all {
-		if c.period(e.At) < 0 {
-			continue
+		if c.period(e.At) >= 0 {
+			evs = append(evs, e)
 		}
-		evs = append(evs, e)
-		if strings.HasPrefix(e.Kind, memory.EventToolPrefix) && e.Host != "" && joinable(e.Session) {
-			linkedHosts[e.Host] = true
-		}
+	}
+	linkedHosts, err := c.linkedHosts()
+	if err != nil {
+		return err
 	}
 	sessions := map[string]*sessionLog{}
 	of := func(conv string) *sessionLog {
@@ -503,11 +556,13 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 	changedShown := map[string]int64{} // 보인 변경 → 처음 보인 시각
 	changedDay := map[string]string{}
 	showChanges := func(e memory.Event, ids []string, t *Tally) {
-		if t == nil || len(ids) == 0 {
+		if len(ids) == 0 {
 			return
 		}
-		t.Changed.Blocks++
-		t.Changed.Changes += len(ids)
+		if t != nil {
+			t.Changed.Blocks++
+			t.Changed.Changes += len(ids)
+		}
 		for _, id := range ids {
 			if _, ok := changedShown[id]; !ok {
 				changedShown[id], changedDay[id] = e.At, e.Day
@@ -536,6 +591,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			}
 		}
 	}
+	cleanup := cleanupCalls{}
 	period := -1
 	for _, e := range evs {
 		if p := c.period(e.At); p != period { // 꺼져 있던 사이의 압축·주입은 모른다: 앞 구간의 것과 견주지 않는다
@@ -549,6 +605,9 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 		_ = json.Unmarshal(e.Data, &d)
 		t := c.day(e.Day)
 		ok := d.OK == nil || *d.OK
+		if cleanup.skip(e, c.conversation(e.Session), ok) {
+			continue
+		}
 		switch e.Kind {
 		case memory.EventInjectSessionStart:
 			if t != nil {
@@ -566,20 +625,20 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			if d.Nudge {
 				nudge(e, t)
 			}
-			if t == nil {
-				continue
-			}
 			// 정정·새 기억 줄(제목만)은 회상이 아니다. 후보 줄은 제목만이어도 회상이다.
 			recall := without(ids, without(d.TitleIDs, d.Candidates))
 			linked := linkedHosts[e.Host]
-			h := hostOf(t, e.Host, linked)
-			t.Injection.Prompts++
-			t.Injection.PromptChars += d.Chars
-			t.Search.Requests++
-			h.Requests++
-			if len(recall) > 0 {
-				t.Search.Recalled++
-				h.Recalled++
+			var h *HostCount
+			if t != nil {
+				h = hostOf(t, e.Host, linked)
+				t.Injection.Prompts++
+				t.Injection.PromptChars += d.Chars
+				t.Search.Requests++
+				h.Requests++
+				if len(recall) > 0 {
+					t.Search.Recalled++
+					h.Recalled++
+				}
 			}
 			l := of(c.conversation(e.Session))
 			for _, id := range recall {
@@ -588,6 +647,9 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 				}
 				m := &shownMemory{day: e.Day, host: e.Host, candidate: slices.Contains(d.Candidates, id)}
 				l.recalled[id] = m
+				if t == nil {
+					continue
+				}
 				t.Search.Shown.count(m.candidate)
 				h.Shown.count(m.candidate)
 				if !linked {
@@ -595,12 +657,14 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 				}
 			}
 		case memory.EventToolPrefix + "memory_find":
-			if !ok || t == nil {
+			if !ok {
 				continue
 			}
-			t.Search.Finds++
-			if len(d.IDs) == 0 {
-				t.Search.FindsEmpty++
+			if t != nil {
+				t.Search.Finds++
+				if len(d.IDs) == 0 {
+					t.Search.FindsEmpty++
+				}
 			}
 			if joinable(e.Session) {
 				l := of(c.conversation(e.Session))
@@ -622,21 +686,28 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			for _, id := range d.IDs {
 				if m := l.recalled[id]; m != nil && !m.read && linkedHosts[m.host] {
 					m.read = true
-					day := c.day(m.day) // 보인 날에 센다: 같은 날의 보인 수와 견준다
-					day.Search.Read.count(m.candidate)
-					hostOf(day, m.host, true).Read.count(m.candidate)
+					if day := c.day(m.day); day != nil { // 보인 날에 센다: 같은 날의 보인 수와 견준다
+						day.Search.Read.count(m.candidate)
+						hostOf(day, m.host, true).Read.count(m.candidate)
+					}
 				}
 				rank, was := l.found[id]
-				if !was || t == nil {
+				if !was {
 					continue
 				}
 				delete(l.found, id)
+				missed := !l.injected[id] && !l.missed[id]
+				if missed {
+					l.missed[id] = true
+				}
+				if t == nil {
+					continue
+				}
 				if t.Search.FindRank == nil {
 					t.Search.FindRank = map[string]int{}
 				}
 				t.Search.FindRank[rankBucket(rank)]++
-				if !l.injected[id] && !l.missed[id] {
-					l.missed[id] = true
+				if missed {
 					t.Search.Missed++
 					host := l.host
 					if host == "" {

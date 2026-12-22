@@ -103,3 +103,39 @@ func TestMetrics_켤_때와_끌_때를_남긴다(t *testing.T) {
 		t.Fatalf("설정만으로는 사건을 쓰지 않는다: %v %v", evs, err)
 	}
 }
+
+// config.json을 손으로 끄면 켜진 구간이 열린 채 남는다. stats와 하루 정리가 닫아야 다시 켰을 때 꺼 둔
+// 동안의 쓰기가 세어지지 않는다.
+func TestMetrics_손으로_끈_설정은_stats와_tidy가_구간을_닫는다(t *testing.T) {
+	for _, cmd := range []string{"stats", "tidy"} {
+		t.Run(cmd, func(t *testing.T) {
+			h := home(t)
+			s := seed(t)
+			if _, errs, code := run(t, "", "config", "set", "metrics", "true"); code != 0 {
+				t.Fatal(errs)
+			}
+			path := filepath.Join(h, "config.json")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			off := strings.Replace(string(b), `"metrics": true`, `"metrics": false`, 1)
+			if off == string(b) {
+				t.Fatalf("metrics가 없다: %s", b)
+			}
+			if err := os.WriteFile(path, []byte(off), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, errs, code := run(t, "", cmd); code != 0 {
+				t.Fatal(errs)
+			}
+			if ps := s.MetricPeriods(); len(ps) != 1 || ps[0].To == 0 {
+				t.Fatalf("periods %+v", ps)
+			}
+			evs, err := s.Events(memory.EventFilter{FromDay: "2000-01-01", ToDay: "2999-12-31", KindPrefix: memory.EventMetricPrefix})
+			if err != nil || len(evs) != 0 {
+				t.Fatalf("지표 사건 %v %v", evs, err)
+			}
+		})
+	}
+}

@@ -60,6 +60,7 @@ func (s *Store) Tidy(o TidyOptions) TidyResult {
 	fail(err)
 	_, err = s.PruneMetricEvents(MetricEventDays)
 	fail(err)
+	fail(s.CloseOffMetrics())
 	return r
 }
 

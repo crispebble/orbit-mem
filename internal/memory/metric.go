@@ -91,6 +91,21 @@ func (s *Store) MarkMetrics(on bool) error {
 	})
 }
 
+// CloseOffMetrics closes the open collection period when the setting is off: config.json was edited by hand, and
+// without this the writes made while it was off would be counted once it is turned on again. The daily tidy and
+// stats call it; the hooks and the write paths do not. The period closes at the time of that call, which may be
+// later than the edit, so only "config set metrics false" ends it at the moment of turning off. Turned off and on
+// again by hand with neither in between, it stays open. A store no setting is wired to is left as it is.
+func (s *Store) CloseOffMetrics() error {
+	if s.Metrics == nil || s.Metrics() {
+		return nil
+	}
+	if ps := s.MetricPeriods(); len(ps) == 0 || ps[len(ps)-1].To != 0 {
+		return nil
+	}
+	return s.MarkMetrics(false)
+}
+
 // Collecting is MetricsEnabled for a caller about to write a metric: when the collection is on and no period is
 // open (the setting was turned on by editing config.json), one opens now. Off, it reads and writes nothing. It is
 // called before the event is recorded, so the event is inside the period.

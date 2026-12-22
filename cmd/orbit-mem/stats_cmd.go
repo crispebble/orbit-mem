@@ -22,6 +22,9 @@ func cmdStats(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := s.CloseOffMetrics(); err != nil {
+		return err
+	}
 	var from, to string
 	if *week != "" {
 		start, err := time.ParseInLocation("2006-01-02", *week, time.Local)
