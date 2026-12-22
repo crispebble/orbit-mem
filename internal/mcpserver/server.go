@@ -256,32 +256,9 @@ type FindIn struct {
 	Detail string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
 }
 
-// Summary is a short view of a memory in a list.
-type Summary struct {
-	ID        string   `json:"id"`
-	Kind      string   `json:"kind"`
-	State     string   `json:"state"`
-	Scope     string   `json:"scope"`
-	AppliesTo string   `json:"appliesTo"`
-	Pinned    bool     `json:"pinned,omitempty"`
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary,omitempty"`
-	Tags      []string `json:"tags,omitempty"`
-	Version   int      `json:"version"`
-	UpdatedAt int64    `json:"updatedAt"`
-}
-
 // FindOut is memory_find's result: index lines (view.go).
 type FindOut struct {
 	Items []FindItem `json:"items"`
-}
-
-func summarize(m memory.Memory) Summary {
-	r := []rune(m.Body)
-	if len(r) > 200 {
-		r = append(r[:200], '…')
-	}
-	return Summary{ID: m.ID, Kind: m.Kind, State: m.State, Scope: m.Scope, AppliesTo: m.AppliesTo, Pinned: m.Pinned, Title: m.Title, Summary: string(r), Tags: m.Tags, Version: m.Version, UpdatedAt: m.UpdatedAt}
 }
 
 func toolError(err error) (*mcp.CallToolResult, error) {
@@ -1147,12 +1124,4 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 		return r, memory.RevertResult{}, nil
 	}
 	return nil, res, nil
-}
-
-// folderOf is the session folder a person reads in a message: the folder, else the scope key.
-func folderOf(p place.Place) string {
-	if p.Dir != "" {
-		return p.Dir
-	}
-	return p.Label()
 }

@@ -79,15 +79,15 @@ func TestSave_치운_기억의_제목으로_다시_저장하면_새_기억이_�
 	}
 }
 
-// memory_update action=supersede(SupersedeWith)는 사용자 말 규칙도 묻지 않고 대체하고, 새 값이 옛 값의 핵심 자리를 잇는다.
-func TestSupersedeWith_묻지_않고_대체하고_pin을_잇는다(t *testing.T) {
+// 지목한 대체(SupersedeAs)는 사용자 말 규칙도 묻지 않고 대체하고, 새 값이 옛 값의 핵심 자리를 잇는다.
+func TestSupersedeAs_묻지_않고_대체하고_pin을_잇는다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userSays(KindRule, "커밋 메시지는 영어로", "커밋 언어"))
 	if _, err := s.Pin(old.ID, Who{Actor: ActorAI}); err != nil {
 		t.Fatal(err)
 	}
 	nw, _ := mustSave(t, s, aiLearns(KindRule, "커밋 메시지는 한글로", "커밋 말"))
-	got, err := s.SupersedeWith(SupersedeInput{OldID: old.ID, NewID: nw.ID, Reason: "사용자가 바꿈", Who: Who{Actor: ActorAI}})
+	got, err := s.SupersedeAs(old.ID, nw.ID, "사용자가 바꿈", Who{Actor: ActorAI})
 	if err != nil || got.State != StateSuperseded || got.SupersededBy != nw.ID {
 		t.Fatalf("옛 규칙 %+v %v", got, err)
 	}
