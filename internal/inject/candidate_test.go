@@ -10,6 +10,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 const candidatePrompt = "kafka consumer lag alert threshold"
@@ -27,6 +28,7 @@ func candidateStore(t *testing.T) (s *memory.Store, sure, maybe memory.Memory) {
 
 func recallIn(t *testing.T, s *memory.Store, cfg config.Config, session, prompt string) Injection {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	inj := PromptInjectionFor(s, cfg, here, prompt, "claude", session, Options{})
 	RecordShown(s, "claude", session, inj)
 	return inj

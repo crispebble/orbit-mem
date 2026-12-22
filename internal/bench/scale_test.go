@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/bench"
 	"github.com/crispebble/orbit-mem/internal/bench/paths"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // scaleDistractors is how many generated memories the scale test mixes into the public set: with the public
@@ -77,6 +78,7 @@ func scaleMemories(seed int64, n int, bodyWords []string) []bench.MemorySpec {
 // 규모 시험: 기억이 많고 긴 본문이 섞여도 찾기가 정답을 상위 8개 안에 둔다. 공개 묶음만으로는 기억이 적고 본문이 짧아
 // 긴 기억이 아무 요청에나 앞서는 결함이 보이지 않는다.
 func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8개에_든다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
 	// minTop8 is the share of answered requests whose whole answer the find keeps in its first 8. The score that
 	// did not look at lengths kept 39 of 84 (46%) here, the score of rank.go 73 of 84 (87%).
 	const minTop8 = 0.80
