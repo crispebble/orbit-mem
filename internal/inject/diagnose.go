@@ -164,14 +164,27 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case selected == Yes && d.Path == "session_rules":
 		add(StageInjected, Unknown, "would_inject_rules")
 	case selected == Yes:
-		inj := PromptInjectionFor(s, cfg, in.Scope, in.Prompt, in.Host, in.Session, in.Options)
+		inj, plan := requestInjection(s, cfg, in.Scope, in.Prompt, in.Host, in.Session, in.Options)
 		if i := slices.Index(inj.MemoryIDs, m.ID); i >= 0 {
-			add(StageInjected, Unknown, "would_inject", fmt.Sprint(i+1))
-		} else if toldInSession(s, in.Host, in.Session)[m.ID] || s.SessionMarks(in.Host, in.Session, memory.MarkCandidate)[m.ID] {
-			add(StageInjected, No, "already_shown") // 같은 기억은 세션당 한 번(compact·clear 뒤에는 다시)
-		} else {
-			add(StageInjected, No, "over_budget", fmt.Sprint(max(maxRecallLines, candidateGateOf(cfg).maxLines)), fmt.Sprint(min(cfg.PromptRecallChars(), MaxHookRunes)))
+			code := "would_inject"
+			if plan.passed[m.ID] && slices.Contains(inj.CandidateIDs, m.ID) { // 확실한 단 문턱은 넘었지만 확실한 줄이 다 찼다
+				code = "would_inject_title"
+			}
+			add(StageInjected, Unknown, code, fmt.Sprint(i+1))
+			break
 		}
+		code := "already_shown" // 같은 기억은 세션당 한 번(compact·clear 뒤에는 다시)
+		if !toldInSession(s, in.Host, in.Session)[m.ID] {
+			code = plan.heldBack(m, s.SessionMarks(in.Host, in.Session, memory.MarkCandidate)[m.ID])
+		}
+		var args []string
+		switch code {
+		case "domain_line":
+			args = []string{memory.DomainOf(m)}
+		case "over_budget":
+			args = []string{fmt.Sprint(max(maxRecallLines, candidateGateOf(cfg).maxLines)), fmt.Sprint(min(cfg.PromptRecallChars(), MaxHookRunes))}
+		}
+		add(StageInjected, No, code, args...)
 	case selected == Unknown:
 		add(StageInjected, Unknown, "no_prompt")
 	default:

@@ -120,9 +120,13 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 		found++
 	}
 	q := rep.Runs[0].All.Requests
-	sure := "-"
-	if q.Tiers != nil {
-		sure = fmt.Sprintf("%d/%d", q.Tiers.SureHit.Num, q.Tiers.SureHit.Den)
+	if q.Tiers == nil {
+		t.Fatal("요청 회상에 후보 줄이 하나도 없습니다")
+	}
+	sure := fmt.Sprintf("%d/%d", q.Tiers.SureHit.Num, q.Tiers.SureHit.Den)
+	// 후보 단이 정답을 더 가져오지 않으면 합친 적중은 확실한 단만의 적중과 같다.
+	if q.Tiers.SureHit.Num >= q.Hit.Num {
+		t.Errorf("확실한 단만의 적중 %s가 합친 적중 %d/%d보다 적지 않습니다", sure, q.Hit.Num, q.Hit.Den)
 	}
 	t.Logf("top 8: %d/%d, recall %d/%d (sure %s), missed %v", found, total, q.Hit.Num, q.Hit.Den, sure, missed)
 	if total == 0 || float64(found)/float64(total) < minTop8 {

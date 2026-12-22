@@ -37,6 +37,22 @@ func TestHit는_A층과_B1의_모든_줄과_B2의_합집합으로_잰다(t *test
 	wantDist(t, "start chars", m.StartChars, 2, 25, 25, 50)
 }
 
+// 요청 회상에서 보인 것으로 세는 id는 앞 RequestTop개까지다. 묶음의 기억이 RequestTop개라, 첫 id를 두 번 넣어
+// 마지막 id를 상한 너머 자리에 둔다.
+func TestHit는_B1의_RequestTop개_너머의_id를_세지_않는다(t *testing.T) {
+	ids := []string{"a", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
+	if len(ids) != bench.RequestTop+1 {
+		t.Fatalf("RequestTop %d", bench.RequestTop)
+	}
+	rep, _ := runFake(t, `
+	 {"id":"h1","session":"s1","prompt":"p1","expect":["i"]},
+	 {"id":"h2","session":"s2","prompt":"p2","expect":["j"]}`, script{
+		"req:p1": {ids, 500},
+		"req:p2": {ids, 500},
+	}, keyed{})
+	wantRate(t, "hit", rep.Runs[0].All.Requests.Hit, 1, 2, f64(0.5))
+}
+
 func TestWrong은_허용을_중립으로_센다_forbid는_따로_센다_같은_id는_한_번(t *testing.T) {
 	rep, _ := runFake(t, `
 	 {"id":"n1","session":"s1","prompt":"q1","expect":["a"],"allow":["b"],"forbid":["c"]},

@@ -396,7 +396,7 @@ func Compute(outs []Outcome) Metrics {
 	var tiered bool
 	earlierSure := map[string][]string{} // key → earlier without the candidate lines
 	sessions := map[string]int{}         // key → characters so far
-	earlier := map[string][]string{}     // key → what the work recall (B1) of the session's earlier requests put in
+	earlier := map[string][]string{}     // key → what the work recall (B1) and tool calls (B2) of the session's earlier requests put in
 	var hitByEarlier, hitByNews int
 	var news News
 	var newsChars []int
