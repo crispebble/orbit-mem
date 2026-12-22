@@ -2,7 +2,6 @@ package memory
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -135,9 +134,8 @@ func TestOpen_옛_판_DB에는_열을_더하고_사본을_남기며_옛_판이_�
 	if err != nil || m.Retention != "" || m.ReviewAt != 0 || m.ExpiresAt != 0 || m.Topic != "" {
 		t.Fatalf("old row: %v %+v", err, m)
 	}
-	entries, _ := os.ReadDir(filepath.Join(dir, "backups"))
-	if len(entries) != 1 {
-		t.Fatalf("schema backup copies = %d", len(entries))
+	if copies := mustList(t, filepath.Join(dir, "backups")); len(copies) != 1 { // 잠금 파일은 사본이 아니다
+		t.Fatalf("schema backup copies = %+v", copies)
 	}
 	// 옛 판 실행 파일의 고치기(열 이름을 대어 UPDATE)는 새 열을 건드리지 않는다.
 	v, _ := s.Save(SaveInput{Kind: KindFact, Title: "새 판", Retention: RetentionDurable, Topic: "t", Source: Source{Kind: SourceSession}})
