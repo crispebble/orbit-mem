@@ -85,7 +85,8 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	vw, _ := s.Viewer()
 	given := s.SessionMarks(host, session, memory.MarkTool)
 	told := s.SessionMarks(host, session, markToolMore)
-	asked := s.SessionMarks(host, session, memory.MarkShown) // 요청 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33)
+	// 요청 회상·위임 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33). 제목만 보인 기억은 여기서 본문을 준다.
+	asked := s.SessionMarks(host, session, memory.MarkBody)
 	pl := at(cfg, scope)
 	type hit struct {
 		m     memory.Memory

@@ -52,15 +52,48 @@ func (in Injection) WithLine(line string) Injection {
 // learnResultLine is the line of the last cleanup's result, "" when there is nothing to tell: a finished run that
 // changed nothing the line counts. A run that stopped unfinished always has a line, with its counts when it has any.
 func learnResultLine(r memory.LearnResult) string {
+	var parts []string
+	for _, kind := range memory.LearnKinds {
+		if n := r.Counts[kind]; n > 0 {
+			parts = append(parts, learnCountPart(kind, n))
+		}
+	}
+	counts := strings.Join(parts, " · ")
 	switch {
 	case r.Unfinished && r.Total() == 0:
 		return i18n.T("learn.unfinished")
 	case r.Unfinished:
-		return i18n.T("learn.result_unfinished", r.Corrections, r.Followed, r.Violated, r.Merged, r.Stale)
+		return i18n.T("learn.result_unfinished", counts)
 	case r.Total() == 0:
 		return ""
 	}
-	return i18n.T("learn.result", r.Corrections, r.Followed, r.Violated, r.Merged, r.Stale)
+	return i18n.T("learn.result", counts)
+}
+
+// learnCountPart is how the result line names n applied items of one kind of the cleanup's report.
+func learnCountPart(kind string, n int) string {
+	switch kind {
+	case memory.LearnAdd:
+		return i18n.T("learn.count.add", n)
+	case memory.LearnSupersede:
+		return i18n.T("learn.count.supersede", n)
+	case memory.LearnEdit:
+		return i18n.T("learn.count.edit", n)
+	case memory.LearnRemove:
+		return i18n.T("learn.count.remove", n)
+	case memory.LearnMerge:
+		return i18n.T("learn.count.merge", n)
+	case memory.LearnPin:
+		return i18n.T("learn.count.pin", n)
+	case memory.LearnUnpin:
+		return i18n.T("learn.count.unpin", n)
+	case memory.LearnTopic:
+		return i18n.T("learn.count.topic", n)
+	case memory.LearnLink:
+		return i18n.T("learn.count.link", n)
+	default: // memory.LearnCorrection
+		return i18n.T("learn.count.correction", n)
+	}
 }
 
 // learnAlertLine is the line that says the cleanup was asked for misses times in a row and never started.

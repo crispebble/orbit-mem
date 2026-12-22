@@ -144,6 +144,9 @@ const (
 	MarkTool       = "tool"       // 도구 호출 직전에 넣음
 	MarkBundle     = "bundle"     // 세션 묶음에 넣었다가 다시 만들 때 뺌(ReplaceSessionBundleAt)
 	MarkCandidate  = "candidate"  // 요청 회상의 후보 줄로 제목만 보임: 본문은 아직 주지 않았다
+	// MarkBody: 요청 회상이나 위임 회상이 본문(또는 그 앞부분 요약)까지 줌. 도구 직전 회상이 다시 주지 않는다. MarkShown은 제목만
+	// 보인 줄에도 붙어 이 뜻이 아니다.
+	MarkBody = "body"
 )
 
 // MarkSession records that the session was given ids as kind.

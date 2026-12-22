@@ -51,12 +51,12 @@ func TestTidy_죽은_연결_줄은_0이면_없고_있으면_나온다(t *testing
 	outputIsTerminal = func(io.Writer) bool { return true } // 사람이 읽는 글로 본다
 	t.Cleanup(func() { outputIsTerminal = old })
 	out, _, code := run(t, "", "tidy")
-	if code != 0 || strings.Contains(out, "stale or hidden") {
+	if code != 0 || strings.Contains(out, "superseded or removed") {
 		t.Fatalf("0일 때: code %d out %q", code, out)
 	}
 	seedDeadLink(t)
 	out, _, code = run(t, "", "tidy")
-	if code != 0 || !strings.Contains(out, "stale or hidden one: 1") {
+	if code != 0 || !strings.Contains(out, "superseded or removed one: 1") {
 		t.Fatalf("1일 때: code %d out %q", code, out)
 	}
 }

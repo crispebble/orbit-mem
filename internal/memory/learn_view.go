@@ -47,26 +47,25 @@ func (s *Store) SessionPromptCount(host, session string) (prompts int, found boo
 }
 
 // LearnResult is what the latest ended cleanup (learnEndedSQL) that was not shown yet changed, for the one result
-// line. Followed and Violated are the use verdicts written while that run was open (the cleanup agent is what writes
-// them then); the run's own counts keep the verdicts together as judgment.
+// line.
 type LearnResult struct {
 	RunID string
 	// DoneAt is when the run ended: its done time, or its deadline when it is Unfinished.
-	DoneAt      int64
-	Corrections int
-	Followed    int
-	Violated    int
-	Merged      int
-	// Stale is the memories the run put away (its remove items; a 0.22 run's stale items too).
-	Stale int
+	DoneAt int64
+	// Counts is the number of applied items of each kind (LearnKinds). A 0.22 run's stale items count as LearnRemove.
+	Counts map[string]int
 	// Unfinished says the run took its material and its time ran out without done. Its counts are of the items
 	// applied before that; the session start says it stopped unfinished, whatever they are.
 	Unfinished bool
 }
 
-// Total is the changes the line counts. Zero means there is nothing to tell.
+// Total is the applied items the line counts. Zero means there is nothing to tell.
 func (r LearnResult) Total() int {
-	return r.Corrections + r.Followed + r.Violated + r.Merged + r.Stale
+	n := 0
+	for _, kind := range LearnKinds {
+		n += r.Counts[kind]
+	}
+	return n
 }
 
 // LearnView is the cleanup's state as a session start tells it, read without a write.
@@ -108,40 +107,20 @@ func (s *Store) LearnView() (LearnView, error) {
 	}
 	v.Alert = v.Misses >= LearnAlertMisses && told != v.AlertToken
 	var r LearnResult
-	var created int64
 	var counts, state string
-	err = s.db.QueryRow(`SELECT id, created_at, `+learnEndAtSQL+`, counts, state FROM learn_runs WHERE `+learnEndedSQL+` AND shown_at=0
-		ORDER BY `+learnEndAtSQL+` DESC LIMIT 1`, now).Scan(&r.RunID, &created, &r.DoneAt, &counts, &state)
+	err = s.db.QueryRow(`SELECT id, `+learnEndAtSQL+`, counts, state FROM learn_runs WHERE `+learnEndedSQL+` AND shown_at=0
+		ORDER BY `+learnEndAtSQL+` DESC LIMIT 1`, now).Scan(&r.RunID, &r.DoneAt, &counts, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
 	if err != nil {
 		return v, err
 	}
-	c := learnCounts(counts)
-	r.Corrections, r.Merged, r.Stale = c[LearnCorrection], c[LearnMerge], c[LearnRemove]+c["stale"]
+	r.Counts = learnCounts(counts)
+	r.Counts[LearnRemove] += r.Counts["stale"]
 	r.Unfinished = state != LearnStateDone
-	rows, err := s.db.Query(`SELECT COALESCE(json_extract(data,'$.verdict'),''), COUNT(*) FROM events WHERE kind=? AND at>=? AND at<=? GROUP BY 1`,
-		EventMemoryUsed, created, r.DoneAt)
-	if err != nil {
-		return v, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var verdict string
-		var n int
-		if err := rows.Scan(&verdict, &n); err != nil {
-			return v, err
-		}
-		switch verdict {
-		case UsageFollowed:
-			r.Followed = n
-		case UsageViolated:
-			r.Violated = n
-		}
-	}
 	v.Result = &r
-	return v, rows.Err()
+	return v, nil
 }
 
 // LearnShownThrough records that the result of ended run id (learnEndedSQL), and of every run that ended before it,
