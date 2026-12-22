@@ -490,15 +490,13 @@ func without(ids []string, out ...[]string) []string {
 // linkedHosts are the hosts whose tool calls carry a session, so that reads and follow-ups can be joined to what
 // was shown. Claude Code always gives one. All tool events tell it, not only those of the period asked.
 func (c *counter) linkedHosts() (map[string]bool, error) {
-	calls, err := c.s.Events(memory.EventFilter{ToDay: "9999-12-31", KindPrefix: memory.EventToolPrefix})
+	hosts, err := c.s.LinkedHosts(c.periods, mcpserver.RunSessionPrefix)
 	if err != nil {
 		return nil, err
 	}
 	linked := map[string]bool{claudecode.Host: true}
-	for _, e := range calls {
-		if c.period(e.At) >= 0 && e.Host != "" && joinable(e.Session) {
-			linked[e.Host] = true
-		}
+	for _, h := range hosts {
+		linked[h] = true
 	}
 	return linked, nil
 }

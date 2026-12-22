@@ -139,3 +139,26 @@ func TestMetrics_손으로_끈_설정은_stats와_tidy가_구간을_닫는다(t 
 		})
 	}
 }
+
+// 설정을 읽지 못하는 것은 끈 것이 아니다. stats는 그때 켜진 구간을 닫지 않는다.
+func TestMetrics_읽지_못하는_설정은_stats가_구간을_닫지_않는다(t *testing.T) {
+	for name, broken := range map[string]string{"깨진 JSON": `{"metrics": tru`, "검증에 걸린 값": `{"metrics": true, "saveNearMin": 9}`} {
+		t.Run(name, func(t *testing.T) {
+			h := home(t)
+			s := seed(t)
+			if _, errs, code := run(t, "", "config", "set", "metrics", "true"); code != 0 {
+				t.Fatal(errs)
+			}
+			if err := os.WriteFile(filepath.Join(h, "config.json"), []byte(broken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadConfig(); err == nil {
+				t.Fatal("읽히는 설정이다")
+			}
+			run(t, "", "stats")
+			if ps := s.MetricPeriods(); len(ps) != 1 || ps[0].To != 0 {
+				t.Fatalf("periods %+v", ps)
+			}
+		})
+	}
+}

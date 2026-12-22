@@ -22,8 +22,10 @@ func cmdStats(a *app, args []string) error {
 		return err
 	}
 	defer s.Close()
-	if err := s.CloseOffMetrics(); err != nil {
-		return err
+	if _, err := loadConfig(); err == nil { // 읽지 못하는 설정은 끈 것이 아니다
+		if err := s.CloseOffMetrics(); err != nil {
+			return err
+		}
 	}
 	var from, to string
 	if *week != "" {

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +116,41 @@ func TestCollecting_첫_지표_쓰기에_켠_시각을_남기고_scope는_비운
 	var scope string
 	if err := s.DB().QueryRow(`SELECT scope FROM events WHERE kind=? ORDER BY id LIMIT 1`, EventMetricBridge).Scan(&scope); err != nil || scope != "" {
 		t.Fatalf("scope %q %v", scope, err)
+	}
+}
+
+func TestLinkedHosts_켜진_구간에_이을_수_있는_세션의_도구_사건을_낸_호스트만(t *testing.T) {
+	s, _ := newTestStore(t)
+	base := s.Now()
+	ms := func(min int) int64 { return base.Add(time.Duration(min) * time.Minute).UnixMilli() }
+	rec := func(min int, kind, host, session string) {
+		t.Helper()
+		s.Now = func() time.Time { return base.Add(time.Duration(min) * time.Minute) }
+		if err := s.RecordEvent(Event{Kind: kind, Host: host, Session: session}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool := EventToolPrefix + "memory_find"
+	rec(0, tool, "before", "a")
+	rec(10, tool, "first", "a")
+	rec(10, tool, "first", "b")
+	rec(10, tool, "", "a")
+	rec(10, tool, "nosession", "")
+	rec(10, tool, "madeup", "run-1")
+	rec(10, EventInjectPrompt, "nottool", "a")
+	rec(20, tool, "end", "a")
+	rec(25, tool, "gap", "a")
+	rec(30, tool, "open", "a")
+	periods := []MetricPeriod{{From: ms(10), To: ms(20)}, {From: ms(30)}}
+	got, err := s.LinkedHosts(periods, "run-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if strings.Join(got, ",") != "first,open" {
+		t.Fatalf("hosts %v", got)
+	}
+	if got, err = s.LinkedHosts(nil, "run-"); err != nil || len(got) != 0 {
+		t.Fatalf("구간 없음: %v %v", got, err)
 	}
 }

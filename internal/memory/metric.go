@@ -96,6 +96,7 @@ func (s *Store) MarkMetrics(on bool) error {
 // stats call it; the hooks and the write paths do not. The period closes at the time of that call, which may be
 // later than the edit, so only "config set metrics false" ends it at the moment of turning off. Turned off and on
 // again by hand with neither in between, it stays open. A store no setting is wired to is left as it is.
+// Metrics also answers off for a configuration that does not load, so the caller calls this only after one did.
 func (s *Store) CloseOffMetrics() error {
 	if s.Metrics == nil || s.Metrics() {
 		return nil
@@ -117,6 +118,33 @@ func (s *Store) Collecting() bool {
 		_ = s.MarkMetrics(true)
 	}
 	return true
+}
+
+// LinkedHosts are the hosts that made a tool call in one of periods carrying a session that can be joined with
+// the hooks': a session id not starting with madeUpPrefix, which marks the ids a server made up for itself.
+func (s *Store) LinkedHosts(periods []MetricPeriod, madeUpPrefix string) ([]string, error) {
+	b, err := json.Marshal(periods)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT host FROM events AS e
+		WHERE substr(kind,1,?)=? AND host<>'' AND session<>'' AND substr(session,1,?)<>?
+		AND EXISTS (SELECT 1 FROM json_each(?) AS p WHERE e.at>=json_extract(p.value,'$.from')
+			AND (json_extract(p.value,'$.to') IS NULL OR e.at<json_extract(p.value,'$.to')))`,
+		len(EventToolPrefix), EventToolPrefix, len(madeUpPrefix), madeUpPrefix, string(b))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		out = append(out, host)
+	}
+	return out, rows.Err()
 }
 
 // SessionParents maps each session that carries an earlier one on by one of vias to that session, from the
