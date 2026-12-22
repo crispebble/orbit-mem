@@ -5,6 +5,7 @@ package host_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestMetric_꺼져_있으면_새_사건도_새_칸도_없다(t *testing.T) {
 		if strings.HasPrefix(ev.Kind, memory.EventMetricPrefix) {
 			t.Errorf("새 사건 %s", ev.Kind)
 		}
-		for _, key := range []string{`"changeIds"`, `"nudge"`, `"candidates"`} {
+		for _, key := range []string{`"changeIds"`, `"nudge"`, `"candidates"`, `"recallTitleIds"`} {
 			if strings.Contains(string(ev.Data), key) {
 				t.Errorf("%s에 새 칸 %s: %s", ev.Kind, key, ev.Data)
 			}
@@ -149,6 +150,44 @@ func TestMetric_제목만_준_id는_켰을_때만_사건에_남는다(t *testing
 		}
 		if len(d.MemoryIDs) != 4 || len(d.TitleIDs) != want {
 			t.Fatalf("on=%v data %s", on, data)
+		}
+	}
+}
+
+// 요청 회상의 두 단: 후보 줄의 id와 제목만 준 확실한 줄의 id를 지표를 켰을 때만 따로 남긴다.
+func TestMetric_회상의_후보와_제목_줄은_켰을_때만_사건에_남는다(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		e := newEnv(t)
+		e.cfg.Metrics = on
+		s := e.store()
+		for i := 0; i < 5; i++ {
+			save(t, s, memory.SaveInput{Kind: memory.KindFact, Title: fmt.Sprintf("kafka consumer lag alert %d", i), Topic: fmt.Sprintf("lag %d", i), Body: "Page the on call person when the lag stays high.", Scope: memory.ScopeGlobal})
+		}
+		e.adapter("S1").recall(host.OpRecall, map[string]any{"prompt": "kafka consumer lag alert"})
+		e.svc.Wait()
+		var data string
+		for _, ev := range events(t, s) {
+			if ev.Kind == memory.EventInjectPrompt {
+				data = string(ev.Data)
+			}
+		}
+		var d struct {
+			MemoryIDs    []string `json:"memoryIds"`
+			Candidates   []string `json:"candidates"`
+			RecallTitles []string `json:"recallTitleIds"`
+		}
+		if err := json.Unmarshal([]byte(data), &d); err != nil {
+			t.Fatal(data, err)
+		}
+		if len(d.MemoryIDs) != 5 {
+			t.Fatalf("on=%v data %s", on, data)
+		}
+		var titles, candidates []string
+		if on {
+			titles, candidates = d.MemoryIDs[1:3], d.MemoryIDs[3:] // 확실한 줄 3(요약은 첫 줄), 후보 2
+		}
+		if !slices.Equal(d.RecallTitles, titles) || !slices.Equal(d.Candidates, candidates) {
+			t.Errorf("on=%v data %s", on, data)
 		}
 	}
 }

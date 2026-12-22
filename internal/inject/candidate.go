@@ -395,14 +395,18 @@ func planRecall(s *memory.Store, cfg config.Config, pl place.Place, prompt strin
 // candidate is marked memory.MarkCandidate, so it is not offered as a candidate again, a sure line of a later
 // request and the tool recall can still bring its body.
 func (p recallPlan) put(inj *Injection) string {
-	for _, it := range p.sure.items {
+	for i, it := range p.sure.items {
 		if it.domain != "" {
 			inj.MemoryIDs = append(inj.MemoryIDs, it.ids[0]) // 줄이 제목과 id를 든 기억
-			inj.mark(memory.MarkShown, it.ids...)            // 분야 줄이 가리킨 기억: 같은 세션에 같은 줄을 다시 내지 않는다
+			inj.RecallTitleIDs = append(inj.RecallTitleIDs, it.ids[0])
+			inj.mark(memory.MarkShown, it.ids...) // 분야 줄이 가리킨 기억: 같은 세션에 같은 줄을 다시 내지 않는다
 			continue
 		}
 		inj.MemoryIDs = append(inj.MemoryIDs, it.m.ID)
 		inj.mark(memory.MarkShown, it.m.ID)
+		if p.sure.summary == "" || i != p.sure.first {
+			inj.RecallTitleIDs = append(inj.RecallTitleIDs, it.m.ID)
+		}
 	}
 	for _, id := range p.listed {
 		inj.CandidateIDs = append(inj.CandidateIDs, id)

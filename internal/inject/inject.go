@@ -102,6 +102,9 @@ type Injection struct {
 	SureLines      int
 	CandidateLines int
 	CandidateIDs   []string
+	// RecallTitleIDs are the memories of the sure lines given by their title alone: every sure line but the one that
+	// got the summary. They are not in TitleIDs, whose lines are no recall.
+	RecallTitleIDs []string
 	// marks are what the session is told once (memory.Mark*), kept by RecordShown.
 	marks map[string][]string
 }

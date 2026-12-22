@@ -260,8 +260,11 @@ func (c *call) injected(kind string, inj inject.Injection) {
 		if len(inj.TitleIDs) > 0 {
 			data["titleIds"] = inj.TitleIDs
 		}
-		if ids := recallCandidates(inj); len(ids) > 0 && kind == memory.EventInjectPrompt {
-			data["candidates"] = ids
+		if len(inj.RecallTitleIDs) > 0 {
+			data["recallTitleIds"] = inj.RecallTitleIDs
+		}
+		if len(inj.CandidateIDs) > 0 {
+			data["candidates"] = inj.CandidateIDs
 		}
 	}
 	_ = c.store.RecordEvent(memory.Event{Kind: kind, Host: c.req.Host, Session: c.req.key(), Scope: c.p.Scope}, data)
@@ -299,11 +302,6 @@ func shownChanges(inj inject.Injection) []string {
 	}
 	return ids
 }
-
-// recallCandidates are the ids the request recall showed as candidates (title and id only), the rest of its ids
-// being the sure lines. The recall has one kind of line so far, so there are none; an injection that tells the two
-// apart gives its candidate ids here, and the metrics count each tier.
-func recallCandidates(inject.Injection) []string { return nil }
 
 // statesOf is the state each memory had when the event was recorded (id to state), kept in the use
 // event so the lateness of a retired memory can be measured later. It runs after the answer is sent

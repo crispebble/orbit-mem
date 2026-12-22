@@ -51,3 +51,27 @@ func TestTitleIDs_도구_가리킴_줄과_새_기억과_정정과_역할_제목_
 		t.Errorf("subagent title %v", sub.TitleIDs)
 	}
 }
+
+// 요청 회상의 확실한 줄 가운데 요약이 붙은 첫 줄만 본문을 준 것이고, 나머지 줄과 분야 줄은 제목만 준 것이다.
+func TestRecallTitleIDs_요약이_붙은_줄만_본문을_준_것이다(t *testing.T) {
+	s := store(t)
+	for i := 0; i < 3; i++ {
+		save(t, s, memory.KindFact, fmt.Sprintf("kafka consumer lag alert %d", i), "Page the on call person when the lag stays high.", memory.ScopeGlobal, true)
+	}
+	inj := recallIn(t, s, config.Default(), "S", "kafka consumer lag alert")
+	if inj.SureLines != 3 || !slices.Equal(inj.RecallTitleIDs, inj.MemoryIDs[1:3]) {
+		t.Errorf("sure %d title %v of %v\n%s", inj.SureLines, inj.RecallTitleIDs, inj.MemoryIDs, inj.Text)
+	}
+	if len(inj.TitleIDs) != 0 {
+		t.Errorf("회상 줄은 TitleIDs에 넣지 않는다(지표가 회상 수에서 뺀다): %v", inj.TitleIDs)
+	}
+
+	d := store(t)
+	for i := 0; i < 2; i++ {
+		saveTagged(t, d, fmt.Sprintf("kafka consumer lag alert %d", i), []string{"분야:queue"})
+	}
+	inj = recallIn(t, d, config.Default(), "S", "kafka consumer lag alert")
+	if inj.SureLines != 1 || !slices.Equal(inj.RecallTitleIDs, inj.MemoryIDs[:1]) {
+		t.Errorf("분야 줄: sure %d title %v of %v\n%s", inj.SureLines, inj.RecallTitleIDs, inj.MemoryIDs, inj.Text)
+	}
+}

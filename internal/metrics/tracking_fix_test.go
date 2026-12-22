@@ -97,6 +97,22 @@ func TestTracking_재주입은_본문을_두_번_준_것만이고_세션_키는_
 	}
 }
 
+// 확실한 회상 줄도 요약이 없으면 제목만 준 것이다: 회상 수에는 들고, 뒤에 본문을 주어도 재주입이 아니다.
+func TestTracking_제목만_준_회상_줄은_회상_수에_들고_재주입_판정에서는_빠진다(t *testing.T) {
+	s := tracked(t)
+	clock(s, "2026-03-01", 9, 0)
+	prompt(t, s, "claude", "A", map[string]any{"memoryIds": []string{"m-1", "m-2", "m-3"}, "recallTitleIds": []string{"m-2"}, "candidates": []string{"m-3"}})
+	host(t, s, memory.EventInjectTool, "claude", "A", map[string]any{"memoryIds": []string{"m-2", "m-3"}})
+	tot := total(t, s, "2026-03-01", "2026-03-01")
+	if tot.Search.Shown != (Tiers{Sure: 2, Candidate: 1}) || tot.Injection.Reinjections != 0 {
+		t.Errorf("shown %+v reinjections %d", tot.Search.Shown, tot.Injection.Reinjections)
+	}
+	host(t, s, memory.EventInjectTool, "claude", "A", map[string]any{"memoryIds": []string{"m-1"}})
+	if n := total(t, s, "2026-03-01", "2026-03-01").Injection.Reinjections; n != 1 {
+		t.Errorf("reinjections %d, want 1", n)
+	}
+}
+
 func TestTracking_새_기억과_정정_줄은_회상_수에_넣지_않고_후보는_센다(t *testing.T) {
 	s := tracked(t)
 	clock(s, "2026-03-01", 9, 0)

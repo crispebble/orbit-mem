@@ -395,19 +395,21 @@ func (c *counter) undo(t *Tally, e memory.LedgerEntry) {
 
 // eventData is the fields of the injection, tool and metric events the tallies read.
 type eventData struct {
-	MemoryIDs  []string      `json:"memoryIds"`
-	Candidates []string      `json:"candidates"`
-	TitleIDs   []string      `json:"titleIds"`
-	Chars      int           `json:"chars"`
-	Nudge      bool          `json:"nudge"`
-	ChangeIDs  []string      `json:"changeIds"`
-	IDs        []string      `json:"ids"`
-	OK         *bool         `json:"ok"`
-	New        int           `json:"new"`
-	Changed    int           `json:"changed"`
-	Run        string        `json:"run"`
-	ChangeID   string        `json:"changeId"`
-	Items      []CleanupItem `json:"items"`
+	MemoryIDs  []string `json:"memoryIds"`
+	Candidates []string `json:"candidates"`
+	TitleIDs   []string `json:"titleIds"`
+	// RecallTitles are the sure lines of the request recall given by their title alone: shown by the recall, no body.
+	RecallTitles []string      `json:"recallTitleIds"`
+	Chars        int           `json:"chars"`
+	Nudge        bool          `json:"nudge"`
+	ChangeIDs    []string      `json:"changeIds"`
+	IDs          []string      `json:"ids"`
+	OK           *bool         `json:"ok"`
+	New          int           `json:"new"`
+	Changed      int           `json:"changed"`
+	Run          string        `json:"run"`
+	ChangeID     string        `json:"changeId"`
+	Items        []CleanupItem `json:"items"`
 }
 
 // shownMemory is what the request recall showed one session.
@@ -619,7 +621,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			give(e, d.MemoryIDs, without(d.MemoryIDs, d.TitleIDs), t, true)
 		case memory.EventInjectPrompt:
 			ids := append(slices.Clone(d.MemoryIDs), without(d.Candidates, d.MemoryIDs)...)
-			give(e, ids, without(ids, d.TitleIDs, d.Candidates), t, true)
+			give(e, ids, without(ids, d.TitleIDs, d.Candidates, d.RecallTitles), t, true)
 			if d.Nudge {
 				nudge(e, t)
 			}
