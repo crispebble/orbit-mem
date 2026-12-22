@@ -339,9 +339,9 @@ func (f finder) Find(cwd, query string, limit int) ([]string, error) {
 	return ids, nil
 }
 
-// similar is the "similar memories" step of a save, the judgment memory_save runs before it writes
-// (memory.Store.SaveCheck, read only, on a read of the DB copy), with the similarity threshold of the
-// settings. A same-title or same-topic verdict names the memory the save would add its source to or
+// similar is the "similar memories" step of a save, memory.Store.SaveCheck (read only, on a read of the DB
+// copy) with the similarity threshold of the path (similarMinKey), which memory_save does not have: it stops no
+// save for likeness. A same-title or same-topic verdict names the memory the save would add its source to or
 // supersede: it counts as the memory found, because with it the save leaves one memory of that content,
 // not two (design L-16), and a wrong one would merge or replace a different memory in silence. Otherwise
 // the memories of the same scope that are like the draft (top 3) are the block. A save that goes on has the
