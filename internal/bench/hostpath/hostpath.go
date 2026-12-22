@@ -28,9 +28,9 @@ import (
 const (
 	// Name is the name of the recall path in a report.
 	Name = "hostpath"
-	// SimilarName tells where Similar comes from: the judgment a save meets (memory.Store.SaveCheck), the
-	// same one memory_save runs, with the saveNearMin of the settings and the similarity threshold of the path
-	// (similarMinKey).
+	// SimilarName tells where Similar comes from: memory.Store.SaveCheck with the saveNearMin of the settings and
+	// the similarity threshold of the path (similarMinKey). The threshold is for evaluation only: memory_save
+	// stops no save for likeness, and shows what reaches saveNearMin as close memories.
 	SimilarName = "save-check"
 
 	hostName = "bench" // host 칸: 기록에만 쓰인다
