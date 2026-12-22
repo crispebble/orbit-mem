@@ -302,7 +302,6 @@
   "cli.hostmem.on.nothing": "orbit-mem이 끈 것이 없어 되돌릴 것이 없습니다.",
   "cli.hostmem.status.line": "%-44s %-4s %s",
   "cli.hostmem.status.off": "  끄기: %s",
-  "cli.hostmem.status.setting": "hostMemory: %s (keep = 사용자가 유지하기로 해서 더 묻지 않음)",
   "cli.hostmem.status.store": "  기억: %s (파일 %d개, %s)",
   "flag.hostmem.only": "이 겹침만(host-memory status의 id, 쉼표로 여럿)",
   "flag.install.json": "결과를 JSON으로 냄. askUser는 늘 빈 목록(install은 다른 기억에 대해 묻지 않음)",

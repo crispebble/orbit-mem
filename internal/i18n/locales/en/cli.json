@@ -302,7 +302,6 @@
   "cli.hostmem.on.nothing": "orbit-mem turned nothing off, so there is nothing to put back.",
   "cli.hostmem.status.line": "%-44s %-4s %s",
   "cli.hostmem.status.off": "  turn off: %s",
-  "cli.hostmem.status.setting": "hostMemory: %s (keep = the user keeps them and is not asked again)",
   "cli.hostmem.status.store": "  memories: %s (%d files, %s)",
   "flag.hostmem.only": "only these overlaps (ids from host-memory status, comma-separated)",
   "flag.install.json": "print the result as JSON (askUser is always an empty list: install asks nothing about other memory systems)",

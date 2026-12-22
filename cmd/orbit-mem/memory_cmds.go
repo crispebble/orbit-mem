@@ -586,14 +586,12 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoLearn = b
-	case "hostMemory":
-		cfg.HostMemory = val
-	case "recallChars", "ledgerWindowDays", "correctionRepeatSessions", "taskRecallMinWords":
+	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords":
 		n, err := strconv.Atoi(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
-		*map[string]*int{"recallChars": &cfg.RecallChars, "ledgerWindowDays": &cfg.LedgerWindowDays,
+		*map[string]*int{"recallChars": &cfg.RecallChars,
 			"correctionRepeatSessions": &cfg.CorrectionRepeatSessions, "taskRecallMinWords": &cfg.TaskRecallMinWords}[key] = n
 	case "saveNearMin":
 		f, err := strconv.ParseFloat(val, 64)
@@ -613,7 +611,7 @@ func cmdConfig(a *app, args []string) error {
 		if config.Removed(key) {
 			return i18n.Errorf("cli.config.err.removed_key", key)
 		}
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·ledgerWindowDays·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·hostMemory·updateCheck·nudgeInterval")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

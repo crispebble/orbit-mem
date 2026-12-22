@@ -70,7 +70,7 @@ func TestLoad_작업_기록_키는_읽을_때_무시하고_저장할_때_보존�
 
 func TestDefault_2차_설정_기본값(t *testing.T) {
 	c := Default()
-	if c.RecallChars != MaxPromptRecallChars || c.LedgerWindowDays != 7 {
+	if c.RecallChars != MaxPromptRecallChars {
 		t.Fatalf("defaults = %+v", c)
 	}
 }
@@ -81,7 +81,7 @@ func TestLoad_옛_설정_파일에는_2차_기본값이_채워진다(t *testing.
 		t.Fatal(err)
 	}
 	c, err := Load(p)
-	if err != nil || !c.AutoTidy || c.RecallChars != MaxPromptRecallChars || c.LedgerWindowDays != 7 {
+	if err != nil || !c.AutoTidy || c.RecallChars != MaxPromptRecallChars {
 		t.Fatalf("got %+v %v", c, err)
 	}
 }
@@ -90,8 +90,6 @@ func TestValidate_2차_설정_범위(t *testing.T) {
 	for _, f := range []func(*Config){
 		func(c *Config) { c.RecallChars = 99 },
 		func(c *Config) { c.RecallChars = 9001 },
-		func(c *Config) { c.LedgerWindowDays = 0 },
-		func(c *Config) { c.LedgerWindowDays = 91 },
 	} {
 		c := Default()
 		f(&c)
@@ -183,7 +181,7 @@ func TestLanguage_손으로_쓴_언어도_읽고_맞춰_둔다(t *testing.T) {
 
 func TestSave_모르는_키는_보존(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	raw := `{"language":"en","work":"off","workStaleAfter":"72h","workTestCommands":{"go":"go test ./..."},"hostMemory":"keep"}`
+	raw := `{"language":"en","work":"off","workStaleAfter":"72h","workTestCommands":{"go":"go test ./..."},"hostTimeouts":{"recall":"2s"}}`
 	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +189,7 @@ func TestSave_모르는_키는_보존(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Language, c.HostMemory = "ko", ""
+	c.Language, c.HostTimeouts = "ko", nil
 	if err := Save(p, c); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +204,7 @@ func TestSave_모르는_키는_보존(t *testing.T) {
 	if got["language"] != "ko" {
 		t.Fatalf("아는 키는 덮어씁니다: %s", b)
 	}
-	if _, ok := got["hostMemory"]; ok {
+	if _, ok := got["hostTimeouts"]; ok {
 		t.Fatalf("비운 아는 키는 지웁니다: %s", b)
 	}
 }

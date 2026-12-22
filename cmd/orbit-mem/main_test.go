@@ -317,13 +317,13 @@ func TestLedger_승인한_변경을_보여_준다(t *testing.T) {
 
 func TestConfig_2차_키를_설정한다(t *testing.T) {
 	home(t)
-	for _, kv := range [][2]string{{"recallChars", "1500"}, {"ledgerWindowDays", "14"}, {"autoTidy", "false"}} {
+	for _, kv := range [][2]string{{"recallChars", "1500"}, {"autoTidy", "false"}} {
 		if _, errOut, code := run(t, "", "config", "set", kv[0], kv[1]); code != 0 {
 			t.Fatalf("%s: %s", kv[0], errOut)
 		}
 	}
 	cfg, err := loadConfig()
-	if err != nil || cfg.AutoTidy || cfg.RecallChars != 1500 || cfg.LedgerWindowDays != 14 {
+	if err != nil || cfg.AutoTidy || cfg.RecallChars != 1500 {
 		t.Fatalf("cfg = %+v %v", cfg, err)
 	}
 	if _, _, code := run(t, "", "config", "set", "recallChars", "50"); code != 1 {

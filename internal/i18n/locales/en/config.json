@@ -7,8 +7,6 @@
   "config.err.read": "cannot read the settings file (%s): %w",
   "config.err.recall_chars": "recallChars is 100-%d: %d",
   "config.err.backup_keep": "backupKeep is 1 or more",
-  "config.err.host_memory": "hostMemory is ask or keep: %q",
-  "config.err.ledger_window": "ledgerWindowDays is 1-90",
   "config.err.save_near_min": "saveNearMin is a number above 0 and at most 1 (the floor of the save similarity score for the close memories, at most 3 ids and titles, shown beside a save; default 0.22): %v",
   "config.err.recall_min_score": "recallMinScore is a number above 0 and at most 1 (the find score a memory needs to enter the request recall): %v",
   "config.err.recall_min_coverage": "recallMinCoverage is a number above 0 and at most 1 (the share of the request's meaningful words a memory needs to enter the request recall): %v",

@@ -66,22 +66,17 @@ func (c Config) RecallMode() string {
 // 2026-11-08, orbit-code's old work settings, and the ones 2판 removed: see Removed) are ignored when read and
 // kept as they were in the file when saved.
 type Config struct {
-	Language         string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
-	Inject           string `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
-	Recall           string `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
-	BackupKeep       int    `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
-	AutoBackup       bool   `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
-	AutoTidy         bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
-	RecallChars      int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
-	LedgerWindowDays int    `json:"ledgerWindowDays"`   // 회상 순위의 마지막 동점 기준(따름−무관)을 세는 기간(일)
+	Language    string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
+	Inject      string `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
+	Recall      string `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
+	BackupKeep  int    `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
+	AutoBackup  bool   `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
+	AutoTidy    bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
+	RecallChars int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
 
 	// 반복 교정 표시 기준(A2, 계획 · AU-6): 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. E2: 실사용 기억 DB 사본으로
 	// 잰 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
 	CorrectionRepeatSessions int `json:"correctionRepeatSessions"`
-
-	// 겹치는 기억(설계 · orbit-mem 2판 17절): ask(기본, 비어 있어도 같음)면 install·세션 시작 훅이 사용자에게 끌지 묻게 하고,
-	// keep이면 사용자가 유지하기로 정한 것이라 더 묻지 않는다.
-	HostMemory string `json:"hostMemory,omitempty"`
 
 	// 새 판 알림: 세션 시작 훅이 하루 한 번 이하로 최신 판을 확인해 새 판이 있으면 문맥 끝에 안내 한 줄을 붙인다. false면 요청하지 않는다.
 	UpdateCheck bool `json:"updateCheck"`
@@ -252,12 +247,6 @@ func (c Config) ClaudeMarketplaceSource() string {
 	return c.ClaudeMarketplace
 }
 
-// HostMemory values.
-const (
-	HostMemoryAsk  = "ask"
-	HostMemoryKeep = "keep"
-)
-
 // maxRecallChars is the largest recallChars a file may hold (files written before the work recall
 // was bounded keep loading, the old default 1000 among them). The work recall itself uses PromptRecallChars,
 // MaxPromptRecallChars at most, which is also the default.
@@ -266,7 +255,7 @@ const maxRecallChars = 9000
 // Default is the starting configuration.
 func Default() Config {
 	return Config{Language: string(i18n.EN), Inject: InjectFull, BackupKeep: 14, AutoBackup: true, AutoTidy: true,
-		RecallChars: MaxPromptRecallChars, LedgerWindowDays: 7,
+		RecallChars:              MaxPromptRecallChars,
 		CorrectionRepeatSessions: 3, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
 		SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
 		RecallMinCoverageOneWord: DefaultRecallMinCoverageOneWord, RecallMinRelative: DefaultRecallMinRelative,
@@ -291,12 +280,6 @@ func (c Config) Validate() error {
 	}
 	if c.RecallChars < 100 || c.RecallChars > maxRecallChars {
 		return i18n.Errorf("config.err.recall_chars", maxRecallChars, c.RecallChars)
-	}
-	if c.LedgerWindowDays < 1 || c.LedgerWindowDays > 90 {
-		return i18n.Errorf("config.err.ledger_window")
-	}
-	if c.HostMemory != "" && c.HostMemory != HostMemoryAsk && c.HostMemory != HostMemoryKeep {
-		return i18n.Errorf("config.err.host_memory", c.HostMemory)
 	}
 	// 마켓 출처는 claude 명령의 인자로 넘어간다: 옵션처럼 읽히거나 앞뒤 빈칸·제어 문자가 든 값은 받지 않는다(폴더 이름 안의 빈칸은 된다).
 	if m := c.ClaudeMarketplace; strings.HasPrefix(m, "-") || strings.TrimSpace(m) != m || strings.ContainsFunc(m, unicode.IsControl) {
@@ -355,7 +338,7 @@ func (c Config) Validate() error {
 // removedKeys are the settings 2판 removed (명세 · orbit-mem 2판 AC-41): nothing reads them any more.
 var removedKeys = map[string]bool{
 	"autoMode": true, "candidateExpiryDays": true, "confirmFollowedVerified": true, "confirmSeenDays": true,
-	"hosts": true, "recentDecisions": true, "saveSimilarMin": true,
+	"hostMemory": true, "hosts": true, "ledgerWindowDays": true, "recentDecisions": true, "saveSimilarMin": true,
 }
 
 // Removed says whether key is a setting an earlier version had and this one removed. A settings file that holds

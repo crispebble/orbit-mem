@@ -9,7 +9,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-var removedKeys = []string{"autoMode", "candidateExpiryDays", "confirmFollowedVerified", "confirmSeenDays", "hosts", "recentDecisions", "saveSimilarMin"}
+var removedKeys = []string{"autoMode", "candidateExpiryDays", "confirmFollowedVerified", "confirmSeenDays", "hostMemory", "hosts",
+	"ledgerWindowDays", "recentDecisions", "saveSimilarMin"}
 
 // v022Home is a home whose settings file is the one 0.22 wrote with every key.
 func v022Home(t *testing.T) (file string, before []byte) {
@@ -75,7 +76,7 @@ func TestConfig_0_22_설정_파일은_set과_install_뒤에도_걷어낸_키의_
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"autoMode": false`, `"recentDecisions": 12`, `"saveSimilarMin": 0.77`, `"confirmSeenDays": 6`, `"candidateExpiryDays": 61`, `"backupKeep": 10`} {
+	for _, want := range []string{`"autoMode": false`, `"recentDecisions": 12`, `"saveSimilarMin": 0.77`, `"confirmSeenDays": 6`, `"candidateExpiryDays": 61`, `"hostMemory": "keep"`, `"ledgerWindowDays": 11`, `"backupKeep": 10`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("%s가 없다:\n%s", want, b)
 		}

@@ -8,7 +8,8 @@ import (
 )
 
 // removedInV2 are the settings of 0.22 that decide nothing any more (명세 · orbit-mem 2판 AC-41).
-var removedInV2 = []string{"autoMode", "candidateExpiryDays", "confirmFollowedVerified", "confirmSeenDays", "hosts", "recentDecisions", "saveSimilarMin"}
+var removedInV2 = []string{"autoMode", "candidateExpiryDays", "confirmFollowedVerified", "confirmSeenDays", "hostMemory", "hosts",
+	"ledgerWindowDays", "recentDecisions", "saveSimilarMin"}
 
 // fileMembers reads a settings file as its members, each value in compact JSON.
 func fileMembers(t *testing.T, path string) map[string]string {
@@ -37,7 +38,7 @@ func TestRemoved_0_22_설정_파일은_읽히고_다시_써도_걷어낸_키의_
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BackupKeep != 9 || c.RecallChars != 400 || c.LedgerWindowDays != 11 || c.CorrectionRepeatSessions != 5 || c.SaveNearMin != 0.24 || c.HostMemory != "keep" {
+	if c.BackupKeep != 9 || c.RecallChars != 400 || c.CorrectionRepeatSessions != 5 || c.SaveNearMin != 0.24 {
 		t.Fatalf("남은 키를 파일대로 읽지 않았다: %+v", c)
 	}
 	p := filepath.Join(t.TempDir(), "config.json")
@@ -64,7 +65,7 @@ func TestRemoved_0_22_설정_파일은_읽히고_다시_써도_걷어낸_키의_
 // 걷어낸 키는 값을 검사하지 않는다: 그때는 거절하던 값이 들어 있어도 읽힌다.
 func TestRemoved_걷어낸_키의_값은_검사하지_않는다(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	raw := `{"autoMode":"no","candidateExpiryDays":-1,"confirmFollowedVerified":0,"confirmSeenDays":99,"hosts":"claude","recentDecisions":500,"saveSimilarMin":0}`
+	raw := `{"autoMode":"no","candidateExpiryDays":-1,"confirmFollowedVerified":0,"confirmSeenDays":99,"hostMemory":"off","hosts":"claude","ledgerWindowDays":0,"recentDecisions":500,"saveSimilarMin":0}`
 	if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestRemoved_새_파일에는_걷어낸_키가_없다(t *testing.T) {
 			t.Errorf("Removed(%q) = false", k)
 		}
 	}
-	for _, k := range []string{"ledgerWindowDays", "correctionRepeatSessions", "hostMemory", "saveNearMin", "nope", ""} {
+	for _, k := range []string{"correctionRepeatSessions", "recallChars", "saveNearMin", "nope", ""} {
 		if Removed(k) {
 			t.Errorf("Removed(%q) = true", k)
 		}

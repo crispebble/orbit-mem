@@ -81,7 +81,7 @@ func (p rankPolicy) beforeTool(a, b rankKey) (first, decided bool) {
 
 // rankHits orders the hits of a recall, best first (see recallHits): the rank rule (rankPolicy.before), then
 // find score, share of the request's words, this place's own before the user's (S3 명세 2.8), age (newer
-// first), net usage (followed − irrelevant) over the ledger window, last edit, id. A memory is past its review
+// first), last edit, id. A memory is past its review
 // day by its own review date and the clock (Memory.Freshness), which is a single comparison, so rankHits makes
 // no Viewer of its own; v is the caller's judge, kept so the visibility rules can join the rank without a new
 // signature (the request recall, which has none at hand, passes the zero Viewer, which this does not read).
@@ -90,8 +90,6 @@ func rankHits(s *memory.Store, cfg config.Config, _ memory.Viewer, pl place.Plac
 		return nil
 	}
 	now := s.Now()
-	usage, _ := s.UsageCounts(memory.Day(now.AddDate(0, 0, -max(cfg.LedgerWindowDays, 1))), memory.Day(now))
-	net := func(id string) int { u := usage[id]; return u.Followed - u.Irrelevant }
 	products := pl.Named(prompt)
 	local := func(m memory.Memory) bool { return pl.Local(m.Scope, m.Project, products) }
 	key := func(x float64) float64 { return math.Round(x * 1e9) } // 같은 값의 부동소수점 오차가 순위를 가르지 않게
@@ -115,9 +113,6 @@ func rankHits(s *memory.Store, cfg config.Config, _ memory.Viewer, pl place.Plac
 		}
 		if wa, wc := memory.AgeWeight(a, now), memory.AgeWeight(c, now); wa != wc {
 			return wa > wc
-		}
-		if na, nc := net(a.ID), net(c.ID); na != nc {
-			return na > nc
 		}
 		if a.UpdatedAt != c.UpdatedAt {
 			return a.UpdatedAt > c.UpdatedAt
