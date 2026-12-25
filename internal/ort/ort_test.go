@@ -20,7 +20,7 @@ import (
 const fakeTableLen = 400
 
 var fakeNames = map[int]string{
-	2: "GetErrorMessage", 3: "CreateEnv", 7: "CreateSession", 9: "Run", 10: "CreateSessionOptions",
+	2: "GetErrorMessage", 3: "CreateEnv", 6: "DisableTelemetryEvents", 7: "CreateSession", 9: "Run", 10: "CreateSessionOptions",
 	19: "DisableCpuMemArena", 24: "SetIntraOpNumThreads", 49: "CreateTensorWithDataAsOrtValue",
 	51: "GetTensorMutableData", 60: "GetTensorElementType", 61: "GetDimensionsCount", 62: "GetDimensions",
 	65: "GetTensorTypeAndShape", 69: "CreateCpuMemoryInfo", 92: "ReleaseEnv", 93: "ReleaseStatus",
@@ -113,6 +113,9 @@ func (f *fake) call(i int, a [8]uintptr) uintptr {
 	case "CreateEnv":
 		f.log("CreateEnv level=%d id=%s", int32(a[0]), text(a[1]))
 		f.make("env", a[2])
+	case "DisableTelemetryEvents":
+		f.want("env", a[0])
+		f.log("no telemetry")
 	case "ReleaseEnv":
 		return f.release("env", a[0])
 	case "CreateCpuMemoryInfo":
@@ -268,7 +271,7 @@ func TestRun_함수_표에_차례대로_넘기고_결과를_베껴_온다(t *tes
 		t.Errorf("Run = %v", got)
 	}
 	want := []string{
-		"CreateEnv level=3 id=orbit-mem",
+		"CreateEnv level=3 id=orbit-mem", "no telemetry",
 		"threads=3", "no arena", "session.intra_op.allow_spinning=0", "mlas.disable_kleidiai=1",
 		"CreateSession /팩/body.onnx",
 		"input_ids [1 3] [5 6 7]", "mask [2] [0.5 1]", "-> hidden",
@@ -283,7 +286,7 @@ func TestRun_어느_함수가_실패해도_이름과_까닭을_말하고_모두_
 		name string
 		nth  int
 	}{
-		{"CreateEnv", 0}, {"CreateCpuMemoryInfo", 0}, {"CreateSessionOptions", 0}, {"SetIntraOpNumThreads", 0},
+		{"CreateEnv", 0}, {"DisableTelemetryEvents", 0}, {"CreateCpuMemoryInfo", 0}, {"CreateSessionOptions", 0}, {"SetIntraOpNumThreads", 0},
 		{"DisableCpuMemArena", 0}, {"AddSessionConfigEntry", 0}, {"AddSessionConfigEntry", 1}, {"CreateSession", 0},
 		{"CreateTensorWithDataAsOrtValue", 0}, {"CreateTensorWithDataAsOrtValue", 1}, {"Run", 0},
 		{"GetTensorTypeAndShape", 0}, {"GetTensorElementType", 0}, {"GetDimensionsCount", 0}, {"GetDimensions", 0},

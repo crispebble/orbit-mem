@@ -31,6 +31,7 @@ type function struct {
 var (
 	getErrorMessage       = function{2, "GetErrorMessage"}
 	createEnv             = function{3, "CreateEnv"}
+	disableTelemetry      = function{6, "DisableTelemetryEvents"}
 	createSession         = function{7, "CreateSession"}
 	runSession            = function{9, "Run"}
 	createSessionOptions  = function{10, "CreateSessionOptions"}
@@ -146,8 +147,8 @@ type Runtime struct {
 
 // Open loads the ONNX Runtime library at the path library. It is an error when the library cannot
 // be loaded or does not have the version of the interface that this package knows. The library
-// writes its log, errors only, to the standard error output. Close the Runtime when it is no longer
-// used.
+// writes its log, errors only, to the standard error output. Its telemetry is turned off; that it
+// cannot be is an error too. Close the Runtime when it is no longer used.
 func Open(library string) (*Runtime, error) {
 	// 폴더가 없는 이름은 시스템이 제 폴더들에서 찾아 다른 라이브러리를 연다.
 	path, err := filepath.Abs(library)
@@ -184,6 +185,12 @@ func newRuntime(getBase uintptr) (*Runtime, error) {
 		return nil, err
 	}
 	if r.env, err = r.table.create(createEnv, logError, id); err != nil {
+		return nil, err
+	}
+	// 라이브러리의 원격 측정은 켜진 것이 기본이다. 실행기는 사용자의 기억을 읽으므로 그와 관련된 어떤 것도 밖으로 나가면 안
+	// 된다. 그래서 모델을 열기 전에 끄고, 끄지 못하면 쓰지 않는다.
+	if err := r.table.call(disableTelemetry, r.env); err != nil {
+		r.Close()
 		return nil, err
 	}
 	if r.memory, err = r.table.create(createCPUMemoryInfo, arenaAllocator, memDefault); err != nil {
