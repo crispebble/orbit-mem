@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/filelock"
 )
 
 // Prefixes of the daily copies: memory-YYYYMMDD.sqlite, work-YYYYMMDD.sqlite (the old work log).
@@ -171,27 +173,5 @@ func Prune(dir, prefix string, keep int) ([]string, error) {
 // ok is false when another process still holds it after wait. The lock is the
 // OS file lock, so a crashed holder never leaves it taken.
 func Lock(dir string, wait time.Duration) (unlock func(), ok bool, err error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, false, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, LockName), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, false, err
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		got, err := tryLock(f)
-		if err != nil {
-			f.Close()
-			return nil, false, err
-		}
-		if got {
-			return func() { unlockFile(f); f.Close() }, true, nil
-		}
-		if !time.Now().Before(deadline) {
-			f.Close()
-			return nil, false, nil
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	return filelock.Lock(filepath.Join(dir, LockName), wait)
 }

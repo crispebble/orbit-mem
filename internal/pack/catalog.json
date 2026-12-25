@@ -1,0 +1,18 @@
+{
+  "packs": [
+    {
+      "name": "kure-sparse-nano",
+      "version": "1",
+      "scoreRule": 1,
+      "keyword": 4,
+      "sure": 10.17,
+      "candidate": 8.14,
+      "platforms": {
+        "darwin-arm64": {"url": "", "size": 0, "sha256": ""},
+        "linux-amd64": {"url": "", "size": 0, "sha256": ""},
+        "linux-arm64": {"url": "", "size": 0, "sha256": ""},
+        "windows-amd64": {"url": "", "size": 0, "sha256": ""}
+      }
+    }
+  ]
+}

@@ -160,6 +160,18 @@ type Config struct {
 	// 실사용 지표 수집(계획 T10, 명세 F-10): 기본은 꺼짐이고 설치·업데이트가 켜지 않는다. 켜면 훅·도구가 id·종류·수·시간만
 	// 사건으로 남기고(글은 넣지 않는다) orbit-mem stats가 보인다. 아무것도 이 컴퓨터 밖으로 나가지 않는다.
 	Metrics bool `json:"metrics"`
+
+	// 검색 모델 확장팩(계획 2026-12-25-search-pack-plan): 기억을 찾을 때 어느 확장팩을 쓰는지는 이 값 하나가 정한다. 없으면
+	// 확장팩이 없는 것이다. 이름과 버전은 여기서 검사하지 않는다: 쓸 수 없는 확장팩은 키워드 검색으로 끝날 일이지 설정
+	// 전체를 못 읽을 일이 아니다.
+	SearchPack *SearchPack `json:"searchPack,omitempty"`
+}
+
+// SearchPack names the search model pack of this computer and says whether finds use it.
+type SearchPack struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	On      bool   `json:"on"`
 }
 
 // 회상 문턱의 기본값(계획 1-6 b6 2차). 공개 평가 묶음 전체(internal/bench/testdata/public_set.json, 학습용과 옛 판정용 모두
