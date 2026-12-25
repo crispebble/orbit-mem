@@ -3,7 +3,11 @@ package memory
 // 대체한 기억의 별칭은 그 자리를 이은 현재 기억의 별칭처럼 찾는 데 쓴다. 쓰지는 않고 찾을 때 읽는다(inherited_aliases.go).
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -167,26 +171,76 @@ func TestFind_치운_기억의_별칭은_잇지_않는다(t *testing.T) {
 	wantFinds(t, s, "walrus")
 }
 
-// 새 기억 자신의 일곱이 먼저이고, 그다음 나중에 대체된 기억의 것, 먼저 대체된 것의 차례로 열까지다. 겹치는 말은 한 번이다.
-func TestFind_이어받는_별칭은_자신의_것_뒤에_나중에_대체된_것부터_열까지다(t *testing.T) {
+// 새 기억 자신의 일곱이 먼저이고, 그다음 질의에 걸린 옛 기억의 것을 나중에 대체된 것부터 이어 열까지다. 겹치는 말은 한 번이다.
+func TestRecallHits_이어받는_별칭은_자신의_것_뒤에_나중에_대체된_것부터_열까지다(t *testing.T) {
 	s := supStore(t)
 	own := []string{"apple", "banana", "cherry", "damson", "elder", "feijoa", "guava"}
 	first := aliasedFact(t, s, "첫 값", "walrus", "otter", "narwhal")
 	second := aliasedFact(t, s, "둘째 값", "Apple", "puffin", "gannet")
-	in := aiLearns(KindFact, "셋째 값", "")
-	in.Supersedes = []string{first.ID}
-	mid, _ := mustSave(t, s, in)
-	in = withAliases(aiLearns(KindFact, "넷째 값", ""), own...)
-	in.Supersedes = []string{second.ID}
+	in := withAliases(aiLearns(KindFact, "셋째 값", ""), own...)
+	in.Supersedes = []string{first.ID, second.ID}
 	last, _ := mustSave(t, s, in)
-	point(t, s, mid.ID, last.ID)
-	// first(먼저 대체)와 second(나중 대체)의 차례만 남긴다.
 	mustExec(t, s, `UPDATE memories SET updated_at=updated_at+1000 WHERE id=?`, second.ID)
-	for _, q := range []string{"apple", "guava", "puffin", "gannet", "walrus"} {
-		wantFinds(t, s, q, last.ID)
+	hits, err := s.RecallHits("apple walrus otter narwhal puffin gannet")
+	if err != nil || len(hits) != 1 || hits[0].Memory.ID != last.ID {
+		t.Fatalf("%+v %v", hits, err)
 	}
-	wantFinds(t, s, "otter")
-	wantFinds(t, s, "narwhal")
+	if want := []string{"apple", "walrus", "puffin", "gannet"}; !slices.Equal(hits[0].Matched, want) {
+		t.Fatalf("matched %v, want %v", hits[0].Matched, want)
+	}
+	// 질의에 걸리지 않은 옛 기억은 자리를 차지하지 않는다.
+	wantFinds(t, s, "otter", last.ID)
+}
+
+// 질의에 걸리지 않는 옛 기억은 별칭이 있어도 결과와 읽는 것을 바꾸지 않는다.
+func TestFindScored_질의와_상관없는_옛_기억이_많아도_결과와_읽는_것이_그대로다(t *testing.T) {
+	s, _ := indexedStore(t, 200)
+	point(t, s, "m-000001", "m-000000")
+	mustExec(t, s, `UPDATE memories SET aliases='["walrus"]' WHERE id='m-000001'`)
+	for i := 2; i < 150; i++ {
+		point(t, s, fmt.Sprintf("m-%06d", i), "m-000199")
+	}
+	find := func() ([]Hit, int) {
+		t.Helper()
+		if _, err := s.FillIndex(0); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := s.DB().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		rec := &recordingQuerier{execQuerier: tx}
+		in := FindInput{Query: "walrus", AllProjects: true}
+		read, err := s.readFind(rec, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts := slices.DeleteFunc(rec.stmts, func(st recordedStmt) bool { return st.query == indexCountsSQL })
+		if scans := fullScans(t, tx, stmts); len(scans) > 0 {
+			t.Fatalf("a find reads whole tables:\n%s", strings.Join(scans, "\n"))
+		}
+		return rankFind(in, read), len(stmts)
+	}
+	before, read := find()
+	if len(before) != 1 || before[0].Memory.ID != "m-000000" {
+		t.Fatalf("%+v", before)
+	}
+	mustExec(t, s, `UPDATE memories SET aliases='["otter"]' WHERE state=? AND superseded_by='m-000199'`, StateSuperseded)
+	after, readAfter := find()
+	if len(after) != 1 || after[0].Memory.ID != "m-000000" || after[0].Score != before[0].Score || readAfter != read {
+		t.Fatalf("%+v (%d statements) → %+v (%d)", before, read, after, readAfter)
+	}
+}
+
+// 색인 줄 수가 어긋나거나 색인이 없어 다 훑는 DB에서도 같다.
+func TestFind_색인_없이_훑어도_이어받은_별칭으로_찾힌다(t *testing.T) {
+	s := supStore(t)
+	_, nw := replaced(t, s, "walrus")
+	mustExec(t, s, `DELETE FROM memory_index WHERE memory_id=?`, nw.ID)
+	wantFinds(t, s, "walrus", nw.ID)
+	mustExec(t, s, `DROP TABLE memory_fts`)
+	wantFinds(t, s, "walrus", nw.ID)
 }
 
 func TestFind_믿을_수_없는_출처가_있는_기억의_별칭은_믿을_만한_기억에_잇지_않는다(t *testing.T) {

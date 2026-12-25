@@ -1645,8 +1645,8 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 	return hits, err
 }
 
-// findScored is FindScored with the aliases memories take over, as the scores counted them.
-func (s *Store) findScored(in FindInput) ([]Hit, heirs, error) {
+// findScored is FindScored with the aliases memories took over, as the scores counted them.
+func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
 	// ReadOnly는 쓰기 잠금 없이 연다: modernc sqlite는 _txlock=immediate 연결에서도 이때 BEGIN(DEFERRED)을 쓴다. WAL이라
 	// 다른 연결의 쓰기를 막지 않고 첫 읽기의 시점을 끝까지 본다. 읽기 전용 열기(mode=ro)에서도 된다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
@@ -1690,7 +1690,7 @@ func (s *Store) findScored(in FindInput) ([]Hit, heirs, error) {
 			read.scores[id] += wordSimWeight * v
 		}
 	}
-	return rankFind(in, read), read.heirs, nil
+	return rankFind(in, read), read.inherited, nil
 }
 
 // phrases are Query and Queries in order, less the blank ones and the ones equal to an earlier one after
@@ -1715,7 +1715,8 @@ type findRead struct {
 	scores map[string]float64
 	empty  bool
 	words  *wordRead
-	heirs  heirs // the aliases memories take over; nil for an empty query
+	// inherited are the aliases memories took over in the scores; nil for an empty query
+	inherited inherited
 }
 
 func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
@@ -1741,19 +1742,14 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		}
 		return r, nil
 	}
-	r.scores = map[string]float64{}
+	r.scores, r.inherited = map[string]float64{}, inherited{}
 	step := s.findStep // 첫 읽기 뒤에 한 번만 부른다
 	add := func(text string, weight float64) error {
 		qs := scoreTokens(text)
 		if len(qs) == 0 {
 			return nil
 		}
-		if r.heirs == nil { // 찾기 한 번에 한 번만 읽는다
-			if r.heirs, err = readHeirs(q); err != nil {
-				return err
-			}
-		}
-		found, err := queryScores(q, qs, r.heirs, in.SkipUnknownTokens, step)
+		found, err := queryScores(q, qs, r.inherited, in.SkipUnknownTokens, step)
 		if err != nil {
 			return err
 		}

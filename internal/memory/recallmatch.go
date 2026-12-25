@@ -255,13 +255,13 @@ func (s *Store) recallHitsOf(words []string, query string, states []string) ([]R
 	if len(words) == 0 {
 		return nil, nil
 	}
-	found, hs, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true})
+	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]RecallHit, 0, len(found))
 	for _, h := range found {
-		cover, matched := Coverage(hs.named(h.Memory), words)
+		cover, matched := Coverage(taken.named(h.Memory), words)
 		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Memory.ID < out[j].Memory.ID })
