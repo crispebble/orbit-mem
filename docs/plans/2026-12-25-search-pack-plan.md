@@ -12,8 +12,9 @@
 
 | 설계가 기댄 것 | 결과 |
 | --- | --- |
-| Go에서 cgo 없이 ONNX Runtime 1.32.0을 부를 수 있다 | 된다(purego 0.11.3, 애플 실리콘 맥). 네 플랫폼으로 빌드도 된다. Windows는 라이브러리를 여는 함수만 다르다. Linux에서 돌려 보는 것은 T8에서 한다 |
-| 모델을 다시 변환하면 같은 결과가 나온다 | 원본 정밀도에서 모델 설명서의 점수 61.85, 24.94, 10.83과 같다. 8비트로 줄이면 62.61, 24.91, 10.56이다 |
+| Go에서 cgo 없이 ONNX Runtime 1.32.0을 부를 수 있다 | 된다(purego 0.11.3, 애플 실리콘 맥). 네 플랫폼으로 빌드도 된다. Windows는 라이브러리를 여는 함수만 다르다. 시험판은 Linux arm64와 x64 컨테이너에서도 돌았다 |
+| 모델을 다시 변환하면 같은 결과가 나온다 | 원본 정밀도에서 모델 설명서의 점수 61.85, 24.94, 10.83과 같다. 무게를 줄이면 애플 실리콘과 Linux arm64에서 62.65, 24.06, 10.84, Linux x64에서 63.00, 24.76, 10.82다. 원본과의 코사인은 중앙 0.9934다 |
+| 한 모델로 모든 플랫폼에서 맞는다 | 8비트 무게로는 아니었다. VNNI가 없는 x64에서 곱셈이 넘쳐 점수가 0, 20.11, 1.21로 틀렸다. 무게를 7비트 범위로 줄이면(`reduce_range`) 맞고, 품질과 기준값은 8비트와 같다 |
 | 계산 결과가 늘 같다 | 아니었다. SME가 있는 칩에서 ONNX Runtime의 KleidiAI 코드가 도는 중에 신호가 오면 결과가 오류 없이 틀린다. 1,503건에 1건꼴이었고, 신호를 2ms마다 보내면 C로 만든 것도 120건 모두 틀렸다. `mlas.disable_kleidiai=1`이면 0건이다. 4스레드에서 시간은 1.4~1.8배로 늘고 메모리는 100MB 준다 |
 | 0.24.0의 키워드 점수에서도 비율 4가 맞다 | 맞다. 비율 2~8은 결과가 거의 같다 |
 | 기준값을 이 PC의 지난 요청으로 맞춘다 | 맞지 않다. 활동 기록에는 세션의 첫 요청과 마지막 요청만 있어 긴 글이 많고, 긴 요청은 점수가 높다. 이렇게 맞추면 자동 표시 적중이 33건에서 20건으로 떨어진다. 설계가 정한 한도(줄 수 차이 20%)도 넘는다(38%) |
@@ -110,7 +111,7 @@ flowchart LR
 | --- | --- |
 | `pack.json` | 설명 파일 |
 | `orbit-mem-encoder`(Windows는 `.exe`) | 실행기 |
-| `body.onnx`, `head.onnx` | 8비트로 줄인 몸통 모델과 머리 모델 |
+| `body.onnx`, `head.onnx` | 무게를 7비트 범위의 정수로 줄인 몸통 모델과 머리 모델 |
 | `vocab.bin` | 단어표. 본체는 질문에, 실행기는 기억 글에 쓴다 |
 | `lib/libonnxruntime.dylib`, `lib/libonnxruntime.so`, `lib/onnxruntime.dll` 가운데 그 플랫폼의 것 | 실행 엔진 |
 | `NOTICE`, `LICENSES/` | 라이선스 고지 |
@@ -200,7 +201,7 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
 
 - 역할: orbit-code:worker-deep (메모리와 외부 라이브러리를 직접 다룬다)
 - 검토: orbit-code:reviewer
-- 끝 조건: `go test ./internal/ort ./cmd/orbit-mem-encoder`가 통과하고, `CGO_ENABLED=0`으로 네 플랫폼이 빌드되며, 진행자가 시험용 확장팩 폴더로 돌려 자가 점검 점수(62.61, 24.91, 10.56)와 5% 안쪽으로 맞고, 신호를 2ms마다 보내며 120건을 두 번 돌린 결과가 글자까지 같다.
+- 끝 조건: `go test ./internal/ort ./cmd/orbit-mem-encoder`가 통과하고, `CGO_ENABLED=0`으로 네 플랫폼이 빌드되며, 진행자가 시험용 확장팩 폴더로 돌려 자가 점검 점수(62.65, 24.06, 10.84)와 5% 안쪽으로 맞고, 신호를 2ms마다 보내며 120건을 두 번 돌린 결과가 글자까지 같다.
 - 결정:
   - `purego` v0.11.3을 `go.mod`에 더한다. 의존성 시험 둘: `go list -deps ./cmd/orbit-mem-encoder`에 `net`으로 시작하는 표준 패키지가 없고, `go list -deps ./cmd/orbit-mem`에 `purego`가 없다.
   - ONNX Runtime은 API 32판의 함수 표를 번호로 부른다. 세션 설정: 스레드 `min(4, CPU 수)`, CPU 메모리 아레나 끔, `session.intra_op.allow_spinning=0`, `mlas.disable_kleidiai=1`. 마지막 것은 위 「먼저 확인한 것」의 결함 때문이고, 까닭을 주석에 적는다.
@@ -259,7 +260,7 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
 - 검토: orbit-code:reviewer
 - 끝 조건: `scripts/pack/build.sh`가 네 플랫폼의 묶음과 `SHA256SUMS`, `catalog.json`에 넣을 줄을 만든다. 진행자가 애플 실리콘 맥과 Linux 컨테이너(arm64, amd64)에서 묶음의 실행기를 돌려 자가 점검 점수와 5% 안쪽으로 맞는다.
 - 결정:
-  - `convert.py`: 원본(커밋 `e7fe091c3fa68101805959a2d4c59ef0e116f58f`, SHA-256 확인)에서 몸통과 머리를 나눠 내보내고 8비트로 줄인다. 도구의 버전을 `requirements.txt`에 적는다. 단어표는 T1의 `vocab.py`를 쓴다.
+  - `convert.py`: 원본(커밋 `e7fe091c3fa68101805959a2d4c59ef0e116f58f`, SHA-256 확인)에서 몸통과 머리를 나눠 내보내고 무게를 7비트 범위의 정수로 줄인다(`reduce_range=True`, 채널마다). 도구의 버전을 `requirements.txt`에 적는다. 단어표는 T1의 `vocab.py`를 쓴다.
   - `build.sh`: 실행기를 네 플랫폼으로 빌드하고 ONNX Runtime 1.32.0의 라이브러리(SHA-256 고정)와 모델, 단어표, `pack.json`, 고지를 묶는다. 이름은 `orbit-mem-pack-kure-sparse-nano-1-<os>-<arch>.tar.gz`다. 플랫폼당 받는 크기는 약 200MB, 푼 크기는 약 240MB다.
   - 고지: 모델 Apache-2.0(바꾼 내용 포함), ONNX Runtime MIT와 그 제3자 고지, purego Apache-2.0, Go 표준 라이브러리 BSD.
   - `publish.sh`: 다시 빌드하지 않는다. 만들어 둔 묶음의 해시를 `catalog.json`과 견준 뒤, 같을 때만 태그 `pack-kure-sparse-nano-1`로 올리고 `--latest=false`를 준다. 같은 태그가 있으면 멈춘다.
@@ -391,12 +392,11 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
 - 실행기는 4스레드에 낮은 우선순위로 돈다. 기억 1,580건을 처음 채우는 데 다른 일로 붐비는 M5 Pro에서 6분이 걸렸다.
 - 메모리는 실행기가 도는 동안 최대 650MB쯤이다. 8GB보다 작은 컴퓨터에서는 설치하지 않는다.
 - 묶음은 플랫폼마다 파일 하나로 한다. 모델을 네 번 올리게 되지만 `--from` 설치가 파일 하나로 끝난다.
-- 자가 점검은 점수 셋이 5% 안쪽이고 차례가 맞으면 통과다. 칩마다 8비트 계산이 조금씩 달라서다(코사인 0.989 이상).
+- 자가 점검은 점수 셋이 5% 안쪽이고 차례가 맞으면 통과다. 칩마다 정수 계산이 조금씩 달라서다(맥과 x64 사이 코사인 0.987 이상).
 - 판정에서 기준에 못 미치면 기준이나 자료를 바꾸지 않고 멈춰서 보인다.
 
 ## 확인하지 못한 것
 
-- Linux에서 실행기가 도는지: T8에서 확인한다. 안 되면 멈추고 보인다.
 - M1과 8GB 컴퓨터에서의 시간과 메모리: 잴 기기가 없다. M1에는 SME가 없어 위 결함도 없다.
 - Windows에서 도는지: 빌드만 한다(설계와 같다).
 
