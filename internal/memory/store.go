@@ -1756,7 +1756,7 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 			return r, err
 		}
 		if in.Related {
-			if err := add(synonymQuery(wordsOf(p)), synonymWeight); err != nil {
+			if err := add(synonymQuery(p), synonymWeight); err != nil {
 				return r, err
 			}
 		}

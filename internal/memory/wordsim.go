@@ -156,14 +156,20 @@ func similarText(title, topic, tags, aliases, body string) string {
 // wordsOf are the words of a text with their closed particles and endings taken off, in order. A word written in
 // two ways (배포를, 배포가) comes twice.
 func wordsOf(text string) []string {
+	out := writtenWords(text)
+	for i, w := range out {
+		if s := stemWord(w); s != "" {
+			out[i] = s
+		}
+	}
+	return out
+}
+
+// writtenWords are the words of a text as written (normalized, without the marks around them), in order.
+func writtenWords(text string) []string {
 	var out []string
 	for _, t := range Terms(text, math.MaxInt) {
-		for _, w := range splitWordMarks(t) {
-			if s := stemWord(w); s != "" {
-				w = s
-			}
-			out = append(out, w)
-		}
+		out = append(out, splitWordMarks(t)...)
 	}
 	return out
 }

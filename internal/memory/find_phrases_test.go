@@ -150,7 +150,7 @@ func TestFindRelated_점수는_키워드와_단어_유사도와_사전의_합이
 		for id, v := range keywordScores(t, s, p, false) {
 			want[id] += v / 2
 		}
-		if x := synonymQuery(wordsOf(p)); x != "" {
+		if x := synonymQuery(p); x != "" {
 			for id, v := range keywordScores(t, s, x, false) {
 				want[id] += 0.25 * v / 2
 			}
