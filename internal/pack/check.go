@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/metrics"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/sessionlink"
 )
 
 const (
@@ -24,6 +24,10 @@ const (
 	checkMax = 300
 )
 
+// ErrNotApplied is what Check returns when it was given a meaning and no search it ran again showed a memory
+// scored by it: such a check has compared the keywords with themselves and says nothing about the pack.
+var ErrNotApplied = errors.New("pack: the meaning score was applied to none of the past searches")
+
 // CheckResult is how this computer's past searches fare without and with a search pack. It holds counts only:
 // nothing of what was asked or found.
 type CheckResult struct {
@@ -32,6 +36,8 @@ type CheckResult struct {
 	// Without and With are how many of them have a memory that was read after them among the first 8 hits,
 	// by the keywords alone and with the pack. Both are 0 when Skipped.
 	Without, With int
+	// Scored is the number of searches whose hits with the pack held a memory scored by meaning.
+	Scored int
 	// Skipped says there are fewer than 30 searches, too few to judge by.
 	Skipped bool
 	// Worse says the share of hits is more than 10 percentage points lower with the pack.
@@ -53,9 +59,12 @@ type pastSearch struct {
 // Check runs the past searches of the record again, by the keywords alone and with mean, to tell whether a pack
 // does clearly worse than no pack before it is switched on. A search is a memory_find of the record; its right
 // answers are the memories it returned that the same session then read with memory_get within 10 minutes and that
-// are current values now. A search without any is not counted, and one repeated in a session counts once. It only
-// reads s. A nil mean, or one that gives nothing, makes both sides equal.
-func Check(s *memory.Store, mean memory.MeaningFunc) (CheckResult, error) {
+// are current values now. A search without any is not counted, and one repeated in a session counts once.
+// stripParticles is the setting memory_find follows (config findStripParticles). It only reads s.
+//
+// A nil mean makes both sides equal. ErrNotApplied when mean is not nil, the searches were run (not Skipped) and
+// none of them got a meaning score from it.
+func Check(s *memory.Store, mean memory.MeaningFunc, stripParticles bool) (CheckResult, error) {
 	past, err := pastSearches(s)
 	if err != nil {
 		return CheckResult{}, err
@@ -69,25 +78,33 @@ func Check(s *memory.Store, mean memory.MeaningFunc) (CheckResult, error) {
 		return out, nil
 	}
 	for _, p := range past {
-		for _, side := range []struct {
-			mean memory.MeaningFunc
-			hits *int
-		}{{nil, &out.Without}, {mean, &out.With}} {
-			hit, err := p.hit(s, side.mean)
-			if err != nil {
-				return CheckResult{}, err
-			}
-			if hit {
-				*side.hits++
-			}
+		without, _, err := p.hit(s, nil, stripParticles)
+		if err != nil {
+			return CheckResult{}, err
 		}
+		with, scored, err := p.hit(s, mean, stripParticles)
+		if err != nil {
+			return CheckResult{}, err
+		}
+		if without {
+			out.Without++
+		}
+		if with {
+			out.With++
+		}
+		if scored {
+			out.Scored++
+		}
+	}
+	if mean != nil && out.Scored == 0 {
+		return CheckResult{}, ErrNotApplied
 	}
 	out.Worse = (out.Without-out.With)*10 > out.Searches // 10%포인트를 정수로 비교한다
 	return out, nil
 }
 
 // pastSearches are the searches of the record that a read followed, newest first. A read is linked as the usage
-// metrics link it (metrics.SessionCalls): to the latest find of the session that returned the id, once.
+// metrics link it (sessionlink.Calls): to the latest find of the session that returned the id.
 func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 	events, err := s.Events(memory.EventFilter{FromDay: "0000-00-00", ToDay: "9999-99-99", KindPrefix: memory.EventToolPrefix})
 	if err != nil {
@@ -97,7 +114,7 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 		search *pastSearch
 		at     int64
 	}
-	var calls metrics.SessionCalls
+	var calls sessionlink.Calls
 	searches := map[string]*pastSearch{}
 	found := map[string]map[string]returned{} // session → id → the latest find that returned it
 	for _, e := range events {
@@ -111,6 +128,7 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 			Queries []string `json:"queries"`
 			Scope   string   `json:"scope"`
 			IDs     []string `json:"ids"`
+			Tags    int      `json:"tags"` // 거른 태그의 수
 		}
 		if json.Unmarshal(e.Data, &d) != nil || (d.OK != nil && !*d.OK) {
 			continue
@@ -118,8 +136,12 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 		switch e.Kind {
 		case memory.EventToolPrefix + "memory_find":
 			words := sameWords(d.Query, d.Queries)
-			// 찾는 말이 없는 목록 보기에는 뜻 점수가 쓰이지 않는다.
-			if len(words) == 0 {
+			// 다시 찾아 견줄 수 없는 검색: 찾는 말이 없는 목록 보기에는 뜻 점수가 쓰이지 않고, 태그로 거른 검색은
+			// 어느 태그였는지 남지 않는다. 그 뒤의 읽기는 이 호출의 것이므로 앞선 검색에 잇지 않는다.
+			if len(words) == 0 || d.Tags > 0 {
+				for _, id := range d.IDs {
+					delete(found[session], id)
+				}
 				continue
 			}
 			key := strings.Join(append([]string{session, d.Scope, e.Scope}, words...), "\x00")
@@ -141,7 +163,6 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 				if !ok {
 					continue
 				}
-				delete(found[session], id)
 				if e.At-r.at <= checkWindow.Milliseconds() && !slices.Contains(r.search.read, id) {
 					r.search.read = append(r.search.read, id)
 				}
@@ -202,17 +223,28 @@ func answered(s *memory.Store, past []*pastSearch) ([]*pastSearch, error) {
 	return out, nil
 }
 
-// hit says whether an answer of p is among the hits of its search made again, as memory_find makes it.
-func (p *pastSearch) hit(s *memory.Store, mean memory.MeaningFunc) (bool, error) {
-	in := memory.FindInput{Query: p.query, Queries: p.queries, Related: true, Current: true, Limit: checkTop, Meaning: mean}
+// hit makes the search of p again, as memory_find makes it. found says whether an answer of p is among the hits,
+// scored whether any hit was scored by mean.
+func (p *pastSearch) hit(s *memory.Store, mean memory.MeaningFunc, stripParticles bool) (found, scored bool, err error) {
+	query, queries := p.query, p.queries
+	if stripParticles {
+		query = memory.StripParticlesQuery(query)
+		queries = slices.Clone(queries)
+		for i, q := range queries {
+			queries[i] = memory.StripParticlesQuery(q)
+		}
+	}
+	in := memory.FindInput{Query: query, Queries: queries, Related: true, Current: true, Limit: checkTop, Meaning: mean}
 	p.see(&in)
 	hits, err := s.FindScored(in)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return slices.ContainsFunc(hits, func(h memory.Hit) bool {
-		return slices.ContainsFunc(p.answers, func(m memory.Memory) bool { return m.ID == h.Memory.ID })
-	}), nil
+	for _, h := range hits {
+		scored = scored || h.Combined
+		found = found || slices.ContainsFunc(p.answers, func(m memory.Memory) bool { return m.ID == h.Memory.ID })
+	}
+	return found, scored, nil
 }
 
 // see sets what in sees. The record keeps the project scope of the folder but not the folder itself nor the

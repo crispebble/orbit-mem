@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/sessionlink"
 	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -77,7 +78,7 @@ type Options struct {
 
 // RunSessionPrefix starts the session id an MCP server gives itself when the host gave none (one run of the
 // server).
-const RunSessionPrefix = "run-"
+const RunSessionPrefix = sessionlink.RunPrefix
 
 // Transcript is the port of a reader of the host's conversation records: Digest gives a session's turns for the
 // cleanup material (transcript.Reader).
