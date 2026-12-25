@@ -164,12 +164,12 @@ func TestMeaning_점수를_못_얻으면_확장팩이_없을_때와_글자까지
 }
 
 // 벡터가 없는 기억이 두 단에 드는지는, 다른 어느 기억에 어떤 벡터가 있든 확장팩이 없을 때와 같다. 기억마다 벡터 없음, 낮은 점수,
-// 높은 점수의 모든 조합을 본다.
+// 줄을 채우는 점수, 높은 점수의 모든 조합을 본다.
 func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_같다(t *testing.T) {
 	s, _, _ := candidateStore(t)
 	save(t, s, memory.KindFact, "kafka consumer restart", "x", memory.ScopeGlobal, false)
 	save(t, s, memory.KindFact, "lag alert", "x", memory.ScopeGlobal, false)
-	byID, _, err := CandidatesAt(s, at(config.Default(), here), Options{}, nil)
+	byID, _, by, err := candidatesAt(s, at(config.Default(), here), Options{Meaning: (&scored{}).score}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +179,12 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 	}
 	held := map[string]bool{all[0].ID: true} // 묶음에 든 기억도 1등에 센다
 	delete(byID, all[0].ID)
+	filled := 0
 	for _, prompt := range []string{candidatePrompt, "kafka consumer lag restart", "lag alert dashboard"} {
 		tiers := func(mean memory.MeaningFunc) (map[string]string, map[string]bool) {
 			th := requestThresholds(config.Default())
-			th.mean = mean
+			th.mean = by
+			th.mean.Mean = mean
 			found := th.found(s, prompt)
 			combined, tier := map[string]bool{}, map[string]string{}
 			passing, floor := floorOf(th, found, byID, held)
@@ -191,9 +193,12 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 					tier[h.Memory.ID] = "sure"
 				}
 			}
-			for _, m := range candidates(candidateGateOf(config.Default()), at(config.Default(), here), found, byID, nil, nil, held) {
-				tier[m.Memory.ID] += " candidate"
+			gate, pl := candidateGateOf(config.Default()), at(config.Default(), here)
+			lines := eligibleOf(gate, pl, found, byID, held, sureTier{}, wordLines(s, config.Default(), th, gate, pl, prompt, found, byID, held))
+			for _, m := range lines.pool {
+				tier[m.ID] += " candidate"
 			}
+			filled += len(lines.filled)
 			for _, h := range found {
 				combined[h.Memory.ID] = h.Combined
 			}
@@ -205,13 +210,13 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 		}
 		total := 1
 		for range all {
-			total *= 3
+			total *= 4
 		}
 		for n := range total {
 			f := &scored{scores: map[string]memory.MeaningScore{}}
-			for i, k := 0, n; i < len(all); i, k = i+1, k/3 {
-				if k%3 > 0 {
-					f.give(all[i], []float64{0.5, 15}[k%3-1])
+			for i, k := 0, n; i < len(all); i, k = i+1, k/4 {
+				if k%4 > 0 {
+					f.give(all[i], []float64{0.5, 5, 15}[k%4-1])
 				}
 			}
 			got, combined := tiers(f.score)
@@ -221,6 +226,9 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 				}
 			}
 		}
+	}
+	if filled == 0 {
+		t.Fatal("줄을 채운 조합이 없어 채우는 길을 보지 않았다")
 	}
 }
 
@@ -352,33 +360,64 @@ func TestMeaning_후보_단이_꺼져_있으면_채우지_않는다(t *testing.T
 	}
 }
 
-// 벡터가 없는 기억은 채우는 데 쓰지 않는다. 자기 문턱을 넘은 것은 벡터가 있는 기억과 눈금에 맞춘 점수로 함께 줄을 선다.
-func TestMeaning_벡터가_없는_기억은_제_문턱으로만_들고_점수로_함께_줄을_선다(t *testing.T) {
-	s, sure, maybe := candidateStore(t)
-	weak := save(t, s, memory.KindFact, "kafka retention policy of the cluster", "x", memory.ScopeGlobal, false)
-	more := save(t, s, memory.KindFact, "계약 해지", "", memory.ScopeGlobal, false)
-	extra := save(t, s, memory.KindFact, "휴가 신청", "", memory.ScopeGlobal, false)
-	f := (&scored{base: fillBase}).give(sure, 0).give(more, fillBase+5).give(extra, fillBase+4.5)
-	inj := recallWith(t, s, config.Default(), "S", candidatePrompt, f.score)
-	if !slices.Equal(inj.MemoryIDs, []string{maybe.ID, more.ID}) || slices.Contains(inj.MemoryIDs, weak.ID) {
-		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+// 세션 묶음에 1위 기억이 있으면 나머지는 그 점수와 견주어 키워드만으로는 두 단 어디에도 들지 못한다: 채울 줄도 없다.
+func TestMeaning_세션_묶음의_1위_기억도_키워드만의_줄_수를_정한다(t *testing.T) {
+	b := newFillStore(t, 3, 4)
+	cfg := lowGate()
+	cfg.RecallCandidateMinRelative = 1
+	fill := func(bundle ...string) []string {
+		byID, _, by, err := candidatesAt(b.Store, at(cfg, here), Options{Meaning: b.f.score}, bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return planRecall(b.Store, cfg, by, at(cfg, here), candidatePrompt, byID, recallSession{held: idSet(bundle)}, MaxHookRunes).listed
 	}
-	// 후보 문턱을 낮춰 벡터가 없는 약한 기억도 후보가 되면, 채우는 기억이 점수로 그 앞에 선다.
-	cfg := config.Default()
-	cfg.RecallCandidateMinScore, cfg.RecallCandidateMinRelative = 0.01, 0.01
-	weak = save(t, s, memory.KindFact, "consumer alert", strings.Repeat("unrelated wording about nothing ", 30), memory.ScopeGlobal, false)
-	inj = recallWith(t, s, cfg, "S2", candidatePrompt, f.score)
-	at := func(m memory.Memory) int { return slices.Index(inj.MemoryIDs, m.ID) }
-	hits, err := s.RecallHitsMeaning(candidatePrompt, f.score, weak.ID)
+	if got := fill(); !slices.Equal(got, idsOf(b.more[:1])) {
+		t.Fatalf("묶음이 비면 1위 한 줄만큼 채운다: %v", got)
+	}
+	if got := fill(b.word[0].ID); len(got) != 0 {
+		t.Fatalf("1위가 묶음에 있는데 채웠다: %v", got)
+	}
+	cfg.RecallCandidateMinRelative = 0.01
+	if got := fill(b.word[0].ID); !slices.Equal(got, idsOf(b.more[:2])) {
+		t.Fatalf("묶음의 기억은 줄 수에 들지 않는다: %v, want 둘", got)
+	}
+}
+
+// 벡터가 없는 기억은 채우는 데 쓰지 않고, 제 문턱을 넘은 것은 채운 줄보다 앞에 선다.
+func TestMeaning_채운_줄은_점수가_높아도_벡터_없는_후보의_뒤에_서고_글자_자리를_뺏지_않는다(t *testing.T) {
+	s, sure, maybe := candidateStore(t)
+	list, err := s.List()
 	if err != nil {
 		t.Fatal(err)
 	}
-	score := map[string]float64{}
-	for _, h := range hits {
-		score[h.Memory.ID] = h.Score
+	coffee := list[slices.IndexFunc(list, func(m memory.Memory) bool { return m.Title == "the office coffee machine" })]
+	const prompt = candidatePrompt + " office coffee machine" // 낱말이 많을수록 둘만 맞은 기억의 점수가 낮다
+	zero := func() *scored { return (&scored{base: fillBase}).give(sure, 0).give(maybe, 0).give(coffee, 0) }
+	more := save(t, s, memory.KindFact, "계약 "+strings.Repeat("해지 ", 15), "", memory.ScopeGlobal, false)
+	extra := save(t, s, memory.KindFact, "휴가 신청", "", memory.ScopeGlobal, false)
+	weak := save(t, s, memory.KindFact, "다른 이야기", "consumer alert "+strings.Repeat("unrelated wording about nothing ", 30), memory.ScopeGlobal, false)
+	f := zero().give(more, fillBase+5.9).give(extra, fillBase+4.5)
+	if inj := recallWith(t, s, config.Default(), "S", prompt, f.score); slices.Contains(inj.MemoryIDs, weak.ID) {
+		t.Fatalf("문턱에 못 미친 벡터 없는 기억으로 채웠다: %v\n%s", inj.MemoryIDs, inj.Text)
 	}
-	if at(weak) < 0 || at(more) < 0 || (at(more) < at(weak)) != (score[more.ID] > score[weak.ID]) {
-		t.Fatalf("%v: more %v, weak %v\n%s", inj.MemoryIDs, score[more.ID], score[weak.ID], inj.Text)
+	cfg := lowGate()
+	hits, err := s.RecallHits(prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(hits, func(h memory.RecallHit) bool { return h.Memory.ID == weak.ID }); i < 0 || hits[i].Score >= 0.2*4.5/6 {
+		t.Fatalf("시험의 전제: 벡터 없는 후보의 점수가 채운 줄보다 낮아야 한다: %v", hits[max(i, 0)].Score)
+	}
+	inj := recallWith(t, s, cfg, "S2", prompt, f.score)
+	if want := []string{weak.ID, more.ID, extra.ID}; !slices.Equal(inj.MemoryIDs, want) {
+		t.Fatalf("%v, want %v\n%s", inj.MemoryIDs, want, inj.Text)
+	}
+	// 후보 한 줄만 들어가는 글자 수이면 채운 줄이 빠진다.
+	alone := recallWith(t, s, cfg, "S3", prompt, zero().score)
+	cfg.RecallChars = runes(alone.Text) + 5
+	if inj := recallWith(t, s, cfg, "S4", prompt, f.score); !slices.Equal(inj.MemoryIDs, []string{weak.ID}) {
+		t.Fatalf("%v, want %s\n%s", inj.MemoryIDs, weak.ID, inj.Text)
 	}
 }
 

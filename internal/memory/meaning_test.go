@@ -1,10 +1,12 @@
 package memory
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -294,10 +296,10 @@ func TestRecallHitsMeaning_요청_글_그대로를_넘기고_벡터로도_회상
 	}
 	mean := recallOf(1, map[string]float64{word.ID: 7, vector.ID: 20}, word, vector)
 	var asked [][]string
-	got, err := s.RecallHitsMeaning(prompt, func(phrases []string) *Meaning {
+	got, err := s.RecallHitsMeaning(prompt, byMeaning(t, s, func(phrases []string) *Meaning {
 		asked = append(asked, phrases)
 		return mean
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +327,7 @@ func TestRecallHitsMeaning_요청_글_그대로를_넘기고_벡터로도_회상
 	if h := byID[plain.ID]; h.Combined || h.Meaning != nil || h.Score != was[plain.ID].Score || h.Keyword != h.Score {
 		t.Errorf("plain %+v", h)
 	}
-	none, err := s.RecallHitsMeaning(prompt, nil)
+	none, err := s.RecallHitsMeaning(prompt, RecallBy{})
 	if err != nil || len(none) != 2 || none[0].Score != before[0].Score || none[1].Score != before[1].Score {
 		t.Errorf("nil func %+v %v", none, err)
 	}
@@ -336,7 +338,7 @@ func TestRecallHitsMeaning_뜻_있는_낱말이_없으면_부르지_않는다(t 
 	saveDoc(t, s, "배포 전에 드라이런", "", "")
 	calls := 0
 	for _, prompt := range []string{"", "  ", "?!", "그리고 이거 좀"} {
-		hits, err := s.RecallHitsMeaning(prompt, func([]string) *Meaning { calls++; return nil })
+		hits, err := s.RecallHitsMeaning(prompt, RecallBy{Mean: func([]string) *Meaning { calls++; return nil }})
 		if err != nil || len(hits) != 0 || len(MeaningfulWords(prompt)) != 0 {
 			t.Fatalf("%q: %v %v", prompt, hits, err)
 		}
@@ -368,9 +370,23 @@ func onRecallScale(x float64) float64 {
 	return 0.2 + 0.1*(x-recallCandidate)/(recallSure-recallCandidate)
 }
 
+// byMeaning is what the recall of a request gives RecallHitsMeaning.
+func byMeaning(t *testing.T, s *Store, mean MeaningFunc, keep ...string) RecallBy {
+	t.Helper()
+	list, err := s.List(StateCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Viewer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return RecallBy{Mean: mean, Kinds: v.RecallKinds(list), Keep: keep}
+}
+
 func recallHits(t *testing.T, s *Store, prompt string, mean *Meaning, keep ...string) map[string]RecallHit {
 	t.Helper()
-	hits, err := s.RecallHitsMeaning(prompt, gives(mean), keep...)
+	hits, err := s.RecallHitsMeaning(prompt, byMeaning(t, s, gives(mean), keep...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,23 +441,57 @@ func TestRecallHitsMeaning_점수는_벡터에서_바탕과_종류를_빼고_키
 	}
 }
 
-func TestRecallHitsMeaning_종류의_평균은_지금_값이고_쓸_벡터가_있는_기억만_센다(t *testing.T) {
-	s, _ := newTestStore(t)
-	rule := saveKind(t, s, KindRule, "말투 규칙", ScopeGlobal)
-	fact := saveKind(t, s, KindFact, "값을 적는다", ScopeGlobal)
-	stale := saveKind(t, s, KindFact, "글이 바뀐 기억", ScopeGlobal)
-	saveKind(t, s, KindFact, "벡터가 없는 기억", ScopeGlobal)
-	journal := saveKind(t, s, KindJournal, "그날 한 일", ScopeGlobal)
-	old := saveKind(t, s, KindFact, "옛 방식", ScopeGlobal)
-	next := saveKind(t, s, KindFact, "새 방식", ScopeGlobal)
+func TestRecallHitsMeaning_종류의_평균은_회상할_수_있고_벡터가_있는_기억만_센다(t *testing.T) {
+	s, clock := newTestStore(t)
+	save := func(kind, title, topic string, days int) Memory {
+		t.Helper()
+		in := SaveInput{Kind: kind, Title: title, Topic: topic, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: "m"}}
+		if days > 0 {
+			in.Retention, in.TTLDays = RetentionVolatile, days
+		}
+		m, err := s.Save(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	rule := save(KindRule, "말투 규칙", "말투", 0)
+	fact := save(KindFact, "값을 적는다", "", 0)
+	values := map[string]float64{rule.ID: 9, fact.ID: 9}
+	all := []Memory{rule, fact}
+	count := func(name string, m Memory, value float64) {
+		t.Helper()
+		if m.ID == rule.ID || m.ID == fact.ID {
+			t.Fatalf("%s: 앞의 기억에 합쳐졌다", name)
+		}
+		all, values[m.ID] = append(all, m), value
+	}
+	count("일지", save(KindJournal, "그날 한 일", "", 0), 0)
+	for i := range 3 {
+		count("만료", save(KindFact, fmt.Sprintf("며칠만 맞는 값 %d", i), "", 1), 9)
+	}
+	covered := save(KindFact, "서버 주소는 첫째", "주소", 0)
+	count("가려짐", covered, 9)
+	clock.t = clock.t.Add(48 * time.Hour)
+	count("위에 덮은 것", save(KindRule, "잠깐 쓰는 규칙", "잠깐", 7), 9)
+	over := save(KindFact, "서버 주소는 당분간 둘째", "주소", 7)
+	count("덮은 것", over, 9)
+	old, next := save(KindFact, "옛 방식", "", 0), save(KindFact, "벡터가 없는 새 방식", "", 0)
 	if _, err := s.Supersede(old.ID, next.ID, "바뀜"); err != nil {
 		t.Fatal(err)
 	}
-	mean := recallOf(0, map[string]float64{rule.ID: 9, fact.ID: 9, stale.ID: 9, journal.ID: 0, old.ID: 9}, rule, fact, stale, journal, old)
-	mean.Scores[stale.ID] = MeaningScore{Value: 9, TextKey: "고치기 전 글"}
-	got := recallHits(t, s, wordless, mean)
-	if len(got) != 2 || got[rule.ID].Meaning == nil || got[rule.ID].Meaning.Kind != -0.5 || got[fact.ID].Meaning.Kind != 0.5 {
-		t.Fatalf("%+v", got)
+	count("대체됨", old, 9)
+	v, err := s.Viewer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now, err := s.Get(covered.ID); err != nil || v.Why(now) != WhyOlder {
+		t.Fatalf("가려진 기억이 아니다: %v %v", v.Why(now), err)
+	}
+	// 세는 것은 규칙 둘과 사실 둘(값을 적는다, 당분간 둘째)이다.
+	got := recallHits(t, s, wordless, recallOf(0, values, all...))
+	if r, f := got[rule.ID].Meaning, got[fact.ID].Meaning; r == nil || f == nil || r.Kind != -0.5 || f.Kind != 0.5 {
+		t.Fatalf("규칙 %+v, 사실 %+v", r, f)
 	}
 }
 
@@ -525,7 +575,7 @@ func TestRecallHitsMeaning_회상의_값이_없거나_이상하면_키워드만�
 	for name, edit := range edits {
 		mean := recallOf(0, values, word, vector)
 		edit(mean)
-		got, err := s.RecallHitsMeaning(wordless, gives(mean), vector.ID)
+		got, err := s.RecallHitsMeaning(wordless, byMeaning(t, s, gives(mean), vector.ID))
 		if err != nil || len(got) != 1 || got[0].Combined || got[0].Score != want[0].Score {
 			t.Errorf("%s: %+v %v", name, got, err)
 		}

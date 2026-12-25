@@ -258,17 +258,17 @@ func (s *Store) RecallHitsIn(prompt string, states ...string) ([]RecallHit, erro
 
 // recallHitsOf are the memories in states that the find query matches, with the share of words each has.
 func (s *Store) recallHitsOf(words []string, query string, states []string) ([]RecallHit, error) {
-	return s.recallHitsBy(words, query, states, nil)
+	return s.recallHitsBy(words, query, states, nil, nil)
 }
 
-// recallHitsBy is recallHitsOf with the meaning score of a request (nil: none) and the memories to keep
+// recallHitsBy is recallHitsOf with the meaning score of a request (nil: none) that by judges
 // (RecallHitsMeaning).
-func (s *Store) recallHitsBy(words []string, query string, states []string, mean MeaningFunc, keep ...string) ([]RecallHit, error) {
+func (s *Store) recallHitsBy(words []string, query string, states []string, mean MeaningFunc, by *RecallBy) ([]RecallHit, error) {
 	if len(words) == 0 {
 		return nil, nil
 	}
 	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true, Meaning: mean,
-		recall: true, keep: keep})
+		recallBy: by})
 	if err != nil {
 		return nil, err
 	}

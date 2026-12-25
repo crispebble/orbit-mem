@@ -1609,10 +1609,8 @@ type FindInput struct {
 	// word matches, and the score of a memory with a usable vector is the combined one. It is not called for an
 	// empty query.
 	Meaning MeaningFunc
-	// recall judges what Meaning gives by its Recall (RecallHitsMeaning), and keep are the memories of that recall
-	// that are hits whatever their score.
-	recall bool
-	keep   []string
+	// recallBy, when set, judges what Meaning gives by its Recall (RecallHitsMeaning).
+	recallBy *RecallBy
 	// asked is how this find judges by what Meaning gave; findScored sets it before readFind.
 	asked *meaningJudge
 }
@@ -1674,8 +1672,8 @@ func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
 	in.asked = nil
 	if in.Meaning != nil {
 		if p := in.phrases(); len(p) > 0 {
-			if got := in.Meaning(p); in.recall {
-				in.asked = got.forRecall(in.keep)
+			if got := in.Meaning(p); in.recallBy != nil {
+				in.asked = got.forRecall(in.recallBy)
 			} else {
 				in.asked = got.find()
 			}
@@ -1817,11 +1815,6 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		}
 	}
 	if in.asked != nil {
-		if in.asked.recall != nil {
-			if err = in.asked.readKinds(q); err != nil {
-				return r, err
-			}
-		}
 		ids = append(ids, in.asked.reaching(r.scores)...)
 	}
 	if r.all, err = memoriesTx(q, ids, states); err != nil {

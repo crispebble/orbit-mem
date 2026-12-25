@@ -149,7 +149,8 @@ type eligible struct {
 // eligibleOf are the candidates of a session whose sure lines are first. When they and the sure lines are fewer than
 // want, the best of the memories above the floor (candidateGate.fills) fill the rest: a memory may be judged by its
 // vector to be of less use than its words say, and then turning the vectors on must not leave a request with fewer
-// lines than before.
+// lines than before. They come after the candidates whatever their scores, so what the length limit cuts is never a
+// memory that passed a threshold of its own.
 func eligibleOf(g candidateGate, pl place.Place, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool, first sureTier, want int) eligible {
 	hits := candidates(g, pl, found, byID, first.ids, first.domains, held)
 	e := eligible{filled: map[string]bool{}, sameDomain: map[string]bool{}}
@@ -172,7 +173,6 @@ func eligibleOf(g candidateGate, pl place.Place, found []memory.RecallHit, byID 
 			hits = append(hits, h)
 			left--
 		}
-		sortCandidates(pl, hits)
 	}
 	for _, h := range hits {
 		e.pool = append(e.pool, h.Memory)
@@ -192,7 +192,12 @@ func wordLines(s *memory.Store, cfg config.Config, th thresholds, g candidateGat
 		}
 	}
 	room := recallRoom{budget: math.MaxInt, now: s.Now(), byID: byID}
-	sure := room.sureOf(recallItems(rankHits(s, cfg, memory.Viewer{}, pl, prompt, sureHits(th, plain, byID, held))))
+	hits := sureHits(th, plain, byID, held)
+	items := recallItems(hits)
+	if len(items) > maxRecallLines { // 모두 줄에 들면 차례는 줄 수를 바꾸지 않는다
+		items = recallItems(rankHits(s, cfg, memory.Viewer{}, pl, prompt, hits))
+	}
+	sure := room.sureOf(items)
 	return min(g.maxLines, len(sure.lines)+len(candidates(g, pl, plain, byID, sure.ids, sure.domains, held)))
 }
 
@@ -395,10 +400,10 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 // memories of those places the session has not seen are listed. A place already seen is not passed on to a
 // weaker memory, which would come out one request later each time.
 //
-// mean (Options.Meaning) scores the memories by meaning. One with a usable vector is judged by its combined score
-// alone (sureCombined, candidateCombined), and may fill a line the candidate tier has left (eligibleOf); every other
-// is judged as if there were no vectors at all.
-func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
+// by (candidatesAt) scores the memories by meaning. One with a usable vector is judged by its combined score alone
+// (sureCombined, candidateCombined), and may fill a line the candidate tier has left (eligibleOf); every other is
+// judged as if there were no vectors at all.
+func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
 	skip := map[string]bool{}
 	for _, ids := range []map[string]bool{se.told, se.named} {
 		for id := range ids {
@@ -406,7 +411,7 @@ func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl 
 		}
 	}
 	th := requestThresholds(cfg)
-	th.mean = mean
+	th.mean = by
 	gate := candidateGateOf(cfg)
 	found := th.found(s, prompt)
 	all := sureHits(th, found, byID, se.held)

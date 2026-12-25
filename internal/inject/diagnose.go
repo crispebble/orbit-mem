@@ -109,7 +109,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 			bundle = ids
 		}
 	}
-	byID, why, _ := CandidatesAt(s, at(cfg, in.Scope), in.Options, bundle)
+	byID, why, by, _ := candidatesAt(s, at(cfg, in.Scope), in.Options, bundle)
 	vw, _ := s.Viewer()
 	// 세션 묶음에 든 상시 핵심과 확정 규칙(recall=on_demand 판, 분야 규칙 빼고)은 세션 시작으로 들어간다(S3-R6).
 	// 묶음에 없는 규칙은 요청 회상 길로 본다.
@@ -156,7 +156,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	} else if strings.TrimSpace(in.Prompt) == "" {
 		add(StageSelected, Unknown, "no_prompt")
 	} else {
-		d.selected(s, cfg, mean, at(cfg, in.Scope), m, in.Prompt, byID, idSet(bundle))
+		d.selected(s, cfg, by, at(cfg, in.Scope), m, in.Prompt, byID, idSet(bundle))
 	}
 
 	// 주입됨: 이 세션에 넣은 기록이 있으면 그것이 증거다. 없으면 지금 같은 요청으로 묶음을 다시 만들어 본다(넣지 않음).
@@ -241,13 +241,13 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 // A memory with a usable vector is judged by its combined score alone, and its reason carries the numbers of it
 // (meaningArgs). Whether one below the candidate score fills a line is read from the recall of a session shown
 // nothing.
-func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMeaning, pl place.Place, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
+func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place.Place, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
 	add := func(status, code string, args ...string) {
 		d.Stages = append(d.Stages, Stage{Name: StageSelected, Status: status, Code: code, Args: args})
 	}
 	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
 	th := requestThresholds(cfg)
-	th.mean = mean.score
+	th.mean = by
 	words, found, hit := recallMeasures(s, th, m, prompt)
 	score, cover, matched := hit.Score, hit.Coverage, hit.Matched
 	strong := len(words) >= minRecallWords && th.pass(hit)
@@ -269,7 +269,7 @@ func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMean
 		case candidate:
 			add(Yes, "meaning_candidate", args...)
 		default:
-			plan := planRecall(s, cfg, mean.score, pl, prompt, byID, recallSession{held: held}, MaxHookRunes)
+			plan := planRecall(s, cfg, by, pl, prompt, byID, recallSession{held: held}, MaxHookRunes)
 			switch lines := plan.eligibles(); {
 			case lines.filled[m.ID]:
 				add(Yes, "meaning_filled", args...)
@@ -390,9 +390,9 @@ func recallMeasures(s *memory.Store, th thresholds, m memory.Memory, prompt stri
 	words = th.words(s, prompt)
 	few := len(words) < minRecallWords
 	if few {
-		th.mean = nil
+		th.mean.Mean = nil
 	}
-	th.keep = []string{m.ID} // 바닥에 못 미쳐 회상이 버리는 기억도 점수를 말한다
+	th.mean.Keep = []string{m.ID} // 바닥에 못 미쳐 회상이 버리는 기억도 점수를 말한다
 	found, _ = th.hits(s, prompt)
 	hit.Memory = m
 	hit.Coverage, hit.Matched = memory.Coverage(m, words)

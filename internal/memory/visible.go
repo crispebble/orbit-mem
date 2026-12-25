@@ -132,6 +132,18 @@ func (v Viewer) Why(m Memory) Why {
 	return WhyCurrent
 }
 
+// RecallKinds are the kinds, by id, of the memories of list a recall may show at some place: the current values that
+// are not journals.
+func (v Viewer) RecallKinds(list []Memory) map[string]string {
+	out := make(map[string]string, len(list))
+	for _, m := range list {
+		if m.Kind != KindJournal && v.Why(m) == WhyCurrent {
+			out[m.ID] = m.Kind
+		}
+	}
+	return out
+}
+
 // OfID reads the memory and judges it. An id the DB does not have (forgotten or never kept), or one it
 // cannot read, is WhyGone with an empty Memory.
 func (v Viewer) OfID(id string) (Memory, Visibility) {

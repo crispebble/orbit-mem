@@ -98,6 +98,19 @@ func TestRecallNumbers_바탕_점수는_기억이_적으면_요청으로_어림�
 	}
 }
 
+func (b *box) recall(prompt string, mean memory.MeaningFunc) ([]memory.RecallHit, error) {
+	b.t.Helper()
+	list, err := b.store.List(memory.StateCurrent)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	v, err := b.store.Viewer()
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return b.store.RecallHitsMeaning(prompt, memory.RecallBy{Mean: mean, Kinds: v.RecallKinds(list)})
+}
+
 func TestSearcher_목록에_회상의_값이_없거나_이상하면_찾기에만_쓴다(t *testing.T) {
 	b := newBox(t)
 	b.save("계약")
@@ -120,7 +133,7 @@ func TestSearcher_목록에_회상의_값이_없거나_이상하면_찾기에만
 		e.Recall = edit(&numbers)
 		catalog = []CatalogEntry{e}
 		find := Searcher(b.home, b.load)
-		hits, err := b.store.RecallHitsMeaning("계약 안내", find)
+		hits, err := b.recall("계약 안내", find)
 		if err != nil || len(hits) != 1 || hits[0].Combined {
 			t.Errorf("%s: 회상 %+v %v", name, hits, err)
 		}
@@ -130,7 +143,7 @@ func TestSearcher_목록에_회상의_값이_없거나_이상하면_찾기에만
 		}
 	}
 	catalog = was
-	if hits, err := b.store.RecallHitsMeaning("계약 안내", Searcher(b.home, b.load)); err != nil || len(hits) != 1 || !hits[0].Combined {
+	if hits, err := b.recall("계약 안내", Searcher(b.home, b.load)); err != nil || len(hits) != 1 || !hits[0].Combined {
 		t.Errorf("온전한 값: %+v %v", hits, err)
 	}
 }

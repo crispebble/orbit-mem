@@ -2,7 +2,6 @@ package memory
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -56,6 +55,19 @@ type MeaningRecall struct {
 	// Sure and Candidate are the scores that become 0.3 and 0.2 on the scale of the find. Floor is the least score of
 	// a memory no keyword matches.
 	Sure, Candidate, Floor float64
+}
+
+// RecallBy is how RecallHitsMeaning looks at the vectors.
+type RecallBy struct {
+	// Mean scores the memories; nil means keywords only.
+	Mean MeaningFunc
+	// Kinds are the kinds, by id, of all the memories a recall may show at any place (Viewer.RecallKinds). The mean of
+	// the kinds is over those with a vector, and a memory that is not here is judged by its keywords alone. The caller
+	// gives them because it has already read and judged every memory for the request.
+	Kinds map[string]string
+	// Keep are memories that are hits whatever their score when they have a usable vector, so a diagnosis can say
+	// what it was.
+	Keep []string
 }
 
 // RecallMeaning is what the score of a RecallHit with a usable vector was made of. The scores are as they are before
@@ -121,21 +133,19 @@ func MeaningTextKey(m Memory) string {
 
 // RecallHitsMeaning is RecallHits with the meaning score of the request: the current memories that share a
 // token with its meaningful words, and those whose score by MeaningRecall is at least its Floor, ordered by id.
-// The keyword side is the same as RecallHits'; mean is given the request as written, as its one phrase. A nil
-// mean, and an answer without a Recall that can be used, gives what RecallHits gives; a prompt without
+// The keyword side is the same as RecallHits'; by.Mean is given the request as written, as its one phrase. A nil
+// Mean, and an answer without a Recall that can be used, gives what RecallHits gives; a prompt without
 // meaningful words matches nothing and calls nothing.
-//
-// A memory of keep that has a usable vector is a hit whatever its score, so a diagnosis can say what it was.
-func (s *Store) RecallHitsMeaning(prompt string, mean MeaningFunc, keep ...string) ([]RecallHit, error) {
+func (s *Store) RecallHitsMeaning(prompt string, by RecallBy) ([]RecallHit, error) {
 	words, query, err := s.resolvedWords(requestWords(prompt, false), requestWords(prompt, true))
 	if err != nil {
 		return nil, err
 	}
 	var whole MeaningFunc
-	if mean != nil {
-		whole = func([]string) *Meaning { return mean([]string{prompt}) }
+	if by.Mean != nil {
+		whole = func([]string) *Meaning { return by.Mean([]string{prompt}) }
 	}
-	return s.recallHitsBy(words, strings.Join(query, " "), nil, whole, keep...)
+	return s.recallHitsBy(words, strings.Join(query, " "), nil, whole, &by)
 }
 
 // finite says whether v is a number that can be ordered and added: not NaN and not infinite.
@@ -147,10 +157,11 @@ type meaningJudge struct {
 	keyword         float64 // Meaning.Keyword
 	sure, candidate float64 // the scores that become 0.3 and 0.2
 	least           float64 // the least score of a memory no keyword matches
-	// recall is set for the recall of a request only. kinds are then what is taken off for the kind, by the id of
-	// every memory with a usable vector (readKinds), and keep the memories that are hits whatever their score.
+	// recall is set for the recall of a request only. kinds and keep are then those of RecallBy, and mean is the mean
+	// of the values of the kinds (meanKind).
 	recall *MeaningRecall
-	kinds  map[string]float64
+	kinds  map[string]string
+	mean   float64
 	keep   []string
 }
 
@@ -167,7 +178,7 @@ func (x *Meaning) find() *meaningJudge {
 
 // forRecall is the judge of the recall of a request, nil when the numbers of x.Recall cannot be used (see
 // MeaningRecall).
-func (x *Meaning) forRecall(keep []string) *meaningJudge {
+func (x *Meaning) forRecall(by *RecallBy) *meaningJudge {
 	if x == nil || !x.weighs() || x.Recall == nil {
 		return nil
 	}
@@ -180,44 +191,34 @@ func (x *Meaning) forRecall(keep []string) *meaningJudge {
 			return nil
 		}
 	}
-	return &meaningJudge{scores: x.Scores, keyword: x.Keyword, sure: r.Sure, candidate: r.Candidate, least: r.Floor - recallSlack, recall: r, keep: keep}
+	j := &meaningJudge{scores: x.Scores, keyword: x.Keyword, sure: r.Sure, candidate: r.Candidate, least: r.Floor - recallSlack, recall: r, kinds: by.Kinds, keep: by.Keep}
+	j.meanKind()
+	return j
 }
 
 // weighs says whether the keyword score can be added.
 func (x *Meaning) weighs() bool { return finite(x.Keyword) && x.Keyword >= 0 }
 
-// readKinds sets kinds. The mean is over the memories the recall judges, those of every place included: a journal is
-// never recalled, so it does not count.
-func (x *meaningJudge) readKinds(q querier) error {
-	x.kinds = map[string]float64{}
-	rows, err := q.Query(`SELECT id, kind, title, topic, tags, aliases, body FROM memories WHERE state=?`, StateCurrent)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+// meanKind sets mean from the memories of kinds that have a vector. Whether their text has changed since is not
+// looked at: that takes the text of every memory, and a few changed ones hardly move a mean.
+func (x *meaningJudge) meanKind() {
 	var sum, n float64
-	for rows.Next() {
-		m := Memory{State: StateCurrent}
-		var tags, aliases string
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Title, &m.Topic, &tags, &aliases, &m.Body); err != nil {
-			return err
-		}
-		if _, ok := x.scores[m.ID]; !ok || m.Kind == KindJournal {
-			continue
-		}
-		_ = json.Unmarshal([]byte(tags), &m.Tags) // scanMemory처럼 읽지 못하는 태그는 없는 것이다
-		m.Aliases = parseAliases(aliases)
-		if _, ok := x.vectorOf(m); ok {
-			v := x.recall.Kinds[m.Kind]
-			x.kinds[m.ID] = v
-			sum += v
+	for id, kind := range x.kinds {
+		if s, ok := x.scores[id]; ok && finite(s.Value) && s.Value >= 0 {
+			sum += x.recall.Kinds[kind]
 			n++
 		}
 	}
-	for id := range x.kinds {
-		x.kinds[id] -= sum / n
+	if n > 0 {
+		x.mean = sum / n
 	}
-	return rows.Err()
+}
+
+// kindValue is what the recall takes off the score of the memory id for its kind, and whether the recall judges that
+// memory by its vector at all.
+func (x *meaningJudge) kindValue(id string) (float64, bool) {
+	kind, ok := x.kinds[id]
+	return x.recall.Kinds[kind] - x.mean, ok
 }
 
 // reaching are the ids that no keyword matched and that are read all the same: those whose vector score alone is
@@ -230,7 +231,7 @@ func (x *meaningJudge) reaching(keyword map[string]float64) []string {
 		}
 		v := s.Value
 		if x.recall != nil {
-			kind, ok := x.kinds[id]
+			kind, ok := x.kindValue(id)
 			if !ok {
 				continue
 			}
@@ -251,6 +252,9 @@ func (r *MeaningRecall) total(vector, keyword, kind float64) float64 {
 // vectorOf is the vector score of m, and whether m has a vector that can be used.
 func (x *meaningJudge) vectorOf(m Memory) (float64, bool) {
 	s, ok := x.scores[m.ID]
+	if x.recall != nil && ok {
+		_, ok = x.kinds[m.ID]
+	}
 	if !ok || m.State != StateCurrent || !finite(s.Value) || s.Value < 0 || s.TextKey != MeaningTextKey(m) {
 		return 0, false
 	}
@@ -263,7 +267,7 @@ func (x *meaningJudge) vectorOf(m Memory) (float64, bool) {
 func (x *meaningJudge) combined(id string, vector, keyword float64) (score float64, made *RecallMeaning, ok bool) {
 	v := vector + x.keyword*keyword
 	if x.recall != nil {
-		kind := x.kinds[id]
+		kind, _ := x.kindValue(id)
 		v = x.recall.total(vector, x.keyword*keyword, kind)
 		made = &RecallMeaning{Value: v, Vector: vector, Base: x.recall.Base, Factor: x.keyword, Keyword: keyword, Kind: kind,
 			Sure: x.recall.Sure, Candidate: x.recall.Candidate, Floor: x.recall.Floor}

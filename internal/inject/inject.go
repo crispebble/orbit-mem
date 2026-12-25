@@ -428,11 +428,21 @@ func PromptInjection(s *memory.Store, cfg config.Config, scope, prompt string) I
 // CandidatesAt is CandidatesFor at a place resolved by the product map. A memory of the session's core
 // layers is in the bundle and left out like a session rule.
 func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, error) {
+	byID, out, _, err := candidatesAt(s, pl, opts, bundle)
+	return byID, out, err
+}
+
+// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning and the kinds of the memories.
+func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
+	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, by, err
 	}
 	vw, _ := s.Viewer()
+	if by.Mean != nil {
+		by.Kinds = vw.RecallKinds(active)
+	}
 	inBundle := map[string]bool{}
 	for _, id := range bundle {
 		inBundle[id] = true
@@ -454,7 +464,7 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 			byID[m.ID] = m
 		}
 	}
-	return byID, out, nil
+	return byID, out, by, nil
 }
 
 // PromptInjectionWith is PromptInjection in the given form.
@@ -488,7 +498,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 		bundleIDs = SessionStartInjectionWith(s, cfg, scope, opts).MemoryIDs
 	}
 	pl := at(cfg, scope)
-	byID, _, err := CandidatesAt(s, pl, opts, bundleIDs)
+	byID, _, by, err := candidatesAt(s, pl, opts, bundleIDs)
 	if err != nil {
 		return inj.done(&b), plan
 	}
@@ -498,7 +508,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		plan = planRecall(s, cfg, opts.Meaning, pl, prompt, byID, recallSession{
+		plan = planRecall(s, cfg, by, pl, prompt, byID, recallSession{
 			told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate),
 			held: idSet(bundleIDs)}, max(0, MaxHookRunes-opts.Reserve-runes(news)))
 		b.WriteString(plan.put(&inj))
@@ -788,9 +798,7 @@ type thresholds struct {
 	minWords                                int
 	task                                    bool
 	// mean scores the text by meaning, for a request only: the recall of a task never looks at it (hits).
-	mean memory.MeaningFunc
-	// keep are memories the hits hold whatever their score by meaning, for a diagnosis that says what it was.
-	keep []string
+	mean memory.RecallBy
 }
 
 // 쓸 벡터가 있는 기억(RecallHit.Combined)의 두 단 문턱. 합친 점수는 저장소가 이 눈금에 맞춰 주므로(memory의 meaning.go) 설정의
@@ -890,7 +898,7 @@ func (th thresholds) hits(s *memory.Store, text string, states ...string) ([]mem
 	if len(states) > 0 {
 		return s.RecallHitsIn(text, states...)
 	}
-	return s.RecallHitsMeaning(text, th.mean, th.keep...)
+	return s.RecallHitsMeaning(text, th.mean)
 }
 
 // recallThresholds are the score and share thresholds of the work recall of a request (matched words two or
