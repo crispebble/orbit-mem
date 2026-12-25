@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh와 release.sh --check-versions 시험. 로컬 가짜 릴리스 + 임시 HTTP 서버만 쓴다(외부 네트워크 없음).
+# install.sh와 release.sh(버전과 확장팩 목록의 확인) 시험. 로컬 가짜 릴리스 + 임시 HTTP 서버만 쓴다(외부 네트워크 없음).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 INSTALL="$HERE/install.sh"
@@ -167,6 +167,36 @@ grep -q "marketplace.json" "$ROOT/out" && grep -q "0.12.0" "$ROOT/out"; check "�
 mkv "$ROOT/v_bad2" 0.14.0 0.13.0 0.13.0
 bash "$RELEASE" --check-versions "$ROOT/v_bad2" >"$ROOT/out" 2>&1; rc=$?
 [ "$rc" -eq 1 ]; check "version.go가 어긋나도 종료 코드 1" $?
+
+# 10. release.sh --publish는 빈 확장팩 목록으로 올리지 않는다. 빌드에 닿으면 가짜 go가 흔적을 남기고 멈춘다.
+REL="$ROOT/rel"
+mkv "$REL" 0.13.0 0.13.0 0.13.0
+mkdir -p "$REL/scripts" "$REL/internal/pack" "$ROOT/relbin"
+cp "$RELEASE" "$REL/scripts/release.sh"
+printf '#!/bin/sh\n: > "%s"\nexit 9\n' "$ROOT/built" > "$ROOT/relbin/go"
+printf '#!/bin/sh\necho 0000000\n' > "$ROOT/relbin/git"
+chmod +x "$ROOT/relbin/go" "$ROOT/relbin/git"
+filled='{"url": "https://example.invalid/a.tar.gz", "size": 1, "sha256": "aa"}'
+release() { # 둘째 플랫폼의 값, 인자...
+	printf '{"packs": [{"name": "p", "version": "1", "platforms": {"darwin-arm64": %s, "linux-amd64": %s}}]}\n' "$filled" "$1" > "$REL/internal/pack/catalog.json"
+	shift
+	rm -f "$ROOT/built"
+	PATH="$ROOT/relbin:$PATH" bash "$REL/scripts/release.sh" "$@" >"$ROOT/out" 2>&1
+}
+for empty in '{"url": "", "size": 1, "sha256": "aa"}' '{"url": "https://example.invalid/a", "size": 0, "sha256": "aa"}' \
+	'{"url": "https://example.invalid/a", "size": 1, "sha256": ""}' '{}'; do
+	release "$empty" --publish; rc=$?
+	[ "$rc" -eq 1 ] && [ ! -e "$ROOT/built" ] && grep -q "catalog.json" "$ROOT/out" && grep -q "linux-amd64" "$ROOT/out" && ! grep -q "darwin-arm64" "$ROOT/out"
+	check "빈 목록이면 올리기 전에 멈추고 플랫폼을 말한다: $empty" $?
+done
+release "$filled" --publish
+[ -e "$ROOT/built" ]; check "다 찬 목록이면 빌드로 넘어간다" $?
+release '{}'
+[ -e "$ROOT/built" ]; check "올리지 않는 빌드는 빈 목록이어도 된다" $?
+printf '{"packs": []}\n' > "$REL/internal/pack/catalog.json"
+rm -f "$ROOT/built"
+PATH="$ROOT/relbin:$PATH" bash "$REL/scripts/release.sh" --publish >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" -eq 1 ] && [ ! -e "$ROOT/built" ]; check "확장팩이 하나도 없는 목록이어도 멈춘다" $?
 
 [ -n "${KEEP_OUT:-}" ] && cat "$ROOT/out"
 echo "통과 $PASS, 실패 $FAIL"
