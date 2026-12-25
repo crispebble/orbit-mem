@@ -79,13 +79,16 @@ func commands() []command {
 		{"ledger", "usage.ledger", cmdLedger},
 		{"audit", "usage.audit", cmdAudit},
 		{"bench", "usage.bench", cmdBench},
+		{"pack", "", cmdPack}, // 도움말에 없는 명령: 사용법 글이 없다
 	}
 }
 
 func (a *app) usage() {
 	fmt.Fprintln(a.stderr, i18n.T("cli.usage_head"))
 	for _, c := range commands() {
-		fmt.Fprintln(a.stderr, "  "+i18n.T(c.usage))
+		if c.usage != "" {
+			fmt.Fprintln(a.stderr, "  "+i18n.T(c.usage))
+		}
 	}
 }
 
@@ -104,6 +107,9 @@ func (a *app) main(args []string) int {
 		}
 		err := c.run(a, args[1:])
 		if err == nil {
+			if changesMemories(args) {
+				packChanged(loadConfig)()
+			}
 			return 0
 		}
 		var code exitCode
@@ -114,6 +120,9 @@ func (a *app) main(args []string) int {
 			return 2
 		}
 		if errors.Is(err, errUsage) {
+			if c.usage == "" {
+				break
+			}
 			fmt.Fprintln(a.stderr, i18n.T("cli.usage_line", i18n.T(c.usage)))
 			return 2
 		}

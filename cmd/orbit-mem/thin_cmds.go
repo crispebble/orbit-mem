@@ -17,6 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/pack"
 )
 
 // tools opens the store and gives the AI host tools for this directory's project.
@@ -26,7 +27,8 @@ func tools() (mcpserver.Tools, *memory.Store, error) {
 		return mcpserver.Tools{}, nil, err
 	}
 	p := sessionProject()
-	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf}), s, nil
+	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf,
+		Meaning: packSearcher(loadConfig)}), s, nil
 }
 
 func (a *app) printSummaries(items []mcpserver.FindItem) {
@@ -545,6 +547,10 @@ func cmdForget(a *app, args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	// 기억은 이미 지워졌다. 벡터를 못 지운 것은 알리기만 한다: 다음 채우기가 없는 기억의 벡터를 지운다.
+	if err := pack.Forget(paths().Home, res.Forgotten); err != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.forget.vectors_left", err))
 	}
 	if wantJSON {
 		return a.json(forgetResult{Forgotten: res.Forgotten, Touched: res.Touched})

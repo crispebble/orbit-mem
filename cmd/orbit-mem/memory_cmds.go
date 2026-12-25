@@ -109,14 +109,24 @@ func cmdMCP(a *app, args []string) error {
 	defer s.Close()
 	ctx, cancel := signalContext()
 	defer cancel()
+	// 서버는 오래 살고 저장의 답은 띄우기를 기다리지 않는다: 채우기를 띄우는 일은 따로 도는 고루틴이 한다.
+	changes := newPackLauncher(packChanged(loadConfig))
+	defer changes.close()
+	srv := mcpserver.New(s, mcpOptions(p, actorOf(*actor, memory.ActorAI), changes.changed))
+	return srv.Run(ctx, &mcp.StdioTransport{})
+}
+
+// mcpOptions are the options of the MCP server for a session in p. Everything the settings say is read again on
+// every call. changed is called after each write (mcpserver.Options.Changed).
+func mcpOptions(p project.Project, actor string, changed func()) mcpserver.Options {
 	// 호스트가 대화의 세션 id를 주면(Claude Code) 그 호스트의 대화다(D5): 저장 순간 대조가 실패하면 그 대화의 기록을 따라잡는다
 	// (transcript.Reader가 /clear 뒤의 새 세션까지 따라간다). 세션 id가 없으면 호스트를 모르는 것이고 따라잡지 않는다.
 	session, hostName := claudecode.MCPSession(os.Getenv), ""
 	if session != "" {
 		hostName = claudecode.Host
 	}
-	srv := mcpserver.New(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Version: version.Version,
-		Actor: actorOf(*actor, memory.ActorAI), TrustLimit: mcpTrustLimit, LoadProducts: func() (place.Map, error) {
+	return mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Version: version.Version,
+		Actor: actor, TrustLimit: mcpTrustLimit, LoadProducts: func() (place.Map, error) {
 			cfg, err := loadConfig()
 			return cfg.Products, err
 		}, LoadSaveNearMin: saveNearMinOf,
@@ -124,8 +134,8 @@ func cmdMCP(a *app, args []string) error {
 		LoadFindStripParticles: findStripParticlesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
 		// 한계: 그때 같은 대화에서 서버가 다시 뜨면 다른 세션으로 세어지고, 확정을 막는 것은 날 조건뿐이다.
-		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{}})
-	return srv.Run(ctx, &mcp.StdioTransport{})
+		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{},
+		Meaning: packSearcher(loadConfig), Changed: changed}
 }
 
 // firstNonEmpty is the first of values that is not empty, or "".

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/project"
@@ -47,7 +48,8 @@ func cmdWhy(a *app, args []string) error {
 	if *cwd != "" {
 		p = project.Resolve(*cwd)
 	}
-	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Scope: whereOf(p), Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session})
+	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Scope: whereOf(p), Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
+		Options: inject.Options{Meaning: packSearcher(func() (config.Config, error) { return cfg, nil })}})
 	if *asJSON || !isTerminal(a.stdout) {
 		return a.json(d)
 	}
@@ -94,7 +96,8 @@ var whyKeys = map[string]string{
 	"not_found": "cli.why.not_found", "hidden": "cli.why.hidden", "stale": "cli.why.stale", "stored": "cli.why.stored",
 	"eligible": "cli.why.eligible", "session_rule": "cli.why.session_rule", "out_of_scope": "cli.why.out_of_scope", "journal": "cli.why.journal",
 	"expired": "cli.why.expired", "superseded": "cli.why.superseded", "in_bundle": "cli.why.in_bundle", "not_in_bundle": "cli.why.not_in_bundle",
-	"no_prompt": "cli.why.no_prompt", "weak_match": "cli.why.weak_match", "matched": "cli.why.matched", "candidate": "cli.why.candidate", "candidate_miss": "cli.why.candidate_miss", "candidate_off": "cli.why.candidate_off", "observed": "cli.why.observed",
+	"no_prompt": "cli.why.no_prompt", "weak_match": "cli.why.weak_match", "matched": "cli.why.matched", "candidate": "cli.why.candidate", "candidate_miss": "cli.why.candidate_miss", "candidate_off": "cli.why.candidate_off",
+	"meaning_sure": "cli.why.meaning_sure", "meaning_candidate": "cli.why.meaning_candidate", "meaning_low": "cli.why.meaning_low", "observed": "cli.why.observed",
 	"would_inject": "cli.why.would_inject", "would_inject_rules": "cli.why.would_inject_rules", "would_inject_title": "cli.why.would_inject_title", "domain_line": "cli.why.domain_line", "over_budget": "cli.why.over_budget", "already_shown": "cli.why.already_shown",
 	"skipped": "cli.why.skipped", "no_session": "cli.why.no_session", "delivered": "cli.why.delivered", "hook_returned": "cli.why.hook_returned",
 	"not_delivered": "cli.why.not_delivered", "no_record": "cli.why.no_record", "verdict_followed": "cli.why.verdict_followed",
