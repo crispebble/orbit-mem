@@ -178,9 +178,15 @@ type BridgeQuery struct {
 }
 
 // BridgeFind finds bridge files by the words of the query, best first. A file needs at least half of the query's
-// words (rounded up); a title word counts double. An empty query gives the newest files. Equal scores go newest first.
+// words (rounded up); a title word counts double. An empty or blank query gives the newest files; a query with text
+// but no word in it (symbols only) gives none. Equal scores go newest first.
 func (s *Store) BridgeFind(q BridgeQuery) ([]BridgeFile, error) {
 	if q.GlobalOnly || (!q.All && q.Place == nil) {
+		return nil, nil
+	}
+	qt := queryTokens(q.Query, findTokenLimit)
+	// 낱말이 없다고 빈 질의로 보면 모든 파일이 나온다. 기억 쪽 찾기(readFind)처럼 아무것도 주지 않는다.
+	if len(qt) == 0 && strings.TrimSpace(q.Query) != "" {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`SELECT id,path,dir,title,summary,tokens,mtime FROM host_memory_files WHERE rejected=''`)
@@ -188,7 +194,6 @@ func (s *Store) BridgeFind(q BridgeQuery) ([]BridgeFile, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	qt := queryTokens(q.Query, findTokenLimit)
 	type scored struct {
 		f     BridgeFile
 		score int

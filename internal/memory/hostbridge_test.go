@@ -170,3 +170,19 @@ func TestBridge_시도_시각은_내가_잡은_값일_때만_되돌린다(t *tes
 		t.Fatal("did not put back")
 	}
 }
+
+func TestBridge_낱말이_없는_찾는_말은_아무_파일도_주지_않고_빈_말은_최신_파일을_준다(t *testing.T) {
+	s, _ := newTestStore(t)
+	if _, err := s.BridgeSync([]BridgeEntry{
+		bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험을 먼저 돈다", 1000),
+		bridgeEntry("/c/projects/-a/memory/b.md", "", "포트 메모", "포트는 8080을 쓴다", 2000),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{"??": 0, " -> ": 0, "": 2, " \t\n": 2} {
+		hits, err := s.BridgeFind(BridgeQuery{Query: query, All: true, Limit: 8})
+		if err != nil || len(hits) != want {
+			t.Errorf("%q: %d개, want %d (%v)", query, len(hits), want, err)
+		}
+	}
+}

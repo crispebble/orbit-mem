@@ -2,8 +2,6 @@ package mcpserver
 
 import (
 	"slices"
-	"strings"
-	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/hostbridge"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -70,21 +68,14 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 	return items
 }
 
-// bridgePhrases are the words a find looks for in the bridge, one BridgeFind each: query, then queries. With no
-// other phrases it is query alone, as written (an empty one lists the newest files). With some, a phrase without a
-// letter or digit is left out: BridgeFind would take it as an empty query and give every file.
+// bridgePhrases are the words a find looks for in the bridge, one BridgeFind each: query, then queries, without the
+// blank ones. With none left it is the empty query, which lists the newest files.
 func bridgePhrases(in FindIn) []string {
-	others := cleanPhrases(in.Queries)
-	if len(others) == 0 {
-		return []string{in.Query}
+	// 빈 query를 표현들과 함께 넘기면 모든 파일이 앞자리를 차지하므로 뺀다.
+	if phrases := cleanPhrases(append([]string{in.Query}, in.Queries...)); len(phrases) > 0 {
+		return phrases
 	}
-	var out []string
-	for _, p := range append([]string{in.Query}, others...) {
-		if strings.IndexFunc(p, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) >= 0 {
-			out = append(out, p)
-		}
-	}
-	return out
+	return []string{""}
 }
 
 // bridgeFiles merges the files found by each phrase, those of an earlier phrase first, each file once, at most
