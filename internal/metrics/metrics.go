@@ -419,8 +419,8 @@ func titled(lg i18n.Lang, cs []Count) string {
 // Render is the report as short text in the current language.
 func Render(r Report) string { return RenderIn(r, i18n.Current()) }
 
-// RenderIn is the report in a fixed language, for text the AI reads (the
-// weekly retrospective material stays Korean whatever the user picked).
+// RenderIn is the report as short text in the language lg, whatever the current one. Render calls it with the current
+// language.
 func RenderIn(r Report, lg i18n.Lang) string {
 	var b strings.Builder
 	b.WriteString(i18n.TIn(lg, "metrics.period", r.From, r.To) + "\n\n")

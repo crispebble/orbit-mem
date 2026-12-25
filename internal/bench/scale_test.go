@@ -83,7 +83,7 @@ func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8�
 	// did not look at lengths kept 39 of 84 (46%) here; memory_find (keywords, word similarity, synonyms) 78 (93%).
 	const minTop8 = 0.80
 	// minRecall is the share of them the request recall brings, sure and candidate lines together. The sure tier
-	// alone brings 68 of 84 (81%) here, both tiers 71 of 84 (85%): without the candidate tier this fails.
+	// alone brings 69 of 84 (82%) here, both tiers 71 of 84 (85%): without the candidate tier this fails.
 	const minRecall = 0.83
 	fixHome(t)
 	set, err := bench.Read(publicSet)
