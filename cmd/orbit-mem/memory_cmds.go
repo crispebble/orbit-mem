@@ -206,13 +206,13 @@ func cmdHook(a *app, args []string) error {
 	hooks.Runner{
 		Service: hostServiceWith(func() (config.Config, error) { return cfg, nil }, launcherHuman),
 		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion)},
-		// 세션 묶음의 판·새 판 안내 줄. 묶음을 새로 만들 때만
+		// 세션 묶음의 판·새 판·확장팩 안내 줄. 묶음을 새로 만들 때만
 		// 불리고 묶음과 함께 저장된다(설계 보완 T-20). 재개는 묶음 안 기억이 현재 값이 아니게 됐을 때만 다시 만든다.
 		Notes: func(ev hooks.Event, plan hooks.Plan) []string {
 			if ev != hooks.SessionStart {
 				return nil
 			}
-			return []string{versionNote(*pluginVersion), updateNote(check)}
+			return []string{versionNote(*pluginVersion), updateNote(check), packNote(cfg)}
 		},
 		Failed: func(op string, e *host.Error) {
 			if e.Code == host.CodeTimeout && !timedOut {
@@ -518,6 +518,7 @@ func cmdConfig(a *app, args []string) error {
 			all["nudgeInterval"] = s.NudgeInterval()
 			s.Close()
 		}
+		a.packConfigNote(cfg, all)
 		return a.json(all)
 	}
 	if args[0] == "get" && len(args) == 2 && args[1] == nudgeIntervalKey {

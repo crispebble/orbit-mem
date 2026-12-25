@@ -3,8 +3,9 @@
 // Codex plugin (the memory MCP server, hooks and skills) that it builds and
 // registers itself. A host without hooks or MCP uses orbit-mem host (the host
 // contract: one JSON request in, one JSON result out) or its older names
-// orbit-mem inject and orbit-mem tool. It never runs a model or a headless host
-// and knows no other product: the model-free tidy runs once a day behind the session-start hook.
+// orbit-mem inject and orbit-mem tool. It never runs a model that writes
+// text or a headless host and knows no other product: the model-free tidy runs once a day behind the session-start
+// hook. The one model it runs is that of the optional search model pack (orbit-mem pack), which scores memories.
 package main
 
 import (
@@ -79,16 +80,14 @@ func commands() []command {
 		{"ledger", "usage.ledger", cmdLedger},
 		{"audit", "usage.audit", cmdAudit},
 		{"bench", "usage.bench", cmdBench},
-		{"pack", "", cmdPack}, // 도움말에 없는 명령: 사용법 글이 없다
+		{"pack", "usage.pack", cmdPack},
 	}
 }
 
 func (a *app) usage() {
 	fmt.Fprintln(a.stderr, i18n.T("cli.usage_head"))
 	for _, c := range commands() {
-		if c.usage != "" {
-			fmt.Fprintln(a.stderr, "  "+i18n.T(c.usage))
-		}
+		fmt.Fprintln(a.stderr, "  "+i18n.T(c.usage))
 	}
 }
 
@@ -120,9 +119,6 @@ func (a *app) main(args []string) int {
 			return 2
 		}
 		if errors.Is(err, errUsage) {
-			if c.usage == "" {
-				break
-			}
 			fmt.Fprintln(a.stderr, i18n.T("cli.usage_line", i18n.T(c.usage)))
 			return 2
 		}

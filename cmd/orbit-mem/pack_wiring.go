@@ -1,9 +1,6 @@
 package main
 
 import (
-	"slices"
-	"strings"
-
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/pack"
@@ -90,19 +87,4 @@ func (l *packLauncher) changed() {
 func (l *packLauncher) close() {
 	close(l.stop)
 	<-l.stopped
-}
-
-// cmdPack is a command of the program itself, not of the person: it is not in the help. `pack work` is the background
-// run that startPackWork starts. It never fails; problems go to logs/pack.log.
-func cmdPack(a *app, args []string) error {
-	if !slices.Equal(args, []string{"work"}) {
-		return errUsage
-	}
-	ctx, cancel := signalContext()
-	defer cancel()
-	// pack의 오류에는 기억의 글이 들지 않는다(실행기가 한 말은 옮기지 않는다). 그래서 그대로 적어도 된다.
-	if err := pack.Work(ctx, paths().Home); err != nil && ctx.Err() == nil {
-		appendLog(paths(), "pack.log", "pack work: "+strings.ReplaceAll(err.Error(), "\n", "; "))
-	}
-	return nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/memplugin"
 	"github.com/crispebble/orbit-mem/internal/migrate"
+	"github.com/crispebble/orbit-mem/internal/pack"
 	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/crispebble/orbit-mem/internal/update"
 	"github.com/crispebble/orbit-mem/internal/version"
@@ -419,12 +420,14 @@ func cmdInstall(a *app, args []string) (err error) {
 	if *noHosts {
 		fmt.Fprintln(a.stdout, i18n.T("cli.install.hosts_skipped", source))
 		fmt.Fprintln(a.stdout, i18n.T("cli.install.done"))
+		packNewer(a.stdout)
 		return finish(dst)
 	}
 	if err := a.registerHosts(h, needLocal, dir, target); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.install.done"))
+	packNewer(a.stdout) // update가 새 실행 파일의 install을 부르므로, 새 목록의 것을 update에서도 본다
 	return finish(dst)
 }
 
@@ -559,6 +562,7 @@ func cmdUninstall(a *app, args []string) error {
 		return i18n.Errorf("cli.uninstall.err.partial", paths().Home)
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.uninstall.done", memplugin.Name, paths().Home))
+	a.packLeft()
 	fmt.Fprintln(a.stdout, i18n.T("cli.uninstall.binary", selfPath()))
 	return nil
 }
@@ -591,6 +595,8 @@ type doctorReport struct {
 	// HostBridge is the read bridge's index: how many Claude auto memory files it holds and which ones the entry check
 	// kept out (path and reason, never their text). Absent when there is no memory DB yet.
 	HostBridge *memory.BridgeStatus `json:"hostBridge,omitempty"`
+	// SearchPack is the optional search model pack. Absent when none is set up.
+	SearchPack *pack.Status `json:"searchPack,omitempty"`
 }
 
 // updateStatus is the version part of doctor: the newest version is the cached answer of the
@@ -795,6 +801,8 @@ func cmdDoctor(a *app, args []string) error {
 	for _, w := range warns {
 		add("host-settings-unreadable", i18n.T("cli.doctor.fix.host_settings", w.Path), w.Path, w.Reason)
 	}
+	status, wrong := packProblems(cfg)
+	rep.SearchPack, rep.Problems = status, append(rep.Problems, wrong...)
 	if a.wantJSON(*asJSON) {
 		return a.json(rep)
 	}
