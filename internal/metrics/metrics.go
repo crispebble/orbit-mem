@@ -63,8 +63,8 @@ type Saves struct {
 	Total int `json:"total"`
 	Quote int `json:"quote"`
 	Other int `json:"other"`
-	// 기간에 만든 기억 수와 그 가운데 별칭이 있는 수. memory_save뿐 아니라 정리·들여오기로
-	// 만든 것과 지금은 대체됐거나 치운 것도 센다
+	// 기간에 만든 기억 수와 그 가운데 별칭이 있는 수. 정리 에이전트가 만든 것과 지금은 대체됐거나
+	// 치운 것도 센다. 들여온 기억은 원래 만든 시각으로 센다
 	New         int `json:"new"`
 	WithAliases int `json:"withAliases"`
 }
