@@ -518,13 +518,13 @@ func TestFindScore_별칭을_더해도_주제_일치_점수가_내려가지_않�
 	}
 }
 
-// 태그가 같은 수인 두 기억에서, 질의 낱말이 태그에 있는 것과 별칭에만 있는 것의 점수가 같다.
-func TestFindScore_별칭으로만_맞아도_태그로_맞은_것과_같은_값이다(t *testing.T) {
+// 태그가 같은 수인 두 기억에서, 별칭에만 있는 낱말은 태그에 있는 낱말보다 낮게 세되 찾아진다.
+func TestFindScore_별칭으로만_맞으면_태그로_맞은_것보다_낮다(t *testing.T) {
 	s, _ := newTestStore(t)
 	tagged := saveWithAliases(t, s, "운영 메모 하나", "", []string{"롤백"}, nil)
 	aliased := saveWithAliases(t, s, "운영 메모 둘", "", []string{"점검"}, []string{"롤백"})
 	a, b := scoreOf(t, s, "롤백", tagged.ID), scoreOf(t, s, "롤백", aliased.ID)
-	if a <= 0 || math.Abs(a-b) > 1e-9 {
+	if !(b > 0 && b < a) {
 		t.Fatalf("태그 일치 %.6f, 별칭 일치 %.6f", a, b)
 	}
 }

@@ -97,7 +97,9 @@ func wordTags(tags []string) []string {
 }
 
 // indexFields are the three FTS texts of a memory. The aliases (a JSON array, as the column holds them) go into
-// the second text with the topic and tags, so a word only an alias has finds the memory at the weight of a tag.
+// the second text with the topic and tags, at its end, so a word only an alias has finds the memory. The score
+// tells them apart by their count (fieldTokens.aliases) and weighs them lower than a tag (aliasWeight), so
+// they must stay last.
 func indexFields(title, topic, tags, aliases, body string) (string, string, string) {
 	var ts []string
 	if json.Unmarshal([]byte(tags), &ts) != nil {

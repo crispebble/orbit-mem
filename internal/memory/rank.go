@@ -15,15 +15,21 @@ import (
 // 질의 토큰 t마다 기억 d의 일치 q(t,d)는 BM25F 꼴이다: 칸마다 맞은 수를 그 칸의 길이로 나눠 무게를 곱해 더한 뒤
 // 포화시킨다.
 //
-//	x = Σ_칸 w(칸) × tf(t,칸) ÷ (1 − b(칸) + b(칸) × len(칸) ÷ ref(칸))
+//	x = Σ_칸 w(칸) × tf(t,칸) ÷ (1 − b(칸) + b(칸) × len(칸) ÷ ref(칸)) + aliasWeight × 같음(t)
 //	sat(x) = min(1, x ÷ (k1 + x) × (k1 + w(제목)) ÷ w(제목))
 //	q(t,d) = max(sat(x), prefixMatch × sat(x′))
-//	tf = 같은 토큰의 수. x′는 접두로만 맞는 토큰(라틴 낱말과 한 글자)이 있는 칸의 tf에 1을 더한 x다
-//	len = 그 칸의 색인 토큰 수(주제·태그 칸은 별칭 토큰을 빼고 센다: 별칭은 맞은 수에만 든다), k1 = 1.2
+//	x′ = x의 각 칸에서 접두로만 맞는 토큰(라틴 낱말과 한 글자)이 있는 칸의 tf에 1을 더하고, aliasWeight × 접두(t)를 더한 값
+//	tf = 같은 토큰의 수. 같음(t)·접두(t)는 별칭 토큰 가운데 같은 토큰·접두로 맞는 토큰이 하나라도 있으면 1, 없으면 0이다
+//	len = 그 칸의 색인 토큰 수(주제·태그 칸은 별칭 토큰을 빼고 센다), k1 = 1.2
 //	칸      w     b     ref
 //	제목    3     0.3   20
 //	주제·태그 2   0.3   8
 //	본문    0.75  0.75  150
+//	별칭    0.5   —     —   (aliasWeight)
+//
+// 별칭은 주제·태그와 같은 색인 칸에 있지만 따로 센다. 새 기억에는 별칭이 여럿 붙으므로, 태그처럼 세면 별칭 없는 기억이
+// 밀린다. 그래서 무게가 낮고, 같은 낱말이 여러 별칭에 있어도 한 번이며, 별칭의 길이는 보지 않는다(이름을 더 준 기억이
+// 이미 있던 이름에서 낮아지지 않게). 맞은 몫 m은 별칭도 다른 칸과 같다.
 //
 // 길이를 보는 것은 긴 글이 낱말을 우연히 담기 때문이다. 길이를 보지 않던 때에는 본문에 한 번 나온 낱말이 제목의 91%를
 // 받아, 1만 자짜리 기억이 거의 모든 질의에 맞았고 기억이 많아지면 정답이 긴 기억에 밀렸다. 기준 길이 ref는 저장소의
@@ -60,6 +66,8 @@ const (
 	idfPrior = 10
 	// bm25K1 is how fast repeated mentions of a token stop adding to q.
 	bm25K1 = 1.2
+	// aliasWeight is what a token found in the aliases adds to x, on the scale of fieldParams (see above).
+	aliasWeight = 0.5
 )
 
 // fieldParam is how one field (title, topic and tags, body) counts in q (see above).
@@ -110,8 +118,9 @@ func candidateMatch(qs []queryToken) string {
 // fieldTokens는 기억의 칸별 색인 토큰이다.
 type fieldTokens struct {
 	toks [3][]string // 제목, 주제·태그·별칭, 본문
-	// aliases is how many tokens of the second field are the aliases'. They count as mentions but not in the
-	// length of the field: a memory given more names must not rank lower for the names it already had.
+	// aliases is how many tokens at the end of the second field are the aliases'. They are no part of that field
+	// in q: a token among them counts once, at aliasWeight, and they do not count in the length of the field, so
+	// a memory given more names does not rank lower for the names it already had.
 	aliases int
 }
 
@@ -150,7 +159,21 @@ func (r *ranker) matches(f fieldTokens) (q, m []float64, hit bool) {
 	n := len(r.qs)
 	clear(r.count)
 	clear(r.begins)
-	for k, toks := range f.toks {
+	clear(r.alias)
+	// 둘째 칸의 끝이 별칭 토큰이다(indexFields). 색인 글이 깨져 그보다 짧아도 넘어가지 않는다.
+	keys := f.toks[1]
+	own := max(len(keys)-f.aliases, 0)
+	for _, x := range keys[own:] {
+		if i, ok := r.index[x]; ok {
+			r.alias[i].same = true
+		}
+		for _, i := range r.prefixes {
+			if t := r.qs[i].text; len(x) > len(t) && strings.HasPrefix(x, t) {
+				r.alias[i].begins = true
+			}
+		}
+	}
+	for k, toks := range [3][]string{f.toks[0], keys[:own], f.toks[2]} {
 		for _, x := range toks {
 			if i, ok := r.index[x]; ok {
 				r.count[i][k]++
@@ -177,6 +200,14 @@ func (r *ranker) matches(f fieldTokens) (q, m []float64, hit bool) {
 			}
 			all += w * float64(c)
 			same = same || r.count[i][k] > 0
+		}
+		if a := r.alias[i]; a.same {
+			exact += aliasWeight
+			all += aliasWeight
+			same = true
+		}
+		if r.alias[i].begins {
+			all += aliasWeight
 		}
 		if all == 0 {
 			continue
@@ -206,14 +237,18 @@ type ranker struct {
 	prefixes    []int          // the places of the prefix tokens
 	count       [][3]int       // scratch of matches: mentions per token and field
 	begins      [][3]bool      // scratch of matches: a longer token starts with the query token
+	alias       []aliasHit     // scratch of matches: how the alias tokens have the query token
 }
+
+// aliasHit says whether an alias token is the query token, and whether a longer one starts with it.
+type aliasHit struct{ same, begins bool }
 
 // docMatch is q(t,d) and m(t,d) of one memory, per query token (see matches).
 type docMatch struct{ q, m []float64 }
 
 func newRanker(qs []queryToken) *ranker {
 	r := &ranker{qs: qs, df: make([]int, len(qs)), docs: map[string]docMatch{}, index: make(map[string]int, len(qs)),
-		count: make([][3]int, len(qs)), begins: make([][3]bool, len(qs))}
+		count: make([][3]int, len(qs)), begins: make([][3]bool, len(qs)), alias: make([]aliasHit, len(qs))}
 	for i, t := range qs {
 		r.index[t.text] = i
 		if t.prefix {
