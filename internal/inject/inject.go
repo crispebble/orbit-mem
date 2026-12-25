@@ -62,10 +62,14 @@ func at(cfg config.Config, scope string) place.Place { return place.Resolve(scop
 
 func inScope(m memory.Memory, pl place.Place) bool { return pl.Sees(m.Scope, m.Project) }
 
-// Options are the choices of one injection that the settings do not carry. None is left: the brief
+// Options are the choices of one injection that the settings do not carry. The brief
 // form of the confirmed rules (Brief) is gone (설계 보완 T-27, 진행 결정 D3), and every host gets the
-// full form. The type stays so the callers keep their shape.
+// full form.
 type Options struct {
+	// Meaning scores the memories for the request by meaning (the search model pack); nil is keywords alone. Only
+	// the work recall of a request calls it, once, with the request as written: not with recall off or on_demand,
+	// for NewsOnly, or for a request with fewer than two meaningful words.
+	Meaning memory.MeaningFunc
 	// NewsOnly leaves the recall for the request out and keeps the session news
 	// (correction and new memory lines): the request is a trivial one.
 	NewsOnly bool
@@ -494,7 +498,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		plan = planRecall(s, cfg, pl, prompt, byID, recallSession{
+		plan = planRecall(s, cfg, opts.Meaning, pl, prompt, byID, recallSession{
 			told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate),
 			held: idSet(bundleIDs)}, max(0, MaxHookRunes-opts.Reserve-runes(news)))
 		b.WriteString(plan.put(&inj))
@@ -783,6 +787,26 @@ type thresholds struct {
 	score, cover, coverOne, relative, title float64
 	minWords                                int
 	task                                    bool
+	// mean scores the text by meaning, for a request only: the recall of a task never looks at it (hits).
+	mean memory.MeaningFunc
+}
+
+// 쓸 벡터가 있는 기억(RecallHit.Combined)의 두 단 문턱. 합친 점수는 저장소가 이 눈금에 맞춰 주므로(memory의 meaning.go) 설정의
+// 문턱과 상관없는 고정값이다. 맞은 비율, 맞은 낱말 수, 1위와의 비율은 낱말이 안 맞은 기억을 찾으려는 점수에는 보지 않는다.
+const (
+	sureCombined      = 0.3
+	candidateCombined = 0.2
+	// scoreSlack keeps a score that equals its threshold from failing by the rounding of floating point.
+	scoreSlack = 1e-9
+)
+
+// wordScore is the find score h has without its vector: the score every rule about words reads, so a memory with
+// a vector changes nothing for one without.
+func wordScore(h memory.RecallHit) float64 {
+	if h.Combined {
+		return h.Keyword
+	}
+	return h.Score
 }
 
 // requestThresholds are the thresholds of the work recall of a request (B1), the defaults where the settings carry none.
@@ -810,9 +834,17 @@ func orDefault(v, d float64) float64 {
 	return v
 }
 
-// pass says whether a hit passes the gate, before the relative floor.
+// pass says whether a hit passes the gate, before the relative floor (reaches).
 func (th thresholds) pass(h memory.RecallHit) bool {
-	if h.Score <= 0 || h.Score < th.score {
+	if h.Combined {
+		return h.Score >= sureCombined-scoreSlack
+	}
+	return th.passWords(h)
+}
+
+// passWords is pass by the words alone, whether or not h has a vector.
+func (th thresholds) passWords(h memory.RecallHit) bool {
+	if score := wordScore(h); score <= 0 || score < th.score {
 		return false
 	}
 	if th.task {
@@ -852,7 +884,10 @@ func (th thresholds) hits(s *memory.Store, text string, states ...string) ([]mem
 	if th.task {
 		return s.TaskRecallHitsIn(text, states...)
 	}
-	return s.RecallHitsIn(text, states...)
+	if len(states) > 0 {
+		return s.RecallHitsIn(text, states...)
+	}
+	return s.RecallHitsMeaning(text, th.mean)
 }
 
 // recallThresholds are the score and share thresholds of the work recall of a request (matched words two or
@@ -868,7 +903,7 @@ func recallRelative(cfg config.Config) float64 {
 }
 
 // recallHitsOf are the memories of byID among found (the live memories prompt matched, thresholds.found), less
-// those the session was told, that pass both thresholds (설계 5.1 3·4단계) and the relative floor (recallFloor),
+// those the session was told, that pass both thresholds (설계 5.1 3·4단계) and the relative floor (floorOf),
 // best first by the rank rule (rankPolicy: with rankByScore on, the find score in steps with the user's words
 // favored by the margin, then the review day, this place, the user's words and the raw score, else the user's
 // words before an AI inference), then find score, share of the request's words, this place's own before the
@@ -877,20 +912,11 @@ func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Pl
 	hits, floor := floorOf(th, found, byID, held)
 	kept := hits[:0]
 	for _, h := range hits {
-		if !told[h.Memory.ID] && h.Score >= floor {
+		if !told[h.Memory.ID] && reaches(h, floor) {
 			kept = append(kept, h)
 		}
 	}
 	return rankHits(s, cfg, memory.Viewer{}, pl, prompt, kept) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다
-}
-
-// recallFloor is the hits of byID that pass the gate (thresholds.pass), and the relative floor (설계 보완, 1-6 b6):
-// recallMinRelative times the best of their find scores, less a rounding margin. The best counts the memories
-// the session was already told, and those its bundle holds (held, 1-6 b6r): a memory weak next to the best
-// match of the request stays out when that one was told before or is in the bundle (L-2: the same request
-// again is 0 characters).
-func recallFloor(s *memory.Store, th thresholds, prompt string, byID map[string]memory.Memory, held map[string]bool) ([]memory.RecallHit, float64) {
-	return floorOf(th, th.found(s, prompt), byID, held)
 }
 
 // found are the live memories prompt matches, as this recall measures them: none when prompt has fewer words
@@ -906,25 +932,29 @@ func (th thresholds) found(s *memory.Store, prompt string) []memory.RecallHit {
 	return found
 }
 
-// floorOf is recallFloor over found (thresholds.found). A held memory that passes the gate counts toward the
-// best but is not among the hits.
+// floorOf is the hits of byID that pass the gate (thresholds.pass) among found (thresholds.found), and the relative
+// floor (설계 보완, 1-6 b6): recallMinRelative times the best word score of those that pass it by their words, less a
+// rounding margin. A hit is held to it by reaches. The best counts the memories the session was already told, and
+// those its bundle holds (held, 1-6 b6r), which are not among the hits: a memory weak next to the best match of the
+// request stays out when that one was told before or is in the bundle (L-2: the same request again is 0 characters).
 func floorOf(th thresholds, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) ([]memory.RecallHit, float64) {
 	var hits []memory.RecallHit
 	top := 0.0
 	for _, h := range found {
 		m, ok := byID[h.Memory.ID]
-		if !ok && held[h.Memory.ID] && th.pass(h) {
-			top = max(top, h.Score)
+		if (ok || held[h.Memory.ID]) && th.passWords(h) {
+			top = max(top, wordScore(h))
 		}
-		if !ok || !th.pass(h) {
-			continue
+		if ok && th.pass(h) {
+			h.Memory = m
+			hits = append(hits, h)
 		}
-		h.Memory = m
-		hits = append(hits, h)
-		top = max(top, h.Score)
 	}
-	return hits, th.relative*top - 1e-9 // 같은 값의 부동소수점 오차로 빠지지 않게
+	return hits, th.relative*top - scoreSlack
 }
+
+// reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.
+func reaches(h memory.RecallHit, floor float64) bool { return h.Combined || h.Score >= floor }
 
 // reviewMark marks a recall line of a memory due for review (L-2): 90 days past its last confirmation. The memory is
 // not left out; only its rank falls (rankHits).

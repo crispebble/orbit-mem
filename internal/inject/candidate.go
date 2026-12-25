@@ -49,20 +49,24 @@ func (g candidateGate) on() bool { return g.maxLines > maxRecallLines }
 
 // floor is the least find score of a candidate when the best of the request is top.
 func (g candidateGate) floor(top float64) float64 {
-	return max(g.minScore, g.minRelative*top) - 1e-9 // 같은 값의 부동소수점 오차로 빠지지 않게
+	return max(g.minScore, g.minRelative*top) - scoreSlack
 }
 
+// pass says whether h is a candidate when the best word score of the request is top.
 func (g candidateGate) pass(h memory.RecallHit, top float64) bool {
+	if h.Combined {
+		return h.Score >= candidateCombined-scoreSlack
+	}
 	return h.Score > 0 && h.Score >= g.floor(top) && (len(h.Matched) >= candidateMinWords || h.Coverage >= candidateMinCoverage)
 }
 
-// topScore is the best find score of the memories visible here: those of byID and those the session's bundle
+// topScore is the best word score (wordScore) of the memories visible here: those of byID and those the session's bundle
 // holds (held). The ones the session was told count too, so the same request again does not bring out weaker ones.
 func topScore(found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) float64 {
 	top := 0.0
 	for _, h := range found {
 		if _, ok := byID[h.Memory.ID]; ok || held[h.Memory.ID] {
-			top = max(top, h.Score)
+			top = max(top, wordScore(h))
 		}
 	}
 	return top
@@ -308,7 +312,10 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 // candidate tier does not: its places are those a session shown nothing would get (same limits), and only the
 // memories of those places the session has not seen are listed. A place already seen is not passed on to a
 // weaker memory, which would come out one request later each time.
-func planRecall(s *memory.Store, cfg config.Config, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
+//
+// mean (Options.Meaning) scores the memories by meaning. One with a usable vector is judged by its combined score
+// alone (sureCombined, candidateCombined); every other is judged as if there were no vectors at all.
+func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
 	skip := map[string]bool{}
 	for _, ids := range []map[string]bool{se.told, se.named} {
 		for id := range ids {
@@ -316,13 +323,14 @@ func planRecall(s *memory.Store, cfg config.Config, pl place.Place, prompt strin
 		}
 	}
 	th := requestThresholds(cfg)
+	th.mean = mean
 	gate := candidateGateOf(cfg)
 	found := th.found(s, prompt)
 	passing, floor := floorOf(th, found, byID, se.held)
 	var all, kept []memory.RecallHit
 	p := recallPlan{passed: map[string]bool{}, found: found, gate: gate}
 	for _, h := range passing {
-		if h.Score < floor {
+		if !reaches(h, floor) {
 			continue
 		}
 		all = append(all, h)
