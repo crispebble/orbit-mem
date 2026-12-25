@@ -116,7 +116,7 @@ flowchart LR
 | `lib/libonnxruntime.dylib`, `lib/libonnxruntime.so`, `lib/onnxruntime.dll` 가운데 그 플랫폼의 것 | 실행 엔진 |
 | `NOTICE`, `LICENSES/` | 라이선스 고지 |
 
-`pack.json`: `protocol`(1), `name`, `version`, `kind`(`sparse`), `model`(이름, 주소, 커밋), `license`, `languages`, `maxTokens`(512), `scale`(3.52), `minMemoryMB`(8192), `files`(경로, 크기, SHA-256), `selfCheck`(질문 하나, 글 셋, 점수 셋. 점수는 `sparse.Query.Score`가 주는 값이고 이 모델은 8.977, 3.447, 1.553이다). 읽고 검사하는 코드는 `internal/pack/manifest` 하나다.
+`pack.json`: `protocol`(1), `name`, `version`, `kind`(`sparse`), `model`(이름, 주소, 커밋), `license`, `languages`, `maxTokens`(512), `scale`(3.52), `minMemoryMB`(8192), `files`(경로, 크기, SHA-256), `selfCheck`(질문 하나, 글 셋, 점수 셋. 점수는 `sparse.Query.Score`가 주는 값이고 이 모델은 8.973, 3.446, 1.553이다). 읽고 검사하는 코드는 `internal/pack/manifest` 하나다.
 
 지문: `kind`, `name`, `version`, `maxTokens`, `scale`, 글 규칙 번호, `body.onnx`·`head.onnx`·`vocab.bin`의 SHA-256을 이은 글의 SHA-256 앞 16자.
 
