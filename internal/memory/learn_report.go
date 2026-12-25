@@ -378,15 +378,11 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 			}
 			out.keys = []string{"supersede|" + it.MemoryID}
 			in.Supersedes = []string{it.MemoryID}
-			changes = 2
 		} else {
 			out.keys = []string{"add|" + in.Scope + "|" + TitleKey(in.Title)}
 		}
 		if undone, err := skip(out.keys...); err != nil || undone {
 			return out, err
-		}
-		if it.Kind == LearnSupersede && !takeOutOfCore(it.MemoryID) {
-			return out, nil
 		}
 		if err := CheckClaim(in.Kind, in.Body); err != nil {
 			return out, err
@@ -398,12 +394,38 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if err != nil {
 			return out, err
 		}
+		// 대상과 종류·범위·제목이 같은 supersede는 saveTx가 대상 기억의 새 판으로 쓴다(sameTitleTx): 대체되는 기억이 없으니
+		// 변경은 하나이고, 핵심에서 빠지는지는 고침(LearnEdit)처럼 쓴 뒤에 본다.
+		var inPlace Memory
+		if it.Kind == LearnSupersede {
+			at, err := sameTitleTx(tx, in, TitleKey(in.Title))
+			if err != nil {
+				return out, err
+			}
+			if at == it.MemoryID {
+				if inPlace, err = getTx(tx, at); err != nil {
+					return out, err
+				}
+			} else {
+				changes = 2
+				if !takeOutOfCore(it.MemoryID) {
+					return out, nil
+				}
+			}
+		}
 		if reason := learnReserveChangesTx(tx, runID, changes); reason != "" {
 			return reject(reason)
 		}
 		id, rep, err := s.saveTx(tx, in, given)
 		if err != nil {
 			return out, err
+		}
+		if inPlace.Pinned {
+			if after, err := getTx(tx, inPlace.ID); err != nil {
+				return out, err
+			} else if !after.Pinned && !takeCore(1) { // 새 본문이 길어 핵심 한도를 넘었다
+				return out, nil
+			}
 		}
 		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && len(rep.Superseded) == 0 { // 같은 제목·같은 본문: 출처만 붙었다
 			return reject(LearnRejectSkipped)

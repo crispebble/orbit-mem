@@ -476,3 +476,86 @@ func TestLearnCleanup_핵심_자리로_주제를_옮기는_고침도_다섯_개�
 		t.Fatal("거절된 고침이 주제를 바꿨다")
 	}
 }
+
+// runCount is what the run of ticket holds under counts key (LearnCountChanged, LearnCountCoreDown).
+func runCount(t *testing.T, s *Store, key string) int {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COALESCE(SUM(json_extract(counts, '$.'||?)), 0) FROM learn_runs`, key).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// supersedeRule is a supersede item for rule m saying body under title.
+func supersedeRule(sid string, m Memory, title, body string) LearnItem {
+	it := addItem(sid, title, body)
+	it.Kind, it.MemoryID, it.MemoryKind, it.Topic = LearnSupersede, m.ID, m.Kind, m.Topic
+	return it
+}
+
+// 대상과 종류·범위·제목이 같은 supersede는 대상의 새 판이 된다: 대체가 없으니 변경 하나이고, 핵심에 남으니 핵심 내림이 아니다.
+func TestLearnCleanup_제목이_같은_supersede는_변경_하나로_세고_핵심_몫을_쓰지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 6)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	same := supersedeRule(ids[0], pins[5], pins[5].Title, "제자리에서 고친 본문")
+	wantResult(t, report(t, s, tk, LearnOptions{}, same)[0], true, "")
+	if m := mustGet(t, s, pins[5].ID); m.State != StateCurrent || !m.Pinned || m.Body != "제자리에서 고친 본문" {
+		t.Fatalf("제자리에서 고쳐지지 않았다: %+v", m)
+	}
+	if c, d := runCount(t, s, LearnCountChanged), runCount(t, s, LearnCountCoreDown); c != 1 || d != 0 {
+		t.Fatalf("변경 %d, 핵심 내림 %d", c, d)
+	}
+	// 핵심 몫이 다 찼어도 핵심에 남는 고침은 거절되지 않는다.
+	for i := range LearnMaxCoreDown {
+		wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[i].ID})[0], true, "")
+	}
+	same.Body = "한 번 더 고친 본문"
+	wantResult(t, report(t, s, tk, LearnOptions{}, same)[0], true, "")
+}
+
+func TestLearnCleanup_제목이_같은_supersede가_핵심에서_빠뜨리면_핵심_내림으로_센다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 6)
+	big := userSays(KindRule, "큰 핵심 규칙", "big")
+	big.Body = strings.Repeat("나", 2000)
+	m, _ := mustSave(t, s, big)
+	if _, err := s.Pin(m.ID, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	tk, ids := materialRun(t, s, LearnOptions{})
+	grow := supersedeRule(ids[0], pins[5], pins[5].Title, strings.Repeat("가", 950)) // 층의 한도를 넘어 핵심에서 빠진다
+	wantResult(t, report(t, s, tk, LearnOptions{}, grow)[0], true, "")
+	if got := mustGet(t, s, pins[5].ID); got.State != StateCurrent || got.Pinned {
+		t.Fatalf("시험의 전제가 다르다: %s pinned=%v", got.State, got.Pinned)
+	}
+	if c, d := runCount(t, s, LearnCountChanged), runCount(t, s, LearnCountCoreDown); c != 1 || d != 1 {
+		t.Fatalf("변경 %d, 핵심 내림 %d", c, d)
+	}
+	for i := range LearnMaxCoreDown - 1 {
+		wantResult(t, report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnUnpin, MemoryID: pins[i].ID})[0], true, "")
+	}
+	// 몫이 없으면 핵심에서 빠지는 고침은 거절되고 기억과 셈이 그대로다.
+	grow = supersedeRule(ids[0], pins[4], pins[4].Title, strings.Repeat("다", 950))
+	wantResult(t, report(t, s, tk, LearnOptions{}, grow)[0], false, LearnRejectCoreLimit)
+	if got := mustGet(t, s, pins[4].ID); !got.Pinned || got.Version != pins[4].Version {
+		t.Fatalf("거절된 고침이 남았다: %+v", got)
+	}
+	if d := runCount(t, s, LearnCountCoreDown); d != LearnMaxCoreDown {
+		t.Fatalf("핵심 내림 %d", d)
+	}
+}
+
+func TestLearnCleanup_제목이_다른_supersede는_변경_둘과_핵심_내림_하나로_센다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 1)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	wantResult(t, report(t, s, tk, LearnOptions{}, supersedeRule(ids[0], pins[0], "새 제목의 상시 규칙", "새 본문"))[0], true, "")
+	if stateNow(t, s, pins[0].ID) != StateSuperseded {
+		t.Fatal("대체되지 않았다")
+	}
+	if c, d := runCount(t, s, LearnCountChanged), runCount(t, s, LearnCountCoreDown); c != 2 || d != 1 {
+		t.Fatalf("변경 %d, 핵심 내림 %d", c, d)
+	}
+}
