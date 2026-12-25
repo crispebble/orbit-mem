@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -37,8 +38,21 @@ type shop struct {
 	*box
 	old, fresh CatalogEntry
 	bundle     bundle
-	answer     http.HandlerFunc // nil: the archive
+	mu         sync.Mutex // 다른 프로세스의 설치도 서버에 묻는다
+	answer     http.HandlerFunc
 	asked      int
+}
+
+func (s *shop) answers(h http.HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = h
+}
+
+func (s *shop) downloads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.asked
 }
 
 // bundle says what is in an archive. Its zero value but for version is a pack that works.
@@ -134,12 +148,11 @@ func newShop(t *testing.T) *shop {
 	s.save("백업 복구")
 	s.work()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
 		s.asked++
-		if s.answer != nil {
-			s.answer(w, r)
-			return
-		}
-		_, _ = w.Write(s.bundle.write(t, s.old.Name))
+		answer := s.answer
+		s.mu.Unlock()
+		answer(w, r)
 	}))
 	t.Cleanup(server.Close)
 	s.fresh = s.old
@@ -153,7 +166,7 @@ func newShop(t *testing.T) *shop {
 func (s *shop) publish(b bundle) []byte {
 	s.t.Helper()
 	raw := b.write(s.t, s.old.Name)
-	s.answer = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(raw) }
+	s.answers(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(raw) })
 	sum := sha256.Sum256(raw)
 	d := s.fresh.Platforms[platform]
 	d.Size, d.SHA256 = int64(len(raw)), hex.EncodeToString(sum[:])
@@ -366,8 +379,8 @@ func TestInstall_준_파일로_받지_않고_설치한다(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.wantInstalled()
-	if s.asked != 0 {
-		t.Errorf("서버에 %d번 물었다", s.asked)
+	if s.downloads() != 0 {
+		t.Errorf("서버에 %d번 물었다", s.downloads())
 	}
 	if b, err := os.ReadFile(from); err != nil || !bytes.Equal(b, raw) {
 		t.Error("준 파일이 달라졌다")
@@ -470,14 +483,24 @@ func TestInstall_강제로_끝난_설치의_뒤를_다음_설치와_지우기가
 			if !slices.ContainsFunc(s.folders(), func(f string) bool { return strings.HasPrefix(f, tempPrefix) }) {
 				t.Error("임시 폴더가 없다: 시험이 치울 것을 만들지 못했다")
 			}
-			asked := s.asked
+			asked := s.downloads()
 			s.mustInstall()
 			s.wantInstalled()
-			if again := s.asked - asked; again != map[bool]int{true: 0, false: 1}[at >= StepFill] {
+			if again := s.downloads() - asked; again != map[bool]int{true: 0, false: 1}[at >= StepFill] {
 				t.Errorf("다시 %d번 받았다", again)
 			}
 		})
 	}
+	t.Run("켠 뒤", func(t *testing.T) {
+		s := newShop(t)
+		s.killInstallAt(StepFinish)
+		s.wantSetting("2", true)
+		if m := s.find("계약"); m == nil || len(m.Scores) == 0 {
+			t.Errorf("새 버전으로 찾지 못한다: %+v", m)
+		}
+		s.mustInstall() // 치우지 못한 옛 버전을 치운다
+		s.wantInstalled()
+	})
 	t.Run("지우기", func(t *testing.T) {
 		s := newShop(t)
 		s.killInstallAt(StepUnpack)
@@ -494,7 +517,7 @@ func TestInstall_실패하면_까닭을_말하고_설정과_옛_버전이_그대
 	raw := func(status int, change func([]byte) []byte) func(*shop) {
 		return func(s *shop) {
 			b := change(s.publish(s.bundle))
-			s.answer = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status); _, _ = w.Write(b) }
+			s.answers(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status); _, _ = w.Write(b) })
 		}
 	}
 	made := func(b bundle) func(*shop) { return func(s *shop) { b.version = "2"; s.publish(b) } }
@@ -572,11 +595,11 @@ func TestInstall_받다가_멈추면_끊는다(t *testing.T) {
 	t.Cleanup(func() { stallLimit = was })
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	s.answer = func(w http.ResponseWriter, _ *http.Request) {
+	s.answers(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("begin"))
 		w.(http.Flusher).Flush()
 		<-release
-	}
+	})
 	settings := s.settingsFile()
 	_, err := s.install(Progress{})
 	var d *DownloadError
@@ -607,6 +630,7 @@ func homeFiles(t *testing.T, home string) string {
 }
 
 func TestPreflight_할_수_없으면_아무것도_만들지_않는다(t *testing.T) {
+	testtier.Heavy(t, "file SQLite, process")
 	for name, c := range map[string]struct {
 		prepare func(t *testing.T, s *shop) (from string)
 		want    string
@@ -680,7 +704,7 @@ func TestPreflight_할_수_없으면_아무것도_만들지_않는다(t *testing
 			if after := homeFiles(t, s.home); after != before {
 				t.Errorf("홈이 바뀌었다:\n%s\n%s", before, after)
 			}
-			if s.asked != 0 {
+			if s.downloads() != 0 {
 				t.Error("내려받으려 했다")
 			}
 		})
@@ -923,12 +947,12 @@ func TestInstall_망가진_같은_버전은_다시_받아_바꾼다(t *testing.T
 	}
 	s.mustInstall()
 	s.wantInstalled()
-	if s.asked != 2 {
-		t.Errorf("%d번 받았다", s.asked)
+	if s.downloads() != 2 {
+		t.Errorf("%d번 받았다", s.downloads())
 	}
 	s.mustInstall()
 	s.wantInstalled()
-	if s.asked != 2 {
+	if s.downloads() != 2 {
 		t.Error("온전한 것을 다시 받았다")
 	}
 }
