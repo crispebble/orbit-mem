@@ -89,25 +89,70 @@ type SelfCheck struct {
 // selfCheckTexts is the number of texts of a SelfCheck.
 const selfCheckTexts = 3
 
-// safeSegment is a name that can be a folder of its own on every platform: the name and the version
-// form the folder a pack is installed in.
+// safeSegment is what the name and the version may be made of: they form the folder a pack is
+// installed in. See also portable.
 var safeSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
+// deviceName matches the names that Windows takes as a device, with or without an extension.
+var deviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?$`)
+
+// portable tells whether one segment of a path is read as the same file name on every platform:
+// Windows takes a device name as the device and drops dots and spaces at the end of a name.
+func portable(segment string) bool {
+	return !deviceName.MatchString(segment) && !strings.HasSuffix(segment, ".") && !strings.HasSuffix(segment, " ")
+}
+
 // Read reads pack.json in dir and checks it: the protocol number, the required fields, and that
-// every listed path stays inside the folder. The body model, the head model and the word table must
-// be listed. Fields it does not know are ignored. It does not look at the listed files; see Sizes
-// and Verify.
+// every listed path stays inside the folder. A name, a version or a path with a device name of
+// Windows, or with a segment that ends in a dot or a space, is an error on every platform. The body
+// model, the head model and the word table must be listed. Fields it does not know are ignored.
+// pack.json must be a regular file. A link there, or at a listed file, must be relative and stay
+// inside dir: an absolute one is refused even when it points into dir. Read does not look at the
+// listed files; see Sizes and Verify.
 func Read(dir string) (Manifest, error) {
-	m, err := read(filepath.Join(dir, FileName))
+	m, err := read(dir)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("manifest: %w", err)
+		return Manifest{}, fmt.Errorf("manifest: %s: %w", dir, err)
 	}
 	return m, nil
 }
 
-func read(name string) (Manifest, error) {
+// openDir opens the pack folder.
+func openDir(dir string) (*os.Root, error) {
+	// os.OpenRoot은 열고 나서 폴더인지 본다. 그 자리가 이름 있는 파이프면 여는 데서 멈춘다.
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("not a folder")
+	}
+	return os.OpenRoot(dir)
+}
+
+// openRegular opens a regular file below root and returns what it found there before opening it.
+func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	name = filepath.FromSlash(name)
+	// 열기 전에 종류를 본다: 이름 있는 파이프는 여는 것부터 멈춘다.
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, &fs.PathError{Op: "open", Path: name, Err: errors.New("not a regular file")}
+	}
+	f, err := root.Open(name)
+	return f, info, err
+}
+
+func read(dir string) (Manifest, error) {
 	var m Manifest
-	f, err := os.Open(name)
+	root, err := openDir(dir)
+	if err != nil {
+		return m, err
+	}
+	defer root.Close()
+	f, _, err := openRegular(root, FileName)
 	if err != nil {
 		return m, err
 	}
@@ -137,9 +182,9 @@ func read(name string) (Manifest, error) {
 
 func (m Manifest) check() error {
 	switch {
-	case !safeSegment.MatchString(m.Name):
+	case !safeSegment.MatchString(m.Name) || !portable(m.Name):
 		return fmt.Errorf("wrong name %q", m.Name)
-	case !safeSegment.MatchString(m.Version):
+	case !safeSegment.MatchString(m.Version) || !portable(m.Version):
 		return fmt.Errorf("wrong version %q", m.Version)
 	case m.Kind != KindSparse:
 		return fmt.Errorf("kind %q is not supported", m.Kind)
@@ -185,10 +230,19 @@ func (m Manifest) check() error {
 	return nil
 }
 
-// inside tells whether p names a file below the pack folder, on every platform in the same way.
+// inside tells whether p names a file below the pack folder. Backslashes and colons, which only
+// Windows reads as parts of a path, and segments that are not portable are refused everywhere.
 func inside(p string) bool {
-	return p != FileName && p != "." && path.Clean(p) == p && !strings.ContainsAny(p, `\:`) &&
-		filepath.IsLocal(filepath.FromSlash(p))
+	if p == FileName || p == "." || path.Clean(p) != p || strings.ContainsAny(p, `\:`) ||
+		!filepath.IsLocal(filepath.FromSlash(p)) {
+		return false
+	}
+	for segment := range strings.SplitSeq(p, "/") {
+		if !portable(segment) {
+			return false
+		}
+	}
+	return true
 }
 
 func isSHA256(s string) bool {
@@ -199,19 +253,14 @@ func isSHA256(s string) bool {
 // Sizes checks that every listed file is a regular file in dir with the listed size. A link that
 // leads out of dir is an error.
 func (m Manifest) Sizes(dir string) error {
-	return m.each(dir, func(*os.Root, File) error { return nil })
+	return m.each(dir, func(File, io.Reader) error { return nil })
 }
 
 // Verify checks what Sizes checks and the SHA-256 of every listed file.
 func (m Manifest) Verify(dir string) error {
-	return m.each(dir, func(root *os.Root, f File) error {
-		file, err := root.Open(filepath.FromSlash(f.Path))
-		if err != nil {
-			return err
-		}
-		defer file.Close()
+	return m.each(dir, func(f File, content io.Reader) error {
 		h := sha256.New()
-		if _, err := io.Copy(h, file); err != nil {
+		if _, err := io.Copy(h, content); err != nil {
 			return err
 		}
 		if hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
@@ -221,36 +270,37 @@ func (m Manifest) Verify(dir string) error {
 	})
 }
 
-// each looks at the size of every listed file and then calls then for it.
-func (m Manifest) each(dir string, then func(*os.Root, File) error) error {
-	root, err := os.OpenRoot(dir)
+// each opens every listed file, looks at its size and then calls then with its content.
+func (m Manifest) each(dir string, then func(File, io.Reader) error) error {
+	root, err := openDir(dir)
 	if err != nil {
-		return fmt.Errorf("manifest: %w", err)
+		return fmt.Errorf("manifest: %s: %w", dir, err)
 	}
 	defer root.Close()
-	for _, f := range m.Files {
-		// 열기 전에 종류를 본다: 이름 있는 파이프는 여는 것부터 멈춘다.
-		info, err := root.Stat(filepath.FromSlash(f.Path))
-		switch {
-		case err != nil:
-		case !info.Mode().IsRegular():
-			err = &fs.PathError{Op: "check", Path: f.Path, Err: errors.New("not a regular file")}
-		case info.Size() != f.Size:
-			err = fmt.Errorf("%q has %d bytes, not %d", f.Path, info.Size(), f.Size)
-		default:
-			err = then(root, f)
-		}
+	check := func(f File) error {
+		file, info, err := openRegular(root, f.Path)
 		if err != nil {
-			return fmt.Errorf("manifest: %w", err)
+			return err
+		}
+		defer file.Close()
+		if info.Size() != f.Size {
+			return fmt.Errorf("%q has %d bytes, not %d", f.Path, info.Size(), f.Size)
+		}
+		return then(f, file)
+	}
+	for _, f := range m.Files {
+		if err := check(f); err != nil {
+			return fmt.Errorf("manifest: %s: %w", dir, err)
 		}
 	}
 	return nil
 }
 
-// Fingerprint names everything that decides what the vectors of the pack are: its kind, name,
-// version and maxTokens, the number textRule of the rule that makes the text of a memory, and the
-// content of the two models and the word table. Vectors of different fingerprints are not to be
-// compared. It is 16 hexadecimal digits.
+// Fingerprint tells apart the vectors of packs. It is made of the kind, name, version, maxTokens and
+// scale, the number textRule of the rule that makes the text of a memory, and the SHA-256 of the two
+// models and the word table. The encoder and the runtime library differ between platforms and are
+// not part of it. Vectors of different fingerprints are not to be compared. It is 16 hexadecimal
+// digits.
 func (m Manifest) Fingerprint(textRule int) string {
 	hashes := map[string]string{}
 	for _, f := range m.Files {
@@ -258,8 +308,8 @@ func (m Manifest) Fingerprint(textRule int) string {
 	}
 	// 칸 사이를 줄바꿈으로 나눈다. 붙여 쓰면 서로 다른 값의 이음이 같은 글이 될 수 있다.
 	sum := sha256.Sum256([]byte(strings.Join([]string{
-		m.Kind, m.Name, m.Version, strconv.Itoa(m.MaxTokens), strconv.Itoa(textRule),
-		hashes[BodyFile], hashes[HeadFile], hashes[VocabFile],
+		m.Kind, m.Name, m.Version, strconv.Itoa(m.MaxTokens), strconv.FormatFloat(m.Scale, 'g', -1, 64),
+		strconv.Itoa(textRule), hashes[BodyFile], hashes[HeadFile], hashes[VocabFile],
 	}, "\n")))
 	return hex.EncodeToString(sum[:8])
 }

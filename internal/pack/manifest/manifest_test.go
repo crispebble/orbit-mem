@@ -147,6 +147,63 @@ func TestRead_읽을_수_없는_설명_파일은_오류다(t *testing.T) {
 	}
 }
 
+func TestRead_플랫폼에_따라_다르게_읽히는_이름은_오류다(t *testing.T) {
+	names := []string{"nul", "CON", "com1", "LPT9", "Aux", "prn.txt", "COM0.tar.gz", "1.0.", "a.."}
+	for _, name := range names {
+		for field, edit := range map[string]func(m *Manifest){
+			"name":    func(m *Manifest) { m.Name = name },
+			"version": func(m *Manifest) { m.Version = name },
+		} {
+			dir, m := testPack(t)
+			edit(&m)
+			write(t, dir, m)
+			if _, err := Read(dir); err == nil {
+				t.Errorf("%s %q: 오류가 없다", field, name)
+			}
+		}
+	}
+	paths := []string{"lib/NUL", "nul/x", "lib/con.dll", "CONIN$", "conout$.log", "com¹", "nul .txt", "x.", "x ", "lib./x", "lib /x"}
+	for _, path := range append(paths, names...) {
+		dir, m := testPack(t)
+		m.Files = append(m.Files, fileOf(path, "x"))
+		write(t, dir, m)
+		if _, err := Read(dir); err == nil {
+			t.Errorf("path %q: 오류가 없다", path)
+		}
+	}
+	// 예약 이름으로 시작할 뿐인 이름은 괜찮다.
+	dir, m := testPack(t)
+	m.Name, m.Version = "console", "com10"
+	m.Files = append(m.Files, fileOf("lib/nullable.so", "x"), fileOf("LICENSES/aux-tool", "x"), fileOf(".keep", "x"))
+	write(t, dir, m)
+	if _, err := Read(dir); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRead_설명_파일이_폴더_밖을_가리키는_링크면_오류다(t *testing.T) {
+	outside, m := testPack(t)
+	write(t, outside, m)
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "pack.json"), filepath.Join(dir, "pack.json")); err != nil {
+		t.Skip(err)
+	}
+	if _, err := Read(dir); err == nil {
+		t.Error("오류가 없다")
+	}
+}
+
+func TestPack_오류에_폴더_경로가_있다(t *testing.T) {
+	_, m := testPack(t)
+	dir := t.TempDir()
+	_, readErr := Read(dir)
+	for name, err := range map[string]error{"Read": readErr, "Sizes": m.Sizes(dir), "Verify": m.Verify(dir)} {
+		if err == nil || !strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestVerify와_Sizes(t *testing.T) {
 	for _, c := range []struct {
 		name            string
@@ -215,6 +272,7 @@ func TestFingerprint_지문은_벡터를_바꾸는_것에_따라_달라진다(t 
 		"이름":    func(m *Manifest) { m.Name = "x" },
 		"버전":    func(m *Manifest) { m.Version = "x" },
 		"토큰 수":  func(m *Manifest) { m.MaxTokens = 256 },
+		"눈금":    func(m *Manifest) { m.Scale = 3.5200000000000005 },
 		"몸통 모델": func(m *Manifest) { m.Files[0].SHA256 = other },
 		"머리 모델": func(m *Manifest) { m.Files[1].SHA256 = other },
 		"단어표":   func(m *Manifest) { m.Files[2].SHA256 = other },
