@@ -80,7 +80,7 @@ func scaleMemories(seed int64, n int, bodyWords []string) []bench.MemorySpec {
 func TestScale_긴_본문_기억_1000개가_섞여도_정답이_찾기_상위_8개에_든다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	// minTop8 is the share of answered requests whose whole answer the find keeps in its first 8. The score that
-	// did not look at lengths kept 39 of 84 (46%) here, the score of rank.go 73 of 84 (87%).
+	// did not look at lengths kept 39 of 84 (46%) here; memory_find (keywords, word similarity, synonyms) 78 (93%).
 	const minTop8 = 0.80
 	// minRecall is the share of them the request recall brings, sure and candidate lines together. The sure tier
 	// alone brings 68 of 84 (81%) here, both tiers 71 of 84 (85%): without the candidate tier this fails.
