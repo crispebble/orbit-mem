@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"os"
@@ -14,12 +15,15 @@ import (
 
 // 확장팩은 제가 만든 것만 지운다. 사람은 packs를 다른 폴더로 이은 링크로 바꾸거나 그 안에 제 파일을 둘 수 있다. 무엇이 우리
 // 것인지는 eachOwn 하나가 정하고, 폴더를 지우는 일은 removeOwn 하나가 한다. 경로가 아니라 연 폴더(os.Root)에서 지우므로,
-// 살핀 뒤에 링크로 바뀌어도 밖으로 나가지 않는다.
+// 살핀 뒤에 링크로 바뀌어도 밖으로 나가지 않는다. 확장팩의 폴더는 임시 이름으로 옮긴 뒤 지운다: 지우다 끊겨 설치 표시가 먼저
+// 없어져도 이름이 우리 것임을 말해, 다음 install, on, remove가 마저 지운다.
 
 const (
 	packsName = "packs"
 	// tempPrefix starts the names of the folders an install works in. No pack has a name that starts with a dot.
 	tempPrefix = ".install-"
+	// gonePrefix starts those of the folders of packs that are being removed. An install puts a number after tempPrefix.
+	gonePrefix = tempPrefix + "gone-"
 	// receiptName is a file an install adds to a pack folder: the SHA-256 of the archive it came from.
 	receiptName = ".archive-sha256"
 )
@@ -50,7 +54,7 @@ func openFolder(parent *os.Root, name string) (*os.Root, error) {
 
 // own is a folder orbit-mem made: that of a pack, or of an install when version is empty.
 type own struct {
-	in            *os.Root // the folder it is in
+	packs, in     *os.Root // in is the folder it is in
 	name, version string
 }
 
@@ -63,7 +67,8 @@ func (o own) at() string {
 }
 
 // eachOwn visits the folders below packs that orbit-mem made: those installs work in, and those of packs, which have
-// the receipt of an install or are in the catalog. others says that something else is there too. It follows no link.
+// the receipt of an install or are in the catalog. others says that something else is there too, such as a folder that
+// cannot be read and has not the name of a pack of the catalog. It follows no link.
 func eachOwn(home string, visit func(own) error) (others bool, err error) {
 	root, err := os.OpenRoot(home)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -89,7 +94,7 @@ func eachOwn(home string, visit func(own) error) (others bool, err error) {
 			continue
 		}
 		if strings.HasPrefix(e.Name(), tempPrefix) {
-			err = errors.Join(err, visit(own{in: packs, name: e.Name()}))
+			err = errors.Join(err, visit(own{packs: packs, in: packs, name: e.Name()}))
 			continue
 		}
 		more, nameErr := eachVersion(packs, e.Name(), visit)
@@ -100,13 +105,16 @@ func eachOwn(home string, visit func(own) error) (others bool, err error) {
 
 func eachVersion(packs *os.Root, name string, visit func(own) error) (others bool, err error) {
 	dir, err := openFolder(packs, name)
-	if errors.Is(err, errNotFolder) {
+	if errors.Is(err, errNotFolder) || (err != nil && !inCatalog(name)) {
 		return true, nil
 	} else if err != nil {
 		return false, err
 	}
 	defer dir.Close()
 	list, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil && !inCatalog(name) {
+		return true, nil
+	}
 	found := false
 	for _, e := range list {
 		if !e.IsDir() || !isPack(dir, name, e.Name()) {
@@ -114,7 +122,7 @@ func eachVersion(packs *os.Root, name string, visit func(own) error) (others boo
 			continue
 		}
 		found = true
-		err = errors.Join(err, visit(own{in: dir, name: name, version: e.Name()}))
+		err = errors.Join(err, visit(own{packs: packs, in: dir, name: name, version: e.Name()}))
 	}
 	return others || (!found && !inCatalog(name)), err
 }
@@ -148,7 +156,7 @@ func removeOwn(home string, gone func(own) bool) (others bool, err error) {
 		if o.version != "" {
 			emptied[o.name] = true
 		}
-		return o.in.RemoveAll(o.at())
+		return remove(o)
 	})
 	root, openErr := os.OpenRoot(home)
 	if openErr != nil {
@@ -170,6 +178,41 @@ func removeOwn(home string, gone func(own) bool) (others bool, err error) {
 	return others, err
 }
 
+// remove removes the folder of a pack in two steps, so that one that stops in between still has a name of ours.
+func remove(o own) error {
+	name := o.name
+	if !isTemp(o) {
+		var err error
+		if name, err = setAside(o); err != nil {
+			return i18n.Errorf("pack.err.remove", err)
+		}
+	}
+	if err := o.packs.RemoveAll(name); err != nil {
+		return i18n.Errorf("pack.err.remove", err)
+	}
+	return nil
+}
+
+// setAside gives the folder of a pack a name of a folder that is being removed.
+func setAside(o own) (string, error) {
+	seen, err := o.in.Lstat(o.version)
+	if err != nil {
+		return "", err
+	}
+	if !seen.IsDir() {
+		return "", errNotFolder
+	}
+	from, to := filepath.Join(o.name, o.version), gonePrefix+rand.Text()
+	if err := o.packs.Rename(from, to); err != nil {
+		return "", err
+	}
+	// 살핀 뒤에 다른 것이 그 자리에 놓였으면 옮긴 것은 우리 것이 아니다.
+	if moved, err := o.packs.Lstat(to); err != nil || !os.SameFile(seen, moved) {
+		return "", errors.Join(errNotFolder, err, o.packs.Rename(to, from))
+	}
+	return to, nil
+}
+
 // removeEmpty removes the folder name in parent when it is one, and empty.
 func removeEmpty(parent *os.Root, name string) error {
 	if st, err := parent.Lstat(name); err != nil || !st.IsDir() {
@@ -179,6 +222,9 @@ func removeEmpty(parent *os.Root, name string) error {
 }
 
 func isTemp(o own) bool { return o.version == "" }
+
+// isGone says whether the folder is one whose removal stopped. No install works in it, so whoever holds Lock may go on.
+func isGone(o own) bool { return isTemp(o) && strings.HasPrefix(o.name, gonePrefix) }
 
 // Installed says whether there is anything for Remove: a setting, a pack folder or vectors. bytes is what they take.
 func Installed(home string, set *config.SearchPack) (there bool, bytes int64) {

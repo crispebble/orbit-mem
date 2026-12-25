@@ -102,48 +102,49 @@ func TestInspect_거듭_실패한_기억을_센다(t *testing.T) {
 
 func TestNotice_오류가_새로_생길_때마다_한_번만_알린다(t *testing.T) {
 	b := newBox(t)
-	notice := func(want bool) {
+	notice := func(want string) {
 		t.Helper()
 		testtier.Heavy(t, "file SQLite")
 		if got := Notice(b.home, b.set()); got != want {
-			t.Fatalf("알림 %v, want %v", got, want)
+			t.Fatalf("알림 %q, want %q", got, want)
 		}
 	}
-	notice(false) // 벡터 파일이 없다
+	notice("") // 벡터 파일이 없다
 	if _, err := os.Stat(b.vectorsPath()); err == nil {
 		t.Fatal("벡터 파일을 만들었다")
 	}
 	b.save("계약 해지")
 	b.work()
-	notice(false)
+	notice("")
 	b.behave(fake{Start: "exit"})
 	b.save("백업 복구")
 	_ = Work(t.Context(), b.home)
 	b.turn(false)
-	notice(false)
+	notice("")
 	b.turn(true)
 	unlock, ok, err := Lock(b.home, 0)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	notice(false) // 도는 채우기를 막지 않고, 알렸다고 적지 못했으니 다음에 알린다
+	notice("") // 도는 채우기를 막지 않고, 알렸다고 적지 못했으니 다음에 알린다
 	unlock()
-	notice(true)
-	notice(false)
+	notice("encoder")
+	notice("")
 	_ = Work(t.Context(), b.home) // 같은 오류가 이어진다
-	notice(false)
+	notice("")
 	b.behave(fake{})
 	b.work()
-	notice(false)
+	notice("")
 	time.Sleep(2 * time.Millisecond) // 두 오류의 시각이 다르게
 	b.behave(fake{Start: "exit"})
 	b.save("안내")
 	_ = Work(t.Context(), b.home)
-	notice(true)
-	notice(false)
+	notice("encoder")
+	notice("")
 }
 
 func TestNotice_파일이_없거나_쓸_수_없는_버전도_한_번_알린다(t *testing.T) {
+	want := map[string]string{"파일": "files", "버전": "unusable"}
 	for name, breakIt := range map[string]func(*testing.T, *box){
 		"파일": func(t *testing.T, b *box) {
 			if err := os.Remove(filepath.Join(b.dir, manifest.FileName)); err != nil {
@@ -157,7 +158,7 @@ func TestNotice_파일이_없거나_쓸_수_없는_버전도_한_번_알린다(t
 			b.save("계약 해지")
 			b.work()
 			breakIt(t, b)
-			if !Notice(b.home, b.set()) || Notice(b.home, b.set()) {
+			if Notice(b.home, b.set()) != want[name] || Notice(b.home, b.set()) != "" {
 				t.Fatal("한 번 알리지 않았다")
 			}
 		})
@@ -167,7 +168,7 @@ func TestNotice_파일이_없거나_쓸_수_없는_버전도_한_번_알린다(t
 func TestNotice_확장팩이_없으면_아무것도_열지_않는다(t *testing.T) {
 	testtier.Heavy(t, "file SQLite")
 	home := filepath.Join(t.TempDir(), "none")
-	if Notice(home, nil) || Notice(home, &config.SearchPack{Name: "x", Version: "1"}) {
+	if Notice(home, nil) != "" || Notice(home, &config.SearchPack{Name: "x", Version: "1"}) != "" {
 		t.Fatal("알렸다")
 	}
 	if s := Inspect(home, nil); s.State != StateNone || s.Bytes != 0 {

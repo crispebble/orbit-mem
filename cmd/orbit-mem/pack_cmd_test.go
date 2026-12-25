@@ -548,7 +548,7 @@ func TestPackCmd_CtrlC로_멈추면_종료_1이고_다음에_어떻게_되는지
 		}
 	}
 	t.Run("install", func(t *testing.T) {
-		_, file := sellPack(t)
+		entry, file := sellPack(t)
 		h := home(t)
 		roomy(t)
 		stop(t, "downloads it from the start", "pack", "install", "--yes")
@@ -560,6 +560,14 @@ func TestPackCmd_CtrlC로_멈추면_종료_1이고_다음에_어떻게_되는지
 		stop(t, "to go on", "pack", "install", "--yes") // 받아 둔 것을 다시 쓴다
 		if set := setUpPack(t); set == nil || !set.On {
 			t.Fatalf("%+v", set)
+		}
+		// 받아 둔 것을 확인하는 중에 멈춘다.
+		if err := os.WriteFile(filepath.Join(pack.Dir(h, entry.Name, entry.Version), interruptFile), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, errOut, code := run(t, "", "pack", "install", "--yes")
+		if code != 1 || !strings.Contains(errOut, "to go on") || strings.Contains(out, "Downloading") {
+			t.Fatalf("%d %q\n%s", code, errOut, out)
 		}
 	})
 	t.Run("on", func(t *testing.T) {
@@ -745,5 +753,43 @@ func TestPackOffer_크기는_백만_바이트를_1MB로_센다(t *testing.T) {
 	(&app{stdout: &out}).packOffer(pack.Offer{Download: pack.Download{URL: "https://example.com/x", Size: 181_245_613, Unpacked: 243_000_000}}, "")
 	if got := out.String(); !strings.Contains(got, "181 MB from example.com") || !strings.Contains(got, "takes 243 MB once installed") {
 		t.Fatalf("%s", got)
+	}
+}
+
+// 다시 켜 보아도 고쳐지지 않는 고장이다. 어디서나 이 컴퓨터에서 쓸 수 없다고 하고 새 버전을 기다리게 한다.
+func TestDoctor_계산이_틀린_확장팩은_다시_켜라고_하지_않는다(t *testing.T) {
+	h := home(t)
+	roomyHost(t)
+	onTerminal(t)
+	p := putPack(t, h, true)
+	forgetSeed(t, seed(t), "계약 갱신 절차")
+	packWorkNow(t)
+	file := filepath.Join(pack.Dir(h, p.Name, p.Version), manifest.FileName)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, bytes.Replace(raw, []byte("14.08"), []byte("9"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, errOut, code := run(t, "", "pack", "on"); code != 1 || !strings.Contains(errOut, "cannot be used here") || !strings.Contains(errOut, "orbit-mem update") {
+			t.Fatalf("%d %s", code, errOut)
+		}
+		for _, args := range [][]string{{"pack", "status"}, {"doctor"}} {
+			out := mustRun(t, "", args...)
+			if !strings.Contains(out, "cannot be used on this computer") || !strings.Contains(out, "→ orbit-mem update") || strings.Contains(out, "orbit-mem pack on") {
+				t.Fatalf("%v:\n%s", args, out)
+			}
+		}
+	}
+	start := func(session string) string {
+		return mustRun(t, strings.Replace(startInput, "s-1", session, 1), "hook", "session-start", "--host", "claude")
+	}
+	if out := start("s-1"); !strings.Contains(out, "이 컴퓨터에서 쓸 수 없습니다") || !strings.Contains(out, "orbit-mem update") || strings.Contains(out, "키워드로만") {
+		t.Fatalf("%s", out)
+	}
+	if out := start("s-2"); strings.Contains(out, "검색 모델 확장팩") {
+		t.Fatalf("다시 알렸다: %s", out)
 	}
 }

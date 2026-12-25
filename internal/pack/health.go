@@ -11,7 +11,7 @@ import (
 
 // Problem is something wrong with the pack of the settings. Its text does not hold the text of a memory.
 type Problem struct {
-	ID   string // unusable | files | encoder
+	ID   string // unusable | files | encoder | self-check
 	Fix  string // the command that mends it
 	text func() string
 }
@@ -21,6 +21,7 @@ func (p *Problem) Error() string { return p.text() }
 const (
 	fixInstall = "orbit-mem pack install"
 	fixOn      = "orbit-mem pack on"
+	fixUpdate  = "orbit-mem update"
 )
 
 // openWhole is openPack, and looks whether every file is there with its size. Its error is a *Problem.
@@ -99,7 +100,16 @@ func Inspect(home string, set *config.SearchPack) Status {
 					s.Problems = append(s.Problems, problem)
 				}
 			}
-			if problem == nil { // 파일이 망가졌으면 그것이 까닭이고, 고치는 명령도 하나다
+			score := scoreFault(m.fault)
+			if score != nil {
+				s.LastError = i18n.T("pack.problem.scores", score.Got, score.Want)
+			}
+			switch {
+			case problem != nil: // 파일이 망가졌으면 그것이 까닭이고, 고치는 명령도 하나다
+			case score != nil:
+				s.Problems = append(s.Problems, &Problem{ID: "self-check", Fix: fixUpdate,
+					text: func() string { return i18n.T("pack.problem.self_check", score.Got, score.Want) }})
+			default:
 				s.Problems = append(s.Problems, &Problem{ID: "encoder", Fix: fixOn,
 					text: func() string { return i18n.T("pack.problem.encoder", m.fault) }})
 			}
@@ -147,47 +157,57 @@ func Newer(set config.SearchPack) (CatalogEntry, Download, bool) {
 // published says whether the archive is made: without its hash nothing could tell whether a file is it.
 func (d Download) published() bool { return d.URL != "" && d.SHA256 != "" && d.Size > 0 }
 
-// Notice says whether a session that starts should tell of a problem with the pack set names: one is told once, until it
-// is over and another begins. A problem with the files is noticed here, for no fill may have come upon it yet. When there
-// is no vector file to keep in that it was told, or a fill holds the lock, it says no. Without a pack that is on it opens
+// Notice gives the ID of the problem with the pack set names that a session that starts should tell of, or "": one is told
+// once, until it is over and another begins. A problem with the files is noticed here, for no fill may have come upon it yet. When there
+// is no vector file to keep in that it was told, or a fill holds the lock, it gives none. Without a pack that is on it opens
 // no file.
-func Notice(home string, set *config.SearchPack) bool {
+func Notice(home string, set *config.SearchPack) string {
 	if set == nil || !set.On {
-		return false
+		return ""
 	}
 	_, problem := openWhole(home, *set)
 	if f, err := openVectors(home); err != nil {
-		return false
+		return ""
 	} else {
 		m, err := f.model(set.Name, set.Version)
 		f.close()
 		if err != nil || (problem == nil && !m.untold()) || (problem != nil && m.fault != "" && !m.untold()) {
-			return false // 알릴 것이 없으면 잠금을 건드리지 않는다: 그때 온 채우기를 막는다
+			return "" // 알릴 것이 없으면 잠금을 건드리지 않는다: 그때 온 채우기를 막는다
 		}
 	}
 	unlock, ok, err := Lock(home, 0)
 	if err != nil || !ok {
-		return false
+		return ""
 	}
 	defer unlock()
 	f, err := openVectors(home)
 	if err != nil {
-		return false
+		return ""
 	}
 	defer f.close()
 	m, err := f.model(set.Name, set.Version)
 	if err != nil {
-		return false
+		return ""
 	}
 	if problem != nil && m.fault == "" {
 		if f.setFault(m.fingerprint, problem.Error(), time.Now()) != nil {
-			return false
+			return ""
 		}
 		if m, err = f.model(set.Name, set.Version); err != nil {
-			return false
+			return ""
 		}
 	}
-	return m.untold() && f.write(statement{`UPDATE models SET told_at=error_at WHERE fingerprint=?`, []any{m.fingerprint}}) == nil
+	if !m.untold() || f.write(statement{`UPDATE models SET told_at=error_at WHERE fingerprint=?`, []any{m.fingerprint}}) != nil {
+		return ""
+	}
+	var p *Problem
+	switch {
+	case errors.As(problem, &p):
+		return p.ID
+	case scoreFault(m.fault) != nil:
+		return "self-check"
+	}
+	return "encoder"
 }
 
 // modelRow is what the vector file keeps about a pack.
