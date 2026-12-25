@@ -97,6 +97,39 @@ func TestWordIndex_고쳐서_사라진_단어는_표현의_길이에_들지_않�
 	}
 }
 
+// 백업을 되살린 뒤 고치면 담아 둔 것과 버전은 같고 글이 다른 기억이 생긴다. 그때는 updated_at만 다르다.
+func TestWordIndex_버전이_같아도_updated_at이_다르면_새_글로_계산한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "드라이런 절차", "배포 순서", "")
+	saveDoc(t, s, "말투 규칙", "", "")
+	phrase, ids := []string{"배포"}, []string{m.ID}
+	like := func(x *wordIndex) float64 {
+		t.Helper()
+		r, err := x.read(s.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.similarities(r, phrase, ids)[m.ID]
+	}
+	var used, cold wordIndex
+	if v := like(&used); v <= 0 {
+		t.Fatalf("전제: 처음 글의 유사도 %v", v)
+	}
+	if _, err := s.db.Exec(`UPDATE memories SET body='서버 배포 서버를 서버가 화면', updated_at=updated_at+1 WHERE id=?`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if now := mustGet(t, s, m.ID); now.Version != m.Version || now.UpdatedAt == m.UpdatedAt {
+		t.Fatalf("전제: 버전 %d → %d, updated_at %d → %d", m.Version, now.Version, m.UpdatedAt, now.UpdatedAt)
+	}
+	before := used.kept.Load().docs[m.ID]
+	if got, want := like(&used), like(&cold); got != want {
+		t.Errorf("유사도 %v, 새 글의 유사도 %v", got, want)
+	}
+	if used.kept.Load().docs[m.ID] == before {
+		t.Error("옛 글의 단어를 그대로 담아 두었다")
+	}
+}
+
 // 단어 번호표의 글자는 기억 글 전체를 붙잡지 않고(사본), 같은 단어는 같은 번호를 쓴다.
 func TestWordIndex_같은_단어는_기억이_달라도_한_번호다(t *testing.T) {
 	var x wordIndex
