@@ -382,3 +382,54 @@ func TestClaudeMarketplace_기본값과_검증(t *testing.T) {
 		}
 	}
 }
+
+// 검색 모델 확장팩(searchPack): 없으면 확장팩이 없는 것이고, 파일에도 키가 생기지 않는다.
+func TestSearchPack_기본은_없고_저장해도_키가_생기지_않는다(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := Save(p, Default()); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if c, err := Load(p); err != nil || c.SearchPack != nil || strings.Contains(string(b), "searchPack") {
+		t.Fatalf("%+v %v %s", c.SearchPack, err, b)
+	}
+}
+
+func TestSearchPack_쓴_값을_다시_읽고_비우면_키가_사라진다(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	c := Default()
+	c.SearchPack = &SearchPack{Name: "some-model", Version: "2", On: true}
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ SearchPack map[string]any }
+	b, _ := os.ReadFile(p)
+	if err := json.Unmarshal(b, &file); err != nil || len(file.SearchPack) != 3 ||
+		file.SearchPack["name"] != "some-model" || file.SearchPack["version"] != "2" || file.SearchPack["on"] != true {
+		t.Fatalf("%v %s", err, b)
+	}
+	got, err := Load(p)
+	if err != nil || got.SearchPack == nil || *got.SearchPack != *c.SearchPack {
+		t.Fatalf("%+v %v", got.SearchPack, err)
+	}
+	got.SearchPack = nil
+	if err := Save(p, got); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); strings.Contains(string(b), "searchPack") {
+		t.Fatalf("비운 뒤에도 남았다: %s", b)
+	}
+}
+
+// 쓸 수 없는 값은 확장팩만 쓰지 못하게 할 뿐, 설정 전체를 못 읽게 하지 않는다.
+func TestSearchPack_모르는_확장팩과_빈_이름도_설정을_막지_않는다(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	for _, raw := range []string{`{"searchPack":{"on":true}}`, `{"searchPack":{"name":"../x","version":"?","on":true}}`, `{"searchPack":null}`} {
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
