@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -152,7 +153,7 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 					list = append(list, m.ID)
 				}
 				out, data = r, ids(list)
-				data["query"] = memory.ClipRunes(memory.MaskSecrets(in.Query), 200)
+				maps.Copy(data, findData(in))
 			}
 		}
 	case "memory_get":
