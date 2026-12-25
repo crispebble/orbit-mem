@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -359,14 +360,28 @@ func TestPack_요청_훅과_why가_뜻으로_맞은_기억을_보인다(t *testi
 
 func TestWhyText_뜻_점수의_글에_숫자가_다_든다(t *testing.T) {
 	args := []string{"11.00", "7.00", "4", "1.05", "10.17", "8.14"}
-	for _, code := range []string{"meaning_sure", "meaning_candidate", "meaning_low"} {
-		text := whyText(code, args)
-		if strings.HasPrefix(text, code) || strings.Contains(text, "%!") {
-			t.Fatalf("%s: %q", code, text)
+	t.Cleanup(func() { i18n.Set(i18n.EN) })
+	for _, lang := range []i18n.Lang{i18n.KO, i18n.EN} {
+		i18n.Set(lang)
+		for _, code := range []string{"meaning_sure", "meaning_candidate", "meaning_low", "meaning_below_sure"} {
+			text := whyText(code, args)
+			if strings.HasPrefix(text, code) || strings.Contains(text, "%!") {
+				t.Errorf("%s %s: %q", lang, code, text)
+				continue
+			}
+			for _, a := range args {
+				if !strings.Contains(text, a) {
+					t.Errorf("%s %s: %q에 %s가 없다", lang, code, text, a)
+				}
+			}
 		}
-		for _, a := range args {
-			if !strings.Contains(text, a) {
-				t.Errorf("%s: %q에 %s가 없다", code, text, a)
+	}
+	// 확실 기준에만 못 미친 까닭은 후보 단이 꺼졌다는 것까지 말한다.
+	for lang, want := range map[i18n.Lang][]string{i18n.KO: {"확실 기준 밑", "후보 단이 꺼져"}, i18n.EN: {"below the sure score", "candidate tier is off"}} {
+		i18n.Set(lang)
+		for _, w := range want {
+			if text := whyText("meaning_below_sure", args); !strings.Contains(text, w) {
+				t.Errorf("%s: %q에 %q가 없다", lang, text, w)
 			}
 		}
 	}

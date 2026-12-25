@@ -278,6 +278,7 @@
   "cli.why.meaning_sure": "뜻으로 맞음: 합친 점수 %s = 벡터 %s + %s × 키워드 %s (확실 %s 이상, 후보 %s 이상)",
   "cli.why.meaning_candidate": "뜻으로 후보 단에 듦(제목과 id만 보임): 합친 점수 %s = 벡터 %s + %s × 키워드 %s (확실 %s 이상, 후보 %s 이상)",
   "cli.why.meaning_low": "합친 점수가 기준 밑: %s = 벡터 %s + %s × 키워드 %s (확실 %s 이상, 후보 %s 이상)",
+  "cli.why.meaning_below_sure": "합친 점수가 확실 기준 밑이고 후보 단이 꺼져 있음: %s = 벡터 %s + %s × 키워드 %s (확실 %s 이상, 후보 %s 이상)",
   "cli.why.domain_line": "분야 「%s」은 줄 하나만 듭니다(확실한 줄의 분야 줄이나 같은 분야의 앞선 후보 한 줄)",
   "cli.why.observed": "이 세션에 넣은 기록 있음(%s)",
   "cli.why.would_inject": "세션 기록 없음. 지금 이 요청이면 %s번째로 들어감",

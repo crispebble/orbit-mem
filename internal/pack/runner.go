@@ -140,7 +140,7 @@ func (r *runner) Encode(ctx context.Context, text string) ([]byte, error) {
 		return nil, err
 	}
 	if answer.Error != nil {
-		return nil, &encoderError{reason: "the encoder could not encode the text", words: *answer.Error}
+		return nil, &encoderError{reason: "the encoder could not encode the text", words: *answer.Error, refused: true}
 	}
 	v, err := base64.StdEncoding.Strict().DecodeString(*answer.Vector)
 	if err != nil || len(v) > maxVector || len(v)%3 != 0 {

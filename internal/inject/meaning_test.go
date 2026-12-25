@@ -248,9 +248,16 @@ func TestDiagnose_쓸_벡터가_있으면_합친_점수와_두_기준값을_말�
 	}
 	cfg := config.Default()
 	cfg.RecallMaxLines = 3
-	d := ask(cfg, maybe)
-	if st := stages(d)[StageSelected]; st.Code != "meaning_low" || !slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "candidate_off" }) {
-		t.Errorf("후보 단이 꺼지면: %+v %+v", st, d.Notes)
+	// 후보 단이 꺼져 있으면, 후보 기준은 넘고 확실 기준에 못 미친 것과 후보 기준에도 못 미친 것은 까닭이 다르다.
+	for _, c := range []struct {
+		m           memory.Memory
+		code, value string
+	}{{maybe, "meaning_below_sure", "9.00"}, {low, "meaning_low", "3.00"}} {
+		d := ask(cfg, c.m)
+		want := Stage{Name: StageSelected, Status: No, Code: c.code, Args: []string{c.value, c.value, "4", "0.00", "10.17", "8.14"}}
+		if st := stages(d)[StageSelected]; !reflect.DeepEqual(st, want) || !slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "candidate_off" }) {
+			t.Errorf("후보 단이 꺼지면: %+v %+v, want %+v", st, d.Notes, want)
+		}
 	}
 }
 
