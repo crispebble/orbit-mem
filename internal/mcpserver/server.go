@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/sessionlink"
 	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -77,7 +78,7 @@ type Options struct {
 
 // RunSessionPrefix starts the session id an MCP server gives itself when the host gave none (one run of the
 // server).
-const RunSessionPrefix = "run-"
+const RunSessionPrefix = sessionlink.RunPrefix
 
 // Transcript is the port of a reader of the host's conversation records: Digest gives a session's turns for the
 // cleanup material (transcript.Reader).
@@ -183,7 +184,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 				ids = append(ids, m.ID)
 			}
 			d := findData(in)
-			d["results"], d["scope"], d["ids"], d["tags"] = len(out.Items), in.Scope, ids, len(in.Tags)
+			d["results"], d["ids"] = len(out.Items), ids
 			return d
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_get", Description: "id로 기억 여러 개를 읽는다. 본문·출처·links(함께 읽을 기억).", Annotations: readHints()},
@@ -298,12 +299,19 @@ func checkPhrases(phrases []string) error {
 	return nil
 }
 
-// findData is what the use event of a memory_find keeps of the words asked for, the same for the MCP server and a
-// host call. Secrets are masked before the cut, so a cut cannot leave a part of one. queries is left out when no
+// findData is what the use event of a memory_find keeps of what was asked, the same for the MCP server and a
+// host call: the words, the scope, and how many values each filter had. The values of the filters are not kept;
+// the counts are enough to tell that a search cannot be made again (pack.Check). kinds and states are left out
+// when 0. Secrets are masked before the cut, so a cut cannot leave a part of one. queries is left out when no
 // phrase remains: the metrics count a search that has it as one given other phrases.
 func findData(in FindIn) map[string]any {
 	keep := func(s string) string { return memory.ClipRunes(memory.MaskSecrets(s), maxPhraseRunes) }
-	d := map[string]any{"query": keep(in.Query)}
+	d := map[string]any{"query": keep(in.Query), "scope": in.Scope, "tags": len(in.Tags)}
+	for name, n := range map[string]int{"kinds": len(in.Kinds), "states": len(in.States)} {
+		if n > 0 {
+			d[name] = n
+		}
+	}
 	if phrases := cleanPhrases(in.Queries); len(phrases) > 0 {
 		for i, p := range phrases {
 			phrases[i] = keep(p)
