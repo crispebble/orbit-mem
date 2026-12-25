@@ -261,8 +261,10 @@ func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMean
 		switch {
 		case strong:
 			add(Yes, "meaning_sure", args...)
-		case gate.on() && gate.pass(hit, 0):
+		case gate.pass(hit, 0) && gate.on():
 			add(Yes, "meaning_candidate", args...)
+		case gate.pass(hit, 0): // 후보 기준은 넘었다: 안 보인 까닭은 점수가 아니라 꺼진 후보 단이다
+			add(No, "meaning_below_sure", args...)
 		default:
 			add(No, "meaning_low", args...)
 		}
