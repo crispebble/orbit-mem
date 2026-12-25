@@ -143,7 +143,8 @@ func turn(role, text string, at time.Time, limit int) Turn {
 }
 
 // toolGist is what a tool call's input says it does: the first of toolKeys it has, else its string values
-// in key order. Secrets are masked by turn.
+// in key order. A search may give only other phrases (queries, a list): where no query is given they are its
+// gist, joined. Secrets are masked and the length is cut by turn.
 func toolGist(raw json.RawMessage) string {
 	var in map[string]any
 	if json.Unmarshal(raw, &in) != nil {
@@ -152,6 +153,11 @@ func toolGist(raw json.RawMessage) string {
 	for _, k := range toolKeys {
 		if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
 			return v
+		}
+		if k == "query" { // query의 자리에서 대신하므로, query보다 앞선 칸은 그대로 앞선다
+			if v := phrasesOf(in["queries"]); v != "" {
+				return v
+			}
 		}
 	}
 	keys := make([]string, 0, len(in))
@@ -166,4 +172,16 @@ func toolGist(raw json.RawMessage) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// phrasesOf joins the strings of a list, blank ones left out; "" for a value that is not a list.
+func phrasesOf(v any) string {
+	list, _ := v.([]any)
+	var out []string
+	for _, e := range list {
+		if p, ok := e.(string); ok && strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " ")
 }

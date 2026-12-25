@@ -254,7 +254,7 @@ func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], 
 
 // FindIn is memory_find's input.
 type FindIn struct {
-	Query string `json:"query,omitempty" jsonschema:"찾을 말. 비우면 최근 것부터"`
+	Query string `json:"query,omitempty" jsonschema:"찾을 말. queries까지 비우면 최근 것부터"`
 	// Queries are other phrases for what Query asks (memory.FindInput.Queries), cleaned and limited by cleanPhrases
 	// and checkPhrases. Query may be empty.
 	Queries []string `json:"queries,omitempty" jsonschema:"query와 같은 것을 찾는 다른 표현 3~4개(함께 찾는다): 쉬운 말과 전문 용어, 한국어와 영어. 다른 주제는 따로 찾는다. 8개 이하, 각 200자 이하"`
