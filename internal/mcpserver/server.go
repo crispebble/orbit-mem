@@ -73,6 +73,13 @@ type Options struct {
 	// Transcript reads a session's conversation record for the cleanup material's digest (learn_tools.go).
 	// nil: the material leaves every digest out.
 	Transcript Transcript
+	// Meaning scores the memories by meaning for memory_find (the search model pack); nil, or a nil answer, finds
+	// by the keywords alone. A find that also asks for replaced or removed memories does not call it: it keeps the
+	// order of the keywords. It is called on every find, so a long-lived server follows the settings.
+	Meaning memory.MeaningFunc
+	// Changed, when set, is called once after each write tool that succeeded (memory_save, memory_update,
+	// memory_revert, memory_learn_report, memory_learn_done), before its answer is sent, so it must return at once.
+	Changed func()
 }
 
 // RunSessionPrefix starts the session id an MCP server gives itself when the host gave none (one run of the
@@ -318,6 +325,13 @@ type FindOut struct {
 	Items []FindItem `json:"items"`
 }
 
+// changed tells the assembly point that a write tool succeeded (Options.Changed).
+func (h handlers) changed() {
+	if h.o.Changed != nil {
+		h.o.Changed()
+	}
+}
+
 func toolError(err error) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
 }
@@ -348,6 +362,9 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		}
 	}
 	f := memory.FindInput{Query: query, Queries: phrases, Related: related, Kinds: in.Kinds, States: states, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
+	if !withStale {
+		f.Meaning = h.o.Meaning
+	}
 	// 어긋남 칸의 보임 판정은 찾기 범위와 별개로 지금 자리를 본다: global로 찾아도 다른 프로젝트 기억의 제목은 싣지 않는다.
 	here := h.o.here()
 	seeFrom := &here
@@ -843,6 +860,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
+	h.changed()
 	out.Rewrites, out.Warnings = rewrites, append(warns, out.Warnings...)
 	return nil, out, nil
 }
@@ -1076,6 +1094,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if err != nil {
 			return fail(err)
 		}
+		h.changed()
 		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
 	}
 	who := h.o.who("", "")
@@ -1159,6 +1178,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 memory_revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
+	h.changed()
 	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
 }
 
@@ -1189,5 +1209,6 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 		r, _ := toolError(err)
 		return r, memory.RevertResult{}, nil
 	}
+	h.changed()
 	return nil, res, nil
 }
