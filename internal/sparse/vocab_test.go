@@ -137,6 +137,29 @@ func TestDocument_원본_도구의_유니코드_표를_따른다(t *testing.T) {
 	}
 }
 
+// 단어표에서 가장 긴 단어만큼만 찾으므로, 그 길이의 경계를 본다. 자르는 자리가 글자 가운데에 걸리는 경우를 포함한다.
+func TestDocument_가장_긴_단어까지의_조각을_찾는다(t *testing.T) {
+	v, err := OpenVocab(encodeVocab(append(testWords(),
+		testWord{"abcdefghij", 30, 22, 1}, testWord{"##abcdefghij", 31, 22, 1}, testWord{"가", 32, 23, 1}, testWord{"##나", 33, 24, 1})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		text string
+		want []int64
+	}{
+		{"abcdefghij", []int64{30}},
+		{"abcdefghijabcdefghija", []int64{30, 31, 15}},
+		{"가나나나나나", []int64{32, 33, 33, 33, 33, 33}},
+		{"a" + strings.Repeat("가", 8), []int64{idUnk}},
+	} {
+		want := slices.Concat([]int64{idCls, idDoc}, c.want, []int64{idSep})
+		if got := v.Document(c.text, 512); !slices.Equal(got, want) {
+			t.Errorf("Document(%q) = %v, want %v", c.text, got, want)
+		}
+	}
+}
+
 func TestDocument_max개에서_자르고_sep도_잘린다(t *testing.T) {
 	v := testVocab(t)
 	for _, c := range []struct {

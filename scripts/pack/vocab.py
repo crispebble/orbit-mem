@@ -60,6 +60,10 @@ def build(query_dir):
     with open(os.path.join(query_dir, "config.json"), encoding="utf-8") as f:
         canonical = json.load(f)["canonical_ids"]
     weights = read_weights(os.path.join(query_dir, "model.safetensors"))
+    # A negative or missing id would silently take the weight of another word.
+    check(canonical and all(type(term) is int and 0 <= term <= 0xFFFF for term in canonical), "wrong canonical_ids")
+    terms = max(canonical) + 1
+    check(len(weights) == terms, "%d weights for %d canonical ids" % (len(weights), terms))
     check_splitting(tokenizer)
 
     words = dict(tokenizer["model"]["vocab"])
@@ -92,10 +96,17 @@ def main():
         sys.exit(__doc__)
     out = sys.argv[2]
     data = build(sys.argv[1])
+    # OUT appears only when it is complete.
     partial = out + ".partial"
-    with open(partial, "wb") as f:
-        f.write(data)
-    os.replace(partial, out)
+    try:
+        with open(partial, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, out)
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
 
 
 if __name__ == "__main__":

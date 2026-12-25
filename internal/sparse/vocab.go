@@ -31,6 +31,8 @@ type Vocab struct {
 	entries []byte
 	words   []byte
 	n       int
+	// longest is the length in bytes of the longest word.
+	longest int
 
 	cls, sep, doc, unk uint16
 	// terms is one more than the highest canonical id.
@@ -85,6 +87,7 @@ func OpenVocab(b []byte) (*Vocab, error) {
 		if i > 0 && string(text) <= string(prev) {
 			return nil, fmt.Errorf("sparse: word %d is out of order", i)
 		}
+		v.longest = max(v.longest, len(text))
 		w := v.entry(i)
 		if !(w.weight >= 0 && w.weight <= math.MaxFloat32) {
 			return nil, fmt.Errorf("sparse: word %d has a wrong weight", i)
