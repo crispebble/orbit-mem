@@ -394,6 +394,7 @@ func (b *box) open() {
 
 // start starts the encoder of the pack, with a short limit only for the answers that never come.
 func (b *box) start(ctx context.Context) (Encoder, error) {
+	testtier.Heavy(b.t, "process")
 	e, err := StartEncoder(ctx, b.dir)
 	if err != nil {
 		return nil, err
