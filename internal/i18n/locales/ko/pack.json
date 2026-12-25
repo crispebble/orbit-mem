@@ -102,7 +102,7 @@
   "cli.pack.status.disk": "디스크: %.0fMB",
   "cli.pack.status.leftover": "확장팩의 파일이 남아 있습니다. 설치를 이어서 하기: orbit-mem pack install, 지우기: orbit-mem pack remove",
   "cli.pack.status.install": "설치하기: orbit-mem pack install",
-  "cli.pack.config_note": "검색 모델 확장팩이 켜져 있습니다. notUsedWithSearchPack에 적힌 설정은 벡터가 있는 기억에 쓰이지 않습니다.",
+  "cli.pack.config_note": "검색 모델 확장팩이 켜져 있습니다. 벡터가 있는 기억에는 notUsedWithSearchPack에 적힌 설정이 점수 판정에 쓰이지 않고, 채울 줄 수를 셀 때만 쓰입니다. 벡터가 없는 기억은 이 설정으로 판정합니다.",
   "cli.pack.newer": "새 검색 모델 확장팩이 있습니다: %s %s(%.0fMB). 설치하려면: orbit-mem pack install",
   "cli.pack.uninstall_left": "검색 모델 확장팩(%.0fMB)이 남아 있습니다. 지우려면 실행 파일을 지우기 전에 실행하세요: orbit-mem pack remove",
   "cli.doctor.problem.search-pack-unusable": "검색 모델 확장팩이 쓰이지 않아 키워드로 찾습니다: %v",

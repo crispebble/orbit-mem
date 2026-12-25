@@ -252,7 +252,7 @@ orbit-mem pack install --from <받은 파일>
 | `orbit-mem tool memory_find\|memory_get\|memory_save\|memory_update\|memory_revert\|activity_find --host H [--cwd D] [--session S] [--actor ai]` | MCP 클라이언트가 없는 호스트의 기억 도구. `--host`는 꼭 준다. 입력은 MCP 도구와 같은 JSON(stdin), 결과도 같은 값의 JSON(stdout, 들여쓰기와 `<>&` 이스케이프만 다르다), 도구 오류는 `{"error": …}`와 종료 1. 쓰는 쪽은 기본 AI이고, 호출은 그 호스트·세션의 `tool.<이름>` 사건으로 남는다 |
 | `orbit-mem host version\|context\|recall\|tool-context\|call\|delivered\|reset\|session-end\|gate [--actor ai]` | 호스트 계약 v2: 요청 JSON 하나를 stdin으로 받아 결과 JSON 하나를 stdout으로 낸다(종료 0 성공, 1 작업 오류, 2 사용법 오류). 어댑터가 부르는 입구다. `gate`는 에이전트를 띄우기 직전에 정리 에이전트 허용 여부를 답한다(아래 「배우는 정리」). `call`은 orbit-mem의 도구 이름(`memory_find`·`memory_get`·`memory_save`·`memory_update`·`memory_revert`·`activity_find`)만 받고, 모르는 이름은 `unknown-tool`이다. 계약 v1(`contract`가 1이거나 없음)도 한 판 동안 받는다: 확인 필드(`confirmQuote`·`userQuote`·`directive`)와 옛 `resolve` 일부는 무시하고 경고하며, 옛 `trail` op는 대화 기록 경로만 남긴다. 짝 파일은 `contract/host/v2/`·`contract/host/v1/`와 그 README |
 | `orbit-mem bench recall --cases <파일> [--db D] [--recall current,legacy] [--split all\|train\|test] [--set 키=값]… [--steps sessions.json] [--report 파일] [--json]` | 회상 평가 묶음을 돌려 적중·틀린 회상·넣지 않음·놓침 복구·글자 수를 잰다. 요청 훅의 「이 세션 중 바뀐 것」 줄은 회상이 아니라 따로(세션 소식) 센다. 모델을 부르지 않고 주어진 DB는 쓰지 않는다(원본은 열지 않고 임시 사본으로 돈다). `--db`가 옛 판 DB여도 받는다: 임시 사본만 지금 판으로 올려 쓰고(사본이라 백업은 만들지 않는다) 원본은 판과 바이트가 그대로다. 실행 파일보다 새 판인 DB는 거절한다. `bench extract`는 Claude Code 대화 기록에서 로컬 재생 사례를 뽑고 사례마다 단계 시각(`at`)을 남긴다. 사례에 시각이 있으면 사본을 사례마다 그 시각의 상태(그 뒤에 만든 기억은 없고 그 뒤의 고침·낡음은 그 전 판)로 맞추고 시계도 그 시각으로 옮겨 잰다. 정답 기억이 사례 뒤에 만들어졌으면 「그 시각엔 없던 정답」으로 따로 센다. 시각 없이 뽑은 옛 재생 사례는 `--steps`에 같은 추출의 `sessions.json`을 주면 단계가 같은 사례에만 시각을 붙이고 나머지는 「시각 모름」으로 뺀다. 꼴과 규칙은 `internal/bench/README.md` |
-| `orbit-mem why <기억 id> [요청 글…] [--cwd D] [--host H] [--session S] [--rules brief\|full] [--json]` | 「왜 안 나왔나」 진단. 저장됨·적격·선택됨·주입됨·전달됨·사용됨을 각자의 증거(그 세션의 `inject.*`·`inject.delivered`·`tool.memory_get`·`memory.used` 사건, 세션이 없으면 지금 요청으로 묶음을 다시 만들어 봄)로 따로 판정하고 멈춘 단계를 보인다. 벡터가 있는 기억은 벡터 점수·키워드 점수·합친 점수와 두 기준값을 보인다. 읽기만 한다 |
+| `orbit-mem why <기억 id> [요청 글…] [--cwd D] [--host H] [--session S] [--rules brief\|full] [--json]` | 「왜 안 나왔나」 진단. 저장됨·적격·선택됨·주입됨·전달됨·사용됨을 각자의 증거(그 세션의 `inject.*`·`inject.delivered`·`tool.memory_get`·`memory.used` 사건, 세션이 없으면 지금 요청으로 묶음을 다시 만들어 봄)로 따로 판정하고 멈춘 단계를 보인다. 벡터가 있는 기억은 합친 점수와 그것을 이루는 값(벡터·바탕·키워드·종류), 기준값 셋(확실·후보·바닥)을 보인다. 읽기만 한다 |
 | `orbit-mem place [--cwd D] [--json]` | 제품 지도(`config.json`의 `products`, 아래 「적용 대상·제품 지도·상시 핵심」)가 폴더를 어느 제품으로 보는지: 범위 키, 제품(여럿이면 여러 제품 폴더), 여기서 `appliesTo` 없이 저장한 기억의 적용 대상. 읽기만 한다 |
 | `orbit-mem place --suggest [--root D] [--json]` | 이 컴퓨터의 저장소 원격과 작업 폴더(기본 `~/_workspace`)로 제품 지도 첫 표를 제안한다. 설정은 쓰지 않는다: `products`에 넣고 틀린 줄만 고친다 |
 | `orbit-mem core --suggest [--scope S] [--json]` · `core --pin <id,…> [--quote Q]` | 상시 핵심 처음 뽑기 제안(읽기만)과 고른 기억 승격(아래 「적용 대상·제품 지도·상시 핵심」) |
@@ -266,7 +266,7 @@ orbit-mem pack install --from <받은 파일>
 | `orbit-mem ledger [--all]` | 원장(모든 기억 변경)과 옛 효과 판정 |
 | `orbit-mem backup [list\|status\|restore <사본> [--yes]]` | 지금 사본 만들기(하루 규칙과 관계없이), 사본 목록, 상태, 복구. 아래 「백업」 |
 | `orbit-mem tidy [--json]` | 하루 정리를 지금 돌리고 한 일을 센다(날과 관계없이, 그날 표시도 남긴다). `--json`은 `{judged, reverted, closed, reviewed, moved, deadLinks, errors}`이고 `judged`·`reverted`는 늘 0이다. 아래 「하루 정리」 |
-| `orbit-mem config`, `orbit-mem version` | 설정 보기·바꾸기, 판. 회상 설정 `recall`은 아래 「회상 설정」. 검색 모델 확장팩이 켜져 있으면 `config`가 벡터 있는 기억에 쓰이지 않는 설정을 `notUsedWithSearchPack`에 보인다 |
+| `orbit-mem config`, `orbit-mem version` | 설정 보기·바꾸기, 판. 회상 설정 `recall`은 아래 「회상 설정」. 검색 모델 확장팩이 켜져 있으면 `config`가 벡터 있는 기억의 판정에 쓰이지 않는 설정을 `notUsedWithSearchPack`에 보인다 |
 
 ## 훅이 넣는 것
 
@@ -304,7 +304,18 @@ orbit-mem pack install --from <받은 파일>
 3. 맞은 뜻 있는 낱말의 비율이 문턱 이상이다. 맞은 낱말이 하나뿐이면 `recallMinCoverageOneWord`, 둘 이상이면 `recallMinCoverage`.
 4. 찾기 점수가 3까지 넘은 기억 가운데 1위 점수의 `recallMinRelative`배 이상이다. 이미 이 세션에 준 기억도 1위 계산에는 든다.
 
-검색 모델 확장팩이 켜져 있으면 쓸 벡터가 있는 기억은 다르게 판정한다. 점수는 「벡터 점수 + 4 × 키워드 점수」를 키워드 점수와 같은 0.2와 0.3 문턱으로 볼 수 있게 환산한 값이다. 환산한 값이 0.3 이상이면 확실한 줄, 0.2 이상이면 후보 줄에 들 수 있다. 이 기억에는 `recallMinScore`, `recallMinCoverage`, `recallMinCoverageOneWord`, `recallMinRelative`, `recallCandidateMinScore`, `recallCandidateMinRelative`가 쓰이지 않는다(`orbit-mem config`의 `notUsedWithSearchPack`). 위 1번(뜻 있는 낱말 2개 이상), 줄 수와 글자 상한, 이미 준 기억을 빼는 규칙은 그대로다. 벡터가 없는 기억은 위 문을 그대로 쓴다.
+검색 모델 확장팩이 켜져 있으면 쓸 벡터가 있는 기억은 다르게 판정한다.
+
+- 합친 점수는 「벡터 점수 - 바탕 점수 + 4 × 키워드 점수 - 종류 값」이다.
+  - 바탕 점수는 그 요청에서 관련 없는 기억이 받는 벡터 점수다. 벡터 점수는 요청이 길수록 어느 기억에서나 커지므로, 그 몫을 빼야 짧은 요청과 긴 요청을 같은 기준으로 볼 수 있다. 벡터가 있는 모든 기억의 점수의 중앙값과, 요청의 단어 무게로 어림한 값을 섞어 구한다. 기억이 적을수록 어림한 값에 기댄다.
+  - 종류 값은 규칙과 결정을 교훈과 사실보다 1점 앞세운다. 어느 쪽 기억이 많을수록 그쪽의 값이 0에 가깝고, 한쪽 기억만 있으면 0이라 아무 영향이 없다.
+- 7.5 이상이면 확실한 줄, 6.0 이상이면 후보 줄에 들 수 있다.
+- 후보 줄이 켜져 있으면, 6.0에 못 미쳐도 바닥 4.0 이상인 기억을 점수 순으로 더 보여 「키워드만으로 판정했다면 보였을 줄 수」까지 채운다. 확장팩을 켰다고 보이는 줄이 줄지 않게 하려는 것이다. 이렇게 채운 줄은 후보 줄 뒤에 붙고, 글자 수가 모자라면 먼저 빠진다. 그 줄 수는 이 세션에 아무것도 준 적이 없다고 보고 센다.
+- 벡터가 없는 기억은 위 문과 아래 「후보 줄」의 문턱을 그대로 쓰고, 줄을 채우는 데는 쓰이지 않는다. 기준을 넘은 기억끼리는 합친 점수를 키워드 점수의 눈금(후보 0.2, 확실 0.3)으로 환산해 함께 줄 세운다.
+- `recallMinScore`, `recallMinCoverage`, `recallMinCoverageOneWord`, `recallMinRelative`, `recallCandidateMinScore`, `recallCandidateMinRelative`는 이 기억의 점수를 판정하는 데 쓰이지 않고, 채울 줄 수를 셀 때만 쓰인다(`orbit-mem config`의 `notUsedWithSearchPack`).
+- 위 1번(뜻 있는 낱말 2개 이상), 줄 수와 글자 상한, 분야당 한 줄, 이미 준 기억을 빼는 규칙은 그대로다.
+
+이 규칙은 요청 회상에만 있다. `memory_find`와 `orbit-mem search`는 「벡터 점수 + 4 × 키워드 점수」로 순서를 정하고, 낱말이 하나도 맞지 않은 기억은 이 점수가 8.14 이상일 때만 찾는다.
 
 | 키 | 기본 | 범위 | 뜻 |
 | --- | --- | --- | --- |

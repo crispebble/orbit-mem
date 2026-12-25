@@ -1609,8 +1609,10 @@ type FindInput struct {
 	// word matches, and the score of a memory with a usable vector is the combined one. It is not called for an
 	// empty query.
 	Meaning MeaningFunc
-	// asked is what Meaning gave for this find; findScored sets it before readFind.
-	asked *Meaning
+	// recallBy, when set, judges what Meaning gives by its Recall (RecallHitsMeaning).
+	recallBy *RecallBy
+	// asked is how this find judges by what Meaning gave; findScored sets it before readFind.
+	asked *meaningJudge
 }
 
 // Hit is a found memory with its score for the query: 0~1 for each query on its own (rank.go), the mean over
@@ -1626,6 +1628,8 @@ type Hit struct {
 	// Keyword is the score without the meaning: the same as Score unless Combined. A memory only its vector found
 	// matched no keyword, so it has 0 here, or with FindInput.Related the share its word similarity adds.
 	Keyword float64
+	// made is RecallHit.Meaning, set by a recall only.
+	made *RecallMeaning
 }
 
 // Find returns matching memories ranked by score, then confirmed before candidate, then the memories of
@@ -1668,7 +1672,11 @@ func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
 	in.asked = nil
 	if in.Meaning != nil {
 		if p := in.phrases(); len(p) > 0 {
-			in.asked = in.Meaning(p).usable()
+			if got := in.Meaning(p); in.recallBy != nil {
+				in.asked = got.forRecall(in.recallBy)
+			} else {
+				in.asked = got.find()
+			}
 		}
 	}
 	// ReadOnly는 쓰기 잠금 없이 연다: modernc sqlite는 _txlock=immediate 연결에서도 이때 BEGIN(DEFERRED)을 쓴다. WAL이라
@@ -1866,8 +1874,8 @@ func rankFind(in FindInput, read findRead) []Hit {
 			h.Keyword = scores[m.ID]
 			h.Score = h.Keyword
 			if v, ok := read.vectors[m.ID]; ok {
-				if score, ok := in.asked.combined(v, h.Keyword); ok {
-					h.Score, h.Combined = score, true
+				if score, made, ok := in.asked.combined(m.ID, v, h.Keyword); ok {
+					h.Score, h.Combined, h.made = score, true, made
 				}
 			}
 			if !h.Combined && h.Score <= 0 {

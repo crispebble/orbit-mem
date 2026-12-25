@@ -1,7 +1,9 @@
 package pack
 
 import (
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +19,10 @@ func TestCatalog_지금_점수_규칙의_확장팩이_있다(t *testing.T) {
 	if e.Keyword != 4 || e.Sure != 10.17 || e.Candidate != 8.14 {
 		t.Fatalf("%+v", e)
 	}
+	want := RecallNumbers{Slope: 0.27, Offset: -0.21, Prior: 100, Kinds: map[string]float64{"lesson": 1, "fact": 1, "rule": 0, "decision": 0}, Sure: 7.5, Candidate: 6, Floor: 4}
+	if e.Recall == nil || !reflect.DeepEqual(*e.Recall, want) {
+		t.Fatalf("%+v, want %+v", e.Recall, want)
+	}
 	if got, ok := Usable(e.Name, e.Version); !ok || got.Name != e.Name || got.Version != e.Version {
 		t.Fatalf("%+v %v", got, ok)
 	}
@@ -30,6 +36,16 @@ func TestCatalog_줄은_모두_쓸_수_있는_값이다(t *testing.T) {
 	for _, e := range catalog {
 		if e.Name == "" || e.Version == "" || !(e.Keyword > 0) || !(0 < e.Candidate && e.Candidate < e.Sure) {
 			t.Errorf("%+v", e)
+		}
+		if r := e.Recall; r != nil {
+			if !(r.Slope > 0) || !(r.Prior > 0) || len(r.Kinds) == 0 || !(0 < r.Floor && r.Floor <= r.Candidate && r.Candidate < r.Sure) {
+				t.Errorf("%s %s: %+v", e.Name, e.Version, *r)
+			}
+			for kind := range r.Kinds {
+				if !slices.Contains(memory.Kinds, kind) {
+					t.Errorf("%s %s: 없는 종류 %q", e.Name, e.Version, kind)
+				}
+			}
 		}
 		for _, p := range []string{"darwin-arm64", "linux-amd64", "linux-arm64", "windows-amd64"} {
 			if _, ok := e.Platforms[p]; !ok {

@@ -428,11 +428,21 @@ func PromptInjection(s *memory.Store, cfg config.Config, scope, prompt string) I
 // CandidatesAt is CandidatesFor at a place resolved by the product map. A memory of the session's core
 // layers is in the bundle and left out like a session rule.
 func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, error) {
+	byID, out, _, err := candidatesAt(s, pl, opts, bundle)
+	return byID, out, err
+}
+
+// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning and the kinds of the memories.
+func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
+	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, by, err
 	}
 	vw, _ := s.Viewer()
+	if by.Mean != nil {
+		by.Kinds = vw.RecallKinds(active)
+	}
 	inBundle := map[string]bool{}
 	for _, id := range bundle {
 		inBundle[id] = true
@@ -454,7 +464,7 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 			byID[m.ID] = m
 		}
 	}
-	return byID, out, nil
+	return byID, out, by, nil
 }
 
 // PromptInjectionWith is PromptInjection in the given form.
@@ -488,7 +498,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 		bundleIDs = SessionStartInjectionWith(s, cfg, scope, opts).MemoryIDs
 	}
 	pl := at(cfg, scope)
-	byID, _, err := CandidatesAt(s, pl, opts, bundleIDs)
+	byID, _, by, err := candidatesAt(s, pl, opts, bundleIDs)
 	if err != nil {
 		return inj.done(&b), plan
 	}
@@ -498,7 +508,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		plan = planRecall(s, cfg, opts.Meaning, pl, prompt, byID, recallSession{
+		plan = planRecall(s, cfg, by, pl, prompt, byID, recallSession{
 			told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate),
 			held: idSet(bundleIDs)}, max(0, MaxHookRunes-opts.Reserve-runes(news)))
 		b.WriteString(plan.put(&inj))
@@ -788,11 +798,12 @@ type thresholds struct {
 	minWords                                int
 	task                                    bool
 	// mean scores the text by meaning, for a request only: the recall of a task never looks at it (hits).
-	mean memory.MeaningFunc
+	mean memory.RecallBy
 }
 
 // 쓸 벡터가 있는 기억(RecallHit.Combined)의 두 단 문턱. 합친 점수는 저장소가 이 눈금에 맞춰 주므로(memory의 meaning.go) 설정의
-// 문턱과 상관없는 고정값이다. 맞은 비율, 맞은 낱말 수, 1위와의 비율은 낱말이 안 맞은 기억을 찾으려는 점수에는 보지 않는다.
+// 문턱과 상관없는 고정값이다. 후보 단에 남은 줄을 채우는 바닥은 기억의 점수와 함께 온다
+// (memory.RecallMeaning.FloorScore). 맞은 비율, 맞은 낱말 수, 1위와의 비율은 낱말이 안 맞은 기억을 찾으려는 점수에는 보지 않는다.
 const (
 	sureCombined      = 0.3
 	candidateCombined = 0.2
@@ -909,13 +920,7 @@ func recallRelative(cfg config.Config) float64 {
 // words before an AI inference), then find score, share of the request's words, this place's own before the
 // user's (S3 명세 2.8), age (newer first), last edit, id.
 func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Place, prompt string, found []memory.RecallHit, byID map[string]memory.Memory, told, held map[string]bool) []memory.RecallHit {
-	hits, floor := floorOf(th, found, byID, held)
-	kept := hits[:0]
-	for _, h := range hits {
-		if !told[h.Memory.ID] && reaches(h, floor) {
-			kept = append(kept, h)
-		}
-	}
+	kept := slices.DeleteFunc(sureHits(th, found, byID, held), func(h memory.RecallHit) bool { return told[h.Memory.ID] })
 	return rankHits(s, cfg, memory.Viewer{}, pl, prompt, kept) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다
 }
 
@@ -951,6 +956,12 @@ func floorOf(th thresholds, found []memory.RecallHit, byID map[string]memory.Mem
 		}
 	}
 	return hits, th.relative*top - scoreSlack
+}
+
+// sureHits are the hits of byID that pass the gate and are at the relative floor (floorOf), in the order of found.
+func sureHits(th thresholds, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) []memory.RecallHit {
+	hits, floor := floorOf(th, found, byID, held)
+	return slices.DeleteFunc(hits, func(h memory.RecallHit) bool { return !reaches(h, floor) })
 }
 
 // reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.

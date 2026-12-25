@@ -7,6 +7,15 @@
       "keyword": 4,
       "sure": 10.17,
       "candidate": 8.14,
+      "recall": {
+        "slope": 0.27,
+        "offset": -0.21,
+        "prior": 100,
+        "kinds": {"lesson": 1, "fact": 1, "decision": 0, "rule": 0},
+        "sure": 7.5,
+        "candidate": 6.0,
+        "floor": 4.0
+      },
       "platforms": {
         "darwin-arm64": {
           "url": "https://github.com/crispebble/orbit-mem/releases/download/pack-kure-sparse-nano-1/orbit-mem-pack-kure-sparse-nano-1-darwin-arm64.tar.gz",

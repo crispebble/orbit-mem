@@ -371,8 +371,8 @@ func TestPack_요청_훅과_why가_뜻으로_맞은_기억을_보인다(t *testi
 		t.Fatalf("why: %d %v %s", code, err, errOut)
 	}
 	i := slices.IndexFunc(d.Stages, func(s inject.Stage) bool { return s.Name == inject.StageSelected })
-	// 벡터 점수: 무게 16인 낱말 하나 = 16 × 3.52 ÷ √16
-	if want := []string{"14.08", "14.08", "4", "0.00", "10.17", "8.14"}; d.Stages[i].Code != "meaning_sure" || !slices.Equal(d.Stages[i].Args, want) {
+	// 벡터 점수: 무게 16인 낱말 하나 = 16 × 3.52 ÷ √16. 바탕: (1 × 14.08 + 100 × (0.27 × √16 - 0.21)) ÷ 101
+	if want := []string{"13.08", "14.08", "1.00", "4", "0.00", "0.00", "7.50", "6.00", "4.00"}; d.Stages[i].Code != "meaning_sure" || !slices.Equal(d.Stages[i].Args, want) {
 		t.Fatalf("selected %+v, want %v", d.Stages[i], want)
 	}
 	out, _, _ = run(t, `{"cwd":"/tmp","hook_event_name":"UserPromptSubmit","session_id":"s-1","prompt":"`+prompt+`"}`, "hook", "prompt", "--host", "claude")
@@ -382,11 +382,13 @@ func TestPack_요청_훅과_why가_뜻으로_맞은_기억을_보인다(t *testi
 }
 
 func TestWhyText_뜻_점수의_글에_숫자가_다_든다(t *testing.T) {
-	args := []string{"11.00", "7.00", "4", "1.05", "10.17", "8.14"}
+	numbers := []string{"8.35", "7.00", "2.10", "4", "1.05", "0.75", "7.50", "6.00", "4.25"}
 	t.Cleanup(func() { i18n.Set(i18n.EN) })
 	for _, lang := range []i18n.Lang{i18n.KO, i18n.EN} {
 		i18n.Set(lang)
-		for _, code := range []string{"meaning_sure", "meaning_candidate", "meaning_low", "meaning_below_sure"} {
+		for code, more := range map[string][]string{"meaning_sure": nil, "meaning_candidate": nil, "meaning_filled": nil,
+			"meaning_full": {"3"}, "meaning_domain": {"법무"}, "meaning_low": nil, "meaning_below_sure": nil} {
+			args := append(slices.Clone(numbers), more...)
 			text := whyText(code, args)
 			if strings.HasPrefix(text, code) || strings.Contains(text, "%!") {
 				t.Errorf("%s %s: %q", lang, code, text)
@@ -403,7 +405,7 @@ func TestWhyText_뜻_점수의_글에_숫자가_다_든다(t *testing.T) {
 	for lang, want := range map[i18n.Lang][]string{i18n.KO: {"확실 기준 밑", "후보 단이 꺼져"}, i18n.EN: {"below the sure score", "candidate tier is off"}} {
 		i18n.Set(lang)
 		for _, w := range want {
-			if text := whyText("meaning_below_sure", args); !strings.Contains(text, w) {
+			if text := whyText("meaning_below_sure", numbers); !strings.Contains(text, w) {
 				t.Errorf("%s: %q에 %q가 없다", lang, text, w)
 			}
 		}

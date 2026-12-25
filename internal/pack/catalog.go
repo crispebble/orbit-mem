@@ -26,8 +26,28 @@ type CatalogEntry struct {
 	Keyword   float64 `json:"keyword"`
 	Sure      float64 `json:"sure"`
 	Candidate float64 `json:"candidate"`
+	// Recall is nil in an entry whose numbers of the recall were not measured: the recall of a request then goes by
+	// the keywords alone, and memory_find still uses the pack.
+	Recall *RecallNumbers `json:"recall,omitempty"`
 	// Platforms are the downloads by GOOS-GOARCH. A platform that is not here has no pack.
 	Platforms map[string]Download `json:"platforms"`
+}
+
+// RecallNumbers are what memory.MeaningRecall is made from.
+//
+// The base score of a request is (n × median + Prior × (Slope × √W + Offset)) ÷ (n + Prior): n vectors, the median of
+// their scores, and W the sum of the weights of the words of the request.
+type RecallNumbers struct {
+	// Slope and Offset guess the score of an unrelated memory from the request alone. With few memories the median is
+	// the score of a related one, so the guess counts as much as Prior vectors.
+	Slope  float64 `json:"slope"`
+	Offset float64 `json:"offset"`
+	Prior  float64 `json:"prior"`
+	// Kinds, Sure, Candidate and Floor are those of memory.MeaningRecall.
+	Kinds     map[string]float64 `json:"kinds"`
+	Sure      float64            `json:"sure"`
+	Candidate float64            `json:"candidate"`
+	Floor     float64            `json:"floor"`
 }
 
 // Download is the archive of a pack for one platform. It is the zero value until the archive is made.
