@@ -154,17 +154,15 @@ func prepareVectors(db *sql.DB) error {
 
 // checkVectors says whether db has the tables of this version; made is false for an empty file.
 func checkVectors(db *sql.DB) (made bool, err error) {
+	// 한 문장으로 읽는다. 따로 읽으면 그 사이에 만드는 쪽이 커밋해, 표는 있는데 판은 0인 깨진 파일로 보인다.
 	var version, tables, all int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return false, err
-	}
-	if version > vectorsVersion {
-		return false, errNewer
-	}
-	err = db.QueryRow(`SELECT COUNT(*) FILTER (WHERE type='table' AND name IN ('models','vectors','skips')), COUNT(*) FROM sqlite_master`).Scan(&tables, &all)
+	err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version),
+		COUNT(*) FILTER (WHERE type='table' AND name IN ('models','vectors','skips')), COUNT(*) FROM sqlite_master`).Scan(&version, &tables, &all)
 	switch {
 	case err != nil:
 		return false, err
+	case version > vectorsVersion:
+		return false, errNewer
 	case version == vectorsVersion && tables == 3:
 		return true, nil
 	case version == 0 && all == 0:
