@@ -72,6 +72,14 @@ func Current() (CatalogEntry, bool) {
 	return CatalogEntry{}, false
 }
 
+// SwapCatalog puts other entries in place of the known packs until restore is called. It is for tests only, those of
+// other packages too: no command and no setting leads to it, for the catalog is what says which archive may be installed.
+func SwapCatalog(entries []CatalogEntry) (restore func()) {
+	was := catalog
+	catalog = entries
+	return func() { catalog = was }
+}
+
 // Dir is the folder a pack is installed in. name and version must be checked first (Usable, or a read
 // manifest): they become parts of the path.
 func Dir(home, name, version string) string {

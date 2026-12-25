@@ -116,7 +116,7 @@ func putPack(t *testing.T, home string, on bool) config.SearchPack {
 	b, _ := json.Marshal(map[string]any{"protocol": 1, "name": entry.Name, "version": entry.Version, "kind": "sparse",
 		"model":   map[string]string{"name": "m", "url": "https://example.com/m", "commit": "c"},
 		"license": "Apache-2.0", "languages": []string{"ko"}, "maxTokens": 512, "scale": packScale, "minMemoryMB": 1, "files": files,
-		"selfCheck": map[string]any{"query": "계약", "texts": []string{"계약", "백업", "안내"}, "scores": []float64{1, 0, 0}}})
+		"selfCheck": map[string]any{"query": "계약", "texts": []string{"계약", "백업", "안내"}, "scores": []float64{14.08, 0, 0}}})
 	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -455,12 +455,14 @@ func TestPackWork_오류는_기록에만_남긴다(t *testing.T) {
 	}
 }
 
-func TestPackCmd_숨은_명령이다(t *testing.T) {
-	if _, help, _ := run(t, "", "help"); strings.Contains(help, "orbit-mem pack") {
-		t.Fatalf("도움말에 나왔다: %s", help)
+func TestPackCmd_도움말에_한_줄로_나오고_work는_숨은_명령이다(t *testing.T) {
+	_, help, _ := run(t, "", "help")
+	if strings.Count(help, "orbit-mem pack") != 1 || !strings.Contains(help, "orbit-mem pack install") || strings.Contains(help, "work") {
+		t.Fatalf("도움말: %s", help)
 	}
-	for _, args := range [][]string{{"pack"}, {"pack", "other"}, {"pack", "work", "x"}} {
-		if _, errOut, code := run(t, "", args...); code != 2 || strings.Contains(errOut, "%!") || !strings.Contains(errOut, "pack") {
+	for _, args := range [][]string{{"pack"}, {"pack", "other"}, {"pack", "work", "x"}, {"pack", "install", "x"}, {"pack", "status", "x"},
+		{"pack", "check", "x"}, {"pack", "on", "x"}, {"pack", "off", "x"}, {"pack", "remove", "x"}} {
+		if _, errOut, code := run(t, "", args...); code != 2 || strings.Contains(errOut, "%!") || !strings.Contains(errOut, "orbit-mem pack install") {
 			t.Errorf("%v: %d %q", args, code, errOut)
 		}
 	}
