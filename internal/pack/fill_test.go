@@ -873,6 +873,28 @@ func TestWork_다른_쪽이_잠금을_쥐고_있으면_바로_끝난다(t *testi
 	b.wantAllFilled()
 }
 
+// 잠금을 푼 뒤 살필 때 다른 쪽이 파일을 닫거나 만들고 있을 수 있다. 모르는 채로 끝내면 그사이 저장한 기억이 빠진다.
+func TestWork_다_찼는지_볼_수_없으면_남았다고_본다(t *testing.T) {
+	b := newBox(t)
+	b.save("계약")
+	b.work()
+	p, err := openPack(b.home, b.m.Name, b.m.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &worker{home: b.home}
+	if left, err := w.left(p); err != nil || left {
+		t.Fatalf("다 찼는데 남았다고 한다: %v %v", left, err)
+	}
+	holder := b.raw()
+	if _, err := holder.Exec(`PRAGMA locking_mode=EXCLUSIVE; UPDATE models SET told_at=1`); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := w.left(p); err != nil || !left {
+		t.Fatalf("남았는지 모르는데 끝낸다: %v %v", left, err)
+	}
+}
+
 // 저장, 고치기, 영구 삭제가 채우기 여럿과 한꺼번에 돌아도 끝에는 현재 기억과 벡터가 꼭 맞는다.
 func TestWork_저장과_삭제가_한꺼번에_돌아도_끝에는_꼭_맞는다(t *testing.T) {
 	b := newBox(t)
@@ -981,6 +1003,41 @@ func TestForget_벡터_파일이_없으면_아무것도_만들지_않는다(t *t
 	}
 	if got := b.files(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("%v → %v", before, got)
+	}
+}
+
+// 만드는 쪽은 잠금을 쥐고, 읽는 쪽과 지우는 쪽은 잠금을 보지 않는다. 표와 판은 한 번에 생기므로 둘을 따로 읽으면 어긋나 보인다.
+func TestForget_벡터_파일을_만드는_중에_불러도_깨졌다고_하지_않는다(t *testing.T) {
+	testtier.Heavy(t, "file SQLite")
+	for round := range 40 {
+		home := t.TempDir()
+		unlock, ok, err := Lock(home, 0)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		made := make(chan error, 1)
+		go func() {
+			f, err := makeVectors(home)
+			if err == nil {
+				f.close()
+			}
+			made <- err
+		}()
+		for making := true; making; {
+			select {
+			case err := <-made:
+				if err != nil {
+					t.Fatal(err)
+				}
+				making = false
+			default:
+			}
+			if err := Forget(home, []string{"m-1"}); err != nil && !sqlitedb.IsBusy(err) {
+				t.Fatalf("%d번째: %v", round, err)
+			}
+			time.Sleep(50 * time.Microsecond) // 쉬지 않고 열면 만드는 쪽이 WAL로 바꿀 틈을 얻지 못한다
+		}
+		unlock()
 	}
 }
 

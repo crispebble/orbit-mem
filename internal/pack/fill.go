@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/pack/manifest"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // 채우기가 지키는 것:
@@ -444,12 +445,14 @@ func (w *worker) left(p installed) (bool, error) {
 	}
 	defer store.Close()
 	vectors, err := openVectors(w.home)
-	if errors.Is(err, fs.ErrNotExist) || damaged(err) {
-		return true, nil
-	} else if err != nil {
-		return false, err
+	var s survey
+	if err == nil {
+		s, err = look(store, vectors, p.manifest.Fingerprint(memory.MeaningTextRule), w.tried)
+		vectors.close()
 	}
-	defer vectors.close()
-	s, err := look(store, vectors, p.manifest.Fingerprint(memory.MeaningTextRule), w.tried)
+	// 바쁘면 남았는지 알 수 없다. 남았다고 보면 잠금이 가른다: 다른 쪽이 쥐고 있으면 그쪽이 다시 살피고, 아니면 이쪽이 채운다.
+	if errors.Is(err, fs.ErrNotExist) || damaged(err) || sqlitedb.IsBusy(err) {
+		return true, nil
+	}
 	return len(s.todo) > 0, err
 }
