@@ -56,6 +56,7 @@ import (
 // 낱말 하나만 겹치면 그 토큰의 무게 몫만 받는다. 기억이 많아 흔한 토큰은 idf가 작아 몫이 줄어든다. 본문에만 있는 낱말은
 // 본문이 길수록 몫이 작다(기준 길이에서 한 번 q ≈ 0.54).
 
+// 이 상수나 fieldParams를 바꾸면 ScoreRule(meaning.go)을 올린다.
 const (
 	// findTokenLimit은 질의 토큰 상한이다(넘는 뒤 어절은 버린다). OR 토큰 수백 개면 FTS가 느려진다.
 	findTokenLimit = 60

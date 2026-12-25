@@ -20,6 +20,7 @@ import (
 // 횟수는 서로 다르게 쓴 꼴의 수다: Terms가 같은 글을 한 번만 내므로 「배포를 배포를」은 1이고 「배포를 배포가」는 2다.
 // 어느 기억에도 없는 표현 단어는 표현의 길이에 넣지 않는다: 모든 기억의 점수를 같은 비율로 깎을 뿐 순서를 가르지 못한다.
 
+// 이 비율을 바꾸면 ScoreRule(meaning.go)을 올린다.
 const (
 	// wordSimWeight is how much the word similarity adds to a phrase's score.
 	wordSimWeight = 0.5
