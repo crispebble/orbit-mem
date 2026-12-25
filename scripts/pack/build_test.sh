@@ -297,6 +297,106 @@ echo old > "$ROOT/src/vocab.bin"
 convert "$ROOT/src"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'OUT_DIR' "$ROOT/out" && [ -e "$ROOT/src/vocab.bin" ]; check "convert.py는 원본 폴더에 쓰지 않는다" $?
 
+# 빈 인자는 현재 폴더를 뜻하지 않는다: 아무것도 지우지 않고 usage로 멈춘다.
+mkdir -p "$ROOT/cwd"; for f in body.onnx head.onnx vocab.bin; do echo old > "$ROOT/cwd/$f"; done
+empty_arg() { # 이름 MODEL_DIR OUT_DIR
+	(cd "$ROOT/cwd" && python3 -I "$REPO/scripts/pack/convert.py" "$2" "$3") > "$ROOT/out" 2>&1; rc=$?
+	[ "$rc" -ne 0 ] && grep -q 'usage:' "$ROOT/out" && [ "$(ls -A "$ROOT/cwd")" = "body.onnx
+head.onnx
+vocab.bin" ]
+	check "$1" $?
+}
+empty_arg "convert.py는 빈 OUT_DIR에서 아무것도 지우지 않는다" "$ROOT/nowhere" ""
+empty_arg "convert.py는 빈 MODEL_DIR에서 아무것도 지우지 않는다" "" .
+
+# 변환을 가짜로 바꿔 결과를 옮기는 부분과 검사들을 torch 없이 본다.
+cat > "$ROOT/fake_convert.py" <<'EOF2'
+import contextlib, io, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import convert
+
+case, root = sys.argv[2], sys.argv[3]
+out = os.path.join(root, "fake-" + case)
+
+
+def fake_build(model_dir, work):
+    for name in convert.OUTPUTS:
+        data = b"model " + name.encode()
+        if case == "leak" and name == convert.OUTPUTS[-1]:
+            data += os.fsencode(model_dir)
+        with open(os.path.join(work, name), "wb") as f:
+            f.write(data)
+
+
+def run():
+    convert.check_files = lambda model_dir: None
+    convert.build = fake_build
+    if case == "move-fails":
+        real, moved = os.replace, []
+
+        def replace(source, target):
+            if moved:
+                raise OSError("disk full")
+            moved.append(target)
+            real(source, target)
+        os.replace = replace
+    sys.argv = ["convert.py", os.path.join(root, "src"), out]
+    try:
+        convert.main()
+    except (SystemExit, OSError) as stopped:
+        return str(stopped)
+    return ""
+
+
+class Vec(list):
+    """The little of a numpy array that the checks use."""
+    shape = property(lambda self: (len(self),))
+    __sub__ = lambda self, other: Vec(a - b for a, b in zip(self, other))
+    __abs__ = lambda self: Vec(map(abs, self))
+    __matmul__ = lambda self, other: sum(a * b for a, b in zip(self, other))
+    max = lambda self: max(self)
+
+
+def stops(check, *args):
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            check(*args)
+    except SystemExit as stopped:
+        return str(stopped)
+    return ""
+
+
+left = lambda: sorted(os.listdir(out))
+if case == "ok":
+    assert run() == "" and left() == sorted(convert.OUTPUTS), left()
+elif case == "leak":
+    message = run()
+    assert "names the path" in message and left() == [], (message, left())
+elif case == "move-fails":
+    message = run()
+    assert "disk full" in message and left() == [], (message, left())
+elif case == "checks":
+    fine = {"missing_keys": set(), "unexpected_keys": set(), "mismatched_keys": set(), "error_msgs": []}
+    assert stops(convert.check_loading, fine) == ""
+    for kind in ("missing_keys", "unexpected_keys", "mismatched_keys"):
+        assert "decoder.bias" in stops(convert.check_loading, dict(fine, **{kind: {"decoder.bias"}})), kind
+    a, b = Vec([1.0, 2.0]), Vec([1.0, 2.5])
+    assert stops(convert.compare_full, (a, a), (a, a)) == ""
+    assert "token vectors" in stops(convert.compare_full, (a, a), (b, a))
+    assert "word strengths" in stops(convert.compare_full, (a, a), (a, b))
+    assert "word strengths" in stops(convert.compare_full, (a, a), (a, Vec([float("nan"), 2.0])))
+    assert "shape" in stops(convert.compare_full, (a, a), (a, Vec([1.0])))
+    assert stops(convert.compare_quantized, a, a) == ""
+    assert "cosine" in stops(convert.compare_quantized, a, Vec([2.0, 1.0]))
+    assert "cosine" in stops(convert.compare_quantized, a, Vec([0.0, 0.0]))
+EOF2
+fake() { python3 -I "$ROOT/fake_convert.py" "$REPO/scripts/pack" "$1" "$ROOT" > "$ROOT/out" 2>&1; r=$?; [ "$r" -eq 0 ] || cat "$ROOT/out"; check "$2" "$r"; }
+fake ok "convert.py는 세 파일을 OUT_DIR에 둔다"
+fake leak "뒤 파일이 경로 검사에 걸리면 앞 파일도 남기지 않는다"
+fake move-fails "옮기다 실패하면 옮긴 것도 지운다"
+fake checks "빠진 가중치와 원본과의 차이에서 멈춘다"
+
 # publish.sh: 진짜 git과 가짜 gh.
 cat > "$ROOT/fakebin/gh" <<EOF2
 #!/bin/sh

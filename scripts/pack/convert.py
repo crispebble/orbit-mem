@@ -96,10 +96,17 @@ def clean(source, target):
     onnx.save(model, target)
 
 
+def check_loading(loading):
+    """Stops when the weights of the file and those of the model are not the same ones: a missing
+    weight would be made up at random."""
+    wrong = {kind: sorted(map(str, names))[:5] for kind, names in loading.items() if names}
+    check(not wrong, "the weights do not fit the model: %s" % wrong)
+
+
 def export(model_dir, work):
     """Writes body.onnx and head.onnx with their full weights into work. Returns a function that gives
-    what the model itself computes for word ids: the vectors of the tokens and the strength of every
-    word."""
+    what the model itself computes for word ids, the vectors of the tokens and the strength of every
+    word, and the ids of the marks whose places the strengths leave out."""
     import torch
     from transformers import AutoModelForMaskedLM
     from transformers.models.modernbert import modeling_modernbert
@@ -113,9 +120,7 @@ def export(model_dir, work):
     whole, loading = AutoModelForMaskedLM.from_pretrained(
         os.path.join(model_dir, DOCUMENT), dtype=torch.float32, local_files_only=True,
         trust_remote_code=False, attn_implementation="sdpa", output_loading_info=True)
-    # A missing weight would be made up at random.
-    wrong = {kind: sorted(map(str, names))[:5] for kind, names in loading.items() if names}
-    check(not wrong, "the weights do not fit the model: %s" % wrong)
+    check_loading(loading)
     whole.eval()
 
     class Body(torch.nn.Module):
@@ -154,17 +159,22 @@ def export(model_dir, work):
         save(Head(), (torch.zeros(16, whole.config.hidden_size),), {"hidden": {0: rows}},
              ["hidden"], "terms", "head.onnx")
 
+    # The marks that say what a text is, a stored text or a question. The model was trained to pool
+    # without their places, and the encoder leaves them out.
+    marks = pooling["prefix_token_ids"]
+
     def reference(ids):
         given = torch.from_numpy(ids)
         with torch.no_grad():
             out = whole(input_ids=given, attention_mask=torch.ones_like(given), output_hidden_states=True)
             hidden = whole.head(out.hidden_states[-1])
             # The pooling of the model, over all words at once and not over the two halves.
-            strengths = out.logits[0] - pooling["logit_shift"]
+            keep = ~torch.isin(given[0], torch.tensor(marks))
+            strengths = out.logits[0][keep] - pooling["logit_shift"]
             strengths[:, pooling["masked_vocab_ids"]] = 0
             return hidden.numpy(), strengths.relu().log1p().amax(0).numpy()
 
-    return reference
+    return reference, marks
 
 
 def check_inputs(model_dir):
@@ -179,8 +189,9 @@ def check_inputs(model_dir):
             for text in bundle["MANIFEST"]["selfCheck"]["texts"]]
 
 
-def run_models(body, head, ids):
-    """Returns what the two exported models compute for word ids, as reference does."""
+def run_models(body, head, ids, marks):
+    """Returns what the two exported models compute for word ids, as reference does: the head model
+    does not get the rows of the marks, as in the encoder."""
     import numpy
     import onnxruntime
 
@@ -192,7 +203,7 @@ def run_models(body, head, ids):
         return session.run([output], inputs)[0]
 
     hidden = run(body, "hidden", {"input_ids": ids, "attention_mask": numpy.ones_like(ids)})
-    return hidden, run(head, "terms", {"hidden": hidden[0]})
+    return hidden, run(head, "terms", {"hidden": hidden[0][~numpy.isin(ids[0], marks)]})
 
 
 def compare_full(want, got):
@@ -209,9 +220,9 @@ def compare_full(want, got):
 
 def compare_quantized(want, got):
     """Stops when the quantized models, one after the other, are too far from the model."""
-    import numpy
-
-    cosine = float(numpy.dot(want, got) / (numpy.linalg.norm(want) * numpy.linalg.norm(got)))
+    norms = float(want @ want) ** 0.5 * float(got @ got) ** 0.5
+    # A model that gives no word at all has no cosine.
+    cosine = float(want @ got) / norms if norms > 0 else float("nan")
     print("convert.py: cosine of the quantized model with the model %.5f (at least %g)" % (cosine, MIN_COSINE),
           file=sys.stderr)
     check(cosine >= MIN_COSINE, "the quantized model has the cosine %.5f with the model" % cosine)
@@ -225,8 +236,56 @@ def quantize(source, target):
                      op_types_to_quantize=["MatMul", "Gemm", "Gather"])
 
 
+def build(model_dir, work):
+    """Writes the three files of OUTPUTS into work and stops when the models are not those of the
+    model."""
+    vocab = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vocab.py")
+    subprocess.run([sys.executable, "-I", vocab, os.path.join(model_dir, QUERY), os.path.join(work, "vocab.bin")],
+                   check=True)
+    reference, marks = export(model_dir, work)
+    import numpy
+
+    ids = numpy.random.default_rng(CHECK_SEED).integers(6, 40000, (1, CHECK_TOKENS), dtype=numpy.int64)
+    full = {name: os.path.join(work, "full-" + name) for name in ("body.onnx", "head.onnx")}
+    small = {name: os.path.join(work, "small-" + name) for name in full}
+    for name in full:
+        clean(os.path.join(work, name), full[name])
+    # The very files that are quantized.
+    compare_full(reference(ids), run_models(full["body.onnx"], full["head.onnx"], ids, marks))
+    for name in full:
+        quantize(full[name], small[name])
+        clean(small[name], os.path.join(work, name))
+    for text in check_inputs(model_dir):
+        got = run_models(os.path.join(work, "body.onnx"), os.path.join(work, "head.onnx"), text, marks)
+        compare_quantized(reference(text)[1], got[1])
+
+
+def publish(work, out, private):
+    """Moves the files of OUTPUTS from work into out: all of them or none."""
+    # All are looked at before the first one is moved.
+    for name in OUTPUTS:
+        with open(os.path.join(work, name), "rb") as f:
+            data = f.read()
+        # The models are published: no path of this machine may be left in them.
+        for path in private:
+            check(len(path) < 2 or os.fsencode(path) not in data, "%s names the path %s" % (name, path))
+    try:
+        for name in OUTPUTS:
+            os.replace(os.path.join(work, name), os.path.join(out, name))
+    except BaseException:
+        remove_outputs(out)
+        raise
+
+
+def remove_outputs(out):
+    for name in OUTPUTS:
+        if os.path.exists(os.path.join(out, name)):
+            os.remove(os.path.join(out, name))
+
+
 def main():
-    if len(sys.argv) != 3:
+    # An empty argument would stand for the current folder, whose files must not be removed.
+    if len(sys.argv) != 3 or not all(sys.argv[1:]):
         sys.exit(__doc__)
     model_dir, out = os.path.abspath(sys.argv[1]), sys.argv[2]
     inside = os.path.realpath(out)
@@ -235,9 +294,7 @@ def main():
               "OUT_DIR %s is MODEL_DIR or lies inside it" % out)
         inside = os.path.dirname(inside)
     # An earlier result must not be taken for the result of a run that fails.
-    for name in OUTPUTS:
-        if os.path.exists(os.path.join(out, name)):
-            os.remove(os.path.join(out, name))
+    remove_outputs(out)
     check_files(model_dir)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -246,34 +303,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     work = tempfile.mkdtemp(prefix=".convert.", dir=out)
     try:
-        vocab = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vocab.py")
-        subprocess.run([sys.executable, "-I", vocab, os.path.join(model_dir, QUERY), os.path.join(work, "vocab.bin")],
-                       check=True)
-        reference = export(model_dir, work)
-        import numpy
-
-        ids = numpy.random.default_rng(CHECK_SEED).integers(6, 40000, (1, CHECK_TOKENS), dtype=numpy.int64)
-        hidden, terms = reference(ids)
-        full = {name: os.path.join(work, "full-" + name) for name in ("body.onnx", "head.onnx")}
-        small = {name: os.path.join(work, "small-" + name) for name in full}
-        for name in full:
-            clean(os.path.join(work, name), full[name])
-        # The very files that are quantized.
-        compare_full((hidden, terms), run_models(full["body.onnx"], full["head.onnx"], ids))
-        for name in full:
-            quantize(full[name], small[name])
-            clean(small[name], os.path.join(work, name))
-        for text in check_inputs(model_dir):
-            quantized = run_models(os.path.join(work, "body.onnx"), os.path.join(work, "head.onnx"), text)
-            compare_quantized(reference(text)[1], quantized[1])
-        for name in OUTPUTS:
-            path = os.path.join(work, name)
-            with open(path, "rb") as f:
-                data = f.read()
-            # The models are published: no path of this machine may be left in them.
-            for private in (os.path.expanduser("~"), sys.prefix, work, model_dir):
-                check(len(private) < 2 or os.fsencode(private) not in data, "%s names the path %s" % (name, private))
-            os.replace(path, os.path.join(out, name))
+        build(model_dir, work)
+        publish(work, out, (os.path.expanduser("~"), sys.prefix, work, model_dir))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
