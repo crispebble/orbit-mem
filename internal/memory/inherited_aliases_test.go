@@ -171,25 +171,181 @@ func TestFind_치운_기억의_별칭은_잇지_않는다(t *testing.T) {
 	wantFinds(t, s, "walrus")
 }
 
-// 새 기억 자신의 일곱이 먼저이고, 그다음 질의에 걸린 옛 기억의 것을 나중에 대체된 것부터 이어 열까지다. 겹치는 말은 한 번이다.
-func TestRecallHits_이어받는_별칭은_자신의_것_뒤에_나중에_대체된_것부터_열까지다(t *testing.T) {
+// 이어받는 것은 질의에 맞는 별칭이고 개수와 차례가 없다. 자신의 별칭이나 여러 옛 기억에 같은 말이 있어도 한 번이다.
+func TestFind_이어받는_별칭은_질의에_맞으면_개수_한도_없이_한_번만_센다(t *testing.T) {
 	s := supStore(t)
-	own := []string{"apple", "banana", "cherry", "damson", "elder", "feijoa", "guava"}
-	first := aliasedFact(t, s, "첫 값", "walrus", "otter", "narwhal")
-	second := aliasedFact(t, s, "둘째 값", "Apple", "puffin", "gannet")
+	own := []string{"apple", "banana", "cherry", "damson", "elder", "feijoa", "guava", "kiwi", "lemon", "mango"}
+	first := aliasedFact(t, s, "첫 값", "walrus", "otter")
+	second := aliasedFact(t, s, "둘째 값", "Apple", "deployment")
 	in := withAliases(aiLearns(KindFact, "셋째 값", ""), own...)
 	in.Supersedes = []string{first.ID, second.ID}
 	last, _ := mustSave(t, s, in)
-	mustExec(t, s, `UPDATE memories SET updated_at=updated_at+1000 WHERE id=?`, second.ID)
-	hits, err := s.RecallHits("apple walrus otter narwhal puffin gannet")
-	if err != nil || len(hits) != 1 || hits[0].Memory.ID != last.ID {
-		t.Fatalf("%+v %v", hits, err)
+	for _, q := range []string{"apple", "mango", "walrus", "otter", "deploy"} {
+		wantFinds(t, s, q, last.ID)
 	}
-	if want := []string{"apple", "walrus", "puffin", "gannet"}; !slices.Equal(hits[0].Matched, want) {
-		t.Fatalf("matched %v, want %v", hits[0].Matched, want)
+	score := func() float64 {
+		t.Helper()
+		hits, err := s.FindScored(FindInput{Query: "walrus apple", AllProjects: true})
+		if err != nil || len(hits) != 1 || hits[0].Memory.ID != last.ID {
+			t.Fatalf("%+v %v", hits, err)
+		}
+		return hits[0].Score
 	}
-	// 질의에 걸리지 않은 옛 기억은 자리를 차지하지 않는다.
-	wantFinds(t, s, "otter", last.ID)
+	before := score()
+	mustExec(t, s, `UPDATE memories SET aliases='["Apple","walrus","big walrus"]', updated_at=updated_at+1000 WHERE id=?`, second.ID)
+	if after := score(); after != before {
+		t.Fatalf("score %v → %v", before, after)
+	}
+}
+
+// chainOf saves a chain A(rsync) → B(five aliases) → C(five aliases) → K(none), B and C holding 값 in their titles.
+func chainOf(t *testing.T, s *Store) (k Memory) {
+	t.Helper()
+	a := aliasedFact(t, s, "첫 사본", "rsync")
+	b := aliasedFact(t, s, "둘째 값", "apple", "banana", "cherry", "damson", "elder")
+	c := aliasedFact(t, s, "셋째 값", "feijoa", "guava", "kiwi", "lemon", "mango")
+	k = aliasedFact(t, s, "끝 사본")
+	point(t, s, a.ID, b.ID)
+	point(t, s, b.ID, c.ID)
+	point(t, s, c.ID, k.ID)
+	return k
+}
+
+func TestRecallHits_질의에_다른_낱말이_더_있어도_이어받은_별칭이_맞은_낱말에_든다(t *testing.T) {
+	s := supStore(t)
+	k := chainOf(t, s)
+	for _, q := range []string{"rsync", "rsync 값"} {
+		hits, err := s.RecallHits(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(hits, func(h RecallHit) bool { return h.Memory.ID == k.ID })
+		if i < 0 || !slices.Contains(hits[i].Matched, "rsync") {
+			t.Fatalf("%q: %+v", q, hits)
+		}
+	}
+}
+
+func TestWithInheritedAliases_긴_사슬의_처음_별칭도_찾기와_같이_입력에_맞춘다(t *testing.T) {
+	s := supStore(t)
+	k := chainOf(t, s)
+	wantFinds(t, s, "rsync", k.ID)
+	const input = "rsync -a src backup"
+	named, err := s.WithInheritedAliases([]Memory{mustGet(t, s, k.ID)}, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := MatchToolInput(named, input).Shares()[k.ID]; got <= 0 {
+		t.Fatalf("share %v, aliases %v", got, named[0].Aliases)
+	}
+}
+
+// pairs adds n replaced memories with the alias, each replaced by its own current memory, and gives the ids of
+// the current ones.
+func pairs(t *testing.T, s *Store, from, n int, alias string) (heirs []string) {
+	t.Helper()
+	for i := from; i < from+n; i++ {
+		donor, heir := fmt.Sprintf("m-%06d", 2*i), fmt.Sprintf("m-%06d", 2*i+1)
+		point(t, s, donor, heir)
+		mustExec(t, s, `UPDATE memories SET aliases=? WHERE id=?`, `["`+alias+`"]`, donor)
+		heirs = append(heirs, heir)
+	}
+	return heirs
+}
+
+// 도구 직전 회상의 읽기는 옛 기억의 수와 무관하고, 대상이 없으면 읽지 않는다.
+func TestWithInherited_읽는_문장_수는_옛_기억_수와_무관하다(t *testing.T) {
+	s, _ := indexedStore(t, 300)
+	read := func(ms []Memory) int {
+		t.Helper()
+		rec := &recordingQuerier{execQuerier: s.db}
+		if _, err := withInherited(rec, ms, "walrus"); err != nil {
+			t.Fatal(err)
+		}
+		return len(rec.stmts)
+	}
+	heirs := pairs(t, s, 0, 2, "walrus")
+	target := []Memory{mustGet(t, s, heirs[0])}
+	few := read(target)
+	pairs(t, s, 2, 100, "walrus")
+	if many := read(target); many != few || many > 2 {
+		t.Fatalf("statements %d → %d", few, many)
+	}
+	if n := read(nil); n != 0 {
+		t.Fatalf("no targets: %d statements", n)
+	}
+}
+
+// 찾기의 읽기 문장 수는 옛 기억의 수가 아니라 사슬 깊이에 달렸고, 표현이 여럿이어도 읽은 것은 다시 읽지 않는다.
+func TestFind_읽는_문장_수는_옛_기억_수와_무관하다(t *testing.T) {
+	s, _ := indexedStore(t, 600)
+	read := func(phrases ...string) (found, other int) {
+		t.Helper()
+		if _, err := s.FillIndex(0); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := s.DB().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		rec := &recordingQuerier{execQuerier: tx}
+		got, err := s.readFind(rec, FindInput{Queries: phrases, AllProjects: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 후보를 찾는 문장은 표현마다 돈다.
+		stmts := slices.DeleteFunc(rec.stmts, func(st recordedStmt) bool {
+			return st.query == indexCountsSQL || st.query == ftsCandidatesSQL || st.query == lateScanSQL
+		})
+		if scans := fullScans(t, tx, stmts); len(scans) > 0 {
+			t.Fatalf("a find reads whole tables:\n%s", strings.Join(scans, "\n"))
+		}
+		return len(got.inherited), len(stmts)
+	}
+	pairs(t, s, 0, 2, "walrus")
+	found, few := read("walrus")
+	if found != 2 {
+		t.Fatalf("heirs %d", found)
+	}
+	pairs(t, s, 2, 200, "walrus")
+	found, many := read("walrus")
+	if found != 202 || many != few {
+		t.Fatalf("heirs %d, statements %d → %d", found, few, many)
+	}
+	if _, twice := read("walrus", "the walrus"); twice != few {
+		t.Fatalf("two phrases: %d statements, one: %d", twice, few)
+	}
+}
+
+func TestSaveCheck_이어받은_별칭으로만_걸리는_기억도_가까운_기억_후보다(t *testing.T) {
+	s := supStore(t)
+	words := make([]string, 30)
+	for i := range words {
+		words[i] = fmt.Sprintf("shared%02dword", i)
+	}
+	in := withAliases(aiLearns(KindFact, "옛 값", ""), "walrus")
+	old, _ := mustSave(t, s, in)
+	in = aiLearns(KindFact, "새 값", "")
+	in.Body = strings.Join(words, " ")
+	nw, _ := mustSave(t, s, in)
+	point(t, s, old.ID, nw.ID)
+	// 긴 글의 찾기 질의는 앞 낱말만 쓴다: 겹치는 낱말은 그 뒤에 있어, 별칭 낱말 walrus로만 후보가 된다.
+	filler := make([]string, 70)
+	for i := range filler {
+		filler[i] = fmt.Sprintf("filler%02dword", i)
+	}
+	save := aiLearns(KindFact, "walrus", "")
+	save.Body = strings.Join(append(filler, words...), " ")
+	save.Scope = nw.Scope
+	got, err := s.SaveCheck(save, CheckMins{})
+	if err != nil || len(got.Near) != 1 || got.Near[0].ID != nw.ID {
+		t.Fatalf("%+v %v", got, err)
+	}
+	mustExec(t, s, `UPDATE memories SET aliases='[]' WHERE id=?`, old.ID)
+	if got, err = s.SaveCheck(save, CheckMins{}); err != nil || len(got.Near) != 0 {
+		t.Fatalf("without the alias: %+v %v", got, err)
+	}
 }
 
 // 질의에 걸리지 않는 옛 기억은 별칭이 있어도 결과와 읽는 것을 바꾸지 않는다.
@@ -325,7 +481,7 @@ func TestWithInheritedAliases_도구_직전_회상은_이어받은_별칭도_맞
 	s := supStore(t)
 	_, nw := replaced(t, s, "walrus")
 	ms := []Memory{mustGet(t, s, nw.ID)}
-	named, err := s.WithInheritedAliases(ms)
+	named, err := s.WithInheritedAliases(ms, "walrus")
 	if err != nil {
 		t.Fatal(err)
 	}

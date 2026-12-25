@@ -1742,14 +1742,16 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		}
 		return r, nil
 	}
-	r.scores, r.inherited = map[string]float64{}, inherited{}
+	r.scores = map[string]float64{}
+	h := newInheritance()
+	r.inherited = h.got
 	step := s.findStep // 첫 읽기 뒤에 한 번만 부른다
 	add := func(text string, weight float64) error {
 		qs := scoreTokens(text)
 		if len(qs) == 0 {
 			return nil
 		}
-		found, err := queryScores(q, qs, r.inherited, in.SkipUnknownTokens, step)
+		found, err := queryScores(q, qs, h, in.SkipUnknownTokens, step)
 		if err != nil {
 			return err
 		}

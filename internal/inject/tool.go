@@ -100,7 +100,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	gate := cfg.ToolInputGate && hasInput
 	// 문과 순서가 같은 것을 본다: 기억의 글은 한 호출에 한 번만 토큰으로 나눈다.
 	match := sync.OnceValue(func() memory.ToolInputMatch {
-		named, err := s.WithInheritedAliases(active)
+		named, err := s.WithInheritedAliases(active, input)
 		if err != nil { // 이어받은 별칭을 못 읽어도 기억 자신의 글로는 잰다
 			named = active
 		}

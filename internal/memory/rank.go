@@ -340,34 +340,36 @@ func ScoreBin(score float64) int { return int(math.Floor(score/scoreStep + 1e-9)
 // ftsCandidatesSQL은 색인이 지금 글과 맞는 후보다. 늦은 기억(표시가 있거나 색인 글이 낡은 기억)은 빼고 따로 훑는다.
 // MATCH가 바깥 고리이고 나머지는 rowid·기본 키로 찾으므로 후보 수에 비례한다.
 const ftsCandidatesSQL = `SELECT i.memory_id, f.title, f.keys, f.body, m.aliases,
-	m.state, m.superseded_by, m.updated_at FROM memory_fts f
+	m.state, m.superseded_by FROM memory_fts f
 	JOIN memory_index i ON i.rowid = f.rowid JOIN memories m ON m.id = i.memory_id
 	WHERE memory_fts MATCH ? AND i.indexed_at = CAST(m.updated_at AS TEXT)
 	AND NOT EXISTS (SELECT 1 FROM memory_index_late l WHERE l.memory_id = i.memory_id)`
 
 // lateScanSQL은 늦은 표시가 있는 기억의 지금 글이다(CROSS JOIN: 표시가 바깥 고리라 늦은 줄 수에 비례한다).
 const lateScanSQL = `SELECT m.id, m.title, m.topic, m.tags, m.aliases, m.body,
-	m.state, m.superseded_by, m.updated_at FROM memory_index_late l CROSS JOIN memories m ON m.id = l.memory_id`
+	m.state, m.superseded_by FROM memory_index_late l CROSS JOIN memories m ON m.id = l.memory_id`
 
 // staleScanSQL은 전체 검사(staleSQL)가 늦다고 본 기억의 지금 글이다: 색인 줄 수가 어긋날 때(index.go 개수 비교 보호
 // 장치)만 쓴다. 표시가 있는 기억을 포함하고, ftsCandidatesSQL의 후보(색인 줄·FTS 줄이 있고 글이 맞고 표시가 없음)와
 // 겹치지 않는다. 기억 전부를 읽는다.
-const staleScanSQL = `SELECT id, title, topic, tags, aliases, body, state, superseded_by, updated_at FROM memories WHERE id IN (` + staleSQL + `)`
+const staleScanSQL = `SELECT id, title, topic, tags, aliases, body, state, superseded_by FROM memories WHERE id IN (` + staleSQL + `)`
 
 // queryScores는 질의 토큰이 닿는 모든 기억(상태·범위와 무관)의 점수다. 후보는 FTS 색인과, 늦은 표시가 있는 기억을
 // 지금 글로 훑은 것을 합친다. 색인 줄 수가 어긋나면(표시 없이 깨진 색인) 늦은 표시 대신 전체 검사의 늦은 줄을 훑는다.
 // 색인 표나 표시 표가 없는 DB(판 4 사본이나 표시 전 판 5 사본으로 복구한 직후)는 모두 훑는다. q의 한 읽기
-// 트랜잭션에서 읽기만 한다. into가 있으면 후보에 걸린 대체된 기억의 별칭을 사슬 끝의 현재값에 이어 세고, 이어 준 별칭을 into에
-// 더한다(inherited_aliases.go). nil이면 잇지 않는다. step은 첫 읽기 뒤에 부른다(시험용, nil이면 없음).
-func queryScores(q querier, qs []queryToken, into inherited, skipUnknown bool, step func()) (map[string]float64, error) {
+// 트랜잭션에서 읽기만 한다. h가 있으면 후보에 걸린 대체된 기억의 맞는 별칭을 사슬 끝의 현재값에 이어 세고, 이어 준 별칭을
+// h.got에 둔다(inherited_aliases.go). nil이면 잇지 않는다. step은 첫 읽기 뒤에 부른다(시험용, nil이면 없음).
+func queryScores(q querier, qs []queryToken, h *inheritance, skipUnknown bool, step func()) (map[string]float64, error) {
 	r := newRanker(qs)
 	r.skipUnknown = skipUnknown
 	var donors []donor
-	// add counts a row and keeps it as a donor when the query reaches it and it was replaced.
-	add := func(id string, f fieldTokens, state, by, aliases string, at int64) {
+	// add counts a row and keeps it as a donor when it was replaced and the query reaches an alias of it.
+	add := func(id string, f fieldTokens, state, by, aliases string) {
 		r.add(id, f)
-		if _, hit := r.docs[id]; hit && into != nil && isDonor(state, by, aliases) {
-			donors = append(donors, donor{id: id, by: by, aliases: aliases, at: at})
+		if h != nil && isDonor(state, by, aliases) {
+			if a := r.reached(parseAliases(aliases)); len(a) > 0 {
+				donors = append(donors, donor{id, by, a})
+			}
 		}
 	}
 	scan := lateScanSQL
@@ -376,7 +378,7 @@ func queryScores(q querier, qs []queryToken, into inherited, skipUnknown bool, s
 	total, agree, err := indexCounts(q)
 	switch {
 	case noIndexTable(err):
-		scan = `SELECT id, title, topic, tags, aliases, body, state, superseded_by, updated_at FROM memories`
+		scan = `SELECT id, title, topic, tags, aliases, body, state, superseded_by FROM memories`
 		if err := q.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&total); err != nil {
 			return nil, err
 		}
@@ -392,12 +394,11 @@ func queryScores(q querier, qs []queryToken, into inherited, skipUnknown bool, s
 		}
 		for rows.Next() {
 			var id, ti, ke, bo, al, state, by string
-			var at int64
-			if err := rows.Scan(&id, &ti, &ke, &bo, &al, &state, &by, &at); err != nil {
+			if err := rows.Scan(&id, &ti, &ke, &bo, &al, &state, &by); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			add(id, splitFields(ti, ke, bo, al), state, by, al, at)
+			add(id, splitFields(ti, ke, bo, al), state, by, al)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -416,18 +417,17 @@ func queryScores(q querier, qs []queryToken, into inherited, skipUnknown bool, s
 	defer rows.Close()
 	for rows.Next() {
 		var id, title, topic, tags, aliases, body, state, by string
-		var at int64
-		if err := rows.Scan(&id, &title, &topic, &tags, &aliases, &body, &state, &by, &at); err != nil {
+		if err := rows.Scan(&id, &title, &topic, &tags, &aliases, &body, &state, &by); err != nil {
 			return nil, err
 		}
-		add(id, tokensOf(title, topic, tags, aliases, body), state, by, aliases, at)
+		add(id, tokensOf(title, topic, tags, aliases, body), state, by, aliases)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows.Close()
 	if len(donors) > 0 {
-		if err := r.inherit(q, donors, into); err != nil {
+		if err := r.inherit(q, donors, h); err != nil {
 			return nil, err
 		}
 	}
