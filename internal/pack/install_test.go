@@ -1668,6 +1668,12 @@ func TestTurnOn_계산이_틀리면_상태는_다시_켜라고_하지_않는다(
 			t.Fatalf("%+v %v", st, st.Problems)
 		}
 	}
+	// 벡터가 만들어지는 것은 실행기가 돈다는 뜻일 뿐, 계산이 맞다는 뜻이 아니다.
+	s.save("새 계약")
+	s.work()
+	if st := Inspect(s.home, s.setting()); st.Vectors != 3 || len(st.Problems) != 1 || st.Problems[0].ID != "self-check" {
+		t.Fatalf("기억을 저장한 뒤: %+v %v", st, st.Problems)
+	}
 	setScores(t, s.dir, 4.978, 0, 0)
 	if _, err := TurnOn(context.Background(), s.home, false, Progress{}); err != nil {
 		t.Fatal(err)

@@ -278,13 +278,15 @@ func (f *vectorFile) setFault(fingerprint, text string, now time.Time) error {
 		[]any{text, now.UnixMilli(), fingerprint}})
 }
 
-// put stores a vector. One that was made shows that the encoder works and that the memory can be encoded.
+// put stores a vector. One that was made shows that the encoder works and that the memory can be encoded, but not that
+// what it computes is right: a ScoreError stays until the check of the pack passes (use).
 func (f *vectorFile) put(fingerprint, id, textKey string, v []byte) error {
 	return f.write(
 		statement{`INSERT INTO vectors(fingerprint, memory_id, text_key, v) VALUES(?,?,?,?)
 			ON CONFLICT(fingerprint, memory_id) DO UPDATE SET text_key=excluded.text_key, v=excluded.v`, []any{fingerprint, id, []byte(textKey), v}},
 		statement{`DELETE FROM skips WHERE fingerprint=? AND memory_id=?`, []any{fingerprint, id}},
-		clearFault(fingerprint))
+		statement{`UPDATE models SET error='', error_at=0 WHERE fingerprint=? AND error<>'' AND substr(error, 1, ?)<>?`,
+			[]any{fingerprint, len(scoreMark), scoreMark}})
 }
 
 // putFailure counts a failure of the memory. Failures of another text do not count.
