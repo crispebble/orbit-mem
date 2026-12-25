@@ -75,7 +75,7 @@ func (e *encoder) encode(text string) ([]byte, error) {
 // question. The model was trained to pool without their places, also where a text has one written
 // out in it.
 func marks(v *sparse.Vocab) []int64 {
-	ids := v.Document("", 2)[1:] // cls, 문서 표시
+	ids := v.Document("", 2)[1:] // cls와 문서 표시 가운데 뒤의 것만. cls의 자리는 풀링에 남는다
 	// 단어표는 질문 표시의 번호를 따로 알려 주지 않는다. 표시를 아는 단어표에서만 이 글이 토큰 하나가 된다.
 	if q := v.Document("[Q] ", 5); len(q) == 4 {
 		ids = append(ids, q[2])

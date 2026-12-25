@@ -55,7 +55,7 @@ func encode(dir string, rest []string, in io.Reader, out io.Writer) error {
 	if len(rest) > 0 {
 		return fmt.Errorf("unexpected arguments %q", rest)
 	}
-	m, err := openModel(dir)
+	m, err := openModel(dir, openRuntime)
 	if err != nil {
 		return err
 	}
