@@ -211,6 +211,14 @@ func chainOf(t *testing.T, s *Store) (k Memory) {
 	return k
 }
 
+func TestFind_새_기억의_별칭과_꼴만_다른_옛_별칭도_잇는다(t *testing.T) {
+	s := supStore(t)
+	mustSave(t, s, withAliases(aiLearns(KindRule, "로그는 이레 보관한다", "보관"), "walrus"))
+	// 전각 글자는 사람에게는 같은 말이지만 색인에서는 다른 토큰이다.
+	nw, _ := mustSave(t, s, withAliases(aiLearns(KindRule, "로그는 서른 날 보관한다", "보관"), "ｗａｌｒｕｓ"))
+	wantFinds(t, s, "walrus", nw.ID)
+}
+
 func TestRecallHits_질의에_다른_낱말이_더_있어도_이어받은_별칭이_맞은_낱말에_든다(t *testing.T) {
 	s := supStore(t)
 	k := chainOf(t, s)
