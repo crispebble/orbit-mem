@@ -263,7 +263,7 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
   - `convert.py`: 원본(커밋 `e7fe091c3fa68101805959a2d4c59ef0e116f58f`, SHA-256 확인)에서 몸통과 머리를 나눠 내보내고 무게를 7비트 범위의 정수로 줄인다(`reduce_range=True`, 채널마다). 도구의 버전을 `requirements.txt`에 적는다. 단어표는 T1의 `vocab.py`를 쓴다.
   - `build.sh`: 실행기를 네 플랫폼으로 빌드하고 ONNX Runtime 1.32.0의 라이브러리(SHA-256 고정)와 모델, 단어표, `pack.json`, 고지를 묶는다. 이름은 `orbit-mem-pack-kure-sparse-nano-1-<os>-<arch>.tar.gz`다. 플랫폼당 받는 크기는 약 200MB, 푼 크기는 약 240MB다.
   - 고지: 모델 Apache-2.0(바꾼 내용 포함), ONNX Runtime MIT와 그 제3자 고지, purego Apache-2.0, Go 표준 라이브러리 BSD.
-  - `publish.sh`: 다시 빌드하지 않는다. 만들어 둔 묶음의 해시를 `catalog.json`과 견준 뒤, 같을 때만 태그 `pack-kure-sparse-nano-1`로 올리고 `--latest=false`를 준다. 같은 태그가 있으면 멈춘다.
+  - `publish.sh`: 다시 빌드하지 않는다. 만들어 둔 묶음의 해시를 `catalog.json`과 견준 뒤, 같을 때만 태그 `pack-kure-sparse-nano-1`로 올리고 `--latest=false`를 준다. 같은 태그가 있거나, 작업 트리가 깨끗하지 않거나, HEAD가 origin/main 끝이 아니면 멈춘다.
   - Windows는 빌드만 한다. 돌려 보지 않은 것을 README에 적는다.
 - 시험: `sh scripts/pack/build_test.sh`(가짜 모델과 라이브러리로 묶음의 목록, 해시, `pack.json`, 고지, 해시가 다를 때 올리지 않는 것, 발행 인자).
 - 덮는 기준: 7, 설계의 「지원하는 환경」
@@ -334,7 +334,7 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
 
 - 역할: 진행자가 직접 한다.
 - 끝 조건: `pack-kure-sparse-nano-1`과 `v0.25.0`이 공개돼 있고, 깃허브의 최신이 `v0.25.0`이며, 설치본이 0.25.0이고, 공개된 주소에서 `pack install`이 끝까지 된다.
-- 할 일: 버전 올리기와 `plugin build` → `make release-check` → `publish.sh`로 확장팩 올리기 → 공개된 파일을 받아 해시를 `catalog.json`과 견주고 최신 릴리스가 0.24.0 그대로인지 보기 → main에 합치기와 푸시 → `scripts/release.sh --publish` → 설치본 업데이트와 확장팩 설치 → 임시 폴더 정리.
+- 할 일: 버전 올리기와 `plugin build` → `make release-check` → main에 합치기와 푸시 → `publish.sh`로 확장팩 올리기(태그는 그 main 커밋을 가리킨다) → 공개된 파일을 받아 해시를 `catalog.json`과 견주고 최신 릴리스가 0.24.0 그대로인지 보기 → `scripts/release.sh --publish` → 설치본 업데이트와 확장팩 설치 → 임시 폴더 정리.
 
 ## 위험 단계
 
