@@ -438,7 +438,7 @@ func packRemove(a *app, args []string) error {
 }
 
 // notUsedWithPack are the settings a memory with a vector is not measured by: a find with the pack goes by the numbers
-// of the pack.
+// of the pack. They still count in how many lines the recall fills with such memories.
 var notUsedWithPack = []string{"recallMinScore", "recallMinCoverage", "recallMinCoverageOneWord", "recallMinRelative", "recallCandidateMinScore", "recallCandidateMinRelative"}
 
 func packOnIn(cfg config.Config) bool { return cfg.SearchPack != nil && cfg.SearchPack.On }

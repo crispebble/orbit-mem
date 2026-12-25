@@ -15,6 +15,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // Stage names, in order.
@@ -155,7 +156,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	} else if strings.TrimSpace(in.Prompt) == "" {
 		add(StageSelected, Unknown, "no_prompt")
 	} else {
-		d.selected(s, cfg, mean, m, in.Prompt, byID, idSet(bundle))
+		d.selected(s, cfg, mean, at(cfg, in.Scope), m, in.Prompt, byID, idSet(bundle))
 	}
 
 	// 주입됨: 이 세션에 넣은 기록이 있으면 그것이 증거다. 없으면 지금 같은 요청으로 묶음을 다시 만들어 본다(넣지 않음).
@@ -237,8 +238,10 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 
 // selected adds the selection stage of m for a request: the sure tier (both thresholds and the relative floor),
 // else the candidate tier. A memory neither takes keeps the sure tier's reason, with a note on the candidate tier.
-// A memory with a usable vector is judged by its combined score alone, and its reason carries the numbers of it.
-func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMeaning, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
+// A memory with a usable vector is judged by its combined score alone, and its reason carries the numbers of it
+// (meaningArgs). Whether one below the candidate score fills a line is read from the recall of a session shown
+// nothing.
+func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMeaning, pl place.Place, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
 	add := func(status, code string, args ...string) {
 		d.Stages = append(d.Stages, Stage{Name: StageSelected, Status: status, Code: code, Args: args})
 	}
@@ -246,9 +249,6 @@ func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMean
 	th := requestThresholds(cfg)
 	th.mean = mean.score
 	words, found, hit := recallMeasures(s, th, m, prompt)
-	if hit.Score <= 0 && mean.short(m) {
-		hit.Combined = true
-	}
 	score, cover, matched := hit.Score, hit.Coverage, hit.Matched
 	strong := len(words) >= minRecallWords && th.pass(hit)
 	_, floor := floorOf(th, found, byID, held)
@@ -257,16 +257,27 @@ func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, mean *askedMean
 		d.Notes = append(d.Notes, Note{Code: "candidate_off", Args: []string{fmt.Sprint(gate.maxLines)}})
 	}
 	if hit.Combined {
-		args := mean.numbers(hit)
+		args := meaningArgs(*hit.Meaning)
+		candidate, fills := gate.pass(hit, 0), gate.fills(hit)
 		switch {
 		case strong:
 			add(Yes, "meaning_sure", args...)
-		case gate.pass(hit, 0) && gate.on():
-			add(Yes, "meaning_candidate", args...)
-		case gate.pass(hit, 0): // 후보 기준은 넘었다: 안 보인 까닭은 점수가 아니라 꺼진 후보 단이다
-			add(No, "meaning_below_sure", args...)
-		default:
+		case !candidate && !fills:
 			add(No, "meaning_low", args...)
+		case !gate.on(): // 바닥은 넘었다: 안 보인 까닭은 점수가 아니라 꺼진 후보 단이다
+			add(No, "meaning_below_sure", args...)
+		case candidate:
+			add(Yes, "meaning_candidate", args...)
+		default:
+			plan := planRecall(s, cfg, mean.score, pl, prompt, byID, recallSession{held: held}, MaxHookRunes)
+			switch lines := plan.eligibles(); {
+			case lines.filled[m.ID]:
+				add(Yes, "meaning_filled", args...)
+			case lines.sameDomain[m.ID]:
+				add(No, "meaning_domain", append(args, memory.DomainOf(m))...)
+			default:
+				add(No, "meaning_full", append(args, fmt.Sprint(plan.want))...)
+			}
 		}
 		return
 	}
@@ -351,24 +362,25 @@ func (a *askedMeaning) score(phrases []string) *memory.Meaning {
 	return a.got
 }
 
-// short says whether m has a usable vector whose score alone is below the candidate score. The recall leaves such a
-// memory out of its hits when no word matches either, but its numbers are still the reason it was not shown.
-func (a *askedMeaning) short(m memory.Memory) bool {
-	if a.got == nil || !(a.got.Keyword >= 0 && a.got.Candidate < a.got.Sure) || m.State != memory.StateCurrent {
-		return false
+// meaningArgs are the numbers a meaning_* reason shows, before the scale of the find: the combined score and what it
+// is made of (the vector score, the base score, the factor of the keyword score, the keyword score, the value of the
+// kind), then the scores a sure line, a candidate and a memory that fills a line need. A negative number is in
+// parentheses where it follows a minus sign.
+func meaningArgs(r memory.RecallMeaning) []string {
+	num := func(v float64) string {
+		if n := fmt.Sprintf("%.2f", v); n != "-0.00" {
+			return n
+		}
+		return "0.00"
 	}
-	v, ok := a.got.Scores[m.ID]
-	return ok && v.Value >= 0 && v.Value < a.got.Candidate && v.TextKey == memory.MeaningTextKey(m)
-}
-
-// numbers are the combined score of a hit that has one, as it is before the scale of the find, and what it is made
-// of: the combined score, the vector score, the factor of the keyword score, the keyword score, and the combined
-// scores a sure line and a candidate need.
-func (a *askedMeaning) numbers(h memory.RecallHit) []string {
-	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
-	vector := a.got.Scores[h.Memory.ID].Value
-	return []string{num(vector + a.got.Keyword*h.Keyword), num(vector), strconv.FormatFloat(a.got.Keyword, 'g', -1, 64), num(h.Keyword),
-		num(a.got.Sure), num(a.got.Candidate)}
+	taken := func(v float64) string {
+		if n := num(v); strings.HasPrefix(n, "-") {
+			return "(" + n + ")"
+		}
+		return num(v)
+	}
+	return []string{num(r.Value), num(r.Vector), taken(r.Base), strconv.FormatFloat(r.Factor, 'g', -1, 64), num(r.Keyword), taken(r.Kind),
+		num(r.Sure), num(r.Candidate), num(r.Floor)}
 }
 
 // recallMeasures are the words the recall of the request matches (thresholds.words), the hits that recall judges,
@@ -380,6 +392,7 @@ func recallMeasures(s *memory.Store, th thresholds, m memory.Memory, prompt stri
 	if few {
 		th.mean = nil
 	}
+	th.keep = []string{m.ID} // 바닥에 못 미쳐 회상이 버리는 기억도 점수를 말한다
 	found, _ = th.hits(s, prompt)
 	hit.Memory = m
 	hit.Coverage, hit.Matched = memory.Coverage(m, words)

@@ -4,6 +4,7 @@ package inject
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,8 @@ import (
 type scored struct {
 	scores map[string]memory.MeaningScore
 	asked  [][]string
+	base   float64            // 바탕 점수. 0이면 벡터 점수가 그대로 합친 점수의 바탕이 된다
+	kinds  map[string]float64 // 종류 값. 비우면 종류를 보지 않는다
 }
 
 func (f *scored) give(m memory.Memory, value float64) *scored {
@@ -30,7 +33,8 @@ func (f *scored) give(m memory.Memory, value float64) *scored {
 
 func (f *scored) score(phrases []string) *memory.Meaning {
 	f.asked = append(f.asked, slices.Clone(phrases))
-	return &memory.Meaning{Scores: f.scores, Keyword: 4, Sure: 10.17, Candidate: 8.14}
+	return &memory.Meaning{Scores: f.scores, Keyword: 4, Sure: 10.17, Candidate: 8.14,
+		Recall: &memory.MeaningRecall{Base: f.base, Kinds: f.kinds, Sure: 7.5, Candidate: 6, Floor: 4}}
 }
 
 func recallWith(t *testing.T, s *memory.Store, cfg config.Config, session, prompt string, mean memory.MeaningFunc) Injection {
@@ -48,7 +52,7 @@ func TestMeaning_낱말이_안_맞아도_벡터_점수로_두_단에_든다(t *t
 	sure := save(t, s, memory.KindFact, "계약 해지 절차", "한 달 앞서 알린다", memory.ScopeGlobal, false)
 	maybe := save(t, s, memory.KindFact, "위약금 계산", "남은 달로 나눈다", memory.ScopeGlobal, false)
 	low := save(t, s, memory.KindFact, "사무실 커피 기계", "달마다 닦는다", memory.ScopeGlobal, false)
-	f := (&scored{}).give(sure, 10.17).give(maybe, 8.14).give(low, 8.13)
+	f := (&scored{}).give(sure, 7.5).give(maybe, 6).give(low, 5.99)
 	inj := recallWith(t, s, config.Default(), "S", meaningPrompt, f.score)
 	if !slices.Equal(inj.MemoryIDs, []string{sure.ID, maybe.ID}) || inj.SureLines != 1 || !slices.Equal(inj.CandidateIDs, []string{maybe.ID}) {
 		t.Fatalf("ids %v sure %d candidates %v\n%s", inj.MemoryIDs, inj.SureLines, inj.CandidateIDs, inj.Text)
@@ -69,7 +73,7 @@ func TestMeaning_키워드_문턱_설정은_합친_점수에_쓰이지_않는다
 	c := save(t, s, memory.KindFact, "위약금 계산", "", memory.ScopeGlobal, false)
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallMinCoverage, cfg.RecallCandidateMinScore, cfg.RecallCandidateMinRelative = 1, 1, 1, 1
-	inj := recallWith(t, s, cfg, "S", meaningPrompt, (&scored{}).give(m, 10.5).give(c, 8.5).score)
+	inj := recallWith(t, s, cfg, "S", meaningPrompt, (&scored{}).give(m, 7.7).give(c, 6.2).score)
 	if inj.SureLines != 1 || !slices.Equal(inj.CandidateIDs, []string{c.ID}) {
 		t.Fatalf("sure %d candidates %v\n%s", inj.SureLines, inj.CandidateIDs, inj.Text)
 	}
@@ -94,7 +98,7 @@ func TestMeaning_줄_수와_분야당_한_줄은_그대로다(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.give(m, 8.5)
+		f.give(m, 6.2)
 	}
 	if inj := recallWith(t, s, config.Default(), "S", meaningPrompt, f.score); inj.SureLines != 0 || inj.CandidateLines != 1 {
 		t.Fatalf("sure %d candidates %d\n%s", inj.SureLines, inj.CandidateLines, inj.Text)
@@ -140,11 +144,22 @@ func TestMeaning_요청_회상이_없는_때에는_부르지_않는다(t *testin
 }
 
 func TestMeaning_점수를_못_얻으면_확장팩이_없을_때와_글자까지_같다(t *testing.T) {
-	s, _, _ := candidateStore(t)
+	s, sure, maybe := candidateStore(t)
 	want := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "S", Options{})
-	got := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "S", Options{Meaning: func([]string) *memory.Meaning { return nil }})
-	if want.Text == "" || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got\n%s\nwant\n%s", got.Text, want.Text)
+	f := &scored{}
+	for _, m := range []memory.Memory{sure, maybe} {
+		f.give(m, 20)
+	}
+	for name, mean := range map[string]memory.MeaningFunc{
+		"답이 없음":        func([]string) *memory.Meaning { return nil },
+		"회상의 값이 없음":    func(p []string) *memory.Meaning { m := f.score(p); m.Recall = nil; return m },
+		"회상의 값이 이상함":   func(p []string) *memory.Meaning { m := f.score(p); m.Recall.Floor = 6.5; return m },
+		"벡터가 있는 기억 없음": (&scored{}).score,
+	} {
+		got := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "S", Options{Meaning: mean})
+		if want.Text == "" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got\n%s\nwant\n%s", name, got.Text, want.Text)
+		}
 	}
 }
 
@@ -177,7 +192,7 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 				}
 			}
 			for _, m := range candidates(candidateGateOf(config.Default()), at(config.Default(), here), found, byID, nil, nil, held) {
-				tier[m.ID] += " candidate"
+				tier[m.Memory.ID] += " candidate"
 			}
 			for _, h := range found {
 				combined[h.Memory.ID] = h.Combined
@@ -209,36 +224,230 @@ func TestMeaning_벡터_없는_기억의_판정은_확장팩이_없을_때와_�
 	}
 }
 
-func TestDiagnose_쓸_벡터가_있으면_합친_점수와_두_기준값을_말한다(t *testing.T) {
+// 줄 수를 채우는 시험의 저장소: word는 요청의 낱말이 맞는 기억, more는 낱말이 하나도 안 맞는 기억이다. 채우는 규칙만 보이게 word의
+// 합친 점수는 바닥 아래로 둔다.
+type fillStore struct {
+	*memory.Store
+	f          *scored
+	word, more []memory.Memory
+}
+
+const fillBase = 10
+
+func newFillStore(t *testing.T, words, more int) *fillStore {
+	t.Helper()
+	b := &fillStore{Store: store(t), f: &scored{base: fillBase}}
+	for i := range words {
+		title := "kafka consumer lag alert threshold"
+		if i > 0 {
+			title = fmt.Sprintf("kafka consumer lag alert item%c", 'a'+i)
+		}
+		b.word = append(b.word, saveTagged(t, b.Store, title, nil))
+		b.f.give(b.word[i], 0)
+	}
+	for i := range more {
+		b.more = append(b.more, saveTagged(t, b.Store, fmt.Sprintf("계약 %d", i), nil))
+		b.f.give(b.more[i], fillBase+5.9-float64(i)*0.1)
+	}
+	return b
+}
+
+func idsOf(ms []memory.Memory) (ids []string) {
+	for _, m := range ms {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func TestMeaning_바닥_위의_기억으로_키워드만으로_보였을_줄_수까지_채운다(t *testing.T) {
+	for _, c := range []struct{ words, more, want int }{
+		{0, 7, 0}, {1, 7, 1}, {5, 7, 5}, {7, 7, 5}, // 줄 수 상한 5
+		{5, 2, 2}, // 채울 기억이 모자라면 있는 만큼
+	} {
+		b := newFillStore(t, c.words, c.more)
+		if plain := recallIn(t, b.Store, lowGate(), "words", candidatePrompt); len(plain.MemoryIDs) != min(c.words, 5) {
+			t.Fatalf("키워드만으로 %d줄, want %d", len(plain.MemoryIDs), min(c.words, 5))
+		}
+		inj := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score)
+		if want := idsOf(b.more[:c.want]); inj.SureLines != 0 || !slices.Equal(inj.CandidateIDs, want) {
+			t.Errorf("낱말이 맞은 기억 %d개: sure %d, candidates %v, want %v\n%s", c.words, inj.SureLines, inj.CandidateIDs, want, inj.Text)
+		}
+	}
+}
+
+func TestMeaning_바닥에_못_미친_기억으로는_채우지_않는다(t *testing.T) {
+	b := newFillStore(t, 5, 3)
+	b.f.give(b.more[0], fillBase+4).give(b.more[1], fillBase+3.99).give(b.more[2], fillBase+3)
+	if inj := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score); !slices.Equal(inj.MemoryIDs, []string{b.more[0].ID}) {
+		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+	}
+}
+
+func TestMeaning_기준을_넘은_줄을_뺀_만큼만_채운다(t *testing.T) {
+	b := newFillStore(t, 4, 6)
+	b.f.give(b.more[4], fillBase+9).give(b.more[5], fillBase+6.5)
+	inj := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score)
+	if want := idsOf([]memory.Memory{b.more[4], b.more[5], b.more[0], b.more[1]}); !slices.Equal(inj.MemoryIDs, want) || inj.SureLines != 1 {
+		t.Fatalf("sure %d, %v, want %v\n%s", inj.SureLines, inj.MemoryIDs, want, inj.Text)
+	}
+	// 기준을 넘은 줄만으로 줄 수에 닿으면 채우지 않고, 넘쳐도 자르지 않는다.
+	for i, v := range []float64{9, 8, 6.5, 6.4, 6.3} {
+		b.f.give(b.more[i], fillBase+v)
+	}
+	b.f.give(b.more[5], fillBase+5)
+	inj = recallWith(t, b.Store, lowGate(), "S2", candidatePrompt, b.f.score)
+	if want := idsOf(b.more[:5]); !slices.Equal(inj.MemoryIDs, want) {
+		t.Fatalf("%v, want %v\n%s", inj.MemoryIDs, want, inj.Text)
+	}
+}
+
+func TestMeaning_채우는_줄도_분야당_하나다(t *testing.T) {
+	b := newFillStore(t, 5, 0)
+	law := []string{memory.DomainPrefix + "법무"}
+	sure, first, second := saveTagged(t, b.Store, "계약 해지", law), saveTagged(t, b.Store, "위약금", []string{memory.DomainPrefix + "돈"}), saveTagged(t, b.Store, "할인", []string{memory.DomainPrefix + "돈"})
+	same, free := saveTagged(t, b.Store, "계약 갱신", law), saveTagged(t, b.Store, "휴가", nil)
+	b.f.give(sure, fillBase+6.5).give(same, fillBase+5.5).give(first, fillBase+5.4).give(second, fillBase+5.3).give(free, fillBase+4.5)
+	inj := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score)
+	if want := []string{sure.ID, first.ID, free.ID}; !slices.Equal(inj.MemoryIDs, want) {
+		t.Fatalf("%v, want %v\n%s", inj.MemoryIDs, want, inj.Text)
+	}
+
+	// 낱말이 맞은 기억이 모두 한 분야이면 키워드만으로는 한 줄이다.
+	b = newFillStore(t, 0, 3)
+	for i := range 3 {
+		b.f.give(saveTagged(t, b.Store, fmt.Sprintf("kafka consumer lag alert item%c", 'a'+i), []string{memory.DomainPrefix + "큐"}), 0)
+	}
+	if inj := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score); !slices.Equal(inj.MemoryIDs, idsOf(b.more[:1])) {
+		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+	}
+}
+
+func TestMeaning_이미_준_기억의_자리를_더_약한_기억으로_채우지_않는다(t *testing.T) {
+	b := newFillStore(t, 3, 6)
+	first := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score)
+	if !slices.Equal(first.MemoryIDs, idsOf(b.more[:3])) {
+		t.Fatalf("%v\n%s", first.MemoryIDs, first.Text)
+	}
+	for i := 2; i <= 3; i++ {
+		if again := recallWith(t, b.Store, lowGate(), "S", candidatePrompt, b.f.score); again.Text != "" {
+			t.Fatalf("%d번째 요청이 새 줄을 냈다:\n%s", i, again.Text)
+		}
+	}
+	// 다른 길로 준 기억과, 준 적이 있는 낱말이 맞은 기억도 줄 수와 자리를 바꾸지 않는다.
+	told := Injection{}
+	told.mark(memory.MarkShown, b.more[0].ID, b.word[0].ID)
+	RecordShown(b.Store, "claude", "S2", told)
+	if inj := recallWith(t, b.Store, lowGate(), "S2", candidatePrompt, b.f.score); !slices.Equal(inj.MemoryIDs, idsOf(b.more[1:3])) {
+		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+	}
+}
+
+func TestMeaning_후보_단이_꺼져_있으면_채우지_않는다(t *testing.T) {
+	b := newFillStore(t, 3, 3)
+	cfg := lowGate()
+	cfg.RecallMaxLines = 3
+	b.f.give(b.more[0], fillBase+8)
+	if inj := recallWith(t, b.Store, cfg, "S", candidatePrompt, b.f.score); !slices.Equal(inj.MemoryIDs, idsOf(b.more[:1])) {
+		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+	}
+}
+
+// 벡터가 없는 기억은 채우는 데 쓰지 않는다. 자기 문턱을 넘은 것은 벡터가 있는 기억과 눈금에 맞춘 점수로 함께 줄을 선다.
+func TestMeaning_벡터가_없는_기억은_제_문턱으로만_들고_점수로_함께_줄을_선다(t *testing.T) {
+	s, sure, maybe := candidateStore(t)
+	weak := save(t, s, memory.KindFact, "kafka retention policy of the cluster", "x", memory.ScopeGlobal, false)
+	more := save(t, s, memory.KindFact, "계약 해지", "", memory.ScopeGlobal, false)
+	extra := save(t, s, memory.KindFact, "휴가 신청", "", memory.ScopeGlobal, false)
+	f := (&scored{base: fillBase}).give(sure, 0).give(more, fillBase+5).give(extra, fillBase+4.5)
+	inj := recallWith(t, s, config.Default(), "S", candidatePrompt, f.score)
+	if !slices.Equal(inj.MemoryIDs, []string{maybe.ID, more.ID}) || slices.Contains(inj.MemoryIDs, weak.ID) {
+		t.Fatalf("%v\n%s", inj.MemoryIDs, inj.Text)
+	}
+	// 후보 문턱을 낮춰 벡터가 없는 약한 기억도 후보가 되면, 채우는 기억이 점수로 그 앞에 선다.
+	cfg := config.Default()
+	cfg.RecallCandidateMinScore, cfg.RecallCandidateMinRelative = 0.01, 0.01
+	weak = save(t, s, memory.KindFact, "consumer alert", strings.Repeat("unrelated wording about nothing ", 30), memory.ScopeGlobal, false)
+	inj = recallWith(t, s, cfg, "S2", candidatePrompt, f.score)
+	at := func(m memory.Memory) int { return slices.Index(inj.MemoryIDs, m.ID) }
+	hits, err := s.RecallHitsMeaning(candidatePrompt, f.score, weak.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	score := map[string]float64{}
+	for _, h := range hits {
+		score[h.Memory.ID] = h.Score
+	}
+	if at(weak) < 0 || at(more) < 0 || (at(more) < at(weak)) != (score[more.ID] > score[weak.ID]) {
+		t.Fatalf("%v: more %v, weak %v\n%s", inj.MemoryIDs, score[more.ID], score[weak.ID], inj.Text)
+	}
+}
+
+func TestMeaning_요청이_길어져_모든_점수가_함께_올라도_같은_줄이_나온다(t *testing.T) {
+	b := newFillStore(t, 4, 6)
+	b.f.kinds = map[string]float64{memory.KindFact: 1}
+	b.f.give(b.more[0], fillBase+8).give(b.more[1], fillBase+6.5)
+	short := recallWith(t, b.Store, lowGate(), "short", candidatePrompt, b.f.score)
+	b.f.base += 5
+	for id, v := range b.f.scores {
+		v.Value += 5
+		b.f.scores[id] = v
+	}
+	long := recallWith(t, b.Store, lowGate(), "long", candidatePrompt, b.f.score)
+	if len(short.MemoryIDs) != 4 || long.Text != short.Text {
+		t.Fatalf("짧은 요청\n%s\n긴 요청\n%s", short.Text, long.Text)
+	}
+}
+
+// meaningNumbers are the arguments of a meaning_* code for a memory no word of the request matches, with no base.
+func meaningNumbers(value string, more ...string) []string {
+	return append([]string{value, value, "0.00", "4", "0.00", "0.00", "7.50", "6.00", "4.00"}, more...)
+}
+
+func TestDiagnose_쓸_벡터가_있으면_합친_점수와_기준값을_말한다(t *testing.T) {
 	s := store(t)
 	sure := save(t, s, memory.KindFact, "계약 해지 절차", "", memory.ScopeGlobal, false)
 	maybe := save(t, s, memory.KindFact, "위약금 계산", "", memory.ScopeGlobal, false)
+	near := save(t, s, memory.KindFact, "출퇴근 기록", "", memory.ScopeGlobal, false)
 	low := save(t, s, memory.KindFact, "사무실 커피 기계", "", memory.ScopeGlobal, false)
 	none := save(t, s, memory.KindFact, "휴가 신청", "", memory.ScopeGlobal, false)
 	stale := save(t, s, memory.KindFact, "출장 정산", "", memory.ScopeGlobal, false)
-	f := (&scored{}).give(sure, 10.5).give(maybe, 9).give(low, 3).give(stale, 3)
+	f := (&scored{}).give(sure, 8).give(maybe, 7).give(near, 5).give(low, 3).give(stale, 3)
 	f.scores[stale.ID] = memory.MeaningScore{Value: 3, TextKey: "고치기 전 글"}
 	ask := func(cfg config.Config, m memory.Memory) Diagnosis {
 		return Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: meaningPrompt, Options: Options{Meaning: f.score}})
 	}
+	off := config.Default()
+	off.RecallMaxLines = 3
 	for _, c := range []struct {
+		name         string
+		cfg          config.Config
 		m            memory.Memory
 		status, code string
-		value        string
+		args         []string
 		injected     string
 	}{
-		{sure, Yes, "meaning_sure", "10.50", "would_inject"},
-		{maybe, Yes, "meaning_candidate", "9.00", "would_inject"},
-		{low, No, "meaning_low", "3.00", "skipped"},
+		{"확실", config.Default(), sure, Yes, "meaning_sure", meaningNumbers("8.00"), "would_inject"},
+		{"후보", config.Default(), maybe, Yes, "meaning_candidate", meaningNumbers("7.00"), "would_inject"},
+		{"채울 줄이 없음", config.Default(), near, No, "meaning_full", meaningNumbers("5.00", "0"), "skipped"},
+		{"바닥 밑", config.Default(), low, No, "meaning_low", meaningNumbers("3.00"), "skipped"},
+		// 후보 단이 꺼져 있으면, 바닥을 넘은 것은 점수가 아니라 꺼진 후보 단이 까닭이다.
+		{"꺼짐: 확실", off, sure, Yes, "meaning_sure", meaningNumbers("8.00"), "would_inject"},
+		{"꺼짐: 후보", off, maybe, No, "meaning_below_sure", meaningNumbers("7.00"), "skipped"},
+		{"꺼짐: 바닥 위", off, near, No, "meaning_below_sure", meaningNumbers("5.00"), "skipped"},
+		{"꺼짐: 바닥 밑", off, low, No, "meaning_low", meaningNumbers("3.00"), "skipped"},
 	} {
 		f.asked = nil
-		got := stages(ask(config.Default(), c.m))
-		want := Stage{Name: StageSelected, Status: c.status, Code: c.code, Args: []string{c.value, c.value, "4", "0.00", "10.17", "8.14"}}
+		d := ask(c.cfg, c.m)
+		got := stages(d)
+		want := Stage{Name: StageSelected, Status: c.status, Code: c.code, Args: c.args}
 		if !reflect.DeepEqual(got[StageSelected], want) || got[StageInjected].Code != c.injected {
-			t.Errorf("%s: %+v, injected %+v", c.m.Title, got[StageSelected], got[StageInjected])
+			t.Errorf("%s: %+v, injected %+v", c.name, got[StageSelected], got[StageInjected])
+		}
+		if noted := slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "candidate_off" }); noted != (c.cfg.RecallMaxLines == 3 && c.status == No) {
+			t.Errorf("%s: notes %+v", c.name, d.Notes)
 		}
 		if len(f.asked) != 1 { // 단계마다 다시 재면 그사이 바뀐 점수로 서로 어긋난 말을 한다
-			t.Errorf("%s: asked %d times", c.m.Title, len(f.asked))
+			t.Errorf("%s: asked %d times", c.name, len(f.asked))
 		}
 	}
 	for _, m := range []memory.Memory{none, stale} {
@@ -246,32 +455,71 @@ func TestDiagnose_쓸_벡터가_있으면_합친_점수와_두_기준값을_말�
 			t.Errorf("쓸 벡터가 없는 기억: %+v", st)
 		}
 	}
-	cfg := config.Default()
-	cfg.RecallMaxLines = 3
-	// 후보 단이 꺼져 있으면, 후보 기준은 넘고 확실 기준에 못 미친 것과 후보 기준에도 못 미친 것은 까닭이 다르다.
-	for _, c := range []struct {
-		m           memory.Memory
-		code, value string
-	}{{maybe, "meaning_below_sure", "9.00"}, {low, "meaning_low", "3.00"}} {
-		d := ask(cfg, c.m)
-		want := Stage{Name: StageSelected, Status: No, Code: c.code, Args: []string{c.value, c.value, "4", "0.00", "10.17", "8.14"}}
-		if st := stages(d)[StageSelected]; !reflect.DeepEqual(st, want) || !slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "candidate_off" }) {
-			t.Errorf("후보 단이 꺼지면: %+v %+v, want %+v", st, d.Notes, want)
-		}
-	}
 }
 
-func TestDiagnose_합친_점수에는_키워드_점수도_든다(t *testing.T) {
-	s, sure, _ := candidateStore(t)
-	d := Diagnose(s, config.Default(), DiagnoseInput{ID: sure.ID, Scope: here, Prompt: candidatePrompt, Options: Options{Meaning: (&scored{}).give(sure, 7).score}})
+func TestDiagnose_합친_점수를_이루는_값을_모두_말한다(t *testing.T) {
+	s, sure, maybe := candidateStore(t)
+	f := (&scored{base: 1.5, kinds: map[string]float64{memory.KindLesson: 1}}).give(sure, 6).give(maybe, 0)
 	hits, err := s.RecallHits(candidatePrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(hits, func(h memory.RecallHit) bool { return h.Memory.ID == sure.ID })
 	k := hits[i].Score
-	want := []string{fmt.Sprintf("%.2f", 7+4*k), "7.00", "4", fmt.Sprintf("%.2f", k), "10.17", "8.14"}
+	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
+	want := []string{num(6 - 1.5 + 4*k + 0.5), "6.00", "1.50", "4", num(k), "(-0.50)", "7.50", "6.00", "4.00"}
+	d := Diagnose(s, config.Default(), DiagnoseInput{ID: sure.ID, Scope: here, Prompt: candidatePrompt, Options: Options{Meaning: f.score}})
 	if st := stages(d)[StageSelected]; st.Code != "meaning_sure" || !slices.Equal(st.Args, want) {
 		t.Fatalf("%+v, want %v", st, want)
+	}
+}
+
+func TestMeaningArgs_음수는_괄호에_넣고_0에는_부호가_없다(t *testing.T) {
+	got := meaningArgs(memory.RecallMeaning{Value: -1.5, Vector: 0.004, Base: -0.21, Factor: 4, Keyword: 0.5, Kind: -0.004, Sure: 7.5, Candidate: 6, Floor: 4})
+	if want := []string{"-1.50", "0.00", "(-0.21)", "4", "0.50", "0.00", "7.50", "6.00", "4.00"}; !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// 진단이 고른 단계의 말은 같은 요청의 실제 회상과 같다. 점수를 여러 꼴로 바꿔 모든 기억에 대해 견준다.
+func TestDiagnose_채운_것과_빠진_것이_실제_회상과_같다(t *testing.T) {
+	b := newFillStore(t, 4, 5)
+	law := []string{memory.DomainPrefix + "법무"}
+	all := append(slices.Clone(b.more), b.word...)
+	for i := range 4 {
+		all = append(all, saveTagged(t, b.Store, fmt.Sprintf("약속 %d", i), law))
+	}
+	seen := map[string]int{}
+	r := rand.New(rand.NewPCG(1, 2))
+	values := []float64{0, 2, 3.9, 4, 4.5, 5, 5.9, 6, 8}
+	for n := range 40 {
+		for i, m := range all {
+			delete(b.f.scores, m.ID)
+			if n%2 == 0 && i < len(b.more) {
+				continue // 채울 기억이 분야 기억뿐인 때도 본다
+			}
+			switch k := r.IntN(len(values) + 1); {
+			case k == len(values): // 벡터가 없다
+			case i >= len(b.more) && i < len(b.more)+len(b.word):
+				b.f.give(m, fillBase+values[k]-4) // 키워드 점수의 몫만큼 뺀다
+			default:
+				b.f.give(m, fillBase+values[k])
+			}
+		}
+		inj := PromptInjectionFor(b.Store, lowGate(), here, candidatePrompt, "", "", Options{Meaning: b.f.score})
+		for _, m := range all {
+			st := stages(Diagnose(b.Store, lowGate(), DiagnoseInput{ID: m.ID, Scope: here, Prompt: candidatePrompt, Options: Options{Meaning: b.f.score}}))
+			sel := st[StageSelected]
+			seen[sel.Code]++
+			// 고른 뒤에 줄 수, 글자 수, 분야 때문에 빠진 것은 다음 단계가 말한다.
+			if in := slices.Contains(inj.MemoryIDs, m.ID); in != (sel.Status == Yes && st[StageInjected].Status != No) {
+				t.Errorf("%d번째 점수, 「%s」: 회상 %v, 진단 %+v %+v", n, m.Title, in, sel, st[StageInjected])
+			}
+		}
+	}
+	for _, code := range []string{"meaning_sure", "meaning_candidate", "meaning_filled", "meaning_full", "meaning_domain", "meaning_low"} {
+		if seen[code] == 0 {
+			t.Errorf("%s가 한 번도 나오지 않았다: %v", code, seen)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package inject
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -60,6 +61,12 @@ func (g candidateGate) pass(h memory.RecallHit, top float64) bool {
 	return h.Score > 0 && h.Score >= g.floor(top) && (len(h.Matched) >= candidateMinWords || h.Coverage >= candidateMinCoverage)
 }
 
+// fills says whether h may fill a line the candidate tier has left (eligibleOf): it has a usable vector, and its score
+// is below that of a candidate but not below the floor.
+func (g candidateGate) fills(h memory.RecallHit) bool {
+	return h.Combined && !g.pass(h, 0) && h.Score >= h.Meaning.FloorScore()-scoreSlack
+}
+
 // topScore is the best word score (wordScore) of the memories visible here: those of byID and those the session's bundle
 // holds (held). The ones the session was told count too, so the same request again does not bring out weaker ones.
 func topScore(found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) float64 {
@@ -73,21 +80,49 @@ func topScore(found []memory.RecallHit, byID map[string]memory.Memory, held map[
 }
 
 // candidates are the memories of byID that pass the candidate gate, less those of skip, best find score first
-// (then this place's own, the newer edit, id). A domain has one line at most, and none when domains already
-// has it (the sure tier named the domain).
-func candidates(g candidateGate, pl place.Place, found []memory.RecallHit, byID map[string]memory.Memory, skip, domains map[string]bool, held map[string]bool) []memory.Memory {
+// (sortCandidates). A domain has one line at most, and none when domains already has it (the sure tier named the
+// domain).
+func candidates(g candidateGate, pl place.Place, found []memory.RecallHit, byID map[string]memory.Memory, skip, domains map[string]bool, held map[string]bool) []memory.RecallHit {
 	if !g.on() {
 		return nil
 	}
 	top := topScore(found, byID, held)
+	hits := hitsOf(found, byID, skip, func(h memory.RecallHit) bool { return g.pass(h, top) })
+	sortCandidates(pl, hits)
+	seen := maps.Clone(domains)
+	if seen == nil {
+		seen = map[string]bool{}
+	}
+	return slices.DeleteFunc(hits, func(h memory.RecallHit) bool { return !takeDomain(seen, h.Memory) })
+}
+
+// hitsOf are the hits of the memories of byID, less those of skip, that want takes.
+func hitsOf(found []memory.RecallHit, byID map[string]memory.Memory, skip map[string]bool, want func(memory.RecallHit) bool) []memory.RecallHit {
 	var hits []memory.RecallHit
 	for _, h := range found {
-		m, ok := byID[h.Memory.ID]
-		if ok && !skip[m.ID] && g.pass(h, top) {
+		if m, ok := byID[h.Memory.ID]; ok && !skip[m.ID] && want(h) {
 			h.Memory = m
 			hits = append(hits, h)
 		}
 	}
+	return hits
+}
+
+// takeDomain says whether m may have a line of its own when the domains of seen have theirs, and adds its domain.
+func takeDomain(seen map[string]bool, m memory.Memory) bool {
+	d := memory.DomainOf(m)
+	if d == "" {
+		return true
+	}
+	if seen[d] {
+		return false
+	}
+	seen[d] = true
+	return true
+}
+
+// sortCandidates orders hits by the find score, then this place's own, the newer edit, id.
+func sortCandidates(pl place.Place, hits []memory.RecallHit) {
 	sort.Slice(hits, func(i, j int) bool {
 		a, b := hits[i], hits[j]
 		if x, y := math.Round(a.Score*1e9), math.Round(b.Score*1e9); x != y {
@@ -101,18 +136,64 @@ func candidates(g candidateGate, pl place.Place, found []memory.RecallHit, byID 
 		}
 		return a.Memory.ID < b.Memory.ID
 	})
-	seen := map[string]bool{}
-	var out []memory.Memory
-	for _, h := range hits {
-		if d := memory.DomainOf(h.Memory); d != "" {
-			if domains[d] || seen[d] {
+}
+
+// eligible are the candidate lines of a session shown nothing, before the length limit.
+type eligible struct {
+	pool []memory.Memory
+	// filled are those of pool that are there only to fill the lines. sameDomain are the memories that would have
+	// filled one had their domain not had its line.
+	filled, sameDomain map[string]bool
+}
+
+// eligibleOf are the candidates of a session whose sure lines are first. When they and the sure lines are fewer than
+// want, the best of the memories above the floor (candidateGate.fills) fill the rest: a memory may be judged by its
+// vector to be of less use than its words say, and then turning the vectors on must not leave a request with fewer
+// lines than before.
+func eligibleOf(g candidateGate, pl place.Place, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool, first sureTier, want int) eligible {
+	hits := candidates(g, pl, found, byID, first.ids, first.domains, held)
+	e := eligible{filled: map[string]bool{}, sameDomain: map[string]bool{}}
+	if left := want - len(first.lines) - len(hits); left > 0 {
+		seen := maps.Clone(first.domains)
+		for _, h := range hits {
+			takeDomain(seen, h.Memory)
+		}
+		more := hitsOf(found, byID, first.ids, g.fills)
+		sortCandidates(pl, more)
+		for _, h := range more {
+			if left == 0 {
+				break
+			}
+			if !takeDomain(seen, h.Memory) {
+				e.sameDomain[h.Memory.ID] = true
 				continue
 			}
-			seen[d] = true
+			e.filled[h.Memory.ID] = true
+			hits = append(hits, h)
+			left--
 		}
-		out = append(out, h.Memory)
+		sortCandidates(pl, hits)
 	}
-	return out
+	for _, h := range hits {
+		e.pool = append(e.pool, h.Memory)
+	}
+	return e
+}
+
+// wordLines is how many lines the request would bring to a session shown nothing if no memory had a vector. It judges
+// the hits there are by their words with the same steps as the recall, up to the limits of lines; the length limit is
+// left to the lines that are really written.
+func wordLines(s *memory.Store, cfg config.Config, th thresholds, g candidateGate, pl place.Place, prompt string, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) int {
+	var plain []memory.RecallHit
+	for _, h := range found {
+		if h.Keyword > 0 {
+			h.Score, h.Combined, h.Meaning = h.Keyword, false, nil
+			plain = append(plain, h)
+		}
+	}
+	room := recallRoom{budget: math.MaxInt, now: s.Now(), byID: byID}
+	sure := room.sureOf(recallItems(rankHits(s, cfg, memory.Viewer{}, pl, prompt, sureHits(th, plain, byID, held))))
+	return min(g.maxLines, len(sure.lines)+len(candidates(g, pl, plain, byID, sure.ids, sure.domains, held)))
 }
 
 // candidateLine is a candidate's title (60 characters at most), id and source, with the marks of a recall line
@@ -164,7 +245,8 @@ type recallPlan struct {
 	passed    map[string]bool // memories the sure tier's thresholds let through, the session's own left out
 	found     []memory.RecallHit
 	gate      candidateGate
-	eligibles func() []memory.Memory // candidates of a session shown nothing, before the line and length limits
+	want      int             // the lines to fill up to (wordLines), 0 when no memory can fill one
+	eligibles func() eligible // what a session shown nothing would get as candidates
 }
 
 // recallItem is one line of the sure tier: a memory, or a domain with the memories of it that passed.
@@ -314,7 +396,8 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 // weaker memory, which would come out one request later each time.
 //
 // mean (Options.Meaning) scores the memories by meaning. One with a usable vector is judged by its combined score
-// alone (sureCombined, candidateCombined); every other is judged as if there were no vectors at all.
+// alone (sureCombined, candidateCombined), and may fill a line the candidate tier has left (eligibleOf); every other
+// is judged as if there were no vectors at all.
 func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
 	skip := map[string]bool{}
 	for _, ids := range []map[string]bool{se.told, se.named} {
@@ -326,14 +409,10 @@ func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl 
 	th.mean = mean
 	gate := candidateGateOf(cfg)
 	found := th.found(s, prompt)
-	passing, floor := floorOf(th, found, byID, se.held)
-	var all, kept []memory.RecallHit
+	all := sureHits(th, found, byID, se.held)
+	var kept []memory.RecallHit
 	p := recallPlan{passed: map[string]bool{}, found: found, gate: gate}
-	for _, h := range passing {
-		if !reaches(h, floor) {
-			continue
-		}
-		all = append(all, h)
+	for _, h := range all {
 		if !skip[h.Memory.ID] {
 			kept = append(kept, h)
 			p.passed[h.Memory.ID] = true
@@ -348,6 +427,10 @@ func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl 
 	// 남은 후보가 없으면 「아무것도 안 보인 세션」의 자리를 따질 것이 없다: 전체 순위를 매기지 않는다.
 	// 전체를 한 번 순위 매겨 거르면 순위 질의는 요청마다 한 번이다(rankHits의 순서는 거른 것과 무관하다).
 	open := len(candidates(gate, pl, found, byID, offered, nil, se.held)) > 0
+	if gate.on() && len(hitsOf(found, byID, nil, gate.fills)) > 0 {
+		p.want = wordLines(s, cfg, th, gate, pl, prompt, found, byID, se.held)
+		open = open || p.want > 0 && len(hitsOf(found, byID, offered, gate.fills)) > 0
+	}
 	room := recallRoom{budget: min(cfg.PromptRecallChars(), limit), now: s.Now(), byID: byID}
 	var items, fresh []recallItem
 	if open && len(skip) > 0 {
@@ -379,13 +462,11 @@ func planRecall(s *memory.Store, cfg config.Config, mean memory.MeaningFunc, pl 
 	if open && len(skip) > 0 {
 		first = room.sureOf(fresh)
 	}
-	p.eligibles = func() []memory.Memory {
-		return candidates(gate, pl, found, byID, first.ids, first.domains, se.held)
-	}
+	p.eligibles = func() eligible { return eligibleOf(gate, pl, found, byID, se.held, first, p.want) }
 	if !open || !gate.on() {
 		return p
 	}
-	_, places, _ := room.listOf(first, p.eligibles(), gate.maxLines)
+	_, places, _ := room.listOf(first, p.eligibles().pool, gate.maxLines)
 	var pool []memory.Memory
 	for _, id := range places {
 		m := byID[id]
@@ -447,7 +528,7 @@ func (p recallPlan) heldBack(m memory.Memory, listed bool) string {
 		return "already_shown"
 	}
 	if d := memory.DomainOf(m); d != "" && p.eligibles != nil {
-		if p.sure.domains[d] || slices.ContainsFunc(p.eligibles(), func(o memory.Memory) bool { return o.ID != m.ID && memory.DomainOf(o) == d }) {
+		if p.sure.domains[d] || slices.ContainsFunc(p.eligibles().pool, func(o memory.Memory) bool { return o.ID != m.ID && memory.DomainOf(o) == d }) {
 			return "domain_line"
 		}
 	}

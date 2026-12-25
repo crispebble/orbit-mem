@@ -789,10 +789,13 @@ type thresholds struct {
 	task                                    bool
 	// mean scores the text by meaning, for a request only: the recall of a task never looks at it (hits).
 	mean memory.MeaningFunc
+	// keep are memories the hits hold whatever their score by meaning, for a diagnosis that says what it was.
+	keep []string
 }
 
 // 쓸 벡터가 있는 기억(RecallHit.Combined)의 두 단 문턱. 합친 점수는 저장소가 이 눈금에 맞춰 주므로(memory의 meaning.go) 설정의
-// 문턱과 상관없는 고정값이다. 맞은 비율, 맞은 낱말 수, 1위와의 비율은 낱말이 안 맞은 기억을 찾으려는 점수에는 보지 않는다.
+// 문턱과 상관없는 고정값이다. 후보 단에 남은 줄을 채우는 바닥은 기억의 점수와 함께 온다
+// (memory.RecallMeaning.FloorScore). 맞은 비율, 맞은 낱말 수, 1위와의 비율은 낱말이 안 맞은 기억을 찾으려는 점수에는 보지 않는다.
 const (
 	sureCombined      = 0.3
 	candidateCombined = 0.2
@@ -887,7 +890,7 @@ func (th thresholds) hits(s *memory.Store, text string, states ...string) ([]mem
 	if len(states) > 0 {
 		return s.RecallHitsIn(text, states...)
 	}
-	return s.RecallHitsMeaning(text, th.mean)
+	return s.RecallHitsMeaning(text, th.mean, th.keep...)
 }
 
 // recallThresholds are the score and share thresholds of the work recall of a request (matched words two or
@@ -909,13 +912,7 @@ func recallRelative(cfg config.Config) float64 {
 // words before an AI inference), then find score, share of the request's words, this place's own before the
 // user's (S3 명세 2.8), age (newer first), last edit, id.
 func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Place, prompt string, found []memory.RecallHit, byID map[string]memory.Memory, told, held map[string]bool) []memory.RecallHit {
-	hits, floor := floorOf(th, found, byID, held)
-	kept := hits[:0]
-	for _, h := range hits {
-		if !told[h.Memory.ID] && reaches(h, floor) {
-			kept = append(kept, h)
-		}
-	}
+	kept := slices.DeleteFunc(sureHits(th, found, byID, held), func(h memory.RecallHit) bool { return told[h.Memory.ID] })
 	return rankHits(s, cfg, memory.Viewer{}, pl, prompt, kept) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다
 }
 
@@ -951,6 +948,12 @@ func floorOf(th thresholds, found []memory.RecallHit, byID map[string]memory.Mem
 		}
 	}
 	return hits, th.relative*top - scoreSlack
+}
+
+// sureHits are the hits of byID that pass the gate and are at the relative floor (floorOf), in the order of found.
+func sureHits(th thresholds, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) []memory.RecallHit {
+	hits, floor := floorOf(th, found, byID, held)
+	return slices.DeleteFunc(hits, func(h memory.RecallHit) bool { return !reaches(h, floor) })
 }
 
 // reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.

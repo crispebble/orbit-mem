@@ -177,6 +177,8 @@ type RecallHit struct {
 	// Combined and Keyword are Hit's: whether Score holds the meaning score, and the score without it.
 	Combined bool
 	Keyword  float64
+	// Meaning is what Score was made of when Combined, else nil.
+	Meaning *RecallMeaning
 }
 
 // Coverage is the share of words that appear in m (title, topic, tags, aliases or body), and those words in order.
@@ -259,19 +261,21 @@ func (s *Store) recallHitsOf(words []string, query string, states []string) ([]R
 	return s.recallHitsBy(words, query, states, nil)
 }
 
-// recallHitsBy is recallHitsOf with the meaning score (nil: none).
-func (s *Store) recallHitsBy(words []string, query string, states []string, mean MeaningFunc) ([]RecallHit, error) {
+// recallHitsBy is recallHitsOf with the meaning score of a request (nil: none) and the memories to keep
+// (RecallHitsMeaning).
+func (s *Store) recallHitsBy(words []string, query string, states []string, mean MeaningFunc, keep ...string) ([]RecallHit, error) {
 	if len(words) == 0 {
 		return nil, nil
 	}
-	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true, Meaning: mean})
+	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true, Meaning: mean,
+		recall: true, keep: keep})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]RecallHit, 0, len(found))
 	for _, h := range found {
 		cover, matched := Coverage(taken.named(h.Memory), words)
-		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched, Combined: h.Combined, Keyword: h.Keyword})
+		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched, Combined: h.Combined, Keyword: h.Keyword, Meaning: h.made})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Memory.ID < out[j].Memory.ID })
 	return out, nil

@@ -102,7 +102,7 @@
   "cli.pack.status.disk": "Disk: %.0f MB",
   "cli.pack.status.leftover": "Files of a pack are left. To go on with the install: orbit-mem pack install. To remove them: orbit-mem pack remove",
   "cli.pack.status.install": "To install it: orbit-mem pack install",
-  "cli.pack.config_note": "The search model pack is on. The settings listed in notUsedWithSearchPack are not used for memories with a vector.",
+  "cli.pack.config_note": "The search model pack is on. The settings listed in notUsedWithSearchPack do not judge the score of a memory with a vector. They only count in how many lines a request shows.",
   "cli.pack.newer": "There is a new search model pack: %s %s (%.0f MB). To install it: orbit-mem pack install",
   "cli.pack.uninstall_left": "The search model pack is left (%.0f MB). To remove it, run this before you delete the binary: orbit-mem pack remove",
   "cli.doctor.problem.search-pack-unusable": "The search model pack is not used, memories are found by keywords: %v",

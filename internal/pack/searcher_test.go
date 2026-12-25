@@ -36,6 +36,105 @@ func TestSearcher_기억마다_벡터_점수를_준다(t *testing.T) {
 	}
 }
 
+// 바탕 점수는 (n × 중앙값 + 100 × (0.27 × √W - 0.21)) ÷ (n + 100)이다. W는 요청 단어 무게의 합이다.
+func TestSearcher_회상의_바탕_점수는_벡터가_있는_기억의_중앙값과_요청의_무게로_낸다(t *testing.T) {
+	b := newBox(t)
+	b.save("계약")
+	b.save("계약 해지")
+	b.save("백업")
+	b.work()
+	half := b.save("벡터가 없는 계약") // 아직 채우지 않은 기억은 세지 않는다
+	entry, _ := Current()
+	guess := func(w float64) float64 { return 100 * (0.27*math.Sqrt(w) - 0.21) }
+	for _, c := range []struct {
+		phrase         string
+		median, weight float64
+	}{
+		{"계약", 2 * 3.52 / math.Sqrt2, 2},         // 7.04, 7.04, 0을 √2로 나눈 것의 가운데
+		{"계약 해지", 2 * 3.52 / math.Sqrt(5), 5},    // 2 × 3.52, 5 × 3.52, 0
+		{"계약 해지 해지", 2 * 3.52 / math.Sqrt(5), 5}, // 같은 말은 한 번만 센다
+		{"모르는 말", 0, 0},
+	} {
+		m := b.find(c.phrase)
+		if m == nil || m.Recall == nil || len(m.Scores) != 3 {
+			t.Fatalf("%s: %+v", c.phrase, m)
+		}
+		if _, ok := m.Scores[half.ID]; ok {
+			t.Fatal("벡터가 없는 기억에 점수가 있다")
+		}
+		if want := (3*c.median + guess(c.weight)) / 103; math.Abs(m.Recall.Base-want) > 1e-6 {
+			t.Errorf("%s: 바탕 %v, want %v", c.phrase, m.Recall.Base, want)
+		}
+		if r := m.Recall; r.Sure != entry.Recall.Sure || r.Candidate != entry.Recall.Candidate || r.Floor != entry.Recall.Floor || !reflect.DeepEqual(r.Kinds, entry.Recall.Kinds) {
+			t.Errorf("%+v", r)
+		}
+	}
+	// 표현이 여럿인 찾기는 회상이 아니다.
+	if m := b.find("계약", "해지"); m == nil || m.Recall != nil {
+		t.Errorf("%+v", m)
+	}
+}
+
+func TestRecallNumbers_바탕_점수는_기억이_적으면_요청으로_어림한다(t *testing.T) {
+	r := RecallNumbers{Slope: 0.27, Offset: -0.21, Prior: 100}
+	many := make([]float64, 900)
+	for i := range many {
+		many[i] = float64(i % 9) // 중앙값 4
+	}
+	const guess = 0.27*5 - 0.21
+	for _, c := range []struct {
+		name   string
+		scores []float64
+		want   float64
+	}{
+		{"없음", nil, guess},
+		{"하나", []float64{12}, (12 + 100*guess) / 101},
+		{"짝수 개", []float64{9, 1, 3, 2}, (4*2.5 + 100*guess) / 104},
+		{"많음", many, (900*4 + 100*guess) / 1000},
+	} {
+		if got := r.base(c.scores, 5); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSearcher_목록에_회상의_값이_없거나_이상하면_찾기에만_쓴다(t *testing.T) {
+	b := newBox(t)
+	b.save("계약")
+	b.work()
+	was := catalog
+	t.Cleanup(func() { catalog = was })
+	entry, _ := Current()
+	for name, edit := range map[string]func(*RecallNumbers) *RecallNumbers{
+		"없음":         func(*RecallNumbers) *RecallNumbers { return nil },
+		"빈 줄":        func(*RecallNumbers) *RecallNumbers { return &RecallNumbers{} },
+		"기울기 없음":     func(r *RecallNumbers) *RecallNumbers { r.Slope = 0; return r },
+		"어림의 몫 없음":   func(r *RecallNumbers) *RecallNumbers { r.Prior = 0; return r },
+		"종류 없음":      func(r *RecallNumbers) *RecallNumbers { r.Kinds = nil; return r },
+		"바닥 없음":      func(r *RecallNumbers) *RecallNumbers { r.Floor = 0; return r },
+		"바닥이 후보 위":   func(r *RecallNumbers) *RecallNumbers { r.Floor = r.Candidate + 1; return r },
+		"후보가 확실과 같음": func(r *RecallNumbers) *RecallNumbers { r.Candidate = r.Sure; return r },
+	} {
+		numbers := *entry.Recall
+		e := entry
+		e.Recall = edit(&numbers)
+		catalog = []CatalogEntry{e}
+		find := Searcher(b.home, b.load)
+		hits, err := b.store.RecallHitsMeaning("계약 안내", find)
+		if err != nil || len(hits) != 1 || hits[0].Combined {
+			t.Errorf("%s: 회상 %+v %v", name, hits, err)
+		}
+		found, err := b.store.FindScored(memory.FindInput{Query: "계약", Meaning: find})
+		if err != nil || len(found) != 1 || !found[0].Combined {
+			t.Errorf("%s: 찾기 %+v %v", name, found, err)
+		}
+	}
+	catalog = was
+	if hits, err := b.store.RecallHitsMeaning("계약 안내", Searcher(b.home, b.load)); err != nil || len(hits) != 1 || !hits[0].Combined {
+		t.Errorf("온전한 값: %+v %v", hits, err)
+	}
+}
+
 func TestSearcher_확장팩이_없거나_꺼져_있으면_파일을_열지_않는다(t *testing.T) {
 	b := newBox(t)
 	b.save("계약")

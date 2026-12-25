@@ -2,6 +2,7 @@ package memory
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -15,6 +16,13 @@ import (
 //
 // 합친 점수는 눈금을 맞춰 키워드 점수와 함께 줄 세운다: (0, 0), (Candidate, 0.2), (Sure, 0.3)을 잇는 꺾인 직선이고 0.3 위는
 // 마지막 기울기로 잇는다. 0.2와 0.3은 키워드 점수만 있는 기억의 후보·확실 문턱과 같은 자리라, 두 점수를 한 순서에 둘 수 있다.
+//
+// 요청 회상은 다른 식을 쓴다(MeaningRecall). 벡터 점수는 요청이 길수록 관련 없는 기억에서도 커지는데, 찾기는 순서를 정하는 데
+// 쓰지만 회상은 보일지 말지를 정하므로 그 몫을 빼야 한다:
+//
+//	회상 점수 = 벡터 점수 - 바탕 점수 + Meaning.Keyword × 키워드 점수 - 종류 값
+//
+// 눈금은 회상의 후보·확실 기준으로 같은 꼴로 맞추고, 음수는 0으로 본다.
 //
 // 벡터는 만든 때의 글에 대한 것이다. 그 뒤에 글이 바뀐 기억, 현재값이 아닌 기억, 값이 수가 아닌 기억은 쓸 벡터가 없는 것으로
 // 보고 뜻 점수가 없을 때와 똑같이 판정한다.
@@ -30,7 +38,37 @@ type Meaning struct {
 	// Sure and Candidate are the combined scores that become 0.3 and 0.2 on the scale of the find. A memory no
 	// keyword matches is found when its vector score alone is at least Candidate.
 	Sure, Candidate float64
+	// Recall is how the recall of a request judges the memories instead of Sure and Candidate. nil, or numbers that
+	// cannot be used, makes the recall go by the keywords alone; the other finds do not read it.
+	Recall *MeaningRecall
 }
+
+// MeaningRecall are the numbers of the recall of one request (RecallHitsMeaning). They are used only when all are
+// finite and 0 < Floor <= Candidate < Sure.
+type MeaningRecall struct {
+	// Base is the vector score a memory that has nothing to do with the request gets. It is taken off every vector
+	// score, for that score grows with the length of the request.
+	Base float64
+	// Kinds are by memory kind, 0 for one that is not here: how much more the vector score of a kind says too much
+	// than that of the others. What is taken off a score is the value of its kind less the mean of all the memories
+	// the recall judges, so a store of one kind is judged as if there were none.
+	Kinds map[string]float64
+	// Sure and Candidate are the scores that become 0.3 and 0.2 on the scale of the find. Floor is the least score of
+	// a memory no keyword matches.
+	Sure, Candidate, Floor float64
+}
+
+// RecallMeaning is what the score of a RecallHit with a usable vector was made of. The scores are as they are before
+// the scale of the find.
+type RecallMeaning struct {
+	// Value is Vector - Base + Factor × Keyword - Kind.
+	Value, Vector, Base, Factor, Keyword, Kind float64
+	// Sure, Candidate and Floor are those of MeaningRecall.
+	Sure, Candidate, Floor float64
+}
+
+// FloorScore is Floor on the scale of RecallHit.Score.
+func (r RecallMeaning) FloorScore() float64 { return scaled(r.Floor, r.Candidate, r.Sure) }
 
 // MeaningScore is the vector score of one memory.
 type MeaningScore struct {
@@ -82,10 +120,13 @@ func MeaningTextKey(m Memory) string {
 }
 
 // RecallHitsMeaning is RecallHits with the meaning score of the request: the current memories that share a
-// token with its meaningful words, and those whose vector score is at least the candidate score, ordered by id.
+// token with its meaningful words, and those whose score by MeaningRecall is at least its Floor, ordered by id.
 // The keyword side is the same as RecallHits'; mean is given the request as written, as its one phrase. A nil
-// mean gives what RecallHits gives, and a prompt without meaningful words matches nothing and calls nothing.
-func (s *Store) RecallHitsMeaning(prompt string, mean MeaningFunc) ([]RecallHit, error) {
+// mean, and an answer without a Recall that can be used, gives what RecallHits gives; a prompt without
+// meaningful words matches nothing and calls nothing.
+//
+// A memory of keep that has a usable vector is a hit whatever its score, so a diagnosis can say what it was.
+func (s *Store) RecallHitsMeaning(prompt string, mean MeaningFunc, keep ...string) ([]RecallHit, error) {
 	words, query, err := s.resolvedWords(requestWords(prompt, false), requestWords(prompt, true))
 	if err != nil {
 		return nil, err
@@ -94,47 +135,147 @@ func (s *Store) RecallHitsMeaning(prompt string, mean MeaningFunc) ([]RecallHit,
 	if mean != nil {
 		whole = func([]string) *Meaning { return mean([]string{prompt}) }
 	}
-	return s.recallHitsBy(words, strings.Join(query, " "), nil, whole)
+	return s.recallHitsBy(words, strings.Join(query, " "), nil, whole, keep...)
 }
 
 // finite says whether v is a number that can be ordered and added: not NaN and not infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// usable is x when its numbers can be used (see Meaning), else nil.
-func (x *Meaning) usable() *Meaning {
-	if x == nil || !finite(x.Keyword) || x.Keyword < 0 || !finite(x.Sure) || !(x.Candidate > 0 && x.Candidate < x.Sure) {
-		return nil
-	}
-	return x
+// meaningJudge is how one find scores the memories with a usable vector.
+type meaningJudge struct {
+	scores          map[string]MeaningScore
+	keyword         float64 // Meaning.Keyword
+	sure, candidate float64 // the scores that become 0.3 and 0.2
+	least           float64 // the least score of a memory no keyword matches
+	// recall is set for the recall of a request only. kinds are then what is taken off for the kind, by the id of
+	// every memory with a usable vector (readKinds), and keep the memories that are hits whatever their score.
+	recall *MeaningRecall
+	kinds  map[string]float64
+	keep   []string
 }
 
-// reaching are the ids whose vector score alone makes them candidates and that no keyword matched.
-func (x *Meaning) reaching(keyword map[string]float64) []string {
+// recallSlack keeps a score that equals the floor from failing by the rounding of floating point.
+const recallSlack = 1e-9
+
+// find is the judge of a find, nil when the numbers of x cannot be used (see Meaning).
+func (x *Meaning) find() *meaningJudge {
+	if x == nil || !x.weighs() || !finite(x.Sure) || !(x.Candidate > 0 && x.Candidate < x.Sure) {
+		return nil
+	}
+	return &meaningJudge{scores: x.Scores, keyword: x.Keyword, sure: x.Sure, candidate: x.Candidate, least: x.Candidate}
+}
+
+// forRecall is the judge of the recall of a request, nil when the numbers of x.Recall cannot be used (see
+// MeaningRecall).
+func (x *Meaning) forRecall(keep []string) *meaningJudge {
+	if x == nil || !x.weighs() || x.Recall == nil {
+		return nil
+	}
+	r := x.Recall
+	if !finite(r.Base) || !finite(r.Sure) || !(0 < r.Floor && r.Floor <= r.Candidate && r.Candidate < r.Sure) {
+		return nil
+	}
+	for _, v := range r.Kinds {
+		if !finite(v) {
+			return nil
+		}
+	}
+	return &meaningJudge{scores: x.Scores, keyword: x.Keyword, sure: r.Sure, candidate: r.Candidate, least: r.Floor - recallSlack, recall: r, keep: keep}
+}
+
+// weighs says whether the keyword score can be added.
+func (x *Meaning) weighs() bool { return finite(x.Keyword) && x.Keyword >= 0 }
+
+// readKinds sets kinds. The mean is over the memories the recall judges, those of every place included: a journal is
+// never recalled, so it does not count.
+func (x *meaningJudge) readKinds(q querier) error {
+	x.kinds = map[string]float64{}
+	rows, err := q.Query(`SELECT id, kind, title, topic, tags, aliases, body FROM memories WHERE state=?`, StateCurrent)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var sum, n float64
+	for rows.Next() {
+		m := Memory{State: StateCurrent}
+		var tags, aliases string
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Title, &m.Topic, &tags, &aliases, &m.Body); err != nil {
+			return err
+		}
+		if _, ok := x.scores[m.ID]; !ok || m.Kind == KindJournal {
+			continue
+		}
+		_ = json.Unmarshal([]byte(tags), &m.Tags) // scanMemory처럼 읽지 못하는 태그는 없는 것이다
+		m.Aliases = parseAliases(aliases)
+		if _, ok := x.vectorOf(m); ok {
+			v := x.recall.Kinds[m.Kind]
+			x.kinds[m.ID] = v
+			sum += v
+			n++
+		}
+	}
+	for id := range x.kinds {
+		x.kinds[id] -= sum / n
+	}
+	return rows.Err()
+}
+
+// reaching are the ids that no keyword matched and that are read all the same: those whose vector score alone is
+// enough, and those to keep.
+func (x *meaningJudge) reaching(keyword map[string]float64) []string {
 	var ids []string
-	for id, s := range x.Scores {
-		if finite(s.Value) && s.Value >= x.Candidate && !(keyword[id] > 0) {
+	for id, s := range x.scores {
+		if keyword[id] > 0 || !finite(s.Value) {
+			continue
+		}
+		v := s.Value
+		if x.recall != nil {
+			kind, ok := x.kinds[id]
+			if !ok {
+				continue
+			}
+			v = x.recall.total(v, 0, kind)
+		}
+		if v >= x.least || slices.Contains(x.keep, id) {
 			ids = append(ids, id)
 		}
 	}
 	return ids
 }
 
+// total is the score of the recall; keyword is already multiplied.
+func (r *MeaningRecall) total(vector, keyword, kind float64) float64 {
+	return vector - r.Base + keyword - kind
+}
+
 // vectorOf is the vector score of m, and whether m has a vector that can be used.
-func (x *Meaning) vectorOf(m Memory) (float64, bool) {
-	s, ok := x.Scores[m.ID]
+func (x *meaningJudge) vectorOf(m Memory) (float64, bool) {
+	s, ok := x.scores[m.ID]
 	if !ok || m.State != StateCurrent || !finite(s.Value) || s.Value < 0 || s.TextKey != MeaningTextKey(m) {
 		return 0, false
 	}
 	return s.Value, true
 }
 
-// combined is the score of a memory with a usable vector, on the scale of the find, and whether it is a number
-// that can be ordered (numbers far apart in size can overflow).
-func (x *Meaning) combined(vector, keyword float64) (float64, bool) {
-	v := vector + x.Keyword*keyword
-	score := candidateScale * (v / x.Candidate)
-	if v > x.Candidate {
-		score = candidateScale + (sureScale-candidateScale)*((v-x.Candidate)/(x.Sure-x.Candidate))
+// combined is the score of the memory id, which has a usable vector, on the scale of the find, and whether it is a
+// number that can be ordered (numbers far apart in size can overflow). made is what it was made of, for the recall
+// only.
+func (x *meaningJudge) combined(id string, vector, keyword float64) (score float64, made *RecallMeaning, ok bool) {
+	v := vector + x.keyword*keyword
+	if x.recall != nil {
+		kind := x.kinds[id]
+		v = x.recall.total(vector, x.keyword*keyword, kind)
+		made = &RecallMeaning{Value: v, Vector: vector, Base: x.recall.Base, Factor: x.keyword, Keyword: keyword, Kind: kind,
+			Sure: x.recall.Sure, Candidate: x.recall.Candidate, Floor: x.recall.Floor}
 	}
-	return score, finite(score)
+	score = scaled(v, x.candidate, x.sure)
+	return score, made, finite(score)
+}
+
+// scaled is v on the scale of the find: 0 for a negative one, 0.2 at candidate, 0.3 at sure.
+func scaled(v, candidate, sure float64) float64 {
+	if v > candidate {
+		return candidateScale + (sureScale-candidateScale)*((v-candidate)/(sure-candidate))
+	}
+	return candidateScale * (max(v, 0) / candidate)
 }

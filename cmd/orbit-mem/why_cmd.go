@@ -98,6 +98,7 @@ var whyKeys = map[string]string{
 	"expired": "cli.why.expired", "superseded": "cli.why.superseded", "in_bundle": "cli.why.in_bundle", "not_in_bundle": "cli.why.not_in_bundle",
 	"no_prompt": "cli.why.no_prompt", "weak_match": "cli.why.weak_match", "matched": "cli.why.matched", "candidate": "cli.why.candidate", "candidate_miss": "cli.why.candidate_miss", "candidate_off": "cli.why.candidate_off",
 	"meaning_sure": "cli.why.meaning_sure", "meaning_candidate": "cli.why.meaning_candidate", "meaning_low": "cli.why.meaning_low",
+	"meaning_filled": "cli.why.meaning_filled", "meaning_full": "cli.why.meaning_full", "meaning_domain": "cli.why.meaning_domain",
 	"meaning_below_sure": "cli.why.meaning_below_sure", "observed": "cli.why.observed",
 	"would_inject": "cli.why.would_inject", "would_inject_rules": "cli.why.would_inject_rules", "would_inject_title": "cli.why.would_inject_title", "domain_line": "cli.why.domain_line", "over_budget": "cli.why.over_budget", "already_shown": "cli.why.already_shown",
 	"skipped": "cli.why.skipped", "no_session": "cli.why.no_session", "delivered": "cli.why.delivered", "hook_returned": "cli.why.hook_returned",

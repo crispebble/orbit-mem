@@ -33,7 +33,8 @@ func contractMemory(t *testing.T, e *env) memory.Memory {
 }
 
 func scoresOf(m memory.Memory) *memory.Meaning {
-	return &memory.Meaning{Scores: map[string]memory.MeaningScore{m.ID: {Value: 12, TextKey: memory.MeaningTextKey(m)}}, Keyword: 4, Sure: 10.17, Candidate: 8.14}
+	return &memory.Meaning{Scores: map[string]memory.MeaningScore{m.ID: {Value: 12, TextKey: memory.MeaningTextKey(m)}}, Keyword: 4, Sure: 10.17, Candidate: 8.14,
+		Recall: &memory.MeaningRecall{Sure: 7.5, Candidate: 6, Floor: 4}}
 }
 
 func TestMeaning_요청_회상과_찾기만_뜻_점수를_부른다(t *testing.T) {
