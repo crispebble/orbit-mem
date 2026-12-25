@@ -230,7 +230,7 @@ func TestFill_취소하면_실패로_세지_않는다(t *testing.T) {
 	in := b.input(nil)
 	in.NewEncoder = nil // 확장팩의 실행기
 	ctx, cancel := context.WithCancel(context.Background())
-	in.Progress = func(int, int) { time.AfterFunc(200*time.Millisecond, cancel) }
+	go func() { b.wait("hang", 1); cancel() }()
 	if _, err := Fill(ctx, in); !errors.Is(err, context.Canceled) || errors.Is(err, ErrEncoder) {
 		t.Fatal(err)
 	}
@@ -245,9 +245,9 @@ func TestFill_준비를_기다리다_취소하면_고장으로_적지_않는다(
 	b.behave(fake{Start: "silent"})
 	in := b.input(nil)
 	in.NewEncoder = nil
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if _, err := Fill(ctx, in); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrEncoder) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { b.wait("start", 1); cancel() }()
+	if _, err := Fill(ctx, in); !errors.Is(err, context.Canceled) || errors.Is(err, ErrEncoder) {
 		t.Fatal(err)
 	}
 	if text, _ := b.fault(); text != "" {
@@ -267,11 +267,10 @@ func TestFill_실행기의_고장은_까닭을_적고_기억의_실패로_세지
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
-			shorten(t, limits{ready: 20 * time.Second, text: 500 * time.Millisecond, exit: 5 * time.Second})
 			b.saveMany(20)
 			b.behave(c.f)
 			in := b.input(nil)
-			in.NewEncoder = nil
+			in.NewEncoder = b.start
 			if _, err := Fill(context.Background(), in); !errors.Is(err, ErrEncoder) || !strings.Contains(err.Error(), c.want) {
 				t.Fatal(err)
 			}
@@ -305,11 +304,10 @@ func TestFill_몇_건_성공한_뒤_멈추는_실행기는_곧_고장으로_끝�
 	for name, f := range map[string]fake{"다시 띄워도": {Sick: 3}, "띄울 때마다": {Tired: 3}, "자가 점검만 된다": {On: "계약 ", Do: "hang"}} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
-			shorten(t, limits{ready: 20 * time.Second, text: 300 * time.Millisecond, exit: 5 * time.Second})
 			b.saveMany(60)
 			b.behave(f)
 			in := b.input(nil)
-			in.NewEncoder = nil
+			in.NewEncoder = b.start
 			r, err := Fill(context.Background(), in)
 			if !errors.Is(err, ErrEncoder) {
 				t.Fatalf("%+v %v", r, err)
@@ -677,33 +675,17 @@ func TestWork_기억_DB가_없으면_할_일이_없다(t *testing.T) {
 
 func TestWork_끄면_다음_기억에서_멈춘다(t *testing.T) {
 	b := newBox(t)
-	b.saveMany(200)
-	b.behave(fake{DelayMS: 20})
-	done := make(chan error, 1)
-	go func() { done <- Work(context.Background(), b.home) }()
-	b.waitMade(3)
-	b.turn(false)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+	b.saveMany(20)
+	b.behave(fake{Gate: 3})
+	go func() {
+		if b.wait("gate", 1) { // 셋을 쓰고 넷째 글을 맡긴 때다
+			b.turn(false)
+			b.open()
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("끈 뒤에도 돈다")
-	}
-	if n := len(b.stored()); n < 2 || n > 100 {
-		t.Fatalf("벡터 %d개", n)
-	}
-}
-
-// waitMade waits until the encoder made n vectors. It may run in a goroutine, so it does not end the test.
-func (b *box) waitMade(n int) {
-	b.t.Helper()
-	for end := time.Now().Add(20 * time.Second); b.count("made") < n; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(end) {
-			b.t.Error("채우기가 시작되지 않는다")
-			return
-		}
+	}()
+	b.work()
+	if made, stored := b.count("made"), len(b.stored()); made != 4 || stored != 3 {
+		t.Fatalf("벡터를 %d개 만들어 %d개 썼다", made, stored)
 	}
 }
 
@@ -720,11 +702,13 @@ func TestWork_도는_중에_설정을_읽지_못하면_그대로_이어_간다(t
 		b.wantAllFilled()
 		b.turn(true)
 	}
-	b.behave(fake{DelayMS: 30})
+	b.behave(fake{Gate: 1})
 	go func() {
-		b.waitMade(1)
-		broken.Store(true)
-		os.WriteFile(b.config(), []byte(`{"searchPa`), 0o600)
+		if b.wait("gate", 1) {
+			os.WriteFile(b.config(), []byte(`{"searchPa`), 0o600)
+			broken.Store(true)
+			b.open()
+		}
 	}()
 	if err := w.run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -785,7 +769,7 @@ func TestWork_한_번의_실행에서_같은_기억은_한_번만_시도한다(t
 func TestWork_도는_중에_확장팩이_바뀌면_새_확장팩으로_채운다(t *testing.T) {
 	b := newBox(t)
 	b.saveMany(30)
-	b.behave(fake{DelayMS: 20})
+	b.behave(fake{Gate: 2})
 	next := catalog[len(catalog)-1]
 	next.Version = "next"
 	was := catalog
@@ -793,14 +777,16 @@ func TestWork_도는_중에_확장팩이_바뀌면_새_확장팩으로_채운다
 	catalog = append(append([]CatalogEntry{}, was...), next)
 	_, m := testPack(t, b.home, next.Name, next.Version)
 	go func() {
-		b.waitMade(2)
-		b.choose(&config.SearchPack{Name: next.Name, Version: next.Version, On: true})
+		if b.wait("gate", 1) {
+			b.choose(&config.SearchPack{Name: next.Name, Version: next.Version, On: true})
+			b.open()
+		}
 	}()
 	b.work()
 	old := len(b.stored())
 	b.m = m
 	b.wantAllFilled()
-	if old == 0 || old == 30 {
+	if old != 2 {
 		t.Fatalf("앞 확장팩의 벡터 %d개", old)
 	}
 }
@@ -828,23 +814,22 @@ func TestWork_프로세스_셋이_함께_채워도_실행기는_하나이고_모
 func TestWork_강제_종료해도_이어서_채우고_실행기와_반쪽_줄이_남지_않는다(t *testing.T) {
 	b := newBox(t)
 	b.saveMany(40)
-	b.behave(fake{DelayMS: 15})
 	for round := 1; round <= 3; round++ {
+		// 종료가 늦어도 다 채우지 못하게 멈추는 곳을 두고, 앞 라운드가 더 만든 것을 이번 것으로 세지 않는다.
+		before := b.count("made")
+		b.behave(fake{DelayMS: 15, Sick: before + 12})
 		cmd := b.other()
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		b.waitMade(5 * round)
+		b.wait("made", before+5)
 		if err := cmd.Process.Kill(); err != nil {
 			t.Fatal(err)
 		}
 		cmd.Wait()
-		for end := time.Now().Add(10 * time.Second); b.count("end") < round; time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("부모가 죽은 뒤에도 실행기가 남았다")
-			}
-		}
+		b.wait("end", round) // 부모가 죽은 뒤에 실행기가 남으면 여기서 시험의 시간 한도에 걸린다
 	}
+	b.behave(fake{})
 	kept := len(b.stored())
 	if kept == 0 || kept == 40 {
 		t.Fatalf("종료한 뒤 벡터 %d개", kept)
@@ -909,6 +894,7 @@ func TestWork_저장과_삭제가_한꺼번에_돌아도_끝에는_꼭_맞는다
 		})
 	}
 	var ids []string
+	late := false // 벡터 파일이 바빠 지우지 못했고, 그것을 치울 채우기는 이미 끝났을 수 있다
 	for i := range 40 {
 		ids = append(ids, b.save(fmt.Sprintf("계약 %d", i)).ID)
 		works()
@@ -918,12 +904,17 @@ func TestWork_저장과_삭제가_한꺼번에_돌아도_끝에는_꼭_맞는다
 				works()
 			}
 		case 3:
-			if err := b.tryForget(ids[i-1]); err != nil {
+			busy, err := b.tryForget(ids[i-1])
+			if err != nil {
 				t.Fatal(err)
 			}
+			late = late || busy
 		}
 	}
 	wg.Wait()
+	if late {
+		b.work()
+	}
 	b.wantAllFilled()
 	db := b.raw()
 	var skips int
@@ -933,15 +924,15 @@ func TestWork_저장과_삭제가_한꺼번에_돌아도_끝에는_꼭_맞는다
 }
 
 // tryForget is forget; when the vector file is busy, the next fill has to remove the vector.
-func (b *box) tryForget(id string) error {
+func (b *box) tryForget(id string) (busy bool, err error) {
 	testtier.Heavy(b.t, "file SQLite")
 	if _, err := b.store.Forget(memory.ForgetInput{IDs: []string{id}}); err != nil {
-		return err
+		return false, err
 	}
-	if err := Forget(b.home, []string{id}); err != nil && !sqlitedb.IsBusy(err) {
-		return err
+	if err = Forget(b.home, []string{id}); sqlitedb.IsBusy(err) {
+		return true, nil
 	}
-	return nil
+	return false, err
 }
 
 func TestForget_꺼져_있어도_모든_지문에서_지운다(t *testing.T) {

@@ -42,6 +42,7 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeEncoder(os.Args[1:]))
 	}
 	if home := os.Getenv(workEnv); home != "" {
+		encoderLimits = endless
 		if err := Work(context.Background(), home); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -61,13 +62,49 @@ type fake struct {
 	Do      string // hang | crash | error | other-id | garbage | both | neither | bad-base64 | long | not-triple | flood
 	Sick    int    // 모든 프로세스를 합쳐 이만큼 만든 뒤에는 어느 글에서나 멈춘다
 	Tired   int    // 프로세스마다 이만큼 만든 뒤에 멈춘다
+	Gate    int    // 모든 프로세스를 합쳐 이만큼 만든 뒤에는 시험이 문을 열 때까지(box.open) 답을 미룬다
 	DelayMS int    // 글마다 걸리는 시간
 }
 
 const (
 	fakeFile = "fake.json"
-	fakeLog  = "fake.log" // 줄마다 start, made, end 가운데 하나
+	fakeLog  = "fake.log"  // 줄마다 start, made, hang, gate, end 가운데 하나
+	fakeGate = "fake.open" // 있으면 문이 열려 있다
 )
+
+// 붐비는 컴퓨터는 무엇이든 늦출 수 있으므로 걸린 시간은 재지 않는다. 영영 답하지 않을 글에만 짧은 한도(hangLimit)를 주고,
+// 나머지의 한도(endless)는 시험 전체의 시간 한도보다 길게 둔다: 끝났다면 한도를 기다린 것이 아니다. 어느 순간에 끼어드는
+// 시험은 가짜 실행기가 적은 말을 기다린다(box.wait).
+const hangLimit = 100 * time.Millisecond
+
+var endless = limits{ready: time.Hour, text: time.Hour, exit: time.Hour}
+
+func readFake(dir string) (f fake) {
+	if b, err := os.ReadFile(filepath.Join(dir, fakeFile)); err == nil {
+		if err := json.Unmarshal(b, &f); err != nil {
+			panic(err)
+		}
+	}
+	return f
+}
+
+// does is what the encoder does with text after it made here vectors in this process and all in every process; empty
+// is a vector.
+func (f fake) does(text string, here, all int) string {
+	switch {
+	case f.On == "*" || (f.On != "" && strings.Contains(text, f.On)):
+		return f.Do
+	case (f.Sick > 0 && all >= f.Sick) || (f.Tired > 0 && here >= f.Tired):
+		return "hang"
+	}
+	return ""
+}
+
+// count is how often the encoder in dir wrote word into its log.
+func count(dir, word string) int {
+	log, _ := os.ReadFile(filepath.Join(dir, fakeLog))
+	return strings.Count(string(log), word+"\n")
+}
 
 func fakeEncoder(args []string) int {
 	if len(args) != 2 || args[0] != "--pack" {
@@ -75,12 +112,7 @@ func fakeEncoder(args []string) int {
 		return 2
 	}
 	dir := args[1]
-	var f fake
-	if b, err := os.ReadFile(filepath.Join(dir, fakeFile)); err == nil {
-		if err := json.Unmarshal(b, &f); err != nil {
-			panic(err)
-		}
-	}
+	f := readFake(dir)
 	note := func(word string) {
 		l, err := os.OpenFile(filepath.Join(dir, fakeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -140,13 +172,19 @@ func fakeEncoder(args []string) int {
 			panic(err)
 		}
 		time.Sleep(time.Duration(f.DelayMS) * time.Millisecond)
-		do := ""
-		log, _ := os.ReadFile(filepath.Join(dir, fakeLog))
-		if f.On == "*" || (f.On != "" && strings.Contains(req.Text, f.On)) {
-			do = f.Do
-		} else if (f.Sick > 0 && bytes.Count(log, []byte("made")) >= f.Sick) || (f.Tired > 0 && made >= f.Tired) {
-			do = "hang"
+		all := count(dir, "made")
+		if f.Gate > 0 && all >= f.Gate {
+			note("gate")
+			for end := time.Now().Add(10 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(dir, fakeGate)); err == nil {
+					break
+				}
+				if time.Now().After(end) { // 시험이 죽어 문을 열 쪽이 없다
+					return 1
+				}
+			}
 		}
+		do := f.does(req.Text, made, all)
 		vector := base64.StdEncoding.EncodeToString(fakeVector(vocab, req.Text))
 		switch do {
 		case "":
@@ -154,6 +192,7 @@ func fakeEncoder(args []string) int {
 			note("made")
 			fmt.Printf("{\"id\":%d,\"vector\":%q}\n", req.ID, vector)
 		case "hang":
+			note("hang")
 			io.Copy(io.Discard, os.Stdin)
 			note("end")
 			return 0
@@ -280,6 +319,7 @@ type box struct {
 func newBox(t *testing.T) *box {
 	t.Helper()
 	testtier.Heavy(t, "file SQLite, process")
+	limit(t, endless)
 	entry, ok := Current()
 	if !ok {
 		t.Fatal("목록에 쓸 확장팩이 없다")
@@ -329,10 +369,56 @@ func (b *box) behave(f fake) {
 	}
 }
 
-// count is how often the encoder wrote word into its log.
-func (b *box) count(word string) int {
-	log, _ := os.ReadFile(filepath.Join(b.dir, fakeLog))
-	return strings.Count(string(log), word+"\n")
+func (b *box) count(word string) int { return count(b.dir, word) }
+
+// wait waits until the encoder wrote word n times. It is false when the test ended first, which a goroutine must not
+// go on after.
+func (b *box) wait(word string, n int) bool {
+	for b.count(word) < n {
+		select {
+		case <-b.t.Context().Done():
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// open lets the encoder that waits at its gate go on.
+func (b *box) open() {
+	b.t.Helper()
+	if err := os.WriteFile(filepath.Join(b.dir, fakeGate), nil, 0o600); err != nil {
+		b.t.Error(err)
+	}
+}
+
+// start starts the encoder of the pack, with a short limit only for the answers that never come.
+func (b *box) start(ctx context.Context) (Encoder, error) {
+	e, err := StartEncoder(ctx, b.dir)
+	if err != nil {
+		return nil, err
+	}
+	return &patient{runner: e.(*runner), dir: b.dir, f: readFake(b.dir)}, nil
+}
+
+// patient is the encoder of a pack that knows at which texts the fake hangs.
+type patient struct {
+	*runner
+	dir  string
+	f    fake
+	made int
+}
+
+func (p *patient) Encode(ctx context.Context, text string) ([]byte, error) {
+	p.limits.text = endless.text
+	if p.f.does(text, p.made, count(p.dir, "made")) == "hang" {
+		p.limits.text = hangLimit
+	}
+	v, err := p.runner.Encode(ctx, text)
+	if err == nil {
+		p.made++
+	}
+	return v, err
 }
 
 // save adds a memory newer than those saved before it.
@@ -506,7 +592,8 @@ func (encodeFunc) Close() error { return nil }
 
 func works(string) ([]byte, error) { return []byte{6, 0, 100}, nil }
 
-func shorten(t *testing.T, l limits) {
+// limit sets the limits of the encoders started from here on in the test.
+func limit(t *testing.T, l limits) {
 	t.Helper()
 	was := encoderLimits
 	encoderLimits = l
