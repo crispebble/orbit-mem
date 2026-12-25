@@ -148,6 +148,23 @@ func TestMeaning_쓸_벡터가_없는_기억은_확장팩이_없을_때와_같�
 	}
 }
 
+func TestMeaning_단어_유사도만_있는_기억은_벡터를_못_쓰면_빠지고_쓰면_그_몫을_합친다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m := saveDoc(t, s, "값이 크다", "", "")
+	saveDoc(t, s, "말투 규칙", "", "")
+	// 「값을」은 「값이」와 색인 토큰이 달라 키워드로는 안 맞고, 조사를 뗀 낱말이 같아 유사도만 0보다 크다.
+	mean := meaningOf(map[string]float64{m.ID: 9}, m)
+	in := FindInput{Query: "값을", Related: true, Meaning: gives(mean)}
+	got := findAll(t, s, in)
+	if len(got) != 1 || !got[0].Combined || !(got[0].Keyword > 0) || !near(got[0].Score, onScale(9+testKeyword*got[0].Keyword)) {
+		t.Fatalf("usable vector: %+v", got)
+	}
+	mean.Scores[m.ID] = MeaningScore{Value: 9, TextKey: "stale"}
+	if got := findAll(t, s, in); len(got) != 0 {
+		t.Fatalf("stale vector: %s", hitsText(got))
+	}
+}
+
 func TestMeaning_nil_함수와_nil_결과와_잘못된_기준은_키워드만이다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := saveDoc(t, s, "배포 전에 드라이런", "", "")

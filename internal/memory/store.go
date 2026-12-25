@@ -1623,8 +1623,8 @@ type Hit struct {
 	Memory   Memory
 	Score    float64
 	Combined bool
-	// Keyword is the score without the meaning: the same as Score unless Combined, and 0 for a memory only its
-	// vector found.
+	// Keyword is the score without the meaning: the same as Score unless Combined. A memory only its vector found
+	// matched no keyword, so it has 0 here, or with FindInput.Related the share its word similarity adds.
 	Keyword float64
 }
 
