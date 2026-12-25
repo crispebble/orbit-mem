@@ -13,7 +13,7 @@
 | 설계가 기댄 것 | 결과 |
 | --- | --- |
 | Go에서 cgo 없이 ONNX Runtime 1.32.0을 부를 수 있다 | 된다(purego 0.11.3, 애플 실리콘 맥). 네 플랫폼으로 빌드도 된다. Windows는 라이브러리를 여는 함수만 다르다. 시험판은 Linux arm64와 x64 컨테이너에서도 돌았다 |
-| 모델을 다시 변환하면 같은 결과가 나온다 | 원본 정밀도에서 모델 설명서의 점수 61.85, 24.94, 10.83과 같다. 무게를 줄이면 애플 실리콘과 Linux arm64에서 62.65, 24.06, 10.84, Linux x64에서 63.00, 24.76, 10.82다. 원본과의 코사인은 중앙 0.9934다 |
+| 모델을 다시 변환하면 같은 결과가 나온다 | (질문 무게로 나누기 전 값) 원본 정밀도에서 모델 설명서의 점수 61.85, 24.94, 10.83과 같다. 무게를 줄이면 애플 실리콘과 Linux arm64에서 62.65, 24.06, 10.84, Linux x64에서 63.00, 24.76, 10.82다. 원본과의 코사인은 중앙 0.9934다 |
 | 한 모델로 모든 플랫폼에서 맞는다 | 8비트 무게로는 아니었다. VNNI가 없는 x64에서 곱셈이 넘쳐 점수가 0, 20.11, 1.21로 틀렸다. 무게를 7비트 범위로 줄이면(`reduce_range`) 맞고, 품질과 기준값은 8비트와 같다 |
 | 계산 결과가 늘 같다 | 아니었다. SME가 있는 칩에서 ONNX Runtime의 KleidiAI 코드가 도는 중에 신호가 오면 결과가 오류 없이 틀린다. 1,503건에 1건꼴이었고, 신호를 2ms마다 보내면 C로 만든 것도 120건 모두 틀렸다. `mlas.disable_kleidiai=1`이면 0건이다. 4스레드에서 시간은 1.4~1.8배로 늘고 메모리는 100MB 준다 |
 | 0.24.0의 키워드 점수에서도 비율 4가 맞다 | 맞다. 비율 2~8은 결과가 거의 같다 |
@@ -116,7 +116,7 @@ flowchart LR
 | `lib/libonnxruntime.dylib`, `lib/libonnxruntime.so`, `lib/onnxruntime.dll` 가운데 그 플랫폼의 것 | 실행 엔진 |
 | `NOTICE`, `LICENSES/` | 라이선스 고지 |
 
-`pack.json`: `protocol`(1), `name`, `version`, `kind`(`sparse`), `model`(이름, 주소, 커밋), `license`, `languages`, `maxTokens`(512), `scale`(3.52), `minMemoryMB`(8192), `files`(경로, 크기, SHA-256), `selfCheck`(질문 하나, 글 셋, 점수 셋). 읽고 검사하는 코드는 `internal/pack/manifest` 하나다.
+`pack.json`: `protocol`(1), `name`, `version`, `kind`(`sparse`), `model`(이름, 주소, 커밋), `license`, `languages`, `maxTokens`(512), `scale`(3.52), `minMemoryMB`(8192), `files`(경로, 크기, SHA-256), `selfCheck`(질문 하나, 글 셋, 점수 셋. 점수는 `sparse.Query.Score`가 주는 값이고 이 모델은 8.977, 3.447, 1.553이다). 읽고 검사하는 코드는 `internal/pack/manifest` 하나다.
 
 지문: `kind`, `name`, `version`, `maxTokens`, `scale`, 글 규칙 번호, `body.onnx`·`head.onnx`·`vocab.bin`의 SHA-256을 이은 글의 SHA-256 앞 16자.
 
@@ -201,10 +201,10 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
 
 - 역할: orbit-code:worker-deep (메모리와 외부 라이브러리를 직접 다룬다)
 - 검토: orbit-code:reviewer
-- 끝 조건: `go test ./internal/ort ./cmd/orbit-mem-encoder`가 통과하고, `CGO_ENABLED=0`으로 네 플랫폼이 빌드되며, 진행자가 시험용 확장팩 폴더로 돌려 자가 점검 점수(62.65, 24.06, 10.84)와 5% 안쪽으로 맞고, 신호를 2ms마다 보내며 120건을 두 번 돌린 결과가 글자까지 같다.
+- 끝 조건: `go test ./internal/ort ./cmd/orbit-mem-encoder`가 통과하고, `CGO_ENABLED=0`으로 네 플랫폼이 빌드되며, 진행자가 시험용 확장팩 폴더로 돌려 자가 점검 점수와 5% 안쪽으로 맞고, 신호를 2ms마다 보내며 120건을 두 번 돌린 결과가 글자까지 같다.
 - 결정:
   - `purego` v0.11.3을 `go.mod`에 더한다. 의존성 시험 둘: `go list -deps ./cmd/orbit-mem-encoder`에 `net`으로 시작하는 표준 패키지가 없고, `go list -deps ./cmd/orbit-mem`에 `purego`가 없다.
-  - ONNX Runtime은 API 32판의 함수 표를 번호로 부른다. 세션 설정: 스레드 `min(4, CPU 수)`, CPU 메모리 아레나 끔, `session.intra_op.allow_spinning=0`, `mlas.disable_kleidiai=1`. 마지막 것은 위 「먼저 확인한 것」의 결함 때문이고, 까닭을 주석에 적는다.
+  - ONNX Runtime은 API 32판의 함수 표를 번호로 부른다. 세션 설정: 스레드 `min(4, CPU 수)`, CPU 메모리 아레나 끔, `session.intra_op.allow_spinning=0`, `mlas.disable_kleidiai=1`. 원격 측정을 끈다(`DisableTelemetryEvents`). 마지막 설정은 위 「먼저 확인한 것」의 결함 때문이고, 까닭을 주석에 적는다.
   - C에 넘기는 모든 메모리는 힙에 두고 `runtime.Pinner`로 묶는다. 스택 변수의 주소를 넘기지 않는다.
   - 몸통 모델을 한 번 돌리고, `cls`와 `sep`는 남기되 문서 표시 토큰(`doc`)의 자리는 빼고, 머리 모델을 32자리씩 돌려 최댓값을 모은다. NaN은 무시한다. `Vocab.Merge`와 `sparse.Pack`을 지난다.
   - 시작할 때 스스로 우선순위를 낮춘다(Unix `setpriority` 10). 실패해도 계속한다.
