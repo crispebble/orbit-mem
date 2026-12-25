@@ -35,6 +35,8 @@ type Download struct {
 	URL    string `json:"url"`
 	Size   int64  `json:"size"` // in bytes
 	SHA256 string `json:"sha256"`
+	// Unpacked is the size of the files in it, in bytes; 0 when the catalog does not say.
+	Unpacked int64 `json:"unpacked,omitempty"`
 }
 
 //go:embed catalog.json

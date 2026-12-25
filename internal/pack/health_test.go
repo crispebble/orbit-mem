@@ -59,6 +59,16 @@ func TestInspect_상태마다_말하고_아무것도_만들지_않는다(t *test
 		t.Errorf("%+v", s)
 	}
 	head := filepath.Join(b.dir, manifest.HeadFile)
+	was, err := os.ReadFile(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(head, []byte(strings.Repeat("x", len(was))), 0o600); err != nil { // 크기는 같다
+		t.Fatal(err)
+	}
+	if s := look(StateProblem, 2, "files"); s.Problems[0].Fix != "orbit-mem pack install" {
+		t.Errorf("%+v", s.Problems[0])
+	}
 	if err := os.WriteFile(head, []byte("longer than it was"), 0o600); err != nil {
 		t.Fatal(err)
 	}

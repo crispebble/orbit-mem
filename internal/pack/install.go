@@ -3,7 +3,6 @@ package pack
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"math"
 	"os"
@@ -27,6 +26,9 @@ import (
 //     같은 것을 기억마다 묻는다. 그래서 off와 remove는 도는 설치를 기다리지 않고 이긴다.
 //   - packs 바로 아래의 임시 폴더에서 받고 푼다. 제자리에는 다 확인한 폴더만 이름을 바꿔 놓는다. 임시 폴더는 설치 잠금을 쥔 쪽의
 //     것이므로, 그 잠금을 얻은 쪽이 보는 임시 폴더는 모두 죽은 설치의 것이다.
+//   - 폴더를 지우는 일은 removeOwn 하나가 하고, 우리가 만든 것만 지운다(folders.go).
+//   - 온전한 폴더가 있을 때만 켠다. 벡터 잠금을 얻은 뒤와 설정을 쓰기 바로 앞에서 본다. 그 잠금 없이는 우리 가운데 누구도 폴더를
+//     지우지 않는다.
 //   - 지우기는 설정에서 먼저 빼고 폴더를 지운다. 순서가 반대면 켜져 있는데 폴더가 없는 때가 생긴다.
 //   - 잠금은 설치 잠금, 벡터 잠금(Lock) 차례로 얻는다. remove는 벡터 잠금을 쥔 채 설치 잠금을 기다리지 않고 얻어 본다.
 
@@ -34,13 +36,8 @@ import (
 const InstallLockName = "search-pack-install.lock"
 
 const (
-	packsName = "packs"
-	// tempPrefix starts the names of the folders an install works in. No pack has a name that starts with a dot.
-	tempPrefix = ".install-"
-	// receiptName is a file an install adds to a pack folder: the SHA-256 of the archive it came from.
-	receiptName = ".archive-sha256"
 	// minFreeBytes is the free space an install needs: the archive, the files in it and the vectors.
-	minFreeBytes = 1 << 30
+	minFreeBytes = 1_000_000_000
 	// minMemory is a computer sold with 8 GB. Linux and Windows leave out what the kernel and the graphics take, so
 	// such a computer reports up to an eighth less.
 	minMemory = 8 << 30 / 8 * 7
@@ -92,13 +89,19 @@ var (
 	ErrChanged = i18n.Err("pack.err.changed")
 )
 
-// DownloadError is a download that failed, or gave something other than the archive.
+// DownloadError is an archive that could not be had: a download that failed, or a file that is not the archive.
 type DownloadError struct {
 	Download
-	Err error
+	From string // the file the person gave; empty for a download
+	Err  error
 }
 
-func (e *DownloadError) Error() string { return i18n.T("pack.err.download", e.Err) }
+func (e *DownloadError) Error() string {
+	if e.From != "" {
+		return e.From + ": " + e.Err.Error()
+	}
+	return i18n.T("pack.err.download", e.Err)
+}
 func (e *DownloadError) Unwrap() error { return e.Err }
 
 // StartError is an encoder that could not be started.
@@ -109,6 +112,38 @@ type StartError struct {
 
 func (e *StartError) Error() string { return i18n.T("pack.err.start", faultText(e.Err)) }
 func (e *StartError) Unwrap() error { return e.Err }
+
+// EncoderError is an encoder that started and then did not work.
+type EncoderError struct{ Err error }
+
+func (e *EncoderError) Error() string {
+	return i18n.T("pack.err.encoder", strings.TrimPrefix(e.Err.Error(), ErrEncoder.Error()+": "))
+}
+func (e *EncoderError) Unwrap() error { return e.Err }
+
+// told is an error in words for a person. The error itself is for the log and the code.
+type told struct {
+	cause error
+	text  func() string
+}
+
+func (e told) Error() string { return e.text() }
+func (e told) Unwrap() error { return e.cause }
+
+// explain puts an error of the work in the background, which is written for the log, in words for a person.
+func explain(err error) error {
+	switch {
+	case errors.Is(err, ErrEncoder):
+		return &EncoderError{Err: err}
+	case errors.Is(err, ErrNotApplied):
+		return told{err, func() string { return i18n.T("pack.err.not_applied") }}
+	case errors.Is(err, ErrSchema):
+		return told{err, func() string { return i18n.T("pack.err.schema") }}
+	case errors.Is(err, errNewer):
+		return told{err, func() string { return i18n.T("pack.err.newer_vectors") }}
+	}
+	return err
+}
 
 // Offer is what an install would do, to show before it is agreed to.
 type Offer struct {
@@ -142,13 +177,13 @@ func Preflight(home, from string) (Offer, error) {
 			return Offer{}, i18n.Errorf("pack.err.not_a_file", from)
 		}
 	}
-	if err := ownFolders(home, e.Name); err != nil {
+	if err := ownFolders(home, e.Name, e.Version); err != nil {
 		return Offer{}, err
 	}
 	if free, err := freeSpace(existing(home)); err != nil {
 		return Offer{}, err
 	} else if free < minFreeBytes {
-		return Offer{}, i18n.Errorf("pack.err.disk", float64(free)/(1<<20))
+		return Offer{}, i18n.Errorf("pack.err.disk", float64(free)/1e6)
 	}
 	if _, err := readSetting(home); err != nil {
 		return Offer{}, err
@@ -172,19 +207,6 @@ func existing(dir string) string {
 		}
 		dir = filepath.Dir(dir)
 	}
-}
-
-// ownFolders refuses a home whose folder for packs, or for the versions of this one, is a link: what is written and
-// removed there would be outside of it.
-func ownFolders(home, name string) error {
-	for _, dir := range []string{filepath.Join(home, packsName), filepath.Join(home, packsName, name)} {
-		if st, err := os.Lstat(dir); err == nil && !st.IsDir() {
-			return i18n.Errorf("pack.err.not_a_folder", dir)
-		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
 }
 
 // InstallInput says how to install.
@@ -213,7 +235,8 @@ type Result struct {
 // Install downloads, checks and switches on the newest pack. Until the settings change, at its end, whatever fails or
 // stops leaves the settings and a pack that was on as they were. A pack that was unpacked and checked stays, and so do
 // the vectors made: the next Install goes on from there. The pack is left off when past searches do clearly worse with
-// it (Check.Worse), and nothing is removed then. Once it is on, every other version and every vector it does not use is.
+// it (Check.Worse), and nothing is removed then. Once it is on, the other versions orbit-mem installed and every vector it
+// does not use are.
 //
 // Ending ctx stops it. The caller should start a Work after an error too, for one that came while Install held the lock
 // did nothing.
@@ -235,18 +258,17 @@ func Install(ctx context.Context, in InstallInput) (Result, error) {
 	}
 	defer unlock()
 	packs := filepath.Join(in.Home, packsName)
-	if err := removeLeftovers(packs); err != nil {
+	if _, err := removeOwn(in.Home, isTemp); err != nil { // 강제로 끝난 설치의 것
 		return Result{}, err
 	}
 	if err := os.MkdirAll(packs, 0o700); err != nil {
 		return Result{}, err
 	}
-	defer os.Remove(packs) // 비었을 때만 지워진다
+	defer removeOwn(in.Home, isTemp)
 	tmp, err := os.MkdirTemp(packs, tempPrefix)
 	if err != nil {
 		return Result{}, err
 	}
-	defer os.RemoveAll(tmp)
 
 	j := job{home: in.Home, was: was, Progress: in.Progress}
 	j.pack = installed{dir: Dir(in.Home, offer.Name, offer.Version)}
@@ -271,14 +293,24 @@ func Install(ctx context.Context, in InstallInput) (Result, error) {
 		return Result{}, err
 	}
 	r, err := j.locked(ctx, func() (Result, error) {
+		if err := ownFolders(in.Home, offer.Name, offer.Version); err != nil {
+			return Result{}, err
+		}
 		if fresh != "" {
 			if err := putInPlace(fresh, j.pack.dir, filepath.Join(tmp, "replaced")); err != nil {
 				return Result{}, err
 			}
+		} else if _, err := j.whole(); err != nil {
+			return Result{}, ErrChanged // 잠금을 기다리는 사이에 remove나 다른 버전의 on이 지웠다
 		}
 		return j.bring(ctx, false)
 	})
 	return r, err
+}
+
+// whole opens the pack of the job where the settings would find it.
+func (j *job) whole() (installed, error) {
+	return openWhole(j.home, config.SearchPack{Name: j.pack.entry.Name, Version: j.pack.entry.Version})
 }
 
 // prepare puts a checked pack into the folder fresh.
@@ -303,7 +335,10 @@ func prepare(ctx context.Context, in InstallInput, offer Offer, tmp, fresh strin
 		err = fetch(ctx, f, offer.Download, archive, nil)
 		f.Close()
 		if err != nil {
-			return none, fmt.Errorf("%s: %w", in.From, err)
+			if ctx.Err() != nil {
+				return none, ctx.Err()
+			}
+			return none, &DownloadError{Download: offer.Download, From: in.From, Err: err}
 		}
 	}
 	if err := unpack(ctx, archive, fresh); err != nil {
@@ -321,7 +356,7 @@ func prepare(ctx context.Context, in InstallInput, offer Offer, tmp, fresh strin
 		return none, err
 	}
 	in.step(StepSelfCheck)
-	if err := selfCheck(ctx, fresh, m); err != nil {
+	if err := checkPack(ctx, fresh, m); err != nil {
 		var start *StartError
 		if errors.As(err, &start) {
 			start.Path = in.From // 임시 폴더는 곧 없어진다
@@ -344,6 +379,19 @@ func (j *job) reusable(ctx context.Context, d Download) bool {
 	}
 	j.pack = p
 	return true
+}
+
+// checkPack is selfCheck, and tells damaged files apart: when the check fails and a file has another content, the error
+// is the *Problem that says so. So a *StartError is about a pack whose files are right.
+func checkPack(ctx context.Context, dir string, m manifest.Manifest) error {
+	err := selfCheck(ctx, dir, m)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if files := m.Verify(dir); files != nil {
+		return filesProblem(files)
+	}
+	return err
 }
 
 // selfCheck has the encoder of the pack in dir compute the example of the pack.
@@ -374,7 +422,7 @@ func selfCheck(ctx context.Context, dir string, m manifest.Manifest) error {
 			if limited.Err() != nil {
 				return context.Cause(limited)
 			}
-			return errors.New(faultText(err)) // 확장팩에 든 글이라 실행기가 한 말을 보여도 된다
+			return &EncoderError{Err: errors.New(faultText(err))} // 확장팩에 든 글이라 실행기가 한 말을 보여도 된다
 		}
 		got[i] = query.Score(v, m.Scale)
 	}
@@ -408,23 +456,6 @@ func putInPlace(fresh, dst, aside string) error {
 	return err
 }
 
-// removeLeftovers removes the folders of installs that were killed. The caller holds the install lock.
-func removeLeftovers(packs string) error {
-	list, err := os.ReadDir(packs)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, e := range list {
-		if strings.HasPrefix(e.Name(), tempPrefix) {
-			err = errors.Join(err, os.RemoveAll(filepath.Join(packs, e.Name())))
-		}
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
 // TurnOn switches the pack of the settings on again: it checks the encoder, tries every memory without a vector again,
 // also those that failed before, and compares past searches as Install does. When they do clearly worse the pack stays
 // as it was, unless force.
@@ -436,13 +467,19 @@ func TurnOn(ctx context.Context, home string, force bool, p Progress) (Result, e
 	if was == nil {
 		return Result{}, ErrNoPack
 	}
+	if err := ownFolders(home, was.Name, was.Version); err != nil {
+		return Result{}, err
+	}
 	j := job{home: home, was: was, Progress: p}
 	return j.locked(ctx, func() (Result, error) {
 		if j.pack, err = openWhole(home, *was); err != nil {
 			return Result{}, err
 		}
 		p.step(StepSelfCheck)
-		if err := selfCheck(ctx, j.pack.dir, j.pack.manifest); err != nil {
+		if err := checkPack(ctx, j.pack.dir, j.pack.manifest); err != nil {
+			if ctx.Err() == nil {
+				keepFault(home, *was, err) // doctor와 status도 이것을 말하게 한다
+			}
 			return Result{}, err
 		}
 		return j.bring(ctx, force)
@@ -472,7 +509,7 @@ func (j *job) locked(ctx context.Context, do func() (Result, error)) (Result, er
 		return do()
 	}()
 	if err == nil && r.Late == nil {
-		r.Late = Work(ctx, j.home) // 설정에 켜져 있는 확장팩을 채운다. 켜지 않았으면 쓰던 것일 수 있다
+		r.Late = explain(Work(ctx, j.home)) // 설정에 켜져 있는 확장팩을 채운다. 켜지 않았으면 쓰던 것일 수 있다
 	}
 	return r, err
 }
@@ -532,10 +569,14 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return r, err
 	}
+	if _, err := j.whole(); err != nil { // 없는 것을 켜지 않는다
+		return r, err
+	}
 	fingerprint := j.pack.manifest.Fingerprint(memory.MeaningTextRule)
 	if r.Check.Worse && !force {
 		// 켜지 않았으면 아무것도 지우지 않는다: 켜져 있던 버전은 계속 쓰이고, 받은 것은 다시 켜 볼 때 쓴다.
-		if j.was != nil && j.was.On {
+		// 켜져 있었어도 찾기가 쓸 수 없는 버전이면 지킬 것이 없다. 새 버전을 꺼진 채로 적어 on --force로 켤 수 있게 한다.
+		if j.was != nil && j.was.On && usedByFinds(j.home, *j.was) {
 			r.On, r.Kept = same(j.was, on), j.was.Version
 			return r, nil
 		}
@@ -559,12 +600,44 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 			v.close()
 		}
 	}
-	r.Late = errors.Join(r.Late, removeOthers(j.home, j.pack.dir), keepVectors(j.home, fingerprint))
-	if errors.Is(r.Late, ErrChanged) { // 켜자마자 다른 명령이 껐거나 지웠다
+	// 다른 명령이 껐거나 지웠거나, 전에 읽은 설정을 저장해 옛 버전으로 돌려놓았을 수 있다. 그 버전이 쓰일 것을 지우지 않는다.
+	now, err := readSetting(j.home)
+	if err == nil && !same(now, on) {
 		r.On = false
-		return r, r.Late
+		return r, ErrChanged
 	}
+	if err == nil {
+		_, err = removeOwn(j.home, func(o own) bool { return !isTemp(o) && (o.name != r.Name || o.version != r.Version) })
+		err = errors.Join(err, keepVectors(j.home, fingerprint))
+	}
+	r.Late = errors.Join(r.Late, err)
 	return r, nil
+}
+
+// usedByFinds says whether finds can use the pack set names.
+func usedByFinds(home string, set config.SearchPack) bool {
+	_, err := openPack(home, set.Name, set.Version)
+	return err == nil
+}
+
+// keepFault keeps why the pack of the settings does not work, where a fill keeps it. Without vectors there is no place.
+func keepFault(home string, set config.SearchPack, cause error) {
+	text := cause.Error()
+	var start *StartError
+	var encoder *EncoderError
+	if errors.As(cause, &start) {
+		text = faultText(start.Err)
+	} else if errors.As(cause, &encoder) {
+		text = encoder.Err.Error()
+	}
+	f, err := openVectors(home)
+	if err != nil {
+		return
+	}
+	defer f.close()
+	if m, err := f.model(set.Name, set.Version); err == nil {
+		_ = f.setFault(m.fingerprint, text, time.Now())
+	}
 }
 
 func (j *job) fill(ctx context.Context, store *memory.Store, in FillInput) error {
@@ -573,11 +646,17 @@ func (j *job) fill(ctx context.Context, store *memory.Store, in FillInput) error
 	if err == nil && got.Stopped {
 		return ErrChanged
 	}
-	return err
+	if errors.Is(err, ErrEncoder) { // 고장은 Fill이 적어 두었다. doctor와 같은 명령을 권한다
+		if files := j.pack.manifest.Verify(j.pack.dir); files != nil {
+			return filesProblem(files)
+		}
+	}
+	return explain(err)
 }
 
-// Compare is Check with the pack of the settings, whether or not it is on. It changes nothing.
-func Compare(ctx context.Context, home string) (CheckResult, error) {
+// Compare is Check with the pack of the settings, whether or not it is on. begin is called when there is something to
+// compare. It changes nothing.
+func Compare(ctx context.Context, home string, begin func()) (CheckResult, error) {
 	set, err := readSetting(home)
 	if err != nil {
 		return CheckResult{}, err
@@ -596,6 +675,7 @@ func Compare(ctx context.Context, home string) (CheckResult, error) {
 		return CheckResult{Skipped: true}, nil
 	}
 	defer store.Close()
+	begin()
 	return compare(ctx, home, store, *set)
 }
 
@@ -619,10 +699,7 @@ func compare(ctx context.Context, home string, store *memory.Store, set config.S
 	}()
 	select {
 	case a := <-done:
-		if errors.Is(a.err, ErrNotApplied) {
-			return a.r, i18n.Errorf("pack.err.not_applied", a.err)
-		}
-		return a.r, a.err
+		return a.r, explain(a.err)
 	case <-ctx.Done():
 		return CheckResult{}, ctx.Err()
 	}
@@ -645,77 +722,42 @@ func TurnOff(home string) (was bool, err error) {
 	return true, changeSetting(home, set, &off)
 }
 
-// Installed says whether there is anything for Remove: a setting, a pack folder or vectors. bytes is what they take.
-func Installed(home string, set *config.SearchPack) (there bool, bytes int64) {
-	there = set != nil
-	packs := filepath.Join(home, packsName)
-	if _, err := os.Lstat(packs); err == nil {
-		there = true
-		_ = filepath.WalkDir(packs, func(_ string, e fs.DirEntry, err error) error {
-			if err == nil && e.Type().IsRegular() {
-				if st, err := e.Info(); err == nil {
-					bytes += st.Size()
-				}
-			}
-			return nil
-		})
-	}
-	for _, p := range vectorPaths(home) {
-		if st, err := os.Lstat(p); err == nil {
-			there, bytes = true, bytes+st.Size()
-		}
-	}
-	return there, bytes
-}
-
-func vectorPaths(home string) []string {
-	path := filepath.Join(home, VectorsName)
-	return []string{path, path + "-wal", path + "-shm"}
+// Left is what Remove did not touch.
+type Left struct {
+	Install bool // the folder of an install that still runs
+	Others  bool // folders and files that orbit-mem did not make, or a link in the place of its folder
 }
 
 // Remove takes the pack out of the settings and then removes the packs, every version, and the vectors. waiting is
 // called when it has to wait for a fill, which ends at its next memory. The folder of an install that is still
-// downloading is left to it: left is true then.
-func Remove(ctx context.Context, home string, waiting func()) (left bool, err error) {
+// downloading is left to it. Nothing below packs that orbit-mem did not make is touched.
+func Remove(ctx context.Context, home string, waiting func()) (left Left, err error) {
 	if err := unset(home); err != nil {
-		return false, err
+		return left, err
 	}
 	unlock, err := waitLock(ctx, home, waiting)
 	if err != nil {
-		return false, err
+		return left, err
 	}
 	defer unlock()
 	// 기다리는 사이에 끝난 설치가 켰을 수 있다.
 	if err := unset(home); err != nil {
-		return false, err
-	}
-	packs := filepath.Join(home, packsName)
-	if st, err := os.Lstat(packs); err == nil && !st.IsDir() {
-		return false, errors.Join(os.Remove(packs), removeVectors(home)) // 링크만 지운다. 가리키는 곳은 우리 것이 아니다
+		return left, err
 	}
 	unlockInstall, alone, err := filelock.Lock(filepath.Join(home, InstallLockName), 0)
 	if err != nil {
-		return false, err
+		return left, err
 	}
 	if alone {
 		defer unlockInstall()
 	}
-	list, err := os.ReadDir(packs)
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
-	}
-	for _, e := range list {
-		if !alone && strings.HasPrefix(e.Name(), tempPrefix) {
-			left = true
-			continue
+	left.Others, err = removeOwn(home, func(o own) bool {
+		if isTemp(o) && !alone {
+			left.Install = true
+			return false
 		}
-		err = errors.Join(err, os.RemoveAll(filepath.Join(packs, e.Name())))
-	}
-	if err == nil && !left {
-		if err = os.Remove(packs); errors.Is(err, fs.ErrNotExist) {
-			err = nil
-		}
-	}
+		return true
+	})
 	return left, errors.Join(err, removeVectors(home))
 }
 
@@ -728,26 +770,6 @@ func unset(home string) error {
 			continue
 		}
 		break
-	}
-	return err
-}
-
-// removeOthers removes every pack folder but keep, and nothing that is not one: it follows no link.
-func removeOthers(home, keep string) error {
-	packs := filepath.Join(home, packsName)
-	names, err := os.ReadDir(packs)
-	for _, name := range names {
-		if !name.IsDir() || strings.HasPrefix(name.Name(), tempPrefix) { // 링크는 IsDir가 아니다
-			continue
-		}
-		versions, readErr := os.ReadDir(filepath.Join(packs, name.Name()))
-		err = errors.Join(err, readErr)
-		for _, version := range versions {
-			if dir := filepath.Join(packs, name.Name(), version.Name()); dir != keep {
-				err = errors.Join(err, os.RemoveAll(dir))
-			}
-		}
-		_ = os.Remove(filepath.Join(packs, name.Name())) // 비었을 때만 지워진다
 	}
 	return err
 }
@@ -798,8 +820,5 @@ func changeSetting(home string, was, to *config.SearchPack) error {
 // readStore opens the memory DB to read it; nil when there is none.
 func readStore(home string) (*memory.Store, error) {
 	s, err := (&worker{home: home}).store()
-	if errors.Is(err, ErrSchema) {
-		return nil, i18n.Errorf("pack.err.schema", err)
-	}
-	return s, err
+	return s, explain(err)
 }
