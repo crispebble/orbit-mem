@@ -1,6 +1,7 @@
 {
   "metrics.corrections": "- Repeated corrections: %d (injected but violated %d · not injected %d · injection unknown %d), new corrections: %d",
   "metrics.find": "- Empty searches %d/%d (%s)",
+  "metrics.find_phrases": "- Searches: %d, of which %d came with other phrasings (%s)",
   "metrics.graph": "- Memory graph: %d memories, %d clusters, %d other (%s), %d without topic tag, %d links, %d topic tags",
   "metrics.ledger": "- Effect ledger: %d changes, verdict helped %d · harmful %d · no effect %d · mixed %d (with evidence %d), observing now %d",
   "metrics.legacy": "- Legacy cleanup: %d targets, %d judged",
@@ -17,6 +18,7 @@
   "metrics.proposals": "- Proposals: %d new, approved %d · approved with edits %d · rejected %d, %d pending now (oldest %d days)",
   "metrics.query_count": "%q %d times",
   "metrics.saves": "- Saves: %d (quote %d · other %d)",
+  "metrics.saves_aliases": "- New memories: %d, of which %d have aliases (%s)",
   "metrics.session_start": "- %d sessions (%d start hook calls), average %d chars, at most %d title-only rules, at most %d rules left out for length",
   "metrics.sources": "- Source file changes: %d memories detected → %d proposals (excerpt kept %d · file gone %d · excerpt gone %d · verdict ok %d · to edit %d · stale %d)",
   "metrics.states": "current %d · superseded %d · removed %d",
