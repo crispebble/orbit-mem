@@ -278,6 +278,7 @@
   "cli.why.meaning_sure": "matches by meaning: combined score %s = vector %s + %s × keyword %s (sure from %s, candidate from %s)",
   "cli.why.meaning_candidate": "a candidate by meaning (only its title and id are shown): combined score %s = vector %s + %s × keyword %s (sure from %s, candidate from %s)",
   "cli.why.meaning_low": "the combined score is too low: %s = vector %s + %s × keyword %s (sure from %s, candidate from %s)",
+  "cli.why.meaning_below_sure": "the combined score is below the sure score and the candidate tier is off: %s = vector %s + %s × keyword %s (sure from %s, candidate from %s)",
   "cli.why.domain_line": "the domain 「%s」 has one line only (the domain line of the sure lines, or an earlier candidate of the same domain)",
   "cli.why.observed": "put in for this session (%s)",
   "cli.why.would_inject": "no record for a session; this request would put it in at rank %s",
