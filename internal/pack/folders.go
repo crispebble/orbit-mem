@@ -56,6 +56,7 @@ func openFolder(parent *os.Root, name string) (*os.Root, error) {
 type own struct {
 	packs, in     *os.Root // in is the folder it is in
 	name, version string
+	path          string // of packs, to tell a person
 }
 
 // at is its name in the folder it is in.
@@ -87,6 +88,7 @@ func eachOwn(home string, visit func(own) error) (others bool, err error) {
 		return false, err
 	}
 	defer packs.Close()
+	path := filepath.Join(home, packsName)
 	list, err := fs.ReadDir(packs.FS(), ".")
 	for _, e := range list {
 		if !e.IsDir() {
@@ -94,16 +96,16 @@ func eachOwn(home string, visit func(own) error) (others bool, err error) {
 			continue
 		}
 		if strings.HasPrefix(e.Name(), tempPrefix) {
-			err = errors.Join(err, visit(own{packs: packs, in: packs, name: e.Name()}))
+			err = errors.Join(err, visit(own{packs: packs, in: packs, path: path, name: e.Name()}))
 			continue
 		}
-		more, nameErr := eachVersion(packs, e.Name(), visit)
+		more, nameErr := eachVersion(packs, path, e.Name(), visit)
 		others, err = others || more, errors.Join(err, nameErr)
 	}
 	return others, err
 }
 
-func eachVersion(packs *os.Root, name string, visit func(own) error) (others bool, err error) {
+func eachVersion(packs *os.Root, path, name string, visit func(own) error) (others bool, err error) {
 	dir, err := openFolder(packs, name)
 	if errors.Is(err, errNotFolder) || (err != nil && !inCatalog(name)) {
 		return true, nil
@@ -122,9 +124,10 @@ func eachVersion(packs *os.Root, name string, visit func(own) error) (others boo
 			continue
 		}
 		found = true
-		err = errors.Join(err, visit(own{packs: packs, in: dir, name: name, version: e.Name()}))
+		err = errors.Join(err, visit(own{packs: packs, in: dir, path: path, name: name, version: e.Name()}))
 	}
-	return others || (!found && !inCatalog(name)), err
+	// 확장팩 폴더의 이름을 바꾼 직후 끊기면 이름 폴더가 빈 채로 남는다. 사람이 만든 것일 수도 있으니 두되, 남의 것이라고 하지 않는다.
+	return others || (!found && len(list) > 0 && !inCatalog(name)), err
 }
 
 func inCatalog(name string) bool {
@@ -184,11 +187,11 @@ func remove(o own) error {
 	if !isTemp(o) {
 		var err error
 		if name, err = setAside(o); err != nil {
-			return i18n.Errorf("pack.err.remove", err)
+			return i18n.Errorf("pack.err.remove", filepath.Join(o.path, o.name, o.version), err)
 		}
 	}
 	if err := o.packs.RemoveAll(name); err != nil {
-		return i18n.Errorf("pack.err.remove", err)
+		return i18n.Errorf("pack.err.remove", filepath.Join(o.path, name), err)
 	}
 	return nil
 }
@@ -226,19 +229,48 @@ func isTemp(o own) bool { return o.version == "" }
 // isGone says whether the folder is one whose removal stopped. No install works in it, so whoever holds Lock may go on.
 func isGone(o own) bool { return isTemp(o) && strings.HasPrefix(o.name, gonePrefix) }
 
+// size is what the files in the folder take, as far as they can be read.
+func (o own) size() (bytes int64) {
+	_ = fs.WalkDir(o.in.FS(), o.at(), func(_ string, e fs.DirEntry, err error) error {
+		if err == nil && e.Type().IsRegular() {
+			if st, err := e.Info(); err == nil {
+				bytes += st.Size()
+			}
+		}
+		return nil
+	})
+	return bytes
+}
+
+// deadBytes is what the folders take that the next install removes first: those of installs that were killed. It is 0
+// while an install runs, for they may be its own.
+func deadBytes(home string) (bytes int64) {
+	found := false
+	_, _ = eachOwn(home, func(o own) error { found = found || isTemp(o); return nil })
+	if !found { // 잠금 파일도 만들지 않는다
+		return 0
+	}
+	unlock, err := lockInstall(home)
+	if err != nil {
+		return 0
+	}
+	defer unlock()
+	_, _ = eachOwn(home, func(o own) error {
+		if isTemp(o) {
+			bytes += o.size()
+		}
+		return nil
+	})
+	return bytes
+}
+
 // Installed says whether there is anything for Remove: a setting, a pack folder or vectors. bytes is what they take.
 func Installed(home string, set *config.SearchPack) (there bool, bytes int64) {
 	there = set != nil
 	_, _ = eachOwn(home, func(o own) error {
 		there = true
-		return fs.WalkDir(o.in.FS(), o.at(), func(_ string, e fs.DirEntry, err error) error {
-			if err == nil && e.Type().IsRegular() {
-				if st, err := e.Info(); err == nil {
-					bytes += st.Size()
-				}
-			}
-			return nil
-		})
+		bytes += o.size()
+		return nil
 	})
 	for _, p := range vectorPaths(home) {
 		if st, err := os.Lstat(p); err == nil {

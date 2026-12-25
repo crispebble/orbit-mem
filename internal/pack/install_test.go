@@ -1255,9 +1255,6 @@ func TestInstall_켜기_지우기는_우리가_만든_폴더만_지운다(t *tes
 				t.Fatal(err)
 			}
 			check()
-			if name == "켜기" { // 켜기는 설치의 임시 폴더를 모른다
-				gone = gone[:2]
-			}
 			for _, v := range []string{"1", "2"} {
 				if v != c.keep {
 					gone = append(gone, Dir(s.home, s.old.Name, v))
@@ -1727,7 +1724,7 @@ func TestRemove_지우다_실패해도_다시_부르면_다_지운다(t *testing
 				t.Fatal(err)
 			}
 			for _, f := range s.folders() {
-				if strings.HasPrefix(f, "older-pack") || (strings.HasPrefix(f, tempPrefix) && f != tempPrefix+"dead") {
+				if strings.HasPrefix(f, "older-pack") || strings.HasPrefix(f, tempPrefix) {
 					t.Errorf("남았다: %s", f)
 				}
 			}
@@ -1778,7 +1775,7 @@ func TestInstall_지우기는_읽을_수_없는_남의_폴더를_넘어간다(t 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(mine, 0o700) })
-	if r := s.mustInstall(); !r.On || r.Late != nil {
+	if r := s.mustInstall(); !r.On || r.Late != nil || r.Unremoved != nil {
 		t.Fatalf("%+v", r)
 	}
 	ours := filepath.Dir(s.dir)
@@ -1808,4 +1805,255 @@ func TestMachine_이_컴퓨터의_값을_읽는다(t *testing.T) {
 	if n, err := freeBytes(t.TempDir()); err != nil || n <= 0 {
 		t.Error(n, err)
 	}
+}
+
+// stick puts a folder of another pack in place that this user cannot remove.
+func (s *shop) stick() (loosen func()) {
+	s.t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		s.t.Skip("needs folders this user cannot write to")
+	}
+	stuck := filepath.Join(s.ours()[1], "lib")
+	if err := errors.Join(os.WriteFile(filepath.Join(stuck, "a.so"), nil, 0o600), os.Chmod(stuck, 0o500)); err != nil {
+		s.t.Fatal(err)
+	}
+	loosen = func() {
+		_ = filepath.WalkDir(filepath.Join(s.home, packsName), func(p string, e fs.DirEntry, err error) error {
+			if err == nil && e.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+	}
+	s.t.Cleanup(loosen)
+	return loosen
+}
+
+func TestInstall_지우지_못하는_폴더가_있어도_설치하고_끝에_알린다(t *testing.T) {
+	s := newShop(t)
+	loosen := s.stick()
+	wantTold := func(name string, r Result, err error) {
+		t.Helper()
+		if err != nil || r.Late != nil || r.Unremoved == nil {
+			t.Fatalf("%s: %+v %v", name, r, err)
+		}
+		for _, want := range []string{filepath.Join(s.home, packsName) + string(filepath.Separator), "permission"} {
+			if !strings.Contains(r.Unremoved.Error(), want) {
+				t.Errorf("%s: %q에 %q가 없다", name, r.Unremoved, want)
+			}
+		}
+		if n := strings.Count(r.Unremoved.Error(), "could not be removed"); n != 1 {
+			t.Errorf("%s: 같은 폴더를 %d번 말한다: %q", name, n, r.Unremoved)
+		}
+	}
+	for i := range 3 {
+		r, err := s.install(Progress{})
+		wantTold(fmt.Sprintf("%d번째 설치", i+1), r, err)
+		if !r.On {
+			t.Fatalf("켜지 않았다: %+v", r)
+		}
+	}
+	r, err := TurnOn(context.Background(), s.home, false, Progress{})
+	wantTold("켜기", r, err)
+	loosen()
+	if r := s.mustInstall(); r.Unremoved != nil {
+		t.Fatal(r.Unremoved)
+	}
+	s.wantInstalled()
+}
+
+func TestInstall_켜지_않고_끝나도_지우지_못한_폴더를_알린다(t *testing.T) {
+	s := newShop(t)
+	s.crowd()
+	s.stick()
+	if _, err := removeOwn(s.home, func(o own) bool { return o.name == "older-pack" }); err == nil {
+		t.Fatal("실패하지 않았다")
+	}
+	if r := s.mustInstall(); r.On || r.Unremoved == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// 잠금을 쥔 동안의 저장은 채우기를 띄웠어도 막혔다. 폴더를 지우지 못한 것이 그 벡터를 막지 않는다.
+func TestLocked_지우지_못한_폴더가_있어도_남은_채우기를_한다(t *testing.T) {
+	s := newShop(t)
+	j := job{home: s.home, was: s.setting()}
+	if r, err := j.locked(context.Background(), func() (Result, error) {
+		s.save("막바지 계약")
+		return Result{On: true, Unremoved: errors.New("x")}, nil
+	}); err != nil || r.Late != nil || r.Unremoved == nil {
+		t.Fatalf("%+v %v", r, err)
+	}
+	s.wantAllFilled()
+}
+
+// 확장팩 폴더의 이름을 바꾼 직후 끊기면 빈 이름 폴더가 남는다. 누가 만들었는지 모르므로 지우지도, 남의 것이라고 하지도 않는다.
+func TestRemove_빈_이름_폴더를_남의_것이라고_하지_않는다(t *testing.T) {
+	s := newShop(t)
+	empty := filepath.Join(s.home, packsName, "older-pack")
+	if err := errors.Join(os.Mkdir(empty, 0o700), os.MkdirAll(filepath.Join(s.home, packsName, gonePrefix+"x", "lib"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := Remove(context.Background(), s.home, func() {}); err != nil || left != (Left{}) {
+		t.Fatalf("%+v %v", left, err)
+	}
+	if got := s.folders(); !slices.Equal(got, []string{"older-pack"}) {
+		t.Errorf("폴더 %q", got)
+	}
+}
+
+func TestInstall_죽은_설치가_차지한_공간은_빈_것으로_센다(t *testing.T) {
+	s := newShop(t)
+	freeSpace = func(string) (int64, error) { return minFreeBytes / 2, nil }
+	dead := filepath.Join(s.home, packsName, tempPrefix+"dead")
+	hold := func(size int64) {
+		t.Helper()
+		archive := filepath.Join(dead, "archive")
+		if err := errors.Join(os.MkdirAll(dead, 0o700), os.WriteFile(archive, nil, 0o600), os.Truncate(archive, size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(name string) {
+		t.Helper()
+		before := homeFiles(t, s.home)
+		if _, err := Preflight(s.home, ""); err == nil || !strings.Contains(err.Error(), "1 GB") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if after := homeFiles(t, s.home); after != before {
+			t.Errorf("%s: 홈이 바뀌었다:\n%s\n%s", name, before, after)
+		}
+	}
+	refused("임시 폴더가 없다")
+	hold(minFreeBytes / 2)
+	unlock, ok, err := filelock.Lock(filepath.Join(s.home, InstallLockName), 0)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	refused("도는 설치의 것이다")
+	unlock()
+	hold(minFreeBytes / 4)
+	refused("더해도 모자란다")
+	hold(minFreeBytes / 2)
+	if r := s.mustInstall(); !r.On {
+		t.Fatalf("%+v", r)
+	}
+	s.wantInstalled()
+}
+
+func TestInstall_지우지_못한_임시_폴더의_공간은_쓰지_않는다(t *testing.T) {
+	s := newShop(t)
+	s.stick()
+	stuck := filepath.Join(s.home, packsName, tempPrefix+"stuck")
+	if err := errors.Join(os.Rename(Dir(s.home, "older-pack", "7"), stuck), os.Truncate(filepath.Join(stuck, "lib", "a.so"), minFreeBytes)); err != nil {
+		t.Fatal(err)
+	}
+	freeSpace = func(string) (int64, error) { return minFreeBytes / 2, nil }
+	if _, err := s.install(Progress{}); err == nil || !strings.Contains(err.Error(), "1 GB") || !strings.Contains(err.Error(), stuck) || s.downloads() != 0 {
+		t.Fatalf("%v, 내려받기 %d번", err, s.downloads())
+	}
+}
+
+func TestTurnOff_다른_쪽이_설치하거나_켜는_중이면_꺼져_있다고_하지_않는다(t *testing.T) {
+	testtier.Heavy(t, "file SQLite, process")
+	install := func(s *shop, p Progress) (Result, error) { return s.install(p) }
+	for name, c := range map[string]struct {
+		set *bool // nil: 설정에 없다
+		run func(*shop, Progress) (Result, error)
+	}{
+		"꺼진 채 설치": {ptr(false), install},
+		"처음 설치":   {nil, install},
+		"켜기":      {ptr(false), func(s *shop, p Progress) (Result, error) { return TurnOn(context.Background(), s.home, false, p) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newShop(t)
+			if s.choose(nil); c.set != nil {
+				s.turn(*c.set)
+			}
+			var during error
+			r, err := c.run(s, Progress{Step: func(st Step) {
+				if st == StepCompare {
+					_, during = TurnOff(s.home)
+				}
+			}})
+			if err != nil || !r.On {
+				t.Fatalf("%+v %v", r, err)
+			}
+			if during == nil || !strings.Contains(during.Error(), "Ctrl+C") {
+				t.Fatalf("켜지는 중인데: %v", during)
+			}
+			if was, err := TurnOff(s.home); err != nil || !was {
+				t.Fatal(was, err)
+			}
+		})
+	}
+}
+
+func TestTurnOff_벡터만_만드는_중이면_이미_꺼져_있다고_한다(t *testing.T) {
+	s := newShop(t)
+	s.turn(false)
+	unlock, ok, err := Lock(s.home, 0)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer unlock()
+	before := homeFiles(t, s.home)
+	if was, err := TurnOff(s.home); err != nil || was {
+		t.Fatal(was, err)
+	}
+	if after := homeFiles(t, s.home); after != before {
+		t.Errorf("파일이 생겼다:\n%s\n%s", before, after)
+	}
+}
+
+func TestTurnOn_다른_설치나_켜기가_돌면_기다리지_않고_끝난다(t *testing.T) {
+	s := newShop(t)
+	s.turn(false)
+	var second, third error
+	if _, err := TurnOn(context.Background(), s.home, false, Progress{Step: func(st Step) {
+		if st == StepCompare {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			_, second = TurnOn(ctx, s.home, false, Progress{Step: func(st Step) {
+				if st == StepWait { // 벡터 잠금까지 갔다
+					cancel()
+				}
+			}})
+			_, third = s.install(Progress{})
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{second, third} {
+		if err == nil || !strings.Contains(err.Error(), "installing the search model pack or switching it on") {
+			t.Errorf("%v", err)
+		}
+	}
+	s.wantSetting("1", true)
+}
+
+func TestRemove_켜는_중이면_켜지_못하게_하고_모두_지운다(t *testing.T) {
+	s := newShop(t)
+	s.turn(false)
+	s.behave(fake{})
+	done := make(chan error, 1)
+	waiting := make(chan struct{})
+	_, err := TurnOn(context.Background(), s.home, false, Progress{Step: func(st Step) {
+		if st == StepCompare {
+			go func() {
+				left, err := Remove(context.Background(), s.home, func() { close(waiting) })
+				if left != (Left{}) {
+					err = errors.Join(err, fmt.Errorf("left %+v", left))
+				}
+				done <- err
+			}()
+			<-waiting
+		}
+	}})
+	if !errors.Is(err, ErrChanged) {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.wantRemoved()
 }

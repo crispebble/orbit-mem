@@ -793,3 +793,37 @@ func TestDoctor_계산이_틀린_확장팩은_다시_켜라고_하지_않는다(
 		t.Fatalf("다시 알렸다: %s", out)
 	}
 }
+
+func TestPackCmd_켜는_중의_off는_이미_꺼져_있다고_하지_않는다(t *testing.T) {
+	putPack(t, home(t), false)
+	forgetSeed(t, seed(t), "계약 갱신 절차")
+	var out, errOut string
+	code := 0
+	_, _, on := runWhen(t, "Running past searches", func() { out, errOut, code = run(t, "", "pack", "off") }, "pack", "on")
+	if on != 0 || code != 1 || out != "" || !strings.Contains(errOut, "in another terminal") || !strings.Contains(errOut, "Ctrl+C") {
+		t.Fatalf("on %d, off %d %q %q", on, code, out, errOut)
+	}
+	if out := mustRun(t, "", "pack", "off"); !strings.Contains(out, "pack is off") || setUpPack(t).On {
+		t.Fatalf("%s", out)
+	}
+	if out := mustRun(t, "", "pack", "off"); !strings.Contains(out, "off already") {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestPackCmd_지우지_못한_폴더를_알리되_켠다(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders this user cannot write to")
+	}
+	h := home(t)
+	putPack(t, h, false)
+	stuck := filepath.Join(h, "packs", ".install-dead", "lib")
+	if err := errors.Join(os.MkdirAll(stuck, 0o700), os.WriteFile(filepath.Join(stuck, "a.so"), nil, 0o600), os.Chmod(stuck, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	out, errOut, code := run(t, "", "pack", "on")
+	if code != 0 || !strings.Contains(out, "pack is on") || !strings.Contains(errOut, filepath.Dir(stuck)) || !strings.Contains(errOut, "permission") || strings.Contains(errOut, "goes on when") {
+		t.Fatalf("%d %q\n%s", code, errOut, out)
+	}
+}

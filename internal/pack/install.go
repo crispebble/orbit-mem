@@ -24,16 +24,19 @@ import (
 //   - 설정은 비교까지 끝난 뒤 한 번 바뀐다. 그 전에 어디서 멈추거나 죽어도 설정은 그대로이고, 켜져 있던 확장팩의 폴더와 벡터도
 //     그대로라 계속 쓰인다.
 //   - 설정은 쓰기 직전에 다시 읽어 searchPack만 바꾸고, 시작할 때 읽은 값과 다르면 바꾸지 않고 멈춘다(changeSetting). 채우기도
-//     같은 것을 기억마다 묻는다. 그래서 off와 remove는 도는 설치를 기다리지 않고 이긴다.
+//     같은 것을 기억마다 묻는다. 그래서 켜진 것을 끄는 off와 설정에 있는 것을 지우는 remove는 도는 설치나 켜기를 기다리지 않고
+//     이긴다. 꺼져 있거나 설정에 없으면 off가 바꿀 것이 없어 이길 수 없다: 이미 꺼져 있다고 하지 않고, 켜는 중이라고 말한다.
 //   - packs 바로 아래의 임시 폴더에서 받고 푼다. 제자리에는 다 확인한 폴더만 이름을 바꿔 놓는다. 임시 폴더는 설치 잠금을 쥔 쪽의
-//     것이므로, 그 잠금을 얻은 쪽이 보는 임시 폴더는 모두 죽은 설치의 것이다.
-//   - 폴더를 지우는 일은 removeOwn 하나가 하고, 우리가 만든 것만 지운다(folders.go).
+//     것이므로, 그 잠금을 얻은 쪽이 보는 임시 폴더는 모두 죽은 설치의 것이다. 켜기도 설치 잠금을 쥔다.
+//   - 폴더를 지우는 일은 removeOwn 하나가 하고, 우리가 만든 것만 지운다(folders.go). 지우지 못한 것은 다른 일을 막지
+//     않고 끝에 알린다(Result.Unremoved).
 //   - 온전한 폴더가 있을 때만 켠다. 벡터 잠금을 얻은 뒤와 설정을 쓰기 바로 앞에서 본다. 그 잠금 없이는 우리 가운데 누구도 폴더를
 //     지우지 않는다.
 //   - 지우기는 설정에서 먼저 빼고 폴더를 지운다. 순서가 반대면 켜져 있는데 폴더가 없는 때가 생긴다.
 //   - 잠금은 설치 잠금, 벡터 잠금(Lock) 차례로 얻는다. remove는 벡터 잠금을 쥔 채 설치 잠금을 기다리지 않고 얻어 본다.
 
-// InstallLockName is the lock in ORBIT_HOME of the one install that runs. Like that of the vectors it always stays.
+// InstallLockName is the lock in ORBIT_HOME of the one install or switch-on that runs. Like that of the vectors it
+// always stays.
 const InstallLockName = "search-pack-install.lock"
 
 const (
@@ -88,6 +91,8 @@ var (
 	ErrNoPack = i18n.Err("pack.err.none")
 	// ErrChanged says that another command changed which pack is used, or whether, while this one worked.
 	ErrChanged = i18n.Err("pack.err.changed")
+
+	errBusy = i18n.Err("pack.err.busy")
 )
 
 // DownloadError is an archive that could not be had: a download that failed, or a file that is not the archive.
@@ -222,7 +227,7 @@ func Preflight(home, from string) (Offer, error) {
 	}
 	if free, err := freeSpace(existing(home)); err != nil {
 		return Offer{}, err
-	} else if free < minFreeBytes {
+	} else if free < minFreeBytes && free+deadBytes(home) < minFreeBytes {
 		return Offer{}, i18n.Errorf("pack.err.disk", float64(free)/1e6)
 	}
 	if _, err := readSetting(home); err != nil {
@@ -270,6 +275,9 @@ type Result struct {
 	Vectors, Total int
 	// Late is what went wrong after the pack was switched on. The next change of a memory, or session, goes on from there.
 	Late error
+	// Unremoved is about folders and vectors no one uses that could not be removed, whether or not the pack is on. Only
+	// the next install, switch-on or remove tries again.
+	Unremoved error
 }
 
 // Install downloads, checks and switches on the newest pack. Until the settings change, at its end, whatever fails or
@@ -289,17 +297,17 @@ func Install(ctx context.Context, in InstallInput) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	unlock, ok, err := filelock.Lock(filepath.Join(in.Home, InstallLockName), 0)
+	unlock, err := lockInstall(in.Home)
 	if err != nil {
 		return Result{}, err
 	}
-	if !ok {
-		return Result{}, i18n.Errorf("pack.err.busy")
-	}
 	defer unlock()
 	packs := filepath.Join(in.Home, packsName)
-	if _, err := removeOwn(in.Home, isTemp); err != nil { // 강제로 끝난 설치의 것
-		return Result{}, err
+	// 강제로 끝난 설치의 것. 지우지 못해도 설치는 하고, 끝에 다시 해 본 뒤 알린다(bring). 다만 Preflight가 빌 것으로 센 공간이다.
+	if _, err := removeOwn(in.Home, isTemp); err != nil {
+		if free, freeErr := freeSpace(existing(in.Home)); freeErr == nil && free < minFreeBytes {
+			return Result{}, errors.Join(i18n.Errorf("pack.err.disk", float64(free)/1e6), err)
+		}
 	}
 	if err := os.MkdirAll(packs, 0o700); err != nil {
 		return Result{}, err
@@ -349,6 +357,15 @@ func Install(ctx context.Context, in InstallInput) (Result, error) {
 		return j.bring(ctx, false)
 	})
 	return r, err
+}
+
+// lockInstall takes the lock of the one install or switch-on without waiting; the error says that another has it.
+func lockInstall(home string) (unlock func(), err error) {
+	unlock, ok, err := filelock.Lock(filepath.Join(home, InstallLockName), 0)
+	if err == nil && !ok {
+		err = errBusy
+	}
+	return unlock, err
 }
 
 // whole opens the pack of the job where the settings would find it.
@@ -501,7 +518,7 @@ func putInPlace(fresh, dst, aside string) error {
 
 // TurnOn switches the pack of the settings on again: it checks the encoder, tries every memory without a vector again,
 // also those that failed before, and compares past searches as Install does. When they do clearly worse the pack stays
-// as it was, unless force.
+// as it was, unless force. Like Install it does not start while another of the two runs.
 func TurnOn(ctx context.Context, home string, force bool, p Progress) (Result, error) {
 	was, err := readSetting(home)
 	if err != nil {
@@ -513,6 +530,11 @@ func TurnOn(ctx context.Context, home string, force bool, p Progress) (Result, e
 	if err := ownFolders(home, was.Name, was.Version); err != nil {
 		return Result{}, err
 	}
+	unlock, err := lockInstall(home)
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
 	j := job{home: home, was: was, Progress: p}
 	return j.locked(ctx, func() (Result, error) {
 		if j.pack, err = openWhole(home, *was); err != nil {
@@ -589,7 +611,7 @@ func (j *job) still(set *config.SearchPack) func() bool {
 	}
 }
 
-// bring fills the vectors of the pack, compares and switches it on. The caller holds Lock.
+// bring fills the vectors of the pack, compares and switches it on. The caller holds the lock of the install and Lock.
 func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 	r := Result{Name: j.pack.entry.Name, Version: j.pack.entry.Version, Check: CheckResult{Skipped: true}}
 	on := &config.SearchPack{Name: r.Name, Version: r.Version, On: true}
@@ -622,6 +644,7 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 	if r.Check.Worse && !force {
 		// 켜지 않았으면 아무것도 지우지 않는다: 켜져 있던 버전은 계속 쓰이고, 받은 것은 다시 켜 볼 때 쓴다.
 		// 켜져 있었어도 찾기가 쓸 수 없는 버전이면 지킬 것이 없다. 새 버전을 꺼진 채로 적어 on --force로 켤 수 있게 한다.
+		_, r.Unremoved = removeOwn(j.home, isTemp)
 		if j.was != nil && j.was.On && usedByFinds(j.home, *j.was) {
 			r.On, r.Kept = same(j.was, on), j.was.Version
 			return r, nil
@@ -652,11 +675,12 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 		r.On = false
 		return r, ErrChanged
 	}
-	if err == nil {
-		_, err = removeOwn(j.home, func(o own) bool { return isGone(o) || (!isTemp(o) && (o.name != r.Name || o.version != r.Version)) })
-		err = errors.Join(err, keepVectors(j.home, fingerprint))
+	if err != nil {
+		r.Late = errors.Join(r.Late, err)
+		return r, nil
 	}
-	r.Late = errors.Join(r.Late, err)
+	_, err = removeOwn(j.home, func(o own) bool { return o.name != r.Name || o.version != r.Version }) // 임시 폴더도
+	r.Unremoved = errors.Join(err, keepVectors(j.home, fingerprint))
 	return r, nil
 }
 
@@ -744,25 +768,37 @@ func compare(ctx context.Context, home string, store *memory.Store, set config.S
 }
 
 // TurnOff switches the pack of the settings off. was says whether it was on. A fill that runs ends at the next memory.
+// When it is not on and an install or a switch-on runs, the error says so: that one would still switch it on.
 func TurnOff(home string) (was bool, err error) {
-	set, err := readSetting(home)
-	if err != nil {
-		return false, err
+	// 설정보다 잠금이 먼저다: 잠금을 얻고 읽은 「꺼짐」은 뒤집을 쪽이 없는 꺼짐이다. 설치한 적이 없으면 잠금 파일도 만들지 않는다.
+	var busy error
+	if _, err := os.Lstat(filepath.Join(home, InstallLockName)); err == nil {
+		unlock, err := lockInstall(home)
+		if err == nil {
+			defer unlock()
+		} else if busy = err; errors.Is(err, errBusy) {
+			busy = i18n.Errorf("pack.err.switching")
+		}
 	}
-	if set == nil {
+	set, err := readSetting(home)
+	switch {
+	case err != nil:
+		return false, err
+	case set != nil && set.On:
+		off := *set
+		off.On = false
+		return true, changeSetting(home, set, &off)
+	case busy != nil:
+		return false, busy
+	case set == nil:
 		return false, ErrNoPack
 	}
-	off := *set
-	off.On = false
-	if !set.On {
-		return false, nil
-	}
-	return true, changeSetting(home, set, &off)
+	return false, nil
 }
 
 // Left is what Remove did not touch.
 type Left struct {
-	Install bool // the folder of an install that still runs
+	Install bool // the folder of an install, for one or a switch-on still runs
 	Others  bool // folders and files that orbit-mem did not make, or a link in the place of its folder
 }
 
