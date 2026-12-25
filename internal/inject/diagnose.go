@@ -313,8 +313,8 @@ func recallMeasures(s *memory.Store, m memory.Memory, prompt string) (words []st
 	cover, matched = memory.Coverage(m, words)
 	hits, _ := s.RecallHits(prompt)
 	for _, h := range hits {
-		if h.Memory.ID == m.ID {
-			score = h.Score
+		if h.Memory.ID == m.ID { // 회상이 잰 값: 이어받은 별칭까지 센다
+			score, cover, matched = h.Score, h.Coverage, h.Matched
 		}
 	}
 	return words, score, cover, matched

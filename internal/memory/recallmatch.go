@@ -99,7 +99,7 @@ func (s *Store) genitiveKnown(words []string) (map[string]bool, error) {
 // knownIn adds to known the words of want that are whole words of a live memory the tokens qs find.
 // It stops reading when all of want is known.
 func knownIn(tx *sql.Tx, qs []queryToken, want, known map[string]bool) error {
-	scores, err := queryScores(tx, qs, false, nil)
+	scores, err := queryScores(tx, qs, nil, false, nil)
 	if err != nil {
 		return err
 	}
@@ -255,13 +255,13 @@ func (s *Store) recallHitsOf(words []string, query string, states []string) ([]R
 	if len(words) == 0 {
 		return nil, nil
 	}
-	found, err := s.FindScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true})
+	found, hs, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]RecallHit, 0, len(found))
 	for _, h := range found {
-		cover, matched := Coverage(h.Memory, words)
+		cover, matched := Coverage(hs.named(h.Memory), words)
 		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Memory.ID < out[j].Memory.ID })

@@ -35,7 +35,7 @@ func titlesOfHits(hits []Hit) []string {
 // keywordScores are the keyword scores of q as FindScored read them before it took more than one phrase.
 func keywordScores(t *testing.T, s *Store, q string, skipUnknown bool) map[string]float64 {
 	t.Helper()
-	scores, err := queryScores(s.db, scoreTokens(q), skipUnknown, nil)
+	scores, err := queryScores(s.db, scoreTokens(q), nil, skipUnknown, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

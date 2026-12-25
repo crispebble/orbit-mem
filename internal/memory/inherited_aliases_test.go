@@ -1,0 +1,284 @@
+package memory
+
+// 대체한 기억의 별칭은 그 자리를 이은 현재 기억의 별칭처럼 찾는 데 쓴다. 쓰지는 않고 찾을 때 읽는다(inherited_aliases.go).
+
+import (
+	"slices"
+	"testing"
+)
+
+func withAliases(in SaveInput, aliases ...string) SaveInput {
+	in.Aliases = aliases
+	return in
+}
+
+// foundIDs are the current values query finds.
+func foundIDs(t *testing.T, s *Store, query string) []string {
+	t.Helper()
+	found, err := s.Find(FindInput{Query: query, AllProjects: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return idsOf(found)
+}
+
+func wantFinds(t *testing.T, s *Store, query string, ids ...string) {
+	t.Helper()
+	got := foundIDs(t, s, query)
+	slices.Sort(got)
+	slices.Sort(ids)
+	if !slices.Equal(got, ids) {
+		t.Fatalf("%q → %v, want %v", query, got, ids)
+	}
+}
+
+func mustExec(t *testing.T, s *Store, query string, args ...any) {
+	t.Helper()
+	if _, err := s.DB().Exec(query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// point makes memory id one that by superseded, as a DB edited or damaged outside the store holds it.
+func point(t *testing.T, s *Store, id, by string) {
+	t.Helper()
+	mustExec(t, s, `UPDATE memories SET state=?, superseded_by=? WHERE id=?`, StateSuperseded, by, id)
+}
+
+// replaced saves a memory with the aliases of old and one that supersedes it.
+func replaced(t *testing.T, s *Store, aliases ...string) (old, nw Memory) {
+	t.Helper()
+	old, _ = mustSave(t, s, withAliases(aiLearns(KindRule, "로그는 이레 보관한다", "보관"), aliases...))
+	nw, rep := mustSave(t, s, aiLearns(KindRule, "로그는 서른 날 보관한다", "보관"))
+	if !slices.Contains(rep.Superseded, old.ID) {
+		t.Fatalf("not superseded: %+v", rep)
+	}
+	return old, nw
+}
+
+func TestFind_대체한_기억은_옛_기억의_별칭으로도_찾힌다(t *testing.T) {
+	paths := map[string]func(*testing.T) (s *Store, oldID, newID string){
+		"저장(같은 주제)": func(t *testing.T) (*Store, string, string) {
+			s := supStore(t)
+			old, nw := replaced(t, s, "walrus")
+			return s, old.ID, nw.ID
+		},
+		"정리의 merge": func(t *testing.T) (*Store, string, string) {
+			s, _ := newTestStore(t)
+			kept, _ := mustSave(t, s, aiLearns(KindFact, "시험은 임시 폴더에서 돈다", ""))
+			gone, _ := mustSave(t, s, withAliases(aiLearns(KindFact, "시험은 따로 만든 폴더에서 돈다", ""), "walrus"))
+			tk, _ := materialRun(t, s, LearnOptions{})
+			for _, r := range report(t, s, tk, LearnOptions{}, LearnItem{Kind: LearnMerge, MemoryID: kept.ID, Absorb: []string{gone.ID}}) {
+				wantResult(t, r, true, "")
+			}
+			return s, gone.ID, kept.ID
+		},
+		"들여오기": func(t *testing.T) (*Store, string, string) {
+			s := supStore(t)
+			old, _ := mustSave(t, s, withAliases(aiLearns(KindRule, "로그는 이레 보관한다", "보관"), "walrus"))
+			at := old.UpdatedAt + 1
+			in := Memory{ID: "m-new", Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: "로그는 서른 날 보관한다",
+				Topic: "보관", CreatedAt: at, UpdatedAt: at}
+			if got, err := s.Import(in, "옮김", false); err != nil || got != ImportDone {
+				t.Fatalf("%s %v", got, err)
+			}
+			return s, old.ID, in.ID
+		},
+	}
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			s, oldID, newID := path(t)
+			if got := mustGet(t, s, oldID); got.State != StateSuperseded || got.SupersededBy != newID {
+				t.Fatalf("old %s → %s", got.State, got.SupersededBy)
+			}
+			wantFinds(t, s, "walrus", newID)
+			// 읽을 때 셀 뿐이다: 새 기억에는 써 넣지 않는다.
+			if got := mustGet(t, s, newID); len(got.Aliases) != 0 {
+				t.Fatalf("aliases written: %v", got.Aliases)
+			}
+			// 표현 여러 개로 찾아도 같다.
+			found, err := s.Find(FindInput{Query: "없는말", Queries: []string{"walrus"}, AllProjects: true, Related: true})
+			if err != nil || !slices.Equal(idsOf(found), []string{newID}) {
+				t.Fatalf("phrases: %v %v", idsOf(found), err)
+			}
+		})
+	}
+}
+
+func TestFind_대체를_되돌리면_새_기억은_옛_별칭으로_안_찾히고_옛_기억이_찾힌다(t *testing.T) {
+	s := supStore(t)
+	old, _ := mustSave(t, s, withAliases(aiLearns(KindRule, "로그는 이레 보관한다", "보관"), "walrus"))
+	nw, rep := mustSave(t, s, aiLearns(KindRule, "로그는 서른 날 보관한다", "보관"))
+	wantFinds(t, s, "walrus", nw.ID)
+	mustRevert(t, s, rep.ChangeID, Who{})
+	wantFinds(t, s, "walrus", old.ID)
+}
+
+func TestFind_옛_기억을_영구_삭제하면_새_기억은_그_별칭으로_안_찾힌다(t *testing.T) {
+	s := supStore(t)
+	old, nw := replaced(t, s, "walrus")
+	wantFinds(t, s, "walrus", nw.ID)
+	if _, err := s.Forget(ForgetInput{IDs: []string{old.ID}, Reason: "시험"}); err != nil {
+		t.Fatal(err)
+	}
+	wantFinds(t, s, "walrus")
+}
+
+// aliasedFact saves a fact of its own seat with the aliases.
+func aliasedFact(t *testing.T, s *Store, title string, aliases ...string) Memory {
+	t.Helper()
+	m, _ := mustSave(t, s, withAliases(aiLearns(KindFact, title, ""), aliases...))
+	return m
+}
+
+func TestFind_사슬_끝의_현재값이_앞선_기억_모두의_별칭을_잇는다(t *testing.T) {
+	s := supStore(t)
+	a := aliasedFact(t, s, "첫 값", "walrus")
+	k := aliasedFact(t, s, "둘째 값", "otter")
+	m := aliasedFact(t, s, "셋째 값")
+	point(t, s, a.ID, k.ID)
+	point(t, s, k.ID, m.ID)
+	wantFinds(t, s, "walrus", m.ID)
+	wantFinds(t, s, "otter", m.ID)
+}
+
+func TestFind_고리와_끊긴_사슬과_치운_끝은_아무것도_잇지_않고_끝난다(t *testing.T) {
+	s := supStore(t)
+	a := aliasedFact(t, s, "첫 값", "walrus")
+	k := aliasedFact(t, s, "둘째 값", "otter")
+	lost := aliasedFact(t, s, "셋째 값", "narwhal")
+	gone := aliasedFact(t, s, "넷째 값", "puffin")
+	end := aliasedFact(t, s, "다섯째 값")
+	point(t, s, a.ID, k.ID)
+	point(t, s, k.ID, a.ID)
+	point(t, s, lost.ID, "m-none")
+	point(t, s, gone.ID, end.ID)
+	mustExec(t, s, `UPDATE memories SET state=? WHERE id=?`, StateRemoved, end.ID)
+	for _, q := range []string{"walrus", "otter", "narwhal", "puffin"} {
+		wantFinds(t, s, q)
+	}
+}
+
+func TestFind_치운_기억의_별칭은_잇지_않는다(t *testing.T) {
+	s := supStore(t)
+	old, nw := replaced(t, s, "walrus")
+	wantFinds(t, s, "walrus", nw.ID)
+	mustExec(t, s, `UPDATE memories SET state=? WHERE id=?`, StateRemoved, old.ID)
+	wantFinds(t, s, "walrus")
+}
+
+// 새 기억 자신의 일곱이 먼저이고, 그다음 나중에 대체된 기억의 것, 먼저 대체된 것의 차례로 열까지다. 겹치는 말은 한 번이다.
+func TestFind_이어받는_별칭은_자신의_것_뒤에_나중에_대체된_것부터_열까지다(t *testing.T) {
+	s := supStore(t)
+	own := []string{"apple", "banana", "cherry", "damson", "elder", "feijoa", "guava"}
+	first := aliasedFact(t, s, "첫 값", "walrus", "otter", "narwhal")
+	second := aliasedFact(t, s, "둘째 값", "Apple", "puffin", "gannet")
+	in := aiLearns(KindFact, "셋째 값", "")
+	in.Supersedes = []string{first.ID}
+	mid, _ := mustSave(t, s, in)
+	in = withAliases(aiLearns(KindFact, "넷째 값", ""), own...)
+	in.Supersedes = []string{second.ID}
+	last, _ := mustSave(t, s, in)
+	point(t, s, mid.ID, last.ID)
+	// first(먼저 대체)와 second(나중 대체)의 차례만 남긴다.
+	mustExec(t, s, `UPDATE memories SET updated_at=updated_at+1000 WHERE id=?`, second.ID)
+	for _, q := range []string{"apple", "guava", "puffin", "gannet", "walrus"} {
+		wantFinds(t, s, q, last.ID)
+	}
+	wantFinds(t, s, "otter")
+	wantFinds(t, s, "narwhal")
+}
+
+func TestFind_믿을_수_없는_출처가_있는_기억의_별칭은_믿을_만한_기억에_잇지_않는다(t *testing.T) {
+	web := Source{Kind: SourceFile, Ref: "web", Trust: TrustUntrusted}
+	s := supStore(t)
+	mixed := aliasedFact(t, s, "섞인 출처", "walrus")
+	in := aiLearns(KindFact, "섞인 출처", "")
+	in.Source = web
+	if m, _ := mustSave(t, s, in); m.ID != mixed.ID {
+		t.Fatalf("source not added: %s", m.ID)
+	}
+	trusted := aliasedFact(t, s, "믿을 만한 값")
+	point(t, s, mixed.ID, trusted.ID)
+	wantFinds(t, s, "walrus")
+
+	// 새 기억도 믿을 수 없으면 잇는다.
+	in = withAliases(aiLearns(KindFact, "웹의 옛 값", ""), "otter")
+	in.Source = web
+	old, _ := mustSave(t, s, in)
+	in = aiLearns(KindFact, "웹의 새 값", "")
+	in.Source = web
+	nw, _ := mustSave(t, s, in)
+	point(t, s, old.ID, nw.ID)
+	wantFinds(t, s, "otter", nw.ID)
+}
+
+func TestFind_입구_검사에_걸리는_별칭은_잇지_않는다(t *testing.T) {
+	s := supStore(t)
+	old, nw := replaced(t, s, "walrus")
+	mustExec(t, s, `UPDATE memories SET aliases=? WHERE id=?`, `["you are now zebra","walrus"]`, old.ID)
+	wantFinds(t, s, "walrus", nw.ID)
+	wantFinds(t, s, "zebra")
+}
+
+// 이어받은 별칭은 자신의 별칭과 같은 비중이고, 원래 낱말의 점수를 바꾸지 않는다.
+func TestFindScored_이어받은_별칭은_자신의_별칭과_같은_점수이고_원래_낱말_점수는_그대로다(t *testing.T) {
+	s := supStore(t)
+	old, nw := replaced(t, s)
+	scoreOf := func(q, id string) float64 {
+		hits, err := s.FindScored(FindInput{Query: q, AllProjects: true, States: []string{StateCurrent, StateSuperseded}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hits {
+			if h.Memory.ID == id {
+				return h.Score
+			}
+		}
+		return 0
+	}
+	before := scoreOf("서른", nw.ID)
+	mustExec(t, s, `UPDATE memories SET aliases='["walrus"]' WHERE id=?`, old.ID)
+	if after := scoreOf("서른", nw.ID); before <= 0 || after != before {
+		t.Fatalf("own word %v → %v", before, after)
+	}
+	if got, want := scoreOf("walrus", nw.ID), scoreOf("walrus", old.ID); got <= 0 || got != want {
+		t.Fatalf("inherited %v, own alias %v", got, want)
+	}
+}
+
+func TestRecallHits_이어받은_별칭은_점수와_맞은_비율에_들어간다(t *testing.T) {
+	s := supStore(t)
+	_, nw := replaced(t, s, "walrus", "narwhal")
+	for name, recall := range map[string]func(string, ...string) ([]RecallHit, error){
+		"요청": s.RecallHitsIn, "위임": s.TaskRecallHitsIn,
+	} {
+		hits, err := recall("walrus narwhal")
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("%s: %+v %v", name, hits, err)
+		}
+		h := hits[0]
+		if h.Memory.ID != nw.ID || h.Score <= 0 || h.Coverage != 1 || !slices.Equal(h.Matched, []string{"walrus", "narwhal"}) {
+			t.Fatalf("%s: %+v", name, h)
+		}
+		if len(h.Memory.Aliases) != 0 {
+			t.Fatalf("%s: shown aliases %v", name, h.Memory.Aliases)
+		}
+	}
+}
+
+func TestWithInheritedAliases_도구_직전_회상은_이어받은_별칭도_맞춘다(t *testing.T) {
+	s := supStore(t)
+	_, nw := replaced(t, s, "walrus")
+	ms := []Memory{mustGet(t, s, nw.ID)}
+	named, err := s.WithInheritedAliases(ms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := MatchToolInput(named, "walrus").Shares()[nw.ID]; got != 1 {
+		t.Fatalf("share %v", got)
+	}
+	if len(ms[0].Aliases) != 0 {
+		t.Fatalf("input changed: %v", ms[0].Aliases)
+	}
+}

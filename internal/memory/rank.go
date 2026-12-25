@@ -238,6 +238,7 @@ type ranker struct {
 	count       [][3]int       // scratch of matches: mentions per token and field
 	begins      [][3]bool      // scratch of matches: a longer token starts with the query token
 	alias       []aliasHit     // scratch of matches: how the alias tokens have the query token
+	heirs       heirs          // the aliases memories take over, counted as their own (inherited_aliases.go)
 }
 
 // aliasHit says whether an alias token is the query token, and whether a longer one starts with it.
@@ -262,6 +263,9 @@ func newRanker(qs []queryToken) *ranker {
 func (r *ranker) add(id string, f fieldTokens) {
 	if _, ok := r.docs[id]; ok {
 		return
+	}
+	if h := r.heirs[id]; h != nil {
+		f = h.extend(f)
 	}
 	q, m, ok := r.matches(f)
 	if !ok {
@@ -344,10 +348,10 @@ const staleScanSQL = `SELECT id, title, topic, tags, aliases, body FROM memories
 // queryScores는 질의 토큰이 닿는 모든 기억(상태·범위와 무관)의 점수다. 후보는 FTS 색인과, 늦은 표시가 있는 기억을
 // 지금 글로 훑은 것을 합친다. 색인 줄 수가 어긋나면(표시 없이 깨진 색인) 늦은 표시 대신 전체 검사의 늦은 줄을 훑는다.
 // 색인 표나 표시 표가 없는 DB(판 4 사본이나 표시 전 판 5 사본으로 복구한 직후)는 모두 훑는다. q의 한 읽기
-// 트랜잭션에서 읽기만 한다. step은 첫 읽기 뒤에 부른다(시험용, nil이면 없음).
-func queryScores(q querier, qs []queryToken, skipUnknown bool, step func()) (map[string]float64, error) {
+// 트랜잭션에서 읽기만 한다. hs는 기억이 이어받은 별칭이다(readHeirs, nil이면 없음). step은 첫 읽기 뒤에 부른다(시험용, nil이면 없음).
+func queryScores(q querier, qs []queryToken, hs heirs, skipUnknown bool, step func()) (map[string]float64, error) {
 	r := newRanker(qs)
-	r.skipUnknown = skipUnknown
+	r.skipUnknown, r.heirs = skipUnknown, hs
 	scan := lateScanSQL
 	// 줄 수 비교가 기억 수(IDF의 N)도 센다. COUNT(*)는 b-tree 쪽만 걷고 줄을 풀지 않는다. 트리거로 센 값을 두지 않는
 	// 것은 INSERT OR REPLACE가 지우기 트리거 없이 줄을 바꿔 값이 어긋날 수 있어서다.
@@ -401,5 +405,6 @@ func queryScores(q querier, qs []queryToken, skipUnknown bool, step func()) (map
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	r.addHeirs()
 	return r.scores(), nil
 }
