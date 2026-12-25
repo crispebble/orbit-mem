@@ -1,7 +1,7 @@
 # orbit-mem 0.25.0 — 기본 검색 모델 확장팩: 작업 계획
 
 설계: Atlas 「설계 · orbit-mem — 검색 모델 확장팩」, 승인 2026-12-25 — https://atlas.onidot.dev/w/0s471qc3pfgg2/pages/0smvp7betez8v (이 계획은 2단계: 수용 기준 1~22와 29~32)
-상태: 초안. 저장 위치: 이 저장소 `docs/plans/2026-12-25-search-pack-plan.md`, 작업 브랜치 `feat/search-pack`.
+상태: 승인 (2026-12-25, 질문 카드 「승인, 끝까지 진행」). 저장 위치: 이 저장소 `docs/plans/2026-12-25-search-pack-plan.md`, 작업 브랜치 `feat/search-pack`.
 기준 코드: main `aad5525`(0.24.0에 결함 수정을 더한 것). 경로는 저장소 기준이다. 「기준 n」은 설계의 수용 기준 번호이고, 한 줄로 줄인 글이 끝의 「기준과 작업」 표에 있다.
 
 ## 목표
