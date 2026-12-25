@@ -1,0 +1,13 @@
+# The versions convert.py was run with (Python 3.14). Another version can write another model.
+# build.sh and publish.sh need none of these.
+torch==2.15.0
+transformers==5.27.1
+tokenizers==0.23.3
+safetensors==0.8.0
+numpy==2.5.5
+onnx==1.24.0
+onnxruntime==1.32.0
+onnxscript==0.7.2
+onnx-ir==1.2.0
+ml_dtypes==0.7.0
+flatbuffers==26.12.11

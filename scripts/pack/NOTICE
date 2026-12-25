@@ -1,0 +1,37 @@
+orbit-mem search model pack kure-sparse-nano, version 1
+
+This pack holds a program of orbit-mem, a model made from KURE-Sparse-nano-inference-free and
+ONNX Runtime. The license texts are in the folder LICENSES.
+
+The model
+  nlpai-lab/KURE-Sparse-nano-inference-free
+  https://huggingface.co/nlpai-lab/KURE-Sparse-nano-inference-free
+  commit e7fe091c3fa68101805959a2d4c59ef0e116f58f
+  License: Apache-2.0 (LICENSES/Apache-2.0.txt)
+  Authors: Jang, Youngjoon; Son, Junyoung; Lee, Taemin; Hong, Seongtae; Lim, Heuiseok
+  "KURE-Sparse: a Korean-English bilingual learned sparse retriever", 2026
+
+  The files body.onnx, head.onnx and vocab.bin are modified forms of the files of that model:
+    - the document encoder was converted to ONNX;
+    - it was split into a body model (body.onnx) and a head model (head.onnx);
+    - the weights of its matrix multiplications and embedding lookups were quantized to integers
+      of a 7 bit range;
+    - the question side (tokenizer and weight table) was turned into a word table (vocab.bin).
+  The head also applies the logit shift of the model and leaves out its two marker words.
+
+ONNX Runtime 1.32.0 (the library in the folder lib), unmodified
+  https://github.com/microsoft/onnxruntime
+  Copyright (c) Microsoft Corporation
+  License: MIT (LICENSES/onnxruntime-LICENSE.txt), with the notices of third parties in
+  LICENSES/onnxruntime-ThirdPartyNotices.txt
+
+The program orbit-mem-encoder is a part of orbit-mem (https://github.com/crispebble/orbit-mem)
+  License: MIT (LICENSES/orbit-mem-LICENSE.txt)
+
+It contains
+  purego (https://github.com/ebitengine/purego)
+    License: Apache-2.0 (LICENSES/Apache-2.0.txt)
+  golang.org/x/sys (https://go.googlesource.com/sys)
+    License: BSD-3-Clause (LICENSES/golang.org-x-sys-LICENSE.txt)
+  the Go runtime and standard library (https://go.dev)
+    License: BSD-3-Clause (LICENSES/go-LICENSE.txt)
