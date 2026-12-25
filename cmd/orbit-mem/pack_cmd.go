@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -79,10 +80,23 @@ func packInstall(a *app, args []string) error {
 	ctx, cancel := signalContext() // 물음에서는 Ctrl+C가 프로그램을 바로 끝낸다
 	defer cancel()
 	progress, endLine := a.packProgress()
+	// 받은 것은 채우기 앞에서야 제자리에 놓인다. 그 전에 멈추면 모두 버린다.
+	kept, show := false, progress.Step
+	progress.Step = func(s pack.Step) {
+		kept = kept || s == pack.StepReuse || s >= pack.StepFill
+		show(s)
+	}
 	res, err := pack.Install(ctx, pack.InstallInput{Home: home, From: *from, Progress: progress})
 	endLine()
 	if err != nil {
-		return a.packFailed(ctx, err)
+		said := a.packFailed(ctx, err)
+		if stopped(ctx, err) && !kept {
+			if *from != "" {
+				return i18n.Err("cli.pack.err.stopped_unpack")
+			}
+			return i18n.Err("cli.pack.err.stopped_download")
+		}
+		return said
 	}
 	a.packResult(res)
 	return nil
@@ -102,7 +116,11 @@ func (a *app) packOffer(o pack.Offer, from string) {
 		}
 		say(i18n.T("cli.pack.offer.download", megabytes(o.Download.Size), host))
 	}
-	say(i18n.T("cli.pack.offer.disk"))
+	size := i18n.T("cli.pack.offer.size_unknown")
+	if o.Download.Unpacked > 0 {
+		size = i18n.T("cli.pack.offer.size", megabytes(o.Download.Unpacked))
+	}
+	say(i18n.T("cli.pack.offer.disk", size))
 	// 기억 1,580건에 6분쯤 걸린 것에서 센다.
 	say(i18n.T("cli.pack.offer.time", max(1, (o.Memories*6+1579)/1580), o.Memories))
 	say(i18n.T("cli.pack.offer.memory"))
@@ -123,7 +141,7 @@ func (a *app) agrees(question string, needYes error) (bool, error) {
 	return false, nil
 }
 
-func megabytes(n int64) float64 { return float64(n) / (1 << 20) }
+func megabytes(n int64) float64 { return float64(n) / 1e6 }
 
 // packProgress prints the steps, and how far a long one is: on a terminal in one line, elsewhere at every tenth. Call
 // endLine before anything else is printed.
@@ -182,24 +200,37 @@ func (a *app) packProgress() (p pack.Progress, endLine func()) {
 	}, endLine
 }
 
+// stopped says whether err is that of work the person ended.
+func stopped(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && errors.Is(err, context.Canceled)
+}
+
 // packFailed adds to an error of install, on or check what the person can do about it.
 func (a *app) packFailed(ctx context.Context, err error) error {
 	// 이 명령이 잠금을 쥔 동안 온 채우기는 하는 일 없이 끝났다. 켜져 있는 확장팩이 있으면 다시 띄운다.
 	packChanged(loadConfig)()
-	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+	if stopped(ctx, err) {
 		return i18n.Err("cli.pack.err.stopped")
 	}
 	var (
 		download *pack.DownloadError
 		start    *pack.StartError
-		problem  *pack.Problem
 	)
 	switch {
+	case errors.As(err, &download) && download.From != "":
+		return errors.New(err.Error() + "\n" + i18n.T("cli.pack.help.archive", download.URL, download.SHA256))
 	case errors.As(err, &download):
 		return errors.New(strings.Join([]string{err.Error(), i18n.T("cli.pack.help.proxy"), i18n.T("cli.pack.help.from", download.URL, download.SHA256)}, "\n"))
 	case errors.As(err, &start) && runtime.GOOS == "darwin" && start.Path != "":
 		return errors.New(err.Error() + "\n" + i18n.T("cli.pack.help.quarantine", strings.ReplaceAll(start.Path, "'", `'\''`)))
-	case errors.As(err, &problem):
+	}
+	return withFix(err)
+}
+
+// withFix adds the command that mends the pack to an error that has one.
+func withFix(err error) error {
+	var problem *pack.Problem
+	if errors.As(err, &problem) {
 		return i18n.Errorf("cli.pack.fix", err, problem.Fix)
 	}
 	return err
@@ -224,8 +255,10 @@ func (a *app) packResult(r pack.Result) {
 	if missing := r.Total - r.Vectors; missing*10 > r.Total {
 		say(i18n.T("cli.pack.missing", missing, missing*100/r.Total))
 	}
-	if r.Late != nil {
-		fmt.Fprintln(a.stderr, i18n.T("cli.pack.late", r.Late))
+	if errors.Is(r.Late, context.Canceled) {
+		fmt.Fprintln(a.stderr, i18n.T("cli.pack.late_stopped"))
+	} else if r.Late != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.pack.late", withFix(r.Late)))
 	}
 }
 
@@ -281,6 +314,8 @@ func packStatus(a *app, args []string) error {
 		if s.Bytes > 0 {
 			say(i18n.T("cli.pack.status.disk", megabytes(s.Bytes)))
 			say(i18n.T("cli.pack.status.leftover"))
+		} else {
+			say(i18n.T("cli.pack.status.install"))
 		}
 		return nil
 	}
@@ -309,8 +344,7 @@ func packCheck(a *app, args []string) error {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
-	fmt.Fprintln(a.stdout, i18n.T("cli.pack.step.compare"))
-	r, err := pack.Compare(ctx, paths().Home)
+	r, err := pack.Compare(ctx, paths().Home, func() { fmt.Fprintln(a.stdout, i18n.T("cli.pack.step.compare")) })
 	if err != nil {
 		if ctx.Err() != nil {
 			return i18n.Err("cli.pack.err.check_stopped")
@@ -385,14 +419,17 @@ func packRemove(a *app, args []string) error {
 	defer cancel()
 	left, err := pack.Remove(ctx, home, func() { fmt.Fprintln(a.stdout, i18n.T("cli.pack.step.wait")) })
 	if err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		if stopped(ctx, err) {
 			return i18n.Err("cli.pack.err.remove_stopped")
 		}
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.pack.remove.done"))
-	if left {
+	if left.Install {
 		fmt.Fprintln(a.stdout, i18n.T("cli.pack.remove.left"))
+	}
+	if left.Others {
+		fmt.Fprintln(a.stdout, i18n.T("cli.pack.remove.others", filepath.Join(home, "packs")))
 	}
 	return nil
 }

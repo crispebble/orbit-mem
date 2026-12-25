@@ -34,9 +34,13 @@ func openWhole(home string, set config.SearchPack) (installed, error) {
 		err = p.manifest.Sizes(p.dir)
 	}
 	if err != nil {
-		return p, &Problem{ID: "files", Fix: fixInstall, text: func() string { return i18n.T("pack.problem.files", err) }}
+		return p, filesProblem(err)
 	}
 	return p, nil
+}
+
+func filesProblem(err error) *Problem {
+	return &Problem{ID: "files", Fix: fixInstall, text: func() string { return i18n.T("pack.problem.files", err) }}
 }
 
 // The states of Status.
@@ -88,6 +92,13 @@ func Inspect(home string, set *config.SearchPack) Status {
 		if m, err := vectors.model(set.Name, set.Version); err == nil && m.fault != "" {
 			at := time.UnixMilli(m.faultAt)
 			s.LastError, s.LastErrorAt = m.fault, &at
+			if problem == nil {
+				// 크기가 같은 채 망가진 파일은 내용을 읽어야 보인다. 1초쯤 걸려, 모델이 실패했을 때만 읽는다.
+				if err := p.manifest.Verify(p.dir); err != nil {
+					problem = filesProblem(err)
+					s.Problems = append(s.Problems, problem)
+				}
+			}
 			if problem == nil { // 파일이 망가졌으면 그것이 까닭이고, 고치는 명령도 하나다
 				s.Problems = append(s.Problems, &Problem{ID: "encoder", Fix: fixOn,
 					text: func() string { return i18n.T("pack.problem.encoder", m.fault) }})

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +17,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/pack"
 	"github.com/crispebble/orbit-mem/internal/pack/manifest"
 	"github.com/crispebble/orbit-mem/internal/testtier"
@@ -129,7 +133,7 @@ func TestPackCmd_설치부터_지우기까지(t *testing.T) {
 	}
 	onTerminal(t)
 	m := forgetSeed(t, seed(t), "계약 갱신 절차")
-	if out := mustRun(t, "", "pack", "status"); !strings.Contains(out, "not installed") {
+	if out := mustRun(t, "", "pack", "status"); !strings.Contains(out, "not installed") || !strings.Contains(out, "orbit-mem pack install") {
 		t.Fatalf("%q", out)
 	}
 
@@ -138,7 +142,7 @@ func TestPackCmd_설치부터_지우기까지(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "--yes") || files(t, h) != before || setUpPack(t) != nil {
 		t.Fatalf("%d %q", code, errOut)
 	}
-	for _, want := range []string{entry.Name, "MB", "127.0.0.1", "700 MB", "1 GB", "1 memories", "1 minutes", "pack off", "pack remove"} {
+	for _, want := range []string{entry.Name, "MB", "127.0.0.1", "700 MB", "1 GB", "about 250 MB once installed", "memories: 1)", "about 1 min to make the vectors", "comparison with past searches take extra time", "pack off", "pack remove"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("동의를 묻는 글에 %q가 없다:\n%s", want, out)
 		}
@@ -150,7 +154,7 @@ func TestPackCmd_설치부터_지우기까지(t *testing.T) {
 		}
 	}
 	out = mustRun(t, "y\n", "pack", "install")
-	for _, want := range []string{"Downloading", "100%", "Turning memories", "(1 of 1 memories)", "Running past searches", "Not compared", "is in use", "1 of 1"} {
+	for _, want := range []string{"Downloading", "100%", "Turning memories", "(memories: 1 of 1)", "Running past searches", "Not compared", "pack is on: " + entry.Name + " " + entry.Version, "1 of 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("설치의 글에 %q가 없다:\n%s", want, out)
 		}
@@ -187,7 +191,7 @@ func TestPackCmd_설치부터_지우기까지(t *testing.T) {
 	if out := mustRun(t, "", "pack", "status"); !strings.Contains(out, ": off") {
 		t.Errorf("%q", out)
 	}
-	if out := mustRun(t, "", "pack", "on"); !strings.Contains(out, "is in use") {
+	if out := mustRun(t, "", "pack", "on"); !strings.Contains(out, "pack is on") {
 		t.Errorf("%q", out)
 	}
 	if out := mustRun(t, "n\n", "pack", "remove"); !strings.Contains(out, "Nothing was changed") || setUpPack(t) == nil {
@@ -198,6 +202,9 @@ func TestPackCmd_설치부터_지우기까지(t *testing.T) {
 	}
 	if left := files(t, h); strings.Contains(left, "packs") || strings.Contains(left, pack.VectorsName+"\n") {
 		t.Errorf("남은 것:\n%s", left)
+	}
+	if out, _, code := run(t, "", "pack", "check"); code != 1 || out != "" { // 견줄 것이 없는데 견준다고 하지 않는다
+		t.Errorf("%d %q", code, out)
 	}
 	if out := mustRun(t, "", "pack", "remove"); !strings.Contains(out, "no search model pack") {
 		t.Errorf("%q", out)
@@ -476,7 +483,267 @@ func TestPackProgress_도중에_끝나도_줄을_끝낸다(t *testing.T) {
 	p.Fill(2, 4)
 	endLine()
 	endLine()
-	if got := out.String(); strings.Count(got, "\r") != 2 || !strings.HasSuffix(got, "(2 of 4 memories)\n") {
+	if got := out.String(); strings.Count(got, "\r") != 2 || !strings.HasSuffix(got, "(memories: 2 of 4)\n") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// watched is a stdout that calls do once, when text was printed.
+type watched struct {
+	bytes.Buffer
+	text string
+	do   func()
+}
+
+func (w *watched) Write(b []byte) (int, error) {
+	n, err := w.Buffer.Write(b)
+	if w.do != nil && strings.Contains(w.String(), w.text) {
+		do := w.do
+		w.do = nil
+		do()
+	}
+	return n, err
+}
+
+// runWhen is run that calls do when text was printed.
+func runWhen(t *testing.T, text string, do func(), args ...string) (string, string, int) {
+	t.Helper()
+	out, errOut := watched{text: text, do: do}, bytes.Buffer{}
+	code := (&app{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut}).main(args)
+	if out.do != nil {
+		t.Errorf("%q가 나오지 않았다:\n%s", text, out.String())
+	}
+	return out.String(), errOut.String(), code
+}
+
+// roomy skips the test on a computer that cannot use a pack.
+func roomy(t *testing.T) {
+	t.Helper()
+	if _, err := pack.Preflight(paths().Home, ""); err != nil && strings.Contains(err.Error(), "GB") {
+		t.Skip(err)
+	}
+}
+
+// 잠금을 기다리는 동안 멈추므로 언제 신호가 닿아도 결과가 같다.
+func TestPackCmd_CtrlC로_멈추면_종료_1이고_다음에_어떻게_되는지_말한다(t *testing.T) {
+	testtier.Heavy(t, "process, SQLite, localhost server")
+	if runtime.GOOS == "windows" {
+		t.Skip("a process cannot send itself Ctrl+C")
+	}
+	stop := func(t *testing.T, want string, args ...string) {
+		t.Helper()
+		unlock, ok, err := pack.Lock(paths().Home, 0)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		defer unlock()
+		out, errOut, code := runWhen(t, "Waiting for another", func() {
+			self, _ := os.FindProcess(os.Getpid())
+			if err := self.Signal(os.Interrupt); err != nil {
+				t.Error(err)
+			}
+		}, args...)
+		if code != 1 || !strings.Contains(errOut, want) {
+			t.Fatalf("%d %q, want %q\n%s", code, errOut, want, out)
+		}
+	}
+	t.Run("install", func(t *testing.T) {
+		_, file := sellPack(t)
+		h := home(t)
+		roomy(t)
+		stop(t, "downloads it from the start", "pack", "install", "--yes")
+		stop(t, "starts from the beginning", "pack", "install", "--yes", "--from", file)
+		if left := files(t, h); strings.Contains(left, "packs") || setUpPack(t) != nil {
+			t.Fatalf("남은 것:\n%s", left)
+		}
+		mustRun(t, "", "pack", "install", "--yes")
+		stop(t, "to go on", "pack", "install", "--yes") // 받아 둔 것을 다시 쓴다
+		if set := setUpPack(t); set == nil || !set.On {
+			t.Fatalf("%+v", set)
+		}
+	})
+	t.Run("on", func(t *testing.T) {
+		putPack(t, home(t), false)
+		stop(t, "the settings are as they were", "pack", "on")
+		if setUpPack(t).On {
+			t.Fatal("켜졌다")
+		}
+	})
+	t.Run("remove", func(t *testing.T) {
+		h := home(t)
+		p := putPack(t, h, true)
+		stop(t, "its files are still there", "pack", "remove", "--yes")
+		if _, err := os.Stat(pack.Dir(h, p.Name, p.Version)); err != nil || setUpPack(t) != nil {
+			t.Fatal(err)
+		}
+		mustRun(t, "", "pack", "remove", "--yes")
+	})
+}
+
+func TestPackCmd_나빠지면_수치와_force를_보이고_force면_켠다(t *testing.T) {
+	entry, _ := pack.Current()
+	entry.Keyword = 0.0001 // 낱말이 표에 없는 답이 밀린다
+	t.Cleanup(pack.SwapCatalog([]pack.CatalogEntry{entry}))
+	putPack(t, home(t), false)
+	s := seed(t)
+	answer := forgetSeed(t, s, "특별조항")
+	for i := range 12 {
+		forgetSeed(t, s, fmt.Sprintf("계약 갱신 %d", i))
+	}
+	at := time.Now().Add(-48 * time.Hour).UnixMilli()
+	for i := range 30 {
+		session := fmt.Sprintf("s%d", i)
+		record := func(kind string, when int64, data map[string]any) {
+			if err := s.RecordEvent(memory.Event{Kind: kind, Session: session, At: when}, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record("tool.memory_find", at, map[string]any{"ok": true, "query": "계약 특별조항", "ids": []string{answer.ID}, "results": 1})
+		record("tool.memory_get", at+1000, map[string]any{"ok": true, "ids": []string{answer.ID}, "results": 1})
+	}
+	const numbers = "Of 30 past searches, the memory read then came up near the top in 30 without the pack and in 0 with it."
+	out := mustRun(t, "", "pack", "on")
+	for _, want := range []string{numbers, "clearly worse", "was not switched on", "orbit-mem pack on --force"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q가 없다:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "pack is on") || setUpPack(t).On {
+		t.Fatalf("켰다:\n%s", out)
+	}
+	out = mustRun(t, "", "pack", "on", "--force")
+	if !strings.Contains(out, numbers) || !strings.Contains(out, "pack is on") || !setUpPack(t).On {
+		t.Fatalf("켜지 않았다:\n%s", out)
+	}
+	if out := mustRun(t, "", "pack", "on"); !strings.Contains(out, "was on already and stays on") || !setUpPack(t).On {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestPackCmd_만들지_못한_기억과_남은_일을_알린다(t *testing.T) {
+	h := home(t)
+	p := putPack(t, h, false)
+	s := seed(t)
+	forgetSeed(t, s, "계약 갱신 절차")
+	if out := mustRun(t, "", "pack", "on"); strings.Contains(out, "without a vector") {
+		t.Fatalf("다 만들었는데 알렸다:\n%s", out)
+	}
+	forgetSeed(t, s, "못만들 기억")
+	if out := mustRun(t, "", "pack", "on"); !strings.Contains(out, "without a vector, found by keywords only: 1 (50%). See: orbit-mem pack status") {
+		t.Fatalf("%s", out)
+	}
+	out, errOut, code := runWhen(t, "Finishing", func() {
+		forgetSeed(t, s, "계약 새 기억")
+		if err := os.WriteFile(filepath.Join(pack.Dir(h, p.Name, p.Version), manifest.BodyFile), []byte("BODY"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}, "pack", "on")
+	if code != 0 || !strings.Contains(out, "pack is on") || !strings.Contains(errOut, "something was left to do") || !strings.Contains(errOut, "To fix it: orbit-mem pack install") {
+		t.Fatalf("%d %q\n%s", code, errOut, out)
+	}
+}
+
+func TestPackCmd_지우기는_도는_설치와_남의_파일을_두었다고_말한다(t *testing.T) {
+	h := home(t)
+	putPack(t, h, true)
+	unlock, ok, err := filelock.Lock(filepath.Join(h, pack.InstallLockName), 0)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	working := filepath.Join(h, "packs", ".install-1")
+	mine := filepath.Join(h, "packs", "mine", "weights")
+	if err := errors.Join(os.MkdirAll(working, 0o700), os.MkdirAll(filepath.Dir(mine), 0o700), os.WriteFile(mine, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	out := mustRun(t, "", "pack", "remove", "--yes")
+	if _, err := os.Stat(working); err != nil || !strings.Contains(out, "still running was left alone") || !strings.Contains(out, "did not make was left alone: "+filepath.Join(h, "packs")) {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	unlock()
+	out = mustRun(t, "", "pack", "remove", "--yes")
+	if _, err := os.Stat(working); err == nil || strings.Contains(out, "still running") || !strings.Contains(out, "did not make") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustRun(t, "", "pack", "remove", "--yes"); !strings.Contains(out, "no search model pack to remove") {
+		t.Fatalf("%s", out)
+	}
+}
+
+// 크기가 같은 채 망가진 모델 파일: on, status, doctor가 같은 명령을 권하고, 그 명령을 그대로 돌리면 문제가 없어진다.
+func TestDoctor_권한_명령을_그대로_돌리면_망가진_파일의_문제가_사라진다(t *testing.T) {
+	entry, _ := sellPack(t)
+	h := home(t)
+	roomy(t)
+	onTerminal(t)
+	forgetSeed(t, seed(t), "계약 갱신 절차")
+	mustRun(t, "", "pack", "install", "--yes")
+	if err := os.WriteFile(filepath.Join(pack.Dir(h, entry.Name, entry.Version), manifest.BodyFile), []byte("BODY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const fix = "orbit-mem pack install"
+	_, errOut, code := run(t, "", "pack", "on")
+	if code != 1 || !strings.Contains(errOut, "To fix it: "+fix) || strings.Contains(errOut, "xattr") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	out := mustRun(t, "", "pack", "status")
+	if !strings.Contains(out, "has a problem") || !strings.Contains(out, "Last error: ") || !strings.Contains(out, "! its files are missing or damaged") || !strings.Contains(out, "→ "+fix) {
+		t.Fatalf("%s", out)
+	}
+	doctor := func() (list []problem) {
+		t.Helper()
+		var rep doctorReport
+		if err := json.Unmarshal([]byte(mustRun(t, "", "doctor", "--json")), &rep); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range rep.Problems {
+			if strings.HasPrefix(p.ID, "search-pack-") {
+				list = append(list, p)
+			}
+		}
+		return list
+	}
+	list := doctor()
+	if len(list) != 1 || list[0].Fix != fix {
+		t.Fatalf("%+v", list)
+	}
+	mustRun(t, "", append(strings.Fields(list[0].Fix)[1:], "--yes")...)
+	if list := doctor(); len(list) != 0 {
+		t.Fatalf("그대로다: %+v", list)
+	}
+	if out := mustRun(t, "", "pack", "status"); strings.Contains(out, "Last error") {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestPackCmd_다른_파일을_주면_맞는_파일을_알려_준다(t *testing.T) {
+	entry, file := sellPack(t)
+	home(t)
+	roomy(t)
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := run(t, "", "pack", "install", "--yes", "--from", file)
+	d := entry.Platforms[runtime.GOOS+"-"+runtime.GOARCH]
+	for _, want := range []string{file, "SHA-256", d.URL, d.SHA256, "orbit-mem pack install --from"} {
+		if code != 1 || !strings.Contains(errOut, want) {
+			t.Errorf("%d, %q가 없다:\n%s", code, want, errOut)
+		}
+	}
+	if strings.Contains(errOut, "HTTPS_PROXY") {
+		t.Errorf("받지 않았는데 프록시를 말한다:\n%s", errOut)
+	}
+}
+
+func TestPackOffer_크기는_백만_바이트를_1MB로_센다(t *testing.T) {
+	was := i18n.Current()
+	i18n.Set(i18n.EN)
+	t.Cleanup(func() { i18n.Set(was) })
+	var out bytes.Buffer
+	(&app{stdout: &out}).packOffer(pack.Offer{Download: pack.Download{URL: "https://example.com/x", Size: 181_245_613, Unpacked: 243_000_000}}, "")
+	if got := out.String(); !strings.Contains(got, "181 MB from example.com") || !strings.Contains(got, "takes 243 MB once installed") {
+		t.Fatalf("%s", got)
 	}
 }
