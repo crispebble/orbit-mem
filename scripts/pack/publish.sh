@@ -57,8 +57,16 @@ case "$remote" in
 2) ;; # no such tag
 *) stop "cannot read the tags of origin" ;;
 esac
-# A draft release has no tag yet.
-! gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1 || stop "the release $TAG already exists"
+# A draft release has no tag yet. Only "release not found" means that there is none: any other failure
+# leaves it unknown.
+if answer="$(gh release view "$TAG" --repo "$REPOSITORY" 2>&1 >/dev/null)"; then
+	stop "the release $TAG already exists. If it is a draft left by an interrupted run, delete it yourself" \
+		"and run again: gh release delete $TAG --repo $REPOSITORY"
+fi
+case "$answer" in
+*"release not found"*) ;;
+*) stop "cannot tell whether the release $TAG exists: $answer" ;;
+esac
 
 notes="The default search model pack of orbit-mem (kure-sparse-nano, version 1), for macOS (Apple silicon),
 Linux (arm64, x86-64) and Windows (x86-64). The Windows archive is built but has not been run.

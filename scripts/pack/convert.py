@@ -10,13 +10,19 @@ files are checked against their SHA-256 before anything else. OUT_DIR gets
   vocab.bin  the word table of the question side (vocab.py)
 Both models have the weights of their matrix multiplications and lookups quantized to integers.
 
+Before the files are put into OUT_DIR, the exported models are run on one fixed input and compared
+with the model they were made from. Files of an earlier run in OUT_DIR are removed first, so that a
+run that fails leaves none. OUT_DIR must not be or lie inside MODEL_DIR.
+
 No code that comes with the model is run and nothing is fetched from the network. The packages of
 requirements.txt must be importable.
 """
 
+import builtins
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -41,6 +47,17 @@ FILES = {
 }
 
 OUTPUTS = ("body.onnx", "head.onnx", "vocab.bin")
+
+# The input of the comparison of the full weights: random word ids, as many as the pack reads at most.
+CHECK_TOKENS = 512
+CHECK_SEED = 0
+# How far a value of the exported models may be from that of the model. On such inputs they differ by
+# up to 0.0006 (token vectors, values up to 9) and 0.0003 (word strengths, up to 3): rounding.
+HIDDEN_LIMIT = 0.01
+TERMS_LIMIT = 0.005
+# The quantized models are compared on the texts of the self check of the pack, where they have a
+# cosine of 0.993 and more. Random ids are no measure here: they are no text, and give 0.97.
+MIN_COSINE = 0.98
 
 
 def check(ok, what):
@@ -80,15 +97,26 @@ def clean(source, target):
 
 
 def export(model_dir, work):
-    """Writes body.onnx and head.onnx with their full weights into work."""
+    """Writes body.onnx and head.onnx with their full weights into work. Returns a function that gives
+    what the model itself computes for word ids: the vectors of the tokens and the strength of every
+    word."""
     import torch
     from transformers import AutoModelForMaskedLM
+    from transformers.models.modernbert import modeling_modernbert
+
+    # The model goes through its two kinds of position embeddings in the order of a set, which changes
+    # from one run of Python to the next, and with it the bytes of body.onnx. The order is fixed here.
+    modeling_modernbert.set = lambda items: sorted(builtins.set(items), reverse=True)
 
     with open(os.path.join(model_dir, POOLING, "config.json"), encoding="utf-8") as f:
         pooling = json.load(f)
-    whole = AutoModelForMaskedLM.from_pretrained(
+    whole, loading = AutoModelForMaskedLM.from_pretrained(
         os.path.join(model_dir, DOCUMENT), dtype=torch.float32, local_files_only=True,
-        trust_remote_code=False, attn_implementation="sdpa").eval()
+        trust_remote_code=False, attn_implementation="sdpa", output_loading_info=True)
+    # A missing weight would be made up at random.
+    wrong = {kind: sorted(map(str, names))[:5] for kind, names in loading.items() if names}
+    check(not wrong, "the weights do not fit the model: %s" % wrong)
+    whole.eval()
 
     class Body(torch.nn.Module):
         def __init__(self):
@@ -126,6 +154,68 @@ def export(model_dir, work):
         save(Head(), (torch.zeros(16, whole.config.hidden_size),), {"hidden": {0: rows}},
              ["hidden"], "terms", "head.onnx")
 
+    def reference(ids):
+        given = torch.from_numpy(ids)
+        with torch.no_grad():
+            out = whole(input_ids=given, attention_mask=torch.ones_like(given), output_hidden_states=True)
+            hidden = whole.head(out.hidden_states[-1])
+            # The pooling of the model, over all words at once and not over the two halves.
+            strengths = out.logits[0] - pooling["logit_shift"]
+            strengths[:, pooling["masked_vocab_ids"]] = 0
+            return hidden.numpy(), strengths.relu().log1p().amax(0).numpy()
+
+    return reference
+
+
+def check_inputs(model_dir):
+    """Returns the word ids of the texts the quantized models are compared on, made as the encoder
+    makes them."""
+    import numpy
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(os.path.join(model_dir, DOCUMENT, "tokenizer.json"))
+    bundle = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bundle.py"))
+    return [numpy.array([tokenizer.encode("[D] " + text).ids], dtype=numpy.int64)
+            for text in bundle["MANIFEST"]["selfCheck"]["texts"]]
+
+
+def run_models(body, head, ids):
+    """Returns what the two exported models compute for word ids, as reference does."""
+    import numpy
+    import onnxruntime
+
+    def run(path, output, inputs):
+        options = onnxruntime.SessionOptions()
+        # ONNX Runtime의 KleidiAI 코드는 신호를 받으면 오류 없이 틀린 값을 낸다. 실행기도 끈다.
+        options.add_session_config_entry("mlas.disable_kleidiai", "1")
+        session = onnxruntime.InferenceSession(path, options, providers=["CPUExecutionProvider"])
+        return session.run([output], inputs)[0]
+
+    hidden = run(body, "hidden", {"input_ids": ids, "attention_mask": numpy.ones_like(ids)})
+    return hidden, run(head, "terms", {"hidden": hidden[0]})
+
+
+def compare_full(want, got):
+    """Stops when a model exported with its full weights does not compute what the model computes."""
+    for what, a, b, limit in (("token vectors", want[0], got[0], HIDDEN_LIMIT),
+                              ("word strengths", want[1], got[1], TERMS_LIMIT)):
+        check(a.shape == b.shape, "the exported model gives %s of shape %s, not %s" % (what, b.shape, a.shape))
+        difference = float(abs(a - b).max())
+        print("convert.py: exported %s differ by at most %.2g (limit %g)" % (what, difference, limit),
+              file=sys.stderr)
+        # not <=: a NaN must stop too.
+        check(difference <= limit, "the exported %s differ from those of the model by %.3g" % (what, difference))
+
+
+def compare_quantized(want, got):
+    """Stops when the quantized models, one after the other, are too far from the model."""
+    import numpy
+
+    cosine = float(numpy.dot(want, got) / (numpy.linalg.norm(want) * numpy.linalg.norm(got)))
+    print("convert.py: cosine of the quantized model with the model %.5f (at least %g)" % (cosine, MIN_COSINE),
+          file=sys.stderr)
+    check(cosine >= MIN_COSINE, "the quantized model has the cosine %.5f with the model" % cosine)
+
 
 def quantize(source, target):
     from onnxruntime.quantization import QuantType, quantize_dynamic
@@ -139,27 +229,43 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     model_dir, out = os.path.abspath(sys.argv[1]), sys.argv[2]
+    inside = os.path.realpath(out)
+    while inside != os.path.dirname(inside):
+        check(not (os.path.exists(inside) and os.path.exists(model_dir) and os.path.samefile(inside, model_dir)),
+              "OUT_DIR %s is MODEL_DIR or lies inside it" % out)
+        inside = os.path.dirname(inside)
+    # An earlier result must not be taken for the result of a run that fails.
+    for name in OUTPUTS:
+        if os.path.exists(os.path.join(out, name)):
+            os.remove(os.path.join(out, name))
     check_files(model_dir)
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 
     os.makedirs(out, exist_ok=True)
-    # An earlier result must not be taken for the result of a run that failed.
-    for name in OUTPUTS:
-        if os.path.exists(os.path.join(out, name)):
-            os.remove(os.path.join(out, name))
     work = tempfile.mkdtemp(prefix=".convert.", dir=out)
     try:
         vocab = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vocab.py")
         subprocess.run([sys.executable, "-I", vocab, os.path.join(model_dir, QUERY), os.path.join(work, "vocab.bin")],
                        check=True)
-        export(model_dir, work)
-        for name in ("body.onnx", "head.onnx"):
-            full, small = os.path.join(work, "full-" + name), os.path.join(work, "small-" + name)
-            clean(os.path.join(work, name), full)
-            quantize(full, small)
-            clean(small, os.path.join(work, name))
+        reference = export(model_dir, work)
+        import numpy
+
+        ids = numpy.random.default_rng(CHECK_SEED).integers(6, 40000, (1, CHECK_TOKENS), dtype=numpy.int64)
+        hidden, terms = reference(ids)
+        full = {name: os.path.join(work, "full-" + name) for name in ("body.onnx", "head.onnx")}
+        small = {name: os.path.join(work, "small-" + name) for name in full}
+        for name in full:
+            clean(os.path.join(work, name), full[name])
+        # The very files that are quantized.
+        compare_full((hidden, terms), run_models(full["body.onnx"], full["head.onnx"], ids))
+        for name in full:
+            quantize(full[name], small[name])
+            clean(small[name], os.path.join(work, name))
+        for text in check_inputs(model_dir):
+            quantized = run_models(os.path.join(work, "body.onnx"), os.path.join(work, "head.onnx"), text)
+            compare_quantized(reference(text)[1], quantized[1])
         for name in OUTPUTS:
             path = os.path.join(work, name)
             with open(path, "rb") as f:

@@ -25,7 +25,10 @@ ONNX Runtime 1.32.0 (the library in the folder lib), unmodified
   License: MIT (LICENSES/onnxruntime-LICENSE.txt), with the notices of third parties in
   LICENSES/onnxruntime-ThirdPartyNotices.txt
 
-The program orbit-mem-encoder contains
+The program orbit-mem-encoder is a part of orbit-mem (https://github.com/crispebble/orbit-mem)
+  License: MIT (LICENSES/orbit-mem-LICENSE.txt)
+
+It contains
   purego (https://github.com/ebitengine/purego)
     License: Apache-2.0 (LICENSES/Apache-2.0.txt)
   golang.org/x/sys (https://go.googlesource.com/sys)

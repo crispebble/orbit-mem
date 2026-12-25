@@ -3,6 +3,7 @@
 
 usage: bundle.py pack --model DIR --ort DIR --bin DIR --out DIR
        bundle.py compare --catalog FILE --out DIR
+       bundle.py outside --out DIR INPUT_DIR...
 
 pack writes into OUT one archive per platform, SHA256SUMS and catalog-values.json. MODEL holds the
 result of convert.py, ORT the four release files of ONNX Runtime, whose SHA-256 the caller has
@@ -11,6 +12,8 @@ input gives the same bytes (with the same version of Python and zlib).
 
 compare checks that the four archives in OUT are those that the catalog of the program lists, and
 prints their paths.
+
+outside fails when OUT is one of the input folders or lies inside one, whether or not it exists yet.
 """
 
 import argparse
@@ -28,6 +31,9 @@ VERSION = "1"
 TAG = "pack-%s-%s" % (NAME, VERSION)
 DOWNLOADS = "https://github.com/crispebble/orbit-mem/releases/download/%s/" % TAG
 ORT_VERSION = "1.32.0"
+
+# The license texts of licenses/ that go into an archive. Nothing else of that folder does.
+LICENSE_FILES = ("Apache-2.0.txt", "go-LICENSE.txt", "golang.org-x-sys-LICENSE.txt")
 
 # platform: (release file of ONNX Runtime, library in it, its name in the pack)
 PLATFORMS = {
@@ -72,6 +78,7 @@ def check(ok, what):
 
 
 def read(path):
+    check(os.path.isfile(path), "there is no " + path)
     with open(path, "rb") as f:
         return f.read()
 
@@ -123,8 +130,10 @@ def pack(model_dir, ort_dir, bin_dir, out):
     here = os.path.dirname(os.path.abspath(__file__))
     common = {name: read(os.path.join(model_dir, name)) for name in ("body.onnx", "head.onnx", "vocab.bin")}
     common["NOTICE"] = read(os.path.join(here, "NOTICE"))
-    for name in sorted(os.listdir(os.path.join(here, "licenses"))):
+    for name in LICENSE_FILES:
         common["LICENSES/" + name] = read(os.path.join(here, "licenses", name))
+    # The encoder is a part of orbit-mem: the license of the repository itself.
+    common["LICENSES/orbit-mem-LICENSE.txt"] = read(os.path.join(here, "..", "..", "LICENSE"))
 
     sums, platforms = [], {}
     for platform in sorted(PLATFORMS):
@@ -169,6 +178,18 @@ def compare(catalog, out):
     print("\n".join(paths))
 
 
+def outside(out, inputs):
+    path = os.path.realpath(out)
+    while True:
+        for folder in inputs:
+            # samefile: names that differ only in case can be the same folder.
+            check(not (os.path.exists(path) and os.path.exists(folder) and os.path.samefile(path, folder)),
+                  "--out %s is the input folder %s or lies inside it" % (out, folder))
+        if path == os.path.dirname(path):
+            return
+        path = os.path.dirname(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -176,10 +197,15 @@ def main():
         sub = commands.add_parser(command)
         for name in names:
             sub.add_argument("--" + name, required=True)
+    sub = commands.add_parser("outside")
+    sub.add_argument("--out", required=True)
+    sub.add_argument("inputs", nargs="+")
     args = vars(parser.parse_args())
     command = args.pop("command")
     if command == "pack":
         pack(args["model"], args["ort"], args["bin"], args["out"])
+    elif command == "outside":
+        outside(args["out"], args["inputs"])
     else:
         compare(args["catalog"], args["out"])
 

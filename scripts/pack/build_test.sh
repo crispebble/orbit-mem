@@ -4,7 +4,10 @@ set -u
 SRC=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/orbit-pack-test.XXXXXX") || exit 1
 ROOT=$(CDPATH= cd -- "${ROOT:?}" && pwd -P)
-trap 'rm -rf "${ROOT:?}"' EXIT
+# go가 만드는 모듈 폴더는 읽기 전용이라 쓰기 권한을 돌려 놓고 지운다.
+trap 'chmod -R u+w "${ROOT:?}"; rm -rf "${ROOT:?}"' EXIT
+# 시험은 어떤 경우에도 모듈을 내려받지 않는다. build.sh가 스스로 주는 off와 구별되게 닿지 않는 주소를 둔다.
+export GOPROXY=http://127.0.0.1:9
 export LC_ALL=C
 FAILS=0
 
@@ -17,10 +20,12 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t
 
 REPO="${ROOT:?}/repo"
 mkdir -p "$REPO/scripts" "$ROOT/fakebin" "$ROOT/ort" "$ROOT/model" "$ROOT/query" "$REPO/packcheck"
-cp -R "$SRC/go.mod" "$SRC/go.sum" "$SRC/cmd" "$SRC/internal" "$SRC/.gitignore" "$REPO/"
+cp -R "$SRC/LICENSE" "$SRC/go.mod" "$SRC/go.sum" "$SRC/cmd" "$SRC/internal" "$SRC/.gitignore" "$REPO/"
 cp -R "$SRC/scripts/pack" "$REPO/scripts/pack"
 # 저장소에는 파이썬이 남긴 것이 없어야 publish.sh의 깨끗한 작업 트리를 흉내 낼 수 있다.
 export PYTHONDONTWRITEBYTECODE=1
+echo finder > "$REPO/scripts/pack/licenses/.DS_Store"
+echo stray > "$REPO/scripts/pack/licenses/notes.txt"
 
 # 가짜 ONNX Runtime 배포 파일: 진짜처럼 링크와 쓰지 않는 파일이 함께 있다.
 python3 -I - "$ROOT/ort" <<'PY' || exit 1
@@ -78,7 +83,9 @@ HOST="$("$REAL_GO" env GOHOSTOS)-$("$REAL_GO" env GOHOSTARCH)"
 case "$HOST" in darwin-arm64 | linux-arm64 | linux-amd64) ;; *) HOST=linux-amd64 ;; esac
 cat > "$ROOT/fakebin/go" <<EOF2
 #!/bin/sh
+if [ "\$1" = env ]; then exec "$REAL_GO" "\$@"; fi
 echo "\$GOOS-\$GOARCH CGO_ENABLED=\$CGO_ENABLED \$*" >> "$ROOT/go.log"
+echo "GOENV=\$GOENV GOPROXY=\$GOPROXY GOFLAGS=\$GOFLAGS GOEXPERIMENT=\$GOEXPERIMENT" >> "$ROOT/goenv.log"
 if [ "\$GOOS-\$GOARCH" = "$HOST" ]; then exec "$REAL_GO" "\$@"; fi
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 mkdir -p "\$(dirname "\$out")" && echo "encoder of \$GOOS-\$GOARCH" > "\$out"
@@ -104,6 +111,8 @@ $PREFIX-windows-amd64.tar.gz" ]; check "네 묶음, SHA256SUMS, 목록 값만 �
 check "SHA256SUMS가 네 묶음과 맞다" $?
 [ "$(grep -c 'CGO_ENABLED=0 build -trimpath -buildvcs=false -o ' "$ROOT/go.log")" -eq 4 ]
 check "네 플랫폼을 CGO_ENABLED=0 -trimpath -buildvcs=false로 빌드한다" $?
+[ "$(grep -c '^GOENV=off GOPROXY=off GOFLAGS= GOEXPERIMENT=$' "$ROOT/goenv.log")" -eq 4 ]
+check "go env -w의 값을 쓰지 않고 모듈을 내려받지 않는다" $?
 
 python3 -I - "$OUT" "$ROOT/x" "$HOST" <<'PY'
 import hashlib, json, os, sys, tarfile
@@ -124,7 +133,7 @@ for platform, (lib, ort) in libs.items():
     assert raw[3] == 0 and raw[4:8] == bytes(4), raw[:10]
     exe = "orbit-mem-encoder" + (".exe" if platform.startswith("windows") else "")
     want = ["pack.json", "LICENSES/Apache-2.0.txt", "LICENSES/go-LICENSE.txt", "LICENSES/golang.org-x-sys-LICENSE.txt",
-            "LICENSES/onnxruntime-LICENSE.txt", "LICENSES/onnxruntime-ThirdPartyNotices.txt", "NOTICE", "body.onnx",
+            "LICENSES/onnxruntime-LICENSE.txt", "LICENSES/onnxruntime-ThirdPartyNotices.txt", "LICENSES/orbit-mem-LICENSE.txt", "NOTICE", "body.onnx",
             "head.onnx", "lib/" + lib, exe, "vocab.bin"]
     dest = "%s/%s" % (x, platform)
     with tarfile.open(out + "/" + name) as t:
@@ -149,7 +158,9 @@ for platform, (lib, ort) in libs.items():
     assert b"Apache License" in read("LICENSES/Apache-2.0.txt")
     for part in ("go-LICENSE.txt", "golang.org-x-sys-LICENSE.txt"):
         assert b"The Go Authors" in read("LICENSES/" + part)
+    assert b"Copyright (c) 2026 onidot" in read("LICENSES/orbit-mem-LICENSE.txt")
     notice = read("NOTICE").decode()
+    assert "LICENSES/orbit-mem-LICENSE.txt" in notice
     for word in ("nlpai-lab/KURE-Sparse-nano-inference-free", "e7fe091c3fa68101805959a2d4c59ef0e116f58f", "Apache",
                  "ONNX Runtime 1.32.0", "purego", "golang.org/x/sys", "Youngjoon", "modified", "vocab.bin"):
         assert word in notice, word
@@ -217,17 +228,56 @@ chmod 600 "$ROOT/model/"*
 (umask 077 && build "$ROOT/dist2"); check "두 번째 빌드" $?
 cmp -s "$OUT/SHA256SUMS" "$ROOT/dist2/SHA256SUMS"; check "같은 입력이면 같은 묶음" $?
 
-# ONNX Runtime 파일의 해시가 다르면 빌드 전에 멈춘다.
+# 실패한 실행은 어느 단계에서 멈췄든 옛 결과를 남기지 않는다.
+stale() { # 폴더: 앞선 실행의 결과를 흉내 낸다
+	mkdir -p "$1" && for f in SHA256SUMS catalog-values.json "$PREFIX-linux-arm64.tar.gz" keep.me; do echo old > "$1/$f"; done
+}
+only_kept() { [ "$(ls -A "$1")" = keep.me ]; }
+fails_clean() { # 이름 출력에-있어야-할-말 [ort] [model]
+	stale "$ROOT/stale"
+	: > "$ROOT/go.log"
+	GO="$ROOT/fakebin/go" bash "$REPO/scripts/pack/build.sh" --model "${4:-$ROOT/model}" --ort "${3:-$ROOT/ort}" --out "$ROOT/stale" > "$ROOT/out" 2>&1
+	rc=$?
+	[ "$rc" -ne 0 ] && grep -q -- "$2" "$ROOT/out" && only_kept "$ROOT/stale"
+	r=$?
+	[ "$r" -eq 0 ] || cat "$ROOT/out"
+	check "$1" "$r"
+}
 cp -R "$ROOT/ort" "$ROOT/badort"; printf x >> "$ROOT/badort/onnxruntime-linux-x64-1.32.0.tgz"
-: > "$ROOT/go.log"
-build "$ROOT/dist3" "$ROOT/badort"; rc=$?
-[ "$rc" -ne 0 ] && grep -q linux-x64 "$ROOT/out" && [ ! -s "$ROOT/go.log" ] && [ -z "$(ls -A "$ROOT/dist3" 2>/dev/null)" ]
-check "ONNX Runtime의 해시가 다르면 멈춘다" $?
-# 도중에 실패하면 옛 묶음이 새것과 섞이지 않는다.
+fails_clean "ONNX Runtime의 해시가 다르면 멈춘다" linux-x64 "$ROOT/badort"
+[ ! -s "$ROOT/go.log" ]; check "해시가 다르면 빌드 전에 멈춘다" $?
+fails_clean "모델 폴더가 없으면 멈춘다" nowhere "$ROOT/ort" "$ROOT/nowhere"
 mv "$ROOT/model/head.onnx" "$ROOT/head.keep"
-build "$ROOT/dist2"; rc=$?
-[ "$rc" -ne 0 ] && [ -z "$(ls -A "$ROOT/dist2")" ]; check "모델 파일이 없으면 멈추고 옛 묶음을 남기지 않는다" $?
+fails_clean "모델 파일이 없으면 멈춘다" head.onnx
 mv "$ROOT/head.keep" "$ROOT/model/head.onnx"
+SUMS="$REPO/scripts/pack/ort.sha256"
+cp "$SUMS" "$ROOT/sums.keep"
+grep -v win-x64 "$ROOT/sums.keep" > "$SUMS"
+fails_clean "ort.sha256에 읽을 파일이 빠지면 멈춘다" win-x64
+cp "$ROOT/sums.keep" "$SUMS"; echo "not a checksum line" >> "$SUMS"
+fails_clean "ort.sha256의 깨진 줄에서 멈춘다" ort.sha256
+cp "$ROOT/sums.keep" "$SUMS"
+mv "$REPO/scripts/pack/licenses/go-LICENSE.txt" "$ROOT/go-license.keep"
+fails_clean "고지 파일이 하나라도 없으면 멈춘다" go-LICENSE.txt
+mv "$ROOT/go-license.keep" "$REPO/scripts/pack/licenses/go-LICENSE.txt"
+mkdir -p "$ROOT/emptymod"
+(export GOMODCACHE="$ROOT/emptymod"; fails_clean "모듈 캐시가 없으면 까닭을 말하고 멈춘다" "go mod download"; exit "$FAILS") || FAILS=$?
+
+# 결과 폴더가 입력 폴더이거나 그 안이면 아무것도 지우기 전에 멈춘다.
+inside() { # 이름 out
+	stale "$2"
+	build "$2"; rc=$?
+	[ "$rc" -ne 0 ] && grep -q -- '--out' "$ROOT/out" && [ -e "$2/SHA256SUMS" ] && [ -e "$2/$PREFIX-linux-arm64.tar.gz" ]
+	r=$?
+	[ "$r" -eq 0 ] || cat "$ROOT/out"
+	check "$1" "$r"
+}
+cp -R "$ROOT/model" "$ROOT/model.in"; cp -R "$ROOT/ort" "$ROOT/ort.in"
+inside "--out이 모델 폴더면 지우기 전에 멈춘다" "$ROOT/model"
+inside "--out이 모델 폴더 안이면 멈춘다" "$ROOT/model/a/b"
+inside "--out이 ONNX Runtime 폴더 안이면 멈춘다" "$ROOT/ort/a"
+mv "$ROOT/model" "$ROOT/model.used"; mv "$ROOT/model.in" "$ROOT/model"
+mv "$ROOT/ort" "$ROOT/ort.used"; mv "$ROOT/ort.in" "$ROOT/ort"
 
 # convert.py: 원본의 해시가 다르면 변환 도구를 읽기도 전에 멈춘다.
 mkdir -p "$ROOT/src/document_0_Transformer" "$ROOT/src/document_1_ShiftedTopKSpladePooling" "$ROOT/src/query_0_CanonicalStaticEmbedding"
@@ -236,14 +286,25 @@ for f in document_0_Transformer/model.safetensors document_0_Transformer/config.
 	query_0_CanonicalStaticEmbedding/config.json query_0_CanonicalStaticEmbedding/tokenizer.json; do
 	echo wrong > "$ROOT/src/$f"
 done
-python3 -I "$REPO/scripts/pack/convert.py" "$ROOT/src" "$ROOT/converted" > "$ROOT/out" 2>&1; rc=$?
+convert() { python3 -I "$REPO/scripts/pack/convert.py" "$ROOT/src" "$1" > "$ROOT/out" 2>&1; }
+convert "$ROOT/converted"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'SHA-256' "$ROOT/out" && grep -q 'model.safetensors' "$ROOT/out" && [ ! -e "$ROOT/converted" ]
 check "convert.py는 해시가 다른 원본에서 멈춘다" $?
+mkdir -p "$ROOT/converted"; for f in body.onnx head.onnx vocab.bin keep.me; do echo old > "$ROOT/converted/$f"; done
+convert "$ROOT/converted"; rc=$?
+[ "$rc" -ne 0 ] && only_kept "$ROOT/converted"; check "convert.py는 실패하면 옛 결과를 남기지 않는다" $?
+echo old > "$ROOT/src/vocab.bin"
+convert "$ROOT/src"; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'OUT_DIR' "$ROOT/out" && [ -e "$ROOT/src/vocab.bin" ]; check "convert.py는 원본 폴더에 쓰지 않는다" $?
 
 # publish.sh: 진짜 git과 가짜 gh.
 cat > "$ROOT/fakebin/gh" <<EOF2
 #!/bin/sh
-if [ "\$1 \$2" = "release view" ]; then [ -e "$ROOT/release-exists" ]; exit; fi
+if [ "\$1 \$2" = "release view" ]; then
+	if [ -e "$ROOT/gh-unauthorized" ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi
+	if [ -e "$ROOT/release-exists" ]; then exit 0; fi
+	echo "release not found" >&2; exit 1
+fi
 for a in "\$@"; do printf '%s\n' "\$a"; done >> "$ROOT/gh.log"
 EOF2
 chmod +x "$ROOT/fakebin/gh"
@@ -320,6 +381,26 @@ refused "원격에 같은 태그가 있으면 멈춘다" "already exists"
 git -C "$REPO" push -q origin :refs/tags/pack-kure-sparse-nano-1
 : > "$ROOT/release-exists"
 refused "같은 태그의 릴리스(초안)가 있으면 멈춘다" "already exists"
+grep -q 'gh release delete pack-kure-sparse-nano-1 --repo crispebble/orbit-mem' "$ROOT/out"
+check "남은 초안을 사람이 지우는 명령을 알려 준다" $?
+mv "$ROOT/release-exists" "$ROOT/release-gone"
+: > "$ROOT/gh-unauthorized"
+refused "gh가 401로 실패하면 없음으로 보지 않는다" "401"
+mv "$ROOT/gh-unauthorized" "$ROOT/gh-authorized"
+
+# git이 origin을 읽지 못하면 멈춘다.
+REAL_GIT=$(command -v git)
+mkdir -p "$ROOT/gitbin"
+cat > "$ROOT/gitbin/git" <<EOF2
+#!/bin/sh
+if [ "\$1" = "\$(cat "$ROOT/git-fails")" ]; then echo "fatal: unable to access origin" >&2; exit 128; fi
+exec "$REAL_GIT" "\$@"
+EOF2
+chmod +x "$ROOT/gitbin/git"
+echo fetch > "$ROOT/git-fails"
+PATH="$ROOT/gitbin:$PATH" refused "git fetch가 실패하면 멈춘다" "cannot fetch"
+echo ls-remote > "$ROOT/git-fails"
+PATH="$ROOT/gitbin:$PATH" refused "git ls-remote가 실패하면 멈춘다" "cannot read the tags"
 
 if [ "$FAILS" -ne 0 ]; then echo "$FAILS failed"; exit 1; fi
 echo "all passed"
