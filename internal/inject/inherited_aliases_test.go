@@ -39,8 +39,8 @@ func TestRecallMeasures_이어받은_별칭을_맞은_낱말로_센다(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, score, cover, matched := recallMeasures(s, nw, "rsync")
-	if score <= 0 || cover != 1 || !slices.Equal(matched, []string{"rsync"}) {
-		t.Fatalf("score %v cover %v matched %v", score, cover, matched)
+	_, _, hit := recallMeasures(s, thresholds{}, nw, "rsync")
+	if hit.Score <= 0 || hit.Coverage != 1 || !slices.Equal(hit.Matched, []string{"rsync"}) {
+		t.Fatalf("score %v cover %v matched %v", hit.Score, hit.Coverage, hit.Matched)
 	}
 }
