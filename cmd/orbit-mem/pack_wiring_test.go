@@ -350,6 +350,11 @@ func TestPack_훅과_호스트가_띄운다(t *testing.T) {
 	set.On = false
 	turnPack(t, set)
 	step(0, strings.Replace(startInput, "s-1", "s-2", 1), "hook", "session-start", "--host", "claude")
+	// 벡터 파일이 있으면 꺼져 있어도 세션 시작에는 띄운다: 지운 기억의 벡터를 치운다.
+	if err := os.WriteFile(filepath.Join(h, pack.VectorsName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step(1, strings.Replace(startInput, "s-1", "s-3", 1), "hook", "session-start", "--host", "claude")
 	step(0, saveJSON("둘"), "tool", "memory_save", "--host", "claude", "--session", "s-1", "--cwd", h)
 }
 
@@ -470,6 +475,23 @@ func TestPackWork_오류는_기록에만_남긴다(t *testing.T) {
 	}
 	if strings.Contains(string(b), "보이면 안 되는") {
 		t.Fatalf("기억의 글이 남았다: %s", b)
+	}
+}
+
+func TestPackWork_꺼져_있으면_판이_다른_기억_DB를_기록에_적지_않는다(t *testing.T) {
+	h := home(t)
+	set := putPack(t, h, true)
+	s := seed(t)
+	forgetSeed(t, s, "계약")
+	packWorkNow(t)
+	set.On = false
+	turnPack(t, set)
+	if _, err := s.DB().Exec(`UPDATE meta SET value='999' WHERE key='schema.version'`); err != nil {
+		t.Fatal(err)
+	}
+	packWorkNow(t)
+	if b, err := os.ReadFile(filepath.Join(h, "logs", "pack.log")); err == nil {
+		t.Fatalf("log %q", b)
 	}
 }
 

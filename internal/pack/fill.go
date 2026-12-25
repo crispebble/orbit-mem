@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -356,6 +359,9 @@ func openPack(home, name, version string) (installed, error) {
 // When another holder has the lock it ends at once: one that runs Work looks again after it gave the lock back, and
 // so finds what this call was for. Without a pack that is on, and without a memory DB, it does nothing and makes no
 // file. A memory that fails is tried once.
+//
+// First, and also without a pack that is on, it removes the vectors, those of every pack, of memories that are not in the
+// memory DB any more: an orbit-mem that knows no packs removes a memory for good and leaves them.
 func Work(ctx context.Context, home string) error { return (&worker{home: home}).run(ctx) }
 
 type worker struct {
@@ -367,6 +373,64 @@ type worker struct {
 
 func (w *worker) run(ctx context.Context) error {
 	w.tried = map[attempt]string{}
+	purged := w.purge()
+	return errors.Join(purged, w.fillAll(ctx))
+}
+
+// purge removes the vectors and failures of memories that are gone for good. It does nothing when it cannot be sure
+// which those are, or when another holder has the lock.
+func (w *worker) purge() error {
+	if _, err := os.Lstat(filepath.Join(w.home, VectorsName)); err != nil {
+		return nil // 잠금 파일도 만들지 않는다
+	}
+	unlock, ok, err := Lock(w.home, 0)
+	if err != nil || !ok {
+		return err
+	}
+	defer unlock()
+	// 기억을 읽는 것은 잠금을 얻은 뒤다: 지금 있는 벡터의 기억은 모두 그 전에 저장되었으니, 목록에 없으면 지운 것이다.
+	store, err := w.store()
+	if errors.Is(err, ErrSchema) {
+		return nil // 이 기억 DB를 읽는 판이 지운다. 켜져 있으면 채우기가 까닭을 말한다
+	} else if err != nil || store == nil {
+		return err
+	}
+	defer store.Close()
+	list, err := store.List()
+	if err != nil {
+		return err
+	}
+	there := make(map[string]bool, len(list))
+	for _, m := range list {
+		there[m.ID] = true
+	}
+	err = dropGone(w.home, there)
+	switch {
+	case damaged(err):
+		return removeVectors(w.home)
+	case errors.Is(err, errNewer):
+		return nil // 이것도 그 파일을 만든 판이 지운다
+	}
+	return err
+}
+
+func dropGone(home string, there map[string]bool) error {
+	f, err := openVectorsWithin(home, fillBusy)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer f.close()
+	ids, err := f.ids()
+	if err != nil {
+		return err
+	}
+	return f.drop("", slices.DeleteFunc(ids, func(id string) bool { return there[id] }))
+}
+
+// fillAll fills until no memory lacks a vector.
+func (w *worker) fillAll(ctx context.Context) error {
 	for again := false; ; again = true {
 		set, err := w.setting()
 		if err != nil || set == nil || !set.On {
