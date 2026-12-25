@@ -235,3 +235,36 @@ func TestSurface_안내와_입력_설명이_별칭과_다른_표현을_안내한
 		}
 	}
 }
+
+func TestMemoryFind_Bridge_낱말_없는_query는_파일을_주지_않고_빈_query는_표현만_찾는다(t *testing.T) {
+	cfg := resolvedTemp(t)
+	cs, s := connectWith(t, Options{Project: "project:/w/app", ProjectLabel: "/w/app", Dir: "/w/app", Version: "t"})
+	putHostFile(t, cfg, "-w-app", "a.md", "# 첫 메모\nzebrafinch 설명\n", 1e9)
+	putHostFile(t, cfg, "-w-app", "b.md", "# 둘째 메모\nmongoose 설명\n", 2e9)
+	if _, err := hostbridge.Rescan(s, hostbridge.Options{ConfigDir: cfg, Known: []string{"/w/app"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		want []string
+	}{
+		{"기호 query", map[string]any{"query": "??"}, []string{}},
+		{"기호 queries", map[string]any{"queries": []string{"??"}}, []string{}},
+		{"빈 query와 표현", map[string]any{"query": "  ", "queries": []string{"zebrafinch"}}, []string{"첫 메모"}},
+		{"찾는 말 없음", map[string]any{}, []string{"첫 메모", "둘째 메모"}},
+		{"빈 표현뿐", map[string]any{"queries": []string{"  "}}, []string{"첫 메모", "둘째 메모"}},
+	} {
+		var out FindOut
+		if res := call(t, cs, "memory_find", c.args, &out); res.IsError {
+			t.Fatal(text(res))
+		}
+		got := []string{}
+		for _, it := range out.Items {
+			got = append(got, it.Title)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

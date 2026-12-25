@@ -270,7 +270,10 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 					if strings.TrimSpace(q) == "" && len(d.Queries) > 0 {
 						q = d.Queries[0]
 					}
-					emptyQ[q]++
+					// 종류·태그만으로 찾은 것은 보일 글이 없다. 수에는 들고 목록에서만 뺀다.
+					if strings.TrimSpace(q) != "" {
+						emptyQ[q]++
+					}
 				}
 			case "memory_save":
 				r.Saves.Total++
@@ -416,8 +419,8 @@ func titled(lg i18n.Lang, cs []Count) string {
 // Render is the report as short text in the current language.
 func Render(r Report) string { return RenderIn(r, i18n.Current()) }
 
-// RenderIn is the report in a fixed language, for text the AI reads (the
-// weekly retrospective material stays Korean whatever the user picked).
+// RenderIn is the report as short text in the language lg, whatever the current one. Render calls it with the current
+// language.
 func RenderIn(r Report, lg i18n.Lang) string {
 	var b strings.Builder
 	b.WriteString(i18n.TIn(lg, "metrics.period", r.From, r.To) + "\n\n")

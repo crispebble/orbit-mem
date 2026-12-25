@@ -1641,11 +1641,17 @@ func (s *Store) Find(in FindInput) ([]Memory, error) {
 // synonymWeight × the keyword score of its widened words, so it can be over 1 (see Hit). The word similarity
 // only orders: a memory is found by the keywords or the widened words of some phrase.
 func (s *Store) FindScored(in FindInput) ([]Hit, error) {
+	hits, _, err := s.findScored(in)
+	return hits, err
+}
+
+// findScored is FindScored with the aliases memories took over, as the scores counted them.
+func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
 	// ReadOnly는 쓰기 잠금 없이 연다: modernc sqlite는 _txlock=immediate 연결에서도 이때 BEGIN(DEFERRED)을 쓴다. WAL이라
 	// 다른 연결의 쓰기를 막지 않고 첫 읽기의 시점을 끝까지 본다. 읽기 전용 열기(mode=ro)에서도 된다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	read, err := s.readFind(tx, in)
 	// 읽기를 마치면 바로 닫는다: 저장소의 연결은 하나라 트랜잭션을 쥔 동안 이 프로세스의 다른 op가 기다린다.
@@ -1653,7 +1659,7 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 		err = rerr
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.rankStep != nil {
 		s.rankStep()
@@ -1661,7 +1667,7 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 	if in.Current || in.WithNotCurrent {
 		v, err := s.Viewer()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		asked := legacyStateFilter(in.States)
 		if len(asked) == 0 {
@@ -1684,7 +1690,7 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 			read.scores[id] += wordSimWeight * v
 		}
 	}
-	return rankFind(in, read), nil
+	return rankFind(in, read), read.inherited, nil
 }
 
 // phrases are Query and Queries in order, less the blank ones and the ones equal to an earlier one after
@@ -1709,6 +1715,8 @@ type findRead struct {
 	scores map[string]float64
 	empty  bool
 	words  *wordRead
+	// inherited are the aliases memories took over in the scores; nil for an empty query
+	inherited inherited
 }
 
 func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
@@ -1735,13 +1743,15 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		return r, nil
 	}
 	r.scores = map[string]float64{}
+	h := newInheritance()
+	r.inherited = h.got
 	step := s.findStep // 첫 읽기 뒤에 한 번만 부른다
 	add := func(text string, weight float64) error {
 		qs := scoreTokens(text)
 		if len(qs) == 0 {
 			return nil
 		}
-		found, err := queryScores(q, qs, in.SkipUnknownTokens, step)
+		found, err := queryScores(q, qs, h, in.SkipUnknownTokens, step)
 		if err != nil {
 			return err
 		}

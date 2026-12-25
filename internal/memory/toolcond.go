@@ -191,9 +191,14 @@ func runAt(words, want []string, start int) int {
 // their texts once; the gate takes Shares and the order takes Scores from it.
 type ToolInputMatch struct{ r *ranker } // r is nil when there is nothing to match
 
+// inputTokens are the query tokens of a tool input.
+func inputTokens(input string) []queryToken {
+	return scoreTokens(strings.Join(MeaningfulWords(input), " "))
+}
+
 // MatchToolInput matches ms against a tool input.
 func MatchToolInput(ms []Memory, input string) ToolInputMatch {
-	qs := scoreTokens(strings.Join(MeaningfulWords(input), " "))
+	qs := inputTokens(input)
 	if len(qs) == 0 || len(ms) == 0 {
 		return ToolInputMatch{}
 	}
@@ -216,7 +221,8 @@ func MatchToolInput(ms []Memory, input string) ToolInputMatch {
 //     sample, 「go test ./x -count=1」 scored an unrelated lesson 0.45 by its 1 and a number of a date in its body.
 //   - The token weights (IDF) are counted over ms, not over the store, and 의 is not taken off a one-syllable noun
 //     the store knows (resolveGenitives, which a command or a path hardly holds). Both would need a read of the
-//     store, and the tool recall runs before every tool call with only the triggered memories read.
+//     store, and the tool recall runs before every tool call: it reads the triggered memories, and for the aliases
+//     they take over the replaced memories and their sources (WithInheritedAliases), not the texts of the rest.
 //
 // A memory that shares no token with the input is left out (score 0); an input with no words gives none.
 func (t ToolInputMatch) Scores() map[string]float64 {
