@@ -119,7 +119,7 @@ func (v *Vocab) pieces(w string, yield func(word) bool) bool {
 	found := buf[:0]
 	prefix := ""
 	for a := 0; a < len(w); {
-		// 가장 긴 단어보다 긴 조각은 찾지 않는다. 긴 덩어리(해시, base64)에서 거의 모든 시간이 그 헛찾기에 들었다.
+		// 가장 긴 단어보다 긴 조각은 찾지 않는다. 긴 덩어리(해시, base64)에서 헛찾기를 줄인다.
 		e := min(len(w), a+max(v.longest-len(prefix), 0))
 		for e > a && e < len(w) && !utf8.RuneStart(w[e]) {
 			e--

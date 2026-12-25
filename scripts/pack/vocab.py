@@ -61,7 +61,7 @@ def build(query_dir):
         canonical = json.load(f)["canonical_ids"]
     weights = read_weights(os.path.join(query_dir, "model.safetensors"))
     # A negative or missing id would silently take the weight of another word.
-    check(all(type(term) is int and 0 <= term <= 0xFFFF for term in canonical), "wrong canonical_ids")
+    check(canonical and all(type(term) is int and 0 <= term <= 0xFFFF for term in canonical), "wrong canonical_ids")
     terms = max(canonical) + 1
     check(len(weights) == terms, "%d weights for %d canonical ids" % (len(weights), terms))
     check_splitting(tokenizer)

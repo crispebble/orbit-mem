@@ -106,14 +106,28 @@ func portable(segment string) bool {
 // every listed path stays inside the folder. A name, a version or a path with a device name of
 // Windows, or with a segment that ends in a dot or a space, is an error on every platform. The body
 // model, the head model and the word table must be listed. Fields it does not know are ignored.
-// pack.json must be a regular file, and not a link that leads out of dir. Read does not look at the
+// pack.json must be a regular file. A link there, or at a listed file, must be relative and stay
+// inside dir: an absolute one is refused even when it points into dir. Read does not look at the
 // listed files; see Sizes and Verify.
 func Read(dir string) (Manifest, error) {
 	m, err := read(dir)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("manifest: %w", err)
+		return Manifest{}, fmt.Errorf("manifest: %s: %w", dir, err)
 	}
 	return m, nil
+}
+
+// openDir opens the pack folder.
+func openDir(dir string) (*os.Root, error) {
+	// os.OpenRoot은 열고 나서 폴더인지 본다. 그 자리가 이름 있는 파이프면 여는 데서 멈춘다.
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("not a folder")
+	}
+	return os.OpenRoot(dir)
 }
 
 // openRegular opens a regular file below root and returns what it found there before opening it.
@@ -133,7 +147,7 @@ func openRegular(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 
 func read(dir string) (Manifest, error) {
 	var m Manifest
-	root, err := os.OpenRoot(dir)
+	root, err := openDir(dir)
 	if err != nil {
 		return m, err
 	}
@@ -258,9 +272,9 @@ func (m Manifest) Verify(dir string) error {
 
 // each opens every listed file, looks at its size and then calls then with its content.
 func (m Manifest) each(dir string, then func(File, io.Reader) error) error {
-	root, err := os.OpenRoot(dir)
+	root, err := openDir(dir)
 	if err != nil {
-		return fmt.Errorf("manifest: %w", err)
+		return fmt.Errorf("manifest: %s: %w", dir, err)
 	}
 	defer root.Close()
 	check := func(f File) error {
@@ -276,7 +290,7 @@ func (m Manifest) each(dir string, then func(File, io.Reader) error) error {
 	}
 	for _, f := range m.Files {
 		if err := check(f); err != nil {
-			return fmt.Errorf("manifest: %w", err)
+			return fmt.Errorf("manifest: %s: %w", dir, err)
 		}
 	}
 	return nil

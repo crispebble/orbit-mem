@@ -193,6 +193,17 @@ func TestRead_설명_파일이_폴더_밖을_가리키는_링크면_오류다(t 
 	}
 }
 
+func TestPack_오류에_폴더_경로가_있다(t *testing.T) {
+	_, m := testPack(t)
+	dir := t.TempDir()
+	_, readErr := Read(dir)
+	for name, err := range map[string]error{"Read": readErr, "Sizes": m.Sizes(dir), "Verify": m.Verify(dir)} {
+		if err == nil || !strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestVerify와_Sizes(t *testing.T) {
 	for _, c := range []struct {
 		name            string
