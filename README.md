@@ -2,7 +2,7 @@
 
 저장소 `crispebble/orbit-mem`이다(2026-11-08 `onidot-labs`에서 옮겨 왔다). 이 컴퓨터의 AI 호스트(Claude Code·Codex, 그리고 훅·MCP 없이 `orbit-mem inject`·`orbit-mem tool`로 붙는 호스트)가 함께 쓰는 공유 기억 시스템 `orbit-mem`(Go 실행 파일 하나)을 담는다. 기억과 그 출처, 호스트 세션의 활동 기록, 그리고 이것들을 호스트에 붙이는 MCP 서버와 훅이다. 서버와 상주 프로세스는 없다.
 
-`orbit-mem`은 모델이나 헤드리스 호스트를 부르지 않는다(`TestNoHostCalls`가 지킨다). 다른 제품(하네스·Atlas 등)의 이름도 판정에 쓰지 않는다. 판단이 필요한 저장은 일하는 중인 호스트 AI가 `memory_save`로 한다. 모델 없이 되는 정리(기한 지난 휘발 기억 치우기 등)는 세션 시작 훅이 하루 한 번 뒤에서 돌린다(아래 「하루 정리」). 세션의 대화를 읽어야 하는 정리(교정, 중복 합침, 낡은 기억)는 호스트 세션이 정리 에이전트를 띄워 맡긴다(아래 「배우는 정리」): orbit-mem은 그 에이전트에게 줄 재료와 결과 검증·적용만 하고 모델은 부르지 않는다. 모델 회고(하루·주간·세션 끝 회고, 회고 저장 API `retro-store`)는 2026-11-08 사용자 결정으로 걷어냈다(보관 태그 `archive/retro-2026-11-08`). 개인 내용 없이 공개할 수 있게 만든다. 버전은 0.x를 쓴다.
+`orbit-mem` 실행 파일은 모델을 실행하지 않는다. 글을 쓰는 모델, 헤드리스 호스트(화면 없이 띄우는 AI 도구), 바깥의 모델 서버를 부르지 않는다(프로그램을 띄우는 코드는 `TestNoHostCalls`가 허용 목록으로 묶는다). 예외는 원하는 사람만 설치하는 「검색 모델 확장팩」이다. 설치한 컴퓨터에서는 기억이 저장되거나 바뀐 뒤에, 따로 도는 실행기 `orbit-mem-encoder`가 작은 검색 모델을 이 컴퓨터 안에서 돌린다. 검색할 때는 모델을 돌리지 않고, 모델에서 뽑아 둔 단어별 점수표(단어표)로 계산한다(아래 「검색 모델 확장팩」). 다른 제품(하네스·Atlas 등)의 이름도 판정에 쓰지 않는다. 판단이 필요한 저장은 일하는 중인 호스트 AI가 `memory_save`로 한다. 모델 없이 되는 정리(기한 지난 휘발 기억 치우기 등)는 세션 시작 훅이 하루 한 번 뒤에서 돌린다(아래 「하루 정리」). 세션의 대화를 읽어야 하는 정리(교정, 중복 합침, 낡은 기억)는 호스트 세션이 정리 에이전트를 띄워 맡긴다(아래 「배우는 정리」): orbit-mem은 그 에이전트에게 줄 재료와 결과 검증·적용만 하고 글을 쓰는 모델은 부르지 않는다. 모델 회고(하루·주간·세션 끝 회고, 회고 저장 API `retro-store`)는 2026-11-08 사용자 결정으로 걷어냈다(보관 태그 `archive/retro-2026-11-08`). 개인 내용 없이 공개할 수 있게 만든다. 버전은 0.x를 쓴다.
 
 기억은 사용자 확인 없이 바로 남고 바로 고쳐진다. 같은 주제의 새 기억이 옛 기억을 대체한다. 모든 변경은 판과 원장 한 줄에 남아 `memory_revert`·`orbit-mem revert`로 되돌린다(아래 「쓰기 규칙과 되돌리기」). 기억의 상태는 현재(`current`)·대체됨(`superseded`)·치움(`removed`) 셋이다.
 
@@ -106,15 +106,132 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 - 데이터: Claude Code는 플러그인을 빼거나 마켓을 지울 때 그 플러그인의 데이터 폴더(`~/.claude/plugins/data/<id>`)와 플러그인 옵션을 지운다. orbit-mem 플러그인은 거기에 아무것도 두지 않는다. 기억·설정·활동 기록은 모두 `ORBIT_HOME`에 있어 옛 플러그인을 빼도 잃는 것이 없다. MCP 서버 이름(`plugin:orbit-mem:orbit-mem`, 도구 `mcp__plugin_orbit-mem_orbit-mem__…`)에는 마켓 이름이 들어가지 않아, 마켓을 바꿔도 권한 설정과 기억의 도구 트리거가 그대로 맞는다.
 - 할 일은 `--dry-run`과 `--json`의 `steps`에 명령 그대로 보인다(Claude Code의 목록만 읽고 바꾸지 않는다. 아직 등록하지 않은 카탈로그의 이름은 `<마켓 이름>`으로 보인다). `orbit-mem update --dry-run`도 새 판의 `install`이 Claude Code에 부를 명령을 보인다. 실제로 무언가를 뺀 단계는 실행 중에 한 줄씩 찍는다.
 
+## 검색 모델 확장팩
+
+원하는 사람만 설치하는 묶음이다. 확장팩이 없으면 검색은 낱말로 기억을 찾는다. 확장팩을 설치하면 말을 바꿔 물어 낱말이 겹치지 않아도 뜻이 가까운 기억을 찾을 수 있다. 요청 회상(요청에 맞춰 기억을 자동으로 보이는 일)과 `memory_find`·`orbit-mem search`가 이 점수를 함께 쓴다.
+
+<!-- 효과 수치 -->
+
+### 누구에게 맞는가
+
+- 기억에 적힌 말과 묻는 말이 자주 달라지는 사람에게 맞는다. 모델은 한국어와 영어용이다.
+- 설치하지 않아도 모든 기능이 지금처럼 동작한다.
+- 지원 환경과 아래 크기·메모리를 감당할 수 있어야 한다.
+
+### 어떻게 동작하는가
+
+- 확장팩은 기억마다 벡터를 만든다. 벡터는 그 글에 어떤 단어의 뜻이 얼마나 담겼는지를 적은 숫자 목록이다.
+- 벡터는 실행기 `orbit-mem-encoder`가 모델을 돌려 만든다. 실행기는 낮은 우선순위로 돌고, 할 일이 끝나면 꺼진다.
+- 기억이 저장되거나 바뀌면 뒤에서 `orbit-mem pack work`가 떠서 벡터를 만든다. 저장은 이것을 기다리지 않는다. 빠진 것은 세션 시작 때 다시 채운다. 벡터가 없는 기억의 벡터를 만드는 이 일을 아래에서 채우기라 부른다.
+- 검색할 때는 모델을 돌리지 않는다. 묻는 글을 단어표로 나눠 저장해 둔 벡터와 계산한다.
+- 벡터가 없는 기억(아직 만들지 않았거나, 글이 바뀌었거나, 만들지 못한 것)은 확장팩이 없을 때와 같은 점수와 문턱을 쓴다.
+- 벡터는 현재 기억에만 만든다. 대체됨·치움까지 찾는 검색, 세션 시작 묶음, 위임 회상, 도구 직전 회상, 저장 때의 비슷한 기억 찾기는 이 점수를 쓰지 않는다. 읽기 다리의 호스트 기억 파일도 키워드로만 찾는다.
+- `recall`이 `auto`가 아니면 요청 회상이 없으므로 요청 글을 계산하지 않는다.
+- 합친 점수와 문턱은 아래 「회상 문턱」에 있다.
+
+모델은 [`nlpai-lab/KURE-Sparse-nano-inference-free`](https://huggingface.co/nlpai-lab/KURE-Sparse-nano-inference-free)(Apache-2.0)를 변환하고 줄인 것이다. 실행 엔진은 ONNX Runtime 1.32.0(MIT)이다. 고지는 묶음의 `NOTICE`와 `LICENSES/`에 있다.
+
+### 설치
+
+```bash
+orbit-mem pack install          # 하는 일과 크기를 보이고 한 번 묻는다
+orbit-mem pack install --yes    # 묻지 않는다. 터미널이 아니면 이것이 있어야 설치한다
+```
+
+설치는 이 차례로 한다.
+
+1. 플랫폼, 메모리, 빈 디스크 공간을 본다. 할 수 없으면 까닭을 말하고 아무것도 바꾸지 않는다.
+2. GitHub Releases에서 묶음을 내려받는다. 크기와 SHA-256이 실행 파일에 든 목록과 같아야 푼다.
+3. 파일을 확인하고, 실행기가 예시 글의 점수를 맞게 계산하는지 본다.
+4. 지금 있는 기억의 벡터를 만들고 진행을 보인다.
+5. 지난 검색을 확장팩 없이, 또 함께 다시 돌려 견준다. 대상은 `memory_find` 뒤 10분 안에 같은 세션에서 `memory_get`으로 읽은 기억이 지금도 현재값인 검색이다(최근 300건까지). 태그·종류·상태로 거른 검색은 뺀다. 30건보다 적으면 견주지 않는다.
+6. 확장팩을 켠다. 읽었던 기억이 상위 8개에 나오는 검색의 비율이 10%포인트 넘게 떨어지면 켜지 않는다. 그래도 쓰려면 `orbit-mem pack on --force`를 쓴다. 이미 켜 둔 버전이 있으면 그 버전을 계속 쓴다. 새 버전을 켜면 옛 버전의 확장팩 폴더와 벡터를 지운다.
+
+켜기 전에 멈추거나 실패하면 설정은 그대로다. 벡터를 만들기 전에 멈추면 받은 파일을 지우므로 다시 실행할 때 처음부터 받는다. 벡터를 만들기 시작한 뒤에 멈추면 받아 둔 확장팩과 만든 벡터부터 잇는다. `orbit-mem update`와 `install`은 확장팩을 설치한 컴퓨터에 새 확장팩이 있으면 한 줄로 알리기만 한다. 확장팩은 `pack install`로 올린다.
+
+### 크기, 시간, 메모리
+
+| 항목 | 값 |
+| --- | --- |
+| 내려받기 | 175~181MB(플랫폼마다 다르다) |
+| 푼 크기 | 216~243MB(플랫폼마다 다르다) |
+| 설치하는 동안 빈 공간 | 1GB 이상 |
+| 실행기 메모리 | 최대 700MB쯤(벡터를 만드는 동안만) |
+| 처음 채우기 | 기억 1,580건에 M5 Pro에서 5~6분 |
+
+느린 컴퓨터에서는 더 오래 걸린다. M1과 메모리 8GB 컴퓨터에서의 시간과 메모리는 확인하지 못했다.
+
+### 지원 환경
+
+- macOS(애플 실리콘), Linux(arm64, x64), Windows(x64). Intel 맥용은 없다.
+- 메모리 8GB 이상이어야 설치한다.
+- Windows는 빌드만 확인했고 돌려 보지 않았다.
+- Alpine처럼 musl을 쓰는 Linux는 확인하지 못했다.
+
+### 상태 보기, 끄기, 켜기, 지우기
+
+```bash
+orbit-mem pack status    # --json: 기계가 읽는 꼴
+orbit-mem pack check     # 지난 검색을 다시 견준다(아무것도 바꾸지 않는다)
+orbit-mem pack off       # 끈다. 파일과 벡터는 남는다
+orbit-mem pack on        # 다시 켠다
+orbit-mem pack remove    # 확장팩과 벡터를 지운다. --yes: 묻지 않는다
+```
+
+- `status`는 상태(없음·사용 중·꺼짐·문제 있음), 버전, 모델, 벡터가 있는 기억 수, 건너뛴 기억 수, 마지막 오류, 디스크 크기를 보인다.
+- `off`와 `on`은 이미 열려 있는 세션의 MCP 서버에도 다음 검색부터 적용된다. 돌고 있는 채우기는 `off` 뒤 다음 기억에서 멈춘다.
+- `on`은 실행기를 점검하고, 밀린 기억과 전에 실패한 기억의 벡터를 만든 뒤, 지난 검색을 다시 견준다. 뚜렷이 나빠지면 `--force`가 있어야 켠다.
+- `remove`는 설정과 모든 버전의 확장팩 폴더, 벡터를 지운다. 기억은 남는다. `packs/`에 따로 만든 폴더와 파일은 두고, 두었다고 알린다. 다만 확장팩 버전 폴더(`packs/<이름>/<버전>/`)는 안에 넣은 파일까지 통째로 지운다. `packs/`가 다른 곳을 가리키는 링크이면 그 너머는 건드리지 않는다. 잠금 파일(`search-vectors.lock`, `search-pack-install.lock`)은 남는다.
+- 처음 설치하면서 벡터를 만드는 동안 다른 터미널에서 `orbit-mem pack remove`를 실행하면, 설치가 끝나기를 기다린 뒤 지운다. 설치를 먼저 멈추려면 설치한 터미널에서 `Ctrl+C`를 누른다.
+- `orbit-mem uninstall`은 확장팩을 지우지 않고 남은 크기를 알린다. 실행 파일을 지우기 전에 `pack remove`를 실행한다.
+
+### 인터넷이 막힌 곳에서 설치
+
+인터넷이 되는 곳에서 [확장팩 릴리스](https://github.com/crispebble/orbit-mem/releases/tag/pack-kure-sparse-nano-1)의 플랫폼에 맞는 파일(`orbit-mem-pack-kure-sparse-nano-1-<os>-<arch>.tar.gz`)을 받아 옮긴다. `<os>-<arch>`는 애플 실리콘 맥이 `darwin-arm64`, Linux가 `linux-arm64`나 `linux-amd64`(x64), Windows가 `windows-amd64`(x64)다.
+
+```bash
+orbit-mem pack install --from <받은 파일>
+```
+
+- 내려받지 않고 그 파일을 쓴다. 이 `orbit-mem`의 목록과 크기·SHA-256이 다르면 열지 않는다.
+- 프록시를 쓰는 곳에서는 `HTTPS_PROXY`를 정하고 그냥 `pack install`을 해도 된다. 내려받기에 실패하면 주소, SHA-256, `--from` 명령을 보인다.
+- macOS가 실행기를 막아 뜨지 않으면 화면에 나온 `xattr -dr com.apple.quarantine …` 명령을 실행하고 다시 설치한다.
+
+### 저장되는 것과 밖으로 나가지 않는 것
+
+모두 `ORBIT_HOME`(아래 「데이터」) 안에 있다.
+
+| 경로 | 내용 |
+| --- | --- |
+| `packs/<이름>/<버전>/` | 실행기, 모델, 단어표, 실행 엔진, 라이선스 고지 |
+| `search-vectors.db` | 벡터, 건너뛴 기억, 마지막 오류(`-wal`·`-shm` 파일이 함께 생긴다) |
+| `config.json`의 `searchPack` | 쓰는 확장팩의 이름·버전, 켜짐 |
+| `logs/pack.log` | 뒤에서 벡터를 만들다 난 오류 |
+
+- 벡터로 만드는 글은 현재 기억의 제목, 주제, 태그, 별칭, 본문이다.
+- 벡터에서 기억의 글을 짐작할 수 있다. 그래서 `search-vectors.db`는 macOS·Linux에서 주인만 읽게 만든다.
+- 기억과 요청 글은 확장팩 때문에 이 컴퓨터 밖으로 나가지 않는다. 확장팩의 네트워크 사용은 설치할 때의 내려받기뿐이다. 실행기에는 Go의 네트워크 패키지가 없고(시험이 확인한다), ONNX Runtime의 원격 측정은 끈다.
+
+### 안 될 때
+
+확장팩에 문제가 있어도 저장, 검색, 요청은 실패하지 않는다. 벡터를 쓸 수 없는 기억은 키워드로만 찾는다.
+
+1. `orbit-mem doctor`: 켜 둔 확장팩의 문제와 고치는 명령 한 줄을 보인다. 파일이 없거나 망가졌거나 이 버전이 쓸 수 없으면 `orbit-mem pack install`이다. 파일은 온전한데 실행기가 실패했으면 `orbit-mem pack on`이다.
+2. `orbit-mem pack status`: 벡터가 있는 기억 수와 마지막 오류를 본다. 세 번 실패한 기억은 건너뛴다. 글을 고치거나 `pack on`을 하면 다시 해 본다.
+3. `ORBIT_HOME/logs/pack.log`: 뒤에서 벡터를 만들다 난 오류를 본다.
+
+새 오류가 생기면 세션 시작 알림 줄이 한 번 알린다. `search-vectors.db`가 없거나 깨지면 키워드로 찾고, 다음 채우기가 새로 만든다.
+
 ## 명령
 
 | 명령 | 하는 일 |
 | --- | --- |
 | `orbit-mem install [--bin-dir D] [--marketplace 출처 \| --local-plugin] [--no-hosts] [--dry-run] [--json]` | `orbit-mem`을 `~/.local/bin`(Windows는 `%LOCALAPPDATA%\Programs\orbit`)에 두고, 설정과 기억 DB를 만든 뒤 플러그인을 호스트에 등록한다(위 「설치」). `--marketplace`는 Claude Code 플러그인을 받을 마켓 출처를 정해 설정 `claudeMarketplace`에 남긴다(위 「다른 마켓에서 받기」, 틀린 꼴이면 종료 코드 2). 예약은 하지 않는다. `--json`은 성공이든 실패든 `{ok, error?, dryRun, binary, home, steps, askUser, warnings:[{path, reason}]}` 하나를 stdout에 낸다(`askUser`는 빈 목록). 종료 코드는 0 성공, 1 실패, 2 인자 오류(위 「AI 에이전트가 설치할 때」) |
+| `orbit-mem pack install [--yes] [--from 파일] \| status [--json] \| check \| on [--force] \| off \| remove [--yes]` | 원하면 설치하는 검색 모델 확장팩(위 「검색 모델 확장팩」) |
 | `orbit-mem host-memory [status\|off\|on] [--host claude\|codex\|all] [--only ID,…] [--json]` | 함께 켜진 다른 기억(위 「다른 기억과 함께 쓰기」). `status`(기본, 읽기만)는 켜짐, 적용되는 값과 그 출처 파일, `lockedBy`, 끄는 명령, 기억 저장소의 위치·파일 수·크기, 읽지 못한 파일(`warnings`)을 보인다. `off`는 켜진 것 중 orbit-mem이 끌 수 있는 것만 끈다. 바꾸기 전에 `<파일>.bak-orbit-mem-<날짜>`로 백업하고, 다른 키·줄과 키 순서·들여쓰기는 그대로 두며(JSON 값은 다시 들여 쓴다), 임시 파일에 쓴 뒤 바꿔 넣고, 바꾼 값과 그 전 값을 `$ORBIT_HOME/host-memory.json`에 남긴다. 안전하게 바꿀 수 없는 TOML(인라인 표 `features = { … }`)은 거절하고 건드리지 않는다. `on`은 그 기록에 있는 값, 곧 orbit-mem이 끈 값만 되돌린다(그 뒤 사람이 바꾼 값은 둔다). 기억 파일은 지우지 않는다 |
-| `orbit-mem update [--check] [--dry-run] [--version X] [--force] [--json]` | 최신 릴리스(공개 GitHub Releases)를 받아 `SHA256SUMS`로 검증하고, 실행 파일을 원자적으로 바꾼 뒤 새 판의 `install`을 다시 실행해 호스트 플러그인을 같은 판으로 맞춘다(Claude Code는 설정 `claudeMarketplace`의 마켓에서, 위 「다른 마켓에서 받기」). 같거나 낮은 판이면 아무것도 바꾸지 않는다(`--version`으로 현재보다 낮은 판을 지정하면 거절하고, 낮추려면 `--force`를 준다). `--check`는 새 판이 있는지만 알리고(종료 코드 0), `--dry-run`은 할 일만 보이고(새 판의 `install`이 Claude Code에 부를 명령 포함), `--json`은 `{ok, error?, current, latest, updated, binary, steps}` 하나를 stdout에 낸다. 기억 DB·설정·활동 기록은 건드리지 않는다. 설정 `updateCheck`(기본 true)가 켜져 있으면 세션 시작 훅은 캐시(`update-check.json`)만 읽어 새 판이 있으면 문맥 끝에 한 줄로 알리고, 네트워크는 기다리지 않는다. 캐시가 없거나 24시간이 지났으면 `backup auto`처럼 떼어 낸 프로세스(숨은 `update --refresh-cache`)가 하루 한 번 이하로 갱신한다(실패는 조용히 넘기고 24시간 안에는 다시 하지 않는다). 그래서 새 판 안내는 갱신 뒤 다음 세션부터 나온다. `ORBIT_MEM_BASE_URL`로 조회·내려받기 주소를 바꿀 수 있다(시험용; `install.sh`는 뜻이 달라 `ORBIT_MEM_RELEASES_URL`·`ORBIT_MEM_LATEST_URL`을 쓴다) |
-| `orbit-mem uninstall` | 호스트에서 orbit-mem 플러그인을 뺀다: Claude Code는 user 범위의 orbit-mem 플러그인(어느 마켓이든)과 orbit-mem 자기 마켓(거기서 깐 다른 플러그인이 없을 때)이고, 카탈로그 마켓은 두며, 뺀 명령을 한 줄씩 보인다. Codex는 `orbit-mem@orbit-mem`과 그 마켓이다. 기억 DB·활동 기록·백업·로컬 플러그인 폴더는 남긴다 |
-| `orbit-mem doctor [--json]` | 실행 파일 경로·판, PATH의 `orbit-mem`, 데이터 경로·기억 수·남은 옛 대기 제안·하루 정리(켜짐·마지막 날)·활동 기록 수, Claude Code에서 설정 `claudeMarketplace`가 가리키는 `orbit-mem@<마켓>`의 설치·판·마켓과 다른 마켓에서도 깔린 orbit-mem(겹침), Codex 등록·훅 신뢰, 함께 켜진 다른 기억과 읽기 다리 색인(정보만), 문제마다 고칠 명령 한 줄. `--json` 키는 아래 「doctor --json」 |
+| `orbit-mem update [--check] [--dry-run] [--version X] [--force] [--json]` | 최신 릴리스(공개 GitHub Releases)를 받아 `SHA256SUMS`로 검증하고, 실행 파일을 원자적으로 바꾼 뒤 새 판의 `install`을 다시 실행해 호스트 플러그인을 같은 판으로 맞춘다(Claude Code는 설정 `claudeMarketplace`의 마켓에서, 위 「다른 마켓에서 받기」). 같거나 낮은 판이면 아무것도 바꾸지 않는다(`--version`으로 현재보다 낮은 판을 지정하면 거절하고, 낮추려면 `--force`를 준다). `--check`는 새 판이 있는지만 알리고(종료 코드 0), `--dry-run`은 할 일만 보이고(새 판의 `install`이 Claude Code에 부를 명령 포함), `--json`은 `{ok, error?, current, latest, updated, binary, steps}` 하나를 stdout에 낸다. 기억 DB·설정·활동 기록은 건드리지 않는다. 검색 모델 확장팩을 설치한 컴퓨터에서 새 확장팩이 있으면 한 줄로 알리기만 한다. 설정 `updateCheck`(기본 true)가 켜져 있으면 세션 시작 훅은 캐시(`update-check.json`)만 읽어 새 판이 있으면 문맥 끝에 한 줄로 알리고, 네트워크는 기다리지 않는다. 캐시가 없거나 24시간이 지났으면 `backup auto`처럼 떼어 낸 프로세스(숨은 `update --refresh-cache`)가 하루 한 번 이하로 갱신한다(실패는 조용히 넘기고 24시간 안에는 다시 하지 않는다). 그래서 새 판 안내는 갱신 뒤 다음 세션부터 나온다. `ORBIT_MEM_BASE_URL`로 조회·내려받기 주소를 바꿀 수 있다(시험용; `install.sh`는 뜻이 달라 `ORBIT_MEM_RELEASES_URL`·`ORBIT_MEM_LATEST_URL`을 쓴다) |
+| `orbit-mem uninstall` | 호스트에서 orbit-mem 플러그인을 뺀다: Claude Code는 user 범위의 orbit-mem 플러그인(어느 마켓이든)과 orbit-mem 자기 마켓(거기서 깐 다른 플러그인이 없을 때)이고, 카탈로그 마켓은 두며, 뺀 명령을 한 줄씩 보인다. Codex는 `orbit-mem@orbit-mem`과 그 마켓이다. 기억 DB·활동 기록·백업·로컬 플러그인 폴더는 남긴다. 검색 모델 확장팩도 남기고, 그 크기와 `pack remove`를 알린다 |
+| `orbit-mem doctor [--json]` | 실행 파일 경로·판, PATH의 `orbit-mem`, 데이터 경로·기억 수·남은 옛 대기 제안·하루 정리(켜짐·마지막 날)·활동 기록 수, Claude Code에서 설정 `claudeMarketplace`가 가리키는 `orbit-mem@<마켓>`의 설치·판·마켓과 다른 마켓에서도 깔린 orbit-mem(겹침), Codex 등록·훅 신뢰, 함께 켜진 다른 기억과 읽기 다리 색인(정보만), 켜 둔 검색 모델 확장팩의 문제, 문제마다 고칠 명령 한 줄. `--json` 키는 아래 「doctor --json」 |
 | `orbit-mem search <질의> [--kind K]… [--all] [--stale] [-n N]` | 기억 찾기(`memory_find`와 같은 함수). `--stale`은 대체됨·치움까지, `--all`은 모든 프로젝트를 찾는다. 한 건마다 id·종류·상태·적용 대상·제목 한 줄(100자까지)을 보인다. `-n` 기본 20, 최대 30(넘으면 30). `--json`은 `{"items":[{id, kind, state, appliesTo, title}]}`(제목 100자, 적용 대상 60자에서 자름) |
 | `orbit-mem show <id> [--history]` | 기억 하나 읽기(`memory_get`을 `full: true`로 불러 늘 본문·출처·연결 전문을 보인다). `--json`은 그 보기 그대로다: `scope`·`project`·`createdAt`·`days`·`legacyId`는 없고, `links`는 「제목 — id · note」 문자열 줄이며, 출처는 전부 온다. 기억을 빠짐없이 옮기려면 `export`를 쓴다 |
 | `orbit-mem list [--kind K]… [--state S]… [--tag T]… [--all] [-n N]` | 최근 기억 목록(질의 없는 `memory_find`, 기본은 현재, 한 건마다 색인 한 줄, `-n` 기본 20·최대 30, 제목 100자. `--json`은 `search`와 같은 꼴) |
@@ -123,7 +240,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 | `orbit-mem revert <변경 id> [--note]` · `revert --session <세션 id>` | 변경 하나, 또는 한 세션의 변경 모두를 바꾸기 전으로 되돌린다(아래 「쓰기 규칙과 되돌리기」) |
 | `orbit-mem restore <기억 id> <판>` | 그 판의 내용을 지금 판 위에 새 판으로 쌓는다. 치운 기억도 되살아난다 |
 | `orbit-mem history <기억 id>` · `history --session <세션 id>` | 한 기억의 판과 변경, 또는 한 세션의 변경(변경 id, 시각, 누가, 되돌린 줄) |
-| `orbit-mem forget <id>… [--reason 글] [--quote 글] [--yes] [--json]` | 기억을 DB에서 완전히 지운다(되돌릴 수 없다). 사람만 한다: `ORBIT_ACTOR`가 `user`가 아니거나 AI 에이전트의 셸(`CLAUDECODE=1`, `AI_AGENT`, `CODEX_THREAD_ID`)이면 거절한다. 지울 기억의 id와 제목을 먼저 보이고, `--yes`가 없으면 터미널에서는 묻고 터미널이 아니면 지우지 않고 종료 1이다. 하나라도 없는 id가 있으면 아무것도 지우지 않는다. 백업 사본에는 남는다(아래 「백업」·「지운 기억」) |
+| `orbit-mem forget <id>… [--reason 글] [--quote 글] [--yes] [--json]` | 기억을 DB에서 완전히 지운다(되돌릴 수 없다). 사람만 한다: `ORBIT_ACTOR`가 `user`가 아니거나 AI 에이전트의 셸(`CLAUDECODE=1`, `AI_AGENT`, `CODEX_THREAD_ID`)이면 거절한다. 지울 기억의 id와 제목을 먼저 보이고, `--yes`가 없으면 터미널에서는 묻고 터미널이 아니면 지우지 않고 종료 1이다. 하나라도 없는 id가 있으면 아무것도 지우지 않는다. 검색 모델 확장팩의 벡터도 지운다. 지운 기억은 백업 사본에는 남는다(아래 「백업」·「지운 기억」) |
 | `orbit-mem export [--format jsonl\|md] [--out 경로] [--all]` | 사람이 읽고 옮길 수 있게 내보낸다. jsonl은 한 줄에 기억 하나(출처·나온 날·연결 포함), `--out`이 없으면 stdout. md는 폴더에 `<id>.md`와 `index.md`. 현재·대체됨·치움을 모두 낸다(`--all`을 주어도 같다) |
 | `orbit-mem import <jsonl> [--dry-run]` | export한 jsonl을 들여온다. 아래 「들여오기 규칙」 |
 | `orbit-mem activity [질의] [--host H] [--project all\|DIR] [--since 날짜] [-n N]` | 활동 기록 찾기(`activity_find`) |
@@ -135,7 +252,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 | `orbit-mem tool memory_find\|memory_get\|memory_save\|memory_update\|memory_revert\|activity_find --host H [--cwd D] [--session S] [--actor ai]` | MCP 클라이언트가 없는 호스트의 기억 도구. `--host`는 꼭 준다. 입력은 MCP 도구와 같은 JSON(stdin), 결과도 같은 값의 JSON(stdout, 들여쓰기와 `<>&` 이스케이프만 다르다), 도구 오류는 `{"error": …}`와 종료 1. 쓰는 쪽은 기본 AI이고, 호출은 그 호스트·세션의 `tool.<이름>` 사건으로 남는다 |
 | `orbit-mem host version\|context\|recall\|tool-context\|call\|delivered\|reset\|session-end\|gate [--actor ai]` | 호스트 계약 v2: 요청 JSON 하나를 stdin으로 받아 결과 JSON 하나를 stdout으로 낸다(종료 0 성공, 1 작업 오류, 2 사용법 오류). 어댑터가 부르는 입구다. `gate`는 에이전트를 띄우기 직전에 정리 에이전트 허용 여부를 답한다(아래 「배우는 정리」). `call`은 orbit-mem의 도구 이름(`memory_find`·`memory_get`·`memory_save`·`memory_update`·`memory_revert`·`activity_find`)만 받고, 모르는 이름은 `unknown-tool`이다. 계약 v1(`contract`가 1이거나 없음)도 한 판 동안 받는다: 확인 필드(`confirmQuote`·`userQuote`·`directive`)와 옛 `resolve` 일부는 무시하고 경고하며, 옛 `trail` op는 대화 기록 경로만 남긴다. 짝 파일은 `contract/host/v2/`·`contract/host/v1/`와 그 README |
 | `orbit-mem bench recall --cases <파일> [--db D] [--recall current,legacy] [--split all\|train\|test] [--set 키=값]… [--steps sessions.json] [--report 파일] [--json]` | 회상 평가 묶음을 돌려 적중·틀린 회상·넣지 않음·놓침 복구·글자 수를 잰다. 요청 훅의 「이 세션 중 바뀐 것」 줄은 회상이 아니라 따로(세션 소식) 센다. 모델을 부르지 않고 주어진 DB는 쓰지 않는다(원본은 열지 않고 임시 사본으로 돈다). `--db`가 옛 판 DB여도 받는다: 임시 사본만 지금 판으로 올려 쓰고(사본이라 백업은 만들지 않는다) 원본은 판과 바이트가 그대로다. 실행 파일보다 새 판인 DB는 거절한다. `bench extract`는 Claude Code 대화 기록에서 로컬 재생 사례를 뽑고 사례마다 단계 시각(`at`)을 남긴다. 사례에 시각이 있으면 사본을 사례마다 그 시각의 상태(그 뒤에 만든 기억은 없고 그 뒤의 고침·낡음은 그 전 판)로 맞추고 시계도 그 시각으로 옮겨 잰다. 정답 기억이 사례 뒤에 만들어졌으면 「그 시각엔 없던 정답」으로 따로 센다. 시각 없이 뽑은 옛 재생 사례는 `--steps`에 같은 추출의 `sessions.json`을 주면 단계가 같은 사례에만 시각을 붙이고 나머지는 「시각 모름」으로 뺀다. 꼴과 규칙은 `internal/bench/README.md` |
-| `orbit-mem why <기억 id> [요청 글…] [--cwd D] [--host H] [--session S] [--rules brief\|full] [--json]` | 「왜 안 나왔나」 진단. 저장됨·적격·선택됨·주입됨·전달됨·사용됨을 각자의 증거(그 세션의 `inject.*`·`inject.delivered`·`tool.memory_get`·`memory.used` 사건, 세션이 없으면 지금 요청으로 묶음을 다시 만들어 봄)로 따로 판정하고 멈춘 단계를 보인다. 읽기만 한다 |
+| `orbit-mem why <기억 id> [요청 글…] [--cwd D] [--host H] [--session S] [--rules brief\|full] [--json]` | 「왜 안 나왔나」 진단. 저장됨·적격·선택됨·주입됨·전달됨·사용됨을 각자의 증거(그 세션의 `inject.*`·`inject.delivered`·`tool.memory_get`·`memory.used` 사건, 세션이 없으면 지금 요청으로 묶음을 다시 만들어 봄)로 따로 판정하고 멈춘 단계를 보인다. 벡터가 있는 기억은 벡터 점수·키워드 점수·합친 점수와 두 기준값을 보인다. 읽기만 한다 |
 | `orbit-mem place [--cwd D] [--json]` | 제품 지도(`config.json`의 `products`, 아래 「적용 대상·제품 지도·상시 핵심」)가 폴더를 어느 제품으로 보는지: 범위 키, 제품(여럿이면 여러 제품 폴더), 여기서 `appliesTo` 없이 저장한 기억의 적용 대상. 읽기만 한다 |
 | `orbit-mem place --suggest [--root D] [--json]` | 이 컴퓨터의 저장소 원격과 작업 폴더(기본 `~/_workspace`)로 제품 지도 첫 표를 제안한다. 설정은 쓰지 않는다: `products`에 넣고 틀린 줄만 고친다 |
 | `orbit-mem core --suggest [--scope S] [--json]` · `core --pin <id,…> [--quote Q]` | 상시 핵심 처음 뽑기 제안(읽기만)과 고른 기억 승격(아래 「적용 대상·제품 지도·상시 핵심」) |
@@ -149,11 +266,11 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 | `orbit-mem ledger [--all]` | 원장(모든 기억 변경)과 옛 효과 판정 |
 | `orbit-mem backup [list\|status\|restore <사본> [--yes]]` | 지금 사본 만들기(하루 규칙과 관계없이), 사본 목록, 상태, 복구. 아래 「백업」 |
 | `orbit-mem tidy [--json]` | 하루 정리를 지금 돌리고 한 일을 센다(날과 관계없이, 그날 표시도 남긴다). `--json`은 `{judged, reverted, closed, reviewed, moved, deadLinks, errors}`이고 `judged`·`reverted`는 늘 0이다. 아래 「하루 정리」 |
-| `orbit-mem config`, `orbit-mem version` | 설정 보기·바꾸기, 판. 회상 설정 `recall`은 아래 「회상 설정」 |
+| `orbit-mem config`, `orbit-mem version` | 설정 보기·바꾸기, 판. 회상 설정 `recall`은 아래 「회상 설정」. 검색 모델 확장팩이 켜져 있으면 `config`가 벡터 있는 기억에 쓰이지 않는 설정을 `notUsedWithSearchPack`에 보인다 |
 
 ## 훅이 넣는 것
 
-- 세션 시작: 상시 핵심(user, 이 폴더가 한 제품이면 그 제품), 「먼저 찾는 곳」 줄, 알림 줄이다. 알림 줄은 「바뀐 것」 덩이(아래 「바뀐 것과 감사 목록」), 재검토 후보 개수, 지난 정리 결과(아래 「배우는 정리」), 판 안내다. 합계 6,000자 이하다. 묶음은 세션 동안 고정하고, 재개 때 저장한 묶음을 다시 준다. 묶음에 든 기억이 더는 현재값이 아니면 묶음을 새로 만든다. 입력 `source`가 `compact`·`clear`면 새로 만든다.
+- 세션 시작: 상시 핵심(user, 이 폴더가 한 제품이면 그 제품), 「먼저 찾는 곳」 줄, 알림 줄이다. 알림 줄은 「바뀐 것」 덩이(아래 「바뀐 것과 감사 목록」), 재검토 후보 개수, 지난 정리 결과(아래 「배우는 정리」), 판 안내, 검색 모델 확장팩에 새로 생긴 문제다. 합계 6,000자 이하다. 묶음은 세션 동안 고정하고, 재개 때 저장한 묶음을 다시 준다. 묶음에 든 기억이 더는 현재값이 아니면 묶음을 새로 만든다. 입력 `source`가 `compact`·`clear`면 새로 만든다.
 - 요청: 사람이 쓴 요청에만 관련 기억을 준다(문턱은 아래 「회상 문턱」). 머리말 「[orbit-mem 관련 기억] 본문은 memory_get」 아래 확실한 줄 `- 제목(80자까지) — id · 종류 사용자 말|AI 추론` 3개까지와 후보 줄이 오고, 가장 앞 기억에는 요약 한 줄(160자까지)이 붙는다. 합계 500자(`recallChars`가 더 작으면 그것) 안이다. 마지막 확인 뒤 90일이 지난 기억에는 `· 재검토 후보`가 붙는다. 분야 기억은 「- 분야 「X」 신호 N개 · …」 한 줄이다. 세션 묶음에 든 기억과 이 세션에 요청 회상·정정·새 기억 줄·도구 직전으로 이미 준 기억은 다시 주지 않는다(`compact`·`clear` 뒤에는 다시 준다).
 - 요청의 「이 세션 중 바뀐 것」: 대체된 기억은 「정정」, 대체한 것 없이 치워지거나 만료·지워진 기억은 「무효」, 다른 세션이 바꾼 상시 핵심은 「상시 핵심 바뀜」, 다른 세션이 저장한 사용자 말 출처 기억은 「새 기억」 줄이다. 줄 3개, 300자까지이고 기억마다 세션에 한 번이다.
 - 갈무리 줄: 한 세션의 사람 요청 10번째, 20번째…에 「지난 대화에 다시 쓸 사실·결정·교정이 있으면 memory_save로 남기고, 상시 핵심이 낡았으면 memory_update로 고친다」는 한 줄이 붙는다(서브에이전트 제외). 간격은 `orbit-mem config set nudgeInterval N`(기본 10, 0이면 끔)이고 기억 DB에 저장한다. 요청 훅 전체는 2,500자 이하다.
@@ -186,6 +303,8 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 2. 찾기 점수(0~1)가 `recallMinScore` 이상이다. 회상의 점수는 어느 기억에도 없는 낱말을 빼고 잰다. 이 빼기는 회상에만 있고 `memory_find`에는 없다(찾기 점수는 순위용, 회상 점수는 문을 여닫는 값이기 때문이다).
 3. 맞은 뜻 있는 낱말의 비율이 문턱 이상이다. 맞은 낱말이 하나뿐이면 `recallMinCoverageOneWord`, 둘 이상이면 `recallMinCoverage`.
 4. 찾기 점수가 3까지 넘은 기억 가운데 1위 점수의 `recallMinRelative`배 이상이다. 이미 이 세션에 준 기억도 1위 계산에는 든다.
+
+검색 모델 확장팩이 켜져 있으면 쓸 벡터가 있는 기억은 다르게 판정한다. 점수는 「벡터 점수 + 4 × 키워드 점수」를 키워드 점수와 같은 0.2와 0.3 문턱으로 볼 수 있게 환산한 값이다. 환산한 값이 0.3 이상이면 확실한 줄, 0.2 이상이면 후보 줄에 들 수 있다. 이 기억에는 `recallMinScore`, `recallMinCoverage`, `recallMinCoverageOneWord`, `recallMinRelative`, `recallCandidateMinScore`, `recallCandidateMinRelative`가 쓰이지 않는다(`orbit-mem config`의 `notUsedWithSearchPack`). 위 1번(뜻 있는 낱말 2개 이상), 줄 수와 글자 상한, 이미 준 기억을 빼는 규칙은 그대로다. 벡터가 없는 기억은 위 문을 그대로 쓴다.
 
 | 키 | 기본 | 범위 | 뜻 |
 | --- | --- | --- | --- |
@@ -302,6 +421,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 - 주제(`topic`): 같은 적용 대상·같은 종류 무리(규칙·결정은 한 무리, 사실과 교훈은 각각)·같은 주제의 현재 기억은 하나다. 믿을 수 없는 출처의 기억은 이 자리를 차지하지 않고 함께 남는다. 날이 지난 휘발 기억은 현재값이 아니다.
 - 저장 때 대체: 같은 자리에 새 기억을 저장하면 옛 현재값이 `superseded`가 되고 새 기억을 가리킨다. 출처 종류는 대체를 막지 않는다. `supersedes: [id…]`는 범위·주제가 다른 옛 판도 같은 트랜잭션에서 대체한다. `topic`을 비우면 서버가 제목에서 새 주제를 만들어 저장하고 아무것도 대체하지 않으며 `warnings`로 알린다. 규칙에 `appliesTo`가 비면 폴더 기준 범위로 저장하고 알린다. 믿을 수 없는 출처의 기억은 믿을 수 있는 기억을 대체하지 못하고 「외부 출처」 표시로 함께 찾힌다. `volatile`은 같은 주제를 대체하지 않는다. 응답의 `superseded`·`conflicts`가 한 일을 알린다.
 - 찾기 점수: `memory_find`·`orbit-mem search`의 질의는 SQLite FTS5 색인(`memory_index`·`memory_fts`, 스키마 판 5부터)로 후보를 찾고, 점수는 Go가 매긴다. 바탕은 키워드 점수(0~1)다: 질의 낱말마다 기억이 그 낱말을 얼마나 담았는지(0~1)를 구해, 드문 낱말일수록 무겁게 평균한다. 낱말 하나의 값은 제목 > 주제·태그 > 본문 순으로 무겁고, 여러 번 나올수록 오르되 점점 덜 오르며, 글이 긴 칸에서는 낮아진다(BM25F 꼴. 별칭은 따로 센다: 아래 「별칭」). 영문·숫자 낱말과 한 글자 낱말은 더 긴 낱말의 앞부분에도 맞지만 절반 이하로 친다. `memory_find`와 `orbit-mem search`는 표현(`query`와 `queries`의 말 하나하나. 빈 것과 정규화해 같은 것은 뺀다)마다 키워드 점수에 단어 유사도의 0.5배와 용어 사전으로 넓힌 단어의 키워드 점수의 0.25배를 더하고, 표현이 여럿이면 그 평균을 낸다(어느 표현에 맞지 않은 기억은 그 표현의 몫이 0이다). 단어 유사도는 조사·어미를 뗀 단어로 표현과 기억(제목·주제·태그·별칭·본문)을 견준 TF-IDF 코사인(0~1)이다. 순서만 바꾸고 새 후보를 만들지 않으므로, 후보는 어느 표현의 키워드나 사전으로 맞은 기억이다. 단어를 나눈 결과는 프로세스 안에만 담고 DB와 파일에 남기지 않는다. 용어 사전은 `internal/memory/synonyms-ko-en.txt`(한국어·영어 용어, 실행 파일에 담긴다)이고, 표현의 단어가 든 묶음의 다른 말(표현마다 최대 60개)로 별도 질의를 만든다. 더한 점수는 1을 넘을 수 있고 한 번의 찾기 안에서 순서를 정하는 데만 쓴다. 요청 회상·위임 회상·도구 직전 회상과 저장 때 비슷한 기억의 후보 찾기, 이 넷에는 단어 유사도와 용어 사전을 더하지 않는다(「회상 문턱」의 「찾기 점수」는 키워드 점수이고, 도구 직전의 `toolInputGate`는 점수가 아니라 맞은 비율을 본다). `memory_find`의 차례는 점수를 0.05 칸으로 묶어 높은 칸이 먼저이고, 같은 칸에서는 지금 값, 이 장소의 기억, 점수 순이다(FTS5 `bm25()`는 기억이 한두 건일 때 점수가 무너져 쓰지 않는다). 한·중·일 글은 두 글자 바이그램으로 쪼개 색인한다. 색인은 기억을 쓰는 같은 트랜잭션에서 맞추고, 기억을 지울 때도 같은 트랜잭션에서 색인·FTS 줄을 지운다. 옛 실행 파일이 판 5 DB에 쓴 기억은 색인에 없는 「늦은 줄」이다: `memories`의 트리거 두 개(`memory_index_late_insert`·`memory_index_late_update`)가 넣거나 고친 기억 id를 늦은 표시 표 `memory_index_late`에 남기고, 검색은 표시된 기억만 지금 글로 훑어 함께 찾는다. 쓰기 호출이 한 번에 최대 200개씩, `orbit-mem migrate`·`install`·`backup restore`가 전부 채운다. 판 4 → 5 이전은 표를 만들고 전부 채우고, 표시 표가 없던 판 5 DB는 쓰기 열기가 전체 검사로 표시를 채운다. 그래서 늦은 줄이 없으면 쓰기·검색 비용이 기억 수와 거의 무관하다. 표시 없이 색인이 깨진 기억(색인 줄이나 FTS 줄이 지워짐)은 검색이 같은 읽기 트랜잭션에서 기억·색인·FTS 줄 수를 견주어(개수 비교 보호 장치) 어긋나면 그 검색만 전체를 훑어 맞춘다. 수가 그대로인 깨짐(표시 없이 색인 시각만 어긋남, 빠진 줄과 남는 줄이 같은 수)은 검색이 놓칠 수 있다. 깨진 색인은 `doctor`가 `index-broken`으로 알리고 `orbit-mem migrate --reindex`가 고친다. 기억 없는 색인 줄이나 색인 줄 없는 FTS 줄(고아 줄)은 `orbit-mem migrate`로는 지워지지 않는다(채우기는 늦은 줄만 채운다). 색인을 모두 다시 만드는 `--reindex`만 고치므로 `index-broken`의 고칠 명령이 `--reindex`다. 훅·읽기 op·`doctor`는 채우지 않는다(`doctor`는 늦은 줄을 `index-stale`로 알릴 뿐이다).
+- 검색 모델 확장팩이 켜져 있으면 `memory_find`(현재 값만 찾을 때)와 요청 회상은 여기에 벡터 점수를 합친다(위 「검색 모델 확장팩」). 이때는 키워드나 사전으로 맞지 않은 기억도 벡터 점수가 후보 기준 이상이면 후보가 된다.
 - 저장 때 비슷한 기억(`near`): 저장은 막지 않는다. 같은 범위에 비슷함 점수 `saveNearMin`(기본 0.22, `orbit-mem config set saveNearMin 0.3`) 이상인 기억이 있으면 `near` 한 줄에 id·제목·주제를 점수 순으로 3개까지 붙인다. 비슷함은 두 기억의 낱말(제목·주제·태그·본문, 조사·어미를 뗀 것)이 서로를 덮는 비율의 기하 평균이다. 같은 주장이면 호출한 AI가 `memory_update`로 하나만 남기거나 그 `topic`·`supersedes`로 다시 저장한다. `idempotencyKey`를 주면 같은 키로 다시 불러도 한 번만 적용한다.
 - 출처 등급(`sources[].trust`): `owner`(사용자 본인 말)·`agent`(호스트 AI가 배운 것)·`untrusted`(웹·도구 출력·남의 글·로그)·`system`(자동화). 통로가 상한을 정한다: MCP·호스트(`orbit-mem tool`)로 저장한 출처는 `agent`까지이고, `sources[].trust`로 낮출 수만 있다(올리지 못한다). `quote` 출처는 `owner`다. 기억의 등급은 출처 가운데 가장 높은 것이다. 출처가 `untrusted`·`system`뿐인 기억은 상시 핵심에 오르지 못하고 `owner`·`agent` 기억을 대체하거나 고쳐 쓰지 못하며 「외부 출처」 표시가 붙는다. 회상 줄의 「사용자 말」·「AI 추론」은 이 등급으로 가른다.
 - 주장 하나: `memory_save`·`memory_update`에서 규칙·결정 본문이 1,000자를 넘으면 나눠 저장하라고 거절한다.
@@ -338,7 +458,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 
 ## 배우는 정리
 
-세션이 끝난 뒤의 대화를 읽어야 알 수 있는 일(사용자가 AI를 고친 말, 남길 사실, 중복·낡은 기억·주제 없는 기억)을 호스트가 띄운 정리 에이전트가 맡는다. orbit-mem은 모델을 부르지 않는다. 때를 판정해 세션에 한 줄을 붙이고, 에이전트에게 재료를 주고, 에이전트가 낸 결과를 검증해 적용한다.
+세션이 끝난 뒤의 대화를 읽어야 알 수 있는 일(사용자가 AI를 고친 말, 남길 사실, 중복·낡은 기억·주제 없는 기억)을 호스트가 띄운 정리 에이전트가 맡는다. orbit-mem은 이 정리에 모델을 부르지 않는다. 때를 판정해 세션에 한 줄을 붙이고, 에이전트에게 재료를 주고, 에이전트가 낸 결과를 검증해 적용한다.
 
 ```mermaid
 flowchart TD
@@ -375,6 +495,7 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 
 - 위치: `ORBIT_HOME`, 없으면 Mac `~/Library/Application Support/orbit`, Windows `%AppData%\orbit`.
 - `memory.db`(SQLite: 기억·옛 제안·사건·원장·활동 기록·감사 표시·대화 기록 경로·`meta`. 걷어낸 회고·실험실의 표 `retros`·`session_ends`·`retro_coverage`·`judgments`·`lab_experiments`·`lab_runs`는 형식을 바꾸지 않으려고 그대로 둔다), `config.json`, `backups/`(아래 「백업」), `logs/`(`backup.log`·`tidy.log`).
+- 검색 모델 확장팩을 설치하면 `packs/`, `search-vectors.db`, 잠금 파일 두 개, `logs/pack.log`가 더해진다(위 「검색 모델 확장팩」).
 - 옛 `retro/`·`lab/` 폴더와 `work.db`는 0.17.0부터 쓰지도 읽지도 않는다. 지우지 않는다.
 - `config.json`에서 이 판이 모르는 키(걷어낸 회고 설정 `retroHost`·`retroModel`·`retroHour`·`sessionRetro*`·`graphTidy*`·`legacy*`·`claudePath`·`codexPath`·`applyTargets`·`pluginSource`·`retiredNames`, 옛 작업 기록 설정 `work`·`workStaleAfter`·`workTestCommands`, 없어진 설정 `autoMode`·`candidateExpiryDays`·`confirmFollowedVerified`·`confirmSeenDays`·`hostMemory`·`hosts`·`ledgerWindowDays`·`recentDecisions`·`saveSimilarMin` 등)는 읽을 때 무시하고, 다시 저장할 때 파일에 있던 그대로 남긴다. 없어진 설정 아홉 개를 `config set`하면 「없어진 설정입니다」 오류가 난다.
 - PC끼리 공유하지 않는다.
@@ -383,7 +504,7 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 
 치움(`remove`)은 회상에서 빼기만 하고 기억을 남긴다. `orbit-mem forget`은 기억을 DB에서 완전히 지운다. 사람만 쓴다. 틀리거나 낡은 기억은 먼저 `memory_update`로 고치거나 치운다.
 
-- 지우는 것: 기억 행과 판 이력·출처·본 기록(세션과 날별 다시 나온 기록 포함)·연결(뗀 줄 포함)·검색 색인·판정·감사 표시, 일지에서 옮긴 활동 줄, 그 기억을 가리키는 교정·사용 사건. 한 번에 1~20개이고 한 트랜잭션이라 하나라도 없는 id가 있으면 아무것도 지우지 않는다.
+- 지우는 것: 기억 행과 판 이력·출처·본 기록(세션과 날별 다시 나온 기록 포함)·연결(뗀 줄 포함)·검색 색인·판정·감사 표시, 일지에서 옮긴 활동 줄, 그 기억을 가리키는 교정·사용 사건, 검색 모델 확장팩의 벡터(확장팩을 꺼 두었어도 지운다. 지우지 못하면 경고하고 다음에 벡터를 채울 때 지운다). 한 번에 1~20개이고 한 트랜잭션이라 하나라도 없는 id가 있으면 아무것도 지우지 않는다.
 - 쓰는 쪽: 사람만 지운다. AI와 자동화는 지우지 못한다(AI 에이전트의 셸에서 부른 명령 포함). `--quote`·`--reason`은 500자까지이고 비밀값이 들어 있으면 거절된다.
 - 남기는 것: `forgotten` 표에 지운 id·옛 Knowledge id·시각·쓴 쪽·이유·사용자 말만 남긴다(제목·본문은 남기지 않는다). `import`·`migrate`·같은 키의 `memory_save` 재시도가 이 id를 보고 되살리지 않는다. 같은 내용을 새 요청 키로 저장하는 것은 막지 않는다. 그 밖에 id만 남는 줄이 둘 있다. 세션 표시(지운 기억을 받은 세션에 「무효(지움)」 줄을 한 번 내려고, 세션을 초기화하면 지워진다), 같은 키의 저장 재시도를 「지웠다」로 거절하는 근거(30일 정리에 맡긴다)다. 두 줄에는 제목·본문이 없다. 세션 묶음은 기억 id 목록과 묶음 글이 남고, 그 세션이 재개할 때 지운 기억을 뺀 묶음으로 다시 만들어진다.
 - 다른 기억: 지운 기억이 대체한 옛 판은 대체됨 그대로 두고 대체 표시만 비운다. 원장·제안은 줄을 남기고 그 기억의 글만 「지운 기억 <id>에 대한 …」으로 바꾼다. 그 기억의 스냅숏이 있던 원장 줄은 되돌릴 수 없다고 표시된다.
@@ -410,6 +531,7 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 - 세션 시작 훅은 폴더를 한 번 읽어 24시간 규칙만 보고, 사본이 필요하면 `orbit-mem backup auto`를 따로(새 세션, 입출력 없이) 띄운 뒤 기다리지 않는다. `backup auto`는 `backups/.backup.lock`(OS 파일 잠금)을 잡은 뒤 규칙을 다시 보고, 다른 프로세스가 잠금을 쥐고 있으면 건너뛴다. 실패는 `logs/backup.log`에 남기고 훅은 언제나 종료 0이다. `orbit-mem config set autoBackup false`로 끈다(기본 켜짐).
 - 스키마 이전 전 사본을 만들지 못하면 스키마를 바꾸지 않고 기억 DB 열기가 실패한다.
 - 지운 기억(위 「지운 기억」)은 사본에서 지우지 않는다. 지우기 전에 만든 하루 사본과 이름 붙은 사본에 남고 `backup restore`하면 돌아온다. 이것이 잘못 지웠을 때의 복구 수단이라 사본에서는 지우지 않는다.
+- 검색 모델 확장팩의 벡터 파일은 백업에 들지 않는다. 복구한 뒤 글이 같은 기억의 벡터는 그대로 쓰고, 없거나 글이 다른 것은 확장팩이 켜져 있으면 뒤에서 다시 만든다.
 - `orbit-mem backup list`: 사본(이름·종류·시각·크기)을 최신순으로. `orbit-mem backup status`: 폴더, 자동 켜짐, 보관 개수, 마지막 하루 사본 시각·개수, 다음 자동 사본 시각. 둘 다 파이프면 JSON이다.
 - `orbit-mem backup restore <사본 이름 또는 경로> [--yes]`: 먼저 무엇을 무엇으로 바꾸는지(기억 수와 함께) 출력한다. `--yes`가 없으면 터미널에서는 묻고, 터미널이 아니면 바꾸지 않고 종료 1이다. 사본의 무결성(`PRAGMA integrity_check`)과 기억 표를 확인한 뒤, 지금 DB를 `before-restore-*.sqlite`로 남기고, SQLite 온라인 백업 API로 사본을 한 트랜잭션에 들여온다. 파일을 갈아 끼우지 않으므로 열려 있는 MCP 서버도 바뀐 내용을 본다. 들여온 뒤 다시 검사해 실패하면 남긴 사본으로 되돌린다.
 
@@ -450,6 +572,8 @@ GOOS=windows GOARCH=amd64 go build -o dist/orbit-mem.exe ./cmd/orbit-mem
 | 패키지 | 내용 |
 | --- | --- |
 | `cmd/orbit-mem` | 명령 |
+| `cmd/orbit-mem-encoder`, `internal/ort` | 검색 모델 확장팩의 실행기와 ONNX Runtime 호출(cgo 없이 purego) |
+| `internal/pack`, `internal/pack/manifest`, `internal/sparse` | 확장팩 설치·벡터 파일·채우기, 설명 파일 `pack.json`, 단어표와 벡터 계산 |
 | `internal/memory` | 기억 저장소(SQLite), 찾기·연결·태그·원장·되돌리기·사건·활동 기록·내보내기·들여오기·사본(하루 사본·스키마 이전 전 사본)·복구 |
 | `internal/metrics` | 지표 집계 |
 | `internal/hostbridge` | Claude auto memory 읽기 다리 |
@@ -465,6 +589,24 @@ GOOS=windows GOARCH=amd64 go build -o dist/orbit-mem.exe ./cmd/orbit-mem
 | `internal/install` | 실행 파일 복사, 호스트 플러그인 등록·해제·상태(`hosts.go`) |
 | `internal/config`, `internal/i18n`, `internal/sqlitedb`, `internal/project` | 설정, 문구, SQLite 열기, 프로젝트 범위 |
 | `internal/backup` | 백업 폴더의 사본 이름·목록·보관 정리·24시간 규칙·잠금 |
+
+### 검색 모델 확장팩의 구조와 묶음
+
+`orbit-mem` 실행 파일은 ONNX Runtime을 싣지 않는다. 그 안의 `internal/pack`이 실행기를 띄워 표준 입출력으로 글을 보내고 벡터를 받는다(줄마다 JSON 하나). `internal/memory`는 확장팩을 모르고, 조립하는 쪽이 준 함수에서 벡터 점수를 받아 키워드 점수와 합친다. 설치할 수 있는 묶음의 주소·크기·SHA-256과 문턱 값은 `internal/pack/catalog.json`에 있고 실행 파일에 담긴다.
+
+묶음의 모델 파일은 `scripts/pack/convert.py`가 만든다. 필요한 Python 패키지는 `scripts/pack/requirements.txt`, 원본 모델의 커밋과 파일 해시는 `convert.py`에 있다. 저장소 루트에서 돌린다.
+
+```bash
+python3 scripts/pack/convert.py <원본 모델 폴더> <출력 폴더>
+scripts/pack/build.sh --model <convert.py가 쓴 폴더> --ort <ONNX Runtime 배포 파일 폴더>   # dist/pack에 네 묶음, SHA256SUMS, catalog-values.json
+sh scripts/pack/build_test.sh                                                          # 가짜 모델과 라이브러리로 스크립트 시험
+scripts/pack/publish.sh --dry-run                                                      # 검사만 하고 올릴 명령을 보인다
+scripts/pack/publish.sh                                                                # GitHub Release로 올린다
+```
+
+- `--ort` 폴더에는 `scripts/pack/ort.sha256`에 적힌 파일 네 개가 있어야 한다. `build.sh`는 모듈을 내려받지 않으므로 먼저 `go mod download`를 한다.
+- `build.sh`가 낸 `catalog-values.json`의 값을 `internal/pack/catalog.json`에 넣고 커밋한다.
+- `publish.sh`는 다시 빌드하지 않는다. 묶음이 목록과 다르거나, 작업 트리가 깨끗하지 않거나, HEAD가 `origin/main` 끝이 아니거나, 같은 태그나 릴리스가 있으면 멈춘다.
 
 ## 플러그인 고치기·다시 만들기
 
@@ -498,15 +640,18 @@ go run ./cmd/orbit-mem plugin build --repo .
 | `otherMemory` | 켜진 다른 기억: `id`·`host`·`kind`·`name`·`on`·`settings`·`source`·`lockedBy`(정보만) |
 | `hostBridge` | 읽기 다리 색인: 색인한 파일 수와 거절한 파일(경로·까닭) |
 | `tidy` | 하루 정리: `auto`(설정 `autoTidy`), `lastDay`(마지막으로 정리한 날) |
+| `searchPack` | 검색 모델 확장팩을 설정한 때만: `pack status --json`과 같은 값(`problems` 제외) |
 | `lastBackup` | 마지막 기억 하루 사본 경로 |
 | `backups` | `dir`, `auto`, `keep`, `count`(기억 하루 사본 수), `last`·`lastPath`·`lastAt`, `due`, `nextAfter`, `workCopies`, `snapshots` |
 | `update` | `current`, `latest`(하루 한 번 세션 시작 훅이 남긴 캐시 `update-check.json`의 최신 판, 없으면 빈 문자열), `checkedAt`, `available`(새 판이 있는가), `enabled`(설정 `updateCheck`). doctor는 네트워크를 하지 않고 캐시만 읽는다 |
 | `claude` | `path`, `id`(설정 `claudeMarketplace`가 가리키는 플러그인 `orbit-mem@<마켓>`, 그 마켓이 등록돼 있지 않으면 `orbit-mem`), `plugin`(`installed`·`missing`·`unknown`·`no-host`), `version`, `enabled`, `marketplace`(`github:<owner/repo>`·`git:<주소>`·`directory:<경로>`), `duplicates`(다른 마켓에서도 깔린 orbit-mem 플러그인 id, 0.18.0에 더함) |
 | `codex` | `path`, `config`(읽은 `config.toml`), `marketplace`, `plugin`(`installed`·`missing`), `enabled`, `hooksTrusted` |
-| `problems` | `[{id, message, fix}]`. `id`: `not-on-path`, `db-missing`, `claude-plugin-missing`(`fix`는 `orbit-mem install`: 깔면서 다른 마켓의 orbit-mem을 뺀다), `claude-plugin-disabled`(`claude plugin enable orbit-mem@<마켓>`), `claude-plugin-version`, `claude-plugin-duplicate`(orbit-mem 플러그인이 두 마켓 이상에서 깔려 훅·MCP가 두 벌로 돈다: `fix`는 다른 마켓의 것을 빼는 `claude plugin uninstall <id> --scope <범위>`, 그중 orbit-mem 자기 마켓의 것이 있으면 `&& claude plugin marketplace remove orbit-mem`까지. 설정의 마켓에 깔려 있지 않으면 `orbit-mem install`), `claude-marketplace-invalid`(설정 `claudeMarketplace`를 마켓 출처로 쓸 수 없음), `codex-plugin-missing`, `codex-plugin-disabled`, `codex-hooks-untrusted`, `host-settings-unreadable`(다른 기억 판정에서 읽지 못한 설정 파일), `old-proposals`(0.13.0에서 없앤 승인 대기열에 남은 옛 제안: `orbit-mem backup && orbit-mem proposals drain`), `binary-older-than-db`(`orbit-mem update`)·`migration-needed`(`orbit-mem migrate`), `index-stale`(옛 orbit-mem이 쓴 기억이 검색 색인에 아직 없음, 메시지에 건수: 검색은 맞고 `orbit-mem migrate`가 채운다. 판이 맞는 DB에서만 낸다), `index-broken`(표시 없이 깨진 검색 색인, 메시지에 깨진 곳 수: 검색이 전체를 훑어 느려지거나 놓칠 수 있다. `fix`는 `orbit-mem migrate --reindex`. 판이 맞는 DB에서만 낸다). |
+| `problems` | `[{id, message, fix}]`. `id`: `not-on-path`, `db-missing`, `claude-plugin-missing`(`fix`는 `orbit-mem install`: 깔면서 다른 마켓의 orbit-mem을 뺀다), `claude-plugin-disabled`(`claude plugin enable orbit-mem@<마켓>`), `claude-plugin-version`, `claude-plugin-duplicate`(orbit-mem 플러그인이 두 마켓 이상에서 깔려 훅·MCP가 두 벌로 돈다: `fix`는 다른 마켓의 것을 빼는 `claude plugin uninstall <id> --scope <범위>`, 그중 orbit-mem 자기 마켓의 것이 있으면 `&& claude plugin marketplace remove orbit-mem`까지. 설정의 마켓에 깔려 있지 않으면 `orbit-mem install`), `claude-marketplace-invalid`(설정 `claudeMarketplace`를 마켓 출처로 쓸 수 없음), `codex-plugin-missing`, `codex-plugin-disabled`, `codex-hooks-untrusted`, `host-settings-unreadable`(다른 기억 판정에서 읽지 못한 설정 파일), `old-proposals`(0.13.0에서 없앤 승인 대기열에 남은 옛 제안: `orbit-mem backup && orbit-mem proposals drain`), `binary-older-than-db`(`orbit-mem update`)·`migration-needed`(`orbit-mem migrate`), `index-stale`(옛 orbit-mem이 쓴 기억이 검색 색인에 아직 없음, 메시지에 건수: 검색은 맞고 `orbit-mem migrate`가 채운다. 판이 맞는 DB에서만 낸다), `index-broken`(표시 없이 깨진 검색 색인, 메시지에 깨진 곳 수: 검색이 전체를 훑어 느려지거나 놓칠 수 있다. `fix`는 `orbit-mem migrate --reindex`. 판이 맞는 DB에서만 낸다), `search-pack-unusable`·`search-pack-files`·`search-pack-encoder`(켜 둔 확장팩의 문제). |
 
 ## 릴리스
 
 `scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
 
-발행 전에 `make release-check`를 돈다(형식·vet·`go test -count=1 ./...`·`scripts/affected_test.sh`·`scripts/install_test.sh`·판 일치). 릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.
+발행 전에 `make release-check`를 돈다(형식·vet·`go test -count=1 ./...`·`scripts/affected_test.sh`·`scripts/install_test.sh`·`scripts/pack/build_test.sh`·판 일치). 릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.
+
+검색 모델 확장팩은 따로 릴리스한다(태그 `pack-kure-sparse-nano-1`, `scripts/pack/publish.sh`). 이 릴리스는 GitHub의 「최신」 표시를 바꾸지 않는다(`--latest=false`). 그래서 `install.sh`와 `orbit-mem update`가 찾는 최신 릴리스는 `v<버전>` 그대로다.
