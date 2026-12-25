@@ -128,7 +128,9 @@ for platform, (lib, ort) in libs.items():
     name = "%s-%s.tar.gz" % (prefix, platform)
     raw = open(out + "/" + name, "rb").read()
     got = values["platforms"][platform]
-    assert got == {"url": base + name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}, got
+    with tarfile.open(out + "/" + name) as t:
+        unpacked = sum(len(t.extractfile(m).read()) for m in t)
+    assert got == {"url": base + name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "unpacked": unpacked}, got
     # gzip 머리글: 파일 이름이 없고 시각이 0이다.
     assert raw[3] == 0 and raw[4:8] == bytes(4), raw[:10]
     exe = "orbit-mem-encoder" + (".exe" if platform.startswith("windows") else "")
@@ -457,6 +459,24 @@ $OUT/$PREFIX-linux-amd64.tar.gz
 $OUT/$PREFIX-linux-arm64.tar.gz
 $OUT/$PREFIX-windows-amd64.tar.gz" ]; check "발행 인자: 태그, 대상 커밋, --latest=false, 파일 넷" $?
 grep -q 'nlpai-lab/KURE-Sparse-nano-inference-free' "$ROOT/gh.log"; check "릴리스 글에 원본 모델을 적는다" $?
+
+CATALOG="$REPO/internal/pack/catalog.json"
+compare() { python3 -I "$REPO/scripts/pack/bundle.py" compare --catalog "$ROOT/catalog.json" --out "$OUT" > "$ROOT/out" 2>&1; }
+unpacked() { # none | wrong: 목록의 linux-arm64 풀린 크기를 바꾼 사본
+	python3 -I - "$CATALOG" "$ROOT/catalog.json" "$1" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+for platform, p in c["packs"][1]["platforms"].items():
+    if sys.argv[3] == "none":
+        del p["unpacked"]
+    elif platform == "linux-arm64":
+        p["unpacked"] += 1
+json.dump(c, open(sys.argv[2], "w"))
+PY
+}
+unpacked none && compare; check "목록에 풀린 크기가 없으면 견주지 않는다" $?
+unpacked wrong && ! compare && grep -q unpacked "$ROOT/out" && grep -q linux-arm64 "$ROOT/out"
+check "목록의 풀린 크기가 묶음과 다르면 멈춘다" $?
 
 arm="${OUT:?}/${PREFIX:?}-linux-arm64.tar.gz"
 cp "$arm" "$ROOT/keep.tgz"
