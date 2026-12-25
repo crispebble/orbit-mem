@@ -35,8 +35,12 @@ import (
 const packScale = 3.52
 
 // packEncoder answers as the encoder of a pack does: every word of the text that the word table has gets the
-// highest strength.
+// highest strength. It does not start when the model file is another, and cannot encode a text with 못만들.
 func packEncoder(args []string) int {
+	if body, err := os.ReadFile(filepath.Join(args[1], manifest.BodyFile)); err != nil || string(body) != "body" {
+		fmt.Fprintln(os.Stderr, "bad model")
+		return 1
+	}
 	b, err := os.ReadFile(filepath.Join(args[1], manifest.VocabFile))
 	if err != nil {
 		panic(err)
@@ -58,6 +62,10 @@ func packEncoder(args []string) int {
 		}
 		if err := json.Unmarshal(line, &req); err != nil {
 			panic(err)
+		}
+		if strings.Contains(req.Text, "못만들") {
+			fmt.Printf("{\"id\":%d,\"error\":\"no\"}\n", req.ID)
+			continue
 		}
 		raw := make([]float32, 64)
 		for _, id := range vocab.Document(req.Text, 512) {
