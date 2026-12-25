@@ -38,6 +38,8 @@ type Store struct {
 	findStep func()
 	// rankStep, when set, runs in FindScored after its read transaction ended, before it filters and orders.
 	rankStep func()
+	// words keeps the words of the memories for the finds with FindInput.Related (wordsim.go).
+	words wordIndex
 }
 
 const schema = `
@@ -1573,7 +1575,16 @@ func (s *Store) History(id string) ([]Version, error) {
 
 // FindInput selects memories.
 type FindInput struct {
-	Query   string
+	Query string
+	// Queries are other phrases for what Query asks. A memory that matches any phrase is found, and its score is
+	// the mean over the phrases (0 for one it does not match). Blank phrases and ones that say the same as an
+	// earlier one (Normalize) are left out; without any phrase left it is an empty query.
+	Queries []string
+	// Related adds to the score of each phrase the word similarity (wordsim.go) and the matches of the phrase
+	// widened by the dictionary (synonyms.go), so a memory written in other words of the same meaning is found.
+	// Only a find a caller asked for sets it; the recall of a request and a task and the save check do not: their
+	// thresholds are set on the keyword score alone.
+	Related bool
 	Kinds   []string
 	States  []string // 비우면 후보와 확정
 	Project string   // "project:<키>": 전역과 이 프로젝트. 비우면 전역만(AllProjects가 아니면)
@@ -1596,8 +1607,9 @@ type FindInput struct {
 	SkipUnknownTokens bool
 }
 
-// Hit is a found memory with its score for the query: 0~1 for each query on its own (rank.go), 1 for an
-// empty query.
+// Hit is a found memory with its score for the query: 0~1 for each query on its own (rank.go), the mean over
+// the phrases when there are several, 1 for an empty query. With FindInput.Related it can be over 1, up to
+// 1 + wordSimWeight + synonymWeight: it orders the hits of one find and is not a share.
 type Hit struct {
 	Memory Memory
 	Score  float64
@@ -1624,6 +1636,10 @@ func (s *Store) Find(in FindInput) ([]Memory, error) {
 // All of it is read in one read transaction, so the scores and the memories are of one moment even while
 // another connection writes; the transaction ends before filtering and ordering. It only reads, so it works
 // on a read-only store.
+//
+// The score of a phrase is its keyword score and, with in.Related, wordSimWeight × its word similarity +
+// synonymWeight × the keyword score of its widened words, so it can be over 1 (see Hit). The word similarity
+// only orders: a memory is found by the keywords or the widened words of some phrase.
 func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 	// ReadOnly는 쓰기 잠금 없이 연다: modernc sqlite는 _txlock=immediate 연결에서도 이때 BEGIN(DEFERRED)을 쓴다. WAL이라
 	// 다른 연결의 쓰기를 막지 않고 첫 읽기의 시점을 끝까지 본다. 읽기 전용 열기(mode=ro)에서도 된다.
@@ -1658,15 +1674,41 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 			return !contains(asked, m.State) && v.Why(m) == WhyCurrent
 		})
 	}
+	if read.words != nil {
+		// 단어 나누기와 계산은 트랜잭션 밖에서 한다: 처음에는 모든 기억을 나눠 오래 걸린다.
+		ids := make([]string, len(read.all))
+		for i, m := range read.all {
+			ids[i] = m.ID
+		}
+		for id, v := range s.words.similarities(*read.words, in.phrases(), ids) {
+			read.scores[id] += wordSimWeight * v
+		}
+	}
 	return rankFind(in, read), nil
 }
 
+// phrases are Query and Queries in order, less the blank ones and the ones equal to an earlier one after
+// Normalize.
+func (in FindInput) phrases() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range append([]string{in.Query}, in.Queries...) {
+		if key := Normalize(p); strings.TrimSpace(p) != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // findRead is what a find reads in its transaction: the memories in its states that it may return, and
-// their scores (nil for an empty query, where every memory scores 1).
+// their scores (nil for an empty query, where every memory scores 1). words is what the word similarity is still
+// to be computed from, nil when it was not asked for or nothing was found.
 type findRead struct {
 	all    []Memory
 	scores map[string]float64
 	empty  bool
+	words  *wordRead
 }
 
 func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
@@ -1680,7 +1722,8 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		states = append(slices.Clone(states), StateCurrent)
 	}
 	// 빈 질의(공백뿐)는 색인을 거치지 않고 모두 1점이다. 토큰이 없는 질의(기호뿐)는 아무것도 맞지 않는다.
-	r := findRead{empty: strings.TrimSpace(in.Query) == ""}
+	phrases := in.phrases()
+	r := findRead{empty: len(phrases) == 0}
 	var err error
 	if r.empty {
 		if r.all, err = listTx(q, states); err != nil {
@@ -1691,12 +1734,35 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		}
 		return r, nil
 	}
-	qs := scoreTokens(in.Query)
-	if len(qs) == 0 {
-		return r, nil
+	r.scores = map[string]float64{}
+	step := s.findStep // 첫 읽기 뒤에 한 번만 부른다
+	add := func(text string, weight float64) error {
+		qs := scoreTokens(text)
+		if len(qs) == 0 {
+			return nil
+		}
+		found, err := queryScores(q, qs, in.SkipUnknownTokens, step)
+		if err != nil {
+			return err
+		}
+		step = nil
+		for id, sc := range found {
+			r.scores[id] += weight * sc
+		}
+		return nil
 	}
-	if r.scores, err = queryScores(q, qs, in.SkipUnknownTokens, s.findStep); err != nil {
-		return r, err
+	for _, p := range phrases {
+		if err := add(p, 1); err != nil {
+			return r, err
+		}
+		if in.Related {
+			if err := add(synonymQuery(wordsOf(p)), synonymWeight); err != nil {
+				return r, err
+			}
+		}
+	}
+	for id := range r.scores {
+		r.scores[id] /= float64(len(phrases))
 	}
 	ids := make([]string, 0, len(r.scores))
 	for id, sc := range r.scores {
@@ -1704,7 +1770,11 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 			ids = append(ids, id)
 		}
 	}
-	r.all, err = memoriesTx(q, ids, states)
+	if r.all, err = memoriesTx(q, ids, states); err != nil || !in.Related || len(r.all) == 0 {
+		return r, err
+	}
+	words, err := s.words.read(q)
+	r.words = &words
 	return r, err
 }
 
