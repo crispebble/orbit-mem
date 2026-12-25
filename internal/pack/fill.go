@@ -22,9 +22,11 @@ import (
 const (
 	// maxTries is how many fills try a memory that cannot be encoded.
 	maxTries = 3
-	// maxFailures is how many memories may fail in one fill before the encoder is what is wrong, even though it
-	// passes the check in between: each failure can take a whole time limit, and an encoder that works for a few
-	// texts after every start would go on like that through all memories.
+	// maxFailures is how many times the encoder may become useless at a memory in one fill, by taking too long, by
+	// ending, or by leaving the protocol, before the encoder is what is wrong, even though it passes the check in
+	// between: each time can take a whole time limit, and an encoder that works for a few texts after every start
+	// would go on like that through all memories. An answer that a text cannot be encoded does not count, however
+	// many there are: it comes fast, and those memories must not keep the others from being filled.
 	maxFailures = 5
 )
 
@@ -71,9 +73,10 @@ type FillResult struct {
 // more, and leaves those of other packs alone. It does not look at the settings.
 //
 // A memory that fails while the encoder passes the self check of the pack is left for the next fill, three times at
-// most as long as its text is the same. When the encoder does not start, fails the self check, or fails at one memory
-// after another, the error is ErrEncoder, and the reason is kept in the vector file until a vector can be made again.
-// The error is ErrSchema for a memory DB this program should not read, and that of ctx when it ends.
+// most as long as its text is the same. When the encoder does not start, fails the self check, or hangs or ends at one
+// memory after another, the error is ErrEncoder, and the reason is kept in the vector file until a vector can be made
+// again. Memories for which the encoder answers with an error never end the fill, however many they are. The error is
+// ErrSchema for a memory DB this program should not read, and that of ctx when it ends.
 func Fill(ctx context.Context, in FillInput) (FillResult, error) {
 	if in.NewEncoder == nil {
 		in.NewEncoder = func(ctx context.Context) (Encoder, error) { return StartEncoder(ctx, in.Dir) }
@@ -121,6 +124,7 @@ type filler struct {
 	fingerprint string
 	vectors     *vectorFile
 	encoder     Encoder // nil until it is needed
+	useless     int     // how often a memory left the encoder of no use (maxFailures)
 	result      FillResult
 }
 
@@ -191,9 +195,12 @@ func (f *filler) one(ctx context.Context, id string) error {
 	if err := f.store(id, key, v, failed); err != nil {
 		return err
 	}
-	if f.result.Failed >= maxFailures {
+	if failed == nil || refused(failed) {
+		return nil
+	}
+	if f.useless++; f.useless >= maxFailures {
 		// failed를 감싸지 않고 글만 옮긴다: 이 실행기는 기억의 글을 읽었으니 그것이 한 말을 남기면 안 된다.
-		return f.fault(ctx, fmt.Errorf("the encoder failed for %d memories, the last time because %s", f.result.Failed, strings.TrimPrefix(failed.Error(), "pack: ")))
+		return f.fault(ctx, fmt.Errorf("the encoder failed %d times, the last time because %s", f.useless, strings.TrimPrefix(failed.Error(), "pack: ")))
 	}
 	return nil
 }

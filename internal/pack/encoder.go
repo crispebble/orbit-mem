@@ -24,11 +24,19 @@ var ErrEncoder = errors.New("pack: the encoder does not work")
 // encoderError keeps what the encoder said apart from what went wrong. The encoder is a program that has read the
 // texts of memories, so its words can hold them.
 type encoderError struct {
-	reason string
-	words  string // the encoder's own, unchecked
+	reason  string
+	words   string // the encoder's own, unchecked
+	refused bool   // the encoder answered that it cannot do this text, and goes on working
 }
 
 func (e *encoderError) Error() string { return "pack: " + e.reason }
+
+// refused says whether err is the answer of an encoder that a text cannot be encoded. Every other error means that the
+// encoder is of no use any more, an error that is not from this package too: nothing says how long it took.
+func refused(err error) bool {
+	var e *encoderError
+	return errors.As(err, &e) && e.refused
+}
 
 // maxWords is how much of what the encoder said is kept, in bytes.
 const maxWords = 500

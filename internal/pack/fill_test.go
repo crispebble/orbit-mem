@@ -262,6 +262,8 @@ func TestFill_실행기의_고장은_까닭을_적고_기억의_실패로_세지
 	}{
 		"준비되지 않는다":   {fake{Start: "exit"}, "body.onnx: no such file"},
 		"모든 글에서 멈춘다": {fake{On: "*", Do: "hang"}, "too long"},
+		// 오류 답은 상한에 세지 않으므로, 자가 점검이 없으면 모든 기억을 실패로 적는다.
+		"모든 글에 오류로 답한다": {fake{On: "*", Do: "error"}, "could not encode"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
@@ -397,13 +399,51 @@ func TestFill_남기는_오류에_기억의_글이_없다(t *testing.T) {
 	}
 }
 
+// 오류 답은 빨라서 많아도 나머지를 막을 까닭이 없다. 가장 새것이 늘 실패하면 상한에 걸리는 채우기는 다시 불러도 한 건도 못 만든다.
+func TestFill_오류_답을_받는_기억이_많아도_한_번에_나머지가_모두_찬다(t *testing.T) {
+	b := newBox(t)
+	b.saveMany(20)
+	var bad []string
+	for i := range 2 * maxFailures {
+		bad = append(bad, b.save(fmt.Sprintf("독 %d", i)).ID)
+	}
+	b.behave(fake{On: "독", Do: "error"})
+	in := b.input(nil)
+	in.NewEncoder = nil
+	in.Retry = true
+	for range 2 {
+		if r := b.fill(in); r.Failed != len(bad) {
+			t.Fatalf("%+v", r)
+		}
+		b.wantAllFilled(bad...)
+		if e, _ := b.fault(); e != "" || len(b.tries()) != len(bad) {
+			t.Fatalf("고장 %q, 실패 %v", e, b.tries())
+		}
+	}
+}
+
+// 규약의 오류 답이 아닌 실패는 얼마나 걸렸는지 모르므로 센다.
+func TestFill_까닭을_모르는_실패가_이어지면_고장으로_끝난다(t *testing.T) {
+	b := newBox(t)
+	b.saveMany(maxFailures + 1)
+	r, err := Fill(context.Background(), b.input(func(text string) ([]byte, error) {
+		if strings.HasPrefix(text, "점검") {
+			return works(text)
+		}
+		return nil, errors.New("x")
+	}))
+	if !errors.Is(err, ErrEncoder) || r.Failed != maxFailures {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
 // 기억마다 실패해 고장으로 끝낼 때도 실행기가 한 말을 옮기지 않는다.
 func TestFill_이어진_실패로_적는_고장에도_기억의_글이_없다(t *testing.T) {
 	b := newBox(t)
 	for i := range maxFailures {
 		b.save(fmt.Sprintf("비밀 %d", i))
 	}
-	b.behave(fake{On: "비밀", Do: "error"})
+	b.behave(fake{On: "비밀", Do: "crash"})
 	in := b.input(nil)
 	in.NewEncoder = nil
 	_, err := Fill(context.Background(), in)
