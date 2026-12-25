@@ -79,7 +79,8 @@ type File struct {
 }
 
 // SelfCheck is a question, three texts and the score each text must get, to see that an installed
-// pack computes what it computed when it was made.
+// pack computes what it computed when it was made. A score is what sparse.Query.Score returns for the
+// question as its only phrase and the vector of the text, with the scale of the pack.
 type SelfCheck struct {
 	Query  string    `json:"query"`
 	Texts  []string  `json:"texts"`
