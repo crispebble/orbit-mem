@@ -3,6 +3,7 @@ module github.com/crispebble/orbit-mem
 go 1.27.1
 
 require (
+	github.com/ebitengine/purego v0.11.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.42.0
