@@ -240,6 +240,9 @@ func withFix(err error) error {
 func (a *app) packResult(r pack.Result) {
 	say := func(s string) { fmt.Fprintln(a.stdout, s) }
 	a.packComparison(r.Check)
+	if r.Unremoved != nil {
+		defer fmt.Fprintln(a.stderr, i18n.T("cli.pack.unremoved", r.Unremoved))
+	}
 	switch {
 	case r.Check.Worse && r.On && r.Kept != "":
 		say(i18n.T("cli.pack.worse_on"))

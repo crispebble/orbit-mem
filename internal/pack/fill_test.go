@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1050,5 +1051,157 @@ func TestForget_깨진_벡터_파일은_지운다(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// leftovers is a box whose vectors, of two packs, are of a memory that is current, one that was replaced, one that was
+// put away, and one that a program without packs removed for good.
+func leftovers(t *testing.T) (b *box, kept []string) {
+	t.Helper()
+	b = newBox(t)
+	old, away, gone := b.save("계약 옛값"), b.save("치울 것"), b.save("지울 것")
+	b.fill(b.input(works))
+	if _, err := b.raw().Exec(`INSERT INTO vectors SELECT '다른 지문', memory_id, text_key, v FROM vectors;
+		INSERT INTO skips SELECT '셋째 지문', memory_id, text_key, 1, 'x' FROM vectors WHERE fingerprint='다른 지문'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.Save(memory.SaveInput{Kind: memory.KindFact, Title: "계약 새 값", Scope: memory.ScopeGlobal,
+		Source: memory.Source{Kind: memory.SourceSession}, Supersedes: []string{old.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.SetState(away.ID, memory.StateRemoved, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.Forget(memory.ForgetInput{IDs: []string{gone.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	kept = []string{old.ID, away.ID}
+	slices.Sort(kept)
+	return b, kept
+}
+
+// others are the memories with a row of a fingerprint that is not that of the pack.
+func (b *box) others(table string) []string {
+	b.t.Helper()
+	rows, err := b.raw().Query(`SELECT memory_id FROM `+table+` WHERE fingerprint<>? ORDER BY memory_id`, b.fingerprint())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			b.t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestWork_영구_삭제한_기억의_벡터를_어떤_상태에서도_지운다(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*box)
+		fails  bool
+	}{
+		"켜져 있다":    {func(*box) {}, false},
+		"꺼져 있다":    {func(b *box) { b.turn(false) }, false},
+		"설정에 없다":   {func(b *box) { b.choose(nil) }, false},
+		"파일이 망가졌다": {func(b *box) { os.Remove(filepath.Join(b.dir, "pack.json")) }, true},
+		"모르는 버전이다": {func(b *box) { b.choose(&config.SearchPack{Name: b.m.Name, Version: "없는 버전", On: true}) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, kept := leftovers(t)
+			c.change(b)
+			if err := Work(context.Background(), b.home); (err != nil) != c.fails {
+				t.Fatal(err)
+			}
+			for _, table := range []string{"vectors", "skips"} {
+				if got := b.others(table); !slices.Equal(got, kept) {
+					t.Errorf("%s: %v, want %v", table, got, kept)
+				}
+			}
+			if name != "켜져 있다" {
+				if got := b.stored(); len(got) != 2 {
+					t.Errorf("이 확장팩의 벡터 %d개", len(got))
+				}
+			}
+		})
+	}
+}
+
+func TestWork_기억을_확실히_모르면_벡터를_지우지_않는다(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*box) (undo func())
+		fails  bool
+	}{
+		"기억 DB가 없다": {func(b *box) func() {
+			b.store.Close()
+			for _, n := range []string{"memory.db", "memory.db-wal", "memory.db-shm"} {
+				os.Remove(filepath.Join(b.home, n))
+			}
+			return nil
+		}, false},
+		"스키마가 다르다": {func(b *box) func() {
+			if _, err := b.store.DB().Exec(`UPDATE meta SET value='999' WHERE key='schema.version'`); err != nil {
+				b.t.Fatal(err)
+			}
+			return nil
+		}, false}, // 꺼진 확장팩에는 고칠 것이 없다
+		"목록을 읽지 못한다": {func(b *box) func() {
+			if _, err := b.store.DB().Exec(`UPDATE memories SET created_at='x'`); err != nil {
+				b.t.Fatal(err)
+			}
+			return nil
+		}, true},
+		"다른 쪽이 벡터를 쓴다": {func(b *box) func() {
+			unlock, ok, err := Lock(b.home, 0)
+			if err != nil || !ok {
+				b.t.Fatal(ok, err)
+			}
+			return unlock
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := leftovers(t)
+			b.turn(false)
+			undo := c.change(b)
+			if err := Work(context.Background(), b.home); (err != nil) != c.fails {
+				t.Errorf("%v", err)
+			}
+			if undo != nil {
+				undo()
+			}
+			if v, s := b.others("vectors"), b.others("skips"); len(v) != 3 || len(s) != 3 {
+				t.Errorf("지웠다: %v %v", v, s)
+			}
+		})
+	}
+}
+
+func TestWork_꺼져_있어도_깨진_벡터_파일은_지우고_더_새_파일은_둔다(t *testing.T) {
+	for _, how := range []string{"다른 내용", "깨진 장", "표가 없다"} {
+		t.Run(how, func(t *testing.T) {
+			b := newBox(t)
+			b.save("계약")
+			b.fill(b.input(works))
+			b.turn(false)
+			b.spoil(how)
+			b.work()
+			for _, name := range b.files() {
+				if strings.HasPrefix(name, VectorsName) {
+					t.Errorf("%s가 남았다", name)
+				}
+			}
+		})
+	}
+	b, _ := leftovers(t)
+	b.turn(false)
+	if _, err := b.raw().Exec(`PRAGMA user_version=2`); err != nil {
+		t.Fatal(err)
+	}
+	b.work()
+	if got := b.others("vectors"); len(got) != 3 {
+		t.Errorf("더 새 파일을 고쳤다: %v", got)
 	}
 }

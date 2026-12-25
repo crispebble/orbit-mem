@@ -2,7 +2,7 @@
 # 릴리스 자산을 dist/에 만든다: 버전은 internal/version 기준이다.
 #   scripts/release.sh            빌드 + 체크섬만(발행하지 않음)
 #   scripts/release.sh --check-versions [루트]  세 버전 일치만 검사
-#   scripts/release.sh --publish  빌드 뒤 태그 vX.Y.Z로 GitHub Release를 올린다(깨끗한 origin/main 끝에서만)
+#   scripts/release.sh --publish  빌드 뒤 태그 vX.Y.Z로 GitHub Release를 올린다(깨끗한 origin/main 끝에서, 확장팩 목록이 차 있을 때만)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -20,11 +20,32 @@ check_versions() {
 		return 1
 	fi
 }
+
+# 확장팩 목록이 비어 있으면 사용자가 확장팩을 설치할 수 없는 판이 나간다.
+check_catalog() {
+	python3 -I - internal/pack/catalog.json <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    packs = json.load(f)["packs"]
+empty = ["%s %s %s" % (p["name"], p["version"], name) for p in packs for name, d in sorted(p["platforms"].items())
+         if not (d.get("url") and d.get("size") and d.get("sha256"))]
+empty += ["%s %s: 플랫폼이 없음" % (p["name"], p["version"]) for p in packs if not p["platforms"]]
+if not packs:
+    empty = ["확장팩이 하나도 없음"]
+if empty:
+    print("%s에 주소, 크기, SHA-256이 빈 곳이 있어 올리지 않습니다. 확장팩 묶음을 먼저 공개하고 그 값을 적으세요:" % path, file=sys.stderr)
+    for e in empty:
+        print("  " + e, file=sys.stderr)
+    sys.exit(1)
+PY
+}
 if [[ "${1:-}" == "--check-versions" ]]; then
 	check_versions "${2:-.}" || exit 1
 	echo "버전 일치"; exit 0
 fi
 check_versions . || exit 1
+if [[ "${1:-}" == "--publish" ]]; then check_catalog || exit 1; fi
 
 VERSION="$(sed -n 's/.*Version *= *"\([^"]*\)".*/\1/p' internal/version/version.go | head -n1)"
 [[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+$ ]] || { echo "버전을 읽지 못했거나 0.x가 아닙니다: '$VERSION'" >&2; exit 1; }

@@ -14,7 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// 아래 시험은 사건을 손으로 만들지 않고, 두 기록 경로(MCP 서버와 호스트 호출)가 남긴 것을 다시 찾는다.
+// 아래 시험은 사건을 손으로 만들지 않고, 기록 경로마다(지표를 켜거나 끈 MCP 서버, 호스트 호출)가 남긴 것을 다시 찾는다.
 
 const recordProject = "project:github.com/a/here"
 
@@ -26,7 +26,7 @@ func recordStore(t *testing.T) *memory.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	s.Metrics = func() bool { return true } // MCP 사건의 세션은 수집이 켜져 있을 때만 남는다
+	s.Metrics = func() bool { return true }
 	return s
 }
 
@@ -51,24 +51,33 @@ var recordPaths = map[string]caller{
 			t.Fatal(err)
 		}
 	},
-	"MCP": func(t *testing.T, s *memory.Store, session, name string, args map[string]any) {
+	"지표를 켠 MCP": throughServer,
+	// 기본 설정에서는 MCP 사건에 세션이 남지 않는다.
+	"지표를 끈 MCP": func(t *testing.T, s *memory.Store, session, name string, args map[string]any) {
 		t.Helper()
-		ctx := context.Background()
-		ct, st := mcp.NewInMemoryTransports()
-		server, err := mcpserver.New(s, mcpserver.Options{Project: recordProject, Session: session}).Connect(ctx, st, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer server.Close()
-		client, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		if res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err != nil || res.IsError {
-			t.Fatalf("%s: %+v %v", name, res, err)
-		}
+		s.Metrics = nil
+		throughServer(t, s, session, name, args)
 	},
+}
+
+// throughServer calls a tool of an MCP server that is started for the call. session is the one the server gives itself.
+func throughServer(t *testing.T, s *memory.Store, session, name string, args map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	ct, st := mcp.NewInMemoryTransports()
+	server, err := mcpserver.New(s, mcpserver.Options{Project: recordProject, Session: mcpserver.RunSessionPrefix + session}).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err != nil || res.IsError {
+		t.Fatalf("%s: %+v %v", name, res, err)
+	}
 }
 
 func TestCheck_거른_검색의_기록은_세지_않는다(t *testing.T) {
@@ -112,12 +121,36 @@ func TestCheck_global로_찾은_기록은_global로_다시_찾는다(t *testing.
 			const searches = 30
 			for i := range searches {
 				session := fmt.Sprint(i)
-				call(t, s, session, "memory_find", map[string]any{"query": "계약", "scope": "global"})
+				call(t, s, session, "memory_find", map[string]any{"query": fmt.Sprintf("계약 zz%d", i), "scope": "global"})
 				call(t, s, session, "memory_get", map[string]any{"ids": []string{m.ID}})
 			}
 			got, err := pack.Check(s, nil, false)
 			if err != nil || got.Searches != searches || got.Without != searches {
 				t.Fatalf("%+v %v", got, err)
+			}
+		})
+	}
+}
+
+// 확장팩을 켜기 전의 비교는 지표를 켜지 않은 사람에게도 있어야 한다.
+func TestCheck_대화마다_뜬_서버의_기록으로_견준다(t *testing.T) {
+	for path, call := range recordPaths {
+		t.Run(path, func(t *testing.T) {
+			s := recordStore(t)
+			m := recordSave(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "계약 해지", Scope: recordProject})
+			const searches = 40
+			for i := range searches {
+				session := fmt.Sprint(i)
+				call(t, s, session, "memory_find", map[string]any{"query": fmt.Sprintf("계약 zz%d", i)})
+				call(t, s, session, "memory_get", map[string]any{"ids": []string{m.ID}})
+			}
+			got, err := pack.Check(s, nil, false)
+			if err != nil || got.Skipped || got.Searches != searches || got.Without != searches {
+				t.Fatalf("%+v %v", got, err)
+			}
+			events, err := s.Events(memory.EventFilter{FromDay: "0000-00-00", ToDay: "9999-99-99", KindPrefix: memory.EventToolPrefix})
+			if err != nil || len(events) != 2*searches || (events[0].Session == "") != (path == "지표를 끈 MCP") {
+				t.Fatalf("사건 %d건 %v", len(events), err)
 			}
 		})
 	}

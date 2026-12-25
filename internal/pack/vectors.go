@@ -65,9 +65,12 @@ func (f *vectorFile) close() { f.db.Close() }
 
 // openVectors opens the vector file that is there, without the lock. The error is fs.ErrNotExist when there is no
 // file, or one that is still being made; damaged tells whether it has to be made again.
-func openVectors(home string) (*vectorFile, error) {
+func openVectors(home string) (*vectorFile, error) { return openVectorsWithin(home, quickBusy) }
+
+// openVectorsWithin is openVectors for one who can wait for other processes up to busy.
+func openVectorsWithin(home string, busy time.Duration) (*vectorFile, error) {
 	db, err := sqlitedb.OpenWith(filepath.Join(home, VectorsName),
-		sqlitedb.Options{Busy: quickBusy, Pragmas: vectorsPragmas, Existing: true})
+		sqlitedb.Options{Busy: busy, Pragmas: vectorsPragmas, Existing: true})
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +240,24 @@ func (f *vectorFile) skips(fingerprint string) (map[string]skip, error) {
 	return out, rows.Err()
 }
 
+// ids are the memories with a vector or a failure of any fingerprint.
+func (f *vectorFile) ids() ([]string, error) {
+	rows, err := f.db.Query(`SELECT memory_id FROM vectors UNION SELECT memory_id FROM skips`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // statement is one SQL statement with its arguments.
 type statement struct {
 	query string
@@ -316,7 +337,7 @@ func (f *vectorFile) drop(fingerprint string, ids []string) error {
 // Forget removes the vectors of memories that were removed for good, those of every pack, whether or not a pack is
 // in use. Call it after the memories are gone. It does not wait for a fill that is running: a fill looks again
 // whether the memory is there after it wrote its vector. Without a vector file it does nothing. After an error the
-// vectors may still be there; the next fill of the pack removes them.
+// vectors may still be there; the next Work removes them.
 func Forget(home string, ids []string) error {
 	err := forget(home, ids)
 	if !damaged(err) {

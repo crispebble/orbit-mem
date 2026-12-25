@@ -52,14 +52,15 @@ type pastSearch struct {
 	scope   string          // the scope asked for
 	folder  string          // the project scope of the folder it was asked in
 	at      int64           // of its latest repeat
-	read    []string        // the ids read after it
+	read    []string        // the ids read after its latest repeat
 	answers []memory.Memory // the memories of read that are current values now
 }
 
 // Check runs the past searches of the record again, by the keywords alone and with mean, to tell whether a pack
 // does clearly worse than no pack before it is switched on. A search is a memory_find of the record; its right
-// answers are the memories it returned that the same session then read with memory_get within 10 minutes and that
-// are current values now. A search without any is not counted, and one repeated in a session counts once.
+// answers are the memories it returned that were then read with memory_get within 10 minutes, in the same session or,
+// where the record has none, in the same folder, and that are current values now. A search without any is not counted.
+// One that is repeated counts once, with what was read after its last time.
 // stripParticles is the setting memory_find follows (config findStripParticles). It only reads s.
 //
 // A nil mean makes both sides equal. ErrNotApplied when mean is not nil, the searches were run (not Skipped) and
@@ -103,8 +104,8 @@ func Check(s *memory.Store, mean memory.MeaningFunc, stripParticles bool) (Check
 	return out, nil
 }
 
-// pastSearches are the searches of the record that a read followed, newest first. A read is linked as the usage
-// metrics link it (sessionlink.Calls): to the latest find of the session that returned the id.
+// pastSearches are the searches of the record that a read followed, newest first. A read is linked to the latest find
+// that returned the id among those with the same key (sessionlink.Calls).
 func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 	events, err := s.Events(memory.EventFilter{FromDay: "0000-00-00", ToDay: "9999-99-99", KindPrefix: memory.EventToolPrefix})
 	if err != nil {
@@ -116,7 +117,7 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 	}
 	var calls sessionlink.Calls
 	searches := map[string]*pastSearch{}
-	found := map[string]map[string]returned{} // session → id → the latest find that returned it
+	found := map[string]map[string]returned{} // key of the calls → id → the latest find that returned it
 	for _, e := range events {
 		session := calls.Key(e)
 		if session == "" {
@@ -153,7 +154,13 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 				p = &pastSearch{key: key, query: d.Query, queries: d.Queries, scope: d.Scope, folder: e.Scope}
 				searches[key] = p
 			}
-			p.at = e.At
+			// 폴더로 이으면 몇 달 사이의 같은 질의가 한 건이 된다. 옛 정답까지 모으면 그 가운데 하나만 나와도 찾은 것이 된다.
+			p.at, p.read = e.At, nil
+			for id, r := range found[session] {
+				if r.search == p {
+					delete(found[session], id)
+				}
+			}
 			if found[session] == nil {
 				found[session] = map[string]returned{}
 			}

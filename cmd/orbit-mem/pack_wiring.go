@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/pack"
@@ -22,6 +25,16 @@ func startPackWork(cfg config.Config) {
 		return
 	}
 	_ = startBackground("pack", "work")
+}
+
+// startPackUpkeep is startPackWork for the start of a session. It also starts the process without a pack that is on, when
+// there are vectors: an orbit-mem that knows no packs may have removed their memories for good.
+func startPackUpkeep(cfg config.Config) {
+	if _, err := os.Lstat(filepath.Join(paths().Home, pack.VectorsName)); err == nil {
+		_ = startBackground("pack", "work")
+		return
+	}
+	startPackWork(cfg)
 }
 
 // packChanged gives what to call after memories changed: startPackWork with the settings of that moment.

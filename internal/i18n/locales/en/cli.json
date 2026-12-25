@@ -429,7 +429,7 @@
   "cli.forget.cancelled": "Cancelled. Nothing deleted.",
   "cli.forget.done": "Deleted %d memories for good: %s",
   "cli.forget.touched": "These memories stay superseded; the one that replaced them was deleted: %s",
-  "cli.forget.vectors_left": "The memories are deleted, but their search vectors could not be removed. The search model pack removes them the next time it fills vectors: %s",
+  "cli.forget.vectors_left": "The memories are deleted, but their search vectors could not be removed. They are removed when the next session starts: %s",
   "cli.backup.restore_forgotten": "This copy holds forgotten memories (%d): they come back with the restore. Forget them again afterwards if they must stay gone.",
   "cli.backup.restore_forgotten_unchecked": "Could not check which forgotten memories this copy holds (%v). Restoring may bring back memories you forgot.",
   "cli.migrate.rejected": "skipped by the entry check: %s \"%s\" — %s",
