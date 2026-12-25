@@ -132,6 +132,18 @@ func TestCheck_이어지는_읽기만_센다(t *testing.T) {
 	tool := func(name, session string) func(*record, string) {
 		return func(r *record, _ string) { r.event("tool."+name, session, "", map[string]any{"ok": true}) }
 	}
+	const here = "project:github.com/a/here"
+	in := func(session, folder string) func(*record, string) {
+		return func(r *record, id string) {
+			r.event("tool.memory_find", session, folder, map[string]any{"ok": true, "query": "계약", "ids": []string{id}})
+		}
+	}
+	readIn := func(session, folder string) func(*record, string) {
+		return func(r *record, id string) {
+			r.event("tool.memory_get", session, folder, map[string]any{"ok": true, "ids": []string{id}})
+		}
+	}
+	learn := func(r *record, _ string) { r.event("tool.memory_learn_material", "", here, map[string]any{"ok": true}) }
 	type steps = []func(*record, string)
 	for name, c := range map[string]struct {
 		steps steps
@@ -143,7 +155,13 @@ func TestCheck_이어지는_읽기만_센다(t *testing.T) {
 		"찾기 전에 읽음":                {steps{read("s"), found("s")}, 0},
 		"다른 세션에서 읽음":              {steps{found("s"), read("다른")}, 0},
 		"세션이 빈 사건":                {steps{found(""), read("")}, 0},
-		"호스트가 세션을 주지 않음":          {steps{found("run-1"), read("run-1")}, 0},
+		"세션 없이 같은 폴더에서 읽음":        {steps{in("", here), readIn("", here)}, 1},
+		"세션 없이 다른 폴더에서 읽음":        {steps{in("", here), readIn("", "path:/a/there")}, 0},
+		"세션이 있는 찾기를 세션 없이 읽음":     {steps{in("s", here), readIn("", here)}, 0},
+		"폴더와 이름이 같은 세션":           {steps{in("", here), read(here)}, 0},
+		"세션 없는 정리의 찾기":            {steps{learn, in("", here), readIn("", here)}, 0},
+		"서버가 지어낸 세션":              {steps{found("run-1"), read("run-1")}, 1},
+		"서버가 지어낸 다른 세션":           {steps{found("run-1"), read("run-2")}, 0},
 		"하위 에이전트가 찾고 본체가 읽음":      {steps{found("s/agent"), read("s")}, 1},
 		"두 검색이 낸 id는 마지막 검색에 잇는다": {steps{found("s"), func(r *record, id string) { r.found("s", "갱신", id) }, read("s")}, 1},
 		"결과에 없던 id를 읽음":           {steps{find(true, "s", "계약", "m-other"), read("s")}, 0},
@@ -433,5 +451,43 @@ func TestCheck_조사_떼기_설정을_memory_find처럼_따른다(t *testing.T)
 		if err != nil || got.Without != want || got.With != want {
 			t.Errorf("조사 떼기 %v: %+v %v, want %d", strip, got, err, want)
 		}
+	}
+}
+
+// 폴더로 이으면 몇 달 사이의 같은 질의가 한 건이 된다. 정답은 마지막으로 찾은 뒤에 읽은 것뿐이다.
+func TestCheck_되풀이한_검색의_정답은_마지막에_찾은_뒤의_읽기다(t *testing.T) {
+	const folder = "project:github.com/a/here"
+	for name, session := range map[string]string{"폴더": "", "세션": "s"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRecord(t)
+			a, b, c := r.global("계약 가"), r.global("계약 나"), r.global("계약 다")
+			find := func(ids ...string) {
+				r.event("tool.memory_find", session, folder, map[string]any{"ok": true, "query": "계약", "ids": ids})
+			}
+			get := func(id string) {
+				r.event("tool.memory_get", session, folder, map[string]any{"ok": true, "ids": []string{id}})
+				r.wait(time.Second)
+			}
+			reads := func(want ...string) {
+				t.Helper()
+				past, err := pastSearches(r.store)
+				var got []string
+				for _, p := range past {
+					got = append(got, p.read...)
+				}
+				if err != nil || len(past) > 1 || !slices.Equal(got, want) {
+					t.Errorf("정답 %v, want %v (%d건, %v)", got, want, len(past), err)
+				}
+			}
+			find(a.ID, b.ID, c.ID)
+			get(a.ID)
+			reads(a.ID)
+			r.wait(time.Minute)
+			find(b.ID, c.ID)
+			get(a.ID) // 앞에서 찾은 것이 낸 id다
+			get(b.ID)
+			get(c.ID)
+			reads(b.ID, c.ID)
+		})
 	}
 }
