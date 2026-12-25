@@ -36,6 +36,39 @@ type call struct {
 
 func (c *call) late() bool { return !time.Now().Before(c.deadline) }
 
+// meaning is Setup.Meaning kept inside this operation: a find or a recall goes on by the keywords when it panics or has
+// not answered in half of the time left, so there is time for the keywords. One that is still running then is left to
+// end on its own; Service.Wait waits for it.
+func (c *call) meaning() memory.MeaningFunc {
+	ask := c.svc.setup.Meaning
+	if ask == nil {
+		return nil
+	}
+	return func(phrases []string) *memory.Meaning {
+		got := make(chan *memory.Meaning, 1) // 기다리는 쪽이 떠난 뒤에도 보내는 쪽이 막히지 않는다
+		c.svc.wg.Add(1)
+		go func() {
+			defer c.svc.wg.Done()
+			var m *memory.Meaning
+			defer func() {
+				if recover() != nil {
+					m = nil
+				}
+				got <- m
+			}()
+			m = ask(phrases)
+		}()
+		timer := time.NewTimer(time.Until(c.deadline) / 2)
+		defer timer.Stop()
+		select {
+		case m := <-got:
+			return m
+		case <-timer.C:
+			return nil
+		}
+	}
+}
+
 func (c *call) close() {
 	if c.store != nil {
 		c.store.Close()
@@ -445,7 +478,7 @@ func (c *call) recall() (any, *Error) {
 		reserve += inject.NudgeReserve()
 	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
-	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve})
+	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning()})
 	if wantInstruction && !c.late() {
 		if tk, err := c.store.LearnAcquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
@@ -567,9 +600,13 @@ func (c *call) tool() (any, *Error) {
 	if top == "" && c.p.Git && name == "memory_save" {
 		top = project.GitTop(c.p.Dir)
 	}
+	var changed func()
+	if f := c.svc.setup.Changed; f != nil {
+		changed = func() { c.after = append(c.after, f) } // 알리는 일이 답을 늦추지 않게 기록 단계로 미룬다
+	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top,
 		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
-		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }})
+		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error
 		if t, lerr = t.Lower(lvl); lerr != nil {

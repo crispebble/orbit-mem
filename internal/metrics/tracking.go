@@ -17,6 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sessionlink"
 	"github.com/crispebble/orbit-mem/internal/transcript"
 )
 
@@ -428,37 +429,6 @@ type sessionLog struct {
 	missed   map[string]bool
 }
 
-// cleanupCalls follows the learning cleanup of each conversation. The cleanup agent is a subagent, so its finds and
-// reads carry the session of the conversation that started it: from the material call to the done call they are
-// not the conversation's. An agent that dies never calls done, so the span ends at the latest when the ticket
-// expires (memory.LearnRunTTL from a moment no later than the material call). The conversation's own finds and
-// reads made inside the span are left out too; the events do not tell the two apart.
-type cleanupCalls map[string]int64 // 대화 → 빼기가 끝나는 시각(ms)
-
-// skip notes the learning calls and says whether e is a find or a read made inside a cleanup.
-func (k cleanupCalls) skip(e memory.Event, conv string, ok bool) bool {
-	if e.Session == "" {
-		return false
-	}
-	switch e.Kind {
-	case memory.EventToolPrefix + "memory_learn_material":
-		if ok {
-			k[conv] = e.At + memory.LearnRunTTL.Milliseconds()
-		}
-	case memory.EventToolPrefix + "memory_learn_done":
-		delete(k, conv)
-	case memory.EventToolPrefix + "memory_find", memory.EventToolPrefix + "memory_get":
-		return e.At < k[conv]
-	}
-	return false
-}
-
-// joinable says whether a tool call's session can be matched with the hooks' session: the MCP server makes up its
-// own id when the host gave none.
-func joinable(session string) bool {
-	return session != "" && !strings.HasPrefix(session, mcpserver.RunSessionPrefix)
-}
-
 // hostOf is the HostCount of host in t, made when there is none.
 func hostOf(t *Tally, host string, linked bool) *HostCount {
 	for i := range t.Hosts {
@@ -594,7 +564,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			}
 		}
 	}
-	cleanup := cleanupCalls{}
+	cleanup := sessionlink.Cleanups{}
 	period := -1
 	for _, e := range evs {
 		if p := c.period(e.At); p != period { // 꺼져 있던 사이의 압축·주입은 모른다: 앞 구간의 것과 견주지 않는다
@@ -608,7 +578,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 		_ = json.Unmarshal(e.Data, &d)
 		t := c.day(e.Day)
 		ok := d.OK == nil || *d.OK
-		if cleanup.skip(e, c.conversation(e.Session), ok) {
+		if cleanup.Skip(e, c.conversation(e.Session), ok) {
 			continue
 		}
 		switch e.Kind {
@@ -669,7 +639,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 					t.Search.FindsEmpty++
 				}
 			}
-			if joinable(e.Session) {
+			if sessionlink.Joinable(e.Session) {
 				l := of(c.conversation(e.Session))
 				for i, id := range d.IDs {
 					l.found[id] = i
@@ -679,7 +649,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 			if !ok {
 				continue
 			}
-			if !joinable(e.Session) {
+			if !sessionlink.Joinable(e.Session) {
 				if t != nil {
 					t.Search.UnlinkedGets++
 				}

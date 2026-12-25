@@ -1,0 +1,47 @@
+{
+  "packs": [
+    {
+      "name": "kure-sparse-nano",
+      "version": "1",
+      "scoreRule": 1,
+      "keyword": 4,
+      "sure": 10.17,
+      "candidate": 8.14,
+      "recall": {
+        "slope": 0.27,
+        "offset": -0.21,
+        "prior": 100,
+        "kinds": {"lesson": 1, "fact": 1, "decision": 0, "rule": 0},
+        "sure": 7.5,
+        "candidate": 6.0,
+        "floor": 4.0
+      },
+      "platforms": {
+        "darwin-arm64": {
+          "url": "https://github.com/crispebble/orbit-mem/releases/download/pack-kure-sparse-nano-1/orbit-mem-pack-kure-sparse-nano-1-darwin-arm64.tar.gz",
+          "size": 181246341,
+          "sha256": "79c7a06998b6c299fec083d2c2787bd2d5e38acf98a7edfe4757a2b9ca6bfef0",
+          "unpacked": 243014825
+        },
+        "linux-amd64": {
+          "url": "https://github.com/crispebble/orbit-mem/releases/download/pack-kure-sparse-nano-1/orbit-mem-pack-kure-sparse-nano-1-linux-amd64.tar.gz",
+          "size": 181156264,
+          "sha256": "29a7d13a78dc29f1e1b6e7b989fc955bbbd915b336507c758cd61f736c6b3d76",
+          "unpacked": 230539879
+        },
+        "linux-arm64": {
+          "url": "https://github.com/crispebble/orbit-mem/releases/download/pack-kure-sparse-nano-1/orbit-mem-pack-kure-sparse-nano-1-linux-arm64.tar.gz",
+          "size": 178661172,
+          "sha256": "6243d800c6716aa1b15d2a593b2e66f8b48c2ccbdca4039003f62f6904865427",
+          "unpacked": 222664999
+        },
+        "windows-amd64": {
+          "url": "https://github.com/crispebble/orbit-mem/releases/download/pack-kure-sparse-nano-1/orbit-mem-pack-kure-sparse-nano-1-windows-amd64.tar.gz",
+          "size": 175044344,
+          "sha256": "c12978f9f70eab64622b3f737132b665e40f83d8aec78bd0a97a94769042f9f9",
+          "unpacked": 216159424
+        }
+      }
+    }
+  ]
+}

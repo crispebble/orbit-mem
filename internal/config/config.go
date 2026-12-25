@@ -4,9 +4,11 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -160,6 +162,18 @@ type Config struct {
 	// 실사용 지표 수집(계획 T10, 명세 F-10): 기본은 꺼짐이고 설치·업데이트가 켜지 않는다. 켜면 훅·도구가 id·종류·수·시간만
 	// 사건으로 남기고(글은 넣지 않는다) orbit-mem stats가 보인다. 아무것도 이 컴퓨터 밖으로 나가지 않는다.
 	Metrics bool `json:"metrics"`
+
+	// 검색 모델 확장팩(계획 2026-12-25-search-pack-plan): 기억을 찾을 때 어느 확장팩을 쓰는지는 이 값 하나가 정한다. 없으면
+	// 확장팩이 없는 것이다. 이름과 버전은 여기서 검사하지 않는다: 쓸 수 없는 확장팩은 키워드 검색으로 끝날 일이지 설정
+	// 전체를 못 읽을 일이 아니다.
+	SearchPack *SearchPack `json:"searchPack,omitempty"`
+}
+
+// SearchPack names the search model pack of this computer and says whether finds use it.
+type SearchPack struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	On      bool   `json:"on"`
 }
 
 // 회상 문턱의 기본값(계획 1-6 b6 2차). 공개 평가 묶음 전체(internal/bench/testdata/public_set.json, 학습용과 옛 판정용 모두
@@ -447,6 +461,8 @@ func Load(path string) (Config, error) {
 
 // Save writes the configuration. Keys in the file that Config does not know (orbit-code's
 // work settings, a newer version's) are kept as they were; the known keys are overwritten.
+// The file is replaced in one step, so a process that reads it meanwhile gets the settings of
+// before or after, whole. When path is a symbolic link, the file it leads to is replaced.
 func Save(path string, c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -476,7 +492,63 @@ func Save(path string, c Config) error {
 		out[k] = v
 	}
 	b, _ := json.MarshalIndent(out, "", "  ") // 맵은 키 순서로 쓴다
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	return replaceFile(path, append(b, '\n'))
+}
+
+// replaceFile gives the file at path the content b by renaming a new file over it. The file keeps its mode; a new one
+// is for its owner only.
+func replaceFile(path string, b []byte) error {
+	path, err := linkTarget(path)
+	if err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o600)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	// 이름 바꾸기가 한 번에 끝나려면 같은 폴더에 있어야 한다.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // 이름을 바꾼 뒤에는 지울 것이 없다
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync() // 이름만 바뀌고 내용은 아직 디스크에 없는 채로 전원이 꺼지지 않게 한다
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	err = os.Rename(f.Name(), path)
+	// Windows는 다른 프로세스가 읽으려고 연 파일을 덮지 못한다. 읽기는 금방 끝난다.
+	for try := 0; err != nil && runtime.GOOS == "windows" && try < 50; try++ {
+		time.Sleep(20 * time.Millisecond)
+		err = os.Rename(f.Name(), path)
+	}
+	return err
+}
+
+// linkTarget follows the symbolic links at path to the file they lead to, which need not exist.
+func linkTarget(path string) (string, error) {
+	for range 40 {
+		link, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // 링크가 아니거나 아직 없다
+		}
+		if !filepath.IsAbs(link) {
+			// 상대 링크는 링크가 실제로 놓인 폴더에서 센다. 그 폴더까지 링크로 왔을 수 있다.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			link = filepath.Join(dir, link)
+		}
+		path = link
+	}
+	return "", &fs.PathError{Op: "open", Path: path, Err: errors.New("too many symbolic links")}
 }
 
 // knownKeys are the JSON keys of Config's fields (also those left out when empty).

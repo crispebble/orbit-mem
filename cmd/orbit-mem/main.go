@@ -3,8 +3,9 @@
 // Codex plugin (the memory MCP server, hooks and skills) that it builds and
 // registers itself. A host without hooks or MCP uses orbit-mem host (the host
 // contract: one JSON request in, one JSON result out) or its older names
-// orbit-mem inject and orbit-mem tool. It never runs a model or a headless host
-// and knows no other product: the model-free tidy runs once a day behind the session-start hook.
+// orbit-mem inject and orbit-mem tool. It never runs a model that writes
+// text or a headless host and knows no other product: the model-free tidy runs once a day behind the session-start
+// hook. The one model it runs is that of the optional search model pack (orbit-mem pack), which scores memories.
 package main
 
 import (
@@ -79,6 +80,7 @@ func commands() []command {
 		{"ledger", "usage.ledger", cmdLedger},
 		{"audit", "usage.audit", cmdAudit},
 		{"bench", "usage.bench", cmdBench},
+		{"pack", "usage.pack", cmdPack},
 	}
 }
 
@@ -104,6 +106,9 @@ func (a *app) main(args []string) int {
 		}
 		err := c.run(a, args[1:])
 		if err == nil {
+			if changesMemories(args) {
+				packChanged(loadConfig)()
+			}
 			return 0
 		}
 		var code exitCode

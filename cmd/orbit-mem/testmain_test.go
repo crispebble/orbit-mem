@@ -4,10 +4,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/pack/manifest"
 )
 
 func TestMain(m *testing.M) {
+	// 시험용 확장팩 폴더에 실행기의 이름으로 놓인 이 바이너리다(pack_wiring_test.go).
+	if strings.HasPrefix(filepath.Base(os.Args[0]), manifest.EncoderFile) {
+		os.Exit(packEncoder(os.Args[1:]))
+	}
 	// 훅이 뒤에서 띄우는 프로세스(backup auto·tidy auto)는 기본이 가짜다: 시험 바이너리를 다시 띄우지 않는다.
 	startBackground = func(args ...string) error { return nil }
 	// 새 판 확인(세션 시작 훅)이 시험 중 실제 GitHub로 나가지 않는다. 연결이 바로 거절되는 주소로 둔다.

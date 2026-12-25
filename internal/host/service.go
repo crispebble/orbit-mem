@@ -41,7 +41,13 @@ type Setup struct {
 	Utterances UtteranceSource               // 대화 기록 읽기. 없으면 trail을 읽지 않는다
 	Launcher   string                        // 활동 기록의 launcher
 	Parent     string                        // 요청에 parent가 없을 때의 활동 부모
-	Now        func() time.Time              // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
+	// Meaning scores the memories by meaning for the recall of a request and for memory_find (the search model
+	// pack). nil, a nil answer, a panic, or an answer that takes more than half of the time left is keywords alone:
+	// an operation never fails for it.
+	Meaning memory.MeaningFunc
+	// Changed is called in the record stage of a call whose write tool succeeded, once. Without time left it is not.
+	Changed func()
+	Now     func() time.Time // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
 }
 
 // Options are the choices of one run that the JSON contract does not carry.

@@ -20,6 +20,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/sessionlink"
 	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -73,11 +74,18 @@ type Options struct {
 	// Transcript reads a session's conversation record for the cleanup material's digest (learn_tools.go).
 	// nil: the material leaves every digest out.
 	Transcript Transcript
+	// Meaning scores the memories by meaning for memory_find (the search model pack); nil, or a nil answer, finds
+	// by the keywords alone. A find that also asks for replaced or removed memories does not call it: it keeps the
+	// order of the keywords. It is called on every find, so a long-lived server follows the settings.
+	Meaning memory.MeaningFunc
+	// Changed, when set, is called once after each write tool that succeeded (memory_save, memory_update,
+	// memory_revert, memory_learn_report, memory_learn_done), before its answer is sent, so it must return at once.
+	Changed func()
 }
 
 // RunSessionPrefix starts the session id an MCP server gives itself when the host gave none (one run of the
 // server).
-const RunSessionPrefix = "run-"
+const RunSessionPrefix = sessionlink.RunPrefix
 
 // Transcript is the port of a reader of the host's conversation records: Digest gives a session's turns for the
 // cleanup material (transcript.Reader).
@@ -183,7 +191,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 				ids = append(ids, m.ID)
 			}
 			d := findData(in)
-			d["results"], d["scope"], d["ids"], d["tags"] = len(out.Items), in.Scope, ids, len(in.Tags)
+			d["results"], d["ids"] = len(out.Items), ids
 			return d
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_get", Description: "id로 기억 여러 개를 읽는다. 본문·출처·links(함께 읽을 기억).", Annotations: readHints()},
@@ -298,12 +306,19 @@ func checkPhrases(phrases []string) error {
 	return nil
 }
 
-// findData is what the use event of a memory_find keeps of the words asked for, the same for the MCP server and a
-// host call. Secrets are masked before the cut, so a cut cannot leave a part of one. queries is left out when no
+// findData is what the use event of a memory_find keeps of what was asked, the same for the MCP server and a
+// host call: the words, the scope, and how many values each filter had. The values of the filters are not kept;
+// the counts are enough to tell that a search cannot be made again (pack.Check). kinds and states are left out
+// when 0. Secrets are masked before the cut, so a cut cannot leave a part of one. queries is left out when no
 // phrase remains: the metrics count a search that has it as one given other phrases.
 func findData(in FindIn) map[string]any {
 	keep := func(s string) string { return memory.ClipRunes(memory.MaskSecrets(s), maxPhraseRunes) }
-	d := map[string]any{"query": keep(in.Query)}
+	d := map[string]any{"query": keep(in.Query), "scope": in.Scope, "tags": len(in.Tags)}
+	for name, n := range map[string]int{"kinds": len(in.Kinds), "states": len(in.States)} {
+		if n > 0 {
+			d[name] = n
+		}
+	}
 	if phrases := cleanPhrases(in.Queries); len(phrases) > 0 {
 		for i, p := range phrases {
 			phrases[i] = keep(p)
@@ -316,6 +331,13 @@ func findData(in FindIn) map[string]any {
 // FindOut is memory_find's result: index lines (view.go).
 type FindOut struct {
 	Items []FindItem `json:"items"`
+}
+
+// changed tells the assembly point that a write tool succeeded (Options.Changed).
+func (h handlers) changed() {
+	if h.o.Changed != nil {
+		h.o.Changed()
+	}
 }
 
 func toolError(err error) (*mcp.CallToolResult, error) {
@@ -348,6 +370,9 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		}
 	}
 	f := memory.FindInput{Query: query, Queries: phrases, Related: related, Kinds: in.Kinds, States: states, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
+	if !withStale {
+		f.Meaning = h.o.Meaning
+	}
 	// 어긋남 칸의 보임 판정은 찾기 범위와 별개로 지금 자리를 본다: global로 찾아도 다른 프로젝트 기억의 제목은 싣지 않는다.
 	here := h.o.here()
 	seeFrom := &here
@@ -843,6 +868,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
+	h.changed()
 	out.Rewrites, out.Warnings = rewrites, append(warns, out.Warnings...)
 	return nil, out, nil
 }
@@ -1076,6 +1102,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		if err != nil {
 			return fail(err)
 		}
+		h.changed()
 		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
 	}
 	who := h.o.who("", "")
@@ -1159,6 +1186,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 memory_revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
+	h.changed()
 	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
 }
 
@@ -1189,5 +1217,6 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 		r, _ := toolError(err)
 		return r, memory.RevertResult{}, nil
 	}
+	h.changed()
 	return nil, res, nil
 }

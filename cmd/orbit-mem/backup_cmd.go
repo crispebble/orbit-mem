@@ -305,16 +305,19 @@ func backupAuto(a *app, args []string) error {
 	return nil
 }
 
-func backupLog(p config.Paths, line string) {
+func backupLog(p config.Paths, line string) { appendLog(p, "backup.log", "backup auto: "+line) }
+
+// appendLog adds one line with the time to a file of the logs folder. A line that cannot be written is dropped.
+func appendLog(p config.Paths, name, line string) {
 	if err := os.MkdirAll(p.Logs(), 0o700); err != nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(p.Logs(), "backup.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(p.Logs(), name), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s backup auto: %s\n", time.Now().Format(time.RFC3339), line)
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), line)
 }
 
 // autoBackup is the session-start hook's part: when the daily copy is due it starts
@@ -333,15 +336,27 @@ func autoBackup(cfg config.Config) {
 // startBackground starts this orbit-mem with args, detached from the hook (own
 // session, no inherited stdio), and does not wait. Tests replace it.
 var startBackground = func(args ...string) error {
+	_, err := startDetached(args...)
+	return err
+}
+
+// startDetached is startBackground, and tells when the process has ended and was reaped: a server that lives long
+// (mcp) would otherwise keep every process it started as a zombie. A starter that ends first leaves it running.
+func startDetached(args ...string) (reaped <-chan struct{}, err error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	return cmd.Process.Release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cmd.Wait()
+	}()
+	return done, nil
 }

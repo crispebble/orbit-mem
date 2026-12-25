@@ -97,10 +97,16 @@ func cmdUpdate(a *app, args []string) (err error) {
 		if err != nil {
 			return exitCode(1)
 		}
+		if !res.Updated {
+			packNewer(a.stderr)
+		}
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if !res.Updated { // 올렸으면 새 실행 파일의 install이 이미 말했다
+		defer packNewer(a.stdout)
 	}
 	switch {
 	case *check && update.Compare(res.Latest, res.Current) > 0:

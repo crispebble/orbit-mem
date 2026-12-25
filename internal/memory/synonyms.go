@@ -18,6 +18,7 @@ import (
 //go:embed synonyms-ko-en.txt
 var synonymText string
 
+// synonymWeight를 바꾸면 ScoreRule(meaning.go)을 올린다.
 const (
 	// synonymWeight is how much the keyword score of the widened words adds to a phrase's score.
 	synonymWeight = 0.25

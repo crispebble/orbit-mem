@@ -46,10 +46,13 @@ func hostServiceWith(load func() (config.Config, error), launcher string) *host.
 			autoBackup(cfg)
 			autoTidy(cfg, s)
 			autoBridge(s)
+			startPackUpkeep(cfg) // 다른 길에서 빠진 것도 세션 시작마다 채우고 치운다
 		}),
 		Utterances: transcript.Reader{},
 		Launcher:   launcher,
 		Parent:     os.Getenv(parentEnv),
+		Meaning:    packSearcher(load),
+		Changed:    packChanged(load),
 	})
 	if hostCreated != nil {
 		hostCreated(svc)

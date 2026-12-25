@@ -103,6 +103,7 @@ func (h handlers) learnReport(_ context.Context, _ *mcp.CallToolRequest, in Lear
 		r, _ := toolError(err)
 		return r, memory.LearnReportResult{}, nil
 	}
+	h.changed()
 	return nil, res, nil
 }
 
@@ -113,6 +114,7 @@ func (h handlers) learnDone(_ context.Context, _ *mcp.CallToolRequest, in LearnT
 		r, _ := toolError(err)
 		return r, memory.LearnDoneResult{}, nil
 	}
+	h.changed()
 	return nil, res, nil
 }
 

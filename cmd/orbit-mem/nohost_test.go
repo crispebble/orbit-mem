@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// execAllowed are the files that may import os/exec, and why. None of them runs a model.
+// execAllowed are the files that may import os/exec, and why. None of them runs a host or a model that writes text.
 var execAllowed = map[string]string{
 	"internal/install/install.go":     "registers the plugin in the hosts (claude plugin …, codex config) and removes the old OS schedule (launchctl, schtasks)",
 	"cmd/orbit-mem/ops_cmds.go":       "LookPath only: which orbit-mem is on PATH (install, doctor)",
@@ -20,14 +20,16 @@ var execAllowed = map[string]string{
 	"cmd/orbit-mem/update_cmd.go":     "runs the new orbit-mem's install after update replaced the binary (to match the host plugins); not a model run",
 	"cmd/orbit-mem/detach_unix.go":    "detaches that orbit-mem backup auto process from the hook",
 	"cmd/orbit-mem/detach_windows.go": "detaches that orbit-mem backup auto process from the hook",
+	"internal/pack/runner.go":         "runs the encoder of the search model pack the user installed (orbit-mem-encoder): on this computer it turns the text of a memory into a vector for finds, and it writes no text",
 }
 
 // hostArgs are argument literals of a headless host run: claude -p … and codex exec ….
 var hostArgs = []string{"-p", "--print", "--output-format", "--ephemeral", "--strict-mcp-config", "--mcp-config", "--allowedTools",
 	"--no-session-persistence", "--skip-git-repo-check", "--dangerously-skip-permissions"}
 
-// K2: orbit-mem keeps the memory and never runs a model or a headless host (the model
-// retrospectives were removed, 2026-11-08). No file imports os/exec unless the allow-list says
+// K2: orbit-mem keeps the memory and never runs a headless host or a model that writes text (the model
+// retrospectives were removed, 2026-11-08); the one program it runs over memories is the encoder of the
+// optional search model pack. No file imports os/exec unless the allow-list says
 // why, and no file carries the argument literals of a headless host run. orbit-mem calls no
 // orb either (no "orb" literal): other tools call orbit-mem, never the other way.
 func TestNoHostCalls(t *testing.T) {

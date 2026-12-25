@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // Stage names, in order.
@@ -75,6 +77,11 @@ var hookHosts = []string{"claude", "codex"}
 
 func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis) {
 	d = Diagnosis{MemoryID: in.ID, Path: "recall"}
+	mean := &askedMeaning{ask: in.Options.Meaning}
+	if cfg.RecallMode() != config.RecallAuto { // 요청 회상이 없는 설정에서는 진단도 요청 글로 뜻 점수를 재지 않는다
+		mean.ask = nil
+	}
+	in.Options.Meaning = mean.score
 	add := func(name, status, code string, args ...string) {
 		d.Stages = append(d.Stages, Stage{Name: name, Status: status, Code: code, Args: args})
 	}
@@ -102,7 +109,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 			bundle = ids
 		}
 	}
-	byID, why, _ := CandidatesAt(s, at(cfg, in.Scope), in.Options, bundle)
+	byID, why, by, _ := candidatesAt(s, at(cfg, in.Scope), in.Options, bundle)
 	vw, _ := s.Viewer()
 	// 세션 묶음에 든 상시 핵심과 확정 규칙(recall=on_demand 판, 분야 규칙 빼고)은 세션 시작으로 들어간다(S3-R6).
 	// 묶음에 없는 규칙은 요청 회상 길로 본다.
@@ -149,7 +156,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	} else if strings.TrimSpace(in.Prompt) == "" {
 		add(StageSelected, Unknown, "no_prompt")
 	} else {
-		d.selected(s, cfg, m, in.Prompt, byID, idSet(bundle))
+		d.selected(s, cfg, by, at(cfg, in.Scope), m, in.Prompt, byID, idSet(bundle))
 	}
 
 	// 주입됨: 이 세션에 넣은 기록이 있으면 그것이 증거다. 없으면 지금 같은 요청으로 묶음을 다시 만들어 본다(넣지 않음).
@@ -231,25 +238,57 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 
 // selected adds the selection stage of m for a request: the sure tier (both thresholds and the relative floor),
 // else the candidate tier. A memory neither takes keeps the sure tier's reason, with a note on the candidate tier.
-func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
+// A memory with a usable vector is judged by its combined score alone, and its reason carries the numbers of it
+// (meaningArgs). Whether one below the candidate score fills a line is read from the recall of a session shown
+// nothing.
+func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place.Place, m memory.Memory, prompt string, byID map[string]memory.Memory, held map[string]bool) {
 	add := func(status, code string, args ...string) {
 		d.Stages = append(d.Stages, Stage{Name: StageSelected, Status: status, Code: code, Args: args})
 	}
 	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
 	th := requestThresholds(cfg)
-	words, score, cover, matched := recallMeasures(s, m, prompt)
-	strong := passes(cfg, words, score, cover, matched)
-	_, floor := recallFloor(s, th, prompt, byID, held)
-	if strong && score >= floor {
+	th.mean = by
+	words, found, hit := recallMeasures(s, th, m, prompt)
+	score, cover, matched := hit.Score, hit.Coverage, hit.Matched
+	strong := len(words) >= minRecallWords && th.pass(hit)
+	_, floor := floorOf(th, found, byID, held)
+	gate := candidateGateOf(cfg)
+	if !gate.on() && !(strong && reaches(hit, floor)) {
+		d.Notes = append(d.Notes, Note{Code: "candidate_off", Args: []string{fmt.Sprint(gate.maxLines)}})
+	}
+	if hit.Combined {
+		args := meaningArgs(*hit.Meaning)
+		candidate, fills := gate.pass(hit, 0), gate.fills(hit)
+		switch {
+		case strong:
+			add(Yes, "meaning_sure", args...)
+		case !candidate && !fills:
+			add(No, "meaning_low", args...)
+		case !gate.on(): // 바닥은 넘었다: 안 보인 까닭은 점수가 아니라 꺼진 후보 단이다
+			add(No, "meaning_below_sure", args...)
+		case candidate:
+			add(Yes, "meaning_candidate", args...)
+		default:
+			plan := planRecall(s, cfg, by, pl, prompt, byID, recallSession{held: held}, MaxHookRunes)
+			switch lines := plan.eligibles(); {
+			case lines.filled[m.ID]:
+				add(Yes, "meaning_filled", args...)
+			case lines.sameDomain[m.ID]:
+				add(No, "meaning_domain", append(args, memory.DomainOf(m))...)
+			default:
+				add(No, "meaning_full", append(args, fmt.Sprint(plan.want))...)
+			}
+		}
+		return
+	}
+	if strong && reaches(hit, floor) {
 		add(Yes, "matched", num(score))
 		return
 	}
-	gate := candidateGateOf(cfg)
-	top := topScore(th.found(s, prompt), byID, held)
+	top := topScore(found, byID, held)
 	switch {
 	case !gate.on():
-		d.Notes = append(d.Notes, Note{Code: "candidate_off", Args: []string{fmt.Sprint(gate.maxLines)}})
-	case len(words) >= minRecallWords && gate.pass(memory.RecallHit{Score: score, Coverage: cover, Matched: matched}, top):
+	case len(words) >= minRecallWords && gate.pass(hit, top):
 		add(Yes, "candidate", num(score))
 		return
 	default:
@@ -306,24 +345,66 @@ func sessionEvents(s *memory.Store, session, host, id, kind string) []sessionEve
 	return out
 }
 
-// recallMeasures are the words the recall of the request matches (thresholds.words), m's find score and
-// share of them (설계 5.1 4단계), and the words m has.
-func recallMeasures(s *memory.Store, m memory.Memory, prompt string) (words []string, score, cover float64, matched []string) {
-	words = thresholds{}.words(s, prompt) // 요청 회상의 낱말(위임이 아님): 문턱 값과 무관하다
-	cover, matched = memory.Coverage(m, words)
-	hits, _ := s.RecallHits(prompt)
-	for _, h := range hits {
-		if h.Memory.ID == m.ID { // 회상이 잰 값: 이어받은 별칭까지 센다
-			score, cover, matched = h.Score, h.Coverage, h.Matched
-		}
-	}
-	return words, score, cover, matched
+// askedMeaning asks for the meaning scores of one diagnosis once and keeps the answer: every stage of it judges by
+// the same scores, whatever is filled or switched meanwhile. ask may be nil.
+type askedMeaning struct {
+	ask  memory.MeaningFunc
+	done bool
+	got  *memory.Meaning
 }
 
-// passes says whether the measures pass the gate of the work recall of a request (thresholds.pass).
-func passes(cfg config.Config, words []string, score, cover float64, matched []string) bool {
-	return len(words) >= minRecallWords &&
-		requestThresholds(cfg).pass(memory.RecallHit{Score: score, Coverage: cover, Matched: matched})
+// score is a memory.MeaningFunc. The phrases of a diagnosis are always its one request.
+func (a *askedMeaning) score(phrases []string) *memory.Meaning {
+	if !a.done && a.ask != nil {
+		a.got = a.ask(phrases)
+	}
+	a.done = true
+	return a.got
+}
+
+// meaningArgs are the numbers a meaning_* reason shows, before the scale of the find: the combined score and what it
+// is made of (the vector score, the base score, the factor of the keyword score, the keyword score, the value of the
+// kind), then the scores a sure line, a candidate and a memory that fills a line need. A negative number is in
+// parentheses where it follows a minus sign.
+func meaningArgs(r memory.RecallMeaning) []string {
+	num := func(v float64) string {
+		if n := fmt.Sprintf("%.2f", v); n != "-0.00" {
+			return n
+		}
+		return "0.00"
+	}
+	taken := func(v float64) string {
+		if n := num(v); strings.HasPrefix(n, "-") {
+			return "(" + n + ")"
+		}
+		return num(v)
+	}
+	return []string{num(r.Value), num(r.Vector), taken(r.Base), strconv.FormatFloat(r.Factor, 'g', -1, 64), num(r.Keyword), taken(r.Kind),
+		num(r.Sure), num(r.Candidate), num(r.Floor)}
+}
+
+// recallMeasures are the words the recall of the request matches (thresholds.words), the hits that recall judges,
+// and m's own hit (설계 5.1 4단계). A request with too few words has no hits to judge and no meaning scores, but
+// the words m has are still measured, so the diagnosis can name them.
+func recallMeasures(s *memory.Store, th thresholds, m memory.Memory, prompt string) (words []string, found []memory.RecallHit, hit memory.RecallHit) {
+	words = th.words(s, prompt)
+	few := len(words) < minRecallWords
+	if few {
+		th.mean.Mean = nil
+	}
+	th.mean.Keep = []string{m.ID} // 바닥에 못 미쳐 회상이 버리는 기억도 점수를 말한다
+	found, _ = th.hits(s, prompt)
+	hit.Memory = m
+	hit.Coverage, hit.Matched = memory.Coverage(m, words)
+	for _, h := range found {
+		if h.Memory.ID == m.ID { // 회상이 잰 값: 이어받은 별칭까지 센다
+			hit = h
+		}
+	}
+	if few {
+		found = nil
+	}
+	return words, found, hit
 }
 
 func day(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02") }
