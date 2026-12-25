@@ -274,28 +274,39 @@ func (s *Session) Close() {
 
 // Tensor is one named input of a model, made by Int64s or Float32s.
 type Tensor struct {
-	name    string
-	shape   []int64
-	element uintptr
-	count   int
-	size    int // of one value, in bytes
-	hold    func(*runtime.Pinner) uintptr
+	name   string
+	shape  []int64
+	values any // []int64 or []float32
 }
 
 // Int64s is an input of 64 bit integers. The values are in row order, and their number must be the
 // product of shape. They are read, not copied, while the model runs.
 func Int64s(name string, shape []int64, values []int64) Tensor {
-	return tensor(name, shape, values, elementInt64)
+	return Tensor{name, shape, values}
 }
 
 // Float32s is an input of 32 bit floating point numbers. For the rest it is like Int64s.
 func Float32s(name string, shape []int64, values []float32) Tensor {
-	return tensor(name, shape, values, elementFloat32)
+	return Tensor{name, shape, values}
 }
 
-func tensor[T any](name string, shape []int64, values []T, element uintptr) Tensor {
-	return Tensor{name, shape, element, len(values), int(unsafe.Sizeof(*new(T))),
-		func(pin *runtime.Pinner) uintptr { return hold(pin, &values[0]) }}
+// data holds the values and returns their address, their size in bytes and their type.
+func (in Tensor) data(pin *runtime.Pinner) (address, size, element uintptr, err error) {
+	count := 0
+	switch v := in.values.(type) {
+	case []int64:
+		if count = len(v); count > 0 {
+			address, size, element = hold(pin, &v[0]), uintptr(count)*8, elementInt64
+		}
+	case []float32:
+		if count = len(v); count > 0 {
+			address, size, element = hold(pin, &v[0]), uintptr(count)*4, elementFloat32
+		}
+	}
+	if n, ok := elements(in.shape); !ok || len(in.shape) == 0 || count == 0 || n != count {
+		return 0, 0, 0, fmt.Errorf("ort: input %q has %d values for the shape %v", in.name, count, in.shape)
+	}
+	return address, size, element, nil
 }
 
 // Output is a result of a model. The values are in row order.
@@ -334,17 +345,17 @@ func (s *Session) Run(output string, inputs ...Tensor) (Output, error) {
 	names := make([]uintptr, len(inputs))
 	values := make([]uintptr, len(inputs))
 	for i, in := range inputs {
-		if n, ok := elements(in.shape); !ok || len(in.shape) == 0 || in.count == 0 || n != in.count {
-			return Output{}, fmt.Errorf("ort: input %q has %d values for the shape %v", in.name, in.count, in.shape)
+		data, size, element, err := in.data(&pin)
+		if err != nil {
+			return Output{}, err
 		}
-		var err error
 		if names[i], err = cString(&pin, in.name); err != nil {
 			return Output{}, err
 		}
 		// 모양은 부르는 쪽의 배열이라 스택에 있을 수 있다.
 		shape := slices.Clone(in.shape)
-		values[i], err = t.create(createTensorWithData, s.runtime.memory, in.hold(&pin), uintptr(in.count*in.size),
-			hold(&pin, &shape[0]), uintptr(len(shape)), in.element)
+		values[i], err = t.create(createTensorWithData, s.runtime.memory, data, size, hold(&pin, &shape[0]),
+			uintptr(len(shape)), element)
 		if err != nil {
 			return Output{}, err
 		}

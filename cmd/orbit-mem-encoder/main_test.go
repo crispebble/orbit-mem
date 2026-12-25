@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -80,7 +81,7 @@ func TestRun_준비에_실패하면_까닭을_표준_오류에_쓰고_1로_끝�
 		{"머리 모델이 없다", []string{"--pack", without(manifest.HeadFile)}, manifest.HeadFile},
 		{"단어표가 없다", []string{"--pack", without(manifest.VocabFile)}, manifest.VocabFile},
 		{"단어표가 깨졌다", []string{"--pack", badVocab}, "word table"},
-		{"라이브러리가 없다", []string{"--pack", without(library)}, library},
+		{"라이브러리가 없다", []string{"--pack", without(library)}, path.Base(library)},
 		{"라이브러리가 아니다", []string{"--pack", testPack(t)}, "onnxruntime"},
 	} {
 		var out, errOut strings.Builder

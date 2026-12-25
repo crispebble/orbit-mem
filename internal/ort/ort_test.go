@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -63,6 +64,18 @@ func text(a uintptr) string {
 		b = append(b, *(*byte)(p))
 	}
 	return string(b)
+}
+
+// path reads a path as the library takes it: UTF-16 on Windows, bytes elsewhere.
+func path(a uintptr) string {
+	if runtime.GOOS != "windows" {
+		return text(a)
+	}
+	var b []uint16
+	for p := ptr(a); *(*uint16)(p) != 0; p = unsafe.Add(p, 2) {
+		b = append(b, *(*uint16)(p))
+	}
+	return string(utf16.Decode(b))
 }
 
 func (f *fake) make(kind string, out uintptr) {
@@ -138,7 +151,7 @@ func (f *fake) call(i int, a [8]uintptr) uintptr {
 	case "CreateSession":
 		f.want("env", a[0])
 		f.want("options", a[2])
-		f.log("CreateSession %s", text(a[1]))
+		f.log("CreateSession %s", path(a[1]))
 		f.make("session", a[3])
 	case "ReleaseSession":
 		return f.release("session", a[0])

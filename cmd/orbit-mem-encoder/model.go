@@ -37,6 +37,32 @@ func libraryFile(goos, goarch string) (string, error) {
 	return "", fmt.Errorf("there is no search model pack for %s/%s", goos, goarch)
 }
 
+// engine is an open ONNX Runtime, and session a model that it loaded. They are functions, not the
+// types of internal/ort, only so that a test can open a pack without the native library.
+type engine struct {
+	load  func(model string, threads int) (session, error)
+	close func()
+}
+
+type session struct {
+	run   func(output string, inputs ...ort.Tensor) (ort.Output, error)
+	close func()
+}
+
+func openRuntime(library string) (engine, error) {
+	r, err := ort.Open(library)
+	if err != nil {
+		return engine{}, err
+	}
+	return engine{func(model string, threads int) (session, error) {
+		s, err := r.Load(model, threads)
+		if err != nil {
+			return session{}, err
+		}
+		return session{s.Run, s.Close}, nil
+	}, r.Close}, nil
+}
+
 // model is an open pack.
 type model struct {
 	encoder encoder
@@ -51,8 +77,8 @@ func (m *model) Close() {
 	m.close = nil
 }
 
-// openModel opens the pack in the folder dir. Close the model when it is no longer used.
-func openModel(dir string) (_ *model, err error) {
+// openModel opens the pack in the folder dir with the engine that open gives for its library. Close the model when it is no longer used.
+func openModel(dir string, open func(library string) (engine, error)) (_ *model, err error) {
 	library, err := libraryFile(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return nil, err
@@ -80,26 +106,26 @@ func openModel(dir string) (_ *model, err error) {
 			m.Close()
 		}
 	}()
-	engine, err := ort.Open(filepath.Join(dir, filepath.FromSlash(library)))
+	engine, err := open(filepath.Join(dir, filepath.FromSlash(library)))
 	if err != nil {
 		return nil, err
 	}
-	m.close = append(m.close, engine.Close)
+	m.close = append(m.close, engine.close)
 	threads := min(maxThreads, runtime.NumCPU())
-	body, err := engine.Load(filepath.Join(dir, manifest.BodyFile), threads)
+	body, err := engine.load(filepath.Join(dir, manifest.BodyFile), threads)
 	if err != nil {
 		return nil, err
 	}
-	m.close = append(m.close, body.Close)
-	head, err := engine.Load(filepath.Join(dir, manifest.HeadFile), threads)
+	m.close = append(m.close, body.close)
+	head, err := engine.load(filepath.Join(dir, manifest.HeadFile), threads)
 	if err != nil {
 		return nil, err
 	}
-	m.close = append(m.close, head.Close)
+	m.close = append(m.close, head.close)
 
 	m.encoder.body = func(ids []int64) ([]float32, int, error) {
 		n := int64(len(ids))
-		out, err := body.Run(bodyOutput, ort.Int64s(bodyIDs, []int64{1, n}, ids),
+		out, err := body.run(bodyOutput, ort.Int64s(bodyIDs, []int64{1, n}, ids),
 			ort.Int64s(bodyMask, []int64{1, n}, slices.Repeat([]int64{1}, len(ids))))
 		if err != nil {
 			return nil, 0, err
@@ -110,7 +136,7 @@ func openModel(dir string) (_ *model, err error) {
 		return out.Values, int(out.Shape[2]), nil
 	}
 	m.encoder.head = func(rows []float32, width int) ([]float32, error) {
-		out, err := head.Run(headOutput, ort.Float32s(headInput, []int64{int64(len(rows) / width), int64(width)}, rows))
+		out, err := head.run(headOutput, ort.Float32s(headInput, []int64{int64(len(rows) / width), int64(width)}, rows))
 		if err != nil {
 			return nil, err
 		}
