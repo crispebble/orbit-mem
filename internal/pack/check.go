@@ -128,7 +128,10 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 			Queries []string `json:"queries"`
 			Scope   string   `json:"scope"`
 			IDs     []string `json:"ids"`
-			Tags    int      `json:"tags"` // 거른 태그의 수
+			// 거름마다 준 값의 수
+			Tags   int `json:"tags"`
+			Kinds  int `json:"kinds"`
+			States int `json:"states"`
 		}
 		if json.Unmarshal(e.Data, &d) != nil || (d.OK != nil && !*d.OK) {
 			continue
@@ -136,9 +139,9 @@ func pastSearches(s *memory.Store) ([]*pastSearch, error) {
 		switch e.Kind {
 		case memory.EventToolPrefix + "memory_find":
 			words := sameWords(d.Query, d.Queries)
-			// 다시 찾아 견줄 수 없는 검색: 찾는 말이 없는 목록 보기에는 뜻 점수가 쓰이지 않고, 태그로 거른 검색은
-			// 어느 태그였는지 남지 않는다. 그 뒤의 읽기는 이 호출의 것이므로 앞선 검색에 잇지 않는다.
-			if len(words) == 0 || d.Tags > 0 {
+			// 다시 찾아 견줄 수 없는 검색: 찾는 말이 없는 목록 보기에는 뜻 점수가 쓰이지 않고, 태그·종류·상태로 거른
+			// 검색은 무엇으로 걸렀는지 남지 않는다. 그 뒤의 읽기는 이 호출의 것이므로 앞선 검색에 잇지 않는다.
+			if len(words) == 0 || d.Tags+d.Kinds+d.States > 0 {
 				for _, id := range d.IDs {
 					delete(found[session], id)
 				}
@@ -256,7 +259,7 @@ func (p *pastSearch) see(in *memory.FindInput) {
 	case "global":
 		in.GlobalOnly = true
 		return
-	case "", "here": // 호스트 호출의 기록에는 scope가 없다
+	case "", "here": // 옛 판의 호스트 호출 기록에는 scope가 없다
 		if p.folder == "" {
 			break
 		}
