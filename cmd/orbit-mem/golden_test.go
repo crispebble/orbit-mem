@@ -313,7 +313,7 @@ func TestRecallGoldenToolMemoryFind(t *testing.T) {
 	for _, it := range res.Items {
 		got = append(got, w.ids[it.ID])
 	}
-	want := []string{"decision", "candidate", "old"} // 옛 후보도 현재값이라 확정 먼저 갈래가 없다
+	want := []string{"decision", "old", "candidate"} // old는 「시험」, candidate는 「배포」로 한 낱말씩 맞고, 단어 유사도와 용어 사전이 켜져 있어 old가 앞선다
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("ids %v, want %v", got, want)
 	}

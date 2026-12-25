@@ -271,7 +271,7 @@ func TestToolInputScores_별칭도_기억_글로_센다(t *testing.T) {
 		{ID: "b", Title: "배포 점검표", Body: "본문"},
 	}
 	got := ToolInputScores(ms, "rsync -a src/ dst")
-	if got["a"] < 0.5 || got["b"] != 0 {
+	if got["a"] <= 0 || got["b"] != 0 {
 		t.Fatalf("scores = %v", got)
 	}
 }

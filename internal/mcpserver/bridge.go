@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/hostbridge"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -34,7 +36,7 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 	// 파일이 없어졌거나 30일이 지난 줄은 훑기를 기다리지 않고 뺀다(명세 17절). 살아 있는 줄을 limit개 채울 때까지 다음
 	// 후보를 이어서 본다(색인 상한이 있어 끝이 있다). 죽은 줄을 봤으면 다음 세션 시작이 바로 다시 훑게 한다.
 	now, sawDead := h.s.Now(), false
-	q := memory.BridgeQuery{Query: in.Query, Limit: limit, Keep: func(f memory.BridgeFile) bool {
+	q := memory.BridgeQuery{Limit: limit, Keep: func(f memory.BridgeFile) bool {
 		ok := hostbridge.Alive(f.Path, now)
 		sawDead = sawDead || !ok
 		return ok
@@ -47,7 +49,7 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 	case "all":
 		q.All = true
 	}
-	files, err := h.s.BridgeFind(q) // 다리 색인을 못 읽어도 찾기는 기억 결과만으로 이어진다
+	files, err := h.bridgeFiles(q, bridgePhrases(in)) // 다리 색인을 못 읽어도 찾기는 기억 결과만으로 이어진다
 	if sawDead {
 		_ = h.s.BridgeClearTried()
 	}
@@ -66,6 +68,44 @@ func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here 
 		items = append(items, it)
 	}
 	return items
+}
+
+// bridgePhrases are the words a find looks for in the bridge, one BridgeFind each: query, then queries. With no
+// other phrases it is query alone, as written (an empty one lists the newest files). With some, a phrase without a
+// letter or digit is left out: BridgeFind would take it as an empty query and give every file.
+func bridgePhrases(in FindIn) []string {
+	others := cleanPhrases(in.Queries)
+	if len(others) == 0 {
+		return []string{in.Query}
+	}
+	var out []string
+	for _, p := range append([]string{in.Query}, others...) {
+		if strings.IndexFunc(p, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) >= 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// bridgeFiles merges the files found by each phrase, those of an earlier phrase first, each file once, at most
+// q.Limit.
+func (h handlers) bridgeFiles(q memory.BridgeQuery, phrases []string) ([]memory.BridgeFile, error) {
+	var out []memory.BridgeFile
+	seen := map[string]bool{}
+	for _, p := range phrases {
+		q.Query = p
+		files, err := h.s.BridgeFind(q)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if len(out) < q.Limit && !seen[f.ID] {
+				seen[f.ID] = true
+				out = append(out, f)
+			}
+		}
+	}
+	return out, nil
 }
 
 // bridgeMemory shapes a bridge file as the memory the views draw: body is its text for memory_get, or "" for a find

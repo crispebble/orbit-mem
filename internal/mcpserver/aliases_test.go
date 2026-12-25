@@ -151,28 +151,29 @@ func TestMemoryGet_별칭은_full에서만_보인다(t *testing.T) {
 }
 
 func TestMemorySave_별칭을_받고_수정으로_바꾸고_비운다(t *testing.T) {
+	// 별칭은 용어 사전에 없는 말로 쓴다: 사전에 있으면 옛 별칭을 빼도 같은 뜻의 말로 찾힌다.
 	cs, _ := connect(t)
 	var saved SaveOut
 	res := call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "배포 점검표는 먼저 본다", "appliesTo": "user",
-		"aliases": []string{"릴리스", "Release Checklist"}, "source": map[string]any{"kind": "file", "ref": "/x/a"}}, &saved)
+		"aliases": []string{"카나리아", "Zebrafinch"}, "source": map[string]any{"kind": "file", "ref": "/x/a"}}, &saved)
 	if res.IsError || !saved.Saved || len(saved.Memory.Aliases) != 2 {
 		t.Fatalf("save: %s %+v", text(res), saved.Memory.Aliases)
 	}
 	id := saved.Memory.ID
-	if ids := foundBy(t, cs, "릴리스"); len(ids) != 1 || ids[0] != id {
+	if ids := foundBy(t, cs, "카나리아"); len(ids) != 1 || ids[0] != id {
 		t.Fatalf("saved alias → %v", ids)
 	}
 	var upd MemoryOut
-	res = call(t, cs, "memory_update", map[string]any{"id": id, "aliases": []string{"출시"}}, &upd)
+	res = call(t, cs, "memory_update", map[string]any{"id": id, "aliases": []string{"몽구스"}}, &upd)
 	if res.IsError || len(upd.Memory.Aliases) != 1 {
 		t.Fatalf("update: %s", text(res))
 	}
-	if len(foundBy(t, cs, "릴리스")) != 0 || len(foundBy(t, cs, "출시")) != 1 {
+	if len(foundBy(t, cs, "카나리아")) != 0 || len(foundBy(t, cs, "몽구스")) != 1 {
 		t.Fatal("the update did not swap the alias")
 	}
 	var cleared MemoryOut // 새 값: 별칭이 없으면 키가 없어 이미 채운 값 위에 풀면 옛 별칭이 남는다
 	res = call(t, cs, "memory_update", map[string]any{"id": id, "aliases": []string{}}, &cleared)
-	if res.IsError || len(cleared.Memory.Aliases) != 0 || len(foundBy(t, cs, "출시")) != 0 {
+	if res.IsError || len(cleared.Memory.Aliases) != 0 || len(foundBy(t, cs, "몽구스")) != 0 {
 		t.Fatalf("an empty list did not clear: %s", text(res))
 	}
 	// 한도를 넘으면 버리지 않고 오류로 알린다.

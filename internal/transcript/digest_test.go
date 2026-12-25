@@ -1,9 +1,11 @@
 package transcript
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -160,6 +162,28 @@ func TestDigest_이전_뒤에도_경로만으로_요지가_비어_있지_않다(
 		d, err := Reader{}.Digest(s, host, session)
 		if err != nil || len(d.Turns) == 0 || !strings.Contains(d.Text(), want) {
 			t.Fatalf("%s: digest %+v %v", session, d, err)
+		}
+	}
+}
+
+// 다른 표현(queries)만 준 찾기도 무엇을 찾았는지 요지에 남는다. query가 있으면 query가 요지다. queries가 글 목록이
+// 아니면 없는 것과 같다. 비밀값과 길이는 다른 칸처럼 turn이 가리고 자른다.
+func TestDigest_queries만_준_찾기도_요지에_남는다(t *testing.T) {
+	for _, c := range []struct{ name, input, want string }{
+		{"queries만", `{"queries":["배포 점검","deploy checklist"]}`, "배포 점검 deploy checklist"},
+		{"scope와 함께", `{"queries":["배포 점검"],"scope":"all"}`, "배포 점검"},
+		{"빈 query", `{"query":" ","queries":["배포 점검"]}`, "배포 점검"},
+		{"query가 있으면 query", `{"query":"배포","queries":["deploy"]}`, "배포"},
+		{"글 하나", `{"queries":"배포","scope":"all"}`, "배포 all"},
+		{"글이 아닌 값", `{"queries":[1,null,{"a":"b"}],"scope":"all"}`, "all"},
+		{"섞인 목록", `{"queries":[1,"","배포"],"scope":"all"}`, "배포"},
+		{"객체", `{"queries":{"a":"b"},"scope":"all"}`, "all"},
+		{"비밀값", `{"queries":["password=hunter2"]}`, "password=[가림]"},
+		{"긴 표현", `{"queries":["` + strings.Repeat("가", maxToolRunes) + `"]}`, strings.Repeat("가", maxToolRunes-len("t: ")) + "…"},
+	} {
+		got := turn(RoleTool, "t: "+toolGist(json.RawMessage(c.input)), time.Time{}, maxToolRunes).Text
+		if got != "t: "+c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, "t: "+c.want)
 		}
 	}
 }

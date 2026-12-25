@@ -55,13 +55,18 @@ type Find struct {
 	Empty        int     `json:"empty"`
 	EmptyRate    float64 `json:"emptyRate"`
 	EmptyQueries []Count `json:"emptyQueries,omitempty"`
+	WithPhrases  int     `json:"withPhrases"` // 다른 표현(queries)을 함께 준 검색
 }
 
-// Saves is memory_save use.
+// Saves is memory_save use, and the memories made in the period.
 type Saves struct {
 	Total int `json:"total"`
 	Quote int `json:"quote"`
 	Other int `json:"other"`
+	// 기간에 만든 기억 수와 그 가운데 별칭이 있는 수. 정리 에이전트가 만든 것과 지금은 대체됐거나
+	// 치운 것도 센다. 들여온 기억은 원래 만든 시각으로 센다
+	New         int `json:"new"`
+	WithAliases int `json:"withAliases"`
 }
 
 // SessionStart is the session-start injection.
@@ -201,6 +206,7 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 	chars, promptChars := 0, 0
 	for _, e := range evs {
 		var d struct {
+			Queries    []string `json:"queries"`
 			MemoryIDs  []string `json:"memoryIds"`
 			Chars      int      `json:"chars"`
 			TitleOnly  int      `json:"titleOnly"`
@@ -255,9 +261,16 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 			switch name {
 			case "memory_find":
 				r.Find.Total++
+				if len(d.Queries) > 0 {
+					r.Find.WithPhrases++
+				}
 				if d.Results == 0 {
 					r.Find.Empty++
-					emptyQ[d.Query]++
+					q := d.Query
+					if strings.TrimSpace(q) == "" && len(d.Queries) > 0 {
+						q = d.Queries[0]
+					}
+					emptyQ[q]++
 				}
 			case "memory_save":
 				r.Saves.Total++
@@ -330,6 +343,18 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 
 	startMs := dayStart(from).UnixMilli()
 	endMs := dayStart(to).AddDate(0, 0, 1).UnixMilli()
+	ms, err := s.List()
+	if err != nil {
+		return r, err
+	}
+	for _, m := range ms {
+		if m.CreatedAt >= startMs && m.CreatedAt < endMs {
+			r.Saves.New++
+			if len(m.Aliases) > 0 {
+				r.Saves.WithAliases++
+			}
+		}
+	}
 	db := s.DB()
 	if err := db.QueryRow(`SELECT COUNT(*) FROM proposals WHERE created_at>=? AND created_at<?`, startMs, endMs).Scan(&r.Proposals.Created); err != nil {
 		return r, err
@@ -423,7 +448,9 @@ func RenderIn(r Report, lg i18n.Lang) string {
 		b.WriteString(": " + strings.Join(qs, ", "))
 	}
 	b.WriteString("\n")
+	b.WriteString(i18n.TIn(lg, "metrics.find_phrases", r.Find.Total, r.Find.WithPhrases, pct(rate(r.Find.WithPhrases, r.Find.Total))) + "\n")
 	b.WriteString(i18n.TIn(lg, "metrics.saves", r.Saves.Total, r.Saves.Quote, r.Saves.Other) + "\n")
+	b.WriteString(i18n.TIn(lg, "metrics.saves_aliases", r.Saves.New, r.Saves.WithAliases, pct(rate(r.Saves.WithAliases, r.Saves.New))) + "\n")
 	b.WriteString(i18n.TIn(lg, "metrics.session_start", r.SessionStart.Sessions, r.SessionStart.Starts, r.SessionStart.AvgChars, r.SessionStart.TitleOnlyMax, r.SessionStart.OmittedMax) + "\n")
 	p := r.Proposals
 	b.WriteString(i18n.TIn(lg, "metrics.proposals", p.Created, p.Approved, p.Edited, p.Rejected, p.Pending, p.OldestPendingDays) + "\n")

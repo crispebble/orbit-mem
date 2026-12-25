@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/activity"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -164,8 +165,8 @@ func (o Options) who(quote, ref string) memory.Who {
 // maxAIReviewDays is the longest review cadence a save that is neither the person's nor the user's words may give.
 const maxAIReviewDays = 365
 
-const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾고, 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
-쓰기: 다시 쓸 사실·결정·교훈이 생기면 사용자에게 묻지 않고 memory_save로 출처와 함께 바로 남기고(관련 기억은 links로 잇는다), 틀린 기억은 memory_update로 고친다. 근거 있는 사실만, 선언문으로(명령형 금지), 한 기억에 주장 하나(본문 1,000자 이하). 규칙·결정은 topic이 있어야 하고, 같은 범위의 같은 topic은 새 기억이 옛 기억을 대체한다(topic이 다르면 supersedes). 「이번엔」 같은 임시는 retention volatile. 도구 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
+const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾고(queries에 다른 표현 3~4개를 함께), 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
+쓰기: 다시 쓸 사실·결정·교훈이 생기면 사용자에게 묻지 않고 memory_save로 출처와 함께 바로 남기고(aliases에 본문에 없는 다른 말 4~6개, 관련 기억은 links로 잇는다), 틀린 기억은 memory_update로 고친다. 근거 있는 사실만, 선언문으로(명령형 금지), 한 기억에 주장 하나(본문 1,000자 이하). 규칙·결정은 topic이 있어야 하고, 같은 범위의 같은 topic은 새 기억이 옛 기억을 대체한다(topic이 다르면 supersedes). 「이번엔」 같은 임시는 retention volatile. 도구 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
 되돌리기: 저장·고침 응답의 changeId를 memory_revert(change), 한 세션의 변경은 memory_revert(session). 판은 memory_update action=restore version, 치우기는 action=remove. 영구 삭제는 사람의 터미널 명령 orbit-mem forget뿐이다.
 역할 분담: 다른 호스트·저장소에서도 알아야 할 것(사람의 방식, 결정, 제품 사실, 문서 위치)은 orbit-mem에, 이 저장소에서만 쓰는 작업 메모는 호스트 자체 메모(auto memory)에. pin은 늘 지킬 user·제품 기억만. 이전 세션은 activity_find.`
 
@@ -181,7 +182,9 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			for _, m := range out.Items {
 				ids = append(ids, m.ID)
 			}
-			return map[string]any{"query": memory.ClipRunes(memory.MaskSecrets(in.Query), 200), "results": len(out.Items), "scope": in.Scope, "ids": ids, "tags": len(in.Tags)}
+			d := findData(in)
+			d["results"], d["scope"], d["ids"], d["tags"] = len(out.Items), in.Scope, ids, len(in.Tags)
+			return d
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_get", Description: "id로 기억 여러 개를 읽는다. 본문·출처·links(함께 읽을 기억).", Annotations: readHints()},
 		track(h, "memory_get", h.get, func(in GetIn, out GetOut) map[string]any {
@@ -251,13 +254,63 @@ func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], 
 
 // FindIn is memory_find's input.
 type FindIn struct {
-	Query  string   `json:"query,omitempty" jsonschema:"찾을 말. 비우면 최근 것부터"`
-	Kinds  []string `json:"kinds,omitempty" jsonschema:"rule·fact·decision·lesson·journal"`
-	Scope  string   `json:"scope,omitempty" jsonschema:"here(기본, 이 폴더에서 보이는 것)·global(user만)·all"`
-	States []string `json:"states,omitempty" jsonschema:"current(기본)·superseded(대체됨)·removed(치움). 옛 이름 candidate·confirmed(=current)·stale·hidden도 받아 읽는다"`
-	Tags   []string `json:"tags,omitempty" jsonschema:"하나라도 가진 기억만"`
-	Limit  int      `json:"limit,omitempty" jsonschema:"기본 8, 최대 30"`
-	Detail string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
+	Query string `json:"query,omitempty" jsonschema:"찾을 말. queries까지 비우면 최근 것부터"`
+	// Queries are other phrases for what Query asks (memory.FindInput.Queries), cleaned and limited by cleanPhrases
+	// and checkPhrases. Query may be empty.
+	Queries []string `json:"queries,omitempty" jsonschema:"query와 같은 것을 찾는 다른 표현 3~4개(함께 찾는다): 쉬운 말과 전문 용어, 한국어와 영어. 다른 주제는 따로 찾는다. 8개 이하, 각 200자 이하"`
+	Kinds   []string `json:"kinds,omitempty" jsonschema:"rule·fact·decision·lesson·journal"`
+	Scope   string   `json:"scope,omitempty" jsonschema:"here(기본, 이 폴더에서 보이는 것)·global(user만)·all"`
+	States  []string `json:"states,omitempty" jsonschema:"current(기본)·superseded(대체됨)·removed(치움). 옛 이름 candidate·confirmed(=current)·stale·hidden도 받아 읽는다"`
+	Tags    []string `json:"tags,omitempty" jsonschema:"하나라도 가진 기억만"`
+	Limit   int      `json:"limit,omitempty" jsonschema:"기본 8, 최대 30"`
+	Detail  string   `json:"detail,omitempty" jsonschema:"index(기본)·summary(본문 발췌·태그)"`
+}
+
+// The limits of memory_find's queries, counted after cleanPhrases. The store looks at every phrase, so the tool
+// bounds what one call costs. Query keeps no limit, as before.
+const (
+	maxFindPhrases = 8
+	maxPhraseRunes = 200
+)
+
+// cleanPhrases collapses the white space of each phrase and leaves out the blank ones. The store compares phrases
+// by their text, so two that differ in spacing alone would count twice.
+func cleanPhrases(phrases []string) []string {
+	var out []string
+	for _, p := range phrases {
+		if p = strings.Join(strings.Fields(p), " "); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// checkPhrases refuses cleaned phrases past the limits, naming the limit.
+func checkPhrases(phrases []string) error {
+	if len(phrases) > maxFindPhrases {
+		return fmt.Errorf("queries는 %d개 이하입니다(빈 것을 빼고 %d개를 받았습니다)", maxFindPhrases, len(phrases))
+	}
+	for i, p := range phrases {
+		if n := utf8.RuneCountInString(p); n > maxPhraseRunes {
+			return fmt.Errorf("queries의 표현은 각 %d자 이하입니다(%d번째가 %d자)", maxPhraseRunes, i+1, n)
+		}
+	}
+	return nil
+}
+
+// findData is what the use event of a memory_find keeps of the words asked for, the same for the MCP server and a
+// host call. Secrets are masked before the cut, so a cut cannot leave a part of one. queries is left out when no
+// phrase remains: the metrics count a search that has it as one given other phrases.
+func findData(in FindIn) map[string]any {
+	keep := func(s string) string { return memory.ClipRunes(memory.MaskSecrets(s), maxPhraseRunes) }
+	d := map[string]any{"query": keep(in.Query)}
+	if phrases := cleanPhrases(in.Queries); len(phrases) > 0 {
+		for i, p := range phrases {
+			phrases[i] = keep(p)
+		}
+		d["queries"] = phrases
+	}
+	return d
 }
 
 // FindOut is memory_find's result: index lines (view.go).
@@ -281,11 +334,20 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 	states := memory.LegacyStateFilter(in.States)
 	withStale := slices.Contains(states, memory.StateSuperseded) || slices.Contains(states, memory.StateRemoved)
 	marked := withStale
-	query := in.Query
+	query, phrases := in.Query, cleanPhrases(in.Queries)
+	if err := checkPhrases(phrases); err != nil {
+		r, _ := toolError(err)
+		return r, FindOut{}, nil
+	}
+	// 찾는 말이 있으면 단어 유사도와 사전을 더한다. 빈 질의(최근 것부터)에는 더할 것이 없다.
+	related := strings.TrimSpace(query) != "" || len(phrases) > 0
 	if h.o.LoadFindStripParticles != nil && h.o.LoadFindStripParticles() {
 		query = memory.StripParticlesQuery(query)
+		for i, p := range phrases {
+			phrases[i] = memory.StripParticlesQuery(p)
+		}
 	}
-	f := memory.FindInput{Query: query, Kinds: in.Kinds, States: states, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
+	f := memory.FindInput{Query: query, Queries: phrases, Related: related, Kinds: in.Kinds, States: states, Tags: in.Tags, Project: h.o.Project, Limit: findLimit(in.Limit), Current: !marked, WithNotCurrent: withStale}
 	// 어긋남 칸의 보임 판정은 찾기 범위와 별개로 지금 자리를 본다: global로 찾아도 다른 프로젝트 기억의 제목은 싣지 않는다.
 	here := h.o.here()
 	seeFrom := &here
@@ -485,7 +547,7 @@ type SaveIn struct {
 	Body  string   `json:"body,omitempty" jsonschema:"규칙·결정은 1,000자 이하"`
 	Tags  []string `json:"tags,omitempty"`
 	// Aliases are other words that find the memory (memory.Memory.Aliases): they are not counted in the body's size.
-	Aliases []string `json:"aliases,omitempty" jsonschema:"찾기용 다른 말·표기. 10개 이하, 각 50자 이하"`
+	Aliases []string `json:"aliases,omitempty" jsonschema:"새 기억이면 적는다. 나중에 다른 말로 물어도 찾도록, 제목·본문에 없는 다른 말 4~6개: 사용자가 실제로 쓴 표현, 쉬운 말과 전문 용어, 한국어와 영어. 10개 이하, 각 50자 이하"`
 	// AppliesTo is 설계 · orbit-mem 2판 4.1 (S3 명세 2.4).
 	AppliesTo string `json:"appliesTo,omitempty" jsonschema:"규칙은 필수(사람의 일하는 방식은 대개 user). user·product[:이름|:?]·repo[:키]. 비우면 폴더 기준"`
 	// Scope and Project are the old names, accepted for one version (0.14.x, S3 명세 2.5).
