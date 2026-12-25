@@ -267,7 +267,7 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 				if d.Results == 0 {
 					r.Find.Empty++
 					q := d.Query
-					if q == "" && len(d.Queries) > 0 {
+					if strings.TrimSpace(q) == "" && len(d.Queries) > 0 {
 						q = d.Queries[0]
 					}
 					emptyQ[q]++

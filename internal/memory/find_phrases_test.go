@@ -132,6 +132,20 @@ func TestFindRelated_배포로_deploy만_적힌_기억을_찾는다(t *testing.T
 	}
 }
 
+func TestFindRelated_별칭에만_있는_단어는_제목에_있는_기억보다_뒤에_온다(t *testing.T) {
+	s, _ := newTestStore(t)
+	alias := saveDoc(t, s, "운영 메모", "절차를 본다", "")
+	aliases := []string{"롤백", "롤백 절차", "긴급 롤백", "롤백 방법", "롤백 순서", "롤백 점검"}
+	if _, err := s.Update(UpdateInput{ID: alias.ID, Aliases: &aliases}); err != nil {
+		t.Fatal(err)
+	}
+	saveDoc(t, s, "롤백 메모", "절차를 본다", "")
+	got := titlesOfHits(findAll(t, s, FindInput{Query: "롤백", Related: true}))
+	if !slices.Equal(got, []string{"롤백 메모", "운영 메모"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
 func TestFindRelated_점수는_키워드와_단어_유사도와_사전의_합이다(t *testing.T) {
 	s, _ := newTestStore(t)
 	for i := range 12 {

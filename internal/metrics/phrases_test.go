@@ -80,6 +80,23 @@ func TestCompute_다른_표현을_함께_준_검색을_세고_빈_검색에_첫_
 	}
 }
 
+func TestCompute_query가_공백뿐인_빈_검색에는_첫_표현을_보인다(t *testing.T) {
+	s := store(t, time.Date(2026, 10, 27, 12, 0, 0, 0, time.Local))
+	at(s, "2026-10-22", 10)
+	data := map[string]any{"ok": true, "results": 0, "query": " \t", "queries": []string{"없는말"}}
+	if err := s.RecordEvent(memory.Event{Kind: "tool.memory_find"}, data); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Compute(s, "2026-10-21", "2026-10-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := rep.Find.EmptyQueries; len(q) != 1 || q[0].Query != "없는말" {
+		t.Fatalf("empty queries = %+v", q)
+	}
+}
+
 func TestRenderIn_기억과_검색이_없으면_새_줄이_0건이다(t *testing.T) {
 	for lg, wants := range map[i18n.Lang][]string{
 		i18n.KO: {"새 기억 0건 가운데 별칭 있음 0건 (0%)", "검색 0번 가운데 다른 표현을 함께 준 것 0번 (0%)"},
