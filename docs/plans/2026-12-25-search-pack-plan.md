@@ -117,7 +117,7 @@ flowchart LR
 
 `pack.json`: `protocol`(1), `name`, `version`, `kind`(`sparse`), `model`(이름, 주소, 커밋), `license`, `languages`, `maxTokens`(512), `scale`(3.52), `minMemoryMB`(8192), `files`(경로, 크기, SHA-256), `selfCheck`(질문 하나, 글 셋, 점수 셋). 읽고 검사하는 코드는 `internal/pack/manifest` 하나다.
 
-지문: `kind`, `name`, `version`, `maxTokens`, 글 규칙 번호, `body.onnx`·`head.onnx`·`vocab.bin`의 SHA-256을 이은 글의 SHA-256 앞 16자.
+지문: `kind`, `name`, `version`, `maxTokens`, `scale`, 글 규칙 번호, `body.onnx`·`head.onnx`·`vocab.bin`의 SHA-256을 이은 글의 SHA-256 앞 16자.
 
 실행기 규약 1판. 줄마다 JSON 하나다.
 
@@ -178,7 +178,7 @@ CREATE TABLE skips(fingerprint TEXT NOT NULL, memory_id TEXT NOT NULL, text_key 
   - 단어 나누기는 BertNormalizer(`clean_text`, 한자 띄우기, 소문자로 바꾸지 않음), BertPreTokenizer, WordPiece(접두 `##`, 한 단어 100자까지, 나눌 수 없는 단어는 `unk`)와 같다. 시험판 `go/sparseq/main.go`가 출발점이다.
   - `manifest`: `Read(dir string) (Manifest, error)`는 `pack.json`을 읽고 규약 번호, 필수 칸, 폴더 밖으로 나가는 경로를 검사한다. `(Manifest) Verify(dir string) error`는 파일마다 크기와 해시를, `(Manifest) Sizes(dir string) error`는 크기만 본다. `(Manifest) Fingerprint(textRule int) string`. 파일 이름은 위 표의 상수다.
   - `scripts/pack/vocab.py`: 원본의 `tokenizer.json`, 질문 쪽 `config.json`과 `model.safetensors`에서 `vocab.bin`을 만든다. 파이썬 표준 라이브러리만 쓴다.
-- 시험: 작은 단어표로 한글, 영어, 한자, 기호, 제어 문자, 100자가 넘는 단어, 빈 글, 모르는 단어. 512개 자르기와 같은 세기의 차례. 깨진 단어표. 점수를 손계산과 비교. 설명 파일의 빠진 칸, 다른 규약 번호, 나쁜 경로, 틀린 해시. 파일이 하나라도 바뀌면 지문이 달라진다.
+- 시험: 작은 단어표로 한글, 영어, 한자, 기호, 제어 문자, 100자가 넘는 단어, 빈 글, 모르는 단어. 512개 자르기와 같은 세기의 차례. 깨진 단어표. 점수를 손계산과 비교. 설명 파일의 빠진 칸, 다른 규약 번호, 나쁜 경로, 틀린 해시. 지문에 드는 값과 파일이 하나라도 바뀌면 지문이 달라진다.
 - 덮는 기준: 12, 13의 바탕
 
 ### T2 점수 합치기(`internal/memory`)
