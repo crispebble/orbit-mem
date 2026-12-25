@@ -270,7 +270,10 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 					if strings.TrimSpace(q) == "" && len(d.Queries) > 0 {
 						q = d.Queries[0]
 					}
-					emptyQ[q]++
+					// 종류·태그만으로 찾은 것은 보일 글이 없다. 수에는 들고 목록에서만 뺀다.
+					if strings.TrimSpace(q) != "" {
+						emptyQ[q]++
+					}
 				}
 			case "memory_save":
 				r.Saves.Total++

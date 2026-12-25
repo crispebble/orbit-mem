@@ -110,3 +110,29 @@ func TestRenderIn_기억과_검색이_없으면_새_줄이_0건이다(t *testing
 		}
 	}
 }
+
+func TestCompute_찾는_말이_없는_빈_검색은_수에는_들고_목록에는_안_든다(t *testing.T) {
+	s := store(t, time.Date(2026, 10, 27, 12, 0, 0, 0, time.Local))
+	at(s, "2026-10-22", 10)
+	for _, data := range []map[string]any{
+		{"ok": true, "results": 0},
+		{"ok": true, "results": 0, "query": "  "},
+		{"ok": true, "results": 0, "query": "없는말"},
+		{"ok": true, "results": 2},
+	} {
+		if err := s.RecordEvent(memory.Event{Kind: "tool.memory_find"}, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rep, err := Compute(s, "2026-10-21", "2026-10-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Find.Total != 4 || rep.Find.Empty != 3 || rep.Find.EmptyRate != 0.75 {
+		t.Fatalf("find = %+v", rep.Find)
+	}
+	if q := rep.Find.EmptyQueries; len(q) != 1 || q[0].Query != "없는말" {
+		t.Fatalf("empty queries = %+v", q)
+	}
+}
