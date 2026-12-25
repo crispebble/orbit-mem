@@ -80,17 +80,17 @@ func packInstall(a *app, args []string) error {
 	ctx, cancel := signalContext() // 물음에서는 Ctrl+C가 프로그램을 바로 끝낸다
 	defer cancel()
 	progress, endLine := a.packProgress()
-	// 받은 것은 채우기 앞에서야 제자리에 놓인다. 그 전에 멈추면 모두 버린다.
-	kept, show := false, progress.Step
+	// 받거나 푼 것은 채우기 앞에서야 제자리에 놓인다. 그 전에 멈추면 모두 버린다.
+	lost, show := false, progress.Step
 	progress.Step = func(s pack.Step) {
-		kept = kept || s == pack.StepReuse || s >= pack.StepFill
+		lost = s < pack.StepFill && (lost || s == pack.StepDownload || s == pack.StepUnpack)
 		show(s)
 	}
 	res, err := pack.Install(ctx, pack.InstallInput{Home: home, From: *from, Progress: progress})
 	endLine()
 	if err != nil {
 		said := a.packFailed(ctx, err)
-		if stopped(ctx, err) && !kept {
+		if stopped(ctx, err) && lost {
 			if *from != "" {
 				return i18n.Err("cli.pack.err.stopped_unpack")
 			}
@@ -471,8 +471,11 @@ func (a *app) packLeft() {
 // packNote is the session-start note line when something new is wrong with the pack that is on, else "". The context
 // is for the AI, so the line is Korean.
 func packNote(cfg config.Config) string {
-	if !pack.Notice(paths().Home, cfg.SearchPack) {
+	switch pack.Notice(paths().Home, cfg.SearchPack) {
+	case "":
 		return ""
+	case "self-check":
+		return "orbit-mem 검색 모델 확장팩은 계산이 맞지 않아 이 컴퓨터에서 쓸 수 없습니다: 사용자에게 `orbit-mem pack off`로 끄고, 새 버전이 나오면 `orbit-mem update`로 올리라고 알리세요." // i18n:keep AI가 읽는 세션 문맥
 	}
 	return "orbit-mem 검색 모델 확장팩에 문제가 생겨, 전부 또는 새 기억을 키워드로만 찾습니다: 사용자에게 `orbit-mem doctor`로 까닭과 고치는 명령을 볼 수 있다고 알리세요." // i18n:keep AI가 읽는 세션 문맥
 }

@@ -858,15 +858,26 @@ func TestInstall_도는_설치가_있으면_시작하지_않고_지우기는_그
 	s := newShop(t)
 	var second error
 	var left Left
+	during := 0
 	_, err := s.install(Progress{Step: func(st Step) {
 		if st == StepUnpack {
 			_, second = s.install(Progress{})
-			var err error
+			err := os.MkdirAll(filepath.Join(s.home, packsName, gonePrefix+"x", "lib"), 0o700) // 지우다 끊긴 것은 설치의 것이 아니다
+			if err != nil {
+				t.Error(err)
+			}
 			if left, err = Remove(context.Background(), s.home, func() {}); err != nil {
 				t.Error(err)
 			}
+			during = len(s.folders())
 		}
 	}})
+	if list, _ := os.ReadDir(filepath.Join(s.home, packsName)); len(list) != 0 {
+		t.Errorf("남은 것 %v", list)
+	}
+	if during != 1 { // 도는 설치의 것 하나뿐이다
+		t.Errorf("지운 직후 폴더 %d개", during)
+	}
 	if second == nil || errors.Is(second, ErrChanged) || !left.Install || left.Others {
 		t.Fatalf("둘째 설치 %v, left %+v", second, left)
 	}
@@ -1075,7 +1086,7 @@ func TestInstall_확장팩이_쓰이지_않은_비교면_켜지_않는다(t *tes
 	}
 	settings := s.settingsFile()
 	_, err := s.install(Progress{})
-	if !errors.Is(err, ErrNotApplied) {
+	if !errors.Is(err, ErrNotApplied) || !strings.Contains(err.Error(), "not switched on") {
 		t.Fatalf("%v", err)
 	}
 	if s.settingsFile() != settings {
@@ -1355,8 +1366,11 @@ func TestRemoveOwn_지우는_사이에_링크로_바뀌어도_밖으로_나가�
 				}
 				swapped++
 				return true
-			}); err != nil {
+			}); err != nil && name == "packs" { // 연 packs는 옮겨도 같은 폴더다
 				t.Error(err)
+			}
+			if to, err := os.Readlink(at); err != nil || to != away {
+				t.Errorf("사람이 둔 링크를 지웠다: %v", err)
 			}
 			if swapped != 1 {
 				t.Errorf("%d번 바꿨다", swapped)
@@ -1367,6 +1381,31 @@ func TestRemoveOwn_지우는_사이에_링크로_바뀌어도_밖으로_나가�
 				}
 			}
 		})
+	}
+}
+
+// packs 안을 가리키는 링크는 연 packs에서도 따라간다. 옮긴 것이 살핀 폴더가 아니면 제자리로 돌려놓는다.
+func TestRemoveOwn_지우는_사이에_안쪽을_가리키는_링크로_바뀌면_남의_폴더를_되돌린다(t *testing.T) {
+	entry, _ := Current()
+	home := t.TempDir()
+	mine := filepath.Join(home, packsName, "mine", entry.Version, "weights")
+	for _, p := range []string{mine, filepath.Join(Dir(home, entry.Name, entry.Version), "body")} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := filepath.Join(home, packsName, entry.Name)
+	_, err := removeOwn(home, func(own) bool {
+		if err := errors.Join(os.Rename(at, filepath.Join(home, "moved")), os.Symlink("mine", at)); err != nil {
+			t.Skip(err)
+		}
+		return true
+	})
+	if !errors.Is(err, errNotFolder) {
+		t.Error(err)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -1584,11 +1623,175 @@ func TestExplain_화면의_말로_바꾸고_다음_할_일을_붙인다(t *testi
 		ErrNotApplied:                       "orbit-mem pack install",
 		fmt.Errorf("%w: behind", ErrSchema): "orbit-mem doctor",
 		errNewer:                            "orbit-mem update",
+		&ScoreError{Got: 1, Want: 2}:        "orbit-mem update",
 	} {
 		got := explain(err)
 		if text := got.Error(); !errors.Is(got, err) || strings.Contains(text, "pack: ") || strings.Contains(text, "does not work") || !strings.Contains(text, want) {
 			t.Errorf("%v: %q", err, text)
 		}
+		if strings.Contains(got.Error(), "켜지") { // 비교만 하는 명령에도 나오는 글이다
+			t.Errorf("켰는지를 말한다: %q", got)
+		}
+	}
+}
+
+// setScores changes the example of the pack in dir: its files stay as the manifest lists them.
+func setScores(t *testing.T, dir string, scores ...float64) {
+	t.Helper()
+	file := filepath.Join(dir, manifest.FileName)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["selfCheck"].(map[string]any)["scores"] = scores
+	raw, _ = json.Marshal(m)
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 다시 켜 보아도 고쳐지지 않는 고장에 pack on을 권하면 안 된다.
+func TestTurnOn_계산이_틀리면_상태는_다시_켜라고_하지_않는다(t *testing.T) {
+	s := newShop(t)
+	setScores(t, s.dir, 9, 0, 0)
+	for range 2 {
+		if _, err := TurnOn(context.Background(), s.home, false, Progress{}); err == nil || !strings.Contains(err.Error(), "4.978, not 9.000") {
+			t.Fatal(err)
+		}
+		st := Inspect(s.home, s.setting())
+		if len(st.Problems) != 1 || st.Problems[0].ID != "self-check" || st.Problems[0].Fix != "orbit-mem update" ||
+			!strings.Contains(st.Problems[0].Error(), "4.978, not 9.000") || !strings.Contains(st.LastError, "4.978, not 9.000") {
+			t.Fatalf("%+v %v", st, st.Problems)
+		}
+	}
+	setScores(t, s.dir, 4.978, 0, 0)
+	if _, err := TurnOn(context.Background(), s.home, false, Progress{}); err != nil {
+		t.Fatal(err)
+	}
+	if st := Inspect(s.home, s.setting()); len(st.Problems) != 0 || st.LastError != "" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// 설치 표시가 먼저 지워진 채 끊기면, 목록에 없는 버전은 우리 것인 줄 알 길이 없다.
+func TestRemove_지우다_실패해도_다시_부르면_다_지운다(t *testing.T) {
+	testtier.Heavy(t, "file SQLite, process")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders this user cannot write to")
+	}
+	for name, again := range map[string]func(*shop) error{
+		"지우기": func(s *shop) error { _, err := Remove(context.Background(), s.home, func() {}); return err },
+		"설치":  func(s *shop) error { _, err := s.install(Progress{}); return err },
+		"켜기": func(s *shop) error {
+			_, err := TurnOn(context.Background(), s.home, false, Progress{})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newShop(t)
+			if name == "켜기" {
+				s.mustInstall()
+			}
+			dirs := s.ours()
+			stuck := filepath.Join(dirs[1], "lib")
+			if err := errors.Join(os.WriteFile(filepath.Join(stuck, "a.so"), nil, 0o600), os.Chmod(stuck, 0o500)); err != nil {
+				t.Fatal(err)
+			}
+			writable := func() {
+				_ = filepath.WalkDir(filepath.Join(s.home, packsName), func(p string, e fs.DirEntry, err error) error {
+					if err == nil && e.IsDir() {
+						_ = os.Chmod(p, 0o700)
+					}
+					return nil
+				})
+			}
+			t.Cleanup(writable)
+			if left, err := removeOwn(s.home, func(o own) bool { return o.name == "older-pack" }); err == nil || left {
+				t.Fatalf("실패하지 않았다: %v %v", left, err)
+			}
+			if there, _ := Installed(s.home, nil); !there {
+				t.Error("남은 것을 세지 않는다")
+			}
+			writable()
+			if err := again(s); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range s.folders() {
+				if strings.HasPrefix(f, "older-pack") || (strings.HasPrefix(f, tempPrefix) && f != tempPrefix+"dead") {
+					t.Errorf("남았다: %s", f)
+				}
+			}
+		})
+	}
+}
+
+// 옮기지 못하면 하나도 지우지 않는다.
+func TestRemove_옮기지_못한_폴더는_온전히_남고_까닭을_말한다(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders this user cannot write to")
+	}
+	s := newShop(t)
+	above := filepath.Dir(s.dir)
+	if err := os.Chmod(above, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(above, 0o700) })
+	before := homeFiles(t, s.dir)
+	if _, err := Remove(context.Background(), s.home, func() {}); err == nil || !strings.Contains(err.Error(), "could not be removed") {
+		t.Fatal(err)
+	}
+	if after := homeFiles(t, s.dir); after != before {
+		t.Errorf("반쯤 지웠다:\n%s\n%s", before, after)
+	}
+}
+
+func TestInstall_받아_둔_것을_확인하다_멈추면_받지_않는다(t *testing.T) {
+	s := newShop(t)
+	s.mustInstall()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var steps []Step
+	_, err := Install(ctx, InstallInput{Home: s.home, Progress: Progress{Step: func(st Step) { steps = append(steps, st) }}})
+	if !errors.Is(err, context.Canceled) || len(steps) != 0 {
+		t.Fatalf("%v %v", err, steps)
+	}
+	s.wantInstalled()
+}
+
+func TestInstall_지우기는_읽을_수_없는_남의_폴더를_넘어간다(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders this user cannot read")
+	}
+	s := newShop(t)
+	mine := filepath.Join(s.home, packsName, "mine")
+	if err := errors.Join(os.MkdirAll(filepath.Join(mine, "1"), 0o700), os.Chmod(mine, 0)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(mine, 0o700) })
+	if r := s.mustInstall(); !r.On || r.Late != nil {
+		t.Fatalf("%+v", r)
+	}
+	ours := filepath.Dir(s.dir)
+	if err := os.Chmod(ours, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ours, 0o700) })
+	if _, err := Remove(context.Background(), s.home, func() {}); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("우리 폴더를 열지 못했는데 지웠다고 한다: %v", err)
+	}
+	if err := os.Chmod(ours, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := Remove(context.Background(), s.home, func() {}); err != nil || left != (Left{Others: true}) {
+		t.Fatalf("%+v %v", left, err)
+	}
+	wantGone(t, ours)
+	if _, err := os.Lstat(mine); err != nil {
+		t.Error(err)
 	}
 }
 

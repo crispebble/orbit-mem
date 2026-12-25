@@ -10,8 +10,8 @@ result of convert.py, ORT the four release files of ONNX Runtime, whose SHA-256 
 checked, and BIN the encoder of every platform as <os>-<arch>/orbit-mem-encoder[.exe]. The same
 input gives the same bytes (with the same version of Python and zlib).
 
-compare checks that the four archives in OUT are those that the catalog of the program lists, and
-prints their paths.
+compare checks that the four archives in OUT are those that the catalog of the program lists, their
+unpacked size too where the catalog has it, and prints their paths.
 
 outside fails when OUT is one of the input folders or lies inside one, whether or not it exists yet.
 """
@@ -149,13 +149,19 @@ def pack(model_dir, ort_dir, bin_dir, out):
         write_archive(os.path.join(out, name), files, {encoder, library})
         data = read(os.path.join(out, name))
         sums.append("%s  %s\n" % (sha256(data), name))
-        platforms[platform] = {"url": DOWNLOADS + name, "size": len(data), "sha256": sha256(data)}
+        platforms[platform] = {"url": DOWNLOADS + name, "size": len(data), "sha256": sha256(data),
+                               "unpacked": sum(map(len, files.values()))}
 
     with open(os.path.join(out, "SHA256SUMS"), "w", newline="\n") as f:
         f.write("".join(sums))
     with open(os.path.join(out, "catalog-values.json"), "w", newline="\n") as f:
         json.dump({"name": NAME, "version": VERSION, "platforms": platforms}, f, indent=2)
         f.write("\n")
+
+
+def unpacked_size(data):
+    with tarfile.open(fileobj=io.BytesIO(data)) as t:
+        return sum(member.size for member in t)
 
 
 def compare(catalog, out):
@@ -174,6 +180,10 @@ def compare(catalog, out):
         got = {key: listed[platform].get(key) for key in want}
         check(got == want, "%s is not the archive the catalog lists for %s:\n  file    %s\n  catalog %s"
               % (path, platform, json.dumps(want), json.dumps(got)))
+        if "unpacked" in listed[platform]:
+            size = unpacked_size(data)
+            check(listed[platform]["unpacked"] == size, "%s holds files of %d bytes, but the catalog lists unpacked %s for %s"
+                  % (path, size, json.dumps(listed[platform]["unpacked"]), platform))
         paths.append(path)
     print("\n".join(paths))
 

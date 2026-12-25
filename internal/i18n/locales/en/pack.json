@@ -21,10 +21,14 @@
   "pack.err.encoder": "the model could not make vectors (%s). Close other programs and run it again",
   "pack.err.self_check": "the model computes something else on this computer than it should (%.3f, not %.3f), so it cannot be used here for now. Try again with a newer version: orbit-mem update",
   "pack.err.self_check_slow": "checking the model took more than 30 seconds. Close other programs and run it again",
-  "pack.err.not_applied": "the pack was not used in any past search, so it was not switched on. Many memories may lack a vector. To make them again: orbit-mem pack install",
+  "pack.err.not_applied": "the pack was not used in any past search. Many memories may lack a vector. To make them again: orbit-mem pack install",
+  "pack.err.not_applied_off": "the pack was not used in any past search, so it was not switched on. Many memories may lack a vector. To make them again: orbit-mem pack install",
+  "pack.err.remove": "a pack folder could not be removed (%w). Close the programs that use it and run this again",
   "pack.problem.unusable": "this orbit-mem cannot use the version %s %s",
   "pack.problem.files": "its files are missing or damaged: %v",
   "pack.problem.encoder": "the model failed: %s",
+  "pack.problem.scores": "the model computes something else than it should (%.3f, not %.3f)",
+  "pack.problem.self_check": "it cannot be used on this computer: the model computes something else than it should (%.3f, not %.3f). Update when there is a newer version. Until then, to switch it off: orbit-mem pack off",
   "usage.pack": "orbit-mem pack install [--yes] [--from FILE] | status [--json] | check | on [--force] | off | remove [--yes]   # optional search model pack: finds memories asked for in other words",
   "flag.pack.yes_install": "install without asking (what it does is still printed)",
   "flag.pack.from": "use this archive instead of downloading it",
@@ -101,5 +105,6 @@
   "cli.pack.uninstall_left": "The search model pack is left (%.0f MB). To remove it, run this before you delete the binary: orbit-mem pack remove",
   "cli.doctor.problem.search-pack-unusable": "The search model pack is not used, memories are found by keywords: %v",
   "cli.doctor.problem.search-pack-files": "The files of the search model pack are not right, so some or all memories are found by keywords only: %v",
-  "cli.doctor.problem.search-pack-encoder": "The search model pack cannot make vectors, new memories are found by keywords: %v"
+  "cli.doctor.problem.search-pack-encoder": "The search model pack cannot make vectors, new memories are found by keywords: %v",
+  "cli.doctor.problem.search-pack-self-check": "The search model pack: %v"
 }

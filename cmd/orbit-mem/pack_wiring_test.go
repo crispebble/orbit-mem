@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -34,6 +35,9 @@ import (
 
 const packScale = 3.52
 
+// interruptFile in a pack folder makes its encoder press Ctrl+C on the command that started it.
+const interruptFile = "interrupt"
+
 // packEncoder answers as the encoder of a pack does: every word of the text that the word table has gets the
 // highest strength. It does not start when the model file is another, and cannot encode a text with 못만들.
 func packEncoder(args []string) int {
@@ -48,6 +52,12 @@ func packEncoder(args []string) int {
 	vocab, err := sparse.OpenVocab(b)
 	if err != nil {
 		panic(err)
+	}
+	if _, err := os.Stat(filepath.Join(args[1], interruptFile)); err == nil {
+		parent, _ := os.FindProcess(os.Getppid())
+		_ = parent.Signal(os.Interrupt)
+		_, _ = io.Copy(io.Discard, os.Stdin) // 답하지 않으므로 신호가 닿아야만 끝난다
+		return 1
 	}
 	fmt.Println(`{"protocol":1,"ready":true}`)
 	in := bufio.NewReader(os.Stdin)

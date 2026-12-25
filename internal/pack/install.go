@@ -2,6 +2,7 @@ package pack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"math"
@@ -120,6 +121,45 @@ func (e *EncoderError) Error() string {
 	return i18n.T("pack.err.encoder", strings.TrimPrefix(e.Err.Error(), ErrEncoder.Error()+": "))
 }
 func (e *EncoderError) Unwrap() error { return e.Err }
+
+// ScoreError is a model that computes something else on this computer than it should, though its files are right. To
+// switch the pack on again does not help.
+type ScoreError struct{ Got, Want float64 }
+
+func (e *ScoreError) Error() string { return i18n.T("pack.err.self_check", e.Got, e.Want) }
+
+// scoreMark starts what the vector file keeps for a ScoreError; its JSON follows. The words of an encoder never come first
+// in a fault, so none can look like it.
+const scoreMark = "score-error:"
+
+// faultOf is what the vector file keeps for an error of the check of a pack.
+func faultOf(err error) string {
+	var (
+		score   *ScoreError
+		start   *StartError
+		encoder *EncoderError
+	)
+	switch {
+	case errors.As(err, &score):
+		b, _ := json.Marshal(score)
+		return scoreMark + string(b)
+	case errors.As(err, &start):
+		return faultText(start.Err)
+	case errors.As(err, &encoder):
+		return encoder.Err.Error()
+	}
+	return err.Error()
+}
+
+// scoreFault is the ScoreError that faultOf made fault of, or nil.
+func scoreFault(fault string) *ScoreError {
+	raw, ok := strings.CutPrefix(fault, scoreMark)
+	var e ScoreError
+	if !ok || json.Unmarshal([]byte(raw), &e) != nil {
+		return nil
+	}
+	return &e
+}
 
 // told is an error in words for a person. The error itself is for the log and the code.
 type told struct {
@@ -274,6 +314,9 @@ func Install(ctx context.Context, in InstallInput) (Result, error) {
 	j.pack = installed{dir: Dir(in.Home, offer.Name, offer.Version)}
 	j.pack.entry, _ = Usable(offer.Name, offer.Version)
 	there := j.reusable(ctx, offer.Download)
+	if err := ctx.Err(); err != nil { // 확인을 멈춘 것이지, 받아 둔 것이 틀린 것이 아니다
+		return Result{}, err
+	}
 	fresh := ""
 	if there && in.From == "" {
 		in.step(StepReuse)
@@ -428,11 +471,11 @@ func selfCheck(ctx context.Context, dir string, m manifest.Manifest) error {
 	}
 	for i, want := range m.SelfCheck.Scores {
 		if !(math.Abs(got[i]-want) <= scoreSlack*math.Abs(want)) {
-			return i18n.Errorf("pack.err.self_check", got[i], want)
+			return &ScoreError{Got: got[i], Want: want}
 		}
 		for k, other := range m.SelfCheck.Scores {
 			if want > other && !(got[i] > got[k]) {
-				return i18n.Errorf("pack.err.self_check", got[i], want)
+				return &ScoreError{Got: got[i], Want: want}
 			}
 		}
 	}
@@ -562,6 +605,9 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 		}
 		j.step(StepCompare)
 		if r.Check, err = compare(ctx, j.home, store, *on); err != nil {
+			if errors.Is(err, ErrNotApplied) && !same(j.was, on) {
+				err = told{err, func() string { return i18n.T("pack.err.not_applied_off") }}
+			}
 			return r, err
 		}
 	}
@@ -607,7 +653,7 @@ func (j *job) bring(ctx context.Context, force bool) (Result, error) {
 		return r, ErrChanged
 	}
 	if err == nil {
-		_, err = removeOwn(j.home, func(o own) bool { return !isTemp(o) && (o.name != r.Name || o.version != r.Version) })
+		_, err = removeOwn(j.home, func(o own) bool { return isGone(o) || (!isTemp(o) && (o.name != r.Name || o.version != r.Version)) })
 		err = errors.Join(err, keepVectors(j.home, fingerprint))
 	}
 	r.Late = errors.Join(r.Late, err)
@@ -622,21 +668,13 @@ func usedByFinds(home string, set config.SearchPack) bool {
 
 // keepFault keeps why the pack of the settings does not work, where a fill keeps it. Without vectors there is no place.
 func keepFault(home string, set config.SearchPack, cause error) {
-	text := cause.Error()
-	var start *StartError
-	var encoder *EncoderError
-	if errors.As(cause, &start) {
-		text = faultText(start.Err)
-	} else if errors.As(cause, &encoder) {
-		text = encoder.Err.Error()
-	}
 	f, err := openVectors(home)
 	if err != nil {
 		return
 	}
 	defer f.close()
 	if m, err := f.model(set.Name, set.Version); err == nil {
-		_ = f.setFault(m.fingerprint, text, time.Now())
+		_ = f.setFault(m.fingerprint, faultOf(cause), time.Now())
 	}
 }
 
@@ -752,7 +790,7 @@ func Remove(ctx context.Context, home string, waiting func()) (left Left, err er
 		defer unlockInstall()
 	}
 	left.Others, err = removeOwn(home, func(o own) bool {
-		if isTemp(o) && !alone {
+		if isTemp(o) && !isGone(o) && !alone {
 			left.Install = true
 			return false
 		}
