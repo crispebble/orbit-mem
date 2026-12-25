@@ -78,7 +78,7 @@ const (
 
 // LearnItem is one result of the cleanup agent. Which fields count depends on Kind:
 //
-//	add:        MemoryKind, Title, Body, AppliesTo, Host, Session (required); Topic, Tags, Quote (the session's words that
+//	add:        MemoryKind, Title, Body, AppliesTo, Host, Session (required); Topic, Tags, Aliases, Quote (the session's words that
 //	            ground it), Note
 //	supersede:  MemoryID (the old one it replaces) and the fields of add (required)
 //	edit:       MemoryID and at least one of Title, Body, Topic, MemoryKind, AppliesTo, Tags (required); Host, Session, Note
@@ -104,6 +104,7 @@ type LearnItem struct {
 	Title      string   `json:"title,omitempty"`
 	Body       string   `json:"body,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
+	Aliases    []string `json:"aliases,omitempty"` // add·supersede: 새 기억의 별칭(SaveInput.Aliases)
 	Absorb     []string `json:"absorb,omitempty"`
 	OtherID    string   `json:"otherId,omitempty"`
 	Topic      string   `json:"topic,omitempty"`
@@ -624,7 +625,7 @@ func learnSaveInput(runID string, it LearnItem, who Who) (SaveInput, bool) {
 	if !ok || scope == place.ScopeUnknown || it.Host == "" || it.Session == "" || it.MemoryKind == "" || title == "" || strings.TrimSpace(it.Body) == "" {
 		return SaveInput{}, false
 	}
-	return SaveInput{Kind: it.MemoryKind, Title: title, Body: it.Body, Tags: it.Tags, Scope: scope, Topic: it.Topic,
+	return SaveInput{Kind: it.MemoryKind, Title: title, Body: it.Body, Tags: it.Tags, Aliases: it.Aliases, Scope: scope, Topic: it.Topic,
 		Source: Source{Kind: SourceSession, Ref: it.Host + ":" + it.Session, Excerpt: ClipRunes(MaskSecrets(strings.Join(strings.Fields(it.Quote), " ")), 300)},
 		Who:    who, Session: it.Session}, true
 }

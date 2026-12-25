@@ -21,8 +21,8 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
 
 항목마다 `kind`로 종류를 적고, 종류별로 아래 칸을 채운다. 칸 이름은 그대로 쓴다. 기억 본문·제목·주제를 쓰는 항목은 서버가 저장과 같은 입구 검사를 하고(비밀값·위협 문구·보이지 않는 글자·모델을 향한 지시문·원본 로그·대화 전사·지금 일의 진행 상태), 걸린 항목은 거절된다.
 
-- `add`: 새 기억 더하기. `memoryKind`(fact·rule·decision·lesson), `appliesTo`(user·product:이름·repo:키), `title`, `body`, 근거가 된 세션의 `host`·`session`이 필요하다. 근거 발화는 `quote`, 주제는 `topic`, 태그는 `tags`, 덧붙일 말은 `note`에 적는다. 규칙·결정은 `topic`을 주고, 본문은 한 주장에 1,000자 이하다(`supersede`·`edit`도 같고, 넘으면 거절된다).
-- `supersede`: 새 기억으로 낡은 기억 하나를 대체. 대체될 기억의 `memoryId`와 새 기억의 `memoryKind`·`appliesTo`·`title`·`body`, 근거 세션의 `host`·`session`이 필요하다(`add`와 같은 칸이다). 같은 주제의 옛 판이면 `topic`을 같게 준다.
+- `add`: 새 기억 더하기. `memoryKind`(fact·rule·decision·lesson), `appliesTo`(user·product:이름·repo:키), `title`, `body`, 근거가 된 세션의 `host`·`session`이 필요하다. 근거 발화는 `quote`, 주제는 `topic`, 태그는 `tags`, 덧붙일 말은 `note`에 적는다. 찾기용 다른 말은 `aliases`에 적는다: 제목·본문에 없는 다른 말 4~6개(사용자가 실제로 쓴 표현, 쉬운 말과 전문 용어, 한국어와 영어), 10개 이하·각 50자 이하다. 규칙·결정은 `topic`을 주고, 본문은 한 주장에 1,000자 이하다(`supersede`·`edit`도 같고, 넘으면 거절된다).
+- `supersede`: 새 기억으로 낡은 기억 하나를 대체. 대체될 기억의 `memoryId`와 새 기억의 `memoryKind`·`appliesTo`·`title`·`body`, 근거 세션의 `host`·`session`이 필요하다(`add`와 같은 칸이고 `aliases`도 같다). 같은 주제의 옛 판이면 `topic`을 같게 준다.
 - `edit`: 있는 기억 고치기. `memoryId`와 바꿀 칸(`title`·`body`·`topic`·`memoryKind`·`appliesTo`·`tags`) 하나 이상이 필요하다. 근거 세션이 있으면 `host`·`session`을 적는다.
 - `remove`: 낡거나 틀린 기억 치우기(되살릴 수 있다). `memoryId`가 필요하다. 근거는 `note`에 적는다.
 - `pin`: 상시 핵심에 올리기. `memoryId`가 필요하다.
