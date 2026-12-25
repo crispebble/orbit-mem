@@ -1130,6 +1130,33 @@ func TestWork_영구_삭제한_기억의_벡터를_어떤_상태에서도_지운
 	}
 }
 
+// 채우는 쪽이 잠금을 쥔 사이에 시작한 세션은 치우지 못하고 끝난다. 그때 지워져 있던 것은 채우던 쪽이 끝나기 전에 치운다.
+func TestWork_채우는_사이에_영구_삭제한_기억의_벡터도_끝나기_전에_지운다(t *testing.T) {
+	b := newBox(t)
+	gone := b.save("계약 해지")
+	b.save("백업 복구")
+	w := worker{home: b.home}
+	w.filled = func() {
+		w.filled = nil
+		// 확장팩을 모르는 orbit-mem은 기억만 지우고 벡터를 둔다.
+		if _, err := b.store.Forget(memory.ForgetInput{IDs: []string{gone.ID}}); err != nil {
+			t.Error(err)
+		}
+		if err := Work(context.Background(), b.home); err != nil {
+			t.Error(err)
+		}
+		if _, left := b.stored()[gone.ID]; !left {
+			t.Error("잠금을 쥔 쪽이 있는데 다른 쪽이 치웠다")
+		}
+	}
+	if err := w.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.stored(); len(got) != 1 {
+		t.Errorf("남은 벡터 %d개, want 1", len(got))
+	}
+}
+
 func TestWork_기억을_확실히_모르면_벡터를_지우지_않는다(t *testing.T) {
 	for name, c := range map[string]struct {
 		change func(*box) (undo func())

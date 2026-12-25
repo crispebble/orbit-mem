@@ -122,7 +122,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 
 - 확장팩은 기억마다 벡터를 만든다. 벡터는 그 글에 어떤 단어의 뜻이 얼마나 담겼는지를 적은 숫자 목록이다.
 - 벡터는 실행기 `orbit-mem-encoder`가 모델을 돌려 만든다. 실행기는 낮은 우선순위로 돌고, 할 일이 끝나면 꺼진다.
-- 기억이 저장되거나 바뀌면 뒤에서 `orbit-mem pack work`가 떠서 벡터를 만든다. 저장은 이것을 기다리지 않는다. 빠진 것은 세션 시작 때 다시 채운다. 벡터 파일이 있으면 확장팩이 꺼져 있어도 세션 시작 때 영구 삭제한 기억의 벡터를 치운다. 벡터가 없는 기억의 벡터를 만드는 이 일을 아래에서 채우기라 부른다.
+- 기억이 저장되거나 바뀌면 뒤에서 `orbit-mem pack work`가 떠서 벡터를 만든다. 저장은 이것을 기다리지 않는다. 빠진 것은 세션 시작 때 다시 채운다. 벡터가 없는 기억의 벡터를 만드는 이 일을 아래에서 채우기라 부른다. 벡터 파일이 있으면 확장팩이 꺼져 있어도 세션 시작 때 영구 삭제한 기억의 벡터를 치운다.
 - 검색할 때는 모델을 돌리지 않는다. 묻는 글을 단어표로 나눠 저장해 둔 벡터와 계산한다.
 - 벡터가 없는 기억(아직 만들지 않았거나, 글이 바뀌었거나, 만들지 못한 것)은 확장팩이 없을 때와 같은 점수와 문턱을 쓴다.
 - 벡터는 현재 기억에만 만든다. 대체됨·치움까지 찾는 검색, 세션 시작 묶음, 위임 회상, 도구 직전 회상, 저장 때의 비슷한 기억 찾기는 이 점수를 쓰지 않는다. 읽기 다리의 호스트 기억 파일도 키워드로만 찾는다.
@@ -650,7 +650,7 @@ go run ./cmd/orbit-mem plugin build --repo .
 
 ## 릴리스
 
-`scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
+`scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 확장팩 목록(`internal/pack/catalog.json`)에 주소, 크기, 해시가 빈 플랫폼이 있으면 멈춘다. 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
 
 발행 전에 `make release-check`를 돈다(형식·vet·`go test -count=1 ./...`·`scripts/affected_test.sh`·`scripts/install_test.sh`·`scripts/pack/build_test.sh`·판 일치). 릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.
 

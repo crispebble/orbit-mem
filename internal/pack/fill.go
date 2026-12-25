@@ -441,8 +441,11 @@ func (w *worker) fillAll(ctx context.Context) error {
 			return err
 		}
 		if again {
-			// 잠금을 푼 뒤에 살펴야 빠지는 것이 없다: 그 전에 저장한 쪽은 잠금을 얻지 못하고 끝났고, 그 뒤에 저장하는 쪽은
+			// 잠금을 푼 뒤에 살펴야 빠지는 것이 없다: 그 전에 저장하거나 지운 쪽은 잠금을 얻지 못하고 끝났고, 그 뒤에 하는 쪽은
 			// 잠금을 얻는다.
+			if err := w.purge(); err != nil {
+				return err
+			}
 			if left, err := w.left(p); err != nil || !left {
 				return err
 			}
