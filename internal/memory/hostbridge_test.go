@@ -175,14 +175,31 @@ func TestBridge_낱말이_없는_찾는_말은_아무_파일도_주지_않고_�
 	s, _ := newTestStore(t)
 	if _, err := s.BridgeSync([]BridgeEntry{
 		bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험을 먼저 돈다", 1000),
-		bridgeEntry("/c/projects/-a/memory/b.md", "", "포트 메모", "포트는 8080을 쓴다", 2000),
+		bridgeEntry("/c/projects/-a/memory/b.md", "", "포트 메모", "포트는 8080을 쓴다 ⚠️ ✔️", 2000),
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for query, want := range map[string]int{"??": 0, " -> ": 0, "": 2, " \t\n": 2} {
+	// ⚠️·✔️에는 보이지 않는 변형 선택자(결합 기호)가 붙어 있어, 그것만으로 토큰이 하나 생긴다.
+	for query, want := range map[string]int{"??": 0, " -> ": 0, "⚠️": 0, "✔️": 0, "": 2, " \t\n": 2} {
 		hits, err := s.BridgeFind(BridgeQuery{Query: query, All: true, Limit: 8})
 		if err != nil || len(hits) != want {
 			t.Errorf("%q: %d개, want %d (%v)", query, len(hits), want, err)
+		}
+	}
+}
+
+func TestBridge_이모지에서_나온_토큰은_낱말로_세지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	if _, err := s.BridgeSync([]BridgeEntry{
+		bridgeEntry("/c/projects/-a/memory/a.md", "", "배포 메모", "스모크 시험을 먼저 돈다", 1000),
+		bridgeEntry("/c/projects/-a/memory/b.md", "", "주의 메모", "⚠️ mongoose 주의", 2000),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"⚠️ 배포", "✔️ 배포"} {
+		hits, err := s.BridgeFind(BridgeQuery{Query: query, All: true, Limit: 8})
+		if err != nil || len(hits) != 1 || hits[0].Title != "배포 메모" {
+			t.Errorf("%q: %+v (%v)", query, hits, err)
 		}
 	}
 }

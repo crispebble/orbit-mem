@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -179,12 +180,17 @@ type BridgeQuery struct {
 
 // BridgeFind finds bridge files by the words of the query, best first. A file needs at least half of the query's
 // words (rounded up); a title word counts double. An empty or blank query gives the newest files; a query with text
-// but no word in it (symbols only) gives none. Equal scores go newest first.
+// but no letter or digit in it (symbols, emoji) gives none. Equal scores go newest first.
 func (s *Store) BridgeFind(q BridgeQuery) ([]BridgeFile, error) {
 	if q.GlobalOnly || (!q.All && q.Place == nil) {
 		return nil, nil
 	}
-	qt := queryTokens(q.Query, findTokenLimit)
+	// 이모지의 변형 선택자(U+FE0F)는 결합 기호라 혼자 토큰이 된다. 낱말로 세면 그 이모지가 든 파일이 걸리므로 버린다.
+	qt := slices.DeleteFunc(queryTokens(q.Query, findTokenLimit), func(tok string) bool {
+		return strings.IndexFunc(tok, func(r rune) bool {
+			return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)
+		}) < 0
+	})
 	// 낱말이 없다고 빈 질의로 보면 모든 파일이 나온다. 기억 쪽 찾기(readFind)처럼 아무것도 주지 않는다.
 	if len(qt) == 0 && strings.TrimSpace(q.Query) != "" {
 		return nil, nil

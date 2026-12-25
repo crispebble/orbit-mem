@@ -267,7 +267,7 @@ ORBIT_MEM_VERSION=0.18.0 sh install.sh --marketplace /path/to/catalog
 - 쓰는 쪽(actor)은 도구 인자가 아니라 서버가 정한다: `--actor`, 없으면 환경 `ORBIT_ACTOR`, 기본 `ai`.
 - 활동 기록: `activity_find` — 입력 `query`·`host`·`project`(비우면 이 프로젝트, `all`이면 전부, 아니면 프로젝트 디렉터리 절대경로)·`since`(`YYYY-MM-DD`, RFC 3339, `7d`·`12h`)·`limit`(기본 20, 최대 100). 출력 `{"items":[{source, host, session, project, projectScope, cwd, launcher, parent, startedAt, lastAt, endedAt, prompts, firstPrompt, lastPrompt, summary?}]}`.
 - 학습 도구 3개는 정리 에이전트 전용이다(아래 「배우는 정리」). 셋 다 잠금 표(`ticket`)가 있어야 하고, 표가 없거나 만료됐으면 오류다. 이미 끝낸 표는 `memory_learn_material`·`memory_learn_report`에서 오류이고, `memory_learn_done`은 `already: true`로 답한다(재료를 받은 적 없는 표만 오류). 입력은 `memory_learn_material`·`memory_learn_done`이 `{ticket}`, `memory_learn_report`가 `{ticket, items}`다. `orbit-mem tool`·`host call`에는 들지 않는다.
-- 읽기 다리: `memory_find`는 최근 30일에 바뀐 Claude auto memory 파일을 `h-` id, 출처 `host_memory`로 함께 보이고 `memory_get`이 그 파일의 지금 본문을 준다. `queries`를 주면 파일은 표현마다 찾아 앞 표현의 것부터 겹치지 않게 합친다(글자·숫자가 없는 표현은 건너뛴다). 파일은 색인 표에만 두고 기억 행·내보내기·주입에 섞지 않으며 고치거나 지우지 않는다. 비밀값·위협 문구·보이지 않는 글자가 든 파일과 256KiB를 넘는 파일은 색인하지 않고 `doctor`가 알린다. 폴더를 못 맞춘 파일은 `scope: all`로만 나온다. 색인은 최근 500개까지이고 세션 시작 때(마지막 훑기가 6시간 넘었을 때)와 하루 정리가 다시 훑는다.
+- 읽기 다리: `memory_find`는 최근 30일에 바뀐 Claude auto memory 파일을 `h-` id, 출처 `host_memory`로 함께 보이고 `memory_get`이 그 파일의 지금 본문을 준다. `queries`를 주면 파일은 표현마다 찾아 앞 표현의 것부터 겹치지 않게 합친다. `query`든 `queries`든 글자·숫자가 없는 말로는 파일을 찾지 않는다. 파일은 색인 표에만 두고 기억 행·내보내기·주입에 섞지 않으며 고치거나 지우지 않는다. 비밀값·위협 문구·보이지 않는 글자가 든 파일과 256KiB를 넘는 파일은 색인하지 않고 `doctor`가 알린다. 폴더를 못 맞춘 파일은 `scope: all`로만 나온다. 색인은 최근 500개까지이고 세션 시작 때(마지막 훑기가 6시간 넘었을 때)와 하루 정리가 다시 훑는다.
 
 ## 적용 대상·제품 지도·상시 핵심
 
