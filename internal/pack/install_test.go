@@ -563,14 +563,19 @@ func TestInstall_실패하면_까닭을_말하고_설정과_옛_버전이_그대
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newShop(t)
+			var progress Progress
 			if name == "모든 기억이 실패" {
-				l := encoderLimits
-				l.text = 2 * time.Second
-				shorten(t, l)
+				// 자가 점검의 답은 멀쩡하다. 답하지 않을 글만 남은 채우기부터 한도를 줄인다.
+				limit(t, endless)
+				progress.Step = func(at Step) {
+					if at == StepFill {
+						encoderLimits.text = hangLimit
+					}
+				}
 			}
 			c.prepare(s)
 			settings := s.settingsFile()
-			_, err := s.install(Progress{})
+			_, err := s.install(progress)
 			if err == nil {
 				t.Fatal("성공했다")
 			}
