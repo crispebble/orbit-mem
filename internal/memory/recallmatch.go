@@ -165,14 +165,18 @@ func wholeWordsAmong(text string, want, known map[string]bool) {
 	}
 }
 
-// RecallHit is a memory that shares a token with a request's meaningful words, with the two measures.
+// RecallHit is a memory that shares a token with a request's meaningful words, or that RecallHitsMeaning found
+// by its vector, with the two measures.
 type RecallHit struct {
 	Memory   Memory
-	Score    float64  // 찾기 점수(0~1)
+	Score    float64  // 찾기 점수(0~1). Combined이면 합친 점수의 눈금(meaning.go)이고 1을 넘을 수 있다
 	Coverage float64  // 뜻 있는 낱말 중 맞은 비율(0~1)
 	Matched  []string // 맞은 낱말(요청 순서)
 	// TitleShare is set by the recall of a delegated task only (TaskRecallHitsIn, else 0): see titleShares.
 	TitleShare float64
+	// Combined and Keyword are Hit's: whether Score holds the meaning score, and the score without it.
+	Combined bool
+	Keyword  float64
 }
 
 // Coverage is the share of words that appear in m (title, topic, tags, aliases or body), and those words in order.
@@ -252,17 +256,22 @@ func (s *Store) RecallHitsIn(prompt string, states ...string) ([]RecallHit, erro
 
 // recallHitsOf are the memories in states that the find query matches, with the share of words each has.
 func (s *Store) recallHitsOf(words []string, query string, states []string) ([]RecallHit, error) {
+	return s.recallHitsBy(words, query, states, nil)
+}
+
+// recallHitsBy is recallHitsOf with the meaning score (nil: none).
+func (s *Store) recallHitsBy(words []string, query string, states []string, mean MeaningFunc) ([]RecallHit, error) {
 	if len(words) == 0 {
 		return nil, nil
 	}
-	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true})
+	found, taken, err := s.findScored(FindInput{Query: query, States: states, AllProjects: true, Limit: math.MaxInt32, SkipUnknownTokens: true, Meaning: mean})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]RecallHit, 0, len(found))
 	for _, h := range found {
 		cover, matched := Coverage(taken.named(h.Memory), words)
-		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched})
+		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched, Combined: h.Combined, Keyword: h.Keyword})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Memory.ID < out[j].Memory.ID })
 	return out, nil

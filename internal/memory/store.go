@@ -1605,14 +1605,27 @@ type FindInput struct {
 	// SkipUnknownTokens leaves the query tokens no memory has out of the score (rank.go). The recall of a
 	// request and a task sets it; memory_find does not.
 	SkipUnknownTokens bool
+	// Meaning, when set, adds the meaning score (meaning.go): memories close in meaning are found though no
+	// word matches, and the score of a memory with a usable vector is the combined one. It is not called for an
+	// empty query.
+	Meaning MeaningFunc
+	// asked is what Meaning gave for this find; findScored sets it before readFind.
+	asked *Meaning
 }
 
 // Hit is a found memory with its score for the query: 0~1 for each query on its own (rank.go), the mean over
 // the phrases when there are several, 1 for an empty query. With FindInput.Related it can be over 1, up to
 // 1 + wordSimWeight + synonymWeight: it orders the hits of one find and is not a share.
+//
+// When Combined, the memory has a usable vector and Score is instead the combined score on the scale of
+// meaning.go, which can be over 1 too.
 type Hit struct {
-	Memory Memory
-	Score  float64
+	Memory   Memory
+	Score    float64
+	Combined bool
+	// Keyword is the score without the meaning: the same as Score unless Combined. A memory only its vector found
+	// matched no keyword, so it has 0 here, or with FindInput.Related the share its word similarity adds.
+	Keyword float64
 }
 
 // Find returns matching memories ranked by score, then confirmed before candidate, then the memories of
@@ -1640,6 +1653,9 @@ func (s *Store) Find(in FindInput) ([]Memory, error) {
 // The score of a phrase is its keyword score and, with in.Related, wordSimWeight × its word similarity +
 // synonymWeight × the keyword score of its widened words, so it can be over 1 (see Hit). The word similarity
 // only orders: a memory is found by the keywords or the widened words of some phrase.
+//
+// With in.Meaning a memory is also found by its vector score alone (meaning.go), and the score of one with a
+// usable vector combines both. in.Meaning is called before the read transaction.
 func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 	hits, _, err := s.findScored(in)
 	return hits, err
@@ -1647,6 +1663,14 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 
 // findScored is FindScored with the aliases memories took over, as the scores counted them.
 func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
+	// 뜻 점수는 트랜잭션을 열기 전에 받는다: 저장소의 연결은 하나라, 쥔 채 부르면 그동안 다른 op가 기다리고 함수가
+	// 저장소를 읽으면 멈춘다.
+	in.asked = nil
+	if in.Meaning != nil {
+		if p := in.phrases(); len(p) > 0 {
+			in.asked = in.Meaning(p).usable()
+		}
+	}
 	// ReadOnly는 쓰기 잠금 없이 연다: modernc sqlite는 _txlock=immediate 연결에서도 이때 BEGIN(DEFERRED)을 쓴다. WAL이라
 	// 다른 연결의 쓰기를 막지 않고 첫 읽기의 시점을 끝까지 본다. 읽기 전용 열기(mode=ro)에서도 된다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
@@ -1715,6 +1739,8 @@ type findRead struct {
 	scores map[string]float64
 	empty  bool
 	words  *wordRead
+	// vectors are the vector scores of the memories of all that have a usable vector
+	vectors map[string]float64
 	// inherited are the aliases memories took over in the scores; nil for an empty query
 	inherited inherited
 }
@@ -1780,8 +1806,26 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 			ids = append(ids, id)
 		}
 	}
-	if r.all, err = memoriesTx(q, ids, states); err != nil || !in.Related || len(r.all) == 0 {
+	if in.asked != nil {
+		ids = append(ids, in.asked.reaching(r.scores)...)
+	}
+	if r.all, err = memoriesTx(q, ids, states); err != nil {
 		return r, err
+	}
+	if in.asked != nil {
+		r.vectors = map[string]float64{}
+		// 벡터로만 들어온 기억은 벡터를 못 쓰면 뺀다. 단어 유사도를 더하기 전의 키워드 점수로 판정해야, 유사도만으로
+		// 남지 않는다.
+		r.all = slices.DeleteFunc(r.all, func(m Memory) bool {
+			v, ok := in.asked.vectorOf(m)
+			if ok {
+				r.vectors[m.ID] = v
+			}
+			return !ok && !(r.scores[m.ID] > 0)
+		})
+	}
+	if !in.Related || len(r.all) == 0 {
+		return r, nil
 	}
 	words, err := s.words.read(q)
 	r.words = &words
@@ -1817,13 +1861,20 @@ func rankFind(in FindInput, read findRead) []Hit {
 		if !in.sees(m) {
 			continue
 		}
-		score := 1.0
+		h := Hit{Memory: m, Score: 1, Keyword: 1}
 		if !empty {
-			if score = scores[m.ID]; score <= 0 {
+			h.Keyword = scores[m.ID]
+			h.Score = h.Keyword
+			if v, ok := read.vectors[m.ID]; ok {
+				if score, ok := in.asked.combined(v, h.Keyword); ok {
+					h.Score, h.Combined = score, true
+				}
+			}
+			if !h.Combined && h.Score <= 0 {
 				continue
 			}
 		}
-		hits = append(hits, ranked{Hit{m, score}, ScoreBin(score), math.Round(score * 1e9), !empty && in.here(m)})
+		hits = append(hits, ranked{h, ScoreBin(h.Score), math.Round(h.Score * 1e9), !empty && in.here(m)})
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		a, b := hits[i], hits[j]
