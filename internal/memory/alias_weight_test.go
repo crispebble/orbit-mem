@@ -80,3 +80,22 @@ func TestAliasWeight_별칭_여섯_개인_기억은_제목이_맞는_기억보�
 		t.Fatalf("별칭 여섯 %.6f, 제목 %.6f", got["alias"], got["title"])
 	}
 }
+
+// 낱말 하나를 별칭에서만 정확히 찾으면 점수는 그 낱말의 q = sat(aliasWeight) = 0.5 ÷ 1.7 × 4.2 ÷ 3이다.
+func TestAliasWeight_별칭에만_정확히_맞은_점수는_식의_값이다(t *testing.T) {
+	got := aliasScores("롤백", Memory{ID: "alias", Title: "운영 메모", Aliases: []string{"롤백"}})["alias"]
+	if want := 0.5 / 1.7 * 4.2 / 3; math.Abs(got-want) > 1e-12 {
+		t.Fatalf("점수 %v, want %v", got, want)
+	}
+}
+
+// 맞은 몫(m)은 비중과 무관하다: 별칭의 같은 토큰은 1, 접두로만 맞으면 prefixMatch다.
+func TestAliasWeight_맞은_몫은_별칭_정확_일치가_1이고_접두_일치가_절반이다(t *testing.T) {
+	got := MatchToolInput([]Memory{
+		{ID: "exact", Title: "운영 메모", Aliases: []string{"deploy"}},
+		{ID: "prefix", Title: "점검 메모", Aliases: []string{"deployment"}},
+	}, "deploy").Shares()
+	if math.Abs(got["exact"]-1) > 1e-12 || math.Abs(got["prefix"]-0.5) > 1e-12 {
+		t.Fatalf("맞은 몫 %v, want exact 1, prefix 0.5", got)
+	}
+}

@@ -92,8 +92,8 @@ type seatAdjust struct {
 }
 
 // markInferred puts InferredTag on the tags of a memory that was a candidate, keeping the tag limit (maxTags): when
-// the tags are full, the oldest tag (the first) moves to the aliases, which find the memory as a tag does, so no
-// word that found the memory is lost. When the aliases are full too (MaxAliases) or the tag is too long for an
+// the tags are full, the oldest tag (the first) moves to the aliases, which still find the memory (at a lower
+// weight than a tag, aliasWeight), so no word that found the memory is lost. When the aliases are full too (MaxAliases) or the tag is too long for an
 // alias, nothing changes and the memory goes without the mark (changed false). A memory that has the mark already
 // is left as it is.
 func markInferred(tags, aliases []string) (newTags, newAliases []string, changed bool) {
