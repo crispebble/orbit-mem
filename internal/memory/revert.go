@@ -494,7 +494,8 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 // refusal names it. A session holding a file line is refused too (ErrNotRevertable): a file written is not taken
 // back by the database rollback, so revert its changes one by one. A change of the session and the revert of it
 // cancel out and are left as they are, whichever session made the revert; one the session reverted and then brought
-// back (by reverting the revert) is undone, and one another session brought back is a later change of that session.
+// back (by reverting the revert) is undone, and one another session brought back is a later change of that session,
+// so the session revert is refused.
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	var res RevertResult
 	session = strings.TrimSpace(session)
@@ -509,15 +510,15 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 		if err != nil {
 			return err
 		}
-		set, all := sessionLines(read, session)
-		if len(set) == 0 {
+		set, revived := sessionLines(read, session)
+		if len(set)+len(revived) == 0 {
 			return i18n.Errorf("memory.err.session_nothing", ErrInvalid, session)
 		}
-		f, err := revertFactsTx(tx, all)
+		f, err := revertFactsTx(tx, read)
 		if err != nil {
 			return err
 		}
-		if err := sessionRefusal(set, all, f); err != nil {
+		if err := sessionRefusal(set, revived, read, f); err != nil {
 			return err
 		}
 		for _, e := range set {
@@ -1160,37 +1161,48 @@ func sessionChainsTx(tx *sql.Tx, session string) ([]LedgerEntry, error) {
 	return ledgerLinesTx(tx, `session=? OR id IN (SELECT value FROM json_each(?))`, session, string(ids))
 }
 
-// sessionLines sorts the lines of session and the reverts that follow from them (sessionChainsTx, newest first). set
-// are the ones a session revert undoes: a change and the revert of it cancel out, so of a chain of reverts it is the
-// last line, when the change is in effect after it. all are the lines that count as the session's: read without a
-// last line of another session that brought a change of the session back, a later change of that other session.
-func sessionLines(read []LedgerEntry, session string) (set, all []LedgerEntry) {
+// revivedLine is a change of a session that is in effect only because another session reverted the revert of it, by.
+type revivedLine struct{ change, by LedgerEntry }
+
+// sessionLines finds, in the lines of session and the reverts that follow from them (read, sessionChainsTx, newest
+// first), the changes of the session that are in effect now. A change and the revert of it cancel out, so of a chain
+// of reverts only the last line counts. set are the lines a session revert undoes; a change another session brought
+// back is not among them but in revived.
+func sessionLines(read []LedgerEntry, session string) (set []LedgerEntry, revived []revivedLine) {
+	byID := map[string]LedgerEntry{}
 	inEffect := map[string]bool{} // 그 줄 뒤에, 그 줄로 이어진 사슬의 첫 변경이 살아 있는가
 	for _, e := range slices.Backward(read) {
+		byID[e.ID] = e
 		inEffect[e.ID] = !inEffect[e.RevertOf]
 	}
 	for _, e := range read {
-		last := e.RevertedBy == "" && inEffect[e.ID]
-		if last && e.Session != session {
+		if e.RevertedBy != "" || !inEffect[e.ID] {
 			continue
 		}
-		all = append(all, e)
-		if last {
+		if e.Session == session {
 			set = append(set, e)
+			continue
 		}
+		r := revivedLine{change: e, by: e}
+		// 사슬의 첫 줄은 이 세션의 것이라 거슬러 가면 만난다. 손으로 고친 DB에서 사슬이 끊겼으면 e 자신을 댄다.
+		for c, ok := byID[e.RevertOf]; ok; c, ok = byID[c.RevertOf] {
+			if c.Session == session && inEffect[c.ID] {
+				r.change = c
+				break
+			}
+		}
+		revived = append(revived, r)
 	}
-	return set, all
+	return set, revived
 }
 
-// sessionRefusal decides, from f alone (계획 P-10), whether the lines set of a session (all its lines and the reverts
-// of them, newest first) may be undone together: a memory one of them touched may have been changed after it only by
-// lines of all, and must be now at the version the newest of them left it.
-func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
-	inAll := map[string]bool{}
-	for _, e := range all {
-		inAll[e.ID] = true
-	}
-	for _, e := range set {
+// sessionRefusal decides, from f alone (계획 P-10), whether the lines set of a session may be undone together: no
+// change of the session was brought back by another one (revived), and each memory set writes was changed after
+// those lines only by the lines read (the session's and the reverts that follow from them, newest first) and is
+// now at the version the newest of them left it. A memory where every change of the session is reverted already is
+// not written, so later changes to it do not matter.
+func sessionRefusal(set []LedgerEntry, revived []revivedLine, read []LedgerEntry, f revertFacts) error {
+	line := func(e LedgerEntry) error {
 		if err := lineRefusal(e, f); err != nil {
 			return err
 		}
@@ -1198,10 +1210,34 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 			// 파일은 DB 롤백으로 돌아오지 않아 「하나라도 못 하면 아무것도 안 함」을 지킬 수 없다: 줄마다 Revert로.
 			return i18n.Errorf("memory.err.session_file", ErrNotRevertable, e.ID)
 		}
+		return nil
+	}
+	if len(revived) > 0 {
+		r := revived[0]
+		if err := line(r.change); err != nil {
+			return err
+		}
+		c := &RevertConflict{Change: r.change.ID, Later: []string{r.by.ID}}
+		// 연결이나 출처만 바꾼 줄은 쓰는 기억이 없다: 그 줄이 말하는 기억을 댄다.
+		if ids := append(writtenMemories(r.change), lineMemories(r.change)...); len(ids) > 0 {
+			c.Memory, c.Now, c.Target = ids[0], f.Now[ids[0]], targetVersion(r.change, ids[0])
+		}
+		return c
+	}
+	own := map[string]bool{}
+	for _, e := range read {
+		own[e.ID] = true
+	}
+	writes := map[string]bool{}
+	for _, e := range set {
+		if err := line(e); err != nil {
+			return err
+		}
 		for _, id := range writtenMemories(e) {
+			writes[id] = true
 			var outside []string
 			for _, l := range f.Later[e.ID][id] {
-				if !inAll[l] {
+				if !own[l] {
 					outside = append(outside, l)
 				}
 			}
@@ -1211,10 +1247,10 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 		}
 	}
 	seen := map[string]bool{}
-	for _, e := range all { // 최신부터: 기억마다 이 줄들이 마지막으로 남긴 판(되돌린 줄·되돌리기 줄도 판을 남겼다)
+	for _, e := range read { // 최신부터: 기억마다 이 줄들이 마지막으로 남긴 판(되돌린 줄·되돌리기 줄도 판을 남겼다)
 		for _, id := range writtenMemories(e) {
 			v, ok := e.Before.After[id]
-			if !ok || seen[id] {
+			if !ok || seen[id] || !writes[id] {
 				continue
 			}
 			seen[id] = true
