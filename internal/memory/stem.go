@@ -3,6 +3,7 @@ package memory
 import (
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -281,7 +282,7 @@ func splitWordMarks(t string) []string {
 	parts := strings.FieldsFunc(t, func(r rune) bool { return !isTokenRune(r) && !strings.ContainsRune(wordJoiners, r) })
 	out := parts[:0]
 	for _, p := range parts {
-		if p = strings.Trim(p, wordJoiners); p != "" {
+		if p = strings.Trim(strings.TrimLeftFunc(p, unicode.IsMark), wordJoiners); p != "" { // 앞에 남은 결합 기호는 붙을 글자가 없다
 			out = append(out, p)
 		}
 	}
