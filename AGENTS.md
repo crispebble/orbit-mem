@@ -14,7 +14,7 @@
 | 무거움 | `make test-affected PKG='<바뀐 패키지>'`(바뀐 것이 닿는 패키지만). 바닥 패키지(`internal/memory`, `internal/sqlitedb`)는 거의 모두가 닿으니 `go test ./<패키지> -run '<이름>'`으로 좁힌다 | `make release-check`(`go test -count=1 ./...`, `scripts/install_test.sh` 포함) | `go test -count=1 ./...` |
 | 성능 | 돌리지 않는다 | 돌리지 않는다 | `go test -run '^$' -bench . -benchmem ./internal/memory/` |
 
-- PR은 마지막 수정 뒤 「작업 중·작업 끝」의 시험이 통과했으면 합친다. `main`을 받아 합쳤으면 `make fmt-check`, `go vet ./...`와 손으로 충돌을 푼 파일의 패키지 시험만 다시 돈다.
+- PR 전에 마지막 수정 뒤 `make test-light`를 한 번 돈다. 그 작업이 확인해야 하는 무거운 시험은 위 표대로 돈다. 합치기 전 시험은 여기까지다. `main`을 받아 합쳤으면 `make fmt-check`, `go vet ./...`와 손으로 충돌을 푼 파일의 시험만(`go test ./<패키지> -run '<이름>'`) 다시 돈다.
 - 무거운 층 전체는 기본으로 릴리스 전과 사용자가 시킬 때 돈다. 작업마다 돌리면 자원이 많이 든다.
 - 그 작업이 확인해야 하는 DB·프로세스 시험은 작업 중에도 돈다. 예: 스키마를 바꾸면 `go test ./internal/memory -run '<이전 시험 이름>'`과 `go test ./internal/migrate`를 돈다.
 - 시험 하나만 돌릴 때는 `go test ./internal/<패키지> -run '<이름>'`을 쓴다.
