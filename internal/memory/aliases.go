@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -64,8 +65,15 @@ func cleanAliases(aliases []string) ([]string, error) {
 	return kept, nil
 }
 
+// passing is texts, the aliases or tags of memories, without the ones the entry check refuses now (ScreenEntry): a
+// memory from before the check can hold one, and a write that takes its words over would be refused whole for it.
+func passing(texts []string) []string {
+	return slices.DeleteFunc(slices.Clone(texts), func(t string) bool { return ScreenEntry([]string{t}, nil) != nil })
+}
+
 // mergedAliases are the aliases the memory that merges the memories ids gets, one memory after another, as one list
-// NormalizeAliases keeps (no repeat once case and width are ignored, at most MaxAliases, the first ones first).
+// NormalizeAliases keeps (no repeat once case and width are ignored, at most MaxAliases, the first ones first), of the
+// ones the entry check takes (passing).
 // trust is the merged memory's: one that is believed takes no alias of a memory with a source not to be believed,
 // as when it takes over the aliases of a memory it replaced (takeOver). into is the one of ids the others are merged
 // into, which keeps its own whatever its sources; "" when the merged memory is a new one.
@@ -85,7 +93,7 @@ func mergedAliases(q querier, ids []string, trust, into string) ([]string, error
 		}
 		all = append(all, m.Aliases...)
 	}
-	kept, _ := NormalizeAliases(all)
+	kept, _ := NormalizeAliases(passing(all))
 	return kept, nil
 }
 

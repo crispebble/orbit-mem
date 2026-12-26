@@ -682,12 +682,7 @@ func learnInPlaceFields(cur Memory, in SaveInput, basis string) UpdateInput {
 		return slices.ContainsFunc(cur.Aliases, func(b string) bool { return Normalize(a) == Normalize(b) })
 	}
 	if slices.ContainsFunc(in.Aliases, func(a string) bool { return !has(a) }) {
-		// 입구 검사가 생기기 전에 저장된 옛 별칭이 지금 검사에 걸리면 그것만 뺀다(takeOver와 같다). 넣으면 고침 전체가 거절된다.
-		old := slices.DeleteFunc(slices.Clone(cur.Aliases), func(a string) bool {
-			_, err := cleanAliases([]string{a})
-			return err != nil || ScreenEntry([]string{a}, nil) != nil
-		})
-		both, _ := NormalizeAliases(slices.Concat(in.Aliases, old))
+		both, _ := NormalizeAliases(slices.Concat(in.Aliases, passing(cur.Aliases)))
 		upd.Aliases = &both
 	}
 	return upd
