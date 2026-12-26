@@ -460,18 +460,19 @@ func (c *RevertConflict) Error() string {
 
 func (c *RevertConflict) Unwrap() error { return ErrMemoryChanged }
 
-// Revert undoes ledger line changeID for writer who: every memory it changed goes back to its version before
-// (a replacement: the old memory current with its core place, the new one superseded by it), the memories it
-// made are taken out (removed, or superseded by the one they had replaced), the sources it attached come off,
-// the links it made are removed, and what it took off comes back (a link only as far as the changes still in effect
-// say, undoLinksTx). The revert is itself a change, so it can be reverted. The write policy decides who may (writePolicy OpRevert: the person and the conversation AI, not the
-// cleanup agent nor the daily tidy). It is refused, changing nothing, when a memory the change touched changed
-// again since (*RevertConflict) or one made or changed after it holds the topic seat a memory it brings back takes
-// (*RevertConflict naming that memory; an older holder is put out and listed in Displaced), when the version it
-// would write fails the entry check (*RejectError), when its file changed since (ErrFileChanged), when it holds a
-// forgotten memory (ErrLedgerForgotten) or was reverted already. A line of apply_file writes its file back. A
-// reverted review mark takes the review date back; a volatile memory brought back past its end date gets its end
-// date started again from now (ExpiryReset). Lines of before schema 8 go the same way.
+// Revert undoes ledger line changeID for writer who: every memory it changed goes back to its version before (a
+// replacement: the old memory current with its core place, the new one superseded by it), the memories it made are
+// taken out (removed, or superseded by the one they had replaced), the sources it attached come off, the links it
+// made are removed, and what it took off comes back (a link only as far as the changes still in effect say,
+// undoLinksTx). The revert is itself a change, so it can be reverted. The write policy decides who may (writePolicy
+// OpRevert: the person and the conversation AI, not the cleanup agent nor the daily tidy). It is refused, changing
+// nothing, when a memory the change touched changed again since (*RevertConflict) or one made or changed after it
+// holds the topic seat a memory it brings back takes (*RevertConflict naming that memory; an older holder is put
+// out and listed in Displaced), when the title or body it would write fails the entry check (*RejectError; a tag or
+// an alias that fails is left out), when its file changed since (ErrFileChanged), when it holds a forgotten memory
+// (ErrLedgerForgotten) or was reverted already. A line of apply_file writes its file back. A reverted review mark
+// takes the review date back; a volatile memory brought back past its end date gets its end date started again from
+// now (ExpiryReset). Lines of before schema 8 go the same way.
 func (s *Store) Revert(changeID string, who Who) (RevertResult, error) {
 	return s.revertChange(changeID, who, "")
 }
@@ -677,12 +678,13 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 	}
 	sorted := slices.Clone(snaps)
 	slices.SortStableFunc(sorted, func(a, b Memory) int { return undoRank(a) - undoRank(b) })
-	// 원장 before의 글도 밖에서 들어온 글로 보고, 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
-	for _, snap := range sorted {
+	// 원장 before의 글도 밖에서 들어온 글로 보고, 제목이나 본문이 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
+	for i, snap := range sorted {
 		if unchangedBy(e, snap) {
 			continue // 쓰지 않는 판은 검사하지 않는다
 		}
-		if err := screenSnapshot(snap); err != nil {
+		var err error
+		if sorted[i], err = screenSnapshot(snap); err != nil {
 			return nil, fmt.Errorf("%w (%s %s)", err, snap.ID, e.ID)
 		}
 	}
@@ -910,14 +912,15 @@ func linkLeft(tx *sql.Tx, undone, a, z string, pair []string, live string) (stri
 		return "", err
 	}
 	left := ""
-	named, removed := map[string]bool{}, map[string]bool{}
+	named, removed := map[string]bool{}, map[string]bool{} // removed: 원장이 마지막으로 한 일이 떼기다
 	for _, e := range slices.Backward(lines) {
 		made, touched := "", false
 		for _, id := range linksMade(e.Before) {
 			if !slices.Contains(pair, id) {
 				continue
 			}
-			if named[id], touched = true, true; !slices.Contains(e.Before.LinksGone, id) {
+			named[id], removed[id], touched = true, false, true
+			if !slices.Contains(e.Before.LinksGone, id) {
 				made = id
 			}
 		}
@@ -1216,10 +1219,12 @@ func laterLinesTx(tx *sql.Tx, id, mem string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// screenSnapshot runs the entry check (ScreenEntry) over the text of version m before a revert or a restore writes
-// it back: a version kept before the check existed, or a ledger line written by hand, is outside text too.
-func screenSnapshot(m Memory) error {
-	return ScreenEntry(slices.Concat([]string{m.Title, m.Body}, m.Tags, m.Aliases), nil)
+// screenSnapshot is version m as a revert or a restore may write it back: a version kept before the entry check
+// (ScreenEntry) existed, or a ledger line written by hand, is outside text too. A tag or an alias the check refuses is
+// left out (passing), as when another memory takes it over; a title or a body it refuses refuses the version.
+func screenSnapshot(m Memory) (Memory, error) {
+	m.Tags, m.Aliases = passing(m.Tags), passing(m.Aliases)
+	return m, ScreenEntry(slices.Concat([]string{m.Title, m.Body}, m.Tags, m.Aliases), nil)
 }
 
 // freshExpiry is the new end date of volatile memory m brought back to current at now when its end date passed
@@ -1412,7 +1417,7 @@ type VersionRestore struct {
 
 // RestoreVersion puts version of memory id back as a new version on top of the one it has now: its kind, scope, title,
 // body, tags, topic, tools, aliases and lifecycle, as current. A restore is always done when the version passes the
-// entry check (ScreenEntry; one that does not is refused with the check it failed, *RejectError, and nothing is
+// entry check (screenSnapshot; one that does not is refused with the check it failed, *RejectError, and nothing is
 // written), for a removed or superseded memory too (the memory holding its topic seat gives it up, the newest
 // wins, and is listed in Displaced) and for a version saved before schema 8 (decodeSnapshot). It counts as one
 // confirmation of the memory: its review date starts again from now by its cadence. A volatile version past its end
@@ -1436,7 +1441,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
-		if err := screenSnapshot(snap); err != nil {
+		if snap, err = screenSnapshot(snap); err != nil {
 			return fmt.Errorf("%w (%s v%d)", err, id, version)
 		}
 		m, err := getTx(tx, id)

@@ -109,7 +109,7 @@ func TestProposal_합치기는_믿을_수_없는_출처의_별칭을_믿을_수_
 }
 
 // 입구 검사가 생기기 전에 저장된 별칭이나 태그가 지금 검사에 걸리면 그것만 빼고 합친다. 새 기억을 만들 때도, 같은 제목이라 합치는 기억
-// 하나에 쌓을 때도 같다.
+// 하나에 쌓을 때도 같다. 그 합치기를 되돌려도, 걸리는 것만 빼고 합치기 전으로 돌아간다.
 func TestProposal_합치기는_지금_검사에_걸리는_옛_별칭과_태그만_뺀다(t *testing.T) {
 	for name, title := range map[string]string{"새 기억": "합친 배포 규칙", "같은 제목": "배포는 목요일에 한다"} {
 		t.Run(name, func(t *testing.T) {
@@ -140,6 +140,13 @@ func TestProposal_합치기는_지금_검사에_걸리는_옛_별칭과_태그�
 			}
 			if got := strings.Join(m.Tags, "|"); got != "릴리스|출시" {
 				t.Errorf("태그 = %q", got)
+			}
+			mustRevert(t, s, res.LedgerID, Who{})
+			for want, was := range map[string]Memory{"릴리스": a, "출시": b} {
+				m := getAliased(t, s, was.ID)
+				if m.State != StateCurrent || m.Body != was.Body || strings.Join(m.Aliases, "|") != want || strings.Join(m.Tags, "|") != want {
+					t.Errorf("되돌린 기억: %s %q 별칭 %v 태그 %v, 기대 %q %s", m.State, m.Body, m.Aliases, m.Tags, was.Body, want)
+				}
 			}
 		})
 	}

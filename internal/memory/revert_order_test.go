@@ -134,6 +134,15 @@ func TestRevert_연결은_되돌리지_않은_변경만_적용한_상태가_된�
 			undo(w, link(w, "s-9"))
 			return ""
 		},
+		"떼었다가_되살린_뒤에_원장_밖에서_뗀_연결도_되살리지_않는다": func(w world) string {
+			link(w, "s-0")
+			undo(w, cut(w, "s-0"))
+			if _, err := w.s.DB().Exec(`UPDATE memory_links SET removed_at=1`); err != nil {
+				w.t.Fatal(err)
+			}
+			undo(w, link(w, "s-9"))
+			return ""
+		},
 		"원장_밖에서_이은_연결을_뗀_것은_되돌리면_돌아온다": func(w world) string {
 			cutFirst := link(w, "s-0")
 			if _, err := w.s.DB().Exec(`UPDATE memory_links SET removed_at=1`); err != nil {
