@@ -32,3 +32,4 @@
 | 패키지의 `testdata/`, `cmd/orbit-mem/testmain_test.go` | 그 패키지(`PKG=./<패키지>`) |
 | `scripts/install.sh`, `scripts/release.sh` | `sh scripts/install_test.sh` |
 | `scripts/affected.sh` | `sh scripts/affected_test.sh` |
+| `scripts/pack/` | `sh scripts/pack/build_test.sh` |
