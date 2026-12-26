@@ -4,7 +4,10 @@ package memory
 
 import (
 	"errors"
+	"fmt"
+	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -362,5 +365,153 @@ func TestRevertSession_밖에서_되돌린_뒤_다시_바뀐_기억이_있으면
 				t.Fatal("거절한 세션 되돌리기가 무언가를 바꿨다")
 			}
 		})
+	}
+}
+
+// 세션 안에서 되돌렸다가 그 되돌리기를 다시 되돌린 변경은 살아 있다: 세션 되돌리기가 빠뜨리지 않고 되돌린다.
+func TestRevertSession_세션_안에서_되돌렸다가_다시_한_변경도_되돌린다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+	in := aiLearns(KindFact, "배포 서버는 d1", "배포 서버")
+	in.Who = aiIn("s-9")
+	made, saved := mustSave(t, s, in)
+	var changes []string
+	for _, body := range []string{"빌드 서버는 b2", "빌드 서버는 b3"} {
+		_, rep, err := s.UpdateWith(UpdateInput{ID: x.ID, Body: &body, Who: aiIn("s-9")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = append(changes, rep.ChangeID)
+	}
+	redo := func(change string) string {
+		return mustRevert(t, s, mustRevert(t, s, change, aiIn("s-9")).ChangeID, aiIn("s-9")).ChangeID
+	}
+	edited, resaved := redo(changes[1]), redo(saved.ChangeID)
+	r, err := s.RevertSession("s-9", Who{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{resaved, edited, changes[0]}; !slices.Equal(r.Reverted, want) {
+		t.Fatalf("되돌린 줄 %v, 기대 %v", r.Reverted, want)
+	}
+	if got := mustGet(t, s, x.ID).Body; got != x.Body || stateNow(t, s, made.ID) != StateRemoved {
+		t.Fatalf("본문 %q, 새 기억 %s", got, stateNow(t, s, made.ID))
+	}
+}
+
+// 세션이 스스로 되돌린 변경을 다른 세션이 다시 살렸으면, 그것은 뒤에 한 다른 세션의 변경이다: 말없이 남기지 않고 거절한다.
+func TestRevertSession_되돌린_변경을_다른_세션이_다시_살렸으면_거절한다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+	y, _ := mustSave(t, s, aiLearns(KindFact, "배포 서버는 d1", "배포 서버"))
+	var changes []string
+	for _, id := range []string{x.ID, y.ID} {
+		body := "세션이 고친 본문"
+		_, rep, err := s.UpdateWith(UpdateInput{ID: id, Body: &body, Who: aiIn("s-9")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = append(changes, rep.ChangeID)
+	}
+	undone := mustRevert(t, s, changes[0], aiIn("s-9"))
+	redone := mustRevert(t, s, undone.ChangeID, aiIn("s-other"))
+	lines := ledgerLines(t, s)
+	_, err := s.RevertSession("s-9", Who{})
+	var c *RevertConflict
+	if !errors.As(err, &c) || c.Memory != x.ID || !slices.Contains(c.Later, redone.ChangeID) {
+		t.Fatalf("거절되지 않았다: %v", err)
+	}
+	if mustGet(t, s, y.ID).Body == y.Body || ledgerLines(t, s) != lines {
+		t.Fatal("거절한 세션 되돌리기가 무언가를 바꿨다")
+	}
+}
+
+// shuffled is what a memory should say once session s-a is taken out of its history, kept beside the store as the two
+// sessions change it.
+type shuffled struct {
+	id, last string // last: 그 기억의 마지막 변경 줄
+	want     string // s-a가 한 일을 뺀 본문
+	// 마지막 고침과 거기에 이어진 되돌리기들의 사슬. kept는 그 사슬에 s-a가 처음 들어오기 전의 want, at은 들어온 자리(0이면
+	// 아직), undone은 사슬 앞의 want다.
+	depth, at    int
+	kept, undone string
+	outside      bool // s-a가 건드린 뒤에 s-b가 s-a의 변경을 없애는 것 말고 다른 변경을 했다
+	touched      bool
+}
+
+func (m *shuffled) step(who string, revert bool, body string) {
+	if !revert {
+		m.depth, m.at, m.undone = 0, 0, m.want
+	}
+	m.depth++
+	switch {
+	case who == "s-a" && m.at == 0:
+		m.at, m.kept, m.touched = m.depth, m.want, true
+	case m.at == 0 && m.depth%2 == 0: // s-b가 제 고침을 되돌렸다
+		m.want, m.outside = m.undone, m.touched
+	case m.at == 0:
+		m.want, m.outside = body, m.touched
+	case who == "s-b" && (m.depth-m.at)%2 == 0: // s-a의 변경을 s-b가 다시 살렸다
+		m.want, m.outside = body, true
+	default:
+		m.want = m.kept
+	}
+}
+
+// 두 세션이 같은 기억들을 고치고, 되돌리고, 되돌리기를 되돌리는 순서를 무작위로 섞는다. 세션 되돌리기가 되면 기억마다 그 세션이
+// 한 일만 빠지고, 거절되면 아무것도 바뀌지 않는다. 다른 세션이 뒤에 스스로 바꾼 기억이 없으면 거절되지 않는다.
+func TestRevertSession_무작위로_섞어도_그_세션이_한_일만_빠지거나_거절한다(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261226))
+	reverted, refused := 0, 0
+	for range 60 {
+		s := supStore(t)
+		var mems []*shuffled
+		for i := range 2 {
+			m, _ := mustSave(t, s, aiLearns(KindFact, fmt.Sprintf("서버 %d의 이름", i), fmt.Sprintf("서버 %d", i)))
+			mems = append(mems, &shuffled{id: m.ID, want: m.Body})
+		}
+		var trail []string
+		for n := range 3 + rng.Intn(7) {
+			who, i := []string{"s-a", "s-a", "s-b"}[rng.Intn(3)], rng.Intn(2)
+			m := mems[i]
+			revert := m.last != "" && rng.Intn(5) < 3
+			if revert { // 그 기억의 마지막 변경을 되돌린다
+				m.last = mustRevert(t, s, m.last, aiIn(who)).ChangeID
+			} else {
+				body := fmt.Sprintf("본문 %d", n)
+				_, rep, err := s.UpdateWith(UpdateInput{ID: m.id, Body: &body, Who: aiIn(who)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.last = rep.ChangeID
+			}
+			body := mustGet(t, s, m.id).Body
+			m.step(who, revert, body)
+			trail = append(trail, fmt.Sprintf("%s 기억 %d 되돌리기=%v → %q", who, i, revert, body))
+		}
+		now := []string{mustGet(t, s, mems[0].id).Body, mustGet(t, s, mems[1].id).Body}
+		_, err := s.RevertSession("s-a", Who{})
+		if err != nil {
+			refused++
+		} else {
+			reverted++
+		}
+		var c *RevertConflict
+		conflict := errors.As(err, &c)
+		for i, m := range mems {
+			want := m.want
+			if err != nil {
+				want = now[i]
+			}
+			if got := mustGet(t, s, m.id).Body; got != want {
+				t.Fatalf("되돌리기 %v 뒤 기억 %d = %q, 기대 %q\n%s", err, i, got, want, strings.Join(trail, "\n"))
+			}
+			if conflict && c.Memory == m.id && !m.outside {
+				t.Fatalf("다른 세션이 바꾸지 않은 기억 %d 때문에 거절했다: %v\n%s", i, err, strings.Join(trail, "\n"))
+			}
+		}
+	}
+	if reverted < 10 || refused < 10 {
+		t.Fatalf("섞은 것이 한쪽으로 쏠렸다: 되돌림 %d, 거절 %d", reverted, refused)
 	}
 }

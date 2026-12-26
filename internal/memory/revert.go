@@ -22,6 +22,7 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -492,7 +493,8 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 // be undone (a memory changed again by a change of another session, a forgotten memory) nothing is changed and the
 // refusal names it. A session holding a file line is refused too (ErrNotRevertable): a file written is not taken
 // back by the database rollback, so revert its changes one by one. A change of the session and the revert of it
-// cancel out and are left as they are, whichever session made the revert.
+// cancel out and are left as they are, whichever session made the revert; one the session reverted and then brought
+// back (by reverting the revert) is undone, and one another session brought back is a later change of that session.
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	var res RevertResult
 	session = strings.TrimSpace(session)
@@ -503,13 +505,11 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 		return res, err
 	}
 	err := s.inTx(func(tx *sql.Tx) error {
-		// 다른 세션이 이 세션의 줄을 되돌린 줄도 함께 읽는다: 이 세션의 줄과 상쇄되므로 「다른 세션이 뒤에 바꿨다」로 세지 않는다.
-		// 그 되돌리기가 다시 되돌려졌으면 상쇄된 것이 아니라 읽지 않고, 그러면 뒤의 변경으로 남아 거절한다.
-		all, err := ledgerLinesTx(tx, `session=? OR (reverted_by='' AND revert_of IN (SELECT id FROM ledger WHERE session=?))`, session, session)
+		read, err := sessionChainsTx(tx, session)
 		if err != nil {
 			return err
 		}
-		set := sessionLines(all)
+		set, all := sessionLines(read, session)
 		if len(set) == 0 {
 			return i18n.Errorf("memory.err.session_nothing", ErrInvalid, session)
 		}
@@ -1127,21 +1127,59 @@ func revertRefusal(e LedgerEntry, f revertFacts) error {
 	return nil
 }
 
-// sessionLines are, of the lines of one session and the reverts of them (all, newest first), the ones a session
-// revert undoes: not the ones reverted already, nor a revert of a line of the session (the two cancel out).
-func sessionLines(all []LedgerEntry) []LedgerEntry {
-	in := map[string]bool{}
-	for _, e := range all {
-		in[e.ID] = true
+// sessionChainsTx reads the lines of session and, whichever session made them, the reverts of them, the reverts of
+// those and so on, newest first. A line is reverted at most once, so following RevertedBy finds them all.
+func sessionChainsTx(tx *sql.Tx, session string) ([]LedgerEntry, error) {
+	lines, err := ledgerLinesTx(tx, `session=?`, session)
+	if err != nil {
+		return nil, err
 	}
-	var out []LedgerEntry
-	for _, e := range all {
-		if e.RevertedBy != "" || (e.RevertOf != "" && in[e.RevertOf]) {
+	have := map[string]bool{}
+	for _, e := range lines {
+		have[e.ID] = true
+	}
+	var others []string
+	for _, e := range lines {
+		for id := e.RevertedBy; id != "" && !have[id]; {
+			have[id] = true
+			others = append(others, id)
+			if err := tx.QueryRow(`SELECT reverted_by FROM ledger WHERE id=?`, id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+				break
+			} else if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(others) == 0 {
+		return lines, nil
+	}
+	ids, err := json.Marshal(others)
+	if err != nil {
+		return nil, err
+	}
+	return ledgerLinesTx(tx, `session=? OR id IN (SELECT value FROM json_each(?))`, session, string(ids))
+}
+
+// sessionLines sorts the lines of session and the reverts that follow from them (sessionChainsTx, newest first). set
+// are the ones a session revert undoes: a change and the revert of it cancel out, so of a chain of reverts it is the
+// last line, when the change is in effect after it. all are the lines that count as the session's: read without a
+// last line of another session that brought a change of the session back, a later change of that other session.
+func sessionLines(read []LedgerEntry, session string) (set, all []LedgerEntry) {
+	inEffect := map[string]bool{} // 그 줄 뒤에, 그 줄로 이어진 사슬의 첫 변경이 살아 있는가
+	for _, e := range slices.Backward(read) {
+		inEffect[e.ID] = !inEffect[e.RevertOf]
+	}
+	for _, e := range read {
+		last := e.RevertedBy == "" && inEffect[e.ID]
+		if last && e.Session != session {
 			continue
 		}
-		out = append(out, e)
+		all = append(all, e)
+		if last {
+			set = append(set, e)
+		}
 	}
-	return out
+	return set, all
 }
 
 // sessionRefusal decides, from f alone (계획 P-10), whether the lines set of a session (all its lines and the reverts
