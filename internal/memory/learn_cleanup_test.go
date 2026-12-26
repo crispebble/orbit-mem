@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -543,6 +544,111 @@ func TestLearnCleanup_제목이_같은_supersede가_핵심에서_빠뜨리면_�
 		t.Fatalf("거절된 고침이 남았다: %+v", got)
 	}
 	if d := runCount(t, s, LearnCountCoreDown); d != LearnMaxCoreDown {
+		t.Fatalf("핵심 내림 %d", d)
+	}
+}
+
+// 있던 핵심 기억과 제목이 같은 더하기, 다른 기억을 대체하며 그 제목으로 저장하는 대체는 그 핵심 기억에 새 본문을 쌓는다. 본문이
+// 길어 핵심에서 빠지면 핵심 내림으로 센다.
+func TestLearnCleanup_제목이_같은_핵심_기억을_핵심에서_빠뜨리는_저장은_모두_핵심_내림으로_센다(t *testing.T) {
+	for name, item := range map[string]func(s *Store, t *testing.T, sid string, pin Memory) LearnItem{
+		"더하기": func(_ *Store, _ *testing.T, sid string, pin Memory) LearnItem {
+			it := supersedeRule(sid, pin, pin.Title, "")
+			it.Kind, it.MemoryID = LearnAdd, ""
+			return it
+		},
+		"다른_기억의_대체": func(s *Store, t *testing.T, sid string, pin Memory) LearnItem {
+			old, _ := mustSave(t, s, aiLearns(KindRule, "핵심이 아닌 낡은 규칙", "낡은 규칙"))
+			it := supersedeRule(sid, pin, pin.Title, "")
+			it.MemoryID = old.ID
+			return it
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			pins := pinnedUserRules(t, s, 6)
+			big := userSays(KindRule, "큰 핵심 규칙", "big")
+			big.Body = strings.Repeat("나", 2000)
+			m, _ := mustSave(t, s, big)
+			if _, err := s.Pin(m.ID, Who{}); err != nil {
+				t.Fatal(err)
+			}
+			tk, ids := materialRun(t, s, LearnOptions{})
+			grow := item(s, t, ids[0], pins[5])
+			grow.Body = strings.Repeat("가", 950) // 층의 한도를 넘어 핵심에서 빠진다
+			wantResult(t, report(t, s, tk, LearnOptions{}, grow)[0], true, "")
+			if got := mustGet(t, s, pins[5].ID); got.State != StateCurrent || got.Pinned || got.Body != grow.Body {
+				t.Fatalf("시험의 전제가 다르다: %s pinned=%v", got.State, got.Pinned)
+			}
+			if d := runCount(t, s, LearnCountCoreDown); d != 1 {
+				t.Fatalf("핵심 내림 %d", d)
+			}
+		})
+	}
+}
+
+// 대상과 제목이 같은 supersede는 대상의 새 판이 되지만, 함께 준 태그·주제·별칭은 새 기억을 만들 때처럼 들어간다. 별칭은 대체된
+// 기억의 것을 이어받는 것처럼 옛 별칭도 남는다. 주지 않은 칸은 그대로다.
+func TestLearnCleanup_제목이_같은_supersede는_함께_준_태그와_주제와_별칭도_적용한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	in := aiLearns(KindRule, "배포는 목요일에 한다", "배포 요일")
+	in.Tags, in.Aliases = []string{"옛태그"}, []string{"릴리스"}
+	m, _ := mustSave(t, s, in)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	it := supersedeRule(ids[0], m, m.Title, "배포는 목요일 오전에 한다")
+	it.Tags, it.Topic, it.Aliases = []string{"배포"}, "배포 시각", []string{"rollout", "릴리스"}
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], true, "")
+	got := mustGet(t, s, m.ID)
+	if got.Body != it.Body || !slices.Equal(got.Tags, it.Tags) || got.Topic != TopicKey(it.Topic) || !slices.Equal(got.Aliases, []string{"rollout", "릴리스"}) {
+		t.Fatalf("태그 %v, 주제 %q, 별칭 %v, 본문 %q", got.Tags, got.Topic, got.Aliases, got.Body)
+	}
+	if c := runCount(t, s, LearnCountChanged); c != 1 {
+		t.Fatalf("변경 %d", c)
+	}
+
+	// 본문이 같아도 별칭이 새로우면 할 일이 있는 항목이고, 주지 않은 칸은 지우지 않는다.
+	it.Tags, it.Topic, it.Aliases = nil, "", []string{"출시"}
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], true, "")
+	got = mustGet(t, s, m.ID)
+	if !slices.Equal(got.Tags, []string{"배포"}) || got.Topic != TopicKey("배포 시각") || !slices.Equal(got.Aliases, []string{"출시", "rollout", "릴리스"}) {
+		t.Fatalf("태그 %v, 주제 %q, 별칭 %v", got.Tags, got.Topic, got.Aliases)
+	}
+	// 이미 다 있으면 건너뛴다.
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], false, LearnRejectSkipped)
+}
+
+// 입구 검사가 생기기 전에 저장된 옛 별칭이 지금 검사에 걸려도 대체는 된다: 그 별칭만 남기지 않는다.
+func TestLearnCleanup_제목이_같은_supersede는_지금_받지_않는_옛_별칭_때문에_거절되지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	in := aiLearns(KindRule, "배포는 목요일에 한다", "배포 요일")
+	in.Aliases = []string{"릴리스"}
+	m, _ := mustSave(t, s, in)
+	old, _ := json.Marshal([]string{badBody, "ghp_" + strings.Repeat("a1B2", 9), "릴리스"})
+	if _, err := s.DB().Exec(`UPDATE memories SET aliases=? WHERE id=?`, string(old), m.ID); err != nil {
+		t.Fatal(err)
+	}
+	tk, ids := materialRun(t, s, LearnOptions{})
+	it := supersedeRule(ids[0], m, m.Title, "배포는 목요일 오전에 한다")
+	it.Aliases = []string{"rollout"}
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], true, "")
+	if got := mustGet(t, s, m.ID); got.Body != it.Body || !slices.Equal(got.Aliases, []string{"rollout", "릴리스"}) {
+		t.Fatalf("본문 %q, 별칭 %q", got.Body, got.Aliases)
+	}
+}
+
+// 제자리 대체가 주제를 핵심 기억의 자리로 옮기면 그 핵심 기억이 대체된다: 고침처럼 핵심 내림으로 센다.
+func TestLearnCleanup_제목이_같은_supersede가_핵심_자리로_옮기면_핵심_내림으로_센다(t *testing.T) {
+	s, _ := newTestStore(t)
+	pins := pinnedUserRules(t, s, 1)
+	mover, _ := mustSave(t, s, userSays(KindRule, "자리를 뺏을 규칙", "other-seat"))
+	tk, ids := materialRun(t, s, LearnOptions{})
+	it := supersedeRule(ids[0], mover, mover.Title, "새 본문")
+	it.Topic = pins[0].Topic
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], true, "")
+	if got := mustGet(t, s, pins[0].ID); got.State != StateSuperseded || got.SupersededBy != mover.ID {
+		t.Fatalf("핵심 기억 %s → %s", got.State, got.SupersededBy)
+	}
+	if d := runCount(t, s, LearnCountCoreDown); d != 1 {
 		t.Fatalf("핵심 내림 %d", d)
 	}
 }

@@ -111,6 +111,7 @@
   "memory.save.applies_default": "the rule had no appliesTo, so it was saved for the folder's scope (%s); fix it with memory_update appliesTo if that is wrong",
   "memory.err.not_revertable": "the change cannot be reverted (its line holds no content to bring back)",
   "memory.err.revert_conflict": "%w: after change %s, memory %s changed again (version now %d, version to bring back %d, later changes %s); restore that version instead",
+  "memory.err.session_revived": "%w: change %s of this session was reverted, and another session brought it back by change %s; revert that change first",
   "memory.err.session_nothing": "%w: session %q has no change to revert",
   "memory.err.session_file": "%w: change %s changed a file, which a session revert cannot take back with the rest; revert each change of the session instead",
   "memory.err.no_version": "%w: memory %s has no version %d",

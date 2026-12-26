@@ -124,6 +124,13 @@ func TestRecallHits_어느_기억에도_없는_낱말은_점수를_깎지_않고
 	}
 }
 
+func TestMeaningfulWords_이모지에_붙은_낱말은_이모지를_뗀다(t *testing.T) {
+	got := MeaningfulWords("⚠\uFE0FWarning 1\uFE0F\u20E3단계 확인")
+	if want := []string{"warning", "단계", "확인"}; !slices.Equal(got, want) {
+		t.Fatalf("낱말 %q, 기대 %q", got, want)
+	}
+}
+
 // 낱말 앞뒤의 구두점·괄호는 낱말이 아니다: 「보고하라.」「m2:」「변경(pr」이 그대로 남으면 어느 기억에도 맞지 않는 낱말로
 // 셈해 맞은 비율을 낮춘다. 낱말 안의 점·붙임표(node.js, api-key)는 남긴다.
 func TestMeaningfulWords_낱말_앞뒤의_구두점과_괄호를_뗀다(t *testing.T) {

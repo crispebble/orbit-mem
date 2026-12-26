@@ -48,6 +48,27 @@ func TestIndexText_라틴과_숫자는_소문자_낱말로_둔다(t *testing.T) 
 	}
 }
 
+// 이모지에는 눈에 보이지 않는 모양 선택자(U+FE0F)나 글쇠 테두리(U+20E3)가 붙는다. 바로 뒤에 온 낱말에 딸려 가면 그 낱말로
+// 찾지 못한다.
+func TestIndexText_이모지에_붙은_낱말은_이모지_없는_낱말과_같다(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"⚠\uFE0FWarning", []string{"warning"}},
+		{"⚠\uFE0F경고문", []string{"경고", "고문"}},
+		{"ℹ\uFE0FInfo", []string{"ℹ", "info"}}, // ℹ는 글자(Ll)라 낱말로 남는다
+		{"1\uFE0F\u20E3단계", []string{"1", "단계"}},
+		{"완료✔\uFE0E", []string{"완료"}},
+		{"e\u0301tude", []string{"e\u0301tude"}}, // 글자 뒤의 결합 기호는 그 낱말에 남는다
+	}
+	for _, c := range cases {
+		if got := indexTokens(c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("indexTokens(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestIndexText_한자와_가나도_겹치는_두_글자로_쪼갠다(t *testing.T) {
 	if got, want := indexTokens("設計書"), []string{"設計", "計書"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("한자 = %q, want %q", got, want)
@@ -233,7 +254,7 @@ func TestIndexText_unicode61이_다시_나눠도_같은_토큰이다(t *testing.
 	if _, err := db.Exec(`CREATE VIRTUAL TABLE v USING fts5vocab(t, 'row')`); err != nil {
 		t.Fatal(err)
 	}
-	in := "설계서를 읽고 기억 DB를 열다. Deploy-Pipeline v2 snake_case 設計書 デプロイ a"
+	in := "설계서를 읽고 기억 DB를 열다. Deploy-Pipeline v2 snake_case 設計書 デプロイ a ⚠\uFE0FWarning ℹ\uFE0FInfo 1\uFE0F\u20E3번째"
 	ftsAdd(t, db, "", "", in)
 	rows, err := db.Query(`SELECT term FROM v`)
 	if err != nil {

@@ -21,8 +21,12 @@ const (
 	kindKana
 )
 
-// isTokenRune는 unicode61의 토큰 글자 기준(L*, N*, Co)이다. 결합 기호(M*)는 앞 글자에 붙은 채 둔다.
+// isTokenRune는 unicode61의 토큰 글자 기준(L*, N*, Co)이다. 결합 기호(M*)는 앞 글자에 붙은 채 둔다. 모양 선택자 U+FE0E·U+FE0F도
+// 결합 기호로 분류되지만 이모지의 일부라 낱말을 가른다(unicode61도 여기서 가른다).
 func isTokenRune(r rune) bool {
+	if r == 0xFE0E || r == 0xFE0F {
+		return false
+	}
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r) || unicode.IsMark(r)
 }
 
@@ -77,12 +81,12 @@ func splitWords(s string) [][]piece {
 		}
 	}
 	for _, r := range s {
-		if !isTokenRune(r) {
+		if !isTokenRune(r) || unicode.IsMark(r) && len(run) == 0 { // 붙을 글자가 없는 결합 기호(1️⃣의 테두리 같은)도 낱말이 아니다
 			flushWord()
 			continue
 		}
 		k := kindOf(r)
-		if unicode.IsMark(r) && len(run) > 0 {
+		if unicode.IsMark(r) {
 			k = kind // 결합 기호는 앞 조각에 붙인다.
 		}
 		if len(run) > 0 && k != kind {

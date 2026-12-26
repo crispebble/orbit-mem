@@ -394,23 +394,21 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if err != nil {
 			return out, err
 		}
-		// 대상과 종류·범위·제목이 같은 supersede는 saveTx가 대상 기억의 새 판으로 쓴다(sameTitleTx): 대체되는 기억이 없으니
-		// 변경은 하나이고, 핵심에서 빠지는지는 고침(LearnEdit)처럼 쓴 뒤에 본다.
-		var inPlace Memory
-		if it.Kind == LearnSupersede {
-			at, err := sameTitleTx(tx, in, TitleKey(in.Title))
-			if err != nil {
+		// 종류·범위·제목이 같은 현재 기억이 있으면 saveTx가 그 기억의 새 판으로 쓴다(sameTitleTx): 핵심에서 빠지는지는
+		// 고침(LearnEdit)처럼 쓴 뒤에 본다. 그 기억이 supersede의 대상이면 대체되는 기억이 없으니 변경은 하나다.
+		var over Memory
+		if at, err := sameTitleTx(tx, in, TitleKey(in.Title)); err != nil {
+			return out, err
+		} else if at != "" {
+			if over, err = getTx(tx, at); err != nil {
 				return out, err
 			}
-			if at == it.MemoryID {
-				if inPlace, err = getTx(tx, at); err != nil {
-					return out, err
-				}
-			} else {
-				changes = 2
-				if !takeOutOfCore(it.MemoryID) {
-					return out, nil
-				}
+		}
+		inPlace := it.Kind == LearnSupersede && over.ID == it.MemoryID
+		if it.Kind == LearnSupersede && !inPlace {
+			changes = 2
+			if !takeOutOfCore(it.MemoryID) {
+				return out, nil
 			}
 		}
 		if reason := learnReserveChangesTx(tx, runID, changes); reason != "" {
@@ -420,14 +418,30 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if err != nil {
 			return out, err
 		}
-		if inPlace.Pinned {
-			if after, err := getTx(tx, inPlace.ID); err != nil {
+		// 새 기억으로 대체했다면 들어갔을 칸을 제자리에서도 넣는다. 저장은 있던 기억의 본문만 바꾼다.
+		fieldsChanged := false
+		if inPlace {
+			displacedBefore := pinnedSupersededByTx(tx, id)
+			_, post, err := s.update(tx, learnInPlaceFields(over, in, basis))
+			if err != nil {
+				return out, err
+			}
+			if post != nil {
+				fieldsChanged = true
+				out.posts = append(out.posts, *post)
+			}
+			if !takeCore(pinnedSupersededByTx(tx, id) - displacedBefore) { // 주제를 옮겨 핵심 기억의 자리를 얻었다
+				return out, nil
+			}
+		}
+		if over.Pinned {
+			if after, err := getTx(tx, over.ID); err != nil {
 				return out, err
 			} else if !after.Pinned && !takeCore(1) { // 새 본문이 길어 핵심 한도를 넘었다
 				return out, nil
 			}
 		}
-		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && len(rep.Superseded) == 0 { // 같은 제목·같은 본문: 출처만 붙었다
+		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && !fieldsChanged && len(rep.Superseded) == 0 { // 출처만 붙었다
 			return reject(LearnRejectSkipped)
 		}
 		// 같은 자리의 핵심 규칙을 대체하면 그 핵심 기억이 핵심에서 빠진다(새 기억이 pin을 이어도 센다). 지목한 것은 위에서 셌다.
@@ -650,6 +664,33 @@ func learnSaveInput(runID string, it LearnItem, who Who) (SaveInput, bool) {
 	return SaveInput{Kind: it.MemoryKind, Title: title, Body: it.Body, Tags: it.Tags, Aliases: it.Aliases, Scope: scope, Topic: it.Topic,
 		Source: Source{Kind: SourceSession, Ref: it.Host + ":" + it.Session, Excerpt: ClipRunes(MaskSecrets(strings.Join(strings.Fields(it.Quote), " ")), 300)},
 		Who:    who, Session: it.Session}, true
+}
+
+// learnInPlaceFields is the update that gives cur, the memory a supersede item names and also writes over (it has the
+// item's title), the fields besides the body the item gives (in, checked): the tags and the topic in place of
+// its own, and new aliases before its own (as far as MaxAliases), as a new memory is found by the aliases of the
+// one it replaced too. A field the item does not give stays, and an update that changes nothing makes no version.
+func learnInPlaceFields(cur Memory, in SaveInput, basis string) UpdateInput {
+	upd := UpdateInput{ID: cur.ID, Action: "edit", ExpectState: StateCurrent, Reason: "배우는 정리 대체: " + basis, Who: in.Who}
+	if len(in.Tags) > 0 {
+		upd.Tags = &in.Tags
+	}
+	if TopicKey(in.Topic) != "" {
+		upd.Topic = &in.Topic
+	}
+	has := func(a string) bool {
+		return slices.ContainsFunc(cur.Aliases, func(b string) bool { return Normalize(a) == Normalize(b) })
+	}
+	if slices.ContainsFunc(in.Aliases, func(a string) bool { return !has(a) }) {
+		// 입구 검사가 생기기 전에 저장된 옛 별칭이 지금 검사에 걸리면 그것만 뺀다(takeOver와 같다). 넣으면 고침 전체가 거절된다.
+		old := slices.DeleteFunc(slices.Clone(cur.Aliases), func(a string) bool {
+			_, err := cleanAliases([]string{a})
+			return err != nil || ScreenEntry([]string{a}, nil) != nil
+		})
+		both, _ := NormalizeAliases(slices.Concat(in.Aliases, old))
+		upd.Aliases = &both
+	}
+	return upd
 }
 
 // learnEditInput is the update an edit item asks for: only the fields given change. ok is false when it names
