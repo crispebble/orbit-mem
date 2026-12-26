@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -614,6 +615,25 @@ func TestLearnCleanup_제목이_같은_supersede는_함께_준_태그와_주제�
 	}
 	// 이미 다 있으면 건너뛴다.
 	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], false, LearnRejectSkipped)
+}
+
+// 입구 검사가 생기기 전에 저장된 옛 별칭이 지금 검사에 걸려도 대체는 된다: 그 별칭만 남기지 않는다.
+func TestLearnCleanup_제목이_같은_supersede는_지금_받지_않는_옛_별칭_때문에_거절되지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	in := aiLearns(KindRule, "배포는 목요일에 한다", "배포 요일")
+	in.Aliases = []string{"릴리스"}
+	m, _ := mustSave(t, s, in)
+	old, _ := json.Marshal([]string{badBody, "ghp_" + strings.Repeat("a1B2", 9), "릴리스"})
+	if _, err := s.DB().Exec(`UPDATE memories SET aliases=? WHERE id=?`, string(old), m.ID); err != nil {
+		t.Fatal(err)
+	}
+	tk, ids := materialRun(t, s, LearnOptions{})
+	it := supersedeRule(ids[0], m, m.Title, "배포는 목요일 오전에 한다")
+	it.Aliases = []string{"rollout"}
+	wantResult(t, report(t, s, tk, LearnOptions{}, it)[0], true, "")
+	if got := mustGet(t, s, m.ID); got.Body != it.Body || !slices.Equal(got.Aliases, []string{"rollout", "릴리스"}) {
+		t.Fatalf("본문 %q, 별칭 %q", got.Body, got.Aliases)
+	}
 }
 
 // 제자리 대체가 주제를 핵심 기억의 자리로 옮기면 그 핵심 기억이 대체된다: 고침처럼 핵심 내림으로 센다.
