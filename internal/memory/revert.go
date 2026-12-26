@@ -436,10 +436,16 @@ type RevertConflict struct {
 	Now    int      `json:"now"`
 	Target int      `json:"target"`
 	Later  []string `json:"later,omitempty"`
+	// Revived says that Change, a change of the session to revert, had been reverted and is in effect only because
+	// another session brought it back by Later: once that is reverted, the session revert goes on.
+	Revived bool `json:"revived,omitempty"`
 }
 
 func (c *RevertConflict) Error() string {
 	later := strings.Join(c.Later, ", ")
+	if c.Revived {
+		return i18n.Errorf("memory.err.session_revived", ErrMemoryChanged, c.Change, later).Error()
+	}
 	if later == "" {
 		later = "-"
 	}
@@ -1217,7 +1223,7 @@ func sessionRefusal(set []LedgerEntry, revived []revivedLine, read []LedgerEntry
 		if err := line(r.change); err != nil {
 			return err
 		}
-		c := &RevertConflict{Change: r.change.ID, Later: []string{r.by.ID}}
+		c := &RevertConflict{Change: r.change.ID, Later: []string{r.by.ID}, Revived: true}
 		// 연결이나 출처만 바꾼 줄은 쓰는 기억이 없다: 그 줄이 말하는 기억을 댄다.
 		if ids := append(writtenMemories(r.change), lineMemories(r.change)...); len(ids) > 0 {
 			c.Memory, c.Now, c.Target = ids[0], f.Now[ids[0]], targetVersion(r.change, ids[0])

@@ -426,8 +426,16 @@ func TestRevertSession_되돌린_변경을_다른_세션이_다시_살렸으면_
 			if !errors.As(err, &conflict) || conflict.Change != change || conflict.Memory == "" || !slices.Equal(conflict.Later, []string{back}) {
 				t.Fatalf("거절되지 않았다: %v", err)
 			}
+			if msg := err.Error(); !strings.Contains(msg, back) || strings.Contains(msg, "restore") {
+				t.Fatalf("먼저 되돌릴 변경을 말하지 않는다: %s", msg)
+			}
 			if mustGet(t, s, y.ID).Body != was || ledgerLines(t, s) != lines {
 				t.Fatal("거절한 세션 되돌리기가 무언가를 바꿨다")
+			}
+			// 말한 대로 그 변경을 먼저 되돌리면 세션 되돌리기가 된다. 되돌릴 다른 변경이 없으면 할 일이 없다.
+			mustRevert(t, s, back, Who{})
+			if _, err := s.RevertSession("s-9", Who{}); c.more != (err == nil) || err != nil && !errors.Is(err, ErrInvalid) {
+				t.Fatalf("먼저 되돌린 뒤의 세션 되돌리기: %v", err)
 			}
 		})
 	}
