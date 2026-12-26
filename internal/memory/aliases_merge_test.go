@@ -62,6 +62,54 @@ func TestProposal_합치기는_별칭을_합집합으로_잇는다(t *testing.T)
 
 // 제어 문자가 든 별칭은 거절한다(태그는 제어 문자를 받지만 별칭은 색인과 응답에 그대로 실리므로 막는다). 공백류(탭·줄바꿈)는
 // 공백 하나로 접는다.
+// 합친 기억을 믿을 수 있으면, 믿을 수 없는 출처가 든 기억의 별칭은 넣지 않는다(대체된 기억의 별칭을 이어받을 때와 같은 규칙).
+// 믿을 수 없는 것끼리 합치면 잇는다. 같은 제목이라 합치는 기억 하나에 쌓을 때는 그 기억이 갖고 있던 별칭을 지우지 않는다.
+func TestProposal_합치기는_믿을_수_없는_출처의_별칭을_믿을_수_있는_기억에_넣지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	save := func(in SaveInput, aliases ...string) Memory {
+		t.Helper()
+		in.Aliases = aliases
+		m, _ := mustSave(t, s, in)
+		return m
+	}
+	merge := func(title string, ids ...string) DecideResult {
+		t.Helper()
+		p, err := s.Propose(ProposalInput{Kind: ProposalMerge, Title: "합치기 " + title, MemoryIDs: ids,
+			Payload: Payload{MergedTitle: title, MergedBody: title + "의 합친 본문"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	aliases := func(id string) string { return strings.Join(getAliased(t, s, id).Aliases, "|") }
+
+	known := save(aiLearns(KindFact, "배포는 목요일에 한다", ""), "릴리스")
+	web := save(untrustedLearns(KindFact, "배포는 새벽에 한다", ""), "출시")
+	if got := aliases(merge("배포 때", known.ID, web.ID).Created); got != "릴리스" {
+		t.Fatalf("믿을 수 있는 기억과 합친 별칭 = %q", got)
+	}
+
+	w1 := save(untrustedLearns(KindFact, "점검은 월요일에 한다", ""), "정비")
+	w2 := save(untrustedLearns(KindFact, "점검은 낮에 한다", ""), "보수")
+	if got := aliases(merge("점검 때", w1.ID, w2.ID).Created); got != "정비|보수" {
+		t.Fatalf("믿을 수 없는 것끼리 합친 별칭 = %q", got)
+	}
+
+	mixed := save(aiLearns(KindFact, "백업은 자정에 한다", ""), "사본")
+	if err := s.AddSource(mixed.ID, untrustedLearns(KindFact, "x", "").Source); err != nil {
+		t.Fatal(err)
+	}
+	other := save(untrustedLearns(KindFact, "백업은 매일 한다", ""), "복제")
+	merge("백업은 자정에 한다", mixed.ID, other.ID)
+	if got := aliases(mixed.ID); got != "사본" {
+		t.Fatalf("같은 제목으로 합친 별칭 = %q", got)
+	}
+}
+
 func TestSave_제어_문자가_든_별칭은_거절한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	for _, a := range []string{"앞\x00뒤", "벨\a", "이스케이프\x1b[0m"} {

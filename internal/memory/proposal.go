@@ -532,16 +532,18 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if p.Kind == ProposalMerge && len(tags) == 0 {
 			tags = mergedTags(s, p.MemoryIDs)
 		}
-		var aliases []string // 합치는 기억들의 별칭을 잃지 않는다
-		if p.Kind == ProposalMerge {
-			aliases = mergedAliases(s, p.MemoryIDs)
-		}
 		// 합친 기억은 늘 확정이다(후보 단계는 걷어냈다, 명세 · orbit-mem 2판 6절). 출처 등급은 합친 기억들 가운데 가장 높은
 		// 등급이라 믿을 수 없는 것뿐이면 그 등급으로 남는다(D7).
 		state := StateCurrent
 		trust, err := trustOfAll(s.db, p.MemoryIDs)
 		if err != nil {
 			return err
+		}
+		var aliases []string // 합치는 기억들의 별칭을 잇는다
+		if p.Kind == ProposalMerge {
+			if aliases, err = mergedAliases(s.db, p.MemoryIDs, trust, ""); err != nil {
+				return err
+			}
 		}
 		m, err := s.Save(SaveInput{Kind: kind, Title: title, Body: body, Tags: tags, Aliases: aliases, Scope: scope, State: state,
 			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}, Who: w})
@@ -556,6 +558,9 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 				u.Body = &body
 			}
 			if p.Kind == ProposalMerge {
+				if aliases, err = mergedAliases(s.db, p.MemoryIDs, trust, m.ID); err != nil {
+					return err
+				}
 				u.Tags = &tags
 				u.Aliases = &aliases
 			}

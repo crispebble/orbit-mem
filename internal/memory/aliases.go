@@ -64,17 +64,29 @@ func cleanAliases(aliases []string) ([]string, error) {
 	return kept, nil
 }
 
-// mergedAliases are the aliases of the memories ids, one after another, as one list NormalizeAliases keeps
-// (no repeat once case and width are ignored, at most MaxAliases, the first ones first).
-func mergedAliases(s *Store, ids []string) []string {
+// mergedAliases are the aliases the memory that merges the memories ids gets, one memory after another, as one list
+// NormalizeAliases keeps (no repeat once case and width are ignored, at most MaxAliases, the first ones first).
+// trust is the merged memory's: one that is believed takes no alias of a memory with a source not to be believed,
+// as when it takes over the aliases of a memory it replaced (takeOver). into is the one of ids the others are merged
+// into, which keeps its own whatever its sources; "" when the merged memory is a new one.
+func mergedAliases(q querier, ids []string, trust, into string) ([]string, error) {
+	sources := map[string]believed{}
+	if err := readBelieved(q, ids, sources); err != nil {
+		return nil, err
+	}
 	var all []string
 	for _, id := range ids {
-		if m, err := getTx(s.db, id); err == nil {
-			all = append(all, m.Aliases...)
+		if !Untrusted(trust) && sources[id].any && id != into {
+			continue
 		}
+		m, err := getTx(q, id)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, m.Aliases...)
 	}
 	kept, _ := NormalizeAliases(all)
-	return kept
+	return kept, nil
 }
 
 // aliasesJSON is the aliases column: a JSON array, "[]" for none.
