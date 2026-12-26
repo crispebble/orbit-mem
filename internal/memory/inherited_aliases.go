@@ -117,7 +117,7 @@ func readBelieved(q querier, ids []string, out map[string]believed) error {
 
 // takeOver is what the memories heirs (by id, with their aliases column) take from their donors. A donor with a
 // source not to be believed gives nothing to a memory that is believed, an alias the entry check refuses now
-// (ScreenEntry) or the alias limits leave out (NormalizeAliases) is left out. The same text is given once; one
+// (passing) or the alias limits leave out (NormalizeAliases) is left out. The same text is given once; one
 // that only looks the same (another width) has other index tokens, so it is kept.
 func takeOver(heirs map[string]string, donors map[string][]donor, trusts map[string]believed) inherited {
 	out := inherited{}
@@ -132,7 +132,7 @@ func takeOver(heirs map[string]string, donors map[string][]donor, trusts map[str
 			}
 			for _, a := range d.aliases {
 				kept, _ := NormalizeAliases([]string{a})
-				if len(kept) == 0 || seen[kept[0]] || ScreenEntry(kept, nil) != nil {
+				if len(kept) == 0 || seen[kept[0]] || len(passing(kept)) == 0 {
 					continue
 				}
 				seen[kept[0]] = true

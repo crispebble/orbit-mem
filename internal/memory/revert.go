@@ -9,6 +9,7 @@ package memory
 //   - 대상 기억이 그 변경 뒤에 다시 바뀌었으면(판이 다르면) 아무것도 바꾸지 않고 거절한다(RevertConflict): 되돌리면 뒤의
 //     변경을 말없이 지운다. 그 판은 Restore로 늘 새 판으로 되살린다.
 //   - 세션 되돌리기는 한 트랜잭션이다: 하나라도 거절되면 아무것도 바뀌지 않는다.
+//   - 연결은 판이 없어 거절 대신 차례를 지킨다: 두 기억의 연결은 되돌리지 않은 변경만 차례대로 적용한 상태다(undoLinksTx).
 //
 // 실패 경로: 트랜잭션 안의 어느 단계든 오류면 Rollback으로 기억·원장·출처·연결이 모두 그 전으로 남는다. 영구 삭제된 기억이 든
 // 줄은 되돌릴 수 없다고 분명히 거절한다. 파일 대상 줄(apply_file)은 0.22처럼 해시로 그 뒤 바뀌지 않았는지 본 뒤 기억을 모두 쓰고
@@ -243,12 +244,17 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 }
 
 // finishChangeTx ends the change cs collected in tx: it passes the core place of each pinned memory the change
-// superseded on to the memory that replaced it (inheritPinsTx) and writes ledger line c, filled from cs and w (who,
-// by which channel, in which session of which host). It returns the line's id, or "" and writes nothing when the
-// change touched nothing (a revert always writes, to mark what it undid) or w says the caller keeps the line itself
-// (a proposal's approval, Who.collect: what cs collected goes there instead).
+// superseded on to the memory that replaced it (inheritPinsTx; of a revert only the ones it put out of their topic
+// seat, as the versions it put back say themselves whether they are in the core) and writes ledger line c, filled
+// from cs and w (who, by which channel, in which session of which host). It returns the line's id, or "" and writes
+// nothing when the change touched nothing (a revert always writes, to mark what it undid) or w says the caller keeps
+// the line itself (a proposal's approval, Who.collect: what cs collected goes there instead).
 func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (string, error) {
-	if err := s.inheritPinsTx(tx, cs, w); err != nil {
+	replaced := cs.order
+	if c.Kind == ChangeRevert {
+		replaced = cs.displaced
+	}
+	if err := s.inheritPinsTx(tx, cs, replaced, w); err != nil {
 		return "", err
 	}
 	if w.collect != nil {
@@ -314,12 +320,12 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	return s.recordChangeTx(tx, c)
 }
 
-// inheritPinsTx passes, for every memory the change made superseded while it was a current pinned one, its core
+// inheritPinsTx passes, for every memory of ids the change made superseded while it was a current pinned one, its core
 // place to the memory at the end of its successors (heirTx: the change may have superseded the successor too) when
 // that is current, not pinned and fits (명세 11절 「대체로 생긴 새 기억은 옛 기억의 pin을 잇는다. 한도를 넘으면 pin 없이
 // 두고 알린다」). One that does not fit, or that the change itself put away, is kept in cs.dropped.
-func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, w Who) error {
-	for _, id := range slices.Clone(cs.order) {
+func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, ids []string, w Who) error {
+	for _, id := range slices.Clone(ids) {
 		b := cs.before[id]
 		if b.State != StateCurrent || !b.Pinned {
 			continue
@@ -341,7 +347,7 @@ func (s *Store) inheritPinsTx(tx *sql.Tx, cs *changeSet, w Who) error {
 		}
 		if heir.State != StateCurrent {
 			// 이 변경이 치운 후계면 핵심 자리는 이 변경이 없앤 것이라 남긴다(pinIfFits가 까닭을 준다). 전부터 현재값이 아니던
-			// 후계는 되돌리기가 옛 상태로 돌아간 것이라 잃은 것이 아니다.
+			// 후계는 이 변경이 잃은 것이 아니다.
 			if _, wrote := cs.before[heir.ID]; !wrote && !slices.Contains(cs.created, heir.ID) {
 				continue
 			}
@@ -454,18 +460,19 @@ func (c *RevertConflict) Error() string {
 
 func (c *RevertConflict) Unwrap() error { return ErrMemoryChanged }
 
-// Revert undoes ledger line changeID for writer who: every memory it changed goes back to its version before
-// (a replacement: the old memory current with its core place, the new one superseded by it), the memories it
-// made are taken out (removed, or superseded by the one they had replaced), the sources it attached come off,
-// the links it made are removed, and what it took off comes back. The revert is itself a change, so it can be
-// reverted. The write policy decides who may (writePolicy OpRevert: the person and the conversation AI, not the
-// cleanup agent nor the daily tidy). It is refused, changing nothing, when a memory the change touched changed
-// again since (*RevertConflict) or one made or changed after it holds the topic seat a memory it brings back takes
-// (*RevertConflict naming that memory; an older holder is put out and listed in Displaced), when the version it
-// would write fails the entry check (*RejectError), when its file changed since (ErrFileChanged), when it holds a
-// forgotten memory (ErrLedgerForgotten) or was reverted already. A line of apply_file writes its file back. A
-// reverted review mark takes the review date back; a volatile memory brought back past its end date gets its end
-// date started again from now (ExpiryReset). Lines of before schema 8 go the same way.
+// Revert undoes ledger line changeID for writer who: every memory it changed goes back to its version before (a
+// replacement: the old memory current with its core place, the new one superseded by it), the memories it made are
+// taken out (removed, or superseded by the one they had replaced), the sources it attached come off, the links it
+// made are removed, and what it took off comes back (a link only as far as the changes still in effect say,
+// undoLinksTx). The revert is itself a change, so it can be reverted. The write policy decides who may (writePolicy
+// OpRevert: the person and the conversation AI, not the cleanup agent nor the daily tidy). It is refused, changing
+// nothing, when a memory the change touched changed again since (*RevertConflict) or one made or changed after it
+// holds the topic seat a memory it brings back takes (*RevertConflict naming that memory; an older holder is put
+// out and listed in Displaced), when the title or body it would write fails the entry check (*RejectError; a tag or
+// an alias that fails is left out), when its file changed since (ErrFileChanged), when it holds a forgotten memory
+// (ErrLedgerForgotten) or was reverted already. A line of apply_file writes its file back. A reverted review mark
+// takes the review date back; a volatile memory brought back past its end date gets its end date started again from
+// now (ExpiryReset). Lines of before schema 8 go the same way.
 func (s *Store) Revert(changeID string, who Who) (RevertResult, error) {
 	return s.revertChange(changeID, who, "")
 }
@@ -487,7 +494,7 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 		if err := revertRefusal(e, f); err != nil {
 			return err
 		}
-		return s.revertOneTx(tx, e, who, reason, &res)
+		return s.revertOneTx(tx, e, who, reason, nil, &res)
 	})
 	if err != nil {
 		return RevertResult{}, err
@@ -527,8 +534,17 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 		if err := sessionRefusal(set, revived, read, f); err != nil {
 			return err
 		}
+		left := map[string]int{}
 		for _, e := range set {
-			if err := s.revertOneTx(tx, e, who, "세션 "+session+" 되돌림", &res); err != nil {
+			for _, id := range writtenMemories(e) {
+				left[id]++
+			}
+		}
+		for _, e := range set {
+			for _, id := range writtenMemories(e) {
+				left[id]--
+			}
+			if err := s.revertOneTx(tx, e, who, "세션 "+session+" 되돌림", left, &res); err != nil {
 				return err
 			}
 		}
@@ -540,8 +556,9 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	return res, nil
 }
 
-// revertOneTx undoes line e in tx as one change of its own and adds it to res.
-func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, res *RevertResult) error {
+// revertOneTx undoes line e in tx as one change of its own and adds it to res. left is, of each memory, how many
+// more lines the same session revert will undo on it after e (nil for a revert of one line): see undoSeatTx.
+func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, left map[string]int, res *RevertResult) error {
 	cs := beginChange(tx)
 	defer cs.close(tx)
 	// 파일 줄: 그 뒤 파일이 바뀌었는지는 기억을 쓰기 전에 본다(바뀌었으면 아무것도 쓰지 않는다).
@@ -552,7 +569,7 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, r
 			return err
 		}
 	}
-	changed, err := s.undoTx(tx, cs, e, reason)
+	changed, err := s.undoTx(tx, cs, e, reason, left)
 	if err != nil {
 		return err
 	}
@@ -592,8 +609,8 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, r
 
 // undoTx writes, in tx, the undo of line e: the memories it made first (so they leave their topic seat and core
 // place), then the memories it changed back to their before: those that were not current first, then those that were
-// not in the core, then those that were. It gives the memories it wrote.
-func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) ([]string, error) {
+// not in the core, then those that were. It gives the memories it wrote. left is that of revertOneTx.
+func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, left map[string]int) ([]string, error) {
 	now := s.nowMs()
 	why := "되돌림 " + e.ID
 	snaps := e.Before.Memories
@@ -661,12 +678,13 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 	}
 	sorted := slices.Clone(snaps)
 	slices.SortStableFunc(sorted, func(a, b Memory) int { return undoRank(a) - undoRank(b) })
-	// 원장 before의 글도 밖에서 들어온 글로 보고, 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
-	for _, snap := range sorted {
+	// 원장 before의 글도 밖에서 들어온 글로 보고, 제목이나 본문이 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
+	for i, snap := range sorted {
 		if unchangedBy(e, snap) {
 			continue // 쓰지 않는 판은 검사하지 않는다
 		}
-		if err := screenSnapshot(snap); err != nil {
+		var err error
+		if sorted[i], err = screenSnapshot(snap); err != nil {
 			return nil, fmt.Errorf("%w (%s %s)", err, snap.ID, e.ID)
 		}
 	}
@@ -693,7 +711,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 		}
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
-		displaced, err := writeSeatTx(tx, m, "revert", why, now)
+		displaced, err := undoSeatTx(tx, m, why, now, left)
 		if err != nil {
 			return nil, err
 		}
@@ -710,7 +728,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 			}
 			cs.displaced = append(cs.displaced, d.Before.ID)
 		}
-		if snap.Pinned && snap.State == StateCurrent {
+		if snap.Pinned && snap.State == StateCurrent && left[m.ID] == 0 {
 			if got, err := getTx(tx, m.ID); err == nil && !got.Pinned {
 				cs.dropped = append(cs.dropped, PinDrop{Memory: m.ID, Reason: PinReasonCoreFull})
 			}
@@ -720,7 +738,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 	if err := undoSourcesTx(tx, cs, e.Before); err != nil {
 		return nil, err
 	}
-	if err := undoLinksTx(tx, cs, e.Before, why, now); err != nil {
+	if err := undoLinksTx(tx, cs, e, why, now); err != nil {
 		return nil, err
 	}
 	// 일지를 옮긴 활동 줄은 기억과 함께 빠지고, 뺐던 줄은 다시 들어간다(S4-8).
@@ -781,46 +799,159 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
 	return nil
 }
 
-// undoLinksTx removes the links b made (the one of a line of before schema 8 too) and brings back the ones b removed.
-func undoLinksTx(tx *sql.Tx, cs *changeSet, b LedgerBefore, why string, now int64) error {
-	made := slices.Clone(b.Links)
+// undoSeatTx writes m, a version an undo puts back, as writeSeatTx does, but in a session revert no memory loses its
+// topic seat to one that only passes through it. left (revertOneTx) says which memories the session revert will write
+// again: when m or the memory in its seat is one of them, the seat is for the other, and the one to be written again
+// has none until then. Two memories can meet so only on the way, not at the end: because the session had reverted one
+// of its changes before, or because another session took a seat this one had left.
+func undoSeatTx(tx *sql.Tx, m Memory, why string, now int64, left map[string]int) ([]Displaced, error) {
+	seat, holder := seatOf(m, m.Trust), ""
+	if seat != "" && len(left) > 0 {
+		if err := tx.QueryRow(`SELECT id FROM memories WHERE topic_seat=? AND id<>?`, seat, m.ID).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if holder == "" || left[m.ID]+left[holder] == 0 {
+		return writeSeatTx(tx, m, "revert", why, now)
+	}
+	if err := setSeatTx(tx, holder, ""); err != nil {
+		return nil, err
+	}
+	displaced, err := writeSeatTx(tx, m, "revert", why, now)
+	if err != nil || left[m.ID] == 0 {
+		return displaced, err
+	}
+	if err := setSeatTx(tx, m.ID, ""); err != nil {
+		return nil, err
+	}
+	return displaced, setSeatTx(tx, holder, seat)
+}
+
+// linksMade are the links b made (the one of a line of before schema 8 too).
+func linksMade(b LedgerBefore) []string {
 	if b.Link != "" {
-		made = append(made, b.Link)
+		return uniq(append(slices.Clone(b.Links), b.Link))
 	}
-	for _, id := range uniq(made) {
-		var a, z string
-		if err := tx.QueryRow(`SELECT a, b FROM memory_links WHERE id=? AND removed_at=0`, id).Scan(&a, &z); errors.Is(err, sql.ErrNoRows) {
-			continue // 사람이 이미 뗐다
-		} else if err != nil {
+	return b.Links
+}
+
+// undoLinksTx puts the links right that the change behind line e made or removed, as e is undone (the change is e, or
+// the one a revert e goes back to): each pair of memories is linked as the changes still in effect leave it, one after
+// another as if the undone ones had never been made (linkLeft). So the order of the undos does not matter, and what
+// another writer linked or unlinked later stays.
+func undoLinksTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, why string, now int64) error {
+	first := e
+	for seen := map[string]bool{}; first.RevertOf != "" && !seen[first.ID]; { // seen: 손으로 고친 DB의 고리에서 멈춘다
+		seen[first.ID] = true
+		var err error
+		if first, err = ledgerLineTx(tx, first.RevertOf); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`, now, LinkOriginRetroRevert, why, id); err != nil {
-			return err
-		}
-		cs.linksGone = append(cs.linksGone, id)
-		cs.linkEnds = append(cs.linkEnds, a, z)
 	}
-	for _, id := range b.LinksGone {
-		var a, z, kind string
-		if err := tx.QueryRow(`SELECT a, b, kind FROM memory_links WHERE id=? AND removed_at<>0`, id).Scan(&a, &z, &kind); errors.Is(err, sql.ErrNoRows) {
+	settled := map[string]bool{}
+	for _, id := range slices.Concat(linksMade(first.Before), first.Before.LinksGone) {
+		if settled[id] {
 			continue
-		} else if err != nil {
+		}
+		var a, z, live string
+		var pair []string // 그 두 기억 사이에 있었던 연결 모두
+		rows, err := tx.Query(`SELECT id, a, b, removed_at=0 FROM memory_links WHERE (a,b,kind)=(SELECT a,b,kind FROM memory_links WHERE id=?)`, id)
+		if err != nil {
 			return err
 		}
-		var live int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM memory_links WHERE a=? AND b=? AND kind=? AND removed_at=0`, a, z, kind).Scan(&live); err != nil {
+		for rows.Next() {
+			var l string
+			var on bool
+			if err := rows.Scan(&l, &a, &z, &on); err != nil {
+				rows.Close()
+				return err
+			}
+			if pair, settled[l] = append(pair, l), true; on {
+				live = l
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if live > 0 {
-			continue // 그사이 다시 이어졌다
+		if len(pair) == 0 {
+			continue // 기억이 영구 삭제됐다
 		}
-		if _, err := tx.Exec(`UPDATE memory_links SET removed_at=0, removed_origin='', removed_reason='' WHERE id=?`, id); err != nil {
+		want, err := linkLeft(tx, e.ID, a, z, pair, live)
+		if err != nil {
 			return err
 		}
-		cs.links = append(cs.links, id)
+		if want == live {
+			continue
+		}
 		cs.linkEnds = append(cs.linkEnds, a, z)
+		if live != "" {
+			if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`, now, LinkOriginRetroRevert, why, live); err != nil {
+				return err
+			}
+			cs.linksGone = append(cs.linksGone, live)
+		}
+		if want != "" {
+			if _, err := tx.Exec(`UPDATE memory_links SET removed_at=0, removed_origin='', removed_reason='' WHERE id=?`, want); err != nil {
+				return err
+			}
+			cs.links = append(cs.links, want)
+		}
 	}
 	return nil
+}
+
+// linkLeft gives the one of pair, the links memories a and z ever had, that is live once line undone is undone, "" for
+// none: the one the last change in effect left. A change and the revert of it cancel out. What was done outside the
+// ledger (before schema 8, or by hand) stays: a link the first line to name it removed was there before that line, a
+// link removed outside does not come back, and live, the live one now, stays when no line names it.
+func linkLeft(tx *sql.Tx, undone, a, z string, pair []string, live string) (string, error) {
+	// 연결을 잇거나 뗀 줄은 두 끝을 모두 대상으로 적는다(changeSet.linkEnds).
+	lines, err := ledgerLinesTx(tx, `targets LIKE ? AND targets LIKE ?`, `%"`+a+`"%`, `%"`+z+`"%`)
+	if err != nil {
+		return "", err
+	}
+	left := ""
+	named, removed := map[string]bool{}, map[string]bool{} // removed: 원장이 마지막으로 한 일이 떼기다
+	for _, e := range slices.Backward(lines) {
+		made, touched := "", false
+		for _, id := range linksMade(e.Before) {
+			if !slices.Contains(pair, id) {
+				continue
+			}
+			named[id], removed[id], touched = true, false, true
+			if !slices.Contains(e.Before.LinksGone, id) {
+				made = id
+			}
+		}
+		for _, id := range e.Before.LinksGone {
+			if !slices.Contains(pair, id) {
+				continue
+			}
+			if !named[id] {
+				left = id
+			}
+			named[id], removed[id], touched = true, true, true
+		}
+		if e.RevertOf != "" || !touched {
+			continue
+		}
+		var reverts int // 이 변경에서 이어진 되돌리기 수(지금 하는 것까지)
+		if err := tx.QueryRow(`WITH RECURSIVE chain(id) AS (VALUES(?) UNION SELECT l.reverted_by FROM ledger l JOIN chain c ON l.id=c.id WHERE l.reverted_by<>'')
+			SELECT COUNT(*)-1+SUM(id=?) FROM chain`, e.ID, undone).Scan(&reverts); err != nil {
+			return "", err
+		}
+		if reverts%2 == 0 {
+			left = made
+		}
+	}
+	if live != "" && !named[live] {
+		return live, nil
+	}
+	if left != live && !removed[left] {
+		return "", nil
+	}
+	return left, nil
 }
 
 // legacyReplacedTx is, for a line of before schema 8 that kept a save's automatic replacement (a supersede
@@ -1088,10 +1219,12 @@ func laterLinesTx(tx *sql.Tx, id, mem string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// screenSnapshot runs the entry check (ScreenEntry) over the text of version m before a revert or a restore writes
-// it back: a version kept before the check existed, or a ledger line written by hand, is outside text too.
-func screenSnapshot(m Memory) error {
-	return ScreenEntry(slices.Concat([]string{m.Title, m.Body}, m.Tags, m.Aliases), nil)
+// screenSnapshot is version m as a revert or a restore may write it back: a version kept before the entry check
+// (ScreenEntry) existed, or a ledger line written by hand, is outside text too. A tag or an alias the check refuses is
+// left out (passing), as when another memory takes it over; a title or a body it refuses refuses the version.
+func screenSnapshot(m Memory) (Memory, error) {
+	m.Tags, m.Aliases = passing(m.Tags), passing(m.Aliases)
+	return m, ScreenEntry(slices.Concat([]string{m.Title, m.Body}, m.Tags, m.Aliases), nil)
 }
 
 // freshExpiry is the new end date of volatile memory m brought back to current at now when its end date passed
@@ -1284,7 +1417,7 @@ type VersionRestore struct {
 
 // RestoreVersion puts version of memory id back as a new version on top of the one it has now: its kind, scope, title,
 // body, tags, topic, tools, aliases and lifecycle, as current. A restore is always done when the version passes the
-// entry check (ScreenEntry; one that does not is refused with the check it failed, *RejectError, and nothing is
+// entry check (screenSnapshot; one that does not is refused with the check it failed, *RejectError, and nothing is
 // written), for a removed or superseded memory too (the memory holding its topic seat gives it up, the newest
 // wins, and is listed in Displaced) and for a version saved before schema 8 (decodeSnapshot). It counts as one
 // confirmation of the memory: its review date starts again from now by its cadence. A volatile version past its end
@@ -1308,7 +1441,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
-		if err := screenSnapshot(snap); err != nil {
+		if snap, err = screenSnapshot(snap); err != nil {
 			return fmt.Errorf("%w (%s v%d)", err, id, version)
 		}
 		m, err := getTx(tx, id)

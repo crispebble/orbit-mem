@@ -439,7 +439,7 @@ func mergedTags(s *Store, ids []string) []string {
 		if err != nil {
 			continue
 		}
-		for _, t := range m.Tags {
+		for _, t := range passing(m.Tags) {
 			k := TagKey(t)
 			if k == "" || seen[k] || strings.HasPrefix(k, ImportedPrefix) {
 				continue
