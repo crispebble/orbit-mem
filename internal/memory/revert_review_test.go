@@ -246,3 +246,121 @@ func TestAutoApply_자리를_빼앗긴_기억도_RevertChange로_돌아온다(t 
 		t.Fatalf("되돌린 뒤 y %s → %s", got.State, got.SupersededBy)
 	}
 }
+
+// 이미 있던 다른 기억으로 대체한 승인 줄은 대신하는 쪽을 바꾸지 않았다. 그 기억이 뒤에 고쳐져도 대체는 되돌아가고, 뒤의 고침은
+// 남는다.
+func TestRevert_대체_승인은_대신하는_기억이_뒤에_고쳐져도_되돌아가고_그_고침은_남는다(t *testing.T) {
+	s := supStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드 옛"))
+	keep, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 just로 한다", "빌드 새"))
+	res, err := s.AutoApply(AutoInput{Kind: ProposalSupersede, Title: "대체", MemoryIDs: []string{old.ID, keep.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "빌드는 just로 하고 시험도 just로 한다"
+	if _, _, err := s.UpdateWith(UpdateInput{ID: keep.ID, Body: &body, Who: aiIn("s-1")}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Revert(res.LedgerID, aiIn("s-2"))
+	if err != nil {
+		t.Fatalf("대신하는 쪽을 고쳤다고 거절했다: %v", err)
+	}
+	if o := mustGet(t, s, old.ID); o.State != StateCurrent || o.SupersededBy != "" || !slices.Equal(r.Changed, []string{old.ID}) {
+		t.Fatalf("옛 기억 %s → %q, 바꾼 기억 %v", o.State, o.SupersededBy, r.Changed)
+	}
+	if k := mustGet(t, s, keep.ID); k.State != StateCurrent || k.Body != body {
+		t.Fatalf("뒤의 고침이 사라졌다: %s %q", k.State, k.Body)
+	}
+}
+
+// 대신하는 기억이 뒤에 옛 기억의 주제 자리로 옮겨 왔으면, 되돌리기가 그 기억을 말없이 밀어내지 않고 거절한다.
+func TestRevert_대체_승인_뒤에_대신하는_기억이_그_자리에_들어왔으면_거절한다(t *testing.T) {
+	s := supStore(t)
+	old, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 make로 한다", "빌드"))
+	keep, _ := mustSave(t, s, aiLearns(KindFact, "빌드는 just로 한다", "빌드 새"))
+	res, err := s.AutoApply(AutoInput{Kind: ProposalSupersede, Title: "대체", MemoryIDs: []string{old.ID, keep.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat := "빌드"
+	_, late, err := s.UpdateWith(UpdateInput{ID: keep.ID, Topic: &seat, Who: aiIn("s-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := ledgerLines(t, s)
+	_, err = s.Revert(res.LedgerID, aiIn("s-2"))
+	var c *RevertConflict
+	if !errors.As(err, &c) || c.Memory != keep.ID || !slices.Contains(c.Later, late.ChangeID) {
+		t.Fatalf("거절되지 않았다: %v", err)
+	}
+	if stateNow(t, s, old.ID) != StateSuperseded || stateNow(t, s, keep.ID) != StateCurrent || ledgerLines(t, s) != lines {
+		t.Fatal("거절한 되돌리기가 무언가를 바꿨다")
+	}
+}
+
+// 세션의 변경 하나를 그 세션 밖에서 이미 되돌렸어도 세션 되돌리기는 나머지를 되돌린다. 되돌린 것은 그대로 둔다.
+func TestRevertSession_세션_밖에서_이미_되돌린_변경이_있어도_나머지를_되돌린다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+	y, _ := mustSave(t, s, aiLearns(KindFact, "배포 서버는 d1", "배포 서버"))
+	edit := func(id, body string) string {
+		t.Helper()
+		_, rep, err := s.UpdateWith(UpdateInput{ID: id, Body: &body, Who: aiIn("s-9")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.ChangeID
+	}
+	first := edit(x.ID, "빌드 서버는 b2")
+	last := edit(x.ID, "빌드 서버는 b3") // 같은 기억의 뒤 고침만 밖에서 되돌린다
+	other := edit(y.ID, "배포 서버는 d2")
+	mustRevert(t, s, last, Who{})
+	r, err := s.RevertSession("s-9", Who{})
+	if err != nil {
+		t.Fatalf("세션 되돌리기: %v", err)
+	}
+	if !slices.Equal(r.Reverted, []string{other, first}) {
+		t.Fatalf("되돌린 줄 %v, 기대 %v", r.Reverted, []string{other, first})
+	}
+	if a, b := mustGet(t, s, x.ID).Body, mustGet(t, s, y.ID).Body; a != x.Body || b != y.Body {
+		t.Fatalf("되돌린 뒤 %q, %q", a, b)
+	}
+}
+
+// 밖에서 되돌린 뒤 그 되돌리기를 다시 되돌렸거나 그 기억을 또 고쳤으면, 그것은 다른 세션이 뒤에 한 변경이라 거절한다.
+func TestRevertSession_밖에서_되돌린_뒤_다시_바뀐_기억이_있으면_거절한다(t *testing.T) {
+	for name, again := range map[string]func(t *testing.T, s *Store, id, revert string){
+		"되돌리기를_다시_되돌림": func(t *testing.T, s *Store, _, revert string) { mustRevert(t, s, revert, Who{}) },
+		"또_고침": func(t *testing.T, s *Store, id, _ string) {
+			body := "밖에서 고친 본문"
+			if _, err := s.Update(UpdateInput{ID: id, Body: &body}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := supStore(t)
+			x, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+			y, _ := mustSave(t, s, aiLearns(KindFact, "배포 서버는 d1", "배포 서버"))
+			var changes []string
+			for _, id := range []string{x.ID, y.ID} {
+				body := "세션이 고친 본문"
+				_, rep, err := s.UpdateWith(UpdateInput{ID: id, Body: &body, Who: aiIn("s-9")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				changes = append(changes, rep.ChangeID)
+			}
+			again(t, s, x.ID, mustRevert(t, s, changes[0], Who{}).ChangeID)
+			lines, now := ledgerLines(t, s), mustGet(t, s, x.ID).Body
+			_, err := s.RevertSession("s-9", Who{})
+			var c *RevertConflict
+			if !errors.As(err, &c) || c.Memory != x.ID {
+				t.Fatalf("거절되지 않았다: %v", err)
+			}
+			if mustGet(t, s, x.ID).Body != now || mustGet(t, s, y.ID).Body == y.Body || ledgerLines(t, s) != lines {
+				t.Fatal("거절한 세션 되돌리기가 무언가를 바꿨다")
+			}
+		})
+	}
+}

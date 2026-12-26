@@ -491,8 +491,8 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
 // be undone (a memory changed again by a change of another session, a forgotten memory) nothing is changed and the
 // refusal names it. A session holding a file line is refused too (ErrNotRevertable): a file written is not taken
-// back by the database rollback, so revert its changes one by one. A change of the session and the revert of it in the same session cancel out
-// and are left as they are, as is a change someone already reverted.
+// back by the database rollback, so revert its changes one by one. A change of the session and the revert of it
+// cancel out and are left as they are, whichever session made the revert.
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	var res RevertResult
 	session = strings.TrimSpace(session)
@@ -503,7 +503,9 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 		return res, err
 	}
 	err := s.inTx(func(tx *sql.Tx) error {
-		all, err := ledgerLinesTx(tx, `session=?`, session)
+		// 다른 세션이 이 세션의 줄을 되돌린 줄도 함께 읽는다: 이 세션의 줄과 상쇄되므로 「다른 세션이 뒤에 바꿨다」로 세지 않는다.
+		// 그 되돌리기가 다시 되돌려졌으면 상쇄된 것이 아니라 읽지 않고, 그러면 뒤의 변경으로 남아 거절한다.
+		all, err := ledgerLinesTx(tx, `session=? OR (reverted_by='' AND revert_of IN (SELECT id FROM ledger WHERE session=?))`, session, session)
 		if err != nil {
 			return err
 		}
@@ -654,8 +656,8 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 	slices.SortStableFunc(sorted, func(a, b Memory) int { return undoRank(a) - undoRank(b) })
 	// 원장 before의 글도 밖에서 들어온 글로 보고, 하나라도 입구 검사에 걸리면 아무것도 쓰지 않는다(검토 7).
 	for _, snap := range sorted {
-		if v, ok := e.Before.After[snap.ID]; ok && v == snap.Version {
-			continue // 쓰지 않는 판(아래와 같은 기준)은 검사하지 않는다
+		if unchangedBy(e, snap) {
+			continue // 쓰지 않는 판은 검사하지 않는다
 		}
 		if err := screenSnapshot(snap); err != nil {
 			return nil, fmt.Errorf("%w (%s %s)", err, snap.ID, e.ID)
@@ -663,7 +665,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string) 
 	}
 	written := writtenMemories(e)
 	for _, snap := range sorted {
-		if v, ok := e.Before.After[snap.ID]; ok && v == snap.Version {
+		if unchangedBy(e, snap) {
 			continue // 그 변경이 쓰지 않은 기억(대체의 대신하는 쪽 같은 것): 되돌릴 것이 없다
 		}
 		m, err := getTx(tx, snap.ID)
@@ -1022,16 +1024,24 @@ func (u *fileUndo) apply() (*FileBefore, error) {
 	return &now, nil
 }
 
-// writtenMemories are the memories undoing line e writes: the ones it kept before (changed or not, as a replacement's
-// keeper takes its seat back) and the ones it made. A memory that is only an end of a link or the owner of a source
-// the line attached is not written by the undo, so its later changes do not stop it (the rule the undo had before
-// schema 8 too).
+// writtenMemories are the memories undoing line e writes: the ones it changed and the ones it made. One the line
+// kept without changing it (the memory an approved replacement keeps) or that is only an end of a link or the
+// owner of a source the line attached is not written by the undo, so its later changes do not stop it.
 func writtenMemories(e LedgerEntry) []string {
 	var ids []string
 	for _, m := range e.Before.Memories {
-		ids = append(ids, m.ID)
+		if !unchangedBy(e, m) {
+			ids = append(ids, m.ID)
+		}
 	}
 	return uniq(append(ids, e.Before.Created...))
+}
+
+// unchangedBy says whether line e kept m, one of its memories before, without changing it: it left the version it
+// found. A line that does not say which version it left (an old one) changed it.
+func unchangedBy(e LedgerEntry, m Memory) bool {
+	v, ok := e.Before.After[m.ID]
+	return ok && v == m.Version
 }
 
 // bumped says whether line l raised the version of memory id: it made it, or its version after l differs from the
@@ -1117,8 +1127,8 @@ func revertRefusal(e LedgerEntry, f revertFacts) error {
 	return nil
 }
 
-// sessionLines are the lines of one session (all, newest first) a session revert undoes: not the ones reverted
-// already, nor a revert of a line of the same session (the two cancel out).
+// sessionLines are, of the lines of one session and the reverts of them (all, newest first), the ones a session
+// revert undoes: not the ones reverted already, nor a revert of a line of the session (the two cancel out).
 func sessionLines(all []LedgerEntry) []LedgerEntry {
 	in := map[string]bool{}
 	for _, e := range all {
@@ -1134,9 +1144,9 @@ func sessionLines(all []LedgerEntry) []LedgerEntry {
 	return out
 }
 
-// sessionRefusal decides, from f alone (계획 P-10), whether the lines set of a session (all its lines, newest
-// first) may be undone together: a memory one of them touched may have been changed after it only by lines of the
-// session, and must be now at the version the newest line of the session left it.
+// sessionRefusal decides, from f alone (계획 P-10), whether the lines set of a session (all its lines and the reverts
+// of them, newest first) may be undone together: a memory one of them touched may have been changed after it only by
+// lines of all, and must be now at the version the newest of them left it.
 func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 	inAll := map[string]bool{}
 	for _, e := range all {
@@ -1163,7 +1173,7 @@ func sessionRefusal(set, all []LedgerEntry, f revertFacts) error {
 		}
 	}
 	seen := map[string]bool{}
-	for _, e := range all { // 최신부터: 기억마다 그 세션이 마지막으로 남긴 판(되돌린 줄·되돌리기 줄도 판을 남겼다)
+	for _, e := range all { // 최신부터: 기억마다 이 줄들이 마지막으로 남긴 판(되돌린 줄·되돌리기 줄도 판을 남겼다)
 		for _, id := range writtenMemories(e) {
 			v, ok := e.Before.After[id]
 			if !ok || seen[id] {
