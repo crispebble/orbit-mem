@@ -766,6 +766,51 @@ func TestLearnReads_다시_준_쪽에_싣지_못한_말은_읽은_것으로_남�
 	}
 }
 
+// 앞 세션을 이어받은 세션의 기록에는 앞 세션의 말이 옛 시각으로 베껴져 있다. 앞 세션도 정리가 읽는 세션이면 이 세션에서는 시작한 뒤의
+// 말만 읽는다. 앞 세션을 읽을 길이 없으면 베껴진 말도 여기서 읽는다.
+func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup string // 앞 세션의 활동 줄을 바꾼다
+		want  []string
+	}{
+		"앞 세션을 읽는다":       {"", []string{"자기 첫 말", "자기 말"}},
+		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			f := newFakeRecords()
+			f.fillers(t, s, "a", 5)
+			f.said(t, s, "parent", hoursAgo(s, 20), "베낀 말")
+			if _, err := s.DB().Exec(`UPDATE activity SET last_at=? WHERE session='parent'`, hoursAgo(s, 1)); err != nil {
+				t.Fatal(err)
+			}
+			start := hoursAgo(s, 10)
+			f.words["child"] = []fakeWord{{at: hoursAgo(s, 20), text: "베낀 말"}}
+			f.said(t, s, "child", start, "자기 첫 말") // 시작한 바로 그때의 말도 자기 말이다
+			f.said(t, s, "child", start+1000, "자기 말")
+			if ok, err := s.AdvanceTranscript(learnHost, "child", nil, TranscriptCursor{Path: "x", ParentSession: "parent", ParentVia: "fork"}); err != nil || !ok {
+				t.Fatalf("cursor %v %v", ok, err)
+			}
+			if tc.setup != "" {
+				if _, err := s.DB().Exec(tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tk := mustAcquire(t, s)
+			for range 2 { // 다시 청해도 같다
+				ss, ok := sessionOf(mustMaterial(t, s, tk, f.options(1)), "child")
+				if !ok {
+					t.Fatal("the child is missing")
+				}
+				wantWords(t, saidIn(LearnMaterial{Sessions: []LearnSession{ss}}), tc.want...)
+			}
+		})
+	}
+}
+
 // 요청으로 세지 않는 말(질문 카드의 답)만 더 있는 세션도 기록 파일이 바뀐 것으로 알아보고 읽는다.
 func TestLearnReads_요청_수가_그대로여도_기록이_바뀐_세션을_본다(t *testing.T) {
 	s, c := newTestStore(t)

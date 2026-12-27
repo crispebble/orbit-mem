@@ -25,6 +25,7 @@ import (
 //     파일에 쓰이지 않은 말은 다음 표의 것이다.
 //   - 기다린 지 LearnBacklog가 안 된 세션의 말은 버려지지 않는다. 세션은 그것을 읽을 수 있었던 첫 정리에서 마지막 정리까지
 //     LearnBacklog가 지나야 하한 밖으로 나간다(learnHorizon). 정리가 없던 동안은 기다린 것으로 치지 않는다.
+//   - 앞 세션을 이어받은 세션의 기록에 베껴진 앞 세션의 말은, 그 앞 세션도 정리가 읽는 세션이면 앞 세션에서만 준다(ownAfter).
 //   - 요청 수는 기록을 읽기 전에 읽고, 준 자리 뒤에 남은 요청 수만큼 뺀다. 그 사이에 온 요청이 읽은 것으로 세어지지 않는다.
 //
 // 실패 경로.
@@ -157,6 +158,7 @@ type learnRead struct {
 	page              int // 이 표가 실은 쪽, 0은 싣지 않고 읽은 것으로만 적었다
 	givenAt           int64
 	givenPrompts      int
+	ownAfter          int64 // 이 시각까지의 말은 앞 세션에서 베껴진 것이고 앞 세션이 준다(0: 그런 앞 세션이 없다)
 }
 
 // unreadFrom is when the words not read yet start, at the earliest.
@@ -171,11 +173,16 @@ func (r learnRead) unreadFrom() int64 {
 // to be read. A record there is none of keeps its request count, so it is told apart by that.
 func (r learnRead) unrecorded() bool { return r.givenAt == r.readAt && r.givenPrompts == r.prompts }
 
+// learnCopiesSQL says whether session a carries on from another one that a learning run reads too (as learnUnreadFrom
+// has it). The record of such a session starts with the other one's lines, copied with their old times.
+const learnCopiesSQL = `EXISTS(SELECT 1 FROM transcript_cursors t JOIN activity p ON p.host=t.host AND p.session=t.parent_session
+	WHERE t.host=a.host AND t.session=a.session AND p.session<>a.session AND p.launcher='human' AND p.prompts>0)`
+
 // learnReadsOf are the sessions within horizon and cutoff and the ones run gave (whatever they are), those with the
 // oldest unread words first.
 func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	rows, err := q.Query(`SELECT a.host, a.session, a.started_at, a.last_at, a.prompts, COALESCE(r.read_at,0), COALESCE(r.prompts,0),
-		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0)`+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
+		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0), `+learnCopiesSQL+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +190,12 @@ func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	var out []learnRead
 	for rows.Next() {
 		var r learnRead
-		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts); err != nil {
+		copies := false
+		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts, &copies); err != nil {
 			return nil, err
+		}
+		if copies {
+			r.ownAfter = r.startedAt - 1 // 시작한 바로 그때의 말은 이 세션의 것이다
 		}
 		out = append(out, r)
 	}
