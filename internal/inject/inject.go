@@ -961,7 +961,7 @@ func sureHits(th thresholds, found []memory.RecallHit, byID map[string]memory.Me
 }
 
 // coverNeeded says for which hits of the request recall the matched words are measured (memory.RecallBy.Cover):
-// matching the words against every scored memory costs more than the rest of the recall. byID are the candidates of
+// matching the words reads the whole text of a memory, so only the hits a rule reads pay for it. byID are the candidates of
 // this request and held the session's bundle: no rule reads another memory. Two rules read the words: the sure tier
 // (passWords, which the relative floor and wordLines also ask of a hit with a vector, by its keyword score) and the
 // candidate gate, both only from their least word score up; and the order of the sure lines (rankHits), which also
