@@ -228,11 +228,43 @@ func TestBackup_만들기는_24시간_안이어도_만든다(t *testing.T) {
 	seed(t)
 	old := dailyCopy(t, h, time.Hour)
 	out, errOut, code := run(t, "", "backup")
-	if code != 0 || !strings.Contains(out, old) {
+	made := old + backup.PackedExt
+	if code != 0 || out != "Backed up: "+made+"\n" || errOut != "" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
-	if err := memory.CheckCopy(old); err != nil {
+	if err := memory.CheckCopy(made); err != nil {
 		t.Fatalf("today's copy must be rewritten as a real DB: %v", err)
+	}
+	if l, _ := backup.List(filepath.Join(h, "backups")); len(l) != 1 {
+		t.Fatalf("the old form of today's copy stays: %+v", l)
+	}
+}
+
+// 압축하지 못한 까닭은 사람에게는 말하고, 뒤에서 도는 실행은 logs/backup.log에 적는다. 둘 다 사본은 만든 것이다.
+func TestBackup_압축하지_못하면_까닭을_말하고_사본은_남는다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "a", Source: memory.Source{Kind: "quote", Excerpt: "a"}})
+	plain := filepath.Join(h, "backups", backup.DailyName(time.Now()))
+	os.MkdirAll(plain+backup.PackedExt, 0o700) // 압축한 사본이 이름을 얻지 못하게 한다
+	whole := func() {
+		t.Helper()
+		if info, err := memory.ReadCopyInfo(plain); err != nil || info.Memories != 1 {
+			t.Fatalf("copy = %+v %v", info, err)
+		}
+	}
+	out, errOut, code := run(t, "", "backup")
+	if code != 0 || !strings.Contains(out, plain) || !strings.Contains(errOut, "The copy is not compressed: ") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	whole()
+	os.Remove(plain)
+	if _, errOut, code := run(t, "", "backup", "auto"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	whole()
+	if b, _ := os.ReadFile(filepath.Join(h, "logs", "backup.log")); !strings.Contains(string(b), "made "+plain+" not compressed: ") || strings.Count(string(b), "\n") != 1 {
+		t.Fatalf("log = %q", b)
 	}
 }
 
@@ -244,6 +276,13 @@ func TestBackup_목록과_상태(t *testing.T) {
 		t.Fatal(code)
 	}
 	os.WriteFile(filepath.Join(h, "backups", "notes.txt"), []byte("x"), 0o600)
+	// 앞 실행이 한 날에 두 꼴을 남겼어도 목록은 파일을, 상태의 개수는 보관하는 날수를 보인다.
+	yesterday := filepath.Join(h, "backups", backup.DailyName(time.Now().Add(-26*time.Hour)))
+	if err := backup.Pack(yesterday, yesterday+backup.PackedExt); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-26 * time.Hour)
+	os.Chtimes(yesterday+backup.PackedExt, at, at)
 	out, errOut, code := run(t, "", "backup", "list", "--json")
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
@@ -255,7 +294,7 @@ func TestBackup_목록과_상태(t *testing.T) {
 			Size                 int64
 		}
 	}
-	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Dir != filepath.Join(h, "backups") || len(list.Copies) != 2 ||
+	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Dir != filepath.Join(h, "backups") || len(list.Copies) != 3 ||
 		list.Copies[0].Kind != "memory" || list.Copies[0].At == "" {
 		t.Fatalf("list = %s %v", out, err)
 	}
@@ -278,7 +317,7 @@ func TestBackup_목록과_상태(t *testing.T) {
 		WorkCopies int
 	}
 	if err := json.Unmarshal([]byte(out), &st); err != nil || !st.Auto || st.Keep != 14 || st.Count != 2 || st.Due || st.LastAt == "" || st.NextAfter == "" ||
-		!strings.HasPrefix(st.Last, "memory-") {
+		st.Last != backup.DailyName(time.Now())+backup.PackedExt {
 		t.Fatalf("status = %s %v", out, err)
 	}
 	// 사람이 읽는 출력
@@ -358,21 +397,6 @@ func TestBackup_복구(t *testing.T) {
 	}
 }
 
-// packBackups compresses the daily copies in the backups folder, as the daily run leaves them.
-func packBackups(t *testing.T, h string) {
-	t.Helper()
-	l, _ := backup.List(filepath.Join(h, "backups"))
-	for _, c := range l {
-		if c.Kind != backup.KindMemory || strings.HasSuffix(c.Name, backup.PackedExt) {
-			continue
-		}
-		if err := backup.Pack(c.Path, c.Path+backup.PackedExt); err != nil {
-			t.Fatal(err)
-		}
-		os.Remove(c.Path)
-	}
-}
-
 func leftTemps(t *testing.T, h string) []string {
 	t.Helper()
 	m, _ := filepath.Glob(filepath.Join(h, "backups", ".snapshot-*"))
@@ -387,7 +411,6 @@ func TestBackup_복구는_압축한_사본도_받고_쓴_파일을_말한다(t *
 	if _, _, code := run(t, "", "backup"); code != 0 {
 		t.Fatal(code)
 	}
-	packBackups(t, h)
 	s.Save(memory.SaveInput{Kind: "fact", Title: "b", Source: memory.Source{Kind: "quote", Excerpt: "b"}})
 	cp, _ := backup.Last(filepath.Join(h, "backups"), backup.PrefixMemory)
 	name := strings.TrimSuffix(cp.Name, backup.PackedExt)

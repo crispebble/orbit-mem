@@ -142,7 +142,7 @@ func TestBackup_사본을_만들고_오래된_것은_지운다(t *testing.T) {
 	if len(entries) != 14 {
 		t.Fatalf("backups = %d", len(entries))
 	}
-	b, err := Open(filepath.Join(dir, entries[len(entries)-1].Name()))
+	b, err := Open(unpacked(t, filepath.Join(dir, entries[len(entries)-1].Name())))
 	if err != nil {
 		t.Fatal(err)
 	}

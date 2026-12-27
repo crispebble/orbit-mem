@@ -582,7 +582,7 @@ type doctorReport struct {
 	Pending        int                `json:"pendingProposals"`
 	Activity       activityStatus     `json:"activity"`
 	Tidy           tidyStatus         `json:"tidy"`
-	LastBackup     string             `json:"lastBackup,omitempty"` // 마지막 기억 하루 사본(memory-YYYYMMDD.sqlite)
+	LastBackup     string             `json:"lastBackup,omitempty"` // 마지막 기억 하루 사본의 경로
 	Backups        backupStatus       `json:"backups"`
 	Claude         claudeStatus       `json:"claude"`
 	Codex          codexStatus        `json:"codex"`

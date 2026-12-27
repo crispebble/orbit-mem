@@ -64,6 +64,9 @@ func backupNow(a *app, args []string) error {
 		return i18n.Errorf("cli.backup.busy")
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.done", r.Memory))
+	if r.NotPacked != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.backup.not_packed", r.NotPacked))
+	}
 	return nil
 }
 
@@ -97,7 +100,7 @@ type backupStatus struct {
 	Dir        string `json:"dir"`
 	Auto       bool   `json:"auto"`
 	Keep       int    `json:"keep"`
-	Count      int    `json:"count"`              // 기억 하루 사본 수
+	Count      int    `json:"count"`              // 기억 하루 사본이 있는 날수(보관 개수 keep과 같은 셈)
 	Last       string `json:"last,omitempty"`     // 마지막 기억 하루 사본 이름
 	LastPath   string `json:"lastPath,omitempty"` // 그 경로
 	LastAt     string `json:"lastAt,omitempty"`   // 그 시각(RFC 3339)
@@ -108,12 +111,11 @@ type backupStatus struct {
 }
 
 func readBackupStatus(p config.Paths, cfg config.Config, now time.Time) backupStatus {
-	st := backupStatus{Dir: p.Backups(), Auto: cfg.AutoBackup, Keep: cfg.BackupKeep, Due: backup.Due(p.Backups(), now)}
+	st := backupStatus{Dir: p.Backups(), Auto: cfg.AutoBackup, Keep: cfg.BackupKeep, Due: backup.Due(p.Backups(), now),
+		Count: backup.Count(p.Backups(), backup.PrefixMemory)}
 	list, _ := backup.List(p.Backups())
 	for _, c := range list {
 		switch c.Kind {
-		case backup.KindMemory:
-			st.Count++
 		case backup.KindWork:
 			st.WorkCopies++
 		case backup.KindSnapshot:
@@ -303,6 +305,9 @@ func backupAuto(a *app, args []string) error {
 	}
 	if r.Made {
 		line := "made " + r.Memory
+		if r.NotPacked != nil {
+			line += " not compressed: " + r.NotPacked.Error()
+		}
 		if len(r.Removed) > 0 {
 			line += " removed " + strings.Join(r.Removed, ",")
 		}

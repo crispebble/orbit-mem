@@ -529,7 +529,7 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 
 지우지 않는 것:
 
-- 백업 사본(하루 사본 14개, 이름 붙은 `before-*` 사본). 지운 기억은 거기 남고, `backup restore`하면 돌아온다. 복구 미리 보기가 사본에 있는 지운 기억의 수를 알린다.
+- 백업 사본(하루 사본 14일치, 이름 붙은 `before-*` 사본). 지운 기억은 거기 남고, `backup restore`하면 돌아온다. 복구 미리 보기가 사본에 있는 지운 기억의 수를 알린다.
 - 비밀값의 완전한 소거. SQLite의 빈 쪽·WAL·FTS 조각, 사용자가 내보낸 파일, 이미 모델 문맥에 들어간 글은 다루지 않는다.
 - 지운 기억에서 나눠 만들었거나 다른 기억에 복사된 글, 다른 기억의 판 이력에 남은 지운 기억의 제목.
 - 이미 연 세션에 들어간 글. 그 기억을 받은 세션에는 다음 요청에 id만 담은 「무효(지움)」 줄로 한 번 알리지만, 이미 들어간 글은 거두지 못한다.
@@ -538,19 +538,24 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 
 ## 백업
 
-`backups/`에 기억 DB 사본을 둔다. 사본은 SQLite `VACUUM INTO`로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 임시 이름(`*.tmp`)에 쓰고 다 쓴 뒤에 이름을 바꾸므로, 쓰는 쪽(훅·MCP)을 막지 않고 덜 쓴 사본이 이름을 얻지 않는다.
+`backups/`에 기억 DB 사본을 둔다. 사본은 SQLite `VACUUM INTO`로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 임시 이름(`*.tmp`)에 쓰고 다 쓴 뒤에 이름을 바꾸므로, 쓰는 쪽(훅·MCP)을 막지 않고 덜 쓴 사본이 이름을 얻지 않는다. 하루 사본은 그것을 gzip으로 압축해 두고(기억 DB는 대개 4분의 1 아래로 준다), `before-*` 사본은 압축하지 않는다.
 
 | 사본 | 언제 | 정리 |
 | --- | --- | --- |
-| `memory-YYYYMMDD.sqlite`(하루 사본) | 세션 시작 훅이 마지막 하루 기억 사본이 24시간보다 오래됐을 때(사본이 없을 때 포함) 뒤에서, 사람이 `orbit-mem backup`을 실행할 때(규칙과 관계없이). 옛 `work-YYYYMMDD.sqlite`는 0.17.0부터 만들지 않는다 | 이름 꼴마다 `backupKeep`(기본 14)개를 넘는 가장 오래된 것부터 지운다. 정확히 이 이름 꼴인 파일만 지운다 |
+| `memory-YYYYMMDD.sqlite.gz`(하루 사본. 압축하지 못했으면 `memory-YYYYMMDD.sqlite`) | 세션 시작 훅이 마지막 하루 기억 사본이 24시간보다 오래됐을 때(사본이 없을 때 포함) 뒤에서, 사람이 `orbit-mem backup`을 실행할 때(규칙과 관계없이). 옛 `work-YYYYMMDD.sqlite`는 0.17.0부터 만들지 않는다 | 사본이 있는 날 가운데 최근 `backupKeep`(기본 14)일치를 남기고, 그보다 오래된 날의 것은 두 꼴을 모두 지운다. 정확히 이 이름 꼴인 파일만 지운다 |
 | `before-schema-*`·`before-restore-*`·`before-import-*`·`before-migrate-*.sqlite` | 스키마 이전(새 판이 기억 DB의 표·열·`user_version`을 바꿀 때)·복구·들여오기·옮기기 바로 전, 하루 규칙과 관계없이 | 지우지 않는다 |
 
 - 세션 시작 훅은 폴더를 한 번 읽어 24시간 규칙만 보고, 사본이 필요하면 `orbit-mem backup auto`를 따로(새 세션, 입출력 없이) 띄운 뒤 기다리지 않는다. `backup auto`는 `backups/.backup.lock`(OS 파일 잠금)을 잡은 뒤 규칙을 다시 보고, 다른 프로세스가 잠금을 쥐고 있으면 건너뛴다. 실패는 `logs/backup.log`에 남기고 훅은 언제나 종료 0이다. `orbit-mem config set autoBackup false`로 끈다(기본 켜짐).
+- 압축한 사본은 디스크에 내려 쓰고 끝까지 다시 풀어, 압축하기 전 사본과 바이트가 모두 같을 때만 이름을 얻는다. 압축이나 확인에 실패하면 압축하지 않은 사본이 `memory-YYYYMMDD.sqlite`로 남고, 까닭을 `backup auto`는 `logs/backup.log`에, 사람이 부른 `orbit-mem backup`은 화면에 낸다.
+- 같은 날 다시 만들면 꼴이 달라도 앞 사본을 바꿔 놓는다. 만드는 중에 멈춰 한 날에 두 꼴이 남으면 다음 하루 사본이 정리한다. 압축한 것이 온전하면 압축하지 않은 것을, 깨졌으면 압축한 것을 지우고, 압축하지 않은 것이 더 나중에 쓴 것이면 둘 다 둔다.
+- 0.25.3까지 만든 압축하지 않은 하루 사본은 고치지 않는다. 같은 날수 규칙으로 하루에 하나씩 밀려난다.
 - 스키마 이전 전 사본을 만들지 못하면 스키마를 바꾸지 않고 기억 DB 열기가 실패한다.
 - 지운 기억(위 「지운 기억」)은 사본에서 지우지 않는다. 지우기 전에 만든 하루 사본과 이름 붙은 사본에 남고 `backup restore`하면 돌아온다. 이것이 잘못 지웠을 때의 복구 수단이라 사본에서는 지우지 않는다.
 - 검색 모델 확장팩의 벡터 파일은 백업에 들지 않는다. 복구한 뒤 글이 같은 기억의 벡터는 그대로 쓰고, 없거나 글이 다른 것은 확장팩이 켜져 있으면 뒤에서 다시 만든다.
-- `orbit-mem backup list`: 사본(이름·종류·시각·크기)을 최신순으로. `orbit-mem backup status`: 폴더, 자동 켜짐, 보관 개수, 마지막 하루 사본 시각·개수, 다음 자동 사본 시각. 둘 다 파이프면 JSON이다.
-- `orbit-mem backup restore <사본 이름 또는 경로> [--yes]`: 먼저 무엇을 무엇으로 바꾸는지(기억 수와 함께) 출력한다. `--yes`가 없으면 터미널에서는 묻고, 터미널이 아니면 바꾸지 않고 종료 1이다. 사본의 무결성(`PRAGMA integrity_check`)과 기억 표를 확인한 뒤, 지금 DB를 `before-restore-*.sqlite`로 남기고, SQLite 온라인 백업 API로 사본을 한 트랜잭션에 들여온다. 파일을 갈아 끼우지 않으므로 열려 있는 MCP 서버도 바뀐 내용을 본다. 들여온 뒤 다시 검사해 실패하면 남긴 사본으로 되돌린다.
+- `orbit-mem backup list`: 사본(이름·종류·시각·크기)을 최신순으로. 두 꼴을 모두 보인다. `orbit-mem backup status`: 폴더, 자동 켜짐, 보관 개수, 마지막 하루 사본 시각·개수, 다음 자동 사본 시각. 둘 다 파이프면 JSON이다.
+- `orbit-mem backup restore <사본 이름 또는 경로> [--yes]`: 압축한 사본과 압축하지 않은 사본을 모두 받는다. `memory-YYYYMMDD.sqlite`라고 주었는데 압축한 것만 있으면 그것을 쓰고, 쓴 파일의 경로를 보인다. 압축한 사본은 `backups/`의 임시 파일(사용자만 읽는다)로 풀어 쓰고 끝나면 지우므로 DB 크기만큼 빈 자리가 필요하다. 깨지거나 잘린 압축 사본이면 아무것도 바꾸지 않고 오류를 낸다. 먼저 무엇을 무엇으로 바꾸는지(기억 수와 함께) 출력한다. `--yes`가 없으면 터미널에서는 묻고, 터미널이 아니면 바꾸지 않고 종료 1이다. 사본의 무결성(`PRAGMA integrity_check`)과 기억 표를 확인한 뒤, 지금 DB를 `before-restore-*.sqlite`로 남기고, SQLite 온라인 백업 API로 사본을 한 트랜잭션에 들여온다. 파일을 갈아 끼우지 않으므로 열려 있는 MCP 서버도 바뀐 내용을 본다. 들여온 뒤 다시 검사해 실패하면 남긴 사본으로 되돌린다.
+- 손으로 풀기: `gunzip -k memory-YYYYMMDD.sqlite.gz`는 압축한 것을 두고 곁에 `memory-YYYYMMDD.sqlite`를 만든다. SQLite 파일을 바로 읽는 도구나 `bench recall --db`에 줄 때, 사본을 손으로 `memory.db` 자리에 복사할 때는 먼저 푼다. `backups/` 안에서 풀면 다음 하루 사본이 푼 파일을 치울 수 있으니 오래 둘 것은 다른 폴더로 옮긴다.
+- 0.25.3과 그 전 버전은 압축한 사본을 목록과 복구에서 보지 못하고 지우지도 않는다. 옛 버전으로 돌아가 하루 사본을 쓰려면 먼저 위처럼 푼다.
 
 ## 하루 정리
 
@@ -659,7 +664,7 @@ go run ./cmd/orbit-mem plugin build --repo .
 | `tidy` | 하루 정리: `auto`(설정 `autoTidy`), `lastDay`(마지막으로 정리한 날) |
 | `searchPack` | 검색 모델 확장팩을 설정한 때만: `pack status --json`과 같은 값(`problems` 제외) |
 | `lastBackup` | 마지막 기억 하루 사본 경로 |
-| `backups` | `dir`, `auto`, `keep`, `count`(기억 하루 사본 수), `last`·`lastPath`·`lastAt`, `due`, `nextAfter`, `workCopies`, `snapshots` |
+| `backups` | `dir`, `auto`, `keep`, `count`(기억 하루 사본이 있는 날수), `last`·`lastPath`·`lastAt`, `due`, `nextAfter`, `workCopies`, `snapshots` |
 | `update` | `current`, `latest`(하루 한 번 세션 시작 훅이 남긴 캐시 `update-check.json`의 최신 판, 없으면 빈 문자열), `checkedAt`, `available`(새 판이 있는가), `enabled`(설정 `updateCheck`). doctor는 네트워크를 하지 않고 캐시만 읽는다 |
 | `claude` | `path`, `id`(설정 `claudeMarketplace`가 가리키는 플러그인 `orbit-mem@<마켓>`, 그 마켓이 등록돼 있지 않으면 `orbit-mem`), `plugin`(`installed`·`missing`·`unknown`·`no-host`), `version`, `enabled`, `marketplace`(`github:<owner/repo>`·`git:<주소>`·`directory:<경로>`), `duplicates`(다른 마켓에서도 깔린 orbit-mem 플러그인 id, 0.18.0에 더함) |
 | `codex` | `path`, `config`(읽은 `config.toml`), `marketplace`, `plugin`(`installed`·`missing`), `enabled`, `hooksTrusted` |

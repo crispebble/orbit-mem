@@ -22,6 +22,7 @@
   "cli.backup.kind.snapshot": "전사본",
   "cli.backup.kind.work": "작업기록",
   "cli.backup.none": "(사본 없음)",
+  "cli.backup.not_packed": "사본을 압축하지 못해 압축하지 않은 채로 두었습니다: %v",
   "cli.backup.off": "꺼짐",
   "cli.backup.on": "켜짐",
   "cli.backup.restore.ask": "복구할까요? [y/N] ",

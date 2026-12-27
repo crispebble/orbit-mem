@@ -21,9 +21,27 @@ func saveFact(t *testing.T, s *Store, title string) {
 	}
 }
 
+// unpacked is path, or for a compressed copy a file of the test with its content.
+func unpacked(t *testing.T, path string) string {
+	t.Helper()
+	if filepath.Ext(path) != backup.PackedExt {
+		return path
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "unpacked.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := backup.Unpack(path, f); err != nil {
+		t.Fatal(err)
+	}
+	return f.Name()
+}
+
 func titles(t *testing.T, path string) string {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
+	path = unpacked(t, path)
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +411,7 @@ func TestRestore_깨진_사본이면_바꾸지_않는다(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		saveFact(t, s, strings.Repeat("긴 제목 ", 20)+string(rune('a'+i%26))+string(rune('a'+i/26)))
 	}
-	cp, err := s.Backup(dir, 14)
+	cp, err := s.Snapshot(dir, "before-test") // 압축한 사본의 것은 opened_copy_test.go에 있다
 	if err != nil {
 		t.Fatal(err)
 	}

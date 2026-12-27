@@ -18,7 +18,8 @@ import (
 )
 
 // 백업. 사본은 VACUUM INTO로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 새 파일로 쓰고,
-// WAL에서 쓰는 쪽을 막지 않으며, 읽기 전용으로 연 옛 work.db에도 그대로 쓴다. 복구만 SQLite 온라인
+// WAL에서 쓰는 쪽을 막지 않으며, 읽기 전용으로 연 옛 work.db에도 그대로 쓴다. 하루 사본은 그것을 압축해
+// 두고(copyDaily), 이름을 정한 사본은 압축하지 않는다: 옛 실행 파일로 돌아갈 때 그대로 복사해 쓴다. 복구만 SQLite 온라인
 // 백업 API(sqlite3_backup, 사본→살아 있는 DB)를 쓴다: 다른 프로세스(MCP 서버·훅)가 연 DB 파일을 갈아
 // 끼우지 않고 SQLite 잠금 안에서 한 트랜잭션으로 바꾸므로, 열린 연결은 바뀐 내용을 그대로 본다.
 
@@ -43,10 +44,11 @@ type BackupOptions struct {
 // BackupResult is what a daily backup did. Memory is the copy made, or the newest
 // existing one when it was skipped.
 type BackupResult struct {
-	Memory  string
-	Made    bool
-	Skipped string
-	Removed []string // 보관 개수를 넘어 지운 하루 사본
+	Memory    string
+	Made      bool
+	Skipped   string
+	NotPacked error    // 만든 사본을 압축하지 못한 까닭. 사본은 압축하지 않은 꼴로 온전하다
+	Removed   []string // 지운 하루 사본: 보관 날수를 넘은 것과, 앞 실행이 한 날에 남긴 두 꼴 가운데 하나
 }
 
 // DailyBackup makes the daily copy of the memory DB under the backups folder's lock.
@@ -70,13 +72,14 @@ func (s *Store) DailyBackup(o BackupOptions) (BackupResult, error) {
 		r.Memory = lastCopy(o.Dir)
 		return r, nil
 	}
-	if r.Memory, err = s.copyDaily(o.Dir); err != nil {
+	if r.Memory, r.NotPacked, err = s.copyDaily(o.Dir); err != nil {
 		return r, err
 	}
 	r.Made = true
-	sweepTempCopies(o.Dir)
-	removed, _ := backup.Prune(o.Dir, backup.PrefixMemory, o.Keep)
-	r.Removed = append(r.Removed, removed...)
+	// 지우지 못한 것은 다음 하루 사본이 다시 지운다.
+	old, _ := backup.Prune(o.Dir, backup.PrefixMemory, o.Keep)
+	pairs, _ := backup.SettlePairs(o.Dir)
+	r.Removed = append(old, pairs...)
 	return r, nil
 }
 
@@ -87,11 +90,13 @@ func lastCopy(dir string) string {
 	return ""
 }
 
-// Backup writes a consistent copy into dir (memory-YYYYMMDD.sqlite, one per day; a
-// second copy the same day replaces the first) and keeps the newest keep daily copies.
-// It copies whatever the time of the last copy: DailyBackup keeps the 24-hour rule.
+// Backup writes a consistent copy into dir (memory-YYYYMMDD.sqlite.gz, one per day; a
+// second copy the same day replaces the first, whatever its form) and keeps the daily
+// copies of the newest keep days. A copy that cannot be compressed stays as
+// memory-YYYYMMDD.sqlite. It copies whatever the time of the last copy and takes no
+// lock: DailyBackup does both.
 func (s *Store) Backup(dir string, keep int) (string, error) {
-	dst, err := s.copyDaily(dir)
+	dst, _, err := s.copyDaily(dir)
 	if err != nil {
 		return "", err
 	}
@@ -99,23 +104,46 @@ func (s *Store) Backup(dir string, keep int) (string, error) {
 	return dst, nil
 }
 
-func (s *Store) copyDaily(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", i18n.Errorf("memory.err.backup", err)
+// copyDaily makes today's copy and removes the other form of it. Nothing that has a name is touched before the new
+// copy is whole and has its own. notPacked is why the copy made is not compressed.
+func (s *Store) copyDaily(dir string) (dst string, notPacked, err error) {
+	tmp, err := copyToTemp(s.db, dir)
+	if err != nil {
+		return "", nil, i18n.Errorf("memory.err.backup", err)
 	}
-	dst := filepath.Join(dir, backup.PrefixMemory+"-"+s.Now().Local().Format("20060102")+".sqlite")
-	tmp := dst + ".tmp"
-	_ = os.Remove(tmp) // 앞 실행이 죽으며 남긴 것(같은 이름을 쓰는 다른 실행은 잠금으로 막는다)
-	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
-		_ = os.Remove(tmp)
-		return "", i18n.Errorf("memory.err.backup", err)
+	defer os.Remove(tmp) // 압축하지 못해 이름을 얻은 뒤에는 이미 없다
+	dst = filepath.Join(dir, backup.DailyName(s.Now()))
+	if notPacked = packDaily(tmp, dst+backup.PackedExt); notPacked == nil {
+		dst += backup.PackedExt
+	} else if err := os.Rename(tmp, dst); err != nil {
+		return "", nil, i18n.Errorf("memory.err.backup", err)
 	}
-	_ = os.Chmod(tmp, 0o600)
-	if err := os.Rename(tmp, dst); err != nil { // 다 쓴 사본만 이름을 얻는다
-		_ = os.Remove(tmp)
-		return "", i18n.Errorf("memory.err.backup", err)
+	backup.RemoveOther(dst)
+	return dst, notPacked, nil
+}
+
+// packCopy is backup.Pack; a test swaps it for one that fails or writes something else.
+var packCopy = backup.Pack
+
+// packDaily gives the compressed form of the whole copy at tmp the name dst, once what was written unpacks to the
+// same bytes. After an error dst is as it was and tmp is still there.
+func packDaily(tmp, dst string) error {
+	f, err := newTempCopy(filepath.Dir(dst))
+	if err != nil {
+		return err
 	}
-	return dst, nil
+	gz := f.Name()
+	defer os.Remove(gz) // 이름을 얻은 뒤에는 이미 없다
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := packCopy(tmp, gz); err != nil {
+		return err
+	}
+	if err := backup.SamePacked(gz, tmp); err != nil {
+		return err
+	}
+	return os.Rename(gz, dst)
 }
 
 // Snapshot writes a named copy (<name>-YYYYMMDDTHHMMSS.sqlite) into dir that

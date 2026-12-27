@@ -22,6 +22,7 @@
   "cli.backup.kind.snapshot": "before",
   "cli.backup.kind.work": "work",
   "cli.backup.none": "(no copies)",
+  "cli.backup.not_packed": "The copy is not compressed: %v",
   "cli.backup.off": "off",
   "cli.backup.on": "on",
   "cli.backup.restore.ask": "Restore? [y/N] ",
