@@ -430,7 +430,8 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 	return byID, out, err
 }
 
-// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning and the kinds of the memories.
+// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning, the kinds of the memories and the
+// current memories themselves, so the find does not read them again.
 func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
 	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
@@ -440,6 +441,10 @@ func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 	vw, _ := s.Viewer()
 	if by.Mean != nil {
 		by.Kinds = vw.RecallKinds(active)
+	}
+	by.Known = make(map[string]memory.Memory, len(active))
+	for _, m := range active {
+		by.Known[m.ID] = m
 	}
 	inBundle := map[string]bool{}
 	for _, id := range bundle {
@@ -500,6 +505,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	if err != nil {
 		return inj.done(&b), plan
 	}
+	by.Cover = coverNeeded(cfg, byID, idSet(bundleIDs))
 	news := ""
 	if ok {
 		news = sessionNews(s, &inj, host, session, bundleIDs, byID)
@@ -960,6 +966,28 @@ func floorOf(th thresholds, found []memory.RecallHit, byID map[string]memory.Mem
 func sureHits(th thresholds, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) []memory.RecallHit {
 	hits, floor := floorOf(th, found, byID, held)
 	return slices.DeleteFunc(hits, func(h memory.RecallHit) bool { return !reaches(h, floor) })
+}
+
+// coverNeeded says for which hits of the request recall the matched words are measured (memory.RecallBy.Cover):
+// matching the words against every scored memory costs more than the rest of the recall. byID are the candidates of
+// this request and held the session's bundle: no rule reads another memory. Two rules read the words: the sure tier
+// (passWords, which the relative floor and wordLines also ask of a hit with a vector, by its keyword score) and the
+// candidate gate, both only from their least word score up; and the order of the sure lines (rankHits), which also
+// holds a hit that passed by its combined score alone. A diagnosis does not set it: it names the words of memories
+// below every threshold.
+func coverNeeded(cfg config.Config, byID map[string]memory.Memory, held map[string]bool) func(memory.Hit) bool {
+	least := min(requestThresholds(cfg).score, candidateGateOf(cfg).minScore-scoreSlack)
+	return func(h memory.Hit) bool {
+		id := h.Memory.ID
+		if _, ok := byID[id]; !ok && !held[id] {
+			return false
+		}
+		word := h.Score
+		if h.Combined {
+			word = h.Keyword
+		}
+		return word > 0 && word >= least || h.Combined && h.Score >= sureCombined-scoreSlack
+	}
 }
 
 // reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.
