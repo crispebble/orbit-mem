@@ -244,8 +244,6 @@ func TestScreen_사건_낱말_뒤에_붙는_말은_사건_기준으로_본다(t 
 // 날짜 낱말(과 「3주 뒤」) 뒤에 조사·어미가 아닌 글자가 이어지면 더 긴 낱말이라 바꾸지 않는다.
 func TestScreen_더_긴_낱말의_첫머리는_날짜가_아니다(t *testing.T) {
 	for _, c := range []string{
-		"지난 주입 기록", "지난 주문 내역", "이번 주문", "다음 주소", "이번 주제", "지난 달력",
-		"다음 주자를 정한다", "이번 주인이 바뀐다", "다음 주치의", "이번 주요 변경", "다음 주기", "이번 달성률",
 		"그제야 알았다", "그제서야 알았다", "오늘날의 방식", "모레시계", "내일채움 안내",
 		"2년 전통", "3주 전담반", "1년 전쟁", "3일 후보 목록",
 	} {
@@ -314,7 +312,7 @@ func TestScreen_날_낱말은_뒤에_무엇이_붙어도_바꾼다(t *testing.T)
 			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
 		}
 	}
-	for _, c := range []string{"오늘날", "그제야", "그제서야", "모레시계", "내일채움", "지난주배포", "이번 달치", "3주 뒤출시"} {
+	for _, c := range []string{"오늘날", "그제야", "그제서야", "모레시계", "내일채움"} {
 		got, notes, err := screen(t, KindFact, c, "", SourceSession)
 		if err != nil || got.Title != c || len(notes) != 0 {
 			t.Errorf("%q → %q %v %v: 그대로여야 합니다", c, got.Title, notes, err)
@@ -426,11 +424,113 @@ func TestScreen_이다의_활용과_조사가_붙은_날짜는_바꾼다(t *test
 			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
 		}
 	}
-	// 주·달 뒤에서 명사의 첫머리가 되는 「인·임·라·야·일·요」는 혼자서는 꼬리가 아니다.
-	for _, c := range []string{"다음 주인", "다음 주임", "이번 주야", "이번 주라", "다음 주일", "이번 주요", "이번 주어", "지난 주니어", "2주 뒤따라", "다음 주지", "다음 주군", "3일 전지훈련"} {
+	// 조용히 그대로 두는 것: 「뒤따라」와 「전지훈련」은 기간 표현이 아니다.
+	for _, c := range []string{"2주 뒤따라", "3일 전지훈련"} {
 		got, notes, err := screen(t, KindFact, c, "", SourceSession)
 		if err != nil || got.Title != c || len(notes) != 0 {
 			t.Errorf("%q → %q %v %v: 그대로여야 합니다", c, got.Title, notes, err)
 		}
+	}
+}
+
+// 붙여 쓴 주·달 낱말(「지난주」「다음달」)은 다른 낱말이 될 수 없어 뒤에 무엇이 이어져도 바꾼다. 화요일 2026-11-03 기준이다.
+func TestScreen_붙여_쓴_주와_달_낱말은_뒤에_무엇이_붙어도_바꾼다(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"지난주였답니다", "2026-10-26 주였답니다"},
+		{"다음주임", "2026-11-09 주임"},
+		{"지난주배포", "2026-10-26 주배포"},
+		{"이번달치", "2026-11치"},
+		{"다음주주총회", "2026-11-09 주주총회"},
+		{"이번주날씨", "2026-11-02 주날씨"},
+		{"지난달대비", "2026-10대비"},
+	} {
+		got, notes, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.want || len(notes) != 1 {
+			t.Errorf("%q → %q %v %v, want %q", c.in, got.Title, notes, err, c.want)
+		}
+	}
+	got, notes, err := screen(t, KindFact, "그다음주 일정", "", SourceSession)
+	if err != nil || got.Title != "그다음주 일정" || len(notes) != 0 {
+		t.Errorf("앞에 붙은 한글은 그대로 둡니다: %q %v %v", got.Title, notes, err)
+	}
+}
+
+// 기간 표현은 정해 둔 긴 낱말 앞에서만 그대로 둔다.
+func TestScreen_기간_표현은_긴_낱말_앞에서만_그대로_둔다(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"3주 뒤이기 때문에", "2026-11-24이기 때문에"},
+		{"3주 뒤출시", "2026-11-24출시"},
+		{"3일 전공지", "2026-10-31공지"},
+		{"3일 전지만", "2026-10-31지만"},
+		{"3일 전지요", "2026-10-31지요"},
+		{"3일 뒤어서", "2026-11-06어서"},
+	} {
+		got, _, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.want {
+			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
+		}
+	}
+	for _, c := range []string{"2년 전통", "1년 전쟁", "3주 전담", "3년 전문가", "1년 전국 대회", "2년 전속 계약", "3일 전지훈련", "3일 전체", "2주 후반"} {
+		got, notes, err := screen(t, KindFact, c, "", SourceSession)
+		if err != nil || got.Title != c || len(notes) != 0 {
+			t.Errorf("%q → %q %v %v: 그대로여야 합니다", c, got.Title, notes, err)
+		}
+	}
+}
+
+func TestScreen_띄어_쓴_주와_달_낱말의_흔한_어미는_바꾼다(t *testing.T) {
+	const next, last = "2026-11-09 주", "2026-10-26 주"
+	for _, c := range []struct{ in, want string }{
+		{"배포는 다음 주임", "배포는 " + next + "임"},
+		{"다음 주일 것 같음", next + "일 것 같음"},
+		{"이번 주일것같음", "2026-11-02 주일것같음"},
+		{"다음 주일 듯", next + "일 듯"},
+		{"다음 주일 텐데", next + "일 텐데"},
+		{"다음 주인 것 같다", next + "인 것 같다"},
+		{"다음 주인 듯", next + "인 듯"},
+		{"다음 주일 데다 비도 온다", next + "일 데다 비도 온다"},
+		{"다음 주라 여유 있음", next + "라 여유 있음"},
+		{"다음 주라", next + "라"},
+		{"다음 주라네", next + "라네"},
+		{"다음 주라니까요", next + "라니까요"},
+		{"다음 주겠음", next + "겠음"},
+		{"지난 주였답니다", last + "였답니다"},
+		{"다음 주이기 때문에", next + "이기 때문에"},
+		{"다음 주이긴 하다", next + "이긴 하다"},
+		{"다음 주이기에", next + "이기에"},
+		{"다음 주이기로 했다", next + "이기로 했다"},
+		{"지난 주더라구", last + "더라구"},
+		{"다음 주이오", next + "이오"},
+		{"다음 주이에용", next + "이에용"},
+		{"다음 주즈음", next + "즈음"},
+		{"다음 주무렵", next + "무렵"},
+		{"다음 주정도", next + "정도"},
+	} {
+		got, _, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.want {
+			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
+		}
+	}
+}
+
+// 띄어 쓴 주·달 낱말을 더 긴 낱말로 보고 그대로 두면 조용히 두지 않고 그 낱말을 알린다.
+func TestScreen_띄어_쓴_낱말을_그대로_두면_알린다(t *testing.T) {
+	for _, c := range []struct{ in, named string }{
+		{"지난 주입 기록", "지난 주입"}, {"지난 주문 내역", "지난 주문"}, {"이번 주문", "이번 주문"}, {"다음 주소", "다음 주소"},
+		{"이번 주제", "이번 주제"}, {"지난 달력", "지난 달력"}, {"다음 주자를 정한다", "다음 주자를"}, {"이번 주인이 바뀐다", "이번 주인이"},
+		{"다음 주치의", "다음 주치의"}, {"이번 주요 변경", "이번 주요"}, {"다음 주기", "다음 주기"}, {"이번 달성률", "이번 달성률"},
+		{"이번 달치", "이번 달치"}, {"다음 주인", "다음 주인"}, {"이번 주야", "이번 주야"}, {"다음 주일", "다음 주일"},
+		{"이번 주어", "이번 주어"}, {"지난 주니어", "지난 주니어"}, {"다음 주지", "다음 주지"}, {"다음 주군", "다음 주군"},
+		{"다음 주인 데이터 담당", "다음 주인"}, // 「데이터」의 「데」는 「주인 데」의 「데」가 아니다
+	} {
+		got, notes, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.in || len(notes) != 1 || !strings.HasPrefix(notes[0], c.named+" → 바꾸지 않음") {
+			t.Errorf("%q → %q %v %v: 그대로 두고 %q를 알려야 합니다", c.in, got.Title, notes, err, c.named)
+		}
+	}
+	// 같은 표현은 제목과 본문에 여러 번 나와도 한 번만 알린다.
+	_, notes, err := screen(t, KindFact, "지난 주입 기록", "지난 주입 기록을 보고 이번 주문도 본다. 지난 주입 끝.", SourceSession)
+	if err != nil || len(notes) != 2 || !strings.HasPrefix(notes[0], "지난 주입 → ") || !strings.HasPrefix(notes[1], "이번 주문도 → ") {
+		t.Errorf("notes = %v %v", notes, err)
 	}
 }

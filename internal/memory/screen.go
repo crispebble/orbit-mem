@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -215,7 +216,8 @@ func CheckClaim(kind, body string) error {
 // Screen checks a memory a host's AI saves during a conversation and rewrites
 // the relative time in its title and body to absolute dates. Only time counted
 // from now is rewritten ("3주 뒤"): an expression counted from an event ("배포 3일 전")
-// stays and is listed in the returned notes as not changed. Months move without
+// stays and is listed in the returned notes as not changed, and so does a week or
+// month word written apart that may start a longer word ("지난 주입"). Months move without
 // overflowing (one month after January 31 is February 28). It returns the
 // notes, or a *RejectError (ErrRejected) for what is not kept: secrets,
 // raw logs, transcripts, instructions aimed at the model and, unless the
@@ -310,34 +312,43 @@ var (
 	// spanLinks are the particles that join two spans ("3일 전과 5일 전", "3일 뒤든 4일 뒤든"): the second is not
 	// counted from the word the first one ends in.
 	spanLinks = map[string]bool{"와": true, "과": true, "나": true, "든": true, "보다": true, "부터": true, "까지": true}
+	// compoundRest maps the last character of a matched span to what, right after it, makes the span part of a
+	// longer word ("3개월 전체", "2주 후반"). Anything else that follows (어미·조사: "3주 뒤다", "3일 전부터") ends
+	// the expression.
+	compoundRest = map[rune][]string{
+		'전': {"체", "반", "후", "날", "혀", "용", "환", "략", "원", "통", "쟁", "담", "문", "국", "속", "지"},
+		'후': {"반", "보", "기", "속", "회", "원", "배", "유"},
+		'뒤': {"쪽", "늦", "처", "집", "끝", "따"},
+	}
 	// beforeWord is the word right before an expression: a bare noun ("배포 3일 전") makes the expression
 	// relative to that event; a word that ends in a particle ("만료는 3주 뒤") says when the thing happens, now-relative.
 	beforeWord = regexp.MustCompile(`([\p{L}\p{N}_]+) ?$`)
 )
 
-// 주·달 낱말(「지난 주」「다음 달」)과 기간 표현(「3주 뒤」)은 뒤가 거기서 낱말이 끝나는 꼴일 때만 날짜로 바꾼다:
-// 이어지는 한글이 없거나, 이어지는 한글 전부가 꼬리(조사, 「이다」의 활용, 때를 덧붙이는 말·초·중·내·안)로 나뉠
-// 때다. 그 밖에는 더 긴 낱말의 첫머리로 본다(「지난 주입」「다음 주소」「3일 전체」). 막을 낱말을 하나씩 적지 않고
-// 허용할 꼬리를 적는 것은, 틀린 날짜를 쓰는 것이 안 바꾸는 것보다 나쁘기 때문이다.
+// 주·달 낱말(「지난주」「다음 달」)의 뒤를 보는 규칙. 붙여 쓴 「지난주」「이번달」은 다른 낱말이 될 수 없어 뒤에 무엇이
+// 이어져도 바꾼다. 띄어 쓴 「지난 주」「이번 달」만 더 긴 낱말의 첫머리일 수 있다(「지난 주입」「다음 주소」「이번
+// 달력」). 그래서 이때만, 이어지는 한글이 없거나 모두 아래 꼬리(조사, 「이다」의 활용, 말·초·중 같은 때의 말)로
+// 나뉠 때 바꾸고, 그 밖에는 바꾸지 않고 그 낱말을 rewrites에 알린다.
 //
-// 조사와 어미는 닫힌 갈래라 빠짐없이 적는다. 「이」가 조사로 들어 있어 「이다」의 준말꼴(「주다」「주니까」)만 적으면
-// 본말꼴(「이다」「이니까」)도 나뉜다. 지난 일·짐작은 줄기와 어미를 곱해 만든다. 꼬리를 더할 때는 그 글자로 시작하는
-// 낱말을 본다: 「인」(주인)·「임」(주임)·「라」·「야」(주야)·「일」(주일)·「요」(주요)는 명사의 첫머리이기도 해서
-// 다른 꼬리 뒤에서만 치고(afterTails), 「어」(주어)·「지」(주지)·「군」(주군)·「자」(주자)·「치」(주치의)·「전」「후」(전후)는 넣지 않는다.
+// 꼬리 목록은 자주 쓰는 꼴을 적은 것이고 모든 어미를 담지 못한다. 빠진 꼴이 있어도 알림이 남는다. 꼬리를 더할 때는
+// 그 글자로 시작하는 낱말을 본다: 「인」(주인)·「임」(주임)·「야」(주야)·「일」(주일)·「요」(주요)는 명사의 첫머리이기도
+// 해서 다른 꼬리 뒤에서만 치고(afterTails. 「임」「일」「인」의 예외는 deicticEnds), 「어」(주어)·「지」(주지)·「군」(주군)·
+// 「자」(주자)·「치」(주치의)는 혼자서는 치지 않는다.
 const (
 	koParticles = `에 에게 에게서 에겐 한테 한텐 서야 에서 에다 에다가 엔 에선 에게선 은 는 이 가 을 를 의 도 만 로 으로 론 으론 로서 으로서 로써 으로써
 		와 과 랑 이랑 하고 나 이나 나마 이나마 든 이든 든지 이든지 라도 이라도 야말로 이야말로 인들 부터 부턴 까지 까진 서부터
-		쯤 경 께 께서 씩 들 마다 보다 보단 처럼 같이 만큼 밖에 조차 마저 부로 동안 대로 뿐 커녕 은커녕 는커녕 치고 가량
-		말 초 중 내 안`
+		쯤 경 께 께서 씩 들 마다 보다 보단 처럼 같이 따라 만큼 밖에 조차 마저 부로 동안 대로 뿐 커녕 은커녕 는커녕 치고 가량
+		즈음 무렵 정도 말 초 중 내 안`
 	// koCopula are the forms of 「이다」 after a vowel, where its 「이」 drops.
 	koCopula = `다 네 죠 지요 지만 군요 구나 구먼 잖아 거든 거나 니 니까 므로 며 면 면서 고 던 던데 던가 더니 더라 더라도
 		래 래서 래도 래야 랍니다 란 랄 라고 라는 라던 라던데 라서 라면 라며 라니 라지만 라는데 라더니 라더라 라던가 라든가
 		라든지 라야 다가 다고 다는 다던 다던데 다며 다면 다니 다만 다지만 대 인가 인지 인데 인걸 인즉 인듯 일까 일지 일걸
-		일텐데 일거 일듯 입니다 입니까 이자 예요 에요 여서 여도 여야 이어서 이어도 이어야 세요 십니다 이지 이군 이듯 이신데`
+		일텐데 일거 일듯 입니다 입니까 이자 예요 에요 여서 여도 여야 이어서 이어도 이어야 세요 십니다 이지 이군 이듯 이신데 라 이기 이긴 이기에 이기로 겠음 답니다 더라구 이오
+		이에용`
 	// koPastStems and koPastEndings make the past forms (「였어요」「이었거든」「랬는데」).
 	koPastStems   = `였 이었 였었 이었었 랬`
 	koPastEndings = `다 던 던데 던가 음 고 지 지만 지요 죠 는데 는지 으며 으나 으니 으니까 으므로 으면 어 어도 어서 어야 네 거든
-		나 습니다 습니까 다가 다고 다는 다니 다며 다면 다던데 더니 더라 단다 대 기 을 군 구나 잖아`
+		나 습니다 습니까 답니다 더라구 다가 다고 다는 다니 다며 다면 다던데 더니 더라 단다 대 기 을 군 구나 잖아`
 	// koGuessStems and koGuessEndings make the conjectural forms (「겠네요」「였겠지만」).
 	koGuessStems   = `겠 였겠 이었겠`
 	koGuessEndings = `다 네 지 지만 지요 죠 고 는데 는지 습니다 어 거니 거든 군 구나 으나 으며 으니 으니까 으므로 으면 다고 다는 다며
@@ -359,7 +370,7 @@ var (
 	koTails = slices.Concat(strings.Fields(koParticles), strings.Fields(koCopula),
 		koForms(koPastStems, koPastEndings), koForms(koGuessStems, koGuessEndings))
 	// afterTails count only after another tail (「까지임」, not 「주임」).
-	afterTails = []string{"인", "임", "라", "야", "일", "요", "지", "군", "듯", "신데"}
+	afterTails = []string{"인", "임", "야", "일", "요", "지", "군", "듯", "신데"}
 	// openWords are the words of a day and of a year. They are judged the other way round (deicticEnds): people
 	// write the next noun or verb right after them (「오늘자」「내일배포」「작년분」「내년사업」), so no list of tails
 	// can hold what follows, and they are dates unless they start one of openLongerWords. They may also follow a
@@ -367,20 +378,45 @@ var (
 	openWords = []string{"그저께", "그제", "어제", "오늘", "내일", "모레", "내년", "작년", "올해"}
 	// openLongerWords are the words that only start like one of openWords and are no date.
 	openLongerWords = []string{"오늘날", "그제야", "그제서야", "그제품", "모레시계", "모레노", "내일채움", "내일배움", "오늘의집"} // 「그제품」은 「그 제품」을 붙여 쓴 것이다
-	// spanTails are tails only a span takes directly: it ends in 뒤·후·전, so no longer word of the date words
-	// comes of them (「3주 뒤임」「3년 전임」).
-	spanTails = []string{"인", "임", "라", "야", "일", "요", "지", "군", "듯"}
-	// weekTails are tails only a week or month word takes: after a span 「따라」 is the verb (「뒤따라」).
-	weekTails = []string{"따라"}
 )
 
-// deicticEnds says whether the date word w, followed by rest, ends where it seems to: a day or year word
-// unless it starts one of openLongerWords, a week or month word as endsKoWord says.
+// deicticEnds says whether the date word w, followed by rest, is to be rewritten. A day or year word is,
+// unless it starts one of openLongerWords, and so is a week or month word written together (「지난주」). One
+// written apart (「지난 주」) is when rest goes on as that word would: with tails, with 「임」 at the end of the
+// Hangul (「다음 주임」 says 「it is next week」 far more often than it names a job title), or with 「일」「인」
+// before 「것」「듯」「텐데」「데」.
 func deicticEnds(w, rest string) bool {
-	if !slices.Contains(openWords, w) {
-		return endsKoWord(rest, slices.Concat(openWords, weekTails))
+	if slices.Contains(openWords, w) {
+		return !slices.ContainsFunc(openLongerWords, func(long string) bool { return strings.HasPrefix(w+rest, long) })
 	}
-	return !slices.ContainsFunc(openLongerWords, func(long string) bool { return strings.HasPrefix(w+rest, long) })
+	if !strings.ContainsFunc(w, unicode.IsSpace) {
+		return true
+	}
+	if hangulRun(rest) == "임" {
+		return true
+	}
+	for _, copula := range []string{"일", "인"} {
+		after, ok := strings.CutPrefix(rest, copula)
+		if !ok {
+			continue
+		}
+		after = strings.TrimLeft(after, " ")
+		if strings.HasPrefix(after, "것") || strings.HasPrefix(after, "듯") || strings.HasPrefix(after, "텐데") {
+			return true
+		}
+		if tail, ok := strings.CutPrefix(after, "데"); ok && endsKoWord(tail, nil) { // 「데이터」는 「데」가 아니다
+			return true
+		}
+	}
+	return endsKoWord(rest, openWords)
+}
+
+// hangulRun is the Hangul that s starts with.
+func hangulRun(s string) string {
+	if i := strings.IndexFunc(s, func(r rune) bool { return r < '가' || r > '힣' }); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // startsKoWord says whether a date word may start after before: no Hangul right before it, or Hangul that
@@ -394,9 +430,7 @@ func startsKoWord(before string) bool {
 // endsKoWord says whether the word before rest may end there: the Hangul rest starts with, if any, is all
 // tails (koTails, more and, after another tail, afterTails).
 func endsKoWord(rest string, more []string) bool {
-	if i := strings.IndexFunc(rest, func(r rune) bool { return r < '가' || r > '힣' }); i >= 0 {
-		rest = rest[:i]
-	}
+	rest = hangulRun(rest)
 	reach := make([]bool, len(rest)+1) // reach[i]: rest[:i]가 꼬리들로 나뉜다
 	reach[0] = true
 	for i := range rest {
@@ -416,6 +450,24 @@ func endsKoWord(rest string, more []string) bool {
 		}
 	}
 	return reach[len(rest)]
+}
+
+// spanIsWordPart says whether the span m, followed by rest, is the start of a longer word and no time expression.
+func spanIsWordPart(m, rest string) bool {
+	last, _ := utf8.DecodeLastRuneInString(m)
+	if last == '후' && strings.HasPrefix(rest, "보다") { // 「3일 후보다」의 「보다」는 조사다. 낱말 「후보」와 다르다.
+		return false
+	}
+	// 「전지」(전지훈련)는 낱말이지만 「전지만」「전지요」의 「지」는 어미다.
+	if last == '전' && (strings.HasPrefix(rest, "지만") || strings.HasPrefix(rest, "지요")) {
+		return false
+	}
+	for _, c := range compoundRest[last] {
+		if strings.HasPrefix(rest, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // eventWord is the noun the span at the end of before is counted from ("배포" in "배포 3일 전"), or "" when the
@@ -471,7 +523,21 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 		note(m, to)
 		return to
 	})
-	s = replaceDeictic(s, deictic, func(before, w, rest string) bool { return startsKoWord(before) && deicticEnds(w, rest) }, func(w string) string {
+	s = replaceDeictic(s, deictic, func(before, w, rest string) bool {
+		if !startsKoWord(before) {
+			return false
+		}
+		if deicticEnds(w, rest) {
+			return true
+		}
+		if !slices.Contains(openWords, w) { // 띄어 쓴 주·달 낱말을 더 긴 낱말로 보았다: 조용히 두지 않는다
+			kept := w + hangulRun(rest) + " → 바꾸지 않음(다른 낱말일 수 있음)"
+			if !slices.Contains(*notes, kept) {
+				*notes = append(*notes, kept)
+			}
+		}
+		return false
+	}, func(w string) string {
 		switch strings.ReplaceAll(w, " ", "") {
 		case "그저께", "그제":
 			return date(now.AddDate(0, 0, -2))
@@ -532,13 +598,13 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 
 // replaceKoSpans rewrites the Korean spans ("3주 뒤") that are counted from now: to gives the date of a span
 // (p is the match and its groups). A span counted from an event ("배포 3일 전") stays and is told to kept;
-// a span that is part of a longer word ("3개월 전체", endsKoWord) stays without a word.
+// a span that is part of a longer word ("3개월 전체") stays without a word.
 func replaceKoSpans(s string, to func(p []string) string, kept func(event, span string)) string {
 	var b strings.Builder
 	last, prevEnd := 0, -1
 	for _, loc := range koSpan.FindAllStringSubmatchIndex(s, -1) {
 		m := s[loc[0]:loc[1]]
-		if !endsKoWord(s[loc[1]:], spanTails) {
+		if spanIsWordPart(m, s[loc[1]:]) {
 			continue
 		}
 		// 앞 표현에 바로(또는 와·과·든·보다 같은 조사만 사이에 두고) 이어지면 그 표현의 끝(「3일 전 3일 전」의 「전」)은 사건 낱말이 아니다.

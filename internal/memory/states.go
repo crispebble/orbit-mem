@@ -160,5 +160,5 @@ func decodeLedgerBefore(raw string) LedgerBefore {
 }
 
 // LegacyState is legacyState for the callers outside the package that read a state written before schema 8
-// (bench fixtures, the importer of old records).
+// (internal/bench, internal/metrics).
 func LegacyState(old string, hasSuccessor bool) string { return legacyState(old, hasSuccessor) }

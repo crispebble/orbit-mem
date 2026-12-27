@@ -656,7 +656,8 @@ type MemoryOut struct {
 	// ChangeID is the ledger line of the save or the update (memory_revert undoes it). Empty when nothing was written.
 	ChangeID string `json:"changeId,omitempty"`
 	// Rewrites are the relative times memory_save turned into dates ("3주 뒤 → 2026-11-24") and the ones it
-	// left as they were because they count from an event, not from now ("배포 3일 전 → 바꾸지 않음(사건 기준)").
+	// left as they were: counted from an event, not from now ("배포 3일 전 → 바꾸지 않음(사건 기준)"), or a week or
+	// month word written apart that may start a longer word ("지난 주입 → 바꾸지 않음(다른 낱말일 수 있음)").
 	Rewrites []string `json:"rewrites,omitempty"`
 	// Superseded and Conflicts are what memory_save replaced and the user's words it left alone.
 	Superseded []string `json:"superseded,omitempty"`
