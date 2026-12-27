@@ -135,12 +135,14 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		add(StageEligible, No, "journal")
 	case reason == ExcludedExpired:
 		add(StageEligible, No, "expired", day(m.ExpiresAt))
+	case reason == excludedHeld:
+		add(StageEligible, No, excludedHeld, strconv.Itoa(m.ReviewDays), day(memory.ReviewDate(m)))
 	case reason == ExcludedSuperseded:
 		add(StageEligible, No, "superseded", vw.Superseding(m), m.Topic)
 	default:
 		add(StageEligible, No, why[m.ID])
 	}
-	if vw.Of(m).ReviewDue {
+	if vw.Of(m).ReviewDue && why[m.ID] != excludedHeld { // 확인 전이라 뺀 것은 위 단계가 이미 말했다
 		d.Notes = append(d.Notes, Note{Code: "review_due", Args: []string{day(memory.ReviewDate(m))}})
 	}
 	for _, src := range m.Sources {

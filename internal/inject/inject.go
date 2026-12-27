@@ -86,6 +86,9 @@ const (
 	ExcludedSuperseded = string(memory.WhyOlder)
 )
 
+// excludedHeld is why a current value is not put in: it waits to be confirmed (memory.Memory.HeldForReview).
+const excludedHeld = "held_for_review"
+
 // Injection is what a hook adds and which memories it named, for the metrics.
 type Injection struct {
 	Text      string
@@ -349,7 +352,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 		var body strings.Builder
 		used, limit := 0, memory.CoreLimit(scope)
 		for _, m := range ms {
-			if !vw.Of(m).Current() {
+			if vis := vw.Of(m); !vis.Current() || vis.HeldForReview {
 				continue
 			}
 			entry := memory.CoreEntry(m)
@@ -468,6 +471,8 @@ func candidatesOf(active []memory.Memory, vw memory.Viewer, pl place.Place, opts
 			out[m.ID] = "journal"
 		case !vis.Current():
 			out[m.ID] = string(vis.Why)
+		case vis.HeldForReview: // 묶음에 든 것보다 먼저 가른다: 진단이 지금 넣지 않는 까닭을 말한다
+			out[m.ID] = excludedHeld
 		case inBundle[m.ID]: // 세션 묶음(A층)에 든 기억은 이 세션에 이미 들어갔다(설계 5.1 3단계)
 			out[m.ID] = "session_rule"
 		default:
@@ -515,7 +520,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	by.Cover = coverNeeded(cfg, byID, idSet(bundleIDs))
 	news := ""
 	if ok {
-		news = sessionNews(s, &inj, host, session, bundleIDs, byID)
+		news = sessionNews(s, &inj, host, session, bundleIDs, byID, by.Known)
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
@@ -595,7 +600,10 @@ func voidLine(id, title, why string) string {
 // rebuilt bundle took out) and has changed since is told once a memory (MarkCorrection): a correction line when
 // a live value replaces it, else a void line when it went stale or rejected after the session started, expired
 // after then, or was forgotten.
-func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleIDs []string, byID map[string]memory.Memory) string {
+//
+// A memory held for review is not named as anything new: a successor that is held leaves a void line for the old
+// value, and a core line of a held memory is not told. current are all the current memories of this request.
+func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleIDs []string, byID, current map[string]memory.Memory) string {
 	at := s.SessionBundleAt(host, session)
 	now := s.Now()
 	// Viewer는 주제 머리를 읽으니, 낡은 기억의 후계를 찾을 때만 만든다(요청 훅마다 질의를 늘리지 않는다).
@@ -657,7 +665,7 @@ told:
 				if err != nil { // 후계를 읽지 못한 것은 후계가 없는 것이 아니다: 표시하지 않고 다음 요청에 다시 본다
 					continue
 				}
-				if live {
+				if live && !cur.HeldForReview(now) {
 					if !add(fmt.Sprintf("- 정정: 「%s」(%s) → %s — %s\n", clipTitle(old.Title, oldTitleRunes), old.ID, clipTitle(cur.Title, newsTitleRunes), cur.ID)) {
 						break told
 					}
@@ -692,7 +700,7 @@ told:
 	if core, err := s.CoreChangesSince(host, session, s.SessionMarks(host, session, markCoreChange)); err == nil {
 		toldChange := map[string]bool{}
 		for _, l := range core {
-			if said[l.Memory] || named[l.Memory] {
+			if said[l.Memory] || named[l.Memory] || current[l.Memory].HeldForReview(now) {
 				continue
 			}
 			if !add(fmt.Sprintf("- 상시 핵심 바뀜: %s — %s (변경 %s)\n", coreChangeWhat(l), clipTitle(l.Title, newsTitleRunes), l.ChangeID)) {
@@ -987,8 +995,9 @@ func coverNeeded(cfg config.Config, byID map[string]memory.Memory, held map[stri
 // reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.
 func reaches(h memory.RecallHit, floor float64) bool { return h.Combined || h.Score >= floor }
 
-// reviewMark marks a recall line of a memory due for review (L-2): 90 days past its last confirmation. The memory is
-// not left out; only its rank falls (rankHits).
+// reviewMark marks a recall line of a memory due for review (L-2): 90 days past its last confirmation, or its own
+// review period past it. Only its rank falls (rankHits), unless that period is shorter than 90 days: then nothing
+// puts it in until it is confirmed (memory.Memory.HeldForReview).
 const reviewMark = "재검토 후보"
 
 // recallLine is a work recall line: title (80 characters at most), id, kind and state, with the marks of

@@ -2,6 +2,7 @@ package memory
 
 // 보존 등급·재검토일·주제. 휘발 기억은 정한 날이 지나면 회상에서 빠지고,
 // 재검토일이 지난 기억(마지막 확인 뒤 90일, 보통 기억도)은 회상에 「재검토 후보」로 표시되며, 같은 범위·주제의 여러 버전은 최신 하나만 회상한다.
+// 그 가운데 주기를 90일보다 짧게 정한 것은 확인 전까지 자동으로 넣지 않는다(HeldForReview).
 // 오래 쓰지 않은 후보는 낡음이 된다.
 
 import (
@@ -32,7 +33,7 @@ const (
 const (
 	FreshOK        = ""
 	FreshExpired   = "expired"    // 휘발 기억의 날이 지남: 회상하지 않는다
-	FreshReviewDue = "review_due" // 재검토일이 지남: 회상은 하되 낡음 후보로 표시한다
+	FreshReviewDue = "review_due" // 재검토일이 지남: 낡음 후보로 표시한다. 자동 주입에서 빼는지는 HeldForReview가 가른다
 )
 
 const dayMs = int64(24 * time.Hour / time.Millisecond)
@@ -72,12 +73,22 @@ func (in *SaveInput) validateLifecycle() error {
 	if r == RetentionDurable && in.ReviewAfterDays == 0 {
 		in.ReviewAfterDays = DefaultReviewDays
 	}
-	if in.ReviewAfterDays < 0 || in.ReviewAfterDays > maxReviewDays {
-		return i18n.Errorf("memory.err.review_days", ErrInvalid, maxReviewDays)
+	if in.ReviewAfterDays != 0 {
+		if err := checkReviewDays(in.ReviewAfterDays); err != nil {
+			return err
+		}
 	}
 	in.Topic = TopicKey(in.Topic)
 	if len([]rune(in.Topic)) > 200 {
 		return i18n.Errorf("memory.err.topic_size", ErrInvalid)
+	}
+	return nil
+}
+
+// checkReviewDays refuses a review period outside 1 to maxReviewDays days.
+func checkReviewDays(days int) error {
+	if days < 1 || days > maxReviewDays {
+		return i18n.Errorf("memory.err.review_days", ErrInvalid, maxReviewDays)
 	}
 	return nil
 }
@@ -97,12 +108,14 @@ func (in SaveInput) lifecycle(m *Memory, at int64) {
 	}
 }
 
-// confirm records a confirmation of m at now (생성·사용자 말의 수정·다른 세션에서 다시 나옴·유지로 정함): the review
-// date moves to now plus the memory's cadence, 90 days when it has none. The review date is where the last
-// confirmation is kept, so a write that is no confirmation (an alias or tag fix by the AI, a state change, a
-// migration or re-index) leaves it. A volatile memory has its expiry instead and keeps no review date of its own.
+// confirm records a confirmation of m at now: its making, a save of its title once more, an edit of what it says by
+// anyone (confirmsReview), a reviewed mark or a version put back. The review date moves to now plus the memory's
+// cadence, 90 days when it has none. The review date is where the last confirmation is kept, so a write that is no
+// confirmation (a state change, a pin, a link, a migration or re-index, and for a held memory any change that leaves
+// its title and body) leaves it. A volatile memory with no period of its own has its expiry instead and no review
+// date.
 func (m *Memory) confirm(now int64) {
-	if m.Retention == RetentionVolatile && m.ReviewAt == 0 {
+	if m.Retention == RetentionVolatile && m.ReviewAt == 0 && m.ReviewDays <= 0 {
 		return
 	}
 	days := m.ReviewDays
@@ -136,6 +149,22 @@ func (m Memory) Freshness(now time.Time) string {
 		return FreshReviewDue
 	}
 	return FreshOK
+}
+
+// HeldForReview says whether m is kept out of everything that is put into a session on its own until someone
+// confirms it: it was given a review period shorter than DefaultReviewDays and it is due for review at now. A
+// short period says that the memory may stop being true soon. One with no period of its own, or a period of
+// DefaultReviewDays or longer, is only marked and ranked lower. A volatile memory is never held: its expiry
+// (MaxVolatileDays at most) already ends it, and holding it would leave its topic empty, as it stays the topic's
+// head and hides the older value. A held memory stays findable: nothing about it changes, and a confirmation
+// moves its review date (confirm).
+func (m Memory) HeldForReview(now time.Time) bool {
+	return m.hasShortPeriod() && m.Freshness(now) == FreshReviewDue
+}
+
+// hasShortPeriod says whether m is one that is held once its review date has passed (HeldForReview).
+func (m Memory) hasShortPeriod() bool {
+	return m.Retention != RetentionVolatile && m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays
 }
 
 // AgeWeight is the age decay of recall ranking: full weight for 30 days since
@@ -219,8 +248,8 @@ type ReviewResult struct {
 
 // ReviewDue settles the lifecycle: an expired volatile memory is removed by the daily tidy (ChannelDaily, one
 // ledger line each, kind ChangeExpire), the user's words included (「만료되면 removed」). A
-// memory past its review date gets no proposal; recall marks it 「재검토 후보」 and the AI checks it with the user
-// while working.
+// memory past its review date gets no proposal and keeps its state; recall marks it 「재검토 후보」 (or leaves it
+// out, HeldForReview) and the AI checks it with the user while working.
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
 	live, err := s.List(StateCurrent)
@@ -251,12 +280,18 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 // date moves on by its cadence (90 days when it has none) from now. It keeps
 // the memory's content. Any writer may mark it (「reviewed는 아무나」).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
-	m, _, err := s.ReviewedWith(id, w)
+	m, _, err := s.ReviewedWith(id, 0, w)
 	return m, err
 }
 
-// ReviewedWith is Reviewed that also gives the ledger line of the change.
-func (s *Store) ReviewedWith(id string, w Who) (Memory, string, error) {
+// ReviewedWith is Reviewed that also gives the ledger line of the change. days, when not 0, is the memory's review
+// period from now on (1 to 3,650).
+func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error) {
+	if days != 0 {
+		if err := checkReviewDays(days); err != nil {
+			return Memory{}, "", err
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Memory{}, "", err
@@ -268,6 +303,9 @@ func (s *Store) ReviewedWith(id string, w Who) (Memory, string, error) {
 	}
 	if m.State != StateCurrent {
 		return m, "", i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
+	}
+	if days != 0 {
+		m.ReviewDays = days
 	}
 	if m.ReviewDays <= 0 {
 		m.ReviewDays = DefaultReviewDays

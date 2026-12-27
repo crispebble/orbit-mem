@@ -545,6 +545,14 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 				return err
 			}
 		}
+		var sources []Memory // 합치기 전의 원본: 아래 저장이 같은 제목의 원본을 다시 확인하기 전에 읽는다
+		if p.Kind == ProposalMerge {
+			for _, id := range p.MemoryIDs {
+				if src, err := getTx(s.db, id); err == nil {
+					sources = append(sources, src)
+				}
+			}
+		}
 		m, err := s.Save(SaveInput{Kind: kind, Title: title, Body: body, Tags: tags, Aliases: aliases, Scope: scope, State: state,
 			Source: Source{Kind: SourceSession, Ref: "proposal:" + p.ID, Excerpt: "제안 승인으로 만듦", Trust: trust}, Who: w})
 		if err != nil {
@@ -570,23 +578,10 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 			res.Changed = append(res.Changed, m.ID)
 		} else {
 			res.Created = m.ID
-			// 합친 기억은 새로 만들어져 만든 때가 첫 확인이 되는데, 자동 합치기는 사람이 본 것이 아니라 확인이 아니다: 원본의
-			// 가장 이른 재검토일을 잇는다. 사람이 승인한 합치기는 확인이라 새 90일이다.
-			if p.Kind == ProposalMerge && p.Status == StatusAuto {
-				var earliest int64
-				for _, id := range p.MemoryIDs {
-					if src, err := getTx(s.db, id); err == nil {
-						if d := ReviewDate(src); earliest == 0 || d < earliest {
-							earliest = d
-						}
-					}
-				}
-				if earliest > 0 {
-					if _, err := s.db.Exec(`UPDATE memories SET review_at=? WHERE id=?`, earliest, m.ID); err != nil {
-						return err
-					}
-					m.ReviewAt = earliest
-				}
+		}
+		if p.Kind == ProposalMerge {
+			if m.ReviewAt, err = s.takeOverReview(m.ID, sources, p.Status == StatusAuto); err != nil {
+				return err
 			}
 		}
 		if m.State != state {
@@ -999,4 +994,67 @@ func (s *Store) retagBusy(from, to []string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// takeOverReview gives memory id, the result of a merge of sources (as they were before it), their review period
+// and date, and returns its review date. The period is the shortest of theirs, one with none counting as
+// DefaultReviewDays; a volatile source has its expiry instead and counts for nothing.
+//
+// The date of a new memory: its making would be its first confirmation, and an automatic merge is none, so it takes
+// over the earliest date of the sources; a merge a person approved is a confirmation, a full period from now. The
+// date of a source the merge wrote over (the same title): a held one whose title and body stayed keeps its date; one
+// an automatic merge gave the text of another held source takes the earliest; else it was confirmed now.
+func (s *Store) takeOverReview(id string, sources []Memory, auto bool) (int64, error) {
+	m, err := getTx(s.db, id)
+	if err != nil || m.Retention == RetentionVolatile {
+		return m.ReviewAt, err
+	}
+	now := s.Now()
+	period := func(x Memory) int {
+		if x.ReviewDays > 0 {
+			return x.ReviewDays
+		}
+		return DefaultReviewDays
+	}
+	shortest, earliest := 0, int64(0)
+	var kept *Memory // the source the merge wrote over
+	otherHeld := false
+	for _, src := range sources {
+		if src.ID == id {
+			kept = &src
+		} else if src.HeldForReview(now) {
+			otherHeld = true
+		}
+		if d := ReviewDate(src); d > 0 && (earliest == 0 || d < earliest) {
+			earliest = d
+		}
+		if src.Retention != RetentionVolatile && (shortest == 0 || period(src) < shortest) {
+			shortest = period(src)
+		}
+	}
+	days, at := m.ReviewDays, m.ReviewAt
+	if shortest > 0 && shortest != period(m) {
+		days = shortest
+	}
+	confirmed := now.UnixMilli() + int64(shortest)*dayMs
+	switch {
+	case kept == nil && auto && earliest > 0:
+		at = earliest
+	case kept != nil && kept.HeldForReview(now) && kept.Title == m.Title && BodyKey(kept.Body) == BodyKey(m.Body):
+		at = kept.ReviewAt
+	case kept != nil && auto && otherHeld && earliest > 0:
+		at = earliest
+	case shortest > 0 && days != m.ReviewDays:
+		at = confirmed
+	}
+	// 지금 판의 스냅숏에도 같이 쓴다: 그 판을 되살리면 이어받은 주기가 돌아와야 한다.
+	err = s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE memories SET review_days=?, review_at=? WHERE id=?`, days, at, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot, '$.reviewDays', ?, '$.reviewAt', ?) WHERE memory_id=? AND version=?`,
+			days, at, id, m.Version)
+		return err
+	})
+	return at, err
 }

@@ -12,7 +12,7 @@
     {"key": "model-new", "kind": "decision", "scope": "global", "title": "Nimbus 기본 모델은 opus", "topic": "Nimbus 기본  모델", "ageDays": 1},
     {"key": "freeze-gone", "kind": "fact", "scope": "global", "title": "로그인 배포 동결은 이번 주까지", "retention": "volatile", "ttlDays": 2, "ageDays": 5},
     {"key": "freeze-live", "kind": "fact", "scope": "global", "title": "로그인 배포 동결은 금요일까지", "retention": "volatile", "ttlDays": 7, "ageDays": 1},
-    {"key": "db-review", "kind": "decision", "scope": "global", "quote": true, "title": "기억 DB는 PC마다 따로 둔다", "body": "공용 PC에는 옮기지 않는다.", "retention": "durable", "reviewAfterDays": 30, "ageDays": 40},
+    {"key": "db-review", "kind": "decision", "scope": "global", "quote": true, "title": "기억 DB는 PC마다 따로 둔다", "body": "공용 PC에는 옮기지 않는다.", "retention": "durable", "ageDays": 100},
     {"key": "codex-stdin", "kind": "lesson", "scope": "global", "title": "codex exec는 stdin을 닫는다", "ageDays": 2},
     {"key": "weather", "kind": "fact", "scope": "global", "title": "오늘 날씨 메모", "ageDays": 1}
   ],

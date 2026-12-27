@@ -95,9 +95,9 @@
       "title": "기억 DB는 PC마다 따로 둔다",
       "body": "공용 PC에는 옮기지 않는다.",
       "retention": "durable",
-      "reviewAfterDays": 30,
+      "reviewAfterDays": 90,
       "topic": "기억 DB 위치",
-      "ageDays": 40
+      "ageDays": 100
     },
     {
       "key": "codex-stdin",
@@ -223,9 +223,9 @@
       "scope": "project:/bench/app",
       "title": "이 앱 스타일은 CSS 모듈로 쓴다",
       "retention": "durable",
-      "reviewAfterDays": 60,
+      "reviewAfterDays": 90,
       "topic": "앱 스타일 방식",
-      "ageDays": 80
+      "ageDays": 100
     },
     {
       "key": "app-date",
@@ -558,9 +558,9 @@
       "scope": "project:/bench/docs",
       "title": "용어집 문서가 용어의 정본이다",
       "retention": "durable",
-      "reviewAfterDays": 60,
+      "reviewAfterDays": 90,
       "topic": "용어 정본",
-      "ageDays": 88
+      "ageDays": 100
     },
     {
       "key": "docs-link",
@@ -1057,8 +1057,8 @@
       "scope": "global",
       "title": "당직 도구 계정 목록은 분기마다 다시 본다",
       "retention": "durable",
-      "reviewAfterDays": 45,
-      "ageDays": 60
+      "reviewAfterDays": 90,
+      "ageDays": 100
     },
     {
       "key": "hidden-retro",

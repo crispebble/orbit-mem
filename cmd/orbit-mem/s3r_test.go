@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,6 +59,142 @@ func TestPlace_suggest는_첫_표를_내고_설정을_쓰지_않는다(t *testin
 	}
 	if out, _, code := run(t, "", "place", "--suggest", "--root", root); code != 0 || !strings.Contains(out, "folio") || !strings.Contains(out, "products") {
 		t.Fatalf("text: %d %s", code, out)
+	}
+}
+
+// --root가 없으면 --cwd의 폴더를, 그것도 없으면 지금 작업 폴더를 본다. 찾은 것이 없으면 --root를 주라고 알린다.
+func TestPlace_suggest는_root가_없으면_지금_폴더나_cwd를_본다(t *testing.T) {
+	h := home(t)
+	t.Setenv("HOME", h) // 폴더 줄의 ~/ 표기와, 홈 아래를 보지 않는다는 것을 임시 홈에서 확인한다
+	work := filepath.Join(h, "work")
+	empty := filepath.Join(h, "empty")
+	for _, d := range []string{filepath.Join(work, "notes"), empty} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	suggest := func(args ...string) place.Map {
+		t.Helper()
+		out, errOut, code := run(t, "", append([]string{"place", "--suggest", "--json"}, args...)...)
+		var got struct {
+			Products place.Map `json:"products"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+			t.Fatalf("%d %s %s", code, out, errOut)
+		}
+		return got.Products
+	}
+	onlyNotes := func(m place.Map) {
+		t.Helper()
+		if len(m) != 1 || !slices.Equal(m["notes"].Match, []string{"~/work/notes"}) {
+			t.Fatalf("products %+v", m)
+		}
+	}
+	t.Chdir(work)
+	onlyNotes(suggest())
+	t.Chdir(empty)
+	onlyNotes(suggest("--cwd", work))
+	t.Chdir(h)
+	onlyNotes(suggest("--cwd", "work")) // 상대 경로로 줘도 폴더 줄은 절대 경로로 쓴다
+
+	t.Chdir(empty)
+	out, errOut, code := run(t, "", "place", "--suggest")
+	if code != 0 || !strings.Contains(out, "No repository or work folder found") || !strings.Contains(out, "--root <folder>") {
+		t.Fatalf("nothing found: %d %q %q", code, out, errOut)
+	}
+	// --json의 표준 출력은 JSON 그대로이고, 알림은 표준 오류로 간다.
+	out, errOut, code = run(t, "", "place", "--suggest", "--json")
+	if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(errOut, "--root <folder>") {
+		t.Fatalf("nothing found json: %d %q %q", code, out, errOut)
+	}
+}
+
+// --root 없이 볼 폴더가 저장소이거나 그 안이면 그 저장소의 하위 폴더를 제품으로 제안하지 않는다. --root는 그대로 본다.
+func TestPlace_suggest는_저장소_안에서는_제안하지_않는다(t *testing.T) {
+	h := home(t)
+	t.Setenv("HOME", h)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git 없음")
+	}
+	repo := filepath.Join(h, "solo")
+	holder := filepath.Join(h, "holder")
+	for _, d := range []string{repo, filepath.Join(holder, "folio"), filepath.Join(holder, "glyph")} {
+		if out, err := exec.Command("git", "init", "-q", d).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	sub := filepath.Join(repo, "cmd")
+	if err := os.MkdirAll(filepath.Join(sub, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	suggest := func(args ...string) (place.Map, string) {
+		t.Helper()
+		out, errOut, code := run(t, "", append([]string{"place", "--suggest", "--json"}, args...)...)
+		var got struct {
+			Products place.Map `json:"products"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+			t.Fatalf("%d %s %s", code, out, errOut)
+		}
+		return got.Products, errOut
+	}
+	for _, dir := range []string{repo, sub} {
+		t.Chdir(dir)
+		if m, errOut := suggest(); len(m) != 0 || !strings.Contains(errOut, "inside a repository") || !strings.Contains(errOut, "--root <folder>") {
+			t.Fatalf("%s: %+v %q", dir, m, errOut)
+		}
+		if out, errOut, code := run(t, "", "place", "--suggest"); code != 0 || !strings.Contains(out, "inside a repository") ||
+			strings.Contains(out, "No repository or work folder found") || !strings.Contains(out, "--root <folder>") {
+			t.Fatalf("%s text: %d %q %q", dir, code, out, errOut)
+		}
+	}
+	t.Chdir(h)
+	if m, _ := suggest("--cwd", sub); len(m) != 0 {
+		t.Fatalf("--cwd inside a repository: %+v", m)
+	}
+	if m, _ := suggest("--root", repo); m["cmd"].Match == nil {
+		t.Fatalf("--root on a repository: %+v", m)
+	}
+	t.Chdir(holder)
+	if m, errOut := suggest(); len(m) != 2 || m["folio"].Match == nil || m["glyph"].Match == nil || errOut != "" {
+		t.Fatalf("plain folder of two repositories: %+v %q", m, errOut)
+	}
+}
+
+// 홈 폴더 자체는 --root 없이는 보지 않는다(Documents, Downloads 같은 것이 제품이 된다). 상대 --root는 절대 경로로 본다.
+func TestPlace_suggest는_홈_폴더는_보지_않고_상대_root는_절대_경로로_본다(t *testing.T) {
+	h := home(t)
+	t.Setenv("HOME", h)
+	for _, d := range []string{"Documents", "work/notes"} {
+		if err := os.MkdirAll(filepath.Join(h, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(h, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h)
+	for _, args := range [][]string{nil, {"--cwd", h}, {"--cwd", "."}, {"--cwd", link}} {
+		out, errOut, code := run(t, "", append([]string{"place", "--suggest"}, args...)...)
+		if code != 0 || !strings.Contains(out, "home folder") || !strings.Contains(out, "--root <folder>") || strings.Contains(out, "~/Documents") {
+			t.Fatalf("%v: %d %q %q", args, code, out, errOut)
+		}
+		out, errOut, code = run(t, "", append([]string{"place", "--suggest", "--json"}, args...)...)
+		if code != 0 || !json.Valid([]byte(out)) || strings.Contains(out, "documents") || !strings.Contains(errOut, "home folder") {
+			t.Fatalf("%v json: %d %q %q", args, code, out, errOut)
+		}
+	}
+	// --root로 준 홈은 전과 같이 본다.
+	if out, _, code := run(t, "", "place", "--suggest", "--root", h); code != 0 || !strings.Contains(out, "~/Documents") {
+		t.Fatalf("--root home: %d %q", code, out)
+	}
+	for dir, root := range map[string]string{h: "work", filepath.Join(h, "work"): "."} {
+		t.Chdir(dir)
+		out, errOut, code := run(t, "", "place", "--suggest", "--root", root)
+		if code != 0 || !strings.Contains(out, `"~/work/notes"`) {
+			t.Fatalf("--root %s: %d %q %q", root, code, out, errOut)
+		}
 	}
 }
 

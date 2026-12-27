@@ -6,6 +6,7 @@ package inject
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/config"
@@ -22,10 +23,17 @@ const (
 	changedHead = "[" + Label + " 기억 · 바뀐 것] 지난 세션 뒤 다른 세션·정리 에이전트가 바꾼 것이다."
 	// changedTail ends it: what the person can say.
 	changedTail = "되돌리려면 말씀하세요(변경 id로 memory_revert)."
+	// maxHeldIDs is how many ids a line about held memories names (of the memories in the count line, of their
+	// changes in the block); the rest are counted.
+	maxHeldIDs = 3
 )
 
-// reviewNoticeFormat is the session start's count line of the memories due for review (명세 L-3).
-const reviewNoticeFormat = reviewMark + " %d건 — 쓰기 전에 맞는지 보고, 맞으면 memory_update action=reviewed"
+// reviewNoticeFormat is the session start's count line of the memories due for review (명세 L-3). Its second verb is
+// reviewHeldFormat when some of them are held back until confirmed, with their ids (heldIDs), and nothing otherwise.
+const (
+	reviewNoticeFormat = reviewMark + " %d건%s — 쓰기 전에 맞는지 보고, 맞으면 memory_update action=reviewed"
+	reviewHeldFormat   = "(%d건은 확인 전까지 넣지 않음: %s)"
+)
 
 // noticeTold is what a session start's notice lines keep once the bundle is settled: the changes block, the
 // retention line and the cleanup's lines.
@@ -62,14 +70,37 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 		return ownLines(s, cfg, nil, &told), told
 	}
 	var lines []string
-	if c := changesBlock(s, host, session); c.viewer != "" {
+	// 재검토 후보를 한 번 읽어 개수 줄과 「바뀐 것」에서 뺄 기억에 같이 쓴다. 읽지 못하면 개수 줄이 없다.
+	all, _ := s.ReviewDueMemories(nil)
+	now := s.Now()
+	held := map[string]bool{}
+	due := 0
+	var dueHeld []string
+	for _, m := range all {
+		wait := m.HeldForReview(now)
+		if wait {
+			held[m.ID] = true
+		}
+		if !pl.Sees(m.Scope, m.Project) {
+			continue
+		}
+		due++
+		if wait {
+			dueHeld = append(dueHeld, m.ID)
+		}
+	}
+	if c := changesBlock(s, host, session, held); c.viewer != "" {
 		told.changes = c
 		if c.block != "" {
 			lines = append(lines, c.block)
 		}
 	}
-	if due, err := s.ReviewDueMemories(pl.Sees); err == nil && len(due) > 0 {
-		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, len(due)))
+	if due > 0 {
+		note := ""
+		if len(dueHeld) > 0 {
+			note = fmt.Sprintf(reviewHeldFormat, len(dueHeld), heldIDs(dueHeld))
+		}
+		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, due, note))
 	}
 	return ownLines(s, cfg, lines, &told), told
 }
@@ -78,8 +109,10 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 const ChangedHead = changedHead
 
 // changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
-// the block is made, so what is shown (changesTold.shown) is counted here and nowhere else.
-func changesBlock(s *memory.Store, host, session string) changesTold {
+// the block is made, so what is shown (changesTold.shown) is counted here and nowhere else. A change of a memory
+// of held (held for review) has no line of its own, as that would put its title in; a change of such memories only
+// is told by its id (heldChangesLine), as the viewer's place moves past it.
+func changesBlock(s *memory.Store, host, session string, held map[string]bool) changesTold {
 	viewer := strings.TrimSpace(host)
 	if viewer == "" {
 		viewer = "default"
@@ -90,7 +123,24 @@ func changesBlock(s *memory.Store, host, session string) changesTold {
 	}
 	seen, _ := s.ChangeSeenOf(viewer)
 	c := changesTold{viewer: viewer, session: session, seen: seen, head: view.Head, report: view.Report != nil}
-	if len(view.Lines) == 0 && view.Report == nil {
+	var hidden []memory.ChangeLine
+	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
+		if held[l.Memory] {
+			hidden = append(hidden, l)
+		}
+		return held[l.Memory]
+	})
+	told := map[string]bool{} // 보이는 줄이 이미 말하는 변경
+	for _, l := range view.Lines {
+		told[l.ChangeID] = true
+	}
+	var unsaid []string
+	for _, g := range memory.GroupChanges(hidden) {
+		if !told[g.ChangeID] {
+			unsaid = append(unsaid, g.ChangeID)
+		}
+	}
+	if len(view.Lines) == 0 && view.Report == nil && len(unsaid) == 0 {
 		return c
 	}
 	groups := memory.GroupChanges(view.Lines) // 변경 하나가 한 줄이다: 기억이 여럿이어도 한 줄로 센다
@@ -115,9 +165,27 @@ func changesBlock(s *memory.Store, host, session string) changesTold {
 	if c.rest = len(groups) - c.shown; c.rest > 0 {
 		fmt.Fprintf(&b, "- 외 %d건\n", c.rest)
 	}
+	if len(unsaid) > 0 {
+		b.WriteString(heldChangesLine(unsaid) + "\n")
+	}
 	b.WriteString(changedTail)
 	c.block = b.String()
 	return c
+}
+
+// heldChangesLine tells the changes of held memories without their text: how many, and the ids by which a person
+// can look at them and revert.
+func heldChangesLine(ids []string) string {
+	return fmt.Sprintf("- 확인 전까지 넣지 않는 기억의 변경 %d건(본문 생략): %s", len(ids), heldIDs(ids))
+}
+
+// heldIDs names the first maxHeldIDs of ids and counts the rest.
+func heldIDs(ids []string) string {
+	named := strings.Join(ids[:min(len(ids), maxHeldIDs)], "·")
+	if rest := len(ids) - maxHeldIDs; rest > 0 {
+		named += fmt.Sprintf(" 외 %d건", rest)
+	}
+	return named
 }
 
 // reportLine is the schema 8 migration's report in the first block (명세 13절): how many memories it moved, the

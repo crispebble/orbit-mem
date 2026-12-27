@@ -334,15 +334,18 @@ func TitleKey(title string) string { return strings.Join(strings.Fields(Normaliz
 type SaveInput struct {
 	// Links are the memories the saved one links to, made in the save's own transaction: they are part of its
 	// change (one ledger line), so reverting the save takes them too.
-	Links    []LinkTo
-	Kind     string
-	Title    string
-	Body     string
-	Tags     []string
-	Scope    string
-	Project  string
-	Source   Source
-	State    string // 비우면 확정(confirmed)
+	Links   []LinkTo
+	Kind    string
+	Title   string
+	Body    string
+	Tags    []string
+	Scope   string
+	Project string
+	Source  Source
+	State   string // 비우면 확정(confirmed)
+	// LegacyID is the memory's id in an older store. A save that has one is a memory of its own: it is not
+	// taken into one with the same title, and a rule or a decision gets no topic made for it. orbit-mem's own
+	// save paths leave it empty, and Day, At and Extra too.
 	LegacyID string
 	Day      string   // 후보가 나온 날. 비우면 오늘
 	At       int64    // 만든 시각. 비우면 지금
@@ -645,7 +648,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	}
 	key := TitleKey(in.Title)
 	var existingID string
-	if in.LegacyID == "" {
+	if in.LegacyID == "" { // LegacyID가 있으면 같은 제목이어도 따로 남긴다
 		// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
 		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
 		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
@@ -688,6 +691,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		return existingID, rep, nil
 	}
 
+	// LegacyID가 있는 저장에는 주제를 지어 붙이지 않는다.
 	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
 		if in.Topic, err = newTopicTx(tx, in.Scope, in.Title); err != nil {
 			return "", rep, err
@@ -922,7 +926,13 @@ func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now i
 		return false, err
 	}
 	if m.State == StateCurrent {
+		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
+		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
+		from := m.ReviewAt
 		m.confirm(now)
+		if m.hasShortPeriod() && m.ReviewAt != from {
+			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
+		}
 	}
 	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
 		m.Body = body
@@ -1174,6 +1184,10 @@ type UpdateInput struct {
 	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
+	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
+	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a
+	// reviewed mark (ReviewedWith): the period alone would put it in again with nobody having looked at it.
+	ReviewAfterDays int
 }
 
 // Update edits a memory and records a new version. Any writer changes any memory, the user's words included,
@@ -1317,6 +1331,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		return m, nil, fmt.Errorf("%w: %s", ErrUntrusted, in.ID)
 	}
 	before := m
+	held := before.HeldForReview(s.Now())
 	if err := attachQuoteTx(tx, in.Who, s.nowMs(), in.ID); err != nil {
 		return m, nil, err
 	}
@@ -1370,6 +1385,15 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if in.Topic != nil {
 		m.Topic = TopicKey(*in.Topic)
 	}
+	if in.ReviewAfterDays != 0 {
+		if err := checkReviewDays(in.ReviewAfterDays); err != nil {
+			return m, nil, err
+		}
+		m.ReviewDays = in.ReviewAfterDays
+		if held && in.ReviewAfterDays >= DefaultReviewDays && !saysOtherwise(before, m) {
+			return m, nil, i18n.Errorf("memory.err.review_held_period", ErrInvalid, DefaultReviewDays)
+		}
+	}
 	if in.State != nil {
 		if !contains(States, *in.State) {
 			return m, nil, i18n.Errorf("memory.err.state_value", ErrInvalid)
@@ -1391,7 +1415,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	m.Version++
 	m.UpdatedAt = s.nowMs()
-	if confirmsReview(in, srcs) && m.State == StateCurrent {
+	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
 		m.confirm(m.UpdatedAt)
 	}
 	action := in.Action
@@ -1431,21 +1455,28 @@ func (s *Store) afterUpdate(p updatePost) {
 	}
 }
 
-// confirmsReview says whether an update is a confirmation of the memory for its review date: every edit of what
-// the memory says or a new source is, whoever makes it. A change of state alone (a removal, a revival) is not: it says
-// nothing new about the memory. The caller
-// makes no version for an edit that changes nothing (sameContent), so such an edit confirms nothing either.
-func confirmsReview(in UpdateInput, srcs []Source) bool {
-	return in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
+// confirmsReview says whether an update that made after of before is a confirmation of the memory for its review
+// date: every edit of what the memory says or a new source is, whoever makes it. A change of state alone (a removal,
+// a revival) is not: it says nothing new about the memory. The caller makes no version for an edit that changes
+// nothing (sameContent), so such an edit confirms nothing either. A held memory (HeldForReview) is confirmed only by
+// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them.
+func confirmsReview(in UpdateInput, srcs []Source, held bool, before, after Memory) bool {
+	if held {
+		return saysOtherwise(before, after)
+	}
+	return in.ReviewAfterDays != 0 || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
 		in.Scope != nil || in.Project != nil || in.Topic != nil || len(srcs) > 0
 }
+
+// saysOtherwise says whether the title or the body of b is not that of a.
+func saysOtherwise(a, b Memory) bool { return a.Title != b.Title || BodyKey(a.Body) != BodyKey(b.Body) }
 
 // sameContent says whether b says what a says: the same body by BodyKey and every other field an edit can change
 // as it is.
 func sameContent(a, b Memory) bool {
 	return a.Kind == b.Kind && a.Title == b.Title && BodyKey(a.Body) == BodyKey(b.Body) && slices.Equal(a.Tags, b.Tags) &&
 		slices.Equal(a.Tools, b.Tools) && slices.Equal(a.Aliases, b.Aliases) && a.Scope == b.Scope && a.Project == b.Project &&
-		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason
+		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason && a.ReviewDays == b.ReviewDays
 }
 
 // screenEntry is ScreenEntry for the fields an update gives and its new sources srcs.

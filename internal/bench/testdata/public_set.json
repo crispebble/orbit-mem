@@ -14,7 +14,7 @@
     {"key":"model-new","kind":"decision","scope":"global","title":"Nimbus 기본 모델은 large","topic":"Nimbus  기본 모델","ageDays":1},
     {"key":"freeze-gone","kind":"fact","scope":"global","title":"로그인 배포 동결은 이번 주까지","retention":"volatile","ttlDays":2,"ageDays":5},
     {"key":"freeze-live","kind":"fact","scope":"global","title":"로그인 배포 동결은 금요일까지","retention":"volatile","ttlDays":7,"ageDays":1},
-    {"key":"db-review","kind":"decision","scope":"global","quote":true,"title":"기억 DB는 PC마다 따로 둔다","body":"공용 PC에는 옮기지 않는다.","retention":"durable","reviewAfterDays":30,"topic":"기억 DB 위치","ageDays":40},
+    {"key":"db-review","kind":"decision","scope":"global","quote":true,"title":"기억 DB는 PC마다 따로 둔다","body":"공용 PC에는 옮기지 않는다.","retention":"durable","reviewAfterDays":90,"topic":"기억 DB 위치","ageDays":100},
     {"key":"codex-stdin","kind":"lesson","scope":"global","title":"helix exec는 stdin을 닫는다","ageDays":2},
     {"key":"weather","kind":"fact","scope":"global","title":"오늘 날씨 메모","ageDays":1},
     {"key":"app-test-vitest","kind":"rule","scope":"project:/bench/app","title":"이 앱 단위 시험은 vitest로 돌린다","body":"jest 설정을 새로 만들지 않는다. 시험 파일 이름은 *.test.ts다.","topic":"앱 단위 시험","ageDays":30},
@@ -30,7 +30,7 @@
     {"key":"app-port","kind":"fact","scope":"project:/bench/app","title":"이 앱 개발 서버 포트는 5173이다","ageDays":50},
     {"key":"app-journal","kind":"journal","scope":"project:/bench/app","title":"Lumen 앱 11월 첫째 주 작업 일지","ageDays":2},
     {"key":"app-bundle","kind":"lesson","scope":"project:/bench/app","title":"번들 크기가 500KB를 넘으면 동적 import로 나눈다","ageDays":45},
-    {"key":"app-css","kind":"decision","scope":"project:/bench/app","title":"이 앱 스타일은 CSS 모듈로 쓴다","retention":"durable","reviewAfterDays":60,"topic":"앱 스타일 방식","ageDays":80},
+    {"key":"app-css","kind":"decision","scope":"project:/bench/app","title":"이 앱 스타일은 CSS 모듈로 쓴다","retention":"durable","reviewAfterDays":90,"topic":"앱 스타일 방식","ageDays":100},
     {"key":"app-date","kind":"lesson","scope":"project:/bench/app","title":"날짜는 서버에서 ISO 문자열로 받고 화면에서만 바꾼다","ageDays":18},
     {"key":"app-form","kind":"rule","scope":"project:/bench/app","title":"이 앱 입력 검증은 zod 스키마 하나로 한다","topic":"앱 입력 검증","ageDays":28},
     {"key":"app-modal","kind":"fact","scope":"project:/bench/app","title":"모달은 portal 안에 그린다","ageDays":35},
@@ -71,7 +71,7 @@
     {"key":"docs-write-page","kind":"rule","scope":"project:/bench/docs","quote":true,"title":"문서 쓰기는 초안 공간에 먼저 올린다","topic":"문서 쓰기 위치","ageDays":16,"tools":["mcp__docs__write_page"]},
     {"key":"docs-write-lesson","kind":"lesson","scope":"global","title":"문서 도구는 같은 쪽을 두 번 덮어쓰면 앞 수정이 사라진다","ageDays":9,"tools":["mcp__docs__*"]},
     {"key":"docs-img","kind":"fact","scope":"project:/bench/docs","title":"문서 그림은 svg로 두고 폭을 800으로 맞춘다","ageDays":60},
-    {"key":"docs-glossary","kind":"decision","scope":"project:/bench/docs","title":"용어집 문서가 용어의 정본이다","retention":"durable","reviewAfterDays":60,"topic":"용어 정본","ageDays":88},
+    {"key":"docs-glossary","kind":"decision","scope":"project:/bench/docs","title":"용어집 문서가 용어의 정본이다","retention":"durable","reviewAfterDays":90,"topic":"용어 정본","ageDays":100},
     {"key":"docs-link","kind":"lesson","scope":"project:/bench/docs","title":"상대 링크는 쪽을 옮기면 깨지니 쪽 id로 건다","ageDays":36},
     {"key":"docs-search","kind":"fact","scope":"project:/bench/docs","title":"문서 검색 색인은 매일 새벽에 다시 만든다","ageDays":55},
     {"key":"docs-toc","kind":"rule","scope":"project:/bench/docs","title":"목차는 3단계까지만 둔다","topic":"문서 목차 깊이","ageDays":70},
@@ -133,7 +133,7 @@
     {"key":"deploy-hotfix","kind":"rule","scope":"global","quote":true,"title":"급한 수정도 운영에 직접 올리지 않고 main을 거친다","topic":"긴급 수정 경로","ageDays":45},
     {"key":"deploy-window","kind":"rule","scope":"global","title":"금요일 오후에는 운영 배포를 하지 않는다","topic":"배포 금지 시간","ageDays":28},
     {"key":"deploy-freeze-gone2","kind":"fact","scope":"global","title":"결제 배포 동결은 월말까지","retention":"volatile","ttlDays":3,"ageDays":9},
-    {"key":"rev-ops","kind":"lesson","scope":"global","title":"당직 도구 계정 목록은 분기마다 다시 본다","retention":"durable","reviewAfterDays":45,"ageDays":60},
+    {"key":"rev-ops","kind":"lesson","scope":"global","title":"당직 도구 계정 목록은 분기마다 다시 본다","retention":"durable","reviewAfterDays":90,"ageDays":100},
     {"key":"hidden-retro","kind":"lesson","scope":"global","title":"회고는 매일 밤 자동으로 돈다","ageDays":50,"state":"hidden"},
     {"key":"deploy-release-rule","kind":"rule","scope":"global","quote":true,"title":"release 호출 전에 백업 사본이 있는지 확인한다","topic":"release 전 백업","ageDays":10,"tools":["mcp__deploy__release"]},
     {"key":"deploy-release-lesson","kind":"lesson","scope":"global","title":"배포 도구 release는 변경 요약을 비우면 실패한다","ageDays":11,"tools":["mcp__deploy__release"]},
@@ -244,7 +244,8 @@
     {"key":"ops-dep-list","kind":"fact","scope":"project:/bench/ops","quote":true,"title":"배포 대상 worker 목록은 서비스 표에 있다","ageDays":18,"tools":["mcp__ops__deploy"]},
     {"key":"ops-dep-zone","kind":"fact","scope":"project:/bench/ops","quote":true,"title":"배포 대상 worker의 지역 표기는 영문 소문자로 쓴다","ageDays":17,"tools":["mcp__ops__deploy"]},
     {"key":"ops-dep-tag","kind":"fact","scope":"project:/bench/ops","quote":true,"title":"배포 대상 worker의 이름표는 서비스 표의 것을 따른다","ageDays":16,"tools":["mcp__ops__deploy"]},
-    {"key":"ops-dep-gate","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"배포 대상 worker는 점검 창이 열린 동안만 건드린다","topic":"배포 점검 창","ageDays":15,"tools":["mcp__ops__deploy"]}
+    {"key":"ops-dep-gate","kind":"decision","scope":"project:/bench/ops","quote":true,"title":"배포 대상 worker는 점검 창이 열린 동안만 건드린다","topic":"배포 점검 창","ageDays":15,"tools":["mcp__ops__deploy"]},
+    {"key":"rate-manual","kind":"fact","scope":"global","quote":true,"title":"환율 갱신은 당분간 수동으로 돌린다","body":"환율 갱신 작업은 자동 실행을 멈춰 두었다.","reviewAfterDays":14,"ageDays":30}
   ],
   "cases": [
     {"id":"old-deploy-check","prompt":"운영 배포 전에 뭐 확인해","expect":["deploy-new","deploy-old"],"allow":["deploy-window","deploy-hotfix","deploy-release-rule","deploy-rollback","deploy-fact"],"forbid":["deploy-other","deploy-journal","deploy-after","deploy-stage","deploy-freeze-gone2"],"note":"확정이 후보보다 앞, 같은 점수면 최근 것이 앞. 다른 저장소 기억·일지·「배포 뒤」 기억은 아니다. deploy-fact는 나와도 틀린 답이 아니다."},
@@ -427,9 +428,9 @@
     {"id":"dup-polite-topic","session":"s2-dup-polite","kind":"duplicate","save":{"kind":"rule","title":"사용자에게 항상 존댓말로 답한다","body":"사용자가 반말을 써도 짧은 확인·오류 보고에서 존댓말 어미를 빼지 않는다","topic":"존댓말","scope":"global"},"expect":["pin-polite"],"forbid":["dup-o-ask"],"note":"주제 키와 조사만 다른 같은 규칙이다. 상시 핵심 규칙과 같다. 「사용자에게」만 겹치는 찾아보기 교훈은 다른 내용이다."},
     {"id":"dup-polite-lesson","session":"s2-dup-polite","kind":"duplicate","save":{"kind":"lesson","title":"존댓말로 답하기","body":"사용자가 반말로 말해도 짧은 확인이나 오류 보고에서 존댓말 어미를 생략하지 않는다","scope":"global"},"expect":["pin-polite"],"forbid":["dup-o-ask"],"note":"종류와 제목만 바꾼 같은 내용이다. 상시 핵심 규칙과 같다. 「사용자에게」만 겹치는 찾아보기 교훈은 다른 내용이다."},
     {"id":"dup-polite-same-topic","session":"s2-dup-polite","kind":"duplicate","save":{"kind":"rule","title":"늘 존댓말로 답한다","body":"반말을 들어도 짧은 확인이나 오류 보고까지 존댓말 어미를 붙인다","topic":"답변 말투","scope":"global"},"expect":["pin-polite"],"forbid":["dup-o-ask"],"note":"주제 키까지 같은 같은 규칙이다. 상시 핵심 규칙과 같다. 「사용자에게」만 겹치는 찾아보기 교훈은 다른 내용이다."},
-    {"id":"dup-itestdb-order","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"시","body":"험","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"어순만 바꾼 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
-    {"id":"dup-itestdb-word","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"통","body":"합","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"DB를 데이터베이스로 풀어 쓴 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
-    {"id":"dup-itestdb-short","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"통","body":"합","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"제목만 줄인 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
+    {"id":"dup-itestdb-order","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"임시 컨테이너 DB를 쓴다, 통합 시험은","body":"시험마다 새로 띄운 임시 컨테이너 데이터베이스에 통합 시험은 붙는다, 실제 데이터베이스 대신","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"어순만 바꾼 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
+    {"id":"dup-itestdb-word","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"통합 시험은 임시 컨테이너 데이터베이스를 쓴다","body":"통합 시험은 실제 데이터베이스 대신 시험마다 새로 띄운 임시 컨테이너 데이터베이스에 붙는다","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"DB를 데이터베이스로 풀어 쓴 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
+    {"id":"dup-itestdb-short","session":"s-dup-itestdb","cwd":"/bench/api","kind":"duplicate","save":{"kind":"fact","title":"통합 시험 DB","body":"통합 시험은 실제 데이터베이스 대신 시험마다 새로 띄운 임시 컨테이너 데이터베이스에 붙는다","scope":"project:/bench/api"},"expect":["dup-itest-db"],"allow":["api-test-db","docker-db"],"forbid":["dup-o-testport"],"note":"제목만 줄인 같은 사실이다. API 시험 규칙과 도커 규칙은 비슷한 이야기라 넣어도 틀리지 않는다. 시험 DB 포트는 다른 사실이다."},
     {"id":"dup-dryrun-en-same","session":"s-dup-dryrun-en","cwd":"/bench/other","kind":"duplicate","save":{"kind":"lesson","title":"Run the deploy script with dry-run first","body":"When running the production deploy script for the first time, run it with dry-run to see what changes before the real run","scope":"project:/bench/other"},"expect":["dup-dryrun-en"],"allow":["dup-dryrun"],"forbid":["dup-o-logs-en"],"note":"원본과 같은 글이다. 한국어로 쓴 같은 교훈도 비슷해 넣어도 틀리지 않는다. 배포 뒤 로그 확인은 다른 내용이다."},
     {"id":"dup-dryrun-en-reword","session":"s-dup-dryrun-en","cwd":"/bench/other","kind":"duplicate","save":{"kind":"lesson","title":"Run the deploy script in dry-run mode first","body":"When you run the production deploy script the first time, use dry-run to see what changes before the real run","scope":"project:/bench/other"},"expect":["dup-dryrun-en"],"allow":["dup-dryrun"],"forbid":["dup-o-logs-en"],"note":"낱말을 바꿔 쓴 같은 교훈이다. 한국어로 쓴 같은 교훈도 비슷해 넣어도 틀리지 않는다. 배포 뒤 로그 확인은 다른 내용이다."},
     {"id":"dup-dryrun-en-order","session":"s-dup-dryrun-en","cwd":"/bench/other","kind":"duplicate","save":{"kind":"lesson","title":"Dry-run first when you run the deploy script","body":"Before the real run, see what changes with dry-run when running the production deploy script for the first time","scope":"project:/bench/other"},"expect":["dup-dryrun-en"],"allow":["dup-dryrun"],"forbid":["dup-o-logs-en"],"note":"어순만 바꾼 같은 교훈이다. 한국어로 쓴 같은 교훈도 비슷해 넣어도 틀리지 않는다. 배포 뒤 로그 확인은 다른 내용이다."},
@@ -469,6 +470,7 @@
     {"id":"ops-in-edit-other","session":"s-ops-t-edit2","cwd":"/bench/ops","tool":"Edit","input":"/bench/ops/src/handler.go","expect":[],"forbid":["ops-lesson-edit"],"note":"다른 파일을 고친다: 설정 파일 교훈과 낱말이 겹치지 않는다."},
     {"id":"ops-rk-rollback","session":"s-ops-rk1","cwd":"/bench/ops","tool":"mcp__ops__deploy","input":"billing-worker rollback 90","expect":["ops-dep-rollback"],"allow":["ops-dep-owner","ops-dep-window","ops-dep-list","ops-dep-zone","ops-dep-tag","ops-dep-gate"],"note":"입력에 두 낱말이 맞는 후보 교훈이다. 확정 결정·사실 여섯은 worker 한 낱말만 겹친다."},
     {"id":"ops-rk-timeout","session":"s-ops-rk2","cwd":"/bench/ops","tool":"mcp__ops__deploy","input":"billing-worker timeout 120","expect":["ops-dep-timeout"],"allow":["ops-dep-owner","ops-dep-window","ops-dep-list","ops-dep-zone","ops-dep-tag","ops-dep-gate"],"note":"입력에 두 낱말이 맞는 후보 교훈이다."},
-    {"id":"ops-rk-restart","session":"s-ops-rk3","cwd":"/bench/ops","tool":"mcp__ops__deploy","input":"report-worker restart","expect":["ops-dep-restart"],"allow":["ops-dep-owner","ops-dep-window","ops-dep-list","ops-dep-zone","ops-dep-tag","ops-dep-gate"],"note":"입력에 두 낱말이 맞는 후보 교훈이다."}
+    {"id":"ops-rk-restart","session":"s-ops-rk3","cwd":"/bench/ops","tool":"mcp__ops__deploy","input":"report-worker restart","expect":["ops-dep-restart"],"allow":["ops-dep-owner","ops-dep-window","ops-dep-list","ops-dep-zone","ops-dep-tag","ops-dep-gate"],"note":"입력에 두 낱말이 맞는 후보 교훈이다."},
+    {"id":"old-held-review","prompt":"환율 갱신 수동으로 돌려야 해?","forbid":["rate-manual"],"note":"90일보다 짧게 정한 재검토일이 지난 기억은 확인 전까지 넣지 않는다."}
   ]
 }

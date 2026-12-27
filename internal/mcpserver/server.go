@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/activity"
@@ -429,7 +430,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		if current && len(sides) > 0 { // 현재 값에만 붙인다
 			conflict = conflictNote(cv.ShownSides(m.ID, seeFrom))
 		}
-		if current && m.Freshness(now) == memory.FreshReviewDue { // 빼지 않고 표시만 한다(L-2)
+		if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
 			note = reviewNote
 		}
 		out.Items = append(out.Items, findItemWith(m, detail, note, conflict))
@@ -591,7 +592,7 @@ type SaveIn struct {
 	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle.
 	Retention       string `json:"retention,omitempty" jsonschema:"volatile(이번 주만)·normal(기본)·durable"`
 	TTLDays         int    `json:"ttlDays,omitempty" jsonschema:"volatile 유지일(1~7)"`
-	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수"`
+	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수. 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다"`
 	Topic           string `json:"topic,omitempty" jsonschema:"주제 키. 규칙·결정은 필수"`
 	// Supersedes names old memories to replace, Tools the tools that bring the memory up.
 	Supersedes     []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`
@@ -656,7 +657,8 @@ type MemoryOut struct {
 	// ChangeID is the ledger line of the save or the update (memory_revert undoes it). Empty when nothing was written.
 	ChangeID string `json:"changeId,omitempty"`
 	// Rewrites are the relative times memory_save turned into dates ("3주 뒤 → 2026-11-24") and the ones it
-	// left as they were because they count from an event, not from now ("배포 3일 전 → 바꾸지 않음(사건 기준)").
+	// left as they were: counted from an event, not from now ("배포 3일 전 → 바꾸지 않음(사건 기준)"), or a week or
+	// month word written apart that may start a longer word ("지난 주입 → 바꾸지 않음(다른 낱말일 수 있음)").
 	Rewrites []string `json:"rewrites,omitempty"`
 	// Superseded and Conflicts are what memory_save replaced and the user's words it left alone.
 	Superseded []string `json:"superseded,omitempty"`
@@ -995,7 +997,34 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}
+	// 짧은 주기를 준 저장: 언제부터 넣지 않는지 알린다.
+	if si.ReviewAfterDays > 0 {
+		out.Warnings = append(out.Warnings, shortReviewWarning(m)...)
+	}
 	return out, nil
+}
+
+// reviewWarnings are what an update tells of the review period of the memory it left, m: a held one stays out,
+// whatever the update changed, until confirmed, and a short period the update set (days) says when it starts to.
+func reviewWarnings(m memory.Memory, days int, now time.Time) []string {
+	switch {
+	case m.State != memory.StateCurrent:
+		return nil
+	case m.HeldForReview(now):
+		return []string{i18n.T("memory.update.still_held")}
+	case days != 0:
+		return shortReviewWarning(m)
+	}
+	return nil
+}
+
+// shortReviewWarning says after how many days a memory with a short period stays out until confirmed. A volatile
+// memory is ended by its expiry instead.
+func shortReviewWarning(m memory.Memory) []string {
+	if m.ReviewDays > 0 && m.ReviewDays < memory.DefaultReviewDays && m.Retention != memory.RetentionVolatile {
+		return []string{i18n.T("memory.save.short_review", m.ReviewDays)}
+	}
+	return nil
 }
 
 // unpinnedWarning is the warning for a pinned memory a save or an update put out of its place whose core place
@@ -1060,6 +1089,7 @@ type UpdateIn struct {
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
+	ReviewAfterDays int        `json:"reviewAfterDays,omitempty" jsonschema:"edit·reviewed와만: 이때부터의 재검토 주기(일). 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다. 이미 빠진 기억은 주기만 바꿔서는 돌아오지 않는다: 글이 맞으면 action=reviewed로 확인한다"`
 }
 
 // The actions of memory_update. confirm, stale and supersede are gone: a save is current,
@@ -1075,7 +1105,7 @@ const (
 
 // edits says whether the update changes the memory itself (not only its links).
 func (in UpdateIn) edits() bool {
-	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != ""
+	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != "" || in.ReviewAfterDays != 0
 }
 
 func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn) (*mcp.CallToolResult, MemoryOut, error) {
@@ -1112,6 +1142,18 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
 	}
 	who := h.o.who("", "")
+	if in.ReviewAfterDays != 0 {
+		switch in.Action {
+		case "", actionEdit, actionReviewed:
+		default:
+			return fail(fmt.Errorf("%w: reviewAfterDays는 action edit·reviewed와만 함께 줍니다", memory.ErrInvalid))
+		}
+		// 저장과 같다: 사용자 말이 아니면 긴 주기를 줄인다.
+		if in.ReviewAfterDays > maxAIReviewDays && who.UserQuote == "" && who.Actor != memory.ActorUser {
+			warns = append(warns, fmt.Sprintf("reviewAfterDays %d은 사용자 말이 아닌 고침에는 너무 길어 %d일로 줄였습니다", in.ReviewAfterDays, maxAIReviewDays))
+			in.ReviewAfterDays = maxAIReviewDays
+		}
+	}
 	before, _ := h.s.Get(in.ID)
 	if in.ExpectedVersion != 0 && before.ID != "" && before.Version != in.ExpectedVersion {
 		return fail(memory.ErrVersionConflict)
@@ -1124,7 +1166,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			}
 		}
 		u := memory.UpdateInput{ID: in.ID, ExpectedVersion: in.ExpectedVersion, Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Tools: in.Tools, Aliases: in.Aliases, Reason: in.Reason, Action: in.Action,
-			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink}
+			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink, ReviewAfterDays: in.ReviewAfterDays}
 		if in.Body != nil || in.Kind != nil { // 고친 뒤의 종류·본문으로 본다
 			if cur, gerr := h.s.Get(in.ID); gerr == nil {
 				kind, body := cur.Kind, cur.Body
@@ -1152,7 +1194,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 				return fail(serr)
 			}
 			u.Scope, u.Project = &sc, &label
-			warns = w
+			warns = append(warns, w...)
 		}
 		if in.Action == actionRemove {
 			state := memory.StateRemoved
@@ -1173,7 +1215,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			warns = append(warns, i18n.T("memory.update.restore_unpinned", in.ID, in.Version, vr.PinReason))
 		}
 	case actionReviewed:
-		m, change, err = h.s.ReviewedWith(in.ID, who)
+		m, change, err = h.s.ReviewedWith(in.ID, in.ReviewAfterDays, who)
 	case actionPin:
 		m, change, err = h.s.SetPin(in.ID, true, who)
 	case actionUnpin:
@@ -1192,6 +1234,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 memory_revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
+	warns = append(warns, reviewWarnings(m, in.ReviewAfterDays, h.s.Now())...)
 	h.changed()
 	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
 }

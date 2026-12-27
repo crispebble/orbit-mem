@@ -12,7 +12,7 @@ import (
 // 저장 전 판정. 저장을 받는 쪽(MCP·host call 처리기)이 저장하기 전에
 // 부르는 읽기 전용 판정이다. Save가 하는 순서 그대로 같은 제목 단축 → 같은 주제 대체를 먼저 보고, 둘 다 아니면
 // 같은 범위(scope)의 후보·확정 기억 가운데 새 기억과의 비슷함(similar.go)이 문턱 이상인 것을 위에서 SimilarLimit개 고른다.
-// 내부 Save(정리·나누기·들여오기·계획 적용이 부름)는 이 판정을 하지 않는다: 넣으면 그 흐름이 모두 바뀐다(T-26).
+// 내부 Save(정리·나누기·계획 적용이 부름)는 이 판정을 하지 않는다: 넣으면 그 흐름이 모두 바뀐다(T-26).
 // 비슷한 기억은 종류(kind)를 가리지 않는다: 같은 내용이 규칙·결정·사실로 갈라지는 중복도 보이게 한다.
 // 막지 않는 새 기억 판정에는 같은 후보 가운데 비슷함이 가까운 하한(CheckMins.Near) 이상인 것을 Near로 준다(1-6 b6dn):
 // 막는 문턱은 엄격하게 두고, 바꿔 쓴 같은 주장처럼 문턱 밑에 머무는 중복은 저장한 뒤 부른 쪽이 보고 합치게 한다. 글 꼴은
@@ -91,7 +91,7 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	if min <= 0 {
 		min = DefaultSimilarMin
 	}
-	if in.LegacyID == "" { // 들여오기는 Save가 단축하지 않는다
+	if in.LegacyID == "" { // 옛 저장소의 id를 가진 저장은 Save가 같은 제목에 합치지 않는다
 		var id string
 		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state='current' ORDER BY created_at LIMIT 1`,
 			in.Kind, in.Scope, TitleKey(in.Title)).Scan(&id)

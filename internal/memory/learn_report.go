@@ -414,6 +414,12 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 		if reason := learnReserveChangesTx(tx, runID, changes); reason != "" {
 			return reject(reason)
 		}
+		// 확인 전까지 넣지 않는 기억은 정리가 본문을 그대로 두면 재검토일도 그대로다: 같은 제목의 저장과 다른 칸의
+		// 고침은 확인이 아니다. 아래 저장과 고침이 옮긴 날을 되돌린다.
+		heldAt := int64(0)
+		if over.HeldForReview(s.Now()) && BodyKey(over.Body) == BodyKey(in.Body) {
+			heldAt = over.ReviewAt
+		}
 		id, rep, err := s.saveTx(tx, in, given)
 		if err != nil {
 			return out, err
@@ -439,6 +445,16 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 				return out, err
 			} else if !after.Pinned && !takeCore(1) { // 새 본문이 길어 핵심 한도를 넘었다
 				return out, nil
+			}
+		}
+		if heldAt > 0 {
+			if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, heldAt, over.ID); err != nil {
+				return out, err
+			}
+			// 이 정리가 쓴 판들의 스냅숏에도 같이 쓴다: 되돌리기가 판의 날을 읽어 이 변경을 확인으로 세지 않게 한다.
+			if _, err := tx.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot, '$.reviewAt', ?) WHERE memory_id=? AND version>?`,
+				heldAt, over.ID, over.Version); err != nil {
+				return out, err
 			}
 		}
 		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && !fieldsChanged && len(rep.Superseded) == 0 { // 출처만 붙었다
