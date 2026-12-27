@@ -86,9 +86,6 @@ func TestMigrate_reindex는_망가진_색인을_고치고_두_번_해도_같다(
 func TestMigrate_reindex는_다른_인자와_함께_쓰지_않는다(t *testing.T) {
 	home(t)
 	seedN(t, 1)
-	if _, _, code := run(t, "", "migrate", "--reindex", "--from", "x"); code != 2 {
-		t.Fatalf("code = %d", code)
-	}
 	if _, _, code := run(t, "", "migrate", "--reindex", "--dry-run"); code != 2 {
 		t.Fatalf("code = %d", code)
 	}

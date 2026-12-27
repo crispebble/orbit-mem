@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,9 +19,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/install"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/memplugin"
-	"github.com/crispebble/orbit-mem/internal/migrate"
 	"github.com/crispebble/orbit-mem/internal/pack"
-	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/crispebble/orbit-mem/internal/update"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
@@ -40,63 +37,21 @@ func selfPath() string {
 
 func cmdMigrate(a *app, args []string) error {
 	fs := a.flags("migrate")
-	from := fs.String("from", "", i18n.T("flag.migrate.from"))
-	dry := fs.Bool("dry-run", false, i18n.T("flag.migrate.dry_run"))
 	reindex := fs.Bool("reindex", false, i18n.T("flag.migrate.reindex"))
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	if _, err := parse(fs, args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return exitCode(2) // 모르는 인자도 사용법 오류다. 무엇이 틀렸는지와 사용법은 FlagSet이 이미 냈다.
 	}
 	if *reindex {
-		if *from != "" || *dry {
-			return errUsage
-		}
 		return migrateReindex(a, *asJSON)
 	}
-	if *from == "" {
-		if *dry {
-			return errUsage
-		}
-		return migrateSchema(a, *asJSON)
-	}
-	s, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	if !*dry {
-		p, err := s.Snapshot(paths().Backups(), "before-migrate")
-		if err != nil {
-			return i18n.Errorf("cli.migrate.err.snapshot", err)
-		}
-		fmt.Fprintln(a.stderr, i18n.T("cli.migrate.snapshot", p))
-	}
-	roots := transcript.DefaultRoots()
-	var dirs []string
-	for _, f := range transcript.HostMemoryFiles(roots) {
-		dirs = append(dirs, filepath.Dir(f))
-	}
-	rep, err := migrate.Run(s, migrate.Options{From: *from, DryRun: *dry, HostMemoryDirs: dirs})
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return a.json(rep)
-	}
-	if *dry {
-		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.done_dry", rep.Records, rep.Imported, rep.Skipped))
-	} else {
-		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.done", rep.Records, rep.Imported, rep.Skipped))
-	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.migrate.by_state_kind", counts(rep.ByState), counts(rep.ByKind)))
-	fmt.Fprintln(a.stdout, i18n.T("cli.migrate.sources", rep.Sources, rep.FilesSame, rep.FilesChanged, rep.FilesUnknown, rep.ToJudge, rep.Absorbed))
-	for _, r := range rep.Rejected {
-		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.rejected", r.ID, r.Title, r.Reason))
-	}
-	return nil
+	return migrateSchema(a, *asJSON)
 }
 
-// migrateSchema is orbit-mem migrate without --from: the schema migration doctor points to
+// migrateSchema is orbit-mem migrate without --reindex: the schema migration doctor points to
 // (copy first, then migrate; a DB a newer orbit-mem made is left alone and is an error).
 func migrateSchema(a *app, asJSON bool) error {
 	s, err := openStore()
@@ -144,19 +99,6 @@ func migrateReindex(a *app, asJSON bool) error {
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.migrate.reindexed", n))
 	return nil
-}
-
-func counts(m map[string]int) string {
-	var keys []string
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var parts []string
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
-	}
-	return strings.Join(parts, " · ")
 }
 
 // localPluginDir is the local marketplace folder orbit-mem install builds for Codex (and for

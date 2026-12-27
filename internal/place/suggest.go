@@ -24,6 +24,24 @@ func isRepo(dir string) bool {
 	return err == nil
 }
 
+// InRepository says whether dir is a repository or lies inside one: dir or a folder above it has .git.
+// Symbolic links in dir are followed first; a dir that cannot be resolved is taken as given.
+func InRepository(dir string) bool {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	for {
+		if isRepo(dir) {
+			return true
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
+}
+
 var notName = regexp.MustCompile(`[^a-z0-9._-]+`)
 
 // productName turns a repository or folder name into a product name, or "" when nothing is left.
