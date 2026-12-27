@@ -118,15 +118,15 @@ func (r Reader) Said(s *memory.Store, host, session, quote string) (bool, error)
 }
 
 // ChangedAt is when the session's record was last written (the file's time, Unix ms), and 0 when there is no such
-// record or its time cannot be read. It opens nothing: it says cheaply that a session may hold words no request count
-// shows, such as the answers of a question card.
+// record (an empty file holds none) or its time cannot be read. It opens nothing: it says cheaply that a session may
+// hold words no request count shows, such as the answers of a question card.
 func (r Reader) ChangedAt(s *memory.Store, host, session string) (int64, error) {
 	path, err := s.TranscriptPath(host, session)
 	if err != nil || path == "" {
 		return 0, err
 	}
 	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() {
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return 0, nil
 	}
 	return st.ModTime().UnixMilli(), nil
