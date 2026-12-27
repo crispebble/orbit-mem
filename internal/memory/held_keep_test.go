@@ -484,8 +484,8 @@ func TestHeld_다시_저장_여러_건은_어느_차례로_되돌려도_빠진_�
 	}
 }
 
-// 저장, 판을 올리는 변경, 되돌리기, 되돌리기의 되돌리기를 있을 수 있는 모든 차례로 해 본다. 살아 있는 변경이 없으면
-// 빠진 채고, 저장만 섞였으면 살아 있는 저장 가운데 마지막 것의 날이다.
+// 저장, 판을 올리는 변경, 되돌리기, 되돌리기의 되돌리기를 있을 수 있는 모든 차례로 해 본다. 재검토일은 늘 지금 글을
+// 확인한 살아 있는 변경 가운데 마지막 것이 준 날이고, 그런 변경이 없으면 처음의 날이라 빠진 채다.
 func TestHeld_모든_차례에서_살아_있는_확인만_남는다(t *testing.T) {
 	aliases := []string{"배포 요일"}
 	body := "수요일 오전에 연다"
@@ -519,24 +519,29 @@ func TestHeld_모든_차례에서_살아_있는_확인만_남는다(t *testing.T
 		type line struct {
 			last  string // 이 변경에서 이어진 마지막 되돌리기
 			alive bool
-			at    int64
-			save  bool
+			at    int64  // 이 변경이 준 날(날을 옮기지 않았으면 0)
+			body  string // 그때의 글
 		}
 		var lines []line
 		for i, k := range p.start {
 			c.t = c.t.Add(time.Minute)
+			was := stateOf(t, s, m.ID)
+			l := line{alive: true}
 			if k == 'X' {
-				id, err := other(s, m.ID)
-				if err != nil {
+				var err error
+				if l.last, err = other(s, m.ID); err != nil {
 					t.Fatal(err)
 				}
-				lines = append(lines, line{last: id, alive: true})
-				continue
+			} else {
+				again := in
+				again.Body, again.Source = was.Body, Source{Kind: SourceSession, Ref: fmt.Sprint("host:", i)}
+				_, rep := mustSave(t, s, again)
+				l.last = rep.ChangeID
 			}
-			again := in
-			again.Body, again.Source = stateOf(t, s, m.ID).Body, Source{Kind: SourceSession, Ref: fmt.Sprint("host:", i)}
-			_, rep := mustSave(t, s, again)
-			lines = append(lines, line{last: rep.ChangeID, alive: true, save: true, at: stateOf(t, s, m.ID).ReviewAt})
+			if now := stateOf(t, s, m.ID); now.ReviewAt != was.ReviewAt {
+				l.at, l.body = now.ReviewAt, now.Body
+			}
+			lines = append(lines, l)
 		}
 		for _, n := range picks {
 			c.t = c.t.Add(time.Minute)
@@ -548,17 +553,14 @@ func TestHeld_모든_차례에서_살아_있는_확인만_남는다(t *testing.T
 				t.Fatal(err)
 			}
 			lines[n].last, lines[n].alive = res.ChangeID, !lines[n].alive
-			want, dead, onlySaves := m.ReviewAt, true, true
+			got, want := stateOf(t, s, m.ID), m.ReviewAt
 			for _, l := range lines {
-				dead = dead && !l.alive
-				onlySaves = onlySaves && l.save
-				if l.alive {
+				if l.alive && l.at != 0 && l.body == got.Body {
 					want = l.at
 				}
 			}
-			got := stateOf(t, s, m.ID).ReviewAt
-			if (dead || onlySaves) && got != want {
-				t.Errorf("%s %v: 재검토일 %d, want %d", p.start, picks, got, want)
+			if got.ReviewAt != want {
+				t.Errorf("%s %v: 재검토일 %d, want %d", p.start, picks, got.ReviewAt, want)
 				return
 			}
 		}
@@ -616,6 +618,51 @@ func TestHeld_되돌리고_다시_저장한_것도_마지막_저장의_날이_�
 	if got := stateOf(t, s, m.ID).ReviewAt; got != at[1] {
 		t.Errorf("재검토일 %d, want %d(살아 있는 마지막 저장)", got, at[1])
 	}
+}
+
+// 저장은 그때의 글만 확인한다: 합친 글을 다시 저장한 뒤 합치기를 되돌리면, 아무도 확인하지 않은 옛 글은 빠진 채다.
+func TestHeld_합친_글의_저장은_옛_글을_확인하지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	learn := func(title, body string) Memory {
+		in := aiLearns(KindLesson, title, "")
+		in.Body, in.ReviewAfterDays = body, heldPeriod
+		m, _ := mustSave(t, s, in)
+		return m
+	}
+	a, b := learn("로그 줄의 모양", "한 줄에 사건 하나"), learn("배포 창의 요일", "화요일 오전")
+	lapse(c)
+	a = stateOf(t, s, a.ID)
+	if _, err := s.AutoApply(AutoInput{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{a.ID, b.ID},
+		Payload: Payload{MergedTitle: a.Title, MergedBody: "합친 글"}}); err != nil {
+		t.Fatal(err)
+	}
+	merge := lastChange(t, s)
+	in := aiLearns(KindLesson, a.Title, "")
+	in.Body, in.Source = "합친 글", Source{Kind: SourceSession, Ref: "host:merged"}
+	if saved, _ := mustSave(t, s, in); saved.ID != a.ID || saved.HeldForReview(c.t) {
+		t.Fatalf("합친 기억의 다시 저장: %s, held %v", saved.ID, saved.HeldForReview(c.t))
+	}
+	revert(t, s, merge)
+	if got := stateOf(t, s, a.ID); got.Body != a.Body {
+		t.Fatalf("되돌린 글 %q", got.Body)
+	}
+	stillHeld(t, s, c, "합치기 되돌리기", a)
+}
+
+// 앞의 확인을 되돌려도, 그 뒤에 같은 글을 다시 저장한 확인은 남는다.
+func TestHeld_앞의_확인을_되돌려도_뒤의_저장은_남는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	m := heldMemory(t, s, c, in)
+	if _, err := s.Reviewed(m.ID, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	reviewed := lastChange(t, s)
+	c.t = c.t.Add(time.Minute)
+	in.Source = Source{Kind: SourceSession, Ref: "host:again"}
+	mustSave(t, s, in)
+	revert(t, s, reviewed)
+	backAgain(t, s, c, "재검토 되돌리기", m)
 }
 
 // 다른 세션이 고정한 것까지 세션마다 되돌려도 빠진 채다.

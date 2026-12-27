@@ -122,6 +122,9 @@ type reviewMove struct {
 	Memory string `json:"memory"`
 	From   int64  `json:"from"`
 	To     int64  `json:"to"`
+	// Version is the version of the memory the change left, whose text and period the new date is for. It is set on
+	// a move kept in a ledger line.
+	Version int `json:"version,omitempty"`
 }
 
 // keptMoves are the moves of cs that the states before of its line do not hold, one for each memory: a memory
@@ -146,6 +149,7 @@ func (cs *changeSet) keptMoves(q querier) ([]reviewMove, error) {
 		if b, noted := cs.before[v.Memory]; (noted && b.Version != m.Version) || m.ReviewAt != v.To || v.From == v.To {
 			continue
 		}
+		v.Version = m.Version
 		out = append(out, v)
 	}
 	return out, nil
@@ -797,7 +801,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		}
 		if m.hasShortPeriod() {
 			// 이전 상태의 날을 준 저장을 그 사이에 되돌렸으면, 그 날을 되살리지 않는다.
-			if m.ReviewAt, err = settledReviewTx(tx, m.ID, m.ReviewAt, e.ID); err != nil {
+			if m.ReviewAt, err = settledReviewTx(tx, m, e.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -861,7 +865,8 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 // (NoteReviewMoved), and gives their memories. The move is kept in cs, for the states before of its line.
 func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 	root := e
-	for root.RevertOf != "" {
+	for seen := map[string]bool{}; root.RevertOf != "" && !seen[root.ID]; { // seen: 손으로 고친 DB의 고리에서 멈춘다
+		seen[root.ID] = true
 		var err error
 		if root, err = ledgerLineTx(tx, root.RevertOf); err != nil {
 			return nil, err
@@ -879,7 +884,7 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		at, err := settledReviewTx(tx, m.ID, m.ReviewAt, e.ID)
+		at, err := settledReviewTx(tx, m, e.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -898,59 +903,67 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 	return out, nil
 }
 
-// settledReviewTx is what the review date at of memory id comes to with the saves that stand now: a date given by
-// a save that is undone goes back to the one before it, and a date that a standing save moved goes on to the one it
-// gave. A date that no save gave, such as that of a later confirmation, stays. So the order of undoing, the
-// versions written in between and the undo of an undo do not matter. undoing is the line being undone now.
-func settledReviewTx(tx *sql.Tx, id string, at int64, undoing string) (int64, error) {
-	lines, err := ledgerLinesTx(tx, `revert_of='' AND notes LIKE ? AND notes LIKE ?`, `%"`+NoteReviewMoved+`"%`, `%"`+id+`"%`)
+// settledReviewTx is what the review date of m comes to with the changes that stand now: a date given by a change that
+// is undone goes back to the one before it, and a standing change that confirmed the text m has, with the period m
+// has, still counts. A date no change gave stays. So the order of undoing, the versions written in between and the
+// undo of an undo do not matter, and nothing confirms a text but the one it left. undoing is the line being undone
+// now.
+func settledReviewTx(tx *sql.Tx, m Memory, undoing string) (int64, error) {
+	id := `%"` + m.ID + `"%`
+	lines, err := ledgerLinesTx(tx, `revert_of='' AND (before LIKE ? OR notes LIKE ?)`, id, id)
 	if err != nil {
 		return 0, err
 	}
-	var standing []reviewMove
-	undone := map[int64]int64{} // 되돌린 저장이 준 날 → 그 앞의 날
+	undone := map[int64]int64{} // 되돌린 변경이 준 날 → 그 앞의 날
+	var standing int64
 	for _, l := range lines {
-		moves, err := movesOf(l.Notes)
+		v, left, ok, err := reviewMoveOfTx(tx, l, m.ID)
 		if err != nil {
 			return 0, err
+		}
+		if !ok {
+			continue
 		}
 		n, err := revertsOfTx(tx, l.ID, undoing)
 		if err != nil {
 			return 0, err
 		}
-		for _, v := range moves {
-			switch {
-			case v.Memory != id:
-			case n%2 == 1:
-				undone[v.To] = v.From
-			default:
-				standing = append(standing, v)
-			}
+		if n%2 == 1 {
+			undone[v.To] = v.From
+		} else if left.Title == m.Title && left.Body == m.Body && left.ReviewDays == m.ReviewDays {
+			standing = max(standing, v.To)
 		}
 	}
-	back := func(at int64) int64 {
-		for range undone {
-			from, ok := undone[at]
-			if !ok {
-				break
-			}
-			at = from
+	at := m.ReviewAt
+	for range undone {
+		from, ok := undone[at]
+		if !ok {
+			break
 		}
-		return at
+		at = from
 	}
-	at = back(at)
-	for {
-		next := at
-		for _, v := range standing {
-			if back(v.From) == at {
-				next = max(next, v.To)
-			}
-		}
-		if next == at {
-			return at, nil
-		}
-		at = next
+	return max(at, standing), nil
+}
+
+// reviewMoveOfTx is how line e moved the review date of memory id, with a version of it or without one, and the
+// version the line left; ok is false when it did not move it.
+func reviewMoveOfTx(tx *sql.Tx, e LedgerEntry, id string) (v reviewMove, left Memory, ok bool, err error) {
+	moves, err := movesOf(e.Notes)
+	if err != nil {
+		return v, left, false, err
 	}
+	if i := slices.IndexFunc(moves, func(v reviewMove) bool { return v.Memory == id }); i >= 0 {
+		v = moves[i]
+		left, ok, err = versionSnapshotTx(tx, id, v.Version)
+		return v, left, ok, err
+	}
+	i := slices.IndexFunc(e.Before.Memories, func(m Memory) bool { return m.ID == id })
+	if i < 0 {
+		return v, left, false, nil
+	}
+	b := e.Before.Memories[i]
+	left, ok, err = versionSnapshotTx(tx, id, b.Version+1)
+	return reviewMove{Memory: id, From: b.ReviewAt, To: left.ReviewAt, Version: left.Version}, left, ok && left.ReviewAt != b.ReviewAt, err
 }
 
 // revertsOfTx counts the reverts that follow each other from ledger line id on, the one of undoing (being written
@@ -1616,6 +1629,19 @@ type VersionRestore struct {
 	ExpiryReset bool `json:"expiryReset,omitempty"`
 }
 
+// versionSnapshotTx is version of memory id as it was written; ok is false when there is no such version.
+func versionSnapshotTx(tx *sql.Tx, id string, version int) (m Memory, ok bool, err error) {
+	var raw string
+	err = tx.QueryRow(`SELECT snapshot FROM memory_versions WHERE memory_id=? AND version=?`, id, version).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, false, nil
+	} else if err != nil {
+		return m, false, err
+	}
+	m, err = decodeSnapshot([]byte(raw))
+	return m, err == nil, err
+}
+
 // RestoreVersion puts version of memory id back as a new version on top of the one it has now: its kind, scope, title,
 // body, tags, topic, tools, aliases and lifecycle, as current. A restore is always done when the version passes the
 // entry check (screenSnapshot; one that does not is refused with the check it failed, *RejectError, and nothing is
@@ -1631,16 +1657,12 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		return res, err
 	}
 	err := s.inTx(func(tx *sql.Tx) error {
-		var raw string
-		err := tx.QueryRow(`SELECT snapshot FROM memory_versions WHERE memory_id=? AND version=?`, id, version).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return i18n.Errorf("memory.err.no_version", ErrInvalid, id, version)
-		} else if err != nil {
-			return err
-		}
-		snap, err := decodeSnapshot([]byte(raw))
+		snap, ok, err := versionSnapshotTx(tx, id, version)
 		if err != nil {
 			return err
+		}
+		if !ok {
+			return i18n.Errorf("memory.err.no_version", ErrInvalid, id, version)
 		}
 		if snap, err = screenSnapshot(snap); err != nil {
 			return fmt.Errorf("%w (%s v%d)", err, id, version)
