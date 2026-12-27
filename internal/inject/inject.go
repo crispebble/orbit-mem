@@ -433,12 +433,17 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 // candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning, the kinds of the memories and the
 // current memories themselves, so the find does not read them again.
 func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
+	return candidatesSeen(s, pl, opts, bundle, func() memory.Viewer { vw, _ := s.Viewer(); return vw })
+}
+
+// candidatesSeen is candidatesAt judged by viewer, which is asked once, after the memories are read.
+func candidatesSeen(s *memory.Store, pl place.Place, opts Options, bundle []string, viewer func() memory.Viewer) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
 	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
 	if err != nil {
 		return nil, nil, by, err
 	}
-	vw, _ := s.Viewer()
+	vw := viewer()
 	if by.Mean != nil {
 		by.Kinds = vw.RecallKinds(active)
 	}
@@ -876,32 +881,19 @@ func (th thresholds) coverFor(n int) float64 {
 	return th.cover
 }
 
-// words are the words of text the recall matches, as s's recall takes them (memory.Store.RecallWords): a
-// request's meaningful words, a task's content words. When the store cannot be read they are the words
-// without it (the recall fails then anyway).
+// words are the words of a request the recall matches (memory.Store.RecallWords). When the store cannot be read
+// they are the words without it (the recall fails then anyway). The recall of a task takes its words and its
+// memories from memory.TaskSearch instead (taskRecall).
 func (th thresholds) words(s *memory.Store, text string) []string {
-	var words []string
-	var err error
-	if th.task {
-		if words, err = s.TaskRecallWords(text); err != nil {
-			return memory.TaskWords(text)
-		}
-		return words
-	}
-	if words, err = s.RecallWords(text); err != nil {
+	words, err := s.RecallWords(text)
+	if err != nil {
 		return memory.MeaningfulWords(text)
 	}
 	return words
 }
 
-// hits are the memories in states that text matches, measured as this recall measures them.
-func (th thresholds) hits(s *memory.Store, text string, states ...string) ([]memory.RecallHit, error) {
-	if th.task {
-		return s.TaskRecallHitsIn(text, states...)
-	}
-	if len(states) > 0 {
-		return s.RecallHitsIn(text, states...)
-	}
+// hits are the current memories a request matches, measured as th.mean says.
+func (th thresholds) hits(s *memory.Store, text string) ([]memory.RecallHit, error) {
 	return s.RecallHitsMeaning(text, th.mean)
 }
 
@@ -928,8 +920,8 @@ func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Pl
 	return rankHits(s, cfg, memory.Viewer{}, pl, prompt, kept) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다
 }
 
-// found are the live memories prompt matches, as this recall measures them: none when prompt has fewer words
-// than the recall needs or the find fails. One find serves the recall and its old-version count (oldVersions).
+// found are the live memories a request matches, as this recall measures them: none when prompt has fewer words
+// than the recall needs or the find fails.
 func (th thresholds) found(s *memory.Store, prompt string) []memory.RecallHit {
 	if len(th.words(s, prompt)) < max(minRecallWords, th.minWords) {
 		return nil

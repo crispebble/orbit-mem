@@ -96,11 +96,31 @@ func imperative(w string) bool {
 // share of its content words and the title share (titleShares), with the X의 the store knows as X taken off
 // (TaskRecallWords). A task without content words matches nothing.
 func (s *Store) TaskRecallHitsIn(task string, states ...string) ([]RecallHit, error) {
-	words, query, err := s.resolvedWords(taskWords(task, false), taskWords(task, true))
+	search, err := s.TaskSearchOf(task)
 	if err != nil {
 		return nil, err
 	}
-	hits, err := s.recallHitsOf(words, strings.Join(query, " "), states)
+	return s.TaskSearchHits(search, nil, states...)
+}
+
+// TaskSearch is a delegated task resolved against the store once, for a caller that runs more than one find of
+// it (TaskSearchHits). Words are TaskRecallWords of the task.
+type TaskSearch struct {
+	Words []string
+	query []string
+}
+
+// TaskSearchOf resolves task.
+func (s *Store) TaskSearchOf(task string) (TaskSearch, error) {
+	words, query, err := s.resolvedWords(taskWords(task, false), taskWords(task, true))
+	return TaskSearch{Words: words, query: query}, err
+}
+
+// TaskSearchHits is TaskRecallHitsIn of a resolved task. known is RecallBy.Known: current memories the caller
+// has read, or nil.
+func (s *Store) TaskSearchHits(t TaskSearch, known map[string]Memory, states ...string) ([]RecallHit, error) {
+	words := t.Words
+	hits, err := s.recallHitsBy(words, strings.Join(t.query, " "), states, nil, &RecallBy{Known: known})
 	if err != nil || len(hits) == 0 {
 		return hits, err
 	}

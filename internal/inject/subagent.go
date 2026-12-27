@@ -48,7 +48,7 @@ func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injec
 	vw, _ := s.Viewer()
 	role, coreIDs := roleLines(s, vw)
 	if cfg.RecallMode() == config.RecallAuto && strings.TrimSpace(task) != "" {
-		b.WriteString(taskRecall(s, cfg, at(cfg, scope), task, coreIDs, &inj))
+		b.WriteString(taskRecall(s, cfg, vw, at(cfg, scope), task, coreIDs, &inj))
 	}
 	if role != "" {
 		b.WriteString(role)
@@ -110,13 +110,22 @@ func roleLines(s *memory.Store, vw memory.Viewer) (string, []string) {
 
 // taskRecall is the recall share for a task, "" without a match. The memories of the user core (in the
 // role share) are left out; the old versions it saw are counted, never named.
-func taskRecall(s *memory.Store, cfg config.Config, pl place.Place, task string, coreIDs []string, inj *Injection) string {
-	byID, _, err := CandidatesAt(s, pl, Options{}, coreIDs)
+// vw is the one SubagentStart judged the role lines by.
+func taskRecall(s *memory.Store, cfg config.Config, vw memory.Viewer, pl place.Place, task string, coreIDs []string, inj *Injection) string {
+	byID, _, by, err := candidatesSeen(s, pl, Options{}, coreIDs, func() memory.Viewer { return vw })
 	if err != nil {
 		return ""
 	}
 	th := taskThresholds(cfg)
-	found := th.found(s, task) // 위임 회상과 옛 판 셈이 같이 쓴다(같은 찾기를 두 번 돌리지 않는다)
+	// 위임 글의 낱말은 한 번만 풀고, 찾기는 위에서 읽은 기억을 그대로 쓴다.
+	search, err := s.TaskSearchOf(task)
+	if err != nil || len(search.Words) < max(minRecallWords, th.minWords) {
+		return ""
+	}
+	found, err := s.TaskSearchHits(search, by.Known) // 위임 회상과 옛 판 셈이 같이 쓴다(같은 찾기를 두 번 돌리지 않는다)
+	if err != nil {
+		return ""
+	}
 	hits := recallHitsOf(s, cfg, th, pl, task, found, byID, nil, nil)
 	if len(hits) > maxTaskRecall {
 		hits = hits[:maxTaskRecall]
@@ -132,7 +141,7 @@ func taskRecall(s *memory.Store, cfg config.Config, pl place.Place, task string,
 	conflicts := newConflictReader(s, hitIDs, pl)
 	head := taskRecallHead + "\n"
 	oldLine := ""
-	if n := oldVersions(s, th, pl, task, found); n > 0 {
+	if n := oldVersions(s, th, vw, pl, search, found); n > 0 {
 		oldLine = fmt.Sprintf("- 옛 판 %d개 뺌 — 낡거나 대체된 판이라 따르지 않는다\n", n)
 	}
 	type entry struct {
@@ -190,9 +199,8 @@ func reasonLine(h memory.RecallHit) string {
 
 // oldVersions counts the old versions in reach that a task matches by the task gate (taskThresholds.pass):
 // stale memories, and live ones recall leaves out as an older value of their topic or past their days. live
-// are the live memories the task matched (thresholds.found), so only the stale ones are looked up here.
-func oldVersions(s *memory.Store, th thresholds, pl place.Place, task string, live []memory.RecallHit) int {
-	vw, _ := s.Viewer()
+// are the live memories the task matched, so only the stale ones are looked up here.
+func oldVersions(s *memory.Store, th thresholds, vw memory.Viewer, pl place.Place, search memory.TaskSearch, live []memory.RecallHit) int {
 	n := 0
 	count := func(found []memory.RecallHit, stale bool) {
 		for _, h := range found {
@@ -206,7 +214,7 @@ func oldVersions(s *memory.Store, th thresholds, pl place.Place, task string, li
 		}
 	}
 	count(live, false)
-	if old, err := th.hits(s, task, memory.StateSuperseded, memory.StateRemoved); err == nil {
+	if old, err := s.TaskSearchHits(search, nil, memory.StateSuperseded, memory.StateRemoved); err == nil {
 		count(old, true)
 	}
 	return n
