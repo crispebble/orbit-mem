@@ -378,13 +378,16 @@ var (
 	openWords = []string{"그저께", "그제", "어제", "오늘", "내일", "모레", "내년", "작년", "올해"}
 	// openLongerWords are the words that only start like one of openWords and are no date.
 	openLongerWords = []string{"오늘날", "그제야", "그제서야", "그제품", "모레시계", "모레노", "내일채움", "내일배움", "오늘의집"} // 「그제품」은 「그 제품」을 붙여 쓴 것이다
+	// boundNouns follow 「일」「인」 of 이다 (「다음 주일 수도 있다」「다음 주인 줄」). They are one syllable, so what
+	// comes after them has to be a tail too: 「다음 주일 수요예배」 is about a Sunday.
+	boundNouns = []string{"데", "수", "줄", "셈", "걸", "거", "게"}
 )
 
 // deicticEnds says whether the date word w, followed by rest, is to be rewritten. A day or year word is,
 // unless it starts one of openLongerWords, and so is a week or month word written together (「지난주」). One
 // written apart (「지난 주」) is when rest goes on as that word would: with tails, with 「임」 at the end of the
 // Hangul (「다음 주임」 says 「it is next week」 far more often than it names a job title), or with 「일」「인」
-// before 「것」「듯」「텐데」「데」.
+// before 「것」「듯」「텐데」 or one of boundNouns.
 func deicticEnds(w, rest string) bool {
 	if slices.Contains(openWords, w) {
 		return !slices.ContainsFunc(openLongerWords, func(long string) bool { return strings.HasPrefix(w+rest, long) })
@@ -404,8 +407,10 @@ func deicticEnds(w, rest string) bool {
 		if strings.HasPrefix(after, "것") || strings.HasPrefix(after, "듯") || strings.HasPrefix(after, "텐데") {
 			return true
 		}
-		if tail, ok := strings.CutPrefix(after, "데"); ok && endsKoWord(tail, nil) { // 「데이터」는 「데」가 아니다
-			return true
+		for _, noun := range boundNouns {
+			if tail, ok := strings.CutPrefix(after, noun); ok && endsKoWord(tail, nil) { // 「데이터」는 「데」가 아니다
+				return true
+			}
 		}
 	}
 	return endsKoWord(rest, openWords)
