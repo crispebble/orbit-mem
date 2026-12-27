@@ -184,3 +184,47 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 		t.Errorf("대체된 기억 = %q", got)
 	}
 }
+
+// 오래전에 시작해 아직 쓰는 세션: 처음 며칠의 기록만 합계로 바뀌었고 새 기록은 있다.
+func TestDiagnose_오래_이어진_세션의_처음_기록이_합계로_바뀌었으면_말한다(t *testing.T) {
+	s := store(t)
+	m := save(t, s, memory.KindRule, "배포 전에 시험을 돌린다", "", memory.ScopeGlobal, true)
+	now := s.Now()
+	start := func(session string, daysAgo int) {
+		t.Helper()
+		at := now.AddDate(0, 0, -daysAgo).UnixMilli()
+		if _, err := s.DB().Exec(`INSERT INTO activity(host, session, started_at, last_at) VALUES('claude',?,?,?)`, session, at, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordEvent(memory.Event{Kind: memory.EventInjectTool, Host: "claude", Session: session}, map[string]any{"memoryIds": []string{"m-x"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noted := func(session string) bool {
+		d := Diagnose(s, config.Default(), DiagnoseInput{ID: m.ID, Scope: here, Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
+		return slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "records_kept" })
+	}
+	start("long", 40)
+	start("young", 5)
+	if err := s.RecordEvent(memory.Event{Kind: memory.EventDayInject, Host: "codex", Day: memory.Day(now.AddDate(0, 0, -35))}, memory.InjectTotals{Prompts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if noted("long") {
+		t.Error("다른 호스트의 합계뿐인데 말한다")
+	}
+	if err := s.RecordEvent(memory.Event{Kind: memory.EventDayInject, Host: "claude", Day: memory.Day(now.AddDate(0, 0, -35))}, memory.InjectTotals{Prompts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !noted("long") {
+		t.Error("처음 며칠의 기록이 합계로 바뀐 세션인데 말하지 않는다")
+	}
+	if noted("young") {
+		t.Error("합계로 바뀐 날보다 뒤에 시작한 세션인데 말한다")
+	}
+	if err := s.RecordEvent(memory.Event{Kind: memory.EventInjectPrompt, Host: "claude", Session: "long"}, map[string]any{"memoryIds": []string{m.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if noted("long") {
+		t.Error("이 기억의 기록이 있는데 말한다")
+	}
+}

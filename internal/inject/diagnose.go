@@ -87,7 +87,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	}
 	defer d.finish()
 	// 어느 단계에서 멈추든 말한다: 옛 세션을 물을 때는 그 기억이 이미 대체됐거나 범위 밖일 수 있다.
-	if in.Session != "" && cfg.HistoryDays > 0 && recordsGone(s, in.Session) {
+	if in.Session != "" && cfg.HistoryDays > 0 && recordsGone(s, in.Session, in.ID) {
 		d.Notes = append(d.Notes, Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}})
 	}
 	m, err := s.Get(in.ID)
@@ -318,13 +318,54 @@ func (d *Diagnosis) finish() {
 	}
 }
 
-// recordsGone says whether session has no injection record and the daily tidy turned old ones into totals
-// (memory.EventDayInject): what was put into it may have been recorded once.
-func recordsGone(s *memory.Store, session string) bool {
-	var gone bool
-	err := s.DB().QueryRow(`SELECT NOT EXISTS (SELECT 1 FROM events WHERE session=? AND kind IN (?,?,?,?)) AND EXISTS (SELECT 1 FROM events WHERE kind=?)`,
-		session, memory.EventInjectSessionStart, memory.EventInjectPrompt, memory.EventInjectTool, memory.EventInjectSubagent, memory.EventDayInject).Scan(&gone)
-	return err == nil && gone
+// recordsGone says whether session has no injection record of memory id although it may have had one that the daily
+// tidy turned into totals (memory.EventDayInject): the session has no injection record at all while there are totals,
+// or it is a long one, begun on its host no later than a day that became totals, whose newer records are still there.
+func recordsGone(s *memory.Store, session, id string) bool {
+	for _, kind := range []string{memory.EventInjectSessionStart, memory.EventInjectPrompt, memory.EventInjectTool, memory.EventInjectSubagent} {
+		if len(sessionEvents(s, session, "", id, kind)) > 0 {
+			return false
+		}
+	}
+	var left bool
+	if err := s.DB().QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE session=? AND kind IN (?,?,?,?))`,
+		session, memory.EventInjectSessionStart, memory.EventInjectPrompt, memory.EventInjectTool, memory.EventInjectSubagent).Scan(&left); err != nil {
+		return false
+	}
+	totaled := lastTotals(s)
+	if !left {
+		return len(totaled) > 0
+	}
+	rows, err := s.DB().Query(`SELECT host, started_at FROM activity WHERE session=?`, session)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var host string
+		var at int64
+		if rows.Scan(&host, &at) == nil && at > 0 && totaled[host] >= memory.Day(time.UnixMilli(at)) {
+			return true
+		}
+	}
+	return false
+}
+
+// lastTotals is the latest day of each host whose injection records became totals.
+func lastTotals(s *memory.Store) map[string]string {
+	rows, err := s.DB().Query(`SELECT COALESCE(host,''), MAX(day) FROM events WHERE kind=? GROUP BY 1`, memory.EventDayInject)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	last := map[string]string{}
+	for rows.Next() {
+		var host, day string
+		if rows.Scan(&host, &day) == nil {
+			last[host] = day
+		}
+	}
+	return last
 }
 
 type sessionEvent struct {
