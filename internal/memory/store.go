@@ -922,7 +922,13 @@ func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now i
 		return false, err
 	}
 	if m.State == StateCurrent {
+		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
+		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
+		from := m.ReviewAt
 		m.confirm(now)
+		if m.hasShortPeriod() && m.ReviewAt != from {
+			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
+		}
 	}
 	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
 		m.Body = body

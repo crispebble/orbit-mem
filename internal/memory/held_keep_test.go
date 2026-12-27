@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -220,4 +221,68 @@ func TestProposal_합친_기억은_가장_짧은_주기를_잇는다(t *testing.
 	n := save("타 교훈", 0)
 	got = merge(true, "타 교훈", "카와 타를 합친 본문", n.ID, l.ID)
 	want("자동, 같은 제목, 다른 쪽이 확인 전", got, 30, l.ReviewAt)
+}
+
+// lineOf is the newest ledger line of kind kind that changed memory id.
+func lineOf(t *testing.T, s *Store, id, kind string) LedgerEntry {
+	t.Helper()
+	lines, err := s.Ledger(LedgerFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out LedgerEntry
+	for _, e := range lines {
+		if e.ProposalKind == kind && slices.Contains(e.Targets, id) && e.At >= out.At {
+			out = e
+		}
+	}
+	if out.ID == "" {
+		t.Fatalf("no %s line of %s", kind, id)
+	}
+	return out
+}
+
+func revert(t *testing.T, s *Store, change string) {
+	t.Helper()
+	if _, err := s.Revert(change, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 배우는 정리가 빠진 기억을 제자리에서 고친 뒤 되돌리면, 고치기 전처럼 빠진 채다.
+func TestHeld_배우는_정리를_되돌려도_돌아오지_않는다(t *testing.T) {
+	for _, c2 := range []struct{ name, body string }{{"같은 본문", "로그 한 줄에 사건 하나를 적는다"}, {"새 본문", "로그는 사건마다 적는다"}} {
+		t.Run(c2.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			in := aiLearns(KindLesson, "로그는 한 줄로 남긴다", "")
+			in.Body, in.Scope = "로그 한 줄에 사건 하나를 적는다", ScopeGlobal
+			m := heldMemory(t, s, c, in)
+			second := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+			second.Body, second.Scope = "화요일 오전에 연다", ScopeGlobal
+			other := heldMemory(t, s, c, second)
+			m = stateOf(t, s, m.ID)
+			tk, ids := materialRun(t, s, LearnOptions{})
+			sup := addItem(ids[0], m.Title, c2.body)
+			sup.Kind, sup.MemoryID, sup.MemoryKind, sup.Tags = LearnSupersede, m.ID, KindLesson, []string{"로그"}
+			// 같은 보고의 다른 항목: 더하기 하나, 출처만 붙어 거절되는 것 하나.
+			dup := addItem(ids[1], other.Title, other.Body)
+			dup.Kind, dup.MemoryKind = LearnSupersede, KindLesson
+			dup.MemoryID = other.ID
+			rs := report(t, s, tk, LearnOptions{}, sup, addItem(ids[2], "새로 배운 것", "본문"), dup)
+			wantResult(t, rs[0], true, "")
+			wantResult(t, rs[1], true, "")
+			wantResult(t, rs[2], false, LearnRejectSkipped)
+			stillHeld(t, s, c, "거절된 항목", other)
+			line := lineOf(t, s, m.ID, ChangeLearnReport)
+			if slices.Contains(line.Targets, other.ID) {
+				t.Errorf("거절된 항목의 기록이 남았습니다: %v", line.Targets)
+			}
+			revert(t, s, line.ID)
+			if got := stateOf(t, s, m.ID); got.Body != m.Body || len(got.Tags) != 0 {
+				t.Fatalf("되돌려지지 않았습니다: %+v", got)
+			}
+			stillHeld(t, s, c, "정리 되돌리기", m)
+			stillHeld(t, s, c, "정리 되돌리기의 거절 항목", other)
+		})
+	}
 }

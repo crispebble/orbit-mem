@@ -109,11 +109,37 @@ type changeSet struct {
 	dropped     []PinDrop
 	displaced   []string // 되살린 기억에 주제 자리를 내준, 그 줄과 무관한 기억(되돌리기·복원 결과에 실음)
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
+	moves       []reviewMove
+}
+
+// reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
+// once more), from From to To.
+type reviewMove struct {
+	Memory string
+	From   int64
+	To     int64
+}
+
+// noteReviewMoveTx keeps that the change of tx is moving the review date of memory id from from to to.
+func noteReviewMoveTx(tx *sql.Tx, id string, from, to int64) {
+	if cs := changeOf(tx); cs != nil {
+		cs.moves = append(cs.moves, reviewMove{Memory: id, From: from, To: to})
+	}
+}
+
+// unmoved is m, as read now to be kept as the state before the change, with the review date it had before the
+// change moved it.
+func (cs *changeSet) unmoved(m Memory) Memory {
+	if i := slices.IndexFunc(cs.moves, func(v reviewMove) bool { return v.Memory == m.ID }); i >= 0 {
+		m.ReviewAt = cs.moves[i].From
+	}
+	return m
 }
 
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
+	moves                                                                                  int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -136,7 +162,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 		if _, ok := dst.before[id]; ok || slices.Contains(dst.created, id) {
 			continue
 		}
-		dst.before[id] = cs.before[id]
+		dst.before[id] = dst.unmoved(cs.before[id])
 		dst.order = append(dst.order, id)
 	}
 	for _, id := range cs.created {
@@ -155,6 +181,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.dropped = append(dst.dropped, cs.dropped...)
 	dst.displaced = append(dst.displaced, cs.displaced...)
 	dst.expiryReset = append(dst.expiryReset, cs.expiryReset...)
+	dst.moves = append(dst.moves, cs.moves...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -172,7 +199,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -186,7 +213,7 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.order, cs.created, cs.sources = cs.order[:m.order], cs.created[:m.created], cs.sources[:m.sources]
 	cs.sourcesGone, cs.links, cs.linksGone = cs.sourcesGone[:m.gone], cs.links[:m.links], cs.linksGone[:m.linksGone]
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
-	cs.displaced, cs.expiryReset = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset]
+	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
 }
 
 func (cs *changeSet) empty() bool {
@@ -210,7 +237,7 @@ func noteBeforeTx(tx *sql.Tx, id string) error {
 	if err != nil {
 		return err
 	}
-	cs.before[id] = m
+	cs.before[id] = cs.unmoved(m)
 	cs.order = append(cs.order, id)
 	return nil
 }

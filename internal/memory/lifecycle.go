@@ -159,7 +159,12 @@ func (m Memory) Freshness(now time.Time) string {
 // head and hides the older value. A held memory stays findable: nothing about it changes, and a confirmation
 // moves its review date (confirm).
 func (m Memory) HeldForReview(now time.Time) bool {
-	return m.Retention != RetentionVolatile && m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays && m.Freshness(now) == FreshReviewDue
+	return m.hasShortPeriod() && m.Freshness(now) == FreshReviewDue
+}
+
+// hasShortPeriod says whether m is one that is held once its review date has passed (HeldForReview).
+func (m Memory) hasShortPeriod() bool {
+	return m.Retention != RetentionVolatile && m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays
 }
 
 // AgeWeight is the age decay of recall ranking: full weight for 30 days since
