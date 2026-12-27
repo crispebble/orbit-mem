@@ -601,6 +601,48 @@ func TestLearnReads_옛_버전의_정리만_돈_동안은_기다린_것으로_�
 	}
 }
 
+// 이 버전의 정리 뒤 3주 동안 옛 버전만 주마다 정리했다. 그동안 쌓인 세션을 이 버전의 다음 정리가 한 번에 다 싣지 못해도, 옛 정리를 기다린
+// 차례로 치지 않으므로 그 뒤의 정리가 나머지를 준다.
+func TestLearnReads_옛_버전의_정리를_사이에_두고_못_읽은_세션도_끝까지_읽는다(t *testing.T) {
+	s, c := newTestStore(t)
+	f := newFakeRecords()
+	f.fillers(t, s, "a", 5)
+	tk := mustAcquire(t, s)
+	mustMaterial(t, s, tk, f.options(1))
+	mustDone(t, s, tk)
+	want := map[string]bool{}
+	for day := 1; day <= 21; day++ {
+		c.t = c.t.Add(24 * time.Hour)
+		id := fmt.Sprintf("d%02d", day)
+		f.said(t, s, id, hoursAgo(s, 1), strings.Repeat("가", 7000))
+		want[id] = true
+		if day%7 == 0 {
+			old := mustAcquire(t, s)
+			if _, err := s.DB().Exec(`UPDATE learn_runs SET state='done', material_at=?, done_at=? WHERE id=?`, s.nowMs(), s.nowMs(), old.RunID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for run := 0; run < 6 && len(want) > 0; run++ {
+		c.t = c.t.Add(25 * time.Hour)
+		if len(want) < LearnMinSessions {
+			for _, id := range f.fillers(t, s, "new", LearnMinSessions) {
+				want[id] = true
+			}
+		}
+		tk := mustAcquire(t, s)
+		for _, id := range sessionIDs(mustMaterial(t, s, tk, f.options(1))) {
+			delete(want, id)
+		}
+		if counts := mustDone(t, s, tk); counts[LearnCountAged] != 0 || counts[LearnCountLeft] != len(want) {
+			t.Fatalf("run %d: counts %v, %d left", run, counts, len(want))
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("never given: %v", want)
+	}
+}
+
 // 기준 18 뒷부분: 3주 동안 정리가 없었으면 그 3주의 세션이 모두 대상이다. 이 표가 생기기 전에 끝난 정리 뒤여도 같다.
 func TestLearnReads_3주_동안_정리가_없었으면_그_3주를_모두_읽는다(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
