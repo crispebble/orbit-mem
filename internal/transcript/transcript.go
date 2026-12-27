@@ -1,9 +1,10 @@
 // Package transcript knows the hosts' own files. It finds the hosts' data directories and the memory
 // files the hosts keep themselves (Claude Code's automatic memory, Codex's memories), for the
 // host-memory check. It reads Claude Code's conversation records (JSONL): Reader takes from them
-// what the person said, for the user's-words check of a quote (a host.UtteranceSource), and gives a
-// session's digest for a learning run. The record's
-// format is known here only; the memory package gets cursors and words, never the format.
+// what the person said, for the user's-words check of a quote (a host.UtteranceSource), and for a
+// learning run gives the digest of a window of a session (memory.LearnWindow) and says whether the person
+// said a quote in it. The record's format is known here only; the memory package gets cursors and words,
+// never the format.
 package transcript
 
 import (

@@ -17,7 +17,8 @@ import (
 
 // 배우는 정리. 모델은 이 패키지가 부르지 않는다: 호스트의 정리
 // 에이전트가 표(ticket)를 받아 재료(LearnMaterial)를 읽고 결과(LearnReport)를 내고 끝낸다(LearnDone). 이 파일은 때 판정과
-// 잠금 표의 일생을, learn_material.go는 재료를, learn_report.go는 결과 검증과 적용을 맡는다.
+// 잠금 표의 일생을, learn_reads.go는 세션마다 어디까지 읽었는지를, learn_material.go는 재료를, learn_report.go는 결과 검증과 적용을
+// 맡는다.
 //
 // 불변식.
 //   - 살아 있는 표(state open·material)는 DB 전체에 많아야 하나다. learn_runs_live 부분 유일 색인이 강제하고, 잡기는 쓰기
@@ -26,8 +27,9 @@ import (
 //   - 마지막 정리 시각은 끝난 정리(learnEndedSQL)의 끝난 때 가운데 가장 늦은 것이다. 끝난 정리는 완료(LearnDone)한 표(끝난
 //     때 done_at)와, 재료를 받고 완료하지 않은 채 기한이 지난 표(끝난 때 expires_at)다. 재료를 받지 않고 만료된 표(미실행)는
 //     그것을 바꾸지 않는다. 에이전트가 done을 건너뛰어도 24시간 간격이 걸리게 하려는 것이다(통합 검토 지적 M1).
-//   - 다음 표의 대상 세션 하한(Since)은 완료한 표만 옮긴다. 끝내지 않은 표가 본 세션은 다음 표가 다시 읽는다: 구간을 건너뛰어
-//     잃지 않는 쪽이고, 이미 센 교정·판정은 learn_applied가, 이미 바꾼 기억은 대상 검사(살아 있지 않음)와 자동 변경 규칙이 막는다.
+//   - 세션마다 읽은 자리와 대상 세션의 하한(Since)은 완료한 표만 옮긴다(learn_reads.go). 끝내지 않은 표가 본 말은 다음 표가 다시
+//     읽는다: 건너뛰어 잃지 않는 쪽이고, 이미 센 교정·판정은 learn_applied가, 이미 바꾼 기억은 대상 검사(살아 있지 않음)와 자동
+//     변경 규칙이 막는다.
 //   - 만료는 읽는 쪽이 판정한다(expires_at ≤ 지금). 쓰는 함수는 먼저 지난 표를 expired로 옮기고, 재료를 받지 않은 채
 //     만료된 표마다 연속 미실행 수(meta learn.misses)를 하나 올린다. 재료를 받거나 완료하면 0이다.
 //
@@ -41,14 +43,14 @@ const (
 	// LearnInterval is how long after the last cleanup ended the next one may start. A cleanup ends when it is
 	// finished, or when it took its material and its time ran out unfinished (learnEndedSQL).
 	LearnInterval = 24 * time.Hour
-	// LearnMinSessions is how many human sessions must have started since the last cleanup.
+	// LearnMinSessions is how many human sessions must have had a request no cleanup has read yet.
 	LearnMinSessions = 5
 	// LearnFirstLookback is how far back the first cleanup (none finished yet) looks for sessions.
 	LearnFirstLookback = 7 * 24 * time.Hour
-	// LearnSettle is how long before a ticket is taken a session must have started to be that ticket's: the
-	// ticket's cutoff is its taking time minus this. A session started later (the one the cleanup was asked
-	// in, which has one request so far, among them) belongs to the next ticket, whose sessions start right
-	// after this cutoff. So the runs' session ranges neither overlap nor leave a gap.
+	// LearnSettle is how long before a ticket is taken a word must have been said to be that ticket's: the ticket's
+	// cutoff is its taking time minus this. Words said later (those of the session the cleanup was asked in among
+	// them) are the next ticket's. By then every word up to the cutoff is in its session's record, and the words of a
+	// session that goes on while the cleanup reads do not change what the cleanup is given.
 	LearnSettle = 10 * time.Minute
 	// LearnMaterialTTL is how long a ticket waits for its material after it is taken.
 	LearnMaterialTTL = time.Hour
@@ -128,18 +130,17 @@ func learnSchemaTx(tx *sql.Tx) error {
 type LearnDueInfo struct {
 	Due        bool  `json:"due"`
 	LastDoneAt int64 `json:"lastDoneAt,omitempty"` // 마지막 정리가 끝난 때(Unix ms, learnLastEnd), 없으면 0
-	Since      int64 `json:"since"`                // 세션을 이 시각 뒤 시작한 것만 센다(Unix ms): 직전 완료 표의 cutoff
+	Since      int64 `json:"since"`                // 마지막 활동이 이 시각보다 앞선 세션은 세지 않는다(Unix ms, learnHorizon)
 	Until      int64 `json:"until"`                // 이 시각까지 시작한 것만 센다: 지금 − LearnSettle
-	Sessions   int   `json:"sessions"`             // (Since, Until]에 시작한 사람 세션 수
+	Sessions   int   `json:"sessions"`             // 읽은 뒤에 요청이 더 있었던 사람 세션 수
 	Live       bool  `json:"live"`                 // 살아 있는 표가 있다
 }
 
 // LearnDue says whether the learning cleanup is due on host: the last cleanup ended more than LearnInterval ago or
 // none did (a run that took its material and ran out unfinished ended too; a miss did not), at least
-// LearnMinSessions human sessions (activity rows of host started by a person, with at least one request) started in
-// (Since, Until], and no live ticket. Since is the cutoff of the last finished ticket (LearnFirstLookback ago when
-// there is none; an unfinished run does not move it), Until is now minus LearnSettle: the range a
-// ticket taken now would get. The caller gives the host whose sessions count; "" counts every host. It first expires
+// LearnMinSessions human sessions (activity rows of host started by a person) had a request since a finished cleanup
+// read them, and no live ticket. Only sessions active since Since and started by Until count: the ones a ticket taken
+// now would read. The caller gives the host whose sessions count; "" counts every host. It first expires
 // the tickets whose time ran out (a write), as every learning call but LearnTicketValid does.
 func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
 	tx, err := s.db.Begin()
@@ -164,13 +165,7 @@ func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 	if d.LastDoneAt, err = learnLastEnd(q, now); err != nil {
 		return d, err
 	}
-	// 직전 완료 표의 cutoff가 하한이다. cutoff 칸이 생기기 전에 끝난 줄은 그 끝낸 시각을 하한으로 쓴다. 끝내지 않은 표는 하한을
-	// 옮기지 않는다: 그 표가 본 세션은 다음 표가 다시 읽는다(위 불변식).
-	err = q.QueryRow(`SELECT CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE state=?
-		ORDER BY done_at DESC LIMIT 1`, LearnStateDone).Scan(&d.Since)
-	if errors.Is(err, sql.ErrNoRows) {
-		d.Since = now - LearnFirstLookback.Milliseconds()
-	} else if err != nil {
+	if d.Since, err = learnHorizon(q, now); err != nil {
 		return d, err
 	}
 	d.Until = now - LearnSettle.Milliseconds()
@@ -194,24 +189,14 @@ func learnIsDue(d LearnDueInfo, now int64) bool {
 	return !d.Live && (d.LastDoneAt == 0 || now-d.LastDoneAt > LearnInterval.Milliseconds()) && d.Sessions >= LearnMinSessions
 }
 
-// learnSessionsWhere selects the human sessions of a host (every host when it is "") that started after since
-// and not after until: rows the request hooks keep (launcher human) with at least one request.
-const learnSessionsWhere = `launcher='human' AND prompts>0 AND started_at>? AND started_at<=? AND (?='' OR host=?)`
-
-func learnSessionCount(q querier, host string, since, until int64) (int, error) {
-	var n int
-	err := q.QueryRow(`SELECT COUNT(*) FROM activity WHERE `+learnSessionsWhere, since, until, host, host).Scan(&n)
-	return n, err
-}
-
 // LearnTicket is a taken lock. Ticket is the only copy of the secret: the DB keeps its hash, and nothing
 // logs it.
 type LearnTicket struct {
 	Ticket    string `json:"ticket"`
 	RunID     string `json:"runId"`
 	CreatedAt int64  `json:"createdAt"`
-	Since     int64  `json:"since"`     // 재료의 대상 세션은 이 시각 뒤에 시작해
-	Cutoff    int64  `json:"cutoff"`    // 이 시각까지 시작한 것(CreatedAt − LearnSettle). 다음 표의 Since가 된다
+	Since     int64  `json:"since"`     // 재료의 대상은 마지막 활동이 이 시각 뒤인 세션에서(learnHorizon)
+	Cutoff    int64  `json:"cutoff"`    // 이 시각까지 한 말이다(CreatedAt − LearnSettle)
 	ExpiresAt int64  `json:"expiresAt"` // 이때까지 재료를 받지 않으면 만료
 }
 
@@ -472,7 +457,7 @@ type LearnDoneResult struct {
 }
 
 // LearnDone finishes the run of ticket: the run becomes done (which moves the last cleanup time and frees
-// the lock), the run of misses goes back to 0, and an activity row (launcher LearnLauncher, session
+// the lock), the words its pages gave become read (confirmLearnReadsTx), the run of misses goes back to 0, and an activity row (launcher LearnLauncher, session
 // "learn-<run id>") keeps the result counts in its summary. A second call with the same ticket changes nothing
 // and answers Already. ErrLearnExpired when the time ran out, ErrLearnNoMaterial when the material was never
 // taken.
@@ -496,6 +481,9 @@ func (s *Store) LearnDone(ticket string) (LearnDoneResult, error) {
 	if r.materialAt == 0 {
 		return LearnDoneResult{}, ErrLearnNoMaterial
 	}
+	if err := confirmLearnReadsTx(tx, r); err != nil {
+		return LearnDoneResult{}, err
+	}
 	res, err := tx.Exec(`UPDATE learn_runs SET state=?, done_at=? WHERE id=? AND `+learnLiveSQL, LearnStateDone, now, r.id)
 	if err != nil {
 		return LearnDoneResult{}, err
@@ -507,6 +495,7 @@ func (s *Store) LearnDone(ticket string) (LearnDoneResult, error) {
 		return LearnDoneResult{}, err
 	}
 	counts := learnCounts(r.counts)
+	delete(counts, learnCountMore)
 	if _, err := tx.Exec(`INSERT INTO activity(host, session, launcher, started_at, last_at, ended_at, summary) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(host, session) DO NOTHING`, r.host, "learn-"+r.id, LearnLauncher, r.createdAt, now, now, learnSummary(counts)); err != nil {
 		return LearnDoneResult{}, err

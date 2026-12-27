@@ -7,7 +7,6 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -17,8 +16,14 @@ import (
 // counted as memories put into a session.
 const CleanupAgentKind = "orbit-mem:cleanup"
 
-// LearnTicketIn is the input of memory_learn_material and memory_learn_done: the lock ticket the cleanup was
-// started with. The tools take no other argument; what a ticket allows is decided by memory.Store.
+// LearnMaterialIn is the input of memory_learn_material: the lock ticket the cleanup was started with, and which page of
+// the material (from 1). An agent that knows no pages leaves page out and gets the first.
+type LearnMaterialIn struct {
+	Ticket string `json:"ticket"`
+	Page   int    `json:"page,omitempty" jsonschema:"재료의 쪽 번호. 비우면 1쪽이다. 앞 쪽의 답이 more: true일 때만 다음 쪽을 청한다"`
+}
+
+// LearnTicketIn is the input of memory_learn_done: the ticket alone. What a ticket allows is decided by memory.Store.
 type LearnTicketIn struct {
 	Ticket string `json:"ticket"`
 }
@@ -37,55 +42,42 @@ type LearnMaterialOut struct {
 	DigestNote string `json:"digestNote,omitempty"`
 }
 
-// sessionDigest adapts the connection's transcript reader to memory.SessionDigest, or gives nil when it has
-// none (the material then leaves every digest out). The digest is computed on the spot and written nowhere.
-func (h handlers) sessionDigest() memory.SessionDigest {
-	r := h.o.Transcript
-	if r == nil {
-		return nil
-	}
-	return func(host, session string) (memory.LearnDigest, error) {
-		d, err := r.Digest(h.s, host, session)
-		if err != nil {
-			return memory.LearnDigest{}, err
-		}
-		var out memory.LearnDigest
-		for _, t := range d.Turns {
-			switch t.Role {
-			case transcript.RoleUser:
-				out.Prompts = append(out.Prompts, t.Text)
-			case transcript.RoleAssistant:
-				out.Replies = append(out.Replies, t.Text)
-			case transcript.RoleTool:
-				out.Tools = append(out.Tools, t.Text)
-			}
-		}
-		return out, nil
-	}
-}
-
+// learnOptions are what this connection gives both learning calls: its transcript reader, when it has one (the material
+// then leaves every digest out and a correction's quote cannot be checked without it), and the pages of the setting. What
+// is read of a record is computed on the spot and written nowhere.
 func (h handlers) learnOptions() memory.LearnOptions {
-	return memory.LearnOptions{Digest: h.sessionDigest(), SkipAgent: CleanupAgentKind}
+	o := memory.LearnOptions{SkipAgent: CleanupAgentKind}
+	if h.o.LoadLearnPages != nil {
+		o.Pages = h.o.LoadLearnPages()
+	}
+	if r := h.o.Transcript; r != nil {
+		o.Digest = func(host, session string, w memory.LearnWindow) (memory.LearnDigest, error) {
+			return r.Digest(h.s, host, session, w)
+		}
+		o.Said = func(host, session, quote string) (bool, error) { return r.Said(h.s, host, session, quote) }
+		o.ChangedAt = func(host, session string) (int64, error) { return r.ChangedAt(h.s, host, session) }
+	}
+	return o
 }
 
-// learnMaterial gives the material of the ticket's run. Every refusal is the store's error as the tool error;
+// learnMaterial gives a page of the material of the ticket's run. Every refusal is the store's error as the tool error;
 // nothing of the ticket or of the material's words is put in an event.
-func (h handlers) learnMaterial(_ context.Context, _ *mcp.CallToolRequest, in LearnTicketIn) (*mcp.CallToolResult, LearnMaterialOut, error) {
-	m, err := h.s.LearnMaterial(in.Ticket, h.learnOptions())
+func (h handlers) learnMaterial(_ context.Context, _ *mcp.CallToolRequest, in LearnMaterialIn) (*mcp.CallToolResult, LearnMaterialOut, error) {
+	o, out := h.learnOptions(), LearnMaterialOut{}
+	if o.Digest == nil {
+		out.DigestNote = i18n.T("learn.tool.no_digest")
+	}
+	// 재료 상한은 재료의 JSON만 센다. 껍데기(digestNote·키 이름)의 크기를 먼저 재어 상한에서 뺀다: 저장소가 준 것으로 적은 뒤에
+	// 응답을 줄이면, 에이전트가 받지 못한 말이 읽은 것으로 남는다.
+	bare, _ := json.Marshal(out.LearnMaterial)
+	o.MaxRunes = min(memory.LearnMaterialMaxRunes, learnResponseMaxRunes-(responseRunes(out)-utf8.RuneCount(bare)))
+	o.Page = in.Page
+	m, err := h.s.LearnMaterial(in.Ticket, o)
 	if err != nil {
 		r, _ := toolError(err)
 		return r, LearnMaterialOut{}, nil
 	}
-	out := LearnMaterialOut{LearnMaterial: m}
-	if h.sessionDigest() == nil {
-		out.DigestNote = i18n.T("learn.tool.no_digest")
-	}
-	// 재료 상한은 재료의 JSON만 센다. 껍데기(digestNote·키 이름)까지 합친 응답이 한도를 넘으면 껍데기 크기를 재료 상한에서
-	// 빼고 한 번 더 줄인다. 껍데기는 재료를 줄여도 그대로라 한 번이면 된다.
-	if shell := responseRunes(out) - m.Runes; m.Runes+shell > learnResponseMaxRunes {
-		m.Refit(learnResponseMaxRunes - shell)
-		out.LearnMaterial = m
-	}
+	out.LearnMaterial = m
 	return nil, out, nil
 }
 
@@ -96,7 +88,7 @@ func responseRunes(out LearnMaterialOut) int {
 }
 
 // learnReport hands the items to the store, which checks the ticket, the limits, the entry check, the write policy
-// and the quotes against the session digest, applies them as one change and writes the ledger. A rejected item is in the result with its reason; only a ticket the store refuses is a tool error.
+// and the quotes against what the user said in the session, applies them as one change and writes the ledger. A rejected item is in the result with its reason; only a ticket the store refuses is a tool error.
 func (h handlers) learnReport(_ context.Context, _ *mcp.CallToolRequest, in LearnReportIn) (*mcp.CallToolResult, memory.LearnReportResult, error) {
 	res, err := h.s.LearnReport(in.Ticket, in.Items, h.learnOptions())
 	if err != nil {
@@ -121,9 +113,9 @@ func (h handlers) learnDone(_ context.Context, _ *mcp.CallToolRequest, in LearnT
 // addLearnTools registers the three learning tools beside the others. They are for the cleanup agent; the
 // host's call list does not carry them, and the lock ticket is what lets a call do anything.
 func addLearnTools(srv *mcp.Server, h handlers) {
-	addPlain(srv, &mcp.Tool{Name: "memory_learn_material", Description: "정리 에이전트 전용(잠금 표 필요). 정리할 세션의 재료를 받는다.", Annotations: writeHints(false, true)},
-		track(h, "memory_learn_material", h.learnMaterial, func(_ LearnTicketIn, out LearnMaterialOut) map[string]any {
-			return map[string]any{"sessions": len(out.Sessions), "runes": out.Runes, "digestErrors": out.DigestErrors}
+	addPlain(srv, &mcp.Tool{Name: "memory_learn_material", Description: "정리 에이전트 전용(잠금 표 필요). 정리할 세션의 재료를 한 쪽씩 받는다.", Annotations: writeHints(false, true)},
+		track(h, "memory_learn_material", h.learnMaterial, func(_ LearnMaterialIn, out LearnMaterialOut) map[string]any {
+			return map[string]any{"page": out.Page, "sessions": len(out.Sessions), "runes": out.Runes, "digestErrors": out.DigestErrors}
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_learn_report", Description: "정리 에이전트 전용(잠금 표 필요). 정리 결과 항목(50개 이하)을 보고한다. 항목은 승인 없이 바로 적용되고 보고 한 번이 변경 하나로 남는다.", Annotations: writeHints(false, false)},
 		track(h, "memory_learn_report", h.learnReport, func(in LearnReportIn, out memory.LearnReportResult) map[string]any {

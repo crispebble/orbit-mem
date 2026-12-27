@@ -33,25 +33,21 @@ import (
 
 // Default limits of a Reader (its zero fields).
 const (
-	DefaultFirstBytes  = 4 << 20  // 처음 읽기: 파일 끝에서 거슬러 읽는 바이트
-	DefaultReadBytes   = 16 << 20 // 이어 읽기: 한 번에 읽는 새 바이트(넘으면 끝에서 이만큼)
-	DefaultHeadBytes   = 64 << 10 // 처음 읽기가 앞 세션(derived-from)을 찾으려고 따로 보는 파일 머리
-	DefaultMaxHeard    = 32       // 한 번의 읽기가 위치를 옮기며 세는 발언 수
-	DefaultMaxWords    = 8000     // 한 번의 읽기가 위치를 옮기며 세는 발언의 낱말 수
-	DefaultDigestBytes = 2 << 20  // 요약: 파일 끝에서 읽는 바이트
-	DefaultDigestRunes = 12000    // 요약: 모든 조각을 합친 글자 수
+	DefaultFirstBytes = 4 << 20  // 처음 읽기: 파일 끝에서 거슬러 읽는 바이트
+	DefaultReadBytes  = 16 << 20 // 이어 읽기: 한 번에 읽는 새 바이트(넘으면 끝에서 이만큼)
+	DefaultHeadBytes  = 64 << 10 // 처음 읽기가 앞 세션(derived-from)을 찾으려고 따로 보는 파일 머리
+	DefaultMaxHeard   = 32       // 한 번의 읽기가 위치를 옮기며 세는 발언 수
+	DefaultMaxWords   = 8000     // 한 번의 읽기가 위치를 옮기며 세는 발언의 낱말 수
 )
 
 // Reader reads Claude Code's conversation records (one JSONL file per session). The zero Reader uses the
 // default limits. It keeps no state: the cursors are in the memory DB it is given.
 type Reader struct {
-	FirstBytes  int64 // 0: DefaultFirstBytes
-	ReadBytes   int64 // 0: DefaultReadBytes
-	HeadBytes   int64 // 0: DefaultHeadBytes
-	MaxHeard    int   // 0: DefaultMaxHeard
-	MaxWords    int   // 0: DefaultMaxWords
-	DigestBytes int64 // 0: DefaultDigestBytes
-	DigestRunes int   // 0: DefaultDigestRunes
+	FirstBytes int64 // 0: DefaultFirstBytes
+	ReadBytes  int64 // 0: DefaultReadBytes
+	HeadBytes  int64 // 0: DefaultHeadBytes
+	MaxHeard   int   // 0: DefaultMaxHeard
+	MaxWords   int   // 0: DefaultMaxWords
 }
 
 func orDefault(v, d int64) int64 {

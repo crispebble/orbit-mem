@@ -87,7 +87,7 @@ const (
 //	merge:      MemoryID (kept), Absorb (1 to 10 others folded into it) (required); Note
 //	topic:      MemoryID, Topic (required)
 //	link:       MemoryID, OtherID (required); Note
-//	correction: Host, Session, Quote (required, and found in that session's digest); TargetKind (memory|skill|role) and Target; Note
+//	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
 //
 // Every item that writes goes through the entry check and the write policy of the cleanup report channel as any write
 // does; a correction changes no memory (it is an event).
@@ -130,8 +130,8 @@ type LearnReportResult struct {
 // approval. An item takes one of the run's LearnMaxItems places before it is checked,
 // whatever comes of it, across all calls with the ticket (concurrent ones too). It is rejected when it is invalid, fails
 // the entry check or the write policy as any write does, targets a memory that is not current, was counted before (a
-// correction of the same session, target and quote, under any ticket), quotes words the session's digest does not
-// hold, was reverted before (the same memory change of an earlier report: the cleanup does not do again what a person
+// correction of the same session, target and quote, under any ticket), quotes words the user did not say in
+// the session, was reverted before (the same memory change of an earlier report: the cleanup does not do again what a person
 // or the conversation AI undid), takes the core place of a sixth memory in this call (LearnMaxCoreDown), or would take
 // the run's memory changes past LearnMaxChangedMemories. A correction is kept as an event. The items that change
 // memories are one change: one transaction with a SAVEPOINT per item, so an item that fails is rolled back alone (its
@@ -662,7 +662,7 @@ func learnSaveInput(runID string, it LearnItem, who Who) (SaveInput, bool) {
 		return SaveInput{}, false
 	}
 	return SaveInput{Kind: it.MemoryKind, Title: title, Body: it.Body, Tags: it.Tags, Aliases: it.Aliases, Scope: scope, Topic: it.Topic,
-		Source: Source{Kind: SourceSession, Ref: it.Host + ":" + it.Session, Excerpt: ClipRunes(MaskSecrets(strings.Join(strings.Fields(it.Quote), " ")), 300)},
+		Source: Source{Kind: SourceSession, Ref: it.Host + ":" + it.Session, Excerpt: ClipRunes(MaskSecrets(learnQuote(it.Quote)), 300)},
 		Who:    who, Session: it.Session}, true
 }
 
@@ -845,14 +845,14 @@ func learnBasis(runID, note string) string {
 }
 
 // learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session, so it is matched
-// against the digest of the user's words in that session (quoteInDigest, 명세 F-2): an item whose quote the digest does
-// not hold is rejected, as one the digest could not be read for.
+// against the user's words in that session (userSaid, 명세 F-2): an item whose quote is not among them is rejected, as one
+// whose session's record could not be read.
 func (s *Store) learnCorrection(runID string, it LearnItem, o LearnOptions) string {
-	quote := strings.Join(strings.Fields(it.Quote), " ")
+	quote := learnQuote(it.Quote)
 	if it.Host == "" || it.Session == "" || quote == "" || it.Target != "" && !slices.Contains(TargetKinds, it.TargetKind) {
 		return LearnRejectInvalid
 	}
-	if !quoteInDigest(o, it.Host, it.Session, quote) {
+	if !userSaid(o, it.Host, it.Session, quote) {
 		return LearnRejectQuote
 	}
 	injected := ""
@@ -932,20 +932,18 @@ func legacyLearnItemKey(host, session, kind, target, quote string) string {
 	return kind + ":" + hex.EncodeToString(h[:])
 }
 
-// quoteInDigest says whether quote (white space folded) is in the words the person said in the session, as the
-// session digest gives them (Prompts). A digest that cannot be read, or none, holds nothing.
-func quoteInDigest(o LearnOptions, host, session, quote string) bool {
-	if o.Digest == nil || quote == "" {
+// learnQuote is an item's quote with its white space folded, less the mark the material puts before the user's words when
+// the agent copied it too.
+func learnQuote(quote string) string {
+	return strings.TrimPrefix(strings.Join(strings.Fields(quote), " "), LearnTurnUser)
+}
+
+// userSaid says whether the person said quote (white space folded) in the session, whenever that was and whether or not
+// it was in the material (o.Said). A record that cannot be read, or none, holds nothing.
+func userSaid(o LearnOptions, host, session, quote string) bool {
+	if o.Said == nil || quote == "" {
 		return false
 	}
-	d, err := o.Digest(host, session)
-	if err != nil {
-		return false
-	}
-	for _, p := range d.Prompts {
-		if strings.Contains(strings.Join(strings.Fields(p), " "), quote) {
-			return true
-		}
-	}
-	return false
+	said, err := o.Said(host, session, quote)
+	return err == nil && said
 }

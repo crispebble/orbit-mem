@@ -21,7 +21,6 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/sessionlink"
-	"github.com/crispebble/orbit-mem/internal/transcript"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,6 +61,9 @@ type Options struct {
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
 	// not (the setting's default).
 	LoadFindStripParticles func() bool
+	// LoadLearnPages, when set, says on every learning call how many pages of material one cleanup gets (config
+	// autoLearnPages). Unset, it is memory.DefaultLearnPages.
+	LoadLearnPages func() int
 	// Session is the conversation this connection's saves come from (memory.SaveInput.Session): the assembly
 	// point sets it, never a tool argument. The MCP server takes the host's session id from its process, or its
 	// own run id; Tools.Call takes the request's session. Empty is a session not known (E-1). With the run id,
@@ -71,8 +73,8 @@ type Options struct {
 	// under), set by the assembly point only when the host gave the conversation's session id (Session is then
 	// the host's). Empty: the conversation is not known.
 	Host string
-	// Transcript reads a session's conversation record for the cleanup material's digest (learn_tools.go).
-	// nil: the material leaves every digest out.
+	// Transcript reads a session's conversation record for the cleanup material's digest and the check of a
+	// correction's quote (learn_tools.go). nil: the material leaves every digest out and no quote is accepted.
 	Transcript Transcript
 	// Meaning scores the memories by meaning for memory_find (the search model pack); nil, or a nil answer, finds
 	// by the keywords alone. A find that also asks for replaced or removed memories does not call it: it keeps the
@@ -87,10 +89,15 @@ type Options struct {
 // server).
 const RunSessionPrefix = sessionlink.RunPrefix
 
-// Transcript is the port of a reader of the host's conversation records: Digest gives a session's turns for the
-// cleanup material (transcript.Reader).
+// Transcript is the port of a reader of the host's conversation records (transcript.Reader): what the cleanup material
+// and its report need to know of a session.
 type Transcript interface {
-	Digest(s *memory.Store, host, session string) (transcript.Digest, error)
+	// Digest gives the user's words of a window and what stands around them (memory.SessionDigest).
+	Digest(s *memory.Store, host, session string, w memory.LearnWindow) (memory.LearnDigest, error)
+	// Said says whether the user said quote in the session, whenever that was.
+	Said(s *memory.Store, host, session, quote string) (bool, error)
+	// ChangedAt is when the session's record last changed (Unix ms), 0 when there is none.
+	ChangedAt(s *memory.Store, host, session string) (int64, error)
 }
 
 // maxExcerpts bounds the excerpts of one quote source.
