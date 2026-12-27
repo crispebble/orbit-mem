@@ -132,10 +132,20 @@ func mcpOptions(p project.Project, actor string, changed func()) mcpserver.Optio
 		}, LoadSaveNearMin: saveNearMinOf,
 		// 찾기 질의의 조사 떼기(Q-2)도 찾을 때마다 설정을 다시 읽는다. 읽지 못하면 기본값(끔)이다.
 		LoadFindStripParticles: findStripParticlesOf,
+		LoadLearnPages:         learnPagesOf,
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
 		// 한계: 그때 같은 대화에서 서버가 다시 뜨면 다른 세션으로 세어지고, 확정을 막는 것은 날 조건뿐이다.
 		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{},
 		Meaning: packSearcher(loadConfig), Changed: changed}
+}
+
+// learnPagesOf is config autoLearnPages, read again on each call; a settings file that cannot be read leaves the default.
+func learnPagesOf() int {
+	cfg, err := loadConfig()
+	if err != nil {
+		return memory.DefaultLearnPages
+	}
+	return cfg.AutoLearnPages
 }
 
 // firstNonEmpty is the first of values that is not empty, or "".
@@ -608,14 +618,14 @@ func cmdConfig(a *app, args []string) error {
 			return i18n.Errorf("cli.config.err.bool", key, val)
 		}
 		cfg.AutoLearn = b
-	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords", "recallMaxLines":
+	case "recallChars", "correctionRepeatSessions", "taskRecallMinWords", "recallMaxLines", "autoLearnPages":
 		n, err := strconv.Atoi(val)
 		if err != nil {
 			return i18n.Errorf("cli.config.err.number", key, val)
 		}
 		*map[string]*int{"recallChars": &cfg.RecallChars,
 			"correctionRepeatSessions": &cfg.CorrectionRepeatSessions, "taskRecallMinWords": &cfg.TaskRecallMinWords,
-			"recallMaxLines": &cfg.RecallMaxLines}[key] = n
+			"recallMaxLines": &cfg.RecallMaxLines, "autoLearnPages": &cfg.AutoLearnPages}[key] = n
 	case "saveNearMin":
 		f, err := strconv.ParseFloat(val, 64)
 		if err != nil {
@@ -636,7 +646,7 @@ func cmdConfig(a *app, args []string) error {
 		if config.Removed(key) {
 			return i18n.Errorf("cli.config.err.removed_key", key)
 		}
-		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·recallCandidateMinScore·recallCandidateMinRelative·recallMaxLines·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval·metrics")
+		return i18n.Errorf("cli.config.err.unknown_key", key, "language·recall·inject·backupKeep·autoBackup·autoTidy·autoLearn·autoLearnPages·recallChars·correctionRepeatSessions·saveNearMin·recallMinScore·recallMinCoverage·recallMinCoverageOneWord·recallMinRelative·recallCandidateMinScore·recallCandidateMinRelative·recallMaxLines·taskRecallMinScore·taskRecallMinWords·taskRecallMinRelative·taskRecallMinTitleShare·updateCheck·nudgeInterval·metrics")
 	}
 	if err := config.Save(paths().Config(), cfg); err != nil {
 		return err

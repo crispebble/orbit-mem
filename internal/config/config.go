@@ -154,6 +154,9 @@ type Config struct {
 	// 지시도 잠금도 없다(지난 결과가 아직 안 보였으면 한 번은 나온다). 회상 설정(recall)과 따로 돈다. 파일이 없거나 이 키가 없는 옛
 	// 파일은 켬이다.
 	AutoLearn bool `json:"autoLearn"`
+	// 정리 한 번이 받는 재료의 쪽 수 상한(1~5). 한 쪽은 40,000자까지이고 정리는 24시간에 한 번이라 이것이 하루에 읽는 양의 상한이다.
+	// 넘친 세션은 다음 정리가 읽는다. 이 키가 없는 옛 파일은 기본값이다.
+	AutoLearnPages int `json:"autoLearnPages"`
 	// 찾기 질의의 조사 떼기(명세 Q-2): 켜면 memory_find가 질의의 어절마다 원래 낱말 뒤에 닫힌 조사·어미 목록(요청 회상과
 	// 같은 규칙, memory.StripParticlesQuery)을 뗀 어간을 더해 찾는다: 「배포를」은 「배포를 배포」로 찾는다. 끄면 질의를 쓴
 	// 그대로 찾는다. 기본은 꺼짐이고 이 키가 없는 옛 파일도 꺼짐이다. 공개 평가 묶음에서 켜면 지표는 같고 정답의 평균 순위가
@@ -307,7 +310,7 @@ func Default() Config {
 		RecallCandidateMinScore: DefaultRecallCandidateMinScore, RecallCandidateMinRelative: DefaultRecallCandidateMinRelative, RecallMaxLines: DefaultRecallMaxLines,
 		TaskRecallMinScore: DefaultTaskRecallMinScore, TaskRecallMinWords: DefaultTaskRecallMinWords, TaskRecallMinRelative: DefaultTaskRecallMinRelative,
 		TaskRecallMinTitleShare: DefaultTaskRecallMinTitleShare, ToolInputGate: true, ToolInputMinScore: DefaultToolInputMinScore, RankByScore: true, RankScoreMargin: DefaultRankScoreMargin,
-		AutoLearn: true, FindStripParticles: false}
+		AutoLearn: true, AutoLearnPages: memory.DefaultLearnPages, FindStripParticles: false}
 }
 
 // Validate checks values a person may have typed by hand.
@@ -351,6 +354,9 @@ func (c Config) Validate() error {
 	}
 	if c.RecallMaxLines < MinRecallMaxLines || c.RecallMaxLines > MaxRecallMaxLines {
 		return i18n.Errorf("config.err.recall_max_lines", MinRecallMaxLines, MaxRecallMaxLines, c.RecallMaxLines)
+	}
+	if c.AutoLearnPages < memory.MinLearnPages || c.AutoLearnPages > memory.MaxLearnPages {
+		return i18n.Errorf("config.err.auto_learn_pages", memory.MinLearnPages, memory.MaxLearnPages, c.AutoLearnPages)
 	}
 	if !(c.RecallMinCoverageOneWord > 0 && c.RecallMinCoverageOneWord <= 1) {
 		return i18n.Errorf("config.err.recall_min_coverage_one_word", c.RecallMinCoverageOneWord)
