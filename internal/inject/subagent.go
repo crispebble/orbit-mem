@@ -45,10 +45,17 @@ func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injec
 	if cfg.RecallMode() == config.RecallOff {
 		return inj.done(&b)
 	}
+	// 현재 기억을 주제 머리(Viewer)보다 먼저 읽는다(candidatesOf). 둘 다 한 번만 읽어 역할 지침과 위임 회상이 같이 쓴다.
+	recall := cfg.RecallMode() == config.RecallAuto && strings.TrimSpace(task) != ""
+	var active []memory.Memory
+	var listErr error
+	if recall {
+		active, listErr = s.List(memory.StateCurrent)
+	}
 	vw, _ := s.Viewer()
 	role, coreIDs := roleLines(s, vw)
-	if cfg.RecallMode() == config.RecallAuto && strings.TrimSpace(task) != "" {
-		b.WriteString(taskRecall(s, cfg, vw, at(cfg, scope), task, coreIDs, &inj))
+	if recall && listErr == nil {
+		b.WriteString(taskRecall(s, cfg, active, vw, at(cfg, scope), task, coreIDs, &inj))
 	}
 	if role != "" {
 		b.WriteString(role)
@@ -110,12 +117,9 @@ func roleLines(s *memory.Store, vw memory.Viewer) (string, []string) {
 
 // taskRecall is the recall share for a task, "" without a match. The memories of the user core (in the
 // role share) are left out; the old versions it saw are counted, never named.
-// vw is the one SubagentStart judged the role lines by.
-func taskRecall(s *memory.Store, cfg config.Config, vw memory.Viewer, pl place.Place, task string, coreIDs []string, inj *Injection) string {
-	byID, _, by, err := candidatesSeen(s, pl, Options{}, coreIDs, func() memory.Viewer { return vw })
-	if err != nil {
-		return ""
-	}
+// active are the current memories and vw the Viewer SubagentStart judged the role lines by.
+func taskRecall(s *memory.Store, cfg config.Config, active []memory.Memory, vw memory.Viewer, pl place.Place, task string, coreIDs []string, inj *Injection) string {
+	byID, _, by := candidatesOf(active, vw, pl, Options{}, coreIDs)
 	th := taskThresholds(cfg)
 	// 위임 글의 낱말은 한 번만 풀고, 찾기는 위에서 읽은 기억을 그대로 쓴다.
 	search, err := s.TaskSearchOf(task)

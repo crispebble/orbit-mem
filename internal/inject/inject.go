@@ -433,17 +433,19 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 // candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning, the kinds of the memories and the
 // current memories themselves, so the find does not read them again.
 func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
-	return candidatesSeen(s, pl, opts, bundle, func() memory.Viewer { vw, _ := s.Viewer(); return vw })
-}
-
-// candidatesSeen is candidatesAt judged by viewer, which is asked once, after the memories are read.
-func candidatesSeen(s *memory.Store, pl place.Place, opts Options, bundle []string, viewer func() memory.Viewer) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
-	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
 	if err != nil {
-		return nil, nil, by, err
+		return nil, nil, memory.RecallBy{Mean: opts.Meaning}, err
 	}
-	vw := viewer()
+	vw, _ := s.Viewer()
+	byID, out, by := candidatesOf(active, vw, pl, opts, bundle)
+	return byID, out, by, nil
+}
+
+// candidatesOf is candidatesAt of the current memories active, judged by vw. vw is read after active: a memory
+// saved on a topic in between would else not be its topic's head and be left out as an older value.
+func candidatesOf(active []memory.Memory, vw memory.Viewer, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy) {
+	by := memory.RecallBy{Mean: opts.Meaning}
 	if by.Mean != nil {
 		by.Kinds = vw.RecallKinds(active)
 	}
@@ -472,7 +474,7 @@ func candidatesSeen(s *memory.Store, pl place.Place, opts Options, bundle []stri
 			byID[m.ID] = m
 		}
 	}
-	return byID, out, by, nil
+	return byID, out, by
 }
 
 // PromptInjectionWith is PromptInjection in the given form.
