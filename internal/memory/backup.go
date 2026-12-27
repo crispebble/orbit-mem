@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +17,8 @@ import (
 )
 
 // 백업. 사본은 VACUUM INTO로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 새 파일로 쓰고,
-// WAL에서 쓰는 쪽을 막지 않으며, 읽기 전용으로 연 옛 work.db에도 그대로 쓴다. 복구만 SQLite 온라인
+// WAL에서 쓰는 쪽을 막지 않으며, 읽기 전용으로 연 옛 work.db에도 그대로 쓴다. 하루 사본은 그것을 압축해
+// 두고(copyDaily), 이름을 정한 사본은 압축하지 않는다: 옛 실행 파일로 돌아갈 때 그대로 복사해 쓴다. 복구만 SQLite 온라인
 // 백업 API(sqlite3_backup, 사본→살아 있는 DB)를 쓴다: 다른 프로세스(MCP 서버·훅)가 연 DB 파일을 갈아
 // 끼우지 않고 SQLite 잠금 안에서 한 트랜잭션으로 바꾸므로, 열린 연결은 바뀐 내용을 그대로 본다.
 
@@ -43,10 +43,11 @@ type BackupOptions struct {
 // BackupResult is what a daily backup did. Memory is the copy made, or the newest
 // existing one when it was skipped.
 type BackupResult struct {
-	Memory  string
-	Made    bool
-	Skipped string
-	Removed []string // 보관 개수를 넘어 지운 하루 사본
+	Memory    string
+	Made      bool
+	Skipped   string
+	NotPacked error    // 만든 사본을 압축하지 못한 까닭. 사본은 압축하지 않은 꼴로 온전하다
+	Removed   []string // 지운 하루 사본: 보관 날수를 넘은 것과, 앞 실행이 한 날에 남긴 두 꼴 가운데 하나
 }
 
 // DailyBackup makes the daily copy of the memory DB under the backups folder's lock.
@@ -70,13 +71,14 @@ func (s *Store) DailyBackup(o BackupOptions) (BackupResult, error) {
 		r.Memory = lastCopy(o.Dir)
 		return r, nil
 	}
-	if r.Memory, err = s.copyDaily(o.Dir); err != nil {
+	if r.Memory, r.NotPacked, err = s.copyDaily(o.Dir); err != nil {
 		return r, err
 	}
 	r.Made = true
-	sweepTempCopies(o.Dir)
-	removed, _ := backup.Prune(o.Dir, backup.PrefixMemory, o.Keep)
-	r.Removed = append(r.Removed, removed...)
+	// 지우지 못한 것은 다음 하루 사본이 다시 지운다.
+	old, _ := backup.Prune(o.Dir, backup.PrefixMemory, o.Keep)
+	pairs, _ := backup.SettlePairs(o.Dir)
+	r.Removed = append(old, pairs...)
 	return r, nil
 }
 
@@ -87,11 +89,13 @@ func lastCopy(dir string) string {
 	return ""
 }
 
-// Backup writes a consistent copy into dir (memory-YYYYMMDD.sqlite, one per day; a
-// second copy the same day replaces the first) and keeps the newest keep daily copies.
-// It copies whatever the time of the last copy: DailyBackup keeps the 24-hour rule.
+// Backup writes a consistent copy into dir (memory-YYYYMMDD.sqlite.gz, one per day; a
+// second copy the same day replaces the first, whatever its form) and keeps the daily
+// copies of the newest keep days. A copy that cannot be compressed stays as
+// memory-YYYYMMDD.sqlite. It copies whatever the time of the last copy and takes no
+// lock: DailyBackup does both.
 func (s *Store) Backup(dir string, keep int) (string, error) {
-	dst, err := s.copyDaily(dir)
+	dst, _, err := s.copyDaily(dir)
 	if err != nil {
 		return "", err
 	}
@@ -99,23 +103,46 @@ func (s *Store) Backup(dir string, keep int) (string, error) {
 	return dst, nil
 }
 
-func (s *Store) copyDaily(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", i18n.Errorf("memory.err.backup", err)
+// copyDaily makes today's copy and removes the other form of it. Nothing that has a name is touched before the new
+// copy is whole and has its own. notPacked is why the copy made is not compressed.
+func (s *Store) copyDaily(dir string) (dst string, notPacked, err error) {
+	tmp, err := copyToTemp(s.db, dir)
+	if err != nil {
+		return "", nil, i18n.Errorf("memory.err.backup", err)
 	}
-	dst := filepath.Join(dir, backup.PrefixMemory+"-"+s.Now().Local().Format("20060102")+".sqlite")
-	tmp := dst + ".tmp"
-	_ = os.Remove(tmp) // 앞 실행이 죽으며 남긴 것(같은 이름을 쓰는 다른 실행은 잠금으로 막는다)
-	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
-		_ = os.Remove(tmp)
-		return "", i18n.Errorf("memory.err.backup", err)
+	defer os.Remove(tmp) // 압축하지 못해 이름을 얻은 뒤에는 이미 없다
+	dst = filepath.Join(dir, backup.DailyName(s.Now()))
+	if notPacked = packDaily(tmp, dst+backup.PackedExt); notPacked == nil {
+		dst += backup.PackedExt
+	} else if err := os.Rename(tmp, dst); err != nil {
+		return "", nil, i18n.Errorf("memory.err.backup", err)
 	}
-	_ = os.Chmod(tmp, 0o600)
-	if err := os.Rename(tmp, dst); err != nil { // 다 쓴 사본만 이름을 얻는다
-		_ = os.Remove(tmp)
-		return "", i18n.Errorf("memory.err.backup", err)
+	backup.RemoveOther(dst)
+	return dst, notPacked, nil
+}
+
+// packCopy is backup.Pack; a test swaps it for one that fails or writes something else.
+var packCopy = backup.Pack
+
+// packDaily gives the compressed form of the whole copy at tmp the name dst, once what was written unpacks to the
+// same bytes. After an error dst is as it was and tmp is still there.
+func packDaily(tmp, dst string) error {
+	f, err := newTempCopy(filepath.Dir(dst))
+	if err != nil {
+		return err
 	}
-	return dst, nil
+	gz := f.Name()
+	defer os.Remove(gz) // 이름을 얻은 뒤에는 이미 없다
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := packCopy(tmp, gz); err != nil {
+		return err
+	}
+	if err := backup.SamePacked(gz, tmp); err != nil {
+		return err
+	}
+	return os.Rename(gz, dst)
 }
 
 // Snapshot writes a named copy (<name>-YYYYMMDDTHHMMSS.sqlite) into dir that
@@ -144,15 +171,11 @@ const (
 )
 
 // copyToTemp writes a consistent copy of db to a new temp file in dir (made when missing), readable by the user only.
-// It also clears the temp files dead processes left (sweepTempCopies). The caller removes the file it is given.
+// The caller removes the file it is given.
 func copyToTemp(db *sql.DB, dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", i18n.Errorf("memory.err.copy", err)
-	}
-	sweepTempCopies(dir)
-	f, err := os.CreateTemp(dir, tempCopyPrefix+"*.tmp") // 이름은 이 호출만의 것이고 권한은 0600이다
+	f, err := newTempCopy(dir)
 	if err != nil {
-		return "", i18n.Errorf("memory.err.copy", err)
+		return "", err
 	}
 	tmp := f.Name()
 	err = f.Close()
@@ -164,6 +187,21 @@ func copyToTemp(db *sql.DB, dir string) (string, error) {
 		return "", i18n.Errorf("memory.err.copy", err)
 	}
 	return tmp, nil
+}
+
+// newTempCopy makes an empty temp file for a copy in dir (made when missing): the name is this call's alone and only
+// the user can read it. It first clears the temp files dead processes left (sweepTempCopies), which also frees the
+// room they take. The caller closes and removes the file.
+func newTempCopy(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, i18n.Errorf("memory.err.copy", err)
+	}
+	sweepTempCopies(dir)
+	f, err := os.CreateTemp(dir, tempCopyPrefix+"*.tmp")
+	if err != nil {
+		return nil, i18n.Errorf("memory.err.copy", err)
+	}
+	return f, nil
 }
 
 // sweepTempCopies removes the temp copies in dir that no living process can still be writing. If one were (a machine
@@ -343,103 +381,6 @@ type CopyInfo struct {
 	SchemaVersion int `json:"schemaVersion"`
 }
 
-// ReadCopyInfo opens path read only, runs the integrity check and reads what a
-// person needs to choose it. A file that is not an intact memory DB is an error.
-func ReadCopyInfo(path string) (CopyInfo, error) {
-	var info CopyInfo
-	st, err := os.Stat(path)
-	if err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	if !st.Mode().IsRegular() {
-		return info, i18n.Errorf("memory.err.copy_check", path, errors.New("not a file"))
-	}
-	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	defer db.Close()
-	rows, err := db.Query(`PRAGMA integrity_check`)
-	if err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	var problems []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			rows.Close()
-			return info, i18n.Errorf("memory.err.copy_check", path, err)
-		}
-		if line != "ok" {
-			problems = append(problems, line)
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	if len(problems) > 0 {
-		if len(problems) > 3 {
-			problems = append(problems[:3], "…")
-		}
-		return info, i18n.Errorf("memory.err.copy_check", path, errors.New(strings.Join(problems, "; ")))
-	}
-	if err := db.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&info.Memories); err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	// 판의 정본은 meta schema.version이다(옛 실행 파일은 user_version을 자기 판으로 되돌린다).
-	if info.SchemaVersion, err = dbVersion(db); err != nil {
-		return info, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	return info, nil
-}
-
-// ForgottenInCopy counts the memories in the copy at path whose ids are in forgotten now: the ones a
-// restore would bring back although they were forgotten after the copy was made. The copy is opened read
-// only; a copy that holds no memory the live DB forgot gives 0.
-func (s *Store) ForgottenInCopy(path string) (int, error) {
-	db, err := sql.Open("sqlite", sqlitedb.FileURI(path)+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		return 0, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	defer db.Close()
-	rows, err := db.Query(`SELECT id FROM memories`)
-	if err != nil {
-		return 0, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, i18n.Errorf("memory.err.copy_check", path, err)
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, i18n.Errorf("memory.err.copy_check", path, err)
-	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	list, _ := json.Marshal(ids)
-	var n int
-	// 사본의 id를 한 목록으로 넘겨 이 DB의 forgotten에서 센다(사본을 ATTACH하지 않아 읽기 전용으로 둔다).
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM forgotten WHERE id IN (SELECT value FROM json_each(?))`, string(list)).Scan(&n); err != nil {
-		return 0, err
-	}
-	return n, nil
-}
-
-// CheckCopy says whether path is an intact memory DB.
-func CheckCopy(path string) error {
-	_, err := ReadCopyInfo(path)
-	return err
-}
-
 // RestoreResult is what a restore did.
 type RestoreResult struct {
 	From   string   `json:"from"`
@@ -450,37 +391,79 @@ type RestoreResult struct {
 // restoreWait is how long a restore waits for a running backup.
 var restoreWait = time.Minute
 
-// Restore replaces the memory DB with the copy at src: it checks the copy's
-// integrity, keeps the DB as it is now in dir (before-restore-*.sqlite) and copies
-// src in with SQLite's online backup in one transaction, then checks the DB again.
-// If that check fails the kept copy is put back. Nothing changes when the copy is
-// not an intact memory DB or the before copy cannot be made.
+// Restore is OpenCopy and RestoreCopy: src may be compressed.
 func (s *Store) Restore(src, dir string) (RestoreResult, error) {
-	r := RestoreResult{From: src}
-	if _, err := ReadCopyInfo(src); err != nil {
+	ctx := context.Background()
+	c, err := OpenCopy(ctx, src, dir)
+	if err != nil {
+		return RestoreResult{From: src}, err
+	}
+	defer c.Close()
+	return s.RestoreCopy(ctx, c, dir)
+}
+
+// RestoreCopy replaces the memory DB with the copy: it checks the copy's
+// integrity, keeps the DB as it is now in dir (before-restore-*.sqlite) and copies
+// it in with SQLite's online backup in one transaction, then checks the DB again.
+// If that check fails the kept copy is put back. Nothing changes when the copy is
+// not an intact memory DB or the before copy cannot be made. When ctx ends before the DB as it is now is copied,
+// nothing changes and the error is ctx's; from then on the restore goes on to its end, so that whoever stopped it is
+// never left unsure whether the DB was replaced. The restored DB has no state of the telling of old records
+// (retention.go), whatever the copy held: they are told of again before a tidy removes them, and when the state
+// cannot be cleared nothing changes. The caller still closes c.
+func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (RestoreResult, error) {
+	r := RestoreResult{From: c.Path}
+	if err := c.renew(ctx); err != nil {
 		return r, err
 	}
-	unlock, ok, err := backup.Lock(dir, restoreWait)
+	if _, err := c.Info(); err != nil {
+		return r, err
+	}
+	unlock, ok, err := lockUntilDone(ctx, dir, restoreWait)
 	if err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)
+	}
+	if ok {
+		defer unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
 	}
 	if !ok {
 		return r, i18n.Errorf("memory.err.restore", errors.New("another backup is running"))
 	}
-	defer unlock()
+	// 바꾼 뒤에 비우면 그 사이에 하루 정리가 되살린 기록을 지울 수 있다: 넣기 전에 비워 한 트랜잭션으로 함께 바꾼다.
+	if err := c.clearTelling(); err != nil {
+		return r, i18n.Errorf("memory.err.restore", i18n.Errorf("memory.err.restore_telling", err))
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
+	}
 	if r.Before, err = s.Snapshot(dir, "before-restore"); err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)
 	}
-	if err := s.restoreFrom(src); err != nil {
+	if err := s.restoreFrom(c.file); err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)
 	}
-	if r.Info, err = ReadCopyInfo(s.path); err != nil {
+	if r.Info, err = readCopyInfo(s.path, s.path); err != nil {
 		if berr := s.restoreFrom(r.Before); berr != nil {
 			return r, i18n.Errorf("memory.err.restore_back", err, r.Before, berr)
 		}
 		return r, i18n.Errorf("memory.err.restore", err)
 	}
 	return r, nil
+}
+
+// lockUntilDone is backup.Lock that also stops waiting, without the lock, when ctx ends.
+func lockUntilDone(ctx context.Context, dir string, wait time.Duration) (unlock func(), ok bool, err error) {
+	const piece = 100 * time.Millisecond
+	for deadline := time.Now().Add(wait); ; {
+		left := max(time.Until(deadline), 0)
+		unlock, ok, err = backup.Lock(dir, min(left, piece))
+		if ok || err != nil || left <= piece || ctx.Err() != nil {
+			return unlock, ok, err
+		}
+	}
 }
 
 type restorer interface {

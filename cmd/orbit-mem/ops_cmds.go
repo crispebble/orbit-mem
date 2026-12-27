@@ -16,6 +16,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/install"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/memplugin"
@@ -582,7 +583,7 @@ type doctorReport struct {
 	Pending        int                `json:"pendingProposals"`
 	Activity       activityStatus     `json:"activity"`
 	Tidy           tidyStatus         `json:"tidy"`
-	LastBackup     string             `json:"lastBackup,omitempty"` // 마지막 기억 하루 사본(memory-YYYYMMDD.sqlite)
+	LastBackup     string             `json:"lastBackup,omitempty"` // 마지막 기억 하루 사본의 경로
 	Backups        backupStatus       `json:"backups"`
 	Claude         claudeStatus       `json:"claude"`
 	Codex          codexStatus        `json:"codex"`
@@ -613,6 +614,9 @@ type updateStatus struct {
 type tidyStatus struct {
 	Auto    bool   `json:"auto"`              // config autoTidy
 	LastDay string `json:"lastDay,omitempty"` // 마지막으로 정리한 날(YYYY-MM-DD)
+	// Retention are the kinds of old records the tidy removes: what waits, from when, and what went last. Absent when
+	// it could not be read.
+	Retention []memory.RetentionStatus `json:"retention,omitempty"`
 }
 
 type activityStatus struct {
@@ -723,6 +727,7 @@ func cmdDoctor(a *app, args []string) error {
 			add("old-proposals", "orbit-mem backup && orbit-mem proposals drain", rep.Pending)
 		}
 		rep.Tidy.LastDay = s.Meta(memory.MetaTidyDay)
+		rep.Tidy.Retention, _ = s.Retention(cfg.HistoryDays, cfg.SnapshotKeep)
 		rep.Activity.Sessions = s.ActivityCount()
 		if st, err := s.BridgeStatus(); err == nil { // 읽기 다리 색인(옛 판 DB에는 표가 없어 못 읽으면 줄을 뺀다)
 			rep.HostBridge = &st
@@ -823,6 +828,14 @@ func cmdDoctor(a *app, args []string) error {
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.language", i18n.Current()))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories", rep.Memories[memory.StateCurrent], rep.Memories[memory.StateSuperseded], rep.Memories[memory.StateRemoved], rep.Pending))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.recall", cfg.RecallMode(), cfg.PromptRecallChars(), onOff(rep.Tidy.Auto), orNone(rep.Tidy.LastDay)))
+	for _, line := range waitingLines(rep.Tidy.Retention, cfg) {
+		fmt.Fprintln(a.stdout, line)
+	}
+	for _, st := range rep.Tidy.Retention {
+		if l := st.Last; l != nil {
+			fmt.Fprintln(a.stdout, i18n.T("retention.last", l.Day, inject.RetentionItem(st.Kind, l.Count, l.Bytes, l.HistoryDays)))
+		}
+	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.update", rep.Update.Current, orNone(rep.Update.Latest), yes(rep.Update.Available), onOff(rep.Update.Enabled)))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.activity", rep.Activity.Sessions))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.claude", orNone(rep.Claude.Path), rep.Claude.ID, rep.Claude.Plugin, rep.Claude.Version, orNone(rep.Claude.Marketplace)))

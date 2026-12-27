@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,7 +197,7 @@ func TestBackupAuto_24시간_규칙을_따른다(t *testing.T) {
 	if !ok || time.Since(last.At) > time.Minute {
 		t.Fatalf("last = %+v", last)
 	}
-	if err := memory.CheckCopy(last.Path); err != nil {
+	if _, err := copyInfo(last.Path); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -228,11 +231,43 @@ func TestBackup_만들기는_24시간_안이어도_만든다(t *testing.T) {
 	seed(t)
 	old := dailyCopy(t, h, time.Hour)
 	out, errOut, code := run(t, "", "backup")
-	if code != 0 || !strings.Contains(out, old) {
+	made := old + backup.PackedExt
+	if code != 0 || out != "Backed up: "+made+"\n" || errOut != "" {
 		t.Fatalf("%d %q %q", code, out, errOut)
 	}
-	if err := memory.CheckCopy(old); err != nil {
+	if _, err := copyInfo(made); err != nil {
 		t.Fatalf("today's copy must be rewritten as a real DB: %v", err)
+	}
+	if l, _ := backup.List(filepath.Join(h, "backups")); len(l) != 1 {
+		t.Fatalf("the old form of today's copy stays: %+v", l)
+	}
+}
+
+// 압축하지 못한 까닭은 사람에게는 말하고, 뒤에서 도는 실행은 logs/backup.log에 적는다. 둘 다 사본은 만든 것이다.
+func TestBackup_압축하지_못하면_까닭을_말하고_사본은_남는다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "a", Source: memory.Source{Kind: "quote", Excerpt: "a"}})
+	plain := filepath.Join(h, "backups", backup.DailyName(time.Now()))
+	os.MkdirAll(plain+backup.PackedExt, 0o700) // 압축한 사본이 이름을 얻지 못하게 한다
+	whole := func() {
+		t.Helper()
+		if info, err := copyInfo(plain); err != nil || info.Memories != 1 {
+			t.Fatalf("copy = %+v %v", info, err)
+		}
+	}
+	out, errOut, code := run(t, "", "backup")
+	if code != 0 || !strings.Contains(out, plain) || !strings.Contains(errOut, "The copy is not compressed: ") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	whole()
+	os.Remove(plain)
+	if _, errOut, code := run(t, "", "backup", "auto"); code != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	whole()
+	if b, _ := os.ReadFile(filepath.Join(h, "logs", "backup.log")); !strings.Contains(string(b), "made "+plain+" not compressed: ") || strings.Count(string(b), "\n") != 1 {
+		t.Fatalf("log = %q", b)
 	}
 }
 
@@ -244,6 +279,13 @@ func TestBackup_목록과_상태(t *testing.T) {
 		t.Fatal(code)
 	}
 	os.WriteFile(filepath.Join(h, "backups", "notes.txt"), []byte("x"), 0o600)
+	// 앞 실행이 한 날에 두 꼴을 남겼어도 목록은 파일을, 상태의 개수는 보관하는 날수를 보인다.
+	yesterday := filepath.Join(h, "backups", backup.DailyName(time.Now().Add(-26*time.Hour)))
+	if err := backup.Pack(yesterday, yesterday+backup.PackedExt); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-26 * time.Hour)
+	os.Chtimes(yesterday+backup.PackedExt, at, at)
 	out, errOut, code := run(t, "", "backup", "list", "--json")
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
@@ -255,7 +297,7 @@ func TestBackup_목록과_상태(t *testing.T) {
 			Size                 int64
 		}
 	}
-	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Dir != filepath.Join(h, "backups") || len(list.Copies) != 2 ||
+	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Dir != filepath.Join(h, "backups") || len(list.Copies) != 3 ||
 		list.Copies[0].Kind != "memory" || list.Copies[0].At == "" {
 		t.Fatalf("list = %s %v", out, err)
 	}
@@ -278,7 +320,7 @@ func TestBackup_목록과_상태(t *testing.T) {
 		WorkCopies int
 	}
 	if err := json.Unmarshal([]byte(out), &st); err != nil || !st.Auto || st.Keep != 14 || st.Count != 2 || st.Due || st.LastAt == "" || st.NextAfter == "" ||
-		!strings.HasPrefix(st.Last, "memory-") {
+		st.Last != backup.DailyName(time.Now())+backup.PackedExt {
 		t.Fatalf("status = %s %v", out, err)
 	}
 	// 사람이 읽는 출력
@@ -353,8 +395,142 @@ func TestBackup_복구(t *testing.T) {
 	if before == "" || !strings.Contains(out, before) {
 		t.Fatalf("before-restore copy %q not shown in %q", before, out)
 	}
-	if info, err := memory.ReadCopyInfo(before); err != nil || info.Memories != 2 {
+	if info, err := copyInfo(before); err != nil || info.Memories != 2 {
 		t.Fatalf("before-restore = %+v %v", info, err)
+	}
+}
+
+// copyInfo checks and reads the copy at path, compressed or not.
+func copyInfo(path string) (memory.CopyInfo, error) {
+	c, err := memory.OpenCopy(context.Background(), path, filepath.Dir(path))
+	if err != nil {
+		return memory.CopyInfo{}, err
+	}
+	defer c.Close()
+	return c.Info()
+}
+
+func leftTemps(t *testing.T, h string) []string {
+	t.Helper()
+	m, _ := filepath.Glob(filepath.Join(h, "backups", ".snapshot-*"))
+	return m
+}
+
+// 압축하지 않은 이름을 주어도 압축한 사본을 찾고, 어느 파일을 썼는지 말한다.
+func TestBackup_복구는_압축한_사본도_받고_쓴_파일을_말한다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "a", Source: memory.Source{Kind: "quote", Excerpt: "a"}})
+	if _, _, code := run(t, "", "backup"); code != 0 {
+		t.Fatal(code)
+	}
+	s.Save(memory.SaveInput{Kind: "fact", Title: "b", Source: memory.Source{Kind: "quote", Excerpt: "b"}})
+	cp, _ := backup.Last(filepath.Join(h, "backups"), backup.PrefixMemory)
+	name := strings.TrimSuffix(cp.Name, backup.PackedExt)
+
+	out, errOut, code := run(t, "", "backup", "restore", name) // 미리 보기만 하고 바꾸지 않는다
+	if code != 1 || !strings.Contains(out, cp.Path+" (1 memories)") || liveTitles(t, h) != "a,b" {
+		t.Fatalf("preview: %d %q %q", code, out, errOut)
+	}
+	if l := leftTemps(t, h); len(l) != 0 {
+		t.Fatalf("preview left %v", l)
+	}
+	out, errOut, code = run(t, "", "backup", "restore", name, "--yes")
+	if code != 0 || !strings.Contains(out, "Restored from "+cp.Path) {
+		t.Fatalf("restore: %d %q %q", code, out, errOut)
+	}
+	if got := liveTitles(t, h); got != "a" {
+		t.Fatalf("restored = %q", got)
+	}
+	if l := leftTemps(t, h); len(l) != 0 {
+		t.Fatalf("restore left %v", l)
+	}
+}
+
+// cancelContext makes the next command's Ctrl-C the returned function.
+func cancelContext(t *testing.T) context.CancelFunc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	old := signalContext
+	signalContext = func() (context.Context, context.CancelFunc) { return ctx, func() {} }
+	t.Cleanup(func() { signalContext = old; cancel() })
+	return cancel
+}
+
+// onText calls do when text is written to it.
+type onText struct {
+	bytes.Buffer
+	text string
+	do   func()
+}
+
+func (w *onText) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.text) {
+		w.do()
+	}
+	return w.Buffer.Write(p)
+}
+
+// 압축한 사본은 백업 폴더에 DB만 한 파일로 풀린다: 묻는 자리에서든 푸는 중이든 Ctrl-C로 그만두면 그것이 남지 않는다.
+func TestBackup_복구를_CtrlC로_그만두면_푼_파일이_남지_않고_DB는_그대로다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "a", Source: memory.Source{Kind: "quote", Excerpt: "a"}})
+	if _, _, code := run(t, "", "backup"); code != 0 {
+		t.Fatal(code)
+	}
+	s.Save(memory.SaveInput{Kind: "fact", Title: "b", Source: memory.Source{Kind: "quote", Excerpt: "b"}})
+	cp, _ := backup.Last(filepath.Join(h, "backups"), backup.PrefixMemory)
+	old := stdinIsTerminal
+	stdinIsTerminal = func(any) bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = old })
+
+	restore := func(stopAt string, args ...string) (string, string, int) {
+		t.Helper()
+		cancel := cancelContext(t)
+		in, typed := io.Pipe() // 아무도 답하지 않는다
+		t.Cleanup(func() { typed.Close() })
+		out := &onText{text: stopAt, do: cancel}
+		if stopAt == "" {
+			cancel()
+		}
+		var errOut bytes.Buffer
+		done := make(chan int, 1)
+		go func() {
+			done <- (&app{stdin: in, stdout: out, stderr: &errOut}).main(append([]string{"backup", "restore", cp.Name}, args...))
+		}()
+		select {
+		case code := <-done:
+			return out.String(), errOut.String(), code
+		case <-time.After(20 * time.Second):
+			typed.Close()
+			<-done
+			t.Fatal("Ctrl-C did not end the command")
+			return "", "", 0
+		}
+	}
+	for name, c := range map[string]struct {
+		stopAt string
+		args   []string
+	}{
+		"묻는 자리":    {"Restore? [y/N]", nil},
+		"푸는 중":     {"", nil},
+		"--yes로":   {"", []string{"--yes"}},
+		"계획을 보인 뒤": {"Restore replaces", []string{"--yes"}},
+	} {
+		out, errOut, code := restore(c.stopAt, c.args...)
+		if code != 1 || !strings.Contains(errOut, "stopped; nothing was changed") {
+			t.Errorf("%s: %d %q %q", name, code, out, errOut)
+		}
+		if c.stopAt == "" && out != "" {
+			t.Errorf("%s: went on after Ctrl-C: %q", name, out)
+		}
+		if got := liveTitles(t, h); got != "a,b" {
+			t.Errorf("%s: live = %q", name, got)
+		}
+		if l, _ := filepath.Glob(filepath.Join(h, "backups", "before-restore-*")); len(l)+len(leftTemps(t, h)) != 0 {
+			t.Errorf("%s: left %v %v", name, l, leftTemps(t, h))
+		}
 	}
 }
 
@@ -365,10 +541,19 @@ func TestBackup_복구는_깨진_사본과_없는_사본을_받지_않는다(t *
 	os.MkdirAll(filepath.Join(h, "backups"), 0o700)
 	bad := filepath.Join(h, "backups", "memory-20200101.sqlite")
 	os.WriteFile(bad, []byte("SQLite format 3\x00 깨진 파일"), 0o600)
-	for _, name := range []string{"memory-20200101.sqlite", "none.sqlite"} {
-		if _, _, code := run(t, "", "backup", "restore", name, "--yes"); code == 0 {
-			t.Fatalf("%s accepted", name)
+	cut := filepath.Join(h, "backups", "memory-20200102.sqlite.gz")
+	if err := backup.Pack(filepath.Join(h, "memory.db"), cut); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cut)
+	os.WriteFile(cut, b[:len(b)/2], 0o600)
+	for _, name := range []string{"memory-20200101.sqlite", "memory-20200102.sqlite.gz", "none.sqlite"} {
+		if _, errOut, code := run(t, "", "backup", "restore", name, "--yes"); code == 0 || !strings.Contains(errOut, name) {
+			t.Fatalf("%s: %d %q", name, code, errOut)
 		}
+	}
+	if l, _ := filepath.Glob(filepath.Join(h, "backups", "before-restore-*")); len(l)+len(leftTemps(t, h)) != 0 {
+		t.Fatalf("a refused restore left %v %v", l, leftTemps(t, h))
 	}
 	if got := liveTitles(t, h); got != "a" {
 		t.Fatalf("live = %q", got)
@@ -464,7 +649,7 @@ func TestHook_실제_실행_파일로_뒤에서_사본이_생긴다(t *testing.T
 	var last backup.Copy
 	for {
 		if l, ok := backup.Last(dir, backup.PrefixMemory); ok {
-			if memory.CheckCopy(l.Path) == nil {
+			if _, err := copyInfo(l.Path); err == nil {
 				last = l
 				break
 			}
@@ -474,7 +659,7 @@ func TestHook_실제_실행_파일로_뒤에서_사본이_생긴다(t *testing.T
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if info, err := memory.ReadCopyInfo(last.Path); err != nil || info.Memories != 30 {
+	if info, err := copyInfo(last.Path); err != nil || info.Memories != 30 {
 		t.Fatalf("copy = %+v %v", info, err)
 	}
 	// 오래된 사본으로 되돌려 놓고 backup auto 프로세스 여섯을 함께 띄운다.

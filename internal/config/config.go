@@ -71,10 +71,16 @@ type Config struct {
 	Language    string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
 	Inject      string `json:"inject"`             // full | rules | off (옛 키: recall과 같은 뜻으로 읽는다)
 	Recall      string `json:"recall,omitempty"`   // auto | on_demand | off (비면 inject를 따른다)
-	BackupKeep  int    `json:"backupKeep"`         // 남길 하루 사본 수(넘는 memory-YYYYMMDD 사본만 지운다)
+	BackupKeep  int    `json:"backupKeep"`         // 하루 사본을 남길 날수(사본이 있는 날로 센다. 그보다 오래된 날의 memory-YYYYMMDD 사본을 지운다)
 	AutoBackup  bool   `json:"autoBackup"`         // 세션 시작 훅이 마지막 사본이 24시간보다 오래됐으면 뒤에서 사본을 만든다
 	AutoTidy    bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
 	RecallChars int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
+
+	// 보관: 하루 정리가 historyDays일 지난 주입 기록을 하루 합계로 바꾸고 그동안 쓰지 않은 세션의 표시를 지운다. 바꾸기 전 사본
+	// (before-*)은 종류마다 최근 snapshotKeep개와 30일 안의 것을 남긴다. 0은 모두 남긴다는 뜻이다. 어느 것이든 먼저 알린 뒤에 지운다
+	// (memory/retention.go).
+	HistoryDays  int `json:"historyDays"`
+	SnapshotKeep int `json:"snapshotKeep"`
 
 	// 반복 교정 표시 기준: 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. 기본값은
 	// 추천값이라 감사 목록이 policyPending으로 알린다.
@@ -236,6 +242,14 @@ const (
 	MaxRecallMaxLines = 10
 )
 
+// MinHistoryDays and MaxHistoryDays bound historyDays, and MaxSnapshotKeep snapshotKeep; 0 keeps everything in both.
+// The least is 30 days: a host keeps its conversation logs that long, so a session younger than it can still go on.
+const (
+	MinHistoryDays  = 30
+	MaxHistoryDays  = 3650
+	MaxSnapshotKeep = 100
+)
+
 // MaxPromptRecallChars is the length of the work recall of one request (설계 4절 B1 ≤500자). recallChars can only lower it.
 const MaxPromptRecallChars = 500
 
@@ -303,6 +317,7 @@ const maxRecallChars = 9000
 // Default is the starting configuration.
 func Default() Config {
 	return Config{Language: string(i18n.EN), Inject: InjectFull, BackupKeep: 14, AutoBackup: true, AutoTidy: true,
+		HistoryDays: MinHistoryDays, SnapshotKeep: 3,
 		RecallChars:              MaxPromptRecallChars,
 		CorrectionRepeatSessions: 3, UpdateCheck: true, ClaudeMarketplace: DefaultClaudeMarketplace,
 		SaveNearMin: memory.DefaultNearMin, RecallMinScore: DefaultRecallMinScore, RecallMinCoverage: DefaultRecallMinCoverage,
@@ -326,6 +341,12 @@ func (c Config) Validate() error {
 	}
 	if c.BackupKeep < 1 {
 		return i18n.Errorf("config.err.backup_keep")
+	}
+	if c.HistoryDays != 0 && (c.HistoryDays < MinHistoryDays || c.HistoryDays > MaxHistoryDays) {
+		return i18n.Errorf("config.err.history_days", MinHistoryDays, MaxHistoryDays, c.HistoryDays)
+	}
+	if c.SnapshotKeep < 0 || c.SnapshotKeep > MaxSnapshotKeep {
+		return i18n.Errorf("config.err.snapshot_keep", MaxSnapshotKeep, c.SnapshotKeep)
 	}
 	if c.RecallChars < 100 || c.RecallChars > maxRecallChars {
 		return i18n.Errorf("config.err.recall_chars", maxRecallChars, c.RecallChars)

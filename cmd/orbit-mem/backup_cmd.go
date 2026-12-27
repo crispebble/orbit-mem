@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,6 +65,9 @@ func backupNow(a *app, args []string) error {
 		return i18n.Errorf("cli.backup.busy")
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.done", r.Memory))
+	if r.NotPacked != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.backup.not_packed", r.NotPacked))
+	}
 	return nil
 }
 
@@ -97,7 +101,7 @@ type backupStatus struct {
 	Dir        string `json:"dir"`
 	Auto       bool   `json:"auto"`
 	Keep       int    `json:"keep"`
-	Count      int    `json:"count"`              // 기억 하루 사본 수
+	Count      int    `json:"count"`              // 기억 하루 사본이 있는 날수(보관 개수 keep과 같은 셈)
 	Last       string `json:"last,omitempty"`     // 마지막 기억 하루 사본 이름
 	LastPath   string `json:"lastPath,omitempty"` // 그 경로
 	LastAt     string `json:"lastAt,omitempty"`   // 그 시각(RFC 3339)
@@ -108,12 +112,11 @@ type backupStatus struct {
 }
 
 func readBackupStatus(p config.Paths, cfg config.Config, now time.Time) backupStatus {
-	st := backupStatus{Dir: p.Backups(), Auto: cfg.AutoBackup, Keep: cfg.BackupKeep, Due: backup.Due(p.Backups(), now)}
+	st := backupStatus{Dir: p.Backups(), Auto: cfg.AutoBackup, Keep: cfg.BackupKeep, Due: backup.Due(p.Backups(), now),
+		Count: backup.Count(p.Backups(), backup.PrefixMemory)}
 	list, _ := backup.List(p.Backups())
 	for _, c := range list {
 		switch c.Kind {
-		case backup.KindMemory:
-			st.Count++
 		case backup.KindWork:
 			st.WorkCopies++
 		case backup.KindSnapshot:
@@ -195,7 +198,8 @@ func sizeText(n int64) string {
 }
 
 // backupRestore replaces the memory DB with a copy. A person runs it: it first prints
-// what it changes, and without --yes it changes nothing (on a terminal it asks).
+// what it changes, and without --yes it changes nothing (on a terminal it asks). Ctrl-C ends it with an error and
+// nothing changed until the replacement begins, and does not stop it after that.
 func backupRestore(a *app, args []string) error {
 	fs := a.flags("backup")
 	yes := fs.Bool("yes", false, i18n.T("flag.backup.yes"))
@@ -210,7 +214,22 @@ func backupRestore(a *app, args []string) error {
 	if abs, err := filepath.Abs(src); err == nil {
 		src = abs
 	}
-	info, err := memory.ReadCopyInfo(src)
+	// Ctrl-C가 프로세스를 바로 끝내면 아래의 defer가 돌지 않아 DB만 한 임시 파일이 남는다: 푸는 앞에서부터 신호를 받는다.
+	ctx, cancel := signalContext()
+	defer cancel()
+	ended := func(err error) error {
+		if stopped(ctx, err) {
+			return i18n.Err("cli.backup.restore.stopped")
+		}
+		return err
+	}
+	// 압축한 사본은 여기서 한 번만 풀어 확인, 대조, 복구에 함께 쓴다. 아래 말은 실제로 쓰는 파일(cp.Path)을 댄다.
+	cp, err := memory.OpenCopy(ctx, src, paths().Backups())
+	if err != nil {
+		return ended(err)
+	}
+	defer cp.Close()
+	info, err := cp.Info()
 	if err != nil {
 		return err
 	}
@@ -220,32 +239,36 @@ func backupRestore(a *app, args []string) error {
 	}
 	defer s.Close()
 	now, _ := s.Count()
-	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.plan", paths().DB(), now, src, info.Memories))
+	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.plan", paths().DB(), now, cp.Path, info.Memories))
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.keep", paths().Backups()))
 	// 사본에 있던 기억을 그 뒤에 지웠다면 복구가 되살린다(명세 5.4): 사람이 알고 정하게 먼저 알린다.
 	// 이 대조가 실패해도 복구를 막지 않는다: 복구는 잘못 지웠을 때 되찾는 유일한 길이라 경고만 한다.
-	if n, err := s.ForgottenInCopy(src); err != nil {
+	if n, err := s.ForgottenIn(cp); err != nil {
 		fmt.Fprintln(a.stderr, i18n.T("cli.backup.restore_forgotten_unchecked", err))
 	} else if n > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore_forgotten", n))
 	}
 	if !*yes {
-		if !isTerminal(a.stdin) {
+		if !stdinIsTerminal(a.stdin) {
 			fmt.Fprintln(a.stderr, i18n.T("cli.backup.restore.need_yes"))
 			return exitCode(1)
 		}
 		fmt.Fprint(a.stdout, i18n.T("cli.backup.restore.ask"))
-		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+		line, err := a.readLine(ctx)
+		if err != nil {
+			fmt.Fprintln(a.stdout)
+			return ended(err)
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.cancelled"))
 			return nil
 		}
 	}
-	r, err := s.Restore(src, paths().Backups())
+	r, err := s.RestoreCopy(ctx, cp, paths().Backups())
 	if err != nil {
-		return err
+		return ended(err)
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.done", src, r.Info.Memories, r.Before))
+	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.done", cp.Path, r.Info.Memories, r.Before))
 	// 복구는 이전하지 않는다: 같은 프로세스에서 다시 열어 판을 올리고(판 4 사본이면 판 5로) 색인을 다 채운다.
 	s.Close()
 	w, err := openStore()
@@ -259,6 +282,22 @@ func backupRestore(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.index_filled", n))
 	}
 	return nil
+}
+
+// readLine reads one line a person types, or gives ctx's error as soon as ctx ends. The read itself cannot be
+// stopped: it stays behind, so the command ends soon after.
+func (a *app) readLine(ctx context.Context) (string, error) {
+	typed := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+		typed <- line
+	}()
+	select {
+	case line := <-typed:
+		return line, ctx.Err()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // backupAuto is the background run the session-start hook starts: the daily copy when it
@@ -297,6 +336,9 @@ func backupAuto(a *app, args []string) error {
 	}
 	if r.Made {
 		line := "made " + r.Memory
+		if r.NotPacked != nil {
+			line += " not compressed: " + r.NotPacked.Error()
+		}
 		if len(r.Removed) > 0 {
 			line += " removed " + strings.Join(r.Removed, ",")
 		}

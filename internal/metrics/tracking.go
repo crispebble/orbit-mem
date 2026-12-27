@@ -484,7 +484,7 @@ func (c *counter) events(ledger []memory.LedgerEntry) error {
 	}
 	var evs []memory.Event
 	for _, e := range all {
-		if c.period(e.At) >= 0 {
+		if e.Kind != memory.EventDayInject && c.period(e.At) >= 0 { // 하루 합계는 훅의 사건이 아니다: 지표를 켠 기간의 기록은 그대로 남아 있다
 			evs = append(evs, e)
 		}
 	}

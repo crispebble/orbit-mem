@@ -75,6 +75,76 @@ func TestPrune_이름_꼴에_맞는_하루_사본만_지운다(t *testing.T) {
 	}
 }
 
+// 보관은 파일이 아니라 날짜로 센다: 같은 날의 두 꼴은 하나로 세고, 밀려난 날은 두 꼴을 모두 지운다.
+func TestPrune_두_꼴이_섞여도_날짜로_센다(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 1, 10, 0, 0, 0, time.Local)
+	for _, n := range []string{
+		"memory-20261001.sqlite", "memory-20261001.sqlite.gz", // 밀려나는 날의 두 꼴
+		"memory-20261002.sqlite",
+		"memory-20261003.sqlite", "memory-20261003.sqlite.gz", // 남는 날의 두 꼴은 하루다
+		"memory-20261004.sqlite.gz",
+		"memory-20261005.sqlite.gz",
+	} {
+		touch(t, filepath.Join(dir, n), at)
+	}
+	keepOut := []string{
+		"memory-20200101.sqlite.gz.tmp", "memory-2020010.sqlite.gz", "memory-20200101.gz", "memory-20200101.sqlite.gz.gz",
+		"before-restore-20200101T080000.sqlite", "before-restore-20200101T080000.sqlite.gz", "work-20200101.sqlite", "work-20200101.sqlite.gz",
+	}
+	for _, n := range keepOut {
+		touch(t, filepath.Join(dir, n), at.AddDate(-5, 0, 0))
+	}
+	if err := os.Mkdir(filepath.Join(dir, "memory-20200102.sqlite.gz"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := Prune(dir, PrefixMemory, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[memory-20261001.sqlite memory-20261001.sqlite.gz memory-20261002.sqlite]"; fmt.Sprint(removed) != want {
+		t.Fatalf("removed = %v, want %s", removed, want)
+	}
+	want := append([]string{"memory-20200102.sqlite.gz", "memory-20261003.sqlite", "memory-20261003.sqlite.gz",
+		"memory-20261004.sqlite.gz", "memory-20261005.sqlite.gz"}, keepOut...)
+	sort.Strings(want)
+	if got := names(t, dir); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("left\n got %v\nwant %v", got, want)
+	}
+}
+
+// 꼴이 바뀌어도 마지막 사본을 놓치지 않는다: 압축한 사본만 있어도 24시간 규칙이 그대로다.
+func TestDue_압축한_사본도_마지막_사본이다(t *testing.T) {
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.Local)
+	dir := t.TempDir()
+	touch(t, filepath.Join(dir, "memory-20261030.sqlite"), now.Add(-47*time.Hour))
+	touch(t, filepath.Join(dir, "memory-20261031.sqlite.gz"), now.Add(-23*time.Hour))
+	if Due(dir, now) {
+		t.Fatal("a 23h old compressed copy must not be due")
+	}
+	last, ok := Last(dir, PrefixMemory)
+	if !ok || last.Name != "memory-20261031.sqlite.gz" || last.Kind != KindMemory {
+		t.Fatalf("last = %+v %v", last, ok)
+	}
+	if !Due(dir, now.Add(time.Hour)) {
+		t.Fatal("a 24h old compressed copy must be due")
+	}
+}
+
+func TestCount_같은_날의_두_꼴은_하나로_센다(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 1, 10, 0, 0, 0, time.Local)
+	for _, n := range []string{"memory-20261030.sqlite", "memory-20261031.sqlite", "memory-20261031.sqlite.gz", "memory-20261101.sqlite.gz", "work-20261101.sqlite"} {
+		touch(t, filepath.Join(dir, n), at)
+	}
+	if n := Count(dir, PrefixMemory); n != 3 {
+		t.Fatalf("count = %d", n)
+	}
+	if list, _ := List(dir); len(list) != 5 { // 목록은 파일을 모두 보인다
+		t.Fatalf("list = %+v", list)
+	}
+}
+
 func TestPrune_keep이_1보다_작으면_지우지_않는다(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, filepath.Join(dir, "memory-20261001.sqlite"), time.Now())

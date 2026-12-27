@@ -200,17 +200,15 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 		return r, err
 	}
 	corrected := map[string]int{}
-	sessions := map[string]bool{}
+	var injected memory.InjectTotals // 주입 기록과, 오래된 기록을 바꾼 하루 합계를 함께 센다
 	emptyQ := map[string]int{}
 	violated, irrelevant := map[string]int{}, map[string]int{}
-	chars, promptChars := 0, 0
 	for _, e := range evs {
+		if injected.Add(e) {
+			continue
+		}
 		var d struct {
 			Queries    []string `json:"queries"`
-			MemoryIDs  []string `json:"memoryIds"`
-			Chars      int      `json:"chars"`
-			TitleOnly  int      `json:"titleOnly"`
-			Omitted    int      `json:"omitted"`
 			OK         *bool    `json:"ok"`
 			Results    int      `json:"results"`
 			Query      string   `json:"query"`
@@ -226,21 +224,6 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 		_ = json.Unmarshal(e.Data, &d)
 		ok := d.OK == nil || *d.OK
 		switch {
-		case e.Kind == memory.EventInjectSessionStart:
-			r.SessionStart.Starts++
-			if e.Session == "" || !sessions[e.Session] {
-				r.SessionStart.Sessions++
-				sessions[e.Session] = true
-			}
-			chars += d.Chars
-			r.SessionStart.TitleOnlyMax = max(r.SessionStart.TitleOnlyMax, d.TitleOnly)
-			r.SessionStart.OmittedMax = max(r.SessionStart.OmittedMax, d.Omitted)
-		case e.Kind == memory.EventInjectPrompt:
-			r.Prompts.Total++
-			if len(d.MemoryIDs) > 0 {
-				r.Prompts.Hits++
-				promptChars += d.Chars
-			}
 		case e.Kind == memory.EventMemoryUsed:
 			switch d.Verdict {
 			case memory.UsageFollowed:
@@ -329,12 +312,13 @@ func Compute(s *memory.Store, from, to string) (Report, error) {
 			}
 		}
 	}
-	if r.SessionStart.Starts > 0 {
-		r.SessionStart.AvgChars = chars / r.SessionStart.Starts
+	r.SessionStart = SessionStart{Sessions: injected.SessionCount(), Starts: injected.Starts, TitleOnlyMax: injected.TitleOnlyMax, OmittedMax: injected.OmittedMax}
+	if injected.Starts > 0 {
+		r.SessionStart.AvgChars = injected.StartChars / injected.Starts
 	}
-	r.Prompts.HitRate = rate(r.Prompts.Hits, r.Prompts.Total)
-	if r.Prompts.Hits > 0 {
-		r.Prompts.AvgChars = promptChars / r.Prompts.Hits
+	r.Prompts = Prompts{Total: injected.Prompts, Hits: injected.PromptHits, HitRate: rate(injected.PromptHits, injected.Prompts)}
+	if injected.PromptHits > 0 {
+		r.Prompts.AvgChars = injected.PromptChars / injected.PromptHits
 	}
 	r.Usage.TopViolated = topMemories(s, violated)
 	r.Usage.TopIrrelevant = topMemories(s, irrelevant)

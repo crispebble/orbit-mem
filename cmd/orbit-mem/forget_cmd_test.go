@@ -131,10 +131,6 @@ func TestBackupRestore_지운_기억이_사본에_있으면_돌아온다고_알�
 	if !strings.Contains(out, "forgotten memories (1)") {
 		t.Fatalf("복구 미리 보기에 지운 기억 안내가 없다: %q", out)
 	}
-	n, err := s.ForgottenInCopy(cp.Path)
-	if err != nil || n != 1 {
-		t.Fatalf("ForgottenInCopy = %d %v", n, err)
-	}
 }
 
 func TestBackupRestore_지운_기억이_없으면_안내하지_않는다(t *testing.T) {

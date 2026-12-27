@@ -1,6 +1,6 @@
 package inject
 
-// 세션 시작의 알림: 「바뀐 것」 한 덩이와 재검토 후보 줄, 정리의 줄(learn.go). 알림은 새
+// 세션 시작의 알림: 「바뀐 것」 한 덩이와 재검토 후보 줄, 보관의 줄(retention.go), 정리의 줄(learn.go). 알림은 새
 // 세션을 만드는 세션 시작(buildBundle)에서만 쓰고, 묶음이 확정된 뒤에 알린 것으로 센다. 「최근 결정」·넘어간 어긋남·해로운
 // 변경 되돌림·감사 목록 안내 줄은 걷어냈다: 뒤집힌 결정이 계속 주입된 길이었고, 바뀐 것은 이 덩이가 대신 알린다.
 
@@ -27,11 +27,12 @@ const (
 // reviewNoticeFormat is the session start's count line of the memories due for review (명세 L-3).
 const reviewNoticeFormat = reviewMark + " %d건 — 쓰기 전에 맞는지 보고, 맞으면 memory_update action=reviewed"
 
-// noticeTold is what a session start's notice lines keep once the bundle is settled: the changes block and the
-// cleanup's lines.
+// noticeTold is what a session start's notice lines keep once the bundle is settled: the changes block, the
+// retention line and the cleanup's lines.
 type noticeTold struct {
-	changes changesTold
-	learn   learnNotice
+	changes   changesTold
+	retention retentionNotice
+	learn     learnNotice
 }
 
 // changesTold is the changes block of a session start and where its viewer stands after it.
@@ -53,11 +54,12 @@ type changesTold struct {
 //   - 재검토 후보: 마지막 확인 뒤 90일이 지난 기억이 이 자리에서 보이는 범위에 있으면 개수 한 줄(L-3). 0건이면 줄이 없다.
 //     한도가 모자라 줄을 자르면 뒤 줄부터 빠지므로 바뀐 것 다음, 호출한 쪽의 안내 줄(버전·갱신·겹침) 앞이다.
 //
-// With the recall off no memory is put in, and no notice is told.
+// With the recall off no memory is put in, and no notice of them is told. The lines that do not depend on it, of old
+// records about to be removed and of the cleanup, come last in this order.
 func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, session string) ([]string, noticeTold) {
 	var told noticeTold
 	if cfg.RecallMode() == config.RecallOff {
-		return learnLines(s, cfg, nil, &told), told
+		return ownLines(s, cfg, nil, &told), told
 	}
 	var lines []string
 	if c := changesBlock(s, host, session); c.viewer != "" {
@@ -69,7 +71,7 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 	if due, err := s.ReviewDueMemories(pl.Sees); err == nil && len(due) > 0 {
 		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, len(due)))
 	}
-	return learnLines(s, cfg, lines, &told), told
+	return ownLines(s, cfg, lines, &told), told
 }
 
 // ChangedHead is the first line of the 「바뀐 것」 block, for a reader of the injected text (the metrics).
@@ -195,6 +197,11 @@ func pinDropWord(reason string) string {
 	return "까닭 미상"
 }
 
+// ownLines puts the lines that do not depend on the recall setting after the notice lines.
+func ownLines(s *memory.Store, cfg config.Config, lines []string, told *noticeTold) []string {
+	return learnLines(s, cfg, retentionLines(s, cfg, lines, told), told)
+}
+
 // learnLines puts the learning cleanup's lines (learn.go) after the notice lines, so a bundle too long for all of
 // them drops them first, and keeps what they need to be marked in told. They do not depend on the recall setting.
 func learnLines(s *memory.Store, cfg config.Config, lines []string, told *noticeTold) []string {
@@ -204,8 +211,9 @@ func learnLines(s *memory.Store, cfg config.Config, lines []string, told *notice
 }
 
 // keep records what the bundle's text told: the viewer's place in the ledger when the block is in the text (or
-// there was nothing to tell), and the cleanup's lines.
+// there was nothing to tell), and the retention and cleanup lines.
 func (t noticeTold) keep(s *memory.Store, text string) {
+	t.retention.keep(s, text)
 	t.learn.keep(s, text)
 	c := t.changes
 	if c.viewer == "" || (c.block != "" && !strings.Contains(text, c.block)) {
