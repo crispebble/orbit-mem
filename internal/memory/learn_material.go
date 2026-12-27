@@ -245,10 +245,12 @@ func (o LearnOptions) digest(r learnRead, until int64) (LearnDigest, error) {
 // and the memories without a topic.
 //
 // The first call moves the run to the material state, its deadline to LearnRunTTL after the ticket was taken, and the
-// run of misses to 0. A page given before is given again with the same sessions, words and lists (less the
-// memories no longer current), however much they went on since; the page after the last one given is new; any other page, or one past o.Pages, is empty and has no More. What a
-// page gave is recorded as this run's (learn_reads) and becomes read when LearnDone finishes the run. Only a live ticket
-// gets material (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished). It writes no part of the material.
+// run of misses to 0. A page given before is given again with the same sessions, words and lists (less the memories no
+// longer current), however much they went on since; only the words copied from a session that was behind the horizon
+// are left out when that session was used again in between, and the next run gives them from there. The page after the
+// last one given is new; any other page, or one past o.Pages, is empty and has no More. What a page gave is recorded as
+// this run's (learn_reads) and becomes read when LearnDone finishes the run. Only a live ticket gets material
+// (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished). It writes no part of the material.
 func (s *Store) LearnMaterial(ticket string, o LearnOptions) (LearnMaterial, error) {
 	var run learnRun
 	if err := s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, now int64) error {
