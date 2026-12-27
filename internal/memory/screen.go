@@ -366,7 +366,7 @@ var (
 	// week or month word.
 	openWords = []string{"그저께", "그제", "어제", "오늘", "내일", "모레", "내년", "작년", "올해"}
 	// openLongerWords are the words that only start like one of openWords and are no date.
-	openLongerWords = []string{"오늘날", "그제야", "그제서야", "모레시계", "내일채움"}
+	openLongerWords = []string{"오늘날", "그제야", "그제서야", "그제품", "모레시계", "모레노", "내일채움", "내일배움", "오늘의집"} // 「그제품」은 「그 제품」을 붙여 쓴 것이다
 	// spanTails are tails only a span takes directly: it ends in 뒤·후·전, so no longer word of the date words
 	// comes of them (「3주 뒤임」「3년 전임」).
 	spanTails = []string{"인", "임", "라", "야", "일", "요", "지", "군", "듯"}
