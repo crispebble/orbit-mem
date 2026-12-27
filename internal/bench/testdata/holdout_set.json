@@ -93,7 +93,7 @@
    "scope": "global",
    "quote": true,
    "title": "기억 DB는 PC마다 따로 둔다",
-   "body": "회사 PC에는 옮기지 않는다.",
+   "body": "공용 PC에는 옮기지 않는다.",
    "retention": "durable",
    "reviewAfterDays": 30,
    "topic": "기억 DB 위치",
