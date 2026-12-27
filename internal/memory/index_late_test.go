@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 늦은 줄 표시와 한 시점 찾기(ORBIT-25 후속 6·9a): 쓰기 끝과 찾기는 기억 전부를 훑지 않고, 옛 실행 파일이 memories만
+// 늦은 줄 표시와 한 시점 찾기: 쓰기 끝과 찾기는 기억 전부를 훑지 않고, 옛 실행 파일이 memories만
 // 고친 기억도 늦은 줄로 잡으며, 찾기 하나는 한 읽기 트랜잭션(한 시점)에서 읽는다.
 
 // recordingQuerier records every statement run through it.

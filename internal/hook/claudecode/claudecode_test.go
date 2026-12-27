@@ -12,7 +12,7 @@ func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
 }
 
-// 계약 시험(ORBIT-23 D5): Claude Code 훅 입력이 짝 파일의 요청(차례 포함)이 되고, 문맥이 지금과 같은 훅 출력 바이트가 된다.
+// 계약 시험: Claude Code 훅 입력이 짝 파일의 요청(차례 포함)이 되고, 문맥이 지금과 같은 훅 출력 바이트가 된다.
 func TestClaudeCode_훅_입력은_짝_파일의_계약_요청이_된다(t *testing.T) {
 	hooktest.Plan(t, New(env(nil)), "claude", "")
 }
@@ -59,7 +59,7 @@ var delegations = []hooktest.Case{
 
 const delegationTask = "결제 모듈 동시성 시험을 고친다. 경합을 실제로 일으키는 시험을 쓴다"
 
-// 요청 훅 입력의 대화 기록 경로(transcript_path)는 recall의 trail이 된다(계획 · 묻지 않고 알아서 하는 기억 관리 D2). 어댑터는
+// 요청 훅 입력의 대화 기록 경로(transcript_path)는 recall의 trail이 된다. 어댑터는
 // 경로만 넘기고 기록은 읽지 않는다(형식은 internal/transcript가 안다). 다른 훅은 넘기지 않는다.
 func TestClaudeCode_요청_훅의_transcript_path는_Trail이_된다(t *testing.T) {
 	hooktest.Plan(t, New(env(nil)), "claude", "",

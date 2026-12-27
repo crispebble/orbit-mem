@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// removedInV2 are the settings of 0.22 that decide nothing any more (명세 · orbit-mem 2판 AC-41).
+// removedInV2 are the settings of 0.22 that decide nothing any more.
 var removedInV2 = []string{"autoMode", "candidateExpiryDays", "confirmFollowedVerified", "confirmSeenDays", "hostMemory", "hosts",
 	"ledgerWindowDays", "recentDecisions", "saveSimilarMin"}
 

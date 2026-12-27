@@ -1,6 +1,6 @@
 package mcpserver
 
-// 명세 · orbit-mem 2판 10절 「되돌리기」: 원장 한 줄은 누가·어느 세션·어느 호스트·어느 연결로 바꿨는지를 남긴다. MCP 연결의
+// 원장 한 줄은 누가·어느 세션·어느 호스트·어느 연결로 바꿨는지를 남긴다. MCP 연결의
 // 세션·호스트가 그 줄에 들어야 세션 되돌리기(RevertSession)가 그 세션의 변경을 찾는다.
 
 import (
@@ -35,7 +35,7 @@ func TestLedger_MCP_저장과_연결은_연결의_세션과_호스트를_원장�
 			}
 		}
 	}
-	if mine != 1 { // 저장과 연결이 한 변경이다(명세 · orbit-mem 2판 10절)
+	if mine != 1 { // 저장과 연결이 한 변경이다
 		t.Fatalf("세션 sess-42의 줄 %d, 1이어야 한다: %+v", mine, lines)
 	}
 	if _, err := s.RevertSession("sess-42", memory.Who{}); err != nil {

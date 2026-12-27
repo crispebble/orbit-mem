@@ -19,11 +19,11 @@ const StatusAuto = "auto"
 
 // AutoKinds are the changes an automation applies without approval.
 // Edit and reclassify change one memory's content like a merge does, and the
-// ledger keeps the version before (설계 · orbit-mem 2판 18.3).
+// ledger keeps the version before.
 var AutoKinds = []string{ProposalConfirm, ProposalMerge, ProposalStale, ProposalSupersede, ProposalLink, ProposalRetag, ProposalEdit, ProposalReclassify}
 
 // EventAutoReverted is an automatic change the ledger judged harmful and the store undid. Nothing writes it since
-// the judging was removed (명세 · orbit-mem 2판 6절); the events of before stay and the audit still reads them.
+// the judging was removed; the events of before stay and the audit still reads them.
 const EventAutoReverted = "audit.auto_reverted"
 
 // AutoInput is one automatic change.
@@ -48,7 +48,7 @@ type AutoInput struct {
 
 // AutoApply applies one automatic change: it checks that the change still has something to do and was not
 // turned down before, keeps a proposal row with status auto, applies it and writes the ledger line. It changes
-// the user's words too (명세 · orbit-mem 2판 6절); words in.Who carries stay on the changed memories. The
+// the user's words too; words in.Who carries stay on the changed memories. The
 // result's LedgerID undoes it.
 //
 // AutoApply is reached only from commands the person runs (the pending queue drain, plan apply): an empty Who is
@@ -142,7 +142,7 @@ func (s *Store) notAgain(pi ProposalInput) error {
 func (s *Store) autoReady(in AutoInput, pi ProposalInput) error {
 	switch in.Kind {
 	case ProposalConfirm:
-		// 스키마 8에는 후보가 없다(명세 · orbit-mem 2판 13절): 확정할 기억이 없으니 늘 건너뛴다.
+		// 스키마 8에는 후보가 없다: 확정할 기억이 없으니 늘 건너뛴다.
 		for _, id := range pi.MemoryIDs {
 			if _, err := getTx(s.db, id); err != nil {
 				return err
@@ -237,7 +237,7 @@ func (s *Store) isAuto(e LedgerEntry) bool {
 
 // RevertChange undoes one ledger line, by its id or by the id of the proposal it came from, with Revert: the
 // undo is a change of its own, for any writer the write policy lets revert (the restriction of an automation to
-// automatic changes and of the person's changes to the person is gone, 명세 · orbit-mem 2판 10절). reason goes into
+// automatic changes and of the person's changes to the person is gone). reason goes into
 // the undo's ledger line. The result carries the undo's line (LedgerID) and the memories it wrote.
 func (s *Store) RevertChange(ref string, w Who, reason string) (DecideResult, error) {
 	e, err := s.ledgerFor(ref)
@@ -254,7 +254,7 @@ func (s *Store) RevertChange(ref string, w Who, reason string) (DecideResult, er
 
 // ChangeOutcome says what happened to a change an automation submitted. A
 // change is applied (and kept in the ledger) or not applied with the reason;
-// nothing waits for the person (설계 · orbit-mem 2판 18절).
+// nothing waits for the person.
 type ChangeOutcome struct {
 	Applied  bool     `json:"applied"`
 	LedgerID string   `json:"ledgerId,omitempty"`

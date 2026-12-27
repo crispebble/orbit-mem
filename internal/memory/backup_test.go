@@ -103,7 +103,7 @@ func TestDailyBackup_Force면_24시간_안이어도_만든다(t *testing.T) {
 	}
 }
 
-// 기획 · orbit-mem X5(M-5): 옛 작업 기록(work.db)은 더 복사하지 않고, 옛 파일도 건드리지 않는다.
+// 옛 작업 기록(work.db)은 더 복사하지 않고, 옛 파일도 건드리지 않는다.
 func TestDailyBackup_옛_작업_기록은_복사하지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	home := t.TempDir()

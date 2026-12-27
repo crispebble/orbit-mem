@@ -18,7 +18,7 @@ func conflictOf(t *testing.T, s *memory.Store) (old, nw memory.Memory) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 새 쪽은 후보로 둔다: 후보가 남은 DB의 어긋남 쌍을 본다(새 저장은 늘 확정, 명세 · orbit-mem 2판 6절).
+	// 새 쪽은 후보로 둔다: 후보가 남은 DB의 어긋남 쌍을 본다(새 저장은 늘 확정).
 	nw, rep, err := s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "배포는 화요일 오전에 한다", Topic: "배포 일정", Scope: memory.ScopeGlobal,
 		// 새 쪽은 믿을 수 없는 출처이고 옛 사용자 말을 supersedes로 지목한다: 쓰기 규칙 표가 대체를 막아 어긋남으로 남는다(믿을 수
 		// 있는 저장은 대체한다).

@@ -48,7 +48,7 @@ type Options struct {
 	// is read.
 	Top string
 	// Products is the product map (config products): which product this session's folder belongs to,
-	// the default of appliesTo and what memory_find sees here (설계 · orbit-mem 2판 S3).
+	// the default of appliesTo and what memory_find sees here.
 	Products place.Map
 	// LoadProducts, when set, reads the product map on every call instead of Products: a long-lived server
 	// follows a config.json changed after it started, like the hooks do.
@@ -107,8 +107,8 @@ func quoteTexts(excerpt string, more []string) []string {
 	return out
 }
 
-// checkMins is the floor of the close memories memory_save shows now. A save stops on no similar memory
-// (명세 · orbit-mem 2판 6절), so the threshold of the similar ones is set where it is used.
+// checkMins is the floor of the close memories memory_save shows now. A save stops on no similar memory,
+// so the threshold of the similar ones is set where it is used.
 func (o Options) checkMins() memory.CheckMins {
 	m := memory.CheckMins{Near: o.SaveNearMin}
 	if o.LoadSaveNearMin != nil {
@@ -174,7 +174,7 @@ func (o Options) who(quote, ref string) memory.Who {
 const maxAIReviewDays = 365
 
 const instructions = `orbit-mem은 이 컴퓨터의 공유 기억이다. 일이 규칙·결정·교훈에 닿을 법하면 memory_find로 먼저 찾고(queries에 다른 표현 3~4개를 함께), 쓸 기억은 memory_get으로 본문을 읽는다(memory_get의 links는 함께 읽을 기억). 부르는 때: 설계·결정·규칙을 확인할 때, 문서 위치·작업 방식이 애매할 때, 사용자가 "전에"를 말할 때.
-쓰기: 다시 쓸 사실·결정·교훈이 생기면 사용자에게 묻지 않고 memory_save로 출처와 함께 바로 남기고(aliases에 본문에 없는 다른 말 4~6개, 관련 기억은 links로 잇는다), 틀린 기억은 memory_update로 고친다. 근거 있는 사실만, 선언문으로(명령형 금지), 한 기억에 주장 하나(본문 1,000자 이하). 규칙·결정은 topic이 있어야 하고, 같은 범위의 같은 topic은 새 기억이 옛 기억을 대체한다(topic이 다르면 supersedes). 「이번엔」 같은 임시는 retention volatile. 도구 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__atlas__*)를 단다.
+쓰기: 다시 쓸 사실·결정·교훈이 생기면 사용자에게 묻지 않고 memory_save로 출처와 함께 바로 남기고(aliases에 본문에 없는 다른 말 4~6개, 관련 기억은 links로 잇는다), 틀린 기억은 memory_update로 고친다. 근거 있는 사실만, 선언문으로(명령형 금지), 한 기억에 주장 하나(본문 1,000자 이하). 규칙·결정은 topic이 있어야 하고, 같은 범위의 같은 topic은 새 기억이 옛 기억을 대체한다(topic이 다르면 supersedes). 「이번엔」 같은 임시는 retention volatile. 도구 직전에 떠올릴 규칙은 tools에 도구 이름이나 접두(mcp__docs__*)를 단다.
 되돌리기: 저장·고침 응답의 changeId를 memory_revert(change), 한 세션의 변경은 memory_revert(session). 판은 memory_update action=restore version, 치우기는 action=remove. 영구 삭제는 사람의 터미널 명령 orbit-mem forget뿐이다.
 역할 분담: 다른 호스트·저장소에서도 알아야 할 것(사람의 방식, 결정, 제품 사실, 문서 위치)은 orbit-mem에, 이 저장소에서만 쓰는 작업 메모는 호스트 자체 메모(auto memory)에. pin은 늘 지킬 user·제품 기억만. 이전 세션은 activity_find.`
 
@@ -241,7 +241,7 @@ type handlers struct {
 	o Options
 }
 
-// track records each call of a tool as a "tool.<name>" event (설계 「측정」).
+// track records each call of a tool as a "tool.<name>" event.
 func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], data func(In, Out) map[string]any) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := f(ctx, req, in)
@@ -573,7 +573,7 @@ type SaveIn struct {
 	Tags  []string `json:"tags,omitempty"`
 	// Aliases are other words that find the memory (memory.Memory.Aliases): they are not counted in the body's size.
 	Aliases []string `json:"aliases,omitempty" jsonschema:"새 기억이면 적는다. 나중에 다른 말로 물어도 찾도록, 제목·본문에 없는 다른 말 4~6개: 사용자가 실제로 쓴 표현, 쉬운 말과 전문 용어, 한국어와 영어. 10개 이하, 각 50자 이하"`
-	// AppliesTo is 설계 · orbit-mem 2판 4.1 (S3 명세 2.4).
+	// AppliesTo says where the memory applies.
 	AppliesTo string `json:"appliesTo,omitempty" jsonschema:"규칙은 필수(사람의 일하는 방식은 대개 user). user·product[:이름|:?]·repo[:키]. 비우면 폴더 기준"`
 	// Scope and Project are the old names, accepted for one version (0.14.x, S3 명세 2.5).
 	Scope   string   `json:"scope,omitempty" jsonschema:"옛 이름(global=user, project=repo)"`
@@ -581,12 +581,12 @@ type SaveIn struct {
 	Pin     bool     `json:"pin,omitempty" jsonschema:"상시 핵심으로. 늘 지킬 user·제품 기억만(믿을 수 없는 출처는 안 됨). 한도는 안내에"`
 	Source  SourceIn `json:"source"`
 	Links   []LinkIn `json:"links,omitempty" jsonschema:"함께 읽을 기억"`
-	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle (기획 · Orbit Code K15).
+	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle.
 	Retention       string `json:"retention,omitempty" jsonschema:"volatile(이번 주만)·normal(기본)·durable"`
 	TTLDays         int    `json:"ttlDays,omitempty" jsonschema:"volatile 유지일(1~7)"`
 	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수"`
 	Topic           string `json:"topic,omitempty" jsonschema:"주제 키. 규칙·결정은 필수"`
-	// Supersedes and Tools are 설계 · orbit-mem 2판 4.2·6절.
+	// Supersedes names old memories to replace, Tools the tools that bring the memory up.
 	Supersedes     []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`
 	Tools          []string `json:"tools,omitempty" jsonschema:"부르기 직전에 회상할 도구 이름·접두. Bash(git commit)은 입력에 그 낱말이 있을 때만"`
 	IdempotencyKey string   `json:"idempotencyKey,omitempty" jsonschema:"같은 키는 한 번만 적용"`
@@ -659,7 +659,7 @@ type MemoryOut struct {
 }
 
 // appliesTo turns appliesTo (or the old scope and project, accepted for one version) into the stored
-// scope and the folder label, with what the caller should check (설계 · orbit-mem 2판 4.1, S3 명세 2.4·2.5).
+// scope and the folder label, with what the caller should check.
 // With neither given and def false it gives "" (no change, memory_update).
 // text is the title and body of a memory being saved: in a folder of several products, the one product it
 // names is the default (S3-R2b).
@@ -786,7 +786,7 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 
 // joinQuote keeps the excerpts of a quote source, its excerpt and more (V-7), one per line in its excerpt. A
 // source that is not a quote is left alone. The excerpts are not matched against anything: the user's
-// utterances are no longer recorded (명세 · orbit-mem 2판 6절).
+// utterances are no longer recorded.
 func joinQuote(src *memory.Source, more []string) {
 	if src.Kind == memory.SourceQuote {
 		src.Excerpt = strings.Join(quoteTexts(src.Excerpt, more), "\n")
@@ -794,8 +794,7 @@ func joinQuote(src *memory.Source, more []string) {
 }
 
 // ruleAppliesDefault is the warning for a rule saved without saying whom it applies to: it is saved for the
-// folder's scope (appliesTo's default) and the caller is told, not refused (명세 · orbit-mem 2판 10절 「규칙에 적용
-// 대상이 비면 폴더 기준 범위를 쓰고 응답에 알린다」).
+// folder's scope (appliesTo's default) and the caller is told, not refused.
 func ruleAppliesDefault(in SaveIn, scope string) []string {
 	if in.Kind != memory.KindRule || strings.TrimSpace(in.AppliesTo) != "" || in.Scope != "" {
 		return nil
@@ -857,7 +856,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 			si.Source.Hash = h
 		}
 	}
-	// 저장 거부 목록과 상대 시간(기획 · Orbit Code K15).
+	// 저장 거부 목록과 상대 시간.
 	rewrites, err := memory.Screen(&si, h.s.Now())
 	if err != nil {
 		r, _ := toolError(err)
@@ -873,7 +872,7 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	return nil, out, nil
 }
 
-// 저장은 막지 않는다(명세 · orbit-mem 2판 6절): 같은 범위·종류 무리·주제의 옛 현재값은 새 기억이 대체하고, 비슷한 기억은 저장한 뒤
+// 저장은 막지 않는다: 같은 범위·종류 무리·주제의 옛 현재값은 새 기억이 대체하고, 비슷한 기억은 저장한 뒤
 // 가까운 기억 줄(near)로 알린다. idempotencyKey가 있으면 인자 해시와 함께 도메인에 넘겨 적용된 쓰기를 한 번만 하고, 같은 키가 다시 오면
 // 기록한 기억을 지금 상태로 다시 그려 돌려준다(링크는 멱등으로 다시 건다).
 
@@ -1056,7 +1055,7 @@ type UpdateIn struct {
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
 }
 
-// The actions of memory_update (명세 · orbit-mem 2판 15절). confirm, stale and supersede are gone: a save is current,
+// The actions of memory_update. confirm, stale and supersede are gone: a save is current,
 // stale is remove, and a replacement is memory_save's supersedes.
 const (
 	actionEdit     = "edit"

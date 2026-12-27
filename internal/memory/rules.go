@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 쓰기 규칙(명세 · orbit-mem 2판 10절, 계획 P-8·P-10). 누가(통로) 무엇을(동작) 어떤 믿음 등급으로 쓰는지에 따라 되는지를
+// 쓰기 규칙. 누가(통로) 무엇을(동작) 어떤 믿음 등급으로 쓰는지에 따라 되는지를
 // 표 하나(writePolicy)가 정한다. 규칙은 이 저장 계층에 있다: 대화·정리 보고·하루 정리·사람 명령 어느 통로로 오든 이
 // API를 거치면 같은 규칙을 지킨다.
 
@@ -25,7 +25,7 @@ const (
 var Actors = []string{ActorUser, ActorAI, ActorAutomation}
 
 // Who is the writer of a change and, when the person's channel gives them, the user's own words that ask for
-// it. No change needs the words any more (명세 · orbit-mem 2판 6절) except a forget by other than the person;
+// it. No change needs the words any more except a forget by other than the person;
 // words given stay on the changed memory as a quote source.
 type Who struct {
 	Actor string // 비우면 사람(user)
@@ -76,7 +76,7 @@ func (w Who) quote() string { return strings.TrimSpace(w.UserQuote) }
 var ErrProtected = i18n.Err("memory.err.protected")
 
 // ErrForgetNeedsWords means a writer other than the person tried to forget memories without the user's
-// words that ask for it. Forget returns it so that it is ErrProtected as well (명세 · memory_forget 5.1).
+// words that ask for it. Forget returns it so that it is ErrProtected as well.
 var ErrForgetNeedsWords = i18n.Err("memory.err.forget_words")
 
 // ErrForgetAutomation means an automation tried to forget memories: it never does, words or not.
@@ -91,13 +91,13 @@ var ErrLedgerForgotten = i18n.Err("memory.err.ledger_forgotten")
 // ErrAutoSkip means an automatic change has nothing left to do (already done another way).
 var ErrAutoSkip = i18n.Err("memory.err.auto_skip")
 
-// Policy holds the store's write settings. CorrectionSessions is E2: measured on a copy of a real memory DB
-// (Atlas 계획 · AU-6 「E2 측정」) and waiting for the user's decision; Audit marks it policyPending.
+// Policy holds the store's write settings. CorrectionSessions (E2) starts
+// as a recommended value; Audit marks it policyPending.
 type Policy struct {
 	CorrectionSessions int `json:"correctionRepeatSessions"` // 반복 교정 표시: 같은 대상 교정이 나온 세션 수
 }
 
-// DefaultPolicy is the recommendation until the user decides (E2).
+// DefaultPolicy is the recommended policy (E2).
 func DefaultPolicy() Policy { return Policy{CorrectionSessions: 3} }
 
 func (p Policy) orDefault() Policy {
@@ -132,7 +132,7 @@ func attachQuoteTx(tx *sql.Tx, w Who, now int64, ids ...string) error {
 	return nil
 }
 
-// Write operations the policy table knows (명세 · orbit-mem 2판 10절 표의 칸).
+// Write operations the policy table knows (the table's columns).
 const (
 	OpAdd       = "add"       // 새 기억
 	OpEdit      = "edit"      // 고침(범위 옮기기 포함)
@@ -162,7 +162,7 @@ type channelCell struct {
 	note    string
 }
 
-// channelTable is the table of 명세 · orbit-mem 2판 10절 by channel (rows) and operation (cells). A channel or an
+// channelTable is the write policy by channel (rows) and operation (cells). A channel or an
 // operation not in it is refused.
 var channelTable = map[string]map[string]channelCell{
 	ChannelConversation: {
@@ -190,7 +190,7 @@ type trustCell struct {
 	allowed, seat, overTrusted bool
 }
 
-// trustTable is the row 「믿을 수 없는 출처」 of 명세 · orbit-mem 2판 10절 against the trusted rest: an untrusted write
+// trustTable is the policy for untrusted sources against the trusted rest: an untrusted write
 // is kept current with its mark but takes no topic seat, replaces or writes over no trusted memory, and never goes
 // into the core (D7). The trust of a write is the highest of the sources it stands on, owner when the user's words
 // come with it.

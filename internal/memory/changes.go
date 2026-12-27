@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-// 「바뀐 것」 고르기(명세 · orbit-mem 2판 12절, 계획 T5·P-10). 세션 시작과 요청 훅이 알릴 변경을 원장 줄에서 고르는 판단은
+// 「바뀐 것」 고르기. 세션 시작과 요청 훅이 알릴 변경을 원장 줄에서 고르는 판단은
 // *sql.Tx도 저장소도 모르는 순수 함수(PickChanges)이고, 원장과 기억을 읽는 일은 ChangesSince 하나에 모았다.
 
 // ChangeLabel says what became of the memory a picked change names.

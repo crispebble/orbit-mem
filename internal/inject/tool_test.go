@@ -1,7 +1,7 @@
 package inject
 
-// 설계 · orbit-mem 5.2절(B2 도구 직전)·11절 L-4, ORBIT-26 G6: 호출당 기억 2개·기억 줄 합 800자, 세션 합계 2,000자,
-// 정확 일치 → 확정 → 이 제품 → 최신 순. 1-6 b6r(사용자 뜻 「기억을 필요할때 찾아서 쓰게해도 한도가 부족하나?」): 기억 줄은
+// 호출당 기억 2개·기억 줄 합 800자, 세션 합계 2,000자,
+// 정확 일치 → 확정 → 이 제품 → 최신 순. 1-6 b6r: 한도가 모자라지 않게 기억 줄은
 // 제목 위주로 짧게(기억마다 ≤160자, 본문은 짧게 자르고 「본문은 memory_get」), 한도로 넣지 못한 기억은
 // 「이 도구에 걸린 기억 더」 한 줄에 제목·id로 가리킨다(5개·400자까지, 넘으면 「외 N개」). 같은 기억은 세션에 한 번 가리킨다.
 
@@ -167,7 +167,7 @@ func TestToolInjection_정확_일치_사용자_말_이_제품_최신_순이고_�
 
 	// 가리키기 줄은 아직 가리키지 않은 기억만: 첫 호출이 남은 셋을 가리켰으니 둘째 호출은 다시 가리키지 않는다.
 	// 가리킨 기억은 후보로 남아 다음 호출에 줄로 들어온다.
-	// 순서: 정확 일치, 사용자 말 출처(이 제품 새 → 옛, 전역), AI가 추론한 것(「전역 후보 최신」)(명세 · orbit-mem 2판 6절).
+	// 순서: 정확 일치, 사용자 말 출처(이 제품 새 → 옛, 전역), AI가 추론한 것(「전역 후보 최신」).
 	want := [][]string{ids(exact, localNew, localOld, globalConfirmed, candidate), ids(localOld, globalConfirmed), ids(candidate)}
 	wantMore := []string{pointerLine([]memory.Memory{localOld, globalConfirmed, candidate}, 0), "", ""}
 	for i := range want {

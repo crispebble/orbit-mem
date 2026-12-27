@@ -90,8 +90,8 @@ func TestMemorySave_AI가_준_재검토_주기는_365일로_자르고_알린다(
 		t.Fatalf("365일 안의 주기는 그대로여야 합니다: %s %+v", text(res), short)
 	}
 	var user MemoryOut
-	res = call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "엔진은 자체 포크를 쓴다", "topic": "엔진", "appliesTo": "user", "reviewAfterDays": 3650,
-		"source": map[string]any{"kind": "quote", "excerpt": "엔진은 자체 포크를 쓴다"}}, &user)
+	res = call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "캐시는 자체 구현을 쓴다", "topic": "캐시", "appliesTo": "user", "reviewAfterDays": 3650,
+		"source": map[string]any{"kind": "quote", "excerpt": "캐시는 자체 구현을 쓴다"}}, &user)
 	if res.IsError || user.Memory.ReviewDays != 3650 {
 		t.Fatalf("사용자 말 저장은 상한 그대로여야 합니다: %s %+v", text(res), user)
 	}

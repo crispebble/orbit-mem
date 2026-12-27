@@ -22,7 +22,7 @@ func store(t *testing.T) *memory.Store {
 }
 
 // 활동 기록을 최신순으로 주고, 질의(요청 글·프로젝트)·호스트·프로젝트·시각·개수로 거른다.
-// 옛 작업 기록(work.db)은 더 읽지 않는다(2026-11-08, ORBIT-13).
+// 옛 작업 기록(work.db)은 더 읽지 않는다.
 func TestFind_활동_기록을_최신순으로_거른다(t *testing.T) {
 	s := store(t)
 	for _, e := range []memory.ActivityEvent{

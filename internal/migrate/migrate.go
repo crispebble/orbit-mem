@@ -1,6 +1,5 @@
-// Package migrate imports the old Knowledge records (a copy of the
-// knowledge-auto-*.sqlite backup) into orbit-mem memory once. The old database is
-// opened read-only.
+// Package migrate imports the records of an older store (a copy of its SQLite
+// backup) into orbit-mem memory once. The old database is opened read-only.
 package migrate
 
 import (
@@ -20,7 +19,7 @@ import (
 
 // Options are the migration inputs.
 type Options struct {
-	From           string   // 옛 Knowledge SQLite 사본
+	From           string   // 이전 형식 SQLite 사본
 	DryRun         bool     // 쓰지 않고 결과만 센다
 	HostMemoryDirs []string // 호스트 기억 디렉터리. 바뀌지 않은 파일은 흡수한 것으로 표시한다
 }
@@ -90,7 +89,7 @@ type legacyObservation struct {
 	CapturedAt int64 `json:"capturedAt"`
 }
 
-// mapping per design 「기존 기억 이전」.
+// mapRecord maps an old record to a memory kind, state and tags.
 func mapRecord(r legacyRecord) (kind, state string, tags []string) {
 	tags = append([]string{}, r.Tags...)
 	switch r.Kind {
@@ -106,7 +105,7 @@ func mapRecord(r legacyRecord) (kind, state string, tags []string) {
 		kind = memory.KindFact
 		tags = append(tags, "옛:"+r.Kind)
 	}
-	// 옛 Knowledge의 은퇴는 치움, 나머지는 현재값이다(스키마 8에는 후보 단계가 없다).
+	// 옛 기록의 은퇴는 치움, 나머지는 현재값이다(스키마 8에는 후보 단계가 없다).
 	state = memory.StateCurrent
 	if r.Lifecycle == "RETIRED" {
 		state = memory.StateRemoved

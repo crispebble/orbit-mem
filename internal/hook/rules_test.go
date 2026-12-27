@@ -80,7 +80,7 @@ func allowed(p string, own ...string) bool {
 	return false
 }
 
-// 포트-어댑터 의존 방향(T-29, ORBIT-23 D5): 훅 실행기는 포트(internal/host)만 가져오고 호스트를 모른다
+// 포트-어댑터 의존 방향: 훅 실행기는 포트(internal/host)만 가져오고 호스트를 모른다
 // (호스트 이름, 훅 JSON 칸 이름, 환경). 호스트별 모양은 어댑터에만 있다.
 func TestHook_실행기는_포트만_보고_호스트를_모른다(t *testing.T) {
 	banned := []string{"claude", "codex", "openclaw", "session_id", "hook_event_name", "tool_name", "agent_id", "hookspecificoutput", "userpromptsubmit", "pretooluse"}

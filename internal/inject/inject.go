@@ -21,7 +21,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// Lengths (설계 · 지연 회상·호스트 계약·어댑터 4절 표, 수용 기준 L-4). The request hook keeps to MaxHookRunes:
+// Lengths. The request hook keeps to MaxHookRunes:
 // what changed in the session (B3, 3 lines and maxNewsRunes with its heading) and the work recall
 // (B1, config.MaxPromptRecallChars or less). The session start, which stays for the whole session,
 // keeps to MaxSessionStartRunes (D2) with the note lines saved in it (T-20). Memories outside the core are
@@ -130,7 +130,7 @@ func RecordShown(s *memory.Store, host, session string, in Injection) {
 }
 
 // ResetSession drops the session's bundle and marks: a compaction or /clear starts
-// the session over with a bundle made anew (설계 · orbit-mem 2판 AC-4).
+// the session over with a bundle made anew.
 func ResetSession(s *memory.Store, host, session string) { _ = s.ResetSession(host, session) }
 
 func (in Injection) done(b *strings.Builder) Injection {
@@ -146,8 +146,7 @@ func (in Injection) done(b *strings.Builder) Injection {
 // not in the bundle, so the request hook must tell it (the row kept is the one read before the bundle was made).
 var afterBuild func()
 
-// SessionBundle is the fixed session-start bundle (설계 「작업 기준 회상」의
-// 고정 묶음): built once per session and handed back unchanged when the same
+// SessionBundle is the fixed session-start bundle: built once per session and handed back unchanged when the same
 // session resumes, so the host's prompt cache holds. A compaction or /clear calls
 // ResetSession first. Without a session id it is built afresh. When a memory in the
 // saved bundle no longer shows as a current value (stale, rejected, expired, an older
@@ -318,13 +317,12 @@ func SessionStartInjectionWith(s *memory.Store, cfg config.Config, scope string,
 	return SessionStartInjection(s, cfg, scope)
 }
 
-// findLine says where to look first. It names no count, so it is the same all through a session
-// (설계 · orbit-mem 지연 회상 7판 4절).
+// findLine says where to look first. It names no count, so it is the same all through a session.
 const findLine = "[" + Label + " 기억 · 먼저 찾는 곳] 규칙·결정이 일에 닿으면 memory_find로 먼저 찾는다.\n"
 
 // sessionStartFor is the session start within limit runes (S3-R6, 7판 4절 A층): the core layers and the find line.
 // The other memories come through the request recall, the tool recall and memory_find (S3-R7). The 「최근 결정」 line
-// and the confirmed rules that filled the rest are gone (명세 · orbit-mem 2판 6절): a decision that was overturned
+// and the confirmed rules that filled the rest are gone: a decision that was overturned
 // kept coming in through them. With recall=on_demand, which has no request recall, only the core layers come.
 // Nothing with recall=off.
 func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int, host, session string) Injection {
@@ -419,7 +417,7 @@ func Prompt(s *memory.Store, cfg config.Config, scope, prompt string) string {
 	return PromptInjection(s, cfg, scope, prompt).Text
 }
 
-// PromptInjection is the work recall (설계 · 지연 회상·호스트 계약·어댑터 5.1) of a request outside a
+// PromptInjection is the work recall of a request outside a
 // session: see PromptInjectionFor.
 func PromptInjection(s *memory.Store, cfg config.Config, scope, prompt string) Injection {
 	return PromptInjectionWith(s, cfg, scope, prompt, Options{})
@@ -472,7 +470,7 @@ func PromptInjectionWith(s *memory.Store, cfg config.Config, scope, prompt strin
 	return PromptInjectionFor(s, cfg, scope, prompt, "", "", opts)
 }
 
-// PromptInjectionFor is the request hook of a host session (설계 · 지연 회상·호스트 계약·어댑터 5.1, 4절 표).
+// PromptInjectionFor is the request hook of a host session.
 // It tells the session, once, what changed since its bundle was made (B3, sessionNews): a memory of the
 // session superseded meanwhile (a correction line), one that no longer holds with nothing live in its place
 // (a void line: stale or rejected, expired, forgotten) and memories confirmed elsewhere after the session
@@ -517,7 +515,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 }
 
 // toldInSession are the memories the session was given by an earlier work recall, session news line or tool call:
-// the same memory is not put into a session twice (명세 · orbit-mem 2판 6절·목표 8; the tool recall leaves out
+// the same memory is not put into a session twice (the tool recall leaves out
 // what the request recall told, ToolInjection).
 func toldInSession(s *memory.Store, host, session string) map[string]bool {
 	told := toldByRequest(s, host, session)
@@ -986,7 +984,7 @@ func recallLine(m memory.Memory, now time.Time, conflict string) string {
 }
 
 // sourceWord says where a current memory comes from, on a recall line: the user's own words, or what an AI inferred.
-// There is no confirmed state any more (명세 · orbit-mem 2판 6절), so the line does not say 「확정」.
+// There is no confirmed state any more, so the line does not say 「확정」.
 func sourceWord(m memory.Memory) string {
 	if userWordsOf(m) {
 		return "사용자 말"

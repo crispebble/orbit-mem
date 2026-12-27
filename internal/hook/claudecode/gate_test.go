@@ -15,8 +15,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// Stop 훅과 정리 에이전트 허용 훅(계획 T3). 입력은 실측한 Claude Code 2.1.340의 훅 입력 키 그대로다(measure-a: Stop 입력 칸,
-// measure-b: Agent 호출의 PreToolUse 입력). id·경로는 바꿨다.
+// Stop 훅과 정리 에이전트 허용 훅(계획 T3). 입력은 실측한 Claude Code 2.1.340의 훅 입력 키 그대로다(Stop 입력 칸,
+// Agent 호출의 PreToolUse 입력). id·경로는 바꿨다.
 
 const stopInput = `{"session_id":"s-1","transcript_path":"/u/.claude/projects/-w/s-1.jsonl","cwd":"/w","scratchpad_dir":"/tmp/x",
 "prompt_id":"p-1","permission_mode":"auto","agent_type":"orbit-code:conductor","effort":{"level":"medium"},"hook_event_name":"Stop",
@@ -32,7 +32,7 @@ func agentInput(tool, kind, prompt string) string {
 	return string(b)
 }
 
-// 발언 대조가 없어져 Stop 훅은 할 일이 없다(명세 · orbit-mem 2판 6절). 옛 hooks.json의 `hook stop`은 받되 아무 단계도 만들지 않는다.
+// 발언 대조가 없어져 Stop 훅은 할 일이 없다. 옛 hooks.json의 `hook stop`은 받되 아무 단계도 만들지 않는다.
 func TestStop_옛_훅은_아무_단계도_만들지_않는다(t *testing.T) {
 	if p := New(env(nil)).Plan(hook.Stop, []byte(stopInput)); len(p.Steps) != 0 {
 		t.Fatalf("plan %+v", p)

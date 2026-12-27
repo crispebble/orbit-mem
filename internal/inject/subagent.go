@@ -9,7 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// 서브에이전트 시작 묶음(설계 · orbit-mem 4.1, 수용 기준 L-4). 두 몫이다.
+// 서브에이전트 시작 묶음. 두 몫이다.
 //
 //   - 위임 회상: 위임 글을 질의로 요청 회상(B1)과 같은 찾기·두 문턱을 돌려 고른 기억 maxTaskRecall개까지. 항목마다 제목·id·
 //     고른 까닭(맞은 낱말·주제)·요약(본문 앞부분, taskSummaryRunes자까지). 위임 글에 맞은 낡은·대체된 옛 판이 있으면 그 수만

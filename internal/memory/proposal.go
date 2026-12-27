@@ -16,7 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// Proposal kinds (설계 「제안과 승인」).
+// Proposal kinds.
 const (
 	ProposalConfirm    = "confirm"    // 후보 확정
 	ProposalStale      = "stale"      // 낡은 기억 정리
@@ -532,7 +532,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 		if p.Kind == ProposalMerge && len(tags) == 0 {
 			tags = mergedTags(s, p.MemoryIDs)
 		}
-		// 합친 기억은 늘 확정이다(후보 단계는 걷어냈다, 명세 · orbit-mem 2판 6절). 출처 등급은 합친 기억들 가운데 가장 높은
+		// 합친 기억은 늘 확정이다(후보 단계는 걷어냈다). 출처 등급은 합친 기억들 가운데 가장 높은
 		// 등급이라 믿을 수 없는 것뿐이면 그 등급으로 남는다(D7).
 		state := StateCurrent
 		trust, err := trustOfAll(s.db, p.MemoryIDs)
@@ -748,7 +748,7 @@ func (s *Store) CloseSettled() (int, error) {
 		if p.Kind != ProposalConfirm {
 			continue
 		}
-		// 스키마 8에는 후보가 없어 확정 제안이 기다릴 것이 없다(명세 · orbit-mem 2판 13절).
+		// 스키마 8에는 후보가 없어 확정 제안이 기다릴 것이 없다.
 		if settled := true; settled {
 			if err := s.finish(&p, StatusSettled, "후보가 이미 정리됨"); err != nil {
 				return n, err

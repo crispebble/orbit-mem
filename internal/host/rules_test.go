@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// host 계약 v1은 orbit-mem 쪽 포트다(T-29, ORBIT-23 D3·H2): 비시험 소스는 어댑터(internal/hook)나 조립 지점(cmd)을
+// host 계약 v1은 orbit-mem 쪽 포트다: 비시험 소스는 어댑터(internal/hook)나 조립 지점(cmd)을
 // 가져오지 않고, 환경을 읽지 않으며, 호스트·제품 이름과 호스트 입력 모양을 모른다. import 경로와 자기 이름(orbit-mem)은 뺀다.
 func TestHost는_호스트와_환경을_모른다(t *testing.T) {
 	files, err := filepath.Glob("*.go")

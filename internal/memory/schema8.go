@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// 스키마 8(명세 · orbit-mem 2판 13절, 계획 T1·P-1~P-7·P-16). 기억 상태를 current·superseded·removed 셋으로 바꾸고,
+// 스키마 8. 기억 상태를 current·superseded·removed 셋으로 바꾸고,
 // 원장을 제안 없는 변경도 담는 꼴로 다시 만들고, 같은 자리 현재값이 하나뿐임을 DB가 지키게 한다.
 //
 // 지키는 것(이전이 끝났을 때, 어떤 순서·실패에서도):
@@ -67,12 +67,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS memories_topic_seat ON memories(topic_seat) WH
 PRAGMA user_version=8;
 `
 
-// schema8DroppedTables are the tables only the approval gates used (명세 · orbit-mem 2판 8절, 계획 P-6).
+// schema8DroppedTables are the tables only the approval gates used.
 var schema8DroppedTables = []string{"confirm_waits", "utterances", "utterance_shingles", "supersede_reverts"}
 
 // InferredTag is the tag the schema 8 migration puts on the memories that were candidates (what an AI learned
 // and nobody confirmed): schema 8 has no candidate state, and the tag keeps that the memory was the AI's
-// inference (명세 · orbit-mem 2판 13절 「AI 추론」 표시). The source rows stay as they were.
+// inference (「AI 추론」 표시). The source rows stay as they were.
 const InferredTag = "AI 추론"
 
 // SeatAdjust is one current value the schema 8 migration superseded because a newer memory held its place

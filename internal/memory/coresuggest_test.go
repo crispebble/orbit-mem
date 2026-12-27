@@ -17,11 +17,11 @@ func TestSuggestCore_교정과_어김이_많은_규칙부터_한도_안에서_�
 	violated := aiLearns(KindRule, "커밋 경로 명시", "커밋")
 	violated.State, violated.Body = StateCurrent, body
 	vm := save(violated)
-	followed := save(withBody(userSays(KindRule, "문서는 Atlas에", "문서")))
+	followed := save(withBody(userSays(KindRule, "문서는 Folio에", "문서")))
 	quiet := save(withBody(userSays(KindRule, "조용한 규칙", "조용")))
 	quiet2 := save(withBody(userSays(KindRule, "조용한 규칙 둘", "조용 둘")))
-	tool := userSays(KindRule, "Atlas 발행 위치", "발행")
-	tool.Tools = []string{"mcp__atlas__write_page"}
+	tool := userSays(KindRule, "Folio 발행 위치", "발행")
+	tool.Tools = []string{"mcp__folio__write_page"}
 	tm := save(tool)
 	domain := userSays(KindRule, "세무 규칙", "세무")
 	domain.Tags = []string{DomainPrefix + "세무"}
@@ -87,7 +87,7 @@ func TestSuggestCore_교정과_어김이_많은_규칙부터_한도_안에서_�
 
 func TestSuggestCore_제품_층은_규칙과_결정을_고른다(t *testing.T) {
 	s := supStore(t)
-	d := userSays(KindDecision, "레일 유지", "레일")
+	d := userSays(KindDecision, "타일 유지", "타일")
 	d.Scope = "product:desk"
 	dm, _ := mustSave(t, s, d)
 	got, err := s.SuggestCore("product:desk")
@@ -99,7 +99,7 @@ func TestSuggestCore_제품_층은_규칙과_결정을_고른다(t *testing.T) {
 	}
 }
 
-// 검토 지적(2026-11-04): 동점은 짧은 것, 그다음 최근 것. 재검토일 지남·임시(만료일 있음)·옛 판은 고르지 않는다.
+// 동점은 짧은 것, 그다음 최근 것. 재검토일 지남·임시(만료일 있음)·옛 판은 고르지 않는다.
 func TestSuggestCore_동점_순서와_빼는_것(t *testing.T) {
 	s := supStore(t)
 	save := func(in SaveInput) Memory { m, _ := mustSave(t, s, in); return m }

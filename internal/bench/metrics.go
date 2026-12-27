@@ -140,7 +140,7 @@ type Metrics struct {
 }
 
 // Paths is what each injection path put in over the run, the measure a replay of real logs compares between two
-// versions (명세 · 기억 정확성 7절): the session start (every start, a resume too), the request hook (news and recall
+// versions: the session start (every start, a resume too), the request hook (news and recall
 // together), the tool call and the delegation (title lines and recall together).
 type Paths struct {
 	Start    PathStat `json:"start"`

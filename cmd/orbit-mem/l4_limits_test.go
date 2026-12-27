@@ -37,7 +37,7 @@ func TestL4_훅_글은_두_호스트_모두_상한_안이다(t *testing.T) {
 	}
 	for i := 0; i < 120; i++ {
 		if _, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: fmt.Sprintf("배포 스모크 시험 드라이런 규칙 %d", i), Body: long, Topic: fmt.Sprintf("배포%d", i),
-			Tools: []string{"mcp__atlas__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "x"}}); err != nil {
+			Tools: []string{"mcp__folio__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "x"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestL4_훅_글은_두_호스트_모두_상한_안이다(t *testing.T) {
 			if n := count(hk("prompt", in(hn+"-pr", "UserPromptSubmit", `,"prompt":"`+prompt+`"`)), "UserPromptSubmit"); n == 0 || n > 2500 {
 				t.Errorf("요청 %d자 (상한 2500)", n)
 			}
-			if n := count(hk("pre-tool", in(hn+"-pt", "PreToolUse", `,"tool_name":"mcp__atlas__write_page","tool_input":{}`)), "PreToolUse"); n == 0 || n > 2500 {
+			if n := count(hk("pre-tool", in(hn+"-pt", "PreToolUse", `,"tool_name":"mcp__folio__write_page","tool_input":{}`)), "PreToolUse"); n == 0 || n > 2500 {
 				t.Errorf("도구 %d자 (상한 2500)", n)
 			}
 			d := delegations[hn]

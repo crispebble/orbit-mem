@@ -48,7 +48,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	s, _ := newTestStore(t)
 	rule := forgetQuote(t, s, "커밋 메시지는 영어로")
 	other := forgetQuote(t, s, "답은 한글 존댓말로")
-	m, err := s.Save(SaveInput{Kind: KindFact, Title: "orbit-cc는 살아 있는 일이다", Body: "폐기한 일", Scope: ScopeGlobal,
+	m, err := s.Save(SaveInput{Kind: KindFact, Title: "acme-cli는 살아 있는 일이다", Body: "끝난 일", Scope: ScopeGlobal,
 		Source: Source{Kind: SourceSession, Ref: "claude:abc"}, LegacyID: "legacy-forget-1", State: StateCurrent}) // 후보라야 sightings 줄이 생긴다
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 		t.Fatal("setup lacks the events or the journal activity row")
 	}
 
-	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "폐기한 일", Who: Who{UserQuote: "지워"}})
+	res, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Reason: "끝난 일", Who: Who{UserQuote: "지워"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if err != nil || len(got.Links) != 0 {
 		t.Fatalf("other memory %+v %v", got.Links, err)
 	}
-	found, err := s.Find(FindInput{Query: "orbit-cc 살아 있는 일", AllProjects: true, States: States})
+	found, err := s.Find(FindInput{Query: "acme-cli 살아 있는 일", AllProjects: true, States: States})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestForget_사용자_말과_함께_지우면_기억과_딸린_행이_모두
 	if err := s.DB().QueryRow(`SELECT COALESCE(legacy_id,''), quote, actor, reason FROM forgotten WHERE id=?`, m.ID).Scan(&legacy, &quote, &actor, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorUser || reason != "폐기한 일" {
+	if legacy != m.LegacyID || legacy == "" || quote != "지워" || actor != ActorUser || reason != "끝난 일" {
 		t.Fatalf("forgotten row %q %q %q %q", legacy, quote, actor, reason)
 	}
 	if n := countOf(t, s, `SELECT COUNT(*) FROM forgotten`); n != 1 {
@@ -223,7 +223,7 @@ func TestForget_AI가_말_없이_부르면_거절하고_아무것도_안_지운�
 	}
 }
 
-// F-1(명세 · orbit-mem 2판 20절): 대화 AI는 사용자 말을 받았다고 해도 영구 삭제하지 못한다. 사람 명령만이다.
+// F-1: 대화 AI는 사용자 말을 받았다고 해도 영구 삭제하지 못한다. 사람 명령만이다.
 func TestForget_AI는_사용자_말이_있어도_거절한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m := forgetQuote(t, s, "지우면 안 되는 규칙")

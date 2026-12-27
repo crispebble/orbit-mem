@@ -18,7 +18,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// Injection levels (설계 「PC 설정」의 기억 주입 수준).
+// Injection levels: how much memory goes into a session.
 const (
 	InjectFull  = "full"  // 규칙 전문, 최근 결정, 요청마다 관련 기억
 	InjectRules = "rules" // 규칙 전문만
@@ -65,7 +65,7 @@ func (c Config) RecallMode() string {
 
 // Config is this computer's settings. Keys of earlier versions that are gone (the retrospective
 // settings retroHost·sessionRetro·graphTidy*·legacy*·applyTargets·pluginSource… removed
-// 2026-11-08, orbit-code's old work settings, and the ones 2판 removed: see Removed) are ignored when read and
+// in 0.17.0, the old work record settings, and the ones 2판 removed: see Removed) are ignored when read and
 // kept as they were in the file when saved.
 type Config struct {
 	Language    string `json:"language,omitempty"` // en(기본) | ko: orbit-mem이 사람에게 보이는 글의 언어(ORBIT_LANG이 앞선다)
@@ -76,8 +76,8 @@ type Config struct {
 	AutoTidy    bool   `json:"autoTidy"`           // 세션 시작 훅이 하루 한 번 뒤에서 모델 없는 정리(orbit-mem tidy auto)를 돌린다
 	RecallChars int    `json:"recallChars"`        // 요청마다 넣는 작업 회상의 글자 수 상한
 
-	// 반복 교정 표시 기준(A2, 계획 · AU-6): 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. E2: 실사용 기억 DB 사본으로
-	// 잰 추천값이며 사용자 결정 대기다. 근거는 Atlas 계획 · AU-6 「E2 측정」.
+	// 반복 교정 표시 기준: 같은 대상 교정이 나온 세션 수가 이 이상이면 표시한다. 기본값은
+	// 추천값이라 감사 목록이 policyPending으로 알린다.
 	CorrectionRepeatSessions int `json:"correctionRepeatSessions"`
 
 	// 새 판 알림: 세션 시작 훅이 하루 한 번 이하로 최신 판을 확인해 새 판이 있으면 문맥 끝에 안내 한 줄을 붙인다. false면 요청하지 않는다.
@@ -87,17 +87,17 @@ type Config struct {
 	// 주면 orbit-mem@<그 마켓 이름>을 쓴다. orbit-mem install --marketplace가 정하고 남긴다(꼴은 install.MarketSource가 본다).
 	// 비어 있으면 기본값이다.
 	ClaudeMarketplace string `json:"claudeMarketplace"`
-	// 제품 지도(설계 · orbit-mem 2판 4.1, S3 명세 2.2): 제품 이름 → 그 제품의 저장소 원격 키·폴더(글롭 가능)와 요청 글에서
+	// 제품 지도: 제품 이름 → 그 제품의 저장소 원격 키·폴더(글롭 가능)와 요청 글에서
 	// 그 제품을 가리키는 말. 제품 범위 기억(product:<이름>)이 어느 폴더에서 보이는지를 정한다. 비어 있으면 제품이 없다.
 	Products place.Map `json:"products,omitempty"`
-	// host 계약의 시간 한도(설계 · 지연 회상·호스트 계약 10.1): op 이름 → Go 기간 글(예 "1.5s"). 빠진 op는 기본값이다.
+	// host 계약의 시간 한도: op 이름 → Go 기간 글(예 "1.5s"). 빠진 op는 기본값이다.
 	// 이 판이 모르는 op 키(뒤 판의 op)는 검사하지 않고 무시하며, 저장할 때 그대로 남는다.
 	HostTimeouts map[string]string `json:"hostTimeouts,omitempty"`
 	// 가까운 기억(1-6 b6dn): memory_save가 저장할 때 같은 범위의 기억 가운데 저장 때 비슷함 점수(0~1, 두 기억 사이 낱말 두 방향
 	// 덮음의 기하 평균)가 이 값 이상인 것을 최대 3개 id·제목 한 줄로 붙인다. 0 < x ≤ 1. 이 키가 없는 옛 파일은
 	// 기본값(memory.DefaultNearMin)이다.
 	SaveNearMin float64 `json:"saveNearMin"`
-	// 요청 회상의 두 문턱(설계 · 지연 회상·호스트 계약·어댑터 5.1 4단계): 기억은 찾기 점수(0~1, memory.RecallQuery로 찾은
+	// 요청 회상의 두 문턱: 기억은 찾기 점수(0~1, memory.RecallQuery로 찾은
 	// 점수)가 recallMinScore 이상이고 요청의 뜻 있는 낱말 중 맞은 비율(0~1)이 recallMinCoverage 이상일 때만 요청 회상에 든다.
 	// 0 < x ≤ 1. 이 키가 없는 옛 파일은 기본값이다.
 	// recallMinCoverage는 맞은 낱말이 둘 이상인 기억의 비율 문턱이고, 맞은 낱말이 하나뿐인 기억은 recallMinCoverageOneWord를
@@ -145,11 +145,11 @@ type Config struct {
 	// 점수와 출처가 같을 때 재검토 지남(Memory.ReviewAt이 지난 기억)을 뒤로 보내는 것(R-3)은 스위치와 관계없이 늘 적용된다.
 	// 도구 직전 회상에서는 사용자 말 규칙이 점수 단계에서 밀리지 않는다(명세 T-2). rankScoreMargin은 0 < x ≤ 1이고, 이 키가 없는
 	// 옛 파일은 기본값이다. 기본은 켬(0.1)이다(R-2): 켜도 공개 평가 묶음의 요청 적중은 내려가지 않고 틀린 회상도 늘지 않으며
-	// 실제 기록 재생의 경로별 글자 수는 그대로다(0.1~0.2는 같은 결과, 0.05는 요청 회상의 몇 호출이 바뀐다). 켜면 점수가 높은
+	// 경로별 글자 수는 그대로다(0.1~0.2는 같은 결과, 0.05는 요청 회상의 몇 호출이 바뀐다). 켜면 점수가 높은
 	// AI 추론 기억이 약하게 걸린 사용자 말 기억보다 앞선다. 끄려면 설정에서 false로 둔다.
 	RankByScore     bool    `json:"rankByScore"`
 	RankScoreMargin float64 `json:"rankScoreMargin"`
-	// 배우는 정리(계획 · 묻지 않고 알아서 하는 기억 관리 T8)를 켠다: 기본은 켬이다. 켜면 정리할 때가 되었을 때 세션의 첫 사람 요청에
+	// 배우는 정리를 켠다: 기본은 켬이다. 켜면 정리할 때가 되었을 때 세션의 첫 사람 요청에
 	// 정리 에이전트를 뒤에서 띄우라는 지시 한 줄이 붙고, 정리가 끝난 뒤 처음 시작하는 세션에 지난 정리 결과 한 줄이 나온다. 끄면
 	// 지시도 잠금도 없다(지난 결과가 아직 안 보였으면 한 번은 나온다). 회상 설정(recall)과 따로 돈다. 파일이 없거나 이 키가 없는 옛
 	// 파일은 켬이다.
@@ -179,7 +179,7 @@ type SearchPack struct {
 // 회상 문턱의 기본값(계획 1-6 b6 2차). 공개 평가 묶음 전체(internal/bench/testdata/public_set.json, 학습용과 옛 판정용 모두
 // 개발 자료)로 골랐다. 지금 기본값으로 잰 공개 묶음 전체(195사례, 회귀를 고친 뒤 3차 지표 정의, 보완안 9.1절)는 요청 적중 82/91 90.1%·
 // 틀린 회상 6/98 6.1%·넣지 않음 43/46 93.5%다. 고를 때는 요청 적중 77/91·틀린 회상 7/104·넣지 않음 42/46·위임 적중 4/21(당시
-// 정의)이었고, deploy-fact를 6개 사례의 허용으로 낮춘 라벨 변경(2026-11-09, 사용자 결정)·위임 제목 몫 문턱(b7f)·지표 정의
+// 정의)이었고, deploy-fact를 6개 사례의 허용으로 낮춘 라벨 변경·위임 제목 몫 문턱(b7f)·지표 정의
 // 변경을 거쳐 지금 값이 됐다. 아래 비교 값은 고를 때의 것이다.
 //   - 아래 「같은 결과」 구간은 칸 길이를 보지 않던 점수 식에서 잰 것이다. 지금 식(memory의 rank.go)에서도 기본값의 공개 묶음
 //     지표는 같다.
@@ -191,7 +191,7 @@ type SearchPack struct {
 //   - 위임 taskRecallMinWords 3: 2면 틀린 회상 35%, 4면 적중 1/21. taskRecallMinRelative 0.3(0.25~0.35 같음).
 //   - 위임 taskRecallMinScore 0.07: 공개 묶음의 위임 지표는 0.03~0.1에서 같다. 지금 점수 식은 본문이 길수록 점수를 낮춰,
 //     0.1이면 holdout 묶음의 본문을 약 4,000자로 늘렸을 때 위임에 오던 정답 30개 중 13개가 11개로 준다(0.08이면 12개).
-//     0.07이면 13개가 그대로다. 저장소에 두지 않는 긴 본문 개발 묶음 하나에서는 0.1보다 틀린 위임 회상이 4건 늘고 적중은
+//     0.07이면 13개가 그대로다. 긴 본문 개발 묶음 하나에서는 0.1보다 틀린 위임 회상이 4건 늘고 적중은
 //     같다.
 const (
 	DefaultRecallMinScore           = 0.3
@@ -213,8 +213,8 @@ const (
 	// 값을 올릴수록 무관 반복은 줄지만 입력과 관련 있는 기억도 함께 막힌다. 요청 회상의
 	// 문턱(DefaultRecallMinScore)과는 따로 둔다.
 	DefaultToolInputMinScore = 0.5
-	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음과 실제
-	// 기록 재생에서 0.1~0.2가 같은 결과여서 그 가운데 가장 작은 값을 쓴다(명세 R-2).
+	// DefaultRankScoreMargin은 순위 스위치(rankByScore)의 점수 차 문턱이다. 스위치는 기본으로 켜져 있고, 평가 묶음에서
+	// 0.1~0.2가 같은 결과여서 그 가운데 가장 작은 값을 쓴다(명세 R-2).
 	DefaultRankScoreMargin = 0.1
 )
 
@@ -390,7 +390,7 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// removedKeys are the settings 2판 removed (명세 · orbit-mem 2판 AC-41): nothing reads them any more.
+// removedKeys are the settings 2판 removed: nothing reads them any more.
 var removedKeys = map[string]bool{
 	"autoMode": true, "candidateExpiryDays": true, "confirmFollowedVerified": true, "confirmSeenDays": true,
 	"hostMemory": true, "hosts": true, "ledgerWindowDays": true, "recentDecisions": true, "saveSimilarMin": true,

@@ -12,7 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 하루 한 번 정리(기획 · orbit-mem 4.3 H1~H4): 세션 시작 훅이 그날 정리가 아직이면 orbit-mem tidy auto를
+// 하루 한 번 정리: 세션 시작 훅이 그날 정리가 아직이면 orbit-mem tidy auto를
 // 뒤에서 띄운다. 뒤 프로세스는 기억 DB meta에 그날을 먼저 표시한 쪽만 정리한다. 사람은 orbit-mem tidy로 지금 돌린다.
 
 func cmdTidy(a *app, args []string) error {

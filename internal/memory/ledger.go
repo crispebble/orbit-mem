@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// What an approved change touched (설계 「변경 효과 원장」).
+// What an approved change touched.
 const (
 	TargetMemory      = "memory"      // 기억
 	TargetHarness     = "harness"     // orbit-code 하네스 플러그인 원본(스킬·역할)
@@ -178,8 +178,8 @@ func insertLedgerTx(q dbtx, e LedgerEntry) error {
 	return err
 }
 
-// Change is one change of memories as recordChangeTx keeps it in the ledger (명세 · orbit-mem 2판 10절
-// 「되돌리기」): what kind of change it is (Kind, kept in proposal_kind), who made it and how, the memories it
+// Change is one change of memories as recordChangeTx keeps it in the ledger: what kind of change it is (Kind, kept in
+// proposal_kind), who made it and how, the memories it
 // touched and what they were before. A change is written in the transaction of the change itself, so the two
 // land together or not at all.
 type Change struct {
@@ -310,7 +310,7 @@ type LedgerSummary struct {
 	Evidence int            `json:"evidence"`
 }
 
-// LedgerKindLab marks a ledger line the harness lab wrote (removed 2026-11-08, ORBIT-13). Old lines
+// LedgerKindLab marks a ledger line the harness lab wrote. Old lines
 // stay in the database; they are not approved changes, so the ledger summary and judging skip them.
 const LedgerKindLab = "lab"
 
@@ -407,7 +407,7 @@ type dbtx interface {
 
 // recordLedgerTx writes the ledger line within q (a transaction, so a change and its line land together). The
 // line's actor is the proposal's (who made the change), else w's; its channel, session and host are those of w,
-// who applied it (명세 · orbit-mem 2판 10절 「누가·세션·호스트·연결」).
+// who applied it (「누가·세션·호스트·연결」).
 func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res DecideResult, w Who) (string, error) {
 	e := LedgerEntry{ID: NewID("l-"), At: s.nowMs(), ProposalID: p.ID, ProposalKind: p.Kind, TargetKind: TargetMemory, Verdict: VerdictPending}
 	e.Day = Day(time.UnixMilli(e.At))

@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 지금 세션 찾기(계획 · 묻지 않고 알아서 하는 기억 관리 T3). MCP 서버는 뜰 때 받은 세션 id(A)만 안다.
+// 지금 세션 찾기. MCP 서버는 뜰 때 받은 세션 id(A)만 안다.
 // /clear 뒤에도 서버 프로세스는 그대로라 그 id는 낡는다(실측: 훅의 session_id는 새 값 B가 되고 서버의 환경 변수는 A 그대로).
 // 새 세션의 기록 파일 머리에는 derived-from 줄(sessions[{id:A, via:clear}])이 있다. 그래서 A에서 시작해 이어진 세션을 따라간다.
 //
@@ -29,7 +29,7 @@ import (
 // 기록이라 거기 있는 사람 말은 A에서 한 말이다(B의 말을 놓칠 뿐이다).
 //
 // fork·resume은 따르지 않는다: 이 둘은 새 프로세스로 뜨고 그 프로세스가 새 id를 받는다(실측). A를 이어받은 다른 대화의 기록은
-// A를 아는 서버의 것이 아니다. compact는 따른다: -p에서는 id가 그대로였지만 실제 기록에 다른 파일로 이어진 compact 연결이 있어,
+// A를 아는 서버의 것이 아니다. compact는 따른다: -p에서는 id가 그대로였지만 다른 파일로 이어진 compact 연결이 있을 수 있어,
 // 대화형 압축이 새 id를 만들고 서버는 그대로일 수 있다(확인 못 함). 이어진 쪽이 같은 서버의 대화라는 것은 clear와 같다.
 
 // followVias are the derived-from words after which a conversation goes on under a new session id while a

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Event kinds (설계 「측정」). A new metric adds a kind and its data; the table stays.
+// Event kinds. A new metric adds a kind and its data; the table stays.
 const (
 	EventInjectSessionStart = "inject.session_start"
 	EventInjectPrompt       = "inject.prompt"
@@ -17,7 +17,7 @@ const (
 	EventCorrection         = "correction"
 	EventMemoryUsed         = "memory.used"   // 세션 끝 회고가 넣은 기억마다 낸 사용 판정
 	EventSourceCheck        = "source.check"  // 근거 파일이 바뀐 기억의 판정(제안하지 않은 것 포함)
-	EventLegacyJudged       = "legacy.judged" // 옮겨 온 옛 기억 하나의 판정(그대로 둠 포함, 설계 · Orbit 3차 O3-3)
+	EventLegacyJudged       = "legacy.judged" // 옮겨 온 옛 기억 하나의 판정(그대로 둠 포함)
 )
 
 // Usage verdicts of a memory put into a session.

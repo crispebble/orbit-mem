@@ -1,6 +1,6 @@
 package memory
 
-// 상시 핵심(설계 · orbit-mem 2판 4.4·D2, S3 명세 2.6): 세션 시작에 늘 들어가는 작은 묶음. 승격은 확정과 따로이고,
+// 상시 핵심: 세션 시작에 늘 들어가는 작은 묶음. 승격은 확정과 따로이고,
 // 층(user·제품)마다 글자 수 한도가 있다. 한도를 넘는 승격은 자르지 않고 거절한다.
 
 import (
@@ -154,7 +154,7 @@ func stillPinned(q querier, m Memory) bool {
 }
 
 // Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Any writer pins
-// without the user's words (명세 · orbit-mem 2판 11절); words who carries stay on the memory as a quote source.
+// without the user's words; words who carries stay on the memory as a quote source.
 func (s *Store) Pin(id string, who Who) (Memory, error) {
 	m, _, err := s.setPin(id, true, who, true)
 	return m, err

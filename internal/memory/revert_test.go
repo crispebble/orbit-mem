@@ -1,6 +1,6 @@
 package memory
 
-// 명세 · orbit-mem 2판 10절 「되돌리기」, 19절 AC-1·10~17·39(계획 T3). 모든 기억 변경은 원장 한 줄이고, 그 줄로 누구나
+// 되돌리기(AC-1·10~17·39). 모든 기억 변경은 원장 한 줄이고, 그 줄로 누구나
 // (정책 표가 허락한 통로) 되돌리며, 되돌리기도 변경이라 다시 되돌린다. 판으로 복원(restore)은 늘 새 판이다.
 
 import (
@@ -337,8 +337,8 @@ func TestRevert_파일_대상_줄은_해시를_확인하고_되돌리며_그_되
 // 정책 표의 되돌리기 칸(OpRevert): 정리 보고·하루 정리는 되돌리지 못하고, 대화 AI는 사람이 한 변경도 되돌린다(「사람만」 제한 없음).
 func TestRevert_정책_표대로_정리_통로는_못_하고_대화_AI는_사람의_변경도_되돌린다(t *testing.T) {
 	s := supStore(t)
-	m, _ := mustSave(t, s, aiLearns(KindFact, "문서는 Atlas에 둔다", "문서"))
-	body := "문서는 Atlas 개인 Space에 둔다"
+	m, _ := mustSave(t, s, aiLearns(KindFact, "문서는 Folio에 둔다", "문서"))
+	body := "문서는 Folio 개인 Space에 둔다"
 	_, rep, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, Who: Who{}})
 	if err != nil {
 		t.Fatal(err)
@@ -451,7 +451,7 @@ func TestLedger_기억_변경_경로마다_원장_한_줄을_남긴다(t *testin
 		})
 	})
 	t.Run("daily_move", func(t *testing.T) {
-		in := aiLearns(KindDecision, "레일은 왼쪽이다", "레일")
+		in := aiLearns(KindDecision, "타일은 왼쪽이다", "타일")
 		in.Scope, in.Project = place.ScopeUnknown, "/Users/u/w/desk"
 		u, _ := mustSave(t, s, in)
 		e := one(t, s, ChangeMapMove, func() string {
@@ -589,11 +589,11 @@ func TestRevert_제품_이름_바꾸기는_통째로_되돌린다(t *testing.T) 
 // T4 남은 것·T1 F4: 고침이 다른 기억의 주제 자리를 빼앗으면 밀려난 기억은 그 고침의 원장 줄에 들고 pin은 새 자리 주인이 잇는다.
 func TestUpdate_자리를_빼앗긴_기억은_원장에_남고_pin을_잇는다(t *testing.T) {
 	s := supStore(t)
-	a, _ := mustSave(t, s, userSays(KindRule, "회의록은 Atlas에 둔다", "회의록"))
+	a, _ := mustSave(t, s, userSays(KindRule, "회의록은 Folio에 둔다", "회의록"))
 	if _, err := s.Pin(a.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := mustSave(t, s, aiLearns(KindRule, "회의록은 Reglo에 둔다", "다른 주제"))
+	b, _ := mustSave(t, s, aiLearns(KindRule, "회의록은 Tally에 둔다", "다른 주제"))
 	topic := "회의록"
 	_, rep, err := s.UpdateWith(UpdateInput{ID: b.ID, Topic: &topic, Who: aiIn("s-1")})
 	if err != nil {
@@ -718,7 +718,7 @@ func TestLearnReport_적용하다_실패한_항목만_되돌리고_나머지는_
 func TestLedger_연결_잇기와_떼기도_원장_한_줄이고_되돌린다(t *testing.T) {
 	s := supStore(t)
 	a, _ := mustSave(t, s, aiLearns(KindFact, "배포는 화요일", "배포"))
-	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Folio", "노트"))
 	n := ledgerLines(t, s)
 	l, made, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-7")})
 	if err != nil || !made || ledgerLines(t, s) != n+1 {
@@ -775,7 +775,7 @@ func TestLedger_제안_승인_줄도_승인한_쪽의_통로와_세션을_남긴
 func TestRevert_연결_줄은_끝_기억이_뒤에_고쳐져도_되돌린다(t *testing.T) {
 	s := supStore(t)
 	a, _ := mustSave(t, s, aiLearns(KindFact, "배포는 화요일", "배포"))
-	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Folio", "노트"))
 	if _, _, err := s.Link(LinkInput{From: a.ID, To: b.ID, Origin: LinkOriginAI, Who: aiIn("s-8")}); err != nil {
 		t.Fatal(err)
 	}

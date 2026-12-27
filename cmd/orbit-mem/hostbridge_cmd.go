@@ -15,7 +15,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// rescanBridge is the read bridge's part of the daily tidy (명세 · orbit-mem 2판 17절): it reads the Claude auto
+// rescanBridge is the read bridge's part of the daily tidy: it reads the Claude auto
 // memory files changed in the last 30 days again, so a file that was deleted or has passed 30 days leaves the index
 // and a new or changed one joins it. It writes nothing to the host's folder. The number of files the bridge saw new
 // or changed is kept for the usage metrics.
@@ -54,7 +54,7 @@ func productFolders(m place.Map) []string {
 // bridgeStale is how long the index may go unsynced before a session start asks for a rescan.
 const bridgeStale = 6 * time.Hour
 
-// autoBridge is the session-start hook's part of the read bridge (명세 · orbit-mem 2판 17절): when the last rescan
+// autoBridge is the session-start hook's part of the read bridge: when the last rescan
 // attempt is missing or older than bridgeStale it takes the attempt time in one conditional statement and starts `orbit-mem tidy bridge` as its own process and does not wait; the
 // hook never reads the host's files itself. It runs whatever autoTidy says: the bridge is not part of the tidy
 // setting. Checking costs one meta read; nothing here can fail the hook.

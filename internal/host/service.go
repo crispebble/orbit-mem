@@ -24,8 +24,8 @@ type UpkeepFunc func(s *memory.Store, cfg config.Config)
 
 func (f UpkeepFunc) AfterSessionStart(s *memory.Store, cfg config.Config) { f(s, cfg) }
 
-// UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail)
-// (계획 · 묻지 않고 알아서 하는 기억 관리 D2). Record reads the part of the record at trail it has not read for
+// UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail).
+// Record reads the part of the record at trail it has not read for
 // host and session and keeps in s how far it read, with the record's path and the session it carries on from
 // (memory.Store.AdvanceTranscript). It must skip with no error a trail it cannot read, and write nothing then.
 // It runs in a recall's record stage and shares the operation's time limit; its error is dropped.
@@ -57,8 +57,8 @@ type Options struct {
 	// which the contract request cannot raise (its trust only lowers). Empty is agent (memory.ResolveTrust).
 	TrustLimit string
 	At         int64 // 활동 시각(Unix ms). 0이면 Start 때
-	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent (계획 · 묻지 않고 알아서 하는
-	// 기억 관리 D4): the assembly point works it out from the host and the plugin version the hook was called with, so a
+	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
+	// it out from the host and the plugin version the hook was called with, so a
 	// host with no such agent, or a plugin that does not carry it, never takes the lock. Without it a recall never
 	// gives the instruction, whatever the settings say. The JSON contract does not carry it.
 	CleanupAgent bool

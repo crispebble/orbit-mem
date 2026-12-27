@@ -1,6 +1,6 @@
 package host_test
 
-// 갈무리 줄(명세 · orbit-mem 2판 12절, 계획 T5·P-12): 한 세션의 사람 요청 10번째·20번째…에만 한 줄을 붙인다. 서브에이전트에는
+// 갈무리 줄: 한 세션의 사람 요청 10번째·20번째…에만 한 줄을 붙인다. 서브에이전트에는
 // 없고, 설정 nudgeInterval(저장소 메타, 기본 10, 0이면 끔)이 간격을 정한다. 요청 훅은 2,500자 안이다.
 // AC-33: 같은 세션에서 같은 기억은 도구 직전과 요청 훅으로 두 번 주입되지 않는다(이벤트 로그로 확인).
 
@@ -133,23 +133,23 @@ func injectedIDs(t *testing.T, s *memory.Store, session string) map[string][]str
 func TestAC33_같은_세션에서_같은_기억은_도구_직전과_요청_훅으로_두_번_주입되지_않는다(t *testing.T) {
 	e := newEnv(t)
 	s := e.store()
-	toolRule := save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
-		Scope: memory.ScopeGlobal, Tools: []string{"mcp__atlas__write_page"}})
+	toolRule := save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Folio에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
+		Scope: memory.ScopeGlobal, Tools: []string{"mcp__folio__write_page"}})
 	reqRule := save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "릴리스 노트는 한국어로 쓴다", Body: "영어로 쓰지 않는다", Topic: "릴리스 노트 언어",
-		Scope: memory.ScopeGlobal, Tools: []string{"mcp__atlas__write_page"}})
+		Scope: memory.ScopeGlobal, Tools: []string{"mcp__folio__write_page"}})
 	a := e.adapter("S1")
 	started(a, host.SourceStartup)
 	// 도구 직전 → 요청 훅.
-	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__atlas__write_page"}); err != nil {
+	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__folio__write_page"}); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.Wait()
-	r1 := a.recall(host.OpRecall, map[string]any{"prompt": "문서는 Atlas에 발행하나요"})
+	r1 := a.recall(host.OpRecall, map[string]any{"prompt": "문서는 Folio에 발행하나요"})
 	e.svc.Wait()
 	// 요청 훅 → 도구 직전.
 	r2 := a.recall(host.OpRecall, map[string]any{"prompt": "릴리스 노트는 한국어로 쓰나요"})
 	e.svc.Wait()
-	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__atlas__write_page"}); err != nil {
+	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__folio__write_page"}); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.Wait()
@@ -174,7 +174,7 @@ func TestAC33_요청_회상이_먼저_넣은_기억은_이어진_도구_직전�
 	e := newEnv(t)
 	s := e.store()
 	rule := save(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "릴리스 노트는 한국어로 쓴다", Body: "영어로 쓰지 않는다", Topic: "릴리스 노트 언어",
-		Scope: memory.ScopeGlobal, Tools: []string{"mcp__atlas__write_page"}})
+		Scope: memory.ScopeGlobal, Tools: []string{"mcp__folio__write_page"}})
 	a := e.adapter("S1")
 	started(a, host.SourceStartup)
 	r := a.recall(host.OpRecall, map[string]any{"prompt": "릴리스 노트는 한국어로 쓰나요"})
@@ -182,7 +182,7 @@ func TestAC33_요청_회상이_먼저_넣은_기억은_이어진_도구_직전�
 	if !strings.Contains(r.Text, rule.ID) {
 		t.Fatalf("준비가 어긋났다: 요청 회상이 기억을 넣지 않았다:\n%s", r.Text)
 	}
-	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__atlas__write_page"}); err != nil {
+	if _, err := a.do(host.OpToolContext, map[string]any{"tool": "mcp__folio__write_page"}); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.Wait()

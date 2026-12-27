@@ -23,7 +23,7 @@ func TestPlace_suggest는_첫_표를_내고_설정을_쓰지_않는다(t *testin
 		t.Skip("git 없음")
 	}
 	root := filepath.Join(h, "ws")
-	for rel, remote := range map[string]string{"onidot/atlas": "https://github.com/onidot-labs/atlas.git", "onidot/forma": "git@github.com:onidot-labs/forma.git", "solo/lab": ""} {
+	for rel, remote := range map[string]string{"globex/folio": "https://github.com/globex-labs/folio.git", "globex/glyph": "git@github.com:globex-labs/glyph.git", "solo/lab": ""} {
 		d := filepath.Join(root, rel)
 		if out, err := exec.Command("git", "init", "-q", d).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
@@ -43,20 +43,20 @@ func TestPlace_suggest는_첫_표를_내고_설정을_쓰지_않는다(t *testin
 	if err := got.Products.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"atlas", "forma", "lab", "notes"} {
+	for _, name := range []string{"folio", "glyph", "lab", "notes"} {
 		if _, ok := got.Products[name]; !ok {
 			t.Fatalf("no %s in %+v", name, got.Products)
 		}
 	}
-	if !strings.Contains(strings.Join(got.Products["atlas"].Match, " "), "github.com/onidot-labs/atlas") {
-		t.Fatalf("atlas %+v", got.Products["atlas"])
+	if !strings.Contains(strings.Join(got.Products["folio"].Match, " "), "github.com/globex-labs/folio") {
+		t.Fatalf("folio %+v", got.Products["folio"])
 	}
 	if _, err := os.Stat(paths().Config()); err == nil {
 		if cfg, _ := config.Load(paths().Config()); len(cfg.Products) != 0 {
 			t.Fatal("suggest wrote the config")
 		}
 	}
-	if out, _, code := run(t, "", "place", "--suggest", "--root", root); code != 0 || !strings.Contains(out, "atlas") || !strings.Contains(out, "products") {
+	if out, _, code := run(t, "", "place", "--suggest", "--root", root); code != 0 || !strings.Contains(out, "folio") || !strings.Contains(out, "products") {
 		t.Fatalf("text: %d %s", code, out)
 	}
 }
@@ -65,8 +65,8 @@ func TestPlace_move는_지도에_맞는_product_물음표를_옮긴다(t *testin
 	h := home(t)
 	s := seed(t)
 	folder := filepath.ToSlash(filepath.Join(h, "w", "desk"))
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindDecision, Title: "레일 유지", Topic: "레일", Scope: place.ScopeUnknown, Project: folder,
-		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "레일"}})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindDecision, Title: "타일 유지", Topic: "타일", Scope: place.ScopeUnknown, Project: folder,
+		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "타일"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestPlace_기본값은_세션_폴더의_제품_저장소_폴더_순이다(t
 	}
 }
 
-// 검토 지적(2026-11-04): 훅도 MCP 서버처럼 세션을 시작한 폴더(CLAUDE_PROJECT_DIR)를 기준으로 본다.
+// 훅도 MCP 서버처럼 세션을 시작한 폴더(CLAUDE_PROJECT_DIR)를 기준으로 본다.
 // 세션 안에서 다른 폴더로 옮겨도(cwd) 회상 기준은 그대로다. 없으면 입력 cwd다(Codex).
 func TestHook_기준_폴더는_세션을_시작한_폴더다(t *testing.T) {
 	h := home(t)
@@ -193,7 +193,7 @@ func TestCore_suggest는_제안만_내고_pin이_적용한다(t *testing.T) {
 	}
 }
 
-// AI가 core --pin을 부르면 사용자 말 없이 승격된다(명세 · orbit-mem 2판 11절). --quote 인자는 없다.
+// AI가 core --pin을 부르면 사용자 말 없이 승격된다. --quote 인자는 없다.
 func TestCore_pin을_AI가_부르면_사용자_말_없이_승격된다(t *testing.T) {
 	home(t)
 	s := seed(t)

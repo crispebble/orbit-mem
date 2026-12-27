@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 한 변경 안에서 대체가 이어져도(A → X → Y) 핵심 자리는 말없이 사라지지 않는다(명세 · orbit-mem 2판 11절).
+// 한 변경 안에서 대체가 이어져도(A → X → Y) 핵심 자리는 말없이 사라지지 않는다.
 
 // chainMerge reports, in one cleanup report, the merge of a into x and then of x into y, and gives the report's line.
 func chainMerge(t *testing.T, s *Store, a, x, y string, more ...LearnItem) LedgerEntry {

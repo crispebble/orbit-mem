@@ -11,10 +11,10 @@ import (
 
 func TestNormalizeRemote_주소_모양이_달라도_같은_키(t *testing.T) {
 	cases := map[string]string{
-		"git@github.com:Onidot-Labs/orbit.git":          "github.com/onidot-labs/orbit",
-		"https://github.com/onidot-labs/orbit.git":      "github.com/onidot-labs/orbit",
-		"https://user:tok@github.com/onidot-labs/orbit": "github.com/onidot-labs/orbit",
-		"ssh://git@github.com/onidot-labs/orbit.git/":   "github.com/onidot-labs/orbit",
+		"git@github.com:Globex-Labs/orbit.git":          "github.com/globex-labs/orbit",
+		"https://github.com/globex-labs/orbit.git":      "github.com/globex-labs/orbit",
+		"https://user:tok@github.com/globex-labs/orbit": "github.com/globex-labs/orbit",
+		"ssh://git@github.com/globex-labs/orbit.git/":   "github.com/globex-labs/orbit",
 	}
 	for in, want := range cases {
 		if got := NormalizeRemote(in); got != want {
@@ -97,7 +97,7 @@ func TestResolve_원격_없는_worktree는_주_저장소_키를_쓴다(t *testin
 func TestIsTemp_임시_폴더(t *testing.T) {
 	for dir, want := range map[string]bool{
 		"/tmp/x": true, "/private/tmp/claude-501/s": true, "/tmp": true,
-		"/Users/u/_workspace/onidot": false, "/tmpfoo/x": false,
+		"/Users/u/projects/globex": false, "/tmpfoo/x": false,
 	} {
 		if got := IsTemp(dir); got != want {
 			t.Errorf("IsTemp(%s) = %v", dir, got)
@@ -108,7 +108,7 @@ func TestIsTemp_임시_폴더(t *testing.T) {
 	}
 }
 
-// 검토 지적(2026-11-04): 주 저장소 경로는 연결된 worktree일 때만 쓴다. 서브모듈은 그 checkout 최상위가 키다.
+// 주 저장소 경로는 연결된 worktree일 때만 쓴다. 서브모듈은 그 checkout 최상위가 키다.
 func TestResolve_서브모듈은_checkout_최상위가_키다(t *testing.T) {
 	testtier.Heavy(t, "process")
 	if _, err := exec.LookPath("git"); err != nil {

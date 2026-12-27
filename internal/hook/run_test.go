@@ -19,7 +19,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 실행기는 호스트를 모른다: 시험은 가짜 어댑터로 본다(설계 · 포트-어댑터, ORBIT-23 D5).
+// 실행기는 호스트를 모른다: 시험은 가짜 어댑터로 본다.
 type fake struct {
 	plan      hook.Plan
 	panicPlan bool

@@ -1,5 +1,5 @@
-// Package hostbridge is the read bridge to the other memory orbit-mem lives beside (명세 · orbit-mem 2판 17절,
-// 계획 T8): it reads Claude Code's auto memory files (<config>/projects/*/memory/*.md) so that memory_find can show
+// Package hostbridge is the read bridge to the other memory orbit-mem lives beside: it reads Claude Code's auto memory
+// files (<config>/projects/*/memory/*.md) so that memory_find can show
 // them next to orbit-mem's own memories.
 //
 // The bridge only reads. It never writes, moves or deletes a host file, and it keeps what it saw in the memory

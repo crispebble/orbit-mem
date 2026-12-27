@@ -1,4 +1,4 @@
-// Package codex is the Codex adapter of the hooks (설계 · 지연 회상·호스트 계약 11절): it reads Codex's
+// Package codex is the Codex adapter of the hooks: it reads Codex's
 // hook input into host contract requests and prints a context the way Codex reads it from a hook's
 // stdout.
 package codex

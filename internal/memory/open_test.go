@@ -15,7 +15,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 읽기 열기(설계 10.2, ORBIT-23 G1): 읽기 op는 이전·사본 없이 열고, DB 판은 meta schema.version으로 맞춘다.
+// 읽기 열기: 읽기 op는 이전·사본 없이 열고, DB 판은 meta schema.version으로 맞춘다.
 
 // rawDB opens path without the memory package, for setting up and checking a file as another
 // orbit-mem (an older or a newer binary) would leave it.

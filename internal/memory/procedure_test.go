@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// AU-5(ONID-130): 「procedure」 태그 교훈(절차)이 서로 다른 작업에서 기준 수 이상 나오면 반복 절차로 감사 목록에 오른다.
+// 「procedure」 태그 교훈(절차)이 서로 다른 작업에서 기준 수 이상 나오면 반복 절차로 감사 목록에 오른다.
 // 작업은 출처 종류 work의 ref로 센다. 확인함 뒤에는 그 뒤에 붙은 출처만 센다.
 func TestProcedure_절차_교훈은_서로_다른_작업_기준_수부터_반복_절차다(t *testing.T) {
 	s, _ := newTestStore(t)

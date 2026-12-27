@@ -81,7 +81,7 @@ func TestSaveCheck_같은_범위_주제의_현재값이_있으면_대체_판정�
 	}
 	// 다른 범위의 같은 주제는 대체하지 않는다.
 	in = checkIn("배포는 수요일", "수요일", "배포 요일")
-	in.Scope = "project:onidot"
+	in.Scope = "project:globex"
 	if r := mustCheck(t, s, in, 0); r.Verdict == CheckSameTopic {
 		t.Fatalf("other scope: %+v", r)
 	}
@@ -119,7 +119,7 @@ func TestSaveCheck_비슷한_기억은_같은_범위의_후보_확정에서_점�
 		near = append(near, m)
 	}
 	far := saveDoc(t, s, "커밋 메시지는 한글로", "커밋 메시지 제목과 본문은 한글로 쓰고 배포 이야기는 넣지 않는다", "")
-	other := saveDocIn(t, s, "project:onidot", "배포 스크립트는 드라이런이 먼저다", body)
+	other := saveDocIn(t, s, "project:globex", "배포 스크립트는 드라이런이 먼저다", body)
 	stale := saveDoc(t, s, "배포 스크립트 드라이런", body, "")
 	if _, err := s.SetState(stale.ID, StateSuperseded, "낡음"); err != nil {
 		t.Fatal(err)
@@ -257,8 +257,8 @@ var scoreCases = []scoreCase{
 		[2]string{"드라이런을 먼저 돌린다, 배포 스크립트는", "실제로 돌리기 전에 드라이런으로 바뀔 것을 먼저 본다, 운영 배포 스크립트를 처음 돌릴 때는"}, true},
 	{"ko 낱말 둘 바꿈", [2]string{"배포 스크립트는 드라이런을 먼저 돌린다", "운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다"},
 		[2]string{"배포 스크립트는 시험 실행을 먼저 돌린다", "운영 배포 스크립트를 처음 돌릴 때는 시험 실행으로 바뀔 것을 먼저 확인하고 나서 실제로 돌린다"}, true},
-	{"ko 말투 규칙", [2]string{"사용자에게는 늘 존댓말로 답한다", "사용자가 반말로 말해도 짧은 확인이나 오류 보고에서도 존댓말 어미를 생략하지 않는다"},
-		[2]string{"사용자에게 항상 존댓말로 답한다", "사용자가 반말을 써도 짧은 확인·오류 보고에서 존댓말 어미를 빼지 않는다"}, true},
+	{"ko 표기 규칙", [2]string{"고객에게는 늘 표준시로 답한다", "고객이 지역시로 말해도 짧은 확인이나 오류 안내에서도 표준시 표기를 생략하지 않는다"},
+		[2]string{"고객에게 항상 표준시로 답한다", "고객이 지역시를 써도 짧은 확인·오류 안내에서 표준시 표기를 빼지 않는다"}, true},
 	{"en reword", [2]string{"Run the deploy script with dry-run first", "When running the production deploy script for the first time, run it with dry-run to see what changes before the real run"},
 		[2]string{"Run the deploy script in dry-run mode first", "When you run the production deploy script the first time, use dry-run to see what changes before the real run"}, true},
 	{"en order", [2]string{"Run the deploy script with dry-run first", "When running the production deploy script for the first time, run it with dry-run to see what changes before the real run"},
@@ -269,23 +269,23 @@ var scoreCases = []scoreCase{
 		[2]string{"배포 뒤에는 스모크 시험을 돌린다", "배포 직후 스모크 시험으로 첫 화면과 로그인이 되는지 확인한다"}, false},
 	{"ko 다른 기억 무관", [2]string{"배포 스크립트는 드라이런을 먼저 돌린다", "운영 배포 스크립트를 처음 돌릴 때는 드라이런으로 바뀔 것을 먼저 보고 나서 실제로 돌린다"},
 		[2]string{"커밋 메시지는 한글로 쓴다", "커밋 제목과 본문은 한글로 쓰고 영어 낱말은 그대로 둔다"}, false},
-	{"ko 다른 기억 같은 낱말 여럿", [2]string{"사용자에게는 늘 존댓말로 답한다", "사용자가 반말로 말해도 짧은 확인이나 오류 보고에서도 존댓말 어미를 생략하지 않는다"},
-		[2]string{"사용자에게 묻기 전에 먼저 찾아본다", "사용자에게 확인을 묻기 전에 저장소와 문서에서 답을 먼저 찾아본다"}, false},
+	{"ko 다른 기억 같은 낱말 여럿", [2]string{"고객에게는 늘 표준시로 답한다", "고객이 지역시로 말해도 짧은 확인이나 오류 안내에서도 표준시 표기를 생략하지 않는다"},
+		[2]string{"고객에게 묻기 전에 먼저 찾아본다", "고객에게 확인을 묻기 전에 저장소와 문서에서 답을 먼저 찾아본다"}, false},
 	{"en 다른 기억 deploy", [2]string{"Run the deploy script with dry-run first", "When running the production deploy script for the first time, run it with dry-run to see what changes before the real run"},
 		[2]string{"Check the deploy logs after a release", "After each release, read the deploy logs for errors and warnings before closing the ticket"}, false},
 	{"en 다른 기억 commit", [2]string{"Write commit messages in English", "Commit message subjects and bodies are written in English, in the imperative mood"},
 		[2]string{"Never commit to the main branch", "Create a feature branch first; commits go to main only through a reviewed pull request"}, false},
-	{"ko 짧은 바꿈", [2]string{"사용자에게 존댓말로 답한다", ""}, [2]string{"사용자에게는 존댓말로 답하기", ""}, true},
+	{"ko 짧은 바꿈", [2]string{"고객에게 표준시로 답한다", ""}, [2]string{"고객에게는 표준시로 답하기", ""}, true},
 	{"en 짧은 바꿈", [2]string{"Use Docker for databases", ""}, [2]string{"Use Docker for the database", ""}, true},
 	{"ko 짧은 다른 기억", [2]string{"배포 스크립트 점검", ""}, [2]string{"배포 일정 공지", ""}, false},
-	{"ko 짧은 다른 기억2", [2]string{"사용자에게 존댓말로 답한다", ""}, [2]string{"사용자에게 먼저 묻는다", ""}, false},
+	{"ko 짧은 다른 기억2", [2]string{"고객에게 표준시로 답한다", ""}, [2]string{"고객에게 먼저 묻는다", ""}, false},
 	{"en 짧은 다른 기억", [2]string{"Use Docker for databases", ""}, [2]string{"Use Homebrew for tools", ""}, false},
 }
 
 // 기본 문턱(DefaultSimilarMin)을 정한 사례다. 같은 내용을 조금 바꿔 다시 저장한 것(조사·어순·한두 낱말, 한글·영어,
 // 긴 본문과 제목뿐)은 문턱 이상이고, 낱말이 겹쳐도 다른 기억은 문턱 아래다. 기억 1건과 51건 DB에서 함께 본다(두 기억
 // 사이 비슷함은 짝만 보므로 같은 값이 나와야 한다). L-16 중복 사례 묶음(internal/mcpserver/testdata)도 같은 문턱을 쓴다.
-// 잰 값(2026-11-09, 1-6 b6db 낱말 단위 기하 평균, 다른 꼴 반 맞음): 여기 바꿔 쓴 것 0.727~1.000(짧은 바꿈 0.833), 다른
+// 잰 값(1-6 b6db 낱말 단위 기하 평균, 다른 꼴 반 맞음): 여기 바꿔 쓴 것 0.727~1.000(짧은 바꿈 0.833), 다른
 // 기억 0.000~0.333(짧은 제목이 머리 낱말 하나만 나눔). L-16 묶음의 변형은 최저 0.707이다. 그 묶음의 「시험 DB는 컨테이너로
 // 띄운다」(0.570)는 「ko 시험 컨테이너」와 같은 주장이라 비슷해도 되는 것으로 다시 정의했다(자료의 note). 문턱 0.69의
 // 근거는 DefaultSimilarMin 주석이다. (b6d 2차: 짧은 바꿈 0.667, 문턱 0.45. 옛 점수 a6c: 바꿔 쓴 것 0.725~0.920, 다른 기억

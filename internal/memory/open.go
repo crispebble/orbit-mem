@@ -12,7 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
-// 읽기 열기와 판 맞추기(설계 10.2, ORBIT-23 G1). 이전은 쓰기 열기(Open)에서만 한다. 읽기 op는
+// 읽기 열기와 판 맞추기. 이전은 쓰기 열기(Open)에서만 한다. 읽기 op는
 // OpenRead·OpenReadOnly로 이전·사본 없이 열고, DB 판이 실행 파일과 맞는지(SchemaInfo)를 보고 정한다.
 // 판의 정본은 meta 표의 schema.version이다: 옛 실행 파일(0.16 이하)은 열 때마다 user_version을
 // 자기 판으로 다시 쓰므로 user_version은 meta 키가 없는 DB에서만 판으로 본다.

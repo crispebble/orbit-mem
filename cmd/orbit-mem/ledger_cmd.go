@@ -24,7 +24,7 @@ func targetName(t string) string {
 	return i18n.T("target." + t)
 }
 
-// cmdLedger prints the change effect ledger (설계 「변경 효과 원장」), newest first.
+// cmdLedger prints the change effect ledger, newest first.
 func cmdLedger(a *app, args []string) error {
 	fs := a.flags("ledger")
 	all := fs.Bool("all", false, i18n.T("flag.ledger.all"))

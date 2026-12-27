@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 스키마 7 이행(계획 · 묻지 않고 알아서 하는 기억 관리 D1, T1): 6 → 7은 열·표 추가뿐이고 채우기가 없다. 옛 발언 기록은
+// 스키마 7 이행: 6 → 7은 열·표 추가뿐이고 채우기가 없다. 옛 발언 기록은
 // 세션과 전체 글 해시가 빈 채 남는다(V-1).
 
 // v6Fixture is what v6DB leaves: its memories and the utterances it recorded, as the text said.

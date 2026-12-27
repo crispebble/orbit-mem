@@ -1,8 +1,8 @@
 package memory
 
-// 보존 등급·재검토일·주제(기획 · Orbit Code K15). 휘발 기억은 정한 날이 지나면 회상에서 빠지고,
+// 보존 등급·재검토일·주제. 휘발 기억은 정한 날이 지나면 회상에서 빠지고,
 // 재검토일이 지난 기억(마지막 확인 뒤 90일, 보통 기억도)은 회상에 「재검토 후보」로 표시되며, 같은 범위·주제의 여러 버전은 최신 하나만 회상한다.
-// 오래 쓰지 않은 후보는 낡음이 된다(설계 · orbit-mem 2판 18.4).
+// 오래 쓰지 않은 후보는 낡음이 된다.
 
 import (
 	"errors"
@@ -175,8 +175,9 @@ func (h TopicHeads) Superseding(m Memory) string {
 // TopicHeads reads the current value of every place (scope, kind group, topic): the newest current memory there,
 // which is the topic seat's holder (seat.go) or a newer volatile one that lies over it while it lasts. A place
 // with no current memory takes its newest superseded or removed one, so an older value does not come back when
-// the newest one is put away. Volatile memories past their days do not count. A memory whose sources are all untrusted or system never leads (명세 · orbit-mem 2판
-// 10절: it takes no topic's place): saves are confirmed whatever their source, so without this a web page saved
+// the newest one is put away. Volatile memories past their days do not count. A memory whose sources are all untrusted or
+// system never leads (it takes
+// no topic's place): saves are confirmed whatever their source, so without this a web page saved
 // last would hide the user's rule of the same topic, pinned or not.
 func (s *Store) TopicHeads() (TopicHeads, error) {
 	// 출처 등급을 먼저 다 읽는다: 줄을 연 채 다른 질의를 하면 연결 하나에서 막힌다.
@@ -212,9 +213,9 @@ type ReviewResult struct {
 }
 
 // ReviewDue settles the lifecycle: an expired volatile memory is removed by the daily tidy (ChannelDaily, one
-// ledger line each, kind ChangeExpire), the user's words included (명세 · orbit-mem 2판 10절 「만료되면 removed」). A
+// ledger line each, kind ChangeExpire), the user's words included (「만료되면 removed」). A
 // memory past its review date gets no proposal; recall marks it 「재검토 후보」 and the AI checks it with the user
-// while working (설계 · orbit-mem 2판 18.3).
+// while working.
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
 	live, err := s.List(StateCurrent)
@@ -243,7 +244,7 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 
 // Reviewed records that a memory was looked at and still holds: its review
 // date moves on by its cadence (90 days when it has none) from now. It keeps
-// the memory's content. Any writer may mark it (명세 · orbit-mem 2판 6절: 「reviewed는 아무나」).
+// the memory's content. Any writer may mark it (「reviewed는 아무나」).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 	m, _, err := s.ReviewedWith(id, w)
 	return m, err

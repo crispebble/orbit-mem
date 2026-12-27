@@ -11,8 +11,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/project"
 )
 
-// cmdWhy is the recall diagnosis: why one memory did not reach a request
-// (기획 · Orbit Code K15). It reads only.
+// cmdWhy is the recall diagnosis: why one memory did not reach a request.
+// It reads only.
 func cmdWhy(a *app, args []string) error {
 	fs := a.flags("why")
 	cwd := fs.String("cwd", "", i18n.T("flag.inject.cwd"))

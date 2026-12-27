@@ -15,7 +15,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 스키마 8 이전(명세 · orbit-mem 2판 13절·AC-38~41, 계획 T1). 고정 시험 DB는 이 판으로 만든 뒤 스키마 7이 남긴 꼴로
+// 스키마 8 이전. 고정 시험 DB는 이 판으로 만든 뒤 스키마 7이 남긴 꼴로
 // 되돌린다(downgradeTo7): 옛 상태값, proposal_id NOT NULL인 원장, 지울 표 넷, 주제 자리 칸과 트리거 없음.
 
 // v7Tables are the tables schema 7 had that schema 8 drops, with their schema 7 definitions.

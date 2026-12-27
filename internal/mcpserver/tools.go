@@ -130,7 +130,7 @@ func (t Tools) Activity(in ActivityIn) (activity.Result, error) {
 var HostTools = []string{"memory_find", "memory_get", "memory_save", "memory_update", "memory_revert", "activity_find"}
 
 // Call runs one host tool on its MCP input and records the call as the
-// "tool.<name>" event of that host and session (설계 「측정」), which the
+// "tool.<name>" event of that host and session, which the
 // recall diagnosis reads as use. A memory_save counts its sighting under that
 // session (a subagent's "<session>/<agent>" under its session, memory.SessionKey);
 // an empty session keeps the connection's Options.Session.

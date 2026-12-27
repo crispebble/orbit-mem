@@ -1,6 +1,6 @@
 package memory
 
-// 설계 · orbit-mem 2판 4.2·4.3: 같은 범위·주제로 저장하면 옛 현재값을 대체하고, supersedes로 다른 자리의 옛 판도
+// 같은 범위·주제로 저장하면 옛 현재값을 대체하고, supersedes로 다른 자리의 옛 판도
 // 같은 트랜잭션에서 대체한다. 대체 여부는 출처별 규칙을 따른다(D1).
 
 import (
@@ -62,8 +62,8 @@ func stateOf(t *testing.T, s *Store, id string) Memory {
 // 규칙·결정이 아닌 사용자 말은 지금처럼 묻지 않고 대체한다. 규칙·결정은 대화 확인을 거친다(confirm_test.go, U-1·U-2).
 func TestSave_새_사용자_말은_같은_주제의_옛_사용자_말_교훈을_userQuote_없이_대체한다(t *testing.T) {
 	s := supStore(t)
-	old, _ := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로", "상단바 상태"))
-	cur, rep := mustSave(t, s, userSays(KindLesson, "상단바는 알약으로 하지 않는다", "상단바 상태"))
+	old, _ := mustSave(t, s, userSays(KindLesson, "하단바는 버튼으로", "하단바 상태"))
+	cur, rep := mustSave(t, s, userSays(KindLesson, "하단바는 버튼으로 하지 않는다", "하단바 상태"))
 	got := stateOf(t, s, old.ID)
 	if got.State != StateSuperseded || got.SupersededBy != cur.ID || !slices.Contains(rep.Superseded, old.ID) {
 		t.Fatalf("old=%+v rep=%+v", got, rep)
@@ -132,10 +132,10 @@ func TestSave_없는_supersedes는_저장째_거절한다(t *testing.T) {
 
 func TestSave_도구_트리거를_남기고_고친다(t *testing.T) {
 	s := supStore(t)
-	in := userSays(KindRule, "Orbit 문서는 Orbit Space에", "atlas 문서 위치")
-	in.Tools = []string{"mcp__atlas__write_page", " mcp__atlas__* ", "mcp__atlas__write_page"}
+	in := userSays(KindRule, "Panel 문서는 Panel Space에", "folio 문서 위치")
+	in.Tools = []string{"mcp__folio__write_page", " mcp__folio__* ", "mcp__folio__write_page"}
 	m, _ := mustSave(t, s, in)
-	if !slices.Equal(m.Tools, []string{"mcp__atlas__write_page", "mcp__atlas__*"}) {
+	if !slices.Equal(m.Tools, []string{"mcp__folio__write_page", "mcp__folio__*"}) {
 		t.Fatalf("tools %v", m.Tools)
 	}
 	tools := []string{"Bash"}
@@ -144,7 +144,7 @@ func TestSave_도구_트리거를_남기고_고친다(t *testing.T) {
 		t.Fatalf("update %v %v", got.Tools, err)
 	}
 	bad := userSays(KindRule, "y", "y")
-	bad.Tools = []string{"mcp atlas"}
+	bad.Tools = []string{"mcp folio"}
 	if _, _, err := s.SaveWith(bad); err == nil {
 		t.Fatal("a tool name with a space must be refused")
 	}

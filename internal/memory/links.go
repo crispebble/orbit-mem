@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 기억끼리의 명시 연결(설계 「Orbit 2차 — 기억 그래프」). 연결은 방향이 없고 양 끝을 id 순(a < b)으로 둔다.
+// 기억끼리의 명시 연결. 연결은 방향이 없고 양 끝을 id 순(a < b)으로 둔다.
 // 떼어도 지우지 않고 뗀 때·뗀 쪽·사유를 남긴다. 연결을 바꿔도 기억의 판은 그대로다.
 
 // LinkRelated is the one link kind so far: "this memory is related to that one".
@@ -89,7 +89,7 @@ func scanLink(row interface{ Scan(...any) error }) (Link, error) {
 	return l, err
 }
 
-// Link links two memories, as one change with its ledger line (ChangeLink, 명세 · orbit-mem 2판 AC-17): reverting
+// Link links two memories, as one change with its ledger line: reverting
 // the line removes the link. A live link of the same pair is returned as is (created=false) and writes nothing.
 func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.Kind == "" {
@@ -101,7 +101,7 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if in.From == in.To {
 		return Link{}, false, i18n.Errorf("memory.err.link_self", ErrInvalid)
 	}
-	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다(명세 · orbit-mem 2판 10절).
+	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다.
 	if err := ScreenEntry([]string{in.Note}, nil); err != nil {
 		return Link{}, false, err
 	}
@@ -269,7 +269,7 @@ func (s *Store) Links() ([]Link, error) {
 // current (superseded or removed) at the other, once per link whichever end is which.
 // A link between two live or two dead memories is not counted. A forgotten memory is gone with its links, so
 // it is not counted; a volatile memory past its days counts only once its state has become removed.
-// It measures how late the dead memories were cut from the graph (명세 · 기억 정확성 F-6).
+// It measures how late the dead memories were cut from the graph.
 func (s *Store) DeadLinkCount() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM memory_links l

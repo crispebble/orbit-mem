@@ -1,6 +1,6 @@
 package main
 
-// 설계 · orbit-mem 2판 S1·S2를 훅·명령 쪽에서 잰다: 세션 시작 한도(AC-1), compact·clear 묶음 다시 만들기(AC-4),
+// 세션 시작 한도(AC-1), compact·clear 묶음 다시 만들기(AC-4),
 // 다른 세션의 저장이 요청 훅과 PreToolUse 훅에 들어감(AC-8), doctor의 호스트 기억 경고.
 
 import (
@@ -62,15 +62,15 @@ func TestHook_compact와_clear는_묶음을_다시_만들고_resume은_그대로
 	}
 }
 
-// AC-8 Orbit Space 사고 재현: 세션 A 시작 → 세션 B가 문서 위치 규칙 저장 → A의 요청 훅에 「새 기억」, A가
-// mcp__atlas__write_page를 부르기 직전 PreToolUse 훅에 그 규칙.
+// AC-8: 세션 A 시작 → 세션 B가 문서 위치 규칙 저장 → A의 요청 훅에 「새 기억」, A가
+// mcp__folio__write_page를 부르기 직전 PreToolUse 훅에 그 규칙.
 func TestAC8_다른_세션의_저장이_요청과_PreToolUse_훅에_들어간다(t *testing.T) {
 	home(t)
 	s := seed(t)
 	s.Save(memory.SaveInput{Kind: "rule", Title: "답은 존댓말", Source: memory.Source{Kind: "quote", Excerpt: "존댓말로"}})
 	run(t, `{"cwd":"/tmp","session_id":"A","source":"startup"}`, "hook", "session-start", "--host", "claude")
-	out, errOut, code := run(t, `{"kind":"rule","appliesTo":"user","title":"Orbit 문서는 Orbit Space에 쓴다","body":"onidot Space에 쓰지 않는다","topic":"atlas 문서 위치",`+
-		`"tools":["mcp__atlas__write_page"],"source":{"kind":"quote","excerpt":"Orbit 문서는 Orbit Space에"}}`, "tool", "memory_save", "--session", "B", "--cwd", "/tmp", "--host", "host-x")
+	out, errOut, code := run(t, `{"kind":"rule","appliesTo":"user","title":"Panel 문서는 Panel Space에 쓴다","body":"globex Space에 쓰지 않는다","topic":"folio 문서 위치",`+
+		`"tools":["mcp__folio__write_page"],"source":{"kind":"quote","excerpt":"Panel 문서는 Panel Space에"}}`, "tool", "memory_save", "--session", "B", "--cwd", "/tmp", "--host", "host-x")
 	if code != 0 {
 		t.Fatalf("save: %s %s", out, errOut)
 	}
@@ -82,9 +82,9 @@ func TestAC8_다른_세션의_저장이_요청과_PreToolUse_훅에_들어간다
 	if ctx := eventContext(t, p, "UserPromptSubmit"); !strings.Contains(ctx, "새 기억") || !strings.Contains(ctx, saved.Memory.ID) {
 		t.Fatalf("prompt hook:\n%s", ctx)
 	}
-	in := `{"cwd":"/tmp","session_id":"A","hook_event_name":"PreToolUse","tool_name":"mcp__atlas__write_page","tool_input":{"action":"save"}}`
+	in := `{"cwd":"/tmp","session_id":"A","hook_event_name":"PreToolUse","tool_name":"mcp__folio__write_page","tool_input":{"action":"save"}}`
 	pre, _, code := run(t, in, "hook", "pre-tool", "--host", "claude")
-	if ctx := eventContext(t, pre, "PreToolUse"); code != 0 || !strings.Contains(ctx, saved.Memory.ID) || !strings.Contains(ctx, "onidot Space에 쓰지 않는다") {
+	if ctx := eventContext(t, pre, "PreToolUse"); code != 0 || !strings.Contains(ctx, saved.Memory.ID) || !strings.Contains(ctx, "globex Space에 쓰지 않는다") {
 		t.Fatalf("pre-tool hook (%d):\n%s", code, ctx)
 	}
 	if again, _, _ := run(t, in, "hook", "pre-tool", "--host", "claude"); strings.TrimSpace(again) != "" {

@@ -1,6 +1,6 @@
 package memory
 
-// S4-8(설계 · orbit-mem 2판 11절 5): 일지 기억은 기억이 아니라 하루 기록이다. 살아 있는 일지마다 활동 기록에
+// S4-8: 일지 기억은 기억이 아니라 하루 기록이다. 살아 있는 일지마다 활동 기록에
 // 한 줄(제목·본문 그대로)로 옮기고 원래 기억은 이유와 함께 낡음으로 표시한다. 일지마다 원장 한 줄이고,
 // 되돌리면 기억이 돌아오고 옮긴 활동 줄은 빠진다. 다시 돌려도 더 바뀌지 않는다.
 
@@ -18,8 +18,8 @@ func journal(t *testing.T, s *Store, in SaveInput) Memory {
 
 func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린다(t *testing.T) {
 	s := supStore(t)
-	j1 := journal(t, s, SaveInput{Title: "2026-11-03 하루 회고", Body: "Atlas 댓글 밑줄을 고쳤다.\n시험 실패 0", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
-	j2 := journal(t, s, onidotFolder(SaveInput{Title: "2026-11-04 하루 회고", Body: "사용자가 말한 그대로: 오늘은 정리만", Source: Source{Kind: SourceQuote, Excerpt: "오늘은 정리만"}, Who: Who{Actor: ActorAI}}))
+	j1 := journal(t, s, SaveInput{Title: "2026-11-03 하루 회고", Body: "Folio 알림 별표를 고쳤다.\n시험 실패 0", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
+	j2 := journal(t, s, globexFolder(SaveInput{Title: "2026-11-04 하루 회고", Body: "사용자가 말한 그대로: 오늘은 정리만", Source: Source{Kind: SourceQuote, Excerpt: "오늘은 정리만"}, Who: Who{Actor: ActorAI}}))
 	old := journal(t, s, SaveInput{Title: "옛 일지", Body: "x", Source: Source{Kind: SourceSession, Ref: "r"}, Who: Who{Actor: ActorAI}})
 	if _, err := s.SetState(old.ID, StateSuperseded, "이미 낡음"); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestJournals_일지는_활동_기록으로_옮기고_원장으로_되돌린
 	if a, _ := s.Activities(ActivityFilter{ProjectScope: j2.Scope}); len(a) != 1 {
 		t.Fatalf("folder journal keeps its folder: %+v", a)
 	}
-	if a, _ := s.Activities(ActivityFilter{Query: "밑줄"}); len(a) != 1 || a[0].Session != "journal:"+j1.ID {
+	if a, _ := s.Activities(ActivityFilter{Query: "별표"}); len(a) != 1 || a[0].Session != "journal:"+j1.ID {
 		t.Fatalf("summary is searchable: %+v", a)
 	}
 	if mustGet(t, s, rule.ID).State == StateSuperseded || mustGet(t, s, old.ID).StaleReason != "이미 낡음" {

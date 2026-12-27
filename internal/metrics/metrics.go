@@ -1,6 +1,6 @@
 // Package metrics turns the recorded events, ledger and proposals
-// into the numbers that say whether orbit-mem makes the AI's work better
-// (설계 「측정」). A new metric reads a new event kind; nothing else changes.
+// into the numbers that say whether orbit-mem makes the AI's work better.
+// A new metric reads a new event kind; nothing else changes.
 package metrics
 
 import (
@@ -118,13 +118,13 @@ type Report struct {
 	Ledger       memory.LedgerSummary `json:"ledger"`
 	Graph        Graph                `json:"graph"`
 	States       map[string]int       `json:"states"`   // 지금 기억 수(상태별)
-	Legacy       memory.LegacyCount   `json:"legacy"`   // 옮겨 온 옛 기억 판정(설계 · Orbit 3차 O3-3)
+	Legacy       memory.LegacyCount   `json:"legacy"`   // 옮겨 온 옛 기억 판정
 	Tracking     Tracking             `json:"tracking"` // 실사용 지표(설정 metrics, 계획 T10)
 	// 옛 기억 정리를 시작하기 전 상태별 기억 수(끝 기준 3의 「전」). 시작하지 않았으면 nil
 	LegacyBaseline *memory.LegacyBaseline `json:"legacyBaseline,omitempty"`
 }
 
-// Graph is the memory graph as it stands now (설계 · Orbit 3차 O3-2 「클러스터 다시 재기」):
+// Graph is the memory graph as it stands now (「클러스터 다시 재기」):
 // the graph's default states split by representative tags, each newly
 // covering at least 1% of them (memory.ClusterMinNew).
 type Graph struct {

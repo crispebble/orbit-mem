@@ -39,7 +39,7 @@ func TestTool_MCP_없는_호스트가_기억_도구를_CLI로_부른다(t *testi
 	if q.Memory.State != memory.StateCurrent {
 		t.Fatalf("quote: %s", out)
 	}
-	// AI도 사용자 말 기억을 사용자 말 없이 고친다(명세 · orbit-mem 2판 6절).
+	// AI도 사용자 말 기억을 사용자 말 없이 고친다.
 	if out, _, code := run(t, `{"id":"`+q.Memory.ID+`","title":"보고는 영어로"}`, append([]string{"tool", "memory_update"}, args...)...); code != 0 || strings.Contains(out, `"error"`) {
 		t.Fatalf("ai edit of a quote: %d %s", code, out)
 	}

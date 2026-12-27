@@ -115,8 +115,8 @@ func TestViewer_후계를_따라가_살아있는_것을_준다(t *testing.T) {
 
 func TestViewer_재검토일이_지나면_표시하되_현재_값이다(t *testing.T) {
 	s := supStore(t)
-	d, _ := mustSave(t, s, SaveInput{Kind: KindDecision, Title: "엔진은 자체 포크", Retention: RetentionDurable, ReviewAfterDays: 5,
-		Source: Source{Kind: SourceQuote, Excerpt: "엔진은 자체 포크"}, Who: Who{Actor: ActorAI}})
+	d, _ := mustSave(t, s, SaveInput{Kind: KindDecision, Title: "캐시는 자체 구현", Retention: RetentionDurable, ReviewAfterDays: 5,
+		Source: Source{Kind: SourceQuote, Excerpt: "캐시는 자체 구현"}, Who: Who{Actor: ActorAI}})
 	if _, vis := viewer(t, s).OfID(d.ID); vis.ReviewDue {
 		t.Fatal("아직 재검토일 전")
 	}

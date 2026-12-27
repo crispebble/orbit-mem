@@ -321,7 +321,7 @@ func TestProposal_고쳐서_승인할_때_빈_본문은_그대로_둔다(t *test
 	}
 }
 
-// 기획 · orbit-mem H1 ⑥: 30일 지난 세션 묶음만 지운다. 옛 회고 표(session_ends)는 더 쓰지 않으니 건드리지 않는다.
+// 30일 지난 세션 묶음만 지운다. 옛 회고 표(session_ends)는 더 쓰지 않으니 건드리지 않는다.
 func TestPruneSessionState_오래된_묶음만_지우고_옛_회고_표는_그대로다(t *testing.T) {
 	s, clk := newTestStore(t)
 	s.SaveSessionBundle("claude", "old", "옛 묶음", nil)

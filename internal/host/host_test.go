@@ -616,8 +616,8 @@ func TestCall_다섯_도구와_모르는_이름(t *testing.T) {
 	}
 }
 
-// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다. AI도 사람도 사용자 말 기억을 사용자 말 없이 고친다(명세 ·
-// orbit-mem 2판 6절). 판 이력에 쓴 쪽이 남는다.
+// call의 쓰는 쪽은 Go 쪽 선택지(Actor)이고, 없으면 호스트의 AI다. AI도 사람도 사용자 말 기억을 사용자 말 없이 고친다.
+// 판 이력에 쓴 쪽이 남는다.
 func TestCall_쓰는_쪽은_Go_선택지다(t *testing.T) {
 	e := newEnv(t)
 	a := e.adapter("c-1")

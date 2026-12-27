@@ -11,17 +11,17 @@ import (
 // 승인하면 대상 기억마다 새 판이 쌓이고, 원장 되돌리기로 옛 태그로 돌아온다.
 func TestRetag_뜻이_같은_태그를_묶고_원장으로_되돌린다(t *testing.T) {
 	s, _ := newTestStore(t)
-	a := taggedMemory(t, s, "A 기억", "onidot-studio", "ui")
-	b := taggedMemory(t, s, "B 기억", "Onidot_Studio")
-	c := taggedMemory(t, s, "C 기억", "studio", "onidot-studio")
+	a := taggedMemory(t, s, "A 기억", "globex-studio", "ui")
+	b := taggedMemory(t, s, "B 기억", "Globex_Studio")
+	c := taggedMemory(t, s, "C 기억", "studio", "globex-studio")
 	d := taggedMemory(t, s, "D 기억", "orbit")
-	p, err := s.Propose(ProposalInput{Kind: ProposalRetag, Title: "onidot-studio를 studio로", Body: "같은 제품을 가리킵니다", RetroID: "r-1",
-		Payload: Payload{FromTags: []string{"onidot-studio"}, ToTags: []string{"studio"}}})
+	p, err := s.Propose(ProposalInput{Kind: ProposalRetag, Title: "globex-studio를 studio로", Body: "같은 제품을 가리킵니다", RetroID: "r-1",
+		Payload: Payload{FromTags: []string{"globex-studio"}, ToTags: []string{"studio"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ids := append([]string(nil), p.MemoryIDs...)
-	if len(ids) != 3 || !strings.Contains(p.Body, "onidot-studio") || !strings.Contains(p.Body, a.ID) {
+	if len(ids) != 3 || !strings.Contains(p.Body, "globex-studio") || !strings.Contains(p.Body, a.ID) {
 		t.Fatalf("제안: %+v", p)
 	}
 	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
@@ -39,7 +39,7 @@ func TestRetag_뜻이_같은_태그를_묶고_원장으로_되돌린다(t *testi
 		t.Errorf("바뀐 기억: %v", res.Changed)
 	}
 	hist, _ := s.History(a.ID)
-	if len(hist) != 2 || hist[1].Action != "retag" || !reflect.DeepEqual(hist[0].Memory.Tags, []string{"onidot-studio", "ui"}) {
+	if len(hist) != 2 || hist[1].Action != "retag" || !reflect.DeepEqual(hist[0].Memory.Tags, []string{"globex-studio", "ui"}) {
 		t.Errorf("옛 판이 남아야 합니다: %+v", hist)
 	}
 	e, err := s.LedgerEntry(res.LedgerID)
@@ -56,7 +56,7 @@ func TestRetag_뜻이_같은_태그를_묶고_원장으로_되돌린다(t *testi
 	if _, err := s.Decide(DecideInput{ID: rv.ID, Decision: "approve"}); err != nil {
 		t.Fatal(err)
 	}
-	for id, tags := range map[string][]string{a.ID: {"onidot-studio", "ui"}, b.ID: {"Onidot_Studio"}, c.ID: {"studio", "onidot-studio"}} {
+	for id, tags := range map[string][]string{a.ID: {"globex-studio", "ui"}, b.ID: {"Globex_Studio"}, c.ID: {"studio", "globex-studio"}} {
 		got, _ := s.Get(id)
 		if !reflect.DeepEqual(got.Tags, tags) {
 			t.Errorf("되돌린 %s 태그: %v, 바라는 것 %v", id, got.Tags, tags)
@@ -67,7 +67,7 @@ func TestRetag_뜻이_같은_태그를_묶고_원장으로_되돌린다(t *testi
 // 끝 기준 2: 주제 태그가 없는 기억에 태그를 다는 retag. 표식 태그는 그대로 두고, 이미 있는 태그(표기만 다름)는 겹쳐 달지 않는다.
 func TestRetag_주제_태그가_없는_기억에_태그를_단다(t *testing.T) {
 	s, _ := newTestStore(t)
-	m := taggedMemory(t, s, "옛 기억", "imported:server-knowledge", "space:onidot", "UI")
+	m := taggedMemory(t, s, "옛 기억", "imported:server-documents", "space:globex", "UI")
 	p, err := s.Propose(ProposalInput{Kind: ProposalRetag, Title: "주제 태그 달기", MemoryIDs: []string{m.ID}, Payload: Payload{ToTags: []string{"orbit", "ui"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestRetag_주제_태그가_없는_기억에_태그를_단다(t *testing.T) 
 		t.Fatal(err)
 	}
 	got, _ := s.Get(m.ID)
-	if !reflect.DeepEqual(got.Tags, []string{"imported:server-knowledge", "space:onidot", "UI", "orbit"}) {
+	if !reflect.DeepEqual(got.Tags, []string{"imported:server-documents", "space:globex", "UI", "orbit"}) {
 		t.Errorf("태그: %v", got.Tags)
 	}
 }
@@ -103,7 +103,7 @@ func TestRetag_태그_상한에서도_새_태그가_남는다(t *testing.T) {
 func TestRetag_입력과_거절(t *testing.T) {
 	s, _ := newTestStore(t)
 	a := taggedMemory(t, s, "A 기억", "studio")
-	b := taggedMemory(t, s, "B 기억", "onidot-studio")
+	b := taggedMemory(t, s, "B 기억", "globex-studio")
 	cases := []ProposalInput{
 		{Kind: ProposalRetag, Title: "빈 것", MemoryIDs: []string{a.ID}},
 		{Kind: ProposalRetag, Title: "이미 있음", MemoryIDs: []string{a.ID}, Payload: Payload{ToTags: []string{"Studio"}}},
@@ -115,7 +115,7 @@ func TestRetag_입력과_거절(t *testing.T) {
 			t.Errorf("%s: %v", in.Title, err)
 		}
 	}
-	in := ProposalInput{Kind: ProposalRetag, Title: "studio로", Payload: Payload{FromTags: []string{"onidot-studio"}, ToTags: []string{"studio"}}}
+	in := ProposalInput{Kind: ProposalRetag, Title: "studio로", Payload: Payload{FromTags: []string{"globex-studio"}, ToTags: []string{"studio"}}}
 	p, err := s.Propose(in)
 	if err != nil {
 		t.Fatal(err)
@@ -127,12 +127,12 @@ func TestRetag_입력과_거절(t *testing.T) {
 	if _, err := s.Decide(DecideInput{ID: p.ID, Decision: "reject", Note: "다른 것"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Get(b.ID); !reflect.DeepEqual(got.Tags, []string{"onidot-studio"}) || got.Version != b.Version {
+	if got, _ := s.Get(b.ID); !reflect.DeepEqual(got.Tags, []string{"globex-studio"}) || got.Version != b.Version {
 		t.Errorf("거절했는데 바뀜: %+v", got)
 	}
 	// 표기만 달라도, 새 기억이 그 태그를 갖게 되어도 거절한 묶기는 다시 나오지 않는다.
-	taggedMemory(t, s, "C 기억", "Onidot_Studio")
-	again := ProposalInput{Kind: ProposalRetag, Title: "다시", Payload: Payload{FromTags: []string{"ONIDOT_studio"}, ToTags: []string{"Studio"}}}
+	taggedMemory(t, s, "C 기억", "Globex_Studio")
+	again := ProposalInput{Kind: ProposalRetag, Title: "다시", Payload: Payload{FromTags: []string{"GLOBEX_studio"}, ToTags: []string{"Studio"}}}
 	if _, err := s.Propose(again); !errors.Is(err, ErrDuplicateProposal) {
 		t.Errorf("거절한 묶기: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestRetag_입력과_거절(t *testing.T) {
 // O3-1 묶음 결정에 그대로 들어간다.
 func TestRetag_묶음_결정(t *testing.T) {
 	s, _ := newTestStore(t)
-	a := taggedMemory(t, s, "A 기억", "imported:server-knowledge")
+	a := taggedMemory(t, s, "A 기억", "imported:server-documents")
 	b := taggedMemory(t, s, "B 기억", "since:2026-01")
 	var ids []string
 	for _, m := range []Memory{a, b} {
@@ -165,8 +165,8 @@ func TestRetag_묶음_결정(t *testing.T) {
 // 기다리는 사이 다른 길로 이미 바뀌어 할 일이 없으면 정리(settled)로 닫는다.
 func TestRetag_이미_이뤄졌으면_정리로_닫는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	m := taggedMemory(t, s, "A 기억", "onidot-studio")
-	p, err := s.Propose(ProposalInput{Kind: ProposalRetag, Title: "studio로", Payload: Payload{FromTags: []string{"onidot-studio"}, ToTags: []string{"studio"}}})
+	m := taggedMemory(t, s, "A 기억", "globex-studio")
+	p, err := s.Propose(ProposalInput{Kind: ProposalRetag, Title: "studio로", Payload: Payload{FromTags: []string{"globex-studio"}, ToTags: []string{"studio"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +182,7 @@ func TestRetag_이미_이뤄졌으면_정리로_닫는다(t *testing.T) {
 	}
 }
 
-// 같은 태그를 이미 다른 대기 묶기가 빼고 있으면 뺄 태그 구성만 달리한 묶기를 다시 받지 않는다
-// (첫 실행 실측: 「교정」 묶기가 뺄 태그를 조금 달리해 두 번 나왔다).
+// 같은 태그를 이미 다른 대기 묶기가 빼고 있으면 뺄 태그 구성만 달리한 묶기를 다시 받지 않는다.
 func TestRetag_뺄_태그가_겹치는_대기_묶기는_다시_받지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	taggedMemory(t, s, "A 기억", "교정", "correction")
@@ -238,7 +237,7 @@ func TestRetag_뺄_태그가_없는_기억과_표식_태그는_받지_않는다(
 	for _, in := range []ProposalInput{
 		{Kind: ProposalRetag, Title: "종류 이름", MemoryIDs: []string{x.ID}, Payload: Payload{ToTags: []string{"결정"}}},
 		{Kind: ProposalRetag, Title: "표식", MemoryIDs: []string{x.ID}, Payload: Payload{ToTags: []string{"imported:x"}}},
-		{Kind: ProposalRetag, Title: "표식 빼기", Payload: Payload{FromTags: []string{"imported:server-knowledge"}, ToTags: []string{"orbit"}}},
+		{Kind: ProposalRetag, Title: "표식 빼기", Payload: Payload{FromTags: []string{"imported:server-documents"}, ToTags: []string{"orbit"}}},
 	} {
 		if _, err := s.Propose(in); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", in.Title, err)

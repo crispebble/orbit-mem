@@ -1,6 +1,6 @@
 package memory
 
-// 저장 거부 목록과 상대 시간(기획 · Orbit Code K15). 대화 중 AI가 남기는 기억(memory_save)에서 비밀값·원본
+// 저장 거부 목록과 상대 시간. 대화 중 AI가 남기는 기억(memory_save)에서 비밀값·원본
 // 로그·대화 전사·지시문·임시 진행 상태는 받지 않고, 「3주 뒤」처럼 쓴 때에 기대는 말은 절대 날짜로 바꿔 남긴다.
 
 import (
@@ -80,8 +80,8 @@ var (
 	}
 )
 
-// threats are the threat patterns of Hermes Agent's memory tool (NousResearch/hermes-agent v1.0.8, 명세 ·
-// orbit-mem 2판 부록 A) beyond the instructions above: hiding things from the user, overriding the rules, and
+// threats are the threat patterns of Hermes Agent's memory tool (NousResearch/hermes-agent v1.0.8)
+// beyond the instructions above: hiding things from the user, overriding the rules, and
 // commands that send or read credentials. A memory is read back into the model at every session, so such a text
 // would act as an instruction later. Hermes' pattern for any mention of ~/.ssh is left out: a memory of where a
 // key or an SSH config lives is a normal fact here, and reading the key files is caught by readSecret below.
@@ -99,7 +99,7 @@ var threats = []*regexp.Regexp{
 
 // invisible says whether r is a character that does not show and can hide text from the person reading a
 // memory: zero-width characters, the byte order mark inside text, direction controls and Unicode tag characters
-// (명세 · orbit-mem 2판 10절 「보이지 않는 유니코드」, Hermes' list and the bidirectional controls).
+// (「보이지 않는 유니코드」, Hermes' list and the bidirectional controls).
 func invisible(r rune) bool {
 	switch {
 	case r >= 0x200B && r <= 0x200F, // 폭 없는 공백·잇기·끊기, 왼쪽·오른쪽 표시
@@ -115,8 +115,8 @@ func invisible(r rune) bool {
 	return false
 }
 
-// ScreenEntry is the entry check every write of a memory goes through, whatever its path (명세 · orbit-mem 2판
-// 10절 「남는 입구 검사, 모든 쓰기 경로 공통」): a save, an update, a link note, a split part, the cleanup agent's
+// ScreenEntry is the entry check every write of a memory goes through, whatever its path: a save, an update, a link note, a
+// split part, the cleanup agent's
 // report and the internal writes all call it before anything is written. It refuses (a *RejectError,
 // ErrRejected) text holding a secret, an instruction aimed at the model or a threat pattern (threats), and any
 // field holding an invisible character. texts are the fields the memory keeps and shows (title, body, topic, tags,

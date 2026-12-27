@@ -1,5 +1,5 @@
 {
-  "migrate.err.no_copy": "옛 Knowledge 사본을 찾을 수 없습니다: %w",
+  "migrate.err.no_copy": "옛 지식 저장소의 사본을 찾을 수 없습니다: %w",
   "migrate.err.read_observations": "옛 관측을 읽을 수 없습니다: %w",
   "migrate.err.read_records": "옛 기록을 읽을 수 없습니다: %w",
   "migrate.err.parse_records": "옛 기록 해석 실패: %w",

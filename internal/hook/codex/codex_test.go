@@ -7,7 +7,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/hook/hooktest"
 )
 
-// 계약 시험(ORBIT-23 D5): Codex 훅 입력이 짝 파일의 요청(차례 포함)이 되고, 문맥이 지금과 같은 훅 출력 바이트가 된다.
+// 계약 시험: Codex 훅 입력이 짝 파일의 요청(차례 포함)이 되고, 문맥이 지금과 같은 훅 출력 바이트가 된다.
 func TestCodex_훅_입력은_짝_파일의_계약_요청이_된다(t *testing.T) {
 	hooktest.Plan(t, New(), "codex", "")
 }

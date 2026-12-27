@@ -21,7 +21,7 @@ func saved(t *testing.T, s *Store, title string) Memory {
 func TestLink_양쪽에서_보이고_같은_쌍은_하나(t *testing.T) {
 	s, _ := newTestStore(t)
 	a, b := saved(t, s, "A 기억"), saved(t, s, "B 기억")
-	// 비밀값이 든 쪽지는 입구 검사가 거절한다(명세 · orbit-mem 2판 10절, TestLink_연결_쪽지도_입구_검사를_거친다).
+	// 비밀값이 든 쪽지는 입구 검사가 거절한다(TestLink_연결_쪽지도_입구_검사를_거친다).
 	if _, _, err := s.Link(LinkInput{From: b.ID, To: a.ID, Note: "같은 결정 token=sk-abcdefghijklmnop1234", Origin: LinkOriginAI}); !errors.Is(err, ErrRejected) {
 		t.Fatalf("비밀값 쪽지: %v", err)
 	}

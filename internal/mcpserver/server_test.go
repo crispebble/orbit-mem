@@ -89,7 +89,7 @@ func TestSave_찾기_읽기_고치기(t *testing.T) {
 	var cand MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "lesson", "title": "시험은 단독으로 돌린다",
 		"source": map[string]any{"kind": "session", "ref": "claude:abc"}}, &cand)
-	// 적용 대상을 비우면 이 폴더의 제품이고, 제품 지도가 없으면 product:?(이 폴더에서만)다(설계 · orbit-mem 2판 D3).
+	// 적용 대상을 비우면 이 폴더의 제품이고, 제품 지도가 없으면 product:?(이 폴더에서만)다.
 	if cand.Memory.State != "current" || cand.Memory.Scope != "product:?" || cand.Memory.Project != "github.com/me/app" { // 새 저장은 늘 확정
 		t.Fatalf("cand = %+v", cand.Memory)
 	}
@@ -218,7 +218,7 @@ func checkHints(t *testing.T, cs *mcp.ClientSession, want map[string]hints) {
 }
 
 // 기억·제안 도구는 MCP 주석으로 성질을 밝힌다. 주석이 없으면 Codex는 파괴적·바깥 세계 도구로 보고 승인을 요구해,
-// 승인 정책 never에서 호출이 실패한다(ONID-8). memory_update는 판본을 남기며 고치므로 파괴적이지 않고,
+// 승인 정책 never에서 호출이 실패한다. memory_update는 판본을 남기며 고치므로 파괴적이지 않고,
 // proposal_decide는 파일 반영·되돌리기로 사용자 파일을 덮거나 지우므로 파괴적이다. 결정된 제안은 다시 결정되지 않는다.
 // memory_forget은 기억을 DB에서 지워 되돌릴 수 없으므로 파괴적이고, 같은 호출이 두 번째에는 없는 id로 거절돼 멱등이 아니다.
 func TestToolAnnotations(t *testing.T) {
@@ -232,11 +232,11 @@ func TestToolAnnotations(t *testing.T) {
 	})
 }
 
-// 설계 · Orbit 3차 O3-2 끝 기준 1: memory_find의 태그 거르기는 표기 차이(대소문자·공백·-/_)를 무시한다.
+// memory_find의 태그 거르기는 표기 차이(대소문자·공백·-/_)를 무시한다.
 func TestFind_태그로_거르고_표기_차이는_무시한다(t *testing.T) {
 	cs, s := connect(t)
 	for _, in := range []memory.SaveInput{
-		{Kind: memory.KindRule, Title: "화면은 Studio 키트로", Tags: []string{"Claude_Code", "ui"}},
+		{Kind: memory.KindRule, Title: "화면은 공용 부품으로", Tags: []string{"Claude_Code", "ui"}},
 		{Kind: memory.KindRule, Title: "화면 크기는 토큰으로", Tags: []string{"claude-code"}},
 		{Kind: memory.KindRule, Title: "화면 글은 존댓말로", Tags: []string{"orbit"}},
 	} {
@@ -257,7 +257,7 @@ func TestFind_태그로_거르고_표기_차이는_무시한다(t *testing.T) {
 	}
 }
 
-// 저장소 이름이 바뀌면 프로젝트 범위 기억을 새 원격 이름으로 옮길 수 있어야 한다(ONID-107).
+// 저장소 이름이 바뀌면 프로젝트 범위 기억을 새 원격 이름으로 옮길 수 있어야 한다.
 func TestUpdate_project에_디렉터리를_주면_그_저장소의_범위로_옮긴다(t *testing.T) {
 	cs, _ := connect(t)
 	dir := t.TempDir()
@@ -279,7 +279,7 @@ func TestUpdate_project에_디렉터리를_주면_그_저장소의_범위로_옮
 	}
 }
 
-// 저장 거부 목록·상대 시간·보존 등급·주제(기획 · Orbit Code K15).
+// 저장 거부 목록·상대 시간·보존 등급·주제.
 func TestSave_거부_목록과_상대_시간과_보존_등급(t *testing.T) {
 	cs, s := connect(t)
 	res := call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "배포 토큰", "body": "token: ghp_abcdefghijklmnopqrstuvwxyz0123",
@@ -304,7 +304,7 @@ func TestSave_거부_목록과_상대_시간과_보존_등급(t *testing.T) {
 	// 재검토함: 내용은 그대로 두고 재검토일만 민다.
 	before, _ := s.Get(out.Memory.ID)
 	var upd MemoryOut
-	// 재검토함은 아무나 한다(명세 · orbit-mem 2판 6절): AI가 사용자 말 없이 보내도 된다.
+	// 재검토함은 아무나 한다: AI가 사용자 말 없이 보내도 된다.
 	res = call(t, cs, "memory_update", map[string]any{"id": out.Memory.ID, "action": "reviewed"}, &upd)
 	if res.IsError || upd.Memory.Version != before.Version+1 || upd.Memory.Title != before.Title {
 		t.Fatalf("reviewed = %s %+v", text(res), upd)

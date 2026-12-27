@@ -165,7 +165,7 @@ func TestMigrate_상태와_종류를_설계표대로_옮긴다(t *testing.T) {
 	if got["a"].CreatedAt != 1792205709405 {
 		t.Errorf("created time not kept: %d", got["a"].CreatedAt)
 	}
-	// 근거 파일이 바뀐 기억은 대기 제안 없이 출처 해시를 비워 두고, 하루 회고가 다시 판정한다(설계 · orbit-mem 2판 18.3).
+	// 근거 파일이 바뀐 기억은 대기 제안 없이 출처 해시를 비워 두고, 하루 회고가 다시 판정한다.
 	if pending, _ := s.Proposals(memory.StatusPending); len(pending) != 0 {
 		t.Errorf("pending = %+v", pending)
 	}
@@ -214,7 +214,7 @@ func contains(l []string, v string) bool {
 	return false
 }
 
-// 옛 Knowledge 기록 하나가 새 입구 검사(보이지 않는 문자·위협 문구)에 걸려도 옮기기 전체가 멈추지 않는다: 그 기록은 건너뛰고
+// 이전 형식 기록 하나가 새 입구 검사(보이지 않는 문자·위협 문구)에 걸려도 옮기기 전체가 멈추지 않는다: 그 기록은 건너뛰고
 // 보고(Rejected)에 id·까닭을 남기며 나머지는 옮긴다. 미리보기도 같은 판정이다.
 func TestMigrate_입구_검사에_걸린_기록은_건너뛰고_보고에_남긴다(t *testing.T) {
 	path := legacyDB(t, []rec{

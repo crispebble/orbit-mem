@@ -1,6 +1,6 @@
 package memory
 
-// S4 재검토(2026-11-05) 지적 N1·N3·N4·N5를 고정하는 시험.
+// S4 재검토 지적 N1·N3·N4·N5를 고정하는 시험.
 
 import (
 	"strings"
@@ -10,23 +10,23 @@ import (
 // N1: 사람이 되돌린 옮기기를 계획이 다시 하려 하면 그 항목은 건너뛰고, 그 기억의 자리는 비지 않는다.
 func TestReviewN1_되돌린_옮기기를_다시_하는_항목은_자리를_비우지_않고_미리_보기와_같다(t *testing.T) {
 	s := supStore(t)
-	in := aiLearns(KindDecision, "Atlas 칸 결정", "atlas 칸")
-	in.Scope = "product:atlas"
+	in := aiLearns(KindDecision, "Folio 칸 결정", "folio 칸")
+	in.Scope = "product:folio"
 	m, _ := mustSave(t, s, in)
-	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Version: m.Version, Topic: "atlas 새 칸", Basis: "ai"}}}, planMap, false)
+	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Version: m.Version, Topic: "folio 새 칸", Basis: "ai"}}}, planMap, false)
 	if err != nil || len(rep.Applied) != 1 {
 		t.Fatalf("%+v %v", rep, err)
 	}
 	if _, err := s.RevertChange(rep.Applied[0].LedgerID, Who{}, "사람이 되돌림"); err != nil {
 		t.Fatal(err)
 	}
-	n, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Atlas 칸 다른 결정", "")))
+	n, _ := mustSave(t, s, globexFolder(aiLearns(KindDecision, "Folio 칸 다른 결정", "")))
 	cur := mustGet(t, s, m.ID)
 	rep = samePlanRun(t, s, Plan{Items: []PlanItem{
-		{ID: m.ID, Version: cur.Version, Topic: "atlas 새 칸", Basis: "ai"},
-		{ID: n.ID, Version: n.Version, AppliesTo: "product:atlas", Topic: "atlas 칸", Basis: "ai"},
+		{ID: m.ID, Version: cur.Version, Topic: "folio 새 칸", Basis: "ai"},
+		{ID: n.ID, Version: n.Version, AppliesTo: "product:folio", Topic: "folio 칸", Basis: "ai"},
 	}})
-	if liveHolders(t, s, "product:atlas", "atlas 칸") != 1 || len(rep.Applied) != 0 {
+	if liveHolders(t, s, "product:folio", "folio 칸") != 1 || len(rep.Applied) != 0 {
 		t.Fatalf("report %+v", rep)
 	}
 }

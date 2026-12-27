@@ -1,6 +1,6 @@
 package mcpserver
 
-// 명세 · orbit-mem 2판 15절(도구 표)·10절(되돌리기)·F-1, 19절 AC-1·10·14·15·41(도구 스키마)·37(v1 받기). 계획 T6.
+// 도구 표·되돌리기·F-1과 AC-1·10·14·15·41(도구 스키마)·37(v1 받기).
 
 import (
 	"context"
@@ -93,7 +93,7 @@ func TestTool_session으로_되돌리고_change와_session은_하나만_받는�
 // 명세 T3이 넘긴 것: 저장의 links와 고침의 link·unlink는 저장·고침과 같은 변경 하나다.
 func TestTool_links는_저장과_같은_변경이고_변경_하나로_되돌아간다(t *testing.T) {
 	cs, s := connect(t)
-	peer := saveMCP(t, cs, with(deployArgs("릴리스 노트는 Atlas", "노트는 Atlas에 쓴다"), "kind", "fact"))
+	peer := saveMCP(t, cs, with(deployArgs("릴리스 노트는 Folio", "노트는 Folio에 쓴다"), "kind", "fact"))
 	out := saveMCP(t, cs, with(deployArgs("배포는 화요일", "배포는 화요일에 한다"), "kind", "fact", "links", []map[string]any{{"id": peer.Memory.ID}}))
 	e, err := s.LedgerEntry(out.ChangeID)
 	if err != nil || e.ProposalKind == memory.ChangeLink || len(e.Before.Links) != 1 {
@@ -242,7 +242,7 @@ func TestTool_get_history에_판마다_변경_id가_있다(t *testing.T) {
 // 검토 L-4: 같은 idempotencyKey의 재시도는 처음 호출의 변경 id를 싣고 원장에 줄을 더하지 않는다.
 func TestTool_같은_키_재시도는_처음의_변경_id를_싣고_줄을_더하지_않는다(t *testing.T) {
 	cs, s := connect(t)
-	peer := saveMCP(t, cs, with(deployArgs("릴리스 노트는 Atlas", "노트"), "kind", "fact"))
+	peer := saveMCP(t, cs, with(deployArgs("릴리스 노트는 Folio", "노트"), "kind", "fact"))
 	args := with(ruleArgs("답은 존댓말", "존댓말"), "idempotencyKey", "k-1", "links", []map[string]any{{"id": peer.Memory.ID}})
 	first := saveMCP(t, cs, args)
 	n, _ := s.Ledger(memory.LedgerFilter{})

@@ -207,12 +207,12 @@ func TestHook_세션의_훅은_시작의_판정을_다시_써서_git을_부르�
 	}
 }
 
-// 기획 · orbit-mem X6: 옛 hook work와 orbit-pi 전용 인자(--runtime·--launcher·--record-only)는 걷어냈다.
+// 옛 hook work와 다른 도구 전용 인자(--runtime·--launcher·--record-only)는 걷어냈다.
 // 옛 쪽이 불러도 인자 오류로 아무것도 하지 않고 종료 0이다(호스트를 막지 않는다).
 func TestHook_옛_work와_runtime_인자는_아무것도_하지_않는다(t *testing.T) {
 	h := home(t)
 	seed(t)
-	for _, args := range [][]string{{"work", "--host", "claude"}, {"session-start", "--host", "claude", "--runtime", "orbit-pi", "--launcher", "studio"},
+	for _, args := range [][]string{{"work", "--host", "claude"}, {"session-start", "--host", "claude", "--runtime", "some-tui", "--launcher", "other"},
 		{"prompt", "--host", "claude", "--record-only"}} {
 		out, _, code := run(t, `{"hook_event_name":"PostToolUse","session_id":"W1","cwd":"/tmp","prompt":"x"}`, append([]string{"hook"}, args...)...)
 		if code != 0 || out != "" {

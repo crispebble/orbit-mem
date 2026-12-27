@@ -18,7 +18,7 @@ type BatchResult struct {
 }
 
 // DecideMany approves or rejects several proposals with the same answer
-// (설계 · Orbit 3차 「묶어 보기와 일괄 결정」). Proposals do not depend on each
+// (「묶어 보기와 일괄 결정」). Proposals do not depend on each
 // other, so one that fails does not stop the rest; it comes back with its
 // reason. Editing before approval stays one at a time.
 func (s *Store) DecideMany(ids []string, decision, note string) BatchResult {

@@ -10,7 +10,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// AU-6: 감사 목록 CLI, 하네스 개선 후보 읽기(실험실용), 설정의 기준 횟수, CLI의 쓰는 쪽.
+// 감사 목록 CLI, 하네스 개선 후보 읽기(실험실용), 설정의 기준 횟수, CLI의 쓰는 쪽.
 
 func TestAudit_감사_목록과_되돌리기와_확인함(t *testing.T) {
 	home(t)
@@ -105,7 +105,7 @@ func TestConfig_기준_횟수는_설정으로_받는다(t *testing.T) {
 	}
 }
 
-// AU-5: 서로 다른 작업 셋에서 나온 절차 교훈은 반복 절차로 감사 목록에 보이고, 확인함으로 닫힌다.
+// 서로 다른 작업 셋에서 나온 절차 교훈은 반복 절차로 감사 목록에 보이고, 확인함으로 닫힌다.
 func TestAudit_작업_셋에서_나온_절차는_감사_목록에_보인다(t *testing.T) {
 	home(t)
 	s := seed(t)

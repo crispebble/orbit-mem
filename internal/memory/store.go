@@ -108,16 +108,16 @@ PRAGMA user_version=3;
 func addColumns(db *sql.Tx) error {
 	for _, c := range []struct{ table, column, def string }{
 		{"retros", "session", "TEXT NOT NULL DEFAULT ''"},
-		// 보존 등급·재검토일·주제(기획 · Orbit Code K15). 옛 판 실행 파일은 열 이름을 대어 읽고 쓰므로
+		// 보존 등급·재검토일·주제. 옛 판 실행 파일은 열 이름을 대어 읽고 쓰므로
 		// 이 열을 모른 채 같은 DB를 써도 깨지지 않고, 옛 판이 넣은 줄은 기본값(보통·날짜 없음·주제 없음)이 된다.
 		{"memories", "retention", "TEXT NOT NULL DEFAULT ''"},
 		{"memories", "review_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"memories", "review_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"memories", "expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"memories", "topic", "TEXT NOT NULL DEFAULT ''"},
-		// 도구 트리거(설계 · orbit-mem 2판 6절). 옛 판은 이 열을 모르고 쓰므로 그 줄은 트리거가 없다.
+		// 도구 트리거. 옛 판은 이 열을 모르고 쓰므로 그 줄은 트리거가 없다.
 		{"memories", "tools", "TEXT NOT NULL DEFAULT '[]'"},
-		// 상시 핵심 승격(설계 · orbit-mem 2판 4.4, S3). 옛 판은 이 열을 모르고 쓰므로 승격을 건드리지 않는다.
+		// 상시 핵심 승격. 옛 판은 이 열을 모르고 쓰므로 승격을 건드리지 않는다.
 		{"memories", "pinned", "INTEGER NOT NULL DEFAULT 0"},
 		// 활동 기록의 하루 요약(S4-8: 일지 기억을 옮겨 온 것). 옛 판 훅은 이 열을 모르고 넣으므로 그 줄은 빈 요약이다.
 		{"activity", "summary", "TEXT NOT NULL DEFAULT ''"},
@@ -165,8 +165,8 @@ func addColumns(db *sql.Tx) error {
 	return err
 }
 
-// labSchema is the harness lab's tables. The lab was removed (2026-11-08, ORBIT-13); the tables
-// stay so the database format does not change (기획 · orbit-mem 원칙 5).
+// labSchema is the harness lab's tables. The lab was removed; the tables
+// stay so the database format does not change.
 const labSchema = `
 CREATE TABLE IF NOT EXISTS lab_experiments (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, status TEXT NOT NULL, verdict TEXT NOT NULL DEFAULT '',
@@ -267,7 +267,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, schemaNewerError(info.DB)
 	}
-	// 스키마를 바꾸기 전에는 하루 한 번 규칙과 관계없이 사본을 남긴다(ONID-136). 사본을 못 만들면 바꾸지 않는다.
+	// 스키마를 바꾸기 전에는 하루 한 번 규칙과 관계없이 사본을 남긴다. 사본을 못 만들면 바꾸지 않는다.
 	change := migrate
 	if info.State == SchemaOlder {
 		change = func(db *sql.DB) error { return migrateWithCopy(db, path) }
@@ -368,7 +368,7 @@ type SaveInput struct {
 	// MaxAliasRunes, or one that looks like a secret refuses the save (ErrInvalid). A save of an existing title
 	// does not apply them (SaveReport.FieldsKept says so).
 	Aliases []string
-	// Pin puts the memory into the core of its layer (설계 · orbit-mem 2판 4.4). A save that cannot get it
+	// Pin puts the memory into the core of its layer. A save that cannot get it
 	// (not a user or product memory, untrusted, past the limit) is refused before anything is written.
 	Pin bool
 	// TrustLimit is the highest trust the sources of this save may get: the channel it came by, as the
@@ -447,7 +447,7 @@ func (in *SaveInput) validate() error {
 	return in.validateLifecycle()
 }
 
-// Save stores a memory with its source, current whatever the source (명세 · orbit-mem 2판 6절: there is no
+// Save stores a memory with its source, current whatever the source (there is no
 // candidate step). Saving the title of a current memory (same kind and scope) again adds the source, the session
 // and the day, and is a confirmation of it; a body that differs from the stored one once normalized (BodyKey)
 // becomes a new version, the same body makes none (명세 10절). A save of the title of a superseded or removed
@@ -458,7 +458,7 @@ func (s *Store) Save(in SaveInput) (Memory, error) {
 	return m, err
 }
 
-// SaveReport is what a save did besides storing the memory (설계 · orbit-mem 2판 5절).
+// SaveReport is what a save did besides storing the memory.
 type SaveReport struct {
 	Superseded []string `json:"superseded,omitempty"` // 이 저장이 대체한 옛 버전(자동 대체 포함: 그것은 원장에도 남는다)
 	// Conflicts are the old memories the save left as they were and marked as going against it: the user's words it
@@ -469,7 +469,7 @@ type SaveReport struct {
 	// limit): the new value stays out of the core and the old one is no longer current.
 	Unpinned string `json:"unpinned,omitempty"`
 	// TopicMade is the topic the server made from the title for a rule or a decision saved without one: a new key
-	// of its scope, so the save replaced nothing by it (명세 · orbit-mem 2판 10절). Empty when the save gave one.
+	// of its scope, so the save replaced nothing by it. Empty when the save gave one.
 	TopicMade string `json:"topicMade,omitempty"`
 	// BodyChanged is true when the save took the title of a memory that already exists and its body, normalized
 	// (BodyKey), differed from the stored one: the memory took the new body as a new version.
@@ -479,7 +479,7 @@ type SaveReport struct {
 	// did not give, or gave with the stored value, is not listed. Change them with Update.
 	FieldsKept []string `json:"fieldsKept,omitempty"`
 
-	// ChangeID is the ledger line of the save (명세 · orbit-mem 2판 AC-1·10절): revert it to undo the save with
+	// ChangeID is the ledger line of the save: revert it to undo the save with
 	// everything it replaced. Empty when the save wrote nothing (a replayed idempotency key).
 	ChangeID string `json:"changeId,omitempty"`
 
@@ -500,7 +500,7 @@ func (in SaveInput) saveTrust() string {
 
 // SaveWith is Save that also replaces, in the same transaction, the current value of its topic seat (the same
 // scope, kind group and topic, seat.go) and the memories in in.Supersedes and in.Replaces, whatever their sources
-// (명세 · orbit-mem 2판 10절 「최신이 이긴다」). It does not replace by a topic the server made (TopicMade), by a
+// (「최신이 이긴다」). It does not replace by a topic the server made (TopicMade), by a
 // volatile save (the user said it is for now: it lies over the value while it lasts) or by a save standing on
 // untrusted sources only (writePolicy: it is kept current beside the value and replaces no trusted memory). A
 // pinned memory it replaces hands its core place to the new value when that fits (inheritPin, else Unpinned).
@@ -905,8 +905,8 @@ func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 }
 
 // sightTx records that memory id came up again in session on day with src, the save of its title once more. It
-// is a confirmation of the memory for its review date whatever the session (명세 · orbit-mem 2판 6절 「모든 수정·다시
-// 저장을 확인으로 센다」). body is the save's body: one that differs from the stored body once normalized (BodyKey)
+// is a confirmation of the memory for its review date whatever the session (every edit and every repeated save counts as
+// one). body is the save's body: one that differs from the stored body once normalized (BodyKey)
 // replaces it as a new version and changed is true; the same body or none changes nothing of the memory and makes
 // no version, only the source and the sighting are added (명세 10절 「정규화한 본문이 같으면 판을 올리지 않는다」).
 // The save path looks up current memories only, so a superseded or removed one never comes back by its title.
@@ -944,8 +944,7 @@ func BodyKey(body string) string { return strings.Join(strings.Fields(norm.NFC.S
 
 // newTopicTx is a topic for a rule or a decision of scope saved without one: the title's key (TopicKey, at most
 // newTopicRunes characters), with "-2", "-3", ... when a current memory of scope already has it. A made topic is
-// new in its scope, so the save takes a seat of its own and replaces nothing by a topic it did not choose (명세 ·
-// orbit-mem 2판 10절 「서버가 정한 주제로는 대체하지 않는다」).
+// new in its scope, so the save takes a seat of its own and replaces nothing by a topic it did not choose.
 func newTopicTx(q querier, scope, title string) (string, error) {
 	base := TopicKey(title)
 	if r := []rune(base); len(r) > newTopicRunes {
@@ -1178,7 +1177,7 @@ type UpdateInput struct {
 }
 
 // Update edits a memory and records a new version. Any writer changes any memory, the user's words included,
-// without the user's words or a confirmation (명세 · orbit-mem 2판 6절): every version stays in the history. What
+// without the user's words or a confirmation: every version stays in the history. What
 // holds is the entry check (ScreenEntry: the new title, body, topic, tags, aliases and sources) and the write
 // policy (writePolicy: edit, or remove for a move to removed): sources that are all untrusted do not rewrite an
 // owner or agent memory (ErrUntrusted). An edit that changes nothing once normalized (the same body by BodyKey,
@@ -1198,7 +1197,7 @@ type UpdateReport struct {
 	// Unpinned is a pinned memory among them whose core place the memory now in the seat could not take (past
 	// the limit): it stays out of the core.
 	Unpinned string
-	// ChangeID is the ledger line of the update (명세 · orbit-mem 2판 AC-1): revert it to undo the update with the
+	// ChangeID is the ledger line of the update: revert it to undo the update with the
 	// memories it put out of their seat. Empty when nothing was written (an edit that changes nothing, a replay).
 	ChangeID string
 }
@@ -1383,7 +1382,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		}
 	}
 	if (in.Action == "" || in.Action == "edit" || in.Action == "update") && len(srcs) == 0 && in.Who.quote() == "" && sameContent(before, m) {
-		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다(명세 · orbit-mem 2판 10절).
+		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다.
 		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.nowMs()); err != nil {
 			return m, nil, err
 		}
@@ -1433,8 +1432,8 @@ func (s *Store) afterUpdate(p updatePost) {
 }
 
 // confirmsReview says whether an update is a confirmation of the memory for its review date: every edit of what
-// the memory says or a new source is, whoever makes it (명세 · orbit-mem 2판 6절 「모든 수정·다시 저장을 확인으로 센다」,
-// 16절). A change of state alone (a removal, a revival) is not: it says nothing new about the memory. The caller
+// the memory says or a new source is, whoever makes it. A change of state alone (a removal, a revival) is not: it says
+// nothing new about the memory. The caller
 // makes no version for an edit that changes nothing (sameContent), so such an edit confirms nothing either.
 func confirmsReview(in UpdateInput, srcs []Source) bool {
 	return in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||

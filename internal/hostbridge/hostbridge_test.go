@@ -128,10 +128,10 @@ func TestBridge_훑기는_새로_생긴_수와_바뀐_수를_돌려준다(t *tes
 // 범위: 알려진 폴더를 Claude Code와 같은 규칙(영문자·숫자 밖은 모두 -)으로 인코딩해 맞춘다.
 func TestBridge_범위는_알려진_폴더를_같은_규칙으로_인코딩해_맞춘다(t *testing.T) {
 	cfg, s := resolvedTemp(t), newStore(t)
-	put(t, cfg, "-Users-me--workspace-my-app", "a.md", "# 앱\n작업 메모 하나\n", day)
+	put(t, cfg, "-Users-me--projects-my-app", "a.md", "# 앱\n작업 메모 하나\n", day)
 	put(t, cfg, "-Users-me-unknown", "b.md", "# 모르는 곳\n작업 메모 둘\n", day)
 	put(t, cfg, "-opt-a-b", "c.md", "# 겹침\n작업 메모 셋\n", day)
-	if _, err := Rescan(s, opts(cfg, "/Users/me/_workspace/my-app", "/opt/a-b", "/opt/a/b")); err != nil {
+	if _, err := Rescan(s, opts(cfg, "/Users/me/_projects/my-app", "/opt/a-b", "/opt/a/b")); err != nil {
 		t.Fatal(err)
 	}
 	dirs := map[string]string{}
@@ -139,7 +139,7 @@ func TestBridge_범위는_알려진_폴더를_같은_규칙으로_인코딩해_�
 	for _, h := range hits {
 		dirs[h.Title] = h.Dir
 	}
-	if dirs["앱"] != "/Users/me/_workspace/my-app" {
+	if dirs["앱"] != "/Users/me/_projects/my-app" {
 		t.Fatalf("known folder not matched: %v", dirs)
 	}
 	if dirs["모르는 곳"] != "" {
@@ -152,10 +152,10 @@ func TestBridge_범위는_알려진_폴더를_같은_규칙으로_인코딩해_�
 
 func TestEncodeDir_영문자와_숫자_밖은_모두_하이픈이다(t *testing.T) {
 	for in, want := range map[string]string{
-		"/Users/me/_workspace/my-app": "-Users-me--workspace-my-app",
-		"/w/한글 폴더":                    "-w------", // 슬래시 둘, 한글 넷, 공백
-		"C:\\Users\\me":               "C--Users-me",
-		"/a/😀":                        "-a---", // JS 문자열의 UTF-16 단위로 둘
+		"/Users/me/_projects/my-app": "-Users-me--projects-my-app",
+		"/w/한글 폴더":                   "-w------", // 슬래시 둘, 한글 넷, 공백
+		"C:\\Users\\me":              "C--Users-me",
+		"/a/😀":                       "-a---", // JS 문자열의 UTF-16 단위로 둘
 	} {
 		if got := EncodeDir(in); got != want {
 			t.Errorf("EncodeDir(%q) = %q, want %q", in, got, want)

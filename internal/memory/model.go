@@ -5,7 +5,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// Kinds of memory (설계 「기억 모델」).
+// Kinds of memory.
 const (
 	KindRule     = "rule"     // 규칙: 내가 원하는 방식
 	KindFact     = "fact"     // 사실
@@ -14,7 +14,7 @@ const (
 	KindJournal  = "journal"  // 일지: 그날 한 일, 회고가 쓴다
 )
 
-// States of memory (명세 · orbit-mem 2판 8·13절). A memory is current (recalled, the latest value of its
+// States of memory. A memory is current (recalled, the latest value of its
 // place), superseded (a newer memory replaced it: SupersededBy names it) or removed (put away by a writer or by
 // its days running out; it can be restored). No other value is stored: a schema 8 trigger refuses any other
 // state (schema8.go). The states before schema 8 (candidate, confirmed, stale, hidden) are read only through
@@ -32,7 +32,7 @@ const (
 	SourceCommand    = "command"     // 명령
 	SourceSession    = "session"     // 대화 기록
 	SourceHostMemory = "host_memory" // 호스트 기억
-	SourceLegacy     = "legacy"      // 옛 Knowledge
+	SourceLegacy     = "legacy"      // 이전 저장소에서 옮겨 온 것
 	// SourceVerification is a fact the work's own verification checked (a test
 	// or build run, or a file): a project fact with it is confirmed at once (A2
 	// 증거 ③) only when the server read the file it names again (Source.Rechecked, E-4).
@@ -112,7 +112,7 @@ type Memory struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// AppliesTo is the scope as the tools show it (user, repo:<키>, product:<이름>, product:?), read from Scope.
 	AppliesTo string `json:"appliesTo"`
-	// Pinned is the always-on core (상시 핵심): put into every session start of its layer (설계 · orbit-mem 2판 4.4).
+	// Pinned is the always-on core (상시 핵심): put into every session start of its layer.
 	Pinned bool `json:"pinned,omitempty"`
 	// Trust is the highest trust of its sources (agent without any), worked out when it is read (trust.go).
 	// It is not part of the snapshot or the export: the sources carry it.

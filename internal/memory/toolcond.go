@@ -10,7 +10,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 입력 조건(명세 T-2, 계획 「작성자가 정한 것」 T-2): 도구 트리거 「이름(낱말 …)」은 그 도구를 부를 때 도구 입력(host.ToolInputText의
+// 입력 조건(명세 T-2): 도구 트리거 「이름(낱말 …)」은 그 도구를 부를 때 도구 입력(host.ToolInputText의
 // 글: Bash면 명령, Edit·Read·Write면 경로)에 그 낱말들이 있을 때만 걸린다. 예: Bash(git commit), Edit(package.json).
 // 조건은 열을 늘리지 않으려고 기존 tools 칸의 글에 둔다. 조건 없는 이름과 접두(mcp__docs__*)는 입력과 관계없이 지금처럼 걸린다.
 //

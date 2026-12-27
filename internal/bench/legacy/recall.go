@@ -555,7 +555,7 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 		inj.mark(memory.MarkShown, m.ID)
 		shown++
 	}
-	// 분야 지식은 본문 대신 그 분야의 신호(제목·id)를 글자 수 안에서 보이고, AI가 필요한 항목만 연다(설계 · Orbit 개선 3차).
+	// 분야 지식은 본문 대신 그 분야의 신호(제목·id)를 글자 수 안에서 보이고, AI가 필요한 항목만 연다.
 	for _, d := range domains {
 		var members []memory.Memory
 		for _, m := range byID {

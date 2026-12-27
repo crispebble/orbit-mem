@@ -1,4 +1,4 @@
-// Package hooktest is the contract test every hook adapter passes (ORBIT-23 D5): the hook input
+// Package hooktest is the contract test every hook adapter passes: the hook input
 // of each event becomes the requests of the host contract pairs (contract/host/v2), in order, and a
 // context is printed as the bytes the hooks have always printed. Only tests import it.
 package hooktest

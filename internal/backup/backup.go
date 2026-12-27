@@ -1,6 +1,6 @@
 // Package backup knows the copies of the memory DB in the backups folder: their
 // names, which of them the daily rotation may remove, when the next daily copy is
-// due and the lock that keeps two processes from copying at once (ONID-136).
+// due and the lock that keeps two processes from copying at once.
 //
 // The folder may hold files a person put there (before-0.3.0-memory.sqlite, notes):
 // only the daily copy names orbit-mem writes are ever removed.

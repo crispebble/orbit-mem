@@ -7,14 +7,13 @@ import (
 )
 
 // TagKey is the tag as reads compare it: width and case folded, surrounding
-// spaces trimmed and "_" read as "-" (설계 · Orbit 3차 O3-2 「읽을 때 맞추기」,
-// U5). The stored tag stays as written.
+// spaces trimmed and "_" read as "-" (U5). The stored tag stays as written.
 func TagKey(tag string) string {
 	return strings.ReplaceAll(Normalize(strings.TrimSpace(tag)), "_", "-")
 }
 
-// ImportedPrefix starts the tag that marks a memory moved from the old
-// Knowledge or Claude memory (imported:server-knowledge, imported:claude-memory).
+// ImportedPrefix starts the tag that marks a memory moved in from another
+// store (such as imported:claude-memory).
 const ImportedPrefix = "imported:"
 
 // IsImported says whether a memory was moved from an old store.
@@ -28,7 +27,7 @@ func IsImported(m Memory) bool {
 }
 
 // DomainPrefix starts the tag that puts a memory in a field-knowledge pack of
-// this computer (명세 · Orbit 3차 O3-5 「PC 기억 분야 묶음」): 분야:<이름>.
+// this computer (「PC 기억 분야 묶음」): 분야:<이름>.
 const DomainPrefix = "분야:"
 
 // DomainOf is the field-knowledge pack a memory belongs to, or "".
@@ -41,9 +40,8 @@ func DomainOf(m Memory) string {
 	return ""
 }
 
-// markerTag is a mark the old Knowledge and Claude memory imports left, and
-// kindTags are kind names: neither says what a memory is about (설계 · orbit-code
-// 2차 — 기억 그래프 「제외 태그」, the same rule as the Studio graph view).
+// markerTag is a mark an import from another store left, and
+// kindTags are kind names: neither says what a memory is about.
 var (
 	markerTag = regexp.MustCompile(`^(imported|space|since|type|옛|superseded-by|분야):`)
 	kindTags  = map[string]bool{"규칙": true, "사실": true, "결정": true, "교훈": true, "일지": true, "회고": true,
@@ -120,8 +118,8 @@ type Clustering struct {
 // tag most of the not yet covered memories carry (the smaller key on a tie),
 // as long as it newly covers at least minNew memories. A memory belongs to the
 // first picked tag it carries, else to "other". minNew <= 1 covers every
-// tagged memory. The same memories give the same result (설계 · Orbit 2차 —
-// 기억 그래프 「대표 태그」; 개수 상한 대신 새로 묶는 수, 2026-10-30 사용자 결정).
+// tagged memory. The same memories give the same result (개수 상한
+// 대신 새로 묶는 수로 멈춘다).
 func Clusters(ms []Memory, minNew int) Clustering {
 	c := Clustering{Of: make(map[string]string, len(ms))}
 	keys := make([][]string, len(ms))
@@ -179,7 +177,7 @@ func Clusters(ms []Memory, minNew int) Clustering {
 }
 
 // ClusterMinNew is how many memories a tag must newly cover to become a
-// cluster of the graph: 1% of the memories, at least 2 (2026-10-30 사용자 결정).
+// cluster of the graph: 1% of the memories, at least 2.
 // The count follows each person's memories instead of a fixed number.
 func ClusterMinNew(memories int) int { return max(2, (memories+50)/100) }
 

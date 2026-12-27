@@ -32,7 +32,7 @@ func DeadReason(m memory.Memory, at int64) string {
 	return ""
 }
 
-// InjectionAudit is what AuditInjections found in the recorded injections of a DB (명세 · 기억 정확성 2절, F-6).
+// InjectionAudit is what AuditInjections found in the recorded injections of a DB.
 type InjectionAudit struct {
 	Events     int `json:"events"`     // injection events read (inject.*, the host's delivered reports left out)
 	Injections int `json:"injections"` // ids those events put in, one per event and id

@@ -1,6 +1,6 @@
 package mcpserver
 
-// 읽기 다리(명세 · orbit-mem 2판 17절, AC-36): Claude auto memory 파일이 memory_find에 h- id·출처 host_memory로 섞여 찾히고
+// 읽기 다리: Claude auto memory 파일이 memory_find에 h- id·출처 host_memory로 섞여 찾히고
 // memory_get이 본문을 준다. 시험은 실제 ~/.claude를 읽지 않고 임시 폴더를 설정 폴더로 쓴다.
 
 import (

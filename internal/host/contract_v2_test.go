@@ -1,6 +1,6 @@
 package host_test
 
-// 호스트 계약 2(명세 · orbit-mem 2판 14절, AC-37): 확인 필드·trail op가 없고 memory_revert가 있다. 계약 1은 한 판 동안 받는다:
+// 호스트 계약 2: 확인 필드·trail op가 없고 memory_revert가 있다. 계약 1은 한 판 동안 받는다:
 // 확인 필드는 무시하고 경고, trail은 대화 기록 경로만 남기고, 옛 restore는 경고한다.
 
 import (

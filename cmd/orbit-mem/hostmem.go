@@ -1,6 +1,6 @@
 package main
 
-// 다른 기억과 함께 쓰기(명세 · orbit-mem 2판 17절): orbit-mem은 켜진 다른 기억(Claude auto memory·Codex
+// 다른 기억과 함께 쓰기: orbit-mem은 켜진 다른 기억(Claude auto memory·Codex
 // memories·기억 플러그인)을 문제로 보지 않고 끄라고 묻지 않는다. 켜진 것은 hostMemoryOverlaps 하나가 판정하고
 // doctor와 host-memory status가 정보로만 보인다. host-memory off·on은 사용자가 직접 부를 때만 설정을 바꾼다.
 // 어떤 명령도 기억 파일을 지우지 않는다.
@@ -20,7 +20,7 @@ import (
 )
 
 // askUser is the shape of one entry of install --json's askUser list. Install asks nothing about other memory
-// systems any more (명세 · orbit-mem 2판 17절), so the list is always empty; the field stays so the contract a
+// systems any more, so the list is always empty; the field stays so the contract a
 // setup agent reads does not break.
 type askUser struct {
 	ID        string `json:"id"`

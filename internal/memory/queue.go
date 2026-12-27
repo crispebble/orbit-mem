@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// 대기열 정리(설계 · orbit-mem 2판 18.5): 사람 승인 대기열을 없애며, 쌓인 대기 제안을 새 규칙으로 다시
+// 대기열 정리: 사람 승인 대기열을 없애며, 쌓인 대기 제안을 새 규칙으로 다시
 // 처리하고 모두 닫는다. 행은 지우지 않는다.
 
 // StatusDropped is a pending proposal closed without applying it when the

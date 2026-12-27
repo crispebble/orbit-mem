@@ -1,6 +1,6 @@
 package main
 
-// 설계 · orbit-mem 2판 17절 「설치할 때 겹치는 기억 알리기」(HM-1~HM-9). 모든 시험은 가짜 HOME에서 돈다.
+// 설치할 때 겹치는 기억 알리기(HM-1~HM-9). 모든 시험은 가짜 HOME에서 돈다.
 
 import (
 	"encoding/json"

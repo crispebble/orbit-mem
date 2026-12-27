@@ -1,6 +1,6 @@
-// Package contract carries the pairs of the host contract (설계 · 지연 회상·호스트 계약 10.2): files that fix,
+// Package contract carries the pairs of the host contract: files that fix,
 // for each operation, one input and the output (and exit code) it must give. The Go tests of
-// orbit-mem and the TypeScript adapter tests read these same files, so the two sides cannot drift.
+// orbit-mem read these files, and a host adapter's tests can read the same ones, so the two sides cannot drift.
 //
 // The rules a reader needs to run a pair without Go (its shape, how each setup is made, the
 // placeholders and the exit codes) are in host/v2/README.md (host/v1/README.md for the older contract). In short, a pair is

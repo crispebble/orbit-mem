@@ -1,6 +1,6 @@
 # host 계약 v2 짝 파일
 
-이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다(설계 · 지연 회상·호스트 계약 10.2). Go 시험(`cmd/orbit-mem/host_contract_test.go`)과 TypeScript 어댑터 시험이 같은 파일을 읽는다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다. v2는 v1과 다음이 다르다: 확인 필드와 `resolve`·`trail` op가 없고, `memory_revert`가 있으며, 저장·고침 결과에 `changeId`가 있다. 계약 1(`contract`가 1이거나 없음)도 한 판 동안 받는다: `contract/host/v1/`.
+이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다. Go 시험(`cmd/orbit-mem/host_contract_test.go`)이 이 파일을 읽고, 다른 언어로 쓴 호스트 어댑터 시험도 같은 파일을 읽을 수 있다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다. v2는 v1과 다음이 다르다: 확인 필드와 `resolve`·`trail` op가 없고, `memory_revert`가 있으며, 저장·고침 결과에 `changeId`가 있다. 계약 1(`contract`가 1이거나 없음)도 한 판 동안 받는다: `contract/host/v1/`.
 
 ## 짝 꼴
 

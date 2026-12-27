@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The activity log (설계 · orbit-code 4차 M5): one row per host session, kept by the
+// The activity log: one row per host session, kept by the
 // session-start, prompt and session-end hooks. It says when, on which host, in which
 // project and on what a session worked; it is not a work record (no steps or states).
 const activitySchema = `
@@ -36,7 +36,7 @@ type Activity struct {
 	ProjectScope string `json:"projectScope,omitempty"`
 	ProjectLabel string `json:"project,omitempty"`
 	Cwd          string `json:"cwd,omitempty"`
-	Launcher     string `json:"launcher"`         // human(훅)·host(호스트 계약: host·inject·tool). 옛 줄에는 orbit-pi·studio·telegram·workflow도 있다
+	Launcher     string `json:"launcher"`         // human(훅)·host(호스트 계약: host·inject·tool). 옛 줄에는 다른 값도 있다
 	Parent       string `json:"parent,omitempty"` // ORBIT_PARENT of the session
 	StartedAt    int64  `json:"startedAt"`
 	LastAt       int64  `json:"lastAt"`

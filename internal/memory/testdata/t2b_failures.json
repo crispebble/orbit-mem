@@ -1,5 +1,5 @@
 {
-  "about": "AC-9 고정 시험 자료(명세 · orbit-mem 2판 19절, 계획 T2b). 2026-12-21에 0.22 관문 때문에 실패한 두 사례를 같은 꼴로 옮겼다. 사람 말은 원문이 아니라 같은 꼴의 시험 문장이다. 저장소 수준 재생은 internal/memory/policy_test.go, 도구 호출 재생은 T9가 한다.",
+  "about": "AC-9 고정 시험 자료. 0.22의 관문이 막던 두 꼴이다: 사용자 말 출처의 규칙을 AI가 본문으로 고침, 다른 주제·범위의 새 결정이 옛 결정을 지목해 대체. 글은 모두 지어낸 문장이다. 저장소 수준 재생은 internal/memory/policy_test.go, 도구 호출 재생은 cmd/orbit-mem/cross_test.go가 한다.",
   "cases": [
     {
       "name": "acme-doc-location",
@@ -10,11 +10,11 @@
           "kind": "rule",
           "scope": "product:acme",
           "topic": "acme/doc-location",
-          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "title": "Acme 문서는 팀 Folio 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간에 쓰고 개인 공간에 두지 않는다.",
           "source": {
             "kind": "quote",
-            "excerpt": "웨이비자 문서는 팀 공간에 써 줘"
+            "excerpt": "Acme 문서는 팀 공간에 써 줘"
           }
         }
       ],
@@ -22,30 +22,30 @@
         "op": "update",
         "target": "old",
         "actor": "ai",
-        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+        "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
       },
       "expect": {
         "old": {
           "state": "current",
           "version": 2,
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
         }
       }
     },
     {
-      "name": "orbit-code-hold-superseded",
-      "why": "「Orbit Code 개발 보류」 결정(appliesTo user, topic agents-env/direction, 사용자 말)을 다른 주제·범위의 새 결정이 supersedes로 직접 지목해 대체한다. 0.22는 사용자 말 결정을 AI가 대체하지 못해 어긋남으로 남겼다.",
+      "name": "beacon-app-hold-superseded",
+      "why": "「Beacon App 개발 보류」 결정(appliesTo user, topic tools/direction, 사용자 말)을 다른 주제·범위의 새 결정이 supersedes로 직접 지목해 대체한다. 0.22는 사용자 말 결정을 AI가 대체하지 못해 어긋남으로 남겼다.",
       "setup": [
         {
           "ref": "old",
           "kind": "decision",
           "scope": "global",
-          "topic": "agents-env/direction",
-          "title": "Orbit Code 개발 보류",
-          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "topic": "tools/direction",
+          "title": "Beacon App 개발 보류",
+          "body": "Beacon App 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
           "source": {
             "kind": "quote",
-            "excerpt": "오빗 코드는 일단 보류하자"
+            "excerpt": "비콘 앱은 일단 보류하자"
           }
         }
       ],
@@ -53,16 +53,16 @@
         "op": "save",
         "actor": "ai",
         "kind": "decision",
-        "scope": "product:orbit-code",
-        "topic": "orbit-code/direction",
-        "title": "Orbit Code 개발 재개",
-        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "scope": "product:beacon-app",
+        "topic": "beacon-app/direction",
+        "title": "Beacon App 개발 재개",
+        "body": "Beacon App 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
         "supersedes": [
           "old"
         ],
         "source": {
           "kind": "quote",
-          "excerpt": "오빗 코드 다시 만들자"
+          "excerpt": "비콘 앱 다시 만들자"
         }
       },
       "expect": {
@@ -84,8 +84,8 @@
           "kind": "rule",
           "scope": "product:acme",
           "topic": "acme/doc-location",
-          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "title": "Acme 문서는 팀 Folio 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간에 쓰고 개인 공간에 두지 않는다.",
           "source": {
             "kind": "session",
             "ref": "claude:s-1"
@@ -96,13 +96,13 @@
         "op": "update",
         "target": "old",
         "actor": "ai",
-        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+        "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
       },
       "expect": {
         "old": {
           "state": "current",
           "version": 2,
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
         }
       }
     },
@@ -115,11 +115,11 @@
           "kind": "rule",
           "scope": "product:acme",
           "topic": "acme/doc-location",
-          "title": "Acme 문서는 팀 Atlas 공간에 둔다",
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간에 쓰고 개인 공간에 두지 않는다.",
+          "title": "Acme 문서는 팀 Folio 공간에 둔다",
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간에 쓰고 개인 공간에 두지 않는다.",
           "source": {
             "kind": "quote",
-            "excerpt": "웨이비자 문서는 팀 공간에 써 줘"
+            "excerpt": "Acme 문서는 팀 공간에 써 줘"
           },
           "pin": true
         }
@@ -128,28 +128,28 @@
         "op": "update",
         "target": "old",
         "actor": "ai",
-        "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
+        "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다."
       },
       "expect": {
         "old": {
           "state": "current",
           "version": 3,
-          "body": "Acme 설계·명세 문서는 팀 Atlas 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다.",
+          "body": "Acme 설계·명세 문서는 팀 Folio 공간의 「Acme」 폴더에 쓰고, 회의록만 회의 폴더에 둔다.",
           "pinned": true
         }
       }
     },
     {
-      "name": "orbit-code-hold-superseded-session",
+      "name": "beacon-app-hold-superseded-session",
       "why": "같은 사례에서 옛 기억과 새 호출의 출처가 사용자 말이 아니라 대화(session)인 변형.",
       "setup": [
         {
           "ref": "old",
           "kind": "decision",
           "scope": "global",
-          "topic": "agents-env/direction",
-          "title": "Orbit Code 개발 보류",
-          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "topic": "tools/direction",
+          "title": "Beacon App 개발 보류",
+          "body": "Beacon App 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
           "source": {
             "kind": "session",
             "ref": "claude:s-1"
@@ -160,10 +160,10 @@
         "op": "save",
         "actor": "ai",
         "kind": "decision",
-        "scope": "product:orbit-code",
-        "topic": "orbit-code/direction",
-        "title": "Orbit Code 개발 재개",
-        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "scope": "product:beacon-app",
+        "topic": "beacon-app/direction",
+        "title": "Beacon App 개발 재개",
+        "body": "Beacon App 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
         "supersedes": [
           "old"
         ],
@@ -183,19 +183,19 @@
       }
     },
     {
-      "name": "orbit-code-hold-superseded-pinned",
+      "name": "beacon-app-hold-superseded-pinned",
       "why": "같은 사례에서 옛 기억이 상시 핵심에 pin된 변형. 고침은 pin을 두고, 대체는 새 쪽이 pin을 잇는다.",
       "setup": [
         {
           "ref": "old",
           "kind": "decision",
           "scope": "global",
-          "topic": "agents-env/direction",
-          "title": "Orbit Code 개발 보류",
-          "body": "Orbit Code 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
+          "topic": "tools/direction",
+          "title": "Beacon App 개발 보류",
+          "body": "Beacon App 플러그인 개발은 당분간 멈추고 지금 쓰는 절차를 유지한다.",
           "source": {
             "kind": "quote",
-            "excerpt": "오빗 코드는 일단 보류하자"
+            "excerpt": "비콘 앱은 일단 보류하자"
           },
           "pin": true
         }
@@ -204,16 +204,16 @@
         "op": "save",
         "actor": "ai",
         "kind": "decision",
-        "scope": "product:orbit-code",
-        "topic": "orbit-code/direction",
-        "title": "Orbit Code 개발 재개",
-        "body": "Orbit Code 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
+        "scope": "product:beacon-app",
+        "topic": "beacon-app/direction",
+        "title": "Beacon App 개발 재개",
+        "body": "Beacon App 플러그인 개발을 다시 시작한다. 보류 결정은 이 결정으로 바뀐다.",
         "supersedes": [
           "old"
         ],
         "source": {
           "kind": "quote",
-          "excerpt": "오빗 코드 다시 만들자"
+          "excerpt": "비콘 앱 다시 만들자"
         }
       },
       "expect": {

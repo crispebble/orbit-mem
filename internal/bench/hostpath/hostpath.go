@@ -282,7 +282,7 @@ func (r *recaller) Tool(session, cwd, tool, input string) (bench.Shown, error) {
 	return r.do(host.OpToolContext, host.Request{Session: session, Cwd: cwd, Tool: tool, ToolInput: input})
 }
 
-// Subagent goes the way of a delegation in a host session (설계 · orbit-mem 4.1·11절): the delegation tool's
+// Subagent goes the way of a delegation in a host session: the delegation tool's
 // tool-context keeps the task, then the subagent of that kind starts and the context pairs it with the task.
 // The bundle's role share (from inject.RoleHead on) is the title lines of the user core: its ids and
 // characters are the Lead; the rest is the recall for the task.

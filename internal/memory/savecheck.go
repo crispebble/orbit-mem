@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// 저장 전 판정(설계 6.1, T-26 · ORBIT-25 G10, 계획 D8). 저장을 받는 쪽(MCP·host call 처리기)이 저장하기 전에
+// 저장 전 판정. 저장을 받는 쪽(MCP·host call 처리기)이 저장하기 전에
 // 부르는 읽기 전용 판정이다. Save가 하는 순서 그대로 같은 제목 단축 → 같은 주제 대체를 먼저 보고, 둘 다 아니면
 // 같은 범위(scope)의 후보·확정 기억 가운데 새 기억과의 비슷함(similar.go)이 문턱 이상인 것을 위에서 SimilarLimit개 고른다.
 // 내부 Save(정리·나누기·들여오기·계획 적용이 부름)는 이 판정을 하지 않는다: 넣으면 그 흐름이 모두 바뀐다(T-26).
@@ -30,7 +30,7 @@ const (
 const SimilarLimit = 3
 
 // DefaultSimilarMin is the score a memory needs to count as similar when the caller gives no threshold.
-// 1-6 b6db에 막음을 엄격하게 다시 정했다(사용자 결정 A: 막는 판정은 엄격하게, 막지 않을 때 가까운 기억을 붙인다).
+// 1-6 b6db에 막음을 엄격하게 다시 정했다(막는 판정은 엄격하게, 막지 않을 때 가까운 기억을 붙인다).
 // 개발 자료 다섯(internal/bench/testdata의 public·holdout·holdout2·holdout3_dup·holdout4_dup 중복 사례)에서 잘못
 // 막음이 0이 되는 것은 0.67부터다: 막지 말아야 할 짝의 최고가 0.668(같은 틀에 시점·도구만 다른 점검)과 0.667(같은 틀에
 // 값만 다른 사실)이다. (막음 ∪ 가까운) 상위 3의 적중은 막음 문턱과 거의 무관하다(막지 않으면 가까운 기억으로 보인다):

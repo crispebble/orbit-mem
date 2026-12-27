@@ -1,6 +1,6 @@
 package memory
 
-// S4(설계 · orbit-mem 2판 11절): 1판 기억을 2판 자리로 옮기는 계획 적용. 판단(어느 제품·어떤 주제·무엇이 무엇을
+// S4: 1판 기억을 2판 자리로 옮기는 계획 적용. 판단(어느 제품·어떤 주제·무엇이 무엇을
 // 대체하나)은 실행 파일 밖(AI)이 계획 파일로 만들고, 실행 파일은 그 계획을 결정적으로 적용하며 바꾼 것마다
 // 원장 한 줄을 남겨 감사 목록에서 되돌리게 한다. 내용(제목·본문·태그·출처)은 바꾸지 않는다.
 
@@ -12,12 +12,12 @@ import (
 )
 
 var planMap = place.Map{
-	"atlas": {Match: []string{"github.com/o/atlas", "~/w/onidot"}},
-	"forma": {Match: []string{"github.com/o/forma", "~/w/onidot"}},
+	"folio": {Match: []string{"github.com/o/folio", "~/w/globex"}},
+	"glyph": {Match: []string{"github.com/o/glyph", "~/w/globex"}},
 }
 
-func onidotFolder(in SaveInput) SaveInput {
-	in.Scope, in.Project = "project:/Users/u/w/onidot", "/Users/u/w/onidot"
+func globexFolder(in SaveInput) SaveInput {
+	in.Scope, in.Project = "project:/Users/u/w/globex", "/Users/u/w/globex"
 	return in
 }
 
@@ -32,12 +32,12 @@ func sourceCount(t *testing.T, s *Store, id string) int {
 
 func TestApplyPlan_사용자_말_기억도_자리와_주제만_옮기고_원장으로_되돌린다(t *testing.T) {
 	s := supStore(t)
-	quote, _ := mustSave(t, s, onidotFolder(userSays(KindLesson, "Atlas 댓글은 밑줄로 표시한다", "")))
-	ai, _ := mustSave(t, s, aiLearns(KindLesson, "Forma 부품은 생성기에서 고친다", ""))
+	quote, _ := mustSave(t, s, globexFolder(userSays(KindLesson, "Folio 알림은 별표로 표시한다", "")))
+	ai, _ := mustSave(t, s, aiLearns(KindLesson, "Glyph 부품은 생성기에서 고친다", ""))
 	srcBefore := sourceCount(t, s, quote.ID)
 	plan := Plan{Name: "t", Items: []PlanItem{
-		{ID: quote.ID, Version: quote.Version, AppliesTo: "product:atlas", Topic: "Atlas 댓글 표시", Basis: "rule1:atlas"},
-		{ID: ai.ID, Version: ai.Version, AppliesTo: "product:forma", Basis: "ai:Forma 생성기 교훈"},
+		{ID: quote.ID, Version: quote.Version, AppliesTo: "product:folio", Topic: "Folio 알림 표시", Basis: "rule1:folio"},
+		{ID: ai.ID, Version: ai.Version, AppliesTo: "product:glyph", Basis: "ai:Glyph 생성기 교훈"},
 	}}
 	rep, err := s.ApplyPlan(plan, planMap, false)
 	if err != nil {
@@ -47,13 +47,13 @@ func TestApplyPlan_사용자_말_기억도_자리와_주제만_옮기고_원장�
 		t.Fatalf("report %+v", rep)
 	}
 	got := mustGet(t, s, quote.ID)
-	if got.Scope != "product:atlas" || got.Project != "" || got.Topic != "atlas 댓글 표시" {
+	if got.Scope != "product:folio" || got.Project != "" || got.Topic != "folio 알림 표시" {
 		t.Fatalf("moved %+v", got)
 	}
 	if got.Title != quote.Title || got.Body != quote.Body || strings.Join(got.Tags, ",") != strings.Join(quote.Tags, ",") || sourceCount(t, s, quote.ID) != srcBefore {
 		t.Fatalf("content or sources changed: %+v", got)
 	}
-	if m := mustGet(t, s, ai.ID); m.Scope != "product:forma" || m.Topic != "" {
+	if m := mustGet(t, s, ai.ID); m.Scope != "product:glyph" || m.Topic != "" {
 		t.Fatalf("ai moved %+v", m)
 	}
 	for _, r := range rep.Applied {
@@ -94,21 +94,21 @@ func TestApplyPlan_틀릴_수_있는_항목은_건너뛰고_이유를_남긴다(
 	}
 	pinned = mustGet(t, s, pinned.ID)
 	holder, _ := mustSave(t, s, func() SaveInput {
-		in := userSays(KindDecision, "Atlas 로고는 접힌 A", "atlas 로고")
-		in.Scope = "product:atlas"
+		in := userSays(KindDecision, "Folio 로고는 둥근 F", "folio 로고")
+		in.Scope = "product:folio"
 		return in
 	}())
-	other, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "Atlas 로고 파일 위치", "")))
-	changed, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "바뀐 기억", "")))
-	stray, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "지도에 없는 제품", "")))
+	other, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "Folio 로고 파일 위치", "")))
+	changed, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "바뀐 기억", "")))
+	stray, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "지도에 없는 제품", "")))
 	oldVersion := changed.Version
 	if _, err := s.Update(UpdateInput{ID: changed.ID, Title: ptr("바뀐 기억 2판")}); err != nil {
 		t.Fatal(err)
 	}
 	plan := Plan{Items: []PlanItem{
-		{ID: pinned.ID, Version: pinned.Version, AppliesTo: "product:atlas", Basis: "ai"},
-		{ID: other.ID, Version: other.Version, AppliesTo: "product:atlas", Topic: "atlas 로고", Basis: "ai"},
-		{ID: changed.ID, Version: oldVersion, AppliesTo: "product:atlas", Basis: "ai"},
+		{ID: pinned.ID, Version: pinned.Version, AppliesTo: "product:folio", Basis: "ai"},
+		{ID: other.ID, Version: other.Version, AppliesTo: "product:folio", Topic: "folio 로고", Basis: "ai"},
+		{ID: changed.ID, Version: oldVersion, AppliesTo: "product:folio", Basis: "ai"},
 		{ID: stray.ID, Version: stray.Version, AppliesTo: "product:desk", Basis: "ai"},
 	}}
 	rep, err := s.ApplyPlan(plan, planMap, false)
@@ -139,7 +139,7 @@ func TestApplyPlan_틀릴_수_있는_항목은_건너뛰고_이유를_남긴다(
 func TestApplyPlan_대체는_출처_우선순위를_따른다(t *testing.T) {
 	s := supStore(t)
 	older, _ := mustSave(t, s, userSays(KindLesson, "문서 저장처는 Wiki", ""))
-	newer, _ := mustSave(t, s, userSays(KindLesson, "문서 저장처는 Atlas", ""))
+	newer, _ := mustSave(t, s, userSays(KindLesson, "문서 저장처는 Folio", ""))
 	aiOld, _ := mustSave(t, s, aiLearns(KindLesson, "문서는 로컬에", ""))
 	aiNew, _ := mustSave(t, s, aiLearns(KindLesson, "배포는 묻지 않는다", ""))
 	userLast, _ := mustSave(t, s, userSays(KindLesson, "마지막 사용자 말", ""))
@@ -201,11 +201,11 @@ func TestApplyPlan_대체는_출처_우선순위를_따른다(t *testing.T) {
 
 func TestRevert_폴더로_옮겨서_핵심에서_빠진_기억은_되돌리면_핵심도_돌아온다(t *testing.T) {
 	s := supStore(t)
-	m, _ := mustSave(t, s, userSays(KindRule, "새 화면은 키트로", "화면 키트"))
+	m, _ := mustSave(t, s, userSays(KindRule, "새 문서는 서식으로", "문서 서식"))
 	if _, err := s.Pin(m.ID, Who{Actor: ActorUser}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "옮김", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "project:/Users/u/w/onidot", Project: "/Users/u/w/onidot"}, Who: Who{Actor: ActorUser}})
+	res, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "옮김", MemoryIDs: []string{m.ID}, Payload: Payload{Scope: "project:/Users/u/w/globex", Project: "/Users/u/w/globex"}, Who: Who{Actor: ActorUser}})
 	if err != nil {
 		t.Fatal(err)
 	}

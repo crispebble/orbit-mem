@@ -1,6 +1,6 @@
 package memory
 
-// 긴 기억 나누기(S4-9, 설계 · orbit-mem 2판 5-1): 한 기억에 주장 하나만 담는다. 1,000자 넘는 규칙·결정은 AI가 계획의
+// 긴 기억 나누기: 한 기억에 주장 하나만 담는다. 1,000자 넘는 규칙·결정은 AI가 계획의
 // split으로 주장마다 제목·주제·본문을 주고, 여기서는 그 나누기를 결정적으로 적용한다: 새 기억 N개(같은 종류·상태·
 // 태그·출처)를 만들고 원래는 첫 조각이 대체한다(낡음 + 이유 「나눔」). 원장 한 줄이 남고 되돌리면 원래가 돌아오고
 // 조각은 낡음이 된다.
@@ -8,7 +8,7 @@ package memory
 // 지키는 것:
 //   - 사용자 말이 본문에 있는 기억(quote 출처의 발췌가 본문에 그대로 있음)은 자르기만 한다: 원래 본문을 앞에서부터
 //     읽으며 조각마다(앞뒤 공백만 뺀 것) 그대로 다음 앞부분이어야 하고, 조각 사이와 끝에는 공백만 남는다.
-//     사용자 말이 출처에만 있고 본문에 없으면(옮기기 승인 말 등) AI가 주장 하나씩 다시 쓴다(사용자 결정 2026-11-05 Q2).
+//     사용자 말이 출처에만 있고 본문에 없으면(옮기기 승인 말 등) AI가 주장 하나씩 다시 쓴다.
 //   - 참고 줄(원래 출처·PAGE·URL…)만 담은 조각은 만들지 않는다: 참고는 출처에 이미 있다.
 //   - 조각은 둘 이상, 본문은 비지 않고 MaxClaimRunes 이하, 규칙·결정 조각은 주제가 있어야 한다.
 //   - 조각의 주제는 그 자리의 다른 현재값이 쥐고 있으면 안 된다(어긋남), 조각끼리도 겹치지 않는다.
@@ -29,7 +29,7 @@ import (
 // errSplitChanged means the original changed between the plan's checks and the split's transaction.
 var errSplitChanged = errors.New("changed")
 
-// MaxClaimRunes bounds the body of one claim (a rule or decision), 설계 · orbit-mem 2판 4.3.1.
+// MaxClaimRunes bounds the body of one claim (a rule or decision).
 const MaxClaimRunes = 1000
 
 // ProposalSplit is a plan's split of one long memory into one memory per claim (S4-9).

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 요청 회상의 두 문턱(설계 · 지연 회상 5.1 4단계): 찾기 점수 recallMinScore와 뜻 있는 낱말 중 맞은 비율 recallMinCoverage.
+// 요청 회상의 두 문턱: 찾기 점수 recallMinScore와 뜻 있는 낱말 중 맞은 비율 recallMinCoverage.
 // 상대 문턱 recallMinRelative(설계 보완, 1-6 b6)는 두 문턱을 넘은 기억 가운데 1위 점수의 몇 배 이상만 남기는지다.
 // 0 < x ≤ 1만 받고, 키가 없는 옛 파일은 기본값으로 읽는다.
 func TestRecallThresholds_기본값과_범위(t *testing.T) {

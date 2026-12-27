@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/metrics"
 )
 
-// cmdStats prints the metrics of recent days or of one week (설계 「측정」).
+// cmdStats prints the metrics of recent days or of one week.
 func cmdStats(a *app, args []string) error {
 	fs := a.flags("stats")
 	days := fs.Int("days", 7, i18n.T("flag.stats.days"))

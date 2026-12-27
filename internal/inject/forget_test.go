@@ -11,7 +11,7 @@ import (
 func TestForget_다음_세션_시작_묶음에서_지운_핵심_기억이_빠진다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	gone := save(t, s, memory.KindRule, "orbit-cc 일을 먼저 챙긴다", "폐기한 일", memory.ScopeGlobal, true)
+	gone := save(t, s, memory.KindRule, "acme-cli 일을 먼저 챙긴다", "끝난 일", memory.ScopeGlobal, true)
 	keep := save(t, s, memory.KindRule, "답은 한글 존댓말로", "", memory.ScopeGlobal, true)
 	for _, id := range []string{gone.ID, keep.ID} {
 		if _, err := s.Pin(id, memory.Who{}); err != nil {

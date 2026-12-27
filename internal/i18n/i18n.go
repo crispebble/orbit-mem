@@ -1,5 +1,5 @@
 // Package i18n holds the messages orbit-mem shows people, in English (the default)
-// and Korean (명세: Atlas ONID-61). Messages are kept by key in
+// and Korean. Messages are kept by key in
 // locales/<lang>/*.json; every language has the same keys.
 //
 // Only what a person reads is here: command output, errors and help. JSON

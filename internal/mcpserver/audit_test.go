@@ -10,7 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// AU-6 AC-7: MCP가 쓰는 쪽(actor)으로 사용자 인용 보호를 걸고, 감사 목록과 되돌리기·확인함을 준다.
+// MCP가 쓰는 쪽(actor)으로 사용자 인용 보호를 걸고, 감사 목록과 되돌리기·확인함을 준다.
 
 func connectAs(t *testing.T, actor string) (*mcp.ClientSession, *memory.Store) {
 	t.Helper()

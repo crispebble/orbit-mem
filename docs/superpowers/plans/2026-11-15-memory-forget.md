@@ -13,7 +13,7 @@
 
 **기술:** Go 1.27.1, SQLite(modernc), MCP go-sdk. 새 의존성은 없다.
 
-**명세:** `docs/superpowers/specs/2026-11-15-memory-forget-design.md` (승인 2026-11-15, 계획 검토 뒤 5.1·5.3·5.4·7절을 다듬음). 실행자는 명세와 이 계획을 함께 읽는다.
+**명세:** `docs/superpowers/specs/2026-11-15-memory-forget-design.md` (계획 검토 뒤 5.1·5.3·5.4·7절을 다듬음). 실행자는 명세와 이 계획을 함께 읽는다.
 
 ## 전역 제약
 
@@ -61,22 +61,6 @@
   - Task 4: `internal/mcpserver`
 - 세 Task 모두 locale 파일을 고치지 않는다.
 - 합치는 순서는 Task 2 → 3 → 4다. 하나 합칠 때마다 그 Task의 시험을 다시 돌리고, 셋을 다 합친 뒤 `go test ./internal/... -count=1`을 돌린다.
-
-## 허용 위험 단계
-
-| 단계 | 허용 | 비고 |
-| --- | --- | --- |
-| 로컬 브랜치 `feat/memory-forget` 만들기 | 허용 | `main`에서 갈라진다 |
-| 그 브랜치와 Task worktree 브랜치에 커밋 | 허용 | 경로를 명시해 `git add`. 작성자 `crispebble` 확인 |
-| Task worktree 만들기·정리 | 허용 | `.claude/worktrees/` 아래 |
-| worktree 브랜치를 `feat/memory-forget`에 로컬 병합 | 허용 | |
-| `go test`·`go vet`·`plugin build --repo .` 실행 | 허용 | |
-| 명세·계획 문서 커밋 | 허용 | 첫 커밋 |
-| 푸시, 원격 브랜치, PR | 금지 | 끝나면 묻는다 |
-| 버전 올리기, 릴리스, 태그 | 금지 | |
-| 이 PC에 orbit-mem 설치·`update`·`install` | 금지 | |
-| 이 PC의 실제 기억 DB 쓰기(낡은 orbit-cc 기억 정리 포함) | 금지 | 릴리스 뒤 따로 한다 |
-| `main` 직접 커밋 | 금지 | |
 
 ---
 
@@ -365,5 +349,5 @@
 - [ ] 보고:
   - 완료 기준 대조
   - 사전 조사에서 놓친 것
-  - 남은 일: 푸시·PR·릴리스, 실제 DB의 낡은 orbit-cc 기억 정리
+  - 남은 일: 푸시·PR·릴리스
   - 위험: 옛 판 실행 파일의 `audit revert`

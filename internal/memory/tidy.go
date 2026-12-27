@@ -2,7 +2,7 @@ package memory
 
 import "github.com/crispebble/orbit-mem/internal/place"
 
-// 하루 한 번 정리(기획 · orbit-mem 4.3 H1~H4): 모델 없이 도는 정리 단계다. 예전에는 회고 마무리
+// 하루 한 번 정리: 모델 없이 도는 정리 단계다. 예전에는 회고 마무리
 // (Keeper.Judge·Settle)가 돌렸고, 이제는 세션 시작 훅이 하루 한 번 뒤 프로세스(orbit-mem tidy auto)로 돌린다.
 
 // MetaTidyDay is the meta key holding the last day (YYYY-MM-DD) the daily tidy ran.
@@ -33,7 +33,7 @@ type TidyResult struct {
 // Tidy runs the model-free tidy: it closes the settled proposals, removes expired volatile memories, moves
 // product:? memories onto the product map and drops old session bundles and idempotency keys. Every change it
 // makes to a memory is a ledger line of the daily channel (ChannelDaily), which the person or the conversation
-// AI reverts. It judges nothing and undoes nothing by itself (명세 · orbit-mem 2판 6절).
+// AI reverts. It judges nothing and undoes nothing by itself.
 func (s *Store) Tidy(o TidyOptions) TidyResult {
 	r := TidyResult{Errors: []string{}}
 	fail := func(err error) {

@@ -9,7 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 호스트 계약 v1 받기(명세 · orbit-mem 2판 14절): v1을 말하는 호스트는 한 판 동안 옛 인자를 그대로 보낼 수 있다. 확인 필드는
+// 호스트 계약 v1 받기: v1을 말하는 호스트는 한 판 동안 옛 인자를 그대로 보낼 수 있다. 확인 필드는
 // 무시하고 경고 한 줄, 옛 resolve·conflictsWith도 무시하고 경고(supersede:<id>는 supersedes로 옮긴다), 옛 action stale은 remove로,
 // 후보로 되돌리던 옛 restore(판 번호 없음)는 아무것도 하지 않고 경고한다. states의 옛 값은 memory_find가 늘 대응표로 읽는다
 // (memory.LegacyStateFilter). 이 파일은 v2 도구의 모양을 건드리지 않고 입력만 고쳐 준다.

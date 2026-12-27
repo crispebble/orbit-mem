@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// 읽기 다리 색인(명세 · orbit-mem 2판 17절, 계획 T8·P-11): 호스트 기억 파일은 기억 행이 아니라 별도 표에 둔다.
+// 읽기 다리 색인: 호스트 기억 파일은 기억 행이 아니라 별도 표에 둔다.
 
 func bridgeEntry(path, dir, title, text string, mtime int64) BridgeEntry {
 	return BridgeEntry{Path: path, Dir: dir, Title: title, Text: title + "\n" + text, Hash: "h:" + text, MTime: mtime}

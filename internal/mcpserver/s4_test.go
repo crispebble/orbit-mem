@@ -13,7 +13,7 @@ import (
 func TestS4_적용_대상_옮기기는_원장에_남고_되돌리면_핵심도_돌아온다(t *testing.T) {
 	// 사람이 옮긴다: AI가 사용자 말 규칙의 적용 대상을 옮기면 먼저 묻는다(U-9, confirm_change_test.go). 여기서 보는 것은 원장과 핵심이다.
 	cs, s := connectAs(t, memory.ActorUser)
-	rule := quotedRule(t, s, "화면 일은 그 시스템의 UI 키트로 만든다")
+	rule := quotedRule(t, s, "문서 일은 그 부서의 공용 서식으로 만든다")
 	if _, err := s.Pin(rule.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestS4_사용자_말_출처_기억을_AI가_옮기면_감사_목록에_자�
 	if !found {
 		t.Fatalf("move not in the audit list: %+v", a.Changes)
 	}
-	// 옮기지 않은 고치기(제목만)도 원장 한 줄이다(명세 · orbit-mem 2판 AC-17: 모든 기억 변경).
+	// 옮기지 않은 고치기(제목만)도 원장 한 줄이다(모든 기억 변경).
 	n := len(mustLedger(t, s))
 	if res := call(t, cs, "memory_update", map[string]any{"id": m.ID, "title": "빌드는 make로만 한다"}, nil); res.IsError {
 		t.Fatal(text(res))

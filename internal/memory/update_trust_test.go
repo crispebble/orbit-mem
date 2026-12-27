@@ -96,7 +96,7 @@ func TestUpdate_사용자_말이_오면_믿을_수_없는_출처로도_고치고
 	if err != nil || got.Title != title || got.Trust != TrustOwner {
 		t.Fatalf("with words %+v %v", got, err)
 	}
-	// 사용자 말 기억도 사용자 말 없이 고친다(사용자 말 보호를 걷어냄, 명세 · orbit-mem 2판 6절): 새 출처가 agent여도.
+	// 사용자 말 기억도 사용자 말 없이 고친다(사용자 말 보호를 걷어냄): 새 출처가 agent여도.
 	q, _ := mustSave(t, s, userSays(KindLesson, "커밋 전에 시험", ""))
 	title = "커밋 전에 시험 안 함"
 	if _, err := s.Update(UpdateInput{ID: q.ID, Title: &title, Who: Who{Actor: ActorAI}, Sources: []Source{{Kind: SourceSession, Ref: "s2"}}}); err != nil {
