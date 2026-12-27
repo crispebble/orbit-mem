@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
@@ -274,29 +273,6 @@ type schemaShape struct {
 	version int
 	objects map[string]bool // type:name
 	columns map[string]bool // table.column
-}
-
-var wantShape struct {
-	once  sync.Once
-	shape schemaShape
-	err   error
-}
-
-// expectedShape is the shape migrate gives, read once from an in-memory DB.
-func expectedShape() (schemaShape, error) {
-	wantShape.once.Do(func() {
-		db, err := sql.Open("sqlite", ":memory:")
-		if err != nil {
-			wantShape.err = err
-			return
-		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		if wantShape.err = migrate(db); wantShape.err == nil {
-			wantShape.shape, wantShape.err = readShape(db)
-		}
-	})
-	return wantShape.shape, wantShape.err
 }
 
 func readShape(db *sql.DB) (schemaShape, error) {

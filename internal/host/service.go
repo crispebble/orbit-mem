@@ -27,7 +27,8 @@ func (f UpkeepFunc) AfterSessionStart(s *memory.Store, cfg config.Config) { f(s,
 // UtteranceSource is the port of a reader of the host's own record of a conversation (Request.Trail).
 // Record reads the part of the record at trail it has not read for
 // host and session and keeps in s how far it read, with the record's path and the session it carries on from
-// (memory.Store.AdvanceTranscript). It must skip with no error a trail it cannot read, and write nothing then.
+// (memory.Store.AdvanceTranscript). It must skip with no error a trail it cannot read; of one that is not
+// written yet it may keep the path, for those who read the record later.
 // It runs in a recall's record stage and shares the operation's time limit; its error is dropped.
 type UtteranceSource interface {
 	Record(s *memory.Store, host, session, trail string) error

@@ -211,7 +211,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow(lateObjectsSQL).Scan(&marks); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
-	if _, err := tx.Exec(schema + schema8Ledger + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + schema6 + schema7 + bridgeSchema); err != nil {
+	if _, err := tx.Exec(schema + schema8Ledger + eventsSchema + linksSchema + labSchema + activitySchema + auditSchema + indexSchema + forgottenSchema + learnReadsSchema + learnShownSchema + schema6 + schema7 + bridgeSchema); err != nil {
 		return i18n.Errorf("memory.err.db_open", err)
 	}
 	if err := addColumns(tx); err != nil {
@@ -1816,7 +1816,11 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 	if in.asked != nil {
 		ids = append(ids, in.asked.reaching(r.scores)...)
 	}
-	if r.all, err = memoriesTx(q, ids, states); err != nil {
+	var known map[string]Memory
+	if in.recallBy != nil && slices.Equal(states, []string{StateCurrent}) {
+		known = in.recallBy.Known
+	}
+	if r.all, err = memoriesKnownTx(q, ids, states, known); err != nil {
 		return r, err
 	}
 	if in.asked != nil {
@@ -1973,7 +1977,12 @@ func listTx(q querier, states []string) ([]Memory, error) {
 		return nil, err
 	}
 	rows.Close()
-	return out, fillTrust(q, out, `memory_id IN (SELECT id FROM memories WHERE state IN (`+ph+`))`, args...)
+	if len(out) == 0 {
+		return out, nil
+	}
+	trusts, err := readAllTrusts(q)
+	setTrusts(out, trusts)
+	return out, err
 }
 
 // memoriesTx reads the memories ids that are in states, in no order. It looks each one up by its key (the
@@ -2009,6 +2018,48 @@ func memoriesTx(q querier, ids, states []string) ([]Memory, error) {
 	}
 	rows.Close()
 	return out, fillTrust(q, out, `memory_id IN (SELECT value FROM json_each(?))`, string(list))
+}
+
+// memoriesKnownTx is memoriesTx that takes the values of the memories of known from there: of those it only asks,
+// by their key, which are still in states, so one that left them since the caller read known is left out. One not in
+// known is read. nil known is memoriesTx.
+func memoriesKnownTx(q querier, ids, states []string, known map[string]Memory) ([]Memory, error) {
+	if len(known) == 0 || len(ids) == 0 {
+		return memoriesTx(q, ids, states)
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(states)), ",")
+	args := []any{string(list)}
+	for _, v := range states {
+		args = append(args, v)
+	}
+	rows, err := q.Query(`SELECT id FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND state IN (`+ph+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Memory
+	var unknown []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if m, ok := known[id]; ok {
+			out = append(out, m)
+		} else {
+			unknown = append(unknown, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	read, err := memoriesTx(q, unknown, states)
+	return append(out, read...), err
 }
 
 // Count is the number of memories.

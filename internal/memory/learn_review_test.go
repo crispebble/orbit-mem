@@ -22,9 +22,9 @@ func materialSessionIDs(t *testing.T, s *Store, ticket string) []string {
 	return ids
 }
 
-// 표의 대상 세션은 (직전 완료 표의 cutoff, 이 표의 cutoff]이다. cutoff는 표를 잡은 때 − LearnSettle이라, 정리를 지시받은 세션
-// (방금 시작해 요청이 하나뿐이다)과 표를 잡은 뒤 시작한 세션은 이 표가 아니라 다음 표가 본다. 두 표의 구획은 겹치지도 비지도 않는다.
-func TestLearn_표의_세션_구획은_겹치지도_비지도_않는다(t *testing.T) {
+// 표는 읽지 않은 세션 가운데 cutoff까지 시작한 것을 본다. cutoff는 표를 잡은 때 − LearnSettle이라, 정리를 지시받은 세션
+// (방금 시작해 요청이 하나뿐이다)과 표를 잡은 뒤 시작한 세션은 이 표가 아니라 다음 표가 본다. 두 표의 세션은 겹치지도 비지도 않는다.
+func TestLearn_표의_세션은_겹치지도_비지도_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	now := s.nowMs()
 	settle := LearnSettle.Milliseconds()
@@ -55,15 +55,15 @@ func TestLearn_표의_세션_구획은_겹치지도_비지도_않는다(t *testi
 	c.t = c.t.Add(25 * time.Hour)
 	more := recentSessions(t, s, "more", 2)
 	d, err = s.LearnDue(learnHost)
-	if err != nil || d.Since != tk1.Cutoff || d.Sessions != 5 || !d.Due {
+	if err != nil || d.Since != tk1.Since || d.Sessions != 5 || !d.Due {
 		t.Fatalf("second due %+v %v", d, err)
 	}
 	tk2, err := s.LearnAcquire(learnHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk2.Since != tk1.Cutoff {
-		t.Fatalf("second since %d, first cutoff %d", tk2.Since, tk1.Cutoff)
+	if tk2.Since != tk1.Since {
+		t.Fatalf("second since %d, first since %d", tk2.Since, tk1.Since)
 	}
 	second := materialSessionIDs(t, s, tk2.Ticket)
 	want := append([]string{"asked-0", "asking-0", "after-0"}, more...)
@@ -110,43 +110,21 @@ func TestLearnReport_사용자_말_기억이_대상인_교정은_받되_기억�
 }
 
 // 재료 JSON은 Runes를 채운 뒤에도 상한(4만 자)을 넘지 않고, Runes는 그 길이와 같다. 상한 바로 아래·위를 한 글자씩 훑는다:
-// Runes 칸의 자릿수만큼 길이가 바뀌는 경계가 이 안에 있다.
+// Runes 칸의 자릿수만큼 길이가 바뀌는 경계가 이 안에 있다. 넘치는 세션은 싣지 않는다.
 func TestLearnMaterial_Runes를_채운_길이가_상한을_넘지_않는다(t *testing.T) {
-	s, _ := newTestStore(t)
-	recentSessions(t, s, "b", 5)
-	tk, err := s.LearnAcquire(learnHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe, err := s.LearnMaterial(tk.Ticket, LearnOptions{Digest: func(host, session string) (LearnDigest, error) {
-		if strings.HasSuffix(session, "-4") {
-			return LearnDigest{Prompts: []string{"x"}}, nil
-		}
-		return LearnDigest{}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := probe.Runes - 1 // 마지막 세션의 발췌 한 글자를 뺀 나머지
 	kept, dropped := 0, 0
-	for n := LearnMaterialMaxRunes - base - 12; n <= LearnMaterialMaxRunes-base+4; n++ {
-		m, err := s.LearnMaterial(tk.Ticket, LearnOptions{Digest: func(host, session string) (LearnDigest, error) {
-			if strings.HasSuffix(session, "-4") {
-				return LearnDigest{Prompts: []string{strings.Repeat("가", n)}}, nil
-			}
-			return LearnDigest{}, nil
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := json.Marshal(m)
-		if got := utf8.RuneCount(b); got > LearnMaterialMaxRunes || got != m.Runes {
-			t.Fatalf("digest %d: JSON %d runes, Runes %d", n, got, m.Runes)
-		}
-		if m.DroppedSessions == 0 {
+	for n := LearnMaterialMaxRunes - 300; n <= LearnMaterialMaxRunes; n++ {
+		d := learnDraft{m: LearnMaterial{RunID: "lr-1", Page: 1, Sessions: []LearnSession{}}, limit: LearnMaterialMaxRunes}
+		if d.add(LearnSession{Host: learnHost, Session: "s", Digest: &LearnDigest{Turns: []string{strings.Repeat("가", n)}}}) {
 			kept++
 		} else {
 			dropped++
+		}
+		d.m.DigestErrors, d.m.More = 999, true
+		m := d.done()
+		b, _ := json.Marshal(m)
+		if got := utf8.RuneCount(b); got > LearnMaterialMaxRunes || got != m.Runes {
+			t.Fatalf("digest %d: JSON %d runes, Runes %d", n, got, m.Runes)
 		}
 	}
 	if kept == 0 || dropped == 0 {

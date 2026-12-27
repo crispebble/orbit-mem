@@ -53,7 +53,7 @@ var ErrNoSession = errors.New("transcript cursor needs a session")
 // session. It holds no words of the record: Anchor identifies the last line read (the reader's own form,
 // such as its length and a hash), so a reader can tell that the file at Path still has that line at Offset.
 type TranscriptCursor struct {
-	Path   string // 읽은 기록 파일
+	Path   string // 읽은 기록 파일. Offset 0이면 아직 읽지 않았고 파일이 없을 수도 있다
 	Offset int64  // 읽은 바이트: 마지막으로 읽은 온전한 줄의 끝
 	Anchor string // 마지막으로 읽은 줄의 표지(원문이 아니다). Offset 0이면 빈 값
 	// ParentSession and ParentVia are the session this one carries on from and how (the record's own
@@ -77,8 +77,8 @@ func (s *Store) TranscriptCursor(host, session string) (TranscriptCursor, bool, 
 	return c, true, nil
 }
 
-// TranscriptPath gives the record file a reader last read for session, or "" when none was read. An empty
-// host means any host (the one read most recently). It is how the material of a learning run finds a
+// TranscriptPath gives the record file a reader last kept for session, or "" when there is none. The file may not
+// be there. An empty host means any host (the one kept most recently). It is how the material of a learning run finds a
 // session's transcript without reading the cursor's position.
 func (s *Store) TranscriptPath(host, session string) (string, error) {
 	q, args := `SELECT path FROM transcript_cursors WHERE session=?`, []any{session}

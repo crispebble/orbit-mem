@@ -82,12 +82,29 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if err != nil || len(active) == 0 {
 		return inj.done(&b)
 	}
+	pl := at(cfg, scope)
+	// 대부분의 호출은 걸린 기억이 없다: 주제 머리와 세션 표시를 읽기 전에 끝낸다. 읽기만이라 건너뛰어도 남는 것이 같다.
+	type trigger struct {
+		m     memory.Memory
+		exact bool
+	}
+	var triggered []trigger
+	for _, m := range active {
+		if len(m.Tools) == 0 || !inScope(m, pl) || m.Kind == memory.KindJournal {
+			continue
+		}
+		if exact, ok := m.TriggeredByInput(tool, input); ok {
+			triggered = append(triggered, trigger{m, exact})
+		}
+	}
+	if len(triggered) == 0 {
+		return inj.done(&b)
+	}
 	vw, _ := s.Viewer()
 	given := s.SessionMarks(host, session, memory.MarkTool)
 	told := s.SessionMarks(host, session, markToolMore)
 	// 요청 회상·위임 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33). 제목만 보인 기억은 여기서 본문을 준다.
 	asked := s.SessionMarks(host, session, memory.MarkBody)
-	pl := at(cfg, scope)
 	type hit struct {
 		m     memory.Memory
 		exact bool
@@ -107,12 +124,9 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		return memory.MatchToolInput(named, input)
 	})
 	inputShares := sync.OnceValue(func() map[string]float64 { return match().Shares() })
-	for _, m := range active {
-		if len(m.Tools) == 0 || given[m.ID] || asked[m.ID] || !inScope(m, pl) || m.Kind == memory.KindJournal || !vw.Of(m).Current() {
-			continue
-		}
-		exact, ok := m.TriggeredByInput(tool, input)
-		if !ok {
+	for _, t := range triggered {
+		m, exact := t.m, t.exact
+		if given[m.ID] || asked[m.ID] || !vw.Of(m).Current() {
 			continue
 		}
 		if gate && !userRule(m) {

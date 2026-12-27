@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -78,13 +80,19 @@ func (e *learnEnv) material(ticket string) (memory.LearnMaterial, map[string]any
 		e.t.Fatalf("material: %s", text(res))
 	}
 	b, _ := json.Marshal(res.StructuredContent)
-	var m memory.LearnMaterial
-	if err := json.Unmarshal(b, &m); err != nil {
-		e.t.Fatal(err)
-	}
 	var raw map[string]any
 	_ = json.Unmarshal(b, &raw)
-	return m, raw
+	return decodeMaterial(e.t, res), raw
+}
+
+func decodeMaterial(t *testing.T, res *mcp.CallToolResult) memory.LearnMaterial {
+	t.Helper()
+	b, _ := json.Marshal(res.StructuredContent)
+	var m memory.LearnMaterial
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 func (e *learnEnv) runState(ticket string) (state string, items int) {
@@ -105,7 +113,7 @@ func wantToolError(t *testing.T, res *mcp.CallToolResult, want error) {
 	}
 }
 
-func TestLearnTools_세_도구가_find_get과_같은_서버에_있고_입력이_표_하나_또는_표와_항목이다(t *testing.T) {
+func TestLearnTools_세_도구가_find_get과_같은_서버에_있고_입력이_표와_쪽_또는_항목이다(t *testing.T) {
 	cs, _ := connect(t)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
@@ -129,13 +137,13 @@ func TestLearnTools_세_도구가_find_get과_같은_서버에_있고_입력이_
 			if !strings.Contains(tl.Description, "정리 에이전트") {
 				t.Errorf("%s: 설명에 정리 에이전트 전용이 없습니다: %q", tl.Name, tl.Description)
 			}
-			if !slices.Contains(s.Required, "ticket") {
-				t.Errorf("%s: ticket이 필수가 아닙니다: %v", tl.Name, s.Required)
+			if !slices.Contains(s.Required, "ticket") || slices.Contains(s.Required, "page") {
+				t.Errorf("%s: ticket만 필수여야 합니다(옛 에이전트는 page를 모릅니다): %v", tl.Name, s.Required)
 			}
 		}
 	}
 	for name, want := range map[string][]string{
-		"memory_learn_material": {"ticket"},
+		"memory_learn_material": {"page", "ticket"},
 		"memory_learn_report":   {"items", "ticket"},
 		"memory_learn_done":     {"ticket"},
 	} {
@@ -320,6 +328,27 @@ func TestLearnTools_대화_기록_읽기가_없으면_digest만_비고_이유가
 	}
 }
 
+// 쪽 수의 상한은 설정(LoadLearnPages)에서 부를 때마다 읽는다.
+func TestLearnTools_쪽_수는_설정을_따른다(t *testing.T) {
+	pages := 1
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: bigDigestReader{}, LoadLearnPages: func() int { return pages }})
+	e.addSessions(30)
+	tk := e.ticket()
+	if m, _ := e.material(tk); m.More || len(m.Sessions) == 0 {
+		t.Fatalf("한 쪽만 주는 설정: more %v 세션 %d", m.More, len(m.Sessions))
+	}
+	if m := decodeMaterial(t, e.call("memory_learn_material", map[string]any{"ticket": tk, "page": 2})); m.More || len(m.Sessions) != 0 {
+		t.Fatalf("상한 뒤의 쪽: more %v 세션 %d", m.More, len(m.Sessions))
+	}
+	pages = 2
+	if m, _ := e.material(tk); !m.More {
+		t.Fatal("설정을 늘린 뒤에는 다음 쪽이 있다")
+	}
+	if m := decodeMaterial(t, e.call("memory_learn_material", map[string]any{"ticket": tk, "page": 2})); m.More || len(m.Sessions) == 0 {
+		t.Fatalf("둘째 쪽: more %v 세션 %d", m.More, len(m.Sessions))
+	}
+}
+
 // 실제 transcript.Reader가 고정 자료(원문을 가린 대화 기록 꼴)에서 digest를 낸다: 사용자 발화·답·도구 요지가 재료에 실린다.
 func TestLearnTools_실제_Reader의_digest가_고정_자료에서_재료에_실린다(t *testing.T) {
 	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
@@ -332,12 +361,14 @@ func TestLearnTools_실제_Reader의_digest가_고정_자료에서_재료에_실
 		t.Fatalf("읽기가 있는데 이유가 붙었습니다: %v", raw["digestNote"])
 	}
 	for i, s := range m.Sessions {
-		if i == 2 {
-			if s.Digest == nil || len(s.Digest.Prompts) == 0 || len(s.Digest.Replies) == 0 || len(s.Digest.Tools) == 0 {
-				t.Fatalf("고정 자료의 사용자 발화·답·도구 요지가 digest에 모두 있어야 합니다: %+v", s.Digest)
+		if s.Session == e.sessions[2] { // 말이 있는 세션이 앞에 온다
+			if i != 0 || s.Digest == nil {
+				t.Fatalf("%d번째, digest %+v", i, s.Digest)
 			}
-			if !strings.Contains(s.Digest.Prompts[0], "<TEXT len=") || !strings.Contains(strings.Join(s.Digest.Tools, " "), "mcp__example__tool") {
-				t.Fatalf("digest 내용 %+v", s.Digest)
+			for mark, want := range map[string]string{memory.LearnTurnUser: "<TEXT len=", memory.LearnTurnAssistant: "<TEXT len=", memory.LearnTurnTool: "mcp__example__tool"} {
+				if !slices.ContainsFunc(s.Digest.Turns, func(turn string) bool { return strings.HasPrefix(turn, mark) && strings.Contains(turn, want) }) {
+					t.Fatalf("고정 자료의 사용자 발화·답·도구 요지가 digest에 모두 있어야 합니다: %q %+v", mark, s.Digest)
+				}
 			}
 		} else if s.Digest != nil {
 			t.Fatalf("기록 위치가 없는 세션 %s에 digest가 있습니다", s.Session)
@@ -401,8 +432,8 @@ func TestLearnTools_사건에는_개수만_남고_표와_글은_남지_않는다
 	}
 }
 
-// 보고 항목은 승인 없이 바로 적용되고(add 도구 경로), 교정 인용은 실제 Reader가 만든 대화 요지와 맞춰 본다(N-6).
-func TestLearnTools_보고_항목은_바로_적용되고_교정은_대화_요지와_맞춰_본다(t *testing.T) {
+// 보고 항목은 승인 없이 바로 적용되고(add 도구 경로), 교정 인용은 실제 Reader가 기록에서 고른 사용자 말과 맞춰 본다(N-6).
+func TestLearnTools_보고_항목은_바로_적용되고_교정은_사용자가_한_말과_맞춰_본다(t *testing.T) {
 	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
 	path := "../transcript/testdata/fixtures/04_midturn_human.jsonl"
 	if ok, err := e.s.AdvanceTranscript(learnTestHost, e.sessions[2], nil, memory.TranscriptCursor{Path: path, Offset: 1, Anchor: "1:x"}); err != nil || !ok {
@@ -410,7 +441,8 @@ func TestLearnTools_보고_항목은_바로_적용되고_교정은_대화_요지
 	}
 	tk := e.ticket()
 	m, _ := e.material(tk)
-	quote := m.Sessions[2].Digest.Prompts[0]
+	turns := m.Sessions[0].Digest.Turns
+	quote := strings.TrimPrefix(turns[slices.IndexFunc(turns, func(turn string) bool { return strings.HasPrefix(turn, memory.LearnTurnUser) })], memory.LearnTurnUser)
 	res := e.call("memory_learn_report", map[string]any{"ticket": tk, "items": []any{
 		map[string]any{"kind": "correction", "host": learnTestHost, "session": e.sessions[2], "quote": quote},
 		map[string]any{"kind": "correction", "host": learnTestHost, "session": e.sessions[2], "quote": "대화에 없는 말"},
@@ -431,5 +463,280 @@ func TestLearnTools_보고_항목은_바로_적용되고_교정은_대화_요지
 	}
 	if got, _ := e.s.Find(memory.FindInput{Query: "릴리스 노트는 Folio", States: []string{memory.StateCurrent}}); len(got) != 1 {
 		t.Fatalf("더한 기억 %v", got)
+	}
+}
+
+// 기준 9~16·20을 실제 기록 파일로 잇는다: 8,000자가 넘는 긴 세션과 도중에 이어진 세션의 말이 여러 정리에 걸쳐 꼭 한 번씩 나오고, 요지가
+// 자른 말도 인용으로 받는다. page를 모르는 옛 에이전트처럼 부르는 정리가 섞여 있다(19).
+func TestLearnTools_실제_기록의_말이_여러_정리에_걸쳐_한_번씩_나온다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	dir := t.TempDir()
+	var want []string
+	say := func(session string, at time.Time, words string, extra ...string) {
+		t.Helper()
+		f, err := os.OpenFile(filepath.Join(dir, session+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		stamp := at.UTC().Format(time.RFC3339Nano)
+		lines := append([]string{
+			fmt.Sprintf(`{"type":"user","timestamp":%q,"origin":{"kind":"human"},"message":{"role":"user","content":%q}}`, stamp, words)}, extra...)
+		for i := range 20 { // 말마다 도구 호출과 큰 결과가 따른다
+			lines = append(lines, fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/w/%d.go"}}]}}`, stamp, i),
+				fmt.Sprintf(`{"type":"user","timestamp":%q,"toolUseResult":"x","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":%q}]}}`, stamp, strings.Repeat("결과", 1000)))
+		}
+		if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: learnTestHost, Session: session, Prompt: "요청", At: at.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.s.AdvanceTranscript(learnTestHost, session, nil, memory.TranscriptCursor{Path: f.Name(), Offset: 1, Anchor: "1:x"}); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, words)
+	}
+	for i := range 45 { // 말만 약 2만 자, 기록은 5MB가 넘는다
+		say("long", e.now.Add(-30*time.Hour+time.Duration(i/2)*time.Minute), fmt.Sprintf("long %02d ", i)+strings.Repeat("말", 440))
+	}
+	tail := "요지에 실리지 않는 끝말"
+	say("cut", e.now.Add(-29*time.Hour), "cut "+strings.Repeat("긴", 600)+tail)
+	got := map[string]int{}
+	for run := range 5 {
+		for i := range memory.LearnMinSessions {
+			say(fmt.Sprintf("run%d-%d", run, i), e.now.Add(-time.Hour), fmt.Sprintf("run%d %d의 말", run, i))
+		}
+		tk := e.ticket()
+		for page := 1; ; page++ {
+			args := map[string]any{"ticket": tk}
+			if run != 1 { // 둘째 정리는 옛 에이전트처럼 page 없이 한 번만 받는다
+				args["page"] = page
+			}
+			res := e.call("memory_learn_material", args)
+			if res.IsError {
+				t.Fatalf("material: %s", text(res))
+			}
+			if again := e.call("memory_learn_material", args); text(again) != text(res) {
+				t.Fatalf("정리 %d의 %d쪽을 다시 청하니 다른 재료입니다", run, page)
+			}
+			m := decodeMaterial(t, res)
+			for _, ss := range m.Sessions {
+				if ss.Digest == nil {
+					continue
+				}
+				for _, turn := range ss.Digest.Turns {
+					if w, ok := strings.CutPrefix(turn, memory.LearnTurnUser); ok {
+						got[w]++
+					}
+				}
+			}
+			if !m.More || run == 1 {
+				break
+			}
+		}
+		if run == 0 {
+			rep := e.call("memory_learn_report", map[string]any{"ticket": tk, "items": []any{
+				map[string]any{"kind": "correction", "host": learnTestHost, "session": "cut", "quote": tail},
+				map[string]any{"kind": "correction", "host": learnTestHost, "session": "cut", "quote": "하지 않은 말"}}})
+			var out memory.LearnReportResult
+			b, _ := json.Marshal(rep.StructuredContent)
+			_ = json.Unmarshal(b, &out)
+			if len(out.Items) != 2 || !out.Items[0].Applied || out.Items[1].Reason != memory.LearnRejectQuote {
+				t.Fatalf("교정 %+v", out)
+			}
+		}
+		if res := e.call("memory_learn_done", map[string]any{"ticket": tk}); res.IsError {
+			t.Fatalf("done: %s", text(res))
+		}
+		e.now = e.now.Add(25 * time.Hour)
+	}
+	for _, w := range want {
+		if r := []rune(w); len(r) > 500 {
+			w = string(r[:500]) + "…"
+		}
+		if got[w] != 1 {
+			t.Errorf("%.20q가 %d번 나왔습니다", w, got[w])
+		}
+	}
+}
+
+// recordFile writes lines as the record of session under dir, notes its path (and the session it carries on from), and counts requests at the
+// times of reqs.
+func (e *learnEnv) recordFile(dir, session, parent string, lines []string, reqs ...time.Time) string {
+	e.t.Helper()
+	path := filepath.Join(dir, session+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, at := range reqs {
+		if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: learnTestHost, Session: session, Prompt: "요청", At: at.UnixMilli()}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	res, err := transcript.Reader{}.Read(e.s, learnTestHost, session, path) // 훅처럼 읽어 경로와 앞 세션을 남긴다
+	if err != nil || !res.Applied {
+		e.t.Fatalf("read %+v %v", res, err)
+	}
+	if c, _, err := e.s.TranscriptCursor(learnTestHost, session); err != nil || c.ParentSession != parent {
+		e.t.Fatalf("%s carries on from %q, want %q (%v)", session, c.ParentSession, parent, err)
+	}
+	return path
+}
+
+func wordLine(at time.Time, words string) string {
+	return fmt.Sprintf(`{"type":"user","timestamp":%q,"origin":{"kind":"human"},"message":{"role":"user","content":%q}}`, at.UTC().Format(time.RFC3339Nano), words)
+}
+
+func answerLine(at time.Time, text string) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`, at.UTC().Format(time.RFC3339Nano), text)
+}
+
+// givenWords takes every page of a run and gives each session's user words and all turns, then finishes the run.
+func (e *learnEnv) givenWords() (words, turns map[string][]string) {
+	e.t.Helper()
+	words, turns = map[string][]string{}, map[string][]string{}
+	tk := e.ticket()
+	for page := 1; ; page++ {
+		res := e.call("memory_learn_material", map[string]any{"ticket": tk, "page": page})
+		if res.IsError {
+			e.t.Fatalf("material: %s", text(res))
+		}
+		m := decodeMaterial(e.t, res)
+		for _, ss := range m.Sessions {
+			if ss.Digest == nil {
+				continue
+			}
+			turns[ss.Session] = append(turns[ss.Session], ss.Digest.Turns...)
+			for _, turn := range ss.Digest.Turns {
+				if w, ok := strings.CutPrefix(turn, memory.LearnTurnUser); ok {
+					words[ss.Session] = append(words[ss.Session], w)
+				}
+			}
+		}
+		if !m.More {
+			break
+		}
+	}
+	if res := e.call("memory_learn_done", map[string]any{"ticket": tk}); res.IsError {
+		e.t.Fatalf("done: %s", text(res))
+	}
+	return words, turns
+}
+
+// 갈라져 나온 세션의 기록에는 앞 세션의 줄이 옛 시각 그대로 들어 있다. 어느 쪽을 먼저 읽든 한 말은 한 번만 나온다. 자기 첫 말의 바로 앞
+// 답은 베껴진 부분에서 오고, 베껴진 말의 인용도 그 세션에서 한 말로 받는다.
+func TestLearnTools_앞_세션에서_베껴진_말은_한_번만_나온다(t *testing.T) {
+	for _, childFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("이어받은_세션을_먼저_%v", childFirst), func(t *testing.T) {
+			if childFirst && os.Getuid() == 0 {
+				t.Skip("root opens every file")
+			}
+			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+			dir := t.TempDir()
+			t0 := e.now.Add(-30 * time.Hour)
+			copied := []string{wordLine(t0, "앞 세션의 첫 말"), answerLine(t0.Add(time.Minute), "앞 세션의 답"), wordLine(t0.Add(2*time.Minute), "앞 세션의 둘째 말"), answerLine(t0.Add(3*time.Minute), "갈라지기 앞의 답")}
+			fork := t0.Add(time.Hour)
+			if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityStart, Host: learnTestHost, Session: "child", At: fork.UnixMilli()}); err != nil {
+				t.Fatal(err)
+			}
+			child := func() {
+				lines := append([]string{`{"type":"derived-from","sessions":[{"id":"parent","via":"fork"}]}`}, copied...)
+				e.recordFile(dir, "child", "parent", append(lines, wordLine(fork.Add(time.Second), "갈라진 뒤의 말")), fork.Add(time.Second))
+			}
+			parent := func(at time.Time) {
+				e.recordFile(dir, "parent", "", append(slices.Clone(copied), wordLine(at, "앞 세션에서 이어 한 말")), t0, t0.Add(2*time.Minute), at)
+			}
+			got := map[string][]string{}
+			take := func() (turns map[string][]string) {
+				words, turns := e.givenWords()
+				for id, w := range words {
+					got[id] = append(got[id], w...)
+				}
+				e.now = e.now.Add(25 * time.Hour)
+				return turns
+			}
+			child()
+			var turns map[string][]string
+			if childFirst { // 앞 세션의 기록은 있지만 처음에 열지 못한다: 이어받은 세션만 먼저 확정된다
+				parent(t0.Add(2 * time.Hour))
+				if err := os.Chmod(filepath.Join(dir, "parent.jsonl"), 0); err != nil {
+					t.Fatal(err)
+				}
+				turns = take()
+				if len(got["parent"]) != 0 || len(got["child"]) == 0 {
+					t.Fatalf("first run %v", got)
+				}
+				if err := os.Chmod(filepath.Join(dir, "parent.jsonl"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				e.addSessions(10)
+				take()
+			} else {
+				parent(t0.Add(2 * time.Hour))
+				turns = take()
+			}
+			if !slices.Equal(got["child"], []string{"갈라진 뒤의 말"}) || !slices.Equal(got["parent"], []string{"앞 세션의 첫 말", "앞 세션의 둘째 말", "앞 세션에서 이어 한 말"}) {
+				t.Fatalf("words %v", got)
+			}
+			if !slices.Equal(turns["child"], []string{"A: 갈라지기 앞의 답", "U: 갈라진 뒤의 말"}) {
+				t.Fatalf("child turns %q", turns["child"])
+			}
+			if ok, err := (transcript.Reader{}).Said(e.s, learnTestHost, "child", "앞 세션의 첫 말"); err != nil || !ok {
+				t.Fatalf("a copied word is in the child's record: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// 앞 세션의 활동은 남았지만 기록을 읽을 길이 없으면(경로를 모르거나 파일이 없다) 앞 세션은 아무 말도 주지 못한다. 베껴진 말은 이어받은
+// 세션이 준다.
+func TestLearnTools_앞_세션의_기록이_없으면_베껴진_말을_이어받은_세션이_준다(t *testing.T) {
+	for name, known := range map[string]bool{"경로를_모른다": false, "파일이_없어졌다": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+			dir := t.TempDir()
+			t0 := e.now.Add(-30 * time.Hour)
+			fork := t0.Add(time.Hour)
+			copied := wordLine(t0, "앞 세션의 말")
+			if known {
+				if err := os.Remove(e.recordFile(dir, "parent", "", []string{copied}, t0)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: learnTestHost, Session: "parent", Prompt: "요청", At: t0.UnixMilli()}); err != nil {
+				t.Fatal(err)
+			}
+			e.recordFile(dir, "child", "parent", []string{`{"type":"derived-from","sessions":[{"id":"parent","via":"fork"}]}`, copied, wordLine(fork, "갈라진 뒤의 말")}, fork)
+			words, _ := e.givenWords()
+			if len(words["parent"]) != 0 || !slices.Equal(words["child"], []string{"앞 세션의 말", "갈라진 뒤의 말"}) {
+				t.Fatalf("words %v", words)
+			}
+		})
+	}
+}
+
+// 읽지 못한 기록을 읽은 것으로 적지 않는다: 권한이 없어 열지 못한 세션은 오류로 세고, 다시 열리면 다음 정리가 처음 말부터 준다.
+func TestLearnTools_열지_못한_기록은_다음_정리가_읽는다(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	at := e.now.Add(-20 * time.Hour)
+	path := e.recordFile(t.TempDir(), "locked", "", []string{wordLine(at, "잠긴 기록의 말")}, at)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	tk := e.ticket()
+	if m, _ := e.material(tk); m.DigestErrors != 1 {
+		t.Fatalf("digest errors %d", m.DigestErrors)
+	}
+	e.call("memory_learn_done", map[string]any{"ticket": tk})
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.now.Add(25 * time.Hour)
+	e.addSessions(10)
+	if words, _ := e.givenWords(); !slices.Equal(words["locked"], []string{"잠긴 기록의 말"}) {
+		t.Fatalf("words %v", words)
 	}
 }

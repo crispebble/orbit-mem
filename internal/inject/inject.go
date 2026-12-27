@@ -430,16 +430,28 @@ func CandidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 	return byID, out, err
 }
 
-// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning and the kinds of the memories.
+// candidatesAt is CandidatesAt with what the work recall judges by: opts.Meaning, the kinds of the memories and the
+// current memories themselves, so the find does not read them again.
 func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy, error) {
-	by := memory.RecallBy{Mean: opts.Meaning}
 	active, err := s.List(memory.StateCurrent)
 	if err != nil {
-		return nil, nil, by, err
+		return nil, nil, memory.RecallBy{Mean: opts.Meaning}, err
 	}
 	vw, _ := s.Viewer()
+	byID, out, by := candidatesOf(active, vw, pl, opts, bundle)
+	return byID, out, by, nil
+}
+
+// candidatesOf is candidatesAt of the current memories active, judged by vw. vw is read after active: a memory
+// saved on a topic in between would else not be its topic's head and be left out as an older value.
+func candidatesOf(active []memory.Memory, vw memory.Viewer, pl place.Place, opts Options, bundle []string) (map[string]memory.Memory, map[string]string, memory.RecallBy) {
+	by := memory.RecallBy{Mean: opts.Meaning}
 	if by.Mean != nil {
 		by.Kinds = vw.RecallKinds(active)
+	}
+	by.Known = make(map[string]memory.Memory, len(active))
+	for _, m := range active {
+		by.Known[m.ID] = m
 	}
 	inBundle := map[string]bool{}
 	for _, id := range bundle {
@@ -462,7 +474,7 @@ func candidatesAt(s *memory.Store, pl place.Place, opts Options, bundle []string
 			byID[m.ID] = m
 		}
 	}
-	return byID, out, by, nil
+	return byID, out, by
 }
 
 // PromptInjectionWith is PromptInjection in the given form.
@@ -500,6 +512,7 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	if err != nil {
 		return inj.done(&b), plan
 	}
+	by.Cover = coverNeeded(cfg, byID, idSet(bundleIDs))
 	news := ""
 	if ok {
 		news = sessionNews(s, &inj, host, session, bundleIDs, byID)
@@ -870,32 +883,19 @@ func (th thresholds) coverFor(n int) float64 {
 	return th.cover
 }
 
-// words are the words of text the recall matches, as s's recall takes them (memory.Store.RecallWords): a
-// request's meaningful words, a task's content words. When the store cannot be read they are the words
-// without it (the recall fails then anyway).
+// words are the words of a request the recall matches (memory.Store.RecallWords). When the store cannot be read
+// they are the words without it (the recall fails then anyway). The recall of a task takes its words and its
+// memories from memory.TaskSearch instead (taskRecall).
 func (th thresholds) words(s *memory.Store, text string) []string {
-	var words []string
-	var err error
-	if th.task {
-		if words, err = s.TaskRecallWords(text); err != nil {
-			return memory.TaskWords(text)
-		}
-		return words
-	}
-	if words, err = s.RecallWords(text); err != nil {
+	words, err := s.RecallWords(text)
+	if err != nil {
 		return memory.MeaningfulWords(text)
 	}
 	return words
 }
 
-// hits are the memories in states that text matches, measured as this recall measures them.
-func (th thresholds) hits(s *memory.Store, text string, states ...string) ([]memory.RecallHit, error) {
-	if th.task {
-		return s.TaskRecallHitsIn(text, states...)
-	}
-	if len(states) > 0 {
-		return s.RecallHitsIn(text, states...)
-	}
+// hits are the current memories a request matches, measured as th.mean says.
+func (th thresholds) hits(s *memory.Store, text string) ([]memory.RecallHit, error) {
 	return s.RecallHitsMeaning(text, th.mean)
 }
 
@@ -922,8 +922,8 @@ func recallHitsOf(s *memory.Store, cfg config.Config, th thresholds, pl place.Pl
 	return rankHits(s, cfg, memory.Viewer{}, pl, prompt, kept) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다
 }
 
-// found are the live memories prompt matches, as this recall measures them: none when prompt has fewer words
-// than the recall needs or the find fails. One find serves the recall and its old-version count (oldVersions).
+// found are the live memories a request matches, as this recall measures them: none when prompt has fewer words
+// than the recall needs or the find fails.
 func (th thresholds) found(s *memory.Store, prompt string) []memory.RecallHit {
 	if len(th.words(s, prompt)) < max(minRecallWords, th.minWords) {
 		return nil
@@ -960,6 +960,28 @@ func floorOf(th thresholds, found []memory.RecallHit, byID map[string]memory.Mem
 func sureHits(th thresholds, found []memory.RecallHit, byID map[string]memory.Memory, held map[string]bool) []memory.RecallHit {
 	hits, floor := floorOf(th, found, byID, held)
 	return slices.DeleteFunc(hits, func(h memory.RecallHit) bool { return !reaches(h, floor) })
+}
+
+// coverNeeded says for which hits of the request recall the matched words are measured (memory.RecallBy.Cover):
+// matching the words reads the whole text of a memory, so only the hits a rule reads pay for it. byID are the candidates of
+// this request and held the session's bundle: no rule reads another memory. Two rules read the words: the sure tier
+// (passWords, which the relative floor and wordLines also ask of a hit with a vector, by its keyword score) and the
+// candidate gate, both only from their least word score up; and the order of the sure lines (rankHits), which also
+// holds a hit that passed by its combined score alone. A diagnosis does not set it: it names the words of memories
+// below every threshold.
+func coverNeeded(cfg config.Config, byID map[string]memory.Memory, held map[string]bool) func(memory.Hit) bool {
+	least := min(requestThresholds(cfg).score, candidateGateOf(cfg).minScore-scoreSlack)
+	return func(h memory.Hit) bool {
+		id := h.Memory.ID
+		if _, ok := byID[id]; !ok && !held[id] {
+			return false
+		}
+		word := h.Score
+		if h.Combined {
+			word = h.Keyword
+		}
+		return word > 0 && word >= least || h.Combined && h.Score >= sureCombined-scoreSlack
+	}
 }
 
 // reaches says whether a hit that passed the gate is at the relative floor, which is for the hits without a vector.

@@ -98,7 +98,8 @@ func TestCleanup_정의의_tools는_다섯_개뿐이다(t *testing.T) {
 // 끝 기준: 본문이 재료 받기·항목 모으기·50개 이하 한 표·완료 부르기·애매하면 남김을 말하고, 항목 종류와 칸은 T6의 LearnItem과 같다.
 func TestCleanup_본문이_T6_항목_모양과_맞는다(t *testing.T) {
 	_, body := cleanupDef(t)
-	for _, want := range []string{"memory_learn_material", "memory_learn_report", "memory_learn_done", "memory_find", "memory_get", "{ticket}", "{ticket, items}"} {
+	for _, want := range []string{"memory_learn_material", "memory_learn_report", "memory_learn_done", "memory_find", "memory_get", "{ticket}", "{ticket, page}", "`more`가 `true`", "{ticket, items}",
+		"`" + memory.LearnTurnUser + "`", "`" + memory.LearnTurnAssistant + "`", "`" + memory.LearnTurnTool + "`"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("본문에 %q가 없습니다", want)
 		}

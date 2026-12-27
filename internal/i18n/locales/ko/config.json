@@ -6,6 +6,7 @@
   "config.err.language": "language는 en 또는 ko입니다: %q",
   "config.err.read": "설정 파일을 읽을 수 없습니다(%s): %w",
   "config.err.recall_chars": "recallChars는 100-%d입니다: %d",
+  "config.err.auto_learn_pages": "autoLearnPages는 %d-%d입니다(정리 한 번이 읽는 재료의 쪽 수): %d",
   "config.err.backup_keep": "backupKeep은 1 이상이어야 합니다",
   "config.err.history_days": "historyDays는 0(모두 남김)이거나 %d~%d입니다(주입 기록과 세션 표시를 그대로 두는 날수): %d",
   "config.err.snapshot_keep": "snapshotKeep은 0(모두 남김)~%d입니다(바꾸기 전에 만든 사본을 종류마다 남길 개수): %d",

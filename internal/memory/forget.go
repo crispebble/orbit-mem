@@ -73,6 +73,7 @@ var forgetTables = []forgetTable{
 	{idColumn{"memory_index_late", "memory_id"}, forgetCustom}, // unindexTx
 	{idColumn{"activity", "session"}, forgetCustom},            // 일지에서 옮긴 줄: JournalSession(id)
 	{idColumn{"events", "data"}, forgetCustom},                 // correction·memory.used만
+	{idColumn{"learn_shown", "key"}, forgetCustom},             // 배우는 정리가 보인 기억과 짝(forgetShownTx)
 }
 
 // keepTables are the memory id columns Forget leaves as they are (명세 5.3 「글만 비움」·「id만 남김」).
@@ -308,6 +309,8 @@ func forgetCustomTx(tx *sql.Tx, table string, ids []string) error {
 		return nil
 	case "events":
 		return forgetEventsTx(tx, ids)
+	case "learn_shown":
+		return forgetShownTx(tx, ids)
 	}
 	return fmt.Errorf("forget: no way to clear %s", table) // forgetTables에 custom 표를 더하고 여기를 빠뜨린 것
 }

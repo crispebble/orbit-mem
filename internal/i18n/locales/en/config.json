@@ -6,6 +6,7 @@
   "config.err.language": "language is en or ko: %q",
   "config.err.read": "cannot read the settings file (%s): %w",
   "config.err.recall_chars": "recallChars is 100-%d: %d",
+  "config.err.auto_learn_pages": "autoLearnPages is %d-%d (how many pages of material one cleanup reads): %d",
   "config.err.backup_keep": "backupKeep is 1 or more",
   "config.err.history_days": "historyDays is 0 (keep everything) or %d-%d (the days injection records and session marks are kept as they are): %d",
   "config.err.snapshot_keep": "snapshotKeep is 0 (keep everything) to %d (how many of the copies made before a change are kept, for each kind): %d",

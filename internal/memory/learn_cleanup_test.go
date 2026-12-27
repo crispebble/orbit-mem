@@ -11,9 +11,22 @@ import (
 // 정리 에이전트 보고의 시험: 승인 없이 바로 적용되는 항목 열 가지, 항목마다 입구 검사와
 // 상시 핵심 한도, 보고 한 번 = 변경 하나, 교정 인용과 대화 요지 대조.
 
-// digestWith is LearnOptions whose digest of every session holds prompts as the person's words.
+// digestWith is LearnOptions for which the person said prompts, and nothing else, in every session and window.
 func digestWith(prompts ...string) LearnOptions {
-	return LearnOptions{Digest: func(host, session string) (LearnDigest, error) { return LearnDigest{Prompts: prompts}, nil }}
+	return LearnOptions{
+		Digest: func(host, session string, w LearnWindow) (LearnDigest, error) {
+			d := LearnDigest{Through: w.Until, Readable: true, Spoke: true}
+			for _, p := range prompts {
+				d.Turns = append(d.Turns, LearnTurnUser+p)
+			}
+			return d, nil
+		},
+		Said: func(host, session, quote string) (bool, error) {
+			return slices.ContainsFunc(prompts, func(p string) bool {
+				return strings.Contains(strings.Join(strings.Fields(p), " "), quote)
+			}), nil
+		},
+	}
 }
 
 func addItem(sid, title, body string) LearnItem {
@@ -417,8 +430,9 @@ func TestLearnCleanup_사람이_되돌린_같은_변경은_다시_하지_않는�
 	}
 }
 
-// N-6(명세 F-2): 교정 인용은 그 세션의 대화 요지(사용자 발화)에 있어야 센다. 요지에 없거나 요지를 읽지 못하면 그 항목을 거절한다.
-func TestLearnCleanup_교정_인용은_대화_요지와_맞아야_한다(t *testing.T) {
+// N-6(명세 F-2): 교정 인용은 그 세션에서 사용자가 한 말이어야 센다. 한 적 없는 말이거나 기록을 읽지 못하면 그 항목을 거절한다. 재료의
+// 줄 머리 표지(U:)까지 옮긴 인용은 표지를 떼고 본다.
+func TestLearnCleanup_교정_인용은_그_세션에서_사용자가_한_말이어야_한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	tk, ids := materialRun(t, s, LearnOptions{})
 	said := "배포는 금요일 오후에   하지 말라고 했잖아"
@@ -432,15 +446,19 @@ func TestLearnCleanup_교정_인용은_대화_요지와_맞아야_한다(t *test
 	rs = report(t, s, tk, LearnOptions{}, // 요지를 못 읽는 연결
 		LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[2], Quote: said})
 	wantResult(t, rs[0], false, LearnRejectQuote)
-	failing := LearnOptions{Digest: func(host, session string) (LearnDigest, error) { return LearnDigest{}, fmt.Errorf("읽지 못함") }}
+	failing := LearnOptions{Said: func(host, session, quote string) (bool, error) { return true, fmt.Errorf("읽지 못함") }}
 	rs = report(t, s, tk, failing, LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[2], Quote: said})
 	wantResult(t, rs[0], false, LearnRejectQuote)
 	if eventCount(t, s, EventCorrection) != 1 {
 		t.Fatalf("교정 사건 %d", eventCount(t, s, EventCorrection))
 	}
 	// 거절된 인용은 세지 않았으니 요지가 맞으면 나중에 받는다.
-	rs = report(t, s, tk, o, LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[1], Quote: "그 전에 한 말"})
+	rs = report(t, s, tk, o, LearnItem{Kind: LearnCorrection, Host: learnHost, Session: ids[1], Quote: "U: 그 전에 한 말"})
 	wantResult(t, rs[0], true, "")
+	evs, err := s.Events(EventFilter{FromDay: "0000", ToDay: "9999", KindPrefix: EventCorrection})
+	if err != nil || strings.Contains(string(evs[0].Data)+string(evs[1].Data), "U: ") {
+		t.Fatalf("표지가 인용에 남았다: %v %v", evs, err)
+	}
 }
 
 // 반복 교정 표시는 남는다: 같은 대상을 서로 다른 세션에서 고치면(정책의 세션 수) 정리 보고의 교정도 센다.

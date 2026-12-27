@@ -251,21 +251,29 @@ func TestTranscriptRead_새_줄이_상한보다_많으면_끝부터_읽는다(t 
 	}
 }
 
-// 경로가 없거나(빈 값, 상대 경로), 파일이 아직 없거나(세션 첫 요청 때), 일반 파일이 아니거나, 세션을 모르면 오류 없이
-// 건너뛴다(V-10). 아무것도 쓰지 않는다.
+// 경로가 없거나(빈 값, 상대 경로), 읽을 것이 아직 없거나(세션 첫 요청 때), 일반 파일이 아니거나, 세션을 모르면 오류 없이
+// 건너뛴다(V-10). 곧 생길 기록이면 그 경로만 남긴다: 요청이 하나뿐인 세션은 다시 읽을 때가 없어, 지금 남기지 않으면 정리가 그 기록을
+// 찾지 못한다.
 func TestTranscriptRead_경로가_없거나_못_읽으면_건너뛴다(t *testing.T) {
 	dir := t.TempDir()
 	s := testStore(t)
 	writeLines(t, filepath.Join(dir, "ok.jsonl"), said("세션을 모르면 읽지 않는 요청", 1))
-	empty := filepath.Join(dir, "empty.jsonl")
+	empty, partial := filepath.Join(dir, "empty.jsonl"), filepath.Join(dir, "partial.jsonl")
 	os.WriteFile(empty, nil, 0o600)
-	for _, c := range []struct{ session, path string }{
-		{"s-1", ""},
-		{"s-1", "relative/s-1.jsonl"},
-		{"s-1", filepath.Join(dir, "not-yet.jsonl")},
-		{"s-1", dir},
-		{"s-1", empty},
-		{"", filepath.Join(dir, "ok.jsonl")},
+	os.WriteFile(partial, said("아직 쓰는 중인 줄이다", 1), 0o600)
+	want := map[string]string{}
+	for _, c := range []struct {
+		session, path string
+		kept          bool
+	}{
+		{"no-path", "", false},
+		{"relative", "relative/s-1.jsonl", false},
+		{"folder", dir, false},
+		{"", filepath.Join(dir, "ok.jsonl"), false},
+		{"not-yet", filepath.Join(dir, "not-yet.jsonl"), true},
+		{"no-folder-yet", filepath.Join(dir, "later", "s-1.jsonl"), true},
+		{"empty", empty, true},
+		{"partial", partial, true},
 	} {
 		res, err := Reader{}.Read(s, host, c.session, c.path)
 		if err != nil || res.Applied || res.Heard != 0 {
@@ -274,11 +282,65 @@ func TestTranscriptRead_경로가_없거나_못_읽으면_건너뛴다(t *testin
 		if err := (Reader{}).Record(s, host, c.session, c.path); err != nil {
 			t.Errorf("record %q: %v", c.path, err)
 		}
+		if c.kept {
+			want[c.session] = c.path
+		}
 	}
 	var n int
 	s.DB().QueryRow(`SELECT count(*) FROM transcript_cursors`).Scan(&n)
-	if n != 0 {
-		t.Fatalf("cursors %d", n)
+	if n != len(want) {
+		t.Fatalf("cursors %d, want %d", n, len(want))
+	}
+	for session, path := range want {
+		cur, found, err := s.TranscriptCursor(host, session)
+		if cur.UpdatedAt = 0; err != nil || !found || cur != (memory.TranscriptCursor{Path: path}) {
+			t.Errorf("%s: cursor %+v %v %v", session, cur, found, err)
+		}
+	}
+}
+
+// 경로가 먼저 남은 세션의 첫 읽기는 남은 것이 없던 세션의 첫 읽기와 같다: 끝에서 상한만큼 읽고, 앞 세션은 파일 머리에서 찾고, 그 뒤로
+// 이어 읽는다.
+func TestTranscriptRead_경로가_먼저_남아도_첫_읽기는_같다(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s-new.jsonl")
+	s := testStore(t)
+	late := said("지운 뒤에 새로 한 요청이다", 50)
+	r := Reader{FirstBytes: int64(len(late)) + 100}
+	if res, err := r.Read(s, host, "s-new", path); err != nil || res.Applied {
+		t.Fatalf("%+v %v", res, err)
+	}
+	writeLines(t, path, derivedFrom("s-old", "clear"), said("오래된 요청이다", 1), filler(8000), late)
+	first, fresh := mustRead(t, r, s, "s-new", path), mustRead(t, r, testStore(t), "s-new", path)
+	if first != fresh || !first.Applied || first.Heard != 1 {
+		t.Fatalf("first %+v, without the path %+v", first, fresh)
+	}
+	if cur, _, _ := s.TranscriptCursor(host, "s-new"); cur.Offset != first.To || cur.ParentSession != "s-old" || cur.ParentVia != "clear" {
+		t.Fatalf("cursor %+v", cur)
+	}
+	appendBytes(t, path, append(said("이어서 한 요청이다", 51), '\n'))
+	if res := mustRead(t, r, s, "s-new", path); !res.Applied || res.From != first.To || res.Heard != 1 {
+		t.Fatalf("next %+v", res)
+	}
+}
+
+// 이미 읽은 세션의 기록이 없어지거나 비어도 읽은 위치와 경로는 그대로다.
+func TestTranscriptRead_기록이_없어져도_읽은_위치는_그대로다(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s-1.jsonl")
+	writeLines(t, path, said("먼저 읽은 요청이다", 1))
+	s := testStore(t)
+	mustRead(t, Reader{}, s, "s-1", path)
+	before, _, _ := s.TranscriptCursor(host, "s-1")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, trail := range []string{path, filepath.Join(dir, "not-yet.jsonl")} {
+		if err := (Reader{}).Record(s, host, "s-1", trail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after, _, _ := s.TranscriptCursor(host, "s-1"); after != before {
+		t.Fatalf("cursor %+v → %+v", before, after)
 	}
 }
 
