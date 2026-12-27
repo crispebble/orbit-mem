@@ -310,21 +310,34 @@ var (
 	beforeWord = regexp.MustCompile(`([\p{L}\p{N}_]+) ?$`)
 )
 
-// 날짜 낱말(「지난 주」「어제」)과 기간 표현(「3주 뒤」)은 뒤가 거기서 낱말이 끝나는 꼴일 때만 날짜로 바꾼다:
+// 주·달·해 낱말(「지난 주」「올해」)과 기간 표현(「3주 뒤」)은 뒤가 거기서 낱말이 끝나는 꼴일 때만 날짜로 바꾼다:
 // 이어지는 한글이 없거나, 이어지는 한글 전부가 아래 조사·어미(와 때를 덧붙이는 말·초·중·내·안)로 나뉠 때다.
 // 그 밖에는 더 긴 낱말의 첫머리로 본다(「지난 주입」「다음 주소」「3일 전체」). 막을 낱말을 하나씩 적지 않고
 // 허용할 꼬리를 적는 것은, 틀린 날짜를 쓰는 것이 안 바꾸는 것보다 나쁘기 때문이다. 꼬리를 더할 때는 그 글자로
-// 시작하는 낱말을 본다: 혼자 선 「인」(주인)·「치」(주치의)·「자」(주자)·「요」(주요)·「야」(그제야)·「전」「후」(전후)는 넣지 않는다.
+// 시작하는 낱말을 본다: 혼자 선 「인」(주인)·「치」(주치의)·「자」(주자)·「요」(주요)·「야」(주야)·「전」「후」(전후)는 넣지 않는다.
 var (
 	koTails = strings.Fields(`에 에서 에게 에야 에서야 엔 은 는 이 가 을 를 의 도 만 로 으로 와 과 랑 이랑 하고 나 이나 든 이든 라도
 		부터 부턴 까지 까진 쯤 경 께 마다 보다 처럼 만큼 밖에 조차 마저 부로 동안 말 초 중 내 안
 		다 고 며 면 죠 네 지만 이다 이고 이며 이면 이죠 이네 이지만 이야 이라 라고 라는 라서 라면 예요 이에요 입니다 인데 인지 일까
 		였다 였던 였음 였고 였지 였는데 였으며 였습니다 이었다 이었던 이었음 이었고 이었지 이었는데 이었으며 이었습니다 이어서 여서`)
-	// dayWords may follow one another without a space (「어제오늘」「내일모레」).
+	// dayWords are the words of a day. They are judged the other way round (deicticEnds): people write the next
+	// noun or verb right after them (「오늘자」「내일배포」「내일합니다」), so no list of tails can hold what follows,
+	// and they are dates unless they start one of dayLongerWords. They may also follow a week or month word.
 	dayWords = []string{"그저께", "그제", "어제", "오늘", "내일", "모레"}
+	// dayLongerWords are the words that only start like a day word and are no date.
+	dayLongerWords = []string{"오늘날", "그제야", "그제서야", "모레시계", "내일채움"}
 	// spanTails are tails only a span takes: it ends in 뒤·후·전, so no longer word of the date words comes of them.
 	spanTails = []string{"야", "인", "일"}
 )
+
+// deicticEnds says whether the date word w, followed by rest, is a word of its own: a day word unless it
+// starts one of dayLongerWords, any other one as endsKoWord says.
+func deicticEnds(w, rest string) bool {
+	if !slices.Contains(dayWords, w) {
+		return endsKoWord(rest, dayWords)
+	}
+	return !slices.ContainsFunc(dayLongerWords, func(long string) bool { return strings.HasPrefix(w+rest, long) })
+}
 
 // endsKoWord says whether the word before rest may end there: the Hangul rest starts with, if any, is all
 // tails (koTails and more). 「요」 counts only after another tail (「까지요」, not 「주요」).
@@ -405,7 +418,7 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 		note(m, to)
 		return to
 	})
-	s = replaceDeictic(s, deictic, func(rest string) bool { return endsKoWord(rest, dayWords) }, func(w string) string {
+	s = replaceDeictic(s, deictic, deicticEnds, func(w string) string {
 		switch strings.ReplaceAll(w, " ", "") {
 		case "그저께", "그제":
 			return date(now.AddDate(0, 0, -2))
@@ -438,7 +451,7 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 		}
 		return w
 	}, note)
-	s = replaceDeictic(s, enWord, func(string) bool { return true }, func(w string) string {
+	s = replaceDeictic(s, enWord, func(string, string) bool { return true }, func(w string) string {
 		switch strings.ToLower(w) {
 		case "today":
 			return "on " + date(now)
@@ -496,12 +509,12 @@ func replaceKoSpans(s string, to func(p []string) string, kept func(event, span 
 
 // replaceDeictic replaces the words re finds where ends says the word stops there (오늘날 is "nowadays",
 // not a day).
-func replaceDeictic(s string, re *regexp.Regexp, ends func(rest string) bool, to func(string) string, note func(string, string)) string {
+func replaceDeictic(s string, re *regexp.Regexp, ends func(word, rest string) bool, to func(string) string, note func(string, string)) string {
 	var b strings.Builder
 	last := 0
 	for _, loc := range re.FindAllStringIndex(s, -1) {
 		w := s[loc[0]:loc[1]]
-		if !ends(s[loc[1]:]) {
+		if !ends(w, s[loc[1]:]) {
 			continue
 		}
 		r := to(w)
