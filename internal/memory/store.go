@@ -1174,6 +1174,10 @@ type UpdateInput struct {
 	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
+	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
+	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a
+	// reviewed mark (ReviewedWith): the period alone would put it in again with nobody having looked at it.
+	ReviewAfterDays int
 }
 
 // Update edits a memory and records a new version. Any writer changes any memory, the user's words included,
@@ -1371,6 +1375,15 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if in.Topic != nil {
 		m.Topic = TopicKey(*in.Topic)
 	}
+	if in.ReviewAfterDays != 0 {
+		if err := checkReviewDays(in.ReviewAfterDays); err != nil {
+			return m, nil, err
+		}
+		m.ReviewDays = in.ReviewAfterDays
+		if held && in.ReviewAfterDays >= DefaultReviewDays && !saysOtherwise(before, m) {
+			return m, nil, i18n.Errorf("memory.err.review_held_period", ErrInvalid, DefaultReviewDays)
+		}
+	}
 	if in.State != nil {
 		if !contains(States, *in.State) {
 			return m, nil, i18n.Errorf("memory.err.state_value", ErrInvalid)
@@ -1439,18 +1452,21 @@ func (s *Store) afterUpdate(p updatePost) {
 // a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them.
 func confirmsReview(in UpdateInput, srcs []Source, held bool, before, after Memory) bool {
 	if held {
-		return before.Title != after.Title || BodyKey(before.Body) != BodyKey(after.Body)
+		return saysOtherwise(before, after)
 	}
-	return in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
+	return in.ReviewAfterDays != 0 || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
 		in.Scope != nil || in.Project != nil || in.Topic != nil || len(srcs) > 0
 }
+
+// saysOtherwise says whether the title or the body of b is not that of a.
+func saysOtherwise(a, b Memory) bool { return a.Title != b.Title || BodyKey(a.Body) != BodyKey(b.Body) }
 
 // sameContent says whether b says what a says: the same body by BodyKey and every other field an edit can change
 // as it is.
 func sameContent(a, b Memory) bool {
 	return a.Kind == b.Kind && a.Title == b.Title && BodyKey(a.Body) == BodyKey(b.Body) && slices.Equal(a.Tags, b.Tags) &&
 		slices.Equal(a.Tools, b.Tools) && slices.Equal(a.Aliases, b.Aliases) && a.Scope == b.Scope && a.Project == b.Project &&
-		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason
+		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason && a.ReviewDays == b.ReviewDays
 }
 
 // screenEntry is ScreenEntry for the fields an update gives and its new sources srcs.

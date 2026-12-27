@@ -73,12 +73,22 @@ func (in *SaveInput) validateLifecycle() error {
 	if r == RetentionDurable && in.ReviewAfterDays == 0 {
 		in.ReviewAfterDays = DefaultReviewDays
 	}
-	if in.ReviewAfterDays < 0 || in.ReviewAfterDays > maxReviewDays {
-		return i18n.Errorf("memory.err.review_days", ErrInvalid, maxReviewDays)
+	if in.ReviewAfterDays != 0 {
+		if err := checkReviewDays(in.ReviewAfterDays); err != nil {
+			return err
+		}
 	}
 	in.Topic = TopicKey(in.Topic)
 	if len([]rune(in.Topic)) > 200 {
 		return i18n.Errorf("memory.err.topic_size", ErrInvalid)
+	}
+	return nil
+}
+
+// checkReviewDays refuses a review period outside 1 to maxReviewDays days.
+func checkReviewDays(days int) error {
+	if days < 1 || days > maxReviewDays {
+		return i18n.Errorf("memory.err.review_days", ErrInvalid, maxReviewDays)
 	}
 	return nil
 }
@@ -105,7 +115,7 @@ func (in SaveInput) lifecycle(m *Memory, at int64) {
 // its title and body) leaves it. A volatile memory with no period of its own has its expiry instead and no review
 // date.
 func (m *Memory) confirm(now int64) {
-	if m.Retention == RetentionVolatile && m.ReviewAt == 0 {
+	if m.Retention == RetentionVolatile && m.ReviewAt == 0 && m.ReviewDays <= 0 {
 		return
 	}
 	days := m.ReviewDays
@@ -265,12 +275,18 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 // date moves on by its cadence (90 days when it has none) from now. It keeps
 // the memory's content. Any writer may mark it (「reviewed는 아무나」).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
-	m, _, err := s.ReviewedWith(id, w)
+	m, _, err := s.ReviewedWith(id, 0, w)
 	return m, err
 }
 
-// ReviewedWith is Reviewed that also gives the ledger line of the change.
-func (s *Store) ReviewedWith(id string, w Who) (Memory, string, error) {
+// ReviewedWith is Reviewed that also gives the ledger line of the change. days, when not 0, is the memory's review
+// period from now on (1 to 3,650).
+func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error) {
+	if days != 0 {
+		if err := checkReviewDays(days); err != nil {
+			return Memory{}, "", err
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Memory{}, "", err
@@ -282,6 +298,9 @@ func (s *Store) ReviewedWith(id string, w Who) (Memory, string, error) {
 	}
 	if m.State != StateCurrent {
 		return m, "", i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
+	}
+	if days != 0 {
+		m.ReviewDays = days
 	}
 	if m.ReviewDays <= 0 {
 		m.ReviewDays = DefaultReviewDays

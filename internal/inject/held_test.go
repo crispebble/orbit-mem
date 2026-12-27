@@ -41,10 +41,14 @@ func pin(t *testing.T, s *memory.Store, m memory.Memory) {
 	}
 }
 
+// reviewLineRe is the session start's count line.
+var reviewLineRe = regexp.MustCompile(`(?m)^` + reviewMark + `.*$`)
+
 // gone fails when the injection names m anywhere: its id or its title.
 func gone(t *testing.T, path string, inj Injection, m memory.Memory) {
 	t.Helper()
-	if slices.Contains(inj.MemoryIDs, m.ID) || strings.Contains(inj.Text, m.ID) || strings.Contains(inj.Text, m.Title) {
+	rest := reviewLineRe.ReplaceAllString(inj.Text, "") // 개수 줄은 빠진 기억의 id를 말한다
+	if slices.Contains(inj.MemoryIDs, m.ID) || strings.Contains(rest, m.ID) || strings.Contains(inj.Text, m.Title) {
 		t.Errorf("%s: 확인 전까지 넣지 않을 「%s」가 들어갔습니다:\n%s", path, m.Title, inj.Text)
 	}
 }
@@ -310,7 +314,7 @@ func TestHeld_재검토_개수_줄은_함께_세고_빠지는_건수를_말한�
 	heldRule(t, s, "점검 창 하나", shortDays)
 	heldRule(t, s, "점검 창 둘", shortDays)
 	later(s, past)
-	if got := line("B"); !strings.HasPrefix(got, reviewMark+" 3건(2건은 확인 전까지 넣지 않음) —") {
+	if got := line("B"); !strings.HasPrefix(got, reviewMark+" 3건(2건은 확인 전까지 넣지 않음: ") {
 		t.Fatalf("빠지는 건수 줄: %q", got)
 	}
 }
@@ -424,5 +428,30 @@ func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testi
 	// 알린 변경은 본 것이 된다.
 	if again := SessionBundle(s, cfg, here, "claude", "D"); strings.Contains(again.Text, changedHeading) {
 		t.Errorf("알린 변경이 다시 나왔습니다:\n%s", again.Text)
+	}
+}
+
+// 빠진 것을 사람과 AI가 알 수 있게, 개수 줄이 확인 전까지 넣지 않는 기억의 id를 세 개까지 말한다.
+func TestHeld_세션_시작의_개수_줄은_넣지_않는_기억의_id를_말한다(t *testing.T) {
+	s := store(t)
+	cfg := config.Default()
+	var ids []string
+	save := func(title string) {
+		ids = append(ids, heldRule(t, s, title, shortDays).ID)
+		later(s, time.Minute)
+	}
+	save("점검 첫째 규칙")
+	later(s, past)
+	one := SessionBundle(s, cfg, here, "claude", "A")
+	if want := reviewMark + " 1건(1건은 확인 전까지 넣지 않음: " + ids[0] + ") — "; !strings.Contains(one.Text, want) {
+		t.Fatalf("%q가 있어야 합니다:\n%s", want, one.Text)
+	}
+	for _, title := range []string{"점검 둘째 규칙", "점검 셋째 규칙", "점검 넷째 규칙", "점검 다섯째 규칙"} {
+		save(title)
+	}
+	later(s, past)
+	start := SessionBundle(s, cfg, here, "claude", "B")
+	if want := reviewMark + " 5건(5건은 확인 전까지 넣지 않음: " + strings.Join(ids[:3], "·") + " 외 2건) — 쓰기 전에"; !strings.Contains(start.Text, want) {
+		t.Fatalf("%q가 있어야 합니다:\n%s", want, start.Text)
 	}
 }

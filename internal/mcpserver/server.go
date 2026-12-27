@@ -995,6 +995,10 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}
+	// 짧은 주기를 준 저장: 언제부터 넣지 않는지 알린다. 휘발 기억은 만료가 끝낸다.
+	if si.ReviewAfterDays > 0 && m.ReviewDays > 0 && m.ReviewDays < memory.DefaultReviewDays && m.Retention != memory.RetentionVolatile {
+		out.Warnings = append(out.Warnings, i18n.T("memory.save.short_review", m.ReviewDays))
+	}
 	return out, nil
 }
 
@@ -1060,6 +1064,7 @@ type UpdateIn struct {
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
+	ReviewAfterDays int        `json:"reviewAfterDays,omitempty" jsonschema:"edit·reviewed와만: 이때부터의 재검토 주기(일). 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다"`
 }
 
 // The actions of memory_update. confirm, stale and supersede are gone: a save is current,
@@ -1075,7 +1080,7 @@ const (
 
 // edits says whether the update changes the memory itself (not only its links).
 func (in UpdateIn) edits() bool {
-	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != ""
+	return in.Action != "" || in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil || in.Scope != "" || in.AppliesTo != "" || in.ReviewAfterDays != 0
 }
 
 func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn) (*mcp.CallToolResult, MemoryOut, error) {
@@ -1112,6 +1117,18 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
 	}
 	who := h.o.who("", "")
+	if in.ReviewAfterDays != 0 {
+		switch in.Action {
+		case "", actionEdit, actionReviewed:
+		default:
+			return fail(fmt.Errorf("%w: reviewAfterDays는 action edit·reviewed와만 함께 줍니다", memory.ErrInvalid))
+		}
+		// 저장과 같다: 사용자 말이 아니면 긴 주기를 줄인다.
+		if in.ReviewAfterDays > maxAIReviewDays && who.UserQuote == "" && who.Actor != memory.ActorUser {
+			warns = append(warns, fmt.Sprintf("reviewAfterDays %d은 사용자 말이 아닌 고침에는 너무 길어 %d일로 줄였습니다", in.ReviewAfterDays, maxAIReviewDays))
+			in.ReviewAfterDays = maxAIReviewDays
+		}
+	}
 	before, _ := h.s.Get(in.ID)
 	if in.ExpectedVersion != 0 && before.ID != "" && before.Version != in.ExpectedVersion {
 		return fail(memory.ErrVersionConflict)
@@ -1124,7 +1141,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			}
 		}
 		u := memory.UpdateInput{ID: in.ID, ExpectedVersion: in.ExpectedVersion, Kind: in.Kind, Title: in.Title, Body: in.Body, Tags: in.Tags, Tools: in.Tools, Aliases: in.Aliases, Reason: in.Reason, Action: in.Action,
-			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink}
+			Who: who, TrustLimit: h.o.TrustLimit, Link: link, Unlink: unlink, ReviewAfterDays: in.ReviewAfterDays}
 		if in.Body != nil || in.Kind != nil { // 고친 뒤의 종류·본문으로 본다
 			if cur, gerr := h.s.Get(in.ID); gerr == nil {
 				kind, body := cur.Kind, cur.Body
@@ -1152,7 +1169,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 				return fail(serr)
 			}
 			u.Scope, u.Project = &sc, &label
-			warns = w
+			warns = append(warns, w...)
 		}
 		if in.Action == actionRemove {
 			state := memory.StateRemoved
@@ -1173,7 +1190,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			warns = append(warns, i18n.T("memory.update.restore_unpinned", in.ID, in.Version, vr.PinReason))
 		}
 	case actionReviewed:
-		m, change, err = h.s.ReviewedWith(in.ID, who)
+		m, change, err = h.s.ReviewedWith(in.ID, in.ReviewAfterDays, who)
 	case actionPin:
 		m, change, err = h.s.SetPin(in.ID, true, who)
 	case actionUnpin:
