@@ -218,13 +218,14 @@ func (o LearnOptions) pages() int {
 	return min(max(o.Pages, MinLearnPages), MaxLearnPages)
 }
 
-// digest asks for what the user said in r after what was confirmed and up to until.
+// digest asks for what the user said in r after what was confirmed (and after what it copied from the session it
+// carries on from) and up to until.
 func (o LearnOptions) digest(r learnRead, until int64) (LearnDigest, error) {
 	if o.Digest == nil {
 		return LearnDigest{}, nil
 	}
 	// 한 세션이 쪽의 4분의 1을 넘지 않는다: 목록이 절반을 써도 첫 세션은 늘 들어간다.
-	return o.Digest(r.host, r.session, LearnWindow{After: r.readAt, Until: until, MaxRunes: min(learnDigestRunes, o.maxRunes()/4)})
+	return o.Digest(r.host, r.session, LearnWindow{After: max(r.readAt, r.ownAfter), Until: until, MaxRunes: min(learnDigestRunes, o.maxRunes()/4)})
 }
 
 // LearnMaterial gives page o.Page of the material of ticket's run: human sessions of the run's host with words the user

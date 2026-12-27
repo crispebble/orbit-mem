@@ -440,8 +440,8 @@ func TestLearnReads_앞_쪽을_받기_전의_쪽은_비어_있다(t *testing.T) 
 	wantWords(t, saidIn(mustMaterial(t, s, tk, f.options(0))), "말 a-0", "말 a-1", "말 a-2", "말 a-3", "말 a-4")
 }
 
-// 기준 18 앞부분: 지난 정리를 잡은 때에서 14일보다 앞서 활동이 끝난 세션은 더 기다리지 않고, 그 수가 정리 기록에 남는다.
-func TestLearnReads_14일을_넘겨_밀린_세션은_빼고_수를_적는다(t *testing.T) {
+// 기준 18 앞부분: 읽을 수 있었던 정리 뒤로 14일 넘게 기다린 세션은 더 기다리지 않고, 그 수가 정리 기록에 남는다.
+func TestLearnReads_14일을_넘겨_기다린_세션은_빼고_수를_적는다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
 	one := func(page int) LearnOptions { o := f.options(page); o.Pages = 1; return o }
@@ -450,7 +450,7 @@ func TestLearnReads_14일을_넘겨_밀린_세션은_빼고_수를_적는다(t *
 	}
 	read := map[string]bool{}
 	var aged []int
-	for run := range 7 { // 사흘 간격: 0·3·6·9·12일째에 다섯씩 읽는다. 15일째의 하한은 12일째 정리의 14일 앞이라 남은 열다섯이 밀려난다
+	for run := range 8 { // 사흘 간격: 0·3·…·15일째에 다섯씩 읽는다. 18일째에는 15일째 정리까지 기다렸는데도 못 읽힌 열이 밀려난다
 		tk := mustAcquire(t, s)
 		for _, id := range sessionIDs(mustMaterial(t, s, tk, one(1))) {
 			if read[id] {
@@ -468,15 +468,143 @@ func TestLearnReads_14일을_넘겨_밀린_세션은_빼고_수를_적는다(t *
 			backlog++
 		}
 	}
-	if backlog != 25 || !slices.Equal(aged, []int{0, 0, 0, 0, 0, 15, 0}) {
+	if backlog != 30 || !slices.Equal(aged, []int{0, 0, 0, 0, 0, 0, 10, 0}) {
 		t.Fatalf("read %d of the backlog, aged %v", backlog, aged)
+	}
+}
+
+// 날마다 도는 정리: 날마다 읽을 수 있는 것보다 많이 말하면, 처음 읽을 수 있었던 정리에서 14일이 지난 세션부터 밀려난다. 14일을 다
+// 기다리지 않은 세션은 하나도 버려지지 않는다.
+func TestLearnReads_날마다_도는_정리는_14일을_기다린_세션부터_버린다(t *testing.T) {
+	s, c := newTestStore(t)
+	f := newFakeRecords()
+	const day = 24*time.Hour + time.Minute // 정리 사이는 24시간이 넘어야 한다
+	since := map[string]int{}              // 그 세션을 처음 읽을 수 있었던 정리
+	read := map[string]bool{}
+	total := 0
+	for run := range 32 {
+		for i := range 12 { // 한 번에 다섯을 읽는데 열둘씩 는다
+			id := fmt.Sprintf("d%02d-%d", run, i)
+			f.said(t, s, id, hoursAgo(s, 2)+int64(i), strings.Repeat("가", 7000))
+			since[id] = run
+		}
+		tk := mustAcquire(t, s)
+		o := f.options(1)
+		o.Pages = 1
+		for _, id := range sessionIDs(mustMaterial(t, s, tk, o)) {
+			read[id] = true
+		}
+		aged := mustDone(t, s, tk)[LearnCountAged]
+		total += aged
+		left := 0 // 읽을 수 있었던 정리에서 지난 정리까지 14일이 지나도록 못 읽힌 것
+		for id, first := range since {
+			if !read[id] && first <= run-15 {
+				left++
+			}
+		}
+		if total != left {
+			t.Fatalf("run %d: %d aged so far, %d waited over 14 days", run, total, left)
+		}
+		c.t = c.t.Add(day)
+	}
+	if total == 0 {
+		t.Fatal("the fixture must outgrow the runs")
+	}
+}
+
+// 기다린 지 14일이 안 된 세션의 말은 버려지지 않는다: 3주 만에 돈 정리가 한 번에 다 읽지 못한 것을 그 뒤의 정리들이 끝까지 읽는다.
+func TestLearnReads_오래_쉰_뒤_한_번에_못_읽은_세션을_끝까지_읽는다(t *testing.T) {
+	for _, oldRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("사이에_옛_버전의_정리_%v", oldRun), func(t *testing.T) {
+			s, c := newTestStore(t)
+			f := newFakeRecords()
+			f.fillers(t, s, "a", 5)
+			tk := mustAcquire(t, s)
+			mustMaterial(t, s, tk, f.options(1))
+			mustDone(t, s, tk)
+			want := map[string]bool{}
+			for day := range 21 { // 하루에 셋, 한 세션에 약 7천 자
+				c.t = c.t.Add(24 * time.Hour)
+				for i := range 3 {
+					id := fmt.Sprintf("d%02d-%d", day, i)
+					f.said(t, s, id, s.nowMs()+int64(i), strings.Repeat("가", 7000))
+					want[id] = true
+				}
+			}
+			if oldRun { // 읽은 자리를 모르는 옛 버전이 재료를 주고 끝낸 정리는 읽은 것이 없으니 기다린 것으로도 치지 않는다
+				c.t = c.t.Add(time.Hour)
+				tk := mustAcquire(t, s)
+				if _, err := s.DB().Exec(`UPDATE learn_runs SET state='done', material_at=?, done_at=? WHERE id=?`, s.nowMs(), s.nowMs(), tk.RunID); err != nil {
+					t.Fatal(err)
+				}
+				c.t = c.t.Add(24 * time.Hour)
+			}
+			c.t = c.t.Add(time.Hour)
+			for run := range 5 {
+				if len(want) < LearnMinSessions { // 끝에 남은 셋만으로는 정리할 때가 되지 않는다
+					for _, id := range f.fillers(t, s, "new", 2) {
+						want[id] = true
+					}
+				}
+				if d, err := s.LearnDue(learnHost); err != nil || !d.Due || d.Sessions != len(want) {
+					t.Fatalf("run %d: due %+v %v, %d left", run, d, err, len(want))
+				}
+				tk := mustAcquire(t, s)
+				for page := 1; ; page++ {
+					m := mustMaterial(t, s, tk, f.options(page))
+					for _, id := range sessionIDs(m) {
+						if !want[id] {
+							t.Fatalf("run %d: %s was not waiting", run, id)
+						}
+						delete(want, id)
+					}
+					if !m.More {
+						break
+					}
+				}
+				if counts := mustDone(t, s, tk); counts[LearnCountAged] != 0 || counts[LearnCountLeft] != len(want) {
+					t.Fatalf("run %d: counts %v, %d left", run, counts, len(want))
+				}
+				c.t = c.t.Add(25 * time.Hour)
+			}
+			if len(want) != 0 {
+				t.Fatalf("%d sessions were never given", len(want))
+			}
+		})
+	}
+}
+
+// 읽은 자리를 모르는 옛 버전의 정리는 밀린 세션에 차례를 준 것이 아니다: 그 정리가 14일 뒤에 돌았어도 밀린 세션은 그대로 기다린다.
+func TestLearnReads_옛_버전의_정리만_돈_동안은_기다린_것으로_치지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	f := newFakeRecords()
+	for i := range 10 {
+		f.said(t, s, fmt.Sprintf("s-%d", i), hoursAgo(s, 40)+int64(i), strings.Repeat("가", 7000))
+	}
+	tk := mustAcquire(t, s)
+	if m := mustMaterial(t, s, tk, f.options(1)); len(m.Sessions) != 5 {
+		t.Fatalf("sessions %v", sessionIDs(m))
+	}
+	mustDone(t, s, tk)
+	c.t = c.t.Add(20 * 24 * time.Hour)
+	old := mustAcquire(t, s)
+	if _, err := s.DB().Exec(`UPDATE learn_runs SET state='done', material_at=?, done_at=? WHERE id=?`, s.nowMs(), s.nowMs(), old.RunID); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(25 * time.Hour)
+	tk = mustAcquire(t, s)
+	if ids := sessionIDs(mustMaterial(t, s, tk, f.options(1))); !slices.Equal(ids, []string{"s-5", "s-6", "s-7", "s-8", "s-9"}) {
+		t.Fatalf("sessions %v", ids)
+	}
+	if counts := mustDone(t, s, tk); counts[LearnCountAged] != 0 {
+		t.Fatalf("counts %v", counts)
 	}
 }
 
 // 기준 18 뒷부분: 3주 동안 정리가 없었으면 그 3주의 세션이 모두 대상이다. 이 표가 생기기 전에 끝난 정리 뒤여도 같다.
 func TestLearnReads_3주_동안_정리가_없었으면_그_3주를_모두_읽는다(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("옛_판의_정리_뒤_%v", legacy), func(t *testing.T) {
+		t.Run(fmt.Sprintf("옛_버전의_정리_뒤_%v", legacy), func(t *testing.T) {
 			s, c := newTestStore(t)
 			f := newFakeRecords()
 			f.fillers(t, s, "a", 5)
@@ -499,7 +627,7 @@ func TestLearnReads_3주_동안_정리가_없었으면_그_3주를_모두_읽는
 				t.Fatalf("due %+v %v", d, err)
 			}
 			got := saidIn(mustMaterial(t, s, mustAcquire(t, s), f.options(1)))
-			if legacy { // 옛 판이 본 세션은 끝난 때가 하한보다 앞이라 다시 나오지 않아도 된다
+			if legacy { // 옛 버전이 본 세션은 끝난 때가 하한보다 앞이라 다시 나오지 않아도 된다
 				got = slices.DeleteFunc(got, func(w string) bool { return strings.HasPrefix(w, "말 a-") })
 			}
 			wantWords(t, got, want...)
@@ -540,8 +668,8 @@ func TestLearnReads_첫_정리의_하한을_둘째_정리도_지킨다(t *testin
 	}
 }
 
-// 이 판이 준 재료를 이 표를 모르는 옛 판이 완료하면 아무것도 읽은 것이 되지 않고, 하한도 그대로라 오래 밀렸던 말까지 다시 나온다.
-func TestLearnReads_옛_판이_완료한_정리는_아무것도_확정하지_않는다(t *testing.T) {
+// 이 버전이 준 재료를 이 표를 모르는 옛 버전이 완료하면 아무것도 읽은 것이 되지 않고, 하한도 그대로라 오래 밀렸던 말까지 다시 나온다.
+func TestLearnReads_옛_버전이_완료한_정리는_아무것도_확정하지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
 	f.fillers(t, s, "a", 5)
@@ -558,7 +686,7 @@ func TestLearnReads_옛_판이_완료한_정리는_아무것도_확정하지_않
 	if len(want) != 5 {
 		t.Fatalf("words %v", want)
 	}
-	// 옛 판의 완료: 표를 done으로 바꾸고 활동 줄을 남길 뿐이다.
+	// 옛 버전의 완료: 표를 done으로 바꾸고 활동 줄을 남길 뿐이다.
 	if _, err := s.DB().Exec(`UPDATE learn_runs SET state='done', done_at=? WHERE id=?`, s.nowMs(), tk.RunID); err != nil {
 		t.Fatal(err)
 	}
@@ -570,8 +698,8 @@ func TestLearnReads_옛_판이_완료한_정리는_아무것도_확정하지_않
 	wantWords(t, saidIn(mustMaterial(t, s, mustAcquire(t, s), f.options(1))), want...)
 }
 
-// 옛 판이 재료를 준 정리를 이 판이 완료해도 읽은 것이 되지 않는다.
-func TestLearnReads_옛_판이_재료를_준_정리를_완료해도_확정하지_않는다(t *testing.T) {
+// 옛 버전이 재료를 준 정리를 이 버전이 완료해도 읽은 것이 되지 않는다.
+func TestLearnReads_옛_버전이_재료를_준_정리를_완료해도_확정하지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
 	f.fillers(t, s, "a", 5)
@@ -635,6 +763,51 @@ func TestLearnReads_다시_준_쪽에_싣지_못한_말은_읽은_것으로_남�
 	f.fillers(t, s, "b", 4)
 	if words := saidIn(mustMaterial(t, s, mustAcquire(t, s), f.options(1))); !slices.Contains(words, "말 a-3") {
 		t.Fatalf("words %v", words)
+	}
+}
+
+// 앞 세션을 이어받은 세션의 기록에는 앞 세션의 말이 옛 시각으로 베껴져 있다. 앞 세션도 정리가 읽는 세션이면 이 세션에서는 시작한 뒤의
+// 말만 읽는다. 앞 세션을 읽을 길이 없으면 베껴진 말도 여기서 읽는다.
+func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup string // 앞 세션의 활동 줄을 바꾼다
+		want  []string
+	}{
+		"앞 세션을 읽는다":       {"", []string{"자기 첫 말", "자기 말"}},
+		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			f := newFakeRecords()
+			f.fillers(t, s, "a", 5)
+			f.said(t, s, "parent", hoursAgo(s, 20), "베낀 말")
+			if _, err := s.DB().Exec(`UPDATE activity SET last_at=? WHERE session='parent'`, hoursAgo(s, 1)); err != nil {
+				t.Fatal(err)
+			}
+			start := hoursAgo(s, 10)
+			f.words["child"] = []fakeWord{{at: hoursAgo(s, 20), text: "베낀 말"}}
+			f.said(t, s, "child", start, "자기 첫 말") // 시작한 바로 그때의 말도 자기 말이다
+			f.said(t, s, "child", start+1000, "자기 말")
+			if ok, err := s.AdvanceTranscript(learnHost, "child", nil, TranscriptCursor{Path: "x", ParentSession: "parent", ParentVia: "fork"}); err != nil || !ok {
+				t.Fatalf("cursor %v %v", ok, err)
+			}
+			if tc.setup != "" {
+				if _, err := s.DB().Exec(tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tk := mustAcquire(t, s)
+			for range 2 { // 다시 청해도 같다
+				ss, ok := sessionOf(mustMaterial(t, s, tk, f.options(1)), "child")
+				if !ok {
+					t.Fatal("the child is missing")
+				}
+				wantWords(t, saidIn(LearnMaterial{Sessions: []LearnSession{ss}}), tc.want...)
+			}
+		})
 	}
 }
 

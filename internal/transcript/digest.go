@@ -60,7 +60,8 @@ var toolKeys = []string{"command", "file_path", "path", "pattern", "url", "query
 // assistant's texts from the oldest, and when the person's words alone are too long the oldest that fit are given.
 //
 // A session whose path is not known, or whose file is missing, not a regular file (it is not opened) or no record,
-// gives a digest that is not Readable and no error. An error is the DB's, or a file that could not be read to its end.
+// gives a digest that is not Readable and no error. An error is the DB's, or a file that could not be opened or read to
+// its end.
 func (r Reader) Digest(s *memory.Store, host, session string, w memory.LearnWindow) (memory.LearnDigest, error) {
 	f, size, err := openRecord(s, host, session)
 	if err != nil || f == nil {
@@ -117,8 +118,8 @@ func (r Reader) Said(s *memory.Store, host, session, quote string) (bool, error)
 }
 
 // ChangedAt is when the session's record was last written (the file's time, Unix ms), and 0 when there is no such
-// record. It opens nothing: it says cheaply that a session may hold words no request count shows, such as the
-// answers of a question card.
+// record or its time cannot be read. It opens nothing: it says cheaply that a session may hold words no request count
+// shows, such as the answers of a question card.
 func (r Reader) ChangedAt(s *memory.Store, host, session string) (int64, error) {
 	path, err := s.TranscriptPath(host, session)
 	if err != nil || path == "" {
@@ -131,15 +132,16 @@ func (r Reader) ChangedAt(s *memory.Store, host, session string) (int64, error) 
 	return st.ModTime().UnixMilli(), nil
 }
 
-// openRecord opens the record of session and gives its size now; a nil file when there is none to read.
+// openRecord opens the record of session and gives its size now; a nil file when there is none to read. A record that is
+// there and could not be opened is an error, so a learning run does not count its words as read.
 func openRecord(s *memory.Store, host, session string) (*os.File, int64, error) {
 	path, err := s.TranscriptPath(host, session)
 	if err != nil || path == "" {
 		return nil, 0, err
 	}
-	f, st, ok := openRegular(path)
-	if !ok {
-		return nil, 0, nil
+	f, st, err := openFile(path)
+	if err != nil || f == nil {
+		return nil, 0, err
 	}
 	return f, st.Size(), nil
 }

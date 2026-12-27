@@ -23,6 +23,9 @@ import (
 //     다시 본다. 겹쳐 만든 둘째는 만든 것을 버리고 적힌 것에서 같은 쪽을 다시 만든다.
 //   - 한 표는 표를 잡기 LearnSettle 전(cutoff_at)까지의 말만 다룬다. 준 자리는 이 시각을 넘지 않으므로, 읽는 동안 이어진 말과 아직
 //     파일에 쓰이지 않은 말은 다음 표의 것이다.
+//   - 기다린 지 LearnBacklog가 안 된 세션의 말은 버려지지 않는다. 세션은 그것을 읽을 수 있었던 첫 정리에서 마지막 정리까지
+//     LearnBacklog가 지나야 하한 밖으로 나간다(learnHorizon). 정리가 없던 동안은 기다린 것으로 치지 않는다.
+//   - 앞 세션을 이어받은 세션의 기록에 베껴진 앞 세션의 말은, 그 앞 세션도 정리가 읽는 세션이면 앞 세션에서만 준다(ownAfter).
 //   - 요청 수는 기록을 읽기 전에 읽고, 준 자리 뒤에 남은 요청 수만큼 뺀다. 그 사이에 온 요청이 읽은 것으로 세어지지 않는다.
 //
 // 실패 경로.
@@ -31,8 +34,8 @@ import (
 //   - 한 세션의 기록을 읽다가 실패: 그 세션은 id만 실리고 읽은 것으로 적히지 않는다.
 //   - 완료와 재료가 겹침: 완료가 먼저면 재료를 적는 트랜잭션이 표가 끝난 것을 보고 아무것도 적지 않는다. 재료가 먼저면 완료가 그것까지
 //     확정한다.
-//   - 이 표를 모르는 옛 실행 파일이 재료를 주거나 완료함: 확정되는 것이 없다. 이 판이 재료를 준 표를 옛 판이 완료하면 그 표는 하한을
-//     정할 때 끝난 정리로 치지 않는다(learnCountMore가 남아 있다).
+//   - 이 표를 모르는 옛 실행 파일이 재료를 주거나 완료함: 확정되는 것이 없다. 이 버전이 재료를 준 표를 옛 버전이 완료하면 그 표는 하한을
+//     정할 때 끝난 정리로 치지 않는다(learnCountMore가 남아 있다). 옛 버전이 재료까지 준 표도 치지 않는다(learnReadRunSQL).
 //
 // 되돌아가는 길. 표 하나와 meta 키 하나를 더할 뿐이고 스키마 버전은 그대로다. 옛 실행 파일은 둘을 모른 채 전처럼 돈다. 이 표의
 // 줄을 지우면 그 세션을 처음부터 다시 읽을 뿐, 기억은 달라지지 않는다.
@@ -47,9 +50,9 @@ CREATE TABLE IF NOT EXISTS learn_reads (
   PRIMARY KEY(host, session)) WITHOUT ROWID;
 `
 
-// LearnBacklog is how long before the last finished cleanup was taken a session that no cleanup had room for may have
-// been last active and still wait for the next one. It is counted from that cleanup, not from now: someone who had no
-// cleanup for weeks gets the sessions of all those weeks.
+// LearnBacklog is how long a session that no cleanup had room for waits, from the first cleanup that could have read it
+// to the last finished one. The time before that first one does not count: someone who had no cleanup for weeks gets the
+// sessions of all those weeks, over as many cleanups as they take within this time.
 const LearnBacklog = 14 * 24 * time.Hour
 
 // Pages one run gives.
@@ -64,8 +67,10 @@ const (
 const (
 	LearnCountPages    = "pages"    // 준 쪽 수
 	LearnCountSessions = "sessions" // 재료에 실은 세션 수
-	LearnCountLeft     = "left"     // 읽지 않은 말이 남은 세션 수(못 실은 것과 다 싣지 못한 것)
-	LearnCountAged     = "aged"     // 지난 정리 뒤에 하한 밖으로 나가 이제 읽지 않는 세션 수
+	// 읽지 않고 남은 세션 수(못 실은 것과 다 싣지 못한 것). 기록을 아직 보지 않은 세션도 세므로, 사람의 말이 없는 세션이 들 수 있다.
+	LearnCountLeft = "left"
+	// 지난 정리 뒤에 하한 밖으로 나가 이제 읽지 않는 세션 수. 요청 수로 세므로, 사람의 말이 없는 세션이 들 수 있다.
+	LearnCountAged = "aged"
 	// learnCountMore is 1 when the last page left sessions with the user's words, for the next page to give. It is there
 	// from the first page until LearnDone confirms the run: a finished run that still has it was finished by a binary
 	// that knows nothing of learn_reads.
@@ -77,38 +82,45 @@ const (
 // first one left out on purpose.
 const metaLearnReadsFloor = "learn.reads_floor"
 
-// learnConfirmedSQL is the condition of a finished run that moves the horizon: all but those whose words were given by
-// learn_reads and never confirmed.
+// learnConfirmedSQL is the condition of a finished run that left nothing unconfirmed: all but those whose words were
+// given by learn_reads and never confirmed. With learnReadRunSQL it is a run that made words read, the only kind that
+// moves the horizon.
 const learnConfirmedSQL = `state='done' AND CASE WHEN json_valid(counts) THEN json_extract(counts,'$.` + learnCountMore + `') END IS NULL`
 
 // learnReadRunSQL is the condition of a run that gave material by learn_reads.
 const learnReadRunSQL = `CASE WHEN json_valid(counts) THEN json_extract(counts,'$.` + LearnCountPages + `') END > 0`
 
 // learnHorizon is the time before which a session's last activity must not be for a run taken at now to read it.
+//
+// The first run that gives material by learn_reads sets the floor: LearnFirstLookback before now, or the cutoff of the
+// last finished run when that is earlier. From then on a session is let go once it waited LearnBacklog: the horizon is
+// the cutoff of the newest run taken at least LearnBacklog before the last one. A session last active before that cutoff
+// was in reach of that run and of every run since. Both are runs that made words read: a run of a binary that knows
+// nothing of learn_reads gave no waiting session its turn.
 func learnHorizon(q querier, now int64) (int64, error) {
-	var created, cutoff int64
-	err := q.QueryRow(`SELECT created_at, CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE `+learnConfirmedSQL+`
-		ORDER BY done_at DESC LIMIT 1`).Scan(&created, &cutoff)
-	finished := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
 	var raw string
-	err = q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaLearnReadsFloor).Scan(&raw)
+	err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaLearnReadsFloor).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
 	if floor, perr := strconv.ParseInt(raw, 10, 64); err == nil && perr == nil {
-		if finished {
-			return max(floor, created-LearnBacklog.Milliseconds()), nil
+		var waited int64
+		err := q.QueryRow(`SELECT cutoff_at FROM learn_runs WHERE `+learnConfirmedSQL+` AND `+learnReadRunSQL+`
+			AND created_at<=(SELECT MAX(created_at) FROM learn_runs WHERE `+learnConfirmedSQL+` AND `+learnReadRunSQL+`)-?
+			ORDER BY created_at DESC LIMIT 1`, LearnBacklog.Milliseconds()).Scan(&waited)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
 		}
-		return floor, nil
+		return max(floor, waited), nil
 	}
 	first := now - LearnFirstLookback.Milliseconds()
-	if finished {
-		first = min(first, cutoff)
+	var cutoff int64
+	err = q.QueryRow(`SELECT CASE WHEN cutoff_at>0 THEN cutoff_at ELSE done_at END FROM learn_runs WHERE ` + learnConfirmedSQL + `
+		ORDER BY done_at DESC LIMIT 1`).Scan(&cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return first, nil
 	}
-	return first, nil
+	return min(first, cutoff), err
 }
 
 // keepLearnFloorTx keeps horizon as the floor unless there is one.
@@ -146,6 +158,7 @@ type learnRead struct {
 	page              int // 이 표가 실은 쪽, 0은 싣지 않고 읽은 것으로만 적었다
 	givenAt           int64
 	givenPrompts      int
+	ownAfter          int64 // 이 시각까지의 말은 앞 세션에서 베껴진 것이고 앞 세션이 준다(0: 그런 앞 세션이 없다)
 }
 
 // unreadFrom is when the words not read yet start, at the earliest.
@@ -160,11 +173,16 @@ func (r learnRead) unreadFrom() int64 {
 // to be read. A record there is none of keeps its request count, so it is told apart by that.
 func (r learnRead) unrecorded() bool { return r.givenAt == r.readAt && r.givenPrompts == r.prompts }
 
+// learnCopiesSQL says whether session a carries on from another one that a learning run reads too (as learnUnreadFrom
+// has it). The record of such a session starts with the other one's lines, copied with their old times.
+const learnCopiesSQL = `EXISTS(SELECT 1 FROM transcript_cursors t JOIN activity p ON p.host=t.host AND p.session=t.parent_session
+	WHERE t.host=a.host AND t.session=a.session AND p.session<>a.session AND p.launcher='human' AND p.prompts>0)`
+
 // learnReadsOf are the sessions within horizon and cutoff and the ones run gave (whatever they are), those with the
 // oldest unread words first.
 func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	rows, err := q.Query(`SELECT a.host, a.session, a.started_at, a.last_at, a.prompts, COALESCE(r.read_at,0), COALESCE(r.prompts,0),
-		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0)`+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
+		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0), `+learnCopiesSQL+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +190,12 @@ func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	var out []learnRead
 	for rows.Next() {
 		var r learnRead
-		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts); err != nil {
+		copies := false
+		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts, &copies); err != nil {
 			return nil, err
+		}
+		if copies {
+			r.ownAfter = r.startedAt - 1 // 시작한 바로 그때의 말은 이 세션의 것이다
 		}
 		out = append(out, r)
 	}
@@ -231,7 +253,7 @@ func recordLearnPageTx(tx *sql.Tx, run learnRun, page int, horizon int64, given 
 		if err != nil {
 			return false, err
 		}
-		// 옛 판이 잡은 표의 since_at은 세션을 시작한 때의 하한이었다: 이 표가 실제로 쓴 하한으로 고쳐 다음 표가 aged를 센다.
+		// 옛 버전이 잡은 표의 since_at은 세션을 시작한 때의 하한이었다: 이 표가 실제로 쓴 하한으로 고쳐 다음 표가 aged를 센다.
 		if _, err := tx.Exec(`UPDATE learn_runs SET since_at=?, counts=json_set(counts, '$.`+LearnCountAged+`', ?) WHERE id=?`, horizon, aged, run.id); err != nil {
 			return false, err
 		}
@@ -247,7 +269,7 @@ func recordLearnPageTx(tx *sql.Tx, run learnRun, page int, horizon int64, given 
 	return err == nil, err
 }
 
-// learnAged is how many sessions with words not read fell behind the horizon since the last run that read by
+// learnAged is how many sessions with requests no run read fell behind the horizon since the last run that read by
 // learn_reads: they were in its reach and are not in this one's.
 func learnAged(q querier, run learnRun, horizon int64) (int, error) {
 	var since int64
