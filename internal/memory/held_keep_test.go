@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -380,4 +381,104 @@ func TestHeld_다시_저장을_되돌리면_빠진_채다(t *testing.T) {
 	m = stateOf(t, s, m.ID)
 	revert(t, s, again("host:5", "수요일에 연다"))
 	stillHeld(t, s, c, "새 본문 저장 되돌리기", m)
+}
+
+// 다시 저장한 뒤에 무엇을 더 했든, 그것까지 모두 되돌리면 빠진 채다: 판이 올랐는지는 상관없다.
+func TestHeld_다시_저장과_뒤의_변경을_모두_되돌리면_빠진_채다(t *testing.T) {
+	who := aiIn("s-again")
+	body, aliases := "화요일 오후에 연다", []string{"배포 요일"}
+	for name, later := range map[string]func(s *Store, id string) error{
+		"본문 고침": func(s *Store, id string) error {
+			_, err := s.Update(UpdateInput{ID: id, Body: &body, Who: who})
+			return err
+		},
+		"재검토함": func(s *Store, id string) error { _, err := s.Reviewed(id, who); return err },
+		"고정":   func(s *Store, id string) error { _, err := s.Pin(id, who); return err },
+		"별칭": func(s *Store, id string) error {
+			_, err := s.Update(UpdateInput{ID: id, Aliases: &aliases, Who: who})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+			in.Body = "화요일 오전에 연다"
+			m := heldMemory(t, s, c, in)
+			in.Who, in.Source = who, Source{Kind: SourceSession, Ref: "host:again"}
+			if saved, _ := mustSave(t, s, in); saved.ID != m.ID {
+				t.Fatalf("새 기억 %s", saved.ID)
+			}
+			c.t = c.t.Add(time.Minute)
+			if err := later(s, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			if stateOf(t, s, m.ID).HeldForReview(c.t) {
+				t.Fatal("다시 저장했는데 돌아오지 않았습니다")
+			}
+			if _, err := s.RevertSession(who.Session, Who{Actor: ActorUser}); err != nil {
+				t.Fatal(err)
+			}
+			stillHeld(t, s, c, name+" 뒤 세션 되돌리기", m)
+		})
+	}
+}
+
+// 고정은 확인이 아니다: 다시 저장만 되돌려도 빠진다.
+func TestHeld_다시_저장한_뒤_고정하고_저장만_되돌리면_빠진_채다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	m := heldMemory(t, s, c, in)
+	in.Source = Source{Kind: SourceSession, Ref: "host:again"}
+	_, rep := mustSave(t, s, in)
+	if _, err := s.Pin(m.ID, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	revert(t, s, rep.ChangeID)
+	stillHeld(t, s, c, "고정한 뒤 저장만 되돌리기", m)
+	if !stateOf(t, s, m.ID).Pinned {
+		t.Error("고정이 사라졌습니다")
+	}
+}
+
+// 다시 저장 여러 건을 어느 차례로 되돌려도 결과가 같다. 되돌리기를 되돌린 것은 확인으로 남는다.
+func TestHeld_다시_저장_여러_건은_어느_차례로_되돌려도_빠진_채다(t *testing.T) {
+	for _, order := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		s, c := newTestStore(t)
+		in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+		m := heldMemory(t, s, c, in)
+		var saves []string
+		for _, ref := range []string{"host:1", "host:2", "host:3"} {
+			c.t = c.t.Add(time.Minute)
+			in.Source = Source{Kind: SourceSession, Ref: ref}
+			_, rep := mustSave(t, s, in)
+			saves = append(saves, rep.ChangeID)
+		}
+		for i, n := range order {
+			if got := stateOf(t, s, m.ID); got.HeldForReview(c.t) {
+				t.Errorf("%v: %d건만 되돌렸는데 빠졌습니다", order, i)
+			}
+			revert(t, s, saves[n])
+		}
+		stillHeld(t, s, c, "차례 "+fmt.Sprint(order), m)
+	}
+
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	m := heldMemory(t, s, c, in)
+	var saves []string
+	for _, ref := range []string{"host:1", "host:2"} {
+		c.t = c.t.Add(time.Minute)
+		in.Source = Source{Kind: SourceSession, Ref: ref}
+		_, rep := mustSave(t, s, in)
+		saves = append(saves, rep.ChangeID)
+	}
+	res, err := s.Revert(saves[0], Who{Actor: ActorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revert(t, s, res.ChangeID) // 첫 저장의 되돌리기를 되돌린다: 그 확인은 다시 산다
+	revert(t, s, saves[1])
+	if stateOf(t, s, m.ID).HeldForReview(c.t) {
+		t.Error("첫 저장의 확인이 살아 있는데 빠졌습니다")
+	}
 }

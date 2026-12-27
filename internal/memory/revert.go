@@ -122,8 +122,6 @@ type reviewMove struct {
 	Memory string `json:"memory"`
 	From   int64  `json:"from"`
 	To     int64  `json:"to"`
-	// Version is the version of the memory the line left, set on a move kept in a ledger line.
-	Version int `json:"version,omitempty"`
 }
 
 // keptMoves are the moves of cs that the states before of its line do not hold, one for each memory: a memory
@@ -148,7 +146,6 @@ func (cs *changeSet) keptMoves(q querier) ([]reviewMove, error) {
 		if b, noted := cs.before[v.Memory]; (noted && b.Version != m.Version) || m.ReviewAt != v.To || v.From == v.To {
 			continue
 		}
-		v.Version = m.Version
 		out = append(out, v)
 	}
 	return out, nil
@@ -855,8 +852,10 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 }
 
 // undoMovesTx moves back the review dates line e moved without a version (NoteReviewMoved), and gives their
-// memories. A memory written since, or confirmed again since, keeps the date it has. The move back is kept in cs,
-// for the undo of this undo.
+// memories. A memory confirmed again since keeps the date it has: every confirmation gives a date of its own, so the
+// date alone tells, however often the memory was written or its later changes undone. When the date before was
+// given by a save that is undone already, it goes back past it, so the order of undoing does not matter. The move
+// back is kept in cs, for the undo of this undo.
 func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 	moves, err := movesOf(e.Notes)
 	if err != nil {
@@ -870,11 +869,15 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if m.Version != v.Version || m.ReviewAt != v.To {
+		if m.ReviewAt != v.To {
 			continue
 		}
-		cs.moves = append(cs.moves, reviewMove{Memory: m.ID, From: v.To, To: v.From})
-		if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, v.From, m.ID); err != nil {
+		to, err := beforeUndoneMovesTx(tx, m.ID, v.From, e.ID)
+		if err != nil {
+			return nil, err
+		}
+		cs.moves = append(cs.moves, reviewMove{Memory: m.ID, From: v.To, To: to})
+		if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, to, m.ID); err != nil {
 			return nil, err
 		}
 		if err := syncIndexTx(tx, m.ID); err != nil {
@@ -883,6 +886,69 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 		out = append(out, m.ID)
 	}
 	return out, nil
+}
+
+// beforeUndoneMovesTx is the review date at of memory id, or the one before it as long as at was given by a save
+// that is undone now. undoing is the line being undone, which counts as undone.
+func beforeUndoneMovesTx(tx *sql.Tx, id string, at int64, undoing string) (int64, error) {
+	rows, err := tx.Query(`SELECT id, notes FROM ledger WHERE reverted_by<>'' AND revert_of='' AND notes LIKE ? AND notes LIKE ?`,
+		`%"`+NoteReviewMoved+`"%`, `%"`+id+`"%`)
+	if err != nil {
+		return 0, err
+	}
+	lines := map[string]string{}
+	for rows.Next() {
+		var line, notes string
+		if err := rows.Scan(&line, &notes); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		lines[line] = notes
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	before := map[int64]int64{} // 되돌린 저장이 옮긴 날 → 그 앞의 날
+	for line, raw := range lines {
+		n, err := revertsOfTx(tx, line, undoing)
+		if err != nil {
+			return 0, err
+		}
+		if n%2 == 0 {
+			continue // 되돌리기도 되돌려서, 그 저장의 확인이 살아 있다
+		}
+		var notes map[string]any
+		if err := json.Unmarshal([]byte(raw), &notes); err != nil {
+			return 0, err
+		}
+		moves, err := movesOf(notes)
+		if err != nil {
+			return 0, err
+		}
+		for _, v := range moves {
+			if v.Memory == id {
+				before[v.To] = v.From
+			}
+		}
+	}
+	for {
+		from, ok := before[at]
+		if !ok {
+			return at, nil
+		}
+		delete(before, at)
+		at = from
+	}
+}
+
+// revertsOfTx counts the reverts that follow each other from ledger line id on, the one of undoing (being written
+// now) included: odd means that the line is undone.
+func revertsOfTx(tx *sql.Tx, id, undoing string) (int, error) {
+	var n int
+	err := tx.QueryRow(`WITH RECURSIVE chain(id) AS (VALUES(?) UNION SELECT l.reverted_by FROM ledger l JOIN chain c ON l.id=c.id WHERE l.reverted_by<>'')
+		SELECT COUNT(*)-1+SUM(id=?) FROM chain`, id, undoing).Scan(&n)
+	return n, err
 }
 
 // undoSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts
@@ -1061,9 +1127,8 @@ func linkLeft(tx *sql.Tx, undone, a, z string, pair []string, live string) (stri
 		if e.RevertOf != "" || !touched {
 			continue
 		}
-		var reverts int // 이 변경에서 이어진 되돌리기 수(지금 하는 것까지)
-		if err := tx.QueryRow(`WITH RECURSIVE chain(id) AS (VALUES(?) UNION SELECT l.reverted_by FROM ledger l JOIN chain c ON l.id=c.id WHERE l.reverted_by<>'')
-			SELECT COUNT(*)-1+SUM(id=?) FROM chain`, e.ID, undone).Scan(&reverts); err != nil {
+		reverts, err := revertsOfTx(tx, e.ID, undone)
+		if err != nil {
 			return "", err
 		}
 		if reverts%2 == 0 {
