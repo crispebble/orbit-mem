@@ -447,6 +447,32 @@ func TestRetention_배우는_정리가_아직_읽을_기록은_90일까지_남�
 	}
 }
 
+// 정리는 읽을 세션에 넣은 기억을 그 세션의 처음부터 본다: 오래 이어진 세션은 처음 며칠의 기록도 남긴다.
+func TestRetention_정리가_읽을_세션의_처음_기록도_남긴다(t *testing.T) {
+	s, c := newTestStore(t)
+	now := c.t
+	at := func(days int) int64 { return now.AddDate(0, 0, -days).UnixMilli() }
+	if _, err := s.db.Exec(`INSERT INTO learn_runs(id,ticket_hash,state,host,created_at,cutoff_at,done_at) VALUES('r-1','r-1','done','claude',?,?,?)`, at(2), at(2), at(2)); err != nil {
+		t.Fatal(err)
+	}
+	session := func(id, launcher string, from, to int) {
+		t.Helper()
+		for _, days := range []int{from, to} {
+			if err := s.RecordActivity(ActivityEvent{Kind: ActivityPrompt, Host: "claude", Session: id, Launcher: launcher, Prompt: "요청", At: at(days)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		injectAt(t, s, c, from, id)
+	}
+	session("long", "human", 45, 1)
+	session("ended", "human", 50, 40) // 하한보다 앞서 끝났다
+	session("machine", "host", 55, 1) // 정리가 읽지 않는 세션이다
+	days, err := s.oldInjectDays(30)
+	if err != nil || len(days) != 2 || days[0].day != Day(now.AddDate(0, 0, -55)) || days[1].day != Day(now.AddDate(0, 0, -50)) {
+		t.Fatalf("지울 차례 = %+v %v", days, err)
+	}
+}
+
 // 겹쳐 돈 정리 둘이 나눠 지워도, 남은 수와 마지막으로 지운 수는 둘을 합친 것이다.
 func TestRetention_겹쳐_돈_정리의_수를_합친다(t *testing.T) {
 	s, _ := newTestStore(t)

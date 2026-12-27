@@ -567,7 +567,7 @@ type injectDay struct {
 // days ago, less those kept longer.
 //
 //   - 지표를 켠 기간에 걸친 날은 지표 사건과 같은 180일까지 남긴다: 집계가 둘을 함께 읽는다.
-//   - 배우는 정리가 한 번이라도 돌았으면, 다음 정리가 아직 읽을 수 있는 세션의 때부터는 90일까지 남긴다(learnWaitsSince).
+//   - 배우는 정리가 한 번이라도 돌았으면, 다음 정리가 아직 읽을 수 있는 세션이 시작한 때부터는 90일까지 남긴다(learnWaitsSince).
 //
 // When what has to be kept cannot be read, no day is due.
 func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
@@ -619,8 +619,9 @@ func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
 	return out, rows.Err()
 }
 
-// learnWaitsSince is the earliest time a session a learning cleanup may still read was last active (learnHorizon), over
-// the hosts that ever had one. waits is false when there never was a cleanup.
+// learnWaitsSince is since when a learning cleanup may still ask for injection rows, over the hosts that ever had one:
+// from its horizon on (learnHorizon), and from the start of every session it may still read, since the material names
+// what was injected into a session from its start. waits is false when there never was a cleanup.
 func (s *Store) learnWaitsSince() (since int64, waits bool, err error) {
 	rows, err := s.db.Query(`SELECT DISTINCT host FROM learn_runs`)
 	if err != nil {
@@ -642,6 +643,10 @@ func (s *Store) learnWaitsSince() (since int64, waits bool, err error) {
 	for i, host := range hosts {
 		h, err := learnHorizon(s.db, s.nowMs(), host)
 		if err != nil {
+			return 0, false, err
+		}
+		if err := s.db.QueryRow(`SELECT MIN(?, COALESCE(MIN(started_at), ?)) FROM activity
+			WHERE last_at>=? AND launcher='human' AND prompts>0 AND (?='' OR host=?)`, h, h, h, host, host).Scan(&h); err != nil {
 			return 0, false, err
 		}
 		if i == 0 || h < since {

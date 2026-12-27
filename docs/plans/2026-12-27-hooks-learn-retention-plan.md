@@ -98,7 +98,7 @@ flowchart LR
 - 끝 조건: 아래 시험이 통과한다.
 - 결정:
   - 지울 것이 생기면 하루 정리가 양을 적어 두고, 세션 시작이 서로 다른 사흘에 알린다. 처음 알린 때부터 7일, 마지막으로 알린 때부터 3일이 지난 하루 정리부터 지운다. 알림이 나가지 않았으면 지우지 않는다. 사본으로 복구하면 알림을 처음부터 다시 한다.
-  - 주입 기록은 `historyDays`(기본 30, 0이면 모두 남김)가 지난 날을 하루 합계 사건 `day.inject` 한 줄로 바꾼다. 지표를 켠 기간의 것은 180일까지, 배우는 정리가 아직 읽을 수 있는 것은 90일까지 남긴다.
+  - 주입 기록은 `historyDays`(기본 30, 0이면 모두 남김)가 지난 날을 하루 합계 사건 `day.inject`로 바꾼다. 하루에 여러 줄일 수 있고 읽는 쪽이 더한다. 지표를 켠 기간의 것은 180일까지, 배우는 정리가 아직 읽을 수 있는 것은 90일까지 남긴다.
   - 세션 표시는 마지막 활동이 그 기간을 넘긴 세션의 것만 지운다.
   - 이름 붙은 사본은 종류마다 최근 `snapshotKeep`(기본 3, 0이면 모두 남김)개와 30일 안의 것을 남긴다. 제품이 붙이는 이름과 정확히 같은 꼴만 지운다.
 - 시험: `go test ./internal/memory -run 'Tidy|Retention|Prune'`, `go test ./internal/metrics ./internal/backup ./internal/i18n`, `go test ./internal/inject -run 'Notice|Diagnose|Why'`, `go test ./cmd/orbit-mem -run 'Tidy|Doctor|Stats'`
