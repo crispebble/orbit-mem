@@ -25,7 +25,9 @@ import (
 //     파일에 쓰이지 않은 말은 다음 표의 것이다.
 //   - 기다린 지 LearnBacklog가 안 된 세션의 말은 버려지지 않는다. 세션은 그것을 읽을 수 있었던 첫 정리에서 마지막 정리까지
 //     LearnBacklog가 지나야 하한 밖으로 나간다(learnHorizon). 정리가 없던 동안은 기다린 것으로 치지 않는다.
-//   - 앞 세션을 이어받은 세션의 기록에 베껴진 앞 세션의 말은, 그 앞 세션도 정리가 읽는 세션이면 앞 세션에서만 준다(ownAfter).
+//   - 앞 세션을 이어받은 세션의 기록에 베껴진 앞 세션의 말은, 그 앞 세션이 줄 수 있을 때만(정리가 읽는
+//     세션이고 기록 파일이 있다) 빼고 앞 세션에서 준다(ownAfter). 줄 수 없으면 이어받은 세션이 준다: 빼기만 하면 아무도 주지 않은
+//     말이 읽은 것이 된다. 어느 쪽인지 모르면 두 번 주는 쪽을 고른다.
 //   - 요청 수는 기록을 읽기 전에 읽고, 준 자리 뒤에 남은 요청 수만큼 뺀다. 그 사이에 온 요청이 읽은 것으로 세어지지 않는다.
 //
 // 실패 경로.
@@ -158,7 +160,8 @@ type learnRead struct {
 	page              int // 이 표가 실은 쪽, 0은 싣지 않고 읽은 것으로만 적었다
 	givenAt           int64
 	givenPrompts      int
-	ownAfter          int64 // 이 시각까지의 말은 앞 세션에서 베껴진 것이고 앞 세션이 준다(0: 그런 앞 세션이 없다)
+	parent            string // 이어받은 앞 세션(정리가 읽는 세션일 때만, 아니면 빈 값)
+	ownAfter          int64  // 이 시각까지의 말은 parent에서 베껴진 것이다. parent의 기록이 있으면 거기서 준다(LearnOptions.digest)
 }
 
 // unreadFrom is when the words not read yet start, at the earliest.
@@ -177,16 +180,17 @@ func (r learnRead) unrecorded() bool { return r.givenAt == r.readAt && r.givenPr
 // first request makes the row when the start of the session was missed, a moment after the record has the request.
 const learnStartSlack = time.Second
 
-// learnCopiesSQL says whether session a carries on from another one that a learning run reads too (as learnUnreadFrom
-// has it). The record of such a session starts with the other one's lines, copied with their old times.
-const learnCopiesSQL = `EXISTS(SELECT 1 FROM transcript_cursors t JOIN activity p ON p.host=t.host AND p.session=t.parent_session
-	WHERE t.host=a.host AND t.session=a.session AND p.session<>a.session AND p.launcher='human' AND p.prompts>0)`
+// learnParentFrom is the session p that session a carries on from, when a learning run reads p too (as learnUnreadFrom
+// has it). The record of a starts with the lines of p, copied with their old times.
+const learnParentFrom = ` FROM transcript_cursors t JOIN activity p ON p.host=t.host AND p.session=t.parent_session
+	WHERE t.host=a.host AND t.session=a.session AND p.session<>a.session AND p.launcher='human' AND p.prompts>0`
 
 // learnReadsOf are the sessions within horizon and cutoff and the ones run gave (whatever they are), those with the
 // oldest unread words first.
 func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	rows, err := q.Query(`SELECT a.host, a.session, a.started_at, a.last_at, a.prompts, COALESCE(r.read_at,0), COALESCE(r.prompts,0),
-		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0), `+learnCopiesSQL+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
+		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0),
+		COALESCE((SELECT p.session`+learnParentFrom+`),''), COALESCE((SELECT p.last_at`+learnParentFrom+`),0)`+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
 	if err != nil {
 		return nil, err
 	}
@@ -194,12 +198,14 @@ func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 	var out []learnRead
 	for rows.Next() {
 		var r learnRead
-		copies := false
-		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts, &copies); err != nil {
+		var parentLast int64
+		if err := rows.Scan(&r.host, &r.session, &r.startedAt, &r.lastAt, &r.requests, &r.readAt, &r.prompts, &r.runID, &r.page, &r.givenAt, &r.givenPrompts, &r.parent, &parentLast); err != nil {
 			return nil, err
 		}
-		if copies {
-			r.ownAfter = r.startedAt - learnStartSlack.Milliseconds()
+		if r.parent != "" {
+			// 활동 줄은 세션의 시작보다 늦게 생기기도 한다(시작과 첫 요청의 쓰기가 실패했다). 베껴진 말은 앞 세션의 마지막 활동보다
+			// 늦을 수 없으니 둘 가운데 이른 쪽에서 자른다.
+			r.ownAfter = min(r.startedAt-learnStartSlack.Milliseconds(), parentLast+learnStartSlack.Milliseconds())
 		}
 		out = append(out, r)
 	}

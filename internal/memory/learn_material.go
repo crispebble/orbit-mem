@@ -218,14 +218,24 @@ func (o LearnOptions) pages() int {
 	return min(max(o.Pages, MinLearnPages), MaxLearnPages)
 }
 
-// digest asks for what the user said in r after what was confirmed (and after what it copied from the session it
-// carries on from) and up to until.
+// digest asks for what the user said in r after what was confirmed and up to until. What r copied from the session it
+// carries on from is left out only while that session has a record to give it from.
 func (o LearnOptions) digest(r learnRead, until int64) (LearnDigest, error) {
 	if o.Digest == nil {
 		return LearnDigest{}, nil
 	}
+	after := r.readAt
+	if r.parent != "" && o.ChangedAt != nil {
+		at, err := o.ChangedAt(r.host, r.parent)
+		if err != nil {
+			return LearnDigest{}, err
+		}
+		if at > 0 {
+			after = max(after, r.ownAfter)
+		}
+	}
 	// 한 세션이 쪽의 4분의 1을 넘지 않는다: 목록이 절반을 써도 첫 세션은 늘 들어간다.
-	return o.Digest(r.host, r.session, LearnWindow{After: max(r.readAt, r.ownAfter), Until: until, MaxRunes: min(learnDigestRunes, o.maxRunes()/4)})
+	return o.Digest(r.host, r.session, LearnWindow{After: after, Until: until, MaxRunes: min(learnDigestRunes, o.maxRunes()/4)})
 }
 
 // LearnMaterial gives page o.Page of the material of ticket's run: human sessions of the run's host with words the user
@@ -399,7 +409,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 }
 
 // repeatLearnPage gives a page that was given before, from what was recorded of it. A session whose words can no longer
-// be read is given by its ids, and what was recorded of it is taken back.
+// be read, or no longer fit, has what was recorded of it taken back: the next run gives them.
 func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, error) {
 	all, err := learnReadsOf(s.db, run, run.sinceAt)
 	if err != nil {
@@ -427,7 +437,8 @@ func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOp
 			if err != nil {
 				d.m.DigestErrors++
 			}
-			if err != nil || !got.Readable {
+			// 준 데까지를 다 싣지 못했다(Left): 그 사이 앞 세션의 기록이 없어져 베껴진 말이 창에 더 들어왔다.
+			if err != nil || !got.Readable || got.Left {
 				lost = append(lost, r)
 			} else {
 				dg = &got

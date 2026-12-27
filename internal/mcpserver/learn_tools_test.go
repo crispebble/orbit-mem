@@ -629,6 +629,9 @@ func (e *learnEnv) givenWords() (words, turns map[string][]string) {
 func TestLearnTools_앞_세션에서_베껴진_말은_한_번만_나온다(t *testing.T) {
 	for _, childFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("이어받은_세션을_먼저_%v", childFirst), func(t *testing.T) {
+			if childFirst && os.Getuid() == 0 {
+				t.Skip("root opens every file")
+			}
 			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
 			dir := t.TempDir()
 			t0 := e.now.Add(-30 * time.Hour)
@@ -655,19 +658,16 @@ func TestLearnTools_앞_세션에서_베껴진_말은_한_번만_나온다(t *te
 			}
 			child()
 			var turns map[string][]string
-			if childFirst { // 앞 세션의 기록은 처음에 읽히지 않는다: 이어받은 세션만 먼저 확정된다
+			if childFirst { // 앞 세션의 기록은 있지만 처음에 열지 못한다: 이어받은 세션만 먼저 확정된다
 				parent(t0.Add(2 * time.Hour))
-				if err := os.Rename(filepath.Join(dir, "parent.jsonl"), filepath.Join(dir, "away")); err != nil {
+				if err := os.Chmod(filepath.Join(dir, "parent.jsonl"), 0); err != nil {
 					t.Fatal(err)
 				}
 				turns = take()
 				if len(got["parent"]) != 0 || len(got["child"]) == 0 {
 					t.Fatalf("first run %v", got)
 				}
-				if err := os.Rename(filepath.Join(dir, "away"), filepath.Join(dir, "parent.jsonl")); err != nil {
-					t.Fatal(err)
-				}
-				if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: learnTestHost, Session: "parent", Prompt: "요청", At: e.now.Add(-time.Hour).UnixMilli()}); err != nil {
+				if err := os.Chmod(filepath.Join(dir, "parent.jsonl"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				e.addSessions(10)
@@ -684,6 +684,32 @@ func TestLearnTools_앞_세션에서_베껴진_말은_한_번만_나온다(t *te
 			}
 			if ok, err := (transcript.Reader{}).Said(e.s, learnTestHost, "child", "앞 세션의 첫 말"); err != nil || !ok {
 				t.Fatalf("a copied word is in the child's record: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+// 앞 세션의 활동은 남았지만 기록을 읽을 길이 없으면(경로를 모르거나 파일이 없다) 앞 세션은 아무 말도 주지 못한다. 베껴진 말은 이어받은
+// 세션이 준다.
+func TestLearnTools_앞_세션의_기록이_없으면_베껴진_말을_이어받은_세션이_준다(t *testing.T) {
+	for name, known := range map[string]bool{"경로를_모른다": false, "파일이_없어졌다": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+			dir := t.TempDir()
+			t0 := e.now.Add(-30 * time.Hour)
+			fork := t0.Add(time.Hour)
+			copied := wordLine(t0, "앞 세션의 말")
+			if known {
+				if err := os.Remove(e.recordFile(dir, "parent", "", []string{copied}, t0)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: learnTestHost, Session: "parent", Prompt: "요청", At: t0.UnixMilli()}); err != nil {
+				t.Fatal(err)
+			}
+			e.recordFile(dir, "child", "parent", []string{`{"type":"derived-from","sessions":[{"id":"parent","via":"fork"}]}`, copied, wordLine(fork, "갈라진 뒤의 말")}, fork)
+			words, _ := e.givenWords()
+			if len(words["parent"]) != 0 || !slices.Equal(words["child"], []string{"앞 세션의 말", "갈라진 뒤의 말"}) {
+				t.Fatalf("words %v", words)
 			}
 		})
 	}

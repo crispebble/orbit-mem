@@ -808,35 +808,47 @@ func TestLearnReads_다시_준_쪽에_싣지_못한_말은_읽은_것으로_남�
 	}
 }
 
-// 앞 세션을 이어받은 세션의 기록에는 앞 세션의 말이 옛 시각으로 베껴져 있다. 앞 세션도 정리가 읽는 세션이면 이 세션에서는 시작한 뒤의
-// 말만 읽는다. 앞 세션을 읽을 길이 없으면 베껴진 말도 여기서 읽는다.
+// 앞 세션을 이어받은 세션의 기록에는 앞 세션의 말이 옛 시각으로 베껴져 있다. 앞 세션이 그 말을 줄 수 있으면(정리가 읽는 세션이고 기록
+// 파일이 있다) 이 세션에서는 시작한 뒤의 말만 읽는다. 줄 수 없으면 베껴진 말도 여기서 읽는다: 빼기만 하면 아무도 주지 않은 말이 읽은
+// 것이 된다. 베껴진 말은 앞 세션의 마지막 활동보다 늦을 수 없으므로, 활동 줄이 늦게 생긴 세션의 자기 말은 빠지지 않는다.
 func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *testing.T) {
+	own := []string{"자기 첫 말", "자기 둘째 말", "자기 말"}
+	all := append([]string{"베낀 말", "줄이 생기기 앞의 말"}, own...)
 	for name, tc := range map[string]struct {
-		setup string // 앞 세션의 활동 줄을 바꾼다
+		setup string // 앞 세션의 줄을 바꾼다
+		gone  bool   // 앞 세션의 기록 파일이 없다
 		want  []string
 	}{
-		"앞 세션을 읽는다":       {"", []string{"자기 첫 말", "자기 둘째 말", "자기 말"}},
-		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
-		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
-		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
-		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
+		"앞 세션을 읽는다":       {"", false, own},
+		"앞 세션의 기록이 없다":    {"", true, all},
+		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, false, all},
+		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, false, all},
+		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, false, all},
+		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, false, all},
+		// 시작과 첫 요청의 활동이 남지 않아 둘째 요청이 줄을 만들었다: 앞 세션은 그 앞에 끝났다.
+		"활동 줄이 늦게 생겼다": {`UPDATE activity SET last_at=started_at WHERE session='parent'`, false, all[1:]},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newTestStore(t)
 			f := newFakeRecords()
 			f.fillers(t, s, "a", 5)
-			f.said(t, s, "parent", hoursAgo(s, 20), "베낀 말")
+			copied := hoursAgo(s, 20)
+			f.said(t, s, "parent", copied, "베낀 말")
 			if _, err := s.DB().Exec(`UPDATE activity SET last_at=? WHERE session='parent'`, hoursAgo(s, 1)); err != nil {
 				t.Fatal(err)
 			}
+			if !tc.gone {
+				f.changed["parent"] = hoursAgo(s, 1)
+			}
 			start := hoursAgo(s, 10)
-			f.words["child"] = []fakeWord{{at: hoursAgo(s, 20), text: "베낀 말"}}
 			// 활동 줄을 첫 요청의 훅이 만들면, 기록에 적힌 그 요청의 시각이 줄의 시작보다 조금 앞선다.
-			f.words["child"] = append(f.words["child"], fakeWord{at: start - 500, text: "자기 첫 말"})
+			f.words["child"] = []fakeWord{{at: copied, text: "베낀 말"}, {at: start - time.Hour.Milliseconds(), text: "줄이 생기기 앞의 말"}, {at: start - 500, text: "자기 첫 말"}}
 			f.said(t, s, "child", start, "자기 둘째 말")
 			f.said(t, s, "child", start+1000, "자기 말")
-			if ok, err := s.AdvanceTranscript(learnHost, "child", nil, TranscriptCursor{Path: "x", ParentSession: "parent", ParentVia: "fork"}); err != nil || !ok {
-				t.Fatalf("cursor %v %v", ok, err)
+			for id, cur := range map[string]TranscriptCursor{"parent": {Path: "p"}, "child": {Path: "x", ParentSession: "parent", ParentVia: "fork"}} {
+				if ok, err := s.AdvanceTranscript(learnHost, id, nil, cur); err != nil || !ok {
+					t.Fatalf("cursor %v %v", ok, err)
+				}
 			}
 			if tc.setup != "" {
 				if _, err := s.DB().Exec(tc.setup); err != nil {
@@ -853,6 +865,40 @@ func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *tes
 			}
 		})
 	}
+}
+
+// 재료를 준 뒤에 앞 세션의 기록이 없어지면 같은 쪽을 다시 줄 때 베껴진 말도 들어간다. 그 탓에 준 데까지의 말이 다 실리지 않으면 읽은
+// 것으로 두지 않는다: 다음 정리가 처음부터 준다.
+func TestLearnReads_다시_주는_사이에_앞_세션의_기록이_없어져도_말을_잃지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	f := newFakeRecords()
+	f.fillers(t, s, "a", 5)
+	f.said(t, s, "parent", hoursAgo(s, 21), "첫 "+strings.Repeat("가", 7000))
+	f.said(t, s, "parent", hoursAgo(s, 20), "둘째 "+strings.Repeat("가", 7000))
+	f.changed["parent"] = hoursAgo(s, 20)
+	f.words["child"] = slices.Clone(f.words["parent"])
+	f.said(t, s, "child", hoursAgo(s, 10), "자기 말")
+	if ok, err := s.AdvanceTranscript(learnHost, "child", nil, TranscriptCursor{Path: "x", ParentSession: "parent", ParentVia: "fork"}); err != nil || !ok {
+		t.Fatalf("cursor %v %v", ok, err)
+	}
+	tk := mustAcquire(t, s)
+	ss, _ := sessionOf(mustMaterial(t, s, tk, f.options(1)), "child")
+	wantWords(t, saidIn(LearnMaterial{Sessions: []LearnSession{ss}}), "자기 말")
+	delete(f.words, "parent")
+	delete(f.changed, "parent")
+	mustMaterial(t, s, tk, f.options(1))
+	mustDone(t, s, tk)
+	var got []string
+	for run := range 3 {
+		c.t = c.t.Add(25 * time.Hour)
+		f.fillers(t, s, fmt.Sprintf("b%d", run), 5)
+		tk := mustAcquire(t, s)
+		if ss, ok := sessionOf(mustMaterial(t, s, tk, f.options(1)), "child"); ok {
+			got = append(got, saidIn(LearnMaterial{Sessions: []LearnSession{ss}})...)
+		}
+		mustDone(t, s, tk)
+	}
+	wantWords(t, got, f.words["child"][0].text, f.words["child"][1].text, "자기 말")
 }
 
 // 요청으로 세지 않는 말(질문 카드의 답)만 더 있는 세션도 기록 파일이 바뀐 것으로 알아보고 읽는다.
