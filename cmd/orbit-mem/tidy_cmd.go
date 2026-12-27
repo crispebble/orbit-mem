@@ -9,6 +9,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -46,6 +47,14 @@ func cmdTidy(a *app, args []string) error {
 	if r.DeadLinks > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.tidy.deadlinks", r.DeadLinks))
 	}
+	if removed := removedText(r, cfg); removed != "" {
+		fmt.Fprintln(a.stdout, i18n.T("retention.removed", removed))
+	}
+	if all, err := s.Retention(cfg.HistoryDays, cfg.SnapshotKeep); err == nil {
+		for _, line := range waitingLines(all, cfg) {
+			fmt.Fprintln(a.stdout, line)
+		}
+	}
 	for _, e := range r.Errors {
 		fmt.Fprintln(a.stdout, i18n.T("cli.tidy.error", e))
 	}
@@ -54,7 +63,41 @@ func cmdTidy(a *app, args []string) error {
 
 // tidyOptions maps the settings onto the tidy.
 func tidyOptions(cfg config.Config) memory.TidyOptions {
-	return memory.TidyOptions{Products: cfg.Products}
+	return memory.TidyOptions{Products: cfg.Products, HistoryDays: cfg.HistoryDays, SnapshotKeep: cfg.SnapshotKeep, Backups: paths().Backups()}
+}
+
+// removedText names the old records one tidy removed, "" when it removed none.
+func removedText(r memory.TidyResult, cfg config.Config) string {
+	var parts []string
+	add := func(kind string, n int, bytes int64) {
+		if n > 0 {
+			parts = append(parts, inject.RetentionItem(kind, n, bytes, cfg.HistoryDays))
+		}
+	}
+	add(memory.RetainInject, r.Totaled, 0)
+	add(memory.RetainMarks, r.Marks, 0)
+	add(memory.RetainSnapshots, r.Snapshots, r.SnapshotBytes)
+	return strings.Join(parts, " · ")
+}
+
+// waitingLines say, for each kind of old records, what the daily tidy is due to remove and from when.
+func waitingLines(all []memory.RetentionStatus, cfg config.Config) []string {
+	var lines []string
+	for _, st := range all {
+		if st.Waiting == 0 {
+			continue
+		}
+		item := inject.RetentionItem(st.Kind, st.Waiting, st.Bytes, cfg.HistoryDays)
+		switch {
+		case st.Released:
+			lines = append(lines, i18n.T("retention.waiting.released", item))
+		case len(st.ToldDays) == 0:
+			lines = append(lines, i18n.T("retention.waiting.untold", item))
+		default:
+			lines = append(lines, i18n.T("retention.waiting.told", item, inject.RetentionDay(st.From), len(st.ToldDays)))
+		}
+	}
+	return lines
 }
 
 // tidyAuto is the background run the session-start hook starts. The process that marks
@@ -92,8 +135,8 @@ func tidyAuto(a *app, args []string) error {
 		return nil
 	}
 	r := s.Tidy(tidyOptions(cfg))
-	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d closed %d reviewed %d moved %d deadLinks %d",
-		r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved, r.DeadLinks))
+	tidyLog(p, fmt.Sprintf("ran judged %d reverted %d closed %d reviewed %d moved %d deadLinks %d totaled %d marks %d snapshots %d",
+		r.Judged, r.Reverted, r.Closed, r.Reviewed, r.Moved, r.DeadLinks, r.Totaled, r.Marks, r.Snapshots))
 	if len(r.Errors) > 0 {
 		tidyLog(p, "error: "+strings.Join(r.Errors, "; "))
 	}

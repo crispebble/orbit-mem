@@ -214,6 +214,9 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	} else {
 		add(StageDelivered, Unknown, "no_record")
 	}
+	if cfg.HistoryDays > 0 && recordsGone(s, in.Session) {
+		d.Notes = append(d.Notes, Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}})
+	}
 
 	used := sessionEvents(s, in.Session, "", m.ID, memory.EventMemoryUsed)
 	opened := sessionEvents(s, in.Session, in.Host, m.ID, memory.EventToolPrefix+"memory_get")
@@ -312,6 +315,15 @@ func (d *Diagnosis) finish() {
 			d.StoppedAt = st.Name
 		}
 	}
+}
+
+// recordsGone says whether session has no injection record and the daily tidy turned old ones into totals
+// (memory.EventDayInject): what was put into it may have been recorded once.
+func recordsGone(s *memory.Store, session string) bool {
+	var gone bool
+	err := s.DB().QueryRow(`SELECT NOT EXISTS (SELECT 1 FROM events WHERE session=? AND kind IN (?,?,?,?)) AND EXISTS (SELECT 1 FROM events WHERE kind=?)`,
+		session, memory.EventInjectSessionStart, memory.EventInjectPrompt, memory.EventInjectTool, memory.EventInjectSubagent, memory.EventDayInject).Scan(&gone)
+	return err == nil && gone
 }
 
 type sessionEvent struct {

@@ -297,6 +297,7 @@
   "cli.why.hook_returned": "the %s hook handed it to the host, which adds it to the request",
   "cli.why.not_delivered": "put in, but the host recorded no delivery (it was recalled earlier in the session, or the turn did not run)",
   "cli.why.no_record": "no record of putting it in for this session",
+  "cli.why.records_kept": "injection records are kept for %s days, then only as daily totals",
   "cli.why.verdict_followed": "the session-end review judged it followed",
   "cli.why.verdict_violated": "the session-end review judged it broken",
   "cli.why.verdict_irrelevant": "the session-end review judged it beside the point",
