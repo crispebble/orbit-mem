@@ -165,10 +165,6 @@ func (in *SaveInput) screenEntry() error {
 	return ScreenEntry(append(texts, in.Aliases...), append([]Source{in.Source}, in.Extra...))
 }
 
-// ScreenSave is the entry check of a save (ScreenEntry on its fields and sources), for a caller that wants to know
-// before it saves, such as an import that skips what the check refuses instead of stopping.
-func ScreenSave(in SaveInput) error { return in.screenEntry() }
-
 // ScreenShape is the part of the save screen that looks at what a title and a body are: raw logs, a transcript and,
 // unless they are the user's own words (userWords), temporary progress. Every path that writes a title or body
 // calls it (a save through Screen, the cleanup report's items). It gives a *RejectError (ErrRejected) or nil.

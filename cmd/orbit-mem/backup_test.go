@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -563,8 +564,8 @@ func TestBackup_복구는_깨진_사본과_없는_사본을_받지_않는다(t *
 	}
 }
 
-// 끝난 기준: 들여오기·옮기기 전에는 하루 한 번 규칙과 관계없이 사본을 만든다.
-func TestImport와_Migrate는_하루_사본이_있어도_사본을_만든다(t *testing.T) {
+// 끝난 기준: 들여오기 전에는 하루 한 번 규칙과 관계없이 사본을 만든다.
+func TestImport는_하루_사본이_있어도_사본을_만든다(t *testing.T) {
 	h := home(t)
 	seed(t)
 	dailyCopy(t, h, time.Hour)
@@ -573,19 +574,30 @@ func TestImport와_Migrate는_하루_사본이_있어도_사본을_만든다(t *
 	if _, errOut, code := run(t, "", "import", f); code != 0 {
 		t.Fatalf("import: %d %s", code, errOut)
 	}
-	old := filepath.Join(t.TempDir(), "knowledge.sqlite")
-	db, _ := sql.Open("sqlite", old)
-	db.Exec(`CREATE TABLE t(x)`)
-	db.Close()
-	run(t, "", "migrate", "--from", old) // 이전 형식이 아니면 옮기기 자체는 실패해도 된다
-	var imp, mig bool
 	l, _ := backup.List(filepath.Join(h, "backups"))
-	for _, c := range l {
-		imp = imp || strings.HasPrefix(c.Name, "before-import-")
-		mig = mig || strings.HasPrefix(c.Name, "before-migrate-")
-	}
-	if !imp || !mig {
+	if !slices.ContainsFunc(l, func(c backup.Copy) bool { return strings.HasPrefix(c.Name, "before-import-") }) {
 		t.Fatalf("copies = %+v", l)
+	}
+}
+
+// 지난 버전이 남긴 before-migrate 사본은 목록에 보이고 그대로 복구된다.
+func TestBackup_before_migrate_사본은_보이고_복구된다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	if _, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: "a", Source: memory.Source{Kind: memory.SourceSession}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Snapshot(filepath.Join(h, "backups"), "before-migrate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	name := filepath.Base(p)
+	if out, errOut, code := run(t, "", "backup", "list"); code != 0 || !strings.Contains(out, name) {
+		t.Fatalf("list: %d %q %q", code, out, errOut)
+	}
+	if _, errOut, code := run(t, "", "backup", "restore", name, "--yes"); code != 0 {
+		t.Fatalf("restore: %d %s", code, errOut)
 	}
 }
 

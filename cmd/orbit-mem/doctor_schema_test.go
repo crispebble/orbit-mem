@@ -170,10 +170,20 @@ func TestMigrate_인자_없이_새_판_DB면_이전하지_않고_오류로_끝�
 	}
 }
 
-func TestMigrate_from_없이_다른_플래그만_주면_이전_대신_사용법이다(t *testing.T) {
+func TestMigrate_옛_저장소_들여오기_인자는_사용법_오류다(t *testing.T) {
 	newFakePC(t)
 	seed(t).Close()
-	if _, _, code := run(t, "", "migrate", "--dry-run"); code != 2 {
-		t.Fatalf("code %d", code)
+	// 파일이 실제로 있어도 읽지 않는다: 그 인자 자체가 없다.
+	old := filepath.Join(t.TempDir(), "old.sqlite")
+	if err := os.WriteFile(old, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--from", old}, {"--dry-run"}, {"--from", old, "--dry-run"}} {
+		if _, errOut, code := run(t, "", append([]string{"migrate"}, args...)...); code != 2 {
+			t.Fatalf("%v: code %d %s", args, code, errOut)
+		}
+	}
+	if es, _ := os.ReadDir(filepath.Join(paths().Home, "backups")); len(es) != 0 {
+		t.Fatalf("copies: %v", es)
 	}
 }
