@@ -982,6 +982,49 @@ func TestLearnReads_다시_주는_사이에_앞_세션의_기록이_없어져도
 	wantWords(t, got, f.words["child"][0].text, f.words["child"][1].text, "자기 말")
 }
 
+// 하한 밖의 앞 세션은 정리가 더 읽지 않는다: 읽은 데까지만 빼고, 나머지는 베껴 둔 이어받은 세션이 준다.
+func TestLearnReads_더_읽지_않는_앞_세션의_말은_이어받은_세션이_준다(t *testing.T) {
+	const day = 24
+	for name, tc := range map[string]struct {
+		readAt float64 // 앞 세션을 읽은 자리(몇 시간 전), 0은 읽은 적이 없다
+		want   []string
+	}{
+		"읽은 적이 없다":  {0, []string{"먼저 한 말", "나중에 한 말", "자기 말"}},
+		"앞부분만 읽었다":  {10*day - 1, []string{"나중에 한 말", "자기 말"}},
+		"끝까지 다 읽었다": {8 * day, []string{"자기 말"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			f := newFakeRecords()
+			f.fillers(t, s, "a", 5)
+			f.said(t, s, "parent", hoursAgo(s, 10*day), "먼저 한 말")
+			f.said(t, s, "parent", hoursAgo(s, 9*day), "나중에 한 말")
+			f.changed["parent"] = hoursAgo(s, 9*day)
+			f.words["child"] = slices.Clone(f.words["parent"])
+			f.said(t, s, "child", hoursAgo(s, 10), "자기 말")
+			for id, cur := range map[string]TranscriptCursor{"parent": {Path: "p"}, "child": {Path: "x", ParentSession: "parent", ParentVia: "fork"}} {
+				if ok, err := s.AdvanceTranscript(learnHost, id, nil, cur); err != nil || !ok {
+					t.Fatalf("cursor %v %v", ok, err)
+				}
+			}
+			if tc.readAt > 0 {
+				if _, err := s.DB().Exec(`INSERT INTO learn_reads(host,session,read_at,prompts) VALUES(?,'parent',?,1)`, learnHost, hoursAgo(s, tc.readAt)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tk := mustAcquire(t, s)
+			for range 2 {
+				m := mustMaterial(t, s, tk, f.options(1))
+				if _, ok := sessionOf(m, "parent"); ok {
+					t.Fatal("the parent is still read")
+				}
+				ss, _ := sessionOf(m, "child")
+				wantWords(t, saidIn(LearnMaterial{Sessions: []LearnSession{ss}}), tc.want...)
+			}
+		})
+	}
+}
+
 // 요청으로 세지 않는 말(질문 카드의 답)만 더 있는 세션도 기록 파일이 바뀐 것으로 알아보고 읽는다.
 func TestLearnReads_요청_수가_그대로여도_기록이_바뀐_세션을_본다(t *testing.T) {
 	s, c := newTestStore(t)

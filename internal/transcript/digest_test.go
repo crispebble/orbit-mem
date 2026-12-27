@@ -377,6 +377,12 @@ func TestChangedAt_기록_파일이_바뀐_때다(t *testing.T) {
 	if got, err := (Reader{}).ChangedAt(s, host, "none"); err != nil || got != 0 {
 		t.Fatalf("unknown session: %d %v", got, err)
 	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Reader{}).ChangedAt(s, host, "s-1"); err != nil || got != 0 {
+		t.Fatalf("빈 파일은 기록이 아니다: %d %v", got, err)
+	}
 }
 
 // AC-31: 이전 뒤의 새 세션에서도 정리 재료의 대화 요지가 비어 있지 않다. 요지는 읽은 위치 표에서 경로만 찾는다: 훅이 남긴 경로로도,
