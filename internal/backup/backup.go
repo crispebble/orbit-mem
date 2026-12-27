@@ -3,7 +3,8 @@
 // due and the lock that keeps two processes from copying at once.
 //
 // The folder may hold files a person put there (before-0.3.0-memory.sqlite, notes):
-// only the daily copy names orbit-mem writes are ever removed.
+// only names exactly as orbit-mem writes them are ever removed, the daily copies by
+// Prune and the copies made before a change by PruneSnapshots.
 package backup
 
 import (
