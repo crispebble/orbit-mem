@@ -461,20 +461,31 @@ func (s *Store) tidyRetention(o TidyOptions, r *TidyResult) []error {
 		if removed == 0 {
 			continue
 		}
-		if _, err := s.changeRetention(k.kind, func(e *retentionEntry) {
-			if !e.Released {
-				return // 그 사이에 복구가 DB를 바꿨다: 지운 것은 그 앞 DB의 일이다
-			}
-			e.Count, e.Bytes = max(0, count-removed), max(0, bytes-freed)
-			e.Last = &RetentionRemoval{Day: Day(s.Now()), Count: removed, Bytes: freed}
-			if k.kind != RetainSnapshots {
-				e.Last.HistoryDays = o.HistoryDays
-			}
-		}); err != nil {
+		last := RetentionRemoval{Day: Day(s.Now()), Count: removed, Bytes: freed}
+		if k.kind != RetainSnapshots {
+			last.HistoryDays = o.HistoryDays
+		}
+		if err := s.keepRemoval(k.kind, last); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
+}
+
+// keepRemoval keeps that r was removed of kind. Two tidies that ran at once each removed a part: what is left goes down
+// by both, and the removals of one day add up.
+func (s *Store) keepRemoval(kind string, r RetentionRemoval) error {
+	_, err := s.changeRetention(kind, func(e *retentionEntry) {
+		if !e.Released {
+			return // 그 사이에 복구가 DB를 바꿨다: 지운 것은 그 앞 DB의 일이다
+		}
+		e.Count, e.Bytes = max(0, e.Count-r.Count), max(0, e.Bytes-r.Bytes)
+		if e.Last != nil && e.Last.Day == r.Day {
+			r.Count, r.Bytes = r.Count+e.Last.Count, r.Bytes+e.Last.Bytes
+		}
+		e.Last = &r
+	})
+	return err
 }
 
 func copyBytes(copies []backup.Copy) int64 {
@@ -543,13 +554,9 @@ func (s *Store) inBatches(kind string, step func(tx *sql.Tx, limit int) (rows in
 
 // ---- 주입 기록 ----
 
-// Rows of injection events that are kept longer than historyDays.
-const (
-	// learnRereadDays before the last finished cleanup, rows may still belong to a session the next one reads.
-	learnRereadDays = 14
-	// learnKeepDays is how long rows wait for a cleanup that does not come.
-	learnKeepDays = 90
-)
+// learnKeepDays is how long rows of injection events that the learning cleanup may still ask for (learnWaitsSince) are
+// kept when it does not come.
+const learnKeepDays = 90
 
 type injectDay struct {
 	day  string
@@ -560,7 +567,7 @@ type injectDay struct {
 // days ago, less those kept longer.
 //
 //   - 지표를 켠 기간에 걸친 날은 지표 사건과 같은 180일까지 남긴다: 집계가 둘을 함께 읽는다.
-//   - 배우는 정리가 있었으면 마지막으로 끝난 정리의 14일 전부터는 90일까지 남긴다: 다음 정리가 아직 읽어야 한다.
+//   - 배우는 정리가 한 번이라도 돌았으면, 다음 정리가 아직 읽을 수 있는 세션의 때부터는 90일까지 남긴다(learnWaitsSince).
 //
 // When what has to be kept cannot be read, no day is due.
 func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
@@ -576,13 +583,13 @@ func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
 			return nil, err
 		}
 	}
-	var cleaned int64 // 마지막으로 끝난 정리의 때. 없으면 0
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(done_at),0) FROM learn_runs WHERE state='done'`).Scan(&cleaned); err != nil {
+	unread := "9999-12-31"
+	since, waits, err := s.learnWaitsSince()
+	if err != nil {
 		return nil, err
 	}
-	unread := "9999-12-31"
-	if cleaned > 0 {
-		unread = Day(time.UnixMilli(cleaned).AddDate(0, 0, -learnRereadDays))
+	if waits {
+		unread = Day(time.UnixMilli(since))
 	}
 	rows, err := s.db.Query(`SELECT day, COUNT(*), MIN(at), MAX(at) FROM events WHERE day<? AND kind IN (?,?,?,?) GROUP BY day ORDER BY day`,
 		ago(historyDays), learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3])
@@ -610,6 +617,38 @@ func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// learnWaitsSince is the earliest time a session a learning cleanup may still read was last active (learnHorizon), over
+// the hosts that ever had one. waits is false when there never was a cleanup.
+func (s *Store) learnWaitsSince() (since int64, waits bool, err error) {
+	rows, err := s.db.Query(`SELECT DISTINCT host FROM learn_runs`)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	var hosts []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return 0, false, err
+		}
+		hosts = append(hosts, host)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	rows.Close() // 저장소의 연결은 하나다
+	for i, host := range hosts {
+		h, err := learnHorizon(s.db, s.nowMs(), host)
+		if err != nil {
+			return 0, false, err
+		}
+		if i == 0 || h < since {
+			since = h
+		}
+	}
+	return since, len(hosts) > 0, nil
 }
 
 // totalInjects turns the injection events of the days that are due into totals and says how many rows went.

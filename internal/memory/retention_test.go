@@ -430,8 +430,8 @@ func TestRetention_배우는_정리가_아직_읽을_기록은_90일까지_남�
 	}
 	run("r-1", "done", 60)
 	run("r-2", "expired", 33) // 끝내지 않은 정리는 읽었다고 보지 않는다
-	injectAt(t, s, c, 75, "read")
-	injectAt(t, s, c, 74, "edge")
+	injectAt(t, s, c, 61, "read")
+	injectAt(t, s, c, 60, "edge")
 	injectAt(t, s, c, 50, "unread")
 	tidyOK(t, s, keepMonth)
 	if got := toTell(t, s); !strings.HasPrefix(got, "inject 1 ") {
@@ -441,9 +441,47 @@ func TestRetention_배우는_정리가_아직_읽을_기록은_90일까지_남�
 	if r := tidyOK(t, s, keepMonth); r.Totaled != 1 || rowsOf(t, s, injectRows+` AND session IN ('edge','unread')`) != 2 {
 		t.Fatalf("바꾼 것 = %+v", r)
 	}
-	c.t = now.AddDate(0, 0, 17) // edge가 91일
+	c.t = now.AddDate(0, 0, 31) // edge가 91일
 	if r := tidyOK(t, s, keepMonth); r.Totaled != 1 || rowsOf(t, s, injectRows+` AND session='unread'`) != 1 {
 		t.Fatalf("90일 뒤 = %+v", r)
+	}
+}
+
+// 겹쳐 돈 정리 둘이 나눠 지워도, 남은 수와 마지막으로 지운 수는 둘을 합친 것이다.
+func TestRetention_겹쳐_돈_정리의_수를_합친다(t *testing.T) {
+	s, _ := newTestStore(t)
+	if _, err := s.changeRetention(RetainInject, func(e *retentionEntry) { e.Count, e.Released = 10, true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{6, 4} { // 둘 다 10건을 세고 시작해 나눠 지웠다
+		if err := s.keepRemoval(RetainInject, RetentionRemoval{Day: Day(s.Now()), Count: n, HistoryDays: 30}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := s.Retention(30, 3)
+	if err != nil || st[0].Waiting != 0 || st[0].Last == nil || st[0].Last.Count != 10 {
+		t.Fatalf("상태 = %+v %v", st[0], err)
+	}
+}
+
+// 정리가 드물었거나 자리가 모자랐으면, 마지막 정리보다 훨씬 앞선 세션도 아직 차례를 기다린다(learnHorizon).
+func TestRetention_정리의_차례를_기다리는_세션의_기록은_남긴다(t *testing.T) {
+	s, c := newTestStore(t)
+	ago := func(days int) int64 { return c.t.AddDate(0, 0, -days).UnixMilli() }
+	if _, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES(?,?)`, metaLearnReadsFloor, fmt.Sprint(ago(80))); err != nil {
+		t.Fatal(err)
+	}
+	for id, days := range map[string]int{"r-1": 40, "r-2": 2} {
+		if _, err := s.db.Exec(`INSERT INTO learn_runs(id,ticket_hash,state,host,created_at,cutoff_at,done_at,counts) VALUES(?,?,'done','claude',?,?,?,'{"pages":1}')`,
+			id, id, ago(days), ago(days), ago(days)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	injectAt(t, s, c, 81, "gone")
+	injectAt(t, s, c, 50, "waits")
+	days, err := s.oldInjectDays(30)
+	if err != nil || len(days) != 1 || days[0].day != Day(c.t.AddDate(0, 0, -81)) {
+		t.Fatalf("지울 차례 = %+v %v", days, err)
 	}
 }
 

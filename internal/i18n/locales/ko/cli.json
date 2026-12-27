@@ -298,6 +298,7 @@
   "cli.why.not_delivered": "넣었지만 호스트의 전달 기록이 없음(세션 앞에서 이미 회상됐거나 그 턴이 돌지 않음)",
   "cli.why.no_record": "이 세션에 넣은 기록이 없음",
   "cli.why.records_kept": "주입 기록은 %s일 동안만 남기고, 더 오래된 것은 하루 합계로 바꿈",
+  "cli.why.records_totaled": "오래된 주입 기록은 이미 하루 합계로 바뀌어, 기억마다의 기록은 없음",
   "cli.why.verdict_followed": "세션 끝 회고가 따랐다고 판정",
   "cli.why.verdict_violated": "세션 끝 회고가 어겼다고 판정",
   "cli.why.verdict_irrelevant": "세션 끝 회고가 상관없다고 판정",

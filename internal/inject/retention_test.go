@@ -153,8 +153,8 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 		d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
 		var out []string
 		for _, n := range d.Notes {
-			if n.Code == "records_kept" {
-				out = append(out, fmt.Sprint(n.Args))
+			if strings.HasPrefix(n.Code, "records_") {
+				out = append(out, n.Code+fmt.Sprint(n.Args))
 			}
 		}
 		return strings.Join(out, " ")
@@ -168,10 +168,14 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 	if err := s.RecordEvent(memory.Event{Kind: memory.EventInjectTool, Host: "claude", Session: "live"}, map[string]any{"memoryIds": []string{"m-x"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := noted("old", 30); got != "[30]" {
+	if got := noted("old", 30); got != "records_kept[30]" {
 		t.Fatalf("기록이 없는 세션 = %q", got)
 	}
-	for session, days := range map[string]int{"live": 30, "": 30, "old": 0} {
+	// 합계로 바꾼 뒤에 모두 남기기로 했어도 이미 바뀐 것은 없다.
+	if got := noted("old", 0); got != "records_totaled[]" {
+		t.Fatalf("모두 남기는 설정 = %q", got)
+	}
+	for session, days := range map[string]int{"live": 30, "": 30} {
 		if got := noted(session, days); got != "" {
 			t.Errorf("세션 %q, %d일: %s", session, days, got)
 		}
@@ -180,7 +184,7 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 	if _, err := s.DB().Exec(`UPDATE memories SET state='superseded' WHERE id=?`, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := noted("old", 30); got != "[30]" {
+	if got := noted("old", 30); got != "records_kept[30]" {
 		t.Errorf("대체된 기억 = %q", got)
 	}
 }

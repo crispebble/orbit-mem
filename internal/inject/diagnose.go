@@ -87,8 +87,12 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	}
 	defer d.finish()
 	// 어느 단계에서 멈추든 말한다: 옛 세션을 물을 때는 그 기억이 이미 대체됐거나 범위 밖일 수 있다.
-	if in.Session != "" && cfg.HistoryDays > 0 && recordsGone(s, in.Session, in.ID) {
-		d.Notes = append(d.Notes, Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}})
+	if in.Session != "" && recordsGone(s, in.Session, in.ID) {
+		note := Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}}
+		if cfg.HistoryDays <= 0 { // 합계로 바꾼 뒤에 모두 남기기로 했다
+			note = Note{Code: "records_totaled"}
+		}
+		d.Notes = append(d.Notes, note)
 	}
 	m, err := s.Get(in.ID)
 	switch {
