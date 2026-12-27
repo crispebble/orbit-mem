@@ -17,7 +17,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/filelock"
 )
 
-// Prefixes of the daily copies: memory-YYYYMMDD.sqlite, work-YYYYMMDD.sqlite (the old work log).
+// Prefixes of the daily copies: memory-YYYYMMDD.sqlite.gz, or memory-YYYYMMDD.sqlite when it could not be
+// compressed or an older orbit-mem made it, and work-YYYYMMDD.sqlite (the old work log).
 const (
 	PrefixMemory = "memory"
 	PrefixWork   = "work"
@@ -25,7 +26,7 @@ const (
 
 // Kinds of copies in a listing.
 const (
-	KindMemory   = "memory"   // 하루 사본(memory-YYYYMMDD.sqlite)
+	KindMemory   = "memory"   // 하루 사본(memory-YYYYMMDD.sqlite.gz, memory-YYYYMMDD.sqlite)
 	KindWork     = "work"     // 옛 작업 기록 하루 사본(work-YYYYMMDD.sqlite)
 	KindSnapshot = "snapshot" // 이름을 정한 사본(before-*.sqlite): 순환에서 빠진다
 )
@@ -36,7 +37,22 @@ const Interval = 24 * time.Hour
 // LockName is the lock file in the backups folder.
 const LockName = ".backup.lock"
 
-var daily = regexp.MustCompile(`^(memory|work)-[0-9]{8}\.sqlite$`)
+// PackedExt is what the name of a compressed (gzip) copy ends with.
+const PackedExt = ".gz"
+
+var daily = regexp.MustCompile(`^(memory-[0-9]{8}\.sqlite(\.gz)?|work-[0-9]{8}\.sqlite)$`)
+
+// DailyName is the name of the uncompressed daily memory copy of day's local date. The compressed one has
+// PackedExt after it.
+func DailyName(day time.Time) string {
+	return PrefixMemory + "-" + day.Local().Format("20060102") + ".sqlite"
+}
+
+// dailyDate is the YYYYMMDD in the name of a daily copy.
+func dailyDate(name string) string {
+	_, rest, _ := strings.Cut(name, "-")
+	return rest[:8]
+}
 
 // Copy is one copy in the backups folder.
 type Copy struct {
@@ -106,16 +122,17 @@ func Last(dir, prefix string) (Copy, bool) {
 	return Copy{}, false
 }
 
-// Count is the number of daily copies of prefix.
+// Count is the number of days with a daily copy of prefix, as the rotation counts them: a day that has both
+// forms is one.
 func Count(dir, prefix string) int {
 	list, _ := List(dir)
-	n := 0
+	days := map[string]bool{}
 	for _, c := range list {
 		if IsDaily(c.Name, prefix) {
-			n++
+			days[dailyDate(c.Name)] = true
 		}
 	}
-	return n
+	return len(days)
 }
 
 // Due says whether a daily memory copy is due: there is none, or the newest is
@@ -133,8 +150,8 @@ func Due(dir string, now time.Time) bool {
 	return age >= Interval
 }
 
-// Prune removes the oldest daily copies of prefix beyond keep, by the date in the
-// name. Only regular files with the exact daily name are touched; keep below 1
+// Prune removes the daily copies of prefix older than the newest keep days that have one, by the date in the
+// name; both forms of a day go together. Only regular files with the exact daily name are touched; keep below 1
 // removes nothing. It returns the removed names.
 func Prune(dir, prefix string, keep int) ([]string, error) {
 	removed := []string{}
@@ -148,23 +165,30 @@ func Prune(dir, prefix string, keep int) ([]string, error) {
 	if err != nil {
 		return removed, err
 	}
-	var names []string
-	for _, e := range entries {
-		if IsDaily(e.Name(), prefix) && e.Type().IsRegular() {
-			names = append(names, e.Name())
+	byDay := map[string][]string{}
+	var days []string
+	for _, e := range entries { // 이름순이다
+		if !IsDaily(e.Name(), prefix) || !e.Type().IsRegular() {
+			continue
 		}
+		day := dailyDate(e.Name())
+		if byDay[day] == nil {
+			days = append(days, day)
+		}
+		byDay[day] = append(byDay[day], e.Name())
 	}
-	sort.Strings(names) // 이름의 날짜순
+	sort.Strings(days)
 	var firstErr error
-	for len(names) > keep {
-		if err := os.Remove(filepath.Join(dir, names[0])); err != nil && !os.IsNotExist(err) {
-			if firstErr == nil {
-				firstErr = err
+	for ; len(days) > keep; days = days[1:] {
+		for _, name := range byDay[days[0]] {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
-		} else {
-			removed = append(removed, names[0])
+			removed = append(removed, name)
 		}
-		names = names[1:]
 	}
 	return removed, firstErr
 }
