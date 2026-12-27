@@ -89,13 +89,10 @@ func openKept(path string, o sqlitedb.Options) (*Store, SchemaInfo, error) {
 // Schema reads the DB's schema state now.
 func (s *Store) Schema() (SchemaInfo, error) { return schemaInfo(s.db) }
 
-// schemaInfo compares db with the shape migrate gives. Only reads.
+// schemaInfo compares db with the shape migrate gives (wantShape). Only reads.
 func schemaInfo(db *sql.DB) (SchemaInfo, error) {
 	info := SchemaInfo{Binary: SchemaVersion}
-	want, err := expectedShape()
-	if err != nil {
-		return info, err
-	}
+	want := wantShape()
 	have, err := readShape(db)
 	if err != nil {
 		return info, err
