@@ -311,7 +311,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	listsFailed := false
 	if page == 1 {
 		var err error
-		if horizon, err = learnHorizon(s.db, run.createdAt); err != nil {
+		if horizon, err = learnHorizon(s.db, run.createdAt, run.host); err != nil {
 			return LearnMaterial{}, false, err
 		}
 	}

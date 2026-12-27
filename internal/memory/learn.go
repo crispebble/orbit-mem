@@ -165,7 +165,7 @@ func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 	if d.LastDoneAt, err = learnLastEnd(q, now); err != nil {
 		return d, err
 	}
-	if d.Since, err = learnHorizon(q, now); err != nil {
+	if d.Since, err = learnHorizon(q, now, host); err != nil {
 		return d, err
 	}
 	d.Until = now - LearnSettle.Milliseconds()

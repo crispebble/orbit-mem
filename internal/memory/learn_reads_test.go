@@ -440,42 +440,66 @@ func TestLearnReads_앞_쪽을_받기_전의_쪽은_비어_있다(t *testing.T) 
 	wantWords(t, saidIn(mustMaterial(t, s, tk, f.options(0))), "말 a-0", "말 a-1", "말 a-2", "말 a-3", "말 a-4")
 }
 
-// 기준 18 앞부분: 읽을 수 있었던 정리 뒤로 14일 넘게 기다린 세션은 더 기다리지 않고, 그 수가 정리 기록에 남는다.
-func TestLearnReads_14일을_넘겨_기다린_세션은_빼고_수를_적는다(t *testing.T) {
-	s, c := newTestStore(t)
-	f := newFakeRecords()
-	one := func(page int) LearnOptions { o := f.options(page); o.Pages = 1; return o }
-	for i := range 40 { // 한 번에 다섯씩만 읽히는 밀린 세션
-		f.said(t, s, fmt.Sprintf("s-%02d", i), hoursAgo(s, 60)+int64(i)*1000, strings.Repeat("가", 7000))
-	}
-	read := map[string]bool{}
-	var aged []int
-	for run := range 8 { // 사흘 간격: 0·3·…·15일째에 다섯씩 읽는다. 18일째에는 15일째 정리까지 기다렸는데도 못 읽힌 열이 밀려난다
-		tk := mustAcquire(t, s)
-		for _, id := range sessionIDs(mustMaterial(t, s, tk, one(1))) {
-			if read[id] {
-				t.Fatalf("run %d: %s read twice", run, id)
+// 기준 18 앞부분: 읽을 수 있었던 정리가 14번 끝나도록 자리가 나지 않은 세션은 더 기다리지 않고, 그 수가 정리 기록에 한 번 남는다.
+func TestLearnReads_14번을_기다린_세션은_빼고_수를_적는다(t *testing.T) {
+	for _, others := range []bool{false, true} { // 사이에 도는 다른 호스트의 정리는 차례도 세는 수도 바꾸지 않는다
+		t.Run(fmt.Sprintf("다른_호스트의_정리_%v", others), func(t *testing.T) {
+			s, c := newTestStore(t)
+			f := newFakeRecords()
+			one := func(page int) LearnOptions { o := f.options(page); o.Pages = 1; return o }
+			for i := range 80 { // 한 번에 다섯씩만 읽히는 밀린 세션
+				f.said(t, s, fmt.Sprintf("s-%02d", i), hoursAgo(s, 60)+int64(i)*1000, strings.Repeat("가", 7000))
 			}
-			read[id] = true
-		}
-		aged = append(aged, mustDone(t, s, tk)[LearnCountAged])
-		c.t = c.t.Add(3 * 24 * time.Hour)
-		f.fillers(t, s, fmt.Sprintf("f%d", run), 5)
-	}
-	backlog := 0
-	for id := range read {
-		if strings.HasPrefix(id, "s-") {
-			backlog++
-		}
-	}
-	if backlog != 30 || !slices.Equal(aged, []int{0, 0, 0, 0, 0, 0, 10, 0}) {
-		t.Fatalf("read %d of the backlog, aged %v", backlog, aged)
+			read := map[string]bool{}
+			var aged []int
+			for run := range 17 { // 사흘 간격으로 다섯씩 읽는다. 열다섯째 정리에서, 앞의 14번을 기다렸는데도 못 읽힌 열이 밀려난다
+				tk := mustAcquire(t, s)
+				for _, id := range sessionIDs(mustMaterial(t, s, tk, one(1))) {
+					if read[id] {
+						t.Fatalf("run %d: %s read twice", run, id)
+					}
+					read[id] = true
+				}
+				aged = append(aged, mustDone(t, s, tk)[LearnCountAged])
+				c.t = c.t.Add(36 * time.Hour)
+				if others && run >= 5 { // 늦게 시작한 호스트의 하한은 아직 처음 그대로다
+					otherHostRun(t, s, fmt.Sprintf("o%d", run), f)
+				}
+				c.t = c.t.Add(36 * time.Hour)
+				f.fillers(t, s, fmt.Sprintf("f%d", run), 5)
+			}
+			backlog := 0
+			for id := range read {
+				if strings.HasPrefix(id, "s-") {
+					backlog++
+				}
+			}
+			if backlog != 70 || !slices.Equal(aged, []int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0}) {
+				t.Fatalf("read %d of the backlog, aged %v", backlog, aged)
+			}
+		})
 	}
 }
 
-// 날마다 도는 정리: 날마다 읽을 수 있는 것보다 많이 말하면, 처음 읽을 수 있었던 정리에서 14일이 지난 세션부터 밀려난다. 14일을 다
-// 기다리지 않은 세션은 하나도 버려지지 않는다.
-func TestLearnReads_날마다_도는_정리는_14일을_기다린_세션부터_버린다(t *testing.T) {
+// otherHostRun is one whole cleanup of another host's sessions.
+func otherHostRun(t *testing.T, s *Store, prefix string, f *fakeRecords) {
+	t.Helper()
+	for i := range LearnMinSessions {
+		if err := s.RecordActivity(ActivityEvent{Kind: ActivityPrompt, Host: "other", Session: fmt.Sprintf("%s-%d", prefix, i), Prompt: "요청", At: hoursAgo(s, 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tk, err := s.LearnAcquire("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMaterial(t, s, tk, f.options(1))
+	mustDone(t, s, tk)
+}
+
+// 날마다 도는 정리: 날마다 읽을 수 있는 것보다 많이 말하면, 읽을 수 있었던 정리가 14번 끝난 세션부터 밀려난다. 날마다 돌면 14일이다.
+// 14번을 다 기다리지 않은 세션은 하나도 버려지지 않는다.
+func TestLearnReads_날마다_도는_정리는_14번을_기다린_세션부터_버린다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
 	const day = 24*time.Hour + time.Minute // 정리 사이는 24시간이 넘어야 한다
@@ -496,14 +520,14 @@ func TestLearnReads_날마다_도는_정리는_14일을_기다린_세션부터_�
 		}
 		aged := mustDone(t, s, tk)[LearnCountAged]
 		total += aged
-		left := 0 // 읽을 수 있었던 정리에서 지난 정리까지 14일이 지나도록 못 읽힌 것
+		left := 0 // 처음 읽을 수 있었던 정리(1번)부터 지난 정리까지 14번이 끝나도록 못 읽힌 것
 		for id, first := range since {
-			if !read[id] && first <= run-15 {
+			if !read[id] && first <= run-14 {
 				left++
 			}
 		}
 		if total != left {
-			t.Fatalf("run %d: %d aged so far, %d waited over 14 days", run, total, left)
+			t.Fatalf("run %d: %d aged so far, %d waited for 14 runs", run, total, left)
 		}
 		c.t = c.t.Add(day)
 	}
@@ -512,7 +536,7 @@ func TestLearnReads_날마다_도는_정리는_14일을_기다린_세션부터_�
 	}
 }
 
-// 기다린 지 14일이 안 된 세션의 말은 버려지지 않는다: 3주 만에 돈 정리가 한 번에 다 읽지 못한 것을 그 뒤의 정리들이 끝까지 읽는다.
+// 14번의 정리를 기다리지 않은 세션의 말은 버려지지 않는다: 3주 만에 돈 정리가 한 번에 다 읽지 못한 것을 그 뒤의 정리들이 끝까지 읽는다.
 func TestLearnReads_오래_쉰_뒤_한_번에_못_읽은_세션을_끝까지_읽는다(t *testing.T) {
 	for _, oldRun := range []bool{false, true} {
 		t.Run(fmt.Sprintf("사이에_옛_버전의_정리_%v", oldRun), func(t *testing.T) {
@@ -574,7 +598,64 @@ func TestLearnReads_오래_쉰_뒤_한_번에_못_읽은_세션을_끝까지_읽
 	}
 }
 
-// 읽은 자리를 모르는 옛 버전의 정리는 밀린 세션에 차례를 준 것이 아니다: 그 정리가 14일 뒤에 돌았어도 밀린 세션은 그대로 기다린다.
+// 기다린 것은 날이 아니라 정리의 수로 센다. 앞 정리가 남긴 세션은 다음 정리가 몇 주 뒤에 돌아도, 정리가 주마다 한 번뿐이어도 끝까지 읽힌다.
+func TestLearnReads_정리가_드물어도_밀린_세션을_끝까지_읽는다(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, gaps := range map[string][]time.Duration{
+		"3주를_쉬었다":     {21 * day, 25 * time.Hour, 25 * time.Hour},
+		"한_주에_한_번_돈다": {7 * day, 7 * day, 7 * day},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			f := newFakeRecords()
+			for i := range 20 {
+				f.said(t, s, fmt.Sprintf("s-%02d", i), hoursAgo(s, 40)+int64(i), strings.Repeat("가", 7000))
+			}
+			for run := range 4 {
+				tk := mustAcquire(t, s)
+				var want []string
+				for i := range 5 {
+					want = append(want, fmt.Sprintf("s-%02d", run*5+i))
+				}
+				if ids := sessionIDs(mustMaterial(t, s, tk, f.options(1))); !slices.Equal(ids, want) {
+					t.Fatalf("run %d: sessions %v, want %v", run, ids, want)
+				}
+				if counts := mustDone(t, s, tk); counts[LearnCountAged] != 0 || counts[LearnCountLeft] != 15-5*run {
+					t.Fatalf("run %d: counts %v", run, counts)
+				}
+				if run < len(gaps) {
+					c.t = c.t.Add(gaps[run])
+				}
+			}
+		})
+	}
+}
+
+// 다른 호스트의 정리는 이 호스트의 세션을 읽지 않으므로, 밀린 세션이 기다린 차례로 세지 않는다.
+func TestLearnReads_다른_호스트의_정리는_기다린_차례가_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	f := newFakeRecords()
+	for i := range 10 {
+		f.said(t, s, fmt.Sprintf("s-%d", i), hoursAgo(s, 40)+int64(i), strings.Repeat("가", 7000))
+	}
+	tk := mustAcquire(t, s)
+	mustMaterial(t, s, tk, f.options(1))
+	mustDone(t, s, tk)
+	for run := range 20 {
+		c.t = c.t.Add(25 * time.Hour)
+		otherHostRun(t, s, fmt.Sprintf("o%d", run), f)
+	}
+	c.t = c.t.Add(25 * time.Hour)
+	tk = mustAcquire(t, s)
+	if ids := sessionIDs(mustMaterial(t, s, tk, f.options(1))); !slices.Equal(ids, []string{"s-5", "s-6", "s-7", "s-8", "s-9"}) {
+		t.Fatalf("sessions %v", ids)
+	}
+	if counts := mustDone(t, s, tk); counts[LearnCountAged] != 0 {
+		t.Fatalf("counts %v", counts)
+	}
+}
+
+// 읽은 자리를 모르는 옛 버전의 정리는 밀린 세션에 차례를 준 것이 아니다: 그 정리가 몇 번 돌았어도 밀린 세션은 그대로 기다린다.
 func TestLearnReads_옛_버전의_정리만_돈_동안은_기다린_것으로_치지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
@@ -601,7 +682,7 @@ func TestLearnReads_옛_버전의_정리만_돈_동안은_기다린_것으로_�
 	}
 }
 
-// 이 버전의 정리 뒤 3주 동안 옛 버전만 주마다 정리했다. 그동안 쌓인 세션을 이 버전의 다음 정리가 한 번에 다 싣지 못해도, 옛 정리를 기다린
+// 이 버전의 정리 뒤 3주 동안 옛 버전만 날마다 정리했다. 그동안 쌓인 세션을 이 버전의 다음 정리가 한 번에 다 싣지 못해도, 옛 정리를 기다린
 // 차례로 치지 않으므로 그 뒤의 정리가 나머지를 준다.
 func TestLearnReads_옛_버전의_정리를_사이에_두고_못_읽은_세션도_끝까지_읽는다(t *testing.T) {
 	s, c := newTestStore(t)
@@ -612,11 +693,11 @@ func TestLearnReads_옛_버전의_정리를_사이에_두고_못_읽은_세션�
 	mustDone(t, s, tk)
 	want := map[string]bool{}
 	for day := 1; day <= 21; day++ {
-		c.t = c.t.Add(24 * time.Hour)
+		c.t = c.t.Add(25 * time.Hour)
 		id := fmt.Sprintf("d%02d", day)
 		f.said(t, s, id, hoursAgo(s, 1), strings.Repeat("가", 7000))
 		want[id] = true
-		if day%7 == 0 {
+		if day >= LearnMinSessions {
 			old := mustAcquire(t, s)
 			if _, err := s.DB().Exec(`UPDATE learn_runs SET state='done', material_at=?, done_at=? WHERE id=?`, s.nowMs(), s.nowMs(), old.RunID); err != nil {
 				t.Fatal(err)
@@ -688,7 +769,7 @@ func forgetReads(t *testing.T, s *Store) {
 	}
 }
 
-// 업데이트한 뒤 첫 정리는 최근 7일부터 읽고, 둘째 정리가 갑자기 14일 앞으로 돌아가지 않는다.
+// 업데이트한 뒤 첫 정리는 최근 7일부터 읽고, 둘째 정리가 갑자기 그 앞으로 돌아가지 않는다.
 func TestLearnReads_첫_정리의_하한을_둘째_정리도_지킨다(t *testing.T) {
 	s, c := newTestStore(t)
 	f := newFakeRecords()
