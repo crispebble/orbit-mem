@@ -7,6 +7,7 @@ package memory
 // 이 패키지는 저장한 쪽(호스트·명령)의 이름을 모른다: 통로의 상한(SaveInput.TrustLimit)은 조립 지점이 넘긴다.
 
 import (
+	"database/sql"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -185,6 +186,21 @@ func readTrusts(q querier, where string, args ...any) (map[string]string, error)
 	if noTrustColumn(err) {
 		rows, err = q.Query(`SELECT memory_id, kind, '' FROM sources WHERE `+where+` GROUP BY memory_id, kind`, args...)
 	}
+	return trustsOf(rows, err)
+}
+
+// readAllTrusts is readTrusts of every memory: for a caller that reads most of them, one scan of the sources costs
+// less than picking the memories and grouping.
+func readAllTrusts(q querier) (map[string]string, error) {
+	rows, err := q.Query(`SELECT memory_id, kind, trust FROM sources`)
+	if noTrustColumn(err) {
+		rows, err = q.Query(`SELECT memory_id, kind, '' FROM sources`)
+	}
+	return trustsOf(rows, err)
+}
+
+// trustsOf is the trust of each memory in rows of (memory_id, kind, trust): the highest of its sources.
+func trustsOf(rows *sql.Rows, err error) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -210,13 +226,18 @@ func fillTrust(q querier, ms []Memory, where string, args ...any) error {
 	if err != nil {
 		return err
 	}
+	setTrusts(ms, trusts)
+	return nil
+}
+
+// setTrusts gives ms their trust out of trusts; a memory that is not there has no source and is agent.
+func setTrusts(ms []Memory, trusts map[string]string) {
 	for i := range ms {
 		ms[i].Trust = TrustAgent
 		if t, ok := trusts[ms[i].ID]; ok {
 			ms[i].Trust = t
 		}
 	}
-	return nil
 }
 
 // memoryTrustTx is the trust of memory id now (agent without sources).

@@ -180,8 +180,13 @@ func (h TopicHeads) Superseding(m Memory) string {
 // no topic's place): saves are confirmed whatever their source, so without this a web page saved
 // last would hide the user's rule of the same topic, pinned or not.
 func (s *Store) TopicHeads() (TopicHeads, error) {
-	// 출처 등급을 먼저 다 읽는다: 줄을 연 채 다른 질의를 하면 연결 하나에서 막힌다.
-	trusts, err := readTrusts(s.db, `memory_id IN (SELECT id FROM memories WHERE topic<>'')`)
+	// 출처 등급을 먼저 다 읽는다: 줄을 연 채 다른 질의를 하면 연결 하나에서 막힌다. 믿지 않는 기억만 건너뛰니, 사용자 말도
+	// owner·agent도 아닌 출처가 있는 기억의 등급만 읽는다. 등급 칸이 없는 DB에는 믿지 않는 출처가 없다(종류가 주는 등급은
+	// owner나 agent다).
+	trusts, err := readTrusts(s.db, `memory_id IN (SELECT memory_id FROM sources WHERE kind<>'quote' AND trust NOT IN ('','owner','agent'))`)
+	if noTrustColumn(err) {
+		trusts, err = nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

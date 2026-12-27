@@ -1977,7 +1977,12 @@ func listTx(q querier, states []string) ([]Memory, error) {
 		return nil, err
 	}
 	rows.Close()
-	return out, fillTrust(q, out, `memory_id IN (SELECT id FROM memories WHERE state IN (`+ph+`))`, args...)
+	if len(out) == 0 {
+		return out, nil
+	}
+	trusts, err := readAllTrusts(q)
+	setTrusts(out, trusts)
+	return out, err
 }
 
 // memoriesTx reads the memories ids that are in states, in no order. It looks each one up by its key (the
