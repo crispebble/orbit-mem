@@ -316,15 +316,50 @@ var (
 )
 
 // 주·달 낱말(「지난 주」「다음 달」)과 기간 표현(「3주 뒤」)은 뒤가 거기서 낱말이 끝나는 꼴일 때만 날짜로 바꾼다:
-// 이어지는 한글이 없거나, 이어지는 한글 전부가 아래 조사·어미(와 때를 덧붙이는 말·초·중·내·안)로 나뉠 때다.
-// 그 밖에는 더 긴 낱말의 첫머리로 본다(「지난 주입」「다음 주소」「3일 전체」). 막을 낱말을 하나씩 적지 않고
-// 허용할 꼬리를 적는 것은, 틀린 날짜를 쓰는 것이 안 바꾸는 것보다 나쁘기 때문이다. 꼬리를 더할 때는 그 글자로
-// 시작하는 낱말을 본다: 혼자 선 「인」(주인)·「치」(주치의)·「자」(주자)·「요」(주요)·「야」(주야)·「전」「후」(전후)는 넣지 않는다.
+// 이어지는 한글이 없거나, 이어지는 한글 전부가 꼬리(조사, 「이다」의 활용, 때를 덧붙이는 말·초·중·내·안)로 나뉠
+// 때다. 그 밖에는 더 긴 낱말의 첫머리로 본다(「지난 주입」「다음 주소」「3일 전체」). 막을 낱말을 하나씩 적지 않고
+// 허용할 꼬리를 적는 것은, 틀린 날짜를 쓰는 것이 안 바꾸는 것보다 나쁘기 때문이다.
+//
+// 조사와 어미는 닫힌 갈래라 빠짐없이 적는다. 「이」가 조사로 들어 있어 「이다」의 준말꼴(「주다」「주니까」)만 적으면
+// 본말꼴(「이다」「이니까」)도 나뉜다. 지난 일·짐작은 줄기와 어미를 곱해 만든다. 꼬리를 더할 때는 그 글자로 시작하는
+// 낱말을 본다: 「인」(주인)·「임」(주임)·「라」·「야」(주야)·「일」(주일)·「요」(주요)는 명사의 첫머리이기도 해서
+// 다른 꼬리 뒤에서만 치고(afterTails), 「어」(주어)·「지」(주지)·「군」(주군)·「자」(주자)·「치」(주치의)·「전」「후」(전후)는 넣지 않는다.
+const (
+	koParticles = `에 에게 에게서 에겐 한테 한텐 서야 에서 에다 에다가 엔 에선 에게선 은 는 이 가 을 를 의 도 만 로 으로 론 으론 로서 으로서 로써 으로써
+		와 과 랑 이랑 하고 나 이나 나마 이나마 든 이든 든지 이든지 라도 이라도 야말로 이야말로 인들 부터 부턴 까지 까진 서부터
+		쯤 경 께 께서 씩 들 마다 보다 보단 처럼 같이 만큼 밖에 조차 마저 부로 동안 대로 뿐 커녕 은커녕 는커녕 치고 가량
+		말 초 중 내 안`
+	// koCopula are the forms of 「이다」 after a vowel, where its 「이」 drops.
+	koCopula = `다 네 죠 지요 지만 군요 구나 구먼 잖아 거든 거나 니 니까 므로 며 면 면서 고 던 던데 던가 더니 더라 더라도
+		래 래서 래도 래야 랍니다 란 랄 라고 라는 라던 라던데 라서 라면 라며 라니 라지만 라는데 라더니 라더라 라던가 라든가
+		라든지 라야 다가 다고 다는 다던 다던데 다며 다면 다니 다만 다지만 대 인가 인지 인데 인걸 인즉 인듯 일까 일지 일걸
+		일텐데 일거 일듯 입니다 입니까 이자 예요 에요 여서 여도 여야 이어서 이어도 이어야 세요 십니다 이지 이군 이듯 이신데`
+	// koPastStems and koPastEndings make the past forms (「였어요」「이었거든」「랬는데」).
+	koPastStems   = `였 이었 였었 이었었 랬`
+	koPastEndings = `다 던 던데 던가 음 고 지 지만 지요 죠 는데 는지 으며 으나 으니 으니까 으므로 으면 어 어도 어서 어야 네 거든
+		나 습니다 습니까 다가 다고 다는 다니 다며 다면 다던데 더니 더라 단다 대 기 을 군 구나 잖아`
+	// koGuessStems and koGuessEndings make the conjectural forms (「겠네요」「였겠지만」).
+	koGuessStems   = `겠 였겠 이었겠`
+	koGuessEndings = `다 네 지 지만 지요 죠 고 는데 는지 습니다 어 거니 거든 군 구나 으나 으며 으니 으니까 으므로 으면 다고 다는 다며
+		더라 던데 나 잖아 습니까`
+)
+
+// koForms is every stem with every ending.
+func koForms(stems, endings string) []string {
+	var forms []string
+	for _, stem := range strings.Fields(stems) {
+		for _, end := range strings.Fields(endings) {
+			forms = append(forms, stem+end)
+		}
+	}
+	return forms
+}
+
 var (
-	koTails = strings.Fields(`에 에서 에게 에야 에서야 엔 은 는 이 가 을 를 의 도 만 로 으로 와 과 랑 이랑 하고 나 이나 든 이든 라도
-		부터 부턴 까지 까진 쯤 경 께 마다 보다 처럼 만큼 밖에 조차 마저 부로 동안 말 초 중 내 안
-		다 고 며 면 죠 네 지만 이다 이고 이며 이면 이죠 이네 이지만 이야 이라 라고 라는 라서 라면 예요 이에요 입니다 인데 인지 일까
-		였다 였던 였음 였고 였지 였는데 였으며 였습니다 이었다 이었던 이었음 이었고 이었지 이었는데 이었으며 이었습니다 이어서 여서`)
+	koTails = slices.Concat(strings.Fields(koParticles), strings.Fields(koCopula),
+		koForms(koPastStems, koPastEndings), koForms(koGuessStems, koGuessEndings))
+	// afterTails count only after another tail (「까지임」, not 「주임」).
+	afterTails = []string{"인", "임", "라", "야", "일", "요", "지", "군", "듯", "신데"}
 	// openWords are the words of a day and of a year. They are judged the other way round (deicticEnds): people
 	// write the next noun or verb right after them (「오늘자」「내일배포」「작년분」「내년사업」), so no list of tails
 	// can hold what follows, and they are dates unless they start one of openLongerWords. They may also follow a
@@ -332,15 +367,18 @@ var (
 	openWords = []string{"그저께", "그제", "어제", "오늘", "내일", "모레", "내년", "작년", "올해"}
 	// openLongerWords are the words that only start like one of openWords and are no date.
 	openLongerWords = []string{"오늘날", "그제야", "그제서야", "모레시계", "내일채움"}
-	// spanTails are tails only a span takes: it ends in 뒤·후·전, so no longer word of the date words comes of them.
-	spanTails = []string{"야", "인", "일"}
+	// spanTails are tails only a span takes directly: it ends in 뒤·후·전, so no longer word of the date words
+	// comes of them (「3주 뒤임」「3년 전임」).
+	spanTails = []string{"인", "임", "라", "야", "일", "요", "지", "군", "듯"}
+	// weekTails are tails only a week or month word takes: after a span 「따라」 is the verb (「뒤따라」).
+	weekTails = []string{"따라"}
 )
 
 // deicticEnds says whether the date word w, followed by rest, ends where it seems to: a day or year word
 // unless it starts one of openLongerWords, a week or month word as endsKoWord says.
 func deicticEnds(w, rest string) bool {
 	if !slices.Contains(openWords, w) {
-		return endsKoWord(rest, openWords)
+		return endsKoWord(rest, slices.Concat(openWords, weekTails))
 	}
 	return !slices.ContainsFunc(openLongerWords, func(long string) bool { return strings.HasPrefix(w+rest, long) })
 }
@@ -354,7 +392,7 @@ func startsKoWord(before string) bool {
 }
 
 // endsKoWord says whether the word before rest may end there: the Hangul rest starts with, if any, is all
-// tails (koTails and more). 「요」 counts only after another tail (「까지요」, not 「주요」).
+// tails (koTails, more and, after another tail, afterTails).
 func endsKoWord(rest string, more []string) bool {
 	if i := strings.IndexFunc(rest, func(r rune) bool { return r < '가' || r > '힣' }); i >= 0 {
 		rest = rest[:i]
@@ -365,15 +403,16 @@ func endsKoWord(rest string, more []string) bool {
 		if !reach[i] {
 			continue
 		}
-		for _, list := range [][]string{koTails, more} {
+		lists := [][]string{koTails, more, nil}
+		if i > 0 {
+			lists[2] = afterTails
+		}
+		for _, list := range lists {
 			for _, tail := range list {
 				if strings.HasPrefix(rest[i:], tail) {
 					reach[i+len(tail)] = true
 				}
 			}
-		}
-		if i > 0 && strings.HasPrefix(rest[i:], "요") {
-			reach[i+len("요")] = true
 		}
 	}
 	return reach[len(rest)]
