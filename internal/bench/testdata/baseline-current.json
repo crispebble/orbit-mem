@@ -184,9 +184,9 @@
         "duplicates": {
           "cases": 18,
           "hit": {
-            "num": 12,
+            "num": 15,
             "den": 15,
-            "value": 0.8
+            "value": 1
           },
           "wrongBlock": {
             "num": 0,
@@ -690,9 +690,9 @@
         "duplicates": {
           "cases": 31,
           "hit": {
-            "num": 22,
+            "num": 25,
             "den": 25,
-            "value": 0.88
+            "value": 1
           },
           "wrongBlock": {
             "num": 0,
@@ -4927,19 +4927,28 @@
           "id": "dup-itestdb-order",
           "session": "s-dup-itestdb",
           "kind": "duplicate",
-          "part": "train"
+          "part": "train",
+          "similar": [
+            "m-000000000209"
+          ]
         },
         {
           "id": "dup-itestdb-word",
           "session": "s-dup-itestdb",
           "kind": "duplicate",
-          "part": "train"
+          "part": "train",
+          "similar": [
+            "m-000000000209"
+          ]
         },
         {
           "id": "dup-itestdb-short",
           "session": "s-dup-itestdb",
           "kind": "duplicate",
-          "part": "train"
+          "part": "train",
+          "similar": [
+            "m-000000000209"
+          ]
         },
         {
           "id": "dup-dryrun-en-same",
