@@ -25,6 +25,9 @@ import (
 // FirstBytes만큼만 거슬러 읽어 최근 줄부터 처리하고(요청 훅의 시간 한도 안), 이어 읽을 새 줄이 ReadBytes보다 많아도 끝에서
 // 그만큼만 읽는다.
 //
+// 세션의 첫 요청 때는 기록 파일이 대개 아직 없다. 요청이 하나뿐인 세션은 다시 읽을 때가 없으므로, 읽은 위치가 없던 세션이면 읽을 것이
+// 없어도 경로만 남긴다(offset 0, 표지 없음). 그 뒤의 첫 읽기는 남은 것이 없던 세션의 처음 읽기와 똑같다.
+//
 // 같은 구간을 두 프로세스가 함께 읽으면 먼저 쓴 쪽만 반영된다(memory.AdvanceTranscript의 비교 후 갱신). 쓰는 중인 마지막
 // 줄(줄바꿈 전)은 읽지 않고 다음 읽기에 넘긴다.
 //
@@ -82,16 +85,17 @@ func (r Reader) Record(s *memory.Store, host, session, trail string) error {
 // person utterances and MaxWords words in one call: past them it moves the cursor only to the end of the last
 // line it counted and says More.
 // A record that cannot be read is skipped with no error and nothing written: an empty or relative trail, an
-// empty session, a file that is missing (it appears only after the session's first request), not a regular
-// file (it is not opened: a FIFO would block) or empty. An error is the DB's; the cursor then has not moved
-// and the next Read reads the same part again.
+// empty session, a path that is not a regular file's (it is not opened: a FIFO would block). Where the file is
+// missing (it appears only after the session's first request) or has no whole line yet, a session without a
+// cursor gets one that holds the path alone. An error is the DB's; the cursor then has not moved and the next
+// Read reads the same part again.
 func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, error) {
 	if session == "" || trail == "" || !filepath.IsAbs(trail) {
 		return Result{}, nil
 	}
 	f, st, ok := openRegular(trail)
 	if !ok {
-		return Result{}, nil
+		return Result{}, keepPath(s, host, session, trail)
 	}
 	defer f.Close()
 	size := st.Size()
@@ -114,8 +118,11 @@ func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, erro
 		return Result{Failed: true}, nil
 	}
 	skipped := from > baseline
-	if len(lines) == 0 {
-		return Result{From: from, To: to, Skipped: skipped}, nil // 새 온전한 줄이 없다
+	if len(lines) == 0 { // 새 온전한 줄이 없다
+		if !found {
+			err = keepPath(s, host, session, trail)
+		}
+		return Result{From: from, To: to, Skipped: skipped}, err
 	}
 	now := s.Now()
 	h := hear(lines, session, now, false)
@@ -147,6 +154,19 @@ func (r Reader) Read(s *memory.Store, host, session, trail string) (Result, erro
 		return Result{From: from, To: to, Skipped: skipped}, err
 	}
 	return Result{From: from, To: to, Heard: len(said), Applied: applied, More: more, Skipped: skipped}, nil
+}
+
+// keepPath gives a session without a cursor one that holds only where its record will be. It writes at most once
+// for a session, and nothing for a path that something other than a regular file takes.
+func keepPath(s *memory.Store, host, session, trail string) error {
+	if st, err := os.Stat(trail); err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && !st.Mode().IsRegular() {
+		return nil
+	}
+	if _, found, err := s.TranscriptCursor(host, session); err != nil || found {
+		return err
+	}
+	_, err := s.AdvanceTranscript(host, session, nil, memory.TranscriptCursor{Path: trail})
+	return err
 }
 
 // within is how many of said (in line order) one Read counts: whole lines while their utterances stay
@@ -225,10 +245,10 @@ func anchorOf(l []byte) string {
 }
 
 // anchorHolds says whether the file of size size still has, just before the cursor's offset, the line the
-// cursor's anchor marks.
+// cursor's anchor marks. A cursor that holds only a path marks none: nothing was read yet.
 func anchorHolds(f *os.File, c memory.TranscriptCursor, size int64) bool {
-	if c.Offset == 0 || c.Offset > size {
-		return c.Offset == 0 && c.Anchor == ""
+	if c.Offset <= 0 || c.Offset > size {
+		return false
 	}
 	n, err := strconv.ParseInt(strings.SplitN(c.Anchor, ":", 2)[0], 10, 64)
 	if err != nil || n <= 0 || n > c.Offset {

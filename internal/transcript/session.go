@@ -53,8 +53,8 @@ const (
 var ErrSessionUnsure = errors.New("transcript: the conversation's current session is not settled")
 
 // Current gives the session the conversation that started as session (of host) is in now and its record
-// file, by the rules in this file's head. It gives "" for both, with no error, when no record of session was
-// read yet (its cursor holds the only path known). An unsettled session is ErrSessionUnsure; another error
+// file (which may not be written yet), by the rules in this file's head. It gives "" for both, with no error,
+// when session has no cursor (it holds the only path known). An unsettled session is ErrSessionUnsure; another error
 // is the DB's. It writes nothing.
 func (r Reader) Current(s *memory.Store, host, session string) (string, string, error) {
 	if session == "" {
