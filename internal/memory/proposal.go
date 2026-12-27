@@ -1047,6 +1047,14 @@ func (s *Store) takeOverReview(id string, sources []Memory, auto bool) (int64, e
 	case shortest > 0 && days != m.ReviewDays:
 		at = confirmed
 	}
-	_, err = s.db.Exec(`UPDATE memories SET review_days=?, review_at=? WHERE id=?`, days, at, id)
+	// 지금 판의 스냅숏에도 같이 쓴다: 그 판을 되살리면 이어받은 주기가 돌아와야 한다.
+	err = s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE memories SET review_days=?, review_at=? WHERE id=?`, days, at, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot, '$.reviewDays', ?, '$.reviewAt', ?) WHERE memory_id=? AND version=?`,
+			days, at, id, m.Version)
+		return err
+	})
 	return at, err
 }

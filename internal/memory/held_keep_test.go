@@ -286,3 +286,40 @@ func TestHeld_배우는_정리를_되돌려도_돌아오지_않는다(t *testing
 		})
 	}
 }
+
+// 합치기가 이은 주기는 판에도 남는다: 그 판을 되살려도 주기가 그대로다.
+func TestProposal_합친_기억의_주기는_판에도_남는다(t *testing.T) {
+	for _, c2 := range []struct{ name, title string }{{"새 제목", "가나 교훈"}, {"같은 제목", "가 교훈"}} {
+		t.Run(c2.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			save := func(title string, days int) Memory {
+				in := inSession(aiLearns(KindLesson, title, ""), "s1")
+				in.ReviewAfterDays = days
+				m, _ := mustSave(t, s, in)
+				return m
+			}
+			a, b := save("가 교훈", 200), save("나 교훈", 30)
+			res, err := s.AutoApply(AutoInput{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{a.ID, b.ID},
+				Payload: Payload{MergedTitle: c2.title, MergedBody: "합친 본문"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := res.Created
+			if id == "" {
+				id = res.Changed[0]
+			}
+			merged := stateOf(t, s, id)
+			body := "고친 본문"
+			if _, err := s.Update(UpdateInput{ID: id, Body: &body, Action: "edit", Who: Who{Actor: ActorUser}}); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(time.Hour)
+			if _, err := s.RestoreVersion(id, merged.Version, Who{Actor: ActorUser}); err != nil {
+				t.Fatal(err)
+			}
+			if got := stateOf(t, s, id); got.ReviewDays != 30 || got.ReviewAt != c.t.UnixMilli()+30*dayMs {
+				t.Errorf("되살린 판의 주기 %d 재검토일 %d", got.ReviewDays, got.ReviewAt)
+			}
+		})
+	}
+}
