@@ -21,7 +21,7 @@ import (
 type OpenedCopy struct {
 	Path string // 고른 사본: 말과 오류는 늘 이 이름을 쓴다
 	dir  string // 푸는 폴더
-	file string // 읽을 SQLite 파일: Path 자신이거나 dir에 푼 임시 파일
+	file string // 읽을 SQLite 파일: Path 자신이거나 dir에 둔 임시 파일
 }
 
 // unpackCopy is backup.Unpack; a test swaps it for one that cannot write.
@@ -88,7 +88,7 @@ func (u untilDone) Write(p []byte) (int, error) {
 	return u.w.Write(p)
 }
 
-// Close removes the unpacked file. The copy itself stays. It may be called more than once.
+// Close removes the temp file, when there is one. The copy itself stays. It may be called more than once.
 func (c *OpenedCopy) Close() {
 	if c.file == c.Path {
 		return
@@ -111,7 +111,47 @@ func (c *OpenedCopy) renew(ctx context.Context) error {
 		return nil
 	}
 	c.Close()
+	if !c.packed() { // clearTelling이 만든 임시 파일이었다
+		c.file = c.Path
+		return nil
+	}
 	return c.unpack(ctx)
+}
+
+// clearTelling takes the state of the telling of old records (retention.go) out of what a restore reads, so the
+// records it brings back are told of anew before a tidy removes them. The restore then replaces the DB in one
+// transaction, and no tidy ever sees the restored records with the old state. The copy at Path is never written: an
+// uncompressed one that holds a state is copied to a temp file first, which needs free space of the DB's size.
+func (c *OpenedCopy) clearTelling() error {
+	db, err := sql.Open("sqlite", sqlitedb.FileURI(c.file)+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'`).Scan(&n); err != nil || n == 0 {
+		return err // meta가 없는 아주 옛 사본에는 상태도 없다
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM meta WHERE key=?`, metaRetention).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	if c.file == c.Path {
+		tmp, err := copyToTemp(db, c.dir)
+		if err != nil {
+			return err
+		}
+		c.file = tmp
+	}
+	db.Close() // 같은 파일을 쓰기 전에 닫는다: WAL 방식이면 마지막 연결이 닫힐 때 곁 파일이 합쳐진다
+	w, err := sql.Open("sqlite", sqlitedb.FileURI(c.file)+"?mode=rw&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	_, err = w.Exec(`DELETE FROM meta WHERE key=?`, metaRetention)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // Info runs the integrity check on the copy and reads what a person needs to choose it. A copy that is not an

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -207,5 +208,34 @@ func TestTidy_auto는_셋째로_알린_세션_시작_바로_뒤에_지우지_않
 	}
 	if n := tidyAfter(); n != 3 {
 		t.Fatalf("3일이 지났는데 남았다: %d", n)
+	}
+}
+
+func TestBackup_복구한_기록은_다음_정리가_말없이_지우지_않는다(t *testing.T) {
+	h := home(t)
+	s := seedRule(t)
+	fakeTidy(t)
+	oldRecords(t, h, s)
+	if err := s.SetMeta("retention.state", `{"inject":{"released":true}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := run(t, "", "backup"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if r := tidyJSON(t); r.Totaled != 3 {
+		t.Fatalf("준비: %+v", r)
+	}
+	if _, errOut, code := run(t, "", "backup", "restore", backup.DailyName(time.Now()), "--yes"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if r := tidyJSON(t); r.Totaled != 0 {
+		t.Fatalf("되살린 기록을 말없이 지웠다: %+v", r)
+	}
+	if st := doctorRetention(t)["inject"]; st.Waiting != 3 || st.Released {
+		t.Fatalf("doctor = %+v", st)
+	}
+	out, _, _ := run(t, startInput, "hook", "session-start", "--host", "claude")
+	if text := hookContext(t, out); !strings.Contains(text, "Please tell the user") {
+		t.Fatalf("다시 알리지 않는다:\n%s", text)
 	}
 }

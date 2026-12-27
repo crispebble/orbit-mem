@@ -432,7 +432,9 @@ func (s *Store) Restore(src, dir string) (RestoreResult, error) {
 // If that check fails the kept copy is put back. Nothing changes when the copy is
 // not an intact memory DB or the before copy cannot be made. When ctx ends before the DB as it is now is copied,
 // nothing changes and the error is ctx's; from then on the restore goes on to its end, so that whoever stopped it is
-// never left unsure whether the DB was replaced. The caller still closes c.
+// never left unsure whether the DB was replaced. The restored DB has no state of the telling of old records
+// (retention.go), whatever the copy held: they are told of again before a tidy removes them, and when the state
+// cannot be cleared nothing changes. The caller still closes c.
 func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (RestoreResult, error) {
 	r := RestoreResult{From: c.Path}
 	if err := c.renew(ctx); err != nil {
@@ -453,6 +455,13 @@ func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (Res
 	}
 	if !ok {
 		return r, i18n.Errorf("memory.err.restore", errors.New("another backup is running"))
+	}
+	// 바꾼 뒤에 비우면 그 사이에 하루 정리가 되살린 기록을 지울 수 있다: 넣기 전에 비워 한 트랜잭션으로 함께 바꾼다.
+	if err := c.clearTelling(); err != nil {
+		return r, i18n.Errorf("memory.err.restore", i18n.Errorf("memory.err.restore_telling", err))
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
 	}
 	if r.Before, err = s.Snapshot(dir, "before-restore"); err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)

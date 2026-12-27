@@ -11,6 +11,8 @@ package memory
 //   - 알리기 전에는 아무것도 지우지 않는다. 종류마다 서로 다른 사흘에 알리고, 처음 알린 때부터 7일과 마지막으로
 //     알린 때부터 3일이 모두 지나야 풀린다(released). 앞의 알림을 사람이 못 봤어도 마지막 것을 읽고 설정을 바꿀 시간이 남는다.
 //     풀렸다는 것을 meta에 쓴 다음에 지운다. meta를 읽거나 쓰지 못하면 지우지 않는다.
+//   - 되살린 기록은 다시 알리기 전에 지우지 않는다. 복구는 사본의 알림 상태를 비운 채로 바꾸고(OpenedCopy.clearTelling),
+//     도는 중인 정리는 배치마다 아직 풀려 있는지 다시 본다.
 //   - 합계를 더하는 것과 그 줄을 지우는 것은 한 트랜잭션이다. 도중에 죽거나 둘이 함께 돌아도 두 번 세거나 잃지 않는다.
 //   - 쓰기 잠금을 오래 쥐지 않는다: 훅은 표시나 사건을 쓰려고 300ms까지만 기다린다.
 //
@@ -460,6 +462,9 @@ func (s *Store) tidyRetention(o TidyOptions, r *TidyResult) []error {
 			continue
 		}
 		if _, err := s.changeRetention(k.kind, func(e *retentionEntry) {
+			if !e.Released {
+				return // 그 사이에 복구가 DB를 바꿨다: 지운 것은 그 앞 DB의 일이다
+			}
 			e.Count, e.Bytes = max(0, count-removed), max(0, bytes-freed)
 			e.Last = &RetentionRemoval{Day: Day(s.Now()), Count: removed, Bytes: freed}
 			if k.kind != RetainSnapshots {
@@ -502,14 +507,20 @@ const (
 var betweenBatches = func() bool { time.Sleep(batchPause); return true }
 
 // inBatches runs step in one write transaction after another until it says it is done, with a pause between them. step
-// removes at most limit rows and says how many. What was committed stays when a later batch fails or never runs.
-func (s *Store) inBatches(step func(tx *sql.Tx, limit int) (rows int, done bool, err error)) (int, error) {
+// removes at most limit rows of kind and says how many. What was committed stays when a later batch fails or never
+// runs. It ends early when kind is not released any more: a restore put another DB in place during a pause, and its
+// records have not been told of.
+func (s *Store) inBatches(kind string, step func(tx *sql.Tx, limit int) (rows int, done bool, err error)) (int, error) {
 	total, limit := 0, min(firstRetentionBatch, retentionBatch) // 이 컴퓨터가 얼마나 빠른지 모르니 작게 시작해 늘린다
 	for {
 		rows, done := 0, false
 		var start time.Time
 		err := s.inTx(func(tx *sql.Tx) (err error) {
 			start = time.Now() // 잠금을 얻은 뒤부터 커밋이 끝날 때까지 잰다
+			if state, err := readRetention(tx); err != nil || !state[kind].Released {
+				done = true
+				return err
+			}
 			rows, done, err = step(tx, limit)
 			return err
 		})
@@ -607,7 +618,7 @@ func (s *Store) totalInjects(historyDays int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return s.inBatches(func(tx *sql.Tx, limit int) (int, bool, error) {
+	return s.inBatches(RetainInject, func(tx *sql.Tx, limit int) (int, bool, error) {
 		if len(days) == 0 {
 			return 0, true, nil
 		}
@@ -728,7 +739,7 @@ func (s *Store) pruneMarks(historyDays int) (int, error) {
 		return 0, err
 	}
 	limit := s.Now().AddDate(0, 0, -historyDays).UnixMilli()
-	return s.inBatches(func(tx *sql.Tx, most int) (int, bool, error) {
+	return s.inBatches(RetainMarks, func(tx *sql.Tx, most int) (int, bool, error) {
 		total := 0
 		for start := time.Now(); len(idle) > 0 && total < most && time.Since(start) < slowBatch/2; {
 			n, err := pruneMarksTx(tx, idle[0], limit, most-total)
