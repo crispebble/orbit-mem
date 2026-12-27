@@ -325,8 +325,8 @@ var (
 	beforeWord = regexp.MustCompile(`([\p{L}\p{N}_]+) ?$`)
 )
 
-// 주·달 낱말(「지난주」「다음 달」)의 뒤를 보는 규칙. 붙여 쓴 「지난주」「이번달」은 다른 낱말이 될 수 없어 뒤에 무엇이
-// 이어져도 바꾼다. 띄어 쓴 「지난 주」「이번 달」만 더 긴 낱말의 첫머리일 수 있다(「지난 주입」「다음 주소」「이번
+// 주·달 낱말(「지난주」「다음 달」)의 뒤를 보는 규칙. 붙여 쓴 「지난주」「이번달」은 거의 늘 때를 말해 뒤에 무엇이
+// 이어져도 바꾼다(띄어쓰기를 빠뜨린 「다음주자」도 바뀐다). 띄어 쓴 「지난 주」「이번 달」만 더 긴 낱말의 첫머리일 수 있다(「지난 주입」「다음 주소」「이번
 // 달력」). 그래서 이때만, 이어지는 한글이 없거나 모두 아래 꼬리(조사, 「이다」의 활용, 말·초·중 같은 때의 말)로
 // 나뉠 때 바꾸고, 그 밖에는 바꾸지 않고 그 낱말을 rewrites에 알린다.
 //
@@ -385,8 +385,8 @@ var (
 
 // deicticEnds says whether the date word w, followed by rest, is to be rewritten. A day or year word is,
 // unless it starts one of openLongerWords, and so is a week or month word written together (「지난주」). One
-// written apart (「지난 주」) is when rest goes on as that word would: with tails, with 「임」 at the end of the
-// Hangul (「다음 주임」 says 「it is next week」 far more often than it names a job title), or with 「일」「인」
+// written apart (「지난 주」) is when rest goes on as that word would: with tails, with 「임」 when no
+// Hangul follows it (「다음 주임.」 says 「it is next week」, 「다음 주임 교수」 names a job title), or with 「일」「인」
 // before 「것」「듯」「텐데」 or one of boundNouns.
 func deicticEnds(w, rest string) bool {
 	if slices.Contains(openWords, w) {
@@ -395,7 +395,7 @@ func deicticEnds(w, rest string) bool {
 	if !strings.ContainsFunc(w, unicode.IsSpace) {
 		return true
 	}
-	if hangulRun(rest) == "임" {
+	if after, ok := strings.CutPrefix(rest, "임"); ok && hangulRun(strings.TrimLeft(after, " ")) == "" {
 		return true
 	}
 	for _, copula := range []string{"일", "인"} {
@@ -407,10 +407,8 @@ func deicticEnds(w, rest string) bool {
 		if strings.HasPrefix(after, "것") || strings.HasPrefix(after, "듯") || strings.HasPrefix(after, "텐데") {
 			return true
 		}
-		for _, noun := range boundNouns {
-			if tail, ok := strings.CutPrefix(after, noun); ok && endsKoWord(tail, nil) { // 「데이터」는 「데」가 아니다
-				return true
-			}
+		if slices.ContainsFunc(boundNouns, func(noun string) bool { return strings.HasPrefix(after, noun) }) && endsKoWord(after, boundNouns) {
+			return true // 「데이터」는 「데」가 아니다
 		}
 	}
 	return endsKoWord(rest, openWords)
@@ -512,7 +510,7 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 		return to
 	}, func(event, m string) {
 		// rewrites는 언어와 무관하게 「원문 → 결과」 꼴이라 이 알림도 고정 문구다(바꾼 것은 날짜, 안 바꾼 것은 「바꾸지 않음」).
-		*notes = append(*notes, event+" "+m+" → 바꾸지 않음(사건 기준)")
+		*notes = append(*notes, event+" "+m+" → 바꾸지 않음(사건 기준. 지금부터 센 말이면 memory_update로 날짜를 적는다)")
 	})
 	s = enIn.ReplaceAllStringFunc(s, func(m string) string {
 		p := enIn.FindStringSubmatch(m)
@@ -536,14 +534,14 @@ func absoluteDates(s string, now time.Time, notes *[]string) string {
 			return true
 		}
 		if !slices.Contains(openWords, w) { // 띄어 쓴 주·달 낱말을 더 긴 낱말로 보았다: 조용히 두지 않는다
-			kept := w + hangulRun(rest) + " → 바꾸지 않음(다른 낱말일 수 있음)"
+			kept := w + hangulRun(rest) + " → 바꾸지 않음(다른 낱말일 수 있음. 날짜를 뜻했으면 memory_update로 날짜를 적는다)"
 			if !slices.Contains(*notes, kept) {
 				*notes = append(*notes, kept)
 			}
 		}
 		return false
 	}, func(w string) string {
-		switch strings.ReplaceAll(w, " ", "") {
+		switch strings.Join(strings.Fields(w), "") { // 줄이 바뀐 「다음⏎주」도 같은 말이다
 		case "그저께", "그제":
 			return date(now.AddDate(0, 0, -2))
 		case "어제":
