@@ -106,20 +106,21 @@ func cmdPlace(a *app, args []string) error {
 // placeSuggest prints a first product map from this computer's repositories and work folders (S3-R5). It does
 // not write the configuration: a person puts it into config.json products and fixes the wrong lines.
 // It looks under root; without one, under cwd, and without that under the working directory. Without a root,
-// a folder that is a repository or lies inside one counts as nothing found. When nothing is found there, it
-// says to pass --root (on stderr with asJSON, so that stdout stays JSON).
+// the home folder and a folder that is a repository or lies inside one are not looked through. When nothing
+// is proposed without a root, it says why and to pass --root (on stderr with asJSON, so that stdout stays JSON).
 func placeSuggest(a *app, root, cwd string, asJSON bool) error {
 	home, _ := os.UserHomeDir()
 	given := root != ""
 	if !given {
-		// 설정에 넣을 폴더 줄은 어느 폴더에서 읽어도 같은 곳이어야 하니 절대 경로로 만든다(빈 cwd는 작업 폴더가 된다).
-		abs, err := filepath.Abs(cwd)
-		if err != nil {
-			return err
-		}
-		root = abs
+		root = cwd
 	}
-	if _, err := os.Stat(root); err != nil {
+	// 설정에 넣을 폴더 줄은 어느 폴더에서 읽어도 같은 곳이어야 하니 절대 경로로 만든다(빈 값은 작업 폴더가 된다).
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(root)
+	if err != nil {
 		return err
 	}
 	remote := func(dir string) string {
@@ -129,19 +130,29 @@ func placeSuggest(a *app, root, cwd string, asJSON bool) error {
 		return ""
 	}
 	m := place.Map{}
-	// 저장소 안에서는 그 하위 폴더(cmd, internal 같은)가 제품이 아니므로 보지 않는다. --root로 준 폴더는 저장소여도 본다.
-	if given || !place.InRepository(root) {
+	var why string // --root 없이 아무것도 제안하지 않는 까닭
+	homeInfo, herr := os.Stat(home)
+	switch {
+	case !given && herr == nil && os.SameFile(info, homeInfo):
+		// 홈을 훑으면 Documents, Downloads 같은 폴더가 제품이 된다.
+		why = i18n.T("cli.place.suggest_home", root)
+	case !given && place.InRepository(root):
+		// 저장소 안에서는 그 하위 폴더(cmd, internal 같은)가 제품이 아니다.
+		why = i18n.T("cli.place.suggest_in_repo", root)
+	default:
 		m = place.Suggest([]string{root}, remote, filepath.ToSlash(home))
+		if !given && len(m) == 0 {
+			why = i18n.T("cli.place.suggest_none", root)
+		}
 	}
-	none := !given && len(m) == 0
 	if asJSON {
-		if none {
-			fmt.Fprintln(a.stderr, i18n.T("cli.place.suggest_none", root))
+		if why != "" {
+			fmt.Fprintln(a.stderr, why)
 		}
 		return a.json(map[string]any{"products": m})
 	}
-	if none {
-		fmt.Fprintln(a.stdout, i18n.T("cli.place.suggest_none", root))
+	if why != "" {
+		fmt.Fprintln(a.stdout, why)
 		return nil
 	}
 	b, err := json.MarshalIndent(map[string]any{"products": m}, "", "  ")

@@ -99,7 +99,7 @@ func TestPlace_suggest는_root가_없으면_지금_폴더나_cwd를_본다(t *te
 
 	t.Chdir(empty)
 	out, errOut, code := run(t, "", "place", "--suggest")
-	if code != 0 || !strings.Contains(out, "--root <folder>") {
+	if code != 0 || !strings.Contains(out, "No repository or work folder found") || !strings.Contains(out, "--root <folder>") {
 		t.Fatalf("nothing found: %d %q %q", code, out, errOut)
 	}
 	// --json의 표준 출력은 JSON 그대로이고, 알림은 표준 오류로 간다.
@@ -140,10 +140,11 @@ func TestPlace_suggest는_저장소_안에서는_제안하지_않는다(t *testi
 	}
 	for _, dir := range []string{repo, sub} {
 		t.Chdir(dir)
-		if m, errOut := suggest(); len(m) != 0 || !strings.Contains(errOut, "--root <folder>") {
+		if m, errOut := suggest(); len(m) != 0 || !strings.Contains(errOut, "inside a repository") || !strings.Contains(errOut, "--root <folder>") {
 			t.Fatalf("%s: %+v %q", dir, m, errOut)
 		}
-		if out, errOut, code := run(t, "", "place", "--suggest"); code != 0 || !strings.Contains(out, "--root <folder>") {
+		if out, errOut, code := run(t, "", "place", "--suggest"); code != 0 || !strings.Contains(out, "inside a repository") ||
+			strings.Contains(out, "No repository or work folder found") || !strings.Contains(out, "--root <folder>") {
 			t.Fatalf("%s text: %d %q %q", dir, code, out, errOut)
 		}
 	}
@@ -157,6 +158,43 @@ func TestPlace_suggest는_저장소_안에서는_제안하지_않는다(t *testi
 	t.Chdir(holder)
 	if m, errOut := suggest(); len(m) != 2 || m["folio"].Match == nil || m["glyph"].Match == nil || errOut != "" {
 		t.Fatalf("plain folder of two repositories: %+v %q", m, errOut)
+	}
+}
+
+// 홈 폴더 자체는 --root 없이는 보지 않는다(Documents, Downloads 같은 것이 제품이 된다). 상대 --root는 절대 경로로 본다.
+func TestPlace_suggest는_홈_폴더는_보지_않고_상대_root는_절대_경로로_본다(t *testing.T) {
+	h := home(t)
+	t.Setenv("HOME", h)
+	for _, d := range []string{"Documents", "work/notes"} {
+		if err := os.MkdirAll(filepath.Join(h, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(h, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h)
+	for _, args := range [][]string{nil, {"--cwd", h}, {"--cwd", "."}, {"--cwd", link}} {
+		out, errOut, code := run(t, "", append([]string{"place", "--suggest"}, args...)...)
+		if code != 0 || !strings.Contains(out, "home folder") || !strings.Contains(out, "--root <folder>") || strings.Contains(out, "~/Documents") {
+			t.Fatalf("%v: %d %q %q", args, code, out, errOut)
+		}
+		out, errOut, code = run(t, "", append([]string{"place", "--suggest", "--json"}, args...)...)
+		if code != 0 || !json.Valid([]byte(out)) || strings.Contains(out, "documents") || !strings.Contains(errOut, "home folder") {
+			t.Fatalf("%v json: %d %q %q", args, code, out, errOut)
+		}
+	}
+	// --root로 준 홈은 전과 같이 본다.
+	if out, _, code := run(t, "", "place", "--suggest", "--root", h); code != 0 || !strings.Contains(out, "~/Documents") {
+		t.Fatalf("--root home: %d %q", code, out)
+	}
+	for dir, root := range map[string]string{h: "work", filepath.Join(h, "work"): "."} {
+		t.Chdir(dir)
+		out, errOut, code := run(t, "", "place", "--suggest", "--root", root)
+		if code != 0 || !strings.Contains(out, `"~/work/notes"`) {
+			t.Fatalf("--root %s: %d %q %q", root, code, out, errOut)
+		}
 	}
 }
 
