@@ -23,6 +23,8 @@ const (
 	changedHead = "[" + Label + " 기억 · 바뀐 것] 지난 세션 뒤 다른 세션·정리 에이전트가 바꾼 것이다."
 	// changedTail ends it: what the person can say.
 	changedTail = "되돌리려면 말씀하세요(변경 id로 memory_revert)."
+	// maxHeldChangeIDs is how many change ids the line of the held memories' changes names; the rest are counted.
+	maxHeldChangeIDs = 3
 )
 
 // reviewNoticeFormat is the session start's count line of the memories due for review (명세 L-3). Its second verb is
@@ -106,7 +108,8 @@ const ChangedHead = changedHead
 
 // changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
 // the block is made, so what is shown (changesTold.shown) is counted here and nowhere else. A change of a memory
-// of held (held for review) is not shown: the block would put its title in.
+// of held (held for review) has no line of its own, as that would put its title in; a change of such memories only
+// is told by its id (heldChangesLine), as the viewer's place moves past it.
 func changesBlock(s *memory.Store, host, session string, held map[string]bool) changesTold {
 	viewer := strings.TrimSpace(host)
 	if viewer == "" {
@@ -118,8 +121,24 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool) c
 	}
 	seen, _ := s.ChangeSeenOf(viewer)
 	c := changesTold{viewer: viewer, session: session, seen: seen, head: view.Head, report: view.Report != nil}
-	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool { return held[l.Memory] })
-	if len(view.Lines) == 0 && view.Report == nil {
+	var hidden []memory.ChangeLine
+	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
+		if held[l.Memory] {
+			hidden = append(hidden, l)
+		}
+		return held[l.Memory]
+	})
+	told := map[string]bool{} // 보이는 줄이 이미 말하는 변경
+	for _, l := range view.Lines {
+		told[l.ChangeID] = true
+	}
+	var unsaid []string
+	for _, g := range memory.GroupChanges(hidden) {
+		if !told[g.ChangeID] {
+			unsaid = append(unsaid, g.ChangeID)
+		}
+	}
+	if len(view.Lines) == 0 && view.Report == nil && len(unsaid) == 0 {
 		return c
 	}
 	groups := memory.GroupChanges(view.Lines) // 변경 하나가 한 줄이다: 기억이 여럿이어도 한 줄로 센다
@@ -144,9 +163,22 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool) c
 	if c.rest = len(groups) - c.shown; c.rest > 0 {
 		fmt.Fprintf(&b, "- 외 %d건\n", c.rest)
 	}
+	if len(unsaid) > 0 {
+		b.WriteString(heldChangesLine(unsaid) + "\n")
+	}
 	b.WriteString(changedTail)
 	c.block = b.String()
 	return c
+}
+
+// heldChangesLine tells the changes of held memories without their text: how many, and the ids by which a person
+// can look at them and revert.
+func heldChangesLine(ids []string) string {
+	line := fmt.Sprintf("- 확인 전까지 넣지 않는 기억의 변경 %d건(본문 생략): %s", len(ids), strings.Join(ids[:min(len(ids), maxHeldChangeIDs)], "·"))
+	if rest := len(ids) - maxHeldChangeIDs; rest > 0 {
+		line += fmt.Sprintf(" 외 %d건", rest)
+	}
+	return line
 }
 
 // reportLine is the schema 8 migration's report in the first block (명세 13절): how many memories it moved, the

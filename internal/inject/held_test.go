@@ -4,6 +4,8 @@ package inject
 // 주기를 정하지 않았거나 90일 이상이면 지금처럼 표시만 하고 넣는다.
 
 import (
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -366,5 +368,61 @@ func TestHeld_진단은_확인_전이라_넣지_않았다고_말한다(t *testin
 		if n.Code == "review_due" {
 			t.Errorf("notes %+v", d.Notes)
 		}
+	}
+}
+
+// 「바뀐 것」은 본 곳을 옮기므로, 확인 전까지 넣지 않는 기억의 변경을 말없이 빼면 그 변경은 다시 알릴 곳이 없다.
+// 글 없이 건수와 변경 id로 알려 사람이 보고 되돌릴 수 있게 한다.
+func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testing.T) {
+	s := store(t)
+	other := memory.Who{Actor: memory.ActorAI, Session: "Z", Host: "claude"}
+	cfg := config.Default()
+	var held []memory.Memory
+	for _, title := range []string{"점검 첫째 규칙", "점검 둘째 규칙", "점검 셋째 규칙", "점검 넷째 규칙", "점검 다섯째 규칙"} {
+		m := heldRule(t, s, title, shortDays)
+		pin(t, s, m)
+		held = append(held, m)
+	}
+	shown := heldRule(t, s, "답은 존댓말로 쓴다", 0)
+	pin(t, s, shown)
+	later(s, past)
+	SessionBundle(s, cfg, here, "claude", "A") // 여기까지의 변경은 본 것이 된다
+	edit := func(m memory.Memory, tag string) string {
+		tags := []string{tag}
+		_, rep, err := s.UpdateWith(memory.UpdateInput{ID: m.ID, Tags: &tags, Action: "edit", Who: other})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep.ChangeID
+	}
+	later(s, time.Hour)
+	one := edit(held[0], "하나")
+	start := SessionBundle(s, cfg, here, "claude", "B")
+	if want := "- 확인 전까지 넣지 않는 기억의 변경 1건(본문 생략): " + one + "\n"; !strings.Contains(start.Text, changedHeading) || !strings.Contains(start.Text, want) {
+		t.Fatalf("덩이에 %q이 있어야 합니다:\n%s", want, start.Text)
+	}
+	gone(t, "바뀐 것의 빠진 변경", start, held[0])
+	var ids []string
+	for i, m := range held {
+		later(s, time.Minute)
+		ids = append(ids, edit(m, fmt.Sprintf("둘%d", i)))
+	}
+	edit(shown, "보임")
+	start = SessionBundle(s, cfg, here, "claude", "C")
+	line := regexp.MustCompile(`(?m)^- 확인 전까지 넣지 않는 기억의 변경 5건\(본문 생략\): (\S+)·(\S+)·(\S+) 외 2건$`).FindStringSubmatch(start.Text)
+	if line == nil || !strings.Contains(start.Text, shown.Title) {
+		t.Fatalf("보이는 변경 줄과 다섯 건 줄이 있어야 합니다:\n%s", start.Text)
+	}
+	for _, id := range line[1:] {
+		if !slices.Contains(ids, id) {
+			t.Errorf("변경 id가 아닙니다: %s (%v)", id, ids)
+		}
+	}
+	for _, m := range held {
+		gone(t, "바뀐 것의 빠진 변경", start, m)
+	}
+	// 알린 변경은 본 것이 된다.
+	if again := SessionBundle(s, cfg, here, "claude", "D"); strings.Contains(again.Text, changedHeading) {
+		t.Errorf("알린 변경이 다시 나왔습니다:\n%s", again.Text)
 	}
 }
