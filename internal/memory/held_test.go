@@ -23,7 +23,7 @@ func TestHeldForReview_기본보다_짧게_정한_주기의_재검토일이_지�
 		{"8일, 재검토일 직전", Memory{ReviewDays: 8, ReviewAt: at}, due.Add(-time.Millisecond), false},
 		{"8일, 재검토일 전날", Memory{ReviewDays: 8, ReviewAt: at}, due.Add(-24 * time.Hour), false},
 		{"8일, 영구 등급", Memory{Retention: RetentionDurable, ReviewDays: 8, ReviewAt: at}, due, true},
-		{"휘발이 정한 주기", Memory{Retention: RetentionVolatile, ReviewDays: 2, ReviewAt: at, ExpiresAt: at + 5*dayMs}, due, true},
+		{"휘발은 자기 만료가 끝낸다(주기를 정했어도)", Memory{Retention: RetentionVolatile, ReviewDays: 2, ReviewAt: at, ExpiresAt: at + 5*dayMs}, due, false},
 		{"휘발의 날이 지남(만료가 먼저다)", Memory{Retention: RetentionVolatile, ReviewDays: 2, ReviewAt: at, ExpiresAt: at}, due, false},
 	} {
 		if got := c.m.HeldForReview(c.now); got != c.want {

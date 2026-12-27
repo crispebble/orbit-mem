@@ -142,10 +142,12 @@ func (m Memory) Freshness(now time.Time) string {
 // HeldForReview says whether m is kept out of everything that is put into a session on its own until someone
 // confirms it: it was given a review period shorter than DefaultReviewDays and it is due for review at now. A
 // short period says that the memory may stop being true soon. One with no period of its own, or a period of
-// DefaultReviewDays or longer, is only marked and ranked lower. It stays findable: nothing about the memory
-// changes, and a confirmation moves its review date (confirm).
+// DefaultReviewDays or longer, is only marked and ranked lower. A volatile memory is never held: its expiry
+// (MaxVolatileDays at most) already ends it, and holding it would leave its topic empty, as it stays the topic's
+// head and hides the older value. A held memory stays findable: nothing about it changes, and a confirmation
+// moves its review date (confirm).
 func (m Memory) HeldForReview(now time.Time) bool {
-	return m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays && m.Freshness(now) == FreshReviewDue
+	return m.Retention != RetentionVolatile && m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays && m.Freshness(now) == FreshReviewDue
 }
 
 // AgeWeight is the age decay of recall ranking: full weight for 30 days since

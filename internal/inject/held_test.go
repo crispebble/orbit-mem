@@ -185,17 +185,26 @@ func TestHeld_위임_회상에서_빠진다(t *testing.T) {
 	there(t, "위임 회상", got, plain)
 }
 
-func TestHeld_휘발_기억이_정한_주기도_같다(t *testing.T) {
+// 휘발 기억은 자기 만료(7일 이내)가 끝낸다. 빼면 주제 머리는 그대로 그 기억이라 옛 값까지 가려 주제가 빈다.
+func TestHeld_휘발_기억은_주기를_정했어도_만료까지_넣고_옛_값은_계속_가린다(t *testing.T) {
 	s := store(t)
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "이번 주는 배포를 멈춘다", Topic: "배포 멈춤", Scope: memory.ScopeGlobal,
-		Retention: memory.RetentionVolatile, TTLDays: 7, ReviewAfterDays: 2, Tools: []string{"Bash"},
-		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "이번 주는 배포를 멈춘다"}})
-	if err != nil {
-		t.Fatal(err)
+	save := func(title, retention string, ttl, days int) memory.Memory {
+		m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Topic: "배포 멈춤", Scope: memory.ScopeGlobal,
+			Retention: retention, TTLDays: ttl, ReviewAfterDays: days, Tools: []string{"Bash"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
 	}
-	there(t, "재검토일 전", ToolInjection(s, config.Default(), here, "claude", "A", "Bash", ""), m)
+	lasting := save("배포는 평소처럼 한다", "", 0, 0)
+	later(s, time.Minute)
+	week := save("이번 주는 배포를 멈춘다", memory.RetentionVolatile, 7, 2)
 	later(s, 3*24*time.Hour)
-	gone(t, "재검토일 뒤", ToolInjection(s, config.Default(), here, "claude", "B", "Bash", ""), m)
+	got := ToolInjection(s, config.Default(), here, "claude", "A", "Bash", "")
+	there(t, "만료 전", got, week)
+	if slices.Contains(got.MemoryIDs, lasting.ID) {
+		t.Errorf("휘발 기억 밑의 옛 값이 나왔습니다:\n%s", got.Text)
+	}
 }
 
 func TestHeld_어긋남_줄의_새_쪽으로도_나오지_않는다(t *testing.T) {
