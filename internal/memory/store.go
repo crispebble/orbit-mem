@@ -1317,6 +1317,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		return m, nil, fmt.Errorf("%w: %s", ErrUntrusted, in.ID)
 	}
 	before := m
+	held := before.HeldForReview(s.Now())
 	if err := attachQuoteTx(tx, in.Who, s.nowMs(), in.ID); err != nil {
 		return m, nil, err
 	}
@@ -1391,7 +1392,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	m.Version++
 	m.UpdatedAt = s.nowMs()
-	if confirmsReview(in, srcs) && m.State == StateCurrent {
+	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
 		m.confirm(m.UpdatedAt)
 	}
 	action := in.Action
@@ -1431,11 +1432,15 @@ func (s *Store) afterUpdate(p updatePost) {
 	}
 }
 
-// confirmsReview says whether an update is a confirmation of the memory for its review date: every edit of what
-// the memory says or a new source is, whoever makes it. A change of state alone (a removal, a revival) is not: it says
-// nothing new about the memory. The caller
-// makes no version for an edit that changes nothing (sameContent), so such an edit confirms nothing either.
-func confirmsReview(in UpdateInput, srcs []Source) bool {
+// confirmsReview says whether an update that made after of before is a confirmation of the memory for its review
+// date: every edit of what the memory says or a new source is, whoever makes it. A change of state alone (a removal,
+// a revival) is not: it says nothing new about the memory. The caller makes no version for an edit that changes
+// nothing (sameContent), so such an edit confirms nothing either. A held memory (HeldForReview) is confirmed only by
+// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them.
+func confirmsReview(in UpdateInput, srcs []Source, held bool, before, after Memory) bool {
+	if held {
+		return before.Title != after.Title || BodyKey(before.Body) != BodyKey(after.Body)
+	}
 	return in.Kind != nil || in.Title != nil || in.Body != nil || in.Tags != nil || in.Tools != nil || in.Aliases != nil ||
 		in.Scope != nil || in.Project != nil || in.Topic != nil || len(srcs) > 0
 }

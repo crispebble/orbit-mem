@@ -1,0 +1,223 @@
+package memory
+
+import (
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/place"
+)
+
+// 확인 전까지 넣지 않는 기억은 제목·본문이 바뀌지 않는 변경으로는 돌아오지 않는다. 누가 하든 같다. 돌아오는 길은
+// 재검토(reviewed), 제목·본문의 고침, 다시 저장, 판 되살리기뿐이다.
+
+const heldPeriod = 30
+
+func lapse(c *clock) { c.t = c.t.Add((heldPeriod + 1) * 24 * time.Hour) }
+
+// heldMemory saves in with a period of heldPeriod days and lets it pass.
+func heldMemory(t *testing.T, s *Store, c *clock, in SaveInput) Memory {
+	t.Helper()
+	in.ReviewAfterDays = heldPeriod
+	m, _ := mustSave(t, s, in)
+	lapse(c)
+	stillHeld(t, s, c, "저장 뒤", m)
+	return stateOf(t, s, m.ID)
+}
+
+func stillHeld(t *testing.T, s *Store, c *clock, when string, m Memory) {
+	t.Helper()
+	got := stateOf(t, s, m.ID)
+	if !got.HeldForReview(c.t) || (m.ReviewAt != 0 && got.ReviewAt != m.ReviewAt) {
+		t.Errorf("%s: 확인하지 않았는데 재검토일이 %d에서 %d로 바뀌었습니다(held %v)", when, m.ReviewAt, got.ReviewAt, got.HeldForReview(c.t))
+	}
+}
+
+func backAgain(t *testing.T, s *Store, c *clock, when string, m Memory) {
+	t.Helper()
+	got := stateOf(t, s, m.ID)
+	if got.HeldForReview(c.t) || got.ReviewAt != c.t.UnixMilli()+heldPeriod*dayMs {
+		t.Errorf("%s: 확인했는데 돌아오지 않았습니다(재검토일 %d)", when, got.ReviewAt)
+	}
+}
+
+func TestHeld_제목과_본문이_그대로인_고침은_돌려놓지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	m := heldMemory(t, s, c, aiLearns(KindLesson, "배포 창은 화요일이다", ""))
+	other, _ := mustSave(t, s, aiLearns(KindFact, "함께 읽을 사실", ""))
+	str := func(v string) *string { return &v }
+	list := func(v ...string) *[]string { return &v }
+	body, title := m.Body, m.Title
+	for _, c2 := range []struct {
+		name string
+		in   UpdateInput
+	}{
+		{"별칭", UpdateInput{Aliases: list("릴리스 창")}},
+		{"태그", UpdateInput{Tags: list("배포")}},
+		{"주제", UpdateInput{Topic: str("배포 창")}},
+		{"도구", UpdateInput{Tools: list("Bash")}},
+		{"종류", UpdateInput{Kind: str(KindFact)}},
+		{"범위", UpdateInput{Scope: str("product:desk")}},
+		{"출처", UpdateInput{Sources: []Source{{Kind: SourceSession, Ref: "host-a:other"}}}},
+		{"같은 제목·본문", UpdateInput{Title: &title, Body: &body, Action: "merge"}},
+		{"연결", UpdateInput{Link: []LinkTo{{ID: other.ID}}}},
+	} {
+		in := c2.in
+		in.ID, in.Who = m.ID, Who{Actor: ActorUser}
+		if in.Action == "" {
+			in.Action = "edit"
+		}
+		if _, err := s.Update(in); err != nil {
+			t.Fatalf("%s: %v", c2.name, err)
+		}
+		stillHeld(t, s, c, c2.name, m)
+	}
+	if _, _, err := s.SetPin(m.ID, true, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	stillHeld(t, s, c, "고정", m)
+	if _, err := s.Relink(m.ID, nil, []UnlinkOf{{ID: other.ID}}, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	stillHeld(t, s, c, "연결 떼기", m)
+}
+
+func TestHeld_제품_지도로_옮겨도_돌아오지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "하단바는 타일이다", "")
+	in.Scope, in.Project = place.ScopeUnknown, "/Users/u/w/desk"
+	m := heldMemory(t, s, c, in)
+	moved, err := s.MoveUnknownIn(place.Map{"desk": {Match: []string{"~/w/desk"}}}, "/Users/u")
+	if err != nil || len(moved) != 1 {
+		t.Fatalf("옮김 %+v %v", moved, err)
+	}
+	stillHeld(t, s, c, "지도 옮김", m)
+}
+
+func TestHeld_배우는_정리는_제목과_본문을_두면_돌려놓지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "로그는 한 줄로 남긴다", "")
+	in.Body = "로그 한 줄에 사건 하나를 적는다"
+	in.Scope = ScopeGlobal
+	m := heldMemory(t, s, c, in)
+	tk, ids := materialRun(t, s, LearnOptions{})
+	sup := addItem(ids[0], m.Title, m.Body)
+	sup.Kind, sup.MemoryID, sup.MemoryKind, sup.Tags = LearnSupersede, m.ID, KindLesson, []string{"로그"}
+	rs := report(t, s, tk, LearnOptions{}, sup, LearnItem{Kind: LearnEdit, MemoryID: m.ID, Tags: []string{"기록"}, Host: learnHost, Session: ids[1]},
+		LearnItem{Kind: LearnTopic, MemoryID: m.ID, Topic: "로그 형식"})
+	for _, r := range rs {
+		wantResult(t, r, true, "")
+	}
+	if got := stateOf(t, s, m.ID); got.Topic == "" || len(got.Tags) != 1 {
+		t.Fatalf("고침이 남지 않았습니다: %+v", got)
+	}
+	stillHeld(t, s, c, "배우는 정리", m)
+}
+
+func TestHeld_재검토_제목_본문_고침_다시_저장_판_되살리기는_돌려놓는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	m := heldMemory(t, s, c, in)
+	if _, err := s.Reviewed(m.ID, Who{Actor: ActorAI}); err != nil {
+		t.Fatal(err)
+	}
+	backAgain(t, s, c, "reviewed", m)
+	lapse(c)
+	title := "배포 창은 수요일이다"
+	if _, err := s.Update(UpdateInput{ID: m.ID, Title: &title, Action: "edit", Who: Who{Actor: ActorAI}}); err != nil {
+		t.Fatal(err)
+	}
+	backAgain(t, s, c, "제목 고침", m)
+	lapse(c)
+	body := "수요일 오전에 연다"
+	if _, err := s.Update(UpdateInput{ID: m.ID, Body: &body, Action: "edit", Who: Who{Actor: ActorAI}}); err != nil {
+		t.Fatal(err)
+	}
+	backAgain(t, s, c, "본문 고침", m)
+	lapse(c)
+	again := aiLearns(KindLesson, title, "")
+	again.Body = body
+	if saved, _ := mustSave(t, s, again); saved.ID != m.ID {
+		t.Fatalf("다시 저장이 새 기억 %s", saved.ID)
+	}
+	backAgain(t, s, c, "다시 저장", m)
+	lapse(c)
+	if _, err := s.RestoreVersion(m.ID, 1, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	backAgain(t, s, c, "판 되살리기", m)
+}
+
+func TestHeld_넣고_있는_기억은_태그만_고쳐도_확인이다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "린트를 먼저 돈다", "")
+	in.ReviewAfterDays = heldPeriod
+	m, _ := mustSave(t, s, in)
+	c.t = c.t.Add(10 * 24 * time.Hour)
+	tags := []string{"린트"}
+	if _, err := s.Update(UpdateInput{ID: m.ID, Tags: &tags, Action: "edit", Who: Who{Actor: ActorAI}}); err != nil {
+		t.Fatal(err)
+	}
+	backAgain(t, s, c, "확인 전", m)
+}
+
+// 합친 기억은 원본 가운데 가장 짧은 주기를 잇는다.
+func TestProposal_합친_기억은_가장_짧은_주기를_잇는다(t *testing.T) {
+	s, c := newTestStore(t)
+	save := func(title string, days int) Memory {
+		in := inSession(aiLearns(KindLesson, title, ""), "s1")
+		in.ReviewAfterDays = days
+		m, _ := mustSave(t, s, in)
+		return m
+	}
+	merge := func(auto bool, title, body string, ids ...string) Memory {
+		payload := Payload{MergedTitle: title, MergedBody: body}
+		var res DecideResult
+		var err error
+		if auto {
+			res, err = s.AutoApply(AutoInput{Kind: ProposalMerge, Title: "합치기 " + title, MemoryIDs: ids, Payload: payload})
+		} else {
+			p, perr := s.Propose(ProposalInput{Kind: ProposalMerge, Title: "합치기 " + title, MemoryIDs: ids, Payload: payload})
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			res, err = s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Created != "" {
+			return stateOf(t, s, res.Created)
+		}
+		return stateOf(t, s, res.Changed[0])
+	}
+	want := func(when string, m Memory, days int, at int64) {
+		t.Helper()
+		if m.ReviewDays != days || m.ReviewAt != at {
+			t.Errorf("%s: 주기 %d 재검토일 %d, want %d %d", when, m.ReviewDays, m.ReviewAt, days, at)
+		}
+	}
+	now := func(days int) int64 { return c.t.UnixMilli() + int64(days)*dayMs }
+
+	a, b := save("가 교훈", 200), save("나 교훈", 30)
+	want("자동, 새 제목", merge(true, "가나 교훈", "합친 본문", a.ID, b.ID), 30, b.ReviewAt)
+	d, e := save("다 교훈", 0), save("라 교훈", 45)
+	want("승인, 새 제목", merge(false, "다라 교훈", "합친 본문", d.ID, e.ID), 45, now(45))
+	f, g := save("마 교훈", 200), save("바 교훈", 120)
+	if got := merge(false, "마바 교훈", "합친 본문", f.ID, g.ID); got.ReviewDays != 120 {
+		t.Errorf("긴 주기끼리: %d", got.ReviewDays)
+	}
+	h, i := save("사 교훈", 200), save("아 교훈", 30)
+	want("승인, 같은 제목", merge(false, "사 교훈", "합친 본문", h.ID, i.ID), 30, now(30))
+
+	// 확인 전까지 넣지 않는 기억은 본문이 그대로면 합쳐도 돌아오지 않는다.
+	j, k := save("자 교훈", 30), save("차 교훈", 30)
+	lapse(c)
+	got := merge(true, "자 교훈", "", j.ID, k.ID)
+	want("자동, 같은 제목·본문", got, 30, j.ReviewAt)
+	// 다른 원본이 확인 전이면 그 내용을 받은 기억도 원본의 가장 이른 재검토일을 잇는다.
+	l := save("카 교훈", 30)
+	lapse(c)
+	n := save("타 교훈", 0)
+	got = merge(true, "타 교훈", "카와 타를 합친 본문", n.ID, l.ID)
+	want("자동, 같은 제목, 다른 쪽이 확인 전", got, 30, l.ReviewAt)
+}

@@ -98,10 +98,12 @@ func (in SaveInput) lifecycle(m *Memory, at int64) {
 	}
 }
 
-// confirm records a confirmation of m at now (생성·사용자 말의 수정·다른 세션에서 다시 나옴·유지로 정함): the review
-// date moves to now plus the memory's cadence, 90 days when it has none. The review date is where the last
-// confirmation is kept, so a write that is no confirmation (an alias or tag fix by the AI, a state change, a
-// migration or re-index) leaves it. A volatile memory has its expiry instead and keeps no review date of its own.
+// confirm records a confirmation of m at now: its making, a save of its title once more, an edit of what it says by
+// anyone (confirmsReview), a reviewed mark or a version put back. The review date moves to now plus the memory's
+// cadence, 90 days when it has none. The review date is where the last confirmation is kept, so a write that is no
+// confirmation (a state change, a pin, a link, a migration or re-index, and for a held memory any change that leaves
+// its title and body) leaves it. A volatile memory with no period of its own has its expiry instead and no review
+// date.
 func (m *Memory) confirm(now int64) {
 	if m.Retention == RetentionVolatile && m.ReviewAt == 0 {
 		return
