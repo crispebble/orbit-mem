@@ -1,5 +1,5 @@
 {
-  "migrate.err.no_copy": "cannot find the old Knowledge copy: %w",
+  "migrate.err.no_copy": "cannot find the old knowledge store copy: %w",
   "migrate.err.read_observations": "cannot read the old observations: %w",
   "migrate.err.read_records": "cannot read the old records: %w",
   "migrate.err.parse_records": "failed to parse the old records: %w",
