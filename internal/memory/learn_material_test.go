@@ -103,7 +103,7 @@ func TestLearnMaterial_중복_후보와_주제_없는_기억을_준다(t *testin
 		t.Fatalf("duplicates %+v", m.Duplicates)
 	}
 	pair := []string{m.Duplicates[0].A.ID, m.Duplicates[0].B.ID}
-	if !slices.Contains(pair, old.ID) || !slices.Contains(pair, dup.ID) || m.Duplicates[0].Score < DefaultSimilarMin {
+	if !slices.Contains(pair, old.ID) || !slices.Contains(pair, dup.ID) || m.Duplicates[0].Score < learnPairMin {
 		t.Fatalf("pair %+v", m.Duplicates[0])
 	}
 	var topicless []string

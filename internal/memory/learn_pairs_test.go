@@ -2,6 +2,8 @@ package memory
 
 import (
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -386,5 +388,133 @@ func TestLearnPairs_짝을_찾는_동안_쓰기_잠금을_쥐지_않는다(t *te
 	}
 	if _, err := s.learnPairs(); err != nil {
 		t.Fatalf("pair search waited for the write lock: %v", err)
+	}
+}
+
+// score는 검색의 낱말 유사도보다 높지 않다: 흔한 낱말도 길이에는 남는다.
+func TestScopePairs_흔한_낱말은_길이에_남아_드문_낱말_하나로는_짝이_아니다(t *testing.T) {
+	// 낱말 1~10은 30건 모두에 가깝게 들어 흔하다. 0번은 1~5, 1번은 6~10을 쓰고, 둘은 낱말 11만 함께 쓴다(코사인 1/6).
+	words := [][]int32{{1, 2, 3, 4, 5, 11}, {6, 7, 8, 9, 10, 11}}
+	for range 28 {
+		words = append(words, []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	}
+	if got := foundPairs(docsOf(words...), 30); len(got) != 0 {
+		t.Fatalf("%d pairs, first %v", len(got), got[0])
+	}
+}
+
+// bruteBest is what bestPairs should give, from every pair of every scope compared in full.
+func bruteBest(scopes [][]pairDoc, lefts []int, idf []float64, excluded func(a, b string) bool) []scoredPair {
+	var all []scoredPair
+	for s, docs := range scopes {
+		df := map[int32]int{}
+		for _, d := range docs {
+			for _, w := range d.words {
+				df[w.number]++
+			}
+		}
+		common := max(learnCommonFloor, int(learnCommonShare*float64(len(docs))))
+		weights := make([]map[int32]float64, len(docs))
+		for i, d := range docs {
+			length := 0.0
+			weights[i] = map[int32]float64{}
+			for _, w := range d.words {
+				x := idf[w.number] * (1 + math.Log(float64(w.count)))
+				weights[i][w.number] = x
+				length += x * x
+			}
+			for n := range weights[i] {
+				weights[i][n] /= math.Sqrt(length)
+			}
+		}
+		for i := range min(lefts[s], len(docs)) {
+			for j := i + 1; j < len(docs); j++ {
+				dot := 0.0
+				for _, w := range docs[i].words {
+					if df[w.number] <= common {
+						dot += weights[i][w.number] * weights[j][w.number]
+					}
+				}
+				a, b := pair(docs[i].id, docs[j].id)
+				if dot >= learnPairMin && !excluded(a, b) {
+					all = append(all, scoredPair{a, b, min(1, math.Round(dot*1000)/1000)})
+				}
+			}
+		}
+	}
+	slices.SortFunc(all, compareScored)
+	return all[:min(len(all), learnDuplicateLimit)]
+}
+
+func TestBestPairs_무작위_자료에서_전부_정렬한_것과_같다(t *testing.T) {
+	full := 0
+	for seed := range uint64(150) {
+		r := rand.New(rand.NewPCG(seed, 7))
+		vocabulary := 20 + r.IntN(60)
+		idf := make([]float64, vocabulary)
+		for i := range idf {
+			idf[i] = float64(1 + r.IntN(2)) // 값이 몇 안 되어 같은 점수가 많다
+		}
+		var scopes [][]pairDoc
+		var lefts []int
+		ids := r.Perm(1000)
+		for range 1 + r.IntN(3) {
+			docs := make([]pairDoc, 2+r.IntN(80))
+			for i := range docs {
+				docs[i].id, ids = fmt.Sprintf("m%03d", ids[0]), ids[1:]
+				seen := map[int32]bool{}
+				for range 1 + r.IntN(6) {
+					// 앞 번호일수록 자주 뽑혀 흔한 낱말이 생긴다.
+					w := int32(r.IntN(1 + r.IntN(vocabulary)))
+					if !seen[w] {
+						seen[w] = true
+						docs[i].words = append(docs[i].words, wordCount{number: w, count: int32(1 + r.IntN(8)/7)})
+					}
+				}
+			}
+			scopes, lefts = append(scopes, docs), append(lefts, r.IntN(len(docs)+1))
+		}
+		excluded := func(a, b string) bool { return (a[3]+b[3]+byte(seed))%5 == 0 }
+		got := bestPairs{excluded: excluded}
+		for s, docs := range scopes {
+			got.scope(docs, lefts[s], idf)
+		}
+		want := bruteBest(scopes, lefts, idf, excluded)
+		if !slices.Equal(got.list, want) {
+			t.Fatalf("seed %d:\n got %v\nwant %v", seed, got.list, want)
+		}
+		if len(want) == learnDuplicateLimit {
+			full++
+		}
+	}
+	if full < 50 {
+		t.Fatalf("only %d of the seeds filled the list", full)
+	}
+}
+
+// 후보 찾기의 메모리는 짝의 수가 아니라 기억의 수를 따른다.
+func TestBestPairs_비슷한_기억이_많아도_열째에_못_드는_짝은_더_보지_않는다(t *testing.T) {
+	// 같은 기억 20건의 묶음 50개: 짝 9,500개가 모두 점수 1이다.
+	var docs []pairDoc
+	for i := range 1000 {
+		docs = append(docs, pairDoc{id: fmt.Sprintf("m%04d", i), words: []wordCount{{number: int32(i / 20), count: 1}}})
+	}
+	idf := make([]float64, 50)
+	for i := range idf {
+		idf[i] = 1
+	}
+	pairs := 0
+	scopePairs(docs, len(docs), idf, func(int, int, float64) { pairs++ })
+	if pairs != 50*20*19/2 {
+		t.Fatalf("the fixture has %d pairs", pairs)
+	}
+	asked := 0
+	best := bestPairs{excluded: func(string, string) bool { asked++; return false }}
+	best.scope(docs, len(docs), idf)
+	if got := best.list; len(got) != learnDuplicateLimit || got[0].a != "m0000" || got[9].b != "m0010" {
+		t.Fatalf("%v", got)
+	}
+	if asked > learnDuplicateLimit || cap(best.list) > 2*learnDuplicateLimit {
+		t.Fatalf("looked up %d pairs and kept room for %d", asked, cap(best.list))
 	}
 }

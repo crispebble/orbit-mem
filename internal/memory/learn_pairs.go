@@ -13,7 +13,8 @@ import (
 // 배우는 정리의 두 목록: 중복 후보와 주제 없는 기억, 그리고 무엇을 보였는지의 기록(learn_shown).
 //
 // 중복 후보는 같은 범위의 현재 기억끼리 낱말의 TF-IDF 코사인으로 견준다. 낱말과 무게는 검색의 단어 유사도(wordsim.go)와
-// 같고, 범위 안에서 흔한 낱말(learnCommonShare)은 벡터에서 뺀다. 모든 짝을 견주는 대신 낱말마다 그 낱말이 든 기억의 목록을
+// 같다. 범위 안에서 흔한 낱말(learnCommonShare)은 벡터의 길이에는 넣고 내적에서만 뺀다. 그래서 score는 검색의 낱말 유사도보다
+// 높지 않고, 흔한 낱말만으로 된 두 기억은 똑같아도 후보가 아니다(받아들인 한계). 모든 짝을 견주는 대신 낱말마다 그 낱말이 든 기억의 목록을
 // 따라가며, 왼쪽은 최근에 바뀐 learnPairLeft건까지다. 읽기는 쓰기 잠금 없는 트랜잭션 하나로 끝내고 견주기는 그 밖에서 한다.
 //
 // 기록의 불변식.
@@ -41,9 +42,9 @@ const (
 	learnPairMin = 0.30
 	// learnPairLeft is how many of the most recently changed memories are compared with the others of their scope.
 	learnPairLeft = 2000
-	// learnCommonShare is the share of a scope's memories above which a word tells nothing apart and is left out,
-	// and learnCommonFloor the number of memories a word may be in whatever the share, so that a small scope keeps
-	// its words.
+	// learnCommonShare is the share of a scope's memories above which a word tells nothing apart and adds nothing
+	// to a pair's score, and learnCommonFloor the number of memories a word may be in whatever the share, so that
+	// a small scope keeps its words.
 	learnCommonShare = 0.10
 	learnCommonFloor = 20
 )
@@ -63,7 +64,8 @@ type pairDoc struct {
 	words []wordCount
 }
 
-// scopePairs calls found for every two docs of one scope whose cosine is learnPairMin or more and of which the first is
+// scopePairs calls found for every two docs of one scope whose cosine, over the words not common in the scope, is
+// learnPairMin or more and of which the first is
 // among the first left ones (docs are in order of recency), i < j. idf is by word number.
 func scopePairs(docs []pairDoc, left int, idf []float64, found func(i, j int, score float64)) {
 	df := make([]int32, len(idf))
@@ -87,18 +89,22 @@ func scopePairs(docs []pairDoc, left int, idf []float64, found func(i, j int, sc
 		var v []term
 		length := 0.0
 		for _, w := range d.words {
-			if df[w.number] > common || idf[w.number] <= 0 {
+			if idf[w.number] <= 0 {
 				continue
 			}
 			x := idf[w.number] * (1 + math.Log(float64(w.count)))
 			v = append(v, term{w.number, x})
 			length += x * x
 		}
-		for k := range v {
-			v[k].weight /= math.Sqrt(length)
-			postings[v[k].word] = append(postings[v[k].word], posting{i, v[k].weight})
+		rare := v[:0]
+		for _, t := range v {
+			t.weight /= math.Sqrt(length)
+			if df[t.word] <= common {
+				rare = append(rare, t)
+				postings[t.word] = append(postings[t.word], posting{i, t.weight})
+			}
 		}
-		vectors[i] = v
+		vectors[i] = rare
 	}
 	dots := make([]float64, len(docs))
 	var touched []int
@@ -121,6 +127,44 @@ func scopePairs(docs []pairDoc, left int, idf []float64, found func(i, j int, sc
 		}
 		touched = touched[:0]
 	}
+}
+
+// scoredPair is a candidate pair: the two ids, the smaller first, and the score as the material has it.
+type scoredPair struct {
+	a, b  string
+	score float64
+}
+
+func compareScored(x, y scoredPair) int {
+	return cmp.Or(cmp.Compare(y.score, x.score), strings.Compare(x.a, y.a), strings.Compare(x.b, y.b))
+}
+
+// bestPairs keeps the learnDuplicateLimit best candidates of the scopes it is given: the same ones, in the same order,
+// as sorting every candidate would give. The pair search's memory follows the number of memories, not of pairs: alike
+// memories make pairs by the million.
+type bestPairs struct {
+	// excluded says whether a pair is no candidate whatever its score. It is asked only about pairs that would get
+	// among the best.
+	excluded func(a, b string) bool
+	list     []scoredPair // 가장 나은 것부터
+}
+
+func (t *bestPairs) scope(docs []pairDoc, left int, idf []float64) {
+	scopePairs(docs, left, idf, func(i, j int, score float64) {
+		// 셋째 자리까지만 낸다. 기록에서 다시 만든 쪽이 같은 차례가 되게 차례도 이 값으로 정한다.
+		p := scoredPair{docs[i].id, docs[j].id, min(1, math.Round(score*1000)/1000)}
+		p.a, p.b = pair(p.a, p.b)
+		full := len(t.list) == learnDuplicateLimit
+		// 열째보다 못한 짝은 이었는지도 보였는지도 볼 것 없이 버린다. 반올림한 점수와 id로 정렬할 때와 똑같이 견준다.
+		if full && compareScored(p, t.list[learnDuplicateLimit-1]) >= 0 || t.excluded(p.a, p.b) {
+			return
+		}
+		at, _ := slices.BinarySearchFunc(t.list, p, compareScored)
+		if full {
+			t.list = t.list[:learnDuplicateLimit-1]
+		}
+		t.list = slices.Insert(t.list, at, p)
+	})
 }
 
 type shownMark struct {
@@ -161,7 +205,7 @@ func pairVersions(a, b Memory) string {
 }
 
 func compareDuplicates(x, y LearnDuplicate) int {
-	return cmp.Or(cmp.Compare(y.Score, x.Score), strings.Compare(x.A.ID, y.A.ID), strings.Compare(x.B.ID, y.B.ID))
+	return compareScored(scoredPair{x.A.ID, x.B.ID, x.Score}, scoredPair{y.A.ID, y.B.ID, y.Score})
 }
 
 // duplicateOf is the pair as the material has it, the smaller id first.
@@ -217,23 +261,23 @@ func (s *Store) learnPairs() ([]LearnDuplicate, error) {
 			lefts[m.Scope]++
 		}
 	}
-	var out []LearnDuplicate
+	best := bestPairs{excluded: func(x, y string) bool {
+		a, b := byID[x], byID[y]
+		key := pairShownKey(x, y)
+		if linked[key] || a.SupersededBy == b.ID || b.SupersededBy == a.ID {
+			return true
+		}
+		m, ok := shown[key]
+		return ok && strings.HasPrefix(m.mark, pairVersions(a, b)+" ")
+	}}
 	for scope, list := range scopes {
-		scopePairs(list, lefts[scope], idf, func(i, j int, score float64) {
-			a, b := byID[list[i].id], byID[list[j].id]
-			key := pairShownKey(a.ID, b.ID)
-			if linked[key] || a.SupersededBy == b.ID || b.SupersededBy == a.ID {
-				return
-			}
-			if m, ok := shown[key]; ok && strings.HasPrefix(m.mark, pairVersions(a, b)+" ") {
-				return
-			}
-			// 셋째 자리까지만 낸다. 기록에서 다시 만든 쪽이 같은 차례가 되게 차례도 이 값으로 정한다.
-			out = append(out, duplicateOf(a, b, min(1, math.Round(score*1000)/1000)))
-		})
+		best.scope(list, lefts[scope], idf)
 	}
-	slices.SortFunc(out, compareDuplicates)
-	return out[:min(len(out), learnDuplicateLimit)], nil
+	var out []LearnDuplicate
+	for _, p := range best.list {
+		out = append(out, duplicateOf(byID[p.a], byID[p.b], p.score))
+	}
+	return out, nil
 }
 
 // liveLinkPairs are the pair keys of the memories linked now.
