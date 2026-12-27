@@ -465,7 +465,8 @@ func TestRetention_정리가_읽을_세션의_처음_기록도_남긴다(t *test
 		injectAt(t, s, c, from, id)
 	}
 	session("long", "human", 45, 1)
-	session("ended", "human", 50, 40) // 하한보다 앞서 끝났다
+	session("paused", "human", 47, 20) // 하한 밖이지만 표시가 남아 있어, 다시 열면 이어지는 세션이다
+	session("ended", "human", 50, 40)
 	session("machine", "host", 55, 1) // 정리가 읽지 않는 세션이다
 	days, err := s.oldInjectDays(30)
 	if err != nil || len(days) != 2 || days[0].day != Day(now.AddDate(0, 0, -55)) || days[1].day != Day(now.AddDate(0, 0, -50)) {

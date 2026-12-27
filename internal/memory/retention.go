@@ -584,7 +584,7 @@ func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
 		}
 	}
 	unread := "9999-12-31"
-	since, waits, err := s.learnWaitsSince()
+	since, waits, err := s.learnWaitsSince(historyDays)
 	if err != nil {
 		return nil, err
 	}
@@ -621,8 +621,10 @@ func (s *Store) oldInjectDays(historyDays int) ([]injectDay, error) {
 
 // learnWaitsSince is since when a learning cleanup may still ask for injection rows, over the hosts that ever had one:
 // from its horizon on (learnHorizon), and from the start of every session it may still read, since the material names
-// what was injected into a session from its start. waits is false when there never was a cleanup.
-func (s *Store) learnWaitsSince() (since int64, waits bool, err error) {
+// what was injected into a session from its start. A session used in the last historyDays still has its marks
+// (idleMarks): used again, it is read without getting those memories anew, so it counts too. waits is false when there
+// never was a cleanup.
+func (s *Store) learnWaitsSince(historyDays int) (since int64, waits bool, err error) {
 	rows, err := s.db.Query(`SELECT DISTINCT host FROM learn_runs`)
 	if err != nil {
 		return 0, false, err
@@ -645,8 +647,9 @@ func (s *Store) learnWaitsSince() (since int64, waits bool, err error) {
 		if err != nil {
 			return 0, false, err
 		}
+		used := min(h, s.Now().AddDate(0, 0, -historyDays).UnixMilli())
 		if err := s.db.QueryRow(`SELECT MIN(?, COALESCE(MIN(started_at), ?)) FROM activity
-			WHERE last_at>=? AND launcher='human' AND prompts>0 AND (?='' OR host=?)`, h, h, h, host, host).Scan(&h); err != nil {
+			WHERE last_at>=? AND launcher='human' AND prompts>0 AND (?='' OR host=?)`, h, h, used, host, host).Scan(&h); err != nil {
 			return 0, false, err
 		}
 		if i == 0 || h < since {
