@@ -1,7 +1,7 @@
 package inject
 
 // 보관의 알림 줄: 하루 정리가 오래된 기록을 지우기 전에(memory/retention.go) 세션 시작이 무엇을 언제부터 지우는지와 남기는 법을
-// 한 줄로 알린다. 하루 한 번, 서로 다른 사흘에 나온다. 줄이 정말 실린 묶음만 알린 것으로 센다: 센 것이 지워도 된다는 근거이므로,
+// 한 줄로 알린다. 묶음은 사람의 화면이 아니라 AI의 문맥에 들어가므로, 줄은 사용자에게 전해 달라는 말로 시작한다. 하루 한 번, 서로 다른 사흘에 나온다. 줄이 정말 실린 묶음만 알린 것으로 센다: 센 것이 지워도 된다는 근거이므로,
 // 쓰기가 실패하면 세지 않은 채로 두고 다음에 다시 알린다.
 //
 // 글은 정리의 줄(learn.go)처럼 i18n에서 읽어 사람의 언어를 따르고, 회상 설정과 따로 돈다.
@@ -44,7 +44,7 @@ func (n retentionNotice) keep(s *memory.Store, text string) {
 	}
 }
 
-// retentionLine is the line that tells kinds: from which day each is removed, how many there are and the settings
+// retentionLine is the line that asks the AI to tell the user of kinds: from which day each is removed, how many there are and the settings
 // that keep them. "" when there are none.
 func retentionLine(kinds []memory.RetentionStatus, historyDays int) string {
 	if len(kinds) == 0 {

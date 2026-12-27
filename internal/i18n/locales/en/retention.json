@@ -1,10 +1,10 @@
 {
-  "retention.notice": "[orbit-mem] Old records will be removed: %s. To keep them: %s",
+  "retention.notice": "[orbit-mem] Please tell the user that old records are due to be removed — %s — and that running %s keeps them.",
   "retention.from": "from %s %s",
   "retention.item.inject": "injection records older than %d days (%s, daily totals stay)",
   "retention.item.marks": "marks of sessions not used for %d days (%s)",
   "retention.item.snapshots": "%s old copies made before a change (%s)",
-  "retention.waiting.untold": "Due to be removed: %s. A session start tells it on three different days first, and nothing goes until 7 days after the first telling",
+  "retention.waiting.untold": "Due to be removed: %s. A session start tells it on three different days first, and nothing goes until 7 days after the first telling and 3 days after the last",
   "retention.waiting.told": "Due to be removed: %s. Removed from %s on (told on %d of 3 days)",
   "retention.waiting.released": "Due to be removed: %s. The next daily tidy removes them",
   "retention.last": "Last removed (%s): %s",

@@ -8,7 +8,8 @@ package memory
 //
 // 늘 지키는 것:
 //
-//   - 알리기 전에는 아무것도 지우지 않는다. 종류마다 서로 다른 사흘에 알리고 처음 알린 때부터 7일이 지나야 풀린다(released).
+//   - 알리기 전에는 아무것도 지우지 않는다. 종류마다 서로 다른 사흘에 알리고, 처음 알린 때부터 7일과 마지막으로
+//     알린 때부터 3일이 모두 지나야 풀린다(released). 앞의 알림을 사람이 못 봤어도 마지막 것을 읽고 설정을 바꿀 시간이 남는다.
 //     풀렸다는 것을 meta에 쓴 다음에 지운다. meta를 읽거나 쓰지 못하면 지우지 않는다.
 //   - 합계를 더하는 것과 그 줄을 지우는 것은 한 트랜잭션이다. 도중에 죽거나 둘이 함께 돌아도 두 번 세거나 잃지 않는다.
 //   - 쓰기 잠금을 오래 쥐지 않는다: 훅은 표시나 사건을 쓰려고 300ms까지만 기다린다.
@@ -152,6 +153,9 @@ const (
 	retentionTellings = 3
 	// retentionNoticeDays is how many days must pass after the first telling.
 	retentionNoticeDays = 7
+	// retentionLastDays is how many days must pass after the last telling. A session start tells and then starts the
+	// tidy, so without them the third telling would be read after the removal.
+	retentionLastDays = 3
 )
 
 // RetentionRemoval is the last time a kind of old records was removed.
@@ -167,51 +171,60 @@ type RetentionRemoval struct {
 type retentionEntry struct {
 	Count    int               `json:"count,omitempty"` // 마지막 하루 정리가 센, 지울 차례인 수
 	Bytes    int64             `json:"bytes,omitempty"`
-	Told     []string          `json:"told,omitempty"`    // 알린 날(YYYY-MM-DD), 서로 다르다
-	FirstAt  int64             `json:"firstAt,omitempty"` // 처음 알린 때(ms)
+	ToldAt   []int64           `json:"toldAt,omitempty"` // 알린 때(ms), 서로 다른 날이다
 	Released bool              `json:"released,omitempty"`
 	Last     *RetentionRemoval `json:"last,omitempty"`
 }
 
-// tell counts a telling at now. A second one on the same day changes nothing.
-func (e *retentionEntry) tell(now time.Time) {
-	day := Day(now)
-	if slices.Contains(e.Told, day) {
-		return
+// toldDays are the days (YYYY-MM-DD) the kind was told on.
+func (e retentionEntry) toldDays() []string {
+	var days []string
+	for _, at := range e.ToldAt {
+		days = append(days, Day(time.UnixMilli(at)))
 	}
-	if len(e.Told) == 0 {
-		e.FirstAt = now.UnixMilli()
-	}
-	e.Told = append(slices.Clone(e.Told), day)
+	return days
 }
 
-// noticeEnds is when the days after the first telling are over.
-func (e retentionEntry) noticeEnds() time.Time {
-	return time.UnixMilli(e.FirstAt).AddDate(0, 0, retentionNoticeDays)
+func (e retentionEntry) toldOn(day string) bool { return slices.Contains(e.toldDays(), day) }
+
+// tell counts a telling at now. A second one on the same day changes nothing.
+func (e *retentionEntry) tell(now time.Time) {
+	if !e.toldOn(Day(now)) {
+		e.ToldAt = append(slices.Clone(e.ToldAt), now.UnixMilli())
+	}
+}
+
+// noticeEnds is when the days after the first telling and those after the last one, at last, are both over.
+func (e retentionEntry) noticeEnds(last time.Time) time.Time {
+	first := time.UnixMilli(slices.Min(e.ToldAt)).AddDate(0, 0, retentionNoticeDays)
+	if after := last.AddDate(0, 0, retentionLastDays); after.After(first) {
+		return after
+	}
+	return first
 }
 
 // toldEnough says whether the kind was told on enough days, long enough ago.
 func (e retentionEntry) toldEnough(now time.Time) bool {
-	return len(e.Told) >= retentionTellings && !now.Before(e.noticeEnds())
+	return len(e.ToldAt) >= retentionTellings && !now.Before(e.noticeEnds(time.UnixMilli(slices.Max(e.ToldAt))))
 }
 
 // waits says whether there is something the user has to be told of before it is removed.
 func (e retentionEntry) waits() bool { return e.Count > 0 && !e.Released }
 
-// from is the earliest day the kind can be removed: the notice days are over and the tellings still missing took one
-// day each. "" when it was never told.
+// from is the earliest day the kind can be removed: the tellings still missing take one day each, today first when it
+// was not told today, and the notice days after them are over. "" when it was never told.
 func (e retentionEntry) from(now time.Time) string {
-	if len(e.Told) == 0 {
+	if len(e.ToldAt) == 0 {
 		return ""
 	}
-	day := Day(e.noticeEnds())
-	if missing := retentionTellings - len(e.Told); missing > 0 {
-		if !slices.Contains(e.Told, Day(now)) {
+	last := time.UnixMilli(slices.Max(e.ToldAt))
+	if missing := retentionTellings - len(e.ToldAt); missing > 0 {
+		if !e.toldOn(Day(now)) {
 			missing-- // 오늘도 알릴 수 있다
 		}
-		day = max(day, Day(now.AddDate(0, 0, missing)))
+		last = now.AddDate(0, 0, missing)
 	}
-	return max(day, Day(now))
+	return max(Day(e.noticeEnds(last)), Day(now))
 }
 
 // RetentionStatus is where one kind of old records stands.
@@ -229,7 +242,7 @@ type RetentionStatus struct {
 func CountText(n int) string { return comma(n) }
 
 func (e retentionEntry) status(kind string, now time.Time) RetentionStatus {
-	st := RetentionStatus{Kind: kind, Waiting: e.Count, Bytes: e.Bytes, ToldDays: e.Told, Released: e.Released, Last: e.Last}
+	st := RetentionStatus{Kind: kind, Waiting: e.Count, Bytes: e.Bytes, ToldDays: e.toldDays(), Released: e.Released, Last: e.Last}
 	if e.waits() {
 		st.From = e.from(now)
 	}
@@ -328,7 +341,7 @@ func (s *Store) RetentionToTell(historyDays, snapshotKeep int) ([]RetentionStatu
 	var out []RetentionStatus
 	for _, k := range retentionKinds(historyDays, snapshotKeep) {
 		e := state[k.kind]
-		if !k.on || !e.waits() || len(e.Told) >= retentionTellings || slices.Contains(e.Told, Day(now)) {
+		if !k.on || !e.waits() || len(e.ToldAt) >= retentionTellings || e.toldOn(Day(now)) {
 			continue
 		}
 		e.tell(now)
@@ -427,7 +440,7 @@ func (s *Store) tidyRetention(o TidyOptions, r *TidyResult) []error {
 			switch {
 			case e.Released:
 			case count == 0:
-				e.Told, e.FirstAt = nil, 0
+				e.ToldAt = nil
 			case e.toldEnough(s.Now()):
 				e.Released = true
 			}

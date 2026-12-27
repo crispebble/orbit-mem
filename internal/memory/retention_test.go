@@ -135,8 +135,10 @@ func TestRetention_알림을_마치기_전에는_아무것도_지우지_않는�
 	still("이틀만 알림")
 	c.t = start.AddDate(0, 0, 21)
 	tell()
+	still("마지막으로 알린 날")
+	c.t = start.AddDate(0, 0, 24)
 	if r := tidyOK(t, s, keepMonth); r.Totaled != 2 || rowsOf(t, s, injectRows) != 0 {
-		t.Fatalf("사흘 알리고 7일이 지났는데 남았다: %+v", r)
+		t.Fatalf("다 알리고 기다렸는데 남았다: %+v", r)
 	}
 	if st := statusOf(t, s, RetainInject); !st.Released || st.Waiting != 0 || st.Last == nil || st.Last.Count != 2 || st.Last.Day != Day(c.t) {
 		t.Fatalf("상태 = %+v", st)
@@ -169,6 +171,81 @@ func TestRetention_사흘을_알렸어도_처음_알린_때부터_7일이_지나
 	c.t = start.AddDate(0, 0, 7)
 	if r := tidyOK(t, s, keepMonth); r.Totaled != 1 {
 		t.Fatalf("7일 뒤 = %+v", r)
+	}
+}
+
+// 앞의 두 번을 사람이 못 봤어도 마지막 알림을 읽고 설정을 바꿀 날이 남는다. 세션 시작은 알린 바로 뒤에 정리를 띄운다.
+func TestRetention_마지막으로_알린_때부터_3일이_지나야_지운다(t *testing.T) {
+	s, c := newTestStore(t)
+	SetRetentionPace(t, 2000, nil)
+	injectAt(t, s, c, 60, "a")
+	start := c.t
+	tidyOK(t, s, keepMonth)
+	for _, d := range []int{0, 10, 20} {
+		c.t = start.AddDate(0, 0, d)
+		if err := s.RetentionTold([]string{RetainInject}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, at := range []time.Time{c.t.Add(3 * time.Second), start.AddDate(0, 0, 23).Add(-time.Minute)} {
+		c.t = at
+		if r := tidyOK(t, s, keepMonth); r.Totaled != 0 || rowsOf(t, s, injectRows) != 1 {
+			t.Fatalf("%s에 지웠다: %+v", at, r)
+		}
+	}
+	c.t = start.AddDate(0, 0, 23)
+	if r := tidyOK(t, s, keepMonth); r.Totaled != 1 {
+		t.Fatalf("3일 뒤 = %+v", r)
+	}
+}
+
+// 알린 날들마다, 그때 말한 날이 남은 알림을 바로 다음 날들에 했을 때 정리가 정말 처음 지우는 날과 같다.
+func TestRetention_말한_날은_정말_지울_수_있는_가장_이른_날이다(t *testing.T) {
+	for _, told := range [][]int{{0}, {0, 1}, {0, 1, 2}, {0, 5}, {0, 5, 6}, {0, 10}, {0, 10, 20}, {0, 3, 4}} {
+		t.Run(fmt.Sprint(told), func(t *testing.T) {
+			s, c := newTestStore(t)
+			SetRetentionPace(t, 2000, nil)
+			injectAt(t, s, c, 60, "a")
+			start := c.t
+			tidyOK(t, s, keepMonth)
+			said := ""
+			tell := func(day int) {
+				c.t = start.AddDate(0, 0, day)
+				sts, err := s.RetentionToTell(30, 3)
+				if err != nil || len(sts) != 1 {
+					t.Fatalf("%d일째 알릴 것 = %+v %v", day, sts, err)
+				}
+				said = sts[0].From
+				if err := s.RetentionTold([]string{RetainInject}); err != nil {
+					t.Fatal(err)
+				}
+				if st := statusOf(t, s, RetainInject); st.From != said {
+					t.Fatalf("알린 뒤의 상태는 %s, 줄은 %s", st.From, said)
+				}
+			}
+			for _, day := range told {
+				tell(day)
+			}
+			want, last := said, told[len(told)-1]
+			c.t = c.t.AddDate(0, 0, 1) // 다음 날 아직 알리기 전에 doctor가 말하는 날도 같다
+			if st := statusOf(t, s, RetainInject); st.From != want {
+				t.Fatalf("다음 날의 상태 = %s, 말한 날 %s", st.From, want)
+			}
+			for i := len(told); i < 3; i++ {
+				last++
+				tell(last)
+			}
+			for day := last; day < last+20; day++ {
+				c.t = time.Date(start.Year(), start.Month(), start.Day()+day, 23, 59, 0, 0, start.Location())
+				if tidyOK(t, s, keepMonth).Totaled > 0 {
+					if Day(c.t) != want {
+						t.Fatalf("지운 날 %s, 말한 날 %s", Day(c.t), want)
+					}
+					return
+				}
+			}
+			t.Fatal("지우지 않았다")
+		})
 	}
 }
 

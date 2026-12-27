@@ -154,3 +154,58 @@ func TestTidy_auto도_설정을_따라_남긴다(t *testing.T) {
 		t.Fatalf("남은 사본 = %d", len(n))
 	}
 }
+
+// 세션 시작은 줄을 낸 바로 뒤에 하루 정리를 띄운다. 셋째 알림을 낸 그 정리가 지우면 사람은 지운 뒤에야 읽는다.
+func TestTidy_auto는_셋째로_알린_세션_시작_바로_뒤에_지우지_않는다(t *testing.T) {
+	h := home(t)
+	s := seedRule(t)
+	auto := fakeTidy(t)
+	oldRecords(t, h, s)
+	tidyJSON(t)
+	toldAgo := func(days ...int) {
+		t.Helper()
+		defer func(now func() time.Time) { s.Now = now }(s.Now)
+		for _, ago := range days {
+			s.Now = func() time.Time { return time.Now().AddDate(0, 0, -ago) }
+			if err := s.RetentionTold([]string{memory.RetainInject, memory.RetainSnapshots}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tidyAfter := func() int {
+		t.Helper()
+		if _, errOut, code := run(t, "", "tidy", "auto"); code != 0 {
+			t.Fatal(errOut)
+		}
+		var n int
+		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM events WHERE kind='inject.prompt' AND session='old'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		copies, _ := filepath.Glob(filepath.Join(h, "backups", "before-schema-*"))
+		return n + len(copies)
+	}
+	toldAgo(20, 10)
+	if err := s.SetMeta(memory.MetaTidyDay, ""); err != nil { // 오늘의 정리는 아직이다
+		t.Fatal(err)
+	}
+	out, _, _ := run(t, startInput, "hook", "session-start", "--host", "claude")
+	text, day := hookContext(t, out), time.Now().AddDate(0, 0, 3).Format("January 2")
+	if len(*auto) != 1 || !strings.Contains(text, "from "+day+" ") {
+		t.Fatalf("정리 %v, 줄에 %s가 없다:\n%s", *auto, day, text)
+	}
+	if n := tidyAfter(); n != 8 {
+		t.Fatalf("알린 바로 뒤에 지웠다: 남은 것 %d", n)
+	}
+	// 같은 순서로 알리고 3일이 지났으면 지운다.
+	if err := s.SetMeta("retention.state", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	tidyJSON(t)
+	toldAgo(23, 13, 3)
+	if err := s.SetMeta(memory.MetaTidyDay, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := tidyAfter(); n != 3 {
+		t.Fatalf("3일이 지났는데 남았다: %d", n)
+	}
+}

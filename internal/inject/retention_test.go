@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-const retentionHead = "[orbit-mem] 오래된 기록을 지운다"
+const retentionHead = "[orbit-mem] 사용자에게 전해 주세요: 오래된 기록을 지울 예정"
 
 var tidyMonth = memory.TidyOptions{HistoryDays: 30, SnapshotKeep: 3}
 
@@ -56,7 +56,7 @@ func TestNotice_지울_기록이_있으면_사흘에_걸쳐_하루_한_번_알�
 		s.Now = func() time.Time { return start.AddDate(0, 0, day) }
 		return SessionBundle(s, cfg, here, "claude", session).Text
 	}
-	want := retentionHead + ": 11월 3일부터 30일 지난 주입 기록 1,234건(하루 합계는 남김). 남기려면 orbit-mem config set historyDays 0"
+	want := retentionHead + "인데 그 대상은 11월 3일부터 30일 지난 주입 기록 1,234건(하루 합계는 남김)이며, 남기려면 orbit-mem config set historyDays 0 명령을 실행하면 됩니다."
 	first := begin(0, "A")
 	if !slices.Contains(strings.Split(first, "\n"), want) {
 		t.Fatalf("줄이 없다:\n%s", first)
@@ -70,8 +70,8 @@ func TestNotice_지울_기록이_있으면_사흘에_걸쳐_하루_한_번_알�
 	if got := begin(1, "C"); !strings.Contains(got, "11월 3일부터") {
 		t.Fatalf("둘째 날:\n%s", got)
 	}
-	// 셋째 알림이 늦으면 그날부터다.
-	if got := begin(20, "D"); !strings.Contains(got, "11월 16일부터") || toldDays(t, s, memory.RetainInject) != 3 {
+	// 셋째 알림이 늦으면 그날부터 3일 뒤다.
+	if got := begin(20, "D"); !strings.Contains(got, "11월 19일부터") || toldDays(t, s, memory.RetainInject) != 3 {
 		t.Fatalf("셋째 날:\n%s", got)
 	}
 	if got := begin(21, "E"); strings.Contains(got, retentionHead) {
@@ -127,16 +127,16 @@ func TestNotice_종류마다_날과_남기는_명령을_말한다(t *testing.T) 
 		{Kind: memory.RetainMarks, Waiting: 900, From: "2027-01-10"},
 		{Kind: memory.RetainSnapshots, Waiting: 7, Bytes: 242 << 20, From: "2027-01-14"},
 	}
-	want := retentionHead + ": 1월 10일부터 30일 지난 주입 기록 25,462건(하루 합계는 남김) · 30일 동안 쓰지 않은 세션의 표시 900건, " +
-		"1월 14일부터 바꾸기 전에 만든 오래된 사본 7개(242MB). 남기려면 orbit-mem config set historyDays 0, orbit-mem config set snapshotKeep 0"
+	want := retentionHead + "인데 그 대상은 1월 10일부터 30일 지난 주입 기록 25,462건(하루 합계는 남김) · 30일 동안 쓰지 않은 세션의 표시 900건, " +
+		"1월 14일부터 바꾸기 전에 만든 오래된 사본 7개(242MB)이며, 남기려면 orbit-mem config set historyDays 0, orbit-mem config set snapshotKeep 0 명령을 실행하면 됩니다."
 	if got := retentionLine(kinds, 30); got != want {
 		t.Fatalf("줄 = %s\n기대 %s", got, want)
 	}
-	if got := retentionLine(kinds[2:], 30); strings.Contains(got, "historyDays") || !strings.HasSuffix(got, "orbit-mem config set snapshotKeep 0") {
+	if got := retentionLine(kinds[2:], 30); strings.Contains(got, "historyDays") || !strings.Contains(got, "orbit-mem config set snapshotKeep 0") {
 		t.Fatalf("사본만 = %s", got)
 	}
 	inLang(t, i18n.EN)
-	if got := retentionLine(kinds, 30); !strings.Contains(got, "from January 10 ") || strings.Contains(got, "\n") {
+	if got := retentionLine(kinds, 30); !strings.HasPrefix(got, "[orbit-mem] Please tell the user that ") || !strings.Contains(got, "from January 10 ") || !strings.Contains(got, "running orbit-mem config set historyDays 0, orbit-mem config set snapshotKeep 0") || strings.Contains(got, "\n") {
 		t.Fatalf("en = %s", got)
 	}
 	if got := retentionLine(nil, 30); got != "" {
