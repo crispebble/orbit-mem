@@ -483,14 +483,24 @@ func lastOf(ids []string, n int) []string { return ids[max(0, len(ids)-n):] }
 // learnInjectKinds are the events that put memories into a session.
 var learnInjectKinds = []string{EventInjectSessionStart, EventInjectPrompt, EventInjectTool, EventInjectSubagent}
 
+// learnInjectedSQL reads a session's and its subagents' injection events by the session index (events_session): the
+// report runs it for every session of every page, over a log that only grows. ?2 is the session.
+//
+//   - [?2, ?2||'0') holds the session and "?2/…" ('0' is the byte after '/'), and ids such as "?2-x", which the second
+//     condition drops. Bytes are compared, so ids of any script work.
+//   - Asking for a session that is not empty lets the partial index be used. +kind keeps the planner from taking the kind index instead; INDEXED BY
+//     would fail on a DB without the index.
+const learnInjectedSQL = `SELECT data FROM events WHERE session<>'' AND session>=?2 AND session<?2||'0' AND (session=?2 OR session>=?2||'/')
+	AND +kind IN (?3,?4,?5,?6) AND host=?1 AND (?7='' OR COALESCE(json_extract(data,'$.agentType'),'')<>?7) AND (?8=0 OR at<=?8) ORDER BY id`
+
+func learnInjectedArgs(host, session, skipAgent string, until int64) []any {
+	return []any{host, session, learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3], skipAgent, until}
+}
+
 // learnInjected is the distinct memory ids injected into a host session or its subagents (request keys
 // "<session>/<agent>") up to until (0: ever), in the order last injected, leaving out events of skipAgent.
 func learnInjected(q querier, host, session, skipAgent string, until int64) ([]string, error) {
-	// 접두 비교의 길이는 SQLite가 센다(length·substr 모두 글자 단위): Go의 바이트 길이를 넘기면 ASCII가 아닌 세션 id에서 어긋난다.
-	rows, err := q.Query(`SELECT data FROM events WHERE kind IN (?,?,?,?) AND host=? AND (session=? OR substr(session,1,length(?)+1)=?||'/')
-		AND (?='' OR COALESCE(json_extract(data,'$.agentType'),'')<>?) AND (?=0 OR at<=?) ORDER BY id`,
-		learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3], host, session,
-		session, session, skipAgent, skipAgent, until, until)
+	rows, err := q.Query(learnInjectedSQL, learnInjectedArgs(host, session, skipAgent, until)...)
 	if err != nil {
 		return nil, err
 	}
