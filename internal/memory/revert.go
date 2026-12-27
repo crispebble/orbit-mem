@@ -63,6 +63,10 @@ const NotePinDropped = "pin_dropped"
 // and started its end date again from now; its value is the list of those memory ids.
 const NoteExpiryReset = "expiry_reset"
 
+// NoteReviewMoved is the notes key of a change that moved the review date of a memory with a short period without
+// writing a version of it (a save of its title and body once more): undoing the change moves the date back.
+const NoteReviewMoved = "review_moved"
+
 // PinDrop is one core place a change could not keep: Memory was pinned (or a version of it that was), Heir the
 // memory that was to take the place ("" when it is Memory itself), Reason why not (PinReasonCoreFull, ...).
 type PinDrop struct {
@@ -115,9 +119,53 @@ type changeSet struct {
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
 // once more), from From to To.
 type reviewMove struct {
-	Memory string
-	From   int64
-	To     int64
+	Memory string `json:"memory"`
+	From   int64  `json:"from"`
+	To     int64  `json:"to"`
+	// Version is the version of the memory the line left, set on a move kept in a ledger line.
+	Version int `json:"version,omitempty"`
+}
+
+// keptMoves are the moves of cs that the states before of its line do not hold, one for each memory: a memory
+// whose version the change raised goes back by its before, and a date the change moved back itself did not move.
+func (cs *changeSet) keptMoves(q querier) ([]reviewMove, error) {
+	var out []reviewMove
+	for i, v := range cs.moves {
+		if slices.ContainsFunc(cs.moves[:i], func(p reviewMove) bool { return p.Memory == v.Memory }) {
+			continue
+		}
+		for _, later := range cs.moves[i+1:] {
+			if later.Memory == v.Memory {
+				v.To = later.To
+			}
+		}
+		m, err := getTx(q, v.Memory)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if b, noted := cs.before[v.Memory]; (noted && b.Version != m.Version) || m.ReviewAt != v.To || v.From == v.To {
+			continue
+		}
+		v.Version = m.Version
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// movesOf reads notes.review_moved of a ledger line, whatever form JSON gave it back in.
+func movesOf(notes map[string]any) ([]reviewMove, error) {
+	raw, ok := notes[NoteReviewMoved]
+	if !ok {
+		return nil, nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var out []reviewMove
+	return out, json.Unmarshal(b, &out)
 }
 
 // noteReviewMoveTx keeps that the change of tx is moving the review date of memory id from from to to.
@@ -218,7 +266,7 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 
 func (cs *changeSet) empty() bool {
 	return len(cs.order) == 0 && len(cs.created) == 0 && len(cs.sources) == 0 && len(cs.sourcesGone) == 0 &&
-		len(cs.links) == 0 && len(cs.linksGone) == 0
+		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0
 }
 
 // noteBeforeTx keeps memory id as it is in tx before the change of tx first writes it.
@@ -332,6 +380,20 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 			c.Notes = map[string]any{}
 		}
 		c.Notes[NotePinDropped] = cs.dropped
+	}
+	moves, err := cs.keptMoves(tx)
+	if err != nil {
+		return "", err
+	}
+	if len(moves) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteReviewMoved] = moves
+		for _, v := range moves {
+			targets = append(targets, v.Memory)
+		}
+		c.Targets = slices.DeleteFunc(uniq(targets), func(id string) bool { _, err := getTx(tx, id); return err != nil })
 	}
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
@@ -762,6 +824,11 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		}
 		changed = append(changed, m.ID)
 	}
+	moved, err := undoMovesTx(tx, cs, e)
+	if err != nil {
+		return nil, err
+	}
+	changed = append(changed, moved...)
 	if err := undoSourcesTx(tx, cs, e.Before); err != nil {
 		return nil, err
 	}
@@ -785,6 +852,37 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		}
 	}
 	return changed, nil
+}
+
+// undoMovesTx moves back the review dates line e moved without a version (NoteReviewMoved), and gives their
+// memories. A memory written since, or confirmed again since, keeps the date it has. The move back is kept in cs,
+// for the undo of this undo.
+func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
+	moves, err := movesOf(e.Notes)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range moves {
+		m, err := getTx(tx, v.Memory)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if m.Version != v.Version || m.ReviewAt != v.To {
+			continue
+		}
+		cs.moves = append(cs.moves, reviewMove{Memory: m.ID, From: v.To, To: v.From})
+		if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, v.From, m.ID); err != nil {
+			return nil, err
+		}
+		if err := syncIndexTx(tx, m.ID); err != nil {
+			return nil, err
+		}
+		out = append(out, m.ID)
+	}
+	return out, nil
 }
 
 // undoSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts

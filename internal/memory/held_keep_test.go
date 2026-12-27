@@ -323,3 +323,61 @@ func TestProposal_합친_기억의_주기는_판에도_남는다(t *testing.T) {
 		})
 	}
 }
+
+// 같은 본문의 다시 저장은 판을 만들지 않지만, 되돌리면 빠진 상태도 돌아온다.
+func TestHeld_다시_저장을_되돌리면_빠진_채다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	in.Body = "화요일 오전에 연다"
+	m := heldMemory(t, s, c, in)
+	again := func(ref, body string) string {
+		c.t = c.t.Add(time.Minute)
+		x := in
+		x.Source, x.Body = Source{Kind: SourceSession, Ref: ref}, body
+		saved, rep := mustSave(t, s, x)
+		if saved.ID != m.ID {
+			t.Fatalf("새 기억 %s", saved.ID)
+		}
+		return rep.ChangeID
+	}
+	one := again("host:1", in.Body)
+	backAgain(t, s, c, "다시 저장", m)
+	res, err := s.Revert(one, Who{Actor: ActorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stillHeld(t, s, c, "다시 저장 되돌리기", m)
+	// 되돌리기를 되돌리면 확인이 돌아온다.
+	revert(t, s, res.ChangeID)
+	if stateOf(t, s, m.ID).HeldForReview(c.t) {
+		t.Error("되돌리기의 되돌리기가 확인을 되살리지 않았습니다")
+	}
+	lapse(c)
+	m = stateOf(t, s, m.ID)
+	// 두 번 다시 저장한 것을 새것부터 되돌린다.
+	first := again("host:2", in.Body)
+	second := again("host:3", in.Body)
+	mid := c.t.Add(-time.Minute).UnixMilli() + heldPeriod*dayMs
+	revert(t, s, second)
+	if got := stateOf(t, s, m.ID).ReviewAt; got != mid {
+		t.Errorf("나중 저장만 되돌림: %d, want %d", got, mid)
+	}
+	revert(t, s, first)
+	stillHeld(t, s, c, "둘 다 되돌리기", m)
+	// 그 뒤에 따로 확인한 것은 옛 저장을 되돌려도 남는다.
+	third := again("host:4", in.Body)
+	c.t = c.t.Add(time.Hour)
+	if _, err := s.Reviewed(m.ID, Who{Actor: ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	at := stateOf(t, s, m.ID).ReviewAt
+	revert(t, s, third)
+	if got := stateOf(t, s, m.ID).ReviewAt; got != at {
+		t.Errorf("뒤의 확인이 사라졌습니다: %d, want %d", got, at)
+	}
+	// 새 본문의 다시 저장도 되돌리면 빠진 채다.
+	lapse(c)
+	m = stateOf(t, s, m.ID)
+	revert(t, s, again("host:5", "수요일에 연다"))
+	stillHeld(t, s, c, "새 본문 저장 되돌리기", m)
+}
