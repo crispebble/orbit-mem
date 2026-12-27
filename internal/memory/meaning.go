@@ -68,6 +68,14 @@ type RecallBy struct {
 	// Keep are memories that are hits whatever their score when they have a usable vector, so a diagnosis can say
 	// what it was.
 	Keep []string
+	// Known are current memories, by id, that the caller has already read. A find of the current memories takes
+	// their values from here and asks only whether each is still current, so one that stopped being current since the
+	// caller's read is dropped, and one only edited since is given as the caller read it. nil reads every memory the
+	// find scores.
+	Known map[string]Memory
+	// Cover says whether the caller reads the Coverage and Matched of a hit; where it says no, both are left empty.
+	// It is given the hit's memory, Score, Combined and Keyword. nil measures every hit.
+	Cover func(Hit) bool
 }
 
 // RecallMeaning is what the score of a RecallHit with a usable vector was made of. The scores are as they are before

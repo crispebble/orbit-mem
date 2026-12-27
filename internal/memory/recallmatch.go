@@ -274,7 +274,11 @@ func (s *Store) recallHitsBy(words []string, query string, states []string, mean
 	}
 	out := make([]RecallHit, 0, len(found))
 	for _, h := range found {
-		cover, matched := Coverage(taken.named(h.Memory), words)
+		var cover float64
+		var matched []string
+		if by == nil || by.Cover == nil || by.Cover(h) {
+			cover, matched = Coverage(taken.named(h.Memory), words)
+		}
 		out = append(out, RecallHit{Memory: h.Memory, Score: h.Score, Coverage: cover, Matched: matched, Combined: h.Combined, Keyword: h.Keyword, Meaning: h.made})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Memory.ID < out[j].Memory.ID })
