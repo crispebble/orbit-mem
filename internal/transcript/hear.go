@@ -11,9 +11,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/inject"
 )
 
-// Claude Code 대화 기록(JSONL, 세션마다 한 파일)에서 사람이 한 말을 고르는 규칙(계획 · 묻지 않고 알아서 하는 기억 관리 T2·D2,
-// 명세 V-2·V-3·V-4). 줄의 모양은 실측(measure-a, 2.1.322~2.1.340)을 따랐고 시험 자료는 그 실측에서 글자를 가린 고정 자료다
-// (testdata/fixtures).
+// Claude Code 대화 기록(JSONL, 세션마다 한 파일)에서 사람이 한 말을 고르는 규칙. 줄의 모양은 Claude Code
+// 2.1.322~2.1.340에서 확인한 것을 따랐고, 시험 자료(testdata/fixtures)는 그 줄 구조만 남기고 글자를 가린 고정 자료다.
 //
 // 실패 조건은 사람이 하지 않은 말(도구 결과, 훅 문맥, 작업 알림, 다른 세션·에이전트 글, 시스템 알림)이 사용자 발언으로
 // 기록되는 것이다. 놓치는 것(기록하지 않음)은 안전하다: 그 말을 인용한 저장이 후보로 내려갈 뿐이다. 그래서 줄 구조가 사람
@@ -23,10 +22,10 @@ import (
 //     isVisibleInTranscriptOnly·isSidechain이 붙은 줄과 tool_result 조각이 든 줄은 뺀다. 글 조각만 읽는다(그림은 뺀다).
 //  2. 작업 도중 보낸 글: type=attachment, attachment.type=queued_command, humanTurn=true, attachment.origin.kind=human,
 //     commandMode는 없거나 prompt. 같은 글이 queue-operation(remove.content)에도 남지만 그 줄에는 누가 보냈는지가 없어
-//     읽지 않는다(실측의 사람 글 49건은 모두 queued_command가 곁에 있었다).
+//     읽지 않는다(사람 글에는 queued_command가 곁에 있다).
 //  3. 질문 카드 답: 앞서 본 assistant 줄의 AskUserQuestion 호출(tool_use id)에 대한 tool_result 줄의 toolUseResult.answers.
 //     답 값이 그 카드의 선택지 이름(「(추천)」 표시는 뗀다)이면 고른 선택지, 여럿 고른 답(「, 」로 이은 이름들)은 이름마다,
-//     아니면 직접 쓴 글이다. 둘 다 사용자 말이다(2026-12-11 결정). 부른 줄을 보지 못한 답은 남기지 않는다. 그래서 부른 줄과
+//     아니면 직접 쓴 글이다. 둘 다 사용자 말이다. 부른 줄을 보지 못한 답은 남기지 않는다. 그래서 부른 줄과
 //     답 줄이 서로 다른 읽기 구간에 걸리면(앞 읽기가 부른 줄까지 읽고 멈췄거나, 처음 읽기가 그 사이에서 시작했다) 그 답은 놓친다.
 //
 // 그 밖의 줄은 모두 남기지 않는다. 특히 origin이 없는 평문 user 줄(turnOrigin=sdk 등)은 사람 글인지 줄 구조로 확정할 수

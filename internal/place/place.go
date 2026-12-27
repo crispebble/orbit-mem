@@ -1,5 +1,4 @@
-// Package place says where a memory applies and where a session works (설계 · orbit-mem 2판 4.1,
-// S3 명세 2.1~2.3): the applies-to values (user, product:<name>, product:?, repo:<key>) and their
+// Package place says where a memory applies and where a session works: the applies-to values (user, product:<name>, product:?, repo:<key>) and their
 // stored scope values, the product map that ties repositories and folders to products, and which
 // memories a session in a folder sees.
 package place
@@ -185,7 +184,7 @@ type Place struct {
 	names map[string][]string
 }
 
-// Multi says whether the folder belongs to several products (a parent folder like ~/_workspace/onidot).
+// Multi says whether the folder belongs to several products (a parent folder like ~/work/acme).
 func (p Place) Multi() bool { return len(p.Products) > 1 }
 
 // Product is the one product of the folder, or "" when it has none or several.
@@ -414,8 +413,8 @@ func (p Place) Narrow(text string) string {
 	return ""
 }
 
-// containsWord finds w in text as a word: no ASCII letter or digit right before or after it, so forma is
-// not in format but is in "forma의" (lowercase text and w).
+// containsWord finds w in text as a word: no ASCII letter or digit right before or after it, so app is
+// not in apple but is in "app의" (lowercase text and w).
 func containsWord(text, w string) bool {
 	for i := 0; ; {
 		j := strings.Index(text[i:], w)

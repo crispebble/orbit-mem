@@ -25,8 +25,8 @@ func rankPolicyOf(cfg config.Config) rankPolicy {
 // (a tool call with no input).
 type rankKey struct {
 	score float64
-	// userWords is set for a memory whose source is the user's own words (trust owner): 「사용자 말 출처 먼저」
-	// (명세 · orbit-mem 2판 6절). There is no confirmed state any more, so it is what tells what the user said from
+	// userWords is set for a memory whose source is the user's own words (trust owner): 「사용자 말 출처 먼저」.
+	// There is no confirmed state any more, so it is what tells what the user said from
 	// what an AI inferred.
 	userWords bool
 	reviewDue bool

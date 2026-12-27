@@ -24,7 +24,7 @@ type LearnTicketIn struct {
 }
 
 // LearnReportIn is memory_learn_report's input. Each item has the fields of memory.LearnItem; the cleanup
-// agent's definition tells which kind needs which. The items are applied at once, as one change (명세 · orbit-mem 2판 F-3).
+// agent's definition tells which kind needs which. The items are applied at once, as one change.
 type LearnReportIn struct {
 	Ticket string             `json:"ticket"`
 	Items  []memory.LearnItem `json:"items"`

@@ -1,6 +1,6 @@
 package memory
 
-// 저장 때 대체(명세 · orbit-mem 2판 10절), 도구 트리거(6절), 세션 표시(정정·새 기억·도구 회상을 한 세션에 한 번만
+// 저장 때 대체, 도구 트리거(6절), 세션 표시(정정·새 기억·도구 회상을 한 세션에 한 번만
 // 알리는 기록). 대체된 기억은 superseded + superseded_by다. 쓰는 쪽이 지목한 기억은 supersedeTx가, 같은 자리(범위·종류
 // 무리·주제)의 현재값은 저장 끝의 주제 자리 맞추기(seat.go)가 대체한다. 되는지는 쓰기 규칙 표(rules.go writePolicy)가 정한다.
 
@@ -16,8 +16,8 @@ import (
 )
 
 // supersedeTx replaces, for memory m just saved, the memories the writer named (in.Supersedes, in.Replaces): a
-// named memory of any scope, kind or topic is replaced at once, whoever's words it holds (명세 · orbit-mem 2판 10절
-// 「주제가 다른 옛 판은 supersedes로 직접 지목해 대체한다」, 「출처 종류는 대체를 막지 않는다」). The write policy holds the trust
+// named memory of any scope, kind or topic is replaced at once, whoever's words it holds (「주제가 다른
+// 옛 판은 supersedes로 직접 지목해 대체한다」, 「출처 종류는 대체를 막지 않는다」). The write policy holds the trust
 // levels (writePolicy OpSupersede): a save standing on untrusted sources only does not replace an owner or agent
 // memory. That refuses the whole save for the one in Replaces (ErrUntrusted); one in Supersedes is left as it is and
 // reported in Conflicts. The current value of m's own topic seat is not here: settleSeatTx replaces it (seat.go),
@@ -75,7 +75,7 @@ func (s *Store) supersedeTx(tx *sql.Tx, m Memory, in SaveInput, now int64) (Save
 // maxTools is how many tool triggers a memory keeps.
 const maxTools = 10
 
-// toolRE is a tool name (Bash, mcp__atlas__write_page) or a prefix of one ending in *.
+// toolRE is a tool name (Bash, mcp__docs__write_page) or a prefix of one ending in *.
 var toolRE = regexp.MustCompile(`^[A-Za-z0-9_.:\-]{1,120}\*?$`)
 
 // cleanTools trims and de-duplicates tool triggers and refuses a malformed one. A trigger is a tool name, a

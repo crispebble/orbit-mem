@@ -12,7 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 바꾼 기억을 되돌리는 명령(명세 · orbit-mem 2판 8절): revert는 변경 하나를, restore는 기억의 한 판을 새 판으로,
+// 바꾼 기억을 되돌리는 명령: revert는 변경 하나를, restore는 기억의 한 판을 새 판으로,
 // history는 한 기억이나 한 세션의 변경을 보인다. 쓰는 쪽은 ORBIT_ACTOR(기본 사람)다.
 
 func cmdRevert(a *app, args []string) error {

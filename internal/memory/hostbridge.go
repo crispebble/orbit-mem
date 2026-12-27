@@ -14,7 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// 읽기 다리 색인(명세 · orbit-mem 2판 17절, 계획 T8·P-10·P-11). Claude Code auto memory 파일을 찾기에 함께 보이려고,
+// 읽기 다리 색인. Claude Code auto memory 파일을 찾기에 함께 보이려고,
 // 그 파일을 훑은 결과를 기억 행이 아니라 별도 표(host_memory_files)에 둔다. 그래서 기억 수·id 집합·내보내기·이전·원장에
 // 섞이지 않는다. 이 표는 스키마 8 안에서 더한 것이다(CREATE IF NOT EXISTS, 판 번호는 그대로).
 //

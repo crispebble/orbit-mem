@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// 배우는 정리(계획 · 묻지 않고 알아서 하는 기억 관리 T6, D1·D5c·D7). 모델은 이 패키지가 부르지 않는다: 호스트의 정리
+// 배우는 정리. 모델은 이 패키지가 부르지 않는다: 호스트의 정리
 // 에이전트가 표(ticket)를 받아 재료(LearnMaterial)를 읽고 결과(LearnReport)를 내고 끝낸다(LearnDone). 이 파일은 때 판정과
 // 잠금 표의 일생을, learn_material.go는 재료를, learn_report.go는 결과 검증과 적용을 맡는다.
 //

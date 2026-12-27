@@ -87,7 +87,7 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 	if err != nil {
 		return Flag{}, err
 	}
-	if !live(m.State) { // 새 저장은 늘 확정이라 확정 기억에도 단다(명세 · orbit-mem 2판 6절)
+	if !live(m.State) { // 새 저장은 늘 확정이라 확정 기억에도 단다
 		return Flag{}, i18n.Errorf("memory.err.flag_candidate", ErrInvalid, memoryID)
 	}
 	if ruleID == memoryID {
@@ -212,7 +212,7 @@ type CorrectionInput struct {
 // skill or a role) is what repeated corrections are counted by.
 // learnCorrection writes it, once the quote is found in the session's utterance record.
 // The quote only proves the correction was said (it must not be empty); the event keeps
-// neither the quote nor a hash of it (2026-12-14), so the audit list never shows the person's words.
+// neither the quote nor a hash of it, so the audit list never shows the person's words.
 func (s *Store) RecordCorrection(in CorrectionInput) error {
 	q := strings.Join(strings.Fields(in.Quote), " ")
 	if q == "" {
@@ -251,7 +251,7 @@ type UsageInput struct {
 }
 
 // RecordUsage keeps a usage verdict as an event.
-// No orbit-mem path writes it since the retrospectives were removed (2026-11-08, ORBIT-13);
+// No orbit-mem path writes it since the retrospectives were removed;
 // it keeps the event format the readers count, for old events and for tests.
 func (s *Store) RecordUsage(in UsageInput) error {
 	if !slices.Contains(UsageVerdicts, in.Verdict) || in.MemoryID == "" {
@@ -553,7 +553,7 @@ type Audit struct {
 	Corrections []RepeatedCorrection `json:"corrections"`
 	Pending     int                  `json:"pending"` // 대기열을 없애기 전에 남은 옛 대기 제안(proposals drain으로 정리)
 	Policy      Policy               `json:"policy"`
-	// PolicyPending names the counts still waiting for the user's decision (E2).
+	// PolicyPending names the counts whose default is a recommendation (E2).
 	PolicyPending []string `json:"policyPending,omitempty"`
 	// TwoTopics are rules and decisions whose 「A — B」 title glues two topics (S4-12): split them.
 	TwoTopics []TwoTopicTitle `json:"twoTopics"`
@@ -563,7 +563,7 @@ type Audit struct {
 	ReviewDueCount int           `json:"reviewDueCount"`
 }
 
-// PolicyPendingKeys are the configuration keys still waiting for the user (E2).
+// PolicyPendingKeys are the configuration keys whose default is a recommendation (E2).
 var PolicyPendingKeys = []string{"correctionRepeatSessions"}
 
 // Audit reads the audit list: recent automatic changes, open conflict marks,

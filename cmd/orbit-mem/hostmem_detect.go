@@ -1,6 +1,6 @@
 package main
 
-// 겹치는 기억 판정(설계 · orbit-mem 2판 17.2): hostMemoryOverlaps 하나를 host-memory·doctor·install·세션 시작
+// 겹치는 기억 판정: hostMemoryOverlaps 하나를 host-memory·doctor·install·세션 시작
 // 훅이 함께 쓴다. Claude Code는 설정 우선순위(code.claude.com/docs/en/settings 「Settings precedence」:
 // 관리 > 명령줄 > 프로젝트 로컬 > 공유 프로젝트 > 사용자)대로 실제로 적용되는 값과 그 파일을 고른다.
 // 명령줄(--settings)과 MDM·서버 관리 설정은 파일로 볼 수 없어 보지 않는다.

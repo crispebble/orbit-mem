@@ -35,7 +35,7 @@ func (s *Store) TranscriptChildren(host, parent string, vias []string) ([]string
 	return out, rows.Err()
 }
 
-// 대화 기록의 읽은 위치(계획 · 묻지 않고 알아서 하는 기억 관리 D2, 표 transcript_cursors는 스키마 7). 호스트가 남긴 대화
+// 대화 기록의 읽은 위치(표 transcript_cursors는 스키마 7). 호스트가 남긴 대화
 // 기록 파일을 읽는 쪽(internal/transcript)이 세션마다 어느 파일을 어디까지 읽었는지를 여기 둔다. 스키마 8부터 이 표는
 // 세션 → 대화 기록 파일 경로를 찾는 데만 쓰이고(정리 재료의 대화 요지, transcript/digest.go) 발언은 기록하지 않는다(계획
 // P-6). 기기 칸(device)은 스키마 8이 더했고, 이 판의 쓰기는 비워 둔다(이 기기의 줄). 이 패키지는 기록의 형식을 모르고

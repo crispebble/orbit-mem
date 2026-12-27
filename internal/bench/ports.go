@@ -24,7 +24,7 @@ import "time"
 // path says which ids are candidates with Candidates (a subset of IDs). A path with one tier leaves it empty.
 //
 // Dead names the ids of IDs that were not a current value at the time of the call (DeadReason: stale, rejected,
-// expired, or no longer in the DB): a dead injection (명세 · 기억 정확성 7절, F-6). A path that cannot tell leaves
+// expired, or no longer in the DB): a dead injection. A path that cannot tell leaves
 // it empty; the measure counts only ids that are in IDs too. DeadWhy gives the reason of each dead id (a
 // DeadReason value or DeadGone), so a later change of the judgement can be told apart from a change of the recall.
 type Shown struct {

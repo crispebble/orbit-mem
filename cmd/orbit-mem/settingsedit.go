@@ -1,6 +1,6 @@
 package main
 
-// 설정 파일 편집기(설계 · orbit-mem 2판 17.3): host-memory off·on이 Claude Code settings.json과 Codex
+// 설정 파일 편집기: host-memory off·on이 Claude Code settings.json과 Codex
 // config.toml의 값 몇 개만 바꾼다. 라이브러리 없이, 바꾸는 값 밖의 내용은 그대로 둔다.
 
 import (

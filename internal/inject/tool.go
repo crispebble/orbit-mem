@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// Lengths of the tool recall (B2, 설계 · orbit-mem 5.2절·11절 L-4). A memory line is its "- " title
+// Lengths of the tool recall. A memory line is its "- " title
 // line with a short body line under it (the title first; memory_get has the body, 1-6 b6r). The call limits
 // count the memory lines; the session sum counts the whole text the hooks gave (head, memory lines and
 // pointer line, 1-6 b6r 2차), and MaxToolRunes bounds the whole text of one call.
@@ -45,7 +45,7 @@ const (
 const toolPointerHead = "- 이 도구에 걸린 기억 더 — "
 
 // markToolMore marks, per session key, the tool memories the pointer line has named: the session is told
-// about the same memories once (설계 · orbit-mem 5.2절, 원칙 3). They stay candidates: a later call within the
+// about the same memories once. They stay candidates: a later call within the
 // limits can still bring them as lines. The ones only counted ("외 N개") are not marked, so a later call
 // can name them. ResetSession drops these marks with the others.
 const markToolMore = "tool.more"
@@ -55,7 +55,7 @@ const markToolMore = "tool.more"
 // brought once and pointed once a session. The session sum is the sum of these.
 const markToolCall = "tool.call"
 
-// ToolInjection is what a tool call brings right before it runs (PreToolUse, 설계 · orbit-mem 5.2절):
+// ToolInjection is what a tool call brings right before it runs:
 // the live current values in scope whose tool triggers name the tool or a prefix of it, each once per
 // session key (RecordShown). Exact names come first, then confirmed, this product, newest. One call
 // brings at most MaxToolMemories memory lines within MaxToolCallRunes; the ones it could not bring and

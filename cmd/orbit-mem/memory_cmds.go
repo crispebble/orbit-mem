@@ -96,7 +96,7 @@ func cmdMCP(a *app, args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	// MCP 응답 글은 AI가 읽는다(ONID-61 대상 아님). 공유 오류(기억·제안)도 언어 설정과 무관하게 한국어로 낸다.
+	// MCP 응답 글은 AI가 읽는다(화면 언어 대상이 아니다). 공유 오류(기억·제안)도 언어 설정과 무관하게 한국어로 낸다.
 	i18n.Set(i18n.KO)
 	if _, err := loadConfig(); err != nil {
 		return err
@@ -149,7 +149,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 // hookAdapter is the adapter of a hook's --host: how that host's hook input becomes contract
-// requests and how its context is printed (ORBIT-23 D5). nil for a host with no hooks.
+// requests and how its context is printed. nil for a host with no hooks.
 func hookAdapter(name string) hooks.Adapter {
 	switch name {
 	case claudecode.Host:
@@ -243,8 +243,8 @@ var hookInputWait = hookDeadline
 const parentEnv = "ORBIT_PARENT"
 
 // renewsBundle says whether a session start makes the session's bundle anew: after a
-// compaction or /clear the earlier context is gone, so the cache it kept is too
-// (설계 · orbit-mem 2판 AC-4). A resume keeps the bundle, unless a memory in it is no
+// compaction or /clear the earlier context is gone, so the cache it kept is too.
+// A resume keeps the bundle, unless a memory in it is no
 // longer current: then the context op makes it again in place (inject.SessionBundleWith).
 func renewsBundle(source string) bool { return source == "compact" || source == "clear" }
 
@@ -384,8 +384,8 @@ func cmdProposals(a *app, args []string) error {
 	return errUsage
 }
 
-// drain closes the pending proposals left from before the queue went away
-// (설계 · orbit-mem 2판 18.5). With dryRun it works on a copy of the
+// drain closes the pending proposals left from before the queue went away.
+// With dryRun it works on a copy of the
 // database and reports what would happen.
 func (a *app) drain(s *memory.Store, dryRun, asJSON bool) error {
 	target := s

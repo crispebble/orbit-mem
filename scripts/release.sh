@@ -66,7 +66,7 @@ build darwin arm64
 build darwin amd64
 build linux arm64
 build linux amd64
-build windows amd64 # Windows는 빌드만 한다(설치 확인은 사용자가 지시할 때)
+build windows amd64 # Windows는 빌드만 한다(설치는 확인하지 않는다)
 (cd "$DIST" && shasum -a 256 orbit-mem-* > SHA256SUMS)
 echo "빌드 완료: $DIST (commit $COMMIT)"; cat "$DIST/SHA256SUMS"
 

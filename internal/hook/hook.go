@@ -1,4 +1,4 @@
-// Package hook runs a host's hook over the host contract (설계 · 지연 회상·호스트 계약 11절, ORBIT-23 D5):
+// Package hook runs a host's hook over the host contract:
 // it reads the hook's input, has the host's adapter turn it into contract operations, runs them on a
 // host.Service and prints what the adapter makes of the result. It knows the hook events, not the
 // hosts: each host's input and output shapes are an Adapter, which the assembly point picks.

@@ -5,7 +5,7 @@ import (
 	"unicode"
 )
 
-// FTS5 색인용 가공 글과 찾기 질의 토큰(설계 7절, ORBIT-25). MATCH 글은 rank.go의 candidateMatch가 만든다.
+// FTS5 색인용 가공 글과 찾기 질의 토큰. MATCH 글은 rank.go의 candidateMatch가 만든다.
 //
 // 한국어는 낱말이 두 글자인 경우가 많아 trigram만으로는 못 찾는다. 그래서 어절을 한글·한자·가나
 // 조각으로 나누고, 두 글자 이상 조각은 겹치는 두 글자(바이그램), 한 글자는 그대로 색인 칸에 넣어

@@ -488,7 +488,7 @@ func agentShell() bool {
 // without --yes it changes nothing (on a terminal it asks). It calls Store.Forget itself instead of the MCP
 // tool, as core --pin does: the writer is ORBIT_ACTOR (default user). Only the person forgets here: an AI or an
 // automation that runs it from a shell (ORBIT_ACTOR=ai·automation) is refused before anything is read, with or
-// without --quote (명세 · orbit-mem 2판 20절 F-1: AI는 치움만, 영구 삭제는 사람만).
+// without --quote (AI는 치움만, 영구 삭제는 사람만).
 func cmdForget(a *app, args []string) error {
 	fs := a.flags("forget")
 	reason := fs.String("reason", "", i18n.T("flag.forget.reason"))

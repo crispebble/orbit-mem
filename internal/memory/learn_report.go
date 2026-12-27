@@ -12,14 +12,14 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// 배우는 정리의 결과 적용(명세 · orbit-mem 2판 12절, 계획 T7). 항목 검증(입구 검사·표 하나당 상한·상시 핵심 한도·멱등)은 이 파일의
+// 배우는 정리의 결과 적용. 항목 검증(입구 검사·표 하나당 상한·상시 핵심 한도·멱등)은 이 파일의
 // LearnReport 한 곳에서만 한다. 기억을 바꾸는 항목(더하기·대체·고침·치움·pin·합침·주제·연결)은 승인 없이 바로 적용되고, 보고 한 번이
 // 변경 하나다: 한 트랜잭션에 항목마다 SAVEPOINT를 두고 원장 한 줄로 남아 Revert로 통째로 되돌린다(계획 P-9). 바뀐 것은 다음 사람 세션
 // 시작의 「바뀐 것」으로 알리고 사람·대화 AI가 되돌린다(명세 F-3). 교정은 기억을 바꾸지 않는 사건(correction)이다.
 // 정리가 사용자에게 무엇을 묻는 길은 없다.
 
 // Kinds of a learning cleanup result item. D8: there is no conflict kind; conflicts come from the existing conflict
-// marks only. A use verdict (judgment) is not one: evidence confirmation is gone (명세 · orbit-mem 2판 6절).
+// marks only. A use verdict (judgment) is not one: evidence confirmation is gone.
 const (
 	LearnAdd        = "add"        // 새 기억 더하기
 	LearnSupersede  = "supersede"  // 새 기억으로 다른 기억(MemoryID)을 대체
@@ -53,8 +53,8 @@ const LearnMaxChangedMemories = 50
 const learnMaxAbsorb = 10
 
 // LearnMaxCoreDown is how many memories one cleanup (a ticket, over all its reports and each call too) may take out of the core (unpin, remove, a merge's
-// absorbed ones, a supersede's old one, when they are pinned): the sixth and later items are rejected (명세 · orbit-mem
-// 2판 10절·AC-29, Hermes #105921: a cleanup once removed four standing rules in one run).
+// absorbed ones, a supersede's old one, when they are pinned): the sixth and later items are rejected (AC-29,
+// Hermes #105921: a cleanup once removed four standing rules in one run).
 const LearnMaxCoreDown = 5
 
 // Reasons a result item is not applied: machine codes; the caller words them.
@@ -127,7 +127,7 @@ type LearnReportResult struct {
 }
 
 // LearnReport checks and applies the cleanup agent's result items for ticket, at once and without a person's
-// approval (명세 · orbit-mem 2판 F-3). An item takes one of the run's LearnMaxItems places before it is checked,
+// approval. An item takes one of the run's LearnMaxItems places before it is checked,
 // whatever comes of it, across all calls with the ticket (concurrent ones too). It is rejected when it is invalid, fails
 // the entry check or the write policy as any write does, targets a memory that is not current, was counted before (a
 // correction of the same session, target and quote, under any ticket), quotes words the session's digest does not
@@ -807,7 +807,7 @@ func learnReserveChangesTx(tx *sql.Tx, runID string, n int) string {
 }
 
 // learnLiveTx checks the memories a change touches: each is a current memory. It gives the reject reason or "". A
-// memory holding the user's words is changed like any other (명세 · orbit-mem 2판 6절): the change is told to the
+// memory holding the user's words is changed like any other: the change is told to the
 // person at the next session start and reverted at a word.
 func learnLiveTx(q querier, ids ...string) string {
 	for _, id := range ids {

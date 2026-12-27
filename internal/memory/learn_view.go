@@ -6,7 +6,7 @@ import (
 	"strconv"
 )
 
-// 배우는 정리의 읽기 쪽(계획 · 묻지 않고 알아서 하는 기억 관리 T8). learn.go의 LearnDue·LearnStatus는 읽기처럼 보여도 먼저
+// 배우는 정리의 읽기 쪽. learn.go의 LearnDue·LearnStatus는 읽기처럼 보여도 먼저
 // 만료 처리를 쓴다. 세션 시작과 첫 요청의 훅은 짧은 잠금 대기(readBusy) 안에서 일하고 읽기 전용으로 열릴 수도 있어, 거기서
 // 쓰기가 막히면 오류가 난다. 이 파일의 조회는 아무것도 쓰지 않는다: 만료는 「지금 시각이 expires_at 이후인가」로 읽는 쪽이
 // 판정하고, 연속 미실행 수(meta learn.misses)는 읽기만 한다. 만료를 쓰는 일은 표를 잡는 LearnAcquire가 이어서 맡는다.

@@ -1,6 +1,6 @@
 package inject
 
-// 「왜 안 나왔나」 진단(기획 · Orbit Code K15). 기억 하나가 요청에
+// 「왜 안 나왔나」 진단. 기억 하나가 요청에
 // 들어가지 않은 까닭을 여섯 단계로 나눠 각 단계를 따로 판정한다: 저장됨 → 적격 → 선택됨 → 주입됨 → 전달됨 → 사용됨.
 // 한 단계의 통과가 다음 단계를 증명하지 않는다. 읽기만 하고 아무것도 고치지 않으며 사건도 남기지 않는다.
 
@@ -207,7 +207,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		add(StageDelivered, Yes, "delivered", stamp(delivered[len(delivered)-1].at))
 	} else if len(observed) > 0 && slices.Contains(hookHosts, observed[0].host) {
 		// Claude Code·Codex 훅은 돌려준 문맥을 호스트가 그대로 요청에 넣는다. 다른 호스트(orbit-mem inject를
-		// 부르는 쪽)는 넣었음을 inject delivered로 알려야 한다(기획 · orbit-mem M-4).
+		// 부르는 쪽)는 넣었음을 inject delivered로 알려야 한다.
 		add(StageDelivered, Yes, "hook_returned", observed[0].host)
 	} else if len(observed) > 0 {
 		add(StageDelivered, No, "not_delivered")

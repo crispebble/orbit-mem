@@ -45,8 +45,8 @@ const (
 
 // legacyState is the state of schema 8 for a state read from a record written before it (a version snapshot, a
 // ledger line's before, an export line): confirmed and candidate are current, stale is superseded when the memory
-// names a successor (hasSuccessor, its SupersededBy) and removed when it does not, hidden is removed (명세 ·
-// orbit-mem 2판 13절). A state of schema 8 comes back as it is, and so does an unknown one, for the caller to
+// names a successor (hasSuccessor, its SupersededBy) and removed when it does not, hidden is removed.
+// A state of schema 8 comes back as it is, and so does an unknown one, for the caller to
 // refuse. Every reader of an old record goes through decodeSnapshot or decodeLedgerBefore, which call it, so an
 // old value is never written back (계획 P-3).
 func legacyState(old string, hasSuccessor bool) string {
@@ -99,7 +99,7 @@ func LegacyStateFilter(states []string) []string { return legacyStateFilter(stat
 // ValidState says whether st is a state of schema 8.
 func ValidState(st string) bool { return slices.Contains(States, st) }
 
-// Kind groups (명세 · orbit-mem 2판 10절 「종류 무리」): a new memory replaces an old one only in the same group.
+// Kind groups (「종류 무리」): a new memory replaces an old one only in the same group.
 // Rules and decisions are one group; facts and lessons are a group each. Journals have none.
 const (
 	GroupRule   = "rule"   // 규칙·결정
@@ -160,5 +160,5 @@ func decodeLedgerBefore(raw string) LedgerBefore {
 }
 
 // LegacyState is legacyState for the callers outside the package that read a state written before schema 8
-// (bench fixtures, the old Knowledge importer).
+// (bench fixtures, the importer of old records).
 func LegacyState(old string, hasSuccessor bool) string { return legacyState(old, hasSuccessor) }

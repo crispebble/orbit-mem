@@ -10,7 +10,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 검색 색인(판 5, 설계 7절, ORBIT-25). memory_index는 기억마다 한 줄이고 그 rowid가 memory_fts의 rowid다
+// 검색 색인(판 5). memory_index는 기억마다 한 줄이고 그 rowid가 memory_fts의 rowid다
 // (memories.id는 TEXT 기본 키라 VACUUM에 암묵 rowid가 바뀌므로 쓰지 않는다). memory_fts에는 Go가 만든 가공 글
 // (낱말 + 한·중·일 바이그램, textindex.go)을 넣는다: title = 제목, keys = 주제 + 태그, body = 본문.
 // SQL은 바이그램을 만들지 못하므로 색인 글은 기억을 쓰는 같은 트랜잭션에서 Go가 맞춘다. 상태와 무관하게 모든

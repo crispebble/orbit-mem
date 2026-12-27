@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// bridge.go joins the read bridge (internal/hostbridge, 명세 · orbit-mem 2판 17절) to memory_find and memory_get: a
+// bridge.go joins the read bridge (internal/hostbridge) to memory_find and memory_get: a
 // Claude auto memory file shows up in a find as an index line marked with its source (host_memory) and its id
 // (h-…), and memory_get reads its body. The bridge is read-only and never part of an injection.
 

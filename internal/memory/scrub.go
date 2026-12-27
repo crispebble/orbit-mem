@@ -3,7 +3,7 @@ package memory
 import "database/sql"
 
 // scrubCorrectionQuotesTx removes the user's quoted words from correction events.
-// Correction events keep neither the quote nor a hash of it (2026-12-14); older
+// Correction events keep neither the quote nor a hash of it; older
 // versions wrote `data.quote`, and an older server may write it again, so every
 // write open runs this. It is idempotent: when no correction event holds a quote
 // it writes nothing; the lookup reads only correction events (index events_kind).

@@ -21,7 +21,7 @@ type Rank struct{ Score, Title float64 }
 
 var termSplit = regexp.MustCompile(`[\s,;|]+`)
 
-// Normalize folds width and case the way the old Knowledge search did (NFKC, lower case).
+// Normalize folds width and case (NFKC, lower case).
 func Normalize(s string) string { return strings.ToLower(norm.NFKC.String(s)) }
 
 // Terms splits q on whitespace, comma, semicolon and pipe, drops duplicates and keeps at most max.
@@ -74,7 +74,7 @@ func haystack(d Doc) (title, all string) {
 	return title, strings.Join(parts, "\n")
 }
 
-// Relevance scores d against q (port of the Knowledge relevance rule). An empty
+// Relevance scores d against q. An empty
 // query matches everything with score 1.
 func Relevance(d Doc, q string) Rank {
 	list := Terms(q, 16)

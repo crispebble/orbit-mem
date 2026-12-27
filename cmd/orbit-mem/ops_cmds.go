@@ -307,7 +307,7 @@ func cmdInstall(a *app, args []string) (err error) {
 	res.DryRun, res.Home = *dry, paths().Home
 	asked := false
 	// ask collects the settings files the other-memory check could not read. It asks the user nothing and turns
-	// nothing off (명세 · orbit-mem 2판 17절); askUser stays an empty list.
+	// nothing off; askUser stays an empty list.
 	ask := func() {
 		if asked {
 			return
@@ -431,7 +431,7 @@ func cmdInstall(a *app, args []string) (err error) {
 	return finish(dst)
 }
 
-// installResult is what install --json prints (설계 · orbit-mem 2판 17.4), success or not: the
+// installResult is what install --json prints, success or not: the
 // steps, the questions the agent puts to the user as they are, and the files it could not read.
 type installResult struct {
 	OK       bool          `json:"ok"`
@@ -789,7 +789,7 @@ func cmdDoctor(a *app, args []string) error {
 			add("codex-hooks-untrusted", i18n.T("cli.doctor.fix.codex_hooks"))
 		}
 	}
-	// 다른 기억(Claude auto memory·Codex memories·기억 플러그인)은 문제가 아니라 정보다(명세 · orbit-mem 2판 17절):
+	// 다른 기억(Claude auto memory·Codex memories·기억 플러그인)은 문제가 아니라 정보다:
 	// 켜진 것만 otherMemory에 담고 끄라고 하지 않는다.
 	ov, warns := hostMemoryOverlaps("")
 	rep.OtherMemory = []otherMemory{}

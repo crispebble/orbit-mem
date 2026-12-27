@@ -121,7 +121,7 @@ func (a *app) packOffer(o pack.Offer, from string) {
 		size = i18n.T("cli.pack.offer.size", megabytes(o.Download.Unpacked))
 	}
 	say(i18n.T("cli.pack.offer.disk", size))
-	// 기억 1,580건에 6분쯤 걸린 것에서 센다.
+	// 기억 약 1,600건에 6분쯤 걸리는 것으로 어림한다.
 	say(i18n.T("cli.pack.offer.time", max(1, (o.Memories*6+1579)/1580), o.Memories))
 	say(i18n.T("cli.pack.offer.memory"))
 	say(i18n.T("cli.pack.offer.undo"))

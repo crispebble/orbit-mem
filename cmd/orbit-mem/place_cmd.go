@@ -17,7 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/project"
 )
 
-// productsOf is the product map of this computer's configuration (설계 · orbit-mem 2판 4.1). A configuration
+// productsOf is the product map of this computer's configuration. A configuration
 // that does not load has no products: memories saved then default to product:? (this folder only).
 func productsOf() place.Map {
 	cfg, err := loadConfig()
@@ -160,7 +160,7 @@ func placeMove(a *app, cfg config.Config, asJSON bool) error {
 	return err
 }
 
-// placePlan applies (or, with --dry-run, previews) a migration plan an AI wrote (S4, 설계 · orbit-mem 2판 11절):
+// placePlan applies (or, with --dry-run, previews) a migration plan an AI wrote:
 // each change is an automatic change the audit list shows and undoes.
 func placePlan(a *app, cfg config.Config, file string, dry, asJSON bool) error {
 	b, err := os.ReadFile(file)

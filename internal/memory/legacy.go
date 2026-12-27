@@ -50,7 +50,7 @@ type LegacyCount struct {
 	By     map[string]int `json:"by"`     // 판정별 수
 }
 
-// CountLegacy counts (설계 · Orbit 3차 O3-3 끝 기준 1) the old memories to judge: those judged and those left.
+// CountLegacy counts the old memories to judge: those judged and those left.
 // An old memory another way made stale or merged before it was judged needs none.
 func (s *Store) CountLegacy() (LegacyCount, error) {
 	c := LegacyCount{By: map[string]int{}}
@@ -73,7 +73,7 @@ func (s *Store) CountLegacy() (LegacyCount, error) {
 const legacyBaselineMeta = "legacy_baseline"
 
 // LegacyBaseline is the memory count by state when the old-memory judgment
-// began (설계 · Orbit 3차 O3-3 끝 기준 3: 정리 전후 수).
+// began (정리 전후 수).
 type LegacyBaseline struct {
 	Day    string         `json:"day"`
 	States map[string]int `json:"states"`

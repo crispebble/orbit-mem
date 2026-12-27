@@ -1,4 +1,4 @@
-// Package claudecode is the Claude Code adapter of the hooks (설계 · 지연 회상·호스트 계약 11절): it reads
+// Package claudecode is the Claude Code adapter of the hooks: it reads
 // Claude Code's hook input into host contract requests and prints a context the way Claude Code reads
 // it from a hook's stdout.
 package claudecode
@@ -146,7 +146,7 @@ func steps(ev hook.Event, req host.Request, in input) []hook.Step {
 }
 
 // gateInputKeys are the only keys the tool input of an allowed agent call may have. The first four are the
-// ones measured in the Agent calls the hook allowed (measure-b, Claude Code 2.1.340); name is the agent's
+// ones measured in the Agent calls the hook allowed (Claude Code 2.1.340); name is the agent's
 // optional name. Any other key (model, isolation, cwd, mode, tools...) leaves the call undecided: the allowance
 // is safe only because the cleanup agent's own definition limits its tools, and a call that may change how the
 // agent runs is not the call that was measured.

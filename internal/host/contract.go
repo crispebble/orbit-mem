@@ -1,4 +1,4 @@
-// Package host is orbit-mem's side of the host contract v1 (설계 · 지연 회상·호스트 계약 10절, ORBIT-23 D3):
+// Package host is orbit-mem's side of the host contract v1:
 // the one entry every host adapter calls, one JSON request in and one JSON result out per operation. It
 // is a port: the memory, recall and save domain below it never learn a host's name or the shape of its
 // input, and the adapters above it translate their host into these types. The host field of a request
@@ -18,7 +18,7 @@ import (
 )
 
 // Contract is the newest contract version this package speaks (2). A request that names no version is read as
-// contract 1 (Request.Contract); version 1 is still accepted for one release (명세 · orbit-mem 2판 14절).
+// contract 1 (Request.Contract); version 1 is still accepted for one release.
 const Contract = 2
 
 // ContractV1 is the older version still accepted: the confirmation fields of memory_save and memory_update are
@@ -84,7 +84,7 @@ const (
 // only and kept nowhere (not in the result, the marks or the events): a command may hold a secret.
 //
 // Trail is where the host keeps its own record of the session's conversation (a file path), an optional field
-// of contract 1 in recall (계획 · 묻지 않고 알아서 하는 기억 관리 D2). With it, after a person's request the
+// of contract 1 in recall. With it, after a person's request the
 // assembly point's reader (Setup.Utterances) takes from that record what the person said that the prompt does
 // not carry (messages sent while a turn ran, question card answers) and records it under the request's
 // session. A trail that is missing, not yet written or unreadable is skipped: the result is the same as

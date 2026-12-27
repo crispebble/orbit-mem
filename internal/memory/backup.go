@@ -18,7 +18,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-// 백업(ONID-136). 사본은 VACUUM INTO로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 새 파일로 쓰고,
+// 백업. 사본은 VACUUM INTO로 만든다: 읽기 트랜잭션 하나의 일관된 모습을 새 파일로 쓰고,
 // WAL에서 쓰는 쪽을 막지 않으며, 읽기 전용으로 연 옛 work.db에도 그대로 쓴다. 복구만 SQLite 온라인
 // 백업 API(sqlite3_backup, 사본→살아 있는 DB)를 쓴다: 다른 프로세스(MCP 서버·훅)가 연 DB 파일을 갈아
 // 끼우지 않고 SQLite 잠금 안에서 한 트랜잭션으로 바꾸므로, 열린 연결은 바뀐 내용을 그대로 본다.
@@ -52,7 +52,7 @@ type BackupResult struct {
 
 // DailyBackup makes the daily copy of the memory DB under the backups folder's lock.
 // Without Force it does nothing while the last memory copy is less than 24 hours old.
-// The old work log (work.db) is no longer copied (2026-11-08, ORBIT-13).
+// The old work log (work.db) is no longer copied.
 func (s *Store) DailyBackup(o BackupOptions) (BackupResult, error) {
 	var r BackupResult
 	unlock, ok, err := backup.Lock(o.Dir, o.Wait)
