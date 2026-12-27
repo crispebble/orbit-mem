@@ -114,6 +114,14 @@ lab_runs.round
 learn_applied.applied_at
 learn_applied.item_key
 learn_applied.run_id
+learn_reads.given_at
+learn_reads.given_prompts
+learn_reads.host
+learn_reads.page
+learn_reads.prompts
+learn_reads.read_at
+learn_reads.run_id
+learn_reads.session
 learn_runs.counts
 learn_runs.created_at
 learn_runs.cutoff_at
@@ -127,6 +135,10 @@ learn_runs.shown_at
 learn_runs.since_at
 learn_runs.state
 learn_runs.ticket_hash
+learn_shown.at
+learn_shown.key
+learn_shown.mark
+learn_shown.run_id
 ledger.actor
 ledger.at
 ledger.basis
@@ -290,7 +302,9 @@ table:judgments
 table:lab_experiments
 table:lab_runs
 table:learn_applied
+table:learn_reads
 table:learn_runs
+table:learn_shown
 table:ledger
 table:memories
 table:memory_fts
