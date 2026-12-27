@@ -334,15 +334,18 @@ func TitleKey(title string) string { return strings.Join(strings.Fields(Normaliz
 type SaveInput struct {
 	// Links are the memories the saved one links to, made in the save's own transaction: they are part of its
 	// change (one ledger line), so reverting the save takes them too.
-	Links    []LinkTo
-	Kind     string
-	Title    string
-	Body     string
-	Tags     []string
-	Scope    string
-	Project  string
-	Source   Source
-	State    string // 비우면 확정(confirmed)
+	Links   []LinkTo
+	Kind    string
+	Title   string
+	Body    string
+	Tags    []string
+	Scope   string
+	Project string
+	Source  Source
+	State   string // 비우면 확정(confirmed)
+	// LegacyID is the memory's id in an older store. A save that has one is a memory of its own: it is not
+	// taken into one with the same title, and a rule or a decision gets no topic made for it. orbit-mem's own
+	// save paths leave it empty, and Day, At and Extra too.
 	LegacyID string
 	Day      string   // 후보가 나온 날. 비우면 오늘
 	At       int64    // 만든 시각. 비우면 지금
@@ -645,7 +648,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	}
 	key := TitleKey(in.Title)
 	var existingID string
-	if in.LegacyID == "" {
+	if in.LegacyID == "" { // LegacyID가 있으면 같은 제목이어도 따로 남긴다
 		// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
 		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
 		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
@@ -688,6 +691,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		return existingID, rep, nil
 	}
 
+	// LegacyID가 있는 저장에는 주제를 지어 붙이지 않는다.
 	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
 		if in.Topic, err = newTopicTx(tx, in.Scope, in.Title); err != nil {
 			return "", rep, err
