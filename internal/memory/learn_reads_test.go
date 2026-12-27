@@ -773,11 +773,11 @@ func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *tes
 		setup string // 앞 세션의 활동 줄을 바꾼다
 		want  []string
 	}{
-		"앞 세션을 읽는다":       {"", []string{"자기 첫 말", "자기 말"}},
-		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
-		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
-		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
-		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 말"}},
+		"앞 세션을 읽는다":       {"", []string{"자기 첫 말", "자기 둘째 말", "자기 말"}},
+		"앞 세션의 줄이 없다":     {`DELETE FROM activity WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
+		"사람의 세션이 아니다":     {`UPDATE activity SET launcher='host' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
+		"앞 세션에 센 요청이 없다":  {`UPDATE activity SET prompts=0 WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
+		"다른 호스트의 같은 이름이다": {`UPDATE activity SET host='codex' WHERE session='parent'`, []string{"베낀 말", "자기 첫 말", "자기 둘째 말", "자기 말"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newTestStore(t)
@@ -789,7 +789,9 @@ func TestLearnReads_이어받은_세션은_시작한_뒤의_말만_준다(t *tes
 			}
 			start := hoursAgo(s, 10)
 			f.words["child"] = []fakeWord{{at: hoursAgo(s, 20), text: "베낀 말"}}
-			f.said(t, s, "child", start, "자기 첫 말") // 시작한 바로 그때의 말도 자기 말이다
+			// 활동 줄을 첫 요청의 훅이 만들면, 기록에 적힌 그 요청의 시각이 줄의 시작보다 조금 앞선다.
+			f.words["child"] = append(f.words["child"], fakeWord{at: start - 500, text: "자기 첫 말"})
+			f.said(t, s, "child", start, "자기 둘째 말")
 			f.said(t, s, "child", start+1000, "자기 말")
 			if ok, err := s.AdvanceTranscript(learnHost, "child", nil, TranscriptCursor{Path: "x", ParentSession: "parent", ParentVia: "fork"}); err != nil || !ok {
 				t.Fatalf("cursor %v %v", ok, err)

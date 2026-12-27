@@ -173,6 +173,10 @@ func (r learnRead) unreadFrom() int64 {
 // to be read. A record there is none of keeps its request count, so it is told apart by that.
 func (r learnRead) unrecorded() bool { return r.givenAt == r.readAt && r.givenPrompts == r.prompts }
 
+// learnStartSlack is how much earlier than its activity row a session's first own word may be dated: the hook of the
+// first request makes the row when the start of the session was missed, a moment after the record has the request.
+const learnStartSlack = time.Second
+
 // learnCopiesSQL says whether session a carries on from another one that a learning run reads too (as learnUnreadFrom
 // has it). The record of such a session starts with the other one's lines, copied with their old times.
 const learnCopiesSQL = `EXISTS(SELECT 1 FROM transcript_cursors t JOIN activity p ON p.host=t.host AND p.session=t.parent_session
@@ -195,7 +199,7 @@ func learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
 			return nil, err
 		}
 		if copies {
-			r.ownAfter = r.startedAt - 1 // 시작한 바로 그때의 말은 이 세션의 것이다
+			r.ownAfter = r.startedAt - learnStartSlack.Milliseconds()
 		}
 		out = append(out, r)
 	}
