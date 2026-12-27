@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 기록 경로가 FIFO(일반 파일이 아님)면 열지 않고 건너뛴다(검토 L1): 읽기 전용으로 여는 것만으로 쓰는 쪽이 올 때까지 막혀 요청 훅이
@@ -28,8 +30,8 @@ func TestTranscriptRead_FIFO는_열지_않고_건너뛴다(t *testing.T) {
 		done <- ""
 	}()
 	go func() {
-		d, err := Reader{}.Digest(s, host, "s-2")
-		if err != nil || len(d.Turns) != 0 {
+		d, err := Reader{}.Digest(s, host, "s-2", memory.LearnWindow{})
+		if err != nil || len(d.Turns) != 0 || d.Readable {
 			done <- "digest: unexpected result"
 			return
 		}

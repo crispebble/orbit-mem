@@ -10,10 +10,14 @@ import (
 )
 
 // 배우는 정리의 재료(계획 T6, D5c). DB에서 오는 것(세션에 넣은 기억, 세션이 저장한 기억, 중복 후보, 주제 없는 기억)은 여기서
-// 읽고, 대화 기록에서 오는 것(사용자 발화 발췌·답·도구 호출 요지)은 호출하는 쪽이 넘긴 SessionDigest로 받는다. 이
-// 패키지는 대화 기록을 읽지 않는다. 재료는 응답으로만 나가고 DB에는 쓰지 않는다(발화 원문을 남기지 않는다).
+// 읽고, 대화 기록에서 오는 것(사용자 말과 그 앞뒤의 답·도구 호출 요지)은 호출하는 쪽이 넘긴 SessionDigest로 받는다. 이
+// 패키지는 대화 기록을 읽지 않고 그 꼴도 모른다. 재료는 응답으로만 나가고 DB에는 쓰지 않는다(발화 원문을 남기지 않는다). DB에는
+// 세션마다 어디까지 주었는지만 적는다(learn_reads.go).
+//
+// 재료는 쪽으로 나눠 준다. 읽지 않은 말이 오래된 세션부터 차례로 싣고, 다음 세션이 들어가지 않으면 거기서 쪽을 끝낸다. 사람의
+// 말이 없는 세션과 기록을 읽을 수 없는 세션은 말이 있는 세션을 모두 실은 뒤 남은 자리에만 싣고, 그것 때문에 쪽을 늘리지 않는다.
 
-// LearnMaterialMaxRunes is the most characters the material's JSON has: past it the oldest sessions are left out.
+// LearnMaterialMaxRunes is the most characters one page of the material has as JSON.
 //
 // The host saves a tool response longer than about 50,000 characters to a file and replaces the result with a
 // notice, and the cleanup agent has no tool that opens a file, so it would never read the material. Measured
@@ -23,36 +27,78 @@ import (
 const LearnMaterialMaxRunes = 40000
 
 const (
-	// learnTopiclessLimit is how many memories without a topic the material lists, most recently changed first.
-	learnTopiclessLimit = 100
-	// learnDuplicateLimit is how many duplicate pairs the material lists, most alike first.
-	learnDuplicateLimit = 50
 	// learnTitleRunes is how much of a title the material carries.
 	learnTitleRunes = 120
+	// learnDigestRunes is the most characters the turns of one session take in a run, as JSON; the words that do not
+	// fit are the next run's.
+	learnDigestRunes = 8000
+	// learnInjectedLimit is how many of the memories put into a session the material names, the most recent ones.
+	learnInjectedLimit = 20
+	// learnSavedLimit is how many of the memories a session saved the material names, the most recent ones: with it no
+	// single session outgrows a page.
+	learnSavedLimit = 200
 )
 
-// LearnDigest is what a host's transcript says of one session, as the caller made it: the user's words
-// (excerpts), the assistant's replies and the gist of its tool calls.
-type LearnDigest struct {
-	Prompts []string `json:"prompts,omitempty"`
-	Replies []string `json:"replies,omitempty"`
-	Tools   []string `json:"tools,omitempty"`
+// Marks at the start of a digest's turn: who it is from.
+const (
+	LearnTurnUser      = "U: " // 사람의 말
+	LearnTurnAssistant = "A: " // 어시스턴트 답의 글
+	LearnTurnTool      = "T: " // 도구 호출 요지
+)
+
+// LearnWindow is the part of a session a digest is asked for. Times are Unix ms.
+type LearnWindow struct {
+	After    int64 // 이 시각까지의 말은 이미 읽었다(0: 처음부터)
+	Until    int64 // 이 시각까지의 말만(0: 끝까지)
+	MaxRunes int   // Turns의 JSON 글자 수 상한(0: 없음)
 }
 
-func (d LearnDigest) empty() bool { return len(d.Prompts)+len(d.Replies)+len(d.Tools) == 0 }
+// LearnDigest is what a host's transcript says of one session in a window: the user's words and what stands around
+// them, in the order they were said.
+type LearnDigest struct {
+	// Turns are the lines, each starting with a mark (LearnTurnUser, LearnTurnAssistant, LearnTurnTool).
+	Turns []string `json:"turns"`
+	// Through is up to when the window's user words were given: its Until, or the time of the last word given when
+	// the rest did not fit. Every word up to it is in Turns, and none after it.
+	Through int64 `json:"-"`
+	// Left says that the window has user words after Through.
+	Left bool `json:"-"`
+	// Rest is how many requests the session has after Through, those after the window among them.
+	Rest int `json:"-"`
+	// Readable says whether there was a record to read, and Spoke whether a person's words are anywhere in it.
+	Readable bool `json:"-"`
+	Spoke    bool `json:"-"`
+}
 
-// SessionDigest gives the digest of one host session. A failure or an empty digest leaves that session's
-// digest out; the rest of the material stays.
-type SessionDigest func(host, session string) (LearnDigest, error)
+// hasWords says whether the digest holds a word of the user.
+func (d LearnDigest) hasWords() bool {
+	return slices.ContainsFunc(d.Turns, func(t string) bool { return strings.HasPrefix(t, LearnTurnUser) })
+}
 
-// LearnOptions are what the caller decides for LearnMaterial and LearnReport.
+// SessionDigest gives the digest of one host session in w. The same window must give the same digest however much the
+// session went on after w.Until. On an error the session is left as unread and the rest of the material stays.
+type SessionDigest func(host, session string, w LearnWindow) (LearnDigest, error)
+
+// LearnOptions are what the caller decides for LearnMaterial and LearnReport. The three functions read the host's
+// record of a session; a nil one stands for records that cannot be read.
 type LearnOptions struct {
 	// Digest reads a session's transcript digest. nil leaves every digest out.
 	Digest SessionDigest
+	// Said says whether the user said quote (white space folded) in the session, whenever that was. nil: nothing was.
+	Said func(host, session, quote string) (bool, error)
+	// ChangedAt is when the session's record last changed (Unix ms, 0 when there is none). nil: 0 for every one.
+	ChangedAt func(host, session string) (int64, error)
 	// SkipAgent is the agent kind of the cleanup agent itself: an injection event whose data has this agentType
 	// is not an injection into the session (the cleanup's own reading). "" skips nothing. The host hooks must
 	// record agentType in the injection events for this to take effect.
 	SkipAgent string
+	// Page is the page of the material LearnMaterial gives, from 1 (0 is 1).
+	Page int
+	// Pages is how many pages one run gives (MinLearnPages to MaxLearnPages; 0 is DefaultLearnPages).
+	Pages int
+	// MaxRunes is the most characters the material's JSON has (0 or more than LearnMaterialMaxRunes is
+	// LearnMaterialMaxRunes): what the response around it leaves.
+	MaxRunes int
 }
 
 // LearnBrief is a memory as the material names it.
@@ -67,8 +113,8 @@ func briefOf(m Memory) LearnBrief {
 	return LearnBrief{ID: m.ID, Kind: m.Kind, Title: ClipRunes(m.Title, learnTitleRunes), AppliesTo: m.AppliesTo}
 }
 
-// LearnDuplicate is a pair of live memories of one scope alike enough to be one (similarity ≥ DefaultSimilarMin),
-// one of them saved in a target session.
+// LearnDuplicate is a pair of current memories of one scope that may say the same thing. Score is the cosine of their
+// word vectors (learn_pairs.go), learnPairMin to 1: a low one is often two memories that only belong together.
 type LearnDuplicate struct {
 	A     LearnBrief `json:"a"`
 	B     LearnBrief `json:"b"`
@@ -80,167 +126,395 @@ type LearnSession struct {
 	Host      string       `json:"host"`
 	Session   string       `json:"session"`
 	StartedAt int64        `json:"startedAt"`
-	Injected  []string     `json:"injected,omitempty"` // 그 세션(과 그 서브에이전트)에 넣은 기억 id
+	Injected  []string     `json:"injected,omitempty"` // 그 세션(과 그 서브에이전트)에 넣은 기억 id, 최근 learnInjectedLimit개
 	Saved     []string     `json:"saved,omitempty"`    // 그 세션이 저장한 기억 id
 	Digest    *LearnDigest `json:"digest,omitempty"`
 }
 
-// LearnMaterial is what the cleanup agent works from.
+// LearnMaterial is one page of what the cleanup agent works from.
 type LearnMaterial struct {
-	RunID      string           `json:"runId"`
-	Since      int64            `json:"since"`
-	Sessions   []LearnSession   `json:"sessions"` // 오래된 것부터
+	RunID string `json:"runId"`
+	// Page is the page this is, from 1, and More says that the next page has more sessions.
+	Page int  `json:"page"`
+	More bool `json:"more"`
+	// Since is the run's horizon: a session last active before it is not in the material (learnHorizon).
+	Since    int64          `json:"since"`
+	Sessions []LearnSession `json:"sessions"` // 읽지 않은 말이 오래된 것부터, 말이 없는 세션은 그 뒤
+	// Duplicates and Topicless come on page 1 only.
 	Duplicates []LearnDuplicate `json:"duplicates,omitempty"`
 	Topicless  []LearnBrief     `json:"topicless,omitempty"`
-	// DroppedSessions is how many of the oldest sessions were left out to keep under LearnMaterialMaxRunes.
-	DroppedSessions int `json:"droppedSessions,omitempty"`
-	// DigestErrors is how many sessions' digests failed (left out).
+	// DigestErrors is how many sessions of the page have no digest because their record failed to be read. They are not
+	// counted as read.
 	DigestErrors int `json:"digestErrors,omitempty"`
 	// Runes is the characters of this material's JSON, this field's own value included (at most LearnMaterialMaxRunes).
 	Runes int `json:"runes"`
 }
 
-// LearnMaterial gives the material of ticket's run: the human sessions of the run's host that started in
-// (Since, Cutoff] of its ticket (Since is the last finished ticket's cutoff, or LearnFirstLookback before the
-// ticket for the first; Cutoff is LearnSettle before the ticket), oldest first, each with the memories injected into it and saved in it and its digest
-// (o.Digest), and the duplicate candidates and memories without a topic. The first call moves the run to
-// the material state, its deadline to LearnRunTTL after the ticket was taken, and the run of misses to 0; a
-// later call gives the material again. Only a live ticket gets it (ErrLearnTicket, ErrLearnExpired,
-// ErrLearnFinished). It writes no part of the material.
+// learnDraft is a page being filled, kept within limit characters of JSON.
+type learnDraft struct {
+	m     LearnMaterial
+	limit int
+}
+
+// size is the most characters the page can end up with as it stands: the fields not settled yet count at their longest.
+func (d *learnDraft) size() int {
+	m := d.m
+	m.Runes, m.DigestErrors, m.More = d.limit, 99999, false
+	b, _ := json.Marshal(m)
+	return utf8.RuneCount(b)
+}
+
+// add puts ss at the end of the page when it fits, and says whether it did.
+func (d *learnDraft) add(ss LearnSession) bool {
+	d.m.Sessions = append(d.m.Sessions, ss)
+	if d.size() <= d.limit {
+		return true
+	}
+	d.m.Sessions = d.m.Sessions[:len(d.m.Sessions)-1]
+	return false
+}
+
+// trimLists leaves out the tail of the topicless list, then of the duplicate pairs, until the page has at most limit
+// characters or the lists are empty.
+func (d *learnDraft) trimLists(limit int) {
+	for d.size() > limit {
+		switch {
+		case len(d.m.Topicless) > 0:
+			d.m.Topicless = d.m.Topicless[:len(d.m.Topicless)-1]
+		case len(d.m.Duplicates) > 0:
+			d.m.Duplicates = d.m.Duplicates[:len(d.m.Duplicates)-1]
+		default:
+			return
+		}
+	}
+}
+
+// done is the page with Runes filled in.
+func (d *learnDraft) done() LearnMaterial {
+	// 자기 길이를 담는 칸이라 자릿수가 줄면 길이도 준다: 같아질 때까지 다시 잰다(값은 줄기만 해서 몇 번 안에 멈춘다).
+	d.m.Runes = d.limit
+	for range 8 {
+		b, _ := json.Marshal(d.m)
+		n := utf8.RuneCount(b)
+		if n == d.m.Runes {
+			break
+		}
+		d.m.Runes = n
+	}
+	return d.m
+}
+
+func (o LearnOptions) maxRunes() int {
+	if o.MaxRunes <= 0 {
+		return LearnMaterialMaxRunes
+	}
+	return min(o.MaxRunes, LearnMaterialMaxRunes)
+}
+
+func (o LearnOptions) pages() int {
+	if o.Pages == 0 {
+		return DefaultLearnPages
+	}
+	return min(max(o.Pages, MinLearnPages), MaxLearnPages)
+}
+
+// digest asks for what the user said in r after what was confirmed and up to until. What r copied from the session it
+// carries on from is left out only while that session has a record to give it from.
+func (o LearnOptions) digest(r learnRead, until int64) (LearnDigest, error) {
+	if o.Digest == nil {
+		return LearnDigest{}, nil
+	}
+	after := r.readAt
+	if r.parent != "" && o.ChangedAt != nil {
+		at, err := o.ChangedAt(r.host, r.parent)
+		if err != nil {
+			return LearnDigest{}, err
+		}
+		if at > 0 {
+			after = max(after, r.ownAfter)
+		}
+	}
+	// 한 세션이 쪽의 4분의 1을 넘지 않는다: 목록이 절반을 써도 첫 세션은 늘 들어간다.
+	return o.Digest(r.host, r.session, LearnWindow{After: after, Until: until, MaxRunes: min(learnDigestRunes, o.maxRunes()/4)})
+}
+
+// LearnMaterial gives page o.Page of the material of ticket's run: human sessions of the run's host with words the user
+// said after what an earlier run read and up to the ticket's cutoff, those with the oldest unread words first, each with
+// the memories injected into it and saved in it and its digest (o.Digest); then, in the room left once every such
+// session was given, the sessions without a person's words or a readable record. Page 1 also has the duplicate candidates
+// and the memories without a topic.
+//
+// The first call moves the run to the material state, its deadline to LearnRunTTL after the ticket was taken, and the
+// run of misses to 0. A page given before is given again with the same sessions, words and lists (less the memories no
+// longer current), however much they went on since; only the words copied from a session that was behind the horizon
+// are left out when that session was used again in between, and the next run gives them from there. The page after the
+// last one given is new; any other page, or one past o.Pages, is empty and has no More. What a page gave is recorded as
+// this run's (learn_reads) and becomes read when LearnDone finishes the run. Only a live ticket gets material
+// (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished). It writes no part of the material.
 func (s *Store) LearnMaterial(ticket string, o LearnOptions) (LearnMaterial, error) {
+	var run learnRun
+	if err := s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, now int64) error {
+		run = r
+		if r.state != LearnStateOpen {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE learn_runs SET state=?, material_at=?, expires_at=? WHERE id=? AND state=?`,
+			LearnStateMaterial, now, r.createdAt+LearnRunTTL.Milliseconds(), r.id, LearnStateOpen); err != nil {
+			return err
+		}
+		return resetLearnMissesTx(tx)
+	}); err != nil {
+		return LearnMaterial{}, err
+	}
+	page := max(o.Page, 1)
+	counts := learnCounts(run.counts)
+	if page > counts[LearnCountPages] {
+		if page > counts[LearnCountPages]+1 || page > o.pages() || page > 1 && counts[learnCountMore] == 0 {
+			d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: run.sinceAt, Sessions: []LearnSession{}}, limit: o.maxRunes()}
+			return d.done(), nil
+		}
+		m, recorded, err := s.newLearnPage(ticket, run, page, o)
+		if err != nil || recorded {
+			return m, err
+		}
+		// 같은 쪽을 함께 만든 다른 호출이 먼저 적었다: 만든 것을 버리고 적힌 것을 준다.
+		if run, err = learnRunByTicket(s.db, ticket); err != nil {
+			return LearnMaterial{}, err
+		}
+	}
+	return s.repeatLearnPage(ticket, run, page, o)
+}
+
+// withLiveRun runs fn in a write transaction with ticket's run when it is live, and commits.
+func (s *Store) withLiveRun(ticket string, fn func(tx *sql.Tx, r learnRun, now int64) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return LearnMaterial{}, err
+		return err
 	}
 	defer tx.Rollback()
 	now := s.nowMs()
 	r, err := liveRunTx(tx, ticket, now)
 	if err != nil {
 		if errors.Is(err, ErrLearnExpired) {
-			_ = tx.Commit()
+			_ = tx.Commit() // 만료로 옮긴 것은 남긴다
 		}
-		return LearnMaterial{}, err
+		return err
 	}
-	if r.state == LearnStateOpen {
-		if _, err := tx.Exec(`UPDATE learn_runs SET state=?, material_at=?, expires_at=? WHERE id=? AND state=?`,
-			LearnStateMaterial, now, r.createdAt+LearnRunTTL.Milliseconds(), r.id, LearnStateOpen); err != nil {
-			return LearnMaterial{}, err
+	if err := fn(tx, r, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// newLearnPage makes a page not given before and records it. It says false when another call recorded the page first;
+// what it made is then not given to anyone.
+func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, bool, error) {
+	horizon := run.sinceAt // 1쪽이 정한 하한
+	listsFailed := false
+	if page == 1 {
+		var err error
+		if horizon, err = learnHorizon(s.db, run.createdAt, run.host); err != nil {
+			return LearnMaterial{}, false, err
 		}
-		if err := resetLearnMissesTx(tx); err != nil {
-			return LearnMaterial{}, err
+	}
+	all, err := learnReadsOf(s.db, run, horizon)
+	if err != nil {
+		return LearnMaterial{}, false, err
+	}
+	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: horizon, Sessions: []LearnSession{}}, limit: o.maxRunes()}
+	if page == 1 {
+		d.m.Duplicates, d.m.Topicless, listsFailed = s.learnLists()
+		d.trimLists(d.limit / 2)
+	}
+	var todo []learnRead
+	for _, r := range all {
+		if r.runID == run.id {
+			continue // 앞 쪽이 다루었다. 다 싣지 못한 세션의 나머지도 다음 표의 것이다
+		}
+		if may, err := r.mayHaveWords(o); err != nil {
+			return LearnMaterial{}, false, err
+		} else if may {
+			todo = append(todo, r)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return LearnMaterial{}, err
+	type wordless struct {
+		read   learnRead
+		digest *LearnDigest
 	}
-	m := LearnMaterial{RunID: r.id, Since: r.sinceAt, Sessions: []LearnSession{}}
-	if m.Sessions, err = s.learnSessions(r, o); err != nil {
-		return m, err
-	}
-	for i, ss := range m.Sessions {
-		if o.Digest == nil {
-			break
-		}
-		d, err := o.Digest(ss.Host, ss.Session)
-		if err != nil {
-			m.DigestErrors++
+	var given []learnRead
+	var rest []wordless
+	waiting, more := 0, false
+	for i, r := range todo {
+		dg, err := o.digest(r, run.cutoffAt)
+		r.runID, r.page = run.id, page
+		r.givenAt, r.givenPrompts = run.cutoffAt, max(r.prompts, r.requests-dg.Rest)
+		if err == nil && dg.hasWords() {
+			if dg.Left {
+				r.givenAt = dg.Through
+			}
+			ss, err := s.learnSession(run, r, &dg, o)
+			if err != nil {
+				return LearnMaterial{}, false, err
+			}
+			if !d.add(ss) {
+				waiting, more = len(todo)-i, true
+				break
+			}
+			given = append(given, r)
 			continue
 		}
-		if !d.empty() {
-			m.Sessions[i].Digest = &d
-		}
-	}
-	if m.Duplicates, m.Topicless, err = s.learnDuplicatesAndTopicless(m.Sessions); err != nil {
-		return m, err
-	}
-	m.fit()
-	return m, nil
-}
-
-// fit leaves out the oldest sessions, then the tail of the topicless and duplicate lists, until the JSON is
-// at most LearnMaterialMaxRunes characters with Runes filled in, and sets Runes to that length.
-func (m *LearnMaterial) fit() { m.Refit(LearnMaterialMaxRunes) }
-
-// Refit leaves out more of the material, the same way fit does, until its JSON is at most limit characters
-// (limit is at most LearnMaterialMaxRunes in practice; a material already within it is left as it is).
-// It sets Runes to the length. The caller uses it when the response around the material is longer than the
-// limit allows.
-func (m *LearnMaterial) Refit(limit int) {
-	// 재는 동안 Runes는 상한 값이다: 상한 이하의 어떤 값도 이보다 자릿수가 많지 않으니, 잰 길이가 상한 이하면 실제 값을
-	// 채운 뒤에도 상한 이하다.
-	measure := func() int {
-		m.Runes = limit
-		b, _ := json.Marshal(m)
-		return utf8.RuneCount(b)
-	}
-	defer func() {
-		// 자기 길이를 담는 칸이라 자릿수가 줄면 길이도 준다: 같아질 때까지 다시 잰다(값은 줄기만 해서 몇 번 안에 멈춘다).
-		for range 8 {
-			b, _ := json.Marshal(m)
-			if n := utf8.RuneCount(b); n != m.Runes {
-				m.Runes = n
-				continue
-			}
-			return
-		}
-	}()
-	n := measure()
-	for n > limit {
 		switch {
-		case len(m.Sessions) > 0:
-			m.Sessions = m.Sessions[1:]
-			m.DroppedSessions++
-		case len(m.Topicless) > 0:
-			m.Topicless = m.Topicless[:len(m.Topicless)-1]
-		case len(m.Duplicates) > 0:
-			m.Duplicates = m.Duplicates[:len(m.Duplicates)-1]
+		case err != nil: // 읽다가 실패했다: 읽은 것으로 적지 않는다
+			r.givenAt, r.givenPrompts = r.readAt, r.prompts
+			rest = append(rest, wordless{read: r})
+		case !dg.Readable && r.requests > r.prompts: // 읽을 기록이 없다: 요청 수만 적어 다시 세지 않는다
+			r.givenAt, r.givenPrompts = r.readAt, r.requests
+			rest = append(rest, wordless{read: r})
+		case !dg.Readable: // 기록이 없어졌고 새 요청도 없다
+		case dg.Spoke: // 새로 한 말이 없다
+			r.page = 0
+			given = append(given, r)
 		default:
-			m.Runes = n
-			return
+			rest = append(rest, wordless{r, &dg})
 		}
-		n = measure()
 	}
-	m.Runes = n
+	if more {
+		waiting += len(rest) // 말이 있는 세션이 남아 있는 동안에는 싣지도 적지도 않는다
+	} else {
+		for _, w := range rest {
+			ss, err := s.learnSession(run, w.read, w.digest, o)
+			if err != nil {
+				return LearnMaterial{}, false, err
+			}
+			if !d.add(ss) {
+				if w.read.unrecorded() {
+					waiting++
+					continue
+				}
+				w.read.page = 0
+			} else if w.read.unrecorded() {
+				d.m.DigestErrors++
+			}
+			given = append(given, w.read)
+		}
+	}
+	d.m.More = more && page < o.pages()
+	recorded := false
+	err = s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, _ int64) (err error) {
+		recorded, err = recordLearnPageTx(tx, r, page, horizon, given, waiting, more)
+		if err != nil || !recorded || page != 1 {
+			return err
+		}
+		return recordLearnShownTx(tx, r.id, d.m.Duplicates, d.m.Topicless, listsFailed)
+	})
+	return d.done(), recorded && err == nil, err
 }
+
+// repeatLearnPage gives a page that was given before, from what was recorded of it. A session whose words can no longer
+// be read, or no longer fit, has what was recorded of it taken back: the next run gives them.
+func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, error) {
+	all, err := learnReadsOf(s.db, run, run.sinceAt)
+	if err != nil {
+		return LearnMaterial{}, err
+	}
+	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: run.sinceAt, Sessions: []LearnSession{}}, limit: o.maxRunes()}
+	if page == 1 {
+		if d.m.Duplicates, d.m.Topicless, err = s.learnListsShown(run.id); err != nil {
+			return LearnMaterial{}, err
+		}
+		d.trimLists(d.limit / 2)
+	}
+	var lost, places []learnRead
+	var worded, rest []LearnSession
+	var restOf []learnRead
+	for _, r := range all {
+		if r.runID != run.id || r.page != page {
+			continue
+		}
+		var dg *LearnDigest
+		if r.unrecorded() {
+			d.m.DigestErrors++
+		} else if r.givenAt > r.readAt {
+			got, err := o.digest(r, r.givenAt)
+			if err != nil {
+				d.m.DigestErrors++
+			}
+			// 준 데까지를 다 싣지 못했다(Left): 그 사이 앞 세션의 기록이 없어져 베껴진 말이 창에 더 들어왔다.
+			if err != nil || !got.Readable || got.Left {
+				lost = append(lost, r)
+			} else {
+				dg = &got
+			}
+		}
+		ss, err := s.learnSession(run, r, dg, o)
+		if err != nil {
+			return LearnMaterial{}, err
+		}
+		if dg != nil && dg.hasWords() {
+			worded, places = append(worded, ss), append(places, r)
+		} else {
+			rest, restOf = append(rest, ss), append(restOf, r)
+		}
+	}
+	d.m.Sessions, places = append(append(d.m.Sessions, worded...), rest...), append(places, restOf...)
+	d.trimLists(d.limit)
+	for d.size() > d.limit && len(places) > 0 { // 그 사이 달라진 것이 있어도 응답에 없는 것을 준 것으로 두지 않는다
+		last := len(places) - 1
+		lost = append(lost, places[last])
+		d.m.Sessions, places = d.m.Sessions[:last], places[:last]
+	}
+	if len(lost) > 0 {
+		if err := s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, _ int64) error { return ungiveLearnTx(tx, r, lost) }); err != nil {
+			return LearnMaterial{}, err
+		}
+	}
+	counts := learnCounts(run.counts)
+	d.m.More = page < counts[LearnCountPages] || counts[learnCountMore] > 0 && page < o.pages()
+	return d.done(), nil
+}
+
+// learnSession is r as the material has it. What the DB says of it is as of when the ticket was taken, so a page asked
+// twice says the same.
+func (s *Store) learnSession(run learnRun, r learnRead, dg *LearnDigest, o LearnOptions) (LearnSession, error) {
+	ss := LearnSession{Host: r.host, Session: r.session, StartedAt: r.startedAt}
+	if dg != nil && len(dg.Turns) > 0 {
+		ss.Digest = dg
+	}
+	var err error
+	if ss.Injected, err = learnInjected(s.db, r.host, r.session, o.SkipAgent, run.createdAt); err != nil {
+		return ss, err
+	}
+	if ss.Saved, err = learnSaved(s.db, r.session, run.createdAt); err != nil {
+		return ss, err
+	}
+	ss.Injected = lastOf(ss.Injected, learnInjectedLimit)
+	ss.Saved = lastOf(ss.Saved, min(learnSavedLimit, o.maxRunes()/200))
+	return ss, nil
+}
+
+func lastOf(ids []string, n int) []string { return ids[max(0, len(ids)-n):] }
 
 // learnInjectKinds are the events that put memories into a session.
 var learnInjectKinds = []string{EventInjectSessionStart, EventInjectPrompt, EventInjectTool, EventInjectSubagent}
 
-func (s *Store) learnSessions(r learnRun, o LearnOptions) ([]LearnSession, error) {
-	rows, err := s.db.Query(`SELECT host, session, started_at FROM activity WHERE `+learnSessionsWhere+` ORDER BY started_at, session`,
-		r.sinceAt, r.cutoffAt, r.host, r.host)
-	if err != nil {
-		return nil, err
-	}
-	var out []LearnSession
-	for rows.Next() {
-		var ss LearnSession
-		if err := rows.Scan(&ss.Host, &ss.Session, &ss.StartedAt); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, ss)
-	}
-	rows.Close()
-	for i := range out {
-		if out[i].Injected, err = learnInjected(s.db, out[i].Host, out[i].Session, o.SkipAgent); err != nil {
-			return nil, err
-		}
-		if out[i].Saved, err = learnSaved(s.db, out[i].Session); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+// learnInjectedSQL reads a session's and its subagents' injection events by the session index (events_session): the
+// report runs it for every session of every page, over a log that only grows. ?2 is the session.
+//
+//   - [?2, ?2||'0') holds the session and "?2/…" ('0' is the byte after '/'), and ids such as "?2-x", which the second
+//     condition drops. Bytes are compared, so ids of any script work.
+//   - Asking for a session that is not empty lets the partial index be used. +kind keeps the planner from taking the kind index instead; INDEXED BY
+//     would fail on a DB without the index.
+const learnInjectedSQL = `SELECT data FROM events WHERE session<>'' AND session>=?2 AND session<?2||'0' AND (session=?2 OR session>=?2||'/')
+	AND +kind IN (?3,?4,?5,?6) AND host=?1 AND (?7='' OR COALESCE(json_extract(data,'$.agentType'),'')<>?7) AND (?8=0 OR at<=?8) ORDER BY id`
+
+func learnInjectedArgs(host, session, skipAgent string, until int64) []any {
+	return []any{host, session, learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3], skipAgent, until}
 }
 
 // learnInjected is the distinct memory ids injected into a host session or its subagents (request keys
-// "<session>/<agent>"), in the order first injected, leaving out events of skipAgent.
-func learnInjected(q querier, host, session, skipAgent string) ([]string, error) {
-	// 접두 비교의 길이는 SQLite가 센다(length·substr 모두 글자 단위): Go의 바이트 길이를 넘기면 ASCII가 아닌 세션 id에서 어긋난다.
-	rows, err := q.Query(`SELECT data FROM events WHERE kind IN (?,?,?,?) AND host=? AND (session=? OR substr(session,1,length(?)+1)=?||'/')
-		AND (?='' OR COALESCE(json_extract(data,'$.agentType'),'')<>?) ORDER BY id`,
-		learnInjectKinds[0], learnInjectKinds[1], learnInjectKinds[2], learnInjectKinds[3], host, session,
-		session, session, skipAgent, skipAgent)
+// "<session>/<agent>") up to until (0: ever), in the order last injected, leaving out events of skipAgent.
+func learnInjected(q querier, host, session, skipAgent string, until int64) ([]string, error) {
+	rows, err := q.Query(learnInjectedSQL, learnInjectedArgs(host, session, skipAgent, until)...)
 	if err != nil {
 		return nil, err
 	}
@@ -256,21 +530,25 @@ func learnInjected(q querier, host, session, skipAgent string) ([]string, error)
 		}
 		_ = json.Unmarshal([]byte(data), &d)
 		for _, id := range d.MemoryIDs {
-			if id != "" && !slices.Contains(out, id) {
-				out = append(out, id)
+			if id == "" {
+				continue
 			}
+			if i := slices.Index(out, id); i >= 0 {
+				out = slices.Delete(out, i, i+1)
+			}
+			out = append(out, id)
 		}
 	}
 	return out, rows.Err()
 }
 
-// learnSaved is the memories saved in a session (sighting_sessions keys a subagent's save by its parent).
-func learnSaved(q querier, session string) ([]string, error) {
+// learnSaved is the memories saved in a session up to until (sighting_sessions keys a subagent's save by its parent).
+func learnSaved(q querier, session string, until int64) ([]string, error) {
 	key := SessionKey(session)
 	if key == "" {
 		return nil, nil
 	}
-	rows, err := q.Query(`SELECT memory_id FROM sighting_sessions WHERE session=? GROUP BY memory_id ORDER BY MIN(at), memory_id`, key)
+	rows, err := q.Query(`SELECT memory_id FROM sighting_sessions WHERE session=? AND at<=? GROUP BY memory_id ORDER BY MIN(at), memory_id`, key, until)
 	if err != nil {
 		return nil, err
 	}
@@ -286,93 +564,10 @@ func learnSaved(q querier, session string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// learnDuplicatesAndTopicless reads the live memories once: the pairs where a memory saved in a target
-// session is alike another live memory of its scope, and the live memories without a topic (journals aside).
-func (s *Store) learnDuplicatesAndTopicless(sessions []LearnSession) ([]LearnDuplicate, []LearnBrief, error) {
-	live, err := s.list([]string{StateCurrent})
-	if err != nil {
-		return nil, nil, err
-	}
-	byID := map[string]Memory{}
-	tokens := map[string]tokenSet{}
-	for _, m := range live {
-		byID[m.ID] = m
-	}
-	tok := func(m Memory) tokenSet {
-		t, ok := tokens[m.ID]
-		if !ok {
-			t = memoryTokens(m.Title, m.Topic, m.Tags, m.Body)
-			tokens[m.ID] = t
-		}
-		return t
-	}
-	var dups []LearnDuplicate
-	seen := map[string]bool{}
-	for _, ss := range sessions {
-		for _, id := range ss.Saved {
-			a, ok := byID[id]
-			if !ok {
-				continue
-			}
-			for _, b := range live {
-				if b.ID == a.ID || b.Scope != a.Scope {
-					continue
-				}
-				pair := a.ID + "\x00" + b.ID
-				if b.ID < a.ID {
-					pair = b.ID + "\x00" + a.ID
-				}
-				if seen[pair] {
-					continue
-				}
-				seen[pair] = true
-				if sc := similarity(tok(a), tok(b)); sc >= DefaultSimilarMin {
-					dups = append(dups, LearnDuplicate{A: briefOf(a), B: briefOf(b), Score: sc})
-				}
-			}
-		}
-	}
-	slices.SortStableFunc(dups, func(x, y LearnDuplicate) int {
-		switch {
-		case x.Score > y.Score:
-			return -1
-		case x.Score < y.Score:
-			return 1
-		}
-		return strings.Compare(x.A.ID+x.B.ID, y.A.ID+y.B.ID)
-	})
-	if len(dups) > learnDuplicateLimit {
-		dups = dups[:learnDuplicateLimit]
-	}
-	var bare []Memory
-	for _, m := range live {
-		if m.Topic == "" && m.Kind != KindJournal {
-			bare = append(bare, m)
-		}
-	}
-	slices.SortStableFunc(bare, func(x, y Memory) int {
-		switch {
-		case x.UpdatedAt > y.UpdatedAt:
-			return -1
-		case x.UpdatedAt < y.UpdatedAt:
-			return 1
-		}
-		return strings.Compare(x.ID, y.ID)
-	})
-	var topicless []LearnBrief
-	for _, m := range bare {
-		if len(topicless) == learnTopiclessLimit {
-			break
-		}
-		topicless = append(topicless, briefOf(m))
-	}
-	return dups, topicless, nil
-}
-
 // learnInjectedHas says whether memory id was injected into a host session (its subagents included,
 // skipAgent's events left out).
 func learnInjectedHas(q querier, host, session, id, skipAgent string) (bool, error) {
-	ids, err := learnInjected(q, host, session, skipAgent)
+	ids, err := learnInjected(q, host, session, skipAgent, 0)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}

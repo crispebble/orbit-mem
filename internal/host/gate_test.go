@@ -170,18 +170,19 @@ func TestTrail_기록만_읽고_회상과_활동은_남기지_않는다(t *testi
 	}
 }
 
-// V-10: 경로가 없거나 파일이 없거나 세션이 없으면 아무것도 읽지 않고 성공한다.
+// V-10: 경로가 없거나 파일이 없거나 세션이 없으면 아무것도 읽지 않고 성공한다. 파일이 아직 없는 경로는 남긴다.
 func TestTrail_경로나_세션이_없으면_건너뛴다(t *testing.T) {
 	e := newEnv(t)
 	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Utterances: transcript.Reader{}})
 	t.Cleanup(e.svc.Wait)
 	s := e.store()
+	none := filepath.Join(e.dir, "none.jsonl")
 	for _, c := range []struct {
 		session string
 		fields  map[string]any
 	}{
 		{"s-1", map[string]any{}},
-		{"s-1", map[string]any{"trail": filepath.Join(e.dir, "none.jsonl")}},
+		{"s-2", map[string]any{"trail": none}},
 		{"s-1", map[string]any{"trail": "relative.jsonl"}},
 		{"", map[string]any{"trail": filepath.Join(e.dir, "none.jsonl")}},
 	} {
@@ -191,5 +192,8 @@ func TestTrail_경로나_세션이_없으면_건너뛴다(t *testing.T) {
 	}
 	if _, found, err := s.TranscriptCursor("host-x", "s-1"); err != nil || found {
 		t.Fatalf("cursor written %v %v", found, err)
+	}
+	if cur, found, err := s.TranscriptCursor("host-x", "s-2"); err != nil || !found || cur.Path != none || cur.Offset != 0 {
+		t.Fatalf("cursor %+v %v %v", cur, found, err)
 	}
 }

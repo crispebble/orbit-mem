@@ -55,6 +55,25 @@ func TestCurrent_표의_clear_이음을_끝까지_따라간다(t *testing.T) {
 	}
 }
 
+// 두 세션 모두 기록 파일이 생기기 전에 경로가 먼저 남았어도 이음을 따라간다: 이어진 세션을 읽기 전에는 폴더에서, 읽은 뒤에는 표에서.
+func TestCurrent_경로가_먼저_남아도_이음을_따라간다(t *testing.T) {
+	s, dir := testStore(t), t.TempDir()
+	a, b := filepath.Join(dir, "A.jsonl"), filepath.Join(dir, "B.jsonl")
+	for session, path := range map[string]string{"A": a, "B": b} {
+		if res, err := (Reader{}).Read(s, host, session, path); err != nil || res.Applied {
+			t.Fatalf("%+v %v", res, err)
+		}
+	}
+	writeLines(t, a, said("처음 세션", 1))
+	writeLines(t, b, derivedFrom("A", "clear"), said("두 번째 세션", 2))
+	for range 2 {
+		if cur, trail, err := current(t, s, "A"); err != nil || cur != "B" || trail != b {
+			t.Fatalf("got %q %q %v", cur, trail, err)
+		}
+		readAs(t, s, "B", b)
+	}
+}
+
 // fork·resume은 새 프로세스가 새 id로 뜬다: A의 서버가 따라갈 대화가 아니다.
 func TestCurrent_fork와_resume_이음은_따르지_않는다(t *testing.T) {
 	for _, via := range []string{"fork", "resume", "launch"} {

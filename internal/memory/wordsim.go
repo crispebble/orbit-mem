@@ -183,16 +183,7 @@ func (x *wordIndex) similarities(r wordRead, phrases, ids []string) map[string]f
 	defer x.mu.Unlock()
 	docs := x.fill(r)
 
-	df := make([]int32, len(x.numbers))
-	for _, d := range docs {
-		for _, w := range d.words {
-			df[w.number]++
-		}
-	}
-	idf := make([]float64, len(df))
-	for i, n := range df {
-		idf[i] = math.Max(0, math.Log((float64(len(docs))+1)/(float64(n)+0.5)))
-	}
+	df, idf := wordWeights(docs, len(x.numbers))
 
 	asking := map[int32][]int{} // word number to the phrases that have it
 	lengths := make([]float64, len(phrases))
@@ -238,6 +229,31 @@ func (x *wordIndex) similarities(r wordRead, phrases, ids []string) map[string]f
 		out[id] = sum / float64(len(phrases))
 	}
 	return out
+}
+
+// wordWeights counts, for every word number, the memories of docs that have it, and gives its idf.
+func wordWeights(docs map[string]*docWords, numbers int) ([]int32, []float64) {
+	df := make([]int32, numbers)
+	for _, d := range docs {
+		for _, w := range d.words {
+			df[w.number]++
+		}
+	}
+	idf := make([]float64, len(df))
+	for i, n := range df {
+		idf[i] = math.Max(0, math.Log((float64(len(docs))+1)/(float64(n)+0.5)))
+	}
+	return df, idf
+}
+
+// weighed gives the words of every memory at r and the idf of every word number: what a comparison of the memories
+// among themselves works from, the same words and weights as a find's.
+func (x *wordIndex) weighed(r wordRead) (map[string]*docWords, []float64) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	docs := x.fill(r)
+	_, idf := wordWeights(docs, len(x.numbers))
+	return docs, idf
 }
 
 // fill gives the words of every memory at r, splitting the changed ones, and keeps them unless a later read is

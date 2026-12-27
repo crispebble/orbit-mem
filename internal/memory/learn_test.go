@@ -97,17 +97,8 @@ func TestLearnDue_마지막_정리_뒤_24시간이_지나고_그_뒤_세션이_5
 	first := doneRun(t, s)
 	last := s.nowMs()
 	c.t = c.t.Add(time.Hour)
-	// 다섯 모두 직전 표의 cutoff에 시작했다(그 표가 본 세션). 둘만 cutoff 바로 뒤로 옮긴다: 그 둘만 다음 정리의 몫이다.
-	recentSessions(t, s, "after", 5)
-	if _, err := s.DB().Exec(`UPDATE activity SET started_at=? WHERE session LIKE 'after-%'`, first.Cutoff); err != nil {
-		t.Fatal(err)
-	}
-	for _, sid := range []string{"after-0", "after-1"} {
-		if _, err := s.DB().Exec(`UPDATE activity SET started_at=? WHERE session=?`, first.Cutoff+1, sid); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c.t = c.t.Add(22 * time.Hour) // 정리 뒤 23시간
+	recentSessions(t, s, "after", 2) // 직전 표가 읽은 다섯은 세지 않는다: 이 둘만 다음 정리의 몫이다
+	c.t = c.t.Add(22 * time.Hour)    // 정리 뒤 23시간
 	if d, _ := s.LearnDue(learnHost); d.Due || d.LastDoneAt != last {
 		t.Fatalf("23h after the last cleanup: %+v", d)
 	}
@@ -116,8 +107,8 @@ func TestLearnDue_마지막_정리_뒤_24시간이_지나고_그_뒤_세션이_5
 	if err != nil || d.Due {
 		t.Fatalf("sessions the last cleanup saw were counted: %+v %v", d, err)
 	}
-	if d.Sessions != 2 || d.Since != first.Cutoff {
-		t.Fatalf("sessions after the last cutoff %d (since %d, cutoff %d)", d.Sessions, d.Since, first.Cutoff)
+	if d.Sessions != 2 || d.Since != first.Since {
+		t.Fatalf("sessions not read %d (since %d, first since %d)", d.Sessions, d.Since, first.Since)
 	}
 	// LearnSettle 안에 시작한 세션은 아직 세지 않는다.
 	humanSessions(t, s, learnHost, "fresh", s.nowMs()-1, s.nowMs()-2, s.nowMs()-3)
@@ -318,8 +309,8 @@ func TestLearn_재료를_받고_끝내지_않은_채_만료된_표도_24시간_�
 	c.t = c.t.Add(LearnInterval + time.Hour)
 	old, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 옛 주소다", ""))
 	tk := acquired(t, s)
-	if tk.Since != first.Cutoff {
-		t.Fatalf("시험 전제: 하한은 직전 완료 표의 cutoff다: %d, %d", tk.Since, first.Cutoff)
+	if tk.Since != first.Since {
+		t.Fatalf("시험 전제: 하한은 처음 읽은 정리의 하한이다: %d, %d", tk.Since, first.Since)
 	}
 	if _, err := s.LearnMaterial(tk.Ticket, LearnOptions{}); err != nil {
 		t.Fatal(err)

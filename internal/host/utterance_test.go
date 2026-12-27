@@ -3,12 +3,14 @@ package host_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/host"
@@ -153,5 +155,51 @@ func TestTrail_대화_기록의_경로를_세션의_읽은_위치에_남긴다(t
 	// 못 읽는 자리(폴더)도 건너뛴다(이 세션에 이미 보인 기억은 다시 싣지 않으므로 다른 세션으로 본다).
 	if got := e.adapter("s-3").recall(host.OpRecall, map[string]any{"prompt": "금요일 배포 금지 맞나", "trail": dir}); !slices.Contains(got.MemoryIDs, dec.ID) {
 		t.Fatalf("recall %+v", got)
+	}
+}
+
+// 요청이 하나뿐인 세션의 기록 파일은 그 요청의 훅이 지난 뒤에야 생긴다. 다시 읽는 훅이 없어도 다음 정리의 재료에 그 말이 나온다.
+func TestTrail_요청이_하나뿐인_세션의_말도_다음_정리가_읽는다(t *testing.T) {
+	e := newEnv(t)
+	s := e.store()
+	e.withSource(transcript.Reader{})
+	want := map[string]string{}
+	for i := range memory.LearnMinSessions {
+		id := fmt.Sprintf("s-%d", i)
+		trail := filepath.Join(e.dir, id+".jsonl")
+		a := e.adapter(id)
+		a.recall(host.OpRecall, map[string]any{"prompt": "배포 순서를 정리해 줘", "trail": trail})
+		e.svc.Wait()
+		want[id] = "배포 순서를 정리해 줘 " + id
+		line := recordLine(map[string]any{"type": "user", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "origin": map[string]any{"kind": "human"}, "turnOrigin": "human",
+			"message": map[string]any{"role": "user", "content": want[id]}})
+		if err := os.WriteFile(trail, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.do(host.OpSessionEnd, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.svc.Wait()
+	s.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	tk, err := s.LearnAcquire("host-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := transcript.Reader{}
+	m, err := s.LearnMaterial(tk.Ticket, memory.LearnOptions{
+		Digest:    func(h, id string, w memory.LearnWindow) (memory.LearnDigest, error) { return r.Digest(s, h, id, w) },
+		ChangedAt: func(h, id string) (int64, error) { return r.ChangedAt(s, h, id) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ss := range m.Sessions {
+		if ss.Digest != nil && slices.Equal(ss.Digest.Turns, []string{memory.LearnTurnUser + want[ss.Session]}) {
+			delete(want, ss.Session)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("not given: %v (sessions %+v)", want, m.Sessions)
 	}
 }
