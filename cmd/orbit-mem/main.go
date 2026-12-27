@@ -164,7 +164,8 @@ func (a *app) json(v any) error {
 	return enc.Encode(v)
 }
 
-func signalContext() (context.Context, context.CancelFunc) {
+// signalContext ends with Ctrl-C, which then no longer ends the program by itself. Tests replace it.
+var signalContext = func() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt)
 }
 

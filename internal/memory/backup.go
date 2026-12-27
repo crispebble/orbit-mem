@@ -417,35 +417,43 @@ var restoreWait = time.Minute
 
 // Restore is OpenCopy and RestoreCopy: src may be compressed.
 func (s *Store) Restore(src, dir string) (RestoreResult, error) {
-	c, err := OpenCopy(src, dir)
+	ctx := context.Background()
+	c, err := OpenCopy(ctx, src, dir)
 	if err != nil {
 		return RestoreResult{From: src}, err
 	}
 	defer c.Close()
-	return s.RestoreCopy(c, dir)
+	return s.RestoreCopy(ctx, c, dir)
 }
 
 // RestoreCopy replaces the memory DB with the copy: it checks the copy's
 // integrity, keeps the DB as it is now in dir (before-restore-*.sqlite) and copies
 // it in with SQLite's online backup in one transaction, then checks the DB again.
 // If that check fails the kept copy is put back. Nothing changes when the copy is
-// not an intact memory DB or the before copy cannot be made. The caller still closes c.
-func (s *Store) RestoreCopy(c *OpenedCopy, dir string) (RestoreResult, error) {
+// not an intact memory DB or the before copy cannot be made. When ctx ends before the DB as it is now is copied,
+// nothing changes and the error is ctx's; from then on the restore goes on to its end, so that whoever stopped it is
+// never left unsure whether the DB was replaced. The caller still closes c.
+func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (RestoreResult, error) {
 	r := RestoreResult{From: c.Path}
-	if err := c.renew(); err != nil {
+	if err := c.renew(ctx); err != nil {
 		return r, err
 	}
 	if _, err := c.Info(); err != nil {
 		return r, err
 	}
-	unlock, ok, err := backup.Lock(dir, restoreWait)
+	unlock, ok, err := lockUntilDone(ctx, dir, restoreWait)
 	if err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)
+	}
+	if ok {
+		defer unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
 	}
 	if !ok {
 		return r, i18n.Errorf("memory.err.restore", errors.New("another backup is running"))
 	}
-	defer unlock()
 	if r.Before, err = s.Snapshot(dir, "before-restore"); err != nil {
 		return r, i18n.Errorf("memory.err.restore", err)
 	}
@@ -459,6 +467,18 @@ func (s *Store) RestoreCopy(c *OpenedCopy, dir string) (RestoreResult, error) {
 		return r, i18n.Errorf("memory.err.restore", err)
 	}
 	return r, nil
+}
+
+// lockUntilDone is backup.Lock that also stops waiting, without the lock, when ctx ends.
+func lockUntilDone(ctx context.Context, dir string, wait time.Duration) (unlock func(), ok bool, err error) {
+	const piece = 100 * time.Millisecond
+	for deadline := time.Now().Add(wait); ; {
+		left := max(time.Until(deadline), 0)
+		unlock, ok, err = backup.Lock(dir, min(left, piece))
+		if ok || err != nil || left <= piece || ctx.Err() != nil {
+			return unlock, ok, err
+		}
+	}
 }
 
 type restorer interface {

@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,8 +30,9 @@ var unpackCopy = backup.Unpack
 // OpenCopy makes the copy at path ready to read. When path is not there and its compressed form is, that one is
 // used, and Path of the result says so. A compressed copy (a name ending in .gz) is unpacked to a private temp file
 // in dir, which is made when missing and needs free space of the DB's size; a damaged one is an error and leaves
-// nothing. The caller calls Close. OpenCopy does not check that the content is an intact memory DB: Info does.
-func OpenCopy(path, dir string) (*OpenedCopy, error) {
+// nothing. When ctx ends while it unpacks, nothing is left either and the error is ctx's. The caller calls Close.
+// OpenCopy does not check that the content is an intact memory DB: Info does.
+func OpenCopy(ctx context.Context, path, dir string) (*OpenedCopy, error) {
 	path = backup.Find(path)
 	c := &OpenedCopy{Path: path, dir: dir, file: path}
 	st, err := os.Stat(path)
@@ -40,7 +43,7 @@ func OpenCopy(path, dir string) (*OpenedCopy, error) {
 		return nil, i18n.Errorf("memory.err.copy_check", path, errors.New("not a file"))
 	}
 	if c.packed() {
-		if err := c.unpack(); err != nil {
+		if err := c.unpack(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -49,17 +52,20 @@ func OpenCopy(path, dir string) (*OpenedCopy, error) {
 
 func (c *OpenedCopy) packed() bool { return filepath.Ext(c.Path) == backup.PackedExt }
 
-func (c *OpenedCopy) unpack() error {
+func (c *OpenedCopy) unpack(ctx context.Context) error {
 	f, err := newTempCopy(c.dir)
 	if err != nil {
 		return err
 	}
-	err = unpackCopy(c.Path, f)
+	err = unpackCopy(c.Path, untilDone{ctx, f})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if errors.Is(err, backup.ErrDamaged) {
 			return i18n.Errorf("memory.err.copy_damaged", c.Path, err)
 		}
@@ -67,6 +73,19 @@ func (c *OpenedCopy) unpack() error {
 	}
 	c.file = f.Name()
 	return nil
+}
+
+// untilDone writes to w until ctx ends, and fails from then on.
+type untilDone struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (u untilDone) Write(p []byte) (int, error) {
+	if err := u.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return u.w.Write(p)
 }
 
 // Close removes the unpacked file. The copy itself stays. It may be called more than once.
@@ -83,7 +102,7 @@ func (c *OpenedCopy) Close() {
 // renew makes the unpacked file look new again, or unpacks the copy again when the file is gone. A person may leave
 // the question before a restore open for hours, and then the file looks like one a dead process left
 // (sweepTempCopies), also to the copy the restore itself makes first.
-func (c *OpenedCopy) renew() error {
+func (c *OpenedCopy) renew(ctx context.Context) error {
 	if c.file == c.Path {
 		return nil
 	}
@@ -92,29 +111,12 @@ func (c *OpenedCopy) renew() error {
 		return nil
 	}
 	c.Close()
-	return c.unpack()
+	return c.unpack(ctx)
 }
 
 // Info runs the integrity check on the copy and reads what a person needs to choose it. A copy that is not an
 // intact memory DB is an error.
 func (c *OpenedCopy) Info() (CopyInfo, error) { return readCopyInfo(c.file, c.Path) }
-
-// ReadCopyInfo is OpenCopy and Info for a caller that needs nothing else of the copy at path. A compressed copy is
-// unpacked next to it for the time of the call.
-func ReadCopyInfo(path string) (CopyInfo, error) {
-	c, err := OpenCopy(path, filepath.Dir(path))
-	if err != nil {
-		return CopyInfo{}, err
-	}
-	defer c.Close()
-	return c.Info()
-}
-
-// CheckCopy says whether path, compressed or not, is an intact memory DB.
-func CheckCopy(path string) error {
-	_, err := ReadCopyInfo(path)
-	return err
-}
 
 // readCopyInfo reads the SQLite file at path, opened read only; name is what an error calls it.
 func readCopyInfo(path, name string) (CopyInfo, error) {
@@ -165,17 +167,6 @@ func readCopyInfo(path, name string) (CopyInfo, error) {
 		return info, i18n.Errorf("memory.err.copy_check", name, err)
 	}
 	return info, nil
-}
-
-// ForgottenInCopy is OpenCopy and ForgottenIn for a caller that needs nothing else of the copy at path. A compressed
-// copy is unpacked next to it for the time of the call.
-func (s *Store) ForgottenInCopy(path string) (int, error) {
-	c, err := OpenCopy(path, filepath.Dir(path))
-	if err != nil {
-		return 0, err
-	}
-	defer c.Close()
-	return s.ForgottenIn(c)
 }
 
 // ForgottenIn counts the memories in the copy whose ids are in forgotten now: the ones a restore would bring back

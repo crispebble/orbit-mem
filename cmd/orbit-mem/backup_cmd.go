@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -197,7 +198,8 @@ func sizeText(n int64) string {
 }
 
 // backupRestore replaces the memory DB with a copy. A person runs it: it first prints
-// what it changes, and without --yes it changes nothing (on a terminal it asks).
+// what it changes, and without --yes it changes nothing (on a terminal it asks). Ctrl-C ends it with an error and
+// nothing changed until the replacement begins, and does not stop it after that.
 func backupRestore(a *app, args []string) error {
 	fs := a.flags("backup")
 	yes := fs.Bool("yes", false, i18n.T("flag.backup.yes"))
@@ -212,10 +214,19 @@ func backupRestore(a *app, args []string) error {
 	if abs, err := filepath.Abs(src); err == nil {
 		src = abs
 	}
-	// 압축한 사본은 여기서 한 번만 풀어 확인, 대조, 복구에 함께 쓴다. 아래 말은 실제로 쓰는 파일(cp.Path)을 댄다.
-	cp, err := memory.OpenCopy(src, paths().Backups())
-	if err != nil {
+	// Ctrl-C가 프로세스를 바로 끝내면 아래의 defer가 돌지 않아 DB만 한 임시 파일이 남는다: 푸는 앞에서부터 신호를 받는다.
+	ctx, cancel := signalContext()
+	defer cancel()
+	ended := func(err error) error {
+		if stopped(ctx, err) {
+			return i18n.Err("cli.backup.restore.stopped")
+		}
 		return err
+	}
+	// 압축한 사본은 여기서 한 번만 풀어 확인, 대조, 복구에 함께 쓴다. 아래 말은 실제로 쓰는 파일(cp.Path)을 댄다.
+	cp, err := memory.OpenCopy(ctx, src, paths().Backups())
+	if err != nil {
+		return ended(err)
 	}
 	defer cp.Close()
 	info, err := cp.Info()
@@ -238,20 +249,24 @@ func backupRestore(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore_forgotten", n))
 	}
 	if !*yes {
-		if !isTerminal(a.stdin) {
+		if !stdinIsTerminal(a.stdin) {
 			fmt.Fprintln(a.stderr, i18n.T("cli.backup.restore.need_yes"))
 			return exitCode(1)
 		}
 		fmt.Fprint(a.stdout, i18n.T("cli.backup.restore.ask"))
-		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+		line, err := a.readLine(ctx)
+		if err != nil {
+			fmt.Fprintln(a.stdout)
+			return ended(err)
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.cancelled"))
 			return nil
 		}
 	}
-	r, err := s.RestoreCopy(cp, paths().Backups())
+	r, err := s.RestoreCopy(ctx, cp, paths().Backups())
 	if err != nil {
-		return err
+		return ended(err)
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.done", cp.Path, r.Info.Memories, r.Before))
 	// 복구는 이전하지 않는다: 같은 프로세스에서 다시 열어 판을 올리고(판 4 사본이면 판 5로) 색인을 다 채운다.
@@ -267,6 +282,22 @@ func backupRestore(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.migrate.index_filled", n))
 	}
 	return nil
+}
+
+// readLine reads one line a person types, or gives ctx's error as soon as ctx ends. The read itself cannot be
+// stopped: it stays behind, so the command ends soon after.
+func (a *app) readLine(ctx context.Context) (string, error) {
+	typed := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+		typed <- line
+	}()
+	select {
+	case line := <-typed:
+		return line, ctx.Err()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // backupAuto is the background run the session-start hook starts: the daily copy when it

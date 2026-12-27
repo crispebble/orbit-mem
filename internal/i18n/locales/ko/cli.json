@@ -31,6 +31,7 @@
   "cli.backup.restore.keep": "바꾸기 전 DB는 먼저 %s 안에 before-restore-*.sqlite로 남깁니다.",
   "cli.backup.restore.need_yes": "아무것도 바꾸지 않았습니다. 복구하려면 --yes를 붙여 다시 실행하세요.",
   "cli.backup.restore.plan": "복구하면 %s(기억 %d개)를 %s(기억 %d개)로 바꿉니다.",
+  "cli.backup.restore.stopped": "멈췄습니다. 아무것도 바꾸지 않았습니다",
   "cli.backup.status.auto": "하루 자동 사본: %s, %d개 보관",
   "cli.backup.status.dir": "백업 폴더: %s",
   "cli.backup.status.due": "다음 세션 시작이 사본을 만듭니다(마지막 사본이 24시간 이상 지났습니다)",

@@ -31,6 +31,7 @@
   "cli.backup.restore.keep": "The DB as it is now is kept first as before-restore-*.sqlite in %s.",
   "cli.backup.restore.need_yes": "Nothing changed. Run it again with --yes to restore.",
   "cli.backup.restore.plan": "Restore replaces %s (%d memories) with %s (%d memories).",
+  "cli.backup.restore.stopped": "stopped; nothing was changed",
   "cli.backup.status.auto": "Automatic daily copy: %s, keeping %d",
   "cli.backup.status.dir": "Backups: %s",
   "cli.backup.status.due": "The next session start makes a copy (the last one is 24 hours old or more)",

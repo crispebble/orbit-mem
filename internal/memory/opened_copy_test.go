@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -87,7 +88,7 @@ func TestOpenCopy_한_번_풀어_확인과_대조와_복구에_쓴다(t *testing
 		t.Fatal(err)
 	}
 	n := countUnpacks(t)
-	c, err := OpenCopy(gz, dir)
+	c, err := OpenCopy(context.Background(), gz, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestOpenCopy_한_번_풀어_확인과_대조와_복구에_쓴다(t *testing
 	if f, err := s.ForgottenIn(c); err != nil || f != 1 {
 		t.Fatalf("forgotten = %d %v", f, err)
 	}
-	if _, err := s.RestoreCopy(c, dir); err != nil {
+	if _, err := s.RestoreCopy(context.Background(), c, dir); err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
@@ -140,7 +141,7 @@ func TestOpenCopy_압축하지_않은_이름으로도_압축한_사본을_찾는
 	dir := filepath.Join(t.TempDir(), "backups")
 	saveFact(t, s, "a")
 	gz := packedCopy(t, s, dir)
-	c, err := OpenCopy(strings.TrimSuffix(gz, backup.PackedExt), dir)
+	c, err := OpenCopy(context.Background(), strings.TrimSuffix(gz, backup.PackedExt), dir)
 	if err != nil || c.Path != gz {
 		t.Fatalf("opened %+v %v", c, err)
 	}
@@ -234,12 +235,12 @@ func TestRestoreCopy_푼_파일이_오래됐거나_치워졌어도_되살린다(
 		"치워짐": func(tmp string) { os.Remove(tmp) },
 		"오래됨": func(tmp string) { old := time.Now().Add(-2 * tempCopyStale); os.Chtimes(tmp, old, old) },
 	} {
-		c, err := OpenCopy(gz, dir)
+		c, err := OpenCopy(context.Background(), gz, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wait(tempFiles(t, dir)[0])
-		r, err := s.RestoreCopy(c, dir)
+		r, err := s.RestoreCopy(context.Background(), c, dir)
 		c.Close()
 		if err != nil || r.Info.Memories != 1 {
 			t.Fatalf("%s: %+v %v", name, r, err)
@@ -275,5 +276,59 @@ func TestOpenCopy_WAL_DB를_압축한_것도_곁_파일을_남기지_않는다(t
 	}
 	if l := tempFiles(t, dir); len(l) != 0 {
 		t.Fatalf("left %v", l)
+	}
+}
+
+// 푸는 중에 그만두면 쓴 만큼을 치운다. 까닭은 사본의 탓으로 돌리지 않는다.
+func TestOpenCopy_푸는_중에_멈추면_임시_파일을_남기지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	saveFact(t, s, "a")
+	gz := packedCopy(t, s, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	old, during := unpackCopy, 0
+	t.Cleanup(func() { unpackCopy = old })
+	unpackCopy = func(path string, w io.Writer) error {
+		if _, err := w.Write(make([]byte, 4096)); err != nil {
+			t.Errorf("stopped before Ctrl-C: %v", err)
+		}
+		during = len(tempFiles(t, dir))
+		cancel()
+		return old(path, w)
+	}
+	if _, err := OpenCopy(ctx, gz, dir); err != context.Canceled {
+		t.Fatalf("err = %v", err)
+	}
+	if l := tempFiles(t, dir); during != 1 || len(l) != 0 {
+		t.Fatalf("%d temp files while unpacking, left %v", during, l)
+	}
+}
+
+// 바꾸기를 시작하기 전까지는 멈출 수 있다: 다른 백업이 끝나기를 기다리는 동안에도 그렇다.
+func TestRestoreCopy_잠금을_기다리다_멈추면_아무것도_바꾸지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	saveFact(t, s, "a")
+	gz := packedCopy(t, s, dir)
+	saveFact(t, s, "b")
+	unlock, ok, err := backup.Lock(dir, 0)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	c, err := OpenCopy(ctx, gz, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, cancel)
+	at := time.Now()
+	_, err = s.RestoreCopy(ctx, c, dir)
+	c.Close()
+	if err != context.Canceled || time.Since(at) > restoreWait/2 {
+		t.Fatalf("err = %v after %v", err, time.Since(at))
+	}
+	if got := titles(t, s.path); got != "a,b" || len(mustList(t, dir)) != 1 || len(tempFiles(t, dir)) != 0 {
+		t.Fatalf("live = %q, copies %v, left %v", got, mustList(t, dir), tempFiles(t, dir))
 	}
 }
