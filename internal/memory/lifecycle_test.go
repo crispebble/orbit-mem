@@ -43,7 +43,7 @@ func TestSave_휘발_기억은_기본_7일_뒤_만료되고_7일을_넘길_수_�
 func TestSave_영구_기억은_기본_90일_뒤_재검토하고_보통도_첫_확인_90일_뒤가_기본이다(t *testing.T) {
 	s, c := newTestStore(t)
 	at := c.t.UnixMilli()
-	d, err := s.Save(SaveInput{Kind: KindDecision, Title: "엔진은 자체 포크", Retention: RetentionDurable, Source: Source{Kind: SourceSession}})
+	d, err := s.Save(SaveInput{Kind: KindDecision, Title: "캐시는 자체 구현", Retention: RetentionDurable, Source: Source{Kind: SourceSession}})
 	if err != nil || d.ReviewAt != at+90*day || d.ExpiresAt != 0 {
 		t.Fatalf("durable: %v review=%d expires=%d", err, d.ReviewAt, d.ExpiresAt)
 	}
@@ -79,13 +79,13 @@ func TestMemory_Freshness는_만료와_재검토일을_가른다(t *testing.T) {
 
 func TestSave_주제는_정규화해_남기고_같은_범위의_최신_판이_주제의_머리다(t *testing.T) {
 	s, c := newTestStore(t)
-	old, _ := s.Save(SaveInput{Kind: KindDecision, Title: "기본 모델은 sonnet", Topic: "  Orbit  Code 기본 모델 ", Source: Source{Kind: SourceSession}})
-	if old.Topic != "orbit code 기본 모델" {
+	old, _ := s.Save(SaveInput{Kind: KindDecision, Title: "기본 모델은 sonnet", Topic: "  Nimbus  앱 기본 모델 ", Source: Source{Kind: SourceSession}})
+	if old.Topic != "nimbus 앱 기본 모델" {
 		t.Fatalf("topic = %q", old.Topic)
 	}
 	c.t = c.t.Add(time.Hour)
-	cur, _ := s.Save(SaveInput{Kind: KindDecision, Title: "기본 모델은 opus", Topic: "orbit code 기본 모델", Source: Source{Kind: SourceSession}})
-	other, _ := s.Save(SaveInput{Kind: KindDecision, Title: "다른 프로젝트 기본 모델", Topic: "orbit code 기본 모델", Scope: "project:x", Source: Source{Kind: SourceSession}})
+	cur, _ := s.Save(SaveInput{Kind: KindDecision, Title: "기본 모델은 opus", Topic: "nimbus 앱 기본 모델", Source: Source{Kind: SourceSession}})
+	other, _ := s.Save(SaveInput{Kind: KindDecision, Title: "다른 프로젝트 기본 모델", Topic: "nimbus 앱 기본 모델", Scope: "project:x", Source: Source{Kind: SourceSession}})
 	heads, err := s.TopicHeads()
 	if err != nil {
 		t.Fatal(err)

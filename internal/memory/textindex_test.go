@@ -12,7 +12,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// FTS5 색인 가공 글, 찾기 질의 토큰과 후보 MATCH 글(설계 7절, ORBIT-25).
+// FTS5 색인 가공 글, 찾기 질의 토큰과 후보 MATCH 글.
 
 func TestIndexText_한글_어절은_겹치는_두_글자로_쪼갠다(t *testing.T) {
 	cases := []struct {

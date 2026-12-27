@@ -44,7 +44,7 @@ func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안
 	save(t, s, memory.KindRule, "이 앱은 pnpm", "npm을 쓰지 않는다", here, true)
 	save(t, s, memory.KindRule, "다른 앱 규칙", "보이면 안 됨", "project:github.com/me/other", true)
 	save(t, s, memory.KindRule, "후보 규칙", "확정 전이라 안 보임", memory.ScopeGlobal, false)
-	save(t, s, memory.KindDecision, "Orbit 먼저 만든다", "본문은 안 넣음", memory.ScopeGlobal, true)
+	save(t, s, memory.KindDecision, "Panel 먼저 만든다", "본문은 안 넣음", memory.ScopeGlobal, true)
 	c := save(t, s, memory.KindFact, "후보 사실", "", memory.ScopeGlobal, false)
 	s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: "확정?", MemoryIDs: []string{c.ID}})
 
@@ -55,8 +55,8 @@ func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	// 사람 승인 대기열은 없다(설계 · orbit-mem 2판 18.6): 옛 대기 제안이 남아 있어도 줄을 붙이지 않는다.
-	for _, bad := range []string{"답은 한글 존댓말", "이 앱은 pnpm", "다른 앱 규칙", "후보 규칙", "본문은 안 넣음", "Orbit 먼저 만든다", "최근 결정", "2개", "제안 1건", "대기"} {
+	// 사람 승인 대기열은 없다: 옛 대기 제안이 남아 있어도 줄을 붙이지 않는다.
+	for _, bad := range []string{"답은 한글 존댓말", "이 앱은 pnpm", "다른 앱 규칙", "후보 규칙", "본문은 안 넣음", "Panel 먼저 만든다", "최근 결정", "2개", "제안 1건", "대기"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("must not contain %q", bad)
 		}
@@ -205,8 +205,8 @@ func TestPromptInjection_작업_회상은_순위대로_글자_수_안에서_묶�
 	}
 }
 
-// 명세 · O3-5 「PC 기억 분야 묶음」(수용 기준 8): 분야 표식(분야:<이름>) 기억은 세션 시작 묶음과 작업 회상에 본문으로 들어가지 않는다.
-// 요청이 한 분야 기억과 맞으면 그 분야를 한 줄(신호 수와 찾는 법)로 넣고, 맞지 않는 분야는 넣지 않는다(설계 · 지연 회상 5.1 꼴).
+// 분야 표식(분야:<이름>) 기억은 세션 시작 묶음과 작업 회상에 본문으로 들어가지 않는다.
+// 요청이 한 분야 기억과 맞으면 그 분야를 한 줄(신호 수와 찾는 법)로 넣고, 맞지 않는 분야는 넣지 않는다.
 // 분야 줄은 가장 맞은 분야 기억 하나의 제목과 id를 함께 든다(설계 보완, 1-6 b6): 본문과 다른 분야 기억 제목은 넣지 않는다.
 func TestPrompt_분야_기억은_신호로만_넣는다(t *testing.T) {
 	s := store(t)

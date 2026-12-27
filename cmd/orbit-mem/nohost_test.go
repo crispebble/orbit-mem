@@ -16,7 +16,7 @@ var execAllowed = map[string]string{
 	"internal/install/install.go":     "registers the plugin in the hosts (claude plugin …, codex config) and removes the old OS schedule (launchctl, schtasks)",
 	"cmd/orbit-mem/ops_cmds.go":       "LookPath only: which orbit-mem is on PATH (install, doctor)",
 	"internal/project/project.go":     "git: resolves a working directory to its project",
-	"cmd/orbit-mem/backup_cmd.go":     "starts itself (orbit-mem backup auto) for the session-start hook's daily copy (ONID-136)",
+	"cmd/orbit-mem/backup_cmd.go":     "starts itself (orbit-mem backup auto) for the session-start hook's daily copy",
 	"cmd/orbit-mem/update_cmd.go":     "runs the new orbit-mem's install after update replaced the binary (to match the host plugins); not a model run",
 	"cmd/orbit-mem/detach_unix.go":    "detaches that orbit-mem backup auto process from the hook",
 	"cmd/orbit-mem/detach_windows.go": "detaches that orbit-mem backup auto process from the hook",
@@ -28,7 +28,7 @@ var hostArgs = []string{"-p", "--print", "--output-format", "--ephemeral", "--st
 	"--no-session-persistence", "--skip-git-repo-check", "--dangerously-skip-permissions"}
 
 // K2: orbit-mem keeps the memory and never runs a headless host or a model that writes text (the model
-// retrospectives were removed, 2026-11-08); the one program it runs over memories is the encoder of the
+// retrospectives were removed); the one program it runs over memories is the encoder of the
 // optional search model pack. No file imports os/exec unless the allow-list says
 // why, and no file carries the argument literals of a headless host run. orbit-mem calls no
 // orb either (no "orb" literal): other tools call orbit-mem, never the other way.
@@ -46,7 +46,7 @@ func TestNoHostCalls(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if name := d.Name(); rel != "." && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "testdata" || name == "studio-plugin" || name == "plugin") {
+			if name := d.Name(); rel != "." && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "testdata" || name == "plugin") {
 				return filepath.SkipDir
 			}
 			return nil

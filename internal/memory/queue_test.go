@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// 설계 · orbit-mem 2판 18절 「사람 승인 대기열 없애기」: 자동화가 낸 변경은 바로 적용하거나(원장에 남아
+// 자동화가 낸 변경은 바로 적용하거나(원장에 남아
 // 되돌릴 수 있다) 적용하지 않고 까닭을 돌려준다. 대기 제안(status pending)은 만들지 않는다.
 
 func noPending(t *testing.T, s *Store) {
@@ -90,7 +90,7 @@ func TestQ4_방향_지침파일_되돌리기(t *testing.T) {
 }
 
 // Q-5: 재검토일이 지나도 대기 제안을 만들지 않는다. 날 지난 휘발 기억은 사용자 말이어도 자동 낡음이다(사용자 말 보호를
-// 걷어냄, 명세 · orbit-mem 2판 6절).
+// 걷어냄).
 func TestQ5_재검토와_휘발은_대기_제안을_만들지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	v, _ := s.Save(SaveInput{Kind: KindFact, Title: "이번 주 배포 동결", Retention: RetentionVolatile, TTLDays: 1, Source: Source{Kind: SourceSession}})
@@ -118,7 +118,7 @@ func TestQ5_재검토와_휘발은_대기_제안을_만들지_않는다(t *testi
 }
 
 // Q-8: 쌓인 대기 제안을 모두 닫는다. 자동 규칙에 맞으면 적용하고(settled), 아니면 메모를 남겨 닫는다(dropped). 행은 남는다.
-// 후보 확정과 사용자 말 규칙의 낡음도 자동 규칙에 맞는다(증거 확정·사용자 말 보호를 걷어냄, 명세 · orbit-mem 2판 6절).
+// 후보 확정과 사용자 말 규칙의 낡음도 자동 규칙에 맞는다(증거 확정·사용자 말 보호를 걷어냄).
 func TestQ8_쌓인_대기를_정리한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	rule := quoted(t, s, "사용자 규칙")

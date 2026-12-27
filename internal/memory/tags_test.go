@@ -14,7 +14,7 @@ func taggedMemory(t *testing.T, s *Store, title string, tags ...string) Memory {
 	return m
 }
 
-// 설계 · Orbit 3차 O3-2 「읽을 때 맞추기」: 대소문자·앞뒤 공백·-와 _만 다른 태그는 같은 태그다.
+// 대소문자·앞뒤 공백·-와 _만 다른 태그는 같은 태그다.
 func TestTagKey_표기만_다른_태그는_같은_열쇠(t *testing.T) {
 	same := [][]string{
 		{"UI", "ui", " Ui "},
@@ -28,7 +28,7 @@ func TestTagKey_표기만_다른_태그는_같은_열쇠(t *testing.T) {
 			}
 		}
 	}
-	for _, pair := range [][2]string{{"onidot-studio", "studio"}, {"claude code", "claude-code"}} {
+	for _, pair := range [][2]string{{"globex-studio", "studio"}, {"claude code", "claude-code"}} {
 		if TagKey(pair[0]) == TagKey(pair[1]) {
 			t.Errorf("%q와 %q는 다른 태그입니다", pair[0], pair[1])
 		}
@@ -57,24 +57,24 @@ func TestFind_태그_거르기는_표기_차이를_무시한다(t *testing.T) {
 	}
 }
 
-// 주제 태그: 옛 Knowledge 표식과 종류 이름은 클러스터 기준에서 뺀다(Studio 보기와 같은 규칙).
+// 주제 태그: 옛 저장소에서 옮긴 표식과 종류 이름은 클러스터 기준에서 뺀다.
 func TestTopicTags_표식과_종류_이름은_주제가_아니다(t *testing.T) {
-	got := TopicKeys([]string{"imported:server-knowledge", "space:onidot", "since:2026-01", "type:project", "옛:ISSUE", "superseded-by:x", "결정", "Lesson", "UI", "ui", "claude_code"})
+	got := TopicKeys([]string{"imported:server-documents", "space:globex", "since:2026-01", "type:project", "옛:ISSUE", "superseded-by:x", "결정", "Lesson", "UI", "ui", "claude_code"})
 	want := []string{"ui", "claude-code"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("주제 태그: %v", got)
 	}
 }
 
-// 대표 태그 클러스터: 덮기 순서로 고르고, 주제 태그가 없으면 그 밖이다(Studio 보기 network.ts와 같은 규칙).
-// 다음 태그가 새로 덮는 기억이 minNew보다 적으면 멈춘다(개수 상한 없음, 2026-10-30 사용자 결정).
+// 대표 태그 클러스터: 덮기 순서로 고르고, 주제 태그가 없으면 그 밖이다.
+// 다음 태그가 새로 덮는 기억이 minNew보다 적으면 멈춘다(개수 상한 없음).
 func TestClusters_덮기_순서(t *testing.T) {
 	ms := []Memory{
 		{ID: "m1", Tags: []string{"orbit", "ui"}},
 		{ID: "m2", Tags: []string{"Orbit"}},
 		{ID: "m3", Tags: []string{"UI"}},
 		{ID: "m4", Tags: []string{"studio", "ui"}},
-		{ID: "m5", Tags: []string{"imported:server-knowledge"}},
+		{ID: "m5", Tags: []string{"imported:server-documents"}},
 	}
 	c := Clusters(ms, 1)
 	if !reflect.DeepEqual(c.Picked, []string{"ui", "orbit"}) {

@@ -168,7 +168,7 @@ func TestPrompt_잘린_규칙_본문은_전문_자리를_알린다(t *testing.T)
 	}
 }
 
-// 기획 · orbit-mem M-4: 훅 호스트(claude·codex)만 「훅이 돌려줌」으로 보고, 이름을 모르는 다른 호스트는 모두
+// 훅 호스트(claude·codex)만 「훅이 돌려줌」으로 보고, 이름을 모르는 다른 호스트는 모두
 // inject delivered로 알려야 전달됨이다.
 func TestDiagnose_훅_호스트_밖의_호스트는_전달_사건이_있어야_전달됨이다(t *testing.T) {
 	for host, want := range map[string]string{"claude": "hook_returned", "codex": "hook_returned", "openclaw": "not_delivered", "host-x": "not_delivered"} {

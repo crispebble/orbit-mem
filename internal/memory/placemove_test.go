@@ -17,13 +17,13 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 		m, _ := mustSave(t, s, in)
 		return m
 	}
-	draft := unknown(userSays(KindDecision, "상단바는 레일", "상단바"), "/Users/u/w/onidot/prototypes/desk-v4")
-	parentOne := unknown(aiLearns(KindDecision, "Atlas 문서 위치는 onidot Space", "문서 위치"), "/Users/u/w/onidot")
-	parentBoth := unknown(aiLearns(KindLesson, "atlas와 desk 둘 다 다크 모드", ""), "/Users/u/w/onidot")
+	draft := unknown(userSays(KindDecision, "하단바는 타일", "하단바"), "/Users/u/w/globex/drafts/desk-v4")
+	parentOne := unknown(aiLearns(KindDecision, "Folio 문서 위치는 globex Space", "문서 위치"), "/Users/u/w/globex")
+	parentBoth := unknown(aiLearns(KindLesson, "folio와 desk 둘 다 다크 모드", ""), "/Users/u/w/globex")
 	stray := unknown(aiLearns(KindFact, "다른 폴더 사실", ""), "/Users/u/elsewhere")
 	m := place.Map{
-		"desk":  {Match: []string{"~/w/onidot/prototypes/desk-*", "~/w/onidot"}},
-		"atlas": {Match: []string{"~/w/onidot"}, Names: []string{"Atlas"}},
+		"desk":  {Match: []string{"~/w/globex/drafts/desk-*", "~/w/globex"}},
+		"folio": {Match: []string{"~/w/globex"}, Names: []string{"Folio"}},
 	}
 	moved, err := s.MoveUnknownIn(m, home)
 	if err != nil {
@@ -36,11 +36,11 @@ func TestMoveUnknown_지도에_맞는_product_물음표_기억을_제품으로_�
 			t.Fatalf("move %+v", mv)
 		}
 	}
-	want := map[string]string{draft.ID: "product:desk", parentOne.ID: "product:atlas"}
+	want := map[string]string{draft.ID: "product:desk", parentOne.ID: "product:folio"}
 	if len(got) != len(want) || got[draft.ID] != want[draft.ID] || got[parentOne.ID] != want[parentOne.ID] {
 		t.Fatalf("moved %v, want %v", got, want)
 	}
-	for id, scope := range map[string]string{draft.ID: "product:desk", parentOne.ID: "product:atlas", parentBoth.ID: place.ScopeUnknown, stray.ID: place.ScopeUnknown} {
+	for id, scope := range map[string]string{draft.ID: "product:desk", parentOne.ID: "product:folio", parentBoth.ID: place.ScopeUnknown, stray.ID: place.ScopeUnknown} {
 		if m := mustGet(t, s, id); m.Scope != scope || (scope != place.ScopeUnknown && m.Project != "") {
 			t.Fatalf("%s: %s %q", id, m.Scope, m.Project)
 		}
@@ -99,30 +99,30 @@ func TestAutoApply_지도_옮기기_예외는_범위만이다(t *testing.T) {
 	}
 }
 
-// 검토 지적(2026-11-04): 낱말 일치(추측)로는 사용자 말 기억을 옮기지 않고, 같은 제품·주제에 현재값이 있으면 옮기지 않는다.
+// 낱말 일치(추측)로는 사용자 말 기억을 옮기지 않고, 같은 제품·주제에 현재값이 있으면 옮기지 않는다.
 func TestMoveUnknown_추측과_현재값_충돌은_옮기지_않는다(t *testing.T) {
 	s := supStore(t)
 	const home = "/Users/u"
 	m := place.Map{
-		"desk":  {Match: []string{"~/w/onidot/prototypes/desk-*", "~/w/onidot"}},
-		"atlas": {Match: []string{"~/w/onidot"}},
+		"desk":  {Match: []string{"~/w/globex/drafts/desk-*", "~/w/globex"}},
+		"folio": {Match: []string{"~/w/globex"}},
 	}
 	unknown := func(in SaveInput, folder string) Memory {
 		in.Scope, in.Project = place.ScopeUnknown, folder
 		mm, _ := mustSave(t, s, in)
 		return mm
 	}
-	quoteGuess := unknown(userSays(KindDecision, "배포는 main 머지 (atlas 운영 기준)", "배포"), "/Users/u/w/onidot")
-	aiGuess := unknown(aiLearns(KindFact, "atlas 빌드는 make", ""), "/Users/u/w/onidot")
-	cur := userSays(KindDecision, "상단바는 탭줄", "상단바")
+	quoteGuess := unknown(userSays(KindDecision, "배포는 main 머지 (folio 운영 기준)", "배포"), "/Users/u/w/globex")
+	aiGuess := unknown(aiLearns(KindFact, "folio 빌드는 make", ""), "/Users/u/w/globex")
+	cur := userSays(KindDecision, "하단바는 탭줄", "하단바")
 	cur.Scope = "product:desk"
 	mustSave(t, s, cur)
-	clash := unknown(userSays(KindDecision, "상단바는 레일", "상단바"), "/Users/u/w/onidot/prototypes/desk-v4")
+	clash := unknown(userSays(KindDecision, "하단바는 타일", "하단바"), "/Users/u/w/globex/drafts/desk-v4")
 	moved, err := s.MoveUnknownIn(m, home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(moved) != 1 || moved[0].ID != aiGuess.ID || moved[0].To != "product:atlas" {
+	if len(moved) != 1 || moved[0].ID != aiGuess.ID || moved[0].To != "product:folio" {
 		t.Fatalf("moved %+v", moved)
 	}
 	for _, id := range []string{quoteGuess.ID, clash.ID} {

@@ -187,7 +187,7 @@ func TestIdem_update는_한_번만_적용하고_사용자_말_기억도_고친�
 	if again, err := s.Update(UpdateInput{ID: m.ID, Body: &body, Who: ai, Idem: idem}); err != nil || again.Version != m.Version+1 {
 		t.Fatalf("Update replay %+v %v", again, err)
 	}
-	// 사용자 말 기억도 AI가 사용자 말 없이 고치고(명세 · orbit-mem 2판 6절), 같은 키로 한 번만 적용한다.
+	// 사용자 말 기억도 AI가 사용자 말 없이 고치고, 같은 키로 한 번만 적용한다.
 	q := quoted(t, s, "사용자 말 규칙")
 	k2 := UpdateInput{ID: q.ID, Body: &body, Who: ai, Idem: &Idem{Key: "k2", Hash: "h2"}}
 	if got, _, err := s.UpdateWith(k2); err != nil || got.Body != body {
@@ -228,7 +228,7 @@ func TestIdem_Replaces는_옛_판을_같은_트랜잭션에서_낡게_하고_한
 	}
 }
 
-// 직접 고른 옛 판(Replaces)은 사용자 말 기억이어도 대체하지만(명세 · orbit-mem 2판 6절), 출처가 믿을 수 없는 것뿐인 새 판의
+// 직접 고른 옛 판(Replaces)은 사용자 말 기억이어도 대체하지만, 출처가 믿을 수 없는 것뿐인 새 판의
 // 막기(D7)는 그대로다: 거절이고 아무것도 쓰지 않으며 키도 남기지 않는다.
 func TestIdem_Replaces는_사용자_말도_대체하고_믿을_수_없는_출처는_막는다(t *testing.T) {
 	s, _ := newTestStore(t)

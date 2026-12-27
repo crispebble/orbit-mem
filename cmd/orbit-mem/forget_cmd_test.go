@@ -72,7 +72,7 @@ func TestForgetCmd_없는_id가_있으면_아무것도_지우지_않고_알린�
 	}
 }
 
-// 영구 삭제는 사람만 한다(명세 · orbit-mem 2판 20절 F-1): ORBIT_ACTOR가 ai·automation이면 --quote·--yes가 있어도
+// 영구 삭제는 사람만 한다: ORBIT_ACTOR가 ai·automation이면 --quote·--yes가 있어도
 // 아무것도 지우지 않고 사람 터미널에서 하라고 알린다.
 func TestForgetCmd_ORBIT_ACTOR가_사람이_아니면_quote가_있어도_거절한다(t *testing.T) {
 	home(t)

@@ -15,11 +15,11 @@ import (
 )
 
 // scaleDistractors is how many generated memories the scale test mixes into the public set: with the public
-// memories the store is about as big as a store in real use.
+// memories the store is large.
 const scaleDistractors = 1000
 
 // scaleWords are common words of work talk. The generated memories hold them at random, so a request shares
-// words with many of them by chance, as with a real store.
+// words with many of them by chance, as in a large store.
 var scaleWords = strings.Fields(`배포 운영 확인 절차 설정 문서 서버 화면 버튼 결제 로그인 권한 계정 알림 메일 검색 목록 저장 삭제 수정
 	추가 요청 응답 오류 에러 로그 기록 시험 테스트 빌드 병합 브랜치 커밋 리뷰 코드 함수 모듈 설계 구조 규칙 결정 방식 순서 기준
 	이름 제목 본문 내용 파일 폴더 경로 버전 릴리스 일정 회의 담당 공유 보고 정리 작업 이슈 상태 변경 원인 결과 대상 범위 시간
@@ -32,8 +32,8 @@ var scaleTails = []string{"", "", "", "은", "는", "을", "를", "이", "가", 
 
 // scaleMemories are n generated memories, the same for the same seed. Their titles hold common work words, their
 // bodies half common words and half bodyWords (the words the memories of the set themselves use), so a long body
-// holds most words of most requests, as long real memories do. The body lengths follow the shape of a
-// real store: most are around 400 characters, about one in ten is over 800 and a few are thousands, up to
+// holds most words of most requests. The body lengths are
+// uneven: most are around 400 characters, about one in ten is over 800 and a few are thousands, up to
 // about 10,000.
 func scaleMemories(seed int64, n int, bodyWords []string) []bench.MemorySpec {
 	rng := rand.New(rand.NewSource(seed))
@@ -194,7 +194,7 @@ func toolHits(t *testing.T, memories func([]bench.MemorySpec) []bench.MemorySpec
 	return hits
 }
 
-// 공개 묶음의 본문은 거의 비어 있어, 도구 입력 문이 본문 길이에 따라 기억을 막아도 보이지 않는다. 실제 본문 길이(약 400자)로
+// 공개 묶음의 본문은 거의 비어 있어, 도구 입력 문이 본문 길이에 따라 기억을 막아도 보이지 않는다. 약 400자 본문으로
 // 채워도 도구 직전에 정답이 오는 사례가 같아야 한다.
 func TestScale_본문을_약_400자로_채워도_도구_적중이_같다(t *testing.T) {
 	fixHome(t)

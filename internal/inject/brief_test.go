@@ -47,7 +47,7 @@ func TestBundle_호스트마다_묶음을_따로_남긴다(t *testing.T) {
 }
 
 // rulesCfg is the old key inject=rules (recall=on_demand): the mode with no request recall, whose session start
-// carries the core only (명세 · orbit-mem 2판 6절).
+// carries the core only.
 func rulesCfg() config.Config {
 	cfg := config.Default()
 	cfg.Inject = config.InjectRules

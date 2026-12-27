@@ -41,7 +41,7 @@ func TestSave_내말_인용이면_바로_확정(t *testing.T) {
 	}
 }
 
-// 새 저장은 출처와 상관없이 확정으로 시작한다(명세 · orbit-mem 2판 6절: 후보 단계를 걷어냄).
+// 새 저장은 출처와 상관없이 확정으로 시작한다(후보 단계를 걷어냄).
 func TestSave_인용이_아니어도_확정으로_시작한다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m, err := s.Save(SaveInput{Kind: KindLesson, Title: "codex exec는 stdin을 닫는다", Scope: ScopeGlobal,
@@ -245,7 +245,7 @@ func TestOpen_스키마_2를_3으로_올린다(t *testing.T) {
 	}
 	defer s.Close()
 	var v, n int
-	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != SchemaVersion { // 2 → 3 → 4(AU-6 감사 표) → 지금 판
+	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != SchemaVersion { // 2 → 3 → 4(감사 표) → 지금 판
 		t.Fatalf("user_version %d %v", v, err)
 	}
 	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('activity')`).Scan(&n); err != nil || n == 0 {

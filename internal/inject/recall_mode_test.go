@@ -1,7 +1,7 @@
 package inject
 
-// 설계 · orbit-mem 지연 회상 7판 4절 A층·T-20·T-27, ORBIT-26 G3: 세션 시작 묶음은 상시 핵심과 개수 없는 찾기 안내
-// 한 줄, 그리고 최근 결정의 제목 줄이다(T-3이 뺀 줄을 1-6 b6r에서 사용자 결정으로 제목만 다시 넣음). 판·업데이트·호스트 기억 안내 줄은 묶음을 새로 만들 때 한 번 넣어 함께 저장한다. 주입은
+// 세션 시작 묶음은 상시 핵심과 개수 없는 찾기 안내
+// 한 줄, 그리고 최근 결정의 제목 줄이다(T-3이 뺀 줄을 1-6 b6r에서 제목만 다시 넣음). 판·업데이트·호스트 기억 안내 줄은 묶음을 새로 만들 때 한 번 넣어 함께 저장한다. 주입은
 // 새 설정 recall(auto·on_demand·off)로 돌고 옛 키 inject는 같은 뜻으로 읽는다.
 
 import (
@@ -24,7 +24,7 @@ func recallCfg(recall string) config.Config {
 func TestA층_auto_묶음에는_최근_결정_줄이_없고_찾는_곳_줄은_개수_없는_고정_글이다(t *testing.T) {
 	s := store(t)
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
-	dec := save(t, s, memory.KindDecision, "Orbit 먼저 만든다", "결정 본문", memory.ScopeGlobal, true)
+	dec := save(t, s, memory.KindDecision, "Panel 먼저 만든다", "결정 본문", memory.ScopeGlobal, true)
 	cfg := config.Default()
 	first := SessionStartInjection(s, cfg, here)
 	if strings.Contains(first.Text, "최근 결정") || strings.Contains(first.Text, dec.ID) {
@@ -207,7 +207,7 @@ func TestBundle_핵심이_한도까지_차도_묶음과_안내_줄은_6000자_�
 		t.Fatal("never full")
 	}
 	fill(memory.ScopeGlobal, "가")
-	fill("product:orbit-code-desktop", "나")
+	fill("product:panel-code-desktop", "나")
 	for i := 0; i < 15; i++ {
 		saveIn(t, s, memory.KindDecision, fmt.Sprintf("긴 결정 제목 %d %s", i, strings.Repeat("다", 60)), memory.ScopeGlobal, "", fmt.Sprintf("결정 %d", i))
 		saveIn(t, s, memory.KindRule, fmt.Sprintf("규칙 %d %s", i, strings.Repeat("라", 150)), memory.ScopeGlobal, "", fmt.Sprintf("규칙 %d", i))
@@ -218,14 +218,14 @@ func TestBundle_핵심이_한도까지_차도_묶음과_안내_줄은_6000자_�
 			cfg := s3Config()
 			cfg.Recall = recall
 			session := fmt.Sprintf("%s-%d", recall, len(notes[0]))
-			in := SessionBundleWith(s, cfg, f["시안 폴더"], "claude", session, func() []string { return notes })
+			in := SessionBundleWith(s, cfg, f["초안 폴더"], "claude", session, func() []string { return notes })
 			if in.Chars > MaxSessionStartRunes {
 				t.Fatalf("%s: bundle with notes %d > %d", session, in.Chars, MaxSessionStartRunes)
 			}
 			if saved, _, _ := s.SessionBundle("claude", session); saved != in.Text {
 				t.Fatalf("%s: saved bundle differs", session)
 			}
-			for _, scope := range []string{memory.ScopeGlobal, "product:orbit-code-desktop"} {
+			for _, scope := range []string{memory.ScopeGlobal, "product:panel-code-desktop"} {
 				for _, m := range mustCore(t, s, scope) {
 					if !strings.Contains(in.Text, m.ID) {
 						t.Fatalf("%s: core %s left out", session, m.ID)

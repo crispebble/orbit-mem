@@ -1,6 +1,6 @@
 package mcpserver
 
-// 설계 · orbit-mem 2판 S2: 규칙·결정은 주제가 없으면 서버가 만들고(명세 10절), 주장 하나만 담으며(4.3.1, AC-9), supersedes로
+// 규칙·결정은 주제가 없으면 서버가 만들고(명세 10절), 주장 하나만 담으며(4.3.1, AC-9), supersedes로
 // 옛 판을 같은 트랜잭션에서 대체하고, 도구 트리거(tools)를 단다(6절).
 
 import (
@@ -12,24 +12,24 @@ import (
 
 func quote(words string) map[string]any { return map[string]any{"kind": "quote", "excerpt": words} }
 
-// AC-4(명세 · orbit-mem 2판 10절): 규칙·결정을 주제 없이 저장하면 거절하지 않고 서버가 제목에서 새 주제를 만들어 저장한다. 만든
+// AC-4: 규칙·결정을 주제 없이 저장하면 거절하지 않고 서버가 제목에서 새 주제를 만들어 저장한다. 만든
 // 주제는 그 범위에 새것이라 아무것도 대체하지 않고(같은 주제가 있으면 -2를 붙인다), 같은 범위의 비슷한 현재 기억은 current
 // 그대로 응답 near에 id·주제로 나온다.
 func TestSave_규칙_결정은_주제가_없으면_서버가_새_주제를_만들고_대체하지_않으며_near로_알린다(t *testing.T) {
 	cs, s := connect(t)
 	var first MemoryOut
-	call(t, cs, "memory_save", map[string]any{"kind": "decision", "appliesTo": "user", "title": "상단바 상태는 레일에 둔다", "topic": "상단바 상태 표시", "source": quote("레일에 둬")}, &first)
+	call(t, cs, "memory_save", map[string]any{"kind": "decision", "appliesTo": "user", "title": "하단바 상태는 타일에 둔다", "topic": "하단바 상태 표시", "source": quote("타일에 둬")}, &first)
 	var topics []string
 	for _, kind := range []string{"rule", "decision"} {
 		var out SaveOut
-		res := call(t, cs, "memory_save", map[string]any{"kind": kind, "appliesTo": "user", "title": "상단바 상태는 알약으로", "source": quote("알약으로")}, &out)
-		if res.IsError || !out.Saved || out.Memory.Topic == "" || out.Memory.Topic == "상단바 상태 표시" || len(out.Superseded) != 0 {
+		res := call(t, cs, "memory_save", map[string]any{"kind": kind, "appliesTo": "user", "title": "하단바 상태는 버튼으로", "source": quote("버튼으로")}, &out)
+		if res.IsError || !out.Saved || out.Memory.Topic == "" || out.Memory.Topic == "하단바 상태 표시" || len(out.Superseded) != 0 {
 			t.Fatalf("%s without topic: %s", kind, text(res))
 		}
 		if !strings.Contains(strings.Join(out.Warnings, "\n"), out.Memory.Topic) {
 			t.Errorf("%s: 만든 주제 알림이 없다: %v", kind, out.Warnings)
 		}
-		if !strings.Contains(out.Near, first.Memory.ID) || !strings.Contains(out.Near, "[상단바 상태 표시]") {
+		if !strings.Contains(out.Near, first.Memory.ID) || !strings.Contains(out.Near, "[하단바 상태 표시]") {
 			t.Errorf("%s: near에 비슷한 현재 기억과 그 주제가 없다: %q", kind, out.Near)
 		}
 		topics = append(topics, out.Memory.Topic)
@@ -68,10 +68,10 @@ func TestSave_규칙_결정_본문이_1000자를_넘으면_나눠_저장하라�
 func TestSave_supersedes와_같은_주제는_옛_판을_대체하고_응답에_싣는다(t *testing.T) {
 	cs, s := connectWith(t, Options{Project: "project:github.com/me/app", ProjectLabel: "github.com/me/app", Version: "test", Actor: memory.ActorUser})
 	var a, b, c MemoryOut
-	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "상단바는 알약", "topic": "상단바 상태 표시", "source": quote("알약으로")}, &a)
-	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "제목 막대는 아일랜드", "topic": "제목 막대", "source": quote("아일랜드로")}, &b)
-	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "상단바 상태는 알약으로 하지 않는다", "topic": "상단바 상태 표시",
-		"supersedes": []string{b.Memory.ID}, "source": quote("알약은 안 해")}, &c)
+	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "하단바는 버튼", "topic": "하단바 상태 표시", "source": quote("버튼으로")}, &a)
+	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "제목 막대는 모서리", "topic": "제목 막대", "source": quote("모서리로")}, &b)
+	call(t, cs, "memory_save", map[string]any{"kind": "decision", "title": "하단바 상태는 버튼으로 하지 않는다", "topic": "하단바 상태 표시",
+		"supersedes": []string{b.Memory.ID}, "source": quote("버튼은 안 해")}, &c)
 	for _, id := range []string{a.Memory.ID, b.Memory.ID} {
 		m, _ := s.Get(id)
 		if m.State != "superseded" || m.SupersededBy != c.Memory.ID {
@@ -82,7 +82,7 @@ func TestSave_supersedes와_같은_주제는_옛_판을_대체하고_응답에_�
 		}
 	}
 	var found FindOut
-	call(t, cs, "memory_find", map[string]any{"query": "알약"}, &found)
+	call(t, cs, "memory_find", map[string]any{"query": "버튼"}, &found)
 	for _, it := range found.Items {
 		if it.ID == a.Memory.ID || it.ID == b.Memory.ID {
 			t.Fatalf("memory_find shows an old value: %+v", found.Items)
@@ -93,14 +93,14 @@ func TestSave_supersedes와_같은_주제는_옛_판을_대체하고_응답에_�
 func TestSave_도구_트리거를_저장하고_고친다(t *testing.T) {
 	cs, _ := connect(t)
 	var m MemoryOut
-	call(t, cs, "memory_save", map[string]any{"kind": "rule", "appliesTo": "user", "title": "Orbit 문서는 Orbit Space에", "topic": "atlas 문서 위치",
-		"tools": []string{"mcp__atlas__write_page"}, "source": quote("Orbit Space에 써")}, &m)
-	if strings.Join(m.Memory.Tools, ",") != "mcp__atlas__write_page" {
+	call(t, cs, "memory_save", map[string]any{"kind": "rule", "appliesTo": "user", "title": "Panel 문서는 Panel Space에", "topic": "folio 문서 위치",
+		"tools": []string{"mcp__folio__write_page"}, "source": quote("Panel Space에 써")}, &m)
+	if strings.Join(m.Memory.Tools, ",") != "mcp__folio__write_page" {
 		t.Fatalf("tools %v", m.Memory.Tools)
 	}
 	var u MemoryOut
-	call(t, cs, "memory_update", map[string]any{"id": m.Memory.ID, "tools": []string{"mcp__atlas__*"}}, &u)
-	if strings.Join(u.Memory.Tools, ",") != "mcp__atlas__*" {
+	call(t, cs, "memory_update", map[string]any{"id": m.Memory.ID, "tools": []string{"mcp__folio__*"}}, &u)
+	if strings.Join(u.Memory.Tools, ",") != "mcp__folio__*" {
 		t.Fatalf("tools %v", u.Memory.Tools)
 	}
 }

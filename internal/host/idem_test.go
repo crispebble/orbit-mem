@@ -92,7 +92,7 @@ func TestCall_공통_칸_idempotencyKey는_memory_save의_args에_합친다(t *t
 	}
 }
 
-// 비슷한 기억이 있어도 host call은 저장하고 가까운 기억 줄(near)로 알린다(명세 · orbit-mem 2판 6절, MCP와 같은 결과, 종료 0).
+// 비슷한 기억이 있어도 host call은 저장하고 가까운 기억 줄(near)로 알린다(MCP와 같은 결과, 종료 0).
 func TestCall_memory_save_비슷한_기억은_저장을_막지_않고_near로_알린다(t *testing.T) {
 	e := newEnv(t)
 	s := e.store()

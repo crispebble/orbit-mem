@@ -99,7 +99,7 @@ func TestValidate_2차_설정_범위(t *testing.T) {
 	}
 }
 
-// 기획 · orbit-mem R5: 회고 설정 키(retroHost·retroHour·sessionRetro·graphTidy*·legacy*·claudePath·applyTargets·
+// 회고 설정 키(retroHost·retroHour·sessionRetro·graphTidy*·legacy*·claudePath·applyTargets·
 // pluginSource·retiredNames…)는 걷어냈다. 옛 config.json에 남은 키는 값이 무엇이든(범위 밖이어도) 읽기를 막지 않고,
 // 다시 저장해도 파일에 그대로 남는다(orbit-code 하네스가 pluginSource를 읽을 수 있다).
 func TestLoad_옛_회고_키는_무시하고_저장할_때_보존한다(t *testing.T) {
@@ -233,7 +233,7 @@ func TestUpdateCheck_기본은_켜짐이고_옛_설정도_켜짐이다(t *testin
 	}
 }
 
-// host 계약 v1(ORBIT-23 a3, 설계 10.1): op마다 시간 한도가 있고 hostTimeouts(op → Go 기간 글)로 바꾼다.
+// host 계약 v1: op마다 시간 한도가 있고 hostTimeouts(op → Go 기간 글)로 바꾼다.
 // 비어 있으면 설계 표의 기본값이고, 저장할 때 기본값을 파일에 쓰지 않는다.
 func TestHostTimeout_기본값과_설정값(t *testing.T) {
 	want := map[string]time.Duration{"version": 500 * time.Millisecond, "context": 1500 * time.Millisecond, "recall": time.Second,

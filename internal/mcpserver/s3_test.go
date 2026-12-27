@@ -1,6 +1,6 @@
 package mcpserver
 
-// 설계 · orbit-mem 2판 S3(명세 0s4fsq3hy8pnp): 적용 대상 기본값(D3, S3-3), scope 별칭 한 판(S3-4), 승격과 한도 거절(S3-5),
+// 적용 대상 기본값(D3, S3-3), scope 별칭 한 판(S3-4), 승격과 한도 거절(S3-5),
 // memory_find가 회상과 같은 판정으로 제품 범위를 보인다(S3-1).
 
 import (
@@ -18,8 +18,8 @@ import (
 
 func s3Map() place.Map {
 	return place.Map{
-		"orbit-code-desktop": {Match: []string{"github.com/onidot-labs/orbit-studio", "/w/onidot/prototypes/orbit-desktop-*", "/w/onidot"}},
-		"atlas":              {Match: []string{"github.com/onidot-labs/atlas", "/w/onidot"}},
+		"panel-code-desktop": {Match: []string{"github.com/globex-labs/panel-studio", "/w/globex/drafts/panel-desktop-*", "/w/globex"}},
+		"folio":              {Match: []string{"github.com/globex-labs/folio", "/w/globex"}},
 	}
 }
 
@@ -43,10 +43,10 @@ func s3Store(t *testing.T) *memory.Store {
 }
 
 const (
-	deskRepo = "project:github.com/onidot-labs/orbit-studio"
-	parent   = "project:/w/onidot"
-	draft    = "project:/w/onidot/prototypes/orbit-desktop-v4-2026-11-03"
-	atlasDir = "project:github.com/onidot-labs/atlas"
+	deskRepo = "project:github.com/globex-labs/panel-studio"
+	parent   = "project:/w/globex"
+	draft    = "project:/w/globex/drafts/panel-desktop-v4-2026-11-03"
+	folioDir = "project:github.com/globex-labs/folio"
 	other    = "project:github.com/someone/unrelated"
 )
 
@@ -61,8 +61,8 @@ func TestSave_적용_대상_기본값은_지금_폴더의_제품이고_모르면
 	cases := []struct {
 		where, applies, warn string
 	}{
-		{deskRepo, "product:orbit-code-desktop", ""},
-		{draft, "product:orbit-code-desktop", ""},
+		{deskRepo, "product:panel-code-desktop", ""},
+		{draft, "product:panel-code-desktop", ""},
 		{parent, "product:?", "appliesTo"},
 		{other, "repo:github.com/someone/unrelated", ""}, // 제품 없는 git 저장소는 그 저장소(S3-R1)
 	}
@@ -87,7 +87,7 @@ func TestSave_적용_대상_기본값은_지금_폴더의_제품이고_모르면
 	}
 	// 명시한 값: 이 폴더의 제품·저장소, 다른 제품, 지도에 없는 제품(경고).
 	for applies, want := range map[string]string{
-		"product": "product:orbit-code-desktop", "repo": "repo:github.com/onidot-labs/orbit-studio", "product:atlas": "product:atlas", "product:없는제품": "",
+		"product": "product:panel-code-desktop", "repo": "repo:github.com/globex-labs/panel-studio", "product:folio": "product:folio", "product:없는제품": "",
 	} {
 		var o MemoryOut
 		res := call(t, connectAt(t, s, deskRepo), "memory_save", map[string]any{"kind": "fact", "title": "명시 " + applies, "appliesTo": applies, "source": quote("x")}, &o)
@@ -102,8 +102,8 @@ func TestSave_적용_대상_기본값은_지금_폴더의_제품이고_모르면
 		}
 	}
 	var o MemoryOut
-	call(t, connectAt(t, s, deskRepo), "memory_save", map[string]any{"kind": "fact", "title": "지도 밖 제품", "appliesTo": "product:doraft", "source": quote("x")}, &o)
-	if o.Memory.AppliesTo != "product:doraft" || !strings.Contains(strings.Join(o.Warnings, " "), "제품 지도") {
+	call(t, connectAt(t, s, deskRepo), "memory_save", map[string]any{"kind": "fact", "title": "지도 밖 제품", "appliesTo": "product:scribe", "source": quote("x")}, &o)
+	if o.Memory.AppliesTo != "product:scribe" || !strings.Contains(strings.Join(o.Warnings, " "), "제품 지도") {
 		t.Fatalf("unmapped product: %+v %v", o.Memory, o.Warnings)
 	}
 }
@@ -114,7 +114,7 @@ func TestSave_scope_별칭은_한_판_동안_받고_경고한다(t *testing.T) {
 	var g, p MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "옛 전역", "scope": "global", "source": quote("x")}, &g)
 	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "옛 프로젝트", "scope": "project", "source": quote("x")}, &p)
-	if g.Memory.AppliesTo != "user" || p.Memory.AppliesTo != "repo:github.com/onidot-labs/orbit-studio" {
+	if g.Memory.AppliesTo != "user" || p.Memory.AppliesTo != "repo:github.com/globex-labs/panel-studio" {
 		t.Fatalf("alias: %s %s", g.Memory.AppliesTo, p.Memory.AppliesTo)
 	}
 	for _, o := range []MemoryOut{g, p} {
@@ -135,22 +135,22 @@ func TestSave_scope_별칭은_한_판_동안_받고_경고한다(t *testing.T) {
 	if u.Memory.AppliesTo != "user" {
 		t.Fatalf("update alias: %+v", u.Memory)
 	}
-	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "appliesTo": "product:atlas"}, &u)
-	if u.Memory.AppliesTo != "product:atlas" {
+	call(t, cs, "memory_update", map[string]any{"id": p.Memory.ID, "appliesTo": "product:folio"}, &u)
+	if u.Memory.AppliesTo != "product:folio" {
 		t.Fatalf("update appliesTo: %+v", u.Memory)
 	}
 }
 
 func TestFind_here는_회상과_같은_판정으로_제품_범위를_보인다(t *testing.T) {
 	s := s3Store(t)
-	call(t, connectAt(t, s, deskRepo), "memory_save", map[string]any{"kind": "fact", "title": "레일 폭은 48", "source": quote("x")}, nil)
-	for where, want := range map[string]bool{deskRepo: true, parent: true, draft: true, atlasDir: false, other: false} {
+	call(t, connectAt(t, s, deskRepo), "memory_save", map[string]any{"kind": "fact", "title": "타일 폭은 48", "source": quote("x")}, nil)
+	for where, want := range map[string]bool{deskRepo: true, parent: true, draft: true, folioDir: false, other: false} {
 		var out FindOut
-		call(t, connectAt(t, s, where), "memory_find", map[string]any{"query": "레일 폭"}, &out)
+		call(t, connectAt(t, s, where), "memory_find", map[string]any{"query": "타일 폭"}, &out)
 		if (len(out.Items) == 1) != want {
 			t.Fatalf("%s: %+v", where, out.Items)
 		}
-		if want && out.Items[0].AppliesTo != "product:orbit-code-desktop" {
+		if want && out.Items[0].AppliesTo != "product:panel-code-desktop" {
 			t.Fatalf("summary appliesTo %+v", out.Items[0])
 		}
 	}
@@ -167,7 +167,7 @@ func TestPin_승격은_한도를_넘으면_거절하고_핵심_목록을_보인�
 	}
 	var second MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "rule", "title": "둘째 핵심", "topic": "둘째", "appliesTo": "user", "body": strings.Repeat("나", 990), "source": quote("x")}, &second)
-	// 사용자 말을 담은 기억도 AI가 사용자 말 없이 올린다(명세 · orbit-mem 2판 11절).
+	// 사용자 말을 담은 기억도 AI가 사용자 말 없이 올린다.
 	if res := call(t, cs, "memory_update", map[string]any{"id": second.Memory.ID, "action": "pin"}, nil); res.IsError {
 		t.Fatalf("pin: %s", text(res))
 	}
@@ -216,7 +216,7 @@ func mustList(t *testing.T, s *memory.Store) []memory.Memory {
 
 var _ = context.Background
 
-// 검토 지적(2026-11-04): 오래 사는 서버도 호출마다 제품 지도를 다시 읽고, 읽지 못하면 경고한다.
+// 오래 사는 서버도 호출마다 제품 지도를 다시 읽고, 읽지 못하면 경고한다.
 func TestSave_서버는_호출마다_제품_지도를_다시_읽는다(t *testing.T) {
 	s := s3Store(t)
 	var m place.Map
@@ -228,7 +228,7 @@ func TestSave_서버는_호출마다_제품_지도를_다시_읽는다(t *testin
 	m = s3Map()
 	var after MemoryOut
 	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "지도 뒤", "source": quote("x")}, &after)
-	if before.Memory.AppliesTo != "product:?" || after.Memory.AppliesTo != "product:orbit-code-desktop" {
+	if before.Memory.AppliesTo != "product:?" || after.Memory.AppliesTo != "product:panel-code-desktop" {
 		t.Fatalf("before %s after %s", before.Memory.AppliesTo, after.Memory.AppliesTo)
 	}
 	m, loadErr = nil, errors.New("config.json: bad")

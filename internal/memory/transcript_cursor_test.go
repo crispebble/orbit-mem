@@ -11,7 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 대화 기록의 읽은 위치(계획 · 묻지 않고 알아서 하는 기억 관리 D2, T2, V-6·V-9). 발언은 모두 지어낸 중립 문구다.
+// 대화 기록의 읽은 위치. 발언은 모두 지어낸 중립 문구다.
 
 // 첫 읽기(읽은 위치 없음)는 위치를 만든다. 위치에는 경로·바이트 위치·줄 표지와 앞 세션만 있고 원문은 없다.
 func TestAdvanceTranscript_첫_읽기는_위치를_만든다(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 검색 색인(판 5, 설계 7절, ORBIT-25 a2): memory_index·memory_fts는 기억 쓰기와 같은 트랜잭션에서 맞추고,
+// 검색 색인(판 5): memory_index·memory_fts는 기억 쓰기와 같은 트랜잭션에서 맞추고,
 // 옛 실행 파일이 쓴 기억(updated_at ≠ indexed_at)은 늦은 기억으로 잡혀 다음 쓰기 트랜잭션이 채운다.
 
 // indexRow is a memory's index state: its index row and FTS texts (has is false when there is no row).
@@ -269,12 +269,12 @@ func TestIndex_쓰기_다섯_곳_뒤_색인이_그_기억의_지금_글과_updat
 	}
 	wantIndexed(t, s, m.ID)
 	// 4) 나누기(split.go 조각 INSERT, 원래 기억은 writeTx).
-	a, b := "화면 일은 그 시스템의 UI 키트로 만든다. "+strings.Repeat("키트 설명. ", 50), "키트끼리 가져다 쓰지 않는다. "+strings.Repeat("이유 설명. ", 50)
-	sp := onidotFolder(userSays(KindRule, "UI 키트 규칙 묶음", "ui 키트"))
+	a, b := "문서 일은 그 부서의 공용 서식으로 만든다. "+strings.Repeat("서식 설명. ", 50), "서식끼리 가져다 쓰지 않는다. "+strings.Repeat("이유 설명. ", 50)
+	sp := globexFolder(userSays(KindRule, "공용 서식 규칙 묶음", "공용 서식"))
 	sp.Body, sp.Tags = longBody(a, b), []string{"ui"}
 	orig, _ := mustSave(t, s, sp)
-	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: orig.Version, AppliesTo: "product:forma", Basis: "ai:두 주장",
-		Split: []PlanPart{{Title: "화면은 그 시스템의 UI 키트로 만든다", Topic: "ui 키트 사용", Body: a}, {Title: "UI 키트끼리 가져다 쓰지 않는다", Topic: "ui 키트 간 의존", Body: b}}}}}
+	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: orig.Version, AppliesTo: "product:glyph", Basis: "ai:두 주장",
+		Split: []PlanPart{{Title: "문서는 그 부서의 공용 서식으로 만든다", Topic: "공용 서식 사용", Body: a}, {Title: "공용 서식끼리 가져다 쓰지 않는다", Topic: "공용 서식 간 의존", Body: b}}}}}
 	rep, err := s.ApplyPlan(plan, planMap, false)
 	if err != nil || len(rep.Applied) != 1 || len(rep.Applied[0].Parts) != 2 {
 		t.Fatalf("split %+v %v", rep, err)

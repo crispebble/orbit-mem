@@ -1,6 +1,6 @@
 package main
 
-// 여러 작업에 걸친 수용 기준(명세 · orbit-mem 2판 19절, 계획 T9)을 끝에서 끝으로 본다: 실제 저장소를 MCP 도구로 부르고 다음
+// 여러 작업에 걸친 수용 기준을 끝에서 끝으로 본다: 실제 저장소를 MCP 도구로 부르고 다음
 // 세션은 훅 명령으로 연다. AC-1(고침 응답의 변경 id)은 internal/mcpserver/revert_tools_test.go가 도구 호출로 본다.
 
 import (
@@ -87,7 +87,7 @@ func TestCross_AC9_실패했던_사례는_MCP_도구_첫_호출에_성공한다(
 	if len(fx.Cases) < 2 {
 		t.Fatalf("사례 %d개", len(fx.Cases))
 	}
-	products := place.Map{"acme": {Match: []string{"github.com/example/acme"}}, "orbit-code": {Match: []string{"github.com/example/orbit-code"}}}
+	products := place.Map{"acme": {Match: []string{"github.com/example/acme"}}, "beacon-app": {Match: []string{"github.com/example/beacon-app"}}}
 	applies := func(scope string) string {
 		if scope == memory.ScopeGlobal {
 			return "user"
@@ -224,7 +224,7 @@ func TestCross_AC12_AC13_정리_보고의_대체와_치움을_대화_AI가_한_�
 		map[string]any{"kind": "supersede", "memoryId": old.ID, "memoryKind": "rule", "appliesTo": "user", "topic": "릴리스 노트 언어",
 			"title": "릴리스 노트는 한국어로 쓴다", "body": "영어로 쓰지 않는다"},
 		map[string]any{"kind": "remove", "memoryId": gone.ID},
-		map[string]any{"kind": "add", "memoryKind": "fact", "appliesTo": "user", "title": "릴리스 노트는 Atlas에 둔다", "body": "위치는 Atlas다"},
+		map[string]any{"kind": "add", "memoryKind": "fact", "appliesTo": "user", "title": "릴리스 노트는 Folio에 둔다", "body": "위치는 Folio다"},
 		map[string]any{"kind": "pin", "memoryId": pinned.ID})
 
 	state := func() map[string]string {
@@ -249,7 +249,7 @@ func TestCross_AC12_AC13_정리_보고의_대체와_치움을_대화_AI가_한_�
 		}
 	}
 	want("보고 뒤", map[string]string{old.Title: "superseded pin=false", gone.Title: "removed pin=false", pinned.Title: "current pin=true",
-		"릴리스 노트는 한국어로 쓴다": "current pin=false", "릴리스 노트는 Atlas에 둔다": "current pin=false"})
+		"릴리스 노트는 한국어로 쓴다": "current pin=false", "릴리스 노트는 Folio에 둔다": "current pin=false"})
 
 	var r memory.RevertResult
 	tool(t, mcpOver(t, s, options), "memory_revert", map[string]any{"change": change}, &r)
@@ -257,7 +257,7 @@ func TestCross_AC12_AC13_정리_보고의_대체와_치움을_대화_AI가_한_�
 		t.Fatalf("되돌리기의 변경 id가 없다: %+v", r)
 	}
 	want("되돌린 뒤", map[string]string{old.Title: "current pin=false", gone.Title: "current pin=false", pinned.Title: "current pin=false",
-		"릴리스 노트는 한국어로 쓴다": "superseded pin=false", "릴리스 노트는 Atlas에 둔다": "removed pin=false"})
+		"릴리스 노트는 한국어로 쓴다": "superseded pin=false", "릴리스 노트는 Folio에 둔다": "removed pin=false"})
 }
 
 // AC-28: 정리 보고의 추가·대체·상시 핵심 올리기는 actor automation으로 남고 다음 사람 세션 시작 훅의 「바뀐 것」에 나온다.
@@ -278,7 +278,7 @@ func TestCross_AC28_정리_보고는_다음_세션_시작의_바뀐_것에_나�
 	change := report(t, mcpOver(t, s, mcpserver.Options{Project: "project:github.com/example/app"}), cleanupRun(t, s),
 		map[string]any{"kind": "supersede", "memoryId": old.ID, "memoryKind": "rule", "appliesTo": "user", "topic": "릴리스 노트 언어",
 			"title": "릴리스 노트는 한국어로 쓴다", "body": "영어로 쓰지 않는다"},
-		map[string]any{"kind": "add", "memoryKind": "fact", "appliesTo": "user", "title": "릴리스 노트는 Atlas에 둔다", "body": "위치는 Atlas다"},
+		map[string]any{"kind": "add", "memoryKind": "fact", "appliesTo": "user", "title": "릴리스 노트는 Folio에 둔다", "body": "위치는 Folio다"},
 		map[string]any{"kind": "pin", "memoryId": pinned.ID})
 	entry, err := s.LedgerEntry(change)
 	if err != nil || entry.Actor != memory.ActorAutomation {

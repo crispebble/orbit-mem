@@ -23,7 +23,7 @@ import (
 
 const module = "github.com/crispebble/orbit-mem/internal/"
 
-// allowed is what the frozen copy may still use of the live packages (계획 orbit-mem-1-5 「정한 것」 2의 legacy 줄).
+// allowed is what the frozen copy may still use of the live packages.
 // Everything else of the recall is copied into legacy, so a change of memory, place or project outside this list
 // cannot move the baseline. Keys: package.Name for a package-level name, package.Type.Name for a method or field;
 // "place.*" allows the whole package, "memory.Memory.*" every field of a memory (data, no behaviour).

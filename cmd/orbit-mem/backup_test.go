@@ -392,7 +392,7 @@ func TestImport와_Migrate는_하루_사본이_있어도_사본을_만든다(t *
 	db, _ := sql.Open("sqlite", old)
 	db.Exec(`CREATE TABLE t(x)`)
 	db.Close()
-	run(t, "", "migrate", "--from", old) // 옛 Knowledge 꼴이 아니면 옮기기 자체는 실패해도 된다
+	run(t, "", "migrate", "--from", old) // 이전 형식이 아니면 옮기기 자체는 실패해도 된다
 	var imp, mig bool
 	l, _ := backup.List(filepath.Join(h, "backups"))
 	for _, c := range l {

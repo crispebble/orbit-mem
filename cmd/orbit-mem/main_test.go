@@ -259,7 +259,7 @@ func TestHook_세션_끝은_활동_기록만_남긴다(t *testing.T) {
 	}
 }
 
-// 기획 · orbit-mem R1~R3: 회고 명령(retro·retro-store)과 회고 MCP(mcp --retro), 그래프 읽기 서버(mcp --reader)는 없다.
+// 회고 명령(retro·retro-store)과 회고 MCP(mcp --retro), 그래프 읽기 서버(mcp --reader)는 없다.
 func TestRetro_명령은_없다(t *testing.T) {
 	home(t)
 	for _, args := range [][]string{{"retro", "run"}, {"retro-store", "queue", "list"}} {
@@ -311,7 +311,7 @@ func TestLedger_승인한_변경을_보여_준다(t *testing.T) {
 		t.Fatalf("ledger: %s", out)
 	}
 	out, _, _ = run(t, "", "ledger", "--json")
-	// 저장도 원장 한 줄이다(명세 · orbit-mem 2판 AC-17): 최신 줄이 승인한 변경이다.
+	// 저장도 원장 한 줄이다: 최신 줄이 승인한 변경이다.
 	var rows []struct{ ID, Verdict string }
 	if json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 2 || rows[0].ID != res.LedgerID {
 		t.Fatalf("json: %s", out)
@@ -394,7 +394,7 @@ func TestHook_plugin_version이_다르면_시작_문맥에_한_줄(t *testing.T)
 	}
 }
 
-// 설계 · orbit-mem 2판 18.5(Q-8): 쌓인 대기 제안을 닫는다. --dry-run은 사본에서만 돌려 실제 DB를 바꾸지 않는다.
+// 쌓인 대기 제안을 닫는다. --dry-run은 사본에서만 돌려 실제 DB를 바꾸지 않는다.
 func TestProposals_drain은_대기를_닫고_미리보기는_바꾸지_않는다(t *testing.T) {
 	home(t)
 	s := seed(t)

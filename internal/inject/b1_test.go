@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 요청 회상(B1)과 세션 중 바뀐 것(B3)의 규칙(설계 · 지연 회상·호스트 계약·어댑터 5.1, 4절 표, 수용 기준 L-2·L-4).
+// 요청 회상(B1)과 세션 중 바뀐 것(B3)의 규칙.
 
 // b1Of is the work recall part of a request's text (from its heading to the end), or "".
 func b1Of(text string) string {
@@ -66,26 +66,26 @@ func TestB1_같은_세션_같은_요청_두_번째는_0자이고_reset_뒤에는
 	}
 }
 
-// AC-33(명세 · orbit-mem 2판): 도구 직전에 넣은 기억은 요청이 직접 물어도 같은 세션에서 요청 회상이 다시 넣지 않는다.
+// AC-33: 도구 직전에 넣은 기억은 요청이 직접 물어도 같은 세션에서 요청 회상이 다시 넣지 않는다.
 func TestB1_도구_직전에_넣은_기억은_요청_회상이_같은_세션에_다시_넣지_않는다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
-		Tools: []string{"mcp__atlas__write_page"}, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Atlas에"}})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Folio에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
+		Tools: []string{"mcp__folio__write_page"}, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Folio에"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	SessionBundle(s, cfg, here, "claude", "A")
-	tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__atlas__write_page", "")
+	tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__folio__write_page", "")
 	if !strings.Contains(tool.Text, m.ID) {
 		t.Fatalf("도구 직전에 없습니다:\n%s", tool.Text)
 	}
 	RecordShown(s, "claude", "A", tool)
-	if got := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "A", Options{}); strings.Contains(got.Text, m.ID) {
+	if got := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "A", Options{}); strings.Contains(got.Text, m.ID) {
 		t.Fatalf("도구 직전에 넣은 기억이 요청 회상으로 다시 들어왔습니다:\n%s", got.Text)
 	}
 	// 다른 세션에는 그대로 들어간다.
-	if other := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "B", Options{}); !strings.Contains(b1Of(other.Text), m.ID) {
+	if other := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "B", Options{}); !strings.Contains(b1Of(other.Text), m.ID) {
 		t.Fatalf("다른 세션의 요청 회상에서 빠졌습니다:\n%s", other.Text)
 	}
 }
@@ -94,21 +94,21 @@ func TestB1_도구_직전에_넣은_기억은_요청_회상이_같은_세션에_
 func TestB1_요청_회상이_넣은_기억은_도구_직전이_같은_세션에_다시_넣지_않는다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
-		Tools: []string{"mcp__atlas__write_page"}, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Atlas에"}})
+	m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Folio에 발행한다", Body: "로컬 md 파일을 만들지 않는다", Topic: "문서 위치",
+		Tools: []string{"mcp__folio__write_page"}, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Folio에"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	SessionBundle(s, cfg, here, "claude", "A")
-	p := PromptInjectionFor(s, cfg, here, "문서는 Atlas에 발행하나요", "claude", "A", Options{})
+	p := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "A", Options{})
 	if !strings.Contains(b1Of(p.Text), m.ID) {
 		t.Fatalf("준비가 어긋났습니다:\n%s", p.Text)
 	}
 	RecordShown(s, "claude", "A", p)
-	if tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__atlas__write_page", ""); strings.Contains(tool.Text, m.ID) {
+	if tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__folio__write_page", ""); strings.Contains(tool.Text, m.ID) {
 		t.Fatalf("요청 회상이 넣은 기억이 도구 직전으로 다시 들어왔습니다:\n%s", tool.Text)
 	}
-	if other := ToolInjection(s, cfg, here, "claude", "B", "mcp__atlas__write_page", ""); !strings.Contains(other.Text, m.ID) {
+	if other := ToolInjection(s, cfg, here, "claude", "B", "mcp__folio__write_page", ""); !strings.Contains(other.Text, m.ID) {
 		t.Fatalf("다른 세션의 도구 직전에서 빠졌습니다:\n%s", other.Text)
 	}
 }

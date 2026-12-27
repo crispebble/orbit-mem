@@ -31,7 +31,7 @@ func fakeTidy(t *testing.T) *[][]string {
 	return calls
 }
 
-// 기획 · orbit-mem 4.3 H1: 세션 시작 훅은 그날 정리가 아직이면 뒤에서(별도 프로세스) 정리를 띄우고, 문맥은 그대로 낸다.
+// 세션 시작 훅은 그날 정리가 아직이면 뒤에서(별도 프로세스) 정리를 띄우고, 문맥은 그대로 낸다.
 func TestHook_세션_시작은_그날_정리가_아직이면_뒤에서_띄운다(t *testing.T) {
 	home(t)
 	seedRule(t)
@@ -87,7 +87,7 @@ func TestHook_다음_날에는_다시_띄운다(t *testing.T) {
 	}
 }
 
-// 기획 · orbit-mem 4.3 H4: 설정 autoTidy(기본 켜짐)로 끈다.
+// 설정 autoTidy(기본 켜짐)로 끈다.
 func TestHook_autoTidy를_끄면_정리를_띄우지도_돌리지도_않는다(t *testing.T) {
 	h := home(t)
 	seedRule(t)
@@ -144,7 +144,7 @@ func TestTidy_auto는_설치_전에는_DB를_만들지_않는다(t *testing.T) {
 	}
 }
 
-// 끝난 기준 5(기획 · orbit-mem R5): 옛 회고 키가 남은 config.json으로 doctor 문제가 0이다. 키는 그대로 남고,
+// 끝난 기준 5: 옛 회고 키가 남은 config.json으로 doctor 문제가 0이다. 키는 그대로 남고,
 // 범위 밖이던 옛 값(retroHour 99 같은)도 읽기를 막지 않는다.
 func TestDoctor_옛_회고_키가_남은_설정으로_문제가_없다(t *testing.T) {
 	f := newFakePC(t) // claude·codex가 PATH에 없다

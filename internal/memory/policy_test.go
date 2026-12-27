@@ -1,7 +1,7 @@
 package memory
 
-// 새 쓰기 규칙(명세 · orbit-mem 2판 10절, 19절 AC-2~9, 계획 T2b): 쓰기 규칙 표, 대체 규칙(같은 범위 + 종류 무리 + 주제, 지목한
-// 대체), 서버가 만든 주제, 휘발, 믿을 수 없는 출처, 입구 검사, pin 잇기, 오늘 실패한 두 사례의 재생.
+// 새 쓰기 규칙: 쓰기 규칙 표, 대체 규칙(같은 범위 + 종류 무리 + 주제, 지목한
+// 대체), 서버가 만든 주제, 휘발, 믿을 수 없는 출처, 입구 검사, pin 잇기, 0.22에서 막히던 두 사례의 재생.
 
 import (
 	"encoding/json"
@@ -186,7 +186,7 @@ func TestVolatile_같은_주제의_휘발_저장은_옛_규칙을_두고_만료�
 // 쪽은 TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_함께_찾힌다가 본다.
 func TestTrust_믿을_수_없는_출처_기억은_pin이_거절되고_핵심을_대체하지_않는다(t *testing.T) {
 	s := supStore(t)
-	core, _ := mustSave(t, s, userSays(KindRule, "문서는 Atlas에 둔다", "문서 위치"))
+	core, _ := mustSave(t, s, userSays(KindRule, "문서는 Folio에 둔다", "문서 위치"))
 	if _, err := s.Pin(core.ID, Who{Actor: ActorAI}); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestSupersede_pin된_사용자_규칙을_같은_주제의_AI_저장이_대�
 	}
 }
 
-// replayFixture is testdata/t2b_failures.json: the two cases that failed on the day the plan was made, as fixed
+// replayFixture is testdata/t2b_failures.json: the two cases the 0.22 gates refused, as fixed
 // test data (AC-9, the store level; replaying them through the tools is T9's).
 type replayFixture struct {
 	Cases []struct {
@@ -332,10 +332,10 @@ type replayFixture struct {
 	} `json:"cases"`
 }
 
-// AC-9(저장소 수준): 오늘 실패한 두 사례(Acme 문서 위치 규칙을 AI가 본문으로 고침, 「Orbit Code 개발 보류」 결정을 다른
+// AC-9(저장소 수준): 0.22에서 막히던 두 사례(Acme 문서 위치 규칙을 AI가 본문으로 고침, 「Beacon App 개발 보류」 결정을 다른
 // 주제·범위의 새 결정이 supersedes로 지목해 대체)를 고정 자료로 재생하면 둘 다 첫 호출에 성공한다. 자료에는 출처가 사용자 말이
 // 아닌(session) 변형과 옛 기억이 pin된 변형도 있다: pin은 고침 뒤에도 남고, 대체하면 새 쪽이 잇는다.
-func TestReplay_오늘_실패한_두_사례는_첫_호출에_성공한다(t *testing.T) {
+func TestReplay_막히던_두_사례는_첫_호출에_성공한다(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "t2b_failures.json"))
 	if err != nil {
 		t.Fatal(err)

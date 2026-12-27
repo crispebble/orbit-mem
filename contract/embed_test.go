@@ -129,7 +129,7 @@ func TestContract_tool_context_input_짝(t *testing.T) {
 	})
 }
 
-// 대화 기록 경로(계획 · 묻지 않고 알아서 하는 기억 관리 D2)는 recall의 선택 칸 trail이다: 짝 recall-trail은 없는 파일을 가리켜도
+// 대화 기록 경로는 recall의 선택 칸 trail이다: 짝 recall-trail은 없는 파일을 가리켜도
 // 결과가 recall-user와 같음(V-10)을 고정하고, README가 칸과 짝을 적는다.
 func TestContract_recall_trail_짝(t *testing.T) {
 	eachVersion(t, func(t *testing.T, dir string, load func() ([]Pair, error), contract int) {
@@ -257,7 +257,7 @@ func TestHostPairs_자리표는_앞선_호출만_가리킨다(t *testing.T) {
 	})
 }
 
-// 짝 파일 옆 README가 TypeScript 쪽이 Go 없이 짝을 재현하는 데 필요한 것을 적는다(검토 M4): 모든 자리표,
+// 짝 파일 옆 README가 Go 없이 짝을 재현하는 데 필요한 것을 적는다(검토 M4): 모든 자리표,
 // setup.db 값마다 만드는 법, meta·config가 쓰이는 곳, 종료 코드.
 func TestHostPairs_README가_짝_꼴과_자리표와_setup을_적는다(t *testing.T) {
 	eachVersion(t, func(t *testing.T, dir string, load func() ([]Pair, error), contract int) {

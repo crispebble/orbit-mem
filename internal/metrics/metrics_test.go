@@ -202,7 +202,7 @@ func TestCompute_근거_파일_판정을_감지_수와_제안_수로_보인다(t
 	}
 }
 
-// 설계 · Orbit 3차 O3-2 「클러스터 다시 재기」: 지금 그래프의 「그 밖」 비율·클러스터 수·연결 수를 보인다.
+// 지금 그래프의 「그 밖」 비율·클러스터 수·연결 수를 보인다.
 // 그래프 기본 상태(후보·확정·낡음)의 기억을 대표 태그로 나눈다(새로 묶는 기억이 전체의 1% 이상, 최소 2개).
 func TestCompute_기억_그래프_지표(t *testing.T) {
 	s := store(t, time.Date(2026, 10, 27, 12, 0, 0, 0, time.Local))
@@ -215,7 +215,7 @@ func TestCompute_기억_그래프_지표(t *testing.T) {
 	}
 	a := save("A", "orbit")
 	b := save("B", "Orbit", "ui")
-	save("C", "imported:server-knowledge")
+	save("C", "imported:server-documents")
 	hidden := save("D", "studio")
 	if _, err := s.SetState(hidden.ID, memory.StateRemoved, "거절"); err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestCompute_기억_그래프_지표(t *testing.T) {
 	}
 }
 
-// 설계 · Orbit 3차 O3-3 끝 기준 1·3: 옮겨 온 옛 기억 중 판정한 수·판정별 수·남은 수와 상태별 기억 수를 보인다.
+// 옮겨 온 옛 기억 중 판정한 수·판정별 수·남은 수와 상태별 기억 수를 보인다.
 func TestCompute_옛_기억_정리_지표(t *testing.T) {
 	s := store(t, time.Date(2026, 10, 31, 12, 0, 0, 0, time.Local))
 	save := func(title string, tags ...string) memory.Memory {
@@ -246,7 +246,7 @@ func TestCompute_옛_기억_정리_지표(t *testing.T) {
 		}
 		return m
 	}
-	a := save("A", "imported:server-knowledge")
+	a := save("A", "imported:server-documents")
 	b := save("B", "imported:claude-memory")
 	save("C", "imported:claude-memory")
 	save("D", "orbit")

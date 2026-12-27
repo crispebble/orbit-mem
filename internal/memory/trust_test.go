@@ -153,7 +153,7 @@ func TestTrust_믿을_수_없는_기억은_핵심에_오르지_않는다(t *test
 	}
 }
 
-// AC-7(명세 · orbit-mem 2판 10절): 믿을 수 없는 출처로 같은 주제 기억을 저장하면 옛 현재값(owner·agent)은 그대로이고, 새 기억은
+// AC-7: 믿을 수 없는 출처로 같은 주제 기억을 저장하면 옛 현재값(owner·agent)은 그대로이고, 새 기억은
 // 현재값으로 저장되되 주제 자리를 차지하지 않아 「외부 출처」 표시(Trust)로 함께 찾힌다. 믿을 수 없는 기억끼리도 주제로는
 // 대체하지 않는다(같은 주제 현재값 수를 셀 때 빠진다).
 func TestTrust_믿을_수_없는_기억은_같은_주제의_owner_agent_기억을_대체하지_않고_함께_찾힌다(t *testing.T) {
@@ -237,10 +237,10 @@ func TestTrust_들여오기와_나누기는_출처_등급을_지킨다(t *testin
 
 	s := supStore(t)
 	x, y := "웹 글 주장 하나. "+strings.Repeat("설명. ", 60), "웹 글 주장 둘. "+strings.Repeat("이유. ", 60)
-	in := onidotFolder(untrustedLearns(KindRule, "웹 글 규칙 묶음", "웹 규칙"))
+	in := globexFolder(untrustedLearns(KindRule, "웹 글 규칙 묶음", "웹 규칙"))
 	in.Body = longBody(x, y)
 	orig, _ := mustSave(t, s, in)
-	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: stateOf(t, s, orig.ID).Version, AppliesTo: "product:forma", Basis: "ai:두 주장",
+	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: stateOf(t, s, orig.ID).Version, AppliesTo: "product:glyph", Basis: "ai:두 주장",
 		Split: []PlanPart{{Title: "웹 글 주장 하나", Topic: "웹 하나", Body: x}, {Title: "웹 글 주장 둘", Topic: "웹 둘", Body: y}}}}}
 	rep, err := s.ApplyPlan(plan, planMap, false)
 	if err != nil || len(rep.Applied) != 1 || len(rep.Applied[0].Parts) != 2 {

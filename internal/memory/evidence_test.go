@@ -9,7 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// AU-6(ONID-131) 증거 확정: 사용자 인용 보호, 증거 ①②③, 자동 변경의 원장과 되돌리기,
+// 사용자 인용 보호, 증거 ①②③, 자동 변경의 원장과 되돌리기,
 // 어긋남 표시, 반복 교정 집계, 감사 목록.
 
 func quoted(t *testing.T, s *Store, title string) Memory {
@@ -147,7 +147,7 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 	if got, _ := s.Get(a.ID); len(got.Links) != 0 {
 		t.Fatalf("되돌린 link가 남았습니다: %+v", got.Links)
 	}
-	// 스키마 8에는 후보가 없어 확정 제안은 늘 건너뛴다(명세 · orbit-mem 2판 13절).
+	// 스키마 8에는 후보가 없어 확정 제안은 늘 건너뛴다.
 	if _, err := s.AutoApply(auto(AutoInput{Kind: ProposalConfirm, Title: "확정", MemoryIDs: []string{a.ID}})); !errors.Is(err, ErrAutoSkip) || stateOf(t, s, a.ID).State != StateCurrent {
 		t.Fatalf("확정 제안: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestAutoApply_정리_변경은_원장에_남고_되돌린다(t *testing.T) 
 		t.Fatalf("apply_file: %v", err)
 	}
 	// 되돌리기는 쓰기 정책 표가 정한다: 하루 정리 통로는 되돌리지 못하고, 대화 AI는 사람이 승인한 변경도 되돌린다
-	// (「사람만」 제한 없음, 명세 · orbit-mem 2판 10절).
+	// (「사람만」 제한 없음).
 	userLine := approveEdit(t, s, a.ID, "사람이 고친 가")
 	if _, err := s.RevertChange(userLine, Who{Actor: ActorAutomation}, "자동"); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("하루 정리 통로의 되돌리기: %v", err)

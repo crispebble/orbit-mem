@@ -55,7 +55,7 @@ func hasConflictFlag(t *testing.T, s *Store, newID, oldID string) bool {
 	return slices.ContainsFunc(flags, func(f Flag) bool { return f.Kind == FlagConflict && f.MemoryID == newID && f.OtherID == oldID })
 }
 
-// 사용자 말 출처는 대조 없이 사용자 말 근거다(발언 대조를 걷어냄, 명세 · orbit-mem 2판 6절).
+// 사용자 말 출처는 대조 없이 사용자 말 근거다(발언 대조를 걷어냄).
 func TestSave_사용자_말은_대조_없이_옛_사용자_말을_대체한다(t *testing.T) {
 	s := supStore(t)
 	old, _ := mustSave(t, s, userFact("저장소 기본 가지는 main", "기본 가지"))

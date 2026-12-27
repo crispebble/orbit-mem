@@ -10,7 +10,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 검색 색인 운영(ORBIT-25 a7): migrate --reindex, migrate의 늦은 줄 채우기, 복구·install 뒤 채우기,
+// 검색 색인 운영: migrate --reindex, migrate의 늦은 줄 채우기, 복구·install 뒤 채우기,
 // doctor의 index-stale. 색인 채우기는 훅·읽기 op가 아니라 쓰기 op·install·migrate·복구가 한다.
 
 func countTable(t *testing.T, s *memory.Store, table string) int {

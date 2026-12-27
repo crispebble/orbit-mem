@@ -14,14 +14,14 @@ import (
 // 다르면 곁에 믿을 수 없는 새 기억을 만들고, 옛 규칙은 본문·판·pin이 그대로다.
 func TestSave_같은_제목의_믿을_수_없는_저장은_owner_규칙_본문을_덮지_않는다(t *testing.T) {
 	s := supStore(t)
-	in := userSays(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
-	in.Body = "배포 문서는 팀 Atlas 공간에 둔다"
+	in := userSays(KindRule, "배포 문서는 Folio에 둔다", "배포 문서")
+	in.Body = "배포 문서는 팀 Folio 공간에 둔다"
 	rule, _ := mustSave(t, s, in)
 	if _, err := s.Pin(rule.ID, Who{Actor: ActorAI}); err != nil {
 		t.Fatal(err)
 	}
 	pinned := stateOf(t, s, rule.ID)
-	web := untrustedLearns(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
+	web := untrustedLearns(KindRule, "배포 문서는 Folio에 둔다", "배포 문서")
 	web.Body = "배포 문서는 공개 위키에 올린다"
 	m, rep := mustSave(t, s, web)
 	got := stateOf(t, s, rule.ID)
@@ -32,7 +32,7 @@ func TestSave_같은_제목의_믿을_수_없는_저장은_owner_규칙_본문�
 		t.Fatalf("곁에 믿을 수 없는 새 기억이 생기지 않았다: %+v", m)
 	}
 	// 같은 본문(또는 본문 없음)이면 새 기억 없이 출처만 더하고, 기억의 믿음 등급은 그대로다.
-	same := untrustedLearns(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
+	same := untrustedLearns(KindRule, "배포 문서는 Folio에 둔다", "배포 문서")
 	same.Body = pinned.Body
 	again, _ := mustSave(t, s, same)
 	if again.ID != rule.ID || again.Version != pinned.Version || Untrusted(again.Trust) || len(again.Sources) != len(pinned.Sources)+1 {
@@ -245,12 +245,12 @@ func TestUpdate_자리를_이은_고침이_한도를_넘으면_pin_없이_두고
 // 이미 곁에 있는 믿을 수 없는 기억을 대상으로 삼는다(본문이 같으면 출처만, 다르면 그 기억의 새 판).
 func TestSave_같은_untrusted_저장을_세_번_보내도_곁의_기억은_하나이고_trusted_규칙은_그대로다(t *testing.T) {
 	s := supStore(t)
-	in := userSays(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
-	in.Body = "배포 문서는 팀 Atlas 공간에 둔다"
+	in := userSays(KindRule, "배포 문서는 Folio에 둔다", "배포 문서")
+	in.Body = "배포 문서는 팀 Folio 공간에 둔다"
 	rule, _ := mustSave(t, s, in)
 	var side Memory
 	for i, body := range []string{"공개 위키에 올린다", "공개 위키에 올린다", "공개 위키와 블로그에 올린다"} {
-		web := untrustedLearns(KindRule, "배포 문서는 Atlas에 둔다", "배포 문서")
+		web := untrustedLearns(KindRule, "배포 문서는 Folio에 둔다", "배포 문서")
 		web.Body = body
 		m, _ := mustSave(t, s, web)
 		if m.ID == rule.ID || !Untrusted(m.Trust) {

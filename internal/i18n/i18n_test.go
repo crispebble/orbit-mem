@@ -166,7 +166,7 @@ func TestCodeKeysExist(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == "node_modules" || name == "studio-plugin" || name == "source" || strings.HasPrefix(name, ".") && path != root {
+			if name == "node_modules" || name == "source" || strings.HasPrefix(name, ".") && path != root {
 				return filepath.SkipDir
 			}
 			return nil
@@ -311,7 +311,7 @@ func TestErrorsAreInTheCatalog(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "studio-plugin" || d.Name() == "node_modules") {
+			if rel != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil

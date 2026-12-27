@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// 저장 때 정리(설계 6.1, ORBIT-25 G10, 계획 D8·D9·M7): memory_save는 비슷한 기억이 있으면 저장하지 않고 고르기를
+// 저장 때 정리: memory_save는 비슷한 기억이 있으면 저장하지 않고 고르기를
 // 돌려주고, resolve로 고른 대로 적용하며, 같은 idempotencyKey로 다시 와도 한 번만 적용한다.
 
 const appScope = "project:github.com/me/app"
@@ -70,7 +70,7 @@ func live(t *testing.T, s *memory.Store) []memory.Memory {
 	return ms
 }
 
-// 비슷한 기억은 저장을 막지 않는다(명세 · orbit-mem 2판 6절 「비슷한 기억 막기는 걷어내고 near 줄과 점수는 남김」): 저장하고,
+// 비슷한 기억은 저장을 막지 않는다(「비슷한 기억 막기는 걷어내고 near 줄과 점수는 남김」): 저장하고,
 // 가까운 기억 줄(near)에 점수 순 상위 3을 싣는다. 점수·고를 것은 응답에 없다. 거의 같은 기억 넷은 서로의 낱말을 흔한 낱말로
 // 만들어 점수를 깎는다(D4 IDF, 잰 값 0.56~0.58).
 func TestSave_비슷한_기억이_있어도_저장하고_near에_상위_3을_보인다(t *testing.T) {
@@ -284,7 +284,7 @@ func TestSave_L16_중복_사례를_다시_저장해도_같은_내용_기억이_�
 				t.Logf("%s · %s: 바로 합침(%s)", c.Name, v.How, out.Memory.ID)
 				continue
 			}
-			// 비슷한 기억은 저장을 막지 않고 가까운 기억 줄로 알린다(명세 · orbit-mem 2판 6절): 원래 기억이 그 줄에 있어야 한다.
+			// 비슷한 기억은 저장을 막지 않고 가까운 기억 줄로 알린다: 원래 기억이 그 줄에 있어야 한다.
 			if len(before) != 1 || !strings.Contains(out.Near, before[0]) {
 				t.Errorf("%s · %s: near에 원래 기억이 없다: %q", c.Name, v.How, out.Near)
 				caught["놓침"]++

@@ -1,6 +1,6 @@
 package memory
 
-// S4 독립 검토(2026-11-05) 지적을 고정하는 시험: 계획 적용의 자리 겹침·미리 보기 일치(A1), 사용자 말 판정과
+// S4 독립 검토 지적을 고정하는 시험: 계획 적용의 자리 겹침·미리 보기 일치(A1), 사용자 말 판정과
 // 엄격한 자르기(A2), 대체의 판 확인(A3), 되돌린 뒤 자리 겹침 표시(A4), 일지 되돌림의 되돌림(A5),
 // 한 트랜잭션(A6), 옮기기는 제목·본문·태그를 건드리지 않음(A7), 옛 꼴 DB의 summary 열.
 
@@ -57,19 +57,19 @@ func samePlanRun(t *testing.T, s *Store, plan Plan) PlanReport {
 
 func TestReviewA1_막힌_대체의_자리로는_옮기지_않고_미리_보기와_같다(t *testing.T) {
 	s := supStore(t)
-	in := userSays(KindDecision, "Atlas 댓글은 밑줄", "atlas 댓글")
-	in.Scope = "product:atlas"
+	in := userSays(KindDecision, "Folio 알림은 별표", "folio 알림")
+	in.Scope = "product:folio"
 	old, _ := mustSave(t, s, in)
 	if _, err := s.Pin(old.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	nw, _ := mustSave(t, s, onidotFolder(userSays(KindDecision, "Atlas 댓글은 밑줄과 여백 카드", "새 댓글")))
+	nw, _ := mustSave(t, s, globexFolder(userSays(KindDecision, "Folio 알림은 별표와 여백 카드", "새 알림")))
 	plan := Plan{Items: []PlanItem{
-		{ID: nw.ID, Version: nw.Version, AppliesTo: "product:atlas", Topic: "atlas 댓글", Basis: "ai"},
+		{ID: nw.ID, Version: nw.Version, AppliesTo: "product:folio", Topic: "folio 알림", Basis: "ai"},
 		{ID: old.ID, Version: old.Version, SupersededBy: nw.ID, Basis: "ai"},
 	}}
 	rep := samePlanRun(t, s, plan)
-	if n := liveHolders(t, s, "product:atlas", "atlas 댓글"); n != 1 {
+	if n := liveHolders(t, s, "product:folio", "folio 알림"); n != 1 {
 		t.Fatalf("%d current values in one slot: %+v", n, rep)
 	}
 	if len(rep.Applied) != 0 || len(rep.Conflicts) != 1 || !strings.HasPrefix(rep.Conflicts[0].Skip, "topic taken by "+old.ID) {
@@ -79,21 +79,21 @@ func TestReviewA1_막힌_대체의_자리로는_옮기지_않고_미리_보기�
 
 func TestReviewA1_같은_자리를_두_항목이_받으면_뒤의_것은_어긋남이고_미리_보기도_같다(t *testing.T) {
 	s := supStore(t)
-	a, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Atlas 문서는 Space에", "")))
-	b, _ := mustSave(t, s, onidotFolder(aiLearns(KindDecision, "Atlas 문서 위치는 Space", "")))
+	a, _ := mustSave(t, s, globexFolder(aiLearns(KindDecision, "Folio 문서는 Space에", "")))
+	b, _ := mustSave(t, s, globexFolder(aiLearns(KindDecision, "Folio 문서 위치는 Space", "")))
 	plan := Plan{Items: []PlanItem{
-		{ID: a.ID, Version: a.Version, AppliesTo: "product:atlas", Topic: "atlas 문서 위치", Basis: "ai"},
-		{ID: b.ID, Version: b.Version, AppliesTo: "product:atlas", Topic: "atlas 문서 위치", Basis: "ai"},
+		{ID: a.ID, Version: a.Version, AppliesTo: "product:folio", Topic: "folio 문서 위치", Basis: "ai"},
+		{ID: b.ID, Version: b.Version, AppliesTo: "product:folio", Topic: "folio 문서 위치", Basis: "ai"},
 	}}
 	rep := samePlanRun(t, s, plan)
-	if len(rep.Applied) != 1 || len(rep.Conflicts) != 1 || liveHolders(t, s, "product:atlas", "atlas 문서 위치") != 1 {
+	if len(rep.Applied) != 1 || len(rep.Conflicts) != 1 || liveHolders(t, s, "product:folio", "folio 문서 위치") != 1 {
 		t.Fatalf("report %+v", rep)
 	}
 }
 
 func TestReviewA2_출처_시각이_0인_사용자_말도_사용자_말이다(t *testing.T) {
 	s := supStore(t)
-	old, _ := mustSave(t, s, userSays(KindDecision, "문서는 Atlas에", "문서 저장처"))
+	old, _ := mustSave(t, s, userSays(KindDecision, "문서는 Folio에", "문서 저장처"))
 	if _, err := s.db.Exec(`UPDATE sources SET at=0 WHERE memory_id=?`, old.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -130,20 +130,20 @@ func TestReviewA2_본문에_든_사용자_말은_안쪽_공백까지_그대로_�
 	}
 }
 
-// 사용자 결정(2026-11-05 Q2): 사용자 말이 본문에 없으면(옮기기 승인 말만 출처에 있음) AI가 주장 하나씩 다시 쓴다.
+// 사용자 말이 본문에 없으면(옮기기 승인 말만 출처에 있음) AI가 주장 하나씩 다시 쓴다.
 // 다만 참고 줄(원래 출처·PAGE·URL)만 담은 조각은 만들지 않는다.
 func TestReviewQ2_본문에_없는_사용자_말은_다시_쓰되_참고_줄만_담은_조각은_거절한다(t *testing.T) {
 	s := supStore(t)
-	in := userSays(KindDecision, "Studio 결정 묶음", "studio 묶음")
+	in := userSays(KindDecision, "Glyph 결정 묶음", "glyph 묶음")
 	in.Body = strings.Repeat("결정 하나. ", 80) + "\n\n" + strings.Repeat("결정 둘. ", 80)
 	in.Source.Excerpt = "기억 범위 정리 (추천): 다른 제품 전용인 기억을 제품 범위로 옮깁니다."
 	m, _ := mustSave(t, s, in)
-	refs := PlanPart{Title: "출처", Topic: "출처 목록", Body: "## 원래 출처\n- PAGE: 0rw3728p48x8j — 제품 기획 정본 Rev16\n- URL: https://app.onidot.dev/w/x/"}
-	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Split: []PlanPart{{Title: "결정 하나", Topic: "결정 하나", Body: "Studio는 결정 하나를 따른다."}, refs}}}}, planMap, false)
+	refs := PlanPart{Title: "출처", Topic: "출처 목록", Body: "## 원래 출처\n- PAGE: page000000001 — 제품 기획 문서\n- URL: https://docs.example.com/w/x/"}
+	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Split: []PlanPart{{Title: "결정 하나", Topic: "결정 하나", Body: "Glyph는 결정 하나를 따른다."}, refs}}}}, planMap, false)
 	if err != nil || len(rep.Applied) != 0 || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0].Skip, "only references") {
 		t.Fatalf("reference piece: %+v %v", rep, err)
 	}
-	rep, err = s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Split: []PlanPart{{Title: "결정 하나", Topic: "결정 하나", Body: "Studio는 결정 하나를 따른다."}, {Title: "결정 둘", Topic: "결정 둘", Body: "Studio는 결정 둘을 따른다(근거: PAGE 0rw3728p48x8j)."}}}}}, planMap, false)
+	rep, err = s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Split: []PlanPart{{Title: "결정 하나", Topic: "결정 하나", Body: "Glyph는 결정 하나를 따른다."}, {Title: "결정 둘", Topic: "결정 둘", Body: "Glyph는 결정 둘을 따른다(근거: PAGE page000000001)."}}}}}, planMap, false)
 	if err != nil || len(rep.Applied) != 1 {
 		t.Fatalf("rewrite: %+v %v", rep, err)
 	}
@@ -151,8 +151,8 @@ func TestReviewQ2_본문에_없는_사용자_말은_다시_쓰되_참고_줄만_
 
 func TestReviewA3_대체도_계획_뒤_바뀐_기억은_건너뛰고_같은_항목의_옮기기는_걸리지_않는다(t *testing.T) {
 	s := supStore(t)
-	old, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "옛 교훈", "")))
-	nw, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "새 교훈", "")))
+	old, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "옛 교훈", "")))
+	nw, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "새 교훈", "")))
 	stale := old.Version
 	if _, err := s.Update(UpdateInput{ID: old.ID, Body: ptr("고침")}); err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestReviewA3_대체도_계획_뒤_바뀐_기억은_건너뛰고_같은_항�
 		t.Fatalf("changed: %+v %v", rep, err)
 	}
 	cur := mustGet(t, s, old.ID)
-	rep, err = s.ApplyPlan(Plan{Items: []PlanItem{{ID: old.ID, Version: cur.Version, AppliesTo: "product:atlas", SupersededBy: nw.ID, Basis: "ai"}}}, planMap, false)
+	rep, err = s.ApplyPlan(Plan{Items: []PlanItem{{ID: old.ID, Version: cur.Version, AppliesTo: "product:folio", SupersededBy: nw.ID, Basis: "ai"}}}, planMap, false)
 	if err != nil || len(rep.Applied) != 2 || mustGet(t, s, old.ID).SupersededBy != nw.ID {
 		t.Fatalf("move and supersede: %+v %v", rep, err)
 	}
@@ -221,12 +221,12 @@ func TestReviewA6_원장을_못_쓰면_나누기와_일지_옮기기는_아무�
 
 func TestReviewA7_옮기기는_지저분한_태그와_긴_제목을_건드리지_않는다(t *testing.T) {
 	s := supStore(t)
-	m, _ := mustSave(t, s, onidotFolder(aiLearns(KindLesson, "짧은 제목", "")))
+	m, _ := mustSave(t, s, globexFolder(aiLearns(KindLesson, "짧은 제목", "")))
 	long := strings.Repeat("긴제목", 80)
 	if _, err := s.db.Exec(`UPDATE memories SET title=?, tags=? WHERE id=?`, long, `["  Foo ","foo","Bar"]`, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Version: m.Version, AppliesTo: "product:atlas", Basis: "ai"}}}, planMap, false)
+	rep, err := s.ApplyPlan(Plan{Items: []PlanItem{{ID: m.ID, Version: m.Version, AppliesTo: "product:folio", Basis: "ai"}}}, planMap, false)
 	if err != nil || len(rep.Applied) != 1 {
 		t.Fatalf("%+v %v", rep, err)
 	}
@@ -234,7 +234,7 @@ func TestReviewA7_옮기기는_지저분한_태그와_긴_제목을_건드리지
 	if err := s.db.QueryRow(`SELECT title,tags,scope FROM memories WHERE id=?`, m.ID).Scan(&title, &tags, &scope); err != nil {
 		t.Fatal(err)
 	}
-	if title != long || tags != `["  Foo ","foo","Bar"]` || scope != "product:atlas" {
+	if title != long || tags != `["  Foo ","foo","Bar"]` || scope != "product:folio" {
 		t.Fatalf("title or tags touched: %q %s %s", title[:20], tags, scope)
 	}
 }

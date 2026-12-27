@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 정리 에이전트 보고(명세 · orbit-mem 2판 12절, 계획 T7)의 시험: 승인 없이 바로 적용되는 항목 열 가지, 항목마다 입구 검사와
+// 정리 에이전트 보고의 시험: 승인 없이 바로 적용되는 항목 열 가지, 항목마다 입구 검사와
 // 상시 핵심 한도, 보고 한 번 = 변경 하나, 교정 인용과 대화 요지 대조.
 
 // digestWith is LearnOptions whose digest of every session holds prompts as the person's words.
@@ -68,7 +68,7 @@ func TestLearnCleanup_보고_한_번은_변경_하나이고_대화_AI가_통째�
 	sup.Kind, sup.MemoryID = LearnSupersede, oldFact.ID
 	newTitle := "시험은 임시 폴더에서 돌고 DB는 지우지 않는다"
 	rs := report(t, s, tk, LearnOptions{},
-		addItem(ids[0], "릴리스 노트는 Atlas에 쓴다", "릴리스 노트 위치는 Atlas다"),
+		addItem(ids[0], "릴리스 노트는 Folio에 쓴다", "릴리스 노트 위치는 Folio다"),
 		sup,
 		LearnItem{Kind: LearnEdit, MemoryID: editMe.ID, Title: newTitle, Host: learnHost, Session: ids[0]},
 		LearnItem{Kind: LearnRemove, MemoryID: gone.ID},
@@ -94,7 +94,7 @@ func TestLearnCleanup_보고_한_번은_변경_하나이고_대화_AI가_통째�
 		!mustGet(t, s, toPin.ID).Pinned || mustGet(t, s, pins[0].ID).Pinned || mustGet(t, s, editMe.ID).Title != newTitle {
 		t.Fatal("항목이 적용되지 않았다")
 	}
-	cur, _ := s.Find(FindInput{Query: "릴리스 노트는 Atlas", States: []string{StateCurrent}})
+	cur, _ := s.Find(FindInput{Query: "릴리스 노트는 Folio", States: []string{StateCurrent}})
 	if len(cur) == 0 {
 		t.Fatal("더한 기억이 현재값으로 찾히지 않는다")
 	}
@@ -222,7 +222,7 @@ func TestLearnCleanup_고침과_더하기로_핵심에서_빠지는_것도_다�
 func TestLearnCleanup_같은_제목과_본문의_add는_건너뛴다(t *testing.T) {
 	s, _ := newTestStore(t)
 	tk, ids := materialRun(t, s, LearnOptions{})
-	first := addItem(ids[0], "릴리스 노트는 Atlas에 쓴다", "릴리스 노트 위치는 Atlas다")
+	first := addItem(ids[0], "릴리스 노트는 Folio에 쓴다", "릴리스 노트 위치는 Folio다")
 	wantResult(t, report(t, s, tk, LearnOptions{}, first)[0], true, "")
 	n, mems := ledgerLines(t, s), countRows(t, s, "memories")
 	second := first
@@ -233,7 +233,7 @@ func TestLearnCleanup_같은_제목과_본문의_add는_건너뛴다(t *testing.
 		t.Fatal("건너뛴 add가 원장 줄이나 기억을 남겼다")
 	}
 	third := first
-	third.Body = "릴리스 노트 위치는 Atlas의 노트 페이지다" // 본문이 다르면 새 판이다
+	third.Body = "릴리스 노트 위치는 Folio의 노트 페이지다" // 본문이 다르면 새 판이다
 	wantResult(t, report(t, s, tk, LearnOptions{}, third)[0], true, "")
 }
 

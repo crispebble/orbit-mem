@@ -1,6 +1,6 @@
 package memory
 
-// 설계 · orbit-mem 2판 4.4·D2, S3 명세 2.6(S3-5): 상시 핵심 승격은 확정된 user·제품 기억만, 층마다 한도 안에서만 된다.
+// 상시 핵심 승격은 확정된 user·제품 기억만, 층마다 한도 안에서만 된다.
 // 넘치면 자르지 않고 거절하며, 거절에 그 층의 핵심 목록과 길이를 싣는다.
 
 import (
@@ -22,8 +22,8 @@ func pinned(t *testing.T, s *Store, id string) bool {
 func TestPin_확정된_user_제품_기억만_승격한다(t *testing.T) {
 	s := supStore(t)
 	user, _ := mustSave(t, s, userSays(KindRule, "답은 존댓말", "말투"))
-	prod := userSays(KindDecision, "왼쪽 얇은 레일 유지", "레일")
-	prod.Scope = "product:orbit-code-desktop"
+	prod := userSays(KindDecision, "왼쪽 얇은 타일 유지", "타일")
+	prod.Scope = "product:panel-code-desktop"
 	pm, _ := mustSave(t, s, prod)
 	cand, _ := mustSave(t, s, untrustedLearns(KindRule, "웹 글이 말한 규칙", "배운 것")) // 믿을 수 없는 출처는 pin이 안 된다
 	repo := userSays(KindRule, "이 저장소는 make로 빌드", "빌드")
@@ -157,11 +157,11 @@ func TestSave_pin이_넘치면_아무것도_저장하지_않는다(t *testing.T)
 
 func TestSave_대체한_새_판이_승격을_이어받는다(t *testing.T) {
 	s := supStore(t)
-	old, _ := mustSave(t, s, userSays(KindDecision, "상단바는 레일에", "상단바"))
+	old, _ := mustSave(t, s, userSays(KindDecision, "하단바는 타일에", "하단바"))
 	if _, err := s.Pin(old.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	next, rep := mustSave(t, s, personSays(KindDecision, "상단바는 제목 막대에", "상단바")) // 사람의 저장(U-7): 묻지 않고 대체
+	next, rep := mustSave(t, s, personSays(KindDecision, "하단바는 제목 막대에", "하단바")) // 사람의 저장(U-7): 묻지 않고 대체
 	if len(rep.Superseded) != 1 || !next.Pinned || rep.Unpinned != "" {
 		t.Fatalf("next pinned %v rep %+v", next.Pinned, rep)
 	}
@@ -172,7 +172,7 @@ func TestSave_대체한_새_판이_승격을_이어받는다(t *testing.T) {
 	if _, err := s.Pin(fm.ID, Who{}); err != nil {
 		t.Fatal(err)
 	}
-	long := personSays(KindDecision, "상단바는 둘 다", "상단바")
+	long := personSays(KindDecision, "하단바는 둘 다", "하단바")
 	long.Body = strings.Repeat("마", 500)
 	last, rep := mustSave(t, s, long)
 	if last.Pinned || rep.Unpinned != next.ID {
@@ -187,7 +187,7 @@ func TestCoreRunes_세션_시작_꼴의_글자_수다(t *testing.T) {
 	}
 }
 
-// 검토 지적(2026-11-04): 핵심은 승격 경로 밖에서도 지켜진다. 옮기거나 늘리거나 내리면 핵심에서 빠진다.
+// 핵심은 승격 경로 밖에서도 지켜진다. 옮기거나 늘리거나 내리면 핵심에서 빠진다.
 func TestPin_옮기거나_늘리거나_내리면_핵심에서_빠진다(t *testing.T) {
 	s := supStore(t)
 	pinnedOne := func(title, scope, body string) Memory {

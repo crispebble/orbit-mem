@@ -16,7 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/transcript"
 )
 
-// 정리 에이전트 허용(gate)과 턴 끝 기록 읽기(trail) op(계획 T3, 사용자 결정 「플러그인 훅으로 허용」, 명세 V-6·V-10).
+// 정리 에이전트 허용(gate)과 턴 끝 기록 읽기(trail) op.
 // 허용은 사용자의 권한 판정을 건너뛰게 하므로, 허용하면 안 되는 입력(우회 시도)을 넓게 시험한다.
 
 // ticket makes the cleanup due on host-x and takes its lock in the env's DB.

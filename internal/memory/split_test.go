@@ -1,6 +1,6 @@
 package memory
 
-// S4-9(설계 · orbit-mem 2판 5-1): 1,000자 넘는 규칙·결정은 계획의 split으로 주장 하나씩 N개로 나눈다. 새 기억은
+// S4-9: 1,000자 넘는 규칙·결정은 계획의 split으로 주장 하나씩 N개로 나눈다. 새 기억은
 // 같은 출처를 가지고, 사용자 말 기억은 사용자 말을 그대로 자르기만 한다(더하거나 빼지 않는다). 원래 기억은
 // 대체(낡음)되고 원장 한 줄이 남으며, 되돌리면 원래가 돌아오고 나눈 기억은 낡음이 된다. 다시 돌려도 그대로다.
 
@@ -13,13 +13,13 @@ func longBody(parts ...string) string { return strings.Join(parts, "\n\n") }
 
 func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으로_되돌린다(t *testing.T) {
 	s := supStore(t)
-	a, b := "화면 일은 그 시스템의 UI 키트로 만든다. "+strings.Repeat("키트 설명. ", 50), "키트끼리 가져다 쓰지 않는다. "+strings.Repeat("이유 설명. ", 50)
-	in := onidotFolder(userSays(KindRule, "UI 키트 규칙 묶음", "ui 키트"))
+	a, b := "문서 일은 그 부서의 공용 서식으로 만든다. "+strings.Repeat("서식 설명. ", 50), "서식끼리 가져다 쓰지 않는다. "+strings.Repeat("이유 설명. ", 50)
+	in := globexFolder(userSays(KindRule, "공용 서식 규칙 묶음", "공용 서식"))
 	in.Body, in.Tags = longBody(a, b), []string{"ui"}
 	orig, _ := mustSave(t, s, in)
 	srcs := sourceCount(t, s, orig.ID)
-	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: orig.Version, AppliesTo: "product:forma", Basis: "ai:두 주장",
-		Split: []PlanPart{{Title: "화면은 그 시스템의 UI 키트로 만든다", Topic: "ui 키트 사용", Body: a}, {Title: "UI 키트끼리 가져다 쓰지 않는다", Topic: "ui 키트 간 의존", Body: "  " + b + "\n"}}}}}
+	plan := Plan{Items: []PlanItem{{ID: orig.ID, Version: orig.Version, AppliesTo: "product:glyph", Basis: "ai:두 주장",
+		Split: []PlanPart{{Title: "문서는 그 부서의 공용 서식으로 만든다", Topic: "공용 서식 사용", Body: a}, {Title: "공용 서식끼리 가져다 쓰지 않는다", Topic: "공용 서식 간 의존", Body: "  " + b + "\n"}}}}}
 	dry, err := s.ApplyPlan(plan, planMap, true)
 	if err != nil || len(dry.Applied) != 1 || mustGet(t, s, orig.ID).State == StateSuperseded {
 		t.Fatalf("dry %+v %v", dry, err)
@@ -31,7 +31,7 @@ func TestSplit_긴_사용자_말_규칙을_주장_하나씩_나누고_원장으�
 	for i, id := range rep.Applied[0].Parts {
 		m := mustGet(t, s, id)
 		want := strings.TrimSpace([]string{a, b}[i]) // 조각 본문은 앞뒤 공백을 뺀다
-		if m.Body != want || m.Kind != KindRule || m.State != orig.State || m.Scope != "product:forma" || m.Topic != plan.Items[0].Split[i].Topic ||
+		if m.Body != want || m.Kind != KindRule || m.State != orig.State || m.Scope != "product:glyph" || m.Topic != plan.Items[0].Split[i].Topic ||
 			strings.Join(m.Tags, ",") != "ui" || sourceCount(t, s, id) != srcs {
 			t.Fatalf("part %d: %+v (sources %d)", i, m, sourceCount(t, s, id))
 		}

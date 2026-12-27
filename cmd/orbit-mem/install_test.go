@@ -237,7 +237,7 @@ func TestDoctor_JSON(t *testing.T) {
 			t.Errorf("키 %s가 없습니다", k)
 		}
 	}
-	for _, k := range []string{"sessionQueue", "lastRetros"} { // 회고는 걷어냈다(ORBIT-13)
+	for _, k := range []string{"sessionQueue", "lastRetros"} { // 회고는 걷어냈다
 		if _, ok := raw[k]; ok {
 			t.Errorf("키 %s가 남았습니다", k)
 		}

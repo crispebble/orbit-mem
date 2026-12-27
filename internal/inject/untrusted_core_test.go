@@ -8,7 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 출처가 믿을 수 없는 것뿐인 저장은 같은 주제의 옛 사용자 규칙을 가리지 않는다(명세 · orbit-mem 2판 10절): pin한 규칙은 세션
+// 출처가 믿을 수 없는 것뿐인 저장은 같은 주제의 옛 사용자 규칙을 가리지 않는다: pin한 규칙은 세션
 // 시작 상시 핵심에 그대로 실린다.
 func TestSessionStart_믿을_수_없는_출처_저장_뒤에도_pin한_사용자_규칙이_상시_핵심에_남는다(t *testing.T) {
 	s := store(t)

@@ -28,13 +28,13 @@ func TestInject_훅_없는_호스트에_기억_문맥을_JSON으로_준다(t *te
 	home(t)
 	s := seed(t)
 	r := pinSave(t, s, memory.SaveInput{Kind: "rule", Title: "답은 존댓말", Body: "반말 금지", Source: memory.Source{Kind: "quote", Excerpt: "존댓말로"}})
-	d, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "atlas main 병합은 운영 배포", Body: "병합 전 확인", Source: memory.Source{Kind: "quote", Excerpt: "배포"}})
+	d, _ := s.Save(memory.SaveInput{Kind: "fact", Title: "folio main 병합은 운영 배포", Body: "병합 전 확인", Source: memory.Source{Kind: "quote", Excerpt: "배포"}})
 
 	start := runInject(t, "", "session-start", "--cwd", "/tmp", "--session", "pi-1", "--host", "host-x")
 	if !strings.Contains(start.Text, "답은 존댓말") || !containsID(start.MemoryIDs, r.ID) {
 		t.Errorf("세션 묶음 = %+v", start)
 	}
-	prompt := runInject(t, "atlas main 병합 배포", "prompt", "--cwd", "/tmp", "--session", "pi-1", "--host", "host-x")
+	prompt := runInject(t, "folio main 병합 배포", "prompt", "--cwd", "/tmp", "--session", "pi-1", "--host", "host-x")
 	if !containsID(prompt.MemoryIDs, d.ID) {
 		t.Errorf("요청별 기억 = %+v", prompt)
 	}
@@ -54,7 +54,7 @@ func TestInject_DB가_없으면_빈_문맥이고_인자가_틀리면_사용법(t
 	}
 }
 
-// 기획 · orbit-mem M-3: inject·tool은 기본 호스트가 없다. --host가 빠지면 사용법(2)이다(주입 진단이 틀리지 않게).
+// inject·tool은 기본 호스트가 없다. --host가 빠지면 사용법(2)이다(주입 진단이 틀리지 않게).
 func TestInject와_Tool은_host가_꼭_있어야_한다(t *testing.T) {
 	home(t)
 	seed(t)

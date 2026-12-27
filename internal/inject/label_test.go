@@ -1,6 +1,6 @@
 package inject
 
-// 기억 문맥의 머리말은 기억 시스템 자신의 이름 orbit-mem을 쓴다(2026-11-05 옛 제품 이름 폐기).
+// 기억 문맥의 머리말은 기억 시스템 자신의 이름 orbit-mem을 쓴다.
 // 세션 시작·요청 회상·도구 직전·서브에이전트·세션 중 정정 줄이 모두 같은 이름을 쓰는지 본다.
 
 import (
@@ -45,30 +45,30 @@ func TestLabel_기억_문맥_머리말은_orbit_mem이다(t *testing.T) {
 	cfg := s3Config()
 	f := s3Folders(t)
 	userCore := saveIn(t, s, memory.KindRule, "핵심: 답은 존댓말", memory.ScopeGlobal, "", "말투")
-	deskCore := saveIn(t, s, memory.KindDecision, "핵심: 레일", "product:orbit-code-desktop", "", "레일")
+	deskCore := saveIn(t, s, memory.KindDecision, "핵심: 타일", "product:panel-code-desktop", "", "타일")
 	for _, m := range []memory.Memory{userCore, deskCore} {
 		if _, err := s.Pin(m.ID, memory.Who{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	saveIn(t, s, memory.KindRule, "보고는 표로 쓴다", memory.ScopeGlobal, "", "보고 꼴")
-	tool, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Atlas에 쓴다", Body: "로컬 문서를 만들지 않는다", Topic: "문서 위치",
-		Tools: []string{"mcp__atlas__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Atlas에"}})
+	tool, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "문서는 Folio에 쓴다", Body: "로컬 문서를 만들지 않는다", Topic: "문서 위치",
+		Tools: []string{"mcp__folio__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "문서는 Folio에"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	start := SessionBundle(s, cfg, f["제품 저장소"], "claude", "A")
 	checkLabels(t, "session start", start.Text,
-		"["+memName+" 기억 · 상시 핵심]", "["+memName+" 기억 · orbit-code-desktop 핵심]", "["+memName+" 기억 · 먼저 찾는 곳]", memName+" MCP(memory_find")
+		"["+memName+" 기억 · 상시 핵심]", "["+memName+" 기억 · panel-code-desktop 핵심]", "["+memName+" 기억 · 먼저 찾는 곳]", memName+" MCP(memory_find")
 
 	rulesCfg := cfg
 	rulesCfg.Inject = config.InjectRules
 	checkLabels(t, "rules form", SessionStartInjection(s, rulesCfg, f["무관 저장소"]).Text, "["+memName+" 기억 · 상시 핵심]")
 
 	checkLabels(t, "prompt recall", PromptInjection(s, cfg, f["무관 저장소"], "보고는 표로 쓰나").Text, "["+memName+" 관련 기억]")
-	checkLabels(t, "pre-tool", ToolInjection(s, cfg, f["무관 저장소"], "claude", "A", "mcp__atlas__write_page", "").Text,
-		"["+memName+" 기억 · mcp__atlas__write_page 호출 직전]", tool.ID)
+	checkLabels(t, "pre-tool", ToolInjection(s, cfg, f["무관 저장소"], "claude", "A", "mcp__folio__write_page", "").Text,
+		"["+memName+" 기억 · mcp__folio__write_page 호출 직전]", tool.ID)
 	checkLabels(t, "subagent", SubagentStart(s, cfg, f["무관 저장소"], "보고는 표로 쓰나").Text, "["+memName+" 기억 · 상시 핵심]")
 
 	// 세션 도중 대체된 핵심 기억은 정정 줄로 온다.

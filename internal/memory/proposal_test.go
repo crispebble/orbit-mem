@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// candidate saves an AI's lesson as a candidate: saves start confirmed now (명세 · orbit-mem 2판 6절), and the
+// candidate saves an AI's lesson as a candidate: saves start confirmed now, and the
 // candidates a DB still holds keep their behavior.
 func candidate(t *testing.T, s *Store, title string) Memory {
 	t.Helper()
@@ -126,7 +126,7 @@ func TestProposal_파일_반영은_파일만_바꾸고_그사이_바뀌었으면
 
 func TestProposal_방향_제안을_승인하면_결정으로_남는다(t *testing.T) {
 	s, _ := newTestStore(t)
-	p, _ := s.Propose(ProposalInput{Kind: ProposalDirection, Title: "Atlas보다 Orbit 먼저", Body: "이유"})
+	p, _ := s.Propose(ProposalInput{Kind: ProposalDirection, Title: "Folio보다 Panel 먼저", Body: "이유"})
 	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestProposal_파일_반영에는_본문_덮어쓰기를_받지_않는다(t 
 	}
 }
 
-// 설계 · Orbit 3차 O3-3: 합친 기억은 합치는 기억들의 태그를 잇되 옛 표식(imported:*)은 뺀다. 합친 제목이 합치는 기억 하나의
+// 합친 기억은 합치는 기억들의 태그를 잇되 옛 표식(imported:*)은 뺀다. 합친 제목이 합치는 기억 하나의
 // 제목과 같으면 그 기억에 합친 본문·태그를 새 판으로 쌓고, 원장 되돌리기로 옛 판으로 돌아온다.
 func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억에_쌓는다(t *testing.T) {
 	s, _ := newTestStore(t)
@@ -203,12 +203,12 @@ func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억�
 		return m
 	}
 	cur := save("커밋은 경로를 명시한다", "git")
-	old := save("커밋할 때 경로를 쓴다", "Git", "커밋", "imported:server-knowledge", "space:onidot")
-	other := save("화면은 키트로 만든다", "studio")
-	older := save("화면은 옛 부품으로 만든다", "studio", "imported:claude-memory")
+	old := save("커밋할 때 경로를 쓴다", "Git", "커밋", "imported:server-documents", "space:globex")
+	other := save("문서는 서식으로 만든다", "studio")
+	older := save("문서는 옛 서식으로 만든다", "studio", "imported:claude-memory")
 
 	p, _ := s.Propose(ProposalInput{Kind: ProposalMerge, Title: "새 제목으로 합치기", MemoryIDs: []string{other.ID, older.ID},
-		Payload: Payload{MergedTitle: "화면은 Studio 키트로 만든다", MergedBody: "합친 본문"}})
+		Payload: Payload{MergedTitle: "문서는 공용 서식으로 만든다", MergedBody: "합친 본문"}})
 	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +224,7 @@ func TestProposal_합치기는_태그를_잇고_같은_제목이면_그_기억�
 		t.Fatal(err)
 	}
 	m, _ := s.Get(cur.ID)
-	if res.Created != "" || m.Body != "git add -A 금지" || strings.Join(m.Tags, ",") != "git,커밋,space:onidot" || m.State != StateCurrent {
+	if res.Created != "" || m.Body != "git add -A 금지" || strings.Join(m.Tags, ",") != "git,커밋,space:globex" || m.State != StateCurrent {
 		t.Fatalf("같은 제목 합치기 created=%q %+v", res.Created, m)
 	}
 	if o, _ := s.Get(old.ID); o.State != StateSuperseded || o.SupersededBy != cur.ID {

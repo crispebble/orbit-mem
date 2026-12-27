@@ -1,6 +1,6 @@
 package inject
 
-// 설계 · orbit-mem 2판 S1·S2의 수용 기준(AC-1·AC-2·AC-4·AC-5·AC-8)을 주입 쪽에서 잰다.
+// 2판의 수용 기준(AC-1·AC-2·AC-4·AC-5·AC-8)을 주입 쪽에서 잰다.
 
 import (
 	"fmt"
@@ -15,8 +15,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// thousand fills a store with 1,000 memories shaped like a real-use DB: many
-// confirmed global rules with bodies around 574 characters, decisions, facts and lessons.
+// thousand fills a store with 1,000 memories: many confirmed global rules with
+// bodies of about 600 characters, decisions, facts and lessons.
 func thousand(t *testing.T, s *memory.Store) []memory.Memory {
 	t.Helper()
 	var rules []memory.Memory
@@ -37,7 +37,7 @@ func thousand(t *testing.T, s *memory.Store) []memory.Memory {
 			kind, scope, quote = memory.KindLesson, here, false
 		}
 		word := fmt.Sprintf("%c%c%c", 0xAC00+(i*37)%11172, 0xAC00+(i*91+5)%11172, 0xAC00+(i*53+11)%11172) // 기억마다 다른 낱말
-		m := save(t, s, kind, fmt.Sprintf("%s %s 배포 상단바 시안 메모", kind, word), body, scope, quote)
+		m := save(t, s, kind, fmt.Sprintf("%s %s 배포 하단바 초안 메모", kind, word), body, scope, quote)
 		if kind == memory.KindRule {
 			rules = append(rules, m)
 		}
@@ -61,7 +61,7 @@ func TestAC1_어떤_주입도_한도를_넘지_않고_제목만_목록이_없다
 	}
 	cfg := config.Default()
 	cfg.RecallChars = 50000 // 설정이 커도 훅 문맥 한도는 넘지 않는다
-	p := PromptInjectionFor(s, cfg, here, "배포 상단바 시안 메모", "claude", "", Options{})
+	p := PromptInjectionFor(s, cfg, here, "배포 하단바 초안 메모", "claude", "", Options{})
 	if p.Chars == 0 || p.Chars > MaxHookRunes {
 		t.Fatalf("prompt chars %d (max %d)", p.Chars, MaxHookRunes)
 	}
@@ -154,8 +154,8 @@ func TestAC8_세션_시작_뒤_확정된_기억은_새_기억으로_도구_직�
 	SessionBundle(s, config.Default(), here, "claude", "A")
 	later(s, time.Minute)
 	// 세션 B가 문서 위치 규칙을 저장한다.
-	doc, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "Orbit 문서는 Orbit Space에 쓴다", Body: "onidot Space에 쓰지 않는다",
-		Topic: "atlas 문서 위치", Tools: []string{"mcp__atlas__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "Orbit 문서는 Orbit Space에"}})
+	doc, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "Panel 문서는 Panel Space에 쓴다", Body: "globex Space에 쓰지 않는다",
+		Topic: "folio 문서 위치", Tools: []string{"mcp__folio__write_page"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "Panel 문서는 Panel Space에"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,15 +175,15 @@ func TestAC8_세션_시작_뒤_확정된_기억은_새_기억으로_도구_직�
 		t.Fatalf("session C started after the save:\n%s", c.Text)
 	}
 
-	tool := ToolInjection(s, config.Default(), here, "claude", "A", "mcp__atlas__write_page", "")
-	if !strings.Contains(tool.Text, doc.ID) || !strings.Contains(tool.Text, "onidot Space에 쓰지 않는다") || tool.Chars > MaxToolRunes {
+	tool := ToolInjection(s, config.Default(), here, "claude", "A", "mcp__folio__write_page", "")
+	if !strings.Contains(tool.Text, doc.ID) || !strings.Contains(tool.Text, "globex Space에 쓰지 않는다") || tool.Chars > MaxToolRunes {
 		t.Fatalf("tool context:\n%s", tool.Text)
 	}
 	RecordShown(s, "claude", "A", tool)
-	if again := ToolInjection(s, config.Default(), here, "claude", "A", "mcp__atlas__write_page", ""); again.Text != "" {
+	if again := ToolInjection(s, config.Default(), here, "claude", "A", "mcp__folio__write_page", ""); again.Text != "" {
 		t.Fatalf("tool context repeated in the session:\n%s", again.Text)
 	}
-	if b := ToolInjection(s, config.Default(), here, "claude", "B", "mcp__atlas__read", ""); b.Text != "" {
+	if b := ToolInjection(s, config.Default(), here, "claude", "B", "mcp__folio__read", ""); b.Text != "" {
 		t.Fatalf("another tool:\n%s", b.Text)
 	}
 }
@@ -191,37 +191,37 @@ func TestAC8_세션_시작_뒤_확정된_기억은_새_기억으로_도구_직�
 func TestToolInjection_접두_트리거와_개수_글자_한도(t *testing.T) {
 	s := store(t)
 	for i := 0; i < 5; i++ {
-		_, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: fmt.Sprintf("atlas 규칙 %d", i), Body: strings.Repeat("길다 ", 200),
-			Topic: fmt.Sprintf("atlas %d", i), Tools: []string{"mcp__atlas__*"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "x"}})
+		_, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: fmt.Sprintf("folio 규칙 %d", i), Body: strings.Repeat("길다 ", 200),
+			Topic: fmt.Sprintf("folio %d", i), Tools: []string{"mcp__folio__*"}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "x"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	got := ToolInjection(s, config.Default(), here, "claude", "s", "mcp__atlas__write_page", "")
+	got := ToolInjection(s, config.Default(), here, "claude", "s", "mcp__folio__write_page", "")
 	// 줄은 2개까지, 나머지 셋은 가리키기 줄로(1-6 b6r).
 	if len(got.MemoryIDs) != 5 || strings.Count(got.Text, "\n  길다") != MaxToolMemories || got.Chars > MaxToolRunes {
 		t.Fatalf("ids=%d chars=%d:\n%s", len(got.MemoryIDs), got.Chars, got.Text)
 	}
-	if ToolInjection(s, config.Default(), here, "claude", "s", "mcp__atlassian__x", "").Text != "" {
+	if ToolInjection(s, config.Default(), here, "claude", "s", "mcp__folioplus__x", "").Text != "" {
 		t.Fatal("a prefix must stop at the server name")
 	}
 }
 
-// AC-2 알약 재현: 옛 결정 둘(전역·확정, 주제 없음)을 새 결정 하나가 supersedes로 대체하면, 고정 질의 6개 × 폴더 4곳의
+// AC-2: 옛 결정 둘(전역·확정, 주제 없음)을 새 결정 하나가 supersedes로 대체하면, 고정 질의 6개 × 폴더 4곳의
 // 회상·세션 시작 어디에도 옛 판이 나오지 않는다.
-func TestAC2_알약_재현_옛_결정은_어디에도_나오지_않는다(t *testing.T) {
+func TestAC2_대체된_옛_결정은_어디에도_나오지_않는다(t *testing.T) {
 	s := store(t)
-	old1 := save(t, s, memory.KindDecision, "상단바 상태는 아일랜드 알약으로 한다", "제목 막대 에이전트 현황을 알약으로", memory.ScopeGlobal, true)
-	old2 := save(t, s, memory.KindDecision, "제목 막대 에이전트 현황은 알약 아일랜드", "상단바 시안 v3 승인", memory.ScopeGlobal, true)
+	old1 := save(t, s, memory.KindDecision, "하단바 상태는 모서리 버튼으로 한다", "제목 막대 에이전트 현황을 버튼으로", memory.ScopeGlobal, true)
+	old2 := save(t, s, memory.KindDecision, "제목 막대 에이전트 현황은 버튼 모서리", "하단바 초안 v3 승인", memory.ScopeGlobal, true)
 	later(s, time.Hour)
-	cur, _, err := s.SaveWith(memory.SaveInput{Kind: memory.KindDecision, Title: "상단바 상태는 알약으로 하지 않는다", Body: "제목 막대 에이전트 현황은 레일에 둔다",
-		Topic: "상단바 상태 표시", Supersedes: []string{old1.ID, old2.ID}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "알약은 안 해"}})
+	cur, _, err := s.SaveWith(memory.SaveInput{Kind: memory.KindDecision, Title: "하단바 상태는 버튼으로 하지 않는다", Body: "제목 막대 에이전트 현황은 타일에 둔다",
+		Topic: "하단바 상태 표시", Supersedes: []string{old1.ID, old2.ID}, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "버튼은 안 해"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	queries := []string{"상단바 시안", "제목 막대 에이전트 현황", "알약 아일랜드", "상단 상태 표시", "상단바 알약 다시", "에이전트 현황 시안 v3"}
-	scopes := []string{"project:github.com/onidot-labs/orbit-studio", "project:/Users/me/_workspace/onidot",
-		"project:/Users/me/_workspace/onidot/prototypes/orbit-desktop-v4-2026-11-03", "project:github.com/me/unrelated"}
+	queries := []string{"하단바 초안", "제목 막대 에이전트 현황", "버튼 모서리", "하단 상태 표시", "하단바 버튼 다시", "에이전트 현황 초안 v3"}
+	scopes := []string{"project:github.com/globex-labs/panel-studio", "project:/Users/me/projects/globex",
+		"project:/Users/me/projects/globex/drafts/panel-desktop-v4-2026-11-03", "project:github.com/me/unrelated"}
 	seen := 0
 	for _, sc := range scopes {
 		start := SessionStartInjection(s, config.Default(), sc)
@@ -234,7 +234,7 @@ func TestAC2_알약_재현_옛_결정은_어디에도_나오지_않는다(t *tes
 			}
 		}
 	}
-	found, _ := s.Find(memory.FindInput{Query: "상단바 알약", AllProjects: true})
+	found, _ := s.Find(memory.FindInput{Query: "하단바 버튼", AllProjects: true})
 	for _, m := range found {
 		if m.ID == old1.ID || m.ID == old2.ID {
 			seen++
@@ -245,7 +245,7 @@ func TestAC2_알약_재현_옛_결정은_어디에도_나오지_않는다(t *tes
 	}
 	// 새 결정은 세션 시작 「최근 결정」 줄(A층, 1-6 b6r)이나 요청 회상으로 온다.
 	start := SessionStartInjection(s, config.Default(), scopes[0])
-	if p := PromptInjectionFor(s, config.Default(), scopes[0], "상단바 상태는 알약으로 하지 않는다", "claude", "", Options{}); !slices.Contains(append(p.MemoryIDs, start.MemoryIDs...), cur.ID) {
+	if p := PromptInjectionFor(s, config.Default(), scopes[0], "하단바 상태는 버튼으로 하지 않는다", "claude", "", Options{}); !slices.Contains(append(p.MemoryIDs, start.MemoryIDs...), cur.ID) {
 		t.Fatalf("the new decision is not recalled:\n%s\n%s", start.Text, p.Text)
 	}
 }

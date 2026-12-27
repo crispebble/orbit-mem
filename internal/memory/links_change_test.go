@@ -1,6 +1,6 @@
 package memory
 
-// 저장·고침에 딸린 연결은 저장·고침과 같은 변경 하나다(명세 · orbit-mem 2판 10절, 계획 T3이 T6으로 넘긴 것).
+// 저장·고침에 딸린 연결은 저장·고침과 같은 변경 하나다(계획 T3이 T6으로 넘긴 것).
 
 import (
 	"slices"
@@ -9,7 +9,7 @@ import (
 
 func TestSave_연결은_저장과_같은_변경_하나이고_되돌리면_함께_사라진다(t *testing.T) {
 	s := supStore(t)
-	peer, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	peer, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Folio", "노트"))
 	n := ledgerLines(t, s)
 	in := aiLearns(KindFact, "배포는 화요일", "배포")
 	in.Who = aiIn("s-1")
@@ -33,7 +33,7 @@ func TestSave_연결은_저장과_같은_변경_하나이고_되돌리면_함께
 func TestUpdate_잇고_떼는_일이_고침과_같은_변경_하나이고_연결만_바꿔도_변경_하나다(t *testing.T) {
 	s := supStore(t)
 	a, _ := mustSave(t, s, aiLearns(KindFact, "배포는 화요일", "배포"))
-	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Atlas", "노트"))
+	b, _ := mustSave(t, s, aiLearns(KindFact, "릴리스 노트는 Folio", "노트"))
 	c, _ := mustSave(t, s, aiLearns(KindFact, "승인은 사람이", "승인"))
 	n := ledgerLines(t, s)
 	body := "배포는 수요일"

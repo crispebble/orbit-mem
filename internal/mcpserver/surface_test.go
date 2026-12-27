@@ -43,7 +43,7 @@ func worstScope() string {
 	return "project:github.com/" + strings.Repeat("deep-path/", 11) + "repo-x"
 }
 
-// 실사용 데이터 최대치를 닮은 자료를 만든다: 최악 find 8건 이상과 최악 한 건(출처 27개·links 10개).
+// 나쁜 경우의 자료를 만든다: 최악 find 8건 이상과 최악 한 건(출처 27개·links 10개).
 func seedWorst(t *testing.T, s *memory.Store) (worstID string) {
 	t.Helper()
 	var others []string
@@ -64,7 +64,7 @@ func seedWorst(t *testing.T, s *memory.Store) (worstID string) {
 		tags = append(tags, fmt.Sprintf("tag%d", i)+strings.Repeat("나", 40))
 	}
 	w, err := s.Save(memory.SaveInput{Kind: "fact", Title: worstTitle(99), Body: worstBody(), Scope: worstScope(), Tags: tags,
-		Topic: strings.Repeat("<주제>", 20), Tools: []string{"mcp__atlas__write_page", "mcp__atlas__*"},
+		Topic: strings.Repeat("<주제>", 20), Tools: []string{"mcp__folio__write_page", "mcp__folio__*"},
 		Source: memory.Source{Kind: "file", Ref: "/0/" + strings.Repeat("긴경로/", 70), Excerpt: worstExcerpt(0)}, Extra: extra})
 	if err != nil {
 		t.Fatal(err)

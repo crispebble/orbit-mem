@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// 기획 · orbit-mem 4.3 H3: 하루 한 번 표시는 meta에 그날을 먼저 쓰는 쪽이 이긴다. 다음 날은 다시 이긴다.
+// 하루 한 번 표시는 meta에 그날을 먼저 쓰는 쪽이 이긴다. 다음 날은 다시 이긴다.
 func TestClaimDay_같은_날은_한_번만_이긴다(t *testing.T) {
 	s, _ := newTestStore(t)
 	if ok, err := s.ClaimDay(MetaTidyDay, "2026-11-08"); err != nil || !ok {
@@ -47,7 +47,7 @@ func TestClaimDay_동시에_불러도_하나만_이긴다(t *testing.T) {
 	}
 }
 
-// 기획 · orbit-mem 4.3 H1 ⑥: 30일 지난 세션 묶음을 지운다.
+// 30일 지난 세션 묶음을 지운다.
 func TestTidy_오래된_세션_묶음을_지운다(t *testing.T) {
 	s, c := newTestStore(t)
 	if err := s.SaveSessionBundle("claude", "old", "문맥", nil); err != nil {

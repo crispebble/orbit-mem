@@ -14,8 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 겹친 현재값을 정리하는 두 길(스키마 8 이전, 들여오기)도 대화 저장의 대체처럼 진 쪽의 상시 핵심 자리를 이긴 쪽에 잇는다
-// (명세 · orbit-mem 2판 11절, AC-40).
+// 겹친 현재값을 정리하는 두 길(스키마 8 이전, 들여오기)도 대화 저장의 대체처럼 진 쪽의 상시 핵심 자리를 이긴 쪽에 잇는다.
 
 // pinSeed builds a schema 7 DB for a pin test: memories saved a minute apart (the later one is the newer), pins, open
 // conflict marks and topics written after the downgrade, as 0.22 could leave them.

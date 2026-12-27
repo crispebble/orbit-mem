@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// 옛 Knowledge(TS)의 점수 규칙을 그대로 옮겼는지 확인한다.
+// 부분 일치 점수 규칙을 확인한다.
 func TestRelevance_한글_조사가_붙어도_앞부분_두글자로_반점을_준다(t *testing.T) {
 	doc := Doc{Title: "배포 전 전체 시험은 단독으로", Body: "무거운 작업과 겹치지 않게 돌린다"}
 	r := Relevance(doc, "시험을")

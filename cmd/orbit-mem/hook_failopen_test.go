@@ -23,7 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// 훅 fail-open(설계 10.2, 15절 L-10, ORBIT-23 D5): 시간 초과·DB 잠금·판 불일치·옛 꼴 DB에서도 훅은 빈 문맥으로
+// 훅 fail-open: 시간 초과·DB 잠금·판 불일치·옛 꼴 DB에서도 훅은 빈 문맥으로
 // 성공해 끝난다(Claude Code에서 종료 2는 요청·도구를 막는다). 훅 사건마다, 두 호스트 모두 본다.
 
 type hookCase struct {

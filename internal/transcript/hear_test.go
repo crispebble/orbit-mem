@@ -15,8 +15,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/inject"
 )
 
-// 대화 기록에서 사람 글 고르기(계획 · 묻지 않고 알아서 하는 기억 관리 T2, 명세 V-2·V-3·V-4). 고정 자료(testdata/fixtures)는 실제
-// 대화 기록에서 줄 구조만 남기고 글자를 <TEXT len=N>으로 가린 것이다(실측 measure-a). 시험은 가린 자리를 지어낸 글로 채워 읽는다.
+// 대화 기록에서 사람 글 고르기. 고정 자료(testdata/fixtures)는 호스트
+// 대화 기록의 줄 구조만 남기고 글자를 <TEXT len=N>으로 가린 것이다. 시험은 가린 자리를 지어낸 글로 채워 읽는다.
 
 var placeholder = regexp.MustCompile(`^<TEXT len=(\d+)(?: head="(.*)")?>$|^<QUESTION (\d+)>$`)
 
@@ -98,7 +98,7 @@ func fixture(t *testing.T, name string) [][]byte {
 }
 
 // askLine is an assistant line calling the question card tool with id: the fixtures of card answers were cut
-// after it (the line before the answer is that call in the records, measure-a).
+// after it (the line before the answer is that call in the records).
 func askLine(id string) []byte {
 	return line(map[string]any{"type": "assistant", "isSidechain": false, "uuid": "a-" + id, "timestamp": "2026-12-11T10:18:40.000Z",
 		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": id, "name": "AskUserQuestion",
@@ -177,7 +177,7 @@ func TestTranscriptHear_고정_자료마다_사람_글만_고른다(t *testing.T
 }
 
 // 위 시험이 빈 결과를 줄 구조로 얻는지 확인한다: 거른 줄의 글 상당수는 inject.PersonWords만으로는 사람 글로 통과한다
-// (실측의 어긋남 표: 도구 결과·서브에이전트 일 설명·-p 글·이어받은 대화의 sdk 줄). 그래서 줄 종류부터 거른다.
+// (도구 결과·서브에이전트 일 설명·-p 글·이어받은 대화의 sdk 줄). 그래서 줄 종류부터 거른다.
 func TestTranscriptHear_거른_줄의_글은_PersonWords만으로는_통과한다(t *testing.T) {
 	for _, c := range []struct{ name, text string }{
 		{"05_tool_result", "가린 말 05 21 자리 글이다"},
