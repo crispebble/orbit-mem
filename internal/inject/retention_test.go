@@ -176,4 +176,11 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 			t.Errorf("세션 %q, %d일: %s", session, days, got)
 		}
 	}
+	// 옛 세션을 물을 때는 그 기억이 이미 치워졌을 수 있다: 진단이 앞 단계에서 멈춰도 말한다.
+	if _, err := s.DB().Exec(`UPDATE memories SET state='superseded' WHERE id=?`, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := noted("old", 30); got != "[30]" {
+		t.Errorf("대체된 기억 = %q", got)
+	}
 }

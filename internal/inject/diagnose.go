@@ -86,6 +86,10 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		d.Stages = append(d.Stages, Stage{Name: name, Status: status, Code: code, Args: args})
 	}
 	defer d.finish()
+	// 어느 단계에서 멈추든 말한다: 옛 세션을 물을 때는 그 기억이 이미 대체됐거나 범위 밖일 수 있다.
+	if in.Session != "" && cfg.HistoryDays > 0 && recordsGone(s, in.Session) {
+		d.Notes = append(d.Notes, Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}})
+	}
 	m, err := s.Get(in.ID)
 	switch {
 	case err != nil:
@@ -213,9 +217,6 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		add(StageDelivered, No, "not_delivered")
 	} else {
 		add(StageDelivered, Unknown, "no_record")
-	}
-	if cfg.HistoryDays > 0 && recordsGone(s, in.Session) {
-		d.Notes = append(d.Notes, Note{Code: "records_kept", Args: []string{strconv.Itoa(cfg.HistoryDays)}})
 	}
 
 	used := sessionEvents(s, in.Session, "", m.ID, memory.EventMemoryUsed)
