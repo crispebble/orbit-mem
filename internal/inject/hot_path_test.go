@@ -13,6 +13,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 var memoryIDs = regexp.MustCompile(`m-[0-9a-f]+`)
@@ -21,6 +22,7 @@ var memoryIDs = regexp.MustCompile(`m-[0-9a-f]+`)
 // reading every scored memory again and measuring every hit.
 func recallBothWays(t *testing.T, s *memory.Store, cfg config.Config, prompt string, mean memory.MeaningFunc, bundle []string, fast bool) (Injection, recallPlan) {
 	t.Helper()
+	testtier.Heavy(t, "SQLite")
 	pl := at(cfg, here)
 	byID, _, by, err := candidatesAt(s, pl, Options{Meaning: mean}, bundle)
 	if err != nil {
