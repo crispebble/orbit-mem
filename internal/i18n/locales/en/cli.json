@@ -267,6 +267,7 @@
   "cli.why.out_of_scope": "out of scope: the memory is %s, this session is %s",
   "cli.why.journal": "a journal entry, never recalled into a conversation",
   "cli.why.expired": "a volatile memory that ran out on %s",
+  "cli.why.held_for_review": "held until confirmed: its review period is %s days, shorter than 90, and its review date %s passed",
   "cli.why.superseded": "an older value: %s is the newest of topic %s",
   "cli.why.in_bundle": "in the session-start bundle",
   "cli.why.not_in_bundle": "not in the session-start bundle",

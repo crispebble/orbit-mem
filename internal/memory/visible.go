@@ -32,6 +32,9 @@ type Visibility struct {
 	Successor string
 	// ReviewDue is set when the review day has passed. The memory still shows as current.
 	ReviewDue bool
+	// HeldForReview is set when nothing may put the memory into a session on its own (Memory.HeldForReview).
+	// The memory still shows as current to what looks for it.
+	HeldForReview bool
 	// Conflicts holds the ids of the newer values that disagree with the memory, while it is a current value
 	// (명세 C-5). Of fills it only for a Viewer made by WithConflicts, and only for the ids that call named.
 	Conflicts []string
@@ -61,7 +64,7 @@ func (s *Store) Viewer() (Viewer, error) {
 // shows as expired and its state is left alone, a user's words included), then an older value of its
 // topic. Only a memory with a superseded_by costs a DB read (Successor).
 func (v Viewer) Of(m Memory) Visibility {
-	out := Visibility{Why: v.Why(m), ReviewDue: m.Freshness(v.now) == FreshReviewDue}
+	out := Visibility{Why: v.Why(m), ReviewDue: m.Freshness(v.now) == FreshReviewDue, HeldForReview: m.HeldForReview(v.now)}
 	if next, ok := v.Successor(m); ok {
 		out.Successor = next.ID
 	}
@@ -133,11 +136,11 @@ func (v Viewer) Why(m Memory) Why {
 }
 
 // RecallKinds are the kinds, by id, of the memories of list a recall may show at some place: the current values that
-// are not journals.
+// are not journals and are not held for review.
 func (v Viewer) RecallKinds(list []Memory) map[string]string {
 	out := make(map[string]string, len(list))
 	for _, m := range list {
-		if m.Kind != KindJournal && v.Why(m) == WhyCurrent {
+		if m.Kind != KindJournal && v.Why(m) == WhyCurrent && !m.HeldForReview(v.now) {
 			out[m.ID] = m.Kind
 		}
 	}

@@ -267,6 +267,7 @@
   "cli.why.out_of_scope": "범위 밖: 기억은 %s, 이 세션은 %s",
   "cli.why.journal": "일지라 대화에 회상하지 않음",
   "cli.why.expired": "휘발 기억의 날이 %s에 지남",
+  "cli.why.held_for_review": "재검토 주기를 %s일(90일 미만)로 정한 기억이고 재검토일 %s이 지나, 확인 전까지 자동으로 넣지 않음",
   "cli.why.superseded": "옛 판: 최신 판 %s가 주제 「%s」를 대신함",
   "cli.why.in_bundle": "세션 시작 묶음에 있음",
   "cli.why.not_in_bundle": "세션 시작 묶음에 없음",

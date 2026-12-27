@@ -75,7 +75,7 @@ func roleLines(s *memory.Store, vw memory.Viewer) (string, []string) {
 	}
 	var lines, ids []string
 	for _, m := range core {
-		if !vw.Of(m).Current() {
+		if vis := vw.Of(m); !vis.Current() || vis.HeldForReview {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("- %s — %s\n", clipTitle(m.Title, recallTitleRunes), m.ID))

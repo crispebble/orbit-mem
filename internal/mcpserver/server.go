@@ -429,7 +429,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		if current && len(sides) > 0 { // 현재 값에만 붙인다
 			conflict = conflictNote(cv.ShownSides(m.ID, seeFrom))
 		}
-		if current && m.Freshness(now) == memory.FreshReviewDue { // 빼지 않고 표시만 한다(L-2)
+		if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
 			note = reviewNote
 		}
 		out.Items = append(out.Items, findItemWith(m, detail, note, conflict))
@@ -591,7 +591,7 @@ type SaveIn struct {
 	// Retention, TTLDays, ReviewAfterDays and Topic are the lifecycle.
 	Retention       string `json:"retention,omitempty" jsonschema:"volatile(이번 주만)·normal(기본)·durable"`
 	TTLDays         int    `json:"ttlDays,omitempty" jsonschema:"volatile 유지일(1~7)"`
-	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수"`
+	ReviewAfterDays int    `json:"reviewAfterDays,omitempty" jsonschema:"재검토까지 일수. 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다"`
 	Topic           string `json:"topic,omitempty" jsonschema:"주제 키. 규칙·결정은 필수"`
 	// Supersedes names old memories to replace, Tools the tools that bring the memory up.
 	Supersedes     []string `json:"supersedes,omitempty" jsonschema:"대체하는 옛 기억 id(주제가 달라도)"`

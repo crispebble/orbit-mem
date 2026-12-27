@@ -13,7 +13,8 @@ import (
 )
 
 // saveRuleOn saves a confirmed global rule triggered by tool; with reviewDue its review day is one day after
-// it was saved.
+// it was saved. The period it keeps is the default one: a rule given a shorter period would be left out once due
+// (held for review), not ranked.
 func saveRuleOn(t *testing.T, s *memory.Store, title, tool string, reviewDue bool) memory.Memory {
 	t.Helper()
 	later(s, time.Minute)
@@ -25,6 +26,11 @@ func saveRuleOn(t *testing.T, s *memory.Store, title, tool string, reviewDue boo
 	m, err := s.Save(in)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if reviewDue {
+		if _, err := s.DB().Exec(`UPDATE memories SET review_days=? WHERE id=?`, memory.DefaultReviewDays, m.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return m
 }

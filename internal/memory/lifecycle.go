@@ -2,6 +2,7 @@ package memory
 
 // 보존 등급·재검토일·주제. 휘발 기억은 정한 날이 지나면 회상에서 빠지고,
 // 재검토일이 지난 기억(마지막 확인 뒤 90일, 보통 기억도)은 회상에 「재검토 후보」로 표시되며, 같은 범위·주제의 여러 버전은 최신 하나만 회상한다.
+// 그 가운데 주기를 90일보다 짧게 정한 것은 확인 전까지 자동으로 넣지 않는다(HeldForReview).
 // 오래 쓰지 않은 후보는 낡음이 된다.
 
 import (
@@ -32,7 +33,7 @@ const (
 const (
 	FreshOK        = ""
 	FreshExpired   = "expired"    // 휘발 기억의 날이 지남: 회상하지 않는다
-	FreshReviewDue = "review_due" // 재검토일이 지남: 회상은 하되 낡음 후보로 표시한다
+	FreshReviewDue = "review_due" // 재검토일이 지남: 낡음 후보로 표시한다. 자동 주입에서 빼는지는 HeldForReview가 가른다
 )
 
 const dayMs = int64(24 * time.Hour / time.Millisecond)
@@ -138,6 +139,15 @@ func (m Memory) Freshness(now time.Time) string {
 	return FreshOK
 }
 
+// HeldForReview says whether m is kept out of everything that is put into a session on its own until someone
+// confirms it: it was given a review period shorter than DefaultReviewDays and it is due for review at now. A
+// short period says that the memory may stop being true soon. One with no period of its own, or a period of
+// DefaultReviewDays or longer, is only marked and ranked lower. It stays findable: nothing about the memory
+// changes, and a confirmation moves its review date (confirm).
+func (m Memory) HeldForReview(now time.Time) bool {
+	return m.ReviewDays > 0 && m.ReviewDays < DefaultReviewDays && m.Freshness(now) == FreshReviewDue
+}
+
 // AgeWeight is the age decay of recall ranking: full weight for 30 days since
 // the memory last changed or came up again, half to 180 days, then a quarter.
 // Relevance still leads; the weight only reorders memories of equal relevance.
@@ -219,8 +229,8 @@ type ReviewResult struct {
 
 // ReviewDue settles the lifecycle: an expired volatile memory is removed by the daily tidy (ChannelDaily, one
 // ledger line each, kind ChangeExpire), the user's words included (「만료되면 removed」). A
-// memory past its review date gets no proposal; recall marks it 「재검토 후보」 and the AI checks it with the user
-// while working.
+// memory past its review date gets no proposal and keeps its state; recall marks it 「재검토 후보」 (or leaves it
+// out, HeldForReview) and the AI checks it with the user while working.
 func (s *Store) ReviewDue() (ReviewResult, error) {
 	var res ReviewResult
 	live, err := s.List(StateCurrent)

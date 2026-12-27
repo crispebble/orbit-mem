@@ -56,7 +56,7 @@ orbit-mem 기억은 이 컴퓨터의 모든 호스트·세션·서브에이전�
 | `volatile` | 이번 주만 맞는 일(`ttlDays` 1~7) |
 | `durable` | 오래 갈 결정·규칙 |
 
-마지막 확인 뒤 90일(`reviewAfterDays`, AI 저장은 365일까지)이 지나면 「재검토 후보」로 표시된다. 맞으면 `action=reviewed`, 아니면 고치거나 치운다.
+마지막 확인 뒤 90일(`reviewAfterDays`, AI 저장은 365일까지)이 지나면 「재검토 후보」로 표시된다. `reviewAfterDays`를 90일 미만으로 정한 기억은 그날부터 확인 전까지 자동으로 넣지 않는다. 맞으면 `action=reviewed`, 아니면 고치거나 치운다.
 
 ### 적용 대상
 

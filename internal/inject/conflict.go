@@ -5,6 +5,7 @@ package inject
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
@@ -17,7 +18,7 @@ const conflictTitleRunes = 40
 // the recall is about to show), and what each note says. A newer value is named only when the session may see it:
 // it is a current value (or only the older value of a topic the old memory heads) and inside the session's place
 // (memory.Viewer.ShownSides), so a note never carries the title of a memory that is stale, expired, or from
-// another project. A pair that fails that gets no line. The zero value says nothing.
+// another project, nor of one held for review. A pair that fails that gets no line. The zero value says nothing.
 type conflictReader struct {
 	vw memory.Viewer
 	pl place.Place
@@ -51,7 +52,7 @@ func readerOf(s *memory.Store, sides map[string][]memory.Memory, err error, pl p
 // of is the note for memory id without its frame (「어긋나는 새 사실: 「제목」(id)」, with 「 외 N건」), false when
 // it has no open conflict whose newer value may be shown.
 func (c conflictReader) of(id string) (string, bool) {
-	shown := c.vw.ShownSides(id, &c.pl)
+	shown := slices.DeleteFunc(c.vw.ShownSides(id, &c.pl), func(m memory.Memory) bool { return c.vw.Of(m).HeldForReview })
 	if len(shown) == 0 {
 		return "", false
 	}

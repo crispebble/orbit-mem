@@ -32,7 +32,8 @@ func rankedOff() config.Config {
 }
 
 // saveRank saves a global memory: confirmed (a user's words) or a candidate (a session). With reviewDue its
-// review day is one day after it was saved and the clock is moved past it.
+// review day is one day after it was saved and the clock is moved past it. The period it keeps is the default one:
+// a memory given a shorter period would be left out of the recall once due (held for review), not ranked.
 func saveRank(t *testing.T, s *memory.Store, title string, confirmed, reviewDue bool) memory.Memory {
 	t.Helper()
 	later(s, time.Minute)
@@ -47,6 +48,11 @@ func saveRank(t *testing.T, s *memory.Store, title string, confirmed, reviewDue 
 	m, err := s.Save(in)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if reviewDue {
+		if _, err := s.DB().Exec(`UPDATE memories SET review_days=? WHERE id=?`, memory.DefaultReviewDays, m.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, err := s.Get(m.ID)
 	if err != nil {

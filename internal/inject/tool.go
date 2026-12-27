@@ -89,8 +89,9 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 		exact bool
 	}
 	var triggered []trigger
+	now := s.Now()
 	for _, m := range active {
-		if len(m.Tools) == 0 || !inScope(m, pl) || m.Kind == memory.KindJournal {
+		if len(m.Tools) == 0 || !inScope(m, pl) || m.Kind == memory.KindJournal || m.HeldForReview(now) {
 			continue
 		}
 		if exact, ok := m.TriggeredByInput(tool, input); ok {

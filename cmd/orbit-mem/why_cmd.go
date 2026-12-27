@@ -95,7 +95,7 @@ func whyStage(name string) string {
 var whyKeys = map[string]string{
 	"not_found": "cli.why.not_found", "hidden": "cli.why.hidden", "stale": "cli.why.stale", "stored": "cli.why.stored",
 	"eligible": "cli.why.eligible", "session_rule": "cli.why.session_rule", "out_of_scope": "cli.why.out_of_scope", "journal": "cli.why.journal",
-	"expired": "cli.why.expired", "superseded": "cli.why.superseded", "in_bundle": "cli.why.in_bundle", "not_in_bundle": "cli.why.not_in_bundle",
+	"expired": "cli.why.expired", "held_for_review": "cli.why.held_for_review", "superseded": "cli.why.superseded", "in_bundle": "cli.why.in_bundle", "not_in_bundle": "cli.why.not_in_bundle",
 	"no_prompt": "cli.why.no_prompt", "weak_match": "cli.why.weak_match", "matched": "cli.why.matched", "candidate": "cli.why.candidate", "candidate_miss": "cli.why.candidate_miss", "candidate_off": "cli.why.candidate_off",
 	"meaning_sure": "cli.why.meaning_sure", "meaning_candidate": "cli.why.meaning_candidate", "meaning_low": "cli.why.meaning_low",
 	"meaning_filled": "cli.why.meaning_filled", "meaning_full": "cli.why.meaning_full", "meaning_domain": "cli.why.meaning_domain",
