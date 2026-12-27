@@ -2,19 +2,19 @@
   "about": "공개 고정 평가 묶음(모델 호출 없음, 개인 내용 없음). 가짜 기억과 사례만 있다. 정답(expect·allow·forbid)은 지금 회상 코드가 맞히는지가 아니라 참을 기준으로 적었다. 사례 칸과 지표는 README.md에 있다.",
   "now": "2026-11-03T09:00:00+09:00",
   "seed": "orbit-mem-public-1",
-  "cases": 223,
+  "cases": 224,
   "split": {
-    "units": 133,
+    "units": 134,
     "trainUnits": 93,
-    "testUnits": 40,
+    "testUnits": 41,
     "test": {
-      "answered": 31,
+      "answered": 32,
       "empty": 15,
       "subagent": 11,
       "duplicate": 13
     },
     "pointsPerCase": {
-      "answered": 3.2258,
+      "answered": 3.125,
       "empty": 6.6667,
       "subagent": 9.0909,
       "duplicate": 7.6923
@@ -28,27 +28,27 @@
           "cases": 108,
           "hit": {
             "num": 62,
-            "den": 73,
-            "value": 0.8493
+            "den": 72,
+            "value": 0.8611
           },
-          "injected": 180,
-          "correct": 74,
+          "injected": 178,
+          "correct": 73,
           "neutral": 22,
           "wrong": {
-            "num": 84,
-            "den": 180,
-            "value": 0.4667
+            "num": 83,
+            "den": 178,
+            "value": 0.4663
           },
-          "forbid": 20,
+          "forbid": 19,
           "forbidCases": 13,
           "empty": {
             "num": 25,
-            "den": 35,
-            "value": 0.7143
+            "den": 36,
+            "value": 0.6944
           },
           "chars": {
-            "n": 90,
-            "mean": 128.1,
+            "n": 91,
+            "mean": 128.0989,
             "median": 94,
             "max": 800
           },
@@ -78,20 +78,20 @@
             "value": 0.9
           },
           "b2Chars": {
-            "n": 18,
-            "mean": 151.2222,
-            "median": 170,
+            "n": 17,
+            "mean": 138.7647,
+            "median": 157,
             "max": 363
           },
           "sessionChars": {
             "n": 72,
-            "mean": 831.1944,
+            "mean": 827.875,
             "median": 770,
             "max": 1462
           },
           "startChars": {
             "n": 72,
-            "mean": 633.2639,
+            "mean": 633.2083,
             "median": 648,
             "max": 658
           }
@@ -159,13 +159,13 @@
             "injections": 87,
             "chars": {
               "n": 87,
-              "mean": 632.4943,
+              "mean": 632.4483,
               "median": 648,
               "max": 658
             },
             "injectionChars": {
               "n": 87,
-              "mean": 632.4943,
+              "mean": 632.4483,
               "median": 648,
               "max": 658
             },
@@ -173,36 +173,36 @@
             "deadCalls": 0
           },
           "request": {
-            "calls": 90,
-            "injections": 60,
+            "calls": 91,
+            "injections": 61,
             "chars": {
-              "n": 90,
-              "mean": 128.1,
+              "n": 91,
+              "mean": 128.0989,
               "median": 94,
               "max": 800
             },
             "injectionChars": {
-              "n": 60,
-              "mean": 192.15,
-              "median": 101.5,
+              "n": 61,
+              "mean": 191.0984,
+              "median": 102,
               "max": 800
             },
             "dead": 0,
             "deadCalls": 0
           },
           "tool": {
-            "calls": 18,
-            "injections": 14,
+            "calls": 17,
+            "injections": 13,
             "chars": {
-              "n": 18,
-              "mean": 151.2222,
-              "median": 170,
+              "n": 17,
+              "mean": 138.7647,
+              "median": 157,
               "max": 363
             },
             "injectionChars": {
-              "n": 14,
-              "mean": 194.4286,
-              "median": 183.5,
+              "n": 13,
+              "mean": 181.4615,
+              "median": 183,
               "max": 363
             },
             "dead": 0,
@@ -230,22 +230,22 @@
       },
       "test": {
         "requests": {
-          "cases": 46,
+          "cases": 47,
           "hit": {
             "num": 26,
-            "den": 31,
-            "value": 0.8387
+            "den": 32,
+            "value": 0.8125
           },
-          "injected": 82,
-          "correct": 28,
+          "injected": 85,
+          "correct": 29,
           "neutral": 14,
           "wrong": {
-            "num": 40,
-            "den": 82,
-            "value": 0.4878
+            "num": 42,
+            "den": 85,
+            "value": 0.4941
           },
-          "forbid": 12,
-          "forbidCases": 6,
+          "forbid": 14,
+          "forbidCases": 7,
           "empty": {
             "num": 12,
             "den": 15,
@@ -283,20 +283,20 @@
             "value": 0.8
           },
           "b2Chars": {
-            "n": 7,
-            "mean": 334.4286,
+            "n": 8,
+            "mean": 338,
             "median": 363,
             "max": 415
           },
           "sessionChars": {
-            "n": 30,
-            "mean": 876,
-            "median": 786,
+            "n": 31,
+            "mean": 880.4839,
+            "median": 787,
             "max": 1626
           },
           "startChars": {
-            "n": 30,
-            "mean": 640.8,
+            "n": 31,
+            "mean": 641.1613,
             "median": 648,
             "max": 652
           }
@@ -360,17 +360,17 @@
         },
         "paths": {
           "start": {
-            "calls": 36,
-            "injections": 36,
+            "calls": 37,
+            "injections": 37,
             "chars": {
-              "n": 36,
-              "mean": 635.6389,
+              "n": 37,
+              "mean": 636.0811,
               "median": 648,
               "max": 652
             },
             "injectionChars": {
-              "n": 36,
-              "mean": 635.6389,
+              "n": 37,
+              "mean": 636.0811,
               "median": 648,
               "max": 652
             },
@@ -396,17 +396,17 @@
             "deadCalls": 0
           },
           "tool": {
-            "calls": 7,
-            "injections": 7,
+            "calls": 8,
+            "injections": 8,
             "chars": {
-              "n": 7,
-              "mean": 334.4286,
+              "n": 8,
+              "mean": 338,
               "median": 363,
               "max": 415
             },
             "injectionChars": {
-              "n": 7,
-              "mean": 334.4286,
+              "n": 8,
+              "mean": 338,
               "median": 363,
               "max": 415
             },
@@ -435,30 +435,30 @@
       },
       "all": {
         "requests": {
-          "cases": 154,
+          "cases": 155,
           "hit": {
             "num": 88,
             "den": 104,
             "value": 0.8462
           },
-          "injected": 262,
+          "injected": 263,
           "correct": 102,
           "neutral": 36,
           "wrong": {
-            "num": 124,
-            "den": 262,
-            "value": 0.4733
+            "num": 125,
+            "den": 263,
+            "value": 0.4753
           },
-          "forbid": 32,
-          "forbidCases": 19,
+          "forbid": 33,
+          "forbidCases": 20,
           "empty": {
             "num": 37,
-            "den": 50,
-            "value": 0.74
+            "den": 51,
+            "value": 0.7255
           },
           "chars": {
-            "n": 129,
-            "mean": 125.9225,
+            "n": 130,
+            "mean": 125.9385,
             "median": 94,
             "max": 978
           },
@@ -494,14 +494,14 @@
             "max": 415
           },
           "sessionChars": {
-            "n": 102,
-            "mean": 844.3725,
-            "median": 776.5,
+            "n": 103,
+            "mean": 843.7087,
+            "median": 776,
             "max": 1626
           },
           "startChars": {
-            "n": 102,
-            "mean": 635.4804,
+            "n": 103,
+            "mean": 635.6019,
             "median": 648,
             "max": 658
           }
@@ -565,17 +565,17 @@
         },
         "paths": {
           "start": {
-            "calls": 123,
-            "injections": 123,
+            "calls": 124,
+            "injections": 124,
             "chars": {
-              "n": 123,
-              "mean": 633.4146,
+              "n": 124,
+              "mean": 633.5323,
               "median": 648,
               "max": 658
             },
             "injectionChars": {
-              "n": 123,
-              "mean": 633.4146,
+              "n": 124,
+              "mean": 633.5323,
               "median": 648,
               "max": 658
             },
@@ -583,17 +583,17 @@
             "deadCalls": 0
           },
           "request": {
-            "calls": 129,
-            "injections": 81,
+            "calls": 130,
+            "injections": 82,
             "chars": {
-              "n": 129,
-              "mean": 125.9225,
+              "n": 130,
+              "mean": 125.9385,
               "median": 94,
               "max": 978
             },
             "injectionChars": {
-              "n": 81,
-              "mean": 200.5432,
+              "n": 82,
+              "mean": 199.6585,
               "median": 118,
               "max": 978
             },
@@ -2352,6 +2352,21 @@
             "m-000000000011"
           ],
           "chars": 652
+        },
+        {
+          "session": "old-held-review",
+          "ids": [
+            "m-000000000083",
+            "m-000000000084",
+            "m-000000000085",
+            "m-000000000086",
+            "m-000000000222",
+            "m-000000000111",
+            "m-000000000018",
+            "m-000000000115",
+            "m-000000000011"
+          ],
+          "chars": 648
         }
       ],
       "cases": [
@@ -2824,8 +2839,8 @@
           "found": [
             "m-000000000101",
             "m-000000000135",
-            "m-000000000011",
             "m-000000000090",
+            "m-000000000011",
             "m-000000000142",
             "m-000000000124",
             "m-000000000099",
@@ -3284,9 +3299,9 @@
             "m-000000000118",
             "m-000000000150",
             "m-000000000110",
+            "m-000000000242",
             "m-000000000058",
-            "m-000000000009",
-            "m-000000000125"
+            "m-000000000009"
           ]
         },
         {
@@ -3307,8 +3322,8 @@
             "m-000000000168",
             "m-000000000187",
             "m-000000000089",
-            "m-000000000130",
-            "m-000000000044"
+            "m-000000000044",
+            "m-000000000198"
           ]
         },
         {
@@ -4745,11 +4760,11 @@
             "m-000000000182",
             "m-000000000094",
             "m-000000000084",
+            "m-000000000242",
             "m-000000000086",
             "m-000000000133",
             "m-000000000047",
-            "m-000000000095",
-            "m-000000000126"
+            "m-000000000095"
           ]
         },
         {
@@ -5536,6 +5551,7 @@
             "m-000000000182",
             "m-000000000226",
             "m-000000000084",
+            "m-000000000242",
             "m-000000000093",
             "m-000000000183",
             "m-000000000202"
@@ -5856,7 +5872,7 @@
           "id": "ops-in-commit",
           "session": "s-ops-t-commit",
           "kind": "request",
-          "part": "train",
+          "part": "test",
           "tool": {
             "ids": [
               "m-000000000230",
@@ -5972,6 +5988,18 @@
               "m-000000000235"
             ],
             "chars": 415
+          }
+        },
+        {
+          "id": "old-held-review",
+          "session": "old-held-review",
+          "kind": "request",
+          "part": "train",
+          "request": {
+            "ids": [
+              "m-000000000242"
+            ],
+            "chars": 128
           }
         }
       ]
