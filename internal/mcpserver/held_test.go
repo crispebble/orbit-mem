@@ -171,3 +171,56 @@ func TestMemoryUpdate_재검토_주기를_바꾼다(t *testing.T) {
 	}
 	want("거절 뒤", 45, at)
 }
+
+// 주기만 바꿔서는 빠진 기억이 돌아오지 않는다는 것과, 짧은 주기의 결과를 응답이 말한다.
+func TestMemoryUpdate_빠진_채인_결과와_짧은_주기를_알린다(t *testing.T) {
+	cs, s := connect(t)
+	var saved SaveOut
+	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "배포 창은 화요일이다", "reviewAfterDays": 30,
+		"source": map[string]any{"kind": "quote", "excerpt": "배포 창은 화요일이다"}}, &saved)
+	update := func(args map[string]any) []string {
+		t.Helper()
+		args["id"] = saved.Memory.ID
+		var out MemoryOut
+		if res := call(t, cs, "memory_update", args, &out); res.IsError {
+			t.Fatal(text(res))
+		}
+		return out.Warnings
+	}
+	stays := func(warns []string) bool {
+		return slices.ContainsFunc(warns, func(w string) bool {
+			return strings.Contains(w, "action=reviewed") && strings.Contains(w, "아직")
+		})
+	}
+	// 넣고 있는 기억: 짧은 주기를 정하면 저장과 같은 경고.
+	for _, args := range []map[string]any{{"reviewAfterDays": 45}, {"action": "reviewed", "reviewAfterDays": 20}} {
+		days := args["reviewAfterDays"].(int)
+		if warns := update(args); !shortWarning(warns, days) || stays(warns) {
+			t.Errorf("%d일: %v", days, warns)
+		}
+	}
+	if warns := update(map[string]any{"action": "reviewed", "reviewAfterDays": 90}); len(warns) != 0 {
+		t.Errorf("90일: %v", warns)
+	}
+	update(map[string]any{"action": "reviewed", "reviewAfterDays": 30})
+	advance(s, 31*24*time.Hour)
+	if warns := update(map[string]any{"reviewAfterDays": 45}); !stays(warns) {
+		t.Errorf("빠진 채인데 말이 없습니다: %v", warns)
+	}
+	if warns := update(map[string]any{"action": "reviewed"}); stays(warns) {
+		t.Errorf("확인했는데: %v", warns)
+	}
+	res, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name != "memory_update" {
+			continue
+		}
+		field, _ := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["reviewAfterDays"].(map[string]any)
+		if d, _ := field["description"].(string); !strings.Contains(d, "reviewed로 확인") {
+			t.Errorf("설명: %q", d)
+		}
+	}
+}

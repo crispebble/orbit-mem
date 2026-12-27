@@ -120,5 +120,6 @@
   "memory.err.session_nothing": "%w: session %q has no change to revert",
   "memory.err.session_file": "%w: change %s changed a file, which a session revert cannot take back with the rest; revert each change of the session instead",
   "memory.err.no_version": "%w: memory %s has no version %d",
+  "memory.update.still_held": "This memory is held until confirmed, so it is still not put into context on its own. If its text is still right, confirm it with memory_update action=reviewed",
   "memory.update.restore_unpinned": "restored %s version %d but could not put it back in the core (%s)"
 }

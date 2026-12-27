@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/activity"
@@ -995,11 +996,34 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}
-	// 짧은 주기를 준 저장: 언제부터 넣지 않는지 알린다. 휘발 기억은 만료가 끝낸다.
-	if si.ReviewAfterDays > 0 && m.ReviewDays > 0 && m.ReviewDays < memory.DefaultReviewDays && m.Retention != memory.RetentionVolatile {
-		out.Warnings = append(out.Warnings, i18n.T("memory.save.short_review", m.ReviewDays))
+	// 짧은 주기를 준 저장: 언제부터 넣지 않는지 알린다.
+	if si.ReviewAfterDays > 0 {
+		out.Warnings = append(out.Warnings, shortReviewWarning(m)...)
 	}
 	return out, nil
+}
+
+// reviewWarnings are what an update tells of the review period of the memory it left, m: a held one stays out,
+// whatever the update changed, until confirmed, and a short period the update set (days) says when it starts to.
+func reviewWarnings(m memory.Memory, days int, now time.Time) []string {
+	switch {
+	case m.State != memory.StateCurrent:
+		return nil
+	case m.HeldForReview(now):
+		return []string{i18n.T("memory.update.still_held")}
+	case days != 0:
+		return shortReviewWarning(m)
+	}
+	return nil
+}
+
+// shortReviewWarning says after how many days a memory with a short period stays out until confirmed. A volatile
+// memory is ended by its expiry instead.
+func shortReviewWarning(m memory.Memory) []string {
+	if m.ReviewDays > 0 && m.ReviewDays < memory.DefaultReviewDays && m.Retention != memory.RetentionVolatile {
+		return []string{i18n.T("memory.save.short_review", m.ReviewDays)}
+	}
+	return nil
 }
 
 // unpinnedWarning is the warning for a pinned memory a save or an update put out of its place whose core place
@@ -1064,7 +1088,7 @@ type UpdateIn struct {
 	Aliases         *[]string  `json:"aliases,omitempty" jsonschema:"별칭을 통째로 바꿈(빈 목록이면 비움). 지금 값은 get full"`
 	Link            []LinkIn   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []UnlinkIn `json:"unlink,omitempty" jsonschema:"연결을 뗀다"`
-	ReviewAfterDays int        `json:"reviewAfterDays,omitempty" jsonschema:"edit·reviewed와만: 이때부터의 재검토 주기(일). 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다"`
+	ReviewAfterDays int        `json:"reviewAfterDays,omitempty" jsonschema:"edit·reviewed와만: 이때부터의 재검토 주기(일). 90일 미만이면 그날부터 확인 전까지 자동으로 넣지 않는다. 이미 빠진 기억은 주기만 바꿔서는 돌아오지 않는다: 글이 맞으면 action=reviewed로 확인한다"`
 }
 
 // The actions of memory_update. confirm, stale and supersede are gone: a save is current,
@@ -1209,6 +1233,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 		warns = append(warns, "상시 핵심에서 빠짐: "+why+". 되돌리려면 memory_revert, 다시 올리려면 줄인 뒤 memory_update action=pin")
 	}
+	warns = append(warns, reviewWarnings(m, in.ReviewAfterDays, h.s.Now())...)
 	h.changed()
 	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
 }

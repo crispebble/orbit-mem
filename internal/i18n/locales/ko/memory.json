@@ -120,5 +120,6 @@
   "memory.err.session_nothing": "%w: 세션 %q에 되돌릴 변경이 없습니다",
   "memory.err.session_file": "%w: 변경 %s는 파일을 바꿔 세션 되돌리기로 함께 되돌리지 못합니다. 그 세션의 변경을 하나씩 되돌리세요",
   "memory.err.no_version": "%w: 기억 %s에 판 %d이 없습니다",
+  "memory.update.still_held": "확인 전까지 넣지 않는 기억이라 아직 자동으로 넣지 않습니다. 글이 지금도 맞으면 memory_update action=reviewed로 확인하세요",
   "memory.update.restore_unpinned": "%s의 판 %d를 되살렸지만 상시 핵심에는 올리지 못했습니다(%s)"
 }
