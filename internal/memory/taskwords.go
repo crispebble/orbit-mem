@@ -37,8 +37,8 @@ func TaskQuery(task string) string { return strings.Join(taskWords(task, true), 
 // TaskRecallWords are the words the recall of a delegated task matches (TaskRecallHitsIn): its content words,
 // with each X의 the store knows as X taken off as RecallWords does.
 func (s *Store) TaskRecallWords(task string) ([]string, error) {
-	words, _, err := s.resolvedWords(taskWords(task, false), taskWords(task, true))
-	return words, err
+	search, err := s.TaskSearchOf(task)
+	return search.Words, err
 }
 
 func taskWords(task string, withShort bool) []string {

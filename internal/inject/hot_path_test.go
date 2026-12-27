@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -217,5 +218,54 @@ func TestHotPath_진단은_모든_문턱_아래_기억의_맞은_낱말도_말�
 	i := slices.IndexFunc(d.Stages, func(st Stage) bool { return st.Name == StageSelected })
 	if i < 0 || d.Stages[i].Code != "weak_match" || d.Stages[i].Args[0] != "kafka" {
 		t.Fatalf("%+v", d.Stages)
+	}
+}
+
+// 낮춘 확실한 문턱과 후보 문턱 사이의 점수를 받는 기억도 낱말을 잰다.
+func TestHotPath_낮춘_확실한_문턱과_후보_문턱_사이의_기억도_낱말을_잰다(t *testing.T) {
+	s := store(t)
+	save(t, s, memory.KindFact, "memo", strings.Repeat("unrelated wording about nothing ", 20)+"kafka", memory.ScopeGlobal, false)
+	save(t, s, memory.KindFact, "consumer lag alert threshold", "x", "project:github.com/me/other", false)
+	cfg := config.Default()
+	cfg.RecallMinScore, cfg.RecallMinCoverage, cfg.RecallMinCoverageOneWord = 0.01, 0.01, 0.01
+	want, _ := recallBothWays(t, s, cfg, candidatePrompt, nil, nil, false)
+	got, plan := recallBothWays(t, s, cfg, candidatePrompt, nil, nil, true)
+	if !reflect.DeepEqual(got, want) || got.SureLines != 1 {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	if slices.ContainsFunc(plan.found, func(h memory.RecallHit) bool {
+		return h.Memory.ID == got.MemoryIDs[0] && h.Score >= config.DefaultRecallCandidateMinScore
+	}) {
+		t.Fatalf("후보 문턱 아래의 점수여야 한다: %+v", plan.found)
+	}
+}
+
+// 합친 점수로만 확실한 줄에 든 기억들은 앞선 순위 값이 모두 같으면 맞은 비율로 줄을 선다.
+func TestHotPath_합친_점수로만_확실한_줄의_순서는_맞은_비율을_따른다(t *testing.T) {
+	s := store(t)
+	base := s.Now()
+	filler := strings.Repeat("unrelated wording about nothing ", 20)
+	two := save(t, s, memory.KindFact, "memo one", filler+"consumer lag", memory.ScopeGlobal, false)
+	// 더 새것이라 맞은 비율을 재지 않으면 앞선다.
+	s.Now = func() time.Time { return base.Add(time.Hour) }
+	one := save(t, s, memory.KindFact, "memo two", filler+"kafka", memory.ScopeGlobal, false)
+	save(t, s, memory.KindFact, "kafka consumer lag alert threshold", "x", "project:github.com/me/other", false)
+	cfg := config.Default()
+	cfg.RecallMinScore, cfg.RecallCandidateMinScore = 0.9, 0.9 // 키워드 점수는 가장 낮은 낱말 문턱 아래다
+	f := (&scored{base: fillBase}).give(two, fillBase).give(one, fillBase)
+	_, plan := recallBothWays(t, s, cfg, candidatePrompt, f.score, nil, false)
+	// 두 기억의 합친 점수가 같게 벡터 점수가 키워드 점수의 차이를 메운다(scored의 키워드 곱은 4).
+	for _, h := range plan.found {
+		if h.Memory.ID == two.ID || h.Memory.ID == one.ID {
+			if h.Keyword >= 0.9-scoreSlack {
+				t.Fatalf("키워드 점수 %v", h.Keyword)
+			}
+			f.give(h.Memory, fillBase+8-4*h.Keyword)
+		}
+	}
+	want, _ := recallBothWays(t, s, cfg, candidatePrompt, f.score, nil, false)
+	got, _ := recallBothWays(t, s, cfg, candidatePrompt, f.score, nil, true)
+	if !reflect.DeepEqual(got, want) || !slices.Equal(got.MemoryIDs, []string{two.ID, one.ID}) || got.SureLines != 2 {
+		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }

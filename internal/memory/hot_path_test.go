@@ -106,3 +106,38 @@ func TestTopicHeads_믿지_않는_출처만_건너뛰고_등급_칸이_없으면
 		t.Fatalf("without the column: heads %v, want %v", got, want)
 	}
 }
+
+func TestList_등급_칸이_없는_DB도_출처_등급이_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	s := openTemp(t)
+	for title, src := range map[string]Source{
+		"walrus quoted":  {Kind: SourceQuote, Excerpt: "walrus"},
+		"walrus learned": {Kind: SourceSession, Ref: "x"},
+	} {
+		if _, err := s.Save(SaveInput{Kind: KindFact, Title: title, Scope: ScopeGlobal, Source: src}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trusts := func() map[string]string {
+		t.Helper()
+		list, err := s.List(StateCurrent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, m := range list {
+			got[m.Title] = m.Trust
+		}
+		return got
+	}
+	want := map[string]string{"walrus quoted": TrustOwner, "walrus learned": TrustAgent}
+	if got := trusts(); !maps.Equal(got, want) {
+		t.Fatalf("trusts %v, want %v", got, want)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE sources DROP COLUMN trust`); err != nil {
+		t.Fatal(err)
+	}
+	if got := trusts(); !maps.Equal(got, want) {
+		t.Fatalf("without the column: trusts %v, want %v", got, want)
+	}
+}
