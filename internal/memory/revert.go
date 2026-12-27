@@ -795,6 +795,12 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 			m.ExpiresAt = at
 			cs.expiryReset = append(cs.expiryReset, m.ID)
 		}
+		if m.hasShortPeriod() {
+			// 이전 상태의 날을 준 저장을 그 사이에 되돌렸으면, 그 날을 되살리지 않는다.
+			if m.ReviewAt, err = settledReviewTx(tx, m.ID, m.ReviewAt, e.ID); err != nil {
+				return nil, err
+			}
+		}
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
 		displaced, err := undoSeatTx(tx, m, why, now, left)
@@ -851,13 +857,17 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 	return changed, nil
 }
 
-// undoMovesTx moves back the review dates line e moved without a version (NoteReviewMoved), and gives their
-// memories. A memory confirmed again since keeps the date it has: every confirmation gives a date of its own, so the
-// date alone tells, however often the memory was written or its later changes undone. When the date before was
-// given by a save that is undone already, it goes back past it, so the order of undoing does not matter. The move
-// back is kept in cs, for the undo of this undo.
+// undoMovesTx sets the review dates that the change line e undoes, or brings back, had moved without a version
+// (NoteReviewMoved), and gives their memories. The move is kept in cs, for the states before of its line.
 func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
-	moves, err := movesOf(e.Notes)
+	root := e
+	for root.RevertOf != "" {
+		var err error
+		if root, err = ledgerLineTx(tx, root.RevertOf); err != nil {
+			return nil, err
+		}
+	}
+	moves, err := movesOf(root.Notes)
 	if err != nil {
 		return nil, err
 	}
@@ -869,15 +879,15 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if m.ReviewAt != v.To {
-			continue
-		}
-		to, err := beforeUndoneMovesTx(tx, m.ID, v.From, e.ID)
+		at, err := settledReviewTx(tx, m.ID, m.ReviewAt, e.ID)
 		if err != nil {
 			return nil, err
 		}
-		cs.moves = append(cs.moves, reviewMove{Memory: m.ID, From: v.To, To: to})
-		if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, to, m.ID); err != nil {
+		if at == m.ReviewAt {
+			continue
+		}
+		cs.moves = append(cs.moves, reviewMove{Memory: m.ID, From: m.ReviewAt, To: at})
+		if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, at, m.ID); err != nil {
 			return nil, err
 		}
 		if err := syncIndexTx(tx, m.ID); err != nil {
@@ -888,57 +898,58 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 	return out, nil
 }
 
-// beforeUndoneMovesTx is the review date at of memory id, or the one before it as long as at was given by a save
-// that is undone now. undoing is the line being undone, which counts as undone.
-func beforeUndoneMovesTx(tx *sql.Tx, id string, at int64, undoing string) (int64, error) {
-	rows, err := tx.Query(`SELECT id, notes FROM ledger WHERE reverted_by<>'' AND revert_of='' AND notes LIKE ? AND notes LIKE ?`,
-		`%"`+NoteReviewMoved+`"%`, `%"`+id+`"%`)
+// settledReviewTx is what the review date at of memory id comes to with the saves that stand now: a date given by
+// a save that is undone goes back to the one before it, and a date that a standing save moved goes on to the one it
+// gave. A date that no save gave, such as that of a later confirmation, stays. So the order of undoing, the
+// versions written in between and the undo of an undo do not matter. undoing is the line being undone now.
+func settledReviewTx(tx *sql.Tx, id string, at int64, undoing string) (int64, error) {
+	lines, err := ledgerLinesTx(tx, `revert_of='' AND notes LIKE ? AND notes LIKE ?`, `%"`+NoteReviewMoved+`"%`, `%"`+id+`"%`)
 	if err != nil {
 		return 0, err
 	}
-	lines := map[string]string{}
-	for rows.Next() {
-		var line, notes string
-		if err := rows.Scan(&line, &notes); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		lines[line] = notes
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	before := map[int64]int64{} // 되돌린 저장이 옮긴 날 → 그 앞의 날
-	for line, raw := range lines {
-		n, err := revertsOfTx(tx, line, undoing)
+	var standing []reviewMove
+	undone := map[int64]int64{} // 되돌린 저장이 준 날 → 그 앞의 날
+	for _, l := range lines {
+		moves, err := movesOf(l.Notes)
 		if err != nil {
 			return 0, err
 		}
-		if n%2 == 0 {
-			continue // 되돌리기도 되돌려서, 그 저장의 확인이 살아 있다
-		}
-		var notes map[string]any
-		if err := json.Unmarshal([]byte(raw), &notes); err != nil {
-			return 0, err
-		}
-		moves, err := movesOf(notes)
+		n, err := revertsOfTx(tx, l.ID, undoing)
 		if err != nil {
 			return 0, err
 		}
 		for _, v := range moves {
-			if v.Memory == id {
-				before[v.To] = v.From
+			switch {
+			case v.Memory != id:
+			case n%2 == 1:
+				undone[v.To] = v.From
+			default:
+				standing = append(standing, v)
 			}
 		}
 	}
+	back := func(at int64) int64 {
+		for range undone {
+			from, ok := undone[at]
+			if !ok {
+				break
+			}
+			at = from
+		}
+		return at
+	}
+	at = back(at)
 	for {
-		from, ok := before[at]
-		if !ok {
+		next := at
+		for _, v := range standing {
+			if back(v.From) == at {
+				next = max(next, v.To)
+			}
+		}
+		if next == at {
 			return at, nil
 		}
-		delete(before, at)
-		at = from
+		at = next
 	}
 }
 

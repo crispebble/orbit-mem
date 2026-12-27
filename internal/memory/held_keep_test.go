@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -481,4 +482,168 @@ func TestHeld_다시_저장_여러_건은_어느_차례로_되돌려도_빠진_�
 	if stateOf(t, s, m.ID).HeldForReview(c.t) {
 		t.Error("첫 저장의 확인이 살아 있는데 빠졌습니다")
 	}
+}
+
+// 저장, 판을 올리는 변경, 되돌리기, 되돌리기의 되돌리기를 있을 수 있는 모든 차례로 해 본다. 살아 있는 변경이 없으면
+// 빠진 채고, 저장만 섞였으면 살아 있는 저장 가운데 마지막 것의 날이다.
+func TestHeld_모든_차례에서_살아_있는_확인만_남는다(t *testing.T) {
+	aliases := []string{"배포 요일"}
+	body := "수요일 오전에 연다"
+	others := map[string]func(s *Store, id string) (string, error){
+		"고정": func(s *Store, id string) (string, error) {
+			_, err := s.Pin(id, Who{Actor: ActorUser})
+			return lastChange(t, s), err
+		},
+		"재검토함": func(s *Store, id string) (string, error) {
+			_, err := s.Reviewed(id, Who{Actor: ActorUser})
+			return lastChange(t, s), err
+		},
+		"별칭": func(s *Store, id string) (string, error) {
+			_, err := s.Update(UpdateInput{ID: id, Aliases: &aliases})
+			return lastChange(t, s), err
+		},
+		"본문": func(s *Store, id string) (string, error) {
+			_, err := s.Update(UpdateInput{ID: id, Body: &body})
+			return lastChange(t, s), err
+		},
+	}
+	type plan struct {
+		start string // S = 다시 저장, X = 판을 올리는 변경
+		steps int    // 그 뒤에 할 되돌리기 수
+	}
+	run := func(t *testing.T, p plan, other func(*Store, string) (string, error), picks []int) {
+		s, c := newTestStore(t)
+		in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+		in.Body = "화요일 오전에 연다"
+		m := heldMemory(t, s, c, in)
+		type line struct {
+			last  string // 이 변경에서 이어진 마지막 되돌리기
+			alive bool
+			at    int64
+			save  bool
+		}
+		var lines []line
+		for i, k := range p.start {
+			c.t = c.t.Add(time.Minute)
+			if k == 'X' {
+				id, err := other(s, m.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, line{last: id, alive: true})
+				continue
+			}
+			again := in
+			again.Body, again.Source = stateOf(t, s, m.ID).Body, Source{Kind: SourceSession, Ref: fmt.Sprint("host:", i)}
+			_, rep := mustSave(t, s, again)
+			lines = append(lines, line{last: rep.ChangeID, alive: true, save: true, at: stateOf(t, s, m.ID).ReviewAt})
+		}
+		for _, n := range picks {
+			c.t = c.t.Add(time.Minute)
+			res, err := s.Revert(lines[n].last, Who{Actor: ActorUser})
+			var conflict *RevertConflict
+			if errors.As(err, &conflict) {
+				return // 뒤의 변경이 있어 거절되는 차례
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			lines[n].last, lines[n].alive = res.ChangeID, !lines[n].alive
+			want, dead, onlySaves := m.ReviewAt, true, true
+			for _, l := range lines {
+				dead = dead && !l.alive
+				onlySaves = onlySaves && l.save
+				if l.alive {
+					want = l.at
+				}
+			}
+			got := stateOf(t, s, m.ID).ReviewAt
+			if (dead || onlySaves) && got != want {
+				t.Errorf("%s %v: 재검토일 %d, want %d", p.start, picks, got, want)
+				return
+			}
+		}
+	}
+	var all func(p plan, picks []int, f func([]int))
+	all = func(p plan, picks []int, f func([]int)) {
+		if len(picks) == p.steps {
+			f(slices.Clone(picks))
+			return
+		}
+		for n := range len(p.start) {
+			all(p, append(picks, n), f)
+		}
+	}
+	for _, p := range []plan{{"SS", 5}, {"SSS", 4}} {
+		all(p, nil, func(picks []int) { run(t, p, nil, picks) })
+	}
+	for name, other := range others {
+		t.Run(name, func(t *testing.T) {
+			for _, p := range []plan{{"SX", 4}, {"XS", 4}, {"SXS", 3}} {
+				all(p, nil, func(picks []int) { run(t, p, other, picks) })
+			}
+		})
+	}
+}
+
+// 되돌린 뒤에 다시 저장한 것들은 옮기기 전의 날이 모두 같다. 되돌린 것을 되살리면 그 가운데 마지막 저장의 날이 남는다.
+func TestHeld_되돌리고_다시_저장한_것도_마지막_저장의_날이_남는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	m := heldMemory(t, s, c, in)
+	undo := func(change string) string {
+		res, err := s.Revert(change, Who{Actor: ActorUser})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.ChangeID
+	}
+	var last []string
+	var at []int64
+	for i := range 3 {
+		c.t = c.t.Add(time.Minute)
+		in.Source = Source{Kind: SourceSession, Ref: fmt.Sprint("host:", i)}
+		_, rep := mustSave(t, s, in)
+		at = append(at, stateOf(t, s, m.ID).ReviewAt)
+		last = append(last, rep.ChangeID)
+		if i < 2 {
+			last[i] = undo(last[i])
+			stillHeld(t, s, c, "저장마다 되돌리기", m)
+		}
+	}
+	undo(last[1]) // 되돌린 둘을 되살린다
+	undo(last[0])
+	undo(last[2])
+	if got := stateOf(t, s, m.ID).ReviewAt; got != at[1] {
+		t.Errorf("재검토일 %d, want %d(살아 있는 마지막 저장)", got, at[1])
+	}
+}
+
+// 다른 세션이 고정한 것까지 세션마다 되돌려도 빠진 채다.
+func TestHeld_세션마다_되돌려도_빠진_채다(t *testing.T) {
+	for _, order := range [][]string{{"s-x", "s-y"}, {"s-y", "s-x"}} {
+		s, c := newTestStore(t)
+		in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+		m := heldMemory(t, s, c, in)
+		in.Who, in.Source = aiIn("s-x"), Source{Kind: SourceSession, Ref: "host:x"}
+		mustSave(t, s, in)
+		if _, err := s.Pin(m.ID, aiIn("s-y")); err != nil {
+			t.Fatal(err)
+		}
+		for _, session := range order {
+			if _, err := s.RevertSession(session, Who{Actor: ActorUser}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stillHeld(t, s, c, fmt.Sprint("세션 차례 ", order), m)
+	}
+}
+
+// lastChange is the id of the newest ledger line.
+func lastChange(t *testing.T, s *Store) string {
+	t.Helper()
+	var id string
+	if err := s.db.QueryRow(`SELECT id FROM ledger ORDER BY rowid DESC LIMIT 1`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
