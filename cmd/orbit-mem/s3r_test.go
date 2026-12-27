@@ -109,6 +109,57 @@ func TestPlace_suggest는_root가_없으면_지금_폴더나_cwd를_본다(t *te
 	}
 }
 
+// --root 없이 볼 폴더가 저장소이거나 그 안이면 그 저장소의 하위 폴더를 제품으로 제안하지 않는다. --root는 그대로 본다.
+func TestPlace_suggest는_저장소_안에서는_제안하지_않는다(t *testing.T) {
+	h := home(t)
+	t.Setenv("HOME", h)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git 없음")
+	}
+	repo := filepath.Join(h, "solo")
+	holder := filepath.Join(h, "holder")
+	for _, d := range []string{repo, filepath.Join(holder, "folio"), filepath.Join(holder, "glyph")} {
+		if out, err := exec.Command("git", "init", "-q", d).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	sub := filepath.Join(repo, "cmd")
+	if err := os.MkdirAll(filepath.Join(sub, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	suggest := func(args ...string) (place.Map, string) {
+		t.Helper()
+		out, errOut, code := run(t, "", append([]string{"place", "--suggest", "--json"}, args...)...)
+		var got struct {
+			Products place.Map `json:"products"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+			t.Fatalf("%d %s %s", code, out, errOut)
+		}
+		return got.Products, errOut
+	}
+	for _, dir := range []string{repo, sub} {
+		t.Chdir(dir)
+		if m, errOut := suggest(); len(m) != 0 || !strings.Contains(errOut, "--root <folder>") {
+			t.Fatalf("%s: %+v %q", dir, m, errOut)
+		}
+		if out, errOut, code := run(t, "", "place", "--suggest"); code != 0 || !strings.Contains(out, "--root <folder>") {
+			t.Fatalf("%s text: %d %q %q", dir, code, out, errOut)
+		}
+	}
+	t.Chdir(h)
+	if m, _ := suggest("--cwd", sub); len(m) != 0 {
+		t.Fatalf("--cwd inside a repository: %+v", m)
+	}
+	if m, _ := suggest("--root", repo); m["cmd"].Match == nil {
+		t.Fatalf("--root on a repository: %+v", m)
+	}
+	t.Chdir(holder)
+	if m, errOut := suggest(); len(m) != 2 || m["folio"].Match == nil || m["glyph"].Match == nil || errOut != "" {
+		t.Fatalf("plain folder of two repositories: %+v %q", m, errOut)
+	}
+}
+
 func TestPlace_move는_지도에_맞는_product_물음표를_옮긴다(t *testing.T) {
 	h := home(t)
 	s := seed(t)

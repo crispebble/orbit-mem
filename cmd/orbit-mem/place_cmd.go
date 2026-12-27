@@ -105,8 +105,9 @@ func cmdPlace(a *app, args []string) error {
 
 // placeSuggest prints a first product map from this computer's repositories and work folders (S3-R5). It does
 // not write the configuration: a person puts it into config.json products and fixes the wrong lines.
-// It looks under root; without one, under cwd, and without that under the working directory. When nothing
-// is found there, it says to pass --root (on stderr with asJSON, so that stdout stays JSON).
+// It looks under root; without one, under cwd, and without that under the working directory. Without a root,
+// a folder that is a repository or lies inside one counts as nothing found. When nothing is found there, it
+// says to pass --root (on stderr with asJSON, so that stdout stays JSON).
 func placeSuggest(a *app, root, cwd string, asJSON bool) error {
 	home, _ := os.UserHomeDir()
 	given := root != ""
@@ -127,7 +128,11 @@ func placeSuggest(a *app, root, cwd string, asJSON bool) error {
 		}
 		return ""
 	}
-	m := place.Suggest([]string{root}, remote, filepath.ToSlash(home))
+	m := place.Map{}
+	// 저장소 안에서는 그 하위 폴더(cmd, internal 같은)가 제품이 아니므로 보지 않는다. --root로 준 폴더는 저장소여도 본다.
+	if given || !place.InRepository(root) {
+		m = place.Suggest([]string{root}, remote, filepath.ToSlash(home))
+	}
 	none := !given && len(m) == 0
 	if asJSON {
 		if none {
