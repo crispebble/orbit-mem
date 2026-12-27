@@ -27,10 +27,6 @@ import (
 const LearnMaterialMaxRunes = 40000
 
 const (
-	// learnTopiclessLimit is how many memories without a topic the material lists, most recently changed first.
-	learnTopiclessLimit = 100
-	// learnDuplicateLimit is how many duplicate pairs the material lists, most alike first.
-	learnDuplicateLimit = 50
 	// learnTitleRunes is how much of a title the material carries.
 	learnTitleRunes = 120
 	// learnDigestRunes is the most characters the turns of one session take in a run, as JSON; the words that do not
@@ -117,8 +113,8 @@ func briefOf(m Memory) LearnBrief {
 	return LearnBrief{ID: m.ID, Kind: m.Kind, Title: ClipRunes(m.Title, learnTitleRunes), AppliesTo: m.AppliesTo}
 }
 
-// LearnDuplicate is a pair of live memories of one scope alike enough to be one (similarity ≥ DefaultSimilarMin),
-// one of them saved in a target session.
+// LearnDuplicate is a pair of current memories of one scope that may say the same thing. Score is the cosine of their
+// word vectors (learn_pairs.go), learnPairMin to 1: a low one is often two memories that only belong together.
 type LearnDuplicate struct {
 	A     LearnBrief `json:"a"`
 	B     LearnBrief `json:"b"`
@@ -238,8 +234,8 @@ func (o LearnOptions) digest(r learnRead, until int64) (LearnDigest, error) {
 // and the memories without a topic.
 //
 // The first call moves the run to the material state, its deadline to LearnRunTTL after the ticket was taken, and the
-// run of misses to 0. A page given before is given again with the same sessions and words, however much they went on
-// since; the page after the last one given is new; any other page, or one past o.Pages, is empty and has no More. What a
+// run of misses to 0. A page given before is given again with the same sessions, words and lists (less the
+// memories no longer current), however much they went on since; the page after the last one given is new; any other page, or one past o.Pages, is empty and has no More. What a
 // page gave is recorded as this run's (learn_reads) and becomes read when LearnDone finishes the run. Only a live ticket
 // gets material (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished). It writes no part of the material.
 func (s *Store) LearnMaterial(ticket string, o LearnOptions) (LearnMaterial, error) {
@@ -301,6 +297,7 @@ func (s *Store) withLiveRun(ticket string, fn func(tx *sql.Tx, r learnRun, now i
 // what it made is then not given to anyone.
 func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, bool, error) {
 	horizon := run.sinceAt // 1쪽이 정한 하한
+	listsFailed := false
 	if page == 1 {
 		var err error
 		if horizon, err = learnHorizon(s.db, run.createdAt); err != nil {
@@ -313,9 +310,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	}
 	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: horizon, Sessions: []LearnSession{}}, limit: o.maxRunes()}
 	if page == 1 {
-		if d.m.Duplicates, d.m.Topicless, err = s.learnLists(run, all); err != nil {
-			return LearnMaterial{}, false, err
-		}
+		d.m.Duplicates, d.m.Topicless, listsFailed = s.learnLists()
 		d.trimLists(d.limit / 2)
 	}
 	var todo []learnRead
@@ -394,7 +389,10 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	recorded := false
 	err = s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, _ int64) (err error) {
 		recorded, err = recordLearnPageTx(tx, r, page, horizon, given, waiting, more)
-		return err
+		if err != nil || !recorded || page != 1 {
+			return err
+		}
+		return recordLearnShownTx(tx, r.id, d.m.Duplicates, d.m.Topicless, listsFailed)
 	})
 	return d.done(), recorded && err == nil, err
 }
@@ -408,7 +406,7 @@ func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOp
 	}
 	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: run.sinceAt, Sessions: []LearnSession{}}, limit: o.maxRunes()}
 	if page == 1 {
-		if d.m.Duplicates, d.m.Topicless, err = s.learnLists(run, all); err != nil {
+		if d.m.Duplicates, d.m.Topicless, err = s.learnListsShown(run.id); err != nil {
 			return LearnMaterial{}, err
 		}
 		d.trimLists(d.limit / 2)
@@ -482,19 +480,6 @@ func (s *Store) learnSession(run learnRun, r learnRead, dg *LearnDigest, o Learn
 
 func lastOf(ids []string, n int) []string { return ids[max(0, len(ids)-n):] }
 
-// learnLists are the two lists of page 1, over what the sessions of reads saved.
-func (s *Store) learnLists(run learnRun, reads []learnRead) ([]LearnDuplicate, []LearnBrief, error) {
-	var saved []string
-	for _, r := range reads {
-		ids, err := learnSaved(s.db, r.session, run.createdAt)
-		if err != nil {
-			return nil, nil, err
-		}
-		saved = append(saved, ids...)
-	}
-	return s.learnDuplicatesAndTopicless(saved)
-}
-
 // learnInjectKinds are the events that put memories into a session.
 var learnInjectKinds = []string{EventInjectSessionStart, EventInjectPrompt, EventInjectTool, EventInjectSubagent}
 
@@ -553,87 +538,6 @@ func learnSaved(q querier, session string, until int64) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
-}
-
-// learnDuplicatesAndTopicless reads the live memories once: the pairs where one of saved (the memories saved in the
-// target sessions) is alike another live memory of its scope, and the live memories without a topic (journals aside).
-func (s *Store) learnDuplicatesAndTopicless(saved []string) ([]LearnDuplicate, []LearnBrief, error) {
-	live, err := s.list([]string{StateCurrent})
-	if err != nil {
-		return nil, nil, err
-	}
-	byID := map[string]Memory{}
-	tokens := map[string]tokenSet{}
-	for _, m := range live {
-		byID[m.ID] = m
-	}
-	tok := func(m Memory) tokenSet {
-		t, ok := tokens[m.ID]
-		if !ok {
-			t = memoryTokens(m.Title, m.Topic, m.Tags, m.Body)
-			tokens[m.ID] = t
-		}
-		return t
-	}
-	var dups []LearnDuplicate
-	seen := map[string]bool{}
-	for _, id := range saved {
-		a, ok := byID[id]
-		if !ok {
-			continue
-		}
-		for _, b := range live {
-			if b.ID == a.ID || b.Scope != a.Scope {
-				continue
-			}
-			pair := a.ID + "\x00" + b.ID
-			if b.ID < a.ID {
-				pair = b.ID + "\x00" + a.ID
-			}
-			if seen[pair] {
-				continue
-			}
-			seen[pair] = true
-			if sc := similarity(tok(a), tok(b)); sc >= DefaultSimilarMin {
-				dups = append(dups, LearnDuplicate{A: briefOf(a), B: briefOf(b), Score: sc})
-			}
-		}
-	}
-	slices.SortStableFunc(dups, func(x, y LearnDuplicate) int {
-		switch {
-		case x.Score > y.Score:
-			return -1
-		case x.Score < y.Score:
-			return 1
-		}
-		return strings.Compare(x.A.ID+x.B.ID, y.A.ID+y.B.ID)
-	})
-	if len(dups) > learnDuplicateLimit {
-		dups = dups[:learnDuplicateLimit]
-	}
-	var bare []Memory
-	for _, m := range live {
-		if m.Topic == "" && m.Kind != KindJournal {
-			bare = append(bare, m)
-		}
-	}
-	slices.SortStableFunc(bare, func(x, y Memory) int {
-		switch {
-		case x.UpdatedAt > y.UpdatedAt:
-			return -1
-		case x.UpdatedAt < y.UpdatedAt:
-			return 1
-		}
-		return strings.Compare(x.ID, y.ID)
-	})
-	var topicless []LearnBrief
-	for _, m := range bare {
-		if len(topicless) == learnTopiclessLimit {
-			break
-		}
-		topicless = append(topicless, briefOf(m))
-	}
-	return dups, topicless, nil
 }
 
 // learnInjectedHas says whether memory id was injected into a host session (its subagents included,

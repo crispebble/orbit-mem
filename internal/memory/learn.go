@@ -457,7 +457,8 @@ type LearnDoneResult struct {
 }
 
 // LearnDone finishes the run of ticket: the run becomes done (which moves the last cleanup time and frees
-// the lock), the words its pages gave become read (confirmLearnReadsTx), the run of misses goes back to 0, and an activity row (launcher LearnLauncher, session
+// the lock), the words its pages gave become read (confirmLearnReadsTx) and its lists shown
+// (confirmLearnShownTx), the run of misses goes back to 0, and an activity row (launcher LearnLauncher, session
 // "learn-<run id>") keeps the result counts in its summary. A second call with the same ticket changes nothing
 // and answers Already. ErrLearnExpired when the time ran out, ErrLearnNoMaterial when the material was never
 // taken.
@@ -482,6 +483,9 @@ func (s *Store) LearnDone(ticket string) (LearnDoneResult, error) {
 		return LearnDoneResult{}, ErrLearnNoMaterial
 	}
 	if err := confirmLearnReadsTx(tx, r); err != nil {
+		return LearnDoneResult{}, err
+	}
+	if err := confirmLearnShownTx(tx, r.id, now); err != nil {
 		return LearnDoneResult{}, err
 	}
 	res, err := tx.Exec(`UPDATE learn_runs SET state=?, done_at=? WHERE id=? AND `+learnLiveSQL, LearnStateDone, now, r.id)
