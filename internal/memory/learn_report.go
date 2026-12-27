@@ -451,6 +451,11 @@ func (s *Store) learnApplyTx(tx *sql.Tx, runID string, it LearnItem, who Who, co
 			if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, heldAt, over.ID); err != nil {
 				return out, err
 			}
+			// 이 정리가 쓴 판들의 스냅숏에도 같이 쓴다: 되돌리기가 판의 날을 읽어 이 변경을 확인으로 세지 않게 한다.
+			if _, err := tx.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot, '$.reviewAt', ?) WHERE memory_id=? AND version>?`,
+				heldAt, over.ID, over.Version); err != nil {
+				return out, err
+			}
 		}
 		if !slices.Contains(changeOf(tx).created, id) && !rep.BodyChanged && !fieldsChanged && len(rep.Superseded) == 0 { // 출처만 붙었다
 			return reject(LearnRejectSkipped)

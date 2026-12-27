@@ -122,8 +122,8 @@ type reviewMove struct {
 	Memory string `json:"memory"`
 	From   int64  `json:"from"`
 	To     int64  `json:"to"`
-	// Version is the version of the memory the change left, whose text and period the new date is for. It is set on
-	// a move kept in a ledger line.
+	// Version is the version of the memory the change left, whose text the new date is for. It is set on a move kept
+	// in a ledger line.
 	Version int `json:"version,omitempty"`
 }
 
@@ -904,10 +904,10 @@ func undoMovesTx(tx *sql.Tx, cs *changeSet, e LedgerEntry) ([]string, error) {
 }
 
 // settledReviewTx is what the review date of m comes to with the changes that stand now: a date given by a change that
-// is undone goes back to the one before it, and a standing change that confirmed the text m has, with the period m
-// has, still counts. A date no change gave stays. So the order of undoing, the versions written in between and the
-// undo of an undo do not matter, and nothing confirms a text but the one it left. undoing is the line being undone
-// now.
+// is undone goes back to the one before it, and the newest standing change that left the text m has and moved its
+// date still counts. A later date no change gave stays. So the order of undoing, the versions written in between and
+// the undo of an undo do not matter, and nothing confirms a text but the one it left. undoing is the line being
+// undone now.
 func settledReviewTx(tx *sql.Tx, m Memory, undoing string) (int64, error) {
 	id := `%"` + m.ID + `"%`
 	lines, err := ledgerLinesTx(tx, `revert_of='' AND (before LIKE ? OR notes LIKE ?)`, id, id)
@@ -915,7 +915,7 @@ func settledReviewTx(tx *sql.Tx, m Memory, undoing string) (int64, error) {
 		return 0, err
 	}
 	undone := map[int64]int64{} // 되돌린 변경이 준 날 → 그 앞의 날
-	var standing int64
+	var standing int64          // 지금 글을 남긴 살아 있는 변경 가운데 마지막 것이 준 날. 주기를 줄인 변경이면 앞의 것보다 이르다
 	for _, l := range lines {
 		v, left, ok, err := reviewMoveOfTx(tx, l, m.ID)
 		if err != nil {
@@ -930,8 +930,8 @@ func settledReviewTx(tx *sql.Tx, m Memory, undoing string) (int64, error) {
 		}
 		if n%2 == 1 {
 			undone[v.To] = v.From
-		} else if left.Title == m.Title && left.Body == m.Body && left.ReviewDays == m.ReviewDays {
-			standing = max(standing, v.To)
+		} else if standing == 0 && left.Title == m.Title && left.Body == m.Body {
+			standing = v.To
 		}
 	}
 	at := m.ReviewAt
@@ -962,7 +962,13 @@ func reviewMoveOfTx(tx *sql.Tx, e LedgerEntry, id string) (v reviewMove, left Me
 		return v, left, false, nil
 	}
 	b := e.Before.Memories[i]
-	left, ok, err = versionSnapshotTx(tx, id, b.Version+1)
+	after, ok := e.Before.After[id]
+	if !ok {
+		after = b.Version + 1 // 바꾼 뒤의 판을 적지 않은 옛 줄
+	} else if after == b.Version {
+		return v, left, false, nil
+	}
+	left, ok, err = versionSnapshotTx(tx, id, after)
 	return reviewMove{Memory: id, From: b.ReviewAt, To: left.ReviewAt, Version: left.Version}, left, ok && left.ReviewAt != b.ReviewAt, err
 }
 

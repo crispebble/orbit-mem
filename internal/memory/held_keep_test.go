@@ -694,3 +694,91 @@ func lastChange(t *testing.T, s *Store) string {
 	}
 	return id
 }
+
+// 배우는 정리가 빠진 채로 고친 것은 확인이 아니다: 그 뒤의 다른 변경을 되돌려도 빠진 채다.
+func TestHeld_배우는_정리_뒤의_변경을_되돌려도_빠진_채다(t *testing.T) {
+	user := Who{Actor: ActorUser}
+	in := aiLearns(KindLesson, "로그는 한 줄로 남긴다", "")
+	in.Body, in.Scope = "로그 한 줄에 사건 하나를 적는다", ScopeGlobal
+	for name, change := range map[string]func(s *Store, id string) error{
+		"고정":   func(s *Store, id string) error { _, err := s.Pin(id, user); return err },
+		"재검토함": func(s *Store, id string) error { _, err := s.Reviewed(id, user); return err },
+		"다시 저장": func(s *Store, id string) error {
+			again := in
+			again.Source = Source{Kind: SourceSession, Ref: "host:again"}
+			_, _, err := s.SaveWith(again)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			m := heldMemory(t, s, c, in)
+			tk, ids := materialRun(t, s, LearnOptions{})
+			it := addItem(ids[0], m.Title, m.Body)
+			it.Kind, it.MemoryID, it.MemoryKind, it.Tags = LearnSupersede, m.ID, KindLesson, []string{"로그"}
+			for _, r := range report(t, s, tk, LearnOptions{}, it) {
+				if !r.Applied {
+					t.Fatalf("정리가 거절됨: %+v", r)
+				}
+			}
+			stillHeld(t, s, c, "정리", m)
+			if err := change(s, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			revert(t, s, lastChange(t, s))
+			stillHeld(t, s, c, name+" 되돌리기", m)
+		})
+	}
+}
+
+// 합치기는 남는 기억을 두 번 쓴다: 되돌리기를 되돌려도 그 사이 판의 날을 확인으로 읽지 않는다.
+func TestHeld_합치기의_되돌리기를_되돌려도_빠진_채다(t *testing.T) {
+	s, c := newTestStore(t)
+	learn := func(title, body string) Memory {
+		in := aiLearns(KindLesson, title, "")
+		in.Body, in.ReviewAfterDays = body, heldPeriod
+		m, _ := mustSave(t, s, in)
+		return m
+	}
+	a, b := learn("로그 줄의 모양", "한 줄에 사건 하나"), learn("배포 창의 요일", "화요일 오전")
+	lapse(c)
+	if _, err := s.AutoApply(AutoInput{Kind: ProposalMerge, Title: "합치기", MemoryIDs: []string{a.ID, b.ID},
+		Payload: Payload{MergedTitle: a.Title, MergedBody: "합친 글"}}); err != nil {
+		t.Fatal(err)
+	}
+	merged := stateOf(t, s, a.ID)
+	stillHeld(t, s, c, "합치기", merged)
+	revert(t, s, lastChange(t, s))
+	stillHeld(t, s, c, "합치기 되돌리기", stateOf(t, s, a.ID))
+	revert(t, s, lastChange(t, s))
+	stillHeld(t, s, c, "합치기 되살리기", merged)
+}
+
+// 주기를 줄였다가 다시 늘린 기억에서, 줄이기 전의 확인이 되살아나지 않는다.
+func TestHeld_주기를_줄이기_전의_확인은_되살아나지_않는다(t *testing.T) {
+	user := Who{Actor: ActorUser}
+	s, c := newTestStore(t)
+	in := aiLearns(KindLesson, "배포 창은 화요일이다", "")
+	in.ReviewAfterDays = heldPeriod
+	m, _ := mustSave(t, s, in)
+	period := func(days int) {
+		if _, err := s.Update(UpdateInput{ID: m.ID, ReviewAfterDays: days, Who: user}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.t = c.t.Add(time.Minute)
+	if _, err := s.Reviewed(m.ID, user); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(time.Minute)
+	period(7)
+	c.t = c.t.Add(8 * 24 * time.Hour)
+	period(heldPeriod)
+	m = stateOf(t, s, m.ID)
+	stillHeld(t, s, c, "주기만 늘리기", m)
+	if _, err := s.Pin(m.ID, user); err != nil {
+		t.Fatal(err)
+	}
+	revert(t, s, lastChange(t, s))
+	stillHeld(t, s, c, "고정 되돌리기", m)
+}
