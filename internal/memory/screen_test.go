@@ -321,3 +321,44 @@ func TestScreen_날_낱말은_뒤에_무엇이_붙어도_바꾼다(t *testing.T)
 		}
 	}
 }
+
+// 바로 앞에 한글이 붙어 있으면 더 긴 낱말의 속이라 바꾸지 않는다. 그 한글이 날짜 낱말로 끝나면 이어 쓴 날짜다.
+func TestScreen_다른_낱말_속의_날짜_낱말은_바꾸지_않는다(t *testing.T) {
+	for _, c := range []string{
+		"안내일정", "국내일정", "안내일은", "사내일보", "국내년", "안내년도", "시작년도", "제작년도", "재작년", "그다음 주", "그다음 달",
+	} {
+		got, notes, err := screen(t, KindFact, c, "", SourceSession)
+		if err != nil || got.Title != c || len(notes) != 0 {
+			t.Errorf("%q → %q %v %v: 그대로여야 합니다", c, got.Title, notes, err)
+		}
+	}
+	for _, c := range []struct{ in, want string }{
+		{"어제오늘", "2026-11-022026-11-03"},
+		{"내일모레", "2026-11-042026-11-05"},
+		{"지난주오늘", "2026-10-26 주2026-11-03"},
+		{"작년올해", "2025년2026년"},
+		{"(내일)", "(2026-11-04)"},
+		{"v2내일", "v22026-11-04"},
+		{"내일안내일정", "2026-11-04안내일정"}, // 앞 글 어딘가가 아니라 바로 앞이 날짜 낱말이어야 한다
+	} {
+		got, _, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.want {
+			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
+		}
+	}
+}
+
+// 해 낱말도 날 낱말처럼 뒤에 무엇이 이어져도 바꾼다.
+func TestScreen_해_낱말은_뒤에_무엇이_붙어도_바꾼다(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"내년사업", "2027년사업"},
+		{"작년분", "2025년분"},
+		{"내년도 예산", "2027년도 예산"},
+		{"올해자 명단", "2026년자 명단"},
+	} {
+		got, _, err := screen(t, KindFact, c.in, "", SourceSession)
+		if err != nil || got.Title != c.want {
+			t.Errorf("%q → %q %v, want %q", c.in, got.Title, err, c.want)
+		}
+	}
+}
