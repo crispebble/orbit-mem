@@ -318,6 +318,34 @@ func TestDigest_말이_없는_기록과_읽을_수_없는_기록을_가른다(t 
 	}
 }
 
+// 읽지 못한 기록을 없는 기록으로 답하지 않는다: 파일이 없거나, 일반 파일이 아니거나, 비었을 때만 기록이 없는 것이고 나머지는 오류다.
+func TestDigest_열지_못한_기록은_오류다(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	for name, lock := range map[string]func(path string) string{
+		"파일을 열 권한이 없다":   func(path string) string { return path },
+		"폴더에 들어갈 권한이 없다": filepath.Dir,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, path := record(t, said("말", 1))
+			locked := lock(path)
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(locked, 0o700) })
+			if d, err := (Reader{}).Digest(s, host, "s-1", memory.LearnWindow{}); err == nil {
+				t.Errorf("digest %+v without an error", d)
+			}
+			if said, err := (Reader{}).Said(s, host, "s-1", "말"); err == nil || said {
+				t.Errorf("said %v %v", said, err)
+			}
+			os.Chmod(locked, 0o700)
+			wantTurns(t, digestOf(t, s, memory.LearnWindow{}), "U: 말")
+		})
+	}
+}
+
 // 인용 대조는 창과 상한에 매이지 않는다: 그 세션에서 사람이 한 말이면 언제 한 말이든, 요지가 자른 뒤쪽이든 받는다. 답·도구 결과의
 // 글과 한 적 없는 말은 받지 않는다.
 func TestSaid_그_세션에서_한_말이면_언제_한_말이든_받는다(t *testing.T) {
@@ -352,7 +380,7 @@ func TestChangedAt_기록_파일이_바뀐_때다(t *testing.T) {
 }
 
 // AC-31: 이전 뒤의 새 세션에서도 정리 재료의 대화 요지가 비어 있지 않다. 요지는 읽은 위치 표에서 경로만 찾는다: 훅이 남긴 경로로도,
-// 옛 판이 남긴 믿을 수 없는 위치·앵커를 가진 줄로도 파일을 읽는다(P-6).
+// 옛 버전이 남긴 믿을 수 없는 위치·앵커를 가진 줄로도 파일을 읽는다(P-6).
 func TestDigest_이전_뒤에도_경로만으로_요지가_비어_있지_않다(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "memory.db")

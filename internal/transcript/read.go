@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -181,23 +182,39 @@ func lineEnd(lines [][]byte, last int) int64 {
 	return n
 }
 
-// openRegular opens path for reading only when it is a regular file that is not empty. It looks before it
-// opens: opening a FIFO for reading blocks until a writer comes, past any hook's time limit. The file is
-// checked again once open (it may have been replaced in between).
+// openRegular opens path for reading only when it is a regular file that is not empty. A file that could not be
+// opened is as one there is none of; openFile tells the two apart.
 func openRegular(path string) (*os.File, os.FileInfo, bool) {
-	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
-		return nil, nil, false
+	f, st, err := openFile(path)
+	return f, st, err == nil && f != nil
+}
+
+// openFile opens path for reading. It gives a nil file and no error when there is nothing to read there: no file, one
+// that is not regular, or an empty one. Any other failure (no permission, too many open files) is an error: what the
+// file holds is not known. It looks before it opens: opening a FIFO for reading blocks until a writer comes, past any
+// hook's time limit. The file is checked again once open (it may have been replaced in between).
+func openFile(path string) (*os.File, os.FileInfo, error) {
+	missing := func(err error) (*os.File, os.FileInfo, error) {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	if st, err := os.Stat(path); err != nil {
+		return missing(err)
+	} else if !st.Mode().IsRegular() {
+		return nil, nil, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, false
+		return missing(err)
 	}
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		f.Close()
-		return nil, nil, false
+		return nil, nil, err
 	}
-	return f, st, true
+	return f, st, nil
 }
 
 // anchorOf is the mark of a line (without its newline) a cursor keeps: its length with the newline and the
