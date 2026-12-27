@@ -358,6 +358,59 @@ func TestBackup_복구(t *testing.T) {
 	}
 }
 
+// packBackups compresses the daily copies in the backups folder, as the daily run leaves them.
+func packBackups(t *testing.T, h string) {
+	t.Helper()
+	l, _ := backup.List(filepath.Join(h, "backups"))
+	for _, c := range l {
+		if c.Kind != backup.KindMemory || strings.HasSuffix(c.Name, backup.PackedExt) {
+			continue
+		}
+		if err := backup.Pack(c.Path, c.Path+backup.PackedExt); err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(c.Path)
+	}
+}
+
+func leftTemps(t *testing.T, h string) []string {
+	t.Helper()
+	m, _ := filepath.Glob(filepath.Join(h, "backups", ".snapshot-*"))
+	return m
+}
+
+// 압축하지 않은 이름을 주어도 압축한 사본을 찾고, 어느 파일을 썼는지 말한다.
+func TestBackup_복구는_압축한_사본도_받고_쓴_파일을_말한다(t *testing.T) {
+	h := home(t)
+	s := seed(t)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "a", Source: memory.Source{Kind: "quote", Excerpt: "a"}})
+	if _, _, code := run(t, "", "backup"); code != 0 {
+		t.Fatal(code)
+	}
+	packBackups(t, h)
+	s.Save(memory.SaveInput{Kind: "fact", Title: "b", Source: memory.Source{Kind: "quote", Excerpt: "b"}})
+	cp, _ := backup.Last(filepath.Join(h, "backups"), backup.PrefixMemory)
+	name := strings.TrimSuffix(cp.Name, backup.PackedExt)
+
+	out, errOut, code := run(t, "", "backup", "restore", name) // 미리 보기만 하고 바꾸지 않는다
+	if code != 1 || !strings.Contains(out, cp.Path+" (1 memories)") || liveTitles(t, h) != "a,b" {
+		t.Fatalf("preview: %d %q %q", code, out, errOut)
+	}
+	if l := leftTemps(t, h); len(l) != 0 {
+		t.Fatalf("preview left %v", l)
+	}
+	out, errOut, code = run(t, "", "backup", "restore", name, "--yes")
+	if code != 0 || !strings.Contains(out, "Restored from "+cp.Path) {
+		t.Fatalf("restore: %d %q %q", code, out, errOut)
+	}
+	if got := liveTitles(t, h); got != "a" {
+		t.Fatalf("restored = %q", got)
+	}
+	if l := leftTemps(t, h); len(l) != 0 {
+		t.Fatalf("restore left %v", l)
+	}
+}
+
 func TestBackup_복구는_깨진_사본과_없는_사본을_받지_않는다(t *testing.T) {
 	h := home(t)
 	s := seed(t)
@@ -365,10 +418,19 @@ func TestBackup_복구는_깨진_사본과_없는_사본을_받지_않는다(t *
 	os.MkdirAll(filepath.Join(h, "backups"), 0o700)
 	bad := filepath.Join(h, "backups", "memory-20200101.sqlite")
 	os.WriteFile(bad, []byte("SQLite format 3\x00 깨진 파일"), 0o600)
-	for _, name := range []string{"memory-20200101.sqlite", "none.sqlite"} {
-		if _, _, code := run(t, "", "backup", "restore", name, "--yes"); code == 0 {
-			t.Fatalf("%s accepted", name)
+	cut := filepath.Join(h, "backups", "memory-20200102.sqlite.gz")
+	if err := backup.Pack(filepath.Join(h, "memory.db"), cut); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cut)
+	os.WriteFile(cut, b[:len(b)/2], 0o600)
+	for _, name := range []string{"memory-20200101.sqlite", "memory-20200102.sqlite.gz", "none.sqlite"} {
+		if _, errOut, code := run(t, "", "backup", "restore", name, "--yes"); code == 0 || !strings.Contains(errOut, name) {
+			t.Fatalf("%s: %d %q", name, code, errOut)
 		}
+	}
+	if l, _ := filepath.Glob(filepath.Join(h, "backups", "before-restore-*")); len(l)+len(leftTemps(t, h)) != 0 {
+		t.Fatalf("a refused restore left %v %v", l, leftTemps(t, h))
 	}
 	if got := liveTitles(t, h); got != "a" {
 		t.Fatalf("live = %q", got)

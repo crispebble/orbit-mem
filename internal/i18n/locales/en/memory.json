@@ -10,6 +10,8 @@
   "memory.err.check_kind_title": "%w: check the kind (%s) and the title (one line, up to 200 characters)",
   "memory.err.copy": "copy failed: %w",
   "memory.err.copy_check": "%s is not an intact memory DB copy: %w",
+  "memory.err.copy_damaged": "the compressed copy %s is damaged or cut short: %w",
+  "memory.err.copy_unpack": "cannot unpack the compressed copy %s in %s (it needs free space of the size of the DB): %w",
   "memory.err.correction_quote": "%w: a correction needs the user's words",
   "memory.err.correction_target": "%w: the target kind is %s",
   "memory.err.db_open": "cannot open the memory DB: %w",

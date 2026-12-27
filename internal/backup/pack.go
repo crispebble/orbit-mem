@@ -13,7 +13,7 @@ import (
 
 // ErrDamaged says that a compressed copy itself is broken: not gzip, cut short or with a wrong checksum. A copy
 // that could not be opened or read, or whose content could not be written, is not ErrDamaged: it may be whole.
-var ErrDamaged = errors.New("the compressed copy is damaged or cut short")
+var ErrDamaged = errors.New("bad gzip data")
 
 var errDiffers = errors.New("the compressed copy does not unpack to the same bytes")
 

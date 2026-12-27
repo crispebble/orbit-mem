@@ -210,7 +210,13 @@ func backupRestore(a *app, args []string) error {
 	if abs, err := filepath.Abs(src); err == nil {
 		src = abs
 	}
-	info, err := memory.ReadCopyInfo(src)
+	// 압축한 사본은 여기서 한 번만 풀어 확인, 대조, 복구에 함께 쓴다. 아래 말은 실제로 쓰는 파일(cp.Path)을 댄다.
+	cp, err := memory.OpenCopy(src, paths().Backups())
+	if err != nil {
+		return err
+	}
+	defer cp.Close()
+	info, err := cp.Info()
 	if err != nil {
 		return err
 	}
@@ -220,11 +226,11 @@ func backupRestore(a *app, args []string) error {
 	}
 	defer s.Close()
 	now, _ := s.Count()
-	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.plan", paths().DB(), now, src, info.Memories))
+	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.plan", paths().DB(), now, cp.Path, info.Memories))
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.keep", paths().Backups()))
 	// 사본에 있던 기억을 그 뒤에 지웠다면 복구가 되살린다(명세 5.4): 사람이 알고 정하게 먼저 알린다.
 	// 이 대조가 실패해도 복구를 막지 않는다: 복구는 잘못 지웠을 때 되찾는 유일한 길이라 경고만 한다.
-	if n, err := s.ForgottenInCopy(src); err != nil {
+	if n, err := s.ForgottenIn(cp); err != nil {
 		fmt.Fprintln(a.stderr, i18n.T("cli.backup.restore_forgotten_unchecked", err))
 	} else if n > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore_forgotten", n))
@@ -241,11 +247,11 @@ func backupRestore(a *app, args []string) error {
 			return nil
 		}
 	}
-	r, err := s.Restore(src, paths().Backups())
+	r, err := s.RestoreCopy(cp, paths().Backups())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.done", src, r.Info.Memories, r.Before))
+	fmt.Fprintln(a.stdout, i18n.T("cli.backup.restore.done", cp.Path, r.Info.Memories, r.Before))
 	// 복구는 이전하지 않는다: 같은 프로세스에서 다시 열어 판을 올리고(판 4 사본이면 판 5로) 색인을 다 채운다.
 	s.Close()
 	w, err := openStore()

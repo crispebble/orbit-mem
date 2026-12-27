@@ -10,6 +10,8 @@
   "memory.err.check_kind_title": "%w: 종류(%s)·제목(한 줄, 200자 이하)을 확인해 주세요",
   "memory.err.copy": "사본 실패: %w",
   "memory.err.copy_check": "%s는 온전한 기억 DB 사본이 아닙니다: %w",
+  "memory.err.copy_damaged": "압축한 사본 %s가 깨졌거나 잘렸습니다: %w",
+  "memory.err.copy_unpack": "압축한 사본 %s를 %s에 풀지 못했습니다(DB 크기만큼 빈 자리가 필요합니다): %w",
   "memory.err.correction_quote": "%w: 교정에는 사용자 말이 필요합니다",
   "memory.err.correction_target": "%w: 대상 종류는 %s입니다",
   "memory.err.db_open": "기억 DB를 열 수 없습니다: %w",
