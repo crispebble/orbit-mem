@@ -16,7 +16,7 @@
 
 - PR 전에 마지막 수정 뒤 `make test-light`를 한 번 돈다. 그 작업이 확인해야 하는 무거운 시험은 위 표대로 돈다. 합치기 전 시험은 여기까지다. `main`을 받아 합쳤으면 `make fmt-check`, `go vet ./...`와 손으로 충돌을 푼 파일의 시험만(`go test ./<패키지> -run '<이름>'`) 다시 돈다.
 - 무거운 층 전체는 기본으로 릴리스 전과 사용자가 시킬 때 돈다. 작업마다 돌리면 자원이 많이 든다.
-- 그 작업이 확인해야 하는 DB·프로세스 시험은 작업 중에도 돈다. 예: 스키마를 바꾸면 `go test ./internal/memory -run '<이전 시험 이름>'`과 `go test ./internal/migrate`를 돈다.
+- 그 작업이 확인해야 하는 DB·프로세스 시험은 작업 중에도 돈다. 예: 스키마를 바꾸면 `go test ./internal/memory -run '<이전 시험 이름>'`을 돈다.
 - 시험 하나만 돌릴 때는 `go test ./internal/<패키지> -run '<이름>'`을 쓴다.
 - `PKG`에는 패키지 경로를 여럿 줄 수 있다(`./internal/hook/...`도 된다). `scripts/affected.sh`가 그 패키지와, 그것을 import하는 패키지(시험 import 포함)를 고른다.
 
@@ -26,7 +26,7 @@
 
 | 바뀐 것 | 더 돌릴 범위 |
 | --- | --- |
-| `go.mod`, `go.sum`, `internal/sqlitedb/`, `internal/memory/store.go`·`schema*.go`, `internal/migrate/` | 모듈 전체가 닿는다. `make test-light`와, 그 변경을 확인하는 무거운 시험(`-run`으로 고른다)을 돈다. 무거운 전체는 사용자에게 묻거나, 릴리스 전 검사로 미룬다고 보고한다 |
+| `go.mod`, `go.sum`, `internal/sqlitedb/`, `internal/memory/store.go`·`schema*.go` | 모듈 전체가 닿는다. `make test-light`와, 그 변경을 확인하는 무거운 시험(`-run`으로 고른다)을 돈다. 무거운 전체는 사용자에게 묻거나, 릴리스 전 검사로 미룬다고 보고한다 |
 | `contract/host/v1/` | `PKG='./contract ./cmd/orbit-mem ./internal/hook/...'` |
 | `internal/memplugin/source/`, 판 파일(`internal/version/version.go`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`) | `go run ./cmd/orbit-mem plugin build --repo .` 뒤 `PKG=./internal/memplugin`, `scripts/release.sh --check-versions` |
 | `internal/i18n/locales/` | `PKG=./internal/i18n` |
