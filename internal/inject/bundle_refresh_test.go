@@ -101,13 +101,13 @@ func TestSessionBundle_묶음_뒤_폐기된_기억은_다음_시작_주입에_�
 			cfg := config.Default()
 			keep := pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 			m := c.make(t, s)
-			first := SessionBundle(s, cfg, here, "claude", "s1")
+			first := SessionBundle(s, cfg, folder(here), "claude", "s1")
 			if !slices.Contains(first.MemoryIDs, m.ID) || !strings.Contains(first.Text, m.Title) {
 				t.Fatalf("준비가 어긋났습니다: 묶음에 기억이 없습니다\n%s", first.Text)
 			}
 			later(s, time.Hour)
 			next := c.apply(t, s, m)
-			again := SessionBundle(s, cfg, here, "claude", "s1")
+			again := SessionBundle(s, cfg, folder(here), "claude", "s1")
 			if slices.Contains(again.MemoryIDs, m.ID) || strings.Contains(again.Text, m.ID) || strings.Contains(again.Text, m.Title) {
 				t.Fatalf("재개한 세션 시작에 현재 값이 아닌 기억이 남았습니다:\n%s", again.Text)
 			}
@@ -129,7 +129,7 @@ func TestSessionBundle_바뀐_기억이_없으면_같은_글을_돌려준다(t *
 	out := save(t, s, memory.KindRule, "묶음 밖 규칙", "", memory.ScopeGlobal, false)
 	called := 0
 	notes := func() []string { called++; return []string{fmt.Sprintf("안내 %d", called)} }
-	first := SessionBundleWith(s, cfg, here, "claude", "s1", notes)
+	first := SessionBundleWith(s, cfg, folder(here), "claude", "s1", notes)
 	at := s.SessionBundleAt("claude", "s1")
 	later(s, time.Hour)
 	// 묶음 밖 기억이 낡고, 묶음 안 기억은 본문만 고쳐지고(상태는 그대로), 새 핵심이 생겨도 묶음 안 기억의 보임은 그대로다.
@@ -141,7 +141,7 @@ func TestSessionBundle_바뀐_기억이_없으면_같은_글을_돌려준다(t *
 		t.Fatal(err)
 	}
 	pinned(t, s, memory.SaveInput{Title: "세션 중에 승격한 규칙"})
-	again := SessionBundleWith(s, cfg, here, "claude", "s1", notes)
+	again := SessionBundleWith(s, cfg, folder(here), "claude", "s1", notes)
 	if again.Text != first.Text || !slices.Equal(again.MemoryIDs, first.MemoryIDs) || called != 1 {
 		t.Fatalf("바뀐 기억이 없는데 묶음이 달라졌습니다(called=%d):\n%s\n---\n%s", called, first.Text, again.Text)
 	}
@@ -159,9 +159,9 @@ func TestSessionBundle_다시_만들어도_세션_시작_시각과_표시를_지
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 	gone := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 	told := save(t, s, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "", memory.ScopeGlobal, false)
-	SessionBundle(s, cfg, here, "claude", "s1")
+	SessionBundle(s, cfg, folder(here), "claude", "s1")
 	at := s.SessionBundleAt("claude", "s1")
-	p := PromptInjectionFor(s, cfg, here, "codex exec를 백그라운드에서 돌렸더니 멈춰요", "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "codex exec를 백그라운드에서 돌렸더니 멈춰요", "claude", "s1", Options{})
 	if !slices.Contains(p.MemoryIDs, told.ID) {
 		t.Fatalf("준비가 어긋났습니다: 요청 회상이 없습니다\n%s", p.Text)
 	}
@@ -172,7 +172,7 @@ func TestSessionBundle_다시_만들어도_세션_시작_시각과_표시를_지
 	}
 	fresh := save(t, s, memory.KindRule, "세션 중에 확정된 규칙", "", memory.ScopeGlobal, true)
 	later(s, time.Hour)
-	if again := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(again.MemoryIDs, gone.ID) {
+	if again := SessionBundle(s, cfg, folder(here), "claude", "s1"); slices.Contains(again.MemoryIDs, gone.ID) {
 		t.Fatalf("준비가 어긋났습니다: 묶음을 다시 만들지 않았습니다\n%s", again.Text)
 	}
 	if got := s.SessionBundleAt("claude", "s1"); got != at {
@@ -182,7 +182,7 @@ func TestSessionBundle_다시_만들어도_세션_시작_시각과_표시를_지
 		t.Fatal("다시 만들기가 세션 표시를 잃었거나 뺀 기억을 표시하지 않았습니다")
 	}
 	// 시작 시각이 그대로라 그 뒤 확정된 기억은 새 기억 줄로 알린다. 이미 알린 회상은 다시 내지 않는다.
-	q := PromptInjectionFor(s, cfg, here, "codex exec를 백그라운드에서 돌렸더니 멈춰요", "claude", "s1", Options{})
+	q := PromptInjectionFor(s, cfg, folder(here), "codex exec를 백그라운드에서 돌렸더니 멈춰요", "claude", "s1", Options{})
 	if !strings.Contains(q.Text, "새 기억") || !strings.Contains(q.Text, fresh.ID) || slices.Contains(q.MemoryIDs, told.ID) {
 		t.Fatalf("다시 만든 뒤 요청:\n%s", q.Text)
 	}
@@ -194,26 +194,26 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 	a := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
 	b := pinned(t, s, memory.SaveInput{Title: "배포는 금요일에 하지 않는다"})
-	SessionBundle(s, cfg, here, "claude", "s1")
+	SessionBundle(s, cfg, folder(here), "claude", "s1")
 	later(s, time.Hour)
 	if _, err := s.SetState(a.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
-	once := SessionBundle(s, cfg, here, "claude", "s1")
+	once := SessionBundle(s, cfg, folder(here), "claude", "s1")
 	if slices.Contains(once.MemoryIDs, a.ID) || !slices.Contains(once.MemoryIDs, b.ID) {
 		t.Fatalf("첫 다시 만들기 %v", once.MemoryIDs)
 	}
-	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	RecordShown(s, "claude", "s1", p)
 	later(s, time.Hour)
 	if _, err := s.SetState(b.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
-	twice := SessionBundle(s, cfg, here, "claude", "s1")
+	twice := SessionBundle(s, cfg, folder(here), "claude", "s1")
 	if slices.Contains(twice.MemoryIDs, a.ID) || slices.Contains(twice.MemoryIDs, b.ID) || strings.Contains(twice.Text, a.Title) {
 		t.Fatalf("둘째 다시 만들기에 낡은 기억이 돌아왔습니다:\n%s", twice.Text)
 	}
-	q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	if strings.Contains(q.Text, a.ID) || !strings.Contains(q.Text, b.ID) {
 		t.Fatalf("둘째 다시 만들기 뒤 요청은 b만 알려야 합니다:\n%s", q.Text)
 	}
@@ -227,7 +227,7 @@ func TestSessionBundle_두번_다시_만들어도_여전히_폐기된_기억은_
 	if _, err := s.Forget(memory.ForgetInput{IDs: []string{b.ID}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
-	if third := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(third.MemoryIDs, b.ID) {
+	if third := SessionBundle(s, cfg, folder(here), "claude", "s1"); slices.Contains(third.MemoryIDs, b.ID) {
 		t.Fatalf("셋째 다시 만들기 %v", third.MemoryIDs)
 	}
 }
@@ -259,7 +259,7 @@ func TestSessionBundle_동시에_두_번_다시_만들어도_결과가_같다(t 
 	for i := range 12 {
 		session := fmt.Sprintf("s%d", i)
 		m := pinned(t, s1, memory.SaveInput{Title: fmt.Sprintf("임시 규칙 %d", i)})
-		SessionBundle(s1, cfg, here, "claude", session)
+		SessionBundle(s1, cfg, folder(here), "claude", session)
 		at := s1.SessionBundleAt("claude", session)
 		if _, err := s1.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestSessionBundle_동시에_두_번_다시_만들어도_결과가_같다(t 
 			go func() {
 				defer wg.Done()
 				<-start
-				got[j] = SessionBundle(s, cfg, here, "claude", session)
+				got[j] = SessionBundle(s, cfg, folder(here), "claude", session)
 			}()
 		}
 		close(start)
@@ -317,13 +317,13 @@ func TestPromptNews_후계_없는_폐기_만료_삭제는_무효_줄을_한_번_
 				cfg := config.Default()
 				pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 				m := c.make(t, s)
-				SessionBundle(s, cfg, here, "claude", "s1")
+				SessionBundle(s, cfg, folder(here), "claude", "s1")
 				later(s, time.Hour)
 				c.apply(t, s, m)
 				if resume {
-					SessionBundle(s, cfg, here, "claude", "s1")
+					SessionBundle(s, cfg, folder(here), "claude", "s1")
 				}
-				p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+				p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 				void := voidOf(p.Text)
 				if len(void) != 1 || !strings.Contains(void[0], m.ID) || slices.Contains(p.MemoryIDs, m.ID) {
 					t.Fatalf("무효 줄 %q, ids %v:\n%s", void, p.MemoryIDs, p.Text)
@@ -332,11 +332,11 @@ func TestPromptNews_후계_없는_폐기_만료_삭제는_무효_줄을_한_번_
 					t.Fatalf("지운 기억의 제목이 다시 나왔습니다:\n%s", p.Text)
 				}
 				RecordShown(s, "claude", "s1", p)
-				if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
+				if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
 					t.Fatalf("무효 줄이 되풀이됐습니다:\n%s", q.Text)
 				}
-				SessionBundle(s, cfg, here, "claude", "s1")
-				if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
+				SessionBundle(s, cfg, folder(here), "claude", "s1")
+				if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
 					t.Fatalf("재개 뒤 무효 줄이 되풀이됐습니다:\n%s", q.Text)
 				}
 			})
@@ -349,14 +349,14 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 	t.Run("정정한_뒤_후계가_지워져도", func(t *testing.T) {
 		s := store(t)
 		old := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다", Topic: "보고 언어"})
-		SessionBundle(s, cfg, here, "claude", "s1")
+		SessionBundle(s, cfg, folder(here), "claude", "s1")
 		later(s, time.Hour)
 		cur, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 한국어로 쓴다", Topic: "보고 언어",
 			Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 한국어로 쓴다"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+		p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 		if !strings.Contains(p.Text, "정정") || !strings.Contains(p.Text, old.ID) {
 			t.Fatalf("준비가 어긋났습니다: 정정 줄이 없습니다\n%s", p.Text)
 		}
@@ -367,9 +367,9 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 		}
 		for _, resume := range []bool{false, true} {
 			if resume {
-				SessionBundle(s, cfg, here, "claude", "s1")
+				SessionBundle(s, cfg, folder(here), "claude", "s1")
 			}
-			if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, old.ID) {
+			if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, old.ID) {
 				t.Fatalf("재개 %v: 같은 기억을 다시 알렸습니다:\n%s", resume, q.Text)
 			}
 		}
@@ -377,12 +377,12 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 	t.Run("무효를_알린_뒤_후계가_생겨도", func(t *testing.T) {
 		s := store(t)
 		old := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
-		SessionBundle(s, cfg, here, "claude", "s1")
+		SessionBundle(s, cfg, folder(here), "claude", "s1")
 		later(s, time.Hour)
 		if _, err := s.SetState(old.ID, memory.StateSuperseded, "폐기"); err != nil {
 			t.Fatal(err)
 		}
-		p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+		p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 		if len(voidOf(p.Text)) != 1 {
 			t.Fatalf("준비가 어긋났습니다: 무효 줄이 없습니다\n%s", p.Text)
 		}
@@ -392,7 +392,7 @@ func TestPromptNews_같은_기억의_정정은_세션에_한_번이다(t *testin
 		if _, err := s.Supersede(old.ID, cur.ID, "새 버전"); err != nil {
 			t.Fatal(err)
 		}
-		if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, old.ID) {
+		if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, old.ID) {
 			t.Fatalf("같은 기억을 다시 알렸습니다:\n%s", q.Text)
 		}
 	})

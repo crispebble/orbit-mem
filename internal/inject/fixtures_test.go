@@ -91,7 +91,7 @@ func TestRecallFixtures(t *testing.T) {
 	for _, c := range fx.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			cfg := config.Default()
-			inj := PromptInjectionWith(s, cfg, fx.Scope, c.Prompt, Options{})
+			inj := PromptInjectionWith(s, cfg, folder(fx.Scope), c.Prompt, Options{})
 			var got []string
 			for _, id := range inj.MemoryIDs {
 				got = append(got, keyOf[id])

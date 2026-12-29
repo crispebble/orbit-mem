@@ -72,7 +72,7 @@ func TestAC3_제품_범위_기억은_그_제품의_폴더에서만_회상된다(
 	all := []memory.Memory{desk, folio, unsure, repo, user}
 	for name, scope := range f {
 		// 확정 결정은 세션 시작 「최근 결정」 줄(A층)이나 요청 회상(B1)으로 온다(1-6 b6r): 둘 다 같은 범위 규칙을 따른다.
-		text := SessionStart(s, cfg, scope) + "\n" + PromptInjection(s, cfg, scope, "하단바 초안 결정 다시 보자").Text
+		text := SessionStart(s, cfg, folder(scope)) + "\n" + PromptInjection(s, cfg, folder(scope), "하단바 초안 결정 다시 보자").Text
 		for _, m := range all {
 			shown := strings.Contains(text, m.ID)
 			exp := false
@@ -110,7 +110,7 @@ func TestS3_세션_시작은_user_핵심_제품_핵심_순이고_나머지_규�
 		}
 		return true
 	}
-	in := SessionStartInjection(s, cfg, f["초안 폴더"])
+	in := SessionStartInjection(s, cfg, folder(f["초안 폴더"]))
 	// 핵심 밖 규칙은 넣지 않고 「먼저 찾는 곳」 줄이 핵심 뒤에 온다(S3-R6).
 	if !order(in.Text, userCore, deskCore) || strings.Contains(in.Text, rule.ID) || strings.Index(in.Text, "먼저 찾는 곳") < strings.Index(in.Text, deskCore.ID) ||
 		strings.Contains(in.Text, folioCore.ID) || in.Chars > MaxSessionStartRunes {
@@ -120,11 +120,11 @@ func TestS3_세션_시작은_user_핵심_제품_핵심_순이고_나머지_규�
 	if strings.Count(in.Text, userCore.ID) != 1 {
 		t.Fatalf("user core twice:\n%s", in.Text)
 	}
-	in = SessionStartInjection(s, cfg, f["상위 폴더"])
+	in = SessionStartInjection(s, cfg, folder(f["상위 폴더"]))
 	if !order(in.Text, userCore) || strings.Contains(in.Text, rule.ID) || strings.Contains(in.Text, deskCore.ID) || strings.Contains(in.Text, folioCore.ID) {
 		t.Fatalf("여러 제품 폴더는 제품 핵심을 넣지 않는다:\n%s", in.Text)
 	}
-	in = SessionStartInjection(s, cfg, f["다른 제품"])
+	in = SessionStartInjection(s, cfg, folder(f["다른 제품"]))
 	if !order(in.Text, userCore, folioCore) || strings.Contains(in.Text, rule.ID) || strings.Contains(in.Text, deskCore.ID) {
 		t.Fatalf("다른 제품:\n%s", in.Text)
 	}
@@ -145,7 +145,7 @@ func TestS3_여러_제품_폴더는_요청에_이름이_나온_제품을_앞에_
 		"Folio 하단바 초안 결정":      folio,
 		"Panel 데스크탑 하단바 초안 결정": desk,
 	} {
-		text := PromptInjection(s, cfg, parent, prompt).Text
+		text := PromptInjection(s, cfg, folder(parent), prompt).Text
 		other := desk
 		if first.ID == desk.ID {
 			other = folio
@@ -162,7 +162,7 @@ func TestSubagentStart_역할_지침은_user_핵심의_제목_줄뿐이다(t *te
 	s := store(t)
 	cfg := s3Config()
 	f := s3Folders(t)
-	if inj := SubagentStart(s, cfg, f["제품 저장소"], ""); inj.Text != "" {
+	if inj := SubagentStart(s, cfg, folder(f["제품 저장소"]), ""); inj.Text != "" {
 		t.Fatalf("no core, still:\n%s", inj.Text)
 	}
 	saveIn(t, s, memory.KindRule, "핵심이 아닌 확정 규칙", memory.ScopeGlobal, "", "아님")
@@ -173,7 +173,7 @@ func TestSubagentStart_역할_지침은_user_핵심의_제목_줄뿐이다(t *te
 			t.Fatal(err)
 		}
 	}
-	inj := SubagentStart(s, cfg, f["제품 저장소"], "")
+	inj := SubagentStart(s, cfg, folder(f["제품 저장소"]), "")
 	if !strings.Contains(inj.Text, "- 핵심: 답은 존댓말 — "+userCore.ID) || strings.Contains(inj.Text, deskCore.ID) || strings.Contains(inj.Text, "핵심이 아닌") ||
 		inj.Chars > maxRoleRunes || len(inj.MemoryIDs) != 1 {
 		t.Fatalf("subagent:\n%s", inj.Text)
@@ -209,7 +209,7 @@ func TestS3_핵심을_한도까지_채워도_세션_시작은_한도_안이다(t
 		saveIn(t, s, memory.KindDecision, fmt.Sprintf("긴 결정 제목 %d %s", i, strings.Repeat("다", 60)), memory.ScopeGlobal, "", fmt.Sprintf("결정 %d", i))
 		saveIn(t, s, memory.KindRule, fmt.Sprintf("규칙 %d", i), memory.ScopeGlobal, "", fmt.Sprintf("규칙 %d", i))
 	}
-	in := SessionStartInjection(s, cfg, f["초안 폴더"])
+	in := SessionStartInjection(s, cfg, folder(f["초안 폴더"]))
 	if in.Chars > MaxSessionStartRunes {
 		t.Fatalf("session start %d > %d", in.Chars, MaxSessionStartRunes)
 	}

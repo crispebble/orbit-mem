@@ -121,8 +121,8 @@ func TestNoGit_저장소_아닌_폴더의_세션은_git을_부르지_않는다(t
 	}
 	noGit(t, "저장소 아닌 폴더", got)
 	as := activities(t, e.store())
-	if len(as) != 2 || as[0].ProjectScope != "project:"+e.where() {
-		t.Fatalf("활동 %+v, want project:%s", as, e.where())
+	if len(as) != 2 || as[0].ProjectScope != "project:"+e.where().Dir {
+		t.Fatalf("활동 %+v, want project:%s", as, e.where().Dir)
 	}
 }
 

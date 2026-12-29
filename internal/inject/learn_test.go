@@ -77,20 +77,20 @@ func TestPrompt_Reserve는_회상_몫을_줄여_한도를_늘리지_않고_0이�
 		saveReview(t, s, fmt.Sprintf("배포 창은 금요일 오후다 %d번째", i), memory.ScopeGlobal)
 	}
 	cfg := config.Default()
-	base := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "A", Options{})
+	base := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "A", Options{})
 	if base.Chars == 0 {
 		t.Fatal("회상이 비었다: 시험 전제")
 	}
-	same := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "A", Options{Reserve: 0})
+	same := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "A", Options{Reserve: 0})
 	if same.Text != base.Text {
 		t.Fatal("Reserve 0은 기존과 글자 그대로여야 한다")
 	}
-	small := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "A", Options{Reserve: MaxHookRunes - 20})
+	small := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "A", Options{Reserve: MaxHookRunes - 20})
 	if small.Chars > 20 {
 		t.Fatalf("남은 몫 20자인데 %d자: %q", small.Chars, small.Text)
 	}
 	line := CleanupInstruction(testTicket)
-	mid := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "A", Options{Reserve: runes(line) + 1}).WithLine(line)
+	mid := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "A", Options{Reserve: runes(line) + 1}).WithLine(line)
 	if mid.Chars > MaxHookRunes {
 		t.Fatalf("한도를 넘었다: %d", mid.Chars)
 	}
@@ -128,9 +128,9 @@ func TestSessionBundle_지난_정리_결과_줄은_끝난_뒤_처음_시작하�
 	s := store(t)
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
 	cfg := config.Default()
-	before := SessionBundleWith(s, cfg, here, "claude", "S0", nil).Text
+	before := SessionBundleWith(s, cfg, folder(here), "claude", "S0", nil).Text
 	finishedRun(t, s, `{"correction":2,"judgment":3,"merge":1,"stale":4,"rejected":9}`)
-	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text
 	want := "지난 정리: 치움 4 · 합침 1 · 교정 2"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
@@ -138,10 +138,10 @@ func TestSessionBundle_지난_정리_결과_줄은_끝난_뒤_처음_시작하�
 	if !strings.HasPrefix(got, strings.TrimSpace(before)) {
 		t.Fatalf("결과 줄 앞의 글은 그대로여야 한다:\n--- 앞\n%s\n--- 뒤\n%s", before, got)
 	}
-	if again := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; again != got {
+	if again := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text; again != got {
 		t.Fatal("같은 세션을 다시 열면 같은 글이다(저장된 묶음)")
 	}
-	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "지난 정리") || other != strings.TrimSpace(before) {
+	if other := SessionBundleWith(s, cfg, folder(here), "claude", "S2", nil).Text; strings.Contains(other, "지난 정리") || other != strings.TrimSpace(before) {
 		t.Fatalf("한 번 보인 뒤의 새 세션은 결과 줄이 없고 이전과 같은 글이다:\n%s", other)
 	}
 }
@@ -150,9 +150,9 @@ func TestSessionBundle_바뀐_것이_0이면_결과_줄이_없고_보인_것으�
 	s := store(t)
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
 	cfg := config.Default()
-	before := SessionBundleWith(s, cfg, here, "claude", "S0", nil).Text
+	before := SessionBundleWith(s, cfg, folder(here), "claude", "S0", nil).Text
 	finishedRun(t, s, `{"judgment":3,"rejected":2,"changed":0}`) // 적용된 항목이 없다(0.22의 판정은 세지 않는다)
-	if got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; got != strings.TrimSpace(before) {
+	if got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text; got != strings.TrimSpace(before) {
 		t.Fatalf("0건이면 이전과 같은 글이다:\n%s", got)
 	}
 	v, err := s.LearnView()
@@ -166,7 +166,7 @@ func TestSessionBundle_결과_줄은_회상이_꺼져도_나오고_정리를_꺼
 	finishedRun(t, s, `{"stale":1}`)
 	cfg := config.Default()
 	cfg.Recall, cfg.Inject, cfg.AutoLearn = config.RecallOff, config.InjectOff, false
-	if got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text; !strings.Contains(got, i18n.T("learn.count.remove", 1)) {
+	if got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text; !strings.Contains(got, i18n.T("learn.count.remove", 1)) {
 		t.Fatalf("회상이 꺼져도 결과 줄은 나온다:\n%s", got)
 	}
 }
@@ -181,15 +181,15 @@ func TestSessionBundle_미실행_알림은_세_번_연속_어긋났을_때_한_�
 	_ = now
 	off := config.Default()
 	off.AutoLearn = false
-	if got := SessionBundleWith(s, off, here, "claude", "S0", nil).Text; strings.Contains(got, "연속 시작되지 않았다") {
+	if got := SessionBundleWith(s, off, folder(here), "claude", "S0", nil).Text; strings.Contains(got, "연속 시작되지 않았다") {
 		t.Fatalf("꺼져 있으면 알림이 없다:\n%s", got)
 	}
 	cfg := config.Default()
-	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text
 	if !strings.Contains(got, "정리 에이전트가 3번 연속 시작되지 않았다") {
 		t.Fatalf("알림이 없다:\n%s", got)
 	}
-	if again := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(again, "연속 시작되지 않았다") {
+	if again := SessionBundleWith(s, cfg, folder(here), "claude", "S2", nil).Text; strings.Contains(again, "연속 시작되지 않았다") {
 		t.Fatalf("알림은 한 번이다:\n%s", again)
 	}
 }
@@ -200,7 +200,7 @@ func TestSessionBundle_결과도_알림도_없으면_학습_상태가_없는_저
 	for _, auto := range []bool{true, false} {
 		cfg := config.Default()
 		cfg.AutoLearn = auto
-		a := SessionBundleWith(s, cfg, here, "claude", fmt.Sprintf("X%v", auto), nil).Text
+		a := SessionBundleWith(s, cfg, folder(here), "claude", fmt.Sprintf("X%v", auto), nil).Text
 		if strings.Contains(a, "정리") && strings.Contains(a, "orbit-mem:cleanup") {
 			t.Fatalf("정리 글이 섞였다:\n%s", a)
 		}
@@ -240,12 +240,12 @@ func TestSessionBundle_끝내지_않은_정리가_바꾼_것은_끝내지_않았
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"merge":2,"stale":3,"rejected":1}`)
-	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text
 	want := "지난 정리(끝내지 않고 멈춤): 치움 3 · 합침 2"
 	if !strings.Contains(got, want) {
 		t.Fatalf("결과 줄이 없다:\n%s", got)
 	}
-	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "지난 정리") {
+	if other := SessionBundleWith(s, cfg, folder(here), "claude", "S2", nil).Text; strings.Contains(other, "지난 정리") {
 		t.Fatalf("한 번만 난다:\n%s", other)
 	}
 }
@@ -255,11 +255,11 @@ func TestSessionBundle_적용된_것_없이_끝내지_않은_정리는_멈췄다
 	s := store(t)
 	cfg := config.Default()
 	unfinishedRun(t, s, `{"rejected":4}`)
-	got := SessionBundleWith(s, cfg, here, "claude", "S1", nil).Text
+	got := SessionBundleWith(s, cfg, folder(here), "claude", "S1", nil).Text
 	if !strings.Contains(got, "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다") || !strings.Contains(got, "「바뀐 것」 줄의 변경 id로 되돌린다") || strings.Contains(got, "감사 목록") {
 		t.Fatalf("멈췄다는 줄이 없다:\n%s", got)
 	}
-	if other := SessionBundleWith(s, cfg, here, "claude", "S2", nil).Text; strings.Contains(other, "멈췄다") {
+	if other := SessionBundleWith(s, cfg, folder(here), "claude", "S2", nil).Text; strings.Contains(other, "멈췄다") {
 		t.Fatalf("한 번만 난다:\n%s", other)
 	}
 }
@@ -274,7 +274,7 @@ func TestSessionBundle_지난_정리_결과_줄은_2판_보고의_항목_수를_
 			inLang(t, lang)
 			s := store(t)
 			finishedRun(t, s, `{"add":2,"supersede":1,"edit":3,"pin":1,"unpin":1,"topic":1,"link":2,"rejected":1,"changed":9,"coredown":1}`)
-			got := SessionBundleWith(s, config.Default(), here, "claude", "S1", nil).Text
+			got := SessionBundleWith(s, config.Default(), folder(here), "claude", "S1", nil).Text
 			if !strings.Contains(got, want+"\n") && !strings.HasSuffix(got, want) {
 				t.Fatalf("want %q:\n%s", want, got)
 			}

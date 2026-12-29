@@ -8,6 +8,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
+	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 )
 
@@ -48,7 +49,7 @@ func cmdWhy(a *app, args []string) error {
 	if *cwd != "" {
 		p = project.Resolve(*cwd)
 	}
-	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Scope: whereOf(p), Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
+	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Folder: place.FolderOf(p), Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
 		Options: inject.Options{Meaning: packSearcher(func() (config.Config, error) { return cfg, nil })}})
 	if *asJSON || !isTerminal(a.stdout) {
 		return a.json(d)

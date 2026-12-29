@@ -19,11 +19,11 @@ func TestRecallLine_별칭은_주입_줄에_없다(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	got := PromptInjection(s, cfg, here, "릴리스 체크리스트 확인해 줘")
+	got := PromptInjection(s, cfg, folder(here), "릴리스 체크리스트 확인해 줘")
 	if !strings.Contains(got.Text, m.ID) {
 		t.Fatalf("a request with the alias words did not recall the memory:\n%s", got.Text)
 	}
-	tool := ToolInjection(s, cfg, here, "claude", "S", "Bash", "ls")
+	tool := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "ls")
 	if !strings.Contains(tool.Text, m.ID) {
 		t.Fatalf("the tool recall did not bring the memory:\n%s", tool.Text)
 	}

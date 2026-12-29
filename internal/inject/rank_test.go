@@ -115,7 +115,7 @@ func TestRank_입력_문을_지난_두_기억도_같은_순위_규칙을_쓴다(
 		t.Fatal("toolInputGate is off by default")
 	}
 	input := "rsync -av 원본 경로 빗금 대상"
-	got := ToolInjection(s, cfg, here, "claude", "S", "Bash", input).MemoryIDs
+	got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", input).MemoryIDs
 	if want := []string{strong.ID, weak.ID}; !slices.Equal(got, want) {
 		t.Fatalf("gate on: order %v, want %v", got, want)
 	}

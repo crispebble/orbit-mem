@@ -17,6 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
@@ -140,13 +141,9 @@ func (e *env) store() *memory.Store {
 	return s
 }
 
-func (e *env) where() string {
+func (e *env) where() place.Folder {
 	testtier.Heavy(e.t, "SQLite")
-	p := project.Resolve(e.dir)
-	if p.Dir != "" {
-		return p.Dir
-	}
-	return p.Scope
+	return place.FolderOf(project.Resolve(e.dir))
 }
 
 func save(t *testing.T, s *memory.Store, in memory.SaveInput) memory.Memory {

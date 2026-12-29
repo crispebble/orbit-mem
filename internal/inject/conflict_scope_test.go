@@ -48,12 +48,12 @@ func TestRecallLine_다른_프로젝트_범위의_새_쪽은_제목도_지시도
 	foreign := candidateIn(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "다른 프로젝트의 영어 답 후보", Scope: otherHere}, core)
 	cfg := config.Default()
 	// 세션 시작의 핵심 줄.
-	start := SessionBundleWith(s, cfg, here, "claude", "A", nil)
+	start := SessionBundleWith(s, cfg, folder(here), "claude", "A", nil)
 	if strings.Contains(start.Text, foreign.Title) || strings.Contains(start.Text, foreign.ID) || strings.Contains(start.Text, askMark) || strings.Contains(start.Text, sideMark) {
 		t.Fatalf("보이지 않는 범위의 후보가 핵심 줄에 실렸습니다:\n%s", start.Text)
 	}
 	// 그 후보의 프로젝트 자리에서는 보인다.
-	if own := SessionBundleWith(s, cfg, otherHere, "claude", "B", nil); !strings.Contains(own.Text, sideMark+": 「"+foreign.Title+"」("+foreign.ID+")") {
+	if own := SessionBundleWith(s, cfg, folder(otherHere), "claude", "B", nil); !strings.Contains(own.Text, sideMark+": 「"+foreign.Title+"」("+foreign.ID+")") {
 		t.Fatalf("제 자리에서는 보여야 합니다:\n%s", own.Text)
 	}
 	// 요청 회상과 도구 직전 줄도 같다.
@@ -63,8 +63,8 @@ func TestRecallLine_다른_프로젝트_범위의_새_쪽은_제목도_지시도
 		t.Fatal(err)
 	}
 	foreign2 := candidateIn(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "다른 프로젝트는 화요일에 배포", Scope: otherHere}, fact)
-	req := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "C", Options{})
-	tool := ToolInjection(s, cfg, here, "claude", "C", "Bash", "")
+	req := PromptInjectionFor(s, cfg, folder(here), conflictPrompt, "claude", "C", Options{})
+	tool := ToolInjection(s, cfg, folder(here), "claude", "C", "Bash", "")
 	for _, text := range []string{req.Text, tool.Text} {
 		if !strings.Contains(text, fact.ID) || strings.Contains(text, foreign2.Title) || strings.Contains(text, askMark) {
 			t.Fatalf("보이지 않는 범위의 새 쪽이 실렸습니다:\n%s", text)
@@ -81,11 +81,11 @@ func TestRecallLine_만료된_새_쪽은_열흘_뒤에도_붙지_않는다(t *te
 	}
 	temp := candidateIn(t, s, memory.SaveInput{Kind: memory.KindFact, Title: "이번 주만 화요일 배포", Scope: here, Retention: memory.RetentionVolatile, TTLDays: 1}, old)
 	cfg := config.Default()
-	if got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{}); !strings.Contains(lineOf(got.Text, old.ID), temp.Title) {
+	if got := PromptInjectionFor(s, cfg, folder(here), conflictPrompt, "claude", "A", Options{}); !strings.Contains(lineOf(got.Text, old.ID), temp.Title) {
 		t.Fatalf("만료 전에는 보여야 합니다:\n%s", got.Text)
 	}
 	later(s, 10*24*time.Hour)
-	got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "B", Options{})
+	got := PromptInjectionFor(s, cfg, folder(here), conflictPrompt, "claude", "B", Options{})
 	if line := lineOf(got.Text, old.ID); line == "" || strings.Contains(line, temp.Title) || strings.Contains(line, askMark) {
 		t.Fatalf("만료된 새 쪽이 붙었습니다:\n%s", got.Text)
 	}
@@ -107,7 +107,7 @@ func TestRecallLine_다른_머리에_가려진_새_쪽과_거절된_새_쪽은_�
 	if _, err := s.SetState(rejected.ID, memory.StateRemoved, "틀림"); err != nil {
 		t.Fatal(err)
 	}
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, config.Default(), folder(here), conflictPrompt, "claude", "A", Options{})
 	if line := lineOf(got.Text, old.ID); line == "" || strings.Contains(line, masked.Title) || strings.Contains(line, rejected.Title) || strings.Contains(line, askMark) {
 		t.Fatalf("보일 수 없는 새 쪽이 붙었습니다:\n%s", got.Text)
 	}

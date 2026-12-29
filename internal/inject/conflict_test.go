@@ -63,7 +63,7 @@ func lineOf(text, id string) string {
 func TestRecallLine_어긋남이_있으면_새_사실을_나란히_보인다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s)
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, config.Default(), folder(here), conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	want := sideMark + ": 「" + conflictNewTitle + "」(" + nw.ID + ")"
 	if !strings.Contains(line, want) {
@@ -78,13 +78,13 @@ func TestRecallLine_확인_지시가_없다(t *testing.T) {
 	s := store(t)
 	old, nw := conflictPair(t, s, "Bash")
 	cfg := config.Default()
-	SessionBundle(s, cfg, here, "claude", "A")
-	got := PromptInjectionFor(s, cfg, here, conflictPrompt, "claude", "A", Options{})
+	SessionBundle(s, cfg, folder(here), "claude", "A")
+	got := PromptInjectionFor(s, cfg, folder(here), conflictPrompt, "claude", "A", Options{})
 	line := lineOf(got.Text, old.ID)
 	if !strings.Contains(line, sideMark+": 「"+conflictNewTitle+"」("+nw.ID+")") || strings.Contains(line, askMark) {
 		t.Fatalf("나란히는 보이고 지시는 없어야 합니다:\n%s", got.Text)
 	}
-	tool := ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
+	tool := ToolInjection(s, cfg, folder(here), "claude", "A", "Bash", "")
 	if !strings.Contains(tool.Text, sideMark) || strings.Contains(tool.Text, askMark) {
 		t.Fatalf("도구 줄:\n%s", tool.Text)
 	}
@@ -99,12 +99,12 @@ func TestRecallLine_어긋남_없는_기억에는_아무것도_붙지_않는다(
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	req := PromptInjectionFor(s, cfg, here, "월요일 새벽 점검 일정을 알려 줘", "claude", "A", Options{})
+	req := PromptInjectionFor(s, cfg, folder(here), "월요일 새벽 점검 일정을 알려 줘", "claude", "A", Options{})
 	line := lineOf(req.Text, plain.ID)
 	if line == "" || strings.Contains(line, sideMark) || strings.Contains(line, askMark) {
 		t.Fatalf("어긋남 없는 줄:\n%s", req.Text)
 	}
-	tool := ToolInjection(s, cfg, here, "claude", "B", "Bash", "")
+	tool := ToolInjection(s, cfg, folder(here), "claude", "B", "Bash", "")
 	if !strings.Contains(tool.Text, plain.ID) || strings.Contains(tool.Text, sideMark) || strings.Contains(tool.Text, askMark) {
 		t.Fatalf("도구 줄:\n%s", tool.Text)
 	}
@@ -118,7 +118,7 @@ func TestRecallLine_사용자_말로_정하면_표시가_사라진다(t *testing
 		Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: "화요일이 맞아"}}}); err != nil {
 		t.Fatal(err)
 	}
-	got := PromptInjectionFor(s, config.Default(), here, conflictPrompt, "claude", "A", Options{})
+	got := PromptInjectionFor(s, config.Default(), folder(here), conflictPrompt, "claude", "A", Options{})
 	if strings.Contains(lineOf(got.Text, old.ID), sideMark) {
 		t.Fatalf("풀린 어긋남이 남았습니다:\n%s", got.Text)
 	}

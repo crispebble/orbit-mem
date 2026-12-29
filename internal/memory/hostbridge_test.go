@@ -71,7 +71,7 @@ func TestBridge_범위는_맞춘_폴더에서만_here에_보이고_못_맞추면
 		bridgeEntry("/c/projects/-x-other/memory/b.md", "/x/other", "다른 메모", "다른 작업 메모", 2000),
 		bridgeEntry("/c/projects/-no-match/memory/c.md", "", "범위 없는 메모", "작업 메모", 3000),
 	}, nil)
-	here := place.At("project:/w/app", "/w/app/src", nil)
+	here := place.In(place.Folder{Scope: "project:/w/app", Dir: "/w/app/src"}, nil)
 	hits, _ := s.BridgeFind(BridgeQuery{Query: "작업 메모", Place: &here, Limit: 8})
 	if len(hits) != 1 || hits[0].Title != "앱 메모" {
 		t.Fatalf("here: %+v", hits)

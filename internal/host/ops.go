@@ -29,7 +29,7 @@ type call struct {
 	deadline time.Time
 	store    *memory.Store // 이 실행 파일이 읽는 판(ok)으로 열었을 때만
 	p        project.Project
-	where    string
+	folder   place.Folder
 	request  string // 사람이 쓴 요청 글(recall 판정 뒤): 사용 사건의 「빈 요청」 판정이 본다
 	after    []func()
 }
@@ -222,11 +222,7 @@ func (c *call) at(resolve func(cwd string) project.Project) {
 	if c.req.Cwd != "" {
 		c.p = resolve(c.req.Cwd)
 	}
-	place.Known(c.p)
-	c.where = c.p.Dir
-	if c.where == "" {
-		c.where = c.p.Scope
-	}
+	c.folder = place.FolderOf(c.p)
 }
 
 func recallOf(inj inject.Injection, limit int) Recall {
@@ -424,7 +420,7 @@ func (c *call) context() (any, *Error) {
 			return out, err
 		}
 		c.relocate(false)
-		inj := inject.SubagentStart(c.store, c.cfg, c.where, c.subagentTask())
+		inj := inject.SubagentStart(c.store, c.cfg, c.folder, c.subagentTask())
 		c.shown(memory.EventInjectSubagent, inj)
 		return recallOf(inj, limit), nil
 	}
@@ -433,7 +429,7 @@ func (c *call) context() (any, *Error) {
 		return out, err
 	}
 	c.locate()
-	inj := inject.SessionBundleWith(c.store, c.cfg, c.where, c.req.Host, c.req.Session, c.opts.SessionNotes)
+	inj := inject.SessionBundleWith(c.store, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
 	c.shown(memory.EventInjectSessionStart, inj)
 	c.activity(memory.ActivityStart, "")
 	if u := c.svc.setup.Upkeep; u != nil {
@@ -478,7 +474,7 @@ func (c *call) recall() (any, *Error) {
 		reserve += inject.NudgeReserve()
 	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
-	inj := inject.PromptInjectionFor(c.store, c.cfg, c.where, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning()})
+	inj := inject.PromptInjectionFor(c.store, c.cfg, c.folder, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning()})
 	if wantInstruction && !c.late() {
 		if tk, err := c.store.LearnAcquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
@@ -557,7 +553,7 @@ func (c *call) toolContext() (any, *Error) {
 	}
 	c.delegate()
 	c.relocate(false)
-	inj := inject.ToolInjection(c.store, c.cfg, c.where, c.req.Host, c.req.key(), c.req.Tool, c.req.ToolInput)
+	inj := inject.ToolInjection(c.store, c.cfg, c.folder, c.req.Host, c.req.key(), c.req.Tool, c.req.ToolInput)
 	c.shown(memory.EventInjectTool, inj)
 	return recallOf(inj, limit), nil
 }

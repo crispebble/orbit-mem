@@ -13,6 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
@@ -427,11 +428,7 @@ func TestRequest가_inject를_직접_부른_것과_같은_id를_낸다(t *testin
 		t.Fatal(err)
 	}
 	defer s.Close()
-	p := project.Resolve("/bench/app")
-	where := p.Dir
-	if where == "" {
-		where = p.Scope
-	}
+	where := place.FolderOf(project.Resolve("/bench/app"))
 	want := inject.PromptInjectionFor(s, config.Default(), where, prompt, "bench", "s-same", inject.Options{})
 	if !slices.Equal(got.IDs, want.MemoryIDs) {
 		t.Fatalf("host ids = %v, inject ids = %v", got.IDs, want.MemoryIDs)

@@ -136,7 +136,12 @@ func (o Options) products() (place.Map, error) {
 // here is the place of this connection's folder.
 func (o Options) here() place.Place {
 	m, _ := o.products()
-	return place.At(o.Project, o.Dir, m)
+	return o.placeIn(m)
+}
+
+// placeIn is the place of this connection's folder by the product map m.
+func (o Options) placeIn(m place.Map) place.Place {
+	return place.In(place.Folder{Scope: o.Project, Dir: o.Dir, Machine: place.ThisMachine()}, m)
 }
 
 // recheckRoots are the folders whose files memory_save may read to recheck a verification source
@@ -678,7 +683,7 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 	if perr != nil {
 		warns = append(warns, fmt.Sprintf("제품 지도(config.json products)를 읽지 못해 제품이 없는 것으로 봤습니다: %v. 설정을 고친 뒤 적용 대상을 확인하세요", perr))
 	}
-	here := place.At(h.o.Project, h.o.Dir, products)
+	here := h.o.placeIn(products)
 	label := h.o.ProjectLabel
 	if label == "" {
 		label = here.Label()

@@ -17,7 +17,7 @@ func TestB1_한_낱말만_맞은_기억은_한_낱말_비율_문턱을_넘어야
 	one := save(t, s, memory.KindFact, "캐시는 매주 비운다", "", here, true)
 	two := save(t, s, memory.KindFact, "배포 노트는 짧게 쓴다", "", here, true)
 	in := func(cfg config.Config, prompt, id string) bool {
-		return strings.Contains(PromptInjection(s, cfg, here, prompt).Text, id)
+		return strings.Contains(PromptInjection(s, cfg, folder(here), prompt).Text, id)
 	}
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallMinRelative = 0.01, 0.01
@@ -56,7 +56,7 @@ func TestSubagentStart_위임_회상은_내용_낱말_수로_문을_연다(t *te
 		t.Fatalf("재료: 요청 문턱으로는 빠져야 하는 비율이어야 함 %v", c)
 	}
 	cfg := config.Default()
-	inj := SubagentStart(s, cfg, memory.ScopeGlobal, task)
+	inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task)
 	if !slices.Contains(inj.MemoryIDs, three.ID) || slices.Contains(inj.MemoryIDs, twoPlus.ID) {
 		t.Fatalf("내용 낱말 셋이 맞은 기억만 들어야 함: %v\n%s", inj.MemoryIDs, inj.Text)
 	}
@@ -64,18 +64,18 @@ func TestSubagentStart_위임_회상은_내용_낱말_수로_문을_연다(t *te
 		t.Fatalf("까닭 줄은 내용 낱말만:\n%s", inj.Text)
 	}
 	cfg.TaskRecallMinWords = 4
-	if inj := SubagentStart(s, cfg, memory.ScopeGlobal, task); slices.Contains(inj.MemoryIDs, three.ID) {
+	if inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task); slices.Contains(inj.MemoryIDs, three.ID) {
 		t.Fatalf("taskRecallMinWords 4면 빠져야 함:\n%s", inj.Text)
 	}
 	cfg = config.Default()
 	// 낱말 수 문턱만 본다: 상대 문턱과 제목 몫 문턱(1-6 b7f)은 연다.
 	cfg.TaskRecallMinWords, cfg.TaskRecallMinRelative, cfg.TaskRecallMinTitleShare = 2, 0.01, 0.0001
-	if inj := SubagentStart(s, cfg, memory.ScopeGlobal, task); !slices.Contains(inj.MemoryIDs, twoPlus.ID) {
+	if inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task); !slices.Contains(inj.MemoryIDs, twoPlus.ID) {
 		t.Fatalf("taskRecallMinWords 2면 결제·문서 두 낱말로 들어야 함:\n%s", inj.Text)
 	}
 	cfg = config.Default()
 	cfg.TaskRecallMinScore = 1
-	if inj := SubagentStart(s, cfg, memory.ScopeGlobal, task); slices.Contains(inj.MemoryIDs, three.ID) {
+	if inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task); slices.Contains(inj.MemoryIDs, three.ID) {
 		t.Fatalf("taskRecallMinScore 1이면 빠져야 함:\n%s", inj.Text)
 	}
 }
@@ -100,17 +100,17 @@ func TestSubagentStart_위임_회상은_제목과_주제의_드문_낱말_몫으
 		}
 	}
 	cfg := config.Default()
-	inj := SubagentStart(s, cfg, memory.ScopeGlobal, task)
+	inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task)
 	if !slices.Contains(inj.MemoryIDs, target.ID) || slices.Contains(inj.MemoryIDs, bodyOnly.ID) {
 		t.Fatalf("제목에 드문 낱말이 맞은 기억만 들어야 함: %v\n%s", inj.MemoryIDs, inj.Text)
 	}
 	cfg.TaskRecallMinTitleShare = 0.0001
-	if inj := SubagentStart(s, cfg, memory.ScopeGlobal, task); !slices.Contains(inj.MemoryIDs, bodyOnly.ID) {
+	if inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task); !slices.Contains(inj.MemoryIDs, bodyOnly.ID) {
 		t.Fatalf("taskRecallMinTitleShare를 낮추면 들어야 함:\n%s", inj.Text)
 	}
 	cfg = config.Default()
 	cfg.TaskRecallMinTitleShare = 1
-	if inj := SubagentStart(s, cfg, memory.ScopeGlobal, task); strings.Contains(inj.Text, "맡은 일 관련") {
+	if inj := SubagentStart(s, cfg, folder(memory.ScopeGlobal), task); strings.Contains(inj.Text, "맡은 일 관련") {
 		t.Fatalf("어느 기억도 문턱을 넘지 못하면 위임 회상은 비어야 함:\n%s", inj.Text)
 	}
 }

@@ -54,7 +54,7 @@ func TestNotice_지울_기록이_있으면_사흘에_걸쳐_하루_한_번_알�
 	cfg := config.Default()
 	begin := func(day int, session string) string {
 		s.Now = func() time.Time { return start.AddDate(0, 0, day) }
-		return SessionBundle(s, cfg, here, "claude", session).Text
+		return SessionBundle(s, cfg, folder(here), "claude", session).Text
 	}
 	want := retentionHead + "인데 그 대상은 11월 3일부터 30일 지난 주입 기록 1,234건(하루 합계는 남김)이며, 남기려면 orbit-mem config set historyDays 0 명령을 실행하면 됩니다."
 	first := begin(0, "A")
@@ -150,7 +150,7 @@ func TestDiagnose_주입_기록이_하루_합계로_바뀐_세션이면_얼마�
 	noted := func(session string, days int) string {
 		cfg := config.Default()
 		cfg.HistoryDays = days
-		d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
+		d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
 		var out []string
 		for _, n := range d.Notes {
 			if strings.HasPrefix(n.Code, "records_") {
@@ -205,7 +205,7 @@ func TestDiagnose_오래_이어진_세션의_처음_기록이_합계로_바뀌�
 		}
 	}
 	noted := func(session string) bool {
-		d := Diagnose(s, config.Default(), DiagnoseInput{ID: m.ID, Scope: here, Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
+		d := Diagnose(s, config.Default(), DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: "배포 전에 시험을 돌릴까", Host: "claude", Session: session})
 		return slices.ContainsFunc(d.Notes, func(n Note) bool { return n.Code == "records_kept" })
 	}
 	start("long", 40)

@@ -46,22 +46,22 @@ func TestB1_같은_세션_같은_요청_두_번째는_0자이고_reset_뒤에는
 	s := store(t)
 	cfg := config.Default()
 	m := pnpmRule(t, s)
-	SessionBundle(s, cfg, here, "claude", "A")
-	first := PromptInjectionFor(s, cfg, here, "pnpm으로 설치해 줘", "claude", "A", Options{})
+	SessionBundle(s, cfg, folder(here), "claude", "A")
+	first := PromptInjectionFor(s, cfg, folder(here), "pnpm으로 설치해 줘", "claude", "A", Options{})
 	if !strings.Contains(first.Text, m.ID) {
 		t.Fatalf("첫 요청에 회상이 없습니다:\n%s", first.Text)
 	}
 	RecordShown(s, "claude", "A", first)
-	if second := PromptInjectionFor(s, cfg, here, "pnpm으로 설치해 줘", "claude", "A", Options{}); second.Text != "" || second.Chars != 0 {
+	if second := PromptInjectionFor(s, cfg, folder(here), "pnpm으로 설치해 줘", "claude", "A", Options{}); second.Text != "" || second.Chars != 0 {
 		t.Fatalf("두 번째 같은 요청은 0자여야 합니다:\n%s", second.Text)
 	}
 	// 다른 세션은 따로 센다.
-	if other := PromptInjectionFor(s, cfg, here, "pnpm으로 설치해 줘", "claude", "B", Options{}); !strings.Contains(other.Text, m.ID) {
+	if other := PromptInjectionFor(s, cfg, folder(here), "pnpm으로 설치해 줘", "claude", "B", Options{}); !strings.Contains(other.Text, m.ID) {
 		t.Fatalf("다른 세션에서 빠졌습니다:\n%s", other.Text)
 	}
 	ResetSession(s, "claude", "A") // compact·clear
-	SessionBundle(s, cfg, here, "claude", "A")
-	if again := PromptInjectionFor(s, cfg, here, "pnpm으로 설치해 줘", "claude", "A", Options{}); !strings.Contains(again.Text, m.ID) {
+	SessionBundle(s, cfg, folder(here), "claude", "A")
+	if again := PromptInjectionFor(s, cfg, folder(here), "pnpm으로 설치해 줘", "claude", "A", Options{}); !strings.Contains(again.Text, m.ID) {
 		t.Fatalf("reset 뒤에 다시 나와야 합니다:\n%s", again.Text)
 	}
 }
@@ -75,17 +75,17 @@ func TestB1_도구_직전에_넣은_기억은_요청_회상이_같은_세션에_
 	if err != nil {
 		t.Fatal(err)
 	}
-	SessionBundle(s, cfg, here, "claude", "A")
-	tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__folio__write_page", "")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
+	tool := ToolInjection(s, cfg, folder(here), "claude", "A", "mcp__folio__write_page", "")
 	if !strings.Contains(tool.Text, m.ID) {
 		t.Fatalf("도구 직전에 없습니다:\n%s", tool.Text)
 	}
 	RecordShown(s, "claude", "A", tool)
-	if got := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "A", Options{}); strings.Contains(got.Text, m.ID) {
+	if got := PromptInjectionFor(s, cfg, folder(here), "문서는 Folio에 발행하나요", "claude", "A", Options{}); strings.Contains(got.Text, m.ID) {
 		t.Fatalf("도구 직전에 넣은 기억이 요청 회상으로 다시 들어왔습니다:\n%s", got.Text)
 	}
 	// 다른 세션에는 그대로 들어간다.
-	if other := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "B", Options{}); !strings.Contains(b1Of(other.Text), m.ID) {
+	if other := PromptInjectionFor(s, cfg, folder(here), "문서는 Folio에 발행하나요", "claude", "B", Options{}); !strings.Contains(b1Of(other.Text), m.ID) {
 		t.Fatalf("다른 세션의 요청 회상에서 빠졌습니다:\n%s", other.Text)
 	}
 }
@@ -99,16 +99,16 @@ func TestB1_요청_회상이_넣은_기억은_도구_직전이_같은_세션에_
 	if err != nil {
 		t.Fatal(err)
 	}
-	SessionBundle(s, cfg, here, "claude", "A")
-	p := PromptInjectionFor(s, cfg, here, "문서는 Folio에 발행하나요", "claude", "A", Options{})
+	SessionBundle(s, cfg, folder(here), "claude", "A")
+	p := PromptInjectionFor(s, cfg, folder(here), "문서는 Folio에 발행하나요", "claude", "A", Options{})
 	if !strings.Contains(b1Of(p.Text), m.ID) {
 		t.Fatalf("준비가 어긋났습니다:\n%s", p.Text)
 	}
 	RecordShown(s, "claude", "A", p)
-	if tool := ToolInjection(s, cfg, here, "claude", "A", "mcp__folio__write_page", ""); strings.Contains(tool.Text, m.ID) {
+	if tool := ToolInjection(s, cfg, folder(here), "claude", "A", "mcp__folio__write_page", ""); strings.Contains(tool.Text, m.ID) {
 		t.Fatalf("요청 회상이 넣은 기억이 도구 직전으로 다시 들어왔습니다:\n%s", tool.Text)
 	}
-	if other := ToolInjection(s, cfg, here, "claude", "B", "mcp__folio__write_page", ""); !strings.Contains(other.Text, m.ID) {
+	if other := ToolInjection(s, cfg, folder(here), "claude", "B", "mcp__folio__write_page", ""); !strings.Contains(other.Text, m.ID) {
 		t.Fatalf("다른 세션의 도구 직전에서 빠졌습니다:\n%s", other.Text)
 	}
 }
@@ -122,11 +122,11 @@ func TestB1_세션_묶음에_든_기억은_나오지_않는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := save(t, s, memory.KindLesson, "배포 순서를 바꾸면 알림을 다시 건다", "알림 설정", here, true)
-	bundle := SessionBundle(s, cfg, here, "claude", "A")
+	bundle := SessionBundle(s, cfg, folder(here), "claude", "A")
 	if !strings.Contains(bundle.Text, core.ID) {
 		t.Fatalf("핵심이 묶음에 없습니다:\n%s", bundle.Text)
 	}
-	got := PromptInjectionFor(s, cfg, here, "배포 순서 알려 줘", "claude", "A", Options{})
+	got := PromptInjectionFor(s, cfg, folder(here), "배포 순서 알려 줘", "claude", "A", Options{})
 	if strings.Contains(got.Text, core.ID) || !strings.Contains(got.Text, other.ID) {
 		t.Fatalf("묶음 기억이 나오거나 다른 기억이 빠졌습니다:\n%s", got.Text)
 	}
@@ -140,18 +140,18 @@ func TestB1_새_기억_줄과_정정_줄로_알린_기억은_다시_내지_않�
 	if _, err := s.Pin(old.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	later(s, time.Hour)
 	fresh := save(t, s, memory.KindLesson, "배포 롤백은 태그로 한다", "이전 태그를 다시 배포한다", here, true)
 	cur := saveIn(t, s, memory.KindRule, "배포 알림은 채팅으로 보낸다", memory.ScopeGlobal, "", "배포 알림")
-	first := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "A", Options{})
+	first := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "A", Options{})
 	news := b3Of(first.Text)
 	if !strings.Contains(news, fresh.ID) || !strings.Contains(news, cur.ID) || b1Of(first.Text) != "" {
 		t.Fatalf("새 기억·정정 줄이 없습니다:\n%s", first.Text)
 	}
 	RecordShown(s, "claude", "A", first)
 	for _, q := range []string{"배포 롤백은 태그로 하나", "배포 알림은 채팅으로 보내나"} {
-		got := PromptInjectionFor(s, cfg, here, q, "claude", "A", Options{})
+		got := PromptInjectionFor(s, cfg, folder(here), q, "claude", "A", Options{})
 		if strings.Contains(got.Text, fresh.ID) || strings.Contains(got.Text, cur.ID) {
 			t.Fatalf("%q: 알린 기억이 다시 나왔습니다:\n%s", q, got.Text)
 		}
@@ -163,9 +163,9 @@ func TestB1_새_기억_줄과_정정_줄로_알린_기억은_다시_내지_않�
 func TestB3_정정과_새_기억으로_알린_기억은_reset_뒤_다시_허용된다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	old := saveIn(t, s, memory.KindRule, "배포 알림은 메일로 보낸다", memory.ScopeGlobal, "", "배포 알림")
-	asked := PromptInjectionFor(s, cfg, here, "배포 알림은 메일로 보내나", "claude", "A", Options{})
+	asked := PromptInjectionFor(s, cfg, folder(here), "배포 알림은 메일로 보내나", "claude", "A", Options{})
 	if !strings.Contains(b1Of(asked.Text), old.ID) {
 		t.Fatalf("옛 판이 요청 회상에 없습니다:\n%s", asked.Text)
 	}
@@ -174,24 +174,24 @@ func TestB3_정정과_새_기억으로_알린_기억은_reset_뒤_다시_허용�
 	fresh := save(t, s, memory.KindLesson, "배포 롤백은 태그로 한다", "이전 태그를 다시 배포한다", here, true)
 	cur := saveIn(t, s, memory.KindRule, "배포 알림은 채팅으로 보낸다", memory.ScopeGlobal, "", "배포 알림")
 	asks := map[string]string{fresh.ID: "배포 롤백은 태그로 하나", cur.ID: "배포 알림은 채팅으로 보내나"}
-	first := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "A", Options{})
+	first := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "A", Options{})
 	if news := b3Of(first.Text); !strings.Contains(news, "정정") || !strings.Contains(news, cur.ID) || !strings.Contains(news, fresh.ID) {
 		t.Fatalf("정정·새 기억 줄이 없습니다:\n%s", first.Text)
 	}
 	RecordShown(s, "claude", "A", first)
-	if again := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "A", Options{}); b3Of(again.Text) != "" {
+	if again := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "A", Options{}); b3Of(again.Text) != "" {
 		t.Fatalf("같은 세션에서 다시 알립니다:\n%s", again.Text)
 	}
 	for id, q := range asks {
-		if got := PromptInjectionFor(s, cfg, here, q, "claude", "A", Options{}); strings.Contains(got.Text, id) {
+		if got := PromptInjectionFor(s, cfg, folder(here), q, "claude", "A", Options{}); strings.Contains(got.Text, id) {
 			t.Fatalf("%q: reset 전에 알린 기억이 다시 나왔습니다:\n%s", q, got.Text)
 		}
 	}
 	ResetSession(s, "claude", "A") // compact·clear
 	later(s, time.Hour)
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	for id, q := range asks {
-		if got := PromptInjectionFor(s, cfg, here, q, "claude", "A", Options{}); !strings.Contains(b1Of(got.Text), id) {
+		if got := PromptInjectionFor(s, cfg, folder(here), q, "claude", "A", Options{}); !strings.Contains(b1Of(got.Text), id) {
 			t.Fatalf("%q: reset 뒤에 다시 나와야 합니다:\n%s", q, got.Text)
 		}
 	}
@@ -211,7 +211,7 @@ func TestB1_꼴과_길이(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallMinCoverage = 0.1, 0.1 // 꼴만 본다: 여덟 기억이 모두 문턱을 넘게
-	inj := PromptInjectionFor(s, cfg, here, "배포 순서 점검 알려 줘", "", "", Options{})
+	inj := PromptInjectionFor(s, cfg, folder(here), "배포 순서 점검 알려 줘", "", "", Options{})
 	lines := strings.Split(inj.Text, "\n")
 	if lines[0] != recallHead {
 		t.Fatalf("머리말 %q:\n%s", lines[0], inj.Text)
@@ -244,12 +244,12 @@ func TestB1_꼴과_길이(t *testing.T) {
 		t.Fatalf("줄 %d 요약 %d 글자 %d ids %v:\n%s", entries, summaries, inj.Chars, inj.MemoryIDs, inj.Text)
 	}
 	cfg.RecallChars = 200
-	small := PromptInjectionFor(s, cfg, here, "배포 순서 점검 알려 줘", "", "", Options{})
+	small := PromptInjectionFor(s, cfg, folder(here), "배포 순서 점검 알려 줘", "", "", Options{})
 	if small.Chars == 0 || small.Chars > 200 {
 		t.Fatalf("recallChars 200 → %d자:\n%s", small.Chars, small.Text)
 	}
 	// 같은 입력에 같은 출력.
-	if again := PromptInjectionFor(s, cfg, here, "배포 순서 점검 알려 줘", "", "", Options{}); again.Text != small.Text {
+	if again := PromptInjectionFor(s, cfg, folder(here), "배포 순서 점검 알려 줘", "", "", Options{}); again.Text != small.Text {
 		t.Fatalf("같은 입력에 다른 출력:\n%s\n---\n%s", small.Text, again.Text)
 	}
 }
@@ -259,14 +259,14 @@ func TestB1_꼴과_길이(t *testing.T) {
 func TestB3_세_줄_300자이고_새_기억은_제목만이다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	later(s, time.Hour)
 	var fresh []memory.Memory
 	for i := 0; i < 5; i++ {
 		fresh = append(fresh, save(t, s, memory.KindLesson, fmt.Sprintf("새로 확정된 교훈 %d번 %s", i, strings.Repeat("제목이 길다 ", 15)),
 			"본문은 회상 줄에 나오지 않는다", memory.ScopeGlobal, true))
 	}
-	first := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "A", Options{})
+	first := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "A", Options{})
 	news := b3Of(first.Text)
 	lines := strings.Split(news, "\n")
 	if news == "" || len(lines)-1 > 3 || utf8.RuneCountInString(news) > 300 || strings.Contains(news, "본문은") {
@@ -276,7 +276,7 @@ func TestB3_세_줄_300자이고_새_기억은_제목만이다(t *testing.T) {
 		t.Fatalf("요청 훅 %d자 (상한 %d)", first.Chars, MaxHookRunes)
 	}
 	RecordShown(s, "claude", "A", first)
-	second := b3Of(PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "A", Options{}).Text)
+	second := b3Of(PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "A", Options{}).Text)
 	told := 0
 	for _, m := range fresh {
 		if strings.Contains(news, m.ID) {
@@ -325,7 +325,7 @@ func TestB1_문턱_두_값의_경계(t *testing.T) {
 		cfg := config.Default()
 		cfg.RecallMinScore, cfg.RecallMinCoverage = c.score, c.cover
 		cfg.RecallMaxLines = 3 // 확실한 단의 문만 본다: 후보 단은 이 문턱 밑의 기억도 제목으로 보인다
-		got := strings.Contains(PromptInjection(s, cfg, here, prompt).Text, m.ID)
+		got := strings.Contains(PromptInjection(s, cfg, folder(here), prompt).Text, m.ID)
 		if got != c.want {
 			t.Errorf("%s: 나옴 %v, want %v", c.name, got, c.want)
 		}
@@ -362,7 +362,7 @@ func TestB1_상대_문턱_밑은_빠진다(t *testing.T) {
 		cfg := config.Default()
 		// 약한 기억은 낱말 넷 중 하나(캐시)만 맞으니 한 낱말 비율 문턱(R1)도 낮춰 상대 문턱만 본다.
 		cfg.RecallMinScore, cfg.RecallMinCoverage, cfg.RecallMinCoverageOneWord, cfg.RecallMinRelative = 0.01, 0.01, 0.01, c.rel
-		text := PromptInjection(s, cfg, here, prompt).Text
+		text := PromptInjection(s, cfg, folder(here), prompt).Text
 		if got := strings.Contains(text, weak.ID); got != c.want || !strings.Contains(text, strong.ID) {
 			t.Errorf("%s: 약한 기억 나옴 %v, want %v (강한 기억은 늘)\n%s", c.name, got, c.want, text)
 		}
@@ -378,7 +378,7 @@ func TestB1_분야_기억은_분야_한_줄로_든다(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inj := PromptInjection(s, config.Default(), here, "부가세 신고 항목 적는 법")
+	inj := PromptInjection(s, config.Default(), folder(here), "부가세 신고 항목 적는 법")
 	if len(inj.MemoryIDs) != 1 {
 		t.Fatalf("분야 줄이 가리킨 기억 하나가 MemoryIDs에 있어야 합니다: %v\n%s", inj.MemoryIDs, inj.Text)
 	}
@@ -420,17 +420,17 @@ func TestB1_상대_문턱의_1위는_세션_묶음에_든_기억도_센다(t *te
 	}
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallMinCoverage, cfg.RecallMinCoverageOneWord, cfg.RecallMinRelative = 0.01, 0.01, 0.01, ws/ss+1e-6
-	bundle := SessionBundle(s, cfg, here, "claude", "S")
+	bundle := SessionBundle(s, cfg, folder(here), "claude", "S")
 	if !slices.Contains(bundle.MemoryIDs, strong.ID) {
 		t.Fatalf("강한 결정이 묶음(상시 핵심)에 없습니다:\n%s", bundle.Text)
 	}
-	got := PromptInjectionFor(s, cfg, here, prompt, "claude", "S", Options{})
+	got := PromptInjectionFor(s, cfg, folder(here), prompt, "claude", "S", Options{})
 	if slices.Contains(got.MemoryIDs, weak.ID) || slices.Contains(got.MemoryIDs, strong.ID) {
 		t.Fatalf("묶음의 1위 곁 약한 기억이 들어왔습니다: %v\n%s", got.MemoryIDs, got.Text)
 	}
 	// 1위 배수와 같으면 든다(묶음 기억이 1위를 지켜도 문턱 자체는 같다).
 	cfg.RecallMinRelative = ws / ss
-	if got := PromptInjectionFor(s, cfg, here, prompt, "claude", "T", Options{}); !slices.Contains(got.MemoryIDs, weak.ID) {
+	if got := PromptInjectionFor(s, cfg, folder(here), prompt, "claude", "T", Options{}); !slices.Contains(got.MemoryIDs, weak.ID) {
 		t.Fatalf("문턱 위 약한 기억이 빠졌습니다: %v\n%s", got.MemoryIDs, got.Text)
 	}
 }

@@ -77,7 +77,7 @@ func cmdPlace(a *app, args []string) error {
 	if *cwd != "" {
 		p = project.Resolve(*cwd)
 	}
-	pl := place.At(p.Scope, p.Dir, cfg.Products)
+	pl := place.In(place.FolderOf(p), cfg.Products)
 	def := place.AppliesTo(pl.Default(p.Git, p.Temp, ""))
 	if *asJSON {
 		products := pl.Products

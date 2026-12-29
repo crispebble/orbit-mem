@@ -52,7 +52,7 @@ const (
 )
 
 // placeAt is internal/inject/inject.go:50 at 87ab0fb (at): the place of a session, by the product map.
-func placeAt(products place.Map, scope string) place.Place { return place.Resolve(scope, products) }
+func placeAt(products place.Map, f place.Folder) place.Place { return place.In(f, products) }
 
 // inScope is internal/inject/inject.go:52 at 87ab0fb.
 func inScope(m memory.Memory, pl place.Place) bool { return pl.Sees(m.Scope, m.Project) }
@@ -143,7 +143,7 @@ func (in injection) done(b *strings.Builder) injection {
 }
 
 // sessionBundle is internal/inject/inject.go:135-150 at 87ab0fb (SessionBundleWith, full form).
-func sessionBundle(s *memory.Store, products place.Map, scope, host, session string) injection {
+func sessionBundle(s *memory.Store, products place.Map, f place.Folder, host, session string) injection {
 	if session != "" {
 		if text, ids, ok := s.SessionBundle(host, session); ok && runes(text) <= maxSessionStartRunes-sessionNoteRunes {
 			var b strings.Builder
@@ -153,7 +153,7 @@ func sessionBundle(s *memory.Store, products place.Map, scope, host, session str
 			_ = s.ResetSession(host, session)
 		}
 	}
-	inj := sessionStart(s, products, scope)
+	inj := sessionStart(s, products, f)
 	if session != "" { // 빈 묶음도 남긴다: 세션이 언제 시작했는지가 정정·새 기억 줄의 기준이다
 		_ = s.SaveSessionBundle(host, session, inj.text, inj.memoryIDs)
 	}
@@ -164,14 +164,14 @@ func sessionBundle(s *memory.Store, products place.Map, scope, host, session str
 // inject=full and the full form): the core layers, the line on where to look first, the titles of recent
 // decisions and the automatic-revert line. The inject=rules branch (inject.go:248-276) and the brief
 // texts (inject.go:241-244, 283-285) are not copied.
-func sessionStart(s *memory.Store, products place.Map, scope string) injection {
+func sessionStart(s *memory.Store, products place.Map, f place.Folder) injection {
 	var inj injection
 	var b strings.Builder
 	confirmed, err := listOld(s, oldConfirmed)
 	if err != nil {
 		return inj.done(&b)
 	}
-	pl := placeAt(products, scope)
+	pl := placeAt(products, f)
 	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
@@ -331,7 +331,7 @@ func candidatesAt(s *memory.Store, pl place.Place, bundle []string) (map[string]
 
 // promptInjectionFor is internal/inject/inject.go:414-437 at 87ab0fb (PromptInjectionFor with
 // inject=full and the full form): the session's news, then the work recall, within maxHookRunes.
-func promptInjectionFor(s *memory.Store, products place.Map, scope, prompt, host, session string) injection {
+func promptInjectionFor(s *memory.Store, products place.Map, f place.Folder, prompt, host, session string) injection {
 	var inj injection
 	var b strings.Builder
 	if strings.TrimSpace(prompt) == "" {
@@ -339,9 +339,9 @@ func promptInjectionFor(s *memory.Store, products place.Map, scope, prompt, host
 	}
 	_, bundleIDs, ok := s.SessionBundle(host, session)
 	if !ok { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
-		bundleIDs = sessionStart(s, products, scope).memoryIDs
+		bundleIDs = sessionStart(s, products, f).memoryIDs
 	}
-	pl := placeAt(products, scope)
+	pl := placeAt(products, f)
 	byID, _, err := candidatesAt(s, pl, bundleIDs)
 	if err != nil {
 		return inj.done(&b)
@@ -603,7 +603,7 @@ func recallEntries(s *memory.Store, pl place.Place, prompt string, byID map[stri
 }
 
 // toolInjection is internal/inject/inject.go:686-765 at 87ab0fb (ToolInjection with inject=full).
-func toolInjection(s *memory.Store, products place.Map, scope, host, session, tool string) injection {
+func toolInjection(s *memory.Store, products place.Map, f place.Folder, host, session, tool string) injection {
 	var inj injection
 	var b strings.Builder
 	if strings.TrimSpace(tool) == "" {
@@ -616,7 +616,7 @@ func toolInjection(s *memory.Store, products place.Map, scope, host, session, to
 	heads, _ := topicHeadsOld(s)
 	now := s.Now()
 	given := s.SessionMarks(host, session, memory.MarkTool)
-	pl := placeAt(products, scope)
+	pl := placeAt(products, f)
 	type hit struct {
 		m     memory.Memory
 		exact bool

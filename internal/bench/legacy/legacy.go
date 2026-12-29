@@ -73,16 +73,12 @@ type recaller struct {
 func (r *recaller) Name() string { return Name }
 
 // where resolves the session folder the way the host did (internal/host/ops.go:149-158 at 87ab0fb).
-func (r *recaller) where(cwd string) string {
+func (r *recaller) where(cwd string) place.Folder {
 	var p project.Project
 	if cwd != "" {
 		p = project.Resolve(cwd)
 	}
-	place.Known(p)
-	if p.Dir != "" {
-		return p.Dir
-	}
-	return p.Scope
+	return place.FolderOf(p)
 }
 
 // shown keeps the marks of an injection, as the host did after each recall

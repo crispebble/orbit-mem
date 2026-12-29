@@ -57,9 +57,6 @@ const (
 // Label is the name every memory context heading carries: the memory system's own name.
 const Label = "orbit-mem"
 
-// at is the place of a session working in scope, by the product map of cfg (S3 명세 2.2·2.3).
-func at(cfg config.Config, scope string) place.Place { return place.Resolve(scope, cfg.Products) }
-
 func inScope(m memory.Memory, pl place.Place) bool { return pl.Sees(m.Scope, m.Project) }
 
 // Options are the choices of one injection that the settings do not carry. The brief
@@ -155,8 +152,8 @@ var afterBuild func()
 // saved bundle no longer shows as a current value (stale, rejected, expired, an older
 // value of its topic, or forgotten), a resume builds the bundle anew in its place and
 // the cache is lost once (명세 F-1).
-func SessionBundle(s *memory.Store, cfg config.Config, scope, host, session string) Injection {
-	return SessionBundleWith(s, cfg, scope, host, session, nil)
+func SessionBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string) Injection {
+	return SessionBundleWith(s, cfg, f, host, session, nil)
 }
 
 // SessionBundleWith is SessionBundle with the note lines of the session (the version, update and
@@ -171,10 +168,10 @@ func SessionBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 // saved bundle is handed back as it is. A rebuilt bundle keeps the session's start time and marks, and the
 // memories it took out are marked memory.MarkBundle, so the next request tells the session once that they
 // no longer hold (sessionNews).
-func SessionBundleWith(s *memory.Store, cfg config.Config, scope, host, session string, notes func() []string) Injection {
+func SessionBundleWith(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string) Injection {
 	if session != "" {
 		if text, ids, ok := s.SessionBundle(host, session); ok && runes(text) <= MaxSessionStartRunes {
-			if inj, rebuilt := rebuildBundle(s, cfg, scope, host, session, ids, notes); rebuilt {
+			if inj, rebuilt := rebuildBundle(s, cfg, f, host, session, ids, notes); rebuilt {
 				return inj
 			}
 			var b strings.Builder
@@ -185,7 +182,7 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, scope, host, session 
 		}
 	}
 	head, _ := s.LedgerHead() // 묶음을 만들기 전의 원장 자리: 요청 훅은 이 뒤의 상시 핵심 변경을 알린다
-	inj, told := buildBundle(s, cfg, scope, host, session, notes)
+	inj, told := buildBundle(s, cfg, f, host, session, notes)
 	if afterBuild != nil {
 		afterBuild()
 	}
@@ -200,7 +197,7 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, scope, host, session 
 // rebuildBundle builds the session's bundle anew and puts it in place of the saved one when a memory of ids, the
 // saved bundle's, no longer shows as a current value. false hands the saved bundle back: every memory of it is
 // current, they cannot be read, or the new bundle takes none of them out (one came back meanwhile).
-func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session string, ids []string, notes func() []string) (Injection, bool) {
+func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, ids []string, notes func() []string) (Injection, bool) {
 	if len(ids) == 0 { // 기억 없는 묶음(안내 줄뿐)은 판정할 것이 없다: 주제 머리도 읽지 않는다
 		return Injection{}, false
 	}
@@ -212,7 +209,7 @@ func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 		return Injection{}, false
 	}
 	head, _ := s.LedgerHead()
-	inj, told := buildBundle(s, cfg, scope, host, session, notes)
+	inj, told := buildBundle(s, cfg, f, host, session, notes)
 	var dropped []string
 	for _, id := range ids {
 		if !slices.Contains(inj.MemoryIDs, id) {
@@ -238,8 +235,8 @@ func rebuildBundle(s *memory.Store, cfg config.Config, scope, host, session stri
 // caller calls the returned noticeTold's keep once the bundle is settled (kept for the session or handed back), so
 // a bundle that is thrown away does not use up the notice. A note element is added whole or not at all, so a block
 // is never cut in the middle; a bundle too long for it drops it and the next session start tells it.
-func buildBundle(s *memory.Store, cfg config.Config, scope, host, session string, notes func() []string) (Injection, noticeTold) {
-	own, told := noticeLines(s, cfg, at(cfg, scope), host, session)
+func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string) (Injection, noticeTold) {
+	own, told := noticeLines(s, cfg, place.In(f, cfg.Products), host, session)
 	elements := own
 	for _, l := range noteLines(notes) { // 호출한 쪽의 안내 줄은 한 줄씩 자른다: 한도가 모자라면 뒤 줄부터 빠진다
 		elements = append(elements, strings.Split(l, "\n")...)
@@ -248,7 +245,7 @@ func buildBundle(s *memory.Store, cfg config.Config, scope, host, session string
 	if n := noteLen(elements); n > 0 {
 		limit -= n + 1 // 묶음과 안내 줄 사이 줄바꿈
 	}
-	inj := sessionStartFor(s, cfg, scope, limit, host, session)
+	inj := sessionStartFor(s, cfg, f, limit, host, session)
 	if len(elements) > 0 {
 		var b strings.Builder
 		b.WriteString(inj.Text)
@@ -300,24 +297,24 @@ func noteLen(elements []string) int {
 
 // SessionStart is the session-start context: the core layers, one line on where to look first and one
 // line about harmful automatic changes undone lately.
-func SessionStart(s *memory.Store, cfg config.Config, scope string) string {
-	return SessionStartInjection(s, cfg, scope).Text
+func SessionStart(s *memory.Store, cfg config.Config, f place.Folder) string {
+	return SessionStartInjection(s, cfg, f).Text
 }
 
 // SessionStartInjection is SessionStart with the memories it named.
-func SessionStartInjection(s *memory.Store, cfg config.Config, scope string) Injection {
-	return sessionStart(s, cfg, scope, MaxSessionStartRunes)
+func SessionStartInjection(s *memory.Store, cfg config.Config, f place.Folder) Injection {
+	return sessionStart(s, cfg, f, MaxSessionStartRunes)
 }
 
 // sessionStart is sessionStartFor for a caller with no session: what a request without a bundle takes the
 // session start to put in. It tells no instruction to ask (the session cannot count it once) and keeps nothing.
-func sessionStart(s *memory.Store, cfg config.Config, scope string, limit int) Injection {
-	return sessionStartFor(s, cfg, scope, limit, "", "")
+func sessionStart(s *memory.Store, cfg config.Config, f place.Folder, limit int) Injection {
+	return sessionStartFor(s, cfg, f, limit, "", "")
 }
 
 // SessionStartInjectionWith is SessionStartInjection; Options carries no choice any more.
-func SessionStartInjectionWith(s *memory.Store, cfg config.Config, scope string, _ Options) Injection {
-	return SessionStartInjection(s, cfg, scope)
+func SessionStartInjectionWith(s *memory.Store, cfg config.Config, f place.Folder, _ Options) Injection {
+	return SessionStartInjection(s, cfg, f)
 }
 
 // findLine says where to look first. It names no count, so it is the same all through a session.
@@ -328,7 +325,7 @@ const findLine = "[" + Label + " 기억 · 먼저 찾는 곳] 규칙·결정이 
 // and the confirmed rules that filled the rest are gone: a decision that was overturned
 // kept coming in through them. With recall=on_demand, which has no request recall, only the core layers come.
 // Nothing with recall=off.
-func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int, host, session string) Injection {
+func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit int, host, session string) Injection {
 	var inj Injection
 	var b strings.Builder
 	mode := cfg.RecallMode()
@@ -339,7 +336,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, scope string, limit int
 	if err != nil {
 		return inj.done(&b)
 	}
-	pl := at(cfg, scope)
+	pl := place.In(f, cfg.Products)
 	vw, _ := s.Viewer()
 	conflicts := newConflictReaderAll(s, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
@@ -416,14 +413,14 @@ func runes(s string) int { return utf8.RuneCountInString(s) }
 
 // Prompt is the per-request context: the memories that pass both recall thresholds, ranked and
 // packed within the work recall's length. A weak match adds nothing.
-func Prompt(s *memory.Store, cfg config.Config, scope, prompt string) string {
-	return PromptInjection(s, cfg, scope, prompt).Text
+func Prompt(s *memory.Store, cfg config.Config, f place.Folder, prompt string) string {
+	return PromptInjection(s, cfg, f, prompt).Text
 }
 
 // PromptInjection is the work recall of a request outside a
 // session: see PromptInjectionFor.
-func PromptInjection(s *memory.Store, cfg config.Config, scope, prompt string) Injection {
-	return PromptInjectionWith(s, cfg, scope, prompt, Options{})
+func PromptInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt string) Injection {
+	return PromptInjectionWith(s, cfg, f, prompt, Options{})
 }
 
 // CandidatesAt is CandidatesFor at a place resolved by the product map. A memory of the session's core
@@ -483,8 +480,8 @@ func candidatesOf(active []memory.Memory, vw memory.Viewer, pl place.Place, opts
 }
 
 // PromptInjectionWith is PromptInjection in the given form.
-func PromptInjectionWith(s *memory.Store, cfg config.Config, scope, prompt string, opts Options) Injection {
-	return PromptInjectionFor(s, cfg, scope, prompt, "", "", opts)
+func PromptInjectionWith(s *memory.Store, cfg config.Config, f place.Folder, prompt string, opts Options) Injection {
+	return PromptInjectionFor(s, cfg, f, prompt, "", "", opts)
 }
 
 // PromptInjectionFor is the request hook of a host session.
@@ -495,13 +492,13 @@ func PromptInjectionWith(s *memory.Store, cfg config.Config, scope, prompt strin
 // the memories that pass both thresholds, leaving out what the session already has (its bundle and what
 // the work recall, the news or a tool call gave it). The whole stays within
 // MaxHookRunes. RecordShown keeps what it told; a compaction or /clear (ResetSession) forgets it.
-func PromptInjectionFor(s *memory.Store, cfg config.Config, scope, prompt, host, session string, opts Options) Injection {
-	inj, _ := requestInjection(s, cfg, scope, prompt, host, session, opts)
+func PromptInjectionFor(s *memory.Store, cfg config.Config, f place.Folder, prompt, host, session string, opts Options) Injection {
+	inj, _ := requestInjection(s, cfg, f, prompt, host, session, opts)
 	return inj
 }
 
 // requestInjection is PromptInjectionFor with what the work recall decided, which the diagnosis reads (Diagnose).
-func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, session string, opts Options) (Injection, recallPlan) {
+func requestInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt, host, session string, opts Options) (Injection, recallPlan) {
 	var inj Injection
 	var plan recallPlan
 	var b strings.Builder
@@ -510,9 +507,9 @@ func requestInjection(s *memory.Store, cfg config.Config, scope, prompt, host, s
 	}
 	_, bundleIDs, ok := s.SessionBundle(host, session)
 	if !ok { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
-		bundleIDs = SessionStartInjectionWith(s, cfg, scope, opts).MemoryIDs
+		bundleIDs = SessionStartInjectionWith(s, cfg, f, opts).MemoryIDs
 	}
-	pl := at(cfg, scope)
+	pl := place.In(f, cfg.Products)
 	byID, _, by, err := candidatesAt(s, pl, opts, bundleIDs)
 	if err != nil {
 		return inj.done(&b), plan

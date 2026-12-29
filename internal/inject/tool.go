@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // Lengths of the tool recall. A memory line is its "- " title
@@ -72,7 +73,7 @@ const markToolCall = "tool.call"
 // a memory that is not a rule of the user's words (a lesson, fact or decision, or an inferred rule) comes only when its recall
 // matched share of input (memory.ToolInputMatch.Shares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
-func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, tool, input string) Injection {
+func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, session, tool, input string) Injection {
 	var inj Injection
 	var b strings.Builder
 	if cfg.RecallMode() == config.RecallOff || strings.TrimSpace(tool) == "" {
@@ -82,7 +83,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, scope, host, session, too
 	if err != nil || len(active) == 0 {
 		return inj.done(&b)
 	}
-	pl := at(cfg, scope)
+	pl := place.In(f, cfg.Products)
 	// 대부분의 호출은 걸린 기억이 없다: 주제 머리와 세션 표시를 읽기 전에 끝낸다. 읽기만이라 건너뛰어도 남는 것이 같다.
 	type trigger struct {
 		m     memory.Memory

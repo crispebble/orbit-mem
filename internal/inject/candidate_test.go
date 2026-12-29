@@ -29,7 +29,7 @@ func candidateStore(t *testing.T) (s *memory.Store, sure, maybe memory.Memory) {
 func recallIn(t *testing.T, s *memory.Store, cfg config.Config, session, prompt string) Injection {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	inj := PromptInjectionFor(s, cfg, here, prompt, "claude", session, Options{})
+	inj := PromptInjectionFor(s, cfg, folder(here), prompt, "claude", session, Options{})
 	RecordShown(s, "claude", session, inj)
 	return inj
 }
@@ -142,7 +142,7 @@ func TestCandidate_글자_상한_안에서_요약을_줄여_후보를_살린다(
 func TestCandidate_Reserve를_뺀_훅_상한을_지킨다(t *testing.T) {
 	s, _, _ := candidateStore(t)
 	for reserve := MaxHookRunes - 400; reserve <= MaxHookRunes; reserve += 10 {
-		inj := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "R", Options{Reserve: reserve})
+		inj := PromptInjectionFor(s, config.Default(), folder(here), candidatePrompt, "claude", "R", Options{Reserve: reserve})
 		if got := runes(inj.Text); got > MaxHookRunes-reserve {
 			t.Fatalf("reserve %d: %d chars\n%s", reserve, got, inj.Text)
 		}
@@ -162,7 +162,7 @@ func TestCandidate_보인_후보는_다음_요청에_다시_내지_않고_도구
 	if again := recallIn(t, s, cfg, "S", candidatePrompt); again.Text != "" {
 		t.Errorf("repeated:\n%s", again.Text)
 	}
-	if tool := ToolInjection(s, cfg, here, "claude", "S", "Bash", ""); !strings.Contains(tool.Text, "partition view") {
+	if tool := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", ""); !strings.Contains(tool.Text, "partition view") {
 		t.Errorf("the tool call did not bring the body:\n%q", tool.Text)
 	}
 }
@@ -185,7 +185,7 @@ func TestCandidate_후보로_보인_뒤_확실한_단에_들면_본문_요약과
 
 func TestDiagnose_후보_단에_드는_기억은_선택됨이다(t *testing.T) {
 	s, _, maybe := candidateStore(t)
-	d := Diagnose(s, config.Default(), DiagnoseInput{ID: maybe.ID, Scope: here, Prompt: candidatePrompt})
+	d := Diagnose(s, config.Default(), DiagnoseInput{ID: maybe.ID, Folder: folder(here), Prompt: candidatePrompt})
 	got := stages(d)
 	if st := got[StageSelected]; st.Status != Yes || st.Code != "candidate" {
 		t.Errorf("selected %+v", st)
@@ -195,7 +195,7 @@ func TestDiagnose_후보_단에_드는_기억은_선택됨이다(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.RecallMaxLines = 3
-	d = Diagnose(s, cfg, DiagnoseInput{ID: maybe.ID, Scope: here, Prompt: candidatePrompt})
+	d = Diagnose(s, cfg, DiagnoseInput{ID: maybe.ID, Folder: folder(here), Prompt: candidatePrompt})
 	if st := stages(d)[StageSelected]; st.Status != No {
 		t.Errorf("candidates off: selected %+v", st)
 	}
@@ -207,7 +207,7 @@ func TestDiagnose_후보_단에_드는_기억은_선택됨이다(t *testing.T) {
 func TestDiagnose_후보로_이미_보인_기억은_already_shown이다(t *testing.T) {
 	s, _, maybe := candidateStore(t)
 	recallIn(t, s, config.Default(), "S", candidatePrompt)
-	d := Diagnose(s, config.Default(), DiagnoseInput{ID: maybe.ID, Scope: here, Prompt: candidatePrompt, Host: "claude", Session: "S"})
+	d := Diagnose(s, config.Default(), DiagnoseInput{ID: maybe.ID, Folder: folder(here), Prompt: candidatePrompt, Host: "claude", Session: "S"})
 	if st := stages(d)[StageInjected]; st.Code != "already_shown" {
 		t.Errorf("injected %+v", st)
 	}
@@ -218,7 +218,7 @@ func TestCandidate_후보로_보인_기억이_바뀌면_세션에_알린다(t *t
 	s, _, maybe := candidateStore(t)
 	s.Now = func() time.Time { return time.Date(2026, 10, 27, 9, 0, 0, 0, time.Local) }
 	cfg := config.Default()
-	SessionBundle(s, cfg, here, "claude", "S")
+	SessionBundle(s, cfg, folder(here), "claude", "S")
 	first := recallIn(t, s, cfg, "S", candidatePrompt)
 	if !slices.Contains(first.CandidateIDs, maybe.ID) {
 		t.Fatalf("not a candidate: %v", first.CandidateIDs)
