@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // StatesOf reads the state (current, superseded, removed) of each memory in ids, in one query.
@@ -122,7 +124,7 @@ func KindGroup(kind string) string {
 
 // seatOf is the topic seat a memory holds (memories.topic_seat, 계획 P-5): "scope|group|topic" for a current,
 // not volatile memory with a topic and a kind group whose trust (the highest of its sources) can be believed,
-// else "". A partial unique index on the column keeps one seat holder per place, so "the current value of a
+// else "". The seat of a product:? memory has its folder at the end: it applies to that folder only. A partial unique index on the column keeps one seat holder per place, so "the current value of a
 // topic is one" is held by the DB and not only by the code that writes. trust is the memory's trust as
 // memoryTrustTx reads it (agent when it has no source).
 func seatOf(m Memory, trust string) string {
@@ -131,8 +133,16 @@ func seatOf(m Memory, trust string) string {
 	if m.State != StateCurrent || m.Retention == RetentionVolatile || m.Topic == "" || group == "" || !writePolicy(ChannelCLI, OpAdd, trust).Seat {
 		return ""
 	}
-	return m.Scope + "|" + group + "|" + m.Topic
+	seat := m.Scope + "|" + group + "|" + m.Topic
+	if m.Scope == place.ScopeUnknown && m.Project != "" { // 「이 폴더에서만」은 폴더마다 다른 자리다
+		seat += "|" + m.Project
+	}
+	return seat
 }
+
+// sameScopeSQL is the condition that a memory applies to the same place as another with the arguments (scope, project):
+// the same scope and, for product:?, whose scope value every folder shares, the same folder.
+const sameScopeSQL = `scope=? AND (scope<>'` + place.ScopeUnknown + `' OR project=?)`
 
 // decodeSnapshot reads a memory as a version snapshot or a ledger line's before holds it (JSON), with its state
 // read by legacyState. It is the only reader of those records, so a state of before schema 8 never comes back

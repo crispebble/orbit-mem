@@ -111,18 +111,18 @@ func (c *OpenedCopy) renew(ctx context.Context) error {
 		return nil
 	}
 	c.Close()
-	if !c.packed() { // clearTelling이 만든 임시 파일이었다
+	if !c.packed() { // readyRestore가 만든 임시 파일이었다
 		c.file = c.Path
 		return nil
 	}
 	return c.unpack(ctx)
 }
 
-// clearTelling takes the state of the telling of old records (retention.go) out of what a restore reads, so the
-// records it brings back are told of anew before a tidy removes them. The restore then replaces the DB in one
+// readyRestore takes the state of the telling of old records (retention.go) out of what a restore reads, so the
+// records it brings back are told of anew before a tidy removes them, and gives it a new epoch (schema9.go). The restore then replaces the DB in one
 // transaction, and no tidy ever sees the restored records with the old state. The copy at Path is never written: an
-// uncompressed one that holds a state is copied to a temp file first, which needs free space of the DB's size.
-func (c *OpenedCopy) clearTelling() error {
+// uncompressed one that has either is copied to a temp file first, which needs free space of the DB's size.
+func (c *OpenedCopy) readyRestore() error {
 	db, err := sql.Open("sqlite", sqlitedb.FileURI(c.file)+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
@@ -132,8 +132,10 @@ func (c *OpenedCopy) clearTelling() error {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'`).Scan(&n); err != nil || n == 0 {
 		return err // meta가 없는 아주 옛 사본에는 상태도 없다
 	}
-	if err := db.QueryRow(`SELECT COUNT(*) FROM meta WHERE key=?`, metaRetention).Scan(&n); err != nil || n == 0 {
-		return err
+	var clock int
+	if err := db.QueryRow(`SELECT COUNT(*), (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='space_clock') FROM meta WHERE key=?`,
+		metaRetention).Scan(&n, &clock); err != nil || n+clock == 0 {
+		return err // 순번 표가 없는 사본은 스키마 9로 올릴 때 새 epoch를 얻는다
 	}
 	if c.file == c.Path {
 		tmp, err := copyToTemp(db, c.dir)
@@ -148,6 +150,9 @@ func (c *OpenedCopy) clearTelling() error {
 		return err
 	}
 	_, err = w.Exec(`DELETE FROM meta WHERE key=?`, metaRetention)
+	if err == nil && clock > 0 {
+		_, err = w.Exec(newEpochSQL)
+	}
 	if cerr := w.Close(); err == nil {
 		err = cerr
 	}

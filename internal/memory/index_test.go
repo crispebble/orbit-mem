@@ -141,7 +141,7 @@ func oldBinaryWrites(t *testing.T, path, changeID string, add int) []string {
 
 func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표와_새_열이_꼴에_있다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
-	if SchemaVersion != 8 {
+	if SchemaVersion != 9 {
 		t.Fatalf("SchemaVersion %d", SchemaVersion)
 	}
 	want, err := expectedShape()
@@ -167,14 +167,14 @@ func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표�
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 9, DB: 9, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
 	var uv int
-	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 8 {
+	if err := s.DB().QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 9 {
 		t.Fatalf("user_version %d %v", uv, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "8" {
+	if v := s.Meta(metaSchemaVersion); v != "9" {
 		t.Fatalf("meta %q", v)
 	}
 	// 옛 줄은 빈 등급(''), 새 열을 모르는 옛 실행 파일의 INSERT도 그대로 된다.
@@ -196,7 +196,7 @@ func TestIndexSchema_새_DB는_지금_버전이고_색인_표와_그림자_표�
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if info != (SchemaInfo{Binary: 8, DB: 4, State: SchemaOlder}) {
+	if info != (SchemaInfo{Binary: 9, DB: 4, State: SchemaOlder}) {
 		t.Fatalf("v4 info %+v", info)
 	}
 	if ok := hasIndexTables(t, r); ok {
@@ -220,7 +220,7 @@ func TestIndexMigrate_판4_DB를_열면_사본을_남기고_지금_버전으로_
 	if ci, err := ReadCopyInfo(copies[0]); err != nil || ci.SchemaVersion != 4 || ci.Memories != 3 {
 		t.Fatalf("copy %+v %v", ci, err)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 9, DB: 9, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
 	n, _ := s.Count()

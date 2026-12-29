@@ -28,9 +28,6 @@ func TestConnection_같은_경로의_두_기기는_섞이지_않는다(t *testin
 		for name, a := range map[string]fakeAdapter{"dev-1": one, "dev-2": two} {
 			in := portFact(applies)
 			in["topic"], in["title"] = "포트 "+applies, "포트 "+name+" "+applies
-			if applies == "product:?" { // 주제 자리가 폴더를 아직 가리지 않는다(스키마 9에서 고친다)
-				in["topic"] = in["title"]
-			}
 			out, err := tool[mcpserver.SaveOut](t, a, at, "memory_save", in)
 			if err != nil {
 				t.Fatal(err)

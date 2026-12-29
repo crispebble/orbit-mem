@@ -24,7 +24,7 @@ import (
 
 // SchemaVersion is the schema version this binary migrates to: migrate writes it to
 // meta schema.version (and the schema still sets user_version to it for older binaries).
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 // Why a daily backup made no copy.
 const (
@@ -410,7 +410,8 @@ func (s *Store) Restore(src, dir string) (RestoreResult, error) {
 // nothing changes and the error is ctx's; from then on the restore goes on to its end, so that whoever stopped it is
 // never left unsure whether the DB was replaced. The restored DB has no state of the telling of old records
 // (retention.go), whatever the copy held: they are told of again before a tidy removes them, and when the state
-// cannot be cleared nothing changes. The caller still closes c.
+// cannot be cleared nothing changes. It also has a new epoch (schema9.go): its change numbers start again from the
+// copy's, and who followed them has to read all anew. The caller still closes c.
 func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (RestoreResult, error) {
 	r := RestoreResult{From: c.Path}
 	if err := c.renew(ctx); err != nil {
@@ -433,7 +434,7 @@ func (s *Store) RestoreCopy(ctx context.Context, c *OpenedCopy, dir string) (Res
 		return r, i18n.Errorf("memory.err.restore", errors.New("another backup is running"))
 	}
 	// 바꾼 뒤에 비우면 그 사이에 하루 정리가 되살린 기록을 지울 수 있다: 넣기 전에 비워 한 트랜잭션으로 함께 바꾼다.
-	if err := c.clearTelling(); err != nil {
+	if err := c.readyRestore(); err != nil {
 		return r, i18n.Errorf("memory.err.restore", i18n.Errorf("memory.err.restore_telling", err))
 	}
 	if err := ctx.Err(); err != nil {

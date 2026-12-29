@@ -88,6 +88,7 @@ var keepTables = []idColumn{
 	// 종류·시각뿐이라 지운 기억의 글은 남지 않는다(id는 forgotten에도 남는다). 세션을 초기화(압축·clear)할 때 지워진다.
 	{"session_marks", "memory_id"},
 	{"save_requests", "memory_id"}, // 같은 키의 재시도를 「지웠다」로 거절하는 근거. 30일 정리에 맡긴다
+	{"changed", "id"},              // 변경 순번: 기억이 없어졌다는 것을 이 줄이 알린다(schema9.go)
 	{"forgotten", "id"},            // 되살아남을 막는 기록 자체
 }
 

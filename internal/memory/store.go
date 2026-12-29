@@ -190,9 +190,10 @@ CREATE TABLE IF NOT EXISTS lab_runs (
 // SQLITE_BUSY at once instead of waiting. Under that lock it reads the schema version
 // again: a DB a newer orbit-mem migrated meanwhile is left alone (ErrSchemaNewer), so
 // the meta schema.version it writes never goes down, and the one-time fills of an
-// upgrade (backfill6Tx, migrate8Tx) run only in the process that found the old version under the lock.
+// upgrade (backfill6Tx, migrate8Tx, migrate9Tx) run only in the process that found the old version under the lock.
 // Schema 7 only adds tables and columns and fills nothing, so 6 → 7 runs no fill; 7 → 8 maps the states, rebuilds
-// the ledger and settles the topic seats (schema8.go). Every
+// the ledger and settles the topic seats (schema8.go); 8 → 9 numbers the changes and gives each folder of product:?
+// its own seats (schema9.go). Every
 // write open also scrubs quotes from correction events (scrubCorrectionQuotesTx).
 // Any failure rolls the whole upgrade back: the DB keeps its old version and the next
 // write open tries again.
@@ -246,6 +247,9 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	if _, err := tx.Exec(schema8Guards); err != nil { // 판 8 DB에 빠진 트리거·색인이 있으면 다시 만든다
+		return i18n.Errorf("memory.err.db_upgrade", err)
+	}
+	if err := migrate9Tx(tx, v); err != nil {
 		return i18n.Errorf("memory.err.db_upgrade", err)
 	}
 	if _, err := tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
@@ -698,7 +702,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 
 	// LegacyID가 있는 저장에는 주제를 지어 붙이지 않는다.
 	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
-		if in.Topic, err = newTopicTx(tx, in.Scope, in.Title); err != nil {
+		if in.Topic, err = newTopicTx(tx, in.Scope, in.Project, in.Title); err != nil {
 			return "", rep, err
 		}
 		rep.TopicMade = in.Topic
@@ -795,8 +799,8 @@ func sameTitleTx(tx *sql.Tx, in SaveInput, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rows, err := tx.Query(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
-		in.Kind, in.Scope, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
+	rows, err := tx.Query(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
+		in.Kind, in.Scope, in.Project, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
 	if err != nil {
 		return "", err
 	}
@@ -960,7 +964,7 @@ func BodyKey(body string) string { return strings.Join(strings.Fields(norm.NFC.S
 // newTopicTx is a topic for a rule or a decision of scope saved without one: the title's key (TopicKey, at most
 // newTopicRunes characters), with "-2", "-3", ... when a current memory of scope already has it. A made topic is
 // new in its scope, so the save takes a seat of its own and replaces nothing by a topic it did not choose.
-func newTopicTx(q querier, scope, title string) (string, error) {
+func newTopicTx(q querier, scope, project, title string) (string, error) {
 	base := TopicKey(title)
 	if r := []rune(base); len(r) > newTopicRunes {
 		base = strings.TrimSpace(string(r[:newTopicRunes]))
@@ -974,7 +978,7 @@ func newTopicTx(q querier, scope, title string) (string, error) {
 			topic = fmt.Sprintf("%s-%d", base, n)
 		}
 		var hit int
-		err := q.QueryRow(`SELECT COUNT(*) FROM memories WHERE scope=? AND topic=? AND state=?`, scope, topic, StateCurrent).Scan(&hit)
+		err := q.QueryRow(`SELECT COUNT(*) FROM memories WHERE `+sameScopeSQL+` AND topic=? AND state=?`, scope, project, topic, StateCurrent).Scan(&hit)
 		if err != nil {
 			return "", err
 		}

@@ -49,6 +49,7 @@ const v7LedgerCols = `id,at,day,proposal_id,proposal_kind,target_kind,targets,ob
 // topic seat, device column, state triggers or seat index; version 7.
 func downgradeTo7(t *testing.T, db *sql.DB) {
 	t.Helper()
+	downgradeTo8(t, db)
 	for _, q := range []string{
 		`DROP TRIGGER IF EXISTS memories_state_insert`, `DROP TRIGGER IF EXISTS memories_state_update`, `DROP INDEX IF EXISTS memories_topic_seat`,
 		`UPDATE memories SET state = CASE state WHEN 'current' THEN 'confirmed' ELSE 'stale' END`,
@@ -208,7 +209,7 @@ func TestSchema8_고정_DB를_7에서_8로_옮기면_대응표대로이고_잃�
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 8 {
+	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 9 {
 		t.Fatalf("스키마 %+v %v", info, err)
 	}
 	// 이전 전 백업이 생긴다.
@@ -586,7 +587,7 @@ func TestSchema8_스키마7_사본을_backup_restore하면_다음_열기에_다�
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if info, _ := s.Schema(); info.State != SchemaOK || info.DB != 8 {
+	if info, _ := s.Schema(); info.State != SchemaOK || info.DB != 9 {
 		t.Fatalf("복구 뒤 스키마 %+v", info)
 	}
 	st := rawStates(t, path)
