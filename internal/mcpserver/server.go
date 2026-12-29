@@ -81,6 +81,8 @@ type Options struct {
 	// under), set by the assembly point only when the host gave the conversation's session id (Session is then
 	// the host's). Empty: the conversation is not known.
 	Host string
+	// Connection is what the changes of this connection come over (memory.Who.Connection), set by the assembly point only.
+	Connection string
 	// Transcript reads a session's conversation record for the cleanup material's digest and the check of a
 	// correction's quote (learn_tools.go). nil: the material leaves every digest out and no quote is accepted.
 	Transcript Transcript
@@ -196,7 +198,7 @@ func (o Options) who(quote, ref string) memory.Who {
 		actor = memory.ActorAI
 	}
 	// 세션·호스트는 원장 줄에 남아 세션 되돌리기(RevertSession)가 그 세션의 변경을 찾는다.
-	return memory.Who{Actor: actor, UserQuote: quote, Ref: ref, Session: o.Session, Host: o.Host}
+	return memory.Who{Actor: actor, UserQuote: quote, Ref: ref, Session: o.Session, Host: o.Host, Connection: o.Connection}
 }
 
 // maxAIReviewDays is the longest review cadence a save that is neither the person's nor the user's words may give.
@@ -741,7 +743,7 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 		}
 	}
 	// 폴더 키: 세션 폴더(git 밖이면 범위 키와 같다).
-	folder := here.Dir
+	folder := here.Keyed(here.Dir)
 	if folder == "" {
 		folder = label
 	}
@@ -799,7 +801,8 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 		}
 		scope = sc
 		if strings.HasPrefix(sc, "project:") {
-			lb = strings.TrimPrefix(sc, "project:")
+			lb = here.Keyed(strings.TrimPrefix(sc, "project:"))
+			scope = "project:" + lb
 			if sc == aliasScope && aliasLabel != "" {
 				lb = aliasLabel
 			}

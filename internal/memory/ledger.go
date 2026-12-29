@@ -129,6 +129,26 @@ const (
 // version; the next one adds device tokens and connectors).
 const ConnectionLocal = "local"
 
+const (
+	deviceConnection = "dev:"
+	webConnection    = "web:"
+)
+
+// DeviceConnection is the connection of device id of a server's user (the ledger line of what it changed).
+func DeviceConnection(id string) string { return deviceConnection + id }
+
+// WebConnection is the connection of user id at a server's web page.
+func WebConnection(id string) string { return webConnection + id }
+
+// ConnectionDevice is the id of a DeviceConnection, "" for any other connection.
+func ConnectionDevice(connection string) string {
+	id, ok := strings.CutPrefix(connection, deviceConnection)
+	if !ok {
+		return ""
+	}
+	return id
+}
+
 // FileTarget says whether a file is part of the harness (the plugin's skills
 // and roles) or an instruction file.
 func FileTarget(path string) string {
@@ -518,6 +538,7 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 	}
 	e.Before = before
 	e.Actor, e.Channel, e.Session, e.Host = p.Payload.Actor, w.channel(), strings.TrimSpace(w.Session), strings.TrimSpace(w.Host)
+	e.Connection = w.Connection
 	if e.Actor == "" {
 		e.Actor = w.actor()
 	}

@@ -151,26 +151,28 @@ func slash(p string) string {
 	return path.Clean(filepath.ToSlash(p))
 }
 
-func (w Where) key() string {
+// key is the scope key of the folder; that of a folder without a remote is told apart by the device it is on ("" is
+// none, the local product).
+func (w Where) key(device string) string {
 	if w.Kind == WhereFolder {
-		return slash(w.Key)
+		return place.DeviceKey(device, slash(w.Key))
 	}
 	return w.Key
 }
 
 func (w Where) dir() string {
 	if w.Dir == "" && w.Kind == WhereFolder {
-		return w.key()
+		return slash(w.Key)
 	}
 	return slash(w.Dir)
 }
 
-func (w Where) project() project.Project {
-	return project.Project{Scope: "project:" + w.key(), Label: w.key(), Dir: w.dir(), Git: w.Git, Temp: w.Temp}
+func (w Where) project(device string) project.Project {
+	return project.Project{Scope: "project:" + w.key(device), Label: w.key(device), Dir: w.dir(), Git: w.Git, Temp: w.Temp}
 }
 
-func (w Where) folder() place.Folder {
-	f := place.Folder{Scope: "project:" + w.key(), Dir: w.dir(), Machine: place.Machine{Home: slash(w.Home), FoldCase: w.FoldCase}}
+func (w Where) folder(device string) place.Folder {
+	f := place.Folder{Scope: "project:" + w.key(device), Dir: w.dir(), Machine: place.Machine{Home: slash(w.Home), FoldCase: w.FoldCase, ID: device}}
 	if w.Products != nil {
 		f.Products = make([]place.Named, 0, len(w.Products))
 		for _, p := range w.Products {

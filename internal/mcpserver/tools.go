@@ -37,7 +37,7 @@ func (h handlers) activityQuery(in ActivityIn) (activity.Query, error) {
 		q.ProjectScope = h.o.Project // 프로젝트 밖의 연결이면 비어 전부가 된다
 	case p == "all":
 	case strings.HasPrefix(p, "project:"):
-		q.ProjectScope = p
+		q.ProjectScope = "project:" + h.o.here().Keyed(strings.TrimPrefix(p, "project:"))
 	case filepath.IsAbs(p):
 		if !h.s.LocalFiles {
 			return q, errOtherComputer

@@ -205,6 +205,43 @@ func (p Place) Label() string { return strings.TrimPrefix(p.Scope, projectPrefix
 type Machine struct {
 	Home     string // 홈 폴더의 실제 경로(슬래시)
 	FoldCase bool   // 폴더를 대소문자 없이 견준다
+	// ID tells the folders of this computer from those of the others that keep memories in the same DB: its folder
+	// keys are DeviceKey(ID, folder). Empty for the local product, whose folder keys are the folders themselves.
+	ID string
+}
+
+const devicePrefix = "@"
+
+// DeviceKey is the key of a folder of device id: @<id>/home/me/app, or @<id>/C:/src/app. The same path on two devices
+// is two folders. With no id it is the folder itself.
+func DeviceKey(id, folder string) string {
+	if id == "" {
+		return folder
+	}
+	return devicePrefix + id + "/" + strings.TrimPrefix(folder, "/")
+}
+
+// splitDevice is the device and the folder of a DeviceKey; any other key comes back whole, with no device.
+func splitDevice(key string) (id, rest string) {
+	if !strings.HasPrefix(key, devicePrefix) {
+		return "", key
+	}
+	id, rest, ok := strings.Cut(key[len(devicePrefix):], "/")
+	if !ok || id == "" {
+		return "", key
+	}
+	if !isFolder(rest) { // 드라이브 글자로 시작하지 않으면 /로 시작하던 경로다
+		rest = "/" + rest
+	}
+	return id, rest
+}
+
+// Keyed is a scope key as a session at p means it: a folder is one of its own computer.
+func (p Place) Keyed(key string) string {
+	if isFolder(key) {
+		return DeviceKey(p.on.ID, key)
+	}
+	return key
 }
 
 // ThisMachine is the computer this process runs on.
@@ -276,7 +313,8 @@ func resolveOn(scope string, m Map, on Machine) Place {
 	if scope == "" || key == scope {
 		return p
 	}
-	folder := isFolder(key)
+	id, key := splitDevice(key)
+	folder := isFolder(key) && id == on.ID // 다른 컴퓨터의 폴더는 이 지도의 폴더 줄에 맞지 않는다
 	if folder {
 		p.Dir = path.Clean(filepath.ToSlash(key))
 	}
@@ -372,7 +410,8 @@ func (p Place) within(key string) bool {
 	if p.Scope != "" && projectPrefix+key == p.Scope {
 		return true
 	}
-	if p.Dir == "" || !isFolder(key) {
+	id, key := splitDevice(key)
+	if p.Dir == "" || !isFolder(key) || id != p.on.ID {
 		return false
 	}
 	k, d := p.on.fold(path.Clean(filepath.ToSlash(key))), p.on.fold(p.Dir)

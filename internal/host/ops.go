@@ -221,7 +221,8 @@ func (c *call) earlier() (project.Earlier, bool) {
 
 func (c *call) at(resolve func(cwd string) project.Project) {
 	if w := c.req.where; w != nil { // 부른 쪽의 컴퓨터가 이미 판정했다: 여기서 경로를 풀지 않는다
-		c.p, c.folder = w.project(), w.folder()
+		device := memory.ConnectionDevice(c.opts.Connection)
+		c.p, c.folder = w.project(device), w.folder(device)
 		return
 	}
 	if c.req.Cwd != "" {
@@ -608,7 +609,7 @@ func (c *call) tool() (any, *Error) {
 	if f := c.svc.setup.Changed; f != nil {
 		changed = func() { c.after = append(c.after, f) } // 알리는 일이 답을 늦추지 않게 기록 단계로 미룬다
 	}
-	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(),
+	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(), Connection: c.opts.Connection,
 		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다

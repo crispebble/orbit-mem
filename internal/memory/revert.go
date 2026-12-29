@@ -341,6 +341,7 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		return "", nil
 	}
 	c.Actor, c.Channel, c.Session, c.Host = w.actor(), w.channel(), strings.TrimSpace(w.Session), strings.TrimSpace(w.Host)
+	c.Connection = w.Connection
 	var diff strings.Builder
 	targets := slices.Clone(c.Targets)
 	for _, id := range cs.order {
