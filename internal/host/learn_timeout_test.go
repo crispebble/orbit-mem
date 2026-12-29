@@ -21,7 +21,7 @@ func TestRecall_때를_읽은_뒤_계산이_시간_초과면_잠금을_잡지_�
 	makeDue(t, s)
 	var sawDue, slept atomic.Bool
 	var armed atomic.Bool
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Launcher: "human",
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Launcher: "human",
 		Now: func() time.Time {
 			if armed.Load() {
 				pcs := make([]uintptr, 12)

@@ -1,0 +1,22 @@
+{
+  "name": "usage-where-bad-key",
+  "op": "context",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 3,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/home/ha/app/web",
+    "where": {
+      "key": "home/ha",
+      "kind": "folder"
+    }
+  },
+  "exit": 2,
+  "output": {
+    "error": "$string",
+    "code": "usage"
+  }
+}

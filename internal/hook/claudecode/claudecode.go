@@ -105,7 +105,7 @@ func (a Adapter) Plan(ev hook.Event, b []byte) hook.Plan {
 	if dir == "" {
 		dir = in.Cwd
 	}
-	req := host.Request{Contract: host.Contract, Host: Host, Session: in.SessionID, Agent: in.AgentID, Cwd: dir}
+	req := host.Request{Contract: host.ContractV2, Host: Host, Session: in.SessionID, Agent: in.AgentID, Cwd: dir}
 	return hook.Plan{Cwd: in.Cwd, Steps: steps(ev, req, in)}
 }
 
@@ -254,7 +254,7 @@ func (a Adapter) gatePlan(b []byte) hook.Plan {
 	if dir == "" {
 		dir = cwd
 	}
-	req := host.Request{Contract: host.Contract, Host: Host, Session: session, Cwd: dir, AgentKind: call[0], Task: call[1]}
+	req := host.Request{Contract: host.ContractV2, Host: Host, Session: session, Cwd: dir, AgentKind: call[0], Task: call[1]}
 	return hook.Plan{Cwd: cwd, Steps: []hook.Step{{Op: host.OpGate, Request: req}}}
 }
 

@@ -90,7 +90,7 @@ func TestAllow_PreToolUse_허용_출력(t *testing.T) {
 func runHook(t *testing.T, db string, ev hook.Event, input string) string {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	svc := host.New(host.Setup{DB: db, LoadConfig: func() (config.Config, error) { return config.Default(), nil }})
+	svc := host.New(host.Setup{LocalFiles: true, DB: db, LoadConfig: func() (config.Config, error) { return config.Default(), nil }})
 	var out bytes.Buffer
 	hook.Runner{Service: svc}.Run(New(env(nil)), ev, []byte(input), &out)
 	svc.Wait()

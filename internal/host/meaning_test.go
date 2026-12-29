@@ -20,7 +20,7 @@ func meaningEnv(t *testing.T, mean memory.MeaningFunc) (*env, *atomic.Int32) {
 	t.Helper()
 	e := newEnv(t)
 	changed := &atomic.Int32{}
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep,
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep,
 		Launcher: "human", Parent: "p-default", Meaning: mean, Changed: func() { changed.Add(1) }})
 	t.Cleanup(e.svc.Wait)
 	return e, changed

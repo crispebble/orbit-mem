@@ -1,6 +1,6 @@
 # host 계약 v2 짝 파일
 
-이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다. Go 시험(`cmd/orbit-mem/host_contract_test.go`)이 이 파일을 읽고, 다른 언어로 쓴 호스트 어댑터 시험도 같은 파일을 읽을 수 있다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다. v2는 v1과 다음이 다르다: 확인 필드와 `resolve`·`trail` op가 없고, `memory_revert`가 있으며, 저장·고침 결과에 `changeId`가 있다. 계약 1(`contract`가 1이거나 없음)도 한 판 동안 받는다: `contract/host/v1/`.
+이 폴더의 `*.json` 하나는 host 계약 op 하나의 입력 하나와 그 입력이 내야 할 출력·종료 코드를 고정한다. Go 시험(`cmd/orbit-mem/host_contract_test.go`)이 이 파일을 읽고, 다른 언어로 쓴 호스트 어댑터 시험도 같은 파일을 읽을 수 있다. 아래 규칙만으로 Go 없이 짝을 재현할 수 있어야 한다. 규칙을 바꾸면 이 문서와 `contract/embed.go`를 함께 고친다. v2는 v1과 다음이 다르다: 확인 필드와 `resolve`·`trail` op가 없고, `memory_revert`가 있으며, 저장·고침 결과에 `changeId`가 있다. 계약 1(`contract`가 1이거나 없음)도 한 판 동안 받는다: `contract/host/v1/`. 계약 3은 계약 2에 선택 칸 두 개를 더한 것이다: `contract/host/v3/`.
 
 ## 짝 꼴
 
@@ -62,7 +62,7 @@
 
 공통 칸 `trust`는 글 하나(`owner`·`agent`·`untrusted`·`system`)다. `call`의 저장이 남기는 출처 등급을 이번 호출만 그 값까지 낮춘다(`call-memory_save-trust-lowered`). 통로의 상한(host call은 `agent`)보다 올리지는 못한다. 다른 꼴(객체·숫자·배열)이나 모르는 값은 어느 op에서든 사용법 오류(종료 `2`)다(`usage-bad-trust`).
 
-`version`의 결과에는 `contract`(이 호출이 말한 판)와 `contracts`(이 실행 파일이 받는 판의 목록, 지금 `[1, 2]`)가 있다.
+`version`의 결과에는 `contract`(이 호출이 말한 판)와 `contracts`(이 실행 파일이 받는 판의 목록, 지금 `[1, 2, 3]`)가 있다.
 
 ## 종료 코드와 오류 꼴
 

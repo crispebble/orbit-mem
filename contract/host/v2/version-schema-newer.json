@@ -17,7 +17,8 @@
     "contract": 2,
     "contracts": [
       1,
-      2
+      2,
+      3
     ],
     "schema": "$number",
     "db": {

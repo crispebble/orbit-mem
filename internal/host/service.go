@@ -49,7 +49,8 @@ type Setup struct {
 	// Changed is called in the record stage of a call whose write tool succeeded, once. Without time left it is not.
 	Changed func()
 	// LocalFiles says the calls come from this computer, so the paths they name are files this process may read and
-	// write (memory.Store.LocalFiles). A server leaves it off.
+	// write (memory.Store.LocalFiles) and a request's cwd is a folder it may resolve with git. A server leaves it off:
+	// a request with a cwd then has to say where it is (Request.Where).
 	LocalFiles bool
 	Now        func() time.Time // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
 }
@@ -226,10 +227,13 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 		return done(&Error{Code: CodeContract, Message: fmt.Sprintf("contract %d is not %d", req.Contract, Contract),
 			Detail: &Detail{Reason: DetailContract, Args: []string{strconv.Itoa(req.Contract), strconv.Itoa(Contract)}}})
 	}
-	if op == OpTrail && req.Contract >= Contract { // 계약 2에는 trail op가 없다(기록 경로는 recall의 trail 칸이 남긴다)
+	if op == OpTrail && req.Contract > ContractV1 { // 계약 2에는 trail op가 없다(기록 경로는 recall의 trail 칸이 남긴다)
 		return done(usageError(DetailUnknownOp, op))
 	}
 	if err := check(op, &req); err != nil {
+		return done(err)
+	}
+	if err := s.checkWhere(op, &req); err != nil {
 		return done(err)
 	}
 	cfg, cerr := s.config()

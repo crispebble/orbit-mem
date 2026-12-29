@@ -1,0 +1,62 @@
+{
+  "name": "recall-where-other-computer",
+  "op": "recall",
+  "setup": {
+    "db": "memories",
+    "calls": [
+      {
+        "op": "call",
+        "input": {
+          "contract": 3,
+          "host": "test",
+          "session": "s-1",
+          "cwd": "/home/ha/app/web",
+          "where": {
+            "key": "github.com/acme/app",
+            "kind": "remote",
+            "dir": "/home/ha/app/web",
+            "home": "/home/ha",
+            "foldCase": false,
+            "git": true,
+            "temp": false
+          },
+          "name": "memory_save",
+          "args": {
+            "kind": "fact",
+            "title": "개발 서버 포트는 8123",
+            "body": "개발 서버는 8123 포트를 쓴다",
+            "appliesTo": "repo",
+            "source": {
+              "kind": "quote",
+              "excerpt": "개발 서버 포트는 8123"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "input": {
+    "contract": 3,
+    "host": "test",
+    "session": "s-2",
+    "cwd": "C:\\src\\app",
+    "where": {
+      "key": "github.com/acme/app",
+      "kind": "remote",
+      "dir": "C:\\src\\app",
+      "home": "C:\\Users\\ha",
+      "foldCase": true,
+      "git": true
+    },
+    "prompt": "개발 서버 포트가 뭐였지?"
+  },
+  "exit": 0,
+  "output": {
+    "text": "$nonEmptyString",
+    "memoryIds": "$nonEmptyArray",
+    "budget": {
+      "chars": "$number",
+      "limit": "$number"
+    }
+  }
+}

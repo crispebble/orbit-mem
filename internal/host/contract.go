@@ -1,4 +1,4 @@
-// Package host is orbit-mem's side of the host contract v1:
+// Package host is orbit-mem's side of the host contract:
 // the one entry every host adapter calls, one JSON request in and one JSON result out per operation. It
 // is a port: the memory, recall and save domain below it never learn a host's name or the shape of its
 // input, and the adapters above it translate their host into these types. The host field of a request
@@ -17,9 +17,13 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// Contract is the newest contract version this package speaks (2). A request that names no version is read as
-// contract 1 (Request.Contract); version 1 is still accepted for one release.
-const Contract = 2
+// Contract is the newest contract version this package speaks (3): contract 2 with the fields where and evidence, for a
+// host on another computer than the memory DB (Request.Where, Request.Evidence). A request that names no version is
+// read as contract 1 (Request.Contract); version 1 is still accepted for one release.
+const Contract = 3
+
+// ContractV2 is what orbit-mem's own hooks speak: they run on the computer of the DB and send no where.
+const ContractV2 = 2
 
 // ContractV1 is the older version still accepted: the confirmation fields of memory_save and memory_update are
 // ignored with a warning, the trail op records the conversation record's path only, and an old restore (without a
@@ -27,7 +31,7 @@ const Contract = 2
 const ContractV1 = 1
 
 // Contracts are the contract versions a request may name.
-var Contracts = []int{ContractV1, Contract}
+var Contracts = []int{ContractV1, ContractV2, Contract}
 
 // Operations (설계 10.1).
 const (
@@ -93,7 +97,7 @@ const (
 // In gate, AgentKind is the agent the host is about to start, as the host names it, and Task its task: the
 // learning ticket is looked for in it and kept nowhere.
 type Request struct {
-	Contract  int             `json:"contract,omitempty"` // 없으면 1(옛 판). 1과 2를 받는다
+	Contract  int             `json:"contract,omitempty"` // 없으면 1(옛 판). Contracts를 받는다
 	Host      string          `json:"host,omitempty"`     // 기록에만 쓴다
 	Session   string          `json:"session,omitempty"`
 	Agent     string          `json:"agent,omitempty"` // 서브에이전트 id
@@ -126,6 +130,14 @@ type Request struct {
 	Args           json.RawMessage `json:"args,omitempty"`      // call
 	IdempotencyKey string          `json:"idempotencyKey,omitempty"`
 	MemoryIDs      []string        `json:"memoryIds,omitempty"` // delivered
+
+	// Where and Evidence are contract 3's: what the caller's computer found out itself, for a Service on another
+	// computer (where.go). An older contract's request that carries them is read as if it did not.
+	Where    json.RawMessage `json:"where,omitempty"`
+	Evidence json.RawMessage `json:"evidence,omitempty"`
+
+	where    *Where
+	evidence *Evidence
 }
 
 // Decode reads one contract request. Input that is not one JSON object is a usage error.

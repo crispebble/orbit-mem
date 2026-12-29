@@ -389,7 +389,7 @@
   "cli.tidy.deadlinks": "Links from a live memory to a superseded or removed one: %d",
   "cli.tidy.error": "error: %s",
   "cli.doctor.recall": "Recall %s · work recall %d chars · daily tidy %s (last %s)",
-  "usage.host": "orbit-mem host version|context|recall|tool-context|call|delivered|reset|session-end [--actor ai]   # host contract v2 (v1 is still taken for one release): one JSON request on stdin, one JSON result on stdout (exit 0 ok, 1 operation error, 2 usage error)",
+  "usage.host": "orbit-mem host version|context|recall|tool-context|call|delivered|reset|session-end [--actor ai]   # host contract v3 (v2 is taken too, v1 for one release): one JSON request on stdin, one JSON result on stdout (exit 0 ok, 1 operation error, 2 usage error)",
   "cli.host.err.timeout": "the operation did not finish within its time limit",
   "cli.host.err.no_db": "there is no memory database yet (save a memory first, or run orbit-mem install)",
   "cli.host.err.schema_newer": "the memory database is newer than this orbit-mem (run orbit-mem update)",

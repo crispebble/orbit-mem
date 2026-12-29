@@ -91,7 +91,7 @@ var sources = []string{host.SourceStartup, host.SourceResume, host.SourceFork, h
 func (Adapter) Plan(ev hook.Event, b []byte) hook.Plan {
 	var in input
 	_ = json.Unmarshal(b, &in) // 읽지 못하는 입력은 빈 입력이다
-	req := host.Request{Contract: host.Contract, Host: Host, Session: in.SessionID, Agent: in.AgentID, Cwd: in.Cwd}
+	req := host.Request{Contract: host.ContractV2, Host: Host, Session: in.SessionID, Agent: in.AgentID, Cwd: in.Cwd}
 	var steps []hook.Step
 	switch ev {
 	case hook.SessionStart:
