@@ -28,6 +28,9 @@ func bridgeSlots(limit int) int { return max(1, limit/4) }
 // current leaves it out, as a host memory file has none of them. Own memories come first; when together they
 // pass limit, the bridge keeps its slots (bridgeSlots) and the own lines give way.
 func (h handlers) withBridge(items []FindItem, in FindIn, states []string, here place.Place, detail string, limit int) []FindItem {
+	if !h.s.LocalFiles { // 색인의 경로가 이 컴퓨터의 파일이 아니다
+		return items
+	}
 	if len(in.Kinds) > 0 || len(in.Tags) > 0 || (len(states) > 0 && !slices.Contains(states, memory.StateCurrent)) {
 		return items
 	}
@@ -116,6 +119,9 @@ func bridgeMemory(f memory.BridgeFile, body string) memory.Memory {
 // bridgeGet is memory_get of a bridge id: the body of the file as the host wrote it last (hostbridge.Read checks it
 // again), with the file as its one source (kind host_memory).
 func (h handlers) bridgeGet(id string, full bool) (MemoryView, error) {
+	if !h.s.LocalFiles {
+		return MemoryView{}, hostbridge.ErrGone
+	}
 	f, err := hostbridge.Read(h.s, id, hostbridge.Options{Now: h.s.Now()})
 	if err != nil {
 		return MemoryView{}, err

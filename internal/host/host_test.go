@@ -120,7 +120,7 @@ func newEnv(t *testing.T) *env {
 	})
 	dir := t.TempDir()
 	e := &env{t: t, dir: dir, db: filepath.Join(dir, "memory.db"), cfg: config.Default(), upkeep: &upkeepCount{}}
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep, Launcher: "human", Parent: "p-default"})
+	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep, Launcher: "human", Parent: "p-default", LocalFiles: true})
 	t.Cleanup(e.svc.Wait)
 	return e
 }

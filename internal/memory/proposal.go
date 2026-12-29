@@ -48,7 +48,9 @@ var SettledNoteKeys = []string{"memory.settled.already_linked", "memory.settled.
 var (
 	ErrDuplicateProposal = i18n.Err("memory.err.duplicate_proposal")
 	ErrFileChanged       = i18n.Err("memory.err.file_changed")
-	ErrDecided           = i18n.Err("memory.err.decided")
+	// ErrNoLocalFiles: 이 저장소는 파일을 만지지 않는다(Store.LocalFiles). 경로가 다른 컴퓨터의 것이다.
+	ErrNoLocalFiles = i18n.Err("memory.err.no_local_files")
+	ErrDecided      = i18n.Err("memory.err.decided")
 	// errAlreadyLinked: 연결 제안을 승인할 때 그 쌍이 이미 다른 길로 이어져 있다. 제안은 정리(settled)로 닫는다.
 	errAlreadyLinked = i18n.Err("memory.err.already_linked_plain")
 	// errAlreadyRetagged: 태그 제안을 승인할 때 바꿀 기억이 남지 않았다(다른 길로 이미 바뀜). 정리(settled)로 닫는다.
@@ -207,6 +209,9 @@ func (s *Store) prepare(in *ProposalInput) error {
 			in.Payload.Kind = first.Kind
 		}
 	case ProposalApplyFile:
+		if !s.LocalFiles {
+			return ErrNoLocalFiles
+		}
 		if !filepath.IsAbs(in.Payload.Path) {
 			return i18n.Errorf("memory.err.file_abs_path", ErrInvalid)
 		}
@@ -693,6 +698,9 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	case ProposalApplyFile:
 		if in.Body != nil || in.Title != nil {
 			return i18n.Errorf("memory.err.file_no_edit", ErrInvalid)
+		}
+		if !s.LocalFiles {
+			return ErrNoLocalFiles
 		}
 		if FileHash(p.Payload.Path) != p.Payload.BaseHash {
 			return ErrFileChanged

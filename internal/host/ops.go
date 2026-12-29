@@ -131,6 +131,7 @@ func (c *call) adopt(s *memory.Store) {
 	}
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
+	s.LocalFiles = c.svc.setup.LocalFiles
 	c.store = s
 }
 

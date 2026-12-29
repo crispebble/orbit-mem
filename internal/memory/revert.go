@@ -654,6 +654,9 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 	// 파일 줄: 그 뒤 파일이 바뀌었는지는 기억을 쓰기 전에 본다(바뀌었으면 아무것도 쓰지 않는다).
 	var file *fileUndo
 	if f := e.Before.File; f != nil {
+		if !s.LocalFiles {
+			return ErrNoLocalFiles
+		}
 		var err error
 		if file, err = planFileUndo(tx, e); err != nil {
 			return err

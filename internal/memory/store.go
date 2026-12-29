@@ -33,6 +33,11 @@ type Store struct {
 	// Metrics, when set, says whether the usage metrics are collected (config metrics). The assembly points set it;
 	// nil is off. It is asked at each use, so a long-lived server follows the settings file.
 	Metrics func() bool
+	// LocalFiles says the paths this store keeps (the files of proposals and ledger lines, sources, host memory files)
+	// are files of the computer this process runs on, so it may read and write them. Only the assembly points of the
+	// local product set it. Off, the default, is a server: the paths are those of another computer, and a path the
+	// caller names must never reach the server's own disk.
+	LocalFiles bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()

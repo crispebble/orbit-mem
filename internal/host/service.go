@@ -48,7 +48,10 @@ type Setup struct {
 	Meaning memory.MeaningFunc
 	// Changed is called in the record stage of a call whose write tool succeeded, once. Without time left it is not.
 	Changed func()
-	Now     func() time.Time // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
+	// LocalFiles says the calls come from this computer, so the paths they name are files this process may read and
+	// write (memory.Store.LocalFiles). A server leaves it off.
+	LocalFiles bool
+	Now        func() time.Time // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
 }
 
 // Options are the choices of one run that the JSON contract does not carry.

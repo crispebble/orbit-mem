@@ -24,7 +24,7 @@ func newTestStore(t *testing.T) (*Store, *clock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Now = c.now
+	s.Now, s.LocalFiles = c.now, true // 로컬 제품의 저장소. 끈 쪽은 local_files_test.go
 	t.Cleanup(func() { s.Close() })
 	return s, c
 }
