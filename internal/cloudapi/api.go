@@ -21,6 +21,9 @@ const (
 	PathCodes   = "/v1/codes"
 )
 
+// LoginClient is the client_id of the login of a computer at the authorization server of orbit-mem-server.
+const LoginClient = "orbit-mem-cli"
+
 // Query parameters of PathChanges.
 const (
 	QueryEpoch = "epoch"

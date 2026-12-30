@@ -90,6 +90,8 @@ const (
 	auditDeviceAdded   = "device.added"
 	auditDeviceRevoked = "device.revoked"
 	auditDeviceAccess  = "device.access"
+	auditDeviceRenewed = "device.renewed" // 있던 컴퓨터가 다시 로그인해 토큰을 바꿨다
+	auditGrantReused   = "grant.reused"   // 쓴 코드나 갱신 토큰이 다시 와서 연결을 끊었다
 	auditPasswordCode  = "password.code"
 	auditPasswordSet   = "password.set"
 )
@@ -703,10 +705,15 @@ func (a *Accounts) Authenticate(token string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	if now := a.Now().UnixMilli(); now-used >= usedAtMinimum.Milliseconds() {
-		_, _ = a.db.Exec(`UPDATE devices SET used_at=? WHERE id=?`, now, id.Device) // 알림용이다: 적지 못해도 요청은 된다
-	}
+	a.touch(id.Device, used)
 	return id, nil
+}
+
+// touch writes down that device was used now, when used, the last time that was written, is long enough ago.
+func (a *Accounts) touch(device string, used int64) {
+	if now := a.Now().UnixMilli(); now-used >= usedAtMinimum.Milliseconds() {
+		_, _ = a.db.Exec(`UPDATE devices SET used_at=? WHERE id=?`, now, device) // 알림용이다: 적지 못해도 요청은 된다
+	}
 }
 
 // Devices are the connections of an account, the revoked ones with them, oldest first.
@@ -753,9 +760,13 @@ func (a *Accounts) setAccess(tx *sql.Tx, user, device string, access Access) err
 	return a.note(tx, user, device, auditDeviceAccess)
 }
 
-// dropCodesOf deletes the connect codes device made and nobody used yet.
+// dropCodesOf deletes the codes nobody used yet that would undo what is done to device: the connect codes it made, and those
+// of a consent that would give it a new token and access (auth_codes).
 func dropCodesOf(tx *sql.Tx, device string) error {
-	_, err := tx.Exec(`DELETE FROM connect_codes WHERE made_by=? AND used_at=0`, device)
+	if _, err := tx.Exec(`DELETE FROM connect_codes WHERE made_by=? AND used_at=0`, device); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM auth_codes WHERE device_id=? AND used_at=0`, device)
 	return err
 }
 

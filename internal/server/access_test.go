@@ -363,7 +363,9 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	}
 	// server.db를 바로 고치는 길도 막는다. logins.go는 요청을 처리하지 않고, 사람을 비밀번호나 코드로 스스로 확인하는 곳이다:
 	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
-	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go"}, []string{"accounts.go", "logins.go"}, []string{"accounts.go"}
+	// grants.go도 요청을 처리하지 않는다: 허락의 로그인, 코드, 토큰을 스스로 확인하고 그 트랜잭션 안에서 연결을 만들고 끊는다.
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go", "grants.go"}, []string{"accounts.go", "logins.go", "grants.go"}, []string{"accounts.go"}
+	inside["TakeConsent"], inside["Allow"], inside["Redeem"] = []string{"grants.go"}, []string{"oauth.go"}, []string{"oauth.go"}
 	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
 	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go"}
 	seen := map[string]bool{}
