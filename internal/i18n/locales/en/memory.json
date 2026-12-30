@@ -30,6 +30,7 @@
   "memory.err.claim_too_long": "%w: the body of a rule or a decision is at most %d characters (now %d). One memory holds one claim: save each claim apart and point to a document for the long story",
   "memory.err.invalid": "invalid input",
   "memory.err.ledger_forgotten": "the change cannot be reverted: a memory it changed was forgotten",
+  "memory.err.ledger_moved": "the change cannot be reverted here: a memory it changed was moved from this computer to the server",
   "memory.err.ledger_write": "the change was applied but could not be recorded in the ledger: %w",
   "memory.err.link_kind_origin": "%w: the link kind is %s and the creator is ai, retro or user",
   "memory.err.link_no_edit": "%w: a link proposal cannot be approved with edits; approve it, then fix the basis with memory_update",

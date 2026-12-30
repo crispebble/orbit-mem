@@ -1409,10 +1409,11 @@ func ledgerLinesTx(tx querier, cond string, args ...any) ([]LedgerEntry, error) 
 }
 
 // revertFacts is what a revert decision reads from the store: the version of each memory now (a memory not
-// there was forgotten) and, for each line and memory, the later lines that changed it (bumped).
+// there was forgotten, or moved to another store when Moved says so) and, for each line and memory, the later lines that changed it (bumped).
 type revertFacts struct {
 	Now   map[string]int
 	Later map[string]map[string][]string // 줄 id → 기억 id → 뒤의 줄 id(오래된 것부터)
+	Moved map[string]bool                // Now에 없지만 지운 기록도 없는 것(MoveOut)
 }
 
 // lineMemories are the memories line e is about.
@@ -1432,7 +1433,7 @@ func lineMemories(e LedgerEntry) []string {
 }
 
 func revertFactsTx(tx *sql.Tx, lines []LedgerEntry) (revertFacts, error) {
-	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}}
+	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}, Moved: map[string]bool{}}
 	for _, e := range lines {
 		f.Later[e.ID] = map[string][]string{}
 		for _, id := range lineMemories(e) {
@@ -1443,6 +1444,10 @@ func revertFactsTx(tx *sql.Tx, lines []LedgerEntry) (revertFacts, error) {
 					f.Now[id] = v
 				} else if !errors.Is(err, sql.ErrNoRows) {
 					return f, err
+				} else if forgotten, err := forgottenTx(tx, id, ""); err != nil {
+					return f, err
+				} else if !forgotten {
+					f.Moved[id] = true
 				}
 			}
 			rows, err := tx.Query(`SELECT `+ledgerCols+` FROM ledger WHERE rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ? ORDER BY rowid`,
@@ -1469,7 +1474,7 @@ func revertFactsTx(tx *sql.Tx, lines []LedgerEntry) (revertFacts, error) {
 	return f, nil
 }
 
-// lineRefusal is why line e can never be undone (a file line, a forgotten memory), or nil. It reads no store
+// lineRefusal is why line e can never be undone here (a file line, a memory forgotten or moved away), or nil. It reads no store
 // (계획 P-10).
 func lineRefusal(e LedgerEntry, f revertFacts) error {
 	if e.Before.File == nil && e.TargetKind != TargetMemory && e.TargetKind != "" {
@@ -1480,7 +1485,11 @@ func lineRefusal(e LedgerEntry, f revertFacts) error {
 	}
 	for _, id := range lineMemories(e) {
 		if _, ok := f.Now[id]; !ok {
-			return fmt.Errorf("%w: %s", ErrLedgerForgotten, id)
+			why := ErrLedgerForgotten
+			if f.Moved[id] {
+				why = ErrLedgerMoved
+			}
+			return fmt.Errorf("%w: %s", why, id)
 		}
 	}
 	return nil
