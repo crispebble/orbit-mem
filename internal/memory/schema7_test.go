@@ -121,13 +121,13 @@ func TestOpen_스키마6_DB를_7로_올리면_기억과_발언이_같고_새_표
 		t.Fatalf("memories %d after the upgrade, %d before", n, f.memories)
 	}
 	// 6에서 열면 7을 지나 8까지 간다. 옛 발언 기록 표와 조각 표는 스키마 8이 표째 지운다(계획 P-6).
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 9, DB: 9, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "8" {
+	if v := s.Meta(metaSchemaVersion); v != "9" {
 		t.Fatalf("meta schema.version %q", v)
 	}
-	if v := userVersion(t, path); v != 8 {
+	if v := userVersion(t, path); v != 9 {
 		t.Fatalf("user_version %d", v)
 	}
 	for _, name := range schema7Tables {
@@ -166,7 +166,7 @@ func TestOpen_스키마7로_올리기_전에_스키마6_사본을_남긴다(t *t
 	if got := utteranceRows(t, copies[0]); len(got) != f.utterances {
 		t.Fatalf("utterances in the copy %v", got)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "8" {
+	if v := s.Meta(metaSchemaVersion); v != "9" {
 		t.Fatalf("meta schema.version %q", v)
 	}
 }
@@ -176,7 +176,7 @@ func TestOpen_스키마7로_올리기_전에_스키마6_사본을_남긴다(t *t
 func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory.db")
 	f := v6DB(t, path)
-	rawExec(t, path, `CREATE TRIGGER fail7 BEFORE UPDATE ON meta WHEN NEW.key='schema.version' AND NEW.value='8'
+	rawExec(t, path, `CREATE TRIGGER fail7 BEFORE UPDATE ON meta WHEN NEW.key='schema.version' AND NEW.value='9'
 		BEGIN SELECT RAISE(ABORT, 'schema 7 test failure'); END`)
 	beforeMem := memStates(t, path)
 	beforeUtt := utteranceRows(t, path)
@@ -215,7 +215,7 @@ func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *test
 	if after := utteranceRows(t, path); !slices.Equal(after, beforeUtt) {
 		t.Fatalf("utterances changed by a failed migration:\n%v\n%v", beforeUtt, after)
 	}
-	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 8, DB: 6, State: SchemaOlder}) {
+	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 9, DB: 6, State: SchemaOlder}) {
 		t.Fatalf("read open %+v %v", info, err)
 	} else {
 		r.Close()
@@ -227,7 +227,7 @@ func TestOpen_7로_올리다_실패하면_스키마6_그대로_남는다(t *test
 		t.Fatalf("retry: %v", err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 9, DB: 9, State: SchemaOK}) {
 		t.Fatalf("schema after retry %+v %v", info, err)
 	}
 	if n, _ := s.Count(); n != f.memories {
@@ -291,7 +291,7 @@ func TestOpen_스키마6_DB를_두_번_열어도_채우기는_다시_돌지_않�
 		if hasTable(t, path, "utterances") { // 옛 발언 기록은 스키마 8이 표째 지운다
 			t.Fatalf("%s: utterances left", when)
 		}
-		if v := userVersion(t, path); v != 8 {
+		if v := userVersion(t, path); v != 9 {
 			t.Fatalf("%s: user_version %d", when, v)
 		}
 	}

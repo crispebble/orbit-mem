@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // Retention classes. Normal is stored as "".
@@ -185,7 +186,10 @@ func AgeWeight(m Memory, now time.Time) float64 {
 // group as the topic seat has (seatOf): a fact and a rule of one topic are two places, and neither hides the other.
 type TopicHeads map[string]string
 
-func topicKeyOf(scope, kind, topic string) string {
+func topicKeyOf(scope, project, kind, topic string) string {
+	if scope == place.ScopeUnknown { // seatOf와 같다: 「이 폴더에서만」은 폴더마다 다른 자리다
+		scope += "\x00" + project
+	}
 	return scope + "\x00" + KindGroup(kind) + "\x00" + topic
 }
 
@@ -195,7 +199,7 @@ func (h TopicHeads) Superseding(m Memory) string {
 	if m.Topic == "" {
 		return ""
 	}
-	if head := h[topicKeyOf(m.Scope, m.Kind, m.Topic)]; head != m.ID {
+	if head := h[topicKeyOf(m.Scope, m.Project, m.Kind, m.Topic)]; head != m.ID {
 		return head
 	}
 	return ""
@@ -219,7 +223,7 @@ func (s *Store) TopicHeads() (TopicHeads, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT scope, kind, topic, id FROM memories WHERE topic<>''
+	rows, err := s.db.Query(`SELECT scope, project, kind, topic, id FROM memories WHERE topic<>''
 		AND NOT (expires_at>0 AND expires_at<=?) ORDER BY state=? DESC, created_at DESC, id`, s.nowMs(), StateCurrent)
 	if err != nil {
 		return nil, err
@@ -227,14 +231,14 @@ func (s *Store) TopicHeads() (TopicHeads, error) {
 	defer rows.Close()
 	h := TopicHeads{}
 	for rows.Next() {
-		var scope, kind, topic, id string
-		if err := rows.Scan(&scope, &kind, &topic, &id); err != nil {
+		var scope, project, kind, topic, id string
+		if err := rows.Scan(&scope, &project, &kind, &topic, &id); err != nil {
 			return nil, err
 		}
 		if t, ok := trusts[id]; ok && Untrusted(t) {
 			continue
 		}
-		if k := topicKeyOf(scope, kind, topic); h[k] == "" {
+		if k := topicKeyOf(scope, project, kind, topic); h[k] == "" {
 			h[k] = id
 		}
 	}

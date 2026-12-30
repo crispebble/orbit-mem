@@ -93,8 +93,8 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	}
 	if in.LegacyID == "" { // 옛 저장소의 id를 가진 저장은 Save가 같은 제목에 합치지 않는다
 		var id string
-		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND scope=? AND title_key=? AND state='current' ORDER BY created_at LIMIT 1`,
-			in.Kind, in.Scope, TitleKey(in.Title)).Scan(&id)
+		err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state='current' ORDER BY created_at LIMIT 1`,
+			in.Kind, in.Scope, in.Project, TitleKey(in.Title)).Scan(&id)
 		switch {
 		case err == nil:
 			return SaveCheckResult{Verdict: CheckSameTitle, Existing: []string{id}}, nil
@@ -103,7 +103,7 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 		}
 	}
 	if in.Topic != "" && in.Retention != RetentionVolatile && KindGroup(in.Kind) != "" { // 주제 자리(seat.go)와 같은 조건
-		ids, err := s.topicValues(in.Scope, in.Topic, in.Kind)
+		ids, err := s.topicValues(in.Scope, in.Project, in.Topic, in.Kind)
 		if err != nil {
 			return SaveCheckResult{}, err
 		}
@@ -156,14 +156,14 @@ func bestSimilar(list []Similar) []Similar {
 
 // topicValues are the current memories of scope and topic in kind's kind group (the ones a save of kind takes the
 // topic seat from, seat.go), oldest first.
-func (s *Store) topicValues(scope, topic, kind string) ([]string, error) {
+func (s *Store) topicValues(scope, project, topic, kind string) ([]string, error) {
 	var kinds []string
 	for _, k := range Kinds {
 		if KindGroup(k) == KindGroup(kind) {
 			kinds = append(kinds, k)
 		}
 	}
-	rows, err := s.db.Query(`SELECT id, kind FROM memories WHERE scope=? AND topic=? AND state='current' ORDER BY created_at, id`, scope, TopicKey(topic))
+	rows, err := s.db.Query(`SELECT id, kind FROM memories WHERE `+sameScopeSQL+` AND topic=? AND state='current' ORDER BY created_at, id`, scope, project, TopicKey(topic))
 	if err != nil {
 		return nil, err
 	}

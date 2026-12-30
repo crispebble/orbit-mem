@@ -106,7 +106,7 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 	}
 	// 치운 기억(옛 숨김·만료 포함)은 같은 제목이 있어도 들인다: 어디에도 보이지 않아 겹쳐 보이지 않는다.
 	if m.State != StateRemoved {
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE kind=? AND scope=? AND title_key=? AND state<>?`, m.Kind, m.Scope, TitleKey(m.Title), StateRemoved).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state<>?`, m.Kind, m.Scope, m.Project, TitleKey(m.Title), StateRemoved).Scan(&n); err != nil {
 			return res, err
 		}
 		if n > 0 {

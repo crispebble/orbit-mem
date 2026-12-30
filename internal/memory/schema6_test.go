@@ -171,13 +171,13 @@ func TestOpen_스키마5_DB를_6으로_올리면_기억_수가_같고_새_표가
 	if n, _ := s.Count(); n != before {
 		t.Fatalf("memories %d after the upgrade, %d before", n, before)
 	}
-	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 8, DB: 8, State: SchemaOK}) {
+	if info, err := s.Schema(); err != nil || info != (SchemaInfo{Binary: 9, DB: 9, State: SchemaOK}) {
 		t.Fatalf("schema %+v %v", info, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "8" {
+	if v := s.Meta(metaSchemaVersion); v != "9" {
 		t.Fatalf("meta schema.version %q", v)
 	}
-	if v := userVersion(t, path); v != 8 {
+	if v := userVersion(t, path); v != 9 {
 		t.Fatalf("user_version %d", v)
 	}
 	for _, name := range schema8DroppedTables {
@@ -341,7 +341,7 @@ func TestOpen_스키마6으로_올리기_전에_사본을_남긴다(t *testing.T
 	if err != nil || ci.SchemaVersion != 5 || ci.Memories != 6 {
 		t.Fatalf("copy %+v %v", ci, err)
 	}
-	if v := s.Meta(metaSchemaVersion); v != "8" {
+	if v := s.Meta(metaSchemaVersion); v != "9" {
 		t.Fatalf("meta schema.version %q", v)
 	}
 }
@@ -408,7 +408,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 			t.Errorf("%s changed by a failed migration: %+v → %+v", id, b, after[id])
 		}
 	}
-	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 8, DB: 5, State: SchemaOlder}) {
+	if r, info, err := OpenRead(path); err != nil || info != (SchemaInfo{Binary: 9, DB: 5, State: SchemaOlder}) {
 		t.Fatalf("read open %+v %v", info, err)
 	} else {
 		r.Close()
@@ -420,7 +420,7 @@ func TestOpen_이행이_실패하면_스키마5_그대로_남는다(t *testing.T
 		t.Fatalf("retry: %v", err)
 	}
 	defer s.Close()
-	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 8 {
+	if info, err := s.Schema(); err != nil || info.State != SchemaOK || info.DB != 9 {
 		t.Fatalf("schema after retry %+v %v", info, err)
 	}
 	if got := memStates(t, path)[f.candNoSight.ID].reviewAt; got != v5Updated+90*dayMs {
