@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -150,34 +151,44 @@ func newPassword(name, text string) (string, error) {
 		return "", ErrBadPassword
 	}
 	plain := nameKey(password)
-	if plain == nameKey(norm.NFKC.String(name)) || commonPasswords[plain] || repeats(plain) || runs(plain) {
+	if plain == nameKey(norm.NFKC.String(name)) || commonPasswords[plain] || patterned(plain) {
 		return "", ErrBadPassword
 	}
 	return password, nil
 }
 
-// repeats says whether text is up to four letters over and over: "aaaaaaaa", "12341234".
-func repeats(text string) bool {
+// patterned says whether text, in the form of nameKey, is made by a rule that everybody tries: repeats, runs, or a run with
+// one letter before or after it, "123456789a". So is one of up to four letters that only the spaces around it make long.
+func patterned(text string) bool {
 	letters := []rune(text)
-	for unit := 1; unit <= 4; unit++ {
-		same := true
-		for i := unit; i < len(letters) && same; i++ {
-			same = letters[i] == letters[i-unit]
-		}
-		if same {
+	return len(letters) <= 4 || repeats(letters) || runs(letters) || runs(letters[1:]) || runs(letters[:len(letters)-1])
+}
+
+// repeats says whether letters are up to six of them over and over, twice at least: "aaaaaaaa", "12341234", "1234512345".
+func repeats(letters []rune) bool {
+	for unit := 1; unit <= min(6, len(letters)/2); unit++ {
+		if slices.Equal(letters[unit:], letters[:len(letters)-unit]) {
 			return true
 		}
 	}
 	return false
 }
 
-// runs says whether each letter of text is the one after, or the one before, the letter it follows: "abcdefgh", "87654321".
-func runs(text string) bool {
-	letters := []rune(text)
-	for _, step := range []rune{1, -1} {
-		next := true
+// runs says whether each letter is the one after, or the one before, the letter it follows, when all of them are written once
+// or all of them equally often: "abcdefgh", "87654321", "11223344".
+func runs(letters []rune) bool {
+	for times := 1; times <= len(letters)/2; times++ {
+		if len(letters)%times != 0 {
+			continue
+		}
+		step := letters[times] - letters[0]
+		next := step == 1 || step == -1
 		for i := 1; i < len(letters) && next; i++ {
-			next = letters[i]-letters[i-1] == step
+			want := letters[i-1]
+			if i%times == 0 {
+				want += step
+			}
+			next = letters[i] == want
 		}
 		if next {
 			return true
@@ -186,17 +197,18 @@ func runs(text string) bool {
 	return false
 }
 
-// commonPasswords are those of 8 letters or more that are tried first and that repeats and runs let through, in the form of
+// commonPasswords are those of 8 letters or more that are tried first and that patterned lets through, in the form of
 // nameKey. 비밀번호 유출 목록의 앞자리에 오는 꼴과, 한글 낱말을 영문 자판으로 친 것을 손으로 골랐다.
 var commonPasswords = func() map[string]bool {
 	out := map[string]bool{}
 	for _, p := range strings.Fields(`
 password password1 password12 password123 password1234 password! password1! passw0rd passw0rd! p@ssword p@ssw0rd p@$$w0rd pa$$word pa$$w0rd
-1234567890 0987654321 123456789a 12345678a 1234567a a1234567 a12345678 a123456789 abc12345 abcd1234 abcd12345 abc123456 aa123456 aa12345678 1234abcd
-1q2w3e4r 1q2w3e4r! 1q2w3e4r5t 1q2w3e4r5t6y q1w2e3r4 q1w2e3r4t5 1qaz2wsx 1qaz2wsx3edc 1qaz@wsx !qaz2wsx 1qazxsw2 zaq12wsx qazwsxedc
-qwer1234 qwer1234! qwer12345 1234qwer asdf1234 asdf1234! 1234asdf zxcv1234 qwerty12 qwerty123 qwerty1234 qwertyui qwertyuiop
-asdfghjk asdfghjkl zxcvbnm1 zxcvbnm, qweasdzxc qweasd123 qwe12345 asd12345
+abc12345 abcd1234 abcd12345 abc123456 aa123456 aa12345678 1234abcd 147258369 741852963
+1q2w3e4r 1q2w3e4r! 1q2w3e4r5t 1q2w3e4r5t6y 1g2w3e4r q1w2e3r4 q1w2e3r4t5 1qaz2wsx 1qaz2wsx3edc 1qaz@wsx !qaz2wsx 1qazxsw2 zaq12wsx qazwsxedc
+qwer1234 qwer1234! qwer12345 1234qwer asdf1234 asdf1234! 1234asdf zxcv1234 qwerty12 qwerty123 qwerty1234 qwerty12345 qwertyui qwertyuiop
+asdfghjk asdfghjkl zxcvbnm1 zxcvbnm, qwerasdf asdfqwer asdfzxcv zxcvasdf qweasdzxc qweasd123 123qweasd 123qweasdzxc qwe12345 asd12345
 iloveyou iloveyou1 iloveyou! sunshine princess football baseball superman starwars trustno1 whatever computer internet liverpool chocolate samsung1
+jennifer michelle jordan23 jordan123
 welcome1 welcome123 letmein1 letmein123 changeme changeme1 changeme123 admin123 admin1234 administrator root1234 test1234 test12345 guest1234
 user1234 master123 secret123 dragon123 monkey123
 비밀번호1234 비밀번호12345 비밀번호입니다! qlalfqjsgh qlalfqjsgh1 qlalfqjsgh123 dkssudgktpdy dkssud123 dkssud1234 tkfkdgody tkfkdgo123 tkfkdgo1234
@@ -292,7 +304,8 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 
 // passwordCodeName is the name of the account whose password code sets, or ErrBadPasswordCode when it is not good now.
 func (a *Accounts) passwordCodeName(code string) (name string, err error) {
-	err = a.db.QueryRow(`SELECT u.name FROM password_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=? AND c.used_at=0 AND c.expires_at>?`,
+	err = a.db.QueryRow(`SELECT u.name FROM password_codes c JOIN users u ON u.id=c.user_id
+		WHERE c.code_hash=? AND c.used_at=0 AND c.expires_at>? AND u.state='active'`,
 		hashOf(cleanCode(code)), a.Now().UnixMilli()).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrBadPasswordCode

@@ -836,7 +836,7 @@ func TestDeleteUser_계정과_기억_폴더가_남지_않고_다른_계정은_�
 		t.Errorf("다른 계정의 줄 %v\n앞 %v", after, before)
 	}
 	left := fmt.Sprint(rowsOf(t, a.db, nil))
-	for _, id := range append(devices, u.ID, u.Space, u.Name, hashOf(nameKey(u.Name))) {
+	for _, id := range append(devices, u.ID, u.Name, hashOf(nameKey(u.Name))) {
 		if strings.Contains(left, id) {
 			t.Errorf("DB의 줄에 %s가 남았다", id)
 		}
@@ -853,7 +853,8 @@ func TestDeleteUser_계정과_기억_폴더가_남지_않고_다른_계정은_�
 	if exists(home) || exists(goneOf(home)) || !exists(filepath.Join(other, "memory.db")) {
 		t.Errorf("폴더: 지운 것 %v %v, 다른 것 %v", exists(home), exists(goneOf(home)), exists(other))
 	}
-	if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE what='user.deleted' AND user_id=''`); n != 1 {
+	// 공간의 id만 남는다: 도중에 멈춘 지우기의 폴더를 이 기록으로 가린다
+	if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE what='user.deleted' AND user_id='' AND device_id=?`, u.Space); n != 1 || strings.Count(left, u.Space) != 1 {
 		t.Errorf("기록 %d", n)
 	}
 	if err := a.DeleteUser(u.ID); !errors.Is(err, ErrNoUser) {
@@ -1033,22 +1034,63 @@ func TestUpkeep_지운_계정의_폴더를_남기지_않는다(t *testing.T) {
 	}
 }
 
+// 사람이 시킨 백업도 계정을 읽은 뒤에 도는 삭제를 만난다.
+func TestBackup_그사이_지운_계정의_폴더를_남기지_않는다(t *testing.T) {
+	w := newWeb(t)
+	keeper, admin, _ := w.deviceOf("관리자")
+	w.save(keeper, "남을 기억", "주제")
+	w.clock.t = w.clock.t.Add(time.Second) // 백업은 만든 차례로 돈다
+	token, u, _ := w.deviceOf("하영")
+	w.save(token, "지울 기억", "주제")
+	w.server.Wait()
+	home := filepath.Dir(w.spaceFile(u))
+	data, err := os.ReadFile(w.spaceFile(u))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := false
+	w.server.spaces.now = func() time.Time { // 관리자의 사본을 만들 때 불린다
+		if !deleted {
+			deleted = true
+			if err := errors.Join(w.accounts.SetDisabled(u.ID, true), w.accounts.DeleteUser(u.ID),
+				os.Mkdir(home, 0o700), os.WriteFile(filepath.Join(home, "memory.db"), data, 0o600)); err != nil {
+				t.Error(err)
+			}
+		}
+		return w.clock.now()
+	}
+	made, err := w.server.Backup()
+	if err != nil || !deleted || len(made) != 3 || made[2].User != u.Name || made[1].Error+made[2].Error != "" {
+		t.Fatalf("%v %v %+v", deleted, err, made) // 지운 계정의 차례까지 와야 시험이 된다
+	}
+	if exists(home) || !exists(w.spaceFile(admin)) {
+		t.Errorf("지운 계정 %v, 다른 계정 %v", exists(home), exists(w.spaceFile(admin)))
+	}
+}
+
 func TestTidyGone_도중에_멈춘_지우기를_끝내거나_되돌린다(t *testing.T) {
 	a, dir, u, home, other := stoppedOne(t)
 	if got, err := a.TidyGone(); err != nil || got.Removed+got.Restored+len(got.Kept) != 0 {
 		t.Errorf("할 일이 없을 때: %+v %v", got, err)
 	}
-	// 이름을 바꾼 뒤 커밋하기 전에 멈췄다: 계정이 있으니 되돌린다
 	move := func(from, to string) {
 		t.Helper()
 		if err := os.Rename(from, to); err != nil {
 			t.Fatal(err)
 		}
 	}
-	move(home, goneOf(home))
 	// 커밋한 뒤 폴더를 지우기 전에 멈췄다: 계정이 없으니 지운다
-	lost := filepath.Join(dir, "spaces", ".gone-s-0123456789ab")
-	if err := os.MkdirAll(filepath.Join(lost, "backups"), 0o700); err != nil {
+	past := addUser(t, a, "지운 사람")
+	if err := errors.Join(a.SetDisabled(past.ID, true), a.DeleteUser(past.ID)); err != nil {
+		t.Fatal(err)
+	}
+	lost := goneOf(spaceOf(t, dir, past))
+	move(filepath.Join(dir, "spaces", past.Space), lost)
+	spaceOf(t, dir, past) // 도는 서버가 그사이 다시 만든 것
+	// 이름을 바꾼 뒤 커밋하기 전에 멈췄다: 계정이 있으니 되돌린다
+	move(home, goneOf(home))
+	unknown := filepath.Join(dir, "spaces", ".gone-s-0123456789ab") // 지웠다는 기록이 없다
+	if err := os.MkdirAll(unknown, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stranger := filepath.Join(dir, "spaces", ".gone-other") // 이 서버가 만든 이름이 아니다
@@ -1058,8 +1100,12 @@ func TestTidyGone_도중에_멈춘_지우기를_끝내거나_되돌린다(t *tes
 	if got, err := a.TidyGone(); err != nil || got.Removed != 1 || got.Restored != 1 || len(got.Kept) != 0 {
 		t.Errorf("%+v %v", got, err)
 	}
-	if !exists(filepath.Join(home, "memory.db")) || exists(goneOf(home)) || exists(lost) || !exists(stranger) || !exists(other) {
+	if !exists(filepath.Join(home, "memory.db")) || exists(goneOf(home)) || exists(lost) || exists(filepath.Join(dir, "spaces", past.Space)) || !exists(unknown) || !exists(stranger) || !exists(other) {
 		t.Error("폴더가 바라는 꼴이 아니다")
+	}
+	again := spaceOf(t, dir, past) // 마저 지운 뒤에 다시 생긴 것
+	if got, err := a.TidyGone(); err != nil || got.Removed != 1 || got.Restored != 0 || exists(again) || !exists(home) {
+		t.Errorf("다시 생긴 폴더: %+v %v", got, err)
 	}
 	// 되돌릴 자리에 폴더가 있으면 어느 쪽도 지우지 않는다
 	move(home, goneOf(home))
@@ -1077,14 +1123,68 @@ func TestTidyGone_도중에_멈춘_지우기를_끝내거나_되돌린다(t *tes
 	}
 }
 
-// 계정 DB를 잃은 서버는 모든 폴더가 「계정이 없는 폴더」로 보인다.
-func TestTidyGone_계정이_하나도_없으면_아무것도_지우지_않는다(t *testing.T) {
+// 계정 DB를 잃은 서버는 모든 폴더가 「계정이 없는 폴더」로 보인다. 계정을 새로 만든 뒤에도 그렇다.
+func TestTidyGone_지웠다는_기록이_없으면_아무것도_지우지_않는다(t *testing.T) {
 	a, _, dir := newAccounts(t)
-	gone := filepath.Join(dir, "spaces", ".gone-s-0123456789ab")
-	if err := os.MkdirAll(gone, 0o700); err != nil {
+	home := filepath.Join(dir, "spaces", "s-0123456789ab")
+	gone := filepath.Join(dir, "spaces", ".gone-s-ba9876543210")
+	if err := errors.Join(os.MkdirAll(home, 0o700), os.MkdirAll(gone, 0o700)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := a.TidyGone(); err != nil || got.Removed != 0 || !exists(gone) {
+	for _, when := range []string{"계정이 없을 때", "계정을 만든 뒤"} {
+		if got, err := a.TidyGone(); err != nil || got.Removed != 0 || !exists(gone) || !exists(home) {
+			t.Errorf("%s: %+v %v", when, got, err)
+		}
+		if err := a.dropDeleted(filepath.Base(home)); err != nil || !exists(home) {
+			t.Errorf("%s 돌보기: %v", when, err)
+		}
+		addUser(t, a, when)
+	}
+}
+
+// 관리자가 없던 서버에서는 마지막 계정도 지운다. 그때 멈추면 남은 계정이 하나도 없다.
+func TestTidyGone_마지막_계정을_지우다_멈춰도_끝난다(t *testing.T) {
+	a, _, dir := newAccounts(t)
+	u := addUser(t, a, "마지막")
+	if _, err := a.db.Exec(`UPDATE users SET admin=0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDisabled(u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	home := spaceOf(t, dir, u)
+	locked := filepath.Join(home, "backups")
+	if err := os.WriteFile(filepath.Join(locked, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok, err := backup.Lock(locked, 0) // 잠금 파일을 미리 만들어 둔다
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	unlock()
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(goneOf(home), "backups"), 0o700) })
+	if err := a.DeleteUser(u.ID); err == nil || !strings.Contains(err.Error(), u.Name) {
+		t.Fatalf("지우지 못한 것을 알리지 않는다: %v", err)
+	}
+	if n := count(t, a, `SELECT COUNT(*) FROM users`); n != 0 || !exists(goneOf(home)) {
+		t.Fatalf("계정 %d", n)
+	}
+	for _, space := range []string{"s-000000000000", "s-ffffffffffff"} { // 앞서 지운 계정의 것. 하나는 잠긴 것보다 앞, 하나는 뒤다
+		_, err := a.db.Exec(`INSERT INTO audit(at, user_id, device_id, what) VALUES(0, '', ?, 'user.deleted')`, space)
+		if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "spaces", ".gone-"+space), 0o700)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := a.TidyGone(); err == nil || got.Removed != 2 { // 하나를 못 지워도 나머지는 지운다
+		t.Errorf("아직 잠겨 있을 때: %+v %v", got, err)
+	}
+	if err := os.Chmod(filepath.Join(goneOf(home), "backups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.TidyGone(); err != nil || got.Removed != 1 || exists(goneOf(home)) || exists(home) {
 		t.Errorf("%+v %v", got, err)
 	}
 }

@@ -311,7 +311,10 @@ func TestPassword_길이는_맞춘_뒤의_글자로_센다(t *testing.T) {
 func TestNewPassword_아이디와_같거나_흔한_것은_받지_않는다(t *testing.T) {
 	for _, bad := range []string{
 		"12345678", "87654321", "1234567890", "0987654321", "abcdefgh", "HGFEDCBA", "가각갂갃간갅갆갇", // 이어지는 글자
-		"aaaaaaaa", "11111111", "        ", "abababab", "12341234", "asdfasdfasdf", "abcabcabca", // 되풀이
+		"aaaaaaaa", "11111111", "        ", "       a", " a1b2   ", "abababab", "12341234", "asdfasdfasdf", "abcabcabca", "1234512345", "qwertyqwerty", // 되풀이
+		"11223344", "aabbccdd", "111222333", "44332211", // 같은 수만큼 겹친 이어지는 글자
+		"123456789q", "q12345678", "1234567a", "87654321!", "12345679", "abcdefgj", "11223344a", // 하나 덧붙인 것
+		"qwerty12345", "1g2w3e4r", "qwerasdf", "asdfqwer", "123qweasd", "147258369", "Jennifer", "jordan23", // 자판의 줄과 이름
 		"password", "Password1", "PASSWORD123", "qwerty123", "1q2w3e4r", "qwer1234", "iloveyou", "비밀번호1234", " password ", // 손으로 적은 것
 		"ｐａｓｓｗｏｒｄ", norm.NFD.String("비밀번호1234"), // 다른 꼴로 적은 것
 		"hayoung.kim", "HAYOUNG.KIM", "ｈａｙｏｕｎｇ.kim", // 아이디
@@ -320,17 +323,19 @@ func TestNewPassword_아이디와_같거나_흔한_것은_받지_않는다(t *te
 			t.Errorf("%q: %q %v", bad, got, err)
 		}
 	}
-	for _, good := range []string{"hayoung.kim2", "tr0ub4dor", "12345679", "abcdefgj", "correct horse correct horse", "x9$kQ2m!x9$kQ2m!", "우리 집 강아지", "aaaaaaab"} {
+	for _, good := range []string{"hayoung.kim2", "tr0ub4dor", "correct horse correct horse", "x9$kQ2m!x9$kQ2m!", "우리 집 강아지", "aaaaaaab",
+		// 규칙이 잡는 꼴과 한 끗 다른 8자
+		"k3v9mz2q", "달빛아래서걷다가", "11223355", "11222334", "12345689", "abcdeabc", "a1b2c3d4", "bcd98xyz", "나무나비나팔나라"} {
 		if got, err := newPassword("Hayoung.Kim", good); err != nil || got != norm.NFKC.String(good) {
 			t.Errorf("%q: %q %v", good, got, err)
 		}
 	}
-	// 목록에 적은 것은 저마다 다른 두 규칙이 놓치는 것이고, 견주는 꼴 그대로여야 걸린다
+	// 목록에 적은 것은 저마다 patterned가 놓치는 것이고, 견주는 꼴 그대로여야 걸린다
 	if len(commonPasswords) < 90 {
 		t.Errorf("흔한 비밀번호 %d개", len(commonPasswords))
 	}
 	for p := range commonPasswords {
-		if p != nameKey(norm.NFKC.String(p)) || len([]rune(p)) < minPassword || repeats(p) || runs(p) {
+		if p != nameKey(norm.NFKC.String(p)) || len([]rune(p)) < minPassword || patterned(p) {
 			t.Errorf("%q는 목록에 둘 것이 아니다", p)
 		}
 	}
@@ -351,6 +356,28 @@ func TestSetPassword_아이디와_같은_비밀번호는_코드를_쓰지_않고
 	}
 	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
 		t.Errorf("거절한 비밀번호가 코드를 썼다: %v", err)
+	}
+}
+
+// 멈출 때 코드를 지우지만, 그러지 못한 줄이 있어도 그 계정의 해시를 재거나 아이디를 알려 주지 않는다.
+func TestSetPassword_쓰는_계정의_코드가_아니면_해시를_재지_않는다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "Hayoung.Kim")
+	code, hashes := passwordCode(t, a, u.ID), countHashes(a)
+	for _, state := range []State{StateStopped, StateWaiting} {
+		setTo(t, a, u, state)
+		for _, password := range []string{goodPassword, "hayoung.kim"} {
+			if err := a.SetPassword(code, password, somewhere(), false); !errors.Is(err, ErrBadPasswordCode) {
+				t.Errorf("%s: %v", state, err)
+			}
+		}
+	}
+	if n := hashes.Load(); n != 0 {
+		t.Errorf("잰 해시 %d", n)
+	}
+	setTo(t, a, u, StateActive)
+	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
+		t.Errorf("쓰는 계정: %v", err)
 	}
 }
 

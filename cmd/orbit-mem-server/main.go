@@ -377,14 +377,17 @@ type deletedOut struct {
 // 다시 사용한 계정은 DeleteUser가 트랜잭션 안에서 다시 보고 거절한다.
 func cmdUserDelete(a *app, s *server.Accounts, o options, args []string) error {
 	u, err := s.UserNamed(args[0])
-	if errors.Is(err, server.ErrNoUser) { // 앞의 지우기가 계정만 지우고 멈췄을 수 있다
+	if errors.Is(err, server.ErrNoUser) {
+		// 앞의 지우기가 계정만 지우고 멈췄을 수 있다. 남은 폴더가 누구의 것이었는지는 남기지 않으므로, 이 이름의 계정을 지웠다고 답하지
+		// 않는다: 이름을 잘못 쳤을 수도 있다.
 		gone, tidied := s.TidyGone()
-		if tidied != nil {
-			return tidied
-		}
 		if gone.Removed > 0 {
-			return a.say(o, map[string]int{"tidied": gone.Removed}, i18n.T("server.user.tidied", gone.Removed))
+			fmt.Fprintln(a.stderr, i18n.T("server.user.tidied", gone.Removed))
 		}
+		if tidied != nil {
+			fmt.Fprintln(a.stderr, i18n.T("server.gone.failed", tidied))
+		}
+		return i18n.Errorf("server.err.no_such_user", strings.TrimSpace(args[0]))
 	}
 	if err != nil {
 		return err
@@ -416,6 +419,12 @@ func cmdUserDelete(a *app, s *server.Accounts, o options, args []string) error {
 	return a.say(o, deletedOut{u.Name, append([]string{}, copies...)}, text)
 }
 
+type signupOut struct {
+	Signup server.Signup `json:"signup"`
+	Needs  []string      `json:"needs,omitempty"` // 이 서버에 없어 아직 가입할 수 없게 하는 것: address, admin
+}
+
+// cmdSignup keeps how people sign up, and says what this server lacks for anybody to do it.
 func cmdSignup(a *app, s *server.Accounts, o options, args []string) error {
 	mode, err := server.ParseSignup(args[0])
 	if err != nil {
@@ -424,14 +433,35 @@ func cmdSignup(a *app, s *server.Accounts, o options, args []string) error {
 	if err := s.SaveSettings(func(set *server.Settings) { set.Signup = mode }); err != nil {
 		return err
 	}
-	text := i18n.T("server.signup.closed")
+	out, text := signupOut{Signup: mode}, i18n.T("server.signup.closed")
 	switch mode {
 	case server.SignupOpen:
 		text = i18n.T("server.signup.open")
 	case server.SignupRequest:
 		text = i18n.T("server.signup.request")
 	}
-	return a.say(o, map[string]server.Signup{"signup": mode}, text)
+	if mode == server.SignupClosed {
+		return a.say(o, out, text)
+	}
+	settings, err := s.Settings()
+	if err != nil {
+		return err
+	}
+	users, err := s.Users()
+	if err != nil {
+		return err
+	}
+	var needs []string
+	if settings.Address == "" {
+		out.Needs, needs = append(out.Needs, "address"), append(needs, i18n.T("server.signup.needs_address"))
+	}
+	if !slices.ContainsFunc(users, func(u server.User) bool { return u.Admin && u.State == server.StateActive }) {
+		out.Needs, needs = append(out.Needs, "admin"), append(needs, i18n.T("server.signup.needs_admin"))
+	}
+	if len(needs) > 0 {
+		text += "\n" + i18n.T("server.signup.not_yet", strings.Join(needs, ", "))
+	}
+	return a.say(o, out, text)
 }
 
 func cmdDeviceList(a *app, s *server.Accounts, o options, args []string) error {

@@ -34,7 +34,7 @@ import (
 //   - 코드는 10분 동안 한 번만 쓴다. 쓰기와 기기 만들기가 한 트랜잭션이라 같은 코드로 기기 둘이 생기지 않는다.
 //   - 누구인지는 토큰만 정한다(Authenticate). 멈춘 계정, 끊은 기기, 틀린 토큰은 까닭을 가리지 않고 같은 오류다.
 //   - 밖에서 온 요청으로 계정을 바꾸는 메서드는 부른 쪽이 가진 것을 받고, 바꾸는 트랜잭션 안에서 그것을 다시 확인한다. 확인하는
-//     것이 다섯 가지다.
+//     것은 이렇다.
 //       Identity(/v1의 연결): CodeFrom, RevokeFrom. 지금의 권한을 다시 읽는다. 요청을 확인한 뒤에 낮아졌으면 바꾸지 못한다.
 //       연결 코드: Connect.
 //       허락 코드, 앱이나 컴퓨터의 토큰: Redeem, Refresh, EndToken(grants.go). 가진 것 자체가 증거라 권한은 보지 않는다. 읽기
@@ -42,7 +42,8 @@ import (
 //       이름과 비밀번호, 비밀번호 코드: Login과 그 User를 받는 StartSession, StartConsent, 그리고 SetPassword(logins.go).
 //       웹 로그인: ChangeAccess, EndConnection, EndSession, ChangePassword(logins.go), Allow(grants.go).
 //       관리자의 웹 로그인: admin.go에서 토큰을 받는 것.
-//     바꾸는 메서드 가운데 계정 id만 받는 것은 부른 쪽을 확인하지 않으므로 서버의 명령만 쓴다.
+//     FirstAdmin(admin.go)은 예외다. 첫 설정의 화면이 코드를 고정 시간으로 견준 뒤에만 부르고, 여기서는 계정이 없는 것과 시간만
+//     본다. 그 밖에 이런 것을 받지 않고 바꾸는 메서드는 부른 쪽을 확인하지 않으므로 서버와 그 명령만 쓴다.
 //   - 계정이 들어올 수 있는지는 users.state 하나가 정한다. 로그인, 토큰, 코드를 보는 질의는 모두 state='active'를 본다: 승인을
 //     기다리는 계정과 멈춘 계정이 한 조건에서 막힌다. 상태는 setState만 바꾸고, 멈출 때 웹 로그인과 쓰지 않은 코드를 함께 지운다.
 //   - 이름은 nameKey의 한 꼴로 견준다. 같은 글자를 풀어 보내는 컴퓨터와 모아 보내는 컴퓨터가 있다.
@@ -109,7 +110,7 @@ const (
 	auditPasswordSet   = "password.set"
 	auditUserApproved  = "user.approved"
 	auditUserDenied    = "user.denied"  // 누구였는지는 적지 않는다: 그 계정의 줄을 모두 지웠다
-	auditUserDeleted   = "user.deleted" // 위와 같다
+	auditUserDeleted   = "user.deleted" // 위와 같다. device_id 칸에 지운 공간의 id를 적는다(wasDeleted)
 	auditAdminOn       = "admin.on"
 	auditAdminOff      = "admin.off"
 )

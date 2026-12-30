@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,14 +23,15 @@ import (
 //   - 관리자가 웹에서 하는 메서드는 웹 로그인의 토큰을 받고, 첫 줄에서 adminOf로 그 트랜잭션의 로그인, 상태, 관리자 표시를 읽는다.
 //     화면을 연 뒤나 비밀번호를 재는 동안 표시를 뺐으면 아무것도 바꾸지 않는다.
 //   - 관리자 표시는 setAdmin만 적고, FirstAdmin, AddUser(계정이 하나도 없을 때), SetAdmin만 그것을 부른다. 올리기는 따로 정한다
-//     (upgrade). 가입이나 화면으로 관리자가 되는 길은 없다.
+//     (upgrade). 웹에서는 첫 설정의 화면이 부르는 FirstAdmin만 관리자를 만든다: 가입이나 관리자 화면으로는 되지 않는다.
 //   - 활성 관리자가 있던 서버에서 그 수가 0이 되지 않는다. 멈추기, 표시 빼기, 지우기가 모두 keepsAdmin을 지난다. 처음부터 관리자가
 //     없는 옛 서버에서는 막지 않는다.
 //   - 첫 관리자는 하나다: 계정이 없는지와 시간을, 만드는 쓰기 트랜잭션 안에서 다시 본다. 쓰기 트랜잭션은 시작할 때 잠금을 잡으므로
 //     다른 프로세스의 명령과 겹쳐도 한 줄만 관리자가 된다.
 //
 // 계정 지우기는 DB와 폴더 둘을 바꾸므로 한 번에 되지 않는다. 폴더의 이름을 .gone-<공간>으로 바꾸고, 줄을 지워 커밋하고, 그 폴더를
-// 지운다. 어디서 멈춰도 계정의 줄이 있는지로 가릴 수 있다: 있으면 이름을 되돌리고, 없으면 마저 지운다(TidyGone).
+// 지운다. 줄을 지우는 트랜잭션이 audit에 user.deleted와 공간의 id를 남기므로 어디서 멈춰도 가릴 수 있다(TidyGone): 계정의 줄이
+// 있으면 이름을 되돌리고, 그 기록이 있으면 마저 지우고, 둘 다 없으면 건드리지 않는다.
 
 // Errors of what an admin does. Nothing was changed when one is given.
 var (
@@ -59,8 +62,11 @@ type FirstAdmin struct {
 }
 
 // FirstAdmin makes the first account of a server, an admin, and sets how others sign up, in one transaction. The account
-// is good for StartSession. It checks no caller: who may set up the server is known by then. ErrSetupDone when there is an
-// account by now, ErrSetupClosed when it is until or later, both also when that came while the password was hashed.
+// is good for StartSession. ErrSetupDone when there is an account by now, ErrSetupClosed when it is until or later, both also
+// when that came while the password was hashed.
+//
+// It does not check the caller: only that there is no account and that it is in time. Call it only after the code of the first
+// setup was compared, in constant time, with the one the caller sent.
 func (a *Accounts) FirstAdmin(in FirstAdmin, until time.Time) (User, error) {
 	u, err := a.newUser(in.Name)
 	if err != nil {
@@ -159,7 +165,7 @@ func (a *Accounts) Deny(token string, users []string) (denied int, err error) {
 			if err != nil {
 				return err
 			}
-			if err := a.dropUser(tx, user, auditUserDenied); err != nil {
+			if err := errors.Join(a.dropUser(tx, user), a.note(tx, "", "", auditUserDenied)); err != nil {
 				return err
 			}
 			denied++
@@ -402,7 +408,10 @@ func (a *Accounts) DeleteUser(user string) error {
 		if err := os.Rename(home, gone); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return a.dropUser(tx, user, auditUserDeleted)
+		if err := a.dropUser(tx, user); err != nil {
+			return err
+		}
+		return a.note(tx, "", u.Space, auditUserDeleted) // 폴더를 다 지우지 못하고 멈추면 TidyGone이 이 기록을 보고 지운다
 	}); err != nil {
 		_, tidied := a.TidyGone() // 계정이 그대로 있으니 폴더의 이름을 되돌린다
 		return errors.Join(err, tidied)
@@ -416,9 +425,9 @@ func (a *Accounts) DeleteUser(user string) error {
 	return nil
 }
 
-// dropUser removes every row of the account user, and tells the audit what without its id. That it may go, the caller has
-// looked at in tx.
-func (a *Accounts) dropUser(tx *sql.Tx, user, what string) error {
+// dropUser removes every row of the account user, those of the audit too. The caller has seen in tx that it may go, and notes
+// in the audit what happened, without who it was.
+func (a *Accounts) dropUser(tx *sql.Tx, user string) error {
 	var name string
 	if err := tx.QueryRow(`SELECT name_key FROM users WHERE id=?`, user).Scan(&name); err != nil {
 		return err
@@ -433,7 +442,7 @@ func (a *Accounts) dropUser(tx *sql.Tx, user, what string) error {
 			return err
 		}
 	}
-	return a.note(tx, "", "", what)
+	return nil
 }
 
 // Gone is what TidyGone did.
@@ -443,8 +452,9 @@ type Gone struct {
 }
 
 // TidyGone ends the deletions of accounts that stopped midway (DeleteUser): the folder of an account that is still there gets
-// its name back, unless there is one of that name, and the folder of one that is gone is removed. Without any account it does
-// nothing: a server that lost its server.db must not lose the memories too.
+// its name back, unless there is one of that name, and what is left of one that was deleted is removed. A folder whose space
+// has neither an account nor a record of its deletion is left alone: a server that lost its server.db must not lose the
+// memories too. One that cannot be removed does not stop the others.
 func (a *Accounts) TidyGone() (Gone, error) {
 	var did Gone
 	entries, err := os.ReadDir(filepath.Join(a.dir, "spaces"))
@@ -454,45 +464,67 @@ func (a *Accounts) TidyGone() (Gone, error) {
 	if err != nil {
 		return did, err
 	}
-	var spaces []string
+	found := map[string]bool{} // 공간의 id. 두 이름의 폴더가 다 있어도 하나다
 	for _, e := range entries {
-		if space, ok := strings.CutPrefix(e.Name(), gonePrefix); ok && spaceForm.MatchString(space) {
-			spaces = append(spaces, space)
+		space, moved := strings.CutPrefix(e.Name(), gonePrefix)
+		if !spaceForm.MatchString(space) {
+			continue
+		}
+		if !moved { // 지운 뒤에 다시 생긴 폴더일 수 있다. 할 일이 없으면 쓰기 차례를 기다리지 않게 먼저 본다
+			if moved, err = wasDeleted(a.db, space); err != nil {
+				return did, err
+			}
+		}
+		if moved {
+			found[space] = true
 		}
 	}
-	if len(spaces) == 0 {
+	if len(found) == 0 {
 		return did, nil
 	}
 	err = a.inTx(func(tx *sql.Tx) error { // 다른 프로세스가 지우는 중이면 그 커밋을 기다린다
-		if some, err := hasUsers(tx); err != nil || !some {
-			return err
-		}
-		for _, space := range spaces {
+		var failed []error
+		for _, space := range slices.Sorted(maps.Keys(found)) {
 			home, gone := a.home(space)
-			owned, err := hasSpace(tx, space)
+			deleted, err := wasDeleted(tx, space)
 			if err != nil {
 				return err
 			}
-			if !owned {
-				if err := os.RemoveAll(gone); err != nil {
-					return err
+			if deleted {
+				if err := errors.Join(os.RemoveAll(gone), os.RemoveAll(home)); err != nil {
+					failed = append(failed, err)
+				} else {
+					did.Removed++
 				}
-				did.Removed++
 				continue
 			}
-			moved, err := putBack(home, gone)
-			if err != nil {
+			if owned, err := hasSpace(tx, space); err != nil {
 				return err
+			} else if !owned {
+				continue
 			}
-			if moved {
+			if _, err := os.Lstat(gone); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if moved, err := putBack(home, gone); err != nil {
+				failed = append(failed, err)
+			} else if moved {
 				did.Restored++
 			} else {
 				did.Kept = append(did.Kept, gone)
 			}
 		}
-		return nil
+		return errors.Join(failed...)
 	})
 	return did, err
+}
+
+// wasDeleted says whether space was of an account that DeleteUser removed. 계정의 줄이 없는 것만으로는 알 수 없다: 계정 DB를 잃은
+// 서버나 옛 사본으로 되살린 서버에서도 그렇다.
+func wasDeleted(q rowQuerier, space string) (deleted bool, err error) {
+	err = q.QueryRow(`SELECT EXISTS (SELECT 1 FROM audit WHERE what=? AND device_id=?) AND NOT EXISTS (SELECT 1 FROM spaces WHERE id=?)`,
+		auditUserDeleted, space, space).Scan(&deleted)
+	return deleted, err
 }
 
 func hasSpace(q rowQuerier, space string) (owned bool, err error) {
@@ -512,15 +544,11 @@ func putBack(home, gone string) (moved bool, err error) {
 	return err == nil, err
 }
 
-// dropDeleted removes the folder of space when its account was deleted. space must be one that had an account: for upkeep,
-// whose copy may have made the folder anew after DeleteUser removed it.
+// dropDeleted removes the folder of space when its account was deleted (wasDeleted). It is for upkeep, whose copy may have
+// made the folder anew after DeleteUser removed it.
 func (a *Accounts) dropDeleted(space string) error {
 	return a.inTx(func(tx *sql.Tx) error {
-		some, err := hasUsers(tx)
-		if err != nil || !some {
-			return err
-		}
-		if owned, err := hasSpace(tx, space); err != nil || owned {
+		if deleted, err := wasDeleted(tx, space); err != nil || !deleted {
 			return err
 		}
 		home, _ := a.home(space)

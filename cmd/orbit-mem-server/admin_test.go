@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,8 +99,17 @@ func TestServerCLI_목록에_관리자와_상태가_보인다(t *testing.T) {
 		State           string
 		Admin, Disabled bool
 	}
-	if r := do("user", "list", "--json"); json.Unmarshal([]byte(r.out), &us) != nil || len(us) != 4 || !us[0].Admin || !us[1].Disabled || us[2].State != "waiting" || us[2].Disabled {
+	if r := do("user", "list", "--json"); json.Unmarshal([]byte(r.out), &us) != nil || len(us) != 4 {
 		t.Errorf("%+v", r)
+	}
+	for _, u := range us { // 같은 밀리초에 만든 계정의 차례는 정해져 있지 않다
+		want := map[string]string{"멈춘이": "stopped", "기다리는이": "waiting"}[u.Name]
+		if want == "" {
+			want = "active"
+		}
+		if u.State != want || u.Admin != (u.Name == "관리하는이") || u.Disabled != (u.Name == "멈춘이") {
+			t.Errorf("%+v", u)
+		}
 	}
 	for _, command := range []string{"code", "password", "enable", "disable"} { // 승인을 건너뛰지 못한다
 		if r := do("user", command, "기다리는이"); r.code != 1 || !strings.Contains(r.err, "승인을 기다리는") {
@@ -163,7 +174,7 @@ func TestServerCLI_이름을_다시_쳐야_지운다(t *testing.T) {
 			if asked := strings.Contains(r.err, "다시 입력"); asked == c.yes {
 				t.Errorf("물음: %+v", r)
 			}
-			if c.gone && !strings.Contains(r.out, "14일") {
+			if c.gone && !strings.Contains(r.out, "기본 14일") {
 				t.Errorf("사본에 남는 것을 알리지 않는다: %+v", r)
 			}
 			if !c.gone && !strings.Contains(r.err, "지우지 않았습니다") {
@@ -217,18 +228,35 @@ func TestServerCLI_멈추지_않은_계정은_묻기_전에_거절한다(t *test
 
 func TestServerCLI_도중에_멈춘_지우기를_다시_돌리면_끝난다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
-	dir, _ := deletable(t)
-	left := filepath.Join(dir, "spaces", ".gone-s-0123456789ab")
+	dir, left := halfDeleted(t)
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	// 남은 폴더가 누구의 것이었는지는 남기지 않는다. 이름을 잘못 쳤을 수도 있으니 지웠다고 답하지 않는다
+	if r := do("user", "delete", "하녕"); r.code != 1 || there(left) || r.out != "" || !strings.Contains(r.err, "하녕 계정이 없습니다") || !strings.Contains(r.err, "앞서") || !strings.Contains(r.err, "1개") {
+		t.Errorf("%+v, 폴더 %v", r, there(left))
+	}
+	if r := do("user", "delete", "하녕"); r.code != 1 || !strings.Contains(r.err, "하녕 계정이 없습니다") || strings.Contains(r.err, "앞서") {
+		t.Errorf("남은 것이 없을 때: %+v", r)
+	}
+}
+
+// halfDeleted is a data folder whose only account was deleted but for its memory folder, left.
+func halfDeleted(t *testing.T) (dir, left string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	dir, home := deletable(t)
+	left = filepath.Join(filepath.Dir(home), ".gone-"+filepath.Base(home))
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	changeDB(t, dir, `UPDATE users SET admin=0`) // 관리자가 없는 서버에서는 마지막 계정도 지운다
+	do("user", "disable", "관리자")
+	for _, name := range []string{"관리자", "하영"} {
+		if r := do("user", "delete", name, "--yes"); r.code != 0 {
+			t.Fatalf("%+v", r)
+		}
+	}
 	if err := os.MkdirAll(left, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
-	if r := do("user", "delete", "이미지운이"); r.code != 0 || there(left) || !strings.Contains(r.out, "1개") {
-		t.Errorf("%+v, 폴더 %v", r, there(left))
-	}
-	if r := do("user", "delete", "이미지운이"); r.code != 1 || r.err == "" { // 남은 것이 없으면 없는 계정이다
-		t.Errorf("%+v", r)
-	}
+	return dir, left
 }
 
 func TestServerCLI_지울_때_올리기_전_사본을_따로_알린다(t *testing.T) {
@@ -272,11 +300,63 @@ func TestServerCLI_가입_방식을_바꾸면_도는_서버의_다음_요청이_
 	if len(said) != 3 {
 		t.Errorf("알린 글 %v", said)
 	}
+	if r := do("signup", "closed"); strings.Contains(r.out, "아직") { // 받지 않는 데에는 필요한 것이 없다
+		t.Errorf("%+v", r)
+	}
 	if r := do("signup", "all"); r.code != 1 || !strings.Contains(r.err, "request") {
 		t.Errorf("모르는 방식: %+v", r)
 	}
 	if r := do("signup"); r.code != 2 {
 		t.Errorf("인자 없음: %+v", r)
+	}
+}
+
+// 공개 주소나 쓰는 관리자가 없는 서버는 가입을 받지 못한다. 저장만 하고 된다고 답하면 안 된다.
+func TestServerCLI_가입할_수_없는_서버면_무엇이_없는지_알린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	const address, admin = "--public-url", "user admin"
+	for name, x := range map[string]struct {
+		account, address bool
+		change           string
+		says, needs      []string
+	}{
+		"새 서버":    {false, false, "", []string{address, admin}, []string{"address", "admin"}},
+		"주소가 없음":  {true, false, "", []string{address}, []string{"address"}},
+		"관리자가 없음": {true, true, `UPDATE users SET admin=0`, []string{admin}, []string{"admin"}},
+		"관리자를 멈춤": {true, true, `UPDATE users SET state='stopped'`, []string{admin}, []string{"admin"}},
+		"다 있음":    {true, true, "", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+			s := opened(t, dir)
+			if x.account {
+				do("user", "add", "관리자")
+			}
+			if x.address {
+				if err := s.SaveSettings(func(s *server.Settings) { s.Address = "https://mem.example.com" }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if x.change != "" {
+				changeDB(t, dir, x.change)
+			}
+			for _, mode := range []server.Signup{server.SignupOpen, server.SignupRequest} {
+				r := do("signup", string(mode))
+				if got, err := s.Settings(); r.code != 0 || err != nil || got.Signup != mode || strings.Contains(r.out, "아직") != (x.says != nil) {
+					t.Errorf("%s: %+v %+v %v", mode, r, got, err)
+				}
+				for _, what := range []string{address, admin} {
+					if strings.Contains(r.out, what) != slices.Contains(x.says, what) {
+						t.Errorf("%s %s: %+v", mode, what, r)
+					}
+				}
+				var out struct{ Needs []string }
+				if r := do("signup", string(mode), "--json"); json.Unmarshal([]byte(r.out), &out) != nil || !slices.Equal(out.Needs, x.needs) {
+					t.Errorf("%s: %+v", mode, r)
+				}
+			}
+		})
 	}
 }
 
@@ -305,27 +385,10 @@ func TestServerCLI_주소를_알면_비밀번호_링크를_함께_보인다(t *t
 
 func TestServe_관리자가_없으면_켤_때마다_알린다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	served := func(dir string) string {
-		t.Helper()
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		var logs syncBuffer
-		ended := make(chan error, 1)
-		go func() {
-			ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
-		}()
-		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), "127.0.0.1:") && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		}
-		cancel()
-		if err := <-ended; err != nil {
-			t.Fatal(err)
-		}
-		return logs.String()
-	}
 	dir := oldData(t)
 	changeDB(t, dir, `UPDATE users SET disabled_at=0`) // 쓰는 계정이 둘인 옛 서버
 	for i := range 2 {
-		if got := served(dir); strings.Count(got, "user admin") != 1 {
+		if got := servedOnce(t, dir); strings.Count(got, "user admin") != 1 {
 			t.Errorf("%d번째: %s", i+1, got)
 		}
 	}
@@ -333,7 +396,7 @@ func TestServe_관리자가_없으면_켤_때마다_알린다(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	for name, dir := range map[string]string{"정한 뒤": dir, "새 서버": t.TempDir(), "계정이 하나인 옛 서버": oldData(t)} {
-		if got := served(dir); strings.Contains(got, "user admin") {
+		if got := servedOnce(t, dir); strings.Contains(got, "user admin") {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
@@ -342,13 +405,34 @@ func TestServe_관리자가_없으면_켤_때마다_알린다(t *testing.T) {
 func TestServe_켤_때_도중에_멈춘_지우기를_정리한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	dir, home := deletable(t)
-	left, back := filepath.Join(dir, "spaces", ".gone-s-0123456789ab"), filepath.Join(filepath.Dir(home), ".gone-"+filepath.Base(home))
-	if err := os.MkdirAll(left, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	back := filepath.Join(filepath.Dir(home), ".gone-"+filepath.Base(home))
 	if err := os.Rename(home, back); err != nil {
 		t.Fatal(err)
 	}
+	if logs := servedOnce(t, dir); there(back) || !there(home) {
+		t.Errorf("남은 것 %v, 되돌린 것 %v: %s", there(back), there(home), logs)
+	}
+	emptied, left := halfDeleted(t)
+	if logs := servedOnce(t, emptied); there(left) {
+		t.Errorf("마지막 계정의 폴더가 남았다: %s", logs)
+	}
+	if err := os.MkdirAll(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"server.db", "server.db-wal", "server.db-shm"} {
+		if err := os.Remove(filepath.Join(emptied, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if logs := servedOnce(t, emptied); !there(left) {
+		t.Errorf("계정 DB를 잃은 서버의 폴더를 지웠다: %s", logs)
+	}
+}
+
+// servedOnce starts the server on dir, stops it once it listens, and gives what it logged.
+func servedOnce(t *testing.T, dir string) string {
+	t.Helper()
+	testtier.Heavy(t, "SQLite, localhost 서버")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var logs syncBuffer
@@ -362,7 +446,5 @@ func TestServe_켤_때_도중에_멈춘_지우기를_정리한다(t *testing.T) 
 	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
-	if there(left) || there(back) || !there(home) {
-		t.Errorf("남은 것 %v %v, 되돌린 것 %v: %s", there(left), there(back), there(home), logs.String())
-	}
+	return logs.String()
 }
