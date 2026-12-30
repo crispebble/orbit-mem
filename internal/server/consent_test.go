@@ -59,7 +59,7 @@ func TestConsentPage_고르는_화면(t *testing.T) {
 	}
 	// 이름 칸에서 Enter를 누르면 취소가 아니라 연결이다
 	if first := strings.Index(body, `name="decision" value="connect"`); first < 0 || first > strings.Index(body, `name="decision" value="cancel"`) {
-		t.Error("첫 보내기 단추가 취소다")
+		t.Error("첫 보내기 버튼이 취소다")
 	}
 	if w.Code != 200 {
 		t.Errorf("%d", w.Code)

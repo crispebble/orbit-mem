@@ -48,6 +48,8 @@ func (s *Server) guardApp(rt route) http.HandlerFunc {
 		id, err := s.accounts.AuthenticateApp(token)
 		if errors.Is(err, ErrUnauthorized) {
 			w.Header().Set("WWW-Authenticate", s.challenge(token != ""))
+			writeError(w, http.StatusUnauthorized, cloudapi.CodeUnauthorized, i18n.T("server.app.unauthorized"))
+			return
 		}
 		if err != nil {
 			s.fail(w, err)
@@ -232,6 +234,8 @@ func (s *Server) told(err error) error {
 	var text said
 	var fixed *i18n.Error // 정해 둔 글이라 아무것도 새지 않는다. 그것을 감싼 글은 아니다
 	switch {
+	case errors.Is(err, ErrUnauthorized): // 그 글은 컴퓨터에게 하는 말이다
+		return said(i18n.T("server.app.unauthorized"))
 	case errors.As(err, &text):
 		return text
 	case errors.As(err, &fixed):

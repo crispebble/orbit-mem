@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -308,6 +309,9 @@ func TestRemote_앱의_산_토큰만_받는다(t *testing.T) {
 		}
 		var e cloudapi.Error
 		_ = json.Unmarshal([]byte(body), &e)
+		if e.Message != i18n.T("server.app.unauthorized") {
+			t.Errorf("%s: 앱에 맞지 않는 말 %q", when, e.Message)
+		}
 		if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != want || e.Code != cloudapi.CodeUnauthorized || res.Header.Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: %d %q %s %v", when, res.StatusCode, res.Header.Get("WWW-Authenticate"), body, res.Header)
 		}
@@ -349,6 +353,21 @@ func TestRemote_앱의_산_토큰만_받는다(t *testing.T) {
 	works(d)
 	w.clock.t = w.clock.t.Add(time.Hour + time.Second)
 	refused("끝난 토큰", d, d.token)
+	// 토큰을 본 뒤, 쓰기 전에 끊겨도 같은 말이다. 컴퓨터가 듣는 말은 그대로다
+	if got := w.server.told(fmt.Errorf("쓰기: %w", ErrUnauthorized)).Error(); got != i18n.T("server.app.unauthorized") {
+		t.Errorf("도구의 오류: %q", got)
+	}
+	res := httptest.NewRecorder()
+	w.server.fail(res, ErrUnauthorized)
+	if res.Code != 401 || !strings.Contains(res.Body.String(), i18n.T("server.err.unauthorized")) {
+		t.Errorf("컴퓨터의 틀린 토큰: %d %s", res.Code, res.Body)
+	}
+	for _, lang := range i18n.Langs {
+		text := strings.ToLower(i18n.TIn(lang, "server.app.unauthorized"))
+		if text == "server.app.unauthorized" || strings.Contains(text, "기기") || strings.Contains(text, "device") {
+			t.Errorf("%s: 앱에 맞지 않는 말 %q", lang, text)
+		}
+	}
 }
 
 // AC-23

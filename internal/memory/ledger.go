@@ -63,6 +63,9 @@ type LedgerBefore struct {
 	Links []string `json:"links,omitempty"`
 	// LinksGone are the links this change removed; undoing it brings them back unless the pair is linked again.
 	LinksGone []string `json:"linksGone,omitempty"`
+	// App says that an app made this change (Store.Guarded): the text it left is an app's (fitsTx), and what it put away an
+	// app put away (claimedTx).
+	App bool `json:"app,omitempty"`
 }
 
 // ErrMemoryChanged means a memory changed again after the change being undone.
@@ -233,6 +236,7 @@ const ChangeImportSeat = "import_seat"
 // (proposal_id NULL) and no verdict (""): it is not judged. Before.After is filled with the version each target
 // has in tx now. It fails, and so the caller's transaction with it, when a target cannot be read.
 func (s *Store) recordChangeTx(tx dbtx, c Change) (string, error) {
+	c.Before.App = s.Guarded
 	return insertChangeTx(tx, c, s.nowMs())
 }
 

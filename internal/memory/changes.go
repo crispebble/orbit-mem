@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 )
 
@@ -49,6 +50,9 @@ type PickOptions struct {
 	CoreOnly bool
 	// Told are the change ids a caller already told (a session's marks); a line of one is left out.
 	Told map[string]bool
+	// earlier are the ledger lines, oldest first, from before the ones to pick from, of the memories an app had taken the
+	// user's words from by then (Store.appTook). Without them a later change of such a memory is not told.
+	earlier []LedgerEntry
 }
 
 // PickChanges chooses, from ledger lines oldest first and the memories as they are now, the lines to tell, newest
@@ -56,7 +60,8 @@ type PickOptions struct {
 // cleanup report, or the schema 8 migration's seat adjustment; never the person's own command or the daily
 // tidy), it is not the options' own session or an already told change, and it touched a memory that
 //
-//   - the user's own words are the source of (a source of kind quote), or
+//   - the user's own words are the source of (a source of kind quote), or were until an app changed it and no computer
+//     and no person gave it other words since (wordsUntil), or
 //   - is or was in the always-on core (before or after the change), or
 //   - is new and put into the core in the same change (ChangeLabelAdd).
 //
@@ -69,8 +74,7 @@ type PickOptions struct {
 // stood on), else what it is now, so a memory changed twice is told by what each change did.
 func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []ChangeLine {
 	nextBefore := map[string]Memory{}
-	taken := map[string]bool{} // 앱이 바꿔 지금은 사용자 말 출처가 없는 기억: 그 변경과 그 앞의 변경에는 있었다
-	said := func(id string) bool { return taken[id] || hasUserWords(now[id]) }
+	until := wordsUntil(slices.Concat(o.earlier, entries), now)
 	var newestFirst []ChangeLine
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
@@ -81,9 +85,7 @@ func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []
 			m, ok := now[id]
 			return m, ok
 		}
-		for _, g := range e.Before.SourcesGone {
-			taken[g.MemoryID] = taken[g.MemoryID] || g.App && g.Kind == SourceQuote
-		}
+		said := func(id string) bool { return hasUserWords(now[id]) || len(o.earlier)+i < until[id] }
 		if tellableChange(e) && !(o.ExcludeSession != "" && e.Session == o.ExcludeSession) && !o.Told[e.ID] {
 			newestFirst = append(newestFirst, changeLines(e, after, said, o)...)
 		}
@@ -100,6 +102,70 @@ func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []
 		}
 	}
 	return append(first, rest...)
+}
+
+// wordsUntil gives, of the memories an app took the user's words from, how many of lines (oldest first) come before the end
+// of what is to be told of them. The words of the user are lowered or taken off by an app's change, or by an undo that
+// brought an app's text back (lowerWordsTx), but the memory is still one the user knows as their own. It stops being one
+// with the change that gives it a new text on a computer, or that takes the words back there: that change is the last one
+// told.
+//
+// 컴퓨터의 되돌리기와 버전 복원은 새 글을 주지 않는다. 앱의 앞 글로 돌아갈 뿐일 수 있다.
+func wordsUntil(lines []LedgerEntry, now map[string]Memory) map[string]int {
+	rewrote := make([][]string, len(lines)) // 그 줄이 제목이나 본문을 바꾼 기억
+	next := map[string]Memory{}
+	for i, e := range slices.Backward(lines) {
+		for _, b := range e.Before.Memories {
+			a, ok := next[b.ID]
+			if !ok {
+				a, ok = now[b.ID]
+			}
+			if ok && (a.Title != b.Title || a.Body != b.Body) {
+				rewrote[i] = append(rewrote[i], b.ID)
+			}
+		}
+		for _, b := range e.Before.Memories {
+			next[b.ID] = b
+		}
+	}
+	until := map[string]int{}
+	taken := map[string]map[string]string{} // 기억 → 떼인 사용자의 말 출처 → 그것을 대신한 사본("" = 없음)
+	for i, e := range lines {
+		end := func(id, src string) {
+			if delete(taken[id], src); len(taken[id]) == 0 {
+				delete(taken, id)
+				until[id] = i + 1
+			}
+		}
+		if !e.Before.App {
+			for id, srcs := range taken {
+				for own, copied := range srcs {
+					if slices.ContainsFunc(e.Before.SourcesGone, func(g GoneSource) bool { return g.ID == own || g.ID == copied }) {
+						end(id, own)
+					}
+				}
+			}
+			if e.ProposalKind != ChangeRevert && e.ProposalKind != ChangeRestore {
+				for _, id := range rewrote[i] {
+					for own := range taken[id] {
+						end(id, own)
+					}
+				}
+			}
+		}
+		for _, g := range e.Before.SourcesGone {
+			if g.Kind == SourceQuote && (e.Before.App || g.Lowered != "") {
+				if taken[g.MemoryID] == nil {
+					taken[g.MemoryID] = map[string]string{}
+				}
+				taken[g.MemoryID][g.ID] = g.Lowered
+			}
+		}
+	}
+	for id := range taken {
+		until[id] = len(lines)
+	}
+	return until
 }
 
 // tellableChange says whether a ledger line is a change made by another session or the cleanup agent (see

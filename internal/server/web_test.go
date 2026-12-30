@@ -550,7 +550,7 @@ func TestWeb_목록은_최근에_쓴_연결부터_보이고_끊은_것은_따로
 		t.Errorf("차례 %q, 바라는 것 %q", got, want)
 	}
 	if strings.Contains(body, "<script") || strings.Contains(body, "/connections/"+gone.ID+"/") {
-		t.Error("HTML이 살았거나 끊은 연결에 단추가 있다")
+		t.Error("HTML이 살았거나 끊은 연결에 버튼이 있다")
 	}
 }
 

@@ -18,7 +18,7 @@
   "cli.cloud.err.busy": "Another process is syncing. Try again shortly",
   "cli.cloud.err.connected": "Already connected to %s. Run orbit-mem disconnect first to change it",
   "cli.cloud.err.no_address": "No server is connected. Give its address: orbit-mem login <server address>",
-  "cli.cloud.err.not_connected": "Not connected to a cloud. Connect with orbit-mem connect <server address>",
+  "cli.cloud.err.not_connected": "Not connected to a cloud. Log in with orbit-mem login <server address>, or connect with a code: orbit-mem connect <server address>",
   "cli.cloud.err.read_only_devices": "A read only connection cannot see the list of devices",
   "cli.cloud.err.this_device": "Disconnect this device with orbit-mem disconnect",
   "cli.cloud.keep_stale": "Could not get the latest, so the copy from %s is used (%v)",

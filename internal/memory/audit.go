@@ -681,7 +681,11 @@ func (s *Store) pickedChangeTitles(from int64) map[string]string {
 	if err != nil {
 		return out
 	}
-	for _, g := range GroupChanges(PickChanges(entries, s.memoriesOf(entries, PickOptions{}), PickOptions{})) {
+	lines, err := s.pick(entries, PickOptions{})
+	if err != nil {
+		return out
+	}
+	for _, g := range GroupChanges(lines) {
 		out[g.ChangeID] = g.Lines[0].Title
 	}
 	return out
