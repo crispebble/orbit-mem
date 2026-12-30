@@ -50,6 +50,8 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 		v.Notice = []string{v.T("web.login.password_set")}
 	case "password-all":
 		v.Notice = []string{v.T("web.login.password_set_all")}
+	case "setup-done":
+		v.Notice = []string{v.T("web.setup.done")}
 	}
 	v.Data = loginData{}
 	s.show(w, http.StatusOK, "login", v)
@@ -57,17 +59,24 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 
 func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 	name := r.PostForm.Get("user")
-	u, err := s.accounts.Login(name, r.PostForm.Get("password"), remoteAddr(r))
-	var token string
-	var until time.Time
+	u, err := s.accounts.Login(name, r.PostForm.Get("password"), s.remoteAddr(r))
 	if err == nil {
-		token, until, err = s.accounts.StartSession(u)
+		err = s.signIn(w, r, u)
 	}
 	if err != nil {
 		v := newView(r, "web.login.title")
 		v.Data = loginData{Name: name}
 		s.showForm(w, r, "login", v, err)
 		return
+	}
+	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+}
+
+// signIn logs this browser in to u, which the accounts have just checked. It answers nothing.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u User) error {
+	token, until, err := s.accounts.StartSession(u)
+	if err != nil {
+		return err
 	}
 	if old := s.sessionToken(r); old != "" { // 이 브라우저의 앞 로그인은 더 쓰지 않는다
 		if err := s.accounts.EndSession(old); err != nil {
@@ -77,7 +86,7 @@ func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 	c := s.cookie()
 	c.Value, c.MaxAge = token, int(until.Sub(s.accounts.Now()).Round(time.Second).Seconds())
 	http.SetCookie(w, c)
-	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	return nil
 }
 
 func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
@@ -107,7 +116,7 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, _ Identity)
 	password := r.PostForm.Get("password")
 	err := errMismatch // 다르면 코드를 쓰지 않는다
 	if password == r.PostForm.Get("confirm") {
-		err = s.accounts.SetPassword(in.Code, password, remoteAddr(r), in.EndAll)
+		err = s.accounts.SetPassword(in.Code, password, s.remoteAddr(r), in.EndAll)
 	}
 	if err != nil {
 		v := newView(r, "web.password.title")
@@ -197,6 +206,9 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	v := newView(r, "web.list.title")
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
 	var data listData
+	if notice == "setup-done" {
+		v.Notice = []string{v.T("web.setup.done")}
+	}
 	for _, d := range ds {
 		c := v.connection(d, s.accounts.Now())
 		if d.ID == about {
@@ -266,7 +278,7 @@ func (s *Server) accessPage(w http.ResponseWriter, r *http.Request, id Identity)
 
 func (s *Server) changeAccessPage(w http.ResponseWriter, r *http.Request, id Identity) {
 	device := r.PathValue("id")
-	err := s.accounts.ChangeAccess(s.sessionToken(r), device, Access(r.PostForm.Get("access")), r.PostForm.Get("password"), remoteAddr(r))
+	err := s.accounts.ChangeAccess(s.sessionToken(r), device, Access(r.PostForm.Get("access")), r.PostForm.Get("password"), s.remoteAddr(r))
 	switch {
 	case err == nil:
 		backToList(w, r, "access", device)

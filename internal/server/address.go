@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
@@ -33,9 +34,9 @@ const (
 	defaultPort = "8377"
 	// publicURLNone is the --public-url that takes the public address away.
 	publicURLNone = "none"
-	// lookNewest is the newest version of server.db Look reads, the first with the settings table.
-	lookNewest = 3
-	lookWait   = 5 * time.Second
+	lookNewest    = 3 // Look이 읽는 가장 새 버전
+	settingsSince = 3 // settings 표가 생긴 버전
+	lookWait      = 5 * time.Second
 )
 
 // ErrNoIP is Decide on a server with accounts that answered at an IP it found before and finds none now. It may only be
@@ -53,10 +54,16 @@ type Standing struct {
 // Look reads the Standing of the data folder dir without changing server.db, of the versions 1 to 3. Only a folder
 // without that file is a new server: a file that cannot be read is an error, and a newer version is ErrNewerAccounts.
 func Look(dir string) (Standing, error) {
-	db, err := sqlitedb.OpenWith(filepath.Join(dir, "server.db"), sqlitedb.Options{Busy: lookWait, ReadOnly: true})
+	s, err := lookAt(filepath.Join(dir, "server.db"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Standing{}, nil
 	}
+	return s, err
+}
+
+// lookAt is Look of one file, a server.db or a copy of one.
+func lookAt(file string) (Standing, error) {
+	db, err := sqlitedb.OpenWith(file, sqlitedb.Options{Busy: lookWait, ReadOnly: true})
 	if err != nil {
 		return Standing{}, err
 	}
@@ -74,7 +81,7 @@ func Look(dir string) (Standing, error) {
 	if err := db.QueryRow(`SELECT count(*) FROM users`).Scan(&s.Accounts); err != nil {
 		return Standing{}, err
 	}
-	if s.Version < lookNewest {
+	if s.Version < settingsSince {
 		return s, nil
 	}
 	for key, value := range map[string]*string{"address": &s.Address, "address_from": &s.From} {
@@ -105,15 +112,15 @@ type Decision struct {
 }
 
 // Decide says where to listen and what the public address is, from what the person gave (o) and what the data folder has
-// (now). find gives the IP of this computer (FindIP); it is asked only when the address has to be made. The address may
-// be an http one of another computer, which ParsePublicURL refuses.
+// (now). find gives the IP of this computer (FindIP); it is asked only when the address has to be made. An error of
+// a --listen no address can be made from says so.
 func Decide(o AddressOptions, now Standing, find func() (netip.Addr, bool)) (Decision, error) {
 	switch {
 	case o.PublicURL == publicURLNone:
 		return withoutPublic(o), nil
 	case o.PublicURL != "":
 		return given(o, o.PublicURL)
-	case now.Accounts > 0 && (now.Version < lookNewest || now.From == FromNone):
+	case now.Accounts > 0 && (now.Version < settingsSince || now.From == FromNone):
 		return withoutPublic(o), nil
 	case now.From == FromGiven && now.Address != "":
 		return given(o, now.Address)
@@ -135,7 +142,7 @@ func withoutPublic(o AddressOptions) Decision {
 // given is the Decision for an address a person gave. https의 앞에는 웹 서버가 있고 localhost는 이 컴퓨터뿐이라 루프백에서
 // 듣는다. 그 밖의 http는 남이 바로 온다.
 func given(o AddressOptions, address string) (Decision, error) {
-	p, err := parseOrigin(address)
+	p, err := ParsePublicURL(address)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -160,12 +167,12 @@ func made(o AddressOptions, now Standing, find func() (netip.Addr, bool)) (Decis
 	if o.Listen != "" {
 		var err error
 		if name, port, err = net.SplitHostPort(o.Listen); err != nil {
-			return Decision{}, err
+			return Decision{}, i18n.Errorf("server.err.listen", o.Listen)
 		}
 	}
 	ip, err := netip.ParseAddr(name)
 	switch {
-	case name == "" || err == nil && ip.IsUnspecified():
+	case name == "" || err == nil && ip.Unmap().IsUnspecified():
 		if ip, ok := find(); ok {
 			name = ip.Unmap().String()
 		} else if now.Accounts > 0 && foundElsewhere(now) {
@@ -175,14 +182,16 @@ func made(o AddressOptions, now Standing, find func() (netip.Addr, bool)) (Decis
 		}
 	case cloudapi.IsLocal(name):
 		name = "localhost"
+	case err == nil && ip.Zone() == "": // 브라우저가 보내는 Host의 꼴로 적는다
+		name = ip.Unmap().String()
 	}
 	scheme := "http"
 	if o.TLS {
 		scheme = "https"
 	}
-	p, err := parseOrigin(scheme + "://" + net.JoinHostPort(name, port))
-	if err != nil {
-		return Decision{}, err
+	p, err := ParsePublicURL(scheme + "://" + net.JoinHostPort(name, port))
+	if err != nil { // 주지 않은 --public-url을 탓하지 않는다
+		return Decision{}, i18n.Errorf("server.err.listen", o.Listen)
 	}
 	d := Decision{Listen: o.Listen, Public: p, From: FromFound}
 	if d.Listen == "" {
@@ -203,7 +212,7 @@ func foundElsewhere(now Standing) bool {
 	if now.From != FromFound {
 		return false
 	}
-	p, err := parseOrigin(now.Address)
+	p, err := ParsePublicURL(now.Address)
 	return err == nil && !cloudapi.IsLocal((&url.URL{Host: p.host}).Hostname())
 }
 

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,21 @@ func TestDecide_주소와_듣는_곳(t *testing.T) {
 		}
 		if err != nil || d.Listen != c.listen || public != c.public || d.From != c.from || d.Was != c.was {
 			t.Errorf("%s: listen %q public %q from %q was %q err %v", name, d.Listen, public, d.From, d.Was, err)
+		}
+	}
+}
+
+// 주지 않은 --public-url을 탓하면 사람이 고칠 것을 못 찾는다.
+func TestDecide_주소로_만들_수_없는_listen은_listen을_가리킨다(t *testing.T) {
+	for _, listen := range []string{"[fe80::1%en0]:8377", "mem_host:8377", "192.168.0.10:http", "127.0.0.1", "127.0.0.1:0"} {
+		d, err := Decide(AddressOptions{Listen: listen}, Standing{}, found("192.168.0.10"))
+		if err == nil || !strings.Contains(err.Error(), "--listen "+listen) {
+			t.Errorf("%s: %+v %v", listen, d, err)
+		}
+	}
+	for listen, want := range map[string]string{"[::ffff:0.0.0.0]:8377": "http://192.168.0.10:8377", "[::ffff:203.0.113.10]:8377": "http://203.0.113.10:8377", "[2001:DB8:0::1]:8377": "http://[2001:db8::1]:8377"} {
+		if d, err := Decide(AddressOptions{Listen: listen}, Standing{}, found("192.168.0.10")); err != nil || d.Public.String() != want || d.Listen != listen {
+			t.Errorf("%s: %+v %v", listen, d, err)
 		}
 	}
 }
@@ -233,7 +249,7 @@ func TestLook_파일이_없을_때만_새_서버다(t *testing.T) {
 	if _, err := Look(lookData(t, `PRAGMA user_version=4;`)); !errors.Is(err, ErrNewerAccounts) {
 		t.Errorf("더 새 버전: %v", err)
 	}
-	if accountsVersion > lookNewest {
+	if accountsVersion > lookNewest || settingsSince > lookNewest {
 		t.Errorf("Look이 지금의 버전 %d를 읽지 못한다", accountsVersion)
 	}
 }

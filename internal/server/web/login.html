@@ -1,6 +1,6 @@
 {{define "main"}}<h1>{{.T "web.login.title"}}</h1>
 {{template "notices" .}}
-<form method="post" action="/login">
+{{template "exposed" .}}<form method="post" action="/login">
 {{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.Name}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>

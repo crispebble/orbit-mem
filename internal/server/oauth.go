@@ -306,7 +306,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, _ Identity) {
 // consentLogin takes the name and the password, and shows what there is to choose.
 func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 	page, name := q.page(), r.PostForm.Get("user")
-	u, err := s.accounts.Login(name, r.PostForm.Get("password"), remoteAddr(r))
+	u, err := s.accounts.Login(name, r.PostForm.Get("password"), s.remoteAddr(r))
 	if err != nil {
 		s.showConsentLogin(w, r, page, name, err)
 		return
@@ -365,9 +365,10 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 // guardOAuth is the check of the paths programs call (needOAuth). They are not pages: a request from another site is as
 // good as any, as nothing in it comes from a browser by itself, and what is refused is refused in JSON.
 func (s *Server) guardOAuth(rt route) http.HandlerFunc {
-	checked := func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		setOAuthHeaders(w.Header())
 		if r.Method == http.MethodPost {
-			if !s.tokens.allow(remoteAddr(r)) {
+			if !s.tokens.allow(s.remoteAddr(r)) {
 				w.Header().Set("Retry-After", "60")
 				oauthError(w, http.StatusTooManyRequests, &refusal{code: oauthBusy})
 				return
@@ -386,14 +387,11 @@ func (s *Server) guardOAuth(rt route) http.HandlerFunc {
 		}
 		rt.handle(w, r, Identity{})
 	}
-	behind := s.onPublicHost(checked, func(w http.ResponseWriter, _ *http.Request) {
-		oauthError(w, http.StatusMisdirectedRequest, &refusal{oauthBadRequest, "not the public address of this server"})
-	})
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		behind(w, r)
-	}
+}
+
+func setOAuthHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
 }
 
 func oauthError(w http.ResponseWriter, status int, r *refusal) {

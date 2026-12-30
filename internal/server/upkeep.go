@@ -48,6 +48,13 @@ func (s *Server) Upkeep(ctx context.Context, keep int) {
 }
 
 func (s *Server) upkeep(ctx context.Context, keep int) {
+	// 첫 설정을 기다리는 서버에는 돌볼 것이 없다. 여기서 사본을 만들면 다시 켤 때 자료가 있는 서버와 헷갈린다.
+	if st, err := s.gate.state(); err != nil || st != stateOpen {
+		if err != nil {
+			s.log.Printf("upkeep: %v", err)
+		}
+		return
+	}
 	if keep > 0 && backup.DueOf(s.accountCopies(), backup.PrefixAccounts, s.accounts.Now()) {
 		used, err := s.accounts.used()
 		pruned := dropOldCopies(s.accountCopies(), backup.PrefixAccounts, keep)

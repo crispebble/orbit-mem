@@ -177,7 +177,7 @@ func TestServerCLI_틀린_공개_주소로는_켜지_않는다(t *testing.T) {
 	testtier.Heavy(t, "localhost 서버")
 	dir := t.TempDir()
 	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
-	for _, address := range []string{"http://mem.example.com", "https://mem.example.com/memory", "mem.example.com"} {
+	for _, address := range []string{"ftp://mem.example.com", "http://mem.example.com/memory", "https://mem.example.com/memory", "mem.example.com"} {
 		if r := do("serve", "--listen", "127.0.0.1:0", "--public-url", address); r.code != 1 || !strings.Contains(r.err, "--public-url") {
 			t.Errorf("%s: %+v", address, r)
 		}

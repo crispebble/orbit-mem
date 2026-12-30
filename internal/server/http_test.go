@@ -380,7 +380,7 @@ func TestRemoteAddr(t *testing.T) {
 		if c.forwarded != "" {
 			r.Header.Set("X-Forwarded-For", c.forwarded)
 		}
-		if got := remoteAddr(r); got != c.want {
+		if got := (&Server{}).remoteAddr(r); got != c.want {
 			t.Errorf("%+v: %s", c, got)
 		}
 	}

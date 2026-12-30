@@ -6,17 +6,19 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go와 consent.go에 있다.
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, consent.go에 있다.
 //
 // 지키는 것:
-//   - 화면의 길(needPage, needWeb)은 모두 guardPage를 지난다. 공개 주소의 Host, 다른 사이트에서 온 바꾸기의 거절, 머리글,
-//     폼의 크기, 웹 로그인을 거기서 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
+//   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
+//     본다. 공개 주소의 Host는 그 앞에서 admit이 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
 //   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다. guardPage가
 //     POST의 주소 값을 비워서, 처리하는 쪽은 어떻게 읽어도 본문의 값만 얻는다.
 //   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 주소로 받지 않는다.
@@ -35,7 +37,7 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "closed", "problem"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
@@ -49,6 +51,7 @@ type view struct {
 	User    string   // 로그인한 사람. 있으면 로그아웃 버튼이 있다
 	Drawing drawing  // 화면 옆의 그림
 	Notice  []string // 한 일이나 앞 화면의 알림
+	Exposed string   // 공개 주소가 암호화되지 않으면 그렇다는 글의 키. show가 적는다
 	Error   string
 	Field   string // Error가 가리키는 칸. 비면 폼 전체의 것
 	Data    any
@@ -103,12 +106,13 @@ func setPageHeaders(h http.Header) {
 	h.Set("Cache-Control", "no-store")
 }
 
-// guardPage is the check of the pages (needPage, needWeb).
+// guardPage is the check of the pages (need.page).
 func (s *Server) guardPage(rt route) http.HandlerFunc {
 	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 same-origin이다:
 	// no-referrer면 브라우저가 폼에 Origin: null을 보내 Sec-Fetch-Site 없는 브라우저의 로그인이 모두 거절된다.
 	cross := http.NewCrossOriginProtection()
-	checked := func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		setPageHeaders(w.Header())
 		if cross.Check(r) != nil {
 			s.showProblem(w, r, http.StatusForbidden, "web.problem.cross")
 			return
@@ -135,13 +139,6 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 			id.User = u.ID // 연결이 아니다: 권한이 비어 있어 공간을 열지 못한다
 		}
 		rt.handle(w, r, id)
-	}
-	behind := s.onPublicHost(checked, func(w http.ResponseWriter, r *http.Request) {
-		s.showProblem(w, r, http.StatusMisdirectedRequest, "web.problem.host")
-	})
-	return func(w http.ResponseWriter, r *http.Request) {
-		setPageHeaders(w.Header())
-		behind(w, r)
 	}
 }
 
@@ -190,7 +187,7 @@ func (s *Server) clearCookie(w http.ResponseWriter) {
 
 // show answers with the page name. It is made whole before it is sent: a page that fails half way is not.
 func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
-	v.Page = name
+	v.Page, v.Exposed = name, s.exposed()
 	var b bytes.Buffer
 	if err := pageTemplates[name].ExecuteTemplate(&b, "layout", v); err != nil {
 		s.log.Printf("page %s: %v", name, err)
@@ -200,6 +197,18 @@ func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(b.Bytes())
+}
+
+// exposed is the key of what a page that asks for a password says about the public address: "" when nobody on the way can read
+// what is sent to it.
+func (s *Server) exposed() string {
+	if s.public == nil || !s.public.origin().Exposed() {
+		return ""
+	}
+	if ip, err := netip.ParseAddr((&url.URL{Host: s.public.host}).Hostname()); err == nil && ip.Unmap().IsPrivate() {
+		return "web.exposed.near"
+	}
+	return "web.exposed.far"
 }
 
 type problemData struct{ Back bool }
@@ -218,7 +227,12 @@ func (s *Server) showServerError(w http.ResponseWriter, r *http.Request, err err
 	s.showProblem(w, r, http.StatusInternalServerError, "web.problem.server")
 }
 
-var errMismatch = errors.New("passwords differ")
+// What a form refuses by itself, beside the errors of the accounts.
+var (
+	errMismatch  = errors.New("passwords differ")
+	errSetupCode = errors.New("not the code of the first setup")
+	errUserName  = errors.New("not a name for an account") // ErrBadName은 연결의 이름을 받는 폼의 것이다
+)
 
 // refuse puts into v what a form says for err, and gives the status of the answer. It is false for an error that is not the
 // person's to put right: the server's own trouble.
@@ -240,6 +254,10 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.mismatch"), "confirm"
 	case errors.Is(err, ErrBadPasswordCode):
 		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.code"), "code"
+	case errors.Is(err, errSetupCode):
+		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.setup_code"), "code"
+	case errors.Is(err, errUserName):
+		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.user_name"), "user"
 	case errors.Is(err, ErrBadName):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.name"), "name"
 	default:

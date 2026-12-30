@@ -36,7 +36,7 @@ type pages struct {
 	log      *bytes.Buffer
 }
 
-func newPages(t *testing.T, address string) *pages {
+func newPages(t *testing.T, address string, opts ...Option) *pages {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
 	a, c, dir := newAccounts(t)
@@ -45,7 +45,7 @@ func newPages(t *testing.T, address string) *pages {
 		t.Fatal(err)
 	}
 	buf := &bytes.Buffer{}
-	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), WithPublicURL(public))
+	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), append([]Option{WithPublicURL(public)}, opts...)...)
 	t.Cleanup(s.Wait)
 	return &pages{t, a, c, s, buf}
 }
@@ -172,7 +172,7 @@ func publishedRoutes(s *Server) (out []route) {
 	return out
 }
 
-func isPage(n need) bool { return n == needPage || n == needWeb }
+func isPage(n need) bool { return n.page() }
 
 // pageRoutes are the published routes a browser shows. The others are asked in oauth_test.go what these are asked here.
 func pageRoutes(s *Server) (out []route) {
