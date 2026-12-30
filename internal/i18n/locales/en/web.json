@@ -58,7 +58,7 @@
   "web.err.note": "Use up to 100 characters for the message, all of them visible.",
   "web.err.password_again": "Check your password. After several wrong tries even the right password is refused for 15 minutes.",
   "web.err.password_now": "Check your current password. After several wrong ones, even the right one is refused for 15 minutes.",
-  "web.err.settings_moved": "Nothing was saved. These were also changed elsewhere since you opened this page: %s. Check the current values and save again.",
+  "web.err.settings_moved": "Nothing was saved. These were also changed elsewhere since you opened this page: %s. The values shown are the current ones: change the fields you want again, then save.",
   "web.err.setup_code": "That is not the setup code. If the server was started again, enter the new code.",
   "web.err.signup_disk": "The disk of the server has too little room left for a new account. Tell the admin.",
   "web.err.signup_full": "This server has as many accounts as it takes. Tell the admin.",
