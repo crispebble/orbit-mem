@@ -1,0 +1,169 @@
+/* 한 사람이 휴대폰이나 컴퓨터에서 보는 화면: 바탕 위에 카드 하나. 누르는 곳은 44px보다 크다. */
+:root {
+  color-scheme: light dark;
+  --ground: #f1f1ee;
+  --card: #ffffff;
+  --text: #1b1d21;
+  --muted: #565b63;
+  --line: #dcdcd7;
+  --edge: #767c85;
+  --accent: #1d5bb8;
+  --on-accent: #ffffff;
+  --danger: #a8231b;
+  --on-danger: #ffffff;
+  --danger-ground: #fcefee;
+  --notice-ground: #e9f1fc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #111214;
+    --card: #1b1d20;
+    --text: #eceef1;
+    --muted: #a9afb8;
+    --line: #33363b;
+    --edge: #7e858f;
+    --accent: #8fb8f8;
+    --on-accent: #0c1d38;
+    --danger: #ffb0a8;
+    --on-danger: #3b0906;
+    --danger-ground: #33191a;
+    --notice-ground: #1a2a42;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 1rem/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+main { max-width: 32rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+
+.brand { margin: 0 0 .75rem .25rem; color: var(--muted); font-size: .875rem; font-weight: 600; letter-spacing: .02em; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 1.5rem 1.25rem; }
+
+h1 { margin: 0 0 1rem; font-size: 1.5rem; line-height: 1.3; }
+h2 { margin: 0; }
+p { margin: 0; }
+
+.lead { margin: 0 0 1rem; }
+.meta, .hint, .empty, small { color: var(--muted); font-size: .875rem; }
+.empty { margin: 1.5rem 0; font-size: 1rem; }
+.subject { font-size: 1.25rem; font-weight: 700; line-height: 1.4; }
+.subject + .meta { margin-bottom: 1rem; }
+.warning { margin: 0 0 .5rem; padding: .75rem 1rem; border-radius: 10px; background: var(--danger-ground); font-weight: 600; }
+
+.notice { margin: 0 0 1rem; padding: .75rem 1rem; border-radius: 10px; background: var(--notice-ground); }
+.notice p + p { margin-top: .5rem; }
+.error { margin: .5rem 0 0; padding: .625rem .875rem; border-radius: 10px; background: var(--danger-ground); color: var(--danger); font-weight: 600; font-size: .9375rem; }
+
+label { display: block; margin: 1rem 0 .375rem; font-weight: 600; }
+
+input:not([type=radio], [type=checkbox], [type=hidden]) {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: .625rem .75rem;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+
+input[aria-invalid=true] { border: 2px solid var(--danger); }
+.code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .08em; }
+.hint { margin-top: .375rem; }
+
+fieldset { margin: 1.25rem 0 0; padding: 0; border: 0; min-width: 0; }
+legend { padding: 0; font-weight: 600; }
+
+.choice {
+  display: flex;
+  gap: .75rem;
+  align-items: flex-start;
+  min-height: 56px;
+  margin: .5rem 0 0;
+  padding: .75rem .875rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+input + .choice, .error + .choice { margin-top: 1.25rem; }
+.choice:has(:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.choice input { flex: none; width: 1.25rem; height: 1.25rem; margin: .15rem 0 0; accent-color: var(--accent); }
+.choice span { display: block; min-width: 0; }
+.choice strong, .choice small { display: block; }
+
+button, .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: .5rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.danger { color: var(--danger); }
+.danger.solid { border-color: var(--danger); background: var(--danger); color: var(--on-danger); }
+.wide { width: 100%; }
+form > .wide { margin-top: 1.25rem; }
+
+/* 폼의 첫 보내기 단추: 누르거나 읽는 것이 아니라 Enter가 갈 곳이다. */
+.enter { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.25rem; }
+.actions > * { flex: 1 1 9rem; margin: 0; }
+.actions form > button { width: 100%; height: 100%; }
+
+.aside { margin-top: 1rem; text-align: center; }
+.link { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 .5rem; color: var(--accent); }
+
+ul { list-style: none; margin: 0; padding: 0; }
+.connections > li { padding: 1.25rem 0; border-top: 1px solid var(--line); }
+.head { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; justify-content: space-between; }
+.head .name { flex: 1 1 10rem; min-width: 0; font-size: 1.125rem; line-height: 1.4; }
+.badge { flex: none; padding: .125rem .625rem; border: 1px solid var(--edge); border-radius: 999px; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.badge.writes { border-color: var(--accent); color: var(--accent); }
+.connections .actions { margin-top: .75rem; }
+.connections .actions > .danger { flex: 0 1 6rem; } /* 긴 쪽 단추의 글이 좁은 화면에서도 한 줄에 선다 */
+
+details { border-top: 1px solid var(--line); }
+summary { min-height: 48px; padding: .75rem 0; color: var(--muted); font-weight: 600; cursor: pointer; }
+.ended li { padding: 0 0 .75rem; }
+
+.logout { padding-top: 1rem; border-top: 1px solid var(--line); }
+.logout > .wide { margin-top: 0; }
+
+.facts { margin: 0 0 1rem; }
+.facts div { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+dt { color: var(--muted); font-size: .875rem; }
+dd { margin: 0; font-weight: 600; }
+
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+@media (min-width: 40rem) {
+  main { padding-top: 3rem; }
+  .card { padding: 2rem; }
+}

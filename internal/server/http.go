@@ -40,10 +40,11 @@ type Server struct {
 	codes    limiter
 	log      *log.Logger
 	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
+	public   *PublicURL   // 없으면 공개 주소의 길이 없다
 }
 
 // New is a Server on the data folder dir. logs may be nil.
-func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
+func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Server {
 	if logs == nil {
 		logs = log.New(io.Discard, "", 0)
 	}
@@ -52,6 +53,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
 		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now}}
+	for _, o := range opts {
+		o(s)
+	}
 	s.mux = s.newMux(s.routes())
 	return s
 }
@@ -241,7 +245,8 @@ func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host
 	}
 	res, herr, err := s.spaces.call(id, req, o)
 	if herr != nil && herr.Code == host.CodeInternal {
-		s.log.Printf("call %s: %s", req.Name, herr.Message)
+		// 글(herr.Message)은 적지 않는다: 되살린 panic의 값이라 기억의 글이 들었을 수 있다
+		s.log.Printf("call %s: %s %s", req.Name, herr.Code, id.Device)
 		herr = &host.Error{Code: herr.Code, Name: herr.Name}
 	}
 	return res, herr, err

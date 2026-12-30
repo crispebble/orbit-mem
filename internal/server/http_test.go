@@ -242,7 +242,7 @@ func TestHTTP_토큰이_없으면_모든_길이_거절한다(t *testing.T) {
 	token, u, d := w.deviceOf("하영")
 	var paths [][2]string
 	for _, rt := range w.server.routes() {
-		if method, path, _ := strings.Cut(rt.pattern, " "); rt.need != needPublic {
+		if method, path, _ := strings.Cut(rt.pattern, " "); rt.need != needPublic && !rt.need.published() { // 화면은 토큰을 보지 않는다(web_test.go)
 			paths = append(paths, [2]string{method, strings.ReplaceAll(path, "{id}", d.ID)})
 		}
 	}

@@ -1,5 +1,6 @@
 // Command orbit-mem-server keeps the memories of several people, a space each, for their devices. The person who runs
-// the server makes the accounts here, with the commands: it has no sign-up and no passwords.
+// the server makes the accounts here, with the commands: it has no sign-up. A password is never given to a command, only the
+// code with which its owner sets it.
 package main
 
 import (
@@ -37,6 +38,7 @@ type options struct {
 
 	listen, cert, key string // serve
 	keep              int    // serve
+	publicURL         string // serve
 	yes               bool   // restore
 	readOnly          bool   // user add, user code
 }
@@ -53,6 +55,7 @@ func commands() []command {
 		{"user add", "usage.server.user_add", 1, withAccounts(cmdUserAdd)},
 		{"user list", "usage.server.user_list", 0, withAccounts(cmdUserList)},
 		{"user code", "usage.server.user_code", 1, withAccounts(cmdUserCode)},
+		{"user password", "usage.server.user_password", 1, withAccounts(cmdUserPassword)},
 		{"user disable", "usage.server.user_disable", 1, withAccounts(setDisabled(true))},
 		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
@@ -125,6 +128,7 @@ func (a *app) run(c command, args []string) error {
 		fs.StringVar(&o.cert, "tls-cert", "", i18n.T("server.flag.tls_cert"))
 		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
 		fs.IntVar(&o.keep, "backup-keep", server.BackupKeep, i18n.T("server.flag.backup_keep"))
+		fs.StringVar(&o.publicURL, "public-url", "", i18n.T("server.flag.public_url"))
 	}
 	if c.name == "user add" || c.name == "user code" {
 		fs.BoolVar(&o.readOnly, "read-only", false, i18n.T("server.flag.read_only"))
@@ -229,6 +233,28 @@ func cmdUserCode(a *app, s *server.Accounts, o options, args []string) error {
 		return i18n.Errorf("server.err.disabled", u.Name)
 	}
 	return a.code(s, o, u, false)
+}
+
+type passwordCodeOut struct {
+	User    server.User `json:"user"`
+	Code    string      `json:"code"`
+	Expires int64       `json:"expiresAt"`
+}
+
+func cmdUserPassword(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if u.Disabled {
+		return i18n.Errorf("server.err.disabled", u.Name)
+	}
+	code, until, err := s.NewPasswordCode(u.ID)
+	if err != nil {
+		return err
+	}
+	out := passwordCodeOut{u, code, until.UnixMilli()}
+	return a.say(o, out, i18n.T("server.user.password_code", u.Name, code, when(out.Expires)))
 }
 
 func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {

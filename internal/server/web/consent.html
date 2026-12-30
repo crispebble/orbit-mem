@@ -1,0 +1,40 @@
+{{define "main"}}<h1>{{.Title}}</h1>
+<dl class="facts">
+<div><dt>{{.T "web.consent.who"}}</dt><dd>{{.Data.App}}</dd></div>
+<div><dt>{{.T "web.consent.back"}}</dt><dd>{{.Data.Where}}</dd></div>
+</dl>
+<form method="post" action="{{.Data.Action}}">
+{{range $name, $values := .Data.Hidden}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
+{{end}}{{end}}{{/* 칸에서 Enter를 누르면 첫 보내기 단추를 누른 것이 된다: 눈에 보이는 첫 단추는 취소다 */ -}}
+<button class="enter" name="decision" value="{{if .Data.Login}}login{{else}}connect{{end}}" tabindex="-1" aria-hidden="true"></button>
+{{if and .Error (not .Field)}}{{template "error" .}}{{end}}
+{{if .Data.Login}}<p class="lead">{{.T "web.consent.login_first"}}</p>
+<label for="user">{{.T "web.field.user"}}</label>
+<input id="user" name="user" value="{{.Data.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="password">{{.T "web.field.password"}}</label>
+<input id="password" type="password" name="password" autocomplete="current-password" required{{if eq .Field "password"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
+{{if eq .Field "password"}}{{template "error" .}}{{end}}
+<div class="actions">
+<button name="decision" value="cancel" formnovalidate>{{.T "web.cancel"}}</button>
+<button class="primary" name="decision" value="login">{{.T "web.login.submit"}}</button>
+</div>
+{{else}}<label for="name">{{.T "web.field.connection_name"}}</label>
+<input id="name" name="name" value="{{.Data.Name}}" maxlength="64" autocomplete="off" required{{if eq .Field "name"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
+{{if eq .Field "name"}}{{template "error" .}}{{end}}
+<fieldset>
+<legend>{{.T "web.consent.access"}}</legend>
+<label class="choice">
+<input type="radio" name="access" value="read"{{if not .Data.Writes}} checked{{end}}>
+<span><strong>{{.T "web.access.read"}}</strong><small>{{.T "web.consent.read_hint"}}</small></span>
+</label>
+<label class="choice">
+<input type="radio" name="access" value="write"{{if .Data.Writes}} checked{{end}}>
+<span><strong>{{.T "web.access.write"}}</strong><small>{{.T "web.consent.write_hint"}}</small></span>
+</label>
+</fieldset>
+<div class="actions">
+<button name="decision" value="cancel" formnovalidate>{{.T "web.cancel"}}</button>
+<button class="primary" name="decision" value="connect">{{.T "web.consent.connect"}}</button>
+</div>
+{{end}}</form>
+{{end}}
