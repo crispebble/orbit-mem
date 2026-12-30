@@ -1,6 +1,6 @@
 # orbit-mem
 
-저장소 `crispebble/orbit-mem`이다. 이 컴퓨터의 AI 호스트(Claude Code·Codex, 그리고 훅·MCP 없이 `orbit-mem inject`·`orbit-mem tool`로 붙는 호스트)가 함께 쓰는 공유 기억 시스템 `orbit-mem`(Go 실행 파일 하나)을 담는다. 기억과 그 출처, 호스트 세션의 활동 기록, 그리고 이것들을 호스트에 붙이는 MCP 서버와 훅이다. 서버와 상주 프로세스는 없다.
+저장소 `crispebble/orbit-mem`이다. 이 컴퓨터의 AI 호스트(Claude Code·Codex, 그리고 훅·MCP 없이 `orbit-mem inject`·`orbit-mem tool`로 붙는 호스트)가 함께 쓰는 공유 기억 시스템 `orbit-mem`(Go 실행 파일 하나)을 담는다. 기억과 그 출처, 호스트 세션의 활동 기록, 그리고 이것들을 호스트에 붙이는 MCP 서버와 훅이다. 이 컴퓨터에서 쓰는 데는 서버도 상주 프로세스도 필요 없다. 여러 기기에서 같은 기억을 쓰고 싶으면 서버 제품 `orbit-mem-server`를 직접 띄워 연결한다(아래 「여러 기기에서 쓰기」).
 
 `orbit-mem` 실행 파일은 모델을 실행하지 않는다. 글을 쓰는 모델, 헤드리스 호스트(화면 없이 띄우는 AI 도구), 바깥의 모델 서버를 부르지 않는다(프로그램을 띄우는 코드는 `TestNoHostCalls`가 허용 목록으로 묶는다). 예외는 원하는 사람만 설치하는 「검색 모델 확장팩」이다. 설치한 컴퓨터에서는 기억이 저장되거나 바뀐 뒤에, 따로 도는 실행기 `orbit-mem-encoder`가 작은 검색 모델을 이 컴퓨터 안에서 돌린다. 검색할 때는 모델을 돌리지 않고, 모델에서 뽑아 둔 단어별 점수표(단어표)로 계산한다(아래 「검색 모델 확장팩」). 다른 제품의 이름도 판정에 쓰지 않는다. 판단이 필요한 저장은 일하는 중인 호스트 AI가 `memory_save`로 한다. 모델 없이 되는 정리(기한 지난 휘발 기억 치우기 등)는 세션 시작 훅이 하루 한 번 뒤에서 돌린다(아래 「하루 정리」). 세션의 대화를 읽어야 하는 정리(교정, 중복 합침, 낡은 기억)는 호스트 세션이 정리 에이전트를 띄워 맡긴다(아래 「배우는 정리」): orbit-mem은 그 에이전트에게 줄 재료와 결과 검증·적용만 하고 글을 쓰는 모델은 부르지 않는다. 모델 회고(하루·주간·세션 끝 회고, 회고 저장 API `retro-store`)는 0.17.0에서 걷어냈다. 버전은 0.x를 쓴다.
 
@@ -233,6 +233,20 @@ orbit-mem pack install --from <받은 파일>
 
 새 오류가 생기면 세션 시작 알림 줄이 한 번 알린다. `search-vectors.db`가 없거나 깨지면 키워드로 찾고, 다음 채우기가 새로 만든다.
 
+## 여러 기기에서 쓰기
+
+같은 저장소에 서버 제품 `orbit-mem-server`가 있다. 자기 서버에 띄우면 계정마다 기억 공간이 하나씩 생기고, 그 계정의 기기들이 그 기억을 함께 쓴다. 설치와 운영은 [docs/server.md](docs/server.md)에 있다.
+
+```bash
+orbit-mem connect https://mem.example.com   # 서버에서 받은 연결 코드를 넣는다
+orbit-mem cloud add                         # 이 폴더의 저장소를 클라우드에 저장
+```
+
+- 연결해도 고르지 않은 기억은 이 기기에만 남는다. 기억 하나는 이 기기와 클라우드 가운데 한 곳에만 있다.
+- 클라우드의 기억은 읽기용 사본으로 이 기기에 받아 두고, 회상과 훅은 네트워크를 기다리지 않는다.
+- 클라우드에 둘 기억의 저장과 고침은 서버가 받아야 끝난다. 서버에 닿지 않으면 오류이고, 이 기기에 대신 저장하지 않는다.
+- 활동 기록은 서버로 가지 않는다.
+
 ## 명령
 
 | 명령 | 하는 일 |
@@ -252,11 +266,13 @@ orbit-mem pack install --from <받은 파일>
 | `orbit-mem restore <기억 id> <판>` | 그 판의 내용을 지금 판 위에 새 판으로 쌓는다. 치운 기억도 되살아난다 |
 | `orbit-mem history <기억 id>` · `history --session <세션 id>` | 한 기억의 판과 변경, 또는 한 세션의 변경(변경 id, 시각, 누가, 되돌린 줄) |
 | `orbit-mem forget <id>… [--reason 글] [--quote 글] [--yes] [--json]` | 기억을 DB에서 완전히 지운다(되돌릴 수 없다). 사람만 한다: `ORBIT_ACTOR`가 `user`가 아니거나 AI 에이전트의 셸(`CLAUDECODE=1`, `AI_AGENT`, `CODEX_THREAD_ID`)이면 거절한다. 지울 기억의 id와 제목을 먼저 보이고, `--yes`가 없으면 터미널에서는 묻고 터미널이 아니면 지우지 않고 종료 1이다. 하나라도 없는 id가 있으면 아무것도 지우지 않는다. 검색 모델 확장팩의 벡터도 지운다. 지운 기억은 백업 사본에는 남는다(아래 「백업」·「지운 기억」) |
-| `orbit-mem export [--format jsonl\|md] [--out 경로] [--all]` | 사람이 읽고 옮길 수 있게 내보낸다. jsonl은 한 줄에 기억 하나(출처·나온 날·연결 포함), `--out`이 없으면 stdout. md는 폴더에 `<id>.md`와 `index.md`. 현재·대체됨·치움을 모두 낸다(`--all`을 주어도 같다) |
+| `orbit-mem export [--format jsonl\|md] [--out 경로] [--all] [--cloud]` | 사람이 읽고 옮길 수 있게 내보낸다. jsonl은 한 줄에 기억 하나(출처·나온 날·연결 포함), `--out`이 없으면 stdout. md는 폴더에 `<id>.md`와 `index.md`. 현재·대체됨·치움을 모두 낸다(`--all`을 주어도 같다). `--cloud`는 이 기기 대신 받아 둔 클라우드의 기억을 낸다 |
 | `orbit-mem import <jsonl> [--dry-run]` | export한 jsonl을 들여온다. 아래 「들여오기 규칙」 |
 | `orbit-mem activity [질의] [--host H] [--project all\|DIR] [--since 날짜] [-n N]` | 활동 기록 찾기(`activity_find`) |
 | `orbit-mem proposals [drain [--dry-run]]` | 사람 승인 대기열은 0.13.0에서 없앴다. `proposals`는 대기열을 없애기 전에 남은 옛 제안을 보이고, `drain`은 그것을 모두 닫는다: 자동 규칙에 맞으면 적용(`settled`, 새 자동 변경을 가리킴), 아니면 까닭을 메모로 남기고 닫음(`dropped`). 행은 지우지 않는다. `--dry-run`은 DB 사본에서 돌려 결과만 보인다. 실제로 돌리기 전에 `orbit-mem backup`. 옛 제안 하나씩 결정(`review`·`approve`·`reject`)도 남아 있다 |
 | `orbit-mem audit [--days N] [--json]`, `audit revert <변경 id> [--note]`, `audit dismiss <f-…\|correction:…>` | 감사 목록(아래 「바뀐 것과 감사 목록」): AI·정리 에이전트의 변경, 어긋남, 반복 교정, 재검토 후보. `audit revert`는 `revert`와 같다. 반복 교정을 닫으면 확인함이다 |
+| `orbit-mem connect <서버 주소> [--code 코드] [--name 이름]` · `disconnect [--keep\|--drop]` | 이 기기를 `orbit-mem-server`에 연결하고 기억을 받는다. 끊을 때 `--keep`은 클라우드의 기억을 이 기기로 가져오고 `--drop`은 받아 둔 사본만 지운다(위 「여러 기기에서 쓰기」) |
+| `orbit-mem cloud [status\|sync]` · `cloud add\|remove [repo\|repo:<키>\|product:<이름>] [--personal] [--all]` · `cloud push [--yes] [--dry-run]` · `cloud code` · `cloud devices [revoke <기기 id>]` | 연결 상태와 지금 받기, 클라우드에 저장할 것 고르기, 이미 있는 기억을 클라우드로 옮기기(옮기기 전 사본 `before-push-*`를 남긴다), 다음 기기의 연결 코드, 기기 목록과 끊기 |
 | `orbit-mem mcp [--actor ai\|user\|automation]` | 호스트가 띄우는 MCP 서버(stdio). 아래 「MCP 도구」. `--actor`는 이 서버로 쓰는 쪽(기본 ai) |
 | `orbit-mem hook session-start\|prompt\|pre-tool\|subagent-start\|session-end\|stop\|agent-gate --host claude\|codex [--plugin-version V]` | 호스트 훅(stdin JSON). `agent-gate`는 Claude Code 플러그인에만 실린다(아래 「배우는 정리」). `stop`은 옛 `hooks.json`이 부를 때를 위해 받기만 하고 아무것도 하지 않는다. 훅마다 하는 일은 아래 「훅이 넣는 것」. 어떤 경우에도 호스트를 실패시키지 않는다(종료 0). `--plugin-version`이 자기 버전과 다르면 세션 시작 문맥 끝에 맞추라는 한 줄을 더한다. 옛 인자(`hook work`, `--runtime`·`--launcher`·`--record-only`)는 0.17.0에서 걷어냈고, 불러도 인자 오류로 아무것도 하지 않는다(종료 0) |
 | `orbit-mem inject session-start\|prompt --host H [--cwd D] [--session S] [--rules brief\|full] [--source compact\|clear]` | 훅이 없는 호스트에 훅과 같은 기억 문맥을 JSON(`text`·`memoryIds`)으로 준다. 길이 한도·정정·새 기억 줄·사람이 쓴 요청만 회상하는 규칙도 훅과 같다. 요청 글은 stdin. `--host`는 꼭 준다(사용 사건과 「왜 안 나왔나」 진단이 호스트로 나뉜다). `--rules`는 받기만 하고 효과가 없다(아래 「뜻이 없어진 값」). `inject delivered --host H --session S --ids A,B`는 호스트가 회상을 모델 요청에 실었다는 사건(`inject.delivered`)을 남긴다. Claude Code·Codex(`claude`·`codex`) 말고는 이 사건이 있어야 「전달됨」으로 본다 |
@@ -704,7 +720,7 @@ go run ./cmd/orbit-mem plugin build --repo .
 
 ## 릴리스
 
-`scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 확장팩 목록(`internal/pack/catalog.json`)에 주소, 크기, 해시가 빈 플랫폼이 있으면 멈춘다. 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
+`scripts/release.sh`가 `dist/<버전>/`에 darwin·linux arm64·amd64, windows amd64(빌드만) 자산(`orbit-mem-<버전>-<os>-<arch>`), 서버의 linux arm64·amd64 자산(`orbit-mem-server-<버전>-linux-<arch>`)과 `SHA256SUMS`를 만든다. `--publish`는 깨끗한 `origin/main` 끝에서 태그 `v<버전>`으로 GitHub Release를 올린다(노트는 `RELEASE_NOTES` 파일). 확장팩 목록(`internal/pack/catalog.json`)에 주소, 크기, 해시가 빈 플랫폼이 있으면 멈춘다. 서명이 없으므로 내려받은 바이너리는 `xattr -d com.apple.quarantine orbit-mem`으로 격리 속성을 풀고 `orbit-mem install`을 실행한다.
 
 발행 전에 `make release-check`를 돈다(형식·vet·`go test -count=1 ./...`·`scripts/affected_test.sh`·`scripts/install_test.sh`·`scripts/pack/build_test.sh`·판 일치). 릴리스 전에 `internal/version`의 `Version`, `plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`의 판이 모두 같아야 한다(`scripts/release.sh`와 `go test`가 어긋남을 잡는다). Claude Code는 플러그인의 `version`을 업데이트 판단의 기준으로 쓰므로 판을 올리지 않으면 플러그인이 갱신되지 않는다. `curl`로 받은 파일에는 macOS 격리 속성이 붙지 않지만 브라우저로 받은 파일에는 붙으니 그때는 `xattr -d com.apple.quarantine orbit-mem`을 쓴다.
 

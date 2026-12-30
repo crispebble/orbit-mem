@@ -1,0 +1,147 @@
+package server
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
+)
+
+func (w *web) copies(u User) []string {
+	w.t.Helper()
+	list, err := w.server.Copies(u)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var names []string
+	for _, c := range list {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+// aged makes the copies in dir look made at at: whether the next is due is read from the file's time.
+func aged(t *testing.T, dir string, at time.Time) {
+	t.Helper()
+	list, err := backup.List(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		if err := os.Chtimes(c.Path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUpkeep_공간마다_하루_한_번_사본을_만들고_정한_날수만_남긴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	w.clock.t = time.Now()
+	token, u, _ := w.deviceOf("민지")
+	w.save(token, "하나", "주제 하나")
+	unused := addUser(t, w.accounts, "아직")
+	all, accounts := w.server.spaces.copies(u.Space), w.server.accountCopies()
+	for day := 0; day < 4; day++ {
+		w.server.upkeep(t.Context(), 2)
+		w.server.upkeep(t.Context(), 2) // 같은 날 다시 돌아도 하나다
+		aged(t, all, w.clock.t)
+		aged(t, accounts, w.clock.t)
+		w.clock.t = w.clock.t.Add(25 * time.Hour)
+	}
+	if got := w.copies(u); len(got) != 2 {
+		t.Errorf("기억 사본 %v", got)
+	}
+	if n := backup.Count(accounts, backup.PrefixAccounts); n != 2 {
+		t.Errorf("계정 사본 %d", n)
+	}
+	if _, err := os.Stat(filepath.Join(w.server.spaces.dir, "spaces", unused.Space)); !os.IsNotExist(err) {
+		t.Errorf("쓰지 않은 공간을 만들었다: %v", err)
+	}
+	if w.log.Len() != 0 && strings.Contains(w.log.String(), "upkeep") {
+		t.Errorf("기록: %s", w.log)
+	}
+}
+
+func TestUpkeep_정리는_하루_한_번이고_0이면_사본이_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	token, u, _ := w.deviceOf("민지")
+	id, _ := w.save(token, "곧 지날 일", "주제")
+	expire := func() {
+		if err := w.server.spaces.with(Identity{Space: u.Space}, func(st *memory.Store) error {
+			_, err := st.DB().Exec(`UPDATE memories SET retention='volatile', state='current', expires_at=? WHERE id=?`, w.clock.t.Add(-time.Hour).UnixMilli(), id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() (s string) {
+		if err := w.server.spaces.with(Identity{Space: u.Space}, func(st *memory.Store) error {
+			return st.DB().QueryRow(`SELECT state FROM memories WHERE id=?`, id).Scan(&s)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	expire()
+	w.server.upkeep(t.Context(), 0)
+	if got := state(); got != "removed" {
+		t.Errorf("기한이 지난 기억: %s", got)
+	}
+	expire()
+	w.server.upkeep(t.Context(), 0)
+	if got := state(); got != "current" {
+		t.Errorf("같은 날 다시 정리했다: %s", got)
+	}
+	w.clock.t = w.clock.t.Add(24 * time.Hour)
+	w.server.upkeep(t.Context(), 0)
+	if got := state(); got != "removed" {
+		t.Errorf("다음 날 정리하지 않았다: %s", got)
+	}
+	if got := w.copies(u); len(got) != 0 {
+		t.Errorf("사본 %v", got)
+	}
+}
+
+func TestRestore_사본으로_되살리면_기기가_처음부터_다시_받는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	token, u, _ := w.deviceOf("민지")
+	_, other, _ := w.deviceOf("다른")
+	w.save(token, "앞의 것", "주제 하나")
+	made, err := w.server.Backup()
+	if err != nil || len(made) != 2 || made[0].User != "" || made[1].User != u.Name || made[0].Error+made[1].Error != "" {
+		t.Fatalf("%v %+v", err, made)
+	}
+	if st, err := os.Stat(made[0].Path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("계정 사본: %v %v", st, err)
+	}
+	_, before := w.save(token, "뒤의 것", "주제 둘")
+	name := w.copies(u)[0]
+	if _, err := w.server.OpenCopy(t.Context(), other, name); err == nil {
+		t.Error("다른 계정의 사본을 열었다")
+	}
+	if _, err := w.server.OpenCopy(t.Context(), u, "../memory.db"); err == nil {
+		t.Error("목록에 없는 파일을 열었다")
+	}
+	c, err := w.server.OpenCopy(t.Context(), u, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	r, err := w.server.Restore(context.Background(), u, c)
+	if err != nil || r.Info.Memories != 1 || r.Before == "" {
+		t.Fatalf("%v %+v", err, r)
+	}
+	got := w.server.after(Identity{Space: u.Space}, memory.Position{Epoch: before.Epoch, Seq: before.Next})
+	if got == nil || got.Epoch == before.Epoch || got.After != 0 || len(got.Items) == 0 {
+		t.Errorf("되살린 뒤 바뀐 것: %+v", got)
+	}
+}

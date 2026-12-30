@@ -36,6 +36,8 @@ type options struct {
 	json bool
 
 	listen, cert, key string // serve
+	keep              int    // serve
+	yes               bool   // restore
 }
 
 var errUsage = errors.New("usage")
@@ -54,6 +56,9 @@ func commands() []command {
 		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
 		{"device revoke", "usage.server.device_revoke", 2, withAccounts(cmdDeviceRevoke)},
+		{"backup list", "usage.server.backup_list", 1, withAccounts(cmdBackupList)},
+		{"backup restore", "usage.server.backup_restore", 2, withAccounts(cmdBackupRestore)},
+		{"backup", "usage.server.backup", 0, withAccounts(cmdBackup)}, // 두 낱말 명령보다 뒤에 둔다: 앞 낱말이 같다
 	}
 }
 
@@ -117,6 +122,10 @@ func (a *app) run(c command, args []string) error {
 		fs.StringVar(&o.listen, "listen", defaultListen, i18n.T("server.flag.listen"))
 		fs.StringVar(&o.cert, "tls-cert", "", i18n.T("server.flag.tls_cert"))
 		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
+		fs.IntVar(&o.keep, "backup-keep", server.BackupKeep, i18n.T("server.flag.backup_keep"))
+	}
+	if c.name == "backup restore" {
+		fs.BoolVar(&o.yes, "yes", false, i18n.T("server.flag.yes"))
 	}
 	var pos []string
 	for { // 플래그는 인자 뒤에 와도 된다

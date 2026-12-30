@@ -1,0 +1,6 @@
+# 이미지는 cmd, internal, go.mod, go.sum만 쓴다(deploy/Dockerfile).
+*
+!cmd
+!internal
+!go.mod
+!go.sum

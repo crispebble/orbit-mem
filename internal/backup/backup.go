@@ -23,12 +23,15 @@ import (
 const (
 	PrefixMemory = "memory"
 	PrefixWork   = "work"
+	// PrefixAccounts names the copies orbit-mem-server keeps of server.db: server-YYYYMMDD.sqlite.
+	PrefixAccounts = "server"
 )
 
 // Kinds of copies in a listing.
 const (
 	KindMemory   = "memory"   // 하루 사본(memory-YYYYMMDD.sqlite.gz, memory-YYYYMMDD.sqlite)
 	KindWork     = "work"     // 옛 작업 기록 하루 사본(work-YYYYMMDD.sqlite)
+	KindAccounts = "accounts" // 서버의 계정 DB 하루 사본(server-YYYYMMDD.sqlite)
 	KindSnapshot = "snapshot" // 이름을 정한 사본(before-*.sqlite): 순환에서 빠진다
 )
 
@@ -41,7 +44,7 @@ const LockName = ".backup.lock"
 // PackedExt is what the name of a compressed (gzip) copy ends with.
 const PackedExt = ".gz"
 
-var daily = regexp.MustCompile(`^(memory-[0-9]{8}\.sqlite(\.gz)?|work-[0-9]{8}\.sqlite)$`)
+var daily = regexp.MustCompile(`^(memory-[0-9]{8}\.sqlite(\.gz)?|(work|server)-[0-9]{8}\.sqlite)$`)
 
 // DailyName is the name of the uncompressed daily memory copy of day's local date. The compressed one has
 // PackedExt after it.
@@ -75,6 +78,8 @@ func kindOf(name string) string {
 		return KindMemory
 	case IsDaily(name, PrefixWork):
 		return KindWork
+	case IsDaily(name, PrefixAccounts):
+		return KindAccounts
 	case strings.HasPrefix(name, "before-") && strings.HasSuffix(name, ".sqlite"):
 		return KindSnapshot
 	}
@@ -136,11 +141,14 @@ func Count(dir, prefix string) int {
 	return len(days)
 }
 
-// Due says whether a daily memory copy is due: there is none, or the newest is
+// Due says whether a daily memory copy is due (DueOf).
+func Due(dir string, now time.Time) bool { return DueOf(dir, PrefixMemory, now) }
+
+// DueOf says whether a daily copy of prefix is due: there is none, or the newest is
 // Interval or more away from now. A copy dated in the future (the clock went
 // back) counts by the same distance, so it does not hold back copies forever.
-func Due(dir string, now time.Time) bool {
-	last, ok := Last(dir, PrefixMemory)
+func DueOf(dir, prefix string, now time.Time) bool {
+	last, ok := Last(dir, prefix)
 	if !ok {
 		return true
 	}

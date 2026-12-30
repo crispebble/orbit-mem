@@ -94,6 +94,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if path == "" {
 			path = "-"
 		}
+		if path == "GET "+cloudapi.PathHealth && sw.status == http.StatusOK {
+			return // 살아 있는지 보는 요청은 몇십 초마다 온다
+		}
 		s.log.Printf("%s %d %s %dms", path, sw.status, sw.device, time.Since(begin).Milliseconds())
 	}()
 	sw.Header().Set("Cache-Control", "no-store")
