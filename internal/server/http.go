@@ -58,6 +58,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
 		"POST " + cloudapi.PathCall:                s.call,
 		"GET " + cloudapi.PathChanges:              s.changes,
 		"POST " + cloudapi.PathForget:              s.forget,
+		"POST " + cloudapi.PathImport:              s.importIn,
 		"GET " + cloudapi.PathDevices:              s.devices,
 		"DELETE " + cloudapi.PathDevices + "/{id}": s.revoke,
 		"POST " + cloudapi.PathCodes:               s.newCode,

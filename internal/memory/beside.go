@@ -1,6 +1,9 @@
 package memory
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // 두 저장소를 한 눈금으로 재기. 찾기 점수는 낱말이 얼마나 드문지(IDF)를 저장소의 기억 수로 잰다. 기억을 두 DB에 나눠 두면 같은
 // 기억도 어느 DB에 있느냐에 따라 점수가 달라지고, 관련 있는 것이 없는 쪽의 1위가 다른 쪽의 정답과 나란히 선다. 그래서 두 DB의 기억
@@ -59,7 +62,7 @@ func (r *ranker) countIn(total int, df []int) {
 
 // FindBeside is FindScored over s and other as if they were one store: in asks s, and otherIn asks other for the same
 // words from its own place and with its own limits. in.Limit cuts the whole. The second result says which hits are
-// other's. When other cannot be read, what s has is given with the error.
+// other's. A memory both have (a copy taken when the device was disconnected once) is s's. When other cannot be read, what s has is given with the error.
 func (s *Store) FindBeside(in FindInput, other *Store, otherIn FindInput) ([]Hit, []bool, error) {
 	in.beside, otherIn.beside = other, s
 	mine, _, err := s.findRanked(in)
@@ -67,6 +70,11 @@ func (s *Store) FindBeside(in FindInput, other *Store, otherIn FindInput) ([]Hit
 		return nil, nil, err
 	}
 	theirs, _, err := other.findRanked(otherIn)
+	here := make(map[string]bool, len(mine))
+	for _, h := range mine {
+		here[h.Memory.ID] = true
+	}
+	theirs = slices.DeleteFunc(theirs, func(h rankedHit) bool { return here[h.Memory.ID] })
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 20

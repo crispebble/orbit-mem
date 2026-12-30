@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -131,17 +133,29 @@ func (a *app) cloudSync(ctx context.Context) error {
 
 // cmdDisconnect ends the connection: the token at the server, and the connection and the replica here.
 func cmdDisconnect(a *app, args []string) error {
-	pos, err := parse(a.flags("disconnect"), args)
+	fs := a.flags("disconnect")
+	keep := fs.Bool("keep", false, i18n.T("flag.disconnect.keep"))
+	drop := fs.Bool("drop", false, i18n.T("flag.disconnect.drop"))
+	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 {
+	if len(pos) != 0 || *keep && *drop {
 		return errUsage
 	}
 	d := cloudDir()
 	acc, err := connected(d)
 	if err != nil {
 		return err
+	}
+	if !*keep && !*drop && stdinIsTerminal(a.stdin) {
+		fmt.Fprint(a.stdout, i18n.T("cli.cloud.ask_keep"))
+		*keep = saidYes(a.stdin)
+	}
+	if *keep { // 연결을 끊기 전에: 실패하면 아직 연결되어 있어 다시 할 수 있다
+		if err := a.cloudKeep(d); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 	defer cancel()
@@ -162,6 +176,147 @@ func connected(d cloud.Dir) (cloud.Account, error) {
 		err = i18n.Errorf("cli.cloud.err.not_connected")
 	}
 	return acc, err
+}
+
+func saidYes(in io.Reader) bool {
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	ans := strings.ToLower(strings.TrimSpace(line))
+	return ans == "y" || ans == "yes"
+}
+
+// cloudKeep copies the cloud's memories into this device's before the connection ends.
+func (a *app) cloudKeep(d cloud.Dir) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
+	defer cancel()
+	if _, err := d.Sync(ctx, cloudAskWait); err != nil { // 서버가 없어졌어도 가진 것은 옮긴다
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.keep_stale", clockOf(d.State().OK), err))
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	copied, err := s.Snapshot(paths().Backups(), "before-keep")
+	if err != nil {
+		return err
+	}
+	got, err := d.Keep(s)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept", len(got.Kept), copied))
+	if len(got.Skipped) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_skipped", strings.Join(got.Skipped, ", ")))
+	}
+	if got.Elsewhere > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_elsewhere", got.Elsewhere))
+	}
+	if len(got.Unpinned) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
+	}
+	return nil
+}
+
+// cloudCopy opens the replica, brought up to date when the server answers.
+func (a *app) cloudCopy() (*memory.Store, error) {
+	d := cloudDir()
+	if _, err := connected(d); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
+	defer cancel()
+	if _, err := d.Sync(ctx, cloudAskWait); err != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.keep_stale", clockOf(d.State().OK), err))
+	}
+	s, info, err := memory.OpenRead(d.DB())
+	if err == nil && info.State != memory.SchemaOK {
+		s.Close()
+		err = memory.ErrReplicaSchema
+	}
+	return s, err
+}
+
+// cloudPush moves the memories of what the person chose, saved before the choice, to the server.
+func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool) error {
+	if _, err := connected(d); err != nil {
+		return err
+	}
+	choice, err := d.Choice()
+	if err != nil {
+		return err
+	}
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	list, err := choice.ToPush(s)
+	if err != nil {
+		return err
+	}
+	told := a.stdout
+	if asJSON {
+		told = a.stderr
+	}
+	fmt.Fprintln(told, choiceLine(choice))
+	fmt.Fprintln(told, i18n.T("cli.cloud.push.plan", len(list)))
+	if len(list) == 0 || dry {
+		for _, m := range list {
+			fmt.Fprintln(told, i18n.T("cli.cloud.push.item", m.ID, place.AppliesTo(m.Scope), oneLine(m.Title, 80)))
+		}
+		if asJSON {
+			return a.json(cloud.Pushed{Moved: []string{}})
+		}
+		return nil
+	}
+	if !yes {
+		if !stdinIsTerminal(a.stdin) {
+			fmt.Fprintln(a.stderr, i18n.T("cli.cloud.push.need_yes"))
+			return exitCode(1)
+		}
+		fmt.Fprint(told, i18n.T("cli.cloud.push.ask"))
+		if !saidYes(a.stdin) {
+			return nil
+		}
+	}
+	copied, err := s.Snapshot(paths().Backups(), "before-push")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(told, i18n.T("cli.cloud.push.copied", copied))
+	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
+	defer cancel()
+	got, err := d.Push(ctx, s, list)
+	if err != nil {
+		return fmt.Errorf("%s: %w", i18n.T("cli.cloud.push.stopped"), err)
+	}
+	if asJSON {
+		return a.json(got)
+	}
+	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.done", len(got.Moved), len(got.Stayed), got.Linked))
+	for _, m := range list {
+		if why := got.Stayed[m.ID]; why != "" {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.stayed", m.ID, oneLine(m.Title, 80), stayedWhy(why)))
+		}
+	}
+	if len(got.Unpinned) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
+	}
+	return nil
+}
+
+func stayedWhy(code string) string {
+	switch code {
+	case cloud.PushSecret, cloudapi.ImportRefused:
+		return i18n.T("cli.cloud.push.why.refused")
+	case cloud.PushDiffers:
+		return i18n.T("cli.cloud.push.why.differs")
+	case memory.ImportDuplicate:
+		return i18n.T("cli.cloud.push.why.duplicate")
+	case memory.ImportForgotten:
+		return i18n.T("cli.cloud.push.why.forgotten")
+	}
+	return code
 }
 
 type cloudStatus struct {
@@ -251,6 +406,8 @@ func cmdCloud(a *app, args []string) error {
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	all := fs.Bool("all", false, i18n.T("flag.cloud.all"))
 	personal := fs.Bool("personal", false, i18n.T("flag.cloud.personal"))
+	yes := fs.Bool("yes", false, i18n.T("flag.cloud.yes"))
+	dry := fs.Bool("dry-run", false, i18n.T("flag.cloud.dry_run"))
 	auto := fs.Bool("auto", false, i18n.T("flag.cloud.auto"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -269,6 +426,8 @@ func cmdCloud(a *app, args []string) error {
 		return a.cloudChoose(d, pos[0] == "add", *all, *personal, pos[1:], *asJSON)
 	case *all || *personal:
 		return errUsage
+	case what == "push":
+		return a.cloudPush(ctx, d, *yes, *dry, *asJSON)
 	case what == "status":
 		return a.cloudStatus(d, *asJSON)
 	case what == "sync" && *auto: // 훅이 띄운 것: 아무도 보지 않는다. 결과는 state.json에 남는다

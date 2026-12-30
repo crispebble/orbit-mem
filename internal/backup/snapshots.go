@@ -21,7 +21,7 @@ var ErrLocked = errors.New("the backups folder is in use")
 
 // 제품이 붙이는 이름과 정확히 같은 꼴만 받는다(memory의 nameCopy: 같은 초의 둘째 사본부터 -2 … -100). 사람이 둔 파일이
 // 비슷한 이름을 가질 수 있으므로 모르는 꼴은 남긴다.
-var snapshotName = regexp.MustCompile(`^before-(schema(?:-v(?:0|[1-9][0-9]*))?|restore|import|migrate)-([0-9]{8}T[0-9]{6})(?:-([2-9]|[1-9][0-9]|100))?\.sqlite$`)
+var snapshotName = regexp.MustCompile(`^before-(schema(?:-v(?:0|[1-9][0-9]*))?|restore|import|migrate|push|keep)-([0-9]{8}T[0-9]{6})(?:-([2-9]|[1-9][0-9]|100))?\.sqlite$`)
 
 // snapshot is a copy made before a change: what change, when, and which one of that second.
 type snapshot struct {

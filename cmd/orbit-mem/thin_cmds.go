@@ -223,6 +223,7 @@ func cmdExport(a *app, args []string) error {
 	format := fs.String("format", "jsonl", "jsonl | md")
 	out := fs.String("out", "", i18n.T("flag.export.out"))
 	all := fs.Bool("all", false, i18n.T("flag.export.all"))
+	fromCloud := fs.Bool("cloud", false, i18n.T("flag.export.cloud"))
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -231,7 +232,12 @@ func cmdExport(a *app, args []string) error {
 	if len(pos) != 0 || (*format != "jsonl" && *format != "md") {
 		return errUsage
 	}
-	s, err := openStore()
+	var s *memory.Store
+	if *fromCloud {
+		s, err = a.cloudCopy()
+	} else {
+		s, err = openStore()
+	}
 	if err != nil {
 		return err
 	}
