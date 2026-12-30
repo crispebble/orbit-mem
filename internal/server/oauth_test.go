@@ -305,7 +305,7 @@ func TestOAuth_컴퓨터의_답에는_기기_토큰과_서버의_버전이_있�
 	o := newOAuth(t)
 	u := userWith(t, o.accounts, "하영", goodPassword)
 	w := o.choosing(computerAsks(""), "하영")
-	has(t, w.Body.String(), `name="name" value="노트북"`, `value="read" checked`, "orbit-mem", "이 컴퓨터")
+	has(t, w.Body.String(), `name="name" value="노트북"`, `value="write" checked`, "orbit-mem", "이 컴퓨터")
 	code := o.agreed(computerAsks(""), "하영", AccessWrite)
 	_, _, raw := o.send(pathToken, codeForm(computerAsks(""), code))
 	var out cloudapi.LoginOut

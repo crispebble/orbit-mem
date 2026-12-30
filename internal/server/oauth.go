@@ -331,6 +331,8 @@ func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 		if d.RevokedAt == 0 {
 			page.Access = d.Access
 		}
+	} else if page.Computer && u.Devices == 0 { // 처음 연결하는 컴퓨터는 기억을 쓰려는 것이다. 앱은 늘 사람이 골라 올린다
+		page.Access = AccessWrite
 	}
 	token, _, err := s.accounts.StartConsent(u, q.text())
 	if err != nil {

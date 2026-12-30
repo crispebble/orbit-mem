@@ -291,6 +291,40 @@ func TestWaiting_웹과_컴퓨터와_앱이_비밀번호가_맞을_때만_알린
 	o.choosing(claudeAsks(), "하영")
 }
 
+func TestAuthorize_계정의_첫_컴퓨터만_읽기_쓰기가_먼저_골라져_있다(t *testing.T) {
+	o := joinable(t, publicURL, SignupOpen)
+	chosen := func(v url.Values, name string) string {
+		t.Helper()
+		m := regexp.MustCompile(`name="access" value="(read|write)" checked`).FindAllStringSubmatch(o.choosing(v, name).Body.String(), -1)
+		if len(m) != 1 {
+			t.Fatalf("고른 것 %v", m)
+		}
+		return m[0][1]
+	}
+	first := userWith(t, o.accounts, "하영", goodPassword)
+	if got := chosen(claudeAsks(), "하영"); got != "read" {
+		t.Errorf("첫 연결인 앱: %s", got)
+	}
+	if got := chosen(computerAsks(""), "하영"); got != "write" {
+		t.Errorf("첫 컴퓨터: %s", got)
+	}
+	_, d := connect(t, o.accounts, first.ID, "노트북")
+	if got := chosen(computerAsks(""), "하영"); got != "read" {
+		t.Errorf("두 번째 컴퓨터: %s", got)
+	}
+	if err := o.accounts.Revoke(first.ID, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := chosen(computerAsks(d.ID), "하영"); got != "read" { // 끊은 컴퓨터를 이을 때는 연결이 하나도 없어도 전과 같다
+		t.Errorf("이어 가는 연결: %s", got)
+	}
+	userWith(t, o.accounts, "민", goodPassword)
+	o.exchange(codeForm(claudeAsks(), o.agreed(claudeAsks(), "민", AccessRead)))
+	if got := chosen(computerAsks(""), "민"); got != "read" {
+		t.Errorf("앱 다음의 컴퓨터: %s", got)
+	}
+}
+
 func TestSignupPage_가입_폼은_비밀번호_관리자가_알아본다(t *testing.T) {
 	for mode, want := range map[Signup][]string{SignupOpen: {"user username", "password new-password", "confirm new-password"},
 		SignupRequest: {"user username", "password new-password", "confirm new-password", "note off"}} {
