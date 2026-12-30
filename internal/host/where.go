@@ -182,6 +182,16 @@ func (w Where) folder(device string) place.Folder {
 	return f
 }
 
+// WhereOf is the Where of a folder of this computer, for a request to a Service on another one.
+func WhereOf(f place.Folder) Where {
+	key := strings.TrimPrefix(f.Scope, "project:")
+	w := Where{Key: key, Kind: WhereRemote, Dir: f.Dir, Home: f.Home, FoldCase: f.FoldCase}
+	if place.IsFolder(key) {
+		w.Kind = WhereFolder
+	}
+	return w
+}
+
 func (e *Evidence) sent() *mcpserver.Evidence {
 	if e == nil {
 		return nil

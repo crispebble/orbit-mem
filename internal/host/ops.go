@@ -166,6 +166,20 @@ func (c *call) setUp(s *memory.Store) {
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
+	s.LearnSkips = LearnSkips(c.svc.setup.Cloud)
+}
+
+// LearnSkips is memory.Store.LearnSkips for a device whose cloud space ask gives.
+func LearnSkips(ask func() (Cloud, bool)) func() func(scope string) bool {
+	if ask == nil {
+		return nil
+	}
+	return func() func(string) bool {
+		if c, ok := ask(); ok {
+			return c.LearnSkips
+		}
+		return nil
+	}
 }
 
 // stateCode is the error code of a DB this binary does not read ("" for one it reads).
@@ -665,7 +679,7 @@ func (c *call) tool() (any, *Error) {
 	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(), Connection: c.opts.Connection,
 		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
-		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed})
+		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed, Cloud: c.svc.setup.Cloud})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error
 		if t, lerr = t.Lower(lvl); lerr != nil {

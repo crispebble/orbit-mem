@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
@@ -19,6 +23,50 @@ type testCloud struct {
 	user     server.User
 	db, url  string
 	http     *httptest.Server
+
+	mu   sync.Mutex
+	sent []string // 기기가 보낸 본문
+	lose int      // 이만큼의 다음 쓰기는 하고 나서 답 없이 끊는다
+}
+
+// serve is the server with what the devices send kept.
+func (c *testCloud) serve(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		c.mu.Lock()
+		c.sent = append(c.sent, r.URL.Path+" "+string(b))
+		lose := c.lose > 0 && r.Method == http.MethodPost
+		if lose {
+			c.lose--
+		}
+		c.mu.Unlock()
+		if lose {
+			h.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// requests gives what was sent since the last call.
+func (c *testCloud) requests() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := strings.Join(c.sent, "\n")
+	c.sent = nil
+	return out
+}
+
+func (c *testCloud) memories(t *testing.T) []memory.Memory {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	s, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	return mustList(t, s)
 }
 
 func newCloud(t *testing.T) *testCloud {
@@ -34,9 +82,11 @@ func newCloud(t *testing.T) *testCloud {
 		t.Fatal(err)
 	}
 	h := server.New(dir, a, nil)
-	ts := httptest.NewServer(h)
-	t.Cleanup(func() { ts.Close(); h.Wait(); a.Close() })
-	return &testCloud{a, u, filepath.Join(dir, "spaces", u.Space, "memory.db"), ts.URL, ts}
+	c := &testCloud{accounts: a, user: u, db: filepath.Join(dir, "spaces", u.Space, "memory.db")}
+	c.http = httptest.NewServer(c.serve(h))
+	c.url = c.http.URL
+	t.Cleanup(func() { c.http.Close(); h.Wait(); a.Close() })
+	return c
 }
 
 func (c *testCloud) code(t *testing.T) string {

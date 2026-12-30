@@ -1,0 +1,173 @@
+package cloud
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/host"
+	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
+	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
+)
+
+// writeWait is how long one try of a write waits for its answer (tests shorten it).
+var writeWait = 10 * time.Second
+
+// write posts a write and says, when it fails for want of an answer, whether the server can have done it.
+func (c Client) write(path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	var reached atomic.Bool // 이어진 다음에 끊기면 서버가 받았을 수 있다
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { reached.Store(true) }})
+	err := c.do(ctx, http.MethodPost, path, in, out)
+	if !errors.Is(err, ErrUnreachable) {
+		return err
+	}
+	if reached.Load() {
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnsure, err)
+	}
+	return i18n.Errorf("cloud.err.unreachable_why", ErrNotSent, err)
+}
+
+// Call runs one memory tool in the account's space.
+func (c Client) Call(in cloudapi.CallIn) (out cloudapi.CallOut, err error) {
+	return out, c.write(cloudapi.PathCall, in, &out)
+}
+
+// Forget deletes memories of the account's space for good.
+func (c Client) Forget(in cloudapi.ForgetIn) (out cloudapi.ForgetOut, err error) {
+	return out, c.write(cloudapi.PathForget, in, &out)
+}
+
+// Space is the account's space for the tools and the recall, false on a device that is not connected. products is the
+// device's product map: a session's folder is left to the space by the product it belongs to.
+func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
+	a, ok, err := d.Account()
+	if err == nil && !ok {
+		return mcpserver.Cloud{}, false
+	}
+	out := mcpserver.Cloud{DB: d.DB(), Device: a.Device, Name: a.URL, Broken: err}
+	choice, err := d.Choice()
+	if out.Broken == nil {
+		out.Broken = err
+	}
+	if out.Broken != nil {
+		return out, true
+	}
+	out.Takes = choice.Takes
+	out.LearnSkips = func(scope string) bool {
+		return choice.Takes(scope) || choice.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
+	}
+	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) { return d.send(a, in) }
+	out.Sync = func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+		defer cancel()
+		_, err := d.Sync(ctx, writeWait)
+		return err
+	}
+	return out, true
+}
+
+// send runs a write tool in the space and takes over what it changed.
+func (d Dir) send(a Account, in mcpserver.Sending) (json.RawMessage, error) {
+	req, err := request(in)
+	if err != nil {
+		return nil, err
+	}
+	at := d.position()
+	call := cloudapi.CallIn{Request: req, Person: in.Person, At: at}
+	out, err := a.Client().Call(call)
+	if in.Key != "" && errors.Is(err, ErrUnsure) { // 같은 키는 한 번만 적용된다
+		out, err = a.Client().Call(call)
+		if errors.Is(err, ErrNotSent) { // 처음 것이 닿았을 수 있다
+			err = i18n.Errorf("cloud.err.unreachable_why", ErrUnsure, err)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.take(out.Changes)
+	if e := out.Error; e != nil {
+		if e.MayHaveApplied {
+			return nil, ErrUnsure
+		}
+		return nil, e
+	}
+	var res struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if json.Unmarshal(out.Result, &res) != nil || len(res.Result) == 0 {
+		return nil, ErrNotServer
+	}
+	return res.Result, nil
+}
+
+// request is in as a call of host contract 3.
+func request(in mcpserver.Sending) (json.RawMessage, error) {
+	args, err := json.Marshal(in.Args)
+	if err != nil {
+		return nil, err
+	}
+	req := host.Request{Contract: host.Contract, Name: in.Name, Args: args, Host: in.Host, Session: in.Session, IdempotencyKey: in.Key}
+	if in.Trust != "" {
+		req.Trust, _ = json.Marshal(in.Trust)
+	}
+	if in.Folder != nil {
+		req.Where, _ = json.Marshal(host.WhereOf(*in.Folder))
+	}
+	if e := in.Evidence; e != nil {
+		req.Evidence, _ = json.Marshal(host.Evidence{Rechecked: e.Rechecked, Hash: e.Hash})
+	}
+	return json.Marshal(req)
+}
+
+// Forget deletes memories of the space for good.
+func (d Dir) Forget(ids []string, reason, quote string) (cloudapi.ForgetOut, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok {
+		return cloudapi.ForgetOut{}, err
+	}
+	out, err := a.Client().Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
+	if err == nil {
+		d.take(out.Changes)
+	}
+	return out, err
+}
+
+// position is where the replica is; the zero Position, from which the server starts over, when there is none.
+func (d Dir) position() memory.Position {
+	s, info, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return memory.Position{}
+	}
+	defer s.Close()
+	if info.State != memory.SchemaOK {
+		return memory.Position{}
+	}
+	at, _ := s.ReplicaPosition()
+	return at
+}
+
+// take puts the changes a write came back with into the replica. What does not fit, or is only the first of many, is
+// left to a sync. The write stands whatever happens here: a later sync brings it.
+func (d Dir) take(c *memory.Changes) {
+	if c != nil {
+		if s, err := memory.Open(d.DB()); err == nil {
+			err = s.ApplyChanges(*c)
+			s.Close()
+			if err == nil && !c.More {
+				return
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	_, _ = d.Sync(ctx, 0)
+}

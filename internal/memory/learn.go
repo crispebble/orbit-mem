@@ -152,14 +152,14 @@ func (s *Store) LearnDue(host string) (LearnDueInfo, error) {
 	if err := expireLearnTx(tx, now); err != nil {
 		return LearnDueInfo{}, err
 	}
-	d, err := learnDueTx(tx, host, now)
+	d, err := s.learnDueTx(tx, host, now)
 	if err != nil {
 		return d, err
 	}
 	return d, tx.Commit()
 }
 
-func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
+func (s *Store) learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 	var d LearnDueInfo
 	var err error
 	if d.LastDoneAt, err = learnLastEnd(q, now); err != nil {
@@ -174,7 +174,7 @@ func learnDueTx(q querier, host string, now int64) (LearnDueInfo, error) {
 		return d, err
 	}
 	d.Live = live > 0
-	n, err := learnSessionCount(q, host, d.Since, d.Until)
+	n, err := s.learnSessionCount(q, host, d.Since, d.Until)
 	if err != nil {
 		return d, err
 	}
@@ -219,7 +219,7 @@ func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
 	if err := expireLearnTx(tx, now); err != nil {
 		return LearnTicket{}, err
 	}
-	d, err := learnDueTx(tx, host, now)
+	d, err := s.learnDueTx(tx, host, now)
 	if err != nil {
 		return LearnTicket{}, err
 	}

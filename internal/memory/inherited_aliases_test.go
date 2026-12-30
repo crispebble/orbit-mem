@@ -384,7 +384,7 @@ func TestFindScored_질의와_상관없는_옛_기억이_많아도_결과와_읽
 		if scans := fullScans(t, tx, stmts); len(scans) > 0 {
 			t.Fatalf("a find reads whole tables:\n%s", strings.Join(scans, "\n"))
 		}
-		return rankFind(in, read), len(stmts)
+		return cutHits(rankFind(in, read), in.Limit), len(stmts)
 	}
 	before, read := find()
 	if len(before) != 1 || before[0].Memory.ID != "m-000000" {

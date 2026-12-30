@@ -1,0 +1,333 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
+	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/testtier"
+)
+
+const testRepo = "github.com/acme/shop"
+
+// connected is a home connected to a new server, whose session folder is a clone of testRepo.
+func connectedHome(t *testing.T) (*testCloud, string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite, localhost 서버, git")
+	c := newCloud(t)
+	home(t)
+	dir := filepath.Join(t.TempDir(), "shop")
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"HEAD": "ref: refs/heads/main\n", "config": "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://" + testRepo + ".git\n"} {
+		if err := os.WriteFile(filepath.Join(dir, ".git", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(dir, ".git", d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := project.Resolve(dir).Scope; got != "project:"+testRepo {
+		t.Fatalf("시험 저장소의 범위 %q", got)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	return c, dir
+}
+
+// ai are the tools as an AI's MCP server has them.
+func ai(t *testing.T) (mcpserver.Tools, *memory.Store) {
+	t.Helper()
+	s := seed(t)
+	o := mcpOptions(sessionProject(), memory.ActorAI, nil)
+	o.Session = "s-1"
+	return mcpserver.NewTools(s, o), s
+}
+
+func fact(title, applies string) mcpserver.SaveIn {
+	return mcpserver.SaveIn{Kind: memory.KindFact, Title: title, Body: title, AppliesTo: applies, Source: mcpserver.SourceIn{Kind: memory.SourceWork}}
+}
+
+func mustSave(t *testing.T, tl mcpserver.Tools, in mcpserver.SaveIn) mcpserver.SaveOut {
+	t.Helper()
+	out, err := tl.Save(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// 고르지 않은 기억은 요청에 하나도 들어가지 않는다.
+func TestCloudWrite_고른_것만_서버로_간다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	c.requests()
+	for _, in := range []mcpserver.SaveIn{fact("비공개 하나", "user"), fact("비공개 둘", "repo"), fact("비공개 셋", "product:shop"), fact("비공개 넷", "product:?")} {
+		if out := mustSave(t, tl, in); out.Space != mcpserver.SpaceDevice {
+			t.Errorf("%s: 공간 %q", in.Title, out.Space)
+		}
+	}
+	if got := c.requests(); got != "" {
+		t.Errorf("고르지 않았는데 보냈다: %s", got)
+	}
+	runOK(t, "", "cloud", "add") // 이 폴더의 저장소
+	in := cloudWork("주문 번호는 열두 자리다")
+	out := mustSave(t, tl, in)
+	if out.Space != mcpserver.SpaceCloud || out.Memory.Scope != "project:"+testRepo || out.ChangeID == "" {
+		t.Errorf("%+v", out)
+	}
+	mustSave(t, tl, fact("비공개 다섯", "user"))
+	mustSave(t, tl, fact("비공개 여섯", "repo:github.com/acme/other"))
+	sent := c.requests()
+	if !strings.Contains(sent, in.Title) || strings.Contains(sent, "비공개") {
+		t.Errorf("보낸 것: %s", sent)
+	}
+	if dir := os.Getenv("CLAUDE_PROJECT_DIR"); strings.Contains(sent, dir) {
+		t.Errorf("저장소 기억에 이 기기의 경로를 보냈다: %s", sent)
+	}
+	if n := len(c.memories(t)); n != 1 {
+		t.Errorf("서버의 기억 %d개", n)
+	}
+	if n := len(mustList(t, local)); n != 6 {
+		t.Errorf("이 기기의 기억 %d개", n)
+	}
+	// 호스트 계약의 call도 같은 길로 간다
+	c.requests()
+	args := `{"kind":"fact","title":"계약으로 저장한 사실","appliesTo":"repo","source":{"kind":"work"}}`
+	if out := runOK(t, args, "tool", "memory_save", "--host", "claude", "--session", "s-9"); !strings.Contains(out, `"space": "cloud"`) && !strings.Contains(out, `"space":"cloud"`) {
+		t.Errorf("host call: %s", out)
+	}
+	if sent := c.requests(); !strings.Contains(sent, "계약으로 저장한 사실") {
+		t.Errorf("보낸 것: %s", sent)
+	}
+	runOK(t, "", "cloud", "add", "--personal", "product:shop")
+	for _, in := range []mcpserver.SaveIn{fact("모든 일의 사실", "user"), fact("제품의 사실", "product:shop")} {
+		if out := mustSave(t, tl, in); out.Space != mcpserver.SpaceCloud {
+			t.Errorf("%s: 공간 %q", in.Title, out.Space)
+		}
+	}
+	runOK(t, "", "cloud", "remove", "--personal", "repo")
+	if st := statusOf(t); st.Choice.Personal || !slices.Equal(st.Choice.Scopes, []string{"product:shop"}) {
+		t.Errorf("고른 것 %+v", st.Choice)
+	}
+	if out := mustSave(t, tl, cloudWork("뺀 뒤의 사실")); out.Space != mcpserver.SpaceDevice {
+		t.Errorf("뺐는데 서버로 갔다")
+	}
+	if _, _, code := run(t, "", "cloud", "add", "repo:/home/me/notes"); code == 0 {
+		t.Error("폴더를 골랐다")
+	}
+}
+
+// cloudWork is a fact of this folder's repository. It says so: a folder under the temporary one is not a repository by default.
+func cloudWork(title string) mcpserver.SaveIn { return fact(title, "repo") }
+
+func TestCloudWrite_모두면_폴더_기억도_이_기기의_이름으로_간다(t *testing.T) {
+	c, dir := connectedHome(t)
+	runOK(t, "", "cloud", "add", "--all")
+	tl, _ := ai(t)
+	out := mustSave(t, tl, fact("이 폴더에서만 쓰는 사실", "product:?"))
+	if dev := statusOf(t).Device; out.Space != mcpserver.SpaceCloud || !strings.HasPrefix(out.Memory.Project, "@"+dev+"/") || !strings.HasSuffix(out.Memory.Project, filepath.Base(dir)) {
+		t.Errorf("%+v", out.Memory)
+	}
+	found, err := tl.Find(mcpserver.FindIn{Query: "폴더에서만 쓰는 사실"})
+	if err != nil || len(found.Items) != 1 {
+		t.Errorf("%+v %v", found, err)
+	}
+	if n := len(c.memories(t)); n != 1 {
+		t.Errorf("서버의 기억 %d개", n)
+	}
+}
+
+func TestCloudWrite_찾고_읽고_고치고_되돌린다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	mine := mustSave(t, tl, cloudWork("배포는 스크립트로 한다"))
+	runOK(t, "", "cloud", "add")
+	theirs := mustSave(t, tl, cloudWork("배포는 두 사람이 확인한다"))
+	found, err := tl.Find(mcpserver.FindIn{Query: "배포"})
+	if err != nil || len(found.Items) != 2 {
+		t.Fatalf("%+v %v", found, err)
+	}
+	got, err := tl.Get(mcpserver.GetIn{IDs: []string{mine.Memory.ID, theirs.Memory.ID}, History: true})
+	if err != nil || got.Items[0].Space != "" || got.Items[1].Space != mcpserver.SpaceCloud || got.History[theirs.Memory.ID][0].ChangeID != theirs.ChangeID {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// 고른 것이 달라져도 있는 곳에서 고친다
+	runOK(t, "", "cloud", "remove")
+	c.requests()
+	body := "배포는 두 사람이 확인하고 기록한다"
+	up, err := tl.Update(mcpserver.UpdateIn{ID: theirs.Memory.ID, Body: &body})
+	if err != nil || up.Space != mcpserver.SpaceCloud || up.Memory.Body != body || up.Memory.Version != 2 {
+		t.Fatalf("%+v %v", up, err)
+	}
+	private := "비공개 배포 방법"
+	if up, err := tl.Update(mcpserver.UpdateIn{ID: mine.Memory.ID, Body: &private}); err != nil || up.Space != mcpserver.SpaceDevice {
+		t.Fatalf("%+v %v", up, err)
+	}
+	if _, err := tl.Update(mcpserver.UpdateIn{ID: "m-000000000000", Body: &private}); err == nil {
+		t.Error("없는 기억을 고쳤다")
+	}
+	if sent := c.requests(); strings.Contains(sent, private) {
+		t.Errorf("이 기기의 글을 보냈다: %s", sent)
+	}
+	if _, err := tl.Revert(mcpserver.RevertIn{Change: up.ChangeID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := tl.Get(mcpserver.GetIn{IDs: []string{theirs.Memory.ID}}); got.Items[0].Body != theirs.Memory.Body {
+		t.Errorf("되돌린 뒤 %q", got.Items[0].Body)
+	}
+	// 세션 하나의 변경이 두 곳에 있다
+	if _, err := tl.Revert(mcpserver.RevertIn{Session: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append(c.memories(t), mustList(t, local)...) {
+		if m.State == memory.StateCurrent {
+			t.Errorf("세션을 되돌렸는데 남았다: %s", m.Title)
+		}
+	}
+}
+
+func TestCloudWrite_비밀값은_보내기_전에_막거나_가린다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add", "--all")
+	tl, _ := ai(t)
+	ok := mustSave(t, tl, cloudWork("결제 서버의 주소는 내부망이다"))
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	c.requests()
+	in := cloudWork("결제 서버 토큰")
+	in.Body = "토큰은 " + secret
+	if _, err := tl.Save(in); err == nil {
+		t.Error("비밀값을 저장했다")
+	}
+	body := in.Body
+	if _, err := tl.Update(mcpserver.UpdateIn{ID: ok.Memory.ID, Body: &body}); err == nil {
+		t.Error("비밀값으로 고쳤다")
+	}
+	in = cloudWork("결제 서버는 토큰을 받는다")
+	in.Source = mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: "토큰은 " + secret + "야"}
+	if _, err := tl.Save(in); err == nil {
+		t.Error("비밀값이 든 말을 저장했다")
+	}
+	in.Source = mcpserver.SourceIn{Kind: memory.SourceCommand, Ref: "curl -H 'Authorization: Bearer " + secret + "'"}
+	_, _ = tl.Save(in) // 막든 가리든 나가지 않으면 된다
+	if sent := c.requests(); strings.Contains(sent, secret) {
+		t.Errorf("비밀값이 나갔다: %s", sent)
+	}
+}
+
+func TestCloudWrite_서버에_닿지_못하면_어디에도_적지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	tl, local := ai(t)
+	// 하고 나서 답이 끊기면 같은 키로 다시 보내 한 번만 적힌다
+	c.lose = 1
+	if out := mustSave(t, tl, cloudWork("답이 끊긴 사실")); out.Memory.Title != "답이 끊긴 사실" {
+		t.Errorf("%+v", out)
+	}
+	if n := len(c.memories(t)); n != 1 {
+		t.Errorf("서버의 기억 %d개", n)
+	}
+	c.lose = 2
+	if _, err := tl.Save(cloudWork("두 번 끊긴 사실")); err == nil || !strings.Contains(err.Error(), "check with memory_find") {
+		t.Errorf("모른다고 말하지 않는다: %v", err)
+	}
+	c.http.Close()
+	if _, err := tl.Save(cloudWork("못 보낸 사실")); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+		t.Errorf("%v", err)
+	}
+	if n := len(mustList(t, local)); n != 0 {
+		t.Errorf("이 기기에 대신 적었다: %d개", n)
+	}
+	// 읽기는 사본으로 이어진다
+	if found, err := tl.Find(mcpserver.FindIn{Query: "끊긴 사실"}); err != nil || len(found.Items) == 0 {
+		t.Errorf("%+v %v", found, err)
+	}
+	// 고른 것을 읽지 못하면 어디에 둘지 모르므로 적지 않는다
+	if err := os.WriteFile(filepath.Join(string(cloudDir()), "choice.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.Save(fact("갈 곳 모를 사실", "user")); err == nil {
+		t.Error("고른 것을 읽지 못했는데 저장했다")
+	}
+}
+
+// 사람의 명령은 어느 쪽 기억이든 그대로 통한다.
+func TestCloudWrite_명령이_클라우드_기억을_다룬다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add", "--all")
+	tl, local := ai(t)
+	in := fact("답은 존댓말로 쓴다", "user")
+	id := mustSave(t, tl, in).Memory.ID
+	runOK(t, "", "edit", id, "--body", "답은 늘 존댓말로 쓴다")
+	runOK(t, "", "core", "--pin", id)
+	runOK(t, "", "restore", id, "1")
+	if out := runOK(t, "", "show", id); !strings.Contains(out, `"space": "cloud"`) || !strings.Contains(out, in.Body) {
+		t.Errorf("show: %s", out)
+	}
+	var h struct {
+		Versions []memory.Version
+		Changes  []memory.LedgerEntry
+	}
+	if err := json.Unmarshal([]byte(runOK(t, "", "history", id, "--json")), &h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Versions) != 4 || len(h.Changes) != 4 || h.Changes[0].Actor != memory.ActorUser {
+		t.Fatalf("%+v", h)
+	}
+	if _, _, code := run(t, "", "revert", h.Changes[0].ID, "--note", "x"); code == 0 {
+		t.Error("남기지 못할 이유를 받았다")
+	}
+	runOK(t, "", "revert", h.Changes[0].ID)
+	if out := runOK(t, "", "why", id, "존댓말로 답해 줘"); strings.Contains(out, "not_found") {
+		t.Errorf("why: %s", out)
+	}
+	runOK(t, "", "remove", id)
+	runOK(t, "", "forget", id, "--yes")
+	if n := len(c.memories(t)); n != 0 {
+		t.Errorf("서버에 %d개가 남았다", n)
+	}
+	if _, _, code := run(t, "", "show", id); code == 0 {
+		t.Error("사본에 남았다")
+	}
+	if n := len(mustList(t, local)); n != 0 {
+		t.Errorf("이 기기의 기억 %d개", n)
+	}
+}
+
+func TestCloudWrite_정리는_클라우드로_가는_폴더의_세션을_건너뛴다(t *testing.T) {
+	_, dir := connectedHome(t)
+	s := seed(t)
+	hook := func(session, cwd string) {
+		t.Setenv("CLAUDE_PROJECT_DIR", cwd)
+		run(t, `{"cwd":"`+cwd+`","session_id":"`+session+`","hook_event_name":"UserPromptSubmit","prompt":"주문 화면을 고쳐 줘"}`, "hook", "prompt")
+	}
+	hook("s-shop", dir)
+	hook("s-else", t.TempDir())
+	count := func() int {
+		d, err := s.LearnDueReadOnly("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Sessions
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	s.Now = laterClock
+	before := count()
+	runOK(t, "", "cloud", "add")
+	if after := count(); before != 2 || after != 1 {
+		t.Errorf("고르기 전 %d, 뒤 %d", before, after)
+	}
+}
+
+// laterClock is a clock an hour ahead: the cleanup leaves the sessions of the last minutes alone.
+func laterClock() time.Time { return time.Now().Add(time.Hour) }

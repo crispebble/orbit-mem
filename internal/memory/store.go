@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +42,9 @@ type Store struct {
 	// first find; one operation uses the two, one at a time.
 	Beside  *Store
 	counted *wordCounts
+	// LearnSkips, when set, is asked once for each look at the sessions a learning cleanup may read; what it gives says of
+	// a session's folder scope whether to leave the session out (its memories go to another space). nil leaves none out.
+	LearnSkips func() func(scope string) bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()
@@ -1655,6 +1657,8 @@ type FindInput struct {
 	Meaning MeaningFunc
 	// recallBy, when set, judges what Meaning gives by its Recall (RecallHitsMeaning).
 	recallBy *RecallBy
+	// beside, when set, is the store whose memories count in the scores too (FindBeside).
+	beside *Store
 	// asked is how this find judges by what Meaning gave; findScored sets it before readFind.
 	asked *meaningJudge
 }
@@ -1711,6 +1715,12 @@ func (s *Store) FindScored(in FindInput) ([]Hit, error) {
 
 // findScored is FindScored with the aliases memories took over, as the scores counted them.
 func (s *Store) findScored(in FindInput) ([]Hit, inherited, error) {
+	found, got, err := s.findRanked(in)
+	return cutHits(found, in.Limit), got, err
+}
+
+// findRanked is all a find gives, in order.
+func (s *Store) findRanked(in FindInput) ([]rankedHit, inherited, error) {
 	// 뜻 점수는 트랜잭션을 열기 전에 받는다: 저장소의 연결은 하나라, 쥔 채 부르면 그동안 다른 op가 기다리고 함수가
 	// 저장소를 읽으면 멈춘다.
 	in.asked = nil
@@ -1833,7 +1843,7 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		if err != nil {
 			return err
 		}
-		found := s.scoresBeside(rk)
+		found := s.scoresBeside(rk, in.beside)
 		step = nil
 		for id, sc := range found {
 			r.scores[id] += weight * sc
@@ -1890,21 +1900,15 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 }
 
 // rankFind filters and orders what a find read. It reads nothing.
-func rankFind(in FindInput, read findRead) []Hit {
+func rankFind(in FindInput, read findRead) []rankedHit {
 	all, scores, empty := read.all, read.scores, read.empty
-	type ranked struct {
-		Hit
-		bin  int     // 점수 칸(ScoreBin): 작은 점수 차는 상태·장소보다 앞서지 않는다
-		key  float64 // 비교용으로 반올림한 점수: 같은 값의 부동소수점 오차가 순위를 가르지 않게
-		here bool
-	}
 	var tags []string
 	for _, t := range in.Tags {
 		if k := TagKey(t); k != "" {
 			tags = append(tags, k)
 		}
 	}
-	var hits []ranked
+	var hits []rankedHit
 	for _, m := range all {
 		if len(in.Kinds) > 0 && !contains(in.Kinds, m.Kind) {
 			continue
@@ -1931,35 +1935,53 @@ func rankFind(in FindInput, read findRead) []Hit {
 				continue
 			}
 		}
-		hits = append(hits, ranked{h, ScoreBin(h.Score), math.Round(h.Score * 1e9), !empty && in.here(m)})
+		hits = append(hits, rankedHit{h, ScoreBin(h.Score), math.Round(h.Score * 1e9), !empty && in.here(m)})
 	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		a, b := hits[i], hits[j]
-		if a.bin != b.bin {
-			return a.bin > b.bin
+	slices.SortStableFunc(hits, rankedHit.compare)
+	return hits
+}
+
+// rankedHit is a Hit with what the order of a find goes by.
+type rankedHit struct {
+	Hit
+	bin  int     // 점수 칸(ScoreBin): 작은 점수 차는 상태·장소보다 앞서지 않는다
+	key  float64 // 비교용으로 반올림한 점수: 같은 값의 부동소수점 오차가 순위를 가르지 않게
+	here bool
+}
+
+func (a rankedHit) compare(b rankedHit) int {
+	first := func(yes bool) int { // yes면 a가 앞이다
+		if yes {
+			return -1
 		}
-		// 현재값을 대체된·치운 기억보다 앞에 둔다(states로 함께 찾을 때).
-		if ca, cb := a.Memory.State == StateCurrent, b.Memory.State == StateCurrent; ca != cb {
-			return ca
-		}
-		if a.here != b.here {
-			return a.here
-		}
-		if a.key != b.key {
-			return a.key > b.key
-		}
-		if a.Memory.UpdatedAt != b.Memory.UpdatedAt {
-			return a.Memory.UpdatedAt > b.Memory.UpdatedAt
-		}
-		return a.Memory.ID < b.Memory.ID
-	})
-	limit := in.Limit
+		return 1
+	}
+	if a.bin != b.bin {
+		return first(a.bin > b.bin)
+	}
+	// 현재값을 대체된·치운 기억보다 앞에 둔다(states로 함께 찾을 때).
+	if ca, cb := a.Memory.State == StateCurrent, b.Memory.State == StateCurrent; ca != cb {
+		return first(ca)
+	}
+	if a.here != b.here {
+		return first(a.here)
+	}
+	if a.key != b.key {
+		return first(a.key > b.key)
+	}
+	if a.Memory.UpdatedAt != b.Memory.UpdatedAt {
+		return first(a.Memory.UpdatedAt > b.Memory.UpdatedAt)
+	}
+	return strings.Compare(a.Memory.ID, b.Memory.ID)
+}
+
+func cutHits(found []rankedHit, limit int) []Hit {
 	if limit <= 0 {
 		limit = 20
 	}
 	var out []Hit
-	for i := 0; i < len(hits) && i < limit; i++ {
-		out = append(out, hits[i].Hit)
+	for i := 0; i < len(found) && i < limit; i++ {
+		out = append(out, found[i].Hit)
 	}
 	return out
 }

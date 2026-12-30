@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,18 +14,14 @@ import (
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 func cloudDir() cloud.Dir { return cloud.In(paths().Home) }
 
-// cloudSpace is the replica for the recall (host.Setup.Cloud), false on a device that is not connected.
+// cloudSpace is the account's space for the recall and the tools (host.Setup.Cloud, mcpserver.Options.Cloud), false on a device that is not connected.
 func cloudSpace() (host.Cloud, bool) {
-	d := cloudDir()
-	a, ok, err := d.Account()
-	if !ok || err != nil {
-		return host.Cloud{}, false
-	}
-	return host.Cloud{DB: d.DB(), Device: a.Device}, true
+	return cloudDir().Space(productsOf)
 }
 
 // How long the commands wait for the server: a person waits for the first, the first sync may bring many memories.
@@ -111,7 +108,11 @@ func cmdConnect(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.note.schema"))
 		return nil
 	}
-	return a.cloudSync(ctx)
+	if err := a.cloudSync(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
+	return nil
 }
 
 func (a *app) cloudSync(ctx context.Context) error {
@@ -172,12 +173,84 @@ type cloudStatus struct {
 	SyncedAt  int64  `json:"syncedAt,omitempty"`
 	TriedAt   int64  `json:"triedAt,omitempty"`
 	Problem   string `json:"problem,omitempty"`
+	// Choice is what goes to the server; nothing else leaves this device.
+	Choice cloud.Choice `json:"choice"`
+}
+
+// cloudChoose adds to or takes from what new memories go to the server. With nothing named it is the repository of this
+// folder.
+func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+	if _, err := connected(d); err != nil {
+		return err
+	}
+	if len(names) == 0 && !all && !personal {
+		names = []string{"repo"}
+	}
+	var scopes []string
+	for _, name := range names {
+		scope, ok := place.ScopeOf(name)
+		if name == "repo" {
+			scope, ok = sessionProject().Scope, true
+		}
+		if !ok || add && !cloud.Choosable(scope) {
+			return fmt.Errorf("%w: %s", cloud.ErrScope, name)
+		}
+		if name := place.ProductOf(scope); add && name != "" {
+			if _, known := productsOf()[name]; !known {
+				fmt.Fprintln(a.stderr, i18n.T("cli.cloud.unknown_product", name))
+			}
+		}
+		scopes = append(scopes, scope)
+	}
+	c, err := d.Choose(func(c *cloud.Choice) error {
+		if all {
+			c.All = add
+		}
+		if personal {
+			c.Personal = add
+		}
+		if add {
+			c.Scopes = append(c.Scopes, scopes...)
+		} else {
+			c.Scopes = slices.DeleteFunc(c.Scopes, func(s string) bool { return slices.Contains(scopes, s) })
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return a.json(c)
+	}
+	fmt.Fprintln(a.stdout, choiceLine(c))
+	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.choice.from_now"))
+	return nil
+}
+
+// choiceLine says in one line what goes to the server.
+func choiceLine(c cloud.Choice) string {
+	if c.All {
+		return i18n.T("cli.cloud.choice.all")
+	}
+	var what []string
+	if c.Personal {
+		what = append(what, i18n.T("cli.cloud.choice.personal"))
+	}
+	for _, s := range c.Scopes {
+		what = append(what, place.AppliesTo(s))
+	}
+	if len(what) == 0 {
+		return i18n.T("cli.cloud.choice.none")
+	}
+	return i18n.T("cli.cloud.choice.some", strings.Join(what, ", "))
 }
 
 // cmdCloud shows the connection, syncs now, and manages the account's devices.
 func cmdCloud(a *app, args []string) error {
 	fs := a.flags("cloud")
 	asJSON := fs.Bool("json", false, i18n.T("flag.json"))
+	all := fs.Bool("all", false, i18n.T("flag.cloud.all"))
+	personal := fs.Bool("personal", false, i18n.T("flag.cloud.personal"))
 	auto := fs.Bool("auto", false, i18n.T("flag.cloud.auto"))
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -192,6 +265,10 @@ func cmdCloud(a *app, args []string) error {
 	ask, end := context.WithTimeout(ctx, cloudAskWait)
 	defer end()
 	switch what := strings.Join(pos[:min(2, len(pos))], " "); {
+	case pos[0] == "add" || pos[0] == "remove":
+		return a.cloudChoose(d, pos[0] == "add", *all, *personal, pos[1:], *asJSON)
+	case *all || *personal:
+		return errUsage
 	case what == "status":
 		return a.cloudStatus(d, *asJSON)
 	case what == "sync" && *auto: // 훅이 띄운 것: 아무도 보지 않는다. 결과는 state.json에 남는다
@@ -267,6 +344,9 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	}
 	st := d.State()
 	out := cloudStatus{Connected: ok, URL: acc.URL, Device: acc.Device, Name: acc.Name, SyncedAt: st.OK, TriedAt: st.At, Problem: st.Error}
+	if out.Choice, err = d.Choice(); err != nil {
+		return err
+	}
 	if s, info, err := memory.OpenRead(d.DB()); err == nil {
 		if info.State == memory.SchemaOK {
 			list, err := s.List(memory.StateCurrent)
@@ -291,6 +371,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	} else {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.synced", out.Memories, clockOf(st.OK)))
 	}
+	fmt.Fprintln(a.stdout, choiceLine(out.Choice))
 	switch st.Error {
 	case "":
 	case cloud.ProblemUnauthorized, cloud.ProblemSchema:

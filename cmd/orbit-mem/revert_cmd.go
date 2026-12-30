@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -34,7 +36,7 @@ func cmdRevert(a *app, args []string) error {
 // session, and tells the result. note is the reason kept on the undo's ledger line. The undo's own session is left empty:
 // the session reverted is not the session the person's command runs in.
 func revertCommand(a *app, pos []string, session, note string, asJSON bool) error {
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
@@ -42,7 +44,12 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
 	var res memory.RevertResult
 	if session != "" {
-		res, err = s.RevertSession(session, who)
+		res, err = t.Revert(mcpserver.RevertIn{Session: session})
+	} else if t.ChangeInCloud(pos[0]) {
+		if note != "" {
+			return i18n.Errorf("cli.revert.cloud_note")
+		}
+		res, err = t.Revert(mcpserver.RevertIn{Change: pos[0]})
 	} else {
 		var d memory.DecideResult
 		if d, err = s.RevertChange(pos[0], who, note); err == nil {
@@ -76,11 +83,25 @@ func cmdRestore(a *app, args []string) error {
 	if err != nil || version <= 0 {
 		return errUsage
 	}
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	if t.InCloud(pos[0]) {
+		out, err := t.Update(mcpserver.UpdateIn{ID: pos[0], Action: "restore", Version: version})
+		if err != nil {
+			return err
+		}
+		if a.wantJSON(*asJSON) {
+			return a.json(out)
+		}
+		fmt.Fprintln(a.stdout, i18n.T("cli.restore.done", out.Memory.ID, version, out.Memory.Version, out.ChangeID))
+		for _, w := range out.Warnings {
+			fmt.Fprintln(a.stdout, w)
+		}
+		return nil
+	}
 	res, err := s.RestoreVersion(pos[0], version, memory.Who{Actor: actorOf("", memory.ActorUser)})
 	if err != nil {
 		return err
@@ -107,7 +128,7 @@ func cmdHistory(a *app, args []string) error {
 	if (len(pos) == 1) == (*session != "") || len(pos) > 1 {
 		return errUsage
 	}
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
@@ -115,6 +136,23 @@ func cmdHistory(a *app, args []string) error {
 	lines, err := s.Ledger(memory.LedgerFilter{})
 	if err != nil {
 		return err
+	}
+	from := s // 이 기억의 판이 있는 곳
+	if replica, end := t.Space(); replica != nil {
+		defer end()
+		theirs, err := replica.Ledger(memory.LedgerFilter{})
+		if err != nil {
+			return err
+		}
+		lines = append(lines, theirs...)
+		slices.SortStableFunc(lines, func(a, b memory.LedgerEntry) int { return cmp.Compare(b.At, a.At) })
+		if *session == "" {
+			if _, err := s.Get(pos[0]); errors.Is(err, memory.ErrNotFound) {
+				if _, err := replica.Get(pos[0]); err == nil {
+					from = replica
+				}
+			}
+		}
 	}
 	var changes []memory.LedgerEntry
 	for _, e := range lines {
@@ -124,7 +162,7 @@ func cmdHistory(a *app, args []string) error {
 	}
 	var versions []memory.Version
 	if *session == "" {
-		if versions, err = s.History(pos[0]); err != nil {
+		if versions, err = from.History(pos[0]); err != nil {
 			return err
 		}
 	}

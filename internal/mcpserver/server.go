@@ -90,6 +90,9 @@ type Options struct {
 	// by the keywords alone. A find that also asks for replaced or removed memories does not call it: it keeps the
 	// order of the keywords. It is called on every find, so a long-lived server follows the settings.
 	Meaning memory.MeaningFunc
+	// Cloud, when set, gives the account's space on a server (cloud.go), false while the device is not connected. It is
+	// asked on every call, so a long-lived server follows a connection made or ended after it started.
+	Cloud func() (Cloud, bool)
 	// Changed, when set, is called once after each write tool that succeeded (memory_save, memory_update,
 	// memory_revert, memory_learn_report, memory_learn_done), before its answer is sent, so it must return at once.
 	Changed func()
@@ -156,10 +159,14 @@ func (o Options) here() place.Place {
 
 // placeIn is the place of this connection's folder by the product map m.
 func (o Options) placeIn(m place.Map) place.Place {
+	return place.In(o.folder(), m)
+}
+
+func (o Options) folder() place.Folder {
 	if o.Folder != nil {
-		return place.In(*o.Folder, m)
+		return *o.Folder
 	}
-	return place.In(place.Folder{Scope: o.Project, Dir: o.Dir, Machine: place.ThisMachine()}, m)
+	return place.Folder{Scope: o.Project, Dir: o.Dir, Machine: place.ThisMachine()}
 }
 
 // recheckRoots are the folders whose files memory_save may read to recheck a verification source
@@ -406,7 +413,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 	}
 	// 어긋남 칸의 보임 판정은 찾기 범위와 별개로 지금 자리를 본다: global로 찾아도 다른 프로젝트 기억의 제목은 싣지 않는다.
 	here := h.o.here()
-	seeFrom := &here
+	seeFrom, cloudFrom := &here, &here
 	switch in.Scope {
 	case "", "here":
 		f.Place = &here
@@ -414,49 +421,86 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 		f.GlobalOnly = true
 	case "all":
 		f.AllProjects = true
-		seeFrom = nil
+		seeFrom, cloudFrom = nil, nil
 	default:
 		r, _ := toolError(fmt.Errorf("scope는 here·global·all입니다"))
 		return r, FindOut{}, nil
 	}
-	ms, err := h.s.Find(f)
+	sp := h.cloud()
+	defer sp.close()
+	var hits []memory.Hit
+	var remote []bool // hits마다: 클라우드 공간의 것인가. 연결하지 않았으면 nil
+	if sp.replica() {
+		// 사본에서는 이 폴더를 그 공간이 부르는 이름으로 찾는다. 의미 점수는 이 기기의 기억에만 있다.
+		products, _ := h.o.products()
+		there := place.In(h.o.folder().On(sp.Device), products)
+		g := f
+		g.Meaning = nil
+		if g.Place != nil {
+			g.Place = &there
+		}
+		if cloudFrom != nil {
+			cloudFrom = &there
+		}
+		hits, remote, err = h.s.FindBeside(f, sp.s, g)
+		if err != nil && hits != nil {
+			err = nil // 사본을 읽지 못해도 이 기기의 기억은 찾는다
+		}
+	} else {
+		hits, err = h.s.FindScored(f)
+	}
 	if err != nil {
 		r, _ := toolError(err)
 		return r, FindOut{}, nil
 	}
-	out := FindOut{Items: []FindItem{}}
-	// 표시는 줄마다 판정만 하고 후계는 읽지 않는다(후계 id는 memory_get과 연결에서 보인다). 판정기는 호출마다 만든다.
-	var v memory.Viewer
-	if marked {
-		v, _ = h.s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠지고 폐기·만료 표시는 그대로다
-	}
-	// 어긋남은 보인 기억 전부를 질의 하나로 읽는다(C-5). 읽지 못하면 표시만 빠진다.
-	ids := make([]string, len(ms))
-	for i, m := range ms {
-		ids[i] = m.ID
-	}
-	// 새 쪽은 보임 판정을 지나고 지금 자리에서 보이는 범위일 때만 싣는다(memory.Viewer.ShownSides). 어긋남이 없으면 주제 머리는
-	// 읽지 않는다.
-	sides, _ := h.s.OpenConflictSides(ids)
-	var cv memory.Viewer
-	if len(sides) > 0 {
-		cv, _ = h.s.Viewer()
-		cv = cv.WithConflictSides(sides)
-	}
-	now := h.s.Now()
-	for _, m := range ms {
-		note, conflict := "", ""
+	out := FindOut{Items: make([]FindItem, len(hits))}
+	draw := func(s *memory.Store, from *place.Place, cloud bool) {
+		var at []int
+		for i := range hits {
+			if (remote != nil && remote[i]) == cloud {
+				at = append(at, i)
+			}
+		}
+		if len(at) == 0 {
+			return
+		}
+		// 표시는 줄마다 판정만 하고 후계는 읽지 않는다(후계 id는 memory_get과 연결에서 보인다). 판정기는 호출마다 만든다.
+		var v memory.Viewer
 		if marked {
-			note = whyNote(v.Why(m))
+			v, _ = s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠지고 폐기·만료 표시는 그대로다
 		}
-		current := note == ""
-		if current && len(sides) > 0 { // 현재 값에만 붙인다
-			conflict = conflictNote(cv.ShownSides(m.ID, seeFrom))
+		// 어긋남은 보인 기억 전부를 질의 하나로 읽는다(C-5). 읽지 못하면 표시만 빠진다.
+		ids := make([]string, len(at))
+		for i, n := range at {
+			ids[i] = hits[n].Memory.ID
 		}
-		if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
-			note = reviewNote
+		// 새 쪽은 보임 판정을 지나고 지금 자리에서 보이는 범위일 때만 싣는다(memory.Viewer.ShownSides). 어긋남이 없으면 주제 머리는
+		// 읽지 않는다.
+		sides, _ := s.OpenConflictSides(ids)
+		var cv memory.Viewer
+		if len(sides) > 0 {
+			cv, _ = s.Viewer()
+			cv = cv.WithConflictSides(sides)
 		}
-		out.Items = append(out.Items, findItemWith(m, detail, note, conflict))
+		now := h.s.Now()
+		for _, n := range at {
+			m, note, conflict := hits[n].Memory, "", ""
+			if marked {
+				note = whyNote(v.Why(m))
+			}
+			current := note == ""
+			if current && len(sides) > 0 { // 현재 값에만 붙인다
+				conflict = conflictNote(cv.ShownSides(m.ID, from))
+			}
+			if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
+				note = reviewNote
+			}
+			out.Items[n] = findItemWith(m, detail, note, conflict)
+		}
+	}
+	draw(h.s, seeFrom, false)
+	if sp.replica() {
+		draw(sp.s, cloudFrom, true)
 	}
 	out.Items = h.withBridge(out.Items, in, states, here, detail, f.Limit) // 읽기 다리: 호스트 기억 파일 줄(bridge.go)
 	return nil, out, nil
@@ -485,9 +529,22 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		return r, out, nil
 	}
 	// 판정기는 호출마다 만든다: 만든 시각과 주제 머리가 고정되므로 오래 사는 서버가 쥐지 않는다.
-	v, _ := h.s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠진다
-	peers := h.peers(v)
-	cv, _ := v.WithConflicts(in.IDs) // 어긋남은 읽을 기억 전부를 질의 하나로 읽는다(C-5). 연결의 상대에는 붙이지 않는다
+	type reader struct {
+		handlers
+		v, cv memory.Viewer
+		peers linkPeers
+	}
+	read := func(h handlers) *reader {
+		r := &reader{handlers: h}
+		r.v, _ = h.s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠진다
+		r.peers = h.peers(r.v)
+		r.cv, _ = r.v.WithConflicts(in.IDs) // 어긋남은 읽을 기억 전부를 질의 하나로 읽는다(C-5). 연결의 상대에는 붙이지 않는다
+		return r
+	}
+	mine := read(h)
+	var theirs *reader // 클라우드 공간의 기억이 있을 때 만든다
+	sp := h.cloud()
+	defer sp.close()
 	for _, id := range in.IDs {
 		if memory.IsBridgeID(id) { // 읽기 다리의 호스트 기억 파일(bridge.go)
 			v, err := h.bridgeGet(id, in.Full)
@@ -498,24 +555,36 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 			out.Items = append(out.Items, v)
 			continue
 		}
+		from := mine
 		m, err := h.s.Get(id)
+		if errors.Is(err, memory.ErrNotFound) && sp.replica() {
+			if there, terr := sp.s.Get(id); terr == nil {
+				if theirs == nil {
+					theirs = read(h.at(sp))
+				}
+				m, err, from = there, nil, theirs
+			}
+		}
 		if err != nil {
 			r, _ := toolError(err)
 			return r, out, nil
 		}
-		vis := v.Of(m)
+		vis := from.v.Of(m)
 		successor := vis.Successor
 		if vis.Why == memory.WhyOlder {
-			successor = v.Superseding(m)
+			successor = from.v.Superseding(m)
 		}
 		conflict, review := "", ""
 		if vis.Why == memory.WhyCurrent { // 읽는 id마다 범위는 보지 않는다: id로 직접 읽는 도구라 보임 판정만 본다
-			conflict = conflictNote(cv.ShownSides(m.ID, nil))
+			conflict = conflictNote(from.cv.ShownSides(m.ID, nil))
 			if vis.ReviewDue {
 				review = reviewNote
 			}
 		}
-		out.Items = append(out.Items, memoryViewReview(m, noticeOf(m, vis.Why, successor), conflict, review, peers, in.Full))
+		out.Items = append(out.Items, memoryViewReview(m, noticeOf(m, vis.Why, successor), conflict, review, from.peers, in.Full))
+		if from != mine {
+			out.Items[len(out.Items)-1].Space = SpaceCloud
+		}
 		if in.Full && len(m.Aliases) > 0 {
 			if out.Aliases == nil {
 				out.Aliases = map[string][]string{}
@@ -526,7 +595,7 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 			if out.History == nil {
 				out.History = map[string][]VersionView{}
 			}
-			out.History[id] = h.versionViews(id)
+			out.History[id] = from.versionViews(id)
 		}
 	}
 	return nil, out, nil
@@ -688,6 +757,8 @@ type MemoryOut struct {
 	Conflicts  []string `json:"conflicts,omitempty"`
 	// Warnings are what the caller should check: the applies-to it got, an old input name (S3 명세 2.4·2.5).
 	Warnings []string `json:"warnings,omitempty"`
+	// Space is where the memory is (SpaceDevice, SpaceCloud); empty on a device that is not connected to a server.
+	Space string `json:"space,omitempty"`
 }
 
 // errOtherComputer: 폴더 경로를 git으로 풀 수 있는 것은 그 폴더가 있는 컴퓨터뿐이다(memory.Store.LocalFiles).
@@ -812,9 +883,6 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 		return "", "", nil, fmt.Errorf("%w: scope(옛 이름 %s)와 appliesTo(%s)가 다릅니다. appliesTo 하나만 주세요", memory.ErrInvalid, oldScope, applies)
 	}
 	switch name := place.ProductOf(scope); {
-	case scope == memory.ScopeGlobal:
-		core, _ := h.s.Core(memory.ScopeGlobal)
-		warns = append(warns, fmt.Sprintf("user: 모든 일(모든 저장소·제품)에 적용됩니다. 맞는지 확인하세요 — 한 제품의 일이면 appliesTo product. 지금 user 상시 핵심 %d/3,000자", memory.CoreUsed(core)))
 	case name != "":
 		// 폴더를 판정한 컴퓨터의 제품 지도는 여기 없다: 그 지도에 없는 이름인지는 그쪽이 알린다.
 		if _, ok := products[name]; !ok && perr == nil && h.o.Folder == nil {
@@ -822,6 +890,15 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 		}
 	}
 	return scope, lb, warns, nil
+}
+
+// everywhere is the warning of a memory that applies to all work, with how full the core of h's store is.
+func (h handlers) everywhere(scope string) []string {
+	if scope != memory.ScopeGlobal {
+		return nil
+	}
+	core, _ := h.s.Core(memory.ScopeGlobal)
+	return []string{fmt.Sprintf("user: 모든 일(모든 저장소·제품)에 적용됩니다. 맞는지 확인하세요 — 한 제품의 일이면 appliesTo product. 지금 user 상시 핵심 %d/3,000자", memory.CoreUsed(core))}
 }
 
 // joinQuote keeps the excerpts of a quote source, its excerpt and more (V-7), one per line in its excerpt. A
@@ -852,6 +929,16 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
+	sp := h.cloud()
+	defer sp.close()
+	remote := sp != nil && sp.Broken == nil && sp.takes(scope)
+	if sp != nil && sp.Broken != nil { // 어디에 둘지 모른다
+		r, _ := toolError(sp.Broken)
+		return r, SaveOut{}, nil
+	}
+	if !remote { // 서버가 제 공간의 것으로 알린다
+		warns = append(warns, h.everywhere(scope)...)
+	}
 	warns = append(ruleAppliesDefault(in, scope), warns...)
 	if in.Source.Kind == memory.SourceQuote && len(quoteTexts(in.Source.Excerpt, in.Source.Excerpts)) == 0 {
 		r, _ := toolError(fmt.Errorf("quote 출처에는 사용자 말 그대로(excerpt)가 필요합니다"))
@@ -861,9 +948,11 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
 		return r, SaveOut{}, nil
 	}
-	if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
-		r, _ := toolError(err)
-		return r, SaveOut{}, nil
+	if !remote {
+		if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
+			r, _ := toolError(err)
+			return r, SaveOut{}, nil
+		}
 	}
 	if err := h.checkClaim(in.Kind, in.Body); err != nil {
 		r, _ := toolError(err)
@@ -910,10 +999,22 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
+	if remote {
+		out, err := h.cloudSave(sp, in, si)
+		if err != nil {
+			r, _ := toolError(err)
+			return r, SaveOut{}, nil
+		}
+		out.Rewrites, out.Warnings = join(rewrites, out.Rewrites), join(warns, out.Warnings)
+		return nil, out, nil
+	}
 	out, err := h.tidy(in, si)
 	if err != nil {
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
+	}
+	if sp != nil {
+		out.Space = SpaceDevice
 	}
 	h.changed()
 	out.Rewrites, out.Warnings = rewrites, append(warns, out.Warnings...)
@@ -1156,6 +1257,19 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		r, _ := toolError(err)
 		return r, MemoryOut{}, nil
 	}
+	sp := h.cloud()
+	defer func() { sp.close() }()
+	if h.owns(sp, hasMemory(in.ID)) {
+		out, err := h.cloudUpdate(sp, in)
+		if err != nil {
+			return fail(err)
+		}
+		return nil, out, nil
+	}
+	where := ""
+	if sp != nil {
+		where = SpaceDevice
+	}
 	if err := h.checkLinks(in.ID, linkIDs(in.Link)...); err != nil {
 		return fail(err)
 	}
@@ -1178,7 +1292,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			return fail(err)
 		}
 		h.changed()
-		return nil, MemoryOut{Memory: m, ChangeID: change}, nil
+		return nil, MemoryOut{Memory: m, ChangeID: change, Space: where}, nil
 	}
 	who := h.o.who("", "")
 	if in.ReviewAfterDays != 0 {
@@ -1233,7 +1347,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 				return fail(serr)
 			}
 			u.Scope, u.Project = &sc, &label
-			warns = append(warns, w...)
+			warns = append(append(warns, w...), h.everywhere(sc)...)
 		}
 		if in.Action == actionRemove {
 			state := memory.StateRemoved
@@ -1275,7 +1389,7 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 	}
 	warns = append(warns, reviewWarnings(m, in.ReviewAfterDays, h.s.Now())...)
 	h.changed()
-	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change}, nil
+	return nil, MemoryOut{Memory: m, Warnings: warns, ChangeID: change, Space: where}, nil
 }
 
 // RevertIn is memory_revert's input: a change (the changeId of a save or an update) or a session, one of them.
@@ -1296,9 +1410,18 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 	who := h.o.who("", "")
 	var res memory.RevertResult
 	var err error
-	if change != "" {
+	sp := h.cloud()
+	defer func() { sp.close() }()
+	switch {
+	case change != "" && h.owns(sp, hasChange(change)):
+		res, err = h.cloudRevert(sp, RevertIn{Change: change})
+	case change != "":
 		res, err = h.s.Revert(change, who)
-	} else {
+	case sp.replica() && hasSession(session)(sp.s) && hasSession(session)(h.s):
+		res, err = h.revertBoth(sp, session)
+	case h.owns(sp, hasSession(session)):
+		res, err = h.cloudRevert(sp, RevertIn{Session: session})
+	default:
 		res, err = h.s.RevertSession(session, who)
 	}
 	if err != nil {

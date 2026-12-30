@@ -22,7 +22,7 @@ const metaLearnAlertTold = "learn.alert_told"
 // on a store opened read only.
 func (s *Store) LearnDueReadOnly(host string) (LearnDueInfo, error) {
 	now := s.nowMs()
-	d, err := learnDueTx(s.db, host, now)
+	d, err := s.learnDueTx(s.db, host, now)
 	if err != nil {
 		return d, err
 	}

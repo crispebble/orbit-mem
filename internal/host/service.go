@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -52,17 +53,14 @@ type Setup struct {
 	// write (memory.Store.LocalFiles) and a request's cwd is a folder it may resolve with git. A server leaves it off:
 	// a request with a cwd then has to say where it is (Request.Where).
 	LocalFiles bool
-	// Cloud gives the replica of the memories the account keeps on its server; the recall operations read it beside DB.
-	// It is asked once an operation. nil, false, or a replica this binary cannot read is this computer's memories alone.
+	// Cloud gives the replica of the memories the account keeps on its server; the recall operations read it beside DB,
+	// and a call reads and writes it (mcpserver.Cloud). It is asked at each use. nil, false, or a replica this binary cannot read is this computer's memories alone.
 	Cloud func() (Cloud, bool)
 	Now   func() time.Time // 기억 저장소의 시계와 활동 시각의 기본값. 없으면 time.Now
 }
 
-// Cloud is where a device keeps the replica of its account's memories, and which device it is there.
-type Cloud struct {
-	DB     string
-	Device string // 서버가 준 기기 id. 원격이 없는 폴더의 기억을 다른 기기의 것과 가른다
-}
+// Cloud is the account's space on a server: its replica on this device and the way to write there.
+type Cloud = mcpserver.Cloud
 
 // Options are the choices of one run that the JSON contract does not carry.
 type Options struct {

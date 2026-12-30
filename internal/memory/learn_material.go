@@ -317,7 +317,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 			return LearnMaterial{}, false, err
 		}
 	}
-	all, err := learnReadsOf(s.db, run, horizon)
+	all, err := s.learnReadsOf(s.db, run, horizon)
 	if err != nil {
 		return LearnMaterial{}, false, err
 	}
@@ -413,7 +413,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 // repeatLearnPage gives a page that was given before, from what was recorded of it. A session whose words can no longer
 // be read, or no longer fit, has what was recorded of it taken back: the next run gives them.
 func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, error) {
-	all, err := learnReadsOf(s.db, run, run.sinceAt)
+	all, err := s.learnReadsOf(s.db, run, run.sinceAt)
 	if err != nil {
 		return LearnMaterial{}, err
 	}
