@@ -45,6 +45,13 @@ func (w *web) identity(token string) Identity {
 	return id
 }
 
+// takesNoToken says whether a route of need n looks at no token: web_test.go asks the pages, and oauth_test.go the paths of the
+// authorization server. A new need is not among them, so its routes are asked with the
+// tokens of the devices until it is put here on purpose.
+func takesNoToken(n need) bool {
+	return n == needPublic || n == needPage || n == needWeb || n == needOAuth
+}
+
 // rowsOf is every row of every table, by "table rowid-or-place", but those skip takes away.
 func rowsOf(t *testing.T, db *sql.DB, skip func(table string, row map[string]any) bool) map[string]string {
 	t.Helper()
@@ -197,7 +204,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		w.clock.t = w.clock.t.Add(2 * time.Minute) // 마지막 사용을 적는 때와 분당 횟수를 넘긴다
 		for _, rt := range w.server.routes() {
 			list, known := attempts[rt.pattern]
-			if rt.need == needPublic || rt.need.published() { // 화면은 기기 토큰을 보지 않는다(web_test.go)
+			if takesNoToken(rt.need) {
 				continue
 			}
 			if !known {
@@ -272,7 +279,7 @@ func TestRoutes_필요한_권한을_적지_않은_길은_서버를_만들지_못
 	if made(route{pattern: "GET /v1/new", handle: h}) {
 		t.Error("권한을 적지 않은 길이 더해졌다")
 	}
-	if made(route{pattern: "GET /v1/new", need: needWeb + 1, handle: h}) {
+	if made(route{pattern: "GET /v1/new", need: needOAuth + 1, handle: h}) {
 		t.Error("모르는 권한의 길이 더해졌다")
 	}
 	if !made(route{pattern: "GET /v1/new", need: needRead, handle: h}) {
@@ -314,9 +321,13 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		needRead:   {"GET " + cloudapi.PathChanges, "POST " + cloudapi.PathCall},
 		needSelf:   {"DELETE " + cloudapi.PathDevices + "/{id}"},
 		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
-		needPage: {"GET /login", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout", "POST /password"},
+		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout",
+			"POST /oauth/authorize", "POST /password"},
 		needWeb: {"GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
 			"POST /connections/{id}/access", "POST /connections/{id}/revoke"},
+		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
+		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
+			"POST /oauth/revoke", "POST /oauth/token"},
 	}
 	got := map[need][]string{}
 	for _, rt := range (&Server{}).routes() {
@@ -902,7 +913,7 @@ func TestHTTP_앱의_토큰은_기기의_길을_지나지_못한다(t *testing.T
 		t.Fatal(err)
 	}
 	for _, rt := range w.server.routes() {
-		if rt.need == needPublic || rt.need.published() {
+		if takesNoToken(rt.need) {
 			continue
 		}
 		method, path, _ := strings.Cut(rt.pattern, " ")

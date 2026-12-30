@@ -38,9 +38,11 @@ type Server struct {
 	spaces   *spaces
 	calls    limiter
 	codes    limiter
+	tokens   limiter // oauth.go
 	log      *log.Logger
 	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
 	public   *PublicURL   // 없으면 공개 주소의 길이 없다
+	apps     *appList
 }
 
 // New is a Server on the data folder dir. logs may be nil.
@@ -52,7 +54,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	s := &Server{accounts: accounts, log: logs,
 		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
-		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now}}
+		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
+		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},
+		apps:   newAppList(now, logs)}
 	for _, o := range opts {
 		o(s)
 	}
@@ -72,6 +76,13 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
+}
+
+// logDevice has the log say which connection the request of w was for.
+func logDevice(w http.ResponseWriter, device string) {
+	if sw, ok := w.(*statusWriter); ok {
+		sw.device = device
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

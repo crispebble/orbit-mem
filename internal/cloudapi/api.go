@@ -21,8 +21,25 @@ const (
 	PathCodes   = "/v1/codes"
 )
 
-// LoginClient is the client_id of the login of a computer at the authorization server of orbit-mem-server.
-const LoginClient = "orbit-mem-cli"
+// The login of a computer (OAuth 2.1 with PKCE). PathServerInfo is the document of the authorization server (RFC 8414): a
+// server of before 0.28, or one without a public address, answers it with 404. LoginClient is the client_id.
+const (
+	PathServerInfo = "/.well-known/oauth-authorization-server"
+	LoginClient    = "orbit-mem-cli"
+)
+
+// LoginOut is the answer of the token endpoint to the login of a computer. Token is given here only and has no end.
+type LoginOut struct {
+	Token     string `json:"access_token"`
+	TokenType string `json:"token_type"` // Bearer
+	Scope     string `json:"scope"`
+	Device    string `json:"device"`
+	Access    string `json:"access"`  // AccessRead나 AccessWrite
+	Account   string `json:"account"` // 계정 id. 다시 로그인할 때 같은 계정인지 본다
+	Server    string `json:"server"`  // 아래 셋은 ConnectOut과 같다
+	Schema    int    `json:"schema"`
+	Contract  int    `json:"contract"`
+}
 
 // Query parameters of PathChanges.
 const (

@@ -17,6 +17,8 @@
   "server.device.line_revoked": "%s  %s  %s  %s  last used %s  revoked",
   "server.device.none": "The account %s has no devices",
   "server.device.revoked": "Revoked the device %s. The copy left on it cannot be deleted from here",
+  "server.err.app": "give --app the https address of the app's metadata document (such as https://app.example.com/client.json)",
+  "server.err.app_id": "give --app-id as id=return address (such as my-app=https://app.example.com/callback). The address must be https, or http of this computer (127.0.0.1, [::1], localhost)",
   "server.err.backup_busy": "another backup is running. Try again when it has ended",
   "server.err.backup_keep": "--backup-keep must be 0 or more",
   "server.err.backup_name": "%s has no such copy. See the names with backup list",

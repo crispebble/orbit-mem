@@ -21,13 +21,14 @@ const (
 	needApp         // 앱의 토큰(원격 MCP)
 	needPage        // 브라우저의 화면. 로그인 없이 연다
 	needWeb         // 브라우저의 화면. 웹 로그인이 있어야 한다
+	needOAuth       // 앱과 컴퓨터의 프로그램이 부르는 인증 서버의 길. 화면이 아니고, 토큰 없이 연다
 )
 
 // published says whether a route of this need lives at the public address: a server without one has no such route.
-func (n need) published() bool { return n == needPage || n == needWeb }
+func (n need) published() bool { return n == needPage || n == needWeb || n == needOAuth }
 
-// deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic or needPage route, and on a
-// needWeb route has only the User of the web session.
+// deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic, needPage or needOAuth route, and
+// on a needWeb route has only the User of the web session.
 type deviceHandler func(w http.ResponseWriter, r *http.Request, id Identity)
 
 // route is one path of the server. Every path is one, with what it needs: nothing is added to the mux by another way.
@@ -62,6 +63,14 @@ func (s *Server) routes() []route {
 		{"POST /connections/{id}/access", needWeb, s.changeAccessPage},
 		{"GET /connections/{id}/revoke", needWeb, s.revokePage},
 		{"POST /connections/{id}/revoke", needWeb, s.endConnection},
+
+		{"GET " + pathResourceInfo, needOAuth, s.resourceInfo},
+		{"GET " + pathResourceInfo + pathMCP, needOAuth, s.resourceInfo},
+		{"GET " + cloudapi.PathServerInfo, needOAuth, s.serverInfo},
+		{"GET " + consentPath, needPage, s.authorizePage},
+		{"POST " + consentPath, needPage, s.authorize},
+		{"POST " + pathToken, needOAuth, s.token},
+		{"POST " + pathRevoke, needOAuth, s.revokeToken},
 	}
 }
 
@@ -86,6 +95,8 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { rt.handle(w, r, Identity{}) }
 	case needPage, needWeb:
 		return s.guardPage(rt)
+	case needOAuth:
+		return s.guardOAuth(rt)
 	case needRead, needWrite, needSelf:
 		return func(w http.ResponseWriter, r *http.Request) {
 			if id, ok := s.device(w, r, rt.need); ok {
@@ -112,9 +123,7 @@ func (s *Server) device(w http.ResponseWriter, r *http.Request, n need) (Identit
 		s.fail(w, err)
 		return Identity{}, false
 	}
-	if sw, ok := w.(*statusWriter); ok {
-		sw.device = id.Device
-	}
+	logDevice(w, id.Device)
 	w.Header().Set(cloudapi.HeaderAccess, string(id.Access))
 	if !s.calls.allow(id.Device) {
 		writeError(w, http.StatusTooManyRequests, cloudapi.CodeTooMany, "")

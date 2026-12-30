@@ -17,6 +17,8 @@
   "server.device.line_revoked": "%s  %s  %s  %s  마지막 사용 %s  끊음",
   "server.device.none": "%s 계정에 연결한 기기가 없습니다",
   "server.device.revoked": "기기 %s를 끊었습니다. 그 기기에 남은 사본은 지울 수 없습니다",
+  "server.err.app": "--app에는 앱 정보의 https 주소를 주세요(https://app.example.com/client.json 꼴)",
+  "server.err.app_id": "--app-id는 이름=돌아갈 주소로 주세요(my-app=https://app.example.com/callback 꼴). 주소는 https거나 이 컴퓨터(127.0.0.1, [::1], localhost)의 http여야 합니다",
   "server.err.backup_busy": "다른 백업이 돌고 있습니다. 끝난 뒤 다시 해 주세요",
   "server.err.backup_keep": "--backup-keep은 0 이상의 수로 주세요",
   "server.err.backup_name": "%s에 그런 사본이 없습니다. backup list로 이름을 확인해 주세요",

@@ -60,6 +60,8 @@
   "web.password.submit": "Set password",
   "web.password.title": "Set a password",
   "web.password.to_login": "Back to log in",
+  "web.problem.app": "This app is not on the list of apps this server trusts, so it was not connected.",
+  "web.problem.app_unread": "The app's information could not be read. Try again in a moment.",
   "web.problem.back": "To the connections",
   "web.problem.cross": "The request came from another site, so it was not accepted. Open the page again and retry.",
   "web.problem.form_bad": "What was sent could not be read. Open the page again and retry.",

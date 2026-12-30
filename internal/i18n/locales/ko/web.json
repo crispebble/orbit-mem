@@ -60,6 +60,8 @@
   "web.password.submit": "비밀번호 정하기",
   "web.password.title": "비밀번호 정하기",
   "web.password.to_login": "로그인으로 돌아가기",
+  "web.problem.app": "이 서버가 믿는 앱의 목록에 없어 연결하지 않습니다.",
+  "web.problem.app_unread": "앱의 정보를 읽지 못했습니다. 잠시 뒤 다시 해 주세요.",
   "web.problem.back": "연결 목록으로",
   "web.problem.cross": "다른 사이트에서 온 요청이라 받지 않았습니다. 이 화면을 다시 열고 해 주세요.",
   "web.problem.form_bad": "보낸 내용을 읽지 못했습니다. 화면을 다시 열고 해 주세요.",
