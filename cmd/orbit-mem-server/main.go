@@ -1,6 +1,7 @@
-// Command orbit-mem-server keeps the memories of several people, a space each, for their devices. The person who runs
-// the server makes and removes accounts here, chooses its admins and how others sign up, with the commands. A password is
-// never given to a command, only the code with which its owner sets it.
+// Command orbit-mem-server keeps the memories of several people, a space each, for their devices. A server without an
+// account shows, when it starts, a link with which the first admin is made in a browser within five minutes. The person who
+// runs the server makes and removes accounts here, chooses its admins and how others sign up, with the commands. A password
+// is never given to a command, only the code with which its owner sets it.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -28,6 +30,7 @@ type app struct {
 	stdin          io.Reader // 되돌릴 수 없는 명령의 물음에 답하는 곳
 	stdout, stderr io.Writer
 	getenv         func(string) string
+	findIP         func() (netip.Addr, bool) // nil이면 server.FindIP
 }
 
 type command struct {
@@ -45,6 +48,7 @@ type options struct {
 	publicURL         string   // serve
 	apps, appIDs      []string // serve
 	noApps            bool     // serve
+	proxies           []string // serve
 	yes               bool     // restore, user delete
 	readOnly          bool     // user add, user code
 }
@@ -133,13 +137,14 @@ func (a *app) run(c command, args []string) error {
 	fs.StringVar(&o.data, "data", a.getenv(dataEnv), i18n.T("server.flag.data", dataEnv))
 	fs.BoolVar(&o.json, "json", false, i18n.T("server.flag.json"))
 	if c.name == "serve" {
-		fs.StringVar(&o.listen, "listen", defaultListen, i18n.T("server.flag.listen"))
+		fs.StringVar(&o.listen, "listen", "", i18n.T("server.flag.listen"))
 		fs.StringVar(&o.cert, "tls-cert", "", i18n.T("server.flag.tls_cert"))
 		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
 		fs.IntVar(&o.keep, "backup-keep", server.BackupKeep, i18n.T("server.flag.backup_keep"))
 		fs.StringVar(&o.publicURL, "public-url", "", i18n.T("server.flag.public_url"))
 		fs.Func("app", i18n.T("server.flag.app"), func(v string) error { o.apps = append(o.apps, v); return nil })
 		fs.Func("app-id", i18n.T("server.flag.app_id"), func(v string) error { o.appIDs = append(o.appIDs, v); return nil })
+		fs.Func("trusted-proxy", i18n.T("server.flag.trusted_proxy"), func(v string) error { o.proxies = append(o.proxies, v); return nil })
 		fs.BoolVar(&o.noApps, "no-apps", false, i18n.T("server.flag.no_apps"))
 	}
 	if c.name == "user add" || c.name == "user code" {

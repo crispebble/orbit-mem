@@ -438,7 +438,7 @@ func servedOnce(t *testing.T, dir string) string {
 	var logs syncBuffer
 	ended := make(chan error, 1)
 	go func() {
-		ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
+		ended <- listenAndServe(ctx, &app{stdout: &logs, stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
 	}()
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), "127.0.0.1:") && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 	}
