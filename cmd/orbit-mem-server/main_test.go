@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
@@ -233,6 +235,68 @@ func TestServe_적은_앱을_믿는다(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "app "+unread+": ") {
 		t.Errorf("읽지 못한 까닭이 기록에 없다:\n%s", logs.String())
+	}
+}
+
+func TestRun_serve는_no_apps를_받는다(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		var got options
+		args := []string{"--public-url", "https://mem.example.com"}
+		if on {
+			args = append(args, "--no-apps")
+		}
+		c := command{name: "serve", usage: "usage.server.serve", run: func(_ *app, o options, _ []string) error { got = o; return nil }}
+		if err := (&app{stderr: io.Discard, getenv: func(string) string { return "" }}).run(c, args); err != nil || got.noApps != on {
+			t.Errorf("%v: %v %v", on, got.noApps, err)
+		}
+	}
+	if !strings.Contains(i18n.T("usage.server.serve"), "--no-apps") {
+		t.Error("사용법에 없다")
+	}
+}
+
+// --no-apps는 앱의 길만 닫는다: 앱이 읽는 문서와 /mcp가 없고, 로그인 화면과 컴퓨터의 길은 그대로다.
+func TestServe_앱을_받지_않으면_mcp만_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for _, off := range []bool{false, true} {
+		dir := t.TempDir()
+		s, err := server.OpenAccounts(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := "http://" + l.Addr().String()
+		ctx, cancel := context.WithCancel(context.Background())
+		var logs bytes.Buffer
+		ended := make(chan error, 1)
+		go func() {
+			ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, publicURL: at, noApps: off, appIDs: []string{"one=https://app.example.com/cb"}}, l)
+		}()
+		for path, want := range map[string][2]int{"/mcp": {401, 404}, "/.well-known/oauth-protected-resource/mcp": {200, 404}, "/login": {200, 200}, "/v1/changes": {401, 401},
+			"/.well-known/oauth-authorization-server": {200, 200}} {
+			ask := http.Get
+			if path == "/mcp" {
+				ask = func(url string) (*http.Response, error) {
+					return http.Post(url, "application/json", strings.NewReader("{}"))
+				}
+			}
+			res, err := ask(at + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if i := map[bool]int{false: 0, true: 1}[off]; res.StatusCode != want[i] {
+				t.Errorf("앱을 받지 않음 %v, %s: %d", off, path, res.StatusCode)
+			}
+		}
+		cancel()
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+		s.Close()
 	}
 }
 

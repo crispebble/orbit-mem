@@ -37,6 +37,10 @@ type Store struct {
 	// local product set it. Off, the default, is a server: the paths are those of another computer, and a path the
 	// caller names must never reach the server's own disk.
 	LocalFiles bool
+	// Guarded says that the writer is an app, whose words may be those of someone else: no write changes the core memories or
+	// the ones that come before a tool call (ErrKeepCore, ErrKeepTools), and what it writes never reads as the user's own
+	// words (guard.go). Off, the default, is every other writer. Set it before the first write.
+	Guarded bool
 	// Beside is a store whose memories are looked for with this one's and shown in one list: the scores of a find then
 	// weigh the words by the memories of both, so those of the two can be compared (beside.go). Set on both, before the
 	// first find; one operation uses the two, one at a time.
@@ -563,27 +567,21 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if err != nil {
 		return Memory{}, rep, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Memory{}, rep, err
-	}
-	defer tx.Rollback()
-	cs := beginChange(tx)
-	defer cs.close(tx)
-	id, rep, err := s.saveTx(tx, in, given)
-	if err != nil {
-		return Memory{}, rep, err
-	}
-	if rep.Replayed == nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+	var id string
+	err = s.inTx(func(tx *sql.Tx) error {
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		var err error
+		if id, rep, err = s.saveTx(tx, in, given); err != nil || rep.Replayed != nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+			return err
+		}
 		change, who := in.ledgerChange()
 		if err := rep.finish(s, tx, cs, change, who); err != nil {
-			return Memory{}, rep, err
+			return err
 		}
-		if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
-			return Memory{}, rep, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		return keepChangeTx(tx, in.Idem, rep.ChangeID)
+	})
+	if err != nil {
 		return Memory{}, rep, err
 	}
 	m, err := s.Get(id)
@@ -1242,55 +1240,52 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	if err := in.Idem.validate(); err != nil {
 		return Memory{}, rep, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Memory{}, rep, err
-	}
-	defer tx.Rollback()
-	if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil {
-		return Memory{}, rep, err
-	}
-	if rep.Replayed != nil {
-		if err := tx.Commit(); err != nil {
-			return Memory{}, rep, err
+	var m Memory
+	var post *updatePost
+	err := s.inTx(func(tx *sql.Tx) error {
+		var err error
+		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
+			return err
 		}
-		m, err := s.Get(rep.Replayed.MemoryID)
-		return m, rep, err
-	}
-	cs := beginChange(tx)
-	defer cs.close(tx)
-	m, post, err := s.update(tx, in)
-	if err != nil {
-		return m, rep, err
-	}
-	if err := relinkTx(tx, in.ID, in.Link, in.Unlink, s.nowMs()); err != nil {
-		return m, rep, err
-	}
-	kind := in.changeKind
-	if kind == "" {
-		kind = ChangeUpdate
-		if in.State != nil && *in.State == StateRemoved {
-			kind = ChangeRemove
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if m, post, err = s.update(tx, in); err != nil {
+			return err
 		}
-	}
-	// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
-	if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
-		return m, rep, err
-	}
-	if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
-		return m, rep, err
-	}
-	for _, id := range cs.order {
-		if b := cs.before[id]; id != in.ID && b.State == StateCurrent {
-			if cur, err := getTx(tx, id); err == nil && cur.State == StateSuperseded {
-				rep.Superseded = append(rep.Superseded, id)
+		if err := relinkTx(tx, in.ID, in.Link, in.Unlink, s.nowMs()); err != nil {
+			return err
+		}
+		kind := in.changeKind
+		if kind == "" {
+			kind = ChangeUpdate
+			if in.State != nil && *in.State == StateRemoved {
+				kind = ChangeRemove
 			}
 		}
+		// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
+		if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
+			return err
+		}
+		if err := keepChangeTx(tx, in.Idem, rep.ChangeID); err != nil {
+			return err
+		}
+		for _, id := range cs.order {
+			if b := cs.before[id]; id != in.ID && b.State == StateCurrent {
+				if cur, err := getTx(tx, id); err == nil && cur.State == StateSuperseded {
+					rep.Superseded = append(rep.Superseded, id)
+				}
+			}
+		}
+		if len(cs.dropped) > 0 {
+			rep.Unpinned = cs.dropped[0].Memory
+		}
+		return nil
+	})
+	if err != nil {
+		return m, rep, err
 	}
-	if len(cs.dropped) > 0 {
-		rep.Unpinned = cs.dropped[0].Memory
-	}
-	if err := tx.Commit(); err != nil {
+	if rep.Replayed != nil {
+		m, err := s.Get(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
 	if post != nil {

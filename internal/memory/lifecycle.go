@@ -6,6 +6,7 @@ package memory
 // 오래 쓰지 않은 후보는 낡음이 된다.
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -221,19 +222,23 @@ func (h TopicHeads) Superseding(m Memory) string {
 // system never leads (it takes
 // no topic's place): saves are confirmed whatever their source, so without this a web page saved
 // last would hide the user's rule of the same topic, pinned or not.
-func (s *Store) TopicHeads() (TopicHeads, error) {
+func (s *Store) TopicHeads() (TopicHeads, error) { return topicHeadsTx(s.db, s.nowMs(), "") }
+
+// topicHeadsTx is TopicHeads at now, of the memories that where picks (SQL that begins with AND, with its
+// args; "" is all).
+func topicHeadsTx(q querier, now int64, where string, args ...any) (TopicHeads, error) {
 	// 출처 등급을 먼저 다 읽는다: 줄을 연 채 다른 질의를 하면 연결 하나에서 막힌다. 믿지 않는 기억만 건너뛰니, 사용자 말도
 	// owner·agent도 아닌 출처가 있는 기억의 등급만 읽는다. 등급 칸이 없는 DB에는 믿지 않는 출처가 없다(종류가 주는 등급은
 	// owner나 agent다).
-	trusts, err := readTrusts(s.db, `memory_id IN (SELECT memory_id FROM sources WHERE kind<>'quote' AND trust NOT IN ('','owner','agent'))`)
+	trusts, err := readTrusts(q, `memory_id IN (SELECT memory_id FROM sources WHERE kind<>'quote' AND trust NOT IN ('','owner','agent'))`)
 	if noTrustColumn(err) {
 		trusts, err = nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT scope, project, kind, topic, id FROM memories WHERE topic<>''
-		AND NOT (expires_at>0 AND expires_at<=?) ORDER BY state=? DESC, created_at DESC, id`, s.nowMs(), StateCurrent)
+	rows, err := q.Query(`SELECT scope, project, kind, topic, id FROM memories WHERE topic<>''
+		AND NOT (expires_at>0 AND expires_at<=?) `+where+` ORDER BY state=? DESC, created_at DESC, id`, append(append([]any{now}, args...), StateCurrent)...)
 	if err != nil {
 		return nil, err
 	}
@@ -305,42 +310,39 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 			return Memory{}, "", err
 		}
 	}
-	tx, err := s.db.Begin()
+	var m Memory
+	var change string
+	err := s.inTx(func(tx *sql.Tx) error {
+		var err error
+		if m, err = getTx(tx, id); err != nil {
+			return err
+		}
+		if m.State != StateCurrent {
+			return i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
+		}
+		if days != 0 {
+			m.ReviewDays = days
+		}
+		if m.ReviewDays <= 0 {
+			m.ReviewDays = DefaultReviewDays
+		}
+		now := s.nowMs()
+		m.ReviewAt = now + int64(m.ReviewDays)*dayMs
+		m.Version++
+		m.UpdatedAt = now
+		reason := "재검토함"
+		if w.actor() != ActorUser {
+			reason += " (" + w.actor() + ")"
+		}
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		if err := writeTx(tx, m, "reviewed", reason, now); err != nil {
+			return err
+		}
+		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w)
+		return err
+	})
 	if err != nil {
-		return Memory{}, "", err
-	}
-	defer tx.Rollback()
-	m, err := getTx(tx, id)
-	if err != nil {
-		return m, "", err
-	}
-	if m.State != StateCurrent {
-		return m, "", i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
-	}
-	if days != 0 {
-		m.ReviewDays = days
-	}
-	if m.ReviewDays <= 0 {
-		m.ReviewDays = DefaultReviewDays
-	}
-	now := s.nowMs()
-	m.ReviewAt = now + int64(m.ReviewDays)*dayMs
-	m.Version++
-	m.UpdatedAt = now
-	reason := "재검토함"
-	if w.actor() != ActorUser {
-		reason += " (" + w.actor() + ")"
-	}
-	cs := beginChange(tx)
-	defer cs.close(tx)
-	if err := writeTx(tx, m, "reviewed", reason, now); err != nil {
-		return m, "", err
-	}
-	change, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w)
-	if err != nil {
-		return m, "", err
-	}
-	if err := tx.Commit(); err != nil {
 		return m, "", err
 	}
 	m, err = s.Get(id)

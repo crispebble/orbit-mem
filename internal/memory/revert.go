@@ -97,6 +97,10 @@ type GoneSource struct {
 	At        int64  `json:"at"`
 	Trust     string `json:"trust,omitempty"`
 	Rechecked bool   `json:"rechecked,omitempty"`
+	// Version is the version of the memory whose text the source stood under when it was taken off, 0 on a line that does
+	// not say. App says that an app took it off (Store.Guarded).
+	Version int  `json:"version,omitempty"`
+	App     bool `json:"app,omitempty"`
 }
 
 // changeSet is what one change wrote in its transaction, collected as it is written.
@@ -107,8 +111,10 @@ type changeSet struct {
 	sources     []string          // 붙인 출처 id
 	owners      map[string]string // 출처 id → 기억 id
 	sourcesGone []GoneSource
-	links       []string // 이은(또는 다시 살린) 연결 id
-	linksGone   []string // 뗀 연결 id
+	back        map[string]GoneSource // 되돌리기가 도로 붙인 출처(id → 떼던 때의 것)
+	lowered     []string              // 출처의 등급을 낮춘 기억(lowerWordsTx)
+	links       []string              // 이은(또는 다시 살린) 연결 id
+	linksGone   []string              // 뗀 연결 id
 	linkEnds    []string
 	dropped     []PinDrop
 	displaced   []string // 되살린 기억에 주제 자리를 내준, 그 줄과 무관한 기억(되돌리기·복원 결과에 실음)
@@ -201,7 +207,7 @@ func beginChange(tx *sql.Tx) *changeSet {
 }
 
 func newChangeSet() *changeSet {
-	return &changeSet{before: map[string]Memory{}, owners: map[string]string{}}
+	return &changeSet{before: map[string]Memory{}, owners: map[string]string{}, back: map[string]GoneSource{}}
 }
 
 // mergeInto adds what cs collected to dst, keeping in dst the earliest before of each memory (a memory dst already
@@ -306,14 +312,25 @@ func noteSource(q any, srcID, memoryID string) {
 	}
 }
 
-// inTx runs fn in one write transaction and commits it when fn returns nil (계획 P-10).
+// inTx runs fn in one write transaction and commits it when fn returns nil (계획 P-10). A guarded store looks at what it is
+// not to change here, after everything fn wrote (keepGuarded): whatever way a write came, one that changed it is rolled
+// back.
 func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.Begin() // _txlock=immediate: 읽고 판단하고 쓰는 사이에 다른 쓰기가 끼지 못한다
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	unchanged := func() error { return nil }
+	if s.Guarded {
+		if unchanged, err = keepGuarded(tx, s.nowMs()); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := unchanged(); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -324,13 +341,17 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 // seat, as the versions it put back say themselves whether they are in the core) and writes ledger line c, filled
 // from cs and w (who, by which channel, in which session of which host). It returns the line's id, or "" and writes
 // nothing when the change touched nothing (a revert always writes, to mark what it undid) or w says the caller keeps
-// the line itself (a proposal's approval, Who.collect: what cs collected goes there instead).
+// the line itself (a proposal's approval, Who.collect: what cs collected goes there instead). Before that it
+// takes the user's grade from what an app wrote (lowerWordsTx).
 func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (string, error) {
 	replaced := cs.order
 	if c.Kind == ChangeRevert {
 		replaced = cs.displaced
 	}
 	if err := s.inheritPinsTx(tx, cs, replaced, w); err != nil {
+		return "", err
+	}
+	if err := lowerWordsTx(tx, cs, s.Guarded); err != nil {
 		return "", err
 	}
 	if w.collect != nil {
@@ -366,6 +387,9 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	}
 	for _, g := range cs.sourcesGone {
 		targets = append(targets, g.MemoryID)
+	}
+	for _, id := range uniq(cs.lowered) {
+		fmt.Fprintf(&diff, "기억 %s의 출처 등급을 사용자에서 AI로 낮춤(앱이 바꿈)\n", id)
 	}
 	targets = append(targets, cs.linkEnds...)
 	c.Before.SourceIDs = append(c.Before.SourceIDs, cs.sources...)
@@ -840,7 +864,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		return nil, err
 	}
 	changed = append(changed, moved...)
-	if err := undoSourcesTx(tx, cs, e.Before); err != nil {
+	if err := undoSourcesTx(tx, cs, e.Before, s.Guarded); err != nil {
 		return nil, err
 	}
 	if err := undoLinksTx(tx, cs, e, why, now); err != nil {
@@ -986,8 +1010,8 @@ func revertsOfTx(tx *sql.Tx, id, undoing string) (int, error) {
 }
 
 // undoSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts
-// back the ones b took off.
-func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
+// back the ones b took off. app says that an app undoes it.
+func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore, app bool) error {
 	for _, id := range b.SourceIDs {
 		var g GoneSource
 		var rechecked int
@@ -998,7 +1022,10 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
 		} else if err != nil {
 			return err
 		}
-		g.Rechecked = rechecked == 1
+		g.Rechecked, g.App = rechecked == 1, app
+		if g.Version, err = cs.versionBeforeTx(tx, g.MemoryID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM sources WHERE id=?`, id); err != nil {
 			return err
 		}
@@ -1019,9 +1046,22 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
 			noteSource(tx, g.ID, g.MemoryID)
+			cs.back[g.ID] = g
 		}
 	}
 	return nil
+}
+
+// versionBeforeTx is the version memory id had before the change of cs.
+func (cs *changeSet) versionBeforeTx(tx *sql.Tx, id string) (int, error) {
+	if b, ok := cs.before[id]; ok {
+		return b.Version, nil
+	}
+	m, err := getTx(tx, id)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	return m.Version, err
 }
 
 // undoSeatTx writes m, a version an undo puts back, as writeSeatTx does, but in a session revert no memory loses its

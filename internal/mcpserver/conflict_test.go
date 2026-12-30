@@ -162,6 +162,18 @@ func TestSurface_conflict_칸이_있어도_글자가_모두_이스케이프돼�
 	t.Logf("최악 자료: find 한 줄 %d룬, 8건 %d룬, get 한 건 %d룬", jsonLen(items[0]), n, jsonLen(GetOut{Items: []MemoryView{v}}))
 }
 
+// 고칠 수 없다는 표시는 줄지 않고, 색인 한 줄의 크기도 지킨다.
+func TestFindItem_고칠_수_없다는_표시가_있어도_상한을_지킨다(t *testing.T) {
+	esc := strings.Repeat("<", 400)
+	m := memory.Memory{ID: "m-0123456789ab", Kind: "decision", State: "current", AppliesTo: "repo:github.com/me/app", Title: esc[:200]}
+	for _, conflict := range []string{"", conflictNote([]memory.Memory{{ID: "m-bbbbbbbbbbbb", Title: esc}})} {
+		it := findItemLocked(m, DetailIndex, reviewNote, conflict, memory.GuardTools)
+		if n := jsonLen(it); n > findItemBudget || it.Locked != memory.GuardTools || it.Title == "" {
+			t.Errorf("%d룬 %+v", n, it)
+		}
+	}
+}
+
 func TestMemoryFind_어긋나는_새_사실을_보인다(t *testing.T) {
 	cs, s := connect(t)
 	old, nw := conflictOf(t, s)
