@@ -235,7 +235,7 @@ orbit-mem pack install --from <받은 파일>
 
 ## 여러 기기에서 쓰기
 
-같은 저장소에 서버 제품 `orbit-mem-server`가 있다. 자기 서버에 띄우면 계정마다 기억 공간이 하나씩 생기고, 그 계정의 컴퓨터들이 그 기억을 함께 쓴다. claude.ai와 Claude 휴대폰 앱도 커넥터로 붙는다. 설치, 로그인, 연결, 권한은 [docs/server.md](docs/server.md)에 있다.
+같은 저장소에 서버 제품 `orbit-mem-server`가 있다. 자기 서버에 띄우면 계정마다 기억 공간이 하나씩 생기고, 그 계정의 컴퓨터들이 그 기억을 함께 쓴다. claude.ai와 Claude 휴대폰 앱도 커넥터로 붙는다(공개한 서버에 붙이는 것은 아직 시험하지 않았다). 설치, 로그인, 연결, 권한은 [docs/server.md](docs/server.md)에 있다.
 
 ```bash
 orbit-mem login https://mem.example.com     # 브라우저에서 로그인하고 권한을 고른다
