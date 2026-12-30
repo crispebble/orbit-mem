@@ -243,6 +243,34 @@ func splitDevice(key string) (id, rest string) {
 	return id, rest
 }
 
+// ToDevice is the scope and the folder label of a memory of this computer as the memories that several devices share name
+// them: a folder becomes one of device id.
+func ToDevice(scope, label, id string) (string, string) {
+	if key, ok := strings.CutPrefix(scope, projectPrefix); ok && isFolder(key) {
+		scope = projectPrefix + DeviceKey(id, key)
+	}
+	if isFolder(label) {
+		label = DeviceKey(id, label)
+	}
+	return scope, label
+}
+
+// FromDevice is ToDevice undone on device id. ok is false for a folder of another device: it is nowhere here.
+func FromDevice(scope, label, id string) (_, _ string, ok bool) {
+	plain := func(key string) (string, bool) {
+		of, rest := splitDevice(key)
+		return rest, of == "" || of == id
+	}
+	ok = true
+	if key, is := strings.CutPrefix(scope, projectPrefix); is {
+		var mine bool
+		key, mine = plain(key)
+		scope, ok = projectPrefix+key, mine
+	}
+	label, mine := plain(label)
+	return scope, label, ok && mine
+}
+
 // Keyed is a scope key as a session at p means it: a folder is one of its own computer.
 func (p Place) Keyed(key string) string {
 	if isFolder(key) {

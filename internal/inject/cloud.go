@@ -46,7 +46,7 @@ func (in *Injection) addCloud(more Injection) {
 	}
 }
 
-// shadow leaves out the memories whose topic own has a current value of.
+// shadow leaves out the memories own has too, and those whose topic own has a current value of.
 func (sp *requestSpace) shadow(own *requestSpace) {
 	seats := map[string]bool{}
 	for id, m := range own.by.Known {
@@ -54,7 +54,12 @@ func (sp *requestSpace) shadow(own *requestSpace) {
 			seats[m.TopicSeat()] = true
 		}
 	}
-	maps.DeleteFunc(sp.byID, func(_ string, m memory.Memory) bool { return m.Topic != "" && seats[m.TopicSeat()] })
+	maps.DeleteFunc(sp.byID, func(id string, m memory.Memory) bool {
+		if _, both := own.by.Known[id]; both {
+			return true
+		}
+		return m.Topic != "" && seats[m.TopicSeat()]
+	})
 }
 
 // CloudBundle is the cloud space's share of a session start, after own, the bundle of this computer's memories: its
@@ -68,6 +73,9 @@ func CloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, ho
 	form.skip = func() func(memory.Memory) bool {
 		var seats map[string]bool
 		return func(m memory.Memory) bool {
+			if s.Exists(m.ID) {
+				return true
+			}
 			if m.Topic == "" {
 				return false
 			}

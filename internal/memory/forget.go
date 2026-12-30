@@ -150,16 +150,8 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 	if err := scrubAuditTx(tx, ids, now); err != nil {
 		return ForgetResult{}, err
 	}
-	list, _ := json.Marshal(ids)
-	for _, c := range forgetTables {
-		if c.how == forgetCustom {
-			err = forgetCustomTx(tx, c.table, ids)
-		} else {
-			_, err = tx.Exec(`DELETE FROM `+c.table+` WHERE `+c.column+` IN (SELECT value FROM json_each(?))`, string(list))
-		}
-		if err != nil {
-			return ForgetResult{}, err
-		}
+	if err := dropMemoriesTx(tx, ids); err != nil {
+		return ForgetResult{}, err
 	}
 	for _, id := range ids {
 		var lid any // 빈 legacy_id는 NULL: 색인이 NULL을 빼고, 옛 행의 legacy_id를 지우지 않는다
@@ -178,6 +170,54 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 		return ForgetResult{}, err
 	}
 	return ForgetResult{Forgotten: ids, Touched: touched}, nil
+}
+
+// dropMemoriesTx deletes the rows of memories ids in every table of forgetTables.
+func dropMemoriesTx(tx *sql.Tx, ids []string) error {
+	list, _ := json.Marshal(ids)
+	for _, c := range forgetTables {
+		var err error
+		if c.how == forgetCustom {
+			err = forgetCustomTx(tx, c.table, ids)
+		} else {
+			_, err = tx.Exec(`DELETE FROM `+c.table+` WHERE `+c.column+` IN (SELECT value FROM json_each(?))`, string(list))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MoveOut deletes from this store memories that another one has now, so that each is in one place. Unlike Forget it
+// leaves no note that they are gone (they may come back by an import) and keeps the ledger lines as they are. The caller
+// has kept a copy of the DB: the versions of before the move are nowhere else. An id that is not here is left out of the
+// result. A memory that stays and was superseded by one that goes is told so (clearSuccessorTx).
+func (s *Store) MoveOut(ids []string) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var here []string
+	for _, id := range uniq(ids) {
+		if _, err := getTx(tx, id); errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		here = append(here, id)
+	}
+	if len(here) == 0 {
+		return nil, nil
+	}
+	if _, err := clearSuccessorTx(tx, here); err != nil {
+		return nil, err
+	}
+	if err := dropMemoriesTx(tx, here); err != nil {
+		return nil, err
+	}
+	return here, tx.Commit()
 }
 
 // check validates the input before any transaction and gives the ids without repeats, in order.

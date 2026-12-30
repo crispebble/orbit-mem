@@ -16,6 +16,7 @@ const (
 	PathCall    = "/v1/call"
 	PathChanges = "/v1/changes"
 	PathForget  = "/v1/forget"
+	PathImport  = "/v1/import"
 	PathDevices = "/v1/devices" // 하나를 끊을 때는 뒤에 /<기기 id>
 	PathCodes   = "/v1/codes"
 )
@@ -98,6 +99,36 @@ type ForgetOut struct {
 	Forgotten []string        `json:"forgotten"`
 	Touched   []string        `json:"touched"`
 	Changes   *memory.Changes `json:"changes,omitempty"`
+}
+
+// ImportIn puts memories of the device into the space as they are, and links between memories that are there. A memory
+// that is there already is left alone, so the same body can be sent again.
+type ImportIn struct {
+	Memories []memory.Memory `json:"memories,omitempty"`
+	Links    []ImportLink    `json:"links,omitempty"`
+}
+
+// ImportLink is a link between two memories.
+type ImportLink struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Kind   string `json:"kind,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Origin string `json:"origin"`
+}
+
+// MaxImport is how many memories and how many links one ImportIn may have.
+const MaxImport = 200
+
+// ImportRefused is the status of a memory the entry check refused, beside those of memory.ImportResult.
+const ImportRefused = "refused"
+
+// ImportOut says what became of each memory (memory.ImportDone and the others, ImportRefused), by id.
+type ImportOut struct {
+	Status map[string]string `json:"status"`
+	// Unpinned are the core memories that found no room in the space's core.
+	Unpinned []string `json:"unpinned,omitempty"`
+	Linked   int      `json:"linked,omitempty"`
 }
 
 // CodeOut is a new connect code.
