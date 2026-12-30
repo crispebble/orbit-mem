@@ -1,6 +1,9 @@
 # orbit-mem-server와 HTTPS 앞단(Caddy). 쓰는 법: docs/server.md
 #   echo 'ORBIT_DOMAIN=mem.example.com' > deploy/.env
 #   docker compose -f deploy/compose.yaml up -d --build
+# ORBIT_DOMAIN에는 https:// 없이 이름만 적는다.
+# deploy/.env에 TZ=Asia/Seoul처럼 적으면 백업 이름과 화면의 시각이 그 시간대다(없으면 UTC).
+# 이미 웹 서버가 있는 컴퓨터에서는 이 파일 대신 compose.behind-proxy.yaml을 쓴다.
 name: orbit-mem
 
 services:
@@ -11,6 +14,10 @@ services:
     image: orbit-mem-server
     restart: unless-stopped
     stop_grace_period: 40s
+    # 공개 주소를 주어야 로그인 화면이 열린다
+    command: ["serve", "--listen", "0.0.0.0:8377", "--public-url", "https://${ORBIT_DOMAIN:?deploy/.env에 ORBIT_DOMAIN을 적어 주세요}"]
+    environment:
+      TZ: ${TZ:-UTC}
     volumes:
       - data:/data
     expose:
@@ -22,6 +29,7 @@ services:
     depends_on:
       orbit-mem-server:
         condition: service_healthy
+    # Caddy의 기본대로 Host는 그대로 넘기고, 밖에서 온 X-Forwarded-For는 버린 뒤 손님의 주소를 적는다
     command: caddy reverse-proxy --from ${ORBIT_DOMAIN:?deploy/.env에 ORBIT_DOMAIN을 적어 주세요} --to orbit-mem-server:8377
     ports:
       - "80:80" # 인증서를 받을 때 쓴다
