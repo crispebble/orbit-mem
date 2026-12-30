@@ -160,12 +160,16 @@ h1 { font-size: 1.5rem; font-weight: 650; line-height: 1.35; letter-spacing: -.0
 h1 + .meta { margin-top: .25rem; }
 .meta + .lead { margin-top: .75rem; }
 .lead strong { color: var(--text); }
+.page-setup .lead strong { white-space: nowrap; }
 .notice { margin-top: 1rem; padding: .625rem .75rem; border-radius: 8px; background: var(--accent-wash); }
 .notice p + p { margin-top: .25rem; }
 form { margin-top: 1.25rem; }
 
 label, legend { display: block; margin: 1rem 0 .375rem; padding: 0; font-size: max(.75rem, var(--type) - .0625rem); font-weight: 600; line-height: 1.35; }
 form > label:first-of-type { margin-top: 0; }
+form > .notice { margin-top: 0; }
+form > .notice ~ label:first-of-type { margin-top: 1.25rem; }
+form > .notice + .error { margin-top: 1rem; }
 
 input:not([type=radio], [type=checkbox], [type=hidden]) {
   display: block;
@@ -243,6 +247,7 @@ button, .button, .end, .access > * {
 .page-connections .lead { margin-top: .125rem; }
 .part { margin-top: 1.75rem; font-size: .875rem; font-weight: 600; }
 .part ~ .command { margin-top: .5rem; }
+summary + .part { margin-top: .5rem; }
 .empty { margin-top: 1.5rem; padding: 1.25rem 0 0; border-top: 1px solid var(--line); color: var(--muted); }
 .connections { margin-top: 1.375rem; border-bottom: 1px solid var(--line); }
 .connections > li { display: flex; align-items: center; gap: .75rem; padding: .8125rem 0; border-top: 1px solid var(--line); scroll-margin: 2rem; }

@@ -18,17 +18,22 @@
 </li>
 {{end}}</ul>
 {{else}}<p class="empty">{{.T "web.list.empty"}}</p>
-<h2 class="part">{{.T "web.start.computer"}}</h2>
-<p class="lead">{{.T "web.start.computer_how"}}</p>
-<p class="command">orbit-mem login {{.Data.Address}}</p>
-{{if not .Data.NoApps}}<h2 class="part">{{.T "web.start.apps"}}</h2>
-{{if .Data.Apps}}<p class="lead">{{.T "web.start.apps_how"}}</p>
-<p class="command">{{.Data.Apps}}</p>
-{{else}}<p class="lead">{{.T "web.start.apps_need"}}</p>
-{{end}}{{end}}{{end}}{{if .Data.Ended}}<details>
+{{template "start" .}}{{end}}{{if .Data.Active}}<details>
+<summary>{{.T "web.start.title"}}</summary>
+{{template "start" .}}</details>
+{{end}}{{if .Data.Ended}}<details>
 <summary>{{.T "web.list.ended" (len .Data.Ended)}}</summary>
 <ul>
 {{range .Data.Ended}}<li><span class="name">{{.Name}}</span> <span class="meta">{{.Kind}}, <time datetime="{{.Machine}}" title="{{.Exact}}">{{$.T "web.list.ended_at" .When}}</time></span></li>
 {{end}}</ul>
 </details>
 {{end}}{{end}}
+
+{{define "start"}}{{with .Data.Start}}<h2 class="part">{{$.T "web.start.computer"}}</h2>
+<p class="lead">{{$.T .Computer}}</p>
+{{if .NeedsNew}}<p class="lead">{{$.T "web.start.computer_new"}}</p>
+{{end}}<p class="command">orbit-mem login {{.Address}}</p>
+{{if .Apps}}<h2 class="part">{{$.T "web.start.apps"}}</h2>
+<p class="lead">{{$.T .Apps}}</p>
+{{if .AppAddress}}<p class="command">{{.AppAddress}}</p>
+{{end}}{{end}}{{end}}{{end}}

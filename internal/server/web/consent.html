@@ -6,8 +6,8 @@
 {{range $name, $values := .Data.Hidden}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
 {{end}}{{end}}{{/* 칸에서 Enter를 누르면 첫 보내기 버튼을 누른 것이 된다: 눈에 보이는 첫 버튼은 취소다 */ -}}
 <button class="enter" name="decision" value="{{if .Data.Login}}login{{else}}connect{{end}}" tabindex="-1" aria-hidden="true"></button>
-{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
-{{if .Data.Login}}<label for="user">{{.T "web.field.user"}}</label>
+{{if .Data.Login}}{{template "exposed" .}}{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
+<label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 <label for="password">{{.T "web.field.password"}}</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required{{if eq .Field "password"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
@@ -16,7 +16,8 @@
 <button name="decision" value="cancel" formnovalidate>{{.T "web.cancel"}}</button>
 <button class="primary" name="decision" value="login">{{.T "web.login.submit"}}</button>
 </div>
-{{else}}<label for="name">{{.T "web.field.connection_name"}}</label>
+{{else}}{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
+<label for="name">{{.T "web.field.connection_name"}}</label>
 <input id="name" name="name" value="{{.Data.Name}}" maxlength="64" autocomplete="off" required{{if eq .Field "name"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
 {{if eq .Field "name"}}{{template "error" .}}{{end}}
 <fieldset>

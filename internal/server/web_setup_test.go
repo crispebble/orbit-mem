@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"text/template/parse"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/testtier"
@@ -25,6 +26,14 @@ func changed(form url.Values, change ...string) url.Values {
 		form.Set(change[i], change[i+1])
 	}
 	return form
+}
+
+// focused are the ids of the fields that take the focus when the page opens.
+func focused(body string) (out []string) {
+	for _, m := range regexp.MustCompile(`<input id="([^"]+)"[^>]* autofocus`).FindAllStringSubmatch(body, -1) {
+		out = append(out, m[1])
+	}
+	return out
 }
 
 func (p *pages) users() []User {
@@ -91,7 +100,7 @@ func TestSetup_코드_없이_열면_코드를_묻고_손으로_넣어도_된다(
 	testtier.Heavy(t, "SQLite")
 	p, code := newSetup(t, publicURL)
 	w := p.get("/setup", nil)
-	wantPage(t, w, 200, "서버를 켤 때 나온 코드를 넣으세요. <strong>약 5분</strong> 남았습니다.", "서버를 켠 화면이나 기록에 있습니다.", `name="step" value="code"`)
+	wantPage(t, w, 200, "서버를 켤 때 나온 코드를 넣으세요. <strong>약 5분</strong> 남았습니다.", "서버를 켤 때 나온 링크에서 code= 뒤의 글자입니다.", `name="step" value="code"`)
 	if strings.Contains(w.Body.String(), `type="password"`) {
 		t.Error("코드를 모르는데 관리자 폼이 나왔다")
 	}
@@ -169,6 +178,13 @@ func TestSetup_규칙에_어긋나면_까닭을_보이고_아이디와_가입_�
 		}
 		if c.field == "" {
 			continue
+		}
+		focus := c.field
+		if focus == "confirm" { // 두 칸이 모두 비었다: 처음부터 다시 친다
+			focus = "password"
+		}
+		if got := focused(body); !slices.Equal(got, []string{focus}) {
+			t.Errorf("%s: 초점 %v, 바라는 것 %s", name, got, focus)
 		}
 		if !regexp.MustCompile(`id="` + c.field + `"[^>]* aria-invalid="true"`).MatchString(body) {
 			t.Errorf("%s: 오류가 %s 칸의 것이 아니다", name, c.field)
@@ -384,6 +400,49 @@ func TestWeb_아이디와_비밀번호_칸은_비밀번호_관리자가_알아�
 	}
 }
 
+// 새 화면도 저절로 걸리게 이름이 아니라 비밀번호 칸으로 고른다. 알림은 그 칸이 나올 때마다 나와야 하므로, 칸과 같은 갈래나 그
+// 바깥에서 칸보다 앞에 있어야 한다.
+func TestWeb_비밀번호_칸이_있는_템플릿은_모두_알림을_지닌다(t *testing.T) {
+	asking := 0
+	for name, page := range pageTemplates {
+		var walk func(n parse.Node, told bool) bool
+		walk = func(n parse.Node, told bool) bool {
+			both := func(b *parse.BranchNode) {
+				walk(b.List, told)
+				if b.ElseList != nil {
+					walk(b.ElseList, told)
+				}
+			}
+			switch n := n.(type) {
+			case *parse.ListNode:
+				for _, in := range n.Nodes {
+					told = walk(in, told)
+				}
+			case *parse.IfNode:
+				both(&n.BranchNode)
+			case *parse.WithNode:
+				both(&n.BranchNode)
+			case *parse.RangeNode:
+				both(&n.BranchNode)
+			case *parse.TemplateNode:
+				return n.Name == "exposed" || walk(page.Lookup(n.Name).Tree.Root, told)
+			case *parse.TextNode:
+				if strings.Contains(string(n.Text), `type="password"`) {
+					asking++
+					if !told {
+						t.Errorf("%s: 비밀번호 칸 앞에 알림이 없다", name)
+					}
+				}
+			}
+			return told
+		}
+		walk(page.Lookup("main").Tree.Root, false)
+	}
+	if asking < 7 {
+		t.Errorf("비밀번호 칸을 %d번만 찾았다", asking)
+	}
+}
+
 func TestWeb_암호화되지_않는_주소면_비밀번호를_묻는_화면이_알린다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	for address, want := range map[string]string{
@@ -392,6 +451,9 @@ func TestWeb_암호화되지_않는_주소면_비밀번호를_묻는_화면이_�
 	} {
 		p, code := newSetup(t, address)
 		check := func(what string, w *httptest.ResponseRecorder) {
+			if !strings.Contains(w.Body.String(), `type="password"`) {
+				t.Errorf("%s %s: 비밀번호 칸이 없다: %d", address, what, w.Code)
+			}
 			if got := strings.Contains(w.Body.String(), "이 주소는 암호화되지 않습니다"); got != (want != "") || !strings.Contains(w.Body.String(), want) {
 				t.Errorf("%s %s: 알림 %v\n%s", address, what, got, w.Body)
 			}
@@ -406,6 +468,17 @@ func TestWeb_암호화되지_않는_주소면_비밀번호를_묻는_화면이_�
 		check("로그인의 오류", p.post("/login", nil, url.Values{"user": {"하영"}, "password": {"틀림"}}))
 		check("비밀번호", p.get("/password", nil))
 		check("비밀번호의 오류", p.post("/password", nil, url.Values{"password": {"하나"}, "confirm": {"둘"}}))
+		c := p.login("하영", goodPassword)
+		_, d := connect(t, p.accounts, p.users()[0].ID, "노트북")
+		if err := p.accounts.ChangeAccess(c.Value, d.ID, AccessRead, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		check("권한 올리기", p.get("/connections/"+d.ID+"/access", c))
+		check("권한 올리기의 오류", p.post("/connections/"+d.ID+"/access", c, url.Values{"access": {"write"}, "password": {"틀림"}}))
+		asks := computerAsks("")
+		w = p.get(consentPath+"?"+asks.Encode(), nil)
+		check("컴퓨터의 로그인", w)
+		check("컴퓨터의 로그인의 오류", p.post(consentPath, nil, with(hidden(t, w), "decision", "login", "user", "하영", "password", "틀림")))
 	}
 }
 
@@ -422,6 +495,23 @@ func TestWeb_비밀번호_링크는_코드를_폼에_싣고_여는_것만으로�
 	for range 2 {
 		wantPage(t, p.get("/password?code="+code, nil), 200, `name="code" value="`+code+`"`)
 	}
+	const typed, filled = "비밀번호 코드를 입력해 주세요", "비밀번호 코드는 이미 들어 있습니다"
+	for name, x := range map[string]struct {
+		w         *httptest.ResponseRecorder
+		has, lack string
+		focus     []string
+	}{
+		"링크":        {p.get("/password?code="+code, nil), filled, typed, []string{"password"}},
+		"코드 없이":     {p.get("/password", nil), typed, filled, nil},
+		"확인이 다르다":   {p.post("/password", nil, url.Values{"code": {code}, "password": {"하나"}, "confirm": {"둘"}}), filled, typed, []string{"password"}},
+		"코드 없이 다르다": {p.post("/password", nil, url.Values{"password": {"하나"}, "confirm": {"둘"}}), typed, filled, []string{"password"}},
+		"코드가 틀렸다":   {p.post("/password", nil, url.Values{"code": {"ZZZZZ-ZZZZZ"}, "password": {goodPassword}, "confirm": {goodPassword}}), typed, filled, []string{"code"}},
+	} {
+		body := x.w.Body.String()
+		if !strings.Contains(body, x.has) || strings.Contains(body, x.lack) || !slices.Equal(focused(body), x.focus) {
+			t.Errorf("%s: 초점 %v\n%s", name, focused(body), body)
+		}
+	}
 	wantPage(t, p.get("/password?code=%22%3E%3Cscript%3E", nil), 200, `value="&#34;&gt;&lt;script&gt;"`)
 	sameRows(t, "링크 열기", before, p.rows())
 	if w := p.post("/password", nil, url.Values{"code": {code}, "password": {goodPassword}, "confirm": {goodPassword}}); w.Code != 303 {
@@ -430,30 +520,50 @@ func TestWeb_비밀번호_링크는_코드를_폼에_싣고_여는_것만으로�
 	p.login("하영", goodPassword)
 }
 
-func TestWeb_연결이_없으면_연결하는_방법을_주소와_함께_보인다(t *testing.T) {
-	const need = "https 주소에만 연결합니다"
+func TestWeb_연결하는_방법은_그_주소에서_되는_것만_말한다(t *testing.T) {
+	const (
+		http28 = "0.29.0 이상의 orbit-mem"
+		plain  = "이 서버는 http라서"
+		inside = "이 서버의 주소는 인터넷에서 닿지 않아"
+		here   = "다른 컴퓨터는 이 주소에 닿지 못합니다"
+	)
 	for name, x := range map[string]struct {
 		address   string
 		opts      []Option
 		has, lack []string
 	}{
-		"https":   {publicURL, nil, []string{"orbit-mem login " + publicURL + "<", publicURL + "/mcp<", "커넥터"}, []string{need}},
-		"http":    {"http://192.168.0.10:8377", nil, []string{"orbit-mem login http://192.168.0.10:8377<", need}, []string{"/mcp"}},
-		"앱을 안 받음": {publicURL, []Option{WithoutApps()}, []string{"orbit-mem login " + publicURL + "<"}, []string{"/mcp", need, "claude.ai"}},
+		"https":            {publicURL, nil, []string{publicURL + "/mcp<", "커넥터"}, []string{plain, inside, http28, here}},
+		"공인 IP의 https":     {"https://203.0.113.10", nil, []string{"https://203.0.113.10/mcp<"}, []string{plain, inside, http28, here}},
+		"사설 IP의 https":     {"https://192.168.0.10", nil, []string{inside}, []string{"/mcp", "커넥터", plain, http28, here}},
+		"IPv6 사설의 https":   {"https://[fd00::1]", nil, []string{inside}, []string{"/mcp", "커넥터", plain}},
+		"통신사 공유 IP의 https": {"https://100.64.0.10", nil, []string{inside}, []string{"/mcp", "커넥터", plain}},
+		"안쪽 이름의 https":     {"https://mem.local", nil, []string{inside}, []string{"/mcp", "커넥터", plain}},
+		"점 없는 이름의 https":   {"https://mem", nil, []string{inside}, []string{"/mcp", "커넥터", plain}},
+		"자기 컴퓨터의 https":    {"https://localhost:8377", nil, []string{inside, here}, []string{"/mcp", "커넥터", plain, http28}},
+		"http":             {"http://192.168.0.10:8377", nil, []string{plain, http28}, []string{"/mcp", "커넥터", inside, here}},
+		"도메인의 http":        {"http://mem.example.com", nil, []string{plain, http28}, []string{"/mcp", "커넥터", inside, here}},
+		"자기 컴퓨터의 http":     {"http://localhost:8377", nil, []string{plain, here}, []string{"/mcp", "커넥터", inside, http28}},
+		"앱을 안 받음":          {publicURL, []Option{WithoutApps()}, nil, []string{"/mcp", "claude.ai"}},
 	} {
 		p := newPages(t, x.address, x.opts...)
 		u, c := p.signedIn("하영")
-		w := p.get("/connections", c)
-		wantPage(t, w, 200, x.has...)
-		for _, text := range x.lack {
-			if strings.Contains(w.Body.String(), text) {
-				t.Errorf("%s: %q가 있다", name, text)
+		check := func(when string, folded bool) {
+			w := p.get("/connections", c)
+			body := w.Body.String()
+			wantPage(t, w, 200, append(x.has, "orbit-mem login "+x.address+"<")...)
+			for _, text := range x.lack {
+				if strings.Contains(body, text) {
+					t.Errorf("%s, %s: %q가 있다", name, when, text)
+				}
+			}
+			before, _, _ := strings.Cut(body, "orbit-mem login")
+			if got := strings.Count(before, "<details") > strings.Count(before, "</details>"); got != folded {
+				t.Errorf("%s, %s: 접힘 %v", name, when, got)
 			}
 		}
+		check("연결이 없다", false)
 		connect(t, p.accounts, u.ID, "노트북")
-		if w := p.get("/connections", c); strings.Contains(w.Body.String(), "orbit-mem login") {
-			t.Errorf("%s: 연결이 있는데 방법을 보인다", name)
-		}
+		check("연결이 있다", true)
 	}
 }
 
@@ -461,5 +571,5 @@ func TestWeb_첫_설정_화면은_영어로도_나온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	p, code := newSetup(t, "http://192.168.0.10:8377")
 	wantPage(t, p.do(ask{method: "GET", path: "/setup?code=" + code, lang: "en"}), 200, `<html lang="en">`, "Create the admin account. <strong>About 5 min</strong> left.", "This address is not encrypted.")
-	wantPage(t, p.do(ask{method: "GET", path: "/login", lang: "en"}), 503, "This server is not set up yet", `href="/setup"`)
+	wantPage(t, p.do(ask{method: "GET", path: "/login", lang: "en"}), 503, "This server is not set up yet", `<a class="button primary" href="/setup"`)
 }

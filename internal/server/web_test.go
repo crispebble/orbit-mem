@@ -565,7 +565,7 @@ func TestWeb_읽기로_낮추기는_바로_되고_올리기는_비밀번호를_�
 	}
 	done := p.get(w.Header().Get("Location"), c)
 	wantPage(t, done, 200, "「노트북」 권한을 읽기 전용으로 변경했습니다", `role="status"`)
-	if strings.Contains(done.Body.String(), "커넥터") {
+	if strings.Contains(done.Body.String(), "커넥터를 다시 연결") {
 		t.Error("기기에 커넥터 안내를 보였다")
 	}
 	wantPage(t, p.get(at, c), 200, "노트북", `type="password"`, `name="access" value="write"`)

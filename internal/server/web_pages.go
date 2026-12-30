@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"slices"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 )
 
 // 화면마다의 일: 로그인, 비밀번호 정하기, 연결 목록. 확인과 머리글은 web.go가 앞에서 한다.
@@ -190,9 +192,32 @@ func (c connectionView) Node() node { return nodeOf(c) }
 
 type listData struct {
 	Active, Ended []connectionView
-	// 쓰는 연결이 없을 때 보이는 연결하는 방법. Apps는 앱이 연결할 주소이고, 앱이 닿지 못하는 서버면 비어 있다.
-	Address, Apps string
-	NoApps        bool // 앱의 연결을 받지 않는 서버
+	Start         startData
+}
+
+// startData is how to connect to this server: only what works at its address.
+type startData struct {
+	Address, Computer string // 컴퓨터가 로그인할 주소와, 어디서 하는지의 글의 키
+	NeedsNew          bool   // 0.28.0의 컴퓨터는 다른 컴퓨터의 http를 거절한다
+	Apps              string // 앱을 연결하는 글의 키. 앱의 연결을 받지 않는 서버면 비어 있다
+	AppAddress        string // 앱이 연결할 주소. 앱이 쓸 수 없는 서버면 비어 있다
+}
+
+func (s *Server) start() startData {
+	d := startData{Address: s.public.String(), Computer: "web.start.computer_how", NeedsNew: s.public.origin().Exposed()}
+	if cloudapi.IsLocal(s.public.name()) {
+		d.Computer = "web.start.computer_here"
+	}
+	switch {
+	case s.noApps:
+	case s.public.scheme != "https":
+		d.Apps = "web.start.apps_https"
+	case s.public.inside():
+		d.Apps = "web.start.apps_inside"
+	default:
+		d.Apps, d.AppAddress = "web.start.apps_how", d.Address+pathMCP
+	}
+	return d
 }
 
 // connections is the list: the connection used last first, the ended ones apart.
@@ -211,10 +236,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	})
 	v := newView(r, "web.list.title")
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
-	data := listData{Address: s.public.String(), NoApps: s.noApps}
-	if s.public.scheme == "https" && !s.noApps {
-		data.Apps = data.Address + pathMCP
-	}
+	data := listData{Start: s.start()}
 	if notice == "setup-done" {
 		v.Notice = []string{v.T("web.setup.done")}
 	}
