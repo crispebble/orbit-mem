@@ -23,16 +23,19 @@ cp "$HERE"/../deploy/* "$REPO/deploy/"
 PY="$(command -v python3)"
 
 # 가짜 docker. $FAKE의 파일이 컨테이너의 상태다:
-#   server, caddy   있으면 컨테이너가 있다. 글은 running이나 exited
+#   server, caddy   있으면 컨테이너가 있다. 글은 running, exited, created(만들었지만 켜지 못했다)
+#   open            있으면 서버가 이 컴퓨터의 8377번 포트를 쥔다. 글은 여는 IP(모든 망이면 빈 줄)
 #   cmd             서버 컨테이너의 명령, 한 줄에 하나
 #   health, logs    /healthz의 답과 기록
 #   next            켠 뒤의 /healthz
 #   lag             새 링크가 기록에 보일 때까지 기록을 읽는 횟수
-#   broken          off, denied, nocompose, up, mute(켜도 답하지 않는다)
+#   broken          off, denied, nocompose, mute(켜도 답하지 않는다)
+#                   up(8377번을 잡지 못해 서버를 만들기만 한다), caddy(서버는 뜨고 Caddy가 포트를 잡지 못한다)
 #   same            있으면 up이 서버를 다시 만들지 않는다(바뀐 것이 없을 때)
 #   ports           다른 컨테이너가 연 포트
 cat > "$ROOT/bin/docker" <<'D'
 #!/bin/sh
+PATH="$PATH:/bin:/usr/bin" # start.sh에는 없는 명령(rm)도 여기서는 쓴다
 printf '%s\n' "$*" >> "$FAKE/calls"
 broken="$(cat "$FAKE/broken" 2>/dev/null)"
 started() {
@@ -53,6 +56,9 @@ case "$1 ${2:-}" in
 	denied) echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1 ;;
 	esac
 	case "$*" in
+	*publish=8377*project=orbit-mem* | *project=orbit-mem*publish=8377*)
+		if [ -e "$FAKE/open" ] && [ "$(cat "$FAKE/server")" = running ]; then echo id-server; fi
+		exit 0 ;;
 	*publish=*)
 		for p in $(cat "$FAKE/ports" 2>/dev/null); do case "$*" in *"publish=$p"*) echo other ;; esac; done
 		exit 0 ;;
@@ -64,7 +70,7 @@ case "$1 ${2:-}" in
 	[ -e "$FAKE/$what" ] || exit 0
 	case "$*" in *status=running*) [ "$(cat "$FAKE/$what")" = running ] || exit 0 ;; esac
 	echo "id-$what" ;;
-"inspect "*) case "$*" in *StartedAt*) cat "$FAKE/count" 2>/dev/null || echo 0 ;; *) cat "$FAKE/cmd" ;; esac ;;
+"inspect "*) case "$*" in *HostIp*) cat "$FAKE/open" 2>/dev/null || true ;; *StartedAt*) cat "$FAKE/count" 2>/dev/null || echo 0 ;; *) cat "$FAKE/cmd" ;; esac ;;
 "compose "*)
 	case " $* " in
 	*" exec "*) # 표준 입력을 읽는 것은 실제와 같다. start.sh가 사람의 입력을 빼앗기면 안 된다
@@ -79,13 +85,18 @@ case "$1 ${2:-}" in
 		cat "$FAKE/logs" ;;
 	*" restart "*) started ;;
 	*" up "*)
-		[ "$broken" != up ] || { echo "bind: address already in use" >&2; exit 1; }
 		printf 'DOMAIN=%s IP=%s BIND=%s\n' "${ORBIT_DOMAIN:-}" "${ORBIT_IP:-}" "${ORBIT_BIND:-}" > "$FAKE/env"
 		case "$*" in *compose.ip.yaml*) url="http://${ORBIT_IP:?}:8377" ;; *) url="https://${ORBIT_DOMAIN:?}" ;; esac
 		[ "$(sed -n '/^--public-url$/{n;p;}' "$FAKE/cmd" 2>/dev/null)" = "$url" ] || : > "$FAKE/logs" # 새 컨테이너다
 		printf 'serve\n--listen\n0.0.0.0:8377\n--public-url\n%s\n' "$url" > "$FAKE/cmd"
-		case "$*" in */compose.yaml*) echo running > "$FAKE/caddy" ;; *--remove-orphans*) rm -f "$FAKE/caddy" ;; esac
-		[ -e "$FAKE/same" ] || started ;;
+		case "$*" in */compose.yaml*) rm -f "$FAKE/open"; echo created > "$FAKE/caddy" ;; *--remove-orphans*) rm -f "$FAKE/caddy" ;; esac
+		case "$*" in *compose.ip.yaml*) echo "${ORBIT_BIND:-}" > "$FAKE/open" ;; *behind-proxy*) echo 127.0.0.1 > "$FAKE/open" ;; esac
+		[ "$broken" != up ] || { echo created > "$FAKE/server"; echo "bind: address already in use" >&2; exit 1; }
+		[ -e "$FAKE/same" ] || started
+		case "$*" in */compose.yaml*)
+			[ "$broken" != caddy ] || { echo "Bind for 0.0.0.0:80 failed: port is already allocated" >&2; exit 1; }
+			echo running > "$FAKE/caddy" ;;
+		esac ;;
 	*) echo "가짜 docker가 모르는 명령: $*" >&2; exit 9 ;;
 	esac ;;
 *) echo "가짜 docker가 모르는 명령: $*" >&2; exit 9 ;;
@@ -160,7 +171,8 @@ fresh() { # 아무것도 없는 서버 컴퓨터
 	: > "$FAKE/calls"; : > "$FAKE/logs"; : > "$FAKE/listen"
 	echo 192.168.0.10 > "$FAKE/ip"; echo "$SETUP" > "$FAKE/next"
 }
-server() { # 주소 healthz [caddy]: 이미 돌고 있는 서버
+server() { # 주소 healthz [caddy]: 이미 돌고 있는 서버. Caddy가 없으면 8377번을 연다
+	case "$1${3:-}" in http:*) echo > "$FAKE/open" ;; *caddy) ;; *) echo 127.0.0.1 > "$FAKE/open" ;; esac
 	echo running > "$FAKE/server"; echo "$2" > "$FAKE/health"
 	printf 'serve\n--listen\n0.0.0.0:8377\n--public-url\n%s\n' "$1" > "$FAKE/cmd"
 	printf 'old\n  %s/setup?code=OLD00-AAAAA\nx\n  %s/setup?code=OLD01-AAAAA\n2026/12/31 GET /setup 200\n' "$1" "$1" > "$FAKE/logs"
@@ -177,6 +189,7 @@ says() { grep -qF -- "$1" "$ROOT/out"; }
 called() { grep -q -- "$1" "$FAKE/calls"; }
 untouched() { ! called ' up ' && ! called ' restart '; }
 up_with() { [ "$(grep -c ' up ' "$FAKE/calls")" -eq 1 ] && grep ' up ' "$FAKE/calls" | grep -qF "/deploy/$1 "; }
+up_env() { [ "$(cat "$FAKE/env" 2>/dev/null)" = "$1" ]; }
 env_is() { [ "$(cat "$REPO/deploy/.env" 2>/dev/null)" = "$1" ]; }
 show() { [ -z "${KEEP_OUT:-}" ] || { echo "--- $1 (코드 $RC)"; cat "$ROOT/out"; }; }
 
@@ -259,6 +272,19 @@ fresh; server https://mem.example.com "$SETUP"; echo exited > "$FAKE/caddy"; env
 run
 [ "$RC" -eq 0 ] && up_with compose.yaml && says "code=OLD01-AAAAA"; check "Caddy만 다시 켰으면 도는 서버의 링크를 그대로 보인다" $?
 
+for os in Linux:0.0.0.0:8377 Darwin:*.8377; do
+	fresh; echo "${os#*:}" > "$FAKE/listen"; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com "$OPEN" caddy
+	FAKE_OS=${os%%:*}; run 192.168.0.10
+	[ "$RC" -eq 1 ] && untouched && says 8377 && env_is ORBIT_DOMAIN=mem.example.com; check "8377번이 쓰이고 있으면 아무것도 바꾸지 않고 알린다: $os" $?
+done
+FAKE_OS=Linux; show "8377번이 쓰임"
+fresh; echo 8377 > "$FAKE/ports"; run 192.168.0.10
+[ "$RC" -eq 1 ] && untouched && [ ! -e "$REPO/deploy/.env" ]; check "다른 컨테이너가 8377번을 쓰는 것도 본다" $?
+fresh; printf '0.0.0.0:80\n127.0.0.1:8377\n' > "$FAKE/listen"; run mem.example.com
+[ "$RC" -eq 1 ] && untouched && [ ! -e "$REPO/deploy/.env" ]; check "웹 서버 뒤로 켤 때도 8377번을 본다" $?
+fresh; env_file ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 "$OPEN"; echo 0.0.0.0:8377 > "$FAKE/listen"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.20
+[ "$RC" -eq 0 ] && up_with compose.ip.yaml; check "우리 서버가 쓰는 8377번은 치지 않는다" $?
+
 # 6. 묻기
 fresh; typed '\n'; show "Enter"
 says "도메인이나 IP를 적으세요. 없으면 Enter(192.168.0.10):" && says "서버를 켭니다."; check "찾은 IP를 보이며 묻는다" $?
@@ -271,6 +297,8 @@ for os in Linux Darwin; do
 	fresh; : > "$FAKE/ip"; FAKE_OS=$os; typed '\n'; FAKE_OS=Linux
 	[ "$RC" -eq 0 ] && says "Enter(localhost)" && [ "$(cat "$FAKE/env")" = "DOMAIN= IP=localhost BIND=127.0.0.1" ]; check "IP를 못 찾으면 localhost로, 이 컴퓨터에만 연다: $os" $?
 done
+show "IP를 못 찾음"
+says "다른 컴퓨터에서 열려면" && says "start.sh' <IP>"; check "localhost로 켰으면 다른 컴퓨터에서 여는 법을 알린다" $?
 fresh; echo 169.254.3.4 > "$FAKE/ip"; typed '\n'
 says "Enter(localhost)"; check "쓸 수 없는 IP(169.254)는 권하지 않는다" $?
 fresh; typed 'mem.example.com\n'
@@ -292,6 +320,14 @@ run; show "닫힘"
 fresh; env_file ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 '{"ok":true,"state":"closed"}'; echo 999 > "$FAKE/lag"
 run; show "링크 없음"
 [ "$RC" -eq 1 ] && ! says OLD && says "logs"; check "새 링크를 못 찾으면 옛 링크 대신 기록 보는 법을 보인다" $?
+fresh; echo caddy > "$FAKE/broken"; run mem.example.com
+[ "$RC" -eq 1 ] && says "port is already allocated" && ! says "setup?code"; check "Caddy가 포트를 잡지 못하면 그 까닭과 함께 끝난다" $?
+rm "$FAKE/broken"; : > "$FAKE/same"; echo '{"ok":true,"state":"closed"}' > "$FAKE/health"; : > "$FAKE/calls"
+run; show "Caddy가 실패하고 5분 뒤"
+[ "$RC" -eq 0 ] && up_with compose.yaml && called ' restart ' && says "code=NEW02-AAAAA" && ! says NEW01; check "Caddy만 실패한 서버가 닫힌 뒤 다시 돌리면 다시 켜서 새 링크를 보인다" $?
+fresh; env_file ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 '{"ok":true,"state":"closed"}'; echo '{"ok":true,"state":"closed"}' > "$FAKE/next"
+run; show "다시 켜도 닫힘"
+[ "$RC" -eq 1 ] && [ "$(grep -c ' restart ' "$FAKE/calls")" -eq 1 ] && says "닫혀 있습니다" && says "logs"; check "다시 켜도 닫혀 있으면 한 번만 켜고 기록 보는 법을 보인다" $?
 fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com "$OPEN" caddy
 run; show "끝남"
 [ "$RC" -eq 0 ] && untouched && says "  https://mem.example.com" && ! says "setup?code"; check "설정이 끝났으면 주소를 보인다" $?
@@ -301,9 +337,19 @@ run; show "멈춤"
 fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com '{"ok":true,"state":"unknown"}' caddy
 run; show "읽지 못함"
 [ "$RC" -eq 1 ] && untouched && says "docker compose -p orbit-mem logs"; check "상태를 읽지 못했으면 기록 보는 법을 보인다" $?
+says "계정 파일을 읽지 못했습니다"; check "계정을 읽지 못한 것은 그렇게 말한다" $?
+fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com '{"ok":true,"state":"paused"}' caddy
+run; show "모르는 상태"
+[ "$RC" -eq 1 ] && untouched && says paused && says "logs" && ! says "계정 파일"; check "모르는 상태는 그 이름과 기록 보는 법을 보인다" $?
 fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com '{"ok":true}' caddy
 run; show "옛 버전"
 [ "$RC" -eq 0 ] && untouched && says "https://mem.example.com" && says "옛 버전"; check "첫 설정이 없던 버전의 서버는 건드리지 않는다" $?
+fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com '{"ok":true}'; echo exited > "$FAKE/caddy"
+run; show "옛 버전, Caddy 멈춤"
+[ "$RC" -eq 1 ] && untouched && says "옛 버전" && says "새 버전으로 올리기"; check "옛 버전이면 Caddy가 멈췄어도 말없이 올리지 않는다" $?
+fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com '{"ok":true}' caddy
+run 192.168.0.10
+[ "$RC" -eq 1 ] && untouched && says "새 버전으로 올리기" && env_is ORBIT_DOMAIN=mem.example.com; check "옛 버전이면 주소를 바꾸지 않고, 적어 둔 것도 그대로 둔다" $?
 
 # 8. 주소 바꾸기와 적어 두기
 fresh; env_file '# 시간대' TZ=Asia/Seoul ORBIT_IP=localhost ORBIT_BIND=127.0.0.1; server http://localhost:8377 "$OPEN"; echo "$OPEN" > "$FAKE/next"
@@ -320,6 +366,40 @@ fresh; EXTRA="ORBIT_DOMAIN=stale.example.com ORBIT_BIND=127.0.0.1"; run 192.168.
 [ "$(cat "$FAKE/env")" = "DOMAIN= IP=192.168.0.10 BIND=" ]; check "셸에 남은 값이 고른 주소를 덮지 않는다" $?
 fresh; env_file ORBIT_DOMAIN=new.example.com; server https://mem.example.com "$OPEN" caddy; echo "$OPEN" > "$FAKE/next"; run
 up_with compose.yaml && says "  https://new.example.com"; check "deploy/.env를 손으로 고친 뒤 돌리면 그 주소로 켠다" $?
+fresh; env_file BASE=example.com 'ORBIT_DOMAIN=mem.${BASE}'; server https://mem.example.com "$OPEN" caddy; run; show "변수 참조, 도는 서버"
+[ "$RC" -eq 0 ] && untouched && says "  https://mem.example.com" && says 'ORBIT_DOMAIN=mem.${BASE}'; check "적힌 주소에 변수 참조가 있으면 도는 서버의 주소로 상태를 보인다" $?
+fresh; env_file BASE=example.com 'ORBIT_DOMAIN="mem.${BASE}"'; server https://mem.example.com "$OPEN"; echo exited > "$FAKE/caddy"; run; show "변수 참조, Caddy 멈춤"
+[ "$RC" -eq 1 ] && untouched && says 'ORBIT_DOMAIN=mem.${BASE}'; check "적힌 주소에 변수 참조가 있으면 다시 만들지 않고 까닭을 말한다" $?
+fresh; env_file 'ORBIT_IP=${LAN}'; run
+[ "$RC" -eq 1 ] && untouched && says 'ORBIT_IP=${LAN}' && env_is 'ORBIT_IP=${LAN}'; check "서버가 없어도 읽지 못한 주소로 켜지 않는다" $?
+fresh; env_file 'ORBIT_DOMAIN=mem.${BASE}'; server https://mem.example.com "$OPEN" caddy; echo "$OPEN" > "$FAKE/next"; run new.example.com
+[ "$RC" -eq 0 ] && up_with compose.yaml && env_is ORBIT_DOMAIN=new.example.com; check "읽지 못한 주소도 새 주소를 주면 바꾼다" $?
+fresh; env_file ORBIT_IP=192.168.0.10 'ORBIT_BIND=${LAN}'; run
+[ "$RC" -eq 1 ] && untouched && says 'ORBIT_BIND=${LAN}'; check "여는 IP에 변수 참조가 있어도 켜지 않는다" $?
+
+fresh; env_file ORBIT_IP=localhost; run; show "손으로 적은 localhost"
+[ "$RC" -eq 0 ] && up_env "DOMAIN= IP=localhost BIND=127.0.0.1" && env_is ORBIT_IP=localhost; check "손으로 localhost만 적었어도 이 컴퓨터에만 연다" $?
+fresh; env_file ORBIT_IP=127.0.0.1; run
+up_env "DOMAIN= IP=127.0.0.1 BIND=127.0.0.1" && says "이 컴퓨터에서만"; check "손으로 적은 127.0.0.1도 이 컴퓨터에만 연다" $?
+fresh; server http://localhost:8377 "$OPEN"; echo exited > "$FAKE/server"; echo "$OPEN" > "$FAKE/next"; run
+up_env "DOMAIN= IP=localhost BIND=127.0.0.1"; check "적어 둔 것 없이 멈춘 localhost 서버도 이 컴퓨터에만 연다" $?
+fresh; server http://192.168.0.10:8377 "$OPEN"; echo exited > "$FAKE/server"; echo 127.0.0.1 > "$FAKE/open"; echo "$OPEN" > "$FAKE/next"; run
+up_env "DOMAIN= IP=192.168.0.10 BIND=127.0.0.1"; check "적어 둔 것이 없으면 멈춘 서버가 열던 IP에만 연다" $?
+fresh; server https://mem.example.com "$OPEN"; run mem.example.com
+[ "$RC" -eq 0 ] && untouched && env_is ORBIT_DOMAIN=mem.example.com; check "웹 서버 뒤의 서버가 연 127.0.0.1은 적어 두지 않는다" $?
+fresh; env_file ORBIT_IP=192.168.0.10 'export ORBIT_BIND=127.0.0.1'; run
+up_env "DOMAIN= IP=192.168.0.10 BIND=127.0.0.1"; check "export를 붙여 적은 값도 읽는다" $?
+fresh; env_file 'ORBIT_BIND=192.168.0.10 # 안쪽 망' ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 "$OPEN"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.20; show "사람이 적은 ORBIT_BIND"
+up_env "DOMAIN= IP=192.168.0.20 BIND=192.168.0.10" && env_is "ORBIT_BIND=192.168.0.10 # 안쪽 망
+ORBIT_IP=192.168.0.20"; check "주소를 바꿔도 사람이 적은 ORBIT_BIND는 남긴다" $?
+says "ORBIT_BIND(192.168.0.10)"; check "남긴 ORBIT_BIND를 알린다" $?
+run mem.example.com
+grep -q '^ORBIT_BIND=192.168.0.10 # 안쪽 망$' "$REPO/deploy/.env"; check "도메인으로 바꿔도 사람이 적은 ORBIT_BIND는 남긴다" $?
+fresh; env_file ORBIT_IP=localhost ORBIT_BIND=127.0.0.1; server http://localhost:8377 "$OPEN"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.10
+up_env "DOMAIN= IP=192.168.0.10 BIND=" && env_is ORBIT_IP=192.168.0.10; check "localhost에서 IP로 바꾸면 127.0.0.1을 지운다" $?
+fresh; env_file ORBIT_IP=192.168.0.10 ORBIT_BIND=192.168.0.10; server http://192.168.0.10:8377 "$OPEN"; echo "$OPEN" > "$FAKE/next"; run localhost; show "localhost로"
+up_env "DOMAIN= IP=localhost BIND=127.0.0.1" && env_is "ORBIT_IP=localhost
+ORBIT_BIND=127.0.0.1" && says "192.168.0.10에서 127.0.0.1로"; check "localhost로 바꾸면 이 컴퓨터에만 열고, 바꾼 ORBIT_BIND를 알린다" $?
 fresh; chmod 500 "$REPO/deploy"; run 192.168.0.10; chmod 700 "$REPO/deploy"
 [ "$(id -u)" -eq 0 ] || { [ "$RC" -eq 1 ] && untouched; }; check "주소를 적어 둘 수 없으면 켜지 않는다" $?
 
@@ -335,10 +415,14 @@ fresh; echo 'services: {}' > "$REPO/deploy/compose.local.yaml"; run 192.168.0.10
 grep ' up ' "$FAKE/calls" | grep -qF "/deploy/compose.local.yaml "; check "compose.local.yaml이 있으면 함께 쓴다" $?
 fresh; echo 'x: ${ORBIT_DOMAIN}' > "$REPO/deploy/compose.local.yaml"; run 192.168.0.10; show "도메인용 compose.local.yaml"
 [ "$RC" -eq 1 ] && untouched && says "compose.local.yaml" && [ ! -e "$REPO/deploy/.env" ]; check "도메인용 compose.local.yaml이면 IP로 켜지 않고 까닭을 말한다" $?
+fresh; printf 'services: {}\n  # command: https://${ORBIT_DOMAIN}\n' > "$REPO/deploy/compose.local.yaml"; run 192.168.0.10
+[ "$RC" -eq 0 ] && up_with compose.ip.yaml; check "compose.local.yaml의 주석에만 있는 ORBIT_DOMAIN은 치지 않는다" $?
 
 # 10. 실패
 fresh; echo up > "$FAKE/broken"; run 192.168.0.10; show "켜지 못함"
 [ "$RC" -eq 1 ] && says "address already in use" && says "켜지 못했습니다" && says "docker compose -p orbit-mem logs" && ! says "setup?code"; check "docker compose가 실패하면 그 까닭과 함께 끝난다" $?
+rm "$FAKE/broken"; run
+[ "$RC" -eq 0 ] && says "http://192.168.0.10:8377/setup?code=NEW01-AAAAA"; check "켜지 못한 뒤 까닭을 고치고 다시 돌리면 켜진다" $?
 fresh; echo mute > "$FAKE/broken"; run 192.168.0.10; show "답 없음"
 [ "$RC" -eq 1 ] && says "listen tcp: boom" && says "docker compose -p orbit-mem logs"; check "켰는데 답이 없으면 마지막 기록을 보이고 끝난다" $?
 
@@ -348,6 +432,12 @@ for l in en_US.UTF-8 C ''; do
 	[ "$RC" -eq 0 ] && says "Open this link within 5 minutes" && ! LC_ALL=C grep -q "$(printf '[\353\354\355]')" "$ROOT/out"; check "LANG이 '$l'이면 영어로 말한다" $?
 done
 fresh; typed '\n'; show "영어"; says "Enter a domain or an IP address"; check "영어로 묻는다" $?
+for t in 60:"1 minute" 1:"1 second" 120:"2 minutes" 41:"41 seconds"; do
+	fresh; env_file ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 "{\"ok\":true,\"state\":\"setup\",\"left\":${t%%:*}}"; run
+	says "within ${t#*:} and"; check "영어의 단수와 복수: ${t#*:}" $?
+done
+show "영어로 다시 돌림"
+says "on the way"; check "영어의 평문 경고도 중간 경로를 말한다" $?
 L=ko_KR.UTF-8
 
 # 12. 데이터를 지우거나 무엇을 설치하는 명령을 부르지 않는다
