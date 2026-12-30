@@ -1,0 +1,281 @@
+// Command orbit-mem-server keeps the memories of several people, a space each, for their devices. The person who runs
+// the server makes the accounts here, with the commands: it has no sign-up and no passwords.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/version"
+)
+
+// dataEnv names the data folder when --data does not.
+const dataEnv = "ORBIT_SERVER_DATA"
+
+type app struct {
+	stdout, stderr io.Writer
+	getenv         func(string) string
+}
+
+type command struct {
+	name, usage string // usage는 카탈로그 키. 이름은 낱말 하나나 둘이다
+	args        int
+	run         func(a *app, o options, args []string) error
+}
+
+type options struct {
+	data string
+	json bool
+}
+
+var errUsage = errors.New("usage")
+
+func commands() []command {
+	return []command{
+		{"version", "usage.server.version", 0, func(a *app, _ options, _ []string) error {
+			_, err := fmt.Fprintln(a.stdout, "orbit-mem-server "+version.Version)
+			return err
+		}},
+		{"user add", "usage.server.user_add", 1, withAccounts(cmdUserAdd)},
+		{"user list", "usage.server.user_list", 0, withAccounts(cmdUserList)},
+		{"user code", "usage.server.user_code", 1, withAccounts(cmdUserCode)},
+		{"user disable", "usage.server.user_disable", 1, withAccounts(setDisabled(true))},
+		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
+		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
+		{"device revoke", "usage.server.device_revoke", 2, withAccounts(cmdDeviceRevoke)},
+	}
+}
+
+func main() {
+	a := &app{stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv}
+	os.Exit(a.main(os.Args[1:]))
+}
+
+func (a *app) main(args []string) int {
+	i18n.Set(i18n.Resolve(a.getenv(i18n.EnvVar), ""))
+	if len(args) == 0 {
+		a.usage()
+		return 2
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		a.usage()
+		return 0
+	}
+	for _, c := range commands() {
+		words := strings.Fields(c.name)
+		if len(args) < len(words) || strings.Join(args[:len(words)], " ") != c.name {
+			continue
+		}
+		err := a.run(c, args[len(words):])
+		switch {
+		case err == nil:
+			return 0
+		case errors.Is(err, flag.ErrHelp):
+			return 0
+		case errors.Is(err, errUsage):
+			fmt.Fprintln(a.stderr, i18n.T("cli.usage_line", i18n.T(c.usage)))
+			return 2
+		}
+		fmt.Fprintln(a.stderr, "orbit-mem-server "+c.name+": "+err.Error())
+		return 1
+	}
+	fmt.Fprintln(a.stderr, i18n.T("server.unknown_command", strings.Join(args, " ")))
+	a.usage()
+	return 2
+}
+
+func (a *app) usage() {
+	fmt.Fprintln(a.stderr, i18n.T("server.usage_head"))
+	for _, c := range commands() {
+		fmt.Fprintln(a.stderr, "  "+i18n.T(c.usage))
+	}
+	fmt.Fprintln(a.stderr, i18n.T("server.usage_tail", dataEnv))
+}
+
+func (a *app) run(c command, args []string) error {
+	var o options
+	fs := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	fs.Usage = func() {
+		fmt.Fprintln(a.stderr, i18n.T("cli.usage_line", i18n.T(c.usage)))
+		fs.PrintDefaults()
+	}
+	fs.StringVar(&o.data, "data", a.getenv(dataEnv), i18n.T("server.flag.data", dataEnv))
+	fs.BoolVar(&o.json, "json", false, i18n.T("server.flag.json"))
+	var pos []string
+	for { // 플래그는 인자 뒤에 와도 된다
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return err
+			}
+			return errUsage
+		}
+		if args = fs.Args(); len(args) == 0 {
+			break
+		}
+		pos, args = append(pos, args[0]), args[1:]
+	}
+	if len(pos) != c.args {
+		return errUsage
+	}
+	return c.run(a, o, pos)
+}
+
+func withAccounts(f func(a *app, s *server.Accounts, o options, args []string) error) func(*app, options, []string) error {
+	return func(a *app, o options, args []string) error {
+		if o.data == "" {
+			return i18n.Errorf("server.err.no_data", dataEnv)
+		}
+		s, err := server.OpenAccounts(o.data)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		return f(a, s, o, args)
+	}
+}
+
+func (a *app) json(v any) error {
+	enc := json.NewEncoder(a.stdout)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// say prints one line in the person's language, or v with --json.
+func (a *app) say(o options, v any, text string) error {
+	if o.json {
+		return a.json(v)
+	}
+	_, err := fmt.Fprintln(a.stdout, text)
+	return err
+}
+
+func when(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02 15:04") }
+
+type codeOut struct {
+	User    server.User `json:"user"`
+	Code    string      `json:"code"`
+	Expires int64       `json:"expiresAt"`
+}
+
+// code makes a connect code of u and prints it; made says the account is new.
+func (a *app) code(s *server.Accounts, o options, u server.User, made bool) error {
+	code, until, err := s.NewCode(u.ID)
+	if err != nil {
+		return err
+	}
+	out := codeOut{u, code, until.UnixMilli()}
+	if made {
+		return a.say(o, out, i18n.T("server.user.added", u.Name, code, when(out.Expires)))
+	}
+	return a.say(o, out, i18n.T("server.user.code", u.Name, code, when(out.Expires)))
+}
+
+func cmdUserAdd(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.AddUser(args[0])
+	if err != nil {
+		return err
+	}
+	return a.code(s, o, u, true)
+}
+
+func cmdUserCode(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if u.Disabled {
+		return i18n.Errorf("server.err.disabled", u.Name)
+	}
+	return a.code(s, o, u, false)
+}
+
+func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
+	us, err := s.Users()
+	if err != nil {
+		return err
+	}
+	if o.json {
+		if us == nil {
+			us = []server.User{}
+		}
+		return a.json(us)
+	}
+	if len(us) == 0 {
+		return a.say(o, nil, i18n.T("server.user.none"))
+	}
+	for _, u := range us {
+		line := i18n.T("server.user.line", u.Name, u.Devices, when(u.CreatedAt))
+		if u.Disabled {
+			line = i18n.T("server.user.line_disabled", u.Name, u.Devices, when(u.CreatedAt))
+		}
+		if err := a.say(o, nil, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func setDisabled(on bool) func(*app, *server.Accounts, options, []string) error {
+	return func(a *app, s *server.Accounts, o options, args []string) error {
+		u, err := s.UserNamed(args[0])
+		if err != nil {
+			return err
+		}
+		if err := s.SetDisabled(u.ID, on); err != nil {
+			return err
+		}
+		u.Disabled = on
+		if on {
+			return a.say(o, u, i18n.T("server.user.disabled", u.Name))
+		}
+		return a.say(o, u, i18n.T("server.user.enabled", u.Name))
+	}
+}
+
+func cmdDeviceList(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	ds, err := s.Devices(u.ID)
+	if err != nil {
+		return err
+	}
+	if o.json {
+		return a.json(ds)
+	}
+	if len(ds) == 0 {
+		return a.say(o, nil, i18n.T("server.device.none", u.Name))
+	}
+	for _, d := range ds {
+		line := i18n.T("server.device.line", d.ID, d.Name, when(d.UsedAt))
+		if d.RevokedAt != 0 {
+			line = i18n.T("server.device.line_revoked", d.ID, d.Name, when(d.UsedAt))
+		}
+		if err := a.say(o, nil, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cmdDeviceRevoke(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if err := s.Revoke(u.ID, args[1]); err != nil {
+		return err
+	}
+	return a.say(o, map[string]string{"revoked": args[1]}, i18n.T("server.device.revoked", args[1]))
+}
