@@ -192,7 +192,7 @@ func TestPick_묻지_않는_때(t *testing.T) {
 		c := newLoginCloud(t)
 		home(t)
 		terminal(t)
-		out := mustLogin(t, &browse{}, c.url)
+		out := mustLogin(t, &browse{access: "read"}, c.url)
 		if strings.Contains(out, ask) || !strings.Contains(out, i18n.T("cli.cloud.pick.read_only", c.url)) {
 			t.Errorf("%s", out)
 		}

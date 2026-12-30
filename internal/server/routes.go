@@ -69,6 +69,8 @@ func (s *Server) routes() []route {
 		{"POST /logout", needPage, s.logOut}, // 로그인이 이미 끝났어도 쿠키를 지운다
 		{"GET /password", needPage, s.passwordPage},
 		{"POST /password", needPage, s.setPassword},
+		{"GET " + signupPath, needPage, s.signupPage},
+		{"POST " + signupPath, needPage, s.signUp},
 		{"GET " + setupPath, needSetup, s.setupPage},
 		{"POST " + setupPath, needSetup, s.setUp},
 		{"GET /connections", needWeb, s.connections},

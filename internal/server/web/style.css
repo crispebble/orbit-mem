@@ -237,6 +237,7 @@ button, .button, .end, .access > * {
 .enter { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
 
 .aside { margin-top: .75rem; text-align: center; }
+.aside + .forgot { margin-top: 0; }
 .aside a { display: inline-flex; align-items: center; min-height: var(--control); padding: 0 .75rem; border-radius: 8px; color: var(--muted); text-decoration: none; }
 .aside a:hover { color: var(--text); text-decoration: underline; }
 

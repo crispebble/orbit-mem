@@ -22,8 +22,9 @@ import (
 // 지키는 것:
 //   - 비밀번호, 코드, 토큰의 원문은 남기지 않는다. 비밀번호는 argon2id의 해시로, 무작위로 만든 코드와 토큰은 hashOf로 둔다.
 //     이름 칸에 비밀번호를 잘못 넣는 사람이 있어, 틀린 시도를 세는 표에도 이름 대신 그 해시를 둔다.
-//   - 로그인이 안 되는 까닭을 알리지 않는다. 없는 계정, 사용 중이 아닌 계정, 비밀번호가 없는 계정, 틀린 비밀번호, 막힌 계정이 모두
-//     ErrBadLogin이고, 해시를 한 번 재고 실패 하나로 센다. 막힌 동안에는 누구의 것이든 재지 않는다.
+//   - 로그인이 안 되는 까닭을 알리지 않는다. 없는 계정, 멈춘 계정, 비밀번호가 없는 계정, 틀린 비밀번호, 막힌 계정이 모두
+//     ErrBadLogin이고, 해시를 한 번 재고 실패 하나로 센다. 막힌 동안에는 누구의 것이든 재지 않는다. 예외는 하나다: 가입 승인을
+//     기다리는 계정은 비밀번호가 맞을 때만 ErrWaiting으로 알린다. 맞힌 사람은 그 계정의 주인이다.
 //   - 맞고 틀림은 쓰기 트랜잭션 안에서 하나씩 판정한다(judge). 함께 보낸 추측도 다섯 번 틀린 뒤에는 맞는 것까지 거절되고, 해시를
 //     재는 동안 비밀번호가 바뀌거나 계정이 멈췄으면 로그인되지 않는다.
 //   - 틀린 시도를 센 것은 커밋한 뒤에 오류를 준다. inTx는 함수가 오류를 주면 되돌리므로, 그 안에서 ErrBadLogin을 주면 세지 못한다.
@@ -63,7 +64,8 @@ const (
 
 // Errors of the login. Their messages hold nothing the caller sent.
 var (
-	// ErrBadLogin is every login that is refused, whatever the reason is, a locked account with them.
+	// ErrBadLogin is every login that is refused, whatever the reason is, a locked account with them. Only an account that waits
+	// for approval hears so (ErrWaiting), when the password is right.
 	ErrBadLogin = i18n.Err("server.err.bad_login")
 	// ErrBadPassword refuses a new password that does not keep the rules.
 	ErrBadPassword     = i18n.Err("server.err.bad_password")
@@ -93,12 +95,13 @@ const (
 // hasher computes password hashes, a few at a time.
 type hasher struct {
 	slots  chan struct{}
+	signup chan struct{} // takeSignup의 자리 하나
 	wait   time.Duration
 	derive func(password, salt []byte) []byte // 늘 argon2Key. 시험이 세거나 붙잡으려고 감싼다
 }
 
 func newHasher() *hasher {
-	return &hasher{slots: make(chan struct{}, hashesAtOnce), wait: hashWait, derive: argon2Key}
+	return &hasher{slots: make(chan struct{}, hashesAtOnce), signup: make(chan struct{}, 1), wait: hashWait, derive: argon2Key}
 }
 
 func argon2Key(password, salt []byte) []byte {
@@ -106,12 +109,18 @@ func argon2Key(password, salt []byte) []byte {
 }
 
 // take waits for a place to compute one hash, which release gives back, or gives ErrBusy.
-func (h *hasher) take() (release func(), err error) {
+func (h *hasher) take() (release func(), err error) { return h.place(h.slots) }
+
+// takeSignup waits for the turn of a signup, which takes its place to compute (take) only then: the signups together never
+// hold more than one of these, and the logins have the others.
+func (h *hasher) takeSignup() (release func(), err error) { return h.place(h.signup) }
+
+func (h *hasher) place(in chan struct{}) (release func(), err error) {
 	t := time.NewTimer(h.wait)
 	defer t.Stop()
 	select {
-	case h.slots <- struct{}{}:
-		return func() { <-h.slots }, nil
+	case in <- struct{}{}:
+		return func() { <-in }, nil
 	case <-t.C:
 		return nil, ErrBusy
 	}
@@ -385,8 +394,9 @@ func (a *Accounts) putPassword(tx *sql.Tx, user, hash, keep string) error {
 	return a.note(tx, user, "", auditPasswordSet)
 }
 
-// Login is the account called name when password is its password, for StartSession or StartConsent. Everything else is
-// ErrBadLogin and looks the same from outside. Five wrong ones lock the name for 15 minutes, whether there is such an
+// Login is the account called name when password is its password, for StartSession or StartConsent. ErrWaiting when that
+// account still waits for approval: it does not come in, and nothing is counted against it. Everything else is ErrBadLogin
+// and looks the same from outside. Five wrong ones lock the name for 15 minutes, whether there is such an
 // account or not; the connections of the account go on. address is where the request came from (remoteAddr): the tries of
 // one are limited (ErrTooMany). ErrBusy asks to try again.
 func (a *Accounts) Login(name, password, address string) (User, error) {
@@ -436,8 +446,8 @@ func (a *Accounts) judge(name, stored string, matched bool) (User, error) {
 		}
 		if matched {
 			var err error
-			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.name_key=? AND u.password_hash=? AND u.state='active'`, name, stored))
-			if err == nil {
+			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.name_key=? AND u.password_hash=? AND u.state<>'stopped'`, name, stored))
+			if err == nil { // 승인을 기다리는 계정도 맞힌 것이다. 들이지 않는 것은 아래에서 한다
 				right = true
 				_, err = tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name))
 			}
@@ -455,6 +465,9 @@ func (a *Accounts) judge(name, stored string, matched bool) (User, error) {
 	}
 	if !right {
 		return User{}, ErrBadLogin
+	}
+	if u.State != StateActive {
+		return User{}, ErrWaiting
 	}
 	u.checked = hashOf(stored)
 	return u, nil

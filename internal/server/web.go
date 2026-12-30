@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, consent.go에 있다.
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, consent.go에 있다.
 //
 // 지키는 것:
 //   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
@@ -36,7 +36,7 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "closed", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
@@ -210,14 +210,23 @@ func (s *Server) exposed() string {
 	return "web.exposed.far"
 }
 
-type problemData struct{ Back bool }
+// problemData is the way on from a page that says only what is wrong: To, called by the text of the key Back, or none.
+type problemData struct{ To, Back string }
 
 // showProblem answers with a page that says only what is wrong (the text of key).
 func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
+	d := problemData{"/connections", "web.problem.back"}
+	if status == http.StatusMisdirectedRequest { // 다른 Host에서의 링크는 다시 그 Host로 간다
+		d = problemData{}
+	}
+	s.problem(w, r, status, key, d)
+}
+
+func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, key string, d problemData) {
 	v := newView(r, "web.problem.title")
 	v.Error = v.T(key)
 	v.Drawing.Link = linkNone
-	v.Data = problemData{Back: status != http.StatusMisdirectedRequest} // 다른 Host에서의 링크는 다시 그 Host로 간다
+	v.Data = d
 	s.show(w, status, "problem", v)
 }
 
@@ -239,6 +248,8 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 	switch {
 	case errors.Is(err, ErrBadLogin): // 까닭이 무엇이든 같은 글이다
 		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.login"), "password"
+	case errors.Is(err, ErrWaiting): // 비밀번호는 맞았다
+		status, v.Error = http.StatusForbidden, v.T("web.err.waiting")
 	case errors.Is(err, ErrNoSession): // 허락의 로그인이 고르는 사이에 끝났다. 로그인 단계를 다시 보인다
 		status, v.Error = http.StatusForbidden, v.T("web.login.ended")
 	case errors.Is(err, ErrTooMany):
@@ -260,7 +271,7 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 	case errors.Is(err, ErrBadName):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.name"), "name"
 	default:
-		return 0, false
+		return v.refuseSignup(h, err)
 	}
 	return status, true
 }

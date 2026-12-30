@@ -9,5 +9,7 @@
 {{if eq .Field "password"}}{{template "error" .}}{{end}}
 <div class="actions"><button class="primary">{{.T "web.login.submit"}}</button></div>
 </form>
-<p class="hint forgot">{{.T "web.login.forgot"}}<br>{{.T "web.login.forgot_admin"}}</p>
+{{if eq .Data.Signup "open"}}<p class="aside"><a href="/signup">{{.T "web.signup.submit"}}</a></p>
+{{else if eq .Data.Signup "request"}}<p class="aside"><a href="/signup">{{.T "web.signup.submit_request"}}</a></p>
+{{end}}<p class="hint forgot">{{.T "web.login.forgot"}}<br>{{.T "web.login.forgot_admin"}}</p>
 {{end}}

@@ -438,7 +438,7 @@ func TestWeb_비밀번호_칸이_있는_템플릿은_모두_알림을_지닌다(
 		}
 		walk(page.Lookup("main").Tree.Root, false)
 	}
-	if asking < 7 {
+	if asking < 9 {
 		t.Errorf("비밀번호 칸을 %d번만 찾았다", asking)
 	}
 }

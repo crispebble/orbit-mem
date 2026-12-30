@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -42,8 +43,9 @@ import (
 //       이름과 비밀번호, 비밀번호 코드: Login과 그 User를 받는 StartSession, StartConsent, 그리고 SetPassword(logins.go).
 //       웹 로그인: ChangeAccess, EndConnection, EndSession, ChangePassword(logins.go), Allow(grants.go).
 //       관리자의 웹 로그인: admin.go에서 토큰을 받는 것.
-//     FirstAdmin(admin.go)은 예외다. 첫 설정의 화면이 코드를 고정 시간으로 견준 뒤에만 부르고, 여기서는 계정이 없는 것과 시간만
-//     본다. 그 밖에 이런 것을 받지 않고 바꾸는 메서드는 부른 쪽을 확인하지 않으므로 서버와 그 명령만 쓴다.
+//     예외는 둘이다. FirstAdmin(admin.go)은 첫 설정의 화면이 코드를 고정 시간으로 견준 뒤에만 부르고, 여기서는 계정이 없는 것과
+//     시간만 본다. SignUp(signup.go)은 누구나 부른다: 새 계정만 만들고, 받을지를 그 트랜잭션에서 본다. 그 밖에
+//     이런 것을 받지 않고 바꾸는 메서드는 부른 쪽을 확인하지 않으므로 서버와 그 명령만 쓴다.
 //   - 계정이 들어올 수 있는지는 users.state 하나가 정한다. 로그인, 토큰, 코드를 보는 질의는 모두 state='active'를 본다: 승인을
 //     기다리는 계정과 멈춘 계정이 한 조건에서 막힌다. 상태는 setState만 바꾸고, 멈출 때 웹 로그인과 쓰지 않은 코드를 함께 지운다.
 //   - 이름은 nameKey의 한 꼴로 견준다. 같은 글자를 풀어 보내는 컴퓨터와 모아 보내는 컴퓨터가 있다.
@@ -88,6 +90,7 @@ const spacePersonal = "personal"
 
 const (
 	codeLife      = 10 * time.Minute
+	requestLife   = 30 * 24 * time.Hour // 가입 요청이 승인을 기다리는 동안
 	codeLength    = 10
 	tokenPrefix   = "omd_"
 	maxNameRunes  = 64
@@ -110,6 +113,7 @@ const (
 	auditPasswordSet   = "password.set"
 	auditUserApproved  = "user.approved"
 	auditUserDenied    = "user.denied"  // 누구였는지는 적지 않는다: 그 계정의 줄을 모두 지웠다
+	auditUserExpired   = "user.expired" // 위와 같다. 승인을 기다리다 날이 지난 요청이다
 	auditUserDeleted   = "user.deleted" // 위와 같다. device_id 칸에 지운 공간의 id를 적는다(wasDeleted)
 	auditAdminOn       = "admin.on"
 	auditAdminOff      = "admin.off"
@@ -117,9 +121,11 @@ const (
 
 // Errors of Accounts.
 var (
-	ErrUnauthorized  = i18n.Err("server.err.unauthorized")
-	ErrBadCode       = i18n.Err("server.err.bad_code")
-	ErrBadName       = i18n.Err("server.err.bad_name")
+	ErrUnauthorized = i18n.Err("server.err.unauthorized")
+	ErrBadCode      = i18n.Err("server.err.bad_code")
+	ErrBadName      = i18n.Err("server.err.bad_name")
+	// ErrBadUserName is the ErrBadName of a new account, whose name keeps more rules (cleanUserName).
+	ErrBadUserName   = error(badUserName{i18n.Err("server.err.bad_user_name")})
 	ErrUserExists    = i18n.Err("server.err.user_exists")
 	ErrNoUser        = i18n.Err("server.err.no_user")
 	ErrNoDevice      = i18n.Err("server.err.no_device")
@@ -139,9 +145,11 @@ type Accounts struct {
 	dir string // 데이터 폴더. 계정을 지울 때 기억의 폴더도 지운다(admin.go)
 	Now func() time.Time
 
-	hashes   *hasher // logins.go
-	attempts limiter // 주소마다. logins.go
-	renamed  int     // Renamed
+	hashes     *hasher // logins.go
+	attempts   limiter // 주소마다. logins.go
+	signups    limiter // 주소마다. signup.go
+	allSignups limiter // 서버 전체의 키 하나. signup.go
+	renamed    int     // Renamed
 }
 
 // Renamed is how many accounts the upgrade that opened a gave a number behind their name, because another account had the
@@ -245,7 +253,10 @@ func OpenAccounts(dir string) (*Accounts, error) {
 		return nil, err
 	}
 	a := &Accounts{db: db, dir: dir, Now: time.Now, hashes: newHasher()}
-	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: func() time.Time { return a.Now() }}
+	now := func() time.Time { return a.Now() }
+	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: now}
+	a.signups = limiter{max: signupsPerAddress, window: signupWindow, now: now}
+	a.allSignups = limiter{max: signupsInAll, window: signupWindow, now: now}
 	if err := a.inTx(func(tx *sql.Tx) error {
 		v, err := accountsVersionOf(tx)
 		switch {
@@ -567,6 +578,40 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
+type badUserName struct{ error }
+
+func (badUserName) Unwrap() error { return ErrBadName }
+
+// cleanUserName is cleanName of a new account, or ErrBadUserName. Beyond the rules of cleanName a name has no letter that shows
+// nothing, no two spaces together, and no full-width form of a letter that has a plain one: nobody can make an account that
+// looks like another's, or like none. An account that is there keeps the name it has.
+//
+// 보이는 것이 같은지를 nameKey로 견주지 않는 것은, 그 꼴을 바꾸면 이미 있는 계정의 이름이 서로 겹칠 수 있어서다. 넓은 글자도 접기만
+// 하고 NFKC로 맞추지 않는다: NFKC는 「ㅋㅋ」을 다른 글자로 바꾼다.
+func cleanUserName(name string) (string, error) {
+	name, err := cleanName(name)
+	if err != nil || strings.ContainsFunc(name, unseen) || !strings.ContainsFunc(name, seen) ||
+		strings.Contains(name, "  ") || width.Fold.String(name) != name { // HTML은 이은 공백을 하나로 보인다
+		return "", ErrBadUserName
+	}
+	return name, nil
+}
+
+// unseen says whether r shows nothing although unicode.IsPrint takes it for a letter, a mark or a symbol: a filler, or a mark
+// that only picks the form of the letter before it.
+func unseen(r rune) bool {
+	switch r {
+	case '\u2800', '\ufffc', '\U0001d159', '\U00016fe4', '\U00013441', '\U00013442': // 빈 점자, 개체 자리, 빈 음표, 거란과 이집트의 빈 글자
+		return true
+	}
+	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// seen says whether r shows by itself, unlike a space or a mark on another letter.
+func seen(r rune) bool {
+	return !unseen(r) && (unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSymbol(r))
+}
+
 // nameKey is what says that two names are of the same account, whatever the case of their letters and whether these are
 // whole or in parts (NFC). It composes before it lowers as well: "İ" in parts lowers to other letters than whole.
 func nameKey(name string) string {
@@ -690,6 +735,37 @@ func (a *Accounts) setState(tx *sql.Tx, user string, to State, what string) erro
 		}
 	}
 	return a.note(tx, user, "", what)
+}
+
+// dropOldRequests removes the accounts that have waited for approval for 30 days. Their names are free again.
+func (a *Accounts) dropOldRequests() error {
+	return a.inTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM users WHERE state='waiting' AND state_at<=?`, a.Now().Add(-requestLife).UnixMilli())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var old []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			old = append(old, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, user := range old {
+			if err := a.dropUser(tx, user); err != nil {
+				return err
+			}
+			if err := a.note(tx, "", "", auditUserExpired); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // dropLogins ends the web sessions of users, the SQL of a list of ids with its args, and the codes of theirs nobody has used

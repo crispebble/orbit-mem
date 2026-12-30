@@ -36,4 +36,6 @@
 <button class="primary" name="decision" value="connect">{{.T "web.consent.connect"}}</button>
 </div>
 {{end}}</form>
-{{end}}
+{{if .Data.Login}}{{if eq .Data.Signup "open"}}<p class="aside"><a href="/signup?from=connect">{{.T "web.signup.submit"}}</a></p>
+{{else if eq .Data.Signup "request"}}<p class="aside"><a href="/signup?from=connect">{{.T "web.signup.submit_request"}}</a></p>
+{{end}}{{end}}{{end}}

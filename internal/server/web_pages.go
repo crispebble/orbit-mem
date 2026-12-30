@@ -35,7 +35,10 @@ func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
 	_, _ = w.Write(css)
 }
 
-type loginData struct{ Name string }
+type loginData struct {
+	Name   string
+	Signup Signup // 가입 링크를 고른다
+}
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if _, err := s.accounts.Session(s.sessionToken(r)); err == nil {
@@ -43,7 +46,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 		return
 	}
 	v := newView(r, "web.login.title")
-	switch r.URL.Query().Get("notice") {
+	switch notice := r.URL.Query().Get("notice"); notice {
 	case "ended":
 		v.Notice = []string{v.T("web.login.ended")}
 	case "out":
@@ -54,8 +57,10 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 		v.Notice = []string{v.T("web.login.password_set_all")}
 	case "setup-done":
 		v.Notice = []string{v.T("web.setup.done")}
+	default:
+		v.Notice = v.signupNotice(notice)
 	}
-	v.Data = loginData{}
+	v.Data = loginData{Signup: s.signupNow()}
 	s.show(w, http.StatusOK, "login", v)
 }
 
@@ -67,7 +72,7 @@ func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 	}
 	if err != nil {
 		v := newView(r, "web.login.title")
-		v.Data = loginData{Name: name}
+		v.Data = loginData{Name: name, Signup: s.signupNow()}
 		s.showForm(w, r, "login", v, err)
 		return
 	}
@@ -237,7 +242,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	v := newView(r, "web.list.title")
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
 	data := listData{Start: s.start()}
-	if notice == "setup-done" {
+	if v.Notice = v.signupNotice(notice); notice == "setup-done" {
 		v.Notice = []string{v.T("web.setup.done")}
 	}
 	for _, d := range ds {
