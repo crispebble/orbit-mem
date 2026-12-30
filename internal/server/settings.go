@@ -55,7 +55,7 @@ type Settings struct {
 	Address     string // 마지막으로 켤 때 쓴 공개 주소. 없으면 ""
 	AddressFrom string // given(사람이 준 것), found(찾은 것), none(주소 없이 돈다). 아직 정하지 않았으면 ""
 	Signup      Signup
-	MaxAccounts int   // 가입으로 만드는 쓰는 계정의 수
+	MaxAccounts int   // 쓰는 계정이 이 수가 되면 가입을 받지 않는다. 관리자가 만든 것도 세고, 관리자는 막지 않는다
 	MaxBytes    int64 // 관리자가 아닌 계정마다 쓸 수 있는 크기
 }
 

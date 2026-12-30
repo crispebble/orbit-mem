@@ -983,3 +983,107 @@ func TestHTTP_도구의_내부_오류는_글_없이_적는다(t *testing.T) {
 		t.Errorf("무엇이 실패했는지 기록에 없다:\n%s", s)
 	}
 }
+
+// 컴퓨터가 만드는 코드마다 지워지지 않는 감사 줄이 남는다. 살아 있는 코드의 수로 막는다.
+func TestCodeFrom_살아_있는_코드가_10개면_컴퓨터는_더_만들지_못한다(t *testing.T) {
+	a, clock, _ := newAccounts(t)
+	u := addUser(t, a, "하영")
+	tk, _ := connect(t, a, u.ID, "기기")
+	id, err := a.Authenticate(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes []string
+	for range 10 {
+		code, _, err := a.CodeFrom(id, AccessWrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = append(codes, code)
+	}
+	before := rowsOf(t, a.db, nil)
+	if _, _, err := a.CodeFrom(id, AccessRead); !errors.Is(err, ErrTooManyCodes) {
+		t.Fatalf("11번째: %v", err)
+	}
+	sameRows(t, "거절", before, rowsOf(t, a.db, nil))
+
+	other := addUser(t, a, "민지")
+	otherToken, _ := connect(t, a, other.ID, "기기")
+	otherID, err := a.Authenticate(otherToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.CodeFrom(otherID, AccessWrite); err != nil {
+		t.Errorf("다른 계정: %v", err)
+	}
+	if _, _, err := a.NewCode(u.ID); err != nil {
+		t.Errorf("서버의 명령: %v", err)
+	}
+	// 서버의 명령이 만든 것도 살아 있는 코드다: 11개에서 둘을 써야 하나를 더 만든다
+	connect := func(code string) {
+		t.Helper()
+		if _, _, err := a.Connect(code, "새 기기"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(codes[0])
+	if _, _, err := a.CodeFrom(id, AccessWrite); !errors.Is(err, ErrTooManyCodes) {
+		t.Errorf("살아 있는 것 10개: %v", err)
+	}
+	connect(codes[1])
+	if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+		t.Errorf("살아 있는 것 9개: %v", err)
+	}
+	clock.t = clock.t.Add(codeLife + time.Second)
+	if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+		t.Errorf("기한이 지난 뒤: %v", err)
+	}
+}
+
+func TestCodeFrom_함께_불러도_10개를_넘지_않는다(t *testing.T) {
+	a, b, _ := twoAccounts(t)
+	u := addUser(t, a, "하영")
+	tk, _ := connect(t, a, u.ID, "기기")
+	id, err := a.Authenticate(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 9 {
+		if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var errA, errB error
+	together(func() { _, _, errA = a.CodeFrom(id, AccessWrite) }, func() { _, _, errB = b.CodeFrom(id, AccessWrite) })
+	if errors.Is(errA, ErrTooManyCodes) == errors.Is(errB, ErrTooManyCodes) || errA != nil && errB != nil {
+		t.Errorf("하나만 만들어야 한다: %v / %v", errA, errB)
+	}
+}
+
+func TestCodes_11번째는_429_too_many와_까닭을_답한다(t *testing.T) {
+	w := newWeb(t)
+	token, _, _ := w.deviceOf("하영")
+	for range 10 {
+		if st, code := w.do("POST", cloudapi.PathCodes, token, nil, nil); st != 200 {
+			t.Fatal(st, code)
+		}
+	}
+	req, err := http.NewRequest("POST", w.url+cloudapi.PathCodes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = w.host
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out cloudapi.Error
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 429 || out.Code != cloudapi.CodeTooMany || out.Message != ErrTooManyCodes.Error() {
+		t.Errorf("%d %+v", res.StatusCode, out)
+	}
+}

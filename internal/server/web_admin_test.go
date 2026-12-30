@@ -907,3 +907,13 @@ func TestUsersPage_영어의_숫자와_단위는_갈리지_않는다(t *testing.
 		}
 	}
 }
+
+// 셈은 가입으로 만든 계정만이 아니라 쓰는 계정 모두다. 글이 그 뜻이어야 관리자가 지금 계정보다 작은 수를 넣지 않는다.
+func TestSettingsPage_계정_수의_글은_쓰는_계정_모두를_센다고_말한다(t *testing.T) {
+	o, c := adminPages(t)
+	wantPage(t, o.get("/settings", c), 200, `<label for="accounts">가입을 받는 계정 수</label>`,
+		`<p class="hint" id="accounts-hint">쓰는 계정이 이 수가 되면 가입을 받지 않습니다. 관리자는 더 만들고 승인할 수 있습니다.</p>`,
+		`aria-describedby="accounts-hint"`)
+	w := o.post("/settings", c, edited(shownSettings(t, o, c), "accounts", "0"))
+	wantPage(t, w, 422, `aria-describedby="form-error accounts-hint"`)
+}
