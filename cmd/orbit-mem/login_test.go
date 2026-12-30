@@ -255,7 +255,7 @@ func TestLogin_새_컴퓨터가_로그인하고_기억을_받는다(t *testing.T
 	c := newLoginCloud(t)
 	home(t)
 	c.save(t, "배포는 금요일에 하지 않는다")
-	b := &browse{}
+	b := &browse{access: "read"}
 	out, errOut, code := loginBy(t, b, c.url, "--name", "노트북")
 	if code != 0 {
 		t.Fatalf("%d %s", code, errOut)
@@ -264,7 +264,7 @@ func TestLogin_새_컴퓨터가_로그인하고_기억을_받는다(t *testing.T
 	if a.URL != c.url || a.Name != "노트북" || a.User != c.user.ID || !strings.HasPrefix(a.Token, "omd_") {
 		t.Errorf("%+v", a.Device)
 	}
-	if len(b.shown) != 1 || b.shown[0] != "노트북/read" {
+	if len(b.shown) != 1 || b.shown[0] != "노트북/write" {
 		t.Errorf("화면이 받은 것 %v", b.shown)
 	}
 	if !strings.Contains(out, i18n.T("cli.cloud.connected", c.url, "노트북")) || !strings.Contains(out, i18n.T("cli.cloud.status.access_read")) {
@@ -400,7 +400,7 @@ func TestLogin_브라우저_없이_돌아온_주소를_붙인다(t *testing.T) {
 	if got := s.errOut.String(); !strings.Contains(got, "Do not send this address to anyone") {
 		t.Errorf("%s", got)
 	}
-	back := (&browse{}).agree(t, address)
+	back := (&browse{access: "read"}).agree(t, address)
 	s.enter(t, "이건 주소가 아닙니다")
 	s.errOut.until(t, regexp.QuoteMeta("not the address you were sent back to"))
 	other, err := url.Parse(back)
@@ -437,7 +437,7 @@ func TestLogin_브라우저를_열지_못하면_주소를_보인다(t *testing.T
 	if got := s.errOut.String(); strings.Contains(got, "Opening your browser") {
 		t.Errorf("%s", got)
 	}
-	s.enter(t, (&browse{}).agree(t, address))
+	s.enter(t, (&browse{access: "read"}).agree(t, address))
 	if code := s.end(t); code != 0 || !statusOf(t).Connected {
 		t.Fatalf("%d %s", code, s.errOut.String())
 	}
@@ -737,7 +737,7 @@ func TestLogin_받기가_안_되어도_권한은_적는다(t *testing.T) {
 		}
 		serve.ServeHTTP(w, r)
 	})
-	out, errOut, code := loginBy(t, &browse{}, c.url)
+	out, errOut, code := loginBy(t, &browse{access: "read"}, c.url)
 	if code != 1 || !strings.Contains(out, i18n.T("cli.cloud.connected", c.url, account(t).Name)) {
 		t.Errorf("%d %s %s", code, out, errOut)
 	}
