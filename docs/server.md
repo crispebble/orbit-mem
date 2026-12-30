@@ -346,7 +346,7 @@ sudo -u orbit-mem ORBIT_LANG=ko ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbi
 
 ### 사용자 추가와 비밀번호 링크
 
-「사용자」 화면에서 「사용자 추가」를 누르고 아이디를 적은 뒤 다시 「사용자 추가」를 누르면 비밀번호 링크가 나온다. 그 사람에게 직접 보낸다. 이미 있는 아이디면 「이미 쓰는 아이디입니다」와 함께 그 계정의 관리 화면을 여는 링크가 나온다. 화면을 벗어나면 다시 볼 수 없다. 계정 하나의 화면은 「사용자」 목록에서 그 계정의 「관리」를 눌러 연다. 이미 있는 계정의 링크는 그 화면의 「링크 만들기」로 만든다. 내 비밀번호를 다시 묻는다. 다른 관리자, 중지한 계정, 승인 대기 계정에는 만들 수 없다.
+「사용자」 화면에서 「사용자 추가」를 누르고 아이디를 적은 뒤 다시 「사용자 추가」를 누르면 비밀번호 링크가 나온다. 그 사람에게 직접 보낸다. 화면을 벗어나면 다시 볼 수 없다. 이미 있는 아이디면 「이미 쓰는 아이디입니다」와 함께 그 계정의 관리 화면을 여는 링크가 나온다. 계정 하나의 화면은 「사용자」 목록에서 그 계정의 「관리」를 눌러 연다. 이미 있는 계정의 링크는 그 화면의 「링크 만들기」로 만든다. 내 비밀번호를 다시 묻는다. 다른 관리자, 중지한 계정, 승인 대기 계정에는 만들 수 없다.
 
 서버에서도 만든다.
 
@@ -861,12 +861,14 @@ sudo systemctl start orbit-mem-server
 
 서버를 먼저 올리고 컴퓨터를 올린다. 컴퓨터는 `orbit-mem update`로 올린다. 0.28.0에서 올릴 때는 [아래](#0280에서-0290으로)를 먼저 읽는다.
 
+Docker로 설치했으면 먼저 [`COMPOSE_FILE`](#docker-명령의-구성-파일)에 설치할 때 쓴 파일을 적는다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 만들었으면 그 파일도 더한다. 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다.
+
 ```bash
 git pull
 docker compose up -d --build
 ```
 
-`--build`를 빼면 예전 이미지로 뜬다. 먼저 [`COMPOSE_FILE`](#docker-명령의-구성-파일)에 설치할 때 쓴 파일을 적는다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 만들었으면 그 파일도 더한다. 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. `docker run`으로 켰으면 [그 방법](#docker-run으로-켠-서버)으로 올린다. Docker 없이 설치했으면 새 릴리스의 `orbit-mem-server`와 `orbit-mem-server.service`를 설치할 때처럼 덮어 놓고 `sudo systemctl daemon-reload`, `sudo systemctl restart orbit-mem-server`를 돌린다. `systemctl edit`로 적은 것은 남는다. 서비스 파일을 직접 고쳤으면 [아래](#0280에서-0290으로)처럼 다시 켜기 전에 옵션을 되살린다.
+`--build`를 빼면 예전 이미지로 뜬다. `docker run`으로 켰으면 [그 방법](#docker-run으로-켠-서버)으로 올린다. Docker 없이 설치했으면 새 릴리스의 `orbit-mem-server`와 `orbit-mem-server.service`를 설치할 때처럼 덮어 놓고 `sudo systemctl daemon-reload`, `sudo systemctl restart orbit-mem-server`를 돌린다. `systemctl edit`로 적은 것은 남는다. 서비스 파일을 직접 고쳤으면 [아래](#0280에서-0290으로)처럼 다시 켜기 전에 옵션을 되살린다.
 
 기억의 저장 형식이 바뀌는 버전이면 서버는 기억 공간을 처음 여는 때에 사본(`before-schema-*.sqlite`)을 남기고 올린다. 한 번 올린 기억은 옛 버전이 열지 못한다.
 
