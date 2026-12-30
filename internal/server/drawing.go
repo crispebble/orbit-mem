@@ -4,6 +4,8 @@ import (
 	"math"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // 화면 옆의 그림: Orbit 표식의 궤도로 무엇이 이 사람의 기억에 닿는지를 그린다. 가운데 고리가 기억이고, 오른쪽 위의 자리에
@@ -37,41 +39,26 @@ type node struct {
 	Initial  string // 앱의 머리글자
 	Computer bool
 	X, Y     float64
-	LabelY   float64 // 자리에서 이름까지. 가운데의 표식을 덮지 않게 바깥쪽에 적는다
+	LabelY   float64 // 자리에서 이름 칸의 맨 위까지. 가운데의 표식을 덮지 않게 바깥쪽에 적는다
 	More     int     // 자리가 모자라 그리지 못한 연결의 수
 }
 
 const (
-	innerOrbit, outerOrbit = 128.0, 232.0 // connections의 그림 안에서
-	innerSeats, outerSeats = 5, 8         // 이름이 서로와 궤도의 이름을 덮지 않는 수
-	labelColumns           = 14
+	innerOrbit, outerOrbit  = 128.0, 232.0 // connections의 그림 안에서
+	innerSeats, outerSeats  = 5, 8         // 이름이 서로와 궤도의 이름을 덮지 않는 수
+	seatRadius              = 25.0
+	labelWidth, labelHeight = 98.0, 18.0 // 이름이 쓰는 칸. 긴 이름은 style.css가 실제 폭으로 줄인다
 )
 
 func nodeOf(c connectionView) node {
-	n := node{ID: c.ID, Label: cutLabel(c.Name), Computer: !c.App}
-	if i := strings.IndexFunc(c.Name, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }); i >= 0 {
-		n.Initial = strings.ToUpper(string([]rune(c.Name[i:])[0]))
+	n := node{ID: c.ID, Label: c.Name, Computer: !c.App}
+	for _, r := range norm.NFC.String(c.Name) { // 풀어쓴 한글이면 첫 글자가 자음 하나가 된다
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			n.Initial = strings.ToUpper(string(r))
+			break
+		}
 	}
 	return n
-}
-
-// cutLabel is name in the columns a seat has for it: a letter of Korean, Chinese or Japanese is as wide as two of the others.
-func cutLabel(name string) string {
-	columns, cut := 0, len(name)
-	for i, r := range name {
-		w := 1
-		if r >= 0x1100 && unicode.IsLetter(r) {
-			w = 2
-		}
-		if columns+w < labelColumns {
-			cut = i + len(string(r))
-		}
-		columns += w
-	}
-	if columns <= labelColumns {
-		return name
-	}
-	return name[:cut] + "…"
 }
 
 // drawConnections places the connections in use, in the order given.
@@ -84,13 +71,13 @@ func drawConnections(cs []connectionView) drawing {
 			d.Outer = append(d.Outer, nodeOf(c))
 		}
 	}
-	d.Inner = seat(d.Inner, innerSeats, innerOrbit, 0.62)
+	d.Inner = seat(d.Inner, innerSeats, innerOrbit, 0.5)
 	d.Outer = seat(d.Outer, outerSeats, outerOrbit, 0.35)
 	return d
 }
 
-// seat spreads the nodes over an orbit. shift is where the first one is between two seats, counted from the top: 맨 위에는 궤도의
-// 이름이 있어 0이면 안 되고, 두 궤도가 다르면 연결이 한 줄로 서지 않는다. 자리가 모자라면 마지막 자리에 남은 수를 적는다.
+// seat spreads the nodes over an orbit. shift is where the first one is between two seats, counted from the top. 두 궤도의 값은
+// 몇 개든 겹치지 않는 것으로 골랐다: 바꾸면 TestDrawConnections가 본다. 자리가 모자라면 마지막 자리에 남은 수를 적는다.
 func seat(nodes []node, seats int, radius, shift float64) []node {
 	if len(nodes) > seats {
 		nodes = append(nodes[:seats-1:seats-1], node{More: len(nodes) - seats + 1})
@@ -99,9 +86,9 @@ func seat(nodes []node, seats int, radius, shift float64) []node {
 		angle := (float64(i)+shift)/float64(len(nodes))*2*math.Pi - math.Pi/2
 		nodes[i].X = math.Round(radius*math.Cos(angle)*10) / 10
 		nodes[i].Y = math.Round(radius*math.Sin(angle)*10) / 10
-		nodes[i].LabelY = 45
+		nodes[i].LabelY = seatRadius + 7
 		if nodes[i].Y < 0 {
-			nodes[i].LabelY = -34
+			nodes[i].LabelY = -nodes[i].LabelY - labelHeight
 		}
 	}
 	return nodes

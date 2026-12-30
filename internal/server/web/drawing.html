@@ -4,19 +4,19 @@
 {{define "sign"}}{{if .Computer}}<g class="computer"><rect x="-11" y="-10" width="22" height="14" rx="3"/><path d="M-14 10H14"/></g>{{else if .Initial}}<text class="initial" y=".36em">{{.Initial}}</text>{{else}}<circle class="dot" r="5"/>{{end}}{{end}}
 
 {{define "nodes"}}{{range .}}{{if .More}}<g transform="translate({{.X}} {{.Y}})"><circle class="seat" r="25"/><text class="more" y=".36em">+{{.More}}</text></g>
-{{else}}<a class="node" href="#row-{{.ID}}" tabindex="-1"><g transform="translate({{.X}} {{.Y}})"><circle class="seat" r="25"/><g transform="scale(.8)">{{template "sign" .}}</g><text class="label" y="{{.LabelY}}">{{.Label}}</text></g></a>
+{{else}}<a class="node" href="#row-{{.ID}}" tabindex="-1"><g transform="translate({{.X}} {{.Y}})"><circle class="seat" r="25"/><g transform="scale(.8)">{{template "sign" .}}</g><foreignObject x="-49" y="{{.LabelY}}" width="98" height="18"><p class="label">{{.Label}}</p></foreignObject></g></a>
 {{end}}{{end}}{{end}}
 
 {{define "drawing"}}{{with .Drawing}}{{if .Map}}<svg class="map" viewBox="-290 -275 580 565" aria-hidden="true">
 <circle class="path" r="128"/><circle class="path" r="232"/>
-<text class="orbit-name" y="-124">{{$.T "web.access.write"}}</text><text class="orbit-name" y="-228">{{$.T "web.access.read"}}</text>
+<text class="orbit-name" y="-105">{{$.T "web.access.write"}}</text><text class="orbit-name" y="-209">{{$.T "web.access.read"}}</text>
 <g transform="scale(.36)">{{template "mark"}}</g>
 {{template "nodes" .Inner}}{{template "nodes" .Outer}}</svg>
 {{else}}<svg class="orbit{{if .One}} one{{end}}{{if .Link}} link-{{.Link}}{{end}}" viewBox="-206 -206 412 412" aria-hidden="true">
 <path class="track" d="M-125.8 81.7A150 150 0 0 1 23.5 -148.2"/><path class="track" d="M-23.5 148.2A150 150 0 0 0 125.8 -81.7"/>
 <path class="arc write" pathLength="1" d="M-125.8 81.7A150 150 0 0 1 23.5 -148.2"/><path class="arc read" pathLength="1" d="M-23.5 148.2A150 150 0 0 0 125.8 -81.7"/>
 <circle class="ring" r="46"/><circle class="ring" cx="-106.1" cy="106.1" r="30.5"/>
-{{with .One}}<g class="sat" transform="translate(106.1 -106.1)"><circle class="seat" r="40"/><g transform="scale(1.45)">{{template "sign" .}}</g><text class="label" y="-54">{{.Label}}</text></g><text class="label hub" y="76">{{$.T "web.drawing.memory"}}</text>
+{{with .One}}<g class="sat" transform="translate(106.1 -106.1)"><circle class="seat" r="40"/><g transform="scale(1.45)">{{template "sign" .}}</g><foreignObject class="of-one" x="-110" y="-84" width="220" height="36"><p class="label">{{.Label}}</p></foreignObject></g><text class="label hub" y="76">{{$.T "web.drawing.memory"}}</text>
 {{else}}<circle class="ring" cx="106.1" cy="-106.1" r="30.5"/>
 {{end}}</svg>
 {{end}}{{end}}{{end}}

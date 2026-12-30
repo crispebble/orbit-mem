@@ -222,7 +222,7 @@ orbit-mem login https://mem.example.com --no-browser
 
 ### 연결 코드로 연결
 
-브라우저 로그인 없이 한 번만 쓰는 코드로도 연결한다. 코드는 10분 동안 쓸 수 있다. 서버나, 읽기와 쓰기로 이미 연결한 컴퓨터에서 만든다.
+브라우저 로그인 없이 한 번만 쓰는 코드로도 연결한다. 코드는 10분 동안 쓸 수 있다. 서버나, 읽기·쓰기로 이미 연결한 컴퓨터에서 만든다.
 
 ```bash
 orbit-mem-server user code 민지                 # 서버에서. 읽기 전용은 --read-only
@@ -230,7 +230,7 @@ orbit-mem cloud code                            # 연결한 컴퓨터에서. 읽
 orbit-mem connect https://mem.example.com       # 새 컴퓨터에서. 코드를 물으면 넣는다
 ```
 
-권한은 코드를 만들 때 정한다. 아무것도 붙이지 않으면 읽기와 쓰기다.
+권한은 코드를 만들 때 정한다. 아무것도 붙이지 않으면 읽기·쓰기다.
 
 ### 클라우드에 둘 것 고르기
 
@@ -271,7 +271,7 @@ claude mcp add --transport http --scope user orbit-mem https://mem.example.com/m
 
 ### 앱이 할 수 있는 일
 
-| 할 일 | 읽기 전용 | 읽기와 쓰기 |
+| 할 일 | 읽기 전용 | 읽기·쓰기 |
 | --- | --- | --- |
 | 기억 찾기, 읽기 | 된다 | 된다 |
 | 저장, 고침, 치우기, 되돌리기 | 안 된다 | 된다 |
@@ -321,7 +321,7 @@ docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
 - 새 기억은 그 컴퓨터에만 저장한다. 저장의 답에 「이 연결은 읽기 전용이라 이 기기에만 저장했습니다」가 붙는다.
 - 클라우드의 기억을 고치거나 지우면 「이 연결은 읽기 전용이라 바꾸지 않았습니다」는 오류가 난다. 컴퓨터에도 쓰지 않는다. `cloud add`, `cloud push`, `cloud code`도 같다.
 - `cloud devices`는 「읽기 전용 연결은 기기 목록을 볼 수 없습니다」로 끝난다.
-- 클라우드에 두기로 고른 것은 남는다. 그동안 컴퓨터에 쌓인 기억은 자동으로 올라가지 않는다. `cloud status`가 개수를 보인다. 읽기와 쓰기가 된 뒤 `cloud push`로 올린다.
+- 클라우드에 두기로 고른 것은 남는다. 그동안 컴퓨터에 쌓인 기억은 자동으로 올라가지 않는다. `cloud status`가 개수를 보인다. 읽기·쓰기가 된 뒤 `cloud push`로 올린다.
 
 ### 바꾸고 끊기
 
@@ -333,13 +333,13 @@ docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
 orbit-mem-server device list 민지
 orbit-mem-server device access 민지 <연결 id> read    # 또는 write
 orbit-mem-server device revoke 민지 <연결 id>
-orbit-mem cloud devices                               # 읽기와 쓰기인 컴퓨터에서
+orbit-mem cloud devices                               # 읽기·쓰기인 컴퓨터에서
 orbit-mem cloud devices revoke <연결 id>              # 다른 연결을 끊는다
 ```
 
 바꾸거나 끊은 것은 서버에서 그 연결의 다음 요청부터 적용된다. 컴퓨터는 서버의 답을 받아야 새 권한을 안다.
 
-읽기 전용이라고 알고 있는 컴퓨터는 저장하거나 서버의 것을 바꿀 때 서버에 권한을 다시 확인한다. 그래서 읽기와 쓰기로 올리면 다음 저장부터 고른 것의 새 기억이 서버로 간다. 찾기와 회상은 묻지 않는다.
+읽기 전용이라고 알고 있는 컴퓨터는 저장하거나 서버의 것을 바꿀 때 서버에 권한을 다시 확인한다. 그래서 읽기·쓰기로 올리면 다음 저장부터 고른 것의 새 기억이 서버로 간다. 찾기와 회상은 묻지 않는다.
 
 서버에 닿지 않으면 마지막으로 안 권한을 따른다. 저장은 답을 2초까지 기다린다. 2초 안에 답이 없었으면 1분 동안의 저장은 다시 묻지 않는다. 그래서 네트워크가 없어도 저장마다 느려지지 않는다. `cloud add`처럼 사람이 돌린 명령은 30초까지 기다린다.
 
@@ -594,7 +594,7 @@ curl http://127.0.0.1:8377/healthz                    # {"ok":true}
 올리면 이렇게 된다.
 
 - 서버가 `server.db`를 올리기 전에 `backups/before-accounts-2-<시각>.sqlite`를 남긴다. 사본을 만들지 못하면 올리지 않는다.
-- 계정, 연결, 기억은 남는다. 예전 연결은 읽기와 쓰기다.
+- 계정, 연결, 기억은 남는다. 예전 연결은 읽기·쓰기다.
 - 계정 이름은 글자를 적는 방식(유니코드의 조합)과 대소문자가 달라도 같은 이름으로 본다. 이 기준으로 두 계정의 이름이 겹치면, 나중에 만든 계정의 이름 뒤에 ` 2` 같은 번호가 붙는다. 올릴 때 서버 기록에 그런 계정이 몇 개인지 남는다. 이름은 남기지 않으니 `user list`로 확인한다.
 - 공개 주소를 준 서버는 도메인에서 로그인 화면이 열린다. 계정에는 아직 비밀번호가 없으니 `user password`로 정한다.
 - 0.27.0 서버는 새 `server.db`를 열지 못한다.
@@ -664,7 +664,7 @@ sudo systemctl daemon-reload
 sudo systemctl start orbit-mem-server
 ```
 
-5. [옛 server.db로 바꾼 뒤 확인할 것](#옛-serverdb로-바꾼-뒤-확인할-것)을 본다. 0.27.0에는 비밀번호, 로그인, 읽기 전용이 없다. 남은 연결은 모두 읽기와 쓰기이니 쓰면 안 되는 것은 `device revoke`로 끊는다. 거절되는 컴퓨터는 `orbit-mem disconnect --drop` 뒤에 `user code`의 코드로 `connect`하고 `cloud add`를 다시 고른다.
+5. [옛 server.db로 바꾼 뒤 확인할 것](#옛-serverdb로-바꾼-뒤-확인할-것)을 본다. 0.27.0에는 비밀번호, 로그인, 읽기 전용이 없다. 남은 연결은 모두 읽기·쓰기이니 쓰면 안 되는 것은 `device revoke`로 끊는다. 거절되는 컴퓨터는 `orbit-mem disconnect --drop` 뒤에 `user code`의 코드로 `connect`하고 `cloud add`를 다시 고른다.
 
 3번을 되돌리려면 서버를 멈추고, 같은 명령의 마지막 값에 `'aside-…/server.db'`(처음 바꿨을 때 나온 폴더)를 넣는다. 그다음 0.28.0을 띄운다. Docker는 이렇게 한다.
 

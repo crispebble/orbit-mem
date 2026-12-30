@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
@@ -38,17 +40,18 @@ func TestDrawConnections_쓰는_것은_안쪽에_읽는_것은_바깥쪽에_둔�
 	}
 }
 
-// covers is what a node takes: the ring of its seat (반지름 25) and its label, 글자 하나를 7로 잡은 폭과 13의 높이.
+// covers is what a node takes: its seat and the box of its label.
 func covers(n node) [][4]float64 {
-	half := float64(labelColumns) * 7 / 2
-	return [][4]float64{{n.X - 25, n.Y - 25, n.X + 25, n.Y + 25}, {n.X - half, n.Y + n.LabelY - 11, n.X + half, n.Y + n.LabelY + 3}}
+	return [][4]float64{{n.X - seatRadius, n.Y - seatRadius, n.X + seatRadius, n.Y + seatRadius},
+		{n.X - labelWidth/2, n.Y + n.LabelY, n.X + labelWidth/2, n.Y + n.LabelY + labelHeight}}
 }
 
 func meet(a, b [4]float64) bool { return a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3] }
 
 // 자리와 이름이 서로와 가운데의 표식과 궤도의 이름을 덮지 않는다. 넘치는 것은 몇 개인지 한 자리에 적는다.
 func TestDrawConnections_많아도_겹치지_않는다(t *testing.T) {
-	fixed := map[string][4]float64{"표식": {-62, -62, 62, 62}, "안쪽 궤도의 이름": {-28, -134, 28, -121}, "바깥 궤도의 이름": {-28, -238, 28, -225}}
+	// 궤도의 이름은 긴 영어로 잰 것이다: Read and write는 84, Read-only는 52
+	fixed := map[string][4]float64{"표식": {-62, -62, 62, 62}, "안쪽 궤도의 이름": {-46, -118, 46, -100}, "바깥 궤도의 이름": {-32, -222, 32, -204}}
 	for inner := range 12 {
 		for outer := range 12 {
 			d := drawConnections(append(many(inner, true), many(outer, false)...))
@@ -82,20 +85,21 @@ func drawn(nodes []node) (n int) {
 	return n
 }
 
-func TestNodeOf_이름을_자리에_맞게_줄인다(t *testing.T) {
-	for name, want := range map[string]struct{ label, initial string }{
-		"Claude":                            {"Claude", "C"},
-		"회사 데스크톱":                           {"회사 데스크톱", "회"},
-		"build-server-ubuntu-24.04-seoul-2": {"build-server-…", "B"},
-		"가나다라마바사아자차":                        {"가나다라마바…", "가"},
-		"🚀 rocket":                          {"🚀 rocket", "R"},
-		"…":                                 {"…", ""},
-	} {
-		n := nodeOf(connectionView{Name: name, App: true})
-		if n.Label != want.label || n.Initial != want.initial {
-			t.Errorf("%q: %q %q, 바라는 것 %q %q", name, n.Label, n.Initial, want.label, want.initial)
+func TestNodeOf_머리글자는_이름의_첫_글자다(t *testing.T) {
+	for name, want := range map[string]string{"Claude": "C", "build-server": "B", "회사 데스크톱": "회", norm.NFD.String("회사 데스크톱"): "회", "🚀 rocket": "R", "7번": "7", "…": "", "": ""} {
+		if n := nodeOf(connectionView{Name: name, App: true}); n.Initial != want || n.Label != name || n.Computer {
+			t.Errorf("%q: %+v, 바라는 머리글자 %q", name, n, want)
 		}
 	}
+}
+
+// 이름의 칸은 템플릿에도 적혀 있다: 자리를 정할 때 쓴 것과 같아야 한다.
+func TestDrawing_이름의_칸은_자리를_정할_때와_같다(t *testing.T) {
+	b, err := pageFiles.ReadFile("web/drawing.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, string(b), fmt.Sprintf(`<foreignObject x="%v" y="{{.LabelY}}" width="%v" height="%v">`, -labelWidth/2, labelWidth, labelHeight), fmt.Sprintf(`<circle class="seat" r="%v"/>`, seatRadius))
 }
 
 func TestAgo_가까운_때는_얼마나_지났는지로_말한다(t *testing.T) {
@@ -129,7 +133,7 @@ func TestConsentPage_그림과_권한의_설명은_무엇이_연결되는지를_
 	body := renderConsent(t, false, app, "ko", nil).Body.String()
 	has(t, body, "link-choose", ">C</text>", limit, "Claude에서 내 기억 접근을 요청합니다")
 	body = renderConsent(t, false, computer, "ko", nil).Body.String()
-	has(t, body, "link-choose", "작업용 노트북</text>", "이 컴퓨터에서 내 기억 접근을 요청합니다")
+	has(t, body, "link-choose", "작업용 노트북</p>", "이 컴퓨터에서 내 기억 접근을 요청합니다")
 	if strings.Contains(body, limit) {
 		t.Error("컴퓨터에 앱의 제한을 알렸다")
 	}
