@@ -519,12 +519,12 @@ func Save(path string, c Config) error {
 		out[k] = v
 	}
 	b, _ := json.MarshalIndent(out, "", "  ") // 맵은 키 순서로 쓴다
-	return replaceFile(path, append(b, '\n'))
+	return ReplaceFile(path, append(b, '\n'))
 }
 
-// replaceFile gives the file at path the content b by renaming a new file over it. The file keeps its mode; a new one
+// ReplaceFile gives the file at path the content b by renaming a new file over it. The file keeps its mode; a new one
 // is for its owner only.
-func replaceFile(path string, b []byte) error {
+func ReplaceFile(path string, b []byte) error {
 	path, err := linkTarget(path)
 	if err != nil {
 		return err

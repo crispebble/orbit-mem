@@ -1,0 +1,222 @@
+// Package cloud is a device's side of orbit-mem-server: who it is connected as, the replica of the account's memories
+// it reads from, and how that replica is kept up to date.
+package cloud
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/filelock"
+	"github.com/crispebble/orbit-mem/internal/memory"
+)
+
+// 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
+//   - account.json이 있으면 연결된 것이다. 토큰이 들어 있어 본인만 읽는다(0600). 설정 파일에는 토큰을 두지 않는다.
+//   - memory.db는 사본이다. 언제 지워도 다시 받는다. 로컬 기억 DB와 다른 파일이라 서로 섞이지 않는다.
+//   - 받기는 한 번에 한 프로세스만 한다(sync.lock). 연결을 바꾸는 일도 같은 잠금을 잡는다: 끊는 사이에 사본이 다시 생기지 않는다.
+
+// syncEvery is how old the last sync may be before a hook starts another.
+const syncEvery = time.Minute
+
+// Dir is the cloud folder of one orbit-mem home.
+type Dir string
+
+// In is the cloud folder of the orbit-mem home.
+func In(home string) Dir { return Dir(filepath.Join(home, "cloud")) }
+
+func (d Dir) account() string { return filepath.Join(string(d), "account.json") }
+func (d Dir) state() string   { return filepath.Join(string(d), "state.json") }
+func (d Dir) lockFile() string {
+	return filepath.Join(string(d), "sync.lock")
+}
+
+// DB is the replica's file.
+func (d Dir) DB() string { return filepath.Join(string(d), "memory.db") }
+
+// Account is the connection of this device.
+type Account struct {
+	URL         string `json:"url"`
+	Token       string `json:"token"`
+	Device      string `json:"device"`
+	Name        string `json:"name"`
+	ConnectedAt int64  `json:"connectedAt"`
+}
+
+// Client talks to the account's server.
+func (a Account) Client() Client { return Client{URL: a.URL, Token: a.Token} }
+
+// Account reads the connection; ok is false when the device is not connected.
+func (d Dir) Account() (a Account, ok bool, err error) {
+	b, err := os.ReadFile(d.account())
+	if errors.Is(err, fs.ErrNotExist) {
+		return Account{}, false, nil
+	}
+	if err != nil {
+		return Account{}, false, err
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		return Account{}, false, err
+	}
+	return a, true, nil
+}
+
+// State is how the last sync went.
+type State struct {
+	At    int64  `json:"at"`              // 마지막으로 해 본 때
+	OK    int64  `json:"ok,omitempty"`    // 마지막으로 다 받은 때
+	Error string `json:"error,omitempty"` // 마지막에 실패한 까닭(Problem…)
+}
+
+// Problems of a State: those a person has to do something about, and the rest.
+const (
+	ProblemUnauthorized = "unauthorized"
+	ProblemSchema       = "schema"
+	ProblemOther        = "other"
+)
+
+func problemOf(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrUnauthorized):
+		return ProblemUnauthorized
+	case errors.Is(err, memory.ErrReplicaSchema):
+		return ProblemSchema
+	}
+	return ProblemOther
+}
+
+// State reads how the last sync went; the zero State when there was none.
+func (d Dir) State() State {
+	var s State
+	if b, err := os.ReadFile(d.state()); err == nil {
+		_ = json.Unmarshal(b, &s)
+	}
+	return s
+}
+
+func (d Dir) writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return err
+	}
+	return config.ReplaceFile(path, append(b, '\n'))
+}
+
+// ErrBusy says another process holds the cloud folder.
+var ErrBusy = errors.New("another process is syncing")
+
+func (d Dir) lock(wait time.Duration) (func(), error) {
+	unlock, ok, err := filelock.Lock(d.lockFile(), wait)
+	if err == nil && !ok {
+		err = ErrBusy
+	}
+	return unlock, err
+}
+
+// Connect keeps the connection a and starts with an empty replica: the one of an earlier account must not stay.
+func (d Dir) Connect(a Account) error {
+	unlock, err := d.lock(10 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := d.clear(); err != nil {
+		return err
+	}
+	return d.writeJSON(d.account(), a)
+}
+
+// Disconnect forgets the connection and deletes the replica. The token stays good until the server is told (Client.Revoke).
+func (d Dir) Disconnect() error {
+	unlock, err := d.lock(10 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return d.clear()
+}
+
+func (d Dir) clear() error {
+	var errs []error
+	for _, p := range []string{d.account(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Due says whether a hook should start a sync now: the device is connected and the last try is a while ago.
+func (d Dir) Due(now time.Time) bool {
+	if _, err := os.Stat(d.account()); err != nil {
+		return false
+	}
+	age := now.Sub(time.UnixMilli(d.State().At))
+	return age < 0 || age >= syncEvery
+}
+
+// Synced is what a sync did.
+type Synced struct {
+	Changes int // 받은 기억과 원장 줄
+}
+
+// Sync brings the replica up to date. A sync that another process is doing is ErrBusy after wait.
+func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
+	unlock, err := d.lock(wait)
+	if err != nil {
+		return Synced{}, err
+	}
+	defer unlock()
+	a, ok, err := d.Account() // 잠금 안에서 읽는다: 그사이 끊었거나 다른 계정으로 바꿨을 수 있다
+	if err != nil || !ok {
+		return Synced{}, err
+	}
+	did, err := d.pull(ctx, a.Client())
+	st := d.State()
+	st.At, st.Error = time.Now().UnixMilli(), problemOf(err)
+	if err == nil {
+		st.OK = st.At
+	}
+	return did, errors.Join(err, d.writeJSON(d.state(), st))
+}
+
+func (d Dir) pull(ctx context.Context, c Client) (Synced, error) {
+	var did Synced
+	s, err := memory.Open(d.DB())
+	if err != nil {
+		return did, err
+	}
+	defer s.Close()
+	for {
+		at, err := s.ReplicaPosition()
+		if err != nil {
+			return did, err
+		}
+		page, err := c.Changes(ctx, at)
+		if err != nil {
+			return did, err
+		}
+		if err := s.ApplyChanges(page); errors.Is(err, memory.ErrReplicaGap) { // 저장의 답이 먼저 들어왔다: 새 위치에서 다시
+			if ctx.Err() != nil {
+				return did, ctx.Err()
+			}
+			continue
+		} else if err != nil {
+			return did, err
+		}
+		did.Changes += len(page.Items)
+		if !page.More {
+			return did, nil
+		}
+	}
+}
