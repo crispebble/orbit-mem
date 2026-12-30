@@ -164,7 +164,13 @@ type Changed struct {
 // next call goes on. What changed several times comes once, at its last change. The numbers mean something only within
 // one Clock.Epoch.
 func (s *Store) ChangedSince(seq int64, limit int) ([]Changed, error) {
-	rows, err := s.db.Query(`SELECT kind, id, seq FROM changed WHERE seq>? ORDER BY seq LIMIT ?`, seq, limit)
+	return changedAfterSeq(s.db, seq, limit)
+}
+
+func changedAfterSeq(q interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}, seq int64, limit int) ([]Changed, error) {
+	rows, err := q.Query(`SELECT kind, id, seq FROM changed WHERE seq>? ORDER BY seq LIMIT ?`, seq, limit)
 	if err != nil {
 		return nil, err
 	}
