@@ -87,6 +87,7 @@ type State struct {
 const (
 	ProblemUnauthorized = "unauthorized"
 	ProblemSchema       = "schema"
+	ProblemAddress      = "address" // 서버가 적힌 주소로는 답하지 않는다(421)
 	ProblemOther        = "other"
 )
 
@@ -98,6 +99,8 @@ func problemOf(err error) string {
 		return ProblemUnauthorized
 	case errors.Is(err, memory.ErrReplicaSchema):
 		return ProblemSchema
+	case errors.Is(err, ErrMisdirected):
+		return ProblemAddress
 	}
 	return ProblemOther
 }

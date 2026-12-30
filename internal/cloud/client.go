@@ -28,6 +28,10 @@ var (
 	ErrNotServer    = i18n.Err("cloud.err.not_server")
 	ErrTooMany      = i18n.Err("cloud.err.too_many")
 	ErrServer       = i18n.Err("cloud.err.server")
+	// ErrMisdirected is the server's 421: it does not answer at the address it was asked at, usually because its public
+	// address changed. The connection stays good for the new one (Dir.Move). Its text does not say what to do: the error
+	// of a request wraps it with the address and that.
+	ErrMisdirected = i18n.Err("cloud.err.misdirected")
 	// ErrNotSent is a write the server never got, ErrUnsure one it may have done: no answer came back.
 	ErrNotSent = i18n.Err("cloud.err.not_sent")
 	ErrUnsure  = i18n.Err("cloud.err.unsure")
@@ -132,6 +136,9 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 			return ErrNotServer
 		}
 		return nil
+	}
+	if res.StatusCode == http.StatusMisdirectedRequest { // 상태로 가른다: 앞의 서버도 code는 bad-request다
+		return i18n.Errorf("cloud.err.misdirected_how", ErrMisdirected, c.URL)
 	}
 	var e cloudapi.Error
 	if json.Unmarshal(b, &e) != nil || e.Code == "" { // 서버 앞의 다른 것(앞단, 엉뚱한 주소)이 답했다
