@@ -1,7 +1,7 @@
 {{/* 사용 중이 아닌 서버. Data는 서버의 상태다 */}}
 {{define "main"}}<h1>{{.Title}}</h1>
 {{if eq .Data "setup"}}<p class="lead">{{.T "web.unset.lead"}}</p>
-<div class="actions"><a class="button primary" href="/setup">{{.T "web.unset.setup"}}</a></div>
+<p class="notice">{{.T "web.unset.next"}}</p>
 {{else if eq .Data "closed"}}<p class="lead">{{.T "web.closed.lead"}}</p>
 <p class="command">sh deploy/start.sh</p>
 <p class="hint">{{.T "web.closed.hint"}}</p>

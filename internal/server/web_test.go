@@ -504,10 +504,20 @@ func TestWeb_비밀번호_코드로_비밀번호를_정한다(t *testing.T) {
 	if connection(t, p.accounts, u, d) != "write" {
 		t.Error("고르지 않았는데 연결이 끊겼다")
 	}
-	wantPage(t, set(code, goodPassword, goodPassword), 403, "비밀번호 코드가 틀렸거나 이미 쓰였거나 시간이 지났습니다")
+	const dead = "이 비밀번호 링크는 쓸 수 없습니다. 주소가 틀렸거나 이미 쓰였거나 시간이 지났습니다. 서버 관리자에게 새 링크를 받아 주세요."
+	for what, w := range map[string]*httptest.ResponseRecorder{
+		"쓴 코드":  set(code, goodPassword, goodPassword),
+		"틀린 코드": set("ZZZZZ-ZZZZZ", goodPassword, goodPassword),
+		"빈 코드":  set("", goodPassword, goodPassword),
+	} {
+		wantPage(t, w, 403, "<h1>비밀번호 설정</h1>", dead, `href="/login"`)
+		if body := w.Body.String(); strings.Contains(body, "<form") || strings.Contains(body, "<input") {
+			t.Errorf("%s: 폼이 있다:\n%s", what, body)
+		}
+	}
 	old := passwordCode(t, p.accounts, u.ID)
 	p.clock.t = p.clock.t.Add(passwordCodeLife)
-	wantPage(t, set(old, goodPassword, goodPassword), 403, "비밀번호 코드가 틀렸거나")
+	wantPage(t, set(old, goodPassword, goodPassword), 403, dead)
 	w = set(passwordCode(t, p.accounts, u.ID), goodPassword, goodPassword, "all")
 	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=password-all" || connection(t, p.accounts, u, d) != "끊음" {
 		t.Errorf("모두 끊기: %d %q %s", w.Code, w.Header().Get("Location"), connection(t, p.accounts, u, d))

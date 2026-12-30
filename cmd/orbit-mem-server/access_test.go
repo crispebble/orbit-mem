@@ -154,7 +154,7 @@ func TestServerCLI_비밀번호_코드를_만든다(t *testing.T) {
 	if u, err := s.Login("하영", password, "192.0.2.1"); err != nil || u.ID != out.User.ID {
 		t.Errorf("%+v %v", u, err)
 	}
-	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "서버 주소 뒤에 /password를 붙인 화면에서 넣으세요") {
+	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "서버 주소 뒤에 /password?code=") {
 		t.Errorf("넣을 곳을 알리지 않는다: %+v", r)
 	}
 	if r := do("user", "password", "하영", password); r.code != 2 { // 비밀번호는 명령의 인자로 받지 않는다
@@ -320,7 +320,7 @@ func TestServerCLI_다음에_할_명령과_연결의_수를_알린다(t *testing
 	dir := t.TempDir()
 	for lang, want := range map[string]struct {
 		one, two, password string
-	}{"ko": {"연결 1개", "연결 2개", "서버 주소 뒤에 /password를 붙인 화면"}, "en": {"1 connection  ", "2 connections", "server address followed by /password"}} {
+	}{"ko": {"연결 1개", "연결 2개", "서버 주소 뒤에 /password?code="}, "en": {"1 connection  ", "2 connections", "after the server address: /password?code="}} {
 		do := runner(t, map[string]string{dataEnv: filepath.Join(dir, lang), "ORBIT_LANG": lang})
 		do("user", "add", "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 		r := do("user", "add", "하영")

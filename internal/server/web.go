@@ -240,7 +240,12 @@ func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, key string, d problemData) {
-	v := newView(r, "web.problem.title")
+	s.titledProblem(w, r, status, "web.problem.title", key, d)
+}
+
+// titledProblem is problem under the heading of the page it stands for (the text of title).
+func (s *Server) titledProblem(w http.ResponseWriter, r *http.Request, status int, title, key string, d problemData) {
+	v := newView(r, title)
 	v.Error = v.T(key)
 	v.Drawing.Link = linkNone
 	v.Data = d
@@ -254,9 +259,8 @@ func (s *Server) showServerError(w http.ResponseWriter, r *http.Request, err err
 
 // What a form refuses by itself, beside the errors of the accounts.
 var (
-	errMismatch  = errors.New("passwords differ")
-	errSetupCode = errors.New("not the code of the first setup")
-	errUserName  = errors.New("not a name for an account") // ErrBadName은 연결의 이름을 받는 폼의 것이다
+	errMismatch = errors.New("passwords differ")
+	errUserName = errors.New("not a name for an account") // ErrBadName은 연결의 이름을 받는 폼의 것이다
 )
 
 // refuse puts into v what a form says for err, and gives the status of the answer. It is false for an error that is not the
@@ -279,10 +283,6 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.bad_password"), "password"
 	case errors.Is(err, errMismatch):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.mismatch"), "confirm"
-	case errors.Is(err, ErrBadPasswordCode):
-		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.code"), "code"
-	case errors.Is(err, errSetupCode):
-		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.setup_code"), "code"
 	case errors.Is(err, errUserName):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.user_name"), "user"
 	case errors.Is(err, ErrBadName):
