@@ -65,7 +65,7 @@ $ sh deploy/start.sh
 - 도메인을 적으면 함께 주는 Caddy가 인증서를 받고 새로 고친다. 80번이나 443번 포트를 다른 프로그램이 쓰고 있으면 Caddy 없이 켜고, 그 웹 서버가 넘겨야 할 곳을 알려 준다.
 - IP를 적으면 Caddy 없이 8377번 포트를 연다. 링크가 열리지 않으면 방화벽이 이 포트를 막는지 본다.
 - 고른 주소는 `deploy/.env`에 남아 다음부터 묻지 않는다. 다른 주소를 주어 돌리면 바꾼다([주소 바꾸기](#주소-바꾸기)).
-- `deploy/.env`에 `TZ=Asia/Seoul`처럼 적으면 백업 파일 이름과 화면의 시각이 그 시간대다. 없으면 UTC다.
+- `deploy/.env`에 `TZ=Asia/Seoul`처럼 적으면 백업 파일 이름과 화면의 시각이 그 시간대다. 없으면 UTC다. 서버를 켠 뒤에 적었으면 `start.sh`를 다시 돌려도 바뀌지 않는다. [구성 파일](#docker-명령의-구성-파일)을 적고 `docker compose up -d`를 돌린다.
 
 ### 링크를 열어 관리자 만들기
 
@@ -84,16 +84,17 @@ $ sh deploy/start.sh
 | 켠 방법 | 링크를 다시 보거나 새로 받기 |
 | --- | --- |
 | `start.sh` | `sh deploy/start.sh`를 다시 돌린다. 아직 열려 있으면 지금 링크와 남은 시간을, 닫혔으면 다시 켜서 새 링크를, 설정이 끝났으면 주소를 보인다 |
-| `docker compose` | `docker compose -f deploy/compose.yaml logs orbit-mem-server`에서 본다. 닫혔으면 `logs` 자리에 `restart`를 넣어 다시 켠 뒤 본다 |
+| `docker compose` | `docker compose -p orbit-mem logs orbit-mem-server`에서 본다. 닫혔으면 `logs` 자리에 `restart`를 넣어 다시 켠 뒤 본다 |
+| `docker run` | [`docker run`으로 켠 서버](#docker-run으로-켠-서버) |
 | systemd | `journalctl -u orbit-mem-server`에서 본다. 닫혔으면 `sudo systemctl restart orbit-mem-server` 뒤에 본다 |
 
 `curl <서버 주소>/healthz`의 `state`가 `setup`이면 첫 설정 중(`left`는 남은 초), `closed`면 닫힘, `open`이면 사용 중, `halted`면 [계정 정보가 없는 상태](#계정-정보가-없습니다가-나올-때)다.
 
-링크를 볼 사람이 없는 자동 설치에서는 `user add <이름>`으로 첫 계정을 만든다. 첫 계정은 관리자이고 첫 설정 화면은 나오지 않는다. 비밀번호는 서버를 켠 뒤 `user password <이름>`의 링크로 정한다.
+링크를 볼 사람이 없는 자동 설치에서는 서버를 켠 뒤 `user add <이름>`으로 첫 계정을 만들고, 그다음 `user password <이름>`이 보이는 링크로 비밀번호를 정한다. 첫 계정은 관리자이고 첫 설정 화면은 나오지 않는다.
 
 ### 웹 서버가 이미 있을 때
 
-`sh deploy/start.sh mem.example.com`은 80번이나 443번 포트가 쓰이고 있으면 Caddy 없이 서버만 띄운다. 서버는 `127.0.0.1:8377`에서만 듣는다. 직접 켤 때는 `compose.behind-proxy.yaml`을 쓴다([직접 켜기](#직접-켜기)). 앞의 웹 서버를 먼저 설정하고 설정 링크를 연다.
+`sh deploy/start.sh mem.example.com`은 80번이나 443번 포트가 쓰이고 있으면 Caddy 없이 서버만 띄운다. 서버는 `127.0.0.1:8377`에서만 듣는다. 직접 켤 때는 `compose.behind-proxy.yaml`을 쓴다([직접 켜기](#직접-켜기)). `start.sh`를 돌리기 전에 앞의 웹 서버를 먼저 설정한다. 설정 링크의 5분은 서버를 켠 때부터 흐른다.
 
 앞의 웹 서버는 다음을 해야 한다.
 
@@ -211,13 +212,11 @@ ExecStart=/usr/local/bin/orbit-mem-server serve --listen :443 --tls-cert 파일 
 
 ```bash
 echo 'ORBIT_DOMAIN=mem.example.com' > deploy/.env     # 자기 도메인으로. https:// 없이 이름만
-docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml logs orbit-mem-server    # 설정 링크
+docker compose -f deploy/compose.yaml up -d --build    # -f에는 표에서 고른 파일
+docker compose -p orbit-mem logs orbit-mem-server    # 설정 링크
 ```
 
 `ORBIT_IP`에는 다른 컴퓨터가 이 서버에 닿는 IP를 적는다. 컨테이너 안에서는 알 수 없다. 클라우드 서버라면 공인 IP다.
-
-이 문서의 명령에 있는 `deploy/compose.yaml`은 설치에 쓴 파일로 바꿔 읽는다. 다른 파일을 주면 그 파일이 요구하는 주소가 없어 실패한다.
 
 Compose 없이 `docker run`으로 켤 때는 `--public-url`을 꼭 준다. 빼면 서버가 컨테이너 안의 IP로 링크를 만들어 밖에서 열 수 없다.
 
@@ -228,13 +227,58 @@ docker run -d --name orbit-mem-server --restart unless-stopped -p 8377:8377 -v o
 docker logs orbit-mem-server                          # 설정 링크
 ```
 
+### Docker 명령의 구성 파일
+
+`exec`, `stop`, `start`, `restart`, `logs`, `ps`는 `docker compose -p orbit-mem …`으로 적는다. 구성 파일을 읽지 않아 어느 설치에서나, 어느 폴더에서나 된다.
+
+`up`, `build`, `run`은 구성 파일을 읽고, 그 파일은 설치마다 다르다. 지금 서버가 쓰는 파일은 `CONFIG FILES` 칸에 나온다.
+
+```bash
+docker compose ls -a      # orbit-mem 줄을 본다
+```
+
+그 파일을 저장소 폴더의 터미널에 한 번 적어 둔다. 예를 들어 IP로 설치했으면 `export COMPOSE_FILE=deploy/compose.ip.yaml`이다. 파일이 여럿이면(쉼표로 보인다) `:`로 잇는다. 이 문서의 `docker compose up`, `build`, `run`에 `-f`가 없으면 여기에 적은 파일을 쓴다.
+
+- 새 터미널을 열면 다시 적는다. 적지 않고 저장소 폴더에서 돌리면 그 명령은 아무것도 바꾸지 않고 `no configuration file provided`로 끝난다.
+- `sudo`는 이 값을 넘기지 않는다. `sudo`로 Docker를 쓰면 `sudo -s`로 연 터미널에서 적고 돌린다.
+- `orbit-mem` 줄이 없으면(서버를 새로 만드는 중) [직접 켜기](#직접-켜기)의 표에서 고른다.
+
+### `docker run`으로 켠 서버
+
+Compose 프로젝트가 없어 이 문서의 `docker compose` 명령이 듣지 않는다. 이렇게 바꿔 돌린다. 백업, 되살리기, `server.db` 바꾸기의 명령도 같다.
+
+| 이 문서의 명령 | `docker run`으로 켰으면 |
+| --- | --- |
+| `docker compose -p orbit-mem logs` · `stop` · `start` · `restart` | `docker logs` · `stop` · `start` · `restart` |
+| `docker compose -p orbit-mem exec` | `docker exec`. `-T`는 뺀다 |
+| `docker compose run --rm --no-deps` | `docker run --rm -i -v orbit-mem_data:/data`. `-T`는 뺀다 |
+| `docker compose build` | `docker build -f deploy/Dockerfile -t orbit-mem-server .` |
+| `docker compose up -d` | [처음 켤 때의 `docker run` 명령](#직접-켜기) |
+
+```bash
+docker logs orbit-mem-server        # 마지막에 나온 설정 링크를 쓴다
+docker restart orbit-mem-server     # 닫힌 서버를 다시 켠다
+docker exec -e ORBIT_LANG=ko orbit-mem-server orbit-mem-server user list
+```
+
+새 버전으로 올릴 때는 컨테이너를 새로 만든다. 데이터는 볼륨에 남지만 켤 때 준 옵션은 컨테이너와 함께 없어지니 먼저 적어 둔다.
+
+```bash
+git pull
+docker inspect -f '{{json .Config.Cmd}} {{json .HostConfig.PortBindings}} {{json .HostConfig.Binds}} {{json .Config.Env}} {{.HostConfig.NetworkMode}}' orbit-mem-server
+docker build -f deploy/Dockerfile -t orbit-mem-server .
+docker stop orbit-mem-server && docker rm orbit-mem-server
+```
+
+그다음 [처음 켤 때의 `docker run` 명령](#직접-켜기)을 적어 둔 옵션으로 돌린다. `-v`는 처음 것 그대로 준다. 네트워크를 더 붙였으면 다시 붙인다. 주소나 `serve` 옵션을 바꿀 때도 컨테이너를 지우고 새 값으로 다시 돌린다. 시간대는 `-e TZ=Asia/Seoul`로 준다.
+
 ### 서버 명령 돌리기
 
 이 문서에서 `orbit-mem-server …`라고 쓴 명령은 설치한 방식에 따라 이렇게 돌린다.
 
 ```bash
-# Docker: 저장소 폴더에서
-docker compose -f deploy/compose.yaml exec -e ORBIT_LANG=ko orbit-mem-server orbit-mem-server user list
+# Docker
+docker compose -p orbit-mem exec -e ORBIT_LANG=ko orbit-mem-server orbit-mem-server user list
 # Docker 없이
 sudo -u orbit-mem ORBIT_LANG=ko ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbit-mem-server user list
 ```
@@ -251,7 +295,7 @@ sudo -u orbit-mem ORBIT_LANG=ko ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbi
 | `http://192.168.0.10:8377` | 없다 | 안 된다 |
 | `http://localhost:8377` | 필요 없다(컴퓨터 밖으로 나가지 않는다) | 안 된다 |
 
-`http` 주소로 쓰면 비밀번호, 토큰(연결을 증명하는 값), 기억이 암호화되지 않고 지나간다. 사설 IP면 같은 와이파이나 회사망의 사람이, 공인 IP면 인터넷 경로에 있는 누구나 볼 수 있다. 집의 믿는 망 안에서만 쓸 때처럼 그 망의 모두를 믿을 수 있으면 괜찮다. 공인 IP, 공용 와이파이, 모르는 사람이 함께 쓰는 망에서는 `https`를 쓴다. 서버는 막지 않고 첫 설정과 로그인 화면에서 알린다.
+`http` 주소로 쓰면 비밀번호, 토큰(연결을 증명하는 값), 기억이 암호화되지 않고 지나간다. 사설 IP면 같은 와이파이나 회사망의 사람이, 공인 IP면 인터넷 경로에 있는 누구나 볼 수 있다. 집의 믿는 망 안에서만 쓸 때처럼 그 망의 모두를 믿을 수 있으면 괜찮다. 다만 그 주소로 연결한 노트북을 다른 망에 가져가면 같은 IP를 쓰는 다른 기계로 토큰이 갈 수 있다. 그래서 들고 다니는 컴퓨터, 공인 IP, 공용 와이파이, 모르는 사람이 함께 쓰는 망에서는 `https`를 쓴다. 서버는 막지 않고 첫 설정과 로그인 화면에서 알린다.
 
 인증서는 `orbit-mem-server`가 받지도 새로 고치지도 않는다. 앞의 웹 서버가 맡는다. 함께 주는 Caddy 구성이나 [자기 웹 서버](#웹-서버가-이미-있을-때)를 쓴다.
 
@@ -261,13 +305,15 @@ sudo -u orbit-mem ORBIT_LANG=ko ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbi
 
 도메인 없이 쓰다가 도메인을 붙일 때도 이 순서다. 계정, 기억, 연결은 서버에 그대로 있다.
 
-1. 서버의 주소를 바꾼다. `start.sh`로 설치했으면 `sh deploy/start.sh mem.example.com`이다. 직접 켰으면 `deploy/.env`와 `-f` 파일을 [직접 켜기](#직접-켜기)의 표대로 바꿔 `up -d`를 돌린다. systemd면 `ExecStart`의 `--public-url`을 바꾸고 다시 시작한다.
+1. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)이 있으면 그 파일의 `--public-url`부터 새 주소에 맞게 고친다. 옛 주소의 변수(`${ORBIT_IP}`나 `${ORBIT_DOMAIN}`)가 비면 서버가 되풀이해 죽고, 주소를 글자로 적었으면 옛 주소로 켜진다. 그다음 서버의 주소를 바꾼다. `start.sh`로 설치했으면 `sh deploy/start.sh mem.example.com`이다. 직접 켰으면 `deploy/.env`와 [`COMPOSE_FILE`](#docker-명령의-구성-파일)을 [직접 켜기](#직접-켜기)의 표대로 바꿔 `docker compose up -d`를 돌린다. systemd면 `ExecStart`의 `--public-url`을 바꾸고 다시 시작한다.
 2. 연결한 컴퓨터마다 `orbit-mem login <새 주소>`를 돌린다. 컴퓨터는 0.29.0 이상이어야 한다.
 3. claude.ai 커넥터와 `claude mcp add`로 더한 연결은 지우고 새 주소로 다시 더한다. 브라우저는 다시 로그인한다.
 
 `orbit-mem login`은 새 주소의 서버가 이 컴퓨터의 연결을 알 때만 주소를 옮긴다. 고른 것과 받아 둔 사본은 그대로다. 모르는 서버면 아무것도 바뀌지 않는다.
 
 새 주소가 맞는지 꼭 확인한다. 서버를 흉내 낸 주소의 화면에 비밀번호를 넣으면 막을 방법이 없다.
+
+`http`로 쓰다가 도메인을 붙였으면 비밀번호를 새로 정하기를 권한다. 암호화되지 않고 지나간 것은 누가 보았을 수 있다. 같은 까닭으로 옛 주소에 더했던 앱 연결은 [「연결 관리」](#바꾸고-끊기)에서 해제한다.
 
 ## 가입과 관리자
 
@@ -294,7 +340,7 @@ sudo -u orbit-mem ORBIT_LANG=ko ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbi
 
 ### 사용자 추가와 비밀번호 링크
 
-「사용자」 화면의 「사용자 추가」에 아이디를 적으면 비밀번호 링크가 나온다. 그 사람에게 직접 보낸다. 화면을 벗어나면 다시 볼 수 없다. 이미 있는 계정에는 그 계정의 화면에서 「링크 만들기」를 누른다. 관리자의 비밀번호를 다시 묻는다. 다른 관리자, 중지한 계정, 승인 대기 계정에는 만들 수 없다.
+「사용자」 화면의 「사용자 추가」에 아이디를 적으면 비밀번호 링크가 나온다. 그 사람에게 직접 보낸다. 화면을 벗어나면 다시 볼 수 없다. 계정 하나의 화면은 「사용자」 목록에서 그 계정의 「관리」를 눌러 연다. 이미 있는 계정의 링크는 그 화면의 「링크 만들기」로 만든다. 관리자의 비밀번호를 다시 묻는다. 다른 관리자, 중지한 계정, 승인 대기 계정에는 만들 수 없다.
 
 서버에서도 만든다.
 
@@ -303,6 +349,7 @@ orbit-mem-server user add 민지
 orbit-mem-server user password 민지
 ```
 
+- 비밀번호 링크나 그 코드를 가진 사람은 누구나 그 계정의 비밀번호를 정하고 기억을 볼 수 있다. 그 계정의 주인에게만 보낸다.
 - `user add`는 [연결 코드](#연결-코드로-연결)도 함께 보인다. 로그인으로 연결할 것이면 쓰지 않아도 된다.
 - `user password`는 비밀번호 링크와 그 코드를 보인다. 서버가 공개 주소 없이 돌았으면 코드만 보인다. 그때는 [주소](#주소)를 먼저 준다.
 - 링크와 코드는 한 번만 쓴다. 비밀번호를 정한 적이 없는 계정은 24시간, 있는 계정은 30분 동안이다. 새로 만들면 앞의 것은 끝난다. 열어 보기만 해서는 닳지 않는다.
@@ -348,7 +395,7 @@ orbit-mem login http://192.168.0.10:8377      # 도메인이 없는 서버
 자기 컴퓨터가 아닌 `http` 주소면 암호화되지 않는다고 알리고 계속할지 묻는다. 사람이 연 터미널이 아니면(스크립트, AI 도구) `--allow-http`를 붙여야 한다. `connect`도 같다.
 
 1. 브라우저가 열린다. 아이디(계정 이름)와 비밀번호를 넣는다.
-2. 연결 이름을 확인하고 권한을 고른다. 계정의 첫 컴퓨터면 「읽기·쓰기」가, 그 밖에는 「읽기 전용」이 골라져 있다.
+2. 연결 이름을 확인하고 권한을 고른다. 이 계정에 연결이 하나도 없으면 「읽기·쓰기」가, 그 밖에는 「읽기 전용」이 골라져 있다.
 3. 「허용」을 누르고 터미널로 돌아간다. 컴퓨터가 서버의 기억을 받는다.
 4. 터미널에서 [무엇을 서버에 둘지](#클라우드에-둘-것-고르기) 고른다.
 
@@ -464,7 +511,7 @@ claude mcp add --transport http --scope user orbit-mem https://mem.example.com/m
 
 `--app-id`의 이름은 앱에 입력하는 클라이언트 id다. 영문자나 숫자로 시작하고 영문자, 숫자, `.` `_` `~` `-`만 쓴다. 다른 글자가 있거나 `orbit-mem-cli`(컴퓨터 로그인이 쓰는 이름)이면 서버가 시작하지 않는다.
 
-systemd에서는 `sudo systemctl edit`의 `ExecStart` 줄에 붙인다. Docker에서는 `deploy/compose.local.yaml` 파일을 만들어 명령 전체를 다시 적는다. 아래는 앱 연결을 닫는 예다.
+systemd에서는 `sudo systemctl edit`의 `ExecStart` 줄에, [`docker run`](#docker-run으로-켠-서버)에서는 명령 끝에 붙인다. Compose에서는 `deploy/compose.local.yaml` 파일을 만들어 명령 전체를 다시 적는다. 아래는 앱 연결을 닫는 예다.
 
 ```yaml
 services:
@@ -472,13 +519,13 @@ services:
     command: ["serve", "--listen", "0.0.0.0:8377", "--public-url", "https://${ORBIT_DOMAIN}", "--no-apps"]
 ```
 
-IP로 쓰는 서버는 `"https://${ORBIT_DOMAIN}"` 자리에 `"http://${ORBIT_IP}:8377"`을 적는다. `start.sh`는 `compose.local.yaml`이 있으면 함께 붙인다.
+IP로 쓰는 서버는 `"https://${ORBIT_DOMAIN}"` 자리에 `"http://${ORBIT_IP}:8377"`을 적는다. `start.sh`는 `compose.local.yaml`이 있으면 함께 붙인다. 직접 돌릴 때는 [`COMPOSE_FILE`](#docker-명령의-구성-파일)의 끝에 `:deploy/compose.local.yaml`을 더하고 돌린다.
 
 ```bash
-docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml up -d
+docker compose up -d
 ```
 
-그 뒤의 `up` 명령에도 `-f deploy/compose.local.yaml`을 붙인다. 빼면 원래 명령으로 돌아간다.
+그 뒤의 `up`에도 이 파일이 들어가야 한다. 빼면 원래 명령으로 돌아간다.
 
 ## 권한 바꾸기와 연결 끊기
 
@@ -531,7 +578,7 @@ orbit-mem cloud devices revoke <연결 id>              # 다른 연결을 끊�
 | 쓰는 계정 | 50개. 승인 대기와 중지는 세지 않는다 | 가입을 받지 않는다. 관리자는 더 만들고 승인할 수 있다 |
 | 계정마다 저장 용량 | 200MB(기억 1만 건 남짓). 관리자는 제한이 없다 | 저장과 고침을 거절한다. 찾기, 읽기, 치우기, 완전히 지우기는 된다 |
 
-관리자는 「설정」 화면에서 계정 수(1~10,000개)와 용량(10~100,000MB)을 바꾼다. 용량은 그 계정의 기억 DB가 실제로 쓰는 크기이고 하루 사본은 들지 않는다.
+관리자는 「설정」 화면에서 「가입으로 만들 수 있는 계정」(1~10,000개)과 「계정마다 저장 용량」(10~100,000MB)을 바꾼다. 용량은 그 계정의 기억 DB가 실제로 쓰는 크기이고 하루 사본은 들지 않는다.
 
 치운 기억은 DB에 남으므로 치우기만 해서는 자리가 나지 않는다. 컴퓨터에서 `orbit-mem forget <id>`로 완전히 지운다. 되돌릴 수 없고 사람만 돌릴 수 있다. 여러 건을 지워야 자리가 날 수 있다. 관리자가 용량을 늘려도 된다.
 
@@ -601,20 +648,21 @@ orbit-mem cloud devices revoke <연결 id>              # 다른 연결을 끊�
 ```
 <데이터 폴더>/server.db                                   계정과 연결(토큰은 해시만)
 <데이터 폴더>/backups/server-YYYYMMDD.sqlite              그 하루 사본
-<데이터 폴더>/backups/before-accounts-2-<시각>.sqlite     0.27.0에서 올리기 전 사본
+<데이터 폴더>/backups/before-accounts-2-<시각>.sqlite     0.27.0에서 0.28.0으로 올리기 전 사본
+<데이터 폴더>/backups/before-accounts-3-<시각>.sqlite     0.29.0으로 올리기 전 사본
 <데이터 폴더>/spaces/<공간>/memory.db                      한 계정의 기억
 <데이터 폴더>/spaces/<공간>/backups/memory-*.sqlite.gz     그 하루 사본
 ```
 
 이 사본은 같은 디스크에 있다. 디스크가 망가질 때를 대비해 다른 곳으로도 옮긴다. 도는 중인 `*.db` 파일을 그대로 복사하면 깨진 사본이 될 수 있으니 `backups` 폴더만 옮긴다. 사본의 기억은 암호화되어 있지 않고, `server.db` 사본에는 비밀번호와 토큰의 해시가 있다.
 
-아래 명령은 지금 사본을 만들고 `orbit-mem-backup.tar.gz`로 묶는다. 파일은 만든 사람만 읽는다. 어느 단계든 실패하면 앞의 파일이 그대로 남는다. Docker 설치는 저장소 폴더에서 돌린다.
+아래 명령은 지금 사본을 만들고 `orbit-mem-backup.tar.gz`로 묶는다. 파일은 만든 사람만 읽는다. 어느 단계든 실패하면 앞의 파일이 그대로 남는다. Docker 설치는 어느 폴더에서나 되고, 파일은 돌린 폴더에 생긴다.
 
 ```bash
 (
   tmp=$(mktemp orbit-mem-backup.XXXXXX) &&
-  docker compose -f deploy/compose.yaml exec -T orbit-mem-server orbit-mem-server backup &&
-  docker compose -f deploy/compose.yaml exec -T orbit-mem-server \
+  docker compose -p orbit-mem exec -T orbit-mem-server orbit-mem-server backup &&
+  docker compose -p orbit-mem exec -T orbit-mem-server \
     sh -c 'cd /data && tar -czf - backups $(find spaces -type d -name backups 2>/dev/null)' > "$tmp" &&
   list=$(tar -tzf "$tmp") && echo "$list" | grep -q '^backups/server-' &&
   mv "$tmp" orbit-mem-backup.tar.gz && echo '백업했습니다' ||
@@ -648,27 +696,36 @@ orbit-mem-server backup restore 민지 memory-20261230.sqlite.gz --yes
 
 계정은 하나도 없는데 데이터 폴더에 기억이나 사본이 있으면, 서버는 첫 설정을 열지 않고 이 화면을 보인다. 새로 설정하면 그 기억의 주인이 없어지기 때문이다. 볼륨이나 `--data`를 잘못 가리켰거나 `server.db`를 잃은 것이다. 이때 `user add`로 계정을 만들면 서버는 열리지만 있던 기억은 그 계정에 이어지지 않는다.
 
+이 상태에서는 `backup`을 돌리지 않고, cron 등에 걸어 둔 백업부터 멈춘다. `backup`은 그날의 계정 사본을 계정이 없는 지금의 `server.db`로 덮는다. 서버를 켜 두는 것만으로는 사본을 만들지 않는다.
+
 1. 데이터 폴더(Docker는 `orbit-mem_data` 볼륨)가 쓰던 것인지 본다. 잘못 가리켰으면 바로잡고 다시 켠다.
 2. `server.db`를 잃었으면 서버를 멈추고 사본 이름을 본다.
 
 ```bash
 # Docker: 저장소 폴더에서
-docker compose -f deploy/compose.yaml stop orbit-mem-server
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint ls orbit-mem-server /data/backups
+docker compose -p orbit-mem stop orbit-mem-server
+docker compose run --rm --no-deps -T --entrypoint ls orbit-mem-server /data/backups
 # Docker 없이
 sudo systemctl stop orbit-mem-server
 sudo -u orbit-mem ls /var/lib/orbit-mem-server/backups
 ```
 
-3. 날짜가 가장 늦은 `server-*.sqlite`로 [server.db를 바꾸고](#serverdb를-사본으로-바꾸기) 서버를 켠다. 그 뒤 [확인할 것](#옛-serverdb로-바꾼-뒤-확인할-것)을 본다.
+3. 날짜가 가장 늦은 `server-*.sqlite`로 [server.db를 바꾸고](#serverdb를-사본으로-바꾸기) 서버를 켠다.
+
+```bash
+docker compose -p orbit-mem start orbit-mem-server      # Docker
+sudo systemctl start orbit-mem-server                   # Docker 없이
+```
+
+같은 화면이 또 나오면 그 사본에도 계정이 없다. 서버를 멈추고 더 앞 날짜의 사본으로 바꾼다. 켜졌으면 [확인할 것](#옛-serverdb로-바꾼-뒤-확인할-것)을 본다. 멈춘 백업은 그 뒤에 다시 건다.
 
 사본이 없거나 새로 시작하려면 있던 것을 다른 곳으로 옮기고 다시 켠다. 지워지는 것은 없다. Docker는 볼륨 안의 `old` 폴더로 옮긴다.
 
 ```bash
 # Docker: 저장소 폴더에서
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint sh orbit-mem-server -c \
+docker compose run --rm --no-deps -T --entrypoint sh orbit-mem-server -c \
   'mkdir /data/old && for d in spaces backups; do if [ -e /data/$d ]; then mv /data/$d /data/old/; fi; done'
-docker compose -f deploy/compose.yaml restart orbit-mem-server
+docker compose -p orbit-mem restart orbit-mem-server
 # Docker 없이
 sudo -u orbit-mem sh -c 'cd /var/lib/orbit-mem-server && mkdir old && for d in spaces backups; do if [ -e $d ]; then mv $d old/; fi; done'
 sudo systemctl restart orbit-mem-server
@@ -712,7 +769,7 @@ EOF
 
 ```bash
 # Docker: 저장소 폴더에서
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint sh orbit-mem-server \
+docker compose run --rm --no-deps -T --entrypoint sh orbit-mem-server \
   -s -- /data 'backups/<사본 이름>' < ~/swap-server-db.sh
 # Docker 없이
 sudo -u orbit-mem sh -s -- /var/lib/orbit-mem-server 'backups/<사본 이름>' < ~/swap-server-db.sh
@@ -748,29 +805,29 @@ sudo -u orbit-mem sh -s -- /var/lib/orbit-mem-server 'backups/<사본 이름>' <
 tar -tzf orbit-mem-backup.tar.gz | grep '^backups/server-'
 ```
 
-Docker 설치는 저장소를 받고 `deploy/.env`를 만든 뒤 저장소 폴더에서 돌린다. `up`은 아직 돌리지 않는다. [스크립트](#serverdb를-사본으로-바꾸기)는 먼저 만들어 둔다. 아래 명령의 날짜는 위에서 본 값으로 바꾼다.
+Docker 설치는 저장소를 받고 `deploy/.env`를 만든 뒤 저장소 폴더에서 돌린다. `up`은 아직 돌리지 않는다. [스크립트](#serverdb를-사본으로-바꾸기)는 먼저 만들어 두고, [`COMPOSE_FILE`](#docker-명령의-구성-파일)은 [직접 켜기](#직접-켜기)의 표에서 고른 파일을 적는다. 아래 명령의 날짜는 위에서 본 값으로 바꾼다.
 
 ```bash
-docker compose -f deploy/compose.yaml build
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint sh orbit-mem-server \
+docker compose build
+docker compose run --rm --no-deps -T --entrypoint sh orbit-mem-server \
   -c 'cd /data && tar -xzf -' < orbit-mem-backup.tar.gz
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint sh orbit-mem-server \
+docker compose run --rm --no-deps -T --entrypoint sh orbit-mem-server \
   -s -- /data 'backups/server-20261230.sqlite' < ~/swap-server-db.sh
 ```
 
 「바꿨습니다」가 나온 것을 확인한다. 그다음 계정마다 사본 목록을 보고, `memory-`로 시작하는 것 가운데 가장 새것(위에 있는 것)으로 되살린다.
 
 ```bash
-docker compose -f deploy/compose.yaml run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server user list
-docker compose -f deploy/compose.yaml run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server backup list 민지
-docker compose -f deploy/compose.yaml run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server \
+docker compose run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server user list
+docker compose run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server backup list 민지
+docker compose run --rm --no-deps -e ORBIT_LANG=ko orbit-mem-server \
   backup restore 민지 memory-20261230.sqlite.gz --yes
 ```
 
-모든 계정을 마친 뒤에 켠다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 쓰던 서버는 새 서버에도 그 파일을 만들고 `-f`로 붙인다.
+모든 계정을 마친 뒤에 켠다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 쓰던 서버는 새 서버에도 그 파일을 만들고 `COMPOSE_FILE`에 더한다.
 
 ```bash
-docker compose -f deploy/compose.yaml up -d
+docker compose up -d
 ```
 
 Docker 없이 설치할 때는 [설치](#docker-없이-설치)의 `sudo systemctl enable --now orbit-mem-server`를 `sudo systemctl enable orbit-mem-server`로 바꿔 서버를 켜지 않는다. 그 아래의 `journalctl`은 건너뛴다. 공개 주소는 `systemctl edit`로 적어만 두고 `restart`는 하지 않는다. 아래는 묶음이 있는 폴더에서 돌리고, 날짜는 위에서 본 값으로 바꾼다.
@@ -800,10 +857,10 @@ sudo systemctl start orbit-mem-server
 
 ```bash
 git pull
-docker compose -f deploy/compose.yaml up -d --build
+docker compose up -d --build
 ```
 
-`--build`를 빼면 예전 이미지로 뜬다. `up`에는 설치할 때 쓴 `-f` 파일을 그대로 쓴다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 만들었으면 `-f deploy/compose.local.yaml`도 붙인다. 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. Docker 없이 설치했으면 새 릴리스의 `orbit-mem-server`와 `orbit-mem-server.service`를 설치할 때처럼 덮어 놓고 `sudo systemctl daemon-reload`, `sudo systemctl restart orbit-mem-server`를 돌린다. `systemctl edit`로 적은 것은 남는다.
+`--build`를 빼면 예전 이미지로 뜬다. 먼저 [`COMPOSE_FILE`](#docker-명령의-구성-파일)에 설치할 때 쓴 파일을 적는다. [`compose.local.yaml`](#연결할-수-있는-앱-정하기)을 만들었으면 그 파일도 더한다. 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. `docker run`으로 켰으면 [그 방법](#docker-run으로-켠-서버)으로 올린다. Docker 없이 설치했으면 새 릴리스의 `orbit-mem-server`와 `orbit-mem-server.service`를 설치할 때처럼 덮어 놓고 `sudo systemctl daemon-reload`, `sudo systemctl restart orbit-mem-server`를 돌린다. `systemctl edit`로 적은 것은 남는다. 서비스 파일을 직접 고쳤으면 [아래](#0280에서-0290으로)처럼 다시 켜기 전에 옵션을 되살린다.
 
 기억의 저장 형식이 바뀌는 버전이면 서버는 기억 공간을 처음 여는 때에 사본(`before-schema-*.sqlite`)을 남기고 올린다. 한 번 올린 기억은 옛 버전이 열지 못한다.
 
@@ -812,7 +869,7 @@ docker compose -f deploy/compose.yaml up -d --build
 디스크에 빈자리가 1GB 이상 있는지 먼저 본다. 그보다 적으면 올리자마자 모든 계정의 저장이 멈춘다. 0.28.0은 빈자리를 보지 않았다.
 
 ```bash
-docker compose -f deploy/compose.yaml exec orbit-mem-server df -h /data    # Docker
+docker compose -p orbit-mem exec orbit-mem-server df -h /data           # Docker
 df -h /var/lib/orbit-mem-server                                            # Docker 없이
 ```
 
@@ -827,26 +884,31 @@ df -h /var/lib/orbit-mem-server                                            # Doc
 - 계정이 있고 공개 주소 없이 돌던 서버는 전처럼 화면 없이 돈다.
 - 계정이 하나도 없는 서버는 첫 설정으로 들어가고 5분이 지나면 닫힌다. 0.28.0은 계정 없이도 계속 돌았다.
 
-옛 서버를 먼저 멈추고 올린다. Docker 설치는 저장소 폴더에서 설치 때의 `-f` 파일로 돌린다. Caddy를 함께 띄운 적이 있고 지금은 웹 서버가 따로 있으면 `up`에 `--remove-orphans`를 붙인다.
+옛 서버를 먼저 멈추고 올린다. Docker 설치는 저장소 폴더에서 [`COMPOSE_FILE`](#docker-명령의-구성-파일)을 적고 돌린다. Caddy를 함께 띄운 적이 있고 지금은 웹 서버가 따로 있으면 `up`에 `--remove-orphans`를 붙인다.
 
 ```bash
 git pull
-docker compose -f deploy/compose.yaml build
-docker compose -f deploy/compose.yaml stop orbit-mem-server
-docker compose -f deploy/compose.yaml up -d
+docker compose build &&
+docker compose -p orbit-mem stop orbit-mem-server &&
+docker compose up -d
 ```
 
 올리는 데 `start.sh`를 쓰지 않는다. `start.sh`는 0.28.0 서버가 돌고 있으면 알리기만 하고 아무것도 바꾸지 않는다. 멈춰 있는 옛 서버는 가려내지 못해 그대로 올린다. 올린 뒤에는 써도 된다.
 
-Docker 없이 설치했으면 새 릴리스를 받아 확인하고 푼 폴더에서 돌린다. 서비스 파일은 덮이고 `systemctl edit`로 적은 것은 남는다. 설치한 파일을 직접 고쳤다면 먼저 옵션을 적어 둔다.
+Docker 없이 설치했으면 새 릴리스를 받아 확인하고 푼 폴더에서 돌린다. 서비스 파일은 덮이고 `systemctl edit`로 적은 것은 남는다. 설치한 서비스 파일을 직접 고쳤다면 덮기 전에 고친 줄을 적어 둔다.
 
 ```bash
 sudo systemctl stop orbit-mem-server
 sudo install -m 0755 orbit-mem-server /usr/local/bin/
 sudo cp orbit-mem-server.service /etc/systemd/system/
+```
+
+파일을 직접 고쳤던 사람은 여기서 `sudo systemctl edit orbit-mem-server`를 열어 적어 둔 것을 되살린다. 옵션은 `ExecStart=` 빈 줄 다음의 `ExecStart=` 줄에 적는다([Docker 없이 설치](#docker-없이-설치)의 예). `--public-url`이 빠진 채 켜지면 로그인 화면이 없다.
+
+```bash
 sudo systemctl daemon-reload
 sudo systemctl start orbit-mem-server
-curl http://127.0.0.1:8377/healthz
+curl http://127.0.0.1:8377/healthz      # --listen을 바꿨으면 <서버 주소>/healthz
 ```
 
 올린 뒤 `user list`로 관리자가 있는지 본다. 없으면 정하고, 서버 기록에 디스크 경고가 있는지도 본다.
@@ -887,8 +949,8 @@ curl http://127.0.0.1:8377/healthz
 
 ```bash
 # Docker: 저장소 폴더에서
-docker compose -f deploy/compose.yaml stop orbit-mem-server
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint ls orbit-mem-server /data/backups
+docker compose -p orbit-mem stop orbit-mem-server
+docker compose run --rm --no-deps -T --entrypoint ls orbit-mem-server /data/backups
 # Docker 없이
 sudo systemctl stop orbit-mem-server
 sudo -u orbit-mem ls /var/lib/orbit-mem-server/backups
@@ -898,7 +960,7 @@ sudo -u orbit-mem ls /var/lib/orbit-mem-server/backups
 
 ```bash
 # Docker
-docker compose -f deploy/compose.yaml run --rm --no-deps -T --entrypoint sh orbit-mem-server \
+docker compose run --rm --no-deps -T --entrypoint sh orbit-mem-server \
   -s -- /data 'backups/before-accounts-3-<시각>.sqlite' < ~/swap-server-db.sh
 # Docker 없이
 sudo -u orbit-mem sh -s -- /var/lib/orbit-mem-server 'backups/before-accounts-3-<시각>.sqlite' < ~/swap-server-db.sh
@@ -906,11 +968,11 @@ sudo -u orbit-mem sh -s -- /var/lib/orbit-mem-server 'backups/before-accounts-3-
 
 「바꿨습니다」가 나오지 않으면 여기서 멈춘다. 나온 `aside-…` 폴더 이름은 적어 둔다.
 
-4. 옛 버전을 띄운다. Docker는 그 버전의 태그로 옮겨 짓는다. `-f`에는 그때 쓰던 파일을 붙인다. `compose.local.yaml`에 `--trusted-proxy`처럼 그 버전이 모르는 옵션이 있으면 먼저 뺀다.
+4. 옛 버전을 띄운다. Docker는 그 버전의 태그로 옮겨 짓는다. [`COMPOSE_FILE`](#docker-명령의-구성-파일)에는 그때 쓰던 파일을 적는다. `compose.local.yaml`에 `--trusted-proxy`처럼 그 버전이 모르는 옵션이 있으면 먼저 뺀다.
 
 ```bash
 git checkout v0.28.0
-docker compose -f deploy/compose.yaml up -d --build
+docker compose up -d --build
 ```
 
 Docker 없이는 그 버전의 릴리스에서 실행 파일과 서비스 파일을 설치한다. `sudo systemctl edit orbit-mem-server`의 `ExecStart`에서 `--trusted-proxy`, `--public-url none`, `http` 주소처럼 그 버전이 모르는 것을 빼고 띄운다. 뺀 옵션은 적어 둔다.
@@ -926,7 +988,7 @@ sudo systemctl start orbit-mem-server
 
 0.27.0으로 돌아갈 때는 다음이 다르다.
 
-- 0.27.0에는 `compose.behind-proxy.yaml`이 없다. 따로 있는 웹 서버를 쓰던 Docker 설치는 8377번 포트를 여는 파일을 만들고 서버만 띄운다. 이 파일은 `git checkout` 뒤에도 남는다. 0.27.0에서는 `compose.yaml`을 쓰는 명령마다 이 파일도 `-f`로 붙인다.
+- 0.27.0에는 `compose.behind-proxy.yaml`이 없다. 따로 있는 웹 서버를 쓰던 Docker 설치는 8377번 포트를 여는 파일을 만들고 서버만 띄운다. 이 파일은 `git checkout` 뒤에도 남는다. 0.27.0에서는 `COMPOSE_FILE`에 `compose.yaml`과 이 파일을 함께 적는다.
 
 ```bash
 cat > deploy/compose.proxy-0.27.yaml <<'EOF'
@@ -936,7 +998,8 @@ services:
       - "127.0.0.1:8377:8377"
 EOF
 git checkout v0.27.0
-docker compose -f deploy/compose.yaml -f deploy/compose.proxy-0.27.yaml up -d --build orbit-mem-server
+export COMPOSE_FILE=deploy/compose.yaml:deploy/compose.proxy-0.27.yaml
+docker compose up -d --build orbit-mem-server
 ```
 
 - 0.27.0에는 `compose.local.yaml`을 붙이지 않는다. 0.27.0은 그 안의 `--public-url`, `--no-apps`를 몰라 시작하지 못한다. Docker 없이도 `ExecStart`에서 `--public-url`, `--app`, `--app-id`, `--no-apps`를 뺀다.
@@ -946,10 +1009,10 @@ docker compose -f deploy/compose.yaml -f deploy/compose.proxy-0.27.yaml up -d --
 
 ```bash
 git checkout main
-docker compose -f deploy/compose.yaml up -d --build
+docker compose up -d --build
 ```
 
-`-f`에는 새 버전에서 쓰던 파일을 모두 붙인다. Docker 없이는 새 버전의 실행 파일을 설치하고 적어 둔 `ExecStart` 줄을 그대로 다시 적는다. 적어 둔 옵션을 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. 그사이 옛 버전에서 바꾼 계정과 연결은 새 `aside-…` 폴더에만 남는다.
+`COMPOSE_FILE`에는 새 버전에서 쓰던 파일을 모두 적는다. Docker 없이는 새 버전의 실행 파일을 설치하고 적어 둔 `ExecStart` 줄을 그대로 다시 적는다. 적어 둔 옵션을 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. 그사이 옛 버전에서 바꾼 계정과 연결은 새 `aside-…` 폴더에만 남는다.
 
 되돌리지 않고 새로 올릴 때는 `git checkout main` 뒤에 [올리기](#0280에서-0290으로)를 다시 따른다. 이때도 적어 둔 옵션을 다시 붙인다.
 
