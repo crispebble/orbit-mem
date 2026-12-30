@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -178,6 +179,27 @@ func WithApps(apps ...App) Option {
 			s.apps.add(a)
 		}
 	}
+}
+
+// WithoutApps gives the server no way in for apps: /mcp and what tells of it are not there, and only orbit-mem login is on the
+// list, whatever WithApps adds. The computers go on as before.
+func WithoutApps() Option { return func(s *Server) { s.noApps = true } }
+
+// onlyLogin takes every app off the list but the login of the computers.
+func (l *appList) onlyLogin() {
+	maps.DeleteFunc(l.apps, func(id string, _ App) bool { return id != cloudapi.LoginClient })
+}
+
+// lives says whether origin, as a browser writes it, is that of an app on the list: of its metadata or of its return address.
+func (l *appList) lives(origin string) bool {
+	for id, a := range l.apps {
+		for _, address := range append([]string{id}, a.Redirects...) {
+			if u, err := url.Parse(address); err == nil && u.Scheme == "https" && strings.EqualFold("https://"+u.Host, origin) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // WithAppSource reads the metadata of the apps from source and not from the web.

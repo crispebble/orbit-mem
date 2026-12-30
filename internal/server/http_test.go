@@ -27,6 +27,7 @@ type web struct {
 	server   *Server
 	url      string
 	log      *bytes.Buffer
+	host     string // 요청이 대는 Host. 비면 url의 것
 }
 
 type safeWriter struct {
@@ -40,14 +41,27 @@ func (w *safeWriter) Write(p []byte) (int, error) {
 	return w.b.Write(p)
 }
 
-func newWeb(t *testing.T) *web {
+func newWeb(t *testing.T, opts ...Option) *web {
 	t.Helper()
 	a, c, dir := newAccounts(t)
 	buf := &bytes.Buffer{}
-	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0))
+	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), opts...)
 	ts := httptest.NewServer(s)
 	t.Cleanup(func() { ts.Close(); s.Wait() })
-	return &web{t, a, c, s, ts.URL, buf}
+	return &web{t: t, accounts: a, clock: c, server: s, url: ts.URL, log: buf}
+}
+
+// newPublicWeb is a server with a public address behind a proxy on the same computer: every request comes from 127.0.0.1 and
+// names the public address.
+func newPublicWeb(t *testing.T, opts ...Option) *web {
+	t.Helper()
+	public, err := ParsePublicURL(publicURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newWeb(t, append([]Option{WithPublicURL(public)}, opts...)...)
+	w.host = publicHost
+	return w
 }
 
 // do sends one request and decodes a 2xx answer into out. It gives the status and the error code.
@@ -69,6 +83,7 @@ func (w *web) do(method, path, token string, in, out any) (int, string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	req.Host = w.host
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -238,7 +253,7 @@ func TestHTTP_다른_계정의_것에는_닿지_않는다(t *testing.T) {
 }
 
 func TestHTTP_토큰이_없으면_모든_길이_거절한다(t *testing.T) {
-	w := newWeb(t)
+	w := newPublicWeb(t)
 	token, u, d := w.deviceOf("하영")
 	var paths [][2]string
 	for _, rt := range w.server.routes() {

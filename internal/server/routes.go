@@ -25,7 +25,9 @@ const (
 )
 
 // published says whether a route of this need lives at the public address: a server without one has no such route.
-func (n need) published() bool { return n == needPage || n == needWeb || n == needOAuth }
+func (n need) published() bool {
+	return n == needPage || n == needWeb || n == needOAuth || n == needApp
+}
 
 // deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic, needPage or needOAuth route, and
 // on a needWeb route has only the User of the web session.
@@ -40,7 +42,7 @@ type route struct {
 
 // routes are all the paths of the server.
 func (s *Server) routes() []route {
-	return []route{
+	out := []route{
 		{"GET " + cloudapi.PathHealth, needPublic, s.health},
 		{"POST " + cloudapi.PathConnect, needPublic, s.connect},
 		{"POST " + cloudapi.PathCall, needRead, s.call}, // 도구마다 필요한 권한은 spaces.call이 본다
@@ -64,14 +66,20 @@ func (s *Server) routes() []route {
 		{"GET /connections/{id}/revoke", needWeb, s.revokePage},
 		{"POST /connections/{id}/revoke", needWeb, s.endConnection},
 
-		{"GET " + pathResourceInfo, needOAuth, s.resourceInfo},
-		{"GET " + pathResourceInfo + pathMCP, needOAuth, s.resourceInfo},
 		{"GET " + cloudapi.PathServerInfo, needOAuth, s.serverInfo},
 		{"GET " + consentPath, needPage, s.authorizePage},
 		{"POST " + consentPath, needPage, s.authorize},
 		{"POST " + pathToken, needOAuth, s.token},
 		{"POST " + pathRevoke, needOAuth, s.revokeToken},
 	}
+	if s.noApps {
+		return out
+	}
+	return append(out,
+		route{"GET " + pathResourceInfo, needOAuth, s.resourceInfo},
+		route{"GET " + pathResourceInfo + pathMCP, needOAuth, s.resourceInfo},
+		route{"POST " + pathMCP, needApp, s.remote}, // 도구마다 필요한 권한은 remote.go와 spaces.call이 본다
+	)
 }
 
 // newMux is the paths of routes, each behind the check of its need. It panics on a route whose need is not written down
@@ -97,6 +105,8 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 		return s.guardPage(rt)
 	case needOAuth:
 		return s.guardOAuth(rt)
+	case needApp:
+		return s.guardApp(rt)
 	case needRead, needWrite, needSelf:
 		return func(w http.ResponseWriter, r *http.Request) {
 			if id, ok := s.device(w, r, rt.need); ok {
@@ -107,15 +117,20 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 	panic(fmt.Sprintf("server: the route %q has no need, or one nothing checks (%d)", rt.pattern, rt.need))
 }
 
+// bearer is the token the request carries, "" without one.
+func bearer(r *http.Request) string {
+	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
 // device is the device whose token the request carries, when it may do what needs n. Otherwise it answers the request.
 // The accounts and the spaces check the access once more where they change something: this one refuses before the body is
 // read.
 func (s *Server) device(w http.ResponseWriter, r *http.Request, n need) (Identity, bool) {
-	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !strings.EqualFold(scheme, "Bearer") {
-		token = ""
-	}
-	id, err := s.accounts.Authenticate(strings.TrimSpace(token))
+	id, err := s.accounts.Authenticate(bearer(r))
 	if err == nil && id.Kind != KindDevice { // /v1은 「사람이 한 명령」이라는 표시를 받는다: 앱이 쓰면 안 된다
 		err = ErrUnauthorized
 	}
