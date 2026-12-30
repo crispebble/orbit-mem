@@ -197,15 +197,20 @@ func TestRedeem_허락과_다른_요청에는_코드가_통하지_않는다(t *t
 	if _, err := a.Redeem(in); err != nil {
 		t.Errorf("맞는 요청: %v", err)
 	}
-	// 60초
-	early, late := allowed(t, a, "하영", g), allowed(t, a, "하영", g)
-	c.t = c.t.Add(60*time.Second - time.Millisecond)
-	if _, err := a.Redeem(use(early, g)); err != nil {
-		t.Errorf("60초가 되기 전: %v", err)
-	}
-	c.t = c.t.Add(time.Millisecond)
-	if _, err := a.Redeem(use(late, g)); !errors.Is(err, errGrant) {
-		t.Errorf("60초 뒤: %v", err)
+	// 앱의 코드는 60초. 컴퓨터의 로그인은 다른 기기에서 열고 주소를 옮겨 붙일 수 있어 5분이다
+	for what, x := range map[string]struct {
+		g    Grant
+		life time.Duration
+	}{"앱": {g, 60 * time.Second}, "컴퓨터": {deviceGrant(AccessRead, ""), 5 * time.Minute}} {
+		early, late := allowed(t, a, "하영", x.g), allowed(t, a, "하영", x.g)
+		c.t = c.t.Add(x.life - time.Second)
+		if _, err := a.Redeem(use(early, x.g)); err != nil {
+			t.Errorf("%s %v 전: %v", what, x.life, err)
+		}
+		c.t = c.t.Add(time.Second)
+		if _, err := a.Redeem(use(late, x.g)); !errors.Is(err, errGrant) {
+			t.Errorf("%s %v 뒤: %v", what, x.life, err)
+		}
 	}
 	stopped := allowed(t, a, "하영", g)
 	if err := a.SetDisabled(u.ID, true); err != nil {

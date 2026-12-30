@@ -17,8 +17,9 @@ import (
 // 허락에서 토큰까지: 사람이 허락한 요청 하나가 코드가 되고, 코드가 연결과 토큰이 되고, 앱의 토큰이 새것으로 바뀐다.
 //
 // 지키는 것:
-//   - 코드는 60초 동안 한 번만 쓴다. 허락받은 앱, 돌아갈 주소, 자원과 확인값(PKCE)에 묶인다. 이것들이 틀린 요청은 코드를 쓰지도
-//     연결을 끊지도 않는다: 코드만 엿본 사람은 아무것도 하지 못한다.
+//   - 코드는 한 번만 쓴다. 앱의 코드는 60초, 컴퓨터의 로그인(cloudapi.LoginClient)의 코드는 5분 동안이다: 컴퓨터는 사람이 다른
+//     기기에서 열고 돌아온 주소를 옮겨 붙일 수 있다. 코드는 허락받은 앱, 돌아갈 주소, 자원과 확인값(PKCE)에 묶인다. 이것들이 틀린
+//     요청은 코드를 쓰지도 연결을 끊지도 않는다: 코드만 엿본 사람은 아무것도 하지 못한다.
 //   - 맞는 요청이 같은 코드로 두 번 오면 코드와 검증값이 함께 샌 것이다. 그 코드로 만든 연결을 끊는다.
 //   - 갱신 토큰은 쓰면 바뀐다. 바뀐 것은 60초 동안만 다시 받아 새 쌍을 하나 더 준다(답을 못 받았거나 동시에 둘을 보낸 앱). 그 뒤에
 //     다시 오면 샌 것으로 보고 연결을 끊는다. 60초는 처음 바뀐 때부터 센다.
@@ -32,7 +33,8 @@ import (
 
 const (
 	authCodeLife   = 60 * time.Second
-	authCodeKept   = 24 * time.Hour // 끝난 코드를 두는 시간. 그 사이의 두 번째 쓰기를 알아챈다
+	loginCodeLife  = 5 * time.Minute // 컴퓨터 로그인의 코드
+	authCodeKept   = 24 * time.Hour  // 끝난 코드를 두는 시간. 그 사이의 두 번째 쓰기를 알아챈다
 	appAccessLife  = time.Hour
 	appRefreshLife = 90 * 24 * time.Hour
 	refreshGrace   = 60 * time.Second
@@ -106,7 +108,7 @@ func renewable(q rowQuerier, user, connection string) (Device, error) {
 }
 
 // Allow writes down g for the person whose consent session token (StartConsent) is of request, and gives the code the app
-// trades for its tokens (Redeem) within a minute. ErrBadName, ErrBadAccess and ErrNoDevice (a Connection that is not
+// trades for its tokens (Redeem) within a minute, or within five for a computer's login. ErrBadName, ErrBadAccess and ErrNoDevice (a Connection that is not
 // Renewable) leave the session good; ErrNoSession says it was not.
 func (a *Accounts) Allow(token, request string, g Grant) (code string, err error) {
 	if g.Name, err = cleanName(g.Name); err != nil {
@@ -118,7 +120,11 @@ func (a *Accounts) Allow(token, request string, g Grant) (code string, err error
 	if code, err = randomToken(authCodePrefix); err != nil {
 		return "", err
 	}
-	until := a.Now().Add(authCodeLife).UnixMilli()
+	life := authCodeLife
+	if kindOf(g.Client) == KindDevice {
+		life = loginCodeLife
+	}
+	until := a.Now().Add(life).UnixMilli()
 	if err := a.TakeConsent(token, request, func(tx *sql.Tx, u User) error {
 		if g.Connection != "" {
 			if kindOf(g.Client) != KindDevice {
