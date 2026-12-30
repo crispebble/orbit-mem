@@ -1,0 +1,270 @@
+package inject
+
+// 기억을 다른 공간으로 옮기는 것은 지우는 것이 아니다. 세션이 받은 기억이 cloud push로 이 컴퓨터의 DB에서 빠지고 클라우드
+// 사본에 있으면, 그 사본의 것으로 정정·무효 줄을 판정한다.
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
+)
+
+const smallTalk = "오늘 점심 뭐 먹지"
+
+// cloudOf is the replica of a connected device, beside own as the host sets the two.
+func cloudOf(t *testing.T, own *memory.Store) Cloud {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	c := store(t)
+	c.Now = func() time.Time { return own.Now() }
+	own.Beside, c.Beside = c, own
+	return Cloud{Store: c, Folder: folder(here)}
+}
+
+// move puts what own has of ids into c and takes it out of own, as cloud push does.
+func move(t *testing.T, own *memory.Store, c Cloud, ids ...string) {
+	t.Helper()
+	list, err := own.Export(memory.StateCurrent, memory.StateSuperseded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range list {
+		if !slices.Contains(ids, m.ID) {
+			continue
+		}
+		m.Links = nil
+		if res, err := c.Store.ImportWith(m, "push", false); err != nil || res.Status != memory.ImportDone {
+			t.Fatal(res, err)
+		}
+		if m.Pinned && m.State == memory.StateCurrent {
+			if _, _, err := c.Store.SetPin(m.ID, true, memory.Who{Actor: memory.ActorUser}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if out, err := own.MoveOut(ids); err != nil || len(out) != len(ids) {
+		t.Fatal(out, err)
+	}
+}
+
+// askBoth is a request of session s1 as the hook runs it: what it gives is recorded in both spaces.
+func askBoth(t *testing.T, own *memory.Store, c *Cloud) Injection {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	p := PromptInjectionFor(own, config.Default(), folder(here), smallTalk, "claude", "s1", Options{Cloud: c})
+	RecordShown(own, "claude", "s1", p)
+	if c != nil {
+		RecordCloud(*c, "claude", "s1", p)
+	}
+	return p
+}
+
+// start is the session start of s1 with both spaces.
+func start(t *testing.T, own *memory.Store, c Cloud) Injection {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	cfg := config.Default()
+	inj := SessionBundle(own, cfg, folder(here), "claude", "s1")
+	return Join(inj, CloudBundle(own, c, cfg, folder(here), "claude", "s1", inj))
+}
+
+// given is a session that has one memory in its bundle and one the request recall put in, both of this computer.
+func given(t *testing.T, own *memory.Store, c Cloud) (core, recalled memory.Memory) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	core = pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	recalled = save(t, own, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "", memory.ScopeGlobal, true)
+	if b := start(t, own, c); !slices.Contains(b.MemoryIDs, core.ID) || slices.Contains(b.MemoryIDs, recalled.ID) {
+		t.Fatalf("준비가 어긋났습니다: 묶음 %v\n%s", b.MemoryIDs, b.Text)
+	}
+	p := PromptInjectionFor(own, config.Default(), folder(here), recallPrompt, "claude", "s1", Options{Cloud: &c})
+	if !slices.Contains(p.MemoryIDs, recalled.ID) {
+		t.Fatalf("준비가 어긋났습니다: 요청 회상이 없습니다\n%s", p.Text)
+	}
+	RecordShown(own, "claude", "s1", p)
+	RecordCloud(c, "claude", "s1", p)
+	return core, recalled
+}
+
+func TestPromptNews_클라우드로_옮긴_기억은_아무것도_알리지_않는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	core, recalled := given(t, own, c)
+	later(own, time.Hour)
+	move(t, own, c, core.ID, recalled.ID)
+	for i := range 3 {
+		if p := askBoth(t, own, &c); p.Text != "" {
+			t.Fatalf("옮긴 뒤 %d번째 요청:\n%s", i+1, p.Text)
+		}
+	}
+	saved, _, _ := own.SessionBundle("claude", "s1")
+	if b := start(t, own, c); b.Text != saved {
+		t.Fatalf("이어 연 세션의 묶음이 달라졌습니다:\n%s\n---\n%s", b.Text, saved)
+	}
+	if p := askBoth(t, own, &c); p.Text != "" {
+		t.Fatalf("이어 연 뒤:\n%s", p.Text)
+	}
+}
+
+func TestPromptNews_옮긴_뒤에_바뀐_기억은_옮기지_않은_때처럼_한_번_알린다(t *testing.T) {
+	cases := []struct {
+		name  string
+		apply func(t *testing.T, s *memory.Store, m memory.Memory) string // 바꾸고 알림 줄에 있어야 할 것을 준다
+		head  string
+	}{
+		{"대체", func(t *testing.T, s *memory.Store, m memory.Memory) string {
+			n, err := s.Save(memory.SaveInput{Kind: m.Kind, Title: "codex exec의 stdin은 /dev/null로 둔다", Supersedes: []string{m.ID},
+				Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "codex exec의 stdin은 /dev/null로 둔다"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n.ID
+		}, "- 정정:"},
+		{"치움", func(t *testing.T, s *memory.Store, m memory.Memory) string {
+			if _, err := s.SetState(m.ID, memory.StateRemoved, "치움"); err != nil {
+				t.Fatal(err)
+			}
+			return m.ID
+		}, voidPrefix + voidHidden},
+		{"완전 삭제", func(t *testing.T, s *memory.Store, m memory.Memory) string {
+			forget(t, s, m)
+			return m.ID
+		}, voidPrefix + voidGone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			own := store(t)
+			c := cloudOf(t, own)
+			core, recalled := given(t, own, c)
+			later(own, time.Hour)
+			move(t, own, c, core.ID, recalled.ID)
+			askBoth(t, own, &c)
+			later(own, time.Hour)
+			want := tc.apply(t, c.Store, recalled)
+			p := askBoth(t, own, &c)
+			var lines []string
+			for _, l := range strings.Split(p.Text, "\n") {
+				if strings.Contains(l, recalled.ID) || strings.Contains(l, want) {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], tc.head) || !strings.Contains(lines[0], want) {
+				t.Fatalf("줄 %q:\n%s", lines, p.Text)
+			}
+			for range 2 {
+				if q := askBoth(t, own, &c); strings.Contains(q.Text, recalled.ID) || strings.Contains(q.Text, want) {
+					t.Fatalf("두 번 알렸습니다:\n%s", q.Text)
+				}
+			}
+		})
+	}
+}
+
+func TestPromptNews_옮긴_뒤에_만료되면_만료로_알린다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	m := pinned(t, own, memory.SaveInput{Title: "이번 주는 배포를 멈춘다", Retention: memory.RetentionVolatile, TTLDays: 1})
+	start(t, own, c)
+	later(own, time.Hour)
+	move(t, own, c, m.ID)
+	askBoth(t, own, &c)
+	later(own, 48*time.Hour)
+	if v := voidOf(askBoth(t, own, &c).Text); len(v) != 1 || !strings.Contains(v[0], m.ID) || !strings.Contains(v[0], voidExpired) {
+		t.Fatalf("무효 줄 %q", v)
+	}
+}
+
+func TestPromptNews_옮기기_전에_대체된_기억은_전처럼_정정한다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	old := pinned(t, own, memory.SaveInput{Title: "보고는 영어로 쓴다", Topic: "보고 언어"})
+	start(t, own, c)
+	later(own, time.Hour)
+	cur := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다", Topic: "보고 언어"})
+	move(t, own, c, old.ID, cur.ID)
+	p := askBoth(t, own, &c)
+	if !strings.Contains(p.Text, "- 정정:") || !strings.Contains(p.Text, cur.ID) || len(voidOf(p.Text)) != 0 {
+		t.Fatalf("%s", p.Text)
+	}
+	if q := askBoth(t, own, &c); strings.Contains(q.Text, old.ID) || strings.Contains(q.Text, cur.ID) {
+		t.Fatalf("두 번 알렸습니다:\n%s", q.Text)
+	}
+}
+
+// 사본을 열지 못하거나 연결을 끊어 사본이 없으면 이 컴퓨터는 옮긴 기억이 지워졌는지 모른다.
+func TestPromptNews_사본이_없으면_옮긴_기억을_지웠다고_하지_않고_다시_본다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	core, recalled := given(t, own, c)
+	later(own, time.Hour)
+	move(t, own, c, core.ID, recalled.ID)
+	own.Beside = nil
+	for range 2 {
+		if p := askBoth(t, own, nil); p.Text != "" {
+			t.Fatalf("사본 없이:\n%s", p.Text)
+		}
+	}
+	// 다시 열리면 그때의 상태로 판정한다
+	own.Beside = c.Store
+	later(own, time.Hour)
+	forget(t, c.Store, recalled)
+	if v := voidOf(askBoth(t, own, &c).Text); len(v) != 1 || !strings.Contains(v[0], recalled.ID) || !strings.Contains(v[0], voidGone) {
+		t.Fatalf("무효 줄 %q", v)
+	}
+}
+
+// disconnect --keep: 클라우드에서 받은 기억이 이 컴퓨터로 오고 사본은 없어진다.
+func TestPromptNews_클라우드에서_받은_기억이_이_컴퓨터로_와도_무효라고_하지_않는다(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		own := store(t)
+		c := cloudOf(t, own)
+		m := pinned(t, c.Store, memory.SaveInput{Title: "답은 존댓말로 한다"})
+		if b := start(t, own, c); !slices.Contains(b.MemoryIDs, m.ID) {
+			t.Fatalf("묶음 %v", b.MemoryIDs)
+		}
+		later(own, time.Hour)
+		if keep {
+			list, err := c.Store.Export()
+			if err != nil || len(list) != 1 {
+				t.Fatal(list, err)
+			}
+			if _, err := own.ImportWith(list[0], "keep", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		own.Beside = nil
+		if p := askBoth(t, own, nil); len(voidOf(p.Text)) != 0 || strings.Contains(p.Text, "- 정정:") {
+			t.Fatalf("keep %v:\n%s", keep, p.Text)
+		}
+	}
+}
+
+// 두 곳에 같은 기억이 있으면(남기고 끊은 뒤 다시 연결) 이 컴퓨터의 것을 치웠다는 줄의 표시가 사본 쪽에 남는다.
+func TestPromptNews_두_곳에_있는_기억을_치우면_무효_줄을_한_번만_낸다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	m := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	list, err := own.Export()
+	if err != nil || len(list) != 1 {
+		t.Fatal(list, err)
+	}
+	if _, err := c.Store.ImportWith(list[0], "push", false); err != nil {
+		t.Fatal(err)
+	}
+	start(t, own, c)
+	later(own, time.Hour)
+	if _, err := own.SetState(m.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	if v := voidOf(askBoth(t, own, &c).Text); len(v) != 1 {
+		t.Fatalf("무효 줄 %q", v)
+	}
+	if p := askBoth(t, own, &c); len(voidOf(p.Text)) != 0 {
+		t.Fatalf("두 번 알렸습니다:\n%s", p.Text)
+	}
+}

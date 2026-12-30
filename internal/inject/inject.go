@@ -178,6 +178,9 @@ func SessionBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 // lines still are (as with the old inject=off). A notes that panics leaves only the note lines out; the
 // bundle is made and saved as usual (원칙 6).
 //
+// A memory of the saved bundle that s no longer has but the store beside it (s.Beside) holds as current was moved
+// there and still counts as current.
+//
 // A resume reads the saved bundle's memories once (memory.Viewer.NotCurrent). When they cannot be read the
 // saved bundle is handed back as it is. A rebuilt bundle keeps the session's start time and marks, and the
 // memories it took out are marked memory.MarkBundle, so the next request tells the session once that they
@@ -232,7 +235,8 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	if err != nil { // 주제 머리를 못 읽으면 옛 버전을 가를 수 없다: 판정하지 않고 저장된 묶음을 준다
 		return Injection{}, false
 	}
-	if changed, err := vw.NotCurrent(ids); err != nil || len(changed) == 0 {
+	changed, err := vw.NotCurrent(ids)
+	if err != nil || len(slices.DeleteFunc(changed, func(id string) bool { return currentBeside(s, id) })) == 0 {
 		return Injection{}, false
 	}
 	head, _ := s.LedgerHead()
@@ -253,6 +257,20 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	told.keep(s, inj.Text) // 이 글은 세션이 받는다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)
 	return inj, true
+}
+
+// currentBeside says whether memory id, which s does not have, is a current value in the space beside s: it was moved
+// there (cloud push), so it still holds and the saved bundle stays as it is.
+func currentBeside(s *memory.Store, id string) bool {
+	if s.Beside == nil || s.Exists(id) {
+		return false
+	}
+	vw, err := s.Beside.Viewer()
+	if err != nil {
+		return false
+	}
+	gone, err := vw.NotCurrent([]string{id})
+	return err == nil && len(gone) == 0
 }
 
 // buildBundle is a new session-start bundle with the note lines at its end, within MaxSessionStartRunes: the
@@ -554,16 +572,23 @@ func requestInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt
 	}
 	room := newsRoom{used: runes(newsHead + "\n")}
 	news := ""
+	seen := seenIn(spaces, host, session)
 	for i, sp := range spaces {
 		if !sp.bundled {
 			continue
 		}
+		var others []*memory.Store
+		for j, o := range spaces {
+			if j != i {
+				others = append(others, o.s)
+			}
+		}
 		if i == 0 {
-			news += sessionNews(sp.s, &inj, host, session, sp.bundle, sp.byID, sp.by.Known, &room)
+			news += sessionNews(sp, others, &inj, host, session, seen, &room)
 			continue
 		}
 		var more Injection
-		news += sessionNews(sp.s, &more, host, session, sp.bundle, sp.byID, sp.by.Known, &room)
+		news += sessionNews(sp, others, &more, host, session, seen, &room)
 		inj.addCloud(more)
 	}
 	if news != "" {
@@ -597,6 +622,7 @@ type requestSpace struct {
 	byID    map[string]memory.Memory
 	out     map[string]string
 	by      memory.RecallBy
+	marked  map[string]bool // 세션 표시가 말하는 넣은 기억. 알림 줄을 낼 때만 읽는다(seenIn)
 }
 
 func requestSpaceOf(s *memory.Store, cfg config.Config, f place.Folder, host, session string, opts Options) (*requestSpace, error) {
@@ -611,6 +637,63 @@ func requestSpaceOf(s *memory.Store, cfg config.Config, f place.Folder, host, se
 	}
 	sp.by.Cover = coverNeeded(cfg, sp.byID, idSet(sp.bundle))
 	return sp, nil
+}
+
+// newsSeen is what the session news of a request goes by in every space at once: a memory the session was given in
+// one space may be in the other now (cloud push moves it), and is not new there.
+type newsSeen struct {
+	given     map[string]bool // 묶음이나 회상, 알림, 도구 호출로 세션에 넣은 것
+	corrected map[string]bool // 정정·무효 줄로 이미 말한 것
+	named     map[string]bool // 이번 요청의 줄이 이름 붙인 것
+}
+
+// seenIn reads what the session was given in spaces, and keeps in each the part its own marks say. With no space
+// bundled there is no news to judge and nothing is read.
+func seenIn(spaces []*requestSpace, host, session string) newsSeen {
+	seen := newsSeen{given: map[string]bool{}, corrected: map[string]bool{}, named: map[string]bool{}}
+	if !slices.ContainsFunc(spaces, func(sp *requestSpace) bool { return sp.bundled }) {
+		return seen
+	}
+	for _, sp := range spaces {
+		sp.marked = givenByMarks(sp.s, host, session)
+		maps.Copy(seen.given, sp.marked)
+		if sp.bundled {
+			maps.Copy(seen.given, idSet(sp.bundle))
+		}
+		maps.Copy(seen.corrected, sp.s.SessionMarks(host, session, memory.MarkCorrection))
+	}
+	return seen
+}
+
+// givenByMarks are the memories the marks of s say the session was given.
+func givenByMarks(s *memory.Store, host, session string) map[string]bool {
+	given := map[string]bool{}
+	// 다시 만든 묶음에서 뺀 기억(MarkBundle)은 묶음 id에 없지만 세션은 옛 묶음으로 이미 받았다.
+	for _, kind := range []string{memory.MarkShown, memory.MarkCandidate, memory.MarkNew, memory.MarkTool, memory.MarkBundle} {
+		maps.Copy(given, s.SessionMarks(host, session, kind))
+	}
+	return given
+}
+
+// heldBy reads memory id from own, else from the first of others that has it, and says which store that was. With none
+// that has it, the error is memory.ErrNotFound and deleted says whether one of them recorded that it was deleted for
+// good: a memory moved to another space (cloud push) leaves no such record, so where that space cannot be read it
+// is not known to be gone.
+func heldBy(own *memory.Store, others []*memory.Store, id string) (m memory.Memory, in *memory.Store, deleted bool, err error) {
+	stores := append([]*memory.Store{own}, others...)
+	for _, st := range stores {
+		if m, err = st.Get(id); !errors.Is(err, memory.ErrNotFound) {
+			return m, st, false, err
+		}
+	}
+	for _, st := range stores {
+		if _, ok, ferr := st.ForgottenAt(id); ferr != nil {
+			return m, own, false, ferr
+		} else if ok {
+			return m, own, true, err
+		}
+	}
+	return m, own, false, err
 }
 
 // toldInSession are the memories the session was given by an earlier work recall, session news line or tool call:
@@ -680,29 +763,21 @@ func voidLine(id, title, why string) string {
 // What the session was given (its bundle, what the work recall (candidate titles too), the news and a tool call put in, and what a
 // rebuilt bundle took out) and has changed since is told once a memory (MarkCorrection): a correction line when
 // a live value replaces it, else a void line when it went stale or rejected after the session started, expired
-// after then, or was forgotten.
+// after then, or was forgotten. A memory s no longer has is judged as others hold it (heldBy).
 //
 // A memory held for review is not named as anything new: a successor that is held leaves a void line for the old
 // value, and a core line of a held memory is not told. current are all the current memories of this request.
 //
+// sp is the space whose bundle and marks are told from and others are the other spaces; seen is shared by them.
 // The heading is the caller's, and room is what the lines of the request have used, those of another space included.
-func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleIDs []string, byID, current map[string]memory.Memory, room *newsRoom) string {
+func sessionNews(sp *requestSpace, others []*memory.Store, inj *Injection, host, session string, seen newsSeen, room *newsRoom) string {
+	s, byID, current := sp.s, sp.byID, sp.by.Known
 	at := s.SessionBundleAt(host, session)
 	now := s.Now()
 	// Viewer는 주제 머리를 읽으니, 낡은 기억의 후계를 찾을 때만 만든다(요청 훅마다 질의를 늘리지 않는다).
-	var vw memory.Viewer
-	haveViewer := false
-	told := map[string]bool{}
-	for _, id := range bundleIDs {
-		told[id] = true
-	}
-	// 다시 만든 묶음에서 뺀 기억(MarkBundle)은 묶음 id에 없지만 세션은 옛 묶음으로 이미 받았다.
-	for _, kind := range []string{memory.MarkShown, memory.MarkCandidate, memory.MarkNew, memory.MarkTool, memory.MarkBundle} {
-		for id := range s.SessionMarks(host, session, kind) {
-			told[id] = true
-		}
-	}
-	corrected := s.SessionMarks(host, session, memory.MarkCorrection)
+	viewers := map[*memory.Store]memory.Viewer{}
+	told := idSet(sp.bundle)
+	maps.Copy(told, sp.marked)
 	var lines strings.Builder
 	add := func(line string) bool {
 		if room.lines == maxNewsLines || room.used+runes(line) > maxNewsRunes {
@@ -718,16 +793,18 @@ func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleID
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	named := map[string]bool{}
 told:
 	for _, id := range ids {
-		if corrected[id] {
+		if seen.corrected[id] {
 			continue
 		}
-		old, err := s.Get(id)
+		old, from, deleted, err := heldBy(s, others, id)
 		var line string
 		switch {
 		case errors.Is(err, memory.ErrNotFound):
+			if !deleted { // 지운 기록이 없다: 옮겼는데 옮긴 곳을 읽지 못할 수 있다. 표시하지 않고 다음 요청에 다시 본다
+				continue
+			}
 			line = voidLine(id, "", voidGone)
 		case err != nil: // 읽지 못한 것은 지운 것이 아니다: 다음 요청에 다시 본다
 			continue
@@ -738,9 +815,10 @@ told:
 			continue
 		default:
 			if old.SupersededBy != "" {
-				if !haveViewer {
-					vw, _ = s.Viewer()
-					haveViewer = true
+				vw, ok := viewers[from]
+				if !ok {
+					vw, _ = from.Viewer()
+					viewers[from] = vw
 				}
 				cur, live, err := vw.LiveSuccessor(old)
 				if err != nil { // 후계를 읽지 못한 것은 후계가 없는 것이 아니다: 표시하지 않고 다음 요청에 다시 본다
@@ -751,10 +829,11 @@ told:
 						break told
 					}
 					inj.mark(memory.MarkCorrection, old.ID)
+					seen.corrected[old.ID] = true
 					inj.mark(memory.MarkNew, cur.ID) // 바뀐 버전의 제목은 이 세션에 들어갔다: 요청 회상이 다시 내지 않는다(본문은 도구 직전이 줄 수 있다)
 					inj.MemoryIDs = append(inj.MemoryIDs, cur.ID)
 					inj.TitleIDs = append(inj.TitleIDs, cur.ID)
-					named[cur.ID] = true
+					seen.named[cur.ID] = true
 					continue
 				}
 			}
@@ -768,20 +847,14 @@ told:
 			break
 		}
 		inj.mark(memory.MarkCorrection, id)
+		seen.corrected[id] = true
 	}
 	// 상시 핵심의 바뀜(명세 12절·AC-25): 이 세션의 묶음을 만든 뒤 다른 세션이 바꾼 상시 핵심을 한 번 알린다. 정정·무효 줄이 이미
 	// 말한 기억과, 이 줄들이 이름 붙인 기억은 다시 말하지 않는다.
-	said := map[string]bool{}
-	for id := range corrected {
-		said[id] = true
-	}
-	for _, id := range inj.marks[memory.MarkCorrection] {
-		said[id] = true
-	}
 	if core, err := s.CoreChangesSince(host, session, s.SessionMarks(host, session, markCoreChange)); err == nil {
 		toldChange := map[string]bool{}
 		for _, l := range core {
-			if said[l.Memory] || named[l.Memory] || current[l.Memory].HeldForReview(now) {
+			if seen.corrected[l.Memory] || seen.named[l.Memory] || current[l.Memory].HeldForReview(now) {
 				continue
 			}
 			if !add(fmt.Sprintf("- 상시 핵심 바뀜: %s — %s (변경 %s)\n", coreChangeWhat(l), clipTitle(l.Title, newsTitleRunes), l.ChangeID)) {
@@ -791,14 +864,14 @@ told:
 				toldChange[l.ChangeID] = true
 				inj.mark(markCoreChange, l.ChangeID)
 			}
-			named[l.Memory] = true
+			seen.named[l.Memory] = true
 		}
 	}
 	// 새 기억: 다른 세션이 저장한 사용자 말 출처 기억만 센다(명세 12절). AI가 추론해 저장한 것과 이 세션 자신의 저장은 아니다.
 	since, _ := s.ConfirmedSince(at)
 	var candidates []string
 	for id := range since {
-		if m, live := byID[id]; live && m.State == memory.StateCurrent && !told[id] && !named[id] && memory.DomainOf(m) == "" {
+		if m, live := byID[id]; live && m.State == memory.StateCurrent && !seen.given[id] && !seen.named[id] && memory.DomainOf(m) == "" {
 			candidates = append(candidates, id)
 		}
 	}
@@ -831,7 +904,7 @@ told:
 		inj.mark(memory.MarkNew, m.ID)
 		inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
 		inj.TitleIDs = append(inj.TitleIDs, m.ID)
-		named[m.ID] = true
+		seen.named[m.ID] = true
 	}
 	return lines.String()
 }
