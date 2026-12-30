@@ -203,11 +203,11 @@ func TestRedeem_허락과_다른_요청에는_코드가_통하지_않는다(t *t
 		life time.Duration
 	}{"앱": {g, 60 * time.Second}, "컴퓨터": {deviceGrant(AccessRead, ""), 5 * time.Minute}} {
 		early, late := allowed(t, a, "하영", x.g), allowed(t, a, "하영", x.g)
-		c.t = c.t.Add(x.life - time.Second)
+		c.t = c.t.Add(x.life - time.Millisecond)
 		if _, err := a.Redeem(use(early, x.g)); err != nil {
 			t.Errorf("%s %v 전: %v", what, x.life, err)
 		}
-		c.t = c.t.Add(time.Second)
+		c.t = c.t.Add(time.Millisecond)
 		if _, err := a.Redeem(use(late, x.g)); !errors.Is(err, errGrant) {
 			t.Errorf("%s %v 뒤: %v", what, x.life, err)
 		}
