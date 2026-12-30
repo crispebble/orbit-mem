@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -81,5 +84,32 @@ func TestServerCLI_틀린_명령은_사용법을_보인다(t *testing.T) {
 	}
 	if r := do("version"); r.code != 0 || !strings.HasPrefix(r.out, "orbit-mem-server ") {
 		t.Errorf("version: %+v", r)
+	}
+}
+
+func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	dir := t.TempDir()
+	s, err := server.OpenAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs bytes.Buffer
+	ended := make(chan error, 1)
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, l) }()
+	res, err := http.Get("http://" + l.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	cancel()
+	if err := <-ended; err != nil || res.StatusCode != 200 {
+		t.Errorf("%v %d", err, res.StatusCode)
 	}
 }

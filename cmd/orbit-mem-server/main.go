@@ -34,6 +34,8 @@ type command struct {
 type options struct {
 	data string
 	json bool
+
+	listen, cert, key string // serve
 }
 
 var errUsage = errors.New("usage")
@@ -44,6 +46,7 @@ func commands() []command {
 			_, err := fmt.Fprintln(a.stdout, "orbit-mem-server "+version.Version)
 			return err
 		}},
+		{"serve", "usage.server.serve", 0, withAccounts(cmdServe)},
 		{"user add", "usage.server.user_add", 1, withAccounts(cmdUserAdd)},
 		{"user list", "usage.server.user_list", 0, withAccounts(cmdUserList)},
 		{"user code", "usage.server.user_code", 1, withAccounts(cmdUserCode)},
@@ -110,6 +113,11 @@ func (a *app) run(c command, args []string) error {
 	}
 	fs.StringVar(&o.data, "data", a.getenv(dataEnv), i18n.T("server.flag.data", dataEnv))
 	fs.BoolVar(&o.json, "json", false, i18n.T("server.flag.json"))
+	if c.name == "serve" {
+		fs.StringVar(&o.listen, "listen", defaultListen, i18n.T("server.flag.listen"))
+		fs.StringVar(&o.cert, "tls-cert", "", i18n.T("server.flag.tls_cert"))
+		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
+	}
 	var pos []string
 	for { // 플래그는 인자 뒤에 와도 된다
 		if err := fs.Parse(args); err != nil {
