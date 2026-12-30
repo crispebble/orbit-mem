@@ -74,7 +74,8 @@ func (d Dir) Account() (a Account, ok bool, err error) {
 	return a, true, nil
 }
 
-// State is how the last sync went.
+// State is how the last sync went. Error is also set, between syncs, when the server refuses the connection to another
+// request made through Dir.Client.
 type State struct {
 	At    int64  `json:"at"`              // 마지막으로 해 본 때
 	OK    int64  `json:"ok,omitempty"`    // 마지막으로 다 받은 때
@@ -121,6 +122,24 @@ func (d Dir) KeepSchemaDiffers() error {
 	st := d.State()
 	st.At, st.Error = time.Now().UnixMilli(), ProblemSchema
 	return d.writeJSON(d.state(), st)
+}
+
+// keepRefused records in State that the server refused the connection a, so that it is known before the next sync.
+func (d Dir) keepRefused(a Account) {
+	// 기다리지 않는다: 잠금을 쥔 받기는 끝에 State를 다시 쓴다. 받기 자신의 요청이 거절된 때는 그 잠금이 자기 것이다.
+	unlock, err := d.lock(0)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	// 그새 다시 로그인했거나 다른 연결이 됐으면 앞 토큰의 거절이다
+	if now, ok, err := d.Account(); err != nil || !ok || now.Token != a.Token {
+		return
+	}
+	if st := d.State(); st.Error != ProblemUnauthorized {
+		st.Error = ProblemUnauthorized // At은 마지막으로 받아 본 때라 그대로 둔다
+		_ = d.writeJSON(d.state(), st) // 적지 못하면 다음 받기가 안다
+	}
 }
 
 func (d Dir) writeJSON(path string, v any) error {

@@ -89,17 +89,24 @@ func (v *view) returnPlace(to string) (place string, own bool) {
 	return u.Hostname(), false
 }
 
-// ending is how a request for a connection ended, as the page that leads back to the app says it.
-type ending struct{ title, next string }
+// ending is how a request for a connection ended, as the page that leads back says it.
+type ending struct{ title, next, computerNext, back string }
 
 var (
-	endAllowed   = ending{"web.return.allowed", "web.return.allowed_next"}
-	endCancelled = ending{"web.return.cancelled", "web.return.cancelled_next"}
-	endRefused   = ending{"web.return.refused", "web.return.refused_next"}
+	endAllowed   = ending{"web.return.allowed", "web.return.allowed_next", "web.return.allowed_next_computer", "web.return.back"}
+	endCancelled = ending{"web.return.cancelled", "web.return.cancelled_next", "web.return.cancelled_next_computer", "web.return.back"}
+	endRefused   = ending{"web.return.refused", "web.return.refused_next", "web.return.refused_next_computer", "web.return.back"}
 )
+
+// ofComputer is e as the login of a computer hears it: it goes back to the computer and its terminal, not to an app.
+func (e ending) ofComputer() ending {
+	e.next, e.back = e.computerNext, "web.return.back_computer"
+	return e
+}
 
 type returnData struct {
 	Next string
+	Back string            // 링크의 글
 	Link template.HTMLAttr // 돌아갈 주소의 href
 }
 
@@ -109,7 +116,7 @@ type returnData struct {
 func (s *Server) showReturn(w http.ResponseWriter, r *http.Request, to string, e ending) {
 	v := newView(r, e.title)
 	// 템플릿에 주소로 넘기면 따옴표와 괄호를 %로 바꿔 다른 주소가 된다. 그래서 속성을 여기서 만든다
-	v.Data = returnData{Next: v.T(e.next), Link: template.HTMLAttr(`href="` + html.EscapeString(to) + `"`)}
+	v.Data = returnData{Next: v.T(e.next), Back: v.T(e.back), Link: template.HTMLAttr(`href="` + html.EscapeString(to) + `"`)}
 	w.Header().Set("Refresh", "0; url="+to)
 	s.show(w, http.StatusOK, "return", v)
 }

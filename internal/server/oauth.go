@@ -246,6 +246,9 @@ func (s *Server) sendBack(w http.ResponseWriter, r *http.Request, q asked, e end
 	}
 	to += sep + answer.Encode()
 	if r.Method == http.MethodPost {
+		if q.app.ID == cloudapi.LoginClient {
+			e = e.ofComputer()
+		}
 		s.showReturn(w, r, to, e)
 		return
 	}

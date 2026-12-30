@@ -144,13 +144,13 @@ func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
 	if err := a.cloudSync(ctx); err != nil {
 		return err
 	}
-	if d.ReadOnly() { // 고르라고 하지 않는다
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
-		return nil
-	}
 	choice, err := d.Choice()
 	if err != nil {
 		return err
+	}
+	if d.ReadOnly() { // 고르라고 하지 않는다
+		fmt.Fprintln(a.stdout, readOnlyLine(choice))
+		return nil
 	}
 	fmt.Fprintln(a.stdout, choiceLine(choice))
 	return nil
@@ -387,7 +387,7 @@ type cloudStatus struct {
 	Problem   string `json:"problem,omitempty"`
 	// Choice is what goes to the server; nothing else leaves this device.
 	Choice cloud.Choice `json:"choice"`
-	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), and Unpushed how many current memories
+	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), empty when the server refused it, and Unpushed how many current memories
 	// of this device are of what was chosen: those saved while it could only read, or before the choice.
 	Access   string `json:"access,omitempty"`
 	Unpushed int    `json:"unpushed,omitempty"`
@@ -446,12 +446,20 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 	ask, end := context.WithTimeout(context.Background(), cloud.AskWait)
 	defer end()
 	if readOnly, _ := d.StillReadOnly(ask); readOnly { // 빼기만 여기 온다
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
+		fmt.Fprintln(a.stdout, readOnlyLine(c))
 		return nil
 	}
 	fmt.Fprintln(a.stdout, choiceLine(c))
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.choice.from_now"))
 	return nil
+}
+
+// readOnlyLine says that the connection only reads, and that c is kept when something was chosen.
+func readOnlyLine(c cloud.Choice) string {
+	if c.All || c.Personal || len(c.Scopes) > 0 {
+		return i18n.T("cli.cloud.status.access_read_chosen")
+	}
+	return i18n.T("cli.cloud.status.access_read")
 }
 
 // choiceLine says in one line what goes to the server.
@@ -627,10 +635,15 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		}
 		s.Close()
 	}
+	readOnly := d.ReadOnly()
+	refused := st.Error == cloud.ProblemUnauthorized // 거절된 연결의 권한은 말할 것이 없다
 	if ok {
-		out.Access = cloudapi.AccessWrite
-		if d.ReadOnly() {
+		switch {
+		case refused:
+		case readOnly:
 			out.Access = cloudapi.AccessRead
+		default:
+			out.Access = cloudapi.AccessWrite
 		}
 		if out.Unpushed, err = unpushed(out.Choice); err != nil {
 			return err
@@ -649,10 +662,11 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	} else {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.synced", out.Memories, clockOf(st.OK)))
 	}
-	readOnly := out.Access == cloudapi.AccessRead
-	if readOnly { // 고른 것은 남아 있지만 지금 서버로 가는 것은 없다
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
-	} else {
+	switch {
+	case refused:
+	case readOnly: // 고른 것은 남아 있지만 지금 서버로 가는 것은 없다
+		fmt.Fprintln(a.stdout, readOnlyLine(out.Choice))
+	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_write"))
 		fmt.Fprintln(a.stdout, choiceLine(out.Choice))
 	}

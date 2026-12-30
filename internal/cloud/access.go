@@ -108,9 +108,10 @@ func (d Dir) confirm(a Account) bool {
 	return readOnly
 }
 
-// Client is a.Client that records what each answer says the connection may do.
+// Client is a.Client that records what each answer says the connection may do, and that the server refused it.
 func (d Dir) Client(a Account) Client {
 	c := a.Client()
 	c.Answered = func(access string) { _ = d.KeepAccess(a.Device, access) } // 적지 못하면 서버의 거절로 다시 안다
+	c.Refused = func() { d.keepRefused(a) }
 	return c
 }
