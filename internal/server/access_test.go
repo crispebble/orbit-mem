@@ -12,7 +12,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -105,15 +107,20 @@ func sameRows(t *testing.T, what string, before, after map[string]string) {
 // the time the caller's own connection was last used, are not of it.
 func (w *web) memories(u User) map[string]string {
 	w.t.Helper()
-	db := openDB(w.t, filepath.Join(w.server.spaces.dir, "spaces", u.Space, "memory.db"))
-	defer db.Close()
-	out := rowsOf(w.t, db, func(table string, _ map[string]any) bool { return table == "events" })
+	out := w.memoryRows(u)
 	for _, table := range []string{"memories", "memory_versions", "sources", "memory_links", "ledger"} {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(out)), func(k string) bool { return strings.HasPrefix(k, table+" ") }) {
 			w.t.Fatalf("견줄 %s 줄이 없다", table)
 		}
 	}
 	return out
+}
+
+func (w *web) memoryRows(u User) map[string]string {
+	w.t.Helper()
+	db := openDB(w.t, filepath.Join(w.server.spaces.dir, "spaces", u.Space, "memory.db"))
+	defer db.Close()
+	return rowsOf(w.t, db, func(table string, _ map[string]any) bool { return table == "events" })
 }
 
 func (w *web) accountRows(own string) map[string]string {
@@ -331,7 +338,7 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 }
 
 // 공간을 여는 네 길(read, write, call, maintain) 밖에서 기억 DB를 열면 권한 확인을 지나지 않는다.
-func TestSpaces_다른_파일은_정한_길로만_공간을_연다(t *testing.T) {
+func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바꾼다(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
 	if err != nil {
@@ -341,6 +348,16 @@ func TestSpaces_다른_파일은_정한_길로만_공간을_연다(t *testing.T)
 		"with": {"spaces.go"}, "service": {"spaces.go"}, "openReady": {"spaces.go"}, "maintain": {"spaces.go", "upkeep.go"},
 		"memory.Open": {"spaces.go"}, "memory.OpenRead": {"spaces.go"}, "memory.OpenReadOnly": {"spaces.go"}, "host.New": {"spaces.go"},
 	}
+	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
+	// 새 파일도 처음부터 막힌다: 스스로 사람을 확인하는 웹 화면처럼 써도 되는 파일만 여기에 적는다.
+	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser"} {
+		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
+			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
+		}
+		inside[unchecked] = []string{"accounts.go"}
+	}
+	// server.db를 바로 고치는 길도 막는다
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "upkeep.go"}, []string{"accounts.go"}, []string{"accounts.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -361,7 +378,7 @@ func TestSpaces_다른_파일은_정한_길로만_공간을_연다(t *testing.T)
 			return true
 		})
 	}
-	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] {
+	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
 	}
 }
@@ -403,6 +420,14 @@ func TestSpaces_권한이_모자라거나_모르는_도구는_공간을_열기_�
 			t.Errorf("%s: %v, 바라는 것 %v", c.name, c.got, c.want)
 		}
 	}
+	// 지금의 권한을 물을 곳이 없으면 쓰지 않는다
+	blind := &spaces{dir: w.server.spaces.dir, services: map[string]*host.Service{}}
+	if err := blind.write(write, func(*memory.Store) error { t.Error("열렸다"); return nil }); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("권한을 물을 곳이 없는 쓰기: %v", err)
+	}
+	if _, _, err := blind.call(write, host.Request{Contract: contractVersion, Name: "memory_save"}, host.Options{}); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("권한을 물을 곳이 없는 저장: %v", err)
+	}
 	// 읽기로 연 저장소는 스스로도 쓰지 못한다
 	if err := w.server.spaces.read(write, func(st *memory.Store) error {
 		_, err := st.DB().Exec(`UPDATE memories SET title='바뀜'`)
@@ -415,9 +440,11 @@ func TestSpaces_권한이_모자라거나_모르는_도구는_공간을_열기_�
 func TestRunTool_사람이라는_표시는_기기에서만_따른다(t *testing.T) {
 	w := newWeb(t)
 	token, _, _ := w.deviceOf("하영")
-	device := w.identity(token)
-	app := device
-	app.Kind = KindApp
+	appToken, _, ad := w.deviceOf("하영")
+	if _, err := w.accounts.db.Exec(`UPDATE devices SET kind='app' WHERE id=?`, ad.ID); err != nil {
+		t.Fatal(err)
+	}
+	device, app := w.identity(token), w.identity(appToken)
 	actor := func(id Identity, title string) string {
 		req, herr := host.Decode(callBody(t, "memory_save", map[string]any{"kind": "fact", "title": title, "body": title, "appliesTo": "user",
 			"source": map[string]any{"kind": "quote", "excerpt": title}}).Request)
@@ -651,6 +678,144 @@ func TestSetAccess_코드_만들기와_겹쳐도_코드가_남지_않는다(t *t
 	}
 	if made == 0 {
 		t.Error("겹치지 않았다: 만들어진 코드가 없다")
+	}
+}
+
+func TestHTTP_낮추거나_끊은_기기가_만든_코드로_연결하지_못한다(t *testing.T) {
+	w := newWeb(t)
+	for name, end := range map[string]func(u User, d Device) error{
+		"낮춤": func(u User, d Device) error { return w.accounts.SetAccess(u.ID, d.ID, AccessRead) },
+		"끊음": func(u User, d Device) error { return w.accounts.Revoke(u.ID, d.ID) },
+	} {
+		token, u, d := w.deviceOf("하영")
+		var out cloudapi.CodeOut
+		if st, code := w.do("POST", cloudapi.PathCodes, token, nil, &out); st != 200 {
+			t.Fatal(name, st, code)
+		}
+		if err := end(u, d); err != nil {
+			t.Fatal(name, err)
+		}
+		if st, code := w.do("POST", cloudapi.PathConnect, "", cloudapi.ConnectIn{Code: out.Code, Name: "몰래"}, nil); st != 403 || code != cloudapi.CodeBadCode {
+			t.Errorf("%s: %d %s", name, st, code)
+		}
+	}
+}
+
+func TestAccounts_멈춘_계정은_앞서_확인한_연결로도_바꾸지_못한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "하영")
+	token, _ := connect(t, a, u.ID, "노트북")
+	_, other := connect(t, a, u.ID, "데스크톱")
+	id, err := a.Authenticate(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDisabled(u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.CodeFrom(id, AccessWrite); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("코드: %v", err)
+	}
+	if err := a.RevokeFrom(id, other.ID); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("끊기: %v", err)
+	}
+}
+
+// onRead runs do when it is first read, and then gives the text.
+type onRead struct {
+	do   func()
+	text *strings.Reader
+}
+
+func (r *onRead) Read(p []byte) (int, error) {
+	if r.do != nil {
+		r.do()
+		r.do = nil
+	}
+	return r.text.Read(p)
+}
+
+// sendHeld sends body only once the server asks for it, which it does after it checked the token, and runs meanwhile in
+// between.
+func (w *web) sendHeld(path, token string, body any, meanwhile func()) (status int, code, access string) {
+	w.t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	asked := false
+	trace := &httptrace.ClientTrace{Got100Continue: func() { asked = true }}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(w.t.Context(), trace), "POST", w.url+path,
+		&onRead{do: func() {
+			if !asked {
+				w.t.Error("서버가 본문을 기다리기 전에 보냈다")
+			}
+			meanwhile()
+		}, text: strings.NewReader(string(b))})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	req.ContentLength = int64(len(b))
+	req.Header.Set("Expect", "100-continue")
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: time.Minute, DisableKeepAlives: true}}
+	res, err := client.Do(req)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var e cloudapi.Error
+	_ = json.NewDecoder(res.Body).Decode(&e)
+	return res.StatusCode, e.Code, res.Header.Get(cloudapi.HeaderAccess)
+}
+
+// 본문은 늦게 올 수 있다. 토큰을 확인한 뒤 본문이 오기 전에 권한이 바뀌었으면 쓰지 않는다.
+func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다(t *testing.T) {
+	w := newWeb(t)
+	keeper, u, _ := w.deviceOf("하영")
+	id, _ := w.save(keeper, "지울 뻔한 기억", "주제")
+	bodies := map[string]struct {
+		path string
+		body any
+	}{
+		"영구 삭제": {cloudapi.PathForget, cloudapi.ForgetIn{IDs: []string{id}}},
+		"올리기": {cloudapi.PathImport, cloudapi.ImportIn{Memories: []memory.Memory{{ID: memory.NewID("m-"), Kind: memory.KindFact, Scope: memory.ScopeGlobal,
+			State: memory.StateCurrent, Title: "올릴 뻔한 기억", Body: "본문", Version: 1, CreatedAt: 1, UpdatedAt: 1}}}},
+		"저장": {cloudapi.PathCall, callBody(t, "memory_save", toolArgs(id, "")["memory_save"])},
+	}
+	changes := []struct {
+		name         string
+		do           func(d Device) error
+		status       int
+		code, access string
+	}{
+		{"낮춤", func(d Device) error { return w.accounts.SetAccess(u.ID, d.ID, AccessRead) }, 403, cloudapi.CodeReadOnly, cloudapi.AccessRead},
+		{"끊음", func(d Device) error { return w.accounts.Revoke(u.ID, d.ID) }, 401, cloudapi.CodeUnauthorized, ""},
+		{"멈춤", func(Device) error { return w.accounts.SetDisabled(u.ID, true) }, 401, cloudapi.CodeUnauthorized, ""},
+		{"그대로", func(Device) error { return nil }, 200, "", cloudapi.AccessWrite}, // 요청 자체는 되는 것이다. 맨 뒤에 둔다
+	}
+	for _, c := range changes {
+		for _, name := range []string{"저장", "올리기", "영구 삭제"} {
+			token, d := connect(t, w.accounts, u.ID, "기기")
+			before := w.memoryRows(u)
+			status, code, access := w.sendHeld(bodies[name].path, token, bodies[name].body, func() {
+				if err := c.do(d); err != nil {
+					t.Error(err)
+				}
+			})
+			if status != c.status || code != c.code || access != c.access {
+				t.Errorf("%s, %s: %d %q %q, 바라는 것 %d %q %q", name, c.name, status, code, access, c.status, c.code, c.access)
+			}
+			w.server.Wait()
+			if after := w.memoryRows(u); c.status != 200 {
+				sameRows(t, name+", "+c.name, before, after)
+			} else if maps.Equal(before, after) {
+				t.Errorf("%s: 되어야 할 요청이 아무것도 바꾸지 않았다", name)
+			}
+			if err := w.accounts.SetDisabled(u.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 

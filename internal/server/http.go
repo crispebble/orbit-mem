@@ -49,7 +49,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
 	}
 	now := func() time.Time { return accounts.Now() }
 	s := &Server{accounts: accounts, log: logs,
-		spaces: &spaces{dir: dir, now: now, services: map[string]*host.Service{}},
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now}}
 	s.mux = s.newMux(s.routes())
@@ -106,11 +106,15 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 // fail answers an error of the accounts or the store. What it does not know is the server's own trouble: the log has
 // it, the device only the code.
+//
+// 권한은 토큰을 확인한 뒤에 바뀔 수 있다. 그때는 device가 적은 HeaderAccess도 지금의 것으로 고친다.
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
+		w.Header().Del(cloudapi.HeaderAccess)
 		writeError(w, http.StatusUnauthorized, cloudapi.CodeUnauthorized, err.Error())
 	case errors.Is(err, ErrReadOnly):
+		w.Header().Set(cloudapi.HeaderAccess, cloudapi.AccessRead)
 		writeError(w, http.StatusForbidden, cloudapi.CodeReadOnly, err.Error())
 	case errors.Is(err, ErrBadCode):
 		writeError(w, http.StatusForbidden, cloudapi.CodeBadCode, err.Error())

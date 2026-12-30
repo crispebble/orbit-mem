@@ -169,6 +169,11 @@ type Device struct {
 	RevokedAt int64  `json:"revokedAt,omitempty"`
 }
 
+// rowQuerier is a DB or a transaction on it.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 // Identity is who a request comes from: all that decides which memories it reaches and what it may do with them.
 type Identity struct {
 	User   string
@@ -240,29 +245,30 @@ func UpgradeAccounts(dir string) (*Accounts, error) {
 	if !errors.Is(err, ErrOldAccounts) {
 		return a, err
 	}
-	if err := upgradeAccounts(dir); err != nil {
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)")
+	if err != nil {
+		return nil, i18n.Errorf("server.err.upgrade", err)
+	}
+	old := &Accounts{db: db, Now: time.Now}
+	err = old.upgrade(dir)
+	if err := errors.Join(err, old.Close()); err != nil {
 		return nil, i18n.Errorf("server.err.upgrade", err)
 	}
 	return OpenAccounts(dir)
 }
 
-func upgradeAccounts(dir string) error {
-	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)")
-	if err != nil {
-		return err
-	}
-	defer db.Close()
+// upgrade brings a, the server.db of dir, from version 1 to this one.
+func (a *Accounts) upgrade(dir string) error {
 	copies := filepath.Join(dir, "backups")
 	if unlock, ok, err := backup.Lock(copies, upgradeWait); err == nil && ok {
 		defer unlock()
 	}
-	if v, err := accountsVersionOf(db); err != nil || v != 1 { // 기다리는 동안 다른 서버가 올렸다
+	if v, err := accountsVersionOf(a.db); err != nil || v != 1 { // 기다리는 동안 다른 서버가 올렸다
 		return err
 	}
-	if err := copyBeforeUpgrade(db, copies); err != nil {
+	if err := a.copyBeforeUpgrade(copies); err != nil {
 		return err
 	}
-	a := &Accounts{db: db, Now: time.Now}
 	return a.inTx(func(tx *sql.Tx) error {
 		if v, err := accountsVersionOf(tx); err != nil || v != 1 {
 			return err
@@ -272,10 +278,10 @@ func upgradeAccounts(dir string) error {
 	})
 }
 
-// copyBeforeUpgrade keeps a copy of db as it is at version 1. VACUUM INTO does not run in a transaction, so another process
-// may have upgraded db since its version was read: that copy is of no use and gets no name.
-func copyBeforeUpgrade(db *sql.DB, dir string) error {
-	tmp, remove, err := copyAccounts(db, dir)
+// copyBeforeUpgrade keeps a copy of a as it is at version 1. VACUUM INTO does not run in a transaction, so another process
+// may have upgraded it since its version was read: that copy is of no use and gets no name.
+func (a *Accounts) copyBeforeUpgrade(dir string) error {
+	tmp, remove, err := copyAccounts(a.db, dir)
 	if err != nil {
 		return err
 	}
@@ -288,7 +294,7 @@ func copyBeforeUpgrade(db *sql.DB, dir string) error {
 	if err := errors.Join(err, copied.Close()); err != nil || v != 1 {
 		return err
 	}
-	base := filepath.Join(dir, fmt.Sprintf("before-accounts-%d-%s", accountsVersion, time.Now().Format("20060102T150405")))
+	base := filepath.Join(dir, fmt.Sprintf("before-accounts-%d-%s", accountsVersion, a.Now().Format("20060102T150405")))
 	for n := 1; ; n++ {
 		dst := base + ".sqlite"
 		if n > 1 {
@@ -347,9 +353,7 @@ func syncFile(path string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-func accountsVersionOf(q interface {
-	QueryRow(query string, args ...any) *sql.Row
-}) (v int, err error) {
+func accountsVersionOf(q rowQuerier) (v int, err error) {
 	err = q.QueryRow(`PRAGMA user_version`).Scan(&v)
 	return v, err
 }
@@ -484,9 +488,20 @@ func (a *Accounts) CodeFrom(id Identity, access Access) (string, time.Time, erro
 // mayManage says with nil that id may now make connect codes and end other connections: a device that writes. It reads
 // the connection in tx, beside the change it guards, as it may have been changed since id was read.
 func mayManage(tx *sql.Tx, id Identity) error {
+	if id.Kind != KindDevice {
+		return ErrUnauthorized
+	}
+	return stillWrites(tx, id)
+}
+
+// stillWrites says with nil that the connection id may write now, and not only when its token was checked: ErrReadOnly
+// when it was made read only since, ErrUnauthorized when it was ended or its account stopped.
+func (a *Accounts) stillWrites(id Identity) error { return stillWrites(a.db, id) }
+
+func stillWrites(q rowQuerier, id Identity) error {
 	var now Access
-	err := tx.QueryRow(`SELECT d.access FROM devices d JOIN users u ON u.id=d.user_id
-		WHERE d.id=? AND d.user_id=? AND d.kind=? AND d.revoked_at=0 AND u.disabled_at=0`, id.Device, id.User, KindDevice).Scan(&now)
+	err := q.QueryRow(`SELECT d.access FROM devices d JOIN users u ON u.id=d.user_id
+		WHERE d.id=? AND d.user_id=? AND d.kind=? AND d.revoked_at=0 AND u.disabled_at=0`, id.Device, id.User, id.Kind).Scan(&now)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrUnauthorized

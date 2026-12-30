@@ -24,10 +24,13 @@ var ErrNoTool = i18n.Err("server.err.no_tool")
 //	read      읽기 전용으로 연 저장소. 쓰려고 해도 SQLite가 거절한다
 //	write     쓰는 연결만
 //	call      도구 부르기. host.Service는 DB를 스스로 쓸 수 있게 열므로, 권한은 그것에 넘기기 직전에 여기서 확인한다
+//	          write와 call의 쓰는 도구는 mayWrite를 거친다: 토큰을 확인한 뒤 본문이 오는 동안 권한이 바뀌었을 수 있다
 //	maintain  서버 자신의 일. 누구의 요청도 아니므로 Identity를 받지 않는다: upkeep.go와 공간 준비만 쓴다
 type spaces struct {
 	dir string
 	now func() time.Time // 없으면 time.Now
+
+	stillWrites func(id Identity) error // Accounts.stillWrites. 없으면 아무도 쓰지 못한다
 
 	mu       sync.Mutex
 	services map[string]*host.Service
@@ -66,17 +69,25 @@ func (s *spaces) read(id Identity, f func(st *memory.Store) error) error {
 	return f(st)
 }
 
-// write runs f on the store of id's space, or gives ErrReadOnly when the connection may not write.
-func (s *spaces) write(id Identity, f func(st *memory.Store) error) error {
-	if !id.Access.allows(AccessWrite) {
+// mayWrite says with nil that the connection id may write, both when its token was checked and now.
+func (s *spaces) mayWrite(id Identity) error {
+	if !id.Access.allows(AccessWrite) || s.stillWrites == nil {
 		return ErrReadOnly
+	}
+	return s.stillWrites(id)
+}
+
+// write runs f on the store of id's space, or gives the error of mayWrite.
+func (s *spaces) write(id Identity, f func(st *memory.Store) error) error {
+	if err := s.mayWrite(id); err != nil {
+		return err
 	}
 	return s.with(id.Space, f)
 }
 
 // call runs the tool req names on id's space: the tool's answer, or the contract's error. The error at the end is this
-// server's: ErrNoTool, ErrReadOnly when the tool needs an access the connection does not have, or a space that does not
-// open. Nothing was run then.
+// server's: ErrNoTool, ErrReadOnly when the tool needs an access the connection does not have, ErrUnauthorized when the
+// connection of a writing tool was ended meanwhile, or a space that does not open. Nothing was run then.
 func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host.Error, error) {
 	needs, known := toolNeeds[req.Name]
 	if !known || req.Contract != contractVersion { // 옛 계약은 같은 이름의 도구가 받는 인자가 다르다
@@ -93,6 +104,11 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 	svc, err := s.service(id.Space)
 	if err != nil {
 		return nil, nil, err
+	}
+	if needs == AccessWrite {
+		if err := s.mayWrite(id); err != nil {
+			return nil, nil, err
+		}
 	}
 	out, herr := svc.Do(host.OpCall, req, o)
 	return out, herr, nil

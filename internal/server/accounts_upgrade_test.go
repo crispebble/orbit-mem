@@ -294,11 +294,28 @@ func TestUpgradeAccounts_도중에_실패하면_옛_꼴_그대로이고_다시_�
 // 잠금 없이 겹치면 버전을 읽은 뒤 사본을 만들기 전에 다른 서버가 올릴 수 있다: 이미 올라간 것의 사본은 「올리기 전」이라는 이름을 얻지 않는다.
 func TestCopyBeforeUpgrade_이미_올라간_DB의_사본은_남기지_않는다(t *testing.T) {
 	a, _, dir := newAccounts(t)
-	if err := copyBeforeUpgrade(a.db, filepath.Join(dir, "backups")); err != nil {
+	if err := a.copyBeforeUpgrade(filepath.Join(dir, "backups")); err != nil {
 		t.Fatal(err)
 	}
 	if got := upgradeCopies(t, dir); len(got) != 0 {
 		t.Errorf("사본 %v", got)
+	}
+}
+
+func TestUpgrade_사본의_이름은_계정의_시계를_따른다(t *testing.T) {
+	dir := oldAccounts(t)
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Date(2031, 2, 3, 4, 5, 6, 0, time.UTC)
+	a := &Accounts{db: db, Now: func() time.Time { return at }}
+	if err := a.upgrade(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := upgradeCopies(t, dir), "before-accounts-2-"+at.Format("20060102T150405")+".sqlite"; !slices.Equal(got, []string{want}) {
+		t.Errorf("사본 %v, 바라는 것 %s", got, want)
 	}
 }
 
