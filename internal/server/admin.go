@@ -573,16 +573,17 @@ func (a *Accounts) UpgradeCopies() ([]string, error) {
 	return out, nil
 }
 
-// newUser is a new account called name that is not kept yet, or ErrBadName.
+// newUser is a new account called name that is not kept yet, or ErrBadUserName. Every account is made of one.
 func (a *Accounts) newUser(name string) (User, error) {
-	name, err := cleanName(name)
+	name, err := cleanUserName(name)
 	if err != nil {
 		return User{}, err
 	}
 	return User{ID: memory.NewID("u-"), Name: name, Space: memory.NewID("s-"), CreatedAt: a.Now().UnixMilli(), State: StateActive}, nil
 }
 
-// insertUser keeps u, from newUser, with its personal space and hash, "" for no password. ErrUserExists.
+// insertUser keeps u, from newUser, with its personal space and hash, "" for no password. The wrong logins counted under its
+// name before are forgotten: whoever made them would keep the new account locked. ErrUserExists.
 func (a *Accounts) insertUser(tx *sql.Tx, u User, hash string) error {
 	res, err := tx.Exec(`INSERT INTO users(id, name, name_key, created_at, password_hash, state, state_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(name_key) DO NOTHING`,
 		u.ID, u.Name, nameKey(u.Name), u.CreatedAt, hash, u.State, u.CreatedAt)
@@ -593,6 +594,9 @@ func (a *Accounts) insertUser(tx *sql.Tx, u User, hash string) error {
 		return errors.Join(err, ErrUserExists)
 	}
 	if _, err := tx.Exec(`INSERT INTO spaces(id, owner, kind, created_at) VALUES(?,?,?,?)`, u.Space, u.ID, spacePersonal, u.CreatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(nameKey(u.Name))); err != nil {
 		return err
 	}
 	return a.note(tx, u.ID, "", auditUserAdded)

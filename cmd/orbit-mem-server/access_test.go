@@ -227,7 +227,9 @@ func TestServe_포트를_잡은_뒤_옛_계정_DB를_올린다(t *testing.T) {
 	defer cancel()
 	var logs syncBuffer
 	ended := make(chan error, 1)
-	go func() { ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"}) }()
+	go func() {
+		ended <- listenAndServe(ctx, &app{stdout: &logs, stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
+	}()
 	var addr string
 	for deadline := time.Now().Add(10 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		addr = regexp.MustCompile(`127\.0\.0\.1:[0-9]+`).FindString(logs.String())
@@ -294,7 +296,7 @@ func TestServe_올리며_바꾼_이름의_수를_알린다(t *testing.T) {
 			var logs syncBuffer
 			ended := make(chan error, 1)
 			go func() {
-				ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
+				ended <- listenAndServe(ctx, &app{stdout: &logs, stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
 			}()
 			for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), "127.0.0.1:") && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 			}

@@ -20,4 +20,6 @@ VOLUME /data
 EXPOSE 8377
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -q -O /dev/null http://127.0.0.1:8377/healthz || exit 1
 ENTRYPOINT ["orbit-mem-server"]
+# compose 없이 docker run으로 켤 때는 명령 끝에 --public-url을 꼭 준다. 없으면 서버가 컨테이너 안의 IP로 첫 설정 링크를 만들어
+# 밖에서 열 수 없다: docker run ... orbit-mem-server serve --listen 0.0.0.0:8377 --public-url http://192.168.0.10:8377
 CMD ["serve", "--listen", "0.0.0.0:8377"]

@@ -97,6 +97,10 @@ func TestSameServer(t *testing.T) {
 		want bool
 	}{
 		{"https://mem.example.com", "https://MEM.example.com:443", true},
+		// 앞서 긴 꼴로 적어 둔 account.json의 주소도 같은 서버다
+		{"https://[2001:db8:0::1]", "https://[2001:db8::1]", true},
+		{"http://[2001:0db8:0:0:0:0:0:1]:8377", "http://[2001:db8::1]:8377", true},
+		{"https://[2001:db8:0::1]", "https://[2001:db8::2]", false},
 		{"http://127.0.0.1:80", "http://127.0.0.1/", true},
 		{"https://mem.example.com", "https://mem.example.com/x", false},
 		{"https://mem.example.com", "https://mem.example.com:8443", false},
@@ -364,6 +368,23 @@ func TestLogin_코드를_한_번_토큰으로_바꾼다(t *testing.T) {
 }
 
 // 닿지 못한 것은 답을 잃은 것이 아니다: 코드는 서버에 가지 않았다.
+// 로그인하는 사이 서버의 주소가 바뀐 것이다. 코드는 쓰이지 않았다.
+func TestLogin_토큰_길의_421은_공개_주소가_아니라고_한다(t *testing.T) {
+	ts := authServer(t, goodDoc, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusMisdirectedRequest) })
+	s, err := Client{URL: ts.URL}.Discover(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Listen("", "노트북")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := l.Redeem(t.Context(), "omc_c"); !errors.Is(err, ErrNotPublic) || errors.Is(err, ErrLostAnswer) {
+		t.Error(err)
+	}
+}
+
 func TestLogin_서버에_닿지_못하면_답을_잃었다고_하지_않는다(t *testing.T) {
 	l := listen(t, nil, "")
 	gone := httptest.NewServer(http.NotFoundHandler())

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -438,7 +439,7 @@ func servedOnce(t *testing.T, dir string) string {
 	var logs syncBuffer
 	ended := make(chan error, 1)
 	go func() {
-		ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
+		ended <- listenAndServe(ctx, &app{stdout: &logs, stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"})
 	}()
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logs.String(), "127.0.0.1:") && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 	}
@@ -447,4 +448,68 @@ func servedOnce(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return logs.String()
+}
+
+func TestServerCLI_계정_수와_용량을_보고_바꾼다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	s := opened(t, dir) // 도는 서버의 것
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	held := func(accounts int, bytes int64) {
+		t.Helper()
+		if got, err := s.Settings(); err != nil || got.MaxAccounts != accounts || got.MaxBytes != bytes {
+			t.Errorf("%+v %v, 바란 값 %d %d", got, err, accounts, bytes)
+		}
+	}
+	if r := do("limit"); r.code != 0 || !strings.Contains(r.out, "50개") || !strings.Contains(r.out, "200MB") {
+		t.Errorf("지금 값: %+v", r)
+	}
+	if r := do("limit", "accounts", "7"); r.code != 0 || !strings.Contains(r.out, "7개") || !strings.Contains(r.out, "200MB") {
+		t.Errorf("계정 수: %+v", r)
+	}
+	held(7, 200<<20)
+	if r := do("limit", "storage", "500"); r.code != 0 || !strings.Contains(r.out, "500MB") {
+		t.Errorf("용량: %+v", r)
+	}
+	held(7, 500<<20)
+	var out limitOut
+	if r := do("limit", "--json"); json.Unmarshal([]byte(r.out), &out) != nil || out != (limitOut{7, 500 << 20}) {
+		t.Errorf("%+v", r)
+	}
+	if r := do("limit", "accounts", "8", "--json"); json.Unmarshal([]byte(r.out), &out) != nil || out != (limitOut{8, 500 << 20}) {
+		t.Errorf("%+v", r)
+	}
+	for _, x := range [][2]string{
+		{"accounts", "0"}, {"accounts", "10001"}, {"accounts", "-1"}, {"accounts", "많이"}, {"accounts", "1.5"}, {"accounts", "99999999999999999999"},
+		{"storage", "0"}, {"storage", "9"}, {"storage", "100001"}, {"storage", "-1"}, {"storage", "200MB"},
+		// 20비트를 밀면 넘쳐 범위 안의 값이 되는 수
+		{"storage", "17592186044426"}, {"storage", "-17592186044216"}, {"storage", "99999999999999999999"},
+	} {
+		if r := do("limit", x[0], x[1]); r.code != 1 || !strings.Contains(r.err, server.ErrBadLimit.Error()) || r.out != "" {
+			t.Errorf("%v: %+v", x, r)
+		}
+	}
+	held(8, 500<<20)
+	for _, args := range [][]string{{"limit", "accounts"}, {"limit", "storage", "20", "30"}, {"limit", "speed", "3"}} {
+		if r := do(args...); r.code != 2 {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+	// 올리면서 정해 둔 용량은 범위를 넘고 MB로 떨어지지 않을 수 있다: 계정 수를 바꿔도 그대로다
+	const odd = int64(200000<<20 + 12345)
+	if err := s.SaveSettings(func(set *server.Settings) { set.MaxBytes = 100000 << 20 }); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlitedb.OpenWith(filepath.Join(dir, "server.db"), sqlitedb.Options{Busy: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE settings SET value=? WHERE key='max_bytes'`, odd); err != nil {
+		t.Fatal(err)
+	}
+	if r := do("limit", "accounts", "9"); r.code != 0 {
+		t.Errorf("%+v", r)
+	}
+	held(9, odd)
 }

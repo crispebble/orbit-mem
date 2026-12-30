@@ -36,7 +36,7 @@ type pages struct {
 	log      *bytes.Buffer
 }
 
-func newPages(t *testing.T, address string) *pages {
+func newPages(t *testing.T, address string, opts ...Option) *pages {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
 	a, c, dir := newAccounts(t)
@@ -45,7 +45,7 @@ func newPages(t *testing.T, address string) *pages {
 		t.Fatal(err)
 	}
 	buf := &bytes.Buffer{}
-	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), WithPublicURL(public))
+	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), append([]Option{WithPublicURL(public)}, opts...)...)
 	t.Cleanup(s.Wait)
 	return &pages{t, a, c, s, buf}
 }
@@ -155,7 +155,7 @@ const strictCSP = "default-src 'none'; style-src 'self'; form-action 'self'; fra
 func wantHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
 	for name, want := range map[string]string{"Content-Security-Policy": strictCSP, "X-Frame-Options": "DENY",
-		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
+		"Referrer-Policy": "strict-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
 		if got := w.Header().Get(name); got != want {
 			t.Errorf("%s: %q, 바라는 것 %q", name, got, want)
 		}
@@ -172,7 +172,7 @@ func publishedRoutes(s *Server) (out []route) {
 	return out
 }
 
-func isPage(n need) bool { return n == needPage || n == needWeb }
+func isPage(n need) bool { return n.page() }
 
 // pageRoutes are the published routes a browser shows. The others are asked in oauth_test.go what these are asked here.
 func pageRoutes(s *Server) (out []route) {
@@ -565,7 +565,7 @@ func TestWeb_읽기로_낮추기는_바로_되고_올리기는_비밀번호를_�
 	}
 	done := p.get(w.Header().Get("Location"), c)
 	wantPage(t, done, 200, "「노트북」 권한을 읽기 전용으로 변경했습니다", `role="status"`)
-	if strings.Contains(done.Body.String(), "커넥터") {
+	if strings.Contains(done.Body.String(), "커넥터를 다시 연결") {
 		t.Error("기기에 커넥터 안내를 보였다")
 	}
 	wantPage(t, p.get(at, c), 200, "노트북", `type="password"`, `name="access" value="write"`)

@@ -69,6 +69,7 @@ func cmdConnect(a *app, args []string) error {
 	fs := a.flags("connect")
 	code := fs.String("code", "", i18n.T("flag.connect.code"))
 	name := fs.String("name", "", i18n.T("flag.connect.name"))
+	allowHTTP := fs.Bool("allow-http", false, i18n.T("flag.cloud.allow_http"))
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -86,11 +87,17 @@ func cmdConnect(a *app, args []string) error {
 	} else if ok {
 		return i18n.Errorf("cli.cloud.err.connected", old.URL)
 	}
+	keys := newTyped(a.stdin)
+	defer keys.close()
+	// 여기는 Ctrl-C를 가로채기 전이라, 묻는 동안 누르면 프로그램이 끝난다
+	if err := a.allowHTTP(context.Background(), keys, url, *allowHTTP); err != nil {
+		return err
+	}
 	if *code == "" {
 		fmt.Fprint(a.stderr, i18n.T("cli.cloud.ask_code"))
-		line, err := bufio.NewReader(a.stdin).ReadString('\n')
+		line, _ := keys.next(context.Background())
 		if *code = strings.TrimSpace(line); *code == "" {
-			return errors.Join(errUsage, err)
+			return errUsage
 		}
 	}
 	if *name == "" {
@@ -105,6 +112,9 @@ func cmdConnect(a *app, args []string) error {
 	var access string
 	c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
 	out, err := c.Connect(ask, *code, *name)
+	if errors.Is(err, cloud.ErrMisdirected) { // 아직 연결이 없어 login으로 옮기라고 할 수 없다
+		return i18n.Errorf("cli.cloud.connect.misdirected", url)
+	}
 	if err != nil {
 		return err
 	}
@@ -119,12 +129,35 @@ func cmdConnect(a *app, args []string) error {
 		}
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", url, *name))
-	return a.afterConnect(ctx, d, out.Schema)
+	return a.afterConnect(ctx, d, out.Schema, keys)
+}
+
+// allowHTTP tells what an unencrypted address means and, without allowed, asks the person whether to go on. It comes
+// before the first request to the address. Only the commands that connect call it.
+func (a *app) allowHTTP(ctx context.Context, keys *typed, address string, allowed bool) error {
+	if !exposedAddress(address) {
+		return nil
+	}
+	fmt.Fprintln(a.stderr, i18n.T("cli.cloud.http.warning", address))
+	switch {
+	case allowed:
+		return nil
+	case !a.atTerminal():
+		return i18n.Errorf("cli.cloud.http.need_flag")
+	}
+	keys.drop()
+	fmt.Fprint(a.stderr, i18n.T("cli.cloud.http.ask"))
+	line, _ := keys.next(ctx)
+	if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
+		return i18n.Errorf("cli.cloud.http.stopped")
+	}
+	return nil
 }
 
 // afterConnect gets the memories of a connection that was just made or logged in again, and says where new ones go.
-// schema is that of the server's memories.
-func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
+// schema is that of the server's memories. A person at the terminal whose connection may write and who has chosen
+// nothing yet is asked what to keep on the server.
+func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int, keys *typed) error {
 	// 세션이 무엇을 받았는지는 이 기기의 DB에 남는다: 아직 저장한 적이 없는 기기도 클라우드 기억을 회상하게 만들어 둔다.
 	if s, err := memory.Open(paths().DB()); err != nil {
 		return err
@@ -142,6 +175,9 @@ func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
 		return nil
 	}
 	if err := a.cloudSync(ctx); err != nil {
+		if ctx.Err() != nil {
+			return i18n.Errorf("cli.cloud.login.sync_stopped")
+		}
 		return err
 	}
 	choice, err := d.Choice()
@@ -150,10 +186,110 @@ func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
 	}
 	if d.ReadOnly() { // 고르라고 하지 않는다
 		fmt.Fprintln(a.stdout, readOnlyLine(choice))
+		acc, err := connected(d)
+		if err != nil {
+			return err
+		}
+		// 공개 주소 없이 켠 서버에는 웹도 login도 없다
+		ask, cancel := context.WithTimeout(ctx, cloudAskWait)
+		defer cancel()
+		if _, err := (cloud.Client{URL: acc.URL}).Discover(ask); errors.Is(err, cloud.ErrNoLogin) {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.read_only_no_web", acc.Device))
+		} else {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.read_only", acc.URL))
+		}
 		return nil
+	}
+	if a.atTerminal() && !choice.All && !choice.Personal && len(choice.Scopes) == 0 {
+		return a.pick(ctx, d, keys)
 	}
 	fmt.Fprintln(a.stdout, choiceLine(choice))
 	return nil
+}
+
+// pick asks what to keep on the server and moves it there. Enter, the end of the input and Ctrl-C choose nothing.
+func (a *app) pick(ctx context.Context, d cloud.Dir, keys *typed) error {
+	s, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	count := func(c cloud.Choice) (string, error) {
+		list, err := c.ToPush(s)
+		return grouped(len(list)), err
+	}
+	all, err := count(cloud.Choice{All: true})
+	if err != nil {
+		return err
+	}
+	// 둘째는 이 폴더의 제품이고, 모르면 원격 저장소다. 둘 다 없으면 보이지 않는다.
+	here := sessionProject()
+	product := place.In(place.FolderOf(here), productsOf()).Product()
+	var scope, name, second string // name은 cloud add에 주는 이름이다
+	switch {
+	case product != "":
+		scope, name = "product:"+product, "product:"+product
+	case cloud.Choosable(here.Scope):
+		scope, name = here.Scope, "repo"
+	}
+	if scope != "" {
+		n, err := count(cloud.Choice{Scopes: []string{scope}})
+		if err != nil {
+			return err
+		}
+		if product != "" {
+			second = i18n.T("cli.cloud.pick.product", product, n)
+		} else {
+			second = i18n.T("cli.cloud.pick.repo", here.Label, n)
+		}
+	}
+	for {
+		keys.drop()
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.head"))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.all", all))
+		if second != "" {
+			fmt.Fprintln(a.stdout, second)
+		}
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.later"))
+		fmt.Fprint(a.stdout, i18n.T("cli.cloud.pick.ask"))
+		answer, ok := keys.next(ctx)
+		if !ok {
+			fmt.Fprintln(a.stdout)
+		}
+		switch answer = strings.TrimSpace(answer); {
+		case answer == "" || answer == "3":
+			fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
+			return nil
+		case answer == "1": // 되돌리기 어려워 한 번 더 묻는다
+			keys.drop()
+			fmt.Fprint(a.stdout, i18n.T("cli.cloud.pick.confirm_all", all))
+			line, ok := keys.next(ctx)
+			if !ok {
+				fmt.Fprintln(a.stdout)
+			}
+			if yes := strings.ToLower(strings.TrimSpace(line)); yes != "y" && yes != "yes" {
+				fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
+				return nil
+			}
+			return a.keepThere(ctx, d, true, nil)
+		case answer == "2" && second != "":
+			return a.keepThere(ctx, d, false, []string{name})
+		}
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.again"))
+	}
+}
+
+// keepThere is cloud add followed by cloud push, without the question of the push: the person has just answered one.
+// What was chosen is told once, by the push, and nothing says that the memories there are stay where they are.
+func (a *app) keepThere(ctx context.Context, d cloud.Dir, all bool, names []string) error {
+	if _, err := a.choose(d, true, all, false, names); err != nil {
+		return err
+	}
+	err := a.cloudPush(ctx, d, true, false, false)
+	if err != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.pick.not_moved"))
+	}
+	return err
 }
 
 func (a *app) cloudSync(ctx context.Context) error {
@@ -203,6 +339,9 @@ func cmdDisconnect(a *app, args []string) error {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.disconnected", acc.URL))
+	if errors.Is(rerr, cloud.ErrMisdirected) { // 끊은 뒤라 주소를 옮기라는 말은 뺀다
+		rerr = cloud.ErrMisdirected
+	}
 	if rerr != nil && !errors.Is(rerr, cloud.ErrUnauthorized) {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", acc.Device, rerr))
 	}
@@ -341,7 +480,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
 	got, err := d.Push(ctx, s, list)
-	if errors.Is(err, mcpserver.ErrReadOnly) || errors.Is(err, cloud.ErrPushCut) { // 다시 실행해도 되지 않는다
+	if errors.Is(err, mcpserver.ErrReadOnly) || errors.Is(err, cloud.ErrPushCut) || errors.Is(err, cloud.ErrPushFull) || errors.Is(err, cloud.ErrNoRoom) { // 곧바로 다시 실행해도 되지 않는다
 		return err
 	}
 	if err != nil {
@@ -393,15 +532,15 @@ type cloudStatus struct {
 	Unpushed int    `json:"unpushed,omitempty"`
 }
 
-// cloudChoose adds to or takes from what new memories go to the server. With nothing named it is the repository of this
-// folder.
-func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+// choose adds to or takes from what new memories go to the server, and gives what is chosen then. With nothing named it
+// is the repository of this folder. Only a connection that may write can add.
+func (a *app) choose(d cloud.Dir, add, all, personal bool, names []string) (cloud.Choice, error) {
 	if _, err := connected(d); err != nil {
-		return err
+		return cloud.Choice{}, err
 	}
 	if add {
 		if err := mustWrite(context.Background(), d); err != nil {
-			return err
+			return cloud.Choice{}, err
 		}
 	}
 	if len(names) == 0 && !all && !personal {
@@ -414,7 +553,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 			scope, ok = sessionProject().Scope, true
 		}
 		if !ok || add && !cloud.Choosable(scope) {
-			return fmt.Errorf("%w: %s", cloud.ErrScope, name)
+			return cloud.Choice{}, fmt.Errorf("%w: %s", cloud.ErrScope, name)
 		}
 		if name := place.ProductOf(scope); add && name != "" {
 			if _, known := productsOf()[name]; !known {
@@ -423,7 +562,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		scopes = append(scopes, scope)
 	}
-	c, err := d.Choose(func(c *cloud.Choice) error {
+	return d.Choose(func(c *cloud.Choice) error {
 		if all {
 			c.All = add
 		}
@@ -437,6 +576,11 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		return nil
 	})
+}
+
+// cloudChoose is choose, said to the person.
+func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+	c, err := a.choose(d, add, all, personal, names)
 	if err != nil {
 		return err
 	}
@@ -681,6 +825,9 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	case "":
 	case cloud.ProblemUnauthorized, cloud.ProblemSchema:
 		fmt.Fprintln(a.stdout, cloudProblem(st))
+	case cloud.ProblemAddress: // 세션 시작에는 말하지 않는다(cloudProblem): 서버가 잠깐 잘못 켜진 것일 수 있다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
+		fmt.Fprintln(a.stdout, i18n.Errorf("cloud.err.misdirected_how", cloud.ErrMisdirected, acc.URL))
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}

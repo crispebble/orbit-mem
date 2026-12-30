@@ -7,7 +7,7 @@
 <title>{{if .Error}}{{.T "web.error_title"}} {{end}}{{.Title}} · orbit-mem</title>
 <link rel="stylesheet" href="/style.css">
 </head>
-<body class="page-{{.Page}}">
+<body class="page-{{.Page}}{{if .Wide}} wide{{end}}">
 <header class="stage">
 <svg class="lines" viewBox="-300 -300 600 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle r="236"/><circle r="318"/><circle r="406"/></svg>
 <div class="top">
@@ -17,7 +17,14 @@
 {{template "drawing" .}}</header>
 <main>
 <div class="column">
-{{template "main" .}}
+{{with .Menu}}<nav class="menu" aria-label="{{$.T "web.menu.label"}}">
+<a href="/connections"{{if eq .Section "connections"}} aria-current="page"{{end}}>{{$.T "web.menu.connections"}}</a>
+{{if .Admin}}<a href="/users"{{if eq .Section "users"}} aria-current="page"{{end}}>{{$.T "web.menu.users"}}{{if .Waiting}} <b class="count" role="img" aria-label="{{$.T "web.users.requests" .Waiting}}">{{.Waiting}}</b>{{end}}</a>
+<a href="/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>{{$.T "web.menu.settings"}}</a>
+{{end}}<a href="/account"{{if eq .Section "account"}} aria-current="page"{{end}}>{{$.T "web.menu.account"}}</a>
+</nav>
+{{end}}{{if .Disk}}<p class="notice warn" role="status">{{.T .Disk}}</p>
+{{end}}{{template "main" .}}
 </div>
 </main>
 </body>
@@ -26,8 +33,18 @@
 
 {{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{range .Notice}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
 
+{{/* 비밀번호를 묻는 화면에만 둔다 */}}
+{{define "exposed"}}{{if .Exposed}}<p class="notice">{{.T .Exposed}}</p>
+{{end}}{{end}}
+
 {{/* 이름이 같은 연결을 가릴 수 있게 하는 줄 */}}
 {{define "facts"}}<p class="meta">{{.Data.Kind}}, {{.Data.Access}}, {{if .Data.When}}<time datetime="{{.Data.Machine}}" title="{{.Data.Exact}}">{{.T "web.list.used" .Data.When}}</time>{{else}}{{.T "web.list.unused"}}{{end}}</p>{{end}}
+
+{{/* 아이디가 든 글: 이름은 앞뒤 글의 방향과 떼어 보인다 */}}
+{{define "phrase"}}{{.Before}}{{if .Name}}<bdi>{{.Name}}</bdi>{{end}}{{.After}}{{end}}
+
+{{/* 계정과 가입 요청의 동그라미 안 */}}
+{{define "letter"}}{{if .Initial}}<text class="initial" text-anchor="middle" y=".36em">{{.Initial}}</text>{{else}}<circle class="dot" r="5"/>{{end}}{{end}}
 
 {{/* 칸의 오류는 그 칸 아래에, 폼 전체의 오류는 폼 맨 위에 둔다 */}}
 {{define "error"}}<p class="error" id="form-error" role="alert">{{.Error}}</p>{{end}}

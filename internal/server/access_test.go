@@ -49,7 +49,7 @@ func (w *web) identity(token string) Identity {
 // authorization server. A new need is not among them, so its routes are asked with the
 // tokens of the devices until it is put here on purpose.
 func takesNoToken(n need) bool {
-	return n == needPublic || n == needPage || n == needWeb || n == needOAuth
+	return n == needPublic || n == needPage || n == needWeb || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
 }
 
 // rowsOf is every row of every table, by "table rowid-or-place", but those skip takes away.
@@ -328,14 +328,22 @@ func TestRoutes_권한이_모자란_연결은_처리에_닿지_않는다(t *test
 // 여는 길을 넓히는 것은 실수로 하지 않는다: 토큰 없이 여는 길과 읽기 연결에 여는 길, 읽는 도구를 여기에 한 번 더 적는다.
 func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing.T) {
 	open := map[need][]string{
-		needPublic: {"GET " + cloudapi.PathHealth, "POST " + cloudapi.PathConnect},
+		needPublic: {"POST " + cloudapi.PathConnect},
 		needRead:   {"GET " + cloudapi.PathChanges, "GET " + cloudapi.PathRoom, "POST " + cloudapi.PathCall},
 		needSelf:   {"DELETE " + cloudapi.PathDevices + "/{id}"},
 		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
-		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout",
-			"POST /oauth/authorize", "POST /password"},
-		needWeb: {"GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
-			"POST /connections/{id}/access", "POST /connections/{id}/revoke"},
+		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /signup", "GET /{$}", "POST /login", "POST /logout",
+			"POST /oauth/authorize", "POST /password", "POST /signup"},
+		// 사용자와 설정의 길은 관리자가 아니면 404다(web_admin.go의 adminOnly)
+		needWeb: {"GET /account", "GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
+			"GET /settings", "GET /users", "GET /users/deny-all", "GET /users/new", "GET /users/{id}", "GET /users/{id}/deny",
+			"GET /users/{id}/link", "GET /users/{id}/stop", "POST /account", "POST /connections/{id}/access",
+			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
+			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
+		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
+		needAlways: {"GET " + cloudapi.PathHealth},
+		needAsset:  {"GET /style.css"},
+		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
 			"POST /oauth/revoke", "POST /oauth/token"},
@@ -393,7 +401,12 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go", "admin.go"}
 	// 상태를 바꾸고 계정을 지우는 안쪽 함수와 첫 관리자를 만드는 메서드. 앞의 둘은 부르는 쪽이 권한을 본 뒤에만 부른다.
 	inside["setState"], inside["dropUser"] = []string{"accounts.go", "admin.go", "upkeep.go"}, []string{"accounts.go", "admin.go", "upkeep.go"}
-	inside["FirstAdmin"] = []string{"web_setup.go"}
+	inside["FirstAdmin"], inside["SignUp"] = []string{"web_setup.go"}, []string{"web_signup.go"}
+	// 관리자가 웹에서 하는 일은 그 화면에서만 부른다. Applicants와 Users는 부른 사람을 확인하지 않는다: 다른 계정의 글과 이름을 준다.
+	for _, adminOnly := range []string{"Approve", "Deny", "Invite", "LinkFor", "ChangeSettings"} {
+		inside[adminOnly] = []string{"web_admin.go"}
+	}
+	inside["Applicants"], inside["Users"] = []string{"web_admin.go"}, []string{"http.go", "upkeep.go", "web_admin.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -968,5 +981,109 @@ func TestHTTP_도구의_내부_오류는_글_없이_적는다(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^call memory_find: internal ` + d.ID + `$`).MatchString(s) {
 		t.Errorf("무엇이 실패했는지 기록에 없다:\n%s", s)
+	}
+}
+
+// 컴퓨터가 만드는 코드마다 지워지지 않는 감사 줄이 남는다. 살아 있는 코드의 수로 막는다.
+func TestCodeFrom_살아_있는_코드가_10개면_컴퓨터는_더_만들지_못한다(t *testing.T) {
+	a, clock, _ := newAccounts(t)
+	u := addUser(t, a, "하영")
+	tk, _ := connect(t, a, u.ID, "기기")
+	id, err := a.Authenticate(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes []string
+	for range 10 {
+		code, _, err := a.CodeFrom(id, AccessWrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = append(codes, code)
+	}
+	before := rowsOf(t, a.db, nil)
+	if _, _, err := a.CodeFrom(id, AccessRead); !errors.Is(err, ErrTooManyCodes) {
+		t.Fatalf("11번째: %v", err)
+	}
+	sameRows(t, "거절", before, rowsOf(t, a.db, nil))
+
+	other := addUser(t, a, "민지")
+	otherToken, _ := connect(t, a, other.ID, "기기")
+	otherID, err := a.Authenticate(otherToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.CodeFrom(otherID, AccessWrite); err != nil {
+		t.Errorf("다른 계정: %v", err)
+	}
+	if _, _, err := a.NewCode(u.ID); err != nil {
+		t.Errorf("서버의 명령: %v", err)
+	}
+	// 서버의 명령이 만든 것도 살아 있는 코드다: 11개에서 둘을 써야 하나를 더 만든다
+	connect := func(code string) {
+		t.Helper()
+		if _, _, err := a.Connect(code, "새 기기"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(codes[0])
+	if _, _, err := a.CodeFrom(id, AccessWrite); !errors.Is(err, ErrTooManyCodes) {
+		t.Errorf("살아 있는 것 10개: %v", err)
+	}
+	connect(codes[1])
+	if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+		t.Errorf("살아 있는 것 9개: %v", err)
+	}
+	clock.t = clock.t.Add(codeLife + time.Second)
+	if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+		t.Errorf("기한이 지난 뒤: %v", err)
+	}
+}
+
+func TestCodeFrom_함께_불러도_10개를_넘지_않는다(t *testing.T) {
+	a, b, _ := twoAccounts(t)
+	u := addUser(t, a, "하영")
+	tk, _ := connect(t, a, u.ID, "기기")
+	id, err := a.Authenticate(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 9 {
+		if _, _, err := a.CodeFrom(id, AccessWrite); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var errA, errB error
+	together(func() { _, _, errA = a.CodeFrom(id, AccessWrite) }, func() { _, _, errB = b.CodeFrom(id, AccessWrite) })
+	if errors.Is(errA, ErrTooManyCodes) == errors.Is(errB, ErrTooManyCodes) || errA != nil && errB != nil {
+		t.Errorf("하나만 만들어야 한다: %v / %v", errA, errB)
+	}
+}
+
+func TestCodes_11번째는_429_too_many와_까닭을_답한다(t *testing.T) {
+	w := newWeb(t)
+	token, _, _ := w.deviceOf("하영")
+	for range 10 {
+		if st, code := w.do("POST", cloudapi.PathCodes, token, nil, nil); st != 200 {
+			t.Fatal(st, code)
+		}
+	}
+	req, err := http.NewRequest("POST", w.url+cloudapi.PathCodes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = w.host
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out cloudapi.Error
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 429 || out.Code != cloudapi.CodeTooMany || out.Message != ErrTooManyCodes.Error() {
+		t.Errorf("%d %+v", res.StatusCode, out)
 	}
 }

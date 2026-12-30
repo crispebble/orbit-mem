@@ -23,6 +23,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 브라우저 로그인(OAuth 2.1, PKCE, RFC 8414·9207)의 기기 쪽: 서버의 인증 안내를 읽고, 127.0.0.1에서 답을 기다리고, 코드를 기기
@@ -38,8 +39,10 @@ import (
 // Errors of a login.
 var (
 	// ErrNoLogin is a server that has no login: one of before 0.28, or without a public address.
-	ErrNoLogin   = i18n.Err("cloud.err.no_login")
-	ErrNotPublic = i18n.Err("cloud.err.not_public")
+	ErrNoLogin       = i18n.Err("cloud.err.no_login")
+	ErrNotPublic     = i18n.Err("cloud.err.not_public")
+	ErrNotSameServer = i18n.Err("cloud.err.not_same_server")
+	ErrUnchecked     = i18n.Err("cloud.err.unchecked")
 	// ErrLoginInfo is a document of the authorization server that is not of the address it was read from.
 	ErrLoginInfo = i18n.Err("cloud.err.login_info")
 	// ErrNotReturned is a pasted text that is not a return address, ErrOtherLogin the return address of another login.
@@ -385,6 +388,8 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 		return cloudapi.LoginOut{}, err
 	}
 	switch {
+	case res.StatusCode == http.StatusMisdirectedRequest: // 코드를 보기 전에 돌려보낸 것이다
+		return cloudapi.LoginOut{}, ErrNotPublic
 	case res.StatusCode == http.StatusTooManyRequests:
 		return cloudapi.LoginOut{}, ErrTooMany
 	case res.StatusCode >= 500: // 서버가 마친 뒤에 앞단이 낸 답일 수 있다
@@ -418,6 +423,40 @@ var LoginLockWait = 10 * time.Second
 // with an empty replica. With ErrOtherConnection and ErrNotKept the token redeem gave is returned and nothing here holds
 // it.
 func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error) {
+	return d.logIn(asked, nil, redeem)
+}
+
+// Move is LogIn at another address: redeem logs in there, and the address is kept with the token. It is for one server
+// that is reached at a new address, so the token must be of the same connection and account as before and the server
+// must be the one the replica was taken from, or nothing here changes. ErrNotSameServer says it is not known to be,
+// ErrUnchecked that the server could not be asked. The token redeem gave is then left as it is: ending it would end the
+// connection of a server that is the same one after all. The old token is not used. ctx bounds the asking.
+func (d Dir) Move(ctx context.Context, asked string, redeem func() (Account, error)) (Account, error) {
+	return d.logIn(asked, func(got Account) error { return d.sameServer(ctx, got) }, redeem)
+}
+
+// sameServer says whether a's server is the one the replica was taken from: the epoch of a space is random and no
+// request made here tells it. A connect code gives no account to compare, and another server can repeat a connection's
+// id, which the login address told it. What the server sends is not kept.
+func (d Dir) sameServer(ctx context.Context, a Account) error {
+	mine := d.position().Epoch
+	if mine == "" { // 견줄 사본이 없다
+		return ErrNotSameServer
+	}
+	ctx, cancel := context.WithTimeout(ctx, pushWait)
+	defer cancel()
+	page, err := a.Client().Changes(ctx, memory.Position{})
+	if err != nil {
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnchecked, err)
+	}
+	if page.Epoch != mine {
+		return ErrNotSameServer
+	}
+	return nil
+}
+
+// logIn is LogIn, or with check Move.
+func (d Dir) logIn(asked string, check func(Account) error, redeem func() (Account, error)) (Account, error) {
 	unlock, err := d.lock(LoginLockWait)
 	if err != nil {
 		return Account{}, err
@@ -436,11 +475,17 @@ func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error
 	}
 	keep := got
 	if connected {
-		if got.Device != was.Device || !SameServer(got.URL, was.URL) || was.User != "" && got.User != was.User {
+		if got.Device != was.Device || check == nil && !SameServer(got.URL, was.URL) || was.User != "" && got.User != was.User {
 			return got, ErrOtherConnection
 		}
 		keep = was // 폴더에 묶인 기억이 연결 id를 따라간다
 		keep.Token, keep.User, keep.Name = got.Token, got.User, got.Name
+		if check != nil {
+			if err := check(got); err != nil {
+				return got, err
+			}
+			keep.URL = got.URL
+		}
 	} else {
 		err = d.clear()
 	}

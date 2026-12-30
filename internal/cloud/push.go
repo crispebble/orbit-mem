@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -23,6 +24,13 @@ var (
 
 // ErrPushCut is a push the connection became read only during: what was sent before is on the server.
 var ErrPushCut = i18n.Err("cloud.err.push_cut")
+
+// ErrNoRoom is a push of more than the account has room left for: nothing of it was sent.
+var ErrNoRoom = i18n.Err("cloud.err.no_room")
+
+// ErrPushFull is a push the server ran out of room during: what was sent before may be on the server, and every memory is
+// still on the device. Run again once there is room, it goes on.
+var ErrPushFull = i18n.Err("cloud.err.push_full")
 
 // maxImportBytes is about how large the memories of one request are, well under cloudapi.MaxBody.
 const maxImportBytes = 512 << 10
@@ -49,7 +57,8 @@ func (c Choice) ToPush(s *memory.Store) ([]memory.Memory, error) {
 }
 
 // Push sends list to the space, takes the space's memories, and only then deletes from s those whose words came back
-// the same. A push that stopped on the way can be run again. The caller has kept a copy of s.
+// the same. A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
+// room for list, nothing is sent: ErrNoRoom. ErrPushCut and ErrPushFull are pushes that stopped with part of it sent.
 func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (Pushed, error) {
 	out := Pushed{Moved: []string{}, Stayed: map[string]string{}}
 	a, ok, err := d.Account()
@@ -57,6 +66,9 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 		return out, err
 	}
 	c := d.Client(a)
+	if err := d.fits(ctx, c, list); err != nil {
+		return out, err
+	}
 	var batch cloudapi.ImportIn
 	size := 0
 	took := false // 서버가 받은 요청이 있다
@@ -67,6 +79,10 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 		res, err := c.importIn(ctx, batch)
 		if took && errors.Is(err, mcpserver.ErrReadOnly) { // 앞의 것은 이미 서버에 있다
 			return ErrPushCut
+		}
+		var refused *cloudapi.Error
+		if errors.As(err, &refused) && refused.Code == cloudapi.CodeFull { // 한 요청 안의 앞부분도 들어갔을 수 있다
+			return i18n.Errorf("cloud.err.push_full_why", ErrPushFull, err)
 		}
 		if err != nil {
 			return err
@@ -142,6 +158,66 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	}
 	out.Moved, err = s.MoveOut(out.Moved)
 	return out, err
+}
+
+// fits refuses, before anything is sent, a push that the account has no room for. The replica is brought up to date
+// first: only what the server does not have takes room.
+func (d Dir) fits(ctx context.Context, c Client, list []memory.Memory) error {
+	if _, err := d.Sync(ctx, pushWait); err != nil {
+		return err
+	}
+	room, err := c.room(ctx)
+	if errors.Is(err, ErrNotServer) { // 0.29 전의 서버에는 이 길이 없다
+		return nil
+	}
+	if err != nil || room.Limit == 0 {
+		return err
+	}
+	need, err := d.sizeOfNew(list)
+	if err != nil {
+		return err
+	}
+	if need > room.Left {
+		return i18n.Errorf("cloud.err.no_room_sizes", ErrNoRoom, sizeText(need), sizeText(room.Left))
+	}
+	return nil
+}
+
+// sizeOfNew is about how much the server's DB grows by the memories of list that it does not have. They are put into a
+// DB of their own and measured, as their JSON says too little of it (the DB was 4.6 times as large); a tenth is added.
+// That DB is in memory only: no file holds the memories, also when the program dies on the way.
+func (d Dir) sizeOfNew(list []memory.Memory) (int64, error) {
+	have, _, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return 0, err
+	}
+	defer have.Close()
+	s, err := memory.Open(":memory:")
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	empty, err := s.Used()
+	if err != nil {
+		return 0, err
+	}
+	for _, m := range list {
+		if !clean(m) || have.Exists(m.ID) {
+			continue
+		}
+		if _, err := s.ImportWith(m, "room", false); err != nil {
+			return 0, err
+		}
+	}
+	used, err := s.Used()
+	return (used - empty) * 11 / 10, err
+}
+
+func sizeText(bytes int64) string {
+	if bytes < 1<<20 {
+		return fmt.Sprintf("%dKB", bytes>>10)
+	}
+	return fmt.Sprintf("%.1fMB", float64(bytes)/(1<<20))
 }
 
 // clean says whether m may leave the device: the check a save has.

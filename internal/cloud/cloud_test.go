@@ -179,8 +179,13 @@ func TestCleanURL(t *testing.T) {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
+	// 자기 컴퓨터가 아닌 http도 받는다: 연결하는 명령이 알리고 묻는다.
+	for _, in := range []string{"http://mem.example.com", "http://192.168.0.10:8377", "http://localhost.example.com"} {
+		if got, err := CleanURL(in); err != nil || got != in {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
 	for in, want := range map[string]error{
-		"http://mem.example.com": ErrNotHTTPS, "http://192.168.0.2:8377": ErrNotHTTPS, "http://localhost.example.com": ErrNotHTTPS,
 		"": ErrAddress, "ftp://a.b": ErrAddress, "https://": ErrAddress, "https://u:p@a.b": ErrAddress, "https://a.b/?x=1": ErrAddress,
 	} {
 		if got, err := CleanURL(in); !errors.Is(err, want) {
@@ -195,14 +200,23 @@ func TestCleanURL_대문자와_기본_포트와_IPv6(t *testing.T) {
 		"HTTPS://Mem.Example.com:443/Mem": "https://Mem.Example.com:443/Mem", "http://127.0.0.1:80": "http://127.0.0.1:80",
 		"HTTP://localhost/x/": "http://localhost/x", "http://[::ffff:127.0.0.1]:1": "http://[::ffff:127.0.0.1]:1",
 		"https://[2001:db8::1]:8377": "https://[2001:db8::1]:8377",
+		// IPv6는 서버가 쓰는 가장 짧은 꼴로 적는다.
+		"https://[2001:db8:0::1]": "https://[2001:db8::1]", "http://[2001:0DB8:0:0:0:0:0:1]:8377/x/": "http://[2001:db8::1]:8377/x",
+		"[2001:db8:0::1]:443": "https://[2001:db8::1]",
+	} {
+		if got, err := CleanURL(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"http://LOCALHOST:8377": "http://LOCALHOST:8377", "http://[2001:db8::1]:8377": "http://[2001:db8::1]:8377",
+		"http://203.0.113.10": "http://203.0.113.10",
 	} {
 		if got, err := CleanURL(in); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
 	for in, want := range map[string]error{
-		"http://LOCALHOST:8377": ErrNotHTTPS, "http://LocalHost": ErrNotHTTPS, "http://[::1%25lo0]:1": ErrNotHTTPS,
-		"http://[2001:db8::1]:8377": ErrNotHTTPS, "http://0.0.0.0:8377": ErrNotHTTPS, "http://203.0.113.10": ErrNotHTTPS,
 		"http://u@localhost": ErrAddress, "https://a.b/#x": ErrAddress,
 	} {
 		if got, err := CleanURL(in); !errors.Is(err, want) {
@@ -239,5 +253,25 @@ func TestClient_넘기는_곳으로_토큰을_보내지_않는다(t *testing.T) 
 	}
 	if _, err := c.NewCode(t.Context()); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("앞단의 502: %v", err)
+	}
+}
+
+// 서버가 429에 까닭을 적었으면 「1분 뒤」라고 바꿔 말하지 않는다: 코드의 한도는 1분 뒤에도 그대로다.
+func TestClient_429에_까닭이_있으면_그_글을_보인다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	var body string
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer front.Close()
+	c := Client{URL: front.URL, Token: "omd_x"}
+	body = `{"code":"too-many","message":"만든 코드를 쓰세요"}`
+	if _, err := c.NewCode(t.Context()); err == nil || err.Error() != "만든 코드를 쓰세요" {
+		t.Errorf("%v", err)
+	}
+	body = `{"code":"too-many"}`
+	if _, err := c.NewCode(t.Context()); !errors.Is(err, ErrTooMany) {
+		t.Errorf("%v", err)
 	}
 }

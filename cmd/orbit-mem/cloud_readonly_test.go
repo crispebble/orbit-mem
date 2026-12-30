@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -548,5 +549,28 @@ func TestSave_연결하지_않은_컴퓨터의_확인_차례(t *testing.T) {
 	warns := strings.Join(mustSave(t, tl, long).Warnings, "\n")
 	if user, review := strings.Index(warns, "user: "), strings.Index(warns, "reviewAfterDays"); user < 0 || review < 0 || user > review {
 		t.Errorf("경고 차례:\n%s", warns)
+	}
+}
+
+// 공개 주소가 없는 서버에는 웹도 login도 없다: 권한은 서버의 명령으로 바꾼다.
+func TestCloudReadOnly_Connect_웹이_없는_서버는_서버_명령을_알린다(t *testing.T) {
+	c := newCloud(t)
+	home(t)
+	code, _, err := c.accounts.NewAccessCode(c.user.ID, server.AccessRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runOK(t, "", "connect", c.url, "--code", code)
+	id := account(t).Device
+	if !strings.Contains(out, i18n.T("cli.cloud.pick.read_only_no_web", id)) || strings.Contains(out, i18n.T("cli.cloud.pick.read_only", c.url)) {
+		t.Errorf("%s", out)
+	}
+	// 알린 대로 하면 쓸 수 있게 된다
+	if err := c.accounts.SetAccess(c.user.ID, id, server.AccessWrite); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "sync")
+	if st := statusOf(t); st.Access != cloudapi.AccessWrite {
+		t.Errorf("%+v", st)
 	}
 }

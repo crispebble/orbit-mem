@@ -6,17 +6,19 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go와 consent.go에 있다.
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, web_admin.go,
+// consent.go에 있다.
 //
 // 지키는 것:
-//   - 화면의 길(needPage, needWeb)은 모두 guardPage를 지난다. 공개 주소의 Host, 다른 사이트에서 온 바꾸기의 거절, 머리글,
-//     폼의 크기, 웹 로그인을 거기서 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
+//   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
+//     본다. 공개 주소의 Host는 그 앞에서 admit이 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
 //   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다. guardPage가
 //     POST의 주소 값을 비워서, 처리하는 쪽은 어떻게 읽어도 본문의 값만 얻는다.
 //   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 주소로 받지 않는다.
@@ -35,7 +37,8 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
+		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
@@ -49,9 +52,20 @@ type view struct {
 	User    string   // 로그인한 사람. 있으면 로그아웃 버튼이 있다
 	Drawing drawing  // 화면 옆의 그림
 	Notice  []string // 한 일이나 앞 화면의 알림
+	Exposed string   // 공개 주소가 암호화되지 않으면 그렇다는 글의 키. show가 적는다
 	Error   string
 	Field   string // Error가 가리키는 칸. 비면 폼 전체의 것
 	Data    any
+	Menu    *menu  // 웹 로그인이 있는 화면에만 있다
+	Disk    string // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	Wide    bool   // 목록이나 긴 폼이 있어 글의 자리를 넓힌다
+}
+
+// menu is the menu of a logged-in page.
+type menu struct {
+	Admin   bool
+	Section string // 지금 있는 곳
+	Waiting int    // 승인을 기다리는 가입 요청
 }
 
 // T is the text of key in the language of the page.
@@ -66,6 +80,10 @@ func (v *view) Around(key string) [2]string {
 func newView(r *http.Request, title string) *view {
 	v := &view{Lang: pageLang(r.Header.Get("Accept-Language"))}
 	v.Title = v.T(title)
+	if who, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
+		v.User, v.Disk = who.name, who.disk
+		v.Menu = &menu{who.admin, who.section, who.waiting}
+	}
 	return v
 }
 
@@ -99,16 +117,17 @@ func setPageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Referrer-Policy", "strict-origin") // 주소에 실린 코드(/setup, /password)가 다음 요청의 Referer로 앞단의 기록에 남지 않는다
 	h.Set("Cache-Control", "no-store")
 }
 
-// guardPage is the check of the pages (needPage, needWeb).
+// guardPage is the check of the pages (need.page).
 func (s *Server) guardPage(rt route) http.HandlerFunc {
-	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 same-origin이다:
+	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 strict-origin이다:
 	// no-referrer면 브라우저가 폼에 Origin: null을 보내 Sec-Fetch-Site 없는 브라우저의 로그인이 모두 거절된다.
 	cross := http.NewCrossOriginProtection()
-	checked := func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		setPageHeaders(w.Header())
 		if cross.Check(r) != nil {
 			s.showProblem(w, r, http.StatusForbidden, "web.problem.cross")
 			return
@@ -133,15 +152,9 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 				return
 			}
 			id.User = u.ID // 연결이 아니다: 권한이 비어 있어 공간을 열지 못한다
+			r = s.withViewer(r, u)
 		}
 		rt.handle(w, r, id)
-	}
-	behind := s.onPublicHost(checked, func(w http.ResponseWriter, r *http.Request) {
-		s.showProblem(w, r, http.StatusMisdirectedRequest, "web.problem.host")
-	})
-	return func(w http.ResponseWriter, r *http.Request) {
-		setPageHeaders(w.Header())
-		behind(w, r)
 	}
 }
 
@@ -190,7 +203,7 @@ func (s *Server) clearCookie(w http.ResponseWriter) {
 
 // show answers with the page name. It is made whole before it is sent: a page that fails half way is not.
 func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
-	v.Page = name
+	v.Page, v.Exposed = name, s.exposed()
 	var b bytes.Buffer
 	if err := pageTemplates[name].ExecuteTemplate(&b, "layout", v); err != nil {
 		s.log.Printf("page %s: %v", name, err)
@@ -202,14 +215,35 @@ func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
 	_, _ = w.Write(b.Bytes())
 }
 
-type problemData struct{ Back bool }
+// exposed is the key of what a page that asks for a password says about the public address: "" when nobody on the way can read
+// what is sent to it.
+func (s *Server) exposed() string {
+	if s.public == nil || !s.public.origin().Exposed() {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(s.public.name()); err == nil && ip.Unmap().IsPrivate() {
+		return "web.exposed.near"
+	}
+	return "web.exposed.far"
+}
+
+// problemData is the way on from a page that says only what is wrong: To, called by the text of the key Back, or none.
+type problemData struct{ To, Back string }
 
 // showProblem answers with a page that says only what is wrong (the text of key).
 func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
+	d := problemData{"/connections", "web.problem.back"}
+	if status == http.StatusMisdirectedRequest { // 다른 Host에서의 링크는 다시 그 Host로 간다
+		d = problemData{}
+	}
+	s.problem(w, r, status, key, d)
+}
+
+func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, key string, d problemData) {
 	v := newView(r, "web.problem.title")
 	v.Error = v.T(key)
 	v.Drawing.Link = linkNone
-	v.Data = problemData{Back: status != http.StatusMisdirectedRequest} // 다른 Host에서의 링크는 다시 그 Host로 간다
+	v.Data = d
 	s.show(w, status, "problem", v)
 }
 
@@ -218,7 +252,12 @@ func (s *Server) showServerError(w http.ResponseWriter, r *http.Request, err err
 	s.showProblem(w, r, http.StatusInternalServerError, "web.problem.server")
 }
 
-var errMismatch = errors.New("passwords differ")
+// What a form refuses by itself, beside the errors of the accounts.
+var (
+	errMismatch  = errors.New("passwords differ")
+	errSetupCode = errors.New("not the code of the first setup")
+	errUserName  = errors.New("not a name for an account") // ErrBadName은 연결의 이름을 받는 폼의 것이다
+)
 
 // refuse puts into v what a form says for err, and gives the status of the answer. It is false for an error that is not the
 // person's to put right: the server's own trouble.
@@ -226,6 +265,8 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 	switch {
 	case errors.Is(err, ErrBadLogin): // 까닭이 무엇이든 같은 글이다
 		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.login"), "password"
+	case errors.Is(err, ErrWaiting): // 비밀번호는 맞았다
+		status, v.Error = http.StatusForbidden, v.T("web.err.waiting")
 	case errors.Is(err, ErrNoSession): // 허락의 로그인이 고르는 사이에 끝났다. 로그인 단계를 다시 보인다
 		status, v.Error = http.StatusForbidden, v.T("web.login.ended")
 	case errors.Is(err, ErrTooMany):
@@ -240,10 +281,14 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.mismatch"), "confirm"
 	case errors.Is(err, ErrBadPasswordCode):
 		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.code"), "code"
+	case errors.Is(err, errSetupCode):
+		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.setup_code"), "code"
+	case errors.Is(err, errUserName):
+		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.user_name"), "user"
 	case errors.Is(err, ErrBadName):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.name"), "name"
 	default:
-		return 0, false
+		return v.refuseSignup(h, err)
 	}
 	return status, true
 }

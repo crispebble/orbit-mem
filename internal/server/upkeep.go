@@ -22,6 +22,9 @@ import (
 //
 // 하루 사본은 만들고도 디스크에 1GB가 넘게 남을 때만 만든다(copyFits): 사본이 자리를 다 써 모두의 저장이 멈추지 않게 한다. 사람이
 // 시킨 백업(Backup)은 자리를 보지 않는다.
+//
+// 계정이 하나도 없으면 계정 사본을 쓰지도 지우지도 않는다: server.db를 잃은 서버는 앞의 사본으로 되살려야 하므로, 빈 것으로 덮거나
+// 날수로 지우지 않는다.
 
 // BackupKeep is how many days of daily copies a server keeps unless it is told another number.
 const BackupKeep = 14
@@ -48,7 +51,18 @@ func (s *Server) Upkeep(ctx context.Context, keep int) {
 }
 
 func (s *Server) upkeep(ctx context.Context, keep int) {
-	if keep > 0 && backup.DueOf(s.accountCopies(), backup.PrefixAccounts, s.accounts.Now()) {
+	// 첫 설정을 기다리는 서버에는 돌볼 것이 없다. 여기서 사본을 만들면 다시 켤 때 자료가 있는 서버와 헷갈린다.
+	if st, err := s.gate.state(); err != nil || st != stateOpen {
+		if err != nil {
+			s.log.Printf("upkeep: %v", err)
+		}
+		return
+	}
+	some, err := s.accounts.hasAccounts()
+	if err != nil {
+		s.log.Printf("upkeep accounts backup: %v", err)
+	}
+	if some && keep > 0 && backup.DueOf(s.accountCopies(), backup.PrefixAccounts, s.accounts.Now()) {
 		used, err := s.accounts.used()
 		pruned := dropOldCopies(s.accountCopies(), backup.PrefixAccounts, keep)
 		if err == nil {
@@ -63,6 +77,9 @@ func (s *Server) upkeep(ctx context.Context, keep int) {
 	}
 	if err := s.accounts.dropExpired(); err != nil {
 		s.log.Printf("upkeep tokens: %v", err)
+	}
+	if err := s.accounts.dropOldRequests(); err != nil {
+		s.log.Printf("upkeep signup requests: %v", err)
 	}
 	users, err := s.accounts.Users()
 	if err != nil {
@@ -172,10 +189,13 @@ type Copied struct {
 	User  string `json:"user,omitempty"`
 	Path  string `json:"path,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Skipped says why a copy was not made when that is not a failure: then Path is "".
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // Backup copies the accounts and every space now, whatever the time of the last copies, and removes no older ones.
-// One that fails does not stop the others. A space nobody has used yet has nothing to copy.
+// One that fails does not stop the others. A space nobody has used yet has nothing to copy. Without any account the
+// accounts are not copied, so that an earlier copy of today stays: their entry is Skipped.
 func (s *Server) Backup() ([]Copied, error) {
 	one := func(user, path string, err error) Copied {
 		if err != nil {
@@ -183,8 +203,13 @@ func (s *Server) Backup() ([]Copied, error) {
 		}
 		return Copied{User: user, Path: path}
 	}
-	path, err := s.accounts.backup(s.accountCopies(), 0)
-	out := []Copied{one("", path, err)}
+	out := []Copied{{Skipped: i18n.T("server.backup.no_accounts")}}
+	if some, err := s.accounts.hasAccounts(); err != nil {
+		out[0] = one("", "", err)
+	} else if some {
+		path, err := s.accounts.backup(s.accountCopies(), 0)
+		out[0] = one("", path, err)
+	}
 	users, err := s.accounts.Users()
 	if err != nil {
 		return out, err
@@ -252,6 +277,12 @@ func (s *spaces) used(space string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// hasAccounts says whether server.db has an account, whatever its state.
+func (a *Accounts) hasAccounts() (some bool, err error) {
+	err = a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM users)`).Scan(&some)
+	return some, err
 }
 
 // used is how many bytes server.db uses.

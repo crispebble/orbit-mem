@@ -1,0 +1,20 @@
+# 세 구성(compose.yaml, compose.behind-proxy.yaml, compose.ip.yaml)이 함께 쓰는 서버의 몫. 이 파일만으로는 켜지 않는다.
+# 공개 주소(command)와 여는 포트는 구성마다 다르므로 여기에 두지 않는다. extends는 넓히는 파일의 필수 변수까지 요구해서,
+# 도메인이 없는 compose.ip.yaml은 ORBIT_DOMAIN을 요구하는 compose.yaml을 넓힐 수 없다.
+services:
+  orbit-mem-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: orbit-mem-server
+    restart: unless-stopped
+    stop_grace_period: 40s
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data
+    expose:
+      - "8377" # 같은 네트워크의 컨테이너(Caddy)가 닿는 곳이다. 밖으로 여는 것은 구성마다 ports로 적는다
+
+volumes:
+  data:

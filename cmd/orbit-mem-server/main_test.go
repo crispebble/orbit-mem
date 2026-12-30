@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -100,6 +101,19 @@ func TestServerCLI_틀린_명령은_사용법을_보인다(t *testing.T) {
 	}
 }
 
+// given is the server.Decision of a public address a person gave: without one for "".
+func given(t *testing.T, address string) server.Decision {
+	t.Helper()
+	if address == "" {
+		return server.Decision{From: server.FromNone}
+	}
+	p, err := server.ParsePublicURL(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server.Decision{Public: p, From: server.FromGiven}
+}
+
 func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	dir := t.TempDir()
@@ -115,7 +129,7 @@ func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var logs bytes.Buffer
 	ended := make(chan error, 1)
-	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, l) }()
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, given(t, ""), l) }()
 	res, err := http.Get("http://" + l.Addr().String() + "/healthz")
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +138,32 @@ func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	cancel()
 	if err := <-ended; err != nil || res.StatusCode != 200 {
 		t.Errorf("%v %d", err, res.StatusCode)
+	}
+}
+
+func TestServerCLI_계정이_없으면_계정_사본을_만들지_않았다고_알린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	cli := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	cli("user", "list") // server.db가 생긴다
+	good := filepath.Join(dir, "backups", "server-"+time.Now().Format("20060102")+".sqlite")
+	if err := os.MkdirAll(filepath.Dir(good), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(good, []byte("정상 사본"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := cli("backup")
+	if r.code != 0 || !strings.Contains(r.out, "계정: 사본을 만들지 않았습니다") || !strings.Contains(r.out, "계정이 하나도 없습니다") || strings.Contains(r.out, good) {
+		t.Errorf("%+v", r)
+	}
+	r = cli("backup", "--json")
+	var made []server.Copied
+	if err := json.Unmarshal([]byte(r.out), &made); r.code != 0 || err != nil || len(made) != 1 || made[0].Path != "" || made[0].Skipped == "" {
+		t.Errorf("%+v %v", r, err)
+	}
+	if b, err := os.ReadFile(good); err != nil || string(b) != "정상 사본" {
+		t.Errorf("사본이 달라졌다: %q %v", b, err)
 	}
 }
 
@@ -177,7 +217,7 @@ func TestServerCLI_틀린_공개_주소로는_켜지_않는다(t *testing.T) {
 	testtier.Heavy(t, "localhost 서버")
 	dir := t.TempDir()
 	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
-	for _, address := range []string{"http://mem.example.com", "https://mem.example.com/memory", "mem.example.com"} {
+	for _, address := range []string{"ftp://mem.example.com", "http://mem.example.com/memory", "https://mem.example.com/memory", "mem.example.com"} {
 		if r := do("serve", "--listen", "127.0.0.1:0", "--public-url", address); r.code != 1 || !strings.Contains(r.err, "--public-url") {
 			t.Errorf("%s: %+v", address, r)
 		}
@@ -211,6 +251,9 @@ func TestServe_적은_앱을_믿는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if _, err := s.AddUser("하영"); err != nil { // 계정이 없으면 첫 설정이다
+		t.Fatal(err)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -220,8 +263,8 @@ func TestServe_적은_앱을_믿는다(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var logs bytes.Buffer
 	ended := make(chan error, 1)
-	o := options{data: dir, publicURL: at, apps: []string{unread}, appIDs: []string{"one=https://app.example.com/cb", "two=http://localhost/cb"}}
-	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, o, l) }()
+	o := options{data: dir, apps: []string{unread}, appIDs: []string{"one=https://app.example.com/cb", "two=http://localhost/cb"}}
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, o, given(t, at), l) }()
 	for id, x := range map[string]struct {
 		to     string
 		status int
@@ -271,6 +314,9 @@ func TestServe_앱을_받지_않으면_mcp만_없다(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := s.AddUser("하영"); err != nil { // 계정이 없으면 첫 설정이다
+			t.Fatal(err)
+		}
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -280,7 +326,7 @@ func TestServe_앱을_받지_않으면_mcp만_없다(t *testing.T) {
 		var logs bytes.Buffer
 		ended := make(chan error, 1)
 		go func() {
-			ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, publicURL: at, noApps: off, appIDs: []string{"one=https://app.example.com/cb"}}, l)
+			ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, noApps: off, appIDs: []string{"one=https://app.example.com/cb"}}, given(t, at), l)
 		}()
 		for path, want := range map[string][2]int{"/mcp": {401, 404}, "/.well-known/oauth-protected-resource/mcp": {200, 404}, "/login": {200, 200}, "/v1/changes": {401, 401},
 			"/.well-known/oauth-authorization-server": {200, 200}} {
@@ -315,6 +361,9 @@ func TestServe_공개_주소를_주면_로그인_화면을_연다(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := s.AddUser("하영"); err != nil { // 계정이 없으면 첫 설정이다
+			t.Fatal(err)
+		}
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -325,7 +374,7 @@ func TestServe_공개_주소를_주면_로그인_화면을_연다(t *testing.T) 
 		ctx, cancel := context.WithCancel(context.Background())
 		var logs bytes.Buffer
 		ended := make(chan error, 1)
-		go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, publicURL: address}, l) }()
+		go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, given(t, address), l) }()
 		res, err := http.Get("http://" + l.Addr().String() + "/login")
 		if err != nil {
 			t.Fatal(err)

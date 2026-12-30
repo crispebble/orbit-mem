@@ -3,25 +3,17 @@
 #   docker compose -f deploy/compose.yaml up -d --build
 # ORBIT_DOMAIN에는 https:// 없이 이름만 적는다.
 # deploy/.env에 TZ=Asia/Seoul처럼 적으면 백업 이름과 화면의 시각이 그 시간대다(없으면 UTC).
-# 이미 웹 서버가 있는 컴퓨터에서는 이 파일 대신 compose.behind-proxy.yaml을 쓴다.
+# 이미 웹 서버가 있는 컴퓨터에서는 이 파일 대신 compose.behind-proxy.yaml을, 도메인이 없으면 compose.ip.yaml을 쓴다.
+# sh deploy/start.sh가 맞는 것을 골라 켜고 첫 설정 링크를 보인다.
 name: orbit-mem
 
 services:
   orbit-mem-server:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: orbit-mem-server
-    restart: unless-stopped
-    stop_grace_period: 40s
-    # 공개 주소를 주어야 로그인 화면이 열린다
+    extends:
+      file: compose.server.yaml
+      service: orbit-mem-server
+    # 공개 주소를 주지 않으면 서버가 컨테이너 안의 IP로 링크를 만들어 밖에서 열 수 없다
     command: ["serve", "--listen", "0.0.0.0:8377", "--public-url", "https://${ORBIT_DOMAIN:?deploy/.env에 ORBIT_DOMAIN을 적어 주세요}"]
-    environment:
-      TZ: ${TZ:-UTC}
-    volumes:
-      - data:/data
-    expose:
-      - "8377" # 밖으로 열지 않는다. Caddy만 닿는다
 
   caddy:
     image: caddy:2-alpine

@@ -32,6 +32,8 @@ func cmdBackup(a *app, s *server.Accounts, o options, _ []string) error {
 				name = "server.db"
 			}
 			line = i18n.T("server.backup.failed", name, c.Error)
+		case c.Skipped != "":
+			line = i18n.T("server.backup.accounts_skipped", c.Skipped)
 		case c.User == "":
 			line = i18n.T("server.backup.accounts", c.Path)
 		}

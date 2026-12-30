@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"slices"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 )
 
 // 화면마다의 일: 로그인, 비밀번호 정하기, 연결 목록. 확인과 머리글은 web.go가 앞에서 한다.
@@ -33,7 +35,10 @@ func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
 	_, _ = w.Write(css)
 }
 
-type loginData struct{ Name string }
+type loginData struct {
+	Name   string
+	Signup Signup // 가입 링크를 고른다
+}
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if _, err := s.accounts.Session(s.sessionToken(r)); err == nil {
@@ -41,7 +46,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 		return
 	}
 	v := newView(r, "web.login.title")
-	switch r.URL.Query().Get("notice") {
+	switch notice := r.URL.Query().Get("notice"); notice {
 	case "ended":
 		v.Notice = []string{v.T("web.login.ended")}
 	case "out":
@@ -50,24 +55,35 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 		v.Notice = []string{v.T("web.login.password_set")}
 	case "password-all":
 		v.Notice = []string{v.T("web.login.password_set_all")}
+	case "setup-done":
+		v.Notice = []string{v.T("web.setup.done")}
+	default:
+		v.Notice = v.signupNotice(notice)
 	}
-	v.Data = loginData{}
+	v.Data = loginData{Signup: s.signupNow()}
 	s.show(w, http.StatusOK, "login", v)
 }
 
 func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 	name := r.PostForm.Get("user")
-	u, err := s.accounts.Login(name, r.PostForm.Get("password"), remoteAddr(r))
-	var token string
-	var until time.Time
+	u, err := s.accounts.Login(name, r.PostForm.Get("password"), s.remoteAddr(r))
 	if err == nil {
-		token, until, err = s.accounts.StartSession(u)
+		err = s.signIn(w, r, u)
 	}
 	if err != nil {
 		v := newView(r, "web.login.title")
-		v.Data = loginData{Name: name}
+		v.Data = loginData{Name: name, Signup: s.signupNow()}
 		s.showForm(w, r, "login", v, err)
 		return
+	}
+	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+}
+
+// signIn logs this browser in to u, which the accounts have just checked. It answers nothing.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u User) error {
+	token, until, err := s.accounts.StartSession(u)
+	if err != nil {
+		return err
 	}
 	if old := s.sessionToken(r); old != "" { // 이 브라우저의 앞 로그인은 더 쓰지 않는다
 		if err := s.accounts.EndSession(old); err != nil {
@@ -77,7 +93,7 @@ func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 	c := s.cookie()
 	c.Value, c.MaxAge = token, int(until.Sub(s.accounts.Now()).Round(time.Second).Seconds())
 	http.SetCookie(w, c)
-	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	return nil
 }
 
 func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
@@ -96,9 +112,10 @@ type passwordData struct {
 	EndAll bool
 }
 
+// passwordPage is also the link of a password code: opening it does not use the code up.
 func (s *Server) passwordPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	v := newView(r, "web.password.title")
-	v.Data = passwordData{}
+	v.Data = passwordData{Code: r.URL.Query().Get("code")}
 	s.show(w, http.StatusOK, "password", v)
 }
 
@@ -107,7 +124,7 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, _ Identity)
 	password := r.PostForm.Get("password")
 	err := errMismatch // 다르면 코드를 쓰지 않는다
 	if password == r.PostForm.Get("confirm") {
-		err = s.accounts.SetPassword(in.Code, password, remoteAddr(r), in.EndAll)
+		err = s.accounts.SetPassword(in.Code, password, s.remoteAddr(r), in.EndAll)
 	}
 	if err != nil {
 		v := newView(r, "web.password.title")
@@ -178,14 +195,38 @@ func (v *view) about(c connectionView, link string) {
 // Node is c in the drawing: the list has the same sign for it.
 func (c connectionView) Node() node { return nodeOf(c) }
 
-type listData struct{ Active, Ended []connectionView }
+type listData struct {
+	Active, Ended []connectionView
+	Start         startData
+}
+
+// startData is how to connect to this server: only what works at its address.
+type startData struct {
+	Address, Computer string // 컴퓨터가 로그인할 주소와, 어디서 하는지의 글의 키
+	NeedsNew          bool   // 0.28.0의 컴퓨터는 다른 컴퓨터의 http를 거절한다
+	Apps              string // 앱을 연결하는 글의 키. 앱의 연결을 받지 않는 서버면 비어 있다
+	AppAddress        string // 앱이 연결할 주소. 앱이 쓸 수 없는 서버면 비어 있다
+}
+
+func (s *Server) start() startData {
+	d := startData{Address: s.public.String(), Computer: "web.start.computer_how", NeedsNew: s.public.origin().Exposed()}
+	if cloudapi.IsLocal(s.public.name()) {
+		d.Computer = "web.start.computer_here"
+	}
+	switch {
+	case s.noApps:
+	case s.public.scheme != "https":
+		d.Apps = "web.start.apps_https"
+	case s.public.inside():
+		d.Apps = "web.start.apps_inside"
+	default:
+		d.Apps, d.AppAddress = "web.start.apps_how", d.Address+pathMCP
+	}
+	return d
+}
 
 // connections is the list: the connection used last first, the ended ones apart.
 func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity) {
-	u, ok := s.signedIn(w, r) // 이름을 보이려고 다시 읽는다
-	if !ok {
-		return
-	}
 	ds, err := s.accounts.Devices(id.User)
 	if err != nil {
 		s.showServerError(w, r, err)
@@ -196,7 +237,10 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	})
 	v := newView(r, "web.list.title")
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
-	var data listData
+	data := listData{Start: s.start()}
+	if v.Notice = v.signupNotice(notice); notice == "setup-done" {
+		v.Notice = []string{v.T("web.setup.done")}
+	}
 	for _, d := range ds {
 		c := v.connection(d, s.accounts.Now())
 		if d.ID == about {
@@ -208,7 +252,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 			data.Active = append(data.Active, c)
 		}
 	}
-	v.User, v.Data, v.Drawing = u.Name, data, drawConnections(data.Active)
+	v.Data, v.Drawing, v.Wide = data, drawConnections(data.Active), true
 	s.show(w, http.StatusOK, "connections", v)
 }
 
@@ -266,7 +310,7 @@ func (s *Server) accessPage(w http.ResponseWriter, r *http.Request, id Identity)
 
 func (s *Server) changeAccessPage(w http.ResponseWriter, r *http.Request, id Identity) {
 	device := r.PathValue("id")
-	err := s.accounts.ChangeAccess(s.sessionToken(r), device, Access(r.PostForm.Get("access")), r.PostForm.Get("password"), remoteAddr(r))
+	err := s.accounts.ChangeAccess(s.sessionToken(r), device, Access(r.PostForm.Get("access")), r.PostForm.Get("password"), s.remoteAddr(r))
 	switch {
 	case err == nil:
 		backToList(w, r, "access", device)
