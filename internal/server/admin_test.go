@@ -714,6 +714,75 @@ func TestChangePassword_지금_로그인만_남기고_연결은_이어진다(t *
 	}
 }
 
+// 두 번 보낸 것은 잠깐 사이의 일이다. 지난 것은 답하지 않고 옛 해시도 버린다.
+func TestChangePassword_두_번_보낸_것은_1분만_바뀐_것으로_답하고_버린다(t *testing.T) {
+	a, _, _ := twoAccounts(t)
+	clock := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return clock }
+	u := userWith(t, a, "하영", goodPassword)
+	const next = "새로 정하는 비밀번호"
+	token := session(t, a, "하영", goodPassword)
+	if err := a.ChangePassword(token, goodPassword, next, somewhere()); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(59 * time.Second)
+	if err := a.ChangePassword(token, goodPassword, next, somewhere()); err != nil {
+		t.Errorf("1분 안: %v", err)
+	}
+	// 옛 비밀번호가 맞아도 새 비밀번호가 그때 정한 것이 아니면 두 번 보낸 것이 아니다
+	if err := a.ChangePassword(token, goodPassword, "그때와 다른 새 비밀번호", somewhere()); !errors.Is(err, ErrBadLogin) {
+		t.Errorf("다른 새 비밀번호: %v", err)
+	}
+	session(t, a, "하영", next)
+	clock = clock.Add(2 * time.Second)
+	if err := a.ChangePassword(token, goodPassword, next, somewhere()); !errors.Is(err, ErrBadLogin) {
+		t.Errorf("1분 뒤: %v", err)
+	}
+	if _, held := a.changed.last[u.ID]; held {
+		t.Error("지난 것을 버리지 않았다")
+	}
+}
+
+// 다른 계정의 것과 아무도 다시 보내지 않은 것도 지나면 버린다.
+func TestChangePassword_지난_옛_해시는_돌보기에서도_버린다(t *testing.T) {
+	a, _, _ := twoAccounts(t)
+	clock := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return clock }
+	userWith(t, a, "하영", goodPassword)
+	if err := a.ChangePassword(session(t, a, "하영", goodPassword), goodPassword, "새로 정하는 비밀번호", somewhere()); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(2 * time.Minute)
+	if err := a.dropExpired(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(a.changed.last); n != 0 {
+		t.Errorf("남은 것 %d", n)
+	}
+}
+
+// 옛 비밀번호가 맞는지가 답하는 시간으로 갈리지 않는다: 두 번 보낸 것인지 볼 때 해시를 늘 같은 수만큼 잰다.
+func TestChangePassword_두_번_보낸_것을_볼_때_옛_것이_틀려도_해시를_같은_수만큼_잰다(t *testing.T) {
+	a, _, _ := twoAccounts(t)
+	userWith(t, a, "하영", goodPassword)
+	const next = "새로 정하는 비밀번호"
+	token := session(t, a, "하영", goodPassword)
+	if err := a.ChangePassword(token, goodPassword, next, somewhere()); err != nil {
+		t.Fatal(err)
+	}
+	real, count := a.hashes.derive, 0
+	a.hashes.derive = func(password, salt []byte) []byte { count++; return real(password, salt) }
+	counted := func(old, password string) int {
+		count = 0
+		_ = a.ChangePassword(token, old, password, somewhere())
+		return count
+	}
+	wrong, right := counted("그것은 아닌 비밀번호", "이것도 아닌 비밀번호"), counted(goodPassword, "이것도 아닌 비밀번호")
+	if wrong != right || right != 3 {
+		t.Errorf("틀린 옛 것 %d번, 맞는 옛 것 %d번", wrong, right)
+	}
+}
+
 func TestChangePassword_해시를_재는_사이_로그인이나_비밀번호가_바뀌면_바꾸지_않는다(t *testing.T) {
 	const meanwhilePassword = "그사이 정한 비밀번호"
 	const first, next = "지금 비밀번호", "새 비밀번호" // 해시를 두 번 잰다. 둘째에서는 지금 비밀번호의 확인이 이미 끝났다
