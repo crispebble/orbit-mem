@@ -495,7 +495,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 			if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
 				note = reviewNote
 			}
-			out.Items[n] = findItemWith(m, detail, note, conflict)
+			out.Items[n] = findItemLocked(m, detail, note, conflict, s.GuardOf(m))
 		}
 	}
 	draw(h.s, seeFrom, false)
@@ -584,6 +584,8 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		out.Items = append(out.Items, memoryViewReview(m, noticeOf(m, vis.Why, successor), conflict, review, from.peers, in.Full))
 		if from != mine {
 			out.Items[len(out.Items)-1].Space = SpaceCloud
+		} else {
+			out.Items[len(out.Items)-1].Locked = h.s.GuardOf(m)
 		}
 		if in.Full && len(m.Aliases) > 0 {
 			if out.Aliases == nil {

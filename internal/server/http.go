@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -43,6 +45,9 @@ type Server struct {
 	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
 	public   *PublicURL   // 없으면 공개 주소의 길이 없다
 	apps     *appList
+	noApps   bool             // WithoutApps
+	mcp      http.Handler     // remote.go
+	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
 }
 
 // New is a Server on the data folder dir. logs may be nil.
@@ -56,9 +61,12 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
 		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},
-		apps:   newAppList(now, logs)}
+		apps:   newAppList(now, logs), mcp: newRemote(), schemas: mcp.NewSchemaCache()}
 	for _, o := range opts {
 		o(s)
+	}
+	if s.noApps {
+		s.apps.onlyLogin()
 	}
 	s.mux = s.newMux(s.routes())
 	return s
@@ -248,9 +256,10 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 
 // runTool runs one memory tool for the connection id, whichever way its request came: the tool's answer (host.CallOut), or
 // the contract's error without what is only the server's to know. The error at the end is of spaces.call: the tool did not
-// run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken.
+// run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken. What
+// is no device is an app, held to what an app may write (host.Options.Guarded).
 func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device)}
+	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device), Guarded: id.Kind != KindDevice}
 	if person && id.Kind == KindDevice {
 		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
 	}

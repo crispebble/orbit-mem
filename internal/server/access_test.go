@@ -124,9 +124,14 @@ func (w *web) memories(u User) map[string]string {
 	return out
 }
 
+// spaceFile is the DB of the memories of u.
+func (w *web) spaceFile(u User) string {
+	return filepath.Join(w.server.spaces.dir, "spaces", u.Space, "memory.db")
+}
+
 func (w *web) memoryRows(u User) map[string]string {
 	w.t.Helper()
-	db := openDB(w.t, filepath.Join(w.server.spaces.dir, "spaces", u.Space, "memory.db"))
+	db := openDB(w.t, w.spaceFile(u))
 	defer db.Close()
 	return rowsOf(w.t, db, func(table string, _ map[string]any) bool { return table == "events" })
 }
@@ -167,7 +172,7 @@ func toolArgs(id, ledger string) map[string]map[string]any {
 // 늘 지켜야 할 것: 읽기 전용 연결이 보낸 요청은 어떤 길로 와도 기억과 계정을 바꾸지 않는다. 길 표와 도구 표를 돌며 확인하고,
 // 같은 요청을 쓰기 연결로 보내 요청 자체는 되는 것임을 보인다. 새 길이나 도구를 더하면 여기에 요청을 적어야 통과한다.
 func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_않는다(t *testing.T) {
-	w := newWeb(t)
+	w := newPublicWeb(t)
 	writer, u, _ := w.deviceOf("하영")
 	reader, _, rd := w.deviceOf("하영")
 	spare, _, sd := w.deviceOf("하영")
@@ -197,6 +202,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		"DELETE " + cloudapi.PathDevices + "/{id}": {{cloudapi.PathDevices + "/" + sd.ID, nil}},
 		"POST " + cloudapi.PathCodes:               {{cloudapi.PathCodes, nil}, {cloudapi.PathCodes, cloudapi.CodeIn{Access: "read"}}},
 		"POST " + cloudapi.PathCall:                nil, // 도구마다 따로 본다
+		"POST " + pathMCP:                          {{pathMCP, rpc("tools/call", map[string]any{"name": "memory_save", "arguments": toolArgs("", "")["memory_save"]})}},
 	}
 	args := toolArgs(id, ledger)
 	// all sends every request with token: status gives the code each of them must have.
@@ -214,7 +220,11 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 			method, _, _ := strings.Cut(rt.pattern, " ")
 			for _, a := range list {
 				st, code := w.do(method, a.path, token, a.body, nil)
-				if want := status(rt.need != needRead); st != want || st == 403 && code != cloudapi.CodeReadOnly {
+				want := status(rt.need != needRead)
+				if rt.need == needApp { // 앱의 길은 기기의 토큰을 권한과 상관없이 받지 않는다
+					want = 401
+				}
+				if st != want || st == 403 && code != cloudapi.CodeReadOnly {
 					t.Errorf("%s %s: %d %s, 바라는 것 %d", who, rt.pattern, st, code, want)
 				}
 			}
@@ -328,6 +338,7 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
 			"POST /oauth/revoke", "POST /oauth/token"},
+		needApp: {"POST /mcp"},
 	}
 	got := map[need][]string{}
 	for _, rt := range (&Server{}).routes() {
@@ -907,7 +918,7 @@ func TestAccounts_다른_계정과_앱은_연결을_다루지_못한다(t *testi
 
 func TestHTTP_앱의_토큰은_기기의_길을_지나지_못한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	w := newWeb(t)
+	w := newPublicWeb(t)
 	token, _, d := w.deviceOf("하영")
 	if _, err := w.accounts.db.Exec(`UPDATE devices SET kind='app' WHERE id=?`, d.ID); err != nil {
 		t.Fatal(err)

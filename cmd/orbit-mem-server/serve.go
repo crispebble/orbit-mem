@@ -93,7 +93,11 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Lis
 	if err != nil {
 		return err
 	}
-	h := server.New(o.data, s, logs, server.WithPublicURL(public), server.WithApps(apps...))
+	opts := []server.Option{server.WithPublicURL(public), server.WithApps(apps...)}
+	if o.noApps {
+		opts = append(opts, server.WithoutApps())
+	}
+	h := server.New(o.data, s, logs, opts...)
 	srv := &http.Server{Handler: h, ErrorLog: logs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
 	keeping, stopKeeping := context.WithCancel(ctx)

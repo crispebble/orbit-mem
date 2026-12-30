@@ -40,6 +40,7 @@ type options struct {
 	keep              int      // serve
 	publicURL         string   // serve
 	apps, appIDs      []string // serve
+	noApps            bool     // serve
 	yes               bool     // restore
 	readOnly          bool     // user add, user code
 }
@@ -132,6 +133,7 @@ func (a *app) run(c command, args []string) error {
 		fs.StringVar(&o.publicURL, "public-url", "", i18n.T("server.flag.public_url"))
 		fs.Func("app", i18n.T("server.flag.app"), func(v string) error { o.apps = append(o.apps, v); return nil })
 		fs.Func("app-id", i18n.T("server.flag.app_id"), func(v string) error { o.appIDs = append(o.appIDs, v); return nil })
+		fs.BoolVar(&o.noApps, "no-apps", false, i18n.T("server.flag.no_apps"))
 	}
 	if c.name == "user add" || c.name == "user code" {
 		fs.BoolVar(&o.readOnly, "read-only", false, i18n.T("server.flag.read_only"))

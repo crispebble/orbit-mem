@@ -105,22 +105,23 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if err := ScreenEntry([]string{in.Note}, nil); err != nil {
 		return Link{}, false, err
 	}
-	tx, err := s.db.Begin()
+	var l Link
+	var created bool
+	err := s.inTx(func(tx *sql.Tx) error {
+		cs := beginChange(tx)
+		defer cs.close(tx)
+		var err error
+		if l, created, err = linkTx(tx, in, s.nowMs()); err != nil || !created {
+			return err
+		}
+		_, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who)
+		return err
+	})
 	if err != nil {
 		return Link{}, false, err
 	}
-	defer tx.Rollback()
-	cs := beginChange(tx)
-	defer cs.close(tx)
-	l, created, err := linkTx(tx, in, s.nowMs())
-	if err != nil || !created {
-		return l, created, err
-	}
-	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who); err != nil {
-		return Link{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Link{}, false, err
+	if !created {
+		return l, false, nil
 	}
 	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
 	return l, true, nil

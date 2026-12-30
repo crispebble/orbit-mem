@@ -119,6 +119,8 @@ type FindItem struct {
 	Note string `json:"note,omitempty"`
 	// Conflict is the newer value that disagrees with this current memory (conflictNote), or "".
 	Conflict string `json:"conflict,omitempty"`
+	// Locked says why the caller, an app, may not change this memory (memory.Store.GuardOf). A computer never gets it.
+	Locked string `json:"locked,omitempty"`
 }
 
 // findDetail checks the detail argument of memory_find.
@@ -153,7 +155,12 @@ func findItem(m memory.Memory, detail, note string) FindItem {
 // findItemWith is findItem with conflict, the note of a memory with an open conflict (conflictNote, "" for none),
 // held to the same budget.
 func findItemWith(m memory.Memory, detail, note, conflict string) FindItem {
-	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict,
+	return findItemLocked(m, detail, note, conflict, "")
+}
+
+// findItemLocked is findItemWith with locked, why the caller may not change m ("" when it may), held to the same budget.
+func findItemLocked(m memory.Memory, detail, note, conflict, locked string) FindItem {
+	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict, Locked: locked,
 		AppliesTo: clip(oneLine(m.AppliesTo), findAppliesRunes), Title: clip(oneLine(m.Title), findTitleRunes), Trust: untrustedOf(m)}
 	if detail == DetailSummary {
 		it.Summary = clip(oneLine(m.Body), findSummaryRunes)
@@ -296,6 +303,8 @@ type MemoryView struct {
 	// 5 lines, then "외 N개".
 	Links []string `json:"links,omitempty"`
 	Trust string   `json:"trust,omitempty"` // 믿을 수 없는 기억(untrusted·system)만
+	// Locked says why the caller, an app, may not change this memory (memory.Store.GuardOf). A computer never gets it.
+	Locked string `json:"locked,omitempty"`
 }
 
 // untrustedOf is the trust of m when it is not to be believed, else "": the views carry it only then.
