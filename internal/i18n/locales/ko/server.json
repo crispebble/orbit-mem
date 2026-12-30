@@ -47,7 +47,7 @@
   "server.err.backup_name": "%s에 그런 사본이 없습니다. backup list로 이름을 확인해 주세요",
   "server.err.bad_access": "권한은 read나 write로 써 주세요",
   "server.err.bad_code": "연결 코드가 틀렸거나 이미 쓰였거나 시간이 지났습니다. 새 코드를 받아 주세요",
-  "server.err.bad_limit": "계정 수는 1개에서 10,000개, 계정마다의 용량은 10MB에서 100,000MB 사이로 정해 주세요",
+  "server.err.bad_limit": "가입을 받는 계정 수는 1개에서 10,000개, 계정마다의 용량은 10MB에서 100,000MB 사이로 정해 주세요",
   "server.err.bad_login": "로그인하지 못했습니다. 이름과 비밀번호를 확인해 주세요. 여러 번 틀리면 15분 동안 맞는 비밀번호도 받지 않습니다",
   "server.err.bad_name": "이름은 한 줄, 64자 이하로 써 주세요",
   "server.err.bad_note": "관리자에게 남길 말은 100자까지, 눈에 보이는 글자로 적어 주세요",

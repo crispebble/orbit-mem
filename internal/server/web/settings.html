@@ -12,8 +12,9 @@
 <label class="choice"><input type="radio" name="signup" value="open"{{if eq .Data.Signup "open"}} checked{{end}}><span><strong>{{.T "web.signup.open"}}</strong><small>{{.T "web.signup.open_hint"}}</small></span></label>
 </fieldset>
 <label for="accounts">{{.T "web.settings.accounts"}}</label>
-<div class="unit"><input id="accounts" name="accounts" value="{{.Data.Accounts}}" inputmode="numeric" autocomplete="off" required{{if eq .Field "accounts"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}><span>{{.T "web.settings.accounts_unit"}}</span></div>
+<div class="unit"><input id="accounts" name="accounts" value="{{.Data.Accounts}}" inputmode="numeric" autocomplete="off" required{{if eq .Field "accounts"}} aria-invalid="true" aria-describedby="form-error accounts-hint" autofocus{{else}} aria-describedby="accounts-hint"{{end}}><span>{{.T "web.settings.accounts_unit"}}</span></div>
 {{if eq .Field "accounts"}}{{template "error" .}}{{end}}
+<p class="hint" id="accounts-hint">{{.T "web.settings.accounts_hint"}}</p>
 <label for="storage">{{.T "web.settings.storage"}}</label>
 <div class="unit"><input id="storage" name="storage" value="{{.Data.Storage}}" inputmode="numeric" autocomplete="off" required{{if eq .Field "storage"}} aria-invalid="true" aria-describedby="form-error storage-hint" autofocus{{else}} aria-describedby="storage-hint"{{end}}><span>MB</span></div>
 {{if eq .Field "storage"}}{{template "error" .}}{{end}}
