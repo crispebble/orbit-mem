@@ -273,6 +273,7 @@ type MemoryView struct {
 	// Review is reviewNote for a current memory due for review (90 days past its last confirmation), or "".
 	Review       string       `json:"review,omitempty"`
 	ID           string       `json:"id"`
+	Space        string       `json:"space,omitempty"` // SpaceCloud, 이 기기의 기억이면 비운다
 	Kind         string       `json:"kind"`
 	State        string       `json:"state"`
 	AppliesTo    string       `json:"appliesTo"`

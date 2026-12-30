@@ -152,7 +152,7 @@ func (d Dir) Disconnect() error {
 
 func (d Dir) clear() error {
 	var errs []error
-	for _, p := range []string{d.account(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+	for _, p := range []string{d.account(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}

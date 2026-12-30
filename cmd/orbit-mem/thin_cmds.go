@@ -28,7 +28,7 @@ func tools() (mcpserver.Tools, *memory.Store, error) {
 	}
 	p := sessionProject()
 	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf,
-		Meaning: packSearcher(loadConfig)}), s, nil
+		Meaning: packSearcher(loadConfig), Cloud: cloudSpace}), s, nil
 }
 
 func (a *app) printSummaries(items []mcpserver.FindItem) {
@@ -130,6 +130,9 @@ func cmdShow(a *app, args []string) error {
 		return a.json(out)
 	}
 	m := out.Items[0]
+	if m.Space == mcpserver.SpaceCloud {
+		fmt.Fprintln(a.stdout, i18n.T("cli.memory.in_cloud"))
+	}
 	fmt.Fprintf(a.stdout, "%s · %s · %s · %s · v%d\n%s\n\n%s\n", m.ID, kindName(m.Kind), stateName(m.State), m.AppliesTo, m.Version, m.Title, m.Body)
 	if len(m.Tags) > 0 {
 		fmt.Fprintln(a.stdout, "\n"+i18n.T("cli.memory.tags", strings.Join(m.Tags, ", ")))
@@ -508,7 +511,7 @@ func cmdForget(a *app, args []string) error {
 	if agentShell() {
 		return i18n.Errorf("cli.forget.agent_shell")
 	}
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
@@ -520,12 +523,23 @@ func cmdForget(a *app, args []string) error {
 		preview = a.stderr
 	}
 	fmt.Fprintln(preview, i18n.T("cli.forget.plan", len(ids)))
+	var mine, theirs []string // 이 기기의 것과 클라우드의 것
 	for _, id := range ids {
-		if m, err := s.Get(strings.TrimSpace(id)); err == nil {
+		id = strings.TrimSpace(id)
+		if m, err := s.Get(id); err == nil {
 			fmt.Fprintln(preview, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+		} else if t.InCloud(id) {
+			title := ""
+			if got, err := t.Get(mcpserver.GetIn{IDs: []string{id}}); err == nil {
+				title = got.Items[0].Title
+			}
+			fmt.Fprintln(preview, i18n.T("cli.forget.item_cloud", id, oneLine(title, 100)))
+			theirs = append(theirs, id)
+			continue
 		} else {
 			fmt.Fprintln(preview, i18n.T("cli.forget.item_missing", id))
 		}
+		mine = append(mine, id)
 	}
 	fmt.Fprintln(preview, i18n.T("cli.forget.kept"))
 	if !*yes {
@@ -540,13 +554,27 @@ func cmdForget(a *app, args []string) error {
 			return nil
 		}
 	}
-	res, err := s.Forget(memory.ForgetInput{
-		IDs:    ids,
-		Reason: *reason,
-		Who:    memory.Who{Actor: actorOf("", memory.ActorUser), UserQuote: strings.TrimSpace(*quote)},
-	})
-	if err != nil {
-		return err
+	var res memory.ForgetResult
+	if len(theirs) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 실패하면 아무것도 지우지 않은 것이다
+		out, err := cloudDir().Forget(theirs, *reason, strings.TrimSpace(*quote))
+		if err != nil {
+			return err
+		}
+		res.Forgotten, res.Touched = out.Forgotten, out.Touched
+	}
+	if len(mine) > 0 {
+		out, err := s.Forget(memory.ForgetInput{
+			IDs:    mine,
+			Reason: *reason,
+			Who:    memory.Who{Actor: actorOf("", memory.ActorUser), UserQuote: strings.TrimSpace(*quote)},
+		})
+		if err != nil {
+			if len(res.Forgotten) > 0 {
+				fmt.Fprintln(a.stderr, i18n.T("cli.forget.cloud_done", strings.Join(res.Forgotten, ", ")))
+			}
+			return err
+		}
+		res.Forgotten, res.Touched = append(res.Forgotten, out.Forgotten...), append(res.Touched, out.Touched...)
 	}
 	// 기억은 이미 지워졌다. 벡터를 못 지운 것은 알리기만 한다: 다음 채우기가 없는 기억의 벡터를 지운다.
 	if err := pack.Forget(paths().Home, res.Forgotten); err != nil {

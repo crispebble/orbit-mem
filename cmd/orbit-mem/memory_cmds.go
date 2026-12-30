@@ -47,6 +47,7 @@ func openStore() (*memory.Store, error) {
 		cfg, err := loadConfig()
 		return err == nil && cfg.Metrics
 	}
+	s.LearnSkips = host.LearnSkips(cloudSpace)
 	return s, nil
 }
 
@@ -127,7 +128,7 @@ func mcpOptions(p project.Project, actor string, changed func()) mcpserver.Optio
 		// 저장의 세션(E-1): 호스트가 준 세션 id, 없으면 이 서버 실행 하나를 세션으로 본다(실행마다 새 id).
 		// 한계: 그때 같은 대화에서 서버가 다시 뜨면 다른 세션으로 세어지고, 확정을 막는 것은 날 조건뿐이다.
 		Session: firstNonEmpty(session, mcpserver.RunSessionPrefix+memory.NewID("")), Host: hostName, Transcript: transcript.Reader{},
-		Meaning: packSearcher(loadConfig), Changed: changed}
+		Meaning: packSearcher(loadConfig), Changed: changed, Cloud: cloudSpace}
 }
 
 // learnPagesOf is config autoLearnPages, read again on each call; a settings file that cannot be read leaves the default.

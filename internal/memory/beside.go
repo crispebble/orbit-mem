@@ -24,7 +24,13 @@ func countsKey(qs []queryToken) string {
 
 // scoresBeside are the scores of r with the memories of s.Beside counted in. A store that cannot be counted leaves the
 // scores as they are.
-func (s *Store) scoresBeside(r *ranker) map[string]float64 {
+func (s *Store) scoresBeside(r *ranker, beside *Store) map[string]float64 {
+	if beside != nil { // FindBeside: 오래 사는 서버의 저장소는 여러 호출이 함께 쓴다. 저장소에 아무것도 적지 않는다
+		if o, err := queryRanker(beside.db, r.qs, nil, r.skipUnknown, nil); err == nil {
+			r.countIn(max(o.total, len(o.docs)), o.df)
+		}
+		return r.scores()
+	}
 	if s.Beside == nil {
 		return r.scores()
 	}
@@ -39,9 +45,40 @@ func (s *Store) scoresBeside(r *ranker) map[string]float64 {
 		other = &wordCounts{key: key, total: max(o.total, len(o.docs)), df: o.df}
 		s.Beside.counted = other
 	}
-	r.total = max(r.total, len(r.docs)) + other.total
-	for i := range r.df {
-		r.df[i] += other.df[i]
-	}
+	r.countIn(other.total, other.df)
 	return r.scores()
+}
+
+// countIn adds another store's counts to those of r.
+func (r *ranker) countIn(total int, df []int) {
+	r.total = max(r.total, len(r.docs)) + total
+	for i := range r.df {
+		r.df[i] += df[i]
+	}
+}
+
+// FindBeside is FindScored over s and other as if they were one store: in asks s, and otherIn asks other for the same
+// words from its own place and with its own limits. in.Limit cuts the whole. The second result says which hits are
+// other's. When other cannot be read, what s has is given with the error.
+func (s *Store) FindBeside(in FindInput, other *Store, otherIn FindInput) ([]Hit, []bool, error) {
+	in.beside, otherIn.beside = other, s
+	mine, _, err := s.findRanked(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	theirs, _, err := other.findRanked(otherIn)
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	var hits []Hit
+	var from []bool
+	for len(hits) < limit && len(mine)+len(theirs) > 0 {
+		if len(theirs) == 0 || len(mine) > 0 && mine[0].compare(theirs[0]) <= 0 {
+			hits, from, mine = append(hits, mine[0].Hit), append(from, false), mine[1:]
+		} else {
+			hits, from, theirs = append(hits, theirs[0].Hit), append(from, true), theirs[1:]
+		}
+	}
+	return hits, from, err
 }

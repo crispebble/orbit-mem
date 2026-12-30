@@ -28,6 +28,9 @@ var (
 	ErrNotServer    = i18n.Err("cloud.err.not_server")
 	ErrTooMany      = i18n.Err("cloud.err.too_many")
 	ErrServer       = i18n.Err("cloud.err.server")
+	// ErrNotSent is a write the server never got, ErrUnsure one it may have done: no answer came back.
+	ErrNotSent = i18n.Err("cloud.err.not_sent")
+	ErrUnsure  = i18n.Err("cloud.err.unsure")
 )
 
 // maxAnswer is the size of the largest answer a device reads: a page of changes is about 4 MiB and the last memory of it

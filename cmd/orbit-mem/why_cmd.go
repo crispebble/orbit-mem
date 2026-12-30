@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 )
@@ -40,7 +42,7 @@ func cmdWhy(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
@@ -49,7 +51,17 @@ func cmdWhy(a *app, args []string) error {
 	if *cwd != "" {
 		p = project.Resolve(*cwd)
 	}
-	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Folder: place.FolderOf(p), Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
+	folder := place.FolderOf(p)
+	if _, err := s.Get(pos[0]); errors.Is(err, memory.ErrNotFound) {
+		if sp, ok := cloudSpace(); ok && t.InCloud(pos[0]) { // 표시는 그 기억이 있는 사본에 남는다
+			replica, end := t.Space()
+			if replica != nil {
+				defer end()
+				s, folder = replica, folder.On(sp.Device)
+			}
+		}
+	}
+	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Folder: folder, Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
 		Options: inject.Options{Meaning: packSearcher(func() (config.Config, error) { return cfg, nil })}})
 	if *asJSON || !isTerminal(a.stdout) {
 		return a.json(d)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -28,7 +29,7 @@ func cmdCore(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	s, err := openStore()
+	t, s, err := tools()
 	if err != nil {
 		return err
 	}
@@ -37,7 +38,7 @@ func cmdCore(a *app, args []string) error {
 		fmt.Fprintln(a.stderr, i18n.T("cli.core.quote_ignored"))
 	}
 	if *pin != "" {
-		return corePin(a, s, *pin, *asJSON)
+		return corePin(a, t, s, *pin, *asJSON)
 	}
 	if !*suggest {
 		return errUsage
@@ -119,7 +120,7 @@ func why(c memory.CoreCandidate) string {
 }
 
 // corePin pins the listed memories one by one and says what each became.
-func corePin(a *app, s *memory.Store, list string, asJSON bool) error {
+func corePin(a *app, t mcpserver.Tools, s *memory.Store, list string, asJSON bool) error {
 	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
 	type result struct {
 		ID     string `json:"id"`
@@ -132,7 +133,15 @@ func corePin(a *app, s *memory.Store, list string, asJSON bool) error {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
-		m, err := s.Pin(id, who)
+		var m memory.Memory
+		var err error
+		if t.InCloud(id) {
+			var out mcpserver.MemoryOut
+			out, err = t.Update(mcpserver.UpdateIn{ID: id, Action: "pin"})
+			m = out.Memory
+		} else {
+			m, err = s.Pin(id, who)
+		}
 		r := result{ID: id, Pinned: err == nil && m.Pinned}
 		if err != nil {
 			r.Error = err.Error()
