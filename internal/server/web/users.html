@@ -1,0 +1,35 @@
+{{define "main"}}<div class="heading">
+<h1>{{.T "web.users.title"}}</h1>
+<a class="button" href="/users/new">{{.T "web.users.add"}}</a>
+</div>
+{{template "notices" .}}
+{{if .Data.Requests}}<div class="heading part">
+<h2>{{.T "web.users.requests" (len .Data.Requests)}}</h2>
+<a class="end" href="/users/deny-all">{{.T "web.users.deny_all"}}</a>
+</div>
+<ul class="people">
+{{range .Data.Requests}}<li class="ask">
+<span class="sign" aria-hidden="true"><svg viewBox="-20 -20 40 40">{{template "letter" .}}</svg></span>
+<div class="about">
+<h3 class="name" id="name-{{.ID}}"><bdi>{{.Name}}</bdi></h3>
+<p class="said">{{if .Note}}<bdi>{{.Note}}</bdi>{{else}}{{$.T "web.users.no_note"}}{{end}}</p>
+<p class="meta">{{.Facts}}</p>
+</div>
+<div class="do">
+<a class="button" href="/users/{{.ID}}/deny" aria-describedby="name-{{.ID}}">{{$.T "web.users.deny"}}</a>
+<form method="post" action="/users/{{.ID}}/approve"><button class="yes" aria-describedby="name-{{.ID}}">{{$.T "web.users.approve"}}</button></form>
+</div>
+</li>
+{{end}}</ul>
+{{end}}<h2 class="part">{{.T "web.users.count" (len .Data.People)}}</h2>
+<ul class="people">
+{{range .Data.People}}<li{{if .Off}} class="off"{{end}}>
+<span class="sign" aria-hidden="true"><svg viewBox="-20 -20 40 40">{{template "letter" .}}</svg></span>
+<div class="about">
+<h3 class="name" id="name-{{.ID}}"><bdi>{{.Name}}</bdi></h3>
+<p class="meta">{{.Facts}}</p>
+</div>
+<div class="do"><a class="button" href="/users/{{.ID}}" aria-describedby="name-{{.ID}}">{{$.T "web.users.manage"}}</a></div>
+</li>
+{{end}}</ul>
+{{end}}

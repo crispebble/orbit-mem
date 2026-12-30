@@ -334,8 +334,12 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
 		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /signup", "GET /{$}", "POST /login", "POST /logout",
 			"POST /oauth/authorize", "POST /password", "POST /signup"},
-		needWeb: {"GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
-			"POST /connections/{id}/access", "POST /connections/{id}/revoke"},
+		// 사용자와 설정의 길은 관리자가 아니면 404다(web_admin.go의 adminOnly)
+		needWeb: {"GET /account", "GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
+			"GET /settings", "GET /users", "GET /users/deny-all", "GET /users/new", "GET /users/{id}", "GET /users/{id}/deny",
+			"GET /users/{id}/link", "GET /users/{id}/stop", "POST /account", "POST /connections/{id}/access",
+			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
+			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
 		needAsset:  {"GET /style.css"},
@@ -398,6 +402,11 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	// 상태를 바꾸고 계정을 지우는 안쪽 함수와 첫 관리자를 만드는 메서드. 앞의 둘은 부르는 쪽이 권한을 본 뒤에만 부른다.
 	inside["setState"], inside["dropUser"] = []string{"accounts.go", "admin.go", "upkeep.go"}, []string{"accounts.go", "admin.go", "upkeep.go"}
 	inside["FirstAdmin"], inside["SignUp"] = []string{"web_setup.go"}, []string{"web_signup.go"}
+	// 관리자가 웹에서 하는 일은 그 화면에서만 부른다. Applicants와 Users는 부른 사람을 확인하지 않는다: 다른 계정의 글과 이름을 준다.
+	for _, adminOnly := range []string{"Approve", "Deny", "Invite", "LinkFor", "ChangeSettings"} {
+		inside[adminOnly] = []string{"web_admin.go"}
+	}
+	inside["Applicants"], inside["Users"] = []string{"web_admin.go"}, []string{"http.go", "upkeep.go", "web_admin.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {

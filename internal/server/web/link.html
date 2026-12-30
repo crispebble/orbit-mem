@@ -1,0 +1,7 @@
+{{define "main"}}<h1>{{template "phrase" .Data.Title}}</h1>
+<p class="lead">{{template "phrase" .Data.Lead}}</p>
+<p class="command">{{.Data.Link}}</p>
+<p class="hint">{{.T "web.link.replaces"}}</p>
+<p class="notice">{{template "phrase" .Data.Warning}}</p>
+<div class="actions one"><a class="button" href="/users">{{.T "web.users.back"}}</a></div>
+{{end}}

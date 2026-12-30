@@ -224,6 +224,24 @@ func (s *spaces) maintain(space string, f func(st *memory.Store) error) error {
 	return s.with(space, f)
 }
 
+// size is how many bytes the memories of space use, for the pages of the admin: 0 for a space that has no DB yet, which is
+// not made. The DB is open read only and only while it is measured. It checks no access and reads nothing but the size.
+func (s *spaces) size(space string) (int64, error) {
+	file, err := s.file(space)
+	if err != nil {
+		return 0, err
+	}
+	st, _, err := memory.OpenReadOnly(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	return st.Used()
+}
+
 // openReady opens the DB of space read only, once it is there and of this server's schema. A new account that is only
 // read gets its empty DB here.
 func (s *spaces) openReady(space string) (*memory.Store, error) {
