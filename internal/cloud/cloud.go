@@ -51,6 +51,9 @@ type Account struct {
 	Device      string `json:"device"`
 	Name        string `json:"name"`
 	ConnectedAt int64  `json:"connectedAt"`
+	// User is the account's id, which only a login tells: empty for a device connected by a code and in a file written
+	// before there was a login. Such a connection is told from another by Device alone.
+	User string `json:"user,omitempty"`
 }
 
 // Client talks to the account's server.
@@ -105,6 +108,19 @@ func (d Dir) State() State {
 		_ = json.Unmarshal(b, &s)
 	}
 	return s
+}
+
+// KeepSchemaDiffers records in State that no sync can be done because the server's memories are of another schema, so
+// that what an earlier sync said, a refusal of an old token included, is not read as how things are now.
+func (d Dir) KeepSchemaDiffers() error {
+	unlock, err := d.lock(10 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st := d.State()
+	st.At, st.Error = time.Now().UnixMilli(), ProblemSchema
+	return d.writeJSON(d.state(), st)
 }
 
 func (d Dir) writeJSON(path string, v any) error {

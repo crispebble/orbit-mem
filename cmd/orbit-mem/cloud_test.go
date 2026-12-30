@@ -238,7 +238,7 @@ func TestHook_클라우드_받기를_뒤에서_띄운다(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _, _ := run(t, `{"cwd":"/tmp","session_id":"s-2","hook_event_name":"SessionStart","source":"startup"}`, "hook", "session-start")
-	if !strings.Contains(out, "orbit-mem disconnect") {
+	if !strings.Contains(out, "orbit-mem login") {
 		t.Errorf("거절된 것을 알리지 않는다: %s", out)
 	}
 }

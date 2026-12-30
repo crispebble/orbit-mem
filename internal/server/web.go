@@ -35,7 +35,7 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "problem"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/"+name+".html"))
 	}
 	return out
@@ -85,14 +85,9 @@ func pageLang(header string) i18n.Lang {
 	return best
 }
 
-// setPageHeaders are the headers of every page. formTarget is one more place a form of the page may end at, "" for none:
-// only the consent page has one, the place the person goes back to after the answer to its form.
-func setPageHeaders(h http.Header, formTarget string) {
-	forms := "'self'"
-	if formTarget != "" {
-		forms += " " + formTarget
-	}
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action "+forms+"; frame-ancestors 'none'; base-uri 'none'")
+// setPageHeaders are the headers of every page.
+func setPageHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
@@ -136,7 +131,7 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 		s.showProblem(w, r, http.StatusMisdirectedRequest, "web.problem.host")
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
-		setPageHeaders(w.Header(), "")
+		setPageHeaders(w.Header())
 		behind(w, r)
 	}
 }

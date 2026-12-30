@@ -1,0 +1,231 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloud"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
+)
+
+// loginWait is how long the login waits for the person (tests shorten it).
+var loginWait = 10 * time.Minute
+
+// openBrowser shows address in the person's browser, and fails where there is none to show it in. Tests replace it.
+var openBrowser = func(address string) error {
+	argv := browserCommand(runtime.GOOS, os.Getenv, address)
+	if argv == nil {
+		return errors.New("no browser")
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if runtime.GOOS != "windows" {
+		detach(cmd) // 여기서 누른 Ctrl-C가 브라우저까지 끝내지 않는다
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// browserCommand is the program and arguments that open address, or nil where the person has no browser at this
+// computer: over SSH, or a Unix without a display. No shell reads the address.
+func browserCommand(goos string, env func(string) string, address string) []string {
+	switch {
+	case env("SSH_CONNECTION") != "" || env("SSH_TTY") != "":
+		return nil
+	case goos == "darwin":
+		return []string{"open", address}
+	case goos == "windows":
+		return []string{"rundll32", "url.dll,FileProtocolHandler", address}
+	case env("DISPLAY") == "" && env("WAYLAND_DISPLAY") == "":
+		return nil
+	}
+	return []string{"xdg-open", address}
+}
+
+// cmdLogin connects this device to a server by the person's login in a browser, or logs a connected one in again.
+func cmdLogin(a *app, args []string) error {
+	fs := a.flags("login")
+	name := fs.String("name", "", i18n.T("flag.login.name"))
+	noBrowser := fs.Bool("no-browser", false, i18n.T("flag.login.no_browser"))
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return errUsage
+	}
+	d := cloudDir()
+	was, again, err := d.Account()
+	if err != nil {
+		return err
+	}
+	address := was.URL
+	if len(pos) == 1 {
+		if address, err = cloud.CleanURL(pos[0]); err != nil {
+			return err
+		}
+	} else if !again {
+		return i18n.Errorf("cli.cloud.err.no_address")
+	}
+	if again && !cloud.SameServer(was.URL, address) {
+		return i18n.Errorf("cli.cloud.err.connected", was.URL)
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	ask, end := context.WithTimeout(ctx, cloudAskWait)
+	defer end()
+	server, err := cloud.Client{URL: address}.Discover(ask)
+	if errors.Is(err, cloud.ErrNoLogin) && again { // connect는 연결된 컴퓨터를 받지 않는다
+		return i18n.Errorf("cli.cloud.login.none_connected", err)
+	}
+	if ctx.Err() != nil {
+		return i18n.Errorf("cli.cloud.login.stopped")
+	}
+	if errors.Is(err, cloud.ErrNotPublic) && again { // 공개 주소는 다른 서버로 치므로 끊어야 한다
+		return i18n.Errorf("cli.cloud.login.not_public_connected", err, was.URL)
+	}
+	if err != nil {
+		return err
+	}
+	suggested := *name
+	if again {
+		if *name != "" { // 서버의 화면은 있던 연결의 이름에서 시작한다
+			fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.name_kept"))
+		}
+		suggested = was.Name
+	}
+	if suggested == "" {
+		if suggested, _ = os.Hostname(); suggested == "" {
+			suggested = "orbit-mem"
+		}
+	}
+	login, err := server.Listen(was.Device, suggested)
+	if err != nil {
+		return err
+	}
+	defer login.Close()
+	answer, err := a.awaitLogin(ctx, login, *noBrowser)
+	switch {
+	case ctx.Err() != nil:
+		return i18n.Errorf("cli.cloud.login.stopped")
+	case errors.Is(err, context.DeadlineExceeded):
+		return i18n.Errorf("cli.cloud.login.timeout", int(loginWait.Minutes()))
+	case err != nil:
+		return err
+	case answer.Error == "access_denied" && again: // 취소, 다른 계정, 모르는 연결이 같은 답이다
+		return i18n.Errorf("cli.cloud.login.denied_again")
+	case answer.Error == "access_denied":
+		return i18n.Errorf("cli.cloud.login.denied")
+	case answer.Error != "" && answer.Name() == "": // 붙인 주소의 아무 글이나 보이지 않는다
+		return i18n.Errorf("cli.cloud.login.refused_unnamed")
+	case answer.Error != "":
+		return i18n.Errorf("cli.cloud.login.refused", answer.Name())
+	}
+
+	// 코드를 보낸 뒤에는 Ctrl-C로 끊지 않는다: 서버는 앞의 토큰을 끝냈는데 새것을 받지 못한 채가 된다.
+	trade, done := context.WithTimeout(context.WithoutCancel(ctx), cloudAskWait)
+	defer done()
+	var out cloudapi.LoginOut
+	sent := false
+	kept, err := d.LogIn(was.Device, func() (cloud.Account, error) {
+		// 잠금을 기다리는 동안 그만두었으면 코드를 보내지 않는다
+		if err := ctx.Err(); err != nil {
+			return cloud.Account{}, err
+		}
+		sent = true
+		var err error
+		out, err = login.Redeem(trade, answer.Code)
+		return cloud.Account{URL: address, Token: out.Token, Device: out.Device, Name: cmp.Or(out.Name, suggested), User: out.Account,
+			ConnectedAt: time.Now().UnixMilli()}, err
+	})
+	login.Close()
+	switch {
+	case err != nil && !sent && ctx.Err() != nil:
+		return i18n.Errorf("cli.cloud.login.stopped")
+	case errors.Is(err, cloud.ErrBusy):
+		return i18n.Errorf("cli.cloud.err.busy")
+	case errors.Is(err, cloud.ErrNotKept) && again: // 연결을 끊지 않는다: 다시 로그인하면 같은 연결이 이어진다
+		return i18n.Errorf("cli.cloud.login.not_kept_again", err, string(d))
+	case errors.Is(err, cloud.ErrNotKept), errors.Is(err, cloud.ErrOtherConnection): // 아무도 못 쓰는 토큰을 남기지 않는다
+		if rerr := (cloud.Client{URL: address, Token: kept.Token}).Revoke(trade, kept.Device); rerr != nil {
+			fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", kept.Device, rerr))
+		}
+		return err
+	case errors.Is(err, cloud.ErrLostAnswer) && again: // 코드를 다시 보내지 않는다: 두 번째의 바른 쓰기는 연결을 끊는다
+		return i18n.Errorf("cli.cloud.login.lost_again", err)
+	case errors.Is(err, cloud.ErrLostAnswer):
+		return i18n.Errorf("cli.cloud.login.lost", err)
+	case errors.Is(err, cloud.ErrLoginChanged):
+		return err
+	case err != nil:
+		return i18n.Errorf("cli.cloud.login.no_token", err)
+	}
+	if err := d.KeepAccess(kept.Device, out.Access); err != nil {
+		return err
+	}
+	if again {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.login.again", kept.URL))
+	} else {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", kept.URL, kept.Name))
+	}
+	if err := a.afterConnect(ctx, d, out.Schema); ctx.Err() != nil && err != nil {
+		return i18n.Errorf("cli.cloud.login.sync_stopped")
+	} else {
+		return err
+	}
+}
+
+// awaitLogin shows the person where to log in and waits for the answer: the browser's, or, on a terminal, the address
+// they paste.
+func (a *app) awaitLogin(ctx context.Context, login *cloud.Login, noBrowser bool) (cloud.Answer, error) {
+	opened := !noBrowser && openBrowser(login.URL()) == nil
+	if opened {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.opening"))
+	} else {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.open_yourself"))
+	}
+	fmt.Fprintln(a.stderr, "\n  "+login.URL()+"\n")
+	ctx, cancel := context.WithTimeout(ctx, loginWait)
+	defer cancel()
+	var lines chan string
+	if stdinIsTerminal(a.stdin) {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.paste"))
+		lines = make(chan string)
+		go readLines(ctx, a.stdin, lines)
+	} else if !opened {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.same_computer"))
+	}
+	fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.waiting", int(loginWait.Minutes())))
+	return login.Wait(ctx, lines, func(err error) { fmt.Fprintln(a.stderr, err) })
+}
+
+// readLines sends the lines of in until it ends or ctx does. A read that waits for the person cannot be stopped: it ends
+// with the program.
+func readLines(ctx context.Context, in io.Reader, lines chan<- string) {
+	defer close(lines)
+	r := bufio.NewReader(in)
+	for {
+		line, err := r.ReadString('\n')
+		if line != "" {
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}

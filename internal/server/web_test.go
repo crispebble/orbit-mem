@@ -162,9 +162,22 @@ func wantHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
-func pageRoutes(s *Server) (out []route) {
+// publishedRoutes are the routes of the public address: the pages, and the ones programs call.
+func publishedRoutes(s *Server) (out []route) {
 	for _, rt := range s.routes() {
 		if rt.need.published() {
+			out = append(out, rt)
+		}
+	}
+	return out
+}
+
+func isPage(n need) bool { return n == needPage || n == needWeb }
+
+// pageRoutes are the published routes a browser shows. The others are asked in oauth_test.go what these are asked here.
+func pageRoutes(s *Server) (out []route) {
+	for _, rt := range publishedRoutes(s) {
+		if isPage(rt.need) {
 			out = append(out, rt)
 		}
 	}
@@ -180,15 +193,15 @@ func TestWeb_공개_주소가_없으면_화면은_없고_나머지는_그대로�
 	w := newWeb(t)
 	token, _, d := w.deviceOf("하영")
 	n := 0
-	for _, rt := range pageRoutes(w.server) {
+	for _, rt := range publishedRoutes(w.server) {
 		method, p := pathOf(rt.pattern, d.ID)
 		n++
 		if st, _ := w.do(method, p, "", nil, nil); st != 404 {
 			t.Errorf("%s: %d", rt.pattern, st)
 		}
 	}
-	if n < 12 {
-		t.Errorf("화면의 길이 %d개뿐이다", n)
+	if n < 19 {
+		t.Errorf("공개 주소의 길이 %d개뿐이다", n)
 	}
 	if st, _ := w.do("GET", cloudapi.PathHealth, "", nil, nil); st != 200 {
 		t.Errorf("healthz %d", st)
@@ -210,7 +223,7 @@ func TestWeb_화면은_공개_주소의_Host만_받고_v1과_healthz는_가리�
 	if w.Code != 200 {
 		t.Errorf("v1 %d", w.Code)
 	}
-	for _, rt := range pageRoutes(p.server) {
+	for _, rt := range publishedRoutes(p.server) {
 		method, at := pathOf(rt.pattern, d.ID)
 		for _, host := range []string{"127.0.0.1:8377", "evil.example.com", ""} {
 			a := ask{method: method, path: at, change: func(r *http.Request) { r.Host = host }}
@@ -221,7 +234,11 @@ func TestWeb_화면은_공개_주소의_Host만_받고_v1과_healthz는_가리�
 			if w.Code != 421 {
 				t.Errorf("%s Host %q: %d", rt.pattern, host, w.Code)
 			}
-			wantHeaders(t, w)
+			if isPage(rt.need) {
+				wantHeaders(t, w)
+			} else if w.Header().Get("Content-Type") != "application/json; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: 머리글 %v", rt.pattern, w.Header())
+			}
 			if len(w.Result().Cookies()) != 0 {
 				t.Errorf("%s: 쿠키를 줬다", rt.pattern)
 			}
@@ -300,7 +317,7 @@ func TestWeb_GET은_아무것도_바꾸지_않는다(t *testing.T) {
 	u, c := p.signedIn("하영")
 	_, d := connect(t, p.accounts, u.ID, "노트북")
 	before := p.rows()
-	for _, rt := range pageRoutes(p.server) {
+	for _, rt := range publishedRoutes(p.server) {
 		if method, at := pathOf(rt.pattern, d.ID); method == "GET" {
 			p.get(at+"?access=read&user=x&password=y&done=ended&id="+d.ID, c)
 		}

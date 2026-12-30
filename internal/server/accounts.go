@@ -33,9 +33,15 @@ import (
 //   - 토큰과 연결 코드는 만든 순간 한 번만 보이고 해시만 남는다. 토큰은 무작위 32바이트라 소금이나 느린 해시가 필요 없다.
 //   - 코드는 10분 동안 한 번만 쓴다. 쓰기와 기기 만들기가 한 트랜잭션이라 같은 코드로 기기 둘이 생기지 않는다.
 //   - 누구인지는 토큰만 정한다(Authenticate). 멈춘 계정, 끊은 기기, 틀린 토큰은 까닭을 가리지 않고 같은 오류다.
-//   - 연결의 요청으로 계정을 바꾸는 길은 Identity를 받는 메서드(CodeFrom, RevokeFrom)뿐이다. 바꾸는 트랜잭션 안에서 지금의 권한을
-//     다시 읽는다: 요청을 확인한 뒤에 권한이 낮아졌으면 바꾸지 못한다. 계정 id만 받는 메서드는 권한을 보지 않으므로 서버의
-//     명령만 쓴다. 비밀번호와 웹 로그인, 웹에서 연결을 바꾸는 길은 logins.go에 있다.
+//   - 밖에서 온 요청으로 계정을 바꾸는 메서드는 부른 쪽이 가진 것을 받고, 바꾸는 트랜잭션 안에서 그것을 다시 확인한다. 확인하는
+//     것이 다섯 가지다.
+//       Identity(/v1의 연결): CodeFrom, RevokeFrom. 지금의 권한을 다시 읽는다. 요청을 확인한 뒤에 낮아졌으면 바꾸지 못한다.
+//       연결 코드: Connect.
+//       허락 코드, 앱이나 컴퓨터의 토큰: Redeem, Refresh, EndToken(grants.go). 가진 것 자체가 증거라 권한은 보지 않는다. 읽기
+//       전용인 연결도 스스로 갱신하고 끝낼 수 있다.
+//       이름과 비밀번호, 비밀번호 코드: Login과 그 User를 받는 StartSession, StartConsent, 그리고 SetPassword(logins.go).
+//       웹 로그인: ChangeAccess, EndConnection, EndSession(logins.go), Allow(grants.go).
+//     바꾸는 메서드 가운데 계정 id만 받는 것은 부른 쪽을 확인하지 않으므로 서버의 명령만 쓴다.
 //   - 이름은 nameKey의 한 꼴로 견준다. 같은 글자를 풀어 보내는 컴퓨터와 모아 보내는 컴퓨터가 있다.
 //   - 읽기 전용으로 낮추거나 끊은 연결이 만든 코드는 그때 함께 지운다. 남으면 그 코드로 쓰는 연결을 새로 만들 수 있다.
 //
@@ -90,6 +96,8 @@ const (
 	auditDeviceAdded   = "device.added"
 	auditDeviceRevoked = "device.revoked"
 	auditDeviceAccess  = "device.access"
+	auditDeviceRenewed = "device.renewed" // 있던 컴퓨터가 다시 로그인해 토큰을 바꿨다
+	auditGrantReused   = "grant.reused"   // 쓴 코드나 갱신 토큰이 다시 와서 연결을 끊었다
 	auditPasswordCode  = "password.code"
 	auditPasswordSet   = "password.set"
 )
@@ -703,10 +711,15 @@ func (a *Accounts) Authenticate(token string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	if now := a.Now().UnixMilli(); now-used >= usedAtMinimum.Milliseconds() {
-		_, _ = a.db.Exec(`UPDATE devices SET used_at=? WHERE id=?`, now, id.Device) // 알림용이다: 적지 못해도 요청은 된다
-	}
+	a.touch(id.Device, used)
 	return id, nil
+}
+
+// touch writes down that device was used now, when used, the last time that was written, is long enough ago.
+func (a *Accounts) touch(device string, used int64) {
+	if now := a.Now().UnixMilli(); now-used >= usedAtMinimum.Milliseconds() {
+		_, _ = a.db.Exec(`UPDATE devices SET used_at=? WHERE id=?`, now, device) // 알림용이다: 적지 못해도 요청은 된다
+	}
 }
 
 // Devices are the connections of an account, the revoked ones with them, oldest first.
@@ -753,9 +766,13 @@ func (a *Accounts) setAccess(tx *sql.Tx, user, device string, access Access) err
 	return a.note(tx, user, device, auditDeviceAccess)
 }
 
-// dropCodesOf deletes the connect codes device made and nobody used yet.
+// dropCodesOf deletes the codes nobody used yet that would undo what is done to device: the connect codes it made, and those
+// of a consent that would give it a new token and access (auth_codes).
 func dropCodesOf(tx *sql.Tx, device string) error {
-	_, err := tx.Exec(`DELETE FROM connect_codes WHERE made_by=? AND used_at=0`, device)
+	if _, err := tx.Exec(`DELETE FROM connect_codes WHERE made_by=? AND used_at=0`, device); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM auth_codes WHERE device_id=? AND used_at=0`, device)
 	return err
 }
 

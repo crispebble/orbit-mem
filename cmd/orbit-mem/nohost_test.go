@@ -20,6 +20,7 @@ var execAllowed = map[string]string{
 	"cmd/orbit-mem/update_cmd.go":     "runs the new orbit-mem's install after update replaced the binary (to match the host plugins); not a model run",
 	"cmd/orbit-mem/detach_unix.go":    "detaches that orbit-mem backup auto process from the hook",
 	"cmd/orbit-mem/detach_windows.go": "detaches that orbit-mem backup auto process from the hook",
+	"cmd/orbit-mem/login_cmd.go":      "opens the login page in the person's browser (open, xdg-open, rundll32), the address as one argument; not a model run",
 	"internal/pack/runner.go":         "runs the encoder of the search model pack the user installed (orbit-mem-encoder): on this computer it turns the text of a memory into a vector for finds, and it writes no text",
 }
 

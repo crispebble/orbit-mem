@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,64 @@ func TestServerCLI_틀린_공개_주소로는_켜지_않는다(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "server.db")); err == nil {
 		t.Error("시작하지 않았는데 계정 DB를 만들었다")
+	}
+}
+
+func TestServerCLI_틀린_앱으로는_켜지_않는다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	dir := t.TempDir()
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	for _, x := range [][2]string{{"--app", "http://app.example.com/client.json"}, {"--app", "my-app"}, {"--app-id", "my-app"},
+		{"--app-id", "my-app=http://app.example.com/cb"}, {"--app-id", "orbit-mem-cli=https://app.example.com/cb"}} {
+		if r := do("serve", "--listen", "127.0.0.1:0", "--public-url", "https://mem.example.com", "--app-id", "good=https://app.example.com/cb", x[0], x[1]); r.code != 1 || !strings.Contains(r.err, x[0]) {
+			t.Errorf("%v: %+v", x, r)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "server.db")); err == nil {
+		t.Error("시작하지 않았는데 계정 DB를 만들었다")
+	}
+}
+
+// 명령에 적은 앱만 허락 화면에 닿는다.
+func TestServe_적은_앱을_믿는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	dir := t.TempDir()
+	s, err := server.OpenAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unread = "https://127.0.0.1:1/client.json" // 아무도 듣지 않는 포트라 읽지 못한다
+	at := "http://" + l.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs bytes.Buffer
+	ended := make(chan error, 1)
+	o := options{data: dir, publicURL: at, apps: []string{unread}, appIDs: []string{"one=https://app.example.com/cb", "two=http://localhost/cb"}}
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, o, l) }()
+	for id, x := range map[string]struct {
+		to     string
+		status int
+	}{"one": {"https://app.example.com/cb", 200}, "two": {"http://localhost:4000/cb", 200}, "three": {"https://app.example.com/cb", 400}, unread: {"https://app.example.com/cb", 503}} {
+		res, err := http.Get(at + "/oauth/authorize?" + url.Values{"client_id": {id}, "redirect_uri": {x.to}, "response_type": {"code"}, "resource": {at + "/mcp"},
+			"code_challenge": {strings.Repeat("a", 43)}, "code_challenge_method": {"S256"}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != x.status {
+			t.Errorf("%s: %d, 바라는 것 %d", id, res.StatusCode, x.status)
+		}
+	}
+	cancel()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	if !strings.Contains(logs.String(), "app "+unread+": ") {
+		t.Errorf("읽지 못한 까닭이 기록에 없다:\n%s", logs.String())
 	}
 }
 

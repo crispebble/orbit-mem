@@ -49,6 +49,9 @@ func (s *Server) upkeep(ctx context.Context, keep int) {
 			s.log.Printf("upkeep accounts backup: %v", err)
 		}
 	}
+	if err := s.accounts.dropExpired(); err != nil {
+		s.log.Printf("upkeep tokens: %v", err)
+	}
 	users, err := s.accounts.Users()
 	if err != nil {
 		s.log.Printf("upkeep: %v", err)

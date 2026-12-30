@@ -68,6 +68,14 @@ func (p *PublicURL) plain(host string) string {
 // serves says whether a request with this Host header came to the public address.
 func (p *PublicURL) serves(host string) bool { return p.plain(host) == p.host }
 
+// names says whether address, as an app writes it, is that of path here: the case of the letters of the host and the port the
+// scheme has anyway do not matter. The root is "" and "/".
+func (p *PublicURL) names(address, path string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == p.scheme && p.serves(u.Host) && u.User == nil && !strings.ContainsAny(address, "?#") &&
+		(u.EscapedPath() == path || path == "" && u.Path == "/")
+}
+
 // Option sets what a Server does beyond answering the devices.
 type Option func(*Server)
 

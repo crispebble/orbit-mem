@@ -1,12 +1,12 @@
 package server
 
 import (
+	"html"
+	"html/template"
 	"maps"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -17,8 +17,11 @@ import (
 //   - 폼이 보내는 값: 로그인은 user, password, decision=login|cancel. 고르기는 name, access=read|write,
 //     decision=connect|cancel. 그 밖의 값은 부르는 쪽이 Hidden에 담는다. 위의 이름이 Hidden에 있으면 화면이 빼고 낸다:
 //     숨긴 칸은 사람이 고른 값보다 앞에 보내진다. 오류로 답하지 않는 것은, 앱이 요청에 붙인 모르는 값은 무시해야 해서다.
-//   - 폼의 답은 돌아갈 곳으로 넘긴다(303). 브라우저는 넘겨받는 곳에도 form-action을 걸어서, 그 origin을 CSP에 더한다.
-//     CSP에 적지 못하는 주소면 브라우저가 말없이 막으므로 화면을 내지 않는다. 부르는 쪽은 canReturnTo로 먼저 묻는다.
+//   - 폼의 답은 303이 아니라 돌아갈 곳으로 스스로 넘어가는 화면이다(showReturn). 브라우저는 폼의 답이 넘기는 곳과 거기서 다시
+//     넘기는 곳에도 form-action을 걸어서, 303이면 앱이 한 번 더 넘길 때 사람이 말없이 이 화면에 남는다.
+//   - 돌아갈 주소는 부르는 쪽이 앱의 것인지, 쓸 수 있는 것인지(goodReturn) 확인해서 준다.
+//   - 이 컴퓨터로 돌아가는 연결이면 직접 시작했는지 보라고 알린다. 그 주소는 컴퓨터의 어느 프로그램이든 쓸 수 있어서, 누가
+//     부탁했는지 서버가 알 수 없다.
 //   - 토큰과 요청의 값은 주소가 아니라 숨긴 칸에 둔다. 이 브라우저에는 로그인을 남기지 않는다.
 
 const consentPath = "/oauth/authorize"
@@ -39,6 +42,7 @@ type consentData struct {
 	consentPage
 	Login, Writes bool
 	Where, User   string
+	Own           bool   // 사람의 컴퓨터로 돌아간다
 	Action        string // 폼을 보내는 길
 }
 
@@ -55,19 +59,13 @@ func (s *Server) showConsent(w http.ResponseWriter, r *http.Request, c consentPa
 }
 
 func (s *Server) consent(w http.ResponseWriter, r *http.Request, d consentData, err error) {
-	if !canReturnTo(d.ReturnTo) {
-		setPageHeaders(w.Header(), "")
-		s.showProblem(w, r, http.StatusBadRequest, "web.problem.return_to")
-		return
-	}
-	setPageHeaders(w.Header(), formTarget(d.ReturnTo))
 	d.Hidden = maps.Clone(d.Hidden) // 부르는 쪽의 것은 그대로 둔다
 	for _, name := range consentFields {
 		delete(d.Hidden, name)
 	}
 	d.Action = consentPath
 	v := newView(r, "web.consent.title")
-	d.Where = v.returnPlace(d.ReturnTo)
+	d.Where, d.Own = v.returnPlace(d.ReturnTo)
 	v.Data = d
 	s.showForm(w, r, "consent", v, err)
 }
@@ -78,49 +76,40 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
 }
 
-// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (loopback and the
-// addresses that open an app on it).
-func (v *view) returnPlace(to string) string {
-	u, err := url.Parse(to)
-	if err != nil || u.Scheme != "https" && u.Scheme != "http" || loopback(u.Hostname()) {
-		return v.T("web.consent.this_computer")
-	}
-	return u.Hostname()
-}
-
-// canReturnTo says whether the consent page can send the person back to the address to: a browser follows the answer to
-// its form only to a place its CSP names. It is false for a host with characters a CSP source has none of (an underscore,
-// letters outside ASCII), for schemes that run or open what is in them, and for an address without a scheme. It says
-// nothing of whether the address is one of a trusted app.
-func canReturnTo(to string) bool { return formTarget(to) != "" }
-
-var schemePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
-
-// formTarget is the source that form-action needs for a redirect to the address to, "" when to is not one a source can be
-// written for. 값이 머리글에 들어가므로 정해 둔 글자만 지난다.
-func formTarget(to string) string {
+// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (own) with the name
+// the address has for it.
+func (v *view) returnPlace(to string) (place string, own bool) {
 	u, err := url.Parse(to)
 	if err != nil {
-		return ""
+		return "", true
 	}
-	switch u.Scheme {
-	case "http", "https":
-		host, port := strings.ToLower(u.Hostname()), u.Port()
-		if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() {
-			return u.Scheme + ":" // CSP의 주소 꼴에는 IPv6를 적지 못한다
-		}
-		if !hostPattern.MatchString(host) {
-			return ""
-		}
-		if port != "" {
-			host = net.JoinHostPort(host, port)
-		}
-		return u.Scheme + "://" + host
-	case "", "javascript", "data", "vbscript", "file", "blob":
-		return ""
+	if loopback(u.Hostname()) {
+		return v.T("web.consent.this_computer", strings.TrimSuffix(u.Host, ":"+u.Port())), true
 	}
-	if !schemePattern.MatchString(u.Scheme) {
-		return ""
-	}
-	return u.Scheme + ":"
+	return u.Hostname(), false
+}
+
+// ending is how a request for a connection ended, as the page that leads back to the app says it.
+type ending struct{ title, next string }
+
+var (
+	endAllowed   = ending{"web.return.allowed", "web.return.allowed_next"}
+	endCancelled = ending{"web.return.cancelled", "web.return.cancelled_next"}
+	endRefused   = ending{"web.return.refused", "web.return.refused_next"}
+)
+
+type returnData struct {
+	Next string
+	Link template.HTMLAttr // 돌아갈 주소의 href
+}
+
+// showReturn answers a form with a page that goes on to the address to by itself, and has a link to it for a browser that
+// does not. to is made of the characters of an address only (goodReturn), so the header has it as it is: a browser reads
+// all that follows "url=" as the address when it does not begin with a quote.
+func (s *Server) showReturn(w http.ResponseWriter, r *http.Request, to string, e ending) {
+	v := newView(r, e.title)
+	// 템플릿에 주소로 넘기면 따옴표와 괄호를 %로 바꿔 다른 주소가 된다. 그래서 속성을 여기서 만든다
+	v.Data = returnData{Next: v.T(e.next), Link: template.HTMLAttr(`href="` + html.EscapeString(to) + `"`)}
+	w.Header().Set("Refresh", "0; url="+to)
+	s.show(w, http.StatusOK, "return", v)
 }
