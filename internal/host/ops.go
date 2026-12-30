@@ -22,17 +22,18 @@ import (
 // call is one operation's state: the store it opened, the session's place and the records it
 // leaves for after the result.
 type call struct {
-	svc      *Service
-	req      Request
-	opts     Options
-	cfg      config.Config
-	deadline time.Time
-	store    *memory.Store // 이 실행 파일이 읽는 판(ok)으로 열었을 때만
-	cloud    *inject.Cloud // 클라우드 사본. 연결하지 않았거나 읽지 못하면 없다
-	p        project.Project
-	folder   place.Folder
-	request  string // 사람이 쓴 요청 글(recall 판정 뒤): 사용 사건의 「빈 요청」 판정이 본다
-	after    []func()
+	svc       *Service
+	req       Request
+	opts      Options
+	cfg       config.Config
+	deadline  time.Time
+	store     *memory.Store // 이 실행 파일이 읽는 판(ok)으로 열었을 때만
+	cloud     *inject.Cloud // 클라우드 사본. 연결하지 않았거나 읽지 못하면 없다
+	cloudAway bool          // 연결했지만 사본을 읽지 못한다
+	p         project.Project
+	folder    place.Folder
+	request   string // 사람이 쓴 요청 글(recall 판정 뒤): 사용 사건의 「빈 요청」 판정이 본다
+	after     []func()
 }
 
 func (c *call) late() bool { return !time.Now().Before(c.deadline) }
@@ -83,13 +84,18 @@ func (c *call) close() {
 // not there yet, or of a schema this binary does not read, is left out: the sync brings it up to date.
 func (c *call) openCloud() {
 	ask := c.svc.setup.Cloud
-	if ask == nil || c.late() {
+	if ask == nil {
+		return
+	}
+	if c.late() { // 연결을 확인할 시간이 없다: 옮긴 기억이 있을 수 있는 것으로 본다
+		c.cloudAway = true
 		return
 	}
 	where, ok := ask()
 	if !ok {
 		return
 	}
+	c.cloudAway = true // 열리면 아래에서 지운다
 	s, info, err := memory.OpenRead(where.DB)
 	if err != nil {
 		return
@@ -101,7 +107,7 @@ func (c *call) openCloud() {
 	c.setUp(s)
 	s.LocalFiles = false // 사본의 기억이 적은 파일은 다른 기기의 것일 수 있다
 	s.Beside, c.store.Beside = c.store, s
-	c.cloud = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device)}
+	c.cloud, c.cloudAway = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device)}, false
 }
 
 func (c *call) compute(op string) (any, *Error) {
@@ -500,10 +506,7 @@ func (c *call) context() (any, *Error) {
 	}
 	c.locate()
 	c.openCloud()
-	inj := inject.SessionBundleWith(c.store, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
-	if c.cloud != nil {
-		inj = inject.Join(inj, inject.CloudBundle(c.store, *c.cloud, c.cfg, c.folder, c.req.Host, c.req.Session, inj))
-	}
+	inj := inject.SessionBundles(c.store, c.cloud, c.cloudAway, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
 	c.shown(memory.EventInjectSessionStart, inj)
 	c.activity(memory.ActivityStart, "")
 	if u := c.svc.setup.Upkeep; u != nil {

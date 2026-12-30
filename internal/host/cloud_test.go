@@ -155,3 +155,39 @@ func TestCloud_사본을_읽지_못하면_로컬만_회상한다(t *testing.T) {
 		}
 	}
 }
+
+// 옮긴 핵심은 사본을 읽지 못하는 때에 이어 열어도 빠지지 않는다.
+func TestCloud_사본을_읽지_못하면_옮긴_핵심이_든_묶음을_그대로_준다(t *testing.T) {
+	e := newEnv(t)
+	local, replica := e.store(), e.withCloud()
+	moved := rule("배포 점검은 두 사람이 한다", "배포 점검")
+	a := save(t, local, moved)
+	if _, err := local.Pin(a.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	ad := e.adapter("s-1")
+	start := ad.recall(host.OpContext, nil)
+	if !slices.Contains(start.MemoryIDs, a.ID) {
+		t.Fatalf("시작:\n%s", start.Text)
+	}
+	list, err := local.Export(memory.StateCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range list {
+		if _, err := replica.ImportWith(m, "올리기", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := local.MoveOut([]string{a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Wait()
+	e.svc = host.New(host.Setup{DB: e.db, LocalFiles: true, Cloud: func() (host.Cloud, bool) {
+		return host.Cloud{DB: filepath.Join(t.TempDir(), "none.db")}, true
+	}})
+	t.Cleanup(e.svc.Wait)
+	if again := e.adapter("s-1").recall(host.OpContext, map[string]any{"source": "resume"}); again.Text != start.Text {
+		t.Fatalf("이어 열기:\n%q\n원래:\n%q", again.Text, start.Text)
+	}
+}

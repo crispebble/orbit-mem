@@ -7,11 +7,11 @@ package inject
 //   - 글자 수와 줄 수는 두 공간을 합쳐 한 공간일 때와 같다.
 //   - 두 공간에 같은 자리의 주제가 있으면 로컬 것만 보인다.
 //   - 세션 묶음과 표시는 넣을 때 그 기억이 있던 DB에 남고, 사본을 지우면 사본의 것은 함께 없어진다. 기억은 그 뒤에 다른
-//     DB로 옮겨질 수 있다(cloud push): 정정·무효 줄은 두 DB의 표시를 함께 보고, 자기 DB에 없는 기억은 다른 DB에서 찾으며,
-//     지운 기록이 있을 때만 지웠다고 한다(sessionNews, heldBy).
+//     DB로 옮겨질 수 있다(cloud push): 정정·새 기억·핵심 줄과 저장된 묶음의 판정은 두 DB를 하나로 본다(both.go).
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/config"
@@ -68,14 +68,20 @@ func (sp *requestSpace) shadow(own *requestSpace) {
 // core layers and what changed there, in the room own left. It is kept in the cloud space's store as the other is in
 // its own, so a resumed session gets the same bytes from both. s is the store own is from.
 func CloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, host, session string, own Injection) Injection {
-	form := bundleForm{limit: MaxSessionStartRunes - own.Chars - 1, cloud: true, told: strings.Contains(own.Text, strings.TrimSpace(findLine))}
+	return cloudBundle(s, c, cfg, f, host, session, own, bundleForm{})
+}
+
+// cloudBundle is CloudBundle with what SessionBundles judged of the saved bundles (judged).
+func cloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, host, session string, own Injection, judged bundleForm) Injection {
+	form := bundleForm{limit: MaxSessionStartRunes - own.Chars - 1, cloud: true, told: strings.Contains(own.Text, strings.TrimSpace(findLine)),
+		judged: judged.judged, lapsed: judged.lapsed, joint: judged.joint, startedAt: judged.startedAt}
 	if form.limit <= 0 {
 		return Injection{MemoryIDs: []string{}}
 	}
 	form.skip = func() func(memory.Memory) bool {
 		var seats map[string]bool
 		return func(m memory.Memory) bool {
-			if s.Exists(m.ID) {
+			if s.Exists(m.ID) || slices.Contains(own.MemoryIDs, m.ID) { // 옮기기 전에 저장한 묶음에 이미 실렸다
 				return true
 			}
 			if m.Topic == "" {
@@ -121,4 +127,34 @@ func Join(own, cloud Injection) Injection {
 	out.MemoryIDs = append(append([]string{}, own.MemoryIDs...), cloud.MemoryIDs...)
 	out.ChangesShown += cloud.ChangesShown
 	return out
+}
+
+// SessionBundles is SessionBundleWith of both spaces joined, as the host runs it; c nil is no replica to read, and
+// away says that this computer is connected all the same (the replica cannot be opened now). The saved bundles of
+// a resumed session are judged together (both.bundleStands): when a memory of either lapsed, both are made anew, so
+// the session gets what a new one would.
+func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f place.Folder, host, session string, notes func() []string) Injection {
+	form := bundleForm{limit: MaxSessionStartRunes}
+	if session != "" {
+		if text, ids, ok := s.SessionBundle(host, session); ok {
+			stores, saved := []*memory.Store{s}, [][]string{ids}
+			if c != nil {
+				_, cloudIDs, _ := c.Store.SessionBundle(host, session)
+				stores, saved = append(stores, c.Store), append(saved, cloudIDs)
+			}
+			lapsed, unknown := readAsOne(stores...).bundleStands(saved, away)
+			if unknown && runes(text) <= form.limit { // 옮긴 기억일 수 있다: 빼지 않는다. 한도를 넘는 묶음은 주지 않는다
+				return savedBundle(text, ids)
+			}
+			form.judged, form.lapsed, form.joint = true, lapsed, c != nil
+			if c != nil && !lapsed { // 다시 만드는 때에는 두 공간의 원장 자리가 함께 지금이 된다
+				form.startedAt = s.SessionBundleAt(host, session)
+			}
+		}
+	}
+	inj := bundleIn(s, cfg, f, host, session, notes, form)
+	if c != nil {
+		inj = Join(inj, cloudBundle(s, *c, cfg, f, host, session, inj, form))
+	}
+	return inj
 }

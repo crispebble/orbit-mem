@@ -103,7 +103,7 @@ func TestPromptNews_클라우드로_옮긴_기억은_아무것도_알리지_않�
 		}
 	}
 	saved, _, _ := own.SessionBundle("claude", "s1")
-	if b := start(t, own, c); b.Text != saved {
+	if b := resume(t, own, &c); b.Text != saved {
 		t.Fatalf("이어 연 세션의 묶음이 달라졌습니다:\n%s\n---\n%s", b.Text, saved)
 	}
 	if p := askBoth(t, own, &c); p.Text != "" {
@@ -285,5 +285,218 @@ func TestPromptNews_두_곳에_있는_기억을_치우면_무효_줄을_한_번�
 	}
 	if p := askBoth(t, own, &c); len(voidOf(p.Text)) != 0 {
 		t.Fatalf("두 번 알렸습니다:\n%s", p.Text)
+	}
+}
+
+// resume is the session start of s1 again, as the host runs it.
+// A nil c is a replica that cannot be opened.
+func resume(t *testing.T, own *memory.Store, c *Cloud) Injection {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	return SessionBundles(own, c, c == nil, config.Default(), folder(here), "claude", "s1", nil)
+}
+
+// twoCore is a session that started with two core memories of this computer, both moved since.
+func twoCore(t *testing.T) (own *memory.Store, c Cloud, a, b memory.Memory, saved string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	own = store(t)
+	c = cloudOf(t, own)
+	a = pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	b = pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	saved = resume(t, own, &c).Text
+	later(own, time.Hour)
+	move(t, own, c, a.ID, b.ID)
+	return own, c, a, b, saved
+}
+
+func TestSessionBundles_옮긴_핵심_하나가_바뀌면_두_공간을_함께_다시_만든다(t *testing.T) {
+	own, c, a, b, _ := twoCore(t)
+	later(own, time.Hour)
+	if _, err := c.Store.SetState(b.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		got := resume(t, own, &c)
+		if !slices.Contains(got.MemoryIDs, a.ID) || slices.Contains(got.MemoryIDs, b.ID) || strings.Count(got.Text, a.ID) != 1 {
+			t.Fatalf("이어 열기 %d: %v\n%s", i+1, got.MemoryIDs, got.Text)
+		}
+	}
+}
+
+func TestSessionBundles_이_컴퓨터의_핵심이_바뀌어도_옮긴_핵심이_남는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	b := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	resume(t, own, &c)
+	later(own, time.Hour)
+	move(t, own, c, a.ID)
+	if _, err := own.SetState(b.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	if got := resume(t, own, &c); !slices.Contains(got.MemoryIDs, a.ID) || slices.Contains(got.MemoryIDs, b.ID) {
+		t.Fatalf("%v\n%s", got.MemoryIDs, got.Text)
+	}
+}
+
+func TestSessionBundles_사본을_열지_못하면_저장된_묶음을_그대로_준다(t *testing.T) {
+	own, c, a, _, saved := twoCore(t)
+	for i := range 2 {
+		got := resume(t, own, nil)
+		if got.Text != saved || !slices.Contains(got.MemoryIDs, a.ID) {
+			t.Fatalf("사본 없이 %d: %q\n원래: %q", i+1, got.Text, saved)
+		}
+	}
+	if got := resume(t, own, &c); got.Text != saved {
+		t.Fatalf("다시 열린 뒤:\n%s", got.Text)
+	}
+}
+
+func TestPromptNews_이_세션이_저장한_기억을_옮겨도_새_기억이_아니다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	start(t, own, c)
+	later(own, time.Hour)
+	out, err := own.Save(memory.SaveInput{Kind: memory.KindRule, Title: "회의록은 그날 올린다", Topic: "회의록", Session: "s1",
+		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "회의록은 그날 올린다"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if touched, _ := own.TouchedBySession("claude", "s1"); !touched[out.ID] {
+		t.Fatal("준비가 어긋났습니다: 이 세션의 저장이 아닙니다")
+	}
+	move(t, own, c, out.ID)
+	if p := askBoth(t, own, &c); p.Text != "" {
+		t.Fatalf("%s", p.Text)
+	}
+}
+
+func TestPromptNews_전부터_있던_기억은_고치거나_고정해_옮겨도_새_기억이_아니다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	edited := save(t, own, memory.KindRule, "우산 꽂이는 현관 왼쪽에 둔다", "", memory.ScopeGlobal, true)
+	start(t, own, c)
+	core := pinned(t, c.Store, memory.SaveInput{Title: "답은 존댓말로 한다"}) // 다른 컴퓨터의 것: 묶음 뒤에 생겼다
+	later(own, time.Hour)
+	ask := func() string { return askBoth(t, own, &c).Text }
+	ask()
+	body := "현관 왼쪽이다"
+	if _, err := own.Update(memory.UpdateInput{ID: edited.ID, Body: &body}); err != nil {
+		t.Fatal(err)
+	}
+	move(t, own, c, edited.ID)
+	if got := ask(); strings.Contains(got, edited.ID) || strings.Contains(got, core.ID) {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 서버는 들여온 뒤에 핵심에 올려 고친 시각이 올린 때가 된다. 묶음에 없는 고정 기억도 새 기억이 아니다.
+func TestPromptNews_세션_전의_기억을_고정해_옮겨도_새_기억이_아니다(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		own := store(t)
+		c := cloudOf(t, own)
+		old := save(t, own, memory.KindRule, "결제는 두 번 확인한다", "", memory.ScopeGlobal, true)
+		start(t, own, c)
+		later(own, time.Hour)
+		if _, err := own.Pin(old.ID, memory.Who{Session: "s-other"}); err != nil {
+			t.Fatal(err)
+		}
+		if moved {
+			move(t, own, c, old.ID)
+		}
+		if got := askBoth(t, own, &c).Text; strings.Contains(got, "새 기억") {
+			t.Fatalf("옮김 %v:\n%s", moved, got)
+		}
+	}
+}
+
+func TestPromptNews_다른_세션이_고친_핵심이_곧바로_옮겨져도_바뀜을_알린다(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		own := store(t)
+		c := cloudOf(t, own)
+		a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+		start(t, own, c)
+		later(own, time.Hour)
+		body := "어떤 때에도"
+		if _, err := own.Update(memory.UpdateInput{ID: a.ID, Body: &body, Who: memory.Who{Actor: memory.ActorAI, Channel: memory.ChannelConversation, Session: "s-other", UserQuote: "어떤 때에도"}}); err != nil {
+			t.Fatal(err)
+		}
+		if moved {
+			move(t, own, c, a.ID)
+		}
+		if got := askBoth(t, own, &c).Text; strings.Count(got, "상시 핵심 바뀜") != 1 {
+			t.Fatalf("옮김 %v:\n%s", moved, got)
+		}
+		if got := askBoth(t, own, &c).Text; got != "" {
+			t.Fatalf("옮김 %v 두 번:\n%s", moved, got)
+		}
+	}
+}
+
+func TestPromptNews_옛_버전만_옮겨도_이_컴퓨터의_후계로_정정한다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	old := pinned(t, own, memory.SaveInput{Title: "보고는 영어로 쓴다", Topic: "보고 언어"})
+	start(t, own, c)
+	later(own, time.Hour)
+	cur := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다", Topic: "보고 언어"})
+	move(t, own, c, old.ID)
+	got := askBoth(t, own, &c).Text
+	if !strings.Contains(got, "- 정정:") || !strings.Contains(got, cur.ID) || len(voidOf(got)) != 0 {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 연결하기 전에 시작한 세션은 이어 열 때 사본의 묶음을 처음 받는다. 그 앞의 핵심 바뀜은 그래도 알린다.
+func TestPromptNews_시작_뒤에_연결해_이어_열어도_그_전의_핵심_바뀜을_알린다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	resume(t, own, nil)
+	later(own, time.Hour)
+	move(t, own, c, a.ID)
+	later(own, time.Hour)
+	body := "어떤 때에도" // 서버에서 고쳤다
+	if _, err := c.Store.Update(memory.UpdateInput{ID: a.ID, Body: &body, Who: by("s-other", body)}); err != nil {
+		t.Fatal(err)
+	}
+	later(own, time.Hour)
+	resume(t, own, &c)
+	if got := askBoth(t, own, &c).Text; strings.Count(got, "상시 핵심 바뀜") != 1 {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestPromptNews_시작_뒤에_저장한_고정_기억은_옮겨도_새_기억이다(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		own := store(t)
+		c := cloudOf(t, own)
+		resume(t, own, nil)
+		later(own, time.Hour)
+		m := save(t, own, memory.KindRule, "결제는 두 번 확인한다", "", memory.ScopeGlobal, true)
+		if _, err := own.Pin(m.ID, memory.Who{}); err != nil {
+			t.Fatal(err)
+		}
+		if moved {
+			move(t, own, c, m.ID)
+		}
+		if got := askBoth(t, own, &c).Text; !strings.Contains(got, "- 새 기억:") || !strings.Contains(got, m.ID) {
+			t.Fatalf("옮김 %v:\n%s", moved, got)
+		}
+	}
+}
+
+// 연결이 없으면 지운 기록 없이 없어진 기억(백업 복구, disconnect --drop)은 전처럼 묶음에서 빠진다.
+func TestSessionBundles_연결이_없으면_없어진_기억은_전처럼_뺀다(t *testing.T) {
+	own := store(t)
+	a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	b := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	SessionBundle(own, config.Default(), folder(here), "claude", "s1")
+	if _, err := own.MoveOut([]string{b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := SessionBundle(own, config.Default(), folder(here), "claude", "s1"); !slices.Equal(got.MemoryIDs, []string{a.ID}) {
+		t.Fatalf("%v\n%s", got.MemoryIDs, got.Text)
 	}
 }

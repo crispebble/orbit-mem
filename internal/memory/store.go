@@ -54,8 +54,7 @@ type Store struct {
 	RemovalRoom func(used int64) error
 	// Beside is a store whose memories are looked for with this one's and shown in one list: the scores of a find then
 	// weigh the words by the memories of both, so those of the two can be compared (beside.go). Set on both, before the
-	// first find; one operation uses the two, one at a time. A memory of a session bundle that this store no longer
-	// has is looked for there too: it may have been moved (internal/inject).
+	// first find; one operation uses the two, one at a time.
 	Beside  *Store
 	counted *wordCounts
 	// LearnSkips, when set, is asked once for each look at the sessions a learning cleanup may read; what it gives says of
