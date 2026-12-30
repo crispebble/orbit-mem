@@ -6,6 +6,8 @@
 # 지키는 것:
 #   - 사람이 적은 설정을 말없이 바꾸거나, 포트를 적힌 것보다 넓게 열지 않는다. 할 수 없으면 까닭을 말하고 아무것도 바꾸지 않는다.
 #   - 고른 주소는 deploy/.env의 ORBIT_DOMAIN이나 ORBIT_IP 하나로만 적는다. docker compose를 직접 써도 같은 값이 쓰인다.
+#   - IP 주소의 링크나 주소를 보일 때, 포트를 연 곳이 그 주소와 달라 닿지 않을 수 있으면 알린다. 좁게 열던 포트가 넓게 열리게 되는
+#     때도 알린다.
 #   - 링크는 지금 도는 서버의 것만 보인다. 앞서 켠 때의 링크가 기록에 남아 있어도 보이지 않는다.
 #   - 서버의 상태와 기록은 컨테이너 안에서, 프로젝트 이름으로만 묻는다. 밖에서 연 포트로 물으면 서버가 거절할 수 있다.
 #   - 아무것도 설치하지 않고, 데이터 볼륨을 지우는 명령을 쓰지 않는다.
@@ -14,7 +16,7 @@ set -eu
 case "${LANG:-}" in ko*) KO=1 ;; *) KO= ;; esac
 LC_ALL=C # 글자의 범위([a-z])가 언어마다 다르다
 export LC_ALL
-unset COMPOSE_FILE # 있으면 프로젝트 이름으로 물을 때도 그 파일을 읽는다
+unset COMPOSE_FILE # 있으면 프로젝트 이름으로 묻는 exec도 그 파일을 읽는다(logs와 restart는 -p가 있으면 읽지 않는다)
 
 DEPLOY="$(cd "$(dirname "$0")" && pwd)"
 ENV_FILE="$DEPLOY/.env"
@@ -114,10 +116,13 @@ ask() {
 	done
 }
 
+BOM=$(printf '\357\273\277')
+# env_text는 deploy/.env의 글이다. 편집기가 앞에 붙인 BOM은 뺀다: 첫 줄을 읽지 못하면 ORBIT_BIND가 빠져 포트가 넓게 열린다.
+env_text() { sed "1s/^$BOM//" "$ENV_FILE"; }
 # saved는 deploy/.env에 적힌 값 하나를 보인다. 사람이 적은 따옴표와 뒤의 설명은 뺀다. Compose는 export를 붙인 줄과 :로 적은 줄도 읽는다.
 saved() {
 	[ -f "$ENV_FILE" ] || return 0
-	sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1[[:space:]]*[=:][[:space:]]*//p" "$ENV_FILE" | tail -n 1 |
+	env_text | sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1[[:space:]]*[=:][[:space:]]*//p" | tail -n 1 |
 		sed -e 's/^"\([^"]*\)".*/\1/' -e "s/^'\([^']*\)'.*/\1/" -e 's/[[:space:]]#.*//' -e 's/[[:space:]]*$//'
 }
 # usable은 적힌 값을 그대로 넘겨도 되는지 본다. 변수 참조(${BASE})는 Compose만 풀 수 있어, 글자 그대로 넘기면 다른 주소가 된다.
@@ -156,7 +161,8 @@ remember() {
 	if [ "$BIND" != "$WRITTEN" ]; then keys="$keys|BIND"; fi
 	rest=
 	if [ -e "$ENV_FILE" ]; then
-		rest=$(grep -Ev "^[[:space:]]*(export[[:space:]]+)?ORBIT_($keys)[[:space:]]*[=:]" "$ENV_FILE") || [ $? -eq 1 ] || not_saved
+		text=$(env_text) || not_saved
+		rest=$(printf '%s\n' "$text" | grep -Ev "^[[:space:]]*(export[[:space:]]+)?ORBIT_($keys)[[:space:]]*[=:]") || [ $? -eq 1 ] || not_saved
 	fi
 	{
 		if [ -n "$rest" ]; then printf '%s\n' "$rest"; fi
@@ -164,6 +170,9 @@ remember() {
 		if [ -n "$BIND" ] && [ "$BIND" != "$WRITTEN" ]; then printf 'ORBIT_BIND=%s\n' "$BIND"; fi
 	} 2>/dev/null > "$ENV_FILE" || not_saved
 	SAVED="$KEY=$VALUE"
+	if [ -n "$WRITTEN" ] && [ -z "$BIND" ]; then
+		say "$ENV_FILE에서 ORBIT_BIND=$WRITTEN 줄을 지웠습니다." "The line ORBIT_BIND=$WRITTEN was removed from $ENV_FILE."
+	fi
 	if [ -z "$WRITTEN" ] || [ -z "$BIND" ] || [ "$KEY" != ORBIT_IP ]; then return; fi
 	if [ "$BIND" != "$WRITTEN" ]; then
 		say "이 컴퓨터에서만 열리게 $ENV_FILE의 ORBIT_BIND를 $WRITTEN에서 $BIND로 바꿨습니다." \
@@ -207,6 +216,34 @@ bound_ip() {
 	[ -n "$SERVER" ] || return 0
 	docker inspect -f '{{range index .HostConfig.PortBindings "8377/tcp"}}{{println .HostIp}}{{end}}' "$SERVER" |
 		sed -n -e '1{/^0\.0\.0\.0$/d;/^::$/d;s/^[^[]*:.*$/[&]/;p;}'
+}
+# ip_up은 IP 구성의 서버를 다시 만드는 명령이다. 주소가 같으면 이 스크립트는 도는 서버를 다시 만들지 않아 함께 알린다.
+ip_up() {
+	printf "ORBIT_IP='%s' docker compose -f '%s'" "$VALUE" "$DEPLOY/compose.ip.yaml"
+	[ ! -e "$LOCAL" ] || printf " -f '%s'" "$LOCAL"
+	printf ' up -d'
+}
+# warn_widening은 지금 있는 서버가 좁게 연 8377번 포트를 모든 망에 열게 되면 알린다. ORBIT_BIND를 셸의 변수로만 주고 켠 서버가
+# 그렇다.
+warn_widening() {
+	[ "$KEY" = ORBIT_IP ] && [ -z "$BIND" ] || return 0
+	open=$(bound_ip)
+	[ -n "$open" ] || return 0
+	say "지금까지 ${open}에만 열던 8377번 포트가 모든 망에서 열립니다. 전처럼 좁게 열려면 $ENV_FILE에 ORBIT_BIND=$open 줄을 적고 다음을 돌리세요: $(ip_up)" \
+		"Port 8377 was open at $open only and now opens on every network. To keep it narrow, add the line ORBIT_BIND=$open to $ENV_FILE and run: $(ip_up)"
+}
+# warn_bind는 IP 주소의 링크나 주소가, 포트를 연 곳이 달라 닿지 않을 수 있으면 알린다. 공인 IP를 적고 사설 IP에 여는 구성은 닿을 수
+# 있어 열리지 않을 때의 일로 말한다.
+warn_bind() {
+	[ "$KEY" = ORBIT_IP ] || return 0
+	SERVER=$(container "$SERVICE")
+	open=$(bound_ip)
+	[ -n "$open" ] || return 0
+	address=$(printf '%s' "$VALUE" | tr 'A-Z' 'a-z')
+	[ "$address" != "$open" ] || return 0
+	case "$address $open" in 'localhost 127.'* | 'localhost [::1]') return 0 ;; esac
+	say "8377번 포트는 ${open}에만 열려 있습니다. 위 주소가 열리지 않으면 $ENV_FILE의 ORBIT_BIND를 고치거나 지운 뒤 다음을 돌리세요: $(ip_up)" \
+		"Port 8377 is open at $open only. If the address above does not open, change or remove ORBIT_BIND in $ENV_FILE and run: $(ip_up)"
 }
 started_at() {
 	id=$(container "$SERVICE")
@@ -294,6 +331,7 @@ turn_on() {
 		die "8377번 포트를 다른 프로그램이 쓰고 있어 아무것도 바꾸지 않았습니다. 그 프로그램을 멈춘 뒤 다시 돌리세요: $SELF" \
 			"Another program uses port 8377, so nothing was changed. Stop that program and run this again: $SELF"
 	fi
+	warn_widening
 	remember
 	say "서버를 켭니다." "Starting the server."
 	set -- -f "$DEPLOY/$FILE"
@@ -388,11 +426,13 @@ show() {
 	setup)
 		if [ -n "$PROXIED" ]; then show_proxy; fi
 		show_setup
+		warn_bind
 		say "링크를 잃었거나 시간이 지났으면 다시 돌리세요: $SELF" "If you lose the link or run out of time, run this again: $SELF" ;;
 	open)
 		if [ -n "$PROXIED" ] && [ -n "$CHANGED" ]; then show_proxy; fi
 		say "서버가 돌고 있습니다. 첫 설정은 끝났습니다." "The server is running. Its first setup is done."
 		printf '  %s\n' "$WANT"
+		warn_bind
 		if [ "$KEY" = ORBIT_IP ] && [ -z "$(loopback "$KEY=$VALUE")" ]; then warn_plain; fi
 		if [ -n "$CHANGED" ]; then
 			say "주소가 바뀌었습니다. 연결한 컴퓨터마다 돌리세요: orbit-mem login $WANT" "The address changed. Run this on every connected computer: orbit-mem login $WANT"
@@ -401,6 +441,7 @@ show() {
 	old)
 		say "첫 설정 링크가 없던 옛 버전의 서버가 돌고 있습니다." "An older version of the server is running, from before the setup link."
 		printf '  %s\n' "$WANT"
+		warn_bind
 		say "올리는 법: docs/server.md의 「새 버전으로 올리기」" "How to upgrade: docs/server.md" ;;
 	halted) show_halted >&2; exit 1 ;;
 	closed) die "다시 켰는데도 서버가 닫혀 있습니다. 기록을 보세요: $LOGS" "The server is still closed after a restart. Look at the log: $LOGS" ;;
@@ -451,9 +492,13 @@ main() {
 	choose_bind
 	case "$KEY" in ORBIT_IP) WANT="http://$VALUE:8377" ;; *) WANT="https://$VALUE" ;; esac
 	LOCAL="$DEPLOY/compose.local.yaml" # 사람이 명령이나 값을 더하는 파일이다(docs/server.md)
-	if [ "$KEY" = ORBIT_IP ] && [ -e "$LOCAL" ] && grep -v '^[[:space:]]*#' "$LOCAL" | grep -q ORBIT_DOMAIN; then
+	if [ "$KEY" = ORBIT_IP ] && local_uses ORBIT_DOMAIN; then
 		die "$LOCAL 파일이 도메인(ORBIT_DOMAIN)을 쓰고 있어 IP로 켜지 않았습니다. 그 파일을 IP에 맞게 고치거나 다른 이름으로 바꾼 뒤 다시 돌리세요." \
 			"$LOCAL uses the domain (ORBIT_DOMAIN), so the server was not started at an IP address. Change or rename that file and run this again."
+	fi
+	if [ "$KEY" = ORBIT_DOMAIN ] && local_uses ORBIT_IP; then
+		die "$LOCAL 파일이 IP(ORBIT_IP)를 쓰고 있어 도메인으로 켜지 않았습니다. 그 파일을 도메인에 맞게 고치거나 다른 이름으로 바꾼 뒤 다시 돌리세요." \
+			"$LOCAL uses the IP address (ORBIT_IP), so the server was not started at a domain. Change or rename that file and run this again."
 	fi
 	if [ -n "$NOW" ] && [ "$NOW" != "$WANT" ]; then CHANGED=1; fi
 	if [ -z "$(container "$SERVICE" running)" ] || [ "$NOW" != "$WANT" ] || caddy_down; then
@@ -474,6 +519,8 @@ main() {
 	fi
 	show
 }
+# local_uses는 사람의 compose.local.yaml이 주석 밖에서 그 변수를 쓰는지 본다. 고른 주소와 다른 쪽의 변수는 비어 서버가 되풀이해 죽는다.
+local_uses() { [ -e "$LOCAL" ] && grep -v '^[[:space:]]*#' "$LOCAL" | grep -q "$1"; }
 # caddy_down은 함께 켠 Caddy가 있는데 돌지 않는지 본다. 다른 웹 서버에 포트를 빼앗겼을 수 있다.
 caddy_down() { [ "$KEY" = ORBIT_DOMAIN ] && [ -n "$(container caddy)" ] && [ -z "$(container caddy running)" ]; }
 

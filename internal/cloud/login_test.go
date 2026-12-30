@@ -97,6 +97,10 @@ func TestSameServer(t *testing.T) {
 		want bool
 	}{
 		{"https://mem.example.com", "https://MEM.example.com:443", true},
+		// 앞서 긴 꼴로 적어 둔 account.json의 주소도 같은 서버다
+		{"https://[2001:db8:0::1]", "https://[2001:db8::1]", true},
+		{"http://[2001:0db8:0:0:0:0:0:1]:8377", "http://[2001:db8::1]:8377", true},
+		{"https://[2001:db8:0::1]", "https://[2001:db8::2]", false},
 		{"http://127.0.0.1:80", "http://127.0.0.1/", true},
 		{"https://mem.example.com", "https://mem.example.com/x", false},
 		{"https://mem.example.com", "https://mem.example.com:8443", false},

@@ -10,7 +10,8 @@ import (
 // 무엇을 받을지는 부르는 쪽이 정한다.
 
 // Origin is the scheme and host (with its port) of a server's address in the one form they are compared in: in small
-// letters, without the port the scheme has anyway. Make it with NewOrigin.
+// letters, without the port the scheme has anyway, and with an IPv6 address written the shortest way, as browsers send
+// it. Make it with NewOrigin.
 type Origin struct{ Scheme, Host string }
 
 // NewOrigin puts scheme and host, as url.URL or a Host header have them, in that form. It does not check them.
@@ -22,7 +23,21 @@ func NewOrigin(scheme, host string) Origin {
 	case "http":
 		host = strings.TrimSuffix(host, ":80")
 	}
-	return Origin{Scheme: scheme, Host: host}
+	return Origin{Scheme: scheme, Host: shortIPv6(host)}
+}
+
+// shortIPv6 is host with a bracketed IPv6 address written the shortest way. Any other host is given as it is: one with a
+// zone, and one without brackets, where the port cannot be told from the address.
+func shortIPv6(host string) string {
+	inside, rest, closed := strings.Cut(strings.TrimPrefix(host, "["), "]")
+	if !strings.HasPrefix(host, "[") || !closed {
+		return host
+	}
+	ip, err := netip.ParseAddr(inside)
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
+		return host
+	}
+	return "[" + ip.String() + "]" + rest
 }
 
 // String is the origin as an address, such as "https://mem.example.com".

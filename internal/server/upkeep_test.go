@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +109,61 @@ func TestUpkeep_정리는_하루_한_번이고_0이면_사본이_없다(t *testi
 	}
 	if got := w.copies(u); len(got) != 0 {
 		t.Errorf("사본 %v", got)
+	}
+}
+
+// filesIn are the names and the contents of the files in dir whose names begin with prefix.
+func filesIn(t *testing.T, dir, prefix string) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, prefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[filepath.Base(p)] = string(b)
+	}
+	return out
+}
+
+// 계정 정보를 잃은 서버(server.db가 비었다)는 사본으로 되살려야 한다: 그 사본을 덮거나 날수로 지우지 않는다.
+func TestUpkeep_계정이_없으면_계정_사본을_덮지도_지우지도_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	w.clock.t = time.Now()
+	dir := w.server.accountCopies()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 { // 첫째는 오늘의 이름이고 만든 지 하루가 지났다: 돌보기가 다시 만들 때다
+		at := w.clock.t.AddDate(0, 0, -i)
+		file := filepath.Join(dir, "server-"+at.Format("20060102")+".sqlite")
+		if err := os.WriteFile(file, []byte("정상 사본"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		made := at.Add(-25 * time.Hour)
+		if err := os.Chtimes(file, made, made); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := filesIn(t, dir, backup.PrefixAccounts)
+	w.server.upkeep(t.Context(), 2)
+	if got := filesIn(t, dir, backup.PrefixAccounts); !maps.Equal(got, before) {
+		t.Errorf("돌보기 뒤 사본이 달라졌다: %v", slices.Sorted(maps.Keys(got)))
+	}
+	made, err := w.server.Backup()
+	if err != nil || len(made) != 1 || made[0].Path != "" || made[0].Error != "" || made[0].Skipped == "" {
+		t.Errorf("%v %+v", err, made)
+	}
+	if got := filesIn(t, dir, backup.PrefixAccounts); !maps.Equal(got, before) {
+		t.Errorf("백업 뒤 사본이 달라졌다: %v", slices.Sorted(maps.Keys(got)))
+	}
+	if strings.Contains(w.log.String(), "upkeep") {
+		t.Errorf("기록: %s", w.log)
 	}
 }
 

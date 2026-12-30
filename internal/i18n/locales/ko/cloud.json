@@ -58,7 +58,7 @@
   "cli.cloud.login.sync_stopped": "연결은 되었고 기억 받기만 그만두었습니다. 다음 받기(세션을 시작할 때나 orbit-mem cloud sync)에서 이어 받습니다",
   "cli.cloud.login.timeout": "%d분 동안 답이 없어 그만두었습니다. 이 컴퓨터는 바뀐 것이 없습니다. 다시 실행해 주세요",
   "cli.cloud.login.unchecked_move": "%w\n주소를 옮기지 않았습니다. 서버에서는 로그인이 끝나 예전 토큰이 통하지 않을 수 있습니다. 다시 실행해 주세요: orbit-mem login %s",
-  "cli.cloud.login.unverified_move": "%w\n이 컴퓨터는 %s에 연결된 그대로입니다. 새 서버라면 orbit-mem disconnect 뒤에 orbit-mem login %s로 다시 연결하세요. 그러면 클라우드로 고른 목록은 지워집니다. 같은 서버인데 이렇게 나오면 orbit-mem login으로 예전 주소에 다시 로그인하면 이어집니다",
+  "cli.cloud.login.unverified_move": "%w\n이 컴퓨터의 설정은 바꾸지 않아 %s에 연결된 것으로 남아 있습니다. 새 주소가 맞는지 먼저 확인하세요. 맞으면 orbit-mem disconnect 뒤에 orbit-mem login %s로 다시 연결하세요. 그러면 클라우드로 고른 목록은 지워집니다. disconnect가 클라우드의 기억을 이 기기에도 남길지 물으면 필요한 쪽을 고르세요",
   "cli.cloud.login.waiting": "%d분 동안 기다립니다. 그만두려면 Ctrl-C",
   "cli.cloud.note.read_only": "orbit-mem 클라우드: 이 연결은 읽기 전용입니다. 새 기억은 이 기기에만 저장되고, 클라우드의 기억은 고칠 수 없습니다",
   "cli.cloud.note.schema": "orbit-mem 클라우드: 서버와 이 기기의 버전이 달라 새 기억을 받지 못합니다. 낮은 쪽을 올려 주세요",

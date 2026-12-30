@@ -289,6 +289,39 @@ func TestLoginMove_같은_서버인지_모르면_옮기지_않는다(t *testing.
 	}
 }
 
+// 확인만 실패했으면 설정이 그대로라, 새 주소로 다시 로그인하면 같은 연결이 이어진다.
+func TestLoginMove_확인만_실패한_뒤_다시_로그인하면_이어진다(t *testing.T) {
+	c := newLoginCloud(t)
+	home(t)
+	c.save(t, "하나")
+	mustLogin(t, &browse{access: "write"}, c.url)
+	runOK(t, "", "cloud", "add", "--personal")
+	was := account(t)
+	choice := fileOf(t, "choice.json")
+	m := c.movedTo(t)
+	m.handle = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/v1/changes" {
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	}
+	if _, errOut, code := loginBy(t, &browse{}, m.url); code != 1 || account(t) != was {
+		t.Fatalf("확인이 끊겼는데 %d: %s", code, errOut)
+	}
+	m.handle = nil
+	mustLogin(t, &browse{}, m.url)
+	now := account(t)
+	if now.URL != m.url || now.Device != was.Device || now.Token == was.Token {
+		t.Errorf("%+v", statusOf(t))
+	}
+	if fileOf(t, "choice.json") != choice {
+		t.Error("고른 것이 달라졌다")
+	}
+	if st := statusOf(t); st.Memories != 1 || st.Access != "write" || st.Problem != "" {
+		t.Errorf("%+v", st)
+	}
+}
+
 func lastLine(s string) string { return s[strings.LastIndex(s, "\n")+1:] }
 
 func TestLoginMove_닿지_않거나_로그인이_없으면_브라우저를_열지_않는다(t *testing.T) {

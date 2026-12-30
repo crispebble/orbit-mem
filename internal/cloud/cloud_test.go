@@ -200,6 +200,9 @@ func TestCleanURL_대문자와_기본_포트와_IPv6(t *testing.T) {
 		"HTTPS://Mem.Example.com:443/Mem": "https://Mem.Example.com:443/Mem", "http://127.0.0.1:80": "http://127.0.0.1:80",
 		"HTTP://localhost/x/": "http://localhost/x", "http://[::ffff:127.0.0.1]:1": "http://[::ffff:127.0.0.1]:1",
 		"https://[2001:db8::1]:8377": "https://[2001:db8::1]:8377",
+		// IPv6는 서버가 쓰는 가장 짧은 꼴로 적는다.
+		"https://[2001:db8:0::1]": "https://[2001:db8::1]", "http://[2001:0DB8:0:0:0:0:0:1]:8377/x/": "http://[2001:db8::1]:8377/x",
+		"[2001:db8:0::1]:443": "https://[2001:db8::1]",
 	} {
 		if got, err := CleanURL(in); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)

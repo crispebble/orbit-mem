@@ -88,6 +88,24 @@ func TestPublicURL_대문자_localhost와_IPv6(t *testing.T) {
 	}
 }
 
+// 집 공유기가 붙이는 이름은 인터넷에서 닿지 않는다.
+func TestPublicURL_집과_회사_안에서만_쓰는_이름과_IP는_안쪽이다(t *testing.T) {
+	for address, want := range map[string]bool{
+		"https://nas.lan": true, "https://nas.home": true, "https://nas.lan.": true, "https://mem.home.arpa": true,
+		"https://mem.local": true, "https://nas": true, "https://192.168.0.10": true,
+		"https://mem.example.com": false, "https://lan.example.com": false, "https://home.example.com": false,
+		"https://mem.plan": false, "https://203.0.113.10": false,
+	} {
+		p, err := ParsePublicURL(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.inside(); got != want {
+			t.Errorf("%s: %v", address, got)
+		}
+	}
+}
+
 // 허락 화면의 「이 컴퓨터」 판단은 zone이 붙은 루프백도 전처럼 자기 컴퓨터로 본다.
 func TestLoopback_허락_화면의_자기_컴퓨터(t *testing.T) {
 	for host, want := range map[string]bool{

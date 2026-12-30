@@ -58,7 +58,7 @@
   "cli.cloud.login.sync_stopped": "The connection is made; only getting the memories was stopped. The next sync (when a session starts, or orbit-mem cloud sync) gets them",
   "cli.cloud.login.timeout": "No answer in %d minutes. Nothing changed on this computer. Run it again",
   "cli.cloud.login.unchecked_move": "%w\nThe address was not moved. The login may be done at the server, and then the old token no longer works. Run again: orbit-mem login %s",
-  "cli.cloud.login.unverified_move": "%w\nThis computer is still connected to %s. If it is a new server, run orbit-mem disconnect and then orbit-mem login %s; that clears what was chosen for the cloud. If it is the same server, log in at the old address again with orbit-mem login to go on",
+  "cli.cloud.login.unverified_move": "%w\nThe settings of this computer were not changed: it is still set to %s. First check that the new address is right. If it is, run orbit-mem disconnect and then orbit-mem login %s to connect again; that clears what was chosen for the cloud. When disconnect asks whether to keep the cloud's memories on this device, answer as you need",
   "cli.cloud.login.waiting": "Waiting for %d minutes. Press Ctrl-C to stop",
   "cli.cloud.note.read_only": "orbit-mem cloud: this connection is read only. New memories are saved on this device only, and memories in the cloud cannot be changed",
   "cli.cloud.note.schema": "orbit-mem cloud: the server and this device run different versions, so new memories do not arrive. Update the older one",
