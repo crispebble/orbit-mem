@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 맥에서 로그인하면 orbit-mem-server를 켠다. __HOME__을 홈 폴더로 바꿔 쓴다: docs/server.md 「맥에 설치」 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.orbit-mem.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/bin/orbit-mem-server</string>
+		<string>serve</string>
+		<string>--data</string>
+		<string>__HOME__/.orbit-mem-server</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ExitTimeOut</key>
+	<integer>40</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/orbit-mem-server.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/orbit-mem-server.log</string>
+</dict>
+</plist>

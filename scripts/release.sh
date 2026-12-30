@@ -71,10 +71,13 @@ build_server() { # os arch
 	local name="orbit-mem-server-$VERSION-$1-$2"
 	local stage="$DIST/$name"; mkdir -p "$stage"
 	GOOS=$1 GOARCH=$2 CGO_ENABLED=0 go build -trimpath -o "$stage/orbit-mem-server" ./cmd/orbit-mem-server
-	cp docs/server.md deploy/orbit-mem-server.service "$stage/"
+	cp docs/server.md "$stage/"
+	if [[ $1 == darwin ]]; then cp deploy/com.orbit-mem.server.plist "$stage/"; else cp deploy/orbit-mem-server.service "$stage/"; fi
 	tar -C "$DIST" -czf "$DIST/$name.tar.gz" "$name"
 	rm -rf "$stage"
 }
+build_server darwin arm64
+build_server darwin amd64
 build_server linux arm64
 build_server linux amd64
 build windows amd64 # Windows는 빌드만 한다(설치는 확인하지 않는다)
