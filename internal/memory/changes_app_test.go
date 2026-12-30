@@ -24,7 +24,10 @@ func watched(t *testing.T) notices {
 }
 
 // told is what the next session start tells of the rule, oldest first, marking it as seen.
-func (n notices) told() []string {
+func (n notices) told() []string { n.app.t.Helper(); return n.toldAll()[n.id] }
+
+// toldAll is told of every memory, by its id.
+func (n notices) toldAll() map[string][]string {
 	n.app.t.Helper()
 	view, err := n.pc.s.ChangesFor("claude")
 	if err != nil {
@@ -33,13 +36,10 @@ func (n notices) told() []string {
 	if err := n.pc.s.SetChangeSeen("claude", ChangeSeen{Row: view.Head, Session: "다른 세션"}); err != nil {
 		n.app.t.Fatal(err)
 	}
-	var out []string
-	for _, l := range view.Lines {
-		if l.Memory == n.id {
-			out = append(out, string(l.Label))
-		}
+	out := map[string][]string{}
+	for _, l := range slices.Backward(view.Lines) {
+		out[l.Memory] = append(out[l.Memory], string(l.Label))
 	}
-	slices.Reverse(out)
 	return out
 }
 
@@ -59,6 +59,11 @@ func TestChangesFor_앱이_고친_사용자의_기억은_다른_글을_받을_�
 			func(n notices) { n.app.edit(n.id, "앱의 글.") },
 			func(n notices) { n.app.save(aiLearns(KindRule, "배포는 언제나 한다", "배포")) },
 		}, []string{"edit", "supersede"}},
+		{"컴퓨터가 치운 것을 앱이 되살리고 또 고침", []func(n notices){
+			func(n notices) { n.pc.remove(n.id) },
+			func(n notices) { n.app.restore(n.id, 2) },
+			func(n notices) { n.app.edit(n.id, "앱의 글.") },
+		}, []string{"remove", "edit", "edit"}},
 		{"컴퓨터가 다른 글을 주면 거기까지", []func(n notices){
 			func(n notices) { n.app.edit(n.id, "앱의 글.") },
 			func(n notices) { n.pc.edit(n.id, "컴퓨터의 글.") },
@@ -108,6 +113,38 @@ func TestChangesFor_앱이_고친_사용자의_기억은_다른_글을_받을_�
 				t.Errorf("변경마다 세션이 시작됨: %v, 바란 것 %v", got, c.want)
 			}
 		})
+	}
+}
+
+// 앱이 사용자의 옛 규칙을 되살리며 새 규칙을 대체하면, 되살아난 것과 대체된 것이 모두 나온다. 앱이 앞서 고쳐 어느 쪽도 사용자의 말로
+// 읽히지 않을 때에도 그렇다.
+func TestChangesFor_앱이_되살린_옛_기억과_대체된_새_기억을_모두_알린다(t *testing.T) {
+	for _, edited := range []bool{false, true} { // 앱이 두 기억을 먼저 고쳤고, 그것은 이미 알렸다
+		for _, back := range []string{"되살림", "되돌림"} {
+			n := watched(t)
+			if edited {
+				n.app.edit(n.id, "앱의 글.")
+			}
+			newer, replaced := n.pc.save(userSays(KindRule, "배포는 금요일에만 한다", "배포"))
+			if edited {
+				n.app.update(UpdateInput{ID: newer.ID, Aliases: &[]string{"앱의 별칭"}})
+			}
+			n.told()
+			if back == "되살림" {
+				n.app.restore(n.id, 2)
+			} else if edited {
+				continue // 새 기억이 그 뒤에 바뀌어 거절된다
+			} else {
+				n.app.revert(replaced)
+			}
+			if now := mustGet(t, n.pc.s, n.id); now.State != StateCurrent || ofUser(t, now) {
+				t.Fatalf("되살아난 것: %q %+v", now.State, now.Sources)
+			}
+			got := n.toldAll()
+			if len(got) != 2 || !slices.Equal(got[n.id], []string{"edit"}) || !slices.Equal(got[newer.ID], []string{"supersede"}) {
+				t.Errorf("%s(먼저 고침 %v): %v, 바란 것 되살아난 %s의 edit와 대체된 %s의 supersede", back, edited, got, n.id, newer.ID)
+			}
+		}
 	}
 }
 

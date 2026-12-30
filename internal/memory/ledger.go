@@ -63,7 +63,8 @@ type LedgerBefore struct {
 	Links []string `json:"links,omitempty"`
 	// LinksGone are the links this change removed; undoing it brings them back unless the pair is linked again.
 	LinksGone []string `json:"linksGone,omitempty"`
-	// App says that an app made this change (Store.Guarded): the text it left is an app's (fitsTx).
+	// App says that an app made this change (Store.Guarded): the text it left is an app's (fitsTx), and what it put away an
+	// app put away (claimedTx).
 	App bool `json:"app,omitempty"`
 }
 

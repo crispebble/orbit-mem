@@ -342,7 +342,7 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 // from cs and w (who, by which channel, in which session of which host). It returns the line's id, or "" and writes
 // nothing when the change touched nothing (a revert always writes, to mark what it undid) or w says the caller keeps
 // the line itself (a proposal's approval, Who.collect: what cs collected goes there instead). Before that it
-// takes the user's grade from the text of an app (lowerWordsTx).
+// takes the user's grade from the text of an app, or one an app brought back (lowerWordsTx).
 func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (string, error) {
 	replaced := cs.order
 	if c.Kind == ChangeRevert {
@@ -351,7 +351,8 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	if err := s.inheritPinsTx(tx, cs, replaced, w); err != nil {
 		return "", err
 	}
-	if err := lowerWordsTx(tx, cs, c.Kind, s.Guarded); err != nil {
+	c.Before.App = s.Guarded
+	if err := lowerWordsTx(tx, cs, c); err != nil {
 		return "", err
 	}
 	if w.collect != nil {
@@ -389,7 +390,7 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		targets = append(targets, g.MemoryID)
 	}
 	for _, id := range uniq(cs.lowered) {
-		fmt.Fprintf(&diff, "기억 %s의 출처 등급을 사용자에서 AI로 낮춤(앱의 글)\n", id)
+		fmt.Fprintf(&diff, "기억 %s의 출처 등급을 사용자에서 AI로 낮춤(앱의 글이거나 앱이 되살림)\n", id)
 	}
 	targets = append(targets, cs.linkEnds...)
 	c.Before.SourceIDs = append(c.Before.SourceIDs, cs.sources...)
@@ -864,7 +865,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		return nil, err
 	}
 	changed = append(changed, moved...)
-	if err := undoSourcesTx(tx, cs, e.Before); err != nil {
+	if err := undoSourcesTx(tx, cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: s.Guarded}}, e.Before); err != nil {
 		return nil, err
 	}
 	if err := undoLinksTx(tx, cs, e, why, now); err != nil {
@@ -1010,12 +1011,12 @@ func revertsOfTx(tx *sql.Tx, id, undoing string) (int, error) {
 }
 
 // undoSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts
-// back the ones b took off.
+// back the ones b took off. c is the undo being written.
 //
-// 앱의 글이 된 기억에서는 붙인 출처 대신 등급을 낮춘 사본이 서 있을 수 있다(lowerWordsTx). 둘은 한 출처의 두 모습이다. 그래서 떼는 것은
-// 둘 가운데 서 있는 쪽이고, 도로 붙이는 것은 지금 글에 맞는 쪽이다. 하나를 다른 하나로 바꾼 줄을 되돌릴 때, 그 줄이 세운 것을 그 사이에
-// 누가 거두었으면 도로 붙이지 않는다: 거둔 출처가 다른 변경을 되돌린다고 살아나면 안 된다.
-func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
+// 앱의 글이 되었거나 앱이 되살린 기억에서는 붙인 출처 대신 등급을 낮춘 사본이 서 있을 수 있다(lowerWordsTx). 둘은 한 출처의 두
+// 모습이다. 그래서 떼는 것은 둘 가운데 서 있는 쪽이고, 도로 붙이는 것은 지금 글에 맞는 쪽이다. 하나를 다른 하나로 바꾼 줄을 되돌릴 때,
+// 그 줄이 세운 것을 그 사이에 누가 거두었으면 도로 붙이지 않는다: 거둔 출처가 다른 변경을 되돌린다고 살아나면 안 된다.
+func undoSourcesTx(tx *sql.Tx, cs *changeSet, c Change, b LedgerBefore) error {
 	took := map[string]int{} // b가 붙인 출처 → 그 몫으로 뗀 것의 cs.sourcesGone 자리
 	for _, id := range b.SourceIDs {
 		g, ok, err := standingTx(tx, id)
@@ -1051,7 +1052,7 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
 			if p := pairs[i]; g.ID == p.Lowered {
 				cs.sourcesGone[took[p.ID]].Lowered = g.ID
 			}
-		} else if g, err = unloweredTx(tx, g, pairs, m); err != nil {
+		} else if g, err = cs.unloweredTx(tx, c, g, pairs, m); err != nil {
 			return err
 		}
 		rechecked := 0
@@ -1072,15 +1073,21 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) error {
 }
 
 // unloweredTx is what comes back to m for source g: the user's own that g is a copy of (pairs), when m says again what it
-// said under that one, else g.
-func unloweredTx(tx *sql.Tx, g GoneSource, pairs []GoneSource, m Memory) (GoneSource, error) {
+// said under that one and does not hold only by an app's word (claimedTx), else g.
+func (cs *changeSet) unloweredTx(tx *sql.Tx, c Change, g GoneSource, pairs []GoneSource, m Memory) (GoneSource, error) {
 	for _, p := range pairs {
 		if p.Lowered != g.ID {
 			continue
 		}
-		if then, ok, err := versionSnapshotTx(tx, m.ID, p.Version); err != nil {
+		then, ok, err := versionSnapshotTx(tx, m.ID, p.Version)
+		if err != nil {
 			return g, err
-		} else if ok && sameSaying(then, m) {
+		} else if !ok || !sameSaying(then, m) {
+			continue
+		}
+		if claimed, err := cs.claimedTx(tx, c, m, p.Version); err != nil {
+			return g, err
+		} else if !claimed {
 			return p, nil
 		}
 	}
@@ -1537,6 +1544,21 @@ func bumped(l LedgerEntry, id string) bool {
 	for _, m := range l.Before.Memories {
 		if m.ID == id {
 			return !ok || after != m.Version
+		}
+	}
+	return false
+}
+
+// wroteVersion says whether line l raised memory id from an older version to v or a later one. A line that made the memory,
+// or that lost what it held of it (Forgotten), did not. Pure.
+func wroteVersion(l LedgerEntry, id string, v int) bool {
+	after, ok := l.Before.After[id]
+	for _, m := range l.Before.Memories {
+		if m.ID == id {
+			if !ok {
+				after = m.Version + 1 // 바꾼 뒤의 버전을 적지 않은 옛 줄
+			}
+			return m.Version < v && v <= after
 		}
 	}
 	return false

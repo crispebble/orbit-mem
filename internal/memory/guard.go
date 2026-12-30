@@ -22,6 +22,9 @@ import (
 //     그 출처를 AI의 것으로 바꾼다. 말은 발췌로 남고, 바꾸기 전 출처는 원장 줄에 있어 되돌리면 글과 함께 돌아온다. 앱의 글은 컴퓨터가
 //     고치거나 되돌린 뒤에도 앱의 글이라, 컴퓨터의 되돌리기와 버전 복원에서도 본다. 앱이 치우거나 대체하기만 한 글은 여전히 사용자의
 //     것이다.
+//   - 사용자의 글이어도 그것이 지금도 맞다는 말은 앱의 것일 수 있다. 앱이 아닌 쪽(컴퓨터, 사람, 하루 정리)이 치우거나 대체한 기억을
+//     앱이 되살리면 같은 길로 AI의 것이 된다(claimedTx): 같은 주제의 새 규칙을 모든 컴퓨터에서 밀어낼 수 있다. 앱이 제가 치운 것을
+//     되살리는 것은 제 변경을 물리는 것뿐이라 등급이 그대로다.
 //
 // 둘 다 무엇을 시켰는지가 아니라 트랜잭션이 바꾼 것을 본다. 그래서 쓰는 길이 늘어도 여기는 그대로다.
 
@@ -250,23 +253,25 @@ func rowTexts(q querier, query string, args ...any) ([]guardedRow, error) {
 	return out, rows.Err()
 }
 
-// lowerWordsTx takes the user's grade from the text of an app: where the change cs, of kind, leaves a source that reads as
-// the user's own words (owner) on a text it may not stand on, the source becomes one of an AI. The words stay as the
-// excerpt. A source of before the change is taken off whole and a copy put in its place (GoneSource.Lowered), both kept in
-// cs: undoing the change brings the text and its source back together. finishChangeTx calls it before it writes the
-// ledger line. app says that an app made the change.
+// lowerWordsTx takes the user's grade from the text of an app, and from a text that only an app says holds now: where the
+// change c, which wrote cs, leaves a source that reads as the user's own words (owner) on a memory it may not stand on, the
+// source becomes one of an AI. The words stay as the excerpt. A source of before the change is taken off whole and a copy
+// put in its place (GoneSource.Lowered), both kept in cs: undoing the change brings the text and its source back together.
+// finishChangeTx calls it before it writes the ledger line. c.Before.App says that an app made the change.
 //
-//   - 앱의 변경에서, 앱이 새로 댄 출처는 늘 AI의 것이다. 서 있던 출처와 되돌리기가 도로 붙인 출처는 글과 자리가 그대로일 때만 남는다
-//     (sameSaying). 연결, 재검토했다는 표시, 치우기, 대체, 되살리기는 글도 자리도 바꾸지 않으므로 등급도 그대로다.
+//   - 앱의 변경에서, 앱이 새로 댄 출처는 늘 AI의 것이다. 서 있던 출처와 되돌리기가 도로 붙인 출처는 글과 자리가 그대로이고
+//     (sameSaying) 앱이 아닌 쪽이 치운 것을 앱이 되살리지 않았을 때만 남는다(claimedTx). 연결, 재검토했다는 표시, 치우기, 대체는 어느
+//     쪽도 아니므로 등급도 그대로다.
 //   - 컴퓨터는 제가 고른 글에 제가 고른 출처를 붙인다. 보는 것은 옛 글이나 옛 출처를 그대로 가져오는 되돌리기와 버전 복원뿐이다: 그
 //     길로는 앱의 글과 사용자의 말이 저절로 만난다(fitsTx).
-func lowerWordsTx(tx *sql.Tx, cs *changeSet, kind string, app bool) error {
-	if !app && kind != ChangeRevert && kind != ChangeRestore {
+func lowerWordsTx(tx *sql.Tx, cs *changeSet, c Change) error {
+	app := c.Before.App
+	if !app && c.Kind != ChangeRevert && c.Kind != ChangeRestore {
 		return nil
 	}
 	keepsTx := func(src string, m Memory) (bool, error) { return fitsTx(tx, src, m) }
 	if app {
-		keepsTx = func(src string, m Memory) (bool, error) { return cs.saidTx(tx, src, m) }
+		keepsTx = func(src string, m Memory) (bool, error) { return cs.saidTx(tx, c, src, m) }
 	}
 	ids := slices.Concat(cs.order, cs.created)
 	for _, id := range cs.sources {
@@ -315,12 +320,23 @@ func lowerWordsTx(tx *sql.Tx, cs *changeSet, kind string, app bool) error {
 	return nil
 }
 
-// saidTx says whether source src, which reads as the user's own words, still has the text it stood under, after the change
-// cs of an app left memory m: the text before the change, or for a source the change put back the one it was taken off.
-func (cs *changeSet) saidTx(tx *sql.Tx, src string, m Memory) (bool, error) {
+// saidTx says whether source src, which reads as the user's own words, still has the text it stood under, and that not only
+// by an app's word (claimedTx), after the change c of an app, which wrote cs, left memory m: the text before the change, or
+// for a source the change put back the one it was taken off.
+func (cs *changeSet) saidTx(tx *sql.Tx, c Change, src string, m Memory) (bool, error) {
+	stands := func(then Memory) (bool, error) {
+		if !sameSaying(then, m) {
+			return false, nil
+		}
+		claimed, err := cs.claimedTx(tx, c, m, then.Version)
+		return !claimed, err
+	}
 	if !slices.Contains(cs.sources, src) {
 		b, wrote := cs.before[m.ID]
-		return !wrote || sameSaying(b, m), nil
+		if !wrote {
+			return true, nil
+		}
+		return stands(b)
 	}
 	was, back := cs.back[src]
 	if !back {
@@ -333,7 +349,105 @@ func (cs *changeSet) saidTx(tx *sql.Tx, src string, m Memory) (bool, error) {
 	if slices.Contains(cs.expiryReset, m.ID) { // 날이 지난 것을 되살리면 만료일만 새로 잡는다
 		then.ExpiresAt = m.ExpiresAt
 	}
-	return sameSaying(then, m), nil
+	return stands(then)
+}
+
+// claimedTx says whether it is only by an app's word that memory m holds, as the change c, which wrote cs, left it: since
+// version since, an app brought it back to current after someone else had put it away or replaced it, and no one else has
+// put it away or brought it back again after that. When the ledger does not say who put it away, it was not an app.
+//
+// 상태가 바뀐 자리를 새 버전부터 거슬러 본다. 앱이 치운 것을 앱이 되살린 짝은 없던 일이라 그 앞을 본다. 앱이 제 변경을 되돌려 치운
+// 상태로 돌아간 것도 치운 것이 아니다: 되살렸다가 물리는 것만으로 치운 쪽이 앱으로 바뀌면 안 된다.
+func (cs *changeSet) claimedTx(tx *sql.Tx, c Change, m Memory, since int) (bool, error) {
+	states, err := versionStatesTx(tx, m.ID)
+	if err != nil {
+		return false, err
+	}
+	now := LedgerEntry{RevertOf: c.RevertOf, Before: LedgerBefore{App: c.Before.App, After: map[string]int{m.ID: m.Version}}}
+	if b, wrote := cs.before[m.ID]; wrote {
+		now.Before.Memories = []Memory{b}
+	}
+	var lines []LedgerEntry
+	claimed := false // 앱이 되살렸고, 치운 쪽을 아직 만나지 않았다
+	for v := m.Version; ; {
+		current, known := states[v]
+		if v <= since && (current || !claimed) { // since에 서 있던 그대로다
+			return false, nil
+		}
+		before, any := states[v-1]
+		if !known || !any { // 여기까지 온 까닭을 버전이 말하지 않는다
+			return v > 1 || !current, nil
+		}
+		if before == current {
+			v--
+			continue
+		}
+		if lines == nil {
+			if lines, err = ledgerLinesTx(tx, `targets LIKE ?`, `%"`+m.ID+`"%`); err != nil {
+				return false, err
+			}
+			lines = append([]LedgerEntry{now}, lines...)
+		}
+		i := slices.IndexFunc(lines, func(e LedgerEntry) bool { return wroteVersion(e, m.ID, v) })
+		app := i >= 0 && lines[i].Before.App
+		switch {
+		case current && i >= 0 && !app: // 다른 쪽이 되살렸다
+			return false, nil
+		case current:
+			claimed = true
+		case !app:
+			return claimed, nil
+		default:
+			undone, err := wentBackTx(tx, lines[i], m.ID)
+			if err != nil {
+				return false, err
+			}
+			if undone > 0 && undone < v {
+				v = undone
+				continue
+			}
+		}
+		v--
+	}
+}
+
+// versionStatesTx says of each version of memory id that can be read whether it is a current one.
+func versionStatesTx(tx *sql.Tx, id string) (map[int]bool, error) {
+	rows, err := tx.Query(`SELECT v.version, COALESCE(`+snapshotCurrentSQL("v")+`,0) FROM memory_versions v WHERE v.memory_id=? AND json_valid(v.snapshot)`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var version int
+		var current bool
+		if err := rows.Scan(&version, &current); err != nil {
+			return nil, err
+		}
+		out[version] = current
+	}
+	return out, rows.Err()
+}
+
+// wentBackTx is, for line e, a change of an app that took memory id out of current, the version it went back to when it
+// undid an app's change of the memory, else 0: then it put nothing away, it only gave back the state from before.
+func wentBackTx(tx *sql.Tx, e LedgerEntry, id string) (int, error) {
+	if e.RevertOf == "" {
+		return 0, nil
+	}
+	of, err := ledgerLineTx(tx, e.RevertOf)
+	if errors.Is(err, ErrInvalid) || err == nil && !of.Before.App {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	for _, b := range of.Before.Memories {
+		if b.ID == id {
+			return b.Version, nil
+		}
+	}
+	return 0, nil
 }
 
 // fitsTx says whether source src, which reads as the user's own words, may stand on the title and body of m, which an undo
