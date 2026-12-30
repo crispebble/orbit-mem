@@ -210,14 +210,23 @@ func (s *Server) exposed() string {
 	return "web.exposed.far"
 }
 
-type problemData struct{ Back bool }
+// problemData is the way on from a page that says only what is wrong: To, called by the text of the key Back, or none.
+type problemData struct{ To, Back string }
 
 // showProblem answers with a page that says only what is wrong (the text of key).
 func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
+	d := problemData{"/connections", "web.problem.back"}
+	if status == http.StatusMisdirectedRequest { // 다른 Host에서의 링크는 다시 그 Host로 간다
+		d = problemData{}
+	}
+	s.problem(w, r, status, key, d)
+}
+
+func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, key string, d problemData) {
 	v := newView(r, "web.problem.title")
 	v.Error = v.T(key)
 	v.Drawing.Link = linkNone
-	v.Data = problemData{Back: status != http.StatusMisdirectedRequest} // 다른 Host에서의 링크는 다시 그 Host로 간다
+	v.Data = d
 	s.show(w, status, "problem", v)
 }
 

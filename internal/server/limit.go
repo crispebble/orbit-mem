@@ -20,9 +20,22 @@ type limiter struct {
 func (l *limiter) allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.begin()
+	l.seen[key]++
+	return l.seen[key] <= l.max
+}
+
+// full says whether allow would refuse key now. It counts nothing.
+func (l *limiter) full(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.begin()
+	return l.seen[key] >= l.max
+}
+
+// begin starts a new window when the last one is over. l.mu is held.
+func (l *limiter) begin() {
 	if now := l.now(); l.seen == nil || now.Sub(l.start) >= l.window || now.Before(l.start) {
 		l.start, l.seen = now, map[string]int{}
 	}
-	l.seen[key]++
-	return l.seen[key] <= l.max
 }

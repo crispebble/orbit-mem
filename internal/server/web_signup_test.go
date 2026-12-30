@@ -94,7 +94,9 @@ func TestSignupPage_받지_않는_서버에는_가입의_길이_없다(t *testin
 		before := o.rows()
 		lacks(t, o.get("/login", nil), "/signup", "가입")
 		lacks(t, o.ask(claudeAsks()), "/signup", "가입하")
-		wantPage(t, o.get("/signup", nil), 404, "이 서버는 가입을 받지 않습니다")
+		w := o.get("/signup", nil)
+		wantPage(t, w, 404, "이 서버는 가입을 받지 않습니다", `href="/login">로그인</a>`)
+		lacks(t, w, "연결 관리")
 		wantPage(t, o.get("/signup?from=connect", nil), 404)
 		wantPage(t, o.post("/signup", nil, signupForm("하영")), 404)
 		wantPage(t, o.post("/signup", nil, changed(signupForm("하영"), "confirm", "다름")), 404)
@@ -120,6 +122,72 @@ func TestSignupPage_받지_않는_서버에는_가입의_길이_없다(t *testin
 		t.Fatal(err)
 	}
 	absent("관리자가 없음")
+}
+
+func TestSignupPage_비밀번호를_재는_사이_가입을_닫으면_404다(t *testing.T) {
+	o := joinable(t, publicURL, SignupOpen)
+	held, let := holdHash(o.accounts)
+	got := make(chan *httptest.ResponseRecorder)
+	go func() { got <- o.post("/signup", nil, signupForm("하영")) }()
+	<-held
+	o.accounts.mode(t, SignupClosed)
+	before := o.rows()
+	let()
+	w := <-got
+	wantPage(t, w, 404, "이 서버는 가입을 받지 않습니다", `href="/login">로그인</a>`)
+	if len(w.Result().Cookies()) != 0 {
+		t.Error("로그인됐다")
+	}
+	sameRows(t, "닫는 사이의 가입", before, o.rows())
+}
+
+// 로그인을 다시 묻는 화면에도 처음과 같은 가입 링크가 있고, 받지 않는 서버면 없다.
+func TestSignupLink_로그인을_다시_묻는_화면에도_있다(t *testing.T) {
+	for mode, text := range map[Signup]string{SignupOpen: "가입하기", SignupRequest: "가입 요청하기", SignupClosed: ""} {
+		o := joinable(t, publicURL, mode)
+		user := adminNamed(t, o)
+		check := func(what string, w *httptest.ResponseRecorder, link string) {
+			t.Helper()
+			wantPage(t, w, 403, `type="password"`)
+			if text == "" {
+				lacks(t, w, "/signup")
+			} else if !strings.Contains(w.Body.String(), `<a href="`+link+`">`+text+`</a>`) {
+				t.Errorf("%s, %s: 가입 링크가 없다:\n%s", mode, what, w.Body)
+			}
+		}
+		check("틀린 로그인", o.post("/login", nil, url.Values{"user": {user}, "password": {wrongPassword}}), "/signup")
+		form := hidden(t, o.choosing(claudeAsks(), user))
+		o.clock.t = o.clock.t.Add(consentLife)
+		w := o.post(consentPath, nil, with(form, "decision", "connect", "name", "앱", "access", "read"))
+		wantPage(t, w, 403, "로그인이 끝났습니다")
+		check("끝난 허락", w, "/signup?from=connect")
+		// 비밀번호를 확인한 바로 뒤에 그것이 바뀐다: 맞은 로그인이 앞의 실패를 지우는 때를 쓴다
+		fail(t, o.accounts, user, 1)
+		if _, err := o.accounts.db.Exec(`CREATE TRIGGER moved AFTER DELETE ON login_failures BEGIN UPDATE users SET password_hash='x' WHERE admin=0; END`); err != nil {
+			t.Fatal(err)
+		}
+		w = o.post(consentPath, nil, with(hidden(t, o.ask(claudeAsks())), "decision", "login", "user", user, "password", goodPassword))
+		wantPage(t, w, 403, "로그인하지 못했습니다")
+		check("그사이 바뀐 비밀번호", w, "/signup?from=connect")
+	}
+}
+
+func TestSignupPage_설정을_읽지_못하면_가입만_멈추고_기록한다(t *testing.T) {
+	o := joinable(t, publicURL, SignupOpen)
+	if _, err := o.accounts.db.Exec(`UPDATE settings SET value='all' WHERE key='signup'`); err != nil {
+		t.Fatal(err)
+	}
+	before := o.rows()
+	w := o.get("/login", nil)
+	wantPage(t, w, 200, `type="password"`)
+	lacks(t, w, "/signup")
+	wantPage(t, o.get("/signup", nil), 500)
+	wantPage(t, o.post("/signup", nil, signupForm("하영")), 500)
+	sameRows(t, "읽지 못한 설정", before, o.rows())
+	if got := strings.Count(o.log.String(), "setting signup"); got != 3 {
+		t.Errorf("기록 %d번:\n%s", got, o.log)
+	}
+	o.login("관리자", adminPassword)
 }
 
 func TestSignupPage_허락_화면에서_간_사람은_처음_연결을_다시_하라고_듣는다(t *testing.T) {
@@ -175,6 +243,8 @@ func TestSignupPage_거절한_까닭과_할_일을_보이고_적은_것은_남�
 		"확인이 다르다":     {changed(signupForm("민"), "confirm", "다름"), 422, "비밀번호가 서로 다릅니다.", "password"},
 		"짧은 비밀번호":     {changed(signupForm("민"), "password", "짧다", "confirm", "짧다"), 422, "비밀번호는 8자 이상", "password"},
 		"빈 아이디":       {signupForm(" "), 422, "아이디는 한 줄", "user"},
+		"공백 둘":        {signupForm("kim  minsu"), 422, "공백은 하나씩", "user"},
+		"보이지 않는 글자":   {signupForm("관리자\u3164"), 422, "눈에 보이는 글자", "user"},
 		"대문자만 다른 아이디": {signupForm("HAYOUNG"), 409, "이미 쓰는 아이디입니다", "user"},
 		"긴 말":         {changed(signupForm("민"), "note", strings.Repeat("가", 101)), 422, "100자", "note"},
 		"방향을 바꾸는 말":   {changed(signupForm("민"), "note", "가\u202e나"), 422, "100자", "note"},
@@ -202,6 +272,10 @@ func TestSignupPage_한계가_차면_까닭과_할_일을_알린다(t *testing.T
 		ErrDiskLow: {503, ""}, ErrNoMeasure: {503, ""}, ErrBusy: {503, "5"}, ErrWaiting: {403, ""}}
 	for _, l := range i18n.Langs {
 		said := map[string]bool{}
+		o := i18n.TIn(l, "web.err.name")
+		if v := (&view{Lang: l}); v.T("web.err.user_name") == o || i18n.TIn(l, "server.err.bad_user_name") == i18n.TIn(l, "server.err.bad_name") {
+			t.Errorf("%s: 아이디와 연결 이름의 글이 같다", l)
+		}
 		for err, want := range limits {
 			v, h := &view{Lang: l}, http.Header{}
 			status, ok := v.refuse(h, err)
@@ -376,6 +450,11 @@ func TestSignupPage_계정은_만들었는데_로그인을_못_남기면_로그�
 	}
 	wantPage(t, o.get(w.Header().Get("Location"), nil), 200, "가입했습니다.", `type="password"`)
 	mustUser(t, o.accounts, "하영")
+	w = o.post("/signup", nil, changed(signupForm("민"), "from", "connect"))
+	if location(w) != "303 /login?notice=signed-up-connect" {
+		t.Fatalf("%s", location(w))
+	}
+	wantPage(t, o.get(w.Header().Get("Location"), nil), 200, "가입했습니다.", "처음 하던 연결을 다시 하세요")
 }
 
 // 기준 25: 실제 해시로, 가입 요청 20개를 한꺼번에 보내는 동안의 로그인.

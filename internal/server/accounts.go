@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -120,9 +121,11 @@ const (
 
 // Errors of Accounts.
 var (
-	ErrUnauthorized  = i18n.Err("server.err.unauthorized")
-	ErrBadCode       = i18n.Err("server.err.bad_code")
-	ErrBadName       = i18n.Err("server.err.bad_name")
+	ErrUnauthorized = i18n.Err("server.err.unauthorized")
+	ErrBadCode      = i18n.Err("server.err.bad_code")
+	ErrBadName      = i18n.Err("server.err.bad_name")
+	// ErrBadUserName is the ErrBadName of a new account, whose name keeps more rules (cleanUserName).
+	ErrBadUserName   = error(badUserName{i18n.Err("server.err.bad_user_name")})
 	ErrUserExists    = i18n.Err("server.err.user_exists")
 	ErrNoUser        = i18n.Err("server.err.no_user")
 	ErrNoDevice      = i18n.Err("server.err.no_device")
@@ -573,6 +576,40 @@ func cleanName(name string) (string, error) {
 		return "", ErrBadName
 	}
 	return name, nil
+}
+
+type badUserName struct{ error }
+
+func (badUserName) Unwrap() error { return ErrBadName }
+
+// cleanUserName is cleanName of a new account, or ErrBadUserName. Beyond the rules of cleanName a name has no letter that shows
+// nothing, no two spaces together, and no full-width form of a letter that has a plain one: nobody can make an account that
+// looks like another's, or like none. An account that is there keeps the name it has.
+//
+// 보이는 것이 같은지를 nameKey로 견주지 않는 것은, 그 꼴을 바꾸면 이미 있는 계정의 이름이 서로 겹칠 수 있어서다. 넓은 글자도 접기만
+// 하고 NFKC로 맞추지 않는다: NFKC는 「ㅋㅋ」을 다른 글자로 바꾼다.
+func cleanUserName(name string) (string, error) {
+	name, err := cleanName(name)
+	if err != nil || strings.ContainsFunc(name, unseen) || !strings.ContainsFunc(name, seen) ||
+		strings.Contains(name, "  ") || width.Fold.String(name) != name { // HTML은 이은 공백을 하나로 보인다
+		return "", ErrBadUserName
+	}
+	return name, nil
+}
+
+// unseen says whether r shows nothing although unicode.IsPrint takes it for a letter, a mark or a symbol: a filler, or a mark
+// that only picks the form of the letter before it.
+func unseen(r rune) bool {
+	switch r {
+	case '\u2800', '\ufffc', '\U0001d159', '\U00016fe4', '\U00013441', '\U00013442': // 빈 점자, 개체 자리, 빈 음표, 거란과 이집트의 빈 글자
+		return true
+	}
+	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// seen says whether r shows by itself, unlike a space or a mark on another letter.
+func seen(r rune) bool {
+	return !unseen(r) && (unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSymbol(r))
 }
 
 // nameKey is what says that two names are of the same account, whatever the case of their letters and whether these are

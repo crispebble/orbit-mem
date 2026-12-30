@@ -83,7 +83,7 @@ func signupOf(q rowQuerier, s Settings) (Signup, error) {
 // (remoteAddr). disk says with an error, which SignUp gives back, that the disk has no room (Server.DiskShort); it must not
 // use the Accounts.
 //
-// ErrSignupClosed, then ErrBadName, ErrBadPassword and ErrBadNote, which count no try; then ErrSignupOften, ErrSignupRush,
+// ErrSignupClosed, then ErrBadUserName, ErrBadPassword and ErrBadNote, which count no try; then ErrSignupOften, ErrSignupRush,
 // ErrUserExists, ErrSignupFull, ErrManyWaiting, ErrWaitingHere and the error of disk. ErrBusy asks to try again.
 func (a *Accounts) SignUp(name, password, note, address string, disk func() error) (User, error) {
 	if way, err := a.SignupNow(); err != nil {
@@ -100,6 +100,9 @@ func (a *Accounts) SignUp(name, password, note, address string, disk func() erro
 	}
 	if note, err = cleanNote(note); err != nil {
 		return User{}, err
+	}
+	if a.allSignups.full("") { // 주소를 적기 전에 본다: 받지 않을 동안에는 새 주소가 메모리에 쌓이지 않는다
+		return User{}, ErrSignupRush
 	}
 	if !a.signups.allow(address) {
 		return User{}, ErrSignupOften
@@ -182,17 +185,21 @@ func admit(q rowQuerier, s Settings, name, from string, disk func() error) (Stat
 	return state, disk()
 }
 
-// cleanNote is what a person says to the admin with a request, as one line of at most 100 letters, or ErrBadNote. It may be
-// empty.
+// cleanNote is what a person says to the admin with a request, as one line of at most 100 letters, or ErrBadNote: also when it
+// has a letter that shows nothing, or no other. It may be empty.
 func cleanNote(note string) (string, error) {
 	if !utf8.ValidString(note) {
 		return "", ErrBadNote
 	}
 	note = norm.NFC.String(strings.Join(strings.Fields(note), " "))
-	if utf8.RuneCountInString(note) > maxNoteRunes || strings.ContainsFunc(note, func(r rune) bool {
-		const joiner, nonJoiner = '\u200d', '\u200c' // 그림 글자 여럿을 하나로 잇고, 어떤 글에서는 낱말의 꼴을 정한다
-		return !unicode.IsPrint(r) && r != joiner && r != nonJoiner
-	}) {
+	hides := func(r rune) bool {
+		switch r {
+		case '\u200d', '\u200c', '\ufe0e', '\ufe0f': // 그림 글자를 잇거나 그 꼴을 고르고, 어떤 글에서는 낱말의 꼴을 정한다
+			return false
+		}
+		return !unicode.IsPrint(r) || unseen(r)
+	}
+	if utf8.RuneCountInString(note) > maxNoteRunes || strings.ContainsFunc(note, hides) || note != "" && !strings.ContainsFunc(note, seen) {
 		return "", ErrBadNote
 	}
 	return note, nil

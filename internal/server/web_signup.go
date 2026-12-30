@@ -47,7 +47,7 @@ func (s *Server) takesSignups(w http.ResponseWriter, r *http.Request) (Signup, b
 }
 
 func (s *Server) showNoSignup(w http.ResponseWriter, r *http.Request) {
-	s.showProblem(w, r, http.StatusNotFound, "web.problem.no_signup")
+	s.problem(w, r, http.StatusNotFound, "web.problem.no_signup", problemData{"/login", "web.login.title"})
 }
 
 func (s *Server) signupPage(w http.ResponseWriter, r *http.Request, _ Identity) {

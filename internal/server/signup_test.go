@@ -177,6 +177,56 @@ func TestSignUp_서버_전체는_한_시간에_예순_번까지다(t *testing.T)
 	}
 }
 
+func TestSignUp_전체의_몫이_차면_새_주소를_적지_않는다(t *testing.T) {
+	a, c, _, _ := adminAccounts(t)
+	try := func(address string) error { return second(a.SignUp("관리자", goodPassword, "", address, roomy)) }
+	for n := range signupsInAll {
+		if err := try(fmt.Sprint("주소", n)); !errors.Is(err, ErrUserExists) {
+			t.Fatal(err)
+		}
+	}
+	for n := range 500 {
+		if err := try(fmt.Sprint("새 주소", n)); !errors.Is(err, ErrSignupRush) {
+			t.Fatal(err)
+		}
+	}
+	if n := len(a.signups.seen); n != signupsInAll {
+		t.Errorf("적어 둔 주소 %d", n)
+	}
+	c.t = c.t.Add(time.Hour)
+	if err := try("새 주소0"); !errors.Is(err, ErrUserExists) {
+		t.Errorf("1시간 뒤: %v", err)
+	}
+	if n := len(a.signups.seen); n != 1 {
+		t.Errorf("1시간 뒤 적어 둔 주소 %d", n)
+	}
+}
+
+// 계정이 생기기 전에 그 이름으로 틀린 것은 새 주인의 것이 아니다. 남으면 남이 가입할 이름을 막아 둘 수 있다.
+func TestNewUser_만들기_전에_틀린_로그인은_새_계정을_막지_않는다(t *testing.T) {
+	a, _, _, _ := adminAccounts(t)
+	a.mode(t, SignupOpen)
+	fail(t, a, "HAYOUNG", maxFailures)
+	fail(t, a, "다른 이름", maxFailures)
+	if _, err := a.SignUp("Hayoung", goodPassword, "", somewhere(), roomy); err != nil {
+		t.Fatal(err)
+	}
+	login(t, a, "hayoung", goodPassword)
+	if n := count(t, a, `SELECT COUNT(*) FROM login_failures WHERE name_key=? AND count=?`, hashOf(nameKey("다른 이름")), maxFailures); n != 1 {
+		t.Error("다른 이름의 실패까지 지웠다")
+	}
+	fail(t, a, "Hayoung", maxFailures) // 가입하지 못한 것은 있던 계정의 잠금을 풀지 않는다
+	if _, err := a.SignUp("Hayoung", goodPassword, "", somewhere(), roomy); !errors.Is(err, ErrUserExists) {
+		t.Errorf("%v", err)
+	}
+	if _, err := a.AddUser("Hayoung"); !errors.Is(err, ErrUserExists) {
+		t.Errorf("%v", err)
+	}
+	if _, err := a.Login("Hayoung", goodPassword, somewhere()); !errors.Is(err, ErrBadLogin) {
+		t.Errorf("잠긴 계정: %v", err)
+	}
+}
+
 func TestSignUp_규칙에_어긋난_가입은_세지_않는다(t *testing.T) {
 	a, _, _, _ := adminAccounts(t)
 	const here = "198.51.100.7"
@@ -209,17 +259,58 @@ func TestSignUp_규칙에_어긋난_가입은_세지_않는다(t *testing.T) {
 	}
 }
 
+// 새 계정을 만드는 네 길이 같은 규칙을 지난다. 연결의 이름과, 이미 있는 계정의 로그인은 그대로다.
+func TestNewUser_보이는_것이_같거나_빈_것_같은_아이디는_생기지_않는다(t *testing.T) {
+	a, _, _, boss := adminAccounts(t)
+	a.mode(t, SignupOpen)
+	empty, c, _ := newAccounts(t)
+	bad := map[string]string{
+		"연속 공백": "kim  minsu", "목록의 한 줄 같은 것": "아무개  연결 1개  관리자", "한글 채움": "\u3164", "이름 뒤의 한글 채움": "관리자\u3164",
+		"첫소리 채움": "\u115f\u1160", "반각 채움": "관리자\uffa0", "합치는 글자 이음": "관리자\u034f", "그림 글자의 꼴": "관리자\ufe0f", "한자의 꼴": "葛\U000e0100",
+		"빈 점자": "\u2800", "개체 자리": "관리자\ufffc", "빈 음표": "관리자\U0001d159", "거란 채움": "관리자\U00016fe4", "빈 상형 문자": "\U00013441\U00013442",
+		"부호만": "\u0301", "전각 영문": "ａｄｍｉｎ", "전각 숫자": "min１", "반각 가나": "ｱ",
+	}
+	before, none := rowsOf(t, a.db, nil), rowsOf(t, empty.db, nil)
+	for what, name := range bad {
+		_, add := a.AddUser(name)
+		_, _, _, invite := a.Invite(boss, name)
+		_, join := a.SignUp(name, goodPassword, "", somewhere(), roomy)
+		_, first := empty.FirstAdmin(firstAdmin(name), c.t.Add(time.Minute))
+		for way, err := range map[string]error{"추가": add, "초대": invite, "가입": join, "첫 설정": first} {
+			if !errors.Is(err, ErrBadUserName) || !errors.Is(err, ErrBadName) {
+				t.Errorf("%s, %s: %v", what, way, err)
+			}
+		}
+	}
+	sameRows(t, "거절한 아이디", before, rowsOf(t, a.db, nil))
+	sameRows(t, "거절한 첫 관리자", none, rowsOf(t, empty.db, nil))
+	for _, name := range []string{"kim minsu", "ㅋㅋ", "하영", norm.NFD.String("각"), "José", "李小龍", "カタカナ", "Zoë-1_a.b@c", "₩", "👩", "สมชาย", "नीता"} {
+		addUser(t, a, name)
+	}
+	old := userWith(t, a, "예전 이름", goodPassword) // 규칙이 생기기 전에 만든 것
+	if _, err := a.db.Exec(`UPDATE users SET name=?, name_key=? WHERE id=?`, "kim  ａ\u3164", nameKey("kim  ａ\u3164"), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := login(t, a, "kim  ａ\u3164", goodPassword); got.ID != old.ID {
+		t.Errorf("%+v", got)
+	}
+	if _, d := connect(t, a, old.ID, "거실  ＰＣ ❤\ufe0f"); d.Name != "거실  ＰＣ ❤\ufe0f" {
+		t.Errorf("연결의 이름 %q", d.Name)
+	}
+}
+
 func TestCleanNote_말은_한_줄의_글자다(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "", " \n\t ": "", " 옆자리\r\n\t민 \u2028입니다 ": "옆자리 민 입니다", "<b>민</b> & \"친구\"": "<b>민</b> & \"친구\"",
 		strings.Repeat("가", 100): strings.Repeat("가", 100), norm.NFD.String(strings.Repeat("각", 100)): strings.Repeat("각", 100),
-		"가족 👨\u200d👩\u200d👧": "가족 👨\u200d👩\u200d👧",
+		"가족 👨\u200d👩\u200d👧": "가족 👨\u200d👩\u200d👧", "❤\ufe0f": "❤\ufe0f", "☎\ufe0e 1234": "☎\ufe0e 1234", "می\u200cخواهم": "می\u200cخواهم", "ＡＢ ?": "ＡＢ ?",
 	} {
 		if got, err := cleanNote(in); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"가\x00나", "가\x1b[31m나", "가\u0085\x07나", "가\u202e나", "가\u2066나", "가\u200e나", "\u061c", "가\u200b나", "\U000e0041", "\xff", strings.Repeat("가", 101)} {
+	for _, bad := range []string{"가\x00나", "가\x1b[31m나", "가\u0085\x07나", "가\u202e나", "가\u2066나", "가\u200e나", "\u061c", "가\u200b나", "\U000e0041", "\xff", strings.Repeat("가", 101),
+		"\u3164", "가\u3164", "가\u115f", "가\u034f", "가\ufe00", "가\U000e0100", "\u2800", "가\ufffc", "가\U0001d159", "가\U00016fe4", "\u200d", "\u200c \u200d", "\ufe0f", "\u0301"} {
 		if got, err := cleanNote(bad); !errors.Is(err, ErrBadNote) || got != "" {
 			t.Errorf("%q: %q %v", bad, got, err)
 		}
