@@ -112,11 +112,22 @@ type passwordData struct {
 	EndAll bool
 }
 
-// passwordPage is also the link of a password code: opening it does not use the code up.
+// passwordPage is the link of a password code: opening it does not use the code up, and does not say whether it is good.
+// 여는 것은 시도로 세지 않으므로, 맞는지 알리면 제한 없이 맞혀 볼 수 있다. 코드 없이 열면 링크를 받으라고만 한다.
 func (s *Server) passwordPage(w http.ResponseWriter, r *http.Request, _ Identity) {
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		s.passwordProblem(w, r, http.StatusOK, "web.password.no_link")
+		return
+	}
 	v := newView(r, "web.password.title")
-	v.Data = passwordData{Code: r.URL.Query().Get("code")}
+	v.Data = passwordData{Code: code}
 	s.show(w, http.StatusOK, "password", v)
+}
+
+// passwordProblem answers without a form: there is no code to set a password with. The way on is the login.
+func (s *Server) passwordProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
+	s.titledProblem(w, r, status, "web.password.title", key, problemData{"/login", "web.password.to_login"})
 }
 
 func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, _ Identity) {
@@ -125,6 +136,10 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, _ Identity)
 	err := errMismatch // 다르면 코드를 쓰지 않는다
 	if password == r.PostForm.Get("confirm") {
 		err = s.accounts.SetPassword(in.Code, password, s.remoteAddr(r), in.EndAll)
+	}
+	if errors.Is(err, ErrBadPasswordCode) { // 손으로 고칠 칸이 없다: 새 링크를 받아야 한다
+		s.passwordProblem(w, r, http.StatusForbidden, "web.password.dead_link")
+		return
 	}
 	if err != nil {
 		v := newView(r, "web.password.title")

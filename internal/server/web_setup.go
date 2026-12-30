@@ -11,50 +11,50 @@ import (
 // 지키는 것:
 //   - 코드를 먼저 본다. 코드가 틀리면 다른 칸을 읽지 않고, 비밀번호를 재지 않는다. 시도의 수는 제한하지 않는다: 제한하면 남이 틀린
 //     코드를 보내 주인을 막을 수 있다. 10자를 5분 안에 맞힐 수는 없다.
-//   - 코드는 폼에 실어 다시 받는다. 쿠키를 쓰지 않으므로 메신저에서 연 링크를 다른 브라우저로 옮겨도 된다. 여는 것만으로는 닳지 않는다.
+//   - 코드는 링크로만 받고, 손으로 넣는 칸은 없다. 폼에는 숨겨 실어 다시 받는다. 쿠키를 쓰지 않으므로 메신저에서 연 링크를 다른
+//     브라우저로 옮겨도 된다. 여는 것만으로는 닳지 않는다.
 //   - 관리자를 만드는 것은 여기의 FirstAdmin 하나다. 계정이 없는지와 5분은 그 트랜잭션이 다시 본다.
 
 const setupPath = "/setup"
 
 type setupData struct {
-	Ask    bool   // 코드를 묻는 화면
-	Code   string // 묻는 화면이면 친 것, 아니면 맞는 코드
+	Code   string // 링크의 맞는 코드
 	Left   string
 	Name   string
 	Signup Signup
 }
 
-// setupPage is the link of the first setup: the form with a good code, and a field for the code without one.
+// setupPage is the link of the first setup. Without a code it says what a server that is not set up says everywhere.
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if !s.settingUp(w, r) {
 		return
 	}
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		s.showSetup(w, r, setupData{Ask: true}, nil)
+		s.showState(w, r, stateSetup)
 		return
 	}
-	s.withCode(w, r, code)
-}
-
-// withCode shows the form of the first admin to one who has the code.
-func (s *Server) withCode(w http.ResponseWriter, r *http.Request, code string) {
 	if !s.gate.knows(code) {
-		s.showSetup(w, r, setupData{Ask: true, Code: code}, errSetupCode)
+		s.deadSetupLink(w, r)
 		return
 	}
 	s.showSetup(w, r, setupData{Code: code, Signup: SignupClosed}, nil)
 }
 
-// setUp takes the code alone (step=code), or with the first admin and how others sign up.
+// deadSetupLink answers a code that is not the one of this start: a link of an earlier one, for the most part.
+func (s *Server) deadSetupLink(w http.ResponseWriter, r *http.Request) {
+	s.titledProblem(w, r, http.StatusForbidden, "web.setup.title", "web.setup.dead_link", problemData{})
+}
+
+// setUp takes the first admin and how others sign up, from the form of the link.
 func (s *Server) setUp(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if !s.settingUp(w, r) {
 		return
 	}
 	form := r.PostForm
 	code := form.Get("code")
-	if form.Get("step") == "code" || !s.gate.knows(code) {
-		s.withCode(w, r, code)
+	if !s.gate.knows(code) {
+		s.deadSetupLink(w, r)
 		return
 	}
 	in := FirstAdmin{Name: form.Get("user"), Password: form.Get("password"), Signup: Signup(form.Get("signup"))}

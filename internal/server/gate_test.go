@@ -97,11 +97,7 @@ func TestGate_사용_중이_아니면_어떤_길도_하던_일을_하지_않는�
 			if w := p.get("/style.css", nil); w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/css") {
 				t.Errorf("style.css %d", w.Code)
 			}
-			want := 503
-			if name == "setup" {
-				want = 200
-			}
-			if w := p.get("/setup", nil); w.Code != want {
+			if w := p.get("/setup", nil); w.Code != 503 { // 코드 없는 첫 설정은 설정 중에도 다른 길과 같다
 				t.Errorf("/setup %d", w.Code)
 			}
 			routes := append(p.server.routes(), route{"GET /new", needUnset, nil}, route{"POST /v1/new", needUnset, nil}, route{"GET /mcp", needUnset, nil})
