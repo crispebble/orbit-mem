@@ -235,13 +235,17 @@ orbit-mem pack install --from <받은 파일>
 
 ## 여러 기기에서 쓰기
 
-같은 저장소에 서버 제품 `orbit-mem-server`가 있다. 자기 서버에 띄우면 계정마다 기억 공간이 하나씩 생기고, 그 계정의 컴퓨터들이 그 기억을 함께 쓴다. claude.ai와 Claude 휴대폰 앱도 커넥터로 붙는다(공개한 서버에 붙이는 것은 아직 시험하지 않았다). 설치, 로그인, 연결, 권한은 [docs/server.md](docs/server.md)에 있다.
+같은 저장소에 서버 제품 `orbit-mem-server`가 있다. 자기 서버에 띄우면 계정마다 기억 공간이 하나씩 생기고, 그 계정의 컴퓨터들이 그 기억을 함께 쓴다. claude.ai와 Claude 휴대폰 앱도 커넥터로 붙는다(공개한 서버에 붙이는 것은 아직 시험하지 않았다). Docker가 있으면 `sh deploy/start.sh` 하나로 켜고, 나온 링크를 5분 안에 열어 관리자 계정을 만든다. 설치, 가입, 연결, 권한은 [docs/server.md](docs/server.md)에 있다.
 
 ```bash
-orbit-mem login https://mem.example.com     # 브라우저에서 로그인하고 권한을 고른다
-orbit-mem cloud add                         # 이 폴더의 저장소를 클라우드에 저장
+orbit-mem login https://mem.example.com     # 브라우저에서 로그인하고 권한을 고른다. 이어서 무엇을 서버에 둘지 묻는다
+orbit-mem cloud add                         # 나중에 더 고를 때: 이 폴더의 저장소를 클라우드에 저장
 ```
 
+- 연결한 뒤에는 「무엇을 서버에 둘까요?」를 묻는다(모든 기억, 이 폴더의 제품이나 저장소, 나중에). 사람이 연 터미널의 읽기·쓰기 연결에서 아직 고른 것이 없을 때만 묻는다.
+- 도메인이 없는 서버는 `http://192.168.0.10:8377` 같은 주소로 연결한다. 암호화되지 않는다고 알리고 계속할지 묻는다. 사람이 연 터미널이 아니면 `--allow-http`를 붙여야 한다.
+- 서버의 주소가 바뀌면 `orbit-mem login <새 주소>`로 옮긴다. 고른 것과 사본은 그대로다([주소 바꾸기](docs/server.md#주소-바꾸기)).
+- `cloud push`는 보내기 전에 서버의 남은 용량과 견줘, 넘으면 하나도 보내지 않는다.
 - 연결해도 고르지 않은 기억은 이 기기에만 남는다. 기억 하나는 이 기기와 클라우드 가운데 한 곳에만 있다.
 - 클라우드의 기억은 읽기용 사본으로 이 기기에 받아 두고, 회상과 훅은 네트워크를 기다리지 않는다.
 - 클라우드에 둘 기억의 저장과 고침은 서버가 받아야 끝난다. 서버에 닿지 않으면 오류이고, 이 기기에 대신 저장하지 않는다.
@@ -272,8 +276,8 @@ orbit-mem cloud add                         # 이 폴더의 저장소를 클라�
 | `orbit-mem activity [질의] [--host H] [--project all\|DIR] [--since 날짜] [-n N]` | 활동 기록 찾기(`activity_find`) |
 | `orbit-mem proposals [drain [--dry-run]]` | 사람 승인 대기열은 0.13.0에서 없앴다. `proposals`는 대기열을 없애기 전에 남은 옛 제안을 보이고, `drain`은 그것을 모두 닫는다: 자동 규칙에 맞으면 적용(`settled`, 새 자동 변경을 가리킴), 아니면 까닭을 메모로 남기고 닫음(`dropped`). 행은 지우지 않는다. `--dry-run`은 DB 사본에서 돌려 결과만 보인다. 실제로 돌리기 전에 `orbit-mem backup`. 옛 제안 하나씩 결정(`review`·`approve`·`reject`)도 남아 있다 |
 | `orbit-mem audit [--days N] [--json]`, `audit revert <변경 id> [--note]`, `audit dismiss <f-…\|correction:…>` | 감사 목록(아래 「바뀐 것과 감사 목록」): AI·정리 에이전트의 변경, 어긋남, 반복 교정, 재검토 후보. `audit revert`는 `revert`와 같다. 반복 교정을 닫으면 확인함이다 |
-| `orbit-mem login [<서버 주소>] [--name 이름] [--no-browser]` | 브라우저에서 로그인해 이 기기를 `orbit-mem-server`에 연결하고 기억을 받는다. 주소를 비우면 연결된 서버에 다시 로그인한다(권한 바꾸기). 브라우저를 못 여는 곳은 [docs/server.md](docs/server.md#브라우저가-없는-컴퓨터) |
-| `orbit-mem connect <서버 주소> [--code 코드] [--name 이름]` · `disconnect [--keep\|--drop]` | 로그인 대신 연결 코드로 연결하고 기억을 받는다. 권한은 코드를 만들 때 정해진다. 끊을 때 `--keep`은 클라우드의 기억을 이 기기로 가져오고 `--drop`은 받아 둔 사본만 지운다(위 「여러 기기에서 쓰기」) |
+| `orbit-mem login [<서버 주소>] [--name 이름] [--no-browser] [--allow-http]` | 브라우저에서 로그인해 이 기기를 `orbit-mem-server`에 연결하고 기억을 받는다. 주소를 비우면 연결된 서버에 다시 로그인한다(권한 바꾸기). 다른 주소를 주면 같은 서버일 때만 연결을 그 주소로 옮긴다. 암호화되지 않는 `http` 주소는 계속할지 묻고, `--allow-http`면 묻지 않는다. 브라우저를 못 여는 곳은 [docs/server.md](docs/server.md#브라우저가-없는-컴퓨터) |
+| `orbit-mem connect <서버 주소> [--code 코드] [--name 이름] [--allow-http]` · `disconnect [--keep\|--drop]` | 로그인 대신 연결 코드로 연결하고 기억을 받는다. 권한은 코드를 만들 때 정해진다. 끊을 때 `--keep`은 클라우드의 기억을 이 기기로 가져오고 `--drop`은 받아 둔 사본만 지운다(위 「여러 기기에서 쓰기」) |
 | `orbit-mem cloud [status\|sync]` · `cloud add\|remove [repo\|repo:<키>\|product:<이름>] [--personal] [--all]` · `cloud push [--yes] [--dry-run]` · `cloud code [--read-only]` · `cloud devices [revoke <기기 id>]` | 연결 상태와 지금 받기, 클라우드에 저장할 것 고르기, 이미 있는 기억을 클라우드로 옮기기(옮기기 전 사본 `before-push-*`를 남긴다), 다음 기기의 연결 코드, 기기 목록과 끊기. 읽기 전용 연결에서는 `add`, `push`, `code`, `devices`가 거절된다 |
 | `orbit-mem mcp [--actor ai\|user\|automation]` | 호스트가 띄우는 MCP 서버(stdio). 아래 「MCP 도구」. `--actor`는 이 서버로 쓰는 쪽(기본 ai) |
 | `orbit-mem hook session-start\|prompt\|pre-tool\|subagent-start\|session-end\|stop\|agent-gate --host claude\|codex [--plugin-version V]` | 호스트 훅(stdin JSON). `agent-gate`는 Claude Code 플러그인에만 실린다(아래 「배우는 정리」). `stop`은 옛 `hooks.json`이 부를 때를 위해 받기만 하고 아무것도 하지 않는다. 훅마다 하는 일은 아래 「훅이 넣는 것」. 어떤 경우에도 호스트를 실패시키지 않는다(종료 0). `--plugin-version`이 자기 버전과 다르면 세션 시작 문맥 끝에 맞추라는 한 줄을 더한다. 옛 인자(`hook work`, `--runtime`·`--launcher`·`--record-only`)는 0.17.0에서 걷어냈고, 불러도 인자 오류로 아무것도 하지 않는다(종료 0) |
