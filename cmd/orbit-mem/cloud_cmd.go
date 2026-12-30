@@ -276,18 +276,15 @@ func (a *app) cloudCopy() (*memory.Store, error) {
 }
 
 // mustWrite ends a command that only a writing connection may run. One known to be read only is asked again first: the
-// person may have changed it since.
+// person may have changed it since. A person waits for the command, so it waits as long as for any answer.
 func mustWrite(ctx context.Context, d cloud.Dir) error {
-	if !d.ReadOnly() {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, cloudAskWait)
 	defer cancel()
-	_, _ = d.Sync(ctx, cloudAskWait) // 닿지 못하면 알던 대로다
-	if d.ReadOnly() {
-		return mcpserver.ErrReadOnly
+	readOnly, err := d.StillReadOnly(ctx)
+	if err == nil && readOnly {
+		err = mcpserver.ErrReadOnly
 	}
-	return nil
+	return err
 }
 
 // cloudPush moves the memories of what the person chose, saved before the choice, to the server.
@@ -446,7 +443,9 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 	if asJSON {
 		return a.json(c)
 	}
-	if d.ReadOnly() { // 빼기만 여기 온다
+	ask, end := context.WithTimeout(context.Background(), cloud.AskWait)
+	defer end()
+	if readOnly, _ := d.StillReadOnly(ask); readOnly { // 빼기만 여기 온다
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
 		return nil
 	}
@@ -557,12 +556,13 @@ func cmdCloud(a *app, args []string) error {
 			return a.json(ds)
 		}
 		for _, v := range ds {
-			line := i18n.T("cli.cloud.device", v.ID, v.Name, clockOf(v.UsedAt))
+			what := deviceColumns(v)
+			line := i18n.T("cli.cloud.device", v.ID, what, clockOf(v.UsedAt))
 			switch {
 			case v.RevokedAt != 0:
-				line = i18n.T("cli.cloud.device_revoked", v.ID, v.Name, clockOf(v.UsedAt))
+				line = i18n.T("cli.cloud.device_revoked", v.ID, what, clockOf(v.UsedAt))
 			case v.ID == acc.Device:
-				line = i18n.T("cli.cloud.device_this", v.ID, v.Name, clockOf(v.UsedAt))
+				line = i18n.T("cli.cloud.device_this", v.ID, what, clockOf(v.UsedAt))
 			}
 			fmt.Fprintln(a.stdout, line)
 		}
@@ -582,6 +582,26 @@ func cmdCloud(a *app, args []string) error {
 		return nil
 	}
 	return errUsage
+}
+
+// deviceColumns are the name of v and, as far as the server says them, what it is and what it may do.
+func deviceColumns(v cloud.Device) string {
+	out := v.Name
+	switch v.Kind {
+	case "":
+	case "app":
+		out += "  " + i18n.T("cli.cloud.kind.app")
+	default:
+		out += "  " + i18n.T("cli.cloud.kind.device")
+	}
+	switch v.Access {
+	case "":
+	case cloudapi.AccessWrite:
+		out += "  " + i18n.T("cli.cloud.access.write")
+	default:
+		out += "  " + i18n.T("cli.cloud.access.read")
+	}
+	return out
 }
 
 func clockOf(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02 15:04") }

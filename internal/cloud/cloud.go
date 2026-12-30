@@ -18,7 +18,7 @@ import (
 
 // 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
 //   - account.json이 있으면 연결된 것이다. 토큰이 들어 있어 본인만 읽는다(0600). 설정 파일에는 토큰을 두지 않는다.
-//   - access.json은 서버가 마지막으로 알려 준 이 연결의 권한이다(access.go).
+//   - access.json은 서버가 마지막으로 알려 준 이 연결의 권한이다. access.unanswered는 그것을 물었다가 답을 못 받은 때다(access.go).
 //   - sent.json은 서버에 적혔거나 적혔을 수 있는 저장의 키다(sent.go).
 //   - memory.db는 사본이다. 언제 지워도 다시 받는다. 로컬 기억 DB와 다른 파일이라 서로 섞이지 않는다.
 //   - 받기는 한 번에 한 프로세스만 한다(sync.lock). 연결을 바꾸는 일도 같은 잠금을 잡는다: 끊는 사이에 사본이 다시 생기지 않는다.
@@ -170,7 +170,7 @@ func (d Dir) Disconnect() error {
 
 func (d Dir) clear() error {
 	var errs []error
-	for _, p := range []string{d.account(), d.accessPath(), d.sentPath(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+	for _, p := range []string{d.account(), d.accessPath(), d.quietPath(), d.sentPath(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}

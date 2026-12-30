@@ -173,8 +173,11 @@ func (c Client) Changes(ctx context.Context, at memory.Position) (memory.Changes
 
 // Device is a device of the account.
 type Device struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Kind ("device" or "app") and Access (cloudapi.AccessRead or AccessWrite) are empty from a server of before 0.28.
+	Kind      string `json:"kind,omitempty"`
+	Access    string `json:"access,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 	UsedAt    int64  `json:"usedAt"`
 	RevokedAt int64  `json:"revokedAt,omitempty"`

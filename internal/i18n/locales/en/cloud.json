@@ -1,4 +1,6 @@
 {
+  "cli.cloud.access.read": "read-only",
+  "cli.cloud.access.write": "read and write",
   "cli.cloud.ask_code": "Connect code: ",
   "cli.cloud.ask_keep": "Keep the cloud's memories on this device too? Otherwise the copy is deleted [y/N]: ",
   "cli.cloud.choice.all": "All new memories are saved to the cloud",
@@ -23,6 +25,8 @@
   "cli.cloud.kept": "%d memories from the cloud are now on this device. Copy from before the change: %s",
   "cli.cloud.kept_elsewhere": "%d memories tied to folders of other devices were not copied",
   "cli.cloud.kept_skipped": "Skipped because they are already on this device or were deleted here: %s",
+  "cli.cloud.kind.app": "app",
+  "cli.cloud.kind.device": "device",
   "cli.cloud.login.again": "Logged in to %s again. The connection, what was chosen and the copy are as they were",
   "cli.cloud.login.denied": "Not connected: it was cancelled on the login page",
   "cli.cloud.login.denied_again": "Not logged in again: it was cancelled, or the account is not the one this computer's connection is of. The connection is as it was. To connect another account, run orbit-mem disconnect first",

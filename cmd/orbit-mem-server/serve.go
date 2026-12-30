@@ -78,6 +78,9 @@ func listenAndServe(ctx context.Context, a *app, o options) error {
 		return err
 	}
 	defer s.Close()
+	if n := s.Renamed(); n > 0 { // 이름은 기록에 적지 않는다
+		fmt.Fprintln(a.stderr, i18n.T("server.upgrade.renamed", n))
+	}
 	fmt.Fprintln(a.stderr, i18n.T("server.listening", l.Addr().String()))
 	return serve(ctx, a, s, o, l)
 }

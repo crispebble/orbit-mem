@@ -277,9 +277,13 @@ func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
 		return a.say(o, nil, i18n.T("server.user.none"))
 	}
 	for _, u := range us {
-		line := i18n.T("server.user.line", u.Name, u.Devices, when(u.CreatedAt))
+		count := i18n.T("server.user.connections", u.Devices)
+		if u.Devices == 1 {
+			count = i18n.T("server.user.connection_one")
+		}
+		line := i18n.T("server.user.line", u.Name, count, when(u.CreatedAt))
 		if u.Disabled {
-			line = i18n.T("server.user.line_disabled", u.Name, u.Devices, when(u.CreatedAt))
+			line = i18n.T("server.user.line_disabled", u.Name, count, when(u.CreatedAt))
 		}
 		if err := a.say(o, nil, line); err != nil {
 			return err

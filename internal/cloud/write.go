@@ -61,13 +61,27 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 	if out.Broken != nil {
 		return out, true
 	}
-	takes := choice
-	if out.ReadOnly = d.readOnly(a); out.ReadOnly { // 고른 것은 파일에 두고, 읽기 전용인 동안에는 아무것도 서버에 두지 않는다
-		takes = Choice{}
+	takes := func(c *mcpserver.Cloud, chosen Choice) {
+		c.Takes = chosen.Takes
+		// 배우기 정리는 마지막으로 안 권한을 따르고 묻지 않는다: 훅이 부르는 길이라 네트워크를 기다리지 않는다. 권한이 올랐으면
+		// 다음 저장이나 받기가 알려 주고, 그때부터 고른 폴더를 건너뛴다.
+		c.LearnSkips = func(scope string) bool {
+			return chosen.Takes(scope) || chosen.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
+		}
 	}
-	out.Takes = takes.Takes
-	out.LearnSkips = func(scope string) bool {
-		return takes.Takes(scope) || takes.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
+	if out.ReadOnly = d.readOnly(a); out.ReadOnly { // 고른 것은 파일에 두고, 읽기 전용인 동안에는 아무것도 서버에 두지 않는다
+		takes(&out, Choice{})
+		out.Confirm = func() (mcpserver.Cloud, bool) {
+			if d.confirm(a) {
+				return out, false
+			}
+			now := out
+			now.ReadOnly, now.Confirm = false, nil
+			takes(&now, choice)
+			return now, true
+		}
+	} else {
+		takes(&out, choice)
 	}
 	out.Sent = func(key string) error { return d.sent(a.Device, key) }
 	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) { return d.send(a, in) }

@@ -38,6 +38,10 @@ type Cloud struct {
 	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then
 	// false) and the answer says why. Send still asks the server, whose answer is what holds.
 	ReadOnly bool
+	// Confirm, set when ReadOnly, asks the server before a write acts on that. It gives the space as it is to be written
+	// to, with ok false when this connection still only reads it. A connection that was ended is given as one that may
+	// write, so that what is sent is refused as any such connection's is.
+	Confirm func() (c Cloud, ok bool)
 	// Sent says why a save with the caller's idempotency key must not be kept on this device: the server has it, or may
 	// have it. nil error when it does not. nil func: the space is never sent to.
 	Sent func(key string) error
@@ -105,6 +109,15 @@ func (sp *space) open(local *memory.Store) {
 func (sp *space) close() {
 	if sp != nil && sp.s != nil {
 		sp.s.Close()
+	}
+}
+
+// confirm asks the server before a write acts on the belief that this connection only reads (Cloud.Confirm).
+func (sp *space) confirm() {
+	if sp != nil && sp.Confirm != nil {
+		if now, ok := sp.Confirm(); ok {
+			sp.Cloud = now
+		}
 	}
 }
 
