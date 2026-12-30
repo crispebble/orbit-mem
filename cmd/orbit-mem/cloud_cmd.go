@@ -10,11 +10,22 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
+	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 func cloudDir() cloud.Dir { return cloud.In(paths().Home) }
+
+// cloudSpace is the replica for the recall (host.Setup.Cloud), false on a device that is not connected.
+func cloudSpace() (host.Cloud, bool) {
+	d := cloudDir()
+	a, ok, err := d.Account()
+	if !ok || err != nil {
+		return host.Cloud{}, false
+	}
+	return host.Cloud{DB: d.DB(), Device: a.Device}, true
+}
 
 // How long the commands wait for the server: a person waits for the first, the first sync may bring many memories.
 const (
@@ -90,6 +101,12 @@ func cmdConnect(a *app, args []string) error {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", url, *name))
+	// 세션이 무엇을 받았는지는 이 기기의 DB에 남는다: 아직 저장한 적이 없는 기기도 클라우드 기억을 회상하게 만들어 둔다.
+	if s, err := memory.Open(paths().DB()); err != nil {
+		return err
+	} else if err := s.Close(); err != nil {
+		return err
+	}
 	if out.Schema != memory.SchemaVersion {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.note.schema"))
 		return nil

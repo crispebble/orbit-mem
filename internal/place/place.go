@@ -184,6 +184,13 @@ type Place struct {
 	Dir   string
 	on    Machine
 	names map[string][]string
+	also  *Place // 같은 폴더를 다른 공간이 부르는 이름(With)
+}
+
+// With is p that also sees what q does: one folder, as the memories of two stores name it.
+func (p Place) With(q Place) Place {
+	p.also = &q
+	return p
 }
 
 // Multi says whether the folder belongs to several products (a parent folder like ~/work/acme).
@@ -278,6 +285,16 @@ type Named struct {
 // FolderOf is the folder of a project resolved on this computer.
 func FolderOf(p project.Project) Folder {
 	return Folder{Scope: p.Scope, Dir: p.Dir, Machine: ThisMachine()}
+}
+
+// On is f as device id's folder: how the memories that id's devices share name it. A folder without a remote is told
+// apart by its device; a repository is the same one on every device.
+func (f Folder) On(id string) Folder {
+	f.ID = id
+	if key, ok := strings.CutPrefix(f.Scope, projectPrefix); ok && isFolder(key) {
+		f.Scope = projectPrefix + DeviceKey(id, key)
+	}
+	return f
 }
 
 // In is the place of a session in folder f, by the product map m.
@@ -390,6 +407,9 @@ func segments(p string) int { return len(strings.Split(strings.Trim(p, "/"), "/"
 // repository or a folder (repo:<key>, product:? with its folder) in that repository or folder and in
 // every folder under it (S3-R2: the session inherits the memories of its parent folders).
 func (p Place) Sees(scope, project string) bool {
+	if p.also != nil && p.also.Sees(scope, project) {
+		return true
+	}
 	switch {
 	case scope == ScopeGlobal:
 		return true
@@ -448,6 +468,9 @@ func (p Place) Default(git, temp bool, text string) string {
 // Local says whether a memory belongs to this folder more than to the user: this repository, the
 // folder's product, the products a request names in a folder of several, the folder of a product:?.
 func (p Place) Local(scope, project string, named []string) bool {
+	if p.also != nil && p.also.Local(scope, project, named) {
+		return true
+	}
 	switch {
 	case scope == ScopeGlobal:
 		return false

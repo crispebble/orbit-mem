@@ -361,6 +361,15 @@ const staleScanSQL = `SELECT id, title, topic, tags, aliases, body, state, super
 // 트랜잭션에서 읽기만 한다. h가 있으면 후보에 걸린 대체된 기억의 맞는 별칭을 사슬 끝의 현재값에 이어 세고, 이어 준 별칭을
 // h.got에 둔다(inherited_aliases.go). nil이면 잇지 않는다. step은 첫 읽기 뒤에 부른다(시험용, nil이면 없음).
 func queryScores(q querier, qs []queryToken, h *inheritance, skipUnknown bool, step func()) (map[string]float64, error) {
+	r, err := queryRanker(q, qs, h, skipUnknown, step)
+	if err != nil {
+		return nil, err
+	}
+	return r.scores(), nil
+}
+
+// queryRanker is queryScores before the scores are worked out, so the counts of another store can be added first.
+func queryRanker(q querier, qs []queryToken, h *inheritance, skipUnknown bool, step func()) (*ranker, error) {
 	r := newRanker(qs)
 	r.skipUnknown = skipUnknown
 	var donors []donor
@@ -432,5 +441,5 @@ func queryScores(q querier, qs []queryToken, h *inheritance, skipUnknown bool, s
 			return nil, err
 		}
 	}
-	return r.scores(), nil
+	return r, nil
 }

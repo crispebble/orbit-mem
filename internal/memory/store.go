@@ -38,6 +38,11 @@ type Store struct {
 	// local product set it. Off, the default, is a server: the paths are those of another computer, and a path the
 	// caller names must never reach the server's own disk.
 	LocalFiles bool
+	// Beside is a store whose memories are looked for with this one's and shown in one list: the scores of a find then
+	// weigh the words by the memories of both, so those of the two can be compared (beside.go). Set on both, before the
+	// first find; one operation uses the two, one at a time.
+	Beside  *Store
+	counted *wordCounts
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()
@@ -1824,10 +1829,11 @@ func (s *Store) readFind(q querier, in FindInput) (findRead, error) {
 		if len(qs) == 0 {
 			return nil
 		}
-		found, err := queryScores(q, qs, h, in.SkipUnknownTokens, step)
+		rk, err := queryRanker(q, qs, h, in.SkipUnknownTokens, step)
 		if err != nil {
 			return err
 		}
+		found := s.scoresBeside(rk)
 		step = nil
 		for id, sc := range found {
 			r.scores[id] += weight * sc

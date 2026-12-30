@@ -83,7 +83,7 @@ func TestNotice_묶음에_실리지_못한_줄은_알린_것으로_세지_않는
 	inLang(t, i18n.KO)
 	s := store(t)
 	oldInjects(t, s, 1)
-	lines, told := noticeLines(s, config.Default(), at(config.Default(), here), "claude", "A")
+	lines, told := noticeLines(s, config.Default(), at(config.Default(), here), "claude", "A", false)
 	if len(lines) != 1 {
 		t.Fatalf("줄 = %q", lines)
 	}
@@ -110,12 +110,12 @@ func TestNotice_회상을_꺼도_알리고_설정이_0이면_알리지_않는다
 	if _, err := s.DB().Exec(`INSERT INTO learn_runs(id,ticket_hash,state,created_at,material_at,done_at,counts) VALUES('r-1','h','done',1,1,2,'{"add":1}')`); err != nil {
 		t.Fatal(err)
 	}
-	lines, _ := noticeLines(s, off, at(off, here), "claude", "A")
+	lines, _ := noticeLines(s, off, at(off, here), "claude", "A", false)
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], retentionHead) || !strings.HasPrefix(lines[1], "지난 정리") {
 		t.Fatalf("줄 = %q", lines)
 	}
 	off.HistoryDays = 0
-	if lines, _ := noticeLines(s, off, at(off, here), "claude", "A"); len(lines) != 1 || strings.HasPrefix(lines[0], retentionHead) {
+	if lines, _ := noticeLines(s, off, at(off, here), "claude", "A", false); len(lines) != 1 || strings.HasPrefix(lines[0], retentionHead) {
 		t.Fatalf("0인데 알린다: %q", lines)
 	}
 }

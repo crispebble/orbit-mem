@@ -2,6 +2,7 @@ package inject
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -74,39 +75,63 @@ const markToolCall = "tool.call"
 // matched share of input (memory.ToolInputMatch.Shares) is at least toolInputMinScore (명세 T-1); rules of the user's words come by
 // the tool's name. The input is read for this judgment only: it is not in the text, the marks or the result.
 func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, session, tool, input string) Injection {
+	return ToolInjectionWith(s, cfg, f, host, session, tool, input, nil)
+}
+
+// ToolInjectionWith is ToolInjection of this computer's memories and the cloud's as one list, within the same limits.
+// cloud nil is none.
+func ToolInjectionWith(s *memory.Store, cfg config.Config, f place.Folder, host, session, tool, input string, cloud *Cloud) Injection {
 	var inj Injection
 	var b strings.Builder
 	if cfg.RecallMode() == config.RecallOff || strings.TrimSpace(tool) == "" {
 		return inj.done(&b)
 	}
-	active, err := s.Triggered()
-	if err != nil || len(active) == 0 {
-		return inj.done(&b)
-	}
 	pl := place.In(f, cfg.Products)
+	stores := []*memory.Store{s}
+	if cloud != nil {
+		stores, pl = append(stores, cloud.Store), pl.With(place.In(cloud.Folder, cfg.Products))
+		inj.cloud = map[string]bool{}
+	}
 	// 대부분의 호출은 걸린 기억이 없다: 주제 머리와 세션 표시를 읽기 전에 끝낸다. 읽기만이라 건너뛰어도 남는 것이 같다.
 	type trigger struct {
 		m     memory.Memory
 		exact bool
+		in    int // stores의 자리
 	}
 	var triggered []trigger
+	var active []memory.Memory
 	now := s.Now()
-	for _, m := range active {
-		if len(m.Tools) == 0 || !inScope(m, pl) || m.Kind == memory.KindJournal || m.HeldForReview(now) {
+	for i, st := range stores {
+		ms, err := st.Triggered()
+		if err != nil {
 			continue
 		}
-		if exact, ok := m.TriggeredByInput(tool, input); ok {
-			triggered = append(triggered, trigger{m, exact})
+		active = append(active, ms...)
+		for _, m := range ms {
+			if i > 0 {
+				inj.cloud[m.ID] = true
+			}
+			if len(m.Tools) == 0 || !inScope(m, pl) || m.Kind == memory.KindJournal || m.HeldForReview(now) {
+				continue
+			}
+			if exact, ok := m.TriggeredByInput(tool, input); ok {
+				triggered = append(triggered, trigger{m, exact, i})
+			}
 		}
 	}
 	if len(triggered) == 0 {
 		return inj.done(&b)
 	}
-	vw, _ := s.Viewer()
-	given := s.SessionMarks(host, session, memory.MarkTool)
-	told := s.SessionMarks(host, session, markToolMore)
-	// 요청 회상·위임 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33). 제목만 보인 기억은 여기서 본문을 준다.
-	asked := s.SessionMarks(host, session, memory.MarkBody)
+	vws := make([]memory.Viewer, len(stores))
+	given, told, asked := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i, st := range stores {
+		vws[i], _ = st.Viewer()
+		maps.Copy(given, st.SessionMarks(host, session, memory.MarkTool))
+		maps.Copy(told, st.SessionMarks(host, session, markToolMore))
+		// 요청 회상·위임 회상이 본문 앞부분까지 넣은 기억은 다시 넣지 않는다(명세 목표 8, AC-33). 제목만 보인 기억은 여기서 본문을 준다.
+		maps.Copy(asked, st.SessionMarks(host, session, memory.MarkBody))
+	}
+	seats := map[string]bool{} // 로컬의 주제 자리: 클라우드의 같은 자리는 싣지 않는다
 	type hit struct {
 		m     memory.Memory
 		exact bool
@@ -119,16 +144,27 @@ func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	gate := cfg.ToolInputGate && hasInput
 	// 문과 순서가 같은 것을 본다: 기억의 글은 한 호출에 한 번만 토큰으로 나눈다.
 	match := sync.OnceValue(func() memory.ToolInputMatch {
-		named, err := s.WithInheritedAliases(active, input)
-		if err != nil { // 이어받은 별칭을 못 읽어도 기억 자신의 글로는 잰다
-			named = active
+		named := active
+		for _, st := range stores { // 이어받은 별칭을 못 읽어도 기억 자신의 글로는 잰다
+			if with, err := st.WithInheritedAliases(named, input); err == nil {
+				named = with
+			}
 		}
 		return memory.MatchToolInput(named, input)
 	})
 	inputShares := sync.OnceValue(func() map[string]float64 { return match().Shares() })
 	for _, t := range triggered {
-		m, exact := t.m, t.exact
-		if given[m.ID] || asked[m.ID] || !vw.Of(m).Current() {
+		m, exact, vis := t.m, t.exact, vws[t.in].Of(t.m)
+		if !vis.Current() {
+			continue
+		}
+		if m.Topic != "" {
+			if t.in > 0 && seats[m.TopicSeat()] {
+				continue
+			}
+			seats[m.TopicSeat()] = seats[m.TopicSeat()] || t.in == 0
+		}
+		if given[m.ID] || asked[m.ID] {
 			continue
 		}
 		if gate && !userRule(m) {
@@ -137,7 +173,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 				continue
 			}
 		}
-		hits = append(hits, hit{m, exact, vw.Of(m).ReviewDue})
+		hits = append(hits, hit{m, exact, vis.ReviewDue})
 	}
 	if len(hits) == 0 {
 		return inj.done(&b)
@@ -179,7 +215,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	})
 	head := toolHead(tool)
 	// room is what the session sum leaves for this call's whole text (TrimSpace drops the last newline).
-	room := MaxToolSessionRunes - toolSessionUsed(s, host, session, active, given) + 1
+	room := MaxToolSessionRunes - toolSessionUsed(stores, host, session, active, given) + 1
 	used := runes(head)
 	if used >= room {
 		return inj.done(&b)
@@ -191,7 +227,7 @@ func ToolInjection(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	for _, h := range hits[:min(len(hits), MaxToolMemories)] {
 		maybe = append(maybe, h.m.ID)
 	}
-	conflicts := newConflictReader(s, maybe, pl)
+	conflicts := conflictsIn(stores, maybe, pl)
 	for _, h := range hits {
 		if brought == MaxToolMemories {
 			break
@@ -324,10 +360,10 @@ func toolState(m memory.Memory, due bool) string {
 // toolSessionUsed is how much of MaxToolSessionRunes the session key has used: the runes of every call
 // that said something (markToolCall). A session marked by an older binary has memory marks with no call
 // marks: then the memories it was given, drawn as they are now, are the floor (a memory that is gone or
-// hidden counts as a full line).
-func toolSessionUsed(s *memory.Store, host, session string, active []memory.Memory, given map[string]bool) int {
+// hidden counts as a full line). The call marks are in the first store.
+func toolSessionUsed(stores []*memory.Store, host, session string, active []memory.Memory, given map[string]bool) int {
 	calls := 0
-	for key := range s.SessionMarks(host, session, markToolCall) {
+	for key := range stores[0].SessionMarks(host, session, markToolCall) {
 		n, _, _ := strings.Cut(key, ":")
 		if v, err := strconv.Atoi(n); err == nil && v > 0 {
 			calls += v
@@ -346,7 +382,13 @@ func toolSessionUsed(s *memory.Store, host, session string, active []memory.Memo
 	for id := range given {
 		m, ok := byID[id]
 		if !ok {
-			got, err := s.Get(id)
+			var got memory.Memory
+			var err error
+			for _, s := range stores {
+				if got, err = s.Get(id); err == nil {
+					break
+				}
+			}
 			if err != nil || got.State == memory.StateRemoved {
 				lines += MaxToolMemoryRunes
 				continue

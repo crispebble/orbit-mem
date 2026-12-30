@@ -50,7 +50,7 @@ func (c *clock) ms() int64      { return c.t.UnixMilli() }
 
 // service opens a host.Service on the DB copy: the settings given, the products of the set, long
 // time limits, the clock c, and an empty upkeep.
-func service(db string, set *bench.Set, cfg config.Config, c *clock) (*host.Service, error) {
+func service(db, cloud string, set *bench.Set, cfg config.Config, c *clock) (*host.Service, error) {
 	if len(set.Products) > 0 {
 		var m place.Map
 		if err := json.Unmarshal(set.Products, &m); err != nil {
@@ -69,6 +69,7 @@ func service(db string, set *bench.Set, cfg config.Config, c *clock) (*host.Serv
 		Upkeep:     host.UpkeepFunc(func(*memory.Store, config.Config) {}),
 		Launcher:   hostName,
 		Now:        c.now,
+		Cloud:      func() (host.Cloud, bool) { return host.Cloud{DB: cloud}, cloud != "" },
 	}), nil
 }
 
@@ -77,6 +78,8 @@ type Options struct {
 	// Set overrides settings by their key in the settings file (saveSimilarMin, recallChars, ...), the
 	// value as the file writes it (a number, true/false, or text). Empty keeps the defaults.
 	Set map[string]string
+	// Split keeps about half of the memories in a second DB, the replica of the cloud space.
+	Split bool
 }
 
 // Factory is the bench.Factory of this path with the default settings.
@@ -90,17 +93,29 @@ func FactoryWith(o Options) bench.Factory {
 			return bench.Env{}, err
 		}
 		c := &clock{t: set.At()}
-		svc, err := service(db, set, cfg, c)
+		cloud := ""
+		if o.Split {
+			if cloud, err = splitDB(db); err != nil {
+				return bench.Env{}, err
+			}
+		}
+		svc, err := service(db, cloud, set, cfg, c)
 		if err != nil {
 			return bench.Env{}, err
 		}
-		r := &recaller{svc: svc, at: c, db: db}
+		r := &recaller{svc: svc, at: c, db: db, cloud: cloud}
 		return bench.Env{
 			Recaller: r,
 			Finder:   finder{svc: svc, at: c},
 			Similar:  similar{db: db, at: c, mins: memory.CheckMins{Similar: similarMin, Near: cfg.SaveNearMin}},
 			SetNow:   func(t time.Time) { c.t = t },
-			Change:   func(id, state string) error { return change(db, c, id, state) },
+			Change: func(id, state string) error {
+				err := change(db, c, id, state)
+				if cloud != "" && errors.Is(err, memory.ErrNotFound) {
+					err = change(cloud, c, id, state)
+				}
+				return err
+			},
 			Close: func() error {
 				svc.Wait()
 				return r.close()
@@ -128,7 +143,7 @@ func change(db string, c *clock, id, state string) error {
 // same search.
 func NewFinder(db string, set *bench.Set) bench.Finder {
 	c := &clock{t: set.At()}
-	svc, err := service(db, set, config.Default(), c)
+	svc, err := service(db, "", set, config.Default(), c)
 	if err != nil {
 		return failed{err}
 	}
@@ -144,16 +159,18 @@ type recaller struct {
 	at     *clock
 	agents int // subagents started so far: each gets its own id
 	db     string
-	read   *memory.Store // read only, opened at the first call that put an id in
+	cloud  string          // 클라우드 사본. 나누지 않으면 빈 문자열
+	read   []*memory.Store // read only, opened at the first call that put an id in
 }
 
 func (*recaller) Name() string { return Name }
 
 func (r *recaller) close() error {
-	if r.read == nil {
-		return nil
+	var errs []error
+	for _, s := range r.read {
+		errs = append(errs, s.Close())
 	}
-	return r.read.Close()
+	return errors.Join(errs...)
 }
 
 func (r *recaller) do(op string, req host.Request) (bench.Shown, error) {
@@ -196,18 +213,30 @@ func (r *recaller) dead(ids []string) ([]string, map[string]string, error) {
 		return nil, nil, nil
 	}
 	if r.read == nil {
-		s, _, err := memory.OpenReadOnly(r.db)
-		if err != nil {
-			return nil, nil, err
+		for _, db := range []string{r.db, r.cloud} {
+			if db == "" {
+				continue
+			}
+			s, _, err := memory.OpenReadOnly(db)
+			if err != nil {
+				return nil, nil, err
+			}
+			s.Now = r.at.now // 판정 시각은 경로의 시계다(Freshness가 그 시각으로 만료를 가른다)
+			r.read = append(r.read, s)
 		}
-		s.Now = r.at.now // 판정 시각은 경로의 시계다(Freshness가 그 시각으로 만료를 가른다)
-		r.read = s
 	}
-	vw, _ := r.read.Viewer()
 	var out []string
 	var why map[string]string
 	for _, id := range ids {
-		m, err := r.read.Get(id)
+		var m memory.Memory
+		var vw memory.Viewer
+		var err error
+		for _, s := range r.read {
+			if m, err = s.Get(id); !errors.Is(err, memory.ErrNotFound) {
+				vw, _ = s.Viewer()
+				break
+			}
+		}
 		w := ""
 		switch {
 		case errors.Is(err, memory.ErrNotFound):

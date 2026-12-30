@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -74,6 +75,8 @@ type Options struct {
 	// cleanup instruction): the work recall gets that much less, so the whole stays within MaxHookRunes. 0 is
 	// the injection as it was before the instruction existed, character for character.
 	Reserve int
+	// Cloud is the space the recall reads beside this computer's own memories; nil is none.
+	Cloud *Cloud
 }
 
 // Not eligible for recall (subject): a volatile memory past its days, or an older value of a topic. The
@@ -112,6 +115,8 @@ type Injection struct {
 	RecallTitleIDs []string
 	// marks are what the session is told once (memory.Mark*), kept by RecordShown.
 	marks map[string][]string
+	// cloud are the marks of the cloud space's memories, kept with them (RecordCloud) and not by RecordShown.
+	cloud map[string]bool
 }
 
 func (in *Injection) mark(kind string, ids ...string) {
@@ -124,8 +129,17 @@ func (in *Injection) mark(kind string, ids ...string) {
 // RecordShown keeps what the injection told the session, so the corrections, the new
 // memories and the tool recall are given once per session.
 func RecordShown(s *memory.Store, host, session string, in Injection) {
+	in.record(s, host, session, false)
+}
+
+func (in Injection) record(s *memory.Store, host, session string, cloud bool) {
 	for kind, ids := range in.marks {
-		_ = s.MarkSession(host, session, kind, ids...)
+		if in.cloud != nil {
+			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return in.cloud[id] != cloud })
+		}
+		if len(ids) > 0 {
+			_ = s.MarkSession(host, session, kind, ids...)
+		}
 	}
 }
 
@@ -169,9 +183,22 @@ func SessionBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 // memories it took out are marked memory.MarkBundle, so the next request tells the session once that they
 // no longer hold (sessionNews).
 func SessionBundleWith(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string) Injection {
+	return bundleIn(s, cfg, f, host, session, notes, bundleForm{limit: MaxSessionStartRunes})
+}
+
+// bundleForm is what tells the bundle of the cloud space from this computer's own: the room the other one left, and
+// whether the line on where to look first is still to be said.
+type bundleForm struct {
+	limit int
+	cloud bool
+	told  bool                     // 찾는 곳 줄을 로컬 묶음이 이미 말했다
+	skip  func(memory.Memory) bool // 싣지 않을 기억(로컬에 같은 주제가 있다). nil이면 없다
+}
+
+func bundleIn(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string, form bundleForm) Injection {
 	if session != "" {
-		if text, ids, ok := s.SessionBundle(host, session); ok && runes(text) <= MaxSessionStartRunes {
-			if inj, rebuilt := rebuildBundle(s, cfg, f, host, session, ids, notes); rebuilt {
+		if text, ids, ok := s.SessionBundle(host, session); ok && runes(text) <= form.limit {
+			if inj, rebuilt := rebuildBundle(s, cfg, f, host, session, ids, notes, form); rebuilt {
 				return inj
 			}
 			var b strings.Builder
@@ -182,7 +209,7 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, f place.Folder, host,
 		}
 	}
 	head, _ := s.LedgerHead() // 묶음을 만들기 전의 원장 자리: 요청 훅은 이 뒤의 상시 핵심 변경을 알린다
-	inj, told := buildBundle(s, cfg, f, host, session, notes)
+	inj, told := buildBundle(s, cfg, f, host, session, notes, form)
 	if afterBuild != nil {
 		afterBuild()
 	}
@@ -197,7 +224,7 @@ func SessionBundleWith(s *memory.Store, cfg config.Config, f place.Folder, host,
 // rebuildBundle builds the session's bundle anew and puts it in place of the saved one when a memory of ids, the
 // saved bundle's, no longer shows as a current value. false hands the saved bundle back: every memory of it is
 // current, they cannot be read, or the new bundle takes none of them out (one came back meanwhile).
-func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, ids []string, notes func() []string) (Injection, bool) {
+func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, ids []string, notes func() []string, form bundleForm) (Injection, bool) {
 	if len(ids) == 0 { // 기억 없는 묶음(안내 줄뿐)은 판정할 것이 없다: 주제 머리도 읽지 않는다
 		return Injection{}, false
 	}
@@ -209,7 +236,7 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 		return Injection{}, false
 	}
 	head, _ := s.LedgerHead()
-	inj, told := buildBundle(s, cfg, f, host, session, notes)
+	inj, told := buildBundle(s, cfg, f, host, session, notes, form)
 	var dropped []string
 	for _, id := range ids {
 		if !slices.Contains(inj.MemoryIDs, id) {
@@ -235,17 +262,17 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 // caller calls the returned noticeTold's keep once the bundle is settled (kept for the session or handed back), so
 // a bundle that is thrown away does not use up the notice. A note element is added whole or not at all, so a block
 // is never cut in the middle; a bundle too long for it drops it and the next session start tells it.
-func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string) (Injection, noticeTold) {
-	own, told := noticeLines(s, cfg, place.In(f, cfg.Products), host, session)
+func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string, form bundleForm) (Injection, noticeTold) {
+	own, told := noticeLines(s, cfg, place.In(f, cfg.Products), host, session, form.cloud)
 	elements := own
 	for _, l := range noteLines(notes) { // 호출한 쪽의 안내 줄은 한 줄씩 자른다: 한도가 모자라면 뒤 줄부터 빠진다
 		elements = append(elements, strings.Split(l, "\n")...)
 	}
-	limit := MaxSessionStartRunes
+	limit := form.limit
 	if n := noteLen(elements); n > 0 {
 		limit -= n + 1 // 묶음과 안내 줄 사이 줄바꿈
 	}
-	inj := sessionStartFor(s, cfg, f, limit, host, session)
+	inj := sessionStartFor(s, cfg, f, limit, form)
 	if len(elements) > 0 {
 		var b strings.Builder
 		b.WriteString(inj.Text)
@@ -254,7 +281,7 @@ func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, sessi
 			if el == "" {
 				continue
 			}
-			if runes(b.String())+1+runes(el) > MaxSessionStartRunes {
+			if runes(b.String())+1+runes(el) > form.limit {
 				break
 			}
 			if b.Len() > 0 {
@@ -309,7 +336,7 @@ func SessionStartInjection(s *memory.Store, cfg config.Config, f place.Folder) I
 // sessionStart is sessionStartFor for a caller with no session: what a request without a bundle takes the
 // session start to put in. It tells no instruction to ask (the session cannot count it once) and keeps nothing.
 func sessionStart(s *memory.Store, cfg config.Config, f place.Folder, limit int) Injection {
-	return sessionStartFor(s, cfg, f, limit, "", "")
+	return sessionStartFor(s, cfg, f, limit, bundleForm{})
 }
 
 // SessionStartInjectionWith is SessionStartInjection; Options carries no choice any more.
@@ -325,7 +352,7 @@ const findLine = "[" + Label + " 기억 · 먼저 찾는 곳] 규칙·결정이 
 // and the confirmed rules that filled the rest are gone: a decision that was overturned
 // kept coming in through them. With recall=on_demand, which has no request recall, only the core layers come.
 // Nothing with recall=off.
-func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit int, host, session string) Injection {
+func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit int, form bundleForm) Injection {
 	var inj Injection
 	var b strings.Builder
 	mode := cfg.RecallMode()
@@ -341,6 +368,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	conflicts := newConflictReaderAll(s, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
 	var core strings.Builder
+	room := limit // 클라우드 묶음은 로컬 묶음이 남긴 자리만 쓴다
 	layer := func(scope, heading string) {
 		ms, err := s.Core(scope)
 		if err != nil || len(ms) == 0 {
@@ -349,11 +377,11 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 		var body strings.Builder
 		used, limit := 0, memory.CoreLimit(scope)
 		for _, m := range ms {
-			if vis := vw.Of(m); !vis.Current() || vis.HeldForReview {
+			if vis := vw.Of(m); !vis.Current() || vis.HeldForReview || form.skip != nil && form.skip(m) {
 				continue
 			}
 			entry := memory.CoreEntry(m)
-			if used+runes(entry) > limit { // 한도는 승격할 때 지킨다. 설정이 바뀐 옛 묶음만 여기서 멈춘다
+			if used+runes(entry) > limit || form.cloud && runes(core.String())+runes(heading)+runes(body.String())+runes(entry) > room { // 한도는 승격할 때 지킨다. 설정이 바뀐 옛 묶음만 여기서 멈춘다
 				continue
 			}
 			body.WriteString(entry)
@@ -375,6 +403,9 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	if mode == config.RecallOnDemand {
 		return inj.done(&b) // 요청 회상이 없는 판: 상시 핵심만 든다(명세 6절)
 	}
+	if form.told {
+		return inj.done(&b)
+	}
 	inCore := map[string]bool{}
 	for _, id := range inj.MemoryIDs {
 		inCore[id] = true
@@ -394,7 +425,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	// 상시 핵심 밖 본문은 세션 시작에 넣지 않는다(S3-R6). 먼저 찾을 곳만 알리고, 나머지는 요청 회상·도구 직전·memory_find로
 	// 들어온다(S3-R7). 찾는 곳 줄·꼬리 줄은 한도 안에 들 때만 쓴다.
 	footer := "기억은 " + Label + " MCP(memory_find·memory_get·memory_save)로 찾고 남긴다."
-	room := limit - runes(core.String()) - runes(footer)
+	room = limit - runes(core.String()) - runes(footer)
 	find := ""
 	if core.Len() > 0 || others {
 		find = findLine
@@ -505,28 +536,81 @@ func requestInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt
 	if cfg.RecallMode() != config.RecallAuto || (strings.TrimSpace(prompt) == "" && !opts.NewsOnly) {
 		return inj.done(&b), plan
 	}
-	_, bundleIDs, ok := s.SessionBundle(host, session)
-	if !ok { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
-		bundleIDs = SessionStartInjectionWith(s, cfg, f, opts).MemoryIDs
-	}
-	pl := place.In(f, cfg.Products)
-	byID, _, by, err := candidatesAt(s, pl, opts, bundleIDs)
+	own, err := requestSpaceOf(s, cfg, f, host, session, opts)
 	if err != nil {
 		return inj.done(&b), plan
 	}
-	by.Cover = coverNeeded(cfg, byID, idSet(bundleIDs))
+	spaces := []*requestSpace{own}
+	if c := opts.Cloud; c != nil {
+		inj.cloud = map[string]bool{}
+		// 뜻 묶음은 로컬 기억의 벡터만 가진다: 클라우드 기억은 단어로 찾는다.
+		if other, err := requestSpaceOf(c.Store, cfg, c.Folder, host, session, Options{}); err == nil {
+			other.shadow(own)
+			for id := range other.byID {
+				inj.cloud[id] = true
+			}
+			spaces = append(spaces, other)
+		}
+	}
+	room := newsRoom{used: runes(newsHead + "\n")}
 	news := ""
-	if ok {
-		news = sessionNews(s, &inj, host, session, bundleIDs, byID, by.Known)
+	for i, sp := range spaces {
+		if !sp.bundled {
+			continue
+		}
+		if i == 0 {
+			news += sessionNews(sp.s, &inj, host, session, sp.bundle, sp.byID, sp.by.Known, &room)
+			continue
+		}
+		var more Injection
+		news += sessionNews(sp.s, &more, host, session, sp.bundle, sp.byID, sp.by.Known, &room)
+		inj.addCloud(more)
+	}
+	if news != "" {
+		news = newsHead + "\n" + news
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
-		plan = planRecall(s, cfg, by, pl, prompt, byID, recallSession{
-			told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate),
-			held: idSet(bundleIDs)}, max(0, MaxHookRunes-opts.Reserve-runes(news)))
+		pl, byID := own.pl, own.byID
+		se := recallSession{told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate), held: idSet(own.bundle)}
+		var more []recallStore
+		for _, sp := range spaces[1:] {
+			pl, byID = pl.With(sp.pl), maps.Clone(byID)
+			maps.Copy(byID, sp.byID)
+			maps.Copy(se.told, toldInSession(sp.s, host, session))
+			maps.Copy(se.offered, sp.s.SessionMarks(host, session, memory.MarkCandidate))
+			maps.Copy(se.held, idSet(sp.bundle))
+			more = append(more, recallStore{sp.s, sp.by})
+		}
+		plan = planRecall(s, cfg, own.by, pl, prompt, byID, se, max(0, MaxHookRunes-opts.Reserve-runes(news)), more...)
 		b.WriteString(plan.put(&inj))
 	}
 	return inj.done(&b), plan
+}
+
+// requestSpace is what one space has for a request before anything is looked for.
+type requestSpace struct {
+	s       *memory.Store
+	pl      place.Place
+	bundle  []string // 세션 묶음에 든 기억
+	bundled bool     // 저장된 묶음이 있다: 세션이 언제 시작했는지 안다
+	byID    map[string]memory.Memory
+	out     map[string]string
+	by      memory.RecallBy
+}
+
+func requestSpaceOf(s *memory.Store, cfg config.Config, f place.Folder, host, session string, opts Options) (*requestSpace, error) {
+	sp := &requestSpace{s: s, pl: place.In(f, cfg.Products)}
+	_, sp.bundle, sp.bundled = s.SessionBundle(host, session)
+	if !sp.bundled { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
+		sp.bundle = SessionStartInjectionWith(s, cfg, f, opts).MemoryIDs
+	}
+	var err error
+	if sp.byID, sp.out, sp.by, err = candidatesAt(s, sp.pl, opts, sp.bundle); err != nil {
+		return nil, err
+	}
+	sp.by.Cover = coverNeeded(cfg, sp.byID, idSet(sp.bundle))
+	return sp, nil
 }
 
 // toldInSession are the memories the session was given by an earlier work recall, session news line or tool call:
@@ -600,7 +684,9 @@ func voidLine(id, title, why string) string {
 //
 // A memory held for review is not named as anything new: a successor that is held leaves a void line for the old
 // value, and a core line of a held memory is not told. current are all the current memories of this request.
-func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleIDs []string, byID, current map[string]memory.Memory) string {
+//
+// The heading is the caller's, and room is what the lines of the request have used, those of another space included.
+func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleIDs []string, byID, current map[string]memory.Memory, room *newsRoom) string {
 	at := s.SessionBundleAt(host, session)
 	now := s.Now()
 	// Viewer는 주제 머리를 읽으니, 낡은 기억의 후계를 찾을 때만 만든다(요청 훅마다 질의를 늘리지 않는다).
@@ -617,16 +703,14 @@ func sessionNews(s *memory.Store, inj *Injection, host, session string, bundleID
 		}
 	}
 	corrected := s.SessionMarks(host, session, memory.MarkCorrection)
-	head := newsHead + "\n"
 	var lines strings.Builder
-	used, n := runes(head), 0
 	add := func(line string) bool {
-		if n == maxNewsLines || used+runes(line) > maxNewsRunes {
+		if room.lines == maxNewsLines || room.used+runes(line) > maxNewsRunes {
 			return false
 		}
 		lines.WriteString(line)
-		used += runes(line)
-		n++
+		room.used += runes(line)
+		room.lines++
 		return true
 	}
 	ids := make([]string, 0, len(told))
@@ -749,11 +833,11 @@ told:
 		inj.TitleIDs = append(inj.TitleIDs, m.ID)
 		named[m.ID] = true
 	}
-	if n == 0 {
-		return ""
-	}
-	return head + lines.String()
+	return lines.String()
 }
+
+// newsRoom is how much of the session news' room (maxNewsLines, maxNewsRunes) a request has used.
+type newsRoom struct{ used, lines int }
 
 // markCoreChange marks, per session, the change ids a core line of the session news has told.
 const markCoreChange = "core_change"

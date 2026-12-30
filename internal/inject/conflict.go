@@ -72,3 +72,23 @@ func (c conflictReader) note(id string) string {
 	}
 	return "  ※ " + text + "\n"
 }
+
+// conflictReaders are the readers of the stores a recall reads: a memory is in one of them, and so is its conflict.
+type conflictReaders []conflictReader
+
+func conflictsIn(stores []*memory.Store, ids []string, pl place.Place) conflictReaders {
+	var all conflictReaders
+	for _, s := range stores {
+		all = append(all, newConflictReader(s, ids, pl))
+	}
+	return all
+}
+
+func (c conflictReaders) note(id string) string {
+	for _, r := range c {
+		if n := r.note(id); n != "" {
+			return n
+		}
+	}
+	return ""
+}

@@ -28,6 +28,7 @@ type call struct {
 	cfg      config.Config
 	deadline time.Time
 	store    *memory.Store // 이 실행 파일이 읽는 판(ok)으로 열었을 때만
+	cloud    *inject.Cloud // 클라우드 사본. 연결하지 않았거나 읽지 못하면 없다
 	p        project.Project
 	folder   place.Folder
 	request  string // 사람이 쓴 요청 글(recall 판정 뒤): 사용 사건의 「빈 요청」 판정이 본다
@@ -73,6 +74,34 @@ func (c *call) close() {
 	if c.store != nil {
 		c.store.Close()
 	}
+	if c.cloud != nil {
+		c.cloud.Store.Close()
+	}
+}
+
+// openCloud opens the replica of the cloud space beside the DB, once the session's folder is known. A replica that is
+// not there yet, or of a schema this binary does not read, is left out: the sync brings it up to date.
+func (c *call) openCloud() {
+	ask := c.svc.setup.Cloud
+	if ask == nil || c.late() {
+		return
+	}
+	where, ok := ask()
+	if !ok {
+		return
+	}
+	s, info, err := memory.OpenRead(where.DB)
+	if err != nil {
+		return
+	}
+	if stateCode(info.State) != "" {
+		s.Close()
+		return
+	}
+	c.setUp(s)
+	s.LocalFiles = false // 사본의 기억이 적은 파일은 다른 기기의 것일 수 있다
+	s.Beside, c.store.Beside = c.store, s
+	c.cloud = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device)}
 }
 
 func (c *call) compute(op string) (any, *Error) {
@@ -125,6 +154,11 @@ func (c *call) fail(op, code string) {
 }
 
 func (c *call) adopt(s *memory.Store) {
+	c.setUp(s)
+	c.store = s
+}
+
+func (c *call) setUp(s *memory.Store) {
 	s.Policy = memory.Policy{CorrectionSessions: c.cfg.CorrectionRepeatSessions}
 	if c.svc.setup.Now != nil {
 		s.Now = c.svc.setup.Now
@@ -132,7 +166,6 @@ func (c *call) adopt(s *memory.Store) {
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
-	c.store = s
 }
 
 // stateCode is the error code of a DB this binary does not read ("" for one it reads).
@@ -261,6 +294,9 @@ func (c *call) openRecall(limit int) (any, *Error, bool) {
 func (c *call) shown(kind string, inj inject.Injection) {
 	c.after = append(c.after, func() {
 		inject.RecordShown(c.store, c.req.Host, c.req.key(), inj)
+		if c.cloud != nil {
+			inject.RecordCloud(*c.cloud, c.req.Host, c.req.key(), inj)
+		}
 		c.injected(kind, inj)
 	})
 }
@@ -348,6 +384,17 @@ func (c *call) statesOf(ids []string) map[string]string {
 	if err != nil {
 		return nil
 	}
+	if c.cloud != nil {
+		more, err := c.cloud.Store.StatesOf(ids)
+		if err != nil {
+			return nil
+		}
+		for id, state := range more {
+			if _, own := states[id]; !own {
+				states[id] = state
+			}
+		}
+	}
 	return states
 }
 
@@ -426,7 +473,8 @@ func (c *call) context() (any, *Error) {
 			return out, err
 		}
 		c.relocate(false)
-		inj := inject.SubagentStart(c.store, c.cfg, c.folder, c.subagentTask())
+		c.openCloud()
+		inj := inject.SubagentStartWith(c.store, c.cfg, c.folder, c.subagentTask(), c.cloud)
 		c.shown(memory.EventInjectSubagent, inj)
 		return recallOf(inj, limit), nil
 	}
@@ -435,7 +483,11 @@ func (c *call) context() (any, *Error) {
 		return out, err
 	}
 	c.locate()
+	c.openCloud()
 	inj := inject.SessionBundleWith(c.store, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
+	if c.cloud != nil {
+		inj = inject.Join(inj, inject.CloudBundle(c.store, *c.cloud, c.cfg, c.folder, c.req.Host, c.req.Session, inj))
+	}
 	c.shown(memory.EventInjectSessionStart, inj)
 	c.activity(memory.ActivityStart, "")
 	if u := c.svc.setup.Upkeep; u != nil {
@@ -464,6 +516,7 @@ func (c *call) recall() (any, *Error) {
 		return out, err
 	}
 	c.relocate(false)
+	c.openCloud()
 	// 정리 지시는 회상 몫에서 그 줄만큼 빼서(Reserve) 훅 한도를 늘리지 않는다. 줄 길이는 표(43자)가 정하므로 자리표시 표로 몫을 먼저
 	// 계산하고, 잠금은 회상을 다 계산한 뒤 마지막에 잡는다: 계산이 한도를 넘겨 시간 초과가 되면 표만 잡혀 1시간 뒤 만료되는 일이 없다.
 	// 지시를 줄 때가 아니면 Reserve 0이라 이 변경 전과 글자 그대로다. 읽기 전용 판정은 참이었는데 잠금이 그새 남에게 간 드문 경우에만
@@ -480,7 +533,7 @@ func (c *call) recall() (any, *Error) {
 		reserve += inject.NudgeReserve()
 	}
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
-	inj := inject.PromptInjectionFor(c.store, c.cfg, c.folder, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning()})
+	inj := inject.PromptInjectionFor(c.store, c.cfg, c.folder, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning(), Cloud: c.cloud})
 	if wantInstruction && !c.late() {
 		if tk, err := c.store.LearnAcquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
@@ -559,7 +612,8 @@ func (c *call) toolContext() (any, *Error) {
 	}
 	c.delegate()
 	c.relocate(false)
-	inj := inject.ToolInjection(c.store, c.cfg, c.folder, c.req.Host, c.req.key(), c.req.Tool, c.req.ToolInput)
+	c.openCloud()
+	inj := inject.ToolInjectionWith(c.store, c.cfg, c.folder, c.req.Host, c.req.key(), c.req.Tool, c.req.ToolInput, c.cloud)
 	c.shown(memory.EventInjectTool, inj)
 	return recallOf(inj, limit), nil
 }
@@ -680,6 +734,11 @@ func (c *call) reset() (any, *Error) {
 	// 표시를 지우지 못한 reset을 성공으로 숨기지 않는다: 숨기면 압축 뒤 회상에서 기억이 「이미 보인 것」으로 빠진다.
 	if err := c.store.ResetSession(c.req.Host, c.req.Session); err != nil {
 		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+	}
+	if c.openCloud(); c.cloud != nil {
+		if err := c.cloud.Store.ResetSession(c.req.Host, c.req.Session); err != nil {
+			return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		}
 	}
 	// 지표: 압축 뒤에 같은 기억이 다시 들어가는 것은 재주입이 아니다.
 	c.store.RecordMetric(memory.Event{Kind: memory.EventMetricReset, Host: c.req.Host, Session: c.req.Session}, nil)

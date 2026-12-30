@@ -94,6 +94,10 @@ func TestCloud_연결하고_받고_끊는다(t *testing.T) {
 	if _, _, code := run(t, "", "connect", c.url, "--code", c.code(t)); code != 1 {
 		t.Error("이미 연결됐는데 또 연결한다")
 	}
+	// 저장한 적이 없는 기기도 클라우드 기억을 회상한다
+	if out, errOut, _ := run(t, `{"cwd":"/tmp","session_id":"s-1","hook_event_name":"UserPromptSubmit","prompt":"배포 금요일에 해도 돼?"}`, "hook", "prompt"); !strings.Contains(out, "배포는 금요일에 하지 않는다") {
+		t.Errorf("회상: %s %s", out, errOut)
+	}
 	// 로컬 기억 DB에는 들어가지 않는다
 	if s := seed(t); len(mustList(t, s)) != 0 {
 		t.Error("클라우드 기억이 로컬 DB에 들어갔다")
