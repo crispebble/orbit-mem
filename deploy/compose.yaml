@@ -1,0 +1,34 @@
+# orbit-mem-server와 HTTPS 앞단(Caddy). 쓰는 법: docs/server.md
+#   echo 'ORBIT_DOMAIN=mem.example.com' > deploy/.env
+#   docker compose -f deploy/compose.yaml up -d --build
+name: orbit-mem
+
+services:
+  orbit-mem-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: orbit-mem-server
+    restart: unless-stopped
+    stop_grace_period: 40s
+    volumes:
+      - data:/data
+    expose:
+      - "8377" # 밖으로 열지 않는다. Caddy만 닿는다
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      orbit-mem-server:
+        condition: service_healthy
+    command: caddy reverse-proxy --from ${ORBIT_DOMAIN:?deploy/.env에 ORBIT_DOMAIN을 적어 주세요} --to orbit-mem-server:8377
+    ports:
+      - "80:80" # 인증서를 받을 때 쓴다
+      - "443:443"
+    volumes:
+      - caddy:/data
+
+volumes:
+  data:
+  caddy:

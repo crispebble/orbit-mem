@@ -66,6 +66,17 @@ build darwin arm64
 build darwin amd64
 build linux arm64
 build linux amd64
+# 서버 제품: 같은 판을 다른 이름의 자산으로 낸다(docs/server.md)
+build_server() { # os arch
+	local name="orbit-mem-server-$VERSION-$1-$2"
+	local stage="$DIST/$name"; mkdir -p "$stage"
+	GOOS=$1 GOARCH=$2 CGO_ENABLED=0 go build -trimpath -o "$stage/orbit-mem-server" ./cmd/orbit-mem-server
+	cp docs/server.md deploy/orbit-mem-server.service "$stage/"
+	tar -C "$DIST" -czf "$DIST/$name.tar.gz" "$name"
+	rm -rf "$stage"
+}
+build_server linux arm64
+build_server linux amd64
 build windows amd64 # Windows는 빌드만 한다(설치는 확인하지 않는다)
 (cd "$DIST" && shasum -a 256 orbit-mem-* > SHA256SUMS)
 echo "빌드 완료: $DIST (commit $COMMIT)"; cat "$DIST/SHA256SUMS"

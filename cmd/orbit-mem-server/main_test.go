@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
@@ -111,5 +113,51 @@ func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	cancel()
 	if err := <-ended; err != nil || res.StatusCode != 200 {
 		t.Errorf("%v %d", err, res.StatusCode)
+	}
+}
+
+func TestServerCLI_백업하고_되살린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	cli := runner(t, map[string]string{dataEnv: dir})
+	cli("user", "add", "minji")
+	if r := cli("backup"); r.code != 0 || strings.Count(r.out, "\n") != 1 {
+		t.Fatalf("쓰지 않은 공간뿐이면 계정만: %+v", r)
+	}
+	s, err := server.OpenAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.UserNamed("minji")
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := memory.Open(filepath.Join(dir, "spaces", u.Space, "memory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if r := cli("backup"); r.code != 0 || !strings.Contains(r.out, "minji: ") {
+		t.Fatalf("%+v", r)
+	}
+	var list []struct{ Name string }
+	if r := cli("backup", "list", "minji", "--json"); r.code != 0 || json.Unmarshal([]byte(r.out), &list) != nil || len(list) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if r := cli("backup", "restore", "minji", list[0].Name); r.code != 0 || !strings.Contains(r.out, "--yes") {
+		t.Errorf("묻지 않았다: %+v", r)
+	}
+	if r := cli("backup", "list", "minji"); strings.Contains(r.out, "before-restore") {
+		t.Errorf("--yes 없이 되살렸다: %s", r.out)
+	}
+	if r := cli("backup", "restore", "minji", list[0].Name, "--yes"); r.code != 0 || !strings.Contains(r.out, "before-restore") {
+		t.Errorf("%+v", r)
+	}
+	if r := cli("backup", "restore", "minji", "memory.db", "--yes"); r.code != 1 {
+		t.Errorf("없는 사본: %+v", r)
+	}
+	if r := cli("serve", "--backup-keep", "-1"); r.code != 1 {
+		t.Errorf("틀린 날수: %+v", r)
 	}
 }

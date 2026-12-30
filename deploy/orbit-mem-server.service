@@ -1,0 +1,23 @@
+# systemd 유닛. 쓰는 법: docs/server.md 「Docker 없이」
+[Unit]
+Description=orbit-mem-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/orbit-mem-server serve
+Environment=ORBIT_SERVER_DATA=/var/lib/orbit-mem-server
+User=orbit-mem
+Group=orbit-mem
+StateDirectory=orbit-mem-server
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+TimeoutStopSec=40
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

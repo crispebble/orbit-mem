@@ -22,6 +22,9 @@ func cmdServe(a *app, s *server.Accounts, o options, _ []string) error {
 	if (o.cert == "") != (o.key == "") {
 		return i18n.Errorf("server.err.tls_pair")
 	}
+	if o.keep < 0 {
+		return i18n.Errorf("server.err.backup_keep")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	l, err := net.Listen("tcp", o.listen)
@@ -38,6 +41,10 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Lis
 	h := server.New(o.data, s, logs)
 	srv := &http.Server{Handler: h, ErrorLog: logs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
+	keeping, stopKeeping := context.WithCancel(ctx)
+	kept := make(chan struct{})
+	go func() { defer close(kept); h.Upkeep(keeping, o.keep) }()
+	defer func() { stopKeeping(); <-kept }() // 사본을 쓰다가 끝나지 않는다
 	ended := make(chan error, 1)
 	go func() {
 		if o.cert != "" {
