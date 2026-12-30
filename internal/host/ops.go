@@ -166,6 +166,7 @@ func (c *call) setUp(s *memory.Store) {
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
+	s.KeepCore = c.opts.KeepCore
 	s.LearnSkips = LearnSkips(c.svc.setup.Cloud)
 }
 
@@ -668,7 +669,7 @@ func (c *call) tool() (any, *Error) {
 	// 담지 않으므로 memory_save만 한 번 묻는다(project.GitTop은 재확인의 1초 안에서 끝낸다).
 	top := c.p.Top
 	var sent *place.Folder
-	if c.req.where != nil {
+	if c.req.where != nil || !c.svc.setup.LocalFiles { // 서버의 폴더와 제품 지도는 부른 쪽의 것이 아니다
 		sent = &c.folder
 	} else if top == "" && c.p.Git && name == "memory_save" {
 		top = project.GitTop(c.p.Dir)

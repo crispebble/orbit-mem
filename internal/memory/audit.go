@@ -104,7 +104,10 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 		return Flag{}, err
 	}
 	f = Flag{ID: NewID("f-"), Kind: FlagConflict, MemoryID: memoryID, OtherID: ruleID, Note: ClipRunes(MaskSecrets(note), 300), Actor: w.actor(), At: s.nowMs()}
-	_, err = s.db.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
+	err = s.inTx(func(tx *sql.Tx) error { // 표시는 옛 기억 옆에 보인다: 핵심 옆이면 inTx가 막는다(KeepCore)
+		_, err := tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
+		return err
+	})
 	return f, err
 }
 

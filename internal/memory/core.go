@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -279,4 +280,107 @@ func (s *Store) inheritPin(m Memory, superseded []string, who Who) (Memory, stri
 		return pm, ""
 	}
 	return m, gone
+}
+
+// ErrKeepCore refuses a write that would change the core, on a store that keeps it (Store.KeepCore).
+var ErrKeepCore = i18n.Err("memory.err.keep_core")
+
+// 핵심을 지키는 저장소(KeepCore)가 지키는 것. 쓰기 트랜잭션의 처음과 끝을 견준다: 무엇을 시켰는지는 보지 않는다.
+//   - 핵심 기억의 줄은 한 글자도 바뀌지 않는다: 들고 나는 것, 글, 상태, 범위, 재검토 기간, 태그, 도구, 별칭, 출처, 본 날.
+//   - 핵심 기억은 줄이 그대로여도 새 값에 가려지거나(같은 주제의 며칠짜리 기억) 어긋나는 말이 옆에 붙을 수 있다.
+//     이런 것은 줄기만 한다.
+//   - 다른 기억과의 연결은 memory_links에 있어 견주지 않는다.
+//
+// 핵심의 id를 먼저 찾아 나머지는 그 id로만 읽는다(ofCore의 ?). 모든 기억을 훑는 질의는 그 하나다: 쓰기 잠금을 쥔 채 두 번씩 돈다.
+const ofCore = `(SELECT value FROM json_each(?))`
+
+var coreRows = []string{
+	`SELECT * FROM memories WHERE id IN ` + ofCore + ` ORDER BY id`,
+	`SELECT * FROM sources WHERE memory_id IN ` + ofCore + ` ORDER BY id`,
+	`SELECT * FROM sightings WHERE memory_id IN ` + ofCore + ` ORDER BY memory_id, day`,
+	`SELECT * FROM sighting_sessions WHERE memory_id IN ` + ofCore + ` ORDER BY memory_id, session, day`,
+}
+
+// keepCore reads the core in tx, at now, and gives the check for the end of the transaction: ErrKeepCore when what the
+// computers take from the core is no longer the same.
+func keepCore(tx *sql.Tx, now int64) (func() error, error) {
+	rows, over, err := coreView(tx, now)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		nowRows, nowOver, err := coreView(tx, now)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(rows, nowRows) || slices.ContainsFunc(nowOver, func(x string) bool { return !slices.Contains(over, x) }) {
+			return ErrKeepCore
+		}
+		return nil
+	}, nil
+}
+
+// coreView is the core as q has it: its rows, and what lies over or beside a core memory at the session start (the newer
+// value that hides it, the newer values that disagree with it).
+func coreView(q querier, now int64) (rows, over []string, err error) {
+	var ids string
+	if err := q.QueryRow(`SELECT json_group_array(id) FROM memories WHERE pinned=1 AND state='current'`).Scan(&ids); err != nil {
+		return nil, nil, err
+	}
+	for _, query := range coreRows {
+		r, err := rowTexts(q, query, ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows = append(rows, r...)
+	}
+	heads, err := topicHeadsTx(q, now, `AND (scope, topic) IN (SELECT scope, topic FROM memories WHERE id IN `+ofCore+`)`, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	core, err := q.Query(`SELECT id, scope, project, kind, topic FROM memories WHERE id IN `+ofCore, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer core.Close()
+	for core.Next() {
+		var m Memory
+		if err := core.Scan(&m.ID, &m.Scope, &m.Project, &m.Kind, &m.Topic); err != nil {
+			return nil, nil, err
+		}
+		if heads.Superseding(m) != "" {
+			over = append(over, m.ID)
+		}
+	}
+	if err := core.Err(); err != nil {
+		return nil, nil, err
+	}
+	beside, err := rowTexts(q, `SELECT o.id, n.id, n.title FROM (`+openConflictQuery+`) f JOIN memories o ON o.id=f.other_id JOIN memories n ON n.id=f.memory_id
+		WHERE o.pinned=1`, FlagConflict)
+	return rows, append(over, beside...), err
+}
+
+// rowTexts gives each row of query as one text that has every column.
+func rowTexts(q querier, query string, args ...any) ([]string, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for rows.Next() {
+		values, at := make([]any, len(cols)), make([]any, len(cols))
+		for i := range values {
+			at[i] = &values[i]
+		}
+		if err := rows.Scan(at...); err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("%#v", values))
+	}
+	return out, rows.Err()
 }

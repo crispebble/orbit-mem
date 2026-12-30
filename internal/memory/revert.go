@@ -306,14 +306,25 @@ func noteSource(q any, srcID, memoryID string) {
 	}
 }
 
-// inTx runs fn in one write transaction and commits it when fn returns nil (계획 P-10).
+// inTx runs fn in one write transaction and commits it when fn returns nil (계획 P-10). A store that keeps the core
+// (KeepCore) looks at it here, after everything fn wrote: whatever way a write came, a changed core is rolled back
+// with ErrKeepCore.
 func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.Begin() // _txlock=immediate: 읽고 판단하고 쓰는 사이에 다른 쓰기가 끼지 못한다
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	unchanged := func() error { return nil }
+	if s.KeepCore {
+		if unchanged, err = keepCore(tx, s.nowMs()); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := unchanged(); err != nil {
 		return err
 	}
 	return tx.Commit()
