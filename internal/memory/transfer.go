@@ -52,6 +52,9 @@ var memoryIDForm = regexp.MustCompile(`^m-[0-9A-Za-z]+$`)
 // ValidMemoryID tells whether id has the form NewID("m-") gives (it is used as a file name on export).
 func ValidMemoryID(id string) bool { return memoryIDForm.MatchString(id) }
 
+// VersionImport is the Version.Action of a memory as ImportWith added it.
+const VersionImport = "import"
+
 // ImportResult is what ImportWith did with one memory.
 type ImportResult struct {
 	// Status is ImportDone, or why the memory was skipped (ImportExists and the others).
@@ -73,7 +76,8 @@ func (s *Store) Import(m Memory, reason string, dry bool) (string, error) {
 // current value of a topic stays one (seat.go). When the imported memory and a memory already there are both
 // current in the same place, the one changed later (updated_at) stays current and the other is superseded by it,
 // and that change is kept as one ledger line (ChangeImportSeat, channel cli) that undoes it. A core place of the
-// superseded one goes to the other as in a save's replacement, or the line and the result say why not. With
+// superseded one goes to the other as in a save's replacement, or the line and the result say why not. The error of
+// Room is given as it is, and nothing was added then. With
 // dry, it only says what it would do. Links are left to the caller (both ends must be there first).
 func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, error) {
 	var res ImportResult
@@ -166,7 +170,7 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			return res, err
 		}
 	}
-	if err := versionTx(tx, m, "import", reason, now); err != nil {
+	if err := versionTx(tx, m, VersionImport, reason, now); err != nil {
 		return res, err
 	}
 	// 출처가 다 붙은 뒤에 주제 자리를 맞춘다: 믿을 수 없는 출처뿐인 기억은 자리를 차지하지 않는다.
@@ -190,6 +194,9 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason}); err != nil {
 			return res, err
 		}
+	}
+	if err := fitsOrYield(tx, s.Room); err != nil {
+		return ImportResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return ImportResult{}, err

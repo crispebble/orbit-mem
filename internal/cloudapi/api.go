@@ -19,6 +19,7 @@ const (
 	PathImport  = "/v1/import"
 	PathDevices = "/v1/devices" // 하나를 끊을 때는 뒤에 /<기기 id>
 	PathCodes   = "/v1/codes"
+	PathRoom    = "/v1/room" // 0.29.0부터 있다: 앞의 서버는 404로 답한다
 )
 
 // The login of a computer (OAuth 2.1 with PKCE). PathServerInfo is the document of the authorization server (RFC 8414): a
@@ -71,6 +72,7 @@ const (
 	CodeTooMany      = "too-many"
 	CodeReadOnly     = "read-only" // 이 연결은 읽기 전용이다: 아무것도 바뀌지 않았다
 	CodeRefused      = "refused"   // 규칙에 어긋난 일: 까닭은 Message
+	CodeFull         = "full"      // 계정의 용량이나 서버의 디스크가 모자란다: 까닭은 Message. 앞의 일부는 들어갔을 수 있다(ImportIn)
 	CodeInternal     = "internal"
 )
 
@@ -161,6 +163,14 @@ type ImportOut struct {
 	// Unpinned are the core memories that found no room in the space's core.
 	Unpinned []string `json:"unpinned,omitempty"`
 	Linked   int      `json:"linked,omitempty"`
+}
+
+// RoomOut is how much of its storage the account of the connection uses, in bytes. Limit is 0 for an account without a
+// limit, and Left is 0 then too: look at Limit first. The disk of the server may have less room than Left.
+type RoomOut struct {
+	Used  int64 `json:"used"`
+	Limit int64 `json:"limit"`
+	Left  int64 `json:"left"`
 }
 
 // CodeIn asks for a connect code. No body, or no Access, is a code that connects with AccessWrite, as before 0.28.

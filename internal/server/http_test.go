@@ -46,6 +46,7 @@ func newWeb(t *testing.T, opts ...Option) *web {
 	a, c, dir := newAccounts(t)
 	buf := &bytes.Buffer{}
 	s := New(dir, a, log.New(&safeWriter{b: buf}, "", 0), opts...)
+	s.spaces.free = func(string) (int64, error) { return plenty, nil } // 시험을 돌리는 컴퓨터의 디스크와 상관없게 한다
 	ts := httptest.NewServer(s)
 	t.Cleanup(func() { ts.Close(); s.Wait() })
 	return &web{t: t, accounts: a, clock: c, server: s, url: ts.URL, log: buf}

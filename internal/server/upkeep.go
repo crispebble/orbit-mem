@@ -12,12 +12,16 @@ import (
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // 돌보기: 공간마다 하루 한 번 사본과 정리. 클라우드 공간의 정리는 서버만 한다: 기기의 것은 읽기용 사본이다.
 //
 //	<data>/backups/server-YYYYMMDD.sqlite                         계정 DB
 //	<data>/spaces/<공간>/backups/memory-YYYYMMDD.sqlite.gz        기억(로컬 제품의 하루 사본과 같은 꼴)
+//
+// 하루 사본은 만들고도 디스크에 1GB가 넘게 남을 때만 만든다(copyFits): 사본이 자리를 다 써 모두의 저장이 멈추지 않게 한다. 사람이
+// 시킨 백업(Backup)은 자리를 보지 않는다.
 
 // BackupKeep is how many days of daily copies a server keeps unless it is told another number.
 const BackupKeep = 14
@@ -45,7 +49,15 @@ func (s *Server) Upkeep(ctx context.Context, keep int) {
 
 func (s *Server) upkeep(ctx context.Context, keep int) {
 	if keep > 0 && backup.DueOf(s.accountCopies(), backup.PrefixAccounts, s.accounts.Now()) {
-		if _, err := s.accounts.backup(s.accountCopies(), keep); err != nil {
+		used, err := s.accounts.used()
+		pruned := dropOldCopies(s.accountCopies(), backup.PrefixAccounts, keep)
+		if err == nil {
+			err = s.copyFits(used)
+		}
+		if err == nil {
+			_, err = s.accounts.backup(s.accountCopies(), keep)
+		}
+		if err := errors.Join(pruned, err); err != nil {
 			s.log.Printf("upkeep accounts backup: %v", err)
 		}
 	}
@@ -67,16 +79,76 @@ func (s *Server) upkeep(ctx context.Context, keep int) {
 	}
 }
 
-// keepSpace copies one space when a day has passed, and then tidies it once a day: the copy is of before the tidy.
+// DiskShort says with an error why nothing is saved now for any account: ErrDiskLow, or ErrNoMeasure. nil is a disk with room.
+// It is what a save is refused with, so that a page or a signup tells the same.
+func (s *Server) DiskShort() error { return s.spaces.spare(leastFree) }
+
+// WithLang gives the language of what the server writes in its log for people. Without it that is the current one (i18n).
+func WithLang(l i18n.Lang) Option { return func(s *Server) { s.lang = l } }
+
+// WarnDisk tells in the log, in its language (WithLang), that the server starts with a disk that has no room for a save. An older
+// server, which measured nothing, saved on such a disk.
+func (s *Server) WarnDisk() {
+	switch err := s.DiskShort(); {
+	case errors.Is(err, ErrDiskLow):
+		s.log.Print(i18n.TIn(s.lang, "server.disk.low", s.spaces.dir))
+	case err != nil:
+		_, why := s.spaces.free(s.spaces.dir)
+		s.log.Print(i18n.TIn(s.lang, "server.disk.unknown", s.spaces.dir, why))
+	}
+}
+
+// copyFits says with nil that a daily copy of a DB that uses used bytes leaves more than leastFree on the disk.
+// Its error is for the log, in the language of the people who read it.
+func (s *Server) copyFits(used int64) error {
+	switch err := s.spaces.spare(leastFree + used + 1); {
+	case errors.Is(err, ErrDiskLow):
+		return errors.New(i18n.TIn(s.lang, "server.copy.disk_low", used))
+	case err != nil:
+		return errors.New(i18n.TIn(s.lang, "server.copy.no_measure"))
+	}
+	return nil
+}
+
+// dropOldCopies removes the daily copies of prefix past the newest keep days. 새 사본을 만들기 전에, 그리고 만들 자리가 없어도
+// 한다: 디스크가 모자랄 때 자리를 비우는 길이다. 다른 백업이 잠금을 쥐고 있으면 그것이 끝에 지운다.
+func dropOldCopies(dir, prefix string, keep int) error {
+	unlock, ok, err := backup.Lock(dir, 0)
+	if err != nil || !ok {
+		return err
+	}
+	defer unlock()
+	_, err = backup.Prune(dir, prefix, keep)
+	return err
+}
+
+// keepSpace copies one space when a day has passed and the disk has room for it, and then tidies it once a day: the copy is of
+// before the tidy, which does not wait for one that did not fit. The old records of tool calls go every time.
 func (s *Server) keepSpace(space string, keep int) error {
 	if used, err := s.spaces.used(space); err != nil || !used {
 		return err
 	}
 	err := s.spaces.maintain(space, func(st *memory.Store) error {
 		var errs []error
-		if keep > 0 {
-			if _, err := st.DailyBackup(memory.BackupOptions{Dir: s.spaces.copies(space), Keep: keep}); err != nil {
+		if dir := s.spaces.copies(space); keep > 0 && backup.Due(dir, s.accounts.Now()) { // 오늘 것이 있으면 자리를 볼 까닭이 없다
+			used, err := st.Used()
+			errs = append(errs, dropOldCopies(dir, backup.PrefixMemory, keep))
+			if err == nil {
+				err = s.copyFits(used)
+			}
+			if err == nil {
+				_, err = st.DailyBackup(memory.BackupOptions{Dir: dir, Keep: keep})
+			}
+			if err != nil {
 				errs = append(errs, err)
+			}
+		}
+		// 날마다가 아니라 돌 때마다 한다: 앞의 서버에서 쌓인 기록은 부르기를 기다리지 않고 여기서 다 없어진다
+		for more := true; more; {
+			var err error
+			if more, err = st.PruneToolRecords(); err != nil {
+				errs = append(errs, err)
+				break
 			}
 		}
 		mine, err := st.ClaimDay(memory.MetaTidyDay, memory.Day(s.accounts.Now()))
@@ -181,6 +253,9 @@ func (s *spaces) used(space string) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// used is how many bytes server.db uses.
+func (a *Accounts) used() (int64, error) { return sqlitedb.Used(a.db) }
 
 // backup copies server.db into dir as today's copy, in place of an earlier one of today, and keeps the copies of the
 // newest keep days (0: all).

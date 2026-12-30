@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/diskfree"
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -52,7 +53,7 @@ const (
 // Variables so that tests can stand in for another computer, and need not hurry on a busy one.
 var (
 	platform       = runtime.GOOS + "-" + runtime.GOARCH
-	freeSpace      = freeBytes
+	freeSpace      = diskfree.Of
 	totalMemory    = memoryBytes
 	selfCheckLimit = 30 * time.Second
 )

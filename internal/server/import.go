@@ -2,13 +2,15 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// importIn puts the memories a device pushes into its account's space. The folders among them become that device's own.
+// importIn puts the memories a device pushes into its account's space. The folders among them become that device's own. When
+// there is no room for all of them it answers cloudapi.CodeFull: what came before stays, and the same body can be sent again.
 func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 	var in cloudapi.ImportIn
 	if !read(w, r, &in) {
@@ -33,8 +35,10 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 				return err
 			}
 			out.Status[m.ID] = res.Status
-			if res.Status == memory.ImportDone && m.Pinned {
-				if _, _, err := st.SetPin(m.ID, true, who); err != nil {
+			if m.Pinned && (res.Status == memory.ImportDone || res.Status == memory.ImportExists && unpinned(st, m)) {
+				if _, _, err := st.SetPin(m.ID, true, who); roomless(err) {
+					return err
+				} else if err != nil {
 					out.Unpinned = append(out.Unpinned, m.ID)
 				}
 			}
@@ -43,7 +47,9 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 			if !st.Exists(l.From) || !st.Exists(l.To) {
 				continue
 			}
-			if _, made, err := st.Link(memory.LinkInput{From: l.From, To: l.To, Kind: l.Kind, Note: l.Note, Origin: l.Origin, OriginRef: reason, Who: who}); err == nil && made {
+			if _, made, err := st.Link(memory.LinkInput{From: l.From, To: l.To, Kind: l.Kind, Note: l.Note, Origin: l.Origin, OriginRef: reason, Who: who}); roomless(err) {
+				return err // 200으로 답하면 컴퓨터가 연결까지 옮긴 것으로 알고 제 기억을 뺀다
+			} else if err == nil && made {
 				out.Linked++
 			}
 		}
@@ -54,6 +60,19 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// unpinned says whether m, which is there already, is as an earlier import that stopped before the core left it: sent again, it
+// still gets its place. 버전만 보지 않는다: 같은 기억을 양쪽에서 한 번씩 바꾸면 버전은 같고 내용은 다르다. 제목과 본문이 같아도 서버에서
+// 태그나 주제를 고쳤거나 사람이 핵심에서 내렸을 수 있어, 들여온 뒤로 아무도 바꾸지 않았는지를 마지막 이력으로 본다.
+func unpinned(st *memory.Store, m memory.Memory) bool {
+	there, err := st.Get(m.ID)
+	if err != nil || there.Pinned || there.Version != max(m.Version, 1) ||
+		there.Title != strings.TrimSpace(m.Title) || there.Body != m.Body || there.State != m.State {
+		return false
+	}
+	past, err := st.History(m.ID)
+	return err == nil && len(past) > 0 && past[len(past)-1].Action == memory.VersionImport
 }
 
 // screenImport is the entry check of an imported memory: every way into the space has it.
