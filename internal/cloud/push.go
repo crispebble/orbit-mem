@@ -51,7 +51,7 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	if err != nil || !ok {
 		return out, err
 	}
-	c := a.Client()
+	c := d.Client(a)
 	var batch cloudapi.ImportIn
 	size := 0
 	flush := func() error {

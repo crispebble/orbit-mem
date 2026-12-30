@@ -15,6 +15,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -31,6 +32,8 @@ var (
 	// ErrNotSent is a write the server never got, ErrUnsure one it may have done: no answer came back.
 	ErrNotSent = i18n.Err("cloud.err.not_sent")
 	ErrUnsure  = i18n.Err("cloud.err.unsure")
+	// ErrOldServer is a server of before 0.28 asked for a read-only connect code: the code it made can write.
+	ErrOldServer = i18n.Err("cloud.err.old_server")
 )
 
 // maxAnswer is the size of the largest answer a device reads: a page of changes is about 4 MiB and the last memory of it
@@ -42,6 +45,9 @@ type Client struct {
 	URL   string // CleanURL이 준 것
 	Token string
 	HTTP  *http.Client // 없으면 기본
+	// Answered, when set, is called with what the connection may do (cloudapi.AccessRead or AccessWrite) for every answer
+	// that says it, a refusal too. A server of before 0.28 never does.
+	Answered func(access string)
 }
 
 var defaultHTTP = &http.Client{
@@ -103,6 +109,9 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
 	}
 	defer res.Body.Close()
+	if access := res.Header.Get(cloudapi.HeaderAccess); c.Answered != nil && (access == cloudapi.AccessRead || access == cloudapi.AccessWrite) {
+		c.Answered(access)
+	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
 	if err != nil {
 		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
@@ -123,6 +132,8 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	switch e.Code {
 	case cloudapi.CodeUnauthorized:
 		return ErrUnauthorized
+	case cloudapi.CodeReadOnly:
+		return mcpserver.ErrReadOnly
 	case cloudapi.CodeBadCode:
 		return ErrBadCode
 	case cloudapi.CodeTooMany:
@@ -179,7 +190,22 @@ func (c Client) Revoke(ctx context.Context, device string) error {
 	return c.do(ctx, http.MethodDelete, cloudapi.PathDevices+"/"+url.PathEscape(device), nil, nil)
 }
 
-// NewCode makes a connect code for the account's next device.
-func (c Client) NewCode(ctx context.Context) (out cloudapi.CodeOut, err error) {
-	return out, c.do(ctx, http.MethodPost, cloudapi.PathCodes, nil, &out)
+// NewCode makes a connect code for the account's next device, which may write.
+func (c Client) NewCode(ctx context.Context) (cloudapi.CodeOut, error) {
+	return c.NewAccessCode(ctx, "")
+}
+
+// NewAccessCode is NewCode of a device that gets access (cloudapi.AccessRead or AccessWrite; "" is AccessWrite). A code
+// asked to be read only that the server does not answer as one is ErrOldServer and is not given.
+func (c Client) NewAccessCode(ctx context.Context, access string) (cloudapi.CodeOut, error) {
+	var in any // 본문이 없으면 0.28 전과 같은 요청이다
+	if access != "" {
+		in = cloudapi.CodeIn{Access: access}
+	}
+	var out cloudapi.CodeOut
+	err := c.do(ctx, http.MethodPost, cloudapi.PathCodes, in, &out)
+	if err == nil && access == cloudapi.AccessRead && out.Access != cloudapi.AccessRead {
+		return cloudapi.CodeOut{}, ErrOldServer
+	}
+	return out, err
 }

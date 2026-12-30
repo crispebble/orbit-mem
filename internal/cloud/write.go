@@ -61,9 +61,13 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 	if out.Broken != nil {
 		return out, true
 	}
-	out.Takes = choice.Takes
+	takes := choice
+	if out.ReadOnly = d.readOnly(a); out.ReadOnly { // 고른 것은 파일에 두고, 읽기 전용인 동안에는 아무것도 서버에 두지 않는다
+		takes = Choice{}
+	}
+	out.Takes = takes.Takes
 	out.LearnSkips = func(scope string) bool {
-		return choice.Takes(scope) || choice.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
+		return takes.Takes(scope) || takes.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
 	}
 	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) { return d.send(a, in) }
 	out.Sync = func() error {
@@ -83,11 +87,14 @@ func (d Dir) send(a Account, in mcpserver.Sending) (json.RawMessage, error) {
 	}
 	at := d.position()
 	call := cloudapi.CallIn{Request: req, Person: in.Person, At: at}
-	out, err := a.Client().Call(call)
+	out, err := d.Client(a).Call(call)
 	if in.Key != "" && errors.Is(err, ErrUnsure) { // 같은 키는 한 번만 적용된다
-		out, err = a.Client().Call(call)
-		if errors.Is(err, ErrNotSent) { // 처음 것이 닿았을 수 있다
+		out, err = d.Client(a).Call(call)
+		switch {
+		case errors.Is(err, ErrNotSent): // 처음 것이 닿았을 수 있다
 			err = i18n.Errorf("cloud.err.unreachable_why", ErrUnsure, err)
+		case errors.Is(err, mcpserver.ErrReadOnly): // 그 뒤에 읽기 전용이 됐다. 이 거절을 싸지 않는다: 싸면 이 기기에 또 적는다
+			err = ErrUnsure
 		}
 	}
 	if err != nil {
@@ -134,7 +141,7 @@ func (d Dir) Forget(ids []string, reason, quote string) (cloudapi.ForgetOut, err
 	if err != nil || !ok {
 		return cloudapi.ForgetOut{}, err
 	}
-	out, err := a.Client().Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
+	out, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
 	if err == nil {
 		d.take(out.Changes)
 	}

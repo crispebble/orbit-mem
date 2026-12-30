@@ -936,9 +936,6 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		r, _ := toolError(sp.Broken)
 		return r, SaveOut{}, nil
 	}
-	if !remote { // 서버가 제 공간의 것으로 알린다
-		warns = append(warns, h.everywhere(scope)...)
-	}
 	warns = append(ruleAppliesDefault(in, scope), warns...)
 	if in.Source.Kind == memory.SourceQuote && len(quoteTexts(in.Source.Excerpt, in.Source.Excerpts)) == 0 {
 		r, _ := toolError(fmt.Errorf("quote 출처에는 사용자 말 그대로(excerpt)가 필요합니다"))
@@ -947,12 +944,6 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	if len(in.Source.Excerpts) > 0 && in.Source.Kind != memory.SourceQuote || len(in.Source.Excerpts) > maxExcerpts {
 		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
 		return r, SaveOut{}, nil
-	}
-	if !remote {
-		if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
-			r, _ := toolError(err)
-			return r, SaveOut{}, nil
-		}
 	}
 	if err := h.checkClaim(in.Kind, in.Body); err != nil {
 		r, _ := toolError(err)
@@ -1001,24 +992,49 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	}
 	if remote {
 		out, err := h.cloudSave(sp, in, si)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrReadOnly): // 방금 읽기 전용이 된 것을 서버가 알렸다: 이 기기에 둔다
+			sp.ReadOnly = true
+		case err != nil:
 			r, _ := toolError(err)
 			return r, SaveOut{}, nil
+		default:
+			out.Rewrites, out.Warnings = join(rewrites, out.Rewrites), join(warns, out.Warnings)
+			return nil, out, nil
 		}
-		out.Rewrites, out.Warnings = join(rewrites, out.Rewrites), join(warns, out.Warnings)
-		return nil, out, nil
 	}
-	out, err := h.tidy(in, si)
+	out, err := h.saveHere(sp, in, si, scope)
 	if err != nil {
 		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
-	if sp != nil {
-		out.Space = SpaceDevice
-	}
 	h.changed()
 	out.Rewrites, out.Warnings = rewrites, append(warns, out.Warnings...)
 	return nil, out, nil
+}
+
+// saveHere saves si, the checked input of in, on this device: what the choice keeps here, and everything while the space
+// may only be read.
+func (h handlers) saveHere(sp *space, in SaveIn, si memory.SaveInput, scope string) (SaveOut, error) {
+	warns := h.everywhere(scope)
+	if sp != nil && sp.ReadOnly {
+		if err := h.pointsThere(sp, append(linkIDs(in.Links), in.Supersedes...)); err != nil {
+			return SaveOut{}, err
+		}
+		warns = append(warns, i18n.T("cloud.warn.read_only_saved"))
+	}
+	if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
+		return SaveOut{}, err
+	}
+	out, err := h.tidy(in, si)
+	if err != nil {
+		return SaveOut{}, err
+	}
+	if sp != nil {
+		out.Space = SpaceDevice
+	}
+	out.Warnings = append(warns, out.Warnings...)
+	return out, nil
 }
 
 // 저장은 막지 않는다: 같은 범위·종류 무리·주제의 옛 현재값은 새 기억이 대체하고, 비슷한 기억은 저장한 뒤

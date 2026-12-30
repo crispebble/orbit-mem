@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,9 +35,15 @@ type Cloud struct {
 	Send func(Sending) (json.RawMessage, error)
 	// Sync brings the replica up to date.
 	Sync func() error
+	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then
+	// false) and the answer says why. Send still asks the server, whose answer is what holds.
+	ReadOnly bool
 	// Broken is why the settings of the space cannot be read: nothing is then written, since it is not known where to.
 	Broken error
 }
+
+// ErrReadOnly is a change of the space that this connection may not make. Nothing was changed, here either.
+var ErrReadOnly = i18n.Err("cloud.err.read_only")
 
 // Sending is a write tool's call to the space.
 type Sending struct {
@@ -154,7 +159,7 @@ func (h handlers) send(sp *space, in Sending, out any) error {
 		return sp.Broken
 	}
 	if sp.Send == nil {
-		return errors.New(i18n.T("cloud.err.read_only"))
+		return ErrReadOnly
 	}
 	in.Person = h.o.Actor == memory.ActorUser
 	in.Trust, in.Host, in.Session = h.o.TrustLimit, h.o.Host, h.o.Session
@@ -207,6 +212,17 @@ func notes(links []LinkIn, unlinks []UnlinkIn) []string {
 		out = append(out, l.Reason)
 	}
 	return out
+}
+
+// pointsThere refuses a save kept on this device because the space may only be read, when it replaces or links a memory
+// of the space: that would change the space, and a memory on this device cannot name one that is only there.
+func (h handlers) pointsThere(sp *space, ids []string) error {
+	for _, id := range ids {
+		if h.owns(sp, hasMemory(id)) {
+			return fmt.Errorf("%w: %s", ErrReadOnly, i18n.T("cloud.err.read_only_target", id))
+		}
+	}
+	return nil
 }
 
 // cloudSave sends a save that passed this device's checks (si, from in) to the space.
