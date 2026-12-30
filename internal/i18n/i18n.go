@@ -32,8 +32,9 @@ var Langs = []Lang{EN, KO}
 const EnvVar = "ORBIT_LANG"
 
 // DynamicPrefixes are key prefixes the code completes with a value (for
-// example a memory kind), so the keys do not appear literally in the code.
-var DynamicPrefixes = []string{"usage.", "kind.", "state.", "verdict.", "target.", "cli.doctor.problem.", "cli.why."}
+// example a memory kind), so the keys do not appear literally in the code. The
+// web.* keys are asked for by templates; the server package checks them.
+var DynamicPrefixes = []string{"web.", "usage.", "kind.", "state.", "verdict.", "target.", "cli.doctor.problem.", "cli.why."}
 
 //go:embed locales
 var files embed.FS

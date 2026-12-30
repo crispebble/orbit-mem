@@ -19,10 +19,15 @@ const (
 	needWrite       // 쓰는 기기
 	needSelf        // 길의 {id}가 자기 연결이면 어느 기기나, 아니면 쓰는 기기
 	needApp         // 앱의 토큰(원격 MCP)
-	needWeb         // 웹 로그인
+	needPage        // 브라우저의 화면. 로그인 없이 연다
+	needWeb         // 브라우저의 화면. 웹 로그인이 있어야 한다
 )
 
-// deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic route.
+// published says whether a route of this need lives at the public address: a server without one has no such route.
+func (n need) published() bool { return n == needPage || n == needWeb }
+
+// deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic or needPage route, and on a
+// needWeb route has only the User of the web session.
 type deviceHandler func(w http.ResponseWriter, r *http.Request, id Identity)
 
 // route is one path of the server. Every path is one, with what it needs: nothing is added to the mux by another way.
@@ -44,15 +49,33 @@ func (s *Server) routes() []route {
 		{"GET " + cloudapi.PathDevices, needWrite, s.devices},
 		{"DELETE " + cloudapi.PathDevices + "/{id}", needSelf, s.revoke},
 		{"POST " + cloudapi.PathCodes, needWrite, s.newCode},
+
+		{"GET /{$}", needPage, s.home},
+		{"GET /style.css", needPage, s.style},
+		{"GET /login", needPage, s.loginPage},
+		{"POST /login", needPage, s.logIn},
+		{"POST /logout", needPage, s.logOut}, // 로그인이 이미 끝났어도 쿠키를 지운다
+		{"GET /password", needPage, s.passwordPage},
+		{"POST /password", needPage, s.setPassword},
+		{"GET /connections", needWeb, s.connections},
+		{"GET /connections/{id}/access", needWeb, s.accessPage},
+		{"POST /connections/{id}/access", needWeb, s.changeAccessPage},
+		{"GET /connections/{id}/revoke", needWeb, s.revokePage},
+		{"POST /connections/{id}/revoke", needWeb, s.endConnection},
 	}
 }
 
 // newMux is the paths of routes, each behind the check of its need. It panics on a route whose need is not written down
-// or has no check yet: such a server must not start.
+// or has no check yet: such a server must not start. Without a public address the routes that live there are left out, and
+// their paths answer 404.
 func (s *Server) newMux(routes []route) http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range routes {
-		mux.HandleFunc(rt.pattern, s.guard(rt))
+		h := s.guard(rt) // 공개 주소가 없어도 확인한다
+		if rt.need.published() && s.public == nil {
+			continue
+		}
+		mux.HandleFunc(rt.pattern, h)
 	}
 	return mux
 }
@@ -61,6 +84,8 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 	switch rt.need {
 	case needPublic:
 		return func(w http.ResponseWriter, r *http.Request) { rt.handle(w, r, Identity{}) }
+	case needPage, needWeb:
+		return s.guardPage(rt)
 	case needRead, needWrite, needSelf:
 		return func(w http.ResponseWriter, r *http.Request) {
 			if id, ok := s.device(w, r, rt.need); ok {

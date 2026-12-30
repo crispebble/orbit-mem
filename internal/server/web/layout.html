@@ -1,0 +1,23 @@
+{{define "layout"}}<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{if .Error}}{{.T "web.error_title"}} {{end}}{{.Title}} · orbit-mem</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+<p class="brand">orbit-mem</p>
+<div class="card">
+{{template "main" .}}
+</div>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{range .Notice}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
+
+{{define "error"}}<p class="error" id="form-error" role="alert">{{.Error}}</p>{{end}}

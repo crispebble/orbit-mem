@@ -38,6 +38,7 @@ type options struct {
 
 	listen, cert, key string // serve
 	keep              int    // serve
+	publicURL         string // serve
 	yes               bool   // restore
 	readOnly          bool   // user add, user code
 }
@@ -127,6 +128,7 @@ func (a *app) run(c command, args []string) error {
 		fs.StringVar(&o.cert, "tls-cert", "", i18n.T("server.flag.tls_cert"))
 		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
 		fs.IntVar(&o.keep, "backup-keep", server.BackupKeep, i18n.T("server.flag.backup_keep"))
+		fs.StringVar(&o.publicURL, "public-url", "", i18n.T("server.flag.public_url"))
 	}
 	if c.name == "user add" || c.name == "user code" {
 		fs.BoolVar(&o.readOnly, "read-only", false, i18n.T("server.flag.read_only"))

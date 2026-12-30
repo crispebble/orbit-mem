@@ -1,0 +1,56 @@
+package server
+
+import "testing"
+
+func TestPublicURL_https나_자기_컴퓨터의_http만_받는다(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://mem.example.com":      "https://mem.example.com",
+		"https://mem.example.com/":     "https://mem.example.com",
+		"HTTPS://Mem.Example.com:443":  "https://mem.example.com",
+		"https://mem.example.com:8443": "https://mem.example.com:8443",
+		"http://localhost:8377":        "http://localhost:8377",
+		"http://127.0.0.1:8377":        "http://127.0.0.1:8377",
+		"http://[::1]:8377":            "http://[::1]:8377",
+		"http://127.0.0.1:80":          "http://127.0.0.1",
+	} {
+		if got, err := ParsePublicURL(in); err != nil || got.String() != want {
+			t.Errorf("%q: %v %v, 바라는 것 %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"", "mem.example.com", "//mem.example.com", "http://mem.example.com", "http://192.168.0.4:8377", "http://localhost.example.com",
+		"ftp://mem.example.com", "https://", "https://:443", "https://mem.example.com/memory", "https://mem.example.com//",
+		"https://mem.example.com?a=1", "https://mem.example.com?", "https://mem.example.com#x", "https://mem.example.com#",
+		"https://ha@mem.example.com", "https://ha:pw@mem.example.com", "https://mem.example.com:0", "https://mem.example.com:65536",
+		"https://mem.example.com:", "https://mem;x.example.com", "https://mem example.com", "https:mem.example.com", "https://기억.example.com",
+	} {
+		if got, err := ParsePublicURL(in); err == nil {
+			t.Errorf("%q를 받았다: %v", in, got)
+		}
+	}
+}
+
+func TestPublicURL_Host는_기본_포트를_빼고_글자_그대로_견준다(t *testing.T) {
+	https, err := ParsePublicURL("https://mem.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := ParsePublicURL("http://127.0.0.1:8377")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		p    *PublicURL
+		host string
+		want bool
+	}{
+		{https, "mem.example.com", true}, {https, "MEM.example.com", true}, {https, "mem.example.com:443", true},
+		{https, "mem.example.com:80", false}, {https, "mem.example.com:8443", false}, {https, "evil.example.com", false},
+		{https, "mem.example.com.evil.example.com", false}, {https, "127.0.0.1:8377", false}, {https, "", false},
+		{local, "127.0.0.1:8377", true}, {local, "127.0.0.1", false}, {local, "localhost:8377", false},
+	} {
+		if got := c.p.serves(c.host); got != c.want {
+			t.Errorf("%s의 Host %q: %v", c.p, c.host, got)
+		}
+	}
+}

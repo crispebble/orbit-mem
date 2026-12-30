@@ -197,7 +197,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		w.clock.t = w.clock.t.Add(2 * time.Minute) // 마지막 사용을 적는 때와 분당 횟수를 넘긴다
 		for _, rt := range w.server.routes() {
 			list, known := attempts[rt.pattern]
-			if rt.need == needPublic {
+			if rt.need == needPublic || rt.need.published() { // 화면은 기기 토큰을 보지 않는다(web_test.go)
 				continue
 			}
 			if !known {
@@ -313,6 +313,10 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		needPublic: {"GET " + cloudapi.PathHealth, "POST " + cloudapi.PathConnect},
 		needRead:   {"GET " + cloudapi.PathChanges, "POST " + cloudapi.PathCall},
 		needSelf:   {"DELETE " + cloudapi.PathDevices + "/{id}"},
+		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
+		needPage: {"GET /login", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout", "POST /password"},
+		needWeb: {"GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
+			"POST /connections/{id}/access", "POST /connections/{id}/revoke"},
 	}
 	got := map[need][]string{}
 	for _, rt := range (&Server{}).routes() {
@@ -896,7 +900,7 @@ func TestHTTP_앱의_토큰은_기기의_길을_지나지_못한다(t *testing.T
 		t.Fatal(err)
 	}
 	for _, rt := range w.server.routes() {
-		if rt.need == needPublic {
+		if rt.need == needPublic || rt.need.published() {
 			continue
 		}
 		method, path, _ := strings.Cut(rt.pattern, " ")

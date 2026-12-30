@@ -1,0 +1,289 @@
+package server
+
+import (
+	"cmp"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+)
+
+// 화면마다의 일: 로그인, 비밀번호 정하기, 연결 목록. 확인과 머리글은 web.go가 앞에서 한다.
+//
+// 연결을 바꾸는 것은 웹 로그인의 토큰을 받는 ChangeAccess와 EndConnection뿐이다. 바꾼 뒤에는 목록으로 보내고(303), 알림은
+// 주소의 정해 둔 낱말과 연결 id로만 만든다: 목록에서 그 연결의 지금 상태를 다시 읽어 쓴다.
+
+// toLogin sends the person to the login page with one of its notices.
+func toLogin(w http.ResponseWriter, r *http.Request, notice string) {
+	http.Redirect(w, r, "/login?notice="+notice, http.StatusSeeOther)
+}
+
+func (s *Server) home(w http.ResponseWriter, r *http.Request, _ Identity) {
+	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+}
+
+func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
+	css, err := pageFiles.ReadFile("web/style.css")
+	if err != nil {
+		s.showServerError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(css)
+}
+
+type loginData struct{ Name string }
+
+func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
+	if _, err := s.accounts.Session(s.sessionToken(r)); err == nil {
+		http.Redirect(w, r, "/connections", http.StatusSeeOther)
+		return
+	}
+	v := newView(r, "web.login.title")
+	switch r.URL.Query().Get("notice") {
+	case "ended":
+		v.Notice = []string{v.T("web.login.ended")}
+	case "out":
+		v.Notice = []string{v.T("web.login.out")}
+	case "password":
+		v.Notice = []string{v.T("web.login.password_set")}
+	case "password-all":
+		v.Notice = []string{v.T("web.login.password_set_all")}
+	}
+	v.Data = loginData{}
+	s.show(w, http.StatusOK, "login", v)
+}
+
+func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
+	name := r.PostForm.Get("user")
+	u, err := s.accounts.Login(name, r.PostForm.Get("password"), remoteAddr(r))
+	var token string
+	var until time.Time
+	if err == nil {
+		token, until, err = s.accounts.StartSession(u)
+	}
+	if err != nil {
+		v := newView(r, "web.login.title")
+		v.Data = loginData{Name: name}
+		s.showForm(w, r, "login", v, err)
+		return
+	}
+	if old := s.sessionToken(r); old != "" { // 이 브라우저의 앞 로그인은 더 쓰지 않는다
+		if err := s.accounts.EndSession(old); err != nil {
+			s.log.Printf("error %v", err)
+		}
+	}
+	c := s.cookie()
+	c.Value, c.MaxAge = token, int(until.Sub(s.accounts.Now()).Round(time.Second).Seconds())
+	http.SetCookie(w, c)
+	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+}
+
+func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
+	if err := s.accounts.EndSession(s.sessionToken(r)); err != nil {
+		s.showServerError(w, r, err)
+		return
+	}
+	s.clearCookie(w)
+	toLogin(w, r, "out")
+}
+
+type passwordData struct {
+	Code   string
+	EndAll bool
+}
+
+func (s *Server) passwordPage(w http.ResponseWriter, r *http.Request, _ Identity) {
+	v := newView(r, "web.password.title")
+	v.Data = passwordData{}
+	s.show(w, http.StatusOK, "password", v)
+}
+
+func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, _ Identity) {
+	in := passwordData{Code: r.PostForm.Get("code"), EndAll: r.PostForm.Get("revoke") != ""}
+	password := r.PostForm.Get("password")
+	err := errMismatch // 다르면 코드를 쓰지 않는다
+	if password == r.PostForm.Get("confirm") {
+		err = s.accounts.SetPassword(in.Code, password, remoteAddr(r), in.EndAll)
+	}
+	if err != nil {
+		v := newView(r, "web.password.title")
+		v.Data = in // 비밀번호는 다시 싣지 않는다
+		s.showForm(w, r, "password", v, err)
+		return
+	}
+	s.clearCookie(w) // 앞의 로그인은 모두 끝났다
+	if in.EndAll {
+		toLogin(w, r, "password-all")
+		return
+	}
+	toLogin(w, r, "password")
+}
+
+// connectionView is a connection as the pages show it.
+type connectionView struct {
+	ID, Name     string
+	Kind, Access string // 화면의 글
+	App, Writes  bool
+	When         string // 마지막 사용. 끊은 연결이면 끊은 때
+	Machine      string // When의 datetime
+}
+
+func (v *view) connection(d Device) connectionView {
+	c := connectionView{ID: d.ID, Name: d.Name, App: d.Kind == KindApp, Writes: d.Access.allows(AccessWrite),
+		Kind: v.T("web.kind.device"), Access: v.T("web.access.read")}
+	if c.App {
+		c.Kind = v.T("web.kind.app")
+	}
+	if c.Writes {
+		c.Access = v.T("web.access.write")
+	}
+	at := d.UsedAt
+	if d.RevokedAt != 0 {
+		at = d.RevokedAt
+	}
+	if at != 0 {
+		t := time.UnixMilli(at).Local()
+		c.When, c.Machine = t.Format(v.T("web.date_layout")), t.Format(time.RFC3339)
+	}
+	return c
+}
+
+type listData struct{ Active, Ended []connectionView }
+
+// connections is the list: the connection used last first, the ended ones apart.
+func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity) {
+	ds, err := s.accounts.Devices(id.User)
+	if err != nil {
+		s.showServerError(w, r, err)
+		return
+	}
+	slices.SortStableFunc(ds, func(a, b Device) int {
+		return cmp.Or(cmp.Compare(b.UsedAt, a.UsedAt), cmp.Compare(b.CreatedAt, a.CreatedAt))
+	})
+	v := newView(r, "web.list.title")
+	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
+	var data listData
+	for _, d := range ds {
+		c := v.connection(d)
+		if d.ID == about {
+			v.listNotice(notice, d, c)
+		}
+		if d.RevokedAt != 0 {
+			data.Ended = append(data.Ended, c)
+		} else {
+			data.Active = append(data.Active, c)
+		}
+	}
+	v.Data = data
+	s.show(w, http.StatusOK, "connections", v)
+}
+
+// listNotice says what was just done with d, when d is as that left it.
+func (v *view) listNotice(notice string, d Device, c connectionView) {
+	switch {
+	case notice == "ended" && d.RevokedAt != 0:
+		v.Notice = []string{v.T("web.list.ended_done", d.Name)}
+	case notice == "access" && d.RevokedAt == 0:
+		if c.Writes {
+			v.Notice = []string{v.T("web.list.now_write", d.Name)}
+		} else {
+			v.Notice = []string{v.T("web.list.now_read", d.Name)}
+		}
+		if c.App { // 앱은 연결할 때 도구 목록을 받는다
+			v.Notice = append(v.Notice, v.T("web.list.reconnect"))
+		}
+	}
+}
+
+func backToList(w http.ResponseWriter, r *http.Request, notice, device string) {
+	http.Redirect(w, r, "/connections?notice="+notice+"&id="+url.QueryEscape(device), http.StatusSeeOther)
+}
+
+// connectionOf is the connection {id} of the account that is not ended, or it answers that there is none. Another account's
+// is not there either.
+func (s *Server) connectionOf(w http.ResponseWriter, r *http.Request, user string) (Device, bool) {
+	ds, err := s.accounts.Devices(user)
+	if err != nil {
+		s.showServerError(w, r, err)
+		return Device{}, false
+	}
+	i := slices.IndexFunc(ds, func(d Device) bool { return d.ID == r.PathValue("id") && d.RevokedAt == 0 })
+	if i < 0 {
+		s.showProblem(w, r, http.StatusNotFound, "web.problem.gone")
+		return Device{}, false
+	}
+	return ds[i], true
+}
+
+// accessPage asks for the password before a connection is raised to read and write.
+func (s *Server) accessPage(w http.ResponseWriter, r *http.Request, id Identity) {
+	d, ok := s.connectionOf(w, r, id.User)
+	if !ok {
+		return
+	}
+	if d.Access.allows(AccessWrite) {
+		http.Redirect(w, r, "/connections", http.StatusSeeOther)
+		return
+	}
+	v := newView(r, "web.access.title")
+	v.Data = v.connection(d)
+	s.show(w, http.StatusOK, "access", v)
+}
+
+func (s *Server) changeAccessPage(w http.ResponseWriter, r *http.Request, id Identity) {
+	device := r.PathValue("id")
+	err := s.accounts.ChangeAccess(s.sessionToken(r), device, Access(r.PostForm.Get("access")), r.PostForm.Get("password"), remoteAddr(r))
+	switch {
+	case err == nil:
+		backToList(w, r, "access", device)
+	case errors.Is(err, ErrNoSession):
+		toLogin(w, r, "ended")
+	case errors.Is(err, ErrNoDevice):
+		s.showProblem(w, r, http.StatusNotFound, "web.problem.gone")
+	case errors.Is(err, ErrBadAccess):
+		s.showProblem(w, r, http.StatusBadRequest, "web.problem.form_bad")
+	default: // 비밀번호를 보는 것은 올릴 때뿐이라, 남은 거절은 올리는 화면의 것이다
+		d, ok := s.connectionOf(w, r, id.User)
+		if !ok {
+			return
+		}
+		v := newView(r, "web.access.title")
+		v.Data = v.connection(d)
+		status, ok := v.refuse(w.Header(), err)
+		if !ok {
+			s.showServerError(w, r, err)
+			return
+		}
+		if errors.Is(err, ErrBadLogin) {
+			v.Error = v.T("web.err.password_again")
+		}
+		s.show(w, status, "access", v)
+	}
+}
+
+// revokePage asks before a connection is ended.
+func (s *Server) revokePage(w http.ResponseWriter, r *http.Request, id Identity) {
+	d, ok := s.connectionOf(w, r, id.User)
+	if !ok {
+		return
+	}
+	v := newView(r, "web.revoke.title")
+	v.Data = v.connection(d)
+	s.show(w, http.StatusOK, "revoke", v)
+}
+
+func (s *Server) endConnection(w http.ResponseWriter, r *http.Request, _ Identity) {
+	device := r.PathValue("id")
+	switch err := s.accounts.EndConnection(s.sessionToken(r), device); {
+	case err == nil:
+		backToList(w, r, "ended", device)
+	case errors.Is(err, ErrNoSession):
+		toLogin(w, r, "ended")
+	case errors.Is(err, ErrNoDevice):
+		s.showProblem(w, r, http.StatusNotFound, "web.problem.gone")
+	default:
+		s.showServerError(w, r, err)
+	}
+}

@@ -1,0 +1,253 @@
+package server
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"html/template"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/crispebble/orbit-mem/internal/i18n"
+)
+
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go와 consent.go에 있다.
+//
+// 지키는 것:
+//   - 화면의 길(needPage, needWeb)은 모두 guardPage를 지난다. 공개 주소의 Host, 다른 사이트에서 온 바꾸기의 거절, 머리글,
+//     폼의 크기, 웹 로그인을 거기서 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
+//   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다.
+//   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 주소로 받지 않는다.
+//   - 글은 모두 web.* 키로 두고 브라우저의 언어로 고른다. 오류의 글(err.Error())은 서버의 언어라 화면에 내지 않는다.
+//   - 자바스크립트와 밖의 글꼴, 그림, 요청이 없다. CSP가 그것을 지킨다.
+
+const (
+	maxForm = 64 << 10 // 가장 긴 비밀번호 두 칸을 주소 꼴로 적어도 이 안이다
+
+	sessionCookieName = "orbit"
+)
+
+//go:embed web
+var pageFiles embed.FS
+
+// pageTemplates are the pages, each the layout with its own "main".
+var pageTemplates = func() map[string]*template.Template {
+	out := map[string]*template.Template{}
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "problem"} {
+		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/"+name+".html"))
+	}
+	return out
+}()
+
+// view is what a template gets. Data is the page's own.
+type view struct {
+	Lang   i18n.Lang
+	Title  string
+	Notice []string // 한 일이나 앞 화면의 알림
+	Error  string
+	Field  string // Error가 가리키는 칸. 비면 폼 전체의 것
+	Data   any
+}
+
+// T is the text of key in the language of the page.
+func (v *view) T(key string, args ...any) string { return i18n.TIn(v.Lang, key, args...) }
+
+func newView(r *http.Request, title string) *view {
+	v := &view{Lang: pageLang(r.Header.Get("Accept-Language"))}
+	v.Title = v.T(title)
+	return v
+}
+
+// pageLang is the language of the pages for an Accept-Language header: the one we have that the browser wants most,
+// English when it wants none of them.
+func pageLang(header string) i18n.Lang {
+	best, weight := i18n.EN, 0.0
+	for part := range strings.SplitSeq(header, ",") {
+		tag, params, _ := strings.Cut(part, ";")
+		l, ok := i18n.Parse(tag)
+		if !ok {
+			continue
+		}
+		q := 1.0
+		if v, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok {
+			n, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				continue
+			}
+			q = n
+		}
+		if q > weight {
+			best, weight = l, q
+		}
+	}
+	return best
+}
+
+// setPageHeaders are the headers of every page. formTarget is one more place a form of the page may end at, "" for none:
+// only the consent page has one, the place the person goes back to after the answer to its form.
+func setPageHeaders(h http.Header, formTarget string) {
+	forms := "'self'"
+	if formTarget != "" {
+		forms += " " + formTarget
+	}
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action "+forms+"; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+// guardPage is the check of the pages (needPage, needWeb).
+func (s *Server) guardPage(rt route) http.HandlerFunc {
+	// Sec-Fetch-Site나 Origin으로 본다. Referrer-Policy 때문에 브라우저가 Origin을 null로 보내도 Sec-Fetch-Site가 먼저다.
+	cross := http.NewCrossOriginProtection()
+	checked := func(w http.ResponseWriter, r *http.Request) {
+		if cross.Check(r) != nil {
+			s.showProblem(w, r, http.StatusForbidden, "web.problem.cross")
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+			if err := r.ParseForm(); err != nil {
+				var big *http.MaxBytesError
+				if errors.As(err, &big) {
+					s.showProblem(w, r, http.StatusRequestEntityTooLarge, "web.problem.form_big")
+				} else {
+					s.showProblem(w, r, http.StatusBadRequest, "web.problem.form_bad")
+				}
+				return
+			}
+		}
+		var id Identity
+		if rt.need == needWeb {
+			u, ok := s.signedIn(w, r)
+			if !ok {
+				return
+			}
+			id.User = u.ID // 연결이 아니다: 권한이 비어 있어 공간을 열지 못한다
+		}
+		rt.handle(w, r, id)
+	}
+	behind := s.onPublicHost(checked, func(w http.ResponseWriter, r *http.Request) {
+		s.showProblem(w, r, http.StatusMisdirectedRequest, "web.problem.host")
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		setPageHeaders(w.Header(), "")
+		behind(w, r)
+	}
+}
+
+// signedIn is the account of the request's web session. Without one it sends the person to the login page, which says that
+// the login has ended when there was one to end.
+func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) (User, bool) {
+	token := s.sessionToken(r)
+	u, err := s.accounts.Session(token)
+	switch {
+	case errors.Is(err, ErrNoSession):
+		to := "/login"
+		if token != "" || r.Method == http.MethodPost {
+			to += "?notice=ended"
+		}
+		http.Redirect(w, r, to, http.StatusSeeOther)
+	case err != nil:
+		s.showServerError(w, r, err)
+	default:
+		return u, true
+	}
+	return User{}, false
+}
+
+// cookie is the session cookie with no value. __Host-는 https에서만 붙일 수 있다.
+func (s *Server) cookie() *http.Cookie {
+	c := &http.Cookie{Name: sessionCookieName, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	if s.public.scheme == "https" {
+		c.Name, c.Secure = "__Host-"+sessionCookieName, true
+	}
+	return c
+}
+
+func (s *Server) sessionToken(r *http.Request) string {
+	c, err := r.Cookie(s.cookie().Name)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+func (s *Server) clearCookie(w http.ResponseWriter) {
+	c := s.cookie()
+	c.MaxAge = -1
+	http.SetCookie(w, c)
+}
+
+// show answers with the page name. It is made whole before it is sent: a page that fails half way is not.
+func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
+	var b bytes.Buffer
+	if err := pageTemplates[name].ExecuteTemplate(&b, "layout", v); err != nil {
+		s.log.Printf("page %s: %v", name, err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(b.Bytes())
+}
+
+type problemData struct{ Back bool }
+
+// showProblem answers with a page that says only what is wrong (the text of key).
+func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
+	v := newView(r, "web.problem.title")
+	v.Error = v.T(key)
+	v.Data = problemData{Back: status != http.StatusMisdirectedRequest} // 다른 Host에서의 링크는 다시 그 Host로 간다
+	s.show(w, status, "problem", v)
+}
+
+func (s *Server) showServerError(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Printf("error %v", err)
+	s.showProblem(w, r, http.StatusInternalServerError, "web.problem.server")
+}
+
+var errMismatch = errors.New("passwords differ")
+
+// refuse puts into v what a form says for err, and gives the status of the answer. It is false for an error that is not the
+// person's to put right: the server's own trouble.
+func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
+	switch {
+	case errors.Is(err, ErrBadLogin): // 까닭이 무엇이든 같은 글이다
+		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.login"), "password"
+	case errors.Is(err, ErrNoSession): // 허락의 로그인이 고르는 사이에 끝났다. 로그인 단계를 다시 보인다
+		status, v.Error = http.StatusForbidden, v.T("web.login.ended")
+	case errors.Is(err, ErrTooMany):
+		h.Set("Retry-After", "60")
+		status, v.Error = http.StatusTooManyRequests, v.T("web.err.too_many")
+	case errors.Is(err, ErrBusy):
+		h.Set("Retry-After", "5")
+		status, v.Error = http.StatusServiceUnavailable, v.T("web.err.busy")
+	case errors.Is(err, ErrBadPassword):
+		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.bad_password"), "password"
+	case errors.Is(err, errMismatch):
+		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.mismatch"), "confirm"
+	case errors.Is(err, ErrBadPasswordCode):
+		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.code"), "code"
+	case errors.Is(err, ErrBadName):
+		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.name"), "name"
+	default:
+		return 0, false
+	}
+	return status, true
+}
+
+// showForm answers with a form again: with what err says about it, or as it is when err is nil.
+func (s *Server) showForm(w http.ResponseWriter, r *http.Request, name string, v *view, err error) {
+	status := http.StatusOK
+	if err != nil {
+		var ok bool
+		if status, ok = v.refuse(w.Header(), err); !ok {
+			s.showServerError(w, r, err)
+			return
+		}
+	}
+	s.show(w, status, name, v)
+}

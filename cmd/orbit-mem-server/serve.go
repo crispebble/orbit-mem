@@ -28,9 +28,20 @@ func cmdServe(a *app, o options, _ []string) error {
 	if o.keep < 0 {
 		return i18n.Errorf("server.err.backup_keep")
 	}
+	if _, err := publicURL(o); err != nil { // 포트를 잡고 계정 DB를 올리기 전에 끝낸다
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return listenAndServe(ctx, a, o)
+}
+
+// publicURL is the public address given with --public-url, nil when none was.
+func publicURL(o options) (*server.PublicURL, error) {
+	if o.publicURL == "" {
+		return nil, nil
+	}
+	return server.ParsePublicURL(o.publicURL)
 }
 
 // listenAndServe serves at o.listen until ctx ends. 계정 DB는 포트를 잡은 뒤에 연다: 옛 버전의 서버가 그 포트에서 아직 돌면
@@ -53,7 +64,11 @@ func listenAndServe(ctx context.Context, a *app, o options) error {
 func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Listener) error {
 	i18n.Set(i18n.KO) // 도구의 답은 AI가 읽는다: MCP 서버처럼 언어 설정과 무관하게 한국어다
 	logs := log.New(a.stderr, "", log.LstdFlags|log.LUTC)
-	h := server.New(o.data, s, logs)
+	public, err := publicURL(o)
+	if err != nil {
+		return err
+	}
+	h := server.New(o.data, s, logs, server.WithPublicURL(public))
 	srv := &http.Server{Handler: h, ErrorLog: logs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
 	keeping, stopKeeping := context.WithCancel(ctx)
@@ -75,7 +90,7 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Lis
 	}
 	end, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	err := srv.Shutdown(end)
+	err = srv.Shutdown(end)
 	h.Wait()
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil // 오래 받는 기기를 끊었을 뿐이다: 다음에 이어 받는다

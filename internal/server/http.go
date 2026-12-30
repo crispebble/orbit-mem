@@ -40,10 +40,11 @@ type Server struct {
 	codes    limiter
 	log      *log.Logger
 	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
+	public   *PublicURL   // 없으면 공개 주소의 길이 없다
 }
 
 // New is a Server on the data folder dir. logs may be nil.
-func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
+func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Server {
 	if logs == nil {
 		logs = log.New(io.Discard, "", 0)
 	}
@@ -52,6 +53,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
 		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now}}
+	for _, o := range opts {
+		o(s)
+	}
 	s.mux = s.newMux(s.routes())
 	return s
 }

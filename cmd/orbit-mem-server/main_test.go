@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,5 +160,51 @@ func TestServerCLI_백업하고_되살린다(t *testing.T) {
 	}
 	if r := cli("serve", "--backup-keep", "-1"); r.code != 1 {
 		t.Errorf("틀린 날수: %+v", r)
+	}
+}
+
+func TestServerCLI_틀린_공개_주소로는_켜지_않는다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	dir := t.TempDir()
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	for _, address := range []string{"http://mem.example.com", "https://mem.example.com/memory", "mem.example.com"} {
+		if r := do("serve", "--listen", "127.0.0.1:0", "--public-url", address); r.code != 1 || !strings.Contains(r.err, "--public-url") {
+			t.Errorf("%s: %+v", address, r)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "server.db")); err == nil {
+		t.Error("시작하지 않았는데 계정 DB를 만들었다")
+	}
+}
+
+func TestServe_공개_주소를_주면_로그인_화면을_연다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for address, want := range map[string]int{"": 404, "http://127.0.0.1": 421, "self": 200} {
+		dir := t.TempDir()
+		s, err := server.OpenAccounts(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if address == "self" {
+			address = "http://" + l.Addr().String()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		var logs bytes.Buffer
+		ended := make(chan error, 1)
+		go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, publicURL: address}, l) }()
+		res, err := http.Get("http://" + l.Addr().String() + "/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		cancel()
+		if err := <-ended; err != nil || res.StatusCode != want {
+			t.Errorf("%q: %v %d, 바라는 것 %d", address, err, res.StatusCode, want)
+		}
+		s.Close()
 	}
 }

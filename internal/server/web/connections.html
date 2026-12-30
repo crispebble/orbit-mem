@@ -1,0 +1,22 @@
+{{define "main"}}<h1>{{.T "web.list.title"}}</h1>
+{{template "notices" .}}
+{{if .Data.Active}}<ul class="connections">
+{{range .Data.Active}}<li>
+<div class="head"><h2 class="name" id="name-{{.ID}}">{{.Name}}</h2><span class="badge{{if .Writes}} writes{{end}}">{{.Access}}</span></div>
+<p class="meta">{{.Kind}} · {{if .When}}{{$.T "web.list.used"}} <time datetime="{{.Machine}}">{{.When}}</time>{{else}}{{$.T "web.list.unused"}}{{end}}</p>
+<div class="actions">
+{{if .Writes}}<form method="post" action="/connections/{{.ID}}/access"><input type="hidden" name="access" value="read"><button aria-describedby="name-{{.ID}}">{{$.T "web.list.to_read"}}</button></form>
+{{else}}<a class="button" href="/connections/{{.ID}}/access" aria-describedby="name-{{.ID}}">{{$.T "web.list.to_write"}}</a>
+{{end}}<a class="button danger" href="/connections/{{.ID}}/revoke" aria-describedby="name-{{.ID}}">{{$.T "web.list.end"}}</a>
+</div>
+</li>
+{{end}}</ul>
+{{else}}<p class="empty">{{.T "web.list.empty"}}</p>
+{{end}}{{if .Data.Ended}}<details>
+<summary>{{.T "web.list.ended" (len .Data.Ended)}}</summary>
+<ul class="ended">
+{{range .Data.Ended}}<li><p class="name">{{.Name}}</p><p class="meta">{{.Kind}} · {{$.T "web.list.ended_at"}} <time datetime="{{.Machine}}">{{.When}}</time></p></li>
+{{end}}</ul>
+</details>
+{{end}}<form class="logout" method="post" action="/logout"><button class="wide">{{.T "web.list.logout"}}</button></form>
+{{end}}
