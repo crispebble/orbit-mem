@@ -93,9 +93,8 @@ func (s *Store) ChangesFor(viewer string) (ChangesView, error) {
 	if migrated && !seen.Report {
 		view.Report = &rep
 	}
-	opts := PickOptions{ExcludeSession: seen.Session}
-	view.Lines = PickChanges(entries, s.memoriesOf(entries, opts), opts)
-	return view, nil
+	view.Lines, err = s.pick(entries, PickOptions{ExcludeSession: seen.Session})
+	return view, err
 }
 
 // MarkLedgerRow is the session mark kind that keeps the ledger row a session's bundle was made at ("r" and the row
@@ -142,8 +141,7 @@ func (s *Store) CoreChangesSince(host, session string, told map[string]bool) ([]
 	if err != nil {
 		return nil, err
 	}
-	opts := PickOptions{ExcludeSession: session, CoreOnly: true, Told: told}
-	return PickChanges(entries, s.memoriesOf(entries, opts), opts), nil
+	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told})
 }
 
 // TouchedBySession lists the memories the changes of the session touched since its bundle.
@@ -209,6 +207,55 @@ func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// pick is PickChanges of entries, with what it needs read from the store.
+func (s *Store) pick(entries []LedgerEntry, o PickOptions) ([]ChangeLine, error) {
+	now := s.memoriesOf(entries, o)
+	if !o.CoreOnly { // 핵심은 앱이 바꾸지 못한다(keepGuarded)
+		var err error
+		if o.earlier, err = s.appTook(entries, now); err != nil {
+			return nil, err
+		}
+	}
+	return PickChanges(entries, now, o), nil
+}
+
+// appTook reads the ledger lines from before entries, oldest first, of the memories of now that an app had taken the
+// user's words from by then (wordsUntil).
+func (s *Store) appTook(entries []LedgerEntry, now map[string]Memory) ([]LedgerEntry, error) {
+	var ids []string
+	for id, m := range now {
+		if !hasUserWords(m) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	const before = `rowid < (SELECT rowid FROM ledger WHERE id=?) AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`
+	read := func(ids []string, cond string) ([]LedgerEntry, error) {
+		b, _ := json.Marshal(ids)
+		return ledgerLinesTx(s.db, before+cond, entries[0].ID, string(b))
+	}
+	lines, err := read(ids, ` AND before LIKE '%"sourcesGone":%' AND (before LIKE '%"app":true%' OR before LIKE '%"lowered":%')`)
+	if err != nil {
+		return nil, err
+	}
+	var took []string
+	for _, e := range lines {
+		for _, g := range e.Before.SourcesGone {
+			if slices.Contains(ids, g.MemoryID) {
+				took = append(took, g.MemoryID)
+			}
+		}
+	}
+	if len(took) == 0 {
+		return nil, nil
+	}
+	lines, err = read(uniq(took), "")
+	slices.Reverse(lines)
+	return lines, err
 }
 
 // cannotPin says a change of this kind never puts a memory into the core, whatever it was before: only these are left
