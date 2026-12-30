@@ -31,6 +31,9 @@ func cmdServe(a *app, o options, _ []string) error {
 	if _, err := publicURL(o); err != nil { // 포트를 잡고 계정 DB를 올리기 전에 끝낸다
 		return err
 	}
+	if _, err := trustedApps(o); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return listenAndServe(ctx, a, o)
@@ -42,6 +45,24 @@ func publicURL(o options) (*server.PublicURL, error) {
 		return nil, nil
 	}
 	return server.ParsePublicURL(o.publicURL)
+}
+
+// trustedApps are the apps given with --app and --app-id, beside the ones the server knows.
+func trustedApps(o options) ([]server.App, error) {
+	var out []server.App
+	for _, given := range []struct {
+		texts []string
+		parse func(string) (server.App, error)
+	}{{o.apps, server.ParseApp}, {o.appIDs, server.ParseAppID}} {
+		for _, text := range given.texts {
+			a, err := given.parse(text)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // listenAndServe serves at o.listen until ctx ends. 계정 DB는 포트를 잡은 뒤에 연다: 옛 버전의 서버가 그 포트에서 아직 돌면
@@ -68,7 +89,11 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Lis
 	if err != nil {
 		return err
 	}
-	h := server.New(o.data, s, logs, server.WithPublicURL(public))
+	apps, err := trustedApps(o)
+	if err != nil {
+		return err
+	}
+	h := server.New(o.data, s, logs, server.WithPublicURL(public), server.WithApps(apps...))
 	srv := &http.Server{Handler: h, ErrorLog: logs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
 	keeping, stopKeeping := context.WithCancel(ctx)
