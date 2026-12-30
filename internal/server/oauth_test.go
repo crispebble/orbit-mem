@@ -74,6 +74,7 @@ func hidden(t *testing.T, w *httptest.ResponseRecorder) url.Values {
 	if len(out) == 0 {
 		t.Fatalf("숨긴 칸이 없다: %d\n%s", w.Code, w.Body)
 	}
+	wantHeaders(t, w) // 폼이 있는 화면은 모두 여기를 지난다: 폼은 이 서버로만 간다
 	return out
 }
 
@@ -87,13 +88,70 @@ func (o *oauth) choosing(v url.Values, name string) *httptest.ResponseRecorder {
 	return w
 }
 
-// sentBack are the values an answer sends the browser back to the address to with.
+// refreshes is where a browser goes for the Refresh header value: the shared declarative refresh steps of the HTML standard.
+func refreshes(value string) string {
+	const space = " \t\n\f\r"
+	rest := strings.TrimLeft(strings.TrimLeft(value, space), "0123456789.")
+	if rest == value || rest == "" || !strings.Contains(";,"+space, rest[:1]) {
+		return ""
+	}
+	rest = strings.TrimLeft(rest, space)
+	if rest != "" && strings.Contains(";,", rest[:1]) {
+		rest = strings.TrimLeft(rest[1:], space)
+	}
+	if len(rest) >= 3 && strings.EqualFold(rest[:3], "url") {
+		if after, ok := strings.CutPrefix(strings.TrimLeft(rest[3:], space), "="); ok {
+			rest = strings.TrimLeft(after, space)
+		}
+	}
+	if rest != "" && strings.Contains(`"'`, rest[:1]) {
+		rest, _, _ = strings.Cut(rest[1:], rest[:1])
+	}
+	return strings.Trim(rest, space)
+}
+
+var returnLink = regexp.MustCompile(`<a class="button wide" href="([^"]*)">`)
+
+// movesTo is the address the page of an answer leads to: by itself, and with its link.
+func movesTo(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	wantPage(t, w, 200)
+	where := refreshes(w.Header().Get("Refresh"))
+	links := returnLink.FindAllStringSubmatch(w.Body.String(), -1)
+	if where == "" || len(links) != 1 || html.UnescapeString(links[0][1]) != where {
+		t.Fatalf("저절로 가는 곳 %q와 링크 %q가 다르다\n%s", where, links, w.Body)
+	}
+	if w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "<form") {
+		t.Errorf("다른 길로도 보낸다: %q\n%s", w.Header().Get("Location"), w.Body)
+	}
+	return where
+}
+
+// moved says whether an answer sends the browser anywhere.
+func moved(w *httptest.ResponseRecorder) bool {
+	return w.Header().Get("Location") != "" || w.Header().Get("Refresh") != ""
+}
+
+// sentBack are the values that the page a form is answered with leads back to the address to with.
 func (o *oauth) sentBack(w *httptest.ResponseRecorder, to string) url.Values {
 	o.t.Helper()
-	where := w.Header().Get("Location")
+	return o.backAt(movesTo(o.t, w), to)
+}
+
+// redirected are the values that the answer to a GET sends the browser back to the address to with.
+func (o *oauth) redirected(w *httptest.ResponseRecorder, to string) url.Values {
+	o.t.Helper()
+	if w.Code != 303 || w.Header().Get("Refresh") != "" {
+		o.t.Fatalf("넘기지 않았다: %d\n%s", w.Code, w.Body)
+	}
+	return o.backAt(w.Header().Get("Location"), to)
+}
+
+func (o *oauth) backAt(where, to string) url.Values {
+	o.t.Helper()
 	rest, ok := strings.CutPrefix(where, to+"?")
-	if w.Code != 303 || !ok {
-		o.t.Fatalf("%q로 돌아가지 않았다: %d %q\n%s", to, w.Code, where, w.Body)
+	if !ok {
+		o.t.Fatalf("%q로 돌아가지 않았다: %q", to, where)
 	}
 	v, err := url.ParseQuery(rest)
 	if err != nil {
@@ -308,12 +366,12 @@ func TestAuthorize_믿을_수_없는_앱과_주소로는_보내지_않는다(t *
 			"연결":  o.post(consentPath, nil, with(posted, "decision", "connect", "name", "앱", "access", "read")),
 			"취소":  o.post(consentPath, nil, with(posted, "decision", "cancel"))} {
 			wantPage(t, w, 400, "처리하지 못했습니다")
-			if w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "evil") {
-				t.Errorf("%s, %s: 보내거나 주소를 보였다 %q", what, how, w.Header().Get("Location"))
+			if moved(w) || strings.Contains(w.Body.String(), "evil") {
+				t.Errorf("%s, %s: 보내거나 주소를 보였다 %v", what, how, w.Header())
 			}
 		}
 	}
-	if w := o.get(consentPath+"?client_id=%zz", nil); w.Code != 400 || w.Header().Get("Location") != "" {
+	if w := o.get(consentPath+"?client_id=%zz", nil); w.Code != 400 || moved(w) {
 		t.Errorf("깨진 질의: %d", w.Code)
 	}
 	if n := count(t, o.accounts, `SELECT COUNT(*) FROM auth_codes`); n != 0 {
@@ -327,7 +385,7 @@ func TestAuthorize_앱_정보를_읽지_못한_앱은_나중에_다시_하라고
 	v := with(claudeAsks(), "client_id", otherApp, "redirect_uri", "https://app.example.com/cb")
 	w := o.ask(v)
 	wantPage(t, w, 503, "앱의 정보를 읽지 못했습니다")
-	if w.Header().Get("Location") != "" || w.Header().Get("Retry-After") != "60" {
+	if moved(w) || w.Header().Get("Retry-After") != "60" {
 		t.Errorf("%v", w.Header())
 	}
 	o.src.set(false, otherApp, "https://app.example.com/cb")
@@ -369,22 +427,26 @@ func TestAuthorize_그_밖의_잘못은_오류를_들고_돌아간다(t *testing
 		to, state := x.v.Get("redirect_uri"), x.v.Get("state")
 		for how, w := range map[string]*httptest.ResponseRecorder{"GET": o.ask(x.v),
 			"POST": o.post(consentPath, nil, with(x.v, "decision", "login", "user", "하영", "password", goodPassword))} {
-			if back := o.sentBack(w, to); back.Get("error") != x.want || back.Get("state") != state || back.Has("code") {
+			read := o.sentBack
+			if how == "GET" {
+				read = o.redirected
+			}
+			if back := read(w, to); back.Get("error") != x.want || back.Get("state") != state || back.Has("code") {
 				t.Errorf("%s, %s: %v", what, how, back)
 			}
 		}
 	}
 	// state가 없었으면 돌려주지도 않고, 둘이면 어느 것도 믿지 않는다
 	bad := with(without("state"), "response_type", "token")
-	if back := o.sentBack(o.ask(bad), claudeReturn); back.Has("state") {
+	if back := o.redirected(o.ask(bad), claudeReturn); back.Has("state") {
 		t.Errorf("%v", back)
 	}
-	if back := o.sentBack(o.ask(twice(claudeAsks(), "state")), claudeReturn); back.Has("state") || back.Get("error") != "invalid_request" {
+	if back := o.redirected(o.ask(twice(claudeAsks(), "state")), claudeReturn); back.Has("state") || back.Get("error") != "invalid_request" {
 		t.Errorf("%v", back)
 	}
 	// 폼은 제어 문자와 깨진 글자를 그대로 나르지 못한다. 받으면 로그인한 요청과 늘 달라져 로그인을 끝없이 되풀이한다
 	for _, state := range []string{"a\nb", "a\x00b", "a\xffb", "\x7f"} {
-		if back := o.sentBack(o.ask(with(claudeAsks(), "state", state)), claudeReturn); back.Has("state") || back.Get("error") != "invalid_request" {
+		if back := o.redirected(o.ask(with(claudeAsks(), "state", state)), claudeReturn); back.Has("state") || back.Get("error") != "invalid_request" {
 			t.Errorf("%q: %v", state, back)
 		}
 	}
@@ -405,9 +467,6 @@ func TestAuthorize_늘_로그인을_받고_브라우저에_로그인을_남기�
 	if strings.Contains(w.Body.String(), "하영") {
 		t.Error("있던 로그인을 썼다")
 	}
-	if got := w.Header().Get("Content-Security-Policy"); got != strings.Replace(strictCSP, "form-action 'self'", "form-action 'self' https://claude.ai", 1) {
-		t.Errorf("CSP %q", got)
-	}
 	form := hidden(t, w)
 	for _, name := range []string{"user", "password"} { // 어느 쪽이 틀려도 같은 화면이다
 		bad := with(form, "decision", "login", "user", "하영", "password", goodPassword)
@@ -424,8 +483,8 @@ func TestAuthorize_늘_로그인을_받고_브라우저에_로그인을_남기�
 		if len(w.Result().Cookies()) != 0 {
 			t.Errorf("쿠키 %v", w.Result().Cookies())
 		}
-		if strings.Contains(w.Header().Get("Location"), sessionPrefix) {
-			t.Error("허락 로그인이 주소에 있다")
+		if moved(w) && strings.Contains(w.Header().Get("Location")+w.Header().Get("Refresh")+w.Body.String(), sessionPrefix) {
+			t.Error("허락 로그인이 넘어가는 답에 있다")
 		}
 	}
 	// 허락 로그인을 목록의 쿠키로 넣어도 목록이 열리지 않는다
@@ -448,8 +507,8 @@ func TestAuthorize_취소하면_거절했다고_돌아간다(t *testing.T) {
 		}
 	}
 	// 취소한 허락으로는 더 할 수 없다
-	if w := o.post(consentPath, nil, with(chosen, "decision", "connect", "name", "앱", "access", "write")); w.Code != 403 {
-		t.Errorf("취소한 뒤의 연결 %d %q", w.Code, w.Header().Get("Location"))
+	if w := o.post(consentPath, nil, with(chosen, "decision", "connect", "name", "앱", "access", "write")); w.Code != 403 || moved(w) {
+		t.Errorf("취소한 뒤의 연결 %d %v", w.Code, w.Header())
 	}
 	if n := count(t, o.accounts, `SELECT COUNT(*) FROM auth_codes`); n != 0 {
 		t.Errorf("코드 %d", n)
@@ -481,11 +540,11 @@ func TestAuthorize_로그인한_요청과_다른_요청은_허락되지_않는�
 		{computerAsks(""), []string{"connection", mine.ID}},
 	} {
 		form := hidden(t, o.choosing(x.ask, "하영"))
-		if w := agree(form, x.pairs...); w.Code != 403 || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), `type="password"`) {
-			t.Errorf("%v: %d %q", x.pairs, w.Code, w.Header().Get("Location"))
+		if w := agree(form, x.pairs...); w.Code != 403 || moved(w) || !strings.Contains(w.Body.String(), `type="password"`) {
+			t.Errorf("%v: %d %v", x.pairs, w.Code, w.Header())
 		}
-		if w := agree(form); w.Code != 303 {
-			t.Errorf("바꾸지 않은 요청: %d", w.Code)
+		if back := o.sentBack(agree(form), x.ask.Get("redirect_uri")); back.Get("code") == "" {
+			t.Errorf("바꾸지 않은 요청: %v", back)
 		}
 		if w := agree(form); w.Code != 403 { // 한 번뿐이다
 			t.Errorf("두 번째 허락: %d", w.Code)
@@ -525,7 +584,7 @@ func TestAuthorize_이름이_틀리면_고른_것을_두고_다시_묻는다(t *
 	}
 	for what, pairs := range map[string][]string{"모르는 권한": {"decision", "connect", "name", "앱", "access", "admin"}, "권한 없음": {"decision", "connect", "name", "앱"},
 		"모르는 단추": {"decision", "yes", "name", "앱", "access", "read"}, "단추 없음": {"name", "앱", "access", "read"}} {
-		if w := o.post(consentPath, nil, with(form, pairs...)); w.Code != 400 || w.Header().Get("Location") != "" {
+		if w := o.post(consentPath, nil, with(form, pairs...)); w.Code != 400 || moved(w) {
 			t.Errorf("%s: %d", what, w.Code)
 		}
 	}
@@ -569,7 +628,8 @@ func TestAuthorize_다시_로그인하는_컴퓨터는_있던_이름과_권한�
 		if back.Get("error") != "access_denied" || back.Get("state") != "s1" {
 			t.Errorf("%v", back)
 		}
-		said = append(said, w.Header().Get("Location"))
+		has(t, w.Body.String(), "연결하지 못했습니다") // 취소한 사람은 없다
+		said = append(said, w.Header().Get("Refresh")+w.Body.String())
 	}
 	if said[0] != said[1] {
 		t.Errorf("답이 다르다: %v", said)
@@ -581,6 +641,78 @@ func TestAuthorize_다시_로그인하는_컴퓨터는_있던_이름과_권한�
 	}
 	if got := connection(t, o.accounts, u, d); got != "write" {
 		t.Errorf("앱이 컴퓨터의 연결을 바꿨다: %s", got)
+	}
+}
+
+// 폼의 답은 303이 아니라 스스로 넘어가는 화면이다. 브라우저가 폼의 답이 넘기는 곳을 form-action으로 막지 않게 하려는 것이다.
+func TestAuthorize_끝난_폼은_돌아갈_주소로_넘어가는_화면으로_답한다(t *testing.T) {
+	o := newOAuth(t)
+	userWith(t, o.accounts, "하영", goodPassword)
+	// 등록한 주소에 있을 수 있는, 머리글과 HTML에서 다른 뜻이 있는 글자
+	const odd = `https://app.example.com/it's/(a);b,c?x='1';url=//evil.example.com/&y=%22%20&z=%zz&amp;q=&quot;`
+	app, err := ParseAppID("odd-app=" + odd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	WithApps(app)(o.server)
+	for _, state := range []string{"", `"><script>alert(1)</script>`, `'; url=https://evil.example.com/`, "0;url='x'", " 앞뒤 빈칸 ", "기억\u2028\u00a0é", "%0d%0aSet-Cookie: a=b", "a;b,c&code=x#y", `\`} {
+		for _, x := range []struct {
+			ask url.Values
+			to  string
+		}{
+			{with(claudeAsks(), "state", state), claudeReturn + "?"},
+			{with(claudeAsks(), "state", state, "client_id", "odd-app", "redirect_uri", odd), odd + "&"},
+		} {
+			first, chosen := hidden(t, o.ask(x.ask)), hidden(t, o.choosing(x.ask, "하영"))
+			for _, end := range []struct {
+				form          url.Values
+				title         string
+				code, refusal string
+			}{
+				{with(first, "decision", "cancel"), "연결을 취소했습니다", "", "access_denied"},
+				{with(first, "decision", "login", "response_type", "token"), "연결하지 못했습니다", "", "unsupported_response_type"},
+				{with(chosen, "decision", "connect", "name", "앱", "access", "read"), "연결을 허락했습니다", authCodePrefix, ""},
+			} {
+				w := o.post(consentPath, nil, end.form)
+				where := movesTo(t, w)
+				has(t, w.Body.String(), "<h1>"+end.title+"</h1>", "창을 닫")
+				if strings.ContainsFunc(w.Header().Get("Refresh"), func(r rune) bool { return r < ' ' || r > '~' }) || strings.Contains(w.Body.String(), "<script") {
+					t.Errorf("%q: 머리글 %q\n%s", state, w.Header().Get("Refresh"), w.Body)
+				}
+				rest, ok := strings.CutPrefix(where, x.to)
+				back, err := url.ParseQuery(rest)
+				if !ok || err != nil || back.Encode() != rest {
+					t.Fatalf("%q: %q, 바라는 앞부분 %q %v", state, where, x.to, err)
+				}
+				if back.Get("state") != state || back.Has("state") != (state != "") || back.Get("iss") != publicURL || back.Get("error") != end.refusal ||
+					!strings.HasPrefix(back.Get("code"), end.code) || back.Has("code") != (end.code != "") {
+					t.Errorf("%q, %s: %v", state, end.title, back)
+				}
+			}
+		}
+	}
+}
+
+func TestAuthorize_넘어가는_화면은_브라우저의_언어로_말한다(t *testing.T) {
+	o := newOAuth(t)
+	w := o.do(ask{method: "POST", path: consentPath, form: with(claudeAsks(), "decision", "cancel"), change: func(r *http.Request) { r.Header.Set("Accept-Language", "en") }})
+	movesTo(t, w)
+	has(t, w.Body.String(), `lang="en"`, "You cancelled", "close this window", "Back to the app")
+}
+
+// 앱이 될 수 없는 돌아갈 주소(goodReturn)는 등록되어 있어도 화면을 내기 전에 막는다.
+func TestAuthorize_쓸_수_없는_주소로는_화면을_내지_않는다(t *testing.T) {
+	o := newOAuth(t)
+	for _, to := range []string{"javascript:alert(1)", "http://app.example.com/cb", "cursor://app/cb", "https://app.example.com/기억"} {
+		WithApps(App{ID: "raw", Name: "raw", Redirects: []string{to}})(o.server)
+		v := with(claudeAsks(), "client_id", "raw", "redirect_uri", to)
+		for how, w := range map[string]*httptest.ResponseRecorder{"GET": o.ask(v), "취소": o.post(consentPath, nil, with(v, "decision", "cancel")),
+			"오류": o.ask(with(v, "response_type", "token"))} {
+			wantPage(t, w, 400, "돌아갈 주소")
+			if moved(w) || strings.Contains(w.Body.String(), "<form") {
+				t.Errorf("%q, %s: %v\n%s", to, how, w.Header(), w.Body)
+			}
+		}
 	}
 }
 
@@ -753,7 +885,7 @@ func TestOAuth_비밀값이_기록과_DB에_없다(t *testing.T) {
 			t.Error("비밀값이 비었거나 기록이나 DB에 있다")
 		}
 	}
-	for _, s := range []string{"st&te=1", url.QueryEscape("st&te=1"), "client_id"} {
+	for _, s := range []string{"st&te=1", url.QueryEscape("st&te=1"), "client_id", claudeReturn, loginReturn} {
 		if strings.Contains(logged, s) {
 			t.Errorf("요청의 값 %q가 기록에 있다", s)
 		}

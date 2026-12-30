@@ -20,7 +20,7 @@ import (
 //
 //	GET  /.well-known/…       앱이 길과 할 수 있는 일을 아는 문서
 //	GET  /oauth/authorize     요청을 확인하고 로그인을 받는다
-//	POST /oauth/authorize     로그인, 이름과 권한 고르기, 취소. 끝나면 돌아갈 주소로 보낸다
+//	POST /oauth/authorize     로그인, 이름과 권한 고르기, 취소. 끝나면 돌아갈 주소로 넘어가는 화면으로 답한다
 //	POST /oauth/token         코드나 갱신 토큰을 토큰으로 바꾼다
 //	POST /oauth/revoke        토큰을 끝낸다
 //
@@ -173,7 +173,7 @@ func (s *Server) readRequest(ctx context.Context, v url.Values) (asked, error) {
 	if err != nil {
 		return asked{}, err
 	}
-	if !app.returns(q.get("redirect_uri")) {
+	if to := q.get("redirect_uri"); !app.returns(to) || !goodReturn(to) {
 		return asked{}, errReturnTo
 	}
 	q.app = app
@@ -208,7 +208,7 @@ func (s *Server) request(w http.ResponseWriter, r *http.Request, v url.Values) (
 	case err == nil:
 		return q, true
 	case errors.As(err, &back):
-		s.sendBack(w, r, q, url.Values{"error": {back.code}, "error_description": {back.about}})
+		s.sendBack(w, r, q, endRefused, url.Values{"error": {back.code}, "error_description": {back.about}})
 	case errors.Is(err, errNoApp):
 		s.showProblem(w, r, http.StatusBadRequest, "web.problem.app")
 	case errors.Is(err, errReturnTo):
@@ -220,8 +220,9 @@ func (s *Server) request(w http.ResponseWriter, r *http.Request, v url.Values) (
 	return asked{}, false
 }
 
-// sendBack sends the person to the return address of q with answer. The form's page lets the browser go there (formTarget).
-func (s *Server) sendBack(w http.ResponseWriter, r *http.Request, q asked, answer url.Values) {
+// sendBack sends the person to the return address of q with answer: from a form by the page of showReturn, which says how it
+// ended, and from the app's own link by a redirect.
+func (s *Server) sendBack(w http.ResponseWriter, r *http.Request, q asked, e ending, answer url.Values) {
 	if state := q.get("state"); state != "" {
 		answer.Set("state", state)
 	}
@@ -230,11 +231,17 @@ func (s *Server) sendBack(w http.ResponseWriter, r *http.Request, q asked, answe
 	if strings.Contains(to, "?") {
 		sep = "&"
 	}
-	http.Redirect(w, r, to+sep+answer.Encode(), http.StatusSeeOther)
+	to += sep + answer.Encode()
+	if r.Method == http.MethodPost {
+		s.showReturn(w, r, to, e)
+		return
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-func (s *Server) deny(w http.ResponseWriter, r *http.Request, q asked) {
-	s.sendBack(w, r, q, url.Values{"error": {oauthDenied}})
+// deny sends the person back without a connection. The app cannot tell a cancelled request from a refused one (e).
+func (s *Server) deny(w http.ResponseWriter, r *http.Request, q asked, e ending) {
+	s.sendBack(w, r, q, e, url.Values{"error": {oauthDenied}})
 }
 
 // page is the consent page of q before anything is chosen.
@@ -271,7 +278,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, _ Identity) {
 		if err := s.accounts.EndSession(r.PostForm.Get(consentField)); err != nil {
 			s.log.Printf("error %v", err)
 		}
-		s.deny(w, r, q)
+		s.deny(w, r, q, endCancelled)
 	default:
 		s.showProblem(w, r, http.StatusBadRequest, "web.problem.form_bad")
 	}
@@ -288,7 +295,7 @@ func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 	if id := q.get("connection"); id != "" {
 		d, err := s.accounts.Renewable(u.ID, id)
 		if errors.Is(err, ErrNoDevice) { // 남의 것인지 없는 것인지 알리지 않는다
-			s.deny(w, r, q)
+			s.deny(w, r, q, endRefused)
 			return
 		}
 		if err != nil {
@@ -322,7 +329,7 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 	page := q.page()
 	switch {
 	case err == nil:
-		s.sendBack(w, r, q, url.Values{"code": {code}})
+		s.sendBack(w, r, q, endAllowed, url.Values{"code": {code}})
 	case errors.Is(err, ErrNoSession): // 고르는 사이에 끝났거나, 로그인한 요청과 다른 요청이다
 		s.showConsentLogin(w, r, page, "", err)
 	case errors.Is(err, ErrBadName):
@@ -330,7 +337,7 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 		page.Hidden.Set(consentField, token)
 		s.showConsent(w, r, page, err)
 	case errors.Is(err, ErrNoDevice):
-		s.deny(w, r, q)
+		s.deny(w, r, q, endRefused)
 	default:
 		s.showServerError(w, r, err)
 	}

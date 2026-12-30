@@ -125,6 +125,27 @@ func TestApps_돌아갈_주소는_글자까지_같고_자기_컴퓨터만_포트
 	}
 }
 
+func TestGoodReturn_https와_자기_컴퓨터의_http_주소만_된다(t *testing.T) {
+	for _, to := range []string{claudeReturn, "https://app.example.com", "https://app.example.com:8443/cb?x=1", "https://my_app.example.com/cb", "https://xn--299a1v.example.com/cb",
+		"https://[2001:db8::1]:8443/cb", "https://localhost/cb", `https://app.example.com/it's/(a);b,c?x=%20&y=[1]`,
+		"http://127.0.0.1/cb", "http://localhost:5000/cb", "http://[::1]:5000/cb"} {
+		if !goodReturn(to) {
+			t.Errorf("%q를 받지 않았다", to)
+		}
+	}
+	for _, to := range []string{"", "/cb", "app.example.com/cb", "http://app.example.com/cb", "http://127.0.0.2/cb", "https:///cb", "https:cb", "https://:443/cb",
+		"https://user@app.example.com/cb", "https://app.example.com/cb#a", "https://app.example.com/cb#",
+		"javascript:alert(1)", "data:text/html,a", "cursor://app/cb", "com.example.app:/cb",
+		// 주소에 없는 글자(RFC 3986): 브라우저와 머리글이 저마다 다르게 읽는다
+		"https://기억.example.com/cb", "https://%EA%B8%B0.example.com/cb", "https://app.example.com/기억", "https://app.example.com/a b", " https://app.example.com/cb", "https://app.example.com/cb ",
+		`https://app.example.com/"a"`, `https://app.example.com\@evil.example.com/cb`, `https://app.example.com/a\b`, "https://app.example.com/<a>", "https://app.example.com/a\nb",
+		"https://a;b.example.com/cb", "https://a,b/cb", "http://localhost:5000/기억"} {
+		if goodReturn(to) {
+			t.Errorf("%q를 받았다", to)
+		}
+	}
+}
+
 func TestApps_처음부터_믿는_앱은_셋이다(t *testing.T) {
 	l, _ := testApps(t, &appSource{})
 	want := map[string][]string{
@@ -260,7 +281,7 @@ func TestParseAppID_이름과_돌아갈_주소를_받는다(t *testing.T) {
 		cloudapi.LoginClient + "=https://app.example.com/cb", // 컴퓨터의 토큰이 다른 곳으로 간다
 		"https://claude.ai/x=https://app.example.com/cb",
 		"my-app=http://app.example.com/cb", "my-app=http://127.0.0.2/cb", "my-app=https://app.example.com/cb#a", "my-app=https://user@app.example.com/cb",
-		"my-app=https://app_x.example.com/cb", "my-app=javascript:alert(1)", "my-app=com.example.app:/cb", "my-app=/cb"} {
+		"my-app=https://app.example.com/기억", "my-app=javascript:alert(1)", "my-app=com.example.app:/cb", "my-app=/cb"} {
 		if _, err := ParseAppID(bad); err == nil {
 			t.Errorf("%q를 받았다", bad)
 		}

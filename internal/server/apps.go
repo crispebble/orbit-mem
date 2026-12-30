@@ -67,6 +67,8 @@ var (
 	errAppUnread = errors.New("the metadata of the app could not be read")
 
 	appIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]*$`)
+	returnPattern  = regexp.MustCompile(`^[A-Za-z0-9._~:/?\[\]@!$&'()*+,;=%-]+$`) // #은 앱이 받지 못한다
+	returnHost     = regexp.MustCompile(`^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]*)?$`)
 	loopbackReturn = regexp.MustCompile(`^(http://(?:127\.0\.0\.1|\[::1\]|localhost))(?::([1-9][0-9]{0,4}))?((?:[/?].*)?)$`)
 )
 
@@ -94,15 +96,17 @@ func ParseAppID(text string) (App, error) {
 	return App{ID: id, Name: id, Redirects: []string{to}}, nil
 }
 
-// goodReturn says whether an app may have the return address to at all: https, or http of the person's own computer, that
-// the consent page can lead to (canReturnTo).
+// goodReturn says whether an app may have the return address to at all: https, or http of the person's own computer, with
+// the characters of an address only (RFC 3986). It is asked when an app is given, when its metadata is read, and before
+// anyone is shown a page or sent anywhere. 그 밖의 글자는 브라우저와 머리글이 저마다 다르게 읽어서, 확인한 주소와 가는 주소가
+// 달라질 수 있다.
 func goodReturn(to string) bool {
 	u, err := url.Parse(to)
-	if err != nil || u.User != nil || strings.Contains(to, "#") || !canReturnTo(to) {
+	if err != nil || u.User != nil || !returnPattern.MatchString(to) {
 		return false
 	}
 	_, _, own := cutPort(to)
-	return own || u.Scheme == "https" && u.Host != ""
+	return own || u.Scheme == "https" && returnHost.MatchString(u.Host)
 }
 
 // cutPort is the address to of the person's own computer without its port, in two parts. It is false for every other.
