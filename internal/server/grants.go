@@ -383,9 +383,11 @@ func (a *Accounts) EndToken(token, client string) error {
 }
 
 // dropExpired deletes the tokens and codes nothing is decided by any more. A refresh token that was replaced stays until its
-// own end: were it gone, its coming back would look like any unknown token and would not end the connection.
+// own end: were it gone, its coming back would look like any unknown token and would not end the connection. It also
+// forgets the changes of passwords that are held in memory past their time (passwordChanges).
 func (a *Accounts) dropExpired() error {
 	now := a.Now()
+	a.changed.drop(now)
 	return a.inTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM app_tokens WHERE expires_at<=?`, now.UnixMilli()); err != nil {
 			return err

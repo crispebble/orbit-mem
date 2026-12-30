@@ -112,6 +112,9 @@ func cmdConnect(a *app, args []string) error {
 	var access string
 	c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
 	out, err := c.Connect(ask, *code, *name)
+	if errors.Is(err, cloud.ErrMisdirected) { // 아직 연결이 없어 login으로 옮기라고 할 수 없다
+		return i18n.Errorf("cli.cloud.connect.misdirected", url)
+	}
 	if err != nil {
 		return err
 	}
@@ -277,8 +280,9 @@ func (a *app) pick(ctx context.Context, d cloud.Dir, keys *typed) error {
 }
 
 // keepThere is cloud add followed by cloud push, without the question of the push: the person has just answered one.
+// What was chosen is told once, by the push, and nothing says that the memories there are stay where they are.
 func (a *app) keepThere(ctx context.Context, d cloud.Dir, all bool, names []string) error {
-	if err := a.cloudChoose(d, true, all, false, names, false); err != nil {
+	if _, err := a.choose(d, true, all, false, names); err != nil {
 		return err
 	}
 	err := a.cloudPush(ctx, d, true, false, false)
@@ -335,6 +339,9 @@ func cmdDisconnect(a *app, args []string) error {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.disconnected", acc.URL))
+	if errors.Is(rerr, cloud.ErrMisdirected) { // 끊은 뒤라 주소를 옮기라는 말은 뺀다
+		rerr = cloud.ErrMisdirected
+	}
 	if rerr != nil && !errors.Is(rerr, cloud.ErrUnauthorized) {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", acc.Device, rerr))
 	}
@@ -525,15 +532,15 @@ type cloudStatus struct {
 	Unpushed int    `json:"unpushed,omitempty"`
 }
 
-// cloudChoose adds to or takes from what new memories go to the server. With nothing named it is the repository of this
-// folder.
-func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+// choose adds to or takes from what new memories go to the server, and gives what is chosen then. With nothing named it
+// is the repository of this folder. Only a connection that may write can add.
+func (a *app) choose(d cloud.Dir, add, all, personal bool, names []string) (cloud.Choice, error) {
 	if _, err := connected(d); err != nil {
-		return err
+		return cloud.Choice{}, err
 	}
 	if add {
 		if err := mustWrite(context.Background(), d); err != nil {
-			return err
+			return cloud.Choice{}, err
 		}
 	}
 	if len(names) == 0 && !all && !personal {
@@ -546,7 +553,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 			scope, ok = sessionProject().Scope, true
 		}
 		if !ok || add && !cloud.Choosable(scope) {
-			return fmt.Errorf("%w: %s", cloud.ErrScope, name)
+			return cloud.Choice{}, fmt.Errorf("%w: %s", cloud.ErrScope, name)
 		}
 		if name := place.ProductOf(scope); add && name != "" {
 			if _, known := productsOf()[name]; !known {
@@ -555,7 +562,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		scopes = append(scopes, scope)
 	}
-	c, err := d.Choose(func(c *cloud.Choice) error {
+	return d.Choose(func(c *cloud.Choice) error {
 		if all {
 			c.All = add
 		}
@@ -569,6 +576,11 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		return nil
 	})
+}
+
+// cloudChoose is choose, said to the person.
+func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+	c, err := a.choose(d, add, all, personal, names)
 	if err != nil {
 		return err
 	}
@@ -813,6 +825,9 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	case "":
 	case cloud.ProblemUnauthorized, cloud.ProblemSchema:
 		fmt.Fprintln(a.stdout, cloudProblem(st))
+	case cloud.ProblemAddress: // 세션 시작에는 말하지 않는다(cloudProblem): 서버가 잠깐 잘못 켜진 것일 수 있다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
+		fmt.Fprintln(a.stdout, i18n.Errorf("cloud.err.misdirected_how", cloud.ErrMisdirected, acc.URL))
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}

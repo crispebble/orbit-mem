@@ -128,7 +128,7 @@
   "server.upgrade.renamed": "계정 DB를 올리면서, 이름이 같아진 계정 %d개의 이름 뒤에 번호를 붙였습니다. user list로 확인하세요",
   "server.usage_head": "orbit-mem-server: 여러 기기와 여러 사람의 기억을 맡는 서버",
   "server.usage_tail": "모든 명령은 --data <폴더>(또는 %s)와 --json을 받는다",
-  "server.user.added": "%s 계정을 만들었습니다.\n연결 코드: %s (%s까지, 한 번만)\n기기에서 orbit-mem connect <서버 주소>를 실행하고 이 코드를 넣으세요.\n브라우저 로그인으로 연결하려면 orbit-mem-server user password <이름>으로 비밀번호 코드를 만들고, 기기에서 orbit-mem login <서버 주소>를 실행하세요.",
+  "server.user.added": "%s 계정을 만들었습니다.\n연결 코드: %s (%s까지, 한 번만)\n기기에서 orbit-mem connect <서버 주소>를 실행하고 이 코드를 넣으세요.\n브라우저 로그인으로 연결하려면 orbit-mem-server user password <이름>으로 나온 비밀번호 링크를 전해 비밀번호를 정하게 한 뒤, 기기에서 orbit-mem login <서버 주소>를 실행하세요.",
   "server.user.admin_off": "%s 계정을 관리자에서 뺐습니다",
   "server.user.admin_on": "%s 계정을 관리자로 정했습니다",
   "server.user.ask_delete": "%s 계정과 그 기억을 모두 지웁니다. 되돌릴 수 없습니다.\n계속하려면 이름을 다시 입력해 주세요: ",
@@ -163,6 +163,6 @@
   "usage.server.user_disable": "user disable <이름>            계정을 멈춘다. 기억은 지우지 않는다",
   "usage.server.user_enable": "user enable <이름>             멈춘 계정을 다시 켠다",
   "usage.server.user_list": "user list                      계정 목록",
-  "usage.server.user_password": "user password <이름>           비밀번호를 정하는 새 코드(30분, 비밀번호가 없는 계정은 24시간, 한 번). 잊었을 때도 쓴다",
+  "usage.server.user_password": "user password <이름>           비밀번호를 정하는 새 링크와 코드(30분, 비밀번호가 없는 계정은 24시간, 한 번). 잊었을 때도 쓴다",
   "usage.server.version": "version                        버전을 보인다"
 }

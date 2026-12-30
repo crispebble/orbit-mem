@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,8 @@ import (
 
 const (
 	passwordCodeLife = 30 * time.Minute
+	// sentAgainLife is how long a change of the password sent twice is answered as one: 두 번 누르거나 다시 보낸 것은 곧바로 온다.
+	sentAgainLife = time.Minute
 	// firstPasswordLife is passwordCodeLife of an account without a password: 만든 사람이 링크를 전하고, 받은 사람이 열 때까지다.
 	firstPasswordLife = 24 * time.Hour
 	listLife          = 12 * time.Hour
@@ -347,8 +350,8 @@ func (a *Accounts) newHash(password string, ready func() error) (string, error) 
 // ErrBadPassword and ErrNoSession. Nothing was changed when an error is given, also when the password or the session changed
 // meanwhile.
 //
-// The same change sent twice is one change: when the session that just made it asks for it again, with the password it had
-// before, nil is given and nothing changes, though the try counted as any wrong one does.
+// The same change sent twice is one change: when the session that made it asks for it again within a minute, with the
+// password it had before, nil is given and nothing changes, though the try counted as any wrong one does.
 func (a *Accounts) ChangePassword(token, now, password, address string) error {
 	u, err := a.Session(token)
 	if err != nil {
@@ -393,16 +396,20 @@ func (a *Accounts) replacePassword(token, name, now, password, address string) e
 		if err := a.putPassword(tx, u.ID, hash, token); err != nil {
 			return err
 		}
-		a.changed.keep(u.ID, passwordChange{hashOf(token), before, hash}) // 커밋하지 못하면 after가 저장된 것과 달라 쓰이지 않는다
+		a.changed.keep(u.ID, passwordChange{hashOf(token), before, hash, a.Now()}) // 커밋하지 못하면 after가 저장된 것과 달라 쓰이지 않는다
 		return nil
 	})
 }
 
-// passwordChange is the last change of the password of an account by ChangePassword: the session that made it, and the
-// password as it was kept before and after.
-type passwordChange struct{ session, before, after string }
+// passwordChange is the last change of the password of an account by ChangePassword: the session that made it, the
+// password as it was kept before and after, and when.
+type passwordChange struct {
+	session, before, after string
+	at                     time.Time
+}
 
-// passwordChanges holds them, one for each account, in this process only: a request is sent twice within moments.
+// passwordChanges holds them for sentAgainLife, one for each account, in this process only: a request is sent twice within
+// moments. 지난 것은 옛 해시를 메모리에 두지 않도록 볼 때마다, 그리고 서버가 돌볼 때(dropExpired) 버린다.
 type passwordChanges struct {
 	mu   sync.Mutex
 	last map[string]passwordChange // 계정의 id로
@@ -411,23 +418,37 @@ type passwordChanges struct {
 func (c *passwordChanges) keep(user string, change passwordChange) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.dropOld(change.at)
 	if c.last == nil {
 		c.last = map[string]passwordChange{}
 	}
 	c.last[user] = change
 }
 
-func (c *passwordChanges) of(user string) (passwordChange, bool) {
+func (c *passwordChanges) of(user string, now time.Time) (passwordChange, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.dropOld(now)
 	change, ok := c.last[user]
 	return change, ok
+}
+
+// drop forgets the changes that are older than sentAgainLife at now.
+func (c *passwordChanges) drop(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dropOld(now)
+}
+
+// dropOld is drop for a caller that holds mu.
+func (c *passwordChanges) dropOld(now time.Time) {
+	maps.DeleteFunc(c.last, func(_ string, change passwordChange) bool { return now.Sub(change.at) > sentAgainLife })
 }
 
 // sentAgain says whether the session token already changed the password of u from now to password. 옛 비밀번호까지 맞아야 한다:
 // 새것만 보면 지금 비밀번호 칸과 새 칸으로 한 번에 두 번 맞혀 볼 수 있다. 잠긴 이름에는 답하지 않는다.
 func (a *Accounts) sentAgain(token string, u User, now, password string) (bool, error) {
-	change, ok := a.changed.of(u.ID)
+	change, ok := a.changed.of(u.ID, a.Now())
 	if !ok || change.session != hashOf(token) {
 		return false, nil
 	}
@@ -451,7 +472,10 @@ func (a *Accounts) sentAgain(token string, u User, now, password string) (bool, 
 		return false, err
 	}
 	defer release()
-	return a.hashes.matches(now, change.before) && a.hashes.matches(password, change.after), nil
+	// 둘 다 잰 뒤에 합친다: 앞이 틀렸다고 뒤를 건너뛰면 옛 비밀번호가 맞는지가 답하는 시간으로 갈린다
+	before := a.hashes.matches(now, change.before)
+	after := a.hashes.matches(password, change.after)
+	return before && after, nil
 }
 
 // matches says whether password is that of kept, which newHash made. The caller holds a slot of take.

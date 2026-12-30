@@ -128,7 +128,7 @@
   "server.upgrade.renamed": "Upgrading the account database put a number behind the names of %d accounts that became the same name. See them with user list",
   "server.usage_head": "orbit-mem-server: keeps the memories of several people for their devices",
   "server.usage_tail": "Every command takes --data <folder> (or %s) and --json",
-  "server.user.added": "Made the account %s.\nConnect code: %s (until %s, once)\nOn the device, run orbit-mem connect <server address> and enter this code.\nTo log in with a browser instead, run orbit-mem-server user password <name>, then orbit-mem login <server address> on the device.",
+  "server.user.added": "Made the account %s.\nConnect code: %s (until %s, once)\nOn the device, run orbit-mem connect <server address> and enter this code.\nTo log in with a browser instead, run orbit-mem-server user password <name>, pass on the password link it shows so that a password is set, then run orbit-mem login <server address> on the device.",
   "server.user.admin_off": "%s is no longer an admin",
   "server.user.admin_on": "%s is an admin now",
   "server.user.ask_delete": "This deletes the account %s and all of its memories. It cannot be undone.\nType the name again to go on: ",
@@ -163,6 +163,6 @@
   "usage.server.user_disable": "user disable <name>            stop an account; its memories stay",
   "usage.server.user_enable": "user enable <name>             let a stopped account go on",
   "usage.server.user_list": "user list                      the accounts",
-  "usage.server.user_password": "user password <name>           a new code to set the password (30 minutes, or 24 hours for an account without a password, once), also for a forgotten one",
+  "usage.server.user_password": "user password <name>           a new link and code to set the password (30 minutes, or 24 hours for an account without a password, once), also for a forgotten one",
   "usage.server.version": "version                        show the version"
 }

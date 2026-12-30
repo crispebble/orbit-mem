@@ -5,3 +5,4 @@
 .DS_Store
 /cmd/orbit-mem/orbit-mem
 /deploy/.env
+/deploy/compose.local.yaml

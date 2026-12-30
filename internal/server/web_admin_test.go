@@ -720,7 +720,7 @@ func TestSettingsPage_옛_화면은_사람이_바꾼_칸만_바꾼다(t *testing
 			}
 			if x.status == 409 {
 				wantPage(t, w, x.status, x.says...)
-				wantPage(t, w, 409, "저장하지 않았습니다")
+				wantPage(t, w, 409, "저장하지 않았습니다", "지금 값을 다시 보이니", "바꿀 칸을 다시 고친 뒤 저장해 주세요")
 				// 지금 값을 보인 화면에서 다시 저장할 수 있다
 				for _, field := range []string{"signup", "accounts", "storage"} {
 					if !strings.Contains(w.Body.String(), `name="was_`+field+`"`) {
@@ -736,7 +736,23 @@ func TestSettingsPage_옛_화면은_사람이_바꾼_칸만_바꾼다(t *testing
 	}
 }
 
-// 틀린 값으로 다시 보인 화면은 처음에 본 값을 그대로 지닌다: 고쳐 보낼 때도 그 값과 견준다.
+// 틀린 값으로 다시 보인 화면에서 사람이 바꾸지 않은 칸은 지금 값이다. 옛 값이 골라져 있으면 그사이 닫힌 가입이 열린 것으로
+// 보인다. 바꾼 칸은 넣은 값과 처음 본 값을 지녀, 다시 보낼 때도 겹침을 안다.
+func TestSettingsPage_틀린_값_화면의_바꾸지_않은_칸은_지금_값이다(t *testing.T) {
+	o, c := adminPages(t)
+	form := shownSettings(t, o, c)
+	if err := o.accounts.SaveSettings(func(s *Settings) { s.Signup, s.MaxAccounts, s.MaxBytes = SignupClosed, 7, 500<<20 }); err != nil {
+		t.Fatal(err)
+	}
+	w := o.post("/settings", c, edited(form, "accounts", "0"))
+	wantPage(t, w, 422, `value="closed" checked`, `name="was_signup" value="closed"`, `name="storage" value="500"`,
+		`name="was_storage" value="500"`, `name="accounts" value="0"`, `name="was_accounts" value="50"`)
+	w = o.post("/settings", c, edited(form, "storage", "9", "signup", "open"))
+	wantPage(t, w, 422, `value="open" checked`, `name="was_signup" value="request"`, `name="storage" value="9"`,
+		`name="was_storage" value="200"`, `name="accounts" value="7"`, `name="was_accounts" value="7"`)
+}
+
+// 틀린 값으로 다시 보인 화면에서 바꾼 칸은 처음에 본 값을 그대로 지닌다: 고쳐 보낼 때도 그 값과 견준다.
 func TestSettingsPage_다시_보인_화면도_처음_본_값과_견준다(t *testing.T) {
 	o, c := adminPages(t)
 	w := o.post("/settings", c, edited(shownSettings(t, o, c), "accounts", "0"))

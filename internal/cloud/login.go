@@ -388,6 +388,8 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 		return cloudapi.LoginOut{}, err
 	}
 	switch {
+	case res.StatusCode == http.StatusMisdirectedRequest: // 코드를 보기 전에 돌려보낸 것이다
+		return cloudapi.LoginOut{}, ErrNotPublic
 	case res.StatusCode == http.StatusTooManyRequests:
 		return cloudapi.LoginOut{}, ErrTooMany
 	case res.StatusCode >= 500: // 서버가 마친 뒤에 앞단이 낸 답일 수 있다

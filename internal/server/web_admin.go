@@ -300,26 +300,15 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request, _ Identity) {
 		v := newView(r, "web.add.title")
 		v.Data, v.Wide = addUserData{Name: name}, true
 		if errors.Is(err, ErrUserExists) {
-			if taken, ok := s.accountNamed(name); ok {
+			switch taken, failed := s.accounts.UserNamed(name); {
+			case failed == nil:
 				v.Data = addUserData{name, taken.ID, v.phrase("web.add.open_taken", taken.Name)}
+			case !errors.Is(failed, ErrNoUser):
+				s.log.Printf("error %v", failed) // 가는 길 없이 까닭만 보인다
 			}
 		}
 		s.showForm(w, r, "adduser", v, err)
 	}
-}
-
-// accountNamed is the account that holds the username name.
-func (s *Server) accountNamed(name string) (User, bool) {
-	users, err := s.accounts.Users()
-	if err != nil {
-		s.log.Printf("error %v", err) // 가는 길 없이 까닭만 보인다
-		return User{}, false
-	}
-	i := slices.IndexFunc(users, func(u User) bool { return nameKey(u.Name) == nameKey(name) })
-	if i < 0 {
-		return User{}, false
-	}
-	return users[i], true
 }
 
 type linkData struct {
@@ -631,8 +620,8 @@ type settingsValues struct {
 	Accounts, Storage string
 }
 
-// settingsData is what the fields hold and, in Was, what they held when the page was opened. The form sends both: only what a
-// person changed is saved.
+// settingsData is what the fields hold and, in Was, what each held when the person was last shown the value that is kept.
+// The form sends both: only what a person changed is saved.
 type settingsData struct {
 	settingsValues
 	Was settingsValues
@@ -685,10 +674,26 @@ func (s *Server) saveSettingsPage(w http.ResponseWriter, r *http.Request, _ Iden
 	// 올리면서 정해 둔 용량은 범위를 넘거나 MB로 떨어지지 않을 수 있다: 바꾸지 않았으면 보지도 적지도 않는다
 	setStorage := badStorage != nil || storage != wasStorage
 
+	// 바꾸지 않은 칸은 지금 값을 보이고 그것을 본 값으로 삼는다. 바꾼 칸은 넣은 값과 처음 본 값을 지녀 겹침을 그대로 안다.
 	refuse := func(field, key string) {
+		held, err := s.accounts.Settings()
+		if err != nil {
+			s.showServerError(w, r, err)
+			return
+		}
+		d, current := in, shownSettingsData(held)
+		if !setSignup {
+			d.Signup, d.Was.Signup = current.Signup, current.Was.Signup
+		}
+		if !setAccounts {
+			d.Accounts, d.Was.Accounts = current.Accounts, current.Was.Accounts
+		}
+		if !setStorage {
+			d.Storage, d.Was.Storage = current.Storage, current.Was.Storage
+		}
 		v := newView(r, "web.settings.title")
 		v.Error, v.Field = v.T(key), field
-		s.showSettings(w, v, http.StatusUnprocessableEntity, in)
+		s.showSettings(w, v, http.StatusUnprocessableEntity, d)
 	}
 	// 범위를 먼저 보아야 아래의 곱셈이 넘치지 않는다
 	if setAccounts && (badAccounts != nil || accounts < leastAccounts || accounts > mostAccounts) {
