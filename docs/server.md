@@ -429,21 +429,27 @@ set -eu
 cd "$1"
 from=$2
 test -s "$from" || { echo "사본이 없습니다: $from" >&2; exit 1; }
-aside=$(mktemp -d aside-XXXXXX)
-for f in server.db server.db-wal server.db-shm; do
-  if [ -e "$f" ]; then cp -p "$f" "$aside/"; fi
-done
+aside=
+if [ -e server.db ]; then
+  aside=$(mktemp -d aside-XXXXXX)
+  for f in server.db server.db-wal server.db-shm; do
+    if [ -e "$f" ]; then cp -p "$f" "$aside/"; fi
+  done
+fi
 rm -f next.db next.db-wal
 cp -p "$from" next.db
 if [ -e "$from-wal" ]; then cp -p "$from-wal" next.db-wal; fi
 rm -f server.db-wal server.db-shm
 if [ -e next.db-wal ]; then mv next.db-wal server.db-wal; fi
 mv next.db server.db
-echo "바꿨습니다. 앞의 server.db는 $aside 폴더에 있습니다"
+echo "바꿨습니다"
+if [ -n "$aside" ]; then echo "앞의 server.db는 $aside 폴더에 있습니다"; fi
 EOF
 ```
 
-스크립트는 사본이 있는지 확인하고, 지금의 `server.db`를 새 `aside-…` 폴더에 남긴 뒤에 바꾼다. 다시 돌려도 앞에 남긴 폴더를 덮지 않는다. 마지막 줄에 「바꿨습니다」가 나오지 않으면 `server.db`는 그대로다. 다음 단계로 가지 말고, 원인(사본 이름, 디스크 빈자리)을 고치고 다시 돌린다.
+스크립트는 사본이 있는지 확인하고, 지금의 `server.db`를 새 `aside-…` 폴더에 남긴 뒤에 바꾼다. 다시 돌려도 앞에 남긴 폴더를 덮지 않는다. 「바꿨습니다」가 나오지 않으면 다음 단계로 가지 않는다. 원인(사본 이름, 디스크 빈자리)을 고치고 다시 돌린다. 바꾸는 중에 끊겼어도 앞의 `server.db`는 가장 먼저 생긴 `aside-…` 폴더에 있다.
+
+`aside-…` 폴더에도 비밀번호와 토큰의 해시가 있다. 바꾼 서버가 잘 도는 것을 확인하고 되돌릴 일이 없으면 직접 지운다.
 
 돌리는 명령은 두 가지다. 마지막 값은 데이터 폴더 안의 사본 경로다.
 
@@ -482,7 +488,7 @@ sudo -u orbit-mem sh -s -- /var/lib/orbit-mem-server 'backups/<사본 이름>' <
 tar -tzf orbit-mem-backup.tar.gz | grep '^backups/server-'
 ```
 
-Docker 설치는 저장소를 받고 `deploy/.env`를 만든 뒤 저장소 폴더에서 돌린다. `up`은 아직 돌리지 않는다. [스크립트](#serverdb를-사본으로-바꾸기)는 먼저 만들어 둔다.
+Docker 설치는 저장소를 받고 `deploy/.env`를 만든 뒤 저장소 폴더에서 돌린다. `up`은 아직 돌리지 않는다. [스크립트](#serverdb를-사본으로-바꾸기)는 먼저 만들어 둔다. 아래 명령의 날짜는 위에서 본 값으로 바꾼다.
 
 ```bash
 docker compose -f deploy/compose.yaml build
@@ -507,7 +513,7 @@ docker compose -f deploy/compose.yaml run --rm --no-deps -e ORBIT_LANG=ko orbit-
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Docker 없이 설치할 때는 [설치](#docker-없이-설치)의 마지막 명령을 `sudo systemctl enable orbit-mem-server`로 바꿔 서버를 켜지 않는다. 공개 주소는 `systemctl edit`로 적어만 두고 `restart`는 하지 않는다. 아래는 묶음이 있는 폴더에서 돌린다.
+Docker 없이 설치할 때는 [설치](#docker-없이-설치)의 마지막 명령을 `sudo systemctl enable orbit-mem-server`로 바꿔 서버를 켜지 않는다. 공개 주소는 `systemctl edit`로 적어만 두고 `restart`는 하지 않는다. 아래는 묶음이 있는 폴더에서 돌리고, 날짜는 위에서 본 값으로 바꾼다.
 
 ```bash
 sudo install -d -o orbit-mem -g orbit-mem -m 0700 /var/lib/orbit-mem-server
@@ -650,7 +656,7 @@ docker compose -f deploy/compose.yaml -f deploy/compose.proxy-0.27.yaml up -d --
 
 0.27.0에는 `compose.local.yaml`을 붙이지 않는다. 0.27.0은 그 안의 `--public-url`, `--no-apps`를 몰라 시작하지 못한다.
 
-Docker 없이 설치했으면 0.27.0 릴리스의 실행 파일을 설치하고, `sudo systemctl edit orbit-mem-server`의 `ExecStart`에서 `--public-url`, `--app`, `--app-id`, `--no-apps`를 뺀 뒤 띄운다.
+Docker 없이 설치했으면 `systemctl cat orbit-mem-server`로 지금의 `ExecStart` 줄을 적어 둔다. 다시 0.28.0으로 갈 때 쓴다. 그다음 0.27.0 릴리스의 실행 파일을 설치하고, `sudo systemctl edit orbit-mem-server`의 `ExecStart`에서 `--public-url`, `--app`, `--app-id`, `--no-apps`를 뺀 뒤 띄운다.
 
 ```bash
 sudo install -m 0755 orbit-mem-server /usr/local/bin/
@@ -660,9 +666,16 @@ sudo systemctl start orbit-mem-server
 
 5. [옛 server.db로 바꾼 뒤 확인할 것](#옛-serverdb로-바꾼-뒤-확인할-것)을 본다. 0.27.0에는 비밀번호, 로그인, 읽기 전용이 없다. 남은 연결은 모두 읽기와 쓰기이니 쓰면 안 되는 것은 `device revoke`로 끊는다. 거절되는 컴퓨터는 `orbit-mem disconnect --drop` 뒤에 `user code`의 코드로 `connect`하고 `cloud add`를 다시 고른다.
 
-3번을 되돌리려면 서버를 멈추고, 같은 명령의 마지막 값에 `'aside-…/server.db'`(처음 바꿨을 때 나온 폴더)를 넣는다. 그다음 `git checkout main`(Docker 없이는 0.28.0 실행 파일 설치와 `--public-url`)으로 돌아가 띄운다. 그사이 0.27.0에서 바꾼 계정과 연결은 새 `aside-…` 폴더에만 남는다.
+3번을 되돌리려면 서버를 멈추고, 같은 명령의 마지막 값에 `'aside-…/server.db'`(처음 바꿨을 때 나온 폴더)를 넣는다. 그다음 0.28.0을 띄운다. Docker는 이렇게 한다.
 
-다시 0.28.0으로 올릴 때는 `git checkout main` 뒤에 [0.27.0에서 0.28.0으로](#0270에서-0280으로)를 따른다.
+```bash
+git checkout main
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+`-f`에는 0.28.0에서 쓰던 파일을 모두 붙인다. 따로 있는 웹 서버를 쓰면 `compose.behind-proxy.yaml`이고, `compose.local.yaml`을 쓰던 서버는 그것도 붙인다. Docker 없이는 0.28.0 실행 파일을 설치하고 적어 둔 `ExecStart` 줄을 그대로 다시 적는다. 적어 둔 옵션을 빼면 `--no-apps`로 닫은 `/mcp`가 다시 열린다. 그사이 0.27.0에서 바꾼 계정과 연결은 새 `aside-…` 폴더에만 남는다.
+
+되돌리지 않고 새로 올릴 때는 `git checkout main` 뒤에 [0.27.0에서 0.28.0으로](#0270에서-0280으로)를 따른다. 이때도 적어 둔 옵션을 다시 붙인다.
 
 ## 알아 둘 것
 
