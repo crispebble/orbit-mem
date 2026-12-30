@@ -7,7 +7,6 @@ import (
 	"html/template"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -102,13 +101,13 @@ func setPageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Referrer-Policy", "strict-origin") // 주소에 실린 코드(/setup, /password)가 다음 요청의 Referer로 앞단의 기록에 남지 않는다
 	h.Set("Cache-Control", "no-store")
 }
 
 // guardPage is the check of the pages (need.page).
 func (s *Server) guardPage(rt route) http.HandlerFunc {
-	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 same-origin이다:
+	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 strict-origin이다:
 	// no-referrer면 브라우저가 폼에 Origin: null을 보내 Sec-Fetch-Site 없는 브라우저의 로그인이 모두 거절된다.
 	cross := http.NewCrossOriginProtection()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +204,7 @@ func (s *Server) exposed() string {
 	if s.public == nil || !s.public.origin().Exposed() {
 		return ""
 	}
-	if ip, err := netip.ParseAddr((&url.URL{Host: s.public.host}).Hostname()); err == nil && ip.Unmap().IsPrivate() {
+	if ip, err := netip.ParseAddr(s.public.name()); err == nil && ip.Unmap().IsPrivate() {
 		return "web.exposed.near"
 	}
 	return "web.exposed.far"

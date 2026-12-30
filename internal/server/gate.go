@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
@@ -25,7 +26,7 @@ import (
 //   - 상태는 관리자를 만들어도 되는지의 답이 아니다. 그것은 만드는 트랜잭션이 다시 본다(FirstAdmin).
 //   - 5분이 지나도 프로그램은 끝나지 않는다. 끝나면 Docker의 재시작 정책이 다시 켜서 새 링크가 끝없이 나온다.
 
-// setupTime is how long the first setup is open, from Open on.
+// setupTime is how long the first setup is open, from Open on, while the computer is awake.
 const setupTime = 5 * time.Minute
 
 // state is what the server does now. The words are also the "state" of /healthz.
@@ -48,7 +49,7 @@ type gate struct {
 	// Open이 요청을 받기 전에 한 번 적는다. 적기 전의 값은 닫힘이다.
 	halted bool
 	code   string    // 메모리에만 있다
-	until  time.Time // now의 단조 시각을 지닌다: 벽시계를 돌려도 5분이 그대로다
+	until  time.Time // now의 단조 시각을 지닌다: 깨어 있는 5분이다. 켠 뒤 시각을 맞추는 기계에서 켜자마자 닫히지 않는다
 }
 
 // state is the state now. The error is that of a stateUnknown.
@@ -114,7 +115,8 @@ func (s *Server) Open() (Opening, error) {
 }
 
 // leftBehind says whether the data folder has memories, or a copy of memories or of accounts. 계정이 0개인 계정 사본은 치지 않는다:
-// 계정 없이 돌던 서버도 날마다 남겼다. 열리지 않는 사본은 친다: 무엇이 들었는지 모른다.
+// 계정 없이 돌던 서버도 날마다 남겼다. 열리지 않는 사본은 친다: 무엇이 들었는지 모른다. 폴더의 자리에 있는 파일(.DS_Store 같은
+// 것)에는 자료가 없다.
 func (s *Server) leftBehind() (bool, error) {
 	spaces := filepath.Join(s.spaces.dir, "spaces")
 	entries, err := os.ReadDir(spaces)
@@ -126,14 +128,14 @@ func (s *Server) leftBehind() (bool, error) {
 		if err == nil {
 			return true, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !nothingThere(err) {
 			return false, err
 		}
-		if list, err := backup.List(s.spaces.copies(e.Name())); err != nil || len(list) > 0 {
+		if list, err := copiesIn(s.spaces.copies(e.Name())); err != nil || len(list) > 0 {
 			return err == nil, err
 		}
 	}
-	list, err := backup.List(s.accountCopies())
+	list, err := copiesIn(s.accountCopies())
 	if err != nil {
 		return false, err
 	}
@@ -143,6 +145,20 @@ func (s *Server) leftBehind() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// nothingThere says whether err is that of a path that has nothing: it is not there, or a folder on the way to it is a file.
+func nothingThere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// copiesIn is backup.List that finds none in a file.
+func copiesIn(dir string) ([]backup.Copy, error) {
+	list, err := backup.List(dir)
+	if nothingThere(err) {
+		return nil, nil
+	}
+	return list, err
 }
 
 // admit says whether a request for a route of need n goes on to its own checks. Otherwise it has answered it. The Host is

@@ -100,7 +100,7 @@
   "server.flag.read_only": "the device that uses this code only finds and reads memories",
   "server.flag.tls_cert": "HTTPS certificate file (PEM)",
   "server.flag.tls_key": "HTTPS key file (PEM)",
-  "server.flag.trusted_proxy": "IP address or range of a proxy whose X-Forwarded-For to believe. Can be repeated; only these are believed then. With an http address, nobody is believed without it",
+  "server.flag.trusted_proxy": "IP address or range of a proxy whose X-Forwarded-For to believe. Can be repeated; only these are believed then. With an http address, or with --tls-cert and no --public-url, nobody is believed without it",
   "server.flag.yes": "really restore",
   "server.flag.yes_delete": "delete without asking",
   "server.gone.failed": "Could not clean up the memory folders of an interrupted deletion: %v",

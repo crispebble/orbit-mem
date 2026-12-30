@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,8 +61,21 @@ func (p *PublicURL) String() string { return p.scheme + "://" + p.host }
 
 func (p *PublicURL) origin() cloudapi.Origin { return cloudapi.Origin{Scheme: p.scheme, Host: p.host} }
 
-// plain is host in the one form it is compared in (cloudapi.Origin).
-func (p *PublicURL) plain(host string) string { return cloudapi.NewOrigin(p.scheme, host).Host }
+// plain is host in the one form it is compared in: that of cloudapi.Origin, with an IPv6 address written the shortest way, as
+// browsers send it.
+func (p *PublicURL) plain(host string) string {
+	host = cloudapi.NewOrigin(p.scheme, host).Host
+	at := url.URL{Host: host}
+	ip, err := netip.ParseAddr(at.Hostname())
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
+		return host
+	}
+	host = "[" + ip.String() + "]"
+	if port := at.Port(); port != "" {
+		host += ":" + port
+	}
+	return host
+}
 
 // is says whether host is the very one of the public address.
 func (p *PublicURL) is(host string) bool { return p.plain(host) == p.host }
@@ -75,6 +89,26 @@ func (p *PublicURL) serves(host string) bool {
 	got, own := url.URL{Host: p.plain(host)}, url.URL{Host: p.host}
 	return got.Port() == own.Port() && cloudapi.IsLocal(got.Hostname()) && cloudapi.IsLocal(own.Hostname())
 }
+
+// insideNames end the names that only a home or an office network has.
+var insideNames = []string{".local", ".localhost", ".internal", ".home.arpa"}
+
+// sharedIPs are what an internet provider or a VPN gives to computers behind it.
+var sharedIPs = netip.MustParsePrefix("100.64.0.0/10")
+
+// inside says whether the address is one the internet does not reach, as far as it can be told from the address.
+func (p *PublicURL) inside() bool {
+	name := p.name()
+	if ip, err := netip.ParseAddr(name); err == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedIPs.Contains(ip)
+	}
+	name = strings.TrimSuffix(name, ".")
+	return !strings.Contains(name, ".") || slices.ContainsFunc(insideNames, func(end string) bool { return strings.HasSuffix(name, end) })
+}
+
+// name is the host without its port and brackets.
+func (p *PublicURL) name() string { return (&url.URL{Host: p.host}).Hostname() }
 
 // names says whether address, as an app writes it, is that of path here: the case of the letters of the host and the port the
 // scheme has anyway do not matter. The root is "" and "/".

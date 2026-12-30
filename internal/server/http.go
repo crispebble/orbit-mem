@@ -52,6 +52,7 @@ type Server struct {
 	setup    bool             // WithSetup
 	gate     *gate            // 첫 설정이 있는 서버에만 있다. 없으면 늘 사용 상태다
 	proxies  []netip.Prefix   // WithTrustedProxies
+	direct   bool             // WithoutProxy
 	mcp      http.Handler     // remote.go
 	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
 }
@@ -197,6 +198,10 @@ func WithTrustedProxies(from ...netip.Prefix) Option {
 	return func(s *Server) { s.proxies = append(s.proxies, from...) }
 }
 
+// WithoutProxy says that people reach the server itself, with nothing before it: then the X-Forwarded-For of an https server
+// is believed only from the addresses of WithTrustedProxies too.
+func WithoutProxy() Option { return func(s *Server) { s.direct = true } }
+
 // ParseProxy reads a --trusted-proxy: an IP address, or a range such as 172.18.0.0/16.
 func ParseProxy(text string) (netip.Prefix, error) {
 	if ip, err := netip.ParseAddr(text); err == nil && ip.Zone() == "" {
@@ -211,12 +216,13 @@ func ParseProxy(text string) (netip.Prefix, error) {
 }
 
 // forwards says whether near is a proxy whose X-Forwarded-For is true. --trusted-proxy로 적었으면 적은 곳뿐이다. 적지 않았으면
-// https의 앞단이 이 컴퓨터나 사설망(Caddy, 컨테이너)에 있다고 본다. http에는 손님이 바로 오고, 같은 망의 손님도 사설 주소다.
+// https의 앞단이 이 컴퓨터나 사설망(Caddy, 컨테이너)에 있다고 본다. http와 WithoutProxy에는 손님이 바로 오고, 같은 망의 손님도
+// 사설 주소다.
 func (s *Server) forwards(near netip.Addr) bool {
 	switch {
 	case len(s.proxies) > 0:
 		return slices.ContainsFunc(s.proxies, func(p netip.Prefix) bool { return p.Contains(near) })
-	case s.public != nil && s.public.scheme == "http":
+	case s.direct || s.public != nil && s.public.scheme == "http":
 		return false
 	}
 	return near.IsLoopback() || near.IsPrivate()

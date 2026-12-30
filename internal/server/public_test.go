@@ -63,11 +63,22 @@ func TestPublicURL_Host는_기본_포트를_빼고_견주고_자기_컴퓨터의
 func TestPublicURL_대문자_localhost와_IPv6(t *testing.T) {
 	for in, want := range map[string]string{
 		"http://LocalHost:8377": "http://localhost:8377", "https://[2001:DB8::1]:443": "https://[2001:db8::1]",
-		"http://[::ffff:127.0.0.1]": "http://[::ffff:127.0.0.1]",
-		"http://[2001:db8::1]:8377": "http://[2001:db8::1]:8377", "http://203.0.113.10": "http://203.0.113.10",
+		"http://[::ffff:127.0.0.1]":   "http://[::ffff:127.0.0.1]",
+		"http://[2001:db8:0::1]:8377": "http://[2001:db8::1]:8377", "https://[2001:0DB8:0:0:0:0:0:1]": "https://[2001:db8::1]",
+		"http://[::ffff:7f00:1]:8377": "http://[::ffff:127.0.0.1]:8377",
+		"http://[2001:db8::1]:8377":   "http://[2001:db8::1]:8377", "http://203.0.113.10": "http://203.0.113.10",
 	} {
 		if got, err := ParsePublicURL(in); err != nil || got.String() != want {
 			t.Errorf("%q: %v %v, 바라는 것 %q", in, got, err, want)
+		}
+	}
+	p, err := ParsePublicURL("http://[2001:db8:0::1]:8377")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"[2001:db8::1]:8377": true, "[2001:DB8:0::1]:8377": true, "[2001:db8::2]:8377": false, "[2001:db8::1]": false, "2001:db8::1": false} {
+		if p.serves(host) != want {
+			t.Errorf("Host %q: %v", host, !want)
 		}
 	}
 	for _, in := range []string{"http://[::1%25lo0]:8377", "http://[fe80::1%25en0]:8377"} {

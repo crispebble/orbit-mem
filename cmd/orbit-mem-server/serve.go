@@ -116,7 +116,7 @@ func listenAndServe(ctx context.Context, a *app, o options) error {
 	}
 	noteAddress(a, s, was, d)
 	fmt.Fprintln(a.stderr, i18n.T("server.listening", l.Addr().String()))
-	return serve(ctx, a, s, o, d.Public, l)
+	return serve(ctx, a, s, o, d, l)
 }
 
 // listen decides the address and takes its port. A --listen is taken as it was given, before the address is decided: with port 0 or
@@ -209,8 +209,8 @@ func tidyGone(a *app, s *server.Accounts) {
 	}
 }
 
-// serve answers at l until ctx ends. public is the address people open, nil for a server without pages, which has no first setup.
-func serve(ctx context.Context, a *app, s *server.Accounts, o options, public *server.PublicURL, l net.Listener) error {
+// serve answers at l until ctx ends. d has the address people open; without one the server has no pages and no first setup.
+func serve(ctx context.Context, a *app, s *server.Accounts, o options, d server.Decision, l net.Listener) error {
 	lang := i18n.Current() // 사람이 읽는 기록은 그 사람의 언어로 쓴다
 	i18n.Set(i18n.KO)      // 도구의 답은 AI가 읽는다: MCP 서버처럼 언어 설정과 무관하게 한국어다
 	logs := log.New(a.stderr, "", log.LstdFlags|log.LUTC)
@@ -222,7 +222,10 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, public *s
 	if err != nil {
 		return err
 	}
-	opts := []server.Option{server.WithPublicURL(public), server.WithSetup(), server.WithTrustedProxies(proxies...), server.WithApps(apps...), server.WithLang(lang)}
+	opts := []server.Option{server.WithPublicURL(d.Public), server.WithSetup(), server.WithTrustedProxies(proxies...), server.WithApps(apps...), server.WithLang(lang)}
+	if d.From == server.FromFound { // 사람이 준 주소가 아니라 이 컴퓨터의 것이다: 앞에 아무것도 없다
+		opts = append(opts, server.WithoutProxy())
+	}
 	if o.noApps {
 		opts = append(opts, server.WithoutApps())
 	}

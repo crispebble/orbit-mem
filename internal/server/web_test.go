@@ -155,7 +155,7 @@ const strictCSP = "default-src 'none'; style-src 'self'; form-action 'self'; fra
 func wantHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
 	for name, want := range map[string]string{"Content-Security-Policy": strictCSP, "X-Frame-Options": "DENY",
-		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
+		"Referrer-Policy": "strict-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
 		if got := w.Header().Get(name); got != want {
 			t.Errorf("%s: %q, 바라는 것 %q", name, got, want)
 		}

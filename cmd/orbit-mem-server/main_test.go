@@ -100,17 +100,17 @@ func TestServerCLI_틀린_명령은_사용법을_보인다(t *testing.T) {
 	}
 }
 
-// public is a public address as listenAndServe hands it to serve: nil for "".
-func public(t *testing.T, address string) *server.PublicURL {
+// given is the server.Decision of a public address a person gave: without one for "".
+func given(t *testing.T, address string) server.Decision {
 	t.Helper()
 	if address == "" {
-		return nil
+		return server.Decision{From: server.FromNone}
 	}
 	p, err := server.ParsePublicURL(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return server.Decision{Public: p, From: server.FromGiven}
 }
 
 func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
@@ -128,7 +128,7 @@ func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var logs bytes.Buffer
 	ended := make(chan error, 1)
-	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, nil, l) }()
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, given(t, ""), l) }()
 	res, err := http.Get("http://" + l.Addr().String() + "/healthz")
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestServe_적은_앱을_믿는다(t *testing.T) {
 	var logs bytes.Buffer
 	ended := make(chan error, 1)
 	o := options{data: dir, apps: []string{unread}, appIDs: []string{"one=https://app.example.com/cb", "two=http://localhost/cb"}}
-	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, o, public(t, at), l) }()
+	go func() { ended <- serve(ctx, &app{stderr: &logs}, s, o, given(t, at), l) }()
 	for id, x := range map[string]struct {
 		to     string
 		status int
@@ -299,7 +299,7 @@ func TestServe_앱을_받지_않으면_mcp만_없다(t *testing.T) {
 		var logs bytes.Buffer
 		ended := make(chan error, 1)
 		go func() {
-			ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, noApps: off, appIDs: []string{"one=https://app.example.com/cb"}}, public(t, at), l)
+			ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir, noApps: off, appIDs: []string{"one=https://app.example.com/cb"}}, given(t, at), l)
 		}()
 		for path, want := range map[string][2]int{"/mcp": {401, 404}, "/.well-known/oauth-protected-resource/mcp": {200, 404}, "/login": {200, 200}, "/v1/changes": {401, 401},
 			"/.well-known/oauth-authorization-server": {200, 200}} {
@@ -347,7 +347,7 @@ func TestServe_공개_주소를_주면_로그인_화면을_연다(t *testing.T) 
 		ctx, cancel := context.WithCancel(context.Background())
 		var logs bytes.Buffer
 		ended := make(chan error, 1)
-		go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, public(t, address), l) }()
+		go func() { ended <- serve(ctx, &app{stderr: &logs}, s, options{data: dir}, given(t, address), l) }()
 		res, err := http.Get("http://" + l.Addr().String() + "/login")
 		if err != nil {
 			t.Fatal(err)

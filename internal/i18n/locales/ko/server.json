@@ -100,7 +100,7 @@
   "server.flag.read_only": "이 코드로 연결한 기기는 기억을 찾고 읽기만 한다",
   "server.flag.tls_cert": "HTTPS 인증서 파일(PEM)",
   "server.flag.tls_key": "HTTPS 열쇠 파일(PEM)",
-  "server.flag.trusted_proxy": "X-Forwarded-For를 믿을 프록시의 IP나 대역. 여러 번 쓸 수 있고, 주면 적은 곳만 믿는다. http 주소로 돌 때는 주지 않으면 아무도 믿지 않는다",
+  "server.flag.trusted_proxy": "X-Forwarded-For를 믿을 프록시의 IP나 대역. 여러 번 쓸 수 있고, 주면 적은 곳만 믿는다. http 주소로 돌거나, 공개 주소 없이 --tls-cert로 돌 때는 주지 않으면 아무도 믿지 않는다",
   "server.flag.yes": "정말 되살린다",
   "server.flag.yes_delete": "묻지 않고 지운다",
   "server.gone.failed": "지우다 멈춘 기억 폴더를 정리하지 못했습니다: %v",

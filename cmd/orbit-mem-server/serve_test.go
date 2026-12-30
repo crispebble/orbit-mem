@@ -2,8 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -26,6 +35,8 @@ type running struct {
 	t        *testing.T
 	out, err syncBuffer
 	addr     string // 듣는 곳
+	client   *http.Client
+	scheme   string
 	stop     func() error
 }
 
@@ -39,7 +50,10 @@ func ip(text string) func() (netip.Addr, bool) {
 func start(t *testing.T, find func() (netip.Addr, bool), o options) *running {
 	t.Helper()
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	r := &running{t: t}
+	r := &running{t: t, scheme: "http", client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if o.cert != "" {
+		r.scheme, r.client.Transport = "https", &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} // 시험이 만든 인증서다
+	}
 	i18n.Set(i18n.KO)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
@@ -76,12 +90,12 @@ func start(t *testing.T, find func() (netip.Addr, bool), o options) *running {
 // get asks the server at its listening address with the Host of the address people open.
 func (r *running) get(host, path string) (int, string) {
 	r.t.Helper()
-	req, err := http.NewRequest("GET", "http://"+r.addr+path, nil)
+	req, err := http.NewRequest("GET", r.scheme+"://"+r.addr+path, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	req.Host = host
-	res, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	res, err := r.client.Do(req)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -373,5 +387,79 @@ func TestRun_serve의_listen은_주지_않으면_비어_있고_프록시는_여�
 	c := command{name: "serve", usage: "usage.server.serve", run: func(_ *app, o options, _ []string) error { got = o; return nil }}
 	if err := (&app{stderr: io.Discard, getenv: func(string) string { return "" }}).run(c, []string{"--trusted-proxy", "172.18.0.2", "--trusted-proxy", "10.0.0.0/8"}); err != nil || got.listen != "" || len(got.proxies) != 2 {
 		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// certified writes a certificate for localhost and its key.
+func certified(t *testing.T) (cert, key string) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	about := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"}, NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, about, about, &private.PublicKey, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cert, key = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := errors.Join(os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600),
+		os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: secret}), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	return cert, key
+}
+
+// 공개 주소를 주지 않고 인증서만 준 서버에는 손님이 바로 온다. 같은 망의 손님이 주소를 지어내 시도를 늘리면 안 된다.
+func TestServe_인증서만_준_서버는_지어낸_손님_주소를_믿지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	cert, key := certified(t)
+	for name, x := range map[string]struct {
+		publicURL string
+		proxies   []string
+		want      int // 열한 번째 시도의 답
+	}{
+		"공개 주소가 없다":     {"", nil, 429},
+		"공개 주소를 줬다":     {"https://mem.example.com", nil, 403},
+		"공개 주소 없이 프록시만": {"", []string{"127.0.0.1"}, 403},
+	} {
+		dir := t.TempDir()
+		if _, err := opened(t, dir).AddUser("하영"); err != nil {
+			t.Fatal(err)
+		}
+		r := start(t, ip("192.168.0.10"), options{data: dir, listen: "127.0.0.1:0", cert: cert, key: key, publicURL: x.publicURL, proxies: x.proxies})
+		host := "mem.example.com"
+		if x.publicURL == "" {
+			host = strings.Replace(r.addr, "127.0.0.1", "localhost", 1)
+		}
+		last := 0
+		for i := range 11 {
+			req, err := http.NewRequest("POST", "https://"+r.addr+"/login", strings.NewReader(url.Values{"user": {fmt.Sprint("없는 사람 ", i)}, "password": {"틀린 비밀번호"}}.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = host
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+			res, err := r.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if last = res.StatusCode; i < 10 && last != 403 {
+				t.Fatalf("%s: %d번째 %d", name, i+1, last)
+			}
+		}
+		if last != x.want {
+			t.Errorf("%s: 열한 번째 %d, 바라는 것 %d", name, last, x.want)
+		}
+		if err := r.stop(); err != nil {
+			t.Error(err)
+		}
 	}
 }

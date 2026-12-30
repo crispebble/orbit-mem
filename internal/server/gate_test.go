@@ -316,7 +316,28 @@ func TestOpen_계정은_없는데_자료가_있으면_첫_설정을_열지_않�
 		have   func(t *testing.T, dir string)
 		halted bool
 	}{
-		"아무것도 없다": {func(*testing.T, string) {}, false},
+		"아무것도 없다":      {func(*testing.T, string) {}, false},
+		"spaces 안의 파일": {file("spaces/.DS_Store"), false},
+		"파일과 섞인 기억": {func(t *testing.T, dir string) {
+			file("spaces/.DS_Store")(t, dir)
+			file("spaces/s-1/memory.db")(t, dir)
+		}, true},
+		"사본 폴더 자리의 파일": {func(t *testing.T, dir string) {
+			file("backups")(t, dir)
+			file("spaces/s-1/backups")(t, dir)
+		}, false},
+		"폴더를 가리키는 링크": {func(t *testing.T, dir string) {
+			elsewhere := t.TempDir()
+			file("memory.db")(t, elsewhere)
+			if err := errors.Join(os.MkdirAll(filepath.Join(dir, "spaces"), 0o700), os.Symlink(elsewhere, filepath.Join(dir, "spaces", "s-1"))); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"끊긴 링크": {func(t *testing.T, dir string) {
+			if err := errors.Join(os.MkdirAll(filepath.Join(dir, "spaces"), 0o700), os.Symlink(filepath.Join(dir, "없는 곳"), filepath.Join(dir, "spaces", "s-1"))); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
 		"빈 폴더들": {func(t *testing.T, dir string) {
 			if err := errors.Join(os.MkdirAll(filepath.Join(dir, "spaces", "s-1", "backups"), 0o700), os.MkdirAll(filepath.Join(dir, "backups"), 0o700)); err != nil {
 				t.Fatal(err)
@@ -473,6 +494,8 @@ func TestRemoteAddr_암호화되지_않는_주소와_적은_프록시(t *testing
 		"http의 자기 컴퓨터도 믿지 않는다":   {"http://192.168.0.10:8377", "127.0.0.1:1", "127.0.0.1", nil},
 		"localhost 주소도 http다":    {"http://localhost:8377", "127.0.0.1:1", "127.0.0.1", nil},
 		"https는 0.28.0과 같다":      {publicURL, "172.18.0.2:1", "198.51.100.1", nil},
+		"손님이 바로 오는 https":        {"https://192.168.0.10:8377", "192.168.0.7:1", "192.168.0.7", []Option{WithoutProxy()}},
+		"바로 와도 적은 프록시는 믿는다":      {"https://192.168.0.10:8377", "192.168.0.7:1", "198.51.100.1", []Option{WithoutProxy(), proxies("192.168.0.7")}},
 		"적은 프록시는 믿는다":            {"http://192.168.0.10:8377", "192.168.0.2:1", "198.51.100.1", []Option{proxies("192.168.0.2")}},
 		"대역으로 적은 프록시":            {"http://192.168.0.10:8377", "[::ffff:172.18.0.2]:1", "198.51.100.1", []Option{proxies("10.0.0.1", "172.18.0.0/16")}},
 		"적으면 적지 않은 사설 주소는 못 믿는다": {publicURL, "172.18.0.3:1", "172.18.0.3", []Option{proxies("172.18.0.2")}},
