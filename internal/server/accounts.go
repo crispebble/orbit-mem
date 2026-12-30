@@ -9,12 +9,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
@@ -26,22 +31,41 @@ import (
 //   - 토큰과 연결 코드는 만든 순간 한 번만 보이고 해시만 남는다. 토큰은 무작위 32바이트라 소금이나 느린 해시가 필요 없다.
 //   - 코드는 10분 동안 한 번만 쓴다. 쓰기와 기기 만들기가 한 트랜잭션이라 같은 코드로 기기 둘이 생기지 않는다.
 //   - 누구인지는 토큰만 정한다(Authenticate). 멈춘 계정, 끊은 기기, 틀린 토큰은 까닭을 가리지 않고 같은 오류다.
+//   - 연결의 요청으로 계정을 바꾸는 길은 Identity를 받는 메서드(CodeFrom, RevokeFrom)뿐이다. 바꾸는 트랜잭션 안에서 지금의 권한을
+//     다시 읽는다: 요청을 확인한 뒤에 권한이 낮아졌으면 바꾸지 못한다. 계정 id만 받는 메서드는 권한을 보지 않으므로 서버의
+//     명령과, 스스로 사람을 확인하는 웹만 쓴다.
+//   - 읽기 전용으로 낮추거나 끊은 연결이 만든 코드는 그때 함께 지운다. 남으면 그 코드로 쓰는 연결을 새로 만들 수 있다.
+//
+// 버전 2(0.28)는 연결의 종류와 권한, 로그인과 앱의 표를 더했다. 옛 파일은 UpgradeAccounts가 올린다.
 
 const accountsSchema = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL, disabled_at INTEGER NOT NULL DEFAULT 0);
+  created_at INTEGER NOT NULL, disabled_at INTEGER NOT NULL DEFAULT 0, password_hash TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS spaces_personal ON spaces(owner) WHERE kind='personal';
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);
+  token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'device', access TEXT NOT NULL DEFAULT 'write', client TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS devices_user ON devices(user_id);
 CREATE TABLE IF NOT EXISTS connect_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-  expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+  expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, access TEXT NOT NULL DEFAULT 'write', made_by TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT '', what TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS password_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+  expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS web_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), purpose TEXT NOT NULL,
+  request_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS web_sessions_user ON web_sessions(user_id);
+CREATE TABLE IF NOT EXISTS login_failures (name_key TEXT PRIMARY KEY, count INTEGER NOT NULL, last_at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auth_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, resource TEXT NOT NULL DEFAULT '', access TEXT NOT NULL, name TEXT NOT NULL,
+  device_id TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS app_tokens (token_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), kind TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, replaced_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS app_tokens_device ON app_tokens(device_id);
 `
 
 // accountsVersion is the schema version of server.db (user_version).
-const accountsVersion = 1
+const accountsVersion = 2
 
 const spacePersonal = "personal"
 
@@ -61,6 +85,7 @@ const (
 	auditCodeMade      = "code.made"
 	auditDeviceAdded   = "device.added"
 	auditDeviceRevoked = "device.revoked"
+	auditDeviceAccess  = "device.access"
 )
 
 // Errors of Accounts.
@@ -72,6 +97,11 @@ var (
 	ErrNoUser        = i18n.Err("server.err.no_user")
 	ErrNoDevice      = i18n.Err("server.err.no_device")
 	ErrNewerAccounts = i18n.Err("server.err.newer_accounts")
+	// ErrOldAccounts is a server.db of an older version: only the server itself brings it up (UpgradeAccounts).
+	ErrOldAccounts = i18n.Err("server.err.old_accounts")
+	// ErrReadOnly refuses a change a read-only connection asked for: nothing was changed.
+	ErrReadOnly  = i18n.Err("server.err.read_only")
+	ErrBadAccess = i18n.Err("server.err.bad_access")
 )
 
 // Accounts is server.db.
@@ -87,26 +117,70 @@ type User struct {
 	Space     string `json:"space"`
 	CreatedAt int64  `json:"createdAt"`
 	Disabled  bool   `json:"disabled"`
-	Devices   int    `json:"devices"` // 끊지 않은 기기
+	Devices   int    `json:"devices"` // 끊지 않은 연결
 }
 
-// Device is a computer connected to an account.
+// Kind is what a connection is.
+type Kind string
+
+// The kinds of a connection. The token of one kind does not work where the other's does.
+const (
+	KindDevice Kind = "device" // orbit-mem이 설치된 컴퓨터
+	KindApp    Kind = "app"    // 원격 MCP로 붙은 앱
+)
+
+// Access is what a connection may do with the memories and the account.
+type Access string
+
+// The accesses of a connection. It is kept with the connection and read at every request, so a change of it holds from
+// the next one.
+const (
+	AccessRead  Access = cloudapi.AccessRead
+	AccessWrite Access = cloudapi.AccessWrite
+)
+
+// ParseAccess is the access called name, or ErrBadAccess.
+func ParseAccess(name string) (Access, error) {
+	if a := Access(name); a == AccessRead || a == AccessWrite {
+		return a, nil
+	}
+	return "", ErrBadAccess
+}
+
+// allows says whether a is enough for what needs need. An access nobody defined allows nothing.
+func (a Access) allows(need Access) bool {
+	switch need {
+	case AccessRead:
+		return a == AccessRead || a == AccessWrite
+	case AccessWrite:
+		return a == AccessWrite
+	}
+	return false
+}
+
+// Device is a connection of an account: a computer or an app (Kind).
 type Device struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Kind      Kind   `json:"kind"`
+	Access    Access `json:"access"`
 	CreatedAt int64  `json:"createdAt"`
 	UsedAt    int64  `json:"usedAt"`
 	RevokedAt int64  `json:"revokedAt,omitempty"`
 }
 
-// Identity is who a request comes from: all that decides which memories it reaches.
+// Identity is who a request comes from: all that decides which memories it reaches and what it may do with them.
 type Identity struct {
 	User   string
 	Space  string
 	Device string
+	Kind   Kind
+	Access Access
 }
 
-// OpenAccounts opens server.db in the data folder dir, making both when they are not there.
+// OpenAccounts opens server.db in the data folder dir, making both when they are not there. It changes no file of an
+// older version (ErrOldAccounts): a server of that version may be running on it and would not keep the accesses. The
+// server opens it with UpgradeAccounts.
 func OpenAccounts(dir string) (*Accounts, error) {
 	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)")
 	if err != nil {
@@ -114,20 +188,170 @@ func OpenAccounts(dir string) (*Accounts, error) {
 	}
 	a := &Accounts{db: db, Now: time.Now}
 	if err := a.inTx(func(tx *sql.Tx) error {
-		var v int
-		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		v, err := accountsVersionOf(tx)
+		switch {
+		case err != nil:
 			return err
-		}
-		if v > accountsVersion {
+		case v > accountsVersion:
 			return ErrNewerAccounts
+		case v == accountsVersion:
+			return nil
+		case v != 0:
+			return ErrOldAccounts
 		}
-		_, err := tx.Exec(accountsSchema + `PRAGMA user_version=1;`)
+		_, err = tx.Exec(accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion))
 		return err
 	}); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return a, nil
+}
+
+// 계정 DB를 버전 1(0.27)에서 2로 올리기. 기억 DB의 스키마 올리기(memory의 migrateWithCopy)와 같은 차례다.
+//
+// 지키는 것:
+//   - 사본 없이는 바꾸지 않는다. 사본은 임시 폴더에서 다 만들고 버전 1인 것을 확인한 뒤에만 이름을 얻는다.
+//   - 바꾸기는 쓰기 트랜잭션 하나다. 도중에 실패하면 버전 1 그대로이고 다음에 다시 할 수 있다.
+//   - 함께 켜진 서버들은 사본 폴더의 잠금으로 차례를 선다. 잠금을 얻지 못해도(잠금이 없는 파일 시스템) 트랜잭션 안에서 버전을 다시
+//     보므로 한 번만 올라간다. 그때는 사본이 여럿일 수 있을 뿐이다.
+//
+// 되돌리기: 서버를 멈추고 server.db와 -wal, -shm을 치운 뒤 사본을 server.db로 놓는다. 0.27은 버전 2를 열지 않는다.
+
+// upgradeWait is how long UpgradeAccounts waits for another process that is copying or upgrading now.
+var upgradeWait = backupWait
+
+// upgradeFrom1 brings the tables of version 1 to the shape of accountsSchema, which then adds the tables that are new. The
+// defaults say what was true before: every connection was a device that writes.
+const upgradeFrom1 = `
+ALTER TABLE devices ADD COLUMN kind TEXT NOT NULL DEFAULT 'device';
+ALTER TABLE devices ADD COLUMN access TEXT NOT NULL DEFAULT 'write';
+ALTER TABLE devices ADD COLUMN client TEXT NOT NULL DEFAULT '';
+ALTER TABLE connect_codes ADD COLUMN access TEXT NOT NULL DEFAULT 'write';
+ALTER TABLE connect_codes ADD COLUMN made_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';
+`
+
+// UpgradeAccounts is OpenAccounts for the server: it first brings a server.db of an older version to this one, after a copy
+// of it is kept as backups/before-accounts-2-<time>.sqlite. No copy, no change. Call it once the server holds its port, so
+// that no server of the older version still answers there: such a server would not keep the accesses.
+func UpgradeAccounts(dir string) (*Accounts, error) {
+	a, err := OpenAccounts(dir)
+	if !errors.Is(err, ErrOldAccounts) {
+		return a, err
+	}
+	if err := upgradeAccounts(dir); err != nil {
+		return nil, i18n.Errorf("server.err.upgrade", err)
+	}
+	return OpenAccounts(dir)
+}
+
+func upgradeAccounts(dir string) error {
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	copies := filepath.Join(dir, "backups")
+	if unlock, ok, err := backup.Lock(copies, upgradeWait); err == nil && ok {
+		defer unlock()
+	}
+	if v, err := accountsVersionOf(db); err != nil || v != 1 { // 기다리는 동안 다른 서버가 올렸다
+		return err
+	}
+	if err := copyBeforeUpgrade(db, copies); err != nil {
+		return err
+	}
+	a := &Accounts{db: db, Now: time.Now}
+	return a.inTx(func(tx *sql.Tx) error {
+		if v, err := accountsVersionOf(tx); err != nil || v != 1 {
+			return err
+		}
+		_, err := tx.Exec(upgradeFrom1 + accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion))
+		return err
+	})
+}
+
+// copyBeforeUpgrade keeps a copy of db as it is at version 1. VACUUM INTO does not run in a transaction, so another process
+// may have upgraded db since its version was read: that copy is of no use and gets no name.
+func copyBeforeUpgrade(db *sql.DB, dir string) error {
+	tmp, remove, err := copyAccounts(db, dir)
+	if err != nil {
+		return err
+	}
+	defer remove()
+	copied, err := sqlitedb.OpenWith(tmp, sqlitedb.Options{Busy: time.Second, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	v, err := accountsVersionOf(copied)
+	if err := errors.Join(err, copied.Close()); err != nil || v != 1 {
+		return err
+	}
+	base := filepath.Join(dir, fmt.Sprintf("before-accounts-%d-%s", accountsVersion, time.Now().Format("20060102T150405")))
+	for n := 1; ; n++ {
+		dst := base + ".sqlite"
+		if n > 1 {
+			dst = fmt.Sprintf("%s-%d.sqlite", base, n)
+		}
+		// 잠금을 얻지 못한 서버끼리는 이 사이에 같은 이름을 고를 수 있다. 덮이는 것도 덮는 것도 같은 DB의 버전 1 사본이라 잃는 것이 없다.
+		if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			return err
+		}
+		if d, err := os.Open(dir); err == nil { // 정전 뒤에 올린 DB만 남고 사본의 이름이 사라지지 않게 한다
+			_ = d.Sync()
+			d.Close()
+		}
+		return nil
+	}
+}
+
+// copyAccounts writes a consistent copy of db in a new folder under dir only this user can read, on the disk before it
+// returns. remove deletes what is left there.
+func copyAccounts(db *sql.DB, dir string) (file string, remove func(), err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	// 토큰의 해시가 들어 있다: 처음부터 이 사용자만 읽는 폴더에 만든다.
+	tmp, err := os.MkdirTemp(dir, ".server-")
+	if err != nil {
+		return "", nil, err
+	}
+	remove = func() { os.RemoveAll(tmp) }
+	file = filepath.Join(tmp, "server.db")
+	_, err = db.Exec(`VACUUM INTO ?`, file)
+	if err == nil {
+		err = os.Chmod(file, 0o600)
+	}
+	if err == nil {
+		err = syncFile(file)
+	}
+	if err != nil {
+		remove()
+		return "", nil, err
+	}
+	return file, remove, nil
+}
+
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func accountsVersionOf(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}) (v int, err error) {
+	err = q.QueryRow(`PRAGMA user_version`).Scan(&v)
+	return v, err
 }
 
 // Close closes server.db.
@@ -241,8 +465,46 @@ func (a *Accounts) SetDisabled(user string, disabled bool) error {
 // codeAlphabet has no letter that reads as another: 0 is O, 1 is I and L (cleanCode).
 const codeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// NewCode makes a connect code of an account for one device, good until the time it gives.
+// NewCode is NewAccessCode of a code that connects with AccessWrite.
 func (a *Accounts) NewCode(user string) (string, time.Time, error) {
+	return a.NewAccessCode(user, AccessWrite)
+}
+
+// NewAccessCode makes a connect code of an account for one device that gets access, good until the time it gives.
+func (a *Accounts) NewAccessCode(user string, access Access) (string, time.Time, error) {
+	return a.makeCode(user, access, "", nil)
+}
+
+// CodeFrom is NewAccessCode asked for by the connection id: only a device that may write now gets one. The code ends
+// when that device is made read-only or revoked.
+func (a *Accounts) CodeFrom(id Identity, access Access) (string, time.Time, error) {
+	return a.makeCode(id.User, access, id.Device, func(tx *sql.Tx) error { return mayManage(tx, id) })
+}
+
+// mayManage says with nil that id may now make connect codes and end other connections: a device that writes. It reads
+// the connection in tx, beside the change it guards, as it may have been changed since id was read.
+func mayManage(tx *sql.Tx, id Identity) error {
+	var now Access
+	err := tx.QueryRow(`SELECT d.access FROM devices d JOIN users u ON u.id=d.user_id
+		WHERE d.id=? AND d.user_id=? AND d.kind=? AND d.revoked_at=0 AND u.disabled_at=0`, id.Device, id.User, KindDevice).Scan(&now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrUnauthorized
+	case err != nil:
+		return err
+	case !id.Access.allows(AccessWrite) || !now.allows(AccessWrite):
+		return ErrReadOnly
+	}
+	return nil
+}
+
+// makeCode makes a code of user once allowed, run first in the same transaction, lets it. madeBy is the connection that
+// asked, "" for a command of the server.
+func (a *Accounts) makeCode(user string, access Access, madeBy string, allowed func(tx *sql.Tx) error) (string, time.Time, error) {
+	access, err := ParseAccess(string(access))
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	b := make([]byte, codeLength)
 	if _, err := rand.Read(b); err != nil {
 		return "", time.Time{}, err
@@ -252,19 +514,24 @@ func (a *Accounts) NewCode(user string) (string, time.Time, error) {
 	}
 	code, now := string(b), a.Now()
 	until := now.Add(codeLife)
-	err := a.inTx(func(tx *sql.Tx) error {
+	err = a.inTx(func(tx *sql.Tx) error {
+		if allowed != nil {
+			if err := allowed(tx); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(`DELETE FROM connect_codes WHERE expires_at<? OR used_at<>0`, now.UnixMilli()); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`INSERT INTO connect_codes(code_hash, user_id, expires_at) SELECT ?, id, ? FROM users WHERE id=? AND disabled_at=0`,
-			hashOf(code), until.UnixMilli(), user)
+		res, err := tx.Exec(`INSERT INTO connect_codes(code_hash, user_id, expires_at, access, made_by) SELECT ?, id, ?, ?, ? FROM users WHERE id=? AND disabled_at=0`,
+			hashOf(code), until.UnixMilli(), access, madeBy, user)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return errors.Join(err, ErrNoUser)
 		}
-		return a.note(tx, user, "", auditCodeMade)
+		return a.note(tx, user, madeBy, auditCodeMade)
 	})
 	if err != nil {
 		return "", time.Time{}, err
@@ -282,7 +549,7 @@ func hashOf(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Connect trades a connect code for a new device of its account. The token is given here only.
+// Connect trades a connect code for a new device of its account, with the access of the code. The token is given here only.
 func (a *Accounts) Connect(code, name string) (token string, d Device, err error) {
 	if name, err = cleanName(name); err != nil {
 		return "", Device{}, err
@@ -293,19 +560,19 @@ func (a *Accounts) Connect(code, name string) (token string, d Device, err error
 	}
 	token = tokenPrefix + base64.RawURLEncoding.EncodeToString(b)
 	now := a.Now().UnixMilli()
-	d = Device{ID: memory.NewID("d-"), Name: name, CreatedAt: now, UsedAt: now}
+	d = Device{ID: memory.NewID("d-"), Name: name, Kind: KindDevice, CreatedAt: now, UsedAt: now}
 	err = a.inTx(func(tx *sql.Tx) error {
 		var user string
 		err := tx.QueryRow(`UPDATE connect_codes SET used_at=? WHERE code_hash=? AND used_at=0 AND expires_at>?
-			AND user_id IN (SELECT id FROM users WHERE disabled_at=0) RETURNING user_id`, now, hashOf(cleanCode(code)), now).Scan(&user)
+			AND user_id IN (SELECT id FROM users WHERE disabled_at=0) RETURNING user_id, access`, now, hashOf(cleanCode(code)), now).Scan(&user, &d.Access)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrBadCode
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at) VALUES(?,?,?,?,?,?)`,
-			d.ID, user, name, hashOf(token), now, now); err != nil {
+		if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, kind, access) VALUES(?,?,?,?,?,?,?,?)`,
+			d.ID, user, name, hashOf(token), now, now, d.Kind, d.Access); err != nil {
 			return err
 		}
 		return a.note(tx, user, d.ID, auditDeviceAdded)
@@ -323,9 +590,9 @@ func (a *Accounts) Authenticate(token string) (Identity, error) {
 	}
 	var id Identity
 	var used int64
-	err := a.db.QueryRow(`SELECT u.id, s.id, d.id, d.used_at FROM devices d JOIN users u ON u.id=d.user_id
+	err := a.db.QueryRow(`SELECT u.id, s.id, d.id, d.kind, d.access, d.used_at FROM devices d JOIN users u ON u.id=d.user_id
 		JOIN spaces s ON s.owner=u.id AND s.kind='`+spacePersonal+`' WHERE d.token_hash=? AND d.revoked_at=0 AND u.disabled_at=0`,
-		hashOf(token)).Scan(&id.User, &id.Space, &id.Device, &used)
+		hashOf(token)).Scan(&id.User, &id.Space, &id.Device, &id.Kind, &id.Access, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Identity{}, ErrUnauthorized
 	}
@@ -338,9 +605,9 @@ func (a *Accounts) Authenticate(token string) (Identity, error) {
 	return id, nil
 }
 
-// Devices are the devices of an account, the revoked ones with them, oldest first.
+// Devices are the connections of an account, the revoked ones with them, oldest first.
 func (a *Accounts) Devices(user string) ([]Device, error) {
-	rows, err := a.db.Query(`SELECT id, name, created_at, used_at, revoked_at FROM devices WHERE user_id=? ORDER BY created_at, id`, user)
+	rows, err := a.db.Query(`SELECT id, name, kind, access, created_at, used_at, revoked_at FROM devices WHERE user_id=? ORDER BY created_at, id`, user)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +615,7 @@ func (a *Accounts) Devices(user string) ([]Device, error) {
 	out := []Device{}
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.Name, &d.CreatedAt, &d.UsedAt, &d.RevokedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.Kind, &d.Access, &d.CreatedAt, &d.UsedAt, &d.RevokedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -356,16 +623,65 @@ func (a *Accounts) Devices(user string) ([]Device, error) {
 	return out, rows.Err()
 }
 
-// Revoke ends a device of the account: its token no longer works. A device of another account is ErrNoDevice.
-func (a *Accounts) Revoke(user, device string) error {
+// SetAccess changes what a connection of the account may do, from its next request on. The connect codes a connection
+// made end when it becomes read-only. A connection of another account, or one already revoked, is ErrNoDevice.
+func (a *Accounts) SetAccess(user, device string, access Access) error {
+	access, err := ParseAccess(string(access))
+	if err != nil {
+		return err
+	}
 	return a.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE devices SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at=0`, a.Now().UnixMilli(), device, user)
+		res, err := tx.Exec(`UPDATE devices SET access=? WHERE id=? AND user_id=? AND revoked_at=0`, access, device, user)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return errors.Join(err, ErrNoDevice)
 		}
-		return a.note(tx, user, device, auditDeviceRevoked)
+		if !access.allows(AccessWrite) {
+			if err := dropCodesOf(tx, device); err != nil {
+				return err
+			}
+		}
+		return a.note(tx, user, device, auditDeviceAccess)
 	})
+}
+
+// dropCodesOf deletes the connect codes device made and nobody used yet.
+func dropCodesOf(tx *sql.Tx, device string) error {
+	_, err := tx.Exec(`DELETE FROM connect_codes WHERE made_by=? AND used_at=0`, device)
+	return err
+}
+
+// Revoke ends a connection of the account: its token no longer works, nor do the connect codes it made. A connection of
+// another account is ErrNoDevice.
+func (a *Accounts) Revoke(user, device string) error {
+	return a.inTx(func(tx *sql.Tx) error { return a.revoke(tx, user, device) })
+}
+
+// RevokeFrom is Revoke asked for by the connection id. Every connection may end itself; another one of the account only
+// a device that may write now.
+func (a *Accounts) RevokeFrom(id Identity, device string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		if device != id.Device {
+			if err := mayManage(tx, id); err != nil {
+				return err
+			}
+		}
+		return a.revoke(tx, id.User, device)
+	})
+}
+
+func (a *Accounts) revoke(tx *sql.Tx, user, device string) error {
+	res, err := tx.Exec(`UPDATE devices SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at=0`, a.Now().UnixMilli(), device, user)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrNoDevice)
+	}
+	if err := dropCodesOf(tx, device); err != nil {
+		return err
+	}
+	return a.note(tx, user, device, auditDeviceRevoked)
 }

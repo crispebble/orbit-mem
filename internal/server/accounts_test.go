@@ -66,7 +66,8 @@ func TestAccounts_토큰이_계정과_공간과_기기를_정한다(t *testing.T
 	t1, d1 := connect(t, a, ha.ID, "노트북")
 	t2, d2 := connect(t, a, ha.ID, "데스크톱")
 	t3, d3 := connect(t, a, min.ID, "노트북")
-	for token, want := range map[string]Identity{t1: {ha.ID, ha.Space, d1.ID}, t2: {ha.ID, ha.Space, d2.ID}, t3: {min.ID, min.Space, d3.ID}} {
+	for token, want := range map[string]Identity{
+		t1: {ha.ID, ha.Space, d1.ID, KindDevice, AccessWrite}, t2: {ha.ID, ha.Space, d2.ID, KindDevice, AccessWrite}, t3: {min.ID, min.Space, d3.ID, KindDevice, AccessWrite}} {
 		if got, err := a.Authenticate(token); err != nil || got != want {
 			t.Errorf("%+v %v, 바라는 것 %+v", got, err, want)
 		}

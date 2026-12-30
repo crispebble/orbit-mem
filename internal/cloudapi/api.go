@@ -30,6 +30,16 @@ const (
 // MaxBody is the size of the largest request body the server reads.
 const MaxBody = 1 << 20
 
+// HeaderAccess is on every answer to a connection the server knows, a refusal too: what it may do now, AccessRead or
+// AccessWrite. A server of before 0.28 does not send it, and all its connections may write.
+const HeaderAccess = "Orbit-Access"
+
+// What a connection may do.
+const (
+	AccessRead  = "read"  // 찾고 읽고 받기만 한다
+	AccessWrite = "write" // 기억과 연결을 바꿀 수도 있다
+)
+
 // Codes of an Error.
 const (
 	CodeBadRequest   = "bad-request"
@@ -38,7 +48,8 @@ const (
 	CodeNotFound     = "not-found"
 	CodeTooLarge     = "too-large"
 	CodeTooMany      = "too-many"
-	CodeRefused      = "refused" // 규칙에 어긋난 일: 까닭은 Message
+	CodeReadOnly     = "read-only" // 이 연결은 읽기 전용이다: 아무것도 바뀌지 않았다
+	CodeRefused      = "refused"   // 규칙에 어긋난 일: 까닭은 Message
 	CodeInternal     = "internal"
 )
 
@@ -131,8 +142,15 @@ type ImportOut struct {
 	Linked   int      `json:"linked,omitempty"`
 }
 
-// CodeOut is a new connect code.
+// CodeIn asks for a connect code. No body, or no Access, is a code that connects with AccessWrite, as before 0.28.
+type CodeIn struct {
+	Access string `json:"access,omitempty"`
+}
+
+// CodeOut is a new connect code. Access is what the device that uses it may do. It is empty from a server of before
+// 0.28, which does not read CodeIn: that code always connects with AccessWrite.
 type CodeOut struct {
 	Code      string `json:"code"`
 	ExpiresAt int64  `json:"expiresAt"`
+	Access    string `json:"access,omitempty"`
 }
