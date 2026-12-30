@@ -6,7 +6,7 @@
 
 ## 준비할 것
 
-- Linux 서버 한 대(amd64나 arm64). 기억은 SQLite 파일이라 따로 데이터베이스를 두지 않는다.
+- 늘 켜 둘 컴퓨터 한 대. Linux 서버(amd64나 arm64)나 맥이면 된다. 도메인 없이 집의 맥에 두려면 아래 「맥에 설치」만 보면 된다. 기억은 SQLite 파일이라 따로 데이터베이스를 두지 않는다.
 - 그 서버를 가리키는 도메인 이름. 기기는 `https://` 주소로만 연결한다. 예외는 자기 컴퓨터(`http://localhost`)뿐이다.
 - 밖에서 닿는 80번과 443번 포트. 80번은 Caddy가 인증서를 받을 때 쓴다.
 
@@ -59,6 +59,44 @@ mem.example.com {
 ```bash
 sudo -u orbit-mem ORBIT_SERVER_DATA=/var/lib/orbit-mem-server orbit-mem-server user list
 ```
+
+## 맥에 설치
+
+집에 켜 둔 맥(맥미니 등)을 서버로 쓰는 법이다. 도메인을 사거나 공유기의 포트를 열지 않는다. HTTPS 주소는 [Tailscale](https://tailscale.com/)이 만들고, 자기 Tailscale 네트워크에 들어온 기기만 닿는다.
+
+1. 맥과 연결할 기기 모두에 Tailscale을 설치하고 같은 계정으로 로그인한다. 관리 화면의 DNS에서 MagicDNS와 HTTPS Certificates를 켠다. 인증서를 만들면 그 맥의 이름과 네트워크 이름이 공개 인증서 기록에 남는다.
+2. 서버 실행 파일을 둔다. 릴리스에 `orbit-mem-server-<판>-darwin-<arm64|amd64>.tar.gz`가 있으면 받아서 `~/.local/bin`에 넣는다. 0.27.0에는 맥용 묶음이 없으니 Go로 짓는다.
+
+   ```bash
+   mkdir -p ~/.local/bin
+   GOBIN=~/.local/bin go install github.com/crispebble/orbit-mem/cmd/orbit-mem-server@v0.27.0
+   ```
+
+3. 로그인하면 저절로 켜지게 한다. 맥용 묶음에 든 `com.orbit-mem.server.plist`를 쓰거나 첫 줄로 받는다.
+
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/crispebble/orbit-mem/main/deploy/com.orbit-mem.server.plist
+   mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+   mkdir -p -m 700 ~/.orbit-mem-server
+   sed "s|__HOME__|$HOME|g" com.orbit-mem.server.plist > ~/Library/LaunchAgents/com.orbit-mem.server.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.orbit-mem.server.plist
+   curl http://127.0.0.1:8377/healthz                  # {"ok":true}
+   ```
+
+4. Tailscale 안에서만 닿는 HTTPS 주소를 연다. 다시 켜도 이어진다.
+
+   ```bash
+   tailscale serve --bg --https=443 http://127.0.0.1:8377
+   tailscale serve status                              # https://<맥 이름>.<네트워크>.ts.net
+   ```
+
+5. 아래 「계정을 만들고 기기를 연결」을 따른다. 서버 주소는 위의 `https://….ts.net`이고, 관리 명령에는 `--data ~/.orbit-mem-server`를 붙인다. 서버인 맥 자신은 `orbit-mem connect http://localhost:8377`로 연결해도 된다.
+
+- `tailscale serve`를 쓴다. `tailscale funnel`은 인터넷 전체에 여는 명령이다.
+- 맥이 잠들면 서버도 멈춘다. 시스템 설정의 「에너지」에서 자동으로 잠자지 않게 한다.
+- 맥을 다시 켠 뒤에는 한 번 로그인해야 서버와 Tailscale 앱이 켜진다.
+- 기록은 `~/Library/Logs/orbit-mem-server.log`에 남는다. 멈추려면 `launchctl bootout gui/$(id -u)/com.orbit-mem.server`를 돌린다.
+- 새 판은 실행 파일을 바꾼 뒤 `launchctl kickstart -k gui/$(id -u)/com.orbit-mem.server`로 다시 켠다.
 
 ## 계정을 만들고 기기를 연결
 
