@@ -120,6 +120,14 @@ func TestPick_고른_것을_고르고_옮긴다(t *testing.T) {
 					stay = append(stay, id)
 				}
 			}
+			if at.moved != nil { // 고른 것은 한 번만 말하고, 곧 옮기면서 「있던 곳에 있다」고 하지 않는다
+				out := s.out.String()
+				line := choiceLine(at.choice)
+				if n := strings.Count(out, line); n != 1 || strings.Contains(out, i18n.T("cli.cloud.choice.from_now")) ||
+					!strings.Contains(out, line+"\n"+i18n.T("cli.cloud.push.plan", len(at.moved))) {
+					t.Errorf("고른 말 %d번: %s", n, out)
+				}
+			}
 			if got := left(t); !slices.Equal(got, sorted(stay...)) {
 				t.Errorf("남은 것 %v, want %v", got, stay)
 			}

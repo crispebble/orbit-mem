@@ -280,8 +280,9 @@ func (a *app) pick(ctx context.Context, d cloud.Dir, keys *typed) error {
 }
 
 // keepThere is cloud add followed by cloud push, without the question of the push: the person has just answered one.
+// What was chosen is told once, by the push, and nothing says that the memories there are stay where they are.
 func (a *app) keepThere(ctx context.Context, d cloud.Dir, all bool, names []string) error {
-	if err := a.cloudChoose(d, true, all, false, names, false); err != nil {
+	if _, err := a.choose(d, true, all, false, names); err != nil {
 		return err
 	}
 	err := a.cloudPush(ctx, d, true, false, false)
@@ -531,15 +532,15 @@ type cloudStatus struct {
 	Unpushed int    `json:"unpushed,omitempty"`
 }
 
-// cloudChoose adds to or takes from what new memories go to the server. With nothing named it is the repository of this
-// folder.
-func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+// choose adds to or takes from what new memories go to the server, and gives what is chosen then. With nothing named it
+// is the repository of this folder. Only a connection that may write can add.
+func (a *app) choose(d cloud.Dir, add, all, personal bool, names []string) (cloud.Choice, error) {
 	if _, err := connected(d); err != nil {
-		return err
+		return cloud.Choice{}, err
 	}
 	if add {
 		if err := mustWrite(context.Background(), d); err != nil {
-			return err
+			return cloud.Choice{}, err
 		}
 	}
 	if len(names) == 0 && !all && !personal {
@@ -552,7 +553,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 			scope, ok = sessionProject().Scope, true
 		}
 		if !ok || add && !cloud.Choosable(scope) {
-			return fmt.Errorf("%w: %s", cloud.ErrScope, name)
+			return cloud.Choice{}, fmt.Errorf("%w: %s", cloud.ErrScope, name)
 		}
 		if name := place.ProductOf(scope); add && name != "" {
 			if _, known := productsOf()[name]; !known {
@@ -561,7 +562,7 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		scopes = append(scopes, scope)
 	}
-	c, err := d.Choose(func(c *cloud.Choice) error {
+	return d.Choose(func(c *cloud.Choice) error {
 		if all {
 			c.All = add
 		}
@@ -575,6 +576,11 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 		}
 		return nil
 	})
+}
+
+// cloudChoose is choose, said to the person.
+func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
+	c, err := a.choose(d, add, all, personal, names)
 	if err != nil {
 		return err
 	}
