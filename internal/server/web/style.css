@@ -243,8 +243,8 @@ button, .button, .end, .access > * {
 
 /* 연결 목록 */
 
-.page-connections main { place-items: start center; padding-top: 4rem; }
-.page-connections .column { max-width: 39rem; }
+.wide main { place-items: start center; padding-top: 4rem; }
+.wide .column { max-width: 39rem; }
 .page-connections .lead { margin-top: .125rem; }
 .part { margin-top: 1.75rem; font-size: .875rem; font-weight: 600; }
 .part ~ .command { margin-top: .5rem; }
@@ -278,8 +278,55 @@ details[open] summary::before { transform: rotate(45deg); }
 details li { padding: .25rem 0 .25rem 1.25rem; }
 details .name { font-weight: 500; }
 
+/* 로그인한 화면의 메뉴 */
+
+.menu { display: flex; flex-wrap: wrap; gap: .125rem; margin: 0 0 1.5rem -.625rem; }
+.menu a { display: inline-flex; align-items: center; min-height: var(--small); padding: 0 .625rem; border-radius: 7px; color: var(--muted); font-weight: 500; text-decoration: none; }
+.menu a:hover { background: var(--hover); color: var(--text); }
+.menu a[aria-current] { background: var(--track); color: var(--text); font-weight: 600; }
+.count { display: inline-grid; place-items: center; min-width: 1.125rem; height: 1.125rem; margin-left: .375rem; padding: 0 .3125rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: .6875rem; font-weight: 600; }
+.menu + .notice { margin: 0 0 1.5rem; }
+
+/* 사용자, 설정, 내 계정 */
+
+.wide form.narrow { max-width: 24rem; }
+.narrow fieldset + label:first-of-type { margin-top: 1rem; }
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.heading.part h2 { font-size: .875rem; font-weight: 600; }
+.people, .deeds { border-bottom: 1px solid var(--line); }
+.people { margin-top: .5rem; }
+.deeds { margin-top: 1.25rem; }
+.people > li, .deeds > li { display: flex; align-items: center; gap: .75rem; padding: .8125rem 0; border-top: 1px solid var(--line); }
+.people .about > *, .deeds small { margin-top: .125rem; }
+.people .about > .name { margin: 0; }
+.said { color: var(--text); }
+/* 줄의 단추는 어느 것이든 폭이 같다: 나란한 것도 위아래의 것도. 글의 길이를 따르지 않는다. */
+.wide { --action: 6.5rem; }
+.people .do { display: grid; flex: none; grid-auto-flow: column; grid-auto-columns: var(--action); gap: .375rem; }
+.people .do form, .deeds form { display: flex; margin: 0; }
+.heading > .button, .deeds > li > .button, .deeds form { width: var(--action); }
+.heading > .button, .people .do a, .people .do button, .deeds > li > .button, .deeds button { flex: none; box-shadow: inset 0 0 0 1px var(--edge); color: var(--text); }
+.heading > .button:hover, .people .do a:hover, .people .do button:hover, .deeds > li > .button:hover, .deeds button:hover { background: var(--hover); }
+.people .do .yes { background: var(--accent); box-shadow: none; color: var(--on-accent); font-weight: 600; }
+.people .do .yes:hover { background: var(--accent-hover); }
+.people .do form > button, .deeds form > button { flex: 1; }
+.off .name, .off .sign { color: var(--muted); }
+.chosen { max-height: 16rem; margin-top: 1rem; padding: .25rem .75rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.chosen li { padding: .375rem 0; }
+.chosen li + li { border-top: 1px solid var(--line); }
+.back { text-align: left; }
+.back a { padding: 0; }
+.unit { display: flex; align-items: center; gap: .5rem; }
+.unit input:not([type=radio], [type=checkbox], [type=hidden]) { max-width: 8rem; }
+.unit span { color: var(--muted); }
+.actions.one { grid-auto-columns: minmax(8rem, max-content); }
+.wide .actions:not(.one) { max-width: 24rem; }
+.wide form.narrow + .aside { max-width: 24rem; }
+.notice.warn { background: var(--danger-wash); }
+
 /* 손가락: 보이는 것보다 넓게 받는다. 44px보다 작게 보이는 것만이다. */
 @media (pointer: coarse) {
+  .menu a, .heading > .button, .people .do a, .people .do button, .deeds > li > .button, .deeds button { min-height: 2.75rem; }
   .check { min-height: 2.75rem; align-items: center; }
   .access > :not(span), .end, .account button { position: relative; }
   .access > :not(span)::after, .end::after, .account button::after { content: ""; position: absolute; inset: 50% 0 auto; height: 2.75rem; transform: translateY(-50%); }
@@ -288,28 +335,32 @@ details .name { font-weight: 500; }
 /* 목록은 폭이 있어야 읽힌다: 그림을 접고 남색 면을 머리띠로 쓴다. */
 @media (max-width: 68.75rem) {
   .of-one .label, .hub { font-size: 21px; }
-  .page-connections { display: block; }
-  .page-connections .stage { position: relative; top: 0; height: 4rem; margin: .75rem .75rem 0; }
-  .page-connections .top { min-height: 4rem; }
-  .page-connections .map { display: none; }
-  .page-connections main { padding: 2rem 1.5rem 3rem; }
-  .page-connections .column { max-width: 44rem; }
+  .wide { display: block; }
+  .wide .stage { position: relative; top: 0; height: 4rem; margin: .75rem .75rem 0; }
+  .wide .top { min-height: 4rem; }
+  .wide .map, .wide .orbit { display: none; }
+  .wide main { padding: 2rem 1.5rem 3rem; }
+  .wide .column { max-width: 44rem; }
 }
 
 @media (max-width: 43.75rem) {
   body { display: block; }
-  .stage, .page-connections .stage { position: relative; top: 0; height: 13.5rem; margin: 0; border-radius: 0; }
-  .page-connections .stage, .page-connections .top { height: 3.75rem; min-height: 0; }
+  .stage, .wide .stage { position: relative; top: 0; height: 13.5rem; margin: 0; border-radius: 0; }
+  .wide .stage, .wide .top { height: 3.75rem; min-height: 0; }
   .orbit { width: auto; height: 7.75rem; max-height: none; margin-top: 1.75rem; }
   .orbit.one { width: auto; height: 10.25rem; margin-top: 2.5rem; }
   .of-one .label, .hub { font-size: 28px; }
   .hub { transform: translateY(8px); }
-  main, .page-connections main { padding: 1.5rem 1.25rem 2.25rem; }
-  .column, .page-connections .column { max-width: 28rem; }
+  main, .wide main { padding: 1.5rem 1.25rem 2.25rem; }
+  .column, .wide .column { max-width: 28rem; }
   h1 { font-size: 1.375rem; }
   .connections > li { flex-wrap: wrap; align-items: flex-start; gap: .625rem .75rem; padding: .875rem 0; }
   .about { flex-basis: calc(100% - 3rem); }
   .change { flex: 1; justify-content: space-between; padding-left: 3rem; }
+  .people > li:not(.ask) .about, .deeds .about { flex-basis: 0; }
+  .people > .ask { flex-wrap: wrap; }
+  .ask .do { flex: 1; padding-left: 3rem; }
+  .people .ask .do { grid-auto-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -323,7 +374,8 @@ details .name { font-weight: 500; }
 
 /* 고대비 모드는 바탕색과 그림자를 지운다: 고른 것과 버튼을 테두리로 그린다. */
 @media (forced-colors: active) {
-  .actions > *, .access > *, .end, .account button { border: 1px solid ButtonBorder; }
+  .actions > *, .access > *, .end, .account button, .people .do a, .people .do button, .deeds button, .deeds .button, .heading > .button, .count { border: 1px solid ButtonBorder; }
+  .menu a[aria-current] { border: 2px solid Highlight; }
   .access > span, .choice:has(:checked), .connections > li:target { border: 2px solid Highlight; }
   .ring, .computer, .link-ended .computer { stroke: CanvasText; }
   .seat, .link-ended .seat { fill: Canvas; stroke: CanvasText; stroke-width: 2; }

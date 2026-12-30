@@ -1,0 +1,14 @@
+{{define "main"}}<h1>{{.T "web.add.title"}}</h1>
+<p class="lead">{{.T "web.add.lead"}}</p>
+<form class="narrow" method="post" action="/users/new">
+{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
+<label for="user">{{.T "web.field.user"}}</label>
+<input id="user" name="user" value="{{.Data.Name}}" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus{{if eq .Field "user"}} aria-invalid="true" aria-describedby="form-error"{{end}}>
+{{if eq .Field "user"}}{{template "error" .}}{{end}}
+<div class="actions">
+<a class="button" href="/users">{{.T "web.cancel"}}</a>
+<button class="primary">{{.T "web.users.add"}}</button>
+</div>
+</form>
+{{if .Data.TakenID}}<p class="aside"><a href="/users/{{.Data.TakenID}}"><span>{{template "phrase" .Data.Open}}</span></a></p>
+{{end}}{{end}}

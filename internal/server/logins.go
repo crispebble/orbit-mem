@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -345,6 +346,9 @@ func (a *Accounts) newHash(password string, ready func() error) (string, error) 
 // of the account end, with every password code and consent code that was made for it; this one and the connections go on.
 // ErrBadPassword and ErrNoSession. Nothing was changed when an error is given, also when the password or the session changed
 // meanwhile.
+//
+// The same change sent twice is one change: when the session that just made it asks for it again, with the password it had
+// before, nil is given and nothing changes, though the try counted as any wrong one does.
 func (a *Accounts) ChangePassword(token, now, password, address string) error {
 	u, err := a.Session(token)
 	if err != nil {
@@ -353,7 +357,20 @@ func (a *Accounts) ChangePassword(token, now, password, address string) error {
 	if password, err = newPassword(u.Name, password); err != nil { // 새것이 규칙에 맞지 않으면 지금 것을 틀렸다고 세지 않는다
 		return err
 	}
-	got, err := a.checkPassword(nameKey(u.Name), now, address)
+	err = a.replacePassword(token, u.Name, now, password, address)
+	if errors.Is(err, ErrBadLogin) {
+		if again, failed := a.sentAgain(token, u, now, password); failed != nil {
+			return failed
+		} else if again {
+			return nil
+		}
+	}
+	return err
+}
+
+// replacePassword is ChangePassword of the account called name, once: password is the new one in its kept form.
+func (a *Accounts) replacePassword(token, name, now, password, address string) error {
+	got, err := a.checkPassword(nameKey(name), now, address)
 	if err != nil {
 		return err
 	}
@@ -369,8 +386,78 @@ func (a *Accounts) ChangePassword(token, now, password, address string) error {
 		if err := stillChecked(tx, u.ID, got.checked); err != nil {
 			return err
 		}
-		return a.putPassword(tx, u.ID, hash, token)
+		var before string
+		if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=?`, u.ID).Scan(&before); err != nil {
+			return err
+		}
+		if err := a.putPassword(tx, u.ID, hash, token); err != nil {
+			return err
+		}
+		a.changed.keep(u.ID, passwordChange{hashOf(token), before, hash}) // 커밋하지 못하면 after가 저장된 것과 달라 쓰이지 않는다
+		return nil
 	})
+}
+
+// passwordChange is the last change of the password of an account by ChangePassword: the session that made it, and the
+// password as it was kept before and after.
+type passwordChange struct{ session, before, after string }
+
+// passwordChanges holds them, one for each account, in this process only: a request is sent twice within moments.
+type passwordChanges struct {
+	mu   sync.Mutex
+	last map[string]passwordChange // 계정의 id로
+}
+
+func (c *passwordChanges) keep(user string, change passwordChange) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.last == nil {
+		c.last = map[string]passwordChange{}
+	}
+	c.last[user] = change
+}
+
+func (c *passwordChanges) of(user string) (passwordChange, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change, ok := c.last[user]
+	return change, ok
+}
+
+// sentAgain says whether the session token already changed the password of u from now to password. 옛 비밀번호까지 맞아야 한다:
+// 새것만 보면 지금 비밀번호 칸과 새 칸으로 한 번에 두 번 맞혀 볼 수 있다. 잠긴 이름에는 답하지 않는다.
+func (a *Accounts) sentAgain(token string, u User, now, password string) (bool, error) {
+	change, ok := a.changed.of(u.ID)
+	if !ok || change.session != hashOf(token) {
+		return false, nil
+	}
+	if locked, err := a.lockedName(a.db, nameKey(u.Name)); err != nil || locked {
+		return false, err
+	}
+	var stored string
+	err := a.db.QueryRow(`SELECT password_hash FROM users WHERE id=? AND state='active'`, u.ID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && stored != change.after {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	now, usable := normalPassword(now)
+	if !usable {
+		return false, nil
+	}
+	release, err := a.hashes.take()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return a.hashes.matches(now, change.before) && a.hashes.matches(password, change.after), nil
+}
+
+// matches says whether password is that of kept, which newHash made. The caller holds a slot of take.
+func (h *hasher) matches(password, kept string) bool {
+	salt, want, known := readPHC(kept)
+	return known && subtle.ConstantTimeCompare(h.derive([]byte(password), salt), want) == 1
 }
 
 // putPassword keeps hash as the password of user, and ends what came from the one before: every web session but that of the

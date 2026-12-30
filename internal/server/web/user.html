@@ -1,0 +1,22 @@
+{{define "main"}}<h1><bdi>{{.Data.Name}}</bdi></h1>
+<p class="meta">{{.Data.Facts}}</p>
+{{template "notices" .}}
+{{if .Data.Waiting}}<p class="lead said">{{if .Data.Request.Note}}<bdi>{{.Data.Request.Note}}</bdi>{{else}}{{.T "web.users.no_note"}}{{end}}</p>
+<p class="meta">{{.Data.Request.Facts}}</p>
+<p class="hint">{{.T "web.users.no_mail"}}</p>
+<div class="actions">
+<a class="button" href="/users/{{.Data.ID}}/deny">{{.T "web.users.deny"}}</a>
+<button class="primary" form="approve">{{.T "web.users.approve"}}</button>
+</div>
+<form id="approve" method="post" action="/users/{{.Data.ID}}/approve"></form>
+{{else}}<ul class="deeds">
+<li><div class="about"><h2 class="name">{{.T "web.user.connections" .Data.Connections}}</h2>{{if .Data.LastUsed}}<small>{{.Data.LastUsed}}</small>{{end}}</div></li>
+<li><div class="about"><h2 class="name">{{.T "web.user.password"}}</h2>
+<small>{{if .Data.Self}}{{.T "web.user.password_self"}}{{else if .Data.Stopped}}{{.T "web.problem.link_stopped"}}{{else if .Data.Admin}}{{.T "web.problem.link_admin"}}{{else}}{{template "phrase" .Data.LinkNote}}{{end}}</small></div>
+{{if .Data.Self}}<a class="button" href="/account">{{.T "web.menu.account"}}</a>{{else if .Data.Linkable}}<a class="button" href="/users/{{.Data.ID}}/link">{{.T "web.link.submit"}}</a>{{end}}</li>
+<li><div class="about"><h2 class="name">{{if .Data.Stopped}}{{.T "web.user.resume"}}{{else}}{{.T "web.user.stop"}}{{end}}</h2>
+<small>{{if .Data.Self}}{{.T "web.problem.stop_self"}}{{else if .Data.Stopped}}{{.T "web.user.resume_hint"}}{{else}}{{.T "web.user.stop_hint"}}{{end}}</small></div>
+{{if .Data.Stopped}}<form method="post" action="/users/{{.Data.ID}}/resume"><button>{{.T "web.user.resume_submit"}}</button></form>{{else if .Data.Stoppable}}<a class="button" href="/users/{{.Data.ID}}/stop">{{.T "web.user.stop_submit"}}</a>{{end}}</li>
+</ul>
+{{end}}<p class="aside back"><a href="/users">{{.T "web.users.back"}}</a></p>
+{{end}}

@@ -13,7 +13,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, consent.go에 있다.
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, web_admin.go,
+// consent.go에 있다.
 //
 // 지키는 것:
 //   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
@@ -36,7 +37,8 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
+		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
@@ -54,6 +56,16 @@ type view struct {
 	Error   string
 	Field   string // Error가 가리키는 칸. 비면 폼 전체의 것
 	Data    any
+	Menu    *menu  // 웹 로그인이 있는 화면에만 있다
+	Disk    string // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	Wide    bool   // 목록이나 긴 폼이 있어 글의 자리를 넓힌다
+}
+
+// menu is the menu of a logged-in page.
+type menu struct {
+	Admin   bool
+	Section string // 지금 있는 곳
+	Waiting int    // 승인을 기다리는 가입 요청
 }
 
 // T is the text of key in the language of the page.
@@ -68,6 +80,10 @@ func (v *view) Around(key string) [2]string {
 func newView(r *http.Request, title string) *view {
 	v := &view{Lang: pageLang(r.Header.Get("Accept-Language"))}
 	v.Title = v.T(title)
+	if who, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
+		v.User, v.Disk = who.name, who.disk
+		v.Menu = &menu{who.admin, who.section, who.waiting}
+	}
 	return v
 }
 
@@ -136,6 +152,7 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 				return
 			}
 			id.User = u.ID // 연결이 아니다: 권한이 비어 있어 공간을 열지 못한다
+			r = s.withViewer(r, u)
 		}
 		rt.handle(w, r, id)
 	}

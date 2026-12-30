@@ -227,10 +227,6 @@ func (s *Server) start() startData {
 
 // connections is the list: the connection used last first, the ended ones apart.
 func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity) {
-	u, ok := s.signedIn(w, r) // 이름을 보이려고 다시 읽는다
-	if !ok {
-		return
-	}
 	ds, err := s.accounts.Devices(id.User)
 	if err != nil {
 		s.showServerError(w, r, err)
@@ -256,7 +252,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 			data.Active = append(data.Active, c)
 		}
 	}
-	v.User, v.Data, v.Drawing = u.Name, data, drawConnections(data.Active)
+	v.Data, v.Drawing, v.Wide = data, drawConnections(data.Active), true
 	s.show(w, http.StatusOK, "connections", v)
 }
 

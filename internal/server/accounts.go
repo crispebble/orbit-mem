@@ -145,11 +145,12 @@ type Accounts struct {
 	dir string // 데이터 폴더. 계정을 지울 때 기억의 폴더도 지운다(admin.go)
 	Now func() time.Time
 
-	hashes     *hasher // logins.go
-	attempts   limiter // 주소마다. logins.go
-	signups    limiter // 주소마다. signup.go
-	allSignups limiter // 서버 전체의 키 하나. signup.go
-	renamed    int     // Renamed
+	hashes     *hasher         // logins.go
+	attempts   limiter         // 주소마다. logins.go
+	signups    limiter         // 주소마다. signup.go
+	allSignups limiter         // 서버 전체의 키 하나. signup.go
+	changed    passwordChanges // 두 번 온 비밀번호 바꾸기를 가린다. logins.go
+	renamed    int             // Renamed
 }
 
 // Renamed is how many accounts the upgrade that opened a gave a number behind their name, because another account had the
