@@ -10,4 +10,5 @@
 <button class="primary">{{.T "web.users.add"}}</button>
 </div>
 </form>
-{{end}}
+{{if .Data.TakenID}}<p class="aside"><a href="/users/{{.Data.TakenID}}"><span>{{template "phrase" .Data.Open}}</span></a></p>
+{{end}}{{end}}

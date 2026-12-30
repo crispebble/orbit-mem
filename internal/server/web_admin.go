@@ -271,7 +271,11 @@ func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	s.show(w, http.StatusOK, "users", v)
 }
 
-type addUserData struct{ Name string }
+type addUserData struct {
+	Name    string
+	TakenID string // 그 아이디를 이미 쓰는 계정
+	Open    phrase // 그 계정의 관리 화면으로 가는 글
+}
 
 func (s *Server) addUserPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	v := newView(r, "web.add.title")
@@ -291,9 +295,28 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request, _ Identity) {
 			err = errUserName
 		}
 		v := newView(r, "web.add.title")
-		v.Data = addUserData{name}
+		v.Data = addUserData{Name: name}
+		if errors.Is(err, ErrUserExists) {
+			if taken, ok := s.accountNamed(name); ok {
+				v.Data = addUserData{name, taken.ID, v.phrase("web.add.open_taken", taken.Name)}
+			}
+		}
 		s.showForm(w, r, "adduser", v, err)
 	}
+}
+
+// accountNamed is the account that holds the username name.
+func (s *Server) accountNamed(name string) (User, bool) {
+	users, err := s.accounts.Users()
+	if err != nil {
+		s.log.Printf("error %v", err) // 가는 길 없이 까닭만 보인다
+		return User{}, false
+	}
+	i := slices.IndexFunc(users, func(u User) bool { return nameKey(u.Name) == nameKey(name) })
+	if i < 0 {
+		return User{}, false
+	}
+	return users[i], true
 }
 
 type linkData struct {
@@ -599,9 +622,27 @@ func (s *Server) stopped(w http.ResponseWriter, r *http.Request, notice string, 
 	}
 }
 
-type settingsData struct {
+// settingsValues are the three fields of the settings page, as typed. Storage is in MB.
+type settingsValues struct {
 	Signup            Signup
-	Accounts, Storage string // 친 그대로. Storage는 MB
+	Accounts, Storage string
+}
+
+// settingsData is what the fields hold and, in Was, what they held when the page was opened. The form sends both: only what a
+// person changed is saved.
+type settingsData struct {
+	settingsValues
+	Was settingsValues
+}
+
+func shownSettingsData(now Settings) settingsData {
+	v := settingsValues{now.Signup, strconv.Itoa(now.MaxAccounts), strconv.FormatInt(now.MaxBytes>>20, 10)}
+	return settingsData{v, v}
+}
+
+func (s *Server) showSettings(w http.ResponseWriter, v *view, status int, d settingsData) {
+	v.Data, v.Wide = d, true
+	s.show(w, status, "settings", v)
 }
 
 func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, _ Identity) {
@@ -614,60 +655,88 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, _ Identity
 	if r.URL.Query().Get("notice") == "saved" {
 		v.Notice = []string{v.T("web.settings.saved")}
 	}
-	v.Data = settingsData{now.Signup, strconv.Itoa(now.MaxAccounts), strconv.FormatInt(now.MaxBytes>>20, 10)}
-	v.Wide = true
-	s.show(w, http.StatusOK, "settings", v)
+	s.showSettings(w, v, http.StatusOK, shownSettingsData(now))
 }
 
+// saveSettingsPage saves the fields a person changed. The others stay as they are now, whatever the page showed: another
+// admin or a command may have changed them since. A field changed both here and elsewhere, to two values, saves nothing.
 func (s *Server) saveSettingsPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	form := r.PostForm
-	in := settingsData{Signup(form.Get("signup")), form.Get("accounts"), form.Get("storage")}
-	signup, err := ParseSignup(string(in.Signup))
-	if err != nil { // 화면이 보내지 않는 값이다
+	read := func(prefix string) settingsValues {
+		return settingsValues{Signup(form.Get(prefix + "signup")), form.Get(prefix + "accounts"), form.Get(prefix + "storage")}
+	}
+	in := settingsData{read(""), read("was_")}
+	number := func(text string) (int64, error) { return strconv.ParseInt(strings.TrimSpace(text), 10, 64) }
+	signup, errSignup := ParseSignup(string(in.Signup))
+	wasSignup, errWasSignup := ParseSignup(string(in.Was.Signup))
+	wasAccounts, errWasAccounts := number(in.Was.Accounts)
+	wasStorage, errWasStorage := number(in.Was.Storage)
+	if errors.Join(errSignup, errWasSignup, errWasAccounts, errWasStorage) != nil { // 화면이 보내지 않는 값이다
 		s.showProblem(w, r, http.StatusBadRequest, "web.problem.form_bad")
 		return
 	}
-	now, err := s.accounts.Settings()
-	if err != nil {
-		s.showServerError(w, r, err)
+	accounts, badAccounts := number(in.Accounts)
+	storage, badStorage := number(in.Storage)
+	setSignup := signup != wasSignup
+	setAccounts := badAccounts != nil || accounts != wasAccounts
+	// 올리면서 정해 둔 용량은 범위를 넘거나 MB로 떨어지지 않을 수 있다: 바꾸지 않았으면 보지도 적지도 않는다
+	setStorage := badStorage != nil || storage != wasStorage
+
+	refuse := func(field, key string) {
+		v := newView(r, "web.settings.title")
+		v.Error, v.Field = v.T(key), field
+		s.showSettings(w, v, http.StatusUnprocessableEntity, in)
+	}
+	// 범위를 먼저 보아야 아래의 곱셈이 넘치지 않는다
+	if setAccounts && (badAccounts != nil || accounts < leastAccounts || accounts > mostAccounts) {
+		refuse("accounts", "web.err.limit_accounts")
 		return
 	}
-	accounts, badAccounts := strconv.Atoi(strings.TrimSpace(in.Accounts))
-	storage, badStorage := strconv.ParseInt(strings.TrimSpace(in.Storage), 10, 64)
-	field := ""
-	switch {
-	case badAccounts != nil || accounts < leastAccounts || accounts > mostAccounts:
-		field = "accounts"
-	// 올리면서 정해 둔 용량은 범위를 넘을 수 있다: 보인 그대로면 보지 않고 두 번 바꾸지도 않는다. 범위를 먼저 보아야 곱셈이 넘치지 않는다
-	case badStorage != nil || storage != now.MaxBytes>>20 && (storage < leastBytes>>20 || storage > mostBytes>>20):
-		field = "storage"
-	default:
-		err = s.accounts.ChangeSettings(s.sessionToken(r), func(next *Settings) {
-			next.Signup, next.MaxAccounts = signup, accounts
-			if storage != next.MaxBytes>>20 {
-				next.MaxBytes = storage << 20
-			}
-		})
-		switch {
-		case err == nil:
-			http.Redirect(w, r, "/settings?notice=saved", http.StatusSeeOther)
-			return
-		case s.refusedAdmin(w, r, err):
-			return
-		case errors.Is(err, ErrBadLimit): // 그사이 다른 곳에서 바꿨다
-			field = "storage"
-		default:
-			s.showServerError(w, r, err)
-			return
+	if setStorage && (badStorage != nil || storage < leastBytes>>20 || storage > mostBytes>>20) {
+		refuse("storage", "web.err.limit_storage")
+		return
+	}
+
+	var moved []string // 그사이 다른 곳에서 바뀌어 겹친 칸의 이름
+	var now Settings
+	err := s.accounts.ChangeSettings(s.sessionToken(r), func(next *Settings) {
+		now = *next
+		if setSignup && next.Signup != wasSignup && next.Signup != signup {
+			moved = append(moved, "web.signup.how")
 		}
+		if held := int64(next.MaxAccounts); setAccounts && held != wasAccounts && held != accounts {
+			moved = append(moved, "web.settings.name_accounts")
+		}
+		if held := next.MaxBytes >> 20; setStorage && held != wasStorage && held != storage {
+			moved = append(moved, "web.settings.name_storage")
+		}
+		if len(moved) > 0 {
+			return // 아무것도 고치지 않으면 아무것도 적지 않는다
+		}
+		if setSignup {
+			next.Signup = signup
+		}
+		if setAccounts {
+			next.MaxAccounts = int(accounts)
+		}
+		if setStorage && next.MaxBytes>>20 != storage {
+			next.MaxBytes = storage << 20
+		}
+	})
+	switch {
+	case s.refusedAdmin(w, r, err):
+	case err != nil:
+		s.showServerError(w, r, err)
+	case len(moved) > 0:
+		v := newView(r, "web.settings.title")
+		for i, key := range moved {
+			moved[i] = v.T(key)
+		}
+		v.Error = v.T("web.err.settings_moved", strings.Join(moved, ", "))
+		s.showSettings(w, v, http.StatusConflict, shownSettingsData(now))
+	default:
+		http.Redirect(w, r, "/settings?notice=saved", http.StatusSeeOther)
 	}
-	v := newView(r, "web.settings.title")
-	v.Error, v.Field = v.T("web.err.limit_accounts"), field
-	if field == "storage" {
-		v.Error = v.T("web.err.limit_storage")
-	}
-	v.Data, v.Wide = in, true
-	s.show(w, http.StatusUnprocessableEntity, "settings", v)
 }
 
 func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, v *view, status int) {

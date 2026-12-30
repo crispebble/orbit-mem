@@ -3,6 +3,7 @@
 {{template "notices" .}}
 {{if .Data.Waiting}}<p class="lead said">{{if .Data.Request.Note}}<bdi>{{.Data.Request.Note}}</bdi>{{else}}{{.T "web.users.no_note"}}{{end}}</p>
 <p class="meta">{{.Data.Request.Facts}}</p>
+<p class="hint">{{.T "web.users.no_mail"}}</p>
 <div class="actions">
 <a class="button" href="/users/{{.Data.ID}}/deny">{{.T "web.users.deny"}}</a>
 <button class="primary" form="approve">{{.T "web.users.approve"}}</button>

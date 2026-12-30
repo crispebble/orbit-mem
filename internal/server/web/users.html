@@ -7,6 +7,7 @@
 <h2>{{.T "web.users.requests" (len .Data.Requests)}}</h2>
 <a class="end" href="/users/deny-all">{{.T "web.users.deny_all"}}</a>
 </div>
+<p class="hint">{{.T "web.users.no_mail"}}</p>
 <ul class="people">
 {{range .Data.Requests}}<li class="ask">
 <span class="sign" aria-hidden="true"><svg viewBox="-20 -20 40 40">{{template "letter" .}}</svg></span>

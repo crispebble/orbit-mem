@@ -1,6 +1,10 @@
 {{define "main"}}<h1>{{.T "web.settings.title"}}</h1>
 <p class="lead">{{.T "web.settings.lead"}}</p>
 {{template "notices" .}}<form class="narrow" method="post" action="/settings">
+<input type="hidden" name="was_signup" value="{{.Data.Was.Signup}}">
+<input type="hidden" name="was_accounts" value="{{.Data.Was.Accounts}}">
+<input type="hidden" name="was_storage" value="{{.Data.Was.Storage}}">
+{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <fieldset>
 <legend>{{.T "web.signup.how"}}</legend>
 <label class="choice"><input type="radio" name="signup" value="closed"{{if eq .Data.Signup "closed"}} checked{{end}} required><span><strong>{{.T "web.signup.closed"}}</strong><small>{{.T "web.signup.closed_hint"}}</small></span></label>

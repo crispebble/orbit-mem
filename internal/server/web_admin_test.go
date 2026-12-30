@@ -405,7 +405,7 @@ func TestSettingsPage_가입_방식과_한계를_바꾼다(t *testing.T) {
 	o, c := adminPages(t)
 	wantPage(t, o.get("/settings", c), 200, "<h1>설정</h1>", "저장하면 바로 적용됩니다.", `value="request" checked`, `name="accounts" value="50"`, `name="storage" value="200"`)
 	save := func(signup, accounts, storage string) *httptest.ResponseRecorder {
-		return o.post("/settings", c, url.Values{"signup": {signup}, "accounts": {accounts}, "storage": {storage}})
+		return o.post("/settings", c, edited(shownSettings(t, o, c), "signup", signup, "accounts", accounts, "storage", storage))
 	}
 	w := save("open", "1", "10")
 	if w.Code != 303 {
@@ -450,7 +450,7 @@ func TestSettingsPage_그대로_둔_용량은_바꾸지_않는다(t *testing.T) 
 		t.Fatal(err)
 	}
 	wantPage(t, o.get("/settings", c), 200, `name="storage" value="200000"`)
-	if w := o.post("/settings", c, url.Values{"signup": {"open"}, "accounts": {"7"}, "storage": {"200000"}}); w.Code != 303 {
+	if w := o.post("/settings", c, edited(shownSettings(t, o, c), "signup", "open", "accounts", "7")); w.Code != 303 {
 		t.Fatal(w.Code, w.Body)
 	}
 	if got, err := o.accounts.Settings(); err != nil || got.MaxBytes != odd || got.MaxAccounts != 7 {
@@ -638,5 +638,228 @@ func TestUsersPage_계정_쉰_개와_대기_백_건도_보인다(t *testing.T) {
 	}
 	if left, err := o.accounts.Applicants(); err != nil || len(left) != 0 {
 		t.Fatal(len(left), err)
+	}
+}
+
+// shownSettings is the form of the settings page as it is opened now, sent as it is.
+func shownSettings(t *testing.T, o *oauth, c *http.Cookie) url.Values {
+	t.Helper()
+	body := o.get("/settings", c).Body.String()
+	form := url.Values{}
+	for _, m := range hiddenInput.FindAllStringSubmatch(body, -1) {
+		form.Set(m[1], m[2])
+	}
+	for _, m := range regexp.MustCompile(`<input type="radio" name="(signup)" value="([a-z]+)" checked|<input id="[a-z]+" name="(accounts|storage)" value="([0-9]*)"`).FindAllStringSubmatch(body, -1) {
+		form.Set(m[1]+m[3], m[2]+m[4])
+	}
+	for _, name := range []string{"signup", "accounts", "storage"} {
+		if form.Get(name) == "" || form.Get("was_"+name) != form.Get(name) {
+			t.Fatalf("%s: 화면에 %q, 함께 보내는 값 %q", name, form.Get(name), form.Get("was_"+name))
+		}
+	}
+	return form
+}
+
+// edited is form with the fields a person changed, given as name and value.
+func edited(form url.Values, changes ...string) url.Values {
+	out := url.Values{}
+	for k, v := range form {
+		out[k] = v
+	}
+	for i := 0; i < len(changes); i += 2 {
+		out.Set(changes[i], changes[i+1])
+	}
+	return out
+}
+
+// 화면을 연 사이 다른 관리자나 명령이 바꾼 것을 옛 화면이 되돌리지 않는다.
+func TestSettingsPage_옛_화면은_사람이_바꾼_칸만_바꾼다(t *testing.T) {
+	type values struct {
+		signup            Signup
+		accounts, storage int
+	}
+	start := values{SignupRequest, 50, 200}
+	for name, x := range map[string]struct {
+		elsewhere func(*Settings)
+		changes   []string
+		status    int
+		want      values
+		says      []string
+	}{
+		"가입을 닫은 뒤 용량만": {func(s *Settings) { s.Signup = SignupClosed }, []string{"storage", "300"}, 303,
+			values{SignupClosed, 50, 300}, nil},
+		"계정 수를 바꾼 뒤 가입 방식만": {func(s *Settings) { s.MaxAccounts = 7 }, []string{"signup", "open"}, 303,
+			values{SignupOpen, 7, 200}, nil},
+		"용량을 바꾼 뒤 계정 수만": {func(s *Settings) { s.MaxBytes = 500 << 20 }, []string{"accounts", "9"}, 303,
+			values{SignupRequest, 9, 500}, nil},
+		"아무것도 바꾸지 않고 저장": {func(s *Settings) { s.Signup, s.MaxAccounts, s.MaxBytes = SignupClosed, 7, 500<<20 }, nil, 303,
+			values{SignupClosed, 7, 500}, nil},
+		"같은 값으로 바꾼 칸": {func(s *Settings) { s.MaxAccounts = 9 }, []string{"accounts", "9"}, 303,
+			values{SignupRequest, 9, 200}, nil},
+		"가입 방식이 겹친다": {func(s *Settings) { s.Signup = SignupClosed }, []string{"signup", "open"}, 409,
+			values{SignupClosed, 50, 200}, []string{"가입 방식", `value="closed" checked`}},
+		"계정 수가 겹친다": {func(s *Settings) { s.MaxAccounts = 7 }, []string{"accounts", "9"}, 409,
+			values{SignupRequest, 7, 200}, []string{"계정 수", `name="accounts" value="7"`}},
+		"용량이 겹친다": {func(s *Settings) { s.MaxBytes = 500 << 20 }, []string{"storage", "300"}, 409,
+			values{SignupRequest, 50, 500}, []string{"저장 용량", `name="storage" value="500"`}},
+		"한 칸은 겹치고 한 칸은 겹치지 않는다": {func(s *Settings) { s.MaxAccounts = 7 }, []string{"accounts", "9", "storage", "300"}, 409,
+			values{SignupRequest, 7, 200}, []string{"계정 수", `name="accounts" value="7"`, `name="storage" value="200"`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, c := adminPages(t)
+			if err := o.accounts.SaveSettings(func(s *Settings) { s.MaxAccounts, s.MaxBytes = start.accounts, int64(start.storage)<<20 }); err != nil {
+				t.Fatal(err)
+			}
+			form := shownSettings(t, o, c)
+			if err := o.accounts.SaveSettings(x.elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			w := o.post("/settings", c, edited(form, x.changes...))
+			if w.Code != x.status {
+				t.Fatal(w.Code, w.Body)
+			}
+			if x.status == 409 {
+				wantPage(t, w, x.status, x.says...)
+				wantPage(t, w, 409, "저장하지 않았습니다")
+				// 지금 값을 보인 화면에서 다시 저장할 수 있다
+				for _, field := range []string{"signup", "accounts", "storage"} {
+					if !strings.Contains(w.Body.String(), `name="was_`+field+`"`) {
+						t.Error("was_" + field)
+					}
+				}
+			}
+			got, err := o.accounts.Settings()
+			if now := (values{got.Signup, got.MaxAccounts, int(got.MaxBytes >> 20)}); err != nil || now != x.want {
+				t.Errorf("%+v, 바라는 것 %+v (%v)", now, x.want, err)
+			}
+		})
+	}
+}
+
+// 틀린 값으로 다시 보인 화면은 처음에 본 값을 그대로 지닌다: 고쳐 보낼 때도 그 값과 견준다.
+func TestSettingsPage_다시_보인_화면도_처음_본_값과_견준다(t *testing.T) {
+	o, c := adminPages(t)
+	w := o.post("/settings", c, edited(shownSettings(t, o, c), "accounts", "0"))
+	wantPage(t, w, 422, `name="was_accounts" value="50"`, `name="was_signup" value="request"`, `name="was_storage" value="200"`)
+	wantPage(t, o.post("/settings", c, url.Values{"signup": {"open"}, "accounts": {"5"}, "storage": {"200"}}), 400)
+}
+
+// 승인을 알리는 메일이 없다는 것을 관리자가 승인하기 전과 뒤에 본다.
+func TestUsersPage_승인은_직접_알려야_한다고_말한다(t *testing.T) {
+	o, c := adminPages(t)
+	wantPage(t, o.get("/users", c), 200)
+	lacks(t, o.get("/users", c), "메일")
+	u := requested(t, o, "minji", "")
+	const before = "승인을 알리는 메일은 가지 않습니다. 승인한 뒤 직접 알려 주세요."
+	wantPage(t, o.get("/users", c), 200, before)
+	wantPage(t, o.get("/users/"+u.ID, c), 200, before)
+	w := o.post("/users/"+u.ID+"/approve", c, nil)
+	wantPage(t, o.get(w.Header().Get("Location"), c), 200, "가입을 승인했습니다", "직접 알려 주세요")
+}
+
+func TestAccountPage_같은_폼을_두_번_보내도_바뀐_것으로_답한다(t *testing.T) {
+	o, _ := adminPages(t)
+	member(t, o, "jun")
+	here, there := o.login("jun", goodPassword), o.login("jun", goodPassword)
+	const next = "새로 정하는 비밀번호입니다"
+	form := func(current, password string) url.Values {
+		return url.Values{"current": {current}, "password": {password}, "confirm": {password}}
+	}
+	failures := func() (n int) {
+		if err := o.accounts.db.QueryRow(`SELECT COALESCE(SUM(count), 0) FROM login_failures`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for range 2 {
+		if w := o.post("/account", here, form(goodPassword, next)); location(w) != "303 /account?notice=changed" {
+			t.Fatal(location(w), w.Body)
+		}
+	}
+	// 둘 다 틀리면 실패 하나다
+	n := failures()
+	wantPage(t, o.post("/account", here, form(wrongPassword, "그것도 아닌 비밀번호")), 403, "지금 비밀번호를 확인해 주세요")
+	if failures() != n+1 {
+		t.Error("실패", n, failures())
+	}
+	// 옛 비밀번호를 모르면 새 비밀번호를 맞혀도 알려 주지 않는다
+	wantPage(t, o.post("/account", here, form(wrongPassword, next)), 403, "지금 비밀번호를 확인해 주세요")
+	// 다른 로그인에서 온 것은 두 번 보낸 것이 아니다
+	other := o.login("jun", next)
+	wantPage(t, o.post("/account", other, form(goodPassword, next)), 403, "지금 비밀번호를 확인해 주세요")
+	lacks(t, o.get("/connections", there), "비밀번호를 바꿨습니다")
+	// 잠긴 뒤에는 두 번 보낸 것도 받지 않는다
+	for range 5 {
+		o.post("/account", other, form(wrongPassword, "그것도 아닌 비밀번호"))
+	}
+	wantPage(t, o.post("/account", here, form(goodPassword, next)), 403)
+}
+
+// 두 번 눌러 두 요청이 함께 와도 둘 다 바뀐 것이다.
+func TestAccountPage_함께_온_같은_폼도_둘_다_바뀐_것이다(t *testing.T) {
+	o, _ := adminPages(t)
+	member(t, o, "jun")
+	password := goodPassword
+	for i := range 3 {
+		here := o.login("jun", password)
+		next := fmt.Sprintf("새로 정하는 비밀번호 %d번", i)
+		done := make(chan error, 2)
+		for range 2 {
+			go func(current string) { done <- o.accounts.ChangePassword(here.Value, current, next, somewhere()) }(password)
+		}
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+		password = next
+	}
+}
+
+func TestUsersPage_이미_있는_이름을_추가하면_그_사용자로_가는_길을_보인다(t *testing.T) {
+	o, c := adminPages(t)
+	u := member(t, o, "jun")
+	for _, name := range []string{"jun", " JUN "} {
+		wantPage(t, o.post("/users/new", c, url.Values{"user": {name}}), 409, "이미 쓰는 아이디입니다", `href="/users/`+u.ID+`"`, "<bdi>jun</bdi>")
+	}
+	lacks(t, o.post("/users/new", c, url.Values{"user": {""}}), `href="/users/`+u.ID+`"`)
+}
+
+// 화면을 연 사이 상태가 바뀌었거나, 화면에 없는 요청을 보낸 경우다.
+func TestAdminPages_옛_화면에서_온_요청은_바뀐_것을_말한다(t *testing.T) {
+	o, c := adminPages(t)
+	approved, denied, waiting := requested(t, o, "minji", ""), requested(t, o, "jun", ""), requested(t, o, "seoyeon", "")
+	for _, u := range []User{approved, denied} {
+		wantPage(t, o.get("/users/"+u.ID+"/deny", c), 200)
+	}
+	if err := o.accounts.Approve(c.Value, approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.accounts.Deny(c.Value, []string{denied.ID}); err != nil {
+		t.Fatal(err)
+	}
+	before := o.rows()
+	for _, path := range []string{"/users/" + approved.ID + "/deny", "/users/" + denied.ID + "/deny", "/users/" + approved.ID + "/approve",
+		"/users/" + denied.ID + "/approve"} {
+		wantPage(t, o.post(path, c, nil), 409, "이미 처리한 가입 요청입니다", `href="/users"`)
+	}
+	const notYet = "승인을 기다리는 계정은 중지할 수 없습니다"
+	wantPage(t, o.get("/users/"+waiting.ID+"/stop", c), 409, notYet)
+	wantPage(t, o.post("/users/"+waiting.ID+"/stop", c, nil), 409, notYet)
+	wantPage(t, o.post("/users/"+waiting.ID+"/resume", c, nil), 409, notYet)
+	wantPage(t, o.post("/users/"+denied.ID+"/stop", c, nil), 404, "그런 계정이 없습니다")
+	sameRows(t, "옛 화면", before, o.rows())
+}
+
+// 마지막 관리자를 중지하는 것은 화면으로는 닿지 않는다: 부른 사람이 쓰는 관리자이고 자기 자신은 ErrSelf다. 메서드가 그렇게 답하면
+// 서버 오류가 아니라 까닭을 말한다.
+func TestAdminPages_마지막_관리자_오류는_까닭을_말한다(t *testing.T) {
+	o, _ := adminPages(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/users/u/stop", nil)
+	r.Header.Set("Accept-Language", "ko")
+	o.server.stopped(w, r, "stopped", ErrLastAdmin)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "마지막 관리자는 중지할 수 없습니다") {
+		t.Error(w.Code, w.Body)
 	}
 }
