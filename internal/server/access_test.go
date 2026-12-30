@@ -377,7 +377,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
 	// 웹 화면은 로그인의 토큰을 받는 ChangeAccess와 EndConnection을 쓴다. 새 파일도 처음부터 막힌다.
-	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode"} {
+	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode", "SaveSettings", "SetAdmin", "DeleteUser"} {
 		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
 			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
 		}
@@ -386,10 +386,13 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	// server.db를 바로 고치는 길도 막는다. logins.go는 요청을 처리하지 않고, 사람을 비밀번호나 코드로 스스로 확인하는 곳이다:
 	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
 	// grants.go도 요청을 처리하지 않는다: 허락의 로그인, 코드, 토큰을 스스로 확인하고 그 트랜잭션 안에서 연결을 만들고 끊는다.
-	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go", "grants.go"}, []string{"accounts.go", "logins.go", "grants.go"}, []string{"accounts.go"}
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go", "grants.go", "admin.go", "settings.go", "signup.go"}, []string{"accounts.go", "logins.go", "grants.go", "admin.go", "settings.go", "signup.go"}, []string{"accounts.go"}
 	inside["TakeConsent"], inside["Allow"], inside["Redeem"] = []string{"grants.go"}, []string{"oauth.go"}, []string{"oauth.go"}
 	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
-	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go"}
+	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go", "admin.go"}
+	// 상태를 바꾸고 계정을 지우는 안쪽 함수와 첫 관리자를 만드는 메서드. 앞의 둘은 부르는 쪽이 권한을 본 뒤에만 부른다.
+	inside["setState"], inside["dropUser"] = []string{"accounts.go", "admin.go", "upkeep.go"}, []string{"accounts.go", "admin.go", "upkeep.go"}
+	inside["FirstAdmin"] = []string{"web_setup.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -410,7 +413,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 			return true
 		})
 	}
-	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] {
+	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
 	}
 }
@@ -735,6 +738,7 @@ func TestHTTP_낮추거나_끊은_기기가_만든_코드로_연결하지_못한
 
 func TestAccounts_멈춘_계정은_앞서_확인한_연결로도_바꾸지_못한다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := addUser(t, a, "하영")
 	token, _ := connect(t, a, u.ID, "노트북")
 	_, other := connect(t, a, u.ID, "데스크톱")
@@ -804,6 +808,7 @@ func (w *web) sendHeld(path, token string, body any, meanwhile func()) (status i
 // 본문은 늦게 올 수 있다. 토큰을 확인한 뒤 본문이 오기 전에 권한이 바뀌었으면 쓰지 않는다.
 func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다(t *testing.T) {
 	w := newWeb(t)
+	addUser(t, w.accounts, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	keeper, u, _ := w.deviceOf("하영")
 	id, _ := w.save(keeper, "지울 뻔한 기억", "주제")
 	bodies := map[string]struct {

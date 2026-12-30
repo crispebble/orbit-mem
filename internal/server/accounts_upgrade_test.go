@@ -23,21 +23,43 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// testdata/accounts-v1.sql에 해시로 든 값의 원문.
+// testdata/accounts-v1.sql과 accounts-v2.sql에 해시로 든 값의 원문. 버전 2에만 있는 것은 뒤쪽이다.
 const (
 	oldToken   = "omd_testdata-laptop-token"
 	oldRevoked = "omd_testdata-revoked-token"
 	oldCode    = "ABCDE-12345"
 	oldDevice  = "d-0000000000c1"
 	oldUser    = "u-0000000000a1"
+
+	oldPassword   = "fifteen letters and more"
+	oldSession    = "omw_testdata-list-session"
+	oldAppAccess  = "oma_testdata-app-access"
+	oldAppRefresh = "omr_testdata-app-refresh"
+
+	// 멈춘 계정(Min)의 것. 비밀번호는 0.28.0의 규칙에는 맞고 지금의 규칙에는 맞지 않는다
+	stoppedUser         = "u-0000000000a2"
+	stoppedPassword     = "aaaaaaaaaaaaaaa"
+	stoppedToken        = "omd_testdata-stopped-token"
+	stoppedSession      = "omw_testdata-stopped-session"
+	stoppedCode         = "STKPA-11111"
+	stoppedPasswordCode = "STKPB-22222"
 )
+
+// oldVersions are the versions of server.db that are brought up to this one, each with its file in testdata.
+var oldVersions = []int{1, 2}
 
 // oldAccounts makes a data folder with the server.db of 0.27.0.
 func oldAccounts(t *testing.T) string {
 	t.Helper()
+	return oldAccountsOf(t, 1)
+}
+
+// oldAccountsOf is oldAccounts of version, one of oldVersions.
+func oldAccountsOf(t *testing.T, version int) string {
+	t.Helper()
 	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
-	text, err := os.ReadFile(filepath.Join("testdata", "accounts-v1.sql"))
+	text, err := os.ReadFile(filepath.Join("testdata", fmt.Sprintf("accounts-v%d.sql", version)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +72,32 @@ func oldAccounts(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// changeOld runs q on the server.db of dir as another program would.
+func changeOld(t *testing.T, dir, q string, args ...any) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// upgraded is the server.db of dir as the server opens it.
+func upgraded(t *testing.T, dir string) *Accounts {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	a, err := UpgradeAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a
 }
 
 func openDB(t *testing.T, path string) *sql.DB {
@@ -109,7 +157,7 @@ func TestUpgradeAccounts_옛_기기가_쓰기로_이어지고_사본이_남는�
 		t.Errorf("옛 코드: %+v %v", d, err)
 	}
 	copies := upgradeCopies(t, dir)
-	if len(copies) != 1 || !strings.HasPrefix(copies[0], "before-accounts-2-") || !strings.HasSuffix(copies[0], ".sqlite") {
+	if len(copies) != 1 || !strings.HasPrefix(copies[0], "before-accounts-3-") || !strings.HasSuffix(copies[0], ".sqlite") {
 		t.Fatalf("사본 %v", copies)
 	}
 	file := filepath.Join(dir, "backups", copies[0])
@@ -134,12 +182,7 @@ func TestUpgradeAccounts_옛_기기가_쓰기로_이어지고_사본이_남는�
 }
 
 func TestUpgradeAccounts_올린_꼴은_새로_만든_것과_같다(t *testing.T) {
-	dir := oldAccounts(t)
-	up, err := UpgradeAccounts(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	up.Close()
+	testtier.Heavy(t, "SQLite")
 	fresh := t.TempDir()
 	a, err := UpgradeAccounts(fresh)
 	if err != nil {
@@ -169,17 +212,24 @@ func TestUpgradeAccounts_올린_꼴은_새로_만든_것과_같다(t *testing.T)
 		}
 		return out
 	}
-	got, want := shape(dir), shape(fresh)
-	if !maps.Equal(got, want) {
-		t.Errorf("올린 것 %v\n새것 %v", got, want)
+	want := shape(fresh)
+	for _, version := range oldVersions {
+		dir := oldAccountsOf(t, version)
+		up := upgraded(t, dir)
+		if got := shape(dir); !maps.Equal(got, want) {
+			t.Errorf("버전 %d에서 올린 것 %v\n새것 %v", version, got, want)
+		}
+		if v := userVersion(t, filepath.Join(dir, "server.db")); v != accountsVersion {
+			t.Errorf("버전 %d에서 올린 버전 %d", version, v)
+		}
+		if _, err := up.db.Exec(`UPDATE users SET state='gone'`); err == nil { // table_info는 CHECK를 보이지 않는다
+			t.Errorf("버전 %d에서 올린 표가 모르는 상태를 받는다", version)
+		}
 	}
-	for _, table := range []string{"password_codes", "web_sessions", "login_failures", "auth_codes", "app_tokens"} {
+	for _, table := range []string{"password_codes", "web_sessions", "login_failures", "auth_codes", "app_tokens", "settings"} {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(want)), func(k string) bool { return strings.HasPrefix(k, "table "+table+" ") }) {
 			t.Errorf("표 %s가 없다", table)
 		}
-	}
-	if v := userVersion(t, filepath.Join(dir, "server.db")); v != accountsVersion {
-		t.Errorf("버전 %d", v)
 	}
 }
 
@@ -254,8 +304,8 @@ func TestUpgradeAccounts_이름을_한_꼴로_맞추고_겹친_계정은_둘_다
 
 // 서버 둘이 함께 켜져도 한 번만 올린다. 여러 번 되풀이해 실제로 겹치게 한다.
 func TestUpgradeAccounts_함께_열어도_사본_하나와_올리기_한_번이다(t *testing.T) {
-	for range 10 {
-		dir := oldAccounts(t)
+	for i := range 10 {
+		dir := oldAccountsOf(t, oldVersions[i%len(oldVersions)])
 		upgradeTogether(t, dir)
 		if got := upgradeCopies(t, dir); len(got) != 1 {
 			t.Fatalf("사본 %v", got)
@@ -263,12 +313,13 @@ func TestUpgradeAccounts_함께_열어도_사본_하나와_올리기_한_번이�
 	}
 }
 
-// 잠금을 쓰지 못하는 폴더에서도 자료가 상하지 않는다: 저마다 사본을 남길 수는 있어도 모두 버전 1이고, 올리기는 한 번이다.
+// 잠금을 쓰지 못하는 폴더에서도 자료가 상하지 않는다: 저마다 사본을 남길 수는 있어도 모두 옛 버전이고, 올리기는 한 번이다.
 func TestUpgradeAccounts_잠금을_얻지_못해도_옛_버전의_사본만_남긴다(t *testing.T) {
 	defer func(d time.Duration) { upgradeWait = d }(upgradeWait)
 	upgradeWait = 0
-	for range 10 {
-		dir := oldAccounts(t)
+	for i := range 10 {
+		version := oldVersions[i%len(oldVersions)]
+		dir := oldAccountsOf(t, version)
 		unlock, ok, err := backup.Lock(filepath.Join(dir, "backups"), time.Second)
 		if err != nil || !ok {
 			t.Fatal(ok, err)
@@ -280,7 +331,7 @@ func TestUpgradeAccounts_잠금을_얻지_못해도_옛_버전의_사본만_남�
 			t.Error("사본 없이 올렸다")
 		}
 		for _, name := range got {
-			if v := userVersion(t, filepath.Join(dir, "backups", name)); v != 1 || !strings.HasPrefix(name, "before-accounts-2-") {
+			if v := userVersion(t, filepath.Join(dir, "backups", name)); v != version || !strings.HasPrefix(name, "before-accounts-3-") {
 				t.Errorf("사본 %s의 버전 %d", name, v)
 			}
 		}
@@ -314,60 +365,70 @@ func upgradeTogether(t *testing.T, dir string) {
 }
 
 func TestUpgradeAccounts_사본을_못_만들면_올리지_않는다(t *testing.T) {
-	dir := oldAccounts(t)
-	if err := os.WriteFile(filepath.Join(dir, "backups"), nil, 0o600); err != nil { // 폴더가 있을 자리의 파일
-		t.Fatal(err)
-	}
-	if a, err := UpgradeAccounts(dir); err == nil {
-		a.Close()
-		t.Error("사본 없이 올렸다")
-	}
-	if v := userVersion(t, filepath.Join(dir, "server.db")); v != 1 {
-		t.Errorf("버전 %d", v)
+	for _, version := range oldVersions {
+		dir := oldAccountsOf(t, version)
+		if err := os.WriteFile(filepath.Join(dir, "backups"), nil, 0o600); err != nil { // 폴더가 있을 자리의 파일
+			t.Fatal(err)
+		}
+		if a, err := UpgradeAccounts(dir); err == nil {
+			a.Close()
+			t.Error("사본 없이 올렸다")
+		}
+		if v := userVersion(t, filepath.Join(dir, "server.db")); v != version {
+			t.Errorf("버전 %d, 바라는 것 %d", v, version)
+		}
 	}
 }
 
 func TestUpgradeAccounts_도중에_실패하면_옛_꼴_그대로이고_다시_할_수_있다(t *testing.T) {
-	dir := oldAccounts(t)
-	change := func(q string) {
-		t.Helper()
-		db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	change(`ALTER TABLE users ADD COLUMN password_hash TEXT`) // 앞의 표를 고친 뒤 이 표에서 「이미 있는 칸」으로 실패한다
-	if a, err := UpgradeAccounts(dir); err == nil {
-		a.Close()
-		t.Fatal("실패하지 않았다")
-	}
-	db := openDB(t, filepath.Join(dir, "server.db"))
-	var added int
-	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name IN ('kind','access','client')) +
-		(SELECT COUNT(*) FROM sqlite_master WHERE name='app_tokens')`).Scan(&added); err != nil || added != 0 || userVersion(t, filepath.Join(dir, "server.db")) != 1 {
-		t.Errorf("반쯤 올라갔다: %d %v", added, err)
-	}
-	db.Close()
-	change(`ALTER TABLE users DROP COLUMN password_hash`)
-	a, err := UpgradeAccounts(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	if _, err := a.Authenticate(oldToken); err != nil {
-		t.Error(err)
+	for _, c := range []struct {
+		name          string
+		version       int
+		breaks, mends string
+	}{
+		{"버전 1의 첫 단계", 1, `ALTER TABLE users ADD COLUMN password_hash TEXT`, `ALTER TABLE users DROP COLUMN password_hash`}, // 앞의 표를 고친 뒤 이 표에서 「이미 있는 칸」으로 실패한다
+		{"버전 1의 둘째 단계", 1, `ALTER TABLE users ADD COLUMN signup_from TEXT`, `ALTER TABLE users DROP COLUMN signup_from`},
+		{"버전 2", 2, `ALTER TABLE users ADD COLUMN signup_from TEXT`, `ALTER TABLE users DROP COLUMN signup_from`},
+		{"마지막에 적는 설정", 2, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK(value<>'closed'))`, `DROP TABLE settings`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := oldAccountsOf(t, c.version)
+			changeOld(t, dir, c.breaks)
+			dump := func() (string, map[string]string) {
+				db := openDB(t, filepath.Join(dir, "server.db"))
+				defer db.Close()
+				var schema string
+				if err := db.QueryRow(`SELECT group_concat(sql, ';') FROM (SELECT sql FROM sqlite_master ORDER BY name)`).Scan(&schema); err != nil {
+					t.Fatal(err)
+				}
+				return schema, rowsOf(t, db, nil)
+			}
+			schema, rows := dump()
+			if a, err := UpgradeAccounts(dir); err == nil {
+				a.Close()
+				t.Fatal("실패하지 않았다")
+			}
+			after, kept := dump()
+			if after != schema || userVersion(t, filepath.Join(dir, "server.db")) != c.version {
+				t.Errorf("반쯤 올라갔다: %s", after)
+			}
+			sameRows(t, "실패한 올리기", rows, kept)
+			changeOld(t, dir, c.mends)
+			a := upgraded(t, dir)
+			if _, err := a.Authenticate(oldToken); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
 // 잠금 없이 겹치면 버전을 읽은 뒤 사본을 만들기 전에 다른 서버가 올릴 수 있다: 이미 올라간 것의 사본은 「올리기 전」이라는 이름을 얻지 않는다.
 func TestCopyBeforeUpgrade_이미_올라간_DB의_사본은_남기지_않는다(t *testing.T) {
 	a, _, dir := newAccounts(t)
-	if err := a.copyBeforeUpgrade(filepath.Join(dir, "backups")); err != nil {
-		t.Fatal(err)
+	for _, version := range oldVersions {
+		if err := a.copyBeforeUpgrade(filepath.Join(dir, "backups"), version); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := upgradeCopies(t, dir); len(got) != 0 {
 		t.Errorf("사본 %v", got)
@@ -386,30 +447,32 @@ func TestUpgrade_사본의_이름은_계정의_시계를_따른다(t *testing.T)
 	if err := a.upgrade(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := upgradeCopies(t, dir), "before-accounts-2-"+at.Format("20060102T150405")+".sqlite"; !slices.Equal(got, []string{want}) {
+	if got, want := upgradeCopies(t, dir), "before-accounts-3-"+at.Format("20060102T150405")+".sqlite"; !slices.Equal(got, []string{want}) {
 		t.Errorf("사본 %v, 바라는 것 %s", got, want)
 	}
 }
 
 func TestOpenAccounts_옛_버전은_바꾸지_않고_서버를_먼저_켜라고_한다(t *testing.T) {
-	dir := oldAccounts(t)
-	file := filepath.Join(dir, "server.db")
-	before, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a, err := OpenAccounts(dir); !errors.Is(err, ErrOldAccounts) {
-		if err == nil {
-			a.Close()
+	for _, version := range oldVersions {
+		dir := oldAccountsOf(t, version)
+		file := filepath.Join(dir, "server.db")
+		before, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatalf("%v", err)
-	}
-	after, err := os.ReadFile(file)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Errorf("파일이 바뀌었다: %v", err)
-	}
-	if got := upgradeCopies(t, dir); len(got) != 0 {
-		t.Errorf("사본 %v", got)
+		if a, err := OpenAccounts(dir); !errors.Is(err, ErrOldAccounts) {
+			if err == nil {
+				a.Close()
+			}
+			t.Fatalf("%v", err)
+		}
+		after, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Errorf("파일이 바뀌었다: %v", err)
+		}
+		if got := upgradeCopies(t, dir); len(got) != 0 {
+			t.Errorf("사본 %v", got)
+		}
 	}
 }
 
@@ -419,7 +482,7 @@ func TestAccounts_새_버전의_파일은_열지_않는다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`PRAGMA user_version=3`); err != nil {
+	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, accountsVersion+1)); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -427,5 +490,157 @@ func TestAccounts_새_버전의_파일은_열지_않는다(t *testing.T) {
 		if _, err := open(dir); !errors.Is(err, ErrNewerAccounts) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// 0.28.0에서 하던 로그인과 연결은 올린 뒤에도 그대로 통한다.
+func TestUpgradeAccounts_버전_2의_로그인과_토큰이_이어진다(t *testing.T) {
+	dir := oldAccountsOf(t, 2)
+	a := upgraded(t, dir)
+	if u, err := a.Session(oldSession); err != nil || u.ID != oldUser || u.State != StateActive || !u.HasPassword {
+		t.Errorf("웹 로그인: %+v %v", u, err)
+	}
+	if u, err := a.Login("하영", oldPassword, somewhere()); err != nil || u.ID != oldUser {
+		t.Errorf("비밀번호: %+v %v", u, err)
+	}
+	if id, err := a.Authenticate(oldToken); err != nil || id != (Identity{oldUser, "s-0000000000b1", oldDevice, KindDevice, AccessWrite}) {
+		t.Errorf("컴퓨터의 토큰: %+v %v", id, err)
+	}
+	if id, err := a.AuthenticateApp(oldAppAccess); err != nil || id.User != oldUser || id.Kind != KindApp || id.Access != AccessRead {
+		t.Errorf("앱의 토큰: %+v %v", id, err)
+	}
+	if _, err := a.AuthenticateApp(refreshed(t, a, oldAppRefresh).Access); err != nil {
+		t.Errorf("앱의 갱신: %v", err)
+	}
+	if _, _, err := a.Connect(oldCode, "새 기기"); err != nil {
+		t.Errorf("쓰지 않은 연결 코드: %v", err)
+	}
+	if _, err := a.Authenticate(oldRevoked); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("끊었던 기기: %v", err)
+	}
+	if a.Renamed() != 0 || count(t, a, `SELECT COUNT(*) FROM audit WHERE what='user.renamed'`) != 0 {
+		t.Error("버전 2에서 온 이름을 바꾸었다")
+	}
+	copies := upgradeCopies(t, dir)
+	if len(copies) != 1 || userVersion(t, filepath.Join(dir, "backups", copies[0])) != 2 {
+		t.Errorf("사본 %v", copies)
+	}
+}
+
+// 0.28.0의 중지는 웹 로그인과 코드를 지우지 않았다. 올린 뒤 다시 사용할 때 그것이 살아나지 않는다.
+func TestUpgradeAccounts_멈췄던_계정의_옛_로그인은_다시_사용해도_살아나지_않는다(t *testing.T) {
+	a := upgraded(t, oldAccountsOf(t, 2))
+	u, err := a.UserNamed("Min")
+	if err != nil || u.State != StateStopped || !u.Disabled {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if n := count(t, a, `SELECT state_at FROM users WHERE id=?`, stoppedUser); n != 1767000002000 {
+		t.Errorf("멈춘 때 %d", n)
+	}
+	if _, err := a.Authenticate(stoppedToken); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("멈춘 계정의 토큰: %v", err)
+	}
+	if err := a.SetDisabled(stoppedUser, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Session(stoppedSession); !errors.Is(err, ErrNoSession) {
+		t.Errorf("옛 웹 로그인: %v", err)
+	}
+	if _, _, err := a.Connect(stoppedCode, "새 기기"); !errors.Is(err, ErrBadCode) {
+		t.Errorf("옛 연결 코드: %v", err)
+	}
+	if err := a.SetPassword(stoppedPasswordCode, goodPassword, somewhere(), false); !errors.Is(err, ErrBadPasswordCode) {
+		t.Errorf("옛 비밀번호 코드: %v", err)
+	}
+	if n := count(t, a, `SELECT COUNT(*) FROM auth_codes WHERE user_id=?`, stoppedUser); n != 0 {
+		t.Errorf("옛 허락 코드 %d", n)
+	}
+	if _, err := a.Authenticate(stoppedToken); err != nil {
+		t.Errorf("다시 사용한 계정의 컴퓨터: %v", err)
+	}
+	login(t, a, "Min", stoppedPassword) // 지금의 규칙이 막는 비밀번호로도 로그인한다
+}
+
+func TestUpgradeAccounts_쓰는_계정이_하나일_때만_관리자가_된다(t *testing.T) {
+	for _, version := range oldVersions {
+		for name, c := range map[string]struct {
+			change string
+			admins string
+		}{
+			"하나": {`SELECT 1`, oldUser}, // 멈춘 계정은 세지 않는다
+			"둘":  {`UPDATE users SET disabled_at=0`, ""},
+			"없음": {`UPDATE users SET disabled_at=1`, ""},
+		} {
+			dir := oldAccountsOf(t, version)
+			changeOld(t, dir, c.change)
+			a := upgraded(t, dir)
+			var admins string
+			if err := a.db.QueryRow(`SELECT ifnull(group_concat(id), '') FROM users WHERE admin=1`).Scan(&admins); err != nil || admins != c.admins {
+				t.Errorf("버전 %d, 쓰는 계정 %s: 관리자 %q %v", version, name, admins, err)
+			}
+		}
+	}
+}
+
+func TestUpgradeAccounts_가입을_받지_않고_주소가_없던_서버로_적는다(t *testing.T) {
+	for _, version := range oldVersions {
+		dir := oldAccountsOf(t, version)
+		got, err := upgraded(t, dir).Settings()
+		if want := (Settings{AddressFrom: "none", Signup: SignupClosed, MaxAccounts: 50, MaxBytes: 200 << 20}); err != nil || got != want {
+			t.Errorf("버전 %d: %+v %v", version, got, err)
+		}
+	}
+	// 계정 없이 돌던 서버와 새 서버는 주소 없이 돌던 서버가 아니다
+	empty := oldAccountsOf(t, 2)
+	changeOld(t, empty, `DELETE FROM app_tokens; DELETE FROM auth_codes; DELETE FROM password_codes; DELETE FROM connect_codes;
+		DELETE FROM web_sessions; DELETE FROM devices; DELETE FROM spaces; DELETE FROM users;`)
+	fresh, _, _ := newAccounts(t)
+	for name, a := range map[string]*Accounts{"계정 없이 올린 것": upgraded(t, empty), "새것": fresh} {
+		if got, err := a.Settings(); err != nil || got.AddressFrom != "" || got.Signup != SignupClosed {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+	}
+}
+
+// 올렸다고 저장이 막히지 않는다: 이미 200MB를 넘은 계정이 있으면 용량을 그 두 배로 둔다.
+func TestUpgradeAccounts_큰_계정이_있으면_용량을_두_배로_잡는다(t *testing.T) {
+	const big = 300 << 20
+	for name, c := range map[string]struct{ size, want int64 }{"넘음": {big, 2 * big}, "넘지 않음": {200 << 20, 200 << 20}} {
+		dir := oldAccountsOf(t, 2)
+		for space, size := range map[string]int64{"s-0000000000b1": c.size, "s-0000000000b2": 1 << 20} {
+			file := filepath.Join(dir, "spaces", space, "memory.db")
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(file, size); err != nil { // DB로 열리지 않아 파일의 크기로 센다
+				t.Fatal(err)
+			}
+		}
+		if got, err := upgraded(t, dir).Settings(); err != nil || got.MaxBytes != c.want {
+			t.Errorf("%s: %d %v, 바라는 것 %d", name, got.MaxBytes, err, c.want)
+		}
+	}
+}
+
+func TestLargestSpace_비어_있는_쪽은_세지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	if got := largestSpace(dir); got != 0 {
+		t.Errorf("공간이 없는 폴더: %d", got)
+	}
+	file := filepath.Join(dir, "spaces", "s-0000000000b1", "memory.db")
+	db, err := sqlitedb.Open(file, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE a (x BLOB); CREATE TABLE b (x BLOB); INSERT INTO a VALUES(zeroblob(4000000)); INSERT INTO b VALUES(zeroblob(1000000)); DELETE FROM a;`); err != nil {
+		t.Fatal(err)
+	}
+	if got := largestSpace(dir); got < 1000000 || got > 1200000 {
+		t.Errorf("쓰는 크기 %d", got)
 	}
 }

@@ -162,10 +162,11 @@ func (a *Accounts) Redeem(in CodeUse) (Tokens, error) {
 		now := a.Now().UnixMilli()
 		var g Grant
 		var user, device string
-		var expires, used, disabled int64
-		err := tx.QueryRow(`SELECT c.user_id, c.client, c.redirect_uri, c.challenge, c.resource, c.access, c.name, c.device_id, c.expires_at, c.used_at, u.disabled_at
+		var state State
+		var expires, used int64
+		err := tx.QueryRow(`SELECT c.user_id, c.client, c.redirect_uri, c.challenge, c.resource, c.access, c.name, c.device_id, c.expires_at, c.used_at, u.state
 			FROM auth_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=?`, hashOf(in.Code)).
-			Scan(&user, &g.Client, &g.ReturnTo, &g.Challenge, &g.Resource, &g.Access, &g.Name, &device, &expires, &used, &disabled)
+			Scan(&user, &g.Client, &g.ReturnTo, &g.Challenge, &g.Resource, &g.Access, &g.Name, &device, &expires, &used, &state)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return errGrant
@@ -178,7 +179,7 @@ func (a *Accounts) Redeem(in CodeUse) (Tokens, error) {
 		case used != 0:
 			refused = errGrant
 			return a.endReused(tx, user, device)
-		case expires <= now, disabled != 0:
+		case expires <= now, state != StateActive:
 			return errGrant
 		}
 		g.Connection = device
@@ -305,7 +306,7 @@ func (a *Accounts) Refresh(token, client string) (Tokens, error) {
 		var replaced int64
 		err := tx.QueryRow(`SELECT d.user_id, d.id, d.name, d.kind, d.access, d.created_at, t.replaced_at
 			FROM app_tokens t JOIN devices d ON d.id=t.device_id JOIN users u ON u.id=d.user_id
-			WHERE t.token_hash=? AND t.kind=? AND t.expires_at>? AND d.kind=? AND d.client=? AND d.revoked_at=0 AND u.disabled_at=0`,
+			WHERE t.token_hash=? AND t.kind=? AND t.expires_at>? AND d.kind=? AND d.client=? AND d.revoked_at=0 AND u.state='active'`,
 			hashOf(token), tokenRefresh, now, KindApp, client).Scan(&user, &d.ID, &d.Name, &d.Kind, &d.Access, &d.CreatedAt, &replaced)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -343,7 +344,7 @@ func (a *Accounts) AuthenticateApp(token string) (Identity, error) {
 	now := a.Now().UnixMilli()
 	err := a.db.QueryRow(`SELECT u.id, s.id, d.id, d.kind, d.access, d.used_at FROM app_tokens t JOIN devices d ON d.id=t.device_id
 		JOIN users u ON u.id=d.user_id JOIN spaces s ON s.owner=u.id AND s.kind='`+spacePersonal+`'
-		WHERE t.token_hash=? AND t.kind=? AND t.expires_at>? AND d.kind=? AND d.revoked_at=0 AND u.disabled_at=0`,
+		WHERE t.token_hash=? AND t.kind=? AND t.expires_at>? AND d.kind=? AND d.revoked_at=0 AND u.state='active'`,
 		hashOf(token), tokenAccess, now, KindApp).Scan(&id.User, &id.Space, &id.Device, &id.Kind, &id.Access, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Identity{}, ErrUnauthorized

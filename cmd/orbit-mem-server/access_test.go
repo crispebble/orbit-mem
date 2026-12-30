@@ -39,6 +39,20 @@ func oldData(t *testing.T) (dir string) {
 	return dir
 }
 
+// changeDB runs q on the server.db of dir as another program would.
+func changeDB(t *testing.T, dir, q string, args ...any) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func userVersion(t *testing.T, dir string) (v int) {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
@@ -122,6 +136,7 @@ func TestServerCLI_비밀번호_코드를_만든다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	do("user", "add", "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	do("user", "add", "하영")
 	var out passwordCodeOut
 	if r := do("user", "password", "하영", "--json"); r.code != 0 || json.Unmarshal([]byte(r.out), &out) != nil || out.Code == "" || out.User.Name != "하영" || out.Expires == 0 {
@@ -234,8 +249,8 @@ func TestServe_포트를_잡은_뒤_옛_계정_DB를_올린다(t *testing.T) {
 	if err := <-ended; err != nil {
 		t.Error(err)
 	}
-	copies, err := filepath.Glob(filepath.Join(dir, "backups", "before-accounts-2-*.sqlite"))
-	if v := userVersion(t, dir); v != 2 || err != nil || len(copies) != 1 {
+	copies, err := filepath.Glob(filepath.Join(dir, "backups", "before-accounts-3-*.sqlite"))
+	if v := userVersion(t, dir); v != 3 || err != nil || len(copies) != 1 {
 		t.Errorf("버전 %d, 사본 %v %v", v, copies, err)
 	}
 	// 올린 뒤에는 명령이 된다
@@ -305,6 +320,7 @@ func TestServerCLI_다음에_할_명령과_연결의_수를_알린다(t *testing
 		one, two, password string
 	}{"ko": {"연결 1개", "연결 2개", "서버 주소 뒤에 /password를 붙인 화면"}, "en": {"1 connection  ", "2 connections", "server address followed by /password"}} {
 		do := runner(t, map[string]string{dataEnv: filepath.Join(dir, lang), "ORBIT_LANG": lang})
+		do("user", "add", "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 		r := do("user", "add", "하영")
 		for _, next := range []string{"orbit-mem connect", "orbit-mem-server user password", "orbit-mem login"} {
 			if !strings.Contains(r.out, next) {
@@ -334,7 +350,9 @@ func TestServerCLI_다음에_할_명령과_연결의_수를_알린다(t *testing
 				t.Errorf("%s: %+v", lang, r)
 			}
 		}
-		do("user", "disable", "하영")
+		if r := do("user", "disable", "하영"); r.code != 0 {
+			t.Errorf("%s: %+v", lang, r)
+		}
 		if r := do("user", "list"); !strings.Contains(r.out, want.two) {
 			t.Errorf("%s 멈춘 계정: %+v", lang, r)
 		}

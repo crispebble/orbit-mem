@@ -72,7 +72,7 @@ func (s *Server) keepSpace(space string, keep int) error {
 	if used, err := s.spaces.used(space); err != nil || !used {
 		return err
 	}
-	return s.spaces.maintain(space, func(st *memory.Store) error {
+	err := s.spaces.maintain(space, func(st *memory.Store) error {
 		var errs []error
 		if keep > 0 {
 			if _, err := st.DailyBackup(memory.BackupOptions{Dir: s.spaces.copies(space), Keep: keep}); err != nil {
@@ -89,6 +89,8 @@ func (s *Server) keepSpace(space string, keep int) error {
 		}
 		return errors.Join(errs...)
 	})
+	// 그사이 계정이 지워졌으면, 열어 둔 DB의 사본이 폴더를 다시 만들었을 수 있다
+	return errors.Join(err, s.accounts.dropDeleted(space))
 }
 
 func (s *Server) accountCopies() string { return filepath.Join(s.spaces.dir, "backups") }
@@ -129,6 +131,7 @@ func (s *Server) Backup() ([]Copied, error) {
 				}
 				return err
 			})
+			err = errors.Join(err, s.accounts.dropDeleted(u.Space)) // keepSpace와 같은 까닭
 		}
 		out = append(out, one(u.Name, r.Memory, err))
 	}

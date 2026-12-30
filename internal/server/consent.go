@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 )
 
 // 연결 허락 화면: 사람이 컴퓨터나 앱의 연결을 허락하는 곳. 길과 허락의 규칙은 부르는 쪽(OAuth)의 것이고, 여기는 화면만 만든다.
@@ -87,8 +89,11 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request, d consentData, 
 
 // loopback says whether host is this computer of the one who reads the page.
 func loopback(host string) bool {
-	ip, err := netip.ParseAddr(host)
-	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
+	// 화면의 말을 고를 뿐이라, zone이 붙은 루프백 주소도 자기 컴퓨터로 본다.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.WithZone("").String()
+	}
+	return cloudapi.IsLocal(host)
 }
 
 // returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (own) with the name

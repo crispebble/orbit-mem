@@ -254,6 +254,7 @@ func TestHTTP_다른_계정의_것에는_닿지_않는다(t *testing.T) {
 
 func TestHTTP_토큰이_없으면_모든_길이_거절한다(t *testing.T) {
 	w := newPublicWeb(t)
+	addUser(t, w.accounts, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	token, u, d := w.deviceOf("하영")
 	var paths [][2]string
 	for _, rt := range w.server.routes() {

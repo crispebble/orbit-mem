@@ -105,6 +105,15 @@ func IsBusy(err error) bool {
 	return c == sqlite3.SQLITE_BUSY || c == sqlite3.SQLITE_LOCKED
 }
 
+// Used is how many bytes of its file a DB fills: the pages of deleted rows, which stay in the file, are not counted. In a
+// transaction it counts what was written and not yet committed. q is the DB or a transaction on it.
+func Used(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}) (bytes int64, err error) {
+	err = q.QueryRow(`SELECT (page_count-freelist_count)*page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&bytes)
+	return bytes, err
+}
+
 // wal switches to WAL. Turning a rollback-journal file (an old DB, or a new one
 // another process is creating) into WAL returns SQLITE_BUSY at once without the
 // busy handler, so the wait is done here.

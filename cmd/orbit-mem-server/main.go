@@ -1,14 +1,16 @@
 // Command orbit-mem-server keeps the memories of several people, a space each, for their devices. The person who runs
-// the server makes the accounts here, with the commands: it has no sign-up. A password is never given to a command, only the
-// code with which its owner sets it.
+// the server makes and removes accounts here, chooses its admins and how others sign up, with the commands. A password is
+// never given to a command, only the code with which its owner sets it.
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -23,6 +25,7 @@ import (
 const dataEnv = "ORBIT_SERVER_DATA"
 
 type app struct {
+	stdin          io.Reader // 되돌릴 수 없는 명령의 물음에 답하는 곳
 	stdout, stderr io.Writer
 	getenv         func(string) string
 }
@@ -42,7 +45,7 @@ type options struct {
 	publicURL         string   // serve
 	apps, appIDs      []string // serve
 	noApps            bool     // serve
-	yes               bool     // restore
+	yes               bool     // restore, user delete
 	readOnly          bool     // user add, user code
 }
 
@@ -61,6 +64,9 @@ func commands() []command {
 		{"user password", "usage.server.user_password", 1, withAccounts(cmdUserPassword)},
 		{"user disable", "usage.server.user_disable", 1, withAccounts(setDisabled(true))},
 		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
+		{"user admin", "usage.server.user_admin", 2, withAccounts(cmdUserAdmin)},
+		{"user delete", "usage.server.user_delete", 1, withAccounts(cmdUserDelete)},
+		{"signup", "usage.server.signup", 1, withAccounts(cmdSignup)},
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
 		{"device access", "usage.server.device_access", 3, withAccounts(cmdDeviceAccess)},
 		{"device revoke", "usage.server.device_revoke", 2, withAccounts(cmdDeviceRevoke)},
@@ -71,7 +77,7 @@ func commands() []command {
 }
 
 func main() {
-	a := &app{stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv}
+	a := &app{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv}
 	os.Exit(a.main(os.Args[1:]))
 }
 
@@ -141,6 +147,9 @@ func (a *app) run(c command, args []string) error {
 	}
 	if c.name == "backup restore" {
 		fs.BoolVar(&o.yes, "yes", false, i18n.T("server.flag.yes"))
+	}
+	if c.name == "user delete" {
+		fs.BoolVar(&o.yes, "yes", false, i18n.T("server.flag.yes_delete"))
 	}
 	var pos []string
 	for { // 플래그는 인자 뒤에 와도 된다
@@ -215,6 +224,9 @@ func (a *app) code(s *server.Accounts, o options, u server.User, made bool) erro
 	text := i18n.T("server.user.code", u.Name, code, when(out.Expires))
 	if made {
 		text = i18n.T("server.user.added", u.Name, code, when(out.Expires))
+		if u.Admin {
+			text += "\n" + i18n.T("server.user.first_admin")
+		}
 	}
 	if o.readOnly {
 		text += "\n" + i18n.T("server.code.read_only")
@@ -235,16 +247,28 @@ func cmdUserCode(a *app, s *server.Accounts, o options, args []string) error {
 	if err != nil {
 		return err
 	}
-	if u.Disabled {
-		return i18n.Errorf("server.err.disabled", u.Name)
+	if err := mayComeIn(u); err != nil {
+		return err
 	}
 	return a.code(s, o, u, false)
+}
+
+// mayComeIn says with nil that a code of u would work.
+func mayComeIn(u server.User) error {
+	switch u.State {
+	case server.StateWaiting:
+		return server.ErrWaiting
+	case server.StateStopped:
+		return i18n.Errorf("server.err.disabled", u.Name)
+	}
+	return nil
 }
 
 type passwordCodeOut struct {
 	User    server.User `json:"user"`
 	Code    string      `json:"code"`
 	Expires int64       `json:"expiresAt"`
+	Link    string      `json:"link,omitempty"` // 서버가 공개 주소로 켜진 적이 있을 때만
 }
 
 func cmdUserPassword(a *app, s *server.Accounts, o options, args []string) error {
@@ -252,15 +276,23 @@ func cmdUserPassword(a *app, s *server.Accounts, o options, args []string) error
 	if err != nil {
 		return err
 	}
-	if u.Disabled {
-		return i18n.Errorf("server.err.disabled", u.Name)
+	if err := mayComeIn(u); err != nil {
+		return err
+	}
+	settings, err := s.Settings()
+	if err != nil {
+		return err
 	}
 	code, until, err := s.NewPasswordCode(u.ID)
 	if err != nil {
 		return err
 	}
-	out := passwordCodeOut{u, code, until.UnixMilli()}
-	return a.say(o, out, i18n.T("server.user.password_code", u.Name, code, when(out.Expires)))
+	out := passwordCodeOut{User: u, Code: code, Expires: until.UnixMilli()}
+	if settings.Address == "" {
+		return a.say(o, out, i18n.T("server.user.password_code", u.Name, code, when(out.Expires)))
+	}
+	out.Link = strings.TrimSuffix(settings.Address, "/") + "/password?code=" + url.QueryEscape(code)
+	return a.say(o, out, i18n.T("server.user.password_link", u.Name, out.Link, code, when(out.Expires)))
 }
 
 func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
@@ -283,8 +315,14 @@ func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
 			count = i18n.T("server.user.connection_one")
 		}
 		line := i18n.T("server.user.line", u.Name, count, when(u.CreatedAt))
-		if u.Disabled {
-			line = i18n.T("server.user.line_disabled", u.Name, count, when(u.CreatedAt))
+		if u.Admin {
+			line += "  " + i18n.T("server.user.mark_admin")
+		}
+		switch u.State {
+		case server.StateWaiting:
+			line += "  " + i18n.T("server.user.mark_waiting")
+		case server.StateStopped:
+			line += "  " + i18n.T("server.user.mark_stopped")
 		}
 		if err := a.say(o, nil, line); err != nil {
 			return err
@@ -302,12 +340,128 @@ func setDisabled(on bool) func(*app, *server.Accounts, options, []string) error 
 		if err := s.SetDisabled(u.ID, on); err != nil {
 			return err
 		}
-		u.Disabled = on
+		u.Disabled, u.State = on, server.StateActive
 		if on {
+			u.State = server.StateStopped
 			return a.say(o, u, i18n.T("server.user.disabled", u.Name))
 		}
 		return a.say(o, u, i18n.T("server.user.enabled", u.Name))
 	}
+}
+
+func cmdUserAdmin(a *app, s *server.Accounts, o options, args []string) error {
+	on := args[1] == "on"
+	if !on && args[1] != "off" {
+		return errUsage
+	}
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if err := s.SetAdmin(u.ID, on); err != nil {
+		return err
+	}
+	u.Admin = on
+	if on {
+		return a.say(o, u, i18n.T("server.user.admin_on", u.Name))
+	}
+	return a.say(o, u, i18n.T("server.user.admin_off", u.Name))
+}
+
+type deletedOut struct {
+	Deleted string   `json:"deleted"`
+	Copies  []string `json:"copies"` // 이름이 남아 있을 수 있는 올리기 전 사본
+}
+
+// cmdUserDelete removes one stopped account and its memories. Without --yes the person types the name once more. 묻는 사이
+// 다시 사용한 계정은 DeleteUser가 트랜잭션 안에서 다시 보고 거절한다.
+func cmdUserDelete(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if errors.Is(err, server.ErrNoUser) {
+		// 앞의 지우기가 계정만 지우고 멈췄을 수 있다. 남은 폴더가 누구의 것이었는지는 남기지 않으므로, 이 이름의 계정을 지웠다고 답하지
+		// 않는다: 이름을 잘못 쳤을 수도 있다.
+		gone, tidied := s.TidyGone()
+		if gone.Removed > 0 {
+			fmt.Fprintln(a.stderr, i18n.T("server.user.tidied", gone.Removed))
+		}
+		if tidied != nil {
+			fmt.Fprintln(a.stderr, i18n.T("server.gone.failed", tidied))
+		}
+		return i18n.Errorf("server.err.no_such_user", strings.TrimSpace(args[0]))
+	}
+	if err != nil {
+		return err
+	}
+	if u.State != server.StateStopped {
+		return server.ErrNotStopped
+	}
+	if !o.yes {
+		fmt.Fprint(a.stderr, i18n.T("server.user.ask_delete", u.Name))
+		typed, err := bufio.NewReader(a.stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if again, err := s.UserNamed(typed); err != nil || again.ID != u.ID {
+			return i18n.Errorf("server.err.not_deleted")
+		}
+	}
+	if err := s.DeleteUser(u.ID); err != nil {
+		return err
+	}
+	copies, err := s.UpgradeCopies()
+	if err != nil {
+		return err
+	}
+	text := i18n.T("server.user.deleted", u.Name)
+	if len(copies) > 0 {
+		text += "\n" + i18n.T("server.user.deleted_copies") + "\n  " + strings.Join(copies, "\n  ")
+	}
+	return a.say(o, deletedOut{u.Name, append([]string{}, copies...)}, text)
+}
+
+type signupOut struct {
+	Signup server.Signup `json:"signup"`
+	Needs  []string      `json:"needs,omitempty"` // 이 서버에 없어 아직 가입할 수 없게 하는 것: address, admin
+}
+
+// cmdSignup keeps how people sign up, and says what this server lacks for anybody to do it.
+func cmdSignup(a *app, s *server.Accounts, o options, args []string) error {
+	mode, err := server.ParseSignup(args[0])
+	if err != nil {
+		return err
+	}
+	if err := s.SaveSettings(func(set *server.Settings) { set.Signup = mode }); err != nil {
+		return err
+	}
+	out, text := signupOut{Signup: mode}, i18n.T("server.signup.closed")
+	switch mode {
+	case server.SignupOpen:
+		text = i18n.T("server.signup.open")
+	case server.SignupRequest:
+		text = i18n.T("server.signup.request")
+	}
+	if mode == server.SignupClosed {
+		return a.say(o, out, text)
+	}
+	settings, err := s.Settings()
+	if err != nil {
+		return err
+	}
+	users, err := s.Users()
+	if err != nil {
+		return err
+	}
+	var needs []string
+	if settings.Address == "" {
+		out.Needs, needs = append(out.Needs, "address"), append(needs, i18n.T("server.signup.needs_address"))
+	}
+	if !slices.ContainsFunc(users, func(u server.User) bool { return u.Admin && u.State == server.StateActive }) {
+		out.Needs, needs = append(out.Needs, "admin"), append(needs, i18n.T("server.signup.needs_admin"))
+	}
+	if len(needs) > 0 {
+		text += "\n" + i18n.T("server.signup.not_yet", strings.Join(needs, ", "))
+	}
+	return a.say(o, out, text)
 }
 
 func cmdDeviceList(a *app, s *server.Accounts, o options, args []string) error {

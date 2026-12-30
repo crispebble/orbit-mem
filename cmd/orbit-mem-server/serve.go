@@ -81,8 +81,27 @@ func listenAndServe(ctx context.Context, a *app, o options) error {
 	if n := s.Renamed(); n > 0 { // 이름은 기록에 적지 않는다
 		fmt.Fprintln(a.stderr, i18n.T("server.upgrade.renamed", n))
 	}
+	tidyGone(a, s)
+	if none, err := s.LacksAdmin(); err != nil {
+		l.Close()
+		return err
+	} else if none {
+		fmt.Fprintln(a.stderr, i18n.T("server.admin.none"))
+	}
 	fmt.Fprintln(a.stderr, i18n.T("server.listening", l.Addr().String()))
 	return serve(ctx, a, s, o, l)
+}
+
+// tidyGone ends the deletions of accounts that stopped midway. What it cannot do does not stop the server: user delete and
+// the next start try again.
+func tidyGone(a *app, s *server.Accounts) {
+	gone, err := s.TidyGone()
+	if err != nil {
+		fmt.Fprintln(a.stderr, i18n.T("server.gone.failed", err))
+	}
+	for _, kept := range gone.Kept {
+		fmt.Fprintln(a.stderr, i18n.T("server.gone.kept", kept))
+	}
 }
 
 func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Listener) error {

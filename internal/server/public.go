@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
@@ -29,6 +30,15 @@ var (
 
 // ParsePublicURL reads the address given to the server: https, or http of this computer, with nothing after the host.
 func ParsePublicURL(address string) (*PublicURL, error) {
+	p, err := parseOrigin(address)
+	if err != nil || p.origin().Exposed() {
+		return nil, errPublicURL
+	}
+	return p, nil
+}
+
+// parseOrigin is ParsePublicURL that takes http of other computers too.
+func parseOrigin(address string) (*PublicURL, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.User != nil || u.Opaque != "" || u.Path != "" && u.Path != "/" || strings.ContainsAny(address, "?#") {
 		return nil, errPublicURL
@@ -45,7 +55,7 @@ func ParsePublicURL(address string) (*PublicURL, error) {
 			return nil, errPublicURL
 		}
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && (name == "localhost" || isIP && ip.IsLoopback())) {
+	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, errPublicURL
 	}
 	p := &PublicURL{scheme: u.Scheme}
@@ -56,14 +66,10 @@ func ParsePublicURL(address string) (*PublicURL, error) {
 // String is the origin, such as "https://mem.example.com".
 func (p *PublicURL) String() string { return p.scheme + "://" + p.host }
 
-// plain is host in the one form it is compared in: in small letters, without the port the scheme has anyway.
-func (p *PublicURL) plain(host string) string {
-	port := ":443"
-	if p.scheme == "http" {
-		port = ":80"
-	}
-	return strings.TrimSuffix(strings.ToLower(host), port)
-}
+func (p *PublicURL) origin() cloudapi.Origin { return cloudapi.Origin{Scheme: p.scheme, Host: p.host} }
+
+// plain is host in the one form it is compared in (cloudapi.Origin).
+func (p *PublicURL) plain(host string) string { return cloudapi.NewOrigin(p.scheme, host).Host }
 
 // serves says whether a request with this Host header came to the public address.
 func (p *PublicURL) serves(host string) bool { return p.plain(host) == p.host }

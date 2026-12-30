@@ -168,12 +168,12 @@ func TestSetPassword_코드로_정한_비밀번호로_로그인한다(t *testing
 	login(t, a, "Min", "새로 정한 비밀번호 열다섯 글자")
 }
 
-func TestSetPassword_코드는_삼십_분_동안_한_번만_쓴다(t *testing.T) {
+func TestSetPassword_코드는_정한_시간_동안_한_번만_쓴다(t *testing.T) {
 	a, c, _ := newAccounts(t)
 	u := addUser(t, a, "하영")
 	set := func(code, password string) error { return a.SetPassword(code, password, somewhere(), false) }
 	code, until, err := a.NewPasswordCode(u.ID)
-	if err != nil || !until.Equal(c.t.Add(30*time.Minute)) {
+	if err != nil || !until.Equal(c.t.Add(24*time.Hour)) { // 비밀번호를 정한 적이 없는 계정: 받은 사람이 그날 안에 열면 된다
 		t.Fatalf("%v %v", until, err)
 	}
 	// 규칙에 맞지 않는 비밀번호는 코드를 쓰지 않는다
@@ -188,8 +188,8 @@ func TestSetPassword_코드는_삼십_분_동안_한_번만_쓴다(t *testing.T)
 		t.Errorf("두 번째: %v", err)
 	}
 	late, until, err := a.NewPasswordCode(u.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !until.Equal(c.t.Add(30*time.Minute)) { // 이미 쓰는 계정의 비밀번호를 바꾸는 코드
+		t.Fatalf("%v %v", until, err)
 	}
 	c.t = until
 	if err := set(late, wrongPassword); !errors.Is(err, ErrBadPasswordCode) { // 새 코드가 지난 코드를 지우기 전에 본다
@@ -227,6 +227,7 @@ func TestSetPassword_해시를_재는_동안_끝난_코드는_쓰지_못한다(t
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, c, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			code := passwordCode(t, a, u.ID)
 			held, let := holdHash(a)
@@ -277,29 +278,119 @@ func TestSetPassword_같은_코드를_함께_써도_한_번만_된다(t *testing
 	}
 }
 
+// mixed is a password of n letters that is not a common one.
+func mixed(n int) string { return string([]rune(strings.Repeat("a1b2 가c3d4!", n))[:n]) }
+
 func TestPassword_길이는_맞춘_뒤의_글자로_센다(t *testing.T) {
 	a, _, _ := newAccounts(t)
 	u := addUser(t, a, "하영")
+	hangul := []rune(strings.Repeat("각난닫랄맘밥삿", 20))
 	for name, c := range map[string]struct {
 		password string
 		want     error
 	}{
-		"14자":          {strings.Repeat("a", 14), ErrBadPassword},
-		"15자":          {strings.Repeat("a", 15), nil},
-		"128자":         {strings.Repeat("a", 128), nil},
-		"129자":         {strings.Repeat("a", 129), ErrBadPassword},
-		"한글 15자":       {strings.Repeat("각", 15), nil},
-		"풀어 쓴 한글 5자":   {norm.NFD.String(strings.Repeat("각", 5)), ErrBadPassword}, // 부호로는 15개다
-		"풀어 쓴 한글 128자": {norm.NFD.String(strings.Repeat("각", 128)), nil},
+		"7자":           {mixed(7), ErrBadPassword},
+		"8자":           {mixed(8), nil},
+		"128자":         {mixed(128), nil},
+		"129자":         {mixed(129), ErrBadPassword},
+		"한글 8자":        {string(hangul[:8]), nil},
+		"풀어 쓴 한글 5자":   {norm.NFD.String(string(hangul[:5])), ErrBadPassword}, // 부호로는 15개다
+		"풀어 쓴 한글 128자": {norm.NFD.String(string(hangul[:128])), nil},
 		"빈 것":          {"", ErrBadPassword},
-		"UTF-8 아님":     {strings.Repeat("a", 20) + "\xff", ErrBadPassword},
-		"아주 긴 것":       {strings.Repeat("a", 1<<20), ErrBadPassword},
+		"UTF-8 아님":     {mixed(20) + "\xff", ErrBadPassword},
+		"아주 긴 것":       {mixed(1 << 20), ErrBadPassword},
 	} {
 		if err := a.SetPassword(passwordCode(t, a, u.ID), c.password, somewhere(), false); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, 바라는 것 %v", name, err, c.want)
 		} else if err == nil {
 			login(t, a, "하영", c.password)
 		}
+	}
+}
+
+func TestNewPassword_아이디와_같거나_흔한_것은_받지_않는다(t *testing.T) {
+	for _, bad := range []string{
+		"12345678", "87654321", "1234567890", "0987654321", "abcdefgh", "HGFEDCBA", "가각갂갃간갅갆갇", // 이어지는 글자
+		"aaaaaaaa", "11111111", "        ", "       a", " a1b2   ", "abababab", "12341234", "asdfasdfasdf", "abcabcabca", "1234512345", "qwertyqwerty", // 되풀이
+		"11223344", "aabbccdd", "111222333", "44332211", // 같은 수만큼 겹친 이어지는 글자
+		"123456789q", "q12345678", "1234567a", "87654321!", "12345679", "abcdefgj", "11223344a", // 하나 덧붙인 것
+		"qwerty12345", "1g2w3e4r", "qwerasdf", "asdfqwer", "123qweasd", "147258369", "Jennifer", "jordan23", // 자판의 줄과 이름
+		"password", "Password1", "PASSWORD123", "qwerty123", "1q2w3e4r", "qwer1234", "iloveyou", "비밀번호1234", " password ", // 손으로 적은 것
+		"ｐａｓｓｗｏｒｄ", norm.NFD.String("비밀번호1234"), // 다른 꼴로 적은 것
+		"hayoung.kim", "HAYOUNG.KIM", "ｈａｙｏｕｎｇ.kim", // 아이디
+	} {
+		if got, err := newPassword("Hayoung.Kim", bad); err != ErrBadPassword || got != "" {
+			t.Errorf("%q: %q %v", bad, got, err)
+		}
+	}
+	for _, good := range []string{"hayoung.kim2", "tr0ub4dor", "correct horse correct horse", "x9$kQ2m!x9$kQ2m!", "우리 집 강아지", "aaaaaaab",
+		// 규칙이 잡는 꼴과 한 끗 다른 8자
+		"k3v9mz2q", "달빛아래서걷다가", "11223355", "11222334", "12345689", "abcdeabc", "a1b2c3d4", "bcd98xyz", "나무나비나팔나라"} {
+		if got, err := newPassword("Hayoung.Kim", good); err != nil || got != norm.NFKC.String(good) {
+			t.Errorf("%q: %q %v", good, got, err)
+		}
+	}
+	// 목록에 적은 것은 저마다 patterned가 놓치는 것이고, 견주는 꼴 그대로여야 걸린다
+	if len(commonPasswords) < 90 {
+		t.Errorf("흔한 비밀번호 %d개", len(commonPasswords))
+	}
+	for p := range commonPasswords {
+		if p != nameKey(norm.NFKC.String(p)) || len([]rune(p)) < minPassword || patterned(p) {
+			t.Errorf("%q는 목록에 둘 것이 아니다", p)
+		}
+	}
+}
+
+func TestSetPassword_아이디와_같은_비밀번호는_코드를_쓰지_않고_거절한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "Hayoung.Kim")
+	code := passwordCode(t, a, u.ID)
+	for _, bad := range []string{"hayoung.kim", "12345678"} {
+		if err := a.SetPassword(code, bad, somewhere(), false); !errors.Is(err, ErrBadPassword) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	// 코드를 모르는 사람에게는 그 계정의 아이디와 같은지 알리지 않는다
+	if err := a.SetPassword("AAAAA-AAAAA", "hayoung.kim", somewhere(), false); !errors.Is(err, ErrBadPasswordCode) {
+		t.Errorf("틀린 코드: %v", err)
+	}
+	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
+		t.Errorf("거절한 비밀번호가 코드를 썼다: %v", err)
+	}
+}
+
+// 멈출 때 코드를 지우지만, 그러지 못한 줄이 있어도 그 계정의 해시를 재거나 아이디를 알려 주지 않는다.
+func TestSetPassword_쓰는_계정의_코드가_아니면_해시를_재지_않는다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "Hayoung.Kim")
+	code, hashes := passwordCode(t, a, u.ID), countHashes(a)
+	for _, state := range []State{StateStopped, StateWaiting} {
+		setTo(t, a, u, state)
+		for _, password := range []string{goodPassword, "hayoung.kim"} {
+			if err := a.SetPassword(code, password, somewhere(), false); !errors.Is(err, ErrBadPasswordCode) {
+				t.Errorf("%s: %v", state, err)
+			}
+		}
+	}
+	if n := hashes.Load(); n != 0 {
+		t.Errorf("잰 해시 %d", n)
+	}
+	setTo(t, a, u, StateActive)
+	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
+		t.Errorf("쓰는 계정: %v", err)
+	}
+}
+
+// 규칙은 새로 정할 때만 본다. 이미 정한 비밀번호는 지금의 규칙에 맞지 않아도 그대로 통한다.
+func TestLogin_지금의_규칙에_맞지_않는_비밀번호도_통한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "하영")
+	for _, old := range []string{"aaaaaaaaaaaaaaa", "하영", "1234567", mixed(200)} {
+		salt := make([]byte, saltBytes)
+		if _, err := a.db.Exec(`UPDATE users SET password_hash=? WHERE id=?`, phc(salt, argon2Key([]byte(norm.NFKC.String(old)), salt)), u.ID); err != nil {
+			t.Fatal(err)
+		}
+		login(t, a, "하영", old)
 	}
 }
 
@@ -504,6 +595,7 @@ func TestLogin_해시를_재는_동안_바뀐_것을_따른다(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, _, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			fail(t, a, "하영", maxFailures-1)
 			held, let := holdHash(a)
@@ -980,6 +1072,7 @@ func TestChangeAccess_비밀번호를_재는_동안_바뀐_것을_따른다(t *t
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, _, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			list, d := session(t, a, "하영", goodPassword), readOnly(t, a, u, "노트북")
 			held, let := holdHash(a)
@@ -1138,6 +1231,7 @@ func TestConsent_함께_써도_한_번만_허락한다(t *testing.T) {
 
 func TestLogins_멈춘_계정은_웹에서_모두_거절된다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := userWith(t, a, "하영", goodPassword)
 	list, checked := session(t, a, "하영", goodPassword), login(t, a, "하영", goodPassword)
 	consent, _, err := a.StartConsent(checked, "요청")

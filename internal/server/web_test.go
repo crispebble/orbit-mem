@@ -490,7 +490,7 @@ func TestWeb_비밀번호_코드로_비밀번호를_정한다(t *testing.T) {
 	}
 	// 규칙에 맞지 않거나 둘이 다르면 코드를 쓰지 않는다
 	w := set(code, "짧다", "짧다")
-	wantPage(t, w, 422, "15자 이상 128자 이하", `aria-invalid="true"`, `value="`+code+`"`)
+	wantPage(t, w, 422, "8자 이상 128자 이하", `aria-invalid="true"`, `value="`+code+`"`)
 	w = set(code, goodPassword, wrongPassword)
 	wantPage(t, w, 422, "비밀번호가 서로 다릅니다", `value="`+code+`"`)
 	if strings.Contains(w.Body.String(), goodPassword) || strings.Contains(w.Body.String(), wrongPassword) {
@@ -685,7 +685,7 @@ func TestWeb_큰_폼은_받지_않는다(t *testing.T) {
 	wantPage(t, w, 413)
 	// 비밀번호가 가장 길어도 든다
 	code := passwordCode(t, p.accounts, mustUser(t, p.accounts, "하영").ID)
-	longest := strings.Repeat("가", maxPassword)
+	longest := strings.Repeat("각난닫랄맘밥삿앙", maxPassword/8)
 	if w := p.post("/password", nil, url.Values{"code": {code}, "password": {longest}, "confirm": {longest}}); w.Code != 303 {
 		t.Errorf("%d", w.Code)
 	}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ import (
 // 지키는 것:
 //   - 비밀번호, 코드, 토큰의 원문은 남기지 않는다. 비밀번호는 argon2id의 해시로, 무작위로 만든 코드와 토큰은 hashOf로 둔다.
 //     이름 칸에 비밀번호를 잘못 넣는 사람이 있어, 틀린 시도를 세는 표에도 이름 대신 그 해시를 둔다.
-//   - 로그인이 안 되는 까닭을 알리지 않는다. 없는 계정, 멈춘 계정, 비밀번호가 없는 계정, 틀린 비밀번호, 막힌 계정이 모두
+//   - 로그인이 안 되는 까닭을 알리지 않는다. 없는 계정, 사용 중이 아닌 계정, 비밀번호가 없는 계정, 틀린 비밀번호, 막힌 계정이 모두
 //     ErrBadLogin이고, 해시를 한 번 재고 실패 하나로 센다. 막힌 동안에는 누구의 것이든 재지 않는다.
 //   - 맞고 틀림은 쓰기 트랜잭션 안에서 하나씩 판정한다(judge). 함께 보낸 추측도 다섯 번 틀린 뒤에는 맞는 것까지 거절되고, 해시를
 //     재는 동안 비밀번호가 바뀌거나 계정이 멈췄으면 로그인되지 않는다.
@@ -31,19 +32,23 @@ import (
 //     컴퓨터나 서버에서 만든 것이라, 연결을 두면 함께 둔다.
 //   - 연결 목록이 연결을 바꾸는 길은 토큰을 받는 ChangeAccess와 EndConnection이다. 바꾸는 트랜잭션 안에서 로그인이 아직 통하는지
 //     다시 본다: 화면이 따로 확인하고 바꾸면 그 사이에 비밀번호가 바뀌거나 계정이 멈출 수 있다.
+//   - 비밀번호 규칙(newPassword)은 새로 정할 때만 본다. 로그인은 꼴만 맞춘다(normalPassword): 규칙이 바뀌어도 이미 정한 비밀번호는
+//     통해야 한다.
 //
 // 바꾸기는 저마다 트랜잭션 하나다: 도중에 실패하면 코드도 앞의 비밀번호도 그대로 남아 다시 할 수 있다.
 
 const (
 	passwordCodeLife = 30 * time.Minute
-	listLife         = 12 * time.Hour
-	consentLife      = 10 * time.Minute
+	// firstPasswordLife is passwordCodeLife of an account without a password: 만든 사람이 링크를 전하고, 받은 사람이 열 때까지다.
+	firstPasswordLife = 24 * time.Hour
+	listLife          = 12 * time.Hour
+	consentLife       = 10 * time.Minute
 
 	attemptsPerMinute = 10 // 주소 하나의 로그인, 권한 올리기, 비밀번호 코드를 합친 수
 	maxFailures       = 5  // 이만큼 틀리면 막는다
 	lockTime          = 15 * time.Minute
 
-	minPassword      = 15 // 글자 수(cleanPassword가 맞춘 뒤)
+	minPassword      = 8 // 글자 수(normalPassword가 맞춘 뒤)
 	maxPassword      = 128
 	maxPasswordBytes = 4096 // 맞추기 전의 크기. 풀어 쓴 128자도 이보다 작다
 
@@ -128,45 +133,130 @@ func readPHC(text string) (salt, key []byte, ok bool) {
 	return salt, key, err1 == nil && err2 == nil && len(salt) == saltBytes && len(key) == keyBytes
 }
 
-// cleanPassword is password in the one form it is hashed in (NFKC): one computer sends a letter whole and another in
-// parts. It is false for one that does not keep the rules.
-func cleanPassword(password string) (string, bool) {
+// normalPassword is password in the one form it is hashed in (NFKC): one computer sends a letter whole and another in parts.
+// It is false for what cannot be one.
+func normalPassword(password string) (string, bool) {
 	if len(password) > maxPasswordBytes || !utf8.ValidString(password) {
 		return "", false
 	}
-	password = norm.NFKC.String(password)
-	if n := utf8.RuneCountInString(password); n < minPassword || n > maxPassword {
-		return "", false
-	}
-	return password, true
+	return norm.NFKC.String(password), true
 }
 
+// newPassword is text, in the form of normalPassword, as a new password of the account called name, or ErrBadPassword: it has 8
+// to 128 letters, is not the name, and is not one that everybody tries first. Only a password that is being set goes through
+// it, whichever way it is set.
+func newPassword(name, text string) (string, error) {
+	password, ok := normalPassword(text)
+	if n := utf8.RuneCountInString(password); !ok || n < minPassword || n > maxPassword {
+		return "", ErrBadPassword
+	}
+	plain := nameKey(password)
+	if plain == nameKey(norm.NFKC.String(name)) || commonPasswords[plain] || patterned(plain) {
+		return "", ErrBadPassword
+	}
+	return password, nil
+}
+
+// patterned says whether text, in the form of nameKey, is made by a rule that everybody tries: repeats, runs, or a run with
+// one letter before or after it, "123456789a". So is one of up to four letters that only the spaces around it make long.
+func patterned(text string) bool {
+	letters := []rune(text)
+	return len(letters) <= 4 || repeats(letters) || runs(letters) || runs(letters[1:]) || runs(letters[:len(letters)-1])
+}
+
+// repeats says whether letters are up to six of them over and over, twice at least: "aaaaaaaa", "12341234", "1234512345".
+func repeats(letters []rune) bool {
+	for unit := 1; unit <= min(6, len(letters)/2); unit++ {
+		if slices.Equal(letters[unit:], letters[:len(letters)-unit]) {
+			return true
+		}
+	}
+	return false
+}
+
+// runs says whether each letter is the one after, or the one before, the letter it follows, when all of them are written once
+// or all of them equally often: "abcdefgh", "87654321", "11223344".
+func runs(letters []rune) bool {
+	for times := 1; times <= len(letters)/2; times++ {
+		if len(letters)%times != 0 {
+			continue
+		}
+		step := letters[times] - letters[0]
+		next := step == 1 || step == -1
+		for i := 1; i < len(letters) && next; i++ {
+			want := letters[i-1]
+			if i%times == 0 {
+				want += step
+			}
+			next = letters[i] == want
+		}
+		if next {
+			return true
+		}
+	}
+	return false
+}
+
+// commonPasswords are those of 8 letters or more that are tried first and that patterned lets through, in the form of
+// nameKey. 비밀번호 유출 목록의 앞자리에 오는 꼴과, 한글 낱말을 영문 자판으로 친 것을 손으로 골랐다.
+var commonPasswords = func() map[string]bool {
+	out := map[string]bool{}
+	for _, p := range strings.Fields(`
+password password1 password12 password123 password1234 password! password1! passw0rd passw0rd! p@ssword p@ssw0rd p@$$w0rd pa$$word pa$$w0rd
+abc12345 abcd1234 abcd12345 abc123456 aa123456 aa12345678 1234abcd 147258369 741852963
+1q2w3e4r 1q2w3e4r! 1q2w3e4r5t 1q2w3e4r5t6y 1g2w3e4r q1w2e3r4 q1w2e3r4t5 1qaz2wsx 1qaz2wsx3edc 1qaz@wsx !qaz2wsx 1qazxsw2 zaq12wsx qazwsxedc
+qwer1234 qwer1234! qwer12345 1234qwer asdf1234 asdf1234! 1234asdf zxcv1234 qwerty12 qwerty123 qwerty1234 qwerty12345 qwertyui qwertyuiop
+asdfghjk asdfghjkl zxcvbnm1 zxcvbnm, qwerasdf asdfqwer asdfzxcv zxcvasdf qweasdzxc qweasd123 123qweasd 123qweasdzxc qwe12345 asd12345
+iloveyou iloveyou1 iloveyou! sunshine princess football baseball superman starwars trustno1 whatever computer internet liverpool chocolate samsung1
+jennifer michelle jordan23 jordan123
+welcome1 welcome123 letmein1 letmein123 changeme changeme1 changeme123 admin123 admin1234 administrator root1234 test1234 test12345 guest1234
+user1234 master123 secret123 dragon123 monkey123
+비밀번호1234 비밀번호12345 비밀번호입니다! qlalfqjsgh qlalfqjsgh1 qlalfqjsgh123 dkssudgktpdy dkssud123 dkssud1234 tkfkdgody tkfkdgo123 tkfkdgo1234
+orbit-mem orbitmem orbitmem1 orbit-mem1 orbitmemory`) {
+		out[p] = true
+	}
+	return out
+}()
+
 // NewPasswordCode makes a code with which the person of an account sets its password, good once and until the time it
-// gives. The code made before it ends.
-func (a *Accounts) NewPasswordCode(user string) (string, time.Time, error) {
-	code, err := randomCode()
+// gives: a day for an account without a password, 30 minutes for one that has one. The code made before it ends.
+func (a *Accounts) NewPasswordCode(user string) (code string, until time.Time, err error) {
+	err = a.inTx(func(tx *sql.Tx) error {
+		code, until, err = a.passwordCode(tx, user)
+		return err
+	})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	now := a.Now()
-	until := now.Add(passwordCodeLife)
-	if err := a.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM password_codes WHERE user_id=? OR expires_at<=?`, user, now.UnixMilli()); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`INSERT INTO password_codes(code_hash, user_id, expires_at) SELECT ?, id, ? FROM users WHERE id=? AND disabled_at=0`,
-			hashOf(code), until.UnixMilli(), user)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, ErrNoUser)
-		}
-		return a.note(tx, user, "", auditPasswordCode)
-	}); err != nil {
-		return "", time.Time{}, err
+	return code, until, nil
+}
+
+func (a *Accounts) passwordCode(tx *sql.Tx, user string) (string, time.Time, error) {
+	none := func(err error) (string, time.Time, error) { return "", time.Time{}, err }
+	code, err := randomCode()
+	if err != nil {
+		return none(err)
 	}
-	return shownCode(code), until, nil
+	var has bool
+	err = tx.QueryRow(`SELECT password_hash<>'' FROM users WHERE id=? AND state='active'`, user).Scan(&has)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none(ErrNoUser)
+	}
+	if err != nil {
+		return none(err)
+	}
+	now, life := a.Now(), firstPasswordLife
+	if has {
+		life = passwordCodeLife
+	}
+	until := now.Add(life)
+	if _, err := tx.Exec(`DELETE FROM password_codes WHERE user_id=? OR expires_at<=?`, user, now.UnixMilli()); err != nil {
+		return none(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO password_codes(code_hash, user_id, expires_at) VALUES(?,?,?)`, hashOf(code), user, until.UnixMilli()); err != nil {
+		return none(err)
+	}
+	return shownCode(code), until, a.note(tx, user, "", auditPasswordCode)
 }
 
 // SetPassword uses code to give its account a new password. Every web session of the account ends and it is no longer
@@ -178,34 +268,29 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 	if !a.attempts.allow(address) {
 		return ErrTooMany
 	}
-	password, ok := cleanPassword(password)
-	if !ok {
-		return ErrBadPassword
+	name, err := a.passwordCodeName(code)
+	if err != nil && !errors.Is(err, ErrBadPasswordCode) { // 규칙에 맞지 않는 비밀번호를 먼저 알린다: 코드가 틀린 것은 해시 자리에서 다시 본다
+		return err
 	}
-	hash, err := a.newHash(hashOf(cleanCode(code)), password)
+	if password, err = newPassword(name, password); err != nil {
+		return err
+	}
+	hash, err := a.newHash(password, func() error {
+		_, err := a.passwordCodeName(code)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	return a.inTx(func(tx *sql.Tx) error {
 		now := a.Now().UnixMilli()
-		var user, name string
+		var user string
 		err := tx.QueryRow(`UPDATE password_codes SET used_at=? WHERE code_hash=? AND used_at=0 AND expires_at>?
-			AND user_id IN (SELECT id FROM users WHERE disabled_at=0) RETURNING user_id`, now, hashOf(cleanCode(code)), now).Scan(&user)
+			AND user_id IN (SELECT id FROM users WHERE state='active') RETURNING user_id`, now, hashOf(cleanCode(code)), now).Scan(&user)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrBadPasswordCode
 		}
 		if err != nil {
-			return err
-		}
-		if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
-			return err
-		}
-		for _, table := range []string{"web_sessions", "auth_codes"} {
-			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
 			return err
 		}
 		if revokeAll {
@@ -213,31 +298,91 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 				return err
 			}
 		}
-		return a.note(tx, user, "", auditPasswordSet)
+		return a.putPassword(tx, user, hash, "")
 	})
 }
 
-// newHash is the hash of password for the account of a code that is good now. The code is looked at first so that a wrong
-// one costs no hash; what decides is the use of it later.
-func (a *Accounts) newHash(codeHash, password string) (string, error) {
+// passwordCodeName is the name of the account whose password code sets, or ErrBadPasswordCode when it is not good now.
+func (a *Accounts) passwordCodeName(code string) (name string, err error) {
+	err = a.db.QueryRow(`SELECT u.name FROM password_codes c JOIN users u ON u.id=c.user_id
+		WHERE c.code_hash=? AND c.used_at=0 AND c.expires_at>? AND u.state='active'`,
+		hashOf(cleanCode(code)), a.Now().UnixMilli()).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrBadPasswordCode
+	}
+	return name, err
+}
+
+// newHash is the hash of password, from newPassword, that is kept. ready is asked once it is its turn, so that what cannot
+// be done any more costs no hash; what decides is the transaction later.
+func (a *Accounts) newHash(password string, ready func() error) (string, error) {
 	release, err := a.hashes.take()
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	var good bool
-	if err := a.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM password_codes WHERE code_hash=? AND used_at=0 AND expires_at>?)`,
-		codeHash, a.Now().UnixMilli()).Scan(&good); err != nil {
+	if err := ready(); err != nil {
 		return "", err
-	}
-	if !good {
-		return "", ErrBadPasswordCode
 	}
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
 	return phc(salt, a.hashes.derive([]byte(password), salt)), nil
+}
+
+// ChangePassword gives the account of the web session token (StartSession) a new password, for whoever knows the one it has
+// now, which counts and refuses as Login does (ErrBadLogin, ErrTooMany, ErrBusy); address is the same. The other web sessions
+// of the account end, with every password code and consent code that was made for it; this one and the connections go on.
+// ErrBadPassword and ErrNoSession. Nothing was changed when an error is given, also when the password or the session changed
+// meanwhile.
+func (a *Accounts) ChangePassword(token, now, password, address string) error {
+	u, err := a.Session(token)
+	if err != nil {
+		return err
+	}
+	if password, err = newPassword(u.Name, password); err != nil { // 새것이 규칙에 맞지 않으면 지금 것을 틀렸다고 세지 않는다
+		return err
+	}
+	got, err := a.checkPassword(nameKey(u.Name), now, address)
+	if err != nil {
+		return err
+	}
+	hash, err := a.newHash(password, func() error { return nil })
+	if err != nil {
+		return err
+	}
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		if err := stillChecked(tx, u.ID, got.checked); err != nil {
+			return err
+		}
+		return a.putPassword(tx, u.ID, hash, token)
+	})
+}
+
+// putPassword keeps hash as the password of user, and ends what came from the one before: every web session but that of the
+// token keep, every password code and every consent code. It unlocks the logins.
+func (a *Accounts) putPassword(tx *sql.Tx, user, hash, keep string) error {
+	var name string
+	if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM web_sessions WHERE user_id=? AND token_hash<>?`, user, hashOf(keep)); err != nil {
+		return err
+	}
+	for _, table := range []string{"password_codes", "auth_codes"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
+		return err
+	}
+	return a.note(tx, user, "", auditPasswordSet)
 }
 
 // Login is the account called name when password is its password, for StartSession or StartConsent. Everything else is
@@ -253,7 +398,7 @@ func (a *Accounts) checkPassword(name, password, address string) (User, error) {
 	if !a.attempts.allow(address) {
 		return User{}, ErrTooMany
 	}
-	password, usable := cleanPassword(password) // 규칙에 맞지 않으면 빈 것으로 재서 같은 일을 한다
+	password, usable := normalPassword(password) // 비밀번호일 수 없는 것이면 빈 것으로 재서 같은 일을 한다
 	release, err := a.hashes.take()
 	if err != nil {
 		return User{}, err
@@ -291,7 +436,7 @@ func (a *Accounts) judge(name, stored string, matched bool) (User, error) {
 		}
 		if matched {
 			var err error
-			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.name_key=? AND u.password_hash=? AND u.disabled_at=0`, name, stored))
+			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.name_key=? AND u.password_hash=? AND u.state='active'`, name, stored))
 			if err == nil {
 				right = true
 				_, err = tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name))
@@ -364,7 +509,7 @@ func (a *Accounts) startSession(u User, purpose, request string, life time.Durat
 // "" is no login: ErrBadLogin.
 func stillChecked(tx *sql.Tx, user, checked string) error {
 	var stored string
-	err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=? AND disabled_at=0`, user).Scan(&stored)
+	err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=? AND state='active'`, user).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && checked != hashOf(stored) {
 		return ErrBadLogin
 	}
@@ -376,7 +521,7 @@ func (a *Accounts) Session(token string) (User, error) { return a.sessionUser(a.
 
 func (a *Accounts) sessionUser(q rowQuerier, token string) (User, error) {
 	u, err := scanUser(q.QueryRow(userQuery+` JOIN web_sessions w ON w.user_id=u.id
-		WHERE w.token_hash=? AND w.purpose=? AND w.expires_at>? AND u.disabled_at=0`, hashOf(token), purposeList, a.Now().UnixMilli()))
+		WHERE w.token_hash=? AND w.purpose=? AND w.expires_at>? AND u.state='active'`, hashOf(token), purposeList, a.Now().UnixMilli()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoSession
 	}
@@ -474,7 +619,7 @@ func (a *Accounts) TakeConsent(token, request string, grant func(tx *sql.Tx, u U
 			hashOf(token), purposeConsent, hashOf(request), a.Now().UnixMilli()).Scan(&user)
 		var u User
 		if err == nil {
-			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.id=? AND u.disabled_at=0`, user))
+			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.id=? AND u.state='active'`, user))
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNoSession
