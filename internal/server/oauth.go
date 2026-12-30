@@ -277,7 +277,7 @@ func (s *Server) authorizePage(w http.ResponseWriter, r *http.Request, _ Identit
 		return
 	}
 	if q, ok := s.request(w, r, v); ok {
-		s.showConsentLogin(w, r, q.page(), "", nil)
+		s.askLogin(w, r, q.page(), "", nil)
 	}
 }
 
@@ -303,12 +303,18 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, _ Identity) {
 	}
 }
 
+// askLogin is showConsentLogin with the way to sign up of now.
+func (s *Server) askLogin(w http.ResponseWriter, r *http.Request, page consentPage, user string, err error) {
+	page.Signup = s.signupNow()
+	s.showConsentLogin(w, r, page, user, err)
+}
+
 // consentLogin takes the name and the password, and shows what there is to choose.
 func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 	page, name := q.page(), r.PostForm.Get("user")
 	u, err := s.accounts.Login(name, r.PostForm.Get("password"), s.remoteAddr(r))
 	if err != nil {
-		s.showConsentLogin(w, r, page, name, err)
+		s.askLogin(w, r, page, name, err)
 		return
 	}
 	if id := q.get("connection"); id != "" {
@@ -328,7 +334,7 @@ func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 	}
 	token, _, err := s.accounts.StartConsent(u, q.text())
 	if err != nil {
-		s.showConsentLogin(w, r, page, name, err)
+		s.askLogin(w, r, page, name, err)
 		return
 	}
 	page.Hidden.Set(consentField, token)
@@ -350,7 +356,7 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 	case err == nil:
 		s.sendBack(w, r, q, endAllowed, url.Values{"code": {code}})
 	case errors.Is(err, ErrNoSession): // 고르는 사이에 끝났거나, 로그인한 요청과 다른 요청이다
-		s.showConsentLogin(w, r, page, "", err)
+		s.askLogin(w, r, page, "", err)
 	case errors.Is(err, ErrBadName):
 		page.Name, page.Access = name, access
 		page.Hidden.Set(consentField, token)

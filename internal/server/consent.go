@@ -38,6 +38,7 @@ type consentPage struct {
 	Computer bool       // orbit-mem이 설치된 컴퓨터의 로그인. 아니면 앱이다
 	Name     string     // 고칠 수 있는 연결 이름
 	Access   Access     // 골라 둔 권한. 비면 읽기
+	Signup   Signup     // 로그인 단계의 가입 링크를 고른다. 비면 없다
 	Hidden   url.Values // 폼이 그대로 돌려줄 값. consentFields의 이름은 빠진다
 }
 

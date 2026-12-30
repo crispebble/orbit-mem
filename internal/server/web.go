@@ -13,7 +13,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
-// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, consent.go에 있다.
+// 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, consent.go에 있다.
 //
 // 지키는 것:
 //   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
@@ -36,7 +36,7 @@ var pageFiles embed.FS
 // pageTemplates are the pages, each the layout with its own "main".
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
-	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "closed", "problem"} {
+	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem"} {
 		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
@@ -262,7 +262,7 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 	case errors.Is(err, ErrBadName):
 		status, v.Error, v.Field = http.StatusUnprocessableEntity, v.T("web.err.name"), "name"
 	default:
-		return 0, false
+		return v.refuseSignup(h, err)
 	}
 	return status, true
 }
