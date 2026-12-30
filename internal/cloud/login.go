@@ -418,6 +418,17 @@ var LoginLockWait = 10 * time.Second
 // with an empty replica. With ErrOtherConnection and ErrNotKept the token redeem gave is returned and nothing here holds
 // it.
 func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error) {
+	return d.logIn(asked, false, redeem)
+}
+
+// Move is LogIn at another address: redeem logs in there, and the address is kept with the token. It is for one server
+// that is reached at a new address, so the token must be of the same connection and account as before, or nothing here
+// changes. The old token is not used.
+func (d Dir) Move(asked string, redeem func() (Account, error)) (Account, error) {
+	return d.logIn(asked, true, redeem)
+}
+
+func (d Dir) logIn(asked string, move bool, redeem func() (Account, error)) (Account, error) {
 	unlock, err := d.lock(LoginLockWait)
 	if err != nil {
 		return Account{}, err
@@ -436,11 +447,14 @@ func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error
 	}
 	keep := got
 	if connected {
-		if got.Device != was.Device || !SameServer(got.URL, was.URL) || was.User != "" && got.User != was.User {
+		if got.Device != was.Device || !move && !SameServer(got.URL, was.URL) || was.User != "" && got.User != was.User {
 			return got, ErrOtherConnection
 		}
 		keep = was // 폴더에 묶인 기억이 연결 id를 따라간다
 		keep.Token, keep.User, keep.Name = got.Token, got.User, got.Name
+		if move {
+			keep.URL = got.URL
+		}
 	} else {
 		err = d.clear()
 	}

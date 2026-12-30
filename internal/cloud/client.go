@@ -22,7 +22,6 @@ import (
 // Errors of a Client.
 var (
 	ErrAddress      = i18n.Err("cloud.err.address")
-	ErrNotHTTPS     = i18n.Err("cloud.err.not_https")
 	ErrUnreachable  = i18n.Err("cloud.err.unreachable")
 	ErrUnauthorized = i18n.Err("cloud.err.unauthorized")
 	ErrBadCode      = i18n.Err("cloud.err.bad_code")
@@ -59,8 +58,8 @@ var defaultHTTP = &http.Client{
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, ForceAttemptHTTP2: true},
 }
 
-// CleanURL is a server's address as a person typed it: with https:// when it has no scheme. http:// is only for this
-// computer itself: elsewhere the token and the memories would be readable on the way.
+// CleanURL is a server's address as a person typed it: with https:// when it has no scheme. An http:// address of another
+// computer is taken as it is (cloudapi.Origin.Exposed): the command that connects to it tells the person and asks.
 func CleanURL(address string) (string, error) {
 	address = strings.TrimSpace(address)
 	if address != "" && !strings.Contains(address, "://") {
@@ -71,17 +70,10 @@ func CleanURL(address string) (string, error) {
 		return "", ErrAddress
 	}
 	switch u.Scheme {
-	case "https":
-	case "http":
-		// localhost는 소문자로 적은 것만 받아 왔다. 서버의 꼴과 달리 적은 글자를 그대로 간직해서다.
-		name := u.Hostname()
-		if cloudapi.NewOrigin(u.Scheme, u.Host).Exposed() || strings.EqualFold(name, "localhost") && name != "localhost" {
-			return "", ErrNotHTTPS
-		}
-	default:
-		return "", ErrAddress
+	case "https", "http":
+		return u.String(), nil
 	}
-	return u.String(), nil
+	return "", ErrAddress
 }
 
 // do sends one request and reads a 2xx answer into out.
@@ -176,6 +168,13 @@ func (c Client) Changes(ctx context.Context, at memory.Position) (memory.Changes
 	var out memory.Changes
 	err := c.do(ctx, http.MethodGet, cloudapi.PathChanges+"?"+q.Encode(), nil, &out)
 	return out, err
+}
+
+// room is how much storage the account has left. A server of before 0.29 has no such path: ErrNotServer.
+func (c Client) room(ctx context.Context) (out cloudapi.RoomOut, err error) {
+	ctx, cancel := context.WithTimeout(ctx, pushWait)
+	defer cancel()
+	return out, c.do(ctx, http.MethodGet, cloudapi.PathRoom, nil, &out)
 }
 
 // Device is a device of the account.
