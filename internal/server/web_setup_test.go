@@ -129,7 +129,7 @@ func TestSetup_코드가_틀리면_비밀번호를_재지_않고_아무것도_�
 		"주소에 실은 코드": p.post("/setup?code="+code, nil, setupForm("")),
 		"앞부분만 맞는 것": p.post("/setup", nil, setupForm(code[:len(code)-1])),
 	} {
-		wantPage(t, w, 403, "<h1>서버 설정</h1>", "이 설정 링크는 쓸 수 없습니다. 서버를 다시 켰으면 새로 나온 링크를 열어 주세요.")
+		wantPage(t, w, 403, "<h1>서버 설정</h1>", "이 설정 링크는 쓸 수 없습니다. 주소가 틀렸거나 서버를 다시 켜기 전의 링크입니다. 주소를 확인하거나 새로 나온 링크를 열어 주세요.")
 		if strings.Contains(w.Body.String(), "<form") || strings.Contains(w.Body.String(), "<input") || strings.Contains(w.Body.String(), code) {
 			t.Errorf("%s: 폼이나 코드가 나왔다:\n%s", name, w.Body)
 		}

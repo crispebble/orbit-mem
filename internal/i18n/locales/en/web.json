@@ -180,7 +180,7 @@
   "web.settings.storage": "Storage for each account",
   "web.settings.storage_hint": "200 MB holds a little over 10,000 memories. Admins have no limit.",
   "web.settings.title": "Settings",
-  "web.setup.dead_link": "This setup link cannot be used. If the server was started again, open the new link it showed.",
+  "web.setup.dead_link": "This setup link cannot be used: it is wrong, or from before the server was started again. Check the address, or open the new link.",
   "web.setup.done": "The setup is already done.",
   "web.setup.lead": "Create the admin account. %s left. After that the server closes.",
   "web.setup.minutes": "About %d min",

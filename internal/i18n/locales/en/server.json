@@ -52,7 +52,7 @@
   "server.err.bad_name": "A name is one line of at most 64 characters",
   "server.err.bad_note": "The message to the admin has at most 100 characters, all of them visible",
   "server.err.bad_password": "A password is 8 to 128 characters, and neither the user name nor a common one such as 12345678",
-  "server.err.bad_password_code": "The password code is wrong, used or expired. Get a new one",
+  "server.err.bad_password_code": "The password link is wrong, used or expired. Get a new one",
   "server.err.bad_signup": "The signup is open, request (an admin approves) or closed",
   "server.err.bad_user_name": "The name of an account is one line of at most 64 characters, all of them visible, with single spaces and no full-width letters or digits",
   "server.err.busy": "Too many logins at the moment. Try again shortly",

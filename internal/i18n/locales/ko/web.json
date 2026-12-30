@@ -180,7 +180,7 @@
   "web.settings.storage": "계정마다 저장 용량",
   "web.settings.storage_hint": "200MB면 기억 1만 건 남짓입니다. 관리자에게는 제한이 없습니다.",
   "web.settings.title": "설정",
-  "web.setup.dead_link": "이 설정 링크는 쓸 수 없습니다. 서버를 다시 켰으면 새로 나온 링크를 열어 주세요.",
+  "web.setup.dead_link": "이 설정 링크는 쓸 수 없습니다. 주소가 틀렸거나 서버를 다시 켜기 전의 링크입니다. 주소를 확인하거나 새로 나온 링크를 열어 주세요.",
   "web.setup.done": "이미 설정이 끝났습니다.",
   "web.setup.lead": "관리자 계정을 만드세요. %s 남았습니다. 지나면 서버가 닫힙니다.",
   "web.setup.minutes": "약 %d분",
