@@ -1,5 +1,6 @@
 // Command orbit-mem-server keeps the memories of several people, a space each, for their devices. The person who runs
-// the server makes the accounts here, with the commands: it has no sign-up and no passwords.
+// the server makes the accounts here, with the commands: it has no sign-up. A password is never given to a command, only the
+// code with which its owner sets it.
 package main
 
 import (
@@ -53,6 +54,7 @@ func commands() []command {
 		{"user add", "usage.server.user_add", 1, withAccounts(cmdUserAdd)},
 		{"user list", "usage.server.user_list", 0, withAccounts(cmdUserList)},
 		{"user code", "usage.server.user_code", 1, withAccounts(cmdUserCode)},
+		{"user password", "usage.server.user_password", 1, withAccounts(cmdUserPassword)},
 		{"user disable", "usage.server.user_disable", 1, withAccounts(setDisabled(true))},
 		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
@@ -229,6 +231,28 @@ func cmdUserCode(a *app, s *server.Accounts, o options, args []string) error {
 		return i18n.Errorf("server.err.disabled", u.Name)
 	}
 	return a.code(s, o, u, false)
+}
+
+type passwordCodeOut struct {
+	User    server.User `json:"user"`
+	Code    string      `json:"code"`
+	Expires int64       `json:"expiresAt"`
+}
+
+func cmdUserPassword(a *app, s *server.Accounts, o options, args []string) error {
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if u.Disabled {
+		return i18n.Errorf("server.err.disabled", u.Name)
+	}
+	code, until, err := s.NewPasswordCode(u.ID)
+	if err != nil {
+		return err
+	}
+	out := passwordCodeOut{u, code, until.UnixMilli()}
+	return a.say(o, out, i18n.T("server.user.password_code", u.Name, code, when(out.Expires)))
 }
 
 func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {

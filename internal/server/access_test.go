@@ -351,14 +351,16 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
 	// 새 파일도 처음부터 막힌다: 스스로 사람을 확인하는 웹 화면처럼 써도 되는 파일만 여기에 적는다.
-	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser"} {
+	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode"} {
 		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
 			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
 		}
 		inside[unchecked] = []string{"accounts.go"}
 	}
-	// server.db를 바로 고치는 길도 막는다
-	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "upkeep.go"}, []string{"accounts.go"}, []string{"accounts.go"}
+	// server.db를 바로 고치는 길도 막는다. logins.go는 요청을 처리하지 않고, 사람을 비밀번호나 코드로 스스로 확인하는 곳이다:
+	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go"}, []string{"accounts.go", "logins.go"}, []string{"accounts.go"}
+	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {

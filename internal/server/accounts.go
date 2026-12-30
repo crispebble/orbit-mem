@@ -34,6 +34,7 @@ import (
 //   - 연결의 요청으로 계정을 바꾸는 길은 Identity를 받는 메서드(CodeFrom, RevokeFrom)뿐이다. 바꾸는 트랜잭션 안에서 지금의 권한을
 //     다시 읽는다: 요청을 확인한 뒤에 권한이 낮아졌으면 바꾸지 못한다. 계정 id만 받는 메서드는 권한을 보지 않으므로 서버의
 //     명령과, 스스로 사람을 확인하는 웹만 쓴다.
+//   - 비밀번호와 웹 로그인은 logins.go에 있다.
 //   - 읽기 전용으로 낮추거나 끊은 연결이 만든 코드는 그때 함께 지운다. 남으면 그 코드로 쓰는 연결을 새로 만들 수 있다.
 //
 // 버전 2(0.28)는 연결의 종류와 권한, 로그인과 앱의 표를 더했다. 옛 파일은 UpgradeAccounts가 올린다.
@@ -86,6 +87,8 @@ const (
 	auditDeviceAdded   = "device.added"
 	auditDeviceRevoked = "device.revoked"
 	auditDeviceAccess  = "device.access"
+	auditPasswordCode  = "password.code"
+	auditPasswordSet   = "password.set"
 )
 
 // Errors of Accounts.
@@ -108,6 +111,9 @@ var (
 type Accounts struct {
 	db  *sql.DB
 	Now func() time.Time
+
+	hashes   *hasher // logins.go
+	attempts limiter // 주소마다. logins.go
 }
 
 // User is a person with an account.
@@ -118,6 +124,8 @@ type User struct {
 	CreatedAt int64  `json:"createdAt"`
 	Disabled  bool   `json:"disabled"`
 	Devices   int    `json:"devices"` // 끊지 않은 연결
+
+	checked string // Login이 비밀번호를 확인한 해시의 hashOf. 다른 길로 얻은 User에는 없다
 }
 
 // Kind is what a connection is.
@@ -191,7 +199,8 @@ func OpenAccounts(dir string) (*Accounts, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Accounts{db: db, Now: time.Now}
+	a := &Accounts{db: db, Now: time.Now, hashes: newHasher()}
+	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: func() time.Time { return a.Now() }}
 	if err := a.inTx(func(tx *sql.Tx) error {
 		v, err := accountsVersionOf(tx)
 		switch {
@@ -388,6 +397,9 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
+// nameKey is what says that two names are of the same account.
+func nameKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
 // AddUser makes an account and its personal space.
 func (a *Accounts) AddUser(name string) (User, error) {
 	name, err := cleanName(name)
@@ -397,7 +409,7 @@ func (a *Accounts) AddUser(name string) (User, error) {
 	u := User{ID: memory.NewID("u-"), Name: name, Space: memory.NewID("s-"), CreatedAt: a.Now().UnixMilli()}
 	return u, a.inTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO users(id, name, name_key, created_at) VALUES(?,?,?,?) ON CONFLICT(name_key) DO NOTHING`,
-			u.ID, name, strings.ToLower(name), u.CreatedAt)
+			u.ID, name, nameKey(name), u.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -440,7 +452,7 @@ func (a *Accounts) Users() ([]User, error) {
 
 // UserNamed finds the account by its name, whatever the case of its letters.
 func (a *Accounts) UserNamed(name string) (User, error) {
-	u, err := scanUser(a.db.QueryRow(userQuery+` WHERE u.name_key=?`, strings.ToLower(strings.TrimSpace(name))))
+	u, err := scanUser(a.db.QueryRow(userQuery+` WHERE u.name_key=?`, nameKey(name)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
@@ -520,14 +532,11 @@ func (a *Accounts) makeCode(user string, access Access, madeBy string, allowed f
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	b := make([]byte, codeLength)
-	if _, err := rand.Read(b); err != nil {
+	code, err := randomCode()
+	if err != nil {
 		return "", time.Time{}, err
 	}
-	for i := range b {
-		b[i] = codeAlphabet[int(b[i])%len(codeAlphabet)] // 256은 32의 배수라 치우치지 않는다
-	}
-	code, now := string(b), a.Now()
+	now := a.Now()
 	until := now.Add(codeLife)
 	err = a.inTx(func(tx *sql.Tx) error {
 		if allowed != nil {
@@ -551,12 +560,35 @@ func (a *Accounts) makeCode(user string, access Access, madeBy string, allowed f
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	return code[:codeLength/2] + "-" + code[codeLength/2:], until, nil
+	return shownCode(code), until, nil
 }
+
+// randomCode is a new code a person can type, and shownCode how it is shown. cleanCode undoes shownCode.
+func randomCode() (string, error) {
+	b := make([]byte, codeLength)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = codeAlphabet[int(b[i])%len(codeAlphabet)] // 256은 32의 배수라 치우치지 않는다
+	}
+	return string(b), nil
+}
+
+func shownCode(code string) string { return code[:codeLength/2] + "-" + code[codeLength/2:] }
 
 // cleanCode is a code as a person typed it, in the form it was made.
 func cleanCode(code string) string {
 	return strings.NewReplacer("-", "", " ", "", "O", "0", "I", "1", "L", "1").Replace(strings.ToUpper(strings.TrimSpace(code)))
+}
+
+// randomToken is a new token whose first letters, prefix, say what it is for.
+func randomToken(prefix string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func hashOf(secret string) string {
@@ -569,11 +601,9 @@ func (a *Accounts) Connect(code, name string) (token string, d Device, err error
 	if name, err = cleanName(name); err != nil {
 		return "", Device{}, err
 	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	if token, err = randomToken(tokenPrefix); err != nil {
 		return "", Device{}, err
 	}
-	token = tokenPrefix + base64.RawURLEncoding.EncodeToString(b)
 	now := a.Now().UnixMilli()
 	d = Device{ID: memory.NewID("d-"), Name: name, Kind: KindDevice, CreatedAt: now, UsedAt: now}
 	err = a.inTx(func(tx *sql.Tx) error {
@@ -699,4 +729,35 @@ func (a *Accounts) revoke(tx *sql.Tx, user, device string) error {
 		return err
 	}
 	return a.note(tx, user, device, auditDeviceRevoked)
+}
+
+// revokeAll ends every connection of user, and every code with which a new one could still be made.
+func (a *Accounts) revokeAll(tx *sql.Tx, user string) error {
+	rows, err := tx.Query(`SELECT id FROM devices WHERE user_id=? AND revoked_at=0`, user)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var devices []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		devices = append(devices, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range devices {
+		if err := a.revoke(tx, user, id); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"connect_codes", "auth_codes"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
+			return err
+		}
+	}
+	return nil
 }

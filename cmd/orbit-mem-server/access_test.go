@@ -118,6 +118,42 @@ func TestServerCLI_읽기_전용_코드와_권한_바꾸기(t *testing.T) {
 	}
 }
 
+func TestServerCLI_비밀번호_코드를_만든다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	do("user", "add", "하영")
+	var out passwordCodeOut
+	if r := do("user", "password", "하영", "--json"); r.code != 0 || json.Unmarshal([]byte(r.out), &out) != nil || out.Code == "" || out.User.Name != "하영" || out.Expires == 0 {
+		t.Fatalf("%+v", r)
+	}
+	s, err := server.OpenAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const password = "명령이 만든 코드로 정한 비밀번호"
+	if err := s.SetPassword(out.Code, password, "192.0.2.1", false); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := s.Login("하영", password, "192.0.2.1"); err != nil || u.ID != out.User.ID {
+		t.Errorf("%+v %v", u, err)
+	}
+	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "서버의 /password에 넣으세요") {
+		t.Errorf("넣을 곳을 알리지 않는다: %+v", r)
+	}
+	if r := do("user", "password", "하영", password); r.code != 2 { // 비밀번호는 명령의 인자로 받지 않는다
+		t.Errorf("비밀번호를 인자로 받는다: %+v", r)
+	}
+	if r := do("user", "password", "없는이"); r.code != 1 || r.err == "" {
+		t.Errorf("없는 계정: %+v", r)
+	}
+	do("user", "disable", "하영")
+	if r := do("user", "password", "하영"); r.code != 1 || !strings.Contains(r.err, "user enable") {
+		t.Errorf("멈춘 계정: %+v", r)
+	}
+}
+
 // 옛 서버가 도는 중일 수 있다: 명령은 계정 DB를 올리지 않는다.
 func TestServerCLI_옛_계정_DB는_서버만_올린다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
