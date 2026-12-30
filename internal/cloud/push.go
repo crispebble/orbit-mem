@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -18,6 +20,9 @@ var (
 	pushWait    = time.Minute
 	tooManyWait = 15 * time.Second
 )
+
+// ErrPushCut is a push the connection became read only during: what was sent before is on the server.
+var ErrPushCut = i18n.Err("cloud.err.push_cut")
 
 // maxImportBytes is about how large the memories of one request are, well under cloudapi.MaxBody.
 const maxImportBytes = 512 << 10
@@ -54,14 +59,19 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	c := d.Client(a)
 	var batch cloudapi.ImportIn
 	size := 0
+	took := false // 서버가 받은 요청이 있다
 	flush := func() error {
 		if len(batch.Memories)+len(batch.Links) == 0 {
 			return nil
 		}
 		res, err := c.importIn(ctx, batch)
+		if took && errors.Is(err, mcpserver.ErrReadOnly) { // 앞의 것은 이미 서버에 있다
+			return ErrPushCut
+		}
 		if err != nil {
 			return err
 		}
+		took = true
 		for id, status := range res.Status {
 			if status != memory.ImportDone && status != memory.ImportExists {
 				out.Stayed[id] = status

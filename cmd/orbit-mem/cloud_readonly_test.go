@@ -283,7 +283,7 @@ func TestCloudReadOnly_올리기는_모르고_시작해도_읽기_전용이라�
 	runOK(t, "", "cloud", "add", "--all")
 	c.setAccess(t, server.AccessRead)
 	_, errOut, code := run(t, "", "cloud", "push", "--yes")
-	if code == 0 || !strings.Contains(errOut, readOnlyText) || strings.Contains(errOut, "run it again") {
+	if code == 0 || !strings.Contains(errOut, "nothing was changed") || strings.Contains(errOut, "run it again") {
 		t.Errorf("%d %s", code, errOut)
 	}
 	if len(mustList(t, local)) != 1 || len(c.memories(t)) != 0 || statusOf(t).Access != cloudapi.AccessRead {
@@ -365,5 +365,188 @@ func TestCloudReadOnly_받지_못하는_연결에서도_권한을_안다(t *test
 	runOK(t, "", "connect", c.url, "--code", code)
 	if st := statusOf(t); st.Access != cloudapi.AccessRead {
 		t.Errorf("%+v", st)
+	}
+}
+
+// 올리기는 여러 요청으로 간다: 앞의 것이 받아진 뒤의 거절은 아무것도 바뀌지 않았다고 말하지 않는다.
+func TestCloudReadOnly_올리는_도중에_읽기_전용이_되면_일부가_갔을_수_있다고_한다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	first := mustSave(t, tl, fact("먼저 올릴 사실", "user"))
+	second := fact("이어 올릴 사실", "user")
+	second.Links = []mcpserver.LinkIn{{ID: first.Memory.ID}}
+	mustSave(t, tl, second)
+	runOK(t, "", "cloud", "add", "--all")
+	device := statusOf(t).Device
+	serve, imports := c.http.Config.Handler, 0
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathImport {
+			if imports++; imports == 2 { // 기억 다음의 연결
+				if err := c.accounts.SetAccess(c.user.ID, device, server.AccessRead); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		serve.ServeHTTP(w, r)
+	})
+	_, errOut, code := run(t, "", "cloud", "push", "--yes")
+	if code == 0 || !strings.Contains(errOut, "may already be in the cloud") || strings.Contains(errOut, "nothing was changed") {
+		t.Errorf("%d %s", code, errOut)
+	}
+	if imports != 2 || len(c.memories(t)) != 2 || len(mustList(t, local)) != 2 {
+		t.Errorf("요청 %d, 서버 %d, 이 기기 %d", imports, len(c.memories(t)), len(mustList(t, local)))
+	}
+}
+
+func keyed(title, key string) mcpserver.SaveIn {
+	in := cloudWork(title)
+	in.IdempotencyKey = key
+	return in
+}
+
+// othersStayLocal checks that a key the server may have does not keep other saves from this device.
+func othersStayLocal(t *testing.T, tl mcpserver.Tools) {
+	t.Helper()
+	for _, in := range []mcpserver.SaveIn{keyed("다른 키의 사실", "k-other"), cloudWork("키 없는 사실")} {
+		if out := mustSave(t, tl, in); out.Space != mcpserver.SpaceDevice {
+			t.Errorf("%s: %+v", in.Title, out)
+		}
+	}
+}
+
+// 한 키는 두 곳을 통틀어 한 번만 저장된다: 서버에 적혔는지 모르는 키는 읽기 전용이 된 뒤에도 이 기기에 저장하지 않는다.
+func TestCloudReadOnly_답을_못_받은_키는_다시_불러도_이_기기에_적지_않는다(t *testing.T) {
+	for name, lose := range map[string]int{"다시 보낸 것이 거절됨": 1, "두 번 다 답이 없음": 2} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := connectedHome(t)
+			runOK(t, "", "cloud", "add")
+			tl, local := ai(t)
+			device := statusOf(t).Device
+			serve, calls := c.http.Config.Handler, 0
+			c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == cloudapi.PathCall {
+					if calls++; calls <= lose {
+						serve.ServeHTTP(httptest.NewRecorder(), r)
+						if lose == 1 {
+							if err := c.accounts.SetAccess(c.user.ID, device, server.AccessRead); err != nil {
+								t.Error(err)
+							}
+						}
+						panic(http.ErrAbortHandler)
+					}
+				}
+				serve.ServeHTTP(w, r)
+			})
+			in := keyed("답이 끊긴 사실", "k-lost")
+			unsure := func(when string) {
+				t.Helper()
+				if out, err := tl.Save(in); err == nil || !strings.Contains(err.Error(), "check with memory_find") {
+					t.Errorf("%s: %+v %v", when, out, err)
+				}
+				if got := localMemories(t, local); len(got) != 0 {
+					t.Fatalf("%s: 이 기기에도 적었다: %v", when, got)
+				}
+			}
+			unsure("처음")
+			if lose == 1 { // 서버가 답했으니 확인할 수 있게 사본을 받아 둔다
+				if found, err := tl.Find(mcpserver.FindIn{Query: "답이 끊긴 사실"}); err != nil || len(found.Items) != 1 {
+					t.Errorf("%+v %v", found, err)
+				}
+			} else {
+				c.setAccess(t, server.AccessRead)
+				unsure("모르고 다시")
+			}
+			unsure("알고 다시")
+			othersStayLocal(t, tl)
+			if n := len(c.memories(t)); n != 1 {
+				t.Errorf("서버의 기억 %d개", n)
+			}
+			runOK(t, "", "disconnect", "--drop")
+			if _, err := os.Stat(filepath.Join(string(cloudDir()), "sent.json")); !os.IsNotExist(err) {
+				t.Errorf("끊었는데 남았다: %v", err)
+			}
+		})
+	}
+}
+
+func TestCloudReadOnly_한_키는_두_곳을_통틀어_한_번만_저장된다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	tl, local := ai(t)
+	there := keyed("서버에 저장한 사실", "k-there")
+	mustSave(t, tl, there)
+	c.setAccess(t, server.AccessRead)
+	// 처음부터 거절된 키는 서버에 없다: 이 기기에 저장하고, 다시 부르면 그것을 답한다
+	here := keyed("거절된 뒤 이 기기에 저장한 사실", "k-here")
+	first := mustSave(t, tl, here)
+	if again := mustSave(t, tl, here); first.Space != mcpserver.SpaceDevice || again.Memory.ID != first.Memory.ID {
+		t.Errorf("%+v %+v", first, again)
+	}
+	if out, err := tl.Save(there); err == nil || !strings.Contains(err.Error(), "already saved in the cloud") {
+		t.Errorf("서버에 있는 것을 또 저장했다: %+v %v", out, err)
+	}
+	c.setAccess(t, server.AccessWrite)
+	runOK(t, "", "cloud", "sync")
+	if again := mustSave(t, tl, here); again.Space != mcpserver.SpaceDevice || again.Memory.ID != first.Memory.ID {
+		t.Errorf("이 기기에 있는 것을 서버에 또 저장했다: %+v", again)
+	}
+	if len(c.memories(t)) != 1 || len(mustList(t, local)) != 1 {
+		t.Errorf("서버 %d, 이 기기 %v", len(c.memories(t)), localMemories(t, local))
+	}
+}
+
+func TestCloudReadOnly_거절된_연결은_거절만_알린다(t *testing.T) {
+	c, _ := connectedHome(t)
+	c.setAccess(t, server.AccessRead)
+	runOK(t, "", "cloud", "sync")
+	if err := c.accounts.Revoke(c.user.ID, statusOf(t).Device); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "", "cloud", "sync")
+	if note := startNote(t, "s-revoked"); !strings.Contains(note, "refuses this device") || strings.Contains(note, readOnlyText) {
+		t.Errorf("%s", note)
+	}
+}
+
+func TestCloudReadOnly_빼기는_새_기억이_클라우드로_간다고_말하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add", "--personal", "repo")
+	c.setAccess(t, server.AccessRead)
+	runOK(t, "", "cloud", "sync")
+	out := runOK(t, "", "cloud", "remove", "--personal")
+	if !strings.Contains(out, readOnlyText) || strings.Contains(out, "saved to the cloud:") || strings.Contains(out, "from now on") {
+		t.Errorf("%s", out)
+	}
+	if st := statusOf(t); st.Choice.Personal || len(st.Choice.Scopes) != 1 {
+		t.Errorf("%+v", st.Choice)
+	}
+}
+
+func TestCloudReadOnly_기기_목록은_볼_수_없다고_한다(t *testing.T) {
+	c, _ := connectedHome(t)
+	c.setAccess(t, server.AccessRead)
+	_, errOut, code := run(t, "", "cloud", "devices")
+	if code == 0 || !strings.Contains(errOut, "cannot see the list of devices") || strings.Contains(errOut, "nothing was changed") {
+		t.Errorf("%d %s", code, errOut)
+	}
+}
+
+// 연결하지 않은 컴퓨터는 앞선 것과 같은 차례로 확인하고 알린다.
+func TestSave_연결하지_않은_컴퓨터의_확인_차례(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	home(t)
+	tl, _ := ai(t)
+	bad := fact("없는 것을 잇는 사실", "user")
+	bad.Links = []mcpserver.LinkIn{{ID: "m-000000000000"}}
+	bad.Aliases = []string{"ghp_abcdefghijklmnopqrstuvwxyz0123456789"}
+	bad.Kind = "없는 종류"
+	if _, err := tl.Save(bad); err == nil || !strings.Contains(err.Error(), "m-000000000000") {
+		t.Errorf("연결을 먼저 본다: %v", err)
+	}
+	long := fact("긴 재검토 주기의 사실", "user")
+	long.ReviewAfterDays = 3000
+	warns := strings.Join(mustSave(t, tl, long).Warnings, "\n")
+	if user, review := strings.Index(warns, "user: "), strings.Index(warns, "reviewAfterDays"); user < 0 || review < 0 || user > review {
+		t.Errorf("경고 차례:\n%s", warns)
 	}
 }

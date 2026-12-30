@@ -328,7 +328,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
 	got, err := d.Push(ctx, s, list)
-	if errors.Is(err, mcpserver.ErrReadOnly) { // 다시 실행해도 되지 않는다
+	if errors.Is(err, mcpserver.ErrReadOnly) || errors.Is(err, cloud.ErrPushCut) { // 다시 실행해도 되지 않는다
 		return err
 	}
 	if err != nil {
@@ -531,6 +531,9 @@ func cmdCloud(a *app, args []string) error {
 			return err
 		}
 		ds, err := d.Client(acc).Devices(ask)
+		if errors.Is(err, mcpserver.ErrReadOnly) { // 바꾸려던 것이 아니다
+			return i18n.Errorf("cli.cloud.err.read_only_devices")
+		}
 		if err != nil {
 			return err
 		}
