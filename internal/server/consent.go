@@ -20,6 +20,8 @@ import (
 //   - 폼의 답은 303이 아니라 돌아갈 곳으로 스스로 넘어가는 화면이다(showReturn). 브라우저는 폼의 답이 넘기는 곳과 거기서 다시
 //     넘기는 곳에도 form-action을 걸어서, 303이면 앱이 한 번 더 넘길 때 사람이 말없이 이 화면에 남는다.
 //   - 돌아갈 주소는 부르는 쪽이 앱의 것인지, 쓸 수 있는 것인지(goodReturn) 확인해서 준다.
+//   - 이 컴퓨터로 돌아가는 연결이면 직접 시작했는지 보라고 알린다. 그 주소는 컴퓨터의 어느 프로그램이든 쓸 수 있어서, 누가
+//     부탁했는지 서버가 알 수 없다.
 //   - 토큰과 요청의 값은 주소가 아니라 숨긴 칸에 둔다. 이 브라우저에는 로그인을 남기지 않는다.
 
 const consentPath = "/oauth/authorize"
@@ -40,6 +42,7 @@ type consentData struct {
 	consentPage
 	Login, Writes bool
 	Where, User   string
+	Own           bool   // 사람의 컴퓨터로 돌아간다
 	Action        string // 폼을 보내는 길
 }
 
@@ -62,7 +65,7 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request, d consentData, 
 	}
 	d.Action = consentPath
 	v := newView(r, "web.consent.title")
-	d.Where = v.returnPlace(d.ReturnTo)
+	d.Where, d.Own = v.returnPlace(d.ReturnTo)
 	v.Data = d
 	s.showForm(w, r, "consent", v, err)
 }
@@ -73,13 +76,13 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
 }
 
-// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer.
-func (v *view) returnPlace(to string) string {
+// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (own).
+func (v *view) returnPlace(to string) (place string, own bool) {
 	u, err := url.Parse(to)
 	if err != nil || loopback(u.Hostname()) {
-		return v.T("web.consent.this_computer")
+		return v.T("web.consent.this_computer"), true
 	}
-	return u.Hostname()
+	return u.Hostname(), false
 }
 
 // ending is how a request for a connection ended, as the page that leads back to the app says it.

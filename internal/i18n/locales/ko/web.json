@@ -9,6 +9,7 @@
   "web.consent.back": "돌아갈 곳",
   "web.consent.connect": "연결",
   "web.consent.login_first": "연결을 허락하려면 로그인해 주세요.",
+  "web.consent.own_advice": "직접 시작한 연결이 아니면 취소해 주세요.",
   "web.consent.read_hint": "기억을 찾고 읽기만 합니다",
   "web.consent.this_computer": "이 컴퓨터",
   "web.consent.title": "연결 허락",

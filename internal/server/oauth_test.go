@@ -716,6 +716,29 @@ func TestAuthorize_쓸_수_없는_주소로는_화면을_내지_않는다(t *tes
 	}
 }
 
+// 이 컴퓨터로 돌아가는 연결은 앱이 누구인지 주소로 알 수 없다. 사람이 시작한 것인지 스스로 보게 한다.
+func TestAuthorize_이_컴퓨터로_돌아가는_연결에만_직접_시작했는지_보라고_한다(t *testing.T) {
+	const advice = `<p class="notice">직접 시작한 연결이 아니면 취소해 주세요.</p>`
+	o := newOAuth(t)
+	userWith(t, o.accounts, "하영", goodPassword)
+	WithApps(App{ID: "own", Name: "own", Redirects: []string{"https://localhost:1/cb"}})(o.server)
+	code := with(claudeAsks(), "client_id", claudeCodeID, "redirect_uri", "http://localhost:43210/callback")
+	for what, x := range map[string]struct {
+		ask  url.Values
+		want int
+	}{"컴퓨터": {computerAsks(""), 1}, "Claude Code": {code, 1}, "https로 듣는 앱": {with(claudeAsks(), "client_id", "own", "redirect_uri", "https://localhost:1/cb"), 1}, "claude.ai": {claudeAsks(), 0}} {
+		first := o.ask(x.ask)
+		chosen := o.choosing(x.ask, "하영")
+		for step, w := range map[string]*httptest.ResponseRecorder{"로그인": first, "고르기": chosen,
+			"틀린 로그인": o.post(consentPath, nil, with(hidden(t, first), "decision", "login", "user", "하영", "password", "틀린 것")),
+			"틀린 이름":  o.post(consentPath, nil, with(hidden(t, chosen), "decision", "connect", "name", "", "access", "read"))} {
+			if got := strings.Count(w.Body.String(), advice); got != x.want || strings.Count(w.Body.String(), "직접 시작한") != x.want {
+				t.Errorf("%s, %s: %d번\n%s", what, step, got, w.Body)
+			}
+		}
+	}
+}
+
 func TestAuthorize_다른_사이트에서_온_허락과_주소로_온_값은_받지_않는다(t *testing.T) {
 	o := newOAuth(t)
 	userWith(t, o.accounts, "하영", goodPassword)

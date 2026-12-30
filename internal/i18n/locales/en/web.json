@@ -9,6 +9,7 @@
   "web.consent.back": "Returns to",
   "web.consent.connect": "Connect",
   "web.consent.login_first": "Log in to allow this connection.",
+  "web.consent.own_advice": "If you did not start this yourself, please cancel.",
   "web.consent.read_hint": "Only finds and reads memories",
   "web.consent.this_computer": "This computer",
   "web.consent.title": "Allow a connection",
