@@ -32,6 +32,7 @@ import (
 	"sync"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // Kinds of a change as the ledger keeps them (proposal_kind). The schema 8 migration and the import keep their
@@ -314,8 +315,9 @@ func noteSource(q any, srcID, memoryID string) {
 
 // inTx runs fn in one write transaction and commits it when fn returns nil (계획 P-10). A guarded store looks at what it is
 // not to change here, after everything fn wrote (keepGuarded): whatever way a write came, one that changed it is rolled
-// back.
-func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
+// back. A store with a Room asks it there too: what fits is told by what the write left, not by what was there before it.
+// It asks instead[0] in the place of Room when that is given (UpdateWith).
+func (s *Store) inTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
 	tx, err := s.db.Begin() // _txlock=immediate: 읽고 판단하고 쓰는 사이에 다른 쓰기가 끼지 못한다
 	if err != nil {
 		return err
@@ -327,13 +329,50 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
 			return err
 		}
 	}
+	before, err := s.rowsWritten(tx)
+	if err != nil {
+		return err
+	}
 	if err := fn(tx); err != nil {
 		return err
 	}
 	if err := unchanged(); err != nil {
 		return err
 	}
+	// 아무것도 쓰지 않았으면 묻지 않는다: 이미 이은 연결을 또 잇거나 같은 키의 저장을 다시 보낸 것까지 거절하면, 남아 있는 것을
+	// 남지 않았다고 알리게 된다
+	if after, err := s.rowsWritten(tx); err != nil {
+		return err
+	} else if after != before {
+		room := s.Room
+		if len(instead) > 0 {
+			room = instead[0]
+		}
+		if err := fits(tx, room); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// rowsWritten counts the rows the connection of tx has written, for a store with a Room. Without one it is always 0.
+func (s *Store) rowsWritten(tx *sql.Tx) (n int64, err error) {
+	if s.Room != nil {
+		err = tx.QueryRow(`SELECT total_changes()`).Scan(&n)
+	}
+	return n, err
+}
+
+// fits asks room, when there is one, whether the DB may be as big as tx leaves it. It is the last thing before a commit.
+func fits(tx *sql.Tx, room func(used int64) error) error {
+	if room == nil {
+		return nil
+	}
+	used, err := sqlitedb.Used(tx)
+	if err != nil {
+		return err
+	}
+	return room(used)
 }
 
 // finishChangeTx ends the change cs collected in tx: it passes the core place of each pinned memory the change

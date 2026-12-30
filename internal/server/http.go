@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/diskfree"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/version"
@@ -57,7 +58,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	}
 	now := func() time.Time { return accounts.Now() }
 	s := &Server{accounts: accounts, log: logs,
-		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
 		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},
@@ -143,8 +144,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, cloudapi.CodeBadCode, err.Error())
 	case errors.Is(err, ErrNoDevice), errors.Is(err, ErrNoUser), errors.Is(err, memory.ErrNotFound):
 		writeError(w, http.StatusNotFound, cloudapi.CodeNotFound, err.Error())
-	case errors.Is(err, ErrBadName), errors.Is(err, ErrBadAccess), errors.Is(err, ErrNoTool), errors.Is(err, memory.ErrInvalid):
+	case errors.Is(err, ErrBadName), errors.Is(err, ErrBadAccess), errors.Is(err, ErrNoTool), errors.Is(err, ErrLongName), errors.Is(err, memory.ErrInvalid):
 		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, err.Error())
+	case roomless(err):
+		writeError(w, http.StatusUnprocessableEntity, cloudapi.CodeFull, err.Error())
 	default:
 		var rejected *memory.RejectError
 		if errors.As(err, &rejected) {
@@ -340,6 +343,29 @@ func (s *Server) forget(w http.ResponseWriter, r *http.Request, id Identity) {
 	}
 	out.Changes = s.after(id, in.At)
 	writePacked(w, r, out)
+}
+
+// roomLeft tells how much of its storage the account uses, for a device about to push its memories.
+func (s *Server) roomLeft(w http.ResponseWriter, _ *http.Request, id Identity) {
+	var out cloudapi.RoomOut
+	err := s.spaces.read(id, func(st *memory.Store) (err error) {
+		out.Used, err = st.Used()
+		return err
+	})
+	if err == nil {
+		out.Limit, err = s.spaces.limit(id.User)
+	}
+	if errors.Is(err, ErrNoUser) { // 토큰을 확인한 뒤에 지워진 계정
+		err = ErrUnauthorized
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if out.Limit > 0 {
+		out.Left = max(0, out.Limit-out.Used)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) devices(w http.ResponseWriter, _ *http.Request, id Identity) {

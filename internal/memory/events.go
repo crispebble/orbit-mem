@@ -50,7 +50,8 @@ type Event struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// RecordEvent stores an event with its kind-specific data.
+// RecordEvent stores an event with its kind-specific data. One there is no room for (Room) is dropped without an error: a
+// find must not fail because it could not be counted.
 func (s *Store) RecordEvent(e Event, data any) error {
 	if e.At == 0 {
 		e.At = s.nowMs()
@@ -65,9 +66,25 @@ func (s *Store) RecordEvent(e Event, data any) error {
 			return err
 		}
 	}
-	_, err := s.db.Exec(`INSERT INTO events(at,day,kind,host,session,scope,data) VALUES(?,?,?,?,?,?,?)`,
-		e.At, e.Day, e.Kind, e.Host, e.Session, e.Scope, string(b))
-	return err
+	const insert = `INSERT INTO events(at,day,kind,host,session,scope,data) VALUES(?,?,?,?,?,?,?)`
+	args := []any{e.At, e.Day, e.Kind, e.Host, e.Session, e.Scope, string(b)}
+	if s.Room == nil {
+		_, err := s.db.Exec(insert, args...)
+		return err
+	}
+	// inTx를 쓰지 않는다: 사건은 기억을 바꾸지 않아 지키는 기억을 볼 까닭이 없고, 자리가 없다는 답과 다른 오류를 갈라야 한다
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(insert, args...); err != nil {
+		return err
+	}
+	if fits(tx, s.Room) != nil {
+		return nil
+	}
+	return tx.Commit()
 }
 
 // EventFilter selects events by day range (inclusive) and kind prefix.

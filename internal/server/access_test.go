@@ -199,6 +199,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		"POST " + cloudapi.PathForget:              {{cloudapi.PathForget, cloudapi.ForgetIn{IDs: []string{gone}}}},
 		"POST " + cloudapi.PathImport:              {{cloudapi.PathImport, link("또 올린 기억", gone)}},
 		"GET " + cloudapi.PathDevices:              {{cloudapi.PathDevices, nil}},
+		"GET " + cloudapi.PathRoom:                 {{cloudapi.PathRoom, nil}},
 		"DELETE " + cloudapi.PathDevices + "/{id}": {{cloudapi.PathDevices + "/" + sd.ID, nil}},
 		"POST " + cloudapi.PathCodes:               {{cloudapi.PathCodes, nil}, {cloudapi.PathCodes, cloudapi.CodeIn{Access: "read"}}},
 		"POST " + cloudapi.PathCall:                nil, // 도구마다 따로 본다
@@ -328,7 +329,7 @@ func TestRoutes_권한이_모자란_연결은_처리에_닿지_않는다(t *test
 func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing.T) {
 	open := map[need][]string{
 		needPublic: {"GET " + cloudapi.PathHealth, "POST " + cloudapi.PathConnect},
-		needRead:   {"GET " + cloudapi.PathChanges, "POST " + cloudapi.PathCall},
+		needRead:   {"GET " + cloudapi.PathChanges, "GET " + cloudapi.PathRoom, "POST " + cloudapi.PathCall},
 		needSelf:   {"DELETE " + cloudapi.PathDevices + "/{id}"},
 		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
 		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout",

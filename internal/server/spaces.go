@@ -1,12 +1,15 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -15,6 +18,18 @@ import (
 
 // ErrNoTool refuses a tool call this server does not run: a name it does not know, or another contract.
 var ErrNoTool = i18n.Err("server.err.no_tool")
+
+// Errors of a write there is no room for: the write was undone.
+var (
+	// ErrFull says that the account has used up its storage (Accounts.LimitOf).
+	ErrFull = i18n.Err("server.err.full")
+	// ErrDiskLow says that the disk of the server has too little room left.
+	ErrDiskLow = i18n.Err("server.err.disk_low")
+	// ErrNoMeasure says that the room on the disk could not be read, so nothing is written.
+	ErrNoMeasure = i18n.Err("server.err.no_measure")
+	// ErrLongName refuses a call whose host, session or agent is too long to keep in every event.
+	ErrLongName = i18n.Err("server.err.long_name")
+)
 
 // spaces are the memory DBs, one a space: <data>/spaces/<space id>/memory.db. Nothing else opens them, and the space of a
 // request is always the one of its Identity: a request cannot name another.
@@ -25,12 +40,15 @@ var ErrNoTool = i18n.Err("server.err.no_tool")
 //	write     쓰는 연결만
 //	call      도구 부르기. host.Service는 DB를 스스로 쓸 수 있게 열므로, 권한은 그것에 넘기기 직전에 여기서 확인한다
 //	          write와 call의 쓰는 도구는 mayWrite를 거친다: 토큰을 확인한 뒤 본문이 오는 동안 권한이 바뀌었을 수 있다
+//	          둘 다 room을 건다: 계정의 용량이나 디스크가 모자라면 그 쓰기는 되돌려진다(memory.Store.Room)
 //	maintain  서버 자신의 일. 누구의 요청도 아니므로 Identity를 받지 않는다: upkeep.go와 공간 준비만 쓴다
 type spaces struct {
 	dir string
 	now func() time.Time // 없으면 time.Now
 
-	stillWrites func(id Identity) error // Accounts.stillWrites. 없으면 아무도 쓰지 못한다
+	stillWrites func(id Identity) error          // Accounts.stillWrites. 없으면 아무도 쓰지 못한다
+	limit       func(user string) (int64, error) // Accounts.LimitOf
+	free        func(dir string) (int64, error)  // diskfree.Of
 
 	mu       sync.Mutex
 	services map[string]*host.Service
@@ -45,6 +63,14 @@ var toolNeeds = map[string]Access{
 	"memory_update": AccessWrite,
 	"memory_revert": AccessWrite,
 }
+
+// What a write must leave, and the longest texts that come with a call.
+const (
+	leastFree         = 1 << 30   // 저장과 하루 사본이 디스크에 남겨 두는 빈자리(바이트)
+	leastFreeToRemove = 100 << 20 // 치우기만 할 때의 것
+	longestReason     = 500       // 용량을 보지 않는 치우기에 실을 수 있는 까닭(글자)
+	longestName       = 256       // 사건마다 남는 host, session, agent(바이트)
+)
 
 var spaceForm = regexp.MustCompile(`^s-[0-9a-f]{12}$`)
 
@@ -77,16 +103,85 @@ func (s *spaces) mayWrite(id Identity) error {
 	return s.stillWrites(id)
 }
 
-// write runs f on the store of id's space, or gives the error of mayWrite.
+// write runs f on the store of id's space, or gives the error of mayWrite. What f writes there is no room for is undone, and
+// its error is one roomless knows.
 func (s *spaces) write(id Identity, f func(st *memory.Store) error) error {
 	if err := s.mayWrite(id); err != nil {
 		return err
 	}
-	return s.with(id.Space, f)
+	room, err := s.room(id)
+	if err != nil {
+		return err
+	}
+	return s.with(id.Space, func(st *memory.Store) error {
+		st.Room = room
+		return f(st)
+	})
+}
+
+// room is the memory.Store.Room of the account of id: ErrFull past its limit, or the error of spare. ErrUnauthorized when the
+// account was deleted meanwhile.
+func (s *spaces) room(id Identity) (func(used int64) error, error) {
+	limit, err := s.limit(id.User)
+	if errors.Is(err, ErrNoUser) {
+		err = ErrUnauthorized
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(used int64) error {
+		if limit > 0 && used > limit {
+			return ErrFull
+		}
+		return s.spare(leastFree)
+	}, nil
+}
+
+// spare says with nil that the disk of the data folder has least bytes left: else ErrDiskLow, or ErrNoMeasure when it cannot
+// be read. 재는 법이 없는 운영체제(릴리스가 없다)에서는 막지 않는다.
+func (s *spaces) spare(least int64) error {
+	free, err := s.free(s.dir)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return nil
+	case err != nil:
+		return ErrNoMeasure
+	case free < least:
+		return ErrDiskLow
+	}
+	return nil
+}
+
+// roomless says whether err is of a write there was no room for.
+func roomless(err error) bool {
+	return errors.Is(err, ErrFull) || errors.Is(err, ErrDiskLow) || errors.Is(err, ErrNoMeasure)
+}
+
+// onlyRemoves says whether the call req does nothing but remove a memory, with at most a short reason. 받을 칸을 적어 두고 그 밖의
+// 칸이 하나라도 있으면 아니라고 한다: 치우기에 실은 다른 고침이 용량을 지나지 않게 한다. 구조체로 읽지 않는다: 그러면 reason과
+// Reason을 함께 보냈을 때 어느 것을 쓰는지가 도구와 다를 수 있어 긴 까닭이 지나간다(mcpserver는 맵으로 풀어 다시 쓴다).
+func onlyRemoves(req host.Request) bool {
+	var args map[string]json.RawMessage
+	if req.Name != "memory_update" || json.Unmarshal(req.Args, &args) != nil {
+		return false
+	}
+	for name := range args {
+		if !slices.Contains([]string{"id", "action", "expectedVersion", "reason"}, name) {
+			return false
+		}
+	}
+	var action, reason string
+	if json.Unmarshal(args["action"], &action) != nil || action != "remove" {
+		return false
+	}
+	if raw, ok := args["reason"]; ok && json.Unmarshal(raw, &reason) != nil {
+		return false
+	}
+	return utf8.RuneCountInString(reason) <= longestReason
 }
 
 // call runs the tool req names on id's space: the tool's answer, or the contract's error. The error at the end is this
-// server's: ErrNoTool, ErrReadOnly when the tool needs an access the connection does not have, ErrUnauthorized when the
+// server's: ErrNoTool, ErrLongName, ErrReadOnly when the tool needs an access the connection does not have, ErrUnauthorized when the
 // connection of a writing tool was ended meanwhile, or a space that does not open. Nothing was run then.
 func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host.Error, error) {
 	needs, known := toolNeeds[req.Name]
@@ -95,6 +190,10 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 	}
 	if !id.Access.allows(needs) {
 		return nil, nil, ErrReadOnly
+	}
+	// 읽기만 하는 연결도 부를 때마다 사건을 남긴다: 이 셋은 그 줄에 그대로 들어간다
+	if len(req.Host) > longestName || len(req.Session) > longestName || len(req.Agent) > longestName {
+		return nil, nil, ErrLongName
 	}
 	st, err := s.openReady(id.Space) // host.Service는 읽는 도구로는 DB를 만들거나 올리지 않는다
 	if err != nil {
@@ -109,6 +208,12 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 		if err := s.mayWrite(id); err != nil {
 			return nil, nil, err
 		}
+	}
+	if o.Room, err = s.room(id); err != nil { // 읽는 도구에도 건다: 사건을 남긴다
+		return nil, nil, err
+	}
+	if onlyRemoves(req) {
+		o.RemovalRoom = func(int64) error { return s.spare(leastFreeToRemove) }
 	}
 	out, herr := svc.Do(host.OpCall, req, o)
 	return out, herr, nil

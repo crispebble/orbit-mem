@@ -167,6 +167,7 @@ func (c *call) setUp(s *memory.Store) {
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
 	s.Guarded = c.opts.Guarded
+	s.Room, s.RemovalRoom = c.opts.Room, c.opts.RemovalRoom
 	s.LearnSkips = LearnSkips(c.svc.setup.Cloud)
 }
 

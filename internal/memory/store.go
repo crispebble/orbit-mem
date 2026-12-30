@@ -41,6 +41,16 @@ type Store struct {
 	// the ones that come before a tool call (ErrKeepCore, ErrKeepTools), and what it writes never reads as the user's own
 	// words (guard.go). Off, the default, is every other writer. Set it before the first write.
 	Guarded bool
+	// Room, when set, is asked at the end of every write of memories, in its transaction, with how many bytes the DB would
+	// use after it (sqlitedb.Used). A call that writes nothing does not ask. An error undoes the write and is its error; an
+	// event that gets one is dropped, and what it was of goes on (RecordEvent). Deleting for good (Forget, MoveOut), the
+	// server's own work and the bookkeeping that adds no rows do not ask. nil, the default, measures nothing: the local
+	// product has no limit.
+	Room func(used int64) error
+	// RemovalRoom, when set beside Room, is asked in its place by an update that puts a memory among the removed ones, which
+	// makes the DB bigger too. The caller sets it only when the update says nothing but the removal. Room is still what is
+	// asked for a memory that is removed already: else one could be removed again and again without an end.
+	RemovalRoom func(used int64) error
 	// Beside is a store whose memories are looked for with this one's and shown in one list: the scores of a find then
 	// weigh the words by the memories of both, so those of the two can be compared (beside.go). Set on both, before the
 	// first find; one operation uses the two, one at a time.
@@ -1242,6 +1252,7 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	}
 	var m Memory
 	var post *updatePost
+	removes := false // 이 고침이 기억을 치웠는가
 	err := s.inTx(func(tx *sql.Tx) error {
 		var err error
 		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
@@ -1279,7 +1290,15 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		if len(cs.dropped) > 0 {
 			rep.Unpinned = cs.dropped[0].Memory
 		}
+		// 원장에 남은 고치기 전의 상태로 본다: 이미 치운 기억을 또 치우면 버전만 늘어나므로 저장처럼 본다
+		b, ok := cs.before[in.ID]
+		removes = ok && b.State != StateRemoved && m.State == StateRemoved
 		return nil
+	}, func(used int64) error {
+		if removes && s.RemovalRoom != nil {
+			return s.RemovalRoom(used)
+		}
+		return s.Room(used)
 	})
 	if err != nil {
 		return m, rep, err
@@ -2163,3 +2182,6 @@ func (s *Store) SetMeta(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
 }
+
+// Used is how many bytes the DB uses, what Room is asked with (sqlitedb.Used).
+func (s *Store) Used() (int64, error) { return sqlitedb.Used(s.db) }

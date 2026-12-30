@@ -1802,9 +1802,6 @@ func TestMachine_이_컴퓨터의_값을_읽는다(t *testing.T) {
 	if n, err := memoryBytes(); err != nil || n < 256<<20 {
 		t.Error(n, err)
 	}
-	if n, err := freeBytes(t.TempDir()); err != nil || n <= 0 {
-		t.Error(n, err)
-	}
 }
 
 // stick puts a folder of another pack in place that this user cannot remove.
