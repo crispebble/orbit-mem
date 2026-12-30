@@ -20,7 +20,7 @@ func hookOf(t *testing.T, event, prompt string) string {
 // 열려 있던 세션이 받은 기억을 올려도 그 세션은 지워졌다고도, 새로 생겼다고도 듣지 않는다.
 func TestCloudPush_열려_있던_세션은_옮긴_기억을_지웠다고_듣지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버, git")
-	connectedHome(t)
+	c, _ := connectedHome(t)
 	tl, _ := ai(t)
 	rule := func(title string, pin bool) mcpserver.SaveIn {
 		in := cloudWork(title)
@@ -71,5 +71,18 @@ func TestCloudPush_열려_있던_세션은_옮긴_기억을_지웠다고_듣지_
 		if err == nil || strings.Contains(err.Error(), memory.ErrLedgerForgotten.Error()) || !strings.Contains(err.Error(), memory.ErrLedgerMoved.Error()) {
 			t.Errorf("%+v 되돌리기: %v", in, err)
 		}
+	}
+	// 서버에서 완전히 지우면 사본이 지운 기록을 받아, 지웠다고 알린다
+	server, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if _, err := server.Forget(memory.ForgetInput{IDs: []string{asked}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "sync")
+	if out := hookOf(t, "prompt", "오늘 점심 뭐 먹지"); !strings.Contains(out, "무효(지움): "+asked) {
+		t.Errorf("서버에서 지운 뒤: %s", out)
 	}
 }
