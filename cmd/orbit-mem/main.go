@@ -81,6 +81,9 @@ func commands() []command {
 		{"audit", "usage.audit", cmdAudit},
 		{"bench", "usage.bench", cmdBench},
 		{"pack", "usage.pack", cmdPack},
+		{"connect", "usage.connect", cmdConnect},
+		{"disconnect", "usage.disconnect", cmdDisconnect},
+		{"cloud", "usage.cloud", cmdCloud},
 	}
 }
 

@@ -213,7 +213,7 @@ func cmdHook(a *app, args []string) error {
 			if ev != hooks.SessionStart {
 				return nil
 			}
-			return []string{versionNote(*pluginVersion), updateNote(check), packNote(cfg)}
+			return []string{versionNote(*pluginVersion), updateNote(check), packNote(cfg), cloudNote()}
 		},
 		Failed: func(op string, e *host.Error) {
 			if e.Code == host.CodeTimeout && !timedOut {
@@ -222,6 +222,7 @@ func cmdHook(a *app, args []string) error {
 			}
 		},
 	}.Run(adapter, ev, in, a.stdout)
+	startCloudSync() // 답을 낸 뒤에 띄운다: 이번 요청은 이미 있는 사본으로 답했다
 	return nil
 }
 

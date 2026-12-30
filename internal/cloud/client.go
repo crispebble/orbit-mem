@@ -1,0 +1,182 @@
+package cloud
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/memory"
+)
+
+// Errors of a Client.
+var (
+	ErrAddress      = i18n.Err("cloud.err.address")
+	ErrNotHTTPS     = i18n.Err("cloud.err.not_https")
+	ErrUnreachable  = i18n.Err("cloud.err.unreachable")
+	ErrUnauthorized = i18n.Err("cloud.err.unauthorized")
+	ErrBadCode      = i18n.Err("cloud.err.bad_code")
+	ErrNotServer    = i18n.Err("cloud.err.not_server")
+	ErrTooMany      = i18n.Err("cloud.err.too_many")
+	ErrServer       = i18n.Err("cloud.err.server")
+)
+
+// maxAnswer is the size of the largest answer a device reads: a page of changes is about 4 MiB and the last memory of it
+// may be large.
+const maxAnswer = 64 << 20
+
+// Client talks to one orbit-mem-server.
+type Client struct {
+	URL   string // CleanURL이 준 것
+	Token string
+	HTTP  *http.Client // 없으면 기본
+}
+
+var defaultHTTP = &http.Client{
+	// 앞단이 다른 주소로 넘기면 토큰이 거기로 갈 수 있다: 따라가지 않는다.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, ForceAttemptHTTP2: true},
+}
+
+// CleanURL is a server's address as a person typed it: with https:// when it has no scheme. http:// is only for this
+// computer itself: elsewhere the token and the memories would be readable on the way.
+func CleanURL(address string) (string, error) {
+	address = strings.TrimSpace(address)
+	if address != "" && !strings.Contains(address, "://") {
+		address = "https://" + address
+	}
+	u, err := url.Parse(strings.TrimRight(address, "/"))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", ErrAddress
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", ErrNotHTTPS
+		}
+	default:
+		return "", ErrAddress
+	}
+	return u.String(), nil
+}
+
+// do sends one request and reads a 2xx answer into out.
+func (c Client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	h := c.HTTP
+	if h == nil {
+		h = defaultHTTP
+	}
+	res, err := h.Do(req)
+	if err != nil {
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
+	if err != nil {
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+	}
+	if res.StatusCode/100 == 2 {
+		if out != nil && json.Unmarshal(b, out) != nil {
+			return ErrNotServer
+		}
+		return nil
+	}
+	var e cloudapi.Error
+	if json.Unmarshal(b, &e) != nil || e.Code == "" { // 서버 앞의 다른 것(앞단, 엉뚱한 주소)이 답했다
+		if res.StatusCode >= 500 {
+			return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, errors.New(res.Status))
+		}
+		return ErrNotServer
+	}
+	switch e.Code {
+	case cloudapi.CodeUnauthorized:
+		return ErrUnauthorized
+	case cloudapi.CodeBadCode:
+		return ErrBadCode
+	case cloudapi.CodeTooMany:
+		return ErrTooMany
+	case cloudapi.CodeInternal:
+		return ErrServer
+	}
+	return &e
+}
+
+// unwrapURL drops the method and the address net/http puts before an error.
+func unwrapURL(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
+}
+
+// Connect trades a connect code for this device's token.
+func (c Client) Connect(ctx context.Context, code, name string) (cloudapi.ConnectOut, error) {
+	var out cloudapi.ConnectOut
+	err := c.do(ctx, http.MethodPost, cloudapi.PathConnect, cloudapi.ConnectIn{Code: code, Name: name}, &out)
+	if err == nil && (out.Token == "" || out.Device == "") {
+		err = ErrNotServer
+	}
+	return out, err
+}
+
+// Changes asks for the page after at.
+func (c Client) Changes(ctx context.Context, at memory.Position) (memory.Changes, error) {
+	q := url.Values{cloudapi.QueryEpoch: {at.Epoch}, cloudapi.QueryAfter: {strconv.FormatInt(at.Seq, 10)}}
+	var out memory.Changes
+	err := c.do(ctx, http.MethodGet, cloudapi.PathChanges+"?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+// Device is a device of the account.
+type Device struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"createdAt"`
+	UsedAt    int64  `json:"usedAt"`
+	RevokedAt int64  `json:"revokedAt,omitempty"`
+}
+
+// Devices are the devices of the account.
+func (c Client) Devices(ctx context.Context) (out []Device, err error) {
+	return out, c.do(ctx, http.MethodGet, cloudapi.PathDevices, nil, &out)
+}
+
+// Revoke ends a device of the account.
+func (c Client) Revoke(ctx context.Context, device string) error {
+	return c.do(ctx, http.MethodDelete, cloudapi.PathDevices+"/"+url.PathEscape(device), nil, nil)
+}
+
+// NewCode makes a connect code for the account's next device.
+func (c Client) NewCode(ctx context.Context) (out cloudapi.CodeOut, err error) {
+	return out, c.do(ctx, http.MethodPost, cloudapi.PathCodes, nil, &out)
+}
