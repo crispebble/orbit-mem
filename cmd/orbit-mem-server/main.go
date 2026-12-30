@@ -303,11 +303,15 @@ func cmdUserPassword(a *app, s *server.Accounts, o options, args []string) error
 		return err
 	}
 	out := passwordCodeOut{User: u, Code: code, Expires: until.UnixMilli()}
-	if settings.Address == "" {
-		return a.say(o, out, i18n.T("server.user.password_code", u.Name, code, when(out.Expires)))
+	if settings.Address == "" { // 링크를 만들 수 없다: 서버 주소 뒤에 붙여 열 것을 보인다
+		text := i18n.T("server.user.password_code", u.Name, url.QueryEscape(code), when(out.Expires)) // 아직 켠 적이 없어 주소를 모른다
+		if settings.AddressFrom == server.FromNone {
+			text = i18n.T("server.user.password_no_pages", u.Name, url.QueryEscape(code), when(out.Expires))
+		}
+		return a.say(o, out, text)
 	}
 	out.Link = strings.TrimSuffix(settings.Address, "/") + "/password?code=" + url.QueryEscape(code)
-	return a.say(o, out, i18n.T("server.user.password_link", u.Name, out.Link, code, when(out.Expires)))
+	return a.say(o, out, i18n.T("server.user.password_link", u.Name, out.Link, when(out.Expires)))
 }
 
 func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
