@@ -225,3 +225,46 @@ func TestRoom_여럿이_함께_저장해도_한도를_넘지_않는다(t *testin
 		t.Errorf("크기 %d, 한도 %d, 저장 %d, 거절 %d, 기억 %d", used, limit, saved.Load(), refused.Load(), rowsIn(t, stores[0], "memories"))
 	}
 }
+
+// 기억은 들어갔는데 어긋난다는 표시만 말없이 빠지면, 사람이 볼 목록에서 그 쌍이 사라진다.
+func TestRoom_저장이_들어가면_어긋남_표시도_함께_남는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	s := openTemp(t)
+	rule := quoteSave(t, s, "배포는 아침에 한다", "배포 때")
+	in := func(title string) SaveInput {
+		return SaveInput{Kind: KindFact, Title: title, Scope: ScopeGlobal, Source: Source{Kind: SourceSession}, ConflictsWith: []string{rule.ID}}
+	}
+	// 저장이 한도를 꼭 채운 때를 만든다: 저장이 묻는 크기를 그대로 한도로 삼는다
+	limit := int64(0)
+	s.Room = func(used int64) error {
+		if limit == 0 {
+			limit = used
+		}
+		return upTo(limit)(used)
+	}
+	marks := 0
+	for i := range 40 { // 표시가 새 쪽을 얻는 때가 적어도 한 번 있다
+		limit = 0
+		if _, err := s.Save(in(fmt.Sprintf("밤 배포 기록 %d", i))); err != nil {
+			t.Fatal(err)
+		}
+		marks++
+		if n := rowsIn(t, s, "audit_flags"); n != marks {
+			t.Fatalf("%d번째 저장 뒤의 표시 %d", i, n)
+		}
+	}
+	// 표시가 넘길 수 있는 만큼에는 끝이 있다
+	limit = usedOf(t, s) - markSlack - 1
+	if _, err := s.FlagConflict(rule.ID, anyFact(t, s), "어긋남", Who{}); !errors.Is(err, errNoRoom) {
+		t.Errorf("한도를 많이 넘긴 계정의 표시: %v", err)
+	}
+}
+
+// anyFact is the id of a memory that is there.
+func anyFact(t *testing.T, s *Store) (id string) {
+	t.Helper()
+	if err := s.db.QueryRow(`SELECT id FROM memories WHERE kind=? LIMIT 1`, KindFact).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}

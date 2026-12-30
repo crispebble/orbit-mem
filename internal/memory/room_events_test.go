@@ -45,8 +45,8 @@ func TestRoomEvents_부르기의_기록은_최근_것만_남고_크기가_멈춘
 		record(kind, 3)
 	}
 	record(EventHostFail, 10)
-	record(findKind, keptToolRecords)
-	if got := recordsOf(t, s, findKind); got != keptToolRecords {
+	record(findKind, recentEvents)
+	if got := recordsOf(t, s, findKind); got != recentEvents {
 		t.Errorf("한도까지의 기록 %d", got)
 	}
 	if got := recordsOf(t, s, EventHostFail); got != 0 {
@@ -54,14 +54,14 @@ func TestRoomEvents_부르기의_기록은_최근_것만_남고_크기가_멈춘
 	}
 	full := usedOf(t, s)
 	record(findKind, 1500)
-	if got := recordsOf(t, s, findKind); got != keptToolRecords {
+	if got := recordsOf(t, s, findKind); got != recentEvents {
 		t.Errorf("한도를 넘긴 뒤의 기록 %d", got)
 	}
 	if now := usedOf(t, s); now > full+64<<10 {
 		t.Errorf("크기가 멈추지 않았다: %d → %d", full, now)
 	}
 	var newest, last int64
-	if err := s.db.QueryRow(`SELECT MIN(id), MAX(id) FROM events WHERE kind=?`, findKind).Scan(&newest, &last); err != nil || last-newest != keptToolRecords-1 {
+	if err := s.db.QueryRow(`SELECT MIN(id), MAX(id) FROM events WHERE kind=?`, findKind).Scan(&newest, &last); err != nil || last-newest != recentEvents-1 {
 		t.Errorf("남은 것이 최근 것이 아니다: %d~%d %v", newest, last, err)
 	}
 	for _, kind := range others {
@@ -74,14 +74,14 @@ func TestRoomEvents_부르기의_기록은_최근_것만_남고_크기가_멈춘
 func TestRoomEvents_로컬_저장소는_기록을_지우지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	s := openTemp(t)
-	pile(t, s, findKind, keptToolRecords+100, 10)
+	pile(t, s, findKind, recentEvents+100, 10)
 	if err := s.RecordEvent(Event{Kind: findKind}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Save(SaveInput{Kind: KindFact, Title: "사실", Scope: ScopeGlobal, Source: Source{Kind: SourceSession}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordsOf(t, s, findKind); got != keptToolRecords+101 {
+	if got := recordsOf(t, s, findKind); got != recentEvents+101 {
 		t.Errorf("남은 기록 %d", got)
 	}
 }
@@ -124,7 +124,7 @@ func TestRoomEvents_쌓인_기록은_나누어_지우고_찬_계정이_자리를
 			t.Fatal(err)
 		}
 	}
-	if got := recordsOf(t, s, findKind); got > keptToolRecords || got == 0 {
+	if got := recordsOf(t, s, findKind); got > recentEvents || got == 0 {
 		t.Errorf("남은 기록 %d", got)
 	}
 	if got := recordsOf(t, s, EventMemoryLinked); got != 7000 {
@@ -135,7 +135,7 @@ func TestRoomEvents_쌓인_기록은_나누어_지우고_찬_계정이_자리를
 func TestRoomEvents_찬_계정에서도_옛_기록이_비킨_자리에_새_기록이_들어간다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	s := openTemp(t)
-	pile(t, s, findKind, keptToolRecords+500, 1000)
+	pile(t, s, findKind, recentEvents+500, 1000)
 	s.Room = upTo(usedOf(t, s) - 100<<10)
 	if err := s.RecordEvent(Event{Kind: EventToolPrefix + "memory_get"}, nil); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestPruneToolRecords_끝까지_이어_부르면_최근_것만_남는다(t *
 			t.Fatal(calls, err)
 		}
 	}
-	if got := recordsOf(t, s, findKind); calls != 3 || got == 0 || got > keptToolRecords || recordsOf(t, s, EventMemoryLinked) != 5 {
+	if got := recordsOf(t, s, findKind); calls != 3 || got == 0 || got > recentEvents || recordsOf(t, s, EventMemoryLinked) != 5 {
 		t.Errorf("%d번 부름, 남은 기록 %d", calls, got)
 	}
 	if more, err := s.PruneToolRecords(); more || err != nil {

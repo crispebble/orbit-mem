@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -403,6 +404,52 @@ func TestImport_마지막_고정만_막혀도_422다(t *testing.T) {
 	}
 }
 
+// 늘 지켜야 할 것: 올리기는 서버에 이미 있던 다른 내용의 기억을 바꾸지 않는다. 같은 기억을 양쪽에서 한 번씩 바꾸면 버전이 같다.
+func TestImport_버전만_같고_서버에서_달라진_기억은_고정하지_않는다(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit map[string]any         // 서버에서 고친 것. 없으면 올린 그대로다
+		push func(m *memory.Memory) // 컴퓨터에서 달라진 것
+	}{
+		"서버에서 본문을 고침":         {edit: map[string]any{"body": "서버에서 고친 글"}},
+		"서버에서 제목을 고침":         {edit: map[string]any{"title": "서버에서 고친 제목"}},
+		"제목과 본문은 같고 태그를 고침":   {edit: map[string]any{"tags": []string{"새태그"}}},
+		"서버에서 치움":             {edit: map[string]any{"action": "remove"}},
+		"다른 컴퓨터가 올린 다른 본문":    {push: func(m *memory.Memory) { m.Body = "이 컴퓨터의 글" }},
+		"다른 컴퓨터가 올린 다른 제목":    {push: func(m *memory.Memory) { m.Title = "이 컴퓨터의 제목" }},
+		"다른 컴퓨터가 올린 치우지 않은 것": {push: func(m *memory.Memory) { m.State = memory.StateRemoved }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWeb(t)
+			token, u, _ := w.deviceOf("하영")
+			m := fact("양쪽에 있는 기억")
+			if c.edit == nil {
+				m.Version = 2
+			}
+			if st, code := w.do("POST", cloudapi.PathImport, token, cloudapi.ImportIn{Memories: []memory.Memory{m}}, nil); st != 200 {
+				t.Fatal(st, code)
+			}
+			if c.edit != nil {
+				c.edit["id"] = m.ID
+				w.person(token, "memory_update", c.edit)
+			}
+			before := w.memory(u, m.ID)
+			if before.Version != 2 {
+				t.Fatalf("버전 %d", before.Version)
+			}
+			rows := w.memoryRows(u)
+			m.Version, m.Pinned = 2, true
+			if c.push != nil {
+				c.push(&m)
+			}
+			var out cloudapi.ImportOut
+			if st, code := w.do("POST", cloudapi.PathImport, token, cloudapi.ImportIn{Memories: []memory.Memory{m}}, &out); st != 200 || out.Status[m.ID] != memory.ImportExists {
+				t.Fatal(st, code, out.Status)
+			}
+			sameRows(t, "서버의 기억", rows, w.memoryRows(u))
+		})
+	}
+}
+
 // 답을 받지 못해 다시 보낸 것은 이미 다 들어가 있다. 그것까지 막으면 컴퓨터는 옮기기를 끝내지 못한다.
 func TestImport_이미_다_있는_것은_찬_계정에서도_200이다(t *testing.T) {
 	w := newWeb(t)
@@ -491,7 +538,7 @@ func TestUpkeep_사본을_뺀_빈자리가_1GB보다_클_때만_하루_사본을
 	if got := w.copies(u); len(got) != 0 {
 		t.Errorf("자리가 모자란데 만든 사본 %v", got)
 	}
-	if !strings.Contains(w.log.String(), "upkeep "+u.Space) || !strings.Contains(w.log.String(), "daily copy") {
+	if !strings.Contains(w.log.String(), "upkeep "+u.Space) || !strings.Contains(w.log.String(), "daily copy") || strings.Contains(w.log.String(), ErrDiskLow.Error()) {
 		t.Errorf("건너뛴 것을 적지 않았다: %s", w.log)
 	}
 	if n := accounts(); n != 1 { // 계정 DB는 작아서 들어간다
@@ -518,6 +565,43 @@ func TestUpkeep_사본을_뺀_빈자리가_1GB보다_클_때만_하루_사본을
 	}
 }
 
+// 옛 사본을 지우는 것은 자리를 비우는 길이다: 새 사본을 만들지 못할 때야말로 돌아야 한다.
+func TestUpkeep_사본을_건너뛸_때도_정한_날수를_넘는_사본은_지운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	w.clock.t = time.Now()
+	token, u, _ := w.deviceOf("민지")
+	w.save(token, "하나", "주제")
+	spaceDir, accountDir := w.server.spaces.copies(u.Space), w.server.accountCopies()
+	for i := range 5 {
+		at := w.clock.t.AddDate(0, 0, -10-i)
+		day := at.Format("20060102")
+		for _, file := range []string{filepath.Join(spaceDir, "memory-"+day+".sqlite.gz"), filepath.Join(accountDir, "server-"+day+".sqlite")} {
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("사본"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(file, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func() (int, int) {
+		return backup.Count(spaceDir, backup.PrefixMemory), backup.Count(accountDir, backup.PrefixAccounts)
+	}
+	w.disk(leastFree)
+	w.server.upkeep(t.Context(), 0) // 0은 사본을 만들지도 지우지도 않는다
+	if space, accounts := count(); space != 5 || accounts != 5 {
+		t.Fatalf("보관을 끈 뒤 %d, %d", space, accounts)
+	}
+	w.server.upkeep(t.Context(), 3)
+	if space, accounts := count(); space != 3 || accounts != 3 {
+		t.Errorf("남은 사본 %d, %d", space, accounts)
+	}
+}
+
 func TestUpkeep_디스크가_모자라면_계정의_사본도_건너뛴다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	w := newWeb(t)
@@ -538,11 +622,12 @@ func (w *web) metaOf(u User, key string) (v string) {
 func TestDiskShort_1GB보다_적게_남으면_켤_때_크게_알린다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	w := newWeb(t)
+	w.server.lang = i18n.KO
 	w.disk(leastFree)
 	if err := w.server.DiskShort(); err != nil {
 		t.Errorf("꼭 1GB: %v", err)
 	}
-	w.server.WarnDisk(i18n.KO)
+	w.server.WarnDisk()
 	if w.log.Len() != 0 {
 		t.Errorf("자리가 있는데 알렸다: %s", w.log)
 	}
@@ -550,15 +635,28 @@ func TestDiskShort_1GB보다_적게_남으면_켤_때_크게_알린다(t *testin
 	if err := w.server.DiskShort(); !errors.Is(err, ErrDiskLow) {
 		t.Errorf("1GB보다 적을 때: %v", err)
 	}
-	w.server.WarnDisk(i18n.KO)
+	w.server.WarnDisk()
 	if !strings.Contains(w.log.String(), "경고") || !strings.Contains(w.log.String(), filepath.Clean(w.server.spaces.dir)) {
 		t.Errorf("기록 %s", w.log)
 	}
 	w.log.Reset()
 	w.server.spaces.free = func(string) (int64, error) { return 0, errors.New("읽지 못함") }
-	w.server.WarnDisk(i18n.EN)
+	w.server.lang = i18n.EN
+	w.server.WarnDisk()
 	if !errors.Is(w.server.DiskShort(), ErrNoMeasure) || !strings.Contains(w.log.String(), "읽지 못함") {
 		t.Errorf("재지 못한 까닭이 기록에 없다: %s", w.log)
+	}
+	// 하루 사본을 건너뛴 까닭도 같은 언어로 쓰고, 저장 이야기를 하지 않는다
+	for lang, want := range map[i18n.Lang]string{i18n.KO: "하루 사본", i18n.EN: "daily copy"} {
+		w.server.lang = lang
+		for _, free := range []func(string) (int64, error){func(string) (int64, error) { return leastFree, nil }, w.server.spaces.free} {
+			was := w.server.spaces.free
+			w.server.spaces.free = free
+			if err := w.server.copyFits(1); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "저장하지 못") || strings.Contains(err.Error(), "could not be saved") {
+				t.Errorf("%s: %v", lang, err)
+			}
+			w.server.spaces.free = was
+		}
 	}
 	// 재는 법이 없는 운영체제에서는 막지 않는다
 	w.server.spaces.free = func(string) (int64, error) { return 0, errors.ErrUnsupported }

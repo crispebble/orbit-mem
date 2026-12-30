@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -51,13 +50,14 @@ func (s *Server) Upkeep(ctx context.Context, keep int) {
 func (s *Server) upkeep(ctx context.Context, keep int) {
 	if keep > 0 && backup.DueOf(s.accountCopies(), backup.PrefixAccounts, s.accounts.Now()) {
 		used, err := s.accounts.used()
+		pruned := dropOldCopies(s.accountCopies(), backup.PrefixAccounts, keep)
 		if err == nil {
 			err = s.copyFits(used)
 		}
 		if err == nil {
 			_, err = s.accounts.backup(s.accountCopies(), keep)
 		}
-		if err != nil {
+		if err := errors.Join(pruned, err); err != nil {
 			s.log.Printf("upkeep accounts backup: %v", err)
 		}
 	}
@@ -83,24 +83,43 @@ func (s *Server) upkeep(ctx context.Context, keep int) {
 // It is what a save is refused with, so that a page or a signup tells the same.
 func (s *Server) DiskShort() error { return s.spaces.spare(leastFree) }
 
-// WarnDisk tells in the log, in the language lang, that the server starts with a disk that has no room for a save. An older
+// WithLang gives the language of what the server writes in its log for people. Without it that is the current one (i18n).
+func WithLang(l i18n.Lang) Option { return func(s *Server) { s.lang = l } }
+
+// WarnDisk tells in the log, in its language (WithLang), that the server starts with a disk that has no room for a save. An older
 // server, which measured nothing, saved on such a disk.
-func (s *Server) WarnDisk(lang i18n.Lang) {
+func (s *Server) WarnDisk() {
 	switch err := s.DiskShort(); {
 	case errors.Is(err, ErrDiskLow):
-		s.log.Print(i18n.TIn(lang, "server.disk.low", s.spaces.dir))
+		s.log.Print(i18n.TIn(s.lang, "server.disk.low", s.spaces.dir))
 	case err != nil:
 		_, why := s.spaces.free(s.spaces.dir)
-		s.log.Print(i18n.TIn(lang, "server.disk.unknown", s.spaces.dir, why))
+		s.log.Print(i18n.TIn(s.lang, "server.disk.unknown", s.spaces.dir, why))
 	}
 }
 
 // copyFits says with nil that a daily copy of a DB that uses used bytes leaves more than leastFree on the disk.
+// Its error is for the log, in the language of the people who read it.
 func (s *Server) copyFits(used int64) error {
-	if err := s.spaces.spare(leastFree + used + 1); err != nil {
-		return fmt.Errorf("daily copy of %d bytes skipped: %w", used, err)
+	switch err := s.spaces.spare(leastFree + used + 1); {
+	case errors.Is(err, ErrDiskLow):
+		return errors.New(i18n.TIn(s.lang, "server.copy.disk_low", used))
+	case err != nil:
+		return errors.New(i18n.TIn(s.lang, "server.copy.no_measure"))
 	}
 	return nil
+}
+
+// dropOldCopies removes the daily copies of prefix past the newest keep days. 새 사본을 만들기 전에, 그리고 만들 자리가 없어도
+// 한다: 디스크가 모자랄 때 자리를 비우는 길이다. 다른 백업이 잠금을 쥐고 있으면 그것이 끝에 지운다.
+func dropOldCopies(dir, prefix string, keep int) error {
+	unlock, ok, err := backup.Lock(dir, 0)
+	if err != nil || !ok {
+		return err
+	}
+	defer unlock()
+	_, err = backup.Prune(dir, prefix, keep)
+	return err
 }
 
 // keepSpace copies one space when a day has passed and the disk has room for it, and then tidies it once a day: the copy is of
@@ -113,6 +132,7 @@ func (s *Server) keepSpace(space string, keep int) error {
 		var errs []error
 		if dir := s.spaces.copies(space); keep > 0 && backup.Due(dir, s.accounts.Now()) { // 오늘 것이 있으면 자리를 볼 까닭이 없다
 			used, err := st.Used()
+			errs = append(errs, dropOldCopies(dir, backup.PrefixMemory, keep))
 			if err == nil {
 				err = s.copyFits(used)
 			}

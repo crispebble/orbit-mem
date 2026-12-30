@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -62,10 +63,16 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 }
 
 // unpinned says whether m, which is there already, is as an earlier import that stopped before the core left it: sent again, it
-// still gets its place. 핵심에 올리거나 내리면 버전이 오르므로, 사람이 그 뒤에 내린 것은 버전이 다르다.
+// still gets its place. 버전만 보지 않는다: 같은 기억을 양쪽에서 한 번씩 바꾸면 버전은 같고 내용은 다르다. 제목과 본문이 같아도 서버에서
+// 태그나 주제를 고쳤거나 사람이 핵심에서 내렸을 수 있어, 들여온 뒤로 아무도 바꾸지 않았는지를 마지막 이력으로 본다.
 func unpinned(st *memory.Store, m memory.Memory) bool {
 	there, err := st.Get(m.ID)
-	return err == nil && !there.Pinned && there.Version == max(m.Version, 1)
+	if err != nil || there.Pinned || there.Version != max(m.Version, 1) ||
+		there.Title != strings.TrimSpace(m.Title) || there.Body != m.Body || there.State != m.State {
+		return false
+	}
+	past, err := st.History(m.ID)
+	return err == nil && len(past) > 0 && past[len(past)-1].Action == memory.VersionImport
 }
 
 // screenImport is the entry check of an imported memory: every way into the space has it.

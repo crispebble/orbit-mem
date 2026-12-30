@@ -18,6 +18,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/diskfree"
 	"github.com/crispebble/orbit-mem/internal/host"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
@@ -43,6 +44,7 @@ type Server struct {
 	codes    limiter
 	tokens   limiter // oauth.go
 	log      *log.Logger
+	lang     i18n.Lang    // 사람이 읽는 기록의 언어(WithLang)
 	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
 	public   *PublicURL   // 없으면 공개 주소의 길이 없다
 	apps     *appList
@@ -57,7 +59,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 		logs = log.New(io.Discard, "", 0)
 	}
 	now := func() time.Time { return accounts.Now() }
-	s := &Server{accounts: accounts, log: logs,
+	s := &Server{accounts: accounts, log: logs, lang: i18n.Current(),
 		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},

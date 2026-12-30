@@ -105,8 +105,8 @@ func tidyGone(a *app, s *server.Accounts) {
 }
 
 func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Listener) error {
-	lang := i18n.Current()
-	i18n.Set(i18n.KO) // 도구의 답은 AI가 읽는다: MCP 서버처럼 언어 설정과 무관하게 한국어다
+	lang := i18n.Current() // 사람이 읽는 기록은 그 사람의 언어로 쓴다
+	i18n.Set(i18n.KO)      // 도구의 답은 AI가 읽는다: MCP 서버처럼 언어 설정과 무관하게 한국어다
 	logs := log.New(a.stderr, "", log.LstdFlags|log.LUTC)
 	public, err := publicURL(o)
 	if err != nil {
@@ -116,12 +116,12 @@ func serve(ctx context.Context, a *app, s *server.Accounts, o options, l net.Lis
 	if err != nil {
 		return err
 	}
-	opts := []server.Option{server.WithPublicURL(public), server.WithApps(apps...)}
+	opts := []server.Option{server.WithPublicURL(public), server.WithApps(apps...), server.WithLang(lang)}
 	if o.noApps {
 		opts = append(opts, server.WithoutApps())
 	}
 	h := server.New(o.data, s, logs, opts...)
-	h.WarnDisk(lang) // 사람이 읽는 줄이라 그 사람의 언어로 쓴다
+	h.WarnDisk()
 	srv := &http.Server{Handler: h, ErrorLog: logs, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
 	keeping, stopKeeping := context.WithCancel(ctx)

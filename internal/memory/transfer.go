@@ -52,6 +52,9 @@ var memoryIDForm = regexp.MustCompile(`^m-[0-9A-Za-z]+$`)
 // ValidMemoryID tells whether id has the form NewID("m-") gives (it is used as a file name on export).
 func ValidMemoryID(id string) bool { return memoryIDForm.MatchString(id) }
 
+// VersionImport is the Version.Action of a memory as ImportWith added it.
+const VersionImport = "import"
+
 // ImportResult is what ImportWith did with one memory.
 type ImportResult struct {
 	// Status is ImportDone, or why the memory was skipped (ImportExists and the others).
@@ -167,7 +170,7 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			return res, err
 		}
 	}
-	if err := versionTx(tx, m, "import", reason, now); err != nil {
+	if err := versionTx(tx, m, VersionImport, reason, now); err != nil {
 		return res, err
 	}
 	// 출처가 다 붙은 뒤에 주제 자리를 맞춘다: 믿을 수 없는 출처뿐인 기억은 자리를 차지하지 않는다.

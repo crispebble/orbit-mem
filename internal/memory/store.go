@@ -43,8 +43,8 @@ type Store struct {
 	Guarded bool
 	// Room, when set, is asked at the end of every write of memories, in its transaction, with how many bytes the DB would
 	// use after it (sqlitedb.Used). A call that writes nothing does not ask. An error undoes the write and is its error; an
-	// event that gets one is dropped, and what it was of goes on (RecordEvent). With it the DB keeps only the newest records of
-	// tool calls, and those make room for a memory that would not fit (fitsOrYield). Deleting for good (Forget, MoveOut), the
+	// event that gets one is dropped, and what it was of goes on (RecordEvent). With it the DB keeps only the records of
+	// tool calls among its newest events, and those make room for a memory that would not fit (fitsOrYield). Deleting for good (Forget, MoveOut), the
 	// server's own work and the bookkeeping that adds no rows do not ask. nil, the default, measures nothing: the local
 	// product has no limit.
 	Room func(used int64) error

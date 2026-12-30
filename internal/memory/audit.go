@@ -79,9 +79,14 @@ func scanFlag(row interface{ Scan(...any) error }) (Flag, error) {
 	return f, err
 }
 
+// markSlack is how far past its Room a mark may take the DB, in bytes. 저장이 한도를 꼭 채운 바로 뒤에도 표시가 들어가게 한다. 그
+// 이상은 넘지 못하므로 표시로 DB를 끝없이 늘릴 수는 없다.
+const markSlack = 64 << 10
+
 // FlagConflict marks candidate memoryID as going against the user's rule
 // ruleID. A marked candidate is not confirmed automatically; the audit list
-// shows it. The same open mark is returned as is.
+// shows it. The same open mark is returned as is. In a store with a Room the mark may take the DB a little past it
+// (markSlack): the save it is about went in just before.
 func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error) {
 	m, err := getTx(s.db, memoryID)
 	if err != nil {
@@ -107,7 +112,7 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 	err = s.inTx(func(tx *sql.Tx) error { // 표시는 옛 기억 옆에 보인다: 지키는 기억 옆이면 inTx가 막는다(guard.go)
 		_, err := tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
 		return err
-	})
+	}, func(used int64) error { return s.Room(used - markSlack) })
 	return f, err
 }
 
