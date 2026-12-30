@@ -73,7 +73,9 @@ func CleanURL(address string) (string, error) {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		// localhost는 소문자로 적은 것만 받아 왔다. 서버의 꼴과 달리 적은 글자를 그대로 간직해서다.
+		name := u.Hostname()
+		if cloudapi.NewOrigin(u.Scheme, u.Host).Exposed() || strings.EqualFold(name, "localhost") && name != "localhost" {
 			return "", ErrNotHTTPS
 		}
 	default:

@@ -76,14 +76,12 @@ type ServerLogin struct {
 
 // originOf is the scheme and host of u in the one form they are compared in; "" for an address that is not of a server.
 func originOf(u *url.URL) string {
-	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	o := cloudapi.NewOrigin(u.Scheme, u.Host)
 	switch {
 	case u.User != nil || u.Opaque != "" || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
 		return ""
-	case scheme == "https":
-		return scheme + "://" + strings.TrimSuffix(host, ":443")
-	case scheme == "http":
-		return scheme + "://" + strings.TrimSuffix(host, ":80")
+	case o.Scheme == "https" || o.Scheme == "http":
+		return o.String()
 	}
 	return ""
 }
