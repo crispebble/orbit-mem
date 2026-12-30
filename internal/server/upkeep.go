@@ -66,11 +66,10 @@ func (s *Server) upkeep(ctx context.Context, keep int) {
 
 // keepSpace copies one space when a day has passed, and then tidies it once a day: the copy is of before the tidy.
 func (s *Server) keepSpace(space string, keep int) error {
-	id := Identity{Space: space}
-	if used, err := s.spaces.used(id); err != nil || !used {
+	if used, err := s.spaces.used(space); err != nil || !used {
 		return err
 	}
-	return s.spaces.with(id, func(st *memory.Store) error {
+	return s.spaces.maintain(space, func(st *memory.Store) error {
 		var errs []error
 		if keep > 0 {
 			if _, err := st.DailyBackup(memory.BackupOptions{Dir: s.spaces.copies(space), Keep: keep}); err != nil {
@@ -114,14 +113,13 @@ func (s *Server) Backup() ([]Copied, error) {
 		return out, err
 	}
 	for _, u := range users {
-		id := Identity{Space: u.Space}
-		used, err := s.spaces.used(id)
+		used, err := s.spaces.used(u.Space)
 		if err == nil && !used {
 			continue
 		}
 		var r memory.BackupResult
 		if err == nil {
-			err = s.spaces.with(id, func(st *memory.Store) error {
+			err = s.spaces.maintain(u.Space, func(st *memory.Store) error {
 				r, err = st.DailyBackup(memory.BackupOptions{Dir: s.spaces.copies(u.Space), Force: true, Wait: backupWait})
 				if err == nil && r.Skipped == memory.SkipBusy {
 					err = i18n.Errorf("server.err.backup_busy")
@@ -154,7 +152,7 @@ func (s *Server) OpenCopy(ctx context.Context, u User, name string) (*memory.Ope
 // Restore replaces u's memories with the copy. The server may be running: the space gets a new epoch, so every device
 // reads it anew (memory.Position). The memories as they are now are kept as a copy first.
 func (s *Server) Restore(ctx context.Context, u User, c *memory.OpenedCopy) (r memory.RestoreResult, err error) {
-	err = s.spaces.with(Identity{Space: u.Space}, func(st *memory.Store) error {
+	err = s.spaces.maintain(u.Space, func(st *memory.Store) error {
 		r, err = st.RestoreCopy(ctx, c, s.spaces.copies(u.Space))
 		return err
 	})
@@ -165,9 +163,9 @@ func (s *spaces) copies(space string) string {
 	return filepath.Join(s.dir, "spaces", space, "backups")
 }
 
-// used says whether id's space has a DB yet: looking after it must not make one.
-func (s *spaces) used(id Identity) (bool, error) {
-	file, err := s.file(id)
+// used says whether space has a DB yet: looking after it must not make one.
+func (s *spaces) used(space string) (bool, error) {
+	file, err := s.file(space)
 	if err != nil {
 		return false, err
 	}
@@ -181,9 +179,6 @@ func (s *spaces) used(id Identity) (bool, error) {
 // backup copies server.db into dir as today's copy, in place of an earlier one of today, and keeps the copies of the
 // newest keep days (0: all).
 func (a *Accounts) backup(dir string, keep int) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	unlock, ok, err := backup.Lock(dir, backupWait)
 	if err != nil {
 		return "", err
@@ -192,19 +187,11 @@ func (a *Accounts) backup(dir string, keep int) (string, error) {
 		return "", i18n.Errorf("server.err.backup_busy")
 	}
 	defer unlock()
-	// 기기 토큰의 해시가 들어 있다: 처음부터 이 사용자만 읽는 폴더에 만든다.
-	tmp, err := os.MkdirTemp(dir, ".server-")
+	file, remove, err := copyAccounts(a.db, dir)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmp)
-	file := filepath.Join(tmp, "server.db")
-	if _, err := a.db.Exec(`VACUUM INTO ?`, file); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(file, 0o600); err != nil {
-		return "", err
-	}
+	defer remove()
 	name := backup.PrefixAccounts + strings.TrimPrefix(backup.DailyName(a.Now()), backup.PrefixMemory)
 	dst := filepath.Join(dir, name)
 	if err := os.Rename(file, dst); err != nil {

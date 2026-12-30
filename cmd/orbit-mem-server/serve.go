@@ -18,7 +18,10 @@ import (
 const defaultListen = "127.0.0.1:8377"
 
 // cmdServe answers the devices until the process is told to end.
-func cmdServe(a *app, s *server.Accounts, o options, _ []string) error {
+func cmdServe(a *app, o options, _ []string) error {
+	if o.data == "" {
+		return i18n.Errorf("server.err.no_data", dataEnv)
+	}
 	if (o.cert == "") != (o.key == "") {
 		return i18n.Errorf("server.err.tls_pair")
 	}
@@ -27,10 +30,22 @@ func cmdServe(a *app, s *server.Accounts, o options, _ []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	return listenAndServe(ctx, a, o)
+}
+
+// listenAndServe serves at o.listen until ctx ends. 계정 DB는 포트를 잡은 뒤에 연다: 옛 버전의 서버가 그 포트에서 아직 돌면
+// 여기서 끝나고, 그 서버가 쓰는 파일을 올리지 않는다.
+func listenAndServe(ctx context.Context, a *app, o options) error {
 	l, err := net.Listen("tcp", o.listen)
 	if err != nil {
 		return err
 	}
+	s, err := server.UpgradeAccounts(o.data)
+	if err != nil {
+		l.Close()
+		return err
+	}
+	defer s.Close()
 	fmt.Fprintln(a.stderr, i18n.T("server.listening", l.Addr().String()))
 	return serve(ctx, a, s, o, l)
 }

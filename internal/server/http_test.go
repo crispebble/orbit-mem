@@ -240,8 +240,12 @@ func TestHTTP_다른_계정의_것에는_닿지_않는다(t *testing.T) {
 func TestHTTP_토큰이_없으면_모든_길이_거절한다(t *testing.T) {
 	w := newWeb(t)
 	token, u, d := w.deviceOf("하영")
-	paths := [][2]string{{"POST", cloudapi.PathCall}, {"GET", cloudapi.PathChanges}, {"POST", cloudapi.PathForget},
-		{"GET", cloudapi.PathDevices}, {"DELETE", cloudapi.PathDevices + "/" + d.ID}, {"POST", cloudapi.PathCodes}}
+	var paths [][2]string
+	for _, rt := range w.server.routes() {
+		if method, path, _ := strings.Cut(rt.pattern, " "); rt.need != needPublic {
+			paths = append(paths, [2]string{method, strings.ReplaceAll(path, "{id}", d.ID)})
+		}
+	}
 	refused := func(when, token string) {
 		for _, p := range paths {
 			if st, code := w.do(p[0], p[1], token, map[string]any{}, nil); st != 401 || code != cloudapi.CodeUnauthorized {

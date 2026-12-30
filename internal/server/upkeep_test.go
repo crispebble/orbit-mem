@@ -75,7 +75,7 @@ func TestUpkeep_정리는_하루_한_번이고_0이면_사본이_없다(t *testi
 	token, u, _ := w.deviceOf("민지")
 	id, _ := w.save(token, "곧 지날 일", "주제")
 	expire := func() {
-		if err := w.server.spaces.with(Identity{Space: u.Space}, func(st *memory.Store) error {
+		if err := w.server.spaces.maintain(u.Space, func(st *memory.Store) error {
 			_, err := st.DB().Exec(`UPDATE memories SET retention='volatile', state='current', expires_at=? WHERE id=?`, w.clock.t.Add(-time.Hour).UnixMilli(), id)
 			return err
 		}); err != nil {
@@ -83,7 +83,7 @@ func TestUpkeep_정리는_하루_한_번이고_0이면_사본이_없다(t *testi
 		}
 	}
 	state := func() (s string) {
-		if err := w.server.spaces.with(Identity{Space: u.Space}, func(st *memory.Store) error {
+		if err := w.server.spaces.maintain(u.Space, func(st *memory.Store) error {
 			return st.DB().QueryRow(`SELECT state FROM memories WHERE id=?`, id).Scan(&s)
 		}); err != nil {
 			t.Fatal(err)
@@ -140,7 +140,7 @@ func TestRestore_사본으로_되살리면_기기가_처음부터_다시_받는�
 	if err != nil || r.Info.Memories != 1 || r.Before == "" {
 		t.Fatalf("%v %+v", err, r)
 	}
-	got := w.server.after(Identity{Space: u.Space}, memory.Position{Epoch: before.Epoch, Seq: before.Next})
+	got := w.server.after(Identity{Space: u.Space, Access: AccessRead}, memory.Position{Epoch: before.Epoch, Seq: before.Next})
 	if got == nil || got.Epoch == before.Epoch || got.After != 0 || len(got.Items) == 0 {
 		t.Errorf("되살린 뒤 바뀐 것: %+v", got)
 	}

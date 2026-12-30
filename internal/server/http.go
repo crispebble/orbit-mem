@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ import (
 )
 
 // HTTP. 지키는 것:
+//   - 길마다 필요한 권한은 routes.go의 표에 적는다. 기억과 계정을 바꾸는 곳(spaces.go, accounts.go)이 권한을 한 번 더 본다.
 //   - 공간은 토큰에서만 온다. 요청의 글에는 계정도 공간도 없고, 있어도 읽지 않는다(cloudapi에 칸이 없다).
 //   - 쓴 기기도 토큰에서 온다(Options.Connection).
 //   - 기록(log)에는 길, 상태, 기기 id, 시간만 남긴다. 기억의 글, 토큰, 연결 코드는 남기지 않는다.
@@ -39,7 +39,7 @@ type Server struct {
 	calls    limiter
 	codes    limiter
 	log      *log.Logger
-	mux      *http.ServeMux
+	mux      http.Handler // newMux가 만든다: 길은 routes의 표로만 더한다
 }
 
 // New is a Server on the data folder dir. logs may be nil.
@@ -48,23 +48,11 @@ func New(dir string, accounts *Accounts, logs *log.Logger) *Server {
 		logs = log.New(io.Discard, "", 0)
 	}
 	now := func() time.Time { return accounts.Now() }
-	s := &Server{accounts: accounts, log: logs, mux: http.NewServeMux(),
-		spaces: &spaces{dir: dir, now: now, services: map[string]*host.Service{}},
+	s := &Server{accounts: accounts, log: logs,
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now}}
-	s.mux.HandleFunc("GET "+cloudapi.PathHealth, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
-	s.mux.HandleFunc("POST "+cloudapi.PathConnect, s.connect)
-	for path, h := range map[string]deviceHandler{
-		"POST " + cloudapi.PathCall:                s.call,
-		"GET " + cloudapi.PathChanges:              s.changes,
-		"POST " + cloudapi.PathForget:              s.forget,
-		"POST " + cloudapi.PathImport:              s.importIn,
-		"GET " + cloudapi.PathDevices:              s.devices,
-		"DELETE " + cloudapi.PathDevices + "/{id}": s.revoke,
-		"POST " + cloudapi.PathCodes:               s.newCode,
-	} {
-		s.mux.HandleFunc(path, s.device(h))
-	}
+	s.mux = s.newMux(s.routes())
 	return s
 }
 
@@ -118,15 +106,21 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 
 // fail answers an error of the accounts or the store. What it does not know is the server's own trouble: the log has
 // it, the device only the code.
+//
+// 권한은 토큰을 확인한 뒤에 바뀔 수 있다. 그때는 device가 적은 HeaderAccess도 지금의 것으로 고친다.
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
+		w.Header().Del(cloudapi.HeaderAccess)
 		writeError(w, http.StatusUnauthorized, cloudapi.CodeUnauthorized, err.Error())
+	case errors.Is(err, ErrReadOnly):
+		w.Header().Set(cloudapi.HeaderAccess, cloudapi.AccessRead)
+		writeError(w, http.StatusForbidden, cloudapi.CodeReadOnly, err.Error())
 	case errors.Is(err, ErrBadCode):
 		writeError(w, http.StatusForbidden, cloudapi.CodeBadCode, err.Error())
 	case errors.Is(err, ErrNoDevice), errors.Is(err, ErrNoUser), errors.Is(err, memory.ErrNotFound):
 		writeError(w, http.StatusNotFound, cloudapi.CodeNotFound, err.Error())
-	case errors.Is(err, ErrBadName), errors.Is(err, memory.ErrInvalid):
+	case errors.Is(err, ErrBadName), errors.Is(err, ErrBadAccess), errors.Is(err, ErrNoTool), errors.Is(err, memory.ErrInvalid):
 		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, err.Error())
 	default:
 		var rejected *memory.RejectError
@@ -141,7 +135,19 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 
 // read decodes the body into v, or answers why not.
 func read(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decoded(w, json.NewDecoder(r.Body).Decode(v))
+}
+
+// readOptional is read of a body that may be left out: v stays as it is then.
+func readOptional(w http.ResponseWriter, r *http.Request, v any) bool {
 	err := json.NewDecoder(r.Body).Decode(v)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return decoded(w, err)
+}
+
+func decoded(w http.ResponseWriter, err error) bool {
 	var big *http.MaxBytesError
 	switch {
 	case errors.As(err, &big):
@@ -177,7 +183,11 @@ func remoteAddr(r *http.Request) string {
 	return near.String()
 }
 
-func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) health(w http.ResponseWriter, _ *http.Request, _ Identity) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if !s.codes.allow(remoteAddr(r)) {
 		writeError(w, http.StatusTooManyRequests, cloudapi.CodeTooMany, "")
 		return
@@ -191,36 +201,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	w.Header().Set(cloudapi.HeaderAccess, string(d.Access))
 	writeJSON(w, http.StatusOK, cloudapi.ConnectOut{Token: token, Device: d.ID, Server: version.Version, Schema: memory.SchemaVersion, Contract: contractVersion})
 }
-
-type deviceHandler func(w http.ResponseWriter, r *http.Request, id Identity)
-
-// device runs h for the device whose token the request carries.
-func (s *Server) device(h deviceHandler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !strings.EqualFold(scheme, "Bearer") {
-			token = ""
-		}
-		id, err := s.accounts.Authenticate(strings.TrimSpace(token))
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
-		if sw, ok := w.(*statusWriter); ok {
-			sw.device = id.Device
-		}
-		if !s.calls.allow(id.Device) {
-			writeError(w, http.StatusTooManyRequests, cloudapi.CodeTooMany, "")
-			return
-		}
-		h(w, r, id)
-	}
-}
-
-// callTools are the tools a device may call. activity_find is not one: the activity stays on the devices.
-var callTools = []string{"memory_find", "memory_get", "memory_save", "memory_update", "memory_revert"}
 
 func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 	var in cloudapi.CallIn
@@ -228,39 +211,46 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	req, herr := host.Decode(in.Request)
-	if herr != nil || req.Contract != contractVersion || !slices.Contains(callTools, req.Name) {
+	if herr != nil {
 		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
 		return
 	}
-	svc, err := s.spaces.service(id)
+	res, herr, err := s.runTool(id, req, in.Person)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device)}
-	if in.Person {
-		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
-	}
-	var out cloudapi.CallOut
-	res, herr := svc.Do(host.OpCall, req, o)
-	if herr != nil {
-		if herr.Code == host.CodeInternal {
-			s.log.Printf("call %s: %s", req.Name, herr.Message)
-			herr = &host.Error{Code: herr.Code, Name: herr.Name}
+	out := cloudapi.CallOut{Error: herr}
+	if herr == nil {
+		if out.Result, err = json.Marshal(res); err != nil {
+			s.fail(w, err)
+			return
 		}
-		out.Error = herr
-	} else if out.Result, err = json.Marshal(res); err != nil {
-		s.fail(w, err)
-		return
 	}
 	out.Changes = s.after(id, in.At)
 	writePacked(w, r, out)
 }
 
+// runTool runs one memory tool for the connection id, whichever way its request came: the tool's answer (host.CallOut), or
+// the contract's error without what is only the server's to know. The error at the end is of spaces.call: the tool did not
+// run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken.
+func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
+	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device)}
+	if person && id.Kind == KindDevice {
+		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
+	}
+	res, herr, err := s.spaces.call(id, req, o)
+	if herr != nil && herr.Code == host.CodeInternal {
+		s.log.Printf("call %s: %s", req.Name, herr.Message)
+		herr = &host.Error{Code: herr.Code, Name: herr.Name}
+	}
+	return res, herr, err
+}
+
 // after is what changed after at, nil when it cannot be read: what the call did stands, and the device asks again later.
 func (s *Server) after(id Identity, at memory.Position) *memory.Changes {
 	var c memory.Changes
-	err := s.spaces.with(id, func(st *memory.Store) (err error) {
+	err := s.spaces.read(id, func(st *memory.Store) (err error) {
 		c, err = st.Changes(at, pageItems)
 		return err
 	})
@@ -282,7 +272,7 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, id Identity) {
 		at.Seq = n
 	}
 	var c memory.Changes
-	if err := s.spaces.with(id, func(st *memory.Store) (err error) {
+	if err := s.spaces.read(id, func(st *memory.Store) (err error) {
 		c, err = st.Changes(at, pageItems)
 		return err
 	}); err != nil {
@@ -314,7 +304,7 @@ func (s *Server) forget(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	var out cloudapi.ForgetOut
-	if err := s.spaces.with(id, func(st *memory.Store) error {
+	if err := s.spaces.write(id, func(st *memory.Store) error {
 		res, err := st.Forget(memory.ForgetInput{IDs: in.IDs, Reason: in.Reason,
 			Who: memory.Who{Actor: memory.ActorUser, UserQuote: strings.TrimSpace(in.Quote), Connection: memory.DeviceConnection(id.Device)}})
 		out.Forgotten, out.Touched = res.Forgotten, res.Touched
@@ -337,18 +327,25 @@ func (s *Server) devices(w http.ResponseWriter, _ *http.Request, id Identity) {
 }
 
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request, id Identity) {
-	if err := s.accounts.Revoke(id.User, r.PathValue("id")); err != nil {
+	if err := s.accounts.RevokeFrom(id, r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) newCode(w http.ResponseWriter, _ *http.Request, id Identity) {
-	code, until, err := s.accounts.NewCode(id.User)
+func (s *Server) newCode(w http.ResponseWriter, r *http.Request, id Identity) {
+	in := cloudapi.CodeIn{}
+	if !readOptional(w, r, &in) {
+		return
+	}
+	if in.Access == "" { // 0.27의 기기는 본문을 보내지 않는다
+		in.Access = cloudapi.AccessWrite
+	}
+	code, until, err := s.accounts.CodeFrom(id, Access(in.Access))
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cloudapi.CodeOut{Code: code, ExpiresAt: until.UnixMilli()})
+	writeJSON(w, http.StatusOK, cloudapi.CodeOut{Code: code, ExpiresAt: until.UnixMilli(), Access: in.Access})
 }

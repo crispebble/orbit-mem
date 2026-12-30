@@ -920,6 +920,12 @@ func ruleAppliesDefault(in SaveIn, scope string) []string {
 }
 
 func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*mcp.CallToolResult, SaveOut, error) {
+	return h.saveIn(in, false)
+}
+
+// saveIn is save. refused says that the server has just refused this save because the connection only reads: the whole
+// call is then made again for this device, so that it gets the checks and warnings of any save kept here.
+func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut, error) {
 	if in.Source.Kind == memory.SourceLegacy {
 		r, _ := toolError(fmt.Errorf("legacy 출처는 orbit-mem migrate만 씁니다"))
 		return r, SaveOut{}, nil
@@ -931,7 +937,10 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	}
 	sp := h.cloud()
 	defer sp.close()
-	remote := sp != nil && sp.Broken == nil && sp.takes(scope)
+	if refused && sp != nil {
+		sp.ReadOnly = true
+	}
+	remote := sp != nil && sp.Broken == nil && !sp.ReadOnly && sp.takes(scope) && !h.savedHere(in.IdempotencyKey)
 	if sp != nil && sp.Broken != nil { // 어디에 둘지 모른다
 		r, _ := toolError(sp.Broken)
 		return r, SaveOut{}, nil
@@ -949,7 +958,11 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 		return r, SaveOut{}, nil
 	}
 	if !remote {
-		if err := h.checkLinks("", linkIDs(in.Links)...); err != nil {
+		err := h.mayKeep(sp, in)
+		if err == nil {
+			err = h.checkLinks("", linkIDs(in.Links)...)
+		}
+		if err != nil {
 			r, _ := toolError(err)
 			return r, SaveOut{}, nil
 		}
@@ -1001,6 +1014,9 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	}
 	if remote {
 		out, err := h.cloudSave(sp, in, si)
+		if errors.Is(err, ErrReadOnly) { // 방금 읽기 전용이 된 것을 서버가 알렸다
+			return h.saveIn(in, true)
+		}
 		if err != nil {
 			r, _ := toolError(err)
 			return r, SaveOut{}, nil
@@ -1015,6 +1031,9 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	}
 	if sp != nil {
 		out.Space = SpaceDevice
+		if sp.ReadOnly {
+			warns = append(warns, i18n.T("cloud.warn.read_only_saved"))
+		}
 	}
 	h.changed()
 	out.Rewrites, out.Warnings = rewrites, append(warns, out.Warnings...)

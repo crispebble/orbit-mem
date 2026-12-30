@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -40,9 +42,20 @@ func startCloudSync() {
 	}
 }
 
-// cloudNote is the line of a session's start when the sync needs the person: "" otherwise.
+// cloudNote are the lines of a session's start about the connection: what needs the person, and that the connection is read
+// only, which the AI must know before it saves. "" otherwise.
 func cloudNote() string {
-	switch cloudDir().State().Error {
+	d := cloudDir()
+	problem := cloudProblem(d.State())
+	if d.State().Error == cloud.ProblemUnauthorized || !d.ReadOnly() { // 거절된 연결의 권한은 말할 것이 없다
+		return problem
+	}
+	return strings.TrimPrefix(problem+"\n"+i18n.T("cli.cloud.note.read_only"), "\n")
+}
+
+// cloudProblem is the line of what the last sync needs the person for: "" when nothing.
+func cloudProblem(st cloud.State) string {
+	switch st.Error {
 	case cloud.ProblemUnauthorized:
 		return i18n.T("cli.cloud.note.unauthorized")
 	case cloud.ProblemSchema:
@@ -89,7 +102,8 @@ func cmdConnect(a *app, args []string) error {
 	defer cancel()
 	ask, end := context.WithTimeout(ctx, cloudAskWait)
 	defer end()
-	c := cloud.Client{URL: url}
+	var access string
+	c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
 	out, err := c.Connect(ask, *code, *name)
 	if err != nil {
 		return err
@@ -98,6 +112,11 @@ func cmdConnect(a *app, args []string) error {
 	if err := d.Connect(acc); err != nil {
 		_ = acc.Client().Revoke(ask, out.Device) // 토큰을 간직하지 못했다: 아무도 못 쓰는 기기를 남기지 않는다
 		return err
+	}
+	if access != "" {
+		if err := d.KeepAccess(out.Device, access); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", url, *name))
 	// 세션이 무엇을 받았는지는 이 기기의 DB에 남는다: 아직 저장한 적이 없는 기기도 클라우드 기억을 회상하게 만들어 둔다.
@@ -112,6 +131,10 @@ func cmdConnect(a *app, args []string) error {
 	}
 	if err := a.cloudSync(ctx); err != nil {
 		return err
+	}
+	if d.ReadOnly() { // 고르라고 하지 않는다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
+		return nil
 	}
 	fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
 	return nil
@@ -236,9 +259,27 @@ func (a *app) cloudCopy() (*memory.Store, error) {
 	return s, err
 }
 
+// mustWrite ends a command that only a writing connection may run. One known to be read only is asked again first: the
+// person may have changed it since.
+func mustWrite(ctx context.Context, d cloud.Dir) error {
+	if !d.ReadOnly() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloudAskWait)
+	defer cancel()
+	_, _ = d.Sync(ctx, cloudAskWait) // 닿지 못하면 알던 대로다
+	if d.ReadOnly() {
+		return mcpserver.ErrReadOnly
+	}
+	return nil
+}
+
 // cloudPush moves the memories of what the person chose, saved before the choice, to the server.
 func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool) error {
 	if _, err := connected(d); err != nil {
+		return err
+	}
+	if err := mustWrite(ctx, d); err != nil {
 		return err
 	}
 	choice, err := d.Choice()
@@ -287,6 +328,9 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
 	got, err := d.Push(ctx, s, list)
+	if errors.Is(err, mcpserver.ErrReadOnly) || errors.Is(err, cloud.ErrPushCut) { // 다시 실행해도 되지 않는다
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", i18n.T("cli.cloud.push.stopped"), err)
 	}
@@ -330,6 +374,10 @@ type cloudStatus struct {
 	Problem   string `json:"problem,omitempty"`
 	// Choice is what goes to the server; nothing else leaves this device.
 	Choice cloud.Choice `json:"choice"`
+	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), and Unpushed how many current memories
+	// of this device are of what was chosen: those saved while it could only read, or before the choice.
+	Access   string `json:"access,omitempty"`
+	Unpushed int    `json:"unpushed,omitempty"`
 }
 
 // cloudChoose adds to or takes from what new memories go to the server. With nothing named it is the repository of this
@@ -337,6 +385,11 @@ type cloudStatus struct {
 func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, asJSON bool) error {
 	if _, err := connected(d); err != nil {
 		return err
+	}
+	if add {
+		if err := mustWrite(context.Background(), d); err != nil {
+			return err
+		}
 	}
 	if len(names) == 0 && !all && !personal {
 		names = []string{"repo"}
@@ -377,6 +430,10 @@ func (a *app) cloudChoose(d cloud.Dir, add, all, personal bool, names []string, 
 	if asJSON {
 		return a.json(c)
 	}
+	if d.ReadOnly() { // 빼기만 여기 온다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
+		return nil
+	}
 	fmt.Fprintln(a.stdout, choiceLine(c))
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.choice.from_now"))
 	return nil
@@ -409,6 +466,7 @@ func cmdCloud(a *app, args []string) error {
 	yes := fs.Bool("yes", false, i18n.T("flag.cloud.yes"))
 	dry := fs.Bool("dry-run", false, i18n.T("flag.cloud.dry_run"))
 	auto := fs.Bool("auto", false, i18n.T("flag.cloud.auto"))
+	readOnly := fs.Bool("read-only", false, i18n.T("flag.cloud.read_only"))
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -422,6 +480,8 @@ func cmdCloud(a *app, args []string) error {
 	ask, end := context.WithTimeout(ctx, cloudAskWait)
 	defer end()
 	switch what := strings.Join(pos[:min(2, len(pos))], " "); {
+	case *readOnly && what != "code":
+		return errUsage
 	case pos[0] == "add" || pos[0] == "remove":
 		return a.cloudChoose(d, pos[0] == "add", *all, *personal, pos[1:], *asJSON)
 	case *all || *personal:
@@ -445,21 +505,35 @@ func cmdCloud(a *app, args []string) error {
 		if err != nil {
 			return err
 		}
-		out, err := acc.Client().NewCode(ask)
+		if err := mustWrite(ctx, d); err != nil {
+			return err
+		}
+		access := ""
+		if *readOnly {
+			access = cloudapi.AccessRead
+		}
+		out, err := d.Client(acc).NewAccessCode(ask, access)
 		if err != nil {
 			return err
 		}
 		if *asJSON {
 			return a.json(out)
 		}
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.code", acc.URL, out.Code, clockOf(out.ExpiresAt)))
+		line := i18n.T("cli.cloud.code", acc.URL, out.Code, clockOf(out.ExpiresAt))
+		if *readOnly {
+			line = i18n.T("cli.cloud.code_read_only", acc.URL, out.Code, clockOf(out.ExpiresAt))
+		}
+		fmt.Fprintln(a.stdout, line)
 		return nil
 	case what == "devices":
 		acc, err := connected(d)
 		if err != nil {
 			return err
 		}
-		ds, err := acc.Client().Devices(ask)
+		ds, err := d.Client(acc).Devices(ask)
+		if errors.Is(err, mcpserver.ErrReadOnly) { // 바꾸려던 것이 아니다
+			return i18n.Errorf("cli.cloud.err.read_only_devices")
+		}
 		if err != nil {
 			return err
 		}
@@ -485,7 +559,7 @@ func cmdCloud(a *app, args []string) error {
 		if pos[2] == acc.Device {
 			return i18n.Errorf("cli.cloud.err.this_device")
 		}
-		if err := acc.Client().Revoke(ask, pos[2]); err != nil {
+		if err := d.Client(acc).Revoke(ask, pos[2]); err != nil {
 			return err
 		}
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.revoked", pos[2]))
@@ -517,6 +591,15 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		}
 		s.Close()
 	}
+	if ok {
+		out.Access = cloudapi.AccessWrite
+		if d.ReadOnly() {
+			out.Access = cloudapi.AccessRead
+		}
+		if out.Unpushed, err = unpushed(out.Choice); err != nil {
+			return err
+		}
+	}
 	if asJSON {
 		return a.json(out)
 	}
@@ -530,13 +613,43 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	} else {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.synced", out.Memories, clockOf(st.OK)))
 	}
-	fmt.Fprintln(a.stdout, choiceLine(out.Choice))
+	readOnly := out.Access == cloudapi.AccessRead
+	if readOnly { // 고른 것은 남아 있지만 지금 서버로 가는 것은 없다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
+	} else {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_write"))
+		fmt.Fprintln(a.stdout, choiceLine(out.Choice))
+	}
+	switch {
+	case out.Unpushed == 0:
+	case readOnly:
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed_read", out.Unpushed))
+	default:
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", out.Unpushed))
+	}
 	switch st.Error {
 	case "":
 	case cloud.ProblemUnauthorized, cloud.ProblemSchema:
-		fmt.Fprintln(a.stdout, cloudNote())
+		fmt.Fprintln(a.stdout, cloudProblem(st))
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}
 	return nil
+}
+
+// unpushed is how many current memories of this device are of what c sends to the server.
+func unpushed(c cloud.Choice) (int, error) {
+	s, info, err := memory.OpenRead(paths().DB())
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	if info.State != memory.SchemaOK {
+		return 0, nil
+	}
+	list, err := s.List(memory.StateCurrent)
+	return len(slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) })), err
 }

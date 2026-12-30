@@ -21,7 +21,7 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 	out := cloudapi.ImportOut{Status: map[string]string{}}
 	reason := "import: " + memory.DeviceConnection(id.Device)
 	who := memory.Who{Actor: memory.ActorUser, Connection: memory.DeviceConnection(id.Device)}
-	err := s.spaces.with(id, func(st *memory.Store) error {
+	err := s.spaces.write(id, func(st *memory.Store) error {
 		for _, m := range in.Memories {
 			if screenImport(m) != nil {
 				out.Status[m.ID] = cloudapi.ImportRefused

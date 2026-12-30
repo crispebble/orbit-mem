@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,21 +35,32 @@ type Cloud struct {
 	Send func(Sending) (json.RawMessage, error)
 	// Sync brings the replica up to date.
 	Sync func() error
+	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then
+	// false) and the answer says why. Send still asks the server, whose answer is what holds.
+	ReadOnly bool
+	// Sent says why a save with the caller's idempotency key must not be kept on this device: the server has it, or may
+	// have it. nil error when it does not. nil func: the space is never sent to.
+	Sent func(key string) error
 	// Broken is why the settings of the space cannot be read: nothing is then written, since it is not known where to.
 	Broken error
 }
 
+// ErrReadOnly is a change of the space that this connection may not make. Nothing was changed, here either.
+var ErrReadOnly = i18n.Err("cloud.err.read_only")
+
 // Sending is a write tool's call to the space.
 type Sending struct {
-	Name     string
-	Args     any
-	Key      string // memory_save의 멱등 키: 답을 받지 못하면 같은 키로 다시 보낸다
-	Person   bool   // 사람이 부른 명령
-	Trust    string // 출처 등급의 상한
-	Host     string
-	Session  string
-	Folder   *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
-	Evidence *Evidence
+	Name string
+	Args any
+	Key  string // memory_save의 멱등 키: 답을 받지 못하면 같은 키로 다시 보낸다
+	// Repeatable says that Key is the caller's own, so the caller may send it again.
+	Repeatable bool
+	Person     bool   // 사람이 부른 명령
+	Trust      string // 출처 등급의 상한
+	Host       string
+	Session    string
+	Folder     *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
+	Evidence   *Evidence
 }
 
 // Spaces of a memory (MemoryOut.Space), given only on a device that is connected to a server.
@@ -154,7 +164,7 @@ func (h handlers) send(sp *space, in Sending, out any) error {
 		return sp.Broken
 	}
 	if sp.Send == nil {
-		return errors.New(i18n.T("cloud.err.read_only"))
+		return ErrReadOnly
 	}
 	in.Person = h.o.Actor == memory.ActorUser
 	in.Trust, in.Host, in.Session = h.o.TrustLimit, h.o.Host, h.o.Session
@@ -209,6 +219,44 @@ func notes(links []LinkIn, unlinks []UnlinkIn) []string {
 	return out
 }
 
+// savedHere says whether this device has saved with the caller's key: such a save is answered from here, wherever a new
+// one would go.
+func (h handlers) savedHere(key string) bool {
+	if key == "" {
+		return false
+	}
+	_, ok, _ := h.s.SaveRequest(key) // 읽지 못하면 저장할 때 같은 오류가 난다
+	return ok
+}
+
+// mayKeep says with nil that the save in may be kept on this device: the server does not have it under the caller's key,
+// and, when the space may only be read, it changes nothing there.
+func (h handlers) mayKeep(sp *space, in SaveIn) error {
+	if sp == nil {
+		return nil
+	}
+	if in.IdempotencyKey != "" && sp.Sent != nil {
+		if err := sp.Sent(in.IdempotencyKey); err != nil {
+			return err
+		}
+	}
+	if sp.ReadOnly {
+		return h.pointsThere(sp, append(linkIDs(in.Links), in.Supersedes...))
+	}
+	return nil
+}
+
+// pointsThere refuses a save kept on this device because the space may only be read, when it replaces or links a memory
+// of the space: that would change the space, and a memory on this device cannot name one that is only there.
+func (h handlers) pointsThere(sp *space, ids []string) error {
+	for _, id := range ids {
+		if h.owns(sp, hasMemory(id)) {
+			return fmt.Errorf("%w: %s", ErrReadOnly, i18n.T("cloud.err.read_only_target", id))
+		}
+	}
+	return nil
+}
+
 // cloudSave sends a save that passed this device's checks (si, from in) to the space.
 func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	if err := h.linksIn(sp, append(linkIDs(in.Links), in.Supersedes...)); err != nil {
@@ -219,10 +267,11 @@ func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut,
 	}
 	in.AppliesTo, in.Scope, in.Project = place.AppliesTo(si.Scope), "", ""
 	in.ReviewAfterDays, in.Source = si.ReviewAfterDays, maskSource(in.Source)
-	if in.IdempotencyKey == "" {
+	repeatable := in.IdempotencyKey != ""
+	if !repeatable {
 		in.IdempotencyKey = memory.NewID("k-")
 	}
-	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, Folder: h.folderFor(si.Scope, si.Project)}
+	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, Repeatable: repeatable, Folder: h.folderFor(si.Scope, si.Project)}
 	if si.Source.Rechecked || si.Source.Hash != "" {
 		req.Evidence = &Evidence{Rechecked: si.Source.Rechecked, Hash: si.Source.Hash}
 	}

@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+	"github.com/crispebble/orbit-mem/internal/testtier"
+)
+
+// oldData is a data folder with the server.db of 0.27.0.
+func oldData(t *testing.T) (dir string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	dir = t.TempDir()
+	text, err := os.ReadFile(filepath.Join("..", "..", "internal", "server", "testdata", "accounts-v1.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(string(text)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func userVersion(t *testing.T, dir string) (v int) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	db, err := sqlitedb.OpenWith(filepath.Join(dir, "server.db"), sqlitedb.Options{Busy: time.Second, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestServerCLI_읽기_전용_코드와_권한_바꾸기(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	code := func(args ...string) codeOut {
+		t.Helper()
+		var out codeOut
+		if r := do(append(args, "--json")...); r.code != 0 || json.Unmarshal([]byte(r.out), &out) != nil {
+			t.Fatalf("%v: %+v", args, r)
+		}
+		return out
+	}
+	added, plain, readOnly := code("user", "add", "하영", "--read-only"), code("user", "code", "하영"), code("user", "code", "--read-only", "하영")
+	s, err := server.OpenAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var last server.Device
+	var token string
+	for _, c := range []struct {
+		made codeOut
+		want server.Access
+	}{{added, server.AccessRead}, {plain, server.AccessWrite}, {readOnly, server.AccessRead}} {
+		if token, last, err = s.Connect(c.made.Code, "노트북"); err != nil || last.Access != c.want || c.made.Access != c.want {
+			t.Errorf("%+v: %+v %v", c.made, last, err)
+		}
+	}
+	if r := do("user", "code", "하영", "--read-only"); !strings.Contains(r.out, "읽기 전용") {
+		t.Errorf("코드의 권한을 알리지 않는다: %+v", r)
+	}
+	if r := do("user", "code", "하영"); strings.Contains(r.out, "읽기 전용") {
+		t.Errorf("쓰기 코드를 읽기 전용이라고 한다: %+v", r)
+	}
+	line := func() string {
+		for l := range strings.Lines(do("device", "list", "하영").out) {
+			if strings.Contains(l, last.ID) {
+				return l
+			}
+		}
+		return ""
+	}
+	if l := line(); !strings.Contains(l, "기기") || !strings.Contains(l, "읽기 전용") {
+		t.Errorf("목록: %q", l)
+	}
+	if r := do("device", "access", "하영", last.ID, "write"); r.code != 0 {
+		t.Errorf("%+v", r)
+	}
+	if id, err := s.Authenticate(token); err != nil || id.Access != server.AccessWrite || !strings.Contains(line(), "읽기·쓰기") {
+		t.Errorf("바꾼 뒤: %+v %v %q", id, err, line())
+	}
+	do("user", "add", "민")
+	for name, args := range map[string][]string{"모르는 권한": {"하영", last.ID, "admin"}, "남의 연결": {"민", last.ID, "read"}, "없는 연결": {"하영", "d-0", "read"}} {
+		if r := do(append([]string{"device", "access"}, args...)...); r.code != 1 || r.err == "" {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	if id, err := s.Authenticate(token); err != nil || id.Access != server.AccessWrite {
+		t.Errorf("거절한 명령이 바꾸었다: %+v %v", id, err)
+	}
+	if r := do("device", "revoke", "하영", last.ID, "--read-only"); r.code != 2 {
+		t.Errorf("다른 명령이 --read-only를 받는다: %+v", r)
+	}
+}
+
+// 옛 서버가 도는 중일 수 있다: 명령은 계정 DB를 올리지 않는다.
+func TestServerCLI_옛_계정_DB는_서버만_올린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := oldData(t)
+	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	for _, c := range commands() {
+		if c.name == "serve" || c.name == "version" {
+			continue
+		}
+		args := strings.Fields(c.name)
+		for range c.args {
+			args = append(args, "하영")
+		}
+		if r := do(args...); r.code != 1 || !strings.Contains(r.err, "서버를 먼저 새 버전으로 다시 켜세요") {
+			t.Errorf("%s: %+v", c.name, r)
+		}
+	}
+	// 포트를 잡지 못한 서버도 올리지 않는다: 그 포트의 옛 서버가 아직 돈다
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if r := do("serve", "--listen", l.Addr().String()); r.code != 1 {
+		t.Errorf("%+v", r)
+	}
+	if v := userVersion(t, dir); v != 1 {
+		t.Errorf("버전 %d", v)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "backups")); !os.IsNotExist(err) {
+		t.Errorf("사본 폴더: %v", err)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+func TestServe_포트를_잡은_뒤_옛_계정_DB를_올린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	dir := oldData(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var logs syncBuffer
+	ended := make(chan error, 1)
+	go func() { ended <- listenAndServe(ctx, &app{stderr: &logs}, options{data: dir, listen: "127.0.0.1:0"}) }()
+	var addr string
+	for deadline := time.Now().Add(10 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		addr = regexp.MustCompile(`127\.0\.0\.1:[0-9]+`).FindString(logs.String())
+	}
+	req, err := http.NewRequest("GET", "http://"+addr+"/v1/changes", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer omd_testdata-laptop-token") // accounts-v1.sql의 기기
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Orbit-Access") != "write" {
+		t.Errorf("옛 기기: %d %q", res.StatusCode, res.Header.Get("Orbit-Access"))
+	}
+	cancel()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	copies, err := filepath.Glob(filepath.Join(dir, "backups", "before-accounts-2-*.sqlite"))
+	if v := userVersion(t, dir); v != 2 || err != nil || len(copies) != 1 {
+		t.Errorf("버전 %d, 사본 %v %v", v, copies, err)
+	}
+	// 올린 뒤에는 명령이 된다
+	if r := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})("device", "list", "하영"); r.code != 0 || !strings.Contains(r.out, "읽기·쓰기") {
+		t.Errorf("%+v", r)
+	}
+}

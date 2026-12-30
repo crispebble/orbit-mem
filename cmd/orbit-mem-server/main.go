@@ -38,6 +38,7 @@ type options struct {
 	listen, cert, key string // serve
 	keep              int    // serve
 	yes               bool   // restore
+	readOnly          bool   // user add, user code
 }
 
 var errUsage = errors.New("usage")
@@ -48,13 +49,14 @@ func commands() []command {
 			_, err := fmt.Fprintln(a.stdout, "orbit-mem-server "+version.Version)
 			return err
 		}},
-		{"serve", "usage.server.serve", 0, withAccounts(cmdServe)},
+		{"serve", "usage.server.serve", 0, cmdServe},
 		{"user add", "usage.server.user_add", 1, withAccounts(cmdUserAdd)},
 		{"user list", "usage.server.user_list", 0, withAccounts(cmdUserList)},
 		{"user code", "usage.server.user_code", 1, withAccounts(cmdUserCode)},
 		{"user disable", "usage.server.user_disable", 1, withAccounts(setDisabled(true))},
 		{"user enable", "usage.server.user_enable", 1, withAccounts(setDisabled(false))},
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
+		{"device access", "usage.server.device_access", 3, withAccounts(cmdDeviceAccess)},
 		{"device revoke", "usage.server.device_revoke", 2, withAccounts(cmdDeviceRevoke)},
 		{"backup list", "usage.server.backup_list", 1, withAccounts(cmdBackupList)},
 		{"backup restore", "usage.server.backup_restore", 2, withAccounts(cmdBackupRestore)},
@@ -124,6 +126,9 @@ func (a *app) run(c command, args []string) error {
 		fs.StringVar(&o.key, "tls-key", "", i18n.T("server.flag.tls_key"))
 		fs.IntVar(&o.keep, "backup-keep", server.BackupKeep, i18n.T("server.flag.backup_keep"))
 	}
+	if c.name == "user add" || c.name == "user code" {
+		fs.BoolVar(&o.readOnly, "read-only", false, i18n.T("server.flag.read_only"))
+	}
 	if c.name == "backup restore" {
 		fs.BoolVar(&o.yes, "yes", false, i18n.T("server.flag.yes"))
 	}
@@ -146,6 +151,7 @@ func (a *app) run(c command, args []string) error {
 	return c.run(a, o, pos)
 }
 
+// withAccounts runs a command on the accounts. It never brings an older server.db to this version: only serve does.
 func withAccounts(f func(a *app, s *server.Accounts, o options, args []string) error) func(*app, options, []string) error {
 	return func(a *app, o options, args []string) error {
 		if o.data == "" {
@@ -179,22 +185,31 @@ func (a *app) say(o options, v any, text string) error {
 func when(ms int64) string { return time.UnixMilli(ms).Local().Format("2006-01-02 15:04") }
 
 type codeOut struct {
-	User    server.User `json:"user"`
-	Code    string      `json:"code"`
-	Expires int64       `json:"expiresAt"`
+	User    server.User   `json:"user"`
+	Code    string        `json:"code"`
+	Expires int64         `json:"expiresAt"`
+	Access  server.Access `json:"access"`
 }
 
 // code makes a connect code of u and prints it; made says the account is new.
 func (a *app) code(s *server.Accounts, o options, u server.User, made bool) error {
-	code, until, err := s.NewCode(u.ID)
+	access := server.AccessWrite
+	if o.readOnly {
+		access = server.AccessRead
+	}
+	code, until, err := s.NewAccessCode(u.ID, access)
 	if err != nil {
 		return err
 	}
-	out := codeOut{u, code, until.UnixMilli()}
+	out := codeOut{u, code, until.UnixMilli(), access}
+	text := i18n.T("server.user.code", u.Name, code, when(out.Expires))
 	if made {
-		return a.say(o, out, i18n.T("server.user.added", u.Name, code, when(out.Expires)))
+		text = i18n.T("server.user.added", u.Name, code, when(out.Expires))
 	}
-	return a.say(o, out, i18n.T("server.user.code", u.Name, code, when(out.Expires)))
+	if o.readOnly {
+		text += "\n" + i18n.T("server.code.read_only")
+	}
+	return a.say(o, out, text)
 }
 
 func cmdUserAdd(a *app, s *server.Accounts, o options, args []string) error {
@@ -275,15 +290,44 @@ func cmdDeviceList(a *app, s *server.Accounts, o options, args []string) error {
 		return a.say(o, nil, i18n.T("server.device.none", u.Name))
 	}
 	for _, d := range ds {
-		line := i18n.T("server.device.line", d.ID, d.Name, when(d.UsedAt))
+		line := i18n.T("server.device.line", d.ID, d.Name, kindName(d.Kind), accessName(d.Access), when(d.UsedAt))
 		if d.RevokedAt != 0 {
-			line = i18n.T("server.device.line_revoked", d.ID, d.Name, when(d.UsedAt))
+			line = i18n.T("server.device.line_revoked", d.ID, d.Name, kindName(d.Kind), accessName(d.Access), when(d.UsedAt))
 		}
 		if err := a.say(o, nil, line); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func kindName(k server.Kind) string {
+	if k == server.KindApp {
+		return i18n.T("server.device.kind.app")
+	}
+	return i18n.T("server.device.kind.device")
+}
+
+func accessName(a server.Access) string {
+	if a == server.AccessWrite {
+		return i18n.T("server.device.access.write")
+	}
+	return i18n.T("server.device.access.read")
+}
+
+func cmdDeviceAccess(a *app, s *server.Accounts, o options, args []string) error {
+	access, err := server.ParseAccess(args[2])
+	if err != nil {
+		return err
+	}
+	u, err := s.UserNamed(args[0])
+	if err != nil {
+		return err
+	}
+	if err := s.SetAccess(u.ID, args[1], access); err != nil {
+		return err
+	}
+	return a.say(o, map[string]string{"device": args[1], "access": string(access)}, i18n.T("server.device.access_set", args[1], accessName(access)))
 }
 
 func cmdDeviceRevoke(a *app, s *server.Accounts, o options, args []string) error {
