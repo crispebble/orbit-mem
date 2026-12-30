@@ -65,3 +65,41 @@ func TestServer_모든_op와_도구가_돈다(t *testing.T) {
 		}
 	}
 }
+
+// 폴더가 없는 요청(where 없음)은 앱에서 온다: 서버의 빈 제품 지도로 「회상되지 않는다」고 알리지 않고, 서버의 폴더도 읽지 않는다.
+func TestServer_폴더_없는_저장에_제품_지도를_말하지_않는다(t *testing.T) {
+	e := serverEnv(t)
+	a := e.adapter("").over(memory.DeviceConnection("app-1"))
+	a.cwd, a.name = "", ""
+	out, err := tool[mcpserver.SaveOut](t, a, nil, "memory_save", portFact("product:panel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Memory.AppliesTo != "product:panel" || len(out.Warnings) != 0 {
+		t.Errorf("%q %q", out.Memory.AppliesTo, out.Warnings)
+	}
+}
+
+// Guarded는 부르기마다의 것이다: 켠 부르기만 핵심을 바꾸지 못하고, 같은 Service의 다른 부르기는 그대로 된다.
+func TestServer_Guarded를_켠_부르기만_핵심을_바꾸지_못한다(t *testing.T) {
+	e := serverEnv(t)
+	person := e.adapter("s-1").over(memory.DeviceConnection("dev-1"))
+	app := e.adapter("").over(memory.DeviceConnection("app-1"))
+	app.cwd, app.name, app.opts.Guarded = "", "", true
+	at := map[string]any{"where": remoteAt("/home/ha/app")}
+	saved, err := tool[mcpserver.SaveOut](t, person, at, "memory_save", portFact("user"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := saved.Memory.ID
+	if _, err := tool[any](t, person, at, "memory_update", map[string]any{"id": id, "action": "pin"}); err != nil {
+		t.Fatal(err)
+	}
+	change := map[string]any{"id": id, "body": "개발 서버는 9000 포트를 쓴다"}
+	if _, err := tool[any](t, app, nil, "memory_update", change); err == nil || err.Code != host.CodeTool || err.Message != memory.ErrKeepCore.Error() {
+		t.Errorf("앱의 고침: %+v", err)
+	}
+	if _, err := tool[any](t, person, at, "memory_update", change); err != nil {
+		t.Errorf("컴퓨터의 고침: %+v", err)
+	}
+}

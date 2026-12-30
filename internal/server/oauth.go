@@ -104,7 +104,7 @@ func (s *Server) serverInfo(w http.ResponseWriter, _ *http.Request, _ Identity) 
 	at, none := s.public.String(), []string{"none"}
 	writeJSON(w, http.StatusOK, serverInfo{Issuer: at, Authorize: at + consentPath, Token: at + pathToken, Revoke: at + pathRevoke,
 		Scopes: []string{scopeRead, scopeWrite}, Responses: []string{"code"}, ResponseModes: []string{"query"},
-		Grants: []string{"authorization_code", "refresh_token"}, Challenges: []string{"S256"}, TokenAuth: none, RevokeAuth: none, Metadata: true, Iss: true})
+		Grants: []string{"authorization_code", "refresh_token"}, Challenges: []string{"S256"}, TokenAuth: none, RevokeAuth: none, Metadata: !s.noApps, Iss: true})
 }
 
 // rightResource says whether sent, the resource of a request, is the one client gets tokens for: /mcp for an app, and for a

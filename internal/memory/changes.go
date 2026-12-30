@@ -69,6 +69,8 @@ type PickOptions struct {
 // stood on), else what it is now, so a memory changed twice is told by what each change did.
 func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []ChangeLine {
 	nextBefore := map[string]Memory{}
+	taken := map[string]bool{} // 앱이 바꿔 지금은 사용자 말 출처가 없는 기억: 그 변경과 그 앞의 변경에는 있었다
+	said := func(id string) bool { return taken[id] || hasUserWords(now[id]) }
 	var newestFirst []ChangeLine
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
@@ -79,8 +81,11 @@ func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []
 			m, ok := now[id]
 			return m, ok
 		}
+		for _, g := range e.Before.SourcesGone {
+			taken[g.MemoryID] = taken[g.MemoryID] || g.App && g.Kind == SourceQuote
+		}
 		if tellableChange(e) && !(o.ExcludeSession != "" && e.Session == o.ExcludeSession) && !o.Told[e.ID] {
-			newestFirst = append(newestFirst, changeLines(e, after, now, o)...)
+			newestFirst = append(newestFirst, changeLines(e, after, said, o)...)
 		}
 		for _, b := range e.Before.Memories {
 			nextBefore[b.ID] = b
@@ -118,9 +123,9 @@ func hasUserWords(m Memory) bool {
 	return false
 }
 
-// changeLines are the lines of one tellable change. after reads what a memory was right after it; now has the
-// sources (a version snapshot does not carry them).
-func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[string]Memory, o PickOptions) []ChangeLine {
+// changeLines are the lines of one tellable change. after reads what a memory was right after it; words says whether it had
+// the user's words as a source (a version snapshot does not carry the sources).
+func changeLines(e LedgerEntry, after func(string) (Memory, bool), words func(string) bool, o PickOptions) []ChangeLine {
 	var out []ChangeLine
 	for _, d := range pinDropsOf(e.Notes) {
 		id := d.Heir
@@ -140,10 +145,10 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		}
 		seen[b.ID] = true
 		core := b.Pinned || a.Pinned
-		words := hasUserWords(now[b.ID]) // 판 스냅숏은 출처를 싣지 않는다: 지금 기억의 출처로 본다
+		said := words(b.ID)
 		replaced := a.State == StateSuperseded && b.State == StateCurrent
 		// 정리 에이전트가 보고한 대체는 사용자 말이 아닌 기억이어도 알린다(AC-28).
-		if !core && (o.CoreOnly || !words && !(replaced && e.Channel == ChannelLearnReport)) {
+		if !core && (o.CoreOnly || !said && !(replaced && e.Channel == ChannelLearnReport)) {
 			continue
 		}
 		label := ChangeLabelEdit
@@ -161,7 +166,7 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 			heirOf[a.SupersededBy] = true
 		}
 		out = append(out, ChangeLine{ChangeID: e.ID, Memory: b.ID, Title: a.Title, Label: label, Core: core,
-			Migration: e.ProposalKind == ChangeMigrateSeat, userWords: words, At: e.At})
+			Migration: e.ProposalKind == ChangeMigrateSeat, userWords: said, At: e.At})
 	}
 	for _, id := range e.Before.Created {
 		if seen[id] {
@@ -173,8 +178,8 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), now map[strin
 		}
 		// 사용자 말로 새로 만든 기억, 정리 에이전트가 보고로 더한 기억, 상시 핵심에 오른 새 기억이 「추가」 줄이다(AC-28).
 		// 핵심만 보는 줄은 핵심만이다.
-		if a.Pinned || (!o.CoreOnly && (hasUserWords(now[id]) || e.Channel == ChannelLearnReport)) {
-			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: a.Pinned, userWords: hasUserWords(now[id]), At: e.At})
+		if a.Pinned || (!o.CoreOnly && (words(id) || e.Channel == ChannelLearnReport)) {
+			out = append(out, ChangeLine{ChangeID: e.ID, Memory: id, Title: a.Title, Label: ChangeLabelAdd, Core: a.Pinned, userWords: words(id), At: e.At})
 		}
 	}
 	return out
