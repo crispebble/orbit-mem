@@ -52,7 +52,8 @@ func start(t *testing.T, find func() (netip.Addr, bool), o options) *running {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	r := &running{t: t, scheme: "http", client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if o.cert != "" {
-		r.scheme, r.client.Transport = "https", &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} // 시험이 만든 인증서다
+		// 시험이 만든 인증서다. 연결을 남기면 쓰지 않은 것이 생겨 서버가 끝날 때 5초를 기다린다
+		r.scheme, r.client.Transport = "https", &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}
 	}
 	i18n.Set(i18n.KO)
 	ctx, cancel := context.WithCancel(t.Context())
