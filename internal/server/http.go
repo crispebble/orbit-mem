@@ -149,6 +149,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrReadOnly):
 		w.Header().Set(cloudapi.HeaderAccess, cloudapi.AccessRead)
 		writeError(w, http.StatusForbidden, cloudapi.CodeReadOnly, err.Error())
+	case errors.Is(err, ErrTooManyCodes): // 0.27과 0.28의 컴퓨터도 아는 code로 답한다
+		writeError(w, http.StatusTooManyRequests, cloudapi.CodeTooMany, err.Error())
 	case errors.Is(err, ErrBadCode):
 		writeError(w, http.StatusForbidden, cloudapi.CodeBadCode, err.Error())
 	case errors.Is(err, ErrNoDevice), errors.Is(err, ErrNoUser), errors.Is(err, memory.ErrNotFound):

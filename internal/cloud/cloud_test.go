@@ -255,3 +255,23 @@ func TestClient_넘기는_곳으로_토큰을_보내지_않는다(t *testing.T) 
 		t.Errorf("앞단의 502: %v", err)
 	}
 }
+
+// 서버가 429에 까닭을 적었으면 「1분 뒤」라고 바꿔 말하지 않는다: 코드의 한도는 1분 뒤에도 그대로다.
+func TestClient_429에_까닭이_있으면_그_글을_보인다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	var body string
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer front.Close()
+	c := Client{URL: front.URL, Token: "omd_x"}
+	body = `{"code":"too-many","message":"만든 코드를 쓰세요"}`
+	if _, err := c.NewCode(t.Context()); err == nil || err.Error() != "만든 코드를 쓰세요" {
+		t.Errorf("%v", err)
+	}
+	body = `{"code":"too-many"}`
+	if _, err := c.NewCode(t.Context()); !errors.Is(err, ErrTooMany) {
+		t.Errorf("%v", err)
+	}
+}

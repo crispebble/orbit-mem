@@ -158,7 +158,9 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	case cloudapi.CodeBadCode:
 		return ErrBadCode
 	case cloudapi.CodeTooMany:
-		return ErrTooMany
+		if e.Message == "" { // 분당 한도다. 까닭을 적은 거절은 그 글을 보인다: 연결 코드의 한도는 1분 뒤에도 그대로다
+			return ErrTooMany
+		}
 	case cloudapi.CodeInternal:
 		return ErrServer
 	}

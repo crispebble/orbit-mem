@@ -93,6 +93,7 @@
   "server.err.stopped": "The account is disabled. Enable it first",
   "server.err.tls_pair": "Give --tls-cert and --tls-key together",
   "server.err.too_many": "Too many tries. Try again in a minute",
+  "server.err.too_many_codes": "10 connect codes are waiting to be used. Use one of them, or try again in 10 minutes",
   "server.err.trusted_proxy": "--trusted-proxy %s: give an IP address or a range like 172.18.0.0/16",
   "server.err.unauthorized": "The device token is wrong or revoked. Connect again",
   "server.err.upgrade": "Could not bring the account database to the new version. Nothing was changed: %w",

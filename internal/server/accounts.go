@@ -780,6 +780,13 @@ func dropLogins(tx *sql.Tx, users string, args ...any) error {
 	return nil
 }
 
+// liveCodes is how many codes of an account may wait to be used when a computer asks for one more. 코드 하나마다 지워지지
+// 않는 감사 줄이 남는데, 연결의 분당 한도만으로는 그 줄이 끝없이 쌓인다. 저장 용량도 디스크 확인도 이 줄에 걸리지 않는다.
+const liveCodes = 10
+
+// ErrTooManyCodes refuses a computer one more connect code while liveCodes of its account wait to be used (429).
+var ErrTooManyCodes = i18n.Err("server.err.too_many_codes")
+
 // codeAlphabet has no letter that reads as another: 0 is O, 1 is I and L (cleanCode).
 const codeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -794,7 +801,8 @@ func (a *Accounts) NewAccessCode(user string, access Access) (string, time.Time,
 }
 
 // CodeFrom is NewAccessCode asked for by the connection id: only a device that may write now gets one. The code ends
-// when that device is made read-only or revoked.
+// when that device is made read-only or revoked. ErrTooManyCodes while its account has ten codes that are neither used nor
+// past their time, whoever made them: nothing was made then.
 func (a *Accounts) CodeFrom(id Identity, access Access) (string, time.Time, error) {
 	return a.makeCode(id.User, access, id.Device, func(tx *sql.Tx) error { return mayManage(tx, id) })
 }
@@ -828,7 +836,8 @@ func stillWrites(q rowQuerier, id Identity) error {
 }
 
 // makeCode makes a code of user once allowed, run first in the same transaction, lets it. madeBy is the connection that
-// asked, "" for a command of the server.
+// asked, "" for a command of the server, which liveCodes does not stop: the person who runs the server is not the one it
+// guards against.
 func (a *Accounts) makeCode(user string, access Access, madeBy string, allowed func(tx *sql.Tx) error) (string, time.Time, error) {
 	access, err := ParseAccess(string(access))
 	if err != nil {
@@ -848,6 +857,15 @@ func (a *Accounts) makeCode(user string, access Access, madeBy string, allowed f
 		}
 		if _, err := tx.Exec(`DELETE FROM connect_codes WHERE expires_at<? OR used_at<>0`, now.UnixMilli()); err != nil {
 			return err
+		}
+		if madeBy != "" { // 위에서 쓴 것과 지난 것을 지웠으니 남은 줄이 살아 있는 코드다
+			var live int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM connect_codes WHERE user_id=?`, user).Scan(&live); err != nil {
+				return err
+			}
+			if live >= liveCodes {
+				return ErrTooManyCodes
+			}
 		}
 		res, err := tx.Exec(`INSERT INTO connect_codes(code_hash, user_id, expires_at, access, made_by) SELECT ?, id, ?, ?, ? FROM users WHERE id=? AND state='active'`,
 			hashOf(code), until.UnixMilli(), access, madeBy, user)
