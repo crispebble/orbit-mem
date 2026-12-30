@@ -266,3 +266,47 @@ func TestOpenWith_다른_연결이_쓰기_잠금을_쥐어도_읽기는_바로_�
 		db.Close()
 	}
 }
+
+// 용량은 쓰는 트랜잭션 안에서 커밋하기 전에 잰다.
+func TestUsed_빈_쪽을_빼고_커밋하지_않은_것까지_센다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	db, err := Open(filepath.Join(t.TempDir(), "a.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	used := func(q interface {
+		QueryRow(string, ...any) *sql.Row
+	}) int64 {
+		t.Helper()
+		n, err := Used(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := db.Exec(`CREATE TABLE a (x BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	empty := used(db)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO a VALUES(zeroblob(1000000))`); err != nil {
+		t.Fatal(err)
+	}
+	// 첫 조각은 이미 있던 쪽에 들어가므로 늘어난 크기는 한 쪽쯤 작다
+	if n := used(tx) - empty; n < 990000 || n > 1100000 {
+		t.Errorf("커밋하기 전: %d", n)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM a`); err != nil {
+		t.Fatal(err)
+	}
+	if n := used(db); n != empty {
+		t.Errorf("지운 뒤 %d, 처음 %d", n, empty)
+	}
+}

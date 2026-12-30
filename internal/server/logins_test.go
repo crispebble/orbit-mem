@@ -277,29 +277,92 @@ func TestSetPassword_같은_코드를_함께_써도_한_번만_된다(t *testing
 	}
 }
 
+// mixed is a password of n letters that is not a common one.
+func mixed(n int) string { return string([]rune(strings.Repeat("a1b2 가c3d4!", n))[:n]) }
+
 func TestPassword_길이는_맞춘_뒤의_글자로_센다(t *testing.T) {
 	a, _, _ := newAccounts(t)
 	u := addUser(t, a, "하영")
+	hangul := []rune(strings.Repeat("각난닫랄맘밥삿", 20))
 	for name, c := range map[string]struct {
 		password string
 		want     error
 	}{
-		"14자":          {strings.Repeat("a", 14), ErrBadPassword},
-		"15자":          {strings.Repeat("a", 15), nil},
-		"128자":         {strings.Repeat("a", 128), nil},
-		"129자":         {strings.Repeat("a", 129), ErrBadPassword},
-		"한글 15자":       {strings.Repeat("각", 15), nil},
-		"풀어 쓴 한글 5자":   {norm.NFD.String(strings.Repeat("각", 5)), ErrBadPassword}, // 부호로는 15개다
-		"풀어 쓴 한글 128자": {norm.NFD.String(strings.Repeat("각", 128)), nil},
+		"7자":           {mixed(7), ErrBadPassword},
+		"8자":           {mixed(8), nil},
+		"128자":         {mixed(128), nil},
+		"129자":         {mixed(129), ErrBadPassword},
+		"한글 8자":        {string(hangul[:8]), nil},
+		"풀어 쓴 한글 5자":   {norm.NFD.String(string(hangul[:5])), ErrBadPassword}, // 부호로는 15개다
+		"풀어 쓴 한글 128자": {norm.NFD.String(string(hangul[:128])), nil},
 		"빈 것":          {"", ErrBadPassword},
-		"UTF-8 아님":     {strings.Repeat("a", 20) + "\xff", ErrBadPassword},
-		"아주 긴 것":       {strings.Repeat("a", 1<<20), ErrBadPassword},
+		"UTF-8 아님":     {mixed(20) + "\xff", ErrBadPassword},
+		"아주 긴 것":       {mixed(1 << 20), ErrBadPassword},
 	} {
 		if err := a.SetPassword(passwordCode(t, a, u.ID), c.password, somewhere(), false); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, 바라는 것 %v", name, err, c.want)
 		} else if err == nil {
 			login(t, a, "하영", c.password)
 		}
+	}
+}
+
+func TestNewPassword_아이디와_같거나_흔한_것은_받지_않는다(t *testing.T) {
+	for _, bad := range []string{
+		"12345678", "87654321", "1234567890", "0987654321", "abcdefgh", "HGFEDCBA", "가각갂갃간갅갆갇", // 이어지는 글자
+		"aaaaaaaa", "11111111", "        ", "abababab", "12341234", "asdfasdfasdf", "abcabcabca", // 되풀이
+		"password", "Password1", "PASSWORD123", "qwerty123", "1q2w3e4r", "qwer1234", "iloveyou", "비밀번호1234", " password ", // 손으로 적은 것
+		"ｐａｓｓｗｏｒｄ", norm.NFD.String("비밀번호1234"), // 다른 꼴로 적은 것
+		"hayoung.kim", "HAYOUNG.KIM", "ｈａｙｏｕｎｇ.kim", // 아이디
+	} {
+		if got, err := newPassword("Hayoung.Kim", bad); err != ErrBadPassword || got != "" {
+			t.Errorf("%q: %q %v", bad, got, err)
+		}
+	}
+	for _, good := range []string{"hayoung.kim2", "tr0ub4dor", "12345679", "abcdefgj", "correct horse correct horse", "x9$kQ2m!x9$kQ2m!", "우리 집 강아지", "aaaaaaab"} {
+		if got, err := newPassword("Hayoung.Kim", good); err != nil || got != norm.NFKC.String(good) {
+			t.Errorf("%q: %q %v", good, got, err)
+		}
+	}
+	// 목록에 적은 것은 저마다 다른 두 규칙이 놓치는 것이고, 견주는 꼴 그대로여야 걸린다
+	if len(commonPasswords) < 90 {
+		t.Errorf("흔한 비밀번호 %d개", len(commonPasswords))
+	}
+	for p := range commonPasswords {
+		if p != nameKey(norm.NFKC.String(p)) || len([]rune(p)) < minPassword || repeats(p) || runs(p) {
+			t.Errorf("%q는 목록에 둘 것이 아니다", p)
+		}
+	}
+}
+
+func TestSetPassword_아이디와_같은_비밀번호는_코드를_쓰지_않고_거절한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "Hayoung.Kim")
+	code := passwordCode(t, a, u.ID)
+	for _, bad := range []string{"hayoung.kim", "12345678"} {
+		if err := a.SetPassword(code, bad, somewhere(), false); !errors.Is(err, ErrBadPassword) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	// 코드를 모르는 사람에게는 그 계정의 아이디와 같은지 알리지 않는다
+	if err := a.SetPassword("AAAAA-AAAAA", "hayoung.kim", somewhere(), false); !errors.Is(err, ErrBadPasswordCode) {
+		t.Errorf("틀린 코드: %v", err)
+	}
+	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
+		t.Errorf("거절한 비밀번호가 코드를 썼다: %v", err)
+	}
+}
+
+// 규칙은 새로 정할 때만 본다. 이미 정한 비밀번호는 지금의 규칙에 맞지 않아도 그대로 통한다.
+func TestLogin_지금의_규칙에_맞지_않는_비밀번호도_통한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := addUser(t, a, "하영")
+	for _, old := range []string{"aaaaaaaaaaaaaaa", "하영", "1234567", mixed(200)} {
+		salt := make([]byte, saltBytes)
+		if _, err := a.db.Exec(`UPDATE users SET password_hash=? WHERE id=?`, phc(salt, argon2Key([]byte(norm.NFKC.String(old)), salt)), u.ID); err != nil {
+			t.Fatal(err)
+		}
+		login(t, a, "하영", old)
 	}
 }
 

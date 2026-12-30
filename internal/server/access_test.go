@@ -377,7 +377,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
 	// 웹 화면은 로그인의 토큰을 받는 ChangeAccess와 EndConnection을 쓴다. 새 파일도 처음부터 막힌다.
-	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode"} {
+	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode", "SaveSettings"} {
 		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
 			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
 		}
@@ -386,7 +386,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	// server.db를 바로 고치는 길도 막는다. logins.go는 요청을 처리하지 않고, 사람을 비밀번호나 코드로 스스로 확인하는 곳이다:
 	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
 	// grants.go도 요청을 처리하지 않는다: 허락의 로그인, 코드, 토큰을 스스로 확인하고 그 트랜잭션 안에서 연결을 만들고 끊는다.
-	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go", "grants.go"}, []string{"accounts.go", "logins.go", "grants.go"}, []string{"accounts.go"}
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go", "grants.go", "settings.go"}, []string{"accounts.go", "logins.go", "grants.go", "settings.go"}, []string{"accounts.go"}
 	inside["TakeConsent"], inside["Allow"], inside["Redeem"] = []string{"grants.go"}, []string{"oauth.go"}, []string{"oauth.go"}
 	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
 	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go"}
