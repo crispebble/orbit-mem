@@ -1,0 +1,487 @@
+package server
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/crispebble/orbit-mem/internal/i18n"
+)
+
+// 사람의 로그인: 비밀번호와 그것을 정하는 코드, 틀린 시도의 제한, 웹 로그인.
+//
+// 지키는 것:
+//   - 비밀번호, 코드, 토큰의 원문은 남기지 않는다. 비밀번호는 argon2id의 해시로, 무작위로 만든 코드와 토큰은 hashOf로 둔다.
+//     이름 칸에 비밀번호를 잘못 넣는 사람이 있어, 틀린 시도를 세는 표에도 이름 대신 그 해시를 둔다.
+//   - 로그인이 안 되는 까닭을 알리지 않는다. 없는 계정, 멈춘 계정, 비밀번호가 없는 계정, 틀린 비밀번호, 막힌 계정이 모두
+//     ErrBadLogin이고, 해시를 한 번 재고 실패 하나로 센다. 막힌 동안에는 누구의 것이든 재지 않는다.
+//   - 맞고 틀림은 쓰기 트랜잭션 안에서 하나씩 판정한다(judge). 함께 보낸 추측도 다섯 번 틀린 뒤에는 맞는 것까지 거절되고, 해시를
+//     재는 동안 비밀번호가 바뀌거나 계정이 멈췄으면 로그인되지 않는다.
+//   - 틀린 시도를 센 것은 커밋한 뒤에 오류를 준다. inTx는 함수가 오류를 주면 되돌리므로, 그 안에서 ErrBadLogin을 주면 세지 못한다.
+//   - 비밀번호를 새로 정하면 앞의 비밀번호로 한 로그인은 모두 끝난다. 확인만 마치고 아직 웹 로그인을 만들지 않은 것도 그렇다
+//     (User.checked). 아직 연결이 되지 않은 허락 코드(auth_codes)도 그 로그인에서 나왔으므로 함께 지운다. 연결 코드는 사람이
+//     컴퓨터나 서버에서 만든 것이라, 연결을 두면 함께 둔다.
+//   - 연결 목록이 연결을 바꾸는 길은 토큰을 받는 ChangeAccess와 EndConnection이다. 바꾸는 트랜잭션 안에서 로그인이 아직 통하는지
+//     다시 본다: 화면이 따로 확인하고 바꾸면 그 사이에 비밀번호가 바뀌거나 계정이 멈출 수 있다.
+//
+// 바꾸기는 저마다 트랜잭션 하나다: 도중에 실패하면 코드도 앞의 비밀번호도 그대로 남아 다시 할 수 있다.
+
+const (
+	passwordCodeLife = 30 * time.Minute
+	listLife         = 12 * time.Hour
+	consentLife      = 10 * time.Minute
+
+	attemptsPerMinute = 10 // 주소 하나의 로그인, 권한 올리기, 비밀번호 코드를 합친 수
+	maxFailures       = 5  // 이만큼 틀리면 막는다
+	lockTime          = 15 * time.Minute
+
+	minPassword      = 15 // 글자 수(cleanPassword가 맞춘 뒤)
+	maxPassword      = 128
+	maxPasswordBytes = 4096 // 맞추기 전의 크기. 풀어 쓴 128자도 이보다 작다
+
+	sessionPrefix = "omw_"
+)
+
+// The purposes of a web session. One does not work where the other does.
+const (
+	purposeList    = "list"    // 연결 목록
+	purposeConsent = "consent" // 연결 허락 하나
+)
+
+// Errors of the login. Their messages hold nothing the caller sent.
+var (
+	// ErrBadLogin is every login that is refused, whatever the reason is, a locked account with them.
+	ErrBadLogin = i18n.Err("server.err.bad_login")
+	// ErrBadPassword refuses a new password that does not keep the rules.
+	ErrBadPassword     = i18n.Err("server.err.bad_password")
+	ErrBadPasswordCode = i18n.Err("server.err.bad_password_code")
+	// ErrNoSession is a web session that is not there, has ended, or is of another purpose.
+	ErrNoSession = i18n.Err("server.err.no_session")
+	// ErrTooMany refuses an address that tried too often in a minute (429).
+	ErrTooMany = i18n.Err("server.err.too_many")
+	// ErrBusy says too many passwords are being checked now (503). Nothing was counted against the account.
+	ErrBusy = i18n.Err("server.err.busy")
+)
+
+// argon2id의 값(OWASP 권고). 이 값을 바꾸려면 옛 값으로 남은 해시도 읽어야 한다: 지금은 hashHead로 시작하는 것만 읽는다.
+// 모든 시도가 같은 값으로 재야 걸린 시간이 계정에 따라 달라지지 않는다.
+const (
+	hashMemory  = 19456 // KiB
+	hashTime    = 2
+	hashThreads = 1
+	saltBytes   = 16
+	keyBytes    = 32
+	hashHead    = "$argon2id$v=19$m=19456,t=2,p=1$"
+
+	hashesAtOnce = 2 // 하나에 19MiB다: 몰려와도 메모리가 바닥나지 않는다
+	hashWait     = 5 * time.Second
+)
+
+// hasher computes password hashes, a few at a time.
+type hasher struct {
+	slots  chan struct{}
+	wait   time.Duration
+	derive func(password, salt []byte) []byte // 늘 argon2Key. 시험이 세거나 붙잡으려고 감싼다
+}
+
+func newHasher() *hasher {
+	return &hasher{slots: make(chan struct{}, hashesAtOnce), wait: hashWait, derive: argon2Key}
+}
+
+func argon2Key(password, salt []byte) []byte {
+	return argon2.IDKey(password, salt, hashTime, hashMemory, hashThreads, keyBytes)
+}
+
+// take waits for a place to compute one hash, which release gives back, or gives ErrBusy.
+func (h *hasher) take() (release func(), err error) {
+	t := time.NewTimer(h.wait)
+	defer t.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots }, nil
+	case <-t.C:
+		return nil, ErrBusy
+	}
+}
+
+// phc is the text a password hash is kept as, and readPHC its parts, or false when there is none it can read.
+func phc(salt, key []byte) string {
+	return hashHead + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(key)
+}
+
+func readPHC(text string) (salt, key []byte, ok bool) {
+	rest, ok := strings.CutPrefix(text, hashHead)
+	if !ok {
+		return nil, nil, false
+	}
+	s, k, _ := strings.Cut(rest, "$")
+	salt, err1 := base64.RawStdEncoding.DecodeString(s)
+	key, err2 := base64.RawStdEncoding.DecodeString(k)
+	return salt, key, err1 == nil && err2 == nil && len(salt) == saltBytes && len(key) == keyBytes
+}
+
+// cleanPassword is password in the one form it is hashed in (NFKC): one computer sends a letter whole and another in
+// parts. It is false for one that does not keep the rules.
+func cleanPassword(password string) (string, bool) {
+	if len(password) > maxPasswordBytes || !utf8.ValidString(password) {
+		return "", false
+	}
+	password = norm.NFKC.String(password)
+	if n := utf8.RuneCountInString(password); n < minPassword || n > maxPassword {
+		return "", false
+	}
+	return password, true
+}
+
+// NewPasswordCode makes a code with which the person of an account sets its password, good once and until the time it
+// gives. The code made before it ends.
+func (a *Accounts) NewPasswordCode(user string) (string, time.Time, error) {
+	code, err := randomCode()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	now := a.Now()
+	until := now.Add(passwordCodeLife)
+	if err := a.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM password_codes WHERE user_id=? OR expires_at<=?`, user, now.UnixMilli()); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`INSERT INTO password_codes(code_hash, user_id, expires_at) SELECT ?, id, ? FROM users WHERE id=? AND disabled_at=0`,
+			hashOf(code), until.UnixMilli(), user)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(err, ErrNoUser)
+		}
+		return a.note(tx, user, "", auditPasswordCode)
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	return shownCode(code), until, nil
+}
+
+// SetPassword uses code to give its account a new password. Every web session of the account ends and it is no longer
+// locked. With revokeAll every connection ends too, and every connect code; without it they stay. The codes of a consent
+// (auth_codes) end in both cases: they come from a login with the password before. address is where the request came from (remoteAddr): the tries of one are limited (ErrTooMany).
+//
+// A password that does not keep the rules (ErrBadPassword) does not use up the code.
+func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) error {
+	if !a.attempts.allow(address) {
+		return ErrTooMany
+	}
+	password, ok := cleanPassword(password)
+	if !ok {
+		return ErrBadPassword
+	}
+	hash, err := a.newHash(hashOf(cleanCode(code)), password)
+	if err != nil {
+		return err
+	}
+	return a.inTx(func(tx *sql.Tx) error {
+		now := a.Now().UnixMilli()
+		var user, name string
+		err := tx.QueryRow(`UPDATE password_codes SET used_at=? WHERE code_hash=? AND used_at=0 AND expires_at>?
+			AND user_id IN (SELECT id FROM users WHERE disabled_at=0) RETURNING user_id`, now, hashOf(cleanCode(code)), now).Scan(&user)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrBadPasswordCode
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
+			return err
+		}
+		for _, table := range []string{"web_sessions", "auth_codes"} {
+			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
+			return err
+		}
+		if revokeAll {
+			if err := a.revokeAll(tx, user); err != nil {
+				return err
+			}
+		}
+		return a.note(tx, user, "", auditPasswordSet)
+	})
+}
+
+// newHash is the hash of password for the account of a code that is good now. The code is looked at first so that a wrong
+// one costs no hash; what decides is the use of it later.
+func (a *Accounts) newHash(codeHash, password string) (string, error) {
+	release, err := a.hashes.take()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	var good bool
+	if err := a.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM password_codes WHERE code_hash=? AND used_at=0 AND expires_at>?)`,
+		codeHash, a.Now().UnixMilli()).Scan(&good); err != nil {
+		return "", err
+	}
+	if !good {
+		return "", ErrBadPasswordCode
+	}
+	salt := make([]byte, saltBytes)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	return phc(salt, a.hashes.derive([]byte(password), salt)), nil
+}
+
+// Login is the account called name when password is its password, for StartSession or StartConsent. Everything else is
+// ErrBadLogin and looks the same from outside. Five wrong ones lock the name for 15 minutes, whether there is such an
+// account or not; the connections of the account go on. address is where the request came from (remoteAddr): the tries of
+// one are limited (ErrTooMany). ErrBusy asks to try again.
+func (a *Accounts) Login(name, password, address string) (User, error) {
+	return a.checkPassword(nameKey(name), password, address)
+}
+
+// checkPassword is Login of the account whose nameKey is name.
+func (a *Accounts) checkPassword(name, password, address string) (User, error) {
+	if !a.attempts.allow(address) {
+		return User{}, ErrTooMany
+	}
+	password, usable := cleanPassword(password) // 규칙에 맞지 않으면 빈 것으로 재서 같은 일을 한다
+	release, err := a.hashes.take()
+	if err != nil {
+		return User{}, err
+	}
+	defer release() // 판정까지 쥐고 있는다: 기다리던 추측은 앞의 것이 세어진 뒤에 막혔는지 본다
+	if locked, err := a.lockedName(a.db, name); err != nil {
+		return User{}, err
+	} else if locked {
+		return User{}, ErrBadLogin
+	}
+	var stored string
+	if err := a.db.QueryRow(`SELECT password_hash FROM users WHERE name_key=?`, name).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return User{}, err
+	}
+	salt, want, known := readPHC(stored)
+	if !known { // 없는 계정과 비밀번호가 없는 계정도 같은 값으로 잰다
+		salt, want = make([]byte, saltBytes), make([]byte, keyBytes)
+	}
+	same := subtle.ConstantTimeCompare(a.hashes.derive([]byte(password), salt), want) == 1
+	return a.judge(name, stored, same && known && usable)
+}
+
+// judge decides one try of name: matched says its password was that of the hash stored. It counts a wrong one, and commits
+// that before it gives ErrBadLogin.
+func (a *Accounts) judge(name, stored string, matched bool) (User, error) {
+	var u User
+	right := false
+	err := a.inTx(func(tx *sql.Tx) error {
+		now := a.Now()
+		if _, err := tx.Exec(`DELETE FROM login_failures WHERE last_at<=?`, now.Add(-lockTime).UnixMilli()); err != nil {
+			return err
+		}
+		if locked, err := a.lockedName(tx, name); err != nil || locked {
+			return err
+		}
+		if matched {
+			var err error
+			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.name_key=? AND u.password_hash=? AND u.disabled_at=0`, name, stored))
+			if err == nil {
+				right = true
+				_, err = tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name))
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		_, err := tx.Exec(`INSERT INTO login_failures(name_key, count, last_at) VALUES(?,1,?)
+			ON CONFLICT(name_key) DO UPDATE SET count=count+1, last_at=excluded.last_at, until=CASE WHEN count+1>=? THEN ? ELSE 0 END`,
+			hashOf(name), now.UnixMilli(), maxFailures, now.Add(lockTime).UnixMilli())
+		return err
+	})
+	if err != nil {
+		return User{}, err
+	}
+	if !right {
+		return User{}, ErrBadLogin
+	}
+	u.checked = hashOf(stored)
+	return u, nil
+}
+
+// lockedName says whether the logins of name are refused now.
+func (a *Accounts) lockedName(q rowQuerier, name string) (locked bool, err error) {
+	err = q.QueryRow(`SELECT EXISTS (SELECT 1 FROM login_failures WHERE name_key=? AND until>?)`, hashOf(name), a.Now().UnixMilli()).Scan(&locked)
+	return locked, err
+}
+
+// StartSession begins a web session of u, which must come from Login: for the list of the connections, until the time it
+// gives or EndSession. The token is given here only, a new one each time. ErrBadLogin when the password was set anew or the
+// account stopped since that login.
+func (a *Accounts) StartSession(u User) (token string, until time.Time, err error) {
+	return a.startSession(u, purposeList, "", listLife)
+}
+
+// StartConsent begins the web session of u, which must come from Login, that lets TakeConsent grant one request. request is
+// all that the person is asked to agree to, as one text: another text does not pass. It cannot be empty.
+func (a *Accounts) StartConsent(u User, request string) (token string, until time.Time, err error) {
+	if request == "" {
+		return "", time.Time{}, ErrNoSession
+	}
+	return a.startSession(u, purposeConsent, hashOf(request), consentLife)
+}
+
+func (a *Accounts) startSession(u User, purpose, request string, life time.Duration) (string, time.Time, error) {
+	token, err := randomToken(sessionPrefix)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	now := a.Now()
+	until := now.Add(life)
+	if err := a.inTx(func(tx *sql.Tx) error {
+		if err := stillChecked(tx, u.ID, u.checked); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM web_sessions WHERE expires_at<=?`, now.UnixMilli()); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO web_sessions(token_hash, user_id, purpose, request_hash, created_at, expires_at) VALUES(?,?,?,?,?,?)`,
+			hashOf(token), u.ID, purpose, request, now.UnixMilli(), until.UnixMilli())
+		return err
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, until, nil
+}
+
+// stillChecked says with nil that the password of user is the one Login checked (User.checked) and the account runs.
+// "" is no login: ErrBadLogin.
+func stillChecked(tx *sql.Tx, user, checked string) error {
+	var stored string
+	err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=? AND disabled_at=0`, user).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && checked != hashOf(stored) {
+		return ErrBadLogin
+	}
+	return err
+}
+
+// Session is the account of a session StartSession began, or ErrNoSession when it ended or the account is stopped.
+func (a *Accounts) Session(token string) (User, error) { return a.sessionUser(a.db, token) }
+
+func (a *Accounts) sessionUser(q rowQuerier, token string) (User, error) {
+	u, err := scanUser(q.QueryRow(userQuery+` JOIN web_sessions w ON w.user_id=u.id
+		WHERE w.token_hash=? AND w.purpose=? AND w.expires_at>? AND u.disabled_at=0`, hashOf(token), purposeList, a.Now().UnixMilli()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNoSession
+	}
+	return u, err
+}
+
+// ChangeAccess is SetAccess asked for in the session of token (StartSession) for a connection of its account. To raise one
+// from read to write takes the password of the account once more: a session left open on a read-only computer must not raise
+// that computer. A wrong one counts and refuses as Login does (ErrBadLogin, ErrTooMany, ErrBusy), and address is the same.
+// Otherwise password is not looked at. ErrNoSession when the session is not good, also when it ended meanwhile;
+// ErrNoDevice for a connection of another account or one already ended; ErrBadAccess. Nothing was changed then.
+func (a *Accounts) ChangeAccess(token, device string, access Access, password, address string) error {
+	access, err := ParseAccess(string(access))
+	if err != nil {
+		return err
+	}
+	u, err := a.Session(token)
+	if err != nil {
+		return err
+	}
+	raise, err := raises(a.db, u.ID, device, access)
+	if err != nil {
+		return err
+	}
+	checked := ""
+	if raise {
+		got, err := a.checkPassword(nameKey(u.Name), password, address)
+		if err != nil {
+			return err
+		}
+		checked = got.checked
+	}
+	return a.changeAccess(token, device, access, checked)
+}
+
+// changeAccess is the change of ChangeAccess. checked is the password that was checked for it (User.checked), "" when it did
+// not look like a raise: when it is one by now, it is refused.
+func (a *Accounts) changeAccess(token, device string, access Access, checked string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		raise, err := raises(tx, u.ID, device, access)
+		if err != nil {
+			return err
+		}
+		if raise {
+			if err := stillChecked(tx, u.ID, checked); err != nil {
+				return err
+			}
+		}
+		return a.setAccess(tx, u.ID, device, access)
+	})
+}
+
+// raises says whether access lets the connection device of user write that may not now, or gives ErrNoDevice.
+func raises(q rowQuerier, user, device string, access Access) (bool, error) {
+	var now Access
+	err := q.QueryRow(`SELECT access FROM devices WHERE id=? AND user_id=? AND revoked_at=0`, device, user).Scan(&now)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNoDevice
+	}
+	return access.allows(AccessWrite) && !now.allows(AccessWrite), err
+}
+
+// EndConnection is Revoke asked for in the session of token (StartSession) for a connection of its account. ErrNoSession
+// and ErrNoDevice are as in ChangeAccess.
+func (a *Accounts) EndConnection(token, device string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		return a.revoke(tx, u.ID, device)
+	})
+}
+
+// EndSession ends the session of token (logging out). One that is not there is no error.
+func (a *Accounts) EndSession(token string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM web_sessions WHERE token_hash=?`, hashOf(token))
+		return err
+	})
+}
+
+// TakeConsent uses up the session StartConsent began for request and runs grant with its account, in one transaction: what
+// is granted must be written with tx, so that a password set anew with every connection ended leaves none behind. When
+// grant gives an error nothing was written and the session is still good. ErrNoSession when it is not, or was for another
+// request; grant is not run then. grant must not use the Accounts itself: its one connection is held by tx.
+func (a *Accounts) TakeConsent(token, request string, grant func(tx *sql.Tx, u User) error) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		var user string
+		err := tx.QueryRow(`DELETE FROM web_sessions WHERE token_hash=? AND purpose=? AND request_hash=? AND expires_at>? RETURNING user_id`,
+			hashOf(token), purposeConsent, hashOf(request), a.Now().UnixMilli()).Scan(&user)
+		var u User
+		if err == nil {
+			u, err = scanUser(tx.QueryRow(userQuery+` WHERE u.id=? AND u.disabled_at=0`, user))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSession
+		}
+		if err != nil {
+			return err
+		}
+		return grant(tx, u)
+	})
+}

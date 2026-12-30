@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -178,6 +181,75 @@ func TestUpgradeAccounts_올린_꼴은_새로_만든_것과_같다(t *testing.T)
 	if v := userVersion(t, filepath.Join(dir, "server.db")); v != accountsVersion {
 		t.Errorf("버전 %d", v)
 	}
+}
+
+// 0.27.0은 이름을 넣은 꼴 그대로 견주어, 눈에는 같은 이름의 계정이 둘일 수 있다.
+func TestUpgradeAccounts_이름을_한_꼴로_맞추고_겹친_계정은_둘_다_남긴다(t *testing.T) {
+	dir := oldAccounts(t)
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfd := norm.NFD.String
+	for i, u := range []struct {
+		id, name string
+		at       int64
+	}{ // accounts-v1.sql에는 모아 쓴 하영이 1767000000000에 있다
+		{"u-0000000000a3", nfd("하영"), 1767000003000},        // 먼저 만든 하영과 겹친다
+		{"u-0000000000a4", nfd("하영 2"), 1767000009000},      // 겹친 계정이 가질 뻔한 이름의 임자
+		{"u-0000000000a5", nfd("Zoé"), 1767000004000},       // 겹치지 않는다
+		{"u-0000000000a6", nfd("민지"), 1767000005000},        // 풀어 쓴 쪽이 먼저다
+		{"u-0000000000a7", "민지", 1767000006000},             // 그래서 이쪽이 바뀐다
+		{"u-0000000000a8", "u-0000000000a3", 1767000007000}, // 계정 id처럼 생긴 이름
+	} {
+		if _, err := db.Exec(`INSERT INTO users(id, name, name_key, created_at) VALUES(?,?,?,?);`, u.id, u.name, strings.ToLower(u.name), u.at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO spaces(id, owner, kind, created_at) VALUES(?,?,'personal',?)`, fmt.Sprintf("s-%012d", i), u.id, u.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := UpgradeAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	for name, want := range map[string][2]string{
+		"하영": {oldUser, "s-0000000000b1"}, "하영 3": {"u-0000000000a3", "s-000000000000"}, "하영 2": {"u-0000000000a4", "s-000000000001"},
+		"ZOÉ": {"u-0000000000a5", "s-000000000002"}, "민지": {"u-0000000000a6", "s-000000000003"}, "민지 2": {"u-0000000000a7", "s-000000000004"},
+		"min": {"u-0000000000a2", "s-0000000000b2"}, "u-0000000000a3": {"u-0000000000a8", "s-000000000005"},
+	} {
+		for _, typed := range []string{name, nfd(name)} {
+			if u, err := a.UserNamed(typed); err != nil || u.ID != want[0] || u.Space != want[1] {
+				t.Errorf("%+q: %+v %v, 바라는 것 %v", typed, u, err, want)
+			}
+		}
+	}
+	us, err := a.Users()
+	if err != nil || len(us) != 8 {
+		t.Fatalf("%+v %v", us, err)
+	}
+	for _, u := range us { // 목록에 보이는 이름으로 그 계정을 찾는다
+		if got, err := a.UserNamed(u.Name); err != nil || got.ID != u.ID {
+			t.Errorf("목록의 %+q: %+v %v", u.Name, got, err)
+		}
+	}
+	// 이름을 바꾼 두 계정만 기록에 남는다
+	var renamed string
+	if err := a.db.QueryRow(`SELECT group_concat(user_id, ' ') FROM (SELECT user_id FROM audit WHERE what='user.renamed' ORDER BY user_id)`).Scan(&renamed); err != nil || renamed != "u-0000000000a3 u-0000000000a7" {
+		t.Errorf("기록 %q %v", renamed, err)
+	}
+	// 연결은 그대로고, 새로 로그인할 수 있다
+	if id, err := a.Authenticate(oldToken); err != nil || id.User != oldUser {
+		t.Errorf("옛 기기: %+v %v", id, err)
+	}
+	if err := a.SetPassword(passwordCode(t, a, "u-0000000000a5"), goodPassword, somewhere(), false); err != nil {
+		t.Fatal(err)
+	}
+	login(t, a, "Zoé", goodPassword)
 }
 
 // 서버 둘이 함께 켜져도 한 번만 올린다. 여러 번 되풀이해 실제로 겹치게 한다.

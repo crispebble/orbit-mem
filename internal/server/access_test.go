@@ -15,6 +15,7 @@ import (
 	"net/http/httptrace"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -349,15 +350,18 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 		"memory.Open": {"spaces.go"}, "memory.OpenRead": {"spaces.go"}, "memory.OpenReadOnly": {"spaces.go"}, "host.New": {"spaces.go"},
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
-	// 새 파일도 처음부터 막힌다: 스스로 사람을 확인하는 웹 화면처럼 써도 되는 파일만 여기에 적는다.
-	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser"} {
+	// 웹 화면은 로그인의 토큰을 받는 ChangeAccess와 EndConnection을 쓴다. 새 파일도 처음부터 막힌다.
+	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode"} {
 		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
 			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
 		}
 		inside[unchecked] = []string{"accounts.go"}
 	}
-	// server.db를 바로 고치는 길도 막는다
-	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "upkeep.go"}, []string{"accounts.go"}, []string{"accounts.go"}
+	// server.db를 바로 고치는 길도 막는다. logins.go는 요청을 처리하지 않고, 사람을 비밀번호나 코드로 스스로 확인하는 곳이다:
+	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
+	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go"}, []string{"accounts.go", "logins.go"}, []string{"accounts.go"}
+	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
+	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -899,5 +903,36 @@ func TestHTTP_앱의_토큰은_기기의_길을_지나지_못한다(t *testing.T
 		if st, code := w.do(method, strings.ReplaceAll(path, "{id}", d.ID), token, map[string]any{}, nil); st != 401 || code != cloudapi.CodeUnauthorized {
 			t.Errorf("%s: %d %s", rt.pattern, st, code)
 		}
+	}
+}
+
+// 도구의 내부 오류에는 기억의 글이 들 수 있다(host가 되살린 panic의 값).
+func TestHTTP_도구의_내부_오류는_글_없이_적는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	token, u, d := w.deviceOf("하영")
+	w.save(token, "하나", "주제")
+	file, err := w.server.spaces.file(u.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "기록에 없어야 할 기억의 글"
+	w.server.spaces.mu.Lock()
+	w.server.spaces.services[u.Space] = host.New(host.Setup{DB: file, Cloud: func() (host.Cloud, bool) { panic(marker) }})
+	w.server.spaces.mu.Unlock()
+	out := w.call(token, "memory_find", map[string]any{"query": "하나"}, memory.Position{})
+	if out.Error == nil || out.Error.Code != host.CodeInternal || out.Error.Message != "" {
+		t.Fatalf("내부 오류가 아니다: %+v", out.Error)
+	}
+	if st, code := w.do("GET", cloudapi.PathChanges, token, nil, nil); st != 200 {
+		t.Error(st, code)
+	}
+	w.server.Wait()
+	s := w.log.String()
+	if strings.Contains(s, marker) {
+		t.Errorf("기록에 글이 있다:\n%s", s)
+	}
+	if !regexp.MustCompile(`(?m)^call memory_find: internal ` + d.ID + `$`).MatchString(s) {
+		t.Errorf("무엇이 실패했는지 기록에 없다:\n%s", s)
 	}
 }
