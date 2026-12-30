@@ -66,6 +66,7 @@
   "web.problem.form_big": "보낸 내용이 너무 깁니다.",
   "web.problem.gone": "그런 연결이 없거나 이미 끊었습니다.",
   "web.problem.host": "이 주소로는 열 수 없습니다. 서버의 공개 주소로 접속해 주세요.",
+  "web.problem.return_to": "이 앱이 알려 준 돌아갈 주소는 쓸 수 없어 연결하지 못합니다.",
   "web.problem.server": "서버에서 문제가 생겼습니다. 잠시 뒤 다시 해 주세요.",
   "web.problem.title": "처리하지 못했습니다",
   "web.revoke.app": "끊으면 이 앱은 기억을 더 찾거나 저장하지 못합니다.",

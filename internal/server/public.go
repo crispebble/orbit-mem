@@ -40,7 +40,8 @@ func ParsePublicURL(address string) (*PublicURL, error) {
 		return nil, errPublicURL
 	}
 	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+		// 앞에 0을 붙인 포트는 받지 않는다: 브라우저는 0을 뺀 Host를 보내 모든 화면이 421이 된다. 0도 여기서 걸린다.
+		if n, err := strconv.Atoi(p); err != nil || strings.HasPrefix(p, "0") || n > 65535 {
 			return nil, errPublicURL
 		}
 	}

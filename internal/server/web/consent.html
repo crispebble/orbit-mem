@@ -3,7 +3,7 @@
 <div><dt>{{.T "web.consent.who"}}</dt><dd>{{.Data.App}}</dd></div>
 <div><dt>{{.T "web.consent.back"}}</dt><dd>{{.Data.Where}}</dd></div>
 </dl>
-<form method="post" action="/oauth/authorize">
+<form method="post" action="{{.Data.Action}}">
 {{range $name, $values := .Data.Hidden}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
 {{end}}{{end}}{{/* 칸에서 Enter를 누르면 첫 보내기 단추를 누른 것이 된다: 눈에 보이는 첫 단추는 취소다 */ -}}
 <button class="enter" name="decision" value="{{if .Data.Login}}login{{else}}connect{{end}}" tabindex="-1" aria-hidden="true"></button>

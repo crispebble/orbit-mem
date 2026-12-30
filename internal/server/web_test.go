@@ -155,7 +155,7 @@ const strictCSP = "default-src 'none'; style-src 'self'; form-action 'self'; fra
 func wantHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
 	for name, want := range map[string]string{"Content-Security-Policy": strictCSP, "X-Frame-Options": "DENY",
-		"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
+		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"} {
 		if got := w.Header().Get(name); got != want {
 			t.Errorf("%s: %q, 바라는 것 %q", name, got, want)
 		}
@@ -809,5 +809,157 @@ func TestRoutes_새_화면도_Host와_다른_사이트와_로그인을_지나야
 		if reached && strings.HasSuffix(x.ask.path, "mine") && got != (Identity{User: u.ID}) {
 			t.Errorf("%s: %+v", name, got)
 		}
+	}
+}
+
+// 주소의 값은 앞단의 기록에 남는다: 바꾸는 화면은 폼 본문의 값만 읽는다. 값을 하나씩, 그리고 한꺼번에 주소로 옮겨 본다.
+func TestWeb_주소에만_넣은_값으로는_바꾸지_않는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u, c := p.signedIn("하영")
+	_, d := connect(t, p.accounts, u.ID, "회사")
+	lower(t, p.accounts, u, d)
+	code := passwordCode(t, p.accounts, u.ID)
+	// 틀린 비밀번호를 세는 줄은 바뀐 것으로 치지 않는다
+	rows := func() map[string]string {
+		return rowsOf(t, p.accounts.db, func(table string, _ map[string]any) bool { return table == "login_failures" })
+	}
+	before := rows()
+	for _, x := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/password", url.Values{"code": {code}, "password": {goodPassword}, "confirm": {goodPassword}}},
+		{"/connections/" + d.ID + "/access", url.Values{"access": {"write"}, "password": {goodPassword}}},
+	} {
+		moved := [][]string{slices.Collect(maps.Keys(x.form))}
+		for key := range x.form {
+			moved = append(moved, []string{key})
+		}
+		for _, keys := range moved {
+			body, query := maps.Clone(x.form), url.Values{}
+			for _, key := range keys {
+				query[key] = body[key]
+				delete(body, key)
+			}
+			if w := p.post(x.path+"?"+query.Encode(), c, body); w.Code < 400 {
+				t.Errorf("%s: 주소의 %v를 받았다: %d", x.path, keys, w.Code)
+			}
+			sameRows(t, x.path+" "+strings.Join(keys, ","), before, rows())
+		}
+	}
+}
+
+// 모든 연결을 끊으라는 값도 주소에서는 읽지 않는다.
+func TestWeb_주소의_모두_끊기는_따르지_않는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u := addUser(t, p.accounts, "하영")
+	_, d := connect(t, p.accounts, u.ID, "노트북")
+	code := passwordCode(t, p.accounts, u.ID)
+	w := p.post("/password?revoke=all", nil, url.Values{"code": {code}, "password": {goodPassword}, "confirm": {goodPassword}})
+	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=password" || connection(t, p.accounts, u, d) != "write" {
+		t.Errorf("%d %q %s", w.Code, w.Header().Get("Location"), connection(t, p.accounts, u, d))
+	}
+}
+
+// 처리하는 쪽이 어떻게 읽어도 바꾸기의 주소는 비어 있다: 나중에 더한 화면에도 그렇다.
+func TestRoutes_바꾸기를_처리하는_쪽은_주소의_값을_읽지_못한다(t *testing.T) {
+	p := newPages(t, publicURL)
+	var got []string
+	reached := false
+	p.server.mux = p.server.newMux([]route{{"POST /open", needPage, func(_ http.ResponseWriter, r *http.Request, _ Identity) {
+		reached = true
+		got = []string{r.FormValue("in_address"), r.Form.Get("in_address"), r.URL.Query().Get("in_address"), r.FormValue("in_body")}
+	}}})
+	p.post("/open?in_address=a", nil, url.Values{"in_body": {"b"}})
+	if want := []string{"", "", "", "b"}; !reached || !slices.Equal(got, want) {
+		t.Errorf("닿음 %v, 읽은 값 %q, 바라는 것 %q", reached, got, want)
+	}
+}
+
+// 알림은 주소로 만들 수 있다. 연결의 지금 상태와 맞지 않는 알림은 보이지 않는다.
+func TestWeb_연결의_상태와_다른_알림은_보이지_않는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u, c := p.signedIn("하영")
+	_, active := connect(t, p.accounts, u.ID, "쓰는 것")
+	_, ended := connect(t, p.accounts, u.ID, "끊은 것")
+	if err := p.accounts.Revoke(u.ID, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, at := range map[string]string{
+		"쓰는 연결을 끊었다": "/connections?notice=ended&id=" + active.ID,
+		"끊은 연결을 바꿨다": "/connections?notice=access&id=" + ended.ID,
+	} {
+		w := p.get(at, c)
+		wantPage(t, w, 200)
+		if strings.Contains(w.Body.String(), `role="status"`) {
+			t.Errorf("%s고 알렸다:\n%s", name, w.Body)
+		}
+	}
+}
+
+func TestWeb_끊은_연결의_바꾸기와_끊기_화면은_없다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u, c := p.signedIn("하영")
+	_, d := connect(t, p.accounts, u.ID, "노트북")
+	lower(t, p.accounts, u, d)
+	if err := p.accounts.Revoke(u.ID, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{"/connections/" + d.ID + "/access", "/connections/" + d.ID + "/revoke"} {
+		wantPage(t, p.get(at, c), 404, "그런 연결이 없거나 이미 끊었습니다")
+	}
+}
+
+func TestWeb_비밀번호를_정하면_쿠키를_지운다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u, c := p.signedIn("하영")
+	code := passwordCode(t, p.accounts, u.ID)
+	w := p.post("/password", c, url.Values{"code": {code}, "password": {goodPassword}, "confirm": {goodPassword}})
+	cleared := w.Result().Cookies()
+	if w.Code != 303 || len(cleared) != 1 || cleared[0].Name != c.Name || cleared[0].Value != "" || cleared[0].MaxAge >= 0 {
+		t.Errorf("%d %v", w.Code, cleared)
+	}
+}
+
+// Sec-Fetch-Site를 보내지 않는 브라우저는 Origin으로 본다. 머리글의 Referrer-Policy는 같은 곳의 폼에 Origin을 남긴다.
+func TestWeb_Sec_Fetch_Site가_없으면_Origin으로_받는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	userWith(t, p.accounts, "하영", goodPassword)
+	for origin, want := range map[string]int{publicURL: 303, "https://evil.example.com": 403} {
+		w := p.do(ask{method: "POST", path: "/login", form: url.Values{"user": {"하영"}, "password": {goodPassword}},
+			change: func(r *http.Request) {
+				r.Header.Del("Sec-Fetch-Site")
+				r.Header.Set("Origin", origin)
+			}})
+		if w.Code != want {
+			t.Errorf("%s: %d, 바라는 것 %d", origin, w.Code, want)
+		}
+	}
+}
+
+// 쿠키가 없는 로그아웃은 로그인 없이 얼마든지 보낼 수 있다: 하나뿐인 DB 연결을 쓰지 않는다.
+func TestWeb_쿠키_없는_로그아웃은_DB를_기다리지_않는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	tx, err := p.accounts.db.Begin() // 하나뿐인 연결을 쥔다
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- p.post("/logout", nil, nil) }()
+	var w *httptest.ResponseRecorder
+	select {
+	case w = <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("DB 연결을 기다렸다")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if w == nil {
+		w = <-done
+	}
+	cleared := w.Result().Cookies()
+	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=out" || len(cleared) != 1 || cleared[0].MaxAge >= 0 {
+		t.Errorf("%d %q %v", w.Code, w.Header().Get("Location"), cleared)
 	}
 }

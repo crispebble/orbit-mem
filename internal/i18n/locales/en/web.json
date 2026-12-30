@@ -66,6 +66,7 @@
   "web.problem.form_big": "What was sent is too long.",
   "web.problem.gone": "There is no such connection, or it has already ended.",
   "web.problem.host": "This address cannot open the page. Use the public address of the server.",
+  "web.problem.return_to": "The app gave a return address that cannot be used, so it cannot be connected.",
   "web.problem.server": "Something went wrong on the server. Try again in a moment.",
   "web.problem.title": "That did not work",
   "web.revoke.app": "This app will no longer find or save memories.",

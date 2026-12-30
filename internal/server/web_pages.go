@@ -81,9 +81,11 @@ func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
 }
 
 func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
-	if err := s.accounts.EndSession(s.sessionToken(r)); err != nil {
-		s.showServerError(w, r, err)
-		return
+	if token := s.sessionToken(r); token != "" { // 로그인 없이 보낸 것은 DB를 쓰지 않는다
+		if err := s.accounts.EndSession(token); err != nil {
+			s.showServerError(w, r, err)
+			return
+		}
 	}
 	s.clearCookie(w)
 	toLogin(w, r, "out")

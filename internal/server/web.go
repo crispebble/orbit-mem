@@ -17,7 +17,8 @@ import (
 // 지키는 것:
 //   - 화면의 길(needPage, needWeb)은 모두 guardPage를 지난다. 공개 주소의 Host, 다른 사이트에서 온 바꾸기의 거절, 머리글,
 //     폼의 크기, 웹 로그인을 거기서 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
-//   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다.
+//   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다. guardPage가
+//     POST의 주소 값을 비워서, 처리하는 쪽은 어떻게 읽어도 본문의 값만 얻는다.
 //   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 주소로 받지 않는다.
 //   - 글은 모두 web.* 키로 두고 브라우저의 언어로 고른다. 오류의 글(err.Error())은 서버의 언어라 화면에 내지 않는다.
 //   - 자바스크립트와 밖의 글꼴, 그림, 요청이 없다. CSP가 그것을 지킨다.
@@ -94,13 +95,14 @@ func setPageHeaders(h http.Header, formTarget string) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action "+forms+"; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
 }
 
 // guardPage is the check of the pages (needPage, needWeb).
 func (s *Server) guardPage(rt route) http.HandlerFunc {
-	// Sec-Fetch-Site나 Origin으로 본다. Referrer-Policy 때문에 브라우저가 Origin을 null로 보내도 Sec-Fetch-Site가 먼저다.
+	// Sec-Fetch-Site를 먼저 보고, 없으면 Origin을 Host와 견준다. 그래서 Referrer-Policy는 no-referrer가 아니라 same-origin이다:
+	// no-referrer면 브라우저가 폼에 Origin: null을 보내 Sec-Fetch-Site 없는 브라우저의 로그인이 모두 거절된다.
 	cross := http.NewCrossOriginProtection()
 	checked := func(w http.ResponseWriter, r *http.Request) {
 		if cross.Check(r) != nil {
@@ -118,6 +120,7 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 				}
 				return
 			}
+			r.Form, r.URL.RawQuery = r.PostForm, "" // 주소의 값은 앞단의 기록에 남는다: 받지 않는다
 		}
 		var id Identity
 		if rt.need == needWeb {

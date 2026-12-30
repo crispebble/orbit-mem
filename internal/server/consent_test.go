@@ -64,7 +64,7 @@ func TestConsentPage_고르는_화면(t *testing.T) {
 	if w.Code != 200 || w.Header().Get("Content-Security-Policy") != strings.Replace(strictCSP, "form-action 'self'", "form-action 'self' https://claude.ai", 1) {
 		t.Errorf("%d %q", w.Code, w.Header().Get("Content-Security-Policy"))
 	}
-	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "same-origin" {
 		t.Errorf("머리글 %v", w.Header())
 	}
 }
@@ -109,6 +109,45 @@ func TestConsentPage_form_action에_돌아갈_origin만_더한다(t *testing.T) 
 	} {
 		if got := formTarget(in); got != want {
 			t.Errorf("%q: %q, 바라는 것 %q", in, got, want)
+		}
+	}
+}
+
+// 폼의 칸 이름이 Hidden에 들면 사람이 고른 값보다 앞에 보내진다: 화면이 빼고 낸다.
+func TestConsentPage_Hidden은_폼의_칸을_덮지_못한다(t *testing.T) {
+	for _, login := range []bool{true, false} {
+		c := consentFor("https://claude.ai/api/mcp/auth_callback")
+		for _, name := range []string{"user", "password", "decision", "name", "access"} {
+			c.Hidden.Set(name, "smuggled")
+		}
+		body := renderConsent(t, login, c, "ko", nil).Body.String()
+		has(t, body, `name="consent" value="omw_token"`, `name="state"`)
+		if strings.Contains(body, "smuggled") {
+			t.Errorf("로그인 %v: 숨긴 칸에 폼의 값이 있다:\n%s", login, body)
+		}
+		if c.Hidden.Get("access") != "smuggled" {
+			t.Error("부르는 쪽의 값을 바꿨다")
+		}
+	}
+}
+
+// 브라우저가 넘기기를 막을 주소로는 허락 화면을 내지 않는다. 부르는 쪽은 canReturnTo로 먼저 묻는다.
+func TestConsentPage_CSP에_적지_못하는_주소는_화면을_내지_않는다(t *testing.T) {
+	for _, to := range []string{"https://my_app.example.com/cb", "https://기억.example.com/cb", "javascript:alert(1)", ""} {
+		if canReturnTo(to) {
+			t.Errorf("%q를 받겠다고 했다", to)
+		}
+		for _, login := range []bool{true, false} {
+			w := renderConsent(t, login, consentFor(to), "ko", nil)
+			wantPage(t, w, 400, "돌아갈 주소")
+			if body := w.Body.String(); strings.Contains(body, "<form") || strings.Contains(body, "omw_token") {
+				t.Errorf("%q: 허락의 폼을 냈다:\n%s", to, body)
+			}
+		}
+	}
+	for _, to := range []string{"https://claude.ai/cb", "http://127.0.0.1:5000/cb", "http://[::1]:5000/cb", "cursor://x/cb"} {
+		if !canReturnTo(to) {
+			t.Errorf("%q를 받지 않겠다고 했다", to)
 		}
 	}
 }

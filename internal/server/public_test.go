@@ -21,7 +21,8 @@ func TestPublicURL_https나_자기_컴퓨터의_http만_받는다(t *testing.T) 
 		"", "mem.example.com", "//mem.example.com", "http://mem.example.com", "http://192.168.0.4:8377", "http://localhost.example.com",
 		"ftp://mem.example.com", "https://", "https://:443", "https://mem.example.com/memory", "https://mem.example.com//",
 		"https://mem.example.com?a=1", "https://mem.example.com?", "https://mem.example.com#x", "https://mem.example.com#",
-		"https://ha@mem.example.com", "https://ha:pw@mem.example.com", "https://mem.example.com:0", "https://mem.example.com:65536",
+		"https://ha@mem.example.com", "https://ha:pw@mem.example.com", "https://mem.example.com:0", "https://mem.example.com:65536", "https://mem.example.com:0443", "https://mem.example.com:08443",
+		"http://localhost:080",
 		"https://mem.example.com:", "https://mem;x.example.com", "https://mem example.com", "https:mem.example.com", "https://기억.example.com",
 	} {
 		if got, err := ParsePublicURL(in); err == nil {
