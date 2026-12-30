@@ -300,26 +300,15 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request, _ Identity) {
 		v := newView(r, "web.add.title")
 		v.Data, v.Wide = addUserData{Name: name}, true
 		if errors.Is(err, ErrUserExists) {
-			if taken, ok := s.accountNamed(name); ok {
+			switch taken, failed := s.accounts.UserNamed(name); {
+			case failed == nil:
 				v.Data = addUserData{name, taken.ID, v.phrase("web.add.open_taken", taken.Name)}
+			case !errors.Is(failed, ErrNoUser):
+				s.log.Printf("error %v", failed) // 가는 길 없이 까닭만 보인다
 			}
 		}
 		s.showForm(w, r, "adduser", v, err)
 	}
-}
-
-// accountNamed is the account that holds the username name.
-func (s *Server) accountNamed(name string) (User, bool) {
-	users, err := s.accounts.Users()
-	if err != nil {
-		s.log.Printf("error %v", err) // 가는 길 없이 까닭만 보인다
-		return User{}, false
-	}
-	i := slices.IndexFunc(users, func(u User) bool { return nameKey(u.Name) == nameKey(name) })
-	if i < 0 {
-		return User{}, false
-	}
-	return users[i], true
 }
 
 type linkData struct {
