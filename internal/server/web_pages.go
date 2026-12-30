@@ -105,9 +105,10 @@ type passwordData struct {
 	EndAll bool
 }
 
+// passwordPage is also the link of a password code: opening it does not use the code up.
 func (s *Server) passwordPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	v := newView(r, "web.password.title")
-	v.Data = passwordData{}
+	v.Data = passwordData{Code: r.URL.Query().Get("code")}
 	s.show(w, http.StatusOK, "password", v)
 }
 
@@ -187,7 +188,12 @@ func (v *view) about(c connectionView, link string) {
 // Node is c in the drawing: the list has the same sign for it.
 func (c connectionView) Node() node { return nodeOf(c) }
 
-type listData struct{ Active, Ended []connectionView }
+type listData struct {
+	Active, Ended []connectionView
+	// 쓰는 연결이 없을 때 보이는 연결하는 방법. Apps는 앱이 연결할 주소이고, 앱이 닿지 못하는 서버면 비어 있다.
+	Address, Apps string
+	NoApps        bool // 앱의 연결을 받지 않는 서버
+}
 
 // connections is the list: the connection used last first, the ended ones apart.
 func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -205,7 +211,10 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	})
 	v := newView(r, "web.list.title")
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
-	var data listData
+	data := listData{Address: s.public.String(), NoApps: s.noApps}
+	if s.public.scheme == "https" && !s.noApps {
+		data.Apps = data.Address + pathMCP
+	}
 	if notice == "setup-done" {
 		v.Notice = []string{v.T("web.setup.done")}
 	}

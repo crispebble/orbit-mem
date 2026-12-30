@@ -56,7 +56,7 @@ func TestSetup_링크로_관리자를_만들면_로그인된_연결_관리가_�
 	if s, err := p.accounts.Settings(); err != nil || s.Signup != SignupRequest {
 		t.Errorf("%+v %v", s, err)
 	}
-	wantPage(t, p.get("/connections", c), 200, "<span>하영</span>")
+	wantPage(t, p.get("/connections", c), 200, "<span>하영</span>", "orbit-mem login "+publicURL, publicURL+"/mcp")
 	p.login("하영", goodPassword)
 	if h := p.health(); h.State != "open" {
 		t.Errorf("%+v", h)
@@ -406,6 +406,54 @@ func TestWeb_암호화되지_않는_주소면_비밀번호를_묻는_화면이_�
 		check("로그인의 오류", p.post("/login", nil, url.Values{"user": {"하영"}, "password": {"틀림"}}))
 		check("비밀번호", p.get("/password", nil))
 		check("비밀번호의 오류", p.post("/password", nil, url.Values{"password": {"하나"}, "confirm": {"둘"}}))
+	}
+}
+
+func TestWeb_로그인_화면은_비밀번호를_잊었을_때_할_일을_알린다(t *testing.T) {
+	p := newPages(t, publicURL)
+	wantPage(t, p.get("/login", nil), 200, "비밀번호를 잊었으면 관리자에게 링크를 받으세요.<br>관리자는 서버에서 user password 명령으로 만듭니다.")
+}
+
+func TestWeb_비밀번호_링크는_코드를_폼에_싣고_여는_것만으로는_닳지_않는다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u := addUser(t, p.accounts, "하영")
+	code := passwordCode(t, p.accounts, u.ID)
+	before := p.rows()
+	for range 2 {
+		wantPage(t, p.get("/password?code="+code, nil), 200, `name="code" value="`+code+`"`)
+	}
+	wantPage(t, p.get("/password?code=%22%3E%3Cscript%3E", nil), 200, `value="&#34;&gt;&lt;script&gt;"`)
+	sameRows(t, "링크 열기", before, p.rows())
+	if w := p.post("/password", nil, url.Values{"code": {code}, "password": {goodPassword}, "confirm": {goodPassword}}); w.Code != 303 {
+		t.Errorf("%d", w.Code)
+	}
+	p.login("하영", goodPassword)
+}
+
+func TestWeb_연결이_없으면_연결하는_방법을_주소와_함께_보인다(t *testing.T) {
+	const need = "https 주소에만 연결합니다"
+	for name, x := range map[string]struct {
+		address   string
+		opts      []Option
+		has, lack []string
+	}{
+		"https":   {publicURL, nil, []string{"orbit-mem login " + publicURL + "<", publicURL + "/mcp<", "커넥터"}, []string{need}},
+		"http":    {"http://192.168.0.10:8377", nil, []string{"orbit-mem login http://192.168.0.10:8377<", need}, []string{"/mcp"}},
+		"앱을 안 받음": {publicURL, []Option{WithoutApps()}, []string{"orbit-mem login " + publicURL + "<"}, []string{"/mcp", need, "claude.ai"}},
+	} {
+		p := newPages(t, x.address, x.opts...)
+		u, c := p.signedIn("하영")
+		w := p.get("/connections", c)
+		wantPage(t, w, 200, x.has...)
+		for _, text := range x.lack {
+			if strings.Contains(w.Body.String(), text) {
+				t.Errorf("%s: %q가 있다", name, text)
+			}
+		}
+		connect(t, p.accounts, u.ID, "노트북")
+		if w := p.get("/connections", c); strings.Contains(w.Body.String(), "orbit-mem login") {
+			t.Errorf("%s: 연결이 있는데 방법을 보인다", name)
+		}
 	}
 }
 
