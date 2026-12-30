@@ -49,7 +49,8 @@ type PickOptions struct {
 	// CoreOnly keeps only the changes of the always-on core (the request hook's line).
 	CoreOnly bool
 	// Told are the change ids a caller already told (a session's marks); a line of one is left out.
-	Told map[string]bool
+	Told   map[string]bool
+	beside []*Store // 이 저장소에 없는 기억을 읽을 곳(CoreChangesAcross)
 	// earlier are the ledger lines, oldest first, from before the ones to pick from, of the memories an app had taken the
 	// user's words from by then (Store.appTook). Without them a later change of such a memory is not told.
 	earlier []LedgerEntry
