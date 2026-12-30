@@ -119,13 +119,19 @@ func cmdConnect(a *app, args []string) error {
 		}
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", url, *name))
+	return a.afterConnect(ctx, d, out.Schema)
+}
+
+// afterConnect gets the memories of a connection that was just made or logged in again, and says where new ones go.
+// schema is that of the server's memories.
+func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
 	// 세션이 무엇을 받았는지는 이 기기의 DB에 남는다: 아직 저장한 적이 없는 기기도 클라우드 기억을 회상하게 만들어 둔다.
 	if s, err := memory.Open(paths().DB()); err != nil {
 		return err
 	} else if err := s.Close(); err != nil {
 		return err
 	}
-	if out.Schema != memory.SchemaVersion {
+	if schema != memory.SchemaVersion {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.note.schema"))
 		return nil
 	}
@@ -136,7 +142,11 @@ func cmdConnect(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_read"))
 		return nil
 	}
-	fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
+	choice, err := d.Choice()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.stdout, choiceLine(choice))
 	return nil
 }
 

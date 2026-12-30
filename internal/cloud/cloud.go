@@ -51,6 +51,9 @@ type Account struct {
 	Device      string `json:"device"`
 	Name        string `json:"name"`
 	ConnectedAt int64  `json:"connectedAt"`
+	// User is the account's id, which only a login tells: empty for a device connected by a code and in a file written
+	// before there was a login. Such a connection is told from another by Device alone.
+	User string `json:"user,omitempty"`
 }
 
 // Client talks to the account's server.
