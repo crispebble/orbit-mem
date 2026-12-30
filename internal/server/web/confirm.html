@@ -3,7 +3,7 @@
 {{end}}{{if .Data.List}}<ul class="chosen">
 {{range .Data.List}}<li><bdi>{{.Name}}</bdi>{{if .Note}} <small><bdi>{{.Note}}</bdi></small>{{end}}</li>
 {{end}}</ul>
-{{end}}<form method="post" action="{{.Data.Action}}">
+{{end}}<form class="narrow" method="post" action="{{.Data.Action}}">
 {{range .Data.IDs}}<input type="hidden" name="id" value="{{.}}">
 {{end}}<div class="actions">
 <a class="button" href="{{.Data.Back}}">{{.T "web.cancel"}}</a>

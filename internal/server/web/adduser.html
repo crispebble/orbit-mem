@@ -1,6 +1,6 @@
 {{define "main"}}<h1>{{.T "web.add.title"}}</h1>
 <p class="lead">{{.T "web.add.lead"}}</p>
-<form method="post" action="/users/new">
+<form class="narrow" method="post" action="/users/new">
 {{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.Name}}" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus{{if eq .Field "user"}} aria-invalid="true" aria-describedby="form-error"{{end}}>

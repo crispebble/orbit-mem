@@ -863,3 +863,31 @@ func TestAdminPages_마지막_관리자_오류는_까닭을_말한다(t *testing
 		t.Error(w.Code, w.Body)
 	}
 }
+
+// 누를 때 화면이 튀지 않게, 관리 화면은 목록과 같은 넓은 틀이다.
+func TestAdminPages_확인과_추가_화면도_같은_틀이다(t *testing.T) {
+	o, c := adminPages(t)
+	u := member(t, o, "jun")
+	waiting := requested(t, o, "minji", "")
+	for _, path := range []string{"/users/new", "/users/" + u.ID + "/link", "/users/" + u.ID + "/stop", "/users/" + waiting.ID + "/deny",
+		"/users/deny-all", "/users/u-ffffffffffff"} {
+		if body := o.get(path, c).Body.String(); !regexp.MustCompile(`<body class="page-[a-z]+ wide">`).MatchString(body) {
+			t.Error(path, "좁은 틀이다")
+		}
+	}
+}
+
+// 좁은 화면에서 「0」과 「MB」가 다른 줄로 갈리지 않는다.
+func TestUsersPage_영어의_숫자와_단위는_갈리지_않는다(t *testing.T) {
+	o, c := adminPages(t)
+	member(t, o, "jun")
+	english := func(path string) string {
+		return o.do(ask{method: "GET", path: path, cookie: c, change: func(r *http.Request) { r.Header.Set("Accept-Language", "en") }}).Body.String()
+	}
+	for _, path := range []string{"/users", "/settings"} {
+		body := english(path)
+		if regexp.MustCompile(`[0-9] MB`).MatchString(body) || !regexp.MustCompile("[0-9]\u00a0MB").MatchString(body) {
+			t.Error(path, "갈릴 수 있다")
+		}
+	}
+}

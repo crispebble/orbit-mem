@@ -99,7 +99,10 @@ func (s *Server) refusedAdmin(w http.ResponseWriter, r *http.Request, err error)
 
 // usersProblem says why nothing was done, with the way back to to.
 func (s *Server) usersProblem(w http.ResponseWriter, r *http.Request, status int, key, to string) {
-	s.problem(w, r, status, key, problemData{to, "web.users.back"})
+	v := newView(r, "web.problem.title")
+	v.Error, v.Data = v.T(key), problemData{to, "web.users.back"}
+	v.Drawing.Link, v.Wide = linkNone, true
+	s.show(w, status, "problem", v)
 }
 
 func (s *Server) noAccount(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +282,7 @@ type addUserData struct {
 
 func (s *Server) addUserPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	v := newView(r, "web.add.title")
-	v.Data = addUserData{}
+	v.Data, v.Wide = addUserData{}, true
 	s.show(w, http.StatusOK, "adduser", v)
 }
 
@@ -295,7 +298,7 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request, _ Identity) {
 			err = errUserName
 		}
 		v := newView(r, "web.add.title")
-		v.Data = addUserData{Name: name}
+		v.Data, v.Wide = addUserData{Name: name}, true
 		if errors.Is(err, ErrUserExists) {
 			if taken, ok := s.accountNamed(name); ok {
 				v.Data = addUserData{name, taken.ID, v.phrase("web.add.open_taken", taken.Name)}
@@ -412,7 +415,7 @@ type confirmData struct {
 }
 
 func (s *Server) showConfirm(w http.ResponseWriter, r *http.Request, v *view, d confirmData) {
-	v.Data, v.Drawing.Link = d, linkNone
+	v.Data, v.Drawing.Link, v.Wide = d, linkNone, true
 	s.show(w, http.StatusOK, "confirm", v)
 }
 
@@ -520,7 +523,7 @@ type linkAskData struct {
 
 func (s *Server) linkAsk(r *http.Request, u User) *view {
 	v := newView(r, "web.link.page")
-	v.Data = linkAskData{u.ID, v.phrase("web.link.ask", u.Name)}
+	v.Data, v.Wide = linkAskData{u.ID, v.phrase("web.link.ask", u.Name)}, true
 	return v
 }
 
