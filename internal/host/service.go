@@ -61,6 +61,10 @@ type Options struct {
 	// TrustLimit is the highest trust a call's saves may get: the channel the assembly point stands for,
 	// which the contract request cannot raise (its trust only lowers). Empty is agent (memory.ResolveTrust).
 	TrustLimit string
+	// Connection is what the caller is connected over (memory.DeviceConnection, memory.WebConnection), which the caller
+	// itself cannot say: the ledger lines keep it, and the folders of a device get keys of their own (place.DeviceKey).
+	// Empty is this computer.
+	Connection string
 	At         int64 // 활동 시각(Unix ms). 0이면 Start 때
 	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
 	// it out from the host and the plugin version the hook was called with, so a

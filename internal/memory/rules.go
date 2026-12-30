@@ -38,6 +38,9 @@ type Who struct {
 	// of the change keeps them, and a session revert finds the changes by Session (RevertSession).
 	Session string
 	Host    string
+	// Connection is what the change came over, set by the assembly point and never by a request: "" is ConnectionLocal,
+	// a device of a server is DeviceConnection, a person in the browser WebConnection.
+	Connection string
 	// collect, when set, is where a write puts what it changed instead of writing its own ledger line: a proposal's
 	// approval writes one line for all the writes it makes (recordLedgerTx), with the memories they put out of
 	// their seat and the sources and links they attached (finishChangeTx).
