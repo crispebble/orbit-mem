@@ -1,6 +1,6 @@
 // Command orbit-mem-server keeps the memories of several people, a space each, for their devices. A server without an
 // account shows, when it starts, a link with which the first admin is made in a browser within five minutes. The person who
-// runs the server makes and removes accounts here, chooses its admins and how others sign up, with the commands. A password
+// runs the server makes and removes accounts here, chooses its admins, how others sign up and the limits, with the commands. A password
 // is never given to a command, only the code with which its owner sets it.
 package main
 
@@ -11,10 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +73,9 @@ func commands() []command {
 		{"user admin", "usage.server.user_admin", 2, withAccounts(cmdUserAdmin)},
 		{"user delete", "usage.server.user_delete", 1, withAccounts(cmdUserDelete)},
 		{"signup", "usage.server.signup", 1, withAccounts(cmdSignup)},
+		{"limit accounts", "usage.server.limit_accounts", 1, withAccounts(cmdLimitAccounts)},
+		{"limit storage", "usage.server.limit_storage", 1, withAccounts(cmdLimitStorage)},
+		{"limit", "usage.server.limit", 0, withAccounts(cmdLimit)}, // 두 낱말 명령보다 뒤에 둔다
 		{"device list", "usage.server.device_list", 1, withAccounts(cmdDeviceList)},
 		{"device access", "usage.server.device_access", 3, withAccounts(cmdDeviceAccess)},
 		{"device revoke", "usage.server.device_revoke", 2, withAccounts(cmdDeviceRevoke)},
@@ -158,6 +163,11 @@ func (a *app) run(c command, args []string) error {
 	}
 	var pos []string
 	for { // 플래그는 인자 뒤에 와도 된다
+		// limit의 음수는 모르는 플래그가 아니라 범위 밖의 값이라고 답한다
+		if strings.HasPrefix(c.name, "limit ") && len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && args[0][1] >= '0' && args[0][1] <= '9' {
+			pos, args = append(pos, args[0]), args[1:]
+			continue
+		}
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return err
@@ -467,6 +477,43 @@ func cmdSignup(a *app, s *server.Accounts, o options, args []string) error {
 		text += "\n" + i18n.T("server.signup.not_yet", strings.Join(needs, ", "))
 	}
 	return a.say(o, out, text)
+}
+
+type limitOut struct {
+	MaxAccounts int   `json:"maxAccounts"`
+	MaxBytes    int64 `json:"maxBytes"`
+}
+
+// cmdLimit prints the number of accounts sign-up goes up to and the storage of each account, as they are now.
+func cmdLimit(a *app, s *server.Accounts, o options, _ []string) error {
+	now, err := s.Settings()
+	if err != nil {
+		return err
+	}
+	return a.say(o, limitOut{now.MaxAccounts, now.MaxBytes}, i18n.T("server.limit.now", now.MaxAccounts, now.MaxBytes>>20))
+}
+
+func cmdLimitAccounts(a *app, s *server.Accounts, o options, args []string) error {
+	n, err := strconv.Atoi(args[0])
+	if err != nil {
+		return server.ErrBadLimit
+	}
+	if err := s.SaveSettings(func(set *server.Settings) { set.MaxAccounts = n }); err != nil {
+		return err
+	}
+	return cmdLimit(a, s, o, nil)
+}
+
+// cmdLimitStorage takes MB. 범위는 SaveSettings가 본다. 여기서는 바이트로 바꾸는 곱셈이 넘쳐 범위 안의 값이 되는 것만 막는다.
+func cmdLimitStorage(a *app, s *server.Accounts, o options, args []string) error {
+	mb, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil || mb < 0 || mb > math.MaxInt64>>20 {
+		return server.ErrBadLimit
+	}
+	if err := s.SaveSettings(func(set *server.Settings) { set.MaxBytes = mb << 20 }); err != nil {
+		return err
+	}
+	return cmdLimit(a, s, o, nil)
 }
 
 func cmdDeviceList(a *app, s *server.Accounts, o options, args []string) error {
