@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -403,20 +404,22 @@ func TestWeb_아이디와_비밀번호_칸은_비밀번호_관리자가_알아�
 // 새 화면도 저절로 걸리게 이름이 아니라 비밀번호 칸으로 고른다. 알림은 그 칸이 나올 때마다 나와야 하므로, 칸과 같은 갈래나 그
 // 바깥에서 칸보다 앞에 있어야 한다.
 func TestWeb_비밀번호_칸이_있는_템플릿은_모두_알림을_지닌다(t *testing.T) {
-	asking := 0
+	password := regexp.MustCompile(`(?i)\btype\s*=\s*["']?password\b`)
+	// 훑어서 만난 칸. 여러 화면이 함께 쓰는 파일의 칸은 한 번만 센다.
+	met := map[string]bool{}
 	for name, page := range pageTemplates {
-		var walk func(n parse.Node, told bool) bool
-		walk = func(n parse.Node, told bool) bool {
+		var walk func(tree *parse.Tree, n parse.Node, told bool) bool
+		walk = func(tree *parse.Tree, n parse.Node, told bool) bool {
 			both := func(b *parse.BranchNode) {
-				walk(b.List, told)
+				walk(tree, b.List, told)
 				if b.ElseList != nil {
-					walk(b.ElseList, told)
+					walk(tree, b.ElseList, told)
 				}
 			}
 			switch n := n.(type) {
 			case *parse.ListNode:
 				for _, in := range n.Nodes {
-					told = walk(in, told)
+					told = walk(tree, in, told)
 				}
 			case *parse.IfNode:
 				both(&n.BranchNode)
@@ -425,21 +428,38 @@ func TestWeb_비밀번호_칸이_있는_템플릿은_모두_알림을_지닌다(
 			case *parse.RangeNode:
 				both(&n.BranchNode)
 			case *parse.TemplateNode:
-				return n.Name == "exposed" || walk(page.Lookup(n.Name).Tree.Root, told)
+				in := page.Lookup(n.Name).Tree
+				return n.Name == "exposed" || walk(in, in.Root, told)
 			case *parse.TextNode:
-				if strings.Contains(string(n.Text), `type="password"`) {
-					asking++
+				for _, at := range password.FindAllIndex(n.Text, -1) {
+					met[fmt.Sprintf("%s:%d", tree.ParseName, int(n.Pos)+at[0])] = true
 					if !told {
-						t.Errorf("%s: 비밀번호 칸 앞에 알림이 없다", name)
+						t.Errorf("%s: %s의 비밀번호 칸 앞에 알림이 없다", name, tree.ParseName)
 					}
 				}
 			}
 			return told
 		}
-		walk(page.Lookup("main").Tree.Root, false)
+		layout := page.Lookup("layout").Tree
+		walk(layout, layout.Root, false)
 	}
-	if asking < 9 {
-		t.Errorf("비밀번호 칸을 %d번만 찾았다", asking)
+	files, err := fs.Glob(pageFiles, "web/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := 0
+	for _, file := range files {
+		b, err := pageFiles.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written += len(password.FindAll(b, -1))
+	}
+	if len(met) != written {
+		t.Errorf("템플릿에 적힌 비밀번호 칸은 %d개인데 훑어서 만난 것은 %d개다", written, len(met))
+	}
+	if written < 9 {
+		t.Errorf("비밀번호 칸을 %d개만 찾았다", written)
 	}
 }
 

@@ -606,6 +606,7 @@ func TestUpkeep_디스크가_모자라면_계정의_사본도_건너뛴다(t *te
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	w := newWeb(t)
 	w.clock.t = time.Now()
+	addUser(t, w.accounts, "민지") // 계정이 없으면 계정 사본을 만들려 하지 않는다
 	w.disk(leastFree)
 	w.server.upkeep(t.Context(), 2)
 	if n := backup.Count(w.server.accountCopies(), backup.PrefixAccounts); n != 0 || !strings.Contains(w.log.String(), "upkeep accounts") {

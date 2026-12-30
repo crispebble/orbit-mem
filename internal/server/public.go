@@ -61,21 +61,8 @@ func (p *PublicURL) String() string { return p.scheme + "://" + p.host }
 
 func (p *PublicURL) origin() cloudapi.Origin { return cloudapi.Origin{Scheme: p.scheme, Host: p.host} }
 
-// plain is host in the one form it is compared in: that of cloudapi.Origin, with an IPv6 address written the shortest way, as
-// browsers send it.
-func (p *PublicURL) plain(host string) string {
-	host = cloudapi.NewOrigin(p.scheme, host).Host
-	at := url.URL{Host: host}
-	ip, err := netip.ParseAddr(at.Hostname())
-	if err != nil || !ip.Is6() || ip.Zone() != "" {
-		return host
-	}
-	host = "[" + ip.String() + "]"
-	if port := at.Port(); port != "" {
-		host += ":" + port
-	}
-	return host
-}
+// plain is host in the one form it is compared in: that of cloudapi.Origin.
+func (p *PublicURL) plain(host string) string { return cloudapi.NewOrigin(p.scheme, host).Host }
 
 // is says whether host is the very one of the public address.
 func (p *PublicURL) is(host string) bool { return p.plain(host) == p.host }
@@ -91,7 +78,7 @@ func (p *PublicURL) serves(host string) bool {
 }
 
 // insideNames end the names that only a home or an office network has.
-var insideNames = []string{".local", ".localhost", ".internal", ".home.arpa"}
+var insideNames = []string{".local", ".localhost", ".internal", ".home.arpa", ".lan", ".home"} // .lan과 .home은 집 공유기가 붙인다
 
 // sharedIPs are what an internet provider or a VPN gives to computers behind it.
 var sharedIPs = netip.MustParsePrefix("100.64.0.0/10")

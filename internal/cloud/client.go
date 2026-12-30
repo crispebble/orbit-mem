@@ -70,7 +70,8 @@ var defaultHTTP = &http.Client{
 }
 
 // CleanURL is a server's address as a person typed it: with https:// when it has no scheme. An http:// address of another
-// computer is taken as it is (cloudapi.Origin.Exposed): the command that connects to it tells the person and asks.
+// computer is taken as it is (cloudapi.Origin.Exposed): the command that connects to it tells the person and asks. An
+// IPv6 address is given in the form of cloudapi.Origin, which the server has in what it says about itself.
 func CleanURL(address string) (string, error) {
 	address = strings.TrimSpace(address)
 	if address != "" && !strings.Contains(address, "://") {
@@ -82,6 +83,9 @@ func CleanURL(address string) (string, error) {
 	}
 	switch u.Scheme {
 	case "https", "http":
+		if strings.HasPrefix(u.Host, "[") { // 이름은 적은 꼴 그대로 둔다
+			u.Host = cloudapi.NewOrigin(u.Scheme, u.Host).Host
+		}
 		return u.String(), nil
 	}
 	return "", ErrAddress

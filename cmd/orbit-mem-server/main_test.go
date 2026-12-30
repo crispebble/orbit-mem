@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -137,6 +138,32 @@ func TestServe_요청을_받고_신호에_끝난다(t *testing.T) {
 	cancel()
 	if err := <-ended; err != nil || res.StatusCode != 200 {
 		t.Errorf("%v %d", err, res.StatusCode)
+	}
+}
+
+func TestServerCLI_계정이_없으면_계정_사본을_만들지_않았다고_알린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	dir := t.TempDir()
+	cli := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	cli("user", "list") // server.db가 생긴다
+	good := filepath.Join(dir, "backups", "server-"+time.Now().Format("20060102")+".sqlite")
+	if err := os.MkdirAll(filepath.Dir(good), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(good, []byte("정상 사본"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := cli("backup")
+	if r.code != 0 || !strings.Contains(r.out, "계정: 사본을 만들지 않았습니다") || !strings.Contains(r.out, "계정이 하나도 없습니다") || strings.Contains(r.out, good) {
+		t.Errorf("%+v", r)
+	}
+	r = cli("backup", "--json")
+	var made []server.Copied
+	if err := json.Unmarshal([]byte(r.out), &made); r.code != 0 || err != nil || len(made) != 1 || made[0].Path != "" || made[0].Skipped == "" {
+		t.Errorf("%+v %v", r, err)
+	}
+	if b, err := os.ReadFile(good); err != nil || string(b) != "정상 사본" {
+		t.Errorf("사본이 달라졌다: %q %v", b, err)
 	}
 }
 
