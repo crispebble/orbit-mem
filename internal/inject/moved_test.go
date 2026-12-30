@@ -244,6 +244,25 @@ func TestPromptNews_클라우드에서_받은_기억이_이_컴퓨터로_와도_
 	}
 }
 
+// 옮기기는 사본에 새 버전을 만들지만 기억이 새로 생긴 것은 아니다.
+func TestPromptNews_세션_전에_있던_기억을_옮겨도_새_기억이라고_하지_않는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	unseen := save(t, own, memory.KindRule, "우산 꽂이는 현관 왼쪽에 둔다", "", memory.ScopeGlobal, true)
+	later(own, time.Hour)
+	start(t, own, c)
+	later(own, time.Hour)
+	move(t, own, c, unseen.ID)
+	if p := askBoth(t, own, &c); p.Text != "" {
+		t.Fatalf("옮긴 기억:\n%s", p.Text)
+	}
+	later(own, time.Hour)
+	fresh := save(t, c.Store, memory.KindRule, "회의록은 그날 올린다", "", memory.ScopeGlobal, true)
+	if p := askBoth(t, own, &c); !strings.Contains(p.Text, "- 새 기억:") || !strings.Contains(p.Text, fresh.ID) || strings.Contains(p.Text, unseen.ID) {
+		t.Fatalf("다른 컴퓨터가 새로 저장한 기억:\n%s", p.Text)
+	}
+}
+
 // 두 곳에 같은 기억이 있으면(남기고 끊은 뒤 다시 연결) 이 컴퓨터의 것을 치웠다는 줄의 표시가 사본 쪽에 남는다.
 func TestPromptNews_두_곳에_있는_기억을_치우면_무효_줄을_한_번만_낸다(t *testing.T) {
 	own := store(t)

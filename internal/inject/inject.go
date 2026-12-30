@@ -564,6 +564,7 @@ func requestInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt
 		// 뜻 묶음은 로컬 기억의 벡터만 가진다: 클라우드 기억은 단어로 찾는다.
 		if other, err := requestSpaceOf(c.Store, cfg, c.Folder, host, session, Options{}); err == nil {
 			other.shadow(own)
+			other.replica = true
 			for id := range other.byID {
 				inj.cloud[id] = true
 			}
@@ -619,6 +620,7 @@ type requestSpace struct {
 	pl      place.Place
 	bundle  []string // 세션 묶음에 든 기억
 	bundled bool     // 저장된 묶음이 있다: 세션이 언제 시작했는지 안다
+	replica bool     // 클라우드 사본
 	byID    map[string]memory.Memory
 	out     map[string]string
 	by      memory.RecallBy
@@ -871,7 +873,12 @@ told:
 	since, _ := s.ConfirmedSince(at)
 	var candidates []string
 	for id := range since {
-		if m, live := byID[id]; live && m.State == memory.StateCurrent && !seen.given[id] && !seen.named[id] && memory.DomainOf(m) == "" {
+		m, live := byID[id]
+		// 서버는 올려 받은 기억에 새 버전을 만든다. 글을 고친 시각이 세션 시작 전이면 옮겨 온 것이지 새 기억이 아니다.
+		if sp.replica && m.UpdatedAt <= at {
+			continue
+		}
+		if live && m.State == memory.StateCurrent && !seen.given[id] && !seen.named[id] && memory.DomainOf(m) == "" {
 			candidates = append(candidates, id)
 		}
 	}
