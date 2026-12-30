@@ -41,6 +41,7 @@ const (
 func hostServiceWith(load func() (config.Config, error), launcher string) *host.Service {
 	svc := host.New(host.Setup{
 		DB:         paths().DB(),
+		LocalFiles: true,
 		LoadConfig: load,
 		Upkeep: host.UpkeepFunc(func(s *memory.Store, cfg config.Config) {
 			autoBackup(cfg)

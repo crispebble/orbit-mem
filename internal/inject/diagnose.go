@@ -148,7 +148,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 		d.Notes = append(d.Notes, Note{Code: "review_due", Args: []string{day(memory.ReviewDate(m))}})
 	}
 	for _, src := range m.Sources {
-		if src.Kind == memory.SourceFile && src.Hash != "" && memory.FileHash(src.Ref) != src.Hash {
+		if s.LocalFiles && src.Kind == memory.SourceFile && src.Hash != "" && memory.FileHash(src.Ref) != src.Hash {
 			d.Notes = append(d.Notes, Note{Code: "source_changed", Args: []string{src.Ref}})
 		}
 	}

@@ -369,6 +369,9 @@ func (s *Store) snapshotFor(p Proposal) (LedgerBefore, error) {
 	case ProposalLink:
 		ids = nil // 연결은 기억 판을 바꾸지 않는다
 	case ProposalApplyFile:
+		if !s.LocalFiles {
+			return b, ErrNoLocalFiles
+		}
 		ids = nil
 		b.File = fileBefore(p.Payload.Path)
 	case ProposalRevert:

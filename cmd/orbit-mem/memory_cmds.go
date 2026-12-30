@@ -38,6 +38,7 @@ func openStore() (*memory.Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.LocalFiles = true // 이 컴퓨터의 기억이다: 원장과 출처의 경로는 여기 있는 파일이다
 	if cfg, err := loadConfig(); err == nil {
 		s.Policy = policyOf(cfg)
 	}
@@ -403,7 +404,7 @@ func (a *app) drain(s *memory.Store, dryRun, asJSON bool) error {
 			return err
 		}
 		defer target.Close()
-		target.Policy = s.Policy
+		target.Policy, target.LocalFiles = s.Policy, s.LocalFiles
 	}
 	res, err := target.DrainPending()
 	if asJSON {

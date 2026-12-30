@@ -115,6 +115,7 @@ func (e rootEnv) paths(t *testing.T, dir string) map[string]struct {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s2.LocalFiles = true
 	t.Cleanup(func() { s2.Close() })
 	tl := NewTools(s2, optionsFor(dir))
 	out["tools"] = way{func(args map[string]any) SaveOut {

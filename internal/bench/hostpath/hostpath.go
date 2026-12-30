@@ -64,6 +64,7 @@ func service(db string, set *bench.Set, cfg config.Config, c *clock) (*host.Serv
 	}
 	return host.New(host.Setup{
 		DB:         db,
+		LocalFiles: true, // 로컬 제품의 길을 잰다
 		LoadConfig: func() (config.Config, error) { return cfg, nil },
 		Upkeep:     host.UpkeepFunc(func(*memory.Store, config.Config) {}),
 		Launcher:   hostName,

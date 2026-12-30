@@ -21,6 +21,7 @@ func supStore(t *testing.T) *Store {
 	}
 	at := time.Date(2026, 11, 4, 9, 0, 0, 0, time.Local)
 	s.Now = func() time.Time { at = at.Add(time.Minute); return at }
+	s.LocalFiles = true
 	t.Cleanup(func() { s.Close() })
 	return s
 }

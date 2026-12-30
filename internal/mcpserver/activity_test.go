@@ -19,6 +19,7 @@ func connectWith(t *testing.T, o Options) (*mcp.ClientSession, *memory.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.LocalFiles = true // 로컬 제품의 저장소. 끈 쪽은 local_files_test.go
 	t.Cleanup(func() { s.Close() })
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()

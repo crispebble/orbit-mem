@@ -46,6 +46,7 @@
   "memory.err.need_two_memories": "%w: two different memories to link are required",
   "memory.err.no_change": "%w: nothing would change",
   "memory.err.no_flag": "%w: no open audit item %s",
+  "memory.err.no_local_files": "this server does not read or change files; change the file on the computer that has it",
   "memory.err.no_memory_change": "%w: no memory would change",
   "memory.err.no_proposal": "no such proposal: %s",
   "memory.err.not_found": "no such memory",
