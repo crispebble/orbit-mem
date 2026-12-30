@@ -7,6 +7,7 @@
   "server.app.no_quote": "quote 출처에는 사용자가 한 말을 excerpt에 그대로 적어 주세요. 아무것도 저장하지 않았습니다",
   "server.app.no_target": "무엇에 적용되는 기억인지 appliesTo에 적어 주세요: 모든 일이면 user, 제품 하나면 product:<이름>, 저장소 하나면 repo:<키>. 아무것도 저장하지 않았습니다. 이 계정에 있는 이름: %s",
   "server.app.quoted": "대화에서 사용자가 한 말(앱이 옮김)",
+  "server.app.unauthorized": "접속 토큰이 없거나, 틀렸거나, 더는 쓸 수 없습니다. 앱에서 이 서버를 다시 연결해 주세요",
   "server.app.unknown_target": "「%s」는 이 계정에 없는 적용 대상입니다. user나 이미 있는 이름만 쓸 수 있습니다. 아무것도 바꾸지 않았습니다. 이 계정에 있는 이름: %s",
   "server.backup.accounts": "계정: %s",
   "server.backup.ask": "%s 계정의 기억을 %s(기억 %d건)로 바꿉니다. 사본을 만든 뒤에 남긴 기억은 사라지고, 그 뒤에 완전히 지운 기억은 되살아납니다. 실행하려면 --yes를 붙여 주세요",
@@ -39,7 +40,7 @@
   "server.err.bad_password_code": "비밀번호 코드가 틀렸거나 이미 쓰였거나 시간이 지났습니다. 새 코드를 받아 주세요",
   "server.err.busy": "지금 로그인이 몰려 있습니다. 잠시 뒤 다시 해 주세요",
   "server.err.disabled": "%s 계정은 멈춰 있습니다. user enable로 다시 켠 뒤 코드를 만드세요",
-  "server.err.newer_accounts": "이 orbit-mem-server가 계정 DB보다 옛 판입니다. 새 판으로 올려 주세요",
+  "server.err.newer_accounts": "이 orbit-mem-server가 계정 DB보다 옛 버전입니다. 새 버전으로 올려 주세요",
   "server.err.no_data": "데이터 폴더를 --data나 %s로 알려 주세요",
   "server.err.no_device": "이 계정에 그런 연결이 없거나 이미 끊었습니다",
   "server.err.no_session": "로그인이 끝났습니다. 다시 로그인해 주세요",
@@ -90,5 +91,5 @@
   "usage.server.user_enable": "user enable <이름>             멈춘 계정을 다시 켠다",
   "usage.server.user_list": "user list                      계정 목록",
   "usage.server.user_password": "user password <이름>           비밀번호를 정하는 새 코드(30분, 한 번). 잊었을 때도 쓴다",
-  "usage.server.version": "version                        판을 보인다"
+  "usage.server.version": "version                        버전을 보인다"
 }

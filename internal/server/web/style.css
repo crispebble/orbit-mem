@@ -130,7 +130,7 @@ button.primary { border-color: var(--accent); background: var(--accent); color: 
 .wide { width: 100%; }
 form > .wide { margin-top: 1.25rem; }
 
-/* 폼의 첫 보내기 단추: 누르거나 읽는 것이 아니라 Enter가 갈 곳이다. */
+/* 폼의 첫 보내기 버튼: 누르거나 읽는 것이 아니라 Enter가 갈 곳이다. */
 .enter { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
 
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.25rem; }
@@ -147,7 +147,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .badge { flex: none; padding: .125rem .625rem; border: 1px solid var(--edge); border-radius: 999px; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
 .badge.writes { border-color: var(--accent); color: var(--accent); }
 .connections .actions { margin-top: .75rem; }
-.connections .actions > .danger { flex: 0 1 6rem; } /* 긴 쪽 단추의 글이 좁은 화면에서도 한 줄에 선다 */
+.connections .actions > .danger { flex: 0 1 6rem; } /* 긴 쪽 버튼의 글이 좁은 화면에서도 한 줄에 선다 */
 
 details { border-top: 1px solid var(--line); }
 summary { min-height: 48px; padding: .75rem 0; color: var(--muted); font-weight: 600; cursor: pointer; }

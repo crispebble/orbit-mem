@@ -697,7 +697,7 @@ func TestAuthorize_이름이_틀리면_고른_것을_두고_다시_묻는다(t *
 		t.Errorf("%d", w.Code)
 	}
 	for what, pairs := range map[string][]string{"모르는 권한": {"decision", "connect", "name", "앱", "access", "admin"}, "권한 없음": {"decision", "connect", "name", "앱"},
-		"모르는 단추": {"decision", "yes", "name", "앱", "access", "read"}, "단추 없음": {"name", "앱", "access", "read"}} {
+		"모르는 버튼": {"decision", "yes", "name", "앱", "access", "read"}, "버튼 없음": {"name", "앱", "access", "read"}} {
 		if w := o.post(consentPath, nil, with(form, pairs...)); w.Code != 400 || moved(w) {
 			t.Errorf("%s: %d", what, w.Code)
 		}

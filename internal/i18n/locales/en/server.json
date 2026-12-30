@@ -7,6 +7,7 @@
   "server.app.no_quote": "a quote source needs the user's own words in excerpt. Nothing was saved",
   "server.app.no_target": "say in appliesTo what the memory applies to: user for all work, product:<name> for one product, repo:<key> for one repository. Nothing was saved. The names this account has: %s",
   "server.app.quoted": "what the user said in the conversation (as the app wrote it)",
+  "server.app.unauthorized": "The access token is missing, wrong or no longer valid. Connect the app to this server again",
   "server.app.unknown_target": "“%s” is not a target this account has. Only user or a name that is already there can be used. Nothing was changed. The names this account has: %s",
   "server.backup.accounts": "accounts: %s",
   "server.backup.ask": "This replaces the memories of %s with %s (%d memories). Memories saved after the copy was made go away, and those deleted for good after it come back. Add --yes to do it",
