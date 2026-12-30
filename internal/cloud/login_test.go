@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -293,6 +294,7 @@ func TestLogin_먼저_온_것을_쓰고_틀린_글에는_계속_기다린다(t *
 }
 
 func TestLogin_코드를_한_번_토큰으로_바꾼다(t *testing.T) {
+	var mu sync.Mutex // 끊긴 답의 처리는 Redeem이 돌아온 뒤에도 돌 수 있다
 	var got []url.Values
 	answer := func(w http.ResponseWriter) {
 		_ = json.NewEncoder(w).Encode(cloudapi.LoginOut{Token: "omd_t", Device: "d-1", Access: "read", Account: "u-1", Schema: 9})
@@ -304,8 +306,11 @@ func TestLogin_코드를_한_번_토큰으로_바꾼다(t *testing.T) {
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 		}
+		mu.Lock()
 		got = append(got, r.PostForm)
-		answer(w)
+		give := answer
+		mu.Unlock()
+		give(w)
 	}, "")
 	out, err := l.Redeem(t.Context(), "omc_c")
 	if err != nil || out.Token != "omd_t" || out.Account != "u-1" || len(got) != 1 {
@@ -327,13 +332,25 @@ func TestLogin_코드를_한_번_토큰으로_바꾼다(t *testing.T) {
 			w.WriteHeader(400)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"omc_c omd_t"}`))
 		}, ErrLoginRefused},
-		"토큰 없음": {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"device":"d-1"}`)) }, ErrNotServer},
+		"토큰 없음":    {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"device":"d-1"}`)) }, ErrNotServer},
+		"읽지 못하는 답": {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{`)) }, ErrLostAnswer},
+		"앞단의 502":  {func(w http.ResponseWriter) { w.WriteHeader(502) }, ErrLostAnswer},
+		"끊긴 답":     {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, ErrLostAnswer},
+		"잦은 요청":    {func(w http.ResponseWriter) { w.WriteHeader(429) }, ErrTooMany},
 		"모르는 권한": {func(w http.ResponseWriter) {
 			_, _ = w.Write([]byte(`{"access_token":"t","device":"d","account":"u","access":"all"}`))
 		}, ErrNotServer},
 	} {
-		answer = c.answer
+		mu.Lock()
+		answer, got = c.answer, got[:1]
+		mu.Unlock()
 		_, err := l.Redeem(t.Context(), "omc_c")
+		mu.Lock()
+		sent := len(got) - 1
+		mu.Unlock()
+		if sent != 1 {
+			t.Errorf("%s: 코드를 %d번 보냈다", name, sent)
+		}
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 			continue
@@ -341,6 +358,17 @@ func TestLogin_코드를_한_번_토큰으로_바꾼다(t *testing.T) {
 		if text := err.Error(); strings.Contains(text, "omc_") || strings.Contains(text, "omd_") || strings.Contains(text, got[0].Get("code_verifier")) {
 			t.Errorf("%s: 비밀값이 오류에 있다: %s", name, text)
 		}
+	}
+}
+
+// 닿지 못한 것은 답을 잃은 것이 아니다: 코드는 서버에 가지 않았다.
+func TestLogin_서버에_닿지_못하면_답을_잃었다고_하지_않는다(t *testing.T) {
+	l := listen(t, nil, "")
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	l.server.Token = gone.URL + "/oauth/token"
+	if _, err := l.Redeem(t.Context(), "omc_c"); !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrLostAnswer) {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -380,7 +408,7 @@ func TestLogIn_같은_연결이면_연결만_바꾼다(t *testing.T) {
 	}
 	now, _, err := d.Account()
 	want := was
-	want.Token, want.User = "omd_new", "u-1"
+	want.Token, want.User, want.Name = "omd_new", "u-1", "다른 이름"
 	if err != nil || now != want || kept != want {
 		t.Errorf("%+v %+v %v", now, kept, err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -134,7 +135,7 @@ func cmdLogin(a *app, args []string) error {
 	kept, err := d.LogIn(was.Device, func() (cloud.Account, error) {
 		var err error
 		out, err = login.Redeem(trade, answer.Code)
-		return cloud.Account{URL: address, Token: out.Token, Device: out.Device, Name: suggested, User: out.Account,
+		return cloud.Account{URL: address, Token: out.Token, Device: out.Device, Name: cmp.Or(out.Name, suggested), User: out.Account,
 			ConnectedAt: time.Now().UnixMilli()}, err
 	})
 	login.Close()
@@ -148,6 +149,10 @@ func cmdLogin(a *app, args []string) error {
 			fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", kept.Device, rerr))
 		}
 		return err
+	case errors.Is(err, cloud.ErrLostAnswer) && again: // 코드를 다시 보내지 않는다: 두 번째의 바른 쓰기는 연결을 끊는다
+		return i18n.Errorf("cli.cloud.login.lost_again", err)
+	case errors.Is(err, cloud.ErrLostAnswer):
+		return i18n.Errorf("cli.cloud.login.lost", err)
 	case errors.Is(err, cloud.ErrLoginChanged):
 		return err
 	case err != nil:

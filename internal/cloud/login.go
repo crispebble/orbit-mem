@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
@@ -44,6 +45,8 @@ var (
 	// ErrNotReturned is a pasted text that is not a return address, ErrOtherLogin the return address of another login.
 	ErrNotReturned = i18n.Err("cloud.err.not_returned")
 	ErrOtherLogin  = i18n.Err("cloud.err.other_login")
+	// ErrLostAnswer is a code that was sent and got no answer that can be read: the server may have given the token.
+	ErrLostAnswer = i18n.Err("cloud.err.lost_answer")
 	// ErrLoginRefused is a code the server did not give a token for.
 	ErrLoginRefused = i18n.Err("cloud.err.login_refused")
 	// ErrLoginChanged is a connection of this device that changed while the person logged in: the code was not used.
@@ -355,10 +358,13 @@ func showPage(w http.ResponseWriter, lang i18n.Lang, status int, text string) {
 		"<title>orbit-mem</title></head><body><h1>orbit-mem</h1><p>%s</p></body></html>\n", lang, html.EscapeString(text))
 }
 
-// Redeem trades the code of an answer for this device's token. It sends the code once.
+// Redeem trades the code of an answer for this device's token. It sends the code once. ErrLostAnswer says the server may
+// have done the trade although no token came back; with any other error it did not.
 func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, error) {
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {cloudapi.LoginClient},
 		"redirect_uri": {l.redirectURI()}, "code_verifier": {l.verifier}}
+	var reached atomic.Bool // 이어진 다음에 끊기면 서버가 코드를 받았을 수 있다
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { reached.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.server.Token, strings.NewReader(form.Encode()))
 	if err != nil {
 		return cloudapi.LoginOut{}, err
@@ -366,9 +372,17 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, b, err := answerOf(Client{HTTP: l.server.http}.httpClient(), req)
 	if err != nil {
+		if reached.Load() {
+			err = i18n.Errorf("cloud.err.unreachable_why", ErrLostAnswer, err)
+		}
 		return cloudapi.LoginOut{}, err
 	}
-	if res.StatusCode != http.StatusOK {
+	switch {
+	case res.StatusCode == http.StatusTooManyRequests:
+		return cloudapi.LoginOut{}, ErrTooMany
+	case res.StatusCode >= 500: // 서버가 마친 뒤에 앞단이 낸 답일 수 있다
+		return cloudapi.LoginOut{}, i18n.Errorf("cloud.err.unreachable_why", ErrLostAnswer, errors.New(res.Status))
+	case res.StatusCode != http.StatusOK:
 		var refused struct {
 			Error string `json:"error"`
 		}
@@ -381,7 +395,7 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 	var out cloudapi.LoginOut
 	if json.Unmarshal(b, &out) != nil || out.Token == "" || out.Device == "" || out.Account == "" ||
 		out.Access != cloudapi.AccessRead && out.Access != cloudapi.AccessWrite {
-		return cloudapi.LoginOut{}, ErrNotServer
+		return cloudapi.LoginOut{}, i18n.Errorf("cloud.err.unreachable_why", ErrLostAnswer, ErrNotServer)
 	}
 	return out, nil
 }
@@ -390,7 +404,7 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 //
 // The folder is locked before redeem uses the code, so that a login that cannot be kept leaves the connection there was:
 // ErrBusy and ErrLoginChanged come without a call of redeem. For the same connection only account.json changes, and of it
-// only the token and the account; what was chosen, the replica and the rest stay. A device that was not connected starts
+// only the token, the account and the name the server has; what was chosen, the replica and the rest stay. A device that was not connected starts
 // with an empty replica. With ErrOtherConnection and ErrNotKept the token redeem gave is returned and nothing here holds
 // it.
 func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error) {
@@ -416,7 +430,7 @@ func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error
 			return got, ErrOtherConnection
 		}
 		keep = was // 폴더에 묶인 기억이 연결 id를 따라간다
-		keep.Token, keep.User = got.Token, got.User
+		keep.Token, keep.User, keep.Name = got.Token, got.User, got.Name
 	} else {
 		err = d.clear()
 	}

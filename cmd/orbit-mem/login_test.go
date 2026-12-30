@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,7 @@ type browse struct {
 	user   string // 비면 하영
 	access string // 비면 화면이 골라 둔 것
 	cancel bool
+	name   string           // 비면 화면의 이름을 그대로 둔다
 	change func(url.Values) // 여는 주소의 값을 바꾼다
 
 	mu     sync.Mutex
@@ -159,6 +161,9 @@ func (b *browse) agree(t *testing.T, address string) string {
 		access = checked[1]
 	}
 	form.Set("name", html.UnescapeString(name[1]))
+	if b.name != "" {
+		form.Set("name", b.name)
+	}
 	form.Set("access", access)
 	form.Set("decision", "connect")
 	if b.cancel {
@@ -750,6 +755,57 @@ func TestLogin_받기가_안_되어도_권한은_적는다(t *testing.T) {
 	}
 	if !cloudDir().ReadOnly() {
 		t.Error("권한을 적지 않았다")
+	}
+}
+
+// 연결의 이름은 서버가 정한다: 사람이 화면에서 고쳤을 수 있다.
+func TestLogin_화면에서_고친_이름을_적는다(t *testing.T) {
+	c := newLoginCloud(t)
+	home(t)
+	out := mustLogin(t, &browse{name: "서재 컴퓨터"}, c.url, "--name", "노트북")
+	if account(t).Name != "서재 컴퓨터" || !strings.Contains(out, i18n.T("cli.cloud.connected", c.url, "서재 컴퓨터")) {
+		t.Errorf("%q %s", account(t).Name, out)
+	}
+	mustLogin(t, &browse{name: "거실 컴퓨터"})
+	if got := statusOf(t).Name; got != "거실 컴퓨터" {
+		t.Errorf("다시 로그인한 뒤 %q", got)
+	}
+}
+
+// 답을 잃으면 코드를 다시 보내지 않는다: 두 번째의 바른 쓰기는 이 컴퓨터의 연결을 끊는다.
+func TestLogin_토큰의_답을_잃으면_다시_로그인하라고_한다(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		t.Run(map[bool]string{false: "처음", true: "다시"}[again], func(t *testing.T) {
+			c := newLoginCloud(t)
+			home(t)
+			if again {
+				mustLogin(t, &browse{}, c.url)
+			}
+			serve := c.http.Config.Handler
+			var sent atomic.Int32
+			c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" && sent.Add(1) == 1 {
+					serve.ServeHTTP(httptest.NewRecorder(), r) // 서버는 마쳤고 답만 사라진다
+					panic(http.ErrAbortHandler)
+				}
+				serve.ServeHTTP(w, r)
+			})
+			same := untouched(t)
+			_, errOut, code := loginBy(t, &browse{}, c.url)
+			want := "the old token may no longer work"
+			if !again {
+				want = "may have made a connection"
+			}
+			if code != 1 || !strings.Contains(errOut, want) || !strings.Contains(errOut, "orbit-mem login") || sent.Load() != 1 {
+				t.Errorf("%d 보낸 수 %d: %s", code, sent.Load(), errOut)
+			}
+			same()
+			mustLogin(t, &browse{}, c.url)
+			runOK(t, "", "cloud", "sync")
+			if st := statusOf(t); st.Problem != "" {
+				t.Errorf("%+v", st)
+			}
+		})
 	}
 }
 
