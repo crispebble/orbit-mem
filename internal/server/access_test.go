@@ -350,7 +350,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 		"memory.Open": {"spaces.go"}, "memory.OpenRead": {"spaces.go"}, "memory.OpenReadOnly": {"spaces.go"}, "host.New": {"spaces.go"},
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
-	// 새 파일도 처음부터 막힌다: 스스로 사람을 확인하는 웹 화면처럼 써도 되는 파일만 여기에 적는다.
+	// 웹 화면은 로그인의 토큰을 받는 ChangeAccess와 EndConnection을 쓴다. 새 파일도 처음부터 막힌다.
 	for _, unchecked := range []string{"NewCode", "NewAccessCode", "Revoke", "SetAccess", "SetDisabled", "AddUser", "NewPasswordCode"} {
 		if _, ok := reflect.TypeFor[*Accounts]().MethodByName(unchecked); !ok {
 			t.Errorf("Accounts.%s가 없다: 이 시험이 보는 이름이 낡았다", unchecked)
@@ -361,6 +361,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	// 실패와 웹 로그인을 적는 데 inTx를, 쓰기 잠금 없이 읽는 데 db를 쓴다.
 	inside["db"], inside["inTx"], inside["makeCode"] = []string{"accounts.go", "logins.go", "upkeep.go"}, []string{"accounts.go", "logins.go"}, []string{"accounts.go"}
 	inside["revokeAll"] = []string{"logins.go"} // SetPassword가 코드를 확인한 트랜잭션 안에서만
+	inside["setAccess"], inside["changeAccess"], inside["checkPassword"] = []string{"accounts.go", "logins.go"}, []string{"logins.go"}, []string{"logins.go"}
 	seen := map[string]bool{}
 	for name, f := range pkgs["server"].Files {
 		ast.Inspect(f, func(n ast.Node) bool {

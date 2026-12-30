@@ -18,6 +18,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/crispebble/orbit-mem/internal/backup"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -33,8 +35,8 @@ import (
 //   - 누구인지는 토큰만 정한다(Authenticate). 멈춘 계정, 끊은 기기, 틀린 토큰은 까닭을 가리지 않고 같은 오류다.
 //   - 연결의 요청으로 계정을 바꾸는 길은 Identity를 받는 메서드(CodeFrom, RevokeFrom)뿐이다. 바꾸는 트랜잭션 안에서 지금의 권한을
 //     다시 읽는다: 요청을 확인한 뒤에 권한이 낮아졌으면 바꾸지 못한다. 계정 id만 받는 메서드는 권한을 보지 않으므로 서버의
-//     명령과, 스스로 사람을 확인하는 웹만 쓴다.
-//   - 비밀번호와 웹 로그인은 logins.go에 있다.
+//     명령만 쓴다. 비밀번호와 웹 로그인, 웹에서 연결을 바꾸는 길은 logins.go에 있다.
+//   - 이름은 nameKey의 한 꼴로 견준다. 같은 글자를 풀어 보내는 컴퓨터와 모아 보내는 컴퓨터가 있다.
 //   - 읽기 전용으로 낮추거나 끊은 연결이 만든 코드는 그때 함께 지운다. 남으면 그 코드로 쓰는 연결을 새로 만들 수 있다.
 //
 // 버전 2(0.28)는 연결의 종류와 권한, 로그인과 앱의 표를 더했다. 옛 파일은 UpgradeAccounts가 올린다.
@@ -83,6 +85,7 @@ const (
 	auditUserAdded     = "user.added"
 	auditUserDisabled  = "user.disabled"
 	auditUserEnabled   = "user.enabled"
+	auditUserRenamed   = "user.renamed" // 버전 2로 올릴 때만
 	auditCodeMade      = "code.made"
 	auditDeviceAdded   = "device.added"
 	auditDeviceRevoked = "device.revoked"
@@ -227,6 +230,8 @@ func OpenAccounts(dir string) (*Accounts, error) {
 // 지키는 것:
 //   - 사본 없이는 바꾸지 않는다. 사본은 임시 폴더에서 다 만들고 버전 1인 것을 확인한 뒤에만 이름을 얻는다.
 //   - 바꾸기는 쓰기 트랜잭션 하나다. 도중에 실패하면 버전 1 그대로이고 다음에 다시 할 수 있다.
+//   - 버전 1은 이름을 넣은 꼴 그대로 견주었다. 한 꼴로 맞추면 겹치는 계정은 먼저 만든 쪽이 이름을 갖고, 나머지는 뒤에 번호를 붙인
+//     이름으로 남는다(renameAccounts).
 //   - 함께 켜진 서버들은 사본 폴더의 잠금으로 차례를 선다. 잠금을 얻지 못해도(잠금이 없는 파일 시스템) 트랜잭션 안에서 버전을 다시
 //     보므로 한 번만 올라간다. 그때는 사본이 여럿일 수 있을 뿐이다.
 //
@@ -282,9 +287,60 @@ func (a *Accounts) upgrade(dir string) error {
 		if v, err := accountsVersionOf(tx); err != nil || v != 1 {
 			return err
 		}
-		_, err := tx.Exec(upgradeFrom1 + accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion))
-		return err
+		if _, err := tx.Exec(upgradeFrom1 + accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion)); err != nil {
+			return err
+		}
+		return a.renameAccounts(tx)
 	})
+}
+
+// renameAccounts gives every account the name_key of this version. Of accounts that have one name then, the oldest keeps it
+// and each other gets the first of "name 2", "name 3" and so on that no account has, which the audit notes.
+func (a *Accounts) renameAccounts(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT id, name FROM users ORDER BY created_at, id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type account struct{ id, name string }
+	var keep, move []account
+	taken := map[string]bool{}
+	for rows.Next() {
+		var u account
+		if err := rows.Scan(&u.id, &u.name); err != nil {
+			return err
+		}
+		if key := nameKey(u.name); taken[key] {
+			move = append(move, u)
+		} else {
+			taken[key] = true
+			keep = append(keep, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range move { // 제 이름을 가진 계정을 모두 안 뒤에 고른다: 남의 「이름 2」를 가져가지 않는다
+		name := u.name
+		for n := 2; taken[nameKey(name)]; n++ {
+			name = fmt.Sprintf("%s %d", u.name, n)
+		}
+		taken[nameKey(name)] = true
+		keep = append(keep, account{u.id, name})
+		if err := a.note(tx, u.id, "", auditUserRenamed); err != nil {
+			return err
+		}
+	}
+	// 고치는 도중에 아직 고치지 않은 줄의 옛 값과 겹치지 않게 먼저 모두 비켜 둔다. 이름에는 제어 문자가 없다(cleanName).
+	if _, err := tx.Exec(`UPDATE users SET name_key=char(1)||id`); err != nil {
+		return err
+	}
+	for _, u := range keep {
+		if _, err := tx.Exec(`UPDATE users SET name=?, name_key=? WHERE id=?`, u.name, nameKey(u.name), u.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // copyBeforeUpgrade keeps a copy of a as it is at version 1. VACUUM INTO does not run in a transaction, so another process
@@ -397,8 +453,11 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
-// nameKey is what says that two names are of the same account.
-func nameKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+// nameKey is what says that two names are of the same account, whatever the case of their letters and whether these are
+// whole or in parts (NFC). It composes before it lowers as well: "İ" in parts lowers to other letters than whole.
+func nameKey(name string) string {
+	return norm.NFC.String(strings.ToLower(norm.NFC.String(strings.TrimSpace(name))))
+}
 
 // AddUser makes an account and its personal space.
 func (a *Accounts) AddUser(name string) (User, error) {
@@ -675,21 +734,23 @@ func (a *Accounts) SetAccess(user, device string, access Access) error {
 	if err != nil {
 		return err
 	}
-	return a.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE devices SET access=? WHERE id=? AND user_id=? AND revoked_at=0`, access, device, user)
-		if err != nil {
+	return a.inTx(func(tx *sql.Tx) error { return a.setAccess(tx, user, device, access) })
+}
+
+func (a *Accounts) setAccess(tx *sql.Tx, user, device string, access Access) error {
+	res, err := tx.Exec(`UPDATE devices SET access=? WHERE id=? AND user_id=? AND revoked_at=0`, access, device, user)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrNoDevice)
+	}
+	if !access.allows(AccessWrite) {
+		if err := dropCodesOf(tx, device); err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, ErrNoDevice)
-		}
-		if !access.allows(AccessWrite) {
-			if err := dropCodesOf(tx, device); err != nil {
-				return err
-			}
-		}
-		return a.note(tx, user, device, auditDeviceAccess)
-	})
+	}
+	return a.note(tx, user, device, auditDeviceAccess)
 }
 
 // dropCodesOf deletes the connect codes device made and nobody used yet.
@@ -731,7 +792,7 @@ func (a *Accounts) revoke(tx *sql.Tx, user, device string) error {
 	return a.note(tx, user, device, auditDeviceRevoked)
 }
 
-// revokeAll ends every connection of user, and every code with which a new one could still be made.
+// revokeAll ends every connection of user, and the connect codes with which a new one could still be made.
 func (a *Accounts) revokeAll(tx *sql.Tx, user string) error {
 	rows, err := tx.Query(`SELECT id FROM devices WHERE user_id=? AND revoked_at=0`, user)
 	if err != nil {
@@ -754,10 +815,6 @@ func (a *Accounts) revokeAll(tx *sql.Tx, user string) error {
 			return err
 		}
 	}
-	for _, table := range []string{"connect_codes", "auth_codes"} {
-		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = tx.Exec(`DELETE FROM connect_codes WHERE user_id=?`, user)
+	return err
 }

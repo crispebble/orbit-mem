@@ -71,6 +71,44 @@ func session(t *testing.T, a *Accounts, name, password string) string {
 	return token
 }
 
+func lower(t *testing.T, a *Accounts, u User, d Device) {
+	t.Helper()
+	if err := a.SetAccess(u.ID, d.ID, AccessRead); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deviceOf(t *testing.T, a *Accounts, u User, name string) Device {
+	t.Helper()
+	_, d := connect(t, a, u.ID, name)
+	return d
+}
+
+func readOnly(t *testing.T, a *Accounts, u User, name string) Device {
+	t.Helper()
+	d := deviceOf(t, a, u, name)
+	lower(t, a, u, d)
+	return d
+}
+
+// connection is what is kept of d now: its access, or "끊음".
+func connection(t *testing.T, a *Accounts, u User, d Device) string {
+	t.Helper()
+	ds, err := a.Devices(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range ds {
+		if x.ID == d.ID && x.RevokedAt != 0 {
+			return "끊음"
+		}
+		if x.ID == d.ID {
+			return string(x.Access)
+		}
+	}
+	return "없음"
+}
+
 // fail makes n wrong logins of name.
 func fail(t *testing.T, a *Accounts, name string, n int) {
 	t.Helper()
@@ -119,9 +157,6 @@ func TestSetPassword_코드로_정한_비밀번호로_로그인한다(t *testing
 		if got, err := a.Login(name, goodPassword, somewhere()); err != nil || got.ID != u.ID || got.Space != u.Space {
 			t.Errorf("%q: %+v %v", name, got, err)
 		}
-	}
-	if err := a.CheckPassword(u.ID, goodPassword, somewhere()); err != nil {
-		t.Errorf("다시 확인: %v", err)
 	}
 	// 새로 정하면 앞의 것은 통하지 않는다
 	if err := a.SetPassword(passwordCode(t, a, u.ID), "새로 정한 비밀번호 열다섯 글자", somewhere(), false); err != nil {
@@ -275,10 +310,38 @@ func TestLogin_풀어_쓴_글로_정하고_모아_쓴_글로_로그인한다(t *
 	if nfd == nfc {
 		t.Fatal("시험의 글이 틀렸다")
 	}
-	u := userWith(t, a, "하영", nfd)
+	userWith(t, a, "하영", nfd)
 	login(t, a, "하영", nfc)
-	if err := a.CheckPassword(u.ID, nfc, somewhere()); err != nil {
-		t.Error(err)
+	// 한글 자판의 전각 글자로 정하고 반각으로 넣어도 같은 비밀번호다
+	userWith(t, a, "민", "ｐａｓｓｗｏｒｄ－ｉｎ－ｆｕｌｌ－ｗｉｄｔｈ")
+	login(t, a, "민", "password-in-full-width")
+}
+
+// 이름도 그렇다. 서버의 명령으로 만든 이름과 웹에서 넣은 이름의 꼴이 다를 수 있다.
+func TestLogin_이름을_풀어_쓰든_모아_쓰든_같은_계정이다(t *testing.T) {
+	for i, name := range []string{"하영", "José", "İnci"} { // İ는 소문자로 바꾸기 전에 모아야 같은 글자가 된다
+		nfd, nfc := norm.NFD.String(name), norm.NFC.String(name)
+		if nfd == nfc {
+			t.Fatal("시험의 글이 틀렸다")
+		}
+		for made, typed := range map[string]string{nfd: nfc, nfc: nfd} {
+			a, _, _ := newAccounts(t)
+			u := userWith(t, a, made, goodPassword)
+			if got, err := a.Login(typed, goodPassword, somewhere()); err != nil || got.ID != u.ID {
+				t.Errorf("%d %+q로 만들고 %+q로 로그인: %+v %v", i, made, typed, got, err)
+			}
+			if got, err := a.UserNamed(typed); err != nil || got.ID != u.ID {
+				t.Errorf("%d %+q로 만들고 %+q로 찾기: %+v %v", i, made, typed, got, err)
+			}
+			if _, err := a.AddUser(typed); !errors.Is(err, ErrUserExists) {
+				t.Errorf("%d %+q로 만들고 %+q로 또 만들기: %v", i, made, typed, err)
+			}
+			fail(t, a, made, maxFailures-1)
+			fail(t, a, typed, 1)
+			if _, err := a.Login(made, goodPassword, somewhere()); !errors.Is(err, ErrBadLogin) {
+				t.Errorf("%d 두 꼴의 실패를 따로 셌다: %v", i, err)
+			}
+		}
 	}
 }
 
@@ -351,8 +414,13 @@ func TestLogin_다섯_번_틀리면_십오_분_막힌다(t *testing.T) {
 	userWith(t, a, "민", goodPassword)
 	fail(t, a, "하영", maxFailures-1)
 	login(t, a, "하영", goodPassword) // 맞으면 센 것을 지운다
+	list := session(t, a, "하영", goodPassword)
 	fail(t, a, "하영", maxFailures-1)
-	if err := a.CheckPassword(u.ID, wrongPassword, somewhere()); !errors.Is(err, ErrBadLogin) { // 같은 표에 센다
+	reader := readOnly(t, a, u, "읽기 기기")
+	raise := func(password string) error {
+		return a.ChangeAccess(list, reader.ID, AccessWrite, password, somewhere())
+	}
+	if err := raise(wrongPassword); !errors.Is(err, ErrBadLogin) { // 권한을 올릴 때 틀린 것도 같은 표에 센다
 		t.Fatal(err)
 	}
 	locked := c.t
@@ -361,8 +429,8 @@ func TestLogin_다섯_번_틀리면_십오_분_막힌다(t *testing.T) {
 		if _, err := a.Login("하영", goodPassword, somewhere()); !errors.Is(err, ErrBadLogin) {
 			t.Errorf("%s 로그인: %v", when, err)
 		}
-		if err := a.CheckPassword(u.ID, goodPassword, somewhere()); !errors.Is(err, ErrBadLogin) {
-			t.Errorf("%s 다시 확인: %v", when, err)
+		if err := raise(goodPassword); !errors.Is(err, ErrBadLogin) {
+			t.Errorf("%s 권한 올리기: %v", when, err)
 		}
 	}
 	refused("막힌 직후")
@@ -454,16 +522,21 @@ func TestLogin_해시를_재는_동안_바뀐_것을_따른다(t *testing.T) {
 func TestLogin_한_주소는_일_분에_열_번까지다(t *testing.T) {
 	a, c, _ := newAccounts(t)
 	u := userWith(t, a, "하영", goodPassword)
+	list, reader, own := session(t, a, "하영", goodPassword), readOnly(t, a, u, "읽기 기기"), readOnly(t, a, u, "다른 기기")
+	raise := func(d Device, password, address string) error {
+		return a.ChangeAccess(list, d.ID, AccessWrite, password, address)
+	}
 	c.t = c.t.Add(time.Minute)
 	code := passwordCode(t, a, u.ID)
 	const here = "203.0.113.9"
-	for n := range 10 { // 로그인, 다시 확인, 비밀번호 코드가 한 몫을 나눠 쓴다
+	for n := range 10 { // 로그인, 권한 올리기, 비밀번호 코드가 한 몫을 나눠 쓴다
 		var err error
 		switch n % 3 {
 		case 0:
 			_, err = a.Login(fmt.Sprint("이름", n), wrongPassword, here)
 		case 1:
-			err = a.CheckPassword(u.ID, goodPassword, here)
+			err = raise(own, goodPassword, here)
+			lower(t, a, u, own)
 		case 2:
 			err = a.SetPassword("AAAAA-AAAAA", goodPassword, here, false)
 		}
@@ -475,8 +548,11 @@ func TestLogin_한_주소는_일_분에_열_번까지다(t *testing.T) {
 	if _, err := a.Login("하영", goodPassword, here); !errors.Is(err, ErrTooMany) {
 		t.Errorf("11번째 로그인: %v", err)
 	}
-	if err := a.CheckPassword(u.ID, goodPassword, here); !errors.Is(err, ErrTooMany) {
-		t.Errorf("11번째 다시 확인: %v", err)
+	if err := raise(reader, goodPassword, here); !errors.Is(err, ErrTooMany) {
+		t.Errorf("11번째 권한 올리기: %v", err)
+	}
+	if err := a.ChangeAccess(list, reader.ID, AccessRead, "", here); err != nil { // 비밀번호를 보지 않으니 제한도 없다
+		t.Errorf("그대로 두기: %v", err)
 	}
 	if err := a.SetPassword(code, goodPassword, here, false); !errors.Is(err, ErrTooMany) {
 		t.Errorf("11번째 코드: %v", err)
@@ -541,6 +617,54 @@ func TestPassword_해시는_한_번에_둘까지만_잰다(t *testing.T) {
 	}
 	if err := a.SetPassword(code, goodPassword, somewhere(), false); err != nil {
 		t.Errorf("자리가 난 뒤: %v", err)
+	}
+}
+
+// 판정을 기다리는 시도가 자리를 놓으면, 기다리던 추측이 앞의 실패가 세어지기 전에 해시를 잰다.
+func TestLogin_판정이_끝날_때까지_해시_자리를_쥐고_있다(t *testing.T) {
+	a, _, dir := newAccounts(t)
+	userWith(t, a, "하영", goodPassword)
+	b, err := OpenAccounts(dir) // 쓰기 잠금을 쥐고 있을 다른 연결
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	real := a.hashes.derive
+	var hashed atomic.Int64
+	waiting, let := make(chan struct{}, 10), make(chan struct{})
+	a.hashes.derive = func(password, salt []byte) []byte {
+		waiting <- struct{}{}
+		<-let
+		defer hashed.Add(1)
+		return real(password, salt)
+	}
+	var wg sync.WaitGroup
+	for range hashesAtOnce {
+		wg.Go(func() {
+			if _, err := a.Login("하영", wrongPassword, somewhere()); !errors.Is(err, ErrBadLogin) {
+				t.Error(err)
+			}
+		})
+	}
+	for range hashesAtOnce {
+		<-waiting
+	}
+	if err := b.inTx(func(*sql.Tx) error { // 시작할 때 쓰기 잠금을 얻는다: 이 동안 a는 판정하지 못한다
+		close(let)
+		for deadline := time.Now().Add(10 * time.Second); hashed.Load() < hashesAtOnce && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		a.hashes.wait = 100 * time.Millisecond
+		if _, err := a.Login("하영", wrongPassword, somewhere()); !errors.Is(err, ErrBusy) {
+			t.Errorf("앞의 판정을 기다리지 않았다: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if n := hashed.Load(); n != hashesAtOnce {
+		t.Errorf("해시 %d번", n)
 	}
 }
 
@@ -610,14 +734,15 @@ func TestSetPassword_웹_로그인과_대기가_풀리고_연결은_고른_대�
 					t.Errorf("%s: %v, 바라는 것 %v", name, err, want)
 				}
 			}
-			left := 1
-			if all {
-				left = 0
-			}
-			if n := count(t, a, `SELECT COUNT(*) FROM auth_codes WHERE user_id=?`, u.ID); n != left {
+			// 허락 코드는 아직 연결이 아니고 앞의 비밀번호로 한 로그인에서 나왔다: 무엇을 고르든 남지 않는다
+			if n := count(t, a, `SELECT COUNT(*) FROM auth_codes WHERE user_id=?`, u.ID); n != 0 {
 				t.Errorf("허락 코드 %d", n)
 			}
-			if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE user_id=? AND what='device.revoked'`, u.ID); n != 2*(1-left) {
+			ended := 0
+			if all {
+				ended = 2
+			}
+			if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE user_id=? AND what='device.revoked'`, u.ID); n != ended {
 				t.Errorf("끊은 기록 %d", n)
 			}
 			// 다른 계정은 그대로다
@@ -723,6 +848,178 @@ func TestSession_비밀번호를_확인하지_않은_계정으로는_시작하�
 	}
 	if n := count(t, a, `SELECT COUNT(*) FROM web_sessions`); n != 0 {
 		t.Errorf("웹 로그인 %d", n)
+	}
+}
+
+func TestChangeAccess_올릴_때만_비밀번호를_본다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := userWith(t, a, "하영", goodPassword)
+	list, d := session(t, a, "하영", goodPassword), readOnly(t, a, u, "노트북")
+	hashed := countHashes(a)
+	change := func(access Access, password string, want error, after string) {
+		t.Helper()
+		if err := a.ChangeAccess(list, d.ID, access, password, somewhere()); !errors.Is(err, want) {
+			t.Errorf("%s로: %v, 바라는 것 %v", access, err, want)
+		}
+		if got := connection(t, a, u, d); got != after {
+			t.Errorf("%s로 바꾼 뒤 %s, 바라는 것 %s", access, got, after)
+		}
+	}
+	change(AccessRead, "", nil, "read")
+	if hashed.Load() != 0 {
+		t.Error("올리지 않는데 비밀번호를 쟀다")
+	}
+	change(AccessWrite, "", ErrBadLogin, "read")
+	change(AccessWrite, wrongPassword, ErrBadLogin, "read")
+	if n := count(t, a, `SELECT count FROM login_failures WHERE name_key=?`, hashOf("하영")); n != 2 {
+		t.Errorf("센 실패 %d", n)
+	}
+	change(AccessWrite, goodPassword, nil, "write")
+	hashed.Store(0)
+	change(AccessWrite, "", nil, "write")
+	change(AccessRead, "", nil, "read")
+	change("admin", goodPassword, ErrBadAccess, "read")
+	if hashed.Load() != 0 {
+		t.Error("올리지 않는데 비밀번호를 쟀다")
+	}
+	// 낮추면 그 연결이 만든 코드도 끝난다: 명령으로 바꿀 때와 같은 일을 한다
+	token, w := connect(t, a, u.ID, "쓰는 기기")
+	id, err := a.Authenticate(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := a.CodeFrom(id, AccessWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ChangeAccess(list, w.ID, AccessRead, "", somewhere()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Connect(code, "몰래"); !errors.Is(err, ErrBadCode) {
+		t.Errorf("낮춘 연결의 코드: %v", err)
+	}
+}
+
+func TestEndConnection_고른_연결만_끊는다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := userWith(t, a, "하영", goodPassword)
+	list := session(t, a, "하영", goodPassword)
+	token, d := connect(t, a, u.ID, "노트북")
+	other := deviceOf(t, a, u, "데스크톱")
+	if err := a.EndConnection(list, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate(token); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("끊은 연결: %v", err)
+	}
+	if got := connection(t, a, u, other); got != "write" {
+		t.Errorf("다른 연결 %s", got)
+	}
+	if err := a.EndConnection(list, d.ID); !errors.Is(err, ErrNoDevice) {
+		t.Errorf("이미 끊은 연결: %v", err)
+	}
+	if err := a.ChangeAccess(list, d.ID, AccessWrite, goodPassword, somewhere()); !errors.Is(err, ErrNoDevice) {
+		t.Errorf("끊은 연결의 권한: %v", err)
+	}
+}
+
+func TestList_다른_계정의_연결과_통하지_않는_로그인으로는_바꾸지_못한다(t *testing.T) {
+	a, c, _ := newAccounts(t)
+	u := userWith(t, a, "하영", goodPassword)
+	userWith(t, a, "민", goodPassword)
+	writer, reader := deviceOf(t, a, u, "쓰는 기기"), readOnly(t, a, u, "읽기 기기")
+	mine, theirs, over := session(t, a, "하영", goodPassword), session(t, a, "민", goodPassword), session(t, a, "하영", goodPassword)
+	consent, _, err := a.StartConsent(login(t, a, "하영", goodPassword), "요청")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.EndSession(over); err != nil {
+		t.Fatal(err)
+	}
+	hashed := countHashes(a)
+	refused := func(what, token string, want error) {
+		t.Helper()
+		for how, err := range map[string]error{
+			"올리기": a.ChangeAccess(token, reader.ID, AccessWrite, goodPassword, somewhere()),
+			"낮추기": a.ChangeAccess(token, writer.ID, AccessRead, "", somewhere()),
+			"끊기":  a.EndConnection(token, writer.ID),
+		} {
+			if !errors.Is(err, want) {
+				t.Errorf("%s %s: %v, 바라는 것 %v", what, how, err, want)
+			}
+		}
+		if w, r := connection(t, a, u, writer), connection(t, a, u, reader); w != "write" || r != "read" {
+			t.Errorf("%s: 바뀌었다 %s %s", what, w, r)
+		}
+	}
+	refused("다른 계정", theirs, ErrNoDevice)
+	refused("허락 로그인", consent, ErrNoSession)
+	refused("로그아웃한 것", over, ErrNoSession)
+	refused("빈 토큰", "", ErrNoSession)
+	c.t = c.t.Add(listLife)
+	refused("12시간 뒤", mine, ErrNoSession)
+	if hashed.Load() != 0 {
+		t.Error("바꿀 수 없는 것에 비밀번호를 쟀다")
+	}
+}
+
+func TestChangeAccess_비밀번호를_재는_동안_바뀐_것을_따른다(t *testing.T) {
+	for what, c := range map[string]struct {
+		change func(a *Accounts, u User, list string, d Device) error
+		want   error
+		after  string
+	}{
+		"로그아웃": {func(a *Accounts, _ User, list string, _ Device) error { return a.EndSession(list) }, ErrNoSession, "read"},
+		"비밀번호를 새로 정함": {func(a *Accounts, u User, _ string, _ Device) error {
+			code, _, err := a.NewPasswordCode(u.ID)
+			return errors.Join(err, a.SetPassword(code, wrongPassword, somewhere(), false))
+		}, ErrBadLogin, "read"},
+		"계정을 멈춤":  {func(a *Accounts, u User, _ string, _ Device) error { return a.SetDisabled(u.ID, true) }, ErrBadLogin, "read"},
+		"연결을 끊음":  {func(a *Accounts, u User, _ string, d Device) error { return a.Revoke(u.ID, d.ID) }, ErrNoDevice, "끊음"},
+		"바뀐 것 없음": {func(*Accounts, User, string, Device) error { return nil }, nil, "write"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			a, _, _ := newAccounts(t)
+			u := userWith(t, a, "하영", goodPassword)
+			list, d := session(t, a, "하영", goodPassword), readOnly(t, a, u, "노트북")
+			held, let := holdHash(a)
+			got := make(chan error, 1)
+			go func() { got <- a.ChangeAccess(list, d.ID, AccessWrite, goodPassword, somewhere()) }()
+			select {
+			case <-held:
+			case err := <-got:
+				t.Fatalf("비밀번호를 재지 않았다: %v", err)
+			}
+			if err := c.change(a, u, list, d); err != nil {
+				t.Error(err)
+			}
+			let()
+			if err := <-got; !errors.Is(err, c.want) {
+				t.Errorf("%v, 바라는 것 %v", err, c.want)
+			}
+			if now := connection(t, a, u, d); now != c.after {
+				t.Errorf("바뀐 뒤 %s, 바라는 것 %s", now, c.after)
+			}
+		})
+	}
+}
+
+// 앞서 볼 때는 올리는 것이 아니어서 비밀번호를 보지 않았는데, 바꿀 때는 올리는 것이 되어 있다.
+func TestChangeAccess_확인하지_않은_비밀번호로는_올리지_못한다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u := userWith(t, a, "하영", goodPassword)
+	list, d := session(t, a, "하영", goodPassword), readOnly(t, a, u, "노트북")
+	checked := login(t, a, "하영", goodPassword).checked
+	for what, c := range map[string]string{"보지 않음": "", "다른 비밀번호": hashOf("다른 해시")} {
+		if err := a.changeAccess(list, d.ID, AccessWrite, c); !errors.Is(err, ErrBadLogin) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if got := connection(t, a, u, d); got != "read" {
+		t.Errorf("올라갔다: %s", got)
+	}
+	if err := a.changeAccess(list, d.ID, AccessWrite, checked); err != nil || connection(t, a, u, d) != "write" {
+		t.Errorf("확인한 비밀번호: %v", err)
 	}
 }
 
@@ -847,7 +1144,7 @@ func TestLogins_멈춘_계정은_웹에서_모두_거절된다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := passwordCode(t, a, u.ID)
+	code, writer, reader := passwordCode(t, a, u.ID), deviceOf(t, a, u, "쓰는 기기"), readOnly(t, a, u, "읽기 기기")
 	if err := a.SetDisabled(u.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +1153,9 @@ func TestLogins_멈춘_계정은_웹에서_모두_거절된다(t *testing.T) {
 		"웹 로그인":   {second(a.Session(list)), ErrNoSession},
 		"허락":      {a.TakeConsent(consent, "요청", granted), ErrNoSession},
 		"로그인":     {second(a.Login("하영", goodPassword, somewhere())), ErrBadLogin},
-		"다시 확인":   {a.CheckPassword(u.ID, goodPassword, somewhere()), ErrBadLogin},
+		"권한 올리기":  {a.ChangeAccess(list, reader.ID, AccessWrite, goodPassword, somewhere()), ErrNoSession},
+		"권한 낮추기":  {a.ChangeAccess(list, writer.ID, AccessRead, "", somewhere()), ErrNoSession},
+		"끊기":      {a.EndConnection(list, writer.ID), ErrNoSession},
 		"비밀번호 코드": {a.SetPassword(code, goodPassword, somewhere(), false), ErrBadPasswordCode},
 	} {
 		if !errors.Is(c.got, c.want) {
@@ -911,7 +1210,7 @@ func TestLogins_비밀값이_파일과_오류에_없다(t *testing.T) {
 	for _, err := range []error{
 		second(a.Login("하영", wrongPassword, somewhere())),
 		second(a.Login(slipped, goodPassword, somewhere())),
-		a.CheckPassword(u.ID, wrongPassword, somewhere()),
+		a.ChangeAccess(list, readOnly(t, a, u, "읽기 기기").ID, AccessWrite, wrongPassword, somewhere()),
 		a.SetPassword(code+"0", goodPassword, somewhere(), false),
 		a.SetPassword(code, goodPassword+strings.Repeat("a", 200), somewhere(), false),
 		second(a.Session(list + "x")),

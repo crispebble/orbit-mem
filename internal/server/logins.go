@@ -27,7 +27,10 @@ import (
 //     재는 동안 비밀번호가 바뀌거나 계정이 멈췄으면 로그인되지 않는다.
 //   - 틀린 시도를 센 것은 커밋한 뒤에 오류를 준다. inTx는 함수가 오류를 주면 되돌리므로, 그 안에서 ErrBadLogin을 주면 세지 못한다.
 //   - 비밀번호를 새로 정하면 앞의 비밀번호로 한 로그인은 모두 끝난다. 확인만 마치고 아직 웹 로그인을 만들지 않은 것도 그렇다
-//     (User.checked).
+//     (User.checked). 아직 연결이 되지 않은 허락 코드(auth_codes)도 그 로그인에서 나왔으므로 함께 지운다. 연결 코드는 사람이
+//     컴퓨터나 서버에서 만든 것이라, 연결을 두면 함께 둔다.
+//   - 연결 목록이 연결을 바꾸는 길은 토큰을 받는 ChangeAccess와 EndConnection이다. 바꾸는 트랜잭션 안에서 로그인이 아직 통하는지
+//     다시 본다: 화면이 따로 확인하고 바꾸면 그 사이에 비밀번호가 바뀌거나 계정이 멈출 수 있다.
 //
 // 바꾸기는 저마다 트랜잭션 하나다: 도중에 실패하면 코드도 앞의 비밀번호도 그대로 남아 다시 할 수 있다.
 
@@ -36,7 +39,7 @@ const (
 	listLife         = 12 * time.Hour
 	consentLife      = 10 * time.Minute
 
-	attemptsPerMinute = 10 // 주소 하나의 로그인, 다시 확인, 비밀번호 코드를 합친 수
+	attemptsPerMinute = 10 // 주소 하나의 로그인, 권한 올리기, 비밀번호 코드를 합친 수
 	maxFailures       = 5  // 이만큼 틀리면 막는다
 	lockTime          = 15 * time.Minute
 
@@ -167,8 +170,8 @@ func (a *Accounts) NewPasswordCode(user string) (string, time.Time, error) {
 }
 
 // SetPassword uses code to give its account a new password. Every web session of the account ends and it is no longer
-// locked. With revokeAll every connection ends too, and every code that would make one; without it they stay. address is
-// where the request came from (remoteAddr): the tries of one are limited (ErrTooMany).
+// locked. With revokeAll every connection ends too, and every connect code; without it they stay. The codes of a consent
+// (auth_codes) end in both cases: they come from a login with the password before. address is where the request came from (remoteAddr): the tries of one are limited (ErrTooMany).
 //
 // A password that does not keep the rules (ErrBadPassword) does not use up the code.
 func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) error {
@@ -197,8 +200,10 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 		if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM web_sessions WHERE user_id=?`, user); err != nil {
-			return err
+		for _, table := range []string{"web_sessions", "auth_codes"} {
+			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
 			return err
@@ -243,17 +248,7 @@ func (a *Accounts) Login(name, password, address string) (User, error) {
 	return a.checkPassword(nameKey(name), password, address)
 }
 
-// CheckPassword says with nil that password is that of the account id user: what a person who has logged in is asked again
-// before a change that a session left open must not make. It counts and refuses as Login does.
-func (a *Accounts) CheckPassword(user, password, address string) error {
-	var name string
-	if err := a.db.QueryRow(`SELECT name_key FROM users WHERE id=?`, user).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	_, err := a.checkPassword(name, password, address) // 없는 계정은 빈 이름이고, 빈 이름의 계정은 없다
-	return err
-}
-
+// checkPassword is Login of the account whose nameKey is name.
 func (a *Accounts) checkPassword(name, password, address string) (User, error) {
 	if !a.attempts.allow(address) {
 		return User{}, ErrTooMany
@@ -350,12 +345,7 @@ func (a *Accounts) startSession(u User, purpose, request string, life time.Durat
 	now := a.Now()
 	until := now.Add(life)
 	if err := a.inTx(func(tx *sql.Tx) error {
-		var stored string
-		err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=? AND disabled_at=0`, u.ID).Scan(&stored)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && u.checked != hashOf(stored) {
-			return ErrBadLogin
-		}
-		if err != nil {
+		if err := stillChecked(tx, u.ID, u.checked); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM web_sessions WHERE expires_at<=?`, now.UnixMilli()); err != nil {
@@ -370,14 +360,99 @@ func (a *Accounts) startSession(u User, purpose, request string, life time.Durat
 	return token, until, nil
 }
 
+// stillChecked says with nil that the password of user is the one Login checked (User.checked) and the account runs.
+// "" is no login: ErrBadLogin.
+func stillChecked(tx *sql.Tx, user, checked string) error {
+	var stored string
+	err := tx.QueryRow(`SELECT password_hash FROM users WHERE id=? AND disabled_at=0`, user).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && checked != hashOf(stored) {
+		return ErrBadLogin
+	}
+	return err
+}
+
 // Session is the account of a session StartSession began, or ErrNoSession when it ended or the account is stopped.
-func (a *Accounts) Session(token string) (User, error) {
-	u, err := scanUser(a.db.QueryRow(userQuery+` JOIN web_sessions w ON w.user_id=u.id
+func (a *Accounts) Session(token string) (User, error) { return a.sessionUser(a.db, token) }
+
+func (a *Accounts) sessionUser(q rowQuerier, token string) (User, error) {
+	u, err := scanUser(q.QueryRow(userQuery+` JOIN web_sessions w ON w.user_id=u.id
 		WHERE w.token_hash=? AND w.purpose=? AND w.expires_at>? AND u.disabled_at=0`, hashOf(token), purposeList, a.Now().UnixMilli()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoSession
 	}
 	return u, err
+}
+
+// ChangeAccess is SetAccess asked for in the session of token (StartSession) for a connection of its account. To raise one
+// from read to write takes the password of the account once more: a session left open on a read-only computer must not raise
+// that computer. A wrong one counts and refuses as Login does (ErrBadLogin, ErrTooMany, ErrBusy), and address is the same.
+// Otherwise password is not looked at. ErrNoSession when the session is not good, also when it ended meanwhile;
+// ErrNoDevice for a connection of another account or one already ended; ErrBadAccess. Nothing was changed then.
+func (a *Accounts) ChangeAccess(token, device string, access Access, password, address string) error {
+	access, err := ParseAccess(string(access))
+	if err != nil {
+		return err
+	}
+	u, err := a.Session(token)
+	if err != nil {
+		return err
+	}
+	raise, err := raises(a.db, u.ID, device, access)
+	if err != nil {
+		return err
+	}
+	checked := ""
+	if raise {
+		got, err := a.checkPassword(nameKey(u.Name), password, address)
+		if err != nil {
+			return err
+		}
+		checked = got.checked
+	}
+	return a.changeAccess(token, device, access, checked)
+}
+
+// changeAccess is the change of ChangeAccess. checked is the password that was checked for it (User.checked), "" when it did
+// not look like a raise: when it is one by now, it is refused.
+func (a *Accounts) changeAccess(token, device string, access Access, checked string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		raise, err := raises(tx, u.ID, device, access)
+		if err != nil {
+			return err
+		}
+		if raise {
+			if err := stillChecked(tx, u.ID, checked); err != nil {
+				return err
+			}
+		}
+		return a.setAccess(tx, u.ID, device, access)
+	})
+}
+
+// raises says whether access lets the connection device of user write that may not now, or gives ErrNoDevice.
+func raises(q rowQuerier, user, device string, access Access) (bool, error) {
+	var now Access
+	err := q.QueryRow(`SELECT access FROM devices WHERE id=? AND user_id=? AND revoked_at=0`, device, user).Scan(&now)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNoDevice
+	}
+	return access.allows(AccessWrite) && !now.allows(AccessWrite), err
+}
+
+// EndConnection is Revoke asked for in the session of token (StartSession) for a connection of its account. ErrNoSession
+// and ErrNoDevice are as in ChangeAccess.
+func (a *Accounts) EndConnection(token, device string) error {
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		return a.revoke(tx, u.ID, device)
+	})
 }
 
 // EndSession ends the session of token (logging out). One that is not there is no error.
