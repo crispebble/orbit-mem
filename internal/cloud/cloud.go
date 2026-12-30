@@ -110,6 +110,19 @@ func (d Dir) State() State {
 	return s
 }
 
+// KeepSchemaDiffers records in State that no sync can be done because the server's memories are of another schema, so
+// that what an earlier sync said, a refusal of an old token included, is not read as how things are now.
+func (d Dir) KeepSchemaDiffers() error {
+	unlock, err := d.lock(10 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st := d.State()
+	st.At, st.Error = time.Now().UnixMilli(), ProblemSchema
+	return d.writeJSON(d.state(), st)
+}
+
 func (d Dir) writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {

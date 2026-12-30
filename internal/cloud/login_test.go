@@ -13,7 +13,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -497,5 +499,72 @@ func TestAccount_계정이_없는_파일(t *testing.T) {
 	}
 	if a, ok, err := d.Account(); !ok || err != nil || a.User != "" || a.Device != "d-1" {
 		t.Errorf("%+v %v %v", a, ok, err)
+	}
+}
+
+// 307은 본문까지 다시 보낸다: 따라가면 코드와 검증값이 다른 곳으로 간다.
+func TestLogin_토큰_요청은_리디렉션을_따르지_않는다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	var reached atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	t.Cleanup(elsewhere.Close)
+	l := listen(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/oauth/token", http.StatusTemporaryRedirect)
+	}, "")
+	if _, err := l.Redeem(t.Context(), "omc_c"); !errors.Is(err, ErrLoginRefused) || reached.Load() != 0 {
+		t.Errorf("%v, 다른 서버가 받은 수 %d", err, reached.Load())
+	}
+}
+
+func TestDiscover_리디렉션을_따르지_않는다(t *testing.T) {
+	testtier.Heavy(t, "localhost 서버")
+	var reached atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	t.Cleanup(elsewhere.Close)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(ts.Close)
+	if _, err := (Client{URL: ts.URL}).Discover(t.Context()); !errors.Is(err, ErrNotServer) || reached.Load() != 0 {
+		t.Errorf("%v, 다른 서버가 받은 수 %d", err, reached.Load())
+	}
+}
+
+func TestLogIn_폴더를_잠근_채로_코드를_쓴다(t *testing.T) {
+	testtier.Heavy(t, "파일 잠금")
+	old := LoginLockWait
+	LoginLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { LoginLockWait = old })
+	d := In(t.TempDir())
+	a := Account{URL: "https://mem.example.com", Token: "t", Device: "d-1", Name: "n"}
+	if err := d.Connect(a); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := d.lock(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	redeem := func() (Account, error) { called = true; return a, nil }
+	if _, err := d.LogIn("d-1", redeem); !errors.Is(err, ErrBusy) || called {
+		t.Errorf("잠긴 폴더: %v (코드를 썼나 %v)", err, called)
+	}
+	unlock()
+	if _, err := d.LogIn("d-1", func() (Account, error) {
+		if unlock, err := d.lock(0); !errors.Is(err, ErrBusy) {
+			t.Errorf("코드를 쓰는 동안 잠기지 않았다: %v", err)
+			unlock()
+		}
+		return a, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnswer_Name(t *testing.T) {
+	for in, want := range map[string]string{"server_error": "server_error", "": "", "Bad Words": "", strings.Repeat("a", 41): ""} {
+		if got := (Answer{Error: in}).Name(); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
 	}
 }

@@ -132,6 +132,12 @@ func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int) error {
 		return err
 	}
 	if schema != memory.SchemaVersion {
+		// 받지 않으므로 상태를 여기서 적는다: 다시 로그인한 기기에 앞 토큰의 거절이 남지 않게 한다
+		if err := d.KeepSchemaDiffers(); errors.Is(err, cloud.ErrBusy) {
+			return i18n.Errorf("cli.cloud.err.busy")
+		} else if err != nil {
+			return err
+		}
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.note.schema"))
 		return nil
 	}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
@@ -660,7 +661,7 @@ func TestLogin_답이_없으면_그만둔다(t *testing.T) {
 		t.Errorf("%d %s", code, errOut)
 	}
 	// 터미널이 아니면 붙이라고 하지 않는다
-	if strings.Contains(errOut, "paste") {
+	if strings.Contains(errOut, i18n.T("cli.cloud.login.paste")) {
 		t.Errorf("%s", errOut)
 	}
 }
@@ -847,5 +848,257 @@ func TestLogin_연결_파일(t *testing.T) {
 	}
 	if err := json.Unmarshal(b, &old); err != nil || old.Device == "" || old.Token == "" || !strings.Contains(string(b), `"user"`) {
 		t.Errorf("%v", err)
+	}
+}
+
+// 코드는 5분이 지나면 통하지 않는다. 붙여 넣기 전에 알리고, 늦었을 때는 그것일 수 있다고 한다.
+func TestLogin_늦게_붙인_코드는_시간이_지났을_수_있다고_한다(t *testing.T) {
+	c := newLoginCloud(t)
+	var late atomic.Int64
+	now := c.accounts.Now
+	c.accounts.Now = func() time.Time { return now().Add(time.Duration(late.Load())) }
+	home(t)
+	terminal(t)
+	noBrowser(t)
+	waitLimit(t, 20*time.Second)
+	s := startLogin(t, c.url, "--no-browser")
+	address := s.address(t, c)
+	if got := s.errOut.String(); !strings.Contains(got, "within 5 minutes of pressing Connect") {
+		t.Errorf("%s", got)
+	}
+	back := (&browse{}).agree(t, address)
+	late.Store(int64(5 * time.Minute))
+	s.enter(t, back)
+	if code := s.end(t); code != 1 || !strings.Contains(s.errOut.String(), "more than 5 minutes may have passed") {
+		t.Errorf("%d %s", code, s.errOut.String())
+	}
+}
+
+// onToken runs do when the code arrives at the server, before the server trades it.
+func (c *testCloud) onToken(do func()) *atomic.Int32 {
+	var sent atomic.Int32
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/token" {
+			sent.Add(1)
+			do()
+		}
+		serve.ServeHTTP(w, r)
+	})
+	return &sent
+}
+
+func lockWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := cloud.LoginLockWait
+	cloud.LoginLockWait = d
+	t.Cleanup(func() { cloud.LoginLockWait = old })
+}
+
+func holdFolder(t *testing.T) func() {
+	t.Helper()
+	testtier.Heavy(t, "파일 잠금")
+	if err := os.MkdirAll(string(cloudDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok, err := filelock.Lock(string(cloudDir())+"/sync.lock", 0)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	return unlock
+}
+
+func TestLogin_폴더가_쓰이는_중이면_코드를_보내지_않는다(t *testing.T) {
+	c := newLoginCloud(t)
+	sent := c.onToken(func() {})
+	home(t)
+	lockWait(t, 50*time.Millisecond)
+	defer holdFolder(t)()
+	_, errOut, code := loginBy(t, &browse{}, c.url)
+	if code != 1 || !strings.Contains(errOut, i18n.T("cli.cloud.err.busy")) || sent.Load() != 0 {
+		t.Errorf("%d 보낸 수 %d: %s", code, sent.Load(), errOut)
+	}
+}
+
+func TestLogin_폴더를_기다리다_Ctrl_C를_누르면_코드를_보내지_않는다(t *testing.T) {
+	c := newLoginCloud(t)
+	sent := c.onToken(func() {})
+	home(t)
+	terminal(t)
+	noBrowser(t)
+	cancel := cancelContext(t)
+	waitLimit(t, 20*time.Second)
+	unlock := holdFolder(t)
+	s := startLogin(t, c.url, "--no-browser")
+	s.enter(t, (&browse{}).agree(t, s.address(t, c)))
+	time.Sleep(200 * time.Millisecond) // 잠금을 기다리는 데까지
+	cancel()
+	unlock()
+	if code := s.end(t); code != 1 || !strings.Contains(s.errOut.String(), i18n.T("cli.cloud.login.stopped")) || sent.Load() != 0 {
+		t.Errorf("%d 보낸 수 %d: %s", code, sent.Load(), s.errOut.String())
+	}
+	if statusOf(t).Connected {
+		t.Error("연결되었다")
+	}
+}
+
+// 코드를 보낸 뒤의 Ctrl-C는 바꾸기를 끊지 않는다. 연결은 되었고 받기만 그만둔 것이라고 알린다.
+func TestLogin_코드를_보낸_뒤의_Ctrl_C는_연결을_마치고_받기만_그만둔다(t *testing.T) {
+	for _, way := range []string{"브라우저", "붙여넣기"} {
+		t.Run(way, func(t *testing.T) {
+			c := newLoginCloud(t)
+			home(t)
+			cancel := cancelContext(t)
+			c.onToken(func() {
+				cancel()
+				time.Sleep(100 * time.Millisecond) // 끊는다면 답이 오기 전에 끊긴다
+			})
+			var errOut string
+			var code int
+			var out string
+			if way == "브라우저" {
+				out, errOut, code = loginBy(t, &browse{}, c.url)
+			} else {
+				terminal(t)
+				noBrowser(t)
+				waitLimit(t, 20*time.Second)
+				s := startLogin(t, c.url, "--no-browser")
+				s.enter(t, (&browse{}).agree(t, s.address(t, c)))
+				code = s.end(t)
+				out, errOut = s.out.String(), s.errOut.String()
+			}
+			if !statusOf(t).Connected {
+				t.Fatalf("연결이 없다: %s", errOut)
+			}
+			if code != 1 || !strings.Contains(out, i18n.T("cli.cloud.connected", c.url, account(t).Name)) ||
+				!strings.Contains(errOut, "The connection is made; only getting the memories was stopped") || strings.Contains(errOut, "context canceled") {
+				t.Errorf("%d %s %s", code, out, errOut)
+			}
+		})
+	}
+}
+
+func TestLogin_첫_로그인의_토큰을_적지_못하면_서버의_연결을_끊는다(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("폴더의 쓰기 권한을 막을 수 없다")
+	}
+	c := newLoginCloud(t)
+	home(t)
+	dir := string(cloudDir())
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	c.onToken(func() {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Error(err)
+		}
+	})
+	_, errOut, code := loginBy(t, &browse{}, c.url)
+	if code != 1 || !strings.Contains(errOut, i18n.T("cloud.err.not_kept")) {
+		t.Errorf("%d %s", code, errOut)
+	}
+	if ds := c.devices(t, c.user.ID); len(ds) != 1 || ds[0].RevokedAt == 0 {
+		t.Errorf("연결이 남았다: %+v", ds)
+	}
+}
+
+// 코드로 연결한 주소가 공개 주소가 아니면, 로그인하려면 끊어야 하고 무엇이 지워지는지까지 한 번에 알린다.
+func TestLogin_공개_주소가_아닌_곳에_연결된_컴퓨터에는_다음_일을_모두_알린다(t *testing.T) {
+	c := newLoginCloud(t)
+	home(t)
+	noBrowser(t)
+	other := strings.Replace(c.url, "127.0.0.1", "localhost", 1)
+	_, errOut, code := run(t, "", "login", other)
+	if code != 1 || strings.Contains(errOut, "disconnect") {
+		t.Errorf("연결 전: %d %s", code, errOut)
+	}
+	runOK(t, "", "connect", other, "--code", c.code(t))
+	_, errOut, code = run(t, "", "login")
+	for _, want := range []string{"public address", "orbit-mem disconnect", "deletes what was chosen for the cloud", "orbit-mem disconnect --keep"} {
+		if code != 1 || !strings.Contains(errOut, want) {
+			t.Errorf("%d %q가 없다: %s", code, want, errOut)
+		}
+	}
+}
+
+func TestLogin_브라우저도_터미널도_없으면_이_컴퓨터에서_열라고_한다(t *testing.T) {
+	const want = "can only finish when the address is opened on this computer"
+	c := newLoginCloud(t)
+	home(t)
+	waitLimit(t, 50*time.Millisecond)
+	noBrowser(t)
+	if _, errOut, _ := run(t, "", "login", c.url, "--no-browser"); !strings.Contains(errOut, want) || !strings.Contains(errOut, "run it in a terminal") {
+		t.Errorf("%s", errOut)
+	}
+	openBrowser = func(string) error { return errors.New("no display") }
+	if _, errOut, _ := run(t, "", "login", c.url); !strings.Contains(errOut, want) {
+		t.Errorf("%s", errOut)
+	}
+	openBrowser = func(string) error { return nil }
+	if _, errOut, _ := run(t, "", "login", c.url); strings.Contains(errOut, want) {
+		t.Errorf("브라우저를 열었는데: %s", errOut)
+	}
+	terminal(t)
+	if _, errOut, _ := run(t, "", "login", c.url, "--no-browser"); strings.Contains(errOut, want) {
+		t.Errorf("터미널인데: %s", errOut)
+	}
+}
+
+func TestLogin_서버의_판이_달라도_앞의_거절은_지운다(t *testing.T) {
+	c := newLoginCloud(t)
+	home(t)
+	mustLogin(t, &browse{}, c.url)
+	c.revoke(t)
+	run(t, "", "cloud", "sync")
+	if got := statusOf(t).Problem; got != cloud.ProblemUnauthorized {
+		t.Fatalf("%q", got)
+	}
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/token" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		serve.ServeHTTP(rec, r)
+		var out cloudapi.LoginOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Error(err)
+		}
+		out.Schema++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	})
+	out := mustLogin(t, &browse{}, c.url)
+	if !strings.Contains(out, i18n.T("cli.cloud.note.schema")) {
+		t.Errorf("%s", out)
+	}
+	if got := statusOf(t).Problem; got != cloud.ProblemSchema {
+		t.Errorf("다시 로그인한 뒤 %q", got)
+	}
+}
+
+func TestLogin_이름이_아닌_오류_값은_보이지_않는다(t *testing.T) {
+	for value, want := range map[string]string{
+		"server_error":            "The server refused the login request (server_error)",
+		"Call 000 now to fix it!": "The server refused the login request\n",
+	} {
+		t.Run(value, func(t *testing.T) {
+			c := newLoginCloud(t)
+			home(t)
+			terminal(t)
+			noBrowser(t)
+			waitLimit(t, 20*time.Second)
+			s := startLogin(t, c.url, "--no-browser")
+			u, err := url.Parse(s.address(t, c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := u.Query()
+			s.enter(t, q.Get("redirect_uri")+"?"+url.Values{"state": {q.Get("state")}, "iss": {c.url}, "error": {value}}.Encode())
+			code := s.end(t)
+			got := s.errOut.String()
+			if code != 1 || !strings.Contains(got, want) || value != "server_error" && strings.Contains(got, "000") {
+				t.Errorf("%d %s", code, got)
+			}
+		})
 	}
 }

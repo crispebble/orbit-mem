@@ -166,6 +166,15 @@ func (c Client) Discover(ctx context.Context) (ServerLogin, error) {
 // Answer is what the server's pages led back with: a code, or the name of an error. One of the two is set.
 type Answer struct{ Code, Error string }
 
+// Name is Error when it has the form of an OAuth error name, else "": the value comes from an address a person may paste,
+// so nothing else of it is shown.
+func (a Answer) Name() string {
+	if !oauthName.MatchString(a.Error) {
+		return ""
+	}
+	return a.Error
+}
+
 // Login is one login by the browser, which waits for its answer at 127.0.0.1 until Close.
 type Login struct {
 	server     ServerLogin
@@ -400,6 +409,9 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 	return out, nil
 }
 
+// LoginLockWait is how long LogIn waits for the folder (tests shorten it).
+var LoginLockWait = 10 * time.Second
+
 // LogIn keeps the login that redeem gives, asked for the connection asked ("" for a device that is not connected).
 //
 // The folder is locked before redeem uses the code, so that a login that cannot be kept leaves the connection there was:
@@ -408,7 +420,7 @@ func (l *Login) Redeem(ctx context.Context, code string) (cloudapi.LoginOut, err
 // with an empty replica. With ErrOtherConnection and ErrNotKept the token redeem gave is returned and nothing here holds
 // it.
 func (d Dir) LogIn(asked string, redeem func() (Account, error)) (Account, error) {
-	unlock, err := d.lock(10 * time.Second)
+	unlock, err := d.lock(LoginLockWait)
 	if err != nil {
 		return Account{}, err
 	}

@@ -92,6 +92,9 @@ func cmdLogin(a *app, args []string) error {
 	if ctx.Err() != nil {
 		return i18n.Errorf("cli.cloud.login.stopped")
 	}
+	if errors.Is(err, cloud.ErrNotPublic) && again { // 공개 주소는 다른 서버로 치므로 끊어야 한다
+		return i18n.Errorf("cli.cloud.login.not_public_connected", err, was.URL)
+	}
 	if err != nil {
 		return err
 	}
@@ -124,15 +127,23 @@ func cmdLogin(a *app, args []string) error {
 		return i18n.Errorf("cli.cloud.login.denied_again")
 	case answer.Error == "access_denied":
 		return i18n.Errorf("cli.cloud.login.denied")
+	case answer.Error != "" && answer.Name() == "": // 붙인 주소의 아무 글이나 보이지 않는다
+		return i18n.Errorf("cli.cloud.login.refused_unnamed")
 	case answer.Error != "":
-		return i18n.Errorf("cli.cloud.login.refused", oneLine(answer.Error, 40))
+		return i18n.Errorf("cli.cloud.login.refused", answer.Name())
 	}
 
 	// 코드를 보낸 뒤에는 Ctrl-C로 끊지 않는다: 서버는 앞의 토큰을 끝냈는데 새것을 받지 못한 채가 된다.
 	trade, done := context.WithTimeout(context.WithoutCancel(ctx), cloudAskWait)
 	defer done()
 	var out cloudapi.LoginOut
+	sent := false
 	kept, err := d.LogIn(was.Device, func() (cloud.Account, error) {
+		// 잠금을 기다리는 동안 그만두었으면 코드를 보내지 않는다
+		if err := ctx.Err(); err != nil {
+			return cloud.Account{}, err
+		}
+		sent = true
 		var err error
 		out, err = login.Redeem(trade, answer.Code)
 		return cloud.Account{URL: address, Token: out.Token, Device: out.Device, Name: cmp.Or(out.Name, suggested), User: out.Account,
@@ -140,6 +151,8 @@ func cmdLogin(a *app, args []string) error {
 	})
 	login.Close()
 	switch {
+	case err != nil && !sent && ctx.Err() != nil:
+		return i18n.Errorf("cli.cloud.login.stopped")
 	case errors.Is(err, cloud.ErrBusy):
 		return i18n.Errorf("cli.cloud.err.busy")
 	case errors.Is(err, cloud.ErrNotKept) && again: // 연결을 끊지 않는다: 다시 로그인하면 같은 연결이 이어진다
@@ -166,13 +179,18 @@ func cmdLogin(a *app, args []string) error {
 	} else {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", kept.URL, kept.Name))
 	}
-	return a.afterConnect(ctx, d, out.Schema)
+	if err := a.afterConnect(ctx, d, out.Schema); ctx.Err() != nil && err != nil {
+		return i18n.Errorf("cli.cloud.login.sync_stopped")
+	} else {
+		return err
+	}
 }
 
 // awaitLogin shows the person where to log in and waits for the answer: the browser's, or, on a terminal, the address
 // they paste.
 func (a *app) awaitLogin(ctx context.Context, login *cloud.Login, noBrowser bool) (cloud.Answer, error) {
-	if !noBrowser && openBrowser(login.URL()) == nil {
+	opened := !noBrowser && openBrowser(login.URL()) == nil
+	if opened {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.opening"))
 	} else {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.open_yourself"))
@@ -185,6 +203,8 @@ func (a *app) awaitLogin(ctx context.Context, login *cloud.Login, noBrowser bool
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.paste"))
 		lines = make(chan string)
 		go readLines(ctx, a.stdin, lines)
+	} else if !opened {
+		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.same_computer"))
 	}
 	fmt.Fprintln(a.stderr, i18n.T("cli.cloud.login.waiting", int(loginWait.Minutes())))
 	return login.Wait(ctx, lines, func(err error) { fmt.Fprintln(a.stderr, err) })
