@@ -51,7 +51,7 @@ func TestStates_사용_중이_아닌_계정은_로그인과_토큰의_모든_길
 				want error
 				got  func() error
 			}{
-				{"로그인", ErrBadLogin, func() error { return second(a.Login("하영", goodPassword, somewhere())) }},
+				{"로그인", map[State]error{StateWaiting: ErrWaiting, StateStopped: ErrBadLogin}[state], func() error { return second(a.Login("하영", goodPassword, somewhere())) }},
 				{"확인한 뒤의 웹 로그인", ErrBadLogin, func() error { return third(a.StartSession(checked)) }},
 				{"확인한 뒤의 허락 로그인", ErrBadLogin, func() error { return third(a.StartConsent(checked, "요청")) }},
 				{"웹 로그인", ErrNoSession, func() error { return second(a.Session(list)) }},

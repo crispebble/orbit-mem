@@ -38,6 +38,7 @@
   "web.err.setup_code": "That is not the setup code. If the server was started again, enter the new code.",
   "web.err.too_many": "Too many tries. Try again in a minute.",
   "web.err.user_name": "Use one line of up to 64 characters for the username.",
+  "web.err.waiting": "Your account is waiting for approval. You can log in once the admin approves it.",
   "web.error_title": "Error:",
   "web.exposed.far": "This address is not encrypted. Anyone on the way to the server can see your password.",
   "web.exposed.near": "This address is not encrypted. People on the same Wi-Fi or office network can see your password.",

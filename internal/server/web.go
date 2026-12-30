@@ -239,6 +239,8 @@ func (v *view) refuse(h http.Header, err error) (status int, ok bool) {
 	switch {
 	case errors.Is(err, ErrBadLogin): // 까닭이 무엇이든 같은 글이다
 		status, v.Error, v.Field = http.StatusForbidden, v.T("web.err.login"), "password"
+	case errors.Is(err, ErrWaiting): // 비밀번호는 맞았다
+		status, v.Error = http.StatusForbidden, v.T("web.err.waiting")
 	case errors.Is(err, ErrNoSession): // 허락의 로그인이 고르는 사이에 끝났다. 로그인 단계를 다시 보인다
 		status, v.Error = http.StatusForbidden, v.T("web.login.ended")
 	case errors.Is(err, ErrTooMany):

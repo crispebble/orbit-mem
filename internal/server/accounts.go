@@ -42,8 +42,9 @@ import (
 //       이름과 비밀번호, 비밀번호 코드: Login과 그 User를 받는 StartSession, StartConsent, 그리고 SetPassword(logins.go).
 //       웹 로그인: ChangeAccess, EndConnection, EndSession, ChangePassword(logins.go), Allow(grants.go).
 //       관리자의 웹 로그인: admin.go에서 토큰을 받는 것.
-//     FirstAdmin(admin.go)은 예외다. 첫 설정의 화면이 코드를 고정 시간으로 견준 뒤에만 부르고, 여기서는 계정이 없는 것과 시간만
-//     본다. 그 밖에 이런 것을 받지 않고 바꾸는 메서드는 부른 쪽을 확인하지 않으므로 서버와 그 명령만 쓴다.
+//     예외는 둘이다. FirstAdmin(admin.go)은 첫 설정의 화면이 코드를 고정 시간으로 견준 뒤에만 부르고, 여기서는 계정이 없는 것과
+//     시간만 본다. SignUp(signup.go)은 누구나 부른다: 새 계정만 만들고, 받을지를 그 트랜잭션에서 본다. 그 밖에
+//     이런 것을 받지 않고 바꾸는 메서드는 부른 쪽을 확인하지 않으므로 서버와 그 명령만 쓴다.
 //   - 계정이 들어올 수 있는지는 users.state 하나가 정한다. 로그인, 토큰, 코드를 보는 질의는 모두 state='active'를 본다: 승인을
 //     기다리는 계정과 멈춘 계정이 한 조건에서 막힌다. 상태는 setState만 바꾸고, 멈출 때 웹 로그인과 쓰지 않은 코드를 함께 지운다.
 //   - 이름은 nameKey의 한 꼴로 견준다. 같은 글자를 풀어 보내는 컴퓨터와 모아 보내는 컴퓨터가 있다.
@@ -88,6 +89,7 @@ const spacePersonal = "personal"
 
 const (
 	codeLife      = 10 * time.Minute
+	requestLife   = 30 * 24 * time.Hour // 가입 요청이 승인을 기다리는 동안
 	codeLength    = 10
 	tokenPrefix   = "omd_"
 	maxNameRunes  = 64
@@ -110,6 +112,7 @@ const (
 	auditPasswordSet   = "password.set"
 	auditUserApproved  = "user.approved"
 	auditUserDenied    = "user.denied"  // 누구였는지는 적지 않는다: 그 계정의 줄을 모두 지웠다
+	auditUserExpired   = "user.expired" // 위와 같다. 승인을 기다리다 날이 지난 요청이다
 	auditUserDeleted   = "user.deleted" // 위와 같다. device_id 칸에 지운 공간의 id를 적는다(wasDeleted)
 	auditAdminOn       = "admin.on"
 	auditAdminOff      = "admin.off"
@@ -139,9 +142,11 @@ type Accounts struct {
 	dir string // 데이터 폴더. 계정을 지울 때 기억의 폴더도 지운다(admin.go)
 	Now func() time.Time
 
-	hashes   *hasher // logins.go
-	attempts limiter // 주소마다. logins.go
-	renamed  int     // Renamed
+	hashes     *hasher // logins.go
+	attempts   limiter // 주소마다. logins.go
+	signups    limiter // 주소마다. signup.go
+	allSignups limiter // 서버 전체의 키 하나. signup.go
+	renamed    int     // Renamed
 }
 
 // Renamed is how many accounts the upgrade that opened a gave a number behind their name, because another account had the
@@ -245,7 +250,10 @@ func OpenAccounts(dir string) (*Accounts, error) {
 		return nil, err
 	}
 	a := &Accounts{db: db, dir: dir, Now: time.Now, hashes: newHasher()}
-	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: func() time.Time { return a.Now() }}
+	now := func() time.Time { return a.Now() }
+	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: now}
+	a.signups = limiter{max: signupsPerAddress, window: signupWindow, now: now}
+	a.allSignups = limiter{max: signupsInAll, window: signupWindow, now: now}
 	if err := a.inTx(func(tx *sql.Tx) error {
 		v, err := accountsVersionOf(tx)
 		switch {
@@ -690,6 +698,37 @@ func (a *Accounts) setState(tx *sql.Tx, user string, to State, what string) erro
 		}
 	}
 	return a.note(tx, user, "", what)
+}
+
+// dropOldRequests removes the accounts that have waited for approval for 30 days. Their names are free again.
+func (a *Accounts) dropOldRequests() error {
+	return a.inTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id FROM users WHERE state='waiting' AND state_at<=?`, a.Now().Add(-requestLife).UnixMilli())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var old []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			old = append(old, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, user := range old {
+			if err := a.dropUser(tx, user); err != nil {
+				return err
+			}
+			if err := a.note(tx, "", "", auditUserExpired); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // dropLogins ends the web sessions of users, the SQL of a list of ids with its args, and the codes of theirs nobody has used
