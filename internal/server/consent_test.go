@@ -52,8 +52,8 @@ func TestConsentPage_고르는_화면(t *testing.T) {
 	body := w.Body.String()
 	has(t, body, "Claude", "claude.ai", `method="post" action="/oauth/authorize"`,
 		`<input type="hidden" name="consent" value="omw_token">`, `<input type="hidden" name="state" value="a&#34;b&lt;c&gt;">`,
-		`name="name" value="claude.ai"`, `name="access" value="read" checked`, `name="access" value="write"`, "읽기 전용", "읽기와 쓰기",
-		"기억을 찾고 읽기만 합니다", "기억을 저장하고 고칠 수 있습니다", `name="decision" value="cancel"`, `name="decision" value="connect"`)
+		`name="name" value="claude.ai"`, `name="access" value="read" checked`, `name="access" value="write"`, "읽기 전용", "읽기·쓰기",
+		"기억을 검색하고 읽습니다", "기억을 저장하고 수정합니다", `name="decision" value="cancel"`, `name="decision" value="connect"`)
 	if strings.Contains(body, `name="access" value="write" checked`) || strings.Contains(body, `type="password"`) {
 		t.Error("처음 선택이 읽기가 아니거나 비밀번호 칸이 있다")
 	}

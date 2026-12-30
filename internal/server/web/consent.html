@@ -1,16 +1,13 @@
-{{define "main"}}<h1>{{.Title}}</h1>
-<dl class="facts">
-<div><dt>{{.T "web.consent.who"}}</dt><dd>{{.Data.App}}</dd></div>
-<div><dt>{{.T "web.consent.back"}}</dt><dd>{{.Data.Where}}</dd></div>
-</dl>
-{{if .Data.Own}}<p class="notice">{{.T "web.consent.own_advice"}}</p>
+{{define "main"}}<h1>{{if .Data.Computer}}{{.T "web.consent.asks_computer"}}{{else}}{{.T "web.consent.asks" .Data.App}}{{end}}</h1>
+{{if .Data.Login}}<p class="lead">{{.T "web.consent.login_first"}}</p>
+{{end}}{{with $.Around .Data.Returns}}<p class="lead">{{index . 0}}<strong>{{$.Data.Where}}</strong>{{index . 1}}</p>
+{{end}}{{if .Data.Own}}<p class="notice">{{.T "web.consent.own_advice"}}</p>
 {{end}}<form method="post" action="{{.Data.Action}}">
 {{range $name, $values := .Data.Hidden}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
 {{end}}{{end}}{{/* 칸에서 Enter를 누르면 첫 보내기 버튼을 누른 것이 된다: 눈에 보이는 첫 버튼은 취소다 */ -}}
 <button class="enter" name="decision" value="{{if .Data.Login}}login{{else}}connect{{end}}" tabindex="-1" aria-hidden="true"></button>
-{{if and .Error (not .Field)}}{{template "error" .}}{{end}}
-{{if .Data.Login}}<p class="lead">{{.T "web.consent.login_first"}}</p>
-<label for="user">{{.T "web.field.user"}}</label>
+{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
+{{if .Data.Login}}<label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 <label for="password">{{.T "web.field.password"}}</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required{{if eq .Field "password"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
@@ -30,7 +27,7 @@
 </label>
 <label class="choice">
 <input type="radio" name="access" value="write"{{if .Data.Writes}} checked{{end}}>
-<span><strong>{{.T "web.access.write"}}</strong><small>{{.T "web.consent.write_hint"}}</small></span>
+<span><strong>{{.T "web.access.write"}}</strong><small>{{.T "web.consent.write_hint"}}{{if not .Data.Computer}} {{.T "web.consent.app_limit"}}{{end}}</small></span>
 </label>
 </fieldset>
 <div class="actions">

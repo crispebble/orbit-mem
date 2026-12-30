@@ -111,7 +111,7 @@ func refreshes(value string) string {
 	return strings.Trim(rest, space)
 }
 
-var returnLink = regexp.MustCompile(`<a class="button wide" href="([^"]*)">`)
+var returnLink = regexp.MustCompile(`<a class="button" href="([^"]*)">`)
 
 // movesTo is the address the page of an answer leads to: by itself, and with its link.
 func movesTo(t *testing.T, w *httptest.ResponseRecorder) string {
@@ -785,7 +785,7 @@ func TestAuthorize_끝난_폼은_돌아갈_주소로_넘어가는_화면으로_�
 			}{
 				{with(first, "decision", "cancel"), "연결을 취소했습니다", "", "access_denied"},
 				{with(first, "decision", "login", "response_type", "token"), "연결하지 못했습니다", "", "unsupported_response_type"},
-				{with(chosen, "decision", "connect", "name", "앱", "access", "read"), "연결을 허락했습니다", authCodePrefix, ""},
+				{with(chosen, "decision", "connect", "name", "앱", "access", "read"), "연결을 허용했습니다", authCodePrefix, ""},
 			} {
 				w := o.post(consentPath, nil, end.form)
 				where := movesTo(t, w)
@@ -858,12 +858,12 @@ func TestAuthorize_이_컴퓨터로_돌아가면_그_주소의_이름도_보인�
 	o := newOAuth(t)
 	for to, name := range map[string]string{"http://127.0.0.1:53123/callback": "127.0.0.1", "http://localhost/callback": "localhost", "http://[::1]:53123/callback": "[::1]", "https://localhost:1/cb": "localhost"} {
 		WithApps(App{ID: "own", Name: "own", Redirects: []string{to}})(o.server)
-		for lang, want := range map[string]string{"ko": "이 컴퓨터 (", "en": "This computer ("} {
+		for lang, want := range map[string]string{"ko": "이 컴퓨터(", "en": "this computer ("} {
 			w := o.do(ask{method: "GET", path: consentPath + "?" + with(claudeAsks(), "client_id", "own", "redirect_uri", to).Encode(), lang: lang})
-			has(t, w.Body.String(), "<dd>"+want+name+")</dd>")
+			has(t, w.Body.String(), "<strong>"+want+name+")</strong>")
 		}
 	}
-	if w := o.ask(claudeAsks()); !strings.Contains(w.Body.String(), "<dd>claude.ai</dd>") {
+	if w := o.ask(claudeAsks()); !strings.Contains(w.Body.String(), "<strong>claude.ai</strong>") {
 		t.Errorf("사이트의 이름이 바뀌었다:\n%s", w.Body)
 	}
 }

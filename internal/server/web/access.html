@@ -1,16 +1,14 @@
-{{define "main"}}<h1>{{.T "web.access.title"}}</h1>
-<p class="name subject" id="subject">{{.Data.Name}}</p>
-<p class="meta">{{.Data.Kind}} · {{.Data.Access}}</p>
+{{define "main"}}<h1>{{.T "web.access.ask" .Data.Name}}</h1>
 <p class="lead">{{.T "web.access.lead"}}</p>
 <form method="post" action="/connections/{{.Data.ID}}/access">
-{{if and .Error (not .Field)}}{{template "error" .}}{{end}}
+{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <input type="hidden" name="access" value="write">
 <label for="password">{{.T "web.field.password"}}</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required{{if eq .Field "password"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
 {{if eq .Field "password"}}{{template "error" .}}{{end}}
 <div class="actions">
 <a class="button" href="/connections">{{.T "web.cancel"}}</a>
-<button class="primary" aria-describedby="subject">{{.T "web.access.submit"}}</button>
+<button class="primary">{{.T "web.access.submit"}}</button>
 </div>
 </form>
 {{end}}

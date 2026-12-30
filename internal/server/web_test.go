@@ -492,7 +492,7 @@ func TestWeb_비밀번호_코드로_비밀번호를_정한다(t *testing.T) {
 	w := set(code, "짧다", "짧다")
 	wantPage(t, w, 422, "15자 이상 128자 이하", `aria-invalid="true"`, `value="`+code+`"`)
 	w = set(code, goodPassword, wrongPassword)
-	wantPage(t, w, 422, "두 비밀번호가 서로 다릅니다", `value="`+code+`"`)
+	wantPage(t, w, 422, "비밀번호가 서로 다릅니다", `value="`+code+`"`)
 	if strings.Contains(w.Body.String(), goodPassword) || strings.Contains(w.Body.String(), wrongPassword) {
 		t.Error("비밀번호를 답에 실었다")
 	}
@@ -500,7 +500,7 @@ func TestWeb_비밀번호_코드로_비밀번호를_정한다(t *testing.T) {
 	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=password" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Location"))
 	}
-	wantPage(t, p.get(w.Header().Get("Location"), nil), 200, "비밀번호를 정했습니다", `role="status"`)
+	wantPage(t, p.get(w.Header().Get("Location"), nil), 200, "비밀번호를 설정했습니다", `role="status"`)
 	if connection(t, p.accounts, u, d) != "write" {
 		t.Error("고르지 않았는데 연결이 끊겼다")
 	}
@@ -512,7 +512,7 @@ func TestWeb_비밀번호_코드로_비밀번호를_정한다(t *testing.T) {
 	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=password-all" || connection(t, p.accounts, u, d) != "끊음" {
 		t.Errorf("모두 끊기: %d %q %s", w.Code, w.Header().Get("Location"), connection(t, p.accounts, u, d))
 	}
-	wantPage(t, p.get("/login?notice=password-all", nil), 200, "연결을 모두 끊었습니다")
+	wantPage(t, p.get("/login?notice=password-all", nil), 200, "모든 연결을 해제했습니다")
 }
 
 var listedNames = regexp.MustCompile(`<h2 class="name" id="[^"]*">([^<]*)</h2>`)
@@ -543,7 +543,7 @@ func TestWeb_목록은_최근에_쓴_연결부터_보이고_끊은_것은_따로
 		t.Fatal(err)
 	}
 	w := p.get("/connections", c)
-	wantPage(t, w, 200, "기기", "읽기와 쓰기", "마지막 사용", "2026년", "끊은 연결 1개", "끊은 컴퓨터")
+	wantPage(t, w, 200, "컴퓨터, ", "읽기·쓰기", "방금 전 사용</time>", "1시간 전 사용</time>", `title="2026년`, "해제한 연결 1개", "끊은 컴퓨터", "<span>하영</span>")
 	body := w.Body.String()
 	want := []string{"먼저 만든 것", `&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;`, long}
 	if got := names(body); !slices.Equal(got, want) {
@@ -564,7 +564,7 @@ func TestWeb_읽기로_낮추기는_바로_되고_올리기는_비밀번호를_�
 		t.Fatalf("낮추기: %d %s", w.Code, connection(t, p.accounts, u, d))
 	}
 	done := p.get(w.Header().Get("Location"), c)
-	wantPage(t, done, 200, "「노트북」의 권한을 읽기 전용으로 바꿨습니다", `role="status"`)
+	wantPage(t, done, 200, "「노트북」 권한을 읽기 전용으로 변경했습니다", `role="status"`)
 	if strings.Contains(done.Body.String(), "커넥터") {
 		t.Error("기기에 커넥터 안내를 보였다")
 	}
@@ -597,7 +597,7 @@ func TestWeb_앱의_권한을_바꾸면_커넥터를_다시_연결하라고_알�
 	wantPage(t, p.get(w.Header().Get("Location"), c), 200, "앱에서 커넥터를 다시 연결해야")
 	confirm := p.get("/connections/"+d.ID+"/revoke", c)
 	wantPage(t, confirm, 200, "claude.ai")
-	if strings.Contains(confirm.Body.String(), "그 컴퓨터에 받아 둔 기억") {
+	if strings.Contains(confirm.Body.String(), "받아 둔 기억") {
 		t.Error("앱에 컴퓨터 안내를 보였다")
 	}
 }
@@ -607,7 +607,7 @@ func TestWeb_끊기는_확인_화면을_거친다(t *testing.T) {
 	u, c := p.signedIn("하영")
 	_, d := connect(t, p.accounts, u.ID, "노트북")
 	at := "/connections/" + d.ID + "/revoke"
-	wantPage(t, p.get(at, c), 200, "노트북", "그 컴퓨터에 받아 둔 기억은 남습니다", `method="post" action="`+at+`"`)
+	wantPage(t, p.get(at, c), 200, "노트북", "노트북 연결을 해제할까요?", "이미 받아 둔 기억은 그 컴퓨터에 남습니다", `method="post" action="`+at+`"`)
 	if connection(t, p.accounts, u, d) != "write" {
 		t.Fatal("확인 화면이 끊었다")
 	}
@@ -615,8 +615,8 @@ func TestWeb_끊기는_확인_화면을_거친다(t *testing.T) {
 	if w.Code != 303 || connection(t, p.accounts, u, d) != "끊음" {
 		t.Fatalf("%d %s", w.Code, connection(t, p.accounts, u, d))
 	}
-	wantPage(t, p.get(w.Header().Get("Location"), c), 200, "「노트북」 연결을 끊었습니다")
-	wantPage(t, p.post(at, c, nil), 404, "그런 연결이 없거나 이미 끊었습니다")
+	wantPage(t, p.get(w.Header().Get("Location"), c), 200, "「노트북」 연결을 해제했습니다")
+	wantPage(t, p.post(at, c, nil), 404, "그런 연결이 없거나 이미 해제했습니다")
 }
 
 func TestWeb_다른_계정의_연결은_없는_것과_같다(t *testing.T) {
@@ -923,7 +923,7 @@ func TestWeb_끊은_연결의_바꾸기와_끊기_화면은_없다(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, at := range []string{"/connections/" + d.ID + "/access", "/connections/" + d.ID + "/revoke"} {
-		wantPage(t, p.get(at, c), 404, "그런 연결이 없거나 이미 끊었습니다")
+		wantPage(t, p.get(at, c), 404, "그런 연결이 없거나 이미 해제했습니다")
 	}
 }
 
