@@ -241,7 +241,8 @@ func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host
 	}
 	res, herr, err := s.spaces.call(id, req, o)
 	if herr != nil && herr.Code == host.CodeInternal {
-		s.log.Printf("call %s: %s", req.Name, herr.Message)
+		// 글(herr.Message)은 적지 않는다: 되살린 panic의 값이라 기억의 글이 들었을 수 있다
+		s.log.Printf("call %s: %s %s", req.Name, herr.Code, id.Device)
 		herr = &host.Error{Code: herr.Code, Name: herr.Name}
 	}
 	return res, herr, err

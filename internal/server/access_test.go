@@ -15,6 +15,7 @@ import (
 	"net/http/httptrace"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -899,5 +900,36 @@ func TestHTTP_앱의_토큰은_기기의_길을_지나지_못한다(t *testing.T
 		if st, code := w.do(method, strings.ReplaceAll(path, "{id}", d.ID), token, map[string]any{}, nil); st != 401 || code != cloudapi.CodeUnauthorized {
 			t.Errorf("%s: %d %s", rt.pattern, st, code)
 		}
+	}
+}
+
+// 도구의 내부 오류에는 기억의 글이 들 수 있다(host가 되살린 panic의 값).
+func TestHTTP_도구의_내부_오류는_글_없이_적는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	token, u, d := w.deviceOf("하영")
+	w.save(token, "하나", "주제")
+	file, err := w.server.spaces.file(u.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "기록에 없어야 할 기억의 글"
+	w.server.spaces.mu.Lock()
+	w.server.spaces.services[u.Space] = host.New(host.Setup{DB: file, Cloud: func() (host.Cloud, bool) { panic(marker) }})
+	w.server.spaces.mu.Unlock()
+	out := w.call(token, "memory_find", map[string]any{"query": "하나"}, memory.Position{})
+	if out.Error == nil || out.Error.Code != host.CodeInternal || out.Error.Message != "" {
+		t.Fatalf("내부 오류가 아니다: %+v", out.Error)
+	}
+	if st, code := w.do("GET", cloudapi.PathChanges, token, nil, nil); st != 200 {
+		t.Error(st, code)
+	}
+	w.server.Wait()
+	s := w.log.String()
+	if strings.Contains(s, marker) {
+		t.Errorf("기록에 글이 있다:\n%s", s)
+	}
+	if !regexp.MustCompile(`(?m)^call memory_find: internal ` + d.ID + `$`).MatchString(s) {
+		t.Errorf("무엇이 실패했는지 기록에 없다:\n%s", s)
 	}
 }
