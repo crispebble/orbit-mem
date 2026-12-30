@@ -320,6 +320,9 @@ func TestWebApps_앱_정보를_읽는_규칙(t *testing.T) {
 		"/big": func(w http.ResponseWriter, self string) {
 			fmt.Fprintf(w, `{"client_id":%q,"redirect_uris":["https://app.example.com/cb"],"client_name":%q}`, self, strings.Repeat("a", 64<<10))
 		},
+		"/padded": func(w http.ResponseWriter, self string) { // 앞부분만 잘라 읽으면 맞는 JSON이다
+			fmt.Fprintf(w, `{"client_id":%q,"redirect_uris":["https://app.example.com/cb"]}%s`, self, strings.Repeat(" ", 64<<10))
+		},
 		"/html": func(w http.ResponseWriter, _ string) { fmt.Fprint(w, "<html>") },
 		"/two": func(w http.ResponseWriter, self string) {
 			fmt.Fprintf(w, `{"client_id":%q,"redirect_uris":["https://app.example.com/cb"]} {}`, self)
