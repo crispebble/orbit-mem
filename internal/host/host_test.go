@@ -806,7 +806,7 @@ func TestVersion_정상_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"binary":"` + version.Version + `","contract":1,"contracts":[1,2],"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
+	want := `{"binary":"` + version.Version + `","contract":1,"contracts":[1,2,3],"schema":` + jsonInt(memory.SchemaVersion) + `,"db":{"schema":` + jsonInt(memory.SchemaVersion) + `,"state":"ok"}}`
 	if mustJSON(out) != want {
 		t.Fatalf("version = %s\nwant %s", mustJSON(out), want)
 	}
@@ -865,7 +865,7 @@ func TestRun_결과가_기록보다_먼저다(t *testing.T) {
 	pin(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "답은 존댓말", Body: "반말 금지", Scope: memory.ScopeGlobal})
 	a := e.adapter("r-1")
 	block := make(chan struct{})
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Launcher: "human",
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Launcher: "human",
 		Upkeep: host.UpkeepFunc(func(*memory.Store, config.Config) { <-block })})
 	run := e.svc.Start(host.OpContext, a.request(map[string]any{"source": "startup"}), host.Options{})
 	out, err := run.Result()
@@ -972,9 +972,9 @@ func TestDecode_계약과_사용법(t *testing.T) {
 			}
 		}
 	}
-	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":4,"session":"s"}`))
 	if _, err := e.svc.Do(host.OpContext, two, host.Options{}); err == nil || err.Code != host.CodeContract || err.Exit() != 1 {
-		t.Fatalf("contract 3 = %v", err)
+		t.Fatalf("contract 4 = %v", err)
 	}
 	if _, err := e.svc.Do("ingest-session", req, host.Options{}); err == nil || err.Code != host.CodeUsage {
 		t.Fatalf("unknown op = %v", err)
@@ -1015,7 +1015,7 @@ func TestConfig_설정을_읽지_못하면_call은_기본_설정이고_회상_op
 	broken := config.Default()
 	broken.Inject = config.InjectOff
 	broken.HostTimeouts = map[string]string{"call": "1ns"}
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return broken, os.ErrPermission }})
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return broken, os.ErrPermission }})
 	a := e.adapter("s")
 	for _, op := range []string{host.OpContext, host.OpRecall, host.OpToolContext} {
 		if _, err := a.do(op, map[string]any{"prompt": "존댓말", "tool": "Bash"}); err == nil || err.Code != host.CodeInternal {
@@ -1091,7 +1091,7 @@ func TestTimeout_계산이_한도를_넘기면_결과도_timeout이다(t *testin
 	gate := make(chan struct{})
 	var opened sync.Once
 	open := func() { opened.Do(func() { close(gate) }) }
-	gated := host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil },
+	gated := host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil },
 		Now: func() time.Time { <-gate; return time.Now() }})
 	t.Cleanup(gated.Wait)
 	t.Cleanup(open)
@@ -1167,7 +1167,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	e.store()
 	a := e.adapter("s")
 	_, broken := host.Decode([]byte(`not json`))
-	two, _ := host.Decode([]byte(`{"contract":3,"session":"s"}`))
+	two, _ := host.Decode([]byte(`{"contract":4,"session":"s"}`))
 	errOf := func(op string, req host.Request) *host.Error {
 		_, err := e.svc.Do(op, req, host.Options{})
 		return err
@@ -1180,7 +1180,7 @@ func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
 	}{
 		{"broken json", broken, host.CodeUsage, host.Detail{Reason: host.DetailInput}},
 		{"unknown op", errOf("ingest-session", a.request(nil)), host.CodeUsage, host.Detail{Reason: host.DetailUnknownOp, Args: []string{"ingest-session"}}},
-		{"contract 3", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"3", "2"}}},
+		{"contract 4", errOf(host.OpContext, two), host.CodeContract, host.Detail{Reason: host.DetailContract, Args: []string{"4", "3"}}},
 		{"bad source", errOf(host.OpContext, a.request(map[string]any{"source": "later"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"source", "later"}}},
 		{"bad audience", errOf(host.OpContext, a.request(map[string]any{"audience": "team"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"audience", "team"}}},
 		{"bad origin", errOf(host.OpRecall, a.request(map[string]any{"origin": "bot"})), host.CodeUsage, host.Detail{Reason: host.DetailBadValue, Args: []string{"origin", "bot"}}},

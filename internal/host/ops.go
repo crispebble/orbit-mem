@@ -220,6 +220,10 @@ func (c *call) earlier() (project.Earlier, bool) {
 }
 
 func (c *call) at(resolve func(cwd string) project.Project) {
+	if w := c.req.where; w != nil { // 부른 쪽의 컴퓨터가 이미 판정했다: 여기서 경로를 풀지 않는다
+		c.p, c.folder = w.project(), w.folder()
+		return
+	}
 	if c.req.Cwd != "" {
 		c.p = resolve(c.req.Cwd)
 	}
@@ -594,14 +598,17 @@ func (c *call) tool() (any, *Error) {
 	// 재확인의 루트인 작업 트리 최상위: 방금 git으로 푼 프로젝트가 가지고 있다. 세션의 활동 줄에서 다시 쓴 프로젝트는 최상위를
 	// 담지 않으므로 memory_save만 한 번 묻는다(project.GitTop은 재확인의 1초 안에서 끝낸다).
 	top := c.p.Top
-	if top == "" && c.p.Git && name == "memory_save" {
+	var sent *place.Folder
+	if c.req.where != nil {
+		sent = &c.folder
+	} else if top == "" && c.p.Git && name == "memory_save" {
 		top = project.GitTop(c.p.Dir)
 	}
 	var changed func()
 	if f := c.svc.setup.Changed; f != nil {
 		changed = func() { c.after = append(c.after, f) } // 알리는 일이 답을 늦추지 않게 기록 단계로 미룬다
 	}
-	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top,
+	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(),
 		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
@@ -611,7 +618,7 @@ func (c *call) tool() (any, *Error) {
 		}
 	}
 	callTool := t.Call
-	if c.req.Contract < Contract { // 계약 1: 옛 인자(확인 필드·resolve·옛 action)를 받아 경고한다(mcpserver/legacy.go)
+	if c.req.Contract == ContractV1 { // 계약 1: 옛 인자(확인 필드·resolve·옛 action)를 받아 경고한다(mcpserver/legacy.go)
 		callTool = t.CallV1
 	}
 	out, terr := callTool(name, c.req.callArgs(), c.req.Host, c.req.key())

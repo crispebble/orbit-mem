@@ -39,6 +39,9 @@ func (h handlers) activityQuery(in ActivityIn) (activity.Query, error) {
 	case strings.HasPrefix(p, "project:"):
 		q.ProjectScope = p
 	case filepath.IsAbs(p):
+		if !h.s.LocalFiles {
+			return q, errOtherComputer
+		}
 		q.ProjectScope = project.Resolve(p).Scope
 	default:
 		return q, errors.New("project는 비우거나(이 프로젝트) all, 또는 프로젝트 디렉터리 절대경로입니다")

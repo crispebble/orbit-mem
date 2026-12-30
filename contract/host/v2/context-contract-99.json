@@ -1,0 +1,19 @@
+{
+  "name": "context-contract-99",
+  "op": "context",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 99,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/tmp/orbit-contract",
+    "source": "startup"
+  },
+  "exit": 1,
+  "output": {
+    "error": "$string",
+    "code": "contract"
+  }
+}

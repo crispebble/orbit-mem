@@ -1,0 +1,36 @@
+{
+  "name": "call-memory_save-where",
+  "op": "call",
+  "setup": {},
+  "input": {
+    "contract": 3,
+    "host": "test",
+    "session": "s-1",
+    "cwd": "/home/ha/app/web",
+    "where": {
+      "key": "github.com/acme/app",
+      "kind": "remote",
+      "dir": "/home/ha/app/web",
+      "home": "/home/ha",
+      "foldCase": false,
+      "git": true,
+      "temp": false
+    },
+    "name": "memory_save",
+    "args": {
+      "kind": "fact",
+      "title": "개발 서버 포트는 8123",
+      "body": "개발 서버는 8123 포트를 쓴다",
+      "appliesTo": "repo",
+      "source": {
+        "kind": "quote",
+        "excerpt": "개발 서버 포트는 8123"
+      }
+    }
+  },
+  "exit": 0,
+  "output": {
+    "name": "memory_save",
+    "result": "$any"
+  }
+}

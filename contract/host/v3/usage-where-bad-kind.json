@@ -1,5 +1,5 @@
 {
-  "name": "context-contract-3",
+  "name": "usage-where-bad-kind",
   "op": "context",
   "setup": {
     "db": "empty"
@@ -8,12 +8,15 @@
     "contract": 3,
     "host": "test",
     "session": "s-1",
-    "cwd": "/tmp/orbit-contract",
-    "source": "startup"
+    "cwd": "/home/ha/app/web",
+    "where": {
+      "key": "github.com/acme/app",
+      "kind": "svn"
+    }
   },
-  "exit": 1,
+  "exit": 2,
   "output": {
     "error": "$string",
-    "code": "contract"
+    "code": "usage"
   }
 }

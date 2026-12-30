@@ -3,7 +3,7 @@
 // orbit-mem read these files, and a host adapter's tests can read the same ones, so the two sides cannot drift.
 //
 // The rules a reader needs to run a pair without Go (its shape, how each setup is made, the
-// placeholders and the exit codes) are in host/v2/README.md (host/v1/README.md for the older contract). In short, a pair is
+// placeholders and the exit codes) are in host/v2/README.md (host/v1/README.md for the older contract, host/v3/README.md for what version 3 adds). In short, a pair is
 // {name, op, setup, input, exit, output}:
 //
 //   - setup.db: "none" (no database file; the default), "empty" (what `orbit-mem migrate` makes in an
@@ -33,6 +33,9 @@ var hostV1 embed.FS
 
 //go:embed host/v2/*.json
 var hostV2 embed.FS
+
+//go:embed host/v3/*.json
+var hostV3 embed.FS
 
 // Pair is one pair file.
 type Pair struct {
@@ -66,6 +69,10 @@ func HostV1() ([]Pair, error) { return readPairs(hostV1, "host/v1") }
 
 // HostV2 reads every pair of the host contract v2, ordered by file name.
 func HostV2() ([]Pair, error) { return readPairs(hostV2, "host/v2") }
+
+// HostV3 reads the pairs of what the host contract v3 adds to v2, ordered by file name. The pairs of v2 hold for v3 too,
+// with contract 3 in their inputs.
+func HostV3() ([]Pair, error) { return readPairs(hostV3, "host/v3") }
 
 func readPairs(hostFS embed.FS, dir string) ([]Pair, error) {
 	names, err := fs.Glob(hostFS, dir+"/*.json")

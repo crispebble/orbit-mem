@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -47,6 +48,12 @@ type Options struct {
 	// memory_save may read to recheck a verification source. Empty outside git or when it is not known: nothing
 	// is read.
 	Top string
+	// Folder is the session folder as the caller's computer resolved it (host contract 3), its products included. nil: it
+	// is Project and Dir on this computer.
+	Folder *place.Folder
+	// Evidence is what the caller's computer read of the file a save's source names, set by the assembly point only and
+	// never by a tool argument. It counts only where the store may not read files (memory.Store.LocalFiles).
+	Evidence *Evidence
 	// Products is the product map (config products): which product this session's folder belongs to,
 	// the default of appliesTo and what memory_find sees here.
 	Products place.Map
@@ -84,6 +91,12 @@ type Options struct {
 	// Changed, when set, is called once after each write tool that succeeded (memory_save, memory_update,
 	// memory_revert, memory_learn_report, memory_learn_done), before its answer is sent, so it must return at once.
 	Changed func()
+}
+
+// Evidence is what another computer found in the file of a source (Options.Evidence).
+type Evidence struct {
+	Rechecked bool   // 검증 출처의 발췌가 파일에 있었다(memory.RecheckExcerpt)
+	Hash      string // 파일 출처의 해시(memory.FileHash)
 }
 
 // RunSessionPrefix starts the session id an MCP server gives itself when the host gave none (one run of the
@@ -141,6 +154,9 @@ func (o Options) here() place.Place {
 
 // placeIn is the place of this connection's folder by the product map m.
 func (o Options) placeIn(m place.Map) place.Place {
+	if o.Folder != nil {
+		return place.In(*o.Folder, m)
+	}
 	return place.In(place.Folder{Scope: o.Project, Dir: o.Dir, Machine: place.ThisMachine()}, m)
 }
 
@@ -672,6 +688,9 @@ type MemoryOut struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// errOtherComputer: 폴더 경로를 git으로 풀 수 있는 것은 그 폴더가 있는 컴퓨터뿐이다(memory.Store.LocalFiles).
+var errOtherComputer = errors.New("이 서버는 폴더 경로를 풀지 못합니다. 저장소의 키로 주세요(appliesTo는 repo:<키>, activity_find의 project는 project:<키>)")
+
 // appliesTo turns appliesTo (or the old scope and project, accepted for one version) into the stored
 // scope and the folder label, with what the caller should check.
 // With neither given and def false it gives "" (no change, memory_update).
@@ -690,6 +709,9 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 	}
 	repo := func(d string) (string, string, error) {
 		if d != "" {
+			if !h.s.LocalFiles {
+				return "", "", errOtherComputer
+			}
 			p := project.Resolve(d)
 			return p.Scope, p.Label, nil
 		}
@@ -791,7 +813,8 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 		core, _ := h.s.Core(memory.ScopeGlobal)
 		warns = append(warns, fmt.Sprintf("user: 모든 일(모든 저장소·제품)에 적용됩니다. 맞는지 확인하세요 — 한 제품의 일이면 appliesTo product. 지금 user 상시 핵심 %d/3,000자", memory.CoreUsed(core)))
 	case name != "":
-		if _, ok := products[name]; !ok && perr == nil {
+		// 폴더를 판정한 컴퓨터의 제품 지도는 여기 없다: 그 지도에 없는 이름인지는 그쪽이 알린다.
+		if _, ok := products[name]; !ok && perr == nil && h.o.Folder == nil {
 			warns = append(warns, fmt.Sprintf("product:%s는 제품 지도(config products)에 없어 어느 폴더에서도 회상되지 않습니다. 제품 지도에 줄을 더하거나 이름을 고치세요", name))
 		}
 	}
@@ -868,6 +891,14 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 	if h.s.LocalFiles && si.Source.Kind == memory.SourceFile && filepath.IsAbs(si.Source.Ref) {
 		if h := memory.FileHash(si.Source.Ref); h != "absent" {
 			si.Source.Hash = h
+		}
+	}
+	if e := h.o.Evidence; e != nil && !h.s.LocalFiles { // 파일이 있는 컴퓨터가 읽어 본 결과다
+		switch si.Source.Kind {
+		case memory.SourceVerification:
+			si.Source.Rechecked = e.Rechecked
+		case memory.SourceFile:
+			si.Source.Hash = e.Hash
 		}
 	}
 	// 저장 거부 목록과 상대 시간.

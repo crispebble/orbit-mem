@@ -32,14 +32,14 @@ func callOut(t *testing.T, a fakeAdapter, fields map[string]any, name string, ar
 func TestContractV2_version은_부른_쪽의_판을_돌려주고_모르는_판은_계약_오류다(t *testing.T) {
 	e := newEnv(t)
 	a := e.adapter("s")
-	for _, c := range []struct{ send, want int }{{1, 1}, {2, 2}} {
+	for _, c := range []struct{ send, want int }{{1, 1}, {2, 2}, {3, 3}} {
 		out, err := a.do(host.OpVersion, map[string]any{"contract": c.send})
 		if err != nil || out.(host.VersionOut).Contract != c.want {
 			t.Fatalf("contract %d: %+v %v", c.send, out, err)
 		}
 	}
-	if _, err := a.do(host.OpVersion, map[string]any{"contract": 3}); err == nil || err.Code != host.CodeContract || err.Detail.Args[1] != "2" {
-		t.Fatalf("contract 3 = %+v", err)
+	if _, err := a.do(host.OpVersion, map[string]any{"contract": 4}); err == nil || err.Code != host.CodeContract || err.Detail.Args[1] != "3" {
+		t.Fatalf("contract 4 = %+v", err)
 	}
 }
 

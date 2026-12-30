@@ -11,7 +11,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/host"
 )
 
-// versions are the contract versions whose pair files are kept: 2 is the one hosts write now, 1 is still accepted.
+// versions are the contract versions whose pair files cover every op: 2, and 1 that is still accepted. Those of version 3
+// are only what it adds (TestHostV3).
 var versions = []struct {
 	dir      string
 	load     func() ([]Pair, error)
@@ -319,4 +320,29 @@ func TestHostPairs_쓰기_도구_timeout_짝이_있다(t *testing.T) {
 		}
 		t.Fatal("no write tool timeout pair with mayHaveApplied")
 	})
+}
+
+// 계약 3의 짝은 더한 칸만 다룬다: 모두 계약 3을 말하고, README가 칸을 적는다.
+func TestHostV3_더한_칸의_짝과_설명이_있다(t *testing.T) {
+	pairs, err := HostV3()
+	if err != nil || len(pairs) == 0 {
+		t.Fatalf("%d pairs, %v", len(pairs), err)
+	}
+	all := ""
+	for _, p := range pairs {
+		req, herr := host.Decode(p.Input)
+		if herr != nil || req.Contract != 3 {
+			t.Errorf("%s: contract %d %v", p.Name, req.Contract, herr)
+		}
+		all += string(p.Input)
+	}
+	b, err := os.ReadFile("host/v3/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"where", "evidence"} {
+		if !strings.Contains(all, `"`+field+`"`) || !strings.Contains(string(b), "## "+field) {
+			t.Errorf("no pair or no section for %s", field)
+		}
+	}
 }

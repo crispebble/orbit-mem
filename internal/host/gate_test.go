@@ -94,7 +94,7 @@ func TestGate_우회_시도는_허용하지_않는다(t *testing.T) {
 func TestGate_만료되거나_끝난_표는_허용하지_않는다(t *testing.T) {
 	e := newEnv(t)
 	tk := ticket(t, e)
-	later := host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil },
+	later := host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil },
 		Now: func() time.Time { return time.Now().Add(memory.LearnMaterialTTL + time.Minute) }})
 	t.Cleanup(later.Wait)
 	a := e.adapter("s-1")
@@ -133,7 +133,7 @@ func TestGate_DB를_못_읽으면_오류이고_표를_남기지_않는다(t *tes
 // 턴 끝(Stop 훅)의 trail op는 기록을 읽어 사람 말만 남기고, 회상·주입·활동은 돌리지 않는다(D3·V-6).
 func TestTrail_기록만_읽고_회상과_활동은_남기지_않는다(t *testing.T) {
 	e := newEnv(t)
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Utterances: transcript.Reader{}})
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Utterances: transcript.Reader{}})
 	t.Cleanup(e.svc.Wait)
 	s := e.store()
 	trail := filepath.Join(e.dir, "s-1.jsonl")
@@ -173,7 +173,7 @@ func TestTrail_기록만_읽고_회상과_활동은_남기지_않는다(t *testi
 // V-10: 경로가 없거나 파일이 없거나 세션이 없으면 아무것도 읽지 않고 성공한다. 파일이 아직 없는 경로는 남긴다.
 func TestTrail_경로나_세션이_없으면_건너뛴다(t *testing.T) {
 	e := newEnv(t)
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Utterances: transcript.Reader{}})
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Utterances: transcript.Reader{}})
 	t.Cleanup(e.svc.Wait)
 	s := e.store()
 	none := filepath.Join(e.dir, "none.jsonl")

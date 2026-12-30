@@ -1,0 +1,26 @@
+{
+  "name": "version-ok",
+  "op": "version",
+  "setup": {
+    "db": "empty"
+  },
+  "input": {
+    "contract": 3,
+    "host": "test"
+  },
+  "exit": 0,
+  "output": {
+    "binary": "$string",
+    "contract": 3,
+    "contracts": [
+      1,
+      2,
+      3
+    ],
+    "schema": "$number",
+    "db": {
+      "schema": "$number",
+      "state": "ok"
+    }
+  }
+}

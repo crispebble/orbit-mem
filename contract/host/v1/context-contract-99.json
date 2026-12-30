@@ -1,11 +1,11 @@
 {
-  "name": "context-contract-3",
+  "name": "context-contract-99",
   "op": "context",
   "setup": {
     "db": "empty"
   },
   "input": {
-    "contract": 3,
+    "contract": 99,
     "host": "test",
     "session": "s-1",
     "cwd": "/tmp/orbit-contract",

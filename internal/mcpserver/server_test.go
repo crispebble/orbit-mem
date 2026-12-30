@@ -21,6 +21,7 @@ func connect(t *testing.T) (*mcp.ClientSession, *memory.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.LocalFiles = true
 	t.Cleanup(func() { s.Close() })
 	srv := New(s, Options{Project: "project:github.com/me/app", ProjectLabel: "github.com/me/app", Version: "test"})
 	ct, st := mcp.NewInMemoryTransports()

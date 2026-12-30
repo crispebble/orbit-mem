@@ -68,15 +68,43 @@ func resolvedStdin(t *testing.T, raw json.RawMessage, outs []any) string {
 	return string(b)
 }
 
-// 계약 짝 파일(contract/host/v2, 한 판 동안 받는 v1도)을 `orbit-mem host <op>`로 그대로 돌려 종료 코드와 출력을 대조한다.
+// 계약 짝 파일(contract/host/v2와 v3, 한 판 동안 받는 v1도)을 `orbit-mem host <op>`로 그대로 돌려 종료 코드와 출력을 대조한다.
 func TestHostContractPairs(t *testing.T) {
-	for name, load := range map[string]func() ([]contract.Pair, error){"v1": contract.HostV1, "v2": contract.HostV2} {
+	for name, load := range map[string]func() ([]contract.Pair, error){"v1": contract.HostV1, "v2": contract.HostV2, "v3": contract.HostV3, "v2 as v3": v2AsV3} {
 		pairs, err := load()
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Run(name, func(t *testing.T) { runHostPairs(t, pairs) })
 	}
+}
+
+// v2AsV3 are the pairs of contract 2 spoken as contract 3: it only adds optional fields, so nothing else may change.
+func v2AsV3() ([]contract.Pair, error) {
+	pairs, err := contract.HostV2()
+	if err != nil {
+		return nil, err
+	}
+	as3 := func(raw json.RawMessage) json.RawMessage {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil || m["contract"] != 2.0 {
+			return raw // JSON이 아닌 입력과 모르는 판의 짝은 그대로다
+		}
+		m["contract"] = 3
+		b, _ := json.Marshal(m)
+		return b
+	}
+	for i := range pairs {
+		p := &pairs[i]
+		p.Input = as3(p.Input)
+		for j := range p.Setup.Calls {
+			p.Setup.Calls[j].Input = as3(p.Setup.Calls[j].Input)
+		}
+		if out, ok := p.Output.(map[string]any); ok && out["contract"] == 2.0 {
+			out["contract"] = 3.0
+		}
+	}
+	return pairs, nil
 }
 
 func runHostPairs(t *testing.T, pairs []contract.Pair) {

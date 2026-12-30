@@ -49,7 +49,7 @@ func (f *fakeSource) got() []string {
 // withSource gives e's service the reader of the host's conversation records src.
 func (e *env) withSource(src host.UtteranceSource) {
 	testtier.Heavy(e.t, "SQLite")
-	e.svc = host.New(host.Setup{DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep, Launcher: "human",
+	e.svc = host.New(host.Setup{LocalFiles: true, DB: e.db, LoadConfig: func() (config.Config, error) { return e.cfg, nil }, Upkeep: e.upkeep, Launcher: "human",
 		Parent: "p-default", Utterances: src})
 	e.t.Cleanup(e.svc.Wait)
 }

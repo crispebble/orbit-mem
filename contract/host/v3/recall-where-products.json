@@ -1,0 +1,79 @@
+{
+  "name": "recall-where-products",
+  "op": "recall",
+  "setup": {
+    "db": "memories",
+    "calls": [
+      {
+        "op": "call",
+        "input": {
+          "contract": 3,
+          "host": "test",
+          "session": "s-1",
+          "cwd": "/home/ha/app/web",
+          "where": {
+            "key": "github.com/acme/app",
+            "kind": "remote",
+            "dir": "/home/ha/app/web",
+            "home": "/home/ha",
+            "foldCase": false,
+            "git": true,
+            "temp": false,
+            "products": [
+              {
+                "name": "acme",
+                "names": [
+                  "에크미"
+                ]
+              }
+            ]
+          },
+          "name": "memory_save",
+          "args": {
+            "kind": "fact",
+            "title": "개발 서버 포트는 8123",
+            "body": "개발 서버는 8123 포트를 쓴다",
+            "appliesTo": "product",
+            "source": {
+              "kind": "quote",
+              "excerpt": "개발 서버 포트는 8123"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "input": {
+    "contract": 3,
+    "host": "test",
+    "session": "s-2",
+    "cwd": "/home/ha/app/web",
+    "where": {
+      "key": "github.com/acme/api",
+      "kind": "remote",
+      "dir": "/home/ha/app/web",
+      "home": "/home/ha",
+      "foldCase": false,
+      "git": true,
+      "temp": false,
+      "products": [
+        {
+          "name": "acme",
+          "names": [
+            "에크미"
+          ]
+        }
+      ]
+    },
+    "prompt": "개발 서버 포트가 뭐였지?"
+  },
+  "exit": 0,
+  "output": {
+    "text": "$nonEmptyString",
+    "memoryIds": "$nonEmptyArray",
+    "budget": {
+      "chars": "$number",
+      "limit": "$number"
+    }
+  }
+}

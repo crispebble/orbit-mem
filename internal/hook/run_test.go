@@ -67,7 +67,7 @@ func newWorld(t *testing.T, withDB bool) *world {
 		}
 		s.Close()
 	}
-	w.svc = host.New(host.Setup{DB: w.db, LoadConfig: func() (config.Config, error) { return w.cfg, nil }, Launcher: "human"})
+	w.svc = host.New(host.Setup{LocalFiles: true, DB: w.db, LoadConfig: func() (config.Config, error) { return w.cfg, nil }, Launcher: "human"})
 	t.Cleanup(w.svc.Wait) // 시간 초과 뒤에도 남은 op 고루틴이 끝난 뒤 돌아온다
 	return w
 }
@@ -87,7 +87,7 @@ func (w *world) failed() []string {
 }
 
 func step(op string, r host.Request) hook.Step {
-	r.Contract, r.Host, r.Cwd = host.Contract, "test", "/tmp/orbit-hook"
+	r.Contract, r.Host, r.Cwd = host.ContractV2, "test", "/tmp/orbit-hook"
 	if r.Session == "" {
 		r.Session = "s-1"
 	}

@@ -126,6 +126,9 @@ func (m Map) Validate() error {
 	return nil
 }
 
+// IsFolder says whether the key of a scope is a folder, not a git remote.
+func IsFolder(key string) bool { return isFolder(key) }
+
 func isFolder(line string) bool {
 	return strings.HasPrefix(line, "/") || strings.HasPrefix(line, "~") || filepath.IsAbs(line) || (len(line) > 2 && line[1] == ':' && (line[2] == '/' || line[2] == '\\'))
 }
@@ -224,6 +227,15 @@ type Folder struct {
 	Scope string // 범위 키("project:<키>")
 	Dir   string // 세션 폴더의 실제 경로. 비우면 폴더 범위의 폴더
 	Machine
+	// Products are the products the folder's own computer gave it from its product map: that map then decides and the
+	// one here is not asked. nil: this side's map decides. Empty but not nil: the folder has no product.
+	Products []Named
+}
+
+// Named is a product of a folder with the words that name it in a request.
+type Named struct {
+	Name  string
+	Names []string
 }
 
 // FolderOf is the folder of a project resolved on this computer.
@@ -233,7 +245,13 @@ func FolderOf(p project.Project) Folder {
 
 // In is the place of a session in folder f, by the product map m.
 func In(f Folder, m Map) Place {
+	if f.Products != nil {
+		m = nil
+	}
 	p := resolveOn(f.Scope, m, f.Machine)
+	if f.Products != nil {
+		p.name(f.Products)
+	}
 	if f.Dir != "" {
 		p.Dir = path.Clean(filepath.ToSlash(f.Dir))
 	}
@@ -303,16 +321,28 @@ func resolveOn(scope string, m Map, on Machine) Place {
 			p.Products = append(p.Products, name)
 		}
 	}
-	sort.Strings(p.Products)
-	p.names = map[string][]string{}
+	named := make([]Named, 0, len(p.Products))
 	for _, name := range p.Products {
-		words := []string{strings.ToLower(name)}
-		for _, n := range m[name].Names {
+		named = append(named, Named{Name: name, Names: m[name].Names})
+	}
+	p.name(named)
+	return p
+}
+
+// name sets the products of the place, by name, with the words that name them.
+func (p *Place) name(products []Named) {
+	p.Products, p.names = nil, map[string][]string{}
+	for _, prod := range products {
+		words := []string{strings.ToLower(prod.Name)}
+		for _, n := range prod.Names {
 			words = append(words, strings.ToLower(strings.TrimSpace(n)))
 		}
-		p.names[name] = words
+		if _, ok := p.names[prod.Name]; !ok {
+			p.Products = append(p.Products, prod.Name)
+		}
+		p.names[prod.Name] = words
 	}
-	return p
+	sort.Strings(p.Products)
 }
 
 func segments(p string) int { return len(strings.Split(strings.Trim(p, "/"), "/")) }
