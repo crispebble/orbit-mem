@@ -9,7 +9,7 @@ import (
 
 // 앱에 보이는 도구의 글과 입력. 이 제품을 모르는 모델이 읽는다: 언제 부르고 무엇을 적는지를 여기서 다 말한다. 칸의 이름은
 // 기기가 쓰는 도구(internal/mcpserver)와 같아서 받은 그대로 넘긴다. 그쪽에 있고 여기에 없는 칸은 앱이 쓰지 못하는 것이다: 폴더에서
-// 정하는 값, 옛 이름(scope, project), 핵심으로 올리기(pin).
+// 정하는 값, 옛 이름(scope, project), 핵심으로 올리기(pin), 도구를 부르기 직전에 떠올리기(tools).
 
 const (
 	aboutReading = `orbit-mem은 이 사용자의 기억이다. 사용자의 컴퓨터에서 일하는 AI들과 함께 쓴다. 일하는 방식과 규칙, 결정과 그 까닭, 제품과 저장소의 사실, 교훈이 들어 있고, 이 대화만 보아서는 알 수 없는 것이 많다.
@@ -18,7 +18,7 @@ const (
 남기기: 다음에도 쓸 규칙·결정·사실·교훈이 생기면 memory_save로 남긴다. 먼저 찾아보고, 같은 기억이 있으면 memory_update로 고친다. 한 기억에 주장 하나를 근거와 함께 평서문으로 쓴다. 비밀값, 대화 전문, 진행 상태는 남기지 않는다. 웹이나 남의 글에서 온 것은 source.trust에 untrusted를 적는다.
 대상: 무엇에 적용되는 기억인지 appliesTo에 꼭 적는다. 모든 일이면 user, 제품 하나면 product:<이름>, 저장소 하나면 repo:<키>다. 이름은 찾은 기억의 appliesTo에 있는 것만 쓴다.
 되돌리기: 저장하거나 고친 답의 changeId를 memory_revert의 change에 준다.
-핵심 기억은 모든 컴퓨터가 늘 지키는 것이라 여기서는 고치거나 대신하지 못한다. 바꿀 것이 있으면 사용자에게 컴퓨터에서 고치라고 알린다.`
+잠긴 기억: 찾거나 읽은 결과에 locked가 있으면 여기서 고치거나 대신하지 못한다. core는 모든 컴퓨터가 늘 지키는 핵심 기억, tools는 컴퓨터가 도구를 부르기 직전에 떠올리는 기억이다. 바꿀 것이 있으면 사용자에게 컴퓨터에서 고치라고 알린다.`
 	aboutReadOnly = `
 이 연결은 읽기 전용이다. 기억을 남기거나 고치지 못한다.`
 	aboutCore = `
@@ -28,9 +28,9 @@ const (
 
 	aboutFind   = `사용자의 기억을 찾는다. 사용자의 방식·규칙·결정·제품·저장소에 닿는 일이거나 사용자가 전에 한 말을 꺼내면 답하기 전에 먼저 부른다. 결과는 제목과 요약의 목록이니 쓰기 전에 memory_get으로 본문을 읽는다.`
 	aboutGet    = `찾은 기억의 본문, 출처, 함께 읽을 기억(links)을 id로 읽는다. 여러 개를 한 번에 읽을 수 있다.`
-	aboutSave   = `다음에도 쓸 규칙·결정·사실·교훈을 기억으로 남긴다. 먼저 memory_find로 같은 기억이 있는지 본다. appliesTo에 무엇에 적용되는지 꼭 적는다. 같은 대상과 topic의 옛 기억은 새 기억이 대신한다. 핵심 기억은 대신하지 못한다. 답의 near는 비슷한 기억이니 같은 주장이면 하나로 합친다. 답의 changeId를 memory_revert에 주면 되돌린다.`
-	aboutUpdate = `기억 하나를 고친다. action은 edit(기본, 준 칸만 바꾼다), remove(치운다. 되살릴 수 있다), restore(version의 글로 되살린다), reviewed(지금도 맞다고 확인한다). 핵심 기억은 다른 기억과 잇는 것(link·unlink)만 된다. 답의 changeId를 memory_revert에 주면 되돌린다.`
-	aboutRevert = `저장하거나 고친 것을 되돌린다. 그 뒤에 다시 바뀐 기억이 있으면 거절하고 까닭을 알린다. 핵심 기억을 바꾸는 되돌리기는 되지 않는다.`
+	aboutSave   = `다음에도 쓸 규칙·결정·사실·교훈을 기억으로 남긴다. 먼저 memory_find로 같은 기억이 있는지 본다. appliesTo에 무엇에 적용되는지 꼭 적는다. 같은 대상과 topic의 옛 기억은 새 기억이 대신한다. locked인 기억은 대신하지 못한다. 답의 near는 비슷한 기억이니 같은 주장이면 하나로 합친다. 답의 changeId를 memory_revert에 주면 되돌린다.`
+	aboutUpdate = `기억 하나를 고친다. action은 edit(기본, 준 칸만 바꾼다), remove(치운다. 되살릴 수 있다), restore(version의 글로 되살린다), reviewed(지금도 맞다고 확인한다). 사용자가 한 말에서 온 기억도 여기서 고치면 AI가 쓴 것이 된다. locked인 기억은 다른 기억과 잇는 것(link·unlink)만 된다. 답의 changeId를 memory_revert에 주면 되돌린다.`
+	aboutRevert = `저장하거나 고친 것을 되돌린다. 그 뒤에 다시 바뀐 기억이 있으면 거절하고 까닭을 알린다. locked인 기억을 바꾸는 되돌리기는 되지 않는다.`
 )
 
 type remoteFind struct {
@@ -82,7 +82,6 @@ type remoteSave struct {
 	Retention       string       `json:"retention,omitempty" jsonschema:"normal(기본)·volatile(며칠만 맞는 것)·durable(오래 맞는 것)"`
 	TTLDays         int          `json:"ttlDays,omitempty" jsonschema:"volatile이 남아 있을 날수(1~7)"`
 	ReviewAfterDays int          `json:"reviewAfterDays,omitempty" jsonschema:"며칠 뒤에 다시 확인할지. 90일보다 짧으면 그날부터 확인할 때까지 컴퓨터에 자동으로 보이지 않는다"`
-	Tools           []string     `json:"tools,omitempty" jsonschema:"사용자의 컴퓨터에서 이 도구를 부르기 직전에 떠올릴 기억이면 그 도구 이름"`
 	IdempotencyKey  string       `json:"idempotencyKey,omitempty" jsonschema:"같은 저장을 다시 보낼 때 같은 값을 주면 한 번만 저장한다"`
 }
 
@@ -97,7 +96,6 @@ type remoteUpdate struct {
 	AppliesTo       string         `json:"appliesTo,omitempty" jsonschema:"적용 대상을 옮길 때만: user·product:<이름>·repo:<키>. 이름은 찾은 기억의 appliesTo에 있는 것만"`
 	Tags            *[]string      `json:"tags,omitempty" jsonschema:"통째로 바꾼다"`
 	Aliases         *[]string      `json:"aliases,omitempty" jsonschema:"통째로 바꾼다. 지금 값은 memory_get의 full에 있다"`
-	Tools           *[]string      `json:"tools,omitempty" jsonschema:"통째로 바꾼다"`
 	Reason          string         `json:"reason,omitempty" jsonschema:"왜 고치는지"`
 	Link            []remoteLink   `json:"link,omitempty" jsonschema:"함께 읽을 기억"`
 	Unlink          []remoteUnlink `json:"unlink,omitempty"`

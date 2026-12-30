@@ -72,10 +72,10 @@ type Options struct {
 	// itself cannot say: the ledger lines keep it, and the folders of a device get keys of their own (place.DeviceKey).
 	// Empty is this computer.
 	Connection string
-	// KeepCore refuses every write of the call that would change the core memories (memory.Store.KeepCore): the caller is
-	// one whose words are not to become what every computer keeps to. Off is every other caller.
-	KeepCore bool
-	At       int64 // 활동 시각(Unix ms). 0이면 Start 때
+	// Guarded says that the caller is an app, whose words may be those of someone else (memory.Store.Guarded). Off is every
+	// other caller.
+	Guarded bool
+	At      int64 // 활동 시각(Unix ms). 0이면 Start 때
 	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
 	// it out from the host and the plugin version the hook was called with, so a
 	// host with no such agent, or a plugin that does not carry it, never takes the lock. Without it a recall never

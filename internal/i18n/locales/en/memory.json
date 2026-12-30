@@ -99,6 +99,7 @@
   "memory.settled.already_retagged": "tags already changed",
   "memory.settled.merge_gone": "the memory to merge was already settled another way",
   "memory.err.keep_core": "core memories are changed on a computer. This connection may not change one, nor put a new memory in its place. Nothing was changed",
+  "memory.err.keep_tools": "memories that come up before a tool call are changed on a computer. This connection may not make or change one, nor put a new memory in its place. Nothing was changed",
   "memory.err.pin_layer": "%w: only user and product:<name> memories go into the core (this one applies to %s). Move it first, then pin it",
   "memory.err.pin_state": "%w: only current memories go into the core (this one is %s). Pin it once it is current",
   "memory.err.trust_value": "%w: a source trust is one of %s",

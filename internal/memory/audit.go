@@ -104,7 +104,7 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 		return Flag{}, err
 	}
 	f = Flag{ID: NewID("f-"), Kind: FlagConflict, MemoryID: memoryID, OtherID: ruleID, Note: ClipRunes(MaskSecrets(note), 300), Actor: w.actor(), At: s.nowMs()}
-	err = s.inTx(func(tx *sql.Tx) error { // 표시는 옛 기억 옆에 보인다: 핵심 옆이면 inTx가 막는다(KeepCore)
+	err = s.inTx(func(tx *sql.Tx) error { // 표시는 옛 기억 옆에 보인다: 지키는 기억 옆이면 inTx가 막는다(guard.go)
 		_, err := tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
 		return err
 	})
@@ -165,6 +165,9 @@ func (s *Store) OpenFlags() ([]Flag, error) {
 // closeFlagsOf gave before the user's words settled the same-place pairs first, so an old memory of another place
 // does not read as one the user picked over m (revertedOldTx counts user_words). Best effort, like closeFlagsOf.
 func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
+	if s.Guarded { // settleConflictsAfterQuote와 같다
+		return
+	}
 	rows, err := s.db.Query(`SELECT id, other_id FROM audit_flags WHERE memory_id=? AND resolved_at=0`, m.ID)
 	if err != nil {
 		return
@@ -879,6 +882,9 @@ func (s *Store) collectConflicts(out map[string][]string, query string, args ...
 // A closed mark says who closed it (resolved_by = the user). It reports whether it changed a memory, and the id
 // of a pinned memory that left the core because its heir could not take the place.
 func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpinned string) {
+	if s.Guarded { // 앱이 사용자의 말이라고 한 것으로는 어긋남을 닫지 않는다
+		return false, ""
+	}
 	// 옛 값 유지로 닫힌 쌍(사용자 말로 유지, 감사 목록에서 닫음)도 읽는다: 그 새 쪽에 나중에 사용자 말이 붙으면 마음을 바꾼
 	// 것이라 새 쪽이 이긴다.
 	rows, err := s.db.Query(`SELECT id, memory_id, other_id, resolved_at FROM audit_flags WHERE kind=? AND

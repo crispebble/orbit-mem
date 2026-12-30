@@ -166,7 +166,7 @@ func (c *call) setUp(s *memory.Store) {
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
-	s.KeepCore = c.opts.KeepCore
+	s.Guarded = c.opts.Guarded
 	s.LearnSkips = LearnSkips(c.svc.setup.Cloud)
 }
 

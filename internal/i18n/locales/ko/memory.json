@@ -99,6 +99,7 @@
   "memory.settled.already_retagged": "이미 태그가 바뀜",
   "memory.settled.merge_gone": "합칠 기억이 이미 정리됨",
   "memory.err.keep_core": "핵심 기억은 컴퓨터에서 고치세요. 이 연결로는 핵심 기억을 바꾸거나 새 기억으로 대신하지 못합니다. 아무것도 바꾸지 않았습니다",
+  "memory.err.keep_tools": "도구를 부르기 직전에 떠올리는 기억은 컴퓨터에서 고치세요. 이 연결로는 그런 기억을 만들거나 바꾸거나 새 기억으로 대신하지 못합니다. 아무것도 바꾸지 않았습니다",
   "memory.err.pin_layer": "%w: 상시 핵심은 user·product:<이름> 기억만 됩니다(이 기억은 %s). 적용 대상을 옮긴 뒤 승격하세요",
   "memory.err.pin_state": "%w: 상시 핵심은 현재 값인 기억만 됩니다(이 기억은 %s). 현재 값이 된 뒤 승격하세요",
   "memory.err.trust_value": "%w: 출처 등급은 %s 가운데 하나입니다",

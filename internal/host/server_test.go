@@ -80,12 +80,12 @@ func TestServer_폴더_없는_저장에_제품_지도를_말하지_않는다(t *
 	}
 }
 
-// KeepCore는 부르기마다의 것이다: 켠 부르기만 핵심을 바꾸지 못하고, 같은 Service의 다른 부르기는 그대로 된다.
-func TestServer_KeepCore를_켠_부르기만_핵심을_바꾸지_못한다(t *testing.T) {
+// Guarded는 부르기마다의 것이다: 켠 부르기만 핵심을 바꾸지 못하고, 같은 Service의 다른 부르기는 그대로 된다.
+func TestServer_Guarded를_켠_부르기만_핵심을_바꾸지_못한다(t *testing.T) {
 	e := serverEnv(t)
 	person := e.adapter("s-1").over(memory.DeviceConnection("dev-1"))
 	app := e.adapter("").over(memory.DeviceConnection("app-1"))
-	app.cwd, app.name, app.opts.KeepCore = "", "", true
+	app.cwd, app.name, app.opts.Guarded = "", "", true
 	at := map[string]any{"where": remoteAt("/home/ha/app")}
 	saved, err := tool[mcpserver.SaveOut](t, person, at, "memory_save", portFact("user"))
 	if err != nil {

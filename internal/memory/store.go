@@ -37,9 +37,10 @@ type Store struct {
 	// local product set it. Off, the default, is a server: the paths are those of another computer, and a path the
 	// caller names must never reach the server's own disk.
 	LocalFiles bool
-	// KeepCore refuses with ErrKeepCore every write that would change the core (core.go): it is for a writer that is not to
-	// touch what every computer keeps to. Off, the default, is every other writer. Set it before the first write.
-	KeepCore bool
+	// Guarded says that the writer is an app, whose words may be those of someone else: no write changes the core memories or
+	// the ones that come before a tool call (ErrKeepCore, ErrKeepTools), and what it writes never reads as the user's own
+	// words (guard.go). Off, the default, is every other writer. Set it before the first write.
+	Guarded bool
 	// Beside is a store whose memories are looked for with this one's and shown in one list: the scores of a find then
 	// weigh the words by the memories of both, so those of the two can be compared (beside.go). Set on both, before the
 	// first find; one operation uses the two, one at a time.

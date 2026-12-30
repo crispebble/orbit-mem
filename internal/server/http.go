@@ -257,9 +257,9 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 // runTool runs one memory tool for the connection id, whichever way its request came: the tool's answer (host.CallOut), or
 // the contract's error without what is only the server's to know. The error at the end is of spaces.call: the tool did not
 // run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken. What
-// is no device never changes the core memories.
+// is no device is an app, held to what an app may write (host.Options.Guarded).
 func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device), KeepCore: id.Kind != KindDevice}
+	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device), Guarded: id.Kind != KindDevice}
 	if person && id.Kind == KindDevice {
 		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
 	}
