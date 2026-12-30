@@ -131,7 +131,7 @@ small { display: block; color: var(--muted); font-size: max(.75rem, var(--type) 
 .orbit.one :is(.arc, .ring, .track) { stroke-width: 20; }
 .of-one .label, .hub { font-size: 16px; }
 .of-one { overflow: visible; }
-.of-one .label { display: grid; height: 36px; align-content: end; line-height: 1.2; }
+.of-one .label { padding-top: calc(36px - 1.2em); line-height: 1.2; } /* 자리 쪽에 붙인다. grid나 flex면 넘친 이름의 …이 사라진다 */
 .hub { fill: #ffffffb8; font-weight: 500; }
 
 /* 호 둘이 권한이다: read는 읽기, write는 쓰기. 고르는 화면에서는 고른 것을 따른다. */
@@ -314,8 +314,8 @@ details .name { font-weight: 500; }
 @media (forced-colors: active) {
   .actions > *, .access > *, .end, .account button { border: 1px solid ButtonBorder; }
   .access > span, .choice:has(:checked), .connections > li:target { border: 2px solid Highlight; }
-  .ring, .computer, .link-ended .seat { stroke: CanvasText; }
-  .seat { fill: Canvas; stroke: CanvasText; stroke-width: 2; }
+  .ring, .computer, .link-ended .computer { stroke: CanvasText; }
+  .seat, .link-ended .seat { fill: Canvas; stroke: CanvasText; stroke-width: 2; }
   .arc, .path, .track { stroke: GrayText; }
-  .initial, .more, .orbit-name, .hub, .dot { fill: CanvasText; stroke: none; }
+  .initial, .more, .orbit-name, .hub, .dot, .link-ended :is(.initial, .dot) { fill: CanvasText; stroke: none; }
 }
