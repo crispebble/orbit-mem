@@ -1,0 +1,21 @@
+# 도메인 없이 IP와 http로 쓰는 orbit-mem-server. 8377번 포트를 연다. 쓰는 법: docs/server.md
+# sh deploy/start.sh가 이 컴퓨터의 IP를 찾아 이 구성으로 켠다. 직접 켜려면:
+#   echo 'ORBIT_IP=192.168.0.10' > deploy/.env
+#   docker compose -f deploy/compose.ip.yaml up -d --build
+# ORBIT_IP에는 다른 컴퓨터가 이 서버에 닿는 IP만 적는다. 다른 이름이나 IP로 온 요청은 서버가 거절한다. IPv6는 [2001:db8::10]처럼
+# 대괄호로 감싼다. 컨테이너 안에서는 이 IP를 알 수 없어 적어 주어야 한다.
+# ORBIT_BIND=127.0.0.1을 더하면 이 컴퓨터에서만 닿는다. ORBIT_IP=localhost와 함께 쓴다.
+# 비밀번호와 기억이 암호화되지 않고 지나간다. 데이터 볼륨(orbit-mem_data)은 다른 구성과 같아서 나중에 도메인으로 바꿔도 그대로다.
+name: orbit-mem
+
+services:
+  orbit-mem-server:
+    extends:
+      file: compose.server.yaml
+      service: orbit-mem-server
+    command: ["serve", "--listen", "0.0.0.0:8377", "--public-url", "http://${ORBIT_IP:?deploy/.env에 ORBIT_IP를 적어 주세요}:8377"]
+    ports:
+      - "${ORBIT_BIND:+${ORBIT_BIND}:}8377:8377"
+
+volumes:
+  data:

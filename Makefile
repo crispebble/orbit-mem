@@ -24,5 +24,6 @@ release-check: fmt-check
 	go test -count=1 ./...
 	sh scripts/affected_test.sh
 	sh scripts/install_test.sh
+	sh scripts/start_test.sh
 	sh scripts/pack/build_test.sh
 	scripts/release.sh --check-versions
