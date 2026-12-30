@@ -192,7 +192,7 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			return res, err
 		}
 	}
-	if err := fits(tx, s.Room); err != nil {
+	if err := fitsOrYield(tx, s.Room); err != nil {
 		return ImportResult{}, err
 	}
 	if err := tx.Commit(); err != nil {

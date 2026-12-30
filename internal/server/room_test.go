@@ -566,3 +566,78 @@ func TestDiskShort_1GB보다_적게_남으면_켤_때_크게_알린다(t *testin
 		t.Errorf("재는 법이 없는 곳: %v", err)
 	}
 }
+
+// pile adds n records of tool calls to u's DB, as a server that kept them all left them.
+func (w *web) pile(u User, n int) {
+	w.t.Helper()
+	if err := w.server.spaces.maintain(u.Space, func(st *memory.Store) error {
+		_, err := st.DB().Exec(`WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<?)
+			INSERT INTO events(at,day,kind,host,session,data) SELECT n,'2026-10-01','tool.memory_find','h','s',? FROM i`, n, `{"query":"`+strings.Repeat("a", 1000)+`"}`)
+		return err
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *web) records(u User) (n int) {
+	w.t.Helper()
+	w.server.Wait()
+	db := openDB(w.t, w.spaceFile(u))
+	defer db.Close()
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE kind LIKE 'tool.%' OR kind='host.fail'`).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
+}
+
+// 늘 지켜야 할 것: 읽기 연결이 얼마나 오래 부르든 그 계정의 DB는 정해진 크기 위로 늘지 않고, 기억의 자리를 먹지 않는다.
+func TestRoom_읽기_연결이_오래_불러도_기록은_최근_것만_남고_저장을_막지_않는다(t *testing.T) {
+	const kept = 2000
+	w := newWeb(t)
+	token, u, _ := w.deviceOf("하영")
+	reader, _, rd := w.deviceOf("하영")
+	w.lower(u, rd)
+	id, _ := w.save(token, "배포 규칙", "배포")
+	w.pile(u, kept)
+	find := func(n int) {
+		t.Helper()
+		for i := range n {
+			tool, args := "memory_find", map[string]any{"query": strings.Repeat("a", 1000)}
+			if i%2 == 1 {
+				tool, args = "memory_get", map[string]any{"ids": []string{id}}
+			}
+			if got := w.refusal(reader, tool, args); got != "" {
+				t.Fatal(got)
+			}
+		}
+	}
+	find(50)
+	used := w.used(u)
+	find(300)
+	if n, now := w.records(u), w.used(u); n > kept || n < kept-10 || now > used+64<<10 {
+		t.Errorf("기록 %d, 크기 %d → %d", n, used, now)
+	}
+	// 기록까지 셈하면 찬 계정: 저장은 기록이 비켜 되고, 읽기 연결은 그 뒤에도 막지 못한다
+	w.limited(w.used(u) - 1<<20)
+	for _, title := range []string{"첫째", "둘째"} {
+		if got := w.refusal(token, "memory_save", note(title, "user")); got != "" {
+			t.Errorf("%s: %s", title, got)
+		}
+		find(20)
+	}
+}
+
+func TestUpkeep_앞의_서버에서_쌓인_기록을_다_지운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	w.clock.t = time.Now()
+	token, u, _ := w.deviceOf("민지")
+	w.save(token, "하나", "주제")
+	w.server.upkeep(t.Context(), 0) // 오늘의 정리는 끝났다
+	w.pile(u, 12_000)
+	used := w.used(u)
+	w.server.upkeep(t.Context(), 0)
+	if n := w.records(u); n > 2000 || n < 1990 || w.used(u) > used/2 {
+		t.Errorf("남은 기록 %d, 크기 %d → %d", n, used, w.used(u))
+	}
+}

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 )
@@ -13,6 +14,7 @@ const (
 	EventInjectTool         = "inject.tool"      // 도구 호출 직전에 넣음(PreToolUse)
 	EventInjectSubagent     = "inject.subagent"  // 서브에이전트 시작에 넣음(SubagentStart, 세션 키는 「세션/agent_id」)
 	EventToolPrefix         = "tool."
+	EventHostFail           = "host.fail" // 오류나 시간 초과로 끝난 호스트 동작(자료 {op, code})
 	EventProposalDecided    = "proposal.decided"
 	EventCorrection         = "correction"
 	EventMemoryUsed         = "memory.used"   // 세션 끝 회고가 넣은 기억마다 낸 사용 판정
@@ -38,6 +40,12 @@ CREATE INDEX IF NOT EXISTS events_day ON events(day, kind);
 CREATE INDEX IF NOT EXISTS events_session ON events(session) WHERE session <> '';
 `
 
+// What a store with a Room keeps of its tool records: the events of tool calls and of failed ones.
+const (
+	keptToolRecords  = 2000
+	toolRecordsBatch = 5000 // 한 트랜잭션이 훑는 사건의 수. 오래 쌓인 DB에서도 요청 하나가 오래 걸리지 않게 한다
+)
+
 // Event is one thing that happened on this computer, kept for the metrics.
 type Event struct {
 	ID      int64           `json:"id"`
@@ -51,7 +59,9 @@ type Event struct {
 }
 
 // RecordEvent stores an event with its kind-specific data. One there is no room for (Room) is dropped without an error: a
-// find must not fail because it could not be counted.
+// find must not fail because it could not be counted. A store with a Room keeps only the newest tool records (EventToolPrefix,
+// EventHostFail): each event takes an old one away, or a batch of them where many are left from before, and those stay away
+// when the event itself is dropped.
 func (s *Store) RecordEvent(e Event, data any) error {
 	if e.At == 0 {
 		e.At = s.nowMs()
@@ -78,13 +88,61 @@ func (s *Store) RecordEvent(e Event, data any) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, _, err := pruneToolRecordsTx(tx, keptToolRecords); err != nil {
+		return err
+	}
+	// 넣은 것만 되돌릴 자리: 사건이 들어가지 못해도 지운 것은 남아야 찬 계정이 자리를 되찾는다
+	if _, err := tx.Exec(`SAVEPOINT event`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(insert, args...); err != nil {
 		return err
 	}
 	if fits(tx, s.Room) != nil {
-		return nil
+		if _, err := tx.Exec(`ROLLBACK TO event`); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
+}
+
+// PruneToolRecords deletes a batch of the tool records a store with a Room no longer keeps (RecordEvent). more says that there
+// may be others: call it again. The local product keeps them all and does not call it.
+func (s *Store) PruneToolRecords() (more bool, err error) {
+	err = s.inTx(func(tx *sql.Tx) error {
+		_, more, err = pruneToolRecordsTx(tx, keptToolRecords)
+		return err
+	})
+	return more, err
+}
+
+// pruneToolRecordsTx deletes the tool records older than the newest keep events, the one about to come counted, and says how
+// many it deleted. It looks at no more than toolRecordsBatch events, from the oldest on; more says that it stopped there.
+//
+// 사건의 종류에는 색인이 없으므로 어디까지 지웠는지를 meta에 적고 거기서부터만 본다. 그래서 지우지 않는 사건이 앞에 아무리 쌓여
+// 있어도 다시 훑지 않고, 다 지운 뒤에는 사건 하나에 줄 하나만 본다.
+func pruneToolRecordsTx(tx *sql.Tx, keep int64) (deleted int64, more bool, err error) {
+	const metaPruned = "events.tool_pruned"
+	var next, pruned int64
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0)+1,
+		COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key=?),0)`, metaPruned).Scan(&next, &pruned); err != nil {
+		return 0, false, err
+	}
+	last := next - keep
+	if last <= pruned {
+		return 0, false, nil
+	}
+	end := min(last, pruned+toolRecordsBatch)
+	res, err := tx.Exec(`DELETE FROM events WHERE id>? AND id<=? AND (kind=? OR substr(kind,1,?)=?)`,
+		pruned, end, EventHostFail, len(EventToolPrefix), EventToolPrefix)
+	if err != nil {
+		return 0, false, err
+	}
+	if deleted, err = res.RowsAffected(); err != nil {
+		return 0, false, err
+	}
+	_, err = tx.Exec(`INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, metaPruned, end)
+	return deleted, end < last, err
 }
 
 // EventFilter selects events by day range (inclusive) and kind prefix.

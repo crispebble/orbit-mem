@@ -104,7 +104,7 @@ func (s *Server) copyFits(used int64) error {
 }
 
 // keepSpace copies one space when a day has passed and the disk has room for it, and then tidies it once a day: the copy is of
-// before the tidy, which does not wait for one that did not fit.
+// before the tidy, which does not wait for one that did not fit. The old records of tool calls go every time.
 func (s *Server) keepSpace(space string, keep int) error {
 	if used, err := s.spaces.used(space); err != nil || !used {
 		return err
@@ -121,6 +121,14 @@ func (s *Server) keepSpace(space string, keep int) error {
 			}
 			if err != nil {
 				errs = append(errs, err)
+			}
+		}
+		// 날마다가 아니라 돌 때마다 한다: 앞의 서버에서 쌓인 기록은 부르기를 기다리지 않고 여기서 다 없어진다
+		for more := true; more; {
+			var err error
+			if more, err = st.PruneToolRecords(); err != nil {
+				errs = append(errs, err)
+				break
 			}
 		}
 		mine, err := st.ClaimDay(memory.MetaTidyDay, memory.Day(s.accounts.Now()))

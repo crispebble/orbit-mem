@@ -348,7 +348,7 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error, instead ...func(used int64) erro
 		if len(instead) > 0 {
 			room = instead[0]
 		}
-		if err := fits(tx, room); err != nil {
+		if err := fitsOrYield(tx, room); err != nil {
 			return err
 		}
 	}
@@ -373,6 +373,24 @@ func fits(tx *sql.Tx, room func(used int64) error) error {
 		return err
 	}
 	return room(used)
+}
+
+// fitsOrYield is fits for a write of memories: when there is no room it has the tool records make some, a batch of them. The
+// records an account's calls leave never take the place of its memories. When that is not enough the caller rolls back, and
+// the records are there again.
+func fitsOrYield(tx *sql.Tx, room func(used int64) error) error {
+	refused := fits(tx, room)
+	if refused == nil {
+		return nil
+	}
+	deleted, _, err := pruneToolRecordsTx(tx, 1) // 하나는 아직 오지 않은 것이다: 있는 것을 다 비운다
+	if err != nil {
+		return err
+	}
+	if deleted == 0 {
+		return refused
+	}
+	return fits(tx, room)
 }
 
 // finishChangeTx ends the change cs collected in tx: it passes the core place of each pinned memory the change

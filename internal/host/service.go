@@ -94,7 +94,7 @@ type Options struct {
 
 // EventFail is the diagnostic event of an operation that ended in an error or a timeout
 // (data {op, code}). It is kept only in a DB this binary reads, and only when it can be written.
-const EventFail = "host.fail"
+const EventFail = memory.EventHostFail
 
 // Service runs contract operations over one memory DB.
 type Service struct {
