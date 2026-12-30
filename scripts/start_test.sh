@@ -440,7 +440,70 @@ show "영어로 다시 돌림"
 says "on the way"; check "영어의 평문 경고도 중간 경로를 말한다" $?
 L=ko_KR.UTF-8
 
-# 12. 데이터를 지우거나 무엇을 설치하는 명령을 부르지 않는다
+# 13. 포트를 여는 곳이 보이는 주소와 다르면 알린다
+narrow() { says "8377번 포트는 $1에만 열려 있습니다"; }
+silent() { ! says "에만 열려 있습니다"; }
+for state in "$SETUP" "$OPEN" '{"ok":true}'; do
+	fresh; env_file ORBIT_IP=192.168.0.10 ORBIT_BIND=127.0.0.1; server http://192.168.0.10:8377 "$state"; echo 127.0.0.1 > "$FAKE/open"
+	run; show "좁게 연 서버"
+	[ "$RC" -eq 0 ] && narrow 127.0.0.1 && says "열리지 않으면" && says "ORBIT_BIND" && says "compose.ip.yaml' up -d"; check "포트를 연 곳이 주소와 다르면 어디서 고치는지 알린다: $state" $?
+done
+while read -r address open want; do
+	[ "$open" != - ] || open=
+	fresh; env_file "ORBIT_IP=$address"; server "http://$address:8377" "$OPEN"; echo "$open" > "$FAKE/open"
+	run; show "주소 $address, 여는 곳 $open"
+	if [ "$want" = - ]; then [ "$RC" -eq 0 ] && silent; else [ "$RC" -eq 0 ] && narrow "$want"; fi
+	check "주소 ${address}에 여는 곳 '$open'" $?
+done <<'T'
+192.168.0.10 192.168.0.99 192.168.0.99
+192.168.0.10 2001:db8::10 [2001:db8::10]
+192.168.0.10 192.168.0.10 -
+192.168.0.10 - -
+192.168.0.10 0.0.0.0 -
+192.168.0.10 :: -
+[2001:db8::10] 2001:db8::10 -
+[2001:DB8::10] 2001:db8::10 -
+localhost 127.0.0.1 -
+localhost ::1 -
+localhost 192.168.0.10 192.168.0.10
+127.0.0.1 127.0.0.1 -
+[::1] ::1 -
+[::1] 127.0.0.1 127.0.0.1
+T
+fresh; env_file ORBIT_IP=192.168.0.10 ORBIT_BIND=192.168.0.10; server http://192.168.0.10:8377 "$OPEN"; echo 192.168.0.10 > "$FAKE/open"; run 192.168.0.20
+[ "$RC" -eq 0 ] && narrow 192.168.0.10; check "주소를 바꿔 다시 켠 뒤에도 알린다" $?
+fresh; env_file ORBIT_DOMAIN=mem.example.com; server https://mem.example.com "$OPEN"; run
+[ "$RC" -eq 0 ] && silent; check "도메인이면 웹 서버가 닿는 127.0.0.1은 알리지 않는다" $?
+
+# 14. 넓게 열리게 되면 알린다
+BOM="$(printf '\357\273\277')"
+fresh; env_file "${BOM}ORBIT_BIND=127.0.0.1" ORBIT_IP=192.168.0.10; run; show "BOM"
+[ "$RC" -eq 0 ] && up_env "DOMAIN= IP=192.168.0.10 BIND=127.0.0.1"; check "BOM으로 시작하는 deploy/.env의 첫 줄도 읽는다" $?
+fresh; env_file "${BOM}ORBIT_IP=192.168.0.10" TZ=Asia/Seoul; run 192.168.0.20
+[ "$RC" -eq 0 ] && env_is "TZ=Asia/Seoul
+ORBIT_IP=192.168.0.20"; check "BOM이 붙은 첫 줄의 주소를 바꾸면 그 줄이 남지 않는다" $?
+fresh; env_file ORBIT_IP=localhost ORBIT_BIND=127.0.0.1; server http://localhost:8377 "$OPEN"; echo 127.0.0.1 > "$FAKE/open"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.10; show "줄을 지움"
+says "ORBIT_BIND=127.0.0.1 줄을 지웠습니다" && says "모든 망에서 열립니다"; check "ORBIT_BIND 줄을 지우면 알린다" $?
+fresh; server http://192.168.0.10:8377 "$OPEN"; echo 127.0.0.1 > "$FAKE/open"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.20; show "셸 변수로만 좁게"
+[ "$RC" -eq 0 ] && up_env "DOMAIN= IP=192.168.0.20 BIND=" && says "127.0.0.1에만 열던" && says "모든 망에서 열립니다" && says "ORBIT_BIND=127.0.0.1" && ! says "줄을 지웠습니다"
+check "좁게 열던 서버가 넓게 열리게 되면 알린다" $?
+fresh; server http://192.168.0.10:8377 "$OPEN"; echo "$OPEN" > "$FAKE/next"; run 192.168.0.20
+[ "$RC" -eq 0 ] && ! says "모든 망에서 열립니다" && ! says "줄을 지웠습니다"; check "전부터 모든 망에 열던 서버는 알리지 않는다" $?
+
+# 15. IP로 켜던 compose.local.yaml
+fresh; echo 'x: ${ORBIT_IP}' > "$REPO/deploy/compose.local.yaml"; env_file ORBIT_IP=192.168.0.10; server http://192.168.0.10:8377 "$OPEN"
+run mem.example.com; show "IP용 compose.local.yaml"
+[ "$RC" -eq 1 ] && untouched && says "compose.local.yaml" && says "ORBIT_IP" && env_is ORBIT_IP=192.168.0.10; check "IP용 compose.local.yaml이면 도메인으로 바꾸지 않고 까닭을 말한다" $?
+fresh; printf 'services: {}\n  # http://${ORBIT_IP}\n' > "$REPO/deploy/compose.local.yaml"; run mem.example.com
+[ "$RC" -eq 0 ] && up_with compose.yaml; check "compose.local.yaml의 주석에만 있는 ORBIT_IP는 치지 않는다" $?
+
+# 16. 서버가 연 IP를 읽는다
+fresh; server http://192.168.0.10:8377 "$OPEN"; echo exited > "$FAKE/server"; echo :: > "$FAKE/open"; echo "$OPEN" > "$FAKE/next"; run
+[ "$RC" -eq 0 ] && up_env "DOMAIN= IP=192.168.0.10 BIND=" && env_is ORBIT_IP=192.168.0.10; check "::에 열던 서버는 모든 망에 연다" $?
+fresh; server 'http://[2001:db8::10]:8377' "$OPEN"; echo exited > "$FAKE/server"; echo 2001:db8::10 > "$FAKE/open"; echo "$OPEN" > "$FAKE/next"; run
+[ "$RC" -eq 0 ] && up_env "DOMAIN= IP=[2001:db8::10] BIND=[2001:db8::10]"; check "IPv6에만 열던 서버는 대괄호를 붙여 그 IP에만 연다" $?
+
+# 17. 데이터를 지우거나 무엇을 설치하는 명령을 부르지 않는다
 fresh
 ! grep -Eq '(^| )(down|rm|rmi|volume|prune|kill|run|pull)( |$)| -v( |$)|--volumes' "$ROOT/all-calls"; check "docker로 지우는 명령을 부르지 않는다" $?
 
