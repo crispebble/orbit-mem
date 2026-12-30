@@ -70,13 +70,15 @@ func TestPick_고른_것을_고르고_옮긴다(t *testing.T) {
 		moved   []string
 		choice  cloud.Choice
 	}{
-		"1":          {true, []string{"1"}, []string{"repo", "product", "user"}, cloud.Choice{All: true}},
+		"1":          {true, []string{"1", "y"}, []string{"repo", "product", "user"}, cloud.Choice{All: true}},
 		"2 제품":       {true, []string{"2"}, []string{"product"}, cloud.Choice{Scopes: []string{"product:shop"}}},
 		"2 저장소":      {false, []string{"2"}, []string{"repo"}, cloud.Choice{Scopes: []string{"project:" + testRepo}}},
 		"3":          {true, []string{"3"}, nil, cloud.Choice{}},
 		"Enter":      {true, []string{""}, nil, cloud.Choice{}},
+		"1 다음 Enter": {true, []string{"1", ""}, nil, cloud.Choice{}},
+		"1 다음 n":     {true, []string{"1", "n"}, nil, cloud.Choice{}},
 		"입력이 끝남":     {true, nil, nil, cloud.Choice{}},
-		"모르는 답 다음 1": {true, []string{"네", "1"}, []string{"repo", "product", "user"}, cloud.Choice{All: true}},
+		"모르는 답 다음 1": {true, []string{"네", "1", "y"}, []string{"repo", "product", "user"}, cloud.Choice{All: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, ids := unconnected(t, at.product)
@@ -95,9 +97,15 @@ func TestPick_고른_것을_고르고_옮긴다(t *testing.T) {
 			if at.answers == nil {
 				s.typed.Close()
 			}
+			asked := 1
 			for i, answer := range at.answers {
-				if i > 0 {
-					pickAsked(t, s, i+1)
+				switch {
+				case i == 0:
+				case at.answers[i-1] == "1": // 모든 기억은 개수를 보이고 한 번 더 묻는다
+					s.out.until(t, regexp.QuoteMeta(i18n.T("cli.cloud.pick.confirm_all", "3")))
+				default:
+					asked++
+					pickAsked(t, s, asked)
 				}
 				s.enter(t, answer)
 			}

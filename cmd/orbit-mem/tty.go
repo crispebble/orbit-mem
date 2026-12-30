@@ -99,8 +99,12 @@ func (k *typed) next(ctx context.Context) (string, bool) {
 	}
 }
 
-// drop discards the lines typed before a question is put, so that none of them answers it.
+// drop discards what was typed before a question is put, so that none of it answers it: what the terminal still holds,
+// a line without its Enter too, and the lines already read.
 func (k *typed) drop() {
+	if f, ok := k.in.(*os.File); ok {
+		flushInput(f)
+	}
 	for {
 		select {
 		case _, ok := <-k.all():

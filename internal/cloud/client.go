@@ -51,10 +51,21 @@ type Client struct {
 	Refused func()
 }
 
+// envProxy is the proxy the environment names (tests replace it).
+var envProxy = http.ProxyFromEnvironment
+
+// proxyFor names no proxy for an unencrypted request: its token and memories could be read there too.
+func proxyFor(r *http.Request) (*url.URL, error) {
+	if r.URL.Scheme == "http" {
+		return nil, nil
+	}
+	return envProxy(r)
+}
+
 var defaultHTTP = &http.Client{
 	// 앞단이 다른 주소로 넘기면 토큰이 거기로 갈 수 있다: 따라가지 않는다.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
+	Transport: &http.Transport{Proxy: proxyFor, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, ForceAttemptHTTP2: true},
 }
 

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -187,19 +185,14 @@ func (d Dir) fits(ctx context.Context, c Client, list []memory.Memory) error {
 
 // sizeOfNew is about how much the server's DB grows by the memories of list that it does not have. They are put into a
 // DB of their own and measured, as their JSON says too little of it (the DB was 4.6 times as large); a tenth is added.
+// That DB is in memory only: no file holds the memories, also when the program dies on the way.
 func (d Dir) sizeOfNew(list []memory.Memory) (int64, error) {
 	have, _, err := memory.OpenRead(d.DB())
 	if err != nil {
 		return 0, err
 	}
 	defer have.Close()
-	// 기억의 글이 든 파일이라 본인만 읽는 클라우드 폴더에 둔다
-	dir, err := os.MkdirTemp(string(d), "room-*")
-	if err != nil {
-		return 0, err
-	}
-	defer os.RemoveAll(dir)
-	s, err := memory.Open(filepath.Join(dir, "memory.db"))
+	s, err := memory.Open(":memory:")
 	if err != nil {
 		return 0, err
 	}

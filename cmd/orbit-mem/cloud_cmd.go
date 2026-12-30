@@ -187,7 +187,14 @@ func (a *app) afterConnect(ctx context.Context, d cloud.Dir, schema int, keys *t
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.read_only", acc.URL))
+		// 공개 주소 없이 켠 서버에는 웹도 login도 없다
+		ask, cancel := context.WithTimeout(ctx, cloudAskWait)
+		defer cancel()
+		if _, err := (cloud.Client{URL: acc.URL}).Discover(ask); errors.Is(err, cloud.ErrNoLogin) {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.read_only_no_web", acc.Device))
+		} else {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.pick.read_only", acc.URL))
+		}
 		return nil
 	}
 	if a.atTerminal() && !choice.All && !choice.Personal && len(choice.Scopes) == 0 {
@@ -250,7 +257,17 @@ func (a *app) pick(ctx context.Context, d cloud.Dir, keys *typed) error {
 		case answer == "" || answer == "3":
 			fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
 			return nil
-		case answer == "1":
+		case answer == "1": // 되돌리기 어려워 한 번 더 묻는다
+			keys.drop()
+			fmt.Fprint(a.stdout, i18n.T("cli.cloud.pick.confirm_all", all))
+			line, ok := keys.next(ctx)
+			if !ok {
+				fmt.Fprintln(a.stdout)
+			}
+			if yes := strings.ToLower(strings.TrimSpace(line)); yes != "y" && yes != "yes" {
+				fmt.Fprintln(a.stdout, choiceLine(cloud.Choice{}))
+				return nil
+			}
 			return a.keepThere(ctx, d, true, nil)
 		case answer == "2" && second != "":
 			return a.keepThere(ctx, d, false, []string{name})

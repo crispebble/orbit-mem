@@ -92,6 +92,8 @@ func cmdLogin(a *app, args []string) error {
 	switch {
 	case ctx.Err() != nil:
 		return i18n.Errorf("cli.cloud.login.stopped")
+	case errors.Is(err, cloud.ErrNoLogin) && moving: // 그 오류의 글은 연결한 컴퓨터가 쓸 수 없는 connect를 말한다
+		return i18n.Errorf("cli.cloud.login.move_no_login", address, was.URL, address)
 	case err != nil && moving: // 옮기려던 것이라 끊으라고 하지 않는다
 		return i18n.Errorf("cli.cloud.login.move_failed", err, was.URL)
 	case errors.Is(err, cloud.ErrNoLogin) && again: // connect는 연결된 컴퓨터를 받지 않는다
@@ -145,7 +147,9 @@ func cmdLogin(a *app, args []string) error {
 	sent := false
 	logIn := d.LogIn
 	if moving {
-		logIn = d.Move
+		logIn = func(asked string, redeem func() (cloud.Account, error)) (cloud.Account, error) {
+			return d.Move(context.WithoutCancel(ctx), asked, redeem)
+		}
 	}
 	kept, err := logIn(was.Device, func() (cloud.Account, error) {
 		// 잠금을 기다리는 동안 그만두었으면 코드를 보내지 않는다
@@ -164,6 +168,11 @@ func cmdLogin(a *app, args []string) error {
 		return i18n.Errorf("cli.cloud.login.stopped")
 	case errors.Is(err, cloud.ErrBusy):
 		return i18n.Errorf("cli.cloud.err.busy")
+	// 확인하지 못한 새 토큰은 끊지 않는다: 남의 서버면 거기에는 우리 것이 없고, 같은 서버면 끊는 것이 연결을 끝낸다
+	case errors.Is(err, cloud.ErrNotSameServer):
+		return i18n.Errorf("cli.cloud.login.unverified_move", err, was.URL, address)
+	case errors.Is(err, cloud.ErrUnchecked):
+		return i18n.Errorf("cli.cloud.login.unchecked_move", err, address)
 	case errors.Is(err, cloud.ErrNotKept) && moving:
 		return i18n.Errorf("cli.cloud.login.not_kept_move", err, string(d), address)
 	case errors.Is(err, cloud.ErrNotKept) && again: // 연결을 끊지 않는다: 다시 로그인하면 같은 연결이 이어진다
