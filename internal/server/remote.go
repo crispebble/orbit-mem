@@ -39,7 +39,8 @@ import (
 // guardApp puts rt behind the checks of an app, in this order: the public address, the page that calls (Origin), the token
 // of an app, and the calls per minute of its connection.
 func (s *Server) guardApp(rt route) http.HandlerFunc {
-	checked := func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !s.fromHere(r) {
 			writeError(w, http.StatusForbidden, cloudapi.CodeBadRequest, "")
 			return
@@ -62,13 +63,6 @@ func (s *Server) guardApp(rt route) http.HandlerFunc {
 			return
 		}
 		rt.handle(w, r, id)
-	}
-	behind := s.onPublicHost(checked, func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusMisdirectedRequest, cloudapi.CodeBadRequest, "")
-	})
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		behind(w, r)
 	}
 }
 
@@ -99,7 +93,7 @@ func newRemote() http.Handler {
 		return srv
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: cloudapi.MaxBody,
 		// 같은 컴퓨터의 프록시를 거친 요청은 127.0.0.1로 와서 공개 주소의 Host를 댄다. SDK는 그것을 403으로 막는다. Host는
-		// onPublicHost가 이미 보았다.
+		// admit이 이미 보았다.
 		DisableLocalhostProtection: true})
 }
 

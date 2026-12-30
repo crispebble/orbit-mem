@@ -6,9 +6,9 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +49,10 @@ type Server struct {
 	public   *PublicURL   // 없으면 공개 주소의 길이 없다
 	apps     *appList
 	noApps   bool             // WithoutApps
+	setup    bool             // WithSetup
+	gate     *gate            // 첫 설정이 있는 서버에만 있다. 없으면 늘 사용 상태다
+	proxies  []netip.Prefix   // WithTrustedProxies
+	direct   bool             // WithoutProxy
 	mcp      http.Handler     // remote.go
 	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
 }
@@ -70,6 +74,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	}
 	if s.noApps {
 		s.apps.onlyLogin()
+	}
+	if s.setup && s.public != nil {
+		s.gate = &gate{now: now, any: func() (bool, error) { users, err := accounts.Users(); return len(users) > 0, err }}
 	}
 	s.mux = s.newMux(s.routes())
 	return s
@@ -186,18 +193,56 @@ func decoded(w http.ResponseWriter, err error) bool {
 	return err == nil
 }
 
-// remoteAddr is the address the request came from. A proxy on this machine or its private network (Caddy, a container)
-// tells the real one in the last X-Forwarded-For; from anywhere else that header is the caller's own word.
-func remoteAddr(r *http.Request) string {
-	hostname, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		hostname = r.RemoteAddr
+// WithTrustedProxies has the server believe the X-Forwarded-For of requests from these addresses, and of no others.
+func WithTrustedProxies(from ...netip.Prefix) Option {
+	return func(s *Server) { s.proxies = append(s.proxies, from...) }
+}
+
+// WithoutProxy says that people reach the server itself, with nothing before it: then the X-Forwarded-For of an https server
+// is believed only from the addresses of WithTrustedProxies too.
+func WithoutProxy() Option { return func(s *Server) { s.direct = true } }
+
+// ParseProxy reads a --trusted-proxy: an IP address, or a range such as 172.18.0.0/16.
+func ParseProxy(text string) (netip.Prefix, error) {
+	if ip, err := netip.ParseAddr(text); err == nil && ip.Zone() == "" {
+		ip = ip.Unmap()
+		return netip.PrefixFrom(ip, ip.BitLen()), nil
 	}
-	near, err := netip.ParseAddr(hostname)
-	if err != nil {
-		return hostname
+	p, err := netip.ParsePrefix(text)
+	if err != nil || p.Addr().Is4In6() { // 견줄 때 IPv4로 바꾸므로 이 꼴의 대역에는 아무것도 들지 않는다
+		return netip.Prefix{}, i18n.Errorf("server.err.trusted_proxy", text)
 	}
-	if near = near.Unmap(); near.IsLoopback() || near.IsPrivate() {
+	return p.Masked(), nil
+}
+
+// forwards says whether near is a proxy whose X-Forwarded-For is true. --trusted-proxy로 적었으면 적은 곳뿐이다. 적지 않았으면
+// https의 앞단이 이 컴퓨터나 사설망(Caddy, 컨테이너)에 있다고 본다. http와 WithoutProxy에는 손님이 바로 오고, 같은 망의 손님도
+// 사설 주소다.
+func (s *Server) forwards(near netip.Addr) bool {
+	switch {
+	case len(s.proxies) > 0:
+		return slices.ContainsFunc(s.proxies, func(p netip.Prefix) bool { return p.Contains(near) })
+	case s.direct || s.public != nil && s.public.scheme == "http":
+		return false
+	}
+	return near.IsLoopback() || near.IsPrivate()
+}
+
+// peer is the other end of the connection of r: the caller, or a proxy before the server. It is not valid when RemoteAddr is not
+// an IP address with a port.
+func peer(r *http.Request) netip.Addr {
+	at, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return at.Addr().Unmap()
+}
+
+// remoteAddr is the address the request came from. A proxy the server trusts (forwards) tells the real one in the last
+// X-Forwarded-For; from anywhere else that header is the caller's own word.
+func (s *Server) remoteAddr(r *http.Request) string {
+	near := peer(r)
+	if !near.IsValid() {
+		return r.RemoteAddr
+	}
+	if s.forwards(near) {
 		list := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 		if real, err := netip.ParseAddr(strings.TrimSpace(list[len(list)-1])); err == nil {
 			near = real.Unmap()
@@ -211,12 +256,8 @@ func remoteAddr(r *http.Request) string {
 	return near.String()
 }
 
-func (s *Server) health(w http.ResponseWriter, _ *http.Request, _ Identity) {
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
 func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Identity) {
-	if !s.codes.allow(remoteAddr(r)) {
+	if !s.codes.allow(s.remoteAddr(r)) {
 		writeError(w, http.StatusTooManyRequests, cloudapi.CodeTooMany, "")
 		return
 	}

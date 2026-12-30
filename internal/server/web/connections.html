@@ -18,6 +18,9 @@
 </li>
 {{end}}</ul>
 {{else}}<p class="empty">{{.T "web.list.empty"}}</p>
+{{template "start" .}}{{end}}{{if .Data.Active}}<details>
+<summary>{{.T "web.start.title"}}</summary>
+{{template "start" .}}</details>
 {{end}}{{if .Data.Ended}}<details>
 <summary>{{.T "web.list.ended" (len .Data.Ended)}}</summary>
 <ul>
@@ -25,3 +28,12 @@
 {{end}}</ul>
 </details>
 {{end}}{{end}}
+
+{{define "start"}}{{with .Data.Start}}<h2 class="part">{{$.T "web.start.computer"}}</h2>
+<p class="lead">{{$.T .Computer}}</p>
+{{if .NeedsNew}}<p class="lead">{{$.T "web.start.computer_new"}}</p>
+{{end}}<p class="command">orbit-mem login {{.Address}}</p>
+{{if .Apps}}<h2 class="part">{{$.T "web.start.apps"}}</h2>
+<p class="lead">{{$.T .Apps}}</p>
+{{if .AppAddress}}<p class="command">{{.AppAddress}}</p>
+{{end}}{{end}}{{end}}{{end}}

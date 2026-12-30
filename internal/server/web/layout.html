@@ -26,6 +26,10 @@
 
 {{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{range .Notice}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
 
+{{/* 비밀번호를 묻는 화면에만 둔다 */}}
+{{define "exposed"}}{{if .Exposed}}<p class="notice">{{.T .Exposed}}</p>
+{{end}}{{end}}
+
 {{/* 이름이 같은 연결을 가릴 수 있게 하는 줄 */}}
 {{define "facts"}}<p class="meta">{{.Data.Kind}}, {{.Data.Access}}, {{if .Data.When}}<time datetime="{{.Data.Machine}}" title="{{.Data.Exact}}">{{.T "web.list.used" .Data.When}}</time>{{else}}{{.T "web.list.unused"}}{{end}}</p>{{end}}
 

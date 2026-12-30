@@ -49,7 +49,7 @@ func (w *web) identity(token string) Identity {
 // authorization server. A new need is not among them, so its routes are asked with the
 // tokens of the devices until it is put here on purpose.
 func takesNoToken(n need) bool {
-	return n == needPublic || n == needPage || n == needWeb || n == needOAuth
+	return n == needPublic || n == needPage || n == needWeb || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
 }
 
 // rowsOf is every row of every table, by "table rowid-or-place", but those skip takes away.
@@ -328,14 +328,18 @@ func TestRoutes_권한이_모자란_연결은_처리에_닿지_않는다(t *test
 // 여는 길을 넓히는 것은 실수로 하지 않는다: 토큰 없이 여는 길과 읽기 연결에 여는 길, 읽는 도구를 여기에 한 번 더 적는다.
 func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing.T) {
 	open := map[need][]string{
-		needPublic: {"GET " + cloudapi.PathHealth, "POST " + cloudapi.PathConnect},
+		needPublic: {"POST " + cloudapi.PathConnect},
 		needRead:   {"GET " + cloudapi.PathChanges, "GET " + cloudapi.PathRoom, "POST " + cloudapi.PathCall},
 		needSelf:   {"DELETE " + cloudapi.PathDevices + "/{id}"},
 		// 브라우저의 화면: 공개 주소가 있을 때만 있다. needPage는 로그인 없이 연다.
-		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /style.css", "GET /{$}", "POST /login", "POST /logout",
+		needPage: {"GET /login", "GET /oauth/authorize", "GET /password", "GET /{$}", "POST /login", "POST /logout",
 			"POST /oauth/authorize", "POST /password"},
 		needWeb: {"GET /connections", "GET /connections/{id}/access", "GET /connections/{id}/revoke",
 			"POST /connections/{id}/access", "POST /connections/{id}/revoke"},
+		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
+		needAlways: {"GET " + cloudapi.PathHealth},
+		needAsset:  {"GET /style.css"},
+		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
 			"POST /oauth/revoke", "POST /oauth/token"},

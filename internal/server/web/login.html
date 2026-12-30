@@ -1,6 +1,6 @@
 {{define "main"}}<h1>{{.T "web.login.title"}}</h1>
 {{template "notices" .}}
-<form method="post" action="/login">
+{{template "exposed" .}}<form method="post" action="/login">
 {{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.Name}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
@@ -9,5 +9,5 @@
 {{if eq .Field "password"}}{{template "error" .}}{{end}}
 <div class="actions"><button class="primary">{{.T "web.login.submit"}}</button></div>
 </form>
-<p class="aside"><a href="/password">{{.T "web.login.to_password"}}</a></p>
+<p class="hint forgot">{{.T "web.login.forgot"}}<br>{{.T "web.login.forgot_admin"}}</p>
 {{end}}

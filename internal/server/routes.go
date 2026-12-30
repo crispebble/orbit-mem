@@ -21,16 +21,24 @@ const (
 	needApp         // 앱의 토큰(원격 MCP)
 	needPage        // 브라우저의 화면. 로그인 없이 연다
 	needWeb         // 브라우저의 화면. 웹 로그인이 있어야 한다
+	needAlways      // 토큰 없이, 어떤 상태에서나 답한다(gate.go)
+	needAsset       // 화면이 쓰는 파일. 어떤 상태에서나 답하고, 나머지는 화면과 같다
+	needSetup       // 첫 설정의 화면. 상태마다 스스로 답한다(web_setup.go)
 	needOAuth       // 앱과 컴퓨터의 프로그램이 부르는 인증 서버의 길. 화면이 아니고, 토큰 없이 연다
 )
 
 // published says whether a route of this need lives at the public address: a server without one has no such route.
 func (n need) published() bool {
-	return n == needPage || n == needWeb || n == needOAuth || n == needApp
+	return n.page() || n == needOAuth || n == needApp
 }
 
-// deviceHandler answers a request of the connection id. id is the zero Identity on a needPublic, needPage or needOAuth route, and
-// on a needWeb route has only the User of the web session.
+// page says whether a browser asks for a route of this need.
+func (n need) page() bool {
+	return n == needPage || n == needWeb || n == needAsset || n == needSetup
+}
+
+// deviceHandler answers a request of the connection id. id has only the User of the web session on a needWeb route, and
+// is the zero Identity on every other route that takes no token.
 type deviceHandler func(w http.ResponseWriter, r *http.Request, id Identity)
 
 // route is one path of the server. Every path is one, with what it needs: nothing is added to the mux by another way.
@@ -43,7 +51,7 @@ type route struct {
 // routes are all the paths of the server.
 func (s *Server) routes() []route {
 	out := []route{
-		{"GET " + cloudapi.PathHealth, needPublic, s.health},
+		{"GET " + cloudapi.PathHealth, needAlways, s.health},
 		{"POST " + cloudapi.PathConnect, needPublic, s.connect},
 		{"POST " + cloudapi.PathCall, needRead, s.call}, // 도구마다 필요한 권한은 spaces.call이 본다
 		{"GET " + cloudapi.PathChanges, needRead, s.changes},
@@ -55,12 +63,14 @@ func (s *Server) routes() []route {
 		{"POST " + cloudapi.PathCodes, needWrite, s.newCode},
 
 		{"GET /{$}", needPage, s.home},
-		{"GET /style.css", needPage, s.style},
+		{"GET /style.css", needAsset, s.style},
 		{"GET /login", needPage, s.loginPage},
 		{"POST /login", needPage, s.logIn},
 		{"POST /logout", needPage, s.logOut}, // 로그인이 이미 끝났어도 쿠키를 지운다
 		{"GET /password", needPage, s.passwordPage},
 		{"POST /password", needPage, s.setPassword},
+		{"GET " + setupPath, needSetup, s.setupPage},
+		{"POST " + setupPath, needSetup, s.setUp},
 		{"GET /connections", needWeb, s.connections},
 		{"GET /connections/{id}/access", needWeb, s.accessPage},
 		{"POST /connections/{id}/access", needWeb, s.changeAccessPage},
@@ -86,23 +96,34 @@ func (s *Server) routes() []route {
 // newMux is the paths of routes, each behind the check of its need. It panics on a route whose need is not written down
 // or has no check yet: such a server must not start. Without a public address the routes that live there are left out, and
 // their paths answer 404.
+//
+// admit이 모든 요청을 먼저 본다: 표에 있는 길이든 없는 길(needUnset)이든.
 func (s *Server) newMux(routes []route) http.Handler {
 	mux := http.NewServeMux()
+	needs := map[string]need{}
 	for _, rt := range routes {
 		h := s.guard(rt) // 공개 주소가 없어도 확인한다
 		if rt.need.published() && s.public == nil {
 			continue
 		}
 		mux.HandleFunc(rt.pattern, h)
+		needs[rt.pattern] = rt.need
 	}
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		if !s.admit(w, r, needs[pattern]) {
+			r.Pattern = pattern // 기록이 막은 길을 적는다
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) guard(rt route) http.HandlerFunc {
 	switch rt.need {
-	case needPublic:
+	case needPublic, needAlways:
 		return func(w http.ResponseWriter, r *http.Request) { rt.handle(w, r, Identity{}) }
-	case needPage, needWeb:
+	case needPage, needWeb, needAsset, needSetup:
 		return s.guardPage(rt)
 	case needOAuth:
 		return s.guardOAuth(rt)

@@ -1,7 +1,7 @@
 {{define "main"}}<h1 id="subject">{{.T "web.access.ask" .Data.Name}}</h1>
 {{template "facts" .}}
 <p class="lead">{{.T "web.access.lead"}}</p>
-<form method="post" action="/connections/{{.Data.ID}}/access">
+{{template "exposed" .}}<form method="post" action="/connections/{{.Data.ID}}/access">
 {{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <input type="hidden" name="access" value="write">
 <label for="password">{{.T "web.field.password"}}</label>
