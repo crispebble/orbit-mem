@@ -40,22 +40,26 @@ const (
 // are marked shown for the subagent's own session key, and the task recall's memories that got a summary
 // memory.MarkBody too.
 func SubagentStart(s *memory.Store, cfg config.Config, f place.Folder, task string) Injection {
+	return SubagentStartWith(s, cfg, f, task, nil)
+}
+
+// SubagentStartWith is SubagentStart of this computer's memories and the cloud's as one list, within the same limits.
+// The cloud's core comes after this computer's. cloud nil is none.
+func SubagentStartWith(s *memory.Store, cfg config.Config, f place.Folder, task string, cloud *Cloud) Injection {
 	var inj Injection
 	var b strings.Builder
 	if cfg.RecallMode() == config.RecallOff {
 		return inj.done(&b)
 	}
-	// 현재 기억을 주제 머리(Viewer)보다 먼저 읽는다(candidatesOf). 둘 다 한 번만 읽어 역할 지침과 위임 회상이 같이 쓴다.
 	recall := cfg.RecallMode() == config.RecallAuto && strings.TrimSpace(task) != ""
-	var active []memory.Memory
-	var listErr error
-	if recall {
-		active, listErr = s.List(memory.StateCurrent)
+	from := []taskStore{taskStoreOf(s, recall)}
+	pl := place.In(f, cfg.Products)
+	if cloud != nil {
+		from, pl = append(from, taskStoreOf(cloud.Store, recall)), pl.With(place.In(cloud.Folder, cfg.Products))
 	}
-	vw, _ := s.Viewer()
-	role, coreIDs := roleLines(s, vw)
-	if recall && listErr == nil {
-		b.WriteString(taskRecall(s, cfg, active, vw, place.In(f, cfg.Products), task, coreIDs, &inj))
+	role, coreIDs := roleLines(from)
+	if recall {
+		b.WriteString(taskRecall(cfg, from, pl, task, coreIDs, &inj))
 	}
 	if role != "" {
 		b.WriteString(role)
@@ -63,23 +67,46 @@ func SubagentStart(s *memory.Store, cfg config.Config, f place.Folder, task stri
 		inj.TitleIDs = append(inj.TitleIDs, coreIDs...)
 		inj.mark(memory.MarkShown, coreIDs...)
 	}
+	if cloud != nil {
+		inj.cloud = map[string]bool{}
+		for _, m := range append(from[1].active, from[1].core...) {
+			inj.cloud[m.ID] = true
+		}
+	}
 	return inj.done(&b)
+}
+
+// taskStore is what a subagent's start reads of one store, once: the current memories for the task recall and the core.
+type taskStore struct {
+	s      *memory.Store
+	active []memory.Memory // 위임 회상을 하지 않거나 읽지 못하면 없다
+	vw     memory.Viewer
+	core   []memory.Memory
+}
+
+func taskStoreOf(s *memory.Store, recall bool) taskStore {
+	t := taskStore{s: s}
+	// 현재 기억을 주제 머리(Viewer)보다 먼저 읽는다(candidatesOf). 둘 다 한 번만 읽어 역할 지침과 위임 회상이 같이 쓴다.
+	if recall {
+		t.active, _ = s.List(memory.StateCurrent)
+	}
+	t.vw, _ = s.Viewer()
+	t.core, _ = s.Core(memory.ScopeGlobal)
+	return t
 }
 
 // roleLines are the role share: the heading and one title line per user core memory in core order, within
 // maxRoleRunes. Lines that do not fit are counted in one line at the end. "" without a core.
-func roleLines(s *memory.Store, vw memory.Viewer) (string, []string) {
-	core, err := s.Core(memory.ScopeGlobal)
-	if err != nil {
-		return "", nil
-	}
+func roleLines(from []taskStore) (string, []string) {
 	var lines, ids []string
-	for _, m := range core {
-		if vis := vw.Of(m); !vis.Current() || vis.HeldForReview {
-			continue
+	for _, t := range from {
+		for _, m := range t.core {
+			if vis := t.vw.Of(m); !vis.Current() || vis.HeldForReview {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("- %s — %s\n", clipTitle(m.Title, recallTitleRunes), m.ID))
+			ids = append(ids, m.ID)
 		}
-		lines = append(lines, fmt.Sprintf("- %s — %s\n", clipTitle(m.Title, recallTitleRunes), m.ID))
-		ids = append(ids, m.ID)
 	}
 	if len(lines) == 0 {
 		return "", nil
@@ -117,19 +144,39 @@ func roleLines(s *memory.Store, vw memory.Viewer) (string, []string) {
 
 // taskRecall is the recall share for a task, "" without a match. The memories of the user core (in the
 // role share) are left out; the old versions it saw are counted, never named.
-// active are the current memories and vw the Viewer SubagentStart judged the role lines by.
-func taskRecall(s *memory.Store, cfg config.Config, active []memory.Memory, vw memory.Viewer, pl place.Place, task string, coreIDs []string, inj *Injection) string {
-	byID, _, by := candidatesOf(active, vw, pl, Options{}, coreIDs)
+func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string, coreIDs []string, inj *Injection) string {
 	th := taskThresholds(cfg)
-	// 위임 글의 낱말은 한 번만 풀고, 찾기는 위에서 읽은 기억을 그대로 쓴다.
-	search, err := s.TaskSearchOf(task)
-	if err != nil || len(search.Words) < max(minRecallWords, th.minWords) {
-		return ""
+	byID := map[string]memory.Memory{}
+	seats := map[string]bool{} // 로컬의 주제 자리: 클라우드의 같은 자리는 싣지 않는다
+	var found []memory.RecallHit
+	searches, founds := make([]memory.TaskSearch, len(from)), make([][]memory.RecallHit, len(from))
+	var stores []*memory.Store
+	for i, t := range from {
+		stores = append(stores, t.s)
+		mine, out, by := candidatesOf(t.active, t.vw, pl, Options{}, coreIDs)
+		for id, m := range by.Known {
+			if why := out[id]; i == 0 && m.Topic != "" && (why == "" || why == "session_rule") {
+				seats[m.TopicSeat()] = true
+			}
+		}
+		// 위임 글의 낱말은 한 번만 풀고, 찾기는 위에서 읽은 기억을 그대로 쓴다.
+		search, err := t.s.TaskSearchOf(task)
+		if err != nil || len(search.Words) < max(minRecallWords, th.minWords) || len(t.active) == 0 {
+			continue
+		}
+		hits, err := t.s.TaskSearchHits(search, by.Known) // 위임 회상과 옛 판 셈이 같이 쓴다(같은 찾기를 두 번 돌리지 않는다)
+		if err != nil {
+			continue
+		}
+		for id, m := range mine {
+			if i == 0 || m.Topic == "" || !seats[m.TopicSeat()] {
+				byID[id] = m
+			}
+		}
+		searches[i], founds[i] = search, hits
+		found = append(found, hits...)
 	}
-	found, err := s.TaskSearchHits(search, by.Known) // 위임 회상과 옛 판 셈이 같이 쓴다(같은 찾기를 두 번 돌리지 않는다)
-	if err != nil {
-		return ""
-	}
+	s := from[0].s
 	hits := recallHitsOf(s, cfg, th, pl, task, found, byID, nil, nil)
 	if len(hits) > maxTaskRecall {
 		hits = hits[:maxTaskRecall]
@@ -142,10 +189,16 @@ func taskRecall(s *memory.Store, cfg config.Config, active []memory.Memory, vw m
 	for i, h := range hits {
 		hitIDs[i] = h.Memory.ID
 	}
-	conflicts := newConflictReader(s, hitIDs, pl)
+	conflicts := conflictsIn(stores, hitIDs, pl)
 	head := taskRecallHead + "\n"
 	oldLine := ""
-	if n := oldVersions(s, th, vw, pl, search, found); n > 0 {
+	n := 0
+	for i, t := range from {
+		if len(searches[i].Words) > 0 {
+			n += oldVersions(t.s, th, t.vw, pl, searches[i], founds[i])
+		}
+	}
+	if n > 0 {
 		oldLine = fmt.Sprintf("- 옛 판 %d개 뺌 — 낡거나 대체된 판이라 따르지 않는다\n", n)
 	}
 	type entry struct {

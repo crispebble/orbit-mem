@@ -197,7 +197,7 @@ func TestN2_옛_묶음을_읽은_훅의_다시_만들기가_원장_자리를_옮
 	}
 	SessionBundle(s, cfg, folder(here), "claude", "A") // 훅 1: 다시 만들어 저장한다
 	editAs(t, s, keep.ID, "다른 세션이 나중에 고친 본문", aiB)
-	if _, rebuilt := rebuildBundle(s, cfg, folder(here), "claude", "A", first.MemoryIDs, nil); !rebuilt {
+	if _, rebuilt := rebuildBundle(s, cfg, folder(here), "claude", "A", first.MemoryIDs, nil, bundleForm{limit: MaxSessionStartRunes}); !rebuilt {
 		t.Fatal("훅 2의 다시 만들기가 일어나야 한다(저장은 못 한다)")
 	}
 	p := PromptInjectionFor(s, cfg, folder(here), "배포 순서가 어떻게 되지", "claude", "A", Options{NewsOnly: true})

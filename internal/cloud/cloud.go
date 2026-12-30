@@ -24,6 +24,9 @@ import (
 // syncEvery is how old the last sync may be before a hook starts another.
 const syncEvery = time.Minute
 
+// tidyEvery is how often a sync drops the session state of old sessions from the replica.
+const tidyEvery = 24 * time.Hour
+
 // Dir is the cloud folder of one orbit-mem home.
 type Dir string
 
@@ -71,6 +74,7 @@ type State struct {
 	At    int64  `json:"at"`              // 마지막으로 해 본 때
 	OK    int64  `json:"ok,omitempty"`    // 마지막으로 다 받은 때
 	Error string `json:"error,omitempty"` // 마지막에 실패한 까닭(Problem…)
+	Tidy  int64  `json:"tidy,omitempty"`  // 마지막으로 끝난 세션의 표시를 치운 때
 }
 
 // Problems of a State: those a person has to do something about, and the rest.
@@ -181,16 +185,21 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 	if err != nil || !ok {
 		return Synced{}, err
 	}
-	did, err := d.pull(ctx, a.Client())
 	st := d.State()
+	tidy := time.Since(time.UnixMilli(st.Tidy)) > tidyEvery
+	did, err := d.pull(ctx, a.Client(), tidy)
 	st.At, st.Error = time.Now().UnixMilli(), problemOf(err)
 	if err == nil {
 		st.OK = st.At
+		if tidy {
+			st.Tidy = st.At
+		}
 	}
 	return did, errors.Join(err, d.writeJSON(d.state(), st))
 }
 
-func (d Dir) pull(ctx context.Context, c Client) (Synced, error) {
+// pull takes the changes to the end; tidy also drops the session state of old sessions.
+func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
 	var did Synced
 	s, err := memory.Open(d.DB())
 	if err != nil {
@@ -216,6 +225,9 @@ func (d Dir) pull(ctx context.Context, c Client) (Synced, error) {
 		}
 		did.Changes += len(page.Items)
 		if !page.More {
+			if tidy {
+				return did, s.PruneReplica()
+			}
 			return did, nil
 		}
 	}

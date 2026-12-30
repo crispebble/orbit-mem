@@ -488,3 +488,10 @@ func freshTx(tx *sql.Tx, items []ChangedRows, more bool) error {
 	_, err = tx.Exec(`DELETE FROM meta WHERE key=?`, metaReplicaFresh)
 	return err
 }
+
+// PruneReplica removes the session state (bundles, marks) of sessions nothing was written for in SessionStateDays: a
+// replica has no daily tidy of its own, and its memories are the original's to keep or remove.
+func (s *Store) PruneReplica() error {
+	_, err := s.pruneMarks(SessionStateDays)
+	return errors.Join(err, s.PruneSessionState(SessionStateDays))
+}

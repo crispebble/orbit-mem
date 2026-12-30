@@ -64,9 +64,14 @@ type changesTold struct {
 //
 // With the recall off no memory is put in, and no notice of them is told. The lines that do not depend on it, of old
 // records about to be removed and of the cleanup, come last in this order.
-func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, session string) ([]string, noticeTold) {
+//
+// Of the cloud space only the first two are told: its old records and its cleanup are the server's.
+func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, session string, cloud bool) ([]string, noticeTold) {
 	var told noticeTold
 	if cfg.RecallMode() == config.RecallOff {
+		if cloud {
+			return nil, told
+		}
 		return ownLines(s, cfg, nil, &told), told
 	}
 	var lines []string
@@ -101,6 +106,9 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 			note = fmt.Sprintf(reviewHeldFormat, len(dueHeld), heldIDs(dueHeld))
 		}
 		lines = append(lines, fmt.Sprintf(reviewNoticeFormat, due, note))
+	}
+	if cloud {
+		return lines, told
 	}
 	return ownLines(s, cfg, lines, &told), told
 }

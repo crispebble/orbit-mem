@@ -298,7 +298,7 @@ type recallRoom struct {
 	budget    int
 	now       time.Time
 	byID      map[string]memory.Memory
-	conflicts conflictReader
+	conflicts conflictReaders
 }
 
 // sureTier is the sure lines of a request.
@@ -387,6 +387,12 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 	return b.String(), ids, used
 }
 
+// recallStore is a store the request is looked for in beside the first, and what the caller read of it.
+type recallStore struct {
+	s  *memory.Store
+	by memory.RecallBy
+}
+
 // planRecall is the work recall of a request (B1, 설계 5.1 5단계, 계획 T11b) in two tiers under one heading. The
 // sure tier: at most maxRecallLines lines in rank order of the memories that pass both thresholds (floorOf), a
 // domain's memories as one line that counts its signals and says how to find them, and under the first memory
@@ -403,7 +409,9 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 // by (candidatesAt) scores the memories by meaning. One with a usable vector is judged by its combined score alone
 // (sureCombined, candidateCombined), and may fill a line the candidate tier has left (eligibleOf); every other is
 // judged as if there were no vectors at all.
-func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int) recallPlan {
+//
+// more are the other stores looked in for the request; byID, pl and se are then those of all of them.
+func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place.Place, prompt string, byID map[string]memory.Memory, se recallSession, limit int, more ...recallStore) recallPlan {
 	skip := map[string]bool{}
 	for _, ids := range []map[string]bool{se.told, se.named} {
 		for id := range ids {
@@ -414,6 +422,13 @@ func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place
 	th.mean = by
 	gate := candidateGateOf(cfg)
 	found := th.found(s, prompt)
+	stores := []*memory.Store{s}
+	for _, o := range more {
+		of := th
+		of.mean = o.by
+		found = append(found, of.found(o.s, prompt)...)
+		stores = append(stores, o.s)
+	}
 	all := sureHits(th, found, byID, se.held)
 	var kept []memory.RecallHit
 	p := recallPlan{passed: map[string]bool{}, found: found, gate: gate}
@@ -460,7 +475,7 @@ func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place
 			}
 		}
 	}
-	room.conflicts = newConflictReader(s, ids, pl)
+	room.conflicts = conflictsIn(stores, ids, pl)
 	p.sure = room.sureOf(items)
 	p.spare = room.budget - p.sure.used
 	first := p.sure

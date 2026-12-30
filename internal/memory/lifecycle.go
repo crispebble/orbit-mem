@@ -193,6 +193,15 @@ func topicKeyOf(scope, project, kind, topic string) string {
 	return scope + "\x00" + KindGroup(kind) + "\x00" + topic
 }
 
+// TopicSeat names the place a memory of a topic takes, the same in every DB: two memories of one seat say the same
+// thing at different times. "" for a memory without a topic.
+func (m Memory) TopicSeat() string {
+	if m.Topic == "" {
+		return ""
+	}
+	return topicKeyOf(m.Scope, m.Project, m.Kind, m.Topic)
+}
+
 // Superseding is the newer memory of m's topic that recall serves instead of
 // m, or "" when m is the current value or has no topic.
 func (h TopicHeads) Superseding(m Memory) string {
