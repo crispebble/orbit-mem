@@ -189,6 +189,28 @@ func TestCleanURL(t *testing.T) {
 	}
 }
 
+// 주소 규칙을 함께 쓰기 전(0.28.0)과 같이 받고 거절하며, 받은 주소는 적은 꼴 그대로 준다.
+func TestCleanURL_대문자와_기본_포트와_IPv6(t *testing.T) {
+	for in, want := range map[string]string{
+		"HTTPS://Mem.Example.com:443/Mem": "https://Mem.Example.com:443/Mem", "http://127.0.0.1:80": "http://127.0.0.1:80",
+		"HTTP://localhost/x/": "http://localhost/x", "http://[::ffff:127.0.0.1]:1": "http://[::ffff:127.0.0.1]:1",
+		"https://[2001:db8::1]:8377": "https://[2001:db8::1]:8377",
+	} {
+		if got, err := CleanURL(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for in, want := range map[string]error{
+		"http://LOCALHOST:8377": ErrNotHTTPS, "http://LocalHost": ErrNotHTTPS, "http://[::1%25lo0]:1": ErrNotHTTPS,
+		"http://[2001:db8::1]:8377": ErrNotHTTPS, "http://0.0.0.0:8377": ErrNotHTTPS, "http://203.0.113.10": ErrNotHTTPS,
+		"http://u@localhost": ErrAddress, "https://a.b/#x": ErrAddress,
+	} {
+		if got, err := CleanURL(in); !errors.Is(err, want) {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+}
+
 // 서버가 아닌 것이 답하거나 다른 곳으로 넘겨도 토큰은 그 주소 밖으로 나가지 않는다.
 func TestClient_넘기는_곳으로_토큰을_보내지_않는다(t *testing.T) {
 	testtier.Heavy(t, "localhost 서버")

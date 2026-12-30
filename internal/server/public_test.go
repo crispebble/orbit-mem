@@ -55,3 +55,32 @@ func TestPublicURL_Host는_기본_포트를_빼고_글자_그대로_견준다(t 
 		}
 	}
 }
+
+// http를 거절하는 것은 주소를 읽는 곳이 아니라 ParsePublicURL이다.
+func TestPublicURL_대문자_localhost와_IPv6(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://LocalHost:8377": "http://localhost:8377", "https://[2001:DB8::1]:443": "https://[2001:db8::1]",
+		"http://[::ffff:127.0.0.1]": "http://[::ffff:127.0.0.1]",
+	} {
+		if got, err := ParsePublicURL(in); err != nil || got.String() != want {
+			t.Errorf("%q: %v %v, 바라는 것 %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"http://[2001:db8::1]:8377", "http://203.0.113.10", "http://[::1%25lo0]:8377"} {
+		if got, err := ParsePublicURL(in); err == nil {
+			t.Errorf("%q를 받았다: %v", in, got)
+		}
+	}
+}
+
+// 허락 화면의 「이 컴퓨터」 판단은 zone이 붙은 루프백도 전처럼 자기 컴퓨터로 본다.
+func TestLoopback_허락_화면의_자기_컴퓨터(t *testing.T) {
+	for host, want := range map[string]bool{
+		"localhost": true, "LocalHost": true, "127.0.0.1": true, "::1": true, "::1%lo0": true,
+		"localhost%x": false, "mem.example.com": false, "192.168.0.10": false,
+	} {
+		if got := loopback(host); got != want {
+			t.Errorf("%q: %v", host, got)
+		}
+	}
+}
