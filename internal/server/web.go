@@ -36,23 +36,32 @@ var pageFiles embed.FS
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
 	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "problem"} {
-		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/"+name+".html"))
+		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
 }()
 
 // view is what a template gets. Data is the page's own.
 type view struct {
-	Lang   i18n.Lang
-	Title  string
-	Notice []string // 한 일이나 앞 화면의 알림
-	Error  string
-	Field  string // Error가 가리키는 칸. 비면 폼 전체의 것
-	Data   any
+	Lang    i18n.Lang
+	Page    string // 템플릿의 이름. show가 적는다
+	Title   string
+	User    string   // 로그인한 사람. 있으면 로그아웃 버튼이 있다
+	Drawing drawing  // 화면 옆의 그림
+	Notice  []string // 한 일이나 앞 화면의 알림
+	Error   string
+	Field   string // Error가 가리키는 칸. 비면 폼 전체의 것
+	Data    any
 }
 
 // T is the text of key in the language of the page.
 func (v *view) T(key string, args ...any) string { return i18n.TIn(v.Lang, key, args...) }
+
+// Around is the text of key cut where its %s is, for a page that marks what goes there.
+func (v *view) Around(key string) [2]string {
+	before, after, _ := strings.Cut(v.T(key, "\x00"), "\x00")
+	return [2]string{before, after}
+}
 
 func newView(r *http.Request, title string) *view {
 	v := &view{Lang: pageLang(r.Header.Get("Accept-Language"))}
@@ -181,6 +190,7 @@ func (s *Server) clearCookie(w http.ResponseWriter) {
 
 // show answers with the page name. It is made whole before it is sent: a page that fails half way is not.
 func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
+	v.Page = name
 	var b bytes.Buffer
 	if err := pageTemplates[name].ExecuteTemplate(&b, "layout", v); err != nil {
 		s.log.Printf("page %s: %v", name, err)
@@ -198,6 +208,7 @@ type problemData struct{ Back bool }
 func (s *Server) showProblem(w http.ResponseWriter, r *http.Request, status int, key string) {
 	v := newView(r, "web.problem.title")
 	v.Error = v.T(key)
+	v.Drawing.Link = linkNone
 	v.Data = problemData{Back: status != http.StatusMisdirectedRequest} // 다른 Host에서의 링크는 다시 그 Host로 간다
 	s.show(w, status, "problem", v)
 }

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -546,6 +547,11 @@ func cmdForget(a *app, args []string) error {
 			fmt.Fprintln(preview, i18n.T("cli.forget.item_missing", id))
 		}
 		mine = append(mine, id)
+	}
+	if len(theirs) > 0 { // 지우지 못할 것을 확인해 달라고 묻지 않는다
+		if err := mustWrite(context.Background(), cloudDir()); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(preview, i18n.T("cli.forget.kept"))
 	if !*yes {

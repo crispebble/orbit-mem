@@ -1,13 +1,13 @@
 {{define "main"}}<h1>{{.T "web.login.title"}}</h1>
 {{template "notices" .}}
 <form method="post" action="/login">
-{{if and .Error (not .Field)}}{{template "error" .}}{{end}}
+{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <label for="user">{{.T "web.field.user"}}</label>
 <input id="user" name="user" value="{{.Data.Name}}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
 <label for="password">{{.T "web.field.password"}}</label>
 <input id="password" type="password" name="password" autocomplete="current-password" required{{if eq .Field "password"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
 {{if eq .Field "password"}}{{template "error" .}}{{end}}
-<button class="primary wide">{{.T "web.login.submit"}}</button>
+<div class="actions"><button class="primary">{{.T "web.login.submit"}}</button></div>
 </form>
-<p class="aside"><a class="link" href="/password">{{.T "web.login.to_password"}}</a></p>
+<p class="aside"><a href="/password">{{.T "web.login.to_password"}}</a></p>
 {{end}}

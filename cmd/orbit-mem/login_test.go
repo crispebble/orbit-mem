@@ -863,7 +863,7 @@ func TestLogin_늦게_붙인_코드는_시간이_지났을_수_있다고_한다(
 	waitLimit(t, 20*time.Second)
 	s := startLogin(t, c.url, "--no-browser")
 	address := s.address(t, c)
-	if got := s.errOut.String(); !strings.Contains(got, "within 5 minutes of pressing Connect") {
+	if got := s.errOut.String(); !strings.Contains(got, "within 5 minutes of pressing Allow") {
 		t.Errorf("%s", got)
 	}
 	back := (&browse{}).agree(t, address)

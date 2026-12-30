@@ -7,10 +7,16 @@
 <title>{{if .Error}}{{.T "web.error_title"}} {{end}}{{.Title}} · orbit-mem</title>
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="page-{{.Page}}">
+<header class="stage">
+<svg class="lines" viewBox="-300 -300 600 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle r="236"/><circle r="318"/><circle r="406"/></svg>
+<div class="top">
+<p class="brand"><svg viewBox="-166 -166 332 332" aria-hidden="true">{{template "mark"}}</svg>orbit-mem</p>
+{{if .User}}<form class="account" method="post" action="/logout"><span>{{.User}}</span><button>{{.T "web.list.logout"}}</button></form>
+{{end}}</div>
+{{template "drawing" .}}</header>
 <main>
-<p class="brand">orbit-mem</p>
-<div class="card">
+<div class="column">
 {{template "main" .}}
 </div>
 </main>
@@ -20,4 +26,9 @@
 
 {{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{range .Notice}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
 
+{{/* 이름이 같은 연결을 가릴 수 있게 하는 줄 */}}
+{{define "facts"}}<p class="meta">{{.Data.Kind}}, {{.Data.Access}}, {{if .Data.When}}<time datetime="{{.Data.Machine}}" title="{{.Data.Exact}}">{{.T "web.list.used" .Data.When}}</time>{{else}}{{.T "web.list.unused"}}{{end}}</p>{{end}}
+
+{{/* 칸의 오류는 그 칸 아래에, 폼 전체의 오류는 폼 맨 위에 둔다 */}}
 {{define "error"}}<p class="error" id="form-error" role="alert">{{.Error}}</p>{{end}}
+{{define "form-error"}}<p class="error whole" id="form-error" role="alert">{{.Error}}</p>{{end}}

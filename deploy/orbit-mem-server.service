@@ -5,6 +5,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# 로그인 화면을 열려면 공개 주소를 준다. 이 파일은 올릴 때 덮으므로 `sudo systemctl edit orbit-mem-server`에 적는다.
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/local/bin/orbit-mem-server serve --public-url https://mem.example.com
 ExecStart=/usr/local/bin/orbit-mem-server serve
 Environment=ORBIT_SERVER_DATA=/var/lib/orbit-mem-server
 User=orbit-mem

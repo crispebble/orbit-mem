@@ -1,0 +1,25 @@
+# 이미 웹 서버가 있는 컴퓨터에 orbit-mem-server만 띄운다. 127.0.0.1:8377에서만 듣는다. 쓰는 법: docs/server.md
+#   echo 'ORBIT_DOMAIN=mem.example.com' > deploy/.env
+#   docker compose -f deploy/compose.behind-proxy.yaml up -d --build
+# deploy/.env와 데이터 볼륨(orbit-mem_data)은 compose.yaml과 같다.
+#
+# 앞의 웹 서버가 할 일:
+#   - ORBIT_DOMAIN의 https를 맡아 http://127.0.0.1:8377로 넘긴다
+#   - Host를 바꾸지 않는다. 다르면 로그인 화면이 421로 답한다
+#   - X-Forwarded-For에 손님의 주소를 스스로 적는다. 손님이 보낸 값을 그대로 넘기지 않는다
+# 서버는 사설 주소(Docker를 거친 앞단)에서 온 요청이면 X-Forwarded-For의 마지막 값을 손님의 주소로 보고 주소별로
+# 시도를 제한한다. 값이 없으면 모두가 한 주소로 세어지고, 손님이 8377에 바로 닿으면 적어 보낸 값을 믿게 된다.
+# 웹 서버도 컨테이너라 127.0.0.1에 닿지 못하면, 그 컨테이너를 orbit-mem_default 네트워크에 붙이고
+# orbit-mem-server:8377로 넘긴다.
+name: orbit-mem
+
+services:
+  orbit-mem-server:
+    extends:
+      file: compose.yaml
+      service: orbit-mem-server
+    ports:
+      - "127.0.0.1:8377:8377"
+
+volumes:
+  data:

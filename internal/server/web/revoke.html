@@ -1,13 +1,12 @@
-{{define "main"}}<h1>{{.T "web.revoke.title"}}</h1>
-<p class="name subject" id="subject">{{.Data.Name}}</p>
-<p class="meta">{{.Data.Kind}} · {{.Data.Access}}</p>
+{{define "main"}}<h1 id="subject">{{.T "web.revoke.ask" .Data.Name}}</h1>
+{{template "facts" .}}
 {{if .Data.App}}<p class="lead">{{.T "web.revoke.app"}}</p>
 {{else}}<p class="lead">{{.T "web.revoke.device"}}</p>
-<p class="warning">{{.T "web.revoke.copy_stays"}}</p>
+<p class="lead"><strong>{{.T "web.revoke.copy_stays"}}</strong></p>
 {{end}}<form method="post" action="/connections/{{.Data.ID}}/revoke">
 <div class="actions">
 <a class="button" href="/connections">{{.T "web.cancel"}}</a>
-<button class="danger solid" aria-describedby="subject">{{.T "web.revoke.submit"}}</button>
+<button class="danger" aria-describedby="subject">{{.T "web.revoke.submit"}}</button>
 </div>
 </form>
 {{end}}

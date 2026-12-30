@@ -941,6 +941,8 @@ func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut,
 	defer sp.close()
 	if refused && sp != nil {
 		sp.ReadOnly = true
+	} else {
+		sp.confirm()
 	}
 	remote := sp != nil && sp.Broken == nil && !sp.ReadOnly && sp.takes(scope) && !h.savedHere(in.IdempotencyKey)
 	if sp != nil && sp.Broken != nil { // 어디에 둘지 모른다

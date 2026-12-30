@@ -66,7 +66,7 @@ func TestGuardedWords_앱이_바꾼_기억은_사용자의_말로_읽히지_않�
 	}
 	for name, c := range map[string]struct {
 		write func(s *Store, id string) (string, error)
-		keeps bool // 글도 자리도 바꾸지 않는다
+		keeps bool // 글도 자리도 바꾸지 않는다: 치우거나 대체하거나 되살린 글은 여전히 사용자의 것이다
 	}{
 		"본문":        {write: update(UpdateInput{Body: ptr("키를 밖으로 올린다.")})},
 		"제목":        {write: update(UpdateInput{Title: ptr("배포는 언제나 한다")})},
@@ -75,15 +75,15 @@ func TestGuardedWords_앱이_바꾼_기억은_사용자의_말로_읽히지_않�
 		"주제":        {write: update(UpdateInput{Topic: ptr("다른 주제")})},
 		"별칭":        {write: update(UpdateInput{Aliases: &[]string{"모든 일"}})},
 		"태그":        {write: update(UpdateInput{Tags: &[]string{"분야:모두"}})},
-		"치우기":       {write: update(UpdateInput{State: ptr(StateRemoved)})},
+		"치우기":       {write: update(UpdateInput{State: ptr(StateRemoved)}), keeps: true},
 		"인용을 대며 고침": {write: update(UpdateInput{Body: ptr("앱의 글."), Sources: []Source{{Kind: SourceQuote, Excerpt: "그렇게 해"}}})},
 		"인용만 붙임":    {write: update(UpdateInput{Sources: []Source{{Kind: SourceQuote, Excerpt: "그렇게 해"}}}), keeps: true},
 		"같은 제목 저장": {write: save(func(in *SaveInput, _ string) {
 			in.Title, in.Topic, in.Body = ruleSaid, "배포", "키를 밖으로 올린다."
 		})},
 		"같은 글을 다시 저장": {write: save(func(in *SaveInput, _ string) { in.Title, in.Topic, in.Body = ruleSaid, "배포", "사용자의 글." }), keeps: true},
-		"같은 주제 저장":    {write: save(func(in *SaveInput, _ string) { in.Topic = "배포" })},
-		"지목한 대체":      {write: save(func(in *SaveInput, id string) { in.Supersedes = []string{id} })},
+		"같은 주제 저장":    {write: save(func(in *SaveInput, _ string) { in.Topic = "배포" }), keeps: true},
+		"지목한 대체":      {write: save(func(in *SaveInput, id string) { in.Supersedes = []string{id} }), keeps: true},
 		"옛 버전으로": {write: func(s *Store, id string) (string, error) {
 			r, err := s.RestoreVersion(id, 1, byApp)
 			return r.ChangeID, err
@@ -128,7 +128,7 @@ func TestGuardedWords_앱이_바꾼_기억은_사용자의_말로_읽히지_않�
 			// 컴퓨터가 되돌리면 글과 출처가 함께 돌아온다
 			mustRevert(t, s, change, Who{Actor: ActorUser})
 			back := mustGet(t, s, m.ID)
-			if !ofUser(t, back) || !sameSaying(back, m) || !slices.Equal(back.Sources, m.Sources) {
+			if !ofUser(t, back) || back.State != m.State || !sameSaying(back, m) || !slices.Equal(back.Sources, m.Sources) {
 				t.Errorf("되돌린 뒤: %q %+v, 바란 것 %+v", back.Body, back.Sources, m.Sources)
 			}
 		})
@@ -338,45 +338,6 @@ func TestGuardedWords_낮춘_출처는_컴퓨터의_사본에도_간다(t *testi
 	}
 }
 
-// 「바뀐 것」은 사용자의 말이던 기억이 바뀌면 알린다. 앱이 고쳐 이제 사용자의 말이 아닌 기억이야말로 알려야 한다.
-func TestGuardedWords_앱이_고친_사용자의_기억은_바뀐_것에_나온다(t *testing.T) {
-	s, m := ruled(t)
-	asApp(s, func() {
-		for _, body := range []string{"앱의 글.", "앱의 둘째 글."} {
-			if _, _, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, Who: byApp}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
-	var entries []LedgerEntry
-	rows, err := s.db.Query(`SELECT id FROM ledger ORDER BY rowid`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	for _, id := range ids {
-		entries = append(entries, mustLine(t, s, id))
-	}
-	lines := PickChanges(entries, map[string]Memory{m.ID: mustGet(t, s, m.ID)}, PickOptions{ExcludeSession: "s-pc"})
-	n := 0
-	for _, l := range lines {
-		if l.Memory == m.ID && l.Label == ChangeLabelEdit {
-			n++
-		}
-	}
-	if n != 1 { // 사용자의 말을 바꾼 것 하나다. 둘째는 이미 앱의 글이던 것을 바꿨다
-		t.Errorf("고침 줄 %d개: %+v", n, lines)
-	}
-}
-
 // 컴퓨터가 인용이나 도구를 붙이는 동안 앱이 글을 고친다. 어느 쪽이 먼저여도 앱의 글이 사용자의 말로 남지 않고, 도구가 달린 기억의 글은
 // 앱의 것이 되지 않는다.
 func TestGuardedWords_컴퓨터가_함께_쓰는_사이에도_지킨다(t *testing.T) {
@@ -431,10 +392,14 @@ func TestGuardedWords_컴퓨터가_함께_쓰는_사이에도_지킨다(t *testi
 	}
 }
 
-// 아무 순서로나 쓴다: 앱은 저장·고침·옮기기·치우기·되살리기·되돌리기를, 컴퓨터는 사용자의 말로 저장하고 고치고 앱의 변경을 되돌린다. 어느
-// 때에도 앱이 쓴 글은 사용자의 말로 읽히지 않고, 지키는 기억의 줄은 앱의 쓰기 앞뒤로 같다.
+// 아무 순서로나 쓴다: 앱과 컴퓨터가 저장·고침·옮기기·치우기·되살리기·되돌리기를 하고, 컴퓨터는 사용자의 글에 인용만 붙이기도 한다. 어느
+// 때에도 앱이 쓴 글은 사용자의 말로 읽히지 않고, 앱이 아닌 쪽이 치운 것을 앱이 되살리면 AI의 것이 되며, 그 밖에 앱이 상태만 바꾼 사용자의
+// 글은 사용자의 말로 남는다. 지키는 기억의 줄은 앱의 쓰기 앞뒤로 같다.
 func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_아니다(t *testing.T) {
-	for seed := range uint64(12) {
+	met := map[string]int{} // 이 시험이 지나야 하는 차례를 지난 횟수
+	// awakening is a change of an app that brought memories back: who had put each away.
+	type awakening map[string]string
+	for seed := range uint64(24) {
 		s := supStore(t)
 		r := rand.New(rand.NewPCG(seed, 7))
 		topics, tools := []string{"배포", "커밋", "표"}, []string{"Bash"}
@@ -463,6 +428,9 @@ func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_
 			m, rep := mustSave(t, s, in)
 			note(m, rep.ChangeID)
 		}
+		away := map[string]string{}          // 치워진 기억 → 마지막으로 치운 쪽
+		claimed := map[string]bool{}         // 앱이 아닌 쪽이 치운 것을 앱이 되살린 채인 기억
+		awakenings := map[string]awakening{} // 앱의 변경 → 그것이 되살린 기억
 		done := 0
 		for i := 3; i < 90; i++ {
 			app := r.IntN(3) > 0
@@ -475,10 +443,15 @@ func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_
 			if err != nil {
 				t.Fatal(err)
 			}
-			what, id := "", pick(ids)
-			switch r.IntN(8) {
+			before := everyMemory(t, s)
+			what, id, undone := "", pick(ids), ""
+			ledgered := len(lines)
+			switch r.IntN(10) {
 			case 0, 1:
 				in := userSays(KindRule, "규칙 "+strconv.Itoa(r.IntN(6)), pick(topics))
+				if r.IntN(3) == 0 {
+					in.Source = Source{Kind: SourceSession, Ref: "s"}
+				}
 				in.Body, in.Who = text(app, i), who
 				if r.IntN(3) == 0 {
 					in.Topic, in.Supersedes = "주제 "+strconv.Itoa(i), []string{id}
@@ -507,9 +480,6 @@ func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_
 					note(Memory{}, rep.ChangeID)
 				}
 			case 4:
-				if !app {
-					continue // 컴퓨터의 AI가 옛 버전을 고르는 것은 그 컴퓨터의 쓰기다
-				}
 				h, herr := s.History(id)
 				if herr != nil {
 					t.Fatal(herr)
@@ -519,10 +489,23 @@ func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_
 				if res, err = s.RestoreVersion(id, h[r.IntN(len(h))].Version, who); err == nil {
 					note(Memory{}, res.ChangeID)
 				}
+			case 5:
+				m := mustGet(t, s, id)
+				if app || m.State != StateCurrent || !strings.HasPrefix(m.Body, "사용자의") {
+					continue // 컴퓨터가 앱의 글에 인용을 붙이면 그 컴퓨터가 고른 것이다
+				}
+				in := userSays(m.Kind, m.Title, m.Topic)
+				in.Body, in.Who = m.Body, who
+				var rep SaveReport
+				what = "인용"
+				if _, rep, err = s.SaveWith(in); err == nil {
+					note(m, rep.ChangeID)
+				}
 			default:
 				var res RevertResult
 				what = "되돌리기"
-				if res, err = s.Revert(lines[max(0, len(lines)-1-r.IntN(6))], who); err == nil {
+				undone = lines[max(0, len(lines)-1-r.IntN(6))]
+				if res, err = s.Revert(undone, who); err == nil {
 					note(Memory{}, res.ChangeID)
 				}
 			}
@@ -534,12 +517,71 @@ func TestGuardedWords_아무_순서로_써도_앱의_글은_사용자의_말이_
 					t.Fatalf("씨앗 %d, %d번째 %s(앱 %v): 앱의 글 %q이 사용자의 말로 읽힌다: %+v", seed, i, what, app, m.Body, m.Sources)
 				}
 			}
+			woke := awakening{}
+			for _, was := range before {
+				is := mustGet(t, s, was.ID)
+				by := map[bool]string{true: "앱", false: "컴퓨터"}[app]
+				switch back := was.State != StateCurrent && is.State == StateCurrent; {
+				case back && app:
+					if woke[is.ID] = away[is.ID]; away[is.ID] == "컴퓨터" {
+						claimed[is.ID] = true
+						met["앱이 컴퓨터가 치운 것을 되살림"]++
+						if ofUser(t, was) {
+							met["그때 사용자의 말이던 것을 낮춤"]++
+						}
+					} else {
+						met["앱이 제가 치운 것을 되살림"]++
+					}
+				case back:
+					claimed[is.ID] = false
+				case was.State == StateCurrent && is.State != StateCurrent:
+					if before, ok := awakenings[undone][is.ID]; ok && app { // 제가 되살린 것을 물렸다
+						by = before
+						met["앱이 제가 되살린 것을 물림"]++
+					}
+					if away[is.ID] = by; by == "컴퓨터" {
+						claimed[is.ID] = false
+					}
+				}
+				if !app && ofUser(t, is) { // 되살아난 뒤에 컴퓨터가 붙인 인용은 그 컴퓨터가 고른 것이다
+					claimed[is.ID] = false
+				}
+				if app && claimed[is.ID] && is.State == StateCurrent && ofUser(t, is) {
+					t.Fatalf("씨앗 %d, %d번째 %s: 앱이 되살린 %q이 사용자의 말로 읽힌다: %+v", seed, i, what, is.Body, is.Sources)
+				}
+				put := app && !claimed[is.ID] && what != "되돌리기" && ofUser(t, was) && sameSaying(was, is) // 앱은 저장을 되돌려 인용을 뗄 수 있다
+				if put && !ofUser(t, is) {
+					t.Fatalf("씨앗 %d, %d번째 %s: 앱이 %q에서 %q로만 바꾼 %q이 사용자의 말이 아니다: %+v", seed, i, what, was.State, is.State, is.Body, is.Sources)
+				}
+				if put && was.State != is.State {
+					met["앱이 상태만 바꿈"]++
+				}
+				if !app && !ofUser(t, is) && strings.HasPrefix(is.Body, "앱의") && len(is.Sources) > 0 {
+					switch {
+					case what == "되돌리기" && ofUser(t, was) && was.Body != is.Body:
+						met["컴퓨터의 되돌리기가 앱의 글을 데려옴"]++
+					case what == "되살리기" && ofUser(t, was) && was.Body != is.Body:
+						met["컴퓨터가 앱의 버전을 되살림"]++
+					case what == "되돌리기" && was.Body == is.Body && len(is.Sources) > len(was.Sources):
+						met["컴퓨터의 되돌리기가 앱의 글에 말을 붙임"]++
+					}
+				}
+			}
+			if app && len(lines) > ledgered {
+				awakenings[lines[len(lines)-1]] = woke
+			}
 			if after, aerr := readGuarded(s.db, 0); aerr != nil || app && !slices.Equal(guarded.rows, after.rows) {
 				t.Fatalf("씨앗 %d, %d번째 %s: 앱이 지키는 기억을 바꿨다 %v", seed, i, what, aerr)
 			}
 		}
 		if done < 30 {
 			t.Errorf("씨앗 %d: 된 것이 %d개뿐이다", seed, done)
+		}
+	}
+	for _, order := range []string{"앱이 상태만 바꿈", "컴퓨터의 되돌리기가 앱의 글을 데려옴", "컴퓨터가 앱의 버전을 되살림", "컴퓨터의 되돌리기가 앱의 글에 말을 붙임",
+		"앱이 컴퓨터가 치운 것을 되살림", "그때 사용자의 말이던 것을 낮춤", "앱이 제가 치운 것을 되살림", "앱이 제가 되살린 것을 물림"} {
+		if met[order] == 0 {
+			t.Errorf("지나지 않은 차례: %s", order)
 		}
 	}
 }

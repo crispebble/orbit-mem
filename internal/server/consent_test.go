@@ -52,14 +52,14 @@ func TestConsentPage_고르는_화면(t *testing.T) {
 	body := w.Body.String()
 	has(t, body, "Claude", "claude.ai", `method="post" action="/oauth/authorize"`,
 		`<input type="hidden" name="consent" value="omw_token">`, `<input type="hidden" name="state" value="a&#34;b&lt;c&gt;">`,
-		`name="name" value="claude.ai"`, `name="access" value="read" checked`, `name="access" value="write"`, "읽기 전용", "읽기와 쓰기",
-		"기억을 찾고 읽기만 합니다", "기억을 저장하고 고칠 수 있습니다", `name="decision" value="cancel"`, `name="decision" value="connect"`)
+		`name="name" value="claude.ai"`, `name="access" value="read" checked`, `name="access" value="write"`, "읽기 전용", "읽기·쓰기",
+		"기억을 검색하고 읽습니다", "기억을 저장하고 수정합니다", `name="decision" value="cancel"`, `name="decision" value="connect"`)
 	if strings.Contains(body, `name="access" value="write" checked`) || strings.Contains(body, `type="password"`) {
 		t.Error("처음 선택이 읽기가 아니거나 비밀번호 칸이 있다")
 	}
 	// 이름 칸에서 Enter를 누르면 취소가 아니라 연결이다
 	if first := strings.Index(body, `name="decision" value="connect"`); first < 0 || first > strings.Index(body, `name="decision" value="cancel"`) {
-		t.Error("첫 보내기 단추가 취소다")
+		t.Error("첫 보내기 버튼이 취소다")
 	}
 	if w.Code != 200 {
 		t.Errorf("%d", w.Code)

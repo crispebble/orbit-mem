@@ -125,7 +125,12 @@ type Accounts struct {
 
 	hashes   *hasher // logins.go
 	attempts limiter // 주소마다. logins.go
+	renamed  int     // Renamed
 }
+
+// Renamed is how many accounts the upgrade that opened a gave a number behind their name, because another account had the
+// same name in the form of this version: 0 when nothing was upgraded.
+func (a *Accounts) Renamed() int { return a.renamed }
 
 // User is a person with an account.
 type User struct {
@@ -276,7 +281,11 @@ func UpgradeAccounts(dir string) (*Accounts, error) {
 	if err := errors.Join(err, old.Close()); err != nil {
 		return nil, i18n.Errorf("server.err.upgrade", err)
 	}
-	return OpenAccounts(dir)
+	a, err = OpenAccounts(dir)
+	if err == nil {
+		a.renamed = old.renamed
+	}
+	return a, err
 }
 
 // upgrade brings a, the server.db of dir, from version 1 to this one.
@@ -291,23 +300,31 @@ func (a *Accounts) upgrade(dir string) error {
 	if err := a.copyBeforeUpgrade(copies); err != nil {
 		return err
 	}
-	return a.inTx(func(tx *sql.Tx) error {
+	var renamed int
+	err := a.inTx(func(tx *sql.Tx) error {
 		if v, err := accountsVersionOf(tx); err != nil || v != 1 {
 			return err
 		}
 		if _, err := tx.Exec(upgradeFrom1 + accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion)); err != nil {
 			return err
 		}
-		return a.renameAccounts(tx)
+		var err error
+		renamed, err = a.renameAccounts(tx)
+		return err
 	})
+	if err == nil {
+		a.renamed = renamed
+	}
+	return err
 }
 
 // renameAccounts gives every account the name_key of this version. Of accounts that have one name then, the oldest keeps it
-// and each other gets the first of "name 2", "name 3" and so on that no account has, which the audit notes.
-func (a *Accounts) renameAccounts(tx *sql.Tx) error {
+// and each other gets the first of "name 2", "name 3" and so on that no account has, which the audit notes. It gives how
+// many got one.
+func (a *Accounts) renameAccounts(tx *sql.Tx) (int, error) {
 	rows, err := tx.Query(`SELECT id, name FROM users ORDER BY created_at, id`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rows.Close()
 	type account struct{ id, name string }
@@ -316,7 +333,7 @@ func (a *Accounts) renameAccounts(tx *sql.Tx) error {
 	for rows.Next() {
 		var u account
 		if err := rows.Scan(&u.id, &u.name); err != nil {
-			return err
+			return 0, err
 		}
 		if key := nameKey(u.name); taken[key] {
 			move = append(move, u)
@@ -326,7 +343,7 @@ func (a *Accounts) renameAccounts(tx *sql.Tx) error {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	for _, u := range move { // 제 이름을 가진 계정을 모두 안 뒤에 고른다: 남의 「이름 2」를 가져가지 않는다
 		name := u.name
@@ -336,19 +353,19 @@ func (a *Accounts) renameAccounts(tx *sql.Tx) error {
 		taken[nameKey(name)] = true
 		keep = append(keep, account{u.id, name})
 		if err := a.note(tx, u.id, "", auditUserRenamed); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// 고치는 도중에 아직 고치지 않은 줄의 옛 값과 겹치지 않게 먼저 모두 비켜 둔다. 이름에는 제어 문자가 없다(cleanName).
 	if _, err := tx.Exec(`UPDATE users SET name_key=char(1)||id`); err != nil {
-		return err
+		return 0, err
 	}
 	for _, u := range keep {
 		if _, err := tx.Exec(`UPDATE users SET name=?, name_key=? WHERE id=?`, u.name, nameKey(u.name), u.id); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(move), nil
 }
 
 // copyBeforeUpgrade keeps a copy of a as it is at version 1. VACUUM INTO does not run in a transaction, so another process

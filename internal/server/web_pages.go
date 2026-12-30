@@ -129,10 +129,11 @@ type connectionView struct {
 	Kind, Access string // 화면의 글
 	App, Writes  bool
 	When         string // 마지막 사용. 끊은 연결이면 끊은 때
+	Exact        string // When을 시각까지
 	Machine      string // When의 datetime
 }
 
-func (v *view) connection(d Device) connectionView {
+func (v *view) connection(d Device, now time.Time) connectionView {
 	c := connectionView{ID: d.ID, Name: d.Name, App: d.Kind == KindApp, Writes: d.Access.allows(AccessWrite),
 		Kind: v.T("web.kind.device"), Access: v.T("web.access.read")}
 	if c.App {
@@ -147,15 +148,44 @@ func (v *view) connection(d Device) connectionView {
 	}
 	if at != 0 {
 		t := time.UnixMilli(at).Local()
-		c.When, c.Machine = t.Format(v.T("web.date_layout")), t.Format(time.RFC3339)
+		c.When, c.Exact, c.Machine = v.ago(t, now), t.Format(v.T("web.time_layout")), t.Format(time.RFC3339)
 	}
 	return c
 }
+
+// ago says when at was: how long before now when it is within a week, else the day.
+func (v *view) ago(at, now time.Time) string {
+	switch past := now.Sub(at); {
+	case past < time.Minute:
+		return v.T("web.ago.now")
+	case past < time.Hour:
+		return v.T("web.ago.minutes", int(past/time.Minute))
+	case past < 24*time.Hour:
+		return v.T("web.ago.hours", int(past/time.Hour))
+	case past < 7*24*time.Hour:
+		return v.T("web.ago.days", int(past/(24*time.Hour)))
+	default:
+		return at.Format(v.T("web.date_layout"))
+	}
+}
+
+// about makes v the page of one connection: its data, and the drawing with link.
+func (v *view) about(c connectionView, link string) {
+	n := nodeOf(c)
+	v.Data, v.Drawing = c, drawing{Link: link, One: &n}
+}
+
+// Node is c in the drawing: the list has the same sign for it.
+func (c connectionView) Node() node { return nodeOf(c) }
 
 type listData struct{ Active, Ended []connectionView }
 
 // connections is the list: the connection used last first, the ended ones apart.
 func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity) {
+	u, ok := s.signedIn(w, r) // 이름을 보이려고 다시 읽는다
+	if !ok {
+		return
+	}
 	ds, err := s.accounts.Devices(id.User)
 	if err != nil {
 		s.showServerError(w, r, err)
@@ -168,7 +198,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 	notice, about := r.URL.Query().Get("notice"), r.URL.Query().Get("id")
 	var data listData
 	for _, d := range ds {
-		c := v.connection(d)
+		c := v.connection(d, s.accounts.Now())
 		if d.ID == about {
 			v.listNotice(notice, d, c)
 		}
@@ -178,7 +208,7 @@ func (s *Server) connections(w http.ResponseWriter, r *http.Request, id Identity
 			data.Active = append(data.Active, c)
 		}
 	}
-	v.Data = data
+	v.User, v.Data, v.Drawing = u.Name, data, drawConnections(data.Active)
 	s.show(w, http.StatusOK, "connections", v)
 }
 
@@ -230,7 +260,7 @@ func (s *Server) accessPage(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	v := newView(r, "web.access.title")
-	v.Data = v.connection(d)
+	v.about(v.connection(d, s.accounts.Now()), linkWrite)
 	s.show(w, http.StatusOK, "access", v)
 }
 
@@ -252,7 +282,7 @@ func (s *Server) changeAccessPage(w http.ResponseWriter, r *http.Request, id Ide
 			return
 		}
 		v := newView(r, "web.access.title")
-		v.Data = v.connection(d)
+		v.about(v.connection(d, s.accounts.Now()), linkWrite)
 		status, ok := v.refuse(w.Header(), err)
 		if !ok {
 			s.showServerError(w, r, err)
@@ -272,7 +302,7 @@ func (s *Server) revokePage(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	v := newView(r, "web.revoke.title")
-	v.Data = v.connection(d)
+	v.about(v.connection(d, s.accounts.Now()), linkEnded)
 	s.show(w, http.StatusOK, "revoke", v)
 }
 

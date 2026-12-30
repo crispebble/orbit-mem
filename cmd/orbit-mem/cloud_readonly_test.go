@@ -80,11 +80,11 @@ func TestCloudReadOnly_막_읽기_전용이_된_컴퓨터의_저장은_이_기�
 	if sent := c.requests(); !strings.Contains(sent, cloudapi.PathCall) {
 		t.Errorf("서버에 묻지 않았다: %s", sent)
 	}
-	// 알게 된 뒤에는 서버에 보내지 않는다
+	// 알게 된 뒤에는 서버에 기억을 보내지 않는다: 아직 읽기 전용인지만 묻는다
 	if out := mustSave(t, tl, cloudWork("알고 난 뒤의 사실")); out.Space != mcpserver.SpaceDevice {
 		t.Errorf("%+v", out)
 	}
-	if sent := c.requests(); sent != "" {
+	if sent := c.requests(); sent != cloudapi.PathDevices+" " {
 		t.Errorf("읽기 전용인데 보냈다: %s", sent)
 	}
 	if st := statusOf(t); st.Access != cloudapi.AccessRead || !st.Choice.Personal || len(st.Choice.Scopes) != 1 {

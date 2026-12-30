@@ -33,6 +33,7 @@ var consentFields = []string{"user", "password", "decision", "name", "access"}
 type consentPage struct {
 	App      string     // 연결하려는 것의 이름
 	ReturnTo string     // 돌아갈 주소. 부르는 쪽이 믿는 앱의 것인지 이미 확인한 것
+	Computer bool       // orbit-mem이 설치된 컴퓨터의 로그인. 아니면 앱이다
 	Name     string     // 고칠 수 있는 연결 이름
 	Access   Access     // 골라 둔 권한. 비면 읽기
 	Hidden   url.Values // 폼이 그대로 돌려줄 값. consentFields의 이름은 빠진다
@@ -42,6 +43,7 @@ type consentData struct {
 	consentPage
 	Login, Writes bool
 	Where, User   string
+	Returns       string // Where로 돌아간다고 알리는 글의 키
 	Own           bool   // 사람의 컴퓨터로 돌아간다
 	Action        string // 폼을 보내는 길
 }
@@ -66,6 +68,19 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request, d consentData, 
 	d.Action = consentPath
 	v := newView(r, "web.consent.title")
 	d.Where, d.Own = v.returnPlace(d.ReturnTo)
+	d.Returns = "web.consent.returns"
+	if d.Own {
+		d.Returns = "web.consent.returns_computer"
+	}
+	shown := connectionView{Name: d.App, App: !d.Computer}
+	if d.Computer && d.Name != "" {
+		shown.Name = d.Name
+	}
+	link := linkChoose
+	if d.Login {
+		link = linkNone
+	}
+	v.about(shown, link)
 	v.Data = d
 	s.showForm(w, r, "consent", v, err)
 }
@@ -89,17 +104,24 @@ func (v *view) returnPlace(to string) (place string, own bool) {
 	return u.Hostname(), false
 }
 
-// ending is how a request for a connection ended, as the page that leads back to the app says it.
-type ending struct{ title, next string }
+// ending is how a request for a connection ended, as the page that leads back says it.
+type ending struct{ title, next, computerNext, back, link string }
 
 var (
-	endAllowed   = ending{"web.return.allowed", "web.return.allowed_next"}
-	endCancelled = ending{"web.return.cancelled", "web.return.cancelled_next"}
-	endRefused   = ending{"web.return.refused", "web.return.refused_next"}
+	endAllowed   = ending{"web.return.allowed", "web.return.allowed_next", "web.return.allowed_next_computer", "web.return.back", ""}
+	endCancelled = ending{"web.return.cancelled", "web.return.cancelled_next", "web.return.cancelled_next_computer", "web.return.back", linkNone}
+	endRefused   = ending{"web.return.refused", "web.return.refused_next", "web.return.refused_next_computer", "web.return.back", linkNone}
 )
+
+// ofComputer is e as the login of a computer hears it: it goes back to the computer and its terminal, not to an app.
+func (e ending) ofComputer() ending {
+	e.next, e.back = e.computerNext, "web.return.back_computer"
+	return e
+}
 
 type returnData struct {
 	Next string
+	Back string            // 링크의 글
 	Link template.HTMLAttr // 돌아갈 주소의 href
 }
 
@@ -108,8 +130,9 @@ type returnData struct {
 // all that follows "url=" as the address when it does not begin with a quote.
 func (s *Server) showReturn(w http.ResponseWriter, r *http.Request, to string, e ending) {
 	v := newView(r, e.title)
+	v.Drawing.Link = e.link
 	// 템플릿에 주소로 넘기면 따옴표와 괄호를 %로 바꿔 다른 주소가 된다. 그래서 속성을 여기서 만든다
-	v.Data = returnData{Next: v.T(e.next), Link: template.HTMLAttr(`href="` + html.EscapeString(to) + `"`)}
+	v.Data = returnData{Next: v.T(e.next), Back: v.T(e.back), Link: template.HTMLAttr(`href="` + html.EscapeString(to) + `"`)}
 	w.Header().Set("Refresh", "0; url="+to)
 	s.show(w, http.StatusOK, "return", v)
 }

@@ -246,6 +246,9 @@ func (s *Server) sendBack(w http.ResponseWriter, r *http.Request, q asked, e end
 	}
 	to += sep + answer.Encode()
 	if r.Method == http.MethodPost {
+		if q.app.ID == cloudapi.LoginClient {
+			e = e.ofComputer()
+		}
 		s.showReturn(w, r, to, e)
 		return
 	}
@@ -261,6 +264,7 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, q asked, e ending)
 func (q asked) page() consentPage {
 	p := consentPage{App: q.app.Name, ReturnTo: q.get("redirect_uri"), Name: q.app.Name, Access: AccessRead, Hidden: maps.Clone(q.values)}
 	if q.app.ID == cloudapi.LoginClient {
+		p.Computer = true
 		p.Name, _ = cleanName(q.get("device_name")) // 쓸 수 없는 이름이면 사람이 적는다
 	}
 	return p

@@ -10,6 +10,8 @@ ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /orbit-mem-server ./cmd/orbit-mem-server
 
 FROM alpine:3.22
+# TZ로 고른 시간대를 서버와 date가 함께 쓴다. Go에 시간대 자료를 넣는 방법(time/tzdata)은 date에 닿지 않는다.
+RUN apk add --no-cache tzdata
 RUN adduser -D -H -u 10001 orbit && install -d -o orbit -g orbit -m 0700 /data
 COPY --from=build /orbit-mem-server /usr/local/bin/orbit-mem-server
 USER orbit

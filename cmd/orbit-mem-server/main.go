@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -277,9 +278,13 @@ func cmdUserList(a *app, s *server.Accounts, o options, _ []string) error {
 		return a.say(o, nil, i18n.T("server.user.none"))
 	}
 	for _, u := range us {
-		line := i18n.T("server.user.line", u.Name, u.Devices, when(u.CreatedAt))
+		count := i18n.T("server.user.connections", u.Devices)
+		if u.Devices == 1 {
+			count = i18n.T("server.user.connection_one")
+		}
+		line := i18n.T("server.user.line", u.Name, count, when(u.CreatedAt))
 		if u.Disabled {
-			line = i18n.T("server.user.line_disabled", u.Name, u.Devices, when(u.CreatedAt))
+			line = i18n.T("server.user.line_disabled", u.Name, count, when(u.CreatedAt))
 		}
 		if err := a.say(o, nil, line); err != nil {
 			return err
@@ -366,8 +371,16 @@ func cmdDeviceRevoke(a *app, s *server.Accounts, o options, args []string) error
 	if err != nil {
 		return err
 	}
+	ds, err := s.Devices(u.ID)
+	if err != nil {
+		return err
+	}
 	if err := s.Revoke(u.ID, args[1]); err != nil {
 		return err
 	}
-	return a.say(o, map[string]string{"revoked": args[1]}, i18n.T("server.device.revoked", args[1]))
+	text := i18n.T("server.device.revoked", args[1])
+	if slices.ContainsFunc(ds, func(d server.Device) bool { return d.ID == args[1] && d.Kind == server.KindDevice }) {
+		text = i18n.T("server.device.revoked_computer", args[1]) // 사본은 컴퓨터에만 있다
+	}
+	return a.say(o, map[string]string{"revoked": args[1]}, text)
 }

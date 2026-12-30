@@ -47,7 +47,9 @@ func keyHash(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// sentKeys are the keys kept for the connection device that are not too old.
+// sentKeys are the keys kept for the connection device that are not too old. A file that says nothing that can be read, as
+// one left empty by a power loss, holds none: an error here would refuse every save with a key until the connection is
+// ended. One that cannot be opened is an error, as its keys may still be there.
 func (d Dir) sentKeys(device string) ([]sentKey, error) {
 	b, err := os.ReadFile(d.sentPath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -57,10 +59,7 @@ func (d Dir) sentKeys(device string) ([]sentKey, error) {
 		return nil, err
 	}
 	var f sentFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, err
-	}
-	if f.Device != device {
+	if json.Unmarshal(b, &f) != nil || f.Device != device {
 		return nil, nil
 	}
 	old := time.Now().Add(-sentFor).UnixMilli()

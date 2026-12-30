@@ -1,4 +1,4 @@
 {{define "main"}}<h1>{{.T "web.problem.title"}}</h1>
-<p class="error" role="alert">{{.Error}}</p>
-{{if .Data.Back}}<p class="aside"><a class="button wide" href="/connections">{{.T "web.problem.back"}}</a></p>
+<p class="lead" role="alert">{{.Error}}</p>
+{{if .Data.Back}}<div class="actions"><a class="button" href="/connections">{{.T "web.problem.back"}}</a></div>
 {{end}}{{end}}
