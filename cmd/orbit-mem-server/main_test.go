@@ -26,9 +26,15 @@ type run struct {
 
 func runner(t *testing.T, env map[string]string) func(args ...string) run {
 	t.Helper()
+	return typing(t, env, strings.NewReader(""))
+}
+
+// typing is runner of a person who answers what a command asks with what is read from in.
+func typing(t *testing.T, env map[string]string, in io.Reader) func(args ...string) run {
+	t.Helper()
 	return func(args ...string) run {
 		var out, errs bytes.Buffer
-		a := &app{stdout: &out, stderr: &errs, getenv: func(k string) string { return env[k] }}
+		a := &app{stdin: in, stdout: &out, stderr: &errs, getenv: func(k string) string { return env[k] }}
 		code := a.main(args)
 		return run{code, out.String(), errs.String()}
 	}
@@ -38,6 +44,7 @@ func TestServerCLI_계정을_만들고_기기를_끊는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	dir := t.TempDir()
 	do := runner(t, map[string]string{dataEnv: dir, "ORBIT_LANG": "ko"})
+	do("user", "add", "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	r := do("user", "add", "하영", "--json")
 	var made codeOut
 	if err := json.Unmarshal([]byte(r.out), &made); r.code != 0 || err != nil || made.Code == "" {

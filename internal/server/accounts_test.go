@@ -143,6 +143,7 @@ func TestConnect_같은_코드를_함께_써도_기기는_하나다(t *testing.T
 
 func TestAccounts_끊은_기기와_멈춘_계정은_거절된다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	ha, min := addUser(t, a, "하영"), addUser(t, a, "민")
 	t1, d1 := connect(t, a, ha.ID, "노트북")
 	t2, _ := connect(t, a, ha.ID, "데스크톱")

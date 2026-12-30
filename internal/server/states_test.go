@@ -93,6 +93,7 @@ func third[A, B any](_ A, _ B, err error) error { return err }
 
 func TestSetDisabled_중지하면_웹_로그인과_쓰지_않은_코드가_끝나고_연결은_남는다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u, other := userWith(t, a, "하영", goodPassword), userWith(t, a, "민", goodPassword)
 	list, theirs := session(t, a, "하영", goodPassword), session(t, a, "민", goodPassword)
 	token, _ := connect(t, a, u.ID, "노트북")
@@ -156,7 +157,7 @@ func TestSetDisabled_승인을_기다리는_계정은_바꾸지_않는다(t *tes
 
 // 상태를 적는 곳이 흩어지면 그때 끝나야 할 로그인과 마지막 관리자 규칙을 빠뜨린다.
 func TestSource_상태는_한_곳에서만_적는다(t *testing.T) {
-	checkWrites(t, "state", "setState", "upgradeFrom2")
+	checkWrites(t, "state", "setState", "insertUser", "upgradeFrom2") // insertUser는 새 계정의 처음 상태
 }
 
 // checkWrites goes through the source for the SQL that writes column of users, and says where it is written outside the

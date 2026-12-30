@@ -38,8 +38,10 @@ import (
 
 const (
 	passwordCodeLife = 30 * time.Minute
-	listLife         = 12 * time.Hour
-	consentLife      = 10 * time.Minute
+	// firstPasswordLife is passwordCodeLife of an account without a password: 만든 사람이 링크를 전하고, 받은 사람이 열 때까지다.
+	firstPasswordLife = 24 * time.Hour
+	listLife          = 12 * time.Hour
+	consentLife       = 10 * time.Minute
 
 	attemptsPerMinute = 10 // 주소 하나의 로그인, 권한 올리기, 비밀번호 코드를 합친 수
 	maxFailures       = 5  // 이만큼 틀리면 막는다
@@ -205,31 +207,44 @@ orbit-mem orbitmem orbitmem1 orbit-mem1 orbitmemory`) {
 }()
 
 // NewPasswordCode makes a code with which the person of an account sets its password, good once and until the time it
-// gives. The code made before it ends.
-func (a *Accounts) NewPasswordCode(user string) (string, time.Time, error) {
-	code, err := randomCode()
+// gives: a day for an account without a password, 30 minutes for one that has one. The code made before it ends.
+func (a *Accounts) NewPasswordCode(user string) (code string, until time.Time, err error) {
+	err = a.inTx(func(tx *sql.Tx) error {
+		code, until, err = a.passwordCode(tx, user)
+		return err
+	})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	now := a.Now()
-	until := now.Add(passwordCodeLife)
-	if err := a.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM password_codes WHERE user_id=? OR expires_at<=?`, user, now.UnixMilli()); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`INSERT INTO password_codes(code_hash, user_id, expires_at) SELECT ?, id, ? FROM users WHERE id=? AND state='active'`,
-			hashOf(code), until.UnixMilli(), user)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, ErrNoUser)
-		}
-		return a.note(tx, user, "", auditPasswordCode)
-	}); err != nil {
-		return "", time.Time{}, err
+	return code, until, nil
+}
+
+func (a *Accounts) passwordCode(tx *sql.Tx, user string) (string, time.Time, error) {
+	none := func(err error) (string, time.Time, error) { return "", time.Time{}, err }
+	code, err := randomCode()
+	if err != nil {
+		return none(err)
 	}
-	return shownCode(code), until, nil
+	var has bool
+	err = tx.QueryRow(`SELECT password_hash<>'' FROM users WHERE id=? AND state='active'`, user).Scan(&has)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none(ErrNoUser)
+	}
+	if err != nil {
+		return none(err)
+	}
+	now, life := a.Now(), firstPasswordLife
+	if has {
+		life = passwordCodeLife
+	}
+	until := now.Add(life)
+	if _, err := tx.Exec(`DELETE FROM password_codes WHERE user_id=? OR expires_at<=?`, user, now.UnixMilli()); err != nil {
+		return none(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO password_codes(code_hash, user_id, expires_at) VALUES(?,?,?)`, hashOf(code), user, until.UnixMilli()); err != nil {
+		return none(err)
+	}
+	return shownCode(code), until, a.note(tx, user, "", auditPasswordCode)
 }
 
 // SetPassword uses code to give its account a new password. Every web session of the account ends and it is no longer
@@ -241,20 +256,23 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 	if !a.attempts.allow(address) {
 		return ErrTooMany
 	}
-	name, err := a.passwordCodeName(hashOf(cleanCode(code)))
-	if err != nil {
+	name, err := a.passwordCodeName(code)
+	if err != nil && !errors.Is(err, ErrBadPasswordCode) { // 규칙에 맞지 않는 비밀번호를 먼저 알린다: 코드가 틀린 것은 해시 자리에서 다시 본다
 		return err
 	}
 	if password, err = newPassword(name, password); err != nil {
 		return err
 	}
-	hash, err := a.newHash(hashOf(cleanCode(code)), password)
+	hash, err := a.newHash(password, func() error {
+		_, err := a.passwordCodeName(code)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	return a.inTx(func(tx *sql.Tx) error {
 		now := a.Now().UnixMilli()
-		var user, name string
+		var user string
 		err := tx.QueryRow(`UPDATE password_codes SET used_at=? WHERE code_hash=? AND used_at=0 AND expires_at>?
 			AND user_id IN (SELECT id FROM users WHERE state='active') RETURNING user_id`, now, hashOf(cleanCode(code)), now).Scan(&user)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -263,57 +281,95 @@ func (a *Accounts) SetPassword(code, password, address string, revokeAll bool) e
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
-			return err
-		}
-		for _, table := range []string{"web_sessions", "auth_codes"} {
-			if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
-			return err
-		}
 		if revokeAll {
 			if err := a.revokeAll(tx, user); err != nil {
 				return err
 			}
 		}
-		return a.note(tx, user, "", auditPasswordSet)
+		return a.putPassword(tx, user, hash, "")
 	})
 }
 
-// passwordCodeName is the name of the account whose password a code sets, "" when the code is not good now.
-func (a *Accounts) passwordCodeName(codeHash string) (name string, err error) {
+// passwordCodeName is the name of the account whose password code sets, or ErrBadPasswordCode when it is not good now.
+func (a *Accounts) passwordCodeName(code string) (name string, err error) {
 	err = a.db.QueryRow(`SELECT u.name FROM password_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=? AND c.used_at=0 AND c.expires_at>?`,
-		codeHash, a.Now().UnixMilli()).Scan(&name)
+		hashOf(cleanCode(code)), a.Now().UnixMilli()).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", ErrBadPasswordCode
 	}
 	return name, err
 }
 
-// newHash is the hash of password for the account of a code that is good now. The code is looked at first so that a wrong
-// one costs no hash; what decides is the use of it later.
-func (a *Accounts) newHash(codeHash, password string) (string, error) {
+// newHash is the hash of password, from newPassword, that is kept. ready is asked once it is its turn, so that what cannot
+// be done any more costs no hash; what decides is the transaction later.
+func (a *Accounts) newHash(password string, ready func() error) (string, error) {
 	release, err := a.hashes.take()
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	var good bool
-	if err := a.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM password_codes WHERE code_hash=? AND used_at=0 AND expires_at>?)`,
-		codeHash, a.Now().UnixMilli()).Scan(&good); err != nil {
+	if err := ready(); err != nil {
 		return "", err
-	}
-	if !good {
-		return "", ErrBadPasswordCode
 	}
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
 	return phc(salt, a.hashes.derive([]byte(password), salt)), nil
+}
+
+// ChangePassword gives the account of the web session token (StartSession) a new password, for whoever knows the one it has
+// now, which counts and refuses as Login does (ErrBadLogin, ErrTooMany, ErrBusy); address is the same. The other web sessions
+// of the account end, with every password code and consent code that was made for it; this one and the connections go on.
+// ErrBadPassword and ErrNoSession. Nothing was changed when an error is given, also when the password or the session changed
+// meanwhile.
+func (a *Accounts) ChangePassword(token, now, password, address string) error {
+	u, err := a.Session(token)
+	if err != nil {
+		return err
+	}
+	if password, err = newPassword(u.Name, password); err != nil { // 새것이 규칙에 맞지 않으면 지금 것을 틀렸다고 세지 않는다
+		return err
+	}
+	got, err := a.checkPassword(nameKey(u.Name), now, address)
+	if err != nil {
+		return err
+	}
+	hash, err := a.newHash(password, func() error { return nil })
+	if err != nil {
+		return err
+	}
+	return a.inTx(func(tx *sql.Tx) error {
+		u, err := a.sessionUser(tx, token)
+		if err != nil {
+			return err
+		}
+		if err := stillChecked(tx, u.ID, got.checked); err != nil {
+			return err
+		}
+		return a.putPassword(tx, u.ID, hash, token)
+	})
+}
+
+// putPassword keeps hash as the password of user, and ends what came from the one before: every web session but that of the
+// token keep, every password code and every consent code. It unlocks the logins.
+func (a *Accounts) putPassword(tx *sql.Tx, user, hash, keep string) error {
+	var name string
+	if err := tx.QueryRow(`UPDATE users SET password_hash=? WHERE id=? RETURNING name_key`, hash, user).Scan(&name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM web_sessions WHERE user_id=? AND token_hash<>?`, user, hashOf(keep)); err != nil {
+		return err
+	}
+	for _, table := range []string{"password_codes", "auth_codes"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id=?`, user); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM login_failures WHERE name_key=?`, hashOf(name)); err != nil {
+		return err
+	}
+	return a.note(tx, user, "", auditPasswordSet)
 }
 
 // Login is the account called name when password is its password, for StartSession or StartConsent. Everything else is

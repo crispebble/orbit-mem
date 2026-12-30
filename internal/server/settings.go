@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -69,6 +70,26 @@ const (
 
 // Settings are the settings as they are now.
 func (a *Accounts) Settings() (Settings, error) { return readSettings(a.db) }
+
+// LimitOf is how many bytes the memories of the account user may take: 0, no limit, for an admin. ErrNoUser
+// for an account that is not there; the 0 that comes with an error says nothing.
+func (a *Accounts) LimitOf(user string) (int64, error) {
+	s, err := a.Settings()
+	if err != nil {
+		return 0, err
+	}
+	var admin bool
+	err = a.db.QueryRow(`SELECT admin FROM users WHERE id=?`, user).Scan(&admin)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrNoUser
+	case err != nil:
+		return 0, err
+	case admin:
+		return 0, nil
+	}
+	return s.MaxBytes, nil
+}
 
 func readSettings(q interface {
 	Query(query string, args ...any) (*sql.Rows, error)
@@ -173,11 +194,9 @@ func upgradeSettings(tx *sql.Tx, largest int64) error {
 	if err := putSetting(tx, keySignup, string(SignupClosed)); err != nil {
 		return err
 	}
-	var accounts bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM users)`).Scan(&accounts); err != nil {
+	if accounts, err := hasUsers(tx); err != nil {
 		return err
-	}
-	if accounts { // 이 표시가 없으면 켜기 전에 user add를 한 새 서버와 가릴 수 없다
+	} else if accounts { // 이 표시가 없으면 켜기 전에 user add를 한 새 서버와 가릴 수 없다
 		if err := putSetting(tx, keyAddressFrom, "none"); err != nil {
 			return err
 		}

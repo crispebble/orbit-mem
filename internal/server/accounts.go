@@ -40,7 +40,8 @@ import (
 //       허락 코드, 앱이나 컴퓨터의 토큰: Redeem, Refresh, EndToken(grants.go). 가진 것 자체가 증거라 권한은 보지 않는다. 읽기
 //       전용인 연결도 스스로 갱신하고 끝낼 수 있다.
 //       이름과 비밀번호, 비밀번호 코드: Login과 그 User를 받는 StartSession, StartConsent, 그리고 SetPassword(logins.go).
-//       웹 로그인: ChangeAccess, EndConnection, EndSession(logins.go), Allow(grants.go).
+//       웹 로그인: ChangeAccess, EndConnection, EndSession, ChangePassword(logins.go), Allow(grants.go).
+//       관리자의 웹 로그인: admin.go에서 토큰을 받는 것.
 //     바꾸는 메서드 가운데 계정 id만 받는 것은 부른 쪽을 확인하지 않으므로 서버의 명령만 쓴다.
 //   - 계정이 들어올 수 있는지는 users.state 하나가 정한다. 로그인, 토큰, 코드를 보는 질의는 모두 state='active'를 본다: 승인을
 //     기다리는 계정과 멈춘 계정이 한 조건에서 막힌다. 상태는 setState만 바꾸고, 멈출 때 웹 로그인과 쓰지 않은 코드를 함께 지운다.
@@ -106,6 +107,11 @@ const (
 	auditGrantReused   = "grant.reused"   // 쓴 코드나 갱신 토큰이 다시 와서 연결을 끊었다
 	auditPasswordCode  = "password.code"
 	auditPasswordSet   = "password.set"
+	auditUserApproved  = "user.approved"
+	auditUserDenied    = "user.denied"  // 누구였는지는 적지 않는다: 그 계정의 줄을 모두 지웠다
+	auditUserDeleted   = "user.deleted" // 위와 같다
+	auditAdminOn       = "admin.on"
+	auditAdminOff      = "admin.off"
 )
 
 // Errors of Accounts.
@@ -129,6 +135,7 @@ var (
 // Accounts is server.db.
 type Accounts struct {
 	db  *sql.DB
+	dir string // 데이터 폴더. 계정을 지울 때 기억의 폴더도 지운다(admin.go)
 	Now func() time.Time
 
 	hashes   *hasher // logins.go
@@ -232,11 +239,11 @@ type Identity struct {
 // older version (ErrOldAccounts): a server of that version may be running on it and would not keep the accesses. The
 // server opens it with UpgradeAccounts.
 func OpenAccounts(dir string) (*Accounts, error) {
-	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)")
+	db, err := sqlitedb.Open(filepath.Join(dir, "server.db"), 5*time.Second, "foreign_keys(1)", "secure_delete(1)") // 지운 계정의 이름이 파일의 빈 곳에 남지 않는다
 	if err != nil {
 		return nil, err
 	}
-	a := &Accounts{db: db, Now: time.Now, hashes: newHasher()}
+	a := &Accounts{db: db, dir: dir, Now: time.Now, hashes: newHasher()}
 	a.attempts = limiter{max: attemptsPerMinute, window: time.Minute, now: func() time.Time { return a.Now() }}
 	if err := a.inTx(func(tx *sql.Tx) error {
 		v, err := accountsVersionOf(tx)
@@ -274,6 +281,9 @@ func OpenAccounts(dir string) (*Accounts, error) {
 //
 // 되돌리기: 서버를 멈추고 server.db와 -wal, -shm을 치운 뒤 사본을 server.db로 놓는다. 옛 서버는 새 버전을 열지 않는다. 사본 뒤에
 // 만든 계정과 연결은 사라진다.
+
+// upgradeCopyPrefix begins the names of the copies upgrade keeps.
+const upgradeCopyPrefix = "before-accounts-"
 
 // upgradeWait is how long UpgradeAccounts waits for another process that is copying or upgrading now.
 var upgradeWait = backupWait
@@ -462,7 +472,7 @@ func (a *Accounts) copyBeforeUpgrade(dir string, from int) error {
 	if err := errors.Join(err, copied.Close()); err != nil || v != from {
 		return err
 	}
-	base := filepath.Join(dir, fmt.Sprintf("before-accounts-%d-%s", accountsVersion, a.Now().Format("20060102T150405")))
+	base := filepath.Join(dir, fmt.Sprintf("%s%d-%s", upgradeCopyPrefix, accountsVersion, a.Now().Format("20060102T150405")))
 	for n := 1; ; n++ {
 		dst := base + ".sqlite"
 		if n > 1 {
@@ -562,27 +572,26 @@ func nameKey(name string) string {
 	return norm.NFC.String(strings.ToLower(norm.NFC.String(strings.TrimSpace(name))))
 }
 
-// AddUser makes an account and its personal space.
+// AddUser makes an account and its personal space. The first account of a server is an admin.
 func (a *Accounts) AddUser(name string) (User, error) {
-	name, err := cleanName(name)
+	u, err := a.newUser(name)
 	if err != nil {
 		return User{}, err
 	}
-	u := User{ID: memory.NewID("u-"), Name: name, Space: memory.NewID("s-"), CreatedAt: a.Now().UnixMilli(), State: StateActive}
-	return u, a.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`INSERT INTO users(id, name, name_key, created_at) VALUES(?,?,?,?) ON CONFLICT(name_key) DO NOTHING`,
-			u.ID, name, nameKey(name), u.CreatedAt)
+	if err := a.inTx(func(tx *sql.Tx) error {
+		some, err := hasUsers(tx)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, ErrUserExists)
-		}
-		if _, err := tx.Exec(`INSERT INTO spaces(id, owner, kind, created_at) VALUES(?,?,?,?)`, u.Space, u.ID, spacePersonal, u.CreatedAt); err != nil {
+		if err := a.insertUser(tx, u, ""); err != nil || some {
 			return err
 		}
-		return a.note(tx, u.ID, "", auditUserAdded)
-	})
+		u.Admin = true
+		return setAdmin(tx, u.ID, true)
+	}); err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
 
 const userQuery = `SELECT u.id, u.name, s.id, u.created_at, u.state, u.admin, u.password_hash<>'', (SELECT COUNT(*) FROM devices d WHERE d.user_id=u.id AND d.revoked_at=0)
@@ -624,7 +633,8 @@ func (a *Accounts) UserNamed(name string) (User, error) {
 
 // SetDisabled stops an account, or lets it go on; one that is so already stays as it is. While it is stopped every request of
 // it is refused. Its memories and connections stay, and work again when it goes on; its web sessions and the codes nobody used
-// end when it stops. ErrWaiting for an account that waits for approval: neither changes that. It checks no caller.
+// end when it stops. ErrWaiting for an account that waits for approval: neither changes that. ErrLastAdmin refuses to stop the
+// last admin. It checks no caller.
 func (a *Accounts) SetDisabled(user string, disabled bool) error {
 	return a.inTx(func(tx *sql.Tx) error { return a.setStopped(tx, user, disabled) })
 }
@@ -641,6 +651,14 @@ func (a *Accounts) setStopped(tx *sql.Tx, user string, stopped bool) error {
 	case stopped:
 		return a.setState(tx, user, StateStopped, auditUserDisabled)
 	}
+	// 지우다 멈춘 계정이면 기억의 폴더가 다른 이름이다. 그대로 두면 서버가 빈 기억을 새로 만들어 본래 것을 가린다.
+	var space string
+	if err := tx.QueryRow(`SELECT id FROM spaces WHERE owner=? AND kind=?`, user, spacePersonal).Scan(&space); err != nil {
+		return err
+	}
+	if _, err := putBack(a.home(space)); err != nil {
+		return err
+	}
 	return a.setState(tx, user, StateActive, auditUserEnabled)
 }
 
@@ -654,8 +672,14 @@ func stateOf(q rowQuerier, user string) (s State, err error) {
 }
 
 // setState puts the account user in the state to, which what tells the audit. Whether it may go there from where it is, the
-// caller has looked at in tx. Every change of a state is made here, so that what must end with it ends.
+// caller has looked at in tx. Every change of a state is made here, so that what must end with it ends and the last admin
+// stays (ErrLastAdmin).
 func (a *Accounts) setState(tx *sql.Tx, user string, to State, what string) error {
+	if to != StateActive {
+		if err := keepsAdmin(tx, user); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(`UPDATE users SET state=?, state_at=? WHERE id=?`, to, a.Now().UnixMilli(), user); err != nil {
 		return err
 	}

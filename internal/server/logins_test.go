@@ -168,12 +168,12 @@ func TestSetPassword_코드로_정한_비밀번호로_로그인한다(t *testing
 	login(t, a, "Min", "새로 정한 비밀번호 열다섯 글자")
 }
 
-func TestSetPassword_코드는_삼십_분_동안_한_번만_쓴다(t *testing.T) {
+func TestSetPassword_코드는_정한_시간_동안_한_번만_쓴다(t *testing.T) {
 	a, c, _ := newAccounts(t)
 	u := addUser(t, a, "하영")
 	set := func(code, password string) error { return a.SetPassword(code, password, somewhere(), false) }
 	code, until, err := a.NewPasswordCode(u.ID)
-	if err != nil || !until.Equal(c.t.Add(30*time.Minute)) {
+	if err != nil || !until.Equal(c.t.Add(24*time.Hour)) { // 비밀번호를 정한 적이 없는 계정: 받은 사람이 그날 안에 열면 된다
 		t.Fatalf("%v %v", until, err)
 	}
 	// 규칙에 맞지 않는 비밀번호는 코드를 쓰지 않는다
@@ -188,8 +188,8 @@ func TestSetPassword_코드는_삼십_분_동안_한_번만_쓴다(t *testing.T)
 		t.Errorf("두 번째: %v", err)
 	}
 	late, until, err := a.NewPasswordCode(u.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !until.Equal(c.t.Add(30*time.Minute)) { // 이미 쓰는 계정의 비밀번호를 바꾸는 코드
+		t.Fatalf("%v %v", until, err)
 	}
 	c.t = until
 	if err := set(late, wrongPassword); !errors.Is(err, ErrBadPasswordCode) { // 새 코드가 지난 코드를 지우기 전에 본다
@@ -227,6 +227,7 @@ func TestSetPassword_해시를_재는_동안_끝난_코드는_쓰지_못한다(t
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, c, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			code := passwordCode(t, a, u.ID)
 			held, let := holdHash(a)
@@ -567,6 +568,7 @@ func TestLogin_해시를_재는_동안_바뀐_것을_따른다(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, _, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			fail(t, a, "하영", maxFailures-1)
 			held, let := holdHash(a)
@@ -1043,6 +1045,7 @@ func TestChangeAccess_비밀번호를_재는_동안_바뀐_것을_따른다(t *t
 	} {
 		t.Run(what, func(t *testing.T) {
 			a, _, _ := newAccounts(t)
+			addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 			u := userWith(t, a, "하영", goodPassword)
 			list, d := session(t, a, "하영", goodPassword), readOnly(t, a, u, "노트북")
 			held, let := holdHash(a)
@@ -1201,6 +1204,7 @@ func TestConsent_함께_써도_한_번만_허락한다(t *testing.T) {
 
 func TestLogins_멈춘_계정은_웹에서_모두_거절된다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := userWith(t, a, "하영", goodPassword)
 	list, checked := session(t, a, "하영", goodPassword), login(t, a, "하영", goodPassword)
 	consent, _, err := a.StartConsent(checked, "요청")

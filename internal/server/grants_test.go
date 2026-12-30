@@ -132,6 +132,7 @@ func TestGrants_허락한_앱은_고른_권한의_연결이_된다(t *testing.T)
 
 func TestAuthenticateApp_틀리거나_끊기거나_멈춘_것은_모두_같은_오류다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := userWith(t, a, "하영", goodPassword)
 	device, _ := connect(t, a, u.ID, "노트북")
 	kept, ended := connected(t, a, "하영", appGrant(AccessWrite)), connected(t, a, "하영", appGrant(AccessWrite))
@@ -166,6 +167,7 @@ func TestAuthenticateApp_틀리거나_끊기거나_멈춘_것은_모두_같은_�
 
 func TestRedeem_허락과_다른_요청에는_코드가_통하지_않는다(t *testing.T) {
 	a, c, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := userWith(t, a, "하영", goodPassword)
 	g := appGrant(AccessRead)
 	code := allowed(t, a, "하영", g)
@@ -450,6 +452,7 @@ func TestRefresh_연결을_쓴_때로_적힌다(t *testing.T) {
 
 func TestRefresh_다른_것은_받지_않고_아무것도_바꾸지_않는다(t *testing.T) {
 	a, _, _ := newAccounts(t)
+	addUser(t, a, "관리자") // 첫 계정은 마지막 관리자라 멈출 수 없다
 	u := userWith(t, a, "하영", goodPassword)
 	device, _ := connect(t, a, u.ID, "노트북")
 	got := connected(t, a, "하영", appGrant(AccessWrite))
