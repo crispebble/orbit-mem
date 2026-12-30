@@ -179,8 +179,13 @@ func TestCleanURL(t *testing.T) {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
+	// 자기 컴퓨터가 아닌 http도 받는다: 연결하는 명령이 알리고 묻는다.
+	for _, in := range []string{"http://mem.example.com", "http://192.168.0.10:8377", "http://localhost.example.com"} {
+		if got, err := CleanURL(in); err != nil || got != in {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
 	for in, want := range map[string]error{
-		"http://mem.example.com": ErrNotHTTPS, "http://192.168.0.2:8377": ErrNotHTTPS, "http://localhost.example.com": ErrNotHTTPS,
 		"": ErrAddress, "ftp://a.b": ErrAddress, "https://": ErrAddress, "https://u:p@a.b": ErrAddress, "https://a.b/?x=1": ErrAddress,
 	} {
 		if got, err := CleanURL(in); !errors.Is(err, want) {
@@ -200,9 +205,15 @@ func TestCleanURL_대문자와_기본_포트와_IPv6(t *testing.T) {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
+	for in, want := range map[string]string{
+		"http://LOCALHOST:8377": "http://LOCALHOST:8377", "http://[2001:db8::1]:8377": "http://[2001:db8::1]:8377",
+		"http://203.0.113.10": "http://203.0.113.10",
+	} {
+		if got, err := CleanURL(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
 	for in, want := range map[string]error{
-		"http://LOCALHOST:8377": ErrNotHTTPS, "http://LocalHost": ErrNotHTTPS, "http://[::1%25lo0]:1": ErrNotHTTPS,
-		"http://[2001:db8::1]:8377": ErrNotHTTPS, "http://0.0.0.0:8377": ErrNotHTTPS, "http://203.0.113.10": ErrNotHTTPS,
 		"http://u@localhost": ErrAddress, "https://a.b/#x": ErrAddress,
 	} {
 		if got, err := CleanURL(in); !errors.Is(err, want) {
