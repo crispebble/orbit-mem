@@ -39,7 +39,7 @@ const (
 // a match) and then the title lines of the user core. The ids are in the order of the text; all of them
 // are marked shown for the subagent's own session key, and the task recall's memories that got a summary
 // memory.MarkBody too.
-func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injection {
+func SubagentStart(s *memory.Store, cfg config.Config, f place.Folder, task string) Injection {
 	var inj Injection
 	var b strings.Builder
 	if cfg.RecallMode() == config.RecallOff {
@@ -55,7 +55,7 @@ func SubagentStart(s *memory.Store, cfg config.Config, scope, task string) Injec
 	vw, _ := s.Viewer()
 	role, coreIDs := roleLines(s, vw)
 	if recall && listErr == nil {
-		b.WriteString(taskRecall(s, cfg, active, vw, at(cfg, scope), task, coreIDs, &inj))
+		b.WriteString(taskRecall(s, cfg, active, vw, place.In(f, cfg.Products), task, coreIDs, &inj))
 	}
 	if role != "" {
 		b.WriteString(role)

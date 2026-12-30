@@ -16,7 +16,7 @@ func TestTitleIDs_도구_가리킴_줄과_새_기억과_정정과_역할_제목_
 	s := store(t)
 	cfg := config.Default()
 	old := quoteRule(t, s, "응답은 한국어로 쓴다", "응답 언어")
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	later(s, time.Minute)
 	doc := quoteRule(t, s, "설계 문서는 발행 전에 검토한다", "설계 문서 발행")
 	nw, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "응답은 영어로 쓴다", Body: "영어", Topic: "응답 언어", Scope: memory.ScopeGlobal,
@@ -24,7 +24,7 @@ func TestTitleIDs_도구_가리킴_줄과_새_기억과_정정과_역할_제목_
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := PromptInjectionFor(s, cfg, here, "아무 요청", "claude", "A", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "아무 요청", "claude", "A", Options{})
 	for _, id := range []string{nw.ID, doc.ID} {
 		if !slices.Contains(p.TitleIDs, id) || !slices.Contains(p.MemoryIDs, id) {
 			t.Errorf("%s: 정정·새 기억 줄은 제목만 준 것이다: title %v ids %v\n%s", id, p.TitleIDs, p.MemoryIDs, p.Text)
@@ -37,7 +37,7 @@ func TestTitleIDs_도구_가리킴_줄과_새_기억과_정정과_역할_제목_
 	for i := 0; i < 4; i++ {
 		saveTool(t, s, fmt.Sprintf("배포 도구 규칙 %d", i), "본문", memory.ScopeGlobal, []string{"Deploy"}, true)
 	}
-	in := ToolInjection(s, cfg, here, "claude", "T", "Deploy", "")
+	in := ToolInjection(s, cfg, folder(here), "claude", "T", "Deploy", "")
 	if len(in.MemoryIDs) != 4 || !slices.Equal(in.TitleIDs, in.MemoryIDs[MaxToolMemories:]) {
 		t.Errorf("tool title %v ids %v", in.TitleIDs, in.MemoryIDs)
 	}
@@ -46,7 +46,7 @@ func TestTitleIDs_도구_가리킴_줄과_새_기억과_정정과_역할_제목_
 	if _, err := s.Pin(pinned.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	sub := SubagentStart(s, cfg, here, "")
+	sub := SubagentStart(s, cfg, folder(here), "")
 	if !slices.Equal(sub.TitleIDs, []string{pinned.ID}) {
 		t.Errorf("subagent title %v", sub.TitleIDs)
 	}
@@ -80,7 +80,7 @@ func TestRecallTitleIDs_요약이_붙은_줄만_본문을_준_것이다(t *testi
 func TestTitleIDs_위임_회상의_요약_없는_줄(t *testing.T) {
 	s := store(t)
 	save(t, s, memory.KindLesson, "결제 모듈 동시성 시험은 경합을 실제로 일으킨다", "", memory.ScopeGlobal, true)
-	inj := SubagentStart(s, config.Default(), memory.ScopeGlobal, subTask)
+	inj := SubagentStart(s, config.Default(), folder(memory.ScopeGlobal), subTask)
 	if len(inj.MemoryIDs) != 1 || !slices.Equal(inj.TitleIDs, inj.MemoryIDs) {
 		t.Errorf("title %v ids %v\n%s", inj.TitleIDs, inj.MemoryIDs, inj.Text)
 	}

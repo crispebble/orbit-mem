@@ -8,6 +8,8 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -38,6 +40,17 @@ func save(t *testing.T, s *memory.Store, kind, title, body, scope string, quote 
 
 const here = "project:github.com/me/app"
 
+// folder is the session folder where names: a folder path, resolved as the host resolves it, or a scope key.
+func folder(where string) place.Folder {
+	if where == "" || strings.HasPrefix(where, "project:") || where == memory.ScopeGlobal {
+		return place.Folder{Scope: where, Machine: place.ThisMachine()}
+	}
+	return place.FolderOf(project.Resolve(where))
+}
+
+// at is the place of a session in folder where, by the product map of cfg.
+func at(cfg config.Config, where string) place.Place { return place.In(folder(where), cfg.Products) }
+
 func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안_줄도_최근_결정_줄도_없다(t *testing.T) {
 	s := store(t)
 	save(t, s, memory.KindRule, "답은 한글 존댓말", "반말을 쓰지 않는다", memory.ScopeGlobal, true)
@@ -48,7 +61,7 @@ func TestSessionStart_핵심_밖_규칙_전문도_결정_본문도_대기_제안
 	c := save(t, s, memory.KindFact, "후보 사실", "", memory.ScopeGlobal, false)
 	s.Propose(memory.ProposalInput{Kind: memory.ProposalConfirm, Title: "확정?", MemoryIDs: []string{c.ID}})
 
-	got := SessionStart(s, config.Default(), here)
+	got := SessionStart(s, config.Default(), folder(here))
 	// 상시 핵심 밖 확정 규칙·결정의 본문은 넣지 않고 먼저 찾을 곳만 개수 없이 알린다(S3-R6, 7판 4절). 「최근 결정」 줄은 2판이 걷어냈다.
 	for _, want := range []string{wantFindLine, "memory_find"} {
 		if !strings.Contains(got, want) {
@@ -72,18 +85,18 @@ func TestSessionStart_주입_수준(t *testing.T) {
 	save(t, s, memory.KindDecision, "결정", "", memory.ScopeGlobal, true)
 	cfg := config.Default()
 	cfg.Inject = config.InjectRules
-	got := SessionStart(s, cfg, here)
+	got := SessionStart(s, cfg, folder(here))
 	if !strings.Contains(got, "규칙") || strings.Contains(got, "결정") {
 		t.Fatalf("rules level: %s", got)
 	}
 	cfg.Inject = config.InjectOff
-	if got := SessionStart(s, cfg, here); got != "" {
+	if got := SessionStart(s, cfg, folder(here)); got != "" {
 		t.Fatalf("off level: %q", got)
 	}
 }
 
 func TestSessionStart_기억이_없으면_빈_문자열(t *testing.T) {
-	if got := SessionStart(store(t), config.Default(), here); got != "" {
+	if got := SessionStart(store(t), config.Default(), folder(here)); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -92,19 +105,19 @@ func TestPrompt_강하게_맞는_기억의_제목과_id와_본문_앞부분(t *t
 	s := store(t)
 	a := save(t, s, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "본문 앞부분"+strings.Repeat("가", 300)+"끝부분", memory.ScopeGlobal, false)
 	save(t, s, memory.KindLesson, "launchd 회고 예약", "", "project:github.com/me/other", true)
-	got := Prompt(s, config.Default(), here, "codex exec를 백그라운드에서 돌렸더니 멈춰요")
+	got := Prompt(s, config.Default(), folder(here), "codex exec를 백그라운드에서 돌렸더니 멈춰요")
 	if !strings.Contains(got, a.ID) || !strings.Contains(got, a.Title) || !strings.Contains(got, "본문 앞부분") || strings.Contains(got, "끝부분") {
 		t.Fatalf("got %q", got)
 	}
-	if got := Prompt(s, config.Default(), here, "오늘 점심 뭐 먹지"); got != "" {
+	if got := Prompt(s, config.Default(), folder(here), "오늘 점심 뭐 먹지"); got != "" {
 		t.Fatalf("weak prompt: %q", got)
 	}
-	if got := Prompt(s, config.Default(), here, "launchd 회고 예약 다시"); got != "" {
+	if got := Prompt(s, config.Default(), folder(here), "launchd 회고 예약 다시"); got != "" {
 		t.Fatalf("other project leaked: %q", got)
 	}
 	cfg := config.Default()
 	cfg.Inject = config.InjectRules
-	if got := Prompt(s, cfg, here, "codex exec를 백그라운드에서 돌렸더니 멈춰요"); got != "" {
+	if got := Prompt(s, cfg, folder(here), "codex exec를 백그라운드에서 돌렸더니 멈춰요"); got != "" {
 		t.Fatalf("rules level must not add per prompt: %q", got)
 	}
 }
@@ -132,8 +145,8 @@ func TestSessionStartInjection_넣은_기억_id는_상시_핵심뿐이고_넣지
 	}
 	other := save(t, s, memory.KindRule, "다른 앱 규칙", "", "project:github.com/me/other", true)
 
-	inj := SessionStartInjection(s, rulesCfg(), here) // 요청 회상이 없는 판(inject=rules)
-	if inj.Text != SessionStart(s, rulesCfg(), here) || inj.Chars == 0 || inj.Chars > MaxSessionStartRunes {
+	inj := SessionStartInjection(s, rulesCfg(), folder(here)) // 요청 회상이 없는 판(inject=rules)
+	if inj.Text != SessionStart(s, rulesCfg(), folder(here)) || inj.Chars == 0 || inj.Chars > MaxSessionStartRunes {
 		t.Fatalf("text mismatch or too long: %d", inj.Chars)
 	}
 	if len(inj.MemoryIDs) != 1 || inj.MemoryIDs[0] != core.ID || inj.Omitted != 0 {
@@ -149,11 +162,11 @@ func TestSessionStartInjection_넣은_기억_id는_상시_핵심뿐이고_넣지
 func TestPromptInjection_넣은_기억_id(t *testing.T) {
 	s := store(t)
 	a := save(t, s, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "", memory.ScopeGlobal, false)
-	inj := PromptInjection(s, config.Default(), here, "codex exec를 백그라운드에서 돌렸더니 멈춰요")
+	inj := PromptInjection(s, config.Default(), folder(here), "codex exec를 백그라운드에서 돌렸더니 멈춰요")
 	if len(inj.MemoryIDs) != 1 || inj.MemoryIDs[0] != a.ID || inj.Chars == 0 {
 		t.Fatalf("inj = %+v", inj)
 	}
-	if inj := PromptInjection(s, config.Default(), here, "오늘 점심 뭐 먹지"); len(inj.MemoryIDs) != 0 || inj.Text != "" {
+	if inj := PromptInjection(s, config.Default(), folder(here), "오늘 점심 뭐 먹지"); len(inj.MemoryIDs) != 0 || inj.Text != "" {
 		t.Fatalf("weak = %+v", inj)
 	}
 }
@@ -167,16 +180,16 @@ func TestSessionBundle_같은_세션은_처음_묶음을_그대로_쓴다(t *tes
 		}
 	}
 	pin("첫 규칙")
-	first := SessionBundle(s, config.Default(), here, "claude", "s1")
+	first := SessionBundle(s, config.Default(), folder(here), "claude", "s1")
 	pin("세션 중에 확정된 규칙")
-	again := SessionBundle(s, config.Default(), here, "claude", "s1")
+	again := SessionBundle(s, config.Default(), folder(here), "claude", "s1")
 	if again.Text != first.Text || strings.Contains(again.Text, "세션 중에") || strings.Join(again.MemoryIDs, ",") != strings.Join(first.MemoryIDs, ",") {
 		t.Fatalf("bundle changed within the session:\n%s\n---\n%s", first.Text, again.Text)
 	}
-	if next := SessionBundle(s, config.Default(), here, "claude", "s2"); !strings.Contains(next.Text, "세션 중에 확정된 규칙") {
+	if next := SessionBundle(s, config.Default(), folder(here), "claude", "s2"); !strings.Contains(next.Text, "세션 중에 확정된 규칙") {
 		t.Fatalf("next session must see the new rule:\n%s", next.Text)
 	}
-	if none := SessionBundle(s, config.Default(), here, "claude", ""); !strings.Contains(none.Text, "세션 중에 확정된 규칙") {
+	if none := SessionBundle(s, config.Default(), folder(here), "claude", ""); !strings.Contains(none.Text, "세션 중에 확정된 규칙") {
 		t.Fatalf("no session id builds afresh")
 	}
 }
@@ -187,7 +200,7 @@ func TestPromptInjection_작업_회상은_순위대로_글자_수_안에서_묶�
 	p := save(t, s, memory.KindLesson, "launchd 예약 회고 다시 걸기 (이 앱)", "프로젝트 본문", here, false)
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallMinCoverage = 0.1, 0.1 // 순위와 길이만 본다(문턱은 TestB1_문턱_두_값의_경계)
-	inj := PromptInjection(s, cfg, here, "launchd 예약 회고를 다시 걸어야 해")
+	inj := PromptInjection(s, cfg, folder(here), "launchd 예약 회고를 다시 걸어야 해")
 	if len(inj.MemoryIDs) != 2 || inj.MemoryIDs[0] != p.ID || inj.MemoryIDs[1] != g.ID {
 		t.Fatalf("project first: %v (p=%s g=%s)\n%s", inj.MemoryIDs, p.ID, g.ID, inj.Text)
 	}
@@ -199,7 +212,7 @@ func TestPromptInjection_작업_회상은_순위대로_글자_수_안에서_묶�
 		ids = append(ids, m.ID)
 	}
 	cfg.RecallChars = 400
-	inj = PromptInjection(s3, cfg, here, "회고 예약 launchd 설정")
+	inj = PromptInjection(s3, cfg, folder(here), "회고 예약 launchd 설정")
 	if inj.Chars > 400 || len(inj.MemoryIDs) == 0 || len(inj.MemoryIDs) == 8 {
 		t.Fatalf("budget: %d chars, %d memories\n%s", inj.Chars, len(inj.MemoryIDs), inj.Text)
 	}
@@ -223,11 +236,11 @@ func TestPrompt_분야_기억은_신호로만_넣는다(t *testing.T) {
 	c := domain(memory.KindFact, "출고 마감은 매일 오후 3시", "그 뒤 주문은 다음 날 출고", "물류")
 	plain := save(t, s, memory.KindLesson, "부가세 신고 기한 질문에는 날짜를 먼저 답한다", "근거 조항은 뒤에", memory.ScopeGlobal, false)
 
-	start := SessionStart(s, config.Default(), here)
+	start := SessionStart(s, config.Default(), folder(here))
 	if strings.Contains(start, b.Title) {
 		t.Errorf("분야 규칙은 세션 시작 묶음에 넣지 않습니다:\n%s", start)
 	}
-	inj := PromptInjection(s, config.Default(), here, "부가세 신고 기한 확인해줘")
+	inj := PromptInjection(s, config.Default(), folder(here), "부가세 신고 기한 확인해줘")
 	for _, want := range []string{"- 분야 「세무」 신호 2개 · 가장 맞은 것 「" + a.Title + "」 " + a.ID + " — memory_find tags=분야:세무", plain.Title} {
 		if !strings.Contains(inj.Text, want) {
 			t.Errorf("%q가 없습니다:\n%s", want, inj.Text)
@@ -249,7 +262,7 @@ func TestPrompt_믿을_수_없는_기억은_회상_줄에_표시가_붙는다(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Prompt(s, config.Default(), here, "codex exec를 백그라운드에서 stdin 닫기")
+	got := Prompt(s, config.Default(), folder(here), "codex exec를 백그라운드에서 stdin 닫기")
 	lineOf := func(id string) string {
 		for _, l := range strings.Split(got, "\n") {
 			if strings.Contains(l, id) {
@@ -280,7 +293,7 @@ func TestTool_믿을_수_없는_기억은_도구_직전_줄에_표시가_붙는�
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := ToolInjection(s, config.Default(), here, "claude", "A", "Bash", "").Text
+	got := ToolInjection(s, config.Default(), folder(here), "claude", "A", "Bash", "").Text
 	lineOf := func(id string) string {
 		for _, l := range strings.Split(got, "\n") {
 			if strings.Contains(l, id) {
@@ -302,10 +315,10 @@ func TestPromptInjection_NewsOnly는_요청_회상을_건너뛴다(t *testing.T)
 	s := store(t)
 	save(t, s, memory.KindLesson, "codex exec를 백그라운드로 돌릴 때 stdin을 닫는다", "", memory.ScopeGlobal, false)
 	ask := "codex exec를 백그라운드에서 돌렸더니 멈춰요"
-	if inj := PromptInjectionFor(s, config.Default(), here, ask, "claude", "s1", Options{}); inj.Text == "" {
+	if inj := PromptInjectionFor(s, config.Default(), folder(here), ask, "claude", "s1", Options{}); inj.Text == "" {
 		t.Fatal("기준: 이 요청은 회상된다")
 	}
-	if inj := PromptInjectionFor(s, config.Default(), here, ask, "claude", "s2", Options{NewsOnly: true}); inj.Text != "" || len(inj.MemoryIDs) != 0 {
+	if inj := PromptInjectionFor(s, config.Default(), folder(here), ask, "claude", "s2", Options{NewsOnly: true}); inj.Text != "" || len(inj.MemoryIDs) != 0 {
 		t.Fatalf("NewsOnly = %+v", inj)
 	}
 }

@@ -72,18 +72,18 @@ func TestHeld_상시_핵심은_고정했어도_재검토일부터_묶음과_위�
 		pin(t, s, m)
 	}
 	later(s, shortDays*24*time.Hour-time.Hour) // 재검토일 전
-	there(t, "재검토일 전 묶음", SessionBundle(s, cfg, here, "claude", "A"), short, plain, ninety)
-	there(t, "재검토일 전 위임", SubagentStart(s, cfg, here, ""), short, plain, ninety)
+	there(t, "재검토일 전 묶음", SessionBundle(s, cfg, folder(here), "claude", "A"), short, plain, ninety)
+	there(t, "재검토일 전 위임", SubagentStart(s, cfg, folder(here), ""), short, plain, ninety)
 	later(s, time.Hour) // 재검토일
-	start := SessionBundle(s, cfg, here, "claude", "B")
+	start := SessionBundle(s, cfg, folder(here), "claude", "B")
 	gone(t, "재검토일의 묶음", start, short)
 	there(t, "재검토일의 묶음", start, plain, ninety)
-	sub := SubagentStart(s, cfg, here, "")
+	sub := SubagentStart(s, cfg, folder(here), "")
 	gone(t, "위임 역할 지침", sub, short)
 	there(t, "위임 역할 지침", sub, plain, ninety)
 	// 90일이 지나면 주기를 정하지 않았거나 90일인 것은 재검토 후보여도 넣는다.
 	later(s, longPast)
-	old := SessionBundle(s, cfg, here, "claude", "C")
+	old := SessionBundle(s, cfg, folder(here), "claude", "C")
 	gone(t, "90일 뒤 묶음", old, short)
 	there(t, "90일 뒤 묶음", old, plain, ninety)
 }
@@ -94,7 +94,7 @@ func TestHeld_89일_주기는_빠지고_90일_주기는_표시만_한다(t *test
 	short := heldRule(t, s, "결제 점검 창은 화요일 새벽이다", 89, "Bash")
 	long := heldRule(t, s, "결제 정산 창은 수요일 새벽이다", 90, "Bash")
 	later(s, longPast)
-	got := ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
+	got := ToolInjection(s, cfg, folder(here), "claude", "A", "Bash", "")
 	gone(t, "도구 직전", got, short)
 	if line := lineOf(got.Text, long.ID); !strings.Contains(line, reviewMark) {
 		t.Fatalf("90일 주기는 표시하고 넣습니다:\n%s", got.Text)
@@ -110,7 +110,7 @@ func TestHeld_도구_직전에는_빠진_자리를_다음_기억이_채운다(t 
 	later(s, time.Minute)
 	short := heldRule(t, s, "이번 주에는 커밋을 미룬다", shortDays, "Bash")
 	later(s, past)
-	got := ToolInjection(s, cfg, here, "claude", "A", "Bash", "")
+	got := ToolInjection(s, cfg, folder(here), "claude", "A", "Bash", "")
 	gone(t, "도구 직전", got, short)
 	there(t, "도구 직전", got, first, second) // 호출당 두 줄
 	if strings.Contains(got.Text, toolPointerHead) {
@@ -128,10 +128,10 @@ func TestHeld_요청_회상의_확실한_줄에서_빠지고_다음_기억이_�
 		later(s, time.Minute)
 	}
 	short := heldRule(t, s, "배포 창 금요일 오후 일정 임시", shortDays)
-	before := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "A", Options{})
+	before := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "A", Options{})
 	there(t, "재검토일 전 요청 회상", before, short)
 	later(s, past)
-	got := PromptInjectionFor(s, cfg, here, reviewAsk, "claude", "B", Options{})
+	got := PromptInjectionFor(s, cfg, folder(here), reviewAsk, "claude", "B", Options{})
 	gone(t, "요청 회상", got, short)
 	there(t, "요청 회상", got, plain...)
 }
@@ -143,12 +143,12 @@ func TestHeld_요청_회상의_후보_줄에서_빠진다(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "A", Options{})
+	before := PromptInjectionFor(s, config.Default(), folder(here), candidatePrompt, "claude", "A", Options{})
 	if !slices.Contains(before.CandidateIDs, short.ID) {
 		t.Fatalf("준비가 어긋났습니다: 후보 줄에 없습니다\n%s", before.Text)
 	}
 	later(s, past)
-	got := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "B", Options{})
+	got := PromptInjectionFor(s, config.Default(), folder(here), candidatePrompt, "claude", "B", Options{})
 	gone(t, "후보 줄", got, short)
 	there(t, "후보 줄", got, sure, maybe)
 }
@@ -167,11 +167,11 @@ func TestHeld_분야_줄의_개수와_대표에서_빠진다(t *testing.T) {
 	plain := save("계약 해지 통지 기한", 0)
 	short := save("계약 해지 통지 임시 유예", shortDays)
 	const ask = "계약 해지 통지 일정을 알려 줘"
-	if got := PromptInjectionFor(s, config.Default(), here, ask, "claude", "A", Options{}); !strings.Contains(got.Text, "신호 2개") {
+	if got := PromptInjectionFor(s, config.Default(), folder(here), ask, "claude", "A", Options{}); !strings.Contains(got.Text, "신호 2개") {
 		t.Fatalf("준비가 어긋났습니다:\n%s", got.Text)
 	}
 	later(s, past)
-	got := PromptInjectionFor(s, config.Default(), here, ask, "claude", "B", Options{})
+	got := PromptInjectionFor(s, config.Default(), folder(here), ask, "claude", "B", Options{})
 	gone(t, "분야 줄", got, short)
 	there(t, "분야 줄", got, plain)
 	if !strings.Contains(got.Text, "신호 1개") {
@@ -184,9 +184,9 @@ func TestHeld_위임_회상에서_빠진다(t *testing.T) {
 	plain := saveReview(t, s, reviewTitle, memory.ScopeGlobal)
 	short := heldRule(t, s, "배포 창 금요일 오후 일정 임시", shortDays)
 	const task = "배포 창 금요일 오후 일정을 확인하고 릴리스를 준비해 줘"
-	there(t, "재검토일 전 위임 회상", SubagentStart(s, config.Default(), here, task), plain, short)
+	there(t, "재검토일 전 위임 회상", SubagentStart(s, config.Default(), folder(here), task), plain, short)
 	later(s, past)
-	got := SubagentStart(s, config.Default(), here, task)
+	got := SubagentStart(s, config.Default(), folder(here), task)
 	gone(t, "위임 회상", got, short)
 	there(t, "위임 회상", got, plain)
 }
@@ -206,7 +206,7 @@ func TestHeld_휘발_기억은_주기를_정했어도_만료까지_넣고_옛_�
 	later(s, time.Minute)
 	week := save("이번 주는 배포를 멈춘다", memory.RetentionVolatile, 7, 2)
 	later(s, 3*24*time.Hour)
-	got := ToolInjection(s, config.Default(), here, "claude", "A", "Bash", "")
+	got := ToolInjection(s, config.Default(), folder(here), "claude", "A", "Bash", "")
 	there(t, "만료 전", got, week)
 	if slices.Contains(got.MemoryIDs, lasting.ID) {
 		t.Errorf("휘발 기억 밑의 옛 값이 나왔습니다:\n%s", got.Text)
@@ -218,11 +218,11 @@ func TestHeld_어긋남_줄의_새_쪽으로도_나오지_않는다(t *testing.T
 	old := heldRule(t, s, "답은 항상 한글로 한다", 0)
 	pin(t, s, old)
 	nw := candidateIn(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "이번 주만 답은 영어로 한다", Scope: here, ReviewAfterDays: shortDays}, old)
-	if got := SessionBundle(s, config.Default(), here, "claude", "A"); !strings.Contains(got.Text, nw.Title) {
+	if got := SessionBundle(s, config.Default(), folder(here), "claude", "A"); !strings.Contains(got.Text, nw.Title) {
 		t.Fatalf("준비가 어긋났습니다:\n%s", got.Text)
 	}
 	later(s, past)
-	got := SessionBundle(s, config.Default(), here, "claude", "B")
+	got := SessionBundle(s, config.Default(), folder(here), "claude", "B")
 	gone(t, "어긋남 줄", got, nw)
 	there(t, "어긋남 줄", got, old)
 }
@@ -230,7 +230,7 @@ func TestHeld_어긋남_줄의_새_쪽으로도_나오지_않는다(t *testing.T
 func TestHeld_바뀐_것_덩이와_상시_핵심_바뀜_줄에도_나오지_않는다(t *testing.T) {
 	s := store(t)
 	cfg := config.Default()
-	SessionBundle(s, cfg, here, "claude", "A") // 지난 사람 세션 시작
+	SessionBundle(s, cfg, folder(here), "claude", "A") // 지난 사람 세션 시작
 	save := func(title string, days int) memory.Memory {
 		m, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: "본문", Topic: title, Scope: memory.ScopeGlobal,
 			ReviewAfterDays: days, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}, Who: aiB})
@@ -245,12 +245,12 @@ func TestHeld_바뀐_것_덩이와_상시_핵심_바뀜_줄에도_나오지_않�
 	plain := save("응답은 한국어로 쓴다", 0)
 	short := save("이번 주는 점검 응답을 먼저 쓴다", shortDays)
 	later(s, past)
-	news := PromptInjectionFor(s, cfg, here, "", "claude", "A", Options{NewsOnly: true})
+	news := PromptInjectionFor(s, cfg, folder(here), "", "claude", "A", Options{NewsOnly: true})
 	if !strings.Contains(news.Text, plain.Title) {
 		t.Fatalf("준비가 어긋났습니다: 상시 핵심 바뀜 줄이 없습니다\n%s", news.Text)
 	}
 	gone(t, "상시 핵심 바뀜", news, short)
-	start := SessionBundle(s, cfg, here, "claude", "C")
+	start := SessionBundle(s, cfg, folder(here), "claude", "C")
 	if !strings.Contains(start.Text, changedHeading) || !strings.Contains(start.Text, plain.Title) {
 		t.Fatalf("준비가 어긋났습니다: 바뀐 것 덩이가 없습니다\n%s", start.Text)
 	}
@@ -262,7 +262,7 @@ func TestHeld_정정_줄의_새_값으로도_나오지_않는다(t *testing.T) {
 	cfg := config.Default()
 	old := heldRule(t, s, "보고는 영어로 쓴다", 0)
 	pin(t, s, old)
-	SessionBundle(s, cfg, here, "claude", "A")
+	SessionBundle(s, cfg, folder(here), "claude", "A")
 	later(s, time.Hour)
 	short, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "이번 주 보고는 한국어로 쓴다", Topic: old.Topic, Scope: memory.ScopeGlobal,
 		ReviewAfterDays: shortDays, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "이번 주 보고는 한국어로 쓴다"}})
@@ -270,7 +270,7 @@ func TestHeld_정정_줄의_새_값으로도_나오지_않는다(t *testing.T) {
 		t.Fatal(err)
 	}
 	later(s, past)
-	got := PromptInjectionFor(s, cfg, here, "", "claude", "A", Options{NewsOnly: true})
+	got := PromptInjectionFor(s, cfg, folder(here), "", "claude", "A", Options{NewsOnly: true})
 	gone(t, "정정 줄", got, short)
 	if !strings.Contains(got.Text, voidPrefix) || !strings.Contains(got.Text, old.ID) {
 		t.Errorf("옛 값이 무효라는 줄이 있어야 합니다:\n%s", got.Text)
@@ -282,17 +282,17 @@ func TestHeld_세션의_고정_묶음은_빠질_기억이_생겼다고_다시_�
 	cfg := config.Default()
 	short := heldRule(t, s, "이번 달 19일까지 운영을 멈추지 않는다", shortDays)
 	pin(t, s, short)
-	first := SessionBundle(s, cfg, here, "claude", "A")
+	first := SessionBundle(s, cfg, folder(here), "claude", "A")
 	later(s, past)
-	if again := SessionBundle(s, cfg, here, "claude", "A"); again.Text != first.Text {
+	if again := SessionBundle(s, cfg, folder(here), "claude", "A"); again.Text != first.Text {
 		t.Fatalf("묶음을 다시 만들었습니다:\n%s", again.Text)
 	}
 	// 이미 받은 것이라 무효 줄도 내지 않는다.
-	if news := PromptInjectionFor(s, cfg, here, "", "claude", "A", Options{NewsOnly: true}); strings.Contains(news.Text, short.ID) {
+	if news := PromptInjectionFor(s, cfg, folder(here), "", "claude", "A", Options{NewsOnly: true}); strings.Contains(news.Text, short.ID) {
 		t.Errorf("무효 줄이 나왔습니다:\n%s", news.Text)
 	}
 	ResetSession(s, "claude", "A")
-	gone(t, "compact 뒤 묶음", SessionBundle(s, cfg, here, "claude", "A"), short)
+	gone(t, "compact 뒤 묶음", SessionBundle(s, cfg, folder(here), "claude", "A"), short)
 }
 
 func TestHeld_재검토_개수_줄은_함께_세고_빠지는_건수를_말한다(t *testing.T) {
@@ -301,7 +301,7 @@ func TestHeld_재검토_개수_줄은_함께_세고_빠지는_건수를_말한�
 	saveReview(t, s, "전역 배포 규칙은 금요일 오후다", memory.ScopeGlobal)
 	later(s, 91*24*time.Hour)
 	line := func(session string) string {
-		for _, l := range strings.Split(SessionBundle(s, cfg, here, "claude", session).Text, "\n") {
+		for _, l := range strings.Split(SessionBundle(s, cfg, folder(here), "claude", session).Text, "\n") {
 			if strings.HasPrefix(l, reviewMark+" ") {
 				return l
 			}
@@ -342,11 +342,11 @@ func TestHeld_확인하면_바로_돌아온다(t *testing.T) {
 			s := store(t)
 			m := heldRule(t, s, title, shortDays, "Bash")
 			later(s, past)
-			gone(t, "확인 전", ToolInjection(s, config.Default(), here, "claude", "A", "Bash", ""), m)
+			gone(t, "확인 전", ToolInjection(s, config.Default(), folder(here), "claude", "A", "Bash", ""), m)
 			if err := confirm(s, m); err != nil {
 				t.Fatal(err)
 			}
-			there(t, "확인 뒤", ToolInjection(s, config.Default(), here, "claude", "B", "Bash", ""), m)
+			there(t, "확인 뒤", ToolInjection(s, config.Default(), folder(here), "claude", "B", "Bash", ""), m)
 		})
 	}
 }
@@ -357,7 +357,7 @@ func TestHeld_진단은_확인_전이라_넣지_않았다고_말한다(t *testin
 	pin(t, s, m)
 	due := s.Now().Add(shortDays * 24 * time.Hour)
 	later(s, past)
-	d := Diagnose(s, config.Default(), DiagnoseInput{ID: m.ID, Scope: here, Prompt: reviewAsk})
+	d := Diagnose(s, config.Default(), DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: reviewAsk})
 	var got Stage
 	for _, st := range d.Stages {
 		if st.Name == StageEligible {
@@ -390,7 +390,7 @@ func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testi
 	shown := heldRule(t, s, "답은 존댓말로 쓴다", 0)
 	pin(t, s, shown)
 	later(s, past)
-	SessionBundle(s, cfg, here, "claude", "A") // 여기까지의 변경은 본 것이 된다
+	SessionBundle(s, cfg, folder(here), "claude", "A") // 여기까지의 변경은 본 것이 된다
 	edit := func(m memory.Memory, tag string) string {
 		tags := []string{tag}
 		_, rep, err := s.UpdateWith(memory.UpdateInput{ID: m.ID, Tags: &tags, Action: "edit", Who: other})
@@ -401,7 +401,7 @@ func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testi
 	}
 	later(s, time.Hour)
 	one := edit(held[0], "하나")
-	start := SessionBundle(s, cfg, here, "claude", "B")
+	start := SessionBundle(s, cfg, folder(here), "claude", "B")
 	if want := "- 확인 전까지 넣지 않는 기억의 변경 1건(본문 생략): " + one + "\n"; !strings.Contains(start.Text, changedHeading) || !strings.Contains(start.Text, want) {
 		t.Fatalf("덩이에 %q이 있어야 합니다:\n%s", want, start.Text)
 	}
@@ -412,7 +412,7 @@ func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testi
 		ids = append(ids, edit(m, fmt.Sprintf("둘%d", i)))
 	}
 	edit(shown, "보임")
-	start = SessionBundle(s, cfg, here, "claude", "C")
+	start = SessionBundle(s, cfg, folder(here), "claude", "C")
 	line := regexp.MustCompile(`(?m)^- 확인 전까지 넣지 않는 기억의 변경 5건\(본문 생략\): (\S+)·(\S+)·(\S+) 외 2건$`).FindStringSubmatch(start.Text)
 	if line == nil || !strings.Contains(start.Text, shown.Title) {
 		t.Fatalf("보이는 변경 줄과 다섯 건 줄이 있어야 합니다:\n%s", start.Text)
@@ -426,7 +426,7 @@ func TestHeld_바뀐_것은_글_없이_건수와_변경_id로_알린다(t *testi
 		gone(t, "바뀐 것의 빠진 변경", start, m)
 	}
 	// 알린 변경은 본 것이 된다.
-	if again := SessionBundle(s, cfg, here, "claude", "D"); strings.Contains(again.Text, changedHeading) {
+	if again := SessionBundle(s, cfg, folder(here), "claude", "D"); strings.Contains(again.Text, changedHeading) {
 		t.Errorf("알린 변경이 다시 나왔습니다:\n%s", again.Text)
 	}
 }
@@ -442,7 +442,7 @@ func TestHeld_세션_시작의_개수_줄은_넣지_않는_기억의_id를_말�
 	}
 	save("점검 첫째 규칙")
 	later(s, past)
-	one := SessionBundle(s, cfg, here, "claude", "A")
+	one := SessionBundle(s, cfg, folder(here), "claude", "A")
 	if want := reviewMark + " 1건(1건은 확인 전까지 넣지 않음: " + ids[0] + ") — "; !strings.Contains(one.Text, want) {
 		t.Fatalf("%q가 있어야 합니다:\n%s", want, one.Text)
 	}
@@ -450,7 +450,7 @@ func TestHeld_세션_시작의_개수_줄은_넣지_않는_기억의_id를_말�
 		save(title)
 	}
 	later(s, past)
-	start := SessionBundle(s, cfg, here, "claude", "B")
+	start := SessionBundle(s, cfg, folder(here), "claude", "B")
 	if want := reviewMark + " 5건(5건은 확인 전까지 넣지 않음: " + strings.Join(ids[:3], "·") + " 외 2건) — 쓰기 전에"; !strings.Contains(start.Text, want) {
 		t.Fatalf("%q가 있어야 합니다:\n%s", want, start.Text)
 	}

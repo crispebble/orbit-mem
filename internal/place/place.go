@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/crispebble/orbit-mem/internal/project"
 )
@@ -162,11 +161,11 @@ func realLine(pat string) string {
 	return path.Join(append([]string{filepath.ToSlash(real)}, parts[i:]...)...)
 }
 
-// foldCase says whether folders compare without case: the default file systems of macOS and Windows.
+// foldCase says whether this computer's folders compare without case: the default file systems of macOS and Windows.
 var foldCase = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
-func fold(s string) string {
-	if foldCase {
+func (m Machine) fold(s string) string {
+	if m.FoldCase {
 		return strings.ToLower(s)
 	}
 	return s
@@ -180,7 +179,7 @@ type Place struct {
 	// Dir is the session folder as a real slash path (S3 명세 2.2b): the folder whose parents a session
 	// inherits the memories of (S3-R2). For a folder scope without a session folder it is the folder.
 	Dir   string
-	home  string
+	on    Machine
 	names map[string][]string
 }
 
@@ -198,62 +197,63 @@ func (p Place) Product() string {
 // Label is the scope key without its prefix (the remote key or the folder).
 func (p Place) Label() string { return strings.TrimPrefix(p.Scope, projectPrefix) }
 
-// Resolve is the place of a session, with this user's home. where is the session folder (an absolute
-// path: its project is resolved) or a scope key ("project:<key>"); "" is no place.
-func Resolve(where string, m Map) Place {
+// Machine is what a place needs to know of the computer a session's folder is on: its folders are compared by the
+// rules of that computer, which is not always the one this process runs on.
+type Machine struct {
+	Home     string // 홈 폴더의 실제 경로(슬래시)
+	FoldCase bool   // 폴더를 대소문자 없이 견준다
+}
+
+// ThisMachine is the computer this process runs on.
+func ThisMachine() Machine {
 	home, _ := os.UserHomeDir()
-	if where != "" && !strings.HasPrefix(where, projectPrefix) {
-		p := resolved(where)
-		return AtIn(p.Scope, p.Dir, m, home)
-	}
-	return ResolveIn(where, m, home)
+	return machineAt(home)
 }
 
-// projects keeps the folders this process resolved: a hook resolves its folder several times (session
-// bundle, recall), each a git call or two. It never forgets, so it is for short command runs (hooks,
-// inject, retro-store); the long-lived MCP server resolves through At with its own folder instead.
-var projects sync.Map
-
-func resolved(dir string) project.Project {
-	if p, ok := projects.Load(dir); ok {
-		return p.(project.Project)
-	}
-	p := project.Resolve(dir)
-	projects.Store(dir, p)
-	return p
-}
-
-// Known keeps a project a caller already resolved, so Resolve of its folder does not ask git again.
-func Known(p project.Project) {
-	if p.Dir != "" {
-		projects.Store(p.Dir, p)
-	}
-}
-
-// At is the place of a session whose project scope is scope and whose folder is dir.
-func At(scope, dir string, m Map) Place {
-	home, _ := os.UserHomeDir()
-	return AtIn(scope, dir, m, home)
-}
-
-// AtIn is At with home given. An empty dir is the folder of a folder scope.
-func AtIn(scope, dir string, m Map, home string) Place {
-	p := ResolveIn(scope, m, home)
-	if dir != "" {
-		p.Dir = path.Clean(filepath.ToSlash(dir))
-	}
-	return p
-}
-
-// ResolveIn is the place of a scope key with home given. A remote key line matches the scope of a repository with that
-// remote; a folder line matches a folder scope that is the folder or under it (a repository with a remote
-// is found by its remote key only, S3 명세 2.2). The most specific lines win: a remote key, then the folder
-// with the most path segments, a plain folder before a glob of as many; their products are the place's.
-func ResolveIn(scope string, m Map, home string) Place {
+// machineAt is this computer with home given.
+func machineAt(home string) Machine {
 	if real, err := filepath.EvalSymlinks(home); err == nil && home != "" {
 		home = real // 세션 폴더는 실제 경로다: 홈도 실제 경로로 견준다
 	}
-	p := Place{Scope: scope, home: path.Clean(filepath.ToSlash(home))}
+	return Machine{Home: path.Clean(filepath.ToSlash(home)), FoldCase: foldCase}
+}
+
+// Folder is a session's folder as the caller resolved it: a place is made from it without asking git or keeping
+// anything between calls.
+type Folder struct {
+	Scope string // 범위 키("project:<키>")
+	Dir   string // 세션 폴더의 실제 경로. 비우면 폴더 범위의 폴더
+	Machine
+}
+
+// FolderOf is the folder of a project resolved on this computer.
+func FolderOf(p project.Project) Folder {
+	return Folder{Scope: p.Scope, Dir: p.Dir, Machine: ThisMachine()}
+}
+
+// In is the place of a session in folder f, by the product map m.
+func In(f Folder, m Map) Place {
+	p := resolveOn(f.Scope, m, f.Machine)
+	if f.Dir != "" {
+		p.Dir = path.Clean(filepath.ToSlash(f.Dir))
+	}
+	return p
+}
+
+// AtIn is In for a folder of this computer with home given. An empty dir is the folder of a folder scope.
+func AtIn(scope, dir string, m Map, home string) Place {
+	return In(Folder{Scope: scope, Dir: dir, Machine: machineAt(home)}, m)
+}
+
+// ResolveIn is the place of a scope key on this computer with home given.
+func ResolveIn(scope string, m Map, home string) Place { return resolveOn(scope, m, machineAt(home)) }
+
+// resolveOn is the place of a scope key on computer on. A remote key line matches the scope of a repository with that
+// remote; a folder line matches a folder scope that is the folder or under it (a repository with a remote
+// is found by its remote key only, S3 명세 2.2). The most specific lines win: a remote key, then the folder
+// with the most path segments, a plain folder before a glob of as many; their products are the place's.
+func resolveOn(scope string, m Map, on Machine) Place {
+	p := Place{Scope: scope, on: on}
 	key := strings.TrimPrefix(scope, projectPrefix)
 	if scope == "" || key == scope {
 		return p
@@ -265,7 +265,7 @@ func ResolveIn(scope string, m Map, home string) Place {
 	var dirs []string
 	if folder {
 		for d := path.Clean(filepath.ToSlash(key)); ; d = path.Dir(d) {
-			dirs = append(dirs, fold(d))
+			dirs = append(dirs, on.fold(d))
 			if next := path.Dir(d); next == d {
 				break
 			}
@@ -282,7 +282,7 @@ func ResolveIn(scope string, m Map, home string) Place {
 					spec = remoteSpecifity
 				}
 			case folder:
-				pat := fold(realLine(expand(line, filepath.ToSlash(home))))
+				pat := on.fold(realLine(expand(line, on.Home)))
 				plain := 0
 				if !strings.ContainsAny(pat, "*?[") {
 					plain = 1
@@ -345,18 +345,19 @@ func (p Place) within(key string) bool {
 	if p.Dir == "" || !isFolder(key) {
 		return false
 	}
-	k, d := fold(path.Clean(filepath.ToSlash(key))), fold(p.Dir)
+	k, d := p.on.fold(path.Clean(filepath.ToSlash(key))), p.on.fold(p.Dir)
 	if k == d {
 		return true
 	}
 	if !strings.HasPrefix(d, strings.TrimSuffix(k, "/")+"/") {
 		return false
 	}
-	h := fold(p.home)
-	if p.home != "" && (d == h || strings.HasPrefix(d, h+"/")) {
+	home := p.on.Home
+	h := p.on.fold(home)
+	if home != "" && (d == h || strings.HasPrefix(d, h+"/")) {
 		return strings.HasPrefix(k, h+"/")
 	}
-	return segments(k) >= 2 && !(p.home != "" && (k == h || strings.HasPrefix(h, k+"/")))
+	return segments(k) >= 2 && !(home != "" && (k == h || strings.HasPrefix(h, k+"/")))
 }
 
 // Default is the stored scope of a memory saved here without an applies-to (S3-R1): the folder's product;

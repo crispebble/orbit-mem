@@ -199,11 +199,11 @@ func TestHotPath_도구에_걸린_기억이_없으면_아무것도_내지_않고
 	}
 	cfg := config.Default()
 	for _, call := range [][2]string{{"Read", "x"}, {"Write", "x"}, {"Bash", "git status"}} {
-		if got := ToolInjection(s, cfg, here, "claude", "S", call[0], call[1]); got.Text != "" || len(got.MemoryIDs) != 0 || len(got.marks) != 0 {
+		if got := ToolInjection(s, cfg, folder(here), "claude", "S", call[0], call[1]); got.Text != "" || len(got.MemoryIDs) != 0 || len(got.marks) != 0 {
 			t.Errorf("%v: %+v", call, got)
 		}
 	}
-	got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "git commit -m x")
+	got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "git commit -m x")
 	if !strings.Contains(got.Text, "커밋 전에 검사한다") || len(got.MemoryIDs) != 1 || len(got.marks) != 2 {
 		t.Fatalf("%+v", got)
 	}
@@ -214,7 +214,7 @@ func TestHotPath_진단은_모든_문턱_아래_기억의_맞은_낱말도_말�
 	m := save(t, s, memory.KindFact, "kafka 메모", strings.Repeat("unrelated wording about nothing ", 20), memory.ScopeGlobal, false)
 	cfg := config.Default()
 	cfg.RecallMinScore, cfg.RecallCandidateMinScore = 0.99, 0.99
-	d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: candidatePrompt})
+	d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: candidatePrompt})
 	i := slices.IndexFunc(d.Stages, func(st Stage) bool { return st.Name == StageSelected })
 	if i < 0 || d.Stages[i].Code != "weak_match" || d.Stages[i].Args[0] != "kafka" {
 		t.Fatalf("%+v", d.Stages)

@@ -29,7 +29,7 @@ func TestR6_세션_시작에는_상시_핵심만_넣고_먼저_찾는_곳을_알
 			t.Fatal(err)
 		}
 	}
-	in := SessionStartInjection(s, cfg, f["초안 폴더"])
+	in := SessionStartInjection(s, cfg, folder(f["초안 폴더"]))
 	for _, r := range rules {
 		if strings.Contains(in.Text, r.ID) {
 			t.Fatalf("non-core rule %s in session start:\n%s", r.Title, in.Text)
@@ -47,7 +47,7 @@ func TestR6_세션_시작에는_상시_핵심만_넣고_먼저_찾는_곳을_알
 		t.Fatalf("omitted %d chars %d", in.Omitted, in.Chars)
 	}
 	// 세션 시작에 없는 확정 규칙은 모두 요청 회상 후보다(R7, AC-5).
-	bundle := SessionStartInjection(s, cfg, f["초안 폴더"]).MemoryIDs
+	bundle := SessionStartInjection(s, cfg, folder(f["초안 폴더"])).MemoryIDs
 	byID, why, err := CandidatesAt(s, at(cfg, f["초안 폴더"]), Options{}, bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestR6_세션_시작에는_상시_핵심만_넣고_먼저_찾는_곳을_알
 		}
 	}
 	// 요청에 맞으면 들어온다.
-	if text := PromptInjection(s, cfg, f["초안 폴더"], "확정 규칙 7").Text; !strings.Contains(text, rules[7].ID) {
+	if text := PromptInjection(s, cfg, folder(f["초안 폴더"]), "확정 규칙 7").Text; !strings.Contains(text, rules[7].ID) {
 		t.Fatalf("matching rule not recalled:\n%s", text)
 	}
 }
@@ -73,7 +73,7 @@ func TestR6_inject_rules는_상시_핵심만_든다(t *testing.T) {
 	if _, err := s.Pin(core.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	in := SessionStartInjection(s, cfg, s3Folders(t)["초안 폴더"])
+	in := SessionStartInjection(s, cfg, folder(s3Folders(t)["초안 폴더"]))
 	if strings.Contains(in.Text, r.ID) || !strings.Contains(in.Text, core.ID) || in.Omitted != 0 {
 		t.Fatalf("rules mode:\n%s", in.Text)
 	}
@@ -87,7 +87,7 @@ func TestR6_묶음에_들지_않은_핵심도_찾는_곳_줄을_부른다(t *tes
 	if _, err := s.Pin(d.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	in := SessionStartInjection(s, cfg, s3Folders(t)["상위 폴더"])
+	in := SessionStartInjection(s, cfg, folder(s3Folders(t)["상위 폴더"]))
 	if strings.Contains(in.Text, d.ID) || in.Text != wantFindLine+"\n기억은 "+Label+" MCP(memory_find·memory_get·memory_save)로 찾고 남긴다." {
 		t.Fatalf("multi folder:\n%s", in.Text)
 	}
@@ -124,7 +124,7 @@ func TestR6_가장_긴_세션_시작도_한도_안이다(t *testing.T) {
 		s.Now().UnixMilli(), s.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	in := SessionStartInjection(s, cfg, "project:github.com/me/app")
+	in := SessionStartInjection(s, cfg, folder("project:github.com/me/app"))
 	// 핵심이 가득하면 꼬리(자동 되돌림 줄)는 빠질 수 있다. 찾는 곳 줄과 한도는 지킨다.
 	if in.Chars > MaxSessionStartRunes || !strings.Contains(in.Text, wantFindLine) {
 		t.Fatalf("%d chars\n%s", in.Chars, in.Text)

@@ -270,7 +270,7 @@ func (p *pastSearch) see(in *memory.FindInput) {
 		if p.folder == "" {
 			break
 		}
-		here := place.Resolve(p.folder, nil)
+		here := place.In(place.Folder{Scope: p.folder, Machine: place.ThisMachine()}, nil)
 		if !slices.ContainsFunc(p.answers, func(m memory.Memory) bool { return !here.Sees(m.Scope, m.Project) }) {
 			in.Place = &here
 			return

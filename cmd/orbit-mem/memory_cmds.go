@@ -72,16 +72,6 @@ func cmdVersion(a *app, args []string) error {
 	return nil
 }
 
-// whereOf is what the recall reads a session's place from: its folder (the parents it inherits, S3-R2),
-// or its scope key when the folder is not known.
-func whereOf(p project.Project) string {
-	place.Known(p)
-	if p.Dir != "" {
-		return p.Dir
-	}
-	return p.Scope
-}
-
 func sessionProject() project.Project {
 	dir := os.Getenv("CLAUDE_PROJECT_DIR")
 	if dir == "" {

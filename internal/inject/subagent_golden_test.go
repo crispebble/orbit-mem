@@ -71,7 +71,7 @@ func TestSubagentStart_골든과_같은_글이다(t *testing.T) {
 	}
 	var b strings.Builder
 	for _, tc := range tasks {
-		inj := SubagentStart(s, config.Default(), tc.scope, tc.task)
+		inj := SubagentStart(s, config.Default(), folder(tc.scope), tc.task)
 		text := inj.Text
 		ids := make([]string, len(inj.MemoryIDs))
 		for i, id := range inj.MemoryIDs {

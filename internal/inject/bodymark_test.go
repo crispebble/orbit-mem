@@ -26,12 +26,12 @@ func commitRule(t *testing.T, s *memory.Store, title, body string, tags ...strin
 }
 
 func commitRecall(s *memory.Store, session string) Injection {
-	return ToolInjection(s, config.Default(), here, "claude", session, "Bash", commitInput)
+	return ToolInjection(s, config.Default(), folder(here), "claude", session, "Bash", commitInput)
 }
 
 // ask runs the request recall of a session and keeps what it told, as the hook does.
 func ask(s *memory.Store, session string) Injection {
-	inj := PromptInjectionFor(s, config.Default(), here, bodyPrompt, "claude", session, Options{})
+	inj := PromptInjectionFor(s, config.Default(), folder(here), bodyPrompt, "claude", session, Options{})
 	RecordShown(s, "claude", session, inj)
 	return inj
 }
@@ -42,7 +42,7 @@ func TestToolInjection_서브에이전트는_제목만_본_핵심_규칙의_본�
 	if _, err := s.Pin(m.ID, memory.Who{}); err != nil {
 		t.Fatal(err)
 	}
-	start := SubagentStart(s, config.Default(), memory.ScopeGlobal, "")
+	start := SubagentStart(s, config.Default(), folder(memory.ScopeGlobal), "")
 	if !strings.Contains(start.Text, m.ID) || strings.Contains(start.Text, "바뀐 패키지") {
 		t.Fatalf("start gives the title line alone:\n%s", start.Text)
 	}
@@ -117,7 +117,7 @@ func TestToolInjection_분야_줄로_본_기억은_도구_직전에_본문을_�
 func TestToolInjection_위임_회상이_요약까지_준_기억은_도구_직전에_다시_오지_않는다(t *testing.T) {
 	s := store(t)
 	m := commitRule(t, s, "결제 모듈 동시성 시험은 경합을 실제로 일으킨다", firstSummary+" 경합을 실제로 일으킨다")
-	start := SubagentStart(s, config.Default(), memory.ScopeGlobal, subTask)
+	start := SubagentStart(s, config.Default(), folder(memory.ScopeGlobal), subTask)
 	if !strings.Contains(start.Text, m.ID) || !strings.Contains(start.Text, firstSummary) {
 		t.Fatalf("no task recall:\n%s", start.Text)
 	}

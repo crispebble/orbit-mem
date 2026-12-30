@@ -5,6 +5,7 @@ package inject
 // 한 단계의 통과가 다음 단계를 증명하지 않는다. 읽기만 하고 아무것도 고치지 않으며 사건도 남기지 않는다.
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -64,8 +65,9 @@ type Diagnosis struct {
 
 // DiagnoseInput says which memory and which request and session to look at.
 type DiagnoseInput struct {
-	ID, Scope, Prompt, Host, Session string
-	Options                          Options
+	ID, Prompt, Host, Session string
+	Folder                    place.Folder
+	Options                   Options
 }
 
 // Diagnose walks one memory through the six stages for a request (prompt)
@@ -111,13 +113,13 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	d.Title = m.Title
 	add(StageStored, Yes, "stored", m.State, m.Kind)
 
-	bundle := SessionStartInjectionWith(s, cfg, in.Scope, in.Options).MemoryIDs
+	bundle := SessionStartInjectionWith(s, cfg, in.Folder, in.Options).MemoryIDs
 	if in.Session != "" {
 		if _, ids, ok := s.SessionBundle(in.Host, in.Session); ok {
 			bundle = ids
 		}
 	}
-	byID, why, by, _ := candidatesAt(s, at(cfg, in.Scope), in.Options, bundle)
+	byID, why, by, _ := candidatesAt(s, place.In(in.Folder, cfg.Products), in.Options, bundle)
 	vw, _ := s.Viewer()
 	// 세션 묶음에 든 상시 핵심과 확정 규칙(recall=on_demand 판, 분야 규칙 빼고)은 세션 시작으로 들어간다(S3-R6).
 	// 묶음에 없는 규칙은 요청 회상 길로 본다.
@@ -130,7 +132,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case reason == "":
 		add(StageEligible, Yes, "eligible")
 	case reason == "scope":
-		add(StageEligible, No, "out_of_scope", m.Scope, in.Scope)
+		add(StageEligible, No, "out_of_scope", m.Scope, cmp.Or(in.Folder.Dir, in.Folder.Scope))
 	case reason == "journal":
 		add(StageEligible, No, "journal")
 	case reason == ExcludedExpired:
@@ -157,7 +159,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	observedKind := memory.EventInjectPrompt
 	if d.Path == "session_rules" {
 		observedKind = memory.EventInjectSessionStart
-		inj := SessionStartInjectionWith(s, cfg, in.Scope, in.Options)
+		inj := SessionStartInjectionWith(s, cfg, in.Folder, in.Options)
 		if slices.Contains(inj.MemoryIDs, m.ID) {
 			add(StageSelected, Yes, "in_bundle")
 		} else {
@@ -166,7 +168,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	} else if strings.TrimSpace(in.Prompt) == "" {
 		add(StageSelected, Unknown, "no_prompt")
 	} else {
-		d.selected(s, cfg, by, at(cfg, in.Scope), m, in.Prompt, byID, idSet(bundle))
+		d.selected(s, cfg, by, place.In(in.Folder, cfg.Products), m, in.Prompt, byID, idSet(bundle))
 	}
 
 	// 주입됨: 이 세션에 넣은 기록이 있으면 그것이 증거다. 없으면 지금 같은 요청으로 묶음을 다시 만들어 본다(넣지 않음).
@@ -181,7 +183,7 @@ func Diagnose(s *memory.Store, cfg config.Config, in DiagnoseInput) (d Diagnosis
 	case selected == Yes && d.Path == "session_rules":
 		add(StageInjected, Unknown, "would_inject_rules")
 	case selected == Yes:
-		inj, plan := requestInjection(s, cfg, in.Scope, in.Prompt, in.Host, in.Session, in.Options)
+		inj, plan := requestInjection(s, cfg, in.Folder, in.Prompt, in.Host, in.Session, in.Options)
 		if i := slices.Index(inj.MemoryIDs, m.ID); i >= 0 {
 			code := "would_inject"
 			if plan.passed[m.ID] && slices.Contains(inj.CandidateIDs, m.ID) { // 확실한 단 문턱은 넘었지만 확실한 줄이 다 찼다

@@ -46,14 +46,14 @@ func TestToolInjection_교훈은_도구_입력과_관련이_없으면_붙지_않
 	jq := saveOn(t, s, memory.KindLesson, "jq 필터가 비면 입력 전체를 그대로 낸다", "빈 필터는 점 하나로 적는다", []string{"Bash"}, false)
 	cfg := gated()
 	for _, input := range []string{"ls -la", "git status", "go test ./internal/inject -count=1"} {
-		if got := ToolInjection(s, cfg, here, "claude", "S", "Bash", input); got.Text != "" || len(got.MemoryIDs) != 0 {
+		if got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", input); got.Text != "" || len(got.MemoryIDs) != 0 {
 			t.Fatalf("input %q brought %v:\n%s", input, got.MemoryIDs, got.Text)
 		}
 	}
 	if marks := s.SessionMarks("claude", "S", memory.MarkTool); len(marks) != 0 {
 		t.Fatalf("blocked memories were marked: %v", marks)
 	}
-	got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "rsync -a src/ backup")
+	got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "rsync -a src/ backup")
 	if !slices.Equal(got.MemoryIDs, []string{sync.ID}) {
 		t.Fatalf("rsync call brought %v, want only %s (not %s):\n%s", got.MemoryIDs, sync.ID, jq.ID, got.Text)
 	}
@@ -72,7 +72,7 @@ func TestToolInjection_확정된_교훈_사실_결정도_입력과_관련이_없
 		}
 		others = append(others, m)
 	}
-	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "ls -la")
+	got := ToolInjection(s, gated(), folder(here), "claude", "S", "Bash", "ls -la")
 	if !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
 		t.Fatalf("ids %v, want the confirmed rule %s only (confirmed others %v gated):\n%s", got.MemoryIDs, rule.ID, ids(others...), got.Text)
 	}
@@ -83,7 +83,7 @@ func TestToolInjection_사용자_말_규칙은_도구_이름만으로_붙는다(
 	s := store(t)
 	rule := saveOn(t, s, memory.KindRule, "셸 명령의 결과는 요약해서 보고한다", "출력 전체를 붙이지 않는다", []string{"Bash"}, true)
 	cand := saveOn(t, s, memory.KindRule, "셸 명령은 작업 폴더를 적어 부른다", "cd에 기대지 않는다", []string{"Bash"}, false)
-	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "ls -la")
+	got := ToolInjection(s, gated(), folder(here), "claude", "S", "Bash", "ls -la")
 	// AI가 추론한 규칙은 사용자 말 규칙이 아니라 입력 문을 지난다: 입력과 관련 없으면 붙지 않는다(T5 검토 F1).
 	if !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
 		t.Fatalf("ids %v, want only the user's-words rule %s (not %s):\n%s", got.MemoryIDs, rule.ID, cand.ID, got.Text)
@@ -100,11 +100,11 @@ func TestToolInjection_기본_설정은_입력과_무관한_비규칙_기억을_
 	s := store(t)
 	rule := saveOn(t, s, memory.KindRule, "셸 명령의 결과는 요약해서 보고한다", "출력 전체를 붙이지 않는다", []string{"Bash"}, true)
 	lesson := saveOn(t, s, memory.KindLesson, "rsync 원본 경로 끝에 빗금을 붙인다", "빗금이 없으면 폴더째 복사된다", []string{"Bash"}, false)
-	got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "ls -la")
+	got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "ls -la")
 	if !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
 		t.Fatalf("ids %v, want only the confirmed rule %s (lesson %s gated):\n%s", got.MemoryIDs, rule.ID, lesson.ID, got.Text)
 	}
-	got = ToolInjection(s, cfg, here, "claude", "S2", "Bash", "rsync -a src/ backup")
+	got = ToolInjection(s, cfg, folder(here), "claude", "S2", "Bash", "rsync -a src/ backup")
 	if !slices.Contains(got.MemoryIDs, lesson.ID) {
 		t.Fatalf("related input did not bring the lesson: %v", got.MemoryIDs)
 	}
@@ -117,10 +117,10 @@ func TestToolInjection_입력_조건이_달린_규칙은_ls에_붙지_않고_git
 		rule := saveOn(t, s, memory.KindRule, "커밋 전에 시험을 돌린다", "실패하면 커밋하지 않는다", []string{"Bash(git commit)"}, true)
 		cfg := config.Default()
 		cfg.ToolInputGate = gate
-		if got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "ls"); got.Text != "" {
+		if got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "ls"); got.Text != "" {
 			t.Fatalf("gate %v: ls brought:\n%s", gate, got.Text)
 		}
-		if got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "git commit -m x"); !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
+		if got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "git commit -m x"); !slices.Equal(got.MemoryIDs, []string{rule.ID}) {
 			t.Fatalf("gate %v: git commit brought %v", gate, got.MemoryIDs)
 		}
 	}
@@ -131,7 +131,7 @@ func TestToolInjection_입력이_없으면_이름으로만_판정한다(t *testi
 	s := store(t)
 	lesson := saveOn(t, s, memory.KindLesson, "jq 필터가 비면 입력 전체를 그대로 낸다", "빈 필터는 점 하나로 적는다", []string{"Bash"}, false)
 	rule := saveOn(t, s, memory.KindRule, "커밋 전에 시험을 돌린다", "실패하면 커밋하지 않는다", []string{"Bash(git commit)"}, true)
-	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "")
+	got := ToolInjection(s, gated(), folder(here), "claude", "S", "Bash", "")
 	if !slices.Equal(got.MemoryIDs, []string{rule.ID, lesson.ID}) {
 		t.Fatalf("ids %v, want %v", got.MemoryIDs, []string{rule.ID, lesson.ID})
 	}
@@ -145,8 +145,8 @@ func TestToolInjection_toolInputGate를_끄면_지금_동작이다(t *testing.T)
 	saveOn(t, s, memory.KindLesson, "jq 필터가 비면 입력 전체를 그대로 낸다", "빈 필터는 점 하나로 적는다", []string{"Bash"}, false)
 	saveOn(t, s, memory.KindFact, "시험 DB는 컨테이너로 띄운다", "포트 5433", []string{"Bash"}, false)
 	saveOn(t, s, memory.KindRule, "셸 명령의 결과는 요약해서 보고한다", "출력 전체를 붙이지 않는다", []string{"Bash"}, true)
-	with := ToolInjection(s, cfg, here, "claude", "S1", "Bash", "ls -la")
-	without := ToolInjection(s, cfg, here, "claude", "S2", "Bash", "")
+	with := ToolInjection(s, cfg, folder(here), "claude", "S1", "Bash", "ls -la")
+	without := ToolInjection(s, cfg, folder(here), "claude", "S2", "Bash", "")
 	if with.Text != without.Text || !slices.Equal(with.MemoryIDs, without.MemoryIDs) || len(with.MemoryIDs) != 3 {
 		t.Fatalf("with input %v:\n%s\nwithout %v:\n%s", with.MemoryIDs, with.Text, without.MemoryIDs, without.Text)
 	}
@@ -169,7 +169,7 @@ func TestToolInjection_긴_본문에만_낱말이_있는_교훈도_입력_문을
 	s := store(t)
 	long := saveOn(t, s, memory.KindLesson, "동기화할 때 겪은 일", longLesson(600, "rsync backup"), []string{"Bash"}, false)
 	saveOn(t, s, memory.KindLesson, "질의를 고칠 때 겪은 일", longLesson(600, "jq filter"), []string{"Bash"}, false)
-	got := ToolInjection(s, config.Default(), here, "claude", "S", "Bash", "rsync -a src/ backup")
+	got := ToolInjection(s, config.Default(), folder(here), "claude", "S", "Bash", "rsync -a src/ backup")
 	if !slices.Equal(got.MemoryIDs, []string{long.ID}) {
 		t.Fatalf("ids %v, want %s only:\n%s", got.MemoryIDs, long.ID, got.Text)
 	}

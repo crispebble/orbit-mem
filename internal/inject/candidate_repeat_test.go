@@ -151,7 +151,7 @@ func TestCandidate_다른_장소의_기억과_치운_기억과_대체된_기억�
 func injectedStage(t *testing.T, s *memory.Store, cfg config.Config, id, session string) Stage {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	in := DiagnoseInput{ID: id, Scope: here, Prompt: candidatePrompt}
+	in := DiagnoseInput{ID: id, Folder: folder(here), Prompt: candidatePrompt}
 	if session != "" {
 		in.Host, in.Session = "claude", session
 	}

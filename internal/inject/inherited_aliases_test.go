@@ -20,7 +20,7 @@ func TestToolInjection_대체한_교훈은_옛_기억의_별칭이_든_입력에
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := ToolInjection(s, gated(), here, "claude", "S", "Bash", "rsync -a src/ backup")
+	got := ToolInjection(s, gated(), folder(here), "claude", "S", "Bash", "rsync -a src/ backup")
 	if !slices.Equal(got.MemoryIDs, []string{nw.ID}) {
 		t.Fatalf("brought %v, want %s:\n%s", got.MemoryIDs, nw.ID, got.Text)
 	}

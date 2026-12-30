@@ -71,8 +71,7 @@ func here(cwd string, products place.Map) place.Place {
 	if cwd != "" {
 		p = project.Resolve(cwd)
 	}
-	place.Known(p)
-	return place.At(p.Scope, p.Dir, products)
+	return place.In(place.FolderOf(p), products)
 }
 
 // find is internal/memory/store.go:875-949 at 87ab0fb (Store.Find) with the input memory_find gave

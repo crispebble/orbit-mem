@@ -25,20 +25,20 @@ func TestDiagnose_한_글자_명사_의는_회상과_같은_낱말로_잰다(t *
 	if words[0] != "법" {
 		t.Fatalf("회상 낱말 %v", words)
 	}
-	st := stages(Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: weak}))[StageSelected]
+	st := stages(Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: weak}))[StageSelected]
 	if st.Code != "weak_match" || st.Args[0] != "법 조항" || st.Args[1] != strings.Join(words, " ") {
 		t.Fatalf("진단 %+v, 회상 낱말 %v", st, words)
 	}
-	if strings.Contains(PromptInjection(s, cfg, here, weak).Text, m.ID) {
+	if strings.Contains(PromptInjection(s, cfg, folder(here), weak).Text, m.ID) {
 		t.Fatal("진단은 빠진다고 했는데 회상에 들었습니다")
 	}
 
 	// 문을 넘는 요청: 진단과 회상이 함께 넣는다.
 	pass := "법의 조항 원문 인용"
-	if d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: pass}); stages(d)[StageSelected].Code != "matched" {
+	if d := Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: pass}); stages(d)[StageSelected].Code != "matched" {
 		t.Fatalf("진단 %+v", stages(d)[StageSelected])
 	}
-	if !strings.Contains(PromptInjection(s, cfg, here, pass).Text, m.ID) {
+	if !strings.Contains(PromptInjection(s, cfg, folder(here), pass).Text, m.ID) {
 		t.Fatal("진단은 넣는다고 했는데 회상에 없습니다")
 	}
 }

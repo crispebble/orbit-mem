@@ -30,7 +30,7 @@ func voidOnce(t *testing.T, s *memory.Store, m memory.Memory, why string) {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
 	cfg := config.Default()
-	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	void := voidOf(p.Text)
 	if len(void) != 1 || !strings.Contains(void[0], m.ID) || !strings.Contains(void[0], why) || slices.Contains(p.MemoryIDs, m.ID) {
 		t.Fatalf("무효(%s) 줄 %q:\n%s", why, void, p.Text)
@@ -41,9 +41,9 @@ func voidOnce(t *testing.T, s *memory.Store, m memory.Memory, why string) {
 	RecordShown(s, "claude", "s1", p)
 	for _, resume := range []bool{false, true} {
 		if resume {
-			SessionBundle(s, cfg, here, "claude", "s1")
+			SessionBundle(s, cfg, folder(here), "claude", "s1")
 		}
-		if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
+		if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
 			t.Fatalf("재개 %v: 같은 기억을 다시 알렸습니다:\n%s", resume, q.Text)
 		}
 	}
@@ -57,10 +57,10 @@ func recalled(t *testing.T, s *memory.Store, m memory.Memory) {
 	testtier.Heavy(t, "SQLite")
 	cfg := config.Default()
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
-	if b := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(b.MemoryIDs, m.ID) {
+	if b := SessionBundle(s, cfg, folder(here), "claude", "s1"); slices.Contains(b.MemoryIDs, m.ID) {
 		t.Fatalf("준비가 어긋났습니다: 묶음에 든 기억입니다\n%s", b.Text)
 	}
-	p := PromptInjectionFor(s, cfg, here, recallPrompt, "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), recallPrompt, "claude", "s1", Options{})
 	if !slices.Contains(p.MemoryIDs, m.ID) {
 		t.Fatalf("준비가 어긋났습니다: 요청 회상이 없습니다\n%s", p.Text)
 	}
@@ -85,10 +85,10 @@ func TestPromptNews_도구_직전으로만_넣은_기억을_지우면_지움_무
 		t.Fatal(err)
 	}
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
-	if b := SessionBundle(s, cfg, here, "claude", "s1"); slices.Contains(b.MemoryIDs, m.ID) {
+	if b := SessionBundle(s, cfg, folder(here), "claude", "s1"); slices.Contains(b.MemoryIDs, m.ID) {
 		t.Fatalf("준비가 어긋났습니다: 묶음에 든 기억입니다\n%s", b.Text)
 	}
-	tool := ToolInjection(s, cfg, here, "claude", "s1", "Bash", "")
+	tool := ToolInjection(s, cfg, folder(here), "claude", "s1", "Bash", "")
 	if !slices.Contains(tool.MemoryIDs, m.ID) {
 		t.Fatalf("준비가 어긋났습니다: 도구 직전 회상이 없습니다\n%s", tool.Text)
 	}
@@ -103,12 +103,12 @@ func TestPromptNews_낡음_무효_줄을_낸_뒤_지워도_다시_나오지_않�
 	cfg := config.Default()
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
 	m := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다"})
-	SessionBundle(s, cfg, here, "claude", "s1")
+	SessionBundle(s, cfg, folder(here), "claude", "s1")
 	later(s, time.Hour)
 	if _, err := s.SetState(m.ID, memory.StateSuperseded, "폐기"); err != nil {
 		t.Fatal(err)
 	}
-	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	if void := voidOf(p.Text); len(void) != 1 || !strings.Contains(void[0], voidStale) {
 		t.Fatalf("준비가 어긋났습니다: 낡음 무효 줄 %q", void)
 	}
@@ -116,9 +116,9 @@ func TestPromptNews_낡음_무효_줄을_낸_뒤_지워도_다시_나오지_않�
 	forget(t, s, m)
 	for _, resume := range []bool{false, true} {
 		if resume {
-			SessionBundle(s, cfg, here, "claude", "s1")
+			SessionBundle(s, cfg, folder(here), "claude", "s1")
 		}
-		if q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
+		if q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); strings.Contains(q.Text, m.ID) {
 			t.Fatalf("재개 %v: 지운 뒤 무효 줄이 한 번 더 나왔습니다:\n%s", resume, q.Text)
 		}
 	}
@@ -140,12 +140,12 @@ func TestPromptNews_세션_시작_전에_낡거나_만료된_기억에는_무효
 	}
 	later(s, 48*time.Hour)
 	pinned(t, s, memory.SaveInput{Title: "답은 존댓말로 한다"})
-	SessionBundle(s, cfg, here, "claude", "s1")
+	SessionBundle(s, cfg, folder(here), "claude", "s1")
 	if err := s.MarkSession("claude", "s1", memory.MarkShown, stale.ID, expired.ID); err != nil {
 		t.Fatal(err)
 	}
 	later(s, time.Hour)
-	if p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{}); len(voidOf(p.Text)) != 0 {
+	if p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{}); len(voidOf(p.Text)) != 0 {
 		t.Fatalf("세션 전에 바뀐 기억에 무효 줄이 나왔습니다:\n%s", p.Text)
 	}
 }
@@ -180,7 +180,7 @@ func TestPromptNews_후계를_읽지_못하면_건너뛰고_다음_요청에_다
 	s := store(t)
 	cfg := config.Default()
 	old := pinned(t, s, memory.SaveInput{Title: "보고는 영어로 쓴다", Topic: "보고 언어"})
-	SessionBundle(s, cfg, here, "claude", "s1")
+	SessionBundle(s, cfg, folder(here), "claude", "s1")
 	later(s, time.Hour)
 	cur, err := s.Save(memory.SaveInput{Kind: memory.KindRule, Title: "보고는 한국어로 쓴다", Topic: "보고 언어",
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "보고는 한국어로 쓴다"}})
@@ -198,7 +198,7 @@ func TestPromptNews_후계를_읽지_못하면_건너뛰고_다음_요청에_다
 	if _, err := s.Get(cur.ID); err == nil || errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("준비가 어긋났습니다: 후계 읽기 오류 %v", err)
 	}
-	p := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	p := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	if strings.Contains(p.Text, old.ID) {
 		t.Fatalf("후계를 못 읽었는데 줄을 냈습니다:\n%s", p.Text)
 	}
@@ -206,7 +206,7 @@ func TestPromptNews_후계를_읽지_못하면_건너뛰고_다음_요청에_다
 	if _, err := s.DB().Exec(`UPDATE sources SET at=? WHERE memory_id=?`, at, cur.ID); err != nil {
 		t.Fatal(err)
 	}
-	q := PromptInjectionFor(s, cfg, here, "오늘 점심 뭐 먹지", "claude", "s1", Options{})
+	q := PromptInjectionFor(s, cfg, folder(here), "오늘 점심 뭐 먹지", "claude", "s1", Options{})
 	if !strings.Contains(q.Text, "정정") || !strings.Contains(q.Text, old.ID) || !strings.Contains(q.Text, cur.ID) || len(voidOf(q.Text)) != 0 {
 		t.Fatalf("읽을 수 있게 된 뒤 정정 줄이 없습니다:\n%s", q.Text)
 	}

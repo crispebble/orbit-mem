@@ -58,18 +58,18 @@ func TestLabel_기억_문맥_머리말은_orbit_mem이다(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := SessionBundle(s, cfg, f["제품 저장소"], "claude", "A")
+	start := SessionBundle(s, cfg, folder(f["제품 저장소"]), "claude", "A")
 	checkLabels(t, "session start", start.Text,
 		"["+memName+" 기억 · 상시 핵심]", "["+memName+" 기억 · panel-code-desktop 핵심]", "["+memName+" 기억 · 먼저 찾는 곳]", memName+" MCP(memory_find")
 
 	rulesCfg := cfg
 	rulesCfg.Inject = config.InjectRules
-	checkLabels(t, "rules form", SessionStartInjection(s, rulesCfg, f["무관 저장소"]).Text, "["+memName+" 기억 · 상시 핵심]")
+	checkLabels(t, "rules form", SessionStartInjection(s, rulesCfg, folder(f["무관 저장소"])).Text, "["+memName+" 기억 · 상시 핵심]")
 
-	checkLabels(t, "prompt recall", PromptInjection(s, cfg, f["무관 저장소"], "보고는 표로 쓰나").Text, "["+memName+" 관련 기억]")
-	checkLabels(t, "pre-tool", ToolInjection(s, cfg, f["무관 저장소"], "claude", "A", "mcp__folio__write_page", "").Text,
+	checkLabels(t, "prompt recall", PromptInjection(s, cfg, folder(f["무관 저장소"]), "보고는 표로 쓰나").Text, "["+memName+" 관련 기억]")
+	checkLabels(t, "pre-tool", ToolInjection(s, cfg, folder(f["무관 저장소"]), "claude", "A", "mcp__folio__write_page", "").Text,
 		"["+memName+" 기억 · mcp__folio__write_page 호출 직전]", tool.ID)
-	checkLabels(t, "subagent", SubagentStart(s, cfg, f["무관 저장소"], "보고는 표로 쓰나").Text, "["+memName+" 기억 · 상시 핵심]")
+	checkLabels(t, "subagent", SubagentStart(s, cfg, folder(f["무관 저장소"]), "보고는 표로 쓰나").Text, "["+memName+" 기억 · 상시 핵심]")
 
 	// 세션 도중 대체된 핵심 기억은 정정 줄로 온다.
 	later(s, time.Hour)
@@ -77,6 +77,6 @@ func TestLabel_기억_문맥_머리말은_orbit_mem이다(t *testing.T) {
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "핵심: 답은 존댓말, 짧게"}}); err != nil {
 		t.Fatal(err)
 	}
-	checkLabels(t, "session news", PromptInjectionFor(s, cfg, f["제품 저장소"], "오늘 점심 뭐 먹지", "claude", "A", Options{}).Text,
+	checkLabels(t, "session news", PromptInjectionFor(s, cfg, folder(f["제품 저장소"]), "오늘 점심 뭐 먹지", "claude", "A", Options{}).Text,
 		"["+memName+" 기억 · 이 세션 중 바뀐 것]")
 }

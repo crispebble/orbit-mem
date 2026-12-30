@@ -41,7 +41,7 @@ func TestRank_도구_직전에서_재검토_지남인_확정_규칙은_같은_�
 	fresh := saveRuleOn(t, s, "커밋 전에 시험을 돌린다", "Bash", false)
 	due := saveRuleOn(t, s, "푸시 전에 사람에게 묻는다", "Bash", true)
 	later(s, 48*time.Hour)
-	got := ToolInjection(s, config.Default(), here, "claude", "S", "Bash", "").MemoryIDs
+	got := ToolInjection(s, config.Default(), folder(here), "claude", "S", "Bash", "").MemoryIDs
 	if want := []string{fresh.ID, due.ID}; !slices.Equal(got, want) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
@@ -55,7 +55,7 @@ func TestRank_도구_직전에서_확정_규칙은_점수_단계에서_밀리지
 	saveOn(t, s, memory.KindLesson, "rsync 대상 경로 빗금 여부로 결과가 갈린다", "원본 경로와 대상 경로를 함께 본다", []string{"Bash"}, false)
 	cfg := gated()
 	cfg.RankByScore, cfg.RankScoreMargin = true, 0.1
-	got := ToolInjection(s, cfg, here, "claude", "S", "Bash", "rsync -av 원본 경로 빗금 대상")
+	got := ToolInjection(s, cfg, folder(here), "claude", "S", "Bash", "rsync -av 원본 경로 빗금 대상")
 	if len(got.MemoryIDs) < 2 || got.MemoryIDs[0] != rule.ID {
 		t.Fatalf("ids %v, want the rule %s first", got.MemoryIDs, rule.ID)
 	}

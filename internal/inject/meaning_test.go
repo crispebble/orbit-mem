@@ -40,7 +40,7 @@ func (f *scored) score(phrases []string) *memory.Meaning {
 func recallWith(t *testing.T, s *memory.Store, cfg config.Config, session, prompt string, mean memory.MeaningFunc) Injection {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	inj := PromptInjectionFor(s, cfg, here, prompt, "claude", session, Options{Meaning: mean})
+	inj := PromptInjectionFor(s, cfg, folder(here), prompt, "claude", session, Options{Meaning: mean})
 	RecordShown(s, "claude", session, inj)
 	return inj
 }
@@ -126,10 +126,10 @@ func TestMeaning_요청_회상이_없는_때에는_부르지_않는다(t *testin
 		{"recall on_demand", meaningPrompt, mode(config.RecallOnDemand), Options{}},
 	} {
 		c.opts.Meaning = f.score
-		if inj := PromptInjectionFor(s, c.cfg, here, c.prompt, "claude", "S", c.opts); inj.Text != "" {
+		if inj := PromptInjectionFor(s, c.cfg, folder(here), c.prompt, "claude", "S", c.opts); inj.Text != "" {
 			t.Errorf("%s:\n%s", c.name, inj.Text)
 		}
-		d := Diagnose(s, c.cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: c.prompt, Options: Options{Meaning: f.score}})
+		d := Diagnose(s, c.cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: c.prompt, Options: Options{Meaning: f.score}})
 		if c.name != "사소한 요청" && strings.HasPrefix(stages(d)[StageSelected].Code, "meaning_") {
 			t.Errorf("%s: %+v", c.name, d)
 		}
@@ -145,7 +145,7 @@ func TestMeaning_요청_회상이_없는_때에는_부르지_않는다(t *testin
 
 func TestMeaning_점수를_못_얻으면_확장팩이_없을_때와_글자까지_같다(t *testing.T) {
 	s, sure, maybe := candidateStore(t)
-	want := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "S", Options{})
+	want := PromptInjectionFor(s, config.Default(), folder(here), candidatePrompt, "claude", "S", Options{})
 	f := &scored{}
 	for _, m := range []memory.Memory{sure, maybe} {
 		f.give(m, 20)
@@ -156,7 +156,7 @@ func TestMeaning_점수를_못_얻으면_확장팩이_없을_때와_글자까지
 		"회상의 값이 이상함":   func(p []string) *memory.Meaning { m := f.score(p); m.Recall.Floor = 6.5; return m },
 		"벡터가 있는 기억 없음": (&scored{}).score,
 	} {
-		got := PromptInjectionFor(s, config.Default(), here, candidatePrompt, "claude", "S", Options{Meaning: mean})
+		got := PromptInjectionFor(s, config.Default(), folder(here), candidatePrompt, "claude", "S", Options{Meaning: mean})
 		if want.Text == "" || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: got\n%s\nwant\n%s", name, got.Text, want.Text)
 		}
@@ -453,7 +453,7 @@ func TestDiagnose_쓸_벡터가_있으면_합친_점수와_기준값을_말한�
 	f := (&scored{}).give(sure, 8).give(maybe, 7).give(near, 5).give(low, 3).give(stale, 3)
 	f.scores[stale.ID] = memory.MeaningScore{Value: 3, TextKey: "고치기 전 글"}
 	ask := func(cfg config.Config, m memory.Memory) Diagnosis {
-		return Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Scope: here, Prompt: meaningPrompt, Options: Options{Meaning: f.score}})
+		return Diagnose(s, cfg, DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: meaningPrompt, Options: Options{Meaning: f.score}})
 	}
 	off := config.Default()
 	off.RecallMaxLines = 3
@@ -507,7 +507,7 @@ func TestDiagnose_합친_점수를_이루는_값을_모두_말한다(t *testing.
 	k := hits[i].Score
 	num := func(v float64) string { return fmt.Sprintf("%.2f", v) }
 	want := []string{num(6 - 1.5 + 4*k + 0.5), "6.00", "1.50", "4", num(k), "(-0.50)", "7.50", "6.00", "4.00"}
-	d := Diagnose(s, config.Default(), DiagnoseInput{ID: sure.ID, Scope: here, Prompt: candidatePrompt, Options: Options{Meaning: f.score}})
+	d := Diagnose(s, config.Default(), DiagnoseInput{ID: sure.ID, Folder: folder(here), Prompt: candidatePrompt, Options: Options{Meaning: f.score}})
 	if st := stages(d)[StageSelected]; st.Code != "meaning_sure" || !slices.Equal(st.Args, want) {
 		t.Fatalf("%+v, want %v", st, want)
 	}
@@ -545,9 +545,9 @@ func TestDiagnose_채운_것과_빠진_것이_실제_회상과_같다(t *testing
 				b.f.give(m, fillBase+values[k])
 			}
 		}
-		inj := PromptInjectionFor(b.Store, lowGate(), here, candidatePrompt, "", "", Options{Meaning: b.f.score})
+		inj := PromptInjectionFor(b.Store, lowGate(), folder(here), candidatePrompt, "", "", Options{Meaning: b.f.score})
 		for _, m := range all {
-			st := stages(Diagnose(b.Store, lowGate(), DiagnoseInput{ID: m.ID, Scope: here, Prompt: candidatePrompt, Options: Options{Meaning: b.f.score}}))
+			st := stages(Diagnose(b.Store, lowGate(), DiagnoseInput{ID: m.ID, Folder: folder(here), Prompt: candidatePrompt, Options: Options{Meaning: b.f.score}}))
 			sel := st[StageSelected]
 			seen[sel.Code]++
 			// 고른 뒤에 줄 수, 글자 수, 분야 때문에 빠진 것은 다음 단계가 말한다.
