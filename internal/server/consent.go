@@ -76,11 +76,15 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || err == nil && ip.IsLoopback()
 }
 
-// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (own).
+// returnPlace is where the person goes back to, as they can judge it: the site, or their own computer (own) with the name
+// the address has for it.
 func (v *view) returnPlace(to string) (place string, own bool) {
 	u, err := url.Parse(to)
-	if err != nil || loopback(u.Hostname()) {
-		return v.T("web.consent.this_computer"), true
+	if err != nil {
+		return "", true
+	}
+	if loopback(u.Hostname()) {
+		return v.T("web.consent.this_computer", strings.TrimSuffix(u.Host, ":"+u.Port())), true
 	}
 	return u.Hostname(), false
 }

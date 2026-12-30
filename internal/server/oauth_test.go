@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"html"
 	"maps"
@@ -315,13 +316,32 @@ func TestOAuth_컴퓨터의_답에는_기기_토큰과_서버의_버전이_있�
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := cloudapi.LoginOut{Token: out.Token, TokenType: "Bearer", Scope: "memory:read memory:write", Device: id.Device, Access: "write", Account: u.ID,
+	want := cloudapi.LoginOut{Token: out.Token, TokenType: "Bearer", Scope: "memory:read memory:write", Device: id.Device, Name: "내 연결", Access: "write", Account: u.ID,
 		Server: version.Version, Schema: memory.SchemaVersion, Contract: contractVersion}
 	if out != want || id.Kind != KindDevice {
 		t.Errorf("%+v, 바라는 것 %+v", out, want)
 	}
 	if strings.Contains(raw.Body.String(), "expires_in") || strings.Contains(raw.Body.String(), "refresh_token") {
 		t.Errorf("만료나 갱신 토큰이 있다: %s", raw.Body)
+	}
+	if !strings.Contains(raw.Body.String(), `"name":"내 연결"`) { // 권하는 이름은 노트북이었고, 사람이 바꿨다
+		t.Errorf("답에 이름이 없다: %s", raw.Body)
+	}
+	// 다시 로그인하면 보낸 device_name이 아니라 화면에 있던 앞의 이름이 남는다. 그때도 바꾸면 바꾼 이름이다
+	again := with(computerAsks(out.Device), "device_name", "다른 이름")
+	for _, typed := range []string{"", " 새 이름 "} {
+		chosen := o.choosing(again, "하영")
+		shown := regexp.MustCompile(`id="name" name="name" value="([^"]*)"`).FindStringSubmatch(chosen.Body.String())
+		if len(shown) != 2 || html.UnescapeString(shown[1]) != "내 연결" {
+			t.Fatalf("화면의 이름 %q", shown)
+		}
+		name := cmp.Or(typed, shown[1])
+		back := o.sentBack(o.post(consentPath, nil, with(hidden(t, chosen), "decision", "connect", "name", name, "access", "write")), loginReturn)
+		next := o.exchange(codeForm(again, back.Get("code")))
+		if next.Device != out.Device || next.Name != strings.TrimSpace(name) {
+			t.Errorf("다시 로그인한 답 %q %q, 바라는 이름 %q", next.Device, next.Name, strings.TrimSpace(name))
+		}
+		out.Token = next.Token
 	}
 	// 이름을 알리지 않았거나 쓸 수 없는 이름이면 사람이 적는다
 	for _, name := range []string{"", strings.Repeat("가", 65), "a\x00b"} {
@@ -459,6 +479,73 @@ func TestAuthorize_그_밖의_잘못은_오류를_들고_돌아간다(t *testing
 	}
 }
 
+// 잘못이 둘이어도 어느 것도 다른 것에 가려지지 않는다. 특히 device_name의 잘못은 지나치므로, 그것이 다른 값의 잘못을 숨기면
+// 그 값만 조용히 빠진 요청이 된다.
+func TestAuthorize_잘못된_값은_다른_잘못에_가려지지_않는다(t *testing.T) {
+	o := newOAuth(t)
+	u := userWith(t, o.accounts, "하영", goodPassword)
+	_, d := connect(t, o.accounts, u.ID, "노트북")
+	whole := with(computerAsks(d.ID), "resource", publicURL, "scope", "memory:read")
+	others := map[string][]string{"없음": nil, "깨진 이름": {"\x01"}, "둘인 이름": {"가", "나"}}
+	for _, name := range slices.Concat(requestFields, loginFields) {
+		if name == "device_name" {
+			continue
+		}
+		for how, values := range map[string][]string{"제어 문자": {whole.Get(name) + "\x01"}, "줄바꿈": {"a\nb"}, "깨진 글자": {"a\xffb"}, "둘": {whole.Get(name), whole.Get(name)}} {
+			for also, second := range others {
+				v := maps.Clone(whole)
+				v[name] = values
+				if second != nil {
+					v["device_name"] = second
+				}
+				what := name + ", " + how + ", " + also
+				got, posted := o.ask(v), o.post(consentPath, nil, with(v, "decision", "login", "user", "하영", "password", goodPassword))
+				if name == "client_id" || name == "redirect_uri" { // 이 둘이 틀리면 아무 데도 보내지 않는다
+					if got.Code != 400 || posted.Code != 400 || moved(got) || moved(posted) {
+						t.Errorf("%s: %d %d", what, got.Code, posted.Code)
+					}
+					continue
+				}
+				if got.Code != 303 || refreshes(posted.Header().Get("Refresh")) == "" {
+					t.Errorf("%s: 거절하지 않았다 %d %d", what, got.Code, posted.Code)
+					continue
+				}
+				want := "invalid_request"
+				if name == "resource" && how == "둘" {
+					want = "invalid_target"
+				}
+				for _, back := range []url.Values{o.redirected(got, loginReturn), o.sentBack(posted, loginReturn)} {
+					if back.Get("error") != want || back.Has("state") != (name != "state") {
+						t.Errorf("%s: %v", what, back)
+					}
+				}
+			}
+		}
+	}
+	// 이름은 권하는 것일 뿐이라 깨졌으면 없는 것과 같다. 둘이면 다른 값처럼 거절한다
+	has(t, o.choosing(with(computerAsks(""), "device_name", "\x01"), "하영").Body.String(), `name="name" value=""`)
+	if back := o.redirected(o.ask(withAll(whole, "device_name", "가", "나")), loginReturn); back.Get("error") != "invalid_request" {
+		t.Errorf("%v", back)
+	}
+	// 자원이 둘인 것은 뒤에 다른 잘못이 있어도 자원의 잘못이다
+	if back := o.redirected(o.ask(withAll(withAll(whole, "resource", publicURL, publicURL), "scope", "a", "b")), loginReturn); back.Get("error") != "invalid_target" {
+		t.Errorf("%v", back)
+	}
+	// 앱에게 컴퓨터의 값은 모르는 값이다: 틀려도 요청의 잘못이 아니다
+	for _, v := range []url.Values{with(claudeAsks(), "connection", "\x01", "device_name", "\x01"), withAll(claudeAsks(), "connection", "a", "b"), withAll(claudeAsks(), "device_name", "a", "b")} {
+		if w := o.ask(v); w.Code != 200 || hidden(t, w).Has("connection") || hidden(t, w).Has("device_name") {
+			t.Errorf("%v: %d %s", v, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
+// withAll is v with every one of values under name.
+func withAll(v url.Values, name string, values ...string) url.Values {
+	v = maps.Clone(v)
+	v[name] = values
+	return v
+}
+
 func TestAuthorize_늘_로그인을_받고_브라우저에_로그인을_남기지_않는다(t *testing.T) {
 	o := newOAuth(t)
 	_, cookie := o.signedIn("하영")
@@ -512,6 +599,33 @@ func TestAuthorize_취소하면_거절했다고_돌아간다(t *testing.T) {
 	}
 	if n := count(t, o.accounts, `SELECT COUNT(*) FROM auth_codes`); n != 0 {
 		t.Errorf("코드 %d", n)
+	}
+}
+
+// 로그인하기 전의 취소는 누구나 얼마든지 보낼 수 있다: 하나뿐인 DB 연결을 쓰지 않는다.
+func TestAuthorize_로그인하지_않은_취소는_DB를_기다리지_않는다(t *testing.T) {
+	o := newOAuth(t)
+	form := with(hidden(t, o.ask(claudeAsks())), "decision", "cancel")
+	tx, err := o.accounts.db.Begin() // 하나뿐인 연결을 쥔다
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- o.post(consentPath, nil, form) }()
+	var w *httptest.ResponseRecorder
+	select {
+	case w = <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("DB 연결을 기다렸다")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if w == nil {
+		w = <-done
+	}
+	if back := o.sentBack(w, claudeReturn); back.Get("error") != "access_denied" {
+		t.Errorf("%v", back)
 	}
 }
 
@@ -736,6 +850,21 @@ func TestAuthorize_이_컴퓨터로_돌아가는_연결에만_직접_시작했�
 				t.Errorf("%s, %s: %d번\n%s", what, step, got, w.Body)
 			}
 		}
+	}
+}
+
+// "이 컴퓨터"만으로는 무엇이 듣는지 모른다. MCP의 보안 고려 사항대로 주소의 이름도 보인다.
+func TestAuthorize_이_컴퓨터로_돌아가면_그_주소의_이름도_보인다(t *testing.T) {
+	o := newOAuth(t)
+	for to, name := range map[string]string{"http://127.0.0.1:53123/callback": "127.0.0.1", "http://localhost/callback": "localhost", "http://[::1]:53123/callback": "[::1]", "https://localhost:1/cb": "localhost"} {
+		WithApps(App{ID: "own", Name: "own", Redirects: []string{to}})(o.server)
+		for lang, want := range map[string]string{"ko": "이 컴퓨터 (", "en": "This computer ("} {
+			w := o.do(ask{method: "GET", path: consentPath + "?" + with(claudeAsks(), "client_id", "own", "redirect_uri", to).Encode(), lang: lang})
+			has(t, w.Body.String(), "<dd>"+want+name+")</dd>")
+		}
+	}
+	if w := o.ask(claudeAsks()); !strings.Contains(w.Body.String(), "<dd>claude.ai</dd>") {
+		t.Errorf("사이트의 이름이 바뀌었다:\n%s", w.Body)
 	}
 }
 

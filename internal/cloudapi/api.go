@@ -34,6 +34,7 @@ type LoginOut struct {
 	TokenType string `json:"token_type"` // Bearer
 	Scope     string `json:"scope"`
 	Device    string `json:"device"`
+	Name      string `json:"name"`    // 연결의 이름. 사람이 화면에서 고친 것일 수 있고, 다시 로그인하면 앞의 이름이 남는다
 	Access    string `json:"access"`  // AccessRead나 AccessWrite
 	Account   string `json:"account"` // 계정 id. 다시 로그인할 때 같은 계정인지 본다
 	Server    string `json:"server"`  // 아래 셋은 ConnectOut과 같다

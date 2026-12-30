@@ -415,6 +415,34 @@ func TestRefresh_쓰지_않은_채_90일이_지나면_끝난다(t *testing.T) {
 	}
 }
 
+// 앱은 토큰만 바꾸고 오래 쉬기도 한다. 연결 목록의 마지막 사용이 그것도 말해야 쓰지 않는 연결을 가려낼 수 있다.
+func TestRefresh_연결을_쓴_때로_적힌다(t *testing.T) {
+	a, c, _ := newAccounts(t)
+	u := userWith(t, a, "하영", goodPassword)
+	first, other := connected(t, a, "하영", appGrant(AccessRead)), connected(t, a, "하영", appGrant(AccessRead))
+	made := c.t.UnixMilli()
+	c.t = c.t.Add(3 * time.Hour)
+	got := refreshed(t, a, first.Refresh)
+	if got.Device.UsedAt != c.t.UnixMilli() {
+		t.Errorf("답의 마지막 사용 %d, 바라는 것 %d", got.Device.UsedAt, c.t.UnixMilli())
+	}
+	ds, err := a.Devices(u.ID)
+	if err != nil || len(ds) != 2 {
+		t.Fatalf("%+v %v", ds, err)
+	}
+	for _, d := range ds {
+		want := made
+		if d.ID == first.Device.ID {
+			want = c.t.UnixMilli()
+		} else if d.ID != other.Device.ID {
+			t.Errorf("모르는 연결 %s", d.ID)
+		}
+		if d.UsedAt != want || d.CreatedAt != made {
+			t.Errorf("%s: 마지막 사용 %d, 바라는 것 %d", d.ID, d.UsedAt, want)
+		}
+	}
+}
+
 func TestRefresh_다른_것은_받지_않고_아무것도_바꾸지_않는다(t *testing.T) {
 	a, _, _ := newAccounts(t)
 	u := userWith(t, a, "하영", goodPassword)

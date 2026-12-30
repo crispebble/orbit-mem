@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -124,14 +125,17 @@ func (s *Server) resourceOf(client string) string {
 	return s.public.String() + pathMCP
 }
 
-// requestFields are the values of a request that the pages of the consent carry. What else an app sends is ignored.
-var requestFields = []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "resource", "state", "scope",
-	"connection", "device_name"}
+// requestFields are the values of a request that the pages of the consent carry, and loginFields those that the login of a
+// computer has besides. What else an app sends is ignored.
+var (
+	requestFields = []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "resource", "state", "scope"}
+	loginFields   = []string{"connection", "device_name"}
+)
 
 // asked is a request for a connection. Its app and return address are good.
 type asked struct {
 	app    App
-	values url.Values // requestFields에서 온 것. 하나씩이고 비지 않았다
+	values url.Values // requestFields와 loginFields에서 온 것. 하나씩이고 비지 않았다
 }
 
 func (q asked) get(name string) string { return q.values.Get(name) }
@@ -154,19 +158,36 @@ func (r *refusal) Error() string { return r.code + ": " + r.about }
 
 var challengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
+// wrongValue is what is wrong with sent, all that a request has under name, before it is read; nil when it is one value or
+// none.
+func wrongValue(name string, sent []string) *refusal {
+	switch {
+	case len(sent) > 1 && name == "resource":
+		return &refusal{oauthBadTarget, "one resource only"}
+	case len(sent) > 1:
+		return &refusal{oauthBadRequest, name + " is there more than once"}
+	case len(sent) == 1 && !carried(sent[0]):
+		return &refusal{oauthBadRequest, name + " has characters it may not have"}
+	}
+	return nil
+}
+
 // readRequest checks the request in v, whether an app sent it or a form of ours did. With errNoApp, errAppUnread and
 // errReturnTo nobody may be sent anywhere; a *refusal goes to the return address of the request it gives.
 func (s *Server) readRequest(ctx context.Context, v url.Values) (asked, error) {
 	q := asked{values: url.Values{}}
-	repeated, garbled := "", ""
-	for _, name := range requestFields {
-		switch sent := v[name]; {
-		case len(sent) > 1:
-			repeated = name
-		case len(sent) == 1 && !carried(sent[0]):
-			garbled = name
-		case len(sent) == 1 && sent[0] != "": // 빈 값은 보내지 않은 것과 같다(RFC 6749, 3.1)
+	fields := requestFields
+	if v.Get("client_id") == cloudapi.LoginClient {
+		fields = slices.Concat(requestFields, loginFields)
+	}
+	var bad *refusal // 처음 만난 잘못. 뒤의 것이 덮지 않는다: 여기서 빠진 값은 거절하지 않으면 보내지 않은 값이 된다
+	for _, name := range fields {
+		sent := v[name]
+		switch wrong := wrongValue(name, sent); {
+		case wrong == nil && v.Get(name) != "": // 빈 값은 보내지 않은 것과 같다(RFC 6749, 3.1)
 			q.values.Set(name, sent[0])
+		case wrong != nil && bad == nil && (name != "device_name" || len(sent) > 1): // 권하는 이름은 깨졌으면 사람이 적는다
+			bad = wrong
 		}
 	}
 	app, err := s.apps.find(ctx, q.get("client_id"))
@@ -177,17 +198,9 @@ func (s *Server) readRequest(ctx context.Context, v url.Values) (asked, error) {
 		return asked{}, errReturnTo
 	}
 	q.app = app
-	if app.ID != cloudapi.LoginClient { // 컴퓨터의 로그인만 쓰는 값이다
-		q.values.Del("connection")
-		q.values.Del("device_name")
-	}
 	switch {
-	case repeated == "resource":
-		return q, &refusal{oauthBadTarget, "one resource only"}
-	case repeated != "":
-		return q, &refusal{oauthBadRequest, repeated + " is there more than once"}
-	case garbled != "" && garbled != "device_name":
-		return q, &refusal{oauthBadRequest, garbled + " has characters it may not have"}
+	case bad != nil:
+		return q, bad
 	case q.get("response_type") == "":
 		return q, &refusal{oauthBadRequest, "response_type is missing"}
 	case q.get("response_type") != "code":
@@ -275,8 +288,10 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, _ Identity) {
 	case "connect":
 		s.agree(w, r, q)
 	case "cancel":
-		if err := s.accounts.EndSession(r.PostForm.Get(consentField)); err != nil {
-			s.log.Printf("error %v", err)
+		if token := r.PostForm.Get(consentField); token != "" { // 로그인하기 전의 취소는 DB를 쓰지 않는다
+			if err := s.accounts.EndSession(token); err != nil {
+				s.log.Printf("error %v", err)
+			}
 		}
 		s.deny(w, r, q, endCancelled)
 	default:
@@ -471,7 +486,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request, _ Identity) {
 	logDevice(w, got.Device.ID)
 	scope := scopeOf(got.Device.Access)
 	if got.Device.Kind == KindDevice {
-		writeJSON(w, http.StatusOK, cloudapi.LoginOut{Token: got.Access, TokenType: "Bearer", Scope: scope, Device: got.Device.ID, Access: string(got.Device.Access),
+		writeJSON(w, http.StatusOK, cloudapi.LoginOut{Token: got.Access, TokenType: "Bearer", Scope: scope, Device: got.Device.ID, Name: got.Device.Name, Access: string(got.Device.Access),
 			Account: got.User, Server: version.Version, Schema: memory.SchemaVersion, Contract: contractVersion})
 		return
 	}
