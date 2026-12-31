@@ -487,11 +487,11 @@ func TestCloudWrite_MCP_프로세스가_남은_줄을_보내고_끝난다(t *tes
 
 var anyID = regexp.MustCompile(`[lm]-[0-9a-f]{12}`)
 
-// whatIs is what a step that gave err left in the store at path, with names in the place of the ids.
-func whatIs(t *testing.T, path, step string, err error, names *strings.Replacer) string {
+// whatIs is what a step that gave err left in the store that open gives, with names in the place of the ids.
+func whatIs(t *testing.T, open func() (*memory.Store, memory.SchemaInfo, error), step string, err error, names *strings.Replacer) string {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	s, _, oerr := memory.OpenRead(path)
+	s, _, oerr := open()
 	if oerr != nil {
 		t.Fatal(oerr)
 	}
@@ -512,14 +512,52 @@ func whatIs(t *testing.T, path, step string, err error, names *strings.Replacer)
 	return anyID.ReplaceAllString(step+": "+names.Replace(said)+"\n  "+strings.Join(state, "\n  "), "<id>")
 }
 
-// 이어져 있으면 서버로 가는 쓰기도 이 컴퓨터에서와 같은 결과다: 바탕을 덜 실으면 서버가 「그새 바뀌었다」고 돌려보낸다.
-func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_같게_된다(t *testing.T) {
-	testtier.Heavy(t, "SQLite, localhost 서버")
-	type world struct {
-		tl  mcpserver.Tools
-		ids map[string]string // 제목 → id
-		ch  map[string]string // 단계 → 변경
+func openAt(path string) func() (*memory.Store, memory.SchemaInfo, error) {
+	return func() (*memory.Store, memory.SchemaInfo, error) { return memory.OpenRead(path) }
+}
+
+// writer is what an AI writes with, whichever way it calls the tools.
+type writer interface {
+	Save(mcpserver.SaveIn) (mcpserver.SaveOut, error)
+	Update(mcpserver.UpdateIn) (mcpserver.MemoryOut, error)
+	Revert(mcpserver.RevertIn) (mcpserver.RevertOut, error)
+}
+
+// world is what the steps of everyWrite have made so far.
+type world struct {
+	tl  writer
+	ids map[string]string // 제목 → id
+	ch  map[string]string // 단계 → 변경
+}
+
+type writeStep struct {
+	name string
+	do   func(w *world) (string, error)
+}
+
+// take does a step and says what it left in the store.
+func (w *world) take(t *testing.T, open func() (*memory.Store, memory.SchemaInfo, error), step writeStep) string {
+	t.Helper()
+	ch, err := step.do(w)
+	w.ch[step.name] = ch
+	return whatIs(t, open, step.name, err, w.names())
+}
+
+// names puts the titles in the place of the ids.
+func (w *world) names() *strings.Replacer {
+	var pairs []string
+	for title, id := range w.ids {
+		pairs = append(pairs, id, "<"+title+">")
 	}
+	return strings.NewReplacer(pairs...)
+}
+
+func newWorld(tl writer) *world {
+	return &world{tl: tl, ids: map[string]string{}, ch: map[string]string{"저장을 되돌린 것": "l-000000000000"}}
+}
+
+// everyWrite is every kind of write a tool makes, one after another.
+func everyWrite() []writeStep {
 	quoted := func(title, topic string) mcpserver.SaveIn {
 		return mcpserver.SaveIn{Kind: memory.KindRule, Title: title, Body: title, Topic: topic, AppliesTo: "user",
 			Source: mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: title}}
@@ -559,10 +597,7 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 			return "", err
 		}
 	}
-	steps := []struct {
-		name string
-		do   func(w *world) (string, error)
-	}{
+	return []writeStep{
 		{"새 규칙", save(quoted("첫 규칙", "배포"), nil)},
 		{"새 사실", save(learned("첫 사실", ""), nil)},
 		{"같은 제목", save(func() mcpserver.SaveIn { in := learned("첫 사실", ""); in.Body = "더 새 글"; return in }(), nil)},
@@ -621,6 +656,12 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 		}},
 		{"되돌린 뒤의 저장", save(learned("첫 사실", ""), nil)},
 	}
+}
+
+// 이어져 있으면 서버로 가는 쓰기도 이 컴퓨터에서와 같은 결과다: 바탕을 덜 실으면 서버가 「그새 바뀌었다」고 돌려보낸다.
+func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_같게_된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	steps := everyWrite()
 	run := func(there bool) (out []string) {
 		_, _ = connectedHome(t)
 		path := paths().DB()
@@ -629,15 +670,9 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 			path = cloudDir().DB()
 		}
 		tl, _ := ai(t)
-		w := &world{tl: tl, ids: map[string]string{}, ch: map[string]string{"저장을 되돌린 것": "l-000000000000"}}
+		w := newWorld(tl)
 		for _, step := range steps {
-			ch, err := step.do(w)
-			w.ch[step.name] = ch
-			var pairs []string
-			for title, id := range w.ids {
-				pairs = append(pairs, id, "<"+title+">")
-			}
-			out = append(out, whatIs(t, path, step.name, err, strings.NewReplacer(pairs...)))
+			out = append(out, w.take(t, openAt(path), step))
 		}
 		if there {
 			if got := listLines(t); len(got) != 0 {
@@ -736,7 +771,7 @@ func TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다(t *tes
 			if change != "" {
 				changes = append(changes, change)
 			}
-			out = append(out, whatIs(t, path, fmt.Sprintf("%d %s", n, what), err, strings.NewReplacer(names...)))
+			out = append(out, whatIs(t, openAt(path), fmt.Sprintf("%d %s", n, what), err, strings.NewReplacer(names...)))
 			if there && err != nil && strings.Contains(err.Error(), cloud.ErrChangedThere.Error()) {
 				t.Errorf("씨앗 %d: 혼자 쓰는데 그새 바뀌었다고 한다: %s", seed, out[n])
 			}
