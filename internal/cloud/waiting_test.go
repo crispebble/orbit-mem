@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -51,8 +52,35 @@ func waitingList(t *testing.T) *testList {
 
 func raw(s string) json.RawMessage { return json.RawMessage(s) }
 
-// basis is the content of a memory as a row keeps it.
-func basis(text string) json.RawMessage { return raw(fmt.Sprintf(`{"body":%q}`, text)) }
+func content(body string) memory.Content { return memory.Content{Body: body} }
+
+// basis is a memory as a line saw it.
+func basis(body string) memory.Basis { return memory.Basis{Content: content(body), At: 7} }
+
+func seen(id string, b memory.Basis) map[string]memory.Basis { return map[string]memory.Basis{id: b} }
+
+func mine(id string, c memory.Content) map[string]memory.Content {
+	return map[string]memory.Content{id: c}
+}
+
+// edit is a line that wrote after over before of the memory memA.
+func edit(op string, before, after memory.Content) Queued {
+	q := update(op, memA)
+	q.Seen, q.Mine = seen(memA, memory.Basis{Content: before, At: 7}), mine(memA, after)
+	return q
+}
+
+// onA checks what the line seq has of memA now.
+func (l *testList) onA(t *testing.T, name string, seq int64, before, after memory.Content) {
+	t.Helper()
+	q := l.line(t, seq)
+	if got := q.Seen[memA]; got.At != 7 || !reflect.DeepEqual(got.Content, before) {
+		t.Errorf("%s: 바탕 %+v, %+v이어야 한다", name, got, before)
+	}
+	if got := q.Mine[memA]; !reflect.DeepEqual(got, after) {
+		t.Errorf("%s: 결과 %+v, %+v이어야 한다", name, got, after)
+	}
+}
 
 func update(op string, touches ...string) Queued {
 	return Queued{Op: op, Device: "d-1", Kind: KindTool, Request: raw(`{"name":"memory_update","args":{}}`),
@@ -119,7 +147,7 @@ func TestWaiting_파일은_본인만_읽고_닫지_않고_다시_열어도_남�
 		t.Errorf("폴더: %v, %v", info.Mode().Perm(), err)
 	}
 	// 정전에도 남고 지운 글은 덮어쓴다.
-	for pragma, want := range map[string]int{"synchronous": 2, "secure_delete": 1, "busy_timeout": 2000} {
+	for pragma, want := range map[string]int{"synchronous": 2, "secure_delete": 1, "busy_timeout": 2000, "fullfsync": 1} {
 		var got int
 		must(t, l.db.QueryRow("PRAGMA "+pragma).Scan(&got))
 		if got != want {
@@ -247,18 +275,122 @@ func TestWaiting_지금_연결의_것이_아닌_줄은_보내지_않고_막지�
 	}
 }
 
-func TestWaiting_거절된_새_기억을_다루는_뒤의_줄은_함께_거절된다(t *testing.T) {
+// 세 줄이 차례로 고친다: a는 글, b는 pin, c는 태그. b와 c는 앞 줄의 결과를 바탕으로 썼다.
+var (
+	s0 = memory.Content{Body: "0"}
+	s1 = memory.Content{Body: "1"}
+	s2 = memory.Content{Body: "1", Pinned: true}
+	s3 = memory.Content{Body: "1", Pinned: true, Tags: []string{"t"}}
+	// 글을 고친 첫 줄이 없었을 때
+	n2 = memory.Content{Body: "0", Pinned: true}
+	n3 = memory.Content{Body: "0", Pinned: true, Tags: []string{"t"}}
+)
+
+func threeEdits(t *testing.T, l *testList) (a, b, c Queued) {
+	t.Helper()
+	return l.add(t, edit("l-000000000001", s0, s1)), l.add(t, edit("l-000000000002", s1, s2)), l.add(t, edit("l-000000000003", s2, s3))
+}
+
+func TestWaiting_거절된_줄이_바꾼_만큼만_뒤의_줄에서_빼고_다시_보내면_처음과_같다(t *testing.T) {
+	l := waitingList(t)
+	before := l.add(t, edit("l-000000000000", memory.Content{Body: "x"}, s0))
+	a, b, c := threeEdits(t, l)
+	apart := l.add(t, update("l-000000000004", memB))
+
+	also, err := l.Refuse(a.Seq, "비밀 값")
+	must(t, err)
+	if len(also) != 0 {
+		t.Errorf("함께 거절됨: %v", also)
+	}
+	l.onA(t, "거절된 줄", a.Seq, s0, s1)
+	l.onA(t, "바로 뒤", b.Seq, s0, n2)
+	l.onA(t, "그 뒤", c.Seq, n2, n3)
+	l.onA(t, "앞의 줄", before.Seq, memory.Content{Body: "x"}, s0)
+	if q := l.line(t, c.Seq); q.State != StateWaiting || q.MadeAt != c.MadeAt || q.At != replicaAt || q.Turn != c.Turn+1 {
+		t.Errorf("그 뒤의 줄: %s %d %+v turn=%d", q.State, q.MadeAt, q.At, q.Turn)
+	}
+	if q := l.line(t, apart.Seq); q.Turn != apart.Turn {
+		t.Errorf("다른 기억의 줄: turn=%d", q.Turn)
+	}
+
+	n, err := l.Retry("d-1")
+	must(t, err)
+	if n != 1 {
+		t.Errorf("돌린 줄: %d", n)
+	}
+	if q := l.line(t, a.Seq); q.Turn != a.Turn+2 {
+		t.Errorf("거절하고 다시 돌린 줄: turn=%d", q.Turn)
+	}
+	l.onA(t, "다시: 거절됐던 줄", a.Seq, s0, s1)
+	l.onA(t, "다시: 바로 뒤", b.Seq, s1, s2)
+	l.onA(t, "다시: 그 뒤", c.Seq, s2, s3)
+}
+
+// 여러 줄이 거절된 차례와 상관없이 모두 다시 보내면 처음과 같다.
+func TestWaiting_두_줄을_어느_차례로_거절해도_다시_보내면_처음과_같다(t *testing.T) {
+	for name, order := range map[string][2]int{"앞 줄부터": {0, 1}, "뒤 줄부터": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			l := waitingList(t)
+			a, b, c := threeEdits(t, l)
+			lines := []Queued{a, b}
+			for _, i := range order {
+				_, err := l.Refuse(lines[i].Seq, "x")
+				must(t, err)
+			}
+			l.onA(t, "남은 줄", c.Seq, s0, memory.Content{Body: "0", Tags: []string{"t"}})
+			_, err := l.Retry("d-1")
+			must(t, err)
+			l.onA(t, "a", a.Seq, s0, s1)
+			l.onA(t, "b", b.Seq, s1, s2)
+			l.onA(t, "c", c.Seq, s2, s3)
+		})
+	}
+}
+
+// 그 뒤 줄의 바탕은 가운데 줄이 남기게 된 결과 그대로다. 태그의 차례까지 같다.
+func TestWaiting_거절하면_뒤_줄의_바탕은_가운데_줄의_새_결과를_따른다(t *testing.T) {
+	l := waitingList(t)
+	tags := func(v ...string) memory.Content { return memory.Content{Body: "0", Tags: v} }
+	a := l.add(t, edit("l-000000000001", tags("x", "z"), tags("z")))
+	b := l.add(t, edit("l-000000000002", tags("z"), tags("z", "y")))
+	c := l.add(t, edit("l-000000000003", tags("z", "y"), tags("z", "y", "w")))
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	l.onA(t, "가운데 줄", b.Seq, tags("x", "z"), tags("x", "z", "y"))
+	l.onA(t, "그 뒤 줄", c.Seq, tags("x", "z", "y"), tags("x", "z", "y", "w"))
+}
+
+func TestWaiting_결과가_없는_줄의_그_기억은_손대지_않는다(t *testing.T) {
+	l := waitingList(t)
+	a := l.add(t, edit("l-000000000001", s0, s1))
+	blind := edit("l-000000000002", s1, s2)
+	blind.Mine = nil
+	blind = l.add(t, blind)
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	// 바탕도 그대로다. 돌리던 결과는 이제 틀리므로 받지 않는다.
+	if q := l.line(t, blind.Seq); !reflect.DeepEqual(q.Seen, blind.Seen) || q.Mine != nil || q.Turn != blind.Turn+1 {
+		t.Errorf("뒤의 줄: %+v turn=%d", q.Seen, q.Turn)
+	}
+
+	noResult := edit("l-000000000003", s1, s2)
+	noResult.Mine, noResult.Touches = nil, []string{memA}
+	noResult = l.add(t, noResult)
+	after := l.add(t, edit("l-000000000004", s2, s3))
+	_, err = l.Refuse(noResult.Seq, "x")
+	must(t, err)
+	l.onA(t, "결과 없는 줄의 뒤", after.Seq, s2, s3)
+}
+
+func TestWaiting_거절된_새_기억을_다루는_뒤의_줄은_함께_거절되고_그_줄의_고침도_빠진다(t *testing.T) {
 	l := waitingList(t)
 	save := update("l-000000000001", memN)
-	save.Memory = memN
+	save.Memory, save.Mine = memN, mine(memN, content("새 글"))
 	save = l.add(t, save)
-	link := update("l-000000000002", memN, memA)
-	link.Seen, link.Mine = map[string]json.RawMessage{memA: basis("A0")}, map[string]json.RawMessage{memA: basis("A1")}
+	link := edit("l-000000000002", s0, s1)
+	link.Touches = []string{memN, memA}
 	link = l.add(t, link)
-	// 함께 거절된 줄이 고친 기억 위의 줄은 그 줄의 바탕을 물려받는다.
-	onA := update("l-000000000003", memA)
-	onA.Seen, onA.Mine = map[string]json.RawMessage{memA: basis("A1")}, map[string]json.RawMessage{memA: basis("A2")}
-	onA = l.add(t, onA)
+	pin := l.add(t, edit("l-000000000003", s1, s2))
 	apart := l.add(t, update("l-000000000004", memB))
 
 	also, err := l.Refuse(save.Seq, "본문이 너무 깁니다")
@@ -271,67 +403,51 @@ func TestWaiting_거절된_새_기억을_다루는_뒤의_줄은_함께_거절�
 			t.Errorf("%d: %s %q %d", seq, q.State, q.Why, q.EndedAt)
 		}
 	}
-	if q := l.line(t, onA.Seq); q.State != StateWaiting || string(q.Seen[memA]) != string(basis("A0")) || q.Mine != nil {
-		t.Errorf("이어 고친 줄: %s %s %s", q.State, q.Seen[memA], q.Mine[memA])
-	}
+	l.onA(t, "함께 거절된 줄", link.Seq, s0, s1)
+	l.onA(t, "그 위에 고친 줄", pin.Seq, s0, n2)
 	if q := l.line(t, apart.Seq); q.State != StateWaiting {
 		t.Errorf("다른 기억의 줄: %s", q.State)
 	}
-}
-
-func TestWaiting_거절된_고침_위의_줄은_바탕을_물려받고_결과를_비운다(t *testing.T) {
-	l := waitingList(t)
-	edit := func(op, seen, mine string, touches ...string) Queued {
-		q := update(op, touches...)
-		q.Seen, q.Mine = map[string]json.RawMessage{}, map[string]json.RawMessage{}
-		for _, id := range touches {
-			q.Seen[id], q.Mine[id] = basis(seen+id), basis(mine+id)
-		}
-		return q
-	}
-	before := l.add(t, edit("l-000000000001", "B", "C", memA))
-	refused := l.add(t, edit("l-000000000002", "0", "1", memA))
-	second := l.add(t, edit("l-000000000003", "1", "2", memA, memB))
-	third := l.add(t, edit("l-000000000004", "2", "3", memA))
-	apart := l.add(t, edit("l-000000000005", "0", "1", memN))
-	made := second.MadeAt
-
-	also, err := l.Refuse(refused.Seq, "비밀 값")
+	_, err = l.Retry("d-1")
 	must(t, err)
-	if len(also) != 0 {
-		t.Errorf("함께 거절됨: %v", also)
-	}
-	for _, seq := range []int64{second.Seq, third.Seq} {
-		q := l.line(t, seq)
-		if string(q.Seen[memA]) != string(basis("0"+memA)) || q.Mine != nil || q.State != StateWaiting || q.MadeAt != made || q.At != replicaAt {
-			t.Errorf("%d: %s mine=%v", seq, q.Seen[memA], q.Mine)
-		}
-	}
-	if q := l.line(t, second.Seq); string(q.Seen[memB]) != string(basis("1"+memB)) {
-		t.Errorf("거절된 줄이 다루지 않은 기억의 바탕이 바뀌었다: %s", q.Seen[memB])
-	}
-	for _, seq := range []int64{before.Seq, apart.Seq} {
-		if q := l.line(t, seq); len(q.Mine) != 1 {
-			t.Errorf("%d: 앞의 줄이나 다른 기억의 줄이 바뀌었다: %v", seq, q.Mine)
-		}
-	}
+	l.onA(t, "다시: 함께 거절됐던 줄", link.Seq, s0, s1)
+	l.onA(t, "다시: 그 위의 줄", pin.Seq, s1, s2)
 }
 
 func TestWaiting_바로_보낸_쓰기의_거절은_줄을_지우고_똑같이_번진다(t *testing.T) {
 	l := waitingList(t)
-	sent := update("l-000000000001", memA)
-	sent.Seen = map[string]json.RawMessage{memA: basis("0")}
-	sent = l.add(t, sent)
-	later := update("l-000000000002", memA)
-	later.Seen, later.Mine = map[string]json.RawMessage{memA: basis("1")}, map[string]json.RawMessage{memA: basis("2")}
-	later = l.add(t, later)
-	_, err := l.Drop(sent.Seq, "용량")
+	a, b, c := threeEdits(t, l)
+	_, err := l.Drop(a.Seq, "용량")
 	must(t, err)
-	if _, ok := l.get(t, sent.Seq); ok {
+	if _, ok := l.get(t, a.Seq); ok {
 		t.Error("줄이 남았다")
 	}
-	if q := l.line(t, later.Seq); string(q.Seen[memA]) != string(basis("0")) || q.Mine != nil {
-		t.Errorf("뒤의 줄: %s %v", q.Seen[memA], q.Mine)
+	l.onA(t, "바로 뒤", b.Seq, s0, n2)
+	l.onA(t, "그 뒤", c.Seq, n2, n3)
+}
+
+func TestWaiting_돌리는_사이에_바뀐_줄의_결과는_적지_않는다(t *testing.T) {
+	l := waitingList(t)
+	a, b, _ := threeEdits(t, l)
+	for _, change := range []struct {
+		name string
+		do   func() error
+	}{
+		{"앞 줄 거절", func() error { _, err := l.Refuse(a.Seq, "x"); return err }},
+		{"다시 보내기", func() error { _, err := l.Retry("d-1"); return err }},
+		{"글 지우기", func() error { return l.Strip(memA) }},
+	} {
+		read := l.line(t, b.Seq)
+		must(t, change.do())
+		now := l.line(t, b.Seq)
+		err := l.Replayed(b.Seq, Replay{Turn: read.Turn, At: replicaAt, Mine: mine(memA, content("낡은 결과"))})
+		if !errors.Is(err, ErrTurned) {
+			t.Errorf("%s: %v", change.name, err)
+		}
+		if got := l.line(t, b.Seq); !reflect.DeepEqual(got.Mine, now.Mine) {
+			t.Errorf("%s: 낡은 결과를 적었다: %+v", change.name, got.Mine)
+		}
+		must(t, l.Replayed(b.Seq, Replay{Turn: now.Turn, At: replicaAt, Mine: now.Mine}))
 	}
 }
 
@@ -360,6 +476,50 @@ func TestWaiting_거절된_것을_다시_보내기로_돌린다(t *testing.T) {
 	}
 }
 
+func TestWaiting_30일이_지난_거절은_다시_보내지_않는다(t *testing.T) {
+	l := waitingList(t)
+	q := l.add(t, update("l-000000000001", memA))
+	_, err := l.Refuse(q.Seq, "x")
+	must(t, err)
+	l.now = l.now.Add(31 * 24 * time.Hour)
+	n, err := l.Retry("d-1")
+	must(t, err)
+	if _, ok := l.get(t, q.Seq); ok || n != 0 {
+		t.Errorf("남음=%v 돌림=%d", ok, n)
+	}
+}
+
+func TestWaiting_같은_키의_다른_줄이_있는_거절은_돌리지_않는다(t *testing.T) {
+	l := waitingList(t)
+	keyed := func(op, key string) Queued {
+		q := update(op, memA)
+		q.Key, q.ArgsHash = key, "h"
+		return l.add(t, q)
+	}
+	refuse := func(q Queued) {
+		t.Helper()
+		_, err := l.Refuse(q.Seq, "x")
+		must(t, err)
+	}
+	resent := keyed("l-000000000001", "k-1")
+	refuse(resent)
+	keyed("l-000000000002", "k-1")
+	older := keyed("l-000000000003", "k-2")
+	refuse(older)
+	newer := keyed("l-000000000004", "k-2")
+	refuse(newer)
+	n, err := l.Retry("d-1")
+	must(t, err)
+	if n != 1 {
+		t.Errorf("돌린 줄: %d", n)
+	}
+	for seq, want := range map[int64]string{resent.Seq: StateRefused, older.Seq: StateRefused, newer.Seq: StateWaiting} {
+		if got := l.line(t, seq).State; got != want {
+			t.Errorf("%d: %s", seq, got)
+		}
+	}
+}
+
 func TestWaiting_시도한_횟수와_까닭과_실패한_처음_때를_적는다(t *testing.T) {
 	l := waitingList(t)
 	q := l.add(t, update("l-000000000001", memA))
@@ -380,23 +540,24 @@ func TestWaiting_시도한_횟수와_까닭과_실패한_처음_때를_적는다
 func TestWaiting_처음_바탕은_바꾸지_못하고_같은_자리에서만_더한다(t *testing.T) {
 	l := waitingList(t)
 	q := update("l-000000000001", memA)
-	q.Seen = map[string]json.RawMessage{memA: basis("처음")}
+	q.Seen, q.Subject = seen(memA, basis("처음")), memA
 	q = l.add(t, q)
 	before := l.line(t, q.Seq)
 
-	must(t, l.Replayed(q.Seq, Replay{At: replicaAt, Seen: map[string]json.RawMessage{memA: basis("다시"), memB: basis("B")},
-		Mine: map[string]json.RawMessage{memA: basis("결과")}, Touches: []string{memB, memA}, Answer: raw(`{"ok":true}`)}))
+	must(t, l.Replayed(q.Seq, Replay{At: replicaAt, Seen: map[string]memory.Basis{memA: basis("다시"), memB: basis("B")},
+		Mine: mine(memA, content("결과")), Touches: []string{memB, memA}, Answer: raw(`{"ok":true}`), Subject: memB}))
 	got := l.line(t, q.Seq)
-	if string(got.Seen[memA]) != string(basis("처음")) || string(got.Seen[memB]) != string(basis("B")) ||
-		string(got.Mine[memA]) != string(basis("결과")) || !slices.Equal(got.Touches, []string{memA, memB}) || string(got.Answer) != `{"ok":true}` {
-		t.Errorf("같은 자리: %s %s %v %s", got.Seen[memA], got.Seen[memB], got.Touches, got.Answer)
+	if got.Seen[memA].Body != "처음" || got.Seen[memB].Body != "B" || got.Mine[memA].Body != "결과" || got.Subject != memB ||
+		!slices.Equal(got.Touches, []string{memA, memB}) || string(got.Answer) != `{"ok":true}` {
+		t.Errorf("같은 자리: %+v %+v %v %s %s", got.Seen, got.Mine, got.Touches, got.Answer, got.Subject)
 	}
-	// 사본이 나아간 뒤에는 바탕을 더하지 않는다. 그때 갖고 있던 것이 아니다.
-	later := memory.Position{Epoch: replicaAt.Epoch, Seq: replicaAt.Seq + 1}
-	must(t, l.Replayed(q.Seq, Replay{At: later, Seen: map[string]json.RawMessage{memN: basis("N")}, Touches: []string{memN}}))
-	got = l.line(t, q.Seq)
-	if _, ok := got.Seen[memN]; ok || got.At != before.At || got.MadeAt != before.MadeAt || !slices.Contains(got.Touches, memN) {
-		t.Errorf("다른 자리: %v %+v %d", got.Seen, got.At, got.MadeAt)
+	// 사본이 나아갔거나 다시 시작한 뒤에는 바탕을 더하지 않는다. 그때 갖고 있던 것이 아니다.
+	for _, at := range []memory.Position{{Epoch: replicaAt.Epoch, Seq: replicaAt.Seq + 1}, {Epoch: "e-2", Seq: replicaAt.Seq}} {
+		must(t, l.Replayed(q.Seq, Replay{At: at, Seen: seen(memN, basis("N")), Touches: []string{memN}}))
+		got = l.line(t, q.Seq)
+		if _, ok := got.Seen[memN]; ok || got.At != before.At || got.MadeAt != before.MadeAt || got.Subject != memB || !slices.Contains(got.Touches, memN) {
+			t.Errorf("%+v: %v %+v %s", at, got.Seen, got.At, got.Subject)
+		}
 	}
 	must(t, l.MarkSent(q.Seq, replicaAt, nil))
 	if err := l.Replayed(q.Seq, Replay{At: replicaAt}); !errors.Is(err, ErrNotWaiting) {
@@ -433,12 +594,10 @@ func TestWaiting_글이_50MB를_넘으면_넣지_않는다(t *testing.T) {
 		l.add(t, big(i, 1<<20))
 	}
 	// 바탕과 결과의 글도 센다: 새로 넣는 줄의 것도, 이미 있는 줄의 것도.
-	large := func(size int) map[string]json.RawMessage {
-		return map[string]json.RawMessage{memA: raw(`"` + strings.Repeat("b", size) + `"`)}
-	}
+	large := func(size int) string { return strings.Repeat("b", size) }
 	for name, with := range map[string]func(*Queued){
-		"바탕": func(q *Queued) { q.Seen = large(1 << 20) },
-		"결과": func(q *Queued) { q.Mine = large(1 << 20) },
+		"바탕": func(q *Queued) { q.Seen = seen(memA, basis(large(1<<20))) },
+		"결과": func(q *Queued) { q.Mine = mine(memA, content(large(1<<20))) },
 	} {
 		q := big(49, 200)
 		with(&q)
@@ -447,7 +606,7 @@ func TestWaiting_글이_50MB를_넘으면_넣지_않는다(t *testing.T) {
 		}
 	}
 	half := big(49, 1<<19)
-	half.Seen = large(1<<19 - 100)
+	half.Seen = seen(memA, basis(large(1<<19-100)))
 	l.add(t, half)
 	if _, err := l.Add(big(50, 200), 200); !errors.Is(err, ErrWaitingFull) {
 		t.Errorf("50MB 넘음: %v", err)
@@ -493,6 +652,7 @@ func TestWaiting_서버가_적은_줄은_사본의_자리가_닿으면_치운다
 	}{
 		{memory.Position{Epoch: "e-1", Seq: 104}, true, true},
 		{memory.Position{Epoch: "e-2", Seq: 500}, false, true}, // 처음부터 다시 받는 중
+		{memory.Position{Epoch: "e-0", Seq: 500}, false, true},
 		{memory.Position{Epoch: "e-1", Seq: 105}, false, false},
 	} {
 		_, err := l.Settle(c.at, c.caughtUp)
@@ -510,12 +670,33 @@ func TestWaiting_서버가_적은_줄은_사본의_자리가_닿으면_치운다
 	}
 }
 
+// 서버가 처음부터 다시 시작한 뒤에 보낸 줄이다. 사본이 아직 그 전의 것이면 이 쓰기는 들어오지 않았다.
+func TestWaiting_사본이_서버보다_뒤처져_있으면_보낸_줄을_치우지_않는다(t *testing.T) {
+	l := waitingList(t)
+	q := l.add(t, update("l-000000000001", memA)) // At은 e-1이다
+	must(t, l.MarkSent(q.Seq, memory.Position{Epoch: "e-2", Seq: 5}, nil))
+	for _, c := range []struct {
+		at   memory.Position
+		left bool
+	}{
+		{memory.Position{Epoch: "e-1", Seq: 900}, true},
+		{memory.Position{Epoch: "e-2", Seq: 4}, true},
+		{memory.Position{Epoch: "e-3", Seq: 1}, false},
+	} {
+		_, err := l.Settle(c.at, true)
+		must(t, err)
+		if _, ok := l.get(t, q.Seq); ok != c.left {
+			t.Errorf("%+v: 남음=%v", c.at, ok)
+		}
+	}
+}
+
 func TestWaiting_끝난_줄의_글은_답을_읽어_갈_10분만_키의_해시는_30일_지닌다(t *testing.T) {
 	l := waitingList(t)
 	keyed := func(op, key string) Queued {
 		q := update(op, memA)
 		q.Key, q.ArgsHash = key, "h"
-		q.Seen = map[string]json.RawMessage{memA: basis("바탕 글")}
+		q.Seen = seen(memA, basis("바탕 글"))
 		return l.add(t, q)
 	}
 	// 다른 프로세스가 보낸 줄: 주인이 답을 읽어 갈 동안 남는다.
@@ -616,11 +797,6 @@ func TestWaiting_같은_키는_줄_하나이고_인자가_다르면_충돌이다
 	if _, ok, err := l.ByKey("d-1", "secret-key", "h-2"); ok || err != nil {
 		t.Errorf("거절된 뒤: %v %v", ok, err)
 	}
-	b, err := os.ReadFile(l.dir.WaitingDB() + "-wal")
-	must(t, err)
-	if bytes.Contains(b, []byte("secret-key")) {
-		t.Error("키가 파일에 있다")
-	}
 }
 
 func inFiles(t *testing.T, d Dir, text string) []string {
@@ -639,44 +815,91 @@ func inFiles(t *testing.T, d Dir, text string) []string {
 	return found
 }
 
-func TestWaiting_완전히_지운_기억만_다루는_줄은_없어지고_글은_바이트에도_없다(t *testing.T) {
+// secrets numbers the texts written into the list, so that each one can be looked for in the file.
+type secrets []string
+
+func (s *secrets) next() string {
+	*s = append(*s, fmt.Sprintf("지워야 할 글 %03d.", len(*s)))
+	return (*s)[len(*s)-1]
+}
+
+func (s secrets) gone(t *testing.T, d Dir) {
+	t.Helper()
+	for _, text := range s {
+		if found := inFiles(t, d, text); found != nil {
+			t.Errorf("%q가 남았다: %v", text, found)
+		}
+	}
+}
+
+func jsonText(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	must(t, err)
+	return b
+}
+
+type obj = map[string]any
+
+func TestWaiting_완전히_지운_기억이_주인인_줄은_없어지고_글은_바이트에도_없다(t *testing.T) {
 	l := waitingList(t)
 	other, err := l.dir.OpenWaiting() // 다른 프로세스가 열어 둔 채다
 	must(t, err)
 	defer other.Close()
-	secret := "지워야 할 글"
-	long := strings.Repeat(secret+" ", 2000) // 넘침 쪽까지 쓴다
-	edit := func(op string) Queued {
-		q := update(op, memA)
-		q.Request = raw(fmt.Sprintf(`{"name":"memory_update","args":{"id":%q,"title":%q,"body":%q}}`, memA, secret, long))
-		q.Seen, q.Mine = map[string]json.RawMessage{memA: basis(long)}, map[string]json.RawMessage{memA: basis(long)}
-		q.Answer = raw(fmt.Sprintf(`{"title":%q}`, secret))
+	var s secrets
+	long := func() string { return strings.Repeat(s.next()+" ", 500) } // 넘침 쪽까지 쓴다
+	line := func(op, name string, args obj) Queued {
+		q := update(op, memA, memB)
+		q.Subject, q.Request = memA, jsonText(t, obj{"name": name, "args": args})
+		q.Seen = map[string]memory.Basis{memA: {Content: memory.Content{Title: s.next(), Body: long(), Tags: []string{s.next()}}}}
+		q.Mine = mine(memA, memory.Content{Body: long(), Aliases: []string{s.next()}})
+		q.Answer = jsonText(t, obj{"title": s.next()})
 		return l.add(t, q)
 	}
-	waiting := edit("l-000000000001")
-	refused := edit("l-000000000002")
-	_, err = l.Refuse(refused.Seq, secret)
+	save := func(op string) Queued {
+		return line(op, "memory_save", obj{"title": s.next(), "body": long(),
+			"source": obj{"kind": "quote", "excerpt": s.next(), "excerpts": []any{s.next()}},
+			"links":  []any{obj{"id": memB, "note": s.next()}}, "quote": s.next()})
+	}
+	gone := []Queued{
+		save("l-000000000001"),
+		line("l-000000000002", "memory_update", obj{"id": memA, "title": s.next(),
+			"link": []any{obj{"id": memB, "note": s.next()}}, "unlink": []any{obj{"id": memB, "reason": s.next()}}}),
+	}
+	merged := update("l-000000000003", memA) // 새 저장이 있던 기억에 합쳐졌다
+	merged.Memory, merged.Subject = memN, memA
+	merged.Request = jsonText(t, obj{"name": "memory_save", "args": obj{"title": s.next(), "body": long()}})
+	made := update("l-000000000004") // 그 기억을 만드는 저장이다
+	made.Memory, made.Request = memA, jsonText(t, obj{"name": "memory_save", "args": obj{"title": s.next()}})
+	refused := save("l-000000000005")
+	_, err = l.Refuse(refused.Seq, s.next())
 	must(t, err)
-	save := update("l-000000000003")
-	save.Memory, save.Request = memA, raw(fmt.Sprintf(`{"name":"memory_save","args":{"title":%q,"body":"b"}}`, secret))
-	save = l.add(t, save)
-	gone := edit("l-000000000004")
-	must(t, l.Finish(gone.Seq, nil))
-	must(t, l.AddNotice("refused", raw(fmt.Sprintf(`{"memory":%q,"title":%q}`, memA, secret))))
-	apart := l.add(t, update("l-000000000005", memB))
+	gone = append(gone, l.add(t, merged), l.add(t, made), refused)
+
+	keyed := save("l-000000000006")
+	must(t, l.MarkSent(keyed.Seq, replicaAt, jsonText(t, obj{"title": s.next()})))
+	done := update("l-000000000007", memA)
+	done.Key, done.ArgsHash, done.Subject = "k-1", "h", memA
+	done.Request = jsonText(t, obj{"name": "memory_save", "args": obj{"title": s.next()}})
+	done = l.add(t, done)
+	must(t, l.Finish(done.Seq, jsonText(t, obj{"title": s.next()})))
+	must(t, l.AddNotice("refused", jsonText(t, obj{"memory": memA, "title": s.next()})))
+	apart := l.add(t, update("l-000000000008", memB))
 	rev, err := l.Rev()
 	must(t, err)
 
 	must(t, l.Strip(memA))
-	for _, seq := range []int64{waiting.Seq, refused.Seq, save.Seq} {
-		if q, ok := l.get(t, seq); ok {
-			t.Errorf("줄이 남았다: %+v", q)
+	for _, q := range append(gone, keyed) {
+		if got, ok := l.get(t, q.Seq); ok {
+			t.Errorf("줄이 남았다: %d %s", got.Seq, got.State)
 		}
 	}
-	l.line(t, apart.Seq)
-	if found := inFiles(t, l.dir, secret); found != nil {
-		t.Errorf("글이 남았다: %v", found)
+	// 키를 가진 끝난 줄은 글 없이 키만 남긴다. 30일 동안 글이 남지 않는다.
+	if got := l.line(t, done.Seq); got.State != StateDone || got.Request != nil || got.Answer != nil || got.KeyHash == "" {
+		t.Errorf("끝난 줄: %+v", got)
 	}
+	l.line(t, apart.Seq)
+	s.gone(t, l.dir)
 	if now, err := l.Rev(); err != nil || now <= rev {
 		t.Errorf("rev %d -> %d %v", rev, now, err)
 	}
@@ -685,42 +908,121 @@ func TestWaiting_완전히_지운_기억만_다루는_줄은_없어지고_글은
 	}
 }
 
-func TestWaiting_다른_기억도_다루는_줄은_지운_기억의_글만_뺀다(t *testing.T) {
+func TestWaiting_주인이_아닌_줄은_지운_기억의_바탕과_연결만_빠진다(t *testing.T) {
 	l := waitingList(t)
-	secret, keep := "지워야 할 글", "남아야 할 글"
-	edit := update("l-000000000001", memA, memB)
-	edit.Request = raw(fmt.Sprintf(`{"name":"memory_update","args":{"id":%q,"title":%q,"body":%q,"links":[{"id":%q,"note":%q}]}}`, memA, secret, secret, memB, keep))
-	edit.Seen = map[string]json.RawMessage{memA: basis(secret), memB: basis(keep)}
-	edit.Mine = map[string]json.RawMessage{memA: basis(secret), memB: basis(keep)}
-	edit.Answer = raw(fmt.Sprintf(`{"title":%q}`, secret))
-	edit = l.add(t, edit)
-	// 지운 기억을 지목한 새 저장의 글은 새 기억의 것이다. 바로 보낸 줄이라 새 기억은 아직 다루는 목록에 없다.
-	save := update("l-000000000002", memA)
-	save.Memory, save.Request = memN, raw(fmt.Sprintf(`{"name":"memory_save","args":{"title":%q,"body":%q,"supersedes":[%q]}}`, keep, keep, memA))
-	save = l.add(t, save)
-	learn := update("l-000000000003")
-	learn.Kind = KindLearn
-	learn.Request = raw(fmt.Sprintf(`{"items":[{"item":{"kind":"merge","memoryId":%q,"absorb":[%q],"body":%q}},{"item":{"kind":"add","title":%q}}]}`, memB, memA, secret, keep))
-	learn = l.add(t, learn)
+	var s secrets
+	keep := "남아야 할 글"
+	withBoth := func(q Queued) Queued {
+		q.Seen = map[string]memory.Basis{memA: basis(s.next()), memB: basis(keep)}
+		q.Mine = map[string]memory.Content{memA: content(s.next()), memB: content(keep)}
+		q.Answer = jsonText(t, obj{"title": s.next()})
+		return l.add(t, q)
+	}
+	save := update("l-000000000001", memA, memB)
+	save.Memory, save.Subject = memN, memN
+	save.Request = jsonText(t, obj{"name": "memory_save", "args": obj{"title": keep, "body": keep,
+		"links": []any{obj{"id": memA, "note": s.next()}, obj{"id": memB, "note": keep + " 연결"}}, "supersedes": []any{memA, memB}}})
+	save = withBoth(save)
+	change := update("l-000000000002", memA, memB)
+	change.Subject = memB
+	change.Request = jsonText(t, obj{"name": "memory_update", "args": obj{"id": memB, "title": keep,
+		"link": []any{obj{"id": memA, "note": s.next()}}, "unlink": []any{obj{"id": memA, "reason": s.next()}, obj{"id": memN, "reason": keep}}}})
+	change = withBoth(change)
 
 	must(t, l.Strip(memA))
-	got := l.line(t, edit.Seq)
-	if _, ok := got.Seen[memA]; ok || got.Mine[memA] != nil || got.Answer != nil ||
-		string(got.Seen[memB]) != string(basis(keep)) || string(got.Mine[memB]) != string(basis(keep)) {
-		t.Errorf("바탕과 결과: %v %v %s", got.Seen, got.Mine, got.Answer)
+	for _, q := range []Queued{save, change} {
+		got := l.line(t, q.Seq)
+		if _, ok := got.Seen[memA]; ok || got.Answer != nil || got.Turn != q.Turn+1 ||
+			got.Seen[memB].Body != keep || got.Mine[memB].Body != keep || len(got.Mine) != 1 {
+			t.Errorf("%d: %+v %+v %s", got.Seq, got.Seen, got.Mine, got.Answer)
+		}
+		if text := string(got.Request); strings.Contains(text, memA) || !strings.Contains(text, keep) {
+			t.Errorf("요청: %s", text)
+		}
 	}
-	if s := string(got.Request); strings.Contains(s, secret) || !strings.Contains(s, keep) || !strings.Contains(s, memA) {
-		t.Errorf("요청: %s", s)
+	if text := string(l.line(t, save.Seq).Request); !strings.Contains(text, keep+" 연결") || !strings.Contains(text, `"supersedes":["`+memB+`"]`) {
+		t.Errorf("남길 연결과 대체: %s", text)
 	}
-	if s := string(l.line(t, save.Seq).Request); !strings.Contains(s, keep) {
-		t.Errorf("새 저장의 글이 빠졌다: %s", s)
+	if text := string(l.line(t, change.Seq).Request); !strings.Contains(text, memN) {
+		t.Errorf("남길 연결: %s", text)
 	}
-	if s := string(l.line(t, learn.Seq).Request); strings.Contains(s, secret) || !strings.Contains(s, keep) {
-		t.Errorf("정리: %s", s)
+	s.gone(t, l.dir)
+}
+
+func TestWaiting_정리_줄은_지운_기억의_항목을_통째로_빼고_비면_없어진다(t *testing.T) {
+	l := waitingList(t)
+	var s secrets
+	text := func() obj {
+		return obj{"title": s.next(), "body": s.next(), "tags": []any{s.next()}, "aliases": []any{s.next()}, "note": s.next(), "topic": s.next()}
 	}
-	if found := inFiles(t, l.dir, secret); found != nil {
-		t.Errorf("글이 남았다: %v", found)
+	item := func(kind string, fields obj, more obj) any {
+		fields["kind"] = kind
+		for k, v := range more {
+			fields[k] = v
+		}
+		return obj{"item": fields, "folder": "/tmp/x"}
 	}
+	gone := []any{
+		item(memory.LearnEdit, text(), obj{"memoryId": memA}),
+		item(memory.LearnRemove, text(), obj{"memoryId": memA}),
+		item(memory.LearnPin, text(), obj{"memoryId": memA}),
+		item(memory.LearnUnpin, text(), obj{"memoryId": memA}),
+		item(memory.LearnTopic, text(), obj{"memoryId": memA}),
+		item(memory.LearnMerge, text(), obj{"memoryId": memA, "absorb": []any{memB}}),
+		item(memory.LearnMerge, text(), obj{"memoryId": memB, "absorb": []any{memN, memA}}),
+		item(memory.LearnLink, text(), obj{"memoryId": memA, "otherId": memB}),
+		item(memory.LearnLink, text(), obj{"memoryId": memB, "otherId": memA}),
+		item(memory.LearnCorrection, text(), obj{"memoryId": memA}),
+	}
+	kept := []any{
+		item(memory.LearnSupersede, obj{"title": "새 기억의 글"}, obj{"memoryId": memA}),
+		item(memory.LearnAdd, obj{"title": "더한 글"}, nil),
+		item(memory.LearnEdit, obj{"title": "다른 기억의 글"}, obj{"memoryId": memB}),
+	}
+	batch := func(op string, items []any) Queued {
+		q := update(op)
+		q.Kind, q.Request = KindLearn, jsonText(t, obj{"run": "r-1", "items": items})
+		return l.add(t, q)
+	}
+	mixed := batch("l-000000000001", append(slices.Clone(gone), kept...))
+	all := batch("l-000000000002", []any{item(memory.LearnEdit, text(), obj{"memoryId": memA})})
+
+	must(t, l.Strip(memA))
+	if _, ok := l.get(t, all.Seq); ok {
+		t.Error("항목이 모두 빠진 줄이 남았다")
+	}
+	var got struct {
+		Run   string
+		Items []struct{ Item memory.LearnItem }
+	}
+	must(t, json.Unmarshal(l.line(t, mixed.Seq).Request, &got))
+	var titles []string
+	for _, it := range got.Items {
+		titles = append(titles, it.Item.Title)
+	}
+	if got.Run != "r-1" || !slices.Equal(titles, []string{"새 기억의 글", "더한 글", "다른 기억의 글"}) {
+		t.Errorf("남은 항목: %q %q", got.Run, titles)
+	}
+	s.gone(t, l.dir)
+}
+
+func TestWaiting_다른_프로세스가_읽는_중이면_글이_남았을_수_있다고_알린다(t *testing.T) {
+	l := waitingList(t)
+	q := update("l-000000000001", memA)
+	q.Subject = memA
+	l.add(t, q)
+	l.add(t, update("l-000000000002", memB))
+	other, err := l.dir.OpenWaiting()
+	must(t, err)
+	defer other.Close()
+	rows, err := other.db.Query(`SELECT seq FROM writes`)
+	must(t, err)
+	rows.Next()
+	if err := l.Strip(memA); !errors.Is(err, ErrStripBusy) {
+		t.Errorf("읽는 중: %v", err)
+	}
+	must(t, rows.Close())
+	must(t, l.Strip(memA))
 }
 
 func TestWaiting_알림은_한_번만_읽는다(t *testing.T) {
@@ -734,6 +1036,22 @@ func TestWaiting_알림은_한_번만_읽는다(t *testing.T) {
 	}
 	if again, err := l.TakeNotices(); err != nil || len(again) != 0 {
 		t.Errorf("다시: %v %v", again, err)
+	}
+	// 알린 것은 30일 뒤 지운다. 알리지 않은 것은 남는다.
+	count := func() (n int) {
+		must(t, l.db.QueryRow(`SELECT count(*) FROM notices`).Scan(&n))
+		return n
+	}
+	must(t, l.AddNotice("untold", nil))
+	l.now = l.now.Add(30*24*time.Hour - time.Minute)
+	must(t, l.Prune())
+	if n := count(); n != 3 {
+		t.Errorf("30일 전: %d", n)
+	}
+	l.now = l.now.Add(2 * time.Minute)
+	must(t, l.Prune())
+	if n := count(); n != 1 {
+		t.Errorf("30일 뒤: %d", n)
 	}
 }
 
@@ -842,11 +1160,6 @@ func TestWaiting_JSON이_아닌_글은_넣지_않는다(t *testing.T) {
 	bad.Request = raw(`{"name":`)
 	if _, err := l.Add(bad, 10); err == nil {
 		t.Error("깨진 요청을 넣었다")
-	}
-	bad = update("l-000000000001", memA)
-	bad.Seen = map[string]json.RawMessage{memA: raw(`{`)}
-	if _, err := l.Add(bad, 10); err == nil {
-		t.Error("깨진 바탕을 넣었다")
 	}
 	if all, err := l.List("d-1", StateWaiting); err != nil || len(all) != 0 {
 		t.Errorf("%v %v", all, err)
