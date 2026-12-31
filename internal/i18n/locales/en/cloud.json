@@ -113,6 +113,7 @@
   "cloud.err.login_info": "What the server says about its login is not of this address. Check the server's public address",
   "cloud.err.login_refused": "The server did not take the login code (more than 5 minutes may have passed since Allow was pressed)",
   "cloud.err.lost_answer": "No answer came back from the server",
+  "cloud.err.maker_gone": "The memory or change this one deals with will not be made, so it was not sent",
   "cloud.err.misdirected": "The server does not answer at this address",
   "cloud.err.misdirected_how": "%w (%s). If the server's address has changed, get the new one from the person who runs it and run orbit-mem login <new address>. The connection and what you chose are kept",
   "cloud.err.no_login": "This server has no login (it is older than 0.28, or was started without a public address). If the address is right, use orbit-mem connect <server address>",

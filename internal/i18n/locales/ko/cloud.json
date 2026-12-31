@@ -113,6 +113,7 @@
   "cloud.err.login_info": "서버의 로그인 안내가 이 주소의 것이 아닙니다. 서버의 공개 주소를 확인해 주세요",
   "cloud.err.login_refused": "서버가 로그인 코드를 받지 않았습니다(「허용」을 누른 지 5분이 넘었을 수 있습니다)",
   "cloud.err.lost_answer": "서버의 답을 받지 못했습니다",
+  "cloud.err.maker_gone": "이것이 다루는 기억이나 변경이 만들어지지 않게 되어 보내지 않았습니다",
   "cloud.err.misdirected": "서버가 이 주소로는 답하지 않습니다",
   "cloud.err.misdirected_how": "%w(%s). 서버의 주소가 바뀌었으면 서버를 돌리는 사람에게 새 주소를 받아 orbit-mem login <새 주소>를 실행하세요. 연결과 고른 것은 남습니다",
   "cloud.err.no_login": "이 서버에는 로그인이 없습니다(0.28 전 버전이거나 공개 주소 없이 켠 서버). 주소가 맞다면 orbit-mem connect <서버 주소>로 연결하세요",

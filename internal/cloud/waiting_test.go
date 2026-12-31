@@ -114,6 +114,13 @@ func (l *testList) next(t *testing.T, held ...int64) string {
 	return q.Op
 }
 
+func (l *testList) strip(t *testing.T, id string) (gone, refused []int64) {
+	t.Helper()
+	gone, refused, err := l.Strip(id)
+	must(t, err)
+	return gone, refused
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -341,7 +348,7 @@ func makers(t *testing.T, l *testList) (save, over, link, next, change, revert, 
 	next = add(4, "", memN)
 	change = add(5, "", memA)
 	revert = add(6, "", change.Op, memA)
-	session = add(7, "", TouchesAll)
+	session = add(7, "", TouchesAll, memN, change.Op, "l-000000000007")
 	apart = add(8, "", memB)
 	return
 }
@@ -468,7 +475,7 @@ func TestWaiting_완전히_지운_새_기억을_가리키던_줄은_남는다(t 
 	link := update("l-000000000002", memB, memN)
 	link.Subject = memB
 	link = l.add(t, link)
-	must(t, l.Strip(memN))
+	l.strip(t, memN)
 	if got := l.states(t, save, link); !slices.Equal(got, []string{"없음", StateWaiting}) {
 		t.Errorf("%v", got)
 	}
@@ -481,7 +488,7 @@ func TestWaiting_지운_기억_때문에_없어진_만드는_줄에_딸린_줄�
 	save.Memory, save.Subject = memN, memA
 	save = l.add(t, save)
 	next := l.add(t, update("l-000000000002", memN))
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	if got := l.states(t, save, next); !slices.Equal(got, []string{"없음", StateRefused}) {
 		t.Errorf("%v", got)
 	}
@@ -489,6 +496,47 @@ func TestWaiting_지운_기억_때문에_없어진_만드는_줄에_딸린_줄�
 	must(t, err)
 	if n != 0 {
 		t.Errorf("돌린 줄: %d", n)
+	}
+}
+
+// 정리의 묶음은 항목마다 따로 적용된다: 한 항목이 다루는 기억이 생기지 않아도 나머지는 서버로 간다.
+func TestWaiting_정리의_묶음은_다른_줄과_함께_거절되지_않는다(t *testing.T) {
+	l := waitingList(t)
+	save := update("l-000000000001", memN)
+	save.Memory = memN
+	save = l.add(t, save)
+	report := update("l-000000000002", memN, memA)
+	report.Kind = KindLearn
+	report = l.add(t, report)
+	also, err := l.Refuse(save.Seq, "x")
+	must(t, err)
+	if got := l.line(t, report.Seq); len(also) != 0 || got.State != StateWaiting || got.Turn != report.Turn {
+		t.Errorf("함께 거절된 줄 %v, 묶음 %s", also, got.State)
+	}
+}
+
+func TestWaiting_완전히_지우면_없앤_줄과_함께_거절한_줄을_까닭과_함께_알린다(t *testing.T) {
+	l := waitingList(t)
+	save := update("l-000000000001", memN, memA)
+	save.Memory, save.Subject = memN, memA
+	save = l.add(t, save)
+	next := l.add(t, update("l-000000000002", memN))
+	apart := l.add(t, update("l-000000000003", memB))
+	turned := l.add(t, update("l-000000000004", memB))
+	_, err := l.Refuse(turned.Seq, "x")
+	must(t, err)
+	gone, refused := l.strip(t, memA)
+	if !slices.Equal(gone, []int64{save.Seq}) || !slices.Equal(refused, []int64{next.Seq}) {
+		t.Fatalf("없앤 줄 %v, 함께 거절한 줄 %v", gone, refused)
+	}
+	got := l.line(t, next.Seq)
+	if got.Why != ErrMakerGone.Error() || got.Why == "" || strings.Contains(got.Why, memA) || strings.Contains(got.Why, memN) {
+		t.Errorf("까닭: %q", got.Why)
+	}
+	for q, want := range map[*Queued]bool{&next: true, &apart: false, &turned: false} {
+		if got := l.line(t, q.Seq); got.Lost != want {
+			t.Errorf("%s: 다시 보내지 않는 줄인가 %v", q.Op, got.Lost)
+		}
 	}
 }
 
@@ -555,7 +603,7 @@ func TestWaiting_무작위로_섞어도_줄의_글은_그대로이고_만든_줄
 				did = append(did, "다시 보내기")
 			case 6:
 				id := ids[r.IntN(len(ids))]
-				must(t, l.Strip(id))
+				l.strip(t, id)
 				stripped[id] = true
 				did = append(did, "완전 삭제 "+id)
 			default:
@@ -626,7 +674,7 @@ func TestWaiting_돌리는_사이에_바뀐_줄의_결과는_적지_않는다(t 
 			_, err := l.Retry("d-1")
 			return err
 		}},
-		{"글 지우기", func() error { return l.Strip(memA) }},
+		{"글 지우기", func() error { _, _, err := l.Strip(memA); return err }},
 	} {
 		read := l.line(t, b.Seq)
 		must(t, change.do())
@@ -1079,7 +1127,7 @@ func TestWaiting_완전히_지운_기억이_주인인_줄은_없어지고_글은
 	rev, err := l.Rev()
 	must(t, err)
 
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	for _, q := range append(gone, keyed) {
 		if got, ok := l.get(t, q.Seq); ok {
 			t.Errorf("줄이 남았다: %d %s", got.Seq, got.State)
@@ -1120,7 +1168,7 @@ func TestWaiting_주인이_아닌_줄은_지운_기억의_바탕과_연결만_�
 		"link": []any{obj{"id": memA, "note": s.next()}}, "unlink": []any{obj{"id": memA, "reason": s.next()}, obj{"id": memN, "reason": keep}}}})
 	change = withBoth(change)
 
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	for _, q := range []Queued{save, change} {
 		got := l.line(t, q.Seq)
 		if _, ok := got.Seen[memA]; ok || got.Answer != nil || got.Turn != q.Turn+1 ||
@@ -1153,7 +1201,7 @@ func TestWaiting_정리_줄은_만든_기억을_지우면_그_항목을_뺀다(t
 		made(memory.LearnAdd, "다른 새 글", memN),
 	}})
 	q = l.add(t, q)
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	s.gone(t, l.dir)
 	if got := string(l.line(t, q.Seq).Request); !strings.Contains(got, "다른 새 글") {
 		t.Errorf("다른 항목이 빠졌다: %s", got)
@@ -1171,7 +1219,7 @@ func TestWaiting_다시_돌려_합치지_않게_된_저장은_옛_기억을_지�
 	if got := l.line(t, q.Seq).Subject; got != memN {
 		t.Errorf("Subject=%q", got)
 	}
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	l.line(t, q.Seq)
 }
 
@@ -1180,7 +1228,7 @@ func TestWaiting_지우기_전에_읽은_줄의_결과는_적지_않는다(t *te
 	q := l.add(t, update("l-000000000001", memB))
 	rev, err := l.Rev()
 	must(t, err)
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	if got, err := l.Rev(); err != nil || got <= rev {
 		t.Errorf("rev %d -> %d (%v)", rev, got, err)
 	}
@@ -1229,7 +1277,7 @@ func TestWaiting_정리_줄은_지운_기억의_항목을_통째로_빼고_비�
 	mixed := batch("l-000000000001", append(slices.Clone(gone), kept...))
 	all := batch("l-000000000002", []any{item(memory.LearnEdit, text(), obj{"memoryId": memA})})
 
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 	if _, ok := l.get(t, all.Seq); ok {
 		t.Error("항목이 모두 빠진 줄이 남았다")
 	}
@@ -1260,11 +1308,11 @@ func TestWaiting_다른_프로세스가_읽는_중이면_글이_남았을_수_�
 	rows, err := other.db.Query(`SELECT seq FROM writes`)
 	must(t, err)
 	rows.Next()
-	if err := l.Strip(memA); !errors.Is(err, ErrStripBusy) {
+	if _, _, err := l.Strip(memA); !errors.Is(err, ErrStripBusy) {
 		t.Errorf("읽는 중: %v", err)
 	}
 	must(t, rows.Close())
-	must(t, l.Strip(memA))
+	l.strip(t, memA)
 }
 
 func TestWaiting_알림은_한_번만_읽는다(t *testing.T) {

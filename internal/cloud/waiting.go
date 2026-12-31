@@ -74,6 +74,7 @@ var (
 	ErrNotWaiting    = i18n.Err("cloud.err.waiting_gone")    // no line of that number in a state the call changes
 	ErrTurned        = i18n.Err("cloud.err.waiting_turned")  // the line changed while it was run: read it and run it again
 	ErrStripBusy     = i18n.Err("cloud.err.waiting_busy")    // another process holds the file: deleted text may be left in it
+	ErrMakerGone     = i18n.Err("cloud.err.maker_gone")      // Why of a line refused by Strip: what it deals with will not be made
 )
 
 const waitingSchema = `
@@ -126,6 +127,9 @@ type Queued struct {
 	Why                   string
 	Answer                json.RawMessage // the answer for whoever asked for the write
 	EndedAt               int64           // when it was refused or done
+	// Lost says of a refused line that Retry will never bring it back: what it deals with was to be made by a line that is
+	// gone.
+	Lost bool
 }
 
 // Added is what Add did.
@@ -527,7 +531,8 @@ func (w *WaitingList) orphan(tx *sql.Tx, q Queued, made []string, why string, lo
 		return nil, err
 	}
 	for _, l := range later {
-		if !dealsWith(l, made) {
+		// 정리의 묶음은 항목마다 따로 적용된다. 한 항목이 다루는 기억이 없다고 나머지까지 거절하지 않는다.
+		if l.Kind == KindLearn || !dealsWith(l, made) {
 			continue
 		}
 		made = append(made, l.Memory, l.Op)
@@ -546,9 +551,10 @@ func (w *WaitingList) orphan(tx *sql.Tx, q Queued, made []string, why string, lo
 	return refused, nil
 }
 
-// dealsWith says whether l names one of made. A line that reverts a session (TouchesAll) names none.
+// dealsWith says whether l can only be done once one of made is there. A line that reverts a session (TouchesAll) can be
+// done with what there is of the session.
 func dealsWith(l Queued, made []string) bool {
-	return slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) })
+	return !slices.Contains(l.Touches, TouchesAll) && slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) })
 }
 
 // Retry makes the refused lines of the connection device waiting again, and says how many. A refused line stays
@@ -670,9 +676,14 @@ func (w *WaitingList) byHash(q querier, device, hash, argsHash string) (Queued, 
 // is ended as Finish does). Any other loses what it has of the memory: its Seen and Mine, and the links and replacements
 // in its request that name it. Of a line of the cleanup the items that make it go, and the items that name it, but for
 // a supersede, whose words are the new memory's. The answer and why of a line that names id are emptied, a done one is ended, and notices that name
-// id are deleted. ErrStripBusy says that another process holds the file and text may be left in it: call again.
-func (w *WaitingList) Strip(id string) error {
-	err := w.write(func(tx *sql.Tx) error {
+// id are deleted.
+//
+// gone are the numbers of the lines that went before they were sent, and refused those of the waiting lines refused with
+// them, for ErrMakerGone: what they deal with was to be made by one that went. ErrStripBusy says that another process holds
+// the file and text may be left in it: call again until it does not. The numbers may come with it, and are not given again.
+func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
+	err = w.write(func(tx *sql.Tx) error {
+		gone, refused = nil, nil
 		all, err := lines(tx, ``)
 		if err != nil {
 			return err
@@ -706,7 +717,7 @@ func (w *WaitingList) Strip(id string) error {
 				err = w.end(tx, q, nil)
 			case whole:
 				if q.State == StateWaiting || q.State == StateRefused {
-					unsent = append(unsent, q)
+					unsent, gone = append(unsent, q), append(gone, q.Seq)
 				}
 				_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
 			default:
@@ -730,20 +741,24 @@ func (w *WaitingList) Strip(id string) error {
 		// 없앤 줄이 만들려던 것은 생기지 않는다. 지운 기억 자체는 뺀다: 그것을 가리키던 연결은 요청에서 이미 뺐다.
 		for _, q := range unsent {
 			made := slices.DeleteFunc([]string{q.Memory, q.Op}, func(v string) bool { return v == id })
-			if _, err := w.orphan(tx, q, made, "", true); err != nil {
+			with, err := w.orphan(tx, q, made, ErrMakerGone.Error(), true)
+			if err != nil {
 				return err
 			}
+			refused = append(refused, with...)
 		}
 		_, err = bump(tx)
 		return err
 	})
-	if err == nil {
+	if err != nil {
+		gone, refused = nil, nil
+	} else {
 		err = w.compact()
 	}
 	if sqlitedb.IsBusy(err) {
-		return ErrStripBusy
+		err = ErrStripBusy
 	}
-	return err
+	return gone, refused, err
 }
 
 // 파일을 다시 쓰고 -wal을 비운다: secure_delete가 지운 자리를 덮어도 -wal에는 앞의 쪽이 남는다.
@@ -950,8 +965,8 @@ type querier interface {
 // lines reads the rows of writes that tail picks.
 func lines(q querier, tail string, args ...any) ([]Queued, error) {
 	rows, err := q.Query(`SELECT subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits,
-		touches, key_hash, args_hash, state, epoch, through, tries, tried_at, failing_since, why, answer, ended_at
-		FROM writes `+tail, args...)
+		touches, key_hash, args_hash, state, epoch, through, tries, tried_at, failing_since, why, answer, ended_at,
+		lost IS NOT NULL FROM writes `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -964,7 +979,7 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 		var person sql.NullBool
 		if err := rows.Scan(&subject, &l.Turn, &l.Seq, &l.Op, &mem, &l.Device, &l.Kind, &request, &person, &madeAt, &atEpoch, &atSeq, &seen, &mine,
 			&splits, &touches, &keyHashed, &argsHash, &l.State, &epoch, &through, &tries, &triedAt, &failing, &why, &answer,
-			&ended); err != nil {
+			&ended, &l.Lost); err != nil {
 			return nil, err
 		}
 		l.Subject = subject.String
