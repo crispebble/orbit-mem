@@ -1653,7 +1653,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 					return err
 				}
 				if ok {
-					if undo, err = heldSinceTx(tx, e, left, m, p.set); err != nil {
+					if undo, err = heldSinceTx(tx, e, "", left, m, p.set); err != nil {
 						return err
 					}
 				}
@@ -1680,7 +1680,8 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 // standInsTx tells of a version of a memory which one it stands for, by the reverts among read (newest first): a revert is done
 // only on what the line it undoes left, so what it wrote stands for the version before that line, though it may lack a core
 // place or have a new end date, and nothing is left of what came in between. A late revert may have been merged with what
-// others wrote: it counts when nothing came in between and it left that version.
+// others wrote: it counts when the memory still held then what the line it undoes left (heldSinceTx), whatever its version, and
+// it left what was before that line.
 func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) int, error) {
 	type version struct {
 		id string
@@ -1720,8 +1721,21 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 				}
 				now.Pinned = was.Pinned
 				left := sameWritten(ContentOf(now), ContentOf(was)) || was.Version == 0 && now.State != StateCurrent
-				if !ok || !left || same(was.ID, r.Before.Memories[i].Version) != undone.Before.After[was.ID] {
+				if !ok || !left {
 					continue
+				}
+				if found := r.Before.Memories[i]; same(was.ID, found.Version) != undone.Before.After[was.ID] {
+					said, ok, err := versionSnapshotTx(tx, was.ID, undone.Before.After[was.ID])
+					if err != nil {
+						return nil, err
+					} else if !ok {
+						continue
+					}
+					if held, err := heldSinceTx(tx, undone, r.ID, said, found, nil); err != nil {
+						return nil, err
+					} else if !held {
+						continue
+					}
 				}
 			}
 			stands[version{was.ID, after}] = was.Version
@@ -1730,20 +1744,23 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 	return same, nil
 }
 
-// heldSinceTx says whether m, memory m.ID at some time after line e, still holds what it did as left, right after e: the
-// same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade (memoryTrustTx).
-func heldSinceTx(tx *sql.Tx, e LedgerEntry, left, m Memory, undone []LedgerEntry) (bool, error) {
+// heldSinceTx says whether m, memory m.ID right before line until (now, when that is empty), still holds what it did as left,
+// right after line e: the same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade
+// (memoryTrustTx).
+func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, undone []LedgerEntry) (bool, error) {
 	if !sameHeld(left, m) {
 		return false, nil
 	}
-	grounded, err := groundedSinceTx(tx, e, m.ID, undone)
+	grounded, err := groundedSinceTx(tx, e, until, m.ID, undone)
 	return err == nil && !grounded, err
 }
 
-// groundedSinceTx says whether memory id stands on a source that a line after e gave it, one that is not of undone. What it
-// says is then not e's alone: undone, the text from before e would stand on a source that spoke of another.
-func groundedSinceTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry) (bool, error) {
-	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+id+`"%`)
+// groundedSinceTx says whether memory id stood right before line until (stands now, when that is empty) on a source that a line
+// after e gave it, one that is not of undone. What it says is then not e's alone: undone, the text from before e would stand on
+// a source that spoke of another.
+func groundedSinceTx(tx *sql.Tx, e LedgerEntry, until, id string, undone []LedgerEntry) (bool, error) {
+	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND (?='' OR rowid < (SELECT rowid FROM ledger WHERE id=?)) AND targets LIKE ?`,
+		e.ID, until, until, `%"`+id+`"%`)
 	if err != nil {
 		return false, err
 	}
@@ -1753,6 +1770,7 @@ func groundedSinceTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry)
 			if !added[g.ID] {
 				had[g.ID], had[g.Lowered] = true, true
 			}
+			delete(added, g.ID) // until 뒤에 도로 붙었어도 그때는 없었다
 		}
 		if slices.ContainsFunc(undone, func(u LedgerEntry) bool { return u.ID == l.ID }) {
 			continue
@@ -2005,7 +2023,7 @@ func changedSinceTx(tx *sql.Tx, e LedgerEntry, m Memory) (bool, error) {
 	if n := len(lines); n > 0 { // 그 뒤의 첫 변경 직전과 내용이 같으면 번호만 오른 것이다
 		first := lines[n-1].Before.Memories
 		if i := slices.IndexFunc(first, func(b Memory) bool { return b.ID == m.ID }); i >= 0 {
-			if held, err := heldSinceTx(tx, e, first[i], m, nil); err != nil || held {
+			if held, err := heldSinceTx(tx, e, "", first[i], m, nil); err != nil || held {
 				return false, err
 			}
 		}

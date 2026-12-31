@@ -214,7 +214,7 @@ func (j *judging) theirsNowTx(lines []LedgerEntry, id string) (bool, error) {
 		} else if !had || !SameText(text, ContentOf(left)) {
 			continue
 		}
-		if grounded, err := groundedSinceTx(j.tx, e, id, lines); err != nil || grounded {
+		if grounded, err := groundedSinceTx(j.tx, e, "", id, lines); err != nil || grounded {
 			return grounded, err
 		}
 		if i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == id }); i >= 0 {
