@@ -508,12 +508,14 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	if v.Revives {
-		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다.
+		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다. 되돌리기는 그 변경이 치운 것일 때만 되살린다.
 		if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
 			return err
-		} else if j.replaced(where) {
+		}
+		if j.replaced(where) {
 			where = "" // 알고 물린 기억이다: seatTx가 대체한다
-		} else if where != "" {
+		}
+		if where != "" || w.undoes && seen.State == StateCurrent {
 			next.State, next.SupersededBy, next.StaleReason, next.Title, next.Body, next.Trust = now.State, now.SupersededBy, now.StaleReason, now.Title, now.Body, now.Trust
 			lost = true
 		}

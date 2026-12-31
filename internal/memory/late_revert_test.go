@@ -526,3 +526,61 @@ func TestRevertSession_밖에서_바뀌었다가_내용이_돌아온_기억은_�
 		})
 	}
 }
+
+// 되돌리기가 치워진 기억을 되살리는 것은 그 변경이 치운 것이었을 때뿐이다. 글을 고친 것을 되돌렸으면 남이 치운 채로 두고 알린다.
+func TestLate_글을_되돌린_것은_그새_치워진_기억을_되살리지_않는다(t *testing.T) {
+	for name, k := range map[string]struct {
+		change, theirs func(*Store) error
+		state          string
+	}{
+		"글을 고친 것": {bodyEdit(oldID, "둘째 글"), removal(oldID), StateRemoved},
+		"치운 것":    {removal(oldID), tagEdit(oldID, "B"), StateCurrent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			changed(fact("기억", "처음 글", "주제"), k.change)(t, s)
+			w := goOffline(t, s, c, 2)
+			undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(setUpOp))
+			theirs := w.pcs[1].writes(h11, "", []string{oldID}, k.theirs)
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(theirs)
+			l := w.mustSend(undo)
+			stateIs(oldID, k.state, "")(t, s)
+			if noted := slices.Contains(l.Notes, LateNote{Kind: noteKeptRemoved, Memory: oldID}); noted != (k.state == StateRemoved) {
+				t.Errorf("알림 %v", l.Notes)
+			}
+			if !textKeptIn(t, s, "처음 글") {
+				t.Error("되돌린 글이 이력에 없다")
+			}
+		})
+	}
+}
+
+// 서버에 끝나는 날이 둘 있었으면(지난 뒤 두 번 되살림) 되살린 버전의 날은 이미 서버의 시계의 것이라 옮기지 않는다.
+func TestLate_서버에_있던_다른_끝나는_날로_되살리면_그날_그대로다(t *testing.T) {
+	brief := fact("곧 끝날 기억", "처음 글", "")
+	brief.Retention, brief.TTLDays = RetentionVolatile, 7
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, brief)
+	c.t = c.t.Add(8 * 24 * time.Hour)
+	for range 2 {
+		if err := restoring(oldID, 1)(s); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(24 * time.Hour)
+	}
+	vs, err := s.History(oldID)
+	if err != nil || len(vs) != 3 || vs[1].Memory.ExpiresAt == vs[2].Memory.ExpiresAt || vs[1].Memory.ExpiresAt <= c.t.UnixMilli() {
+		t.Fatalf("%+v %v", vs, err)
+	}
+	w := goOffline(t, s, c, 2)
+	w.pcs[0].skew = 3 * time.Hour
+	op := w.pcs[0].writes(h12, "", []string{oldID}, restoring(oldID, 2))
+	theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "B의 글"))
+	c.t = c.t.Add(h13)
+	w.mustSend(theirs)
+	w.mustSend(op)
+	if m, err := s.Get(oldID); err != nil || m.ExpiresAt != vs[1].Memory.ExpiresAt {
+		t.Errorf("끝나는 날 %v %v, 바라는 것 %v", time.UnixMilli(m.ExpiresAt), err, time.UnixMilli(vs[1].Memory.ExpiresAt))
+	}
+}

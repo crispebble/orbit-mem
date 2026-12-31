@@ -238,9 +238,7 @@ func (j *judging) undoBesideTx(e LedgerEntry) error {
 	if _, err := undoMovesTx(j.tx, j.cs, e); err != nil {
 		return err
 	}
-	lost := func(id string) bool {
-		return slices.ContainsFunc(j.lost, func(k string) bool { return k == id })
-	}
+	lost := func(id string) bool { return slices.Contains(j.lost, id) }
 	b := e.Before
 	b.SourceIDs, b.SourcesGone = nil, nil
 	for _, id := range e.Before.SourceIDs {
