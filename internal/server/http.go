@@ -332,7 +332,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	o := toolOptions(id, in.Person)
-	o.Late = &memory.Late{Op: in.Op, Memory: in.Memory, Seen: in.Seen, Mine: in.Mine, Splits: in.Splits, Made: in.MadeAt}
+	o.Late = &memory.Late{Op: in.Op, Memory: in.Memory, Seen: in.Seen, Mine: in.Mine, Splits: in.Splits, Undone: in.Undoes, Made: in.MadeAt}
 	err := s.spaces.read(id, func(st *memory.Store) (err error) {
 		o.At, err = st.LateAt(o.Connection, in.SentAt, o.Late)
 		return err
@@ -372,7 +372,7 @@ func soundWrite(in cloudapi.WriteIn) bool {
 			return false
 		}
 	}
-	return true
+	return !slices.ContainsFunc(in.Undoes, func(line string) bool { return !memory.ValidOp(line) }) // 원장 줄의 id는 모두 이 꼴이다
 }
 
 // notTaken says whether err, of spaces, is one of the request or the connection, which fail answers with a status of its

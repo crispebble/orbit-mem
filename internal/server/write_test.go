@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -81,7 +83,7 @@ func (c *computer) make(name string, args map[string]any) cloudapi.WriteIn {
 		c.w.t.Fatalf("%s: %+v", name, herr)
 	}
 	return cloudapi.WriteIn{Request: call.Request, Person: true, Op: o.Late.Op, Memory: o.Late.Memory, MadeAt: c.clock(),
-		Seen: o.Late.Seen, Mine: o.Late.Mine}
+		Seen: o.Late.Seen, Mine: o.Late.Mine, Undoes: o.Late.Undone}
 }
 
 // send는 지금 보내 took 뒤에 닿는 쓰기의 답이다.
@@ -360,6 +362,119 @@ func TestWrite_본_표시는_고침이_닫고_보지_못한_표시는_남는다(
 	a.sent(in, memory.LateApplied)
 	if got := open(); len(got) != 0 {
 		t.Errorf("본 표시가 열려 있다: %v", got)
+	}
+}
+
+// 세션은 그새 서버에서 더 썼을 수 있다. 쓴 쪽이 되돌린 줄만 되돌린다.
+func TestWrite_세션_되돌리기는_쓴_쪽이_되돌린_줄만_되돌린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, x := range map[string]struct {
+		undoes func(were []string) []string
+		check  func(out cloudapi.WriteOut) bool
+		undone bool
+	}{
+		"되돌린 줄을 실었다": {func(were []string) []string { return were }, func(out cloudapi.WriteOut) bool {
+			return out.Outcome == memory.LateApplied && out.Error == nil && out.Through.Seq > 0
+		}, true},
+		"싣지 않았다": {func([]string) []string { return nil }, func(out cloudapi.WriteOut) bool {
+			return out.Outcome == memory.LateUnseen && out.Error == nil && !out.Retry
+		}, false},
+		"되돌린 줄이 서버에 없다": {func([]string) []string { return []string{"l-00000000dead"} }, func(out cloudapi.WriteOut) bool {
+			return out.Outcome == "" && !out.Retry && out.Why != "" && out.Error != nil
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWeb(t)
+			c := w.computer("하영")
+			call := func(session string, person bool, tool string, args map[string]any) string {
+				t.Helper()
+				var out cloudapi.CallOut
+				in := callBody(t, tool, args)
+				in.Person = person
+				in.Request = []byte(strings.Replace(string(in.Request), `"session":"s-1"`, `"session":"`+session+`"`, 1))
+				if st, code := w.do("POST", cloudapi.PathCall, c.token, in, &out); st != 200 || out.Error != nil {
+					t.Fatalf("%d %s %+v", st, code, out.Error)
+				}
+				w.later(time.Minute)
+				return madeID(t, cloudapi.WriteOut{CallOut: out})
+			}
+			undone := call("s-0", true, "memory_save", rule("되돌릴 규칙", "처음 글", "되돌릴 것"))
+			learned := note("AI가 배운 것", "user")
+			other := call("s-0", false, "memory_save", learned)
+			call("s-1", true, "memory_update", edit(undone, "세션이 고친 글"))
+			change := w.lines(c.user)[0].ID
+			c.sync()
+			in := c.make("memory_revert", map[string]any{"session": "s-1"})
+			if !slices.Equal(in.Undoes, []string{change}) {
+				t.Fatalf("되돌린 줄 %v, 바랐던 것 %s", in.Undoes, change)
+			}
+			in.Undoes = x.undoes(in.Undoes)
+			w.later(time.Minute)
+			learned["source"] = map[string]any{"kind": "quote", "excerpt": "그새 사람이 한 말"} // 출처가 붙고 등급이 오른다
+			call("s-1", true, "memory_save", learned)
+			call("s-1", true, "memory_update", edit(other, "그새 고친 글"))
+			// 되돌린 줄이 아닌 것: 다른 기억의 글, 등급, 그 출처
+			others := func() (memory.Memory, map[string]string) {
+				db := openDB(t, w.spaceFile(c.user))
+				defer db.Close()
+				return w.memory(c.user, other), rowsOf(t, db, func(table string, row map[string]any) bool {
+					return !slices.Contains([]string{"sources", "memory_versions"}, table) || row["memory_id"] != other
+				})
+			}
+			m, rows := others()
+			all := w.memoryRows(c.user)
+			w.later(time.Minute)
+			out := c.send(in, time.Second)
+			if !x.check(out) {
+				t.Errorf("답 %q %v %q %+v", out.Outcome, out.Retry, out.Why, out.Error)
+			}
+			w.server.Wait()
+			after, rowsAfter := others()
+			if !reflect.DeepEqual(m, after) || len(rows) == 0 || len(m.Sources) != 2 || m.Trust != memory.TrustOwner || m.Body != "그새 고친 글" {
+				t.Errorf("다른 기억이 바뀌었다\n앞 %+v\n뒤 %+v", m, after)
+			}
+			sameTexts(t, rows, rowsAfter)
+			want := "세션이 고친 글"
+			if x.undone {
+				want = "처음 글"
+			} else {
+				sameRows(t, "적지 않은 되돌리기", all, w.memoryRows(c.user))
+			}
+			if got := w.memory(c.user, undone).Body; got != want {
+				t.Errorf("되돌린 기억의 글 %q, 바랐던 것 %q", got, want)
+			}
+		})
+	}
+}
+
+// sameTexts는 줄의 자리와 상관없이 같은 줄들인지 본다.
+func sameTexts(t *testing.T, before, after map[string]string) {
+	t.Helper()
+	a, b := slices.Sorted(maps.Values(before)), slices.Sorted(maps.Values(after))
+	if !slices.Equal(a, b) {
+		t.Errorf("줄이 바뀌었다\n앞 %v\n뒤 %v", a, b)
+	}
+}
+
+// 쓴 쪽에서 받아들인 저장이다. 그새 남이 옛 기억을 확인만 했어도 거절하면 저장이 사라진다.
+func TestWrite_남이_옛_기억을_확인해도_핵심으로_올린_새_저장은_적용된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	c, other := w.computer("하영"), w.computer("하영")
+	old, _ := w.save(c.token, "규칙", "주제")
+	w.later(time.Minute)
+	c.sync()
+	args := rule("새 값", "새 글", "주제")
+	args["pin"] = true
+	in := c.make("memory_save", args)
+	w.later(time.Minute)
+	if out := w.call(other.token, "memory_update", map[string]any{"id": old, "action": "reviewed"}, memory.Position{}); out.Error != nil {
+		t.Fatal(out.Error)
+	}
+	w.later(time.Minute)
+	c.sent(in, memory.LateApplied)
+	if rows := fmt.Sprint(w.memoryRows(c.user)); !strings.Contains(rows, "새 글") || !strings.Contains(rows, "규칙.") {
+		t.Error("글이 사라졌다")
 	}
 }
 
@@ -1008,6 +1123,7 @@ func TestWrite_연결과_요청이_틀리면_도구_부르기와_같은_상태�
 		"쓴 때가 없다":     {c.token, with(func(in *cloudapi.WriteIn) { in.MadeAt = 0 }), 400, cloudapi.CodeBadRequest, true},
 		"보낸 때가 없다":    {c.token, with(func(in *cloudapi.WriteIn) { in.SentAt = 0 }), 400, cloudapi.CodeBadRequest, true},
 		"바탕의 열쇠":      {c.token, with(func(in *cloudapi.WriteIn) { in.Seen = map[string]memory.Basis{"%": {}} }), 400, cloudapi.CodeBadRequest, true},
+		"되돌린 줄의 꼴":    {c.token, with(func(in *cloudapi.WriteIn) { in.Undoes = []string{"l-%"} }), 400, cloudapi.CodeBadRequest, true},
 		"결과의 열쇠":      {c.token, with(func(in *cloudapi.WriteIn) { in.Mine = map[string]memory.Content{"": {}} }), 400, cloudapi.CodeBadRequest, true},
 	} {
 		st, code := w.do("POST", cloudapi.PathWrite, x.token, x.body, nil)

@@ -153,7 +153,10 @@ type WriteIn struct {
 	Mine map[string]memory.Content `json:"mine,omitempty"`
 	// Splits are the open marks of split texts the device had when the write was made: an edit settles those of its memory.
 	Splits []string `json:"splits,omitempty"`
-	// Undoes are the ids of the ledger lines a memory_revert undid on the device: for a session, those it had there.
+	// Undoes are the ids of the ledger lines a memory_revert undid on the device. The revert of a session undoes these and
+	// no others, as the session may have written on at the server since: those that are not there are left out, and with
+	// none there the write is refused. When it has none and the server cannot undo the session as Seen has it, the answer
+	// is memory.LateUnseen, even with Mine.
 	Undoes []string `json:"undoes,omitempty"`
 }
 
@@ -161,8 +164,8 @@ type WriteIn struct {
 // taken, and nothing of the write itself. Exactly one of these holds:
 //
 //   - Outcome is not empty and not memory.LateUnseen: the write has ended. The device takes it off its list.
-//   - Outcome is memory.LateUnseen: nothing was written, and the same request gets the same answer. The device works out Mine
-//     and sends the write again with it, with the same Op, MadeAt and Seen.
+//   - Outcome is memory.LateUnseen: nothing was written, and the same request gets the same answer. The device works out Mine,
+//     and Undoes for a revert, and sends the write again with them, with the same Op, MadeAt and Seen.
 //   - Outcome is empty and Retry is true: the device keeps the write and sends it again later, with nothing changed but SentAt
 //     and At.
 //   - Outcome is empty and Retry is false: the write is refused and always will be. Why says it to the user.
@@ -176,7 +179,7 @@ type WriteOut struct {
 	//	memory.LateAlready  written before, when it came with the same Op; Notes are those of that time
 	//	memory.LateSplit    written, and a text that lost to a later one is kept in the history with a mark on the memory
 	//	memory.LateDropped  nothing of it was left to write
-	//	memory.LateUnseen   not written: a memory of it is not as Seen has it, and there is no Mine
+	//	memory.LateUnseen   not written: a memory of it is not as Seen has it, and there is no Mine, or no Undoes for a session
 	Outcome string `json:"outcome,omitempty"`
 	// Retry says that the server could not write now and may later: the account or the disk is full, it took too long, the
 	// database was locked, or the server has a trouble of its own. It may have been written after all, which the Op settles.
