@@ -13,6 +13,7 @@ import (
 //   - 그 변경 뒤로 내용이 그대로면 여기 선 대로 되돌린다. 그 변경이 여기서 갈라져 적혔으면 쓴 쪽이 받은 답(Late.Mine)과 다를 수
 //     있다: 돌아가는 것은 여기서 그 변경 앞에 있던 값이다. 답대로 적으면 그 변경이 밀어냈던 남의 글 위에 공통 글이 올라간다.
 //   - 아니면 되돌린 결과로 고친 것으로 보고 기억마다 editTx로 적는다. 출처와 연결은 원장이 아는 대로 되돌린다.
+//   - 되돌리는 글에 남이 그 뒤로 근거를 붙였으면 그 글은 남이 다시 말한 것이다(theirsNowTx). 그 기억은 그대로 두고 되돌린 글이 밀린다.
 
 // revertLateTx undoes the lines of p for the late write of tx whose memories are not as its writer saw them.
 func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
@@ -83,11 +84,6 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 				if err := j.undoTextsTx(p.about); err != nil {
 					return err
 				}
-				for _, e := range p.about {
-					if err := closeUndoneSplitsTx(tx, e, s.recordedAt(j.now)); err != nil {
-						return err
-					}
-				}
 			}
 			c := first
 			if e.ID != "" {
@@ -115,7 +111,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return err
 		}
 	}
-	return nil
+	return closeUndoneSplitsTx(tx, p.about, s.recordedAt(j.now))
 }
 
 // undoTextsTx writes the memories of Late.Mine that the lines read are about: those the revert put away, those it left
@@ -124,6 +120,13 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 // 주제 자리는 먼저 모두 비운다: 저희끼리 주고받은 자리에서 차례 때문에 서로를 밀어내면 안 된다(undoSeatTx와 같은 까닭).
 func (j *judging) undoTextsTx(read []LedgerEntry) error {
 	ids := j.undoneMemories(read)
+	for _, id := range ids {
+		if theirs, err := j.theirsNowTx(read, id); err != nil {
+			return err
+		} else if theirs {
+			j.stays = append(j.stays, id)
+		}
+	}
 	for _, id := range ids {
 		if err := setSeatTx(j.tx, id, ""); err != nil {
 			return err
@@ -189,6 +192,36 @@ func (j *judging) undoneTextTx(id string, now Memory) (text Content, ok bool, er
 		text = was
 	}
 	return text, ok || away, nil
+}
+
+// theirsNowTx says whether the text the undo of lines, newest first, takes back from memory id is one that others gave a source
+// of their own since: an undo made here is refused for it (heldSinceTx), and a late one leaves that memory as it is.
+func (j *judging) theirsNowTx(lines []LedgerEntry, id string) (bool, error) {
+	now, err := getTx(j.tx, id)
+	if missing(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	text := ContentOf(now)
+	for _, e := range lines {
+		if !bumped(e, id) {
+			continue
+		}
+		left, had, err := versionSnapshotTx(j.tx, id, max(1, e.Before.After[id]))
+		if err != nil {
+			return false, err
+		} else if !had || !SameText(text, ContentOf(left)) {
+			continue
+		}
+		if grounded, err := groundedSinceTx(j.tx, e, "", id, lines); err != nil || grounded {
+			return grounded, err
+		}
+		if i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == id }); i >= 0 {
+			text = ContentOf(e.Before.Memories[i])
+		}
+	}
+	return false, nil
 }
 
 // undoneMemories are the memories of Late.Mine the undo writes, in the order it does. One the lines read say nothing of, not

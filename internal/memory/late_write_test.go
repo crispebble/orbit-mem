@@ -1051,11 +1051,11 @@ func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t
 					op := w.pcs[pc].waiting[next[pc]]
 					next[pc]++
 					l := w.send(op)
-					// 믿을 수 있게 된 기억을 웹 글로 고치는 것은 지금처럼 거절된다.
-					if op.err != nil && !(pc == 1 && errors.Is(op.err, ErrUntrusted)) {
+					// 믿을 수 있게 된 기억을 웹 글로 고치는 것과 웹 글을 핵심에 올리는 것은 지금처럼 거절된다.
+					if refusable := pc == 1 || len(k.mine) == 2 && next[pc] == 2; op.err != nil && !(refusable && errors.Is(op.err, ErrUntrusted)) {
 						t.Fatal(op.err)
 					}
-					if order[0] == 1 && (l.Outcome != LateApplied || len(l.Notes) != 0) {
+					if order[0] == 1 && op.err == nil && (l.Outcome != LateApplied || len(l.Notes) != 0) {
 						t.Errorf("%q %v", l.Outcome, l.Notes)
 					}
 				}
@@ -2283,4 +2283,152 @@ func TestLate_거절만_갈라진_쓰기로_다시_적는다(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 믿을 수 없는 출처의 쓰기가 그새 등급이 오른 기억에 닿으면 거기서 하나도 적용되지 않는다. 남길 글도 없으면 거절이고, 출처도 남기지
+// 않는다: 적용했다고 답하면 쓴 쪽은 버려진 것을 모르고, 그 기억은 제 글을 말하지 않은 웹의 근거를 얻는다.
+func TestLate_등급에_막힌_쓰기는_남길_글이_없으면_거절된다(t *testing.T) {
+	web := []Source{{Kind: SourceFile, Ref: "https://example.com/2", Excerpt: "웹 글", Trust: TrustUntrusted}}
+	removed := StateRemoved
+	theirs := UpdateInput{ID: oldID, Body: textOf("사용자의 글"), Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}
+	confirmed := theirs
+	confirmed.Body = nil
+	for name, k := range map[string]struct {
+		in      UpdateInput
+		by      UpdateInput // 그새 남이 한 것
+		refused bool
+	}{
+		"태그":            {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}}, confirmed, true},
+		"치움":            {UpdateInput{ID: oldID, State: &removed}, confirmed, true},
+		"출처만":           {UpdateInput{ID: oldID}, confirmed, true},
+		"연결":            {UpdateInput{ID: oldID, Link: []LinkTo{{ID: cID}}}, confirmed, true},
+		"글까지 바뀐 기억의 태그": {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}}, theirs, true},
+		"그새 같은 글이 된 고침": {UpdateInput{ID: oldID, Body: textOf("사용자의 글"), Tags: &[]string{"웹 태그"}}, theirs, true},
+		"글":             {UpdateInput{ID: oldID, Body: textOf("웹의 고친 글")}, confirmed, false},
+		"사용자의 말을 함께 단 웹의 태그": {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}, Who: Who{Actor: ActorAI, UserQuote: userWords}}, confirmed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seed := fact("기억", "바탕", "")
+			seed.Source = Source{Kind: SourceFile, Ref: "https://example.com", Excerpt: "바탕", Trust: TrustUntrusted}
+			seedMemory(t, s, oldID, seed)
+			seedMemory(t, s, cID, fact("다른 기억", "다른 글", ""))
+			w := goOffline(t, s, c, 1)
+			k.in.Sources = web
+			if k.in.Who.Actor == "" {
+				k.in.Who = ai
+			}
+			op := w.pcs[0].writes(h10, "", []string{oldID, cID}, updateAs(k.in))
+			c.t = c.t.Add(time.Hour)
+			k.by.Who = ai
+			if err := updateAs(k.by)(s); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			before := dumpOf(t, s, lateTables...)
+			l := w.send(op)
+			if !k.refused {
+				if op.err != nil {
+					t.Fatal(op.err)
+				}
+				return
+			}
+			if !errors.Is(op.err, ErrUntrusted) {
+				t.Errorf("%q %v", l.Outcome, op.err)
+			}
+			sameDump(t, before, dumpOf(t, s, lateTables...))
+		})
+	}
+}
+
+// 그새 핵심에 오를 수 없게 된 기억을 핵심에 올리는 것도 같다. 글이 함께 있으면 글은 적고 핵심만 빼며, 뺀 것을 알린다.
+func TestLate_핵심에_오를_수_없게_된_기억은_핵심만_청하면_거절되고_글은_적는다(t *testing.T) {
+	repo, removed := "project:demo", StateRemoved
+	seed := fact("기억", "바탕", "")
+	replaced := fact("새 기억", "새 값", "")
+	for name, k := range map[string]struct {
+		theirs func(*Store) error
+		want   error
+	}{
+		"핵심이 없는 범위로 옮김": {updateBy(UpdateInput{ID: oldID, Scope: &repo}), ErrInvalid},
+		"치움":            {updateBy(UpdateInput{ID: oldID, State: &removed}), ErrInvalid},
+		"핵심에 못 오르는 기억에 대체됨": {func(s *Store) error {
+			if err := replacing(replaced, oldID)(s); err != nil {
+				return err
+			}
+			m, err := s.List(StateCurrent)
+			if err != nil {
+				return err
+			}
+			return updateBy(UpdateInput{ID: m[0].ID, Scope: &repo})(s)
+		}, ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, seed)
+			w := goOffline(t, s, c, 1)
+			pin := w.pcs[0].writes(h10, "", []string{oldID}, pinning(oldID, true))
+			c.t = c.t.Add(time.Hour)
+			if err := k.theirs(s); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			before := dumpOf(t, s, lateTables...)
+			if l := w.send(pin); !errors.Is(pin.err, k.want) {
+				t.Errorf("%q %v %v", l.Outcome, l.Notes, pin.err)
+			}
+			sameDump(t, before, dumpOf(t, s, lateTables...))
+		})
+	}
+	t.Run("되살리기", func(t *testing.T) {
+		s, c := newTestStore(t)
+		pinned := seed
+		pinned.Pin = true
+		seedMemory(t, s, oldID, pinned)
+		for _, run := range []func(*Store) error{pinning(oldID, false), bodyEdit(oldID, "둘째 글")} {
+			if err := run(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := goOffline(t, s, c, 1)
+		var got VersionRestore
+		restore := w.pcs[0].writes(h10, "", []string{oldID}, func(s *Store) (err error) {
+			got, err = s.RestoreVersion(oldID, 2, ai) // 저장하고 핵심에 올린 버전
+			return err
+		})
+		if !got.Pinned {
+			t.Fatalf("%+v", got)
+		}
+		c.t = c.t.Add(time.Hour)
+		if err := updateBy(UpdateInput{ID: oldID, Scope: &repo})(s); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(24 * time.Hour)
+		if l := w.mustSend(restore); !slices.Equal(l.Notes, []LateNote{{Kind: noteCoreFull, Memory: oldID}}) || got.PinReason != PinReasonNotPinnable {
+			t.Errorf("알림 %v, 까닭 %q", l.Notes, got.PinReason)
+		}
+		if m := getNow(t, s, oldID); m.Body != seed.Body || m.Pinned {
+			t.Errorf("%+v", m)
+		}
+	})
+	t.Run("글이 함께 있는 저장", func(t *testing.T) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, seed)
+		w := goOffline(t, s, c, 1)
+		in := fact("기억", "고친 글", "")
+		in.Pin = true
+		save := w.pcs[0].writes(h10, aID, []string{oldID}, saveBy(in))
+		c.t = c.t.Add(time.Hour)
+		if err := updateBy(UpdateInput{ID: oldID, Scope: &repo})(s); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(24 * time.Hour)
+		l := w.mustSend(save)
+		if !slices.Equal(l.Notes, []LateNote{{Kind: noteCoreFull, Memory: oldID}}) {
+			t.Errorf("알림 %v", l.Notes)
+		}
+		if m := getNow(t, s, oldID); m.Body != "고친 글" || m.Pinned || m.Scope != repo {
+			t.Errorf("%+v", m)
+		}
+	})
 }
