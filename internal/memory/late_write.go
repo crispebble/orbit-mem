@@ -263,7 +263,11 @@ func (j *judging) mergedInto() string {
 			c.State != StateCurrent || (c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
 			continue
 		}
-		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) { // 같은 제목이 둘이면 저장한 글이 있는 쪽이다
+		// 같은 제목이 둘이면 저장이 바꾼 쪽이고, 바꾼 것이 없으면 저장한 글이 있는 쪽이다.
+		if !sameWritten(seen.Content, c) {
+			return id
+		}
+		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) {
 			found = id
 		}
 	}
@@ -630,7 +634,7 @@ func (j *judging) editTx(id string) error {
 			return err
 		}
 	}
-	if w.undoes { // 핵심에 올리는 것은 undoTx가 맨 끝에 한다
+	if w.undoes { // 핵심에 올리는 것은 undoTextsTx가 맨 끝에 한다
 		mine.Pinned = l.Mine[id].Pinned
 	}
 	if mine.Pinned != seen.Pinned && next.State == StateSuperseded {

@@ -2103,3 +2103,38 @@ func TestLate_갈라진_쓰기의_자리가_모자라면_아무것도_남기지_
 		t.Fatalf("%q", l.Outcome)
 	}
 }
+
+// 제목이 같은 현재값이 둘이면 저장은 그 하나에 들어간다. 그 결과 둘의 글이 같아져도, 저장이 바꾼 쪽이 그 쓰기의 기억이다.
+func TestLate_같은_제목이_둘일_때의_저장은_글이_바뀐_쪽에_적는다(t *testing.T) {
+	s, c := newTestStore(t)
+	w := goOffline(t, s, c, 2)
+	two(h10, saveBy(fact("같은 제목", "하나", "")), h11, saveBy(fact("같은 제목", "둘", "")))(w)
+	c.t = c.t.Add(h13)
+	w.mustSend(w.pcs[0].waiting[0])
+	w.mustSend(w.pcs[1].waiting[0])
+	ids := slices.Sorted(maps.Keys(currentValues(t, s)))
+	if len(ids) != 2 {
+		t.Fatalf("현재값 %v", ids)
+	}
+	for _, body := range []string{"하나", "둘"} {
+		t.Run(body, func(t *testing.T) {
+			s, c := copyOf(t, s, c), &clock{t: c.t}
+			s.Now = c.now
+			before := w.ops
+			w := goOffline(t, s, c, 2)
+			w.ops = before
+			op := w.pcs[0].writes(h10, cID, ids, saveBy(fact("같은 제목", body, "")))
+			w.pcs[1].writes(h11, "", ids[:1], tagEdit(ids[0], "태그"))
+			w.pcs[1].writes(h11, "", ids[1:], tagEdit(ids[1], "태그"))
+			c.t = c.t.Add(h13)
+			w.mustSend(w.pcs[1].waiting[0])
+			w.mustSend(w.pcs[1].waiting[1])
+			w.mustSend(op)
+			for id, now := range currentValues(t, s) {
+				if want := op.late.Mine[id].Body; now.body != want {
+					t.Errorf("%s의 글 %q, 바라는 것 %q", id, now.body, want)
+				}
+			}
+		})
+	}
+}
