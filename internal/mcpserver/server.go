@@ -485,6 +485,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 			cv, _ = s.Viewer()
 			cv = cv.WithConflictSides(sides)
 		}
+		splits, _ := s.OpenSplits(ids) // 읽지 못하면 표시만 빠진다
 		now := h.s.Now()
 		for _, n := range at {
 			m, note, conflict := hits[n].Memory, "", ""
@@ -498,7 +499,11 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 			if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
 				note = reviewNote
 			}
-			out.Items[n] = findItemLocked(m, detail, note, conflict, s.GuardOf(m), s.Unsent(m.ID))
+			split := ""
+			if len(splits[m.ID]) > 0 {
+				split = i18n.T("memory.mark.split")
+			}
+			out.Items[n] = findItemSplit(m, detail, note, conflict, s.GuardOf(m), s.Unsent(m.ID), split)
 		}
 	}
 	draw(h.s, seeFrom, false)
@@ -536,11 +541,13 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		handlers
 		v, cv memory.Viewer
 		peers linkPeers
+		split map[string][]memory.Split
 	}
 	read := func(h handlers) *reader {
 		r := &reader{handlers: h}
 		r.v, _ = h.s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠진다
 		r.peers = h.peers(r.v)
+		r.split, _ = h.s.OpenSplits(in.IDs)
 		r.cv, _ = r.v.WithConflicts(in.IDs) // 어긋남은 읽을 기억 전부를 질의 하나로 읽는다(C-5). 연결의 상대에는 붙이지 않는다
 		return r
 	}
@@ -584,7 +591,15 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 				review = reviewNote
 			}
 		}
-		out.Items = append(out.Items, memoryViewReview(m, noticeOf(m, vis.Why, successor), conflict, review, from.peers, in.Full))
+		var split *SplitView
+		if marks := from.split[m.ID]; len(marks) > 0 {
+			device := ""
+			if from != mine {
+				device = sp.Device
+			}
+			split = splitView(m, marks, device)
+		}
+		out.Items = append(out.Items, memoryViewSplit(m, noticeOf(m, vis.Why, successor), conflict, review, split, from.peers, in.Full))
 		if from != mine {
 			out.Items[len(out.Items)-1].Space = SpaceCloud
 			out.Items[len(out.Items)-1].Unsent = sp.s.Unsent(id)

@@ -201,8 +201,9 @@ func (b both) bundleStands(ids [][]string, replicaAway bool) (lapsed, unknown bo
 
 // markCarried records as told the core changes of s whose new value the rebuilt bundles, holding ids, give the
 // session. It is for a store whose ledger position stayed: the other changes of it are still to be told. beside is
-// the other store, where a memory a change touched may be now.
-func markCarried(s *memory.Store, host, session string, ids []string, beside *memory.Store) {
+// the other store, where a memory a change touched may be now. head is the last ledger row the bundles of s were made
+// from: a file that shows writes not sent yet may be older than the replica, and a change after it is not in them.
+func markCarried(s *memory.Store, host, session string, ids []string, beside *memory.Store, head int64) {
 	all := readAsOne(s, beside)
 	told := all.marks(host, session, markCoreChange)
 	lines, err := s.CoreChangesAcross(host, session, s.SessionBundleAt(host, session), told, beside)
@@ -219,6 +220,7 @@ func markCarried(s *memory.Store, host, session string, ids []string, beside *me
 			old, _, err := all.get(s, l.Memory)
 			given = err == nil && slices.Contains(ids, old.SupersededBy)
 		}
+		given = given && l.Row <= head
 		was, seen := carried[l.ChangeID]
 		carried[l.ChangeID] = given && (was || !seen)
 	}

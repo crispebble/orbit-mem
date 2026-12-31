@@ -274,7 +274,8 @@ func (s *Store) MarkAhead() error {
 
 type unsentIDs struct {
 	sync.Mutex
-	ids map[string]bool // nil이면 아직 읽지 않았다
+	ids   map[string]bool // nil이면 아직 읽지 않았다
+	lines []LedgerEntry
 }
 
 // Unsent says whether a write not sent yet (MarkAhead) made, changed, linked or undid the memory or change id, or is
@@ -283,14 +284,35 @@ type unsentIDs struct {
 func (s *Store) Unsent(id string) bool {
 	s.unsent.Lock()
 	defer s.unsent.Unlock()
+	return s.readUnsentLocked() && s.unsent.ids[id]
+}
+
+// UnsentChanges are the ids of the changes not sent yet that are about id (Unsent): the server gives its lines of them the
+// same ids.
+func (s *Store) UnsentChanges(id string) (changes []string) {
+	s.unsent.Lock()
+	defer s.unsent.Unlock()
+	if !s.readUnsentLocked() {
+		return nil
+	}
+	for _, e := range s.unsent.lines {
+		if touchedBy([]LedgerEntry{e})[id] {
+			changes = append(changes, e.ID)
+		}
+	}
+	return changes
+}
+
+// readUnsentLocked reads the lines of the writes not sent yet once; false when they cannot be read.
+func (s *Store) readUnsentLocked() bool {
 	if s.unsent.ids == nil {
 		lines, err := ledgerLinesTx(s.db, `rowid > (SELECT CAST(value AS INTEGER) FROM meta WHERE key=?)`, metaAheadLedger) // 값이 없으면 없다
 		if err != nil {
 			return false
 		}
-		s.unsent.ids = touchedBy(lines)
+		s.unsent.ids, s.unsent.lines = touchedBy(lines), lines
 	}
-	return s.unsent.ids[id]
+	return true
 }
 
 // touchedBy are the ids the lines are about: the lines themselves, the ones they undo and the memories they touched
@@ -320,7 +342,99 @@ func (s *Store) pick(entries []LedgerEntry, o PickOptions) ([]ChangeLine, error)
 			return nil, err
 		}
 	}
-	return PickChanges(entries, now, o), nil
+	lines := PickChanges(entries, now, o)
+	return lines, s.setRows(lines)
+}
+
+// setRows fills ChangeLine.Row.
+func (s *Store) setRows(lines []ChangeLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	ids := make([]string, len(lines))
+	for i, l := range lines {
+		ids[i] = l.ChangeID
+	}
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Query(`SELECT id, rowid FROM ledger WHERE id IN (SELECT value FROM json_each(?))`, string(b))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	at := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var row int64
+		if err := rows.Scan(&id, &row); err != nil {
+			return err
+		}
+		at[id] = row
+	}
+	for i := range lines {
+		lines[i].Row = at[lines[i].ChangeID]
+	}
+	return rows.Err()
+}
+
+// SplitNews is one open mark of a split text as a session start tells it.
+type SplitNews struct {
+	// ID is the mark, Memory and Title the memory that holds the current text.
+	ID, Memory, Title string
+	// Change is the change that left the mark, the id memory_revert takes; "" when its line cannot be found.
+	Change string
+	// At is when the current text was written (Unix ms).
+	At int64
+	// Later says that the current text is not older than the lost one: a text of a source that is not believed loses even
+	// when it is the later one, and the other way round.
+	Later bool
+	// Held says that the memory is held for review: its title is not to be put into a session.
+	Held bool
+	// Trust is Memory.Trust: a title of a memory not to be believed is told as such.
+	Trust string
+}
+
+// SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
+func (s *Store) SplitNews() ([]SplitNews, error) {
+	s = s.replica()
+	marks, err := openSplitsTx(s.db, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []SplitNews
+	for _, mark := range marks {
+		m, err := getTx(s.db, mark.MemoryID)
+		if err != nil {
+			return nil, err
+		}
+		trust, err := memoryTrustTx(s.db, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		now, err := otherTextTx(s.db, m.ID, m.Version)
+		if err != nil {
+			return nil, err
+		}
+		lost, err := otherTextTx(s.db, mark.holder(), mark.Lost)
+		if err != nil {
+			return nil, err
+		}
+		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust}
+		lines, err := ledgerLinesTx(s.db, `notes LIKE ?`, `%"`+mark.ID+`"%`)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range lines { // 새것부터다
+			if left, _ := e.Notes[NoteSplits].([]any); slices.Contains(left, any(mark.ID)) {
+				one.Change = e.ID
+				break
+			}
+		}
+		out = append(out, one)
+	}
+	return out, nil
 }
 
 // appTook reads the ledger lines from before entries, oldest first, of the memories of now that an app had taken the

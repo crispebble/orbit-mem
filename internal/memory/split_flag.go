@@ -14,7 +14,7 @@ import (
 //   - note는 밀린 글과 공통 글의 버전 번호뿐이다(splitNote). 글은 버전 이력에만 있어, 기억을 완전히 지우면 함께 없어진다.
 //   - 그 기억이 현재값이 아니게 되거나 밀린 글이 다시 지금 글이 되면 닫는다. 그 일은 writeSeatTx 한 곳에서 한다.
 
-// Split is one open mark of a split text: Memory holds the current text, Lost is the one that lost to it, and Base the last
+// Split is one open mark of a split text: Memory holds the current text, Now, Lost is the one that lost to it, and Base the last
 // text both sides had. At is when the mark was made.
 //
 // Base is empty when the two texts never had one in common. Base.At is then 0, and -1 when they had one that cannot be told
@@ -22,6 +22,7 @@ import (
 type Split struct {
 	ID     string    `json:"id"`
 	Memory string    `json:"memory"`
+	Now    OtherText `json:"now"`
 	Lost   OtherText `json:"lost"`
 	Base   OtherText `json:"base"`
 	At     int64     `json:"at"`
@@ -35,6 +36,10 @@ type OtherText struct {
 	At         int64  `json:"at"`
 	Connection string `json:"connection,omitempty"`
 	UserWords  bool   `json:"userWords,omitempty"`
+	// Trust is how far the text is believed: the highest trust of the sources it was written with. A text written without one
+	// follows the sources the memory had by then, TrustUntrusted when none of those is believed and TrustAgent else
+	// (memoryTrustTx). It is "" only when the history does not have who wrote the text.
+	Trust string `json:"trust,omitempty"`
 }
 
 // maxSplitsShown is how many marks of one memory OpenSplits gives.
@@ -153,6 +158,13 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 			continue
 		}
 		one := Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
+		if have := out[m.MemoryID]; len(have) > 0 {
+			one.Now = have[0].Now
+		} else if current, err := getTx(s.db, m.MemoryID); err != nil {
+			return nil, err
+		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
+			return nil, err
+		}
 		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
 			return nil, err
 		}
@@ -168,6 +180,25 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		out[m.MemoryID] = append(out[m.MemoryID], one)
 	}
 	return out, nil
+}
+
+// SplitMemories are the ids of the memories with an open mark of split texts. It reads no text and no history: a recall only
+// says that there is another.
+func (s *Store) SplitMemories() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT memory_id FROM audit_flags WHERE ` + openSplitSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // SplitCount is how many marks of split texts are open.
@@ -194,14 +225,24 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if err != nil {
 		return OtherText{}, err
 	}
-	if k := slices.IndexFunc(lines, func(l memoryLine) bool {
+	k := slices.IndexFunc(lines, func(l memoryLine) bool {
 		return wroteText(l.LedgerEntry, id, vs[first].Version)
-	}); k >= 0 {
+	})
+	if k >= 0 {
 		out.Connection = lines[k].Connection
 	}
+	said := func(src Source) {
+		out.UserWords = out.UserWords || src.Kind == SourceQuote
+		out.Trust = higherTrust(out.Trust, SourceTrust(src))
+	}
 	if vs[i].Action == actionSplitLost {
-		out.UserWords = slices.ContainsFunc(vs[i].Memory.Sources, func(src Source) bool { return src.Kind == SourceQuote })
-		return out, nil
+		for _, src := range vs[i].Memory.Sources {
+			said(src)
+		}
+		if out.Trust == "" {
+			out.Trust, err = trustByThenTx(q, id, out.At)
+		}
+		return out, err
 	}
 	var words []string
 	for _, l := range lines {
@@ -213,9 +254,37 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if err != nil {
 		return OtherText{}, err
 	}
-	err = q.QueryRow(`SELECT EXISTS (SELECT 1 FROM sources WHERE memory_id=? AND kind=? AND id IN (SELECT value FROM json_each(?)))`,
-		id, SourceQuote, string(list)).Scan(&out.UserWords)
+	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
+	if err != nil {
+		return OtherText{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src Source
+		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
+			return OtherText{}, err
+		}
+		said(src)
+	}
+	if err := rows.Err(); err != nil {
+		return OtherText{}, err
+	}
+	if out.Trust == "" && k >= 0 {
+		out.Trust, err = trustByThenTx(q, id, out.At)
+	}
 	return out, err
+}
+
+// trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
+func trustByThenTx(q querier, id string, at int64) (string, error) {
+	trusts, err := readTrusts(q, `memory_id=? AND at<=?`, id, at)
+	if err != nil {
+		return "", err
+	}
+	if Untrusted(trusts[id]) {
+		return TrustUntrusted, nil
+	}
+	return TrustAgent, nil
 }
 
 // textSince is the place in vs, the versions of a memory, of the one that first held the text of the one at i: a later change of

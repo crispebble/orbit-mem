@@ -6,7 +6,9 @@ package inject
 import (
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -91,4 +93,94 @@ func (c conflictReaders) note(id string) string {
 		}
 	}
 	return ""
+}
+
+// 갈라짐과 아직 보내지 않음: 덮인 글이 있는 기억과 서버에 없는 쓰기가 있는 기억은 회상의 줄에서 알아본다. 두 글을 싣지는
+// 않는다: memory_get이 준다. 표시와 기다리는 쓰기는 기억이 있는 저장소에만 있어, 다른 저장소의 것은 걸리지 않는다.
+
+// recallMarks say what a recall line is to add about its memory.
+type recallMarks []recallMark
+
+type recallMark struct {
+	s     *memory.Store
+	split map[string]bool
+}
+
+// marksOf reads which memories of stores have an open split, once a hook. A failed read says nothing of them: a recall line is
+// never held back by it.
+func marksOf(stores ...*memory.Store) recallMarks {
+	all := make(recallMarks, len(stores))
+	for i, s := range stores {
+		split, _ := s.SplitMemories()
+		all[i] = recallMark{s, split}
+	}
+	return all
+}
+
+func (m recallMarks) words(id string) string {
+	var split, unsent bool
+	for _, one := range m {
+		split = split || one.split[id]
+		unsent = unsent || one.s.Unsent(id)
+	}
+	var words []string
+	if split {
+		words = append(words, i18n.TIn(i18n.KO, "memory.mark.split"))
+	}
+	if unsent {
+		words = append(words, i18n.TIn(i18n.KO, "memory.mark.unsent"))
+	}
+	return strings.Join(words, " · ")
+}
+
+// tail is the words for the end of a line, "" for a memory with nothing to say.
+func (m recallMarks) tail(id string) string {
+	if w := m.words(id); w != "" {
+		return " · " + w
+	}
+	return ""
+}
+
+// note is the words as a line of their own under a recall line, as conflictReader.note.
+func (m recallMarks) note(id string) string {
+	if w := m.words(id); w != "" {
+		return "  ※ " + w + "\n"
+	}
+	return ""
+}
+
+// 끊긴 동안 받은 것을 보낸 뒤에 다시 말하지 않는 것은 둘뿐이다: 세션 묶음에 본문이 실린 핵심의 모든 바뀜, 「새 기억」 줄로
+// 들은 것의 「추가됨」. 잘린 줄, 도구 줄, 가리키기 줄, 후보 줄은 무엇이 바뀌었는지 다 주지 않으므로 아무것도 누르지 않는다.
+// 값은 "<change id>|<fingerprint>"다.
+const (
+	markHeardUnsent = "heard_unsent" // 본문 전체를 받았다
+	markHeardNew    = "heard_new"    // 새 기억이라고 들었다
+)
+
+// heardKeys are the marks of the changes of m in s that are not at the server yet, as s shows m now.
+func heardKeys(s *memory.Store, m memory.Memory) (keys []string) {
+	if !s.Unsent(m.ID) {
+		return nil
+	}
+	for _, change := range s.UnsentChanges(m.ID) {
+		keys = append(keys, change+"|"+memory.Fingerprint(m))
+	}
+	return keys
+}
+
+// heardUnsent keeps that the session's bundle carried the text of the memories of ids, its core entries, as s shows them: once
+// their changes are sent, the news of the session does not tell them again.
+func heardUnsent(s *memory.Store, host, session string, ids []string) {
+	for _, id := range ids {
+		if !s.Unsent(id) {
+			continue
+		}
+		m, err := s.Get(id)
+		if err != nil {
+			continue
+		}
+		if keys := heardKeys(s, m); len(keys) > 0 {
+			_ = s.MarkSession(host, session, markHeardUnsent, keys...)
+		}
+	}
 }

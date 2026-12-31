@@ -1,7 +1,10 @@
 package memory
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 )
@@ -38,8 +41,19 @@ type ChangeLine struct {
 	// Migration marks a line of the schema 8 migration's adjustments (ChangeMigrateSeat).
 	Migration bool
 	At        int64
+	// Row is the ledger row of the change, set by CoreChangesAcross and ChangesFor (0 from PickChanges alone).
+	Row int64
+	// As is the Fingerprint of the memory as it is now.
+	As string
 	// userWords says the memory has the user's own words as a source (before the change).
 	userWords bool
+}
+
+// Fingerprint stands for what a session is told of m: two memories with the same one read the same, so a change that leaves
+// it as a session already has it is nothing new to that session.
+func Fingerprint(m Memory) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q %t", m.Title, m.Body, m.State, m.Scope, m.Pinned))
+	return hex.EncodeToString(sum[:8])
 }
 
 // PickOptions are the choices of one pick.
@@ -102,7 +116,11 @@ func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []
 			rest = append(rest, l)
 		}
 	}
-	return append(first, rest...)
+	out := append(first, rest...)
+	for i := range out {
+		out[i].As = Fingerprint(now[out[i].Memory])
+	}
+	return out
 }
 
 // wordsUntil gives, of the memories an app took the user's words from, how many of lines (oldest first) come before the end
@@ -229,6 +247,9 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), words func(st
 		case a.State == StateRemoved && b.State != StateRemoved:
 			label = ChangeLabelRemove
 		}
+		if unwritten(e, b) {
+			continue
+		}
 		if label == ChangeLabelSupersede && a.SupersededBy != "" {
 			heirOf[a.SupersededBy] = true
 		}
@@ -250,6 +271,15 @@ func changeLines(e LedgerEntry, after func(string) (Memory, bool), words func(st
 		}
 	}
 	return out
+}
+
+// unwritten says whether the cleanup's line e noted memory b and then wrote nothing to it: it closed a mark of split texts by
+// leaving the current text. 버전이 그대로면 글도 상태도 핵심 자리도 쓰지 않은 것이다. 연결과 출처는 버전 없이 바뀌므로, 그런
+// 것(붙인 출처, 뗀 출처, 이은 연결, 뗀 연결)이 있는 줄은 가리지 않고 말한다.
+func unwritten(e LedgerEntry, b Memory) bool {
+	after, known := e.Before.After[b.ID]
+	return e.ProposalKind == ChangeLearnReport && known && after == b.Version && len(e.Before.Links)+len(e.Before.LinksGone)+len(e.Before.SourceIDs) == 0 &&
+		!slices.ContainsFunc(e.Before.SourcesGone, func(g GoneSource) bool { return g.MemoryID == b.ID })
 }
 
 // pinDropsOf reads notes.pin_dropped of a ledger line, whatever form JSON gave it back in.
