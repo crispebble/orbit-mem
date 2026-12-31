@@ -29,7 +29,7 @@ func tools() (mcpserver.Tools, *memory.Store, error) {
 	}
 	p := sessionProject()
 	return mcpserver.NewTools(s, mcpserver.Options{Project: p.Scope, ProjectLabel: p.Label, Dir: p.Dir, Git: p.Git, Temp: p.Temp, Top: p.Top, Actor: actorOf("", memory.ActorUser), TrustLimit: humanTrustLimit, Products: productsOf(), SaveNearMin: saveNearMinOf(), LoadFindStripParticles: findStripParticlesOf,
-		Meaning: packSearcher(loadConfig), Cloud: cloudSpace}), s, nil
+		Meaning: packSearcher(loadConfig), Cloud: cloudSending(startCloudSync)}), s, nil
 }
 
 func (a *app) printSummaries(items []mcpserver.FindItem) {

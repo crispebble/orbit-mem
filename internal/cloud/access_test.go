@@ -67,7 +67,7 @@ func TestAccess_긴_받기_도중에_바뀐_권한이_남는다(t *testing.T) {
 				t.Error(err)
 			}
 			// 다른 프로세스의 저장이 거절되며 권한을 적는다
-			if _, err := d.send(a, mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Change: "l-1"}}); err != mcpserver.ErrReadOnly {
+			if _, err := newSender(d).write(a, saving("다른 프로세스의 저장", "")); err != mcpserver.ErrReadOnly {
 				t.Errorf("%v", err)
 			}
 			if !d.ReadOnly() {

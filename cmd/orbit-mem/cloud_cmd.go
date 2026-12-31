@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,14 +29,29 @@ func cloudSpace() (host.Cloud, bool) {
 	return cloudDir().Space(productsOf)
 }
 
+// cloudSending is cloudSpace with wrote called after every write that was put in the list of what goes to the server,
+// whatever became of it: something may be left there.
+func cloudSending(wrote func()) func() (host.Cloud, bool) {
+	return func() (host.Cloud, bool) {
+		c, ok := cloudSpace()
+		if send := c.Send; ok && send != nil {
+			c.Send = func(in mcpserver.Sending) (json.RawMessage, error) {
+				defer wrote()
+				return send(in)
+			}
+		}
+		return c, ok
+	}
+}
+
 // How long the commands wait for the server: a person waits for the first, the first sync may bring many memories.
 const (
 	cloudAskWait  = 30 * time.Second
 	cloudSyncWait = 30 * time.Minute
 )
 
-// startCloudSync starts a sync behind a hook when the last one is a while ago. A device that is not connected costs one
-// look for a file.
+// startCloudSync starts a sync behind a hook or a write when the last one is a while ago or writes wait to be sent. A device
+// that is not connected costs one look for a file.
 func startCloudSync() {
 	if cloudDir().Due(time.Now()) {
 		_ = startBackground("cloud", "sync", "--auto")
@@ -295,11 +311,16 @@ func (a *app) keepThere(ctx context.Context, d cloud.Dir, all bool, names []stri
 func (a *app) cloudSync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
-	did, err := cloudDir().Sync(ctx, cloudAskWait)
+	d := cloudDir()
+	_, listed := d.Drain(ctx, 0) // 보내기가 먼저다: 받기가 보낸 것까지 가져온다. 다른 프로세스가 보내고 있으면 맡긴다
+	if errors.Is(listed, cloud.ErrBusy) {
+		listed = nil
+	}
+	did, err := d.Sync(ctx, cloudAskWait)
 	if errors.Is(err, cloud.ErrBusy) {
 		return i18n.Errorf("cli.cloud.err.busy")
 	}
-	if err != nil {
+	if err := errors.Join(err, listed); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.synced", did.Changes))
@@ -660,6 +681,7 @@ func cmdCloud(a *app, args []string) error {
 	case what == "sync" && *auto: // 훅이 띄운 것: 아무도 보지 않는다. 결과는 state.json에 남는다
 		ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 		defer cancel()
+		_, _ = d.Drain(ctx, 0)
 		_, _ = d.Sync(ctx, 0)
 		return nil
 	case what == "sync":

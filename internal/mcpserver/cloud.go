@@ -56,15 +56,18 @@ var ErrReadOnly = i18n.Err("cloud.err.read_only")
 type Sending struct {
 	Name string
 	Args any
-	Key  string // memory_save의 멱등 키: 답을 받지 못하면 같은 키로 다시 보낸다
-	// Repeatable says that Key is the caller's own, so the caller may send it again.
-	Repeatable bool
-	Person     bool   // 사람이 부른 명령
-	Trust      string // 출처 등급의 상한
-	Host       string
-	Session    string
-	Folder     *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
-	Evidence   *Evidence
+	// Key is the caller's idempotency key of a memory_save, empty without one, and ArgsHash the hash the server compares a
+	// repeated call by.
+	Key, ArgsHash string
+	// Save is a memory_save as this device checked it, with its scope and project as the space names them: what it may write
+	// over is looked for with it (memory.Store.SavesOver). It is not sent.
+	Save     *memory.SaveInput
+	Person   bool   // 사람이 부른 명령
+	Trust    string // 출처 등급의 상한
+	Host     string
+	Session  string
+	Folder   *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
+	Evidence *Evidence
 }
 
 // Spaces of a memory (MemoryOut.Space), given only on a device that is connected to a server.
@@ -280,11 +283,9 @@ func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut,
 	}
 	in.AppliesTo, in.Scope, in.Project = place.AppliesTo(si.Scope), "", ""
 	in.ReviewAfterDays, in.Source = si.ReviewAfterDays, maskSource(in.Source)
-	repeatable := in.IdempotencyKey != ""
-	if !repeatable {
-		in.IdempotencyKey = memory.NewID("k-")
-	}
-	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, Repeatable: repeatable, Folder: h.folderFor(si.Scope, si.Project)}
+	there := si
+	there.Scope, there.Project = place.ToDevice(si.Scope, si.Project, sp.Device)
+	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, ArgsHash: saveHash(in), Save: &there, Folder: h.folderFor(si.Scope, si.Project)}
 	if si.Source.Rechecked || si.Source.Hash != "" {
 		req.Evidence = &Evidence{Rechecked: si.Source.Rechecked, Hash: si.Source.Hash}
 	}

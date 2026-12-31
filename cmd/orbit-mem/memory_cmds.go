@@ -104,7 +104,12 @@ func cmdMCP(a *app, args []string) error {
 	// 서버는 오래 살고 저장의 답은 띄우기를 기다리지 않는다: 채우기를 띄우는 일은 따로 도는 고루틴이 한다.
 	changes := newPackLauncher(packChanged(loadConfig))
 	defer changes.close()
-	srv := mcpserver.New(s, mcpOptions(p, actorOf(*actor, memory.ActorAI), changes.changed))
+	resend := cloudDir().NewResender()
+	defer resend.Close()
+	resend.Wake()
+	o := mcpOptions(p, actorOf(*actor, memory.ActorAI), changes.changed)
+	o.Cloud = cloudSending(resend.Wake)
+	srv := mcpserver.New(s, o)
 	return srv.Run(ctx, &mcp.StdioTransport{})
 }
 

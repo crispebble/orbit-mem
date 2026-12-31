@@ -214,6 +214,102 @@ func TestWaiting_겹치는_줄은_쓴_차례로_겹치지_않는_줄은_앞선�
 	}
 }
 
+// 자꾸 실패하는 줄이 앞에 있어도 그 뒤의 줄에 차례가 온다.
+func TestWaiting_가장_오래_안_해_본_줄이_먼저이고_겹치는_줄의_차례는_그대로다(t *testing.T) {
+	l := waitingList(t)
+	first := l.add(t, update("l-000000000001", memA))
+	behind := l.add(t, update("l-000000000002", memA))
+	other := l.add(t, update("l-000000000003", memB))
+	must(t, l.Trying(first.Seq))
+	if got := l.next(t); got != other.Op {
+		t.Errorf("해 본 줄이 먼저다: %s", got)
+	}
+	l.now = l.now.Add(time.Second)
+	must(t, l.Tried(other.Seq, "x", false))
+	if got := l.next(t); got != first.Op {
+		t.Errorf("더 오래된 것이 먼저가 아니다: %s", got)
+	}
+	if got := l.next(t, first.Seq, other.Seq); got != "" {
+		t.Errorf("%d번이 앞줄을 앞질렀다: %s", behind.Seq, got)
+	}
+}
+
+func TestWaiting_줄_하나를_보낼_때는_그_앞에_서야_하는_줄만_고른다(t *testing.T) {
+	l := waitingList(t)
+	l.add(t, update("l-000000000001", memN))
+	a := l.add(t, update("l-000000000002", memA))
+	b := l.add(t, update("l-000000000003", memA, memB))
+	mine := l.add(t, update("l-000000000004", memB))
+	l.add(t, update("l-000000000005", memB))
+	var got []string
+	for {
+		q, ok, err := l.NextFor("d-1", mine.Seq, nil)
+		must(t, err)
+		if !ok {
+			break
+		}
+		got = append(got, q.Op)
+		must(t, l.MarkSent(q.Seq, replicaAt, nil))
+	}
+	if want := []string{a.Op, b.Op, mine.Op}; !slices.Equal(got, want) {
+		t.Errorf("%v, 바랐던 것 %v", got, want)
+	}
+	if q, ok, err := l.NextFor("d-1", 99, nil); ok || err != nil {
+		t.Errorf("없는 줄: %+v %v", q, err)
+	}
+}
+
+func TestWaiting_거절과_다_하지_못한_것은_글_없이_알림이_된다(t *testing.T) {
+	l := waitingList(t)
+	made := update("l-000000000001", memN)
+	made.Memory, made.Subject = memN, memN
+	first := l.add(t, made)
+	child := update("l-000000000002", memN)
+	child.Subject = memN
+	second := l.add(t, child)
+	third := l.add(t, update("l-000000000003", memB))
+	_, err := l.Refuse(first.Seq, "제목 「비밀 계획」이 어긋난다")
+	must(t, err)
+	must(t, l.MarkSent(third.Seq, replicaAt, nil, memory.LateNote{Kind: "x", Memory: memB}))
+	got, err := l.TakeNotices()
+	must(t, err)
+	var all []string
+	for _, n := range got {
+		all = append(all, n.Kind+string(n.Args))
+	}
+	want := []string{
+		fmt.Sprintf(`refused{"seq":%d,"memory":"%s"}`, first.Seq, memN),
+		fmt.Sprintf(`refused{"seq":%d,"memory":"%s"}`, second.Seq, memN),
+		`x{"memory":"` + memB + `"}`,
+	}
+	if !slices.Equal(all, want) {
+		t.Errorf("%v\n바랐던 것 %v", all, want)
+	}
+	if at, err := l.TakenAt(); err != nil || at != l.now.UnixMilli() {
+		t.Errorf("서버가 받은 때 %d %v", at, err)
+	}
+}
+
+func TestWaiting_다른_프로세스가_거절한_줄도_지우고_그_알림은_남기지_않는다(t *testing.T) {
+	l := waitingList(t)
+	a, b := l.add(t, update("l-000000000001", memA)), l.add(t, update("l-000000000002", memB))
+	for _, q := range []Queued{a, b} {
+		_, err := l.Refuse(q.Seq, "x")
+		must(t, err)
+	}
+	_, err := l.Drop(a.Seq, "x")
+	must(t, err)
+	if _, ok := l.get(t, a.Seq); ok {
+		t.Error("줄이 남았다")
+	}
+	if got, err := l.TakeNotices(); err != nil || len(got) != 1 || string(got[0].Args) != fmt.Sprintf(`{"seq":%d}`, b.Seq) {
+		t.Errorf("%v %+v", err, got)
+	}
+	if _, err := l.Refuse(b.Seq, "y"); !errors.Is(err, ErrNotWaiting) {
+		t.Errorf("거절된 줄을 또 거절했다: %v", err)
+	}
+}
+
 func TestWaiting_세션_되돌리기는_모든_줄과_겹친다(t *testing.T) {
 	l := waitingList(t)
 	a := l.add(t, update("l-000000000001", memA))

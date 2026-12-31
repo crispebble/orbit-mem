@@ -78,7 +78,7 @@ func TestCloudReadOnly_막_읽기_전용이_된_컴퓨터의_저장은_이_기�
 	if got := localMemories(t, local); len(got) != 1 || got[0] != "바뀐 뒤의 사실" {
 		t.Errorf("이 기기의 기억 %v", got)
 	}
-	if sent := c.requests(); !strings.Contains(sent, cloudapi.PathCall) {
+	if sent := c.requests(); !strings.Contains(sent, cloudapi.PathWrite) {
 		t.Errorf("서버에 묻지 않았다: %s", sent)
 	}
 	// 알게 된 뒤에는 서버에 기억을 보내지 않는다: 아직 읽기 전용인지만 묻는다
@@ -194,8 +194,8 @@ func TestCloudReadOnly_서버의_기억을_가리키는_저장은_하지_않는�
 	}
 }
 
-// 첫 시도의 답을 받지 못했으면 서버에 이미 적혔을 수 있다: 그 뒤의 거절을 보고 이 기기에 또 적지 않는다.
-func TestCloudReadOnly_답을_못_받은_뒤의_거절은_모른다고_한다(t *testing.T) {
+// 답을 받지 못한 쓰기는 서버에 이미 적혔을 수 있다: 그 뒤에 읽기 전용이 돼도 목록에 두고, 이 기기에 또 적지 않는다.
+func TestCloudReadOnly_답을_못_받은_뒤의_거절은_줄을_지우지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
 	tl, local := ai(t)
@@ -203,7 +203,7 @@ func TestCloudReadOnly_답을_못_받은_뒤의_거절은_모른다고_한다(t 
 	serve := c.http.Config.Handler
 	lost := false
 	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == cloudapi.PathCall && !lost {
+		if r.URL.Path == cloudapi.PathWrite && !lost {
 			lost = true
 			serve.ServeHTTP(httptest.NewRecorder(), r)
 			if err := c.accounts.SetAccess(c.user.ID, device, server.AccessRead); err != nil {
@@ -214,11 +214,17 @@ func TestCloudReadOnly_답을_못_받은_뒤의_거절은_모른다고_한다(t 
 		serve.ServeHTTP(w, r)
 	})
 	_, err := tl.Save(cloudWork("답이 끊긴 사실"))
-	if err == nil || !strings.Contains(err.Error(), "check with memory_find") {
+	if err == nil || !strings.Contains(err.Error(), "stays in the list") {
 		t.Errorf("%v", err)
 	}
-	if n := len(mustList(t, local)); n != 0 || len(c.memories(t)) != 1 {
-		t.Errorf("이 기기에 %d개", n)
+	runOK(t, "", "cloud", "sync")
+	if n := len(mustList(t, local)); n != 0 || len(c.memories(t)) != 1 || len(listLines(t)) != 1 {
+		t.Errorf("이 기기에 %d개, 줄 %+v", n, listLines(t))
+	}
+	c.setAccess(t, server.AccessWrite)
+	runOK(t, "", "cloud", "sync")
+	if n := len(c.memories(t)); n != 1 || len(listLines(t)) != 0 {
+		t.Errorf("다시 쓸 수 있게 된 뒤 서버에 %d개, 줄 %+v", n, listLines(t))
 	}
 }
 
@@ -425,7 +431,7 @@ func TestCloudReadOnly_답을_못_받은_키는_다시_불러도_이_기기에_�
 			device := statusOf(t).Device
 			serve, calls := c.http.Config.Handler, 0
 			c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == cloudapi.PathCall {
+				if r.URL.Path == cloudapi.PathWrite {
 					if calls++; calls <= lose {
 						serve.ServeHTTP(httptest.NewRecorder(), r)
 						if lose == 1 {
@@ -439,23 +445,25 @@ func TestCloudReadOnly_답을_못_받은_키는_다시_불러도_이_기기에_�
 				serve.ServeHTTP(w, r)
 			})
 			in := keyed("답이 끊긴 사실", "k-lost")
-			unsure := func(when string) {
+			refused := func(when, want string) {
 				t.Helper()
-				if out, err := tl.Save(in); err == nil || !strings.Contains(err.Error(), "check with memory_find") {
+				if out, err := tl.Save(in); err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: %+v %v", when, out, err)
 				}
 				if got := localMemories(t, local); len(got) != 0 {
 					t.Fatalf("%s: 이 기기에도 적었다: %v", when, got)
 				}
 			}
-			unsure("처음")
+			unsure := func(when string) { t.Helper(); refused(when, "check with memory_find") }
+			refused("처음", "stays in the list")
+			unsure("모르고 다시")
 			if lose == 1 { // 서버가 답했으니 확인할 수 있게 사본을 받아 둔다
 				if found, err := tl.Find(mcpserver.FindIn{Query: "답이 끊긴 사실"}); err != nil || len(found.Items) != 1 {
 					t.Errorf("%+v %v", found, err)
 				}
 			} else {
 				c.setAccess(t, server.AccessRead)
-				unsure("모르고 다시")
+				unsure("읽기 전용이 된 뒤")
 			}
 			unsure("알고 다시")
 			othersStayLocal(t, tl)

@@ -2,13 +2,21 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/cloud"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
@@ -111,10 +119,24 @@ func TestCloudWrite_고른_것만_서버로_간다(t *testing.T) {
 		t.Errorf("보낸 것: %s", sent)
 	}
 	runOK(t, "", "cloud", "add", "--personal", "product:shop")
+	c.requests()
+	var id, change string
 	for _, in := range []mcpserver.SaveIn{fact("모든 일의 사실", "user"), fact("제품의 사실", "product:shop")} {
-		if out := mustSave(t, tl, in); out.Space != mcpserver.SpaceCloud {
+		out := mustSave(t, tl, in)
+		if out.Space != mcpserver.SpaceCloud {
 			t.Errorf("%s: 공간 %q", in.Title, out.Space)
 		}
+		id, change = out.Memory.ID, out.ChangeID
+	}
+	body := "고친 글"
+	if _, err := tl.Update(mcpserver.UpdateIn{ID: id, Body: &body}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.Revert(mcpserver.RevertIn{Change: change}); err != nil && !strings.Contains(err.Error(), "changed again") {
+		t.Fatal(err)
+	}
+	if sent := c.requests(); !strings.Contains(sent, body) || strings.Contains(sent, os.Getenv("CLAUDE_PROJECT_DIR")) || strings.Contains(sent, `"where"`) {
+		t.Errorf("폴더에 묶이지 않은 기억의 요청에 이 기기의 폴더가 있다: %s", sent)
 	}
 	runOK(t, "", "cloud", "remove", "--personal", "repo")
 	if st := statusOf(t); st.Choice.Personal || !slices.Equal(st.Choice.Scopes, []string{"product:shop"}) {
@@ -225,28 +247,64 @@ func TestCloudWrite_비밀값은_보내기_전에_막거나_가린다(t *testing
 	}
 }
 
-func TestCloudWrite_서버에_닿지_못하면_어디에도_적지_않는다(t *testing.T) {
+// listLines are the lines of the list of what goes to the server.
+func listLines(t *testing.T) []cloud.Queued {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	d := cloudDir()
+	a, _, err := d.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	out, err := w.List(a.Device, cloud.StateWaiting, cloud.StateSent, cloud.StateRefused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// has says whether the store at path holds a memory of the title.
+func has(t *testing.T, path, title string) bool {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	s, _, err := memory.OpenRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	return slices.ContainsFunc(mustList(t, s), func(m memory.Memory) bool { return m.Title == title })
+}
+
+func TestCloudWrite_서버에_닿지_못하면_목록에만_남는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
 	tl, local := ai(t)
-	// 하고 나서 답이 끊기면 같은 키로 다시 보내 한 번만 적힌다
+	// 하고 나서 답이 끊기면 줄이 남고, 다시 보내 한 번만 적힌다
 	c.lose = 1
-	if out := mustSave(t, tl, cloudWork("답이 끊긴 사실")); out.Memory.Title != "답이 끊긴 사실" {
-		t.Errorf("%+v", out)
+	if _, err := tl.Save(cloudWork("답이 끊긴 사실")); err == nil || !strings.Contains(err.Error(), "stays in the list") || !strings.Contains(err.Error(), "do not save") {
+		t.Errorf("목록에 남는다고 말하지 않는다: %v", err)
 	}
-	if n := len(c.memories(t)); n != 1 {
-		t.Errorf("서버의 기억 %d개", n)
+	if n := len(listLines(t)); n != 1 || has(t, cloudDir().DB(), "답이 끊긴 사실") {
+		t.Errorf("줄 %d개", n)
 	}
-	c.lose = 2
-	if _, err := tl.Save(cloudWork("두 번 끊긴 사실")); err == nil || !strings.Contains(err.Error(), "check with memory_find") {
-		t.Errorf("모른다고 말하지 않는다: %v", err)
+	runOK(t, "", "cloud", "sync")
+	if n := len(c.memories(t)); n != 1 || len(listLines(t)) != 0 || !has(t, cloudDir().DB(), "답이 끊긴 사실") {
+		t.Errorf("서버의 기억 %d개, 줄 %+v", n, listLines(t))
 	}
 	c.http.Close()
-	if _, err := tl.Save(cloudWork("못 보낸 사실")); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+	if _, err := tl.Save(cloudWork("못 보낸 사실")); err == nil || !strings.Contains(err.Error(), "stays in the list") {
 		t.Errorf("%v", err)
 	}
-	if n := len(mustList(t, local)); n != 0 {
+	if n := len(mustList(t, local)); n != 0 || has(t, cloudDir().DB(), "못 보낸 사실") {
 		t.Errorf("이 기기에 대신 적었다: %d개", n)
+	}
+	if got := listLines(t); len(got) != 1 || !strings.Contains(string(got[0].Request), "못 보낸 사실") {
+		t.Errorf("줄 %+v", got)
 	}
 	// 읽기는 사본으로 이어진다
 	if found, err := tl.Find(mcpserver.FindIn{Query: "끊긴 사실"}); err != nil || len(found.Items) == 0 {
@@ -258,6 +316,300 @@ func TestCloudWrite_서버에_닿지_못하면_어디에도_적지_않는다(t *
 	}
 	if _, err := tl.Save(fact("갈 곳 모를 사실", "user")); err == nil {
 		t.Error("고른 것을 읽지 못했는데 저장했다")
+	}
+}
+
+// lostHour leaves a save in the list whose only try was an hour ago.
+func lostHour(t *testing.T, c *testCloud, tl mcpserver.Tools, title string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	c.lose = 1
+	if _, err := tl.Save(cloudWork(title)); err == nil {
+		t.Fatal("답이 끊기지 않았다")
+	}
+	w, err := cloudDir().OpenWaiting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	w.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+	for _, q := range listLines(t) {
+		if err := errors.Join(w.Tried(q.Seq, "x", false), w.SetMeta(cloud.MetaAway, "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// 훅은 방금 받았어도 보낼 것이 있으면 뒤에서 보내기를 띄우고, 그 명령이 보내고 받는다.
+func TestCloudWrite_남은_줄은_훅이_띄운_명령이_보낸다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	tl, _ := ai(t)
+	var started []string
+	old := startBackground
+	t.Cleanup(func() { startBackground = old })
+	startBackground = func(args ...string) error {
+		if args[0] == "cloud" {
+			started = append(started, strings.Join(args, " "))
+		}
+		return nil
+	}
+	hook := func() {
+		run(t, `{"cwd":"/tmp","session_id":"s-1","hook_event_name":"UserPromptSubmit","prompt":"배포 해도 돼?"}`, "hook", "prompt")
+	}
+	if hook(); len(started) != 0 {
+		t.Fatalf("보낼 것도 받을 것도 없는데 띄운다: %v", started)
+	}
+	lostHour(t, c, tl, "답이 끊긴 사실")
+	if hook(); !slices.Equal(started, []string{"cloud sync --auto"}) {
+		t.Fatalf("%v", started)
+	}
+	runOK(t, "", "cloud", "sync", "--auto")
+	if n := len(c.memories(t)); n != 1 || len(listLines(t)) != 0 || !has(t, cloudDir().DB(), "답이 끊긴 사실") {
+		t.Errorf("서버의 기억 %d개, 줄 %+v", n, listLines(t))
+	}
+	if hook(); len(started) != 1 {
+		t.Errorf("다 보냈는데 띄운다: %v", started)
+	}
+	// 한 번 돌고 끝나는 명령의 쓰기도 앞에 남은 것을 뒤에서 보내게 한다
+	lostHour(t, c, tl, "또 끊긴 사실")
+	started = nil
+	runOK(t, `{"kind":"fact","title":"명령으로 저장한 사실","appliesTo":"repo","source":{"kind":"work"}}`, "tool", "memory_save", "--host", "claude", "--session", "s-9")
+	if !slices.Equal(started, []string{"cloud sync --auto"}) {
+		t.Errorf("%v", started)
+	}
+	// 사람의 명령도 그렇다
+	runOK(t, "", "cloud", "sync")
+	out := mustSave(t, tl, cloudWork("사람이 되돌릴 사실"))
+	lostHour(t, c, tl, "셋째로 끊긴 사실")
+	started = nil
+	runOK(t, "", "revert", out.ChangeID)
+	if !slices.Equal(started, []string{"cloud sync --auto"}) {
+		t.Errorf("%v", started)
+	}
+}
+
+// MCP 프로세스는 남은 줄을 스스로 보내고, 보내는 중이라도 연결이 닫히면 끝난다.
+func TestCloudWrite_MCP_프로세스가_남은_줄을_보내고_끝난다(t *testing.T) {
+	c, _ := connectedHome(t)
+	testtier.Heavy(t, "go build, 하위 프로세스")
+	runOK(t, "", "cloud", "add")
+	tl, _ := ai(t)
+	bin := filepath.Join(t.TempDir(), "orbit-mem")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	mcp := func() (stop func()) {
+		cmd := exec.Command(bin, "mcp")
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			in.Close()
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Error("연결을 닫았는데 끝나지 않는다")
+			}
+		}
+	}
+	lostHour(t, c, tl, "답이 끊긴 사실")
+	stop := mcp()
+	for deadline := time.Now().Add(20 * time.Second); len(listLines(t)) != 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	if n := len(c.memories(t)); n != 1 || len(listLines(t)) != 0 {
+		t.Errorf("서버의 기억 %d개, 줄 %+v", n, listLines(t))
+	}
+	lostHour(t, c, tl, "또 끊긴 사실")
+	asked := make(chan struct{}, 10)
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathWrite { // 답하지 않는 서버
+			_, _ = io.Copy(io.Discard, r.Body)
+			asked <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	stop = mcp()
+	select {
+	case <-asked:
+	case <-time.After(20 * time.Second):
+		t.Error("보내지 않는다")
+	}
+	stop()
+	if got := listLines(t); len(got) != 1 || got[0].State != cloud.StateWaiting {
+		t.Errorf("줄 %+v", got)
+	}
+}
+
+// 이어져 있으면 서버로 가는 쓰기도 이 컴퓨터에서와 같은 결과다: 바탕을 덜 실으면 서버가 「그새 바뀌었다」고 돌려보낸다.
+func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_같게_된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	anyID := regexp.MustCompile(`[lm]-[0-9a-f]{12}`)
+	type world struct {
+		tl  mcpserver.Tools
+		ids map[string]string // 제목 → id
+		ch  map[string]string // 단계 → 변경
+	}
+	quoted := func(title, topic string) mcpserver.SaveIn {
+		return mcpserver.SaveIn{Kind: memory.KindRule, Title: title, Body: title, Topic: topic, AppliesTo: "user",
+			Source: mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: title}}
+	}
+	learned := func(title, topic string) mcpserver.SaveIn {
+		in := fact(title, "user")
+		in.Topic = topic
+		return in
+	}
+	save := func(in mcpserver.SaveIn, change func(w *world, in *mcpserver.SaveIn)) func(w *world) (string, error) {
+		return func(w *world) (string, error) {
+			if change != nil {
+				change(w, &in)
+			}
+			out, err := w.tl.Save(in)
+			if err == nil {
+				w.ids[in.Title] = out.Memory.ID
+			}
+			return out.ChangeID, err
+		}
+	}
+	update := func(title string, change func(w *world, in *mcpserver.UpdateIn)) func(w *world) (string, error) {
+		return func(w *world) (string, error) {
+			in := mcpserver.UpdateIn{ID: w.ids[title]}
+			change(w, &in)
+			out, err := w.tl.Update(in)
+			return out.ChangeID, err
+		}
+	}
+	action := func(name string) func(*world, *mcpserver.UpdateIn) {
+		return func(_ *world, in *mcpserver.UpdateIn) { in.Action = name }
+	}
+	text := func(s string) *string { return &s }
+	revert := func(step string) func(w *world) (string, error) {
+		return func(w *world) (string, error) {
+			_, err := w.tl.Revert(mcpserver.RevertIn{Change: w.ch[step]})
+			return "", err
+		}
+	}
+	// 여기에 없는 것: 대체한 기억을 「확인」한 뒤 그 대체를 되돌리고 세션을 되돌리는 차례. 이 컴퓨터에서는 되고 서버에서는 거절된다:
+	// memory가 늦은 되돌리기의 결과를, 사이에 다른 버전이 있으면 되돌린 앞의 버전으로 치지 않는다.
+	steps := []struct {
+		name string
+		do   func(w *world) (string, error)
+	}{
+		{"새 규칙", save(quoted("첫 규칙", "배포"), nil)},
+		{"새 사실", save(learned("첫 사실", ""), nil)},
+		{"같은 제목", save(func() mcpserver.SaveIn { in := learned("첫 사실", ""); in.Body = "더 새 글"; return in }(), nil)},
+		{"같은 주제", save(quoted("둘째 규칙", "배포"), nil)},
+		{"대체", save(quoted("셋째 규칙", "검사"), func(w *world, in *mcpserver.SaveIn) { in.Supersedes = []string{w.ids["첫 사실"]} })},
+		{"연결한 저장", save(learned("이은 사실", ""), func(w *world, in *mcpserver.SaveIn) { in.Links = []mcpserver.LinkIn{{ID: w.ids["셋째 규칙"]}} })},
+		{"고침", update("이은 사실", func(_ *world, in *mcpserver.UpdateIn) { in.Body = text("고친 글") })},
+		{"버전을 준 고침", update("이은 사실", func(_ *world, in *mcpserver.UpdateIn) { in.Body, in.ExpectedVersion = text("또 고친 글"), 2 })},
+		{"어긋난 버전", update("이은 사실", func(_ *world, in *mcpserver.UpdateIn) { in.Body, in.ExpectedVersion = text("안 될 글"), 1 })},
+		{"핵심으로", update("셋째 규칙", action("pin"))},
+		{"핵심에서", update("셋째 규칙", action("unpin"))},
+		{"확인", update("셋째 규칙", action("reviewed"))},
+		{"연결만", update("둘째 규칙", func(w *world, in *mcpserver.UpdateIn) { in.Link = []mcpserver.LinkIn{{ID: w.ids["이은 사실"]}} })},
+		{"연결만 뗌", update("둘째 규칙", func(w *world, in *mcpserver.UpdateIn) {
+			in.Unlink = []mcpserver.UnlinkIn{{ID: w.ids["이은 사실"], Reason: "상관없다"}}
+		})},
+		{"앞 버전으로", update("이은 사실", func(_ *world, in *mcpserver.UpdateIn) { in.Action, in.Version = "restore", 1 })},
+		{"치움", update("이은 사실", action("remove"))},
+		{"치운 것 되살림", update("이은 사실", func(_ *world, in *mcpserver.UpdateIn) { in.Action, in.Version = "restore", 2 })},
+		{"자리가 있는 되살림", update("첫 규칙", func(_ *world, in *mcpserver.UpdateIn) { in.Action, in.Version = "restore", 1 })},
+		{"폴더의 규칙", save(func() mcpserver.SaveIn { in := quoted("저장소 규칙", "배포"); in.AppliesTo = "repo"; return in }(), nil)},
+		{"자리로 옮김", update("저장소 규칙", func(_ *world, in *mcpserver.UpdateIn) { in.AppliesTo = "user" })},
+		{"제품을 모르는 저장", save(func() mcpserver.SaveIn {
+			in := quoted("제품의 규칙", "제품의 주제")
+			in.AppliesTo = "product:?"
+			return in
+		}(), nil)},
+		{"제품을 모르는 저장 다시", save(func() mcpserver.SaveIn {
+			in := quoted("제품의 새 규칙", "제품의 주제")
+			in.AppliesTo = "product:?"
+			return in
+		}(), nil)},
+		{"제품을 모르는 같은 저장", save(func() mcpserver.SaveIn {
+			in := quoted("제품의 새 규칙", "제품의 주제")
+			in.AppliesTo = "product:?"
+			return in
+		}(), nil)},
+		{"저장을 되돌림", revert("연결한 저장")},
+		{"고침을 되돌림", revert("자리로 옮김")},
+		{"자리를 가진 규칙", save(quoted("자리를 가진 규칙", "비운 자리"), nil)},
+		{"자리를 비움", update("자리를 가진 규칙", func(_ *world, in *mcpserver.UpdateIn) { in.AppliesTo = "repo" })},
+		{"빈 자리에 앉음", save(quoted("나중에 앉은 규칙", "비운 자리"), nil)},
+		{"자리로 되돌림", revert("자리를 비움")},
+		{"또 대체", save(quoted("넷째 규칙", "또 검사"), func(w *world, in *mcpserver.SaveIn) { in.Supersedes = []string{w.ids["셋째 규칙"]} })},
+		{"또 대체를 되돌림", revert("또 대체")},
+		{"없는 것을 고침", update("없는 것", func(_ *world, in *mcpserver.UpdateIn) { in.ID, in.Body = "m-000000000000", text("글") })},
+		{"없는 것을 대체", save(learned("없는 것을 대체한 사실", ""), func(_ *world, in *mcpserver.SaveIn) { in.Supersedes = []string{"m-000000000000"} })},
+		{"두 번 되돌림", revert("저장을 되돌린 것")},
+		{"세션을 되돌림", func(w *world) (string, error) {
+			_, err := w.tl.Revert(mcpserver.RevertIn{Session: "s-1"})
+			return "", err
+		}},
+		{"되돌린 뒤의 저장", save(learned("첫 사실", ""), nil)},
+	}
+	run := func(there bool) (out []string) {
+		_, _ = connectedHome(t)
+		path := paths().DB()
+		if there {
+			runOK(t, "", "cloud", "add", "--all")
+			path = cloudDir().DB()
+		}
+		tl, _ := ai(t)
+		w := &world{tl: tl, ids: map[string]string{}, ch: map[string]string{"저장을 되돌린 것": "l-000000000000"}}
+		for _, step := range steps {
+			ch, err := step.do(w)
+			w.ch[step.name] = ch
+			s, _, oerr := memory.OpenRead(path)
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			var pairs []string
+			for title, id := range w.ids {
+				pairs = append(pairs, id, "<"+title+">")
+			}
+			names := strings.NewReplacer(pairs...)
+			var state []string
+			for _, m := range mustList(t, s) {
+				links := 0
+				if whole, err := s.Get(m.ID); err == nil {
+					links = len(whole.Links)
+				}
+				state = append(state, names.Replace(fmt.Sprintf("%s(%s %s v%d pin=%v links=%d by=%s %s)", m.Title, m.State, m.Body, m.Version, m.Pinned, links, m.SupersededBy, m.Scope)))
+			}
+			s.Close()
+			slices.Sort(state)
+			said := ""
+			if err != nil {
+				said = err.Error()
+			}
+			out = append(out, anyID.ReplaceAllString(step.name+": "+names.Replace(said)+"\n  "+strings.Join(state, "\n  "), "<id>"))
+		}
+		if there {
+			if got := listLines(t); len(got) != 0 {
+				t.Errorf("목록에 남았다: %+v", got)
+			}
+		}
+		return out
+	}
+	want, got := run(false), run(true)
+	for i := range steps {
+		if got[i] != want[i] {
+			t.Errorf("서버로 간 쓰기가 다르다\n이 컴퓨터: %s\n서버: %s", want[i], got[i])
+		}
 	}
 }
 

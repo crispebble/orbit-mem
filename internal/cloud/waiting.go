@@ -2,11 +2,15 @@ package cloud
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +52,7 @@ const TouchesAll = "*"
 
 // Keys of Meta.
 const (
-	MetaAway  = "away_at" // when the server was last found to be out of reach
+	MetaAway  = "away_at" // when the server was last found to be out of reach (Unix ms); none once it answers
 	MetaEarly = "early"   // split flags that bring the next cleanup forward
 )
 
@@ -65,6 +69,7 @@ const (
 	toldFor    = 30 * 24 * time.Hour
 	waitingFor = 2 * time.Second // 다른 프로세스의 잠금을 기다리는 시간. 도구의 답은 5초 안에 나와야 한다
 	revKey     = "rev"
+	metaTaken  = "taken_at" // 서버가 마지막으로 줄을 받은 때
 )
 
 // Errors of the list.
@@ -149,6 +154,16 @@ type Replay struct {
 	Subject string
 	Touches []string
 	Answer  json.RawMessage
+}
+
+// NoticeRefused is the kind of the notice of a line that was refused. The notices of what a write could not do as asked
+// have the kinds of memory.LateNote.
+const NoticeRefused = "refused"
+
+// noticeOf is Notice.Args: ids alone, never a title or a text.
+type noticeOf struct {
+	Seq    int64  `json:"seq,omitempty"`    // the line refused
+	Memory string `json:"memory,omitempty"` // the memory it is about
 }
 
 // Notice is something to tell the person once. Args name memories by id, so that Strip finds them.
@@ -306,12 +321,33 @@ func (w *WaitingList) List(device string, states ...string) ([]Queued, error) {
 // Next is the line of the connection device to send now; ok is false when there is none. held are lines the caller
 // leaves waiting for later: they are passed over, and so is every line that must go after one of them.
 //
-// A line of a tool goes after every earlier waiting one it shares an id with. The lines of the cleanup go, in their
-// order, once no line of a tool waits.
-func (w *WaitingList) Next(device string, held []int64) (out Queued, ok bool, err error) {
+// A line of a tool goes after every earlier waiting one it shares an id with. Of those free to go, the one tried longest
+// ago is first, and those never tried before it, in their order: a line that keeps failing is not in the way of the rest.
+// The lines of the cleanup go, in their order, once no line of a tool waits.
+func (w *WaitingList) Next(device string, held []int64) (Queued, bool, error) {
+	return w.next(device, held, 0)
+}
+
+// NextFor is Next of only the waiting line seq of a tool and the lines that must go before it.
+func (w *WaitingList) NextFor(device string, seq int64, held []int64) (Queued, bool, error) {
+	return w.next(device, held, seq)
+}
+
+func (w *WaitingList) next(device string, held []int64, only int64) (out Queued, ok bool, err error) {
 	// 고른 뒤에 다른 프로세스가 그 줄을 끝내거나 거절하지 않게 한 트랜잭션에서 읽는다.
 	err = w.write(func(tx *sql.Tx) error {
-		out, ok, err = next(tx, device, held)
+		tools, learn, err := waitingTx(tx, device)
+		if err != nil {
+			return err
+		}
+		if only != 0 {
+			tools, learn = beforeAnd(tools, only), nil
+		}
+		pick := pickOf(tools, learn, held)
+		if pick == 0 {
+			return nil
+		}
+		out, ok, err = first(lines(tx, `WHERE seq=? AND state=?`, pick, StateWaiting))
 		return err
 	})
 	if err != nil {
@@ -320,61 +356,109 @@ func (w *WaitingList) Next(device string, held []int64) (out Queued, ok bool, er
 	return out, ok, nil
 }
 
-func next(tx *sql.Tx, device string, held []int64) (Queued, bool, error) {
-	// 글은 읽지 않고 고른 줄만 읽는다: 기다리는 글이 50MB까지 된다.
-	rows, err := tx.Query(`SELECT seq, kind, touches FROM writes WHERE device=? AND state=? ORDER BY seq`, device, StateWaiting)
+// turnOf is what the turn of a waiting line is decided by.
+type turnOf struct {
+	seq, tried int64
+	touches    []string
+}
+
+// overlaps says whether the lines may not change places: they share an id, or one of them touches everything.
+func (t turnOf) overlaps(o turnOf) bool {
+	return slices.Contains(t.touches, TouchesAll) || slices.Contains(o.touches, TouchesAll) ||
+		slices.ContainsFunc(t.touches, func(id string) bool { return slices.Contains(o.touches, id) })
+}
+
+// waitingTx are the waiting lines of the connection device in the order they were written: those of a tool, and the numbers
+// of those of the cleanup. 글은 읽지 않는다: 기다리는 글이 50MB까지 된다.
+func waitingTx(tx *sql.Tx, device string) (tools []turnOf, learn []int64, err error) {
+	rows, err := tx.Query(`SELECT seq, kind, touches, ifnull(tried_at,0) FROM writes WHERE device=? AND state=? ORDER BY seq`, device, StateWaiting)
 	if err != nil {
-		return Queued{}, false, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var pick, learn int64
-	var tools, all bool
-	ahead := map[string]bool{}
 	for rows.Next() {
-		var seq int64
+		var t turnOf
 		var kind string
 		var col sql.NullString
-		if err := rows.Scan(&seq, &kind, &col); err != nil {
-			return Queued{}, false, err
+		if err := errors.Join(rows.Scan(&t.seq, &kind, &col, &t.tried), parse(col, &t.touches)); err != nil {
+			return nil, nil, err
 		}
-		free := !slices.Contains(held, seq)
 		if kind == KindLearn {
-			if learn == 0 && free {
-				learn = seq
-			}
+			learn = append(learn, t.seq)
 			continue
 		}
-		var touches []string
-		if err := parse(col, &touches); err != nil {
-			return Queued{}, false, err
+		tools = append(tools, t)
+	}
+	return tools, learn, errors.Join(rows.Err(), rows.Close())
+}
+
+// beforeAnd is the line seq of tools with those that must go before it, and before those.
+func beforeAnd(tools []turnOf, seq int64) (out []turnOf) {
+	for _, t := range slices.Backward(tools) {
+		if t.seq == seq || t.seq < seq && slices.ContainsFunc(out, t.overlaps) {
+			out = append(out, t)
 		}
-		whole := slices.Contains(touches, TouchesAll)
-		behind := all || whole && tools || slices.ContainsFunc(touches, func(id string) bool { return ahead[id] })
-		if !behind && free && pick == 0 {
-			pick = seq
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// pickOf is the number of the line Next gives, 0 when there is none.
+func pickOf(tools []turnOf, learn, held []int64) (seq int64) {
+	ahead, all, tried := map[string]bool{}, false, int64(0)
+	for i, t := range tools {
+		whole := slices.Contains(t.touches, TouchesAll)
+		behind := all || whole && i > 0 || slices.ContainsFunc(t.touches, func(id string) bool { return ahead[id] })
+		if !behind && !slices.Contains(held, t.seq) && (seq == 0 || t.tried < tried) {
+			seq, tried = t.seq, t.tried
 		}
-		tools, all = true, all || whole
-		for _, id := range touches {
+		all = all || whole
+		for _, id := range t.touches {
 			ahead[id] = true
 		}
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return Queued{}, false, err
+	if len(tools) > 0 {
+		return seq
 	}
-	if !tools {
-		pick = learn
+	for _, l := range learn {
+		if !slices.Contains(held, l) {
+			return l
+		}
 	}
-	if pick == 0 {
-		return Queued{}, false, nil
-	}
-	return first(lines(tx, `WHERE seq=? AND state=?`, pick, StateWaiting))
+	return 0
+}
+
+// Trying records, before the waiting line seq is sent, that a send of it begins: TriedAt says from then on that the server
+// may have the write, whatever becomes of this process.
+func (w *WaitingList) Trying(seq int64) error {
+	return changed(w.db.Exec(`UPDATE writes SET tried_at=? WHERE seq=? AND state=?`, w.now(), seq, StateWaiting))
 }
 
 // MarkSent records that the server took the waiting line seq: it stays until the replica is at through. answer is kept
-// for whoever asked for the write; nil when the caller is that one.
-func (w *WaitingList) MarkSent(seq int64, through memory.Position, answer json.RawMessage) error {
-	return changed(w.db.Exec(`UPDATE writes SET state=?, epoch=?, through=?, answer=?, why=NULL, failing_since=NULL
-		WHERE seq=? AND state=?`, StateSent, through.Epoch, through.Seq, text(string(answer)), seq, StateWaiting))
+// for whoever asked for the write; nil when the caller is that one. notes, what the write could not do as asked, become
+// notices of the kinds of memory.LateNote.
+func (w *WaitingList) MarkSent(seq int64, through memory.Position, answer json.RawMessage, notes ...memory.LateNote) error {
+	return w.write(func(tx *sql.Tx) error {
+		if err := changed(tx.Exec(`UPDATE writes SET state=?, epoch=?, through=?, answer=?, why=NULL, failing_since=NULL
+			WHERE seq=? AND state=?`, StateSent, through.Epoch, through.Seq, text(string(answer)), seq, StateWaiting)); err != nil {
+			return err
+		}
+		for _, n := range notes {
+			if err := w.notice(tx, n.Kind, noticeOf{Memory: n.Memory}); err != nil {
+				return err
+			}
+		}
+		return setMeta(tx, metaTaken, strconv.FormatInt(w.now(), 10))
+	})
+}
+
+// TakenAt is when the server last took a line (MarkSent), 0 when it never did.
+func (w *WaitingList) TakenAt() (int64, error) {
+	v, err := w.Meta(metaTaken)
+	if err != nil || v == "" {
+		return 0, err
+	}
+	return strconv.ParseInt(v, 10, 64)
 }
 
 // Finish ends the line seq: the write is on the server and in the replica. With an answer the line keeps it and its text
@@ -467,40 +551,48 @@ func (w *WaitingList) Settle(at memory.Position, caughtUp bool) (n int, err erro
 	return n, nil
 }
 
-// Tried records a send of the waiting line seq that did not end it. failing says that the server failed at this line
-// while it could be reached: FailingSince then keeps when that began, and is cleared otherwise.
+// Tried records a send of the waiting line seq that did not end it. failing says that the server fails at this line and
+// not at others: FailingSince then keeps when that began, and is cleared otherwise.
 func (w *WaitingList) Tried(seq int64, why string, failing bool) error {
 	return changed(w.db.Exec(`UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?,
 		failing_since=CASE WHEN ? THEN ifnull(failing_since, ?) END WHERE seq=? AND state=?`,
 		w.now(), why, failing, w.now(), seq, StateWaiting))
 }
 
+// failsAlone says of the waiting line seq that the server took another line after its last send: FailingSince keeps when that
+// was, or an earlier time it has.
+func (w *WaitingList) failsAlone(seq int64) error {
+	return changed(w.db.Exec(`UPDATE writes SET failing_since=ifnull(failing_since, tried_at) WHERE seq=? AND state=?`, seq, StateWaiting))
+}
+
 // Refuse keeps the waiting line seq as turned down by the server, for why. A later waiting line that deals with the
 // memory or the change the refused one would have made is refused with it, and so on with what that one would have
-// made; the numbers of those are given. No line's Seen or Mine changes: a later line goes as its writer saw things.
+// made; the numbers of those are given. No line's Seen or Mine changes: a later line goes as its writer saw things. Every
+// line that is refused becomes a notice (NoticeRefused).
 func (w *WaitingList) Refuse(seq int64, why string) ([]int64, error) {
 	return w.turnDown(seq, why, true)
 }
 
 // Drop is Refuse of a write whose caller is told at once, so that the line itself is deleted. What would be made by it
-// never is: Retry does not bring back the lines refused with it.
+// never is: Retry does not bring back the lines refused with it. A line that another process has had refused meanwhile is
+// deleted too, with its notice.
 func (w *WaitingList) Drop(seq int64, why string) ([]int64, error) {
 	return w.turnDown(seq, why, false)
 }
 
 func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, err error) {
 	err = w.write(func(tx *sql.Tx) error {
-		q, ok, err := first(lines(tx, `WHERE seq=? AND state=?`, seq, StateWaiting))
+		q, ok, err := first(lines(tx, `WHERE seq=?`, seq))
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || q.State != StateWaiting && (keep || q.State != StateRefused) {
 			return ErrNotWaiting
 		}
 		if keep {
-			err = w.refuse(tx, seq, why)
-		} else {
-			_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, seq)
+			err = w.refuse(tx, q, why)
+		} else if _, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, seq); err == nil {
+			_, err = tx.Exec(`DELETE FROM notices WHERE kind=? AND json_extract(args,'$.seq')=?`, NoticeRefused, seq)
 		}
 		if err != nil {
 			return err
@@ -517,9 +609,12 @@ func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, 
 	return also, nil
 }
 
-func (w *WaitingList) refuse(tx *sql.Tx, seq int64, why string) error {
-	_, err := tx.Exec(`UPDATE writes SET state=?, why=?, ended_at=?, turn=turn+1 WHERE seq=?`, StateRefused, why, w.now(), seq)
-	return err
+func (w *WaitingList) refuse(tx *sql.Tx, q Queued, why string) error {
+	_, err := tx.Exec(`UPDATE writes SET state=?, why=?, ended_at=?, turn=turn+1 WHERE seq=?`, StateRefused, why, w.now(), q.Seq)
+	if err != nil {
+		return err
+	}
+	return w.notice(tx, NoticeRefused, noticeOf{Seq: q.Seq, Memory: cmp.Or(q.Subject, q.Memory)})
 }
 
 // orphan refuses the waiting lines written after q that deal with made, what q would have made, and those that deal
@@ -537,7 +632,7 @@ func (w *WaitingList) orphan(tx *sql.Tx, q Queued, made []string, why string, lo
 		}
 		made = append(made, l.Memory, l.Op)
 		if l.State == StateWaiting {
-			if err := w.refuse(tx, l.Seq, why); err != nil {
+			if err := w.refuse(tx, l, why); err != nil {
 				return nil, err
 			}
 			refused = append(refused, l.Seq)
@@ -646,6 +741,12 @@ func (w *WaitingList) Replayed(seq int64, r Replay) error {
 	})
 }
 
+// keyHash is what the list keeps of an idempotency key.
+func keyHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
 // ByKey is the line of the caller's idempotency key on the connection device; ok is false when the server cannot have
 // the write. A waiting line holds the answer to give again; a sent or done one is on the server. The same key with
 // another argsHash is memory.ErrIdempotencyConflict.
@@ -660,8 +761,7 @@ func (w *WaitingList) byHash(q querier, device, hash, argsHash string) (Queued, 
 	if hash == "" {
 		return Queued{}, false, nil
 	}
-	line, ok, err := first(lines(q, `WHERE device=? AND key_hash=? AND state<>? AND (state<>? OR ended_at>?) ORDER BY seq DESC LIMIT 1`,
-		device, hash, StateRefused, StateDone, w.Now().Add(-keyedFor).UnixMilli()))
+	line, ok, err := w.keyed(q, device, hash)
 	if err != nil || !ok {
 		return Queued{}, false, err
 	}
@@ -669,6 +769,12 @@ func (w *WaitingList) byHash(q querier, device, hash, argsHash string) (Queued, 
 		return Queued{}, false, memory.ErrIdempotencyConflict
 	}
 	return line, true, nil
+}
+
+// keyed is the line of a key's hash that the server has or may have.
+func (w *WaitingList) keyed(q querier, device, hash string) (Queued, bool, error) {
+	return first(lines(q, `WHERE device=? AND key_hash=? AND state<>? AND (state<>? OR ended_at>?) ORDER BY seq DESC LIMIT 1`,
+		device, hash, StateRefused, StateDone, w.Now().Add(-keyedFor).UnixMilli()))
 }
 
 // Strip takes the text of the memory id, which was deleted for good, out of every line of every connection, and rewrites
@@ -850,6 +956,14 @@ func rewritten(request json.RawMessage, change func(any)) (json.RawMessage, erro
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
+func (w *WaitingList) notice(tx *sql.Tx, kind string, args noticeOf) error {
+	b, err := json.Marshal(args)
+	if err == nil {
+		_, err = tx.Exec(`INSERT INTO notices (kind, args, at) VALUES (?,?,?)`, kind, string(b), w.now())
+	}
+	return err
+}
+
 // AddNotice keeps something to tell the person at the start of a session.
 func (w *WaitingList) AddNotice(kind string, args json.RawMessage) error {
 	_, err := w.db.Exec(`INSERT INTO notices (kind, args, at) VALUES (?,?,?)`, kind, text(string(args)), w.now())
@@ -915,12 +1029,14 @@ func (w *WaitingList) Meta(key string) (value string, err error) {
 }
 
 // SetMeta keeps value under key; "" removes it.
-func (w *WaitingList) SetMeta(key, value string) error {
+func (w *WaitingList) SetMeta(key, value string) error { return setMeta(w.db, key, value) }
+
+func setMeta(q querier, key, value string) error {
 	var err error
 	if value == "" {
-		_, err = w.db.Exec(`DELETE FROM meta WHERE key=?`, key)
+		_, err = q.Exec(`DELETE FROM meta WHERE key=?`, key)
 	} else {
-		_, err = w.db.Exec(`INSERT INTO meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+		_, err = q.Exec(`INSERT INTO meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	}
 	return err
 }
@@ -931,6 +1047,16 @@ func (w *WaitingList) Count(device string) (c Counts, err error) {
 		ifnull(min(made_at) FILTER (WHERE state=?1),0) FROM writes WHERE device=?3`,
 		StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
 	return c, err
+}
+
+// has says whether the connection device has a line in one of states.
+func (w *WaitingList) has(device string, states ...string) (some bool, err error) {
+	args := []any{device}
+	for _, s := range states {
+		args = append(args, s)
+	}
+	err = w.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM writes WHERE device=? AND state IN (?`+strings.Repeat(",?", len(states)-1)+`))`, args...).Scan(&some)
+	return some, err
 }
 
 // Prune deletes what is too old: refused lines, the answers and text of done ones, keys and told notices. Add and Retry do it too.
@@ -958,6 +1084,7 @@ func (w *WaitingList) prune(tx *sql.Tx) error {
 }
 
 type querier interface {
+	Exec(query string, args ...any) (sql.Result, error)
 	Query(query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }

@@ -19,7 +19,7 @@ import (
 // 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
 //   - account.json이 있으면 연결된 것이다. 토큰이 들어 있어 본인만 읽는다(0600). 설정 파일에는 토큰을 두지 않는다.
 //   - access.json은 서버가 마지막으로 알려 준 이 연결의 권한이다. access.unanswered는 그것을 물었다가 답을 못 받은 때다(access.go).
-//   - sent.json은 서버에 적혔거나 적혔을 수 있는 저장의 키다(sent.go).
+//   - waiting.db는 서버로 가는 쓰기를 보내기 전에 적어 두는 목록이다(waiting.go). 보내기는 한 번에 한 프로세스만 한다(send.lock).
 //   - memory.db는 사본이다. 언제 지워도 다시 받는다. 로컬 기억 DB와 다른 파일이라 서로 섞이지 않는다.
 //   - 받기는 한 번에 한 프로세스만 한다(sync.lock). 연결을 바꾸는 일도 같은 잠금을 잡는다: 끊는 사이에 사본이 다시 생기지 않는다.
 
@@ -192,7 +192,7 @@ func (d Dir) Disconnect() error {
 
 func (d Dir) clear() error {
 	var errs []error
-	for _, p := range []string{d.account(), d.accessPath(), d.quietPath(), d.sentPath(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+	for _, p := range []string{d.account(), d.accessPath(), d.quietPath(), d.oldSent(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
@@ -200,13 +200,14 @@ func (d Dir) clear() error {
 	return errors.Join(errs...)
 }
 
-// Due says whether a hook should start a sync now: the device is connected and the last try is a while ago.
+// Due says whether a hook should start a sync now: the device is connected, and the last try is a while ago or there is
+// something to send (ToSend).
 func (d Dir) Due(now time.Time) bool {
 	if _, err := os.Stat(d.account()); err != nil {
 		return false
 	}
 	age := now.Sub(time.UnixMilli(d.State().At))
-	return age < 0 || age >= syncEvery
+	return age < 0 || age >= syncEvery || d.ToSend(now)
 }
 
 // Synced is what a sync did.
@@ -228,6 +229,10 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 	st := d.State()
 	tidy := time.Since(time.UnixMilli(st.Tidy)) > tidyEvery
 	did, err := d.pull(ctx, d.Client(a), tidy)
+	var listed error // 목록의 탈은 받기의 탈로 적지 않는다: 사본은 새것이다
+	if err == nil {
+		listed = d.settle()
+	}
 	st.At, st.Error = time.Now().UnixMilli(), problemOf(err)
 	if err == nil {
 		st.OK = st.At
@@ -235,8 +240,26 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 			st.Tidy = st.At
 		}
 	}
-	return did, errors.Join(err, d.writeJSON(d.state(), st))
+	return did, errors.Join(err, listed, d.writeJSON(d.state(), st))
 }
+
+// settle takes the sent writes the replica now holds off the list, and what is too old, at the end of a pull.
+func (d Dir) settle() error {
+	_ = os.Remove(d.oldSent())
+	if !exists(d.WaitingDB()) {
+		return nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	_, err = w.Settle(d.position(), true)
+	return errors.Join(err, w.Prune())
+}
+
+// oldSent is the file that kept the keys of saves before there was a list. Nothing reads it.
+func (d Dir) oldSent() string { return filepath.Join(string(d), "sent.json") }
 
 // pull takes the changes to the end; tidy also drops the session state of old sessions.
 func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {

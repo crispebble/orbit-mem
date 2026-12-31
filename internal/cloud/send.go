@@ -1,0 +1,527 @@
+package cloud
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/filelock"
+	"github.com/crispebble/orbit-mem/internal/host"
+	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
+	"github.com/crispebble/orbit-mem/internal/memory"
+)
+
+// 보내기: 보낼 목록의 줄을 서버로 보내는 한 곳이다. 지키는 것:
+//   - 한 번에 한 프로세스만 보낸다(send.lock). 받기의 잠금(sync.lock)은 첫 받기에서 30분까지 잡혀 있어 따로 둔다.
+//   - 답을 받은 줄은 「서버가 적음」으로 표시하고(MarkSent), 바뀐 것을 사본에 넣고(ApplyChanges), 사본이 거기에 닿았을 때 치운다
+//     (Settle). 이 차례를 바꾸면 그사이 꺼졌을 때 저장한 것이 사라지거나 사라졌다 나타난다. 어디서 꺼져도 다시 보내면 되고, 다시
+//     온 것은 서버가 op로 가린다.
+//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 그 줄만 하루 넘게 서버의 오류를
+//     냈을 때뿐이다.
+//   - 줄을 적은 연결로만, 그 연결의 주소와 토큰으로 보낸다.
+//   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults).
+
+// How long a send waits (tests shorten them): one that a tool waits for, with the wait for the lock, and one line sent from
+// behind.
+var (
+	toolWait = 3 * time.Second
+	lineWait = 30 * time.Second
+)
+
+const (
+	// maxFaults is after how many failures in a row, of different lines, a drain takes it that the server is the cause. A
+	// line that is the cause itself is passed by; the next drain tries others (WaitingList.Next).
+	maxFaults = 2
+	// maxFull is after how many writes the account has no room for a drain ends. The next one begins with the lines that were
+	// not tried yet.
+	maxFull = 20
+	// refuseAfter is how long the server fails at one line, and not at others, before the line is given up.
+	refuseAfter = 24 * time.Hour
+)
+
+// Errors of a write that was not done.
+var (
+	// ErrQueued is a write the server has not answered. It stays in the list and is sent once the server can be reached.
+	ErrQueued = i18n.Err("cloud.err.queued")
+	// ErrWaitsBehind is a write that waits for an earlier one to the same memory.
+	ErrWaitsBehind = i18n.Err("cloud.err.waits_behind")
+	// ErrChangedThere is a write that was not done because a memory of it changed at the server since the replica took it.
+	ErrChangedThere = i18n.Err("cloud.err.changed_there")
+	// ErrLineFails is Why of a line the server kept failing at while it took others.
+	ErrLineFails = i18n.Err("cloud.err.line_fails")
+	// ErrRevertTooBig is a revert of more memories than one request holds.
+	ErrRevertTooBig = i18n.Err("cloud.err.revert_too_big")
+)
+
+// Drained is what a drain did with the lines of the list.
+type Drained struct {
+	Sent, Refused int
+	// Away is why the server was found to be out of reach, or the connection not to be one that writes; nil when every line
+	// that could go was tried.
+	Away error
+}
+
+// Drain sends what waits in the list, in the order WaitingList.Next gives. A drain that another process is doing is ErrBusy
+// after wait. A line whose write the server did not take stays waiting; one it turned down is refused, with a notice.
+func (d Dir) Drain(ctx context.Context, wait time.Duration) (Drained, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return Drained{}, err
+	}
+	s := newSender(d)
+	w, err := s.open()
+	if err != nil {
+		return Drained{}, err
+	}
+	defer w.Close()
+	if c, err := w.Count(a.Device); err != nil || c.Waiting == 0 { // 보낼 것이 없으면 잠금도 잡지 않는다
+		return Drained{}, err
+	}
+	var did Drained
+	switch held, err := d.sending(wait, func() (err error) { did, err = s.drain(ctx, w, a.Device, nil); return err }); {
+	case err != nil:
+		return did, err
+	case !held:
+		return did, ErrBusy
+	}
+	return did, w.Prune()
+}
+
+// sending does what sends from the list, as the only process that does. It is false when another one still is after wait.
+func (d Dir) sending(wait time.Duration, do func() error) (bool, error) {
+	unlock, ok, err := filelock.Lock(filepath.Join(string(d), "send.lock"), wait)
+	if err != nil || !ok {
+		return false, err
+	}
+	defer unlock()
+	return true, do()
+}
+
+// ToSend says whether the list should be sent now unasked, however lately the replica was brought up to date: a line waits
+// that was not tried within resendAfter(), and the server was not found to be out of reach within that time. A hook, a
+// command after its write, and a Resender ask it.
+func (d Dir) ToSend(now time.Time) bool {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return false
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return false
+	}
+	defer w.Close()
+	away, err := w.awayAt()
+	lately := func(at int64) bool { return at > now.Add(-resendAfter()).UnixMilli() && at <= now.UnixMilli() }
+	if err != nil || lately(away) {
+		return false
+	}
+	q, ok, err := w.Next(a.Device, nil) // 가장 오래 안 해 본 줄이다
+	return err == nil && ok && !lately(q.TriedAt)
+}
+
+// The places a test stops a sender at, as if the process had ended there.
+type stop string
+
+const (
+	stopAdded    stop = "added"    // the line is in the list
+	stopSending  stop = "sending"  // the request is about to go
+	stopAnswered stop = "answered" // the server has done the write and nothing of the answer is kept
+	stopMarked   stop = "marked"   // the line is sent
+	stopApplied  stop = "applied"  // the replica holds the write
+)
+
+// sender sends the lines of one cloud folder. Its hooks are for tests.
+type sender struct {
+	Dir
+	now   func() time.Time
+	pause func(stop)
+}
+
+var newSender = func(d Dir) sender { return sender{Dir: d, now: time.Now, pause: func(stop) {}} }
+
+func (s sender) open() (*WaitingList, error) {
+	w, err := s.OpenWaiting()
+	if err == nil {
+		w.Now = s.now
+	}
+	return w, err
+}
+
+// own is the line of a write whose caller waits for what becomes of it.
+type own struct {
+	seq int64
+	// fresh says that the caller has just added the line. Until someone tries it (Queued.TriedAt) the server cannot have it,
+	// so that a refusal that does not look at the write ends it.
+	fresh  bool
+	answer json.RawMessage // the tool's answer, set when the write has ended
+	err    error           // why it was not done, set when it was turned down: the line is then gone
+	last   error           // why it still waits, when it was tried
+}
+
+// end is what a send did to a line.
+type end int
+
+const (
+	took    end = iota // the server has the write
+	refused            // the line was turned down
+	full               // the account has no room: another line may go
+	fault              // no usable answer to this line: it may be the line's fault or the server's
+	halt               // no line can go now
+)
+
+// drain sends the lines of the connection device, with me only the one of me and those before it. The caller holds the
+// lock. The error is one of the list itself.
+func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *own) (did Drained, err error) {
+	next := func(held []int64) (Queued, bool, error) { return w.Next(device, held) }
+	if me != nil {
+		next = func(held []int64) (Queued, bool, error) { return w.NextFor(device, me.seq, held) }
+	}
+	var held []int64    // 이번에 이미 해 본 줄
+	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
+	var why error       // 마지막 실패의 까닭
+	answered, streak, fulls := false, 0, 0
+	for ctx.Err() == nil && streak < maxFaults && fulls < maxFull {
+		q, ok, err := next(held)
+		if err != nil {
+			return did, err
+		}
+		if !ok {
+			break
+		}
+		var mine *own
+		if me != nil && q.Seq == me.seq {
+			mine = me
+		}
+		how, cause, err := s.send(ctx, w, q, mine)
+		if err != nil {
+			return did, err
+		}
+		held = append(held, q.Seq)
+		switch how {
+		case fault:
+			why, streak, failed = cause, streak+1, append(failed, q)
+			continue
+		case halt:
+			if did.Away = cause; !isAway(cause) {
+				return did, w.SetMeta(MetaAway, "")
+			}
+			return did, s.away(ctx, w)
+		case took:
+			did.Sent++
+			for _, f := range failed { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
+				if err := w.failsAlone(f.Seq); err != nil {
+					return did, err
+				}
+			}
+			failed = nil
+		case refused:
+			did.Refused++
+		case full:
+			fulls++
+		}
+		if streak = 0; !answered {
+			if answered, err = true, w.SetMeta(MetaAway, ""); err != nil {
+				return did, err
+			}
+		}
+	}
+	// 저만 실패한다고 이미 아는 줄의 실패는 서버의 고장을 말하지 않는다.
+	news := slices.ContainsFunc(failed, func(q Queued) bool { return q.FailingSince == 0 })
+	if !news || answered && streak < maxFaults {
+		return did, nil
+	}
+	did.Away = why
+	return did, s.away(ctx, w)
+}
+
+// away records that the server is out of reach, unless this process ended the sending itself.
+func (s sender) away(ctx context.Context, w *WaitingList) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil
+	}
+	return w.SetMeta(MetaAway, strconv.FormatInt(s.now().UnixMilli(), 10))
+}
+
+// send sends the line q and does what its answer says. mine, when set, is the caller who waits for q: it is told what became
+// of the write, and a write that was not done leaves no line. why goes with full, fault and halt.
+func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (how end, why, err error) {
+	a, ok, err := s.Account() // 줄마다 읽는다: 그사이 끊었거나 다른 연결이 됐을 수 있다
+	if err != nil {
+		return halt, nil, err
+	}
+	if !ok || a.Device != q.Device {
+		return halt, ErrUnauthorized, nil
+	}
+	fresh := mine != nil && mine.fresh && q.TriedAt == 0
+	if !fresh { // 이 프로세스가 죽어도 서버에 닿았을 수 있는 줄로 남는다
+		if err := w.Trying(q.Seq); err != nil {
+			return halt, nil, err
+		}
+	}
+	line, cancel := context.WithTimeout(ctx, lineWait)
+	defer cancel()
+	s.pause(stopSending)
+	out, err := s.Client(a).Write(line, cloudapi.WriteIn{Request: q.Request, Person: q.Person, At: s.position(), Op: q.Op, Memory: q.Memory,
+		MadeAt: q.MadeAt, SentAt: s.now().UnixMilli(), Seen: q.Seen, Mine: q.Mine, Splits: q.Splits})
+	s.pause(stopAnswered)
+	switch {
+	case err == nil:
+		return s.answered(w, q, out, mine, fresh)
+	case refusedRequest(err):
+		if e, ok := errors.AsType[*cloudapi.Error](err); ok && e.Code == cloudapi.CodeTooLarge {
+			err = tooBig(q)
+		}
+		return s.turnDown(w, q, err, mine)
+	case !isAway(err): // 연결이 끊겼거나 읽기 전용이다. 쓰기를 보기 전의 답이라 앞선 시도가 닿았는지는 말하지 않는다
+		if fresh {
+			return s.turnDown(w, q, err, mine)
+		}
+	case haltsAll(err):
+	default:
+		return s.fault(ctx, w, q, err, mine)
+	}
+	if mine != nil {
+		mine.last = err
+	}
+	return halt, err, w.Tried(q.Seq, err.Error(), q.FailingSince != 0)
+}
+
+// answered does what the server's answer to q says (cloudapi.WriteOut).
+func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *own, fresh bool) (end, error, error) {
+	switch {
+	case out.Outcome != "" && out.Outcome != memory.LateUnseen:
+		return s.took(w, q, out, mine)
+	case out.Outcome == memory.LateUnseen:
+		_ = s.apply(out.Changes) // 다시 읽을 때 바뀐 것이 보이게 한다
+		return s.turnDown(w, q, ErrChangedThere, mine)
+	case !out.Retry:
+		if mine != nil {
+			return s.turnDown(w, q, out.Error, mine)
+		}
+		return s.turnDown(w, q, errors.New(cmp.Or(out.Why, out.Error.Error())), nil)
+	}
+	why := error(ErrServer)
+	if out.Error != nil && out.Error.Code == host.CodeTool { // 자리가 없다
+		if why = out.Error; fresh {
+			return s.turnDown(w, q, why, mine)
+		}
+		if mine != nil {
+			mine.last = why
+		}
+		return full, why, w.Tried(q.Seq, out.Why, false)
+	}
+	return s.fault(context.Background(), w, q, why, mine)
+}
+
+// took ends the line q, which the server has.
+func (s sender) took(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *own) (end, error, error) {
+	answer := resultOf(out)
+	if mine != nil {
+		if mine.answer = answer; answer == nil {
+			mine.err = ErrUnsure
+		}
+		answer = nil
+	}
+	through := out.Through
+	if c := out.Changes; through == (memory.Position{}) && c != nil && !c.More { // 서버가 제 시계를 읽지 못했다
+		through = memory.Position{Epoch: c.Epoch, Seq: c.Next}
+	}
+	if through == (memory.Position{}) { // 언제 치울지 모른다. 다시 보내면 이미 적었다는 답에 자리가 온다
+		return took, nil, w.Tried(q.Seq, "", false)
+	}
+	if err := w.MarkSent(q.Seq, through, answer, out.Notes...); err != nil {
+		return took, nil, err
+	}
+	s.pause(stopMarked)
+	if err := s.apply(out.Changes); err != nil {
+		return took, nil, nil // 받기가 사본을 맞추고 줄을 치운다
+	}
+	s.pause(stopApplied)
+	_, err := w.Settle(s.position(), false)
+	return took, nil, err
+}
+
+// turnDown ends the line q, which the server did not write, for why.
+func (s sender) turnDown(w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
+	if mine == nil {
+		_, err := w.Refuse(q.Seq, why.Error())
+		return refused, why, err
+	}
+	mine.err = why
+	_, err := w.Drop(q.Seq, why.Error())
+	return refused, why, err
+}
+
+// fault records that q got no usable answer. A line the server has failed at for long while it took others is refused: it
+// would hold up what must go after it for ever.
+func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
+	if mine != nil {
+		mine.last = why
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return halt, why, nil
+	}
+	taken, err := w.TakenAt()
+	if err != nil {
+		return fault, why, err
+	}
+	// 앞의 시도 뒤에 다른 줄이 갔으면 서버가 아니라 이 줄의 탓이다. 서버가 통째로 고장 난 동안에는 그런 줄이 없다.
+	specific := q.TriedAt != 0 && taken >= q.TriedAt
+	if since := q.FailingSince; specific && since != 0 && s.now().Sub(time.UnixMilli(since)) >= refuseAfter {
+		return s.turnDown(w, q, ErrLineFails, mine)
+	}
+	return fault, why, w.Tried(q.Seq, why.Error(), specific || q.FailingSince != 0)
+}
+
+// refusedRequest says of an error of Client.Write that the server will never take the request.
+func refusedRequest(err error) bool {
+	e, ok := errors.AsType[*cloudapi.Error](err)
+	return ok && (e.Code == cloudapi.CodeBadRequest || e.Code == cloudapi.CodeTooLarge || e.Code == cloudapi.CodeRefused)
+}
+
+// isAway says of an error of Client.Write that it is no answer of the server to this connection: it was not reached or in
+// time, something else answered, or it says that it cannot answer now.
+func isAway(err error) bool {
+	return !errors.Is(err, ErrUnauthorized) && !errors.Is(err, mcpserver.ErrReadOnly) && !refusedRequest(err)
+}
+
+// haltsAll says of an error that isAway that any other line would get it too.
+func haltsAll(err error) bool {
+	if _, ok := errors.AsType[notConnected](err); ok {
+		return true
+	}
+	e, ok := errors.AsType[*cloudapi.Error](err)
+	return errors.Is(err, ErrMisdirected) || errors.Is(err, ErrTooMany) || ok && (e.Code == cloudapi.CodeNotReady || e.Code == cloudapi.CodeTooMany)
+}
+
+// tooBig is why q is larger than the server reads.
+func tooBig(q Queued) error {
+	if q.Kind == KindTool && q.Subject == "" { // 되돌리기는 다루는 기억마다 본 글을 싣는다
+		return ErrRevertTooBig
+	}
+	return ErrWaitingTooBig
+}
+
+// resultOf is the tool's own answer, nil when there is none.
+func resultOf(out cloudapi.WriteOut) json.RawMessage {
+	var res struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if out.Error != nil || json.Unmarshal(out.Result, &res) != nil || len(res.Result) == 0 {
+		return nil
+	}
+	return res.Result
+}
+
+// awayAt is MetaAway as a time (Unix ms), 0 when there is none.
+func (w *WaitingList) awayAt() (int64, error) {
+	v, err := w.Meta(MetaAway)
+	if err != nil || v == "" {
+		return 0, err
+	}
+	at, _ := strconv.ParseInt(v, 10, 64)
+	return at, nil
+}
+
+// Resender sends the list again every resendEvery for a process that lives long, in one goroutine that is there only while
+// anything is left to send or to receive.
+type Resender struct {
+	d      Dir
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	running bool
+	done    sync.WaitGroup
+}
+
+// resendEvery is how often a Resender sends (tests shorten it).
+var resendEvery = time.Minute
+
+// resendAfter is how long what was just tried is left alone by the hooks and the Resender, of every process together: a
+// little less than resendEvery, so that no round of it is lost.
+func resendAfter() time.Duration { return resendEvery * 5 / 6 }
+
+// NewResender is a Resender of the folder d, asleep until Wake.
+func (d Dir) NewResender() *Resender {
+	r := &Resender{d: d}
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	return r
+}
+
+// Wake has the list sent in the background when something is left in it. It does not wait.
+func (r *Resender) Wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running || r.ctx.Err() != nil {
+		return
+	}
+	r.running = true
+	r.done.Go(r.run)
+}
+
+// Close ends the sending, a request under way with it, and waits for the goroutine. A line whose answer did not come is sent
+// again by the next process.
+func (r *Resender) Close() {
+	r.mu.Lock() // Wake가 그사이 고루틴을 새로 띄우지 않게 한다
+	r.cancel()
+	r.mu.Unlock()
+	r.done.Wait()
+}
+
+func (r *Resender) run() {
+	for {
+		if !r.left() {
+			return
+		}
+		if r.d.ToSend(time.Now()) {
+			_, _ = r.d.Drain(r.ctx, 0)
+		}
+		if r.d.received() {
+			ctx, cancel := context.WithTimeout(r.ctx, lineWait)
+			_, _ = r.d.Sync(ctx, 0)
+			cancel()
+		}
+		if !r.left() {
+			return
+		}
+		select {
+		case <-r.ctx.Done():
+		case <-time.After(resendEvery):
+		}
+	}
+}
+
+// left says whether the goroutine goes on, and if not, takes it off: a Wake from then on starts another.
+func (r *Resender) left() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.running = r.ctx.Err() == nil && r.d.holds(StateWaiting, StateSent)
+	return r.running
+}
+
+// received says whether the server has writes that the replica does not hold yet.
+func (d Dir) received() bool { return d.holds(StateSent) }
+
+// holds says whether the list has lines of this connection in one of states.
+func (d Dir) holds(states ...string) bool {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return false
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return false
+	}
+	defer w.Close()
+	some, err := w.has(a.Device, states...)
+	return err == nil && some
+}
