@@ -565,7 +565,7 @@ func TestOffline_치우고_같은_제목이나_주제로_저장해도_쓴_차례
 			want := openSeen(t, s.d.OpenView)
 			s.on()
 			s.done()
-			openSeen(t, at(s.server())).sameAs(t, want, 0, time.Second)
+			openSeen(t, at(s.server())).sameAs(t, want, 0, 30*time.Second) // 이 컴퓨터의 시계는 멈춰 있어, 시험이 걸린 만큼 서버의 때가 늦다
 			if m := s.serverMemory(was.Memory.ID); m.State != memory.StateRemoved {
 				t.Errorf("%+v", m)
 			}
