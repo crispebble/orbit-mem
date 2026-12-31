@@ -91,11 +91,10 @@ type lateRun struct {
 	order   []string         // 건드린 기억
 	was     map[string]Basis // 건드린 기억의 쓰기 전 내용
 	created []string
-	due     map[string]int64 // 이 쓰기가 옮기기 전의 재검토일
 }
 
 func newLateRun(tx *sql.Tx) *lateRun {
-	return &lateRun{tx: tx, was: map[string]Basis{}, due: map[string]int64{}}
+	return &lateRun{tx: tx, was: map[string]Basis{}}
 }
 
 var opForm = regexp.MustCompile(`^l-[0-9a-f]{12}$`)
@@ -129,12 +128,12 @@ func (s *Store) late(tx any) *Late {
 	return nil
 }
 
-// recordedMs is the time a write is recorded at: the server's clock for a late write, else the store's.
-func (s *Store) recordedMs() int64 {
+// recordedAt is the time a write made at now is recorded at: that of the server's clock for a late write, else now itself.
+func (s *Store) recordedAt(now int64) int64 {
 	if s.Late != nil && s.Late.Recorded != nil {
 		return s.Late.Recorded().UnixMilli()
 	}
-	return s.nowMs()
+	return now
 }
 
 // onRecordedClock runs fn, work after the commit of a write that keeps marks, with the time they are recorded at as now.
@@ -228,7 +227,7 @@ func (s *Store) onceTx(fn func(tx *sql.Tx) error, instead ...func(used int64) er
 		if err := fn(tx); err != nil {
 			return err
 		}
-		if err := l.recordOpTx(s.recordedMs()); err != nil {
+		if err := l.recordOpTx(s.recordedAt(s.nowMs())); err != nil {
 			return err
 		}
 		ran = l.run
@@ -389,20 +388,49 @@ func (l *Late) edits(id string) error {
 	return l.touch(id)
 }
 
-// reviewAt is the review date a confirmation in this write gives memory id, which had now and would get next: the later of
-// the two when someone else confirmed the memory since the writer saw it, else next.
-func (l *Late) reviewAt(id string, now, next int64) int64 {
+// confirmed is when a confirmation of m made at now counts from, m being as it is before the write: the later of now and
+// the last confirmation, which someone else may have made after this late write was. The caller adds the review period, so
+// the later confirmation and the period of this write both stand.
+//
+// 남이 확인했는지는 바탕의 재검토일(Late.Seen)로 가리지 않는다: 제 쓰기에 이어 쓴 바탕에는 컴퓨터의 시계에서 나온 날이 있다.
+func (l *Late) confirmed(m Memory, now int64) int64 {
 	if l == nil {
-		return next
+		return now
 	}
-	if _, ok := l.run.due[id]; !ok { // 세션 되돌리기는 한 기억을 여러 번 쓴다: 이 쓰기 앞의 날과 견준다
-		l.run.due[id] = now
+	return max(now, lastConfirmed(m))
+}
+
+// lastConfirmed is when m was last confirmed, read back from its review date (Memory.confirm); 0 for a volatile memory and
+// for one without a review date.
+func lastConfirmed(m Memory) int64 {
+	if m.Retention == RetentionVolatile || m.ReviewAt == 0 {
+		return 0
 	}
-	now = l.run.due[id]
-	if b, ok := l.Seen[id]; !ok || b.ReviewDue == now {
-		return next
+	return m.ReviewAt - int64(reviewPeriod(m.ReviewDays))*dayMs
+}
+
+// reviewPeriod is the review period in days: a memory with none of its own has the default one.
+func reviewPeriod(days int) int {
+	if days <= 0 {
+		return DefaultReviewDays
 	}
-	return max(now, next)
+	return days
+}
+
+// undoneReview is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
+// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m.
+func (l *Late) undoneReview(e LedgerEntry, cur, m Memory) (int64, error) {
+	if l == nil || lastConfirmed(m) == 0 {
+		return m.ReviewAt, nil
+	}
+	_, left, _, err := reviewMoveOfTx(l.run.tx, e, m.ID)
+	if err != nil {
+		return 0, err
+	}
+	if left.ID == "" || left.ReviewAt == cur.ReviewAt || lastConfirmed(cur) <= lastConfirmed(m) {
+		return m.ReviewAt, nil
+	}
+	return lastConfirmed(cur) + int64(reviewPeriod(m.ReviewDays))*dayMs, nil
 }
 
 // keep adds m, as it was before the write, to what the write touched.
@@ -492,7 +520,7 @@ func (l *Late) sameAsSeen() (bool, error) {
 		} else if err != nil {
 			return false, err
 		}
-		if !sameWritten(b.Content, ContentOf(m), true) {
+		if !sameWritten(b.Content, ContentOf(m)) {
 			return false, nil
 		}
 	}
@@ -519,7 +547,7 @@ func (l *Late) sameAsMine() (bool, error) {
 		if l.Mine == nil {
 			continue
 		}
-		if mine, ok := l.Mine[id]; !ok || !sameWritten(mine, c, false) {
+		if mine, ok := l.Mine[id]; !ok || !sameWritten(mine, c) {
 			return false, nil
 		}
 	}
@@ -533,26 +561,19 @@ func (l *Late) sameAsMine() (bool, error) {
 		} else if err != nil {
 			return false, err
 		}
-		if !sameWritten(mine, ContentOf(m), false) {
+		if !sameWritten(mine, ContentOf(m)) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-// sameWritten says whether a and b are one memory as its writers left it. What only a clock gives does not count: the
-// review date never, for someone who confirmed the memory or saved the same text again changed nothing of it, and the end
-// date not without ends, for two computers that apply one write do not have the very same now. A memory with no review
-// period has the default one, which a confirmation writes down.
-func sameWritten(a, b Content, ends bool) bool {
-	days := func(c Content) int {
-		if c.ReviewDays <= 0 && c.Retention != RetentionVolatile {
-			return DefaultReviewDays
-		}
-		return c.ReviewDays
-	}
+// sameWritten says whether a and b are one memory as its writers left it. The review date and the end date do not count:
+// they come from a clock, and the writer's is not the server's. So someone who only confirmed the memory, or saved the same
+// text again, changed nothing of it. A memory with no review period has the default one, which a confirmation writes down.
+func sameWritten(a, b Content) bool {
 	return SameText(a, b) && placeBundle(a) == placeBundle(b) && stateWithReason(a) == stateWithReason(b) &&
-		a.Pinned == b.Pinned && a.Retention == b.Retention && days(a) == days(b) && (!ends || a.ExpiresAt == b.ExpiresAt) &&
+		a.Pinned == b.Pinned && a.Retention == b.Retention && reviewPeriod(a.ReviewDays) == reviewPeriod(b.ReviewDays) &&
 		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Aliases, b.Aliases) && slices.Equal(a.Tools, b.Tools)
 }
 
@@ -652,8 +673,8 @@ func (s *Store) RevertNames(change, session string) ([]string, error) {
 	return uniq(ids), nil
 }
 
-// SavesOver are the current memories that saving in would write over or replace: the one it takes by its title, or else the
-// one in its topic seat, and the ones it names (Supersedes, Replaces). It writes nothing. A device asks it which memories to
+// SavesOver are the current memories that saving in may write over or replace: the one it takes by its title, the one in the
+// topic seat it comes to, and the ones it names (Supersedes, Replaces). It writes nothing. A device asks it which memories to
 // say it has seen before it sends the save.
 func (s *Store) SavesOver(in SaveInput) ([]string, error) {
 	if _, err := in.prepare(); err != nil {
@@ -663,12 +684,21 @@ func (s *Store) SavesOver(in SaveInput) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if over == "" { // 같은 제목의 기억에 들어가는 저장은 주제를 바꾸지 않아 자리를 빼앗지 않는다
-		if over, err = seatHolderTx(s.db, seatOf(in.newMemory(0, 0), in.saveTrust()), ""); err != nil {
+	m, trust := in.newMemory(0, 0), in.saveTrust()
+	if over != "" {
+		// 들어가는 기억은 주제를 지키지만 이 저장의 출처로 등급이 오를 수 있다: 자리가 없던 믿을 수 없는 기억이 자리를 얻는다.
+		if m, err = getTx(s.db, over); err != nil {
 			return nil, err
 		}
+		if trust = m.Trust; in.Source.points() {
+			trust = higherTrust(trust, in.Source.Trust)
+		}
 	}
-	return uniq(append(append([]string{over}, in.Supersedes...), in.Replaces)), nil
+	holder, err := seatHolderTx(s.db, seatOf(m, trust), over)
+	if err != nil {
+		return nil, err
+	}
+	return uniq(append(append([]string{over, holder}, in.Supersedes...), in.Replaces)), nil
 }
 
 // newID is the id of the memory the write makes: the one its writer gave it (Late.Memory), else one of its own. An id that

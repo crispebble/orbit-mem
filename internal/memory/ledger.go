@@ -239,8 +239,9 @@ const ChangeImportSeat = "import_seat"
 // it is recorded; that of a late write (Store.Late) keeps when it was made in its notes (NoteMade).
 func (s *Store) recordChangeTx(tx dbtx, c Change) (string, error) {
 	c.Before.App = s.Guarded
-	s.late(tx).line(&c, s.nowMs())
-	return insertChangeTx(tx, c, s.recordedMs())
+	now := s.nowMs()
+	s.late(tx).line(&c, now)
+	return insertChangeTx(tx, c, s.recordedAt(now))
 }
 
 // insertChangeTx is recordChangeTx at time now (ms), for the schema 8 migration, which has no Store.

@@ -730,7 +730,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
 			return "", rep, err
 		}
-		if err := recordTx(tx, in.Idem, existingID, action, s.recordedMs()); err != nil {
+		if err := recordTx(tx, in.Idem, existingID, action, s.recordedAt(now)); err != nil {
 			return "", rep, err
 		}
 		return existingID, rep, nil
@@ -801,7 +801,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
 		return "", rep, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, action, s.recordedMs()); err != nil {
+	if err := recordTx(tx, in.Idem, m.ID, action, s.recordedAt(now)); err != nil {
 		return "", rep, err
 	}
 	return m.ID, rep, nil
@@ -989,8 +989,7 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
 		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
 		from := m.ReviewAt
-		m.confirm(now)
-		m.ReviewAt = s.late(tx).reviewAt(m.ID, from, m.ReviewAt)
+		m.confirm(s.late(tx).confirmed(m, now))
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
@@ -1063,10 +1062,15 @@ func (s *Store) atOr(at int64) int64 {
 	return s.nowMs()
 }
 
+// points says whether src has something to keep: a source with nothing to point at is not attached (addSourceTx).
+func (src Source) points() bool {
+	return src.Ref != "" || src.Excerpt != "" || src.Kind == SourceSession || storedTrust(src) != ""
+}
+
 // addSourceTx attaches src to memory id. A source with nothing to point at is left out, unless it carries
 // a trust other than its kind's: dropping a lowered one would make the memory read as trusted.
 func addSourceTx(tx *sql.Tx, id string, src Source, now int64) error {
-	if src.Ref == "" && src.Excerpt == "" && src.Kind != SourceSession && storedTrust(src) == "" {
+	if !src.points() {
 		return nil
 	}
 	at := src.At
@@ -1382,7 +1386,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if in.ExpectState != "" && m.State != in.ExpectState {
 		return m, nil, fmt.Errorf("%w: %s %s", ErrAutoSkip, in.ID, m.State)
 	}
-	due := m.ReviewAt
+	was := m
 	m.holdReview() // 고치기 전의 상태와 고친 시각으로 굳힌다: 확인이 아닌 수정이 90일 시계를 되감지 못하게
 	// 고침의 새 출처: 출처가 믿을 수 없는 것뿐인 고침은 사용자 말 없이 owner·agent 기억을 고쳐 쓰지 못한다(D7,
 	// 대체와 같은 규칙). 출처는 고침과 같은 트랜잭션에 붙어, 붙이지 못하면 고침도 남지 않는다.
@@ -1484,7 +1488,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	if (in.Action == "" || in.Action == "edit" || in.Action == "update") && len(srcs) == 0 && in.Who.quote() == "" && sameContent(before, m) {
 		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다.
-		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedMs()); err != nil {
+		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedAt(s.nowMs())); err != nil {
 			return m, nil, err
 		}
 		got, err := getTx(tx, m.ID)
@@ -1493,8 +1497,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
-		m.confirm(m.UpdatedAt)
-		m.ReviewAt = s.late(tx).reviewAt(m.ID, due, m.ReviewAt)
+		m.confirm(s.late(tx).confirmed(was, m.UpdatedAt))
 	}
 	action := in.Action
 	if action == "" {
@@ -1504,7 +1507,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedMs()); err != nil {
+	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedAt(m.UpdatedAt)); err != nil {
 		return m, nil, err
 	}
 	return m, &updatePost{m: m, quote: quote}, nil

@@ -325,7 +325,7 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error, instead ...func(used int64) erro
 	defer tx.Rollback()
 	unchanged := func() error { return nil }
 	if s.Guarded {
-		if unchanged, err = keepGuarded(tx, s.recordedMs()); err != nil {
+		if unchanged, err = keepGuarded(tx, s.recordedAt(s.nowMs())); err != nil {
 			return err
 		}
 	}
@@ -876,15 +876,15 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		if unchangedBy(e, snap) {
 			continue // 그 변경이 쓰지 않은 기억(대체의 대신하는 쪽 같은 것): 되돌릴 것이 없다
 		}
-		m, err := getTx(tx, snap.ID)
+		cur, err := getTx(tx, snap.ID)
 		if err != nil {
 			return nil, err
 		}
+		m := cur
 		m.Kind, m.Scope, m.Project, m.State = snap.Kind, snap.Scope, snap.Project, snap.State
 		m.Title, m.Body, m.Tags = snap.Title, snap.Body, snap.Tags
 		m.SupersededBy, m.StaleReason = snap.SupersededBy, snap.StaleReason
 		m.Topic, m.Pinned, m.Tools, m.Aliases = snap.Topic, snap.Pinned, snap.Tools, snap.Aliases
-		due := m.ReviewAt
 		m.Retention, m.ReviewDays, m.ExpiresAt, m.ReviewAt = snap.Retention, snap.ReviewDays, snap.ExpiresAt, snap.ReviewAt
 		if m.Tags == nil {
 			m.Tags = []string{}
@@ -899,7 +899,9 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 				return nil, err
 			}
 		}
-		m.ReviewAt = s.late(tx).reviewAt(m.ID, due, m.ReviewAt)
+		if m.ReviewAt, err = s.late(tx).undoneReview(e, cur, m); err != nil {
+			return nil, err
+		}
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
 		displaced, err := undoSeatTx(tx, m, why, now, left)
@@ -1918,6 +1920,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
+		confirmed := s.late(tx).confirmed(m, now)
 		m.Kind, m.Scope, m.Project, m.Title, m.Body = snap.Kind, snap.Scope, snap.Project, snap.Title, snap.Body
 		m.Tags, m.Topic, m.Tools, m.Aliases = snap.Tags, snap.Topic, snap.Tools, snap.Aliases
 		m.Retention, m.ReviewDays, m.ExpiresAt = snap.Retention, snap.ReviewDays, snap.ExpiresAt
@@ -1932,7 +1935,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if reviewDays <= 0 {
 			reviewDays = DefaultReviewDays
 		}
-		m.ReviewAt = s.late(tx).reviewAt(id, m.ReviewAt, now+int64(reviewDays)*dayMs)
+		m.ReviewAt = confirmed + int64(reviewDays)*dayMs
 		if at, ok := freshExpiry(m, now); ok {
 			m.ExpiresAt, res.ExpiryReset = at, true
 			cs.expiryReset = append(cs.expiryReset, id)

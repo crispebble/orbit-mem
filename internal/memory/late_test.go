@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -544,22 +545,26 @@ func TestLate_고칠_기억의_바탕을_싣지_않으면_틀린_요청이다(t 
 }
 
 func TestLate_남이_확인하거나_같은_글로_다시_저장한_것은_갈라진_것이_아니다(t *testing.T) {
-	for name, other := range map[string]func(*Store, string) error{
-		"확인":         func(s *Store, id string) error { _, err := s.Reviewed(id, ai); return err },
-		"같은 글 다시 저장": func(s *Store, _ string) error { return saveBy(lateSave("기억", "본문", ""))(s) },
+	for name, other := range map[string]func(*Store, string, SaveInput) error{
+		"확인":         func(s *Store, id string, _ SaveInput) error { _, err := s.Reviewed(id, ai); return err },
+		"같은 글 다시 저장": func(s *Store, _ string, in SaveInput) error { return saveBy(in)(s) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, c := newTestStore(t)
-			m, _ := savedAs(t, s, lateSave("기억", "본문", ""))
-			seen := seenNow(t, s)
-			c.t = c.t.Add(time.Hour)
-			if err := other(s, m.ID); err != nil {
-				t.Fatal(err)
-			}
-			body := "새 본문"
-			l := &Late{Op: lateOp, Seen: seen}
-			if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); err != nil || l.Outcome != LateApplied {
-				t.Fatalf("%q %v", l.Outcome, err)
+			for _, retention := range []string{"", RetentionDurable, RetentionVolatile} {
+				s, c := newTestStore(t)
+				in := lateSave("기억", "본문", "")
+				in.Retention = retention
+				m, _ := savedAs(t, s, in)
+				seen := seenNow(t, s)
+				c.t = c.t.Add(time.Hour)
+				if err := other(s, m.ID, in); err != nil {
+					t.Fatal(err)
+				}
+				body := "새 본문"
+				l := &Late{Op: lateOp, Seen: seen}
+				if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); err != nil || l.Outcome != LateApplied {
+					t.Fatalf("%q: %q %v", retention, l.Outcome, err)
+				}
 			}
 		})
 	}
@@ -594,6 +599,241 @@ func TestLate_남이_더_늦게_확인한_재검토일을_앞당기지_않는다
 	}
 	if got, want := mustGet(t, s, m.ID).ReviewAt, c.t.UnixMilli()+7*dayMs; got != want {
 		t.Fatalf("줄인 주기의 재검토일 %d, 바랐던 것 %d", got, want)
+	}
+}
+
+// 끊긴 컴퓨터가 제 쓰기에 이어 쓴 것은 바탕의 날이 그 컴퓨터의 시계에서 나온다. 서버의 시계와 얼마가 다르든 차례대로 모두 적용되고,
+// 서버의 날은 컴퓨터가 본 것에 시계의 차이를 더한 것이다.
+func TestLate_제_쓰기에_이어_쓴_것은_시계가_달라도_본_대로_적용된다(t *testing.T) {
+	body, id := "고친 본문", "m-0a1b2c3d4e5f"
+	op := func(i int) string { return fmt.Sprintf("l-%012x", i+1) }
+	save, volatile, short := lateSave("기억", "본문", ""), lateSave("기억", "본문", ""), lateSave("기억", "본문", "")
+	volatile.Retention, volatile.TTLDays, short.ReviewAfterDays = RetentionVolatile, 7, 7
+	edit := func(id string) func(*Store) error { return updateBy(UpdateInput{ID: id, Body: &body}) }
+	review := func(id string, days int) func(*Store) error {
+		return func(s *Store) error { _, _, err := s.ReviewedWith(id, days, ai); return err }
+	}
+	period := func(id string, days int) func(*Store) error {
+		return updateBy(UpdateInput{ID: id, ReviewAfterDays: days})
+	}
+	revert := func(change string) func(*Store) error {
+		return func(s *Store) error { _, err := s.Revert(change, ai); return err }
+	}
+	restore := func(id string, v int) func(*Store) error {
+		return func(s *Store) error { _, err := s.RestoreVersion(id, v, ai); return err }
+	}
+	const got = "m-00000000000a" // 서버에서 받은 기억
+	for name, steps := range map[string][]func(*Store) error{
+		"저장, 고침":              {saveBy(save), edit(id)},
+		"저장, 주기 줄이기":          {saveBy(save), period(id, 7)},
+		"저장, 주기를 줄인 확인":       {saveBy(save), review(id, 7)},
+		"저장, 확인":              {saveBy(save), review(id, 0)},
+		"짧은 주기의 저장, 같은 글의 저장": {saveBy(short), saveBy(short)},
+		"짧은 주기의 저장, 주기 늘리기":   {saveBy(short), period(id, 100), edit(id)},
+		"휘발 저장, 고침":           {saveBy(volatile), edit(id)},
+		"휘발 저장, 확인, 고침":       {saveBy(volatile), review(id, 0), edit(id)},
+		"저장, 고침, 되돌리기":        {saveBy(save), edit(id), revert(op(1))},
+		"저장, 확인, 되돌리기":        {saveBy(save), review(id, 7), revert(op(1))},
+		"저장, 확인, 되돌리기, 도로":    {saveBy(save), review(id, 7), revert(op(1)), revert(op(2))},
+		"짧은 저장, 다시 저장, 되돌리기":  {saveBy(short), saveBy(short), revert(op(1))},
+		"저장, 고침, 복원":          {saveBy(save), edit(id), restore(id, 1)},
+		"휘발 저장, 고침, 되돌리기":     {saveBy(volatile), edit(id), revert(op(1))},
+		"받은 기억의 확인, 되돌리기":     {review(got, 7), revert(op(0))},
+		"받은 기억의 고침, 되돌리기":     {edit(got), revert(op(0))},
+		"받은 기억의 고침, 주기 줄이기":   {edit(got), period(got, 7)},
+	} {
+		for _, skew := range []time.Duration{0, 40 * time.Millisecond, -40 * time.Millisecond, 3 * time.Hour, -3 * time.Hour} {
+			t.Run(fmt.Sprintf("%s/%v", name, skew), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedOf(t, s, got)
+				ahead := copyOf(t, s, c)
+				base := seenNow(t, s)
+				start := c.t.AddDate(0, 0, 3)
+				for i, step := range steps {
+					made := start.Add(time.Duration(i) * time.Minute)
+					first := &Late{Op: op(i), Memory: id, First: true}
+					if strings.Contains(name, "받은") && i == 0 {
+						first.Named = []string{got}
+					}
+					if err := asLate(ahead, first, made, made, step); err != nil {
+						t.Fatalf("%d번째 첫 실행: %v", i, err)
+					}
+					sent := &Late{Op: op(i), Memory: id, Seen: first.Seen, Mine: first.Mine}
+					if err := asLate(s, sent, made.Add(skew), start.AddDate(0, 0, 1), step); err != nil || sent.Outcome != LateApplied {
+						t.Fatalf("%d번째 서버: %q %v", i, sent.Outcome, err)
+					}
+				}
+				theirs, mine := seenNow(t, s), seenNow(t, ahead)
+				if len(theirs) != len(mine) {
+					t.Fatalf("서버의 기억 %d, 사본 %d", len(theirs), len(mine))
+				}
+				for id, m := range mine {
+					shifted := func(at, was int64) int64 {
+						if at == 0 || at == was { // 없거나 서버에서 받은 날
+							return at
+						}
+						return at + skew.Milliseconds()
+					}
+					want := m.Content
+					want.ReviewDue, want.ExpiresAt = shifted(want.ReviewDue, base[id].ReviewDue), shifted(want.ExpiresAt, base[id].ExpiresAt)
+					if !reflect.DeepEqual(theirs[id].Content, want) {
+						t.Errorf("서버 %+v\n바랐던 것 %+v", theirs[id].Content, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// seedOf는 id가 정해진 기억을 하나 넣는다.
+func seedOf(t *testing.T, s *Store, id string) {
+	t.Helper()
+	if err := asLate(s, &Late{Op: "l-0000000000ff", Memory: id}, s.Now(), s.Now(), saveBy(lateSave("받은 기억", "본문", ""))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// copyOf는 s의 지금을 담은 다른 파일의 저장소다: 끊기기 직전까지 받은 컴퓨터의 사본이다.
+func copyOf(t *testing.T, s *Store, c *clock) *Store {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	path := filepath.Join(t.TempDir(), "copy.db")
+	if _, err := s.DB().Exec(`VACUUM INTO ?`, path); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { out.Close() })
+	out.Now, out.LocalFiles = c.now, true
+	return out
+}
+
+// 확인의 때는 늦은 쪽이 서고, 주기는 이 쓰기의 것이 선다. 되돌리기는 그 줄 뒤에 남이 확인했을 때만 늦은 쪽을 둔다.
+func TestLate_남의_확인이_이르든_늦든_늦은_확인에_내_주기를_더한다(t *testing.T) {
+	body := "새 본문"
+	day := func(c *clock, n int) time.Time { return c.t.AddDate(0, 0, n) }
+	for name, write := range map[string]func(id string) func(*Store) error{
+		"주기를 줄인 확인": func(id string) func(*Store) error {
+			return func(s *Store) error { _, _, err := s.ReviewedWith(id, 7, ai); return err }
+		},
+		"주기를 줄인 고침": func(id string) func(*Store) error {
+			return updateBy(UpdateInput{ID: id, Body: &body, ReviewAfterDays: 7})
+		},
+	} {
+		for _, c2 := range []struct{ mine, theirs, want int }{{1, 10, 10}, {10, 1, 10}} {
+			t.Run(fmt.Sprintf("%s/내 것 %d일 남의 것 %d일", name, c2.mine, c2.theirs), func(t *testing.T) {
+				s, c := newTestStore(t)
+				start := *c
+				m, _ := savedAs(t, s, lateSave("기억", "본문", ""))
+				seen := seenNow(t, s)
+				c.t = day(&start, c2.theirs)
+				if _, err := s.Reviewed(m.ID, ai); err != nil {
+					t.Fatal(err)
+				}
+				if err := asLate(s, &Late{Op: lateOp, Seen: seen}, day(&start, c2.mine), day(&start, 20), write(m.ID)); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := mustGet(t, s, m.ID).ReviewAt, day(&start, c2.want).UnixMilli()+7*dayMs; got != want {
+					t.Fatalf("재검토일 %d, 바랐던 것 %d", got, want)
+				}
+			})
+		}
+	}
+	for name, again := range map[string]bool{"남이 뒤에 확인함": true, "아무도 확인하지 않음": false} {
+		t.Run("되돌리기/"+name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			start := *c
+			in := lateSave("기억", "본문", "")
+			m, _ := savedAs(t, s, in)
+			was := m.ReviewAt
+			c.t = day(&start, 1)
+			_, change, err := s.ReviewedWith(m.ID, 100, ai)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := seenNow(t, s)
+			if again { // 같은 글의 다시 저장은 버전을 올리지 않아 되돌리기를 막지 않는다
+				c.t = day(&start, 10)
+				savedAs(t, s, in)
+				was = c.t.UnixMilli() + DefaultReviewDays*dayMs
+			}
+			if err := asLate(s, &Late{Op: lateOp, Seen: seen}, day(&start, 2), day(&start, 20), func(s *Store) error { _, err := s.Revert(change, ai); return err }); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustGet(t, s, m.ID).ReviewAt; got != was {
+				t.Fatalf("재검토일 %d, 바랐던 것 %d", got, was)
+			}
+		})
+	}
+}
+
+// Content의 칸마다 그 칸만 바꾼 남의 고침이다. 칸이 늘면 여기에 줄을 더해, 그 칸을 견주는지 정한다.
+func TestLate_남이_칸_하나만_바꿔도_갈라진_것이고_시계의_칸은_아니다(t *testing.T) {
+	columns := map[string]struct {
+		set     string
+		applied bool // 시계에서 나온 값이라 견주지 않는다
+	}{
+		"Kind": {set: `kind='lesson'`}, "Scope": {set: `scope='product:app'`}, "Project": {set: `project='다른 폴더'`}, "Topic": {set: `topic='다른 주제'`},
+		"State": {set: `state='removed'`}, "SupersededBy": {set: `superseded_by='m-00000000000b'`}, "StaleReason": {set: `stale_reason='남의 까닭'`},
+		"Title": {set: `title='남의 제목'`}, "Body": {set: `body='남의 본문'`}, "Retention": {set: `retention='durable'`},
+		"Tags": {set: `tags='["남의 태그"]'`}, "Aliases": {set: `aliases='["남의 별칭"]'`}, "Tools": {set: `tools='["Bash"]'`},
+		"Pinned": {set: `pinned=1`}, "ReviewDays": {set: `review_days=30`},
+		"ReviewDue": {set: `review_at=review_at+1`, applied: true}, "ExpiresAt": {set: `expires_at=expires_at+1`, applied: true},
+	}
+	fields := reflect.TypeFor[Content]()
+	for i := range fields.NumField() {
+		if _, ok := columns[fields.Field(i).Name]; !ok {
+			t.Errorf("%s를 바꾼 남의 고침이 표에 없다", fields.Field(i).Name)
+		}
+	}
+	for name, column := range columns {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			m, _ := savedAs(t, s, lateSave("기억", "본문", ""))
+			seen := seenNow(t, s)
+			if _, err := s.DB().Exec(`UPDATE memories SET `+column.set+` WHERE id=?`, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			now, was := reflect.ValueOf(seenNow(t, s)[m.ID].Content), reflect.ValueOf(seen[m.ID].Content)
+			for i := range fields.NumField() {
+				if same := reflect.DeepEqual(now.Field(i).Interface(), was.Field(i).Interface()); same == (fields.Field(i).Name == name) {
+					t.Fatalf("%s만 바뀌어야 한다: %s %v → %v", name, fields.Field(i).Name, was.Field(i), now.Field(i))
+				}
+			}
+			tags, want := []string{"내 태그"}, LateUnseen
+			if column.applied {
+				want = LateApplied
+			}
+			l := &Late{Op: lateOp, Seen: seen}
+			if err := asLate(s, l, c.t.Add(time.Hour), c.t.Add(time.Hour), updateBy(UpdateInput{ID: m.ID, Tags: &tags})); l.Outcome != want || (err == nil) != column.applied {
+				t.Fatalf("%q %v", l.Outcome, err)
+			}
+		})
+	}
+}
+
+// 시계를 읽을 때마다 때가 흐른다: 늦은 쓰기가 아니면 키의 때는 그 쓰기가 기억에 적은 때와 같은 값이다.
+func TestLate_없으면_키의_때는_기억의_고친_때다(t *testing.T) {
+	s, c := newTestStore(t)
+	s.Now = func() time.Time { c.t = c.t.Add(time.Millisecond); return c.t }
+	in, body := lateSave("기억", "본문", ""), "새 본문"
+	in.Idem = &Idem{Key: "새 저장", Hash: "h"}
+	m, _ := savedAs(t, s, in)
+	at := map[string]int64{"새 저장": m.UpdatedAt}
+	in.Body, in.Idem = "다시 저장한 본문", &Idem{Key: "같은 제목", Hash: "h"}
+	m, _ = savedAs(t, s, in)
+	at["같은 제목"] = m.UpdatedAt
+	m, _, err := s.UpdateWith(UpdateInput{ID: m.ID, Body: &body, Who: ai, Idem: &Idem{Key: "고침", Hash: "h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at["고침"] = m.UpdatedAt
+	for key, want := range at {
+		if r, ok := saveRequestOf(t, s, key); !ok || r.At != want {
+			t.Errorf("%s의 때 %d, 기억의 고친 때 %d", key, r.At, want)
+		}
 	}
 }
 
@@ -690,13 +930,13 @@ func TestLate_첫_실행이_채운_바탕과_결과로_서버에서_적용된다
 				t.Fatalf("첫 실행 %q %v", first.Outcome, err)
 			}
 			if kase.victim != "" {
-				if b, ok := first.Seen[kase.victim]; !ok && k.name != "키와 연결이 있는 저장" || ok && (b.At != was[kase.victim].At || !sameWritten(b.Content, was[kase.victim].Content, true) || b.ReviewDue != was[kase.victim].ReviewDue) {
+				if b, ok := first.Seen[kase.victim]; !ok && k.name != "키와 연결이 있는 저장" || ok && (b.At != was[kase.victim].At || !sameWritten(b.Content, was[kase.victim].Content) || b.ReviewDue != was[kase.victim].ReviewDue) {
 					t.Fatalf("바탕 %+v, 쓰기 앞 %+v", b, was[kase.victim])
 				}
 			}
 			now := seenNow(t, ahead)
 			for id, mine := range first.Mine {
-				if !sameWritten(mine, now[id].Content, true) {
+				if !sameWritten(mine, now[id].Content) {
 					t.Fatalf("결과 %s %+v, 지금 %+v", id, mine, now[id])
 				}
 			}
@@ -896,20 +1136,26 @@ func TestLate_SavesOver는_저장이_실제로_건드릴_기억을_준다(t *tes
 		Source: Source{Kind: SourceQuote, Excerpt: "사용자의 말"}, Who: ai})
 	seat, _ := savedAs(t, s, lateSave("포트의 값", "본문", "포트"))
 	named, _ := savedAs(t, s, lateSave("지목할 값", "본문", "지목"))
+	page := lateSave("믿을 수 없는 글", "본문", "포트") // 같은 주제여도 자리를 차지하지 않아 나란히 있다
+	page.Source.Trust = TrustUntrusted
+	beside, _ := savedAs(t, s, page)
 	with := func(in SaveInput, f func(*SaveInput)) SaveInput { f(&in); return in }
 	for name, c2 := range map[string]struct {
 		in   SaveInput
 		want []string
 	}{
-		"아무것도 아닌 새 기억":  {lateSave("새 제목", "본문", ""), nil},
-		"같은 제목":         {lateSave("같은  제목", "다른 글", ""), []string{quote.ID}},
-		"같은 주제":         {lateSave("새 제목", "본문", " 포트 "), []string{seat.ID}},
-		"같은 주제의 휘발":     {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Retention = RetentionVolatile }), nil},
-		"다른 종류 무리":      {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Kind = KindLesson }), nil},
-		"믿을 수 없는 출처":    {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Source.Trust = TrustUntrusted }), nil},
-		"믿을 수 없는 같은 제목": {with(lateSave("같은 제목", "다른 글", ""), func(in *SaveInput) { in.Source.Trust = TrustUntrusted }), nil},
-		"지목과 주제":        {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Supersedes = []string{named.ID} }), []string{named.ID, seat.ID}},
-		"주제를 지은 결정":     {with(lateSave("포트", "본문", ""), func(in *SaveInput) { in.Kind = KindDecision }), nil},
+		"아무것도 아닌 새 기억":      {lateSave("새 제목", "본문", ""), nil},
+		"같은 제목":             {lateSave("같은  제목", "다른 글", ""), []string{quote.ID}},
+		"같은 주제":             {lateSave("새 제목", "본문", " 포트 "), []string{seat.ID}},
+		"같은 주제의 휘발":         {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Retention = RetentionVolatile }), nil},
+		"다른 종류 무리":          {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Kind = KindLesson }), nil},
+		"믿을 수 없는 출처":        {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Source.Trust = TrustUntrusted }), nil},
+		"믿을 수 없는 같은 제목":     {with(lateSave("같은 제목", "다른 글", ""), func(in *SaveInput) { in.Source.Trust = TrustUntrusted }), nil},
+		"지목과 주제":            {with(lateSave("새 제목", "본문", "포트"), func(in *SaveInput) { in.Supersedes = []string{named.ID} }), []string{named.ID, seat.ID}},
+		"믿는 글이 되는 같은 제목":    {lateSave("믿을 수 없는 글", "새 본문", ""), []string{beside.ID, seat.ID}},
+		"여전히 믿을 수 없는 같은 제목": {with(lateSave("믿을 수 없는 글", "새 본문", ""), func(in *SaveInput) { in.Source.Trust = TrustUntrusted }), []string{beside.ID}},
+		"붙일 것 없는 출처의 같은 제목": {with(lateSave("믿을 수 없는 글", "새 본문", ""), func(in *SaveInput) { in.Source = Source{Kind: SourceWork} }), []string{beside.ID}},
+		"주제를 지은 결정":         {with(lateSave("포트", "본문", ""), func(in *SaveInput) { in.Kind = KindDecision }), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := dumpOf(t, s, lateTables...)
@@ -945,6 +1191,85 @@ func TestLate_SavesOver는_저장이_실제로_건드릴_기억을_준다(t *tes
 				t.Fatalf("저장이 건드린 것 %v, SavesOver %v", touched, got)
 			}
 		})
+	}
+}
+
+// 저장의 종류가 늘어도, 실제로 건드린 기억은 모두 SavesOver가 준 것이어야 한다.
+func TestLate_SavesOver는_어떤_저장이든_건드린_기억을_모두_품는다(t *testing.T) {
+	titles, topics := []string{"사용자의 값", "AI의 값", "믿을 수 없는 값", "휘발 값", "새 값"}, []string{"", "포트", "다른 주제"}
+	trusts := []string{"", TrustUntrusted, TrustSystem}
+	for _, title := range titles {
+		s, c := newTestStore(t)
+		owner := lateSave("사용자의 값", "본문", "포트")
+		owner.Source, owner.Pin = Source{Kind: SourceQuote, Excerpt: "사용자의 말"}, true
+		savedAs(t, s, owner)
+		savedAs(t, s, lateSave("AI의 값", "본문", "다른 주제"))
+		for _, topic := range topics[1:] {
+			in := lateSave("믿을 수 없는 값", "본문 "+topic, topic)
+			in.Source.Trust = TrustUntrusted
+			savedAs(t, s, in)
+		}
+		in := lateSave("휘발 값", "본문", "포트")
+		in.Retention = RetentionVolatile
+		savedAs(t, s, in)
+		named, _ := savedAs(t, s, lateSave("지목할 값", "본문", "지목"))
+		for _, topic := range topics {
+			for _, body := range []string{"", "본문", "새 본문"} {
+				for _, trust := range trusts {
+					for _, kind := range []string{SourceSession, SourceWork, SourceQuote} {
+						for _, retention := range []string{"", RetentionVolatile} {
+							for _, names := range [][]string{nil, {named.ID}} {
+								in := lateSave(title, body, topic)
+								in.Source, in.Retention, in.Supersedes = Source{Kind: kind, Trust: trust}, retention, names
+								if kind != SourceWork {
+									in.Source.Ref, in.Source.Excerpt = "s", "말"
+								}
+								got, err := s.SavesOver(in)
+								if err != nil {
+									t.Fatal(err)
+								}
+								l := &Late{Op: lateOp, First: true}
+								errUndo := errors.New("견주고 되돌린다")
+								s.Room = func(int64) error { return errUndo } // 커밋 바로 앞에서 되돌려 DB 하나로 모두 본다
+								var touched []string
+								err = asLate(s, l, c.t.Add(time.Hour), c.t.Add(time.Hour), func(s *Store) error {
+									return s.changeTx(func(tx *sql.Tx) error {
+										given, err := in.prepare()
+										if err != nil {
+											return err
+										}
+										cs := beginChange(tx)
+										defer cs.close(tx)
+										_, rep, err := s.saveTx(tx, in, given)
+										if err != nil {
+											return err
+										}
+										change, who := in.ledgerChange()
+										if err := rep.finish(s, tx, cs, change, who); err != nil {
+											return err
+										}
+										if err := l.run.collect(); err != nil {
+											return err
+										}
+										touched = slices.Clone(l.run.order)
+										return nil
+									})
+								})
+								s.Room = nil
+								if !errors.Is(err, errUndo) {
+									t.Fatalf("%+v: %v", in, err)
+								}
+								for _, id := range touched {
+									if !slices.Contains(got, id) {
+										t.Errorf("저장 %q 본문 %q 주제 %q 출처 %s/%s 등급 %q: 건드린 %s가 SavesOver %v에 없다", title, body, topic, kind, retention, trust, mustGet(t, s, id).Title, got)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

@@ -323,14 +323,15 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 		if m.State != StateCurrent {
 			return i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 		}
+		now := s.nowMs()
+		confirmed := s.late(tx).confirmed(m, now)
 		if days != 0 {
 			m.ReviewDays = days
 		}
 		if m.ReviewDays <= 0 {
 			m.ReviewDays = DefaultReviewDays
 		}
-		now := s.nowMs()
-		m.ReviewAt = s.late(tx).reviewAt(id, m.ReviewAt, now+int64(m.ReviewDays)*dayMs)
+		m.ReviewAt = confirmed + int64(m.ReviewDays)*dayMs
 		m.Version++
 		m.UpdatedAt = now
 		reason := "재검토함"
