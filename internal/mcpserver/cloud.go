@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,12 +19,15 @@ import (
 //   - 새 기억: 적용 대상(appliesTo)을 사람이 클라우드에 두기로 골랐으면 클라우드, 아니면 이 기기.
 //   - 고침과 되돌리기: 그 기억이나 변경이 있는 곳. 고른 것이 그새 달라졌어도 옮기지 않는다.
 //
-// 클라우드로 가는 쓰기는 서버가 판정하고 적는다. 닿지 못하면 오류이고, 이 기기에 대신 적지 않는다: 어디에 있는지 모르는 기억이
-// 생기지 않게 한다. 비밀값 검사는 보내기 전에 이 기기가 한다.
+// 클라우드로 가는 쓰기는 서버가 판정하고 적는다. 닿지 못하면 이 컴퓨터의 보낼 목록에 남기고 성공으로 답한다(MemoryOut.Unsent). 이
+// 기기의 DB에 대신 적지 않는다: 어디에 있는지 모르는 기억이 생기지 않게 한다. 비밀값 검사는 보내기 전에 이 기기가 한다.
 
 // Cloud is the account's space on a server, as this device reaches it.
 type Cloud struct {
-	DB     string // 사본
+	DB string // 사본
+	// Open opens what this device reads of the space: the replica with the writes that wait to be sent. nil: DB alone. Its
+	// results are those of memory.OpenRead.
+	Open   func() (*memory.Store, memory.SchemaInfo, error)
 	Device string // 서버가 준 기기 id. 원격이 없는 폴더의 기억을 다른 기기의 것과 가른다
 	Name   string // 사람과 AI에게 보일 서버의 이름
 	// Takes says whether new memories of a scope go to the space. nil: none do.
@@ -31,7 +35,8 @@ type Cloud struct {
 	// LearnSkips says of a session's folder scope whether what is saved there goes to the space, so that the learning
 	// cleanup, which writes on this device only, leaves the session out. nil: none.
 	LearnSkips func(scope string) bool
-	// Send runs a write tool in the space and brings the replica up to it. nil: the space is only read.
+	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
+	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)
 	// Sync brings the replica up to date.
 	Sync func() error
@@ -96,8 +101,16 @@ func (h handlers) cloud() *space {
 	return sp
 }
 
+// View opens what this device reads of the space (Open, DB).
+func (c Cloud) View() (*memory.Store, memory.SchemaInfo, error) {
+	if c.Open != nil {
+		return c.Open()
+	}
+	return memory.OpenRead(c.DB)
+}
+
 func (sp *space) open(local *memory.Store) {
-	s, info, err := memory.OpenRead(sp.DB)
+	s, info, err := sp.View()
 	if err != nil {
 		return
 	}
@@ -273,8 +286,8 @@ func (h handlers) pointsThere(sp *space, ids []string) error {
 	return nil
 }
 
-// cloudSave sends a save that passed this device's checks (si, from in) to the space.
-func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut, error) {
+// cloudSave sends a save that passed this device's checks (si, from in) to the space. hash is saveHash of the call as it came.
+func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput, hash string) (SaveOut, error) {
 	if err := h.linksIn(sp, append(linkIDs(in.Links), in.Supersedes...)); err != nil {
 		return SaveOut{}, err
 	}
@@ -285,7 +298,7 @@ func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut,
 	in.ReviewAfterDays, in.Source = si.ReviewAfterDays, maskSource(in.Source)
 	there := si
 	there.Scope, there.Project = place.ToDevice(si.Scope, si.Project, sp.Device)
-	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, ArgsHash: saveHash(in), Save: &there, Folder: h.folderFor(si.Scope, si.Project)}
+	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, ArgsHash: hash, Save: &there, Folder: h.folderFor(si.Scope, si.Project)}
 	if si.Source.Rechecked || si.Source.Hash != "" {
 		req.Evidence = &Evidence{Rechecked: si.Source.Rechecked, Hash: si.Source.Hash}
 	}
@@ -325,6 +338,7 @@ func (h handlers) cloudUpdate(sp *space, in UpdateIn) (MemoryOut, error) {
 		return MemoryOut{}, err
 	}
 	in.Reason = memory.MaskSecrets(in.Reason)
+	rewrites := h.dated(&in, before)
 	req := Sending{Name: "memory_update"}
 	var warns []string
 	if in.Scope != "" || in.AppliesTo != "" {
@@ -341,8 +355,40 @@ func (h handlers) cloudUpdate(sp *space, in UpdateIn) (MemoryOut, error) {
 	if err := h.send(sp, req, &out); err != nil {
 		return MemoryOut{}, err
 	}
-	out.Space, out.Warnings = SpaceCloud, join(warns, out.Warnings)
+	out.Space, out.Warnings, out.Rewrites = SpaceCloud, join(warns, out.Warnings), join(rewrites, out.Rewrites)
 	return out, nil
+}
+
+// dated turns the relative times of the title and body that in gives the memory before into dates, as a save does: the server
+// may get the edit on another day. It gives what it turned (MemoryOut.Rewrites).
+func (h handlers) dated(in *UpdateIn, before memory.Memory) []string {
+	texts := memory.SaveInput{Kind: before.Kind}
+	if in.Kind != nil {
+		texts.Kind = *in.Kind
+	}
+	if in.Title != nil {
+		texts.Title = *in.Title
+	}
+	if in.Body != nil {
+		texts.Body = *in.Body
+	}
+	for _, src := range before.Sources { // 옮겨 적은 사용자의 말은 그대로 둔다
+		if src.Kind == memory.SourceQuote {
+			texts.Source = memory.Source{Kind: src.Kind, Excerpt: src.Excerpt}
+			break
+		}
+	}
+	notes, err := memory.Screen(&texts, h.s.Now())
+	if err != nil { // 받지 않을 글인지는 서버가 말한다
+		return nil
+	}
+	if in.Title != nil {
+		in.Title = &texts.Title
+	}
+	if in.Body != nil {
+		in.Body = &texts.Body
+	}
+	return notes
 }
 
 // join is a and then what b adds to it.
@@ -357,21 +403,47 @@ func join(a, b []string) []string {
 
 // cloudRevert undoes a change or a session's changes in the space. The changes of a session may be on both sides: the
 // server's go first, since they are the ones that may not be reached, and this device's follow.
-func (h handlers) cloudRevert(sp *space, in RevertIn) (memory.RevertResult, error) {
-	var out memory.RevertResult
+func (h handlers) cloudRevert(sp *space, in RevertIn) (RevertOut, error) {
+	var out RevertOut
 	err := h.send(sp, Sending{Name: "memory_revert", Args: in}, &out)
 	return out, err
 }
 
-// revertBoth is cloudRevert and then the same session on this device.
-func (h handlers) revertBoth(sp *space, session string) (memory.RevertResult, error) {
+// errTried ends a revert that was only tried.
+var errTried = errors.New("tried")
+
+// tryRevert says why the session cannot be reverted on this device, nil when it can. Nothing is changed.
+func (h handlers) tryRevert(session string) error {
+	room := h.s.Room
+	defer func() { h.s.Room = room }()
+	h.s.Room = func(used int64) error { // 쓸 것을 다 쓴 뒤, 커밋하기 전에 묻는 곳이다
+		if room != nil {
+			if err := room(used); err != nil {
+				return err
+			}
+		}
+		return errTried
+	}
+	_, err := h.s.RevertSession(session, h.o.who("", ""))
+	if errors.Is(err, errTried) {
+		return nil
+	}
+	return err
+}
+
+// revertBoth is cloudRevert and then the same session on this device. This device's part is tried first, so that the two are
+// done together or not at all: only what changes here in between can still come between them.
+func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
+	if err := h.tryRevert(session); err != nil {
+		return RevertOut{}, err
+	}
 	res, err := h.cloudRevert(sp, RevertIn{Session: session})
 	if err != nil {
 		return res, err
 	}
 	mine, err := h.s.RevertSession(session, h.o.who("", ""))
 	if err != nil {
-		return memory.RevertResult{}, fmt.Errorf("%s: %w", i18n.T("cloud.err.half_reverted", strings.Join(res.Changes, ", ")), err)
+		return RevertOut{}, fmt.Errorf("%s: %w", i18n.T("cloud.err.half_reverted", strings.Join(res.Changes, ", ")), err)
 	}
 	res.Changes = append(res.Changes, mine.Changes...)
 	res.Reverted = append(res.Reverted, mine.Reverted...)

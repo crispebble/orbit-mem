@@ -692,12 +692,12 @@ func TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다(t *tes
 			case k < 15 && len(changes) > 0:
 				back := len(changes) - 1 - rng.IntN(min(len(changes), 4))
 				what = fmt.Sprint("되돌리기 ", back)
-				var did memory.RevertResult
+				var did mcpserver.RevertOut
 				did, err = tl.Revert(mcpserver.RevertIn{Change: changes[back]})
 				change = did.ChangeID
 			default:
 				what = "세션 되돌리기"
-				var did memory.RevertResult
+				var did mcpserver.RevertOut
 				did, err = tl.Revert(mcpserver.RevertIn{Session: "s-1"})
 				change = did.ChangeID
 			}

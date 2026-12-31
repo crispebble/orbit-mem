@@ -42,7 +42,7 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	}
 	defer s.Close()
 	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
-	var res memory.RevertResult
+	var res mcpserver.RevertOut
 	if session != "" {
 		res, err = t.Revert(mcpserver.RevertIn{Session: session})
 	} else if t.ChangeInCloud(pos[0]) {
@@ -53,7 +53,7 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	} else {
 		var d memory.DecideResult
 		if d, err = s.RevertChange(pos[0], who, note); err == nil {
-			res = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
+			res.RevertResult = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
 		}
 	}
 	if err != nil {
@@ -66,7 +66,15 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	for _, d := range res.PinDropped {
 		fmt.Fprintln(a.stdout, i18n.T("cli.revert.pin_dropped", d.Memory, d.Reason))
 	}
+	a.tellUnsent(res.Unsent)
 	return nil
+}
+
+// tellUnsent tells of a write that is not at the server yet (mcpserver.MemoryOut.Unsent), nothing of any other.
+func (a *app) tellUnsent(text string) {
+	if text != "" {
+		fmt.Fprintln(a.stdout, text)
+	}
 }
 
 func cmdRestore(a *app, args []string) error {
@@ -100,6 +108,7 @@ func cmdRestore(a *app, args []string) error {
 		for _, w := range out.Warnings {
 			fmt.Fprintln(a.stdout, w)
 		}
+		a.tellUnsent(out.Unsent)
 		return nil
 	}
 	res, err := s.RestoreVersion(pos[0], version, memory.Who{Actor: actorOf("", memory.ActorUser)})
