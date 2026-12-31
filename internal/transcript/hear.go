@@ -341,17 +341,18 @@ func blocks(m *message) []block {
 	return bs
 }
 
-// hostModel is the model of an assistant line the host wrote itself: what it puts in when a session is opened again, or an error
-// of the service. No one said it.
+// hostModel is the model of an assistant line the host wrote itself. A text in one is the host's: what it puts in when a session is
+// opened again, or an error of the service. A tool call in one is real: it ran inside another call (REPL).
 const hostModel = "<synthetic>"
 
 // answered are the pieces of a line in which the assistant spoke (a text) or worked (a tool call); none for any other line.
 func answered(e *entry) []block {
-	if e.Type != "assistant" || e.IsSidechain || e.Message == nil || e.Message.Model == hostModel {
+	if e.Type != "assistant" || e.IsSidechain || e.Message == nil {
 		return nil
 	}
 	return slices.DeleteFunc(blocks(e.Message), func(b block) bool {
-		return b.Type != "tool_use" && (b.Type != "text" || strings.TrimSpace(b.Text) == "")
+		spoke := b.Type == "text" && e.Message.Model != hostModel && strings.TrimSpace(b.Text) != ""
+		return b.Type != "tool_use" && !spoke
 	})
 }
 

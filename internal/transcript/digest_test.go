@@ -381,6 +381,19 @@ func TestDigest_다시_열_때_붙은_줄은_답이_아니다(t *testing.T) {
 	wantTurns(t, digestOf(t, s, memory.LearnWindow{}), "U: 말", "A: 답", "U: 이어 한 말")
 }
 
+// ranInside is the line the host writes at minute m for a tool call that ran inside another one (REPL): a real call, in a line of
+// the host's own.
+func ranInside(name, path string, m int) []byte {
+	at, _ := minute(m)
+	return line(map[string]any{"type": "assistant", "isVirtual": true, "ranByToolUseId": "tu", "timestamp": at, "message": map[string]any{"role": "assistant", "model": "<synthetic>",
+		"content": []any{map[string]any{"type": "text", "text": "호스트가 적은 글"}, map[string]any{"type": "tool_use", "id": "in", "name": name, "input": map[string]any{"file_path": path}}}}})
+}
+
+func TestDigest_다른_도구_안에서_실행한_호출도_실린다(t *testing.T) {
+	s, _ := record(t, said("고쳐 줘", 1), tool1("REPL", "/w/run.js", 2), ranInside("Edit", "/w/config.go", 3))
+	wantTurns(t, digestOf(t, s, memory.LearnWindow{}), "U: 고쳐 줘", "T: REPL: /w/run.js", "T: Edit: /w/config.go")
+}
+
 // 근거의 때는 끝으로 삼은 시각까지 사람이나 AI가 마지막으로 말한 줄의 것이다. 말이 아닌 줄은 언제 붙어도 때를 옮기지 않는다.
 func TestSpokeAt_끝까지의_마지막_말의_때다(t *testing.T) {
 	system := func(m int) []byte {
@@ -414,6 +427,7 @@ func TestSpokeAt_끝까지의_마지막_말의_때다(t *testing.T) {
 		want  int64
 	}{
 		"세션을 다시 열기만 했다":          {append([][]byte{said("말", 1), answer1("답", 2)}, reopened(5)...), ms(2)},
+		"다른 도구 안에서 실행한 호출로 끝난다":  {append([][]byte{said("말", 1), tool1("REPL", "/w/run.js", 2), ranInside("Edit", "/w/config.go", 3)}, reopened(5)...), ms(3)},
 		"생각만 적힌 줄이 붙었다":          {[][]byte{said("말", 1), answer1("답", 2), thinking(5)}, ms(2)},
 		"사람의 말로 끝난다":             {[][]byte{answer1("답", 1), said("말", 2)}, ms(2)},
 		"답으로 끝난다":                {[][]byte{said("말", 1), answer1("답", 2)}, ms(2)},
