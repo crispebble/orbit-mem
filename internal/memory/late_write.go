@@ -458,8 +458,8 @@ func (j *judging) editTx(id string) error {
 	default:
 		next.StaleReason = ""
 	}
-	// 다시 저장한 글도 현재값이 되지 못하면 고친 글이 진 것과 같다.
-	lost, where := v.KeepMine || restates && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
+	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
+	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
 		if !lost {
 			next.Trust = higherTrust(next.Trust, src.Trust)
@@ -474,9 +474,10 @@ func (j *judging) editTx(id string) error {
 			lost = true
 		}
 	}
+	said := next.ID // 이 쓰기의 출처가 말하는 글을 지닌 기억
 	if lost && where == "" && next.State != StateCurrent {
 		if heir, err := heirTx(tx, next); err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), mine) {
-			lost = false // 대체한 기억이 이미 이 글이다
+			lost, said = false, heir.ID // 대체한 기억이 이미 이 글이다
 		} else if err != nil && !missing(err) {
 			return err
 		}
@@ -506,30 +507,26 @@ func (j *judging) editTx(id string) error {
 
 	next.Version = now.Version + 1
 	if lost {
-		k := keptText{holder: now.ID, where: where, text: mine, note: base}
-		k.note.Lost = next.Version // 기억의 글이 진 글과 같으면 출처를 기억에 붙이고, 그것과 함께 아래에서 적는 버전이다
-		if !holds {
-			if err := j.keepLostTx(now, mine, common); err != nil {
-				return err
-			}
-			next.Version++
-		}
-		j.kept, j.out.lost = append(j.kept, k), true
-	}
-	attached := (!lost || holds) && slices.ContainsFunc(w.srcs, Source.points)
-	if attached {
-		for _, src := range w.srcs {
-			next.Trust = higherTrust(next.Trust, src.Trust)
-			if err := addSourceTx(tx, next.ID, src, j.now); err != nil {
-				return err
-			}
-		}
-	}
-	if restates && !lost {
-		if err := recordSightingTx(tx, next.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
+		if err := j.keepLostTx(now, mine, common); err != nil {
 			return err
 		}
+		k := keptText{holder: now.ID, where: where, text: mine, note: base}
+		k.note.Lost = next.Version
+		next.Version++
+		j.kept, j.out.lost = append(j.kept, k), true
+	} else {
+		for _, src := range w.srcs {
+			if err := addSourceTx(tx, said, src, j.now); err != nil {
+				return err
+			}
+		}
+		if restates {
+			if err := recordSightingTx(tx, said, w.save.Session, w.save.day(j.s), j.now); err != nil {
+				return err
+			}
+		}
 	}
+	attached := !lost && said == next.ID && slices.ContainsFunc(w.srcs, Source.points)
 	changed := !sameContent(now, next) || next.Pinned != now.Pinned || next.Retention != now.Retention || next.ExpiresAt != now.ExpiresAt
 	restated := edited && SameText(mine, ContentOf(now)) && j.now > times.TextAt
 	switch {
@@ -557,7 +554,7 @@ func (j *judging) editTx(id string) error {
 			return err
 		}
 	default:
-		j.nothing = v.Drop
+		j.nothing = v.Drop && !restates
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
