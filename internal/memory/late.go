@@ -46,6 +46,9 @@ type Late struct {
 	Mine map[string]Content
 	// Splits are the open marks of split texts the writer was shown at the time.
 	Splits []string
+	// Undone are the ledger lines the write undid there, filled by the store with First: a session revert undoes these and no
+	// others, as the session may have written on since (RevertSession).
+	Undone []string
 	// Made is when the write was made on the clock of the computer that wrote it (Unix ms), the clock the end dates in Mine
 	// come from; 0 says that it is the same as that of Store.Now.
 	Made int64
@@ -349,7 +352,12 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 	}
 	l.Notes, l.Touched = ran.notes, ran.ids(l.Named)
 	if l.First {
-		l.Seen, l.Mine = ran.was, mine
+		l.Seen, l.Mine, l.Undone = ran.was, mine, nil
+		for _, c := range ran.lines {
+			if c.RevertOf != "" {
+				l.Undone = append(l.Undone, c.RevertOf)
+			}
+		}
 	}
 	return nil
 }

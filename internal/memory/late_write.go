@@ -459,6 +459,15 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	l.run.knew(now.ID, lostBase{note: base, unseen: unseen})
+	if w.undoes {
+		// 되돌리면 서는 글은 되돌린 줄이 여기서 밀어낸 글이다. 쓴 쪽의 답은 남의 글을 모른 채 공통 글일 수 있다.
+		if text, ok, err := j.undoneTextTx(id, now); err != nil {
+			return err
+		} else if ok {
+			seen.Title, seen.Body, mine.Title, mine.Body = now.Title, now.Body, text.Title, text.Body
+			told, edited = mine, !SameText(mine, seen.Content)
+		}
+	}
 
 	// 시계에서 나온 값은 바꾼 것만 이 시계로 옮긴다. 주기가 없는 것과 기본 주기는 같다.
 	if reviewPeriod(mine.ReviewDays) == reviewPeriod(seen.ReviewDays) {
@@ -475,7 +484,7 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
-	if now.State == StateSuperseded && j.replaced(now.SupersededBy) && j.now > times.StateAt {
+	if now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt {
 		// 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 	}
@@ -627,7 +636,7 @@ func (j *judging) editTx(id string) error {
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다. 되돌리기는 표시된 두 글을 보고 고른 것이 아니다.
-	if mayOver && !w.undoes && (edited || confirmed && (w.looked || restates)) {
+	if mayOver && !w.undoes && (edited || confirmed && (w.looked || w.save != nil)) {
 		how := splitReviewed
 		if edited {
 			how = splitEdited

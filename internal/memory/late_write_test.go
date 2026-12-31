@@ -96,7 +96,7 @@ func (p *offlinePC) writes(after time.Duration, memory string, named []string, r
 func (w *apart) send(op *offlineWrite) *Late {
 	w.t.Helper()
 	w.c.t = w.c.t.Add(time.Second)
-	l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Made: op.made.UnixMilli()}
+	l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Undone: op.late.Undone, Made: op.made.UnixMilli()}
 	made := MadeAt(w.c.t.UnixMilli(), w.c.t.Add(op.pc.skew).UnixMilli(), op.made.UnixMilli(), l.Seen)
 	op.err = asLate(w.server, l, time.UnixMilli(made), w.c.t, op.run)
 	soundStore(w.t, w.server)
