@@ -6,17 +6,31 @@ import "slices"
 // DB도 지금 시각도 읽지 않고 받은 값만 본다.
 
 // Content is the values of a memory that two writers can change. Judge and Carry treat them as bundles that change
-// together: the text (Title, Body), the place (Kind, Scope, Project, Topic), the state (State, SupersededBy), the
-// pin (Pinned), the review cadence (ReviewDays, Retention), the review date (ReviewDue) and the three sets (Tags,
-// Aliases, Tools).
+// together: the text (Title, Body), the place (Kind, Scope, Project, Topic), the state (State, SupersededBy, with
+// StaleReason following it), the pin (Pinned), the review cadence (ReviewDays, Retention, ExpiresAt), the review
+// date (ReviewDue) and the three sets (Tags, Aliases, Tools).
+//
+// The JSON names are those of Memory. The list of writes waiting to be sent and the server requests carry this form.
 type Content struct {
-	Kind, Scope, Project, Topic, State, SupersededBy, Title, Body, Retention string
-	Tags, Aliases, Tools                                                     []string
-	Pinned                                                                   bool
-	ReviewDays                                                               int
+	Kind         string   `json:"kind,omitempty"`
+	Scope        string   `json:"scope,omitempty"`
+	Project      string   `json:"project,omitempty"`
+	Topic        string   `json:"topic,omitempty"`
+	State        string   `json:"state,omitempty"`
+	SupersededBy string   `json:"supersededBy,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Body         string   `json:"body,omitempty"`
+	Retention    string   `json:"retention,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Tools        []string `json:"tools,omitempty"`
+	Pinned       bool     `json:"pinned,omitempty"`
+	ReviewDays   int      `json:"reviewDays,omitempty"`
 	// ReviewDue is Memory.ReviewAt, the review date (Unix ms, 0 when there is none). Standing.ReviewAt is another
 	// thing: when the review bundle took its value.
-	ReviewDue int64
+	ReviewDue   int64  `json:"reviewDue,omitempty"`
+	ExpiresAt   int64  `json:"expiresAt,omitempty"`
+	StaleReason string `json:"staleReason,omitempty"`
 }
 
 // Standing is the memory as the server holds it now, with the time (Unix ms) each bundle took the value it has.
@@ -51,68 +65,89 @@ type Verdict struct {
 // Basis is a memory as a writer saw it, and At, when it was last changed (Unix ms, as the server gave it).
 type Basis struct {
 	Content
-	At int64
+	At int64 `json:"at,omitempty"`
 }
 
-// Judge decides what a memory holds after a write made on base reaches a server that holds now. mine is base with
-// the write applied, madeAt (Unix ms, on the server's clock) is when it was written, and mayOverwrite is what the
-// write rules say of its source: false makes a text that differs from the server's lose whatever its time.
+// Edit is one side's write: Content is the memory the writer saw with the write applied.
+type Edit struct {
+	Content
+	// At is when it was written (Unix ms, on the server's clock).
+	At int64
+	// Restates says the write saved the memory again or restored an earlier version of it. It can bring back a
+	// removed memory even when the text is the one the writer saw, and it is not an edit of the text: a text the
+	// server's side changed stays.
+	Restates bool
+	// MayOverwrite is what the write rules say of the write's source: false makes a text that differs from the
+	// server's lose whatever its time, and brings nothing back.
+	MayOverwrite bool
+}
+
+// Judge decides what a memory holds after mine, a write made on base, reaches a server that holds now.
 //
 // A bundle one side alone changed takes that side's value. A bundle both changed takes the later one, the server's
 // at the same time; the sets take both sides' additions and removals. A memory replaced by a new one stays
-// replaced. A memory the server removed comes back only by a later edit of the title or the body (not one removed
-// by its days running out) or by the writer's own later change of its state.
+// replaced. A memory the server removed comes back by a later edit of the title or the body, a later save or
+// restore (Edit.Restates) or the writer's own later change of its state; one removed by its days running out comes
+// back only by the last of these.
 //
 // Judge sees one memory. A memory that is forgotten or missing, and two memories that meet (the same topic or
 // title), are the caller's to settle. The arguments are not changed.
-func Judge(base Content, now Standing, mine Content, madeAt int64, mayOverwrite bool) Verdict {
+func Judge(base Content, now Standing, edit Edit) Verdict {
+	mine := edit.Content
 	mineText, theirsText := !SameText(mine, base), !SameText(now.Content, base)
 	mineMoved, theirsMoved := stateBundle(mine) != stateBundle(base), stateBundle(now.Content) != stateBundle(base)
 
-	state := stateBundle(now.Content)
+	// stateFrom은 상태를 정한 쪽이다. 치운 까닭은 그쪽의 것을 따라간다.
+	stateFrom, revived := now.Content, false
 	switch {
 	case mineMoved && theirsMoved:
-		if madeAt > now.StateAt {
-			state = stateBundle(mine)
+		if edit.At > now.StateAt {
+			stateFrom = mine
 		}
 	case mineMoved:
 		// 내가 치운 뒤에(또는 같은 때에) 남이 글을 고쳤으면 치움이 밀린다. 대체는 때를 따지지 않는다.
-		if !(mine.State == StateRemoved && theirsText && madeAt <= now.TextAt) {
-			state = stateBundle(mine)
+		if !(mine.State == StateRemoved && theirsText && edit.At <= now.TextAt) {
+			stateFrom = mine
 		}
 	case theirsMoved:
 		// 새 기억이 대체한 것(superseded)은 옛 글을 나중에 고쳐도 되살리지 않는다. 옛 글의 오타 고침이 새로 정한
-		// 값을 밀어내면 안 된다.
-		if now.State == StateRemoved && !now.Expired && mineText && mayOverwrite && madeAt > now.StateAt {
-			state = stateValues{state: StateCurrent}
-		}
+		// 값을 밀어내면 안 된다. 현재값으로 보고 쓴 것만 되살린다.
+		revived = now.State == StateRemoved && !now.Expired && mine.State == StateCurrent && (mineText || edit.Restates) &&
+			edit.MayOverwrite && edit.At > now.StateAt
+	}
+	state := stateBundle(stateFrom)
+	if revived {
+		state = stateValues{state: StateCurrent}
 	}
 
 	out := mine
-	out.State, out.SupersededBy = state.state, state.by
+	out.State, out.SupersededBy, out.StaleReason = state.state, state.by, stateFrom.StaleReason
+	if out.State == StateCurrent {
+		out.StaleReason = ""
+	}
 
 	// 남이 치우거나 대체했고 그대로 두면, 내 글은 그 기억에 쓰지 않고 이력으로 간다.
 	putAway := theirsMoved && state == stateBundle(now.Content) && now.State != StateCurrent
 	takeMine := false
 	switch {
-	case putAway || !mayOverwrite:
+	case putAway || !edit.MayOverwrite:
 	case !mineText:
 		// 뜻은 같고 띄어쓰기만 고친 것은, 남이 글에 손대지 않았을 때만 적용한다.
 		takeMine = now.Title == base.Title && now.Body == base.Body
 	case !theirsText:
 		takeMine = true
 	case !SameText(mine, now.Content):
-		takeMine = madeAt > now.TextAt
+		takeMine = edit.At > now.TextAt
 	}
 	if !takeMine {
 		out.Title, out.Body = now.Title, now.Body
 	}
 
-	place := threeWay(placeBundle(base), placeBundle(now.Content), placeBundle(mine), madeAt > now.PlaceAt)
+	place := threeWay(placeBundle(base), placeBundle(now.Content), placeBundle(mine), edit.At > now.PlaceAt)
 	out.Kind, out.Scope, out.Project, out.Topic = place.kind, place.scope, place.project, place.topic
-	out.Pinned = threeWay(base.Pinned, now.Pinned, mine.Pinned, madeAt > now.PinAt)
-	cadence := threeWay(cadenceBundle(base), cadenceBundle(now.Content), cadenceBundle(mine), madeAt > now.ReviewAt)
-	out.ReviewDays, out.Retention = cadence.days, cadence.retention
+	out.Pinned = threeWay(base.Pinned, now.Pinned, mine.Pinned, edit.At > now.PinAt)
+	cadence := threeWay(cadenceBundle(base), cadenceBundle(now.Content), cadenceBundle(mine), edit.At > now.ReviewAt)
+	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
 
 	// 확인은 확인한 글이 남는 글일 때만 센다. 둘 다 확인했으면 재검토일은 뒤로 가지 않는다.
 	drop := false
@@ -145,7 +180,7 @@ func ContentOf(m Memory) Content {
 		Kind: m.Kind, Scope: m.Scope, Project: m.Project, Topic: m.Topic, State: m.State, SupersededBy: m.SupersededBy,
 		Title: m.Title, Body: m.Body, Retention: m.Retention,
 		Tags: slices.Clone(m.Tags), Aliases: slices.Clone(m.Aliases), Tools: slices.Clone(m.Tools),
-		Pinned: m.Pinned, ReviewDays: m.ReviewDays, ReviewDue: m.ReviewAt,
+		Pinned: m.Pinned, ReviewDays: m.ReviewDays, ReviewDue: m.ReviewAt, ExpiresAt: m.ExpiresAt, StaleReason: m.StaleReason,
 	}
 }
 
@@ -168,13 +203,13 @@ func Carry(seen, before, after Content) Content {
 		out.Kind, out.Scope, out.Project, out.Topic = after.Kind, after.Scope, after.Project, after.Topic
 	}
 	if stateBundle(before) != stateBundle(after) {
-		out.State, out.SupersededBy = after.State, after.SupersededBy
+		out.State, out.SupersededBy, out.StaleReason = after.State, after.SupersededBy, after.StaleReason
 	}
 	if before.Pinned != after.Pinned {
 		out.Pinned = after.Pinned
 	}
 	if cadenceBundle(before) != cadenceBundle(after) {
-		out.ReviewDays, out.Retention = after.ReviewDays, after.Retention
+		out.ReviewDays, out.Retention, out.ExpiresAt = after.ReviewDays, after.Retention, after.ExpiresAt
 	}
 	if before.ReviewDue != after.ReviewDue {
 		out.ReviewDue = after.ReviewDue
@@ -196,9 +231,12 @@ func placeBundle(c Content) placeValues { return placeValues{c.Kind, c.Scope, c.
 type cadenceValues struct {
 	days      int
 	retention string
+	expiresAt int64
 }
 
-func cadenceBundle(c Content) cadenceValues { return cadenceValues{c.ReviewDays, c.Retention} }
+func cadenceBundle(c Content) cadenceValues {
+	return cadenceValues{c.ReviewDays, c.Retention, c.ExpiresAt}
+}
 
 // threeWay is the value of a bundle: the side that alone changed it from base, else mine when it is the later
 // one and theirs when it is not.
