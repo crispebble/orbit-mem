@@ -19,4 +19,9 @@ func TestChanges_정리가_아무것도_쓰지_않은_기억은_바뀐_것이_�
 	if got := PickChanges([]LedgerEntry{line(3, []string{"k-1"})}, now, PickOptions{}); len(got) != 1 {
 		t.Errorf("연결을 바꾼 줄은 지금처럼 말한다: %+v", got)
 	}
+	sourced := line(3, nil)
+	sourced.Before.SourceIDs = []string{"s-1"}
+	if got := PickChanges([]LedgerEntry{sourced}, now, PickOptions{}); len(got) != 1 {
+		t.Errorf("출처를 붙인 줄은 지금처럼 말한다: %+v", got)
+	}
 }
