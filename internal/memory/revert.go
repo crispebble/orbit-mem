@@ -836,7 +836,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	if len(res.Reverted) == 0 {
 		return nothing
 	}
-	return nil
+	return closeUndoneSplitsTx(tx, set, s.recordedAt(s.nowMs()))
 }
 
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
@@ -896,9 +896,6 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 	}
 	changed, err := s.undoTx(tx, cs, e, reason, left)
 	if err != nil {
-		return err
-	}
-	if err := closeUndoneSplitsTx(tx, e, s.recordedAt(s.nowMs())); err != nil {
 		return err
 	}
 	if passes && file == nil && cs.empty() {

@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -590,5 +591,104 @@ func TestLate_되돌려_거둔_글은_쓴_쪽이_못_봤어도_표시하지_않�
 				t.Errorf("열린 표시 %q", got)
 			}
 		})
+	}
+}
+
+// 되돌린 줄이 밀어낸 남의 글이 다시 서지 못했으면, 그 표시는 그 글이 있는 곳을 가리키는 하나뿐인 자취다.
+func TestLate_되돌려도_다시_서지_못한_남의_글의_표시는_열린_채다(t *testing.T) {
+	const theirs = "A의 글"
+	revert := func(line string, session bool) func(*Store) error {
+		if session {
+			return revertingSession("s-1")
+		}
+		return reverting(line)
+	}
+	for _, session := range []bool{false, true} {
+		how := map[bool]string{false: "한 줄", true: "세션"}[session]
+		// 합쳐 적는 길: 그새 온 글이 남는다
+		t.Run("늦은 "+how, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 3)
+			a := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, theirs))
+			b := w.pcs[1].writes(h11, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("B의 글")}))
+			undo := w.pcs[1].writes(h12, "", []string{oldID}, revert(b.late.Op, session))
+			last := w.pcs[2].writes(h13, "", []string{oldID}, bodyEdit(oldID, "C의 글"))
+			c.t = c.t.Add(24 * time.Hour)
+			for _, op := range []*offlineWrite{a, b, last, undo} {
+				w.mustSend(op)
+			}
+			bodyIs(oldID, "C의 글")(t, s)
+			if got := lostTexts(t, s); !slices.Contains(got, oldID+": "+theirs+" < 바탕") {
+				t.Errorf("열린 표시 %q, 닫힌 까닭 %q", got, resolutions(t, s))
+			}
+		})
+		// 보통의 길: 되돌린 줄이 밀어냈던 글이 다시 선다
+		t.Run("바로 "+how, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 2)
+			a := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, theirs))
+			b := w.pcs[1].writes(h11, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("B의 글")}))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(a)
+			w.mustSend(b)
+			if err := revert(b.late.Op, session)(s); err != nil {
+				t.Fatal(err)
+			}
+			bodyIs(oldID, theirs)(t, s)
+			if got := lostTexts(t, s); len(got) != 0 {
+				t.Errorf("다시 선 글의 열린 표시 %q", got)
+			}
+		})
+	}
+}
+
+// 사용자의 말이 어긋남을 풀며 밀어낸 남의 글은 다른 기억의 것이라, 되돌려 다시 서도 표시가 달린 기억의 글과는 다르다.
+func TestRevert_다른_기억에서_다시_선_글의_표시도_닫힌다(t *testing.T) {
+	s, c := newTestStore(t)
+	neu, old := openPair(t, s)
+	w := goOffline(t, s, c, 2)
+	mine := w.pcs[0].writes(h12, "", []string{neu.ID}, updateBy(quoteEdit(neu)))
+	theirs := w.pcs[1].writes(h11, "", []string{old.ID}, bodyEdit(old.ID, "남이 고친 옛 규칙"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	w.mustSend(mine)
+	if got := resolutions(t, s); !slices.Equal(got, []string{""}) {
+		t.Fatalf("표시 %q", got)
+	}
+	lines, err := s.Ledger(LedgerFilter{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(lines, func(e LedgerEntry) bool { return e.Notes[NoteSplits] != nil })
+	if err := reverting(lines[i].ID)(s); err != nil {
+		t.Fatal(err)
+	}
+	all(bodyIs(old.ID, "남이 고친 옛 규칙"), bodyIs(neu.ID, neu.Body))(t, s)
+	if got := resolutions(t, s); !slices.Equal(got, []string{splitReverted}) {
+		t.Errorf("표시 %q", got)
+	}
+}
+
+// 자리에서 밀려난 남의 기억을 쓴 쪽이 몰라 되돌리기가 세우지 못했으면, 표시만이 그 글을 가리킨다.
+func TestLate_되돌려도_자리를_못_찾은_기억의_표시는_열린_채다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "옮긴 글", "주제 하나"))
+	w := goOffline(t, s, c, 2)
+	to := "주제 둘"
+	a := w.pcs[0].writes(h10, aID, nil, saveBy(fact("A 값", "A의 글", to)))
+	move := w.pcs[1].writes(h11, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Topic: &to}))
+	undo := w.pcs[1].writes(h12, "", []string{oldID}, reverting(move.late.Op))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(a)
+	w.mustSend(move)
+	if err := tagEdit(oldID, "남의 태그")(s); err != nil {
+		t.Fatal(err)
+	}
+	w.mustSend(undo)
+	stateIs(aID, StateSuperseded, oldID)(t, s)
+	if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], oldID+": A의 글 < ") {
+		t.Errorf("표시 %q", got)
 	}
 }

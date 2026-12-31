@@ -83,11 +83,6 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 				if err := j.undoTextsTx(p.about); err != nil {
 					return err
 				}
-				for _, e := range p.about {
-					if err := closeUndoneSplitsTx(tx, e, s.recordedAt(j.now)); err != nil {
-						return err
-					}
-				}
 			}
 			c := first
 			if e.ID != "" {
@@ -115,7 +110,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return err
 		}
 	}
-	return nil
+	return closeUndoneSplitsTx(tx, p.about, s.recordedAt(j.now))
 }
 
 // undoTextsTx writes the memories of Late.Mine that the lines read are about: those the revert put away, those it left
