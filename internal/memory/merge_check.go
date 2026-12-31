@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 )
@@ -21,9 +22,9 @@ import (
 // not come back, though lost still has it.
 //
 // The values are numbers, dates, web addresses, file paths, ids (a letter, a hyphen and hex digits, or a UUID) and code words
-// (what stands in backticks, and English words with a digit, an underscore, a dot or a capital inside). Thousands commas, the
-// notation of a date, a year only one side gives and a slash at the end of an address make no difference. The meaning of the
-// texts is not looked at.
+// (what stands in backticks, each line of a fenced block, and English words with a digit, an underscore, a dot or a capital inside). Thousands commas, the
+// notation of a date, a year only one side gives, a slash at the end of an address and the numbers of a list make no difference.
+// The meaning of the texts is not looked at.
 func MergeKeeps(base, now, lost, merged string) error {
 	was, have, other, got := valuesIn(base), valuesIn(now), valuesIn(lost), valuesIn(merged)
 	missing := have.without(got.has)
@@ -86,30 +87,57 @@ func (vs textValues) String() string {
 	return strings.Join(names, ", ")
 }
 
-// 값의 꼴은 ASCII로만 본다: 뒤에 붙은 조사가 주소나 경로에 딸려 들어가지 않는다.
+// 값의 꼴은 ASCII로만 본다: 뒤에 붙은 조사가 주소에 딸려 들어가지 않는다. 경로만 한글을 받고, 끝에 붙은 한글은 뗀다(pathIn).
 var (
 	valueThousands = regexp.MustCompile(`\d{1,3}(?:,\d{3})+`)
 	valueBackticks = regexp.MustCompile("`([^`\n]+)`")
 	valueURL       = regexp.MustCompile("https?://[!-~]+")
 	valueID        = regexp.MustCompile(`\b(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[a-z]-[0-9a-f]{6,})\b`)
-	valuePath      = regexp.MustCompile(`[~\w.@%+-]*(?:/[~\w.@%+-]+)+`)
+	valuePath      = regexp.MustCompile(`(?:[~\w.@%+-]+|[\p{Hangul}\w.@%+-]+)?(?:/[\p{Hangul}~\w.@%+-]+)+`)
 	valueKoreanDay = regexp.MustCompile(`(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일`)
 	valueDay       = regexp.MustCompile(`(?:(\d{4})-)?(\d{1,2})-(\d{1,2})`)
 	valueWord      = regexp.MustCompile(`\w[\w.]*`)
+	listNumber     = regexp.MustCompile(`(?m)^[ \t]*\d{1,2}[.)][ \t]+`)
 )
 
 // valuesIn are the values of text.
-func valuesIn(text string) (out textValues) {
-	text = withoutThousands(text)
-	for _, m := range valueBackticks.FindAllStringSubmatch(text, -1) {
-		// 안의 글 전체가 다른 값 하나면(수, 경로) 역따옴표가 없는 것과 같은 값이다. 그 값은 아래에서 찾는다.
-		inside := strings.Join(strings.Fields(m[1]), " ")
+func valuesIn(text string) textValues {
+	prose, code := withoutBlocks(withoutThousands(text))
+	out, _ := plainValues(strings.ReplaceAll(listNumber.ReplaceAllString(prose, "")+"\n"+strings.Join(code, "\n"), "`", " "))
+	for _, m := range valueBackticks.FindAllStringSubmatch(prose, -1) {
+		code = append(code, m[1])
+	}
+	for _, c := range code {
+		// 안의 글 전체가 다른 값 하나면(수, 경로) 역따옴표가 없는 것과 같은 값이다. 그 값은 위에서 찾았다.
+		inside := strings.Join(strings.Fields(c), " ")
 		if in, rest := plainValues(inside); inside != "" && (len(in) != 1 || strings.Trim(rest, " /.-") != "") {
 			out = append(out, textValue{text: inside})
 		}
 	}
-	plain, _ := plainValues(strings.ReplaceAll(text, "`", " "))
-	return append(out, plain...)
+	return out
+}
+
+// withoutBlocks takes the fenced blocks out of text and gives the lines inside them. The line that opens one goes with it: it may
+// name a language, which is no value. One that is not closed goes on to the end.
+func withoutBlocks(text string) (prose string, code []string) {
+	var left []string
+	fence := "" // 지금 블록을 연 역따옴표들
+	for line := range strings.SplitSeq(text, "\n") {
+		bare := strings.TrimSpace(line)
+		rest := strings.TrimLeft(bare, "`")
+		ticks := bare[:len(bare)-len(rest)]
+		switch {
+		case fence == "" && len(ticks) >= 3 && !strings.Contains(rest, "`"):
+			fence = ticks
+		case fence == "":
+			left = append(left, line)
+		case len(ticks) >= len(fence) && rest == "":
+			fence = ""
+		default:
+			code = append(code, line)
+		}
+	}
+	return strings.Join(left, "\n"), code
 }
 
 // plainValues are the values of text without a look at its backticks, and rest what is left of it beside them. What one form
@@ -153,10 +181,8 @@ func plainValues(text string) (out textValues, rest string) {
 	})
 	take(valueID, func(_ []int, s string) (textValue, bool) { return as(s) })
 	take(valuePath, func(_ []int, s string) (textValue, bool) {
-		if !strings.ContainsFunc(s, isASCIILetter) { // 「24/7」은 수 둘이다
-			return textValue{}, false
-		}
-		return as(strings.TrimRight(s, "."))
+		s = pathIn(s)
+		return textValue{text: s}, s != ""
 	})
 	take(valueKoreanDay, day)
 	take(valueDay, day)
@@ -171,6 +197,18 @@ func plainValues(text string) (out textValues, rest string) {
 		return textValue{text: s}, isCodeWord(s)
 	})
 	return out, text
+}
+
+// pathIn is the path in s, "" when it is none: 「24/7」 is two numbers and 「읽기/쓰기」 two words.
+//
+// 끝의 한글은 조사일 수 있어 뗀다. 한글뿐인 끝 토막은 이름과 조사를 가를 수 없어 통째로 빠지고, 그 앞까지만 값이다.
+func pathIn(s string) string {
+	s = strings.TrimRightFunc(strings.TrimRight(s, "."), func(r rune) bool { return unicode.Is(unicode.Hangul, r) })
+	s = strings.TrimRight(s, "./")
+	if !strings.Contains(s, "/") || !strings.HasPrefix(s, "~/") && !strings.ContainsFunc(s, isASCIILetter) {
+		return ""
+	}
+	return s
 }
 
 // withoutThousands is text with the commas inside its numbers gone.
