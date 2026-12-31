@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/crispebble/orbit-mem/internal/cloud"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -252,6 +254,15 @@ func cmdExport(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
+	var unsent []string // 서버에 아직 없는 기억(--cloud)
+	for _, m := range ms {
+		if s.Unsent(m.ID) {
+			unsent = append(unsent, m.ID)
+		}
+	}
+	if len(unsent) > 0 { // 내보낸 줄의 꼴은 바꾸지 않는다
+		fmt.Fprintln(a.stderr, i18n.T("cli.export.unsent", strings.Join(unsent, ", ")))
+	}
 	var where string
 	switch *format {
 	case "jsonl":
@@ -279,7 +290,7 @@ func cmdExport(a *app, args []string) error {
 		if where == "" {
 			where = "orbit-mem-export-" + time.Now().Format("20060102")
 		}
-		if err := exportMarkdown(where, ms); err != nil {
+		if err := exportMarkdown(where, ms, unsent...); err != nil {
 			return err
 		}
 	}
@@ -291,7 +302,7 @@ func cmdExport(a *app, args []string) error {
 }
 
 // exportMarkdown writes one <id>.md per memory and an index.md into dir.
-func exportMarkdown(dir string, ms []memory.Memory) error {
+func exportMarkdown(dir string, ms []memory.Memory, unsent ...string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -301,6 +312,9 @@ func exportMarkdown(dir string, ms []memory.Memory) error {
 		var b strings.Builder
 		fmt.Fprintf(&b, "# %s\n\n", m.Title)
 		fmt.Fprintf(&b, "- id: %s\n- kind: %s\n- state: %s\n- scope: %s\n", m.ID, m.Kind, m.State, m.Scope)
+		if slices.Contains(unsent, m.ID) {
+			fmt.Fprintf(&b, "- %s\n", i18n.T("cli.unsent_mark"))
+		}
 		if m.Project != "" {
 			fmt.Fprintf(&b, "- project: %s\n", m.Project)
 		}
@@ -530,27 +544,84 @@ func cmdForget(a *app, args []string) error {
 	if wantJSON {
 		preview = a.stderr
 	}
-	fmt.Fprintln(preview, i18n.T("cli.forget.plan", len(ids)))
+	var lines []string
 	var mine, theirs []string // 이 기기의 것과 클라우드의 것
+	asked := map[string]bool{}
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
+		asked[id] = true
 		if m, err := s.Get(id); err == nil {
-			fmt.Fprintln(preview, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+			lines = append(lines, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
 		} else if t.InCloud(id) {
 			title := ""
 			if got, err := t.Get(mcpserver.GetIn{IDs: []string{id}}); err == nil {
 				title = got.Items[0].Title
 			}
-			fmt.Fprintln(preview, i18n.T("cli.forget.item_cloud", id, oneLine(title, 100)))
+			lines = append(lines, i18n.T("cli.forget.item_cloud", id, oneLine(title, 100)))
 			theirs = append(theirs, id)
 			continue
 		} else {
-			fmt.Fprintln(preview, i18n.T("cli.forget.item_missing", id))
+			lines = append(lines, i18n.T("cli.forget.item_missing", id))
 		}
 		mine = append(mine, id)
 	}
-	if len(theirs) > 0 { // 지우지 못할 것을 확인해 달라고 묻지 않는다
-		if err := mustWrite(context.Background(), cloudDir()); err != nil {
+	// 글이 같아 함께 지워지는 것도 묻기 전에 보인다.
+	also := func(from *memory.Store, set []string, say func(id, title string) string) ([]string, error) {
+		all, err := from.ForgetSet(set)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range all {
+			if asked[id] {
+				continue
+			}
+			if m, err := from.Get(id); err == nil {
+				lines = append(lines, say(id, oneLine(m.Title, 100)))
+			}
+		}
+		return all, nil
+	}
+	if len(mine) > 0 {
+		if _, err := also(s, mine, func(id, title string) string { return i18n.T("cli.forget.item_same", id, title) }); err != nil {
+			return err
+		}
+	}
+	d := cloudDir()
+	var plan cloud.ForgetPlan
+	if len(theirs) > 0 {
+		all := theirs
+		if replica, end := t.Space(); replica != nil {
+			all, err = also(replica, theirs, func(id, title string) string { return i18n.T("cli.forget.item_same_cloud", id, title) })
+			end()
+			if err != nil {
+				return err
+			}
+		}
+		if plan, err = d.PlanForget(all); err != nil {
+			return err
+		}
+		if len(plan.Unsure) > 0 { // 지금 보내 보면 알 수 있다
+			ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
+			_, _ = d.Drain(ctx, cloudAskWait)
+			cancel()
+			if plan, err = d.PlanForget(all); err != nil {
+				return err
+			}
+			if len(plan.Unsure) > 0 {
+				return i18n.Errorf("cli.forget.unsure", strings.Join(plan.Unsure, ", "))
+			}
+		}
+		// 서버에는 사람이 가리킨 것만 보낸다: 함께 지울 것은 서버가 넓힌다.
+		if named := slices.DeleteFunc(slices.Clone(plan.Server), func(id string) bool { return !asked[id] }); len(named) > 0 {
+			plan.Server = named
+		}
+	}
+	fmt.Fprintln(preview, i18n.T("cli.forget.plan", len(lines)))
+	for _, line := range lines {
+		fmt.Fprintln(preview, line)
+	}
+	if len(plan.Server) > 0 { // 지우지 못할 것을 확인해 달라고 묻지 않는다
+		if err := mustWrite(context.Background(), d); err != nil {
 			return err
 		}
 	}
@@ -568,12 +639,18 @@ func cmdForget(a *app, args []string) error {
 		}
 	}
 	var res memory.ForgetResult
-	if len(theirs) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 실패하면 아무것도 지우지 않은 것이다
-		out, err := cloudDir().Forget(theirs, *reason, strings.TrimSpace(*quote))
+	if len(plan.Server) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 실패하면 아무것도 지우지 않은 것이다
+		out, err := d.Forget(plan.Server, *reason, strings.TrimSpace(*quote))
 		if err != nil {
 			return err
 		}
 		res.Forgotten, res.Touched = out.Forgotten, out.Touched
+	}
+	if local := slices.DeleteFunc(slices.Clone(plan.Local), func(id string) bool { return slices.Contains(res.Forgotten, id) }); len(local) > 0 {
+		if err := d.DropUnsent(local); err != nil {
+			return err
+		}
+		res.Forgotten = append(res.Forgotten, local...)
 	}
 	if len(mine) > 0 {
 		out, err := s.Forget(memory.ForgetInput{

@@ -63,6 +63,9 @@ func cmdWhy(a *app, args []string) error {
 	}
 	d := inject.Diagnose(s, cfg, inject.DiagnoseInput{ID: pos[0], Folder: folder, Prompt: strings.Join(pos[1:], " "), Host: *host, Session: *session,
 		Options: inject.Options{Meaning: packSearcher(func() (config.Config, error) { return cfg, nil })}})
+	if s.Unsent(d.MemoryID) {
+		d.Notes = append(d.Notes, inject.Note{Code: "unsent"})
+	}
 	if *asJSON || !isTerminal(a.stdout) {
 		return a.json(d)
 	}
@@ -106,7 +109,7 @@ func whyStage(name string) string {
 
 // whyKeys maps each diagnosis code to its message; the arguments fill it in order.
 var whyKeys = map[string]string{
-	"not_found": "cli.why.not_found", "hidden": "cli.why.hidden", "stale": "cli.why.stale", "stored": "cli.why.stored",
+	"unsent": "cli.unsent_mark", "not_found": "cli.why.not_found", "hidden": "cli.why.hidden", "stale": "cli.why.stale", "stored": "cli.why.stored",
 	"eligible": "cli.why.eligible", "session_rule": "cli.why.session_rule", "out_of_scope": "cli.why.out_of_scope", "journal": "cli.why.journal",
 	"expired": "cli.why.expired", "held_for_review": "cli.why.held_for_review", "superseded": "cli.why.superseded", "in_bundle": "cli.why.in_bundle", "not_in_bundle": "cli.why.not_in_bundle",
 	"no_prompt": "cli.why.no_prompt", "weak_match": "cli.why.weak_match", "matched": "cli.why.matched", "candidate": "cli.why.candidate", "candidate_miss": "cli.why.candidate_miss", "candidate_off": "cli.why.candidate_off",

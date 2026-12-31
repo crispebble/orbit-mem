@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1385,4 +1386,262 @@ func parse(col sql.NullString, v any) error {
 		return nil
 	}
 	return json.Unmarshal([]byte(col.String), v)
+}
+
+// Unsent is one write that the server does not have, as a person is told about it.
+type Unsent struct {
+	Number int64  `json:"number"`
+	At     int64  `json:"at"`     // when it was written (Unix ms)
+	Action string `json:"action"` // save, edit, remove, restore, pin, unpin, reviewed, link, revert or learn
+	Memory string `json:"memory,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Body   string `json:"body,omitempty"`
+	// Refused says that the server turned it down, for Why; otherwise it waits to be sent.
+	Refused bool   `json:"refused"`
+	Why     string `json:"why,omitempty"`
+}
+
+// UnsentWrites are the writes of this connection that wait or were turned down, in the order they were written.
+func (d Dir) UnsentWrites() ([]Unsent, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return nil, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	lines, err := w.List(a.Device, StateWaiting, StateRefused)
+	if err != nil {
+		return nil, err
+	}
+	st, info, err := d.OpenView()
+	if err == nil {
+		defer st.Close()
+		if info.State != memory.SchemaOK {
+			st = nil
+		}
+	} else {
+		st = nil // 제목을 읽을 곳이 없다: 줄에 있는 것만 보인다
+	}
+	var out []Unsent
+	for _, q := range lines {
+		text := textOf(q)
+		u := Unsent{Number: q.Seq, At: q.MadeAt, Action: actionOf(q), Memory: cmp.Or(q.Subject, q.Memory), Title: text.Title, Body: text.Body,
+			Refused: q.State == StateRefused, Why: q.Why}
+		if u.Title == "" {
+			u.Title = q.Seen[u.Memory].Content.Title
+		}
+		if u.Title == "" && st != nil && u.Memory != "" {
+			if m, err := st.Get(u.Memory); err == nil {
+				u.Title = m.Title
+			}
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// actionOf is the Unsent.Action of a line.
+func actionOf(q Queued) string {
+	if q.Kind == KindLearn {
+		return "learn"
+	}
+	var call struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(q.Request, &call)
+	switch call.Name {
+	case "memory_save":
+		return "save"
+	case "memory_revert":
+		return "revert"
+	}
+	switch action := updateOf(q).Action; action {
+	case "":
+		return "edit"
+	default:
+		return action
+	}
+}
+
+// RetryRefused has the refused writes of this connection wait to be sent again. retried are those that do, stays those the
+// server cannot be asked about again.
+func (d Dir) RetryRefused() (retried, stays []Unsent, err error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return nil, nil, err
+	}
+	before, err := d.UnsentWrites()
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer w.Close()
+	if _, err := w.Retry(a.Device); err != nil {
+		return nil, nil, err
+	}
+	now, err := w.List(a.Device, StateRefused)
+	if err != nil {
+		return nil, nil, err
+	}
+	refused := map[int64]bool{}
+	for _, q := range now {
+		refused[q.Seq] = true
+	}
+	for _, u := range before {
+		switch {
+		case !u.Refused:
+		case refused[u.Number]:
+			stays = append(stays, u)
+		default:
+			retried = append(retried, u)
+		}
+	}
+	return retried, stays, nil
+}
+
+// Reach is how the writes of this connection stand with the server.
+type Reach struct {
+	// Away says that the server was last found out of reach, LastReached when it last answered (Unix ms, 0 never).
+	Away        bool
+	LastReached int64
+	Counts      Counts
+	// NoWrites says that the server gives its memories but does not know how to take writes: it has not been upgraded.
+	NoWrites bool
+}
+
+// Reached reads how the writes of this connection stand.
+func (d Dir) Reached() (Reach, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok {
+		return Reach{}, err
+	}
+	st := d.State()
+	out := Reach{LastReached: st.OK}
+	if !exists(d.WaitingDB()) {
+		return out, nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return out, err
+	}
+	defer w.Close()
+	away, err := w.time(MetaAway)
+	if err != nil {
+		return out, err
+	}
+	out.Away = away != 0
+	for _, key := range []string{metaReached, metaTaken} {
+		at, err := w.time(key)
+		if err != nil {
+			return out, err
+		}
+		out.LastReached = max(out.LastReached, at)
+	}
+	if out.Counts, err = w.Count(a.Device); err != nil {
+		return out, err
+	}
+	lines, err := w.List(a.Device, StateWaiting)
+	if err != nil {
+		return out, err
+	}
+	for _, q := range lines { // 받기는 되는데 쓰기의 길만 다른 것이 답한다
+		if st.Error == "" && st.OK > 0 && q.Why == ErrNotServer.Error() {
+			out.NoWrites = true
+		}
+	}
+	return out, nil
+}
+
+// Told is what a session's start says about writes that are not on the server.
+type Told struct {
+	Refused []Unsent // turned down and not told yet
+	// Waiting are the writes made more than the given time ago that still wait, Oldest the time of the first of them.
+	Waiting int
+	Oldest  int64
+	// Dropped is how many writes were thrown away unsent because their memory was deleted for good elsewhere.
+	Dropped int
+	// Notes are what writes that were sent could not do as asked.
+	Notes []memory.LateNote
+}
+
+// Tell gives what has not been told, and marks it told: each is given to one caller, once. Waiting writes are not marked:
+// they are told as long as they wait. It makes no file.
+func (d Dir) Tell(older time.Duration) (Told, error) {
+	_, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return Told{}, err
+	}
+	writes, err := d.UnsentWrites()
+	if err != nil {
+		return Told{}, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return Told{}, err
+	}
+	defer w.Close()
+	var out Told
+	limit := w.Now().Add(-older).UnixMilli()
+	refused := map[int64]Unsent{}
+	for _, u := range writes {
+		if u.Refused {
+			refused[u.Number] = u
+		} else if u.At <= limit {
+			if out.Waiting++; out.Oldest == 0 || u.At < out.Oldest {
+				out.Oldest = u.At
+			}
+		}
+	}
+	notices, err := w.TakeNotices()
+	if err != nil {
+		return out, err
+	}
+	for _, n := range notices {
+		var args struct {
+			Seq    int64  `json:"seq"`
+			Memory string `json:"memory"`
+			Count  int    `json:"count"`
+		}
+		if json.Unmarshal(n.Args, &args) != nil {
+			continue
+		}
+		switch n.Kind {
+		case NoticeRefused:
+			if u, still := refused[args.Seq]; still {
+				out.Refused = append(out.Refused, u)
+			}
+		case NoticeDropped:
+			out.Dropped += args.Count
+		case noticeForgotten:
+			out.Dropped++
+		default:
+			out.Notes = append(out.Notes, memory.LateNote{Kind: n.Kind, Memory: args.Memory})
+		}
+	}
+	return out, nil
+}
+
+// CopyList copies the list of writes into the file to, which only the person can read. false when there is no list.
+func (d Dir) CopyList(to string) (bool, error) {
+	if !exists(d.WaitingDB()) {
+		return false, nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return false, err
+	}
+	defer w.Close()
+	next := to + ".tmp"
+	removeDB(next)
+	if err := copyDB(w.db, next); err != nil {
+		removeDB(next)
+		return false, err
+	}
+	return true, os.Rename(next, to)
 }

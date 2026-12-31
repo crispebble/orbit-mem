@@ -474,7 +474,7 @@ func TestCloudReadOnly_답을_못_받은_키는_다시_불러도_이_기기에_�
 			if n := len(c.memories(t)); n != 1 {
 				t.Errorf("서버의 기억 %d개", n)
 			}
-			runOK(t, "", "disconnect", "--drop")
+			runOK(t, "", "disconnect", "--drop", "--unsent")
 			if _, err := os.Stat(filepath.Join(string(cloudDir()), "sent.json")); !os.IsNotExist(err) {
 				t.Errorf("끊었는데 남았다: %v", err)
 			}

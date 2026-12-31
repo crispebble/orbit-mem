@@ -119,6 +119,7 @@ func cmdUpdate(a *app, args []string) (err error) {
 		}
 	case res.Updated:
 		fmt.Fprintln(a.stdout, i18n.T("cli.update.done", res.Current, res.Latest, res.Binary))
+		fmt.Fprintln(a.stdout, i18n.T("cli.update.reopen"))
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.update.up_to_date", res.Current))
 	}

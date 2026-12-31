@@ -129,9 +129,9 @@ func cmdLogin(a *app, args []string) error {
 	case err != nil:
 		return err
 	case answer.Error == "access_denied" && moving: // 모르는 연결도 이 답이다
-		return i18n.Errorf("cli.cloud.login.denied_move", was.URL)
+		return unsentKept(d, i18n.Errorf("cli.cloud.login.denied_move", was.URL))
 	case answer.Error == "access_denied" && again: // 취소, 다른 계정, 모르는 연결이 같은 답이다
-		return i18n.Errorf("cli.cloud.login.denied_again")
+		return unsentKept(d, i18n.Errorf("cli.cloud.login.denied_again"))
 	case answer.Error == "access_denied":
 		return i18n.Errorf("cli.cloud.login.denied")
 	case answer.Error != "" && answer.Name() == "": // 붙인 주소의 아무 글이나 보이지 않는다
@@ -170,7 +170,7 @@ func cmdLogin(a *app, args []string) error {
 		return i18n.Errorf("cli.cloud.err.busy")
 	// 확인하지 못한 새 토큰은 끊지 않는다: 남의 서버면 거기에는 우리 것이 없고, 같은 서버면 끊는 것이 연결을 끝낸다
 	case errors.Is(err, cloud.ErrNotSameServer):
-		return i18n.Errorf("cli.cloud.login.unverified_move", err, was.URL, address)
+		return unsentKept(d, i18n.Errorf("cli.cloud.login.unverified_move", err, was.URL, address))
 	case errors.Is(err, cloud.ErrUnchecked):
 		return i18n.Errorf("cli.cloud.login.unchecked_move", err, address)
 	case errors.Is(err, cloud.ErrNotKept) && moving:
@@ -181,7 +181,7 @@ func cmdLogin(a *app, args []string) error {
 		if rerr := (cloud.Client{URL: address, Token: kept.Token}).Revoke(trade, kept.Device); rerr != nil {
 			fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", kept.Device, rerr))
 		}
-		return err
+		return unsentKept(d, err)
 	case errors.Is(err, cloud.ErrLostAnswer) && moving:
 		return i18n.Errorf("cli.cloud.login.lost_move", err, address)
 	case errors.Is(err, cloud.ErrLostAnswer) && again: // 코드를 다시 보내지 않는다: 두 번째의 바른 쓰기는 연결을 끊는다

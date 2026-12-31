@@ -475,8 +475,25 @@ func samePath(a, b string) bool {
 // plugin and orbit-mem's own marketplace, never a catalog marketplace of the settings (its
 // other plugins stay). The data and the local plugin folder stay.
 func cmdUninstall(a *app, args []string) error {
-	if _, err := parse(a.flags("uninstall"), args); err != nil {
+	fs := a.flags("uninstall")
+	yes := fs.Bool("yes", false, i18n.T("flag.uninstall.yes"))
+	if _, err := parse(fs, args); err != nil {
 		return err
+	}
+	// 플러그인을 빼면 저절로 보내는 것이 없어진다: 보내지 못한 것이 있으면 사람에게 확인받는다.
+	left, err := cloudDir().Unsent()
+	if err != nil {
+		fmt.Fprintln(a.stderr, i18n.T("cli.uninstall.unsent_unknown", err))
+	} else if n := left.Waiting + left.Refused; n > 0 && !*yes {
+		fmt.Fprintln(a.stderr, i18n.T("cli.uninstall.unsent", n))
+		if !a.atTerminal() {
+			fmt.Fprintln(a.stderr, i18n.T("cli.uninstall.need_yes"))
+			return exitCode(1)
+		}
+		fmt.Fprint(a.stderr, i18n.T("cli.uninstall.ask"))
+		if !saidYes(a.stdin) {
+			return exitCode(1)
+		}
 	}
 	failed := false
 	h := install.FindHosts()
@@ -532,6 +549,8 @@ type doctorReport struct {
 	Update         updateStatus       `json:"update"`
 	Schema         *memory.SchemaInfo `json:"schema,omitempty"` // 기억 DB의 판과 이 실행 파일의 판(DB가 없으면 빠진다)
 	Problems       []problem          `json:"problems"`
+	// Cloud are the writes of this device that are not on the server. Absent when there are none.
+	Cloud *cloudDoctor `json:"cloud,omitempty"`
 	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
 	// MCP server). Information only: orbit-mem does not ask to turn them off.
 	OtherMemory []otherMemory `json:"otherMemory"`
@@ -541,6 +560,14 @@ type doctorReport struct {
 	// SearchPack is the optional search model pack. Absent when none is set up.
 	SearchPack *pack.Status `json:"searchPack,omitempty"`
 }
+
+type cloudDoctor struct {
+	Waiting int `json:"waiting"`
+	Refused int `json:"refused"`
+}
+
+// waitingTooLong is how old a write that waits to be sent may be before doctor calls it a problem.
+const waitingTooLong = 24 * time.Hour
 
 // updateStatus is the version part of doctor: the newest version is the cached answer of the
 // session-start hook's daily check (doctor itself never goes to the network).
@@ -750,6 +777,18 @@ func cmdDoctor(a *app, args []string) error {
 	}
 	status, wrong := packProblems(cfg)
 	rep.SearchPack, rep.Problems = status, append(rep.Problems, wrong...)
+	switch left, err := cloudDir().Unsent(); {
+	case err != nil:
+		add("cloud-list-unreadable", "orbit-mem cloud status", err)
+	case left.Waiting+left.Refused > 0:
+		rep.Cloud = &cloudDoctor{left.Waiting, left.Refused}
+		if left.Refused > 0 {
+			add("cloud-refused", "orbit-mem cloud waiting", left.Refused)
+		}
+		if left.Waiting > 0 && left.Oldest < time.Now().Add(-waitingTooLong).UnixMilli() {
+			add("cloud-waiting-old", "orbit-mem cloud sync", left.Waiting, clockOf(left.Oldest))
+		}
+	}
 	if a.wantJSON(*asJSON) {
 		return a.json(rep)
 	}
@@ -768,6 +807,9 @@ func cmdDoctor(a *app, args []string) error {
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.head", rep.Version, rep.Binary, runtime.GOOS, runtime.GOARCH, rep.Home))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.path_binary", orNone(rep.PathBinary)))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.language", i18n.Current()))
+	if c := rep.Cloud; c != nil {
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.cloud", c.Waiting, c.Refused))
+	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories", rep.Memories[memory.StateCurrent], rep.Memories[memory.StateSuperseded], rep.Memories[memory.StateRemoved], rep.Pending))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.recall", cfg.RecallMode(), cfg.PromptRecallChars(), onOff(rep.Tidy.Auto), orNone(rep.Tidy.LastDay)))
 	for _, line := range waitingLines(rep.Tidy.Retention, cfg) {
