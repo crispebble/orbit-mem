@@ -9,6 +9,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,10 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
+
+// callWait is how long one call of a write tool takes at most, with what it waits for: the server, the locks, and running the
+// write here (tests change it).
+var callWait = 4500 * time.Millisecond
 
 // writeWait is how long a person's delete waits for its answer (tests shorten it).
 var writeWait = 10 * time.Second
@@ -84,6 +89,7 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 	if out.Broken != nil {
 		return out, true
 	}
+	began := sync.OnceValue(time.Now) // 이 부름이 서버를 처음 찾은 때. 묻기, 받기, 보내기가 한 번의 부름의 시간을 나눠 쓴다
 	takes := func(c *mcpserver.Cloud, chosen Choice) {
 		c.Takes = chosen.Takes
 		// 배우기 정리는 마지막으로 안 권한을 따르고 묻지 않는다: 훅이 부르는 길이라 네트워크를 기다리지 않는다. 권한이 올랐으면
@@ -95,6 +101,7 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 	if out.ReadOnly = d.readOnly(a); out.ReadOnly { // 고른 것은 파일에 두고, 읽기 전용인 동안에는 아무것도 서버에 두지 않는다
 		takes(&out, Choice{})
 		out.Confirm = func() (mcpserver.Cloud, bool) {
+			began()
 			if d.confirm(a) {
 				return out, false
 			}
@@ -107,9 +114,17 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 		takes(&out, choice)
 	}
 	out.Sent = func(key string) error { return d.saved(a.Device, key) }
-	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) { return newSender(d).write(a, in) }
+	out.Open = d.OpenView
+	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) {
+		s := newSender(d)
+		s.until = began().Add(callWait)
+		return s.write(a, in)
+	}
 	out.Sync = func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), toolWait)
+		if d.away() { // 방금 닿지 못했다. 또 기다려도 같다
+			return ErrUnreachable
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), began().Add(toolWait))
 		defer cancel()
 		_, err := d.Sync(ctx, toolWait)
 		return err
@@ -146,15 +161,20 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// write runs a write tool in the space: the write is put in the list and sent from there. The error says what became of a
-// write that was not answered: ErrQueued has it still in the list, with any other nothing of it is left.
+// write runs a write tool in the space: the write is put in the list and sent from there. One that the server did not answer
+// stays in the list and is answered with what it does here, marked as not sent yet (unsent); after an error nothing of the
+// write is left, but for ErrUnsure, which says that it may be, and ErrQueued, which says that it is.
 func (s sender) write(a Account, in mcpserver.Sending) (json.RawMessage, error) {
 	w, err := s.open()
 	if err != nil {
 		return nil, err
 	}
 	defer w.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), toolWait)
+	if s.until.IsZero() {
+		s.until = time.Now().Add(callWait)
+	}
+	// 서버를 기다린 뒤에도 이 컴퓨터에서 돌려 볼 시간을 남긴다.
+	ctx, cancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(toolWait), s.until.Add(-aheadWait)))
 	defer cancel()
 	if in.Key != "" { // 바탕을 구하기 전에 본다: 이미 간 저장은 사본이 없어도 답한다
 		if was, ok, err := w.ByKey(a.Device, in.Key, in.ArgsHash); err != nil {
@@ -163,41 +183,361 @@ func (s sender) write(a Account, in mcpserver.Sending) (json.RawMessage, error) 
 			return s.again(ctx, a, w, was, in)
 		}
 	}
-	q, err := s.queued(ctx, a, in)
-	if err != nil {
-		return nil, err
-	}
-	size, err := bodySize(q)
-	if err != nil {
-		return nil, err
-	}
-	added, err := w.Add(q, size)
-	if errors.Is(err, ErrWaitingTooBig) {
-		return nil, tooBig(q)
-	}
+	added, err := s.put(ctx, w, a, in)
 	if err != nil {
 		return nil, err
 	}
 	if added.Existing { // 그사이 다른 프로세스가 같은 키를 넣었다
 		return s.again(ctx, a, w, added.Line, in)
 	}
-	s.pause(stopAdded)
-	return s.finish(ctx, w, added.Line)
+	return s.sendOrKeep(ctx, w, a, added.Line)
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// put adds the call in to the list. When the server has every write of a tool and is not known to be out of reach, what the
+// write leaves is the server's to say; else the write is run here first, over those that wait.
+func (s sender) put(ctx context.Context, w *WaitingList, a Account, in mcpserver.Sending) (Added, error) {
+	waits, err := w.unheld(a.Device)
+	if err != nil {
+		return Added{}, err
+	}
+	if !waits && !w.away() {
+		replica, at, err := s.replica(ctx)
+		if err != nil {
+			return Added{}, err
+		}
+		q, missing, err := s.lineOf(a, in, replica, at)
+		replica.Close()
+		if err == nil && missing {
+			// 다른 기기가 방금 만든 것일 수 있다. 없는 채로 보내면 서버에는 본 적 없는 기억이다.
+			if _, serr := s.receive(ctx, 0); serr == nil {
+				if replica, at, err = s.replica(ctx); err != nil {
+					return Added{}, err
+				}
+				q, _, err = s.lineOf(a, in, replica, at)
+				replica.Close()
+			}
+		}
+		if err != nil {
+			return Added{}, err
+		}
+		if !w.away() {
+			return s.add(w, q)
+		}
+	}
+	if s.position() == (memory.Position{}) { // 받은 것이 없으면 무엇을 고치는지 모른다
+		return Added{}, i18n.Errorf("cloud.err.unreachable_why", ErrNotSent, ErrUnreachable)
+	}
+	run, cancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(aheadWait), s.until))
+	defer cancel()
+	added, err := s.addAhead(run, w, a, in)
+	if errors.Is(err, errNoAhead) {
+		return s.addUnrun(w, a, in, err)
+	}
+	return added, err
+}
+
+// addUnrun adds the call in without running it, which why says cannot be done now: with what this device has of the memories
+// it names and may write over. An undo is refused: what it would undo cannot be told. So is, with errUnread, a write to a
+// memory that an earlier write of this device dealt with, when what is read here does not hold that one.
+func (s sender) addUnrun(w *WaitingList, a Account, in mcpserver.Sending, why error) (Added, error) {
+	if edit, ok := in.Args.(mcpserver.UpdateIn); in.Name == "memory_revert" || ok && edit.Version != 0 {
+		return Added{}, why
+	}
+	for until := earlier(time.Now().Add(aheadWait), s.until); ; time.Sleep(20 * time.Millisecond) {
+		q, err := s.unrunLine(w, a, in)
+		switch {
+		case err == nil:
+			return s.add(w, q)
+		case !errors.Is(err, errMoved):
+			return Added{}, err
+		case time.Now().Before(until):
+		case errors.Is(err, errUnread):
+			return Added{}, errUnread
+		default:
+			return Added{}, why
+		}
+	}
+}
+
+// unrunLine is the line of the call in, made on what this device reads now. It is errMoved when that is worth another look: the file
+// changed meanwhile, or another process is running a write on it.
+//
+// 부른 쪽이 읽는 것이 바탕이다. 그것이 제 앞의 쓰기를 담지 않았으면 바탕이 될 수 없다: 앞의 변경 전의 글을 본 것으로 적으면, 그 글로
+// 되돌려 고친 것은 바꾼 것이 없는 고침이 되어 사라지고, 다른 글로 고친 것은 제 글끼리 갈라진다.
+func (s sender) unrunLine(w *WaitingList, a Account, in mcpserver.Sending) (Queued, error) {
+	lines, err := w.List(a.Device, StateWaiting, StateSent) // 화면보다 먼저 읽는다: 그사이 사본에 담긴 줄은 아래에서 다시 본다
+	if err != nil {
+		return Queued{}, err
+	}
+	was, _ := s.ahead()
+	open, busy := s.OpenView, was.Rev == unfinished
+	if busy { // 줄이 아닌 쓰기가 그 파일에 있을 수 있다. 사본이 같은 자리면, 남의 글은 부른 쪽이 읽던 그대로다
+		if was.at() != s.position() {
+			return Queued{}, errMoved
+		}
+		open = func() (*memory.Store, memory.SchemaInfo, error) { return memory.OpenRead(s.DB()) }
+	}
+	st, _, err := open()
+	if err != nil {
+		return Queued{}, err
+	}
+	defer st.Close()
+	at, err := st.ReplicaPosition() // 사본의 지금 자리가 아니다: 사본이 이 화면보다 앞서 있으면, 그사이 받은 것은 본 적이 없다
+	if err != nil {
+		return Queued{}, err
+	}
+	q, _, err := s.lineOf(a, in, st, at)
+	if err != nil {
+		return Queued{}, err
+	}
+	unread, err := s.unread(lines, q, st)
+	if err != nil {
+		return Queued{}, err
+	}
+	places, err := placesHeld(st, in, q)
+	if err != nil {
+		return Queued{}, err
+	}
+	if now, _ := s.ahead(); !busy && now != was {
+		return Queued{}, errMoved
+	}
+	if unread && busy { // 그 파일이 다 되면 담겨 있을 수 있다
+		return Queued{}, errors.Join(errMoved, errUnread)
+	} else if unread {
+		return Queued{}, errUnread
+	}
+	q.Touches = append(q.Touches, places...)
+	slices.Sort(q.Touches)
+	q.Touches = slices.Compact(q.Touches)
+	q.Seen, err = s.serverTimes(q.Seen)
+	return q, err
+}
+
+// unread says whether this device made a change, before q, to a memory that q names, and st does not hold it: a line of lines, or a
+// line that went from the list, when st is older than the replica.
+//
+// 담았는지는 줄의 op로 본다. 결과를 채운 줄도 그 파일을 가리키기 전에 꺼졌으면 읽는 것에는 없다.
+func (s sender) unread(lines []Queued, q Queued, st *memory.Store) (bool, error) {
+	ops := []string{}
+	for _, l := range lines {
+		if l.Kind == KindTool && slices.ContainsFunc(l.Touches, func(id string) bool { return slices.Contains(q.Touches, id) }) {
+			ops = append(ops, l.Op)
+		}
+	}
+	if q.At != s.position() {
+		r, _, err := memory.OpenRead(s.DB())
+		if err != nil {
+			return false, err
+		}
+		defer r.Close()
+		received, err := changesBy(r, q.Device, q.Touches)
+		if err != nil {
+			return false, err
+		}
+		ops = append(ops, received...)
+	}
+	for _, op := range ops {
+		if there, err := applied(st, op); err != nil || !there {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// changesBy are the writes (Queued.Op) of the connection device that changed one of ids, as far as r has them.
+func changesBy(r *memory.Store, device string, ids []string) (ops []string, err error) {
+	of, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return column1(r, `SELECT DISTINCT ifnull(json_extract(nullif(l.notes,''),'$.'||?), l.id) FROM ledger l, json_each(l.targets) t
+		WHERE l.connection=? AND t.value IN (SELECT value FROM json_each(?))`, memory.NoteOp, memory.DeviceConnection(device), string(of))
+}
+
+// column1 are the values of a query of st that gives one text a row.
+func column1(st *memory.Store, query string, args ...any) (out []string, err error) {
+	rows, err := st.DB().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// sendOrKeep has the waiting line q sent, unless it cannot be now, and answers for it.
+func (s sender) sendOrKeep(ctx context.Context, w *WaitingList, a Account, q Queued) (json.RawMessage, error) {
+	keeps, err := s.waitsForUnsent(w, q)
+	if err != nil {
+		return nil, err
+	}
+	readOnly := s.readOnly(a)
+	if !w.away() && !(readOnly && keeps) {
+		answer, err := s.finish(ctx, w, a, q, keeps)
+		if !errors.Is(err, ErrQueued) {
+			return answer, err
+		}
+		readOnly = s.readOnly(a)
+	}
+	if readOnly && !keeps { // 답이 없으면 아는 대로다: 이 연결은 쓰지 못한다
+		if gone, err := takeBack(w, q, mcpserver.ErrReadOnly); err != nil || gone {
+			return nil, cmp.Or(err, error(mcpserver.ErrReadOnly))
+		}
+		return nil, ErrUnsure
+	}
+	return s.unsent(w, q)
+}
+
+// takeBack ends the wait of the line q, whose caller gets the error why. It is false when an earlier send may have reached the
+// server: a save or an edit then stays in the list. An undo goes all the same: done later, it would take back what its caller was
+// told is still there.
+func takeBack(w *WaitingList, q Queued, why error) (bool, error) {
+	gone, err := w.Withdraw(q.Seq, why.Error())
+	if gone || err != nil || q.Subject != "" {
+		return gone, err
+	}
+	if _, err = w.Drop(q.Seq, why.Error()); errors.Is(err, ErrNotWaiting) {
+		err = nil
+	}
+	return false, err
+}
+
+// waitsForUnsent says whether q changes a memory, or undoes a change, that itself waits to be sent.
+func (s sender) waitsForUnsent(w *WaitingList, q Queued) (bool, error) {
+	if q.Memory != "" || q.revertedSession() != "" {
+		return false, nil
+	}
+	lines, err := w.List(q.Device, StateWaiting)
+	return slices.ContainsFunc(lines, func(l Queued) bool {
+		return l.Seq < q.Seq && l.Kind == KindTool && (l.Memory != "" && l.Memory == q.Subject || q.Subject == "" && slices.Contains(q.Touches, l.Op))
+	}), err
+}
+
+// unsent answers for the line q, which stays in the list, with what the write does here.
+func (s sender) unsent(w *WaitingList, q Queued) (json.RawMessage, error) {
+	seq, why := q.Seq, error(nil)
+	for range aheadTries {
+		if over, answer, err := s.read(w, seq); over || err != nil { // 그사이 다른 프로세스가 보냈다
+			return answer, err
+		}
+		now, ok, err := w.Get(seq)
+		if err != nil || !ok {
+			return nil, cmp.Or(err, error(ErrNotWaiting))
+		}
+		if q = now; q.whole() && len(q.Answer) > 0 {
+			return s.marked(w, q, q.Answer, true)
+		}
+		_, why = s.fillInTime(context.Background(), w, q)
+		if refusal := refusedBy(why); refusal != nil {
+			_, err := w.Drop(seq, refusal.Error())
+			return nil, cmp.Or(err, refusal)
+		}
+		if why != nil && !errors.Is(why, errMoved) {
+			break
+		}
+	}
+	answer, err := s.plainAnswer(q)
+	if err != nil { // 쓰기는 줄로 남았고, 답만 만들지 못했다
+		return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, err)
+	}
+	if answer != nil {
+		return s.marked(w, q, answer, false)
+	}
+	// 되돌리기다. 무엇이 되돌려지는지 말할 수 없다.
+	if gone, err := takeBack(w, q, errNoAhead); gone || err != nil {
+		return nil, cmp.Or(err, i18n.Errorf("cloud.err.unreachable_why", errNoAhead, cmp.Or(why, error(ErrUnreachable))))
+	}
+	return nil, ErrUnsure
+}
+
+// marked is answer with the words that say it is not sent yet (mcpserver.MemoryOut.Unsent). seen is false when the write is
+// not in what this device reads.
+func (s sender) marked(w *WaitingList, q Queued, answer json.RawMessage, seen bool) (json.RawMessage, error) {
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &out); err != nil {
+		return nil, err
+	}
+	text := i18n.T("cloud.unsent")
+	if !seen {
+		text += " " + i18n.T("cloud.unsent.unseen")
+	}
+	lines, err := w.before(q)
+	if err != nil {
+		return nil, err
+	}
+	// 닿지 못하는 동안에는 까닭이 그것이다. 닿는데도 기다리면 앞줄이 듣고 있는 까닭을 말한다(용량이 찼다).
+	if i := slices.IndexFunc(lines, func(l Queued) bool { return l.Why != "" }); i >= 0 && !w.away() {
+		text += " " + i18n.T("cloud.unsent.behind", lines[i].Why)
+	}
+	if out["unsent"], err = json.Marshal(text); err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+// plainAnswer is the answer of a save or an edit that could not be run here: the memory with the words of the call. It is nil
+// for any other write.
+func (s sender) plainAnswer(q Queued) (json.RawMessage, error) {
+	var call struct {
+		Args mcpserver.UpdateIn `json:"args"` // 저장의 칸 이름도 같다
+	}
+	if q.Subject == "" || json.Unmarshal(q.Request, &call) != nil {
+		return nil, nil
+	}
+	in := call.Args
+	st, _, err := s.OpenView()
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	m, err := st.Get(q.Subject)
+	if errors.Is(err, memory.ErrNotFound) {
+		scope, _ := place.ScopeOf(in.AppliesTo)
+		m = memory.Memory{ID: q.Subject, State: memory.StateCurrent, Version: 1, CreatedAt: q.MadeAt, UpdatedAt: q.MadeAt, Scope: scope, AppliesTo: in.AppliesTo}
+	} else if err != nil {
+		return nil, err
+	}
+	for to, from := range map[*string]*string{&m.Kind: in.Kind, &m.Title: in.Title, &m.Body: in.Body} {
+		if from != nil {
+			*to = *from
+		}
+	}
+	for to, from := range map[*[]string]*[]string{&m.Tags: in.Tags, &m.Aliases: in.Aliases, &m.Tools: in.Tools} {
+		if from != nil {
+			*to = *from
+		}
+	}
+	if q.Memory != "" {
+		return json.Marshal(mcpserver.SaveOut{Saved: true, MemoryOut: mcpserver.MemoryOut{Memory: m, ChangeID: q.Op}})
+	}
+	return json.Marshal(mcpserver.MemoryOut{Memory: m, ChangeID: q.Op})
 }
 
 // again answers a save whose key the list has a line of, was.
 func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued, in mcpserver.Sending) (json.RawMessage, error) {
 	if was.State == StateWaiting {
-		out, err := s.finish(ctx, w, was)
-		if errors.Is(err, ErrQueued) { // 앞의 시도가 닿았을 수 있다
-			err = i18n.Errorf("cloud.err.unreachable_why", ErrQueued, ErrUnsure)
-		}
-		return out, err
+		return s.sendOrKeep(ctx, w, a, was)
 	}
 	if len(was.Answer) > 0 {
 		return was.Answer, w.Taken(was.Seq)
 	}
-	// 답은 이미 읽어 갔다. 서버는 같은 op에 그 기억의 지금 모습으로 답한다.
+	// 답은 이미 읽어 갔다. 서버는 같은 op에 그 기억의 지금 모습으로 답한다. 닿지 못하면 이 컴퓨터가 아는 지금 모습이다.
+	if w.away() {
+		return s.savedAnswer(was)
+	}
 	req, err := request(in)
 	if err != nil {
 		return nil, err
@@ -211,13 +551,28 @@ func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued
 			return answer, nil
 		}
 	}
-	return nil, ErrSavedThere
+	return s.savedAnswer(was)
+}
+
+// savedAnswer answers a save the server has, was, from what this device reads.
+func (s sender) savedAnswer(was Queued) (json.RawMessage, error) {
+	st, info, err := s.OpenView()
+	if err != nil || info.State != memory.SchemaOK {
+		return nil, ErrSavedThere
+	}
+	defer st.Close()
+	st.Late = &memory.Late{Op: was.Op}
+	r, m, there, err := st.Applied()
+	if err != nil || !there {
+		return nil, ErrSavedThere
+	}
+	return json.Marshal(mcpserver.SaveOut{Saved: true, MemoryOut: mcpserver.MemoryOut{Memory: m, ChangeID: r.ChangeID}})
 }
 
 // finish has the waiting line q sent, by this process or by one that is sending already, and gives the answer. ctx bounds
-// the wait for the lock and the first try together.
-func (s sender) finish(ctx context.Context, w *WaitingList, q Queued) (json.RawMessage, error) {
-	me := &own{seq: q.Seq}
+// the wait for the lock and the first try together. ErrQueued says that the line waits on. keeps is own.keeps.
+func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued, keeps bool) (json.RawMessage, error) {
+	me := &own{seq: q.Seq, keeps: keeps}
 	var did Drained
 	for {
 		var over bool
@@ -242,40 +597,64 @@ func (s sender) finish(ctx context.Context, w *WaitingList, q Queued) (json.RawM
 		}
 		select {
 		case <-ctx.Done():
-			// 잠금을 쥔 프로세스가 이 줄을 보내 적지 않았다는 답을 들었으면, 여기서 듣고 끝낸다.
-			if now, ok, err := w.Get(q.Seq); err != nil {
-				return nil, err
-			} else if ok && now.Tries > q.Tries {
-				if gone, err := w.Withdraw(q.Seq, now.Why); gone || err != nil {
-					return nil, cmp.Or(err, errors.New(now.Why))
-				}
-			}
-			return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, ErrBusy)
+			return nil, s.overheard(w, a, q, keeps, ErrBusy)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	switch {
 	case me.answer != nil:
 		if d := s.Dir; d.received() { // 답에 다 담기지 않았거나 사본이 그 앞에 있다: 방금 쓴 것이 보이게 받는다
-			_, _ = d.Sync(ctx, 0)
+			_, _ = d.receive(ctx, 0)
 		}
 		return me.answer, nil
 	case me.err != nil:
 		return nil, me.err
 	}
 	why := cmp.Or(me.last, did.Away)
-	if why == nil || isAway(why) {
-		return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, cmp.Or(why, ErrWaitsBehind))
+	if why == nil || isAway(why) || keeps && errors.Is(why, mcpserver.ErrReadOnly) {
+		return nil, s.overheard(w, a, q, keeps, cmp.Or(why, ErrWaitsBehind))
 	}
 	// 이 연결로는 쓸 수 없다는 답이다(401, 읽기 전용).
-	if gone, err := w.Withdraw(q.Seq, why.Error()); gone || err != nil { // 앞의 줄이 그 답을 받았고 이 줄은 닿은 적이 없다
+	if gone, err := takeBack(w, q, why); gone || err != nil { // 앞의 줄이 그 답을 받았고 이 줄은 닿은 적이 없다
 		return nil, cmp.Or(err, why)
 	}
-	if errors.Is(why, mcpserver.ErrReadOnly) { // 앞선 시도가 닿았을 수 있다. 읽기 전용이라고 답하면 이 기기에 또 적는다
-		_, _ = s.Sync(ctx, 0) // 적혔는지 볼 수 있게 한다
+	if errors.Is(why, mcpserver.ErrReadOnly) || q.Subject == "" { // 앞선 시도가 닿았을 수 있다. 읽기 전용이라고 답하면 이 기기에 또 적는다
+		_, _ = s.receive(ctx, 0) // 적혔는지 볼 수 있게 한다
 		return nil, ErrUnsure
 	}
 	return nil, why
+}
+
+// overheard is the error of a call whose time is up before it heard of its line q: ErrQueued with why, the line waiting on. When
+// another process sent the line meanwhile and heard that the server does not write it, or that the connection a cannot, the
+// line is taken back and that is the error.
+func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why error) error {
+	now, ok, err := w.Get(q.Seq)
+	if err != nil {
+		return err
+	}
+	if told := s.heard(a, now); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
+		if gone, err := w.Withdraw(q.Seq, told.Error()); gone || err != nil {
+			return cmp.Or(err, told)
+		}
+	}
+	return i18n.Errorf("cloud.err.unreachable_why", ErrQueued, why)
+}
+
+// heard is why the server does not write the waiting line q, as another process heard it: of the connection a, or of q. It is
+// nil when that is not known. 목록에는 글만 남으므로, 연결에 대한 것은 연결의 파일이 말하는 종류로 돌려준다.
+func (s sender) heard(a Account, q Queued) error {
+	switch {
+	case s.State().Error == ProblemUnauthorized || q.Why == ErrUnauthorized.Error():
+		return ErrUnauthorized
+	case s.readOnly(a) || q.Why == mcpserver.ErrReadOnly.Error():
+		return mcpserver.ErrReadOnly
+	case q.Why == ErrChangedThere.Error():
+		return ErrChangedThere
+	case q.Why != "":
+		return errors.New(q.Why)
+	}
+	return nil
 }
 
 // read gives what became of the line seq when it is over: another process sent it.
@@ -297,60 +676,44 @@ func (s sender) read(w *WaitingList, seq int64) (over bool, answer json.RawMessa
 	return true, q.Answer, w.Taken(seq)
 }
 
-// queued is the call in as a line of the list: with ids of its own, and with what this device has of each memory of it.
-func (s sender) queued(ctx context.Context, a Account, in mcpserver.Sending) (Queued, error) {
-	q := Queued{Op: memory.NewID("l-"), Device: a.Device, Kind: KindTool, Person: in.Person, MadeAt: s.now().UnixMilli(), Key: in.Key,
-		ArgsHash: in.ArgsHash}
+// lineOf is the call in as a line of the list: with ids of its own, and with what st, which is at, has of each memory of it.
+// missing says that st does not have one of the memories the call names.
+func (s sender) lineOf(a Account, in mcpserver.Sending, st *memory.Store, at memory.Position) (q Queued, missing bool, err error) {
+	q = Queued{Op: memory.NewID("l-"), Device: a.Device, Kind: KindTool, Person: in.Person, MadeAt: s.now().UnixMilli(), Key: in.Key,
+		ArgsHash: in.ArgsHash, At: at, Seen: map[string]memory.Basis{}}
 	if in.Name == "memory_save" {
 		q.Memory = memory.NewID("m-")
 	}
-	replica, at, err := s.replica(ctx)
-	if err != nil {
-		return Queued{}, err
-	}
-	defer func() { replica.Close() }()
 	edit, _ := in.Args.(mcpserver.UpdateIn)
-	// 읽은 버전은 이 기기의 사본과 견주고 요청에서는 뺀다: 서버의 번호는 그새 올랐을 수 있고, 갈라졌는지는 바탕(Seen)이 가린다.
+	// 읽은 버전은 이 기기가 보는 것과 견주고 요청에서는 뺀다: 서버의 번호는 그새 올랐을 수 있고, 갈라졌는지는 바탕(Seen)이 가린다.
 	expected := edit.ExpectedVersion
 	if edit.ID != "" {
 		edit.ExpectedVersion = 0
 		in.Args = edit
 	}
 	if q.Request, err = request(in); err != nil {
-		return Queued{}, err
+		return Queued{}, false, err
 	}
-	names, err := namesOf(replica, in)
-	if err == nil && slices.ContainsFunc(names, func(id string) bool { _, err := replica.Get(id); return errors.Is(err, memory.ErrNotFound) }) {
-		// 다른 기기가 방금 만든 것일 수 있다. 없는 채로 보내면 서버에는 본 적 없는 기억이다.
-		if _, err := s.Sync(ctx, 0); err == nil {
-			again, where, err := s.replica(ctx)
-			if err != nil {
-				return Queued{}, err
-			}
-			replica.Close()
-			replica, at = again, where
-		}
-		names, err = namesOf(replica, in)
-	}
+	names, err := namesOf(st, in)
 	if err != nil {
-		return Queued{}, err
+		return Queued{}, false, err
 	}
-	q.At, q.Seen = at, map[string]memory.Basis{}
 	for _, id := range names {
-		m, err := replica.Get(id)
+		m, err := st.Get(id)
 		if errors.Is(err, memory.ErrNotFound) {
+			missing = true
 			continue
 		} else if err != nil {
-			return Queued{}, err
+			return Queued{}, false, err
 		}
 		if id == edit.ID && expected != 0 && m.Version != expected {
-			return Queued{}, memory.ErrVersionConflict
+			return Queued{}, false, memory.ErrVersionConflict
 		}
-		q.Seen[id] = memory.Basis{Content: memory.ContentOf(m), At: m.UpdatedAt} // 사본의 것이라 서버의 시각이다
+		q.Seen[id] = memory.Basis{Content: memory.ContentOf(m), At: m.UpdatedAt}
 	}
-	splits, err := replica.OpenSplits(names)
+	splits, err := st.OpenSplits(names)
 	if err != nil {
-		return Queued{}, err
+		return Queued{}, false, err
 	}
 	for _, id := range names {
 		for _, split := range splits[id] {
@@ -362,25 +725,35 @@ func (s sender) queued(ctx context.Context, a Account, in mcpserver.Sending) (Qu
 	case mcpserver.UpdateIn:
 		q.Subject = args.ID
 	case mcpserver.RevertIn:
-		if q.Touches = append(q.Touches, args.Change); args.Session != "" {
-			q.Touches = append(q.Touches, TouchesAll)
+		q.Touches = append(q.Touches, args.Change)
+		if session := q.revertedSession(); session != "" { // 무엇이 되돌려지는지는 돌려 봐야 알지만(Undoes), 이 밖의 것은 아니다
+			known, err := changesOf(st, session)
+			if err != nil {
+				return Queued{}, false, err
+			}
+			q.Touches = append(q.Touches, known...)
 		}
 	default:
 		q.Touches = append(q.Touches, q.Memory)
-		if q.Subject, err = mergedInto(replica, in.Save); err != nil {
-			return Queued{}, err
+		if q.Subject, err = mergedInto(st, in.Save); err != nil {
+			return Queued{}, false, err
 		}
 		q.Subject = cmp.Or(q.Subject, q.Memory)
 	}
 	q.Touches = slices.DeleteFunc(q.Touches, func(id string) bool { return id == "" })
-	return q, nil
+	return q, missing, nil
+}
+
+// changesOf are the ids of the changes session made, as far as st has them.
+func changesOf(st *memory.Store, session string) ([]string, error) {
+	return column1(st, `SELECT id FROM ledger WHERE session=? ORDER BY rowid`, session)
 }
 
 // replica opens the replica and says where it is. A device that has none yet gets the memories first, or as many as come in
 // time: what the replica does not have of a memory the server finds missing (memory.LateUnseen).
 func (s sender) replica(ctx context.Context) (*memory.Store, memory.Position, error) {
 	if s.position() == (memory.Position{}) {
-		_, err := s.Sync(ctx, 0)
+		_, err := s.receive(ctx, 0)
 		if errors.Is(err, ErrUnreachable) && s.position() == (memory.Position{}) {
 			return nil, memory.Position{}, i18n.Errorf("cloud.err.unreachable_why", ErrNotSent, err)
 		}
@@ -472,7 +845,7 @@ func mergedInto(r *memory.Store, in *memory.SaveInput) (string, error) {
 func bodySize(q Queued) (int, error) {
 	const late = 1<<63 - 1 // 보내는 때와 자리는 아직 모른다: 가장 긴 수로 잰다
 	b, err := json.Marshal(cloudapi.WriteIn{Request: q.Request, Person: q.Person, At: memory.Position{Epoch: q.At.Epoch, Seq: late}, Op: q.Op,
-		Memory: q.Memory, MadeAt: q.MadeAt, SentAt: late, Seen: q.Seen, Mine: q.Mine, Splits: q.Splits})
+		Memory: q.Memory, MadeAt: q.MadeAt, SentAt: late, Seen: q.Seen, Mine: q.Mine, Splits: q.Splits, Undoes: q.Undoes})
 	return len(b), err
 }
 
@@ -529,7 +902,7 @@ func (d Dir) take(ctx context.Context, c *memory.Changes) {
 	if d.apply(c) == nil {
 		return
 	}
-	_, _ = d.Sync(ctx, 0)
+	_, _ = d.receive(ctx, 0)
 }
 
 // errNotWhole says that the changes of an answer are not all that there is to take.

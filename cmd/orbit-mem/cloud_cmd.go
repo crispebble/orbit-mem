@@ -427,7 +427,7 @@ func (a *app) cloudCopy() (*memory.Store, error) {
 	if _, err := d.Sync(ctx, cloudAskWait); err != nil {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.keep_stale", clockOf(d.State().OK), err))
 	}
-	s, info, err := memory.OpenRead(d.DB())
+	s, info, err := d.OpenView()
 	if err == nil && info.State != memory.SchemaOK {
 		s.Close()
 		err = memory.ErrReplicaSchema
@@ -790,7 +790,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	if out.Choice, err = d.Choice(); err != nil {
 		return err
 	}
-	if s, info, err := memory.OpenRead(d.DB()); err == nil {
+	if s, info, err := d.OpenView(); err == nil {
 		if info.State == memory.SchemaOK {
 			list, err := s.List(memory.StateCurrent)
 			if err != nil {

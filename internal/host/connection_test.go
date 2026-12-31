@@ -68,7 +68,7 @@ func TestConnection_원장에_쓴_연결이_남는다(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reverted, err := tool[memory.RevertResult](t, a, at, "memory_revert", map[string]any{"change": saved.ChangeID})
+		reverted, err := tool[mcpserver.RevertOut](t, a, at, "memory_revert", map[string]any{"change": saved.ChangeID})
 		if err != nil {
 			t.Fatal(err)
 		}

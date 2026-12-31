@@ -96,7 +96,7 @@ func (c *call) openCloud() {
 		return
 	}
 	c.cloudAway = true // 열리면 아래에서 지운다
-	s, info, err := memory.OpenRead(where.DB)
+	s, info, err := where.View()
 	if err != nil {
 		return
 	}

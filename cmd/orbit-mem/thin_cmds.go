@@ -156,6 +156,7 @@ func (a *app) printUpdated(out mcpserver.MemoryOut, asJSON bool) error {
 	}
 	m := out.Memory
 	fmt.Fprintln(a.stdout, i18n.T("cli.memory.updated", m.ID, stateName(m.State), m.Version, m.Title))
+	a.tellUnsent(out.Unsent)
 	return nil
 }
 

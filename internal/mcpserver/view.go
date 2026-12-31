@@ -121,6 +121,8 @@ type FindItem struct {
 	Conflict string `json:"conflict,omitempty"`
 	// Locked says why the caller, an app, may not change this memory (memory.Store.GuardOf). A computer never gets it.
 	Locked string `json:"locked,omitempty"`
+	// Unsent marks a memory with a write of this computer that is not at the server yet: no other computer has it.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 // findDetail checks the detail argument of memory_find.
@@ -155,12 +157,13 @@ func findItem(m memory.Memory, detail, note string) FindItem {
 // findItemWith is findItem with conflict, the note of a memory with an open conflict (conflictNote, "" for none),
 // held to the same budget.
 func findItemWith(m memory.Memory, detail, note, conflict string) FindItem {
-	return findItemLocked(m, detail, note, conflict, "")
+	return findItemLocked(m, detail, note, conflict, "", false)
 }
 
-// findItemLocked is findItemWith with locked, why the caller may not change m ("" when it may), held to the same budget.
-func findItemLocked(m memory.Memory, detail, note, conflict, locked string) FindItem {
-	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict, Locked: locked,
+// findItemLocked is findItemWith with locked, why the caller may not change m ("" when it may), and FindItem.Unsent, held to the
+// same budget.
+func findItemLocked(m memory.Memory, detail, note, conflict, locked string, unsent bool) FindItem {
+	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict, Locked: locked, Unsent: unsent,
 		AppliesTo: clip(oneLine(m.AppliesTo), findAppliesRunes), Title: clip(oneLine(m.Title), findTitleRunes), Trust: untrustedOf(m)}
 	if detail == DetailSummary {
 		it.Summary = clip(oneLine(m.Body), findSummaryRunes)
@@ -305,6 +308,8 @@ type MemoryView struct {
 	Trust string   `json:"trust,omitempty"` // 믿을 수 없는 기억(untrusted·system)만
 	// Locked says why the caller, an app, may not change this memory (memory.Store.GuardOf). A computer never gets it.
 	Locked string `json:"locked,omitempty"`
+	// Unsent is FindItem.Unsent.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 // untrustedOf is the trust of m when it is not to be believed, else "": the views carry it only then.
