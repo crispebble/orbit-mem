@@ -1644,6 +1644,67 @@ func TestSplit_본_쪽이_글을_고치거나_확인하면_닫힌다(t *testing.
 	}
 }
 
+// 믿을 수 없는 출처라 덮지 못한 쓰기는 아무것도 풀지 못했다: 본 표시도 열린 채다.
+func TestSplit_덮지_못한_쓰기는_본_표시를_닫지_않는다(t *testing.T) {
+	const web = "https://example.com"
+	edit := func(body string) func(*Store) error {
+		return updateBy(UpdateInput{ID: oldID, Body: &body, Sources: []Source{{Kind: SourceFile, Ref: web, Trust: TrustUntrusted}}})
+	}
+	s, c := newTestStore(t)
+	in := fact("기억", "바탕", "")
+	in.Source = Source{Kind: SourceFile, Ref: web, Trust: TrustUntrusted}
+	seedMemory(t, s, oldID, in)
+	w := goOffline(t, s, c, 2)
+	w.pcs[0].writes(h10, "", []string{oldID}, edit("웹 글 A"))
+	w.pcs[1].writes(h11, "", []string{oldID}, edit("웹 글 B"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(w.pcs[0].waiting[0])
+	w.mustSend(w.pcs[1].waiting[0])
+	first := splitOf(t, s, oldID)
+	w.left = c.t
+	w.pcs[0].receive()
+	op := w.pcs[0].writes(h10, "", []string{oldID}, edit("웹 글 C"))
+	// 사용자의 말로 확인해 이제 웹 글이 덮지 못한다.
+	if _, _, err := s.UpdateWith(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Who: ai, Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(op)
+	bodyIs(oldID, "웹 글 B")(t, s)
+	if got, want := lostTexts(t, s), []string{oldID + ": 웹 글 A < 바탕", oldID + ": 웹 글 C < 웹 글 B"}; !slices.Equal(got, want) {
+		t.Fatalf("표시 %q, 바라는 것 %q", got, want)
+	}
+	open, _ := s.OpenSplits([]string{oldID})
+	if !slices.ContainsFunc(open[oldID], func(one Split) bool { return one.ID == first }) {
+		t.Fatalf("본 표시가 닫혔다: %+v", open)
+	}
+}
+
+// 공통 글이 다른 기억의 이력에 있었는데 그 기억만 완전히 지웠다: 공통 글이 원래 없던 것과 다르다.
+func TestSplit_공통_글의_기억을_지우면_찾지_못한_것으로_읽힌다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	seedMemory(t, s, bID, fact("공통 글의 기억", "공통 글", ""))
+	w := goOffline(t, s, c, 2)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "A의 글"))
+	w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "B의 글"))
+	c.t = c.t.Add(24 * time.Hour)
+	for _, pc := range w.pcs {
+		w.mustSend(pc.waiting[0])
+	}
+	if _, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.baseOf',?) WHERE id=?`, bID, splitOf(t, s, oldID)); err != nil {
+		t.Fatal(err)
+	}
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": A의 글 < 공통 글"}) {
+		t.Fatalf("표시 %q", got)
+	}
+	forgetNow(t, s, bID)
+	open, err := s.OpenSplits([]string{oldID})
+	if err != nil || len(open[oldID]) != 1 || open[oldID][0].Base != (OtherText{At: -1}) {
+		t.Fatalf("%+v %v", open, err)
+	}
+}
+
 // splitOf는 기억 id에 하나 열린 갈라짐 표시의 id다.
 func splitOf(t *testing.T, s *Store, id string) string {
 	t.Helper()

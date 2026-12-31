@@ -16,7 +16,8 @@ import (
 //   - 두 쓰기 가운데 어느 것이 먼저 와도 현재값이 같다. 그래서 자리와 글은 기억의 고친 때 하나가 아니라 묶음마다의
 //     때(bundleTimesTx)로 견준다. 같은 때면 먼저 와 있던 것을 둔다.
 //
-// 모두 그 쓰기의 트랜잭션 하나와 원장 한 줄에 들어, 되돌리면 함께 돌아간다.
+// 모두 그 쓰기의 트랜잭션 하나에서 적고, 기억을 바꾼 것은 원장 한 줄에 든다. 그 줄을 되돌리면 기억의 값은 돌아가지만
+// 표시는 함께 돌아가지 않는다. 돌아온 글이 밀렸던 글이거나 그 기억이 현재값이 아니게 될 때만 닫힌다(split_flag.go).
 
 // The actions of the versions only a diverged write makes.
 const (
@@ -445,7 +446,8 @@ func (j *judging) editTx(id string) error {
 		// 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 	}
-	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: w.mayOver == nil || w.mayOver(now)})
+	mayOver := w.mayOver == nil || w.mayOver(now)
+	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
 	switch {
@@ -559,7 +561,7 @@ func (j *judging) editTx(id string) error {
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
-	if edited || confirmed && (w.looked || restates) {
+	if mayOver && (edited || confirmed && (w.looked || restates)) { // 덮지 못한 쓰기는 아무것도 풀지 못했다
 		how := splitReviewed
 		if edited {
 			how = splitEdited

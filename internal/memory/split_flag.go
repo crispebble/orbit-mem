@@ -122,14 +122,14 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
 			return nil, err
 		}
-		switch {
-		case m.Base > 0:
+		if m.Base > 0 {
 			one.Base, err = otherTextTx(s.db, m.BaseOf, m.Base)
-		case m.Base == baseUnknown:
-			one.Base.At = -1
 		}
 		if err != nil {
 			return nil, err
+		}
+		if m.Base != baseNone && one.Base == (OtherText{}) { // 처음부터 못 찾았거나, 공통 글을 지닌 기억을 그 뒤에 지웠다
+			one.Base.At = -1
 		}
 		out[m.MemoryID] = append(out[m.MemoryID], one)
 	}
