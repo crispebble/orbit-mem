@@ -215,8 +215,8 @@ func SameText(a, b Content) bool {
 
 // Carry puts on seen the bundles that changed from before to after: it moves the result of a write run on a newer
 // copy of a memory (before to after) onto what the writer saw when writing (seen). A changed bundle moves whole, so
-// the other values of that bundle come from after too, even those the write did not change; a set takes only the
-// additions and removals. The arguments are not changed and the result shares no
+// the other values of that bundle come from after too, even those the write did not change, unlike in Rebase: a run's
+// result is one text, one place. A set takes only the additions and removals. The arguments are not changed and the result shares no
 // slice with them.
 func Carry(seen, before, after Content) Content {
 	out := seen
@@ -245,22 +245,26 @@ func Carry(seen, before, after Content) Content {
 }
 
 // Rebase takes an earlier write out from under seen, or puts it back: seen is a memory a later write was made on,
-// before is what seen was built on, and after is what it is to be built on instead. A bundle moves from before to
-// after only where seen still holds before's: a bundle seen holds otherwise took another value since and stays. The
-// state bundle here includes StaleReason. A set takes the additions and removals from before to after, as in Carry.
-// The arguments are not changed and the result shares no slice with them.
+// before is what seen was built on, and after is what it is to be built on instead. Each value moves on its own, from
+// before to after and only where seen still holds before's: a value seen holds otherwise was written since and stays.
+// Carry and Judge move bundles whole, which is not right here: taking out a title must not take out, or keep, the body
+// with it. A set takes the additions and removals from before to after, as in Carry. The arguments are not changed and
+// the result shares no slice with them.
 func Rebase(seen, before, after Content) Content {
 	out := seen
-	text := rebased(textBundle(seen), textBundle(before), textBundle(after))
-	out.Title, out.Body = text.title, text.body
-	place := rebased(placeBundle(seen), placeBundle(before), placeBundle(after))
-	out.Kind, out.Scope, out.Project, out.Topic = place.kind, place.scope, place.project, place.topic
-	// 까닭까지 견준다: 까닭만 바뀐 쓰기도 빼고 다시 넣을 수 있어야 한다.
-	state := rebased(stateWithReason(seen), stateWithReason(before), stateWithReason(after))
-	out.State, out.SupersededBy, out.StaleReason = state.state, state.by, state.reason
+	out.Title = rebased(seen.Title, before.Title, after.Title)
+	out.Body = rebased(seen.Body, before.Body, after.Body)
+	out.Kind = rebased(seen.Kind, before.Kind, after.Kind)
+	out.Scope = rebased(seen.Scope, before.Scope, after.Scope)
+	out.Project = rebased(seen.Project, before.Project, after.Project)
+	out.Topic = rebased(seen.Topic, before.Topic, after.Topic)
+	out.State = rebased(seen.State, before.State, after.State)
+	out.SupersededBy = rebased(seen.SupersededBy, before.SupersededBy, after.SupersededBy)
+	out.StaleReason = rebased(seen.StaleReason, before.StaleReason, after.StaleReason)
 	out.Pinned = rebased(seen.Pinned, before.Pinned, after.Pinned)
-	cadence := rebased(cadenceBundle(seen), cadenceBundle(before), cadenceBundle(after))
-	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
+	out.ReviewDays = rebased(seen.ReviewDays, before.ReviewDays, after.ReviewDays)
+	out.Retention = rebased(seen.Retention, before.Retention, after.Retention)
+	out.ExpiresAt = rebased(seen.ExpiresAt, before.ExpiresAt, after.ExpiresAt)
 	out.ReviewDue = rebased(seen.ReviewDue, before.ReviewDue, after.ReviewDue)
 	out.Tags = onto(seen.Tags, before.Tags, after.Tags, maxTags, exactKey)
 	out.Aliases = onto(seen.Aliases, before.Aliases, after.Aliases, MaxAliases, Normalize)
@@ -274,17 +278,6 @@ func rebased[T comparable](seen, before, after T) T {
 		return after
 	}
 	return seen
-}
-
-func textBundle(c Content) textValues { return textValues{c.Title, c.Body} }
-
-type textValues struct{ title, body string }
-
-func stateWithReason(c Content) reasonedState { return reasonedState{stateBundle(c), c.StaleReason} }
-
-type reasonedState struct {
-	stateValues
-	reason string
 }
 
 func cloneSets(c Content) Content {

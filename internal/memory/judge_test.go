@@ -620,38 +620,42 @@ func TestRebase_한_번_뺐다가_다시_넣으면_돌아온다(t *testing.T) {
 	sameJudged(t, Rebase(Rebase(s1, s1, s0), s0, s1), s1)
 }
 
-func TestRebase_묶음마다_before가_바꿨고_바탕이_그대로일_때만_옮긴다(t *testing.T) {
-	bundles := []struct {
-		name           string
-		changed, other func(*Content) // before에서 바꾼 것과, 그 사이 들어온 다른 값
-	}{
-		{"글", text("내 글"), text("남의 글")},
-		{"글의 다른 칸", text("내 글"), func(c *Content) { c.Title = "남의 제목" }},
-		{"자리", func(c *Content) { c.Kind = KindRule }, func(c *Content) { c.Topic = "other" }},
-		{"상태", state(StateRemoved, ""), state(StateSuperseded, "m-2")},
-		{"치운 까닭", func(c *Content) { c.State, c.StaleReason = StateRemoved, "내 까닭" },
-			func(c *Content) { c.State, c.StaleReason = StateRemoved, "남의 까닭" }},
-		{"주기", func(c *Content) { c.ReviewDays = 7 }, func(c *Content) { c.ExpiresAt = 900 }},
-		{"재검토일", due(700), due(900)},
+func TestRebase_칸마다_바탕이_before와_같을_때만_옮긴다(t *testing.T) {
+	cells := map[string]struct{ changed, other func(*Content) }{ // before에서 바꾼 것과, 그 사이 들어온 다른 값
+		"종류":    {func(c *Content) { c.Kind = KindRule }, func(c *Content) { c.Kind = KindDecision }},
+		"범위":    {func(c *Content) { c.Scope = "product:a" }, func(c *Content) { c.Scope = "product:b" }},
+		"폴더":    {func(c *Content) { c.Project = "/a" }, func(c *Content) { c.Project = "/b" }},
+		"주제":    {func(c *Content) { c.Topic = "a" }, func(c *Content) { c.Topic = "b" }},
+		"상태":    {func(c *Content) { c.State = StateRemoved }, func(c *Content) { c.State = StateSuperseded }},
+		"대체한 것": {func(c *Content) { c.SupersededBy = "m-1" }, func(c *Content) { c.SupersededBy = "m-2" }},
+		"치운 까닭": {reason("내 까닭"), reason("남의 까닭")},
+		"제목":    {func(c *Content) { c.Title = "내 제목" }, func(c *Content) { c.Title = "남의 제목" }},
+		"본문":    {text("내 글"), text("남의 글")},
+		"보존":    {func(c *Content) { c.Retention = RetentionVolatile }, func(c *Content) { c.Retention = "x" }},
+		"주기":    {func(c *Content) { c.ReviewDays = 7 }, func(c *Content) { c.ReviewDays = 8 }},
+		"만료":    {func(c *Content) { c.ExpiresAt = 700 }, func(c *Content) { c.ExpiresAt = 900 }},
+		"재검토일":  {due(700), due(900)},
 	}
-	for _, b := range bundles {
-		t.Run(b.name, func(t *testing.T) {
-			changed, other := judged(b.changed), judged(b.other)
+	for name, c := range cells {
+		t.Run(name, func(t *testing.T) {
+			changed, other := judged(c.changed), judged(c.other)
 			sameJudged(t, Rebase(changed, changed, judgeBase()), judgeBase())
 			sameJudged(t, Rebase(other, changed, judgeBase()), other)
 			sameJudged(t, Rebase(other, judgeBase(), judgeBase()), other)
+			// 다른 칸이 함께 바뀌었어도 이 칸만 따로 옮긴다.
+			for otherName, o := range cells {
+				if otherName != name {
+					both := judged(c.changed, o.changed)
+					sameJudged(t, Rebase(judged(c.changed, o.other), both, judgeBase()), judged(o.other))
+				}
+			}
 		})
 	}
-	// 핵심은 참거짓이라 바탕이 before와도 after와도 다를 수 없다.
 	t.Run("핵심", func(t *testing.T) {
 		pinned := judged(func(c *Content) { c.Pinned = true })
 		sameJudged(t, Rebase(pinned, pinned, judgeBase()), judgeBase())
 		sameJudged(t, Rebase(judgeBase(), pinned, judgeBase()), judgeBase())
 		sameJudged(t, Rebase(pinned, judgeBase(), judgeBase()), pinned)
-	})
-	t.Run("다른 묶음이 달라도 그대로인 묶음은 옮긴다", func(t *testing.T) {
-		got := Rebase(judged(text("내 글"), func(c *Content) { c.Topic = "other" }), judged(text("내 글")), judgeBase())
-		sameJudged(t, got, judged(func(c *Content) { c.Topic = "other" }))
 	})
 }
 

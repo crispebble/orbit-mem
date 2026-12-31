@@ -409,47 +409,197 @@ func TestWaiting_앞_줄의_고침을_되돌린_줄도_다시_보내면_처음�
 	}
 }
 
-func TestWaiting_무작위로_거절하고_모두_다시_보내면_처음과_같다(t *testing.T) {
-	l := waitingList(t)
-	l.db.Exec(`PRAGMA fullfsync=0`) // 줄이 많아 시간이 든다. 남는지는 여기서 보지 않는다
-	for seed := range uint64(40) {
-		r := rand.New(rand.NewPCG(seed, 1))
-		change := func(c memory.Content) memory.Content {
-			c.Tags = slices.Clone(c.Tags)
-			switch r.IntN(3) {
-			case 0:
-				c.Body = fmt.Sprint(r.IntN(2))
-			case 1:
-				c.Pinned = !c.Pinned
-			default:
-				tag := []string{"x", "y"}[r.IntN(2)]
-				if i := slices.Index(c.Tags, tag); i >= 0 {
-					c.Tags = slices.Delete(c.Tags, i, i+1)
-				} else {
-					c.Tags = append(c.Tags, tag)
-				}
+// randomChange picks a new value for the value of c at the field i and returns how to set it.
+func randomChange(r *rand.Rand, c memory.Content, i int) func(*memory.Content) {
+	v := reflect.ValueOf(c)
+	switch field := v.Field(i); field.Kind() {
+	case reflect.String:
+		to := []string{"", "a", "b"}[r.IntN(3)]
+		for to == field.String() {
+			to = []string{"", "a", "b"}[r.IntN(3)]
+		}
+		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetString(to) }
+	case reflect.Bool:
+		to := !field.Bool()
+		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetBool(to) }
+	case reflect.Int, reflect.Int64:
+		to := (field.Int() + 1 + r.Int64N(2)) % 3
+		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetInt(to) }
+	default:
+		tag := []string{"x", "y"}[r.IntN(2)]
+		has := slices.Contains(field.Interface().([]string), tag)
+		return func(c *memory.Content) {
+			list := reflect.ValueOf(c).Elem().Field(i)
+			out := slices.DeleteFunc(slices.Clone(list.Interface().([]string)), func(v string) bool { return v == tag })
+			if !has {
+				out = append(out, tag)
 			}
-			if len(c.Tags) == 0 {
-				c.Tags = nil
-			}
-			return c
-		}
-		at := memory.Content{Body: "0"}
-		var written []Queued
-		for i := range 6 {
-			next := change(at)
-			written = append(written, l.add(t, edit(fmt.Sprintf("l-%06d%06d", seed, i), at, next)))
-			at = next
-		}
-		order := r.Perm(6)[:1+r.IntN(5)]
-		retried(t, l, written, order...)
-		if t.Failed() {
-			t.Fatalf("씨앗 %d, 거절 %v", seed, order)
-		}
-		for _, q := range written {
-			must(t, l.Finish(q.Seq, nil))
+			list.Set(reflect.ValueOf(out))
 		}
 	}
+}
+
+// sorted is c with its sets in one order, an empty set being nil.
+func sorted(c memory.Content) memory.Content {
+	for _, p := range []*[]string{&c.Tags, &c.Aliases, &c.Tools} {
+		*p = slices.Sorted(slices.Values(*p))
+	}
+	return c
+}
+
+// 기대값은 살아 있는 줄의 고침만 처음 바탕에 차례로 얹은 것이다.
+func TestWaiting_무작위로_거절하고_지우고_되돌려도_살아_있는_줄의_고침만_남는다(t *testing.T) {
+	l := waitingList(t)
+	l.db.Exec(`PRAGMA fullfsync=0`) // 줄이 많아 시간이 든다. 남는지는 여기서 보지 않는다
+	type line struct {
+		q       Queued
+		changes []func(*memory.Content)
+		refused time.Time
+		gone    bool
+	}
+	initial := memory.Content{Body: "0"}
+	for seed := range uint64(300) {
+		r := rand.New(rand.NewPCG(seed, 2))
+		at := initial
+		var written []*line
+		for i := range 5 {
+			next := at
+			var changes []func(*memory.Content)
+			// 한 줄의 고침 둘은 다른 칸이다: 같은 칸을 되돌리면 바꾼 것이 없다.
+			for _, field := range r.Perm(reflect.TypeFor[memory.Content]().NumField())[:1+r.IntN(2)] {
+				change := randomChange(r, next, field)
+				change(&next)
+				changes = append(changes, change)
+			}
+			q := l.add(t, edit(fmt.Sprintf("l-%06d%06d", seed, i), at, next))
+			written = append(written, &line{q: q, changes: changes})
+			at = next
+		}
+		var did []string
+		for range 8 {
+			i := r.IntN(len(written))
+			w := written[i]
+			live := !w.gone && w.refused.IsZero()
+			switch r.IntN(6) {
+			case 0, 1:
+				if live {
+					_, err := l.Refuse(w.q.Seq, "x")
+					must(t, err)
+					w.refused, did = l.now, append(did, fmt.Sprint("거절 ", i))
+				}
+			case 2, 3:
+				if live {
+					_, err := l.Drop(w.q.Seq, "x")
+					must(t, err)
+					w.gone, did = true, append(did, fmt.Sprint("지움 ", i))
+				}
+			case 4:
+				_, err := l.Retry("d-1")
+				must(t, err)
+				for _, w := range written {
+					w.refused = time.Time{}
+				}
+				did = append(did, "다시 보내기")
+			default:
+				l.now = l.now.Add(16 * 24 * time.Hour)
+				must(t, l.Prune())
+				for _, w := range written {
+					if !w.refused.IsZero() && l.now.Sub(w.refused) >= refusedFor {
+						w.gone = true
+					}
+				}
+				did = append(did, "16일")
+			}
+			base := initial
+			for i, w := range written {
+				if w.gone || !w.refused.IsZero() {
+					continue
+				}
+				after := base
+				for _, change := range w.changes {
+					change(&after)
+				}
+				q := l.line(t, w.q.Seq)
+				if got := sorted(q.Seen[memA].Content); !reflect.DeepEqual(got, sorted(base)) {
+					t.Fatalf("씨앗 %d, %v: %d번째 줄의 바탕\n %+v\n 기대 %+v", seed, did, i, got, sorted(base))
+				}
+				if got := sorted(q.Mine[memA]); !reflect.DeepEqual(got, sorted(after)) {
+					t.Fatalf("씨앗 %d, %v: %d번째 줄의 결과\n %+v\n 기대 %+v", seed, did, i, got, sorted(after))
+				}
+				base = after
+			}
+		}
+		_, err := l.db.Exec(`DELETE FROM writes`)
+		must(t, err)
+	}
+}
+
+func TestWaiting_거절한_줄의_칸만_빠지고_뒤_줄이_쓴_칸은_남는다(t *testing.T) {
+	l := waitingList(t)
+	v0 := memory.Content{Title: "T0", Body: "B0"}
+	v1 := memory.Content{Title: "REFUSED", Body: "B0"}
+	v2 := memory.Content{Title: "REFUSED", Body: "B1"}
+	a := l.add(t, edit("l-000000000001", v0, v1))
+	b := l.add(t, edit("l-000000000002", v1, v2))
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	l.onA(t, "뒤 줄", b.Seq, v0, memory.Content{Title: "T0", Body: "B1"})
+}
+
+func TestWaiting_거절_뒤에_지운_줄이_있어도_다시_보내면_앞_줄의_고침이_돌아온다(t *testing.T) {
+	l := waitingList(t)
+	one := memory.Content{Topic: "one"}
+	two := memory.Content{Topic: "two"}
+	cadence := memory.Content{Topic: "two", ReviewDays: 7}
+	a := l.add(t, edit("l-000000000001", memory.Content{}, one))
+	b := l.add(t, edit("l-000000000002", one, two))
+	c := l.add(t, edit("l-000000000003", two, cadence))
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	_, err = l.Drop(b.Seq, "용량")
+	must(t, err)
+	_, err = l.Retry("d-1")
+	must(t, err)
+	l.onA(t, "남은 줄", c.Seq, one, memory.Content{Topic: "one", ReviewDays: 7})
+}
+
+// 거절한 뒤에 쓴 줄의 바탕에는 거절한 줄이 없다. 그 앞의 줄을 지우면 거기서도 빠진다.
+// 지운 줄이 지금 값으로는 바꾼 것이 없어도, 앞의 거절이 돌아오면 뒤 줄은 지운 줄 없이 따라간다.
+func TestWaiting_지금은_바꾼_것이_없는_줄을_지워도_다시_보내면_뒤_줄이_따라온다(t *testing.T) {
+	l := waitingList(t)
+	v0, v1 := memory.Content{}, memory.Content{Title: "b"}
+	v3 := memory.Content{Pinned: true}
+	a := l.add(t, edit("l-000000000001", v0, v1))
+	b := l.add(t, edit("l-000000000002", v1, v0))
+	c := l.add(t, edit("l-000000000003", v0, v3))
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	_, err = l.Drop(b.Seq, "용량")
+	must(t, err)
+	l.onA(t, "앞 줄이 거절된 동안", c.Seq, v0, v3)
+	_, err = l.Retry("d-1")
+	must(t, err)
+	l.onA(t, "남은 줄", c.Seq, v1, memory.Content{Title: "b", Pinned: true})
+}
+
+func TestWaiting_거절한_뒤에_쓴_줄에서도_지운_줄의_글이_빠진다(t *testing.T) {
+	l := waitingList(t)
+	var s secrets
+	v0, dropped, refused := content("처음"), content(s.next()), content("거절될 글")
+	pinned := dropped
+	pinned.Pinned = true
+	d := l.add(t, edit("l-000000000001", v0, dropped))
+	r := l.add(t, edit("l-000000000002", dropped, refused))
+	_, err := l.Refuse(r.Seq, "x")
+	must(t, err)
+	x := l.add(t, edit("l-000000000003", dropped, pinned))
+	_, err = l.Drop(d.Seq, "용량")
+	must(t, err)
+	_, err = l.Retry("d-1")
+	must(t, err)
+	want := v0
+	want.Pinned = true
+	l.onA(t, "뒤에 쓴 줄", x.Seq, v0, want)
 }
 
 // 지운 줄의 글은 다른 줄을 다시 보내도 돌아오지 않는다.
@@ -477,6 +627,7 @@ func TestWaiting_앞서_거절된_줄에서도_지운_줄의_글이_빠진다(t 
 	must(t, err)
 	_, err = l.Drop(a.Seq, "용량")
 	must(t, err)
+	l.onA(t, "거절된 채인 줄", b.Seq, s0, n2)
 	_, err = l.Retry("d-1")
 	must(t, err)
 	l.onA(t, "다시 돌린 줄", b.Seq, s0, n2)
@@ -538,6 +689,19 @@ func TestWaiting_다시_돌려_결과를_적은_줄은_다시_보내기가_바�
 	l.onA(t, "다시 돌린 줄", b.Seq, s0, fresh)
 }
 
+func TestWaiting_다시_돌려_바뀐_결과는_그_뒤의_거절에도_남는다(t *testing.T) {
+	l := waitingList(t)
+	a, b, _ := threeEdits(t, l)
+	ran := s1
+	ran.Body = "새 결과"
+	must(t, l.Replayed(b.Seq, Replay{Turn: b.Turn, At: replicaAt, Mine: mine(memA, ran)}))
+	_, err := l.Refuse(a.Seq, "x")
+	must(t, err)
+	want := s0
+	want.Body = "새 결과"
+	l.onA(t, "다시 돌린 줄", b.Seq, s0, want)
+}
+
 func TestWaiting_옮기기_전의_값에서도_지운_기억의_글이_빠진다(t *testing.T) {
 	l := waitingList(t)
 	var s secrets
@@ -581,7 +745,7 @@ func TestWaiting_옮겨진_줄이_끝나면_처음_값도_비운다(t *testing.T
 	must(t, l.Finish(keyed.Seq, nil))
 	must(t, l.MarkSent(sent.Seq, replicaAt, nil))
 	var n int
-	must(t, l.db.QueryRow(`SELECT count(*) FROM writes WHERE seen_was IS NOT NULL OR mine_was IS NOT NULL`).Scan(&n))
+	must(t, l.db.QueryRow(`SELECT count(*) FROM writes WHERE seen_was IS NOT NULL OR mine_was IS NOT NULL OR own IS NOT NULL AND state IN (?,?)`, StateSent, StateDone).Scan(&n))
 	if n != 0 {
 		t.Errorf("처음 값이 남은 줄: %d", n)
 	}
@@ -1174,6 +1338,56 @@ func TestWaiting_주인이_아닌_줄은_지운_기억의_바탕과_연결만_�
 		t.Errorf("남길 연결: %s", text)
 	}
 	s.gone(t, l.dir)
+}
+
+func TestWaiting_정리_줄은_만든_기억을_지우면_그_항목을_뺀다(t *testing.T) {
+	l := waitingList(t)
+	var s secrets
+	made := func(kind, text, memoryID string) obj {
+		return obj{"item": obj{"kind": kind, "title": text, "body": text, "memoryId": memB}, "memory": memoryID}
+	}
+	q := update("l-000000000001")
+	q.Kind = KindLearn
+	q.Request = jsonText(t, obj{"items": []any{
+		made(memory.LearnAdd, s.next(), memA), made(memory.LearnSupersede, s.next(), memA),
+		made(memory.LearnAdd, "다른 새 글", memN),
+	}})
+	q = l.add(t, q)
+	must(t, l.Strip(memA))
+	s.gone(t, l.dir)
+	if got := string(l.line(t, q.Seq).Request); !strings.Contains(got, "다른 새 글") {
+		t.Errorf("다른 항목이 빠졌다: %s", got)
+	}
+}
+
+// 결과를 새로 얻으며 합친 기억이 없어졌으면 그 줄의 기억은 새로 만드는 것이다.
+func TestWaiting_다시_돌려_합치지_않게_된_저장은_옛_기억을_지워도_남는다(t *testing.T) {
+	l := waitingList(t)
+	q := edit("l-000000000001", s0, s1)
+	q.Kind, q.Memory, q.Subject = KindTool, memN, memA
+	q.Request = jsonText(t, obj{"title": "새 저장"})
+	q = l.add(t, q)
+	must(t, l.Replayed(q.Seq, Replay{Turn: q.Turn, At: q.At, Mine: mine(memN, content("새 저장"))}))
+	if got := l.line(t, q.Seq).Subject; got != memN {
+		t.Errorf("Subject=%q", got)
+	}
+	must(t, l.Strip(memA))
+	l.line(t, q.Seq)
+}
+
+func TestWaiting_지우기_전에_읽은_줄의_결과는_적지_않는다(t *testing.T) {
+	l := waitingList(t)
+	q := l.add(t, update("l-000000000001", memB))
+	rev, err := l.Rev()
+	must(t, err)
+	must(t, l.Strip(memA))
+	if got, err := l.Rev(); err != nil || got <= rev {
+		t.Errorf("rev %d -> %d (%v)", rev, got, err)
+	}
+	err = l.Replayed(q.Seq, Replay{Turn: q.Turn, At: q.At, Mine: mine(memA, content("지운 글"))})
+	if !errors.Is(err, ErrTurned) {
+		t.Errorf("err=%v", err)
+	}
 }
 
 func TestWaiting_정리_줄은_지운_기억의_항목을_통째로_빼고_비면_없어진다(t *testing.T) {
