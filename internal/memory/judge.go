@@ -253,6 +253,13 @@ type stateValues struct{ state, by string }
 
 func stateBundle(c Content) stateValues { return stateValues{c.State, c.SupersededBy} }
 
+func stateWithReason(c Content) reasonedState { return reasonedState{stateBundle(c), c.StaleReason} }
+
+type reasonedState struct {
+	stateValues
+	reason string
+}
+
 type placeValues struct{ kind, scope, project, topic string }
 
 func placeBundle(c Content) placeValues { return placeValues{c.Kind, c.Scope, c.Project, c.Topic} }

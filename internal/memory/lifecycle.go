@@ -312,22 +312,26 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 	}
 	var m Memory
 	var change string
-	err := s.inTx(func(tx *sql.Tx) error {
-		var err error
+	err := s.changeTx(func(tx *sql.Tx) error {
+		err := s.late(tx).edits(id)
+		if err != nil {
+			return err
+		}
 		if m, err = getTx(tx, id); err != nil {
 			return err
 		}
 		if m.State != StateCurrent {
 			return i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 		}
+		now := s.nowMs()
+		confirmed := s.late(tx).confirmed(m, now)
 		if days != 0 {
 			m.ReviewDays = days
 		}
 		if m.ReviewDays <= 0 {
 			m.ReviewDays = DefaultReviewDays
 		}
-		now := s.nowMs()
-		m.ReviewAt = now + int64(m.ReviewDays)*dayMs
+		m.ReviewAt = confirmed + int64(m.ReviewDays)*dayMs
 		m.Version++
 		m.UpdatedAt = now
 		reason := "재검토함"
@@ -345,6 +349,9 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 	if err != nil {
 		return m, "", err
 	}
-	m, err = s.Get(id)
+	if r := s.Late.again(); r != nil {
+		change = r.ChangeID
+	}
+	m, err = s.getWritten(id)
 	return m, change, err
 }

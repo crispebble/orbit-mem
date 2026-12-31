@@ -87,9 +87,11 @@ var keepTables = []idColumn{
 	// 지운 기억을 받은 세션에 「지움」 무효 줄을 한 번 알리고(명세 F-2), 이미 알렸는지 기억하려고 남긴다. 줄은 세션·기억 id·
 	// 종류·시각뿐이라 지운 기억의 글은 남지 않는다(id는 forgotten에도 남는다). 세션을 초기화(압축·clear)할 때 지워진다.
 	{"session_marks", "memory_id"},
-	{"save_requests", "memory_id"}, // 같은 키의 재시도를 「지웠다」로 거절하는 근거. 30일 정리에 맡긴다
-	{"changed", "id"},              // 변경 순번: 기억이 없어졌다는 것을 이 줄이 알린다(schema9.go)
-	{"forgotten", "id"},            // 되살아남을 막는 기록 자체
+	// 같은 키의 재시도를 「지웠다」로 거절하는 근거다. 30일 정리에 맡긴다. 늦은 쓰기의 줄(op:)은 정리도 지우지 않는다: 지우면 다시 온
+	// 쓰기가 지운 기억을 되살린다(late.go).
+	{"save_requests", "memory_id"},
+	{"changed", "id"},   // 변경 순번: 기억이 없어졌다는 것을 이 줄이 알린다(schema9.go)
+	{"forgotten", "id"}, // 되살아남을 막는 기록 자체
 }
 
 // ForgetInput asks to forget memories.

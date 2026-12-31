@@ -1,0 +1,724 @@
+package memory
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"time"
+)
+
+// 늦은 쓰기: 서버가 끊긴 동안 컴퓨터가 적어 둔 쓰기는 나중에, 때로는 두 번 온다. 쓴 쪽이 미리 정한 id(op)를 쓰기와 같은
+// 트랜잭션에 남겨 몇 번 오든 한 번만 적용하고, 쓴 쪽이 본 내용(Seen)이 지금과 다르면 아무것도 쓰지 않는다.
+//
+// op를 적는 곳은 둘이다. 원장의 줄(첫 줄의 id, 다음 줄의 notes.op)과 save_requests의 op 줄이다. 줄을 남기지 않는 쓰기(바뀐 것 없는
+// 고침, 이미 된 pin)는 원장에 없고, 서버의 사본에는 save_requests가 없어서 둘 다 본다.
+
+// Late is one write made earlier than now, perhaps while the server was away, and perhaps sent more than once
+// (Store.Late). A store with one is for that write alone: every way to write a memory then records the write under Op
+// and applies it once, however often it comes. The first group of fields is given; the store fills the second when the
+// write has ended (Outcome also when it was refused as unseen), and a caller that did not wait for the end must not
+// read them.
+type Late struct {
+	// Op is the id of the write: its first ledger line gets it ("l-" and 12 hex digits). Memory is the id of the memory
+	// the write makes, if it makes one (ValidMemoryID); empty is an id of its own.
+	Op, Memory string
+	// Recorded is the server's clock, for the ledger, save_requests and the marks: Store.Now is when the write was made.
+	// nil is Store.Now.
+	Recorded func() time.Time
+	// First says that the write runs for the first time, on the copy its writer sees: nothing is compared, and the store
+	// fills Seen, Mine and Touched from what the write found and left.
+	First bool
+	// Named are the memories the call names (mcpserver.Tools.Named), read before a First run.
+	Named []string
+	// Seen is each memory of the write as its writer saw it. Mine is each as the write left it there, nil when it is not
+	// known. With First both are filled by the store.
+	Seen map[string]Basis
+	Mine map[string]Content
+	// Splits are the open marks of split texts the writer was shown at the time.
+	Splits []string
+
+	// Touched are the ids the write is about: the memories named, changed and made, and its ledger lines with the ones
+	// they undo.
+	Touched []string
+	// Outcome is how the write ended: LateApplied, LateAlready, LateSplit, LateDropped or LateUnseen; empty after any
+	// other error.
+	Outcome string
+	// Notes are what the write could not do as asked.
+	Notes []LateNote
+	// Err is the error of the call before it was made a text (mcpserver.Tools).
+	Err error
+
+	applied SaveRequest // LateAlready일 때, 처음 적용된 것
+	run     *lateRun    // 이 쓰기의 트랜잭션이 도는 동안만 있다
+}
+
+// The outcomes of a late write (Late.Outcome).
+const (
+	LateApplied = "applied" // written now
+	LateAlready = "already" // written before under the same Op: nothing is written now
+	LateSplit   = "split"   // written with a text that lost kept beside it
+	LateDropped = "dropped" // recorded, with nothing left of it to write
+	LateUnseen  = "unseen"  // not written: the memories are not as its writer saw them
+)
+
+// LateNote is one thing a late write could not do as asked: Kind is forgotten, core_full or kept_removed, and Memory the
+// id of the memory. It never holds the text of one.
+type LateNote struct{ Kind, Memory string }
+
+// NoteMade is the notes key of a ledger line of a late write: when the write was made (Unix ms), as the line's own time is
+// when it was recorded. NoteOp is the notes key that names the write (Late.Op) on its lines whose id is not the op itself.
+const (
+	NoteMade = "made"
+	NoteOp   = "op"
+)
+
+// ErrUnseen refuses a late write because the memories are not as its writer saw them: nothing was written, and the same
+// write may come again.
+var ErrUnseen = errors.New("the memories are not as the writer saw them")
+
+// lateRun은 늦은 쓰기의 트랜잭션 하나가 도는 동안 모은 것이다.
+type lateRun struct {
+	tx      *sql.Tx
+	each    bool             // 되돌리는 줄마다 원장 줄을 남기는 쓰기(세션 되돌리기): op를 id로 쓰는 줄이 없다
+	lines   []Change         // 이 쓰기가 남긴 원장 줄
+	main    string           // 이 쓰기의 답이 되는 기억
+	order   []string         // 건드린 기억
+	was     map[string]Basis // 건드린 기억의 쓰기 전 내용
+	created []string
+}
+
+func newLateRun(tx *sql.Tx) *lateRun {
+	return &lateRun{tx: tx, was: map[string]Basis{}}
+}
+
+var opForm = regexp.MustCompile(`^l-[0-9a-f]{12}$`)
+
+// OpLine is the id of a further ledger line of the late write op: of is the line it undoes, or its place among the lines of
+// the write (2, 3, ...). The same op and of always give the same id, so two databases that apply one write have the same
+// lines.
+func OpLine(op, of string) string {
+	sum := sha256.Sum256([]byte(op + "|" + of))
+	return "l-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// MadeAt is when a write was made on the clock of the server (Unix ms): now less the time between made and sent, both on
+// the clock of the computer that wrote it, which may be wrong. It is not after now, and not before the last change among
+// the memories the writer saw (Basis.At, on the server's clock; 0 is a memory not sent yet): a write is later than what it
+// was made on, even when that is after now.
+func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
+	at := max(now-max(0, sent-made), 0)
+	for _, b := range seen {
+		at = max(at, b.At)
+	}
+	return at
+}
+
+// late는 tx가 늦은 쓰기의 트랜잭션이면 그 쓰기다. 아니면 nil이고, nil에 부르는 아래의 함수는 아무것도 하지 않는다. 저장 뒤에 따로
+// 도는 일은 s.Late가 있어도 여기서 nil을 받는다: op는 그 쓰기의 트랜잭션에서만 쓴다.
+func (s *Store) late(tx any) *Late {
+	if t, ok := tx.(*sql.Tx); ok && s.Late != nil && s.Late.run != nil && s.Late.run.tx == t {
+		return s.Late
+	}
+	return nil
+}
+
+// recordedAt is the time a write made at now is recorded at: that of the server's clock for a late write, else now itself.
+func (s *Store) recordedAt(now int64) int64 {
+	if s.Late != nil && s.Late.Recorded != nil {
+		return s.Late.Recorded().UnixMilli()
+	}
+	return now
+}
+
+// onRecordedClock runs fn, work after the commit of a write that keeps marks, with the time they are recorded at as now.
+func (s *Store) onRecordedClock(fn func()) {
+	if s.Late == nil || s.Late.Recorded == nil {
+		fn()
+		return
+	}
+	made := s.Now
+	defer func() { s.Now = made }()
+	s.Now = s.Late.Recorded
+	fn()
+}
+
+// changeTx is inTx for a change of memories a tool asks for. Without a late write (Store.Late) the two are the same. A late
+// write is applied once (onceTx), and only when the memories are as its writer saw them: each it names, before fn, and each
+// fn in fact touched, after it, the ones it put out of their topic seat too. Else it ends in divergedTx.
+func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+	l := s.Late
+	if l == nil {
+		return s.inTx(fn, instead...)
+	}
+	if l.First {
+		return s.onceTx(func(tx *sql.Tx) error {
+			for _, id := range l.Named { // 바뀐 것이 없어 원장 줄이 없는 고침도 바탕을 갖게 쓰기 전에 읽는다
+				if err := l.touch(id); err != nil {
+					return err
+				}
+			}
+			if err := fn(tx); err != nil {
+				return err
+			}
+			return l.run.collect()
+		}, instead...)
+	}
+	return s.onceTx(func(tx *sql.Tx) error {
+		same, err := l.sameAsSeen()
+		if err != nil {
+			return err
+		}
+		if same {
+			if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
+				return err
+			}
+			if err := fn(tx); err != nil {
+				return err
+			}
+			if err := l.run.collect(); err != nil {
+				return err
+			}
+			if same, err = l.sameAsMine(); err != nil {
+				return err
+			}
+			if !same {
+				if _, err := tx.Exec(`ROLLBACK TO late`); err != nil {
+					return err
+				}
+				l.run = newLateRun(tx)
+			}
+		}
+		if !same {
+			return s.divergedTx(tx)
+		}
+		return nil
+	}, instead...)
+}
+
+// divergedTx는 바탕이 지금과 다른 늦은 쓰기를 맺는 한 곳이다. tx에는 이 쓰기가 적은 것이 없다. 결과(Late.Mine)를 싣고 왔어도
+// 지금은 합치지 않는다: 오류로 끝나 트랜잭션 전체가 되돌려지고 op도 남지 않는다.
+func (s *Store) divergedTx(*sql.Tx) error { return ErrUnseen }
+
+// onceTx is inTx that applies a late write once: when its op is recorded already nothing is written and fn does not run
+// (LateAlready), else fn runs and the op is recorded with what it wrote. It compares nothing (changeTx does).
+func (s *Store) onceTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+	l := s.Late
+	if l == nil {
+		return s.inTx(fn, instead...)
+	}
+	l.Outcome, l.applied = "", SaveRequest{}
+	var ran *lateRun
+	var applied SaveRequest
+	var mine map[string]Content
+	err := s.inTx(func(tx *sql.Tx) error {
+		var already bool
+		var err error
+		if applied, already, err = opTx(tx, l.Op); err != nil || already {
+			return err
+		}
+		l.run = newLateRun(tx)
+		defer func() { l.run = nil }()
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := l.recordOpTx(s.recordedAt(s.nowMs())); err != nil {
+			return err
+		}
+		ran = l.run
+		mine, err = ran.left()
+		return err
+	}, instead...)
+	switch {
+	case errors.Is(err, ErrUnseen):
+		l.Outcome = LateUnseen
+		return err
+	case err != nil:
+		return err
+	case ran == nil:
+		l.Outcome, l.applied = LateAlready, applied
+		return nil
+	}
+	l.Outcome, l.Touched = LateApplied, ran.ids(l.Named)
+	if l.First {
+		l.Seen, l.Mine = ran.was, mine
+	}
+	return nil
+}
+
+// opKey는 save_requests에서 op의 줄이 갖는 키다. 부른 쪽의 키도 같은 꼴일 수 있어 action(ApplyLate)으로도 가린다.
+const opKey = "op:"
+
+// opTx is the earlier application of the late write op, wherever it left its name.
+func opTx(q querier, op string) (SaveRequest, bool, error) {
+	if !opForm.MatchString(op) { // 원장 줄의 id가 되고 아래에서 LIKE로 찾는다
+		return SaveRequest{}, false, fmt.Errorf("%w: op %q", ErrInvalid, op)
+	}
+	r, ok, err := saveRequestTx(q, opKey+op)
+	if err != nil || ok && r.Action == ApplyLate {
+		return r, err == nil, err
+	}
+	lines, err := opLinesTx(q, op)
+	if err != nil || len(lines) == 0 {
+		return SaveRequest{}, false, err
+	}
+	e := lines[0]
+	r = SaveRequest{Key: opKey + op, Action: ApplyLate, At: e.At, ChangeID: e.ID}
+	r.MemoryID, err = answerOf(q, e)
+	return r, true, err
+}
+
+// opLinesTx are the ledger lines of the late write op, in the order they were written.
+func opLinesTx(q querier, op string) ([]LedgerEntry, error) {
+	lines, err := ledgerLinesTx(q, `id=? OR notes LIKE ?`, op, `%"`+NoteOp+`":"`+op+`"%`)
+	slices.Reverse(lines)
+	return lines, err
+}
+
+// answerOf는 줄 e만 남은 쓰기의 답이 되는 기억이다: 새로 만든 것, 저장한 글의 출처가 붙은 것, 고친 것의 차례로 본다.
+func answerOf(q querier, e LedgerEntry) (string, error) {
+	if len(e.Before.Created) > 0 {
+		return e.Before.Created[0], nil
+	}
+	if owners, err := sourceOwners(q, e.Before.SourceIDs); err != nil || len(owners) > 0 {
+		return append(owners, "")[0], err
+	}
+	if len(e.Before.Memories) > 0 {
+		return e.Before.Memories[0].ID, nil
+	}
+	return append(slices.Clone(e.Targets), "")[0], nil
+}
+
+// sourceOwners are the memories the sources ids are attached to now.
+func sourceOwners(q querier, ids []string) ([]string, error) {
+	var out []string
+	for _, id := range ids {
+		var owner string
+		err := q.QueryRow(`SELECT memory_id FROM sources WHERE id=?`, id).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		out = append(out, owner)
+	}
+	return out, nil
+}
+
+// recordOpTx는 이 쓰기가 적용됐다고 남긴다. 표가 없으면 실패한다: 다시 온 것을 알아볼 수 없는 채 적용하면 두 번 적힌다.
+func (l *Late) recordOpTx(at int64) error {
+	r, change := l.run, ""
+	if len(r.lines) > 0 {
+		change = r.lines[0].id
+	}
+	if r.main == "" {
+		r.main = append(slices.Concat(r.order, r.created), "")[0]
+	}
+	_, err := r.tx.Exec(`INSERT INTO save_requests(key, args_hash, memory_id, action, at, change_id) VALUES(?,'',?,?,?,?)`,
+		opKey+l.Op, r.main, ApplyLate, strconv.FormatInt(at, 10), change)
+	return err
+}
+
+// line은 이 쓰기의 원장 줄 c에 정해진 id와 쓴 때를 준다. 첫 줄의 id는 op이고, 다음 줄은 되돌리는 줄이나 차례로 정한다.
+func (l *Late) line(c *Change, made int64) {
+	if l == nil {
+		return
+	}
+	r := l.run
+	c.Notes = maps.Clone(c.Notes)
+	if c.Notes == nil {
+		c.Notes = map[string]any{}
+	}
+	c.Notes[NoteMade] = made
+	if c.id = l.Op; r.each || len(r.lines) > 0 {
+		of := c.RevertOf
+		if of == "" {
+			of = strconv.Itoa(len(r.lines) + 1)
+		}
+		c.id = OpLine(l.Op, of)
+		c.Notes[NoteOp] = l.Op
+	}
+	r.lines = append(r.lines, *c)
+}
+
+// linePerRevert says that the write keeps a line for each line it undoes, none of them the write's first.
+func (l *Late) linePerRevert() {
+	if l != nil {
+		l.run.each = true
+	}
+}
+
+// answers says that the answer of the write is memory id, which it need not have touched.
+func (l *Late) answers(id string) {
+	if l != nil {
+		l.run.main = id
+	}
+}
+
+// touch keeps memory id as it is now, before the write changes it. A memory that is not there is left out.
+func (l *Late) touch(id string) error {
+	if l == nil {
+		return nil
+	}
+	m, err := getTx(l.run.tx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	l.run.keep(m)
+	return nil
+}
+
+// edits says that the write is an edit of memory id: a request that does not say how its writer saw it is a wrong one, not
+// one made without seeing the memory.
+func (l *Late) edits(id string) error {
+	if l == nil {
+		return nil
+	}
+	if _, ok := l.Seen[id]; !ok && !l.First {
+		return fmt.Errorf("%w: no basis for %s", ErrInvalid, id)
+	}
+	l.answers(id)
+	return l.touch(id)
+}
+
+// confirmed is when a confirmation of m made at now counts from, m being as it is before the write: the later of now and
+// the last confirmation, which someone else may have made after this late write was. The caller adds the review period, so
+// the later confirmation and the period of this write both stand.
+//
+// 남이 확인했는지는 바탕의 재검토일(Late.Seen)로 가리지 않는다: 제 쓰기에 이어 쓴 바탕에는 컴퓨터의 시계에서 나온 날이 있다.
+func (l *Late) confirmed(m Memory, now int64) int64 {
+	if l == nil {
+		return now
+	}
+	return max(now, lastConfirmed(m))
+}
+
+// lastConfirmed is when m was last confirmed, read back from its review date (Memory.confirm); 0 for a volatile memory and
+// for one without a review date.
+func lastConfirmed(m Memory) int64 {
+	if m.Retention == RetentionVolatile || m.ReviewAt == 0 {
+		return 0
+	}
+	return m.ReviewAt - int64(reviewPeriod(m.ReviewDays))*dayMs
+}
+
+// reviewPeriod is the review period in days: a memory with none of its own has the default one.
+func reviewPeriod(days int) int {
+	if days <= 0 {
+		return DefaultReviewDays
+	}
+	return days
+}
+
+// undoneReview is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
+// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m.
+func (l *Late) undoneReview(e LedgerEntry, cur, m Memory) (int64, error) {
+	if l == nil || lastConfirmed(m) == 0 {
+		return m.ReviewAt, nil
+	}
+	_, left, _, err := reviewMoveOfTx(l.run.tx, e, m.ID)
+	if err != nil {
+		return 0, err
+	}
+	if left.ID == "" || left.ReviewAt == cur.ReviewAt || lastConfirmed(cur) <= lastConfirmed(m) {
+		return m.ReviewAt, nil
+	}
+	return lastConfirmed(cur) + int64(reviewPeriod(m.ReviewDays))*dayMs, nil
+}
+
+// keep adds m, as it was before the write, to what the write touched.
+func (r *lateRun) keep(m Memory) {
+	if _, ok := r.was[m.ID]; ok || slices.Contains(r.created, m.ID) {
+		return
+	}
+	r.was[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt}
+	r.order = append(r.order, m.ID)
+}
+
+// collect는 원장 줄에서 실제로 건드린 기억을 모은다. 자리에서 밀려난 기억은 부른 쪽이 이름을 댄 적이 없어 여기서만 보인다. 출처를
+// 떼거나 붙이고 재검토일만 옮긴 기억은 버전이 그대로라 줄의 Before.Memories에 없으므로 따로 읽는다.
+func (r *lateRun) collect() error {
+	for _, c := range r.lines {
+		for _, id := range c.Before.Created {
+			if _, ok := r.was[id]; !ok && !slices.Contains(r.created, id) {
+				r.created = append(r.created, id)
+			}
+		}
+		for _, m := range c.Before.Memories {
+			r.keep(m)
+		}
+	}
+	for _, c := range r.lines {
+		owners, err := sourceOwners(r.tx, c.Before.SourceIDs)
+		if err != nil {
+			return err
+		}
+		for _, g := range c.Before.SourcesGone {
+			owners = append(owners, g.MemoryID)
+		}
+		moves, err := movesOf(c.Notes)
+		if err != nil {
+			return err
+		}
+		for _, v := range moves {
+			owners = append(owners, v.Memory)
+		}
+		for _, id := range owners {
+			m, err := getTx(r.tx, id)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if i := slices.IndexFunc(moves, func(v reviewMove) bool { return v.Memory == id }); i >= 0 {
+				m.ReviewAt = moves[i].From
+			}
+			r.keep(m)
+		}
+	}
+	return nil
+}
+
+// left is each memory the write touched or made as it is now.
+func (r *lateRun) left() (map[string]Content, error) {
+	out := map[string]Content{}
+	for _, id := range slices.Concat(r.order, r.created) {
+		m, err := getTx(r.tx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = ContentOf(m)
+	}
+	return out, nil
+}
+
+// ids are the ids of Late.Touched.
+func (r *lateRun) ids(named []string) []string {
+	out := slices.Concat(named, r.order, r.created)
+	for _, c := range r.lines {
+		out = append(out, c.id)
+		if c.RevertOf != "" {
+			out = append(out, c.RevertOf)
+		}
+	}
+	return uniq(out)
+}
+
+// sameAsSeen says whether every memory the writer saw is still as it was then.
+func (l *Late) sameAsSeen() (bool, error) {
+	for id, b := range l.Seen {
+		m, err := getTx(l.run.tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		if !sameWritten(b.Content, ContentOf(m)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// sameAsMine says, after the write, whether it touched only memories its writer saw and left them as it did there.
+func (l *Late) sameAsMine() (bool, error) {
+	knows := func(id string) bool { _, ok := l.Seen[id]; return ok || slices.Contains(l.run.created, id) }
+	for _, id := range l.run.order {
+		if !knows(id) {
+			return false, nil
+		}
+	}
+	left, err := l.run.left()
+	if err != nil {
+		return false, err
+	}
+	for id, c := range left {
+		// 본 적 없는 기억이 자리에서 이겨 이 쓰기의 기억이 밀려난 것도 갈라진 것이다: 말없이 밀리면 저장이 사라진 것으로 보인다.
+		if c.SupersededBy != "" && c.SupersededBy != l.Seen[id].SupersededBy && !knows(c.SupersededBy) {
+			return false, nil
+		}
+		if l.Mine == nil {
+			continue
+		}
+		if mine, ok := l.Mine[id]; !ok || !sameWritten(mine, c) {
+			return false, nil
+		}
+	}
+	for id, mine := range l.Mine {
+		if _, ok := left[id]; ok {
+			continue
+		}
+		m, err := getTx(l.run.tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		if !sameWritten(mine, ContentOf(m)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// sameWritten says whether a and b are one memory as its writers left it. The review date and the end date do not count:
+// they come from a clock, and the writer's is not the server's. So someone who only confirmed the memory, or saved the same
+// text again, changed nothing of it. A memory with no review period has the default one, which a confirmation writes down.
+func sameWritten(a, b Content) bool {
+	return SameText(a, b) && placeBundle(a) == placeBundle(b) && stateWithReason(a) == stateWithReason(b) &&
+		a.Pinned == b.Pinned && a.Retention == b.Retention && reviewPeriod(a.ReviewDays) == reviewPeriod(b.ReviewDays) &&
+		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Aliases, b.Aliases) && slices.Equal(a.Tools, b.Tools)
+}
+
+// again is the earlier application of the late write whose transaction has just ended, nil when it was written now or there
+// is no late write.
+func (l *Late) again() *SaveRequest {
+	if l == nil || l.Outcome != LateAlready {
+		return nil
+	}
+	r := l.applied
+	return &r
+}
+
+// getWritten is Get of the memory a write has ended with. A late write that was applied before may find it forgotten since:
+// that is no error, and there is no memory to give.
+func (s *Store) getWritten(id string) (Memory, error) {
+	if s.Late.again() != nil && id == "" {
+		return Memory{}, nil
+	}
+	m, err := s.Get(id)
+	if s.Late.again() != nil && errors.Is(err, ErrNotFound) {
+		return Memory{}, nil
+	}
+	return m, err
+}
+
+// Applied says whether the late write of the store (Store.Late) was applied before, and gives the record of it with the
+// memory as it is now, empty when that is gone. A caller asks it before its own checks of the arguments, which the write
+// itself or a later one may have made fail. Without a late write it is false.
+func (s *Store) Applied() (SaveRequest, Memory, bool, error) {
+	l := s.Late
+	if l == nil {
+		return SaveRequest{}, Memory{}, false, nil
+	}
+	r, ok, err := opTx(s.db, l.Op)
+	if err != nil || !ok {
+		return SaveRequest{}, Memory{}, false, err
+	}
+	l.Outcome, l.applied = LateAlready, r
+	m, err := s.getWritten(r.MemoryID)
+	return r, m, err == nil, err
+}
+
+// appliedReverts is the result of the revert this late write is, read again from the lines it left when it was applied.
+func (s *Store) appliedReverts() (RevertResult, error) {
+	var res RevertResult
+	lines, err := opLinesTx(s.db, s.Late.Op)
+	if err != nil {
+		return res, err
+	}
+	for _, e := range lines {
+		if e.RevertOf == "" {
+			continue
+		}
+		moves, err := movesOf(e.Notes)
+		if err != nil {
+			return res, err
+		}
+		res.ChangeID = e.ID
+		res.Changes = append(res.Changes, e.ID)
+		res.Reverted = append(res.Reverted, e.RevertOf)
+		res.Changed = append(res.Changed, writtenMemories(e)...)
+		for _, v := range moves {
+			res.Changed = append(res.Changed, v.Memory)
+		}
+		res.PinDropped = append(res.PinDropped, pinDropsOf(e.Notes)...)
+		res.Unlinked = append(res.Unlinked, e.Before.LinksGone...)
+		if f := e.Before.File; f != nil {
+			res.File = f.Path
+		}
+	}
+	res.Changed = uniq(res.Changed)
+	return res, nil
+}
+
+// RevertNames are the memories that undoing ledger line change is about, or with no change every change of session that is
+// in effect: the ones the lines changed, made, linked or gave a source. One that is gone is among them.
+func (s *Store) RevertNames(change, session string) ([]string, error) {
+	var set []LedgerEntry
+	if change != "" {
+		e, err := s.LedgerEntry(change)
+		if err != nil {
+			return nil, err
+		}
+		set = append(set, e)
+	} else {
+		read, err := sessionChainsTx(s.db, session)
+		if err != nil {
+			return nil, err
+		}
+		set, _ = sessionLines(read, session)
+	}
+	var ids []string
+	for _, e := range set {
+		ids = append(ids, lineMemories(e)...)
+	}
+	return uniq(ids), nil
+}
+
+// SavesOver are the current memories that saving in may write over or replace: the one it takes by its title, the one in the
+// topic seat it comes to, and the ones it names (Supersedes, Replaces). It writes nothing. A device asks it which memories to
+// say it has seen before it sends the save.
+func (s *Store) SavesOver(in SaveInput) ([]string, error) {
+	if _, err := in.prepare(); err != nil {
+		return nil, err
+	}
+	over, err := sameTitleTx(s.db, in, TitleKey(in.Title))
+	if err != nil {
+		return nil, err
+	}
+	m, trust := in.newMemory(0, 0), in.saveTrust()
+	if over != "" {
+		// 들어가는 기억은 주제를 지키지만 이 저장의 출처로 등급이 오를 수 있다: 자리가 없던 믿을 수 없는 기억이 자리를 얻는다.
+		if m, err = getTx(s.db, over); err != nil {
+			return nil, err
+		}
+		if trust = m.Trust; in.Source.points() {
+			trust = higherTrust(trust, in.Source.Trust)
+		}
+	}
+	holder, err := seatHolderTx(s.db, seatOf(m, trust), over)
+	if err != nil {
+		return nil, err
+	}
+	return uniq(append(append([]string{over, holder}, in.Supersedes...), in.Replaces)), nil
+}
+
+// newID is the id of the memory the write makes: the one its writer gave it (Late.Memory), else one of its own. An id that
+// is taken, or was forgotten, makes none.
+func (l *Late) newID() (string, error) {
+	if l == nil || l.Memory == "" {
+		return NewID("m-"), nil
+	}
+	if !ValidMemoryID(l.Memory) {
+		return "", fmt.Errorf("%w: memory id %q", ErrInvalid, l.Memory)
+	}
+	if forgotten, err := forgottenTx(l.run.tx, l.Memory, ""); err != nil {
+		return "", err
+	} else if forgotten {
+		return "", ErrForgotten
+	}
+	if _, err := getTx(l.run.tx, l.Memory); err == nil {
+		return "", fmt.Errorf("%w: %s exists", ErrInvalid, l.Memory)
+	} else if !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	return l.Memory, nil
+}

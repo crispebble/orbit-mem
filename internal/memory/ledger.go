@@ -222,6 +222,7 @@ type Change struct {
 	Notes   map[string]any
 	// RevertOf is the change this one undoes; its line gets reverted_by.
 	RevertOf string
+	id       string // 정해 둔 줄의 id(Late.line). 비면 새로 만든다
 }
 
 // ChangeMigrateSeat is the kind of change the schema 8 migration keeps for each current value it superseded
@@ -234,15 +235,21 @@ const ChangeImportSeat = "import_seat"
 
 // recordChangeTx writes change c as one ledger line in tx and returns its id. The line has no proposal
 // (proposal_id NULL) and no verdict (""): it is not judged. Before.After is filled with the version each target
-// has in tx now. It fails, and so the caller's transaction with it, when a target cannot be read.
+// has in tx now. It fails, and so the caller's transaction with it, when a target cannot be read. The line's time is when
+// it is recorded; that of a late write (Store.Late) keeps when it was made in its notes (NoteMade).
 func (s *Store) recordChangeTx(tx dbtx, c Change) (string, error) {
 	c.Before.App = s.Guarded
-	return insertChangeTx(tx, c, s.nowMs())
+	now := s.nowMs()
+	s.late(tx).line(&c, now)
+	return insertChangeTx(tx, c, s.recordedAt(now))
 }
 
 // insertChangeTx is recordChangeTx at time now (ms), for the schema 8 migration, which has no Store.
 func insertChangeTx(tx dbtx, c Change, now int64) (string, error) {
-	e := LedgerEntry{ID: NewID("l-"), At: now, ProposalKind: c.Kind, TargetKind: TargetMemory, Targets: uniq(c.Targets),
+	if c.id == "" {
+		c.id = NewID("l-")
+	}
+	e := LedgerEntry{ID: c.id, At: now, ProposalKind: c.Kind, TargetKind: TargetMemory, Targets: uniq(c.Targets),
 		Change: c.Summary, Basis: c.Basis, Before: c.Before, RevertOf: c.RevertOf,
 		Actor: c.Actor, Channel: c.Channel, Session: c.Session, Host: c.Host, Connection: c.Connection, Notes: c.Notes}
 	e.Day = Day(time.UnixMilli(e.At))

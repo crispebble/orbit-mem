@@ -65,7 +65,7 @@
 | 답의 `Changes.Next`는 첫 쪽의 끝이라 내 쓰기보다 앞일 수 있다 | `replica.go`의 `Changes` | 쓴 뒤의 `Clock()`을 답에 따로 싣는다 | T7 |
 | 자리는 고친 때가 큰 쪽이 이긴다. 시계가 느린 컴퓨터는 방금 받은 기억을 미리 본 파일에서 못 이긴다 | `seat.go:66` | 고친 때의 하한은 바탕에 든 기억의 고친 때 가운데 가장 늦은 것이다. 서버와 미리 본 파일이 함께 쓴다 | T2, T10 |
 | 상대 날짜를 고친 글이 아니라 원래 글을 보낸다 | `mcpserver/cloud.go:274-287` | 고친 제목과 본문을 보낸다 | T10 |
-| 거절된 고침 위의 줄은 `mine`에 거절된 글을 지니고 있다 | 구조 5 | 앞 줄이 거절되면 뒤 줄의 `mine`을 비우고 미리 본 파일을 새로 만들어 다시 얻는다 | T10 |
+| 거절된 고침 위의 줄은 `seen`과 `mine`에 거절된 글을 지니고 있다 | 구조 5 | 그대로 보낸다. 사용자가 본 모습이다. 서버의 지금과 다르면 갈라진 쓰기로 정한다. 공통 글은 `Basis.At`으로 찾는다 | T5, T10 |
 | `clear()`가 폴더의 파일을 말없이 지운다 | `cloud/cloud.go:193` | 보낼 것이 있으면 먼저 멈춘다 | T11 |
 | 「바뀐 것」은 앞서 시작한 제 세션의 변경을 뺀다. 갈라진 쓰기는 대개 그 세션의 것이다 | `changes_store.go:96`, `changes.go:90` | 갈라짐 줄은 원장이 아니라 열린 표시에서 읽는다 | T12 |
 | 정리는 여러 번 나눠 보고한다. 순번만 보면 제 앞 보고가 바꾼 기억도 「재료 뒤에 바뀜」이 된다 | `cleanup.md` 순서 3, `schema9.go`의 `changeSources` | 그 실행의 것이 아닌 원장 줄이 있는지로 가린다 | T13 |
@@ -80,31 +80,14 @@
 
 `internal/memory/judge.go`. DB도 시각도 모르는 순수 함수다. 서버와 미리 본 파일이 같은 것을 부른다.
 
-```go
-type Content struct {
-    Kind, Scope, Project, Topic, State, SupersededBy, Title, Body, Retention string
-    Tags, Aliases, Tools []string
-    Pinned     bool
-    ReviewDays int
-}
-type Standing struct { // 서버의 지금
-    Content
-    TextAt, PlaceAt, StateAt, PinAt, ReviewAt int64 // 그 묶음이 지금 값이 된 때
-    Version int
-}
-type Verdict struct {
-    Write      Content // 기억에 남을 값
-    KeepMine   bool    // 밀린 내 글을 이력에 남긴다
-    LostTheirs int     // 밀린 서버 글의 버전. 0이면 없다
-    Drop       bool    // 확인만 버린다
-}
-func Judge(base Content, now Standing, mine Content, madeAt int64, mayOverwrite bool) Verdict
-type Basis struct { Content; At int64 } // At은 그 기억의 고친 때. 서버가 준 값이다
-func ContentOf(m Memory) Content
-func SameText(a, b Content) bool // 띄어쓰기만 다르면 같다
-// Carry는 before에서 after로 바뀐 묶음만 seen 위에 얹는다. 쓴 때와 다른 사본에서 돌린 결과를 쓴 때의 바탕으로 옮긴다.
-func Carry(seen, before, after Content) Content
-```
+타입과 서명은 `judge.go`가 정본이다(이미 있다). 뜻만 적는다.
+
+- `Content`: 기억의 값. 만료일(`ExpiresAt`), 재검토일(`ReviewDue`), 치운 까닭(`StaleReason`)도 든다.
+- `Basis`: `Content`와 그 기억의 고친 때(`At`, 서버가 준 값).
+- `Standing`: 서버의 지금과, 묶음마다 지금 값이 된 때(`TextAt`, `PlaceAt`, `StateAt`, `CadenceAt`). `TextAt`은 같은 글로 다시 저장한 때도 친다. `Expired`는 날이 지나 치워진 것이다.
+- `Edit`: 내 결과와 쓴 때(`At`), 저장이나 되살리기인지(`Restates`), 덮어도 되는지(`MayOverwrite`).
+- `Verdict`: 남길 값(`Write`), 밀린 내 글을 이력에 남길지(`KeepMine`), 밀린 서버 글의 버전(`LostTheirs`), 확인만 버릴지(`Drop`), 되살리는지(`Revives`).
+- `Judge(base Content, now Standing, edit Edit) Verdict`, `ContentOf(Memory) Content`, `SameText(a, b Content) bool`, `Carry(seen, before, after Content) Content`(더 새 사본에서 돌린 결과를 쓴 때의 바탕으로 옮긴다).
 
 | 묶음 | 칸 | 둘 다 바꿨을 때 |
 | --- | --- | --- |
@@ -116,16 +99,16 @@ func Carry(seen, before, after Content) Content
 | 모음 | 태그, 별칭, 도구 | 더한 것과 뺀 것을 모두. 한도를 넘으면 서버의 것을 먼저 |
 
 - 같은 때면 서버의 것을 둔다.
-- `mayOverwrite`가 거짓이면(믿을 수 없는 출처) 내 글은 늘 밀린다. 지금의 쓰기 규칙이 정한 값을 받는다.
+- `MayOverwrite`가 거짓이면(믿을 수 없는 출처) 서버의 값을 하나도 바꾸지 않는다. 지금의 쓰기 규칙이 정한 값을 받는다.
 - 묶음마다의 때는 부르는 쪽이 버전 이력을 거꾸로 훑어 구한다(`standingTx`). 스냅숏에 고친 때가 있다(`store.go:1091`).
 
 상태의 규칙은 설계의 「한쪽이 치우거나 대체했을 때」 표 그대로다. 구현에서 헷갈리는 것만 적는다.
 
-- 되살리는 것은 글을 고친 것, 다시 저장, 앞 버전으로 되살리기뿐이다. 태그, pin, 연결만 바꿨으면 치워진 채 적용한다.
+- 되살리는 것은 글을 고친 것, 다시 저장, 앞 버전으로 되살리기뿐이다. 다시 저장과 되살리기는 글이 바탕과 같아도 되살린다(`Restates`). 태그, pin, 연결만 바꿨으면 치워진 채 적용한다.
 - 한쪽이 새 기억으로 대체했고 다른 쪽이 옛 기억의 글을 고쳤으면 때와 상관없이 새 기억이 현재값이다. 고친 글은 옛 기억의 이력에 적고, 새 기억에 표시를 단다.
 - 날이 지나 저절로 치워진 기억은 되살리지 않는다. 치운 원장 줄의 종류로 가린다.
 - 완전히 지운 기록이 있으면 아무것도 만들지 않는다.
-- 서버에 없고 지운 기록도 없으면 `mine` 전체로 그 id의 기억을 만든다. `mine`이 없으면(바로 보낸 고침) `unseen`으로 답해 다시 보내게 한다.
+- 서버에 없고 지운 기록도 없으면 `mine` 전체로 그 id의 기억을 만든다. 그 기억의 글을 고치거나 되살리는 줄만 그렇다. 이름만 댄 줄은 그 부분만 빼고, 치우기는 아무것도 만들지 않는다. `mine`이 없으면(바로 보낸 고침) `unseen`으로 답해 다시 보내게 한다.
 
 ### 2. 늦은 쓰기
 
@@ -167,7 +150,7 @@ func OpLine(op, of string) string // "l-" + hex(sha256(op+"|"+of))[:12]
 - `changeTx`로 바꿀 곳은 여덟이다: `store.go:582`, `store.go:1257`, `links.go:341`, `core.go:180`, `lifecycle.go:315`, `revert.go:658`, `revert.go:694`, `revert.go:1878`. 정리(`learn_report.go:239`)는 op 확인과 적기(1, 6)만 하는 `onceTx`를 쓴다. T2가 만들고 T13이 부른다. 저장 도구가 저장 뒤에 따로 거는 연결(`mcpserver/server.go`의 `applyLinks`, `links.go:110`)은 저장과 같은 `changeTx` 안으로 옮긴다.
 - id가 생기는 곳: 기억 `store.go:730`, 원장 `ledger.go:245`, 표시 `audit.go:111`. 한 op가 줄을 여럿 남기면 첫 줄은 op, 다음 줄은 `OpLine(op, 되돌리는 줄의 id 또는 차례)`다. 세션 되돌리기는 모든 줄을 `OpLine`으로 만들고 줄마다 `notes.op`에 op를 적는다. 출처와 연결의 id는 무작위로 둔다. 도구가 그 id를 받지 않는다.
 - 쓴 때는 `Store.Now`로 준다. 만료일, 재검토일, 본 날, 상대 날짜가 여기를 따른다.
-- 쓴 때 = 지금 − max(0, 보낸 때 − 고친 때). 지금보다 늦지 않고, 바탕에 든 모든 기억의 고친 때 가운데 가장 늦은 것보다 이르지 않다. `func MadeAt(now, sent, made int64, seen map[string]Basis) int64` 하나에 두고 서버, 미리 본 파일, 정리가 함께 부른다. `Basis.At`에는 서버가 준 때만 넣는다: 기다리는 줄이 이미 바꾼 기억이면 사본의 값, 아직 보내지 않은 새 기억이면 0이다.
+- 재검토일과 만료일은 견주지 않는다(시계에서 나온다). 남의 확인은 서버의 값끼리 본다. 쓴 때 = 지금 − max(0, 보낸 때 − 고친 때). 지금보다 늦지 않고, 바탕에 든 모든 기억의 고친 때 가운데 가장 늦은 것보다 이르지 않다. `func MadeAt(now, sent, made int64, seen map[string]Basis) int64` 하나에 두고 서버, 미리 본 파일, 정리가 함께 부른다. `Basis.At`에는 서버가 준 때만 넣는다: 기다리는 줄이 이미 바꾼 기억이면 사본의 값, 아직 보내지 않은 새 기억이면 0이다.
 - 재검토일은 뒤로 가지 않는다. 남이 더 늦게 확인했으면 늦은 쪽을 둔다.
 - 이름을 댄 기억을 얻는 함수는 도구 층에 하나 둔다: `func (t Tools) Named(name string, args json.RawMessage) ([]string, error)`. 컴퓨터가 바탕을 읽을 때와 서버가 `mine`의 id를 확인할 때 함께 쓴다.
 
@@ -265,7 +248,8 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);  -- rev, away_at, early
 - 한도: 기다리는 줄 1,000건, 글 50MB. 넘으면 오류다.
 - 넣을 때 보낼 본문의 크기를 잰다. `cloudapi.MaxBody`를 넘으면 오류다.
 - 겹침: `touches`가 하나라도 같은 앞의 `waiting` 줄이 있으면 그 줄 뒤에 선다. 세션 되돌리기는 모든 줄과 겹친다. `kind=learn`은 겹침을 만들지 않고, 도구의 줄을 모두 보낸 뒤에 나간다. 정리가 고치려던 기억을 그새 사용자가 고쳤으면 정리의 항목이 버려진다.
-- 거절된 새 기억을 다루는 뒤의 줄은 함께 거절된다. 거절된 고침 위의 줄은 거절된 줄의 `seen`을 물려받고 `mine`을 비운다.
+- 거절은 어느 줄의 `seen`, `mine`도 바꾸지 않는다. 거절된 줄이 만든 새 기억(`memory`)이나 변경(`op`)의 id가 `touches`에 있는 뒤의 `waiting` 줄은 함께 거절된다. 그렇게 거절된 줄이 만든 것에도 이어서 적용한다. `*`는 여기서 겹침으로 보지 않는다. `retry`는 이들을 함께 돌린다. 만든 줄이 돌아오지 못하면 딸린 줄도 거절된 채 둔다.
+- 줄에 `subject`(요청의 글이 누구의 것인지)와 `turn`(목록이 줄을 바꾼 횟수)을 둔다. 완전히 지운 기억이 `subject`면 줄을 통째로 지운다. 정리의 묶음은 그 기억을 다루거나 만드는 항목만 뺀다.
 - `sent`는 서버가 적었지만 사본에 아직 없는 줄이다. 사본의 epoch가 `epoch`와 같고 자리가 `through` 이상이거나, epoch가 바뀐 뒤 받기가 끝났으면 `done`으로 옮기거나 지운다.
 - `done`은 다른 프로세스가 대신 보냈을 때 주인이 답을 읽어 가는 동안만 글을 지닌다(10분). 부른 쪽의 키가 있던 줄은 글을 비우고 해시만 30일 둔다. `sent.json`이 하던 일이다. 키가 없으면 바로 지운다.
 - `refused`는 `ended_at`에서 30일 뒤 지운다.
@@ -278,7 +262,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);  -- rev, away_at, early
 
 - `func (d Dir) Drain(ctx, wait time.Duration) (Drained, error)`: `send.lock`을 쥐고 `waiting` 줄을 차례로 보낸다. 답이 오면 줄을 `sent`로 바꾸고, 사본에 `ApplyChanges`를 한 **다음에** 지운다. 사본에 못 넣었거나 답에 더 있음(`More`)이 있으면 받기를 부르고 `sent`로 둔다.
 - `unseen`이면 답의 바뀐 것을 사본에 넣기 **전에** 미리 본 파일에서 돌려 `mine`과 `touches`를 얻고, 같은 op로 한 번 더 보낸다. 바뀐 것은 그 뒤에 넣는다.
-  - 줄에 처음 적은 `seen`과 `made_at`은 바꾸지 않는다. 거절된 앞 줄의 것을 물려받을 때만 예외다.
+  - 줄에 처음 적은 `seen`과 `made_at`은 바꾸지 않는다.
   - 사본의 자리가 줄의 `at_epoch`, `at_seq`와 같으면 새로 건드린 기억의 바탕을 `seen`에 더한다. 그때 이미 갖고 있던 것이기 때문이다.
   - 자리가 다르면 아무것도 더하지 않고, 돌리기 전과 뒤를 `Carry`로 처음 바탕에 옮겨 `mine`을 만든다. 서버가 갈라진 쓰기로 적는다.
   - 돌리다 도구가 거절하면 줄을 `refused`로 두고 알린다.
@@ -345,7 +329,7 @@ func MergeKeeps(base, now, lost, merged string) error
 
 보내기:
 
-- `POST /v1/learn`: `{op, madeAt, sentAt, run, since, items[{item, evidenceAt, folder}], changes, coreDown}`. 답은 항목마다의 결과와 쓴 한도, 바뀐 것이다. 서버는 `op`로 두 번 적용을 막고, 원장 줄의 id는 op다. 적용된 것이 없어도 `op:` 줄은 남는다. 본문이 1MB를 넘으면 넘는 항목부터 `too_large`로 거절하고 나머지를 보낸다.
+- `POST /v1/learn`: `{op, madeAt, sentAt, run, since, items[{item, memory, evidenceAt, folder}], changes, coreDown}`. `memory`는 `add`와 `supersede`가 만들 새 기억의 id이고 컴퓨터가 정한다. 답은 항목마다의 결과와 쓴 한도, 바뀐 것이다. 서버는 `op`로 두 번 적용을 막고, 원장 줄의 id는 op다. 적용된 것이 없어도 `op:` 줄은 남는다. 본문이 1MB를 넘으면 넘는 항목부터 `too_large`로 거절하고 나머지를 보낸다.
 - 보낼 목록의 `kind=learn` 한 줄이다. 답을 못 받았으면 정리 에이전트에게 「서버에 아직 보내지 못했다. 이어지면 적용되고, 그 전에는 되돌릴 수 없다」고 답한다.
 - 항목이 갈 곳: 대상이 사본에만 있으면 서버, 새 기억은 `Takes(scope)`, 나머지는 이 컴퓨터. 합치기와 잇기의 두 기억이 다른 곳에 있으면 거절한다(`other_space`).
 
@@ -429,7 +413,7 @@ func MergeKeeps(base, now, lost, merged string) error
 
 - 파일: `internal/cloud/waiting.go`, `waiting_test.go`(새로)
 - 끝 기준: 구조 5의 상태, 차례, 겹침, 한도, 키, 지우는 때, 번호로 읽기, 다시 보내기로 돌리기, 모든 줄에서 한 기억의 글 빼기, `notices`, `meta`를 지키고, 처음 적은 `seen`과 쓴 때의 자리를 바꾸지 못하게 하는 저장소. 네트워크와 `mcpserver`를 부르지 않는다. T1의 타입을 쓰지 않고 `seen`과 `mine`을 JSON으로만 다룬다.
-- 시험: 두 연결이 동시에 넣기, 겹침의 차례, 정리 줄의 차례, 거절이 뒤로 번지는 것, 바탕 물려받기, 1,000건과 50MB와 1MB, 번호를 다시 쓰지 않는 것, 파일의 권한 0600, 30일과 10분(시각을 넣어 준다). `go test ./internal/cloud -run 'TestWaiting'`
+- 시험: 두 연결이 동시에 넣기, 겹침의 차례, 정리 줄의 차례, 거절된 새 기억과 변경을 다루는 줄이 함께 거절되는 것, 거절 뒤 다른 줄의 `seen`과 `mine`이 그대로인 것, 1,000건과 50MB와 1MB, 번호를 다시 쓰지 않는 것, 파일의 권한 0600, 30일과 10분(시각을 넣어 준다). `go test ./internal/cloud -run 'TestWaiting'`
 - 기준: AC-11, 16, 21, 53, 55, 60의 목록 쪽
 
 ### T4 저장 뒤의 일을 같은 트랜잭션으로
@@ -483,7 +467,6 @@ func MergeKeeps(base, now, lost, merged string) error
   - 도구의 줄이 `waiting`이면 새 쓰기는 먼저 미리 본 파일에서 `First`로 돌려 `seen`, `mine`, `touches`를 얻는다. 겹치지 않으면 바로 보내고, 겹치면 그 뒤에 선다.
   - 기다리는 것이 있는 채로 읽기 전용이 됐으면, 아직 보내지 않은 새 기억의 고침과 치우기는 목록에서 받는다. 새 저장은 이 컴퓨터에 한다.
   - 용량 때문에 기다리는 기억을 고친 것이면, 답에 서버의 용량이 부족해 기다린다고 적는다.
-  - 앞 줄이 거절되면 미리 본 파일을 새로 만들어 뒤 줄의 `mine`을 다시 얻는다. 물려받은 `seen`은 그대로 두고 `Carry`로 옮긴다.
 - 시험: AC-1~6, 10~12, 14, 16~18, 21을 명령과 MCP 두 길에서. 이름 붙은 차례 4와 5. 「미리 본 결과 = 서버의 결과」 무작위 시험. 사람용 계획의 「놓치기 쉬운 것」 1~4. 읽기 전용이 된 뒤와 용량이 찬 뒤의 고침. 거절된 고침 위의 고침. `go test ./internal/cloud ./internal/mcpserver ./internal/host`, `go test ./cmd/orbit-mem -run 'TestCloud|TestOffline'`
 - 기준: AC-1~6, 10~12, 14, 16~18, 21, 51, 55, 56
 

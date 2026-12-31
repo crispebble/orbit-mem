@@ -378,8 +378,11 @@ func (h handlers) changed() {
 	}
 }
 
+// toolError is err as a tool's answer: its text, with err itself kept beside it for Tools (GetError).
 func toolError(err error) (*mcp.CallToolResult, error) {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+	var res mcp.CallToolResult
+	res.SetError(err)
+	return &res, nil
 }
 
 func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*mcp.CallToolResult, FindOut, error) {
@@ -706,11 +709,15 @@ type UnlinkIn struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// checkLinks makes sure every target exists and is not self, before anything is written.
+// checkLinks makes sure every target exists and is not self, before anything is written. Of a late write the store tells a
+// target that is gone: its writer saw it, so the write is not a wrong one (memory.ErrUnseen).
 func (h handlers) checkLinks(self string, ids ...string) error {
 	for _, id := range ids {
 		if id == self {
 			return fmt.Errorf("%w: 기억을 자기 자신과 이을 수 없습니다", memory.ErrInvalid)
+		}
+		if h.s.Late != nil {
+			continue
 		}
 		if _, err := h.s.Get(id); err != nil {
 			return err
@@ -725,24 +732,6 @@ func linkIDs(in []LinkIn) []string {
 		ids[i] = l.ID
 	}
 	return ids
-}
-
-// applyLinks links and unlinks for memory id and returns it read again (with its links).
-func (h handlers) applyLinks(id string, link []LinkIn, unlink []UnlinkIn) (memory.Memory, error) {
-	for _, l := range link {
-		if l.ID == id {
-			continue // 같은 제목 기억에 합쳐져 자기 자신을 가리키게 된 연결
-		}
-		if _, _, err := h.s.Link(memory.LinkInput{From: id, To: l.ID, Note: l.Note, Origin: memory.LinkOriginAI, Who: h.o.who("", "")}); err != nil {
-			return memory.Memory{}, err
-		}
-	}
-	for _, u := range unlink {
-		if _, err := h.s.Unlink(id, u.ID, memory.LinkOriginAI, u.Reason, h.o.who("", "")); err != nil {
-			return memory.Memory{}, err
-		}
-	}
-	return h.s.Get(id)
 }
 
 // MemoryOut is a single memory result.
@@ -928,6 +917,12 @@ func (h handlers) save(_ context.Context, _ *mcp.CallToolRequest, in SaveIn) (*m
 // saveIn is save. refused says that the server has just refused this save because the connection only reads: the whole
 // call is then made again for this device, so that it gets the checks and warnings of any save kept here.
 func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut, error) {
+	if r, m, applied, err := h.s.Applied(); err != nil {
+		r, _ := toolError(err)
+		return r, SaveOut{}, nil
+	} else if applied {
+		return nil, SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: r.ChangeID}}, nil
+	}
 	if in.Source.Kind == memory.SourceLegacy {
 		r, _ := toolError(fmt.Errorf("legacy 출처는 orbit-mem migrate만 씁니다"))
 		return r, SaveOut{}, nil
@@ -1084,7 +1079,8 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 		if err != nil {
 			return SaveOut{}, err
 		}
-		if ok {
+		// 늦은 쓰기는 도메인에 맡긴다: 연결을 그 쓰기의 트랜잭션에서 걸어야, 다시 왔을 때 그사이 남이 뗀 것을 또 걸지 않는다.
+		if ok && h.s.Late == nil {
 			if r.Hash != si.Idem.Hash {
 				return SaveOut{}, memory.ErrIdempotencyConflict
 			}
@@ -1112,7 +1108,11 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 func (h handlers) replay(r memory.SaveRequest, links []LinkIn) (SaveOut, error) {
 	// 처음 호출이 이미 이은 연결은 이미 이어져 있어 다시 걸어도 변경이 생기지 않는다(같은 키로 처음에 안 주던 연결을 더 주면 그것만
 	// 새 변경이다). 응답에는 처음 호출의 변경 id를 싣는다.
-	m, err := h.applyLinks(r.MemoryID, links, nil)
+	err := h.s.LinkSaved(r.MemoryID, linkTos(links), h.o.who("", ""))
+	var m memory.Memory
+	if err == nil {
+		m, err = h.s.Get(r.MemoryID)
+	}
 	return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: h.changeOf(r)}}, err
 }
 
@@ -1147,7 +1147,7 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 		return SaveOut{}, err
 	}
 	if rep.Replayed != nil {
-		return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m}}, nil
+		return SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, ChangeID: rep.ChangeID}}, nil
 	}
 	out := SaveOut{Saved: true, MemoryOut: MemoryOut{Memory: m, Superseded: rep.Superseded, Conflicts: rep.Conflicts, ChangeID: rep.ChangeID}}
 	out.Warnings = append(out.Warnings, unpinnedWarning(rep.Unpinned)...)
@@ -1280,6 +1280,14 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		r, _ := toolError(err)
 		return r, MemoryOut{}, nil
 	}
+	if r, m, applied, err := h.s.Applied(); err != nil {
+		return fail(err)
+	} else if applied {
+		if m.ID != in.ID { // 원장 줄만 남은 쓰기는 어느 기억을 고친 것인지 모를 수 있다(연결의 두 끝)
+			m, _ = h.s.Get(in.ID)
+		}
+		return nil, MemoryOut{Memory: m, ChangeID: r.ChangeID}, nil
+	}
 	sp := h.cloud()
 	defer func() { sp.close() }()
 	if h.owns(sp, hasMemory(in.ID)) {
@@ -1304,9 +1312,6 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 		}
 	}
 	if !in.edits() && (len(link) > 0 || len(unlink) > 0) { // 연결만 바꾸는 호출도 변경 하나다
-		if _, err := h.s.Get(in.ID); err != nil {
-			return fail(err)
-		}
 		if change, err = h.s.Relink(in.ID, link, unlink, h.o.who("", "")); err != nil {
 			return fail(err)
 		}
