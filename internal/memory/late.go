@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -105,6 +106,7 @@ type lateRun struct {
 	created []string
 	notes   []LateNote
 	marked  []string            // 단 갈라짐 표시
+	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
 	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
@@ -133,6 +135,23 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 		at = max(at, b.At)
 	}
 	return at
+}
+
+var lateWrites sync.Map // *sql.Tx → *Late
+
+// lateOf is Store.late for a function that has no Store: the late write whose transaction tx is, else nil.
+func lateOf(tx *sql.Tx) *Late {
+	if l, ok := lateWrites.Load(tx); ok {
+		return l.(*Late)
+	}
+	return nil
+}
+
+// relinked keeps that the write itself linked or unlinked with link id.
+func (l *Late) relinked(id string) {
+	if l != nil {
+		l.run.links = append(l.run.links, id)
+	}
 }
 
 // late는 tx가 늦은 쓰기의 트랜잭션이면 그 쓰기다. 아니면 nil이고, nil에 부르는 아래의 함수는 아무것도 하지 않는다. 다른 트랜잭션은
@@ -283,7 +302,8 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 			return err
 		}
 		l.run = newLateRun(tx)
-		defer func() { l.run = nil }()
+		lateWrites.Store(tx, l)
+		defer func() { l.run = nil; lateWrites.Delete(tx) }()
 		if err := fn(tx, func() error {
 			if err := l.recordOpTx(s.recordedAt(s.nowMs())); err != nil {
 				return err

@@ -1023,7 +1023,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 	if err := undoSourcesTx(tx, cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: s.Guarded}}, e.Before); err != nil {
 		return nil, err
 	}
-	if err := undoLinksTx(tx, cs, e, why, now); err != nil {
+	if err := undoLinksTx(tx, e, why, now); err != nil {
 		return nil, err
 	}
 	// 일지를 옮긴 활동 줄은 기억과 함께 빠지고, 뺐던 줄은 다시 들어간다(S4-8).
@@ -1348,7 +1348,7 @@ func linksMade(b LedgerBefore) []string {
 // the one a revert e goes back to): each pair of memories is linked as the changes still in effect leave it, one after
 // another as if the undone ones had never been made (linkLeft). So the order of the undos does not matter, and what
 // another writer linked or unlinked later stays.
-func undoLinksTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, why string, now int64) error {
+func undoLinksTx(tx *sql.Tx, e LedgerEntry, why string, now int64) error {
 	first := e
 	for seen := map[string]bool{}; first.RevertOf != "" && !seen[first.ID]; { // seen: 손으로 고친 DB의 고리에서 멈춘다
 		seen[first.ID] = true
@@ -1363,20 +1363,22 @@ func undoLinksTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, why string, now int64
 			continue
 		}
 		var a, z, live string
+		var on Link       // 지금 이어진 것
 		var pair []string // 그 두 기억 사이에 있었던 연결 모두
-		rows, err := tx.Query(`SELECT id, a, b, removed_at=0 FROM memory_links WHERE (a,b,kind)=(SELECT a,b,kind FROM memory_links WHERE id=?)`, id)
+		rows, err := tx.Query(`SELECT id, a, b, kind, removed_at=0 FROM memory_links WHERE (a,b,kind)=(SELECT a,b,kind FROM memory_links WHERE id=?)`, id)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var l string
-			var on bool
-			if err := rows.Scan(&l, &a, &z, &on); err != nil {
+			var l Link
+			var linked bool
+			if err := rows.Scan(&l.ID, &l.A, &l.B, &l.Kind, &linked); err != nil {
 				rows.Close()
 				return err
 			}
-			if pair, settled[l] = append(pair, l), true; on {
-				live = l
+			a, z = l.A, l.B
+			if pair, settled[l.ID] = append(pair, l.ID), true; linked {
+				on, live = l, l.ID
 			}
 		}
 		rows.Close()
@@ -1393,18 +1395,17 @@ func undoLinksTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, why string, now int64
 		if want == live {
 			continue
 		}
-		cs.linkEnds = append(cs.linkEnds, a, z)
 		if live != "" {
-			if _, err := tx.Exec(`UPDATE memory_links SET removed_at=?, removed_origin=?, removed_reason=? WHERE id=?`, now, LinkOriginRetroRevert, why, live); err != nil {
+			if removed, err := unlinkTx(tx, on, LinkOriginRetroRevert, why, now); err != nil {
 				return err
+			} else if !removed {
+				continue
 			}
-			cs.linksGone = append(cs.linksGone, live)
 		}
 		if want != "" {
-			if _, err := tx.Exec(`UPDATE memory_links SET removed_at=0, removed_origin='', removed_reason='' WHERE id=?`, want); err != nil {
+			if err := relivenTx(tx, want, now); err != nil {
 				return err
 			}
-			cs.links = append(cs.links, want)
 		}
 	}
 	return nil

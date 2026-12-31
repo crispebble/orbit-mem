@@ -189,12 +189,12 @@ var lateKinds = []lateKind{
 		m, _ := savedAs(t, s, lateSave("확인할 기억", "본문", ""))
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, _, err := s.ReviewedWith(m.ID, 0, ai); return err }}
 	}},
-	{name: "잇기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "잇기", setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); return err }}
 	}},
-	{name: "떼기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "떼기", setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		if _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); err != nil {
