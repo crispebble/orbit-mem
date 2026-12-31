@@ -36,7 +36,9 @@ type OtherText struct {
 	At         int64  `json:"at"`
 	Connection string `json:"connection,omitempty"`
 	UserWords  bool   `json:"userWords,omitempty"`
-	// Trust is the highest trust of the sources the text was written with, "" when the history has none of them.
+	// Trust is how far the text is believed: the highest trust of the sources it was written with. A text written without one
+	// follows the sources the memory had by then, TrustUntrusted when none of those is believed and TrustAgent else
+	// (memoryTrustTx). It is "" only when the history does not have who wrote the text.
 	Trust string `json:"trust,omitempty"`
 }
 
@@ -210,9 +212,10 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if err != nil {
 		return OtherText{}, err
 	}
-	if k := slices.IndexFunc(lines, func(l memoryLine) bool {
+	k := slices.IndexFunc(lines, func(l memoryLine) bool {
 		return wroteText(l.LedgerEntry, id, vs[first].Version)
-	}); k >= 0 {
+	})
+	if k >= 0 {
 		out.Connection = lines[k].Connection
 	}
 	said := func(src Source) {
@@ -223,7 +226,10 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 		for _, src := range vs[i].Memory.Sources {
 			said(src)
 		}
-		return out, nil
+		if out.Trust == "" {
+			out.Trust, err = trustByThenTx(q, id, out.At)
+		}
+		return out, err
 	}
 	var words []string
 	for _, l := range lines {
@@ -247,7 +253,25 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 		}
 		said(src)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return OtherText{}, err
+	}
+	if out.Trust == "" && k >= 0 {
+		out.Trust, err = trustByThenTx(q, id, out.At)
+	}
+	return out, err
+}
+
+// trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
+func trustByThenTx(q querier, id string, at int64) (string, error) {
+	trusts, err := readTrusts(q, `memory_id=? AND at<=?`, id, at)
+	if err != nil {
+		return "", err
+	}
+	if Untrusted(trusts[id]) {
+		return TrustUntrusted, nil
+	}
+	return TrustAgent, nil
 }
 
 // textSince is the place in vs, the versions of a memory, of the one that first held the text of the one at i: a later change of

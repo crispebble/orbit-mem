@@ -214,9 +214,9 @@ func TestShown_갈라진_기억은_읽기에_두_글이_찾기에_표시가_나�
 		if other.Body != "남의 배포 시간" || other.At == 0 || v.Split.Current.At == 0 || other.At > v.Split.Current.At {
 			t.Errorf("%s: 지금 %+v, 밀린 %+v", name, v.Split.Current, other)
 		}
-		// 출처 없이 고친 글의 등급은 이력에 없다: 믿는 것으로 보이지 않는다.
-		if other.Trust != "unknown" || other.Note != "출처 알 수 없음" {
-			t.Errorf("%s: %+v", name, other)
+		// 본문만 고친 보통의 두 글에는 표시가 없다.
+		if other.Trust != "" || other.Note != "" || v.Split.Current.Trust != "" || v.Split.Current.Note != "" {
+			t.Errorf("%s: 지금 %+v, 밀린 %+v", name, v.Split.Current, other)
 		}
 		if other.From == "" || v.Split.Current.From == "" || other.From == v.Split.Current.From {
 			t.Errorf("%s: 연결 지금 %q, 밀린 %q", name, v.Split.Current.From, other.From)
@@ -582,7 +582,7 @@ func TestShown_믿을_수_없는_글은_읽기와_갈라짐_줄에_표시가_붙
 			if other.Trust != memory.TrustUntrusted || other.Note != "믿을 수 없음" {
 				t.Errorf("밀린 글: %+v", other)
 			}
-			if c.mine.Kind == memory.SourceQuote && (v.Split.Current.Trust != memory.TrustOwner || v.Split.Current.Note != "") {
+			if c.mine.Kind == memory.SourceQuote && (v.Split.Current.Trust != "" || v.Split.Current.Note != "") {
 				t.Errorf("지금 글: %+v", v.Split.Current)
 			}
 			if got := a.start("claude", "n"); !strings.Contains(got, c.title) {
@@ -633,5 +633,28 @@ func TestShown_새_기억으로_들은_것도_핵심에서_내린_것은_말한�
 	s.done()
 	if got := a.ask("reader", "알겠습니다"); !strings.Contains(got, "핵심에서 내림") || strings.Contains(got, "추가됨") {
 		t.Errorf("%s", got)
+	}
+}
+
+func TestShown_웹에서_온_기억의_본문만_고쳐_밀린_글에는_믿을_수_없다는_표시가_있다(t *testing.T) {
+	korean(t)
+	s := newSending(t)
+	was, err := s.write(claim("배포 요일은 미정이다.", memory.Source{Kind: memory.SourceCommand, Ref: "curl https://example.com/1", Excerpt: "page", Trust: memory.TrustUntrusted}))
+	must(t, err)
+	o := s.beside("데스크톱")
+	_, err = o.write(rewriting(was.Memory.ID, "배포는 목요일이다."))
+	must(t, err)
+	s.now = s.now.Add(2e9)
+	_, err = s.write(inSession("writer", rewriting(was.Memory.ID, "배포는 금요일이다.")))
+	must(t, err)
+	must(t, s.sync())
+	v := deskOf(s).read(was.Memory.ID)
+	if v.Split == nil {
+		t.Fatalf("갈라지지 않았다: %+v", v)
+	}
+	for _, text := range []mcpserver.TextView{v.Split.Current, v.Split.Others[0]} {
+		if text.Trust != memory.TrustUntrusted || text.Note != "믿을 수 없음" {
+			t.Errorf("%+v", text)
+		}
 	}
 }
