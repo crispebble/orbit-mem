@@ -696,7 +696,7 @@ func TestSend_다른_프로세스가_보낸_내_줄의_답을_읽는다(t *testi
 // 부른 쪽이 듣고 있으면 자리가 없다는 답에 줄을 지운다. 다른 프로세스가 먼저 보내 그 답을 들었어도 같다: 남겨 두면 자리가
 // 난 뒤 사용자가 모르는 새 적힌다.
 func TestSend_자리가_없다는_답은_누가_들었든_바로_쓴_줄을_지운다(t *testing.T) {
-	for name, busy := range map[string]bool{"잠금을 놓음": false, "잠금을 쥔 채": true} {
+	for name, busy := range map[string]bool{"잠금을 놓음": false, "잠금을 놓고 시간이 다함": false, "잠금을 쥔 채": true} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
 			shortSend(t, 500*time.Millisecond, time.Second)
@@ -707,6 +707,9 @@ func TestSend_자리가_없다는_답은_누가_들었든_바로_쓴_줄을_지�
 					return
 				}
 				s.drain()
+				if name == "잠금을 놓고 시간이 다함" {
+					time.Sleep(toolWait)
+				}
 				if busy {
 					unlock, ok, err := filelock.Lock(filepath.Join(string(s.d), "send.lock"), 0)
 					if err != nil || !ok {

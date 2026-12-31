@@ -480,17 +480,7 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 		}
 		select {
 		case <-ctx.Done():
-			// 잠금을 쥔 프로세스가 이 줄을 보내 적지 않았다는 답을 들었거나 이 연결로는 쓸 수 없다는 답을 들었으면, 여기서 듣고 끝낸다.
-			now, ok, err := w.Get(q.Seq)
-			if err != nil {
-				return nil, err
-			}
-			if why := s.heard(a, now); ok && why != nil && !(keeps && errors.Is(why, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
-				if gone, err := w.Withdraw(q.Seq, why.Error()); gone || err != nil {
-					return nil, cmp.Or(err, why)
-				}
-			}
-			return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, ErrBusy)
+			return nil, s.overheard(w, a, q, keeps, ErrBusy)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
@@ -505,7 +495,7 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 	}
 	why := cmp.Or(me.last, did.Away)
 	if why == nil || isAway(why) || keeps && errors.Is(why, mcpserver.ErrReadOnly) {
-		return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, cmp.Or(why, ErrWaitsBehind))
+		return nil, s.overheard(w, a, q, keeps, cmp.Or(why, ErrWaitsBehind))
 	}
 	// 이 연결로는 쓸 수 없다는 답이다(401, 읽기 전용).
 	if gone, err := takeBack(w, q, why); gone || err != nil { // 앞의 줄이 그 답을 받았고 이 줄은 닿은 적이 없다
@@ -516,6 +506,22 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 		return nil, ErrUnsure
 	}
 	return nil, why
+}
+
+// overheard is the error of a call whose time is up before it heard of its line q: ErrQueued with why, the line waiting on. When
+// another process sent the line meanwhile and heard that the server does not write it, or that the connection a cannot, the
+// line is taken back and that is the error.
+func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why error) error {
+	now, ok, err := w.Get(q.Seq)
+	if err != nil {
+		return err
+	}
+	if told := s.heard(a, now); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
+		if gone, err := w.Withdraw(q.Seq, told.Error()); gone || err != nil {
+			return cmp.Or(err, told)
+		}
+	}
+	return i18n.Errorf("cloud.err.unreachable_why", ErrQueued, why)
 }
 
 // heard is why the server does not write the waiting line q, as another process heard it: of the connection a, or of q. It is
