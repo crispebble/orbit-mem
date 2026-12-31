@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -25,15 +26,15 @@ import (
 
 var (
 	randomSeed  = flag.Uint64("random.seed", 1, "first seed of the random tests of the writes made while away")
-	randomSeeds = flag.Int("random.seeds", 2, "how many seeds they run")
+	randomSeeds = flag.Int("random.seeds", 0, "how many seeds they run, 0 for a few")
 )
 
-// eachSeed runs do as a subtest named by its seed, which -random.seed runs again.
-func eachSeed(t *testing.T, do func(t *testing.T, r *rand.Rand)) {
+// eachSeed runs do, few times unless -random.seeds says how often, as a subtest named by its seed, which -random.seed runs again.
+func eachSeed(t *testing.T, few int, do func(t *testing.T, seed uint64, r *rand.Rand)) {
 	t.Helper()
-	for i := range *randomSeeds {
+	for i := range cmp.Or(*randomSeeds, few) {
 		seed := *randomSeed + uint64(i)
-		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) { do(t, rand.New(rand.NewPCG(seed, 7))) })
+		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) { do(t, seed, rand.New(rand.NewPCG(seed, 7))) })
 	}
 }
 
@@ -148,7 +149,11 @@ func (c computer) act(r *rand.Rand, n int, ids, changes []string) (out made) {
 		case "제목":
 			in.Title, out.what = &name, what
 		case "연결":
-			in.Link, out.what = []mcpserver.LinkIn{{ID: pick(), Note: "함께 본다"}}, what
+			to := pick()
+			for to == in.ID { // 자기 자신과는 못 잇는다. 못 돌린 채 받으면 서버가 거절한다
+				to = pick()
+			}
+			in.Link, out.what = []mcpserver.LinkIn{{ID: to, Note: "함께 본다"}}, what
 		case "연결 뗌":
 			in.Unlink, out.what = []mcpserver.UnlinkIn{{ID: pick(), Reason: "상관없다"}}, what
 		case "restore":
@@ -166,6 +171,42 @@ func (c computer) act(r *rand.Rand, n int, ids, changes []string) (out made) {
 	}
 	did, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"})
 	return made{what: "세션 되돌리기", change: did.ChangeID, err: err}
+}
+
+// blocked has the file seen ahead not be made while do runs: another process holds its lock, or the disk is full.
+func (c computer) blocked(r *rand.Rand, do func()) (how string) {
+	c.t.Helper()
+	how, undo := "디스크", c.noSpace
+	if r.IntN(2) == 0 {
+		how, undo = "잠금", c.holdAhead
+	}
+	free := undo()
+	was := aheadWait
+	aheadWait = 30 * time.Millisecond
+	do()
+	aheadWait = was
+	free()
+	return how
+}
+
+// backAndForth makes one random write of a few that undo one another: to the memory id, whose text was first.
+func (c computer) backAndForth(r *rand.Rand, n int, id, first string) (out made) {
+	c.t.Helper()
+	in := mcpserver.UpdateIn{ID: id}
+	out.id, out.what = id, "글"
+	switch text := fmt.Sprintf("글 %d-%s", n, c.a.Name); r.IntN(6) {
+	case 0, 1:
+		in.Body, out.text = &text, text
+	case 2, 3:
+		in.Body, out.text = &first, first
+	case 4:
+		in.Action, out.what = "pin", "pin"
+	default:
+		in.Action, out.what = "unpin", "unpin"
+	}
+	did, err := c.tools.Update(in)
+	out.change, out.err = did.ChangeID, err
+	return out
 }
 
 // asSeen is what a store has of every memory, its history, links and marks, and of the changes. The times are apart: those
@@ -261,56 +302,116 @@ func at(path string) func() (*memory.Store, memory.SchemaInfo, error) {
 	return func() (*memory.Store, memory.SchemaInfo, error) { return memory.OpenRead(path) }
 }
 
-// 남이 끼어들지 않으면 끊긴 동안 이 컴퓨터가 보인 것이 그대로 서버의 것이 된다. 시계가 틀려도 같다.
+// 남이 끼어들지 않으면 끊긴 동안 이 컴퓨터가 보인 것이 그대로 서버의 것이 된다. 시계가 틀려도 같다. 미리 본 파일을 만들지 못하는 동안
+// 받은 쓰기도 마지막에 답한 값이 서버의 값이고, 제 글끼리 갈라지지 않는다.
 func TestAhead_미리_본_결과가_서버의_결과와_같다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	for _, skew := range []time.Duration{0, 3 * time.Hour, -3 * time.Hour} {
-		t.Run(skew.String(), func(t *testing.T) {
-			eachSeed(t, func(t *testing.T, r *rand.Rand) {
-				c := computers(t, skew)[0]
-				var ids, changes []string
-				var log []string
-				write := func(n int) {
-					did := c.act(r, n, ids, changes)
-					log = append(log, fmt.Sprintf("%d %s %s: %v", n, did.what, did.id, did.err))
-					if did.err != nil {
-						return
-					}
-					if did.id != "" && !slices.Contains(ids, did.id) {
-						ids = append(ids, did.id)
-					}
-					if did.change != "" {
-						changes = append(changes, did.change)
-					}
+	eachSeed(t, 3, func(t *testing.T, seed uint64, r *rand.Rand) {
+		skew := []time.Duration{0, 3 * time.Hour, -3 * time.Hour}[seed%3]
+		c := computers(t, skew)[0]
+		var ids, changes []string
+		var log []string
+		var said [][2]string        // 답한 기억과 글, 답한 차례. 되돌리기는 다른 기억도 바꾸니 모두 잊는다
+		pinned := map[string]bool{} // 마지막에 답한 핵심
+		did := func(n int, did made) {
+			log = append(log, fmt.Sprintf("%d %s %s %q: %v", n, did.what, did.id, did.text, did.err))
+			if did.err != nil {
+				return
+			}
+			switch {
+			case did.text != "":
+				said = append(said, [2]string{did.id, did.text})
+			case strings.Contains(did.what, "되돌리기"), did.what == "restore":
+				said = nil
+			}
+			switch {
+			case did.what == "pin", did.what == "unpin":
+				pinned[did.id] = did.what == "pin"
+			case did.what != "글":
+				clear(pinned)
+			}
+			if did.id != "" && !slices.Contains(ids, did.id) {
+				ids = append(ids, did.id)
+			}
+			if did.change != "" {
+				changes = append(changes, did.change)
+			}
+		}
+		for n := range 8 {
+			did(n, c.act(r, n, ids, changes))
+		}
+		c.unplug()
+		for n := range 24 {
+			if did(100+n, c.act(r, 100+n, ids, changes)); n%8 != 7 {
+				continue
+			}
+			// 못 돌린 채 받는 쓰기에는 도구의 규칙을 물을 수 없다. 규칙이 받을 것만 한다: 지금 있는 기억의 고침.
+			now, _ := texts(t, c.d.OpenView)
+			if len(now) == 0 {
+				continue
+			}
+			current := slices.Sorted(maps.Keys(now))
+			id := current[r.IntN(len(current))]
+			log = append(log, c.blocked(r, func() {
+				for k := range 3 {
+					did(200+10*n+k, c.backAndForth(r, 200+10*n+k, id, now[id]))
 				}
-				for n := range 8 {
-					write(n)
+				did(203+10*n, c.act(r, 203+10*n, current, changes))
+				did(204+10*n, c.act(r, 204+10*n, current, changes))
+			}))
+		}
+		must(t, newSender(c.d).refresh(t.Context()))
+		ahead := openSeen(t, c.d.OpenView)
+		lines := c.list(StateWaiting)
+		c.plug()
+		c.done()
+		t.Cleanup(func() {
+			if t.Failed() {
+				for _, q := range lines {
+					log = append(log, fmt.Sprintf("줄 %d %s %s 닿음 %v 순서 %d", q.Seq, q.Op, q.Request, q.Touches, slices.Index(c.got, q.Op)))
 				}
-				c.unplug()
-				for n := range 24 {
-					write(100 + n)
-				}
-				ahead := openSeen(t, c.d.OpenView)
-				lines := c.list(StateWaiting)
-				c.plug()
-				c.done()
-				t.Cleanup(func() {
-					if t.Failed() {
-						for _, q := range lines {
-							log = append(log, fmt.Sprintf("줄 %d %s %s 닿음 %v 순서 %d", q.Seq, q.Op, q.Request, q.Touches, slices.Index(c.got, q.Op)))
-						}
-						t.Log(strings.Join(log, "\n"))
-					}
-				})
-				if len(lines) < 8 {
-					t.Fatalf("줄이 %d개뿐이라 시험하지 못했다", len(lines))
-				}
-				there := openSeen(t, at(c.server()))
-				ahead.sameAs(t, there, skew, 30*time.Second)
-				openSeen(t, at(c.d.DB())).sameAs(t, there, 0, 0)
-			})
+				t.Log(strings.Join(log, "\n"))
+			}
 		})
-	}
+		if len(lines) < 8 {
+			t.Fatalf("줄이 %d개뿐이라 시험하지 못했다", len(lines))
+		}
+		there := openSeen(t, at(c.server()))
+		ahead.sameAs(t, there, skew, 30*time.Second)
+		openSeen(t, at(c.d.DB())).sameAs(t, there, 0, 0)
+		st, _, err := memory.OpenRead(c.server())
+		must(t, err)
+		defer st.Close()
+		last := map[string]string{}
+		for _, x := range said {
+			id := x[0]
+			if _, err := st.Get(id); err != nil { // 못 돌린 앞의 저장과 제목이 같아, 나중에 그 기억에 들어갔다
+				id = holding(t, st, x[1])
+			}
+			last[id] = x[1]
+		}
+		for id, want := range last {
+			if m, err := st.Get(id); err != nil || m.Body != want {
+				t.Errorf("%s: 마지막에 답한 글 %q, 서버 %q %v", id, want, m.Body, err)
+			}
+		}
+		for id, want := range pinned {
+			if m, err := st.Get(id); err != nil || m.State == memory.StateCurrent && m.Pinned != want {
+				t.Errorf("%s: 마지막에 답한 핵심 %v, 서버 %v %v", id, want, m.Pinned, err)
+			}
+		}
+		if lost := c.lost(); len(lost) != 0 {
+			t.Errorf("제 글끼리 갈라졌다: %q", lost)
+		}
+	})
+}
+
+// holding is the memory that has or had the text, "" when none did.
+func holding(t *testing.T, st *memory.Store, text string) (id string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	must(t, st.DB().QueryRow(`SELECT ifnull(max(memory_id),'') FROM memory_versions WHERE json_extract(snapshot,'$.body')=?`, text).Scan(&id))
+	return id
 }
 
 // mixed is what the test of the mixed writes knows of them.
@@ -320,8 +421,10 @@ type mixed struct {
 	log     []string
 	said    map[string]string          // 저장했다고 답한 글 → 그 기억
 	deleted map[string]bool            // 완전히 지운 기억과 그 이력의 글
-	reads   map[string]map[string]bool // 컴퓨터의 토큰 → 지금 읽는 글
-	knew    map[string]map[string]bool // 쓰기의 op → 쓴 쪽이 그때 읽던 글
+	reads   map[string]map[string]bool // 컴퓨터의 토큰 → 지금까지 받은 글
+	gone    map[string]bool            // 이미 현재값이 아닌 기억을 핵심에 올리려 한 쓰기의 op. 서버는 거절하고 그 사람에게 알린다
+	knew    map[string]map[string]bool // 쓰기의 op → 쓴 쪽이 그때까지 받은 글
+	wrote   map[string]map[string]bool // 컴퓨터의 토큰 → 저장했다고 답한 글
 }
 
 // texts are the bodies that a store has: of its current memories by id, and all of them, with the history.
@@ -395,6 +498,13 @@ func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.Resp
 		x.knew[in.Op] = x.reads[r.Header.Get("Authorization")]
 	}
 	before, _ := texts(x.t, at(x.path))
+	var call struct{ Args mcpserver.UpdateIn }
+	if err := json.Unmarshal(in.Request, &call); err != nil {
+		x.t.Error(err)
+	}
+	if _, current := before[call.Args.ID]; call.Args.Action == "pin" && !current {
+		x.gone[in.Op] = true
+	}
 	rec := httptest.NewRecorder()
 	serve(rec)
 	var out cloudapi.WriteOut
@@ -407,9 +517,12 @@ func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.Resp
 		held[body] = true
 	}
 	x.log = append(x.log, fmt.Sprintf("    서버 %s %s: %s %v", in.Op, in.Request, out.Outcome, out.Notes))
+	if text := call.Args.Body; text != nil && slices.ContainsFunc(out.Notes, func(n memory.LateNote) bool { return n.Kind == "forgotten" }) {
+		x.deleted[*text] = true // 완전히 지운 기억에 들어갈 글이라 버리고 그렇게 답한다
+	}
 	for id, body := range before {
 		told := slices.ContainsFunc(out.Notes, func(n memory.LateNote) bool { return n.Memory == id })
-		if after[id] != body && !held[body] && !x.knew[in.Op][body] && !marks[body] && !told && !x.deleted[id] {
+		if after[id] != body && !held[body] && !x.knew[in.Op][body] && !x.wrote[r.Header.Get("Authorization")][body] && !marks[body] && !told && !x.deleted[id] {
 			x.t.Errorf("%s가 받은 적 없는 글 %q(%s)를 말없이 덮었다", in.Op, body, id)
 		}
 	}
@@ -418,6 +531,20 @@ func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.Resp
 	}
 	w.WriteHeader(rec.Code)
 	_, _ = w.Write(rec.Body.Bytes())
+}
+
+// leftNothing says whether q is the revert of change, which the server took and recorded no change for.
+func (x *mixed) leftNothing(q Queued, change string) (nothing bool) {
+	x.t.Helper()
+	testtier.Heavy(x.t, "SQLite")
+	if !strings.Contains(string(q.Request), `"args":{"change":"`+change+`"}`) {
+		return false
+	}
+	st, _, err := memory.OpenRead(x.path)
+	must(x.t, err)
+	defer st.Close()
+	must(x.t, st.DB().QueryRow(`SELECT EXISTS (SELECT 1 FROM save_requests WHERE key='op:'||?1) AND NOT EXISTS (SELECT 1 FROM ledger WHERE id=?1)`, change).Scan(&nothing))
+	return nothing
 }
 
 // app does a random write of the web app, at the server.
@@ -461,9 +588,9 @@ func (x *mixed) app(r *rand.Rand, n int, user string) {
 // 본 적 없는 글을 덮으면 표시가 남는다.
 func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_덮이지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	eachSeed(t, func(t *testing.T, r *rand.Rand) {
+	eachSeed(t, 2, func(t *testing.T, _ uint64, r *rand.Rand) {
 		cs := computers(t, 0, 0)
-		x := &mixed{t: t, path: cs[0].server(), said: map[string]string{}, deleted: map[string]bool{}, reads: map[string]map[string]bool{}, knew: map[string]map[string]bool{}}
+		x := &mixed{t: t, path: cs[0].server(), said: map[string]string{}, deleted: map[string]bool{}, gone: map[string]bool{}, reads: map[string]map[string]bool{}, knew: map[string]map[string]bool{}, wrote: map[string]map[string]bool{}}
 		cut := *cs[0].front.Load()
 		cs[0].ask(func(w http.ResponseWriter, r *http.Request, in cloudapi.WriteIn, serve func(http.ResponseWriter)) bool {
 			if !cut(w, r, in, serve) {
@@ -478,28 +605,52 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 			}
 		})
 		note := func(i int, what string) { x.log = append(x.log, fmt.Sprintf("컴퓨터 %d %s", i, what)) }
+		write := func(i int, do func(ids []string) made) {
+			c := cs[i]
+			_, ids := currentTexts(t, c.d.OpenView)
+			_, reads := texts(t, c.d.OpenView)
+			_, received := texts(t, at(c.d.DB())) // 미리 본 파일을 아직 다시 만들지 못했으면 읽는 것이 사본보다 옛것이다
+			maps.Copy(reads, received)
+			x.reads["Bearer "+c.a.Token] = reads
+			did := do(ids)
+			note(i, fmt.Sprintf("%s %s %s %q: %v", did.what, did.id, did.change, did.text, did.err))
+			if did.err != nil {
+				return
+			}
+			if did.text != "" {
+				x.said[did.text] = did.id
+				if x.wrote["Bearer "+c.a.Token] == nil {
+					x.wrote["Bearer "+c.a.Token] = map[string]bool{}
+				}
+				x.wrote["Bearer "+c.a.Token][did.text] = true
+			}
+			if did.change != "" {
+				changes[i] = append(changes[i], did.change)
+				if x.knew[did.change] == nil {
+					x.knew[did.change] = reads
+				}
+			}
+		}
 		for n := range 70 {
 			i := r.IntN(len(cs))
 			c := cs[i]
-			switch k := r.IntN(20); {
+			switch k := r.IntN(22); {
 			case k < 12:
-				_, ids := currentTexts(t, c.d.OpenView)
-				_, reads := texts(t, c.d.OpenView)
-				x.reads["Bearer "+c.a.Token] = reads
-				did := c.act(r, n, ids, changes[i])
-				note(i, fmt.Sprintf("%s %s %s %q: %v", did.what, did.id, did.change, did.text, did.err))
-				if did.err != nil {
+				write(i, func(ids []string) made { return c.act(r, n, ids, changes[i]) })
+			case k >= 20:
+				now, _ := texts(t, c.d.OpenView)
+				if len(now) == 0 {
 					break
 				}
-				if did.text != "" {
-					x.said[did.text] = did.id
-				}
-				if did.change != "" {
-					changes[i] = append(changes[i], did.change)
-					if x.knew[did.change] == nil {
-						x.knew[did.change] = reads
+				current := slices.Sorted(maps.Keys(now))
+				id := current[r.IntN(len(current))]
+				note(i, "미리 본 파일을 만들지 못한다")
+				note(i, "풀림: "+c.blocked(r, func() {
+					for k := range 3 {
+						write(i, func([]string) made { return c.backAndForth(r, 100+10*n+k, id, now[id]) })
 					}
-				}
+					write(i, func([]string) made { return c.act(r, 103+10*n, current, changes[i]) })
+				}))
 			case k < 14:
 				note(i, "끊김")
 				c.unplug()
@@ -530,8 +681,9 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 		_, kept := texts(t, at(x.path))
 		for i, c := range cs {
 			for _, q := range c.list() {
-				// 완전히 지워 버려진 쓰기는 되돌릴 것이 없다. 그 밖에는 모두 갔어야 한다.
-				if q.State != StateRefused || !slices.ContainsFunc(q.Touches, func(id string) bool { return x.deleted[id] }) {
+				// 완전히 지워 버려진 쓰기는 되돌릴 것이 없다. 서버에 가니 이미 그렇게 되어 있어 아무것도 바꾸지 않은 쓰기의 되돌리기도 그렇다.
+				// 그 밖에는 모두 갔어야 한다.
+				if q.State != StateRefused || !x.gone[q.Op] && !slices.ContainsFunc(q.Touches, func(id string) bool { return x.deleted[id] || x.leftNothing(q, id) }) {
 					t.Errorf("컴퓨터 %d의 목록에 남았다: %+v", i, q)
 				}
 			}
