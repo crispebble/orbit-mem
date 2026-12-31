@@ -244,49 +244,6 @@ func Carry(seen, before, after Content) Content {
 	return out
 }
 
-// Rebase takes an earlier write out from under seen, or puts it back: seen is a memory a later write was made on,
-// before is what seen was built on, and after is what it is to be built on instead. A bundle moves from before to
-// after only where seen still holds before's: a bundle seen holds otherwise took another value since and stays. The
-// state bundle here includes StaleReason. A set takes the additions and removals from before to after, as in Carry.
-// The arguments are not changed and the result shares no slice with them.
-func Rebase(seen, before, after Content) Content {
-	out := seen
-	text := rebased(textBundle(seen), textBundle(before), textBundle(after))
-	out.Title, out.Body = text.title, text.body
-	place := rebased(placeBundle(seen), placeBundle(before), placeBundle(after))
-	out.Kind, out.Scope, out.Project, out.Topic = place.kind, place.scope, place.project, place.topic
-	// 까닭까지 견준다: 까닭만 바뀐 쓰기도 빼고 다시 넣을 수 있어야 한다.
-	state := rebased(stateWithReason(seen), stateWithReason(before), stateWithReason(after))
-	out.State, out.SupersededBy, out.StaleReason = state.state, state.by, state.reason
-	out.Pinned = rebased(seen.Pinned, before.Pinned, after.Pinned)
-	cadence := rebased(cadenceBundle(seen), cadenceBundle(before), cadenceBundle(after))
-	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
-	out.ReviewDue = rebased(seen.ReviewDue, before.ReviewDue, after.ReviewDue)
-	out.Tags = onto(seen.Tags, before.Tags, after.Tags, maxTags, exactKey)
-	out.Aliases = onto(seen.Aliases, before.Aliases, after.Aliases, MaxAliases, Normalize)
-	out.Tools = onto(seen.Tools, before.Tools, after.Tools, maxTools, exactKey)
-	return out
-}
-
-// rebased is after where seen holds before, else seen.
-func rebased[T comparable](seen, before, after T) T {
-	if seen == before {
-		return after
-	}
-	return seen
-}
-
-func textBundle(c Content) textValues { return textValues{c.Title, c.Body} }
-
-type textValues struct{ title, body string }
-
-func stateWithReason(c Content) reasonedState { return reasonedState{stateBundle(c), c.StaleReason} }
-
-type reasonedState struct {
-	stateValues
-	reason string
-}
-
 func cloneSets(c Content) Content {
 	c.Tags, c.Aliases, c.Tools = slices.Clone(c.Tags), slices.Clone(c.Aliases), slices.Clone(c.Tools)
 	return c
@@ -295,6 +252,13 @@ func cloneSets(c Content) Content {
 type stateValues struct{ state, by string }
 
 func stateBundle(c Content) stateValues { return stateValues{c.State, c.SupersededBy} }
+
+func stateWithReason(c Content) reasonedState { return reasonedState{stateBundle(c), c.StaleReason} }
+
+type reasonedState struct {
+	stateValues
+	reason string
+}
 
 type placeValues struct{ kind, scope, project, topic string }
 
