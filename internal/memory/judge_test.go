@@ -24,7 +24,7 @@ func judgeBase() Content {
 
 // standing is c as the server holds it, every bundle having taken its value at at.
 func standing(c Content, at int64) Standing {
-	return Standing{Content: c, TextAt: at, PlaceAt: at, StateAt: at, PinAt: at, CadenceAt: at, Version: 7}
+	return Standing{Content: c, TextAt: at, PlaceAt: at, StateAt: at, CadenceAt: at, Version: 7}
 }
 
 func judged(change ...func(*Content)) Content {
@@ -512,7 +512,7 @@ func TestJudge_JSON으로_갔다_와도_판정이_같다(t *testing.T) {
 }
 
 // 묶음마다 그 묶음의 때 하나만 내 것보다 이르게, 나머지 넷은 늦게 두고 그 반대로도 둔다. 다른 묶음의 때를 읽으면
-// 둘 가운데 하나가 어긋난다. 핵심(PinAt)은 참거짓이라 둘 다 바꿨으면 같은 값이어서 때를 읽지 않는다.
+// 둘 가운데 하나가 어긋난다. 핵심은 참거짓이라 둘 다 바꿨으면 같은 값이어서 때가 없다.
 func TestJudge_묶음마다_그_묶음이_바뀐_때와_견준다(t *testing.T) {
 	removed := state(StateRemoved, "")
 	cases := []struct {
@@ -555,7 +555,6 @@ func TestJudge_묶음마다_그_묶음이_바뀐_때와_견준다(t *testing.T) 
 func TestJudge_남이_글을_고치고_더_늦게_핵심에_올렸고_내가_그_사이에_글을_고치면_글은_내_것이고_핵심은_남의_것이다(t *testing.T) {
 	pinned := func(c *Content) { c.Pinned = true }
 	now := standing(judged(text("남의 글"), pinned), judgeEarly)
-	now.PinAt = judgeLate
 	got := Judge(judgeBase(), now, edit(judged(text("내 글")), judgeMid))
 	sameJudged(t, got.Write, judged(text("내 글"), pinned))
 }
@@ -594,4 +593,88 @@ func TestJudge_나중에_다시_저장하거나_고친_글은_이른_치움이_�
 		after.TextAt = removal.At
 		sameJudged(t, Judge(judgeBase(), after, removal).Write, removal.Content)
 	})
+}
+
+// rebaseAll은 모든 묶음을 judgeBase와 다르게 바꾼다.
+func rebaseAll(c *Content) {
+	c.Title, c.Body, c.Kind, c.Scope, c.Project, c.Topic = "S 제목", "S 글", KindRule, "product:s", "/s", "s"
+	c.State, c.SupersededBy, c.StaleReason = StateSuperseded, "m-s", "S 까닭"
+	c.Pinned, c.ReviewDays, c.Retention, c.ExpiresAt, c.ReviewDue = true, 7, RetentionVolatile, 700, 7000
+	c.Tags, c.Aliases, c.Tools = []string{"s"}, []string{"S"}, []string{"Edit"}
+}
+
+func TestRebase_바탕이_before와_같으면_after가_된다(t *testing.T) {
+	s0, s1 := judgeBase(), judged(rebaseAll)
+	for name, c := range map[string]struct{ seen, before, after Content }{
+		"빼기":           {s1, s1, s0},
+		"다시 넣기":        {s0, s0, s1},
+		"까닭만 바뀐 것":     {judged(state(StateRemoved, ""), reason("처음")), judged(state(StateRemoved, ""), reason("처음")), judged(state(StateRemoved, ""), reason("나중"))},
+		"별칭의 표기만 바뀐 것": {s0, s0, judged(func(c *Content) { c.Aliases = []string{"Port"} })},
+	} {
+		t.Run(name, func(t *testing.T) { sameJudged(t, Rebase(c.seen, c.before, c.after), c.after) })
+	}
+}
+
+func TestRebase_한_번_뺐다가_다시_넣으면_돌아온다(t *testing.T) {
+	s0, s1 := judgeBase(), judged(rebaseAll)
+	sameJudged(t, Rebase(Rebase(s1, s1, s0), s0, s1), s1)
+}
+
+func TestRebase_묶음마다_before가_바꿨고_바탕이_그대로일_때만_옮긴다(t *testing.T) {
+	bundles := []struct {
+		name           string
+		changed, other func(*Content) // before에서 바꾼 것과, 그 사이 들어온 다른 값
+	}{
+		{"글", text("내 글"), text("남의 글")},
+		{"글의 다른 칸", text("내 글"), func(c *Content) { c.Title = "남의 제목" }},
+		{"자리", func(c *Content) { c.Kind = KindRule }, func(c *Content) { c.Topic = "other" }},
+		{"상태", state(StateRemoved, ""), state(StateSuperseded, "m-2")},
+		{"치운 까닭", func(c *Content) { c.State, c.StaleReason = StateRemoved, "내 까닭" },
+			func(c *Content) { c.State, c.StaleReason = StateRemoved, "남의 까닭" }},
+		{"주기", func(c *Content) { c.ReviewDays = 7 }, func(c *Content) { c.ExpiresAt = 900 }},
+		{"재검토일", due(700), due(900)},
+	}
+	for _, b := range bundles {
+		t.Run(b.name, func(t *testing.T) {
+			changed, other := judged(b.changed), judged(b.other)
+			sameJudged(t, Rebase(changed, changed, judgeBase()), judgeBase())
+			sameJudged(t, Rebase(other, changed, judgeBase()), other)
+			sameJudged(t, Rebase(other, judgeBase(), judgeBase()), other)
+		})
+	}
+	// 핵심은 참거짓이라 바탕이 before와도 after와도 다를 수 없다.
+	t.Run("핵심", func(t *testing.T) {
+		pinned := judged(func(c *Content) { c.Pinned = true })
+		sameJudged(t, Rebase(pinned, pinned, judgeBase()), judgeBase())
+		sameJudged(t, Rebase(judgeBase(), pinned, judgeBase()), judgeBase())
+		sameJudged(t, Rebase(pinned, judgeBase(), judgeBase()), pinned)
+	})
+	t.Run("다른 묶음이 달라도 그대로인 묶음은 옮긴다", func(t *testing.T) {
+		got := Rebase(judged(text("내 글"), func(c *Content) { c.Topic = "other" }), judged(text("내 글")), judgeBase())
+		sameJudged(t, got, judged(func(c *Content) { c.Topic = "other" }))
+	})
+}
+
+func TestRebase_모음은_더한_것과_뺀_것을_바탕에_적용한다(t *testing.T) {
+	sets := func(v ...string) func(*Content) {
+		return func(c *Content) { c.Tags, c.Aliases, c.Tools = v, v, v }
+	}
+	got := Rebase(judged(sets("a", "mine", "other")), judged(sets("a", "mine")), judged(sets("b")))
+	sameJudged(t, got, judged(sets("other", "b")))
+}
+
+func TestRebase_인자를_바꾸지_않고_배열을_나눠_쓰지_않는다(t *testing.T) {
+	for name, seen := range map[string]Content{"바탕이 before": judged(tags("x")), "바탕이 다름": judged(tags("x", "y"))} {
+		t.Run(name, func(t *testing.T) {
+			before, after := judged(tags("x")), judged(tags("z"))
+			held := slices.Clone(seen.Tags)
+			got := Rebase(seen, before, after)
+			for _, list := range [][]string{got.Tags, got.Aliases, got.Tools} {
+				list[0] = "changed"
+			}
+			if !slices.Equal(seen.Tags, held) || before.Tags[0] != "x" || after.Tags[0] != "z" || seen.Aliases[0] != "port" || after.Tools[0] != "Bash" {
+				t.Errorf("arguments changed: %v %v %v", seen, before, after)
+			}
+		})
+	}
 }

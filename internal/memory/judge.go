@@ -34,7 +34,8 @@ type Content struct {
 }
 
 // Standing is the memory as the server holds it now, with the times (Unix ms) the caller works out from its history.
-// The sets have no time: both sides' changes to them are kept.
+// The pin and the sets have no time: two sides that both changed a pin changed it to the same value, and both sides'
+// changes to a set are kept.
 type Standing struct {
 	Content
 	// TextAt is when the title and body took the value they have, or when the memory was last saved again with the
@@ -42,9 +43,6 @@ type Standing struct {
 	TextAt int64
 	// PlaceAt and StateAt are when the place and the state took the value they have.
 	PlaceAt, StateAt int64
-	// PinAt is when the pin took the value it has. Judge does not read it: two sides that both changed a pin
-	// changed it to the same value.
-	PinAt int64
 	// CadenceAt is when the review period, the retention or the expiry last changed. It is not when the review date
 	// was moved.
 	CadenceAt int64
@@ -244,6 +242,49 @@ func Carry(seen, before, after Content) Content {
 	out.Aliases = onto(seen.Aliases, before.Aliases, after.Aliases, MaxAliases, Normalize)
 	out.Tools = onto(seen.Tools, before.Tools, after.Tools, maxTools, exactKey)
 	return out
+}
+
+// Rebase takes an earlier write out from under seen, or puts it back: seen is a memory a later write was made on,
+// before is what seen was built on, and after is what it is to be built on instead. A bundle moves from before to
+// after only where seen still holds before's: a bundle seen holds otherwise took another value since and stays. The
+// state bundle here includes StaleReason. A set takes the additions and removals from before to after, as in Carry.
+// The arguments are not changed and the result shares no slice with them.
+func Rebase(seen, before, after Content) Content {
+	out := seen
+	text := rebased(textBundle(seen), textBundle(before), textBundle(after))
+	out.Title, out.Body = text.title, text.body
+	place := rebased(placeBundle(seen), placeBundle(before), placeBundle(after))
+	out.Kind, out.Scope, out.Project, out.Topic = place.kind, place.scope, place.project, place.topic
+	// 까닭까지 견준다: 까닭만 바뀐 쓰기도 빼고 다시 넣을 수 있어야 한다.
+	state := rebased(stateWithReason(seen), stateWithReason(before), stateWithReason(after))
+	out.State, out.SupersededBy, out.StaleReason = state.state, state.by, state.reason
+	out.Pinned = rebased(seen.Pinned, before.Pinned, after.Pinned)
+	cadence := rebased(cadenceBundle(seen), cadenceBundle(before), cadenceBundle(after))
+	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
+	out.ReviewDue = rebased(seen.ReviewDue, before.ReviewDue, after.ReviewDue)
+	out.Tags = onto(seen.Tags, before.Tags, after.Tags, maxTags, exactKey)
+	out.Aliases = onto(seen.Aliases, before.Aliases, after.Aliases, MaxAliases, Normalize)
+	out.Tools = onto(seen.Tools, before.Tools, after.Tools, maxTools, exactKey)
+	return out
+}
+
+// rebased is after where seen holds before, else seen.
+func rebased[T comparable](seen, before, after T) T {
+	if seen == before {
+		return after
+	}
+	return seen
+}
+
+func textBundle(c Content) textValues { return textValues{c.Title, c.Body} }
+
+type textValues struct{ title, body string }
+
+func stateWithReason(c Content) reasonedState { return reasonedState{stateBundle(c), c.StaleReason} }
+
+type reasonedState struct {
+	stateValues
+	reason string
 }
 
 func cloneSets(c Content) Content {
