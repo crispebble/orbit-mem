@@ -88,7 +88,20 @@ const markSlack = 64 << 10
 // shows it. The same open mark is returned as is. In a store with a Room the mark may take the DB a little past it
 // (markSlack): the save it is about went in just before.
 func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error) {
-	m, err := getTx(s.db, memoryID)
+	var f Flag
+	err := s.inTx(func(tx *sql.Tx) (err error) { // 표시는 옛 기억 옆에 보인다: 지키는 기억 옆이면 inTx가 막는다(guard.go)
+		f, err = s.flagConflictTx(tx, memoryID, ruleID, note, w)
+		return err
+	}, s.markRoom)
+	return f, err
+}
+
+// markRoom is Room for a mark (markSlack).
+func (s *Store) markRoom(used int64) error { return s.Room(used - markSlack) }
+
+// flagConflictTx is FlagConflict in tx. The caller looks at the guarded memories and asks markRoom.
+func (s *Store) flagConflictTx(tx *sql.Tx, memoryID, ruleID, note string, w Who) (Flag, error) {
+	m, err := getTx(tx, memoryID)
 	if err != nil {
 		return Flag{}, err
 	}
@@ -98,21 +111,18 @@ func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error)
 	if ruleID == memoryID {
 		return Flag{}, ErrInvalid
 	}
-	if _, err := getTx(s.db, ruleID); err != nil {
+	if _, err := getTx(tx, ruleID); err != nil {
 		return Flag{}, err
 	}
-	f, err := scanFlag(s.db.QueryRow(`SELECT `+flagCols+` FROM audit_flags WHERE kind=? AND memory_id=? AND other_id=? AND resolved_at=0`, FlagConflict, memoryID, ruleID))
+	f, err := scanFlag(tx.QueryRow(`SELECT `+flagCols+` FROM audit_flags WHERE kind=? AND memory_id=? AND other_id=? AND resolved_at=0`, FlagConflict, memoryID, ruleID))
 	if err == nil {
 		return f, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Flag{}, err
 	}
-	f = Flag{ID: NewID("f-"), Kind: FlagConflict, MemoryID: memoryID, OtherID: ruleID, Note: ClipRunes(MaskSecrets(note), 300), Actor: w.actor(), At: s.nowMs()}
-	err = s.inTx(func(tx *sql.Tx) error { // 표시는 옛 기억 옆에 보인다: 지키는 기억 옆이면 inTx가 막는다(guard.go)
-		_, err := tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
-		return err
-	}, func(used int64) error { return s.Room(used - markSlack) })
+	f = Flag{ID: NewID("f-"), Kind: FlagConflict, MemoryID: memoryID, OtherID: ruleID, Note: ClipRunes(MaskSecrets(note), 300), Actor: w.actor(), At: s.recordedAt(s.nowMs())}
+	_, err = tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`, f.ID, f.Kind, f.MemoryID, f.OtherID, f.Note, f.Actor, f.At)
 	return f, err
 }
 
@@ -167,40 +177,58 @@ func (s *Store) OpenFlags() ([]Flag, error) {
 
 // closeOtherPlaceFlagsOf settles, as resolution, the open marks of memory m (its newer side) whose other memory is
 // not a live one of m's own place: the marks settleConflictsAfterQuote only closes. It keeps their resolution what
-// closeFlagsOf gave before the user's words settled the same-place pairs first, so an old memory of another place
-// does not read as one the user picked over m (revertedOldTx counts user_words). Best effort, like closeFlagsOf.
-func (s *Store) closeOtherPlaceFlagsOf(m Memory, resolution string) {
+// closeFlagsTx gave before the user's words settled the same-place pairs first, so an old memory of another place
+// does not read as one the user picked over m (revertedOldTx counts user_words).
+func (s *Store) closeOtherPlaceFlagsOf(tx *sql.Tx, m Memory, resolution string) error {
 	if s.Guarded { // settleConflictsAfterQuote와 같다
-		return
+		return nil
 	}
-	rows, err := s.db.Query(`SELECT id, other_id FROM audit_flags WHERE memory_id=? AND resolved_at=0`, m.ID)
+	rows, err := tx.Query(`SELECT id, other_id FROM audit_flags WHERE memory_id=? AND resolved_at=0`, m.ID)
 	if err != nil {
-		return
+		return err
 	}
+	defer rows.Close()
 	type mark struct{ flag, other string }
 	var open []mark
 	for rows.Next() {
 		var f mark
-		if rows.Scan(&f.flag, &f.other) == nil {
-			open = append(open, f)
+		if err := rows.Scan(&f.flag, &f.other); err != nil {
+			return err
 		}
+		open = append(open, f)
 	}
-	rows.Close() // 다 읽고 닫은 뒤에 다른 기억을 읽는다: 연결 하나를 쥔 채 다시 읽으면 막힌다
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	var away []string
 	for _, f := range open {
-		if o, err := getTx(s.db, f.other); err == nil && (o.State == StateCurrent) && sameSlot(m, o) {
+		o, err := getTx(tx, f.other)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err == nil && o.State == StateCurrent && sameSlot(m, o) {
 			continue
 		}
 		away = append(away, f.flag)
 	}
 	for _, flag := range away {
-		_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE id=? AND resolved_at=0`, s.nowMs(), resolution, flag)
+		if _, err := tx.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE id=? AND resolved_at=0`, s.recordedAt(s.nowMs()), resolution, flag); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-// closeFlagsOf settles the open marks of a memory that left the live states or was confirmed from a candidate.
+// closeFlagsOf is closeFlagsTx after the commit of a change that is no save and no update of a caller's own (a cleanup report,
+// a split, a journal put away). A failure leaves the marks open.
 func (s *Store) closeFlagsOf(memoryID, resolution string) {
-	_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE memory_id=? AND resolved_at=0`, s.nowMs(), resolution, memoryID)
+	_ = s.closeFlagsTx(s.db, memoryID, resolution)
+}
+
+// closeFlagsTx settles the open marks of a memory that left the live states or was confirmed from a candidate.
+func (s *Store) closeFlagsTx(q dbtx, memoryID, resolution string) error {
+	_, err := q.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE memory_id=? AND resolved_at=0`, s.recordedAt(s.nowMs()), resolution, memoryID)
+	return err
 }
 
 // --- 사건: 교정과 사용 판정 ---
@@ -874,8 +902,8 @@ func (s *Store) collectConflicts(out map[string][]string, query string, args ...
 //
 //   - id is the newer side, still live, same place: the old memory is replaced by it (stale, superseded_by, a
 //     version reason), the newer one is confirmed, and a core place (pin) of the old one passes to it
-//     (inheritPin). When the replacement fails the pair stays open and nothing is closed: the pair must not look
-//     settled when it is not. This holds for an open pair and for one closed as the old value kept
+//     (inheritPinsTx). When a rule refuses the replacement the pair stays open and nothing is closed: the pair must
+//     not look settled when it is not. This holds for an open pair and for one closed as the old value kept
 //     (resolutionKeepOld, or resolutionDismissed from the audit list): the user changed their mind.
 //   - id is the newer side, another place: only the mark is closed; both stay as they are, and the newer one is
 //     left to the rules of its own save or edit (nothing here confirms it).
@@ -883,82 +911,139 @@ func (s *Store) collectConflicts(out map[string][]string, query string, args ...
 //     closed as resolutionKeepOld and revertedOldTx keeps the old one from being replaced but by the user's words; the
 //     user's words on that candidate afterwards (a changed mind) replace the old one as in the first case.
 //   - id is the newer side and was put out of date or rejected with the user's words: the open mark was closed
-//     by that state (closeFlagsOf) before this runs, and a pair closed as kept is left as it is.
+//     by that state (closeFlagsTx) before this runs, and a pair closed as kept is left as it is.
 //   - id is the old side, same place, the newer one confirmed (a confirmed value masking it, the pair an undone
 //     automatic replacement opens): the newer one is replaced by the old one, which becomes the current value.
 //   - id is the old side in another place: only the mark is closed (resolution user_words).
 //
-// A closed mark says who closed it (resolved_by = the user). It reports whether it changed a memory, and the id
-// of a pinned memory that left the core because its heir could not take the place.
-func (s *Store) settleConflictsAfterQuote(id, quote string) (changed bool, unpinned string) {
+// A closed mark says who closed it (resolved_by = the user). It runs in the transaction of that save or edit, a replacement
+// as a change with its own ledger line, and gives the id of a pinned memory that left the core because its heir could not
+// take the place.
+func (s *Store) settleConflictsAfterQuote(tx *sql.Tx, id, quote string) (unpinned string, err error) {
 	if s.Guarded { // 앱이 사용자의 말이라고 한 것으로는 어긋남을 닫지 않는다
-		return false, ""
+		return "", nil
 	}
-	// 옛 값 유지로 닫힌 쌍(사용자 말로 유지, 감사 목록에서 닫음)도 읽는다: 그 새 쪽에 나중에 사용자 말이 붙으면 마음을 바꾼
-	// 것이라 새 쪽이 이긴다.
-	rows, err := s.db.Query(`SELECT id, memory_id, other_id, resolved_at FROM audit_flags WHERE kind=? AND
-		((resolved_at=0 AND (memory_id=? OR other_id=?)) OR (resolved_at>0 AND resolution IN (?,?) AND memory_id=?))`,
-		FlagConflict, id, id, resolutionKeepOld, resolutionDismissed, id)
+	pairs, err := quotePairsTx(tx, id)
 	if err != nil {
-		return false, ""
+		return "", err
 	}
-	type pair struct {
-		flag, newID, oldID string
-		closed             bool
-	}
-	var pairs []pair
-	for rows.Next() {
-		var p pair
-		var resolvedAt int64
-		if rows.Scan(&p.flag, &p.newID, &p.oldID, &resolvedAt) == nil {
-			p.closed = resolvedAt > 0
-			pairs = append(pairs, p)
-		}
-	}
-	rows.Close()
 	if quote = strings.TrimSpace(quote); quote == "" {
 		quote = "사용자 말"
 	}
 	w := Who{Actor: ActorAI, UserQuote: quote}
-	live := func(m Memory) bool { return m.State == StateCurrent }
-	keepPin := func(heirID, replacedID string) {
-		if heir, err := s.Get(heirID); err == nil {
-			if _, gone := s.inheritPin(heir, []string{replacedID}, w); gone != "" {
-				unpinned = gone
-			}
-		}
-	}
 	for _, p := range pairs {
-		nw, err := getTx(s.db, p.newID)
-		if err != nil {
+		loser, winner, err := p.sidesTx(tx, id)
+		if errors.Is(err, ErrNotFound) {
 			continue
+		} else if err != nil {
+			return "", err
 		}
-		old, err := getTx(s.db, p.oldID)
-		inPlace := err == nil && live(old) && sameSlot(nw, old)
 		resolution := "user_words"
-		switch {
-		case p.newID == id && inPlace && live(nw): // 사용자 말과 함께 낡게·숨긴 새 쪽은 옛 쪽을 대체하지 않는다
-			if _, err := s.SupersedeAs(p.oldID, p.newID, "사용자 말로 대체: "+nw.Title, w); err != nil {
+		if loser != "" {
+			var gone string
+			done, err := s.besideTx(tx, func() (err error) {
+				gone, err = s.supersedeChangeTx(tx, loser, winner.ID, "사용자 말로 대체: "+winner.Title, w)
+				return err
+			})
+			if err != nil {
+				return "", err
+			}
+			if !done {
 				continue // 막힌 쌍은 열어 둔다
 			}
-			changed = true
-			keepPin(p.newID, p.oldID)
-		case p.closed:
-			continue // 닫힌 쌍은 마음을 바꾼 위 갈래에서만 다시 다룬다
-		case p.oldID == id && inPlace && nw.State == StateCurrent:
-			// 되돌린 자동 대체의 옛 기억을 다른 현재 값이 가리고 있었다: 가리던 쪽을 옛 쪽으로 대체해 옛 쪽을 현재 값으로 만든다.
-			if _, err := s.SupersedeAs(p.newID, p.oldID, "사용자 말로 대체: "+old.Title, w); err != nil {
-				continue
+			if gone != "" {
+				unpinned = gone
 			}
-			changed = true
-			keepPin(p.oldID, p.newID)
+		} else if p.closed {
+			continue // 닫힌 쌍은 마음을 바꿔 새 쪽이 이길 때만 다시 다룬다
 		}
 		// 마음을 바꿔 닫힌 옛 값 유지 쌍은 사유만 사용자 말로 바꾼다(닫은 때는 그대로).
-		_, _ = s.db.Exec(`UPDATE audit_flags SET resolved_at=CASE WHEN resolved_at=0 THEN ? ELSE resolved_at END,
+		if _, err := tx.Exec(`UPDATE audit_flags SET resolved_at=CASE WHEN resolved_at=0 THEN ? ELSE resolved_at END,
 			resolution=CASE WHEN resolution IN ('',?,?) THEN ? ELSE resolution END, resolved_by=? WHERE id=?`,
-			s.nowMs(), resolutionKeepOld, resolutionDismissed, resolution, ActorUser, p.flag)
+			s.recordedAt(s.nowMs()), resolutionKeepOld, resolutionDismissed, resolution, ActorUser, p.flag); err != nil {
+			return "", err
+		}
 	}
-	return changed, unpinned
+	return unpinned, nil
+}
+
+// settledByQuote are the memories the user's words on memory id put out of date (settleConflictsAfterQuote), as the pairs are
+// now. It writes nothing.
+func (s *Store) settledByQuote(id string) ([]string, error) {
+	if s.Guarded {
+		return nil, nil
+	}
+	pairs, err := quotePairsTx(s.db, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range pairs {
+		loser, _, err := p.sidesTx(s.db, id)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if loser != "" {
+			out = append(out, loser)
+		}
+	}
+	return out, nil
+}
+
+// quotePair is a conflict mark the user's words on one of its sides settle. closed says it was closed as the old value kept.
+type quotePair struct {
+	flag, newID, oldID string
+	closed             bool
+}
+
+// quotePairsTx are the pairs the user's words on memory id are about: the open ones of either side, in the order they were
+// marked. The order gives the ledger lines of their replacements their ids in a late write (OpLine).
+//
+// 옛 값 유지로 닫힌 쌍(사용자 말로 유지, 감사 목록에서 닫음)도 읽는다: 그 새 쪽에 나중에 사용자 말이 붙으면 마음을 바꾼 것이라 새 쪽이
+// 이긴다.
+func quotePairsTx(q querier, id string) ([]quotePair, error) {
+	rows, err := q.Query(`SELECT id, memory_id, other_id, resolved_at FROM audit_flags WHERE kind=? AND
+		((resolved_at=0 AND (memory_id=? OR other_id=?)) OR (resolved_at>0 AND resolution IN (?,?) AND memory_id=?)) ORDER BY rowid`,
+		FlagConflict, id, id, resolutionKeepOld, resolutionDismissed, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pairs []quotePair
+	for rows.Next() {
+		var p quotePair
+		var resolvedAt int64
+		if err := rows.Scan(&p.flag, &p.newID, &p.oldID, &resolvedAt); err != nil {
+			return nil, err
+		}
+		p.closed = resolvedAt > 0
+		pairs = append(pairs, p)
+	}
+	return pairs, rows.Err()
+}
+
+// sidesTx is the memory of p that the user's words on memory id put out of date and the one that replaces it, or no loser when
+// both stay as they are (another place, a side that is not current). ErrNotFound when the newer side is gone.
+func (p quotePair) sidesTx(q querier, id string) (loser string, winner Memory, err error) {
+	nw, err := getTx(q, p.newID)
+	if err != nil {
+		return "", Memory{}, err
+	}
+	old, err := getTx(q, p.oldID)
+	if errors.Is(err, ErrNotFound) {
+		return "", Memory{}, nil
+	} else if err != nil {
+		return "", Memory{}, err
+	}
+	// 사용자 말과 함께 낡게·숨긴 새 쪽은 옛 쪽을 대체하지 않는다
+	if nw.State != StateCurrent || old.State != StateCurrent || !sameSlot(nw, old) {
+		return "", Memory{}, nil
+	}
+	if p.newID == id {
+		return old.ID, nw, nil
+	}
+	// 되돌린 자동 대체의 옛 기억을 다른 현재 값이 가리고 있었다: 가리던 쪽을 옛 쪽으로 대체해 옛 쪽을 현재 값으로 만든다.
+	return nw.ID, old, nil
 }
 
 // sameSlot says whether old is in the place of nw for a conflict mark: the same scope and the same, non-empty

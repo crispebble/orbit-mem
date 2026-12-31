@@ -68,6 +68,9 @@ type Store struct {
 	findStep func()
 	// rankStep, when set, runs in FindScored after its read transaction ended, before it filters and orders.
 	rankStep func()
+	// commitStep, when set, runs in inCheckedTx just before the commit, in its transaction; an error undoes the write
+	// (tests stop a write there).
+	commitStep func(tx *sql.Tx) error
 	// words keeps the words of the memories for the finds with FindInput.Related (wordsim.go).
 	words wordIndex
 }
@@ -540,46 +543,9 @@ func (in SaveInput) saveTrust() string {
 // (「최신이 이긴다」). It does not replace by a topic the server made (TopicMade), by a
 // volatile save (the user said it is for now: it lies over the value while it lasts) or by a save standing on
 // untrusted sources only (writePolicy: it is kept current beside the value and replaces no trusted memory). A
-// pinned memory it replaces hands its core place to the new value when that fits (inheritPin, else Unpinned).
+// pinned memory it replaces hands its core place to the new value when that fits (inheritPinsTx, else Unpinned).
+// Once it returns without an error the conflict marks it touches are settled too (settleSaveTx).
 func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
-	m, rep, err := s.save(in)
-	if err != nil || rep.Replayed != nil { // 다시 온 키: 이번에는 아무것도 쓰지 않았다
-		return m, rep, err
-	}
-	s.onRecordedClock(func() {
-		for _, id := range rep.Superseded {
-			s.closeFlagsOf(id, StateSuperseded)
-		}
-	})
-	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 판이 잇는 것도 저장 트랜잭션 안에서 했다(finishChangeTx).
-	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
-	if in.Source.Kind == SourceQuote {
-		if changed, gone := s.settleConflictsAfterQuote(m.ID, in.Source.Excerpt); changed {
-			if m, err = s.Get(m.ID); err != nil {
-				return m, rep, err
-			}
-			if rep.Unpinned == "" {
-				rep.Unpinned = gone
-			}
-		}
-	}
-	// 기억은 이미 저장됐다: 표시는 할 수 있는 만큼 단다(없는 규칙 id는 부르는 쪽이 먼저 거른다).
-	s.onRecordedClock(func() {
-		for _, rule := range in.ConflictsWith {
-			_, _ = s.FlagConflict(m.ID, rule, "사용자 규칙과 어긋남", in.Who)
-		}
-		for _, id := range rep.Conflicts {
-			note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
-			if slices.Contains(rep.untrusted, id) {
-				note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
-			}
-			_, _ = s.FlagConflict(m.ID, id, note, in.Who)
-		}
-	})
-	return m, rep, nil
-}
-
-func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	var rep SaveReport
 	given, err := in.prepare()
 	if err != nil {
@@ -587,7 +553,7 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	var id string
 	var linked []Link
-	err = s.changeTx(func(tx *sql.Tx) error {
+	err = s.changeThenTx(func(tx *sql.Tx) error {
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		var err error
@@ -609,6 +575,11 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 			return err
 		}
 		return keepChangeTx(tx, in.Idem, rep.ChangeID)
+	}, func(tx *sql.Tx) error {
+		if rep.Replayed != nil {
+			return nil
+		}
+		return s.settleSaveTx(tx, in, id, &rep)
 	})
 	if err != nil {
 		return Memory{}, rep, err
@@ -619,6 +590,48 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	}
 	m, err := s.getWritten(id)
 	return m, rep, err
+}
+
+// settleSaveTx does what the save in of memory id does beside it, in its transaction (changeThenTx): it closes the marks of
+// the memories the save replaced, settles the conflict pairs its user's words chose a side of, and marks the memories it goes
+// against. A step a rule refuses is left out, but for one a late write has no room for (besideTx).
+func (s *Store) settleSaveTx(tx *sql.Tx, in SaveInput, id string, rep *SaveReport) error {
+	for _, old := range rep.Superseded {
+		if err := s.closeFlagsTx(tx, old, StateSuperseded); err != nil {
+			return err
+		}
+	}
+	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 값이 잇는 것도 저장의 원장 줄 안에서 했다(finishChangeTx).
+	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
+	if in.Source.Kind == SourceQuote {
+		gone, err := s.settleConflictsAfterQuote(tx, id, in.Source.Excerpt)
+		if err != nil {
+			return err
+		}
+		if rep.Unpinned == "" {
+			rep.Unpinned = gone
+		}
+	}
+	// 없는 규칙 id는 부르는 쪽이 먼저 거른다.
+	mark := func(old, note string) error {
+		_, err := s.besideTx(tx, func() error { _, err := s.flagConflictTx(tx, id, old, note, in.Who); return err }, s.markRoom)
+		return err
+	}
+	for _, rule := range in.ConflictsWith {
+		if err := mark(rule, "사용자 규칙과 어긋남"); err != nil {
+			return err
+		}
+	}
+	for _, old := range rep.Conflicts {
+		note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
+		if slices.Contains(rep.untrusted, old) {
+			note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
+		}
+		if err := mark(old, note); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // prepare checks a save before any transaction: the fields, the sources' trust, the entry check and the write
@@ -1285,7 +1298,8 @@ type UpdateReport struct {
 // (in.Idem) it gives the earlier application: then nothing was written and the memory comes back as it is now.
 // The key is checked before anything else (a stale ExpectedVersion of the retried call does not matter) and
 // recorded in the update's transaction. A pinned memory the update put out of its topic seat hands its core place
-// to the memory now in the seat when that fits (inheritPin, as a save's replacement does), else Unpinned says so.
+// to the memory now in the seat when that fits (inheritPinsTx, as a save's replacement does), else Unpinned says so. Once it
+// returns without an error the conflict marks it touches are settled too (settleUpdateTx).
 func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	var rep UpdateReport
 	if err := in.Idem.validate(); err != nil {
@@ -1294,7 +1308,7 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	var m Memory
 	var post *updatePost
 	removes := false // 이 고침이 기억을 치웠는가
-	err := s.changeTx(func(tx *sql.Tx) error {
+	err := s.changeThenTx(func(tx *sql.Tx) error {
 		var err error
 		if err = s.late(tx).edits(in.ID); err != nil {
 			return err
@@ -1338,6 +1352,18 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		b, ok := cs.before[in.ID]
 		removes = ok && b.State != StateRemoved && m.State == StateRemoved
 		return nil
+	}, func(tx *sql.Tx) error {
+		if post != nil {
+			if err := s.settleUpdateTx(tx, *post); err != nil {
+				return err
+			}
+		}
+		for _, id := range rep.Superseded {
+			if err := s.closeFlagsTx(tx, id, StateSuperseded); err != nil {
+				return err
+			}
+		}
+		return nil
 	}, func(used int64) error {
 		if removes && s.RemovalRoom != nil {
 			return s.RemovalRoom(used)
@@ -1355,25 +1381,17 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		m, err := s.getWritten(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
-	if post != nil {
-		s.afterUpdate(*post)
-	}
-	s.onRecordedClock(func() {
-		for _, id := range rep.Superseded {
-			s.closeFlagsOf(id, StateSuperseded)
-		}
-	})
 	m, err = s.Get(m.ID)
 	return m, rep, err
 }
 
-// updatePost is what an update does after its commit: the conflict marks it settles (afterUpdate).
+// updatePost is what an update does beside it once it is written: the conflict marks it settles (settleUpdateTx).
 type updatePost struct {
 	m     Memory
 	quote string
 }
 
-// update is the body of Update in its transaction tx; the caller commits it and then runs afterUpdate with the
+// update is the body of Update in its transaction tx; the caller ends the change and then runs settleUpdateTx with the
 // post it gives (nil for an update that changed nothing).
 func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) {
 	m, err := getTx(tx, in.ID)
@@ -1513,8 +1531,14 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	return m, &updatePost{m: m, quote: quote}, nil
 }
 
-// afterUpdate settles, after an update's commit, the conflict marks its user's words or its new state touch.
+// afterUpdate is settleUpdateTx in a transaction of its own, for an update of a cleanup report, whose items are committed
+// together before it. A failure leaves the marks as they are.
 func (s *Store) afterUpdate(p updatePost) {
+	_ = s.inCheckedTx(func(tx *sql.Tx, _ func() error) error { return s.settleUpdateTx(tx, p) })
+}
+
+// settleUpdateTx settles, once an update is written, the conflict marks its user's words or its new state touch.
+func (s *Store) settleUpdateTx(tx *sql.Tx, p updatePost) error {
 	m, quote := p.m, p.quote
 	// 사용자 말(사용자 말 출처나 함께 준 말)이 어긋남 쌍의 어느 쪽에 닿았으면 쌍을 푼다(settleConflictsAfterQuote).
 	// 사용자 말로 확정했으면 표시를 상태로 닫기 전에 푼다: 먼저 닫으면 쌍을 찾지 못해 옛 쪽이 대체되지 않은 채 둘 다 확정으로
@@ -1522,18 +1546,27 @@ func (s *Store) afterUpdate(p updatePost) {
 	settled := false
 	if quote != "" && m.State == StateCurrent {
 		// 다른 자리 쌍은 예전처럼 상태(확정)로 닫는다: 쌍 풀기에 맡기면 사용자 말로 닫혀, 다른 자리의 옛 쪽이 「사용자가 고른 값」이 된다.
-		s.onRecordedClock(func() { s.closeOtherPlaceFlagsOf(m, m.State) })
-		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
+		if err := s.closeOtherPlaceFlagsOf(tx, m, m.State); err != nil {
+			return err
+		}
+		if _, err := s.settleConflictsAfterQuote(tx, m.ID, quote); err != nil {
+			return err
+		}
 		settled = true
 	}
 	// 표시는 새 쪽이 살아 있지 않게 됐거나(낡음·숨김) 옛 후보가 확정될 때 닫는다. 확정 기억의 보통 고침은 닫지 않는다: 새 저장이
 	// 늘 확정이라, 상태만 보고 닫으면 태그 하나 고친 것으로 어긋남이 사라진다.
 	if !live(m.State) {
-		s.onRecordedClock(func() { s.closeFlagsOf(m.ID, m.State) })
+		if err := s.closeFlagsTx(tx, m.ID, m.State); err != nil {
+			return err
+		}
 	}
 	if quote != "" && !settled {
-		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
+		if _, err := s.settleConflictsAfterQuote(tx, m.ID, quote); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // confirmsReview says whether an update that made after of before is a confirmation of the memory for its review
@@ -1611,12 +1644,7 @@ func (s *Store) Supersede(oldID, newID, reason string) (Memory, error) {
 // stay on the old memory as a quote source. It is one change with its ledger line.
 func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) {
 	err := s.inTx(func(tx *sql.Tx) error {
-		cs := beginChange(tx)
-		defer cs.close(tx)
-		if err := s.supersedeInTx(tx, oldID, newID, reason, w); err != nil {
-			return err
-		}
-		_, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeSupersede, Basis: reason}, w)
+		_, err := s.supersedeChangeTx(tx, oldID, newID, reason, w)
 		return err
 	})
 	if err != nil {
@@ -1625,7 +1653,24 @@ func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) 
 	return s.Get(oldID)
 }
 
-// supersedeInTx is the body of SupersedeAs in tx, for a caller that writes the ledger line of a larger change.
+// supersedeChangeTx is SupersedeAs in tx, as a change with its own ledger line. unpinned is oldID when its core place could
+// not pass to newID.
+func (s *Store) supersedeChangeTx(tx *sql.Tx, oldID, newID, reason string, w Who) (unpinned string, err error) {
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	if err := s.supersedeInTx(tx, oldID, newID, reason, w); err != nil {
+		return "", err
+	}
+	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeSupersede, Basis: reason}, w); err != nil {
+		return "", err
+	}
+	if len(cs.dropped) > 0 {
+		unpinned = cs.dropped[0].Memory
+	}
+	return unpinned, nil
+}
+
+// supersedeInTx is the replacement of supersedeChangeTx, for a caller that writes the ledger line of a larger change.
 func (s *Store) supersedeInTx(tx *sql.Tx, oldID, newID, reason string, w Who) error {
 	if oldID == newID {
 		return ErrInvalid

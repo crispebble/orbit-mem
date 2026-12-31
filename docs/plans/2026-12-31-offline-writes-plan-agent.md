@@ -287,7 +287,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);  -- rev, away_at, early
 - 정리의 묶음(`kind=learn`)은 돌리지 않는다.
 - 여는 함수는 `func (d Dir) OpenView() (*memory.Store, memory.SchemaInfo, error)` 하나다. `ahead.json`이 없거나 `waiting`과 `sent`의 도구 줄이 없으면 사본을 연다. `mcpserver.Cloud`에 `Open func() (*memory.Store, memory.SchemaInfo, error)`를 두고 `host/ops.go:99`와 `mcpserver/cloud.go:97`이 그것을 부른다. `push.go`와 받기는 늘 사본을 연다.
 - `Store`에 세션 상태의 연결 `state`를 둔다. 기본은 `db`와 같고, 미리 본 파일을 열 때만 사본의 연결이다. 바꿀 함수: `SaveSessionBundleAt`, `SessionBundle`, `SessionBundleAt`, `putBundle`, `MarkSession`, `SessionMarks`, `ResetSession`, `DropDelegations`, `ChangeSeenOf`, `SetChangeSeen`, `MarkSessionLedgerRow`, `SessionLedgerRow`. 사본의 `meta`를 읽고 쓰는 `StateMeta`, `SetStateMeta`도 이 연결을 쓴다. 지금의 `Meta`, `SetMeta`는 그대로 `db`를 쓴다.
-- 미리 본 파일의 `meta`에 `ahead.ledger`(복사할 때의 원장 끝)를 적는다. `ledgerHead`와 `ledgerAfterRow`는 거기까지만 본다. `ledgerAfterAt`은 그대로 둬서 세션이 제 저장을 남의 것으로 듣지 않는다.
+- 미리 본 파일의 `meta`에 `ahead.ledger`(복사할 때의 원장 끝)를 적는다. 묶음을 만든 자리(`LedgerHead`, `LedgerRowBefore`)는 거기까지만 본다. 「바뀐 것」(`ChangesFor`, `CoreChanges…`)은 사본에서 읽는다. `TouchedBySession…`은 미리 본 파일을 읽어 세션이 제 저장을 남의 것으로 듣지 않는다.
 - `func (s *Store) Unsent(id string) bool`: 그 기억이나 변경을 `ahead.ledger` 뒤의 줄이 다뤘는지. 찾기, 읽기, 명령의 「아직 보내지 않음」이 이것을 쓴다.
 - 훅은 파일을 만들지 않는다. 디스크가 모자라 못 만들면 저장과 고침은 이름을 댄 기억과 `SavesOver`가 준 기억의 바탕만 실어 목록에 남고, 답이 「찾기에는 아직 나오지 않는다」고 말한다. 되돌리기와 앞 버전으로 되살리기는 결과를 만들 수 없어 오류로 답한다.
 - 안 쓰는 번호의 파일은 받기가 지운다. 못 지우면 다음에 지운다.
