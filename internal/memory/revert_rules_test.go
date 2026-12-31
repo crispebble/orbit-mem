@@ -563,3 +563,32 @@ func TestLate_대체까지_모두_되돌린_기억은_되살아나지_않는다(
 		})
 	}
 }
+
+// 쓴 쪽에서는 제 고침이 남의 글에 밀려 있었고 여기서는 서 있다. 되돌려 거둔 그 글을, 쓴 쪽이 본 적 없는 글로 표시하지 않는다.
+func TestLate_되돌려_거둔_글은_쓴_쪽이_못_봤어도_표시하지_않는다(t *testing.T) {
+	for name, k := range map[string]struct {
+		undoes func(*Store) error
+		tagged bool
+	}{"하나": {reverting(sessionOp), false}, "세션": {revertingSession("s-1"), true}} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			seen := seenNow(t, s)
+			alreadyDone(t, s, sessionOp, "", editIn("s-1", UpdateInput{ID: oldID, Body: textOf("거둘 글")}))
+			undone := []string{sessionOp}
+			if k.tagged {
+				alreadyDone(t, s, laterOp, "", editIn("s-1", UpdateInput{ID: oldID, Tags: &[]string{"태그"}}))
+				undone = append(undone, laterOp)
+			}
+			c.t = c.t.Add(time.Hour)
+			l := &Late{Op: "l-2222000000c1", Named: []string{oldID}, Seen: seen, Mine: map[string]Content{oldID: seen[oldID].Content}, Undone: undone}
+			if err := asLate(s, l, c.t, c.t, k.undoes); err != nil {
+				t.Fatal(err)
+			}
+			bodyIs(oldID, "바탕")(t, s)
+			if got := lostTexts(t, s); len(got) != 0 {
+				t.Errorf("열린 표시 %q", got)
+			}
+		})
+	}
+}

@@ -280,6 +280,20 @@ func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
 	return err
 }
 
+// saidTx says whether the text of version n of memory id is one line e said. A revert says none: it brings back that of another
+// line.
+func saidTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
+	if e.RevertOf != "" || !slices.Contains(lineMemories(e), id) {
+		return false, nil
+	}
+	vs, err := historyTx(tx, id)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == n })
+	return i >= 0 && wroteText(e, id, vs[textSince(vs, i)].Version), nil
+}
+
 // closeUndoneSplitsTx closes the marks that the undo of line e settles: those the change of e left (NoteSplits), and those whose
 // losing text e wrote, whichever line has them. Left open, a mark would have a later merge bring back what was undone.
 func closeUndoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
@@ -288,16 +302,12 @@ func closeUndoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 		return err
 	}
 	left, _ := e.Notes[NoteSplits].([]any)
-	wrote := lineMemories(e)
 	for _, m := range marks {
 		undone := slices.Contains(left, any(m.ID))
-		if !undone && slices.Contains(wrote, m.holder()) {
-			vs, err := historyTx(tx, m.holder())
-			if err != nil {
+		if !undone {
+			if undone, err = saidTx(tx, e, m.holder(), m.Lost); err != nil {
 				return err
 			}
-			i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == m.Lost })
-			undone = i >= 0 && wroteText(e, m.holder(), vs[textSince(vs, i)].Version)
 		}
 		if undone {
 			if err := closeSplitTx(tx, m.ID, splitReverted, now); err != nil {

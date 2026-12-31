@@ -947,7 +947,7 @@ func (j *judging) markTx() error {
 	for _, id := range j.cs.order {
 		was = append(was, j.cs.before[id])
 	}
-	if err := j.s.markLostTx(j.tx, was); err != nil {
+	if err := j.s.markLostTx(j.tx, was, j.undone); err != nil {
 		return err
 	}
 	// 이 쓰기의 기억이 자리에서 밀린 것이다. 쓴 쪽은 현재값으로 알고 있다.
@@ -975,9 +975,20 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 	if err := run.collect(); err != nil {
 		return err
 	}
+	var undone []LedgerEntry
+	for _, c := range run.lines[from:] {
+		if c.RevertOf == "" {
+			continue
+		}
+		e, err := ledgerLineTx(tx, c.RevertOf)
+		if err != nil {
+			return err
+		}
+		undone = append(undone, e)
+	}
 	for _, c := range run.lines[from:] {
 		marked := len(run.marked)
-		if err := s.markLostTx(tx, c.Before.Memories); err != nil {
+		if err := s.markLostTx(tx, c.Before.Memories, undone); err != nil {
 			return err
 		}
 		if len(run.marked) == marked {
@@ -995,8 +1006,8 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 }
 
 // markLostTx marks each text of was, the memories as they were before the late write of tx, that is no current value any more
-// and that its writer did not see.
-func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
+// and that its writer did not see. One that a line of undone said is taken back, not lost.
+func (s *Store) markLostTx(tx *sql.Tx, was []Memory, undone []LedgerEntry) error {
 	l := s.late(tx)
 	for _, b := range was {
 		m, err := getTx(tx, b.ID)
@@ -1016,6 +1027,17 @@ func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
 			}
 		}
 		if mine, ok := l.Mine[b.ID]; !known.unseen || ok && SameText(mine, text) {
+			continue
+		}
+		said := false
+		for _, e := range undone {
+			if said, err = saidTx(tx, e, b.ID, b.Version); err != nil {
+				return err
+			} else if said {
+				break
+			}
+		}
+		if said {
 			continue
 		}
 		known.note.Lost = b.Version
