@@ -307,10 +307,8 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 // run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken. What
 // is no device is an app, held to what an app may write (host.Options.Guarded).
 func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device), Guarded: id.Kind != KindDevice}
-	if person && id.Kind == KindDevice {
-		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
-	}
+	o := host.DeviceOptions(id.Device, person && id.Kind == KindDevice)
+	o.Guarded = id.Kind != KindDevice
 	res, herr, err := s.spaces.call(id, req, o)
 	if herr != nil && herr.Code == host.CodeInternal {
 		// 글(herr.Message)은 적지 않는다: 되살린 panic의 값이라 기억의 글이 들었을 수 있다

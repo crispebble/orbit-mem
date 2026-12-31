@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,6 +80,11 @@ type Options struct {
 	// product, measures nothing.
 	Room, RemovalRoom func(used int64) error
 	At                int64 // 활동 시각(Unix ms). 0이면 Start 때
+	// Late makes a call of a write tool a late write (memory.Late), made at At: the memories get that time, and the ledger
+	// the service's own (Late.Recorded, when it is nil). The run works on a copy. What the write gives (Late.Outcome and the
+	// others) is there once Result has given an answer of the tool or its error; after a timeout it never is, for the write
+	// still goes on.
+	Late *memory.Late
 	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
 	// it out from the host and the plugin version the hook was called with, so a
 	// host with no such agent, or a plugin that does not carry it, never takes the lock. Without it a recall never
@@ -90,6 +96,17 @@ type Options struct {
 	// whose memories did not change gets the same bytes. Not called for a subagent or with recall off.
 	// nil: none.
 	SessionNotes func() []string
+}
+
+// DeviceOptions are the options of a tool call from a device of an account, the same on the server that applies a write and
+// on the device that shows it ahead of the server: device is the id of the connection, and person says a person gave the
+// command and not an AI. The caller adds what is only its own (Guarded, Room, Late).
+func DeviceOptions(device string, person bool) Options {
+	o := Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(device)}
+	if person {
+		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
+	}
+	return o
 }
 
 // EventFail is the diagnostic event of an operation that ended in an error or a timeout
@@ -133,6 +150,7 @@ type Run struct {
 	out      any
 	err      *Error
 	recorded chan struct{}
+	give     func() // 답이 한도 안에 났을 때, 답을 건네기 바로 앞에 부른 쪽의 Late를 채운다. 없으면 nil
 }
 
 type outcome struct {
@@ -205,6 +223,8 @@ func (r *Run) settle(out any, err *Error) bool {
 	}
 	if err != nil && err.Code == CodeTimeout { // 계산이 한도에 걸려 스스로 멈췄다
 		err = r.timeout()
+	} else if r.give != nil {
+		r.give()
 	}
 	r.res <- outcome{out: out, err: err}
 	return true
@@ -265,6 +285,18 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 	}
 	r := &Run{deadline: time.Now().Add(cfg.HostTimeout(op)), write: op == OpCall && slices.Contains(writeTools, req.Name),
 		res: make(chan outcome, 1), recorded: make(chan struct{})}
+	if given := o.Late; given != nil { // 시간 초과 뒤에도 계산은 계속된다: 부른 쪽이 가진 것은 건드리지 않는다
+		own := &memory.Late{Op: given.Op, Memory: given.Memory, Recorded: given.Recorded, First: given.First, Named: slices.Clone(given.Named),
+			Seen: maps.Clone(given.Seen), Mine: maps.Clone(given.Mine), Splits: slices.Clone(given.Splits)}
+		if own.Recorded == nil {
+			own.Recorded = s.now
+		}
+		o.Late = own
+		r.give = func() {
+			given.Seen, given.Mine, given.Touched = own.Seen, own.Mine, own.Touched
+			given.Outcome, given.Notes, given.Err = own.Outcome, own.Notes, own.Err
+		}
+	}
 	s.wg.Add(1)
 	go s.run(r, op, req, o, cfg)
 	return r
