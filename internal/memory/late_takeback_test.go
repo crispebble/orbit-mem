@@ -606,6 +606,334 @@ func TestLate_오자마자_밀린_저장을_되돌려도_그_상태는_그대로
 	}
 }
 
+// 되돌리기의 되돌리기로 쓴 쪽이 바꾼 것은 없던 일이 된다. 첫 되돌리기가 세운 글이 이미 남의 글에 졌으면, 남의 글이 남고 그 표시도 닫힌다.
+func TestLate_되돌리기의_되돌리기는_그새_이긴_남의_글을_덮지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("포트", "8080", ""))
+	c.t = c.t.Add(time.Minute)
+	change := changeBy(t, s, bodyEdit(oldID, "9090"))
+	w := goOffline(t, s, c, 2)
+	undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+	again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
+	theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
+	c.t = c.t.Add(24 * time.Hour)
+	for _, op := range []*offlineWrite{undo, theirs, again} {
+		w.mustSend(op)
+	}
+	bodyIs(oldID, "7070")(t, s)
+	if got := lostTexts(t, s); len(got) != 0 {
+		t.Errorf("표시 %q", got)
+	}
+}
+
+// 첫 되돌리기가 도착하면서 이미 졌으면 그것이 남긴 표시의 글은 다른 줄의 것이다. 남의 글은 남고, 그 글을 알리는 하나뿐인 표시도 남는다.
+func TestLate_진_되돌리기가_남긴_표시는_그_되돌리기를_되돌려도_남는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("포트", "8080", ""))
+	c.t = c.t.Add(time.Minute)
+	change := changeBy(t, s, bodyEdit(oldID, "9090"))
+	w := goOffline(t, s, c, 2)
+	undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+	again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
+	theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
+	c.t = c.t.Add(24 * time.Hour)
+	for _, op := range []*offlineWrite{theirs, undo, again} {
+		w.mustSend(op)
+	}
+	bodyIs(oldID, "7070")(t, s)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
+		t.Errorf("표시 %q", got)
+	}
+}
+
+// 진 글을 셋째가 이어 고쳐 이긴 것이면 그 글은 돌아온 것이다. 그것을 되돌리면, 진 적이 없을 때와 같이 때가 늦은 쪽이 선다.
+func TestLate_이어_고쳐_돌아온_글을_되돌리면_진_적이_없을_때와_같다(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("진 적=%v", lost), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("포트", "8080", ""))
+			w := goOffline(t, s, c, 3)
+			edit := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "9090"))
+			undo := w.pcs[0].writes(h13, "", []string{oldID}, reverting(edit.late.Op))
+			theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
+			w.mustSend(edit)
+			w.pcs[2].receive()
+			more := w.pcs[2].writes(h12, "", []string{oldID}, bodyEdit(oldID, "9292"))
+			c.t = c.t.Add(24 * time.Hour)
+			if lost {
+				w.mustSend(theirs)
+			}
+			w.mustSend(more)
+			bodyIs(oldID, "9292")(t, s)
+			w.mustSend(undo)
+			bodyIs(oldID, "8080")(t, s)
+			if got := lostTexts(t, s); !slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, oldID+": 9292 < ") }) {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
+// 첫 되돌리기가 여기서 세운 것이 쓴 쪽이 모르는 남의 글이면, 그 되돌리기를 거두며 덮는 그 글에는 표시가 있다.
+func TestLate_되돌리기의_되돌리기가_덮은_남의_글은_태그가_끼어도_표시한다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 2)
+	edit := w.pcs[0].writes(h11, "", []string{oldID}, bodyEdit(oldID, "A의 글"))
+	undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(edit.late.Op))
+	again := w.pcs[0].writes(h13, "", []string{oldID}, reverting(undo.late.Op))
+	theirs := w.pcs[1].writes(h10, "", []string{oldID}, bodyEdit(oldID, "B의 글"))
+	c.t = c.t.Add(24 * time.Hour)
+	for _, op := range []*offlineWrite{theirs, edit, undo} {
+		w.mustSend(op)
+	}
+	bodyIs(oldID, "B의 글")(t, s)
+	doing(t, s, tagEdit(oldID, "남의 태그"))
+	w.mustSend(again)
+	bodyIs(oldID, "A의 글")(t, s)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": B의 글 < 바탕"}) {
+		t.Errorf("표시 %q", got)
+	}
+}
+
+// 핵심에 올린 것을 되돌리면, 그 핵심을 물려받은 기억도 내려온다. 그 전에 이미 핵심이던 기억은 물려받은 것이 아니다.
+func TestLate_핵심에_올린_것을_되돌리면_물려받은_기억도_내려온다(t *testing.T) {
+	for _, k := range []struct {
+		name string
+		own  bool
+		take func(t *testing.T, s *Store)
+	}{
+		{"같은 주제로 저장", false, func(t *testing.T, s *Store) { doing(t, s, saveBy(fact("새 포트", "9090", "포트"))) }},
+		{"지목해 대체", false, func(t *testing.T, s *Store) { doing(t, s, replacing(fact("새 포트", "9090", ""), oldID)) }},
+		{"대체한 것을 또 대체", false, func(t *testing.T, s *Store) {
+			doing(t, s, saveBy(fact("새 포트", "9090", "포트")))
+			doing(t, s, saveBy(fact("더 새 포트", "9191", "포트")))
+		}},
+		{"대체한 것의 자리에 이미 핵심이던 기억이 옮겨 옴", true, func(t *testing.T, s *Store) {
+			doing(t, s, saveBy(fact("새 포트", "9090", "포트")))
+			doing(t, s, pinning(cID, true))
+			doing(t, s, topicEdit(cID, "포트"))
+		}},
+		{"이미 핵심이던 기억이 옮겨 옴", true, func(t *testing.T, s *Store) {
+			doing(t, s, pinning(cID, true))
+			doing(t, s, topicEdit(cID, "포트"))
+		}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("포트", "8080", "포트"))
+			alreadyDone(t, s, "l-3333000000c1", cID, saveBy(fact("다른 포트", "7070", "")))
+			w := goOffline(t, s, c, 1)
+			pin := w.pcs[0].writes(h10, "", []string{oldID}, pinning(oldID, true))
+			undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(pin.late.Op))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(pin)
+			k.take(t, s)
+			by := getNow(t, s, oldID).SupersededBy
+			for m := getNow(t, s, by); m.State == StateSuperseded; m = getNow(t, s, by) {
+				by = m.SupersededBy
+			}
+			pinnedOnly(by)(t, s)
+			w.mustSend(undo)
+			if k.own {
+				pinnedOnly(by)(t, s)
+			} else {
+				pinnedOnly()(t, s)
+			}
+		})
+	}
+}
+
+// 핵심을 물려받은 기억도 같은 세션이 고쳤으면, 되돌리기는 그 글도 핵심도 되돌린다.
+func TestLate_되돌리는_세션이_고친_기억이_핵심을_물려받았어도_내려온다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("포트", "8080", "포트"))
+	alreadyDone(t, s, "l-3333000000c1", cID, saveBy(fact("다른 포트", "7070", "")))
+	w := goOffline(t, s, c, 1)
+	pin := w.pcs[0].writes(h10, "", []string{oldID}, func(s *Store) error {
+		_, _, err := s.SetPin(oldID, true, Who{Actor: ActorAI, Session: "s-1"})
+		return err
+	})
+	edit := w.pcs[0].writes(h11, "", []string{cID}, editIn("s-1", UpdateInput{ID: cID, Body: textOf("6060")}))
+	undo := w.pcs[0].writes(h12, "", []string{oldID, cID}, revertingSession("s-1"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(pin)
+	w.mustSend(edit)
+	doing(t, s, topicEdit(cID, "포트"))
+	pinnedOnly(cID)(t, s)
+	w.mustSend(undo)
+	all(bodyIs(cID, "7070"), stateIs(oldID, StateSuperseded, cID), pinnedOnly())(t, s)
+}
+
+// 졌던 글의 표시를 누가 확인해 닫았어도, 그 글을 되돌리는 것이 이긴 글을 덮을 까닭은 생기지 않는다.
+func TestLate_남의_글을_확인한_뒤에_온_되돌리기도_그_글을_덮지_않는다(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		for name, confirm := range map[string]func(t *testing.T, s *Store, w *apart){
+			"확인 없음": func(*testing.T, *Store, *apart) {},
+			"앱에서 확인": func(t *testing.T, s *Store, _ *apart) {
+				s.Guarded = true
+				doing(t, s, reviewing(oldID, 0))
+				s.Guarded = false
+			},
+			"앱에서 고침": func(t *testing.T, s *Store, _ *apart) {
+				s.Guarded = true
+				doing(t, s, bodyEdit(oldID, "6060"))
+				s.Guarded = false
+			},
+			"표시를 본 컴퓨터에서 확인": func(t *testing.T, _ *Store, w *apart) {
+				w.pcs[1].receive()
+				w.mustSend(w.pcs[1].writes(h12+24*time.Hour, "", []string{oldID}, reviewing(oldID, 0)))
+			},
+		} {
+			t.Run(fmt.Sprintf("세션=%v %s", session, name), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("포트", "8080", ""))
+				w := goOffline(t, s, c, 2)
+				edit := w.pcs[0].writes(h10, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("9090")}))
+				back := reverting(edit.late.Op)
+				if session {
+					back = revertingSession("s-1")
+				}
+				undo := w.pcs[0].writes(h12, "", []string{oldID}, back)
+				theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
+				c.t = c.t.Add(24 * time.Hour)
+				w.mustSend(edit)
+				w.mustSend(theirs)
+				confirm(t, s, w)
+				stands := getNow(t, s, oldID).Body
+				w.mustSend(undo)
+				bodyIs(oldID, stands)(t, s)
+				if got := lostTexts(t, s); len(got) != 0 {
+					t.Errorf("표시 %q", got)
+				}
+			})
+		}
+	}
+}
+
+// 되돌리면 핵심으로 돌아올 기억이 끝내 다시 서지 못하면, 물러난 기억에 남은 핵심 표시는 그대로다. 나중에 되살리면 그 핵심이 돌아온다.
+func TestLate_다시_서지_못한_기억의_핵심_표시는_그대로다(t *testing.T) {
+	for _, k := range []struct {
+		name   string
+		theirs []func(*Store) error
+		state  string
+	}{
+		{"다시 섬", []func(*Store) error{tagEdit(cID, "남의 태그")}, StateCurrent},
+		{"자리에 남의 기억이 섬", []func(*Store) error{topicEdit(cID, "딴 주제"), saveBy(fact("남의 규칙", "6060", "규칙"))}, StateSuperseded},
+		{"그새 치워짐", []func(*Store) error{removal(oldID)}, StateRemoved},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("옛 규칙", "8080", "규칙"))
+			alreadyDone(t, s, "l-3333000000c1", cID, saveBy(fact("새 규칙", "9090", "")))
+			doing(t, s, pinning(oldID, true))
+			w := goOffline(t, s, c, 1)
+			move := w.pcs[0].writes(h10, "", []string{cID}, topicEdit(cID, "규칙"))
+			undo := w.pcs[0].writes(h12, "", []string{cID, oldID}, reverting(move.late.Op))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(move)
+			for _, run := range k.theirs {
+				doing(t, s, run)
+			}
+			w.mustSend(undo)
+			if m := getNow(t, s, oldID); m.State != k.state || !m.Pinned {
+				t.Errorf("%s, 핵심 %v", m.State, m.Pinned)
+			}
+		})
+	}
+}
+
+// 되돌리면 없어질 대체를 거쳐 닿는 기억은, 되돌아올 기억을 대신한 것이 아니다. 그것을 남이 또 대체했는지에 달리지 않는다.
+func TestLate_없어질_대체의_너머에_있는_기억은_되돌아올_기억을_막지_않는다(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("남이 대체=%v", replaced), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("하나", "하나의 글", "주제"))
+			alreadyDone(t, s, "l-3333000000c1", cID, saveBy(fact("둘", "둘의 글", "")))
+			c.t = c.t.Add(time.Minute)
+			doing(t, s, saveIn("s-1", fact("새 것", "새 글", "주제")))
+			c.t = c.t.Add(time.Minute)
+			topic := "주제"
+			doing(t, s, editIn("s-1", UpdateInput{ID: cID, Topic: &topic}))
+			w := goOffline(t, s, c, 1)
+			undo := w.pcs[0].writes(h11, "", []string{cID, oldID}, revertingSession("s-1"))
+			c.t = c.t.Add(time.Hour)
+			if replaced {
+				doing(t, s, replacing(fact("남의 것", "남의 글", ""), cID))
+			} else {
+				doing(t, s, tagEdit(cID, "남의 태그"))
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(undo)
+			bodyIs(oldID, "하나의 글")(t, s)
+			if got := lostTexts(t, s); len(got) != 0 {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
+// 남이 옮겨 온 기억이 돌아올 기억의 자리에 서 있으면, 그 기억의 글을 이 되돌리기가 거두더라도 자리는 그것의 것이다.
+func TestLate_남이_옮겨_온_기억의_자리는_어느_id로도_되돌아오는_기억이_얻지_않는다(t *testing.T) {
+	for _, k := range []struct {
+		gone, moved string
+		back        bool // 글은 남이 먼저 되돌려 놓아 그 기억에 적을 것이 없다
+	}{{aID, bID, false}, {bID, aID, false}, {aID, bID, true}, {bID, aID, true}} {
+		t.Run(fmt.Sprintf("치운 기억 %s 적을 것 없음=%v", k.gone, k.back), func(t *testing.T) {
+			gone, moved := k.gone, k.moved
+			s, c := newTestStore(t)
+			seedMemory(t, s, gone, fact("치운 것", "치운 글", "주제"))
+			alreadyDone(t, s, "l-3333000000c1", moved, saveBy(fact("옮긴 것", "처음 글", "다른 주제")))
+			c.t = c.t.Add(time.Minute)
+			state := StateRemoved
+			doing(t, s, editIn("s-1", UpdateInput{ID: gone, State: &state, Action: "remove"}))
+			c.t = c.t.Add(time.Minute)
+			doing(t, s, editIn("s-1", UpdateInput{ID: moved, Body: textOf("고친 글")}))
+			w := goOffline(t, s, c, 1)
+			undo := w.pcs[0].writes(h11, "", []string{moved, gone}, revertingSession("s-1"))
+			c.t = c.t.Add(time.Hour)
+			doing(t, s, topicEdit(moved, "주제"))
+			if k.back {
+				doing(t, s, bodyEdit(moved, "처음 글"))
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(undo)
+			all(bodyIs(moved, "처음 글"), stateIs(gone, StateRemoved, ""))(t, s)
+			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], moved+": 치운 글 < ") {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
+// 현재값인 채로 주제만 옮긴 기억이 돌아갈 자리에 남이 옮겨 온 기억이 서 있으면, 그 글도 이 되돌리기가 거두더라도 자리는 하나만 갖고
+// 밀린 쪽이 보인다. 어느 쪽의 id가 앞서는지에 달리지 않는다.
+func TestLate_주제를_되돌릴_자리에_남이_옮겨_온_기억이_있어도_되돌린다(t *testing.T) {
+	for _, ids := range [][2]string{{aID, bID}, {bID, aID}} {
+		t.Run("주제를 옮긴 기억 "+ids[0], func(t *testing.T) {
+			left, came := ids[0], ids[1]
+			s, c := newTestStore(t)
+			seedMemory(t, s, left, fact("떠난 것", "떠난 글", "주제"))
+			alreadyDone(t, s, "l-3333000000c1", came, saveBy(fact("옮긴 것", "처음 글", "다른 주제")))
+			c.t = c.t.Add(time.Minute)
+			topic := "새 주제"
+			doing(t, s, editIn("s-1", UpdateInput{ID: left, Topic: &topic}))
+			c.t = c.t.Add(time.Minute)
+			doing(t, s, editIn("s-1", UpdateInput{ID: came, Body: textOf("고친 글")}))
+			w := goOffline(t, s, c, 1)
+			undo := w.pcs[0].writes(h11, "", []string{came, left}, revertingSession("s-1"))
+			c.t = c.t.Add(time.Hour)
+			doing(t, s, topicEdit(came, "주제"))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(undo)
+			all(bodyIs(left, "떠난 글"), stateIs(came, StateSuperseded, left))(t, s)
+			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], left+": 처음 글 < ") {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
 var metaSeeds = flag.Int("meta.seeds", 40, "상관없는 태그를 끼워 견주는 무작위 시험의 씨앗 수")
 
 // 이어진 쓰기를 섞고 되돌리기 하나를 고른다. 컴퓨터에서는 그대로 되돌리고, 서버에서는 그새 남이 현재값마다 태그를 하나씩 단 뒤에 그
@@ -641,7 +969,7 @@ func takeBackBesideTags(t *testing.T, r *rand.Rand) {
 			continue
 		}
 		w.c.t = w.c.t.Add(time.Hour)
-		made, before := w.c.now(), besideTagDump(w, w.pc)
+		made, before := w.c.now(), besideTagDump(t, w.pc, w.ids[1])
 		first := &Late{Op: fmt.Sprintf("l-ffff%08x", try), Memory: "m-ffffffffffff", First: true}
 		if asLate(w.pc, first, made, made, func(s *Store) error { _, err := write(s, 1); return err }) != nil {
 			continue // 여기서도 거절되는 되돌리기다
@@ -670,7 +998,7 @@ func takeBackBesideTags(t *testing.T, r *rand.Rand) {
 		if err := asLate(w.server, sent, made, w.c.now(), again); err != nil {
 			t.Fatalf("%s\n%s: %v", strings.Join(trace, "\n"), what, err)
 		}
-		if want, got := besideTagDump(w, w.pc), besideTagDump(w, w.server); want != got {
+		if want, got := besideTagDump(t, w.pc, w.ids[1]), besideTagDump(t, w.server, w.ids[1]); want != got {
 			t.Fatalf("%s\n%s (%s)\n앞\n%s태그 없이\n%s태그가 끼어\n%s", strings.Join(trace, "\n"), what, sent.Outcome, before, want, got)
 		}
 		return
@@ -679,10 +1007,11 @@ func takeBackBesideTags(t *testing.T, r *rand.Rand) {
 
 // besideTagDump는 남이 단 태그를 뺀 기억의 모습이다. 현재값이 아닌 것은 그것만 적는다: 거둔 기억을 치울지 무엇에 대체됐다고 적을지는
 // 갈라졌을 때 다를 수 있다.
-func besideTagDump(w *connected, s *Store) string {
+func besideTagDump(t *testing.T, s *Store, ids []string) string {
+	t.Helper()
 	var b strings.Builder
-	for i, id := range w.ids[1] {
-		m := getNow(w.t, s, id)
+	for i, id := range ids {
+		m := getNow(t, s, id)
 		if m.State != StateCurrent {
 			fmt.Fprintf(&b, "  %d: 현재값이 아님\n", i)
 			continue
@@ -695,9 +1024,177 @@ func besideTagDump(w *connected, s *Store) string {
 		slices.Sort(sources)
 		links, err := s.LinksOf(id)
 		if err != nil {
-			w.t.Fatal(err)
+			t.Fatal(err)
 		}
 		fmt.Fprintf(&b, "  %d: %q %q %q 핵심=%v 등급=%s 출처=%q 연결=%d\n", i, m.Body, m.Tags, m.Topic, m.Pinned, m.Trust, sources, len(links))
 	}
 	return b.String()
+}
+
+// 컴퓨터 둘이 끊긴 채 쓴 것이 섞여 도착하고, 맨 끝에 한쪽의 되돌리기가 온다. 그 바로 앞에 남이 태그를 달거나 「지금 글이 맞다」고
+// 확인했어도 그 태그 말고는 끼지 않았을 때와 같다. 되돌리는 글이 다른 컴퓨터의 글에 이미 졌으면 그 글을 덮지 않고, 아니면 덮은 글에
+// 표시가 있다.
+//
+// 알려진 어긋남이 하나 있다: 바탕이 그대로인 보통의 되돌리기(undoTx)는 되돌릴 기억끼리도 고친 때로 자리를 정한다. 자리를 내놓을 기억을 남이
+// 그 뒤에 확인했으면, 돌아올 기억이 그 자리를 얻지 못한다. 씨앗 724가 이것이다.
+func TestLate_끊긴_둘의_글이_섞인_뒤에도_되돌리기의_결과가_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	for seed := range *metaSeeds {
+		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) {
+			t.Parallel()
+			takeBackAfterMerge(t, rand.New(rand.NewSource(int64(seed))))
+		})
+	}
+}
+
+func takeBackAfterMerge(t *testing.T, r *rand.Rand) {
+	s, c := newTestStore(t)
+	ids := []string{oldID, cID}
+	seedMemory(t, s, oldID, fact("하나", "하나 바탕", "가"))
+	seedMemory(t, s, cID, fact("둘", "둘 바탕", ""))
+	c.t = c.t.Add(time.Minute)
+	change := changeBy(t, s, editIn("s-0", UpdateInput{ID: oldID, Body: textOf("하나를 고침")})) // 끊기기 전의 변경도 끊긴 채 되돌린다
+	w := goOffline(t, s, c, 2)
+	var queues [2][]*offlineWrite
+	what := map[string]string{}
+	for n := range 2 {
+		known, sent, last := []string{oldID, cID}, []string{change}, 2+r.Intn(4)
+		for step := range last {
+			after := time.Duration(step*3+1+r.Intn(3))*time.Hour + time.Duration(r.Intn(50))*time.Minute
+			pc := w.pcs[n]
+			text, say, memory, run := mergedPick(r, pc, n, step, known, sent, n == 0 && step == last-1)
+			w.ops++
+			op := &offlineWrite{late: Late{Op: fmt.Sprintf("l-%012x", w.ops), Memory: memory, First: true, Named: known, Splits: pc.splits}, made: w.left.Add(after), pc: pc, run: run}
+			if asLate(pc.s, &op.late, op.made, op.made, run) != nil {
+				continue // 그 컴퓨터에서도 거절되는 쓰기다
+			}
+			for id, b := range op.late.Seen {
+				b.At = pc.received[id]
+				op.late.Seen[id] = b
+			}
+			if memory != "" {
+				known = append(known, memory)
+				ids = append(ids, memory)
+			}
+			sent = append(sent, op.late.Op)
+			queues[n], what[op.late.Op] = append(queues[n], op), fmt.Sprintf("컴퓨터 %d %v %s %s", n, after, say, text)
+		}
+	}
+	at := len(queues[0]) - 1
+	for at >= 0 && len(queues[0][at].late.Undone) == 0 {
+		at--
+	}
+	if at < 0 {
+		return
+	}
+	undo := queues[0][at]
+	queues[0] = queues[0][:at]
+	c.t = c.t.Add(48 * time.Hour)
+	var trace []string
+	for len(queues[0])+len(queues[1]) > 0 {
+		n := r.Intn(2)
+		if len(queues[n]) == 0 {
+			n = 1 - n
+		}
+		w.send(queues[n][0])
+		trace, queues[n] = append(trace, what[queues[n][0].late.Op]), queues[n][1:]
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool { _, err := s.Get(id); return err != nil })
+	before, plain := besideTagDump(t, s, ids), copyOf(t, s, c)
+	stood, lost := map[string]Memory{}, lostTexts(t, s)
+	for _, id := range ids {
+		m := getNow(t, s, id)
+		if stood[id] = m; m.State != StateCurrent {
+			continue
+		}
+		kind, other := r.Intn(4), Who{Actor: ActorAI, Session: "s-other"}
+		if kind == 0 || kind == 3 {
+			tags := append(slices.Clone(m.Tags), besideTag)
+			if _, _, err := s.UpdateWith(UpdateInput{ID: id, Tags: &tags, Who: other}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if kind > 0 {
+			s.Guarded = kind == 1 && !m.Pinned // 앱은 핵심을 고치지 못한다
+			if _, _, err := s.ReviewedWith(id, 0, other); err != nil {
+				t.Fatal(err)
+			}
+			s.Guarded = false
+		}
+		trace = append(trace, fmt.Sprintf("남이 %s에 %d", id, kind))
+	}
+	trace = append(trace, what[undo.late.Op])
+	w.send(undo)
+	got := besideTagDump(t, s, ids)
+	w.server = plain
+	w.send(undo)
+	if want := besideTagDump(t, plain, ids); want != got {
+		t.Fatalf("%s\n앞\n%s끼지 않고\n%s끼어\n%s", strings.Join(trace, "\n"), before, want, got)
+	}
+	for _, id := range ids {
+		was, m := stood[id], getNow(t, plain, id)
+		if was.State != StateCurrent || !strings.HasPrefix(was.Body, "글 1-") || m.State != StateCurrent || m.Body == was.Body {
+			continue
+		}
+		vs, err := plain.History(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gone, brought := false, false // 되돌리는 글이 이미 졌는지, 서 있던 글이 되돌리는 되돌리기가 세운 것인지
+		for _, line := range undo.late.Undone {
+			e, err := plain.LedgerEntry(line)
+			after := e.Before.After[id]
+			if err != nil || after == 0 {
+				continue
+			}
+			wrote := vs[after-1].Memory.Body
+			gone = gone || slices.ContainsFunc(lost, func(l string) bool { return strings.HasPrefix(l, id+": "+wrote+" < ") })
+			brought = brought || e.RevertOf != "" && wrote == was.Body
+		}
+		marked := slices.ContainsFunc(lostTexts(t, plain), func(l string) bool { return strings.HasPrefix(l, id+": "+was.Body+" < ") })
+		if gone && !brought || !marked {
+			t.Fatalf("%s\n%s의 글 %q을 %q으로 덮었다(이미 진 글=%v, 표시=%v)\n앞\n%s", strings.Join(trace, "\n"), id, was.Body, m.Body, gone, marked, before)
+		}
+	}
+}
+
+// mergedPick는 끊긴 컴퓨터 n의 step째 쓰기다. undo면 되돌리기만 고른다.
+func mergedPick(r *rand.Rand, pc *offlinePC, n, step int, known, sent []string, undo bool) (text, say, memory string, run func(*Store) error) {
+	session, id := fmt.Sprintf("s-%d", n), known[r.Intn(len(known))]
+	text = fmt.Sprintf("글 %d-%d", n, step)
+	if r.Intn(2) == 0 {
+		id = oldID // 두 컴퓨터가 같은 기억에서 자주 만나게 한다
+	}
+	kind, topic := r.Intn(12), []string{"가", "", "나"}[r.Intn(3)]
+	if undo {
+		kind = 10 + r.Intn(2)
+	}
+	switch kind {
+	case 0, 1, 2:
+		return text, "글 " + id, "", editIn(session, UpdateInput{ID: id, Body: &text})
+	case 3:
+		tags := []string{text}
+		return text, "태그 " + id, "", editIn(session, UpdateInput{ID: id, Tags: &tags})
+	case 4:
+		state := StateRemoved
+		return "", "치움 " + id, "", editIn(session, UpdateInput{ID: id, State: &state, Action: "remove"})
+	case 5:
+		return "", "확인 " + id, "", reviewing(id, 0)
+	case 6:
+		return topic, "주제 " + id, "", editIn(session, UpdateInput{ID: id, Topic: &topic})
+	case 7:
+		return "", "핵심 " + id, "", pinning(id, r.Intn(3) > 0)
+	case 8, 9:
+		memory = fmt.Sprintf("m-0000000%d%04d", n+1, step)
+		in := fact("새 "+memory, text, topic)
+		if say = "저장 " + memory + " " + topic; kind == 9 {
+			in.Supersedes, say = []string{id}, say+" 대체 "+id
+		}
+		return text, say, memory, saveIn(session, in)
+	case 10:
+		op := sent[len(sent)-1-r.Intn(min(2, len(sent)))]
+		return op, "되돌리기", "", reverting(op)
+	default:
+		return session, "세션 되돌리기", "", revertingSession(session)
+	}
 }

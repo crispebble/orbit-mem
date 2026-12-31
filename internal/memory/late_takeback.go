@@ -43,6 +43,7 @@ type taken struct {
 	saidAt     int       // 그 글을 쓴 줄이 lines의 몇째인지
 	stays      bool      // 거두려던 기억이 그 근거 때문에 남는다
 	gone       bool      // 되돌리는 글이 이미 여기서 남의 글에 졌다: 지금 글은 되돌릴 것이 아니다
+	settles    string    // 그 글이 되돌리기가 세웠던 것이면 그것을 가리키는 표시. 거두면 닫는다
 	behind     string    // 이것이 다시 서지 못하게 그 자리에 남는 현재값
 	lost       bool      // 되돌린 글이나 상태가 끝내 적히지 않았다
 }
@@ -109,7 +110,7 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 	if err != nil {
 		return nil, err
 	}
-	marks, err := openSplitsTx(j.tx, "")
+	marks, err := lostSplitsTx(j.tx)
 	if err != nil {
 		return nil, err
 	}
@@ -209,17 +210,20 @@ func (j *judging) saidSinceTx(e LedgerEntry, id string) (bool, error) {
 	return groundedSinceTx(j.tx, e, "", id, apart)
 }
 
-// goneTx finds the open mark that has the text line e left in t as the one that lost since, if there is one: the text here
-// is not the line's to take back, and the common text is that of the mark.
+// goneTx finds the mark that has the text line e left in t as the one that lost since, if there is one: the text here is not the
+// line's to take back, whether or not someone closed the mark by saying that it holds, and the common text is that of the mark.
 func (j *judging) goneTx(t *taken, e LedgerEntry, marks []splitMark) error {
 	for _, m := range marks {
 		if m.holder() != t.now.ID {
 			continue
 		}
-		if said, err := saidTx(j.tx, e, t.now.ID, m.Lost); err != nil {
+		if said, err := leftTextTx(j.tx, e, t.now.ID, m.Lost); err != nil {
 			return err
 		} else if said {
 			t.gone, t.common = true, m.splitNote
+			if e.RevertOf != "" { // closeUndoneSplitsTx는 되돌리기가 세운 글을 그 되돌리기의 것으로 보지 않는다
+				t.settles = m.ID
+			}
 			return nil
 		}
 	}
@@ -265,7 +269,8 @@ func (b putBack) tookTx(tx *sql.Tx, st lineStep, t *taken) (bool, error) {
 
 // behindTx is the memory that keeps t from standing again, "" when the undo clears its place: the first of its successors that
 // the undo leaves standing though a replacement on the way there is not of the lines undone, or because others stand on it
-// (taken.stays).
+// (taken.stays). One that is back where it stood on its own, once those replacements are gone, never stood in the place of t:
+// what came after it did not either.
 func (j *judging) behindTx(t *taken, plan map[string]*taken) (string, error) {
 	m, p, others := t.now, t, false
 	for seen := map[string]bool{}; m.State == StateSuperseded && !seen[m.ID]; {
@@ -284,16 +289,18 @@ func (j *judging) behindTx(t *taken, plan map[string]*taken) (string, error) {
 		}
 		if stands && (others || p != nil && p.stays) {
 			return m.ID, nil
+		} else if p != nil && stands {
+			return "", nil
 		}
 	}
 	return "", nil
 }
 
 // takeBackTx writes the undo of the lines undone here on the values of the memories they wrote (planTx): those it leaves
-// current first, then those it puts away, then those it leaves replaced by one of these, and at last the core places it gives
-// back, once there is room.
+// current first, the ones that keep their seat before the others, then those it puts away, then those it leaves replaced by one
+// of these, and at last the core places it gives back, once there is room.
 //
-// 주제 자리는 먼저 모두 비운다: 저희끼리 주고받은 자리에서 차례 때문에 서로를 밀어내면 안 된다(undoSeatTx와 같은 까닭).
+// 이 되돌리기로 바뀌는 주제 자리는 먼저 모두 비운다: 저희끼리 주고받은 자리에서 차례 때문에 서로를 밀어내면 안 된다(undoSeatTx와 같은 까닭).
 func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 	gone, here := 0, 0
 	for _, e := range j.undone {
@@ -314,10 +321,17 @@ func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 		return nil, err
 	}
 	order := []string{StateCurrent, StateRemoved, StateSuperseded}
-	ids := slices.SortedFunc(maps.Keys(plan), func(a, b string) int {
-		return cmp.Or(slices.Index(order, plan[a].mine.State)-slices.Index(order, plan[b].mine.State), cmp.Compare(a, b))
-	})
+	rank := func(id string) int {
+		if t := plan[id]; t.mine.State != StateCurrent || t.moves() {
+			return 1 + slices.Index(order, t.mine.State)
+		}
+		return 0 // 자리를 지닌 채다: 자리로 돌아오는 기억이 밀어낼 수 있으니 그보다 먼저 적는다
+	}
+	ids := slices.SortedFunc(maps.Keys(plan), func(a, b string) int { return cmp.Or(rank(a)-rank(b), cmp.Compare(a, b)) })
 	for _, id := range ids {
+		if !plan[id].moves() {
+			continue // 남이 옮겨 준 자리일 수 있다: 비우면 돌아오는 기억이 차지한다
+		}
 		if err := setSeatTx(j.tx, id, ""); err != nil {
 			return nil, err
 		}
@@ -335,6 +349,11 @@ func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 			return nil, err
 		}
 	}
+	for _, id := range ids { // 물려받은 기억도 계획에 있을 수 있다: 모두 적은 뒤에 내린다
+		if err := j.unpinHeirTx(plan[id]); err != nil {
+			return nil, err
+		}
+	}
 	for _, id := range ids {
 		if plan[id].pinsBack() {
 			if err := j.pinTx(id); err != nil {
@@ -348,6 +367,11 @@ func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 // pinsBack says whether the undo gives the memory its core place back.
 func (t *taken) pinsBack() bool {
 	return t.mine.Pinned && t.mine.State == StateCurrent && !(t.base.Pinned && t.base.State == StateCurrent)
+}
+
+// moves says whether the undo changes the seat of the memory: its state or its place.
+func (t *taken) moves() bool {
+	return stateBundle(t.base) != stateBundle(t.mine) || placeBundle(t.base) != placeBundle(t.mine)
 }
 
 // putAwayTx is the state bundle the undo writes on t, which it puts away: replaced by the memory that stands, at the end of
@@ -438,6 +462,9 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
 	if next.ReviewAt, err = j.reviewBeforeTx(t, next); err != nil {
 		return err
 	}
+	if t.pinsBack() && next.State != StateCurrent {
+		next.Pinned = now.Pinned
+	}
 	next.Version = now.Version + 1
 	if lost {
 		if err := j.keepLostTx(now, t.text, t.text); err != nil {
@@ -467,6 +494,41 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
 		action, reason = "supersede", next.StaleReason
 	}
 	return writeTx(tx, next, action, reason, j.now)
+}
+
+// unpinHeirTx takes the core place an undone line gave t, superseded here since, off the memory in its place (pinHeirTx): not
+// when that one, or one on the way to it, was in the core already as it came there.
+func (j *judging) unpinHeirTx(t *taken) error {
+	if !t.base.Pinned || t.mine.Pinned || t.mine.State != StateCurrent {
+		return nil
+	}
+	m, err := getTx(j.tx, t.now.ID)
+	if err != nil || m.State != StateSuperseded {
+		return err
+	}
+	for at, seen := m, map[string]bool{}; at.State == StateSuperseded && !seen[at.ID]; {
+		seen[at.ID] = true
+		lines, err := linesOfTx(j.tx, at.ID)
+		if err != nil {
+			return err
+		}
+		for _, l := range lines {
+			held := func(id string) bool {
+				return slices.ContainsFunc(l.Before.Memories, func(b Memory) bool { return b.ID == id && b.State == StateCurrent && b.Pinned })
+			}
+			if held(at.ID) && held(at.SupersededBy) {
+				return nil
+			}
+		}
+		next, err := getTx(j.tx, at.SupersededBy)
+		if missing(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		at = next
+	}
+	return j.pinHeirTx(m, false, t.now.Pinned)
 }
 
 // keepsSources says whether the memory keeps the sources line e gave it: they are what its text here stands on when the undo
