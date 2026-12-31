@@ -177,7 +177,11 @@ func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) {
 // The core place a replaced memory leaves is not passed on here but by the replacement itself (inheritPinsTx).
 func (s *Store) setPin(id string, on bool, who Who) (Memory, string, error) {
 	var change string
-	err := s.changeTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+	kind := ChangePin
+	if !on {
+		kind = ChangeUnpin
+	}
+	err := s.changeThenTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
 		if err := s.late(tx).edits(id); err != nil {
 			return err
 		}
@@ -194,11 +198,14 @@ func (s *Store) setPin(id string, on bool, who Who) (Memory, string, error) {
 		if err := pinTx(tx, &m, on, who, now); err != nil {
 			return err
 		}
-		kind := ChangePin
-		if !on {
-			kind = ChangeUnpin
-		}
 		change, err = s.finishChangeTx(tx, cs, Change{Kind: kind}, who)
+		return err
+	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
+		action, reason := pinVersion(on, who)
+		done, err := s.writeJudgedTx(tx, lateWrite{main: id, change: Change{Kind: kind}, who: who, action: action, reason: reason, srcs: who.quoteSources(),
+			only:     func(seen, _ Content) Content { seen.Pinned = on; return seen },
+			confirms: func(_, _ Memory) bool { return false }}) // 핵심에 올리고 내리는 것은 글을 본 것이 아니다
+		change = done.change
 		return err
 	})
 	if err != nil {
@@ -224,14 +231,20 @@ func pinTx(tx *sql.Tx, m *Memory, on bool, who Who, now int64) error {
 	m.Pinned = on
 	m.Version++
 	m.UpdatedAt = now
-	action, reason := "pin", "상시 핵심으로 승격"
+	action, reason := pinVersion(on, who)
+	return writeTx(tx, *m, action, reason, now)
+}
+
+// pinVersion is the action and the reason of the version a pin (on) or an unpin by who makes.
+func pinVersion(on bool, who Who) (action, reason string) {
+	action, reason = "pin", "상시 핵심으로 승격"
 	if !on {
 		action, reason = "unpin", "상시 핵심에서 내림"
 	}
 	if who.actor() != ActorUser {
 		reason += " (" + who.actor() + ")"
 	}
-	return writeTx(tx, *m, action, reason, now)
+	return action, reason
 }
 
 // passSeatPinTx passes the core place of loser, the version a memory had before tx superseded it, on to heir, the

@@ -14,7 +14,8 @@ import (
 )
 
 // 늦은 쓰기: 서버가 끊긴 동안 컴퓨터가 적어 둔 쓰기는 나중에, 때로는 두 번 온다. 쓴 쪽이 미리 정한 id(op)를 쓰기와 같은
-// 트랜잭션에 남겨 몇 번 오든 한 번만 적용하고, 쓴 쪽이 본 내용(Seen)이 지금과 다르면 아무것도 쓰지 않는다.
+// 트랜잭션에 남겨 몇 번 오든 한 번만 적용한다. 쓴 쪽이 본 내용(Seen)이 지금과 다르면, 결과(Mine)를 싣고 온 것은 지금과 합쳐
+// 적고(late_write.go) 싣지 않은 것은 아무것도 쓰지 않는다.
 //
 // op를 적는 곳은 둘이다. 원장의 줄(첫 줄의 id, 다음 줄의 notes.op)과 save_requests의 op 줄이다. 줄을 남기지 않는 쓰기(바뀐 것 없는
 // 고침, 이미 된 pin)는 원장에 없고, 서버의 사본에는 save_requests가 없어서 둘 다 본다.
@@ -42,6 +43,9 @@ type Late struct {
 	Mine map[string]Content
 	// Splits are the open marks of split texts the writer was shown at the time.
 	Splits []string
+	// Made is when the write was made on the clock of the computer that wrote it (Unix ms), the clock the end dates in Mine
+	// come from; 0 says that it is the same as that of Store.Now.
+	Made int64
 
 	// Touched are the ids the write is about: the memories named, changed and made, and its ledger lines with the ones
 	// they undo.
@@ -67,8 +71,9 @@ const (
 	LateUnseen  = "unseen"  // not written: the memories are not as its writer saw them
 )
 
-// LateNote is one thing a late write could not do as asked: Kind is forgotten, core_full or kept_removed, and Memory the
-// id of the memory. It never holds the text of one.
+// LateNote is one thing a late write could not do as asked: Kind is forgotten (the memory was deleted for good, so that part
+// was left out), core_full (it was not pinned) or kept_removed (the memory stays put away, with a text only its history has),
+// and Memory the id of the memory. It never holds the text of one.
 type LateNote struct{ Kind, Memory string }
 
 // NoteMade is the notes key of a ledger line of a late write: when the write was made (Unix ms), as the line's own time is
@@ -91,6 +96,10 @@ type lateRun struct {
 	order   []string         // 건드린 기억
 	was     map[string]Basis // 건드린 기억의 쓰기 전 내용
 	created []string
+	notes   []LateNote
+	marked  []string            // 단 갈라짐 표시
+	dropped bool                // 적을 것이 남지 않았다
+	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
 
 func newLateRun(tx *sql.Tx) *lateRun {
@@ -138,15 +147,19 @@ func (s *Store) recordedAt(now int64) int64 {
 
 // changeTx is inTx for a change of memories a tool asks for. Without a late write (Store.Late) the two are the same. A late
 // write is applied once (onceTx), and only when the memories are as its writer saw them: each it names, before fn, and each
-// fn in fact touched, after it, the ones it put out of their topic seat too. Else it ends in divergedTx.
+// fn in fact touched, after it, the ones it put out of their topic seat too. Else it is refused with ErrUnseen.
 func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
-	return s.changeThenTx(fn, func(*sql.Tx) error { return nil }, instead...)
+	return s.changeThenTx(fn, func(*sql.Tx) error { return nil }, nil, instead...)
 }
 
 // changeThenTx is changeTx with then, what the change does beside what was asked for (besideTx), run in the same transaction
 // once fn is written and there is room for it: both are kept or neither is. What then touches of a late write is held to
 // what its writer saw as well.
-func (s *Store) changeThenTx(fn, then func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+//
+// judged writes in the place of fn, of which nothing is left, a late write whose memories are not as its writer saw them
+// (writeJudgedTx); then follows it too. It fills anew whatever fn filled. nil, or a write that does not say what it left
+// (Late.Mine), refuses such a write with ErrUnseen.
+func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ...func(used int64) error) error {
 	return s.onceCheckedTx(func(tx *sql.Tx, done func() error) error {
 		if s.Late == nil {
 			if err := fn(tx); err != nil {
@@ -160,10 +173,22 @@ func (s *Store) changeThenTx(fn, then func(tx *sql.Tx) error, instead ...func(us
 		if same, err := s.asSeenTx(tx, fn, then, done); err != nil || same {
 			return err
 		}
-		if err := s.divergedTx(tx); err != nil {
+		if judged == nil || s.Late.Mine == nil {
+			return ErrUnseen
+		}
+		if err := judged(tx); err != nil {
 			return err
 		}
-		return done()
+		if err := done(); err != nil {
+			return err
+		}
+		asked := len(s.Late.run.lines)
+		if err := then(tx); err != nil {
+			return err
+		}
+		// 딸린 일이 밀어낸 기억에도 쓴 쪽이 본 적 없는 글이 있을 수 있다.
+		_, err := s.besideTx(tx, func() error { return s.markLinesTx(tx, asked) }, s.markRoom)
+		return err
 	}, instead...)
 }
 
@@ -184,12 +209,16 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
 		return false, err
 	}
-	if err := fn(tx); err != nil {
+	if err = fn(tx); err != nil && !(l.Mine != nil && errors.Is(err, ErrCoreFull)) {
 		return false, err
 	}
+	// 쓴 쪽에서는 들어간 핵심이 여기서 가득 찼으면 핵심이 그 뒤에 바뀐 것이다: 거절하지 않고 갈라진 쓰기로 적는다.
+	coreFull := err != nil
 	// fn이 건드린 것은 자리를 묻기 전에 본다: 본 적 없는 기억이면 자리가 나도 이대로는 적을 수 없다. then이 건드린 것은 자리를 물은 뒤에
 	// sameAsMine이 본다.
-	if same, err = l.onlySeen(); err == nil && same {
+	if coreFull {
+		same, err = false, nil
+	} else if same, err = l.onlySeen(); err == nil && same {
 		if err = done(); err == nil {
 			err = then(tx)
 		}
@@ -206,10 +235,6 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	l.run = newLateRun(tx)
 	return false, nil
 }
-
-// divergedTx는 바탕이 지금과 다른 늦은 쓰기를 맺는 한 곳이다. tx에는 이 쓰기가 적은 것이 없다. 결과(Late.Mine)를 싣고 왔어도
-// 지금은 합치지 않는다: 오류로 끝나 트랜잭션 전체가 되돌려지고 op도 남지 않는다.
-func (s *Store) divergedTx(*sql.Tx) error { return ErrUnseen }
 
 // onceTx is inTx that applies a late write once: when its op is recorded already nothing is written and fn does not run
 // (LateAlready), else fn runs and the op is recorded with what it wrote. It compares nothing (changeTx does).
@@ -229,7 +254,7 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 	if l == nil {
 		return s.inCheckedTx(fn, instead...)
 	}
-	l.Outcome, l.applied = "", SaveRequest{}
+	l.Outcome, l.Notes, l.applied = "", nil, SaveRequest{}
 	var ran *lateRun
 	var applied SaveRequest
 	var mine map[string]Content
@@ -263,7 +288,15 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 		l.Outcome, l.applied = LateAlready, applied
 		return nil
 	}
-	l.Outcome, l.Touched = LateApplied, ran.ids(l.Named)
+	switch {
+	case len(ran.marked) > 0:
+		l.Outcome = LateSplit
+	case ran.dropped:
+		l.Outcome = LateDropped
+	default:
+		l.Outcome = LateApplied
+	}
+	l.Notes, l.Touched = ran.notes, ran.ids(l.Named)
 	if l.First {
 		l.Seen, l.Mine = ran.was, mine
 	}
@@ -634,14 +667,15 @@ func (l *Late) again() *SaveRequest {
 	return &r
 }
 
-// getWritten is Get of the memory a write has ended with. A late write that was applied before may find it forgotten since:
-// that is no error, and there is no memory to give.
+// getWritten is Get of the memory a write has ended with. A late write that was applied before may find it forgotten since,
+// and one that was dropped may have had none: that is no error, and there is no memory to give.
 func (s *Store) getWritten(id string) (Memory, error) {
-	if s.Late.again() != nil && id == "" {
+	mayMiss := s.Late != nil && (s.Late.Outcome == LateAlready || s.Late.Outcome == LateDropped)
+	if mayMiss && id == "" {
 		return Memory{}, nil
 	}
 	m, err := s.Get(id)
-	if s.Late.again() != nil && errors.Is(err, ErrNotFound) {
+	if mayMiss && errors.Is(err, ErrNotFound) {
 		return Memory{}, nil
 	}
 	return m, err

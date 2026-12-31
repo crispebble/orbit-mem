@@ -540,6 +540,7 @@ type SaveReport struct {
 	Replayed *SaveRequest `json:"-"`
 
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
+	lost      bool     // 갈라진 저장의 글이 현재값이 되지 못했다: 그 말로 어긋남을 풀지 않는다
 }
 
 // saveTrust is the trust a save stands on: the highest of its sources' trusts, as resolveSources gave them.
@@ -592,10 +593,40 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 		}
 		return keepChangeTx(tx, in.Idem, rep.ChangeID)
 	}, func(tx *sql.Tx) error {
-		if rep.Replayed != nil {
+		if rep.Replayed != nil || id == "" {
 			return nil
 		}
 		return s.settleSaveTx(tx, in, id, &rep)
+	}, func(tx *sql.Tx) error {
+		id, rep, linked = "", SaveReport{}, nil
+		var err error
+		if rep.Replayed, err = replayTx(tx, in.Idem, in.applied()); err != nil {
+			return err
+		} else if rep.Replayed != nil {
+			id = rep.Replayed.MemoryID
+			return replayed(tx)
+		}
+		w, err := in.lateSave()
+		if err != nil {
+			return err
+		}
+		done, err := s.writeJudgedTx(tx, w)
+		if err != nil {
+			return err
+		}
+		id, rep = done.memory, done.rep
+		rep.ChangeID, rep.Superseded, rep.Unpinned, rep.BodyChanged, rep.lost = done.change, done.superseded, done.unpinned, done.changed, done.lost
+		if id != "" {
+			m, err := getTx(tx, id)
+			if err != nil {
+				return err
+			}
+			rep.FieldsKept = keptFields(m, in, given)
+		}
+		if err := recordTx(tx, in.Idem, id, in.applied(), s.recordedAt(s.nowMs())); err != nil {
+			return err
+		}
+		return keepChangeTx(tx, in.Idem, rep.ChangeID)
 	})
 	if err != nil {
 		return Memory{}, rep, err
@@ -619,7 +650,7 @@ func (s *Store) settleSaveTx(tx *sql.Tx, in SaveInput, id string, rep *SaveRepor
 	}
 	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 값이 잇는 것도 저장의 원장 줄 안에서 했다(finishChangeTx).
 	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
-	if in.Source.Kind == SourceQuote {
+	if in.Source.Kind == SourceQuote && !rep.lost {
 		gone, err := s.settleConflictsAfterQuote(tx, id, in.Source.Excerpt)
 		if err != nil {
 			return err
@@ -1060,6 +1091,9 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
+		if err := s.closeSeenSplitsTx(tx, m.ID, splitReviewed); err != nil {
+			return false, err
+		}
 	}
 	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
 		m.Body = body
@@ -1182,6 +1216,13 @@ func writeSeatTx(tx *sql.Tx, m Memory, action, reason string, now int64) ([]Disp
 		retention=?,review_days=?,review_at=?,expires_at=?,topic=?,tools=?,aliases=?,pinned=? WHERE id=?`,
 		m.Kind, m.Scope, m.Project, m.State, m.Title, TitleKey(m.Title), m.Body, string(tags), m.Version, m.UpdatedAt, m.SupersededBy, m.StaleReason,
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases), m.Pinned, m.ID); err != nil {
+		return nil, err
+	}
+	if m.State != StateCurrent {
+		if err := closeSplitsOfTx(tx, m.ID, m.State, now); err != nil {
+			return nil, err
+		}
+	} else if err := closeSaidSplitsTx(tx, m, now); err != nil {
 		return nil, err
 	}
 	// 주제 자리는 고친 기억이 들어간 뒤에 맞춘다: 같은 자리의 옛 현재값은 여기서 대체된다(seat.go).
@@ -1423,6 +1464,34 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 			}
 		}
 		return nil
+	}, func(tx *sql.Tx) error {
+		m, post, rep, removes = Memory{}, nil, UpdateReport{}, false
+		var err error
+		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
+			return err
+		}
+		w, err := s.lateUpdate(in, kind)
+		if err != nil {
+			return err
+		}
+		done, err := s.writeJudgedTx(tx, w)
+		if err != nil {
+			return err
+		}
+		rep.ChangeID, rep.Superseded, rep.Unpinned, removes = done.change, done.superseded, done.unpinned, done.removed
+		if done.memory != "" {
+			if m, err = getTx(tx, done.memory); err != nil {
+				return err
+			}
+			post = &updatePost{m: m}
+			if !done.lost {
+				post.quote = userWordsOf(in.Who, w.srcs)
+			}
+		}
+		if err := recordTx(tx, in.Idem, in.ID, ApplyUpdate, s.recordedAt(s.nowMs())); err != nil {
+			return err
+		}
+		return keepChangeTx(tx, in.Idem, rep.ChangeID)
 	}, func(used int64) error {
 		if removes && s.RemovalRoom != nil {
 			return s.RemovalRoom(used)
@@ -1440,7 +1509,7 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		m, err := s.getWritten(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
-	m, err = s.Get(m.ID)
+	m, err = s.getWritten(m.ID)
 	return m, rep, err
 }
 
@@ -1569,6 +1638,11 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	quote := userWordsOf(in.Who, srcs)
 	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
+	}
+	if saysOtherwise(before, m) {
+		if err := s.closeSeenSplitsTx(tx, m.ID, splitEdited); err != nil {
+			return m, nil, err
+		}
 	}
 	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedAt(m.UpdatedAt)); err != nil {
 		return m, nil, err
