@@ -41,6 +41,9 @@ type Store struct {
 	// the ones that come before a tool call (ErrKeepCore, ErrKeepTools), and what it writes never reads as the user's own
 	// words (guard.go). Off, the default, is every other writer. Set it before the first write.
 	Guarded bool
+	// Late, when set, is the write this store is opened for: one made earlier, perhaps sent more than once (late.go).
+	// Now is then the time it was made. nil, the default, is every other write.
+	Late *Late
 	// Room, when set, is asked at the end of every write of memories, in its transaction, with how many bytes the DB would
 	// use after it (sqlitedb.Used). A call that writes nothing does not ask. An error undoes the write and is its error; an
 	// event that gets one is dropped, and what it was of goes on (RecordEvent). With it the DB keeps only the records of
@@ -543,9 +546,11 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 	if err != nil || rep.Replayed != nil { // 다시 온 키: 이번에는 아무것도 쓰지 않았다
 		return m, rep, err
 	}
-	for _, id := range rep.Superseded {
-		s.closeFlagsOf(id, StateSuperseded)
-	}
+	s.onRecordedClock(func() {
+		for _, id := range rep.Superseded {
+			s.closeFlagsOf(id, StateSuperseded)
+		}
+	})
 	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 판이 잇는 것도 저장 트랜잭션 안에서 했다(finishChangeTx).
 	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
 	if in.Source.Kind == SourceQuote {
@@ -559,16 +564,18 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 		}
 	}
 	// 기억은 이미 저장됐다: 표시는 할 수 있는 만큼 단다(없는 규칙 id는 부르는 쪽이 먼저 거른다).
-	for _, rule := range in.ConflictsWith {
-		_, _ = s.FlagConflict(m.ID, rule, "사용자 규칙과 어긋남", in.Who)
-	}
-	for _, id := range rep.Conflicts {
-		note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
-		if slices.Contains(rep.untrusted, id) {
-			note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
+	s.onRecordedClock(func() {
+		for _, rule := range in.ConflictsWith {
+			_, _ = s.FlagConflict(m.ID, rule, "사용자 규칙과 어긋남", in.Who)
 		}
-		_, _ = s.FlagConflict(m.ID, id, note, in.Who)
-	}
+		for _, id := range rep.Conflicts {
+			note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
+			if slices.Contains(rep.untrusted, id) {
+				note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
+			}
+			_, _ = s.FlagConflict(m.ID, id, note, in.Who)
+		}
+	})
 	return m, rep, nil
 }
 
@@ -579,11 +586,22 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 		return Memory{}, rep, err
 	}
 	var id string
-	err = s.inTx(func(tx *sql.Tx) error {
+	var linked []Link
+	err = s.changeTx(func(tx *sql.Tx) error {
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		var err error
-		if id, rep, err = s.saveTx(tx, in, given); err != nil || rep.Replayed != nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+		if id, rep, err = s.saveTx(tx, in, given); err != nil {
+			return err
+		}
+		if rep.Replayed != nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+			if s.late(tx) == nil {
+				return nil
+			}
+			// 늦은 쓰기로는 처음이다: 도구가 저장 뒤에 거는 연결도 op와 함께 적어야, 다시 왔을 때 남이 뗀 것을 또 걸지 않는다.
+			rep.ChangeID = rep.Replayed.ChangeID
+			s.late(tx).answers(id)
+			linked, err = s.linkEachTx(tx, linksFrom(id, in.Links, in.Who))
 			return err
 		}
 		change, who := in.ledgerChange()
@@ -595,7 +613,11 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if err != nil {
 		return Memory{}, rep, err
 	}
-	m, err := s.Get(id)
+	s.recordLinked(linked)
+	if r := s.Late.again(); r != nil {
+		id, rep.Replayed, rep.ChangeID = r.MemoryID, r, r.ChangeID
+	}
+	m, err := s.getWritten(id)
 	return m, rep, err
 }
 
@@ -672,22 +694,20 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		}
 	}
 	key := TitleKey(in.Title)
-	var existingID string
-	if in.LegacyID == "" { // LegacyID가 있으면 같은 제목이어도 따로 남긴다
-		// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
-		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
-		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
-		// 휘발 기억에 들어가지 않는다.
-		if existingID, err = sameTitleTx(tx, in, key); err != nil {
-			return "", rep, err
-		}
+	existingID, err := sameTitleTx(tx, in, key)
+	if err != nil {
+		return "", rep, err
 	}
 	if existingID != "" {
 		before, err := getTx(tx, existingID)
 		if err != nil {
 			return "", rep, err
 		}
-		changed, err := sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
+		s.late(tx).answers(existingID)
+		if err := s.late(tx).touch(existingID); err != nil {
+			return "", rep, err
+		}
+		changed, err := s.sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
 		if err != nil {
 			return "", rep, err
 		}
@@ -710,7 +730,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
 			return "", rep, err
 		}
-		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
+		if err := recordTx(tx, in.Idem, existingID, action, s.recordedMs()); err != nil {
 			return "", rep, err
 		}
 		return existingID, rep, nil
@@ -723,13 +743,11 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		}
 		rep.TopicMade = in.Topic
 	}
-	state := in.State
-	if state == "" {
-		state = StateCurrent
+	m := in.newMemory(at, now)
+	if m.ID, err = s.late(tx).newID(); err != nil {
+		return "", rep, err
 	}
-	m := Memory{ID: NewID("m-"), Kind: in.Kind, Scope: in.Scope, Project: in.Project, State: state, Title: in.Title,
-		Body: in.Body, Tags: in.Tags, Version: 1, CreatedAt: at, UpdatedAt: now, LegacyID: in.LegacyID, Tools: in.Tools, Aliases: in.Aliases}
-	in.lifecycle(&m, at)
+	s.late(tx).answers(m.ID)
 	var legacy any
 	if in.LegacyID != "" {
 		legacy = in.LegacyID
@@ -783,10 +801,22 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
 		return "", rep, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
+	if err := recordTx(tx, in.Idem, m.ID, action, s.recordedMs()); err != nil {
 		return "", rep, err
 	}
 	return m.ID, rep, nil
+}
+
+// newMemory is the memory the save makes when it goes into none by its title, made at at and written at now, without an id.
+func (in SaveInput) newMemory(at, now int64) Memory {
+	state := in.State
+	if state == "" {
+		state = StateCurrent
+	}
+	m := Memory{Kind: in.Kind, Scope: in.Scope, Project: in.Project, State: state, Title: in.Title,
+		Body: in.Body, Tags: in.Tags, Version: 1, CreatedAt: at, UpdatedAt: now, LegacyID: in.LegacyID, Tools: in.Tools, Aliases: in.Aliases}
+	in.lifecycle(&m, at)
+	return m
 }
 
 // finish writes the save's ledger line in tx (finishChangeTx) and says in rep what it holds: the change id, and
@@ -809,13 +839,18 @@ func (rep *SaveReport) finish(s *Store, tx *sql.Tx, cs *changeSet, c Change, who
 // one whose body is the save's (or the save brings none), so only the source is added, or one the write policy
 // lets this save write over (writePolicy OpEdit with the save's trust). A trusted memory an untrusted save may not
 // write over is passed by, and an untrusted memory already beside it takes the save instead, so saving the same
-// untrusted text again does not make one more memory each time (명세 7절·10절).
-func sameTitleTx(tx *sql.Tx, in SaveInput, key string) (string, error) {
+// untrusted text again does not make one more memory each time (명세 7절·10절). A save with a LegacyID stays apart.
+func sameTitleTx(q querier, in SaveInput, key string) (string, error) {
+	if in.LegacyID != "" {
+		return "", nil
+	}
 	permit, err := checkWrite(in.Who, OpEdit, in.saveTrust())
 	if err != nil {
 		return "", err
 	}
-	rows, err := tx.Query(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
+	// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
+	// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
+	rows, err := q.Query(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
 		in.Kind, in.Scope, in.Project, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
 	if err != nil {
 		return "", err
@@ -835,7 +870,7 @@ func sameTitleTx(tx *sql.Tx, in SaveInput, key string) (string, error) {
 	}
 	noBody := strings.TrimSpace(in.Body) == ""
 	for _, id := range ids {
-		m, err := getTx(tx, id)
+		m, err := getTx(q, id)
 		if err != nil {
 			return "", err
 		}
@@ -939,7 +974,7 @@ func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 // replaces it as a new version and changed is true; the same body or none changes nothing of the memory and makes
 // no version, only the source and the sighting are added (명세 10절 「정규화한 본문이 같으면 판을 올리지 않는다」).
 // The save path looks up current memories only, so a superseded or removed one never comes back by its title.
-func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
+func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
 	m, err := getTx(tx, id)
 	if err != nil {
 		return false, err
@@ -955,6 +990,7 @@ func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now i
 		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
 		from := m.ReviewAt
 		m.confirm(now)
+		m.ReviewAt = s.late(tx).reviewAt(m.ID, from, m.ReviewAt)
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
@@ -1254,8 +1290,11 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	var m Memory
 	var post *updatePost
 	removes := false // 이 고침이 기억을 치웠는가
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.changeTx(func(tx *sql.Tx) error {
 		var err error
+		if err = s.late(tx).edits(in.ID); err != nil {
+			return err
+		}
 		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
 			return err
 		}
@@ -1304,16 +1343,22 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	if err != nil {
 		return m, rep, err
 	}
+	if r := s.Late.again(); r != nil {
+		r.MemoryID = in.ID
+		rep.Replayed, rep.ChangeID = r, r.ChangeID
+	}
 	if rep.Replayed != nil {
-		m, err := s.Get(rep.Replayed.MemoryID)
+		m, err := s.getWritten(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
 	if post != nil {
 		s.afterUpdate(*post)
 	}
-	for _, id := range rep.Superseded {
-		s.closeFlagsOf(id, StateSuperseded)
-	}
+	s.onRecordedClock(func() {
+		for _, id := range rep.Superseded {
+			s.closeFlagsOf(id, StateSuperseded)
+		}
+	})
 	m, err = s.Get(m.ID)
 	return m, rep, err
 }
@@ -1337,6 +1382,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if in.ExpectState != "" && m.State != in.ExpectState {
 		return m, nil, fmt.Errorf("%w: %s %s", ErrAutoSkip, in.ID, m.State)
 	}
+	due := m.ReviewAt
 	m.holdReview() // 고치기 전의 상태와 고친 시각으로 굳힌다: 확인이 아닌 수정이 90일 시계를 되감지 못하게
 	// 고침의 새 출처: 출처가 믿을 수 없는 것뿐인 고침은 사용자 말 없이 owner·agent 기억을 고쳐 쓰지 못한다(D7,
 	// 대체와 같은 규칙). 출처는 고침과 같은 트랜잭션에 붙어, 붙이지 못하면 고침도 남지 않는다.
@@ -1438,7 +1484,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	if (in.Action == "" || in.Action == "edit" || in.Action == "update") && len(srcs) == 0 && in.Who.quote() == "" && sameContent(before, m) {
 		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다.
-		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.nowMs()); err != nil {
+		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedMs()); err != nil {
 			return m, nil, err
 		}
 		got, err := getTx(tx, m.ID)
@@ -1448,6 +1494,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
 		m.confirm(m.UpdatedAt)
+		m.ReviewAt = s.late(tx).reviewAt(m.ID, due, m.ReviewAt)
 	}
 	action := in.Action
 	if action == "" {
@@ -1457,7 +1504,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, m.UpdatedAt); err != nil {
+	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedMs()); err != nil {
 		return m, nil, err
 	}
 	return m, &updatePost{m: m, quote: quote}, nil
@@ -1472,14 +1519,14 @@ func (s *Store) afterUpdate(p updatePost) {
 	settled := false
 	if quote != "" && m.State == StateCurrent {
 		// 다른 자리 쌍은 예전처럼 상태(확정)로 닫는다: 쌍 풀기에 맡기면 사용자 말로 닫혀, 다른 자리의 옛 쪽이 「사용자가 고른 값」이 된다.
-		s.closeOtherPlaceFlagsOf(m, m.State)
+		s.onRecordedClock(func() { s.closeOtherPlaceFlagsOf(m, m.State) })
 		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
 		settled = true
 	}
 	// 표시는 새 쪽이 살아 있지 않게 됐거나(낡음·숨김) 옛 후보가 확정될 때 닫는다. 확정 기억의 보통 고침은 닫지 않는다: 새 저장이
 	// 늘 확정이라, 상태만 보고 닫으면 태그 하나 고친 것으로 어긋남이 사라진다.
 	if !live(m.State) {
-		s.closeFlagsOf(m.ID, m.State)
+		s.onRecordedClock(func() { s.closeFlagsOf(m.ID, m.State) })
 	}
 	if quote != "" && !settled {
 		_, _ = s.settleConflictsAfterQuote(m.ID, quote)

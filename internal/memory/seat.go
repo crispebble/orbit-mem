@@ -46,13 +46,11 @@ func settleSeatTx(tx *sql.Tx, id string, now int64) ([]Displaced, error) {
 	}
 	var out []Displaced
 	if want != "" {
-		var holderID string
-		err := tx.QueryRow(`SELECT id FROM memories WHERE topic_seat=? AND id<>?`, want, id).Scan(&holderID)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
+		holderID, err := seatHolderTx(tx, want, id)
+		if err != nil {
 			return nil, err
-		default:
+		}
+		if holderID != "" {
 			holder, err := getTx(tx, holderID)
 			if err != nil {
 				return nil, err
@@ -83,6 +81,19 @@ func settleSeatTx(tx *sql.Tx, id string, now int64) ([]Displaced, error) {
 		}
 	}
 	return out, nil
+}
+
+// seatHolderTx is the memory other than id in the topic seat, "" when there is none or seat is "".
+func seatHolderTx(q querier, seat, id string) (string, error) {
+	if seat == "" {
+		return "", nil
+	}
+	var holder string
+	err := q.QueryRow(`SELECT id FROM memories WHERE topic_seat=? AND id<>?`, seat, id).Scan(&holder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return holder, err
 }
 
 // displaceTx supersedes loser by winner: the same change a save's replacement makes (writeTx action "supersede").

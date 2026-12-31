@@ -325,7 +325,7 @@ func (s *Store) inTx(fn func(tx *sql.Tx) error, instead ...func(used int64) erro
 	defer tx.Rollback()
 	unchanged := func() error { return nil }
 	if s.Guarded {
-		if unchanged, err = keepGuarded(tx, s.nowMs()); err != nil {
+		if unchanged, err = keepGuarded(tx, s.recordedMs()); err != nil {
 			return err
 		}
 	}
@@ -655,7 +655,7 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
 	}
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.changeTx(func(tx *sql.Tx) error {
 		e, err := ledgerLineTx(tx, changeID)
 		if err != nil {
 			return err
@@ -671,6 +671,9 @@ func (s *Store) revertChange(changeID string, who Who, reason string) (RevertRes
 	})
 	if err != nil {
 		return RevertResult{}, err
+	}
+	if s.Late.again() != nil {
+		return s.appliedReverts()
 	}
 	return res, nil
 }
@@ -691,7 +694,8 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
 	}
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.changeTx(func(tx *sql.Tx) error {
+		s.late(tx).linePerRevert()
 		read, err := sessionChainsTx(tx, session)
 		if err != nil {
 			return err
@@ -725,6 +729,9 @@ func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	})
 	if err != nil {
 		return RevertResult{}, err
+	}
+	if s.Late.again() != nil {
+		return s.appliedReverts()
 	}
 	return res, nil
 }
@@ -877,6 +884,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		m.Title, m.Body, m.Tags = snap.Title, snap.Body, snap.Tags
 		m.SupersededBy, m.StaleReason = snap.SupersededBy, snap.StaleReason
 		m.Topic, m.Pinned, m.Tools, m.Aliases = snap.Topic, snap.Pinned, snap.Tools, snap.Aliases
+		due := m.ReviewAt
 		m.Retention, m.ReviewDays, m.ExpiresAt, m.ReviewAt = snap.Retention, snap.ReviewDays, snap.ExpiresAt, snap.ReviewAt
 		if m.Tags == nil {
 			m.Tags = []string{}
@@ -891,6 +899,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 				return nil, err
 			}
 		}
+		m.ReviewAt = s.late(tx).reviewAt(m.ID, due, m.ReviewAt)
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
 		displaced, err := undoSeatTx(tx, m, why, now, left)
@@ -901,7 +910,11 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 			if slices.Contains(written, d.Before.ID) {
 				continue // 그 줄의 기억끼리 자리를 되돌린다
 			}
-			if changedSince(e, d.Before) {
+			since, err := changedSinceTx(tx, e, d.Before)
+			if err != nil {
+				return nil, err
+			}
+			if since {
 				later, err := laterLinesTx(tx, e.ID, d.Before.ID)
 				if err != nil {
 					return nil, err
@@ -1217,7 +1230,8 @@ func (cs *changeSet) versionBeforeTx(tx *sql.Tx, id string) (int, error) {
 func undoSeatTx(tx *sql.Tx, m Memory, why string, now int64, left map[string]int) ([]Displaced, error) {
 	seat, holder := seatOf(m, m.Trust), ""
 	if seat != "" && len(left) > 0 {
-		if err := tx.QueryRow(`SELECT id FROM memories WHERE topic_seat=? AND id<>?`, seat, m.ID).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var err error
+		if holder, err = seatHolderTx(tx, seat, m.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -1630,9 +1644,17 @@ func wroteVersion(l LedgerEntry, id string, v int) bool {
 	return false
 }
 
-// changedSince says whether memory m (as it was when an undo of line e put it out of its topic seat) was made or
-// changed after e: then the undo would silently supersede a later value and is refused (검토 5). Pure (계획 P-10).
-func changedSince(e LedgerEntry, m Memory) bool { return m.CreatedAt > e.At || m.UpdatedAt > e.At }
+// changedSinceTx says whether memory m (as it was when an undo of line e put it out of its topic seat) was made or
+// changed after e: then the undo would silently supersede a later value and is refused (검토 5). A late write that came
+// after e is a later change however early it was made (NoteMade): its memory has the time it was made, not that of its line.
+func changedSinceTx(tx *sql.Tx, e LedgerEntry, m Memory) (bool, error) {
+	if m.CreatedAt > e.At || m.UpdatedAt > e.At {
+		return true, nil
+	}
+	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ? AND notes LIKE ?`,
+		e.ID, `%"`+m.ID+`"%`, `%"`+NoteMade+`":%`)
+	return slices.ContainsFunc(lines, func(l LedgerEntry) bool { return bumped(l, m.ID) }), err
+}
 
 // laterLinesTx are the ledger lines after line id that touched memory mem, oldest first.
 func laterLinesTx(tx *sql.Tx, id, mem string) ([]string, error) {
@@ -1702,8 +1724,8 @@ func revertRefusal(e LedgerEntry, f revertFacts) error {
 
 // sessionChainsTx reads the lines of session and, whichever session made them, the reverts of them, the reverts of
 // those and so on, newest first. A line is reverted at most once, so following RevertedBy finds them all.
-func sessionChainsTx(tx *sql.Tx, session string) ([]LedgerEntry, error) {
-	lines, err := ledgerLinesTx(tx, `session=?`, session)
+func sessionChainsTx(q querier, session string) ([]LedgerEntry, error) {
+	lines, err := ledgerLinesTx(q, `session=?`, session)
 	if err != nil {
 		return nil, err
 	}
@@ -1716,7 +1738,7 @@ func sessionChainsTx(tx *sql.Tx, session string) ([]LedgerEntry, error) {
 		for id := e.RevertedBy; id != "" && !have[id]; {
 			have[id] = true
 			others = append(others, id)
-			if err := tx.QueryRow(`SELECT reverted_by FROM ledger WHERE id=?`, id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+			if err := q.QueryRow(`SELECT reverted_by FROM ledger WHERE id=?`, id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
 				break
 			} else if err != nil {
 				return nil, err
@@ -1730,7 +1752,7 @@ func sessionChainsTx(tx *sql.Tx, session string) ([]LedgerEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ledgerLinesTx(tx, `session=? OR id IN (SELECT value FROM json_each(?))`, session, string(ids))
+	return ledgerLinesTx(q, `session=? OR id IN (SELECT value FROM json_each(?))`, session, string(ids))
 }
 
 // revivedLine is a change of a session that is in effect only because another session reverted the revert of it, by.
@@ -1875,7 +1897,10 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
 	}
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.changeTx(func(tx *sql.Tx) error {
+		if err := s.late(tx).edits(id); err != nil {
+			return err
+		}
 		snap, ok, err := versionSnapshotTx(tx, id, version)
 		if err != nil {
 			return err
@@ -1907,7 +1932,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if reviewDays <= 0 {
 			reviewDays = DefaultReviewDays
 		}
-		m.ReviewAt = now + int64(reviewDays)*dayMs
+		m.ReviewAt = s.late(tx).reviewAt(id, m.ReviewAt, now+int64(reviewDays)*dayMs)
 		if at, ok := freshExpiry(m, now); ok {
 			m.ExpiresAt, res.ExpiryReset = at, true
 			cs.expiryReset = append(cs.expiryReset, id)
@@ -1938,7 +1963,10 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 	if err != nil {
 		return VersionRestore{}, err
 	}
-	res.Memory, err = s.Get(id)
+	if r := s.Late.again(); r != nil {
+		res.ChangeID = r.ChangeID
+	}
+	res.Memory, err = s.getWritten(id)
 	res.Pinned = res.Memory.Pinned
 	return res, err
 }

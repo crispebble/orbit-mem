@@ -92,29 +92,13 @@ func scanLink(row interface{ Scan(...any) error }) (Link, error) {
 // Link links two memories, as one change with its ledger line: reverting
 // the line removes the link. A live link of the same pair is returned as is (created=false) and writes nothing.
 func (s *Store) Link(in LinkInput) (Link, bool, error) {
-	if in.Kind == "" {
-		in.Kind = LinkRelated
-	}
-	if in.Kind != LinkRelated || !contains(LinkOrigins, in.Origin) {
-		return Link{}, false, i18n.Errorf("memory.err.link_kind_origin", ErrInvalid, LinkRelated)
-	}
-	if in.From == in.To {
-		return Link{}, false, i18n.Errorf("memory.err.link_self", ErrInvalid)
-	}
-	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다.
-	if err := ScreenEntry([]string{in.Note}, nil); err != nil {
+	if err := in.check(); err != nil {
 		return Link{}, false, err
 	}
 	var l Link
 	var created bool
-	err := s.inTx(func(tx *sql.Tx) error {
-		cs := beginChange(tx)
-		defer cs.close(tx)
-		var err error
-		if l, created, err = linkTx(tx, in, s.nowMs()); err != nil || !created {
-			return err
-		}
-		_, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who)
+	err := s.inTx(func(tx *sql.Tx) (err error) {
+		l, created, err = s.linkChangeTx(tx, in)
 		return err
 	})
 	if err != nil {
@@ -123,8 +107,89 @@ func (s *Store) Link(in LinkInput) (Link, bool, error) {
 	if !created {
 		return l, false, nil
 	}
-	_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
+	s.recordLinked([]Link{l})
 	return l, true, nil
+}
+
+// check refuses a link Link would not make, whatever memories there are, and fills in its kind.
+func (in *LinkInput) check() error {
+	if in.Kind == "" {
+		in.Kind = LinkRelated
+	}
+	if in.Kind != LinkRelated || !contains(LinkOrigins, in.Origin) {
+		return i18n.Errorf("memory.err.link_kind_origin", ErrInvalid, LinkRelated)
+	}
+	if in.From == in.To {
+		return i18n.Errorf("memory.err.link_self", ErrInvalid)
+	}
+	// 쪽지는 기억과 함께 보이는 글이다: 기억과 같은 입구 검사를 거친다.
+	return ScreenEntry([]string{in.Note}, nil)
+}
+
+// linkChangeTx makes the link of in in tx as one change with its own ledger line, unless the two are linked already.
+func (s *Store) linkChangeTx(tx *sql.Tx, in LinkInput) (Link, bool, error) {
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	l, created, err := linkTx(tx, in, s.nowMs())
+	if err != nil || !created {
+		return l, false, err
+	}
+	_, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + l.A + " — " + l.B}, in.Who)
+	return l, true, err
+}
+
+// LinkSaved links memory id with the memories of link by an AI's hand, for a save whose idempotency key was applied before:
+// the links of this call, all or none. Each is a change of its own, as Link makes it; a pair linked already and a link to id
+// itself make none.
+func (s *Store) LinkSaved(id string, link []LinkTo, who Who) error {
+	if len(link) == 0 {
+		return nil
+	}
+	var made []Link
+	err := s.inTx(func(tx *sql.Tx) (err error) {
+		made, err = s.linkEachTx(tx, linksFrom(id, link, who))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.recordLinked(made)
+	return nil
+}
+
+// linksFrom are the links of memory id with the memories of link, leaving out id itself (a save that merged into the memory
+// it links to).
+func linksFrom(id string, link []LinkTo, who Who) []LinkInput {
+	var out []LinkInput
+	for _, l := range link {
+		if l.ID != id {
+			out = append(out, LinkInput{From: id, To: l.ID, Note: l.Note, Origin: LinkOriginAI, Who: who})
+		}
+	}
+	return out
+}
+
+// linkEachTx is linkChangeTx of each of in, and gives the links it made.
+func (s *Store) linkEachTx(tx *sql.Tx, in []LinkInput) ([]Link, error) {
+	var made []Link
+	for _, one := range in {
+		if err := one.check(); err != nil {
+			return nil, err
+		}
+		if l, created, err := s.linkChangeTx(tx, one); err != nil {
+			return nil, err
+		} else if created {
+			made = append(made, l)
+		}
+	}
+	return made, nil
+}
+
+// recordLinked records that the links were made, after the commit.
+func (s *Store) recordLinked(links []Link) {
+	for _, l := range links {
+		_ = s.RecordEvent(Event{Kind: EventMemoryLinked}, map[string]any{"linkId": l.ID, "a": l.A, "b": l.B, "origin": l.Origin})
+	}
 }
 
 // linkTx makes the link of in (checked by Link) in tx, at now, unless the two memories are linked already (then it
@@ -338,7 +403,10 @@ func relinkTx(tx *sql.Tx, id string, link []LinkTo, unlink []UnlinkOf, now int64
 // memory_update that only changes links. It returns the change id, empty when nothing changed.
 func (s *Store) Relink(id string, link []LinkTo, unlink []UnlinkOf, who Who) (string, error) {
 	var change string
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.changeTx(func(tx *sql.Tx) error {
+		if err := s.late(tx).edits(id); err != nil {
+			return err
+		}
 		if _, err := getTx(tx, id); err != nil {
 			return err
 		}
@@ -351,5 +419,8 @@ func (s *Store) Relink(id string, link []LinkTo, unlink []UnlinkOf, who Who) (st
 		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeLink, Basis: "연결 " + id}, who)
 		return err
 	})
+	if r := s.Late.again(); r != nil {
+		change = r.ChangeID
+	}
 	return change, err
 }

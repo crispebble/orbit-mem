@@ -174,10 +174,18 @@ func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) {
 }
 
 // setPin pins or unpins memory id in one transaction with its ledger line; withWords keeps the user's words who
-// carries on it (a writer's own pin, not a core place passed on by a replacement).
+// carries on it (a writer's own pin, not a core place passed on by a replacement). A place passed on after a save's commit
+// is no late write of its own (Store.Late): only the writer's pin is.
 func (s *Store) setPin(id string, on bool, who Who, withWords bool) (Memory, string, error) {
 	var change string
-	err := s.inTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+	inTx := s.changeTx
+	if !withWords {
+		inTx = s.inTx
+	}
+	err := inTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+		if err := s.late(tx).edits(id); err != nil {
+			return err
+		}
 		m, err := getTx(tx, id)
 		if err != nil || m.Pinned == on {
 			return err
@@ -203,7 +211,10 @@ func (s *Store) setPin(id string, on bool, who Who, withWords bool) (Memory, str
 	if err != nil {
 		return Memory{}, "", err
 	}
-	m, err := s.Get(id)
+	if r := s.Late.again(); r != nil && withWords {
+		change = r.ChangeID
+	}
+	m, err := s.getWritten(id)
 	return m, change, err
 }
 
