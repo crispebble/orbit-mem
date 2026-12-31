@@ -53,12 +53,22 @@ func (b both) get(home *memory.Store, id string) (memory.Memory, *memory.Store, 
 // deleted says whether a store recorded that id was deleted for good. A memory moved to another space leaves no such
 // record, so one that no store has and none deleted is not known to be gone: that space may not be readable now.
 func (b both) deleted(id string) (bool, error) {
-	for _, st := range b.stores {
-		if _, ok, err := st.ForgottenAt(id); ok || err != nil {
-			return ok, err
+	in, err := b.deletedIn(id)
+	return in >= 0, err
+}
+
+// deletedIn is the store that recorded the deletion of id, or -1.
+func (b both) deletedIn(id string) (int, error) {
+	for i, st := range b.stores {
+		_, ok, err := st.ForgottenAt(id)
+		if err != nil {
+			return -1, err
+		}
+		if ok {
+			return i, nil
 		}
 	}
-	return false, nil
+	return -1, nil
 }
 
 // successor follows superseded_by from m, in whichever store has each step, to the current value that replaces it
@@ -111,7 +121,19 @@ func (b both) touched(host, session string, from int64) map[string]bool {
 // lapsed says a memory of one no longer shows as a current value, so the bundles are to be made anew. unknown says a
 // memory is in no store that can be read and none recorded its deletion, while the replica it may have moved to is
 // away: the saved bundle is then handed back as it is. A read that fails judges nothing.
-func (b both) bundleStands(ids [][]string, replicaAway bool) (lapsed, unknown bool) {
+//
+// stale says for each store whether a memory that lapsed lives, or was deleted, there: the changes of that store are
+// in the new bundles, so its ledger position moves. A memory that two saved bundles hold lapses them too, with no
+// store stale: a write of one bundle failed or was cut off (SessionBundles), and it is to be told once again.
+func (b both) bundleStands(ids [][]string, replicaAway bool) (lapsed, unknown bool, stale []bool) {
+	stale = make([]bool, len(b.stores))
+	held := map[string]bool{}
+	for _, list := range ids {
+		for _, id := range list {
+			lapsed = lapsed || held[id]
+			held[id] = true
+		}
+	}
 	for i, list := range ids {
 		if len(list) == 0 { // 기억 없는 묶음은 판정할 것이 없다: 주제 머리도 읽지 않는다
 			continue
@@ -119,16 +141,16 @@ func (b both) bundleStands(ids [][]string, replicaAway bool) (lapsed, unknown bo
 		home := b.stores[i]
 		vw, err := b.viewer(home)
 		if err != nil {
-			return false, false
+			return false, false, stale
 		}
 		changed, err := vw.NotCurrent(list)
 		if err != nil {
-			return false, false
+			return false, false, stale
 		}
 		var away []string
 		for _, id := range changed {
 			if home.Exists(id) {
-				lapsed = true
+				lapsed, stale[i] = true, true
 			} else {
 				away = append(away, id)
 			}
@@ -150,25 +172,59 @@ func (b both) bundleStands(ids [][]string, replicaAway bool) (lapsed, unknown bo
 			}
 			ovw, err := b.viewer(other)
 			if err != nil {
-				return false, false
+				return false, false, stale
 			}
 			gone, err := ovw.NotCurrent(here)
 			if err != nil {
-				return false, false
+				return false, false, stale
 			}
-			lapsed = lapsed || len(gone) > 0
+			if len(gone) > 0 {
+				lapsed, stale[j] = true, true
+			}
 		}
 		for _, id := range away {
-			deleted, err := b.deleted(id)
+			in, err := b.deletedIn(id)
 			switch {
 			case err != nil:
-				return false, false
-			case deleted || !replicaAway:
-				lapsed = true
+				return false, false, stale
+			case in >= 0:
+				lapsed, stale[in] = true, true
+			case !replicaAway:
+				lapsed, stale[i] = true, true
 			default:
 				unknown = true
 			}
 		}
 	}
-	return lapsed, unknown
+	return lapsed, unknown, stale
+}
+
+// markCarried records as told the core changes of s whose new value the rebuilt bundles, holding ids, give the
+// session. It is for a store whose ledger position stayed: the other changes of it are still to be told. beside is
+// the other store, where a memory a change touched may be now.
+func markCarried(s *memory.Store, host, session string, ids []string, beside *memory.Store) {
+	all := readAsOne(s, beside)
+	told := all.marks(host, session, markCoreChange)
+	lines, err := s.CoreChangesAcross(host, session, s.SessionBundleAt(host, session), told, beside)
+	if err != nil {
+		return
+	}
+	carried := map[string]bool{}
+	for _, l := range lines {
+		given := false
+		switch l.Label {
+		case memory.ChangeLabelEdit, memory.ChangeLabelAdd, memory.ChangeLabelPin:
+			given = slices.Contains(ids, l.Memory)
+		case memory.ChangeLabelSupersede: // 옛 기억의 줄이다: 새 값을 실었는지 본다
+			old, _, err := all.get(s, l.Memory)
+			given = err == nil && slices.Contains(ids, old.SupersededBy)
+		}
+		was, seen := carried[l.ChangeID]
+		carried[l.ChangeID] = given && (was || !seen)
+	}
+	for change, all := range carried {
+		if all {
+			_ = s.MarkSession(host, session, markCoreChange, change)
+		}
+	}
 }

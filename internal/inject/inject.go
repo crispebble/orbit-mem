@@ -202,8 +202,13 @@ type bundleForm struct {
 	skip  func(memory.Memory) bool // 싣지 않을 기억(로컬에 같은 주제가 있다). nil이면 없다
 	// judged: 저장된 묶음이 아직 맞는지 밖에서 판정했다. lapsed면 다시 만든다. joint는 두 공간을 함께 다시 만드는 것이다.
 	judged, lapsed, joint bool
+	// stale: 바뀐 기억이 이 공간의 것이다. 원장 자리를 지금으로 옮긴다. joint에서 아니면 자리를 둔다(SessionBundles).
+	stale bool
 	// startedAt: 이어 여는 세션이 시작한 때(ms). 이때 처음 저장하는 사본 묶음의 원장 자리는 이때의 것이다. 0이면 지금이다.
 	startedAt int64
+	// later가 있으면 다시 만든 묶음을 쓰지 않고 쓰는 일을 여기 둔다. failed에는 묶음을 쓰지 못했는지를 적는다(SessionBundles).
+	later  *func()
+	failed *bool
 }
 
 func bundleIn(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string, form bundleForm) Injection {
@@ -222,7 +227,7 @@ func bundleIn(s *memory.Store, cfg config.Config, f place.Folder, host, session 
 	}
 	head, _ := s.LedgerHead() // 묶음을 만들기 전의 원장 자리: 요청 훅은 이 뒤의 상시 핵심 변경을 알린다
 	inj, told := buildBundle(s, cfg, f, host, session, notes, form)
-	if form.cloud && form.startedAt != 0 {
+	if form.cloud && form.startedAt != 0 && !form.stale {
 		head, _ = s.LedgerRowBefore(form.startedAt)
 	}
 	if afterBuild != nil {
@@ -230,6 +235,10 @@ func bundleIn(s *memory.Store, cfg config.Config, f place.Folder, host, session 
 	}
 	if session != "" { // 빈 묶음도 남긴다: 세션이 언제 시작했는지가 정정·새 기억 줄의 기준이다
 		_ = s.SaveSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, head)
+		if form.failed != nil { // 쓰지 못했거나 다른 훅의 묶음이 먼저 있다
+			_, kept, ok := s.SessionBundle(host, session)
+			*form.failed = !ok || !slices.Equal(kept, inj.MemoryIDs)
+		}
 	}
 	told.keep(s, inj.Text) // 묶음이 정해진 뒤에 알린 것으로 센다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)
@@ -256,6 +265,9 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 		}
 	}
 	head, _ := s.LedgerHead()
+	if form.joint && !form.stale {
+		head = -1
+	}
 	inj, told := buildBundle(s, cfg, f, host, session, notes, form)
 	var dropped []string
 	for _, id := range ids {
@@ -270,10 +282,20 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	// 다른 훅이 먼저 바꿨거나 쓰기가 실패하면(잠금 대기 초과 등) 저장은 건너뛰고 방금 만든 글을 돌려준다. 그때 저장된 글은
 	// 먼저 들어간 다시 만들기이거나 옛 묶음일 수 있다: 옛 묶음이면 다음 재개가 다시 판정해 다시 만든다.
 	// 새 묶음이 이미 반영한 변경은 요청 훅이 다시 알리지 않는다: 바꾼 쪽만, 그 묶음을 만들기 전에 읽은 원장 자리를 한 트랜잭션에 남긴다.
-	if form.joint {
-		_, _ = s.SwapSessionBundleAt(host, session, ids, inj.Text, inj.MemoryIDs, dropped, head)
+	write := func() {
+		if !form.joint {
+			_, _ = s.ReplaceSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, dropped, head)
+			return
+		}
+		done, _ := s.SwapSessionBundleAt(host, session, ids, inj.Text, inj.MemoryIDs, dropped, head)
+		if form.failed != nil {
+			*form.failed = !done
+		}
+	}
+	if form.later != nil {
+		*form.later = write
 	} else {
-		_, _ = s.ReplaceSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, dropped, head)
+		write()
 	}
 	told.keep(s, inj.Text) // 이 글은 세션이 받는다
 	inj.ChangesShown = told.changes.shownIn(inj.Text)

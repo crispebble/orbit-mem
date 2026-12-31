@@ -74,8 +74,15 @@ func CloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, ho
 // cloudBundle is CloudBundle with what SessionBundles judged of the saved bundles (judged).
 func cloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, host, session string, own Injection, judged bundleForm) Injection {
 	form := bundleForm{limit: MaxSessionStartRunes - own.Chars - 1, cloud: true, told: strings.Contains(own.Text, strings.TrimSpace(findLine)),
-		judged: judged.judged, lapsed: judged.lapsed, joint: judged.joint, startedAt: judged.startedAt}
+		judged: judged.judged, lapsed: judged.lapsed, joint: judged.joint, startedAt: judged.startedAt,
+		stale: judged.stale, failed: judged.failed}
 	if form.limit <= 0 {
+		if _, ids, ok := c.Store.SessionBundle(host, session); ok && form.lapsed && len(ids) > 0 { // 자리가 없으면 옛 묶음도 비운다
+			done, _ := c.Store.SwapSessionBundleAt(host, session, ids, "", nil, ids, -1)
+			if form.failed != nil {
+				*form.failed = !done
+			}
+		}
 		return Injection{MemoryIDs: []string{}}
 	}
 	form.skip = func() func(memory.Memory) bool {
@@ -133,8 +140,16 @@ func Join(own, cloud Injection) Injection {
 // away says that this computer is connected all the same (the replica cannot be opened now). The saved bundles of
 // a resumed session are judged together (both.bundleStands): when a memory of either lapsed, both are made anew, so
 // the session gets what a new one would.
+//
+// The two stores cannot be written in one transaction. The replica's bundle is written first and this computer's only
+// when that was kept: a memory that moved is dropped from this computer's bundle, and were that written alone, no
+// bundle would hold it and nothing would say so. Cut off the other way round, both hold it, which the next resume
+// sees (bundleStands).
 func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f place.Folder, host, session string, notes func() []string) Injection {
 	form := bundleForm{limit: MaxSessionStartRunes}
+	var stale []bool
+	var write func()
+	failed := false
 	if session != "" {
 		if text, ids, ok := s.SessionBundle(host, session); ok {
 			stores, saved := []*memory.Store{s}, [][]string{ids}
@@ -142,19 +157,37 @@ func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f p
 				_, cloudIDs, _ := c.Store.SessionBundle(host, session)
 				stores, saved = append(stores, c.Store), append(saved, cloudIDs)
 			}
-			lapsed, unknown := readAsOne(stores...).bundleStands(saved, away)
+			lapsed, unknown, moves := readAsOne(stores...).bundleStands(saved, away)
 			if unknown && runes(text) <= form.limit { // 옮긴 기억일 수 있다: 빼지 않는다. 한도를 넘는 묶음은 주지 않는다
 				return savedBundle(text, ids)
 			}
-			form.judged, form.lapsed, form.joint = true, lapsed, c != nil
-			if c != nil && !lapsed { // 다시 만드는 때에는 두 공간의 원장 자리가 함께 지금이 된다
-				form.startedAt = s.SessionBundleAt(host, session)
+			form.judged, form.lapsed, stale = true, lapsed, moves
+			if c != nil {
+				form.joint, form.startedAt = true, s.SessionBundleAt(host, session)
 			}
 		}
 	}
-	inj := bundleIn(s, cfg, f, host, session, notes, form)
+	own := form
+	if own.joint {
+		own.stale, own.later = stale[0], &write
+	}
+	inj := bundleIn(s, cfg, f, host, session, notes, own)
 	if c != nil {
-		inj = Join(inj, cloudBundle(s, *c, cfg, f, host, session, inj, form))
+		other := form
+		if other.joint {
+			other.stale, other.failed = stale[1], &failed
+		}
+		inj = Join(inj, cloudBundle(s, *c, cfg, f, host, session, inj, other))
+	}
+	if write != nil && !failed {
+		write()
+	}
+	if form.joint && form.lapsed { // 원장 자리를 두는 공간의 바뀜 가운데 세션이 지금 받은 것은 다시 알리지 않는다
+		for i, st := range []*memory.Store{s, c.Store} {
+			if !stale[i] {
+				markCarried(st, host, session, inj.MemoryIDs, []*memory.Store{s, c.Store}[1-i])
+			}
+		}
 	}
 	return inj
 }

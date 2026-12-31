@@ -4,6 +4,7 @@ package inject
 // 사본에 있으면, 그 사본의 것으로 정정·무효 줄을 판정한다.
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -289,11 +290,18 @@ func TestPromptNews_두_곳에_있는_기억을_치우면_무효_줄을_한_번�
 }
 
 // resume is the session start of s1 again, as the host runs it.
-// A nil c is a replica that cannot be opened.
+// A nil c is a computer with no connection.
 func resume(t *testing.T, own *memory.Store, c *Cloud) Injection {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	return SessionBundles(own, c, c == nil, config.Default(), folder(here), "claude", "s1", nil)
+	return SessionBundles(own, c, false, config.Default(), folder(here), "claude", "s1", nil)
+}
+
+// resumeAway is resume of a connected computer whose replica cannot be opened.
+func resumeAway(t *testing.T, own *memory.Store) Injection {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	return SessionBundles(own, nil, true, config.Default(), folder(here), "claude", "s1", nil)
 }
 
 // twoCore is a session that started with two core memories of this computer, both moved since.
@@ -343,7 +351,7 @@ func TestSessionBundles_이_컴퓨터의_핵심이_바뀌어도_옮긴_핵심이
 func TestSessionBundles_사본을_열지_못하면_저장된_묶음을_그대로_준다(t *testing.T) {
 	own, c, a, _, saved := twoCore(t)
 	for i := range 2 {
-		got := resume(t, own, nil)
+		got := resumeAway(t, own)
 		if got.Text != saved || !slices.Contains(got.MemoryIDs, a.ID) {
 			t.Fatalf("사본 없이 %d: %q\n원래: %q", i+1, got.Text, saved)
 		}
@@ -498,5 +506,135 @@ func TestSessionBundles_연결이_없으면_없어진_기억은_전처럼_뺀다
 	}
 	if got := SessionBundle(own, config.Default(), folder(here), "claude", "s1"); !slices.Equal(got.MemoryIDs, []string{a.ID}) {
 		t.Fatalf("%v\n%s", got.MemoryIDs, got.Text)
+	}
+}
+
+// failWrites makes every write of a session bundle in s fail until the returned call.
+func failWrites(t *testing.T, s *memory.Store) func() {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		if _, err := s.DB().Exec(`CREATE TRIGGER fail_` + op + ` BEFORE ` + op + ` ON session_bundles BEGIN SELECT RAISE(ABORT, 'locked'); END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		if _, err := s.DB().Exec(`DROP TRIGGER fail_INSERT; DROP TRIGGER fail_UPDATE`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// once fails when id is not in got exactly once.
+func once(t *testing.T, label, id string, got Injection) {
+	t.Helper()
+	if strings.Count(got.Text, id) != 1 {
+		t.Fatalf("%s: %s가 %d번\n%s", label, id, strings.Count(got.Text, id), got.Text)
+	}
+}
+
+func TestSessionBundles_한쪽_묶음_쓰기가_실패해도_옮긴_핵심이_남는다(t *testing.T) {
+	for _, broken := range []string{"사본", "로컬"} {
+		t.Run(broken, func(t *testing.T) {
+			own, c, a, b, _ := twoCore(t)
+			later(own, time.Hour)
+			if _, err := c.Store.SetState(b.ID, memory.StateRemoved, "치움"); err != nil {
+				t.Fatal(err)
+			}
+			s := own
+			if broken == "사본" {
+				s = c.Store
+			}
+			restore := failWrites(t, s)
+			once(t, "실패하는 동안", a.ID, resume(t, own, &c))
+			restore()
+			for i := range 2 {
+				got := resume(t, own, &c)
+				once(t, fmt.Sprintf("풀린 뒤 %d", i+1), a.ID, got)
+				if strings.Contains(got.Text, b.ID) {
+					t.Fatalf("%s", got.Text)
+				}
+			}
+		})
+	}
+}
+
+// 사본 묶음만 써지고 끊기면 두 묶음이 같은 핵심을 든다. 다음 이어 열기에서 하나가 된다.
+func TestSessionBundles_사본만_써진_채_끊기면_다음에_한_번만_싣는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	b := pinned(t, c.Store, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	resume(t, own, &c)
+	later(own, time.Hour)
+	move(t, own, c, a.ID)
+	if _, err := c.Store.SetState(b.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	restore := failWrites(t, own)
+	resume(t, own, &c)
+	restore()
+	if _, ids, _ := c.Store.SessionBundle("claude", "s1"); !slices.Contains(ids, a.ID) {
+		t.Fatalf("준비가 어긋났습니다: 사본 묶음에 옮긴 핵심이 없습니다 %v", ids)
+	}
+	for i := range 2 {
+		once(t, fmt.Sprintf("이어 열기 %d", i+1), a.ID, resume(t, own, &c))
+	}
+}
+
+// 한 공간의 기억만 바뀌면 다른 공간의 아직 알리지 않은 핵심 바뀜은 남는다.
+func TestSessionBundles_한_공간만_바뀌어_다시_만들어도_다른_공간의_핵심_바뀜을_알린다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	down := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	gone := pinned(t, c.Store, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	resume(t, own, &c)
+	later(own, time.Hour)
+	if _, err := own.Unpin(down.ID, by("s-other", "핵심에서 내려")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Store.SetState(gone.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	// 내린 기억은 새 묶음에 핵심으로 실리지 않는다. 사본의 기억만 바뀌었으므로 로컬의 원장 자리는 그대로다.
+	resume(t, own, &c)
+	if got := askBoth(t, own, &c).Text; !strings.Contains(got, "상시 핵심 바뀜") {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 사본의 기억만 바뀌어 다시 만든 묶음에 로컬의 고친 핵심이 새 값으로 실리면, 그 바뀜은 다시 알리지 않는다.
+func TestSessionBundles_새_묶음이_싣는_다른_공간의_핵심_바뀜은_다시_알리지_않는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	edited := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+	gone := pinned(t, c.Store, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	resume(t, own, &c)
+	later(own, time.Hour)
+	body := "어떤 때에도"
+	if _, err := own.Update(memory.UpdateInput{ID: edited.ID, Body: &body, Who: by("s-other", body)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Store.SetState(gone.ID, memory.StateRemoved, "치움"); err != nil {
+		t.Fatal(err)
+	}
+	if got := resume(t, own, &c); !strings.Contains(got.Text, body) {
+		t.Fatalf("준비가 어긋났습니다: 새 값이 묶음에 없습니다\n%s", got.Text)
+	}
+	if got := askBoth(t, own, &c).Text; strings.Contains(got, "상시 핵심 바뀜") {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 이 컴퓨터의 묶음이 자리를 다 쓰면 바뀐 사본 묶음은 비운다: 남겨 두면 이어 열 때마다 다시 만든다.
+func TestCloudBundle_자리가_없으면_바뀐_사본_묶음을_비운다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	pinned(t, c.Store, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	resume(t, own, &c)
+	full := Injection{Chars: MaxSessionStartRunes}
+	cloudBundle(own, c, config.Default(), folder(here), "claude", "s1", full, bundleForm{judged: true, lapsed: true, joint: true})
+	if _, ids, ok := c.Store.SessionBundle("claude", "s1"); !ok || len(ids) != 0 {
+		t.Fatalf("%v %v", ok, ids)
 	}
 }
