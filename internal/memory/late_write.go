@@ -1018,10 +1018,18 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 		}
 		undone = append(undone, e)
 	}
+	// 되돌리는 줄이 여럿이면 뒤의 줄이 바꾸기 전의 글은 앞의 줄이 막 세운 것이다: 되돌리는 길에 지나간 글이지 밀린 남의 글이 아니다.
+	passed := map[string]bool{}
 	for _, c := range run.lines[from:] {
 		marked := len(run.marked)
-		if err := s.markLostTx(tx, c.Before.Memories, undone); err != nil {
+		was := slices.DeleteFunc(slices.Clone(c.Before.Memories), func(m Memory) bool { return passed[m.ID] })
+		if err := s.markLostTx(tx, was, undone); err != nil {
 			return err
+		}
+		if c.RevertOf != "" {
+			for _, m := range c.Before.Memories {
+				passed[m.ID] = true
+			}
 		}
 		if len(run.marked) == marked {
 			continue
