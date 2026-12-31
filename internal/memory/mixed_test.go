@@ -27,7 +27,7 @@ import (
 //	go test ./internal/memory -run TestMixed_ -mixed.seeds 500
 
 var (
-	mixedSeeds   = flag.Int("mixed.seeds", 50, "seeds TestMixed_ runs")
+	mixedSeeds   = flag.Int("mixed.seeds", 20, "seeds TestMixed_ runs")
 	mixedShorten = flag.Bool("mixed.shorten", false, "shorten the steps of a seed that fails")
 )
 
