@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -20,6 +22,7 @@ import (
 //   - account.json이 있으면 연결된 것이다. 토큰이 들어 있어 본인만 읽는다(0600). 설정 파일에는 토큰을 두지 않는다.
 //   - access.json은 서버가 마지막으로 알려 준 이 연결의 권한이다. access.unanswered는 그것을 물었다가 답을 못 받은 때다(access.go).
 //   - waiting.db는 서버로 가는 쓰기를 보내기 전에 적어 두는 목록이다(waiting.go). 보내기는 한 번에 한 프로세스만 한다(send.lock).
+//   - ahead-<번호>.db는 아직 서버에 없는 쓰기를 사본의 복사본에 미리 돌린 것이고, ahead.json이 지금 것을 가리킨다(ahead.go).
 //   - memory.db는 사본이다. 언제 지워도 다시 받는다. 로컬 기억 DB와 다른 파일이라 서로 섞이지 않는다.
 //   - 받기는 한 번에 한 프로세스만 한다(sync.lock). 연결을 바꾸는 일도 같은 잠금을 잡는다: 끊는 사이에 사본이 다시 생기지 않는다.
 
@@ -191,8 +194,13 @@ func (d Dir) Disconnect() error {
 }
 
 func (d Dir) clear() error {
+	// 만드는 중인 미리 본 파일이 지운 뒤에 남지 않게 한다. 쥐지 못하면 그냥 지운다: 남은 것은 다음에 만드는 쪽이 지운다.
+	if unlock, err := d.holdAhead(aheadWait); err == nil {
+		defer unlock()
+	}
 	var errs []error
-	for _, p := range []string{d.account(), d.accessPath(), d.quietPath(), d.oldSent(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+	for _, p := range slices.Concat([]string{d.account(), d.accessPath(), d.quietPath(), d.oldSent(), d.choice(), d.state(), d.aheadPath()},
+		d.aheadFiles(), []string{d.DB(), d.DB() + "-wal", d.DB() + "-shm"}) { // 연결을 먼저 지운다
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
@@ -215,8 +223,18 @@ type Synced struct {
 	Changes int // 받은 기억과 원장 줄
 }
 
-// Sync brings the replica up to date. A sync that another process is doing is ErrBusy after wait.
+// Sync brings the replica up to date, and with it what is read of the writes that wait (OpenView). A sync that another
+// process is doing is ErrBusy after wait.
 func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
+	did, err := d.receive(ctx, wait)
+	if err == nil {
+		_ = newSender(d).refresh(ctx) // 만들지 못하면 앞의 파일이 남고, 다음 받기나 쓰기가 다시 만든다
+	}
+	return did, err
+}
+
+// receive is Sync of the replica alone. Whether the server answered is kept for the writes of the next minute (WaitingList.away).
+func (d Dir) receive(ctx context.Context, wait time.Duration) (Synced, error) {
 	unlock, err := d.lock(wait)
 	if err != nil {
 		return Synced{}, err
@@ -230,8 +248,11 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 	tidy := time.Since(time.UnixMilli(st.Tidy)) > tidyEvery
 	did, err := d.pull(ctx, d.Client(a), tidy)
 	var listed error // 목록의 탈은 받기의 탈로 적지 않는다: 사본은 새것이다
-	if err == nil {
+	switch {
+	case err == nil:
 		listed = d.settle()
+	case did.Changes == 0 && unanswered(err) && !errors.Is(ctx.Err(), context.Canceled):
+		listed = d.keepAway()
 	}
 	st.At, st.Error = time.Now().UnixMilli(), problemOf(err)
 	if err == nil {
@@ -255,7 +276,24 @@ func (d Dir) settle() error {
 	}
 	defer w.Close()
 	_, err = w.Settle(d.position(), true)
-	return errors.Join(err, w.Prune())
+	return errors.Join(err, w.SetMeta(MetaAway, ""), w.setTime(metaReached), w.Prune())
+}
+
+// keepAway records that the server did not answer (MetaAway).
+func (d Dir) keepAway() error {
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.setTime(MetaAway)
+}
+
+// unanswered says of an error of a request that no answer of the server came: it is not one of this computer's own.
+func unanswered(err error) bool {
+	e, ok := errors.AsType[*cloudapi.Error](err)
+	return errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotServer) || errors.Is(err, ErrServer) || errors.Is(err, ErrMisdirected) ||
+		errors.Is(err, ErrTooMany) || ok && (e.Code == cloudapi.CodeNotReady || e.Code == cloudapi.CodeTooMany)
 }
 
 // oldSent is the file that kept the keys of saves before there was a list. Nothing reads it.

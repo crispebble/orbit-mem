@@ -282,14 +282,39 @@ func has(t *testing.T, path, title string) bool {
 	return slices.ContainsFunc(mustList(t, s), func(m memory.Memory) bool { return m.Title == title })
 }
 
-func TestCloudWrite_서버에_닿지_못하면_목록에만_남는다(t *testing.T) {
+// mustWait saves what cannot be sent now: it is answered as saved, and as not at the server yet.
+func mustWait(t *testing.T, tl mcpserver.Tools, in mcpserver.SaveIn) mcpserver.SaveOut {
+	t.Helper()
+	out, err := tl.Save(in)
+	if err != nil || !out.Saved || out.Memory.Title != in.Title || out.Space != mcpserver.SpaceCloud ||
+		!strings.Contains(out.Unsent, "not on the server yet") || !strings.Contains(out.Unsent, "other computers do not see it") {
+		t.Fatalf("%+v %v", out, err)
+	}
+	return out
+}
+
+// minuteLater ends the time in which a server that was out of reach is not asked again.
+func minuteLater(t *testing.T) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	w, err := cloudDir().OpenWaiting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetMeta(cloud.MetaAway, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloudWrite_서버에_닿지_못해도_저장하고_찾고_이어지면_한_번_적힌다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
 	tl, local := ai(t)
 	// 하고 나서 답이 끊기면 줄이 남고, 다시 보내 한 번만 적힌다
 	c.lose = 1
-	if _, err := tl.Save(cloudWork("답이 끊긴 사실")); err == nil || !strings.Contains(err.Error(), "stays in the list") || !strings.Contains(err.Error(), "do not save") {
-		t.Errorf("목록에 남는다고 말하지 않는다: %v", err)
+	if out := mustWait(t, tl, cloudWork("답이 끊긴 사실")); !strings.Contains(out.Unsent, "do not save or change the same thing again") {
+		t.Errorf("다시 하지 말라고 하지 않는다: %q", out.Unsent)
 	}
 	if n := len(listLines(t)); n != 1 || has(t, cloudDir().DB(), "답이 끊긴 사실") {
 		t.Errorf("줄 %d개", n)
@@ -299,18 +324,25 @@ func TestCloudWrite_서버에_닿지_못하면_목록에만_남는다(t *testing
 		t.Errorf("서버의 기억 %d개, 줄 %+v", n, listLines(t))
 	}
 	c.http.Close()
-	if _, err := tl.Save(cloudWork("못 보낸 사실")); err == nil || !strings.Contains(err.Error(), "stays in the list") {
-		t.Errorf("%v", err)
-	}
+	unsent := mustWait(t, tl, cloudWork("못 보낸 사실")).Memory.ID
 	if n := len(mustList(t, local)); n != 0 || has(t, cloudDir().DB(), "못 보낸 사실") {
 		t.Errorf("이 기기에 대신 적었다: %d개", n)
 	}
 	if got := listLines(t); len(got) != 1 || !strings.Contains(string(got[0].Request), "못 보낸 사실") {
 		t.Errorf("줄 %+v", got)
 	}
-	// 읽기는 사본으로 이어진다
-	if found, err := tl.Find(mcpserver.FindIn{Query: "끊긴 사실"}); err != nil || len(found.Items) == 0 {
-		t.Errorf("%+v %v", found, err)
+	// 못 보낸 것과 받아 둔 것을 함께 읽고, 못 보낸 것에만 표시가 있다
+	found, err := tl.Find(mcpserver.FindIn{Query: "사실"})
+	if err != nil || len(found.Items) != 2 {
+		t.Fatalf("%+v %v", found, err)
+	}
+	for _, it := range found.Items {
+		if it.Unsent != (it.ID == unsent) {
+			t.Errorf("%+v", it)
+		}
+	}
+	if got, err := tl.Get(mcpserver.GetIn{IDs: []string{unsent}}); err != nil || !got.Items[0].Unsent || got.Items[0].Title != "못 보낸 사실" {
+		t.Errorf("%+v %v", got, err)
 	}
 	// 고른 것을 읽지 못하면 어디에 둘지 모르므로 적지 않는다
 	if err := os.WriteFile(filepath.Join(string(cloudDir()), "choice.json"), []byte("{"), 0o600); err != nil {
@@ -326,9 +358,7 @@ func lostHour(t *testing.T, c *testCloud, tl mcpserver.Tools, title string) {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
 	c.lose = 1
-	if _, err := tl.Save(cloudWork(title)); err == nil {
-		t.Fatal("답이 끊기지 않았다")
-	}
+	mustWait(t, tl, cloudWork(title))
 	w, err := cloudDir().OpenWaiting()
 	if err != nil {
 		t.Fatal(err)
@@ -529,8 +559,6 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 			return "", err
 		}
 	}
-	// 여기에 없는 것: 대체한 기억을 「확인」한 뒤 그 대체를 되돌리고 세션을 되돌리는 차례. 이 컴퓨터에서는 되고 서버에서는 거절된다:
-	// memory가 늦은 되돌리기의 결과를, 사이에 다른 버전이 있으면 되돌린 앞의 버전으로 치지 않는다.
 	steps := []struct {
 		name string
 		do   func(w *world) (string, error)
@@ -580,6 +608,10 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 		{"자리로 되돌림", revert("자리를 비움")},
 		{"또 대체", save(quoted("넷째 규칙", "또 검사"), func(w *world, in *mcpserver.SaveIn) { in.Supersedes = []string{w.ids["셋째 규칙"]} })},
 		{"또 대체를 되돌림", revert("또 대체")},
+		{"대체될 규칙", save(quoted("대체될 규칙", "확인할 것"), nil)},
+		{"대체하는 규칙", save(quoted("대체하는 규칙", "확인할 새것"), func(w *world, in *mcpserver.SaveIn) { in.Supersedes = []string{w.ids["대체될 규칙"]} })},
+		{"대체한 것을 확인", update("대체하는 규칙", action("reviewed"))},
+		{"확인한 대체를 되돌림", revert("대체하는 규칙")},
 		{"없는 것을 고침", update("없는 것", func(_ *world, in *mcpserver.UpdateIn) { in.ID, in.Body = "m-000000000000", text("글") })},
 		{"없는 것을 대체", save(learned("없는 것을 대체한 사실", ""), func(_ *world, in *mcpserver.SaveIn) { in.Supersedes = []string{"m-000000000000"} })},
 		{"두 번 되돌림", revert("저장을 되돌린 것")},
@@ -711,7 +743,6 @@ func TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다(t *tes
 		}
 		return out
 	}
-	const known = "the memory changed again after the change to revert"
 	same := 0
 	for seed := range *alikeSeeds {
 		want, got := run(seed, false), run(seed, true)
@@ -719,12 +750,6 @@ func TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다(t *tes
 			if got[i] == want[i] {
 				same++
 				continue
-			}
-			// 알려진 차이: memory는 늦은 되돌리기가 남긴 버전을, 사이에 다른 버전이 있으면 되돌린 앞의 버전으로 치지 않아
-			// (standInsTx) 이 컴퓨터에서 되는 되돌리기를 거절한다. 그 뒤는 두 쪽이 달라 견줄 수 없다.
-			if !strings.Contains(want[i], known) && strings.Contains(got[i], known) {
-				t.Logf("씨앗 %d: %d번째 되돌리기가 서버에서만 거절됐다", seed, i)
-				break
 			}
 			t.Errorf("씨앗 %d: 서버로 간 쓰기가 다르다\n앞: %s\n이 컴퓨터: %s\n서버: %s", seed, want[max(i-1, 0)], want[i], got[i])
 			break

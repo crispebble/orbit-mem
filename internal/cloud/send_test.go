@@ -146,6 +146,26 @@ func (s *sending) write(in mcpserver.Sending) (mcpserver.SaveOut, error) {
 	return out, err
 }
 
+// waits is write of what cannot be sent now: it is answered as done here and not at the server yet.
+func (s *sending) waits(in mcpserver.Sending) mcpserver.SaveOut {
+	s.t.Helper()
+	out, err := s.write(in)
+	if err != nil || out.Unsent == "" {
+		s.t.Fatalf("아직 올리지 않았다는 답이 아니다: %+v %v", out, err)
+	}
+	return out
+}
+
+// later lets the minute pass in which the tools do not ask a server that was out of reach.
+func (s *sending) later() { s.now = s.now.Add(2 * time.Minute) }
+
+func shortAway(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := awayFor
+	awayFor = d
+	t.Cleanup(func() { awayFor = was })
+}
+
 // queue puts a write in the list and leaves it there.
 func (s *sending) queue(in mcpserver.Sending) Queued {
 	s.t.Helper()
@@ -153,7 +173,10 @@ func (s *sending) queue(in mcpserver.Sending) Queued {
 	w, err := x.open()
 	must(s.t, err)
 	defer w.Close()
-	q, err := x.queued(s.t.Context(), s.a, in)
+	replica, at, err := x.replica(s.t.Context())
+	must(s.t, err)
+	defer replica.Close()
+	q, _, err := x.lineOf(s.a, in, replica, at)
 	must(s.t, err)
 	added, err := w.Add(q, 10)
 	must(s.t, err)
@@ -190,7 +213,7 @@ func (s *sending) away() bool {
 	w, err := s.d.OpenWaiting()
 	must(s.t, err)
 	defer w.Close()
-	at, err := w.awayAt()
+	at, err := w.time(MetaAway)
 	must(s.t, err)
 	return at != 0
 }
@@ -221,6 +244,19 @@ func titles(t *testing.T, path string) (out []string) {
 }
 
 func (s *sending) server() string { return s.dir + "/spaces/" + s.user.Space + "/memory.db" }
+
+// there is a memory as the server has it, with how many open marks of split texts it has.
+func (s *sending) there(id string) (memory.Memory, int) {
+	s.t.Helper()
+	st, _, err := memory.OpenRead(s.server())
+	must(s.t, err)
+	defer st.Close()
+	m, err := st.Get(id)
+	must(s.t, err)
+	splits, err := st.OpenSplits([]string{id})
+	must(s.t, err)
+	return m, len(splits[id])
+}
 
 // once fails unless the titles are the memories of the server and of the replica, and the list is empty.
 func (s *sending) once(want ...string) {
@@ -353,10 +389,7 @@ func TestSend_답을_잃은_쓰기는_목록에_남고_다시_보내도_하나�
 		serve(httptest.NewRecorder())
 		panic(http.ErrAbortHandler)
 	})
-	_, err := s.write(saving("답이 끊긴 사실", ""))
-	if !errors.Is(err, ErrQueued) {
-		t.Errorf("%v", err)
-	}
+	s.waits(saving("답이 끊긴 사실", ""))
 	if n := len(titles(t, s.server())); n != 1 || len(s.list(StateWaiting)) != 1 || !s.away() {
 		t.Errorf("서버 %d, 줄 %+v, 끊김 %v", n, s.list(), s.away())
 	}
@@ -376,7 +409,7 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		refused bool // 뒤에서 보낸 줄이 거절된다
 		away    bool
 	}
-	away := want{ErrQueued, true, false, true}
+	away := want{nil, true, false, true}
 	for name, x := range map[string]struct {
 		status       int
 		header, body string
@@ -408,14 +441,14 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
 			s.says(x.status, x.header, x.body)
-			_, err := s.write(saving("바로 보낸 사실", ""))
-			if err == nil || x.want.err != nil && !errors.Is(err, x.want.err) {
-				t.Errorf("%v, 바랐던 것 %v", err, x.want.err)
+			out, err := s.write(saving("바로 보낸 사실", ""))
+			if x.want.kept != (err == nil) || x.want.kept != (out.Unsent != "") || x.want.err != nil && !errors.Is(err, x.want.err) {
+				t.Errorf("%v %q, 바랐던 것 %v", err, out.Unsent, x.want.err)
 			}
-			if errors.Is(err, ErrQueued) != x.want.kept {
-				t.Errorf("목록에 남는다는 말: %v", err)
+			if x.want.kept && (out.Memory.Title != "바로 보낸 사실" || out.ChangeID == "") {
+				t.Errorf("이 컴퓨터에서 된 것이 답에 없다: %+v", out)
 			}
-			if x.want.err == nil && !strings.Contains(err.Error(), "까닭") {
+			if !x.want.kept && x.want.err == nil && !strings.Contains(err.Error(), "까닭") {
 				t.Errorf("까닭이 없다: %v", err)
 			}
 			if got := len(s.list()) == 1; got != x.want.kept {
@@ -453,12 +486,10 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 	}
 }
 
-func TestSend_이어지지_않으면_줄을_남기고_먼저_저장하지_않는다(t *testing.T) {
+func TestSend_이어지지_않으면_줄을_남기고_저장했다고_답한다(t *testing.T) {
 	s := newSending(t)
 	s.http.Close()
-	if _, err := s.write(saving("끊긴 사이의 사실", "")); !errors.Is(err, ErrQueued) || errors.Is(err, ErrNotSent) {
-		t.Errorf("%v", err)
-	}
+	s.waits(saving("끊긴 사이의 사실", ""))
 	if len(s.list(StateWaiting)) != 1 || !s.away() {
 		t.Errorf("%+v %v", s.list(), s.away())
 	}
@@ -467,10 +498,9 @@ func TestSend_이어지지_않으면_줄을_남기고_먼저_저장하지_않는
 func TestSend_연결을_해제한_뒤에도_앞서_해_본_줄은_남는다(t *testing.T) {
 	s := newSending(t)
 	s.says(500, "", "")
-	if _, err := s.write(saving("해 본 사실", "k-caller")); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
+	s.waits(saving("해 본 사실", "k-caller"))
 	s.ask(nil)
+	s.later()
 	must(t, s.accounts.Revoke(s.user.ID, s.a.Device))
 	if _, err := s.write(saving("해 본 사실", "k-caller")); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("%v", err)
@@ -488,13 +518,12 @@ func TestSend_읽기_전용이라는_답은_닿은_적_없는_줄만_지운다(t
 		serve(httptest.NewRecorder())
 		panic(http.ErrAbortHandler)
 	})
-	if _, err := s.write(saving("닿은 사실", "k-1")); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
+	s.waits(saving("닿은 사실", "k-1"))
 	if err := sp.Sent("k-1"); !errors.Is(err, ErrUnsure) {
 		t.Errorf("기다리는 키: %v", err)
 	}
 	s.ask(nil)
+	s.later()
 	must(t, s.accounts.SetAccess(s.user.ID, s.a.Device, server.AccessRead))
 	if _, err := s.write(saving("닿은 사실", "k-1")); errors.Is(err, mcpserver.ErrReadOnly) || !errors.Is(err, ErrUnsure) {
 		t.Errorf("닿았을 수 있는 저장: %v", err)
@@ -531,7 +560,7 @@ func TestSend_다른_프로세스가_보내다_꺼진_줄은_읽기_전용이_�
 		_, _ = x.drain(t.Context(), w, s.a.Device, nil)
 	}()
 	must(t, s.accounts.SetAccess(s.user.ID, s.a.Device, server.AccessRead))
-	if _, err := s.sender().finish(t.Context(), w, q); errors.Is(err, mcpserver.ErrReadOnly) || !errors.Is(err, ErrUnsure) {
+	if _, err := s.sender().finish(t.Context(), w, s.a, q, false); errors.Is(err, mcpserver.ErrReadOnly) || !errors.Is(err, ErrUnsure) {
 		t.Errorf("이 기기에 또 적게 한다: %v", err)
 	}
 	if n := len(s.list(StateWaiting)); n != 1 {
@@ -558,11 +587,12 @@ func TestSend_같은_키는_한_번만_적히고_다른_인자는_충돌이다(t
 		t.Errorf("서버가 가진 키: %v", err)
 	}
 	s.once("키가 있는 사실")
-	// 서버에 물을 수 없으면 있다고만 답하고, 또 적지 않는다
+	// 서버에 물을 수 없으면 이 컴퓨터가 아는 것으로 답하고, 또 적지 않는다
 	s.http.Close()
-	if _, err := s.write(saving("키가 있는 사실", "k-1")); !errors.Is(err, ErrSavedThere) {
-		t.Errorf("%v", err)
+	if again, err := s.write(saving("키가 있는 사실", "k-1")); err != nil || again.Memory.ID != first.Memory.ID || again.Unsent != "" {
+		t.Errorf("%+v %v", again, err)
 	}
+	s.once("키가 있는 사실")
 }
 
 func TestSend_답을_잃은_키로_다시_저장하면_그_줄의_답을_준다(t *testing.T) {
@@ -571,17 +601,19 @@ func TestSend_답을_잃은_키로_다시_저장하면_그_줄의_답을_준다(
 		serve(httptest.NewRecorder())
 		panic(http.ErrAbortHandler)
 	})
+	first := s.waits(saving("키가 있는 사실", "k-1"))
 	for range 2 {
-		if _, err := s.write(saving("키가 있는 사실", "k-1")); !errors.Is(err, ErrQueued) {
-			t.Fatal(err)
+		if again := s.waits(saving("키가 있는 사실", "k-1")); again.Memory.ID != first.Memory.ID {
+			t.Errorf("다른 기억이 됐다: %+v", again)
 		}
+		s.later()
 	}
 	if _, err := s.write(saving("다른 사실", "k-1")); !errors.Is(err, memory.ErrIdempotencyConflict) {
 		t.Errorf("%v", err)
 	}
 	s.ask(nil)
 	out, err := s.write(saving("키가 있는 사실", "k-1"))
-	if err != nil || out.Memory.Title != "키가 있는 사실" {
+	if err != nil || out.Memory.Title != "키가 있는 사실" || out.Memory.ID != first.Memory.ID || out.Unsent != "" {
 		t.Errorf("%+v %v", out, err)
 	}
 	s.once("키가 있는 사실")
@@ -610,7 +642,7 @@ func TestSend_둘이_함께_보내도_줄마다_한_번만_나간다(t *testing.
 	}
 	wg.Wait()
 	for _, err := range mine {
-		if err != nil && !errors.Is(err, ErrQueued) {
+		if err != nil {
 			t.Error(err)
 		}
 	}
@@ -696,13 +728,10 @@ func TestSend_자리가_없다는_답은_누가_들었든_바로_쓴_줄을_지�
 func TestSend_앞의_답을_잃은_줄은_자리가_없다는_답에도_남는다(t *testing.T) {
 	s := newSending(t)
 	s.says(502, "", "")
-	if _, err := s.write(saving("해 본 사실", "k-1")); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
+	s.waits(saving("해 본 사실", "k-1"))
+	s.later()
 	s.only("해 본 사실", 200, noRoom)
-	if _, err := s.write(saving("해 본 사실", "k-1")); !errors.Is(err, ErrQueued) {
-		t.Errorf("%v", err)
-	}
+	s.waits(saving("해 본 사실", "k-1"))
 	if n := len(s.list(StateWaiting)); n != 1 {
 		t.Errorf("줄 %d개", n)
 	}
@@ -736,9 +765,7 @@ func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니�
 				s.queue(saving(x.title, ""))
 			}
 			s.only("나쁜 줄", 500, "")
-			if _, err := s.write(saving("나쁜 줄", "")); !errors.Is(err, ErrQueued) {
-				t.Fatal(err)
-			}
+			s.waits(saving("나쁜 줄", ""))
 			if s.away() != x.away {
 				t.Errorf("끊김 %v", s.away())
 			}
@@ -869,44 +896,29 @@ func TestDrain_받지_않는_줄이_많으면_나누어_보낸다(t *testing.T) 
 	}
 }
 
-// 뒤에서 보낸 쓰기가 「그새 바뀌었다」는 답을 받으면 들을 사람이 없다: 버리지 않고 남겨 둔다. 겹치지 않는 줄은 간다.
-func TestDrain_그새_바뀐_기억의_줄은_거절하지_않고_남긴다(t *testing.T) {
+// 줄을 채워 다시 보내도 서버가 「본 것과 다르다」고만 하면 들을 사람이 없다: 바로 버리지 않고 남겨 두며, 겹치지 않는 줄은 간다. 하루 넘게
+// 그러면 거절해 그 뒤에 선 줄이 영영 막히지 않게 한다.
+func TestDrain_늘_본_것과_다르다는_줄은_남겼다가_하루_뒤에_거절한다(t *testing.T) {
 	s := newSending(t)
 	was, err := s.write(saving("기억", ""))
 	must(t, err)
-	s.says(502, "", "")
-	if _, err := s.write(rewriting(was.Memory.ID, "새 본문")); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
-	if _, err := s.write(mcpserver.Sending{Name: "memory_update", Args: mcpserver.UpdateIn{ID: was.Memory.ID, Tags: &[]string{"꼬리표"}}}); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
-	s.ask(nil)
-	tagged := func(when string) {
-		t.Helper()
+	bad := s.queue(rewriting(was.Memory.ID, "막힌 글"))
+	behind := s.queue(rewriting(was.Memory.ID, "뒤의 글"))
+	s.only("막힌 글", 200, `{"outcome":"unseen"}`)
+	for hour := 0; hour <= 24; hour += 8 {
+		s.queue(saving(fmt.Sprint("다른 사실 ", hour), ""))
 		s.drain()
-		if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || !strings.Contains(string(got[0].Request), "꼬리표") || got[0].FailingSince != 0 {
-			t.Errorf("%s: %+v", when, got)
+		if got := s.list(); hour < 24 && (len(got) != 2 || got[0].State != StateWaiting || len(s.notices()) != 0) {
+			t.Fatalf("%d시간: %+v", hour, got)
 		}
-		if len(s.notices()) != 0 || s.away() {
-			t.Errorf("%s: 거절했다고 알리거나 끊겼다고 적었다", when)
-		}
+		s.now = s.now.Add(8 * time.Hour)
 	}
-	tagged("이어진 뒤")
-	for day := range 3 { // 다른 줄이 가도 하루가 지났다고 거절하지 않는다
-		s.now = s.now.Add(30 * time.Hour)
-		s.queue(saving(fmt.Sprint("다른 사실 ", day), ""))
-		tagged(fmt.Sprint(day))
+	if got := s.list(StateRefused); len(got) != 1 || got[0].Seq != bad.Seq || len(s.notices()) != 1 || s.away() {
+		t.Errorf("%+v", got)
 	}
-	if n := len(titles(t, s.server())); n != 4 {
-		t.Errorf("서버의 기억 %d개", n)
-	}
-	// 겹치는 줄은 그 줄을 기다린다
-	if _, err := s.write(rewriting(was.Memory.ID, "그 뒤의 글")); !errors.Is(err, ErrQueued) {
-		t.Errorf("%v", err)
-	}
-	if n := len(s.list(StateWaiting)); n != 2 {
-		t.Errorf("줄 %d개", n)
+	s.drain()
+	if got := s.list(StateWaiting); len(got) != 0 {
+		t.Errorf("뒤의 줄 %d이 남았다: %+v", behind.Seq, got)
 	}
 }
 
@@ -920,9 +932,7 @@ func TestSend_앞줄이_막혀_있으면_같은_기억의_쓰기도_기다린다
 	s.queue(rewriting(was.Memory.ID, "앞의 글"))
 	s.only("앞의 글", 500, broken)
 	s.got = nil
-	if _, err := s.write(rewriting(was.Memory.ID, "뒤의 글")); !errors.Is(err, ErrQueued) {
-		t.Errorf("%v", err)
-	}
+	s.waits(rewriting(was.Memory.ID, "뒤의 글"))
 	if len(s.got) != 1 || len(s.list(StateWaiting)) != 2 {
 		t.Errorf("%d번 나갔고 줄 %+v", len(s.got), s.list())
 	}
@@ -931,9 +941,9 @@ func TestSend_앞줄이_막혀_있으면_같은_기억의_쓰기도_기다린다
 	}
 	s.ask(nil)
 	s.drain()
-	// 앞줄은 가고, 그 앞의 모습을 보고 쓴 뒤의 줄은 버리지 않는다
-	if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || !strings.Contains(string(got[0].Request), "뒤의 글") || got[0].Unsure {
-		t.Errorf("남은 줄 %+v", got)
+	s.once("상관없는 사실", "함께 고치는 사실")
+	if m, splits := s.there(was.Memory.ID); m.Body != "뒤의 글" || splits != 0 {
+		t.Errorf("%q, 갈라짐 %d", m.Body, splits)
 	}
 }
 
@@ -1023,9 +1033,7 @@ func TestSend_늘_늦게_답하는_서버에도_뒤에서_보내면_다_나간�
 	want := []string{"늦은 사실 0", "늦은 사실 1"}
 	for _, title := range want {
 		begin := time.Now()
-		if _, err := s.write(saving(title, "")); !errors.Is(err, ErrQueued) {
-			t.Errorf("%v", err)
-		}
+		s.waits(saving(title, ""))
 		if took := time.Since(begin); took > 2*time.Second {
 			t.Errorf("도구가 %s 기다렸다", took)
 		}
@@ -1041,9 +1049,7 @@ func TestSend_다른_프로세스가_보내는_중이면_정한_시간만_기다
 	shortSend(t, 200*time.Millisecond, time.Second)
 	s := newSending(t)
 	if _, err := s.d.sending(0, func() error {
-		if _, err := s.write(saving("기다린 사실", "")); !errors.Is(err, ErrQueued) {
-			t.Errorf("%v", err)
-		}
+		s.waits(saving("기다린 사실", ""))
 		if _, err := s.d.Drain(t.Context(), 0); !errors.Is(err, ErrBusy) {
 			t.Errorf("%v", err)
 		}
@@ -1140,7 +1146,8 @@ func TestSend_자리를_모르는_답은_다시_보내_알아낸다(t *testing.T
 	s.once("자리를 모르는 사실")
 }
 
-func TestSend_그새_바뀐_기억은_고치지_않고_다시_읽게_한다(t *testing.T) {
+// 사본에 아직 없는 남의 글은 본 적이 없는 글이다. 새 글이 현재값이 되어도 표시를 남기고, 이력에서 읽을 수 있다.
+func TestSend_그새_바뀐_기억을_고치면_남의_글에_표시를_남긴다(t *testing.T) {
 	s := newSending(t)
 	was, err := s.write(saving("함께 고치는 사실", ""))
 	must(t, err)
@@ -1151,20 +1158,15 @@ func TestSend_그새_바뀐_기억은_고치지_않고_다시_읽게_한다(t *t
 		t.Fatal(err)
 	}
 	st.Close()
-	if _, err := s.write(rewriting(was.Memory.ID, "내 글")); !errors.Is(err, ErrChangedThere) {
-		t.Errorf("%v", err)
+	if out, err := s.write(rewriting(was.Memory.ID, "내 글")); err != nil || out.Unsent != "" {
+		t.Errorf("%+v %v", out, err)
 	}
-	if len(s.list()) != 0 || len(s.notices()) != 0 {
-		t.Errorf("%+v", s.list())
+	s.once("함께 고치는 사실")
+	if m, splits := s.there(was.Memory.ID); m.Body != "내 글" || splits != 1 {
+		t.Errorf("%q, 갈라짐 %d", m.Body, splits)
 	}
-	r, _, err := memory.OpenRead(s.d.DB())
-	must(t, err)
-	defer r.Close()
-	if m, err := r.Get(was.Memory.ID); err != nil || m.Body != body {
-		t.Errorf("다시 읽어도 옛 글이다: %q %v", m.Body, err)
-	}
-	if _, err := s.write(rewriting(was.Memory.ID, "내 글")); err != nil {
-		t.Errorf("다시 읽고 고침: %v", err)
+	if _, err := s.write(rewriting(was.Memory.ID, "다시 쓴 글")); err != nil {
+		t.Errorf("그 뒤의 고침: %v", err)
 	}
 }
 
@@ -1184,9 +1186,7 @@ func TestSend_읽은_버전은_이_컴퓨터가_견주고_보내지_않는다(t 
 		t.Errorf("어긋났는데 보냈다: %v %+v", s.got, s.list())
 	}
 	s.says(502, "", "")
-	if _, err := s.write(edit("끊긴 동안의 글", was.Memory.Version)); !errors.Is(err, ErrQueued) {
-		t.Fatal(err)
-	}
+	s.waits(edit("끊긴 동안의 글", was.Memory.Version))
 	// 그새 서버의 번호가 올랐지만 글은 이 컴퓨터가 본 그대로다
 	st, err := memory.Open(s.server())
 	must(t, err)
@@ -1296,7 +1296,9 @@ func TestSend_보낼_줄은_다루는_기억과_주인을_적는다(t *testing.T
 	q = s.queue(mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Change: left.ChangeID}})
 	check("자리에 다른 기억이 있는 되돌리기", q, "", []string{left.Memory.ID, took.Memory.ID}, left.Memory.ID, took.Memory.ID, left.ChangeID)
 	q = s.queue(mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Session: "s-none"}})
-	check("세션 되돌리기", q, "", nil, TouchesAll)
+	if check("세션 되돌리기", q, "", nil); !slices.Equal(q.Touches, []string{q.Op}) {
+		t.Errorf("무엇을 되돌리는지 모르는데 다룬다고 적었다: %v", q.Touches)
+	}
 }
 
 func TestSend_남은_sent_json은_지운다(t *testing.T) {

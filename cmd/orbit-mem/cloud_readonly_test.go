@@ -213,10 +213,7 @@ func TestCloudReadOnly_답을_못_받은_뒤의_거절은_줄을_지우지_않�
 		}
 		serve.ServeHTTP(w, r)
 	})
-	_, err := tl.Save(cloudWork("답이 끊긴 사실"))
-	if err == nil || !strings.Contains(err.Error(), "stays in the list") {
-		t.Errorf("%v", err)
-	}
+	mustWait(t, tl, cloudWork("답이 끊긴 사실"))
 	runOK(t, "", "cloud", "sync")
 	if n := len(mustList(t, local)); n != 0 || len(c.memories(t)) != 1 || len(listLines(t)) != 1 {
 		t.Errorf("이 기기에 %d개, 줄 %+v", n, listLines(t))
@@ -455,13 +452,20 @@ func TestCloudReadOnly_답을_못_받은_키는_다시_불러도_이_기기에_�
 				}
 			}
 			unsure := func(when string) { t.Helper(); refused(when, "check with memory_find") }
-			refused("처음", "stays in the list")
-			unsure("모르고 다시")
-			if lose == 1 { // 서버가 답했으니 확인할 수 있게 사본을 받아 둔다
+			first := mustWait(t, tl, in)
+			if again := mustWait(t, tl, in); again.Memory.ID != first.Memory.ID || len(localMemories(t, local)) != 0 {
+				t.Errorf("바로 다시: %+v", again)
+			}
+			minuteLater(t)
+			if lose == 1 {
+				unsure("모르고 다시")
+				// 서버가 답했으니 확인할 수 있게 사본을 받아 둔다
 				if found, err := tl.Find(mcpserver.FindIn{Query: "답이 끊긴 사실"}); err != nil || len(found.Items) != 1 {
 					t.Errorf("%+v %v", found, err)
 				}
 			} else {
+				mustWait(t, tl, in)
+				minuteLater(t)
 				c.setAccess(t, server.AccessRead)
 				unsure("읽기 전용이 된 뒤")
 			}

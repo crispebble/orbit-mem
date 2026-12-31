@@ -47,13 +47,12 @@ const (
 	StateDone    = "done"    // over: kept while its answer is read and its key is remembered
 )
 
-// TouchesAll in Queued.Touches makes a line overlap every other line of a tool, as the revert of a whole session does.
-const TouchesAll = "*"
-
 // Keys of Meta.
 const (
 	MetaAway  = "away_at" // when the server was last found to be out of reach (Unix ms); none once it answers
 	MetaEarly = "early"   // split flags that bring the next cleanup forward
+
+	metaReached = "reached_at" // 받기가 마지막으로 끝까지 된 때: 서버가 살아 있었다
 )
 
 // The bounds of what may wait.
@@ -91,6 +90,7 @@ CREATE TABLE writes (
   request TEXT, person INTEGER, made_at INTEGER,
   at_epoch TEXT, at_seq INTEGER,
   seen TEXT, mine TEXT, splits TEXT,
+  undoes TEXT, -- 되돌리기가 이 컴퓨터에서 되돌린 원장 줄
   touches TEXT,
   key_hash TEXT, args_hash TEXT,
   state TEXT NOT NULL,
@@ -120,9 +120,12 @@ type Queued struct {
 	// request has none. Strip deletes the line of a deleted subject.
 	Subject string
 	// Turn grows when the list itself changes the line: a turn-down, Retry or Strip. Replayed wants the one it was read with.
-	Turn    int
-	Splits  []string
-	Touches []string // ids of the memories and changes the write deals with, or TouchesAll
+	Turn   int
+	Splits []string
+	// Undoes are the ledger lines a revert undid on the device (memory.Late.Undone): it undoes these and no others at the
+	// server.
+	Undoes  []string
+	Touches []string // ids of the memories and changes the write deals with
 	// Key is the caller's idempotency key. Only Add reads it: the list keeps KeyHash, never the key.
 	Key, KeyHash, ArgsHash string
 
@@ -154,6 +157,8 @@ type Replay struct {
 	At   memory.Position // where the replica is now
 	Seen map[string]memory.Basis
 	Mine map[string]memory.Content
+	// Undoes is Queued.Undoes.
+	Undoes []string
 	// Subject, when not empty, is the memory the write turned out to be merged into.
 	Subject string
 	Touches []string
@@ -286,9 +291,9 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 			return ErrWaitingFull
 		}
 		res, err := tx.Exec(`INSERT INTO writes (subject, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine,
-			splits, touches, key_hash, args_hash, state, answer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			splits, undoes, touches, key_hash, args_hash, state, answer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			text(q.Subject), q.Op, text(q.Memory), q.Device, q.Kind, text(string(q.Request)), q.Person, q.MadeAt, q.At.Epoch, q.At.Seq, seen, mine,
-			column(q.Splits), column(q.Touches), text(q.KeyHash), text(q.ArgsHash), q.State, text(string(q.Answer)))
+			column(q.Splits), column(q.Undoes), column(q.Touches), text(q.KeyHash), text(q.ArgsHash), q.State, text(string(q.Answer)))
 		if err != nil {
 			return err
 		}
@@ -366,10 +371,9 @@ type turnOf struct {
 	touches    []string
 }
 
-// overlaps says whether the lines may not change places: they share an id, or one of them touches everything.
+// overlaps says whether the lines may not change places: they share an id.
 func (t turnOf) overlaps(o turnOf) bool {
-	return slices.Contains(t.touches, TouchesAll) || slices.Contains(o.touches, TouchesAll) ||
-		slices.ContainsFunc(t.touches, func(id string) bool { return slices.Contains(o.touches, id) })
+	return slices.ContainsFunc(t.touches, func(id string) bool { return slices.Contains(o.touches, id) })
 }
 
 // waitingTx are the waiting lines of the connection device in the order they were written: those of a tool, and the numbers
@@ -409,14 +413,12 @@ func beforeAnd(tools []turnOf, seq int64) (out []turnOf) {
 
 // pickOf is the number of the line Next gives, 0 when there is none.
 func pickOf(tools []turnOf, learn, held []int64) (seq int64) {
-	ahead, all, tried := map[string]bool{}, false, int64(0)
-	for i, t := range tools {
-		whole := slices.Contains(t.touches, TouchesAll)
-		behind := all || whole && i > 0 || slices.ContainsFunc(t.touches, func(id string) bool { return ahead[id] })
+	ahead, tried := map[string]bool{}, int64(0)
+	for _, t := range tools {
+		behind := slices.ContainsFunc(t.touches, func(id string) bool { return ahead[id] })
 		if !behind && !slices.Contains(held, t.seq) && (seq == 0 || t.tried < tried) {
 			seq, tried = t.seq, t.tried
 		}
-		all = all || whole
 		for _, id := range t.touches {
 			ahead[id] = true
 		}
@@ -457,13 +459,7 @@ func (w *WaitingList) MarkSent(seq int64, through memory.Position, answer json.R
 }
 
 // TakenAt is when the server last took a line (MarkSent), 0 when it never did.
-func (w *WaitingList) TakenAt() (int64, error) {
-	v, err := w.Meta(metaTaken)
-	if err != nil || v == "" {
-		return 0, err
-	}
-	return strconv.ParseInt(v, 10, 64)
-}
+func (w *WaitingList) TakenAt() (int64, error) { return w.time(metaTaken) }
 
 // Finish ends the line seq: the write is on the server and in the replica. With an answer the line keeps it and its text
 // for a while, for whoever asked for the write. With none the line goes, or keeps only the hashes of its key.
@@ -516,7 +512,7 @@ func (w *WaitingList) end(tx *sql.Tx, q Queued, answer json.RawMessage) error {
 		_, err = tx.Exec(`UPDATE writes SET state=?, answer=?, ended_at=? WHERE seq=?`, StateDone, string(answer), q.EndedAt, q.Seq)
 	case q.KeyHash != "":
 		_, err = tx.Exec(`UPDATE writes SET state=?, request=NULL, seen=NULL, mine=NULL, splits=NULL,
-			touches=NULL, why=NULL, answer=NULL, ended_at=? WHERE seq=?`, StateDone, q.EndedAt, q.Seq)
+			undoes=NULL, touches=NULL, why=NULL, answer=NULL, ended_at=? WHERE seq=?`, StateDone, q.EndedAt, q.Seq)
 	default:
 		_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
 	}
@@ -564,10 +560,10 @@ func (w *WaitingList) Tried(seq int64, why string, failing bool) error {
 }
 
 // NotDone records that the server answered a send of the waiting line q and did not write it, for why, and that q stays. q is
-// as it was before that send (Trying): the answer says nothing of an earlier send that got none.
-func (w *WaitingList) NotDone(q Queued, why string) error {
-	return changed(w.db.Exec(`UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?, failing_since=NULL,
-		unsure=CASE WHEN ? THEN 1 END WHERE seq=? AND state=?`, w.now(), why, q.Unsure, q.Seq, StateWaiting))
+// as it was before that send (Trying): the answer says nothing of an earlier send that got none. failing is as in Tried.
+func (w *WaitingList) NotDone(q Queued, why string, failing bool) error {
+	return changed(w.db.Exec(`UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?, failing_since=CASE WHEN ? THEN ifnull(failing_since, ?) END,
+		unsure=CASE WHEN ? THEN 1 END WHERE seq=? AND state=?`, w.now(), why, failing, w.now(), q.Unsure, q.Seq, StateWaiting))
 }
 
 // failsAlone says of the waiting line seq that the server took another line after its last send: FailingSince keeps when that
@@ -669,10 +665,21 @@ func (w *WaitingList) orphan(tx *sql.Tx, q Queued, made []string, why string, lo
 	return refused, nil
 }
 
-// dealsWith says whether l can only be done once one of made is there. A line that reverts a session (TouchesAll) can be
-// done with what there is of the session.
+// dealsWith says whether l can only be done once one of made is there. The revert of a session can be done with what there is
+// of the session.
 func dealsWith(l Queued, made []string) bool {
-	return !slices.Contains(l.Touches, TouchesAll) && slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) })
+	return slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) }) && !l.revertsSession()
+}
+
+// revertsSession says whether the line is the revert of a whole session.
+func (q Queued) revertsSession() bool {
+	var call struct {
+		Name string `json:"name"`
+		Args struct {
+			Session string `json:"session"`
+		} `json:"args"`
+	}
+	return json.Unmarshal(q.Request, &call) == nil && call.Name == "memory_revert" && call.Args.Session != ""
 }
 
 // Retry makes the refused lines of the connection device waiting again, and says how many. A refused line stays
@@ -716,7 +723,7 @@ func (w *WaitingList) Retry(device string) (n int, err error) {
 	return n, nil
 }
 
-// Replayed records what running the waiting line seq again gave: Mine, further Touches and, when given, Answer and
+// Replayed records what running the waiting line seq again gave: Mine, Undoes, further Touches and, when given, Answer and
 // Subject. It is ErrTurned, with nothing written, when the line was refused, sent again or stripped since it was read.
 // Its Seen only grows, by the memories it did not have, and only while the replica is where it was when the line was
 // written: after that, what the device has now is not what the writer saw.
@@ -758,8 +765,8 @@ func (w *WaitingList) Replayed(seq int64, r Replay) error {
 		if r.Answer != nil {
 			q.Answer = r.Answer
 		}
-		_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, touches=?, answer=?, subject=? WHERE seq=?`,
-			column(q.Seen), column(r.Mine), column(q.Touches), text(string(q.Answer)), text(q.Subject), seq)
+		_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, undoes=?, touches=?, answer=?, subject=? WHERE seq=?`,
+			column(q.Seen), column(r.Mine), column(r.Undoes), column(q.Touches), text(string(q.Answer)), text(q.Subject), seq)
 		return err
 	})
 }
@@ -1082,6 +1089,46 @@ func (w *WaitingList) has(device string, states ...string) (some bool, err error
 	return some, err
 }
 
+// before are the waiting lines that must go before the waiting line q, in their order.
+func (w *WaitingList) before(q Queued) ([]Queued, error) {
+	lines, err := w.List(q.Device, StateWaiting)
+	if err != nil {
+		return nil, err
+	}
+	var tools []turnOf
+	for _, l := range lines {
+		if l.Kind == KindTool {
+			tools = append(tools, turnOf{seq: l.Seq, touches: l.Touches})
+		}
+	}
+	first := beforeAnd(tools, q.Seq)
+	return slices.DeleteFunc(lines, func(l Queued) bool {
+		return l.Seq == q.Seq || !slices.ContainsFunc(first, func(t turnOf) bool { return t.seq == l.Seq })
+	}), nil
+}
+
+// unheld says whether the connection device has writes of a tool that the replica does not hold yet.
+func (w *WaitingList) unheld(device string) (some bool, err error) {
+	err = w.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM writes WHERE device=? AND kind=? AND state IN (?,?))`,
+		device, KindTool, StateWaiting, StateSent).Scan(&some)
+	return some, err
+}
+
+// time is the time (Unix ms) kept under key, 0 when there is none.
+func (w *WaitingList) time(key string) (int64, error) {
+	v, err := w.Meta(key)
+	if err != nil || v == "" {
+		return 0, err
+	}
+	at, _ := strconv.ParseInt(v, 10, 64)
+	return at, nil
+}
+
+// setTime keeps now under key.
+func (w *WaitingList) setTime(key string) error {
+	return w.SetMeta(key, strconv.FormatInt(w.now(), 10))
+}
+
 // Prune deletes what is too old: refused lines, the answers and text of done ones, keys and told notices. Add and Retry do it too.
 func (w *WaitingList) Prune() error { return w.write(w.prune) }
 
@@ -1114,7 +1161,7 @@ type querier interface {
 
 // lines reads the rows of writes that tail picks.
 func lines(q querier, tail string, args ...any) ([]Queued, error) {
-	rows, err := q.Query(`SELECT subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits,
+	rows, err := q.Query(`SELECT subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits, undoes,
 		touches, key_hash, args_hash, state, epoch, through, tries, tried_at, failing_since, why, answer, ended_at,
 		lost IS NOT NULL, unsure IS NOT NULL FROM writes `+tail, args...)
 	if err != nil {
@@ -1124,11 +1171,11 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 	var out []Queued
 	for rows.Next() {
 		var l Queued
-		var subject, mem, request, atEpoch, seen, mine, splits, touches, keyHashed, argsHash, epoch, why, answer sql.NullString
+		var subject, mem, request, atEpoch, seen, mine, splits, undoes, touches, keyHashed, argsHash, epoch, why, answer sql.NullString
 		var madeAt, atSeq, through, tries, triedAt, failing, ended sql.NullInt64
 		var person sql.NullBool
 		if err := rows.Scan(&subject, &l.Turn, &l.Seq, &l.Op, &mem, &l.Device, &l.Kind, &request, &person, &madeAt, &atEpoch, &atSeq, &seen, &mine,
-			&splits, &touches, &keyHashed, &argsHash, &l.State, &epoch, &through, &tries, &triedAt, &failing, &why, &answer,
+			&splits, &undoes, &touches, &keyHashed, &argsHash, &l.State, &epoch, &through, &tries, &triedAt, &failing, &why, &answer,
 			&ended, &l.Lost, &l.Unsure); err != nil {
 			return nil, err
 		}
@@ -1145,7 +1192,7 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 			l.Answer = json.RawMessage(answer.String)
 		}
 		if err := errors.Join(parse(seen, &l.Seen), parse(mine, &l.Mine),
-			parse(splits, &l.Splits), parse(touches, &l.Touches)); err != nil {
+			parse(splits, &l.Splits), parse(undoes, &l.Undoes), parse(touches, &l.Touches)); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

@@ -74,11 +74,15 @@ func (d Dir) StillReadOnly(ctx context.Context) (bool, error) {
 	if err != nil || !ok || !d.readOnly(a) {
 		return false, err
 	}
-	return d.ask(ctx, a)
+	readOnly, err := d.ask(ctx, a)
+	if !errors.Is(err, ErrUnauthorized) {
+		err = nil
+	}
+	return readOnly, err
 }
 
 // ask is StillReadOnly's request: the list of devices, which the server gives only to a connection that may write. Its
-// answer says the access either way, and it sends nothing of what is to be written.
+// answer says the access either way, and it sends nothing of what is to be written. The error is that of the request.
 func (d Dir) ask(ctx context.Context, a Account) (bool, error) {
 	_, err := d.Client(a).Devices(ctx)
 	switch {
@@ -88,12 +92,15 @@ func (d Dir) ask(ctx context.Context, a Account) (bool, error) {
 	case errors.Is(err, ErrUnauthorized):
 		return false, err
 	}
-	return d.readOnly(a), nil // 거절이나 다른 답이 알려 준 권한은 Client가 적었다
+	return d.readOnly(a), err // 거절이나 다른 답이 알려 준 권한은 Client가 적었다
 }
 
 // confirm is StillReadOnly for a save, which an AI waits on: it waits AskWait at most, and not at all for askQuiet after
-// that was not enough. A connection that was ended is not read only: what it sends is refused with that reason.
+// that was not enough or the server was found to be out of reach. A connection that was ended is not read only: what it sends is refused with that reason.
 func (d Dir) confirm(a Account) bool {
+	if d.away() {
+		return true
+	}
 	if f, err := os.Stat(d.quietPath()); err == nil {
 		if age := time.Since(f.ModTime()); age >= 0 && age < askQuiet {
 			return true
@@ -101,7 +108,10 @@ func (d Dir) confirm(a Account) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), AskWait)
 	defer cancel()
-	readOnly, _ := d.ask(ctx, a)
+	readOnly, err := d.ask(ctx, a)
+	if readOnly && unanswered(err) {
+		_ = d.keepAway()
+	}
 	if readOnly && errors.Is(ctx.Err(), context.DeadlineExceeded) { // 바로 실패한 것은 기다린 것이 없어 적지 않는다
 		_ = d.writeJSON(d.quietPath(), struct{}{})
 	}

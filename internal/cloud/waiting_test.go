@@ -77,6 +77,13 @@ func update(op string, touches ...string) Queued {
 		MadeAt: startOfWaiting.UnixMilli(), At: replicaAt, Touches: touches}
 }
 
+// revertOf is the revert of a session, with what it was found to deal with.
+func revertOf(op string, touches ...string) Queued {
+	q := update(op, touches...)
+	q.Request = raw(`{"name":"memory_revert","args":{"session":"s-1"}}`)
+	return q
+}
+
 func (l *testList) add(t *testing.T, q Queued) Queued {
 	t.Helper()
 	got, err := l.Add(q, len(q.Request))
@@ -246,14 +253,14 @@ func TestWaiting_서버에_있을_수_있는_줄은_거두지_않는다(t *testi
 		"적지 않았다는 답": {func(seq int64) {
 			q := l.line(t, seq)
 			must(t, l.Trying(seq))
-			must(t, l.NotDone(q, "까닭"))
+			must(t, l.NotDone(q, "까닭", false))
 		}, true},
 		"답을 잃은 뒤 적지 않았다는 답": {func(seq int64) {
 			must(t, l.Trying(seq))
 			must(t, l.Tried(seq, "끊김", false))
 			q := l.line(t, seq)
 			must(t, l.Trying(seq))
-			must(t, l.NotDone(q, "까닭"))
+			must(t, l.NotDone(q, "까닭", false))
 		}, false},
 	} {
 		q := l.add(t, update(memory.NewID("l-"), memory.NewID("m-")))
@@ -341,23 +348,24 @@ func TestWaiting_다른_프로세스가_거절한_줄도_지우고_그_알림은
 	}
 }
 
-func TestWaiting_세션_되돌리기는_모든_줄과_겹친다(t *testing.T) {
+func TestWaiting_세션_되돌리기는_그것이_다루는_줄하고만_겹친다(t *testing.T) {
 	l := waitingList(t)
 	a := l.add(t, update("l-000000000001", memA))
-	all := l.add(t, update("l-000000000002", TouchesAll))
-	b := l.add(t, update("l-000000000003", memB))
-	if got := l.next(t, a.Seq); got != "" {
-		t.Errorf("되돌리기가 앞을 앞지르거나 뒤가 되돌리기를 앞질렀다: %s", got)
+	session := l.add(t, revertOf("l-000000000002", memA, a.Op))
+	after := l.add(t, update("l-000000000003", memA))
+	b := l.add(t, update("l-000000000004", memB))
+	if got := l.next(t, a.Seq); got != b.Op {
+		t.Errorf("앞의 줄이 막힌 동안: %s", got)
 	}
 	must(t, l.MarkSent(a.Seq, replicaAt, nil))
-	if got := l.next(t); got != all.Op {
+	if got := l.next(t); got != session.Op {
 		t.Errorf("앞이 나간 뒤: %s", got)
 	}
-	if got := l.next(t, all.Seq); got != "" {
-		t.Errorf("되돌리기 뒤의 줄이 앞질렀다: %s", got)
+	if got := l.next(t, session.Seq); got != b.Op {
+		t.Errorf("되돌리기가 막힌 동안: %s", got)
 	}
-	must(t, l.MarkSent(all.Seq, replicaAt, nil))
-	if got := l.next(t); got != b.Op {
+	must(t, l.MarkSent(session.Seq, replicaAt, nil))
+	if got := l.next(t); got != after.Op {
 		t.Errorf("되돌리기가 나간 뒤: %s", got)
 	}
 }
@@ -475,7 +483,7 @@ func makers(t *testing.T, l *testList) (save, over, link, next, change, revert, 
 	next = add(4, "", memN)
 	change = add(5, "", memA)
 	revert = add(6, "", change.Op, memA)
-	session = add(7, "", TouchesAll, memN, change.Op, "l-000000000007")
+	session = l.add(t, revertOf("l-000000000007", memN, change.Op, "l-000000000007"))
 	apart = add(8, "", memB)
 	return
 }
@@ -695,7 +703,7 @@ func TestWaiting_무작위로_섞어도_줄의_글은_그대로이고_만든_줄
 				}
 			case 2:
 				if r.IntN(3) == 0 {
-					q.Touches = []string{TouchesAll}
+					q.Request, q.Touches = revertOf("").Request, slices.Clone(ids)
 				}
 			}
 			q.Seen, q.Mine = map[string]memory.Basis{}, map[string]memory.Content{}
@@ -757,7 +765,7 @@ func TestWaiting_무작위로_섞어도_줄의_글은_그대로이고_만든_줄
 				if !changed && now[w.Seq] != texts[i] || changed && (!maps.EqualFunc(q.Seen, want.Seen, sameBasis) || len(q.Mine) != len(want.Mine)) {
 					t.Fatalf("씨앗 %d, %v: %d번째 줄의 글이 바뀌었다: %s", seed, did, i, now[w.Seq])
 				}
-				if q.State != StateWaiting {
+				if q.State != StateWaiting || q.revertsSession() { // 세션 되돌리기는 있는 것만 되돌린다
 					continue
 				}
 				for _, maker := range written[:i] {
