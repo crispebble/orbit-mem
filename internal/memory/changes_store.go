@@ -126,31 +126,66 @@ func (s *Store) SessionLedgerRow(host, session string) (int64, bool) {
 }
 
 // sessionEntries are the ledger lines made since the session's bundle: after its ledger row, else after its time.
-func (s *Store) sessionEntries(host, session string) ([]LedgerEntry, error) {
+//
+// from is when the session started by another store (CoreChangesAcross), for a store that has no bundle of it.
+func (s *Store) sessionEntries(host, session string, from int64) ([]LedgerEntry, error) {
 	if row, ok := s.SessionLedgerRow(host, session); ok {
 		entries, _, err := s.ledgerAfterRow(row)
 		return entries, err
 	}
-	return s.ledgerAfterAt(s.SessionBundleAt(host, session))
+	if at := s.SessionBundleAt(host, session); at != 0 {
+		from = at
+	}
+	return s.ledgerAfterAt(from)
+}
+
+// LedgerRowBefore is the ledger row just before the first line made after at (Unix ms): the head when none was. A
+// bundle of a session that had started at at is kept with this row, so the changes since the start stay news.
+func (s *Store) LedgerRowBefore(at int64) (int64, error) {
+	var first sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MIN(rowid) FROM ledger WHERE at>?`, at).Scan(&first); err != nil || !first.Valid {
+		if err != nil {
+			return 0, err
+		}
+		return s.ledgerHead()
+	}
+	return first.Int64 - 1, nil
 }
 
 // CoreChangesSince reads the changes of the always-on core that other sessions made since the bundle of the
 // session, except the ones in told: what the request hook tells the session once (PickChanges with CoreOnly).
 func (s *Store) CoreChangesSince(host, session string, told map[string]bool) ([]ChangeLine, error) {
-	entries, err := s.sessionEntries(host, session)
+	return s.CoreChangesAcross(host, session, 0, told)
+}
+
+// CoreChangesAcross is CoreChangesSince of a session that reads two stores. A memory a change touched that s no
+// longer has is read from beside, where it was moved, and from is when the session started (Unix ms), for a store
+// that has no bundle of it.
+func (s *Store) CoreChangesAcross(host, session string, from int64, told map[string]bool, beside ...*Store) ([]ChangeLine, error) {
+	entries, err := s.sessionEntries(host, session, from)
 	if err != nil {
 		return nil, err
 	}
-	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told})
+	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told, beside: beside})
 }
 
-// TouchedBySession lists the memories the changes of the session touched since its bundle.
+// TouchedBySession lists the memories the changes of the session touched since it started: the time of its bundle,
+// which a rebuild keeps. Not its ledger row, which a rebuild moves to now: what the session saved before is still
+// its own.
 func (s *Store) TouchedBySession(host, session string) (map[string]bool, error) {
+	return s.TouchedBySessionFrom(host, session, 0)
+}
+
+// TouchedBySessionFrom is TouchedBySession of a session that started at from (Unix ms) by another store.
+func (s *Store) TouchedBySessionFrom(host, session string, from int64) (map[string]bool, error) {
 	out := map[string]bool{}
 	if session == "" {
 		return out, nil
 	}
-	entries, err := s.sessionEntries(host, session)
+	if from == 0 {
+		from = s.SessionBundleAt(host, session)
+	}
+	entries, err := s.ledgerAfterAt(from - 1) // 묶음과 같은 밀리초의 저장도 센다
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +315,13 @@ func (s *Store) memoriesOf(entries []LedgerEntry, o PickOptions) map[string]Memo
 		if _, ok := out[id]; ok {
 			return
 		}
-		if m, err := s.Get(id); err == nil {
+		m, err := s.Get(id)
+		for _, b := range o.beside {
+			if errors.Is(err, ErrNotFound) {
+				m, err = b.Get(id)
+			}
+		}
+		if err == nil {
 			out[id] = m
 		}
 	}

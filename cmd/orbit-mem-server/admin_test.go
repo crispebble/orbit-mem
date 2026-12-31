@@ -379,8 +379,17 @@ func TestServerCLI_주소를_알면_비밀번호_링크를_함께_보인다(t *t
 	if r := do("user", "password", "하영", "--json"); json.Unmarshal([]byte(r.out), &out) != nil || out.Link != "https://mem.example.com/password?code="+out.Code {
 		t.Errorf("%+v", r)
 	}
-	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "https://mem.example.com/password?code=") || !strings.Contains(r.out, "코드: ") {
+	// 링크에 코드가 있고 손으로 넣는 화면은 없다: 코드를 따로 보이지 않는다
+	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "https://mem.example.com/password?code=") || strings.Contains(r.out, "코드") ||
+		!strings.Contains(r.out, "까지") {
 		t.Errorf("%+v", r)
+	}
+	if err := opened(t, dir).SaveSettings(func(s *server.Settings) { s.Address, s.AddressFrom = "", server.FromNone }); err != nil {
+		t.Fatal(err)
+	}
+	if r := do("user", "password", "하영"); r.code != 0 || !strings.Contains(r.out, "화면 없이") || !strings.Contains(r.out, "--public-url") ||
+		!strings.Contains(r.out, "/password?code=") {
+		t.Errorf("화면 없이 도는 서버: %+v", r)
 	}
 }
 

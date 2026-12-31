@@ -426,8 +426,8 @@ func TestGuarded_앱이_닿는_쓰기는_inTx로만_쓴다(t *testing.T) {
 		// 기억이 아니라 사건과 통계를 적는다
 		[]string{"RecordEvent"},
 		// 아래는 앱의 도구가 부르지 않는다
-		[]string{"AddSource", "ResolveFlag", "Acknowledge"},                                      // 감사 명령과 시험
-		[]string{"AdvanceTranscript", "EndActivity", "RecordActivity", "ReplaceSessionBundleAt"}, // 활동 기록
+		[]string{"AddSource", "ResolveFlag", "Acknowledge"},            // 감사 명령과 시험
+		[]string{"AdvanceTranscript", "EndActivity", "RecordActivity"}, // 활동 기록
 		[]string{"LearnAcquire", "LearnDone", "LearnReport", "journalToActivity", "learnItemKey", "learnOnce", "learnTakePlace", "splitTx", "withLiveRun",
 			"LearnAlertTold", "LearnMarkShown", "LearnShownThrough"}, // 배우기와 정리
 		[]string{"AutoApply", "RecordSkip", "apply", "finish", "insertProposal", "recordLedger"}, // 제안과 회고

@@ -52,7 +52,7 @@
   "server.err.bad_name": "A name is one line of at most 64 characters",
   "server.err.bad_note": "The message to the admin has at most 100 characters, all of them visible",
   "server.err.bad_password": "A password is 8 to 128 characters, and neither the user name nor a common one such as 12345678",
-  "server.err.bad_password_code": "The password code is wrong, used or expired. Get a new one",
+  "server.err.bad_password_code": "The password link is wrong, used or expired. Get a new one",
   "server.err.bad_signup": "The signup is open, request (an admin approves) or closed",
   "server.err.bad_user_name": "The name of an account is one line of at most 64 characters, all of them visible, with single spaces and no full-width letters or digits",
   "server.err.busy": "Too many logins at the moment. Try again shortly",
@@ -147,8 +147,9 @@
   "server.user.mark_stopped": "disabled",
   "server.user.mark_waiting": "waiting for approval",
   "server.user.none": "There are no accounts. Make one with user add",
-  "server.user.password_code": "Password code of %s: %s (until %s, once)\nEnter it on the page at the server address followed by /password.",
-  "server.user.password_link": "Password link for %s: %s\nCode: %s (until %s, once)",
+  "server.user.password_code": "No password link for %s: the server address is not known yet. Open this after the server address: /password?code=%s (until %s, once)",
+  "server.user.password_link": "Password link for %s: %s\nIt works once, until %s.",
+  "server.user.password_no_pages": "The password of %s cannot be set now: the server runs without web pages (--public-url none), so it has no password page.\nStart the server again with an address in --public-url, then open this after the server address: /password?code=%s (until %s, once)",
   "server.user.tidied": "Deleted %d memory folder(s) left from an earlier deletion",
   "usage.server.backup": "backup                         copy the accounts and every space now",
   "usage.server.backup_list": "backup list <name>             copies of that account's memories",
@@ -168,6 +169,6 @@
   "usage.server.user_disable": "user disable <name>            stop an account; its memories stay",
   "usage.server.user_enable": "user enable <name>             let a stopped account go on",
   "usage.server.user_list": "user list                      the accounts",
-  "usage.server.user_password": "user password <name>           a new link and code to set the password (30 minutes, or 24 hours for an account without a password, once), also for a forgotten one",
+  "usage.server.user_password": "user password <name>           a new link to set the password (30 minutes, or 24 hours for an account without a password, once), also for a forgotten one",
   "usage.server.version": "version                        show the version"
 }

@@ -97,16 +97,20 @@ func TestSetup_이미_끝났으면_로그인으로_보내고_알린다(t *testin
 	}
 }
 
-func TestSetup_코드_없이_열면_코드를_묻고_손으로_넣어도_된다(t *testing.T) {
+func TestSetup_코드_없이_열면_링크를_열라고_하고_코드를_넣는_칸이_없다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	p, code := newSetup(t, publicURL)
 	w := p.get("/setup", nil)
-	wantPage(t, w, 200, "서버를 켤 때 나온 코드를 넣으세요. <strong>약 5분</strong> 남았습니다.", "서버를 켤 때 나온 링크에서 code= 뒤의 글자입니다.", `name="step" value="code"`)
-	if strings.Contains(w.Body.String(), `type="password"`) {
-		t.Error("코드를 모르는데 관리자 폼이 나왔다")
+	wantPage(t, w, 503, "<h1>아직 설정하지 않은 서버입니다</h1>", "서버를 켤 때 나온 링크를 여세요.")
+	if body := w.Body.String(); strings.Contains(body, "<input") || strings.Contains(body, `href="/setup"`) {
+		t.Errorf("코드를 넣는 칸이나 제자리로 오는 링크가 있다:\n%s", body)
 	}
+	if other := p.get("/login", nil); other.Code != 503 || other.Body.String() != w.Body.String() {
+		t.Errorf("다른 주소의 화면과 다르다: %d\n%s", other.Code, other.Body)
+	}
+	// 링크의 코드는 적는 꼴이 달라도 맞는 코드다
 	typed := strings.ToLower(strings.ReplaceAll(code, "-", " "))
-	wantPage(t, p.post("/setup", nil, url.Values{"step": {"code"}, "code": {typed}}), 200, `autocomplete="new-password"`)
+	wantPage(t, p.get("/setup?code="+url.QueryEscape(typed), nil), 200, `autocomplete="new-password"`)
 	if w := p.post("/setup", nil, setupForm(typed)); w.Code != 303 || len(p.users()) != 1 {
 		t.Errorf("%d %+v", w.Code, p.users())
 	}
@@ -119,15 +123,15 @@ func TestSetup_코드가_틀리면_비밀번호를_재지_않고_아무것도_�
 	wrong := "ZZZZZ-ZZZZZ"
 	for name, w := range map[string]*httptest.ResponseRecorder{
 		"링크":        p.get("/setup?code="+wrong, nil),
-		"코드 칸":      p.post("/setup", nil, url.Values{"step": {"code"}, "code": {wrong}}),
+		"코드만 보낸 것":  p.post("/setup", nil, url.Values{"step": {"code"}, "code": {wrong}}),
 		"폼":         p.post("/setup", nil, setupForm(wrong)),
 		"빈 코드의 폼":   p.post("/setup", nil, setupForm("")),
 		"주소에 실은 코드": p.post("/setup?code="+code, nil, setupForm("")),
 		"앞부분만 맞는 것": p.post("/setup", nil, setupForm(code[:len(code)-1])),
 	} {
-		wantPage(t, w, 403, "설정 코드가 틀렸습니다", `aria-invalid="true"`)
-		if strings.Contains(w.Body.String(), `type="password"`) || strings.Contains(w.Body.String(), code) {
-			t.Errorf("%s: 관리자 폼이나 코드가 나왔다", name)
+		wantPage(t, w, 403, "<h1>서버 설정</h1>", "이 설정 링크는 쓸 수 없습니다. 주소가 틀렸거나 서버를 다시 켜기 전의 링크입니다. 주소를 확인하거나 새로 나온 링크를 열어 주세요.")
+		if strings.Contains(w.Body.String(), "<form") || strings.Contains(w.Body.String(), "<input") || strings.Contains(w.Body.String(), code) {
+			t.Errorf("%s: 폼이나 코드가 나왔다:\n%s", name, w.Body)
 		}
 	}
 	if hashes.Load() != 0 {
@@ -385,16 +389,17 @@ func TestWeb_아이디와_비밀번호_칸은_비밀번호_관리자가_알아�
 	for _, c := range []struct {
 		at   string
 		want []string
-	}{{"/setup", []string{"code one-time-code"}}, {"/setup?code=" + code, []string{"user username", "password new-password", "confirm new-password"}}} {
+	}{{"/setup", nil}, {"/setup?code=" + code, []string{"user username", "password new-password", "confirm new-password"}}} {
 		if got := fields(p.get(c.at, nil)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v", c.at, got)
 		}
 	}
 	p.post("/setup", nil, setupForm(code))
+	reset := passwordCode(t, p.accounts, p.users()[0].ID)
 	for _, c := range []struct {
 		at   string
 		want []string
-	}{{"/login", []string{"user username", "password current-password"}}, {"/password", []string{"code one-time-code", "password new-password", "confirm new-password"}}} {
+	}{{"/login", []string{"user username", "password current-password"}}, {"/password", nil}, {"/password?code=" + reset, []string{"password new-password", "confirm new-password"}}} {
 		if got := fields(p.get(c.at, nil)); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v", c.at, got)
 		}
@@ -486,8 +491,9 @@ func TestWeb_암호화되지_않는_주소면_비밀번호를_묻는_화면이_�
 		}
 		check("로그인", p.get("/login", nil))
 		check("로그인의 오류", p.post("/login", nil, url.Values{"user": {"하영"}, "password": {"틀림"}}))
-		check("비밀번호", p.get("/password", nil))
-		check("비밀번호의 오류", p.post("/password", nil, url.Values{"password": {"하나"}, "confirm": {"둘"}}))
+		reset := passwordCode(t, p.accounts, p.users()[0].ID)
+		check("비밀번호", p.get("/password?code="+reset, nil))
+		check("비밀번호의 오류", p.post("/password", nil, url.Values{"code": {reset}, "password": {"하나"}, "confirm": {"둘"}}))
 		c := p.login("하영", goodPassword)
 		_, d := connect(t, p.accounts, p.users()[0].ID, "노트북")
 		if err := p.accounts.ChangeAccess(c.Value, d.ID, AccessRead, "", ""); err != nil {
@@ -507,30 +513,31 @@ func TestWeb_로그인_화면은_비밀번호를_잊었을_때_할_일을_알린
 	wantPage(t, p.get("/login", nil), 200, "비밀번호를 잊었으면 관리자에게 링크를 받으세요.<br>관리자는 서버에서 user password 명령으로 만듭니다.")
 }
 
-func TestWeb_비밀번호_링크는_코드를_폼에_싣고_여는_것만으로는_닳지_않는다(t *testing.T) {
+func TestWeb_비밀번호_링크는_코드를_숨겨_싣고_여는_것만으로는_닳지_않는다(t *testing.T) {
 	p := newPages(t, publicURL)
 	u := addUser(t, p.accounts, "하영")
 	code := passwordCode(t, p.accounts, u.ID)
 	before := p.rows()
+	const lead = `<p class="lead">새로 쓸 비밀번호를 정해 주세요.</p>`
+	hidden := `<input type="hidden" name="code" value="` + code + `">`
 	for range 2 {
-		wantPage(t, p.get("/password?code="+code, nil), 200, `name="code" value="`+code+`"`)
+		wantPage(t, p.get("/password?code="+code, nil), 200, "<h1>비밀번호 설정</h1>", lead, hidden)
 	}
-	const typed, filled = "비밀번호 코드를 입력해 주세요", "비밀번호 코드는 이미 들어 있습니다"
-	for name, x := range map[string]struct {
-		w         *httptest.ResponseRecorder
-		has, lack string
-		focus     []string
-	}{
-		"링크":        {p.get("/password?code="+code, nil), filled, typed, []string{"password"}},
-		"코드 없이":     {p.get("/password", nil), typed, filled, nil},
-		"확인이 다르다":   {p.post("/password", nil, url.Values{"code": {code}, "password": {"하나"}, "confirm": {"둘"}}), filled, typed, []string{"password"}},
-		"코드 없이 다르다": {p.post("/password", nil, url.Values{"password": {"하나"}, "confirm": {"둘"}}), typed, filled, []string{"password"}},
-		"코드가 틀렸다":   {p.post("/password", nil, url.Values{"code": {"ZZZZZ-ZZZZZ"}, "password": {goodPassword}, "confirm": {goodPassword}}), typed, filled, []string{"code"}},
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"링크":       p.get("/password?code="+code, nil),
+		"확인이 다르다":  p.post("/password", nil, url.Values{"code": {code}, "password": {goodPassword}, "confirm": {"둘"}}),
+		"규칙에 어긋난다": p.post("/password", nil, url.Values{"code": {code}, "password": {"짧다"}, "confirm": {"짧다"}}),
 	} {
-		body := x.w.Body.String()
-		if !strings.Contains(body, x.has) || strings.Contains(body, x.lack) || !slices.Equal(focused(body), x.focus) {
+		body := w.Body.String()
+		if !strings.Contains(body, lead) || !strings.Contains(body, hidden) || strings.Contains(body, "코드") ||
+			!slices.Equal(focused(body), []string{"password"}) {
 			t.Errorf("%s: 초점 %v\n%s", name, focused(body), body)
 		}
+	}
+	// 여는 것만으로는 코드가 맞는지 알리지 않는다: 알리면 시도 제한 없이 맞혀 볼 수 있다
+	wrong := p.get("/password?code=ZZZZZ-ZZZZZ", nil)
+	if want := strings.Replace(p.get("/password?code="+code, nil).Body.String(), code, "ZZZZZ-ZZZZZ", 1); wrong.Code != 200 || wrong.Body.String() != want {
+		t.Errorf("틀린 코드의 화면이 다르다: %d\n%s", wrong.Code, wrong.Body)
 	}
 	wantPage(t, p.get("/password?code=%22%3E%3Cscript%3E", nil), 200, `value="&#34;&gt;&lt;script&gt;"`)
 	sameRows(t, "링크 열기", before, p.rows())
@@ -538,6 +545,17 @@ func TestWeb_비밀번호_링크는_코드를_폼에_싣고_여는_것만으로�
 		t.Errorf("%d", w.Code)
 	}
 	p.login("하영", goodPassword)
+}
+
+func TestWeb_코드_없이_비밀번호_화면을_열면_링크를_받으라고_한다(t *testing.T) {
+	p := newPages(t, publicURL)
+	for _, at := range []string{"/password", "/password?code="} {
+		w := p.get(at, nil)
+		wantPage(t, w, 200, "<h1>비밀번호 설정</h1>", "받은 비밀번호 링크를 열어 주세요. 링크가 없으면 서버 관리자에게 새로 받아 주세요.", `href="/login"`)
+		if body := w.Body.String(); strings.Contains(body, "<form") || strings.Contains(body, "<input") {
+			t.Errorf("%s: 폼이 있다:\n%s", at, body)
+		}
+	}
 }
 
 func TestWeb_연결하는_방법은_그_주소에서_되는_것만_말한다(t *testing.T) {
@@ -591,5 +609,5 @@ func TestWeb_첫_설정_화면은_영어로도_나온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	p, code := newSetup(t, "http://192.168.0.10:8377")
 	wantPage(t, p.do(ask{method: "GET", path: "/setup?code=" + code, lang: "en"}), 200, `<html lang="en">`, "Create the admin account. <strong>About 5 min</strong> left.", "This address is not encrypted.")
-	wantPage(t, p.do(ask{method: "GET", path: "/login", lang: "en"}), 503, "This server is not set up yet", `<a class="button primary" href="/setup"`)
+	wantPage(t, p.do(ask{method: "GET", path: "/setup", lang: "en"}), 503, "This server is not set up yet", "Open the link shown when the server started.")
 }

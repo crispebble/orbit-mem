@@ -1,14 +1,5 @@
 {{define "main"}}<h1>{{.T "web.setup.title"}}</h1>
-{{if .Data.Ask}}{{$lead := .Around "web.setup.ask"}}<p class="lead">{{index $lead 0}}<strong>{{.Data.Left}}</strong>{{index $lead 1}}</p>
-<form method="post" action="/setup">
-<input type="hidden" name="step" value="code">
-<label for="code">{{.T "web.field.setup_code"}}</label>
-<input id="code" name="code" value="{{.Data.Code}}" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required autofocus{{if eq .Field "code"}} aria-invalid="true" aria-describedby="form-error code-hint"{{else}} aria-describedby="code-hint"{{end}}>
-{{if eq .Field "code"}}{{template "error" .}}{{end}}
-<p class="hint" id="code-hint">{{.T "web.setup.code_hint"}}</p>
-<div class="actions"><button class="primary">{{.T "web.setup.next"}}</button></div>
-</form>
-{{else}}{{$lead := .Around "web.setup.lead"}}<p class="lead">{{index $lead 0}}<strong>{{.Data.Left}}</strong>{{index $lead 1}}</p>
+{{$lead := .Around "web.setup.lead"}}<p class="lead">{{index $lead 0}}<strong>{{.Data.Left}}</strong>{{index $lead 1}}</p>
 {{template "exposed" .}}
 <form method="post" action="/setup">
 {{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
@@ -31,4 +22,4 @@
 </fieldset>
 <div class="actions"><button class="primary">{{.T "web.setup.submit"}}</button></div>
 </form>
-{{end}}{{end}}
+{{end}}

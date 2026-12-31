@@ -91,6 +91,10 @@ var ErrForgotten = i18n.Err("memory.err.forgotten")
 // ErrLedgerForgotten means a ledger change cannot be reverted: a memory it changed was forgotten.
 var ErrLedgerForgotten = i18n.Err("memory.err.ledger_forgotten")
 
+// ErrLedgerMoved means a ledger change cannot be reverted here: a memory it changed was moved to another store
+// (MoveOut, which cloud push runs), not deleted.
+var ErrLedgerMoved = i18n.Err("memory.err.ledger_moved")
+
 // ErrAutoSkip means an automatic change has nothing left to do (already done another way).
 var ErrAutoSkip = i18n.Err("memory.err.auto_skip")
 
