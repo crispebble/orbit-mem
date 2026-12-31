@@ -1042,6 +1042,17 @@ func TestSplit_더_먼저_쓴_글은_표시를_이어_닫지_않는다(t *testin
 	}
 }
 
+// 저장이 합쳐 들어간 기억을 남이 나중에 치웠어도, 저장이 지목해 대체한 옛 기억은 대체된 채다. 두 차례의 끝이 같다.
+func TestLate_치워진_기억에_합쳐진_저장이_대체한_기억은_대체된_채다(t *testing.T) {
+	splitCase{setup: func(t *testing.T, s *Store) {
+		seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+		seedMemory(t, s, cID, fact("옛 값", "포트는 8080", ""))
+	}, writes: func(w *apart) {
+		w.pcs[0].writes(h10, aID, []string{cID}, replacing(fact("기억", "포트는 9090", ""), cID))
+		w.pcs[1].writes(h12, "", []string{oldID}, removal(oldID))
+	}, notes: []string{noteKeptRemoved}, texts: []string{"포트는 9090"}, want: all(stateIs(oldID, StateRemoved, ""), stateIs(cID, StateSuperseded, oldID))}.run(t)
+}
+
 func TestLate_날이_지나_치워진_기억은_고쳐도_되살아나지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	in := fact("곧 끝날 기억", "바탕", "")
