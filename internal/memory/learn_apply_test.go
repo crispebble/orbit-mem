@@ -293,7 +293,7 @@ func TestLearnReport_이_실행이_바꾼_기억은_또_바꿀_수_있다(t *tes
 	m, _ := savedAs(t, s, fact("여러 번 고칠 기억", "본문", ""))
 	c.t = c.t.Add(time.Hour)
 	said := c.t.UnixMilli() // 기억을 저장한 뒤의 대화다
-	o := LearnOptions{ChangedAt: func(string, string) (int64, error) { return said, nil }}
+	o := LearnOptions{SpokeAt: func(string, string, int64) (int64, error) { return said, nil }}
 	tk, ids := materialRun(t, s, LearnOptions{})
 	c.t = c.t.Add(time.Hour)
 	for _, r := range report(t, s, tk, o, editItem(m.ID, "하나"), editIn(ids[0], m.ID, "둘")) {
@@ -393,7 +393,7 @@ func TestLearnReport_항목이_바꾸지_않은_저쪽_기억은_보지_않는�
 	must(t, updateBy(UpdateInput{ID: old.ID, Body: &[]string{"나중 글"}[0], State: &state})(s))
 	must(t, tagEdit(oldID, "밀린 글을 지닌 기억의 태그")(s))
 	remove := LearnItem{Kind: LearnRemove, MemoryID: neu.ID, Host: learnHost, Session: ids[0]}
-	o := LearnOptions{ChangedAt: func(string, string) (int64, error) { return talked, nil }}
+	o := LearnOptions{SpokeAt: func(string, string, int64) (int64, error) { return talked, nil }}
 	for _, r := range report(t, s, tk, o, LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Keep: true}, remove) {
 		wantResult(t, r, true, "")
 	}
@@ -441,7 +441,7 @@ func TestLearnReport_근거로_든_대화보다_나중에_쓴_글은_덮지_않�
 	}
 	must(t, tagEdit(texts["태그"].ID, "나중 태그")(s))
 	must(t, saveBy(quoteAgain(texts["다시 저장"]))(s))
-	o := LearnOptions{ChangedAt: func(_, session string) (int64, error) {
+	o := LearnOptions{SpokeAt: func(_, session string, _ int64) (int64, error) {
 		switch session {
 		case "옛 대화":
 			return talked, nil
@@ -511,7 +511,7 @@ func TestLearnReport_적용하는_동안_잡아_둔_몫은_다른_보고에_주�
 		merges[i].Host, merges[i].Session = learnHost, "늦은 대화"
 	}
 	inside := 0
-	o := LearnOptions{ChangedAt: func(string, string) (int64, error) { // 몫을 잡은 뒤, 적용하기 전에 불린다
+	o := LearnOptions{SpokeAt: func(string, string, int64) (int64, error) { // 몫을 잡은 뒤, 적용하기 전에 불린다
 		if inside++; inside == 1 {
 			wantResult(t, report(t, other, tk, LearnOptions{}, editItem(single, "사이에 온 글"))[0], false, LearnRejectChangeLimit)
 		}

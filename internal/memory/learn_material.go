@@ -79,16 +79,18 @@ func (d LearnDigest) hasWords() bool {
 // session went on after w.Until. On an error the session is left as unread and the rest of the material stays.
 type SessionDigest func(host, session string, w LearnWindow) (LearnDigest, error)
 
-// LearnOptions are what the caller decides for LearnMaterial and LearnReport. The three functions read the host's
+// LearnOptions are what the caller decides for LearnMaterial and LearnReport. The functions read the host's
 // record of a session; a nil one stands for records that cannot be read.
 type LearnOptions struct {
 	// Digest reads a session's transcript digest. nil leaves every digest out.
 	Digest SessionDigest
 	// Said says whether the user said quote (white space folded) in the session, whenever that was. nil: nothing was.
 	Said func(host, session, quote string) (bool, error)
-	// ChangedAt is when the session's record last changed (Unix ms, 0 when there is none). nil: 0 for every one. LearnReport
-	// takes it for the time of the session's last words (LearnApply.Evidence).
+	// ChangedAt is when the session's record last changed (Unix ms, 0 when there is none). nil: 0 for every one.
 	ChangedAt func(host, session string) (int64, error)
+	// SpokeAt is when the user or the assistant last said something in the session up to until (Unix ms, 0 when that is not
+	// known). LearnReport holds the texts an item changes against it (LearnApply.Evidence). nil: 0 for every one.
+	SpokeAt func(host, session string, until int64) (int64, error)
 	// SkipAgent is the agent kind of the cleanup agent itself: an injection event whose data has this agentType
 	// is not an injection into the session (the cleanup's own reading). "" skips nothing. The host hooks must
 	// record agentType in the injection events for this to take effect.

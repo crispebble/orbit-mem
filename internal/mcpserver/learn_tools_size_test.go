@@ -27,6 +27,8 @@ func (bigDigestReader) Digest(_ *memory.Store, _, session string, w memory.Learn
 
 func (bigDigestReader) Said(*memory.Store, string, string, string) (bool, error) { return false, nil }
 
+func (bigDigestReader) SpokeAt(*memory.Store, string, string, int64) (int64, error) { return 0, nil }
+
 func (bigDigestReader) ChangedAt(*memory.Store, string, string) (int64, error) { return 0, nil }
 
 // addSessions makes the env hold n human sessions in all.

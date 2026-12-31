@@ -365,6 +365,72 @@ func TestSaid_그_세션에서_한_말이면_언제_한_말이든_받는다(t *t
 	}
 }
 
+// 근거의 때는 끝으로 삼은 시각까지 사람이나 AI가 마지막으로 말한 줄의 것이다. 말이 아닌 줄은 언제 붙어도 때를 옮기지 않는다.
+func TestSpokeAt_끝까지의_마지막_말의_때다(t *testing.T) {
+	system := func(m int) []byte {
+		at, _ := minute(m)
+		return line(map[string]any{"type": "system", "subtype": "informational", "content": "다시 열었다", "timestamp": at})
+	}
+	timed := func(m int, fields map[string]any) []byte {
+		fields["timestamp"], _ = minute(m)
+		return userLine(fields)
+	}
+	untimed := func(l []byte) []byte {
+		var m map[string]any
+		if err := json.Unmarshal(l, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "timestamp")
+		return line(m)
+	}
+	side := func(m int) []byte {
+		at, _ := minute(m)
+		return line(map[string]any{"type": "assistant", "isSidechain": true, "timestamp": at,
+			"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "서브에이전트의 답"}}}})
+	}
+	for name, c := range map[string]struct {
+		lines [][]byte
+		want  int64
+	}{
+		"사람의 말로 끝난다":             {[][]byte{answer1("답", 1), said("말", 2)}, ms(2)},
+		"답으로 끝난다":                {[][]byte{said("말", 1), answer1("답", 2)}, ms(2)},
+		"도구 호출로 끝난다":             {[][]byte{said("말", 1), tool1("Edit", "/w/a.go", 2)}, ms(2)},
+		"말이 아닌 줄이 붙었다":           {[][]byte{said("말", 1), answer1("답", 2), system(5), side(6), timed(7, map[string]any{"isMeta": true})}, ms(2)},
+		"끝 뒤에 말이 이어졌다":           {[][]byte{said("말", 1), answer1("답", 2), said("새 말", 11), answer1("새 답", 12)}, ms(2)},
+		"끝과 같은 때의 말":             {[][]byte{said("말", 1), answer1("답", 10)}, ms(10)},
+		"마지막 말에 때가 없다":           {[][]byte{said("말", 1), untimed(answer1("답", 2))}, 0},
+		"때가 없는 말 뒤에 때가 있는 말이 온다": {[][]byte{untimed(said("말", 1)), answer1("답", 2)}, ms(2)},
+		"끝 뒤에 이어진 말에 때가 없다":      {[][]byte{said("말", 1), said("새 말", 11), untimed(answer1("새 답", 12))}, ms(1)},
+		"모두 끝 뒤의 말이다":            {[][]byte{said("말", 11)}, 0},
+		"말이 없다":                  {[][]byte{system(1)}, 0},
+		"다른 호스트의 기록이다": {[][]byte{ // Codex의 줄
+			line(map[string]any{"timestamp": "2026-12-11T12:00:00.000Z", "type": "session_meta", "payload": map[string]any{"id": "s-1", "originator": "codex_cli_rs"}}),
+			line(map[string]any{"timestamp": "2026-12-11T12:00:01.000Z", "type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "human answers"}}}}),
+			line(map[string]any{"timestamp": "2026-12-11T12:00:02.000Z", "type": "response_item", "payload": map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "답"}}}}),
+		}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, path := record(t, c.lines...)
+			if err := os.Chtimes(path, now.Add(time.Hour), now.Add(time.Hour)); err != nil { // 파일의 때는 쓰지 않는다
+				t.Fatal(err)
+			}
+			if got, err := (Reader{}).SpokeAt(s, host, "s-1", ms(10)); err != nil || got != c.want {
+				t.Fatalf("%d %v, want %d", got, err, c.want)
+			}
+		})
+	}
+	s, path := record(t, said("말", 1))
+	if got, err := (Reader{}).SpokeAt(s, host, "none", ms(10)); err != nil || got != 0 {
+		t.Fatalf("경로를 모르는 세션(Codex의 세션이 그렇다): %d %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Reader{}).SpokeAt(s, host, "s-1", ms(10)); err != nil || got != 0 {
+		t.Fatalf("없어진 기록: %d %v", got, err)
+	}
+}
+
 func TestChangedAt_기록_파일이_바뀐_때다(t *testing.T) {
 	s, path := record(t, said("말", 1))
 	at := time.UnixMilli(1_700_000_000_123)

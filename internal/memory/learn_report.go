@@ -160,7 +160,7 @@ type LearnReportResult struct {
 // the run's memory changes past LearnMaxChangedMemories. A correction is kept as an event. The items that change
 // memories are one change, made by ApplyLearn with the share of the run's limits this call holds: a concurrent call
 // does not get what this one has not given back yet. A memory changed since the run's first page was made, or whose text is
-// newer than the record of the session the item names (LearnOptions.ChangedAt), is not touched.
+// newer than what the run read of the session the item names (LearnOptions.SpokeAt), is not touched.
 // Each applied or rejected item adds to the run's counts. Only a live
 // ticket's items are taken (ErrLearnTicket, ErrLearnExpired, ErrLearnFinished); the time running out midway rejects
 // the rest as expired.
@@ -267,7 +267,7 @@ func (s *Store) learnApplyBatch(r learnRun, items []LearnItem, idx []int, o Lear
 		return err
 	}
 	res, used, err := s.ApplyLearn(batch, LearnApply{Run: r.id, Since: learnReadAt(r.counts), Changes: share.Changes, CoreDown: share.CoreDown,
-		Evidence: o.lastWordAt})
+		Evidence: o.lastWordAt(r.cutoffAt)})
 	back := s.learnGiveBack(r.id, LearnUsed{Changes: share.Changes - used.Changes, CoreDown: share.CoreDown - used.CoreDown})
 	for k, i := range idx {
 		one := res.Items[k]
@@ -277,19 +277,19 @@ func (s *Store) learnApplyBatch(r learnRun, items []LearnItem, idx []int, o Lear
 	return cmp.Or(err, back)
 }
 
-// lastWordAt is up to when the session may hold words, as LearnApply.Evidence asks for it: when its record was last written. 0
-// when that cannot be told.
-//
-// 기록은 마지막 말 뒤에도 적히므로 그 말보다 조금 늦다. 그 세션이 스스로 저장한 기억이 「대화보다 나중」이 되지 않으려면 늦은 쪽이어야 한다.
-func (o LearnOptions) lastWordAt(host, session string) int64 {
-	if o.ChangedAt == nil {
-		return 0
+// lastWordAt is LearnApply.Evidence for a run whose material held what was said up to cutoff. Words said after that did not
+// ground its items. 0 when it cannot be told.
+func (o LearnOptions) lastWordAt(cutoff int64) func(host, session string) int64 {
+	return func(host, session string) int64 {
+		if o.SpokeAt == nil {
+			return 0
+		}
+		at, err := o.SpokeAt(host, session, cutoff)
+		if err != nil {
+			return 0
+		}
+		return at
 	}
-	at, err := o.ChangedAt(host, session)
-	if err != nil {
-		return 0
-	}
-	return at
 }
 
 // LearnApply is what ApplyLearn is told beside the items.

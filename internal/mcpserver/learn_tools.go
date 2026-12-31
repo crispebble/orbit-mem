@@ -56,6 +56,7 @@ func (h handlers) learnOptions() memory.LearnOptions {
 		}
 		o.Said = func(host, session, quote string) (bool, error) { return r.Said(h.s, host, session, quote) }
 		o.ChangedAt = func(host, session string) (int64, error) { return r.ChangedAt(h.s, host, session) }
+		o.SpokeAt = func(host, session string, until int64) (int64, error) { return r.SpokeAt(h.s, host, session, until) }
 	}
 	return o
 }

@@ -117,6 +117,8 @@ type Transcript interface {
 	Said(s *memory.Store, host, session, quote string) (bool, error)
 	// ChangedAt is when the session's record last changed (Unix ms), 0 when there is none.
 	ChangedAt(s *memory.Store, host, session string) (int64, error)
+	// SpokeAt is when the user or the assistant last said something in the session up to until (Unix ms), 0 when that is not known.
+	SpokeAt(s *memory.Store, host, session string, until int64) (int64, error)
 }
 
 // maxExcerpts bounds the excerpts of one quote source.

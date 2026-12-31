@@ -117,6 +117,42 @@ func (r Reader) Said(s *memory.Store, host, session, quote string) (bool, error)
 	return found, err
 }
 
+// SpokeAt is when the person or the assistant last said something in the session's record up to until (Unix ms; 0 for no end),
+// and 0 when that cannot be told: there is no such record or no such line, or the last one has no time. It goes by the times in the
+// lines, never the file's: lines that hold no words are written long after a talk, as when it is opened again.
+func (r Reader) SpokeAt(s *memory.Store, host, session string, until int64) (int64, error) {
+	f, size, err := openRecord(s, host, session)
+	if err != nil || f == nil {
+		return 0, err
+	}
+	defer f.Close()
+	last, past := int64(0), false // past: 바로 앞의 말이 until 뒤다. 때가 없는 말은 앞의 말에 이어진 것으로 본다
+	h, asks := heard{}, map[string]bool{}
+	err = eachLine(f, 0, size, func(l []byte, _, _ int64) error {
+		var e entry
+		if !mayKeep(l) && !bytes.Contains(l, assistantClue) || json.Unmarshal(l, &e) != nil {
+			return nil
+		}
+		h.said = h.said[:0]
+		h.take(&e, session, asks, time.Time{})
+		if len(h.said) == 0 && (e.Type != "assistant" || e.IsSidechain) {
+			return nil
+		}
+		at := stampOf(&e)
+		if at > 0 {
+			past = until > 0 && at > until
+		}
+		if !past {
+			last = at
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return last, nil
+}
+
 // ChangedAt is when the session's record was last written (the file's time, Unix ms), and 0 when there is no such
 // record (an empty file holds none) or its time cannot be read. It opens nothing: it says cheaply that a session may
 // hold words no request count shows, such as the answers of a question card.
