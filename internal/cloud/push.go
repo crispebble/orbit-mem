@@ -1,7 +1,6 @@
 package cloud
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -267,6 +264,7 @@ type Kept struct {
 
 // Left is what one write wanted of a memory and Keep did not leave in this device's memories.
 type Left struct {
+	Memory string `json:"memory,omitempty"`
 	Action string `json:"action"` // Unsent.Action
 	Title  string `json:"title"`
 	Body   string `json:"body,omitempty"` // empty when the write wrote no text
@@ -348,8 +346,15 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			}
 		}
 	}
+	aims, err := aimsOf(from, a.Device, lines)
+	if err != nil {
+		return out, err
+	}
+	if err := aims.bring(s, reason, who); err != nil {
+		return out, err
+	}
 	// 들인 뒤에 견준다: 빠지는 까닭이 무엇이든 여기에 없으면 남은 것이다.
-	out.Left, err = lostOf(s, a.Device, lines)
+	out.Left, err = aims.left(s)
 	return out, err
 }
 
@@ -466,217 +471,4 @@ func updateOf(q Queued) (out mcpserver.UpdateIn) {
 		_ = json.Unmarshal(req.Args, &out)
 	}
 	return out
-}
-
-// textOf is the title and body a line carries, empty when it carries none.
-func textOf(q Queued) (title, body string) {
-	if c, ok := q.Mine[q.Subject]; ok {
-		return c.Title, c.Body
-	}
-	var call struct {
-		Args struct{ Title, Body string } `json:"args"`
-	}
-	_ = json.Unmarshal(q.Request, &call)
-	return call.Args.Title, call.Args.Body
-}
-
-// aim is one thing that the last of the lines to speak of it wants of a memory: the title, the body, the state, a link...
-type aim struct{ id, what string }
-
-type wanted struct {
-	line int                        // in the lines
-	held func(m memory.Memory) bool // nil이면 견줄 길이 없어 남은 것으로 본다
-}
-
-// lostOf is what the lines that wait or were turned down want of the memories and s does not hold. What a later line of
-// this device wrote over is not wanted any more, and nothing of a memory deleted for good is given.
-func lostOf(s *memory.Store, device string, lines []Queued) ([]Left, error) {
-	aims := map[aim]wanted{}
-	made := map[string]bool{} // 이 줄들이 새로 만드는 기억
-	gone := map[string]bool{} // 마지막이 치움
-	for i, q := range lines {
-		if q.Kind != KindTool {
-			continue // 정리 줄은 여기서 다루지 않는다
-		}
-		var call struct {
-			Name string `json:"name"`
-			Args struct {
-				Title, Body string
-			} `json:"args"`
-		}
-		if len(q.Request) > 0 {
-			if err := json.Unmarshal(q.Request, &call); err != nil {
-				return nil, err
-			}
-		}
-		set := func(id, what string, held func(memory.Memory) bool) { aims[aim{id, what}] = wanted{i, held} }
-		text := func(id, what, want string) {
-			set(id, what, func(m memory.Memory) bool {
-				got := m.Body
-				if what == "title" {
-					got = m.Title
-				}
-				return strings.TrimSpace(got) == strings.TrimSpace(want)
-			})
-		}
-		state := func(id, want string) {
-			gone[id] = want == memory.StateRemoved
-			set(id, "state", func(m memory.Memory) bool { return m.State == want })
-		}
-		switch call.Name {
-		case "memory_save":
-			id := cmp.Or(q.Subject, q.Memory)
-			made[id] = made[id] || id == q.Memory
-			c, ran := q.Mine[id]
-			if !ran {
-				c = memory.Content{Title: call.Args.Title, Body: call.Args.Body, State: memory.StateCurrent}
-			}
-			text(id, "title", c.Title)
-			text(id, "body", c.Body)
-			state(id, cmp.Or(c.State, memory.StateCurrent))
-			for other := range q.Mine { // 이 저장이 대체한 기억은 앞의 줄이 바란 모습이 아니어도 된다
-				if other != id {
-					delete(aims, aim{other, "state"})
-				}
-			}
-		case "memory_update":
-			edit := updateOf(q)
-			c, ran := q.Mine[edit.ID]
-			if edit.Title != nil {
-				text(edit.ID, "title", cmp.Or(c.Title, *edit.Title))
-			}
-			if edit.Body != nil {
-				want := *edit.Body
-				if ran {
-					want = c.Body
-				}
-				text(edit.ID, "body", want)
-			}
-			field := func(what string, held func(memory.Memory) bool) {
-				if !ran {
-					held = nil
-				}
-				set(edit.ID, what, held)
-			}
-			switch edit.Action {
-			case "remove":
-				state(edit.ID, memory.StateRemoved)
-			case "restore":
-				if ran {
-					text(edit.ID, "title", c.Title)
-					text(edit.ID, "body", c.Body)
-				}
-				state(edit.ID, memory.StateCurrent)
-			case "pin":
-				set(edit.ID, "pin", func(m memory.Memory) bool { return m.Pinned })
-			case "unpin":
-				set(edit.ID, "pin", func(m memory.Memory) bool { return !m.Pinned })
-			case "reviewed":
-				field("reviewed", func(m memory.Memory) bool { return m.ReviewAt >= c.ReviewDue })
-			}
-			if edit.Kind != nil {
-				field("kind", func(m memory.Memory) bool { return m.Kind == c.Kind })
-			}
-			if edit.AppliesTo != "" || edit.Scope != "" {
-				field("place", func(m memory.Memory) bool {
-					scope, project, here := place.FromDevice(c.Scope, c.Project, device)
-					return here && m.Scope == scope && m.Project == project
-				})
-			}
-			if edit.Tags != nil {
-				field("tags", func(m memory.Memory) bool { return sameSet(m.Tags, c.Tags) })
-			}
-			if edit.Tools != nil {
-				field("tools", func(m memory.Memory) bool { return sameSet(m.Tools, c.Tools) })
-			}
-			if edit.Aliases != nil {
-				field("aliases", func(m memory.Memory) bool { return sameSet(m.Aliases, c.Aliases) })
-			}
-			if edit.ReviewAfterDays != 0 {
-				field("reviewDays", func(m memory.Memory) bool { return m.ReviewDays == c.ReviewDays })
-			}
-			link := func(other string, want bool) {
-				set(edit.ID, "link "+other, func(m memory.Memory) bool {
-					links, err := s.LinksOf(m.ID)
-					return err == nil && want == slices.ContainsFunc(links, func(l memory.MemoryLink) bool { return l.MemoryID == other })
-				})
-			}
-			for _, l := range edit.Link {
-				link(l.ID, true)
-			}
-			for _, l := range edit.Unlink {
-				link(l.ID, false)
-			}
-		default: // 되돌리기: 되돌린 뒤의 모습을 바란다
-			if len(q.Mine) == 0 {
-				set("", fmt.Sprint("revert ", q.Seq), nil)
-			}
-			for id, c := range q.Mine {
-				text(id, "title", c.Title)
-				text(id, "body", c.Body)
-				state(id, cmp.Or(c.State, memory.StateCurrent))
-			}
-		}
-	}
-
-	lost := map[aim]bool{} // {id, 줄} 마다 한 번. 참이면 글을 잃었다
-	var order []aim
-	of := map[aim]int{}
-	for a, w := range aims {
-		if q := lines[w.line]; q.State == StateSent {
-			continue
-		}
-		if forgotten, err := s.IsForgotten(a.id, ""); err != nil {
-			return nil, err
-		} else if forgotten {
-			continue
-		}
-		m, err := s.Get(a.id)
-		there := err == nil
-		if err != nil && !errors.Is(err, memory.ErrNotFound) {
-			return nil, err
-		}
-		if !there && gone[a.id] && (made[a.id] || a.what == "state") { // 치운 것이 없는 것은 바란 대로다
-			continue
-		}
-		if there && w.held != nil && w.held(m) {
-			continue
-		}
-		key := aim{a.id, strconv.Itoa(w.line)}
-		if _, seen := of[key]; !seen {
-			of[key] = w.line
-			order = append(order, key)
-		}
-		lost[key] = lost[key] || a.what == "title" || a.what == "body"
-	}
-	slices.SortFunc(order, func(x, y aim) int { return cmp.Or(of[x]-of[y], cmp.Compare(x.id, y.id)) })
-	var out []Left
-	for _, key := range order {
-		q := lines[of[key]]
-		c, ran := q.Mine[key.id]
-		if !ran {
-			c.Title, c.Body = textOf(q)
-		}
-		if c.Title == "" {
-			if m, err := s.Get(key.id); err == nil {
-				c.Title = m.Title
-			}
-		}
-		l := Left{Action: actionOf(q), Title: c.Title, At: q.MadeAt}
-		if q.State == StateRefused {
-			l.Why = q.Why
-		}
-		if lost[key] {
-			l.Body = c.Body
-		}
-		out = append(out, l)
-	}
-	return out, nil
-}
-
-func sameSet(a, b []string) bool {
-	x, y := slices.Clone(a), slices.Clone(b)
-	slices.Sort(x)
-	slices.Sort(y)
-	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }

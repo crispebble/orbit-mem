@@ -646,7 +646,11 @@ func cmdForget(a *app, args []string) error {
 		if err != nil {
 			if len(out.Forgotten) > 0 {
 				rest := slices.DeleteFunc(slices.Concat(plan.Server, mine), func(id string) bool { return slices.Contains(out.Forgotten, id) })
-				fmt.Fprintln(a.stderr, i18n.T("cli.forget.partly", strings.Join(out.Forgotten, ", "), strings.Join(rest, ", ")))
+				if len(rest) == 0 { // 서버에서는 지웠고 목록의 글을 못 뺀 것이다
+					fmt.Fprintln(a.stderr, i18n.T("cli.forget.list_left", strings.Join(out.Forgotten, " ")))
+				} else {
+					fmt.Fprintln(a.stderr, i18n.T("cli.forget.partly", strings.Join(out.Forgotten, ", "), strings.Join(rest, ", ")))
+				}
 			}
 			return err
 		}

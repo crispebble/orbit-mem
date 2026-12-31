@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -778,5 +779,48 @@ func TestDisconnect_남은_글의_파일은_앞의_것을_덮지_않는다(t *te
 	}
 	if none, err := writeUnsent(nil, now); none != "" || err != nil {
 		t.Errorf("%q %v", none, err)
+	}
+}
+
+func TestForget_서버에서_지우고_목록의_글을_못_빼면_다음에_할_일을_말한다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	m := c.save(t, "못 빼는 규칙")
+	runOK(t, "", "cloud", "sync")
+	_, back := c.cut(t, "503")
+	runOK(t, "", "edit", m.ID, "--body", "못 빼는 새 글 plugh")
+	back()
+	other, err := sql.Open("sqlite", cloudDir().WaitingDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	rows, err := other.Query(`SELECT seq FROM writes`)
+	if err != nil || !rows.Next() {
+		t.Fatal(err)
+	}
+
+	_, errOut, code := run(t, "", "forget", "--yes", m.ID)
+	if code != 1 || !strings.Contains(errOut, "Run the same command again: orbit-mem forget "+m.ID) || strings.Contains(errOut, "still there") {
+		t.Errorf("%d %s", code, errOut)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	runOK(t, "", "forget", "--yes", m.ID)
+	for _, p := range []string{cloudDir().WaitingDB(), cloudDir().WaitingDB() + "-wal"} {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "plugh") {
+			t.Errorf("%s에 남았다", p)
+		}
+	}
+}
+
+func TestDisconnect_보통의_keep은_남은_글의_파일을_만들지_않는다(t *testing.T) {
+	c := lostSave(t)
+	c.setAccess(t, server.AccessRead)
+	out := runOK(t, "", "disconnect", "--keep")
+	if found, err := filepath.Glob(filepath.Join(paths().Backups(), "unsent-*.md")); err != nil || len(found) != 0 || strings.Contains(out, "unsent-") {
+		t.Errorf("%v %v\n%s", found, err, out)
 	}
 }

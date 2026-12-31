@@ -507,3 +507,29 @@ func TestLeave_옮기기_전에_필요한_잠금을_모두_쥔다(t *testing.T) 
 		return err
 	}))
 }
+
+func TestForget_서버에서_지우고_글을_못_빼면_다시_해서_뺀다(t *testing.T) {
+	s := newSending(t)
+	m := s.save("못 빼는 글귀")
+	must(t, s.sync())
+	s.goAway()
+	s.waits(rewriting(m.ID, "못 빼는 글귀를 고친 글"))
+	other, err := s.d.OpenWaiting()
+	must(t, err)
+	defer other.Close()
+	rows, err := other.db.Query(`SELECT seq FROM writes`)
+	must(t, err)
+	rows.Next()
+
+	out, err := s.d.Forget(ForgetPlan{Server: []string{m.ID}}, "", "")
+	if err == nil || !slices.Equal(out.Forgotten, []string{m.ID}) {
+		t.Fatalf("%+v %v", out, err)
+	}
+	must(t, rows.Close())
+
+	_, err = s.d.Forget(ForgetPlan{Server: []string{m.ID}}, "", "")
+	must(t, err)
+	if holding := filesHolding(t, s.d, "못 빼는 글귀"); len(holding) != 0 {
+		t.Errorf("지운 글이 남았다: %v", holding)
+	}
+}

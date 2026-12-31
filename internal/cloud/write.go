@@ -906,18 +906,27 @@ func (d Dir) Forget(plan ForgetPlan, reason, quote string) (out cloudapi.ForgetO
 			}
 			out.Forgotten = slices.Clone(plan.Local)
 		}
-		if len(plan.Server) == 0 {
-			return nil
-		}
-		// 목록을 먼저 보낸다: 지운 뒤에 나가는 줄은 지운 기억의 글을 다시 싣는다. 지울 기억을 다루는 줄은 보내지 않는다.
-		if err := d.sendBut(a.Device, slices.Concat(plan.Server, plan.Local)); err != nil {
-			return err
-		}
-		all, had, err := d.seenToForget(plan.Server)
+		ids, err := d.stripGone(plan.Server)
 		if err != nil {
 			return err
 		}
-		there, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: plan.Server, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
+		for _, id := range plan.Server {
+			if !slices.Contains(ids, id) && !slices.Contains(out.Forgotten, id) {
+				out.Forgotten = append(out.Forgotten, id)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		// 목록을 먼저 보낸다: 지운 뒤에 나가는 줄은 지운 기억의 글을 다시 싣는다. 지울 기억을 다루는 줄은 보내지 않는다.
+		if err := d.sendBut(a.Device, slices.Concat(ids, plan.Local)); err != nil {
+			return err
+		}
+		all, had, err := d.seenToForget(ids)
+		if err != nil {
+			return err
+		}
+		there, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
 		if err != nil {
 			return err
 		}
@@ -943,6 +952,37 @@ func (d Dir) Forget(plan ForgetPlan, reason, quote string) (out cloudapi.ForgetO
 		d.take(ctx, changes)
 	}
 	return out, errors.Join(err, d.remakeAhead(ctx))
+}
+
+// stripGone receives what there is and gives the ids that were not deleted for good already, taking the text of the
+// others out of the list: the server deleted them and it could not be taken out then. 받는 것이 안 되면 그대로 돌려준다:
+// 닿지 않는 것은 뒤의 보내기와 지우기가 말한다.
+func (d Dir) stripGone(ids []string) (left []string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	_, _ = d.receive(ctx, 0)
+	st, info, err := memory.OpenRead(d.DB())
+	if errors.Is(err, fs.ErrNotExist) {
+		return ids, nil
+	} else if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	if info.State != memory.SchemaOK {
+		return ids, nil
+	}
+	var gone []string
+	for _, id := range ids {
+		if forgotten, err := st.IsForgotten(id, ""); err != nil {
+			return nil, err
+		} else if forgotten {
+			gone = append(gone, id)
+		} else {
+			left = append(left, id)
+		}
+	}
+	_, err = d.stripList(gone, nil)
+	return left, err
 }
 
 // sendBut sends the list but the lines that deal with any of the memories ids. It fails when the server cannot be reached
