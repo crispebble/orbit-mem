@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -69,6 +70,8 @@ var (
 	errMoved   = errors.New("the replica or the list changed meanwhile")
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
+	// errUnread is a write to a memory that this device changed in a way it cannot read yet.
+	errUnread = i18n.Err("cloud.err.unread_change")
 )
 
 func (d Dir) aheadPath() string { return filepath.Join(string(d), "ahead.json") }
@@ -346,8 +349,9 @@ func rowsOf(db *sql.DB) (sum string, at memory.Position, err error) {
 // run runs lines on one file.
 type run struct {
 	path string
-	now  time.Time // 줄을 돌리는 때
-	sent int64     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
+	now  time.Time                 // 줄을 돌리는 때
+	sent int64                     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
+	left map[string]memory.Content // what the lines run so far left of each memory
 	s    sender
 }
 
@@ -364,7 +368,7 @@ func (s sender) runOn(path string) (run, error) {
 		return run{}, err
 	}
 	now := s.now()
-	r := run{path: path, now: now, sent: now.UnixMilli(), s: s}
+	r := run{path: path, now: now, sent: now.UnixMilli(), left: map[string]memory.Content{}, s: s}
 	if len(last) > 0 && last[0].At > r.now.UnixMilli() {
 		r.now = time.UnixMilli(last[0].At)
 	}
@@ -450,8 +454,11 @@ func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int6
 		}
 		q = filled
 	}
-	_, _, err = r.tool(q, false, nil)
-	return passRefusal(err)
+	if _, _, err = r.tool(q, false, nil); err != nil {
+		return passRefusal(err)
+	}
+	maps.Copy(r.left, q.Mine)
+	return nil
 }
 
 // passRefusal is err without the refusals: such a line stays to be refused by the server, and is not seen ahead.
@@ -719,6 +726,7 @@ func (r run) named(request json.RawMessage) ([]string, error) {
 //
 // 사본이 쓴 때의 자리에 그대로면 이 파일이 쓴 쪽이 보던 것이라, 바탕에 없던 기억도 본 것이다. 그새 움직였으면 본 적 없는 것이 섞여
 // 있다: 바탕에 없는 기억은 결과에서도 빼 서버가 갈라짐으로 다루게 하고, 바탕에 있는 기억은 이 쓰기가 바꾼 것만 처음 바탕에 옮긴다.
+// 바탕에 없어도 이 컴퓨터가 쓴 그대로인 기억(own)은 본 것이다: 앞의 줄을 못 돌린 채 이 줄을 받았을 뿐이다.
 func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) {
 	var aside []string // 치워 둘, 쓴 쪽이 본 적 없는 기억
 	for {
@@ -727,13 +735,21 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 			return Queued{}, err
 		}
 		same := at == q.At
+		own := map[string]bool{}
+		for id, found := range l.Seen {
+			if _, had := q.Seen[id]; !had && !same {
+				if own[id], err = r.own(q.Device, id, found.Content); err != nil {
+					return Queued{}, err
+				}
+			}
+		}
 		into := answerMemory(answer)
-		if _, seen := q.Seen[into]; q.Memory != "" && into != q.Memory && !seen && !same && !slices.Contains(aside, into) {
+		if _, seen := q.Seen[into]; q.Memory != "" && into != q.Memory && !seen && !same && !own[into] && !slices.Contains(aside, into) {
 			// 제목이 같은 남의 새 기억에 합쳐졌다. 쓴 쪽에는 없던 기억이니 새 기억이 된 것으로 다시 돌린다.
 			aside = append(aside, into)
 			continue
 		}
-		seen, mine := map[string]memory.Basis{}, map[string]memory.Content{}
+		seen, ours, mine := map[string]memory.Basis{}, map[string]memory.Basis{}, map[string]memory.Content{}
 		for id, left := range l.Mine {
 			found, was := l.Seen[id]
 			if basis, had := q.Seen[id]; had {
@@ -744,6 +760,8 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 				mine[id] = left
 			} else if same {
 				seen[id], mine[id] = found, left
+			} else if own[id] {
+				ours[id], mine[id] = found, left
 			}
 		}
 		if len(mine) == 0 { // 비면 보낼 때 빠져, 서버가 결과가 없는 것으로 본다
@@ -754,7 +772,10 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 		if seen, err = r.s.serverTimes(seen); err != nil {
 			return Queued{}, err
 		}
-		re := Replay{Turn: q.Turn, At: at, Seen: seen, Mine: mine, Undoes: l.Undone, Touches: touches, Answer: answer}
+		if ours, err = r.s.serverTimes(ours); err != nil {
+			return Queued{}, err
+		}
+		re := Replay{Turn: q.Turn, At: at, Seen: seen, Own: ours, Mine: mine, Undoes: l.Undone, Touches: touches, Answer: answer}
 		if q.Memory != "" && into != q.Memory {
 			re.Subject = into
 		}
@@ -764,6 +785,7 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 			full.Seen = map[string]memory.Basis{}
 		}
 		maps.Copy(full.Seen, seen)
+		maps.Copy(full.Seen, ours)
 		if size, err := bodySize(full); err != nil {
 			return Queued{}, err
 		} else if size > cloudapi.MaxBody {
@@ -780,6 +802,26 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 		}
 		return now, err
 	}
+}
+
+// own says whether the file has the memory id, which it holds as found, only as the connection device wrote it: a line of the list
+// left it so, or no other connection ever changed it.
+func (r run) own(device, id string, found memory.Content) (own bool, err error) {
+	if left, ok := r.left[id]; ok {
+		a, aerr := json.Marshal(left) // 목록에 적혔던 것은 빈 묶음이 nil이다
+		b, berr := json.Marshal(found)
+		if err := errors.Join(aerr, berr); err != nil || bytes.Equal(a, b) {
+			return err == nil, err
+		}
+	}
+	st, _, err := memory.OpenRead(r.path)
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	err = st.DB().QueryRow(`SELECT count(*)>0 AND count(*)=count(*) FILTER (WHERE connection=?) FROM ledger WHERE instr(targets||before, ?)>0`,
+		memory.DeviceConnection(device), id).Scan(&own)
+	return own, err
 }
 
 // trial runs q as its writer's own on a copy of the file, from which aside are put away, and throws the copy away. The revert of

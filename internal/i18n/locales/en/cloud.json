@@ -147,6 +147,7 @@
   "cloud.err.unchecked": "Could not check that the server at the new address is the same one",
   "cloud.err.unreachable": "Could not reach the server",
   "cloud.err.unreachable_why": "%w: %w",
+  "cloud.err.unread_change": "An earlier change of this cannot be read on this computer yet, so this one was not made. The earlier change is kept. Try again in a moment",
   "cloud.err.unsure": "No answer came back from the server. The change may have been made: check with memory_find or orbit-mem cloud sync before trying again",
   "cloud.err.waiting_busy": "another orbit-mem is using the list of writes to send, so deleted text may be left in its file. Run the same command again in a moment",
   "cloud.err.waiting_full": "too much is waiting to be sent to the server, so this one was not kept (at most 1,000 writes or 50 MB). Once the server can be reached, run orbit-mem cloud sync",

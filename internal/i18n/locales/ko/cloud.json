@@ -147,6 +147,7 @@
   "cloud.err.unchecked": "새 주소의 서버가 같은 서버인지 확인하지 못했습니다",
   "cloud.err.unreachable": "서버에 닿지 못했습니다",
   "cloud.err.unreachable_why": "%w: %w",
+  "cloud.err.unread_change": "방금 한 변경을 이 컴퓨터에서 아직 읽을 수 없어 이어서 고치지 못했습니다. 앞의 변경은 남아 있습니다. 잠시 뒤에 다시 해 주세요",
   "cloud.err.unsure": "서버의 답을 받지 못했습니다. 적혔을 수도 있으니 다시 하기 전에 memory_find나 orbit-mem cloud sync로 확인해 주세요",
   "cloud.err.waiting_busy": "다른 orbit-mem이 보낼 목록을 쓰고 있어 지운 글이 파일에 남았을 수 있습니다. 잠시 뒤에 같은 명령을 다시 실행해 주세요",
   "cloud.err.waiting_full": "서버로 보내지 못한 것이 너무 많이 쌓여 이번 것은 적지 않았습니다(1,000건 또는 50MB까지). 서버에 이어진 뒤 orbit-mem cloud sync를 실행해 주세요",

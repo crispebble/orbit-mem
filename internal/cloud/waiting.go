@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -156,6 +157,8 @@ type Replay struct {
 	Turn int             // Queued.Turn of the line that was run
 	At   memory.Position // where the replica is now
 	Seen map[string]memory.Basis
+	// Own is what Seen is, of the memories that only this device has written: its writer had them wherever the replica is now.
+	Own  map[string]memory.Basis
 	Mine map[string]memory.Content
 	// Undoes is Queued.Undoes.
 	Undoes []string
@@ -740,8 +743,8 @@ func (w *WaitingList) Retry(device string) (n int, err error) {
 
 // Replayed records what running the waiting line seq again gave: Mine, Undoes, further Touches and, when given, Answer and
 // Subject. It is ErrTurned, with nothing written, when the line was refused, sent again or stripped since it was read.
-// Its Seen only grows, by the memories it did not have, and only while the replica is where it was when the line was
-// written: after that, what the device has now is not what the writer saw.
+// Its Seen only grows, by the memories it did not have: by Replay.Own, and by Replay.Seen only while the replica is where it was
+// when the line was written, as after that what the device has now is not what the writer saw.
 func (w *WaitingList) Replayed(seq int64, r Replay) error {
 	return w.write(func(tx *sql.Tx) error {
 		q, ok, err := first(lines(tx, `WHERE seq=? AND state=?`, seq, StateWaiting))
@@ -761,16 +764,19 @@ func (w *WaitingList) Replayed(seq int64, r Replay) error {
 			// 합친 기억이 없어졌으면 이 줄의 기억은 만드는 것이다. 옛 기억이 남으면 그 기억을 지울 때 새 저장이 함께 사라진다.
 			q.Subject = q.Memory
 		}
+		more := map[string]memory.Basis{}
 		if r.At == q.At {
-			for id, basis := range r.Seen {
-				if _, has := q.Seen[id]; has {
-					continue
-				}
-				if q.Seen == nil {
-					q.Seen = map[string]memory.Basis{}
-				}
-				q.Seen[id] = basis
+			maps.Copy(more, r.Seen)
+		}
+		maps.Copy(more, r.Own)
+		for id, basis := range more {
+			if _, has := q.Seen[id]; has {
+				continue
 			}
+			if q.Seen == nil {
+				q.Seen = map[string]memory.Basis{}
+			}
+			q.Seen[id] = basis
 		}
 		for _, id := range r.Touches {
 			if !slices.Contains(q.Touches, id) {
