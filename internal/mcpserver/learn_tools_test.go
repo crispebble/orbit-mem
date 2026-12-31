@@ -641,19 +641,13 @@ func TestLearnTools_옛_대화를_근거로_나중에_쓴_글을_덮지_않는�
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
-			end, talk, dir := e.now, e.now.Add(-72*time.Hour), t.TempDir()
+			talk, dir := e.now.Add(-72*time.Hour), t.TempDir()
 			lines := []string{wordLine(talk, "포트는 8080이야"), answerLine(talk.Add(2*time.Minute), "적어 두었습니다")}
 			if c.later == nil {
 				lines = append(lines, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"끝"}]}}`)
 			}
 			path := e.recordFile(dir, "old", "", lines, talk)
-			e.now = talk.Add(c.saved)
-			m, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 포트", Body: "포트는 9090이다",
-				Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			e.now = end
+			id := e.savedPort(talk.Add(c.saved))
 			tk := e.ticket()
 			e.material(tk)
 			if c.later != nil {
@@ -662,13 +656,62 @@ func TestLearnTools_옛_대화를_근거로_나중에_쓴_글을_덮지_않는�
 					t.Fatal(err)
 				}
 				defer f.Close()
-				if _, err := f.WriteString(strings.Join(c.later(end.Add(time.Minute)), "\n") + "\n"); err != nil {
+				if _, err := f.WriteString(strings.Join(c.later(e.now.Add(time.Minute)), "\n") + "\n"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			e.wantEdit(tk, m.ID, learnTestHost, "old", c.want)
+			e.wantEdit(tk, id, learnTestHost, "old", c.want)
 		})
 	}
+}
+
+// 대화 하루 뒤에 글을 쓰고, 그 하루 뒤에 세션을 다시 열기만 했다. 여는 때 붙는 줄은 말이 아니다.
+func TestLearnTools_다시_열기만_한_옛_대화로_나중에_쓴_글을_덮지_않는다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	talk := e.now.Add(-72 * time.Hour)
+	at := talk.Add(48 * time.Hour).UTC().Format(time.RFC3339Nano)
+	e.recordFile(t.TempDir(), "old", "", []string{wordLine(talk, "포트는 8080이야"), answerLine(talk.Add(2*time.Minute), "적어 두었습니다"),
+		fmt.Sprintf(`{"type":"user","isMeta":true,"timestamp":%q,"message":{"role":"user","content":"Continue from where you left off."}}`, at),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`, at)}, talk)
+	id := e.savedPort(talk.Add(24 * time.Hour))
+	tk := e.ticket()
+	e.material(tk)
+	e.wantEdit(tk, id, learnTestHost, "old", memory.LearnRejectNewer)
+}
+
+// 말이 한도를 넘는 세션은 앞부분만 재료에 실린다. 정리가 받지 못한 뒤의 말은 그 고침의 근거가 아니다.
+func TestLearnTools_재료에_실리지_않은_뒤의_말은_근거의_때가_아니다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	talk := e.now.Add(-72 * time.Hour)
+	lines := []string{wordLine(talk, "포트는 8080이야")}
+	for i := range 30 {
+		lines = append(lines, wordLine(talk.Add(time.Duration(i+1)*time.Minute), fmt.Sprintf("긴 말 %d %s", i, strings.Repeat("가", 480))))
+	}
+	e.recordFile(t.TempDir(), "old", "", append(lines, wordLine(talk.Add(48*time.Hour), "마지막 말")), talk)
+	id := e.savedPort(talk.Add(24 * time.Hour))
+	tk := e.ticket()
+	m, _ := e.material(tk)
+	i := slices.IndexFunc(m.Sessions, func(ss memory.LearnSession) bool { return ss.Session == "old" })
+	if i < 0 || m.Sessions[i].Digest == nil {
+		t.Fatal("시험의 전제가 다르다: 재료에 그 세션이 없다")
+	}
+	if all := strings.Join(m.Sessions[i].Digest.Turns, "\n"); !strings.Contains(all, "8080") || strings.Contains(all, "마지막 말") {
+		t.Fatal("시험의 전제가 다르다: 앞부분만 실려야 한다")
+	}
+	e.wantEdit(tk, id, learnTestHost, "old", memory.LearnRejectNewer)
+}
+
+// savedPort saves the memory wantEdit edits, at at.
+func (e *learnEnv) savedPort(at time.Time) string {
+	e.t.Helper()
+	defer func(now time.Time) { e.now = now }(e.now)
+	e.now = at
+	m, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 포트", Body: "포트는 9090이다",
+		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return m.ID
 }
 
 // Codex의 훅은 기록의 위치를 주지 않는다. 때를 알 수 없는 대화는 고침을 막지 않는다.
@@ -677,14 +720,10 @@ func TestLearnTools_기록을_모르는_호스트의_대화는_고침을_막지_
 	if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "codex", Session: "c-1", Prompt: "요청", At: e.now.Add(-72 * time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	m, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 포트", Body: "포트는 9090이다",
-		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := e.savedPort(e.now)
 	tk := e.ticket()
 	e.material(tk)
-	e.wantEdit(tk, m.ID, "codex", "c-1", "")
+	e.wantEdit(tk, id, "codex", "c-1", "")
 }
 
 // wantEdit reports an edit of memory id grounded in session and wants it applied (reason "") or rejected for reason.

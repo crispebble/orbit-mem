@@ -117,7 +117,8 @@ func (r Reader) Said(s *memory.Store, host, session, quote string) (bool, error)
 	return found, err
 }
 
-// SpokeAt is when the person or the assistant last said something in the session's record up to until (Unix ms; 0 for no end),
+// SpokeAt is when the person or the assistant last said something, or the assistant last called a tool, in the session's record up to
+// until (Unix ms; 0 for no end), by what a digest takes for that (answered),
 // and 0 when that cannot be told: there is no such record or no such line, or the last one has no time. It goes by the times in the
 // lines, never the file's: lines that hold no words are written long after a talk, as when it is opened again.
 func (r Reader) SpokeAt(s *memory.Store, host, session string, until int64) (int64, error) {
@@ -135,7 +136,7 @@ func (r Reader) SpokeAt(s *memory.Store, host, session string, until int64) (int
 		}
 		h.said = h.said[:0]
 		h.take(&e, session, asks, time.Time{})
-		if len(h.said) == 0 && (e.Type != "assistant" || e.IsSidechain) {
+		if len(h.said) == 0 && len(answered(&e)) == 0 {
 			return nil
 		}
 		at := stampOf(&e)
@@ -247,18 +248,15 @@ func scanWindow(f io.ReaderAt, size int64, session string, after, until int64) (
 			seq++
 			sc.pieces = append(sc.pieces, &piece{seq: seq, at: at, person: true, text: clip(folded(sd.Text), maxUserRunes)})
 		}
-		if e.Type != "assistant" || e.IsSidechain {
-			return nil
-		}
-		for _, b := range blocks(e.Message) {
+		for _, b := range answered(&e) {
 			switch {
-			case b.Type == "text" && strings.TrimSpace(b.Text) != "":
+			case b.Type == "text":
 				seq++
 				last = &piece{seq: seq, at: at, text: b.Text}
 				if inside(at) {
 					final = last
 				}
-			case b.Type == "tool_use" && inside(at):
+			case inside(at):
 				seq++
 				if sc.tools = append(sc.tools, toolCall{seq, b.Name, b.Input}); len(sc.tools) > keptTools {
 					sc.tools = slices.Delete(sc.tools, 0, 1)

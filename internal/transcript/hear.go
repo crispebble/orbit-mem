@@ -90,6 +90,7 @@ type origin struct {
 
 type message struct {
 	Role    string          `json:"role"`
+	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
 }
 
@@ -338,6 +339,20 @@ func blocks(m *message) []block {
 		return nil
 	}
 	return bs
+}
+
+// hostModel is the model of an assistant line the host wrote itself: what it puts in when a session is opened again, or an error
+// of the service. No one said it.
+const hostModel = "<synthetic>"
+
+// answered are the pieces of a line in which the assistant spoke (a text) or worked (a tool call); none for any other line.
+func answered(e *entry) []block {
+	if e.Type != "assistant" || e.IsSidechain || e.Message == nil || e.Message.Model == hostModel {
+		return nil
+	}
+	return slices.DeleteFunc(blocks(e.Message), func(b block) bool {
+		return b.Type != "tool_use" && (b.Type != "text" || strings.TrimSpace(b.Text) == "")
+	})
 }
 
 // textOf is the text of a content (a string, or pieces of which the text ones are read), and false when it

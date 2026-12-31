@@ -267,7 +267,7 @@ func (s *Store) learnApplyBatch(r learnRun, items []LearnItem, idx []int, o Lear
 		return err
 	}
 	res, used, err := s.ApplyLearn(batch, LearnApply{Run: r.id, Since: learnReadAt(r.counts), Changes: share.Changes, CoreDown: share.CoreDown,
-		Evidence: o.lastWordAt(r.cutoffAt)})
+		Evidence: s.lastWordAt(r, o)})
 	back := s.learnGiveBack(r.id, LearnUsed{Changes: share.Changes - used.Changes, CoreDown: share.CoreDown - used.CoreDown})
 	for k, i := range idx {
 		one := res.Items[k]
@@ -277,19 +277,34 @@ func (s *Store) learnApplyBatch(r learnRun, items []LearnItem, idx []int, o Lear
 	return cmp.Or(err, back)
 }
 
-// lastWordAt is LearnApply.Evidence for a run whose material held what was said up to cutoff. Words said after that did not
-// ground its items. 0 when it cannot be told.
-func (o LearnOptions) lastWordAt(cutoff int64) func(host, session string) int64 {
+// lastWordAt is LearnApply.Evidence for the items of run: when the last of the words it was given of the session was said
+// (learnGivenUntil). Words after those did not ground its items. 0 when it cannot be told.
+func (s *Store) lastWordAt(run learnRun, o LearnOptions) func(host, session string) int64 {
 	return func(host, session string) int64 {
 		if o.SpokeAt == nil {
 			return 0
 		}
-		at, err := o.SpokeAt(host, session, cutoff)
+		until, err := learnGivenUntil(s.db, run, host, session)
+		if err != nil {
+			return 0
+		}
+		at, err := o.SpokeAt(host, session, until)
 		if err != nil {
 			return 0
 		}
 		return at
 	}
+}
+
+// learnGivenUntil is up to when the material of run held the words of session: a session too long for one run is given in part.
+// It is the cutoff of run for a session it gave nothing of.
+func learnGivenUntil(q querier, run learnRun, host, session string) (int64, error) {
+	var at int64
+	err := q.QueryRow(`SELECT given_at FROM learn_reads WHERE host=? AND session=? AND run_id=?`, host, session, run.id).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && at == 0 { // 0: 실었지만 읽지 못한 세션이다. 끝이 없는 창으로 읽히면 안 된다
+		return run.cutoffAt, nil
+	}
+	return at, err
 }
 
 // LearnApply is what ApplyLearn is told beside the items.

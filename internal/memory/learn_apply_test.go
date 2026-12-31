@@ -474,6 +474,50 @@ func TestLearnReport_근거로_든_대화보다_나중에_쓴_글은_덮지_않�
 	bodyIs(texts["주제"].ID, "나중 글")(t, s)
 }
 
+// 근거의 창은 이 실행이 그 세션의 말을 준 데까지다. 주지 않은 세션은 표의 끝까지이고, 끝이 없는 창(0)은 없다.
+func TestLearnReport_근거의_창은_재료로_준_데까지다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m, _ := savedAs(t, s, fact("기억", "본문", ""))
+	cut := map[string]int64{}
+	o := digestWith("말")
+	whole := o.Digest
+	o.Digest = func(host, session string, w LearnWindow) (LearnDigest, error) {
+		switch len(cut) {
+		case 0:
+			cut[session] = w.Until - 1000
+			d, err := whole(host, session, w)
+			d.Through, d.Left = cut[session], true
+			return d, err
+		case 1:
+			if _, ok := cut[session]; !ok {
+				cut[session] = 0
+				return LearnDigest{}, errors.New("읽지 못했다")
+			}
+		}
+		return whole(host, session, w)
+	}
+	tk, ids := materialRun(t, s, o)
+	if len(cut) != 2 {
+		t.Fatalf("시험의 전제가 다르다: %v", cut)
+	}
+	asked := map[string]int64{}
+	o.SpokeAt = func(_, session string, until int64) (int64, error) { asked[session] = until; return 0, nil }
+	var items []LearnItem
+	for _, id := range append(ids, "재료에 없는 세션") {
+		items = append(items, editIn(id, m.ID, "고친 "+id))
+	}
+	report(t, s, tk, o, items...)
+	for _, it := range items {
+		want := tk.Cutoff
+		if at := cut[it.Session]; at > 0 {
+			want = at
+		}
+		if asked[it.Session] != want {
+			t.Errorf("%s: 창의 끝 %d, 바랐던 것 %d (표의 끝 %d)", it.Session, asked[it.Session], want, tk.Cutoff)
+		}
+	}
+}
+
 // --- 한도 ---
 
 // 핵심의 몫은 핵심을 실제로 내릴 때만 쓴다.
