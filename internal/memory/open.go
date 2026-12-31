@@ -86,6 +86,61 @@ func openKept(path string, o sqlitedb.Options) (*Store, SchemaInfo, error) {
 	return &Store{db: db, path: path, Now: time.Now, Policy: DefaultPolicy()}, info, nil
 }
 
+// OpenAhead opens a file that shows writes not sent yet: ahead is a copy of replica with those writes run on it. The
+// memories are read from ahead; the state of sessions (bundles, marks, delegations, what a viewer was told, StateMeta)
+// is read and written in replica, so ahead may be thrown away and made again at any time. Both are opened as OpenRead
+// does. When either cannot be opened nothing is left open and the error is that one's. The SchemaInfo is the worse of
+// the two: newer before older before empty before ok.
+func OpenAhead(replica, ahead string) (*Store, SchemaInfo, error) {
+	state, stateInfo, err := OpenRead(replica)
+	if err != nil {
+		return nil, stateInfo, err
+	}
+	s, info, err := OpenRead(ahead)
+	if err != nil {
+		state.Close()
+		return nil, info, err
+	}
+	s.state = state.db
+	if schemaRank[stateInfo.State] > schemaRank[info.State] {
+		info = stateInfo
+	}
+	return s, info, nil
+}
+
+// 높을수록 나쁘다. 새 버전은 실행 파일을 올려야 하므로 가장 앞선다.
+var schemaRank = map[SchemaState]int{SchemaOK: 0, SchemaEmpty: 1, SchemaOlder: 2, SchemaNewer: 3}
+
+// stateDB는 세션 상태를 읽고 쓰는 연결이다.
+func (s *Store) stateDB() *sql.DB {
+	if s.state != nil {
+		return s.state
+	}
+	return s.db
+}
+
+// stateTx는 세션 상태를 적는 inTx다. 연결이 하나인 저장소에서는 inTx 그대로다. 미리 본 파일에서는 사본의
+// 트랜잭션이고, 기억을 쓰지 않으니 기억 지킴과 용량 확인을 켜지 않은 저장소로 돈다.
+func (s *Store) stateTx(fn func(tx *sql.Tx) error) error {
+	if s.state == nil {
+		return s.inTx(fn)
+	}
+	return (&Store{db: s.state, Now: s.Now}).inTx(fn)
+}
+
+// StateMeta reads a setting kept beside the state of sessions: in the replica of a store OpenAhead opened, else where
+// Meta reads. Empty when there is none.
+func (s *Store) StateMeta(key string) string {
+	var v string
+	_ = s.stateDB().QueryRow(`SELECT value FROM meta WHERE key=?`, key).Scan(&v)
+	return v
+}
+
+// SetStateMeta keeps a setting where StateMeta reads it.
+func (s *Store) SetStateMeta(key, value string) error {
+	return s.stateTx(func(tx *sql.Tx) error { return setMetaTx(tx, key, value) })
+}
+
 // Schema reads the DB's schema state now.
 func (s *Store) Schema() (SchemaInfo, error) { return schemaInfo(s.db) }
 

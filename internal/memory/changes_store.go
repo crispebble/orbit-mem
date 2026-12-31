@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ChangeSeen is how far a place that shows the changes (one viewer: the host of a person's session) has told
@@ -26,7 +27,7 @@ const metaChangeSeen = "notice.changes_seen:"
 // ChangeSeenOf reads the mark of viewer, false when it has none yet.
 func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
 	var c ChangeSeen
-	raw := s.Meta(metaChangeSeen + viewer)
+	raw := s.StateMeta(metaChangeSeen + viewer)
 	if raw == "" || json.Unmarshal([]byte(raw), &c) != nil {
 		return ChangeSeen{}, false
 	}
@@ -37,7 +38,7 @@ func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
 // let another connection in between). A mark never moves back: a slower session start that read the ledger
 // earlier does not undo a newer one's row and session. Report is the OR of both: once told, always told.
 func (s *Store) SetChangeSeen(viewer string, c ChangeSeen) error {
-	return s.inTx(func(tx *sql.Tx) error {
+	return s.stateTx(func(tx *sql.Tx) error {
 		var raw string
 		err := tx.QueryRow(`SELECT value FROM meta WHERE key=?`, metaChangeSeen+viewer).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -136,14 +137,27 @@ func (s *Store) sessionEntries(host, session string, from int64) ([]LedgerEntry,
 	if at := s.SessionBundleAt(host, session); at != 0 {
 		from = at
 	}
-	return s.ledgerAfterAt(from)
+	entries, err := s.ledgerAfterAt(from)
+	if err != nil || len(entries) == 0 {
+		return entries, err
+	}
+	// 때로 고를 때도 서버에 적힌 것만 말한다. ledgerAfterAt 자체는 제 저장을 가려내는 데도 쓰여 그대로 둔다.
+	unsent, err := s.unsentLines()
+	if err != nil {
+		return nil, err
+	}
+	pending := map[string]bool{}
+	for _, e := range unsent {
+		pending[e.ID] = true
+	}
+	return slices.DeleteFunc(entries, func(e LedgerEntry) bool { return pending[e.ID] }), nil
 }
 
 // LedgerRowBefore is the ledger row just before the first line made after at (Unix ms): the head when none was. A
 // bundle of a session that had started at at is kept with this row, so the changes since the start stay news.
 func (s *Store) LedgerRowBefore(at int64) (int64, error) {
 	var first sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MIN(rowid) FROM ledger WHERE at>?`, at).Scan(&first); err != nil || !first.Valid {
+	if err := s.db.QueryRow(`SELECT MIN(rowid) FROM ledger WHERE at>? AND `+copiedLedger, at).Scan(&first); err != nil || !first.Valid {
 		if err != nil {
 			return 0, err
 		}
@@ -201,13 +215,13 @@ func (s *Store) TouchedBySessionFrom(host, session string, from int64) (map[stri
 
 func (s *Store) ledgerHead() (int64, error) {
 	var head int64
-	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM ledger`).Scan(&head)
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM ledger WHERE ` + copiedLedger).Scan(&head)
 	return head, err
 }
 
 // ledgerAfterRow reads the ledger lines after row, oldest first, and the newest row read.
 func (s *Store) ledgerAfterRow(row int64) ([]LedgerEntry, int64, error) {
-	rows, err := s.db.Query(`SELECT `+ledgerCols+`, rowid FROM ledger WHERE rowid>? ORDER BY rowid`, row)
+	rows, err := s.db.Query(`SELECT `+ledgerCols+`, rowid FROM ledger WHERE rowid>? AND `+copiedLedger+` ORDER BY rowid`, row)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -244,9 +258,90 @@ func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
 	return out, rows.Err()
 }
 
+// metaAheadLedger is the meta key of a file made to show writes not sent yet (OpenAhead): the last ledger row it was
+// copied with. The lines after it are those writes; the replica will have other lines under the same rows.
+const metaAheadLedger = "ahead.ledger"
+
+// copiedLedger는 원장에서 복사해 온 줄만 남기는 조건이다. 값이 없는 보통의 파일에서는 모든 줄이다.
+const copiedLedger = `rowid <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='` + metaAheadLedger + `'), 9223372036854775807)`
+
+// MarkAhead marks a file just copied from a replica: the ledger ends here as far as the server knows. Call it before
+// running the writes not sent yet on the file. A file marked already keeps its mark.
+func (s *Store) MarkAhead() error {
+	return s.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO meta(key,value) SELECT ?, COALESCE(MAX(rowid),0) FROM ledger WHERE true ON CONFLICT(key) DO NOTHING`, metaAheadLedger)
+		return err
+	})
+}
+
+// unsentLines are the ledger lines of the writes not sent yet, newest first: none in a file that is not marked.
+func (s *Store) unsentLines() ([]LedgerEntry, error) {
+	return ledgerLinesTx(s.db, `rowid > (SELECT CAST(value AS INTEGER) FROM meta WHERE key=?)`, metaAheadLedger)
+}
+
+type unsentIDs struct {
+	sync.Mutex
+	ids map[string]bool // nil이면 아직 읽지 않았다
+}
+
+// Unsent says whether a write not sent yet (MarkAhead) made, changed, linked or undid the memory or change id, or is
+// the change itself. It is false in every other file. The lines are read at the first call and kept: writes run on the
+// file later are not seen by this Store. A read that fails answers false and is tried again at the next call.
+func (s *Store) Unsent(id string) bool {
+	s.unsent.Lock()
+	defer s.unsent.Unlock()
+	if s.unsent.ids == nil {
+		lines, err := s.unsentLines()
+		if err != nil {
+			return false
+		}
+		s.unsent.ids = touchedBy(lines)
+	}
+	return s.unsent.ids[id]
+}
+
+// touchedBy are the ids the lines are about: the lines themselves, the ones they undo and the memories they touched
+// (Targets holds the ones made, changed and linked).
+func touchedBy(lines []LedgerEntry) map[string]bool {
+	out := map[string]bool{}
+	add := func(ids ...string) {
+		for _, id := range ids {
+			if id != "" {
+				out[id] = true
+			}
+		}
+	}
+	for _, e := range lines {
+		add(e.ID, e.RevertOf)
+		add(e.Targets...)
+	}
+	return out
+}
+
+// asSent puts the memories of now that writes not sent yet changed back to what they were before the first of those, so
+// that a change the server has is told as the server has it. The sources stay: a ledger line does not hold them.
+func (s *Store) asSent(now map[string]Memory) error {
+	lines, err := s.unsentLines()
+	if err != nil {
+		return err
+	}
+	for _, e := range lines { // 새것부터라 가장 이른 줄의 앞 모습이 남는다
+		for _, b := range e.Before.Memories {
+			if m, ok := now[b.ID]; ok {
+				b.Sources = m.Sources
+				now[b.ID] = b
+			}
+		}
+	}
+	return nil
+}
+
 // pick is PickChanges of entries, with what it needs read from the store.
 func (s *Store) pick(entries []LedgerEntry, o PickOptions) ([]ChangeLine, error) {
 	now := s.memoriesOf(entries, o)
+	if err := s.asSent(now); err != nil {
+		return nil, err
+	}
 	if !o.CoreOnly { // 핵심은 앱이 바꾸지 못한다(keepGuarded)
 		var err error
 		if o.earlier, err = s.appTook(entries, now); err != nil {
