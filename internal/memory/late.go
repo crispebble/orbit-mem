@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,7 +19,8 @@ import (
 // 적고(late_write.go) 싣지 않은 것은 아무것도 쓰지 않는다.
 //
 // op를 적는 곳은 둘이다. 원장의 줄(첫 줄의 id, 다음 줄의 notes.op)과 save_requests의 op 줄이다. 줄을 남기지 않는 쓰기(바뀐 것 없는
-// 고침, 이미 된 pin)는 원장에 없고, 서버의 사본에는 save_requests가 없어서 둘 다 본다.
+// 고침, 이미 된 pin)는 원장에 없고, 서버의 사본에는 save_requests가 없어서 둘 다 본다. 알림(Late.Notes)도 두 곳에 함께 적어, 처음의
+// 답을 받지 못하고 다시 보낸 쪽이 어디에서 답을 얻든 같은 알림을 받는다.
 
 // Late is one write made earlier than now, perhaps while the server was away, and perhaps sent more than once
 // (Store.Late). A store with one is for that write alone: every way to write a memory then records the write under Op
@@ -53,7 +55,7 @@ type Late struct {
 	// Outcome is how the write ended: LateApplied, LateAlready, LateSplit, LateDropped or LateUnseen; empty after any
 	// other error.
 	Outcome string
-	// Notes are what the write could not do as asked.
+	// Notes are what the write could not do as asked; with LateAlready, what it could not do when it was applied.
 	Notes []LateNote
 	// Err is the error of the call before it was made a text (mcpserver.Tools).
 	Err error
@@ -74,13 +76,18 @@ const (
 // LateNote is one thing a late write could not do as asked: Kind is forgotten (the memory was deleted for good, so that part
 // was left out), core_full (it was not pinned) or kept_removed (the memory stays put away, with a text only its history has),
 // and Memory the id of the memory. It never holds the text of one.
-type LateNote struct{ Kind, Memory string }
+type LateNote struct {
+	Kind   string `json:"kind"`
+	Memory string `json:"memory"`
+}
 
 // NoteMade is the notes key of a ledger line of a late write: when the write was made (Unix ms), as the line's own time is
 // when it was recorded. NoteOp is the notes key that names the write (Late.Op) on its lines whose id is not the op itself.
+// NoteUnmet is the notes key of its first line that holds Late.Notes.
 const (
-	NoteMade = "made"
-	NoteOp   = "op"
+	NoteMade  = "made"
+	NoteOp    = "op"
+	NoteUnmet = "unmet"
 )
 
 // ErrUnseen refuses a late write because the memories are not as its writer saw them: nothing was written, and the same
@@ -274,6 +281,9 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 		}); err != nil {
 			return err
 		}
+		if err := l.recordNotesTx(); err != nil {
+			return err
+		}
 		ran = l.run
 		mine, err = ran.left()
 		return err
@@ -285,7 +295,7 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 	case err != nil:
 		return err
 	case ran == nil:
-		l.Outcome, l.applied = LateAlready, applied
+		l.alreadyAs(applied)
 		return nil
 	}
 	switch {
@@ -312,7 +322,14 @@ func opTx(q querier, op string) (SaveRequest, bool, error) {
 		return SaveRequest{}, false, fmt.Errorf("%w: op %q", ErrInvalid, op)
 	}
 	r, ok, err := saveRequestTx(q, opKey+op)
-	if err != nil || ok && r.Action == ApplyLate {
+	if err != nil {
+		return r, false, err
+	}
+	if ok && r.Action == ApplyLate {
+		if r.Hash != "" {
+			err = json.Unmarshal([]byte(r.Hash), &r.notes)
+		}
+		r.Hash = ""
 		return r, err == nil, err
 	}
 	lines, err := opLinesTx(q, op)
@@ -321,8 +338,24 @@ func opTx(q querier, op string) (SaveRequest, bool, error) {
 	}
 	e := lines[0]
 	r = SaveRequest{Key: opKey + op, Action: ApplyLate, At: e.At, ChangeID: e.ID}
+	if r.notes, err = unmetOf(e.Notes); err != nil {
+		return SaveRequest{}, false, err
+	}
 	r.MemoryID, err = answerOf(q, e)
 	return r, true, err
+}
+
+// unmetOf reads NoteUnmet of a ledger line, whatever form JSON gave it back in.
+func unmetOf(notes map[string]any) (out []LateNote, err error) {
+	raw, ok := notes[NoteUnmet]
+	if !ok {
+		return nil, nil
+	}
+	b, err := json.Marshal(raw)
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	return out, err
 }
 
 // opLinesTx are the ledger lines of the late write op, in the order they were written.
@@ -375,6 +408,27 @@ func (l *Late) recordOpTx(at int64) error {
 		opKey+l.Op, r.main, ApplyLate, strconv.FormatInt(at, 10), change)
 	return err
 }
+
+// recordNotesTx는 이 쓰기의 알림을 op가 적힌 두 곳에 적는다. 핵심이 가득 찬 것과 딸린 일의 알림은 줄을 적은 뒤에야 알아서, 쓰기의
+// 맨 끝에 덧붙인다. 새 칸을 두지 않으려고 save_requests에서는 op의 줄이 쓰지 않는 인자 해시의 칸에 둔다.
+func (l *Late) recordNotesTx() error {
+	r := l.run
+	if len(r.notes) == 0 {
+		return nil
+	}
+	notes, err := json.Marshal(r.notes)
+	if err != nil {
+		return err
+	}
+	if _, err := r.tx.Exec(`UPDATE save_requests SET args_hash=? WHERE key=?`, string(notes), opKey+l.Op); err != nil || len(r.lines) == 0 {
+		return err
+	}
+	_, err = r.tx.Exec(`UPDATE ledger SET notes=json_set(notes,'$.`+NoteUnmet+`',json(?)) WHERE id=?`, string(notes), r.lines[0].id)
+	return err
+}
+
+// alreadyAs ends the write as one applied before: r is the record of it.
+func (l *Late) alreadyAs(r SaveRequest) { l.Outcome, l.Notes, l.applied = LateAlready, r.notes, r }
 
 // line은 이 쓰기의 원장 줄 c에 정해진 id와 쓴 때를 준다. 첫 줄의 id는 op이고, 다음 줄은 되돌리는 줄이나 차례로 정한다.
 func (l *Late) line(c *Change, made int64) {
@@ -682,8 +736,8 @@ func (s *Store) getWritten(id string) (Memory, error) {
 }
 
 // Applied says whether the late write of the store (Store.Late) was applied before, and gives the record of it with the
-// memory as it is now, empty when that is gone. A caller asks it before its own checks of the arguments, which the write
-// itself or a later one may have made fail. Without a late write it is false.
+// memory as it is now, empty when that is gone. Late.Notes are then those of the first time. A caller asks it before its own
+// checks of the arguments, which the write itself or a later one may have made fail. Without a late write it is false.
 func (s *Store) Applied() (SaveRequest, Memory, bool, error) {
 	l := s.Late
 	if l == nil {
@@ -693,7 +747,7 @@ func (s *Store) Applied() (SaveRequest, Memory, bool, error) {
 	if err != nil || !ok {
 		return SaveRequest{}, Memory{}, false, err
 	}
-	l.Outcome, l.applied = LateAlready, r
+	l.alreadyAs(r)
 	m, err := s.getWritten(r.MemoryID)
 	return r, m, err == nil, err
 }

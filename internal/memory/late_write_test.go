@@ -100,7 +100,39 @@ func (w *apart) send(op *offlineWrite) *Late {
 	made := MadeAt(w.c.t.UnixMilli(), w.c.t.Add(op.pc.skew).UnixMilli(), op.made.UnixMilli(), l.Seen)
 	op.err = asLate(w.server, l, time.UnixMilli(made), w.c.t, op.run)
 	soundStore(w.t, w.server)
+	if op.err == nil {
+		sameNotesAgain(w.t, w.server, l)
+	}
 	return l
+}
+
+// sameNotesAgain은 적용된 쓰기가 다시 왔을 때 op를 어디에서 찾든 처음의 알림을 주는지 본다.
+func sameNotesAgain(t *testing.T, s *Store, first *Late) {
+	t.Helper()
+	again := &Late{Op: first.Op}
+	if err := asLate(s, again, s.Now(), s.Now(), func(s *Store) error { _, _, _, err := s.Applied(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if again.Outcome != LateAlready || !slices.Equal(again.Notes, first.Notes) {
+		t.Errorf("다시 온 %s: %q %v, 처음 %q %v", first.Op, again.Outcome, again.Notes, first.Outcome, first.Notes)
+	}
+	// 사본에는 save_requests가 없다: 원장 줄만으로도 같은 알림이다.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM save_requests`); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := opLinesTx(tx, first.Op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok, err := opTx(tx, first.Op)
+	if err != nil || ok != (len(lines) > 0) || ok && !slices.Equal(r.notes, first.Notes) {
+		t.Errorf("원장의 %s: %v %v %v, 처음 %v", first.Op, ok, r.notes, err, first.Notes)
+	}
 }
 
 func (w *apart) mustSend(op *offlineWrite) *Late {
@@ -927,6 +959,68 @@ func TestLate_완전히_지운_기억은_고쳐도_생기지_않고_글도_남�
 			}
 			if k.outcome == LateApplied {
 				bodyIs(aID, "본문")(t, s)
+			}
+		})
+	}
+}
+
+// 보낸 쪽이 처음의 답을 받지 못하고 다시 보내도 같은 알림을 받는다. 사본(원장만 있다)에서 찾아도 같다.
+func TestLate_다시_온_쓰기도_처음의_알림을_준다(t *testing.T) {
+	remove := func(t *testing.T, s *Store) {
+		t.Helper()
+		if err := removal(oldID)(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill := func(t *testing.T, s *Store) {
+		t.Helper()
+		in := fact("채운 기억", strings.Repeat("가", UserCoreRunes-180), "")
+		in.Pin = true
+		savedAs(t, s, in)
+	}
+	pinned := fact("기억", strings.Repeat("다", 100), "주제")
+	pinned.Pin = true
+	link := fact("잇는 새 기억", "본문", "")
+	link.Links = []LinkTo{{ID: oldID}}
+	for _, k := range []struct {
+		name    string
+		seed    SaveInput
+		run     func(*Store) error
+		others  func(t *testing.T, s *Store)
+		outcome string
+		notes   []LateNote
+		lines   int
+	}{
+		{"그새 치워짐", fact("기억", "바탕", ""), bodyEdit(oldID, "고친 글"), remove, LateApplied, []LateNote{{noteKeptRemoved, oldID}}, 1},
+		{"완전히 지워짐, 줄이 없음", fact("기억", "바탕", ""), bodyEdit(oldID, "고친 글"), func(t *testing.T, s *Store) { forgetNow(t, s, oldID) },
+			LateDropped, []LateNote{{noteForgotten, oldID}}, 0},
+		{"이을 기억이 완전히 지워짐", fact("기억", "바탕", ""), saveBy(link), func(t *testing.T, s *Store) { forgetNow(t, s, oldID) },
+			LateApplied, []LateNote{{noteForgotten, oldID}}, 1},
+		// 핵심을 잇지 못한 것은 원장 줄을 적을 때에야 안다.
+		{"핵심이 가득 참", pinned, replacing(fact("새 기억", strings.Repeat("나", 200), "다른 주제"), oldID), func(t *testing.T, s *Store) {
+			if err := tagEdit(oldID, "남의 태그")(s); err != nil {
+				t.Fatal(err)
+			}
+			fill(t, s)
+		}, LateApplied, []LateNote{{noteCoreFull, aID}}, 1},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, k.seed)
+			w := goOffline(t, s, c, 1)
+			op := w.pcs[0].writes(h10, aID, []string{oldID}, k.run)
+			c.t = c.t.Add(h12)
+			k.others(t, s)
+			c.t = c.t.Add(24 * time.Hour)
+			first := w.mustSend(op) // 다시 보낸 답은 send가 견준다
+			if first.Outcome != k.outcome || !slices.Equal(first.Notes, k.notes) {
+				t.Fatalf("처음 %q %v", first.Outcome, first.Notes)
+			}
+			if again := w.mustSend(op); again.Outcome != LateAlready || !slices.Equal(again.Notes, k.notes) {
+				t.Fatalf("다시 %q %v", again.Outcome, again.Notes)
+			}
+			if lines, err := opLinesTx(s.db, op.late.Op); err != nil || len(lines) != k.lines {
+				t.Fatalf("원장 줄 %d개 %v", len(lines), err)
 			}
 		})
 	}
