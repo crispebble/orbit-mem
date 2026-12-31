@@ -7,6 +7,7 @@ package inject
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -25,15 +26,25 @@ type world struct {
 	own    *memory.Store
 	c      *Cloud // 연결하지 않은 세계는 nil
 	ids    map[string]string
+	push_  pushing
 	pushed bool
 	// extra는 이어 열 때 처음 만든 사본 묶음이 더한 기억이다(위의 예외).
 	extra map[string]bool
 }
 
-func newWorld(t *testing.T, moving, connectedAtStart bool) *world {
+// pushing is how much of the computer a "push" takes to the server.
+type pushing int
+
+const (
+	pushNone pushing = iota // 연결만 했고 올리지 않는다
+	pushAll
+	pushSome // 일부만 올린다
+)
+
+func newWorld(t *testing.T, moving bool, push pushing, connectedAtStart bool) *world {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
-	w := &world{t: t, own: store(t), ids: map[string]string{}, extra: map[string]bool{}}
+	w := &world{t: t, own: store(t), ids: map[string]string{}, extra: map[string]bool{}, push_: push}
 	var c Cloud
 	if moving {
 		c = cloudOf(t, w.own)
@@ -76,21 +87,45 @@ func (w *world) saving() *memory.Store {
 }
 
 func (w *world) push() {
-	if w.c == nil {
+	if w.c == nil || w.push_ == pushNone {
 		return
 	}
 	list, err := w.own.Export(memory.StateCurrent, memory.StateSuperseded)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	var ids []string
-	for _, m := range list {
-		ids = append(ids, m.ID)
-	}
+	ids := w.chosen(list)
 	if len(ids) > 0 {
 		move(w.t, w.own, *w.c, ids...)
 	}
-	w.pushed = true
+	w.pushed = w.push_ == pushAll // 일부만 올렸으면 새 저장은 이 컴퓨터에 남는다
+}
+
+// chosen are the ids a push takes. A part is every other memory by name, with what each of them replaced: moving only
+// the newer value of a chain clears the older one's successor, which is not looked at here.
+func (w *world) chosen(list []memory.Memory) []string {
+	by := map[string]memory.Memory{}
+	for _, m := range list {
+		by[m.ID] = m
+	}
+	take := map[string]bool{}
+	i := 0
+	for _, name := range slices.Sorted(maps.Keys(w.ids)) {
+		if _, here := by[w.ids[name]]; here {
+			if w.push_ == pushAll || i%2 == 0 {
+				take[w.ids[name]] = true
+			}
+			i++
+		}
+	}
+	for range list {
+		for _, m := range list {
+			if take[m.SupersededBy] {
+				take[m.ID] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(take))
 }
 
 // by is the writer of another session's change, with words the user said.
@@ -100,6 +135,9 @@ func by(session, words string) memory.Who {
 
 func (w *world) save(name, session string, supersedes ...string) {
 	s := w.saving()
+	if len(supersedes) > 0 { // 옛 값이 있는 곳에서 바꾼다(일부만 올린 때)
+		s = w.at(supersedes[0])
+	}
 	var old []string
 	for _, n := range supersedes {
 		old = append(old, w.ids[n])
@@ -188,7 +226,10 @@ func (w *world) resume() []string {
 func (w *world) but(lines []string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
 		for name := range w.extra {
-			if strings.Contains(l, strings.Trim(name, "<>")) { // 핵심 줄은 id 없이 제목만 말한다
+			// 핵심 줄은 id 없이 제목만 말한다: 그 제목 그대로인 줄만 뺀다
+			if strings.Contains(l, name) || strings.Contains(l, "— "+strings.Trim(name, "<>")+" (변경)") ||
+				// 더해진 기억이 대체되면 받은 쪽은 정정으로, 받지 않은 쪽은 새 값을 새 기억으로 듣는다
+				(strings.HasPrefix(l, "- 새 기억:") || strings.HasPrefix(l, "<")) && strings.Contains(l, strings.TrimSuffix(name, ">")+"의 새 값 ") {
 				return true
 			}
 		}
@@ -215,7 +256,10 @@ func (w *world) heard() []string {
 			return out
 		}
 		for _, l := range strings.Split(text, "\n")[1:] {
-			out = append(out, w.named(l))
+			if l = w.named(l); strings.HasPrefix(l, "- 새 기억:") && strings.Contains(l, "<내가 저장한") {
+				w.t.Fatalf("이 세션이 저장한 기억이 새 기억입니다: %s", l)
+			}
+			out = append(out, l)
 		}
 	}
 	w.t.Fatalf("같은 말을 되풀이합니다: %v", out)
@@ -231,7 +275,7 @@ func TestPromptNews_옮긴_세션은_옮기지_않은_세션과_같은_말을_�
 		}
 	}
 	events = append(events, "expire", "resume", "new", "mine", "resume", "resume", "new", "expire")
-	const runs, steps = 200, 6
+	const runs, steps = 240, 6
 	for run := range runs {
 		r := rand.New(rand.NewPCG(1, uint64(run)))
 		var script []string
@@ -245,8 +289,9 @@ func TestPromptNews_옮긴_세션은_옮기지_않은_세션과_같은_말을_�
 			listen[i] = i == len(listen)-1 || r.IntN(2) == 0
 		}
 		connected := run%2 == 0
-		t.Run(fmt.Sprintf("%d/연결%v/%s", run, connected, strings.Join(script, ",")), func(t *testing.T) {
-			stay, moved := newWorld(t, false, false), newWorld(t, true, connected)
+		push := []pushing{pushAll, pushAll, pushNone, pushSome}[run/2%4]
+		t.Run(fmt.Sprintf("%d/연결%v/올림%d/%s", run, connected, push, strings.Join(script, ",")), func(t *testing.T) {
+			stay, moved := newWorld(t, false, pushNone, false), newWorld(t, true, push, connected)
 			for i, event := range script {
 				later(stay.own, time.Hour)
 				later(moved.own, time.Hour)
