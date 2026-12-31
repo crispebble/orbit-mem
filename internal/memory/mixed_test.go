@@ -48,7 +48,7 @@ func (p step) String() string {
 // mixedKinds는 컴퓨터가 하는 쓰기다. 여러 번 적은 것은 그만큼 자주 나온다.
 var mixedKinds = []string{
 	"새 제목", "새 제목", "같은 제목", "같은 주제", "같은 주제", "지목한 대체", "연결이 있는 저장", "다시 저장", "웹 글 저장",
-	"말이 든 저장", "말로 다시 저장", "말이 든 고침", "글", "글", "글", "글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인", "확인",
+	"말이 든 저장", "말로 다시 저장", "말이 든 고침", "핵심으로 저장", "핵심으로 저장", "글", "글", "글", "글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인", "확인",
 	"되돌리기", "되돌리기", "되돌리기", "세션 되돌리기", "되살리기", "되살리기", "잇기", "떼기",
 }
 
@@ -312,7 +312,7 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 		return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }, fresh, []string{m.ID}
 	}
 	switch p.what {
-	case "새 제목", "같은 제목", "같은 주제", "지목한 대체", "연결이 있는 저장", "웹 글 저장", "말이 든 저장":
+	case "새 제목", "같은 제목", "같은 주제", "지목한 대체", "연결이 있는 저장", "웹 글 저장", "말이 든 저장", "핵심으로 저장":
 		fresh = w.text()
 		in := save(fmt.Sprintf("제목 %d", w.n), "", fresh)
 		switch p.what {
@@ -320,6 +320,8 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 			in.Title = fmt.Sprintf("같은 제목 %d", p.a%3)
 		case "같은 주제":
 			in.Topic = topic(p.a)
+		case "핵심으로 저장":
+			in.Topic, in.Pin = topic(p.a), true
 		case "웹 글 저장":
 			in.Topic, in.Source = topic(p.a), Source{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}
 		case "말이 든 저장":
@@ -481,7 +483,7 @@ func (w *mixed) send(pc *mixedPC) {
 	known := w.lineCount()
 	l, err := op.runOn(w.server, w.c.t, w.c.t.Add(pc.skew))
 	if err != nil {
-		// 거절해도 되는 것은 되돌린 변경이 하나도 서버의 원장에 없을 때뿐이다. 나머지는 쓴 사람이 성공으로 들은 쓰기를 버리는 것이다.
+		// 거절해도 되는 까닭은 하나다: 되돌린 변경이 하나도 서버의 원장에 없다. 나머지는 쓴 사람이 성공으로 들은 쓰기를 버리는 것이다.
 		here := func(line string) bool { _, err := w.server.LedgerEntry(line); return err == nil }
 		if len(op.late.Undone) == 0 || slices.ContainsFunc(op.late.Undone, here) {
 			w.wrong("%s(%s)가 거절됐다: %q %v", op.what, op.late.Op, l.Outcome, err)
