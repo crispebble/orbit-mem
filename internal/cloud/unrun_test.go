@@ -389,7 +389,7 @@ func TestOffline_핵심이_가득_찬_채_내리고_올려도_쓴_차례로_나�
 	pin(ids[3], "pin")
 	line := c.list()[0]
 	did, err := c.tools.Revert(mcpserver.RevertIn{Change: line.Op}) // 자리가 없어 다시 올리지 못한다. 그것도 핵심의 자리에 달린 결과다
-	if lines := c.list(); err != nil || len(did.PinDropped) != 1 || !slices.Contains(lines[len(lines)-1].Touches, placeKey("core", memory.ScopeGlobal)) {
+	if lines := c.list(); err != nil || len(did.PinDropped) != 1 || !slices.Contains(lines[len(lines)-1].Touches, placeKey(c.salt(), "core", memory.ScopeGlobal)) {
 		t.Errorf("%+v %v, %q", did.PinDropped, err, lines[len(lines)-1].Touches)
 	}
 	c.plug()
@@ -416,7 +416,7 @@ func TestOffline_핵심을_바꾸는_줄만_같은_층에서_서로_겹친다(t 
 	up, moved, plain, linked := save(ruling("올림", "올릴 글"), false), save(ruling("층", "층을 옮길 핵심"), true), save(ruling("보통", "보통 글"), false), save(ruling("연결", "이을 핵심"), true)
 	there := save(shop("제품", "제품의 핵심"), true)
 	s.off()
-	user, product := placeKey("core", memory.ScopeGlobal), placeKey("core", "product:shop")
+	user, product := placeKey(s.salt(), "core", memory.ScopeGlobal), placeKey(s.salt(), "core", "product:shop")
 	for _, x := range []struct {
 		name string
 		in   mcpserver.Sending

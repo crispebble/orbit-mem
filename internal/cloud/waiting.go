@@ -54,6 +54,9 @@ const (
 	MetaEarly = "early"   // split flags that bring the next cleanup forward
 
 	metaReached = "reached_at" // 받기가 마지막으로 끝까지 된 때: 서버가 살아 있었다
+	// metaSalt is mixed into the names of places (placeKey): a title cannot be looked up in a table made in advance. It does
+	// not change while the file lasts, as lines are compared to each other by it.
+	metaSalt = "salt"
 )
 
 // The bounds of what may wait.
@@ -172,6 +175,13 @@ type Replay struct {
 // have the kinds of memory.LateNote.
 const NoticeRefused = "refused"
 
+// NoticeDropped is the kind of the notice of writes that were thrown away unsent, as their memory was deleted for good
+// elsewhere; its Args are {"count": n}.
+const NoticeDropped = "dropped"
+
+// noticeForgotten is the kind of memory.LateNote for a write to a memory that was deleted for good.
+const noticeForgotten = "forgotten"
+
 // noticeOf is Notice.Args: ids alone, never a title or a text.
 type noticeOf struct {
 	Seq    int64  `json:"seq,omitempty"`    // the line refused
@@ -198,6 +208,8 @@ type WaitingList struct {
 	// Now tells the time of everything the list stamps and ages.
 	Now func() time.Time
 	db  *sql.DB
+	// takesWrites, when set, is asked inside the transaction of Add whether a write of a connection may still be added.
+	takesWrites func(device string) error
 }
 
 // WaitingDB is the file of the list of writes to send.
@@ -276,6 +288,11 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 		// 찾기와 넣기 사이에 다른 프로세스가 같은 키를 넣었을 수 있어 같은 트랜잭션에서 다시 본다.
 		if out, err = w.takes(tx, q); err != nil || out.Existing {
 			return err
+		}
+		if w.takesWrites != nil {
+			if err := w.takesWrites(q.Device); err != nil {
+				return err
+			}
 		}
 		seen, mine := column(q.Seen), column(q.Mine)
 		res, err := tx.Exec(`INSERT INTO writes (subject, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine,
@@ -835,16 +852,24 @@ func (w *WaitingList) keyed(q querier, device, hash string) (Queued, bool, error
 // a supersede, whose words are the new memory's. The answer and why of a line that names id are emptied, a done one is ended, and notices that name
 // id are deleted.
 //
+// The names of the places that only that memory held (placeKey) are taken out of every line too; had are what the caller
+// knows the memory held, beside what the lines say of it.
+//
 // gone are the numbers of the lines that went before they were sent, and refused those of the waiting lines refused with
 // them, for ErrMakerGone: what they deal with was to be made by one that went. ErrStripBusy says that another process holds
 // the file and text may be left in it: call again until it does not. The numbers may come with it, and are not given again.
-func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
+func (w *WaitingList) Strip(id string, had ...memory.Content) (gone, refused []int64, err error) {
+	salt, err := w.salt()
+	if err != nil {
+		return nil, nil, err
+	}
 	err = w.write(func(tx *sql.Tx) error {
 		gone, refused = nil, nil
 		all, err := lines(tx, ``)
 		if err != nil {
 			return err
 		}
+		places := placesOnlyOf(salt, id, all, had)
 		var unsent []Queued // 없앤, 아직 보내지 않은 줄
 		for _, q := range all {
 			_, seen := q.Seen[id]
@@ -888,7 +913,8 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0`, id); err != nil {
+		// 「지운 기억이라 적지 않았다」는 알림은 id만 담고, 사람은 그것으로 버려진 것을 안다.
+		if _, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0 AND kind<>?`, id, noticeForgotten); err != nil {
 			return err
 		}
 		// 그 기억을 모르는 줄도, 돌리고 있는 결과에는 지운 글이 들어 있을 수 있다.
@@ -904,6 +930,9 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 			}
 			refused = append(refused, with...)
 		}
+		if err := dropPlaces(tx, places); err != nil {
+			return err
+		}
 		_, err = bump(tx)
 		return err
 	})
@@ -916,6 +945,104 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 		err = ErrStripBusy
 	}
 	return gone, refused, err
+}
+
+// placesOnlyOf are the names of the places that the memory id held, by what lines and had say of it, and that no other
+// memory of lines held.
+func placesOnlyOf(salt, id string, lines []Queued, had []memory.Content) (only []string) {
+	of := func(c memory.Content) []string {
+		return placesOf(salt, memory.Memory{Kind: c.Kind, Scope: c.Scope, Project: c.Project, Title: c.Title, Topic: c.Topic}, true).keys
+	}
+	var theirs []string
+	mine := slices.Clone(had)
+	for _, q := range lines {
+		for other, basis := range q.Seen {
+			if other == id {
+				mine = append(mine, basis.Content)
+			} else {
+				theirs = append(theirs, of(basis.Content)...)
+			}
+		}
+		for other, c := range q.Mine {
+			if other == id {
+				mine = append(mine, c)
+			} else {
+				theirs = append(theirs, of(c)...)
+			}
+		}
+	}
+	for _, c := range mine {
+		for _, key := range of(c) {
+			if !slices.Contains(theirs, key) && !slices.Contains(only, key) {
+				only = append(only, key)
+			}
+		}
+	}
+	return only
+}
+
+func dropPlaces(tx *sql.Tx, places []string) error {
+	if len(places) == 0 {
+		return nil
+	}
+	all, err := lines(tx, `WHERE touches IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, q := range all {
+		kept := slices.DeleteFunc(slices.Clone(q.Touches), func(p string) bool { return slices.Contains(places, p) })
+		if len(kept) == len(q.Touches) {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE writes SET touches=? WHERE seq=?`, column(kept), q.Seq); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// salt is the value of metaSalt, made at the first call.
+func (w *WaitingList) salt() (string, error) {
+	salt, err := w.Meta(metaSalt)
+	if err != nil || salt != "" {
+		return salt, err
+	}
+	// 동시에 만들어도 먼저 적은 것이 남고 모두 그것을 읽는다.
+	if _, err := w.db.Exec(`INSERT INTO meta (key, value) VALUES (?, lower(hex(randomblob(16)))) ON CONFLICT(key) DO NOTHING`, metaSalt); err != nil {
+		return "", err
+	}
+	return w.Meta(metaSalt)
+}
+
+// settledCount is Count taken in a write transaction: after every Add under way has ended.
+func (w *WaitingList) settledCount(device string) (c Counts, err error) {
+	err = w.write(func(tx *sql.Tx) error {
+		return tx.QueryRow(countSQL, StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
+	})
+	return c, err
+}
+
+// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on.
+func (w *WaitingList) empty() error {
+	err := w.write(func(tx *sql.Tx) error {
+		for _, q := range []string{`DELETE FROM writes`, `DELETE FROM notices`} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?)`, revKey, metaSalt); err != nil {
+			return err
+		}
+		_, err := bump(tx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := w.compact(); err != nil && !errors.Is(err, ErrStripBusy) && !sqlitedb.IsBusy(err) {
+		return err
+	}
+	return nil
 }
 
 // 파일을 다시 쓰고 -wal을 비운다: secure_delete가 지운 자리를 덮어도 -wal에는 앞의 쪽이 남는다.
@@ -1094,11 +1221,12 @@ func setMeta(q querier, key, value string) error {
 
 // Count counts the lines of the connection device that are not on the server.
 func (w *WaitingList) Count(device string) (c Counts, err error) {
-	err = w.db.QueryRow(`SELECT count(*) FILTER (WHERE state=?1), count(*) FILTER (WHERE state=?2),
-		ifnull(min(made_at) FILTER (WHERE state=?1),0) FROM writes WHERE device=?3`,
-		StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
+	err = w.db.QueryRow(countSQL, StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
 	return c, err
 }
+
+const countSQL = `SELECT count(*) FILTER (WHERE state=?1), count(*) FILTER (WHERE state=?2),
+	ifnull(min(made_at) FILTER (WHERE state=?1),0) FROM writes WHERE device=?3`
 
 // has says whether the connection device has a line in one of states.
 func (w *WaitingList) has(device string, states ...string) (some bool, err error) {

@@ -106,6 +106,8 @@
   "cli.forget.item_cloud": "  %s  %s  (cloud: deleted on every device)",
   "cli.memory.in_cloud": "A memory in the cloud",
   "cli.revert.cloud_note": "--note cannot be used when undoing a change in the cloud",
+  "cloud.err.leaving": "Not saved: the connection is being ended or changed, or was changed already. Try again in a moment",
+  "cloud.err.unsent_left": "Nothing was changed: %d saves not sent to the server yet and %d saves the server did not take are left. See them with orbit-mem cloud waiting. To keep them on this computer and disconnect, run orbit-mem disconnect --keep; to throw them away, orbit-mem disconnect --drop --unsent",
   "cloud.err.address": "The server address is not valid. Example: https://mem.example.com",
   "cloud.err.bad_code": "The connect code is wrong, used or expired. Get a new one",
   "cloud.err.changed_there": "This was changed somewhere else meanwhile, so nothing was written. Read it again and then change it",

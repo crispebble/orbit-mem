@@ -700,13 +700,13 @@ func TestAhead_줄이_되기_전에_꺼진_쓰기_위에_돌리지_않는다(t *
 	s.off()
 	s.waits(saving("첫 사실", ""))
 	now, _ := s.d.ahead()
-	r, err := s.sender().runOn(s.aheadFile())
-	must(t, err)
-	now.Rev = unfinished
-	must(t, s.d.writeJSON(s.d.aheadPath(), now))
 	w, err := s.d.OpenWaiting()
 	must(t, err)
 	defer w.Close()
+	r, err := s.sender().runOn(w, s.aheadFile())
+	must(t, err)
+	now.Rev = unfinished
+	must(t, s.d.writeJSON(s.d.aheadPath(), now))
 	lost := s.list()[0]
 	lost.Op, lost.Memory = memory.NewID("l-"), memory.NewID("m-")
 	lost.Request = []byte(strings.ReplaceAll(string(lost.Request), "첫 사실", "줄이 되지 못한 사실"))

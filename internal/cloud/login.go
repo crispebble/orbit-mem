@@ -487,7 +487,7 @@ func (d Dir) logIn(asked string, check func(Account) error, redeem func() (Accou
 			keep.URL = got.URL
 		}
 	} else {
-		err = d.clear()
+		err = d.clear(false)
 	}
 	if err == nil {
 		err = d.writeJSON(d.account(), keep)

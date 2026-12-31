@@ -248,7 +248,7 @@ func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (ou
 		return ahead{}, nil, err
 	}
 	out.Epoch, out.Seq = at.Epoch, at.Seq
-	r, err := s.runOn(path)
+	r, err := s.runOn(w, path)
 	if err != nil {
 		return ahead{}, nil, err
 	}
@@ -349,6 +349,7 @@ func rowsOf(db *sql.DB) (sum string, at memory.Position, err error) {
 // run runs lines on one file.
 type run struct {
 	path string
+	salt string                    // of the names of places (metaSalt)
 	now  time.Time                 // 줄을 돌리는 때
 	sent int64                     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
 	left map[string]memory.Content // what the lines run so far left of each memory
@@ -357,7 +358,11 @@ type run struct {
 
 // runOn is the run on the file at path. Its clock is this computer's, but not behind what the server has recorded already: a
 // clock that is slow would else make a write earlier than what it was made on.
-func (s sender) runOn(path string) (run, error) {
+func (s sender) runOn(w *WaitingList, path string) (run, error) {
+	salt, err := w.salt()
+	if err != nil {
+		return run{}, err
+	}
 	st, _, err := memory.OpenRead(path)
 	if err != nil {
 		return run{}, err
@@ -368,7 +373,7 @@ func (s sender) runOn(path string) (run, error) {
 		return run{}, err
 	}
 	now := s.now()
-	r := run{path: path, now: now, sent: now.UnixMilli(), left: map[string]memory.Content{}, s: s}
+	r := run{path: path, salt: salt, now: now, sent: now.UnixMilli(), left: map[string]memory.Content{}, s: s}
 	if len(last) > 0 && last[0].At > r.now.UnixMilli() {
 		r.now = time.UnixMilli(last[0].At)
 	}
@@ -491,7 +496,7 @@ func (r run) first(q Queued) (answer json.RawMessage, l *memory.Late, touches []
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	touches = slices.Concat([]string{q.Op}, l.Touched, changedPlaces(before, after), passedTopics(q, answer), full)
+	touches = slices.Concat([]string{q.Op}, l.Touched, changedPlaces(before, after), passedTopics(r.salt, q, answer), full)
 	slices.Sort(touches)
 	return answer, l, slices.Compact(touches), nil
 }
@@ -521,7 +526,7 @@ func (r run) places() (map[string]places, error) {
 		if err := rows.Scan(&m.ID, &m.Kind, &m.Scope, &m.Project, &m.Title, &m.Topic, &seated, &m.Pinned, &m.Body); err != nil {
 			return nil, err
 		}
-		out[m.ID] = placesOf(m, seated)
+		out[m.ID] = placesOf(r.salt, m, seated)
 	}
 	return out, rows.Err()
 }
@@ -533,26 +538,26 @@ type places struct {
 	core, words string
 }
 
-func placesOf(m memory.Memory, seated bool) places {
+func placesOf(salt string, m memory.Memory, seated bool) places {
 	if m.Scope != place.ScopeUnknown { // 폴더마다 다른 자리인 것은 이 범위뿐이다
 		m.Project = ""
 	}
-	out := places{keys: []string{placeKey("title", m.Kind, m.Scope, m.Project, memory.TitleKey(m.Title))}}
+	out := places{keys: []string{placeKey(salt, "title", m.Kind, m.Scope, m.Project, memory.TitleKey(m.Title))}}
 	if m.Topic != "" {
-		out.keys = append(out.keys, placeKey("topic", m.Scope, m.Project, m.Topic))
+		out.keys = append(out.keys, placeKey(salt, "topic", m.Scope, m.Project, m.Topic))
 	}
 	if seated { // 주제가 같아도 믿음에 따라 자리를 얻기도 잃기도 한다
-		out.keys = append(out.keys, placeKey("seat", m.TopicSeat()))
+		out.keys = append(out.keys, placeKey(salt, "seat", m.TopicSeat()))
 	}
 	if m.Pinned && memory.CoreLimit(m.Scope) > 0 {
-		out.core, out.words = placeKey("core", m.Scope), memory.CoreEntry(m)
+		out.core, out.words = placeKey(salt, "core", m.Scope), memory.CoreEntry(m)
 	}
 	return out
 }
 
 // placeKey names a place in Queued.Touches. It holds nothing of the words: they may have to be forgotten.
-func placeKey(of ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(of, "\x00")))
+func placeKey(salt string, of ...string) string {
+	sum := sha256.Sum256([]byte(salt + "\x00" + strings.Join(of, "\x00")))
 	return "at-" + hex.EncodeToString(sum[:8])
 }
 
@@ -579,7 +584,7 @@ func changedPlaces(before, after map[string]places) (out []string) {
 
 // passedTopics are the topics that the save q, answered with answer, found taken when a topic was made from its title: it is told
 // apart from them by a number, and would have got the first of them that is free (memory.Store.Save).
-func passedTopics(q Queued, answer json.RawMessage) (out []string) {
+func passedTopics(salt string, q Queued, answer json.RawMessage) (out []string) {
 	var call struct {
 		Args mcpserver.SaveIn `json:"args"`
 	}
@@ -603,7 +608,7 @@ func passedTopics(q Queued, answer json.RawMessage) (out []string) {
 		if m.Topic = base; n > 1 {
 			m.Topic = fmt.Sprintf("%s-%d", base, n)
 		}
-		out = append(out, placesOf(m, false).keys...)
+		out = append(out, placesOf(salt, m, false).keys...)
 	}
 	return out
 }
@@ -638,16 +643,16 @@ func (r run) unpinned(answer json.RawMessage, notes []memory.LateNote) (out []st
 			return nil, err
 		}
 		if memory.CoreLimit(m.Scope) > 0 {
-			out = append(out, placeKey("core", m.Scope))
+			out = append(out, placeKey(r.salt, "core", m.Scope))
 		}
 	}
 	return out, nil
 }
 
 // placesHeld are the places that the call in, of which q is the line, may take or leave, as far as st tells without running it.
-func placesHeld(st *memory.Store, in mcpserver.Sending, q Queued) (out []string, err error) {
+func placesHeld(st *memory.Store, salt string, in mcpserver.Sending, q Queued) (out []string, err error) {
 	add := func(m memory.Memory) {
-		p := placesOf(m, m.Topic != "")
+		p := placesOf(salt, m, m.Topic != "")
 		if out = append(out, p.keys...); p.core != "" {
 			out = append(out, p.core)
 		}
@@ -984,7 +989,7 @@ func noAhead(why error) error {
 
 // runAndAdd is addAhead of q on the file at path. After an error the write may be in the file.
 func (s sender) runAndAdd(w *WaitingList, path string, q Queued) (Added, error) {
-	r, err := s.runOn(path)
+	r, err := s.runOn(w, path)
 	if err != nil {
 		return Added{}, noAhead(err)
 	}

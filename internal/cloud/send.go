@@ -179,6 +179,7 @@ func (s sender) open() (*WaitingList, error) {
 	w, err := s.OpenWaiting()
 	if err == nil {
 		w.Now = s.now
+		w.takesWrites = s.takesWrites
 	}
 	return w, err
 }
@@ -371,6 +372,9 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	}
 	if mine != nil {
 		mine.last = err
+	}
+	if _, never := errors.AsType[notConnected](err); never { // 서버가 받지 못한 것이 분명하다: 답을 못 받은 줄로 남기지 않는다
+		return halt, err, w.NotDone(q, "", false) // 까닭을 적지 않는다: 서버가 한 말이 아니다(heard)
 	}
 	return halt, err, w.Tried(q.Seq, err.Error(), q.FailingSince != 0)
 }

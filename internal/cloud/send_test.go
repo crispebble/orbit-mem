@@ -1094,7 +1094,8 @@ func TestDrain_다른_연결의_줄은_보내지_않는다(t *testing.T) {
 	must(t, err)
 	out, err := Client{URL: s.http.URL}.Connect(context.Background(), code, "노트북")
 	must(t, err)
-	must(t, s.d.Connect(Account{URL: s.http.URL, Token: out.Token, Device: out.Device, Name: "노트북"}))
+	// 연결을 바꾸는 명령은 보내지 않은 줄이 있으면 거절한다. 그래도 앞 연결의 줄이 남았을 때를 본다.
+	must(t, s.d.writeJSON(s.d.account(), Account{URL: s.http.URL, Token: out.Token, Device: out.Device, Name: "노트북"}))
 	if did, err := s.d.Drain(t.Context(), 0); err != nil || did.Sent != 0 {
 		t.Errorf("%+v %v", did, err)
 	}
