@@ -16,6 +16,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // 보내기: 보낼 목록의 줄을 서버로 보내는 한 곳이다. 지키는 것:
@@ -343,7 +344,7 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 			_ = s.apply(out.Changes)
 			return s.turnDown(w, q, refusedBy(why), mine)
 		} else if why != nil {
-			break
+			return s.unfilled(w, q, out, why, mine)
 		}
 		full.Unsure = q.Unsure
 		q = full
@@ -380,7 +381,7 @@ func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *
 	case out.Outcome != "" && out.Outcome != memory.LateUnseen:
 		return s.took(w, q, out, mine)
 	case out.Outcome == memory.LateUnseen:
-		// 채우지 못했거나(디스크가 찼다) 채운 것도 받지 않았다.
+		// 채운 것도 받지 않았다.
 		_ = s.apply(out.Changes) // 다시 읽을 때 바뀐 것이 보이게 한다
 		if mine != nil {
 			return s.turnDown(w, q, ErrChangedThere, mine)
@@ -407,6 +408,27 @@ func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *
 		return stays, why, w.NotDone(q, cmp.Or(out.Why, why.Error()), false)
 	}
 	return s.fault(context.Background(), w, q, why, mine)
+}
+
+// unfilled does what is left when the server found that q's writer had not seen a memory of it, and this computer could not fill the
+// line for local. The line is not at fault and waits on. Only a caller who waits gets the write back, to read again and change
+// again, and not when the lock or the time was all that was missing.
+func (s sender) unfilled(w *WaitingList, q Queued, out cloudapi.WriteOut, local error, mine *own) (end, error, error) {
+	if mine != nil {
+		if !passes(local) {
+			_ = s.apply(out.Changes) // 다시 읽을 때 바뀐 것이 보이게 한다
+			return s.turnDown(w, q, ErrChangedThere, mine)
+		}
+		mine.last = local
+	}
+	// 바뀐 것은 넣지 않는다: 사본이 쓴 때의 자리에 있을수록 쓴 쪽이 본 것이 분명하다. 까닭도 적지 않는다: 서버가 한 말이 아니다.
+	return stays, local, w.NotDone(q, "", false)
+}
+
+// passes says of why a line could not be filled that it passes by itself: another process holds a lock, or the time was up.
+func passes(why error) bool {
+	return errors.Is(why, ErrBusy) || errors.Is(why, errMoved) || errors.Is(why, context.DeadlineExceeded) || errors.Is(why, context.Canceled) ||
+		sqlitedb.IsBusy(why)
 }
 
 // took ends the line q, which the server has.

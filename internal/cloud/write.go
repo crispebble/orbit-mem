@@ -163,7 +163,7 @@ func exists(path string) bool {
 
 // write runs a write tool in the space: the write is put in the list and sent from there. One that the server did not answer
 // stays in the list and is answered with what it does here, marked as not sent yet (unsent); after an error nothing of the
-// write is left, but for ErrUnsure, which says that it may be.
+// write is left, but for ErrUnsure, which says that it may be, and ErrQueued, which says that it is.
 func (s sender) write(a Account, in mcpserver.Sending) (json.RawMessage, error) {
 	w, err := s.open()
 	if err != nil {
@@ -336,7 +336,10 @@ func (s sender) unsent(w *WaitingList, q Queued) (json.RawMessage, error) {
 		}
 	}
 	answer, err := s.plainAnswer(q)
-	if answer != nil || err != nil {
+	if err != nil { // 쓰기는 줄로 남았고, 답만 만들지 못했다
+		return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, err)
+	}
+	if answer != nil {
 		return s.marked(w, q, answer, false)
 	}
 	// 되돌리기다. 무엇이 되돌려지는지 말할 수 없다.

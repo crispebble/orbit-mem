@@ -2,6 +2,8 @@ package cloud
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -72,5 +74,75 @@ func TestOffline_목록이_차서_거절한_저장은_찾기에_나오지_않는
 				t.Errorf("다시 만든 뒤: %v", texts)
 			}
 		})
+	}
+}
+
+// 줄은 남았는데 답을 만들지 못했으면 남았다고 말한다.
+func TestOffline_답을_만들지_못해도_줄이_남았다고_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	shortAhead(t)
+	s := newSending(t)
+	s.off()
+	x := s.sender()
+	replica := s.d.DB()
+	x.pause = func(at stop) {
+		if at == stopAdded {
+			for _, tail := range []string{"", "-wal", "-shm"} {
+				_ = os.Rename(replica+tail, filepath.Join(t.TempDir(), "memory.db"+tail))
+			}
+		}
+	}
+	if _, err := x.write(s.a, saving("사실", "")); !errors.Is(err, ErrQueued) {
+		t.Errorf("%v", err)
+	}
+	if got := s.list(StateWaiting); len(got) != 1 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 채우지 못한 까닭이 이 컴퓨터에 있으면 서버가 거절한 것이 아니다. 며칠이 지나도 줄은 남고, 풀리면 간다.
+func TestOffline_이_컴퓨터가_채우지_못한_줄은_하루가_지나도_거절하지_않는다(t *testing.T) {
+	shortAhead(t)
+	s := newSending(t)
+	o := s.beside("데스크톱")
+	was, err := s.write(ruling("하나", "처음 글"))
+	must(t, err)
+	must(t, o.sync())
+	s.queue(rewriting(was.Memory.ID, "내가 고친 글"))
+	_, err = o.write(rewriting(was.Memory.ID, "남이 고친 글"))
+	must(t, err)
+	undo := s.noSpace()
+	for range 3 {
+		s.drain()
+		if lines := s.list(); len(lines) != 1 || lines[0].State != StateWaiting || lines[0].FailingSince != 0 || lines[0].Unsure {
+			t.Fatalf("%+v", lines)
+		}
+		s.now = s.now.Add(25 * time.Hour)
+	}
+	undo()
+	aheadWait = time.Second
+	s.done()
+	if m, splits := s.there(was.Memory.ID); splits != 1 || m.Body != "내가 고친 글" && m.Body != "남이 고친 글" {
+		t.Errorf("%q, 갈라짐 %d", m.Body, splits)
+	}
+}
+
+// 잠금이 바쁜 것은 서버에서 바뀐 것과 다르다. 받은 쓰기는 목록에 남고, 풀리면 표시와 함께 적힌다.
+func TestOffline_잠금이_바쁘면_서버에서_바뀌었다고_답하지_않는다(t *testing.T) {
+	shortAhead(t)
+	s := newSending(t)
+	o := s.beside("데스크톱")
+	was, err := s.write(ruling("하나", "처음 글"))
+	must(t, err)
+	must(t, o.sync())
+	_, err = o.write(rewriting(was.Memory.ID, "남이 고친 글"))
+	must(t, err)
+	undo := s.holdAhead()
+	s.waits(rewriting(was.Memory.ID, "내가 고친 글"))
+	undo()
+	aheadWait = time.Second
+	s.done()
+	if _, splits := s.there(was.Memory.ID); splits != 1 || !s.inHistory(was.Memory.ID, "남이 고친 글") || !s.inHistory(was.Memory.ID, "내가 고친 글") {
+		t.Errorf("갈라짐 %d", splits)
 	}
 }
