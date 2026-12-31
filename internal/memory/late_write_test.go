@@ -970,6 +970,14 @@ func TestSplit_완전히_지우면_밀린_글과_표시도_남지_않는다(t *t
 		}
 		soundStore(t, s)
 	})
+	t.Run("같은 글이라 합친 기억", func(t *testing.T) {
+		same := saveBy(fact("같은 제목", "합친글조각", ""))
+		s := send(t, two(h10, same, h11, same))
+		forgetNow(t, s, bID) // 먼저 와서 남은 쪽
+		if in := holdsText(t, s, "합친글조각"); len(in) != 0 {
+			t.Errorf("글이 남은 표 %v", in)
+		}
+	})
 }
 
 func TestLate_같은_글로_합친_뒤_그_id의_고침은_남은_기억에_적용한다(t *testing.T) {
