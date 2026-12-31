@@ -54,6 +54,7 @@ func (s *Server) routes() []route {
 		{"GET " + cloudapi.PathHealth, needAlways, s.health},
 		{"POST " + cloudapi.PathConnect, needPublic, s.connect},
 		{"POST " + cloudapi.PathCall, needRead, s.call}, // 도구마다 필요한 권한은 spaces.call이 본다
+		{"POST " + cloudapi.PathWrite, needWrite, s.write},
 		{"GET " + cloudapi.PathChanges, needRead, s.changes},
 		{"POST " + cloudapi.PathForget, needWrite, s.forget},
 		{"POST " + cloudapi.PathImport, needWrite, s.importIn},

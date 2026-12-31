@@ -271,7 +271,7 @@ func TestLate_막힌_걸음은_다음_줄의_id를_밀지_않는다(t *testing.T
 				return err
 			}
 			return cmp.Or(replace(old.ID, ErrUntrusted), replace(second.ID, nil))
-		})
+		}, nil)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -364,22 +364,43 @@ func TestLate_본_적_없는_기억을_어긋남_쌍으로_밀어내면_unseen�
 		"저장": func(neu Memory) func(*Store) error { return saveBy(quoteAgain(neu)) },
 		"고침": func(neu Memory) func(*Store) error { return updateBy(quoteEdit(neu)) },
 	} {
-		for _, mine := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/결과 %v", name, mine), func(t *testing.T) {
-				s, c := newTestStore(t)
-				neu, old := openPair(t, s)
-				seen := seenNow(t, s)
-				delete(seen, old.ID)
-				unseenWritesNothing(t, s, c, seen, mine, run(neu))
-				l := &Late{Op: lateOp, First: true, Named: []string{neu.ID}}
-				if err := asLate(s, l, c.t, c.t, run(neu)); err != nil {
-					t.Fatal(err)
-				}
-				if b, ok := l.Seen[old.ID]; !ok || b.State != StateCurrent || !b.Pinned || l.Mine[old.ID].State != StateSuperseded || l.Mine[neu.ID].Pinned != true || !slices.Contains(l.Touched, old.ID) {
-					t.Fatalf("바탕 %+v 결과 %+v 건드린 것 %v", l.Seen, l.Mine, l.Touched)
-				}
-			})
-		}
+		t.Run(name+"/결과 false", func(t *testing.T) {
+			s, c := newTestStore(t)
+			neu, old := openPair(t, s)
+			seen := seenNow(t, s)
+			delete(seen, old.ID)
+			unseenWritesNothing(t, s, c, seen, false, run(neu))
+			l := &Late{Op: lateOp, First: true, Named: []string{neu.ID}}
+			if err := asLate(s, l, c.t, c.t, run(neu)); err != nil {
+				t.Fatal(err)
+			}
+			if b, ok := l.Seen[old.ID]; !ok || b.State != StateCurrent || !b.Pinned || l.Mine[old.ID].State != StateSuperseded || l.Mine[neu.ID].Pinned != true || !slices.Contains(l.Touched, old.ID) {
+				t.Fatalf("바탕 %+v 결과 %+v 건드린 것 %v", l.Seen, l.Mine, l.Touched)
+			}
+		})
+		t.Run(name+"/결과 true", func(t *testing.T) {
+			s, c := newTestStore(t)
+			neu, old := openPair(t, s)
+			first := &Late{Op: lateOp, First: true, Named: []string{neu.ID}}
+			if err := asLate(copyOf(t, s, c), first, c.t, c.t, run(neu)); err != nil {
+				t.Fatal(err)
+			}
+			// 쌍이 끊긴 뒤에 생겨 그 컴퓨터는 상대를 모른다. 결과를 실었으면 적되, 딸린 일이 밀어낸 기억의 글에 표시를 단다.
+			delete(first.Seen, old.ID)
+			delete(first.Mine, old.ID)
+			mine := first.Mine[neu.ID]
+			mine.Pinned = false
+			first.Mine[neu.ID] = mine
+			l := &Late{Op: lateOp, Seen: first.Seen, Mine: first.Mine}
+			if err := asLate(s, l, c.t, c.t, run(neu)); err != nil || l.Outcome != LateSplit {
+				t.Fatalf("%q %v", l.Outcome, err)
+			}
+			if open, err := s.OpenSplits(nil); err != nil || len(open[neu.ID]) != 1 || open[neu.ID][0].Lost.Title != old.Title {
+				t.Fatalf("%+v %v", open, err)
+			}
+			stateIs(old.ID, StateSuperseded, neu.ID)(t, s)
+			soundStore(t, s)
+		})
 	}
 }
 

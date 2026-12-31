@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -471,30 +472,35 @@ func TestLate_첫_시도_뒤_남이_뗀_연결을_다시_걸지_않는다(t *tes
 	}
 }
 
-// 바탕이 다른 쓰기는 종류마다 아무것도 남기지 않는다. 결과(Mine)를 실었어도 같다.
+// 바탕이 다른 쓰기는 결과(Mine)를 싣지 않았으면 종류마다 아무것도 남기지 않는다. 실은 것은 합쳐 적는다(late_write_test.go).
 func TestLate_남이_고친_기억을_다루면_아무것도_적지_않고_unseen이다(t *testing.T) {
 	for _, k := range lateKinds {
-		for _, mine := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/결과 %v", k.name, mine), func(t *testing.T) {
-				s, c := newTestStore(t)
-				kase := k.setup(t, s)
-				seen := seenNow(t, s)
-				c.t = c.t.Add(time.Hour)
-				if kase.victim != "" {
-					title := "남이 고친 제목"
-					if err := updateBy(UpdateInput{ID: kase.victim, Title: &title})(s); err != nil {
-						t.Fatal(err)
-					}
-				} else { // 같은 제목의 새 기억을 남이 먼저 만들었다
-					savedAs(t, s, lateSave("새 기억", "남의 본문", ""))
-					in := lateSave("곧 끝날 기억", "남의 본문", "")
-					in.Retention, in.TTLDays = RetentionVolatile, 7
-					savedAs(t, s, in)
-				}
-				unseenWritesNothing(t, s, c, seen, mine, kase.run)
-			})
-		}
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			kase := k.setup(t, s)
+			seen := seenNow(t, s)
+			c.t = c.t.Add(time.Hour)
+			kase.othersWrite(t, s)
+			unseenWritesNothing(t, s, c, seen, false, kase.run)
+		})
 	}
+}
+
+// othersWrite는 남이 그사이 이 쓰기가 다룰 기억을 고친 것이다.
+func (k lateCase) othersWrite(t *testing.T, s *Store) {
+	t.Helper()
+	if k.victim != "" {
+		title := "남이 고친 제목"
+		if err := updateBy(UpdateInput{ID: k.victim, Title: &title})(s); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// 같은 제목의 새 기억을 남이 먼저 만들었다
+	savedAs(t, s, lateSave("새 기억", "남의 본문", ""))
+	in := lateSave("곧 끝날 기억", "남의 본문", "")
+	in.Retention, in.TTLDays = RetentionVolatile, 7
+	savedAs(t, s, in)
 }
 
 func unseenWritesNothing(t *testing.T, s *Store, c *clock, seen map[string]Basis, mine bool, run func(*Store) error) {
@@ -1044,18 +1050,19 @@ func TestLate_대체한_기억의_핵심_자리는_같은_쓰기에서_넘어간
 	}
 }
 
-func TestLate_결과가_실은_것과_다르면_unseen이다(t *testing.T) {
+func TestLate_결과가_실은_것과_다르면_실은_것을_적는다(t *testing.T) {
 	s, c := newTestStore(t)
 	m, _ := savedAs(t, s, lateSave("기억", "본문", ""))
 	body := "서버에서 나온 글"
-	before := dumpOf(t, s, lateTables...)
 	mine := ContentOf(m)
 	mine.Body = "컴퓨터에서 나온 글"
+	c.t = c.t.Add(time.Hour)
 	l := &Late{Op: lateOp, Seen: seenNow(t, s), Mine: map[string]Content{m.ID: mine}}
-	if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); !errors.Is(err, ErrUnseen) || l.Outcome != LateUnseen {
+	if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); err != nil || l.Outcome != LateApplied {
 		t.Fatalf("%q %v", l.Outcome, err)
 	}
-	sameDump(t, before, dumpOf(t, s, lateTables...))
+	bodyIs(m.ID, mine.Body)(t, s)
+	soundStore(t, s)
 }
 
 func TestLate_실패한_쓰기는_op를_남기지_않아_다시_할_수_있다(t *testing.T) {
@@ -1450,6 +1457,86 @@ func TestMadeAt_쓴_때는_보낸_때와의_차이로_구한다(t *testing.T) {
 	} {
 		if got := MadeAt(now, c.sent, c.made, c.seen); got != c.want {
 			t.Errorf("%s: %d, 바랐던 것 %d", name, got, c.want)
+		}
+	}
+}
+
+// 요청마다 전송에 걸린 시간이 다르다: 먼저 쓴 것이 늦게 닿으면 그 때는 다음 쓰기보다 뒤로 계산된다. 한 연결은 쓴 차례대로 보내므로
+// 같은 기억에 남긴 앞 쓰기보다 늘 뒤다.
+func TestLate_한_연결의_쓰기는_전송이_늦어도_앞_쓰기보다_뒤에_쓴_것이다(t *testing.T) {
+	s, c := newTestStore(t)
+	start := c.t
+	mine, other := Who{Actor: ActorAI, Connection: "dev:c-1"}, Who{Actor: ActorAI, Connection: "dev:c-2"}
+	if err := asLate(s, &Late{Op: lateOp, Memory: "m-0a1b2c3d4e5f"}, start.Add(2*time.Second), start.Add(2*time.Second), func(s *Store) error {
+		in := lateSave("기억", "본문", "")
+		in.Who = mine
+		_, _, err := s.SaveWith(in)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms := func(d time.Duration) int64 { return start.Add(d).UnixMilli() }
+	about := func(ids ...string) *Late {
+		l := &Late{Op: "l-000000000002", Seen: map[string]Basis{}, Made: ms(time.Second)}
+		for _, id := range ids {
+			l.Seen[id] = Basis{}
+		}
+		return l
+	}
+	seenAt := func(at int64) *Late {
+		l := about("m-0a1b2c3d4e5f")
+		l.Seen["m-0a1b2c3d4e5f"] = Basis{At: at}
+		return l
+	}
+	inMine := &Late{Op: "l-000000000002", Mine: map[string]Content{"m-0a1b2c3d4e5f": {}}, Made: ms(time.Second)}
+	for name, x := range map[string]struct {
+		who       Who
+		now, sent time.Duration
+		l         *Late
+		want      int64
+	}{
+		"앞 쓰기보다 이르게 나온 때":       {mine, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"결과에만 있는 기억":            {mine, 3 * time.Second, 3 * time.Second, inMine, ms(2*time.Second) + 1},
+		"이미 뒤인 때는 그대로다":         {mine, 9 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(8 * time.Second)},
+		"다른 기억의 앞 쓰기는 상관없다":     {mine, 3 * time.Second, 3 * time.Second, about("m-000000000009"), ms(time.Second)},
+		"다른 연결의 앞 쓰기는 상관없다":     {other, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
+		"서버의 시계가 뒤로 갔다":         {mine, time.Second, time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"앞 쓰기와 같은 밀리초에 왔다":      {mine, 2 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"바탕의 고친 때가 서버의 지금보다 뒤다": {mine, 3 * time.Second, 3 * time.Second, seenAt(ms(time.Hour)), ms(3 * time.Second)},
+		"바탕의 고친 때를 모른다":         {other, 3 * time.Second, 3 * time.Second, seenAt(0), ms(time.Second)},
+	} {
+		c.t = start.Add(x.now)
+		got, err := s.LateAt(x.who.Connection, ms(x.sent), x.l)
+		if err != nil || got != x.want {
+			t.Errorf("%s: %d %v, 바랐던 것 %d", name, got-ms(0), err, x.want-ms(0))
+		}
+	}
+}
+
+func TestFault_DB의_오류만_서버의_탓이다(t *testing.T) {
+	s, _ := newTestStore(t)
+	other, err := sql.Open("sqlite", s.Path()+"?_pragma=busy_timeout(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, busy := other.Exec(`UPDATE meta SET value=value`)
+	_, table := other.Exec(`SELECT * FROM 없는_표`)
+	_, file := os.Open(filepath.Join(t.TempDir(), "없음"))
+	for name, err := range map[string]error{"잠금": busy, "표": table, "파일": file, "끝난 트랜잭션": sql.ErrTxDone, "줄": sql.ErrNoRows} {
+		if err == nil || Fault(fmt.Errorf("기억의 글: %w", err)) == nil || strings.Contains(Fault(fmt.Errorf("기억의 글: %w", err)).Error(), "기억의 글") {
+			t.Errorf("%s: %v → %v", name, err, Fault(err))
+		}
+	}
+	for _, err := range []error{nil, ErrInvalid, ErrNotFound, ErrNotAllowed, ErrCoreFull, ErrForgotten, ErrLedgerForgotten, ErrIdempotencyConflict,
+		ErrVersionConflict, ErrUnseen, &RejectError{}, errors.New("도구가 준 글")} {
+		if got := Fault(err); got != nil {
+			t.Errorf("%v는 거절이다: %v", err, got)
 		}
 	}
 }
