@@ -80,6 +80,7 @@
   "server.err.not_stopped": "Only a disabled account can be deleted. Disable it first with orbit-mem-server user disable <name>",
   "server.err.not_waiting": "The account is not waiting for approval",
   "server.err.old_accounts": "The account database is of an older version. Restart the server with the new version first",
+  "server.err.old_computer": "Update orbit-mem on this computer to 0.30.0 or later",
   "server.err.public_url": "Give --public-url without a path, like https://mem.example.com or http://192.168.0.10:8377. Use none to run without pages",
   "server.err.read_only": "This connection is read-only. Nothing was changed",
   "server.err.self": "You cannot disable the account you are logged in with",

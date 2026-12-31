@@ -13,7 +13,7 @@ import (
 const (
 	PathHealth  = "/healthz"
 	PathConnect = "/v1/connect"
-	PathCall    = "/v1/call"
+	PathCall    = "/v1/call" // 0.30.0 전의 쓰기. 컴퓨터를 올리라는 거절만 답한다
 	PathWrite   = "/v1/write"
 	PathChanges = "/v1/changes"
 	PathForget  = "/v1/forget"
@@ -108,16 +108,8 @@ type ConnectOut struct {
 	Contract int    `json:"contract"` // host 계약
 }
 
-// CallIn runs one memory tool: a request of host contract 3 for its operation call. At is where the device's replica is.
-type CallIn struct {
-	Request json.RawMessage `json:"request"`
-	// Person says that the person ran a command, and not the AI. The device says so: whoever holds its token could.
-	Person bool            `json:"person,omitempty"`
-	At     memory.Position `json:"at"`
-}
-
-// CallOut is what the tool gave, or the contract's error, and the changes after At: the call's own are among them, on a
-// later page when there are many.
+// CallOut is what the tool gave, or the contract's error, and the changes after WriteIn.At: the call's own are among them, on
+// a later page when there are many.
 type CallOut struct {
 	Result  json.RawMessage `json:"result,omitempty"` // host.CallOut
 	Error   *host.Error     `json:"error,omitempty"`
@@ -131,10 +123,12 @@ type CallOut struct {
 // A body over MaxBody is answered with status 413, always: that is a refusal, and sending the write again does not help. A
 // device measures the body before it sends it.
 type WriteIn struct {
-	// Request, Person and At are those of CallIn. At is where the replica is now, and not where it was when the write was made.
+	// Request is a request of host contract 3 for its operation call.
 	Request json.RawMessage `json:"request"`
-	Person  bool            `json:"person,omitempty"`
-	At      memory.Position `json:"at"`
+	// Person says that the person ran a command, and not the AI. The device says so: whoever holds its token could.
+	Person bool `json:"person,omitempty"`
+	// At is where the device's replica is now, and not where it was when the write was made.
+	At memory.Position `json:"at"`
 	// Op names the write: "l-" and 12 hex digits, made by the device. It is the id of the write's first ledger line. What
 	// comes with an Op the server has applied is the same write, whatever else it says.
 	Op string `json:"op"`

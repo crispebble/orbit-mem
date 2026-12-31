@@ -392,7 +392,7 @@ func TestWrite_세션_되돌리기는_쓴_쪽이_되돌린_줄만_되돌린다(t
 				in := callBody(t, tool, args)
 				in.Person = person
 				in.Request = []byte(strings.Replace(string(in.Request), `"session":"s-1"`, `"session":"`+session+`"`, 1))
-				if st, code := w.do("POST", cloudapi.PathCall, c.token, in, &out); st != 200 || out.Error != nil {
+				if st, code := w.tool(c.token, in, &out); st != 200 || out.Error != nil {
 					t.Fatalf("%d %s %+v", st, code, out.Error)
 				}
 				w.later(time.Minute)
@@ -1135,9 +1135,9 @@ func TestWrite_연결과_요청이_틀리면_도구_부르기와_같은_상태�
 		}
 		body := x.body
 		if in, ok := body.(cloudapi.WriteIn); ok {
-			body = cloudapi.CallIn{Request: in.Request, Person: in.Person}
+			body = toolCall{Request: in.Request, Person: in.Person}
 		}
-		if cs, cc := w.do("POST", cloudapi.PathCall, x.token, body, nil); cs != st || cc != code {
+		if cs, cc := w.tool(x.token, body, nil); cs != st || cc != code {
 			t.Errorf("%s: 쓰기 %d %q, 도구 부르기 %d %q", name, st, code, cs, cc)
 		}
 	}

@@ -154,7 +154,7 @@ func note(title, appliesTo string, pairs ...any) map[string]any {
 func (w *web) person(token, name string, args map[string]any) string {
 	w.t.Helper()
 	var out cloudapi.CallOut
-	if st, code := w.do("POST", cloudapi.PathCall, token, callBody(w.t, name, args), &out); st != 200 || out.Error != nil {
+	if st, code := w.tool(token, callBody(w.t, name, args), &out); st != 200 || out.Error != nil {
 		w.t.Fatalf("%s: %d %s %+v", name, st, code, out.Error)
 	}
 	var res struct {
@@ -765,7 +765,7 @@ func TestRemote_고칠_수_없는_기억에_표시가_있다(t *testing.T) {
 			}
 		}
 		var pc cloudapi.CallOut
-		if st, code := w.do("POST", cloudapi.PathCall, device, callBody(t, tool, args), &pc); st != 200 || strings.Contains(string(pc.Result), "locked") || !strings.Contains(string(pc.Result), ids[0]) {
+		if st, code := w.tool(device, callBody(t, tool, args), &pc); st != 200 || strings.Contains(string(pc.Result), "locked") || !strings.Contains(string(pc.Result), ids[0]) {
 			t.Errorf("컴퓨터의 %s: %d %s %s", tool, st, code, pc.Result)
 		}
 	}

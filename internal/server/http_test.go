@@ -110,6 +110,63 @@ func (w *web) do(method, path, token string, in, out any) (int, string) {
 	return res.StatusCode, ""
 }
 
+// toolCall is a tool of host contract 3 as a device asks for it.
+type toolCall struct {
+	Request json.RawMessage `json:"request"`
+	Person  bool            `json:"person,omitempty"`
+	At      memory.Position `json:"at"`
+}
+
+// tool runs the tool of the body in (a toolCall or its text) for the device of token, as every way that runs one does
+// (runTool), with the checks of a device's request but without the rules of a late write: those have tests of their own.
+func (w *web) tool(token string, in any, out *cloudapi.CallOut) (status int, code string) {
+	w.t.Helper()
+	text, ok := in.(string)
+	if !ok {
+		b, err := json.Marshal(in)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		text = string(b)
+	}
+	s, rec := w.server, httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/tool", http.MaxBytesReader(rec, io.NopCloser(strings.NewReader(text)), cloudapi.MaxBody))
+	r.Header.Set("Authorization", "Bearer "+token)
+	s.guard(route{"POST /tool", needRead, func(rw http.ResponseWriter, r *http.Request, id Identity) {
+		var in toolCall
+		if !read(rw, r, &in) {
+			return
+		}
+		req, ok := toolRequest(rw, in.Request)
+		if !ok {
+			return
+		}
+		res, herr, err := s.runTool(id, req, in.Person)
+		if err != nil {
+			s.fail(rw, err)
+			return
+		}
+		got, err := toolAnswer(res, herr)
+		if err != nil {
+			s.fail(rw, err)
+			return
+		}
+		got.Changes = s.after(id, in.At)
+		writeJSON(rw, http.StatusOK, got)
+	}})(rec, r)
+	if rec.Code != http.StatusOK {
+		var e cloudapi.Error
+		_ = json.Unmarshal(rec.Body.Bytes(), &e)
+		return rec.Code, e.Code
+	}
+	if out != nil {
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	return rec.Code, ""
+}
+
 func (w *web) call(token, name string, args map[string]any, at memory.Position) cloudapi.CallOut {
 	w.t.Helper()
 	req, err := json.Marshal(map[string]any{"contract": 3, "host": "claude", "session": "s-1", "name": name, "args": args,
@@ -118,7 +175,7 @@ func (w *web) call(token, name string, args map[string]any, at memory.Position) 
 		w.t.Fatal(err)
 	}
 	var out cloudapi.CallOut
-	if st, code := w.do("POST", cloudapi.PathCall, token, cloudapi.CallIn{Request: req, At: at}, &out); st != 200 {
+	if st, code := w.tool(token, toolCall{Request: req, At: at}, &out); st != 200 {
 		w.t.Fatalf("%s: %d %s", name, st, code)
 	}
 	return out
@@ -302,13 +359,13 @@ func TestHTTP_틀린_요청과_너무_많은_요청(t *testing.T) {
 		"정리 에이전트의 도구": {`{"request":{"contract":3,"name":"memory_learn_report","args":{},` + where + `}}`, 400},
 		"너무 큼":        {`{"request":{"name":"` + strings.Repeat("a", cloudapi.MaxBody) + `"}}`, 413},
 	} {
-		if st, code := w.do("POST", cloudapi.PathCall, token, c.body, nil); st != c.status {
+		if st, code := w.tool(token, c.body, nil); st != c.status {
 			t.Errorf("%s: %d %s", name, st, code)
 		}
 	}
 	// 폴더만 있고 판정이 없으면 서버의 폴더로 추측하지 않는다
 	var out cloudapi.CallOut
-	if st, _ := w.do("POST", cloudapi.PathCall, token, `{"request":{"contract":3,"name":"memory_find","cwd":"/tmp","args":{}}}`, &out); st != 200 || out.Error == nil || out.Error.Code != host.CodeUsage {
+	if st, _ := w.tool(token, `{"request":{"contract":3,"name":"memory_find","cwd":"/tmp","args":{}}}`, &out); st != 200 || out.Error == nil || out.Error.Code != host.CodeUsage {
 		t.Errorf("where 없음: %d %+v", st, out.Error)
 	}
 	if st, _ := w.do("GET", cloudapi.PathChanges+"?after=-1", token, nil, nil); st != 400 {
@@ -334,6 +391,34 @@ func TestHTTP_틀린_요청과_너무_많은_요청(t *testing.T) {
 	}
 }
 
+// 0.30.0 전의 컴퓨터는 거절의 말을 사람에게 보인다. 본문은 읽지 않고 아무것도 적지 않는다.
+func TestHTTP_옛_컴퓨터의_부르기는_올리라는_거절만_받는다(t *testing.T) {
+	w := newWeb(t)
+	token, u, _ := w.deviceOf("하영")
+	w.save(token, "있던 규칙", "주제")
+	before := w.memoryRows(u)
+	read := false
+	r := httptest.NewRequest("POST", cloudapi.PathCall, &onRead{do: func() { read = true }, text: strings.NewReader("{")})
+	r.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	w.server.ServeHTTP(rec, r)
+	var e cloudapi.Error
+	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 422 || e.Code != cloudapi.CodeRefused || !strings.Contains(e.Message, "0.30.0") || read {
+		t.Errorf("%d %+v, 본문을 읽었나 %v", rec.Code, e, read)
+	}
+	if st, code := w.do("POST", cloudapi.PathCall, "omd_none", callBody(t, "memory_save", rule("새 규칙", "글", "새 주제")), nil); st != 401 || code != cloudapi.CodeUnauthorized {
+		t.Errorf("모르는 토큰: %d %s", st, code)
+	}
+	if st, code := w.do("POST", cloudapi.PathCall, token, callBody(t, "memory_save", rule("새 규칙", "글", "새 주제")), nil); st != 422 || code != cloudapi.CodeRefused {
+		t.Errorf("저장: %d %s", st, code)
+	}
+	w.server.Wait()
+	sameRows(t, "옛 부르기", before, w.memoryRows(u))
+}
+
 func TestHTTP_기록에_글과_토큰이_없고_서버의_파일을_읽지_않는다(t *testing.T) {
 	w := newWeb(t)
 	token, _, d := w.deviceOf("하영")
@@ -341,10 +426,11 @@ func TestHTTP_기록에_글과_토큰이_없고_서버의_파일을_읽지_않�
 	if err := os.WriteFile(file, []byte("서버에만 있는 글이다"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := w.call(token, "memory_save", map[string]any{"kind": "fact", "title": "로그에 없어야 할 글", "body": "본문", "topic": "x", "appliesTo": "user",
-		"source": map[string]any{"kind": "verification", "ref": file, "excerpt": "서버에만 있는 글이다"}}, memory.Position{})
-	if out.Error != nil {
-		t.Fatalf("%+v", out.Error)
+	var out cloudapi.WriteOut
+	in := lateBody(t, "memory_save", map[string]any{"kind": "fact", "title": "로그에 없어야 할 글", "body": "본문", "topic": "x", "appliesTo": "user",
+		"source": map[string]any{"kind": "verification", "ref": file, "excerpt": "서버에만 있는 글이다"}})
+	if st, code := w.do("POST", cloudapi.PathWrite, token, in, &out); st != 200 || out.Error != nil {
+		t.Fatalf("%d %s %+v", st, code, out.Error)
 	}
 	for _, it := range out.Changes.Items {
 		for _, src := range it.Rows["sources"] {
