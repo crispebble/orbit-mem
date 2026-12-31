@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,6 +102,53 @@ func asError(res *mcp.CallToolResult) error {
 	return errors.New(b.String())
 }
 
+// writeError is asError of a write tool's result. The late write of the store keeps the error itself (memory.Late.Err).
+func (t Tools) writeError(res *mcp.CallToolResult) error {
+	if l := t.h.s.Late; l != nil {
+		if l.Err = nil; res != nil {
+			l.Err = res.GetError()
+		}
+	}
+	return asError(res)
+}
+
+// Named are the memories the input args of write tool name (memory_save, memory_update, memory_revert) names: those it
+// replaces, edits, links and unlinks, and for a revert those of the changes it undoes. One that is not there is among them. A
+// device reads what it knows of them before the write, and the server holds the write to them.
+func (t Tools) Named(name string, args json.RawMessage) ([]string, error) {
+	var ids []string
+	switch name {
+	case "memory_save":
+		var in SaveIn
+		if err := decode(args, &in); err != nil {
+			return nil, err
+		}
+		ids = slices.Concat(in.Supersedes, linkIDs(in.Links))
+	case "memory_update":
+		var in UpdateIn
+		if err := decode(args, &in); err != nil {
+			return nil, err
+		}
+		ids = append(linkIDs(in.Link), in.ID)
+		for _, u := range in.Unlink {
+			ids = append(ids, u.ID)
+		}
+	case "memory_revert":
+		var in RevertIn
+		if err := decode(args, &in); err != nil {
+			return nil, err
+		}
+		var err error
+		if ids, err = t.h.s.RevertNames(strings.TrimSpace(in.Change), strings.TrimSpace(in.Session)); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, name)
+	}
+	slices.Sort(ids)
+	return slices.DeleteFunc(slices.Compact(ids), func(id string) bool { return id == "" }), nil
+}
+
 func (t Tools) Find(in FindIn) (FindOut, error) {
 	res, out, _ := t.h.find(context.Background(), nil, in)
 	return out, asError(res)
@@ -113,13 +161,13 @@ func (t Tools) Get(in GetIn) (GetOut, error) {
 
 func (t Tools) Update(in UpdateIn) (MemoryOut, error) {
 	res, out, _ := t.h.update(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.writeError(res)
 }
 
 // Revert runs memory_revert: the change or the session named in the input is undone.
 func (t Tools) Revert(in RevertIn) (memory.RevertResult, error) {
 	res, out, _ := t.h.revert(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.writeError(res)
 }
 
 func (t Tools) Activity(in ActivityIn) (activity.Result, error) {
@@ -212,6 +260,9 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownTool, name)
 	}
+	if l := t.h.s.Late; l != nil && l.Err == nil {
+		l.Err = err // 입력을 읽지 못한 것은 도구에 닿지 않았다
+	}
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -236,5 +287,5 @@ func decode(b []byte, v any) error {
 
 func (t Tools) Save(in SaveIn) (SaveOut, error) {
 	res, out, _ := t.h.save(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.writeError(res)
 }

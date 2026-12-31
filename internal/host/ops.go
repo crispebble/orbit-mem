@@ -169,6 +169,10 @@ func (c *call) setUp(s *memory.Store) {
 	if c.svc.setup.Now != nil {
 		s.Now = c.svc.setup.Now
 	}
+	if s.Late = c.opts.Late; s.Late != nil {
+		made := time.UnixMilli(c.opts.At)
+		s.Now = func() time.Time { return made }
+	}
 	on := c.cfg.Metrics
 	s.Metrics = func() bool { return on }
 	s.LocalFiles = c.svc.setup.LocalFiles
