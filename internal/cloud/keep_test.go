@@ -286,7 +286,53 @@ func TestKeep_답한_글은_이_컴퓨터에_있거나_남은_글에_있다(t *t
 			}
 			_ = s.sync()
 
-			st, got := s.kept()
+			// 이 컴퓨터에 이미 있는 것: 옛 사본, 다른 글, 앞선 Keep이 들인 일부.
+			testtier.Heavy(t, "SQLite")
+			st, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
+			must(t, err)
+			defer st.Close()
+			if rng.IntN(2) == 0 {
+				view, _, err := s.d.OpenView()
+				must(t, err)
+				list, err := view.Export()
+				must(t, err)
+				must(t, view.Close())
+				for _, m := range list {
+					switch rng.IntN(4) {
+					case 0:
+						_, err = st.ImportWith(m, "x", false)
+					case 1:
+						m.Body = "이 컴퓨터의 다른 글 " + m.ID
+						_, err = st.ImportWith(m, "x", false)
+					case 2:
+						if slices.Contains(theirsAt, m.ID) {
+							m.Body, m.State, m.SupersededBy = "옛 사본 "+m.ID, memory.StateCurrent, ""
+							_, err = st.ImportWith(m, "x", false)
+						}
+					}
+					must(t, err)
+				}
+			}
+			before, err := st.Export()
+			must(t, err)
+			got, err := s.d.Keep(st)
+			must(t, err)
+			again, err := s.d.Keep(st)
+			must(t, err)
+			if !reflect.DeepEqual(again.Left, got.Left) {
+				t.Errorf("다시 부르니 남은 것이 다르다:\n%+v\n%+v", got.Left, again.Left)
+			}
+			for _, was := range before {
+				m, err := st.Get(was.ID)
+				must(t, err)
+				if m.Title == was.Title && m.Body == was.Body && m.State == was.State {
+					continue
+				}
+				// 주제 자리 맞추기만 바꾼다.
+				if winner, err := st.Get(m.SupersededBy); err != nil || m.Title != was.Title || m.Body != was.Body || winner.Topic != m.Topic || m.Topic == "" {
+					t.Errorf("이 컴퓨터에 있던 기억이 바뀌었다: %+v -> %+v", was, m)
+				}
+			}
 
 			for _, w := range wants {
 				if !w.held(st) && !slices.ContainsFunc(got.Left, func(l Left) bool { return (l.Memory == w.id || l.Memory == w.also) && l.At == w.at }) {
@@ -345,7 +391,7 @@ func replacing(title, old, other string) mcpserver.Sending {
 	return in
 }
 
-func TestKeep_저장이_대체하고_이은_것을_이_컴퓨터에도_이룬다(t *testing.T) {
+func TestKeep_저장이_대체하고_이은_것을_이_컴퓨터에서_만들지_않고_말한다(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		for _, had := range []bool{false, true} {
 			t.Run(fmt.Sprintf("거절=%v,옛것이_있음=%v", refused, had), func(t *testing.T) {
@@ -378,11 +424,274 @@ func TestKeep_저장이_대체하고_이은_것을_이_컴퓨터에도_이룬다
 				must(t, err)
 				links, err := st.LinksOf(made)
 				must(t, err)
-				if m.State != memory.StateSuperseded || m.SupersededBy != made || len(links) != 1 || links[0].MemoryID != other || len(got.Left) != 0 {
-					t.Errorf("%+v %+v %+v", m, links, got.Left)
+				// 미리 본 파일이 이미 이룬 것만 그대로 들어온다.
+				state, by, linked, want := memory.StateCurrent, "", 1, []string{"replacedBy " + old + " " + made}
+				switch {
+				case !refused && !had:
+					state, by, want = memory.StateSuperseded, made, nil
+				case refused:
+					linked, want = 0, append(want, "link "+made+" "+other)
+				}
+				if m.State != state || m.SupersededBy != by || len(links) != linked || !slices.Equal(said(got.Left), sorted(want)) {
+					t.Errorf("%+v %+v %v", m, links, said(got.Left))
 				}
 			})
 		}
+	}
+}
+
+// said is what left says was to be replaced or linked, "what memory other", sorted.
+func said(left []Left) (out []string) {
+	for _, l := range left {
+		for _, w := range l.Wants {
+			if w.Memory != "" {
+				out = append(out, w.What+" "+l.Memory+" "+w.Memory)
+			}
+		}
+	}
+	return sorted(out)
+}
+
+func sorted(list []string) []string {
+	slices.Sort(list)
+	return list
+}
+
+// keptTimes keeps n times into a memory DB that prep filled, the connection staying, and gives what the last says, which
+// has to be what the first said.
+func (s *sending) keptTimes(n int, prep func(st *memory.Store)) (*memory.Store, Kept) {
+	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
+	st, err := memory.Open(filepath.Join(s.t.TempDir(), "memory.db"))
+	must(s.t, err)
+	s.t.Cleanup(func() { st.Close() })
+	prep(st)
+	var first, out Kept
+	for i := range n {
+		out, err = s.d.Keep(st)
+		must(s.t, err)
+		if i == 0 {
+			first = out
+		} else if !reflect.DeepEqual(out.Left, first.Left) {
+			s.t.Fatalf("다시 부르니 남은 것이 다르다:\n%+v\n%+v", first.Left, out.Left)
+		}
+	}
+	return st, out
+}
+
+func TestKeep_같은_제목의_저장이_그_기억을_대체해도_끊긴다(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("거절=%v", refused), func(t *testing.T) {
+			s := newSending(t)
+			first, err := s.write(saving("같은 제목", ""))
+			must(t, err)
+			x := first.Memory.ID
+			must(t, s.sync())
+			s.off()
+			s.goAway()
+			if made := s.waits(replacing("같은 제목", x, "")).Memory.ID; made != x {
+				t.Fatalf("합쳐지는 저장이 아니다: %s %s", x, made)
+			}
+			if refused {
+				s.refuseAll("받지 않는다")
+			}
+
+			st, got := s.keptOver(func(*memory.Store) {})
+
+			if !holds(st, x, func(m memory.Memory) bool { return m.State == memory.StateCurrent }) || len(said(got.Left)) != 0 {
+				t.Errorf("%+v", got.Left)
+			}
+		})
+	}
+}
+
+func TestKeep_도구가_막은_대체는_이루지도_말하지도_않는다(t *testing.T) {
+	s := newSending(t)
+	o, err := s.write(ruling("t/owner", "사용자가 말한 결정"))
+	must(t, err)
+	owner := o.Memory.ID
+	file := saving("합쳐질 제목", "")
+	args := file.Args.(mcpserver.SaveIn)
+	args.Source = mcpserver.SourceIn{Kind: memory.SourceFile, Ref: "/a/b.md", Excerpt: "합쳐질"}
+	file.Args, file.Save.Source = args, memory.Source{Kind: memory.SourceFile, Ref: "/a/b.md", Excerpt: "합쳐질"}
+	x, err := s.write(file)
+	must(t, err)
+	must(t, s.sync())
+	s.off()
+	s.goAway()
+	in := replacing("합쳐질 제목", owner, "")
+	args = in.Args.(mcpserver.SaveIn)
+	args.Source = mcpserver.SourceIn{Kind: memory.SourceSession, Ref: "s1", Excerpt: "남의 글", Trust: memory.TrustUntrusted}
+	in.Args, in.Save.Source = args, memory.Source{Kind: memory.SourceSession, Ref: "s1", Excerpt: "남의 글", Trust: memory.TrustUntrusted}
+	out := s.waits(in)
+	if !slices.Contains(out.Conflicts, owner) {
+		t.Fatalf("막힌 대체가 아니다: %+v (%s)", out, x.Memory.ID)
+	}
+
+	st, got := s.keptOver(func(*memory.Store) {})
+
+	if !holds(st, owner, func(m memory.Memory) bool { return m.State == memory.StateCurrent }) || len(said(got.Left)) != 0 {
+		t.Errorf("%+v", got.Left)
+	}
+}
+
+func TestKeep_이어진_대체는_줄의_차례로_말하고_다시_불러도_같다(t *testing.T) {
+	s := newSending(t)
+	a := s.save("결정 A").ID
+	must(t, s.sync())
+	s.off()
+	s.goAway()
+	b := s.waits(replacing("결정 B", a, "")).Memory.ID
+	s.later()
+	c := s.waits(replacing("결정 C", b, "")).Memory.ID
+	s.refuseAll("받지 않는다")
+
+	st, got := s.keptTimes(10, func(st *memory.Store) { s.copyHere(st, a) })
+
+	var order []string
+	for _, l := range got.Left {
+		for _, w := range l.Wants {
+			if w.What == "replacedBy" {
+				order = append(order, l.Title+">"+w.Title)
+			}
+		}
+	}
+	for _, id := range []string{a, b, c} {
+		if !holds(st, id, func(m memory.Memory) bool { return m.State == memory.StateCurrent }) {
+			t.Errorf("%s가 현재값이 아니다", id)
+		}
+	}
+	if !slices.Equal(order, []string{"결정 A>결정 B", "결정 B>결정 C"}) {
+		t.Errorf("%v %+v", order, got.Left)
+	}
+}
+
+func TestKeep_이미_치운_것을_대체하려던_것은_남은_것이_아니다(t *testing.T) {
+	s := newSending(t)
+	a := s.save("치운 것").ID
+	_, err := s.write(updating(mcpserver.UpdateIn{ID: a, Action: "remove"}))
+	must(t, err)
+	must(t, s.sync())
+	s.off()
+	s.goAway()
+	s.waits(replacing("새 것", a, ""))
+
+	_, got := s.keptOver(func(*memory.Store) {})
+
+	if len(got.Left) != 0 {
+		t.Errorf("%+v", got.Left)
+	}
+}
+
+// 돌려 보지 못한 줄의 대체는 요청에서 읽는다: 자기 자신과 이미 현재값이 아닌 것은 뺀다.
+func TestKeep_돌려_보지_못한_저장의_대체(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	st, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
+	must(t, err)
+	defer st.Close()
+	save := func(title string) string {
+		m, err := st.Save(memory.SaveInput{Kind: memory.KindFact, Scope: memory.ScopeGlobal, Title: title, Body: title,
+			Source: memory.Source{Kind: memory.SourceWork}})
+		must(t, err)
+		return m.ID
+	}
+	current, removed := save("현재값"), save("치운 것")
+	_, err = st.SetState(removed, memory.StateRemoved, "x")
+	must(t, err)
+	q := Queued{Kind: KindTool, State: StateWaiting, Memory: "m-new", Request: []byte(`{"name":"memory_save","args":{"kind":"fact","title":"새 것","body":"새 것","supersedes":["` +
+		current + `","` + removed + `","m-new"]}}`)}
+
+	a, err := aimsOf(st, "d", []Queued{q})
+	must(t, err)
+	left, err := a.left(st)
+	must(t, err)
+
+	if !slices.Equal(said(left), []string{"replacedBy " + current + " m-new"}) || !slices.ContainsFunc(left, func(l Left) bool { return l.Memory == current && l.Title == "현재값" }) {
+		t.Errorf("%+v", left)
+	}
+}
+
+// 돌려 보지 못한 고침은 칸의 이름과 바라던 값을 말한다.
+func TestKeep_돌려_보지_못한_고침은_바라던_값을_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	st, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
+	must(t, err)
+	defer st.Close()
+	q := Queued{Kind: KindTool, State: StateWaiting, Request: []byte(`{"name":"memory_update","args":{"id":"m-x","kind":"lesson","appliesTo":"user","tags":["a","b"],"tools":[],"aliases":["다른 말"],"reviewAfterDays":30}}`)}
+
+	a, err := aimsOf(st, "d", []Queued{q})
+	must(t, err)
+	left, err := a.left(st)
+	must(t, err)
+
+	want := []Want{{What: "aliases", Value: "다른 말"}, {What: "kind", Value: "lesson"}, {What: "place", Value: "user"}, {What: "reviewDays", Value: "30"},
+		{What: "tags", Value: "a, b"}, {What: "tools"}}
+	if len(left) != 1 || !reflect.DeepEqual(left[0].Wants, want) {
+		t.Errorf("%+v", left)
+	}
+}
+
+func TestKeep_이_컴퓨터의_다른_글은_두고_옮기지_않은_글을_말한다(t *testing.T) {
+	s := newSending(t)
+	a, b := s.save("같은 id").ID, s.save("같은 제목").ID
+	must(t, s.sync())
+	s.off()
+	s.goAway()
+
+	var mine string
+	st, got := s.keptTimes(3, func(st *memory.Store) { // 못 보낸 줄은 없다
+		s.copyHere(st, a)
+		body := "이 컴퓨터에서 따로 고친 글"
+		_, err := st.Update(memory.UpdateInput{ID: a, Body: &body})
+		must(t, err)
+		m, err := st.Save(memory.SaveInput{Kind: memory.KindRule, Scope: memory.ScopeGlobal, Title: "같은 제목", Body: "이 컴퓨터의 것",
+			Topic: "t/local", Source: memory.Source{Kind: memory.SourceWork}})
+		must(t, err)
+		mine = m.ID
+	})
+
+	for id, body := range map[string]string{a: "이 컴퓨터에서 따로 고친 글", mine: "이 컴퓨터의 것"} {
+		if !holds(st, id, func(m memory.Memory) bool { return m.Body == body && m.State == memory.StateCurrent }) {
+			t.Errorf("%s의 글이 바뀌었다", id)
+		}
+	}
+	told := map[string]string{}
+	for _, l := range got.Left {
+		if len(l.Wants) == 1 && l.Wants[0].What == "otherText" {
+			told[l.Memory] = l.Body
+		}
+	}
+	if len(got.Left) != 2 || told[a] != "같은 id" || told[b] != "같은 제목" {
+		t.Errorf("%+v", got.Left)
+	}
+}
+
+func TestKeep_들이다_그친_뒤_다시_하면_연결을_마저_잇고_달라진_글을_말한다(t *testing.T) {
+	s := newSending(t)
+	x, y := s.save("이을 A").ID, s.save("이을 B").ID
+	_, err := s.write(updating(mcpserver.UpdateIn{ID: x, Link: []mcpserver.LinkIn{{ID: y}}}))
+	must(t, err)
+	must(t, s.sync())
+
+	var here *memory.Store
+	_, got := func() (*memory.Store, Kept) {
+		st, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
+		must(t, err)
+		t.Cleanup(func() { st.Close() })
+		s.copyHere(st, x, y) // 들이기만 끝나고 잇기 전에 그친 모습
+		_, err = s.write(rewriting(x, "그 뒤 서버에 간 고침"))
+		must(t, err)
+		must(t, s.sync())
+		out, err := s.d.Keep(st)
+		must(t, err)
+		here = st
+		return st, out
+	}()
+
+	links, err := here.LinksOf(x)
+	must(t, err)
+	if len(links) != 1 || links[0].MemoryID != y || len(got.Left) != 1 || got.Left[0].Memory != x || got.Left[0].Body != "그 뒤 서버에 간 고침" {
+		t.Errorf("%+v %+v", links, got.Left)
 	}
 }
 
@@ -513,7 +822,7 @@ func TestKeep_보통의_keep에는_남은_것이_없다(t *testing.T) {
 var comparedByPresence = map[string]string{
 	"ReviewDue":   "확인한 시각의 시계에서 나온 날이라 다시 만들면 다르다",
 	"ExpiresAt":   "적은 시각의 시계에서 나온 날이라 다시 만들면 다르다",
-	"StaleReason": "이 컴퓨터에서 대체를 이루면 그 까닭 글이 다르다",
+	"StaleReason": "대체가 적는 까닭은 새 기억의 제목에서 나와 다시 만들면 다를 수 있다",
 }
 
 func TestKeep_Content의_칸을_하나도_빠뜨리지_않고_견준다(t *testing.T) {

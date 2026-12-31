@@ -570,6 +570,9 @@ func writeUnsent(left []cloud.Left, now time.Time) (path string, err error) {
 		if l.Why != "" {
 			fmt.Fprintf(&b, "- %s\n", i18n.T("cli.cloud.left.why", oneLine(l.Why, 200)))
 		}
+		for _, w := range l.Wants {
+			fmt.Fprintf(&b, "- %s\n", wantText(l, w))
+		}
 		if l.Body != "" {
 			fmt.Fprintf(&b, "\n%s\n", l.Body)
 		}
@@ -598,6 +601,69 @@ func writeUnsent(left []cloud.Left, now time.Time) (path string, err error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// wantText says one thing of a write that did not get into this computer's memories.
+func wantText(l cloud.Left, w cloud.Want) string {
+	value := cmp.Or(oneLine(w.Value, 200), "-")
+	mine, other := oneLine(l.Title, 100), oneLine(w.Title, 100)
+	switch w.What {
+	case "replacedBy":
+		return i18n.T("cli.cloud.want.replaced", mine, l.Memory, other, w.Memory)
+	case "link":
+		return i18n.T("cli.cloud.want.link", mine, l.Memory, other, w.Memory)
+	case "unlink":
+		return i18n.T("cli.cloud.want.unlink", mine, l.Memory, other, w.Memory)
+	case "title":
+		return i18n.T("cli.cloud.want.title", value)
+	case "state":
+		return i18n.T("cli.cloud.want.state", stateName(w.Value))
+	case "kind":
+		return i18n.T("cli.cloud.want.kind", kindName(w.Value))
+	case "place":
+		return i18n.T("cli.cloud.want.place", value)
+	case "topic":
+		return i18n.T("cli.cloud.want.topic", value)
+	case "retention":
+		return i18n.T("cli.cloud.want.retention", value)
+	case "pin":
+		return i18n.T("cli.cloud.want.pin")
+	case "unpin":
+		return i18n.T("cli.cloud.want.unpin")
+	case "reviewDays":
+		return i18n.T("cli.cloud.want.review_days", value)
+	case "reviewDue":
+		return i18n.T("cli.cloud.want.review_due", value)
+	case "expiresAt":
+		return i18n.T("cli.cloud.want.expires", value)
+	case "staleReason":
+		return i18n.T("cli.cloud.want.stale", value)
+	case "reviewed":
+		return i18n.T("cli.cloud.want.reviewed")
+	case "tag+":
+		return i18n.T("cli.cloud.want.tag_add", value)
+	case "tag-":
+		return i18n.T("cli.cloud.want.tag_remove", value)
+	case "alias+":
+		return i18n.T("cli.cloud.want.alias_add", value)
+	case "alias-":
+		return i18n.T("cli.cloud.want.alias_remove", value)
+	case "tool+":
+		return i18n.T("cli.cloud.want.tool_add", value)
+	case "tool-":
+		return i18n.T("cli.cloud.want.tool_remove", value)
+	case "tags":
+		return i18n.T("cli.cloud.want.tags", value)
+	case "aliases":
+		return i18n.T("cli.cloud.want.aliases", value)
+	case "tools":
+		return i18n.T("cli.cloud.want.tools", value)
+	case "revert":
+		return i18n.T("cli.cloud.want.revert")
+	case "otherText":
+		return i18n.T("cli.cloud.want.other_text", l.Memory)
+	}
+	return w.What + " " + value
 }
 
 func (a *app) tellKept(got cloud.Kept, copied, file string) {
@@ -1066,6 +1132,8 @@ func actionName(action string) string {
 		return i18n.T("cli.cloud.waiting.action.revert")
 	case "learn":
 		return i18n.T("cli.cloud.waiting.action.learn")
+	case "copy":
+		return i18n.T("cli.cloud.left.copy")
 	}
 	return action
 }

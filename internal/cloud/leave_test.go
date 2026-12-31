@@ -3,6 +3,7 @@ package cloud
 import (
 	"bytes"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -531,5 +532,22 @@ func TestForget_서버에서_지우고_글을_못_빼면_다시_해서_뺀다(t 
 	must(t, err)
 	if holding := filesHolding(t, s.d, "못 빼는 글귀"); len(holding) != 0 {
 		t.Errorf("지운 글이 남았다: %v", holding)
+	}
+}
+
+func TestForget_서버에_지울_것이_없으면_서버에_묻지_않는다(t *testing.T) {
+	s := newSending(t)
+	var asked atomic.Int32
+	serve := s.http.Config.Handler
+	s.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		serve.ServeHTTP(w, r)
+	})
+
+	_, err := s.d.stripGone(nil)
+
+	must(t, err)
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d번 물었다", n)
 	}
 }

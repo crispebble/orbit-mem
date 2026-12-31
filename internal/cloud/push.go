@@ -265,16 +265,31 @@ type Kept struct {
 // Left is what one write wanted of a memory and Keep did not leave in this device's memories.
 type Left struct {
 	Memory string `json:"memory,omitempty"`
-	Action string `json:"action"` // Unsent.Action
+	Action string `json:"action"` // Unsent.Action, or "copy" for a memory that was not copied
 	Title  string `json:"title"`
 	Body   string `json:"body,omitempty"` // empty when the write wrote no text
 	At     int64  `json:"at"`             // when it was written (Unix ms)
 	Why    string `json:"why,omitempty"`  // why the server turned it down
+	Wants  []Want `json:"wants,omitempty"`
+}
+
+// Want is one thing of a Left, said so that a person can do it again. What is "title", "state", "kind", "place", "topic",
+// "retention", "pin", "unpin", "reviewDays", "reviewDue", "expiresAt", "staleReason" or "reviewed"; "tag+", "tag-",
+// "alias+", "alias-", "tool+" or "tool-" for one element; "tags", "aliases" or "tools" for a whole list; "replacedBy",
+// "link" or "unlink" with the other memory; "revert" for a revert that could not be read; or "otherText" for a memory
+// whose text here is another one.
+type Want struct {
+	What   string `json:"what"`
+	Value  string `json:"value,omitempty"`
+	Memory string `json:"memory,omitempty"` // the other memory
+	Title  string `json:"title,omitempty"`  // the title of the other memory
 }
 
 // Keep copies the memories of the account into s, for a device that goes on without the server: the replica with the writes
 // that are not on the server. A new memory that the server turned down, or that could not be seen ahead, is made of the
-// last text written of it, unless that write put it away. What the writes wanted is then compared with s (Kept.Left).
+// last text written of it, unless that write put it away. It does not change the text or the state of a memory that s holds
+// already, but for the rule of ImportWith on a topic, and replaces or links nothing by itself: what the writes wanted, and
+// the text s did not take, is compared with s (Kept.Left). Called again it gives the same.
 // The caller has kept a copy of s, and holds the list and what is seen ahead still (Leave).
 func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	out := Kept{Kept: []string{}}
@@ -316,7 +331,8 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 
 	reason := "import: " + a.URL
 	who := memory.Who{Actor: memory.ActorUser}
-	var came []memory.Memory
+	differs := map[string]bool{}
+	var taken []memory.Memory
 	for _, m := range list {
 		scope, project, here := place.FromDevice(m.Scope, m.Project, a.Device)
 		if !here {
@@ -324,12 +340,14 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			continue
 		}
 		m.Scope, m.Project = scope, project
+		taken = append(taken, m)
 		res, err := s.ImportWith(m, reason, false)
 		if err != nil {
 			return out, err
 		}
 		if res.Status != memory.ImportDone {
 			out.Skipped = append(out.Skipped, m.ID)
+			differs[m.ID] = res.Status == memory.ImportExists || res.Status == memory.ImportDuplicate
 			continue
 		}
 		if m.Pinned {
@@ -337,11 +355,12 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 				out.Unpinned = append(out.Unpinned, m.ID)
 			}
 		}
-		out.Kept, came = append(out.Kept, m.ID), append(came, m)
+		out.Kept = append(out.Kept, m.ID)
 	}
-	for _, m := range came {
+	// 앞서 그친 Keep이 들인 것까지 잇는다.
+	for _, m := range taken {
 		for _, l := range m.Links {
-			if s.Exists(l.MemoryID) {
+			if s.Exists(m.ID) && s.Exists(l.MemoryID) {
 				_, _, _ = s.Link(memory.LinkInput{From: m.ID, To: l.MemoryID, Kind: l.Kind, Note: l.Note, Origin: l.Origin, OriginRef: reason})
 			}
 		}
@@ -350,11 +369,11 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	if err != nil {
 		return out, err
 	}
-	if err := aims.bring(s, reason, who); err != nil {
+	// 들인 뒤에 견준다: 빠지는 까닭이 무엇이든 여기에 없으면 남은 것이다.
+	if out.Left, err = aims.left(s); err != nil {
 		return out, err
 	}
-	// 들인 뒤에 견준다: 빠지는 까닭이 무엇이든 여기에 없으면 남은 것이다.
-	out.Left, err = aims.left(s)
+	out.Left, err = differing(s, taken, differs, out.Left)
 	return out, err
 }
 

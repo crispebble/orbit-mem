@@ -958,6 +958,9 @@ func (d Dir) Forget(plan ForgetPlan, reason, quote string) (out cloudapi.ForgetO
 // others out of the list: the server deleted them and it could not be taken out then. 받는 것이 안 되면 그대로 돌려준다:
 // 닿지 않는 것은 뒤의 보내기와 지우기가 말한다.
 func (d Dir) stripGone(ids []string) (left []string, err error) {
+	if len(ids) == 0 { // 서버에 지울 것이 없으면 서버를 기다리지 않는다
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
 	defer cancel()
 	_, _ = d.receive(ctx, 0)

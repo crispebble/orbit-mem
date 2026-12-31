@@ -824,3 +824,47 @@ func TestDisconnect_보통의_keep은_남은_글의_파일을_만들지_않는�
 		t.Errorf("%v %v\n%s", found, err, out)
 	}
 }
+
+func TestDisconnect_keep은_남은_글의_파일에_다시_할_수_있게_적는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	old, logs := c.save(t, "옛 배포 규칙"), c.save(t, "로그 규칙")
+	runOK(t, "", "cloud", "sync")
+	tl, _ := ai(t)
+	_, back := c.cut(t, "503")
+	in := cloudWork("새 배포 규칙")
+	in.Supersedes = []string{old.ID}
+	made := mustWait(t, tl, in).Memory.ID
+	tags := []string{"관측"}
+	if _, err := tl.Update(mcpserver.UpdateIn{ID: logs.ID, Tags: &tags}); err != nil {
+		t.Fatal(err)
+	}
+	back()
+	refused(t, "안 받는다")
+
+	// 이 컴퓨터에는 같은 기억의 다른 글이 있다.
+	local, err := memory.Open(paths().DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := logs
+	mine.Body, mine.Sources = "이 컴퓨터에만 있는 글", nil
+	_, err = local.ImportWith(mine, "x", false)
+	local.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kept := unsentFile(t, runOK(t, "", "disconnect", "--keep"))
+	t.Log(kept)
+	for _, want := range []string{
+		"“옛 배포 규칙” (" + old.ID + ") → new memory “새 배포 규칙” (" + made + ")",
+		"Tag to add: 관측",
+		"this computer holds other text (" + logs.ID + ")",
+		"\n로그 규칙\n",
+	} {
+		if !strings.Contains(kept, want) {
+			t.Errorf("%q이 없다:\n%s", want, kept)
+		}
+	}
+}
