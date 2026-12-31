@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"reflect"
@@ -69,18 +70,6 @@ func edit(op string, before, after memory.Content) Queued {
 	q := update(op, memA)
 	q.Seen, q.Mine = seen(memA, memory.Basis{Content: before, At: 7}), mine(memA, after)
 	return q
-}
-
-// onA checks what the line seq has of memA now.
-func (l *testList) onA(t *testing.T, name string, seq int64, before, after memory.Content) {
-	t.Helper()
-	q := l.line(t, seq)
-	if got := q.Seen[memA]; got.At != 7 || !reflect.DeepEqual(got.Content, before) {
-		t.Errorf("%s: 바탕 %+v, %+v이어야 한다", name, got, before)
-	}
-	if got := q.Mine[memA]; !reflect.DeepEqual(got, after) {
-		t.Errorf("%s: 결과 %+v, %+v이어야 한다", name, got, after)
-	}
 }
 
 func update(op string, touches ...string) Queued {
@@ -282,15 +271,6 @@ var (
 	s1 = memory.Content{Body: "1"}
 	s2 = memory.Content{Body: "1", Pinned: true}
 	s3 = memory.Content{Body: "1", Pinned: true, Tags: []string{"t"}}
-	// 글을 고친 첫 줄이 없었을 때
-	n2 = memory.Content{Body: "0", Pinned: true}
-	n3 = memory.Content{Body: "0", Pinned: true, Tags: []string{"t"}}
-)
-
-var (
-	// b의 고침(pin)이 빠진 세 번째 줄
-	s2Without = memory.Content{Body: "0"}
-	s3Without = memory.Content{Body: "0", Tags: []string{"t"}}
 )
 
 func threeEdits(t *testing.T, l *testList) (a, b, c Queued) {
@@ -298,235 +278,331 @@ func threeEdits(t *testing.T, l *testList) (a, b, c Queued) {
 	return l.add(t, edit("l-000000000001", s0, s1)), l.add(t, edit("l-000000000002", s1, s2)), l.add(t, edit("l-000000000003", s2, s3))
 }
 
-func TestWaiting_거절된_줄이_바꾼_만큼만_뒤의_줄에서_빼고_다시_보내면_처음과_같다(t *testing.T) {
-	l := waitingList(t)
-	before := l.add(t, edit("l-000000000000", memory.Content{Body: "x"}, s0))
-	a, b, c := threeEdits(t, l)
-	apart := l.add(t, update("l-000000000004", memB))
-
-	also, err := l.Refuse(a.Seq, "비밀 값")
+// written is what the file has of the lines' Seen and Mine, byte for byte.
+func (l *testList) written(t *testing.T) map[int64]string {
+	t.Helper()
+	rows, err := l.db.Query(`SELECT seq, ifnull(seen,'') || '|' || ifnull(mine,'') FROM writes`)
 	must(t, err)
-	if len(also) != 0 {
-		t.Errorf("함께 거절됨: %v", also)
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var seq int64
+		var v string
+		must(t, rows.Scan(&seq, &v))
+		out[seq] = v
 	}
-	l.onA(t, "거절된 줄", a.Seq, s0, s1)
-	l.onA(t, "바로 뒤", b.Seq, s0, n2)
-	l.onA(t, "그 뒤", c.Seq, n2, n3)
-	l.onA(t, "앞의 줄", before.Seq, memory.Content{Body: "x"}, s0)
-	if q := l.line(t, c.Seq); q.State != StateWaiting || q.MadeAt != c.MadeAt || q.At != replicaAt || q.Turn != c.Turn+1 {
-		t.Errorf("그 뒤의 줄: %s %d %+v turn=%d", q.State, q.MadeAt, q.At, q.Turn)
-	}
-	if q := l.line(t, apart.Seq); q.Turn != apart.Turn {
-		t.Errorf("다른 기억의 줄: turn=%d", q.Turn)
-	}
-
-	n, err := l.Retry("d-1")
-	must(t, err)
-	if n != 1 {
-		t.Errorf("돌린 줄: %d", n)
-	}
-	if q := l.line(t, a.Seq); q.Turn != a.Turn+2 {
-		t.Errorf("거절하고 다시 돌린 줄: turn=%d", q.Turn)
-	}
-	l.onA(t, "다시: 거절됐던 줄", a.Seq, s0, s1)
-	l.onA(t, "다시: 바로 뒤", b.Seq, s1, s2)
-	l.onA(t, "다시: 그 뒤", c.Seq, s2, s3)
+	must(t, rows.Err())
+	return out
 }
 
-// 여러 줄이 거절된 차례와 상관없이 모두 다시 보내면 처음과 같다.
-func TestWaiting_두_줄을_어느_차례로_거절해도_다시_보내면_처음과_같다(t *testing.T) {
-	for name, order := range map[string][2]int{"앞 줄부터": {0, 1}, "뒤 줄부터": {1, 0}} {
+func TestWaiting_거절은_다른_줄의_바탕과_결과를_바꾸지_않는다(t *testing.T) {
+	for name, keep := range map[string]bool{"거절": true, "바로 지움": false} {
 		t.Run(name, func(t *testing.T) {
 			l := waitingList(t)
 			a, b, c := threeEdits(t, l)
-			lines := []Queued{a, b}
-			for _, i := range order {
-				_, err := l.Refuse(lines[i].Seq, "x")
-				must(t, err)
+			before := l.written(t)
+			turnDown := l.Drop
+			if keep {
+				turnDown = l.Refuse
 			}
-			l.onA(t, "남은 줄", c.Seq, s0, memory.Content{Body: "0", Tags: []string{"t"}})
-			_, err := l.Retry("d-1")
+			also, err := turnDown(a.Seq, "x")
 			must(t, err)
-			l.onA(t, "a", a.Seq, s0, s1)
-			l.onA(t, "b", b.Seq, s1, s2)
-			l.onA(t, "c", c.Seq, s2, s3)
+			if !keep {
+				delete(before, a.Seq)
+			}
+			if got := l.written(t); len(also) != 0 || !reflect.DeepEqual(got, before) {
+				t.Errorf("함께 %v, %v\n%v이어야 한다", also, got, before)
+			}
+			for _, q := range []Queued{b, c} {
+				if got := l.line(t, q.Seq); got.State != StateWaiting || got.Turn != q.Turn {
+					t.Errorf("뒤의 줄: %s turn=%d", got.State, got.Turn)
+				}
+			}
+			_, err = l.Retry("d-1")
+			must(t, err)
+			if got := l.written(t); !reflect.DeepEqual(got, before) {
+				t.Errorf("다시 보내기 뒤: %v", got)
+			}
 		})
 	}
 }
 
-// 그 뒤 줄의 바탕은 가운데 줄이 남기게 된 결과 그대로다. 태그의 차례까지 같다.
-func TestWaiting_거절하면_뒤_줄의_바탕은_가운데_줄의_새_결과를_따른다(t *testing.T) {
-	l := waitingList(t)
-	tags := func(v ...string) memory.Content { return memory.Content{Body: "0", Tags: v} }
-	a := l.add(t, edit("l-000000000001", tags("x", "z"), tags("z")))
-	b := l.add(t, edit("l-000000000002", tags("z"), tags("z", "y")))
-	c := l.add(t, edit("l-000000000003", tags("z", "y"), tags("z", "y", "w")))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	l.onA(t, "가운데 줄", b.Seq, tags("x", "z"), tags("x", "z", "y"))
-	l.onA(t, "그 뒤 줄", c.Seq, tags("x", "z", "y"), tags("x", "z", "y", "w"))
+// makers are lines that make a memory or a change, and lines that deal with what they made.
+func makers(t *testing.T, l *testList) (save, over, link, next, change, revert, session, apart Queued) {
+	t.Helper()
+	add := func(n int, memory string, touches ...string) Queued {
+		q := update(fmt.Sprintf("l-%012d", n), touches...)
+		q.Memory = memory
+		return l.add(t, q)
+	}
+	save = add(1, memN, memN)
+	over = add(2, "m-pppppppppppp", "m-pppppppppppp", memN) // 새 기억을 대신하는 또 새 기억
+	link = add(3, "", "m-pppppppppppp", memB)
+	next = add(4, "", memN)
+	change = add(5, "", memA)
+	revert = add(6, "", change.Op, memA)
+	session = add(7, "", TouchesAll)
+	apart = add(8, "", memB)
+	return
 }
 
-// retried refuses the lines of the given indexes in that order, sends them again and checks that every line is as written.
-func retried(t *testing.T, l *testList, written []Queued, refuse ...int) {
+func (l *testList) states(t *testing.T, lines ...Queued) (out []string) {
 	t.Helper()
-	for _, i := range refuse {
-		if l.line(t, written[i].Seq).State != StateWaiting {
-			continue // 앞의 거절에 딸려 거절됐다
+	for _, q := range lines {
+		got, ok := l.get(t, q.Seq)
+		if !ok {
+			got.State = "없음"
 		}
-		_, err := l.Refuse(written[i].Seq, "x")
+		out = append(out, got.State)
+	}
+	return out
+}
+
+// sendAll takes the lines in the order Next gives them.
+func (l *testList) sendAll(t *testing.T) (ops []string) {
+	t.Helper()
+	for {
+		q, ok, err := l.Next("d-1", nil)
+		must(t, err)
+		if !ok {
+			return ops
+		}
+		ops = append(ops, q.Op)
+		must(t, l.Finish(q.Seq, nil))
+	}
+}
+
+func TestWaiting_거절된_줄이_만든_것을_다루는_줄은_함께_거절되고_다시_보내면_쓴_차례로_나간다(t *testing.T) {
+	l := waitingList(t)
+	save, over, link, next, change, revert, session, apart := makers(t, l)
+
+	also, err := l.Refuse(save.Seq, "본문이 너무 깁니다")
+	must(t, err)
+	if !slices.Equal(also, []int64{over.Seq, link.Seq, next.Seq}) {
+		t.Errorf("함께 거절된 줄: %v", also)
+	}
+	for _, seq := range also {
+		if q := l.line(t, seq); q.State != StateRefused || q.Why != "본문이 너무 깁니다" || q.EndedAt != l.now.UnixMilli() {
+			t.Errorf("%d: %s %q %d", seq, q.State, q.Why, q.EndedAt)
+		}
+	}
+	also, err = l.Refuse(change.Seq, "x")
+	must(t, err)
+	if !slices.Equal(also, []int64{revert.Seq}) {
+		t.Errorf("그 변경을 되돌리는 줄: %v", also)
+	}
+	for _, q := range []Queued{session, apart} {
+		if got := l.line(t, q.Seq); got.State != StateWaiting || got.Turn != q.Turn {
+			t.Errorf("%s: %s turn=%d", q.Op, got.State, got.Turn)
+		}
+	}
+	n, err := l.Retry("d-1")
+	must(t, err)
+	if n != 6 {
+		t.Errorf("돌린 줄: %d", n)
+	}
+	if got := l.line(t, over.Seq); got.Turn != over.Turn+2 {
+		t.Errorf("거절되고 돌아온 줄: turn=%d", got.Turn)
+	}
+	var want []string
+	for _, q := range []Queued{save, over, link, next, change, revert, session, apart} {
+		want = append(want, q.Op)
+	}
+	if got := l.sendAll(t); !slices.Equal(got, want) {
+		t.Errorf("보낸 차례: %v", got)
+	}
+}
+
+func TestWaiting_바로_지운_줄이_만든_것을_다루는_줄은_거절되고_다시_보내지_않는다(t *testing.T) {
+	l := waitingList(t)
+	save, over, link, next, change, revert, _, _ := makers(t, l)
+	// 먼저 혼자 거절된 줄도 만든 줄이 지워지면 돌아오지 않는다.
+	_, err := l.Refuse(next.Seq, "x")
+	must(t, err)
+	also, err := l.Drop(save.Seq, "용량")
+	must(t, err)
+	if !slices.Equal(also, []int64{over.Seq, link.Seq}) {
+		t.Errorf("함께 거절된 줄: %v", also)
+	}
+	_, err = l.Drop(change.Seq, "용량")
+	must(t, err)
+	n, err := l.Retry("d-1")
+	must(t, err)
+	want := []string{"없음", StateRefused, StateRefused, StateRefused, "없음", StateRefused}
+	if got := l.states(t, save, over, link, next, change, revert); n != 0 || !slices.Equal(got, want) {
+		t.Errorf("%d %v", n, got)
+	}
+}
+
+func TestWaiting_같은_키_때문에_돌아오지_못하는_줄에_딸린_줄은_거절된_채다(t *testing.T) {
+	l := waitingList(t)
+	save := update("l-000000000001", memN)
+	save.Memory, save.Key, save.ArgsHash = memN, "k", "h"
+	save = l.add(t, save)
+	over := update("l-000000000002", "m-pppppppppppp", memN)
+	over.Memory = "m-pppppppppppp"
+	over = l.add(t, over)
+	link := l.add(t, update("l-000000000003", "m-pppppppppppp"))
+	alone := l.add(t, update("l-000000000004", memB))
+	for _, q := range []Queued{save, alone} {
+		_, err := l.Refuse(q.Seq, "x")
 		must(t, err)
 	}
-	_, err := l.Retry("d-1")
+	again := update("l-000000000005", memA)
+	again.Key, again.ArgsHash = "k", "h"
+	l.add(t, again)
+	n, err := l.Retry("d-1")
 	must(t, err)
-	for i, w := range written {
-		q := l.line(t, w.Seq)
-		if q.State != StateWaiting || !reflect.DeepEqual(q.Seen, w.Seen) || !reflect.DeepEqual(q.Mine, w.Mine) {
-			t.Errorf("거절 %v 뒤 %d번째 줄: %s\n 바탕 %+v\n 처음 %+v\n 결과 %+v\n 처음 %+v", refuse, i, q.State, q.Seen, w.Seen, q.Mine, w.Mine)
-		}
+	want := []string{StateRefused, StateRefused, StateRefused, StateWaiting}
+	if got := l.states(t, save, over, link, alone); n != 1 || !slices.Equal(got, want) {
+		t.Errorf("%d %v", n, got)
 	}
 }
 
-func TestWaiting_앞_줄의_고침을_되돌린_줄도_다시_보내면_처음과_같다(t *testing.T) {
-	tags := func(v ...string) memory.Content { return memory.Content{Body: "0", Tags: v} }
-	for name, steps := range map[string][]memory.Content{
-		"글을 되돌림":    {s0, s1, s0},
-		"태그를 되돌림":   {tags(), tags("x"), tags()},
-		"태그를 다시 넣음": {tags("x"), tags(), tags("x")},
-		"글을 두 번 오감": {s0, s1, s0, s1, s0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			l := waitingList(t)
-			var written []Queued
-			for i := 1; i < len(steps); i++ {
-				written = append(written, l.add(t, edit(fmt.Sprintf("l-%012d", i), steps[i-1], steps[i])))
-			}
-			retried(t, l, written, 0)
-			retried(t, l, written, 1)
-			retried(t, l, written, 0, 1)
-			retried(t, l, written, 1, 0)
-		})
+// 지운 새 기억을 잇기만 한 줄은 그 연결을 빼고 나간다.
+func TestWaiting_완전히_지운_새_기억을_가리키던_줄은_남는다(t *testing.T) {
+	l := waitingList(t)
+	save := update("l-000000000001", memN)
+	save.Memory, save.Subject = memN, memN
+	save = l.add(t, save)
+	link := update("l-000000000002", memB, memN)
+	link.Subject = memB
+	link = l.add(t, link)
+	must(t, l.Strip(memN))
+	if got := l.states(t, save, link); !slices.Equal(got, []string{"없음", StateWaiting}) {
+		t.Errorf("%v", got)
 	}
 }
 
-// randomChange picks a new value for the value of c at the field i and returns how to set it.
-func randomChange(r *rand.Rand, c memory.Content, i int) func(*memory.Content) {
-	v := reflect.ValueOf(c)
-	switch field := v.Field(i); field.Kind() {
-	case reflect.String:
-		to := []string{"", "a", "b"}[r.IntN(3)]
-		for to == field.String() {
-			to = []string{"", "a", "b"}[r.IntN(3)]
-		}
-		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetString(to) }
-	case reflect.Bool:
-		to := !field.Bool()
-		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetBool(to) }
-	case reflect.Int, reflect.Int64:
-		to := (field.Int() + 1 + r.Int64N(2)) % 3
-		return func(c *memory.Content) { reflect.ValueOf(c).Elem().Field(i).SetInt(to) }
-	default:
-		tag := []string{"x", "y"}[r.IntN(2)]
-		has := slices.Contains(field.Interface().([]string), tag)
-		return func(c *memory.Content) {
-			list := reflect.ValueOf(c).Elem().Field(i)
-			out := slices.DeleteFunc(slices.Clone(list.Interface().([]string)), func(v string) bool { return v == tag })
-			if !has {
-				out = append(out, tag)
-			}
-			list.Set(reflect.ValueOf(out))
-		}
+func TestWaiting_지운_기억_때문에_없어진_만드는_줄에_딸린_줄은_거절된다(t *testing.T) {
+	l := waitingList(t)
+	// memA를 합치는 새 저장은 memA를 지우면 함께 없어진다. 그 새 기억은 생기지 않는다.
+	save := update("l-000000000001", memN, memA)
+	save.Memory, save.Subject = memN, memA
+	save = l.add(t, save)
+	next := l.add(t, update("l-000000000002", memN))
+	must(t, l.Strip(memA))
+	if got := l.states(t, save, next); !slices.Equal(got, []string{"없음", StateRefused}) {
+		t.Errorf("%v", got)
+	}
+	n, err := l.Retry("d-1")
+	must(t, err)
+	if n != 0 {
+		t.Errorf("돌린 줄: %d", n)
 	}
 }
 
-// sorted is c with its sets in one order, an empty set being nil.
-func sorted(c memory.Content) memory.Content {
-	for _, p := range []*[]string{&c.Tags, &c.Aliases, &c.Tools} {
-		*p = slices.Sorted(slices.Values(*p))
-	}
-	return c
-}
-
-// 기대값은 살아 있는 줄의 고침만 처음 바탕에 차례로 얹은 것이다.
-func TestWaiting_무작위로_거절하고_지우고_되돌려도_살아_있는_줄의_고침만_남는다(t *testing.T) {
+// 거절, 지움, 다시 보내기, 완전 삭제, 시간을 어떻게 섞어도 (가) 남은 줄의 바탕과 결과는 넣을 때의 것에서 지운 기억의 것만
+// 빠진 것이고, (나) 만든 줄 없이 그것을 다루는 줄은 기다리지 않고, (다) 지운 기억의 글은 어디에도 없다.
+func TestWaiting_무작위로_섞어도_줄의_글은_그대로이고_만든_줄_없이_나가지_않는다(t *testing.T) {
 	l := waitingList(t)
 	l.db.Exec(`PRAGMA fullfsync=0`) // 줄이 많아 시간이 든다. 남는지는 여기서 보지 않는다
-	type line struct {
-		q       Queued
-		changes []func(*memory.Content)
-		refused time.Time
-		gone    bool
-	}
-	initial := memory.Content{Body: "0"}
-	for seed := range uint64(300) {
-		r := rand.New(rand.NewPCG(seed, 2))
-		at := initial
-		var written []*line
-		for i := range 5 {
-			next := at
-			var changes []func(*memory.Content)
-			// 한 줄의 고침 둘은 다른 칸이다: 같은 칸을 되돌리면 바꾼 것이 없다.
-			for _, field := range r.Perm(reflect.TypeFor[memory.Content]().NumField())[:1+r.IntN(2)] {
-				change := randomChange(r, next, field)
-				change(&next)
-				changes = append(changes, change)
+	for seed := range uint64(150) {
+		r := rand.New(rand.NewPCG(seed, 3))
+		ids := []string{"m-000000000000", "m-111111111111"} // 서버에 있는 기억
+		var texts []string
+		var written []Queued
+		for i := range 7 {
+			q := update(fmt.Sprintf("l-%06d%06d", seed, i))
+			q.Subject = ids[r.IntN(len(ids))]
+			q.Touches = []string{q.Subject}
+			switch r.IntN(5) {
+			case 0: // 새 기억
+				q.Memory = fmt.Sprintf("m-%06d%06d", seed, i)
+				ids = append(ids, q.Memory)
+				q.Touches = append(q.Touches, q.Memory)
+				q.Subject = q.Memory
+			case 1: // 앞의 변경을 되돌림
+				if i > 0 {
+					before := written[r.IntN(i)]
+					q.Subject = before.Subject
+					q.Touches = []string{q.Subject, before.Op}
+				}
+			case 2:
+				if r.IntN(3) == 0 {
+					q.Touches = []string{TouchesAll}
+				}
 			}
-			q := l.add(t, edit(fmt.Sprintf("l-%06d%06d", seed, i), at, next))
-			written = append(written, &line{q: q, changes: changes})
-			at = next
+			q.Seen, q.Mine = map[string]memory.Basis{}, map[string]memory.Content{}
+			for _, id := range []string{q.Subject, ids[r.IntN(len(ids))]} {
+				q.Seen[id] = basis("<" + id + ">")
+				q.Mine[id] = content("<" + id + "> 고침")
+			}
+			written = append(written, l.add(t, q))
+			texts = append(texts, l.written(t)[written[i].Seq])
 		}
 		var did []string
-		for range 8 {
+		stripped := map[string]bool{}
+		for range 10 {
 			i := r.IntN(len(written))
-			w := written[i]
-			live := !w.gone && w.refused.IsZero()
-			switch r.IntN(6) {
+			q, ok := l.get(t, written[i].Seq)
+			switch r.IntN(8) {
 			case 0, 1:
-				if live {
-					_, err := l.Refuse(w.q.Seq, "x")
+				if ok && q.State == StateWaiting {
+					_, err := l.Refuse(q.Seq, "x")
 					must(t, err)
-					w.refused, did = l.now, append(did, fmt.Sprint("거절 ", i))
+					did = append(did, fmt.Sprint("거절 ", i))
 				}
 			case 2, 3:
-				if live {
-					_, err := l.Drop(w.q.Seq, "x")
+				if ok && q.State == StateWaiting {
+					_, err := l.Drop(q.Seq, "x")
 					must(t, err)
-					w.gone, did = true, append(did, fmt.Sprint("지움 ", i))
+					did = append(did, fmt.Sprint("지움 ", i))
 				}
-			case 4:
+			case 4, 5:
 				_, err := l.Retry("d-1")
 				must(t, err)
-				for _, w := range written {
-					w.refused = time.Time{}
-				}
 				did = append(did, "다시 보내기")
+			case 6:
+				id := ids[r.IntN(len(ids))]
+				must(t, l.Strip(id))
+				stripped[id] = true
+				did = append(did, "완전 삭제 "+id)
 			default:
 				l.now = l.now.Add(16 * 24 * time.Hour)
 				must(t, l.Prune())
-				for _, w := range written {
-					if !w.refused.IsZero() && l.now.Sub(w.refused) >= refusedFor {
-						w.gone = true
-					}
-				}
 				did = append(did, "16일")
 			}
-			base := initial
+			now := l.written(t)
 			for i, w := range written {
-				if w.gone || !w.refused.IsZero() {
+				q, ok := l.get(t, w.Seq)
+				if !ok {
 					continue
 				}
-				after := base
-				for _, change := range w.changes {
-					change(&after)
+				want := w
+				want.Seen, want.Mine = maps.Clone(w.Seen), maps.Clone(w.Mine)
+				changed := false
+				for id := range stripped {
+					if _, has := want.Seen[id]; has {
+						delete(want.Seen, id)
+						delete(want.Mine, id)
+						changed = true
+					}
 				}
-				q := l.line(t, w.q.Seq)
-				if got := sorted(q.Seen[memA].Content); !reflect.DeepEqual(got, sorted(base)) {
-					t.Fatalf("씨앗 %d, %v: %d번째 줄의 바탕\n %+v\n 기대 %+v", seed, did, i, got, sorted(base))
+				if !changed && now[w.Seq] != texts[i] || changed && (!maps.EqualFunc(q.Seen, want.Seen, sameBasis) || len(q.Mine) != len(want.Mine)) {
+					t.Fatalf("씨앗 %d, %v: %d번째 줄의 글이 바뀌었다: %s", seed, did, i, now[w.Seq])
 				}
-				if got := sorted(q.Mine[memA]); !reflect.DeepEqual(got, sorted(after)) {
-					t.Fatalf("씨앗 %d, %v: %d번째 줄의 결과\n %+v\n 기대 %+v", seed, did, i, got, sorted(after))
+				if q.State != StateWaiting {
+					continue
 				}
-				base = after
+				for _, maker := range written[:i] {
+					for _, made := range []string{maker.Memory, maker.Op} {
+						// 지운 기억 자체를 가리키는 것은 서버가 거절한다. 그 연결은 요청에서 빠진다.
+						if made == "" || stripped[made] || !slices.Contains(q.Touches, made) {
+							continue
+						}
+						if m, ok := l.get(t, maker.Seq); !ok || m.State != StateWaiting {
+							t.Fatalf("씨앗 %d, %v: %d번째 줄이 만든 줄 없이 기다린다(%s)", seed, did, i, made)
+						}
+					}
+				}
+			}
+			for id := range stripped {
+				for _, q := range written {
+					if _, ok := l.get(t, q.Seq); ok && strings.Contains(now[q.Seq], "<"+id+">") {
+						t.Fatalf("씨앗 %d, %v: 지운 %s의 글이 남았다", seed, did, id)
+					}
+				}
 			}
 		}
 		_, err := l.db.Exec(`DELETE FROM writes`)
@@ -534,298 +610,22 @@ func TestWaiting_무작위로_거절하고_지우고_되돌려도_살아_있는_
 	}
 }
 
-func TestWaiting_거절한_줄의_칸만_빠지고_뒤_줄이_쓴_칸은_남는다(t *testing.T) {
-	l := waitingList(t)
-	v0 := memory.Content{Title: "T0", Body: "B0"}
-	v1 := memory.Content{Title: "REFUSED", Body: "B0"}
-	v2 := memory.Content{Title: "REFUSED", Body: "B1"}
-	a := l.add(t, edit("l-000000000001", v0, v1))
-	b := l.add(t, edit("l-000000000002", v1, v2))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	l.onA(t, "뒤 줄", b.Seq, v0, memory.Content{Title: "T0", Body: "B1"})
-}
-
-func TestWaiting_거절_뒤에_지운_줄이_있어도_다시_보내면_앞_줄의_고침이_돌아온다(t *testing.T) {
-	l := waitingList(t)
-	one := memory.Content{Topic: "one"}
-	two := memory.Content{Topic: "two"}
-	cadence := memory.Content{Topic: "two", ReviewDays: 7}
-	a := l.add(t, edit("l-000000000001", memory.Content{}, one))
-	b := l.add(t, edit("l-000000000002", one, two))
-	c := l.add(t, edit("l-000000000003", two, cadence))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	_, err = l.Drop(b.Seq, "용량")
-	must(t, err)
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "남은 줄", c.Seq, one, memory.Content{Topic: "one", ReviewDays: 7})
-}
-
-// 거절한 뒤에 쓴 줄의 바탕에는 거절한 줄이 없다. 그 앞의 줄을 지우면 거기서도 빠진다.
-// 지운 줄이 지금 값으로는 바꾼 것이 없어도, 앞의 거절이 돌아오면 뒤 줄은 지운 줄 없이 따라간다.
-func TestWaiting_지금은_바꾼_것이_없는_줄을_지워도_다시_보내면_뒤_줄이_따라온다(t *testing.T) {
-	l := waitingList(t)
-	v0, v1 := memory.Content{}, memory.Content{Title: "b"}
-	v3 := memory.Content{Pinned: true}
-	a := l.add(t, edit("l-000000000001", v0, v1))
-	b := l.add(t, edit("l-000000000002", v1, v0))
-	c := l.add(t, edit("l-000000000003", v0, v3))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	_, err = l.Drop(b.Seq, "용량")
-	must(t, err)
-	l.onA(t, "앞 줄이 거절된 동안", c.Seq, v0, v3)
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "남은 줄", c.Seq, v1, memory.Content{Title: "b", Pinned: true})
-}
-
-func TestWaiting_거절한_뒤에_쓴_줄에서도_지운_줄의_글이_빠진다(t *testing.T) {
-	l := waitingList(t)
-	var s secrets
-	v0, dropped, refused := content("처음"), content(s.next()), content("거절될 글")
-	pinned := dropped
-	pinned.Pinned = true
-	d := l.add(t, edit("l-000000000001", v0, dropped))
-	r := l.add(t, edit("l-000000000002", dropped, refused))
-	_, err := l.Refuse(r.Seq, "x")
-	must(t, err)
-	x := l.add(t, edit("l-000000000003", dropped, pinned))
-	_, err = l.Drop(d.Seq, "용량")
-	must(t, err)
-	_, err = l.Retry("d-1")
-	must(t, err)
-	want := v0
-	want.Pinned = true
-	l.onA(t, "뒤에 쓴 줄", x.Seq, v0, want)
-}
-
-// 지운 줄의 글은 다른 줄을 다시 보내도 돌아오지 않는다.
-func TestWaiting_바로_보낸_거절로_지운_줄의_글은_돌아오지_않는다(t *testing.T) {
-	l := waitingList(t)
-	dropped := memory.Content{Body: "1", Tags: []string{"버릴"}}
-	pinned := memory.Content{Body: "1", Tags: []string{"버릴"}, Pinned: true}
-	a := l.add(t, edit("l-000000000001", s0, s1))
-	d := l.add(t, edit("l-000000000002", s1, dropped))
-	c := l.add(t, edit("l-000000000003", dropped, pinned))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	_, err = l.Drop(d.Seq, "용량")
-	must(t, err)
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "남은 줄", c.Seq, s1, s2)
-}
-
-func TestWaiting_앞서_거절된_줄에서도_지운_줄의_글이_빠진다(t *testing.T) {
-	l := waitingList(t)
-	a := l.add(t, edit("l-000000000001", s0, s1))
-	b := l.add(t, edit("l-000000000002", s1, s2))
-	_, err := l.Refuse(b.Seq, "x")
-	must(t, err)
-	_, err = l.Drop(a.Seq, "용량")
-	must(t, err)
-	l.onA(t, "거절된 채인 줄", b.Seq, s0, n2)
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "다시 돌린 줄", b.Seq, s0, n2)
-}
-
-func TestWaiting_30일이_지나_지워진_거절의_글은_돌아오지_않는다(t *testing.T) {
-	l := waitingList(t)
-	tagged := memory.Content{Body: "1", Tags: []string{"t"}}
-	a := l.add(t, edit("l-000000000001", s0, s1))
-	b := l.add(t, edit("l-000000000002", s1, tagged))
-	c := l.add(t, edit("l-000000000003", tagged, s3))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	l.now = l.now.Add(10 * 24 * time.Hour)
-	_, err = l.Refuse(b.Seq, "x")
-	must(t, err)
-	l.now = l.now.Add(21 * 24 * time.Hour)
-	n, err := l.Retry("d-1")
-	must(t, err)
-	if _, ok := l.get(t, a.Seq); ok || n != 1 {
-		t.Fatalf("남음=%v 돌림=%d", ok, n)
-	}
-	l.onA(t, "남은 줄", c.Seq, memory.Content{Body: "0", Tags: []string{"t"}}, n3)
-}
-
-func TestWaiting_돌리지_못한_거절이_앞에_남으면_옮긴_채로_둔다(t *testing.T) {
-	l := waitingList(t)
-	keyed := edit("l-000000000001", s0, s1)
-	keyed.Key, keyed.ArgsHash = "k", "h"
-	keyed = l.add(t, keyed)
-	b := l.add(t, edit("l-000000000002", s1, s2))
-	c := l.add(t, edit("l-000000000003", s2, s3))
-	for _, q := range []Queued{keyed, b} {
-		_, err := l.Refuse(q.Seq, "x")
-		must(t, err)
-	}
-	again := update("l-000000000004", memB) // 같은 키로 다시 온 저장
-	again.Key, again.ArgsHash = "k", "h"
-	l.add(t, again)
-	n, err := l.Retry("d-1")
-	must(t, err)
-	if n != 1 {
-		t.Fatalf("돌림=%d", n)
-	}
-	l.onA(t, "뒤의 줄", c.Seq, s2Without, s3Without)
-}
-
-// 결과를 새로 얻은 줄에는 옮기기 전의 결과를 되돌리지 않는다.
-func TestWaiting_다시_돌려_결과를_적은_줄은_다시_보내기가_바꾸지_않는다(t *testing.T) {
-	l := waitingList(t)
-	a, b, _ := threeEdits(t, l)
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	now := l.line(t, b.Seq)
-	fresh := memory.Content{Body: "새 결과", Pinned: true}
-	must(t, l.Replayed(b.Seq, Replay{Turn: now.Turn, At: replicaAt, Mine: mine(memA, fresh)}))
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "다시 돌린 줄", b.Seq, s0, fresh)
-}
-
-func TestWaiting_다시_돌려_바뀐_결과는_그_뒤의_거절에도_남는다(t *testing.T) {
-	l := waitingList(t)
-	a, b, _ := threeEdits(t, l)
-	ran := s1
-	ran.Body = "새 결과"
-	must(t, l.Replayed(b.Seq, Replay{Turn: b.Turn, At: replicaAt, Mine: mine(memA, ran)}))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	want := s0
-	want.Body = "새 결과"
-	l.onA(t, "다시 돌린 줄", b.Seq, s0, want)
-}
-
-func TestWaiting_옮기기_전의_값에서도_지운_기억의_글이_빠진다(t *testing.T) {
-	l := waitingList(t)
-	var s secrets
-	v0, v1 := content(s.next()), content(s.next())
-	both := func(op, subject string, before, after memory.Content, b0, b1 string) Queued {
-		q := update(op, memA, memB)
-		q.Subject = subject
-		q.Seen = map[string]memory.Basis{memA: {Content: before, At: 7}, memB: basis(b0)}
-		q.Mine = map[string]memory.Content{memA: after, memB: content(b1)}
-		return l.add(t, q)
-	}
-	// r은 지워지는 기억이 주인이고 다른 기억도 고쳤다. c는 그 위에 고친 줄이고 other는 다시 보낼 줄이다.
-	r := both("l-000000000001", memA, v0, v1, "B0", "B1")
-	c := both("l-000000000002", memB, v1, content(s.next()), "B1", "B2")
-	other := update("l-000000000003", memB)
-	other = l.add(t, other)
-	for _, q := range []Queued{r, other} {
-		_, err := l.Refuse(q.Seq, "x")
-		must(t, err)
-	}
-	must(t, l.Strip(memA))
-	s.gone(t, l.dir)
-	_, err := l.Retry("d-1")
-	must(t, err)
-	got := l.line(t, c.Seq)
-	if _, ok := got.Seen[memA]; ok || got.Seen[memB].Body != "B0" || got.Mine[memB].Body != "B2" {
-		t.Errorf("%+v %+v", got.Seen, got.Mine)
-	}
-}
-
-// 끝난 줄은 옮기기 전의 글도 지니지 않는다.
-func TestWaiting_옮겨진_줄이_끝나면_처음_값도_비운다(t *testing.T) {
-	l := waitingList(t)
-	a := l.add(t, edit("l-000000000001", s0, s1))
-	keyed := edit("l-000000000002", s1, s2)
-	keyed.Key, keyed.ArgsHash = "k", "h"
-	keyed = l.add(t, keyed)
-	sent := l.add(t, edit("l-000000000003", s2, s3))
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	must(t, l.Finish(keyed.Seq, nil))
-	must(t, l.MarkSent(sent.Seq, replicaAt, nil))
-	var n int
-	must(t, l.db.QueryRow(`SELECT count(*) FROM writes WHERE seen_was IS NOT NULL OR mine_was IS NOT NULL OR own IS NOT NULL AND state IN (?,?)`, StateSent, StateDone).Scan(&n))
-	if n != 0 {
-		t.Errorf("처음 값이 남은 줄: %d", n)
-	}
-}
-
-func TestWaiting_결과가_없는_줄의_그_기억은_손대지_않는다(t *testing.T) {
-	l := waitingList(t)
-	a := l.add(t, edit("l-000000000001", s0, s1))
-	blind := edit("l-000000000002", s1, s2)
-	blind.Mine = nil
-	blind = l.add(t, blind)
-	_, err := l.Refuse(a.Seq, "x")
-	must(t, err)
-	// 바탕도 그대로다. 돌리던 결과는 이제 틀리므로 받지 않는다.
-	if q := l.line(t, blind.Seq); !reflect.DeepEqual(q.Seen, blind.Seen) || q.Mine != nil || q.Turn != blind.Turn+1 {
-		t.Errorf("뒤의 줄: %+v turn=%d", q.Seen, q.Turn)
-	}
-
-	noResult := edit("l-000000000003", s1, s2)
-	noResult.Mine, noResult.Touches = nil, []string{memA}
-	noResult = l.add(t, noResult)
-	after := l.add(t, edit("l-000000000004", s2, s3))
-	_, err = l.Refuse(noResult.Seq, "x")
-	must(t, err)
-	l.onA(t, "결과 없는 줄의 뒤", after.Seq, s2, s3)
-}
-
-func TestWaiting_거절된_새_기억을_다루는_뒤의_줄은_함께_거절되고_그_줄의_고침도_빠진다(t *testing.T) {
-	l := waitingList(t)
-	save := update("l-000000000001", memN)
-	save.Memory, save.Mine = memN, mine(memN, content("새 글"))
-	save = l.add(t, save)
-	link := edit("l-000000000002", s0, s1)
-	link.Touches = []string{memN, memA}
-	link = l.add(t, link)
-	pin := l.add(t, edit("l-000000000003", s1, s2))
-	apart := l.add(t, update("l-000000000004", memB))
-
-	also, err := l.Refuse(save.Seq, "본문이 너무 깁니다")
-	must(t, err)
-	if !slices.Equal(also, []int64{link.Seq}) {
-		t.Errorf("함께 거절된 줄: %v", also)
-	}
-	for _, seq := range []int64{save.Seq, link.Seq} {
-		if q := l.line(t, seq); q.State != StateRefused || q.Why != "본문이 너무 깁니다" || q.EndedAt != l.now.UnixMilli() {
-			t.Errorf("%d: %s %q %d", seq, q.State, q.Why, q.EndedAt)
-		}
-	}
-	l.onA(t, "함께 거절된 줄", link.Seq, s0, s1)
-	l.onA(t, "그 위에 고친 줄", pin.Seq, s0, n2)
-	if q := l.line(t, apart.Seq); q.State != StateWaiting {
-		t.Errorf("다른 기억의 줄: %s", q.State)
-	}
-	_, err = l.Retry("d-1")
-	must(t, err)
-	l.onA(t, "다시: 함께 거절됐던 줄", link.Seq, s0, s1)
-	l.onA(t, "다시: 그 위의 줄", pin.Seq, s1, s2)
-}
-
-func TestWaiting_바로_보낸_쓰기의_거절은_줄을_지우고_똑같이_번진다(t *testing.T) {
-	l := waitingList(t)
-	a, b, c := threeEdits(t, l)
-	_, err := l.Drop(a.Seq, "용량")
-	must(t, err)
-	if _, ok := l.get(t, a.Seq); ok {
-		t.Error("줄이 남았다")
-	}
-	l.onA(t, "바로 뒤", b.Seq, s0, n2)
-	l.onA(t, "그 뒤", c.Seq, n2, n3)
-}
+func sameBasis(a, b memory.Basis) bool { return reflect.DeepEqual(a, b) }
 
 func TestWaiting_돌리는_사이에_바뀐_줄의_결과는_적지_않는다(t *testing.T) {
 	l := waitingList(t)
-	a, b, _ := threeEdits(t, l)
+	_, b, _ := threeEdits(t, l)
 	for _, change := range []struct {
 		name string
 		do   func() error
 	}{
-		{"앞 줄 거절", func() error { _, err := l.Refuse(a.Seq, "x"); return err }},
-		{"다시 보내기", func() error { _, err := l.Retry("d-1"); return err }},
+		{"거절하고 다시 보내기", func() error {
+			if _, err := l.Refuse(b.Seq, "x"); err != nil {
+				return err
+			}
+			_, err := l.Retry("d-1")
+			return err
+		}},
 		{"글 지우기", func() error { return l.Strip(memA) }},
 	} {
 		read := l.line(t, b.Seq)
