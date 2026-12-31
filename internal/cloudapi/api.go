@@ -127,6 +127,9 @@ type CallOut struct {
 // WriteIn runs one memory tool that writes (memory_save, memory_update, memory_revert), perhaps long after it was called,
 // and perhaps sent before: the server applies it once, however often it comes. A device sends its writes to one memory in
 // the order it made them, each once the one before has ended (WriteOut).
+//
+// A body over MaxBody is answered with status 413, always: that is a refusal, and sending the write again does not help. A
+// device measures the body before it sends it.
 type WriteIn struct {
 	// Request, Person and At are those of CallIn. At is where the replica is now, and not where it was when the write was made.
 	Request json.RawMessage `json:"request"`

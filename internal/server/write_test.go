@@ -640,6 +640,35 @@ func TestWrite_자리가_없으면_다시_보내게_하고_자리가_나면_같�
 	}
 }
 
+// 자리를 내려고 치우는 것은 찬 계정에서도 된다. 고침은 그때도 막힌다.
+func TestWrite_찬_계정에서도_치움은_적용된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, pin := range map[string]bool{"보통 기억": false, "핵심 기억": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWeb(t)
+			c := w.computer("하영")
+			id := w.kept(c.token, "규칙", "user", pin)
+			if got := w.memory(c.user, id).Pinned; got != pin {
+				t.Fatalf("핵심 %v", got)
+			}
+			w.later(time.Minute)
+			c.sync()
+			change := c.make("memory_update", edit(id, "고친 글"))
+			c.sync()
+			in := c.make("memory_update", removal(id))
+			w.limited(1)
+			w.disk(leastFreeToRemove) // 저장은 1GB부터 막는다
+			if out := c.send(change, time.Second); !out.Retry || out.Why != ErrFull.Error() {
+				t.Errorf("고침 %+v", out)
+			}
+			c.sent(in, memory.LateApplied)
+			if m := w.memory(c.user, id); m.State != memory.StateRemoved {
+				t.Errorf("상태 %s", m.State)
+			}
+		})
+	}
+}
+
 // 한 줄이라도 거꾸로면 저장이 사라지거나 영영 막힌다.
 func TestWrite_거절은_다시_보내지_않게_하고_까닭을_준다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
