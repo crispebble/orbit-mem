@@ -244,6 +244,32 @@ func Carry(seen, before, after Content) Content {
 	return out
 }
 
+// takeBack is value with what a change did to the memory, from was to left, taken out. A bundle that value still has as the
+// change left it goes back to what it was; one that has another value by now stays. A set loses what the change added and gets
+// back what it took out. The review date is not one of them: it moves with a confirmation, not with the content. The arguments
+// are not changed and the result shares no slice with them.
+func takeBack(value, left, was Content) Content {
+	if (left.Title != was.Title || left.Body != was.Body) && SameText(value, left) {
+		value.Title, value.Body = was.Title, was.Body
+	}
+	if stateBundle(left) != stateBundle(was) && stateBundle(value) == stateBundle(left) {
+		value.State, value.SupersededBy, value.StaleReason = was.State, was.SupersededBy, was.StaleReason
+	}
+	if placeBundle(left) != placeBundle(was) && placeBundle(value) == placeBundle(left) {
+		value.Kind, value.Scope, value.Project, value.Topic = was.Kind, was.Scope, was.Project, was.Topic
+	}
+	if cadenceBundle(left) != cadenceBundle(was) && cadenceBundle(value) == cadenceBundle(left) {
+		value.ReviewDays, value.Retention, value.ExpiresAt = was.ReviewDays, was.Retention, was.ExpiresAt
+	}
+	if left.Pinned != was.Pinned {
+		value.Pinned = was.Pinned
+	}
+	value.Tags = onto(value.Tags, left.Tags, was.Tags, maxTags, exactKey)
+	value.Aliases = onto(value.Aliases, left.Aliases, was.Aliases, MaxAliases, Normalize)
+	value.Tools = onto(value.Tools, left.Tools, was.Tools, maxTools, exactKey)
+	return value
+}
+
 func cloneSets(c Content) Content {
 	c.Tags, c.Aliases, c.Tools = slices.Clone(c.Tags), slices.Clone(c.Aliases), slices.Clone(c.Tools)
 	return c

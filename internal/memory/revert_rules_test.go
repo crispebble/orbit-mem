@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -676,25 +677,34 @@ func TestRevert_다른_기억에서_다시_선_글의_표시도_닫힌다(t *tes
 	}
 }
 
-// 자리에서 밀려난 남의 기억을 쓴 쪽이 몰라 되돌리기가 세우지 못했으면, 표시만이 그 글을 가리킨다.
-func TestLate_되돌려도_자리를_못_찾은_기억의_표시는_열린_채다(t *testing.T) {
-	s, c := newTestStore(t)
-	seedMemory(t, s, oldID, fact("기억", "옮긴 글", "주제 하나"))
-	w := goOffline(t, s, c, 2)
-	to := "주제 둘"
-	a := w.pcs[0].writes(h10, aID, nil, saveBy(fact("A 값", "A의 글", to)))
-	move := w.pcs[1].writes(h11, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Topic: &to}))
-	undo := w.pcs[1].writes(h12, "", []string{oldID}, reverting(move.late.Op))
-	c.t = c.t.Add(24 * time.Hour)
-	w.mustSend(a)
-	w.mustSend(move)
-	if err := tagEdit(oldID, "남의 태그")(s); err != nil {
-		t.Fatal(err)
-	}
-	w.mustSend(undo)
-	stateIs(aID, StateSuperseded, oldID)(t, s)
-	if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], oldID+": A의 글 < ") {
-		t.Errorf("표시 %q", got)
+// 자리에서 밀려난 남의 기억을 쓴 쪽이 몰랐어도, 밀어낸 줄을 되돌리면 그 자리로 돌아온다. 상관없는 태그가 끼었는지에 달리지 않는다.
+func TestLate_되돌리면_쓴_쪽이_모르던_밀려난_기억도_제_자리로_돌아온다(t *testing.T) {
+	for _, tag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("남의 태그=%v", tag), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "옮긴 글", "주제 하나"))
+			w := goOffline(t, s, c, 2)
+			to := "주제 둘"
+			a := w.pcs[0].writes(h10, aID, nil, saveBy(fact("A 값", "A의 글", to)))
+			move := w.pcs[1].writes(h11, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Topic: &to}))
+			undo := w.pcs[1].writes(h12, "", []string{oldID}, reverting(move.late.Op))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(a)
+			w.mustSend(move)
+			if tag {
+				if err := tagEdit(oldID, "남의 태그")(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.mustSend(undo)
+			all(bodyIs(aID, "A의 글"), bodyIs(oldID, "옮긴 글"))(t, s)
+			if now := currentValues(t, s); now[aID].topic != to || now[oldID].topic != "주제 하나" {
+				t.Errorf("주제 %q %q", now[aID].topic, now[oldID].topic)
+			}
+			if got := lostTexts(t, s); len(got) != 0 {
+				t.Errorf("표시 %q", got)
+			}
+		})
 	}
 }
 
@@ -708,11 +718,12 @@ func TestLate_남이_근거를_붙인_글은_늦은_되돌리기가_거두지_�
 		later   []func(*Store) error
 		session bool
 		next    *UpdateInput // 끊긴 채 이어 고친 것. 근거는 그 앞에 붙었다
+		body    string       // 되돌린 뒤에 남는 글. 비우면 되돌리기 앞의 글이다
 	}{
 		"한 줄":           {later: []func(*Store) error{said}},
 		"세션":            {later: []func(*Store) error{said}, session: true},
 		"세션의 두 줄 사이":    {later: []func(*Store) error{said}, session: true, next: &UpdateInput{ID: oldID, Tags: &[]string{"태그"}}},
-		"세션의 두 글 사이":    {later: []func(*Store) error{said}, session: true, next: &UpdateInput{ID: oldID, Body: textOf("9091")}},
+		"세션의 두 글 사이":    {later: []func(*Store) error{said}, session: true, next: &UpdateInput{ID: oldID, Body: textOf("9091")}, body: "9090"}, // 9091은 되돌린 줄만 말했다
 		"태그까지 바뀜":       {later: []func(*Store) error{said, tagEdit(oldID, "남의 태그")}},
 		"같은 글로 다시 저장":   {later: []func(*Store) error{saveBy(again)}},
 		"AI가 붙인 근거":     {later: []func(*Store) error{updateBy(UpdateInput{ID: oldID, Sources: []Source{{Kind: SourceSession, Ref: "s-9"}}})}},
@@ -747,7 +758,7 @@ func TestLate_남이_근거를_붙인_글은_늦은_되돌리기가_거두지_�
 			if l := w.mustSend(undo); l.Outcome != LateSplit || len(l.Notes) != 0 {
 				t.Errorf("%q %v", l.Outcome, l.Notes)
 			}
-			if m := getNow(t, s, oldID); m.Body != was.Body || m.Trust != was.Trust || len(m.Sources) != len(was.Sources) {
+			if m := getNow(t, s, oldID); m.Body != cmp.Or(k.body, was.Body) || m.Trust != was.Trust || len(m.Sources) != len(was.Sources) {
 				t.Errorf("글 %q, 등급 %s, 출처 %d개, 되돌리기 앞 %q %s %d개", m.Body, m.Trust, len(m.Sources), was.Body, was.Trust, len(was.Sources))
 			}
 			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], oldID+": 8080 < ") {
