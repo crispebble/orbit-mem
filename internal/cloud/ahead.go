@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
@@ -478,38 +480,67 @@ func (r run) first(q Queued) (answer json.RawMessage, l *memory.Late, touches []
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	touches = append(append([]string{q.Op}, l.Touched...), changedPlaces(before, after)...)
+	full, err := r.unpinned(answer, l.Notes)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	touches = slices.Concat([]string{q.Op}, l.Touched, changedPlaces(before, after), passedTopics(q, answer), full)
 	slices.Sort(touches)
 	return answer, l, slices.Compact(touches), nil
 }
 
-// places are what each current memory holds that no other may, or that a save finds it by: its topic seat and its title.
+// places are what each current memory holds that no other may, or that a save finds it by, or that leaves less room to others:
+// its topic with its seat, its title, and its core layer.
 //
 // 줄이 겹치는지는 기억의 id만으로 알 수 없다. 기억을 치운 뒤 같은 제목이나 주제로 새로 저장하면 두 줄이 다룬 기억이 서로 다르다. 새
-// 저장이 먼저 나가면 옛 기억에 합쳐지고, 뒤따라간 치움이 그것까지 치운다.
-func (r run) places() (map[string][]string, error) {
+// 저장이 먼저 나가면 옛 기억에 합쳐지고, 뒤따라간 치움이 그것까지 치운다. 핵심의 한도도 층마다 함께 쓴다: 하나를 내려 난 자리에 다른
+// 것을 올렸는데 올림이 먼저 나가면 서버에는 자리가 없다.
+func (r run) places() (map[string]places, error) {
 	st, _, err := memory.OpenRead(r.path)
 	if err != nil {
 		return nil, err
 	}
 	defer st.Close()
-	rows, err := st.DB().Query(`SELECT id, topic_seat, kind, scope, project, title_key FROM memories WHERE state=?`, memory.StateCurrent)
+	rows, err := st.DB().Query(`SELECT id, kind, scope, project, title, topic, topic_seat<>'', pinned,
+		CASE pinned WHEN 0 THEN '' ELSE body END FROM memories WHERE state=?`, memory.StateCurrent)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string][]string{}
+	out := map[string]places{}
 	for rows.Next() {
-		var id, seat, kind, scope, project, title string
-		if err := rows.Scan(&id, &seat, &kind, &scope, &project, &title); err != nil {
+		var m memory.Memory
+		var seated bool
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Scope, &m.Project, &m.Title, &m.Topic, &seated, &m.Pinned, &m.Body); err != nil {
 			return nil, err
 		}
-		out[id] = []string{placeKey("title", kind, scope, project, title)}
-		if seat != "" {
-			out[id] = append(out[id], placeKey("seat", seat))
-		}
+		out[m.ID] = placesOf(m, seated)
 	}
 	return out, rows.Err()
+}
+
+// places are the keys (placeKey) of the places a memory holds. Of a pinned one core is that of its layer, and words what it
+// takes the room with.
+type places struct {
+	keys        []string
+	core, words string
+}
+
+func placesOf(m memory.Memory, seated bool) places {
+	if m.Scope != place.ScopeUnknown { // 폴더마다 다른 자리인 것은 이 범위뿐이다
+		m.Project = ""
+	}
+	out := places{keys: []string{placeKey("title", m.Kind, m.Scope, m.Project, memory.TitleKey(m.Title))}}
+	if m.Topic != "" {
+		out.keys = append(out.keys, placeKey("topic", m.Scope, m.Project, m.Topic))
+	}
+	if seated { // 주제가 같아도 믿음에 따라 자리를 얻기도 잃기도 한다
+		out.keys = append(out.keys, placeKey("seat", m.TopicSeat()))
+	}
+	if m.Pinned && memory.CoreLimit(m.Scope) > 0 {
+		out.core, out.words = placeKey("core", m.Scope), memory.CoreEntry(m)
+	}
+	return out
 }
 
 // placeKey names a place in Queued.Touches. It holds nothing of the words: they may have to be forgotten.
@@ -518,20 +549,152 @@ func placeKey(of ...string) string {
 	return "at-" + hex.EncodeToString(sum[:8])
 }
 
-// changedPlaces are the places that a memory holds in one of before and after and not in the other.
-func changedPlaces(before, after map[string][]string) (out []string) {
-	gone := func(from, to map[string][]string) {
-		for id, places := range from {
-			for _, p := range places {
-				if !slices.Contains(to[id], p) {
+// changedPlaces are the places that a memory holds in one of before and after and not in the other, and the core layers of
+// which a memory was changed.
+func changedPlaces(before, after map[string]places) (out []string) {
+	gone := func(from, to map[string]places) {
+		for id, was := range from {
+			now := to[id]
+			for _, p := range was.keys {
+				if !slices.Contains(now.keys, p) {
 					out = append(out, p)
 				}
+			}
+			if was.core != "" && (was.core != now.core || was.words != now.words) {
+				out = append(out, was.core)
 			}
 		}
 	}
 	gone(before, after)
 	gone(after, before)
 	return out
+}
+
+// passedTopics are the topics that the save q, answered with answer, found taken when a topic was made from its title: it is told
+// apart from them by a number, and would have got the first of them that is free (memory.Store.Save).
+func passedTopics(q Queued, answer json.RawMessage) (out []string) {
+	var call struct {
+		Args mcpserver.SaveIn `json:"args"`
+	}
+	var did struct {
+		Memory memory.Memory `json:"memory"`
+	}
+	if q.Memory == "" || json.Unmarshal(q.Request, &call) != nil || call.Args.Topic != "" || json.Unmarshal(answer, &did) != nil || did.Memory.ID != q.Memory {
+		return nil
+	}
+	m := did.Memory
+	cut := strings.LastIndex(m.Topic, "-")
+	if cut < 0 {
+		return nil
+	}
+	base := m.Topic[:cut]
+	last, err := strconv.Atoi(m.Topic[cut+1:])
+	if err != nil || m.Topic == memory.TopicKey(m.Title) { // 제목에 있던 번호다
+		return nil
+	}
+	for n := 1; n < last; n++ {
+		if m.Topic = base; n > 1 {
+			m.Topic = fmt.Sprintf("%s-%d", base, n)
+		}
+		out = append(out, placesOf(m, false).keys...)
+	}
+	return out
+}
+
+// unpinned are the core layers in which the write that was run, with its answer and notes, found no room: whether it does at the
+// server hangs on what else is in them.
+func (r run) unpinned(answer json.RawMessage, notes []memory.LateNote) (out []string, err error) {
+	var said struct {
+		PinDropped []memory.PinDrop `json:"pinDropped"`
+	}
+	_ = json.Unmarshal(answer, &said)
+	var ids []string
+	for _, d := range said.PinDropped {
+		ids = append(ids, cmp.Or(d.Heir, d.Memory))
+	}
+	for _, n := range notes {
+		if n.Kind == memory.PinReasonCoreFull {
+			ids = append(ids, n.Memory)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	st, _, err := memory.OpenRead(r.path)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	for _, id := range ids {
+		m, err := st.Get(id)
+		if err != nil && !errors.Is(err, memory.ErrNotFound) {
+			return nil, err
+		}
+		if memory.CoreLimit(m.Scope) > 0 {
+			out = append(out, placeKey("core", m.Scope))
+		}
+	}
+	return out, nil
+}
+
+// placesHeld are the places that the call in, of which q is the line, may take or leave, as far as st tells without running it.
+func placesHeld(st *memory.Store, in mcpserver.Sending, q Queued) (out []string, err error) {
+	add := func(m memory.Memory) {
+		p := placesOf(m, m.Topic != "")
+		if out = append(out, p.keys...); p.core != "" {
+			out = append(out, p.core)
+		}
+	}
+	var linked []string
+	switch args := in.Args.(type) {
+	case mcpserver.UpdateIn:
+		m, err := st.Get(args.ID)
+		if err != nil { // 여기 없는 기억은 그것을 만든 줄과 id로 겹친다
+			break
+		}
+		m.Pinned = m.Pinned || args.Action == "pin" // 내린 것은 아래에서 지금 모습으로 센다
+		if args.Kind != nil {
+			m.Kind = *args.Kind
+		}
+		if args.Title != nil {
+			m.Title = *args.Title
+		}
+		if scope, ok := place.ScopeOf(args.AppliesTo); ok {
+			m.Scope = scope
+		}
+		add(m)
+		for _, l := range args.Link {
+			linked = append(linked, l.ID)
+		}
+		for _, l := range args.Unlink {
+			linked = append(linked, l.ID)
+		}
+		linked = slices.DeleteFunc(linked, func(id string) bool { return id == args.ID })
+	case mcpserver.SaveIn:
+		if s := in.Save; s != nil {
+			m := memory.Memory{Kind: s.Kind, Scope: s.Scope, Project: s.Project, Title: s.Title, Topic: memory.TopicKey(s.Topic), Pinned: s.Pin}
+			if m.Topic == "" && memory.KindGroup(m.Kind) == memory.GroupRule { // 제목으로 짓는다
+				m.Topic = memory.TopicKey(m.Title)
+			}
+			add(m)
+		}
+		for _, l := range args.Links {
+			linked = append(linked, l.ID)
+		}
+	}
+	for id := range q.Seen {
+		if slices.Contains(linked, id) { // 잇기만 하는 기억의 자리는 그대로다
+			continue
+		}
+		m, err := st.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		if m.State == memory.StateCurrent {
+			add(m)
+		}
+	}
+	return out, nil
 }
 
 func (r run) named(request json.RawMessage) ([]string, error) {
