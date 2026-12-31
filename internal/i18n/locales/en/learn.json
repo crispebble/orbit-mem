@@ -13,5 +13,7 @@
   "learn.count.unpin": "unpinned %d",
   "learn.result": "Last cleanup: %s",
   "learn.result_unfinished": "Last cleanup (stopped without finishing): %s",
-  "learn.unfinished": "The last cleanup took its material and stopped without finishing — anything it changed is told in the changes block with a change id to undo it"
+  "learn.unfinished": "The last cleanup took its material and stopped without finishing — anything it changed is told in the changes block with a change id to undo it",
+  "learn.merge.missing": "The merged text lacks values of the current text: %s.",
+  "learn.merge.added": "These values cannot go in, as they are not new in the text that lost: %s."
 }

@@ -13,5 +13,7 @@
   "learn.count.unpin": "핵심 내림 %d",
   "learn.result": "지난 정리: %s",
   "learn.result_unfinished": "지난 정리(끝내지 않고 멈춤): %s",
-  "learn.unfinished": "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다 — 바뀐 것이 있으면 「바뀐 것」 줄의 변경 id로 되돌린다"
+  "learn.unfinished": "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다 — 바뀐 것이 있으면 「바뀐 것」 줄의 변경 id로 되돌린다",
+  "learn.merge.missing": "합친 글에 지금 글의 값이 빠졌다: %s.",
+  "learn.merge.added": "밀린 글이 새로 쓴 값이 아니어서 넣을 수 없다: %s."
 }
