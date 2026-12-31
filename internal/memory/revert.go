@@ -1731,13 +1731,19 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 }
 
 // heldSinceTx says whether m, memory m.ID at some time after line e, still holds what it did as left, right after e: the
-// same content, with no source more than it stood on then, and so no higher grade (memoryTrustTx). The sources that the lines
-// of undone attached do not count.
+// same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade (memoryTrustTx).
 func heldSinceTx(tx *sql.Tx, e LedgerEntry, left, m Memory, undone []LedgerEntry) (bool, error) {
 	if !sameHeld(left, m) {
 		return false, nil
 	}
-	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+m.ID+`"%`)
+	grounded, err := groundedSinceTx(tx, e, m.ID, undone)
+	return err == nil && !grounded, err
+}
+
+// groundedSinceTx says whether memory id stands on a source that a line after e gave it, one that is not of undone. What it
+// says is then not e's alone: undone, the text from before e would stand on a source that spoke of another.
+func groundedSinceTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry) (bool, error) {
+	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+id+`"%`)
 	if err != nil {
 		return false, err
 	}
@@ -1751,19 +1757,19 @@ func heldSinceTx(tx *sql.Tx, e LedgerEntry, left, m Memory, undone []LedgerEntry
 		if slices.ContainsFunc(undone, func(u LedgerEntry) bool { return u.ID == l.ID }) {
 			continue
 		}
-		for _, id := range l.Before.SourceIDs {
-			added[id] = added[id] || !had[id]
+		for _, src := range l.Before.SourceIDs {
+			added[src] = added[src] || !had[src]
 		}
 	}
-	for id, is := range added {
+	for src, is := range added {
 		if !is {
 			continue
 		}
-		if owners, err := sourceOwners(tx, []string{id}); err != nil || slices.Contains(owners, m.ID) {
-			return false, err
+		if owners, err := sourceOwners(tx, []string{src}); err != nil || slices.Contains(owners, id) {
+			return err == nil, err
 		}
 	}
-	return true, nil
+	return false, nil
 }
 
 // sameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing. The

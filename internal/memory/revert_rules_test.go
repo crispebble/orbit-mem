@@ -692,3 +692,108 @@ func TestLate_되돌려도_자리를_못_찾은_기억의_표시는_열린_채�
 		t.Errorf("표시 %q", got)
 	}
 }
+
+// 되돌리는 글에 그 줄 뒤로 남이 근거를 붙였으면 그 글은 남이 다시 말한 것이다. 되돌리면 옛 글이 다른 글을 말한 근거의 등급을 얻는다.
+func TestLate_남이_근거를_붙인_글은_늦은_되돌리기가_거두지_않는다(t *testing.T) {
+	words := Source{Kind: SourceQuote, Excerpt: "포트는 9090이야"}
+	said := updateBy(UpdateInput{ID: oldID, Sources: []Source{words}})
+	again := fact("포트", "9090", "")
+	again.Source = words
+	for name, k := range map[string]struct {
+		later   []func(*Store) error
+		session bool
+		next    *UpdateInput // 끊긴 채 이어 고친 것. 근거는 그 앞에 붙었다
+	}{
+		"한 줄":           {later: []func(*Store) error{said}},
+		"세션":            {later: []func(*Store) error{said}, session: true},
+		"세션의 두 줄 사이":    {later: []func(*Store) error{said}, session: true, next: &UpdateInput{ID: oldID, Tags: &[]string{"태그"}}},
+		"세션의 두 글 사이":    {later: []func(*Store) error{said}, session: true, next: &UpdateInput{ID: oldID, Body: textOf("9091")}},
+		"태그까지 바뀜":       {later: []func(*Store) error{said, tagEdit(oldID, "남의 태그")}},
+		"같은 글로 다시 저장":   {later: []func(*Store) error{saveBy(again)}},
+		"AI가 붙인 근거":     {later: []func(*Store) error{updateBy(UpdateInput{ID: oldID, Sources: []Source{{Kind: SourceSession, Ref: "s-9"}}})}},
+		"글을 바꿨다가 도로 말함": {later: []func(*Store) error{bodyEdit(oldID, "7070"), updateBy(UpdateInput{ID: oldID, Body: textOf("9090"), Sources: []Source{words}})}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("포트", "8080", ""))
+			w := goOffline(t, s, c, 1)
+			edit := w.pcs[0].writes(h10, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("9090")}))
+			var next *offlineWrite
+			if k.next != nil {
+				next = w.pcs[0].writes(h10+time.Minute, "", []string{oldID}, editIn("s-1", *k.next))
+			}
+			run := reverting(edit.late.Op)
+			if k.session {
+				run = revertingSession("s-1")
+			}
+			undo := w.pcs[0].writes(h11, "", []string{oldID}, run)
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(edit)
+			for _, later := range k.later {
+				c.t = c.t.Add(time.Hour)
+				if err := later(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if next != nil {
+				w.mustSend(next)
+			}
+			was := getNow(t, s, oldID)
+			if l := w.mustSend(undo); l.Outcome != LateSplit || len(l.Notes) != 0 {
+				t.Errorf("%q %v", l.Outcome, l.Notes)
+			}
+			if m := getNow(t, s, oldID); m.Body != was.Body || m.Trust != was.Trust || len(m.Sources) != len(was.Sources) {
+				t.Errorf("글 %q, 등급 %s, 출처 %d개, 되돌리기 앞 %q %s %d개", m.Body, m.Trust, len(m.Sources), was.Body, was.Trust, len(was.Sources))
+			}
+			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], oldID+": 8080 < ") {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
+// 저장을 거두는 되돌리기도 같다: 그 기억에 남의 말이 붙었으면 치우지 않고, 그것이 대체한 옛 글은 밀린 글로 남는다.
+func TestLate_남이_근거를_붙인_저장은_늦은_되돌리기가_치우지_않는다(t *testing.T) {
+	for name, topic := range map[string]string{"같은 주제": "포트", "지목한 대체": ""} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("옛 포트", "8080", topic))
+			w := goOffline(t, s, c, 1)
+			save := w.pcs[0].writes(h10, aID, []string{oldID}, replacing(fact("새 포트", "9090", topic), oldID))
+			undo := w.pcs[0].writes(h11, "", []string{aID, oldID}, reverting(save.late.Op))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(save)
+			if err := updateBy(UpdateInput{ID: aID, Sources: []Source{{Kind: SourceQuote, Excerpt: "포트는 9090이야"}}})(s); err != nil {
+				t.Fatal(err)
+			}
+			was := getNow(t, s, aID)
+			if l := w.mustSend(undo); l.Outcome != LateSplit {
+				t.Errorf("%q %v", l.Outcome, l.Notes)
+			}
+			all(bodyIs(aID, "9090"), stateIs(aID, StateCurrent, ""), stateIs(oldID, StateSuperseded, aID))(t, s)
+			if m := getNow(t, s, aID); m.Trust != TrustOwner || len(m.Sources) != len(was.Sources) {
+				t.Errorf("등급 %s, 출처 %d개, 되돌리기 앞 %d개", m.Trust, len(m.Sources), len(was.Sources))
+			}
+			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], aID+": 8080 < ") {
+				t.Errorf("표시 %q", got)
+			}
+		})
+	}
+}
+
+func TestLate_남이_근거를_붙인_새_기억도_늦은_되돌리기가_치우지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	w := goOffline(t, s, c, 1)
+	save := w.pcs[0].writes(h10, aID, nil, saveBy(fact("포트", "9090", "")))
+	undo := w.pcs[0].writes(h11, "", []string{aID}, reverting(save.late.Op))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(save)
+	if err := updateBy(UpdateInput{ID: aID, Sources: []Source{{Kind: SourceQuote, Excerpt: "포트는 9090이야"}}})(s); err != nil {
+		t.Fatal(err)
+	}
+	w.mustSend(undo)
+	bodyIs(aID, "9090")(t, s)
+	if got := lostTexts(t, s); len(got) != 0 {
+		t.Errorf("되돌린 글이 없는데 표시 %q", got)
+	}
+}

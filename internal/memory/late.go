@@ -746,12 +746,13 @@ func (l *Late) sameAsSeen() (bool, error) {
 	return true, nil
 }
 
-// removesSaidSince says whether the write, made at now, puts away a memory whose text was said again later than that. Saving
-// the same text again changes nothing sameAsSeen compares, and a removal must not win over a later word for the text just
-// because it came after it.
+// removesSaidSince says whether the write, made at now, puts away a memory whose text was said again later than that, or is a
+// revert that takes such a text back. Saving the same text again changes nothing sameAsSeen compares, and neither must win
+// over a later word for the text just because it came after it.
 func (l *Late) removesSaidSince(now int64) (bool, error) {
 	for id, mine := range l.Mine {
-		if mine.State != StateRemoved || l.Seen[id].State != StateCurrent {
+		undoes := len(l.Undone) > 0 && (mine.State != StateCurrent || !SameText(mine, l.Seen[id].Content))
+		if mine.State != StateRemoved && !undoes || l.Seen[id].State != StateCurrent {
 			continue
 		}
 		m, err := getTx(l.run.tx, id)

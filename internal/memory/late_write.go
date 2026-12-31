@@ -107,6 +107,7 @@ type judging struct {
 	kept    []keptText
 	knowing []string      // 이 쓰기가 알고 대체한 기억
 	undone  []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
+	stays   []string      // 되돌리기가 거두려는 글을 남이 다시 말한 기억(theirsNowTx)
 	lost    []string      // 되돌리기의 글이나 상태가 남지 않은 기억
 	nothing bool
 }
@@ -468,6 +469,14 @@ func (j *judging) editTx(id string) error {
 			told, edited = mine, !SameText(mine, seen.Content)
 		}
 	}
+	stays := slices.Contains(j.stays, id) && (l.Mine[id].State != StateCurrent || !SameText(told, ContentOf(now)))
+	if stays {
+		if l.Mine[id].State != StateCurrent { // 기억을 치우는 것이라 되돌린 글이 없다
+			told = ContentOf(now)
+		}
+		seen.Title, seen.Body, mine.Title, mine.Body, edited = now.Title, now.Body, now.Title, now.Body, false
+		mine.State, mine.SupersededBy, mine.StaleReason = seen.State, seen.SupersededBy, seen.StaleReason
+	}
 
 	// 시계에서 나온 값은 바꾼 것만 이 시계로 옮긴다. 주기가 없는 것과 기본 주기는 같다.
 	if reviewPeriod(mine.ReviewDays) == reviewPeriod(seen.ReviewDays) {
@@ -513,7 +522,7 @@ func (j *judging) editTx(id string) error {
 		next.StaleReason = ""
 	}
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
-	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
+	lost, where := v.KeepMine || stays && !SameText(told, mine) || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
 		if !lost && SameText(ContentOf(next), told) {
 			next.Trust = higherTrust(next.Trust, src.Trust)
@@ -521,7 +530,9 @@ func (j *judging) editTx(id string) error {
 	}
 	if v.Revives {
 		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다. 되돌리기는 그 변경이 치운 것일 때만 되살린다.
-		if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
+		if slices.Contains(j.stays, now.SupersededBy) {
+			where = now.SupersededBy // 이것을 대체한 기억이 남의 말로 남는다. 그 자리는 undoTextsTx가 비워 두어 찾아지지 않는다
+		} else if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
 			return err
 		}
 		if j.replaced(where) {
@@ -533,7 +544,7 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	holder := next // 이 쓰기의 글을 지닐 기억
-	if lost && where == "" && next.State != StateCurrent {
+	if lost && !stays && where == "" && next.State != StateCurrent {
 		if heir, err := heirTx(tx, next); err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), mine) {
 			lost, holder = false, heir // 대체한 기억이 이미 이 글이다
 		} else if err != nil && !missing(err) {
@@ -639,7 +650,7 @@ func (j *judging) editTx(id string) error {
 	default:
 		j.nothing = v.Drop && !restates
 	}
-	if stateBundle(mine) != stateBundle(seen.Content) && mine.State != next.State || lost {
+	if stateBundle(mine) != stateBundle(seen.Content) && mine.State != next.State || lost || stays {
 		j.lost = append(j.lost, next.ID)
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
@@ -725,7 +736,7 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 // replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.
 func (j *judging) replaced(id string) bool {
 	mine := j.l.Mine[id]
-	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about
+	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about && !slices.Contains(j.stays, id)
 }
 
 // replaceTx puts the memories the write replaced, by their topic or by the user's words on a conflict, out of date for memory
