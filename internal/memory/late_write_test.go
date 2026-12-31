@@ -868,6 +868,63 @@ func TestLate_핵심이_가득_차면_올리지_않고_나머지를_적는다(t 
 	}
 }
 
+// 같은 글로 다시 저장한 것은 본문도 상태도 그대로 둔다: 뒤에 온 더 이른 치움은 바탕이 같아 보여도 그 글을 치우지 못한다.
+func TestLate_다시_저장한_글은_그보다_이른_치움에_치워지지_않는다(t *testing.T) {
+	base := seeded(fact("기억", "바탕", "주제"))
+	restate := saveBy(fact("기억", "바탕", "주제"))
+	splitCase{setup: base, writes: two(h12, restate, h11, removal(oldID)), want: bodyIs(oldID, "바탕")}.run(t)
+	t.Run("같은 글로 고친 것", splitCase{setup: base, writes: two(h12, updateBy(UpdateInput{ID: oldID, Title: new("기억"), Body: new("바탕")}), h11, removal(oldID)),
+		loose: "바뀐 것 없는 고침은 글을 다시 말한 것이 아니다"}.run)
+	t.Run("태그까지 바뀐 뒤", splitCase{setup: base, counts: []int{1, 1, 1}, writes: func(w *apart) {
+		w.pcs[0].writes(h12, aID, []string{oldID}, restate)
+		w.pcs[1].writes(h11, "", []string{oldID}, removal(oldID))
+		w.pcs[2].writes(h10, "", []string{oldID}, tagEdit(oldID, "태그"))
+	}, want: bodyIs(oldID, "바탕")}.run)
+	for _, order := range orders(1, 1) {
+		t.Run(fmt.Sprintf("치움이 나중 %v", order), func(t *testing.T) {
+			s, c := newTestStore(t)
+			base(t, s)
+			w := goOffline(t, s, c, 2)
+			two(h11, restate, h12, removal(oldID))(w)
+			c.t = c.t.Add(24 * time.Hour)
+			for _, pc := range order {
+				w.mustSend(w.pcs[pc].waiting[0])
+			}
+			stateIs(oldID, StateRemoved, "")(t, s)
+		})
+	}
+	t.Run("확인은 막지 않는다", splitCase{setup: base, writes: two(h12, reviewing(oldID, 0), h11, removal(oldID)), want: stateIs(oldID, StateRemoved, "")}.run)
+	t.Run("제가 다시 저장하고 치움", splitCase{setup: base, counts: []int{2}, writes: func(w *apart) {
+		w.pcs[0].writes(h11, aID, []string{oldID}, restate)
+		w.pcs[0].writes(h12, "", []string{oldID}, removal(oldID))
+	}, want: stateIs(oldID, StateRemoved, "")}.run)
+}
+
+// 결과를 싣지 않은 치움과, 갈라지면 합치지 않는 되돌리기는 다시 저장한 것을 묻지 않고 바탕만 견준다.
+func TestLate_합치지_않는_치움은_바탕이_같으면_적용한다(t *testing.T) {
+	for name, run := range map[string]func(*Store) error{
+		"결과가 없는 치움": removal(oldID),
+		"저장의 되돌리기":  func(s *Store) error { _, err := s.Revert("l-1111"+oldID[len(oldID)-8:], ai); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 1)
+			op := w.pcs[0].writes(h11, "", []string{oldID}, run)
+			if name == "결과가 없는 치움" {
+				op.late.Mine = nil
+			}
+			c.t = w.left.Add(h12)
+			savedAs(t, s, fact("기억", "바탕", ""))
+			c.t = c.t.Add(24 * time.Hour)
+			if l := w.mustSend(op); l.Outcome != LateApplied {
+				t.Fatalf("%q", l.Outcome)
+			}
+			stateIs(oldID, StateRemoved, "")(t, s)
+		})
+	}
+}
+
 func TestLate_날이_지나_치워진_기억은_고쳐도_되살아나지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	in := fact("곧 끝날 기억", "바탕", "")

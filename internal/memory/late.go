@@ -164,11 +164,13 @@ func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) 
 // what its writer saw as well.
 //
 // judged writes in the place of fn, of which nothing is left, a late write whose memories are not as its writer saw them
-// (writeJudgedTx); then follows it too. It fills anew whatever fn filled. nil, or a write that does not say what it left
-// (Late.Mine), refuses such a write with ErrUnseen.
+// (writeJudgedTx), or that puts away a text said again after the write was made (removesSaidSince); then follows it too. It
+// fills anew whatever fn filled. nil, or a write that does not say what it left (Late.Mine), refuses the first kind with
+// ErrUnseen and leaves the second to fn.
 func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ...func(used int64) error) error {
 	return s.onceCheckedTx(func(tx *sql.Tx, done func() error) error {
-		if s.Late == nil {
+		l := s.Late
+		if l == nil {
 			if err := fn(tx); err != nil {
 				return err
 			}
@@ -177,10 +179,19 @@ func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ..
 			}
 			return then(tx)
 		}
-		if same, err := s.asSeenTx(tx, fn, then, done); err != nil || same {
-			return err
+		merges, said := judged != nil && l.Mine != nil && !l.First, false
+		if merges {
+			var err error
+			if said, err = l.removesSaidSince(s.nowMs()); err != nil {
+				return err
+			}
 		}
-		if judged == nil || s.Late.Mine == nil {
+		if !said {
+			if same, err := s.asSeenTx(tx, fn, then, done); err != nil || same {
+				return err
+			}
+		}
+		if !merges {
 			return ErrUnseen
 		}
 		if err := judged(tx); err != nil {
@@ -189,7 +200,7 @@ func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ..
 		if err := done(); err != nil {
 			return err
 		}
-		asked := len(s.Late.run.lines)
+		asked := len(l.run.lines)
 		if err := then(tx); err != nil {
 			return err
 		}
@@ -644,6 +655,27 @@ func (l *Late) sameAsSeen() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// removesSaidSince says whether the write, made at now, puts away a memory whose text was said again later than that. Saving
+// the same text again changes nothing sameAsSeen compares, and a removal must not win over a later word for the text just
+// because it came after it.
+func (l *Late) removesSaidSince(now int64) (bool, error) {
+	for id, mine := range l.Mine {
+		if mine.State != StateRemoved || l.Seen[id].State != StateCurrent {
+			continue
+		}
+		m, err := getTx(l.run.tx, id)
+		if missing(err) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if times, err := bundleTimesTx(l.run.tx, m); err != nil || times.TextAt > now {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // onlySeen says whether the write has so far touched only memories its writer saw, and gathers the ones it touched.
