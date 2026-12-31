@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -47,7 +48,7 @@ func (p step) String() string {
 // mixedKinds는 컴퓨터가 하는 쓰기다. 여러 번 적은 것은 그만큼 자주 나온다.
 var mixedKinds = []string{
 	"새 제목", "새 제목", "같은 제목", "같은 주제", "같은 주제", "지목한 대체", "연결이 있는 저장", "다시 저장", "웹 글 저장",
-	"글", "글", "글", "글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인",
+	"말이 든 저장", "말로 다시 저장", "말이 든 고침", "글", "글", "글", "글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인", "확인",
 	"되돌리기", "되돌리기", "되돌리기", "세션 되돌리기", "되살리기", "되살리기", "잇기", "떼기",
 }
 
@@ -90,6 +91,7 @@ type mixed struct {
 	sighted map[string]bool   // 보통의 다시 저장이 등급만 올린 웹 글 기억(seatless)
 	texts   map[string]string // 서버의 지금 현재값. 기억 → 본문
 	closed  map[string]bool   // 이미 닫힌 표시
+	checked map[string]int    // 기억 → 마지막 확인이 오기 전의 원장 줄 수. 그 자리부터가 확인의 줄과 그 뒤의 줄이다
 }
 
 type mixedPC struct {
@@ -102,13 +104,12 @@ type mixedPC struct {
 }
 
 type mixedWrite struct {
-	what   string
-	late   Late
-	made   time.Time
-	fresh  string          // 이 쓰기가 처음 말한 본문
-	undoes string          // 되돌리는 원장 줄
-	knew   map[string]bool // 쓴 때 이 컴퓨터에 있던 본문
-	run    func(*Store) error
+	what  string
+	late  Late
+	made  time.Time
+	fresh string          // 이 쓰기가 처음 말한 본문
+	knew  map[string]bool // 쓴 때 이 컴퓨터에 있던 본문
+	run   func(*Store) error
 }
 
 // open은 비었거나 from을 베낀 저장소다. 꺼지는 것도 여러 프로세스도 보지 않는 시험이라 파일 없이 메모리에만 둔다.
@@ -144,7 +145,7 @@ func (w *mixed) wrong(format string, args ...any) {
 func runMixed(t *testing.T, steps []step) string {
 	t.Helper()
 	w := &mixed{t: t, c: &clock{t: time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)},
-		kept: map[string]bool{}, gone: map[string]bool{}, sighted: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}}
+		kept: map[string]bool{}, gone: map[string]bool{}, sighted: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}, checked: map[string]int{}}
 	w.server = w.open(nil)
 	for i, skew := range []time.Duration{0, 3 * time.Hour, -3 * time.Hour} {
 		pc := &mixedPC{name: fmt.Sprintf("s-%d", i), skew: skew, replica: w.open(nil)}
@@ -288,27 +289,30 @@ func (w *mixed) bodies(s *Store, cond string, args ...any) map[string]bool {
 }
 
 // call은 컴퓨터 pc의 걸음 p가 부르는 것이다. 고를 것이 없으면 nil이다.
-func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh, undoes string, named []string) {
+func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string, named []string) {
 	who := Who{Actor: ActorAI, Session: pc.name}
 	topic := func(n int) string { return fmt.Sprintf("주제 %d", n%4) }
 	save := func(title, topic, body string) SaveInput {
 		return SaveInput{Kind: KindFact, Title: title, Body: body, Topic: topic, Scope: ScopeGlobal, Session: pc.name,
 			Source: Source{Kind: SourceSession, Ref: pc.name}, Who: who}
 	}
+	said := func(body string) Source {
+		return Source{Kind: SourceQuote, Excerpt: "사용자가 " + string([]rune(body)[:min(12, len([]rune(body)))]) + "라고 했다"}
+	}
 	saves := func(in SaveInput) func(*Store) error {
 		return func(s *Store) error { _, _, err := s.SaveWith(in); return err }
 	}
 	m, ok := pick(w.t, pc.ahead, p.a, StateCurrent)
 	any, some := pick(w.t, pc.ahead, p.b)
-	edit := func(in UpdateInput) (func(*Store) error, string, string, []string) {
+	edit := func(in UpdateInput) (func(*Store) error, string, []string) {
 		if !ok {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
 		in.ID, in.Who = m.ID, who
-		return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }, fresh, "", []string{m.ID}
+		return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }, fresh, []string{m.ID}
 	}
 	switch p.what {
-	case "새 제목", "같은 제목", "같은 주제", "지목한 대체", "연결이 있는 저장", "웹 글 저장":
+	case "새 제목", "같은 제목", "같은 주제", "지목한 대체", "연결이 있는 저장", "웹 글 저장", "말이 든 저장":
 		fresh = w.text()
 		in := save(fmt.Sprintf("제목 %d", w.n), "", fresh)
 		switch p.what {
@@ -318,23 +322,32 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh, undoes
 			in.Topic = topic(p.a)
 		case "웹 글 저장":
 			in.Topic, in.Source = topic(p.a), Source{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}
+		case "말이 든 저장":
+			in.Title, in.Source = fmt.Sprintf("같은 제목 %d", p.a%3), said(fresh)
 		case "지목한 대체":
 			if !ok {
-				return nil, "", "", nil
+				return nil, "", nil
 			}
 			in.Supersedes, named = []string{m.ID}, []string{m.ID}
 		case "연결이 있는 저장":
 			if !some {
-				return nil, "", "", nil
+				return nil, "", nil
 			}
 			in.Links, named = []LinkTo{{ID: any.ID}}, []string{any.ID}
 		}
-		return saves(in), fresh, "", named
-	case "다시 저장":
+		return saves(in), fresh, named
+	case "다시 저장", "말로 다시 저장":
 		if !ok {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
-		return saves(save(m.Title, m.Topic, m.Body)), "", "", []string{m.ID}
+		in := save(m.Title, m.Topic, m.Body)
+		if p.what == "말로 다시 저장" {
+			in.Source = said(m.Body)
+		}
+		return saves(in), "", []string{m.ID}
+	case "말이 든 고침":
+		fresh = w.text()
+		return edit(UpdateInput{Body: &fresh, Sources: []Source{said(fresh)}})
 	case "글":
 		fresh = w.text()
 		return edit(UpdateInput{Body: &fresh})
@@ -350,35 +363,35 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh, undoes
 		return edit(UpdateInput{State: &state, Action: "remove"})
 	case "핵심 올림", "핵심 내림":
 		if !ok {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
-		return func(s *Store) error { _, _, err := s.SetPin(m.ID, p.what == "핵심 올림", who); return err }, "", "", []string{m.ID}
+		return func(s *Store) error { _, _, err := s.SetPin(m.ID, p.what == "핵심 올림", who); return err }, "", []string{m.ID}
 	case "확인":
 		if !ok {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
-		return func(s *Store) error { _, _, err := s.ReviewedWith(m.ID, []int{0, 7, 30}[p.b%3], who); return err }, "", "", []string{m.ID}
+		return func(s *Store) error { _, _, err := s.ReviewedWith(m.ID, []int{0, 7, 30}[p.b%3], who); return err }, "", []string{m.ID}
 	case "되돌리기":
 		lines, err := pc.ahead.Ledger(LedgerFilter{Limit: 8})
 		if err != nil {
 			w.t.Fatal(err)
 		}
 		if len(lines) == 0 {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
 		id := lines[p.a%len(lines)].ID
-		return func(s *Store) error { _, err := s.Revert(id, who); return err }, "", id, nil
+		return func(s *Store) error { _, err := s.Revert(id, who); return err }, "", nil
 	case "세션 되돌리기":
-		return func(s *Store) error { _, err := s.RevertSession(w.pcs[p.a%3].name, who); return err }, "", "", nil
+		return func(s *Store) error { _, err := s.RevertSession(w.pcs[p.a%3].name, who); return err }, "", nil
 	case "되살리기":
 		if !some {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
 		version := 1 + p.a%any.Version
-		return func(s *Store) error { _, err := s.RestoreVersion(any.ID, version, who); return err }, "", "", []string{any.ID}
+		return func(s *Store) error { _, err := s.RestoreVersion(any.ID, version, who); return err }, "", []string{any.ID}
 	case "잇기", "떼기":
 		if !ok || !some || m.ID == any.ID {
-			return nil, "", "", nil
+			return nil, "", nil
 		}
 		link, unlink := []LinkTo{{ID: any.ID}}, []UnlinkOf(nil)
 		if p.what == "떼기" {
@@ -387,26 +400,26 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh, undoes
 				w.t.Fatal(err)
 			}
 			if len(links) == 0 {
-				return nil, "", "", nil
+				return nil, "", nil
 			}
 			l := links[p.a%len(links)]
 			m.ID, link, unlink = l.A, nil, []UnlinkOf{{ID: l.B}}
 			any.ID = l.B
 		}
-		return func(s *Store) error { _, err := s.Relink(m.ID, link, unlink, who); return err }, "", "", []string{m.ID, any.ID}
+		return func(s *Store) error { _, err := s.Relink(m.ID, link, unlink, who); return err }, "", []string{m.ID, any.ID}
 	}
 	w.t.Fatalf("모르는 걸음 %q", p.what)
-	return nil, "", "", nil
+	return nil, "", nil
 }
 
 // write는 컴퓨터가 앞선 사본에 쓰고 보낼 목록에 넣는 것이다. 거기서 거절된 쓰기는 없던 것이다.
 func (w *mixed) write(pc *mixedPC, p step) {
-	run, fresh, undoes, named := w.call(pc, p)
+	run, fresh, named := w.call(pc, p)
 	if run == nil {
 		return
 	}
 	w.n++
-	op := &mixedWrite{what: p.what, fresh: fresh, undoes: undoes, run: run, made: w.c.t.Add(pc.skew),
+	op := &mixedWrite{what: p.what, fresh: fresh, run: run, made: w.c.t.Add(pc.skew),
 		late: Late{Op: fmt.Sprintf("l-%012x", w.n), Memory: fmt.Sprintf("m-%012x", w.n), First: true, Named: named}}
 	open, err := pc.ahead.OpenSplits(nil)
 	if err != nil {
@@ -430,7 +443,8 @@ func (w *mixed) write(pc *mixedPC, p step) {
 }
 
 func (op *mixedWrite) arriving() *Late {
-	return &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Made: op.made.UnixMilli()}
+	return &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Undone: op.late.Undone,
+		Named: op.late.Named, Made: op.made.UnixMilli()}
 }
 
 func (op *mixedWrite) runOn(s *Store, now, sent time.Time) (*Late, error) {
@@ -459,10 +473,17 @@ func (w *mixed) send(pc *mixedPC) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	undoes := strings.HasSuffix(op.what, "되돌리기")
+	var before mixedStand
+	if undoes {
+		before = w.stand()
+	}
+	known := w.lineCount()
 	l, err := op.runOn(w.server, w.c.t, w.c.t.Add(pc.skew))
 	if err != nil {
-		// 거절해도 되는 것은 되돌릴 변경이 서버의 원장에 없을 때뿐이다. 나머지는 쓴 사람이 성공으로 들은 쓰기를 버리는 것이다.
-		if _, missing := w.server.LedgerEntry(op.undoes); op.undoes == "" || missing == nil {
+		// 거절해도 되는 것은 되돌린 변경이 하나도 서버의 원장에 없을 때뿐이다. 나머지는 쓴 사람이 성공으로 들은 쓰기를 버리는 것이다.
+		here := func(line string) bool { _, err := w.server.LedgerEntry(line); return err == nil }
+		if len(op.late.Undone) == 0 || slices.ContainsFunc(op.late.Undone, here) {
 			w.wrong("%s(%s)가 거절됐다: %q %v", op.what, op.late.Op, l.Outcome, err)
 		}
 		w.after(nil, nil)
@@ -472,8 +493,15 @@ func (w *mixed) send(pc *mixedPC) {
 	if op.fresh != "" && !w.about(op, l) {
 		w.kept[op.fresh] = true
 	}
+	if undoes {
+		w.undone(op, before, w.stand())
+	}
+	if op.what == "확인" && l.Outcome != LateDropped {
+		w.checked[l.Named[0]] = known
+	}
 	for _, m := range was {
-		if m.Trust != TrustUntrusted {
+		// 웹 글뿐인 기억을 믿을 수 있는 출처로 다시 저장한 것이 합치지 않고 적용된 걸음만이다(seatless).
+		if m.Trust != TrustUntrusted || !strings.HasSuffix(op.what, "다시 저장") || l.Outcome != LateApplied {
 			continue
 		}
 		now, err := getTx(w.server.db, m.ID)
@@ -530,7 +558,10 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 	if op != nil {
 		noted := func(kind, id string) bool { return slices.Contains(l.Notes, LateNote{Kind: kind, Memory: id}) }
 		shown := func(id, body string) bool {
-			return held[body] || noted(noteKeptRemoved, id) || slices.ContainsFunc(marks, func(m mixedMark) bool { return m.lost == body })
+			return held[body] || noted(noteKeptRemoved, id) || slices.ContainsFunc(marks, func(m mixedMark) bool {
+				settled := m.Resolution == splitEdited || m.Resolution == splitReviewed || m.Resolution == splitReverted
+				return m.lost == body && (m.ResolvedAt == 0 || settled)
+			})
 		}
 		for id, body := range w.texts {
 			if now[id] != body && !op.knew[body] && !w.gone[id] && !shown(id, body) {
@@ -549,6 +580,9 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		}
 		w.closed[m.ID] = true
 		// 고침과 확인이 닫는 것은 그 표시를 본 쓰기뿐이다. 나머지 까닭은 밀린 글이 다시 섰거나, 이어 고쳤거나, 되돌렸거나, 기억이 치워진 것이다.
+		if op != nil && m.Resolution == splitReverted && !strings.HasSuffix(op.what, "되돌리기") {
+			w.wrong("%s(%s)가 표시 %s를 되돌린 것으로 닫았다", op.what, op.late.Op, m.ID)
+		}
 		if op != nil && (m.Resolution == splitEdited || m.Resolution == splitReviewed) && !slices.Contains(op.late.Splits, m.ID) {
 			w.wrong("%s(%s)가 보지 못한 표시 %s를 닫았다", op.what, op.late.Op, m.ID)
 		}
@@ -569,14 +603,221 @@ func (w *mixed) seatless(m Memory) bool {
 	return seat == ""
 }
 
+// mixedLine은 원장의 한 줄이고, mixedStand는 되돌리기의 앞이나 뒤에 서버에 서 있는 것이다. 구현이 고르는 함수를 부르지 않고 표에서
+// 바로 읽는다.
+type mixedLine struct {
+	id, revertOf, revertedBy string
+	op                       string // 이 줄을 남긴 쓰기
+	before                   LedgerBefore
+}
+
+type mixedStand struct {
+	lines   []mixedLine       // 오래된 것부터
+	sources map[string]string // 출처 → 기억
+	links   map[string]bool   // 이어진 두 기억
+	reviews map[string]int64  // 현재값 → 마지막으로 확인한 때
+}
+
+func (w *mixed) lineCount() (n int) {
+	if err := w.server.db.QueryRow(`SELECT COUNT(*) FROM ledger`).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
+}
+
+func (w *mixed) stand() mixedStand {
+	w.t.Helper()
+	out := mixedStand{sources: map[string]string{}, links: map[string]bool{}, reviews: map[string]int64{}}
+	each := func(query string, dest []any, add func()) {
+		rows, err := w.server.db.Query(query)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				w.t.Fatal(err)
+			}
+			add()
+		}
+		if err := rows.Err(); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	var line mixedLine
+	var before, a, b string
+	var at int64
+	each(`SELECT id, revert_of, reverted_by, CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.op'),id) ELSE id END, before FROM ledger ORDER BY rowid`,
+		[]any{&line.id, &line.revertOf, &line.revertedBy, &line.op, &before}, func() {
+			line.before = LedgerBefore{}
+			if err := json.Unmarshal([]byte(before), &line.before); err != nil {
+				w.t.Fatal(err)
+			}
+			out.lines = append(out.lines, line)
+		})
+	each(`SELECT id, memory_id FROM sources`, []any{&a, &b}, func() { out.sources[a] = b })
+	each(`SELECT a, b FROM memory_links WHERE removed_at=0`, []any{&a, &b}, func() { out.links[a+" "+b] = true })
+	each(`SELECT id, review_at - CASE WHEN review_days > 0 THEN review_days ELSE 90 END * 86400000 FROM memories WHERE state='current' AND review_at > 0`,
+		[]any{&a, &at}, func() { out.reviews[a] = at })
+	return out
+}
+
+// undone은 되돌리기 op가 서버에서 한 일을 원장과 견준다: 되돌렸다고 적은 줄이 한 것만, 그리고 그것은 모두 없어졌는가.
+func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
+	mine := map[string]bool{} // 되돌렸다고 적은 줄
+	for _, l := range after.lines {
+		if l.op == op.late.Op && l.revertOf != "" {
+			mine[l.revertOf] = true
+		}
+	}
+	for line := range mine {
+		if !slices.Contains(op.late.Undone, line) {
+			w.wrong("%s(%s)가 쓴 쪽이 되돌리지 않은 줄 %s를 되돌렸다", op.what, op.late.Op, line)
+		}
+	}
+	sources, links, last := map[string]bool{}, map[string]bool{}, map[string]int{}
+	type change struct{ first, last Memory } // 되돌린 줄들의 맨 앞의 값과 맨 뒤의 값
+	changes := map[string]*change{}
+	wrote, others := map[string]bool{}, map[string]bool{} // 되돌린 줄이, 그리고 나머지 줄이 기억에 쓴 본문
+	fields := map[string]bool{}                           // 나머지 줄이 기억에 준 칸의 값
+	for i, l := range before.lines {
+		if mine[l.id] {
+			for _, id := range l.before.SourceIDs {
+				sources[id] = true
+			}
+			for _, id := range l.before.Links {
+				var a, b string
+				if err := w.server.db.QueryRow(`SELECT a, b FROM memory_links WHERE id=?`, id).Scan(&a, &b); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					w.t.Fatal(err)
+				}
+				links[a+" "+b] = true
+			}
+		}
+		for _, was := range l.before.Memories {
+			for v := was.Version + 1; v <= l.before.After[was.ID]; v++ {
+				m, action := w.version(was.ID, v)
+				if action == "" {
+					continue
+				}
+				// 밀린 채로 남은 글은 앞의 글과 같아도 그 줄이 말한 것이다
+				if m.Body != was.Body || m.Title != was.Title || action == "split_lost" {
+					if key := was.ID + " " + m.Body; mine[l.id] {
+						wrote[key] = true
+					} else {
+						others[key] = true
+					}
+				}
+				if v < l.before.After[was.ID] {
+					continue
+				}
+				last[was.ID] = i
+				if !mine[l.id] {
+					for _, f := range mixedFields(was, m) {
+						fields[was.ID+f] = true
+					}
+				} else if c := changes[was.ID]; c != nil {
+					c.last = m
+				} else {
+					changes[was.ID] = &change{was, m}
+				}
+			}
+		}
+		for _, id := range l.before.Created {
+			m, action := w.version(id, 1)
+			if key := id + " " + m.Body; action != "" && mine[l.id] {
+				wrote[key], last[id] = true, i
+			} else if action != "" {
+				others[key] = true
+			}
+		}
+	}
+	// 앱이 등급을 낮춘 사본은 그 출처의 다른 모습이다: 한쪽을 붙인 줄을 되돌리면 서 있는 쪽이 떨어진다.
+	for more := true; more; {
+		more = false
+		for _, l := range after.lines {
+			for _, g := range l.before.SourcesGone {
+				if g.Lowered != "" && sources[g.ID] != sources[g.Lowered] {
+					sources[g.ID], sources[g.Lowered], more = true, true, true
+				}
+			}
+		}
+	}
+	lowered := func(id string) bool { // 다시 선 앱의 글 밑에서 등급을 낮춘 사본으로 바뀌었다
+		return slices.ContainsFunc(after.lines, func(l mixedLine) bool {
+			return slices.ContainsFunc(l.before.SourcesGone, func(g GoneSource) bool {
+				return g.ID == id && g.Lowered != "" && after.sources[g.Lowered] == g.MemoryID
+			})
+		})
+	}
+	for id, m := range before.sources {
+		if _, ok := after.sources[id]; !ok && !sources[id] && !lowered(id) {
+			w.wrong("%s(%s)가 다른 줄이 붙인 출처 %s(%s)를 뗐다", op.what, op.late.Op, id, m)
+		}
+	}
+	for pair := range before.links {
+		if !after.links[pair] && !links[pair] {
+			w.wrong("%s(%s)가 다른 줄이 이은 연결 %s을 끊었다", op.what, op.late.Op, pair)
+		}
+	}
+	for id, n := range w.checked {
+		at, was := before.reviews[id]
+		now, is := after.reviews[id]
+		if i, touched := last[id]; was && is && (!touched || i < n) && now < at {
+			w.wrong("%s(%s)가 뒤에 한 확인(%s)을 지웠다: %d, 앞 %d", op.what, op.late.Op, id, now, at)
+		}
+	}
+	for _, m := range w.marks() {
+		if key := m.holder + " " + m.lost; m.ResolvedAt == 0 && wrote[key] && !others[key] {
+			w.wrong("%s(%s)가 되돌린 글 %q(%s)를 표시 %s가 가리킨다", op.what, op.late.Op, m.lost, m.holder, m.ID)
+		}
+	}
+	for id, c := range changes {
+		now, err := getTx(w.server.db, id)
+		if err != nil || now.State != StateCurrent {
+			continue // 지웠거나 치워진 채로 둔 것은 되돌린 글이 이력에만 있다
+		}
+		still := mixedFields(c.first, c.last)
+		for _, f := range mixedFields(c.first, now) {
+			if slices.Contains(still, f) && !fields[id+f] {
+				w.wrong("%s(%s)가 되돌렸다고 적은 것이 남았다: %s%s", op.what, op.late.Op, id, f)
+			}
+		}
+	}
+}
+
+// mixedFields는 b가 a와 다른 칸과 그 값이다.
+func mixedFields(a, b Memory) (out []string) {
+	for _, f := range [][3]string{{"글", a.Title + a.Body, b.Title + b.Body}, {"태그", fmt.Sprint(a.Tags), fmt.Sprint(b.Tags)}, {"주제", a.Topic, b.Topic}} {
+		if f[1] != f[2] {
+			out = append(out, " "+f[0]+" "+f[2])
+		}
+	}
+	return out
+}
+
+// version은 기억의 한 버전과 그것을 남긴 까닭이다. 없으면 까닭이 비었다.
+func (w *mixed) version(id string, n int) (m Memory, action string) {
+	var raw string
+	err := w.server.db.QueryRow(`SELECT snapshot, action FROM memory_versions WHERE memory_id=? AND version=?`, id, n).Scan(&raw, &action)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &m)
+	} else if errors.Is(err, sql.ErrNoRows) {
+		return m, ""
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return m, action
+}
+
 type mixedMark struct {
 	Flag
-	lost string
+	lost, holder string // 밀린 글과 그 글이 이력에 있는 기억
 }
 
 func (w *mixed) marks() []mixedMark {
 	w.t.Helper()
-	rows, err := w.server.db.Query(`SELECT f.id, f.resolved_at, f.resolution, COALESCE((SELECT json_extract(v.snapshot,'$.body') FROM memory_versions v
+	rows, err := w.server.db.Query(`SELECT f.id, f.resolved_at, f.resolution, CASE f.other_id WHEN '' THEN f.memory_id ELSE f.other_id END, COALESCE((SELECT json_extract(v.snapshot,'$.body') FROM memory_versions v
 		WHERE v.memory_id=CASE f.other_id WHEN '' THEN f.memory_id ELSE f.other_id END AND v.version=json_extract(f.note,'$.lost')),'')
 		FROM audit_flags f WHERE f.kind=?`, FlagSplit)
 	if err != nil {
@@ -586,7 +827,7 @@ func (w *mixed) marks() []mixedMark {
 	var out []mixedMark
 	for rows.Next() {
 		var m mixedMark
-		if err := rows.Scan(&m.ID, &m.ResolvedAt, &m.Resolution, &m.lost); err != nil {
+		if err := rows.Scan(&m.ID, &m.ResolvedAt, &m.Resolution, &m.holder, &m.lost); err != nil {
 			w.t.Fatal(err)
 		}
 		out = append(out, m)
