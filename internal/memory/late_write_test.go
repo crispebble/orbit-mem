@@ -1386,6 +1386,36 @@ func splitOf(t *testing.T, s *Store, id string) string {
 	return open[id][0].ID
 }
 
+func TestSplit_밀린_글과_공통_글에_쓴_연결을_붙인다(t *testing.T) {
+	from := func(connection, body string) func(*Store) error {
+		return func(s *Store) error {
+			_, _, err := s.UpdateWith(UpdateInput{ID: oldID, Body: &body, Who: Who{Actor: ActorAI, Connection: connection}})
+			return err
+		}
+	}
+	for _, order := range orders(1, 1) {
+		s, c := newTestStore(t)
+		first := fact("기억", "바탕", "")
+		first.Who.Connection = "처음 쓴 곳"
+		seedMemory(t, s, oldID, first)
+		w := goOffline(t, s, c, 2)
+		w.pcs[0].writes(h10, "", []string{oldID}, from("노트북", "밀린 글"))
+		w.pcs[1].writes(h11, "", []string{oldID}, from("데스크톱", "나중 글"))
+		c.t = c.t.Add(24 * time.Hour)
+		for _, pc := range order {
+			w.mustSend(w.pcs[pc].waiting[0])
+		}
+		open, err := s.OpenSplits([]string{oldID})
+		if err != nil || len(open[oldID]) != 1 {
+			t.Fatalf("%+v %v", open, err)
+		}
+		one := open[oldID][0]
+		if one.Lost.Connection != "노트북" || one.Base.Connection != "처음 쓴 곳" || one.Lost.UserWords {
+			t.Errorf("차례 %v: 밀린 글 %+v 공통 글 %+v", order, one.Lost, one.Base)
+		}
+	}
+}
+
 func TestSplit_표시는_새것부터_셋까지_보이고_수는_모두_센다(t *testing.T) {
 	s, c := newTestStore(t)
 	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
