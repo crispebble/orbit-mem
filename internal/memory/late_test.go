@@ -27,6 +27,8 @@ type lateKind struct {
 	silent bool
 	// saves는 고칠 기억을 대지 않는 쓰기(저장, 되돌리기)다.
 	saves bool
+	// alone은 갈라지면 합치지 않고 거절하는 쓰기다.
+	alone bool
 }
 
 type lateCase struct {
@@ -187,12 +189,12 @@ var lateKinds = []lateKind{
 		m, _ := savedAs(t, s, lateSave("확인할 기억", "본문", ""))
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, _, err := s.ReviewedWith(m.ID, 0, ai); return err }}
 	}},
-	{name: "잇기", setup: func(t *testing.T, s *Store) lateCase {
+	{name: "잇기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); return err }}
 	}},
-	{name: "떼기", setup: func(t *testing.T, s *Store) lateCase {
+	{name: "떼기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		if _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); err != nil {
@@ -200,7 +202,7 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, nil, []UnlinkOf{{ID: b.ID}}, ai); return err }}
 	}},
-	{name: "restore", setup: func(t *testing.T, s *Store) lateCase {
+	{name: "restore", alone: true, setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("되살릴 기억", "첫 본문", ""))
 		body := "둘째 본문"
 		if err := updateBy(UpdateInput{ID: m.ID, Body: &body})(s); err != nil {
@@ -208,12 +210,12 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, err := s.RestoreVersion(m.ID, 1, ai); return err }}
 	}},
-	{name: "변경 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "변경 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
 		old, _ := savedAs(t, s, lateSave("되돌릴 주제의 옛 값", "본문", "포트"))
 		_, rep := savedAs(t, s, lateSave("되돌릴 주제의 새 값", "본문", "포트"))
 		return lateCase{victim: old.ID, run: func(s *Store) error { _, err := s.Revert(rep.ChangeID, ai); return err }}
 	}},
-	{name: "세션 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "세션 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
 		in := lateSave("세션의 첫 기억", "본문", "")
 		in.Session = "s-1"
 		m, _ := savedAs(t, s, in)
@@ -471,30 +473,40 @@ func TestLate_첫_시도_뒤_남이_뗀_연결을_다시_걸지_않는다(t *tes
 	}
 }
 
-// 바탕이 다른 쓰기는 종류마다 아무것도 남기지 않는다. 결과(Mine)를 실었어도 같다.
+// 바탕이 다른 쓰기는 종류마다 아무것도 남기지 않는다. 합쳐 적지 않는 종류(alone)는 결과(Mine)를 실었어도 같다.
 func TestLate_남이_고친_기억을_다루면_아무것도_적지_않고_unseen이다(t *testing.T) {
 	for _, k := range lateKinds {
 		for _, mine := range []bool{false, true} {
+			if mine && !k.alone {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/결과 %v", k.name, mine), func(t *testing.T) {
 				s, c := newTestStore(t)
 				kase := k.setup(t, s)
 				seen := seenNow(t, s)
 				c.t = c.t.Add(time.Hour)
-				if kase.victim != "" {
-					title := "남이 고친 제목"
-					if err := updateBy(UpdateInput{ID: kase.victim, Title: &title})(s); err != nil {
-						t.Fatal(err)
-					}
-				} else { // 같은 제목의 새 기억을 남이 먼저 만들었다
-					savedAs(t, s, lateSave("새 기억", "남의 본문", ""))
-					in := lateSave("곧 끝날 기억", "남의 본문", "")
-					in.Retention, in.TTLDays = RetentionVolatile, 7
-					savedAs(t, s, in)
-				}
+				kase.othersWrite(t, s)
 				unseenWritesNothing(t, s, c, seen, mine, kase.run)
 			})
 		}
 	}
+}
+
+// othersWrite는 남이 그사이 이 쓰기가 다룰 기억을 고친 것이다.
+func (k lateCase) othersWrite(t *testing.T, s *Store) {
+	t.Helper()
+	if k.victim != "" {
+		title := "남이 고친 제목"
+		if err := updateBy(UpdateInput{ID: k.victim, Title: &title})(s); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// 같은 제목의 새 기억을 남이 먼저 만들었다
+	savedAs(t, s, lateSave("새 기억", "남의 본문", ""))
+	in := lateSave("곧 끝날 기억", "남의 본문", "")
+	in.Retention, in.TTLDays = RetentionVolatile, 7
+	savedAs(t, s, in)
 }
 
 func unseenWritesNothing(t *testing.T, s *Store, c *clock, seen map[string]Basis, mine bool, run func(*Store) error) {
@@ -1044,18 +1056,19 @@ func TestLate_대체한_기억의_핵심_자리는_같은_쓰기에서_넘어간
 	}
 }
 
-func TestLate_결과가_실은_것과_다르면_unseen이다(t *testing.T) {
+func TestLate_결과가_실은_것과_다르면_실은_것을_적는다(t *testing.T) {
 	s, c := newTestStore(t)
 	m, _ := savedAs(t, s, lateSave("기억", "본문", ""))
 	body := "서버에서 나온 글"
-	before := dumpOf(t, s, lateTables...)
 	mine := ContentOf(m)
 	mine.Body = "컴퓨터에서 나온 글"
+	c.t = c.t.Add(time.Hour)
 	l := &Late{Op: lateOp, Seen: seenNow(t, s), Mine: map[string]Content{m.ID: mine}}
-	if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); !errors.Is(err, ErrUnseen) || l.Outcome != LateUnseen {
+	if err := asLate(s, l, c.t, c.t, updateBy(UpdateInput{ID: m.ID, Body: &body})); err != nil || l.Outcome != LateApplied {
 		t.Fatalf("%q %v", l.Outcome, err)
 	}
-	sameDump(t, before, dumpOf(t, s, lateTables...))
+	bodyIs(m.ID, mine.Body)(t, s)
+	soundStore(t, s)
 }
 
 func TestLate_실패한_쓰기는_op를_남기지_않아_다시_할_수_있다(t *testing.T) {

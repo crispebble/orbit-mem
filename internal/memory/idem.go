@@ -40,13 +40,15 @@ const (
 // SaveRequest is an applied write recorded under its idempotency key.
 type SaveRequest struct {
 	Key      string
-	Hash     string
+	Hash     string // 인자 해시. 늦은 쓰기의 줄에서는 빈 값이다(그 칸은 알림을 갖는다: recordNotesTx)
 	MemoryID string // 저장·고친·건너뛴 기억(supersede면 새 판)
 	Action   string
 	At       int64 // 적용한 시각(ms)
 	// ChangeID is the ledger line of the write the key was first applied by ("" for a key recorded before the ledger line
 	// was kept with it, or for a write that made no line).
 	ChangeID string
+
+	notes []LateNote // 늦은 쓰기(ApplyLate)가 처음에 준 알림
 }
 
 // ErrIdempotencyConflict is a write that comes again with an applied key but other arguments.
