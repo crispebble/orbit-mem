@@ -325,11 +325,12 @@ func (s *Store) continueSplitsTx(tx *sql.Tx, holders []string, seen Content) (*s
 		if !slices.Contains(holders, m.holder()) {
 			continue
 		}
-		lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost)
+		lost, err := otherTextTx(tx, m.holder(), m.Lost)
 		if err != nil {
 			return nil, err
 		}
-		if !ok || !SameText(ContentOf(lost), seen) {
+		// 다시 저장해 진 글은 모두가 본 공통 글일 수 있다. 그 글이 말해지기 전에 쓴 것은 그것을 이어 쓴 것이 아니다.
+		if !SameText(Content{Title: lost.Title, Body: lost.Body}, seen) || lost.At > s.nowMs() {
 			continue
 		}
 		if err := closeSplitTx(tx, m.ID, splitContinued, s.recordedAt(s.nowMs())); err != nil {

@@ -925,6 +925,123 @@ func TestLate_합치지_않는_치움은_바탕이_같으면_적용한다(t *tes
 	}
 }
 
+// 다시 저장한 글이 현재값이 되지 못하면 고친 글이 진 것과 같다: 출처까지 밀린 글로 남는다.
+func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남는다(t *testing.T) {
+	words := fact("기억", "바탕", "주제")
+	words.Source = Source{Kind: SourceQuote, Excerpt: userWords}
+	restate := saveBy(words)
+	quoted := func(t *testing.T, s *Store) bool { t.Helper(); return len(holdsText(t, s, userWords)) > 0 }
+	for _, k := range []struct {
+		name   string
+		theirs func(*Store) error
+		at     time.Duration
+		seed   func(t *testing.T, s *Store)
+		lost   []string
+		notes  []LateNote
+		want   func(t *testing.T, s *Store)
+	}{
+		{name: "남이 글을 고침", theirs: bodyEdit(oldID, "B가 고친 글"), at: h11, lost: []string{oldID + ": 바탕 < 바탕"}, want: bodyIs(oldID, "B가 고친 글")},
+		{name: "남이 대체함", theirs: replacing(fact("새 기억", "새 글", "주제"), oldID), at: h11, lost: []string{bID + ": 바탕 < 바탕"},
+			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
+		{name: "남이 나중에 치움", theirs: removal(oldID), at: h13, notes: []LateNote{{noteKeptRemoved, oldID}}, want: stateIs(oldID, StateRemoved, "")},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
+			w := goOffline(t, s, c, 2)
+			mine := w.pcs[0].writes(h12, aID, []string{oldID}, restate)
+			theirs := w.pcs[1].writes(k.at, bID, []string{oldID}, k.theirs)
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(theirs)
+			if l := w.mustSend(mine); l.Outcome == LateDropped || !slices.Equal(l.Notes, k.notes) {
+				t.Fatalf("%q %v", l.Outcome, l.Notes)
+			}
+			k.want(t, s)
+			if got := lostTexts(t, s); !slices.Equal(got, k.lost) {
+				t.Fatalf("표시 %q, 바라는 것 %q", got, k.lost)
+			}
+			if !quoted(t, s) {
+				t.Fatal("사용자의 말이 어디에도 없다")
+			}
+			open, err := s.OpenSplits(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, of := range open {
+				if !of[0].Lost.UserWords {
+					t.Fatalf("밀린 글에 사용자의 말이 없다: %+v", of[0])
+				}
+			}
+			if m, _ := s.Get(oldID); m.State == StateCurrent && slices.ContainsFunc(m.Sources, func(src Source) bool { return src.Kind == SourceQuote }) {
+				t.Fatalf("진 글의 말이 지금 글에 붙었다: %+v", m.Sources)
+			}
+			forgetNow(t, s, oldID)
+			if quoted(t, s) {
+				t.Fatal("지운 뒤에도 사용자의 말이 남았다")
+			}
+		})
+	}
+}
+
+// 대체한 기억이 이미 그 글이면 진 글이 없다. 출처는 버리지 않는다.
+func TestLate_대체한_기억이_다시_저장한_글이면_표시하지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
+	w := goOffline(t, s, c, 1)
+	in := fact("기억", "바탕", "주제")
+	in.Source = Source{Kind: SourceQuote, Excerpt: userWords}
+	op := w.pcs[0].writes(h12, aID, []string{oldID}, saveBy(in))
+	c.t = c.t.Add(h10)
+	title := "잠시 바꾼 제목" // 제목이 같으면 새 기억이 생기지 않고 이 기억에 들어간다
+	if err := updateBy(UpdateInput{ID: oldID, Title: &title})(s); err != nil {
+		t.Fatal(err)
+	}
+	neu, _ := savedAs(t, s, fact("기억", "바탕", "주제"))
+	c.t = c.t.Add(24 * time.Hour)
+	l := w.mustSend(op)
+	if got := lostTexts(t, s); len(got) != 0 || l.Outcome != LateApplied || len(l.Notes) != 0 {
+		t.Fatalf("%q %v %q", l.Outcome, l.Notes, got)
+	}
+	stateIs(oldID, StateSuperseded, neu.ID)(t, s)
+	if len(holdsText(t, s, userWords)) == 0 {
+		t.Fatal("사용자의 말이 어디에도 없다")
+	}
+}
+
+// 앞의 고침이 거절돼 여기 온 적 없는 글을 다시 저장했다.
+func TestLate_온_적_없는_글의_다시_저장도_그_글을_적는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 1)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "거절된 글"))
+	op := w.pcs[0].writes(h11, aID, []string{oldID}, saveBy(fact("기억", "거절된 글", "")))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(op)
+	bodyIs(oldID, "거절된 글")(t, s)
+}
+
+// 다시 저장해 진 글이 공통 글과 같으면, 그 공통 글에서 고친 남의 더 이른 글도 진 글을 이어 쓴 것처럼 보인다.
+func TestSplit_더_먼저_쓴_글은_표시를_이어_닫지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 3)
+	theirs := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "10시의 글"))
+	again := w.pcs[1].writes(h12, aID, []string{oldID}, saveBy(fact("기억", "바탕", "")))
+	next := w.pcs[1].writes(h13, "", []string{oldID}, bodyEdit(oldID, "13시의 글"))
+	late := w.pcs[2].writes(h11, "", []string{oldID}, bodyEdit(oldID, "11시의 글"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	w.mustSend(again)
+	w.mustSend(late)
+	if got, want := lostTexts(t, s), []string{oldID + ": 10시의 글 < 바탕", oldID + ": 바탕 < 바탕"}; !slices.Equal(got, want) {
+		t.Fatalf("표시 %q, 바라는 것 %q", got, want)
+	}
+	w.mustSend(next) // 다시 저장한 쪽이 이어 고쳤다
+	if got, want := lostTexts(t, s), []string{oldID + ": 10시의 글 < 바탕", oldID + ": 11시의 글 < 바탕"}; !slices.Equal(got, want) {
+		t.Fatalf("이어 고친 뒤 표시 %q, 바라는 것 %q", got, want)
+	}
+}
+
 func TestLate_날이_지나_치워진_기억은_고쳐도_되살아나지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	in := fact("곧 끝날 기억", "바탕", "")

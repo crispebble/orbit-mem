@@ -414,7 +414,7 @@ func (j *judging) editTx(id string) error {
 		// 쓴 쪽이 이어 쓴 글은 여기 온 적이 없고(앞 쓰기가 거절됐다) 남은 글은 그 앞의 것이다: 남이 바꾼 것은 없다.
 		unseen = false
 		seen.Title, seen.Body = now.Title, now.Body
-		if !edited {
+		if edited = edited || restates; !edited { // 다시 저장한 글은 여기에 없던 글이라 고친 것이 된다
 			mine.Title, mine.Body = now.Title, now.Body
 		}
 	}
@@ -456,7 +456,8 @@ func (j *judging) editTx(id string) error {
 	default:
 		next.StaleReason = ""
 	}
-	lost, where := v.KeepMine, ""
+	// 다시 저장한 글도 현재값이 되지 못하면 고친 글이 진 것과 같다.
+	lost, where := v.KeepMine || restates && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
 		if !lost {
 			next.Trust = higherTrust(next.Trust, src.Trust)
@@ -504,27 +505,27 @@ func (j *judging) editTx(id string) error {
 	next.Version = now.Version + 1
 	if lost {
 		k := keptText{holder: now.ID, where: where, text: mine, note: base}
-		k.note.Lost = now.Version
-		if !SameText(mine, ContentOf(now)) {
+		k.note.Lost = next.Version // 기억의 글이 진 글과 같으면 출처를 기억에 붙이고, 그것과 함께 아래에서 적는 버전이다
+		if !holds {
 			if err := j.keepLostTx(now, mine, common); err != nil {
 				return err
 			}
-			k.note.Lost = next.Version
 			next.Version++
 		}
 		j.kept, j.out.lost = append(j.kept, k), true
 	}
-	attached := !lost && (!restates || holds) && slices.ContainsFunc(w.srcs, Source.points)
-	if !lost && (!restates || holds) {
+	attached := (!lost || holds) && slices.ContainsFunc(w.srcs, Source.points)
+	if attached {
 		for _, src := range w.srcs {
+			next.Trust = higherTrust(next.Trust, src.Trust)
 			if err := addSourceTx(tx, next.ID, src, j.now); err != nil {
 				return err
 			}
 		}
-		if restates {
-			if err := recordSightingTx(tx, next.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
-				return err
-			}
+	}
+	if restates && !lost {
+		if err := recordSightingTx(tx, next.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
+			return err
 		}
 	}
 	changed := !sameContent(now, next) || next.Pinned != now.Pinned || next.Retention != now.Retention || next.ExpiresAt != now.ExpiresAt
@@ -554,7 +555,7 @@ func (j *judging) editTx(id string) error {
 			return err
 		}
 	default:
-		j.nothing = v.Drop || restates && !holds
+		j.nothing = v.Drop
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
