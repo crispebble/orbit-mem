@@ -119,8 +119,8 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 	return at
 }
 
-// late는 tx가 늦은 쓰기의 트랜잭션이면 그 쓰기다. 아니면 nil이고, nil에 부르는 아래의 함수는 아무것도 하지 않는다. 저장 뒤에 따로
-// 도는 일은 s.Late가 있어도 여기서 nil을 받는다: op는 그 쓰기의 트랜잭션에서만 쓴다.
+// late는 tx가 늦은 쓰기의 트랜잭션이면 그 쓰기다. 아니면 nil이고, nil에 부르는 아래의 함수는 아무것도 하지 않는다. 다른 트랜잭션은
+// s.Late가 있어도 여기서 nil을 받는다: op는 그 쓰기의 트랜잭션에서만 쓴다.
 func (s *Store) late(tx any) *Late {
 	if t, ok := tx.(*sql.Tx); ok && s.Late != nil && s.Late.run != nil && s.Late.run.tx == t {
 		return s.Late
@@ -136,69 +136,75 @@ func (s *Store) recordedAt(now int64) int64 {
 	return now
 }
 
-// onRecordedClock runs fn, work after the commit of a write that keeps marks, with the time they are recorded at as now.
-func (s *Store) onRecordedClock(fn func()) {
-	if s.Late == nil || s.Late.Recorded == nil {
-		fn()
-		return
-	}
-	made := s.Now
-	defer func() { s.Now = made }()
-	s.Now = s.Late.Recorded
-	fn()
-}
-
 // changeTx is inTx for a change of memories a tool asks for. Without a late write (Store.Late) the two are the same. A late
 // write is applied once (onceTx), and only when the memories are as its writer saw them: each it names, before fn, and each
 // fn in fact touched, after it, the ones it put out of their topic seat too. Else it ends in divergedTx.
 func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
-	l := s.Late
-	if l == nil {
-		return s.inTx(fn, instead...)
-	}
-	if l.First {
-		return s.onceTx(func(tx *sql.Tx) error {
-			for _, id := range l.Named { // 바뀐 것이 없어 원장 줄이 없는 고침도 바탕을 갖게 쓰기 전에 읽는다
-				if err := l.touch(id); err != nil {
-					return err
-				}
-			}
+	return s.changeThenTx(fn, func(*sql.Tx) error { return nil }, instead...)
+}
+
+// changeThenTx is changeTx with then, what the change does beside what was asked for (besideTx), run in the same transaction
+// once fn is written and there is room for it: both are kept or neither is. What then touches of a late write is held to
+// what its writer saw as well.
+func (s *Store) changeThenTx(fn, then func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+	return s.onceCheckedTx(func(tx *sql.Tx, done func() error) error {
+		if s.Late == nil {
 			if err := fn(tx); err != nil {
 				return err
 			}
-			return l.run.collect()
-		}, instead...)
-	}
-	return s.onceTx(func(tx *sql.Tx) error {
-		same, err := l.sameAsSeen()
-		if err != nil {
+			if err := done(); err != nil {
+				return err
+			}
+			return then(tx)
+		}
+		if same, err := s.asSeenTx(tx, fn, then, done); err != nil || same {
 			return err
 		}
-		if same {
-			if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
-				return err
-			}
-			if err := fn(tx); err != nil {
-				return err
-			}
-			if err := l.run.collect(); err != nil {
-				return err
-			}
-			if same, err = l.sameAsMine(); err != nil {
-				return err
-			}
-			if !same {
-				if _, err := tx.Exec(`ROLLBACK TO late`); err != nil {
-					return err
-				}
-				l.run = newLateRun(tx)
-			}
+		if err := s.divergedTx(tx); err != nil {
+			return err
 		}
-		if !same {
-			return s.divergedTx(tx)
-		}
-		return nil
+		return done()
 	}, instead...)
+}
+
+// asSeenTx is the write of changeThenTx for a late write whose memories are as its writer saw them. When they are not, before
+// or after it, nothing of it is left in tx and same is false.
+func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func() error) (same bool, err error) {
+	l := s.Late
+	if l.First {
+		for _, id := range l.Named { // 바뀐 것이 없어 원장 줄이 없는 고침도 바탕을 갖게 쓰기 전에 읽는다
+			if err := l.touch(id); err != nil {
+				return false, err
+			}
+		}
+	}
+	if same, err := l.sameAsSeen(); err != nil || !same {
+		return false, err
+	}
+	if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
+		return false, err
+	}
+	if err := fn(tx); err != nil {
+		return false, err
+	}
+	// fn이 건드린 것은 자리를 묻기 전에 본다: 본 적 없는 기억이면 자리가 나도 이대로는 적을 수 없다. then이 건드린 것은 자리를 물은 뒤에
+	// sameAsMine이 본다.
+	if same, err = l.onlySeen(); err == nil && same {
+		if err = done(); err == nil {
+			err = then(tx)
+		}
+		if err == nil {
+			same, err = l.sameAsMine()
+		}
+	}
+	if err != nil || same {
+		return same, err
+	}
+	if _, err := tx.Exec(`ROLLBACK TO late`); err != nil {
+		return false, err
+	}
+	l.run = newLateRun(tx)
+	return false, nil
 }
 
 // divergedTx는 바탕이 지금과 다른 늦은 쓰기를 맺는 한 곳이다. tx에는 이 쓰기가 적은 것이 없다. 결과(Late.Mine)를 싣고 왔어도
@@ -208,15 +214,26 @@ func (s *Store) divergedTx(*sql.Tx) error { return ErrUnseen }
 // onceTx is inTx that applies a late write once: when its op is recorded already nothing is written and fn does not run
 // (LateAlready), else fn runs and the op is recorded with what it wrote. It compares nothing (changeTx does).
 func (s *Store) onceTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+	return s.onceCheckedTx(func(tx *sql.Tx, done func() error) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return done()
+	}, instead...)
+}
+
+// onceCheckedTx is onceTx for an fn that says itself when what was asked for is written: done then records the op and is the
+// check of inCheckedTx. The op goes first, so a write that keeps nothing else asks for room too.
+func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, instead ...func(used int64) error) error {
 	l := s.Late
 	if l == nil {
-		return s.inTx(fn, instead...)
+		return s.inCheckedTx(fn, instead...)
 	}
 	l.Outcome, l.applied = "", SaveRequest{}
 	var ran *lateRun
 	var applied SaveRequest
 	var mine map[string]Content
-	err := s.inTx(func(tx *sql.Tx) error {
+	err := s.inCheckedTx(func(tx *sql.Tx, check func() error) error {
 		var already bool
 		var err error
 		if applied, already, err = opTx(tx, l.Op); err != nil || already {
@@ -224,10 +241,12 @@ func (s *Store) onceTx(fn func(tx *sql.Tx) error, instead ...func(used int64) er
 		}
 		l.run = newLateRun(tx)
 		defer func() { l.run = nil }()
-		if err := fn(tx); err != nil {
-			return err
-		}
-		if err := l.recordOpTx(s.recordedAt(s.nowMs())); err != nil {
+		if err := fn(tx, func() error {
+			if err := l.recordOpTx(s.recordedAt(s.nowMs())); err != nil {
+				return err
+			}
+			return check()
+		}); err != nil {
 			return err
 		}
 		ran = l.run
@@ -344,6 +363,16 @@ func (l *Late) line(c *Change, made int64) {
 		c.Notes[NoteOp] = l.Op
 	}
 	r.lines = append(r.lines, *c)
+}
+
+// mark gives what forgets the ledger lines written after now: their writes were rolled back (besideTx), and the place of a
+// line among those of the write makes the id of the next.
+func (l *Late) mark() func() {
+	if l == nil {
+		return func() {}
+	}
+	n := len(l.run.lines)
+	return func() { l.run.lines = l.run.lines[:n] }
 }
 
 // linePerRevert says that the write keeps a line for each line it undoes, none of them the write's first.
@@ -511,8 +540,11 @@ func (r *lateRun) ids(named []string) []string {
 	return uniq(out)
 }
 
-// sameAsSeen says whether every memory the writer saw is still as it was then.
+// sameAsSeen says whether every memory the writer saw is still as it was then. A First run is the one that sees them.
 func (l *Late) sameAsSeen() (bool, error) {
+	if l.First {
+		return true, nil
+	}
 	for id, b := range l.Seen {
 		m, err := getTx(l.run.tx, id)
 		if errors.Is(err, ErrNotFound) {
@@ -527,8 +559,11 @@ func (l *Late) sameAsSeen() (bool, error) {
 	return true, nil
 }
 
-// sameAsMine says, after the write, whether it touched only memories its writer saw and left them as it did there.
-func (l *Late) sameAsMine() (bool, error) {
+// onlySeen says whether the write has so far touched only memories its writer saw, and gathers the ones it touched.
+func (l *Late) onlySeen() (bool, error) {
+	if err := l.run.collect(); err != nil || l.First {
+		return err == nil, err
+	}
 	knows := func(id string) bool { _, ok := l.Seen[id]; return ok || slices.Contains(l.run.created, id) }
 	for _, id := range l.run.order {
 		if !knows(id) {
@@ -544,9 +579,21 @@ func (l *Late) sameAsMine() (bool, error) {
 		if c.SupersededBy != "" && c.SupersededBy != l.Seen[id].SupersededBy && !knows(c.SupersededBy) {
 			return false, nil
 		}
-		if l.Mine == nil {
-			continue
-		}
+	}
+	return true, nil
+}
+
+// sameAsMine says, after the write, whether it touched only memories its writer saw (onlySeen) and left them as it did there,
+// when that is known (Late.Mine).
+func (l *Late) sameAsMine() (bool, error) {
+	if same, err := l.onlySeen(); err != nil || !same || l.First || l.Mine == nil {
+		return same, err
+	}
+	left, err := l.run.left()
+	if err != nil {
+		return false, err
+	}
+	for id, c := range left {
 		if mine, ok := l.Mine[id]; !ok || !sameWritten(mine, c) {
 			return false, nil
 		}
@@ -674,8 +721,8 @@ func (s *Store) RevertNames(change, session string) ([]string, error) {
 }
 
 // SavesOver are the current memories that saving in may write over or replace: the one it takes by its title, the one in the
-// topic seat it comes to, and the ones it names (Supersedes, Replaces). It writes nothing. A device asks it which memories to
-// say it has seen before it sends the save.
+// topic seat it comes to, the ones it names (Supersedes, Replaces) and those the user's words put out of date with it
+// (settleConflictsAfterQuote). It writes nothing. A device asks it which memories to say it has seen before it sends the save.
 func (s *Store) SavesOver(in SaveInput) ([]string, error) {
 	if _, err := in.prepare(); err != nil {
 		return nil, err
@@ -698,7 +745,15 @@ func (s *Store) SavesOver(in SaveInput) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return uniq(append(append([]string{over, holder}, in.Supersedes...), in.Replaces)), nil
+	ids := append(append([]string{over, holder}, in.Supersedes...), in.Replaces)
+	if over != "" && in.Source.Kind == SourceQuote {
+		settled, err := s.settledByQuote(over)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, settled...)
+	}
+	return uniq(ids), nil
 }
 
 // newID is the id of the memory the write makes: the one its writer gave it (Late.Memory), else one of its own. An id that

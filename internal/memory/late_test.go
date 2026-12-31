@@ -58,6 +58,33 @@ func updateBy(in UpdateInput) func(s *Store) error {
 	return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }
 }
 
+// openPair는 같은 자리의 어긋남 쌍이다: 사용자의 핵심 규칙 old와, 그것과 어긋난다고 표시된 새 기억 neu. 종류 무리가 달라 둘 다 현재값이다.
+func openPair(t *testing.T, s *Store) (neu, old Memory) {
+	t.Helper()
+	rule := lateSave("사용자의 옛 규칙", "본문", "말투")
+	rule.Kind, rule.Pin, rule.Source = KindRule, true, Source{Kind: SourceQuote, Excerpt: "옛 규칙을 지켜"}
+	old, _ = savedAs(t, s, rule)
+	in := lateSave("어긋나는 새 사실", "본문", "말투")
+	in.ConflictsWith = []string{old.ID}
+	neu, _ = savedAs(t, s, in)
+	if at, _, ok := flagOf(t, s, neu.ID, old.ID); !ok || at != 0 {
+		t.Fatal("어긋남 표시가 열려 있지 않다")
+	}
+	return neu, old
+}
+
+// quoteAgain은 m을 사용자의 말과 함께 다시 저장하는 것이고, quoteEdit은 사용자의 말로 고치는 것이다.
+func quoteAgain(m Memory) SaveInput {
+	in := lateSave(m.Title, m.Body, m.Topic)
+	in.Source = Source{Kind: SourceQuote, Excerpt: userWords}
+	return in
+}
+
+func quoteEdit(m Memory) UpdateInput {
+	body := "사용자가 고른 본문"
+	return UpdateInput{ID: m.ID, Body: &body, Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}
+}
+
 var lateKinds = []lateKind{
 	{name: "새 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		return lateCase{run: saveBy(lateSave("새 기억", "본문", ""))}
@@ -96,6 +123,29 @@ var lateKinds = []lateKind{
 		in := lateSave("이은 기억", "본문", "")
 		in.Links, in.Idem = []LinkTo{{ID: m.ID}}, &Idem{Key: "k1", Hash: "h1"}
 		return lateCase{victim: m.ID, run: saveBy(in)}
+	}},
+	{name: "사용자 말이 어긋남을 푸는 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
+		neu, old := openPair(t, s)
+		return lateCase{victim: old.ID, run: saveBy(quoteAgain(neu))}
+	}},
+	{name: "어긋남을 다는 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
+		rule, _ := savedAs(t, s, lateSave("어긋날 규칙", "본문", ""))
+		in := lateSave("새 기억", "본문", "")
+		in.ConflictsWith = []string{rule.ID}
+		return lateCase{run: saveBy(in)}
+	}},
+	{name: "표시가 달린 기억을 대체하는 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
+		neu, _ := openPair(t, s)
+		return lateCase{victim: neu.ID, run: saveBy(lateSave("더 새로운 값", "본문", neu.Topic))}
+	}},
+	{name: "사용자 말이 어긋남을 푸는 고침", setup: func(t *testing.T, s *Store) lateCase {
+		neu, old := openPair(t, s)
+		return lateCase{edits: neu.ID, victim: old.ID, run: updateBy(quoteEdit(neu))}
+	}},
+	{name: "표시가 달린 기억의 치움", setup: func(t *testing.T, s *Store) lateCase {
+		neu, _ := openPair(t, s)
+		state := StateRemoved
+		return lateCase{edits: neu.ID, victim: neu.ID, run: updateBy(UpdateInput{ID: neu.ID, State: &state, Action: "remove"})}
 	}},
 	{name: "고침", setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("고칠 기억", "옛 본문", ""))
@@ -203,9 +253,14 @@ var lateTables = []string{"memories", "memory_versions", "ledger", "sources", "m
 
 func dumpOf(t *testing.T, s *Store, tables ...string) map[string][]string {
 	t.Helper()
+	return dumpBy(t, s.DB(), tables...)
+}
+
+func dumpBy(t *testing.T, q querier, tables ...string) map[string][]string {
+	t.Helper()
 	out := map[string][]string{}
 	for _, table := range tables {
-		rows, err := s.DB().Query(`SELECT * FROM ` + table)
+		rows, err := q.Query(`SELECT * FROM ` + table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -971,22 +1026,21 @@ func TestLate_첫_실행은_이름을_댄_기억이_바뀌지_않아도_바탕�
 	}
 }
 
-// 저장이 커밋된 뒤 대체한 기억의 핵심 자리를 넘기는 것은 그 쓰기의 op가 아니다: op로 보면 이미 적용된 것이 되어 자리가 넘어가지 않는다.
-func TestLate_저장_뒤에_핵심_자리를_넘기는_것은_op와_상관없다(t *testing.T) {
+// 쓴 사람의 pin이 아니라 대체가 넘긴 핵심 자리도 그 쓰기의 것이다: 바탕을 싣지 않은 고침으로 보고 거절하거나 다른 트랜잭션에 두면 안 된다.
+func TestLate_대체한_기억의_핵심_자리는_같은_쓰기에서_넘어간다(t *testing.T) {
 	s, c := newTestStore(t)
-	in := lateSave("핵심이던 기억", "본문", "")
-	in.Pin = true
-	old, _ := savedAs(t, s, in)
-	l := &Late{Op: lateOp, Memory: "m-0a1b2c3d4e5f"}
-	err := asLate(s, l, c.t, c.t, func(s *Store) error {
-		m, _, err := s.SaveWith(lateSave("이을 기억", "본문", ""))
-		if heir, gone := s.inheritPin(m, []string{old.ID}, ai); !heir.Pinned || gone != "" {
-			t.Errorf("자리가 넘어가지 않았다: %+v %q", heir, gone)
-		}
-		return err
-	})
-	if err != nil || l.Outcome != LateApplied {
-		t.Fatalf("%q %v", l.Outcome, err)
+	neu, old := openPair(t, s)
+	l := &Late{Op: lateOp, Seen: seenNow(t, s)}
+	var rep SaveReport
+	err := asLate(s, l, c.t, c.t, func(s *Store) (err error) { _, rep, err = s.SaveWith(quoteAgain(neu)); return err })
+	if err != nil || l.Outcome != LateApplied || rep.Unpinned != "" {
+		t.Fatalf("%q %+v %v", l.Outcome, rep, err)
+	}
+	if m := mustGet(t, s, neu.ID); !m.Pinned {
+		t.Fatal("자리가 넘어가지 않았다")
+	}
+	if e, err := s.LedgerEntry(OpLine(lateOp, "2")); err != nil || len(writtenMemories(e)) != 2 || !slices.Contains(e.Targets, old.ID) {
+		t.Fatalf("대체의 원장 줄 %+v %v", e, err)
 	}
 }
 

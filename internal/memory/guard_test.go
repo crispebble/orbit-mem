@@ -411,16 +411,14 @@ func TestGuarded_치운_기억의_핵심_표시는_핵심이_아니다(t *testin
 	}
 }
 
-// 앱이 부르는 쓰기는 inTx로만 쓴다(지키는 검사가 거기에 있다). 트랜잭션을 스스로 열거나, 트랜잭션 없이 s.db로 쓰거나, s.db를 쓰는
-// 함수에 넘기는 함수는 아래의 것뿐이다. 새로 생기면 앱이 닿는지 보고, 닿으면 inTx로 바꾸거나 여기에 까닭을 적는다. 이 시험은 이 패키지
-// 안에서 이름이 db인 것만 본다.
+// 앱이 부르는 쓰기는 inTx로만 쓴다(지키는 검사가 거기에 있다. 트랜잭션은 그 안의 inCheckedTx가 연다). 트랜잭션을 스스로 열거나, 트랜잭션
+// 없이 s.db로 쓰거나, s.db를 쓰는 함수에 넘기는 함수는 아래의 것뿐이다. 새로 생기면 앱이 닿는지 보고, 닿으면 inTx로 바꾸거나 여기에
+// 까닭을 적는다. 이 시험은 이 패키지 안에서 이름이 db인 것만 본다.
 func TestGuarded_앱이_닿는_쓰기는_inTx로만_쓴다(t *testing.T) {
 	own := slices.Concat(
-		[]string{"inTx"},
-		// 앱의 저장과 치우기가 닿는다. 지금 값이 아니게 된 기억의 어긋남 표시를 닫기만 하므로, 다른 기억 옆의 줄이 없어질 뿐이다
+		[]string{"inCheckedTx"},
+		// 정리, 나누기, 일지 치우기가 커밋한 뒤에 부르고 앱은 닿지 않는다. 앱의 저장과 치우기는 closeFlagsTx를 제 트랜잭션에서 부른다
 		[]string{"closeFlagsOf"},
-		// 기억에 사용자 말 출처를 붙일 때 부르고, 앱이 쓰는 저장소에서는 아무것도 하지 않는다
-		[]string{"settleConflictsAfterQuote", "closeOtherPlaceFlagsOf"},
 		// 읽기만 하는 트랜잭션이다
 		[]string{"findRanked", "genitiveKnown", "learnPairs", "Changes", "LearnDue", "LearnStatus"},
 		// 기억이 아니라 사건과 통계를 적는다

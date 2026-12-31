@@ -318,41 +318,124 @@ func noteSource(q any, srcID, memoryID string) {
 // back. A store with a Room asks it there too: what fits is told by what the write left, not by what was there before it.
 // It asks instead[0] in the place of Room when that is given (UpdateWith).
 func (s *Store) inTx(fn func(tx *sql.Tx) error, instead ...func(used int64) error) error {
+	return s.inCheckedTx(func(tx *sql.Tx, check func() error) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return check()
+	}, instead...)
+}
+
+// inCheckedTx is inTx for an fn that says itself when what was asked for is written: check then looks at the guarded
+// memories and asks Room (watchTx). What fn writes after it, or without it, is looked at step by step (besideTx).
+func (s *Store) inCheckedTx(fn func(tx *sql.Tx, check func() error) error, instead ...func(used int64) error) error {
 	tx, err := s.db.Begin() // _txlock=immediate: 읽고 판단하고 쓰는 사이에 다른 쓰기가 끼지 못한다
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	unchanged := func() error { return nil }
-	if s.Guarded {
-		if unchanged, err = keepGuarded(tx, s.recordedAt(s.nowMs())); err != nil {
-			return err
-		}
-	}
-	before, err := s.rowsWritten(tx)
+	check, err := s.watchTx(tx, instead...)
 	if err != nil {
 		return err
 	}
-	if err := fn(tx); err != nil {
+	if err := fn(tx, check); err != nil {
 		return err
 	}
-	if err := unchanged(); err != nil {
-		return err
-	}
-	// 아무것도 쓰지 않았으면 묻지 않는다: 이미 이은 연결을 또 잇거나 같은 키의 저장을 다시 보낸 것까지 거절하면, 남아 있는 것을
-	// 남지 않았다고 알리게 된다
-	if after, err := s.rowsWritten(tx); err != nil {
-		return err
-	} else if after != before {
-		room := s.Room
-		if len(instead) > 0 {
-			room = instead[0]
-		}
-		if err := fitsOrYield(tx, room); err != nil {
+	if s.commitStep != nil {
+		if err := s.commitStep(tx); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// watchTx gives the check of what tx writes from now on: that the guarded memories are as they are now (a guarded store), and
+// that there is room for it (Room, or instead[0] in its place).
+func (s *Store) watchTx(tx *sql.Tx, instead ...func(used int64) error) (func() error, error) {
+	unchanged := func() error { return nil }
+	if s.Guarded {
+		var err error
+		if unchanged, err = keepGuarded(tx, s.recordedAt(s.nowMs())); err != nil {
+			return nil, err
+		}
+	}
+	before, err := s.rowsWritten(tx)
+	if err != nil {
+		return nil, err
+	}
+	room := s.Room
+	if len(instead) > 0 {
+		room = instead[0]
+	}
+	return func() error {
+		if err := unchanged(); err != nil {
+			return err
+		}
+		// 아무것도 쓰지 않았으면 묻지 않는다: 이미 이은 연결을 또 잇거나 같은 키의 저장을 다시 보낸 것까지 거절하면, 남아 있는
+		// 것을 남지 않았다고 알리게 된다
+		if after, err := s.rowsWritten(tx); err != nil || after == before {
+			return err
+		}
+		return fitsOrYield(tx, room)
+	}, nil
+}
+
+// noRoom is a refusal of Room inside besideTx, told by its type from a failure of the DB (refused): the caller of the store
+// gives Room, so its errors have no name here.
+type noRoom struct{ error }
+
+// besideTx runs fn, one thing a write does beside what was asked for, in the write's transaction. When a rule refuses it
+// (refused), it alone is undone and done is false: the write goes on without it. Any other error is one of the whole write.
+// Room is asked for it on its own, or instead[0] in its place.
+//
+// 늦은 쓰기에서는 자리의 거절도 쓰기 전체의 오류고, Room이 준 그대로 올린다: 그것만 빼고 적으면 보낸 쪽의 결과(Late.Mine)와 어긋나
+// 까닭을 알 수 없는 ErrUnseen이 되고, op가 남아 자리가 난 뒤에도 빠진 것을 적을 길이 없다.
+func (s *Store) besideTx(tx *sql.Tx, fn func() error, instead ...func(used int64) error) (done bool, err error) {
+	if _, err := tx.Exec(`SAVEPOINT beside`); err != nil {
+		return false, err
+	}
+	room := s.Room
+	if len(instead) > 0 {
+		room = instead[0]
+	}
+	check, err := s.watchTx(tx, func(used int64) error {
+		if err := room(used); err != nil {
+			return noRoom{err}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	forget := s.late(tx).mark()
+	if err = fn(); err == nil {
+		err = check()
+	}
+	if full, ok := errors.AsType[noRoom](err); ok && s.late(tx) != nil {
+		return false, full.error
+	}
+	if err != nil && !refused(err) {
+		return false, err
+	}
+	if done = err == nil; !done {
+		if _, err := tx.Exec(`ROLLBACK TO beside`); err != nil {
+			return false, err
+		}
+		forget()
+	}
+	_, err = tx.Exec(`RELEASE beside`)
+	return done, err
+}
+
+// refused says whether err is a rule of the memories refusing a write (the write policy, the core and its limit, the guarded
+// memories, the room), after which the transaction is sound and may go on. Everything else, a failure of the DB or an error
+// not known here, is not: a write must not say it is done when a part of it was lost.
+func refused(err error) bool {
+	if _, ok := errors.AsType[noRoom](err); ok {
+		return true
+	}
+	return slices.ContainsFunc([]error{ErrInvalid, ErrNotFound, ErrNotAllowed, ErrUntrusted, ErrCoreFull, ErrKeepCore, ErrKeepTools, ErrSeatTaken},
+		func(rule error) bool { return errors.Is(err, rule) })
 }
 
 // rowsWritten counts the rows the connection of tx has written, for a store with a Room. Without one it is always 0.
