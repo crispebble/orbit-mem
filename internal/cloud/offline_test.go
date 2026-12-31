@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -132,6 +133,30 @@ func TestOffline_두_곳에_걸친_세션은_함께_되돌리거나_그대로_�
 		c.done()
 		if m := c.serverMemory(there.Memory.ID); m.State != memory.StateRemoved {
 			t.Errorf("%+v", m)
+		}
+	})
+	// 한쪽의 것을 먼저 되돌렸으면 남은 쪽만 되돌린다. 이 컴퓨터 쪽에 남은 것이 없는 것은 거절이 아니다.
+	t.Run("이 컴퓨터의 것을 먼저 되돌린 뒤", func(t *testing.T) {
+		c, there, here := setUp(t)
+		_, err := c.tools.Revert(mcpserver.RevertIn{Change: here.ChangeID})
+		must(t, err)
+		if did, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"}); err != nil || !slices.Equal(did.Reverted, []string{there.ChangeID}) {
+			t.Errorf("%+v %v", did, err)
+		}
+		if m := c.serverMemory(there.Memory.ID); m.State != memory.StateRemoved {
+			t.Errorf("%+v", m)
+		}
+		nothing := i18n.Errorf("memory.err.session_nothing", memory.ErrInvalid, "s-0").Error()
+		if did, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"}); err == nil || err.Error() != nothing { // 둘 다 없다
+			t.Errorf("%+v %v", did, err)
+		}
+	})
+	t.Run("서버의 것을 먼저 되돌린 뒤", func(t *testing.T) {
+		c, there, here := setUp(t)
+		_, err := c.tools.Revert(mcpserver.RevertIn{Change: there.ChangeID})
+		must(t, err)
+		if did, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"}); err == nil || state(t, c, here.Memory.ID) != memory.StateCurrent {
+			t.Errorf("%+v %v", did, err)
 		}
 	})
 	for name, known := range map[string]bool{"끊긴 것을 알 때 그대로": true, "보내다 끊길 때 그대로": false} {
