@@ -44,7 +44,7 @@ const sameTextReason = "같은 글의 기억이 먼저 있음: "
 // The kinds of a LateNote.
 const (
 	noteForgotten   = "forgotten"    // 완전히 지운 기억이라 그 부분을 뺐다
-	noteCoreFull    = "core_full"    // 핵심이 가득 차 올리지 않았다
+	noteCoreFull    = "core_full"    // 핵심에 올리지 않았다: 가득 찼거나, 그새 핵심에 오를 수 없는 기억이 됐다
 	noteKeptRemoved = "kept_removed" // 치워진 채로 두어 글이 이력에만 있다
 )
 
@@ -107,6 +107,7 @@ type judging struct {
 	kept    []keptText
 	knowing []string      // 이 쓰기가 알고 대체한 기억
 	undone  []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
+	stays   []string      // 되돌리기가 거두려는 글을 남이 다시 말한 기억(theirsNowTx)
 	lost    []string      // 되돌리기의 글이나 상태가 남지 않은 기억
 	nothing bool
 }
@@ -468,6 +469,14 @@ func (j *judging) editTx(id string) error {
 			told, edited = mine, !SameText(mine, seen.Content)
 		}
 	}
+	stays := slices.Contains(j.stays, id) && (l.Mine[id].State != StateCurrent || !SameText(told, ContentOf(now)))
+	if stays {
+		if l.Mine[id].State != StateCurrent { // 기억을 치우는 것이라 되돌린 글이 없다
+			told = ContentOf(now)
+		}
+		seen.Title, seen.Body, mine.Title, mine.Body, edited = now.Title, now.Body, now.Title, now.Body, false
+		mine.State, mine.SupersededBy, mine.StaleReason = seen.State, seen.SupersededBy, seen.StaleReason
+	}
 
 	// 시계에서 나온 값은 바꾼 것만 이 시계로 옮긴다. 주기가 없는 것과 기본 주기는 같다.
 	if reviewPeriod(mine.ReviewDays) == reviewPeriod(seen.ReviewDays) {
@@ -499,6 +508,9 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
+	if !mayOver && !restates && !v.KeepMine {
+		return fmt.Errorf("%w: %s", ErrUntrusted, id) // 적용할 것도 남길 글도 없다: 지금 청한 고침처럼 통째로 거절한다
+	}
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
 	switch {
@@ -510,7 +522,7 @@ func (j *judging) editTx(id string) error {
 		next.StaleReason = ""
 	}
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
-	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
+	lost, where := v.KeepMine || stays && !SameText(told, mine) || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
 		if !lost && SameText(ContentOf(next), told) {
 			next.Trust = higherTrust(next.Trust, src.Trust)
@@ -518,7 +530,9 @@ func (j *judging) editTx(id string) error {
 	}
 	if v.Revives {
 		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다. 되돌리기는 그 변경이 치운 것일 때만 되살린다.
-		if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
+		if slices.Contains(j.stays, now.SupersededBy) {
+			where = now.SupersededBy // 이것을 대체한 기억이 남의 말로 남는다. 그 자리는 undoTextsTx가 비워 두어 찾아지지 않는다
+		} else if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
 			return err
 		}
 		if j.replaced(where) {
@@ -530,7 +544,7 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	holder := next // 이 쓰기의 글을 지닐 기억
-	if lost && where == "" && next.State != StateCurrent {
+	if lost && !stays && where == "" && next.State != StateCurrent {
 		if heir, err := heirTx(tx, next); err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), mine) {
 			lost, holder = false, heir // 대체한 기억이 이미 이 글이다
 		} else if err != nil && !missing(err) {
@@ -541,8 +555,14 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
+	pins := mine.Pinned && !seen.Pinned && !w.undoes // 되돌리기가 돌려주는 핵심은 undoTextsTx가 올린다
+	if pins && !restates {
+		if err := checkPinTx(tx, next); err != nil {
+			return err
+		}
+	}
 	if next.Pinned && next.State == StateCurrent && !stillPinned(tx, next) {
-		if pinnable(next) == nil {
+		if pins || pinnable(next) == nil {
 			l.run.note(noteCoreFull, next.ID)
 		}
 		next.Pinned = false
@@ -630,7 +650,7 @@ func (j *judging) editTx(id string) error {
 	default:
 		j.nothing = v.Drop && !restates
 	}
-	if stateBundle(mine) != stateBundle(seen.Content) && mine.State != next.State || lost {
+	if stateBundle(mine) != stateBundle(seen.Content) && mine.State != next.State || lost || stays {
 		j.lost = append(j.lost, next.ID)
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
@@ -652,6 +672,18 @@ func (j *judging) editTx(id string) error {
 		return j.pinHeirTx(next, mine.Pinned, now.Pinned)
 	}
 	return nil
+}
+
+// checkPinTx refuses a write that asks for a core place alone when what stands in the place of m now can have none, as a pin
+// made now is refused. One that finds the core full is no such write: the memory gets its place once there is room.
+func checkPinTx(tx *sql.Tx, m Memory) error {
+	heir, err := heirTx(tx, m)
+	if missing(err) {
+		heir = m
+	} else if err != nil {
+		return err
+	}
+	return pinnable(heir)
 }
 
 // reseatTx has memory id take, or leave, its topic seat when the grade it has now says another than the one it holds.
@@ -704,7 +736,7 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 // replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.
 func (j *judging) replaced(id string) bool {
 	mine := j.l.Mine[id]
-	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about
+	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about && !slices.Contains(j.stays, id)
 }
 
 // replaceTx puts the memories the write replaced, by their topic or by the user's words on a conflict, out of date for memory
@@ -895,7 +927,7 @@ func (j *judging) supersedeTx(id string, in SaveInput) error {
 	return err
 }
 
-// pinTx pins the memory that stands in the place of id, or tells that the core is full.
+// pinTx pins the memory that stands in the place of id, or tells that it did not.
 func (j *judging) pinTx(id string) error {
 	m, err := getTx(j.tx, id)
 	if err == nil {
@@ -907,7 +939,7 @@ func (j *judging) pinTx(id string) error {
 		return err
 	}
 	_, reason, err := j.s.pinIfFits(j.tx, m.ID, j.w.who)
-	if reason == PinReasonCoreFull {
+	if reason != "" {
 		j.l.run.note(noteCoreFull, m.ID)
 	}
 	return err

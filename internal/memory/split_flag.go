@@ -52,7 +52,7 @@ const (
 	splitReviewed  = "reviewed"  // 표시를 본 쪽이나 앱이 지금 글이 맞다고 했다
 	splitContinued = "continued" // 밀린 글을 이어 고친 글이 왔다
 	splitSame      = "same"      // 지금 글이 밀렸던 글과 같아졌다
-	splitReverted  = "reverted"  // 표시를 단 쓰기를 되돌렸다
+	splitReverted  = "reverted"  // 밀린 글을 쓴 줄을 되돌렸거나, 표시를 단 줄을 되돌려 밀린 글이 다시 현재값이다
 )
 
 // splitNote is the note of a mark: the version of the losing text, in the memory other_id or else memory_id, and the version
@@ -74,6 +74,26 @@ func (m splitMark) holder() string {
 		return m.OtherID
 	}
 	return m.MemoryID
+}
+
+// standsTx says whether the losing text is a current value now, of the memory that has it in its history or of the marked one.
+func (m splitMark) standsTx(tx *sql.Tx) (bool, error) {
+	lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, id := range uniq([]string{m.holder(), m.MemoryID}) {
+		now, err := getTx(tx, id)
+		if missing(err) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if now.State == StateCurrent && SameText(ContentOf(now), ContentOf(lost)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 const openSplitSQL = `kind='` + FlagSplit + `' AND resolved_at=0 AND EXISTS (SELECT 1 FROM memories m WHERE m.id=memory_id AND m.state='` + StateCurrent + `')`
@@ -294,28 +314,40 @@ func saidTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
 	return i >= 0 && wroteText(e, id, vs[textSince(vs, i)].Version), nil
 }
 
-// closeUndoneSplitsTx closes the marks that the undo of line e settles: those the change of e left (NoteSplits), and those whose
-// losing text e wrote, whichever line has them. Left open, a mark would have a later merge bring back what was undone.
-func closeUndoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
+// closeUndoneSplitsTx closes, once the undo of lines is written, the marks it settles: those whose losing text one of them wrote,
+// whichever line has them, and those the lines left (NoteSplits) whose losing text is a current value again. Left open, one of
+// the first would have a later merge bring back what was undone. One of the second whose text did not come back stays open:
+// nothing else tells of that text.
+func closeUndoneSplitsTx(tx *sql.Tx, lines []LedgerEntry, now int64) error {
 	marks, err := openSplitsTx(tx, "")
 	if err != nil {
 		return err
 	}
-	left, _ := e.Notes[NoteSplits].([]any)
 	for _, m := range marks {
-		undone := slices.Contains(left, any(m.ID))
-		if !undone {
-			if undone, err = saidTx(tx, e, m.holder(), m.Lost); err != nil {
+		for _, e := range lines {
+			if settled, err := m.undoneTx(tx, e); err != nil {
 				return err
+			} else if !settled {
+				continue
 			}
-		}
-		if undone {
 			if err := closeSplitTx(tx, m.ID, splitReverted, now); err != nil {
 				return err
 			}
+			break
 		}
 	}
 	return nil
+}
+
+// undoneTx says whether the undo of line e, written already, settles the mark (closeUndoneSplitsTx).
+func (m splitMark) undoneTx(tx *sql.Tx, e LedgerEntry) (bool, error) {
+	if said, err := saidTx(tx, e, m.holder(), m.Lost); err != nil || said {
+		return said, err
+	}
+	if left, _ := e.Notes[NoteSplits].([]any); !slices.Contains(left, any(m.ID)) {
+		return false, nil
+	}
+	return m.standsTx(tx)
 }
 
 // closeSaidSplitsTx closes the marks of m, a current memory, whose losing text is the one m has now: nothing is lost any more.
