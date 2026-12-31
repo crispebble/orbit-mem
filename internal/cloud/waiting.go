@@ -96,6 +96,7 @@ CREATE TABLE writes (
   state TEXT NOT NULL,
   lost INTEGER, -- 이 줄이 다루는 것을 만들 줄이 없어져, 다시 보내지 않는다
   epoch TEXT, through INTEGER,
+  unsure INTEGER, -- 서버에 이미 적혔을 수 있다
   tries INTEGER, tried_at INTEGER, failing_since INTEGER, why TEXT, answer TEXT, ended_at INTEGER);
 CREATE TABLE notices (id INTEGER PRIMARY KEY, kind TEXT, args TEXT, at INTEGER, told_at INTEGER);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);`
@@ -129,9 +130,12 @@ type Queued struct {
 	Through               memory.Position // the server's answer: the replica holds the write once it is there
 	Tries                 int
 	TriedAt, FailingSince int64
-	Why                   string
-	Answer                json.RawMessage // the answer for whoever asked for the write
-	EndedAt               int64           // when it was refused or done
+	// Unsure says of a waiting line that the server may have the write: a send of it began and no answer said that the write
+	// was not done (Trying, NotDone).
+	Unsure  bool
+	Why     string
+	Answer  json.RawMessage // the answer for whoever asked for the write
+	EndedAt int64           // when it was refused or done
 	// Lost says of a refused line that Retry will never bring it back: what it deals with was to be made by a line that is
 	// gone.
 	Lost bool
@@ -428,10 +432,10 @@ func pickOf(tools []turnOf, learn, held []int64) (seq int64) {
 	return 0
 }
 
-// Trying records, before the waiting line seq is sent, that a send of it begins: TriedAt says from then on that the server
-// may have the write, whatever becomes of this process.
+// Trying records, before the waiting line seq is sent, that a send of it begins: from then on the line is Unsure, whatever
+// becomes of this process.
 func (w *WaitingList) Trying(seq int64) error {
-	return changed(w.db.Exec(`UPDATE writes SET tried_at=? WHERE seq=? AND state=?`, w.now(), seq, StateWaiting))
+	return changed(w.db.Exec(`UPDATE writes SET tried_at=?, unsure=1 WHERE seq=? AND state=?`, w.now(), seq, StateWaiting))
 }
 
 // MarkSent records that the server took the waiting line seq: it stays until the replica is at through. answer is kept
@@ -559,6 +563,13 @@ func (w *WaitingList) Tried(seq int64, why string, failing bool) error {
 		w.now(), why, failing, w.now(), seq, StateWaiting))
 }
 
+// NotDone records that the server answered a send of the waiting line q and did not write it, for why, and that q stays. q is
+// as it was before that send (Trying): the answer says nothing of an earlier send that got none.
+func (w *WaitingList) NotDone(q Queued, why string) error {
+	return changed(w.db.Exec(`UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?, failing_since=NULL,
+		unsure=CASE WHEN ? THEN 1 END WHERE seq=? AND state=?`, w.now(), why, q.Unsure, q.Seq, StateWaiting))
+}
+
 // failsAlone says of the waiting line seq that the server took another line after its last send: FailingSince keeps when that
 // was, or an earlier time it has.
 func (w *WaitingList) failsAlone(seq int64) error {
@@ -580,12 +591,24 @@ func (w *WaitingList) Drop(seq int64, why string) ([]int64, error) {
 	return w.turnDown(seq, why, false)
 }
 
-func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, err error) {
+// Withdraw is Drop of a waiting line that the server cannot have. It is false, and the line stays, when the line is Unsure or
+// no longer waits: another process may be sending it.
+func (w *WaitingList) Withdraw(seq int64, why string) (bool, error) {
+	_, err := w.turnDown(seq, why, false, func(q Queued) bool { return q.State == StateWaiting && !q.Unsure })
+	if errors.Is(err, ErrNotWaiting) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// turnDown does Refuse (keep) and Drop, only when the line is as every one of only says.
+func (w *WaitingList) turnDown(seq int64, why string, keep bool, only ...func(Queued) bool) (also []int64, err error) {
 	err = w.write(func(tx *sql.Tx) error {
 		q, ok, err := first(lines(tx, `WHERE seq=?`, seq))
 		if err != nil {
 			return err
 		}
+		ok = ok && !slices.ContainsFunc(only, func(is func(Queued) bool) bool { return !is(q) })
 		if !ok || q.State != StateWaiting && (keep || q.State != StateRefused) {
 			return ErrNotWaiting
 		}
@@ -1093,7 +1116,7 @@ type querier interface {
 func lines(q querier, tail string, args ...any) ([]Queued, error) {
 	rows, err := q.Query(`SELECT subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits,
 		touches, key_hash, args_hash, state, epoch, through, tries, tried_at, failing_since, why, answer, ended_at,
-		lost IS NOT NULL FROM writes `+tail, args...)
+		lost IS NOT NULL, unsure IS NOT NULL FROM writes `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1106,7 +1129,7 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 		var person sql.NullBool
 		if err := rows.Scan(&subject, &l.Turn, &l.Seq, &l.Op, &mem, &l.Device, &l.Kind, &request, &person, &madeAt, &atEpoch, &atSeq, &seen, &mine,
 			&splits, &touches, &keyHashed, &argsHash, &l.State, &epoch, &through, &tries, &triedAt, &failing, &why, &answer,
-			&ended, &l.Lost); err != nil {
+			&ended, &l.Lost, &l.Unsure); err != nil {
 			return nil, err
 		}
 		l.Subject = subject.String

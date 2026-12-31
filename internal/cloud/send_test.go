@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -400,7 +402,7 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		"거절":              {403, asJSON, code(cloudapi.CodeRefused), want{nil, false, true, false}},
 		"너무 큼":            {413, asJSON, code(cloudapi.CodeTooLarge), want{ErrWaitingTooBig, false, true, false}},
 		"쓰기의 거절":          {200, asJSON, `{"why":"까닭","error":{"code":"tool","error":"까닭"}}`, want{nil, false, true, false}},
-		"그새 바뀜":           {200, asJSON, `{"outcome":"unseen"}`, want{ErrChangedThere, false, true, false}},
+		"그새 바뀜":           {200, asJSON, `{"outcome":"unseen"}`, want{ErrChangedThere, false, false, false}},
 		"바로 보낸 쓰기의 용량 부족": {200, asJSON, `{"retry":true,"why":"까닭","error":{"code":"tool","error":"까닭"}}`, want{nil, false, false, false}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -529,7 +531,7 @@ func TestSend_다른_프로세스가_보내다_꺼진_줄은_읽기_전용이_�
 		_, _ = x.drain(t.Context(), w, s.a.Device, nil)
 	}()
 	must(t, s.accounts.SetAccess(s.user.ID, s.a.Device, server.AccessRead))
-	if _, err := s.sender().finish(t.Context(), w, q, true); errors.Is(err, mcpserver.ErrReadOnly) || !errors.Is(err, ErrUnsure) {
+	if _, err := s.sender().finish(t.Context(), w, q); errors.Is(err, mcpserver.ErrReadOnly) || !errors.Is(err, ErrUnsure) {
 		t.Errorf("이 기기에 또 적게 한다: %v", err)
 	}
 	if n := len(s.list(StateWaiting)); n != 1 {
@@ -658,6 +660,115 @@ func TestSend_다른_프로세스가_보낸_내_줄의_답을_읽는다(t *testi
 	}
 }
 
+// 부른 쪽이 듣고 있으면 자리가 없다는 답에 줄을 지운다. 다른 프로세스가 먼저 보내 그 답을 들었어도 같다: 남겨 두면 자리가
+// 난 뒤 사용자가 모르는 새 적힌다.
+func TestSend_자리가_없다는_답은_누가_들었든_바로_쓴_줄을_지운다(t *testing.T) {
+	for name, busy := range map[string]bool{"잠금을 놓음": false, "잠금을 쥔 채": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			shortSend(t, 500*time.Millisecond, time.Second)
+			s.only("내 사실", 200, noRoom)
+			x := s.sender()
+			x.pause = func(at stop) {
+				if at != stopAdded {
+					return
+				}
+				s.drain()
+				if busy {
+					unlock, ok, err := filelock.Lock(filepath.Join(string(s.d), "send.lock"), 0)
+					if err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+					t.Cleanup(unlock)
+				}
+			}
+			_, err := x.write(s.a, saving("내 사실", ""))
+			if err == nil || errors.Is(err, ErrQueued) || !strings.Contains(err.Error(), "용량이 부족하다") {
+				t.Errorf("%v", err)
+			}
+			if len(s.list()) != 0 || len(s.notices()) != 0 {
+				t.Errorf("%+v", s.list())
+			}
+		})
+	}
+}
+
+func TestSend_앞의_답을_잃은_줄은_자리가_없다는_답에도_남는다(t *testing.T) {
+	s := newSending(t)
+	s.says(502, "", "")
+	if _, err := s.write(saving("해 본 사실", "k-1")); !errors.Is(err, ErrQueued) {
+		t.Fatal(err)
+	}
+	s.only("해 본 사실", 200, noRoom)
+	if _, err := s.write(saving("해 본 사실", "k-1")); !errors.Is(err, ErrQueued) {
+		t.Errorf("%v", err)
+	}
+	if n := len(s.list(StateWaiting)); n != 1 {
+		t.Errorf("줄 %d개", n)
+	}
+}
+
+// 다른 프로세스가 들은 읽기 전용이라는 답도 서버에 적히지 않았다는 말이다: 이 기기에 저장하는 길로 간다.
+func TestSend_다른_프로세스가_읽기_전용이라는_답을_들은_줄은_이_기기에_저장하게_한다(t *testing.T) {
+	s := newSending(t)
+	must(t, s.accounts.SetAccess(s.user.ID, s.a.Device, server.AccessRead))
+	x := s.sender()
+	x.pause = func(at stop) {
+		if at == stopAdded {
+			s.drain()
+		}
+	}
+	if _, err := x.write(s.a, saving("내 사실", "k-1")); !errors.Is(err, mcpserver.ErrReadOnly) || len(s.list()) != 0 {
+		t.Errorf("%v %+v", err, s.list())
+	}
+}
+
+// 한 줄의 오류는 서버의 고장이라고 말하지 않는다: 해 보지 않은 다른 줄이 있으면 끊겼다고 적지 않는다.
+func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니다(t *testing.T) {
+	for name, x := range map[string]struct {
+		other bool
+		title string
+		away  bool
+	}{"다른 줄이 기다림": {true, "좋은 줄", false}, "혼자": {false, "", true}} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			if x.other {
+				s.queue(saving(x.title, ""))
+			}
+			s.only("나쁜 줄", 500, "")
+			if _, err := s.write(saving("나쁜 줄", "")); !errors.Is(err, ErrQueued) {
+				t.Fatal(err)
+			}
+			if s.away() != x.away {
+				t.Errorf("끊김 %v", s.away())
+			}
+		})
+	}
+}
+
+// 끝난 키로 다시 저장하면 답은 바로 오는데 받기가 늦을 수 있다: 도구는 그것까지 3초 안에 답한다.
+func TestSend_끝난_키로_다시_저장해도_정한_시간_안에_답한다(t *testing.T) {
+	s := newSending(t)
+	shortSend(t, 700*time.Millisecond, time.Second)
+	if _, err := s.write(saving("간 사실", "k-1")); err != nil {
+		t.Fatal(err)
+	}
+	s.changing(func(_ cloudapi.WriteIn, out *cloudapi.WriteOut) { out.Changes = nil })
+	serve := s.http.Config.Handler
+	s.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathChanges {
+			<-r.Context().Done()
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	begin := time.Now()
+	out, err := s.write(saving("간 사실", "k-1"))
+	if took := time.Since(begin); err != nil || out.Memory.Title != "간 사실" || took > 4*time.Second {
+		t.Errorf("%s 걸림, %+v %v", took, out, err)
+	}
+}
+
 const drainHelper = "ORBIT_MEM_TEST_DRAIN"
 
 // 잠금은 프로세스 사이에서도 선다.
@@ -741,6 +852,64 @@ func TestDrain_자리가_없는_줄은_건너뛰고_까닭을_적는다(t *testi
 	s.once("또 작은 사실", "작은 사실", "큰 사실")
 }
 
+// 서버가 받지 않는 줄이 많아도 한 번에 다 보내 보지 않는다. 다음에는 안 해 본 줄부터라 갈 수 있는 줄이 묻히지 않는다.
+func TestDrain_받지_않는_줄이_많으면_나누어_보낸다(t *testing.T) {
+	s := newSending(t)
+	for n := range maxStays + 2 {
+		s.queue(saving(fmt.Sprint("큰 사실 ", n), ""))
+	}
+	s.queue(saving("작은 사실", ""))
+	s.only("큰 사실", 200, noRoom)
+	if did := s.drain(); len(s.got) != maxStays || did.Sent != 0 || did.Away != nil {
+		t.Errorf("%d번 나갔고 %+v", len(s.got), did)
+	}
+	s.now = s.now.Add(time.Minute)
+	if did := s.drain(); did.Sent != 1 {
+		t.Errorf("%+v", did)
+	}
+}
+
+// 뒤에서 보낸 쓰기가 「그새 바뀌었다」는 답을 받으면 들을 사람이 없다: 버리지 않고 남겨 둔다. 겹치지 않는 줄은 간다.
+func TestDrain_그새_바뀐_기억의_줄은_거절하지_않고_남긴다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.says(502, "", "")
+	if _, err := s.write(rewriting(was.Memory.ID, "새 본문")); !errors.Is(err, ErrQueued) {
+		t.Fatal(err)
+	}
+	if _, err := s.write(mcpserver.Sending{Name: "memory_update", Args: mcpserver.UpdateIn{ID: was.Memory.ID, Tags: &[]string{"꼬리표"}}}); !errors.Is(err, ErrQueued) {
+		t.Fatal(err)
+	}
+	s.ask(nil)
+	tagged := func(when string) {
+		t.Helper()
+		s.drain()
+		if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || !strings.Contains(string(got[0].Request), "꼬리표") || got[0].FailingSince != 0 {
+			t.Errorf("%s: %+v", when, got)
+		}
+		if len(s.notices()) != 0 || s.away() {
+			t.Errorf("%s: 거절했다고 알리거나 끊겼다고 적었다", when)
+		}
+	}
+	tagged("이어진 뒤")
+	for day := range 3 { // 다른 줄이 가도 하루가 지났다고 거절하지 않는다
+		s.now = s.now.Add(30 * time.Hour)
+		s.queue(saving(fmt.Sprint("다른 사실 ", day), ""))
+		tagged(fmt.Sprint(day))
+	}
+	if n := len(titles(t, s.server())); n != 4 {
+		t.Errorf("서버의 기억 %d개", n)
+	}
+	// 겹치는 줄은 그 줄을 기다린다
+	if _, err := s.write(rewriting(was.Memory.ID, "그 뒤의 글")); !errors.Is(err, ErrQueued) {
+		t.Errorf("%v", err)
+	}
+	if n := len(s.list(StateWaiting)); n != 2 {
+		t.Errorf("줄 %d개", n)
+	}
+}
+
 // 앞줄의 답을 받기 전에는 같은 기억의 다음 쓰기를 보내지 않는다.
 func TestSend_앞줄이_막혀_있으면_같은_기억의_쓰기도_기다린다(t *testing.T) {
 	s := newSending(t)
@@ -762,10 +931,9 @@ func TestSend_앞줄이_막혀_있으면_같은_기억의_쓰기도_기다린다
 	}
 	s.ask(nil)
 	s.drain()
-	for _, q := range s.list() {
-		if q.State == StateWaiting {
-			t.Errorf("남은 줄 %+v", q)
-		}
+	// 앞줄은 가고, 그 앞의 모습을 보고 쓴 뒤의 줄은 버리지 않는다
+	if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || !strings.Contains(string(got[0].Request), "뒤의 글") || got[0].Unsure {
+		t.Errorf("남은 줄 %+v", got)
 	}
 }
 

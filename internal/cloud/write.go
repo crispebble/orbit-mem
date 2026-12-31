@@ -182,13 +182,13 @@ func (s sender) write(a Account, in mcpserver.Sending) (json.RawMessage, error) 
 		return s.again(ctx, a, w, added.Line, in)
 	}
 	s.pause(stopAdded)
-	return s.finish(ctx, w, added.Line, true)
+	return s.finish(ctx, w, added.Line)
 }
 
 // again answers a save whose key the list has a line of, was.
 func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued, in mcpserver.Sending) (json.RawMessage, error) {
 	if was.State == StateWaiting {
-		out, err := s.finish(ctx, w, was, false)
+		out, err := s.finish(ctx, w, was)
 		if errors.Is(err, ErrQueued) { // 앞의 시도가 닿았을 수 있다
 			err = i18n.Errorf("cloud.err.unreachable_why", ErrQueued, ErrUnsure)
 		}
@@ -206,7 +206,7 @@ func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued
 	out, err := s.Client(a).Write(ctx, cloudapi.WriteIn{Request: req, Person: in.Person, At: s.position(), Op: was.Op, Memory: was.Memory,
 		MadeAt: cmp.Or(was.MadeAt, now), SentAt: now})
 	if err == nil {
-		s.take(out.Changes)
+		s.take(ctx, out.Changes)
 		if answer := resultOf(out); answer != nil && out.Outcome == memory.LateAlready {
 			return answer, nil
 		}
@@ -214,10 +214,10 @@ func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued
 	return nil, ErrSavedThere
 }
 
-// finish has the waiting line q sent, by this process or by one that is sending already, and gives the answer. fresh is as in
-// own. ctx bounds the wait for the lock and the first try together.
-func (s sender) finish(ctx context.Context, w *WaitingList, q Queued, fresh bool) (json.RawMessage, error) {
-	me := &own{seq: q.Seq, fresh: fresh}
+// finish has the waiting line q sent, by this process or by one that is sending already, and gives the answer. ctx bounds
+// the wait for the lock and the first try together.
+func (s sender) finish(ctx context.Context, w *WaitingList, q Queued) (json.RawMessage, error) {
+	me := &own{seq: q.Seq}
 	var did Drained
 	for {
 		var over bool
@@ -242,6 +242,14 @@ func (s sender) finish(ctx context.Context, w *WaitingList, q Queued, fresh bool
 		}
 		select {
 		case <-ctx.Done():
+			// 잠금을 쥔 프로세스가 이 줄을 보내 적지 않았다는 답을 들었으면, 여기서 듣고 끝낸다.
+			if now, ok, err := w.Get(q.Seq); err != nil {
+				return nil, err
+			} else if ok && now.Tries > q.Tries {
+				if gone, err := w.Withdraw(q.Seq, now.Why); gone || err != nil {
+					return nil, cmp.Or(err, errors.New(now.Why))
+				}
+			}
 			return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, ErrBusy)
 		case <-time.After(20 * time.Millisecond):
 		}
@@ -260,13 +268,8 @@ func (s sender) finish(ctx context.Context, w *WaitingList, q Queued, fresh bool
 		return nil, i18n.Errorf("cloud.err.unreachable_why", ErrQueued, cmp.Or(why, ErrWaitsBehind))
 	}
 	// 이 연결로는 쓸 수 없다는 답이다(401, 읽기 전용).
-	if now, ok, err := w.Get(q.Seq); err != nil {
-		return nil, err
-	} else if ok && fresh && now.TriedAt == 0 { // 앞의 줄이 그 답을 받았고 이 줄은 나간 적이 없다
-		if _, err := w.Drop(q.Seq, why.Error()); err != nil {
-			return nil, err
-		}
-		return nil, why
+	if gone, err := w.Withdraw(q.Seq, why.Error()); gone || err != nil { // 앞의 줄이 그 답을 받았고 이 줄은 닿은 적이 없다
+		return nil, cmp.Or(err, why)
 	}
 	if errors.Is(why, mcpserver.ErrReadOnly) { // 앞선 시도가 닿았을 수 있다. 읽기 전용이라고 답하면 이 기기에 또 적는다
 		_, _ = s.Sync(ctx, 0) // 적혔는지 볼 수 있게 한다
@@ -500,7 +503,9 @@ func (d Dir) Forget(ids []string, reason, quote string) (cloudapi.ForgetOut, err
 	}
 	out, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
 	if err == nil {
-		d.take(out.Changes)
+		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+		defer cancel()
+		d.take(ctx, out.Changes)
 	}
 	return out, err
 }
@@ -520,12 +525,10 @@ func (d Dir) position() memory.Position {
 }
 
 // take is apply, and a sync for what that leaves out. The write stands whatever happens here: a later sync brings it.
-func (d Dir) take(c *memory.Changes) {
+func (d Dir) take(ctx context.Context, c *memory.Changes) {
 	if d.apply(c) == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
-	defer cancel()
 	_, _ = d.Sync(ctx, 0)
 }
 

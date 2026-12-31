@@ -40,9 +40,9 @@ const (
 	// maxFaults is after how many failures in a row, of different lines, a drain takes it that the server is the cause. A
 	// line that is the cause itself is passed by; the next drain tries others (WaitingList.Next).
 	maxFaults = 2
-	// maxFull is after how many writes the account has no room for a drain ends. The next one begins with the lines that were
-	// not tried yet.
-	maxFull = 20
+	// maxStays is after how many writes that the server answered and did not take a drain ends. The next one begins with the
+	// lines tried longest ago.
+	maxStays = 20
 	// refuseAfter is how long the server fails at one line, and not at others, before the line is given up.
 	refuseAfter = 24 * time.Hour
 )
@@ -157,10 +157,7 @@ func (s sender) open() (*WaitingList, error) {
 
 // own is the line of a write whose caller waits for what becomes of it.
 type own struct {
-	seq int64
-	// fresh says that the caller has just added the line. Until someone tries it (Queued.TriedAt) the server cannot have it,
-	// so that a refusal that does not look at the write ends it.
-	fresh  bool
+	seq    int64
 	answer json.RawMessage // the tool's answer, set when the write has ended
 	err    error           // why it was not done, set when it was turned down: the line is then gone
 	last   error           // why it still waits, when it was tried
@@ -172,7 +169,7 @@ type end int
 const (
 	took    end = iota // the server has the write
 	refused            // the line was turned down
-	full               // the account has no room: another line may go
+	stays              // the server answered and did not take the write now: another line may go
 	fault              // no usable answer to this line: it may be the line's fault or the server's
 	halt               // no line can go now
 )
@@ -187,8 +184,8 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	var held []int64    // 이번에 이미 해 본 줄
 	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
 	var why error       // 마지막 실패의 까닭
-	answered, streak, fulls := false, 0, 0
-	for ctx.Err() == nil && streak < maxFaults && fulls < maxFull {
+	answered, streak, stayed := false, 0, 0
+	for ctx.Err() == nil && streak < maxFaults && stayed < maxStays {
 		q, ok, err := next(held)
 		if err != nil {
 			return did, err
@@ -224,8 +221,8 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			failed = nil
 		case refused:
 			did.Refused++
-		case full:
-			fulls++
+		case stays:
+			stayed++
 		}
 		if streak = 0; !answered {
 			if answered, err = true, w.SetMeta(MetaAway, ""); err != nil {
@@ -237,6 +234,12 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	news := slices.ContainsFunc(failed, func(q Queued) bool { return q.FailingSince == 0 })
 	if !news || answered && streak < maxFaults {
 		return did, nil
+	}
+	if streak < maxFaults {
+		// 바로 쓴 줄만 보내는 길은 다른 줄을 해 보지 않는다. 해 볼 줄이 남았으면 누구의 탓인지 아직 모른다.
+		if _, untried, err := w.Next(device, held); err != nil || untried {
+			return did, err
+		}
 	}
 	did.Away = why
 	return did, s.away(ctx, w)
@@ -251,7 +254,9 @@ func (s sender) away(ctx context.Context, w *WaitingList) error {
 }
 
 // send sends the line q and does what its answer says. mine, when set, is the caller who waits for q: it is told what became
-// of the write, and a write that was not done leaves no line. why goes with full, fault and halt.
+// of the write, and a write that was not done leaves no line. why goes with stays, fault and halt.
+//
+// q는 이번에 보내기 전의 모습이다: q.Unsure가 아니면, 적지 않았다는 답으로 서버에 없는 것이 분명하다.
 func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (how end, why, err error) {
 	a, ok, err := s.Account() // 줄마다 읽는다: 그사이 끊었거나 다른 연결이 됐을 수 있다
 	if err != nil {
@@ -260,11 +265,8 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	if !ok || a.Device != q.Device {
 		return halt, ErrUnauthorized, nil
 	}
-	fresh := mine != nil && mine.fresh && q.TriedAt == 0
-	if !fresh { // 이 프로세스가 죽어도 서버에 닿았을 수 있는 줄로 남는다
-		if err := w.Trying(q.Seq); err != nil {
-			return halt, nil, err
-		}
+	if err := w.Trying(q.Seq); err != nil { // 이 프로세스가 죽어도 서버에 닿았을 수 있는 줄로 남는다
+		return halt, nil, err
 	}
 	line, cancel := context.WithTimeout(ctx, lineWait)
 	defer cancel()
@@ -274,16 +276,20 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	s.pause(stopAnswered)
 	switch {
 	case err == nil:
-		return s.answered(w, q, out, mine, fresh)
+		return s.answered(w, q, out, mine)
 	case refusedRequest(err):
 		if e, ok := errors.AsType[*cloudapi.Error](err); ok && e.Code == cloudapi.CodeTooLarge {
 			err = tooBig(q)
 		}
 		return s.turnDown(w, q, err, mine)
 	case !isAway(err): // 연결이 끊겼거나 읽기 전용이다. 쓰기를 보기 전의 답이라 앞선 시도가 닿았는지는 말하지 않는다
-		if fresh {
+		if mine != nil && !q.Unsure {
 			return s.turnDown(w, q, err, mine)
 		}
+		if mine != nil {
+			mine.last = err
+		}
+		return halt, err, w.NotDone(q, err.Error())
 	case haltsAll(err):
 	default:
 		return s.fault(ctx, w, q, err, mine)
@@ -295,12 +301,15 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 }
 
 // answered does what the server's answer to q says (cloudapi.WriteOut).
-func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *own, fresh bool) (end, error, error) {
+func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *own) (end, error, error) {
 	switch {
 	case out.Outcome != "" && out.Outcome != memory.LateUnseen:
 		return s.took(w, q, out, mine)
 	case out.Outcome == memory.LateUnseen:
 		_ = s.apply(out.Changes) // 다시 읽을 때 바뀐 것이 보이게 한다
+		if mine == nil {         // 들을 사람이 없다. 거절하면 쓴 사람이 모르는 새 글이 사라진다
+			return stays, ErrChangedThere, w.NotDone(q, ErrChangedThere.Error())
+		}
 		return s.turnDown(w, q, ErrChangedThere, mine)
 	case !out.Retry:
 		if mine != nil {
@@ -310,13 +319,13 @@ func (s sender) answered(w *WaitingList, q Queued, out cloudapi.WriteOut, mine *
 	}
 	why := error(ErrServer)
 	if out.Error != nil && out.Error.Code == host.CodeTool { // 자리가 없다
-		if why = out.Error; fresh {
+		if why = out.Error; mine != nil && !q.Unsure { // 남겨 두면 자리가 난 뒤 쓴 사람이 모르는 새 적힌다
 			return s.turnDown(w, q, why, mine)
 		}
 		if mine != nil {
 			mine.last = why
 		}
-		return full, why, w.Tried(q.Seq, out.Why, false)
+		return stays, why, w.NotDone(q, cmp.Or(out.Why, why.Error()))
 	}
 	return s.fault(context.Background(), w, q, why, mine)
 }

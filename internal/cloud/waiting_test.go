@@ -234,6 +234,37 @@ func TestWaiting_가장_오래_안_해_본_줄이_먼저이고_겹치는_줄의_
 	}
 }
 
+// 서버에 없는 것이 분명한 줄만 거둔다. 앞의 시도가 답을 잃었으면 뒤의 답이 무엇이든 모르는 줄이다.
+func TestWaiting_서버에_있을_수_있는_줄은_거두지_않는다(t *testing.T) {
+	l := waitingList(t)
+	for name, c := range map[string]struct {
+		do   func(seq int64)
+		gone bool
+	}{
+		"보낸 적 없음": {func(int64) {}, true},
+		"보내는 중":   {func(seq int64) { must(t, l.Trying(seq)) }, false},
+		"적지 않았다는 답": {func(seq int64) {
+			q := l.line(t, seq)
+			must(t, l.Trying(seq))
+			must(t, l.NotDone(q, "까닭"))
+		}, true},
+		"답을 잃은 뒤 적지 않았다는 답": {func(seq int64) {
+			must(t, l.Trying(seq))
+			must(t, l.Tried(seq, "끊김", false))
+			q := l.line(t, seq)
+			must(t, l.Trying(seq))
+			must(t, l.NotDone(q, "까닭"))
+		}, false},
+	} {
+		q := l.add(t, update(memory.NewID("l-"), memory.NewID("m-")))
+		c.do(q.Seq)
+		gone, err := l.Withdraw(q.Seq, "까닭")
+		if _, there, _ := l.Get(q.Seq); err != nil || gone != c.gone || there == c.gone {
+			t.Errorf("%s: 거뒀나 %v %v", name, gone, err)
+		}
+	}
+}
+
 func TestWaiting_줄_하나를_보낼_때는_그_앞에_서야_하는_줄만_고른다(t *testing.T) {
 	l := waitingList(t)
 	l.add(t, update("l-000000000001", memN))
