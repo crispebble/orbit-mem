@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1456,6 +1457,91 @@ func TestMadeAt_쓴_때는_보낸_때와의_차이로_구한다(t *testing.T) {
 	} {
 		if got := MadeAt(now, c.sent, c.made, c.seen); got != c.want {
 			t.Errorf("%s: %d, 바랐던 것 %d", name, got, c.want)
+		}
+	}
+}
+
+// 요청마다 전송에 걸린 시간이 다르다: 먼저 쓴 것이 늦게 닿으면 그 때는 다음 쓰기보다 뒤로 계산된다. 한 연결은 쓴 차례대로 보내므로
+// 같은 기억에 남긴 앞 쓰기보다 늘 뒤다.
+func TestLate_한_연결의_쓰기는_전송이_늦어도_앞_쓰기보다_뒤에_쓴_것이다(t *testing.T) {
+	s, c := newTestStore(t)
+	start := c.t
+	mine, other := Who{Actor: ActorAI, Connection: "dev:c-1"}, Who{Actor: ActorAI, Connection: "dev:c-2"}
+	if err := asLate(s, &Late{Op: lateOp, Memory: "m-0a1b2c3d4e5f"}, start.Add(2*time.Second), start.Add(2*time.Second), func(s *Store) error {
+		in := lateSave("기억", "본문", "")
+		in.Who = mine
+		_, _, err := s.SaveWith(in)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms := func(d time.Duration) int64 { return start.Add(d).UnixMilli() }
+	about := func(ids ...string) *Late {
+		l := &Late{Op: "l-000000000002", Seen: map[string]Basis{}, Made: ms(time.Second)}
+		for _, id := range ids {
+			l.Seen[id] = Basis{}
+		}
+		return l
+	}
+	seenAt := func(at int64) *Late {
+		l := about("m-0a1b2c3d4e5f")
+		l.Seen["m-0a1b2c3d4e5f"] = Basis{At: at}
+		return l
+	}
+	inMine := &Late{Op: "l-000000000002", Mine: map[string]Content{"m-0a1b2c3d4e5f": {}}, Made: ms(time.Second)}
+	for name, x := range map[string]struct {
+		who       Who
+		now, sent time.Duration
+		l         *Late
+		want      int64
+	}{
+		"앞 쓰기보다 이르게 나온 때":       {mine, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"결과에만 있는 기억":            {mine, 3 * time.Second, 3 * time.Second, inMine, ms(2*time.Second) + 1},
+		"이미 뒤인 때는 그대로다":         {mine, 9 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(8 * time.Second)},
+		"다른 기억의 앞 쓰기는 상관없다":     {mine, 3 * time.Second, 3 * time.Second, about("m-000000000009"), ms(time.Second)},
+		"다른 연결의 앞 쓰기는 상관없다":     {other, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
+		"서버의 시계가 뒤로 갔다":         {mine, time.Second, time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
+		"바탕의 고친 때가 서버의 지금보다 뒤다": {mine, 3 * time.Second, 3 * time.Second, seenAt(ms(time.Hour)), ms(3 * time.Second)},
+		"바탕의 고친 때를 모른다":         {other, 3 * time.Second, 3 * time.Second, seenAt(0), ms(time.Second)},
+	} {
+		c.t = start.Add(x.now)
+		got, err := s.LateAt(x.who.Connection, ms(x.sent), x.l)
+		if err != nil || got != x.want {
+			t.Errorf("%s: %d %v, 바랐던 것 %d", name, got-ms(0), err, x.want-ms(0))
+		}
+	}
+	// 앞 쓰기와 같은 밀리초에 온 것: 지금을 넘지 않으면서 뒤이려면 시계가 넘어가기를 기다린다.
+	at := []time.Time{start.Add(2 * time.Second), start.Add(2*time.Second + time.Millisecond)}
+	s.Now = func() time.Time { now := at[0]; at = append(at[1:], at[len(at)-1]); return now }
+	if got, err := s.LateAt(mine.Connection, ms(2*time.Second), about("m-0a1b2c3d4e5f")); err != nil || got != ms(2*time.Second)+1 {
+		t.Errorf("같은 밀리초: %d %v", got-ms(0), err)
+	}
+}
+
+func TestFault_DB의_오류만_서버의_탓이다(t *testing.T) {
+	s, _ := newTestStore(t)
+	other, err := sql.Open("sqlite", s.Path()+"?_pragma=busy_timeout(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, busy := other.Exec(`UPDATE meta SET value=value`)
+	_, table := other.Exec(`SELECT * FROM 없는_표`)
+	_, file := os.Open(filepath.Join(t.TempDir(), "없음"))
+	for name, err := range map[string]error{"잠금": busy, "표": table, "파일": file, "끝난 트랜잭션": sql.ErrTxDone, "줄": sql.ErrNoRows} {
+		if err == nil || Fault(fmt.Errorf("기억의 글: %w", err)) == nil || strings.Contains(Fault(fmt.Errorf("기억의 글: %w", err)).Error(), "기억의 글") {
+			t.Errorf("%s: %v → %v", name, err, Fault(err))
+		}
+	}
+	for _, err := range []error{nil, ErrInvalid, ErrNotFound, ErrNotAllowed, ErrCoreFull, ErrForgotten, ErrLedgerForgotten, ErrIdempotencyConflict,
+		ErrVersionConflict, ErrUnseen, &RejectError{}, errors.New("도구가 준 글")} {
+		if got := Fault(err); got != nil {
+			t.Errorf("%v는 거절이다: %v", err, got)
 		}
 	}
 }

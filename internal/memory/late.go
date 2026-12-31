@@ -3,16 +3,20 @@ package memory
 import (
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // 늦은 쓰기: 서버가 끊긴 동안 컴퓨터가 적어 둔 쓰기는 나중에, 때로는 두 번 온다. 쓴 쪽이 미리 정한 id(op)를 쓰기와 같은
@@ -138,6 +142,57 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 		at = max(at, b.At)
 	}
 	return at
+}
+
+// LateAt is when the late write l of connection was made (Unix ms), for the server that is about to apply it: MadeAt of the
+// store's clock now, held to what the server knows itself. It is after every change connection has made here to a memory
+// of l (its Seen, Mine and Memory): a computer sends its writes to one memory in the order it made them, but the time each
+// takes to arrive is counted into its MadeAt, so a slow one would else be later than the one after it, which would lose to
+// it. And it is never after now, whatever the computer says it saw. sent is when the computer sent l, on the clock of
+// l.Made.
+//
+// 앞 쓰기를 원장에서 읽고 나서 l을 적기까지는 한 트랜잭션이 아니다. 컴퓨터는 앞의 것에 답을 받은 다음에야 같은 기억의 다음 것을 보낸다.
+func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
+	ids := slices.Concat([]string{l.Memory}, slices.Collect(maps.Keys(l.Seen)), slices.Collect(maps.Keys(l.Mine)))
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return 0, err
+	}
+	lines, err := ledgerLinesTx(s.db, `connection=? AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`,
+		connection, string(list))
+	if err != nil {
+		return 0, err
+	}
+	var last int64
+	for _, e := range lines {
+		last = max(last, e.madeAt())
+	}
+	now := s.nowMs()
+	if now == last { // 같은 때면 먼저 온 것이 이긴다: 지금을 넘지 않으면서 뒤이려면 시계가 넘어가야 한다
+		time.Sleep(time.Millisecond)
+		now = s.nowMs()
+	}
+	return min(max(MadeAt(now, sent, l.Made, l.Seen), last+1), now), nil
+}
+
+// ValidOp tells whether op has the form of Late.Op.
+func ValidOp(op string) bool { return opForm.MatchString(op) }
+
+// Fault is the error of the database or its file that err wraps, without the text err puts around it, nil when there is
+// none: err is then a refusal, which the same write gets again. After a fault the write may well succeed.
+func Fault(err error) error {
+	if e, ok := errors.AsType[*sqlite.Error](err); ok {
+		return e
+	}
+	if e, ok := errors.AsType[*fs.PathError](err); ok {
+		return e
+	}
+	for _, e := range []error{sql.ErrNoRows, sql.ErrTxDone, sql.ErrConnDone, driver.ErrBadConn} {
+		if errors.Is(err, e) {
+			return e
+		}
+	}
+	return nil
 }
 
 var lateWrites sync.Map // *sql.Tx → *Late
@@ -367,7 +422,7 @@ const opKey = "op:"
 
 // opTx is the earlier application of the late write op, wherever it left its name.
 func opTx(q querier, op string) (SaveRequest, bool, error) {
-	if !opForm.MatchString(op) { // 원장 줄의 id가 되고 아래에서 LIKE로 찾는다
+	if !ValidOp(op) { // 원장 줄의 id가 되고 아래에서 LIKE로 찾는다
 		return SaveRequest{}, false, fmt.Errorf("%w: op %q", ErrInvalid, op)
 	}
 	r, ok, err := saveRequestTx(q, opKey+op)
