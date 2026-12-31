@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -453,10 +455,36 @@ func TestCloudWrite_MCP_프로세스가_남은_줄을_보내고_끝난다(t *tes
 	}
 }
 
+var anyID = regexp.MustCompile(`[lm]-[0-9a-f]{12}`)
+
+// whatIs is what a step that gave err left in the store at path, with names in the place of the ids.
+func whatIs(t *testing.T, path, step string, err error, names *strings.Replacer) string {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	s, _, oerr := memory.OpenRead(path)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	defer s.Close()
+	var state []string
+	for _, m := range mustList(t, s) {
+		links := 0
+		if whole, err := s.Get(m.ID); err == nil {
+			links = len(whole.Links)
+		}
+		state = append(state, names.Replace(fmt.Sprintf("%s(%s %s v%d pin=%v links=%d by=%s %s)", m.Title, m.State, m.Body, m.Version, m.Pinned, links, m.SupersededBy, m.Scope)))
+	}
+	slices.Sort(state)
+	said := ""
+	if err != nil {
+		said = err.Error()
+	}
+	return anyID.ReplaceAllString(step+": "+names.Replace(said)+"\n  "+strings.Join(state, "\n  "), "<id>")
+}
+
 // 이어져 있으면 서버로 가는 쓰기도 이 컴퓨터에서와 같은 결과다: 바탕을 덜 실으면 서버가 「그새 바뀌었다」고 돌려보낸다.
 func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_같게_된다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	anyID := regexp.MustCompile(`[lm]-[0-9a-f]{12}`)
 	type world struct {
 		tl  mcpserver.Tools
 		ids map[string]string // 제목 → id
@@ -573,30 +601,11 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 		for _, step := range steps {
 			ch, err := step.do(w)
 			w.ch[step.name] = ch
-			s, _, oerr := memory.OpenRead(path)
-			if oerr != nil {
-				t.Fatal(oerr)
-			}
 			var pairs []string
 			for title, id := range w.ids {
 				pairs = append(pairs, id, "<"+title+">")
 			}
-			names := strings.NewReplacer(pairs...)
-			var state []string
-			for _, m := range mustList(t, s) {
-				links := 0
-				if whole, err := s.Get(m.ID); err == nil {
-					links = len(whole.Links)
-				}
-				state = append(state, names.Replace(fmt.Sprintf("%s(%s %s v%d pin=%v links=%d by=%s %s)", m.Title, m.State, m.Body, m.Version, m.Pinned, links, m.SupersededBy, m.Scope)))
-			}
-			s.Close()
-			slices.Sort(state)
-			said := ""
-			if err != nil {
-				said = err.Error()
-			}
-			out = append(out, anyID.ReplaceAllString(step.name+": "+names.Replace(said)+"\n  "+strings.Join(state, "\n  "), "<id>"))
+			out = append(out, whatIs(t, path, step.name, err, strings.NewReplacer(pairs...)))
 		}
 		if there {
 			if got := listLines(t); len(got) != 0 {
@@ -611,6 +620,117 @@ func TestCloudWrite_이어져_있으면_모든_쓰기가_이_컴퓨터에서와_
 			t.Errorf("서버로 간 쓰기가 다르다\n이 컴퓨터: %s\n서버: %s", want[i], got[i])
 		}
 	}
+}
+
+var alikeSeeds = flag.Int("alike.seeds", 3, "seeds TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다 runs")
+
+// 이름을 댄 차례에 없는 것을 찾는다. 컴퓨터가 하나이고 이어져 있으면 「그새 바뀌었다」는 답은 언제나 바탕을 덜 실은 탓이다.
+func TestCloudWrite_이어져_있으면_무작위_쓰기도_같게_된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const steps = 50
+	run := func(seed int, there bool) (out []string) {
+		connectedHome(t)
+		path := paths().DB()
+		if there {
+			runOK(t, "", "cloud", "add", "--all")
+			path = cloudDir().DB()
+		}
+		tl, _ := ai(t)
+		rng := rand.New(rand.NewPCG(uint64(seed+3), 1))
+		var ids, changes, names []string
+		title := func() string { return []string{"가", "나", "다", "라", "마"}[rng.IntN(5)] }
+		for n := range steps {
+			var what, change, id string
+			var err error
+			at := 0
+			if len(ids) > 0 {
+				at = rng.IntN(len(ids))
+				id = ids[at]
+			}
+			switch k := rng.IntN(16); {
+			case k < 4 || len(ids) < 2:
+				in := mcpserver.SaveIn{Kind: memory.KindRule, Title: title(), Body: fmt.Sprint("글", rng.IntN(4)), AppliesTo: "user",
+					Topic: []string{"포트", "배포", "시험"}[rng.IntN(3)], Source: mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: "말"}}
+				if rng.IntN(3) == 0 {
+					in.Kind, in.Topic = memory.KindFact, ""
+				}
+				if rng.IntN(3) == 0 && id != "" {
+					in.Supersedes = []string{id}
+				}
+				what = fmt.Sprintf("저장 %s %q %d 대체 %v", in.Title, in.Topic, at, in.Supersedes != nil)
+				var made mcpserver.SaveOut
+				made, err = tl.Save(in)
+				change = made.ChangeID
+				if m := made.Memory.ID; err == nil && !slices.Contains(ids, m) {
+					names = append(names, m, fmt.Sprintf("<%d>", len(ids)))
+					ids = append(ids, m)
+				}
+			case k < 11:
+				in := mcpserver.UpdateIn{ID: id}
+				body, name, tags := fmt.Sprint("고친 글", rng.IntN(5)), title(), []string{"꼬리표"}
+				version, other := 1+rng.IntN(3), ids[rng.IntN(len(ids))]
+				switch what = []string{"본문", "꼬리표", "제목", "연결", "연결 뗌", "remove", "pin", "unpin", "reviewed", "restore", "restore"}[rng.IntN(11)]; what {
+				case "본문":
+					in.Body = &body
+				case "꼬리표":
+					in.Tags = &tags
+				case "제목":
+					in.Title = &name
+				case "연결":
+					in.Link = []mcpserver.LinkIn{{ID: other}}
+				case "연결 뗌":
+					in.Unlink = []mcpserver.UnlinkIn{{ID: other, Reason: "까닭"}}
+				case "restore":
+					in.Action, in.Version = what, version
+				default:
+					in.Action = what
+				}
+				what = fmt.Sprintf("고침 %d %s %d", at, what, version)
+				var made mcpserver.MemoryOut
+				made, err = tl.Update(in)
+				change = made.ChangeID
+			case k < 15 && len(changes) > 0:
+				back := len(changes) - 1 - rng.IntN(min(len(changes), 4))
+				what = fmt.Sprint("되돌리기 ", back)
+				var did memory.RevertResult
+				did, err = tl.Revert(mcpserver.RevertIn{Change: changes[back]})
+				change = did.ChangeID
+			default:
+				what = "세션 되돌리기"
+				var did memory.RevertResult
+				did, err = tl.Revert(mcpserver.RevertIn{Session: "s-1"})
+				change = did.ChangeID
+			}
+			if change != "" {
+				changes = append(changes, change)
+			}
+			out = append(out, whatIs(t, path, fmt.Sprintf("%d %s", n, what), err, strings.NewReplacer(names...)))
+			if there && err != nil && strings.Contains(err.Error(), cloud.ErrChangedThere.Error()) {
+				t.Errorf("씨앗 %d: 혼자 쓰는데 그새 바뀌었다고 한다: %s", seed, out[n])
+			}
+		}
+		return out
+	}
+	const known = "the memory changed again after the change to revert"
+	same := 0
+	for seed := range *alikeSeeds {
+		want, got := run(seed, false), run(seed, true)
+		for i := range want {
+			if got[i] == want[i] {
+				same++
+				continue
+			}
+			// 알려진 차이: memory는 늦은 되돌리기가 남긴 버전을, 사이에 다른 버전이 있으면 되돌린 앞의 버전으로 치지 않아
+			// (standInsTx) 이 컴퓨터에서 되는 되돌리기를 거절한다. 그 뒤는 두 쪽이 달라 견줄 수 없다.
+			if !strings.Contains(want[i], known) && strings.Contains(got[i], known) {
+				t.Logf("씨앗 %d: %d번째 되돌리기가 서버에서만 거절됐다", seed, i)
+				break
+			}
+			t.Errorf("씨앗 %d: 서버로 간 쓰기가 다르다\n앞: %s\n이 컴퓨터: %s\n서버: %s", seed, want[max(i-1, 0)], want[i], got[i])
+			break
+		}
+	}
+	t.Logf("견준 쓰기 %d개", same)
 }
 
 // 사람의 명령은 어느 쪽 기억이든 그대로 통한다.

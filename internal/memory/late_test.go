@@ -1344,10 +1344,20 @@ func TestLate_RevertNames는_되돌릴_변경의_기억을_준다(t *testing.T) 
 	in.Session = "s-1"
 	other, _ := savedAs(t, s, in)
 	savedAs(t, s, lateSave("다른 세션의 값", "본문", ""))
+	// 대체된 기억을 되살린 것을 되돌리면 다시 새 값에 대체된 기억이 된다: 그 새 값도 다룬다
+	was, _ := savedAs(t, s, lateSave("옛 사실", "본문", ""))
+	in = lateSave("새 사실", "본문", "")
+	in.Supersedes = []string{was.ID}
+	now, _ := savedAs(t, s, in)
+	back, err := s.RestoreVersion(was.ID, 1, Who{Actor: ActorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		change, session string
 		want            []string
-	}{{rep.ChangeID, "", []string{old.ID, m.ID}}, {"", "s-1", []string{old.ID, m.ID, other.ID}}, {"", "s-2", nil}} {
+	}{{rep.ChangeID, "", []string{old.ID, m.ID}}, {"", "s-1", []string{old.ID, m.ID, other.ID}}, {"", "s-2", nil},
+		{back.ChangeID, "", []string{was.ID, now.ID}}} {
 		got, err := s.RevertNames(c.change, c.session)
 		slices.Sort(got)
 		slices.Sort(c.want)
