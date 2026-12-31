@@ -765,7 +765,7 @@ func TestWaiting_무작위로_섞어도_줄의_글은_그대로이고_만든_줄
 				if !changed && now[w.Seq] != texts[i] || changed && (!maps.EqualFunc(q.Seen, want.Seen, sameBasis) || len(q.Mine) != len(want.Mine)) {
 					t.Fatalf("씨앗 %d, %v: %d번째 줄의 글이 바뀌었다: %s", seed, did, i, now[w.Seq])
 				}
-				if q.State != StateWaiting || q.revertsSession() { // 세션 되돌리기는 있는 것만 되돌린다
+				if q.State != StateWaiting || q.revertedSession() != "" { // 세션 되돌리기는 있는 것만 되돌린다
 					continue
 				}
 				for _, maker := range written[:i] {

@@ -668,18 +668,21 @@ func (w *WaitingList) orphan(tx *sql.Tx, q Queued, made []string, why string, lo
 // dealsWith says whether l can only be done once one of made is there. The revert of a session can be done with what there is
 // of the session.
 func dealsWith(l Queued, made []string) bool {
-	return slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) }) && !l.revertsSession()
+	return slices.ContainsFunc(l.Touches, func(id string) bool { return id != "" && slices.Contains(made, id) }) && l.revertedSession() == ""
 }
 
-// revertsSession says whether the line is the revert of a whole session.
-func (q Queued) revertsSession() bool {
+// revertedSession is the session the line reverts as a whole, "" for any other line.
+func (q Queued) revertedSession() string {
 	var call struct {
 		Name string `json:"name"`
 		Args struct {
 			Session string `json:"session"`
 		} `json:"args"`
 	}
-	return json.Unmarshal(q.Request, &call) == nil && call.Name == "memory_revert" && call.Args.Session != ""
+	if json.Unmarshal(q.Request, &call) != nil || call.Name != "memory_revert" {
+		return ""
+	}
+	return strings.TrimSpace(call.Args.Session)
 }
 
 // Retry makes the refused lines of the connection device waiting again, and says how many. A refused line stays

@@ -617,7 +617,8 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 	}
 }
 
-// trial runs q as its writer's own on a copy of the file, from which aside are put away, and throws the copy away.
+// trial runs q as its writer's own on a copy of the file, from which aside are put away, and throws the copy away. The revert of
+// a session deals only with the changes its writer had of the session (Queued.Touches).
 func (r run) trial(q Queued, aside []string) (json.RawMessage, *memory.Late, []string, error) {
 	path := strings.TrimSuffix(r.path, ".db") + "-try.db"
 	defer removeDB(path)
@@ -629,13 +630,22 @@ func (r run) trial(q Queued, aside []string) (json.RawMessage, *memory.Late, []s
 	if err = errors.Join(err, src.Close()); err != nil {
 		return nil, nil, nil, err
 	}
-	if len(aside) > 0 {
+	session := q.revertedSession()
+	if len(aside) > 0 || session != "" {
+		known, err := json.Marshal(q.Touches)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		st, _, err := memory.OpenRead(path)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		for _, id := range aside { // 버릴 복사본이라 기억의 규칙을 거치지 않는다
 			_, werr := st.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, memory.StateRemoved, id)
+			err = errors.Join(err, werr)
+		}
+		if session != "" { // 쓴 뒤에 받은 같은 세션의 변경은 쓴 쪽이 본 적 없다: 이 세션의 것이 아닌 것으로 둔다
+			_, werr := st.DB().Exec(`UPDATE ledger SET session='' WHERE session=? AND id NOT IN (SELECT value FROM json_each(?))`, session, string(known))
 			err = errors.Join(err, werr)
 		}
 		if err = errors.Join(err, st.Close()); err != nil {
@@ -680,7 +690,9 @@ func (s sender) serverTimes(seen map[string]memory.Basis) (map[string]memory.Bas
 }
 
 // whole says whether the line says what its write left, so that the server can put it together with what others wrote.
-func (q Queued) whole() bool { return len(q.Mine) > 0 && (len(q.Undoes) > 0 || !q.revertsSession()) }
+func (q Queued) whole() bool {
+	return len(q.Mine) > 0 && (len(q.Undoes) > 0 || q.revertedSession() == "")
+}
 
 // fill makes the file with the line q filled (run.fill) and gives the line as it is then. The error refuses the write
 // (refusedBy), is errMoved when the line is no longer the one to send, or says that the file cannot be made.

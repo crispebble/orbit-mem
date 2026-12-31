@@ -303,7 +303,7 @@ func takeBack(w *WaitingList, q Queued, why error) (bool, error) {
 
 // waitsForUnsent says whether q changes a memory, or undoes a change, that itself waits to be sent.
 func (s sender) waitsForUnsent(w *WaitingList, q Queued) (bool, error) {
-	if q.Memory != "" || q.revertsSession() {
+	if q.Memory != "" || q.revertedSession() != "" {
 		return false, nil
 	}
 	lines, err := w.List(q.Device, StateWaiting)
@@ -607,8 +607,15 @@ func (s sender) lineOf(a Account, in mcpserver.Sending, st *memory.Store, at mem
 	switch args := in.Args.(type) {
 	case mcpserver.UpdateIn:
 		q.Subject = args.ID
-	case mcpserver.RevertIn: // 세션의 되돌리기가 무엇을 다루는지는 돌려 봐야 안다(Undoes)
+	case mcpserver.RevertIn:
 		q.Touches = append(q.Touches, args.Change)
+		if session := q.revertedSession(); session != "" { // 무엇이 되돌려지는지는 돌려 봐야 알지만(Undoes), 이 밖의 것은 아니다
+			known, err := changesOf(st, session)
+			if err != nil {
+				return Queued{}, false, err
+			}
+			q.Touches = append(q.Touches, known...)
+		}
 	default:
 		q.Touches = append(q.Touches, q.Memory)
 		if q.Subject, err = mergedInto(st, in.Save); err != nil {
@@ -618,6 +625,23 @@ func (s sender) lineOf(a Account, in mcpserver.Sending, st *memory.Store, at mem
 	}
 	q.Touches = slices.DeleteFunc(q.Touches, func(id string) bool { return id == "" })
 	return q, missing, nil
+}
+
+// changesOf are the ids of the changes session made, as far as st has them.
+func changesOf(st *memory.Store, session string) (ids []string, err error) {
+	rows, err := st.DB().Query(`SELECT id FROM ledger WHERE session=? ORDER BY rowid`, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // replica opens the replica and says where it is. A device that has none yet gets the memories first, or as many as come in

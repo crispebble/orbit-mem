@@ -1064,3 +1064,68 @@ func TestOffline_결과를_나중에_채워도_이_쓰기가_바꾼_것만_싣�
 		t.Errorf("%+v, 갈라짐 %d", m, splits)
 	}
 }
+
+// 같은 세션의 변경이라도 되돌린 쪽이 받은 적 없는 것은 되돌리지 않는다. 결과를 채우기 전에 그것을 받아도 같다.
+func TestOffline_세션_되돌리기는_받은_적_없는_변경을_되돌리지_않는다(t *testing.T) {
+	undo := mcpserver.Sending{Name: "memory_revert", Session: "S", Args: mcpserver.RevertIn{Session: "S"}}
+	for name, send := range map[string]func(s *sending){
+		"바로 보냄": func(s *sending) {
+			_, err := s.write(undo)
+			must(s.t, err)
+		},
+		"다른 프로세스가 먼저 받음": func(s *sending) {
+			var once sync.Once
+			s.changing(func(_ cloudapi.WriteIn, out *cloudapi.WriteOut) {
+				if out.Outcome == memory.LateUnseen {
+					once.Do(func() { must(s.t, s.sync()) })
+				}
+			})
+			_, err := s.write(undo)
+			must(s.t, err)
+		},
+		"줄을 넣고 꺼진 뒤 받음": func(s *sending) {
+			s.queue(undo)
+			must(s.t, s.sync())
+			s.drain()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			was, err := s.write(inSession("S", saving("되돌릴 사실", "")))
+			must(t, err)
+			o := s.beside("데스크톱")
+			theirs, err := o.write(inSession("S", saving("남의 컴퓨터에서 저장한 사실", "")))
+			must(t, err)
+			s.now = s.now.Add(time.Second)
+			send(s)
+			s.ask(nil)
+			s.done()
+			if m := s.serverMemory(was.Memory.ID); m.State == memory.StateCurrent {
+				t.Errorf("되돌려지지 않았다: %+v", m)
+			}
+			if m := s.serverMemory(theirs.Memory.ID); m.State != memory.StateCurrent {
+				t.Errorf("받은 적 없는 것을 되돌렸다: %+v", m)
+			}
+		})
+	}
+}
+
+// 답에 실려 온 남의 글은 되돌리기를 다시 보낸 뒤에 사본에 들어간다. 먼저 넣으면 이 컴퓨터가 그 글을 보고 되돌리기를 거절한다.
+func TestOffline_그새_남이_고친_세션을_되돌리면_거절하지_않고_남의_글을_남긴다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(inSession("S", saving("되돌릴 사실", "")))
+	must(t, err)
+	_, err = s.beside("데스크톱").write(rewriting(was.Memory.ID, "남의 글"))
+	must(t, err)
+	s.now = s.now.Add(time.Second)
+	if out, err := s.write(mcpserver.Sending{Name: "memory_revert", Session: "S", Args: mcpserver.RevertIn{Session: "S"}}); err != nil || out.Unsent != "" {
+		t.Errorf("%+v %v", out, err)
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("목록에 남았다: %+v", got)
+	}
+	told := slices.ContainsFunc(s.notices(), func(n Notice) bool { return n.Kind == "kept_removed" })
+	if m := s.serverMemory(was.Memory.ID); m.State != memory.StateRemoved || !told || !s.inHistory(was.Memory.ID, "남의 글") {
+		t.Errorf("%+v, 알림 %+v", m, s.notices())
+	}
+}
