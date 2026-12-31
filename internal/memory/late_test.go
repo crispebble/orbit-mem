@@ -27,8 +27,6 @@ type lateKind struct {
 	silent bool
 	// saves는 고칠 기억을 대지 않는 쓰기(저장, 되돌리기)다.
 	saves bool
-	// alone은 갈라지면 합치지 않고 거절하는 쓰기다.
-	alone bool
 }
 
 type lateCase struct {
@@ -202,7 +200,7 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, nil, []UnlinkOf{{ID: b.ID}}, ai); return err }}
 	}},
-	{name: "restore", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "restore", setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("되살릴 기억", "첫 본문", ""))
 		body := "둘째 본문"
 		if err := updateBy(UpdateInput{ID: m.ID, Body: &body})(s); err != nil {
@@ -210,12 +208,12 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, err := s.RestoreVersion(m.ID, 1, ai); return err }}
 	}},
-	{name: "변경 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "변경 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		old, _ := savedAs(t, s, lateSave("되돌릴 주제의 옛 값", "본문", "포트"))
 		_, rep := savedAs(t, s, lateSave("되돌릴 주제의 새 값", "본문", "포트"))
 		return lateCase{victim: old.ID, run: func(s *Store) error { _, err := s.Revert(rep.ChangeID, ai); return err }}
 	}},
-	{name: "세션 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "세션 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		in := lateSave("세션의 첫 기억", "본문", "")
 		in.Session = "s-1"
 		m, _ := savedAs(t, s, in)
@@ -473,22 +471,17 @@ func TestLate_첫_시도_뒤_남이_뗀_연결을_다시_걸지_않는다(t *tes
 	}
 }
 
-// 바탕이 다른 쓰기는 종류마다 아무것도 남기지 않는다. 합쳐 적지 않는 종류(alone)는 결과(Mine)를 실었어도 같다.
+// 바탕이 다른 쓰기는 결과(Mine)를 싣지 않았으면 종류마다 아무것도 남기지 않는다. 실은 것은 합쳐 적는다(late_write_test.go).
 func TestLate_남이_고친_기억을_다루면_아무것도_적지_않고_unseen이다(t *testing.T) {
 	for _, k := range lateKinds {
-		for _, mine := range []bool{false, true} {
-			if mine && !k.alone {
-				continue
-			}
-			t.Run(fmt.Sprintf("%s/결과 %v", k.name, mine), func(t *testing.T) {
-				s, c := newTestStore(t)
-				kase := k.setup(t, s)
-				seen := seenNow(t, s)
-				c.t = c.t.Add(time.Hour)
-				kase.othersWrite(t, s)
-				unseenWritesNothing(t, s, c, seen, mine, kase.run)
-			})
-		}
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			kase := k.setup(t, s)
+			seen := seenNow(t, s)
+			c.t = c.t.Add(time.Hour)
+			kase.othersWrite(t, s)
+			unseenWritesNothing(t, s, c, seen, false, kase.run)
+		})
 	}
 }
 

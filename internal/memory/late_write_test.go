@@ -672,9 +672,6 @@ func TestLate_이어_고친_글은_앞의_표시를_대신하고_공통_글을_�
 // 어느 종류의 쓰기든 남이 고친 기억에 결과를 싣고 오면 거절하지 않고 한 번 적는다.
 func TestLate_결과를_싣고_오면_종류마다_합쳐_적고_다시_와도_그대로다(t *testing.T) {
 	for _, k := range lateKinds {
-		if k.alone {
-			continue
-		}
 		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)
 			kase := k.setup(t, s)
@@ -900,20 +897,18 @@ func TestLate_다시_저장한_글은_그보다_이른_치움에_치워지지_�
 	}, want: stateIs(oldID, StateRemoved, "")}.run)
 }
 
-// 결과를 싣지 않은 치움과, 갈라지면 합치지 않는 되돌리기는 다시 저장한 것을 묻지 않고 바탕만 견준다.
+// 결과를 싣지 않은 치움은 다시 저장한 것을 묻지 않고 바탕만 견준다. 되돌리기가 치우는 것도 같다.
 func TestLate_합치지_않는_치움은_바탕이_같으면_적용한다(t *testing.T) {
 	for name, run := range map[string]func(*Store) error{
-		"결과가 없는 치움": removal(oldID),
-		"저장의 되돌리기":  func(s *Store) error { _, err := s.Revert("l-1111"+oldID[len(oldID)-8:], ai); return err },
+		"결과가 없는 치움":       removal(oldID),
+		"결과가 없는 저장의 되돌리기": func(s *Store) error { _, err := s.Revert("l-1111"+oldID[len(oldID)-8:], ai); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, c := newTestStore(t)
 			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
 			w := goOffline(t, s, c, 1)
 			op := w.pcs[0].writes(h11, "", []string{oldID}, run)
-			if name == "결과가 없는 치움" {
-				op.late.Mine = nil
-			}
+			op.late.Mine = nil
 			c.t = w.left.Add(h12)
 			savedAs(t, s, fact("기억", "바탕", ""))
 			c.t = c.t.Add(24 * time.Hour)

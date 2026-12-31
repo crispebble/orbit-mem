@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -52,6 +53,7 @@ const (
 	splitReviewed  = "reviewed"  // 표시를 본 쪽이나 앱이 지금 글이 맞다고 했다
 	splitContinued = "continued" // 밀린 글을 이어 고친 글이 왔다
 	splitSame      = "same"      // 지금 글이 밀렸던 글과 같아졌다
+	splitReverted  = "reverted"  // 표시를 단 쓰기를 되돌렸다
 )
 
 // splitNote is the note of a mark: the version of the losing text, in the memory other_id or else memory_id, and the version
@@ -266,6 +268,19 @@ func closeSplitsOfTx(tx *sql.Tx, id, how string, now int64) error {
 func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
 	_, err := tx.Exec(`UPDATE audit_flags SET resolved_at=MAX(at,?), resolution=? WHERE kind=? AND id=? AND resolved_at=0`, now, how, FlagSplit, flag)
 	return err
+}
+
+// closeSplitsByTx closes the marks that the change of line e left (NoteSplits), for the undo of e: the text it kept out of the
+// current values is current again, or was put away by the undo itself. Left open, a mark would have a later merge bring back
+// what was undone.
+func closeSplitsByTx(tx *sql.Tx, e LedgerEntry, now int64) error {
+	ids, _ := e.Notes[NoteSplits].([]any)
+	for _, id := range ids {
+		if err := closeSplitTx(tx, fmt.Sprint(id), splitReverted, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // closeSaidSplitsTx closes the marks of m, a current memory, whose losing text is the one m has now: nothing is lost any more.

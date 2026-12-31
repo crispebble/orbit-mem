@@ -246,14 +246,15 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
 		return false, err
 	}
-	if err = fn(tx); err != nil && !(l.Mine != nil && errors.Is(err, ErrCoreFull)) {
+	if err = fn(tx); err != nil && !(l.Mine != nil && (errors.Is(err, ErrCoreFull) || errors.Is(err, ErrUnseen))) {
 		return false, err
 	}
-	// 쓴 쪽에서는 들어간 핵심이 여기서 가득 찼으면 핵심이 그 뒤에 바뀐 것이다: 거절하지 않고 갈라진 쓰기로 적는다.
-	coreFull := err != nil
+	// 쓴 쪽에서는 들어간 핵심이 여기서 가득 찼으면 핵심이 그 뒤에 바뀐 것이다: 거절하지 않고 갈라진 쓰기로 적는다. fn이 스스로
+	// ErrUnseen이라고 한 것(orUnseen)도 같다.
+	refused := err != nil
 	// fn이 건드린 것은 자리를 묻기 전에 본다: 본 적 없는 기억이면 자리가 나도 이대로는 적을 수 없다. then이 건드린 것은 자리를 물은 뒤에
 	// sameAsMine이 본다.
-	if coreFull {
+	if refused {
 		same, err = false, nil
 	} else if same, err = l.onlySeen(); err == nil && same {
 		if err = done(); err == nil {
@@ -271,6 +272,15 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	}
 	l.run = newLateRun(tx)
 	return false, nil
+}
+
+// orUnseen is err, a refusal of the store as it stands, for the write that asked: a late write that says what it left was not
+// refused where it was made, so the memories are not as its writer saw them (ErrUnseen) and it is merged.
+func (l *Late) orUnseen(err error) error {
+	if l != nil && l.Mine != nil && !l.First {
+		return ErrUnseen
+	}
+	return err
 }
 
 // onceTx is inTx that applies a late write once: when its op is recorded already nothing is written and fn does not run
@@ -564,13 +574,13 @@ func reviewPeriod(days int) int {
 	return days
 }
 
-// undoneReview is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
+// undoneReviewTx is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
 // unless someone confirmed the memory after e. Then that confirmation stands, with the period of m.
-func (l *Late) undoneReview(e LedgerEntry, cur, m Memory) (int64, error) {
-	if l == nil || lastConfirmed(m) == 0 {
+func undoneReviewTx(tx *sql.Tx, e LedgerEntry, cur, m Memory) (int64, error) {
+	if lastConfirmed(m) == 0 {
 		return m.ReviewAt, nil
 	}
-	_, left, _, err := reviewMoveOfTx(l.run.tx, e, m.ID)
+	_, left, _, err := reviewMoveOfTx(tx, e, m.ID)
 	if err != nil {
 		return 0, err
 	}
