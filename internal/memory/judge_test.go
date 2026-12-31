@@ -24,7 +24,7 @@ func judgeBase() Content {
 
 // standing is c as the server holds it, every bundle having taken its value at at.
 func standing(c Content, at int64) Standing {
-	return Standing{Content: c, TextAt: at, PlaceAt: at, StateAt: at, PinAt: at, ReviewAt: at, Version: 7}
+	return Standing{Content: c, TextAt: at, PlaceAt: at, StateAt: at, PinAt: at, CadenceAt: at, Version: 7}
 }
 
 func judged(change ...func(*Content)) Content {
@@ -120,7 +120,11 @@ func TestJudge_묶음마다_바꾼_쪽을_따르고_둘_다면_나중_것을_따
 						want = now
 					}
 					// 제목만 바꾼 내 것과 본문만 바꾼 남의 것은 한 묶음이라 섞이지 않는다.
-					got := Judge(judgeBase(), standing(now, at.theirs), edit(mine, at.mine))
+					server := standing(now, at.theirs)
+					if who == "아무도" || who == "나만" {
+						server.TextAt = judgeEarly // 남이 손대지 않은 글의 때는 바탕의 때다.
+					}
+					got := Judge(judgeBase(), server, edit(mine, at.mine))
 					sameJudged(t, got.Write, want)
 					isText := !SameText(mine, judgeBase())
 					theirText := !SameText(now, judgeBase())
@@ -152,6 +156,7 @@ func TestJudge_치우거나_대체한_쪽과_고친_쪽이_부딪치면_상태_�
 		base            []func(*Content)
 		theirs, mine    []func(*Content)
 		theirAt, mineAt int64
+		textAt          int64 // 0이면 theirAt
 		expired         bool
 		restates        bool
 		untrusted       bool
@@ -172,7 +177,7 @@ func TestJudge_치우거나_대체한_쪽과_고친_쪽이_부딪치면_상태_�
 		{name: "남이 치운 기억의 태그만 나중에 고치면 치워진 채다", theirs: []func(*Content){removed}, mine: []func(*Content){tags("a", "b")},
 			theirAt: judgeEarly, mineAt: judgeLate, want: []func(*Content){removed, tags("a", "b")}},
 		{name: "내가 치우고 남이 태그만 나중에 고치면 치운다", theirs: []func(*Content){tags("a", "b")}, mine: []func(*Content){removed},
-			theirAt: judgeLate, mineAt: judgeEarly, want: []func(*Content){removed, tags("a", "b")}},
+			theirAt: judgeLate, mineAt: judgeEarly, textAt: judgeEarly, want: []func(*Content){removed, tags("a", "b")}},
 		{name: "남이 대체한 옛 기억을 내가 나중에 고쳐도 대체된 채다", theirs: []func(*Content){superseded}, mine: []func(*Content){text("내 글")},
 			theirAt: judgeEarly, mineAt: judgeLate, want: []func(*Content){superseded}, keep: true},
 		{name: "내가 대체한 옛 기억을 남이 나중에 고쳐도 대체하고 남의 글을 표시한다", theirs: []func(*Content){text("남의 글")}, mine: []func(*Content){superseded},
@@ -210,7 +215,7 @@ func TestJudge_치우거나_대체한_쪽과_고친_쪽이_부딪치면_상태_�
 		{name: "둘 다 치우면 나중 쪽의 까닭", theirs: []func(*Content){removed, reason("남의 까닭")}, mine: []func(*Content){removed, reason("내 까닭")},
 			theirAt: judgeEarly, mineAt: judgeLate, want: []func(*Content){removed, reason("내 까닭")}},
 		{name: "나만 치우면 내 까닭", mine: []func(*Content){removed, reason("내 까닭")},
-			theirAt: judgeLate, mineAt: judgeEarly, want: []func(*Content){removed, reason("내 까닭")}},
+			theirAt: judgeLate, mineAt: judgeEarly, textAt: judgeEarly, want: []func(*Content){removed, reason("내 까닭")}},
 		{name: "치움이 밀리면 까닭도 남기지 않는다", theirs: []func(*Content){text("남의 글")}, mine: []func(*Content){removed, reason("내 까닭")},
 			theirAt: judgeLate, mineAt: judgeEarly, want: []func(*Content){text("남의 글")}},
 		{name: "남이 치운 기억의 태그를 고치면 남의 까닭", theirs: []func(*Content){removed, reason("남의 까닭")}, mine: []func(*Content){tags("a", "b")},
@@ -232,6 +237,9 @@ func TestJudge_치우거나_대체한_쪽과_고친_쪽이_부딪치면_상태_�
 			}
 			now := standing(apply(c.theirs), c.theirAt)
 			now.Expired = c.expired
+			if c.textAt != 0 {
+				now.TextAt = c.textAt
+			}
 			mine := apply(c.mine)
 			if c.name == "치워진 것을 내가 되살리면 되살아난다" {
 				state(StateCurrent, "")(&mine)
@@ -310,25 +318,33 @@ func TestJudge_별칭은_대소문자만_다르면_같은_것이다(t *testing.T
 	sameJudged(t, got.Write, judged(aliases("port", "Listen")))
 }
 
-func TestJudge_덮을_수_없는_출처의_글은_나중이어도_밀린다(t *testing.T) {
+func TestJudge_덮을_수_없는_출처의_쓰기는_서버의_값을_하나도_바꾸지_않는다(t *testing.T) {
+	everything := []func(*Content){text("내 글"), tags("a", "b"), state(StateRemoved, ""), reason("내 까닭"), due(20000), func(c *Content) {
+		c.Kind, c.Topic, c.Pinned, c.ReviewDays, c.ExpiresAt = KindRule, "mine", true, 7, 900
+		c.Aliases, c.Tools = []string{"mine"}, nil
+	}}
 	cases := []struct {
-		name  string
-		now   Content
-		lost  int
-		state string
+		name     string
+		now      Content
+		mine     Content
+		restates bool
+		keep     bool
 	}{
-		{"남이 안 고쳤어도", judgeBase(), 0, StateCurrent},
-		{"남이 먼저 고쳤어도", judged(text("남의 글")), 0, StateCurrent},
-		{"남이 치운 기억은 되살리지 않는다", judged(state(StateRemoved, "")), 0, StateRemoved},
+		{name: "남이 안 고쳤어도", now: judgeBase(), mine: judged(everything...), keep: true},
+		{name: "남이 먼저 고쳤어도", now: judged(text("남의 글")), mine: judged(everything...), keep: true},
+		{name: "남이 치운 기억은 고쳐도 되살리지 않는다", now: judged(state(StateRemoved, "")), mine: judged(text("내 글"), tags("a", "b")), keep: true},
+		{name: "남이 치운 기억은 다시 저장해도 되살리지 않는다", now: judged(state(StateRemoved, "")), mine: judgeBase(), restates: true},
+		{name: "글이 같으면 남길 글도 없다", now: judgeBase(), mine: judged(tags("a", "b"), due(20000))},
+		{name: "띄어쓰기만 다르면 남길 글도 없다", now: judgeBase(), mine: judged(text("포트\n8080"))},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := Judge(judgeBase(), standing(c.now, judgeEarly), untrusted(judged(text("내 글"), tags("a", "b")), judgeLate))
-			want := c.now
-			want.Tags = []string{"a", "b"}
-			sameJudged(t, got.Write, want)
-			if !got.KeepMine || got.LostTheirs != c.lost || got.Revives {
-				t.Errorf("KeepMine %v LostTheirs %d Revives %v", got.KeepMine, got.LostTheirs, got.Revives)
+			write := untrusted(c.mine, judgeLate)
+			write.Restates = c.restates
+			got := Judge(judgeBase(), standing(c.now, judgeEarly), write)
+			sameJudged(t, got.Write, c.now)
+			if got.KeepMine != c.keep || got.LostTheirs != 0 || got.Revives || got.Drop {
+				t.Errorf("KeepMine %v LostTheirs %d Revives %v Drop %v, want %v 0 false false", got.KeepMine, got.LostTheirs, got.Revives, got.Drop, c.keep)
 			}
 		})
 	}
@@ -493,4 +509,89 @@ func TestJudge_JSON으로_갔다_와도_판정이_같다(t *testing.T) {
 			sameJudged(t, Carry(back.Content, back.Content, roundTrip(b).Content), Carry(a.Content, a.Content, b.Content))
 		}
 	}
+}
+
+// 묶음마다 그 묶음의 때 하나만 내 것보다 이르게, 나머지 넷은 늦게 두고 그 반대로도 둔다. 다른 묶음의 때를 읽으면
+// 둘 가운데 하나가 어긋난다. 핵심(PinAt)은 참거짓이라 둘 다 바꿨으면 같은 값이어서 때를 읽지 않는다.
+func TestJudge_묶음마다_그_묶음이_바뀐_때와_견준다(t *testing.T) {
+	removed := state(StateRemoved, "")
+	cases := []struct {
+		name                  string
+		at                    func(*Standing) *int64
+		theirs, mine          func(*Content)
+		mineLater, theirLater func(*Content)
+	}{
+		{"글", func(s *Standing) *int64 { return &s.TextAt }, text("남의 글"), text("내 글"), text("내 글"), text("남의 글")},
+		{"치움과 글 고침", func(s *Standing) *int64 { return &s.TextAt }, text("남의 글"), removed,
+			func(c *Content) { c.Body, c.State = "남의 글", StateRemoved }, text("남의 글")},
+		{"자리", func(s *Standing) *int64 { return &s.PlaceAt }, func(c *Content) { c.Topic = "theirs" }, func(c *Content) { c.Topic = "mine" },
+			func(c *Content) { c.Topic = "mine" }, func(c *Content) { c.Topic = "theirs" }},
+		{"둘 다 상태", func(s *Standing) *int64 { return &s.StateAt }, state(StateSuperseded, "m-2"), removed,
+			removed, state(StateSuperseded, "m-2")},
+		{"되살리기", func(s *Standing) *int64 { return &s.StateAt }, removed, text("내 글"),
+			text("내 글"), func(c *Content) { c.State = StateRemoved }},
+		{"주기", func(s *Standing) *int64 { return &s.CadenceAt }, func(c *Content) { c.ReviewDays = 180 }, func(c *Content) { c.ReviewDays = 30 },
+			func(c *Content) { c.ReviewDays = 30 }, func(c *Content) { c.ReviewDays = 180 }},
+	}
+	for _, c := range cases {
+		for _, side := range []struct {
+			name        string
+			one, others int64
+			want        func(*Content)
+		}{
+			{"그 때만 이르면 내 것", judgeEarly, judgeLate, c.mineLater},
+			{"그 때만 늦으면 남의 것", judgeLate, judgeEarly, c.theirLater},
+		} {
+			t.Run(c.name+"/"+side.name, func(t *testing.T) {
+				now := standing(judged(c.theirs), side.others)
+				*c.at(&now) = side.one
+				got := Judge(judgeBase(), now, edit(judged(c.mine), judgeMid))
+				sameJudged(t, got.Write, judged(side.want))
+			})
+		}
+	}
+}
+
+func TestJudge_남이_글을_고치고_더_늦게_핵심에_올렸고_내가_그_사이에_글을_고치면_글은_내_것이고_핵심은_남의_것이다(t *testing.T) {
+	pinned := func(c *Content) { c.Pinned = true }
+	now := standing(judged(text("남의 글"), pinned), judgeEarly)
+	now.PinAt = judgeLate
+	got := Judge(judgeBase(), now, edit(judged(text("내 글")), judgeMid))
+	sameJudged(t, got.Write, judged(text("내 글"), pinned))
+}
+
+// 부르는 쪽처럼 서버의 지금을 이어 가며 두 도착 차례를 돌린다. TextAt은 글이 바뀌었거나 다시 저장된 때다.
+func TestJudge_나중에_다시_저장하거나_고친_글은_이른_치움이_뒤에_와도_치워지지_않는다(t *testing.T) {
+	removal := edit(judged(state(StateRemoved, "")), judgeMid)
+	resave := edit(judgeBase(), judgeLate)
+	resave.Restates = true
+	base := standing(judgeBase(), judgeEarly)
+
+	t.Run("치움이 먼저 도착", func(t *testing.T) {
+		after := base
+		after.Content = Judge(judgeBase(), after, removal).Write
+		after.StateAt = removal.At
+		sameJudged(t, Judge(judgeBase(), after, resave).Write, judgeBase())
+	})
+	t.Run("다시 저장이 먼저 도착", func(t *testing.T) {
+		after := base
+		after.Content = Judge(judgeBase(), after, resave).Write
+		after.TextAt = resave.At
+		sameJudged(t, Judge(judgeBase(), after, removal).Write, judgeBase())
+	})
+	t.Run("남이 글을 고쳤다 되돌린 뒤", func(t *testing.T) {
+		after := base
+		after.TextAt = judgeLate
+		sameJudged(t, Judge(judgeBase(), after, removal).Write, judgeBase())
+	})
+	t.Run("같은 때에 남이 글을 고쳤으면 치우지 않는다", func(t *testing.T) {
+		after := standing(judged(text("남의 글")), judgeEarly)
+		after.TextAt = removal.At
+		sameJudged(t, Judge(judgeBase(), after, removal).Write, judged(text("남의 글")))
+	})
+	t.Run("같은 때이고 글이 바탕 그대로면 치운다", func(t *testing.T) {
+		after := base
+		after.TextAt = removal.At
+		sameJudged(t, Judge(judgeBase(), after, removal).Write, removal.Content)
+	})
 }

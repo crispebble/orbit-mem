@@ -33,11 +33,21 @@ type Content struct {
 	StaleReason string `json:"staleReason,omitempty"`
 }
 
-// Standing is the memory as the server holds it now, with the time (Unix ms) each bundle took the value it has.
+// Standing is the memory as the server holds it now, with the times (Unix ms) the caller works out from its history.
 // The sets have no time: both sides' changes to them are kept.
 type Standing struct {
 	Content
-	TextAt, PlaceAt, StateAt, PinAt, ReviewAt int64
+	// TextAt is when the title and body took the value they have, or when the memory was last saved again with the
+	// same text, whichever is later.
+	TextAt int64
+	// PlaceAt and StateAt are when the place and the state took the value they have.
+	PlaceAt, StateAt int64
+	// PinAt is when the pin took the value it has. Judge does not read it: two sides that both changed a pin
+	// changed it to the same value.
+	PinAt int64
+	// CadenceAt is when the review period, the retention or the expiry last changed. It is not when the review date
+	// was moved.
+	CadenceAt int64
 	// Version is the version of the memory now, which Verdict.LostTheirs names.
 	Version int
 	// Expired says the memory was put away by its days running out, not by a writer. Such a memory is not
@@ -55,8 +65,8 @@ type Verdict struct {
 	// LostTheirs is the version whose text the server's side changed and the current value does not say: Write
 	// holds another text, or the writer replaced this memory with a new one. 0 when there is none.
 	LostTheirs int
-	// Drop says the write confirmed a text that is not the memory's text any more, and changed no text itself: the
-	// confirmation is left out.
+	// Drop says the write confirmed a text that is not the memory's text any more, and changed no text itself. Only
+	// the confirmation is left out: the rest of the write is in Write.
 	Drop bool
 	// Revives says the server's memory was superseded or removed and Write makes it current again.
 	Revives bool
@@ -77,15 +87,19 @@ type Edit struct {
 	// removed memory even when the text is the one the writer saw, and it is not an edit of the text: a text the
 	// server's side changed stays.
 	Restates bool
-	// MayOverwrite is what the write rules say of the write's source: false makes a text that differs from the
-	// server's lose whatever its time, and brings nothing back.
+	// MayOverwrite is what the write rules say of the write's source. False changes none of the server's values,
+	// whatever the time of the write.
 	MayOverwrite bool
 }
 
 // Judge decides what a memory holds after mine, a write made on base, reaches a server that holds now.
 //
+// A write that may not overwrite leaves every value as the server holds it; Verdict.KeepMine says whether it had a
+// text of its own to keep.
+//
 // A bundle one side alone changed takes that side's value. A bundle both changed takes the later one, the server's
-// at the same time; the sets take both sides' additions and removals. A memory replaced by a new one stays
+// at the same time; the sets take both sides' additions and removals. A removal gives way to a text the server's
+// side changed at the same time or later, and to a later save of the same text. A memory replaced by a new one stays
 // replaced. A memory the server removed comes back by a later edit of the title or the body, a later save or
 // restore (Edit.Restates) or the writer's own later change of its state; one removed by its days running out comes
 // back only by the last of these.
@@ -95,6 +109,10 @@ type Edit struct {
 func Judge(base Content, now Standing, edit Edit) Verdict {
 	mine := edit.Content
 	mineText, theirsText := !SameText(mine, base), !SameText(now.Content, base)
+	// 믿을 수 없는 출처의 고침은 저장소가 통째로 거절한다(updateTx). 여기서도 어느 값도 바꾸지 않는다.
+	if !edit.MayOverwrite {
+		return Verdict{Write: cloneSets(now.Content), KeepMine: mineText && !SameText(now.Content, mine)}
+	}
 	mineMoved, theirsMoved := stateBundle(mine) != stateBundle(base), stateBundle(now.Content) != stateBundle(base)
 
 	// stateFrom은 상태를 정한 쪽이다. 치운 까닭은 그쪽의 것을 따라간다.
@@ -105,15 +123,18 @@ func Judge(base Content, now Standing, edit Edit) Verdict {
 			stateFrom = mine
 		}
 	case mineMoved:
-		// 내가 치운 뒤에(또는 같은 때에) 남이 글을 고쳤으면 치움이 밀린다. 대체는 때를 따지지 않는다.
-		if !(mine.State == StateRemoved && theirsText && edit.At <= now.TextAt) {
+		// 내가 치운 뒤에 남이 글을 고쳤거나 같은 글로 다시 저장했으면 치움이 밀린다. 대체는 때를 따지지 않는다.
+		// 같은 때는 남이 글을 고친 것만 치움을 이긴다. 글이 바탕 그대로면 쓴 때가 바탕의 고친 때와 같을 뿐
+		// 아무도 쓰지 않은 것이다.
+		overruled := edit.At < now.TextAt || theirsText && edit.At == now.TextAt
+		if !(mine.State == StateRemoved && overruled) {
 			stateFrom = mine
 		}
 	case theirsMoved:
 		// 새 기억이 대체한 것(superseded)은 옛 글을 나중에 고쳐도 되살리지 않는다. 옛 글의 오타 고침이 새로 정한
 		// 값을 밀어내면 안 된다. 현재값으로 보고 쓴 것만 되살린다.
 		revived = now.State == StateRemoved && !now.Expired && mine.State == StateCurrent && (mineText || edit.Restates) &&
-			edit.MayOverwrite && edit.At > now.StateAt
+			edit.At > now.StateAt
 	}
 	state := stateBundle(stateFrom)
 	if revived {
@@ -130,7 +151,7 @@ func Judge(base Content, now Standing, edit Edit) Verdict {
 	putAway := theirsMoved && state == stateBundle(now.Content) && now.State != StateCurrent
 	takeMine := false
 	switch {
-	case putAway || !edit.MayOverwrite:
+	case putAway:
 	case !mineText:
 		// 뜻은 같고 띄어쓰기만 고친 것은, 남이 글에 손대지 않았을 때만 적용한다.
 		takeMine = now.Title == base.Title && now.Body == base.Body
@@ -145,8 +166,12 @@ func Judge(base Content, now Standing, edit Edit) Verdict {
 
 	place := threeWay(placeBundle(base), placeBundle(now.Content), placeBundle(mine), edit.At > now.PlaceAt)
 	out.Kind, out.Scope, out.Project, out.Topic = place.kind, place.scope, place.project, place.topic
-	out.Pinned = threeWay(base.Pinned, now.Pinned, mine.Pinned, edit.At > now.PinAt)
-	cadence := threeWay(cadenceBundle(base), cadenceBundle(now.Content), cadenceBundle(mine), edit.At > now.ReviewAt)
+	// 참거짓은 둘 다 바꿨으면 같은 값이라 때를 견줄 것이 없다.
+	out.Pinned = now.Pinned
+	if mine.Pinned != base.Pinned {
+		out.Pinned = mine.Pinned
+	}
+	cadence := threeWay(cadenceBundle(base), cadenceBundle(now.Content), cadenceBundle(mine), edit.At > now.CadenceAt)
 	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
 
 	// 확인은 확인한 글이 남는 글일 때만 센다. 둘 다 확인했으면 재검토일은 뒤로 가지 않는다.
@@ -190,9 +215,10 @@ func SameText(a, b Content) bool {
 	return BodyKey(a.Title) == BodyKey(b.Title) && BodyKey(a.Body) == BodyKey(b.Body)
 }
 
-// Carry puts on seen what changed from before to after, and nothing else: it moves the result of a write run on a
-// newer copy of a memory (before to after) onto what the writer saw when writing (seen). A changed bundle takes
-// after's value; a set takes the additions and removals. The arguments are not changed and the result shares no
+// Carry puts on seen the bundles that changed from before to after: it moves the result of a write run on a newer
+// copy of a memory (before to after) onto what the writer saw when writing (seen). A changed bundle moves whole, so
+// the other values of that bundle come from after too, even those the write did not change; a set takes only the
+// additions and removals. The arguments are not changed and the result shares no
 // slice with them.
 func Carry(seen, before, after Content) Content {
 	out := seen
@@ -218,6 +244,11 @@ func Carry(seen, before, after Content) Content {
 	out.Aliases = onto(seen.Aliases, before.Aliases, after.Aliases, MaxAliases, Normalize)
 	out.Tools = onto(seen.Tools, before.Tools, after.Tools, maxTools, exactKey)
 	return out
+}
+
+func cloneSets(c Content) Content {
+	c.Tags, c.Aliases, c.Tools = slices.Clone(c.Tags), slices.Clone(c.Aliases), slices.Clone(c.Tools)
+	return c
 }
 
 type stateValues struct{ state, by string }
