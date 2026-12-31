@@ -594,7 +594,7 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 
 // settleSaveTx does what the save in of memory id does beside it, in its transaction (changeThenTx): it closes the marks of
 // the memories the save replaced, settles the conflict pairs its user's words chose a side of, and marks the memories it goes
-// against. A step a rule refuses is left out (besideTx).
+// against. A step a rule refuses is left out, but for one a late write has no room for (besideTx).
 func (s *Store) settleSaveTx(tx *sql.Tx, in SaveInput, id string, rep *SaveReport) error {
 	for _, old := range rep.Superseded {
 		if err := s.closeFlagsTx(tx, old, StateSuperseded); err != nil {

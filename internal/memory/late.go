@@ -187,7 +187,8 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	if err := fn(tx); err != nil {
 		return false, err
 	}
-	// 자리를 묻기 전에 한 번 본다: 본 적 없는 기억을 건드렸으면 자리가 나도 이대로는 적을 수 없다.
+	// fn이 건드린 것은 자리를 묻기 전에 본다: 본 적 없는 기억이면 자리가 나도 이대로는 적을 수 없다. then이 건드린 것은 자리를 물은 뒤에
+	// sameAsMine이 본다.
 	if same, err = l.onlySeen(); err == nil && same {
 		if err = done(); err == nil {
 			err = then(tx)

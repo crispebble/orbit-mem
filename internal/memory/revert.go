@@ -387,6 +387,9 @@ type noRoom struct{ error }
 // besideTx runs fn, one thing a write does beside what was asked for, in the write's transaction. When a rule refuses it
 // (refused), it alone is undone and done is false: the write goes on without it. Any other error is one of the whole write.
 // Room is asked for it on its own, or instead[0] in its place.
+//
+// 늦은 쓰기에서는 자리의 거절도 쓰기 전체의 오류고, Room이 준 그대로 올린다: 그것만 빼고 적으면 보낸 쪽의 결과(Late.Mine)와 어긋나
+// 까닭을 알 수 없는 ErrUnseen이 되고, op가 남아 자리가 난 뒤에도 빠진 것을 적을 길이 없다.
 func (s *Store) besideTx(tx *sql.Tx, fn func() error, instead ...func(used int64) error) (done bool, err error) {
 	if _, err := tx.Exec(`SAVEPOINT beside`); err != nil {
 		return false, err
@@ -407,6 +410,9 @@ func (s *Store) besideTx(tx *sql.Tx, fn func() error, instead ...func(used int64
 	forget := s.late(tx).mark()
 	if err = fn(); err == nil {
 		err = check()
+	}
+	if full, ok := errors.AsType[noRoom](err); ok && s.late(tx) != nil {
+		return false, full.error
 	}
 	if err != nil && !refused(err) {
 		return false, err

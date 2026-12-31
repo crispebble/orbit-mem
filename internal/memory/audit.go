@@ -996,13 +996,14 @@ type quotePair struct {
 	closed             bool
 }
 
-// quotePairsTx are the pairs the user's words on memory id are about: the open ones of either side.
+// quotePairsTx are the pairs the user's words on memory id are about: the open ones of either side, in the order they were
+// marked. The order gives the ledger lines of their replacements their ids in a late write (OpLine).
 //
 // 옛 값 유지로 닫힌 쌍(사용자 말로 유지, 감사 목록에서 닫음)도 읽는다: 그 새 쪽에 나중에 사용자 말이 붙으면 마음을 바꾼 것이라 새 쪽이
 // 이긴다.
 func quotePairsTx(q querier, id string) ([]quotePair, error) {
 	rows, err := q.Query(`SELECT id, memory_id, other_id, resolved_at FROM audit_flags WHERE kind=? AND
-		((resolved_at=0 AND (memory_id=? OR other_id=?)) OR (resolved_at>0 AND resolution IN (?,?) AND memory_id=?))`,
+		((resolved_at=0 AND (memory_id=? OR other_id=?)) OR (resolved_at>0 AND resolution IN (?,?) AND memory_id=?)) ORDER BY rowid`,
 		FlagConflict, id, id, resolutionKeepOld, resolutionDismissed, id)
 	if err != nil {
 		return nil, err

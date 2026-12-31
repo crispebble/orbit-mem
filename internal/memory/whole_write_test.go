@@ -4,6 +4,7 @@ package memory
 // 딸린 일은 규칙이 막으면 그것만 빠지고, DB가 실패하면 저장까지 되돌린다.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -249,8 +250,42 @@ func TestLate_딸린_일의_원장_줄과_표시에도_정해진_id와_때가_�
 	}
 }
 
-// 막혀서 되돌린 대체는 원장의 차례에서도 빠져야 한다: 아니면 다음 줄의 id가 다른 DB와 달라진다.
-func TestLate_막힌_쌍은_다음_줄의_id를_밀지_않는다(t *testing.T) {
+// 규칙이 막아 되돌린 걸음은 원장의 차례에서도 빠져야 한다: 아니면 다음 줄의 id가 다른 DB와 달라진다.
+func TestLate_막힌_걸음은_다음_줄의_id를_밀지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	neu, old := openPair(t, s)
+	second, _ := savedAs(t, s, lateSave("다른 옛 값", "본문", "다른 주제"))
+	l := &Late{Op: lateOp, Seen: seenNow(t, s)}
+	err := asLate(s, l, c.t, c.t, func(s *Store) error {
+		return s.changeThenTx(func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
+			replace := func(id string, end error) error {
+				done, err := s.besideTx(tx, func() error {
+					if _, err := s.supersedeChangeTx(tx, id, neu.ID, "까닭", ai); err != nil {
+						return err
+					}
+					return end
+				})
+				if done != (end == nil) {
+					t.Errorf("%s: %v %v", id, done, err)
+				}
+				return err
+			}
+			return cmp.Or(replace(old.ID, ErrUntrusted), replace(second.ID, nil))
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := s.LedgerEntry(lateOp); err != nil || !slices.Contains(e.Targets, second.ID) {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if o := mustGet(t, s, old.ID); o.State != StateCurrent || slices.Contains(l.Touched, old.ID) {
+		t.Fatalf("막힌 걸음의 기억 %s, 건드린 것 %v", o.State, l.Touched)
+	}
+}
+
+// 쌍이 둘 이상이면 표시한 차례가 원장 줄의 id를 정한다. DB가 정하지 않은 차례는 버전과 통계에 따라 달라질 수 있어 일부러 뒤집는다.
+func TestLate_쌍은_표시한_차례로_풀린다(t *testing.T) {
 	s, c := newTestStore(t)
 	neu, old := openPair(t, s)
 	lesson := lateSave("같은 주제의 옛 교훈", "본문", neu.Topic)
@@ -259,20 +294,68 @@ func TestLate_막힌_쌍은_다음_줄의_id를_밀지_않는다(t *testing.T) {
 	if _, err := s.FlagConflict(neu.ID, second.ID, "", ai); err != nil {
 		t.Fatal(err)
 	}
-	var asked []int64
-	s.Room = refuseNth(2, &asked)
-	l := &Late{Op: lateOp, Seen: seenNow(t, s)}
-	if err := asLate(s, l, c.t, c.t, saveBy(quoteAgain(neu))); err != nil {
+	if _, err := s.DB().Exec(`PRAGMA reverse_unordered_selects=ON`); err != nil {
 		t.Fatal(err)
 	}
-	if e, err := s.LedgerEntry(OpLine(lateOp, "2")); err != nil || !slices.Contains(e.Targets, second.ID) {
-		t.Fatalf("%+v %v", e, err)
+	if err := asLate(s, &Late{Op: lateOp, Seen: seenNow(t, s)}, c.t, c.t, saveBy(quoteAgain(neu))); err != nil {
+		t.Fatal(err)
 	}
-	if n := countRows(t, s, "ledger WHERE notes LIKE '%"+lateOp+"%'"); n != 1 {
-		t.Fatalf("notes.op가 있는 줄 %d", n)
+	for n, id := range map[string]string{"2": old.ID, "3": second.ID} {
+		if e, err := s.LedgerEntry(OpLine(lateOp, n)); err != nil || !slices.Contains(e.Targets, id) {
+			t.Errorf("%s째 줄 %v %v, 바랐던 것 %s", n, e.Targets, err, id)
+		}
 	}
-	if o := mustGet(t, s, old.ID); o.State != StateCurrent || slices.Contains(l.Touched, old.ID) {
-		t.Fatalf("막힌 쌍의 옛 쪽 %s, 건드린 것 %v", o.State, l.Touched)
+}
+
+// 딸린 일만 빼고 적으면 보낸 쪽의 결과와 어긋나 까닭을 모르는 unseen이 되거나, 자리가 나도 그 일이 다시 오지 않는다. 자리 오류로
+// 답하면 같은 op로 다시 보내 본 대로 모두 적힌다.
+func TestLate_딸린_일의_자리가_모자라면_아무것도_남기지_않고_자리_오류로_답한다(t *testing.T) {
+	marks := func(neu Memory) SaveInput {
+		in := lateSave("또 어긋나는 사실", "본문", "")
+		in.ConflictsWith = []string{neu.ID}
+		return in
+	}
+	for name, c := range map[string]struct {
+		run  func(neu Memory) func(*Store) error
+		done func(t *testing.T, s *Store, neu, old Memory)
+	}{
+		"저장의 대체": {func(neu Memory) func(*Store) error { return saveBy(quoteAgain(neu)) }, settledFor},
+		"고침의 대체": {func(neu Memory) func(*Store) error { return updateBy(quoteEdit(neu)) }, settledFor},
+		"표시": {func(neu Memory) func(*Store) error { return saveBy(marks(neu)) }, func(t *testing.T, s *Store, neu, _ Memory) {
+			if _, _, ok := flagOf(t, s, "m-0a1b2c3d4e5f", neu.ID); !ok {
+				t.Fatal("표시가 없다")
+			}
+		}},
+	} {
+		for _, mine := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/결과 %v", name, mine), func(t *testing.T) {
+				s, clk := newTestStore(t)
+				neu, old := openPair(t, s)
+				run := c.run(neu)
+				l := &Late{Op: lateOp, Memory: "m-0a1b2c3d4e5f", Seen: seenNow(t, s)}
+				if mine {
+					first := &Late{Op: lateOp, Memory: l.Memory, First: true}
+					if err := asLate(copyOf(t, s, clk), first, clk.t, clk.t, run); err != nil {
+						t.Fatal(err)
+					}
+					l.Mine = first.Mine
+				}
+				before := dumpOf(t, s, lateTables...)
+				for range 2 {
+					var asked []int64
+					s.Room = refuseNth(2, &asked)
+					if err := asLate(s, l, clk.t, clk.t, run); err != errNoRoom || l.Outcome != "" {
+						t.Fatalf("%q %v", l.Outcome, err)
+					}
+					sameDump(t, before, dumpOf(t, s, lateTables...))
+				}
+				s.Room = nil
+				if err := asLate(s, l, clk.t, clk.t, run); err != nil || l.Outcome != LateApplied {
+					t.Fatalf("자리가 난 뒤: %q %v", l.Outcome, err)
+				}
+				c.done(t, s, neu, old)
+			})
+		}
 	}
 }
 
