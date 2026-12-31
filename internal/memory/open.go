@@ -89,7 +89,8 @@ func openKept(path string, o sqlitedb.Options) (*Store, SchemaInfo, error) {
 // OpenAhead opens a file that shows writes not sent yet: ahead is a copy of replica with those writes run on it. The
 // memories are read from ahead; the state of sessions (bundles, marks, delegations, what a viewer was told, StateMeta)
 // is read and written in replica, so ahead may be thrown away and made again at any time. Both are opened as OpenRead
-// does. When either cannot be opened nothing is left open and the error is that one's. The SchemaInfo is the worse of
+// does. The changes to tell (ChangesFor, CoreChangesSince, CoreChangesAcross) are read from replica alone, which holds
+// only what the server has; what a session itself touched (TouchedBySession) is read from ahead. When either cannot be opened nothing is left open and the error is that one's. The SchemaInfo is the worse of
 // the two: newer before older before empty before ok.
 func OpenAhead(replica, ahead string) (*Store, SchemaInfo, error) {
 	state, stateInfo, err := OpenRead(replica)
@@ -119,14 +120,17 @@ func (s *Store) stateDB() *sql.DB {
 	return s.db
 }
 
-// stateTx는 세션 상태를 적는 inTx다. 연결이 하나인 저장소에서는 inTx 그대로다. 미리 본 파일에서는 사본의
-// 트랜잭션이고, 기억을 쓰지 않으니 기억 지킴과 용량 확인을 켜지 않은 저장소로 돈다.
-func (s *Store) stateTx(fn func(tx *sql.Tx) error) error {
+// replica는 서버가 가진 것과 세션 상태를 읽고 쓰는 저장소다. 연결이 하나면 s 그대로다. 미리 본 파일에서는 사본의
+// 연결만 가진 저장소라, 기억 지킴과 용량 확인이 없다.
+func (s *Store) replica() *Store {
 	if s.state == nil {
-		return s.inTx(fn)
+		return s
 	}
-	return (&Store{db: s.state, Now: s.Now}).inTx(fn)
+	return &Store{db: s.state, Now: s.Now}
 }
+
+// stateTx는 세션 상태를 적는 inTx다.
+func (s *Store) stateTx(fn func(tx *sql.Tx) error) error { return s.replica().inTx(fn) }
 
 // StateMeta reads a setting kept beside the state of sessions: in the replica of a store OpenAhead opened, else where
 // Meta reads. Empty when there is none.

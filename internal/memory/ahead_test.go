@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -165,27 +166,82 @@ func TestOpenAhead_하나라도_열지_못하면_오류고_나쁜_쪽의_상태�
 			t.Errorf("%s: %v %+v %v", name, s, info, err)
 		}
 	}
-	setVersion := func(path string, v int) {
-		t.Helper()
-		db, err := sql.Open("sqlite", path)
-		if err != nil {
+}
+
+// setState는 path의 DB를 state로 보이게 만든다.
+func setState(t *testing.T, path string, state SchemaState) {
+	testtier.Heavy(t, "SQLite")
+	t.Helper()
+	if state == SchemaEmpty {
+		for _, p := range []string{path, path + "-wal", path + "-shm"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		defer db.Close()
-		if _, err := db.Exec(`UPDATE meta SET value=? WHERE key=?`, fmt.Sprint(v), metaSchemaVersion); err != nil {
-			t.Fatal(err)
-		}
+		return
 	}
-	for name, path := range map[string]string{"사본이 새 버전": w.replica, "미리 본 파일이 새 버전": w.ahead} {
-		setVersion(path, SchemaVersion+1)
-		s, info, err := OpenAhead(w.replica, w.ahead)
-		if err != nil || info.State != SchemaNewer || info.DB != SchemaVersion+1 {
-			t.Errorf("%s: %+v %v", name, info, err)
-		}
-		if s != nil {
+	v := map[SchemaState]int{SchemaOK: SchemaVersion, SchemaOlder: SchemaVersion - 1, SchemaNewer: SchemaVersion + 1}[state]
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE meta SET value=? WHERE key=?`, fmt.Sprint(v), metaSchemaVersion); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenAhead_두_파일의_스키마_상태_가운데_나쁜_쪽을_준다(t *testing.T) {
+	for _, c := range []struct{ replica, ahead, want SchemaState }{
+		{SchemaNewer, SchemaOK, SchemaNewer}, {SchemaOK, SchemaNewer, SchemaNewer},
+		{SchemaOlder, SchemaOK, SchemaOlder}, {SchemaOK, SchemaOlder, SchemaOlder},
+		{SchemaEmpty, SchemaOK, SchemaEmpty}, {SchemaOK, SchemaEmpty, SchemaEmpty},
+		{SchemaNewer, SchemaOlder, SchemaNewer}, {SchemaOlder, SchemaNewer, SchemaNewer},
+		{SchemaOlder, SchemaEmpty, SchemaOlder}, {SchemaEmpty, SchemaOlder, SchemaOlder},
+		{SchemaNewer, SchemaEmpty, SchemaNewer}, {SchemaEmpty, SchemaNewer, SchemaNewer},
+	} {
+		t.Run(string(c.replica)+"+"+string(c.ahead), func(t *testing.T) {
+			w := newAheadWorld(t)
+			w.receive()
+			w.pend()
+			setState(t, w.replica, c.replica)
+			setState(t, w.ahead, c.ahead)
+			s, info, err := OpenAhead(w.replica, w.ahead)
+			if err != nil || info.State != c.want {
+				t.Fatalf("%+v %v, 바라는 상태 %s", info, err, c.want)
+			}
 			s.Close()
-		}
-		setVersion(path, SchemaVersion)
+		})
+	}
+}
+
+// SQLite는 마지막 연결이 닫힐 때 -wal 파일을 지운다. 남아 있으면 사본의 연결이 닫히지 않은 것이다.
+func TestOpenAhead_미리_본_파일을_열지_못하면_사본의_연결을_남기지_않는다(t *testing.T) {
+	w := newAheadWorld(t)
+	w.receive()
+	held := func() bool {
+		_, err := os.Stat(w.replica + "-wal")
+		return err == nil
+	}
+	s, _, err := OpenRead(w.replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held() {
+		t.Fatal("연 동안에 -wal이 없어 이 방법으로는 볼 수 없다")
+	}
+	s.Close()
+	if held() {
+		t.Fatal("닫은 뒤에 -wal이 남아 이 방법으로는 볼 수 없다")
+	}
+	if _, _, err := OpenAhead(w.replica, filepath.Join(filepath.Dir(w.replica), "none.db")); err == nil {
+		t.Fatal("없는 파일을 열었다")
+	}
+	if held() {
+		t.Error("사본의 연결이 남았다")
 	}
 }
 
@@ -502,6 +558,190 @@ func TestChanges_서버의_변경을_말할_때_미리_본_고침을_섞지_않�
 	want := []string{"edit 서버에서 고친 핵심"}
 	if got := changeTitles(t, s, "claude", "s"); !slices.Equal(got, want) {
 		t.Fatalf("바뀐 것: %v", got)
+	}
+}
+
+// sameChanges는 미리 본 저장소가 알리는 「바뀐 것」이 사본이 알리는 것과 같은지 본다.
+func sameChanges(t *testing.T, w *aheadWorld, viewer string) ChangesView {
+	t.Helper()
+	replica := w.open(w.replica)
+	defer replica.Close()
+	want, err := replica.ChangesFor(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.view().ChangesFor(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("미리 본 저장소 %+v\n사본 %+v", got, want)
+	}
+	return got
+}
+
+// aiFact는 AI가 추론해 저장한 사실이고, sameQuoted는 같은 글을 사용자의 말과 함께 다시 저장하는 것이다.
+func aiFact(who Who) SaveInput {
+	return SaveInput{Kind: KindFact, Title: "빌드는 컨테이너에서 한다", Body: "본문", Scope: ScopeGlobal,
+		Source: Source{Kind: SourceSession, Ref: "s"}, Who: who}
+}
+
+func sameQuoted(who Who) SaveInput {
+	in := aiFact(who)
+	in.Source = Source{Kind: SourceQuote, Excerpt: "빌드는 컨테이너에서 해"}
+	return in
+}
+
+func (w *aheadWorld) serverDoes(writes ...func(*Store) error) {
+	w.t.Helper()
+	for _, write := range writes {
+		w.c.t = w.c.t.Add(1e9)
+		if err := write(w.server); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func (w *aheadWorld) seen(viewer string) {
+	w.t.Helper()
+	head, err := w.server.LedgerHead()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.receive()
+	r := w.open(w.replica)
+	defer r.Close()
+	if err := r.SetChangeSeen(viewer, ChangeSeen{Row: head}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// 안 보낸 되돌리기가 사용자 말 출처를 떼어도, 서버의 기억은 사용자 말을 가진 채라 그 고침을 알린다.
+func TestChanges_안_보낸_쓰기가_사용자_말을_떼어도_서버의_줄을_알린다(t *testing.T) {
+	w := newAheadWorld(t)
+	var m Memory
+	w.serverDoes(func(s *Store) error {
+		var err error
+		m, _, err = s.SaveWith(aiFact(theirWho))
+		return err
+	}, saveBy(sameQuoted(theirWho)))
+	quote := lastLedger(t, w.server)
+	w.seen("claude")
+	w.serverDoes(retitle(m.ID, "빌드는 늘 컨테이너에서 한다", theirWho))
+	w.receive()
+	w.pend(func(s *Store) error { _, err := s.Revert(quote, mineWho); return err })
+	got := sameChanges(t, w, "claude")
+	if len(got.Lines) != 1 || got.Lines[0].Title != "빌드는 늘 컨테이너에서 한다" {
+		t.Fatalf("바뀐 것: %+v", got)
+	}
+}
+
+// 반대로 안 보낸 저장이 사용자 말을 더해도, 서버에 사용자 말이 없는 기억의 고침은 알리지 않는다.
+func TestChanges_안_보낸_쓰기가_사용자_말을_더해도_알리지_않을_줄은_알리지_않는다(t *testing.T) {
+	w := newAheadWorld(t)
+	var m Memory
+	w.serverDoes(func(s *Store) error {
+		var err error
+		m, _, err = s.SaveWith(aiFact(theirWho))
+		return err
+	})
+	w.seen("claude")
+	w.serverDoes(retitle(m.ID, "빌드는 늘 컨테이너에서 한다", theirWho))
+	w.receive()
+	again := sameQuoted(mineWho)
+	again.Title = "빌드는 늘 컨테이너에서 한다"
+	w.pend(saveBy(again))
+	if got, err := w.view().Get(m.ID); err != nil || !hasUserWords(got) {
+		t.Fatalf("안 보낸 저장이 사용자 말을 더하지 않았다: %+v %v", got, err)
+	}
+	if got := sameChanges(t, w, "claude"); len(got.Lines) != 0 {
+		t.Fatalf("알리지 않을 줄: %+v", got)
+	}
+}
+
+// 세션의 묶음은 낡은 미리 본 파일의 기억으로 만들었으므로, 사본에 온 뒤의 줄은 아직 못 본 것이다.
+func TestChanges_미리_본_파일이_사본보다_낡으면_그_뒤의_서버_줄을_한_번_말한다(t *testing.T) {
+	w := newAheadWorld(t)
+	core := quoteSave(t, w.server, "서버의 핵심", "")
+	if _, _, err := w.server.SetPin(core.ID, true, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	w.receive()
+	w.pend(coreRule("기다리는 규칙", mineWho))
+	copied, err := w.server.LedgerHead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.serverDoes(retitle(core.ID, "서버에서 고친 핵심", theirWho))
+	w.receive()
+	s := w.view()
+	head, err := s.LedgerHead()
+	if err != nil || head != copied {
+		t.Fatalf("원장 끝: %d, 복사한 때 %d %v", head, copied, err)
+	}
+	if row, err := s.LedgerRowBefore(w.c.t.UnixMilli() - 1); err != nil || row != copied {
+		t.Fatalf("때로 찾은 자리: %d, 복사한 때 %d %v", row, copied, err)
+	}
+	if err := s.SaveSessionBundleAt("claude", "s", "묶음", []string{core.ID}, head); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := s.CoreChangesSince("claude", "s", nil)
+	if err != nil || len(lines) != 1 || lines[0].Title != "서버에서 고친 핵심" {
+		t.Fatalf("요청 훅: %+v %v", lines, err)
+	}
+	if again, err := s.CoreChangesSince("claude", "s", map[string]bool{lines[0].ChangeID: true}); err != nil || len(again) != 0 {
+		t.Fatalf("두 번 말한다: %+v %v", again, err)
+	}
+}
+
+func TestChanges_다른_컴퓨터가_치운_기억은_안_보낸_고침이_있어도_서버의_제목으로_말한다(t *testing.T) {
+	w := newAheadWorld(t)
+	core := quoteSave(t, w.server, "서버의 핵심", "")
+	if _, _, err := w.server.SetPin(core.ID, true, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	head, err := w.server.LedgerHead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.serverDoes(remove(core.ID, theirWho))
+	w.receive()
+	w.pend(retitle(core.ID, "아직 보내지 않은 제목", mineWho))
+	s := w.view()
+	if err := s.SaveSessionBundleAt("claude", "s", "묶음", nil, head); err != nil {
+		t.Fatal(err)
+	}
+	if got := changeTitles(t, s, "claude", "s"); !slices.Equal(got, []string{"remove 서버의 핵심"}) {
+		t.Fatalf("바뀐 것: %v", got)
+	}
+}
+
+// 이 컴퓨터에서 공간으로 옮긴 기억은 곁의 저장소에서 읽는다. 곁이 미리 본 저장소여도 서버의 모습으로 말한다.
+func TestChanges_곁의_저장소가_미리_본_것이면_그_사본에서_읽는다(t *testing.T) {
+	w := newAheadWorld(t)
+	core := quoteSave(t, w.server, "서버의 핵심", "")
+	if _, _, err := w.server.SetPin(core.ID, true, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	from := w.c.t.UnixMilli() + 1
+	w.serverDoes(retitle(core.ID, "옮기기 전에 고친 핵심", theirWho))
+	w.receive()
+	localPath := filepath.Join(t.TempDir(), "local.db")
+	if _, err := w.server.DB().Exec(`VACUUM INTO ?`, localPath); err != nil {
+		t.Fatal(err)
+	}
+	local := w.open(localPath)
+	if _, err := local.DB().Exec(`DELETE FROM memories WHERE id=?`, core.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.pend(retitle(core.ID, "아직 보내지 않은 제목", mineWho))
+	beside := []*Store{w.view()}
+	lines, err := local.CoreChangesAcross("claude", "s", from, nil, beside...)
+	if err != nil || len(lines) != 1 || lines[0].Title != "옮기기 전에 고친 핵심" {
+		t.Fatalf("바뀐 것: %+v %v", lines, err)
+	}
+	if m, err := beside[0].Get(core.ID); err != nil || m.Title != "아직 보내지 않은 제목" {
+		t.Errorf("부른 쪽의 곁 저장소가 바뀌었다: %q %v", m.Title, err)
 	}
 }
 
