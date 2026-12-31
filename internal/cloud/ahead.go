@@ -51,14 +51,17 @@ func (a ahead) at() memory.Position { return memory.Position{Epoch: a.Epoch, Seq
 // after it.
 const unfinished = -1
 
-const (
-	// aheadWait is how long a write waits for another process that makes the file.
-	aheadWait = 1500 * time.Millisecond
-	// aheadTries is how often making the file begins again because the replica or the list moved meanwhile.
-	aheadTries = 3
-)
+// aheadWait is how long a write waits for another process that makes the file, and how long it may take to make it (tests
+// change it).
+var aheadWait = 1500 * time.Millisecond
 
-const stopMaking stop = "making" // the next file is made and ahead.json does not name it yet
+// aheadTries is how often making the file begins again because the replica or the list moved meanwhile.
+const aheadTries = 3
+
+const (
+	stopMaking stop = "making" // the next file is made and ahead.json does not name it yet
+	stopRan    stop = "ran"    // the write is run on the file and is no line yet
+)
 
 var (
 	errMoved   = errors.New("the replica or the list changed meanwhile")
@@ -427,8 +430,7 @@ func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int6
 	if err != nil {
 		return err
 	}
-	st.Late = &memory.Late{Op: q.Op}
-	_, _, there, err := st.Applied()
+	there, err := applied(st, q.Op)
 	if err = errors.Join(err, st.Close()); err != nil || there { // 받기가 이미 가져온 줄이다
 		return err
 	}
@@ -730,47 +732,65 @@ func (s sender) fillInTime(ctx context.Context, w *WaitingList, q Queued) (Queue
 // addAhead runs the call in on the file as this device's own and puts it in the list with what it saw and left. The error is a
 // refusal of the tools or of the list, with nothing kept; errNoAhead wraps why the file cannot be made or written.
 func (s sender) addAhead(ctx context.Context, w *WaitingList, a Account, in mcpserver.Sending) (Added, error) {
-	no := func(err error) (Added, error) {
-		return Added{}, i18n.Errorf("cloud.err.unreachable_why", errNoAhead, err)
-	}
 	unlock, err := s.holdAhead(aheadWait)
 	if err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
 	}
 	defer unlock()
 	now, err := s.upToDate(ctx, w, a.Device)
 	if err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
 	}
 	path := filepath.Join(string(s.Dir), now.File)
 	st, _, err := memory.OpenRead(path)
 	if err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
 	}
 	q, _, err := s.lineOf(a, in, st, now.at())
 	st.Close()
 	if err != nil {
 		return Added{}, err
 	}
-	r, err := s.runOn(path)
-	if err != nil {
-		return no(err)
+	if was, err := s.takes(w, q); err != nil || was.Existing { // 줄이 못 될 쓰기는 돌리지 않는다
+		return was, err
 	}
 	// 돌린 것이 줄이 되기 전에 꺼지면 이 파일에는 어느 줄에도 없는 쓰기가 남는다: 다음에 새로 만들게 먼저 적어 둔다.
 	open := now
 	open.Rev = unfinished
 	if err := s.writeJSON(s.aheadPath(), open); err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
+	}
+	added, err := s.runAndAdd(w, path, q)
+	if err != nil || added.Existing {
+		s.takeOff(ctx, w, now, q)
+		return added, err
+	}
+	if added.Rev == now.Rev+1 { // 아니면 그사이 목록이 바뀌었다
+		now.Rev = added.Rev
+		_ = s.writeJSON(s.aheadPath(), now) // 적지 못하면 다음에 새로 만든다
+	}
+	return added, nil
+}
+
+// noAhead is errNoAhead for why.
+func noAhead(why error) error {
+	return i18n.Errorf("cloud.err.unreachable_why", errNoAhead, why)
+}
+
+// runAndAdd is addAhead of q on the file at path. After an error the write may be in the file.
+func (s sender) runAndAdd(w *WaitingList, path string, q Queued) (Added, error) {
+	r, err := s.runOn(path)
+	if err != nil {
+		return Added{}, noAhead(err)
 	}
 	answer, l, touches, err := r.first(q)
-	if why := refusedBy(err); why != nil { // 도구가 거절한 쓰기는 파일에 아무것도 남기지 않는다
-		_ = s.writeJSON(s.aheadPath(), now)
+	if why := refusedBy(err); why != nil {
 		return Added{}, why
 	} else if err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
 	}
 	if q.Seen, err = s.serverTimes(l.Seen); err != nil {
-		return no(err)
+		return Added{}, noAhead(err)
 	}
 	q.Mine, q.Undoes, q.Answer = l.Mine, l.Undone, answer
 	q.Touches = append(q.Touches, touches...)
@@ -779,18 +799,48 @@ func (s sender) addAhead(ctx context.Context, w *WaitingList, a Account, in mcps
 	if into := answerMemory(answer); q.Memory != "" && into != "" {
 		q.Subject = into
 	}
-	added, err := s.add(w, q)
-	if err != nil || added.Existing { // 줄이 되지 못한 쓰기가 읽히지 않게 한다
-		remake, cancel := context.WithTimeout(context.WithoutCancel(ctx), aheadWait)
-		defer cancel()
-		_, _, _ = s.make(remake, w, a.Device)
-		return added, err
+	s.pause(stopRan)
+	return s.add(w, q)
+}
+
+// takeOff has the file that now names not read with the write q in it, which was run on it and became no line: its caller was told
+// that it is not saved. The caller holds ahead.lock.
+//
+// 새로 만들지도 못하면 ahead.json을 지운다. 그동안 앞의 줄들이 보이지 않지만 목록에는 있고, 다음 받기나 쓰기가 다시 만든다.
+func (s sender) takeOff(ctx context.Context, w *WaitingList, now ahead, q Queued) {
+	st, _, err := memory.OpenRead(filepath.Join(string(s.Dir), now.File))
+	if err == nil {
+		there, aerr := applied(st, q.Op)
+		if err = errors.Join(aerr, st.Close()); err == nil && !there { // 거절되거나 실패한 쓰기는 파일에 아무것도 남기지 않는다
+			_ = s.writeJSON(s.aheadPath(), now)
+			return
+		}
 	}
-	if added.Rev == now.Rev+1 { // 아니면 그사이 목록이 바뀌었다
-		now.Rev = added.Rev
-		_ = s.writeJSON(s.aheadPath(), now) // 적지 못하면 다음에 새로 만든다
+	remake, cancel := context.WithTimeout(context.WithoutCancel(ctx), aheadWait)
+	defer cancel()
+	if _, _, err := s.make(remake, w, q.Device); err != nil {
+		_ = os.Remove(s.aheadPath())
 	}
-	return added, nil
+}
+
+// applied says whether st holds the write op.
+func applied(st *memory.Store, op string) (bool, error) {
+	defer func(was *memory.Late) { st.Late = was }(st.Late)
+	st.Late = &memory.Late{Op: op}
+	_, _, there, err := st.Applied()
+	return there, err
+}
+
+// takes is what add would say of q now, without adding it: the line of its key, or why there is no room for it.
+func (s sender) takes(w *WaitingList, q Queued) (Added, error) {
+	size, err := bodySize(q)
+	if err != nil {
+		return Added{}, err
+	}
+	if size > cloudapi.MaxBody {
+		return Added{}, tooBig(q)
+	}
+	return w.Takes(q)
 }
 
 // add is WaitingList.Add of q with its size.

@@ -266,30 +266,15 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 	}
 	q.State = StateWaiting
 	var out Added
-	err := w.write(func(tx *sql.Tx) error {
+	err := w.write(func(tx *sql.Tx) (err error) {
 		if err := w.prune(tx); err != nil {
 			return err
 		}
 		// 찾기와 넣기 사이에 다른 프로세스가 같은 키를 넣었을 수 있어 같은 트랜잭션에서 다시 본다.
-		was, ok, err := w.byHash(tx, q.Device, q.KeyHash, q.ArgsHash)
-		if err != nil {
-			return err
-		}
-		if ok {
-			out.Line, out.Existing = was, true
-			out.Rev, err = readRev(tx)
+		if out, err = w.takes(tx, q); err != nil || out.Existing {
 			return err
 		}
 		seen, mine := column(q.Seen), column(q.Mine)
-		var n, size int
-		err = tx.QueryRow(`SELECT count(*), ifnull(sum(ifnull(length(CAST(request AS BLOB)),0)+ifnull(length(CAST(seen AS BLOB)),0)
-			+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE state=?`, StateWaiting).Scan(&n, &size)
-		if err != nil {
-			return err
-		}
-		if n >= MaxWaiting || size+len(q.Request)+len(seen.String)+len(mine.String) > MaxWaitingBytes {
-			return ErrWaitingFull
-		}
 		res, err := tx.Exec(`INSERT INTO writes (subject, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine,
 			splits, undoes, touches, key_hash, args_hash, state, answer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			text(q.Subject), q.Op, text(q.Memory), q.Device, q.Kind, text(string(q.Request)), q.Person, q.MadeAt, q.At.Epoch, q.At.Seq, seen, mine,
@@ -308,6 +293,33 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 		return Added{}, err
 	}
 	return out, nil
+}
+
+// Takes is what Add would say of q now, without adding it: the line of its key, ErrWaitingFull or
+// memory.ErrIdempotencyConflict. It does not look at the size of the request.
+func (w *WaitingList) Takes(q Queued) (Added, error) {
+	if q.Key != "" {
+		q.KeyHash = keyHash(q.Key)
+	}
+	return w.takes(w.db, q)
+}
+
+func (w *WaitingList) takes(on querier, q Queued) (out Added, err error) {
+	was, ok, err := w.byHash(on, q.Device, q.KeyHash, q.ArgsHash)
+	if err != nil {
+		return Added{}, err
+	}
+	if ok {
+		rev, err := readRev(on)
+		return Added{Line: was, Existing: true, Rev: rev}, err
+	}
+	var n, size int
+	err = on.QueryRow(`SELECT count(*), ifnull(sum(ifnull(length(CAST(request AS BLOB)),0)+ifnull(length(CAST(seen AS BLOB)),0)
+		+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE state=?`, StateWaiting).Scan(&n, &size)
+	if err == nil && (n >= MaxWaiting || size+len(q.Request)+len(column(q.Seen).String)+len(column(q.Mine).String) > MaxWaitingBytes) {
+		err = ErrWaitingFull
+	}
+	return Added{}, err
 }
 
 // Get is the line of the number seq.

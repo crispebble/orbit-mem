@@ -38,6 +38,15 @@ type testList struct {
 	now time.Time
 }
 
+// fillWaiting gives the list n waiting lines at once. They are no tool's, so none of them is run ahead.
+func fillWaiting(t *testing.T, w *WaitingList, device string, n int) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	_, err := w.db.Exec(`INSERT INTO writes (op, device, kind, request, state) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+		SELECT printf('l-%012x', i), ?, ?, '{}', ? FROM n`, n, device, KindLearn, StateWaiting)
+	must(t, err)
+}
+
 func waitingList(t *testing.T) *testList {
 	t.Helper()
 	testtier.Heavy(t, "SQLite")
@@ -941,9 +950,8 @@ func TestWaiting_처음_바탕은_바꾸지_못하고_같은_자리에서만_더
 
 func TestWaiting_1000건을_넘으면_넣지_않고_앞의_것은_그대로다(t *testing.T) {
 	l := waitingList(t)
-	for i := range MaxWaiting {
-		l.add(t, update(fmt.Sprintf("l-%012d", i), memA))
-	}
+	fillWaiting(t, l.WaitingList, "d-1", MaxWaiting-1)
+	l.add(t, update("l-eeeeeeeeeeee", memA))
 	if _, err := l.Add(update("l-ffffffffffff", memB), 10); !errors.Is(err, ErrWaitingFull) {
 		t.Errorf("1001번째: %v", err)
 	}

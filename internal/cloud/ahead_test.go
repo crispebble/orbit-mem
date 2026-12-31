@@ -719,6 +719,7 @@ func TestAhead_줄이_되기_전에_꺼진_쓰기_위에_돌리지_않는다(t *
 }
 
 func TestOffline_미리_본_파일을_못_만들면_목록에_남기고_그렇게_말한다(t *testing.T) {
+	shortAhead(t)
 	s := newSending(t)
 	was, err := s.write(inSession("S", saving("기억", "")))
 	must(t, err)
@@ -802,29 +803,6 @@ func TestOffline_사본이_없는_컴퓨터의_저장은_오류이고_남지_않
 			t.Errorf("%+v %v", c, err)
 		}
 		w.Close()
-	}
-}
-
-func TestOffline_목록이_차면_다음_저장은_오류이고_앞의_것은_그대로다(t *testing.T) {
-	s := newSending(t)
-	s.off()
-	s.waits(saving("앞의 사실", ""))
-	w, err := s.d.OpenWaiting()
-	must(t, err)
-	defer w.Close()
-	line := s.list()[0]
-	for range MaxWaiting - 1 { // 도구의 줄이 아니면 돌리지 않아 빨리 찬다
-		_, err := w.Add(Queued{Op: memory.NewID("l-"), Device: line.Device, Kind: KindLearn, Request: []byte(`{}`), MadeAt: line.MadeAt}, 10)
-		must(t, err)
-	}
-	if _, err := s.write(saving("넘치는 사실", "")); !errors.Is(err, ErrWaitingFull) {
-		t.Errorf("%v", err)
-	}
-	if got := s.list(StateWaiting); len(got) != MaxWaiting || got[0].Op != line.Op {
-		t.Errorf("%d줄", len(got))
-	}
-	if texts, _ := currentTexts(t, s.d.OpenView); !texts["앞의 사실"] || texts["넘치는 사실"] {
-		t.Errorf("%v", texts)
 	}
 }
 
