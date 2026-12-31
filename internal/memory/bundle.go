@@ -9,7 +9,7 @@ import (
 // SaveSessionBundle keeps the first session-start context made for a session.
 // Later calls for the same session keep the first one, so the context stays
 // the same for the whole session and the host's prompt cache holds. Only
-// ReplaceSessionBundleAt changes it, when a memory in it stopped being current.
+// ReplaceSessionBundleAt and SwapSessionBundleAt change it, when a memory in it stopped being current.
 func (s *Store) SaveSessionBundle(host, session, text string, ids []string) error {
 	return s.SaveSessionBundleAt(host, session, text, ids, -1)
 }
@@ -76,39 +76,53 @@ func (s *Store) PruneSessionState(days int) error {
 // bundle kept is another hook's, made at its own row. It says whether it replaced; only a failed write is an
 // error.
 func (s *Store) ReplaceSessionBundleAt(host, session, text string, ids, dropped []string, row int64) (bool, error) {
-	if session == "" || len(dropped) == 0 {
+	if len(dropped) == 0 {
+		return false, nil
+	}
+	gone, _ := json.Marshal(nonNil(dropped))
+	// 옛 묶음 글을 비교하는 대신 뺀 id가 아직 있는지를 본다: 같은 옛 묶음을 읽은 두 훅이 만든 글은 같으므로, 먼저 들어간
+	// 쪽이 그 id를 이미 뺐다면 뒤엣것은 덮을 까닭이 없다.
+	return s.putBundle(host, session, text, ids, dropped, row,
+		`NOT EXISTS (SELECT 1 FROM json_each(?) d WHERE d.value NOT IN (SELECT value FROM json_each(session_bundles.memory_ids)))`, string(gone))
+}
+
+// SwapSessionBundleAt is ReplaceSessionBundleAt of a bundle that still holds exactly the ids was, which may also
+// only add memories: the two bundles of a session are made anew together, and one that had none of a memory gets it
+// when it moved there.
+func (s *Store) SwapSessionBundleAt(host, session string, was []string, text string, ids, dropped []string, row int64) (bool, error) {
+	old, _ := json.Marshal(nonNil(was))
+	return s.putBundle(host, session, text, ids, dropped, row, `memory_ids=?`, string(old))
+}
+
+// putBundle puts text and ids in the place of a session's bundle when cond holds of it.
+func (s *Store) putBundle(host, session, text string, ids, dropped []string, row int64, cond, arg string) (bool, error) {
+	if session == "" {
 		return false, nil
 	}
 	newIDs, _ := json.Marshal(nonNil(ids))
-	gone, _ := json.Marshal(nonNil(dropped))
-	tx, err := s.db.Begin() // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	// 옛 묶음 글을 비교하는 대신 뺀 id가 아직 있는지를 본다: 같은 옛 묶음을 읽은 두 훅이 만든 글은 같으므로, 먼저 들어간
-	// 쪽이 그 id를 이미 뺐다면 뒤엣것은 덮을 까닭이 없다.
-	res, err := tx.Exec(`UPDATE session_bundles SET text=?, memory_ids=? WHERE host=? AND session=?
-		AND NOT EXISTS (SELECT 1 FROM json_each(?) d WHERE d.value NOT IN (SELECT value FROM json_each(session_bundles.memory_ids)))`,
-		text, string(newIDs), host, session, string(gone))
-	if err != nil {
-		return false, err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err
-	}
-	now := s.nowMs()
-	for _, id := range dropped {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, id, MarkBundle, now); err != nil {
-			return false, err
+	done := false
+	err := s.inTx(func(tx *sql.Tx) error { // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
+		res, err := tx.Exec(`UPDATE session_bundles SET text=?, memory_ids=? WHERE host=? AND session=? AND `+cond,
+			text, string(newIDs), host, session, arg)
+		if err != nil {
+			return err
 		}
-	}
-	if row >= 0 {
-		if err := markLedgerRowTx(tx, host, session, row, now); err != nil {
-			return false, err
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
 		}
-	}
-	return true, tx.Commit()
+		done = true
+		now := s.nowMs()
+		for _, id := range dropped {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, id, MarkBundle, now); err != nil {
+				return err
+			}
+		}
+		if row < 0 {
+			return nil
+		}
+		return markLedgerRowTx(tx, host, session, row, now)
+	})
+	return done && err == nil, err
 }
 
 // NotCurrent lists, in the order given, the ids that do not show as a current value now (Of): stale, rejected,

@@ -210,9 +210,21 @@ func (s *Store) SessionBundleAt(host, session string) int64 {
 // such version at or before at. A memory already current by then is not one, however often it was saved again
 // or edited.
 func (s *Store) ConfirmedSince(at int64) (map[string]int64, error) {
+	return s.confirmedSince(at, "")
+}
+
+// ConfirmedNotBroughtSince is ConfirmedSince without the memories that were only brought in: created by at, with no
+// version here at or before it. A replica holds such a memory when the server took it from a computer after at
+// (ImportWith keeps the time it was created and makes a new version).
+func (s *Store) ConfirmedNotBroughtSince(at int64) (map[string]int64, error) {
+	return s.confirmedSince(at, ` AND (EXISTS (SELECT 1 FROM memory_versions b WHERE b.memory_id=v.memory_id AND b.at<=?)
+		OR EXISTS (SELECT 1 FROM memories m WHERE m.id=v.memory_id AND m.created_at>?))`, at, at)
+}
+
+func (s *Store) confirmedSince(at int64, cond string, args ...any) (map[string]int64, error) {
 	rows, err := s.db.Query(`SELECT memory_id, MIN(at) FROM memory_versions v WHERE at>? AND `+snapshotCurrentSQL("v")+`
-		AND NOT EXISTS (SELECT 1 FROM memory_versions p WHERE p.memory_id=v.memory_id AND p.at<=? AND `+snapshotCurrentSQL("p")+`)
-		GROUP BY memory_id`, at, at)
+		AND NOT EXISTS (SELECT 1 FROM memory_versions p WHERE p.memory_id=v.memory_id AND p.at<=? AND `+snapshotCurrentSQL("p")+`)`+cond+`
+		GROUP BY memory_id`, append([]any{at, at}, args...)...)
 	if err != nil {
 		return nil, err
 	}

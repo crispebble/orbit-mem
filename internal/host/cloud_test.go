@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/host"
@@ -153,5 +154,91 @@ func TestCloud_사본을_읽지_못하면_로컬만_회상한다(t *testing.T) {
 		if !slices.Contains(got.MemoryIDs, a.ID) {
 			t.Errorf("%s: %+v", filepath.Base(db), got)
 		}
+	}
+}
+
+// 옮긴 핵심은 사본을 읽지 못하는 때에 이어 열어도 빠지지 않는다.
+func TestCloud_사본을_읽지_못하면_옮긴_핵심이_든_묶음을_그대로_준다(t *testing.T) {
+	e := newEnv(t)
+	local, replica := e.store(), e.withCloud()
+	moved := rule("배포 점검은 두 사람이 한다", "배포 점검")
+	a := save(t, local, moved)
+	if _, err := local.Pin(a.ID, memory.Who{}); err != nil {
+		t.Fatal(err)
+	}
+	ad := e.adapter("s-1")
+	start := ad.recall(host.OpContext, nil)
+	if !slices.Contains(start.MemoryIDs, a.ID) {
+		t.Fatalf("시작:\n%s", start.Text)
+	}
+	list, err := local.Export(memory.StateCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range list {
+		if _, err := replica.ImportWith(m, "올리기", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := local.MoveOut([]string{a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Wait()
+	e.svc = host.New(host.Setup{DB: e.db, LocalFiles: true, Cloud: func() (host.Cloud, bool) {
+		return host.Cloud{DB: filepath.Join(t.TempDir(), "none.db")}, true
+	}})
+	t.Cleanup(e.svc.Wait)
+	if again := e.adapter("s-1").recall(host.OpContext, map[string]any{"source": "resume"}); again.Text != start.Text {
+		t.Fatalf("이어 열기:\n%q\n원래:\n%q", again.Text, start.Text)
+	}
+}
+
+// 이어 열 때 묶음을 다시 만들어도 그 전에 이 세션이 저장한 기억은 새 기억이 아니다.
+func TestCloud_묶음을_다시_만든_뒤에도_자기_저장은_새_기억이_아니다(t *testing.T) {
+	for _, mode := range []string{"연결 없음", "올리지 않음", "올림"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			local := e.store()
+			lapsing := local
+			var replica *memory.Store
+			if mode != "연결 없음" {
+				replica = e.withCloud()
+				lapsing = replica
+			}
+			core := save(t, lapsing, rule("커밋은 영어로 쓴다", "커밋"))
+			if _, err := lapsing.Pin(core.ID, memory.Who{}); err != nil {
+				t.Fatal(err)
+			}
+			ad := e.adapter("s-1")
+			ad.recall(host.OpContext, nil)
+			time.Sleep(5 * time.Millisecond)
+			in := rule("회의록은 그날 올린다", "회의록")
+			in.Session, in.Who = "s-1", memory.Who{Actor: memory.ActorAI, Channel: memory.ChannelConversation, Session: "s-1", UserQuote: in.Title}
+			in.Source = memory.Source{Kind: memory.SourceQuote, Excerpt: in.Title}
+			mine := save(t, local, in)
+			if mode == "올림" {
+				list, err := local.Export(memory.StateCurrent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range list {
+					if _, err := replica.ImportWith(m, "올리기", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := local.MoveOut([]string{mine.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := lapsing.SetState(core.ID, memory.StateRemoved, "치움"); err != nil {
+				t.Fatal(err)
+			}
+			ad.recall(host.OpContext, map[string]any{"source": "resume"})
+			got := ad.recall(host.OpRecall, map[string]any{"prompt": "ㅇㅇ"})
+			e.svc.Wait()
+			if strings.Contains(got.Text, mine.ID) {
+				t.Fatalf("%s", got.Text)
+			}
+		})
 	}
 }
