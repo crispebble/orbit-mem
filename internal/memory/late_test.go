@@ -1500,7 +1500,8 @@ func TestLate_한_연결의_쓰기는_전송이_늦어도_앞_쓰기보다_뒤�
 		"이미 뒤인 때는 그대로다":         {mine, 9 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(8 * time.Second)},
 		"다른 기억의 앞 쓰기는 상관없다":     {mine, 3 * time.Second, 3 * time.Second, about("m-000000000009"), ms(time.Second)},
 		"다른 연결의 앞 쓰기는 상관없다":     {other, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
-		"서버의 시계가 뒤로 갔다":         {mine, time.Second, time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
+		"서버의 시계가 뒤로 갔다":         {mine, time.Second, time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"앞 쓰기와 같은 밀리초에 왔다":      {mine, 2 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
 		"바탕의 고친 때가 서버의 지금보다 뒤다": {mine, 3 * time.Second, 3 * time.Second, seenAt(ms(time.Hour)), ms(3 * time.Second)},
 		"바탕의 고친 때를 모른다":         {other, 3 * time.Second, 3 * time.Second, seenAt(0), ms(time.Second)},
 	} {
@@ -1509,12 +1510,6 @@ func TestLate_한_연결의_쓰기는_전송이_늦어도_앞_쓰기보다_뒤�
 		if err != nil || got != x.want {
 			t.Errorf("%s: %d %v, 바랐던 것 %d", name, got-ms(0), err, x.want-ms(0))
 		}
-	}
-	// 앞 쓰기와 같은 밀리초에 온 것: 지금을 넘지 않으면서 뒤이려면 시계가 넘어가기를 기다린다.
-	at := []time.Time{start.Add(2 * time.Second), start.Add(2*time.Second + time.Millisecond)}
-	s.Now = func() time.Time { now := at[0]; at = append(at[1:], at[len(at)-1]); return now }
-	if got, err := s.LateAt(mine.Connection, ms(2*time.Second), about("m-0a1b2c3d4e5f")); err != nil || got != ms(2*time.Second)+1 {
-		t.Errorf("같은 밀리초: %d %v", got-ms(0), err)
 	}
 }
 

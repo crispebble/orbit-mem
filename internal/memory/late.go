@@ -145,8 +145,8 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 // store's clock now, held to what the server knows itself. It is after every change connection has made here to a memory
 // of l (its Seen, Mine and Memory): a computer sends its writes to one memory in the order it made them, but the time each
 // takes to arrive is counted into its MadeAt, so a slow one would else be later than the one after it, which would lose to
-// it. And it is never after now, whatever the computer says it saw. sent is when the computer sent l, on the clock of
-// l.Made.
+// it. Whatever the computer says it saw, it is after now only by what that takes: when the server's clock went back since
+// the change before, or has not moved. sent is when the computer sent l, on the clock of l.Made.
 //
 // 앞 쓰기를 원장에서 읽고 나서 l을 적기까지는 한 트랜잭션이 아니다. 컴퓨터는 앞의 것에 답을 받은 다음에야 같은 기억의 다음 것을 보낸다.
 func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
@@ -165,11 +165,7 @@ func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
 		last = max(last, e.madeAt())
 	}
 	now := s.nowMs()
-	if now == last { // 같은 때면 먼저 온 것이 이긴다: 지금을 넘지 않으면서 뒤이려면 시계가 넘어가야 한다
-		time.Sleep(time.Millisecond)
-		now = s.nowMs()
-	}
-	return min(max(MadeAt(now, sent, l.Made, l.Seen), last+1), now), nil
+	return max(min(MadeAt(now, sent, l.Made, l.Seen), now), last+1), nil // 같은 때면 먼저 온 것이 이기므로 하나 더한다
 }
 
 // ValidOp tells whether op has the form of Late.Op.

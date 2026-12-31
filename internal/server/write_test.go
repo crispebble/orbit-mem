@@ -384,8 +384,13 @@ func TestWrite_한_연결의_쓰기는_전송이_늦어도_보낸_차례대로�
 			},
 			func(c *computer, id string) cloudapi.WriteIn { return c.make("memory_update", removal(id)) }, "새 글", memory.StateRemoved},
 	} {
-		for _, step := range []time.Duration{0, time.Millisecond} { // 뒤의 것이 닿기까지
-			t.Run(fmt.Sprint(name, step), func(t *testing.T) {
+		for when, y := range map[string]struct{ wait, step time.Duration }{ // 보내기까지, 앞의 것이 닿고 뒤의 것이 닿기까지
+			"한 시간 뒤 같은 밀리초에": {time.Hour, 0},
+			"한 시간 뒤 잇달아":     {time.Hour, time.Millisecond},
+			"바로 같은 밀리초에":     {0, 0},
+			"서버의 시계가 뒤로 간 뒤": {0, -5 * time.Second},
+		} {
+			t.Run(name+" "+when, func(t *testing.T) {
 				w := newWeb(t)
 				c := w.computer("하영")
 				id, _ := w.save(c.token, "규칙", "주제")
@@ -397,14 +402,10 @@ func TestWrite_한_연결의_쓰기는_전송이_늦어도_보낸_차례대로�
 				}
 				w.later(100 * time.Millisecond)
 				second := x.second(c, id)
-				w.later(time.Hour)
+				w.later(y.wait)
 				c.send(first, 2*time.Second)
-				if step == 0 { // 같은 밀리초에 닿았다: 서버의 시계는 그동안에도 간다
-					at := w.clock.t
-					start := time.Now()
-					w.server.spaces.now = func() time.Time { return at.Add(time.Since(start)) }
-				}
-				out := c.send(second, step)
+				before := w.memory(c.user, id).UpdatedAt
+				out := c.send(second, y.step)
 				if out.Outcome != memory.LateApplied {
 					t.Errorf("답 %q %+v", out.Outcome, out.Error)
 				}
@@ -412,8 +413,11 @@ func TestWrite_한_연결의_쓰기는_전송이_늦어도_보낸_차례대로�
 				if m.Body != x.body || m.State != x.state {
 					t.Errorf("현재값 %q %s, 바랐던 것 %q %s", m.Body, m.State, x.body, x.state)
 				}
-				if now := w.server.spaces.now; now == nil && m.UpdatedAt > w.clock.t.UnixMilli() || now != nil && m.UpdatedAt > now().UnixMilli() {
-					t.Errorf("고친 때 %d가 지금보다 뒤다", m.UpdatedAt)
+				if m.UpdatedAt <= before || m.UpdatedAt > max(w.clock.t.UnixMilli(), before+1) {
+					t.Errorf("고친 때 %d, 앞 쓰기 %d, 지금 %d", m.UpdatedAt, before, w.clock.t.UnixMilli())
+				}
+				if e := w.lines(c.user); !slices.ContainsFunc(e, func(e memory.LedgerEntry) bool { return e.ID == second.Op && e.At == w.clock.t.UnixMilli() }) {
+					t.Error("원장의 때가 서버의 지금이 아니다")
 				}
 			})
 		}

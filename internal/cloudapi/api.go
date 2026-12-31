@@ -138,7 +138,8 @@ type WriteIn struct {
 	// Memory is the id the memory gets when the write makes one: "m-" and 12 hex digits. Empty is an id the server makes.
 	Memory string `json:"memory,omitempty"`
 	// MadeAt is when the write was made and SentAt when this request was sent, both on the clock of the device (Unix ms),
-	// which may be wrong: the server counts the time between them back from its own now.
+	// which may be wrong: the server counts the time between them back from its own now. A write is always later than the
+	// one the device sent before it to the same memory, even when the server's clock went back in between.
 	MadeAt int64 `json:"madeAt"`
 	SentAt int64 `json:"sentAt"`
 	// Seen is each memory of the write, by id, as the device had it when the write was made. It stays the same however often
