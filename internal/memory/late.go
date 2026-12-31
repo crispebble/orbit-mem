@@ -82,7 +82,8 @@ const (
 )
 
 // LateNote is one thing a late write could not do as asked: Kind is forgotten (the memory was deleted for good, so that part
-// was left out), core_full (it was not pinned) or kept_removed (the memory stays put away, with a text only its history has),
+// was left out), core_full (it was not pinned), kept_removed (the memory stays put away, with a text only its history has) or
+// kept_said (a revert left in place a memory it would have taken back, because others gave its text a source of their own),
 // and Memory the id of the memory. It never holds the text of one.
 type LateNote struct {
 	Kind   string `json:"kind"`

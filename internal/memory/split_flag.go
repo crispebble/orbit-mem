@@ -96,11 +96,24 @@ func (m splitMark) standsTx(tx *sql.Tx) (bool, error) {
 	return false, nil
 }
 
-const openSplitSQL = `kind='` + FlagSplit + `' AND resolved_at=0 AND EXISTS (SELECT 1 FROM memories m WHERE m.id=memory_id AND m.state='` + StateCurrent + `')`
+const (
+	splitSQL     = `kind='` + FlagSplit + `' AND EXISTS (SELECT 1 FROM memories m WHERE m.id=memory_id AND m.state='` + StateCurrent + `')`
+	openSplitSQL = splitSQL + ` AND resolved_at=0`
+)
 
 // openSplitsTx are the open marks that cond picks (SQL that begins with AND), newest first.
 func openSplitsTx(q querier, cond string, args ...any) ([]splitMark, error) {
-	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+openSplitSQL+cond+` ORDER BY at DESC, rowid DESC`, args...)
+	return splitsTx(q, openSplitSQL+cond, args...)
+}
+
+// lostSplitsTx are the marks whose losing text did not come back, newest first: the open ones, and those closed in favour of the
+// text that stood. One that someone went on from (splitContinued) did come back.
+func lostSplitsTx(q querier) ([]splitMark, error) {
+	return splitsTx(q, splitSQL+` AND (resolved_at=0 OR resolution IN (?,?))`, splitEdited, splitReviewed)
+}
+
+func splitsTx(q querier, where string, args ...any) ([]splitMark, error) {
+	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +316,15 @@ func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
 // saidTx says whether the text of version n of memory id is one line e said. A revert says none: it brings back that of another
 // line.
 func saidTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
-	if e.RevertOf != "" || !slices.Contains(lineMemories(e), id) {
+	if e.RevertOf != "" {
+		return false, nil
+	}
+	return leftTextTx(tx, e, id, n)
+}
+
+// leftTextTx says whether line e wrote the text of version n of memory id there, one of its own or one it brought back.
+func leftTextTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
+	if !slices.Contains(lineMemories(e), id) {
 		return false, nil
 	}
 	vs, err := historyTx(tx, id)

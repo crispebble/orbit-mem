@@ -440,6 +440,62 @@ func TestCarry_바뀐_묶음만_바탕_위에_옮긴다(t *testing.T) {
 	}
 }
 
+func TestTakeBack_그_변경이_남긴_묶음만_앞의_값으로_돌린다(t *testing.T) {
+	replaced := state(StateSuperseded, "m-2")
+	for _, c := range []struct {
+		name                     string
+		change, others, reverted func(*Content) // 바탕에서 그 변경이 바꾼 것, 그 뒤 남이 바꾼 것, 남의 것 위에 되돌린 값
+	}{
+		{"글", text("고친 글"), text("남의 글"), text("남의 글")},
+		{"띄어쓰기만 고친 글", text("포트  8080"), text("남의 글"), text("남의 글")},
+		{"자리", func(c *Content) { c.Topic = "moved" }, func(c *Content) { c.Topic = "other" }, func(c *Content) { c.Topic = "other" }},
+		{"자리는 한 묶음이다", func(c *Content) { c.Topic = "moved" }, func(c *Content) { c.Topic, c.Scope = "moved", "project:demo" }, func(c *Content) { c.Topic, c.Scope = "moved", "project:demo" }},
+		{"상태", replaced, state(StateRemoved, ""), state(StateRemoved, "")},
+		{"치운 까닭은 상태를 따라간다", func(c *Content) { c.State, c.StaleReason = StateRemoved, "그 까닭" }, tags("남의 태그"), tags("남의 태그")},
+		{"주기", func(c *Content) { c.ReviewDays = 7 }, func(c *Content) { c.ReviewDays = 30 }, func(c *Content) { c.ReviewDays = 30 }},
+		{"끝나는 날", func(c *Content) { c.Retention, c.ExpiresAt = RetentionVolatile, 900 }, tags("남의 태그"), tags("남의 태그")},
+		{"핵심", func(c *Content) { c.Pinned = true }, tags("남의 태그"), tags("남의 태그")},
+		{"태그", tags("a", "더한 것"), tags("a", "더한 것", "남의 태그"), tags("a", "남의 태그")},
+		{"뺀 태그", tags(), tags("남의 태그"), tags("남의 태그", "a")},
+		{"별칭", func(c *Content) { c.Aliases = []string{"port", "mine"} }, func(c *Content) { c.Aliases = []string{"port", "Mine", "theirs"} }, func(c *Content) { c.Aliases = []string{"port", "theirs"} }},
+		{"도구", func(c *Content) { c.Tools = []string{"Edit"} }, func(c *Content) { c.Tools = []string{"Edit", "Read"} }, func(c *Content) { c.Tools = []string{"Read", "Bash"} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			left := judged(c.change)
+			sameJudged(t, takeBack(left, left, judgeBase()), judgeBase())
+			sameJudged(t, takeBack(judged(c.change, c.others), left, judgeBase()), judged(c.reverted))
+		})
+	}
+	t.Run("재검토일은 그대로다", func(t *testing.T) {
+		sameJudged(t, takeBack(judged(due(900)), judged(due(900)), judgeBase()), judged(due(900)))
+	})
+	t.Run("남의 다른 칸은 그대로다", func(t *testing.T) {
+		theirs := func(c *Content) { c.Topic, c.Tags, c.ReviewDays = "other", []string{"a", "b"}, 30 }
+		sameJudged(t, takeBack(judged(text("고친 글"), theirs), judged(text("고친 글")), judgeBase()), judged(theirs))
+	})
+	t.Run("받은 값과 배열을 나눠 쓰지 않는다", func(t *testing.T) {
+		left := judged(text("고친 글"))
+		got := takeBack(left, left, judgeBase())
+		got.Tags[0], got.Aliases[0], got.Tools[0] = "x", "x", "x"
+		sameJudged(t, left, judged(text("고친 글")))
+	})
+}
+
+// 되돌릴 줄이 여럿이면 새것부터 하나씩 거둔다. 두 줄 사이에 남이 넣은 값에서 멈춘다.
+func TestTakeBack_두_줄을_차례로_거둔다(t *testing.T) {
+	first, second := judged(text("첫 글"), tags("a", "첫 태그")), judged(text("둘째 글"), tags("a", "첫 태그", "둘째 태그"))
+	t.Run("이어진 두 줄", func(t *testing.T) {
+		got := takeBack(takeBack(second, second, first), first, judgeBase())
+		sameJudged(t, got, judgeBase())
+	})
+	t.Run("사이에 남이 글을 고쳤다", func(t *testing.T) {
+		theirs := judged(text("남의 글"), tags("a", "첫 태그", "남의 태그"))
+		second := judged(text("둘째 글"), tags("a", "첫 태그", "남의 태그", "둘째 태그"))
+		got := takeBack(takeBack(second, second, theirs), first, judgeBase())
+		sameJudged(t, got, judged(text("남의 글"), tags("a", "남의 태그")))
+	})
+}
+
 // 견주는 값은 보낼 목록의 파일과 서버 요청에 JSON으로 실린다. 갔다 온 값으로 판정이 달라지면 안 된다.
 func TestJudge_JSON으로_갔다_와도_판정이_같다(t *testing.T) {
 	m := Memory{
