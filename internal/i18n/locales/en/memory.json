@@ -126,5 +126,17 @@
   "memory.err.session_file": "%w: change %s changed a file, which a session revert cannot take back with the rest; revert each change of the session instead",
   "memory.err.no_version": "%w: memory %s has no version %d",
   "memory.update.still_held": "This memory is held until confirmed, so it is still not put into context on its own. If its text is still right, confirm it with memory_update action=reviewed",
-  "memory.update.restore_unpinned": "restored %s version %d but could not put it back in the core (%s)"
+  "memory.update.restore_unpinned": "restored %s version %d but could not put it back in the core (%s)",
+  "memory.mark.split": "split: there is another text",
+  "memory.mark.unsent": "not sent yet",
+  "memory.split.both": "both texts are shown",
+  "memory.split.day_layout": "Jan 2 15:04",
+  "memory.split.follow_later": "the later text (%s) is used",
+  "memory.split.follow_now": "the current text (%s) is used",
+  "memory.split.from_here": "this computer",
+  "memory.split.from_other": "another computer or app (%s)",
+  "memory.split.from_web": "the web",
+  "memory.split.merge": "the other one is merged in soon",
+  "memory.split.more": "%d more split memories",
+  "memory.split.notice": "Two computers changed the memory \"%s\" differently: %s, and %s"
 }

@@ -1,7 +1,10 @@
 package memory
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 )
@@ -38,8 +41,19 @@ type ChangeLine struct {
 	// Migration marks a line of the schema 8 migration's adjustments (ChangeMigrateSeat).
 	Migration bool
 	At        int64
+	// Row is the ledger row of the change, set by CoreChangesAcross and ChangesFor (0 from PickChanges alone).
+	Row int64
+	// As is the Fingerprint of the memory as it is now.
+	As string
 	// userWords says the memory has the user's own words as a source (before the change).
 	userWords bool
+}
+
+// Fingerprint stands for what a session is told of m: two memories with the same one read the same, so a change that leaves
+// it as a session already has it is nothing new to that session.
+func Fingerprint(m Memory) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q %t", m.Title, m.Body, m.State, m.Scope, m.Pinned))
+	return hex.EncodeToString(sum[:8])
 }
 
 // PickOptions are the choices of one pick.
@@ -102,7 +116,11 @@ func PickChanges(entries []LedgerEntry, now map[string]Memory, o PickOptions) []
 			rest = append(rest, l)
 		}
 	}
-	return append(first, rest...)
+	out := append(first, rest...)
+	for i := range out {
+		out[i].As = Fingerprint(now[out[i].Memory])
+	}
+	return out
 }
 
 // wordsUntil gives, of the memories an app took the user's words from, how many of lines (oldest first) come before the end

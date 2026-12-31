@@ -6,7 +6,9 @@ package inject
 import (
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 )
@@ -91,4 +93,81 @@ func (c conflictReaders) note(id string) string {
 		}
 	}
 	return ""
+}
+
+// 갈라짐과 아직 보내지 않음: 덮인 글이 있는 기억과 서버에 없는 쓰기가 있는 기억은 회상의 줄에서 알아본다. 두 글을 싣지는
+// 않는다: memory_get이 준다. 표시와 기다리는 쓰기는 기억이 있는 저장소에만 있어, 다른 저장소의 것은 걸리지 않는다.
+
+// recallMarks say what a recall line is to add about its memory.
+type recallMarks []recallMark
+
+type recallMark struct {
+	s     *memory.Store
+	split map[string][]memory.Split
+}
+
+// marksOf reads the open splits of stores once. A failed read says nothing of them: a recall line is never held back by it.
+func marksOf(stores ...*memory.Store) recallMarks {
+	all := make(recallMarks, len(stores))
+	for i, s := range stores {
+		split, _ := s.OpenSplits(nil)
+		all[i] = recallMark{s, split}
+	}
+	return all
+}
+
+func (m recallMarks) words(id string) string {
+	var split, unsent bool
+	for _, one := range m {
+		split = split || len(one.split[id]) > 0
+		unsent = unsent || one.s.Unsent(id)
+	}
+	var words []string
+	if split {
+		words = append(words, i18n.TIn(i18n.KO, "memory.mark.split"))
+	}
+	if unsent {
+		words = append(words, i18n.TIn(i18n.KO, "memory.mark.unsent"))
+	}
+	return strings.Join(words, " · ")
+}
+
+// tail is the words for the end of a line, "" for a memory with nothing to say.
+func (m recallMarks) tail(id string) string {
+	if w := m.words(id); w != "" {
+		return " · " + w
+	}
+	return ""
+}
+
+// note is the words as a line of their own under a recall line, as conflictReader.note.
+func (m recallMarks) note(id string) string {
+	if w := m.words(id); w != "" {
+		return "  ※ " + w + "\n"
+	}
+	return ""
+}
+
+// markHeardUnsent marks, per session, "<change id>|<fingerprint>" of a change not sent yet that the session was given.
+const markHeardUnsent = "heard_unsent"
+
+// heardUnsent keeps that the session was given the memories of ids as s shows them, with their changes that are not at the
+// server yet: once those are sent, the news of the session does not tell them again.
+func heardUnsent(s *memory.Store, host, session string, ids []string) {
+	for _, id := range ids {
+		if !s.Unsent(id) {
+			continue
+		}
+		m, err := s.Get(id)
+		if err != nil {
+			continue
+		}
+		var marks []string
+		for _, change := range s.UnsentChanges(id) {
+			marks = append(marks, change+"|"+memory.Fingerprint(m))
+		}
+		if len(marks) > 0 {
+			_ = s.MarkSession(host, session, markHeardUnsent, marks...)
+		}
+	}
 }

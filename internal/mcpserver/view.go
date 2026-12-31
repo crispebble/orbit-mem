@@ -3,10 +3,12 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
@@ -123,6 +125,8 @@ type FindItem struct {
 	Locked string `json:"locked,omitempty"`
 	// Unsent marks a memory with a write of this computer that is not at the server yet: no other computer has it.
 	Unsent bool `json:"unsent,omitempty"`
+	// Split says that another text of this memory lost to the one here, "" for none. memory_get gives both.
+	Split string `json:"split,omitempty"`
 }
 
 // findDetail checks the detail argument of memory_find.
@@ -163,7 +167,12 @@ func findItemWith(m memory.Memory, detail, note, conflict string) FindItem {
 // findItemLocked is findItemWith with locked, why the caller may not change m ("" when it may), and FindItem.Unsent, held to the
 // same budget.
 func findItemLocked(m memory.Memory, detail, note, conflict, locked string, unsent bool) FindItem {
-	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict, Locked: locked, Unsent: unsent,
+	return findItemSplit(m, detail, note, conflict, locked, unsent, "")
+}
+
+// findItemSplit is findItemLocked with FindItem.Split, held to the same budget.
+func findItemSplit(m memory.Memory, detail, note, conflict, locked string, unsent bool, split string) FindItem {
+	it := FindItem{ID: m.ID, Kind: m.Kind, State: m.State, Note: note, Conflict: conflict, Locked: locked, Unsent: unsent, Split: split,
 		AppliesTo: clip(oneLine(m.AppliesTo), findAppliesRunes), Title: clip(oneLine(m.Title), findTitleRunes), Trust: untrustedOf(m)}
 	if detail == DetailSummary {
 		it.Summary = clip(oneLine(m.Body), findSummaryRunes)
@@ -310,6 +319,55 @@ type MemoryView struct {
 	Locked string `json:"locked,omitempty"`
 	// Unsent is FindItem.Unsent.
 	Unsent bool `json:"unsent,omitempty"`
+	// Split is the texts that lost to the one shown, nil when there is none.
+	Split *SplitView `json:"split,omitempty"`
+}
+
+// SplitView is a memory two sides changed without seeing each other, as memory_get shows it: the text shown in Body and
+// the ones that lost to it, three at most.
+type SplitView struct {
+	Current TextView   `json:"current"`
+	Others  []TextView `json:"others"`
+}
+
+// TextView is one text of a split memory: when it was written (Unix ms), over which connection, and whether the user's
+// words stand behind it. Title and Body are empty for the current one, which the view itself holds.
+type TextView struct {
+	Title     string `json:"title,omitempty"`
+	Body      string `json:"body,omitempty"`
+	At        int64  `json:"at"`
+	From      string `json:"from,omitempty"`
+	UserWords bool   `json:"userWords,omitempty"`
+}
+
+// splitView shapes the open marks of m, newest first, for device, this computer's id at the server.
+func splitView(m memory.Memory, marks []memory.Split, device string) *SplitView {
+	text := func(t memory.OtherText) TextView {
+		return TextView{At: t.At, From: connectionWords(t.Connection, device), UserWords: t.UserWords}
+	}
+	out := &SplitView{Current: text(marks[0].Now)}
+	for _, mark := range marks {
+		one := text(mark.Lost)
+		if mark.Lost.Title != m.Title {
+			one.Title = mark.Lost.Title
+		}
+		one.Body = mark.Lost.Body
+		out.Others = append(out.Others, one)
+	}
+	return out
+}
+
+// connectionWords says which connection wrote a text: the replica has no names of the others, so they go by id.
+func connectionWords(connection, device string) string {
+	switch id := memory.ConnectionDevice(connection); {
+	case connection == "":
+		return ""
+	case connection == memory.ConnectionLocal || id != "" && id == device:
+		return i18n.T("memory.split.from_here")
+	case id != "":
+		return i18n.T("memory.split.from_other", id)
+	}
+	return i18n.T("memory.split.from_web")
 }
 
 // untrustedOf is the trust of m when it is not to be believed, else "": the views carry it only then.
@@ -383,7 +441,18 @@ const reviewNote = "재검토 후보"
 // memoryViewReview is memoryViewWith with review, reviewNote for a memory due for review ("" for another). It counts
 // toward the budget like the notice, so the body gives way to it.
 func memoryViewReview(m memory.Memory, notice, conflict, review string, title linkPeers, full bool) MemoryView {
-	v := MemoryView{Notice: notice, Conflict: conflict, Review: review, ID: m.ID, Kind: m.Kind, State: m.State, AppliesTo: m.AppliesTo, Title: m.Title, Topic: m.Topic,
+	return memoryViewSplit(m, notice, conflict, review, nil, title, full)
+}
+
+// The most of each lost text a cut view shows, by how many there are, and the least a view short of room leaves of it.
+var splitBodyRunes = [...]int{1: 600, 2: 350, 3: 250}
+
+const splitBodyFloor = 100
+
+// memoryViewSplit is memoryViewReview with split, the texts that lost to m's (nil for none). Without full they are cut, and
+// count toward the budget, so the body gives way to them.
+func memoryViewSplit(m memory.Memory, notice, conflict, review string, split *SplitView, title linkPeers, full bool) MemoryView {
+	v := MemoryView{Notice: notice, Conflict: conflict, Review: review, Split: split, ID: m.ID, Kind: m.Kind, State: m.State, AppliesTo: m.AppliesTo, Title: m.Title, Topic: m.Topic,
 		Body: m.Body, Tags: m.Tags, Version: m.Version, UpdatedAt: m.UpdatedAt, Pinned: m.Pinned, Retention: m.Retention,
 		ReviewAt: m.ReviewAt, ExpiresAt: m.ExpiresAt, Tools: m.Tools, SupersededBy: m.SupersededBy, StaleReason: m.StaleReason, Trust: untrustedOf(m)}
 	if v.Tags == nil {
@@ -397,6 +466,23 @@ func memoryViewReview(m memory.Memory, notice, conflict, review string, title li
 		return v
 	}
 
+	cutSplit := func(body int) {
+		if split == nil {
+			return
+		}
+		cut := SplitView{Current: split.Current, Others: slices.Clone(split.Others)}
+		for i := range cut.Others {
+			o := &cut.Others[i]
+			o.Title = clip(oneLine(o.Title), getTitleFloor)
+			if utf8Count(o.Body) > body {
+				o.Body = string([]rune(o.Body)[:body]) + bodyMore
+			}
+		}
+		v.Split = &cut
+	}
+	if split != nil {
+		cutSplit(splitBodyRunes[min(len(split.Others), len(splitBodyRunes)-1)])
+	}
 	// appliesTo와 topic은 키라서 자르지 않는다. topic은 줄이기 단계에서 통째로만 뺀다.
 	v.StaleReason = clip(oneLine(v.StaleReason), getStaleRunes)
 	srcs := m.Sources
@@ -446,6 +532,7 @@ func memoryViewReview(m memory.Memory, notice, conflict, review string, title li
 		func() { v.Tags, v.Tools = []string{}, nil },
 		func() { v.StaleReason, v.Topic = "", "" },
 		func() { v.Conflict = clip(v.Conflict, conflictFloor) },
+		func() { cutSplit(splitBodyFloor) },
 		func() {
 			v.Title, _ = fitClip(oneLine(m.Title), utf8Count(m.Title), func(c string) bool {
 				w := v

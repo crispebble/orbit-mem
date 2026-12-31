@@ -228,11 +228,12 @@ func ToolInjectionWith(s *memory.Store, cfg config.Config, f place.Folder, host,
 		maybe = append(maybe, h.m.ID)
 	}
 	conflicts := conflictsIn(stores, maybe, pl)
+	marks := marksOf(stores...)
 	for _, h := range hits {
 		if brought == MaxToolMemories {
 			break
 		}
-		line := toolLine(h.m, conflicts.note(h.m.ID), h.due)
+		line := toolLine(h.m, conflicts.note(h.m.ID)+marks.note(h.m.ID), h.due)
 		n := runes(line)
 		// 세션 합계에서 멈춘다(설계 5.2절): 순서를 건너뛰어 더 짧은 기억을 넣지 않는다.
 		if callUsed+n > MaxToolCallRunes || used+n > room {
@@ -254,7 +255,7 @@ func ToolInjectionWith(s *memory.Store, cfg config.Config, f place.Folder, host,
 	pointer, pointed := "", []string(nil)
 	if len(rest) > 0 {
 		// 가리키기 줄도 세션 합계 안에서만: 남은 자리(줄바꿈 하나 빼고)가 줄 상한보다 작으면 그만큼만 쓴다.
-		pointer, pointed = toolPointerLine(rest, min(maxToolPointerRunes, room-used-1))
+		pointer, pointed = toolPointerLine(rest, min(maxToolPointerRunes, room-used-1), marks)
 	}
 	if brought == 0 && len(pointed) == 0 {
 		inj.marks = nil
@@ -292,11 +293,11 @@ func toolHead(tool string) string {
 // toolPointerLine points at the memories a call could not bring: title (cut to toolPointerTitleRunes) and
 // id, maxToolPointers at most within limit runes, then how many more. It gives the ids it named; with none
 // named the line is "" (a count alone tells nothing the model can get).
-func toolPointerLine(rest []memory.Memory, limit int) (string, []string) {
+func toolPointerLine(rest []memory.Memory, limit int, marks recallMarks) (string, []string) {
 	line := toolPointerHead
 	var ids []string
 	for i, m := range rest {
-		entry := fmt.Sprintf("%s(%s)", clipTitle(m.Title, toolPointerTitleRunes), m.ID)
+		entry := fmt.Sprintf("%s(%s%s)", clipTitle(m.Title, toolPointerTitleRunes), m.ID, marks.tail(m.ID))
 		if i > 0 {
 			entry = " · " + entry
 		}

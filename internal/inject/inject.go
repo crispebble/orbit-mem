@@ -235,6 +235,7 @@ func bundleIn(s *memory.Store, cfg config.Config, f place.Folder, host, session 
 	}
 	if session != "" { // 빈 묶음도 남긴다: 세션이 언제 시작했는지가 정정·새 기억 줄의 기준이다
 		_ = s.SaveSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, head)
+		heardUnsent(s, host, session, inj.MemoryIDs)
 		if form.failed != nil { // 쓰지 못했거나 다른 훅의 묶음이 먼저 있다
 			_, kept, ok := s.SessionBundle(host, session)
 			*form.failed = !ok || !slices.Equal(kept, inj.MemoryIDs)
@@ -285,9 +286,13 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 	write := func() {
 		if !form.joint {
 			_, _ = s.ReplaceSessionBundleAt(host, session, inj.Text, inj.MemoryIDs, dropped, head)
+			heardUnsent(s, host, session, inj.MemoryIDs)
 			return
 		}
 		done, _ := s.SwapSessionBundleAt(host, session, ids, inj.Text, inj.MemoryIDs, dropped, head)
+		if done { // 바꾸지 못한 묶음은 이 세션이 받은 것으로 치지 않는다
+			heardUnsent(s, host, session, inj.MemoryIDs)
+		}
 		if form.failed != nil {
 			*form.failed = !done
 		}
@@ -413,6 +418,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	pl := place.In(f, cfg.Products)
 	vw, _ := s.Viewer()
 	conflicts := newConflictReaderAll(s, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
+	marks := marksOf(s)
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
 	var core strings.Builder
 	room := limit // 클라우드 묶음은 로컬 묶음이 남긴 자리만 쓴다
@@ -435,6 +441,10 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 			used += runes(entry)
 			// 어긋남 줄은 핵심 한도에 세지 않는다: 한도는 사용자가 늘 지키라고 한 글의 몫이고, 이 줄은 그 글을 믿어도 되는지 알린다.
 			body.WriteString(conflicts.note(m.ID))
+			// 갈라짐·기다림 줄은 자리가 있을 때만이다: 이 줄 때문에 핵심이 빠지지 않는다.
+			if mark := marks.note(m.ID); runes(core.String())+runes(heading)+runes(body.String())+runes(mark) <= room {
+				body.WriteString(mark)
+			}
 			inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
 		}
 		if used > 0 {
@@ -744,6 +754,7 @@ func sessionNews(spaces []*requestSpace, inj *Injection, host, session string) s
 		stores[i] = sp.s
 	}
 	all := readAsOne(stores...)
+	state := marksOf(stores...)
 	// given은 세션에 넣은 것 전부, told[i]는 그 가운데 앞 공간에 없어 i번째 공간의 것으로 판정할 것이다.
 	given := map[string]bool{}
 	told := make([][]string, len(spaces))
@@ -811,7 +822,7 @@ told:
 						continue
 					}
 					if live && !cur.HeldForReview(now) {
-						if !add(fmt.Sprintf("- 정정: 「%s」(%s) → %s — %s\n", clipTitle(old.Title, oldTitleRunes), old.ID, clipTitle(cur.Title, newsTitleRunes), cur.ID)) {
+						if !add(fmt.Sprintf("- 정정: 「%s」(%s) → %s — %s%s\n", clipTitle(old.Title, oldTitleRunes), old.ID, clipTitle(cur.Title, newsTitleRunes), cur.ID, state.tail(cur.ID))) {
 							break told
 						}
 						inj.mark(memory.MarkCorrection, old.ID)
@@ -842,6 +853,7 @@ told:
 	// 상시 핵심의 바뀜(명세 12절·AC-25): 이 세션의 묶음을 만든 뒤 다른 세션이 바꾼 상시 핵심을 한 번 알린다. 정정·무효 줄이 이미
 	// 말한 기억과, 이 줄들이 이름 붙인 기억은 다시 말하지 않는다.
 	toldCore := all.marks(host, session, markCoreChange)
+	heard := all.marks(host, session, markHeardUnsent)
 	toldChange := map[string]bool{}
 	for i, sp := range spaces {
 		others := slices.DeleteFunc(slices.Clone(stores), func(st *memory.Store) bool { return st == sp.s })
@@ -849,11 +861,22 @@ told:
 		if err != nil {
 			continue
 		}
+		// 끊긴 동안 받은 그대로인 변경은 서버에 적힌 뒤에 다시 말하지 않는다. 내용이 달라졌으면 말한다. 한 변경의 줄이 모두
+		// 그럴 때만 말한 것으로 적는다.
+		again := map[string]bool{}
 		for _, l := range core {
-			if corrected[l.Memory] || named[l.Memory] || held(l.Memory) {
+			again[l.ChangeID] = again[l.ChangeID] || !heard[l.ChangeID+"|"+l.As]
+		}
+		for _, l := range core {
+			if !again[l.ChangeID] {
+				inj.mark(markCoreChange, l.ChangeID)
+				cloud(i, l.ChangeID)
 				continue
 			}
-			if !add(fmt.Sprintf("- 상시 핵심 바뀜: %s — %s (변경 %s)\n", coreChangeWhat(l), clipTitle(l.Title, newsTitleRunes), l.ChangeID)) {
+			if heard[l.ChangeID+"|"+l.As] || corrected[l.Memory] || named[l.Memory] || held(l.Memory) {
+				continue
+			}
+			if !add(fmt.Sprintf("- 상시 핵심 바뀜: %s — %s (변경 %s)%s\n", coreChangeWhat(l), clipTitle(l.Title, newsTitleRunes), l.ChangeID, state.tail(l.Memory))) {
 				break
 			}
 			if !toldChange[l.ChangeID] {
@@ -907,7 +930,7 @@ told:
 	})
 	for _, c := range fresh {
 		m := c.m
-		if !add(fmt.Sprintf("- 새 기억: %s — %s · %s %s\n", clipTitle(m.Title, newsTitleRunes), m.ID, kindName(m.Kind), sourceWord(m))) {
+		if !add(fmt.Sprintf("- 새 기억: %s — %s · %s %s%s\n", clipTitle(m.Title, newsTitleRunes), m.ID, kindName(m.Kind), sourceWord(m), state.tail(m.ID))) {
 			break
 		}
 		inj.mark(memory.MarkNew, m.ID)

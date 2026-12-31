@@ -14,7 +14,7 @@ import (
 //   - note는 밀린 글과 공통 글의 버전 번호뿐이다(splitNote). 글은 버전 이력에만 있어, 기억을 완전히 지우면 함께 없어진다.
 //   - 그 기억이 현재값이 아니게 되거나 밀린 글이 다시 지금 글이 되면 닫는다. 그 일은 writeSeatTx 한 곳에서 한다.
 
-// Split is one open mark of a split text: Memory holds the current text, Lost is the one that lost to it, and Base the last
+// Split is one open mark of a split text: Memory holds the current text, Now, Lost is the one that lost to it, and Base the last
 // text both sides had. At is when the mark was made.
 //
 // Base is empty when the two texts never had one in common. Base.At is then 0, and -1 when they had one that cannot be told
@@ -22,6 +22,7 @@ import (
 type Split struct {
 	ID     string    `json:"id"`
 	Memory string    `json:"memory"`
+	Now    OtherText `json:"now"`
 	Lost   OtherText `json:"lost"`
 	Base   OtherText `json:"base"`
 	At     int64     `json:"at"`
@@ -140,6 +141,13 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 			continue
 		}
 		one := Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
+		if have := out[m.MemoryID]; len(have) > 0 {
+			one.Now = have[0].Now
+		} else if current, err := getTx(s.db, m.MemoryID); err != nil {
+			return nil, err
+		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
+			return nil, err
+		}
 		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
 			return nil, err
 		}

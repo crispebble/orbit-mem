@@ -30,6 +30,7 @@ type Cloud struct {
 func RecordCloud(c Cloud, host, session string, in Injection) {
 	if in.cloud != nil {
 		in.record(c.Store, host, session, true)
+		heardUnsent(c.Store, host, session, in.MemoryIDs)
 	}
 }
 
@@ -171,6 +172,14 @@ func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f p
 	if own.joint {
 		own.stale, own.later = stale[0], &write
 	}
+	// 함께 다시 만들 때, 묶음을 만들기 전의 원장 끝. 미리 본 파일이면 복사한 끝이다: 그 뒤의 서버 줄은 묶음에 없다.
+	var heads []int64
+	if form.joint {
+		for _, st := range []*memory.Store{s, c.Store} {
+			head, _ := st.LedgerHead()
+			heads = append(heads, head)
+		}
+	}
 	inj := bundleIn(s, cfg, f, host, session, notes, own)
 	if c != nil {
 		other := form
@@ -185,7 +194,7 @@ func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f p
 	if form.joint && form.lapsed { // 원장 자리를 두는 공간의 바뀜 가운데 세션이 지금 받은 것은 다시 알리지 않는다
 		for i, st := range []*memory.Store{s, c.Store} {
 			if !stale[i] {
-				markCarried(st, host, session, inj.MemoryIDs, []*memory.Store{s, c.Store}[1-i])
+				markCarried(st, host, session, inj.MemoryIDs, []*memory.Store{s, c.Store}[1-i], heads[i])
 			}
 		}
 	}

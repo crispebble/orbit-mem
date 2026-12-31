@@ -99,12 +99,17 @@ func taskStoreOf(s *memory.Store, recall bool) taskStore {
 // maxRoleRunes. Lines that do not fit are counted in one line at the end. "" without a core.
 func roleLines(from []taskStore) (string, []string) {
 	var lines, ids []string
+	stores := make([]*memory.Store, len(from))
+	for i, t := range from {
+		stores[i] = t.s
+	}
+	marks := marksOf(stores...)
 	for _, t := range from {
 		for _, m := range t.core {
 			if vis := t.vw.Of(m); !vis.Current() || vis.HeldForReview {
 				continue
 			}
-			lines = append(lines, fmt.Sprintf("- %s — %s\n", clipTitle(m.Title, recallTitleRunes), m.ID))
+			lines = append(lines, fmt.Sprintf("- %s — %s%s\n", clipTitle(m.Title, recallTitleRunes), m.ID, marks.tail(m.ID)))
 			ids = append(ids, m.ID)
 		}
 	}
@@ -190,6 +195,7 @@ func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string
 		hitIDs[i] = h.Memory.ID
 	}
 	conflicts := conflictsIn(stores, hitIDs, pl)
+	marks := marksOf(stores...)
 	head := taskRecallHead + "\n"
 	oldLine := ""
 	n := 0
@@ -209,7 +215,7 @@ func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string
 	entries := make([]entry, 0, len(hits))
 	fixed := runes(head) + runes(oldLine)
 	for _, h := range hits {
-		note := conflicts.note(h.Memory.ID)
+		note := conflicts.note(h.Memory.ID) + marks.note(h.Memory.ID)
 		top := recallLine(h.Memory, now, note) + reasonLine(h)
 		if fixed+runes(top) > maxTaskRecallRunes {
 			break
