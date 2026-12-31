@@ -218,9 +218,13 @@ var ErrLeaving = i18n.Err("cloud.err.leaving")
 
 func (d Dir) leaveLock() string { return filepath.Join(string(d), "leave.lock") }
 
+// leaveProbe is how long mayAdd waits for the lock. The writes that ask hold it only for a moment each.
+const leaveProbe = 200 * time.Millisecond
+
 // mayAdd says whether no one is ending the connection.
 func (d Dir) mayAdd() bool {
-	unlock, ok, err := filelock.Lock(d.leaveLock(), 0)
+	// 바로 포기하지 않는다: 같은 때에 묻는 다른 저장이 쥐고 있을 수 있다.
+	unlock, ok, err := filelock.Lock(d.leaveLock(), leaveProbe)
 	if ok {
 		unlock()
 	}
@@ -245,7 +249,9 @@ type staleConnection struct{}
 
 func (staleConnection) Error() string { return ErrLeaving.Error() }
 
-func (staleConnection) Is(target error) bool { return target == ErrLeaving || target == ErrUnauthorized }
+func (staleConnection) Is(target error) bool {
+	return target == ErrLeaving || target == ErrUnauthorized
+}
 
 // leaveWait is how long ending the connection waits for a send under way.
 const leaveWait = 40 * time.Second

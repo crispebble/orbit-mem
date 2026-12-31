@@ -877,7 +877,8 @@ func request(in mcpserver.Sending) (json.RawMessage, error) {
 	return json.Marshal(req)
 }
 
-// Forget deletes memories of the space for good.
+// Forget deletes memories of the space for good, and takes their text out of the list of writes. It sends the list
+// first, and fails with nothing deleted when the server cannot be reached.
 func (d Dir) Forget(ids []string, reason, quote string) (cloudapi.ForgetOut, error) {
 	a, ok, err := d.Account()
 	if err != nil || !ok {

@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,6 +124,42 @@ func TestLeave_옮기는_동안과_끊은_뒤의_저장은_거절해_잃지_않�
 	}
 	if len(s.list()) != 0 {
 		t.Errorf("%+v", s.list())
+	}
+}
+
+func TestLeave_먼저_확인을_지난_저장도_넣는_트랜잭션에서_거절한다(t *testing.T) {
+	s := newSending(t)
+	w, err := s.sender().open()
+	must(t, err)
+	defer w.Close()
+	line := Queued{Op: "l-000000000008", Device: s.a.Device, Kind: KindTool, Request: []byte(`{}`)}
+	var during error
+	must(t, s.d.Leave(false, func() error {
+		_, during = w.Add(line, 10)
+		return nil
+	}))
+	_, after := w.Add(line, 10)
+	if !errors.Is(during, ErrLeaving) || !errors.Is(after, ErrLeaving) {
+		t.Errorf("끊는 사이 %v, 끊은 뒤 %v", during, after)
+	}
+}
+
+func TestLeave_저장끼리는_서로를_끊는_중으로_보지_않는다(t *testing.T) {
+	s := newSending(t)
+	var wg sync.WaitGroup
+	var turned atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				if s.d.takesWrites(s.a.Device) != nil {
+					turned.Add(1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := turned.Load(); n != 0 {
+		t.Errorf("끊는 이가 없는데 %d번 거절했다", n)
 	}
 }
 
@@ -328,5 +366,25 @@ func TestKeep_거절된_새_기억은_마지막_글로_들이고_마지막이_�
 	in := all[slices.IndexFunc(all, func(m memory.Memory) bool { return m.ID == kept.Memory.ID })]
 	if in.Body != "고친 뒤의 글" || len(in.Sources) != 1 || in.Sources[0].Excerpt != "남기라는 말" {
 		t.Errorf("%+v", in)
+	}
+}
+
+func TestStrip_지운_기억만_쓰던_자리의_해시는_남는_줄에서도_지운다(t *testing.T) {
+	s := newSending(t)
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	salt, err := w.salt()
+	must(t, err)
+	seat := placeKey(salt, "title", memory.KindFact, memory.ScopeGlobal, "", memory.TitleKey("지울 자리"))
+	_, err = w.Add(Queued{Op: "l-000000000007", Device: s.a.Device, Kind: KindTool, Request: []byte(`{}`), Touches: []string{seat, "other"},
+		Seen: map[string]memory.Basis{"m-gone": {Content: memory.Content{Kind: memory.KindFact, Scope: memory.ScopeGlobal, Title: "지울 자리"}}}}, 10)
+	must(t, err)
+
+	_, _, err = w.Strip("m-gone")
+	must(t, err)
+
+	if got := s.list(); len(got) != 1 || !slices.Equal(got[0].Touches, []string{"other"}) {
+		t.Errorf("%+v", got)
 	}
 }
