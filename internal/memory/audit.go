@@ -31,6 +31,7 @@ PRAGMA user_version=4;
 const (
 	FlagConflict = "conflict" // 새 기억이 사용자 규칙과 어긋남(감사 목록에 보인다)
 	FlagHold     = "hold"     // 옛 판이 남긴 표시: 사람이 확정을 후보로 내림. 이 판은 새로 달지 않는다
+	FlagSplit    = "split"    // 서로 모르는 채 고친 두 글 가운데 밀린 글이 있음(split_flag.go)
 )
 
 // resolutionKeepOld is the resolution of a same-place conflict mark closed by the user's words on its old side:
@@ -183,7 +184,7 @@ func (s *Store) closeOtherPlaceFlagsOf(tx *sql.Tx, m Memory, resolution string) 
 	if s.Guarded { // settleConflictsAfterQuote와 같다
 		return nil
 	}
-	rows, err := tx.Query(`SELECT id, other_id FROM audit_flags WHERE memory_id=? AND resolved_at=0`, m.ID)
+	rows, err := tx.Query(`SELECT id, other_id FROM audit_flags WHERE kind=? AND memory_id=? AND resolved_at=0`, FlagConflict, m.ID)
 	if err != nil {
 		return err
 	}
@@ -225,9 +226,10 @@ func (s *Store) closeFlagsOf(memoryID, resolution string) {
 	_ = s.closeFlagsTx(s.db, memoryID, resolution)
 }
 
-// closeFlagsTx settles the open marks of a memory that left the live states or was confirmed from a candidate.
+// closeFlagsTx settles the open conflict marks of a memory that left the live states or was confirmed from a candidate. The
+// marks of split texts are closed where the memory is written (writeSeatTx).
 func (s *Store) closeFlagsTx(q dbtx, memoryID, resolution string) error {
-	_, err := q.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE memory_id=? AND resolved_at=0`, s.recordedAt(s.nowMs()), resolution, memoryID)
+	_, err := q.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=? WHERE kind=? AND memory_id=? AND resolved_at=0`, s.recordedAt(s.nowMs()), resolution, FlagConflict, memoryID)
 	return err
 }
 

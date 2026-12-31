@@ -287,7 +287,7 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 		res: make(chan outcome, 1), recorded: make(chan struct{})}
 	if given := o.Late; given != nil { // 시간 초과 뒤에도 계산은 계속된다: 부른 쪽이 가진 것은 건드리지 않는다
 		own := &memory.Late{Op: given.Op, Memory: given.Memory, Recorded: given.Recorded, First: given.First, Named: slices.Clone(given.Named),
-			Seen: maps.Clone(given.Seen), Mine: maps.Clone(given.Mine), Splits: slices.Clone(given.Splits)}
+			Seen: maps.Clone(given.Seen), Mine: maps.Clone(given.Mine), Splits: slices.Clone(given.Splits), Made: given.Made}
 		if own.Recorded == nil {
 			own.Recorded = s.now
 		}
