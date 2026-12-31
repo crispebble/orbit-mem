@@ -138,5 +138,6 @@
   "memory.split.from_web": "웹",
   "memory.split.merge": "밀린 글은 곧 합칩니다",
   "memory.split.more": "갈라진 기억 외 %d건",
-  "memory.split.notice": "「%s」 기억을 두 컴퓨터가 다르게 고쳤습니다. %s, %s"
+  "memory.split.notice": "「%s」%s 기억을 두 컴퓨터가 다르게 고쳤습니다. %s, %s",
+  "memory.split.trust_unknown": "출처 알 수 없음"
 }

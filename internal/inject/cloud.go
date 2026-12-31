@@ -24,13 +24,15 @@ import (
 type Cloud struct {
 	Store  *memory.Store
 	Folder place.Folder
+	// ReadOnly says that this computer's connection is known to only read the space: it cannot put the two texts of a split
+	// memory of the space together.
+	ReadOnly bool
 }
 
 // RecordCloud is RecordShown of the cloud space's memories, in their own store.
 func RecordCloud(c Cloud, host, session string, in Injection) {
 	if in.cloud != nil {
 		in.record(c.Store, host, session, true)
-		heardUnsent(c.Store, host, session, in.MemoryIDs)
 	}
 }
 
@@ -76,7 +78,7 @@ func CloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, ho
 func cloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, host, session string, own Injection, judged bundleForm) Injection {
 	form := bundleForm{limit: MaxSessionStartRunes - own.Chars - 1, cloud: true, told: strings.Contains(own.Text, strings.TrimSpace(findLine)),
 		judged: judged.judged, lapsed: judged.lapsed, joint: judged.joint, startedAt: judged.startedAt,
-		stale: judged.stale, failed: judged.failed}
+		stale: judged.stale, failed: judged.failed, readOnly: c.ReadOnly}
 	if form.limit <= 0 {
 		if _, ids, ok := c.Store.SessionBundle(host, session); ok && form.lapsed && len(ids) > 0 { // 자리가 없으면 옛 묶음도 비운다
 			done, _ := c.Store.SwapSessionBundleAt(host, session, ids, "", nil, ids, -1)

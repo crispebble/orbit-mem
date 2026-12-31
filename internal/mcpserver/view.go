@@ -338,12 +338,26 @@ type TextView struct {
 	At        int64  `json:"at"`
 	From      string `json:"from,omitempty"`
 	UserWords bool   `json:"userWords,omitempty"`
+	// Trust is how far the sources this text was written with are believed (memory.TrustOwner and so on), "unknown" when
+	// the history does not say. Note is the warning of a text that is not to be believed or not known to be.
+	Trust string `json:"trust"`
+	Note  string `json:"note,omitempty"`
 }
+
+// trustUnknown is TextView.Trust of a text whose sources the history does not have.
+const trustUnknown = "unknown"
 
 // splitView shapes the open marks of m, newest first, for device, this computer's id at the server.
 func splitView(m memory.Memory, marks []memory.Split, device string) *SplitView {
 	text := func(t memory.OtherText) TextView {
-		return TextView{At: t.At, From: connectionWords(t.Connection, device), UserWords: t.UserWords}
+		out := TextView{At: t.At, From: connectionWords(t.Connection, device), UserWords: t.UserWords, Trust: t.Trust}
+		switch {
+		case t.Trust == "": // 모르는 것은 믿는 것으로 보이지 않게 한다
+			out.Trust, out.Note = trustUnknown, i18n.T("memory.split.trust_unknown")
+		case memory.Untrusted(t.Trust):
+			out.Note = i18n.T("memory.trust.note")
+		}
+		return out
 	}
 	out := &SplitView{Current: text(marks[0].Now)}
 	for _, mark := range marks {

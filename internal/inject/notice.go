@@ -65,7 +65,7 @@ type changesTold struct {
 //   - 바뀐 것: 이 보는 곳(호스트)의 지난 사람 세션 시작 뒤 다른 세션·정리 에이전트가 바꾼 사용자 말 출처 기억·상시 핵심
 //     변경(memory.PickChanges). 첫 덩이는 스키마 8 이전 보고도 싣는다.
 //   - 갈라진 기억: 열린 표시마다가 아니라 기억마다 한 줄이고, 이 컴퓨터가 아직 알리지 않은 것만이다(splitLines). 사용자
-//     말이나 상시 핵심이 아니어도 나온다.
+//     말이나 상시 핵심이 아니어도 나온다. 「바뀐 것」 덩이 안에 들고, 덩이가 없으면 같은 머리말로 만든다.
 //   - 재검토 후보: 마지막 확인 뒤 90일이 지난 기억이 이 자리에서 보이는 범위에 있으면 개수 한 줄(L-3). 0건이면 줄이 없다.
 //     한도가 모자라 줄을 자르면 뒤 줄부터 빠지므로 바뀐 것 다음, 호출한 쪽의 안내 줄(버전·갱신·겹침) 앞이다.
 //
@@ -101,14 +101,14 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 			dueHeld = append(dueHeld, m.ID)
 		}
 	}
-	if c := changesBlock(s, host, session, held); c.viewer != "" {
+	told.splits = splitLines(s, merges(cfg, host))
+	c := changesBlock(s, host, session, held, told.splits)
+	if c.viewer != "" {
 		told.changes = c
-		if c.block != "" {
-			lines = append(lines, c.block)
-		}
 	}
-	more, splits := splitLines(s, merges(cfg, host))
-	lines, told.splits = append(lines, more...), splits
+	if c.block != "" {
+		lines = append(lines, c.block)
+	}
 	if due > 0 {
 		note := ""
 		if len(dueHeld) > 0 {
@@ -128,18 +128,29 @@ const ChangedHead = changedHead
 // changesBlock makes the 「바뀐 것」 block for the viewer a session start belongs to (its host). It is the one place
 // the block is made, so what is shown (changesTold.shown) is counted here and nowhere else. A change of a memory
 // of held (held for review) has no line of its own, as that would put its title in; a change of such memories only
-// is told by its id (heldChangesLine), as the viewer's place moves past it.
-func changesBlock(s *memory.Store, host, session string, held map[string]bool) changesTold {
+// is told by its id (heldChangesLine), as the viewer's place moves past it. The lines of split end the block, and the edit a
+// split line is about has no line of its own. The block is made for them even when there is nothing else to tell.
+func changesBlock(s *memory.Store, host, session string, held map[string]bool, split splitsTold) changesTold {
 	viewer := strings.TrimSpace(host)
 	if viewer == "" {
 		viewer = "default"
 	}
+	var splits strings.Builder
+	for _, line := range split.lines {
+		splits.WriteString(line + "\n")
+	}
 	view, err := s.ChangesFor(viewer)
 	if err != nil { // 읽지 못하면 알리지도, 표시를 옮기지도 않는다: 다음 세션 시작이 다시 본다
-		return changesTold{}
+		if splits.Len() == 0 {
+			return changesTold{}
+		}
+		return changesTold{block: changedHead + "\n" + splits.String() + changedTail}
 	}
 	seen, _ := s.ChangeSeenOf(viewer)
 	c := changesTold{viewer: viewer, session: session, seen: seen, head: view.Head, report: view.Report != nil}
+	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
+		return l.Label == memory.ChangeLabelEdit && split.says[l.ChangeID+"|"+l.Memory]
+	})
 	var hidden []memory.ChangeLine
 	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
 		if held[l.Memory] {
@@ -157,7 +168,7 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool) c
 			unsaid = append(unsaid, g.ChangeID)
 		}
 	}
-	if len(view.Lines) == 0 && view.Report == nil && len(unsaid) == 0 {
+	if len(view.Lines) == 0 && view.Report == nil && len(unsaid) == 0 && splits.Len() == 0 {
 		return c
 	}
 	groups := memory.GroupChanges(view.Lines) // 변경 하나가 한 줄이다: 기억이 여럿이어도 한 줄로 센다
@@ -185,6 +196,7 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool) c
 	if len(unsaid) > 0 {
 		b.WriteString(heldChangesLine(unsaid) + "\n")
 	}
+	b.WriteString(splits.String())
 	b.WriteString(changedTail)
 	c.block = b.String()
 	return c
@@ -290,7 +302,8 @@ const metaSplitTold = "split.told"
 type splitsTold struct {
 	open  map[string]bool // 읽었을 때 열린 표시. nil이면 읽지 못했다
 	lines []string
-	ids   [][]string // lines[i]가 말한 표시
+	ids   [][]string      // lines[i]가 말한 표시
+	says  map[string]bool // lines가 이름 붙인 "<change id>|<memory id>"
 }
 
 // merges says whether the learning cleanup, which puts a split memory's two texts together, runs on this computer. Only
@@ -299,13 +312,14 @@ func merges(cfg config.Config, host string) bool { return cfg.AutoLearn && host 
 
 // splitLines are a line a memory for the split texts this computer has not been told of, maxChangeLines at most and the
 // rest counted: they are read from the open marks, not from the ledger, where they are mostly the changes of the very
-// session that was told last. A memory held for review is not named, and stays untold.
-func splitLines(s *memory.Store, merging bool) ([]string, splitsTold) {
+// session that was told last. A memory held for review is not named, and stays untold. They are in Korean whatever the
+// setting is, as the recall text is.
+func splitLines(s *memory.Store, merging bool) splitsTold {
 	news, err := s.SplitNews()
 	if err != nil {
-		return nil, splitsTold{}
+		return splitsTold{}
 	}
-	told := splitsTold{open: map[string]bool{}}
+	told := splitsTold{open: map[string]bool{}, says: map[string]bool{}}
 	seen := toldSplits(s)
 	var order []string
 	byMemory := map[string][]memory.SplitNews{}
@@ -319,32 +333,38 @@ func splitLines(s *memory.Store, merging bool) ([]string, splitsTold) {
 		}
 		byMemory[n.Memory] = append(byMemory[n.Memory], n)
 	}
-	then := i18n.T("memory.split.both")
+	then := i18n.TIn(i18n.KO, "memory.split.both")
 	if merging {
-		then = i18n.T("memory.split.merge")
+		then = i18n.TIn(i18n.KO, "memory.split.merge")
 	}
 	for i, id := range order {
 		if i == maxChangeLines {
-			told.lines, told.ids = append(told.lines, i18n.T("memory.split.more", len(order)-i)), append(told.ids, nil)
+			told.lines, told.ids = append(told.lines, i18n.TIn(i18n.KO, "memory.split.more", len(order)-i)), append(told.ids, nil)
 			break
 		}
 		marks := byMemory[id]
 		first := marks[0]
-		follow := i18n.T("memory.split.follow_later", splitTime(s.Now(), first.At))
+		at := splitTime(s.Now(), first.At)
+		follow := i18n.TIn(i18n.KO, "memory.split.follow_later", at)
 		if !first.Later {
-			follow = i18n.T("memory.split.follow_now", splitTime(s.Now(), first.At))
+			follow = i18n.TIn(i18n.KO, "memory.split.follow_now", at)
 		}
-		line := i18n.T("memory.split.notice", clipTitle(first.Title, changeTitleRunes), follow, then)
+		trust := memory.TrustNoteIn(i18n.KO, memory.Memory{Trust: first.Trust})
+		if trust != "" {
+			trust = "(" + trust + ")"
+		}
+		line := "- " + i18n.TIn(i18n.KO, "memory.split.notice", clipTitle(first.Title, changeTitleRunes), trust, follow, then)
 		if first.Change != "" {
 			line += " — " + first.Change
 		}
 		var ids []string
 		for _, n := range marks {
 			ids = append(ids, n.ID)
+			told.says[n.Change+"|"+n.Memory] = true
 		}
 		told.lines, told.ids = append(told.lines, line), append(told.ids, ids)
 	}
-	return told.lines, told
+	return told
 }
 
 // splitTime is the time of day of at, with the day when it is not today's.
@@ -353,7 +373,7 @@ func splitTime(now time.Time, at int64) string {
 	if t.Format(time.DateOnly) == now.Format(time.DateOnly) {
 		return t.Format("15:04")
 	}
-	return t.Format(i18n.T("memory.split.day_layout"))
+	return t.Format(i18n.TIn(i18n.KO, "memory.split.day_layout"))
 }
 
 func toldSplits(s *memory.Store) map[string]bool {

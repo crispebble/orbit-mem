@@ -103,14 +103,15 @@ type recallMarks []recallMark
 
 type recallMark struct {
 	s     *memory.Store
-	split map[string][]memory.Split
+	split map[string]bool
 }
 
-// marksOf reads the open splits of stores once. A failed read says nothing of them: a recall line is never held back by it.
+// marksOf reads which memories of stores have an open split, once a hook. A failed read says nothing of them: a recall line is
+// never held back by it.
 func marksOf(stores ...*memory.Store) recallMarks {
 	all := make(recallMarks, len(stores))
 	for i, s := range stores {
-		split, _ := s.OpenSplits(nil)
+		split, _ := s.SplitMemories()
 		all[i] = recallMark{s, split}
 	}
 	return all
@@ -119,7 +120,7 @@ func marksOf(stores ...*memory.Store) recallMarks {
 func (m recallMarks) words(id string) string {
 	var split, unsent bool
 	for _, one := range m {
-		split = split || len(one.split[id]) > 0
+		split = split || one.split[id]
 		unsent = unsent || one.s.Unsent(id)
 	}
 	var words []string
@@ -148,11 +149,27 @@ func (m recallMarks) note(id string) string {
 	return ""
 }
 
-// markHeardUnsent marks, per session, "<change id>|<fingerprint>" of a change not sent yet that the session was given.
-const markHeardUnsent = "heard_unsent"
+// 끊긴 동안 받은 것을 보낸 뒤에 다시 말하지 않는 것은 둘뿐이다: 세션 묶음에 본문이 실린 핵심의 모든 바뀜, 「새 기억」 줄로
+// 들은 것의 「추가됨」. 잘린 줄, 도구 줄, 가리키기 줄, 후보 줄은 무엇이 바뀌었는지 다 주지 않으므로 아무것도 누르지 않는다.
+// 값은 "<change id>|<fingerprint>"다.
+const (
+	markHeardUnsent = "heard_unsent" // 본문 전체를 받았다
+	markHeardNew    = "heard_new"    // 새 기억이라고 들었다
+)
 
-// heardUnsent keeps that the session was given the memories of ids as s shows them, with their changes that are not at the
-// server yet: once those are sent, the news of the session does not tell them again.
+// heardKeys are the marks of the changes of m in s that are not at the server yet, as s shows m now.
+func heardKeys(s *memory.Store, m memory.Memory) (keys []string) {
+	if !s.Unsent(m.ID) {
+		return nil
+	}
+	for _, change := range s.UnsentChanges(m.ID) {
+		keys = append(keys, change+"|"+memory.Fingerprint(m))
+	}
+	return keys
+}
+
+// heardUnsent keeps that the session's bundle carried the text of the memories of ids, its core entries, as s shows them: once
+// their changes are sent, the news of the session does not tell them again.
 func heardUnsent(s *memory.Store, host, session string, ids []string) {
 	for _, id := range ids {
 		if !s.Unsent(id) {
@@ -162,12 +179,8 @@ func heardUnsent(s *memory.Store, host, session string, ids []string) {
 		if err != nil {
 			continue
 		}
-		var marks []string
-		for _, change := range s.UnsentChanges(id) {
-			marks = append(marks, change+"|"+memory.Fingerprint(m))
-		}
-		if len(marks) > 0 {
-			_ = s.MarkSession(host, session, markHeardUnsent, marks...)
+		if keys := heardKeys(s, m); len(keys) > 0 {
+			_ = s.MarkSession(host, session, markHeardUnsent, keys...)
 		}
 	}
 }

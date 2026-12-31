@@ -204,6 +204,10 @@ type bundleForm struct {
 	judged, lapsed, joint bool
 	// stale: 바뀐 기억이 이 공간의 것이다. 원장 자리를 지금으로 옮긴다. joint에서 아니면 자리를 둔다(SessionBundles).
 	stale bool
+	// readOnly: Cloud.ReadOnly.
+	readOnly bool
+	// unmarked: 실을 기억의 id만 필요하다. 갈라짐·기다림 표시를 읽지 않는다.
+	unmarked bool
 	// startedAt: 이어 여는 세션이 시작한 때(ms). 이때 처음 저장하는 사본 묶음의 원장 자리는 이때의 것이다. 0이면 지금이다.
 	startedAt int64
 	// later가 있으면 다시 만든 묶음을 쓰지 않고 쓰는 일을 여기 둔다. failed에는 묶음을 쓰지 못했는지를 적는다(SessionBundles).
@@ -315,7 +319,11 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 // a bundle that is thrown away does not use up the notice. A note element is added whole or not at all, so a block
 // is never cut in the middle; a bundle too long for it drops it and the next session start tells it.
 func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string, form bundleForm) (Injection, noticeTold) {
-	own, told := noticeLines(s, cfg, place.In(f, cfg.Products), host, session, form.cloud)
+	noticeCfg := cfg
+	if form.readOnly { // 읽기만 하는 연결의 사본 알림이다: 이 컴퓨터의 정리는 그 갈라짐을 합치지 못한다(클라우드 알림에서 이 설정을 보는 것은 갈라짐 줄뿐이다)
+		noticeCfg.AutoLearn = false
+	}
+	own, told := noticeLines(s, noticeCfg, place.In(f, cfg.Products), host, session, form.cloud)
 	elements := own
 	for _, l := range noteLines(notes) { // 호출한 쪽의 안내 줄은 한 줄씩 자른다: 한도가 모자라면 뒤 줄부터 빠진다
 		elements = append(elements, strings.Split(l, "\n")...)
@@ -418,7 +426,16 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	pl := place.In(f, cfg.Products)
 	vw, _ := s.Viewer()
 	conflicts := newConflictReaderAll(s, pl) // 열린 어긋남이 없으면 한 번 읽고 끝이다
-	marks := marksOf(s)
+	var marks recallMarks
+	if !form.unmarked {
+		marks = marksOf(s)
+	}
+	// 갈라짐·기다림 줄은 핵심을 모두 고른 뒤 남은 자리에 넣는다: 이 줄 때문에 핵심이 빠지지 않는다.
+	type pending struct {
+		at   int // core에서의 바이트 자리
+		text string
+	}
+	var waiting []pending
 	// 상시 핵심(S3 명세 2.7): user 핵심, 그리고 한 제품 폴더면 그 제품의 핵심. 여러 제품 폴더는 제품 핵심을 넣지 않는다.
 	var core strings.Builder
 	room := limit // 클라우드 묶음은 로컬 묶음이 남긴 자리만 쓴다
@@ -429,6 +446,7 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 		}
 		var body strings.Builder
 		used, limit := 0, memory.CoreLimit(scope)
+		var mine []pending
 		for _, m := range ms {
 			if vis := vw.Of(m); !vis.Current() || vis.HeldForReview || form.skip != nil && form.skip(m) {
 				continue
@@ -441,13 +459,15 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 			used += runes(entry)
 			// 어긋남 줄은 핵심 한도에 세지 않는다: 한도는 사용자가 늘 지키라고 한 글의 몫이고, 이 줄은 그 글을 믿어도 되는지 알린다.
 			body.WriteString(conflicts.note(m.ID))
-			// 갈라짐·기다림 줄은 자리가 있을 때만이다: 이 줄 때문에 핵심이 빠지지 않는다.
-			if mark := marks.note(m.ID); runes(core.String())+runes(heading)+runes(body.String())+runes(mark) <= room {
-				body.WriteString(mark)
+			if mark := marks.note(m.ID); mark != "" {
+				mine = append(mine, pending{body.Len(), mark})
 			}
 			inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
 		}
 		if used > 0 {
+			for _, p := range mine {
+				waiting = append(waiting, pending{core.Len() + len(heading) + p.at, p.text})
+			}
 			core.WriteString(heading)
 			core.WriteString(body.String())
 		}
@@ -455,6 +475,18 @@ func sessionStartFor(s *memory.Store, cfg config.Config, f place.Folder, limit i
 	layer(memory.ScopeGlobal, "["+Label+" 기억 · 상시 핵심] 모든 일에 늘 지키는 사용자의 방식이다.\n")
 	if p := pl.Product(); p != "" {
 		layer("product:"+p, fmt.Sprintf("["+Label+" 기억 · %s 핵심] 이 제품에서 늘 지키는 결정이다.\n", p))
+	}
+	if len(waiting) > 0 {
+		text, taken, from := core.String(), runes(core.String()), 0
+		core.Reset()
+		for _, p := range waiting {
+			if taken+runes(p.text) <= room {
+				core.WriteString(text[from:p.at])
+				core.WriteString(p.text)
+				from, taken = p.at, taken+runes(p.text)
+			}
+		}
+		core.WriteString(text[from:])
 	}
 	b.WriteString(core.String())
 	if mode == config.RecallOnDemand {
@@ -609,14 +641,19 @@ func requestInjection(s *memory.Store, cfg config.Config, f place.Folder, prompt
 			spaces = append(spaces, other)
 		}
 	}
-	news := sessionNews(spaces, &inj, host, session)
+	stores := make([]*memory.Store, len(spaces))
+	for i, sp := range spaces {
+		stores[i] = sp.s
+	}
+	state := marksOf(stores...)
+	news := sessionNews(spaces, &inj, host, session, state)
 	if news != "" {
 		news = newsHead + "\n" + news
 	}
 	b.WriteString(news)
 	if !opts.NewsOnly {
 		pl, byID := own.pl, own.byID
-		se := recallSession{told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate), held: idSet(own.bundle)}
+		se := recallSession{told: toldInSession(s, host, session), named: idSet(inj.MemoryIDs), offered: s.SessionMarks(host, session, memory.MarkCandidate), held: idSet(own.bundle), marks: state}
 		var more []recallStore
 		for _, sp := range spaces[1:] {
 			pl, byID = pl.With(sp.pl), maps.Clone(byID)
@@ -647,7 +684,7 @@ func requestSpaceOf(s *memory.Store, cfg config.Config, f place.Folder, host, se
 	sp := &requestSpace{s: s, pl: place.In(f, cfg.Products)}
 	_, sp.bundle, sp.bundled = s.SessionBundle(host, session)
 	if !sp.bundled { // 묶음을 모르면 지금 세션 시작이 넣을 것으로 본다
-		sp.bundle = SessionStartInjectionWith(s, cfg, f, opts).MemoryIDs
+		sp.bundle = sessionStartFor(s, cfg, f, MaxSessionStartRunes, bundleForm{unmarked: true}).MemoryIDs
 	}
 	var err error
 	if sp.byID, sp.out, sp.by, err = candidatesAt(s, sp.pl, opts, sp.bundle); err != nil {
@@ -741,7 +778,7 @@ func voidLine(id, title, why string) string {
 //
 // spaces are this computer's and then the replica's, judged as one (both): a memory given in one may be in the other
 // now. The session started when this computer's bundle was made.
-func sessionNews(spaces []*requestSpace, inj *Injection, host, session string) string {
+func sessionNews(spaces []*requestSpace, inj *Injection, host, session string, state recallMarks) string {
 	first := slices.IndexFunc(spaces, func(sp *requestSpace) bool { return sp.bundled })
 	if first < 0 {
 		return ""
@@ -754,7 +791,6 @@ func sessionNews(spaces []*requestSpace, inj *Injection, host, session string) s
 		stores[i] = sp.s
 	}
 	all := readAsOne(stores...)
-	state := marksOf(stores...)
 	// given은 세션에 넣은 것 전부, told[i]는 그 가운데 앞 공간에 없어 i번째 공간의 것으로 판정할 것이다.
 	given := map[string]bool{}
 	told := make([][]string, len(spaces))
@@ -854,6 +890,12 @@ told:
 	// 말한 기억과, 이 줄들이 이름 붙인 기억은 다시 말하지 않는다.
 	toldCore := all.marks(host, session, markCoreChange)
 	heard := all.marks(host, session, markHeardUnsent)
+	heardNew := all.marks(host, session, markHeardNew)
+	// said는 이 바뀜을 끊긴 동안 이미 들었는가다(conflict.go의 markHeardUnsent).
+	said := func(l memory.ChangeLine) bool {
+		key := l.ChangeID + "|" + l.As
+		return heard[key] || l.Label == memory.ChangeLabelAdd && heardNew[key]
+	}
 	toldChange := map[string]bool{}
 	for i, sp := range spaces {
 		others := slices.DeleteFunc(slices.Clone(stores), func(st *memory.Store) bool { return st == sp.s })
@@ -865,7 +907,7 @@ told:
 		// 그럴 때만 말한 것으로 적는다.
 		again := map[string]bool{}
 		for _, l := range core {
-			again[l.ChangeID] = again[l.ChangeID] || !heard[l.ChangeID+"|"+l.As]
+			again[l.ChangeID] = again[l.ChangeID] || !said(l)
 		}
 		for _, l := range core {
 			if !again[l.ChangeID] {
@@ -873,7 +915,7 @@ told:
 				cloud(i, l.ChangeID)
 				continue
 			}
-			if heard[l.ChangeID+"|"+l.As] || corrected[l.Memory] || named[l.Memory] || held(l.Memory) {
+			if said(l) || corrected[l.Memory] || named[l.Memory] || held(l.Memory) {
 				continue
 			}
 			if !add(fmt.Sprintf("- 상시 핵심 바뀜: %s — %s (변경 %s)%s\n", coreChangeWhat(l), clipTitle(l.Title, newsTitleRunes), l.ChangeID, state.tail(l.Memory))) {
@@ -935,6 +977,10 @@ told:
 		}
 		inj.mark(memory.MarkNew, m.ID)
 		cloud(c.space, m.ID)
+		for _, key := range heardKeys(spaces[c.space].s, m) {
+			inj.mark(markHeardNew, key)
+			cloud(c.space, key)
+		}
 		inj.MemoryIDs = append(inj.MemoryIDs, m.ID)
 		inj.TitleIDs = append(inj.TitleIDs, m.ID)
 		named[m.ID] = true

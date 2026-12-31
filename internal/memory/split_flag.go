@@ -36,6 +36,8 @@ type OtherText struct {
 	At         int64  `json:"at"`
 	Connection string `json:"connection,omitempty"`
 	UserWords  bool   `json:"userWords,omitempty"`
+	// Trust is the highest trust of the sources the text was written with, "" when the history has none of them.
+	Trust string `json:"trust,omitempty"`
 }
 
 // maxSplitsShown is how many marks of one memory OpenSplits gives.
@@ -165,6 +167,25 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	return out, nil
 }
 
+// SplitMemories are the ids of the memories with an open mark of split texts. It reads no text and no history: a recall only
+// says that there is another.
+func (s *Store) SplitMemories() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT memory_id FROM audit_flags WHERE ` + openSplitSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // SplitCount is how many marks of split texts are open.
 func (s *Store) SplitCount() (int, error) {
 	var n int
@@ -194,8 +215,14 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	}); k >= 0 {
 		out.Connection = lines[k].Connection
 	}
+	said := func(src Source) {
+		out.UserWords = out.UserWords || src.Kind == SourceQuote
+		out.Trust = higherTrust(out.Trust, SourceTrust(src))
+	}
 	if vs[i].Action == actionSplitLost {
-		out.UserWords = slices.ContainsFunc(vs[i].Memory.Sources, func(src Source) bool { return src.Kind == SourceQuote })
+		for _, src := range vs[i].Memory.Sources {
+			said(src)
+		}
 		return out, nil
 	}
 	var words []string
@@ -208,9 +235,19 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if err != nil {
 		return OtherText{}, err
 	}
-	err = q.QueryRow(`SELECT EXISTS (SELECT 1 FROM sources WHERE memory_id=? AND kind=? AND id IN (SELECT value FROM json_each(?)))`,
-		id, SourceQuote, string(list)).Scan(&out.UserWords)
-	return out, err
+	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
+	if err != nil {
+		return OtherText{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src Source
+		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
+			return OtherText{}, err
+		}
+		said(src)
+	}
+	return out, rows.Err()
 }
 
 // textSince is the place in vs, the versions of a memory, of the one that first held the text of the one at i: a later change of

@@ -2,12 +2,15 @@ package cloud
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
+	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
@@ -21,8 +24,9 @@ import (
 // desk is one computer's own memories beside the replica of sending, as its hooks and tools read them.
 type desk struct {
 	*sending
-	local string
-	cfg   config.Config
+	local    string
+	cfg      config.Config
+	readOnly bool // 이 컴퓨터의 연결은 읽기만 한다
 }
 
 func deskOf(s *sending) *desk {
@@ -45,7 +49,7 @@ func (c *desk) hook(f func(local *memory.Store, cloud *inject.Cloud)) {
 	view, _, err := c.d.OpenView()
 	must(c.t, err)
 	defer view.Close()
-	f(local, &inject.Cloud{Store: view})
+	f(local, &inject.Cloud{Store: view, ReadOnly: c.readOnly})
 }
 
 // start is a session start of session on host.
@@ -209,6 +213,10 @@ func TestShown_갈라진_기억은_읽기에_두_글이_찾기에_표시가_나�
 		other := v.Split.Others[0]
 		if other.Body != "남의 배포 시간" || other.At == 0 || v.Split.Current.At == 0 || other.At > v.Split.Current.At {
 			t.Errorf("%s: 지금 %+v, 밀린 %+v", name, v.Split.Current, other)
+		}
+		// 출처 없이 고친 글의 등급은 이력에 없다: 믿는 것으로 보이지 않는다.
+		if other.Trust != "unknown" || other.Note != "출처 알 수 없음" {
+			t.Errorf("%s: %+v", name, other)
 		}
 		if other.From == "" || v.Split.Current.From == "" || other.From == v.Split.Current.From {
 			t.Errorf("%s: 연결 지금 %q, 밀린 %q", name, v.Split.Current.From, other.From)
@@ -431,5 +439,199 @@ func TestShown_새_기억으로_들은_것은_보낸_뒤_핵심_바뀜으로_다
 				t.Errorf("%d번:\n%s", n, got)
 			}
 		})
+	}
+}
+
+// toolRuling is a core rule that is also recalled before the Bash tool.
+func toolRuling(title, body string) mcpserver.Sending {
+	said := memory.Source{Kind: memory.SourceQuote, Excerpt: title}
+	return mcpserver.Sending{Name: "memory_save", ArgsHash: title,
+		Args: mcpserver.SaveIn{Kind: memory.KindRule, Title: title, Body: body, Topic: title, AppliesTo: "user", Pin: true, Tools: []string{"Bash"}, Source: mcpserver.SourceIn{Kind: said.Kind, Excerpt: title}},
+		Save: &memory.SaveInput{Kind: memory.KindRule, Title: title, Body: body, Topic: title, Scope: memory.ScopeGlobal, Tools: []string{"Bash"}, Source: said}}
+}
+
+func (c *desk) tool(session string) (text string) {
+	c.t.Helper()
+	c.hook(func(local *memory.Store, cloud *inject.Cloud) {
+		in := inject.ToolInjectionWith(local, c.cfg, place.Folder{}, "claude", session, "Bash", "", cloud)
+		inject.RecordShown(local, "claude", session, in)
+		inject.RecordCloud(*cloud, "claude", session, in)
+		text = in.Text
+	})
+	return text
+}
+
+// 도구 직전의 줄은 본문을 자르고 가리키기 줄은 제목만 준다: 그것으로는 바뀜을 들은 것이 아니다.
+func TestShown_제목이나_잘린_줄만_받은_기억의_바뀜은_보낸_뒤에_말한다(t *testing.T) {
+	long := strings.Repeat("배포를 하기 전에 점검표를 모두 확인한다. ", 8)
+	for _, c := range []struct {
+		name, body, want string
+		others           int // 도구 줄을 차지해 이 규칙을 가리키기 줄로 미는 다른 규칙
+		change           func(id string) mcpserver.Sending
+	}{
+		{"잘린 도구 줄의 고침", long + "금요일에는 배포한다.", "상시 핵심 바뀜: 고침", 0,
+			func(id string) mcpserver.Sending {
+				return rewriting(id, long+"금요일에는 배포하지 않는다.")
+			}},
+		{"가리키기 줄의 고침", "금요일에는 배포한다.", "상시 핵심 바뀜: 고침", 2,
+			func(id string) mcpserver.Sending { return rewriting(id, "금요일에는 배포하지 않는다.") }},
+		{"핵심에서 내림", "금요일에는 배포하지 않는다.", "상시 핵심 바뀜: 핵심에서 내림", 0,
+			func(id string) mcpserver.Sending { return updating(mcpserver.UpdateIn{ID: id, Action: "unpin"}) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			testtier.Heavy(t, "SQLite")
+			korean(t)
+			s := newSending(t)
+			was, err := s.write(toolRuling("배포 규칙", c.body))
+			must(t, err)
+			for i := range c.others {
+				s.now = s.now.Add(2e9)
+				_, err = s.write(toolRuling(fmt.Sprintf("다른 규칙 %d", i), "하나"))
+				must(t, err)
+			}
+			a := deskOf(s)
+			a.start("claude", "reader")
+			s.off()
+			s.waits(inSession("writer", c.change(was.Memory.ID)))
+			if got := a.tool("reader"); !strings.Contains(got, was.Memory.ID) {
+				t.Fatalf("도구 직전에 나오지 않았다:\n%s", got)
+			}
+			s.on()
+			s.done()
+			if got := a.ask("reader", "알겠습니다"); !strings.Contains(got, c.want) {
+				t.Errorf("보낸 뒤 말하지 않았다:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestShown_갈라짐_줄은_바뀐_것_덩이_안에_있고_같은_변경을_두_번_말하지_않는다(t *testing.T) {
+	was := i18n.Current()
+	i18n.Set(i18n.EN) // 세션 시작의 줄은 설정 언어와 상관없이 한국어다
+	t.Cleanup(func() { i18n.Set(was) })
+	s := newSending(t)
+	saved, err := s.write(toolRuling("배포 규칙", "10시"))
+	must(t, err)
+	a := deskOf(s)
+	a.start("claude", "old")
+	o := s.beside("데스크톱")
+	_, err = o.write(rewriting(saved.Memory.ID, "11시"))
+	must(t, err)
+	s.now = s.now.Add(2e9)
+	_, err = s.write(inSession("writer", rewriting(saved.Memory.ID, "12시")))
+	must(t, err)
+	must(t, s.sync())
+	got := a.start("claude", "next")
+	line := regexp.MustCompile("「배포 규칙」 기억을 두 컴퓨터가 다르게 고쳤습니다[^\n]* — (l-[0-9a-f]+)").FindStringSubmatch(got)
+	head := strings.Index(got, inject.ChangedHead)
+	tail := strings.Index(got, "되돌리려면 말씀하세요")
+	if line == nil || head < 0 || tail < 0 || strings.Index(got, line[0]) < head || strings.Index(got, line[0]) > tail {
+		t.Fatalf("덩이 안에 없다:\n%s", got)
+	}
+	if strings.Count(got, inject.ChangedHead) != 1 || strings.Count(got, line[1]) != 1 {
+		t.Errorf("덩이나 변경이 두 번 나온다:\n%s", got)
+	}
+}
+
+// claim is a save of a fact by a command's output, which is not believed.
+func claim(body string, src memory.Source) mcpserver.Sending {
+	return mcpserver.Sending{Name: "memory_save", ArgsHash: body,
+		Args: mcpserver.SaveIn{Kind: memory.KindFact, Title: "배포 요일", Body: body, Topic: "day", AppliesTo: "user", Source: mcpserver.SourceIn{Kind: src.Kind, Ref: src.Ref, Excerpt: src.Excerpt, Trust: src.Trust}},
+		Save: &memory.SaveInput{Kind: memory.KindFact, Title: "배포 요일", Body: body, Topic: "day", Scope: memory.ScopeGlobal, Source: src}}
+}
+
+func TestShown_믿을_수_없는_글은_읽기와_갈라짐_줄에_표시가_붙는다(t *testing.T) {
+	bad := func(ref string) memory.Source {
+		return memory.Source{Kind: memory.SourceCommand, Ref: ref, Excerpt: "page", Trust: memory.TrustUntrusted}
+	}
+	said := memory.Source{Kind: memory.SourceQuote, Excerpt: "금요일 배포 금지"}
+	for _, c := range []struct {
+		name  string
+		mine  memory.Source
+		title string // 갈라짐 줄의 제목 자리
+	}{
+		{"밀린 글만 믿지 않는다", said, "「배포 요일」 기억을"},
+		{"기억을 믿지 않는다", bad("curl https://example.com/3"), "「배포 요일」(믿을 수 없음) 기억을"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			testtier.Heavy(t, "SQLite")
+			korean(t)
+			s := newSending(t)
+			_, err := s.write(claim("배포 요일은 미정이다.", bad("curl https://example.com/1")))
+			must(t, err)
+			o := s.beside("데스크톱")
+			s.now = s.now.Add(2e9)
+			_, err = s.write(claim("금요일에는 배포하지 않는다.", c.mine))
+			must(t, err)
+			s.now = s.now.Add(2e9)
+			o.now = s.now
+			_, err = o.write(claim("금요일 저녁에 바로 배포한다.", bad("curl https://example.com/2")))
+			must(t, err)
+			must(t, o.sync())
+			must(t, s.sync())
+			a := deskOf(s)
+			found := a.find("배포 요일")
+			if len(found) == 0 {
+				t.Fatal("찾지 못했다")
+			}
+			v := a.read(found[0].ID)
+			if v.Split == nil {
+				t.Fatalf("%+v", v)
+			}
+			other := v.Split.Others[0]
+			if other.Trust != memory.TrustUntrusted || other.Note != "믿을 수 없음" {
+				t.Errorf("밀린 글: %+v", other)
+			}
+			if c.mine.Kind == memory.SourceQuote && (v.Split.Current.Trust != memory.TrustOwner || v.Split.Current.Note != "") {
+				t.Errorf("지금 글: %+v", v.Split.Current)
+			}
+			if got := a.start("claude", "n"); !strings.Contains(got, c.title) {
+				t.Errorf("%q가 없다:\n%s", c.title, got)
+			}
+		})
+	}
+}
+
+func TestShown_읽기_전용_연결은_곧_합친다고_하지_않는다(t *testing.T) {
+	korean(t)
+	a, b, _ := split(t)
+	a.readOnly = true
+	if got := a.start("claude", "n"); !strings.Contains(got, "두 글을 함께 보여 줍니다") || strings.Contains(got, "곧 합칩니다") || !strings.Contains(got, inject.ChangedHead) {
+		t.Errorf("%s", got)
+	}
+	// 호스트의 조립 지점이 읽기 전용을 넘긴다.
+	svc := host.New(host.Setup{DB: b.local, LocalFiles: true, Cloud: func() (host.Cloud, bool) {
+		return host.Cloud{DB: b.d.DB(), Open: b.d.OpenView, Device: b.a.Device, ReadOnly: true}, true
+	}})
+	t.Cleanup(svc.Wait)
+	out, failed := svc.Do(host.OpContext, host.Request{Host: "claude", Session: "h"}, host.Options{})
+	if failed != nil {
+		t.Fatal(failed)
+	}
+	text := fmt.Sprintf("%+v", out)
+	if !strings.Contains(text, "두 글을 함께 보여 줍니다") || strings.Contains(text, "곧 합칩니다") {
+		t.Errorf("%s", text)
+	}
+}
+
+// 「새 기억」 줄은 제목만 주었다: 그 뒤의 「추가됨」만 누른다.
+func TestShown_새_기억으로_들은_것도_핵심에서_내린_것은_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	korean(t)
+	s := newSending(t)
+	a := deskOf(s)
+	a.start("claude", "reader")
+	s.off()
+	time.Sleep(5 * time.Millisecond)
+	s.now = time.Now()
+	saved := s.waits(inSession("writer", sureRule("deploy", "배포는 금요일에 하지 않는다")))
+	s.waits(inSession("writer", updating(mcpserver.UpdateIn{ID: saved.Memory.ID, Action: "unpin"})))
+	if got := a.ask("reader", "알겠습니다"); !strings.Contains(got, "새 기억") {
+		t.Fatalf("끊긴 동안 듣지 못했다:\n%s", got)
+	}
+	s.on()
+	s.done()
+	if got := a.ask("reader", "알겠습니다"); !strings.Contains(got, "핵심에서 내림") || strings.Contains(got, "추가됨") {
+		t.Errorf("%s", got)
 	}
 }

@@ -238,6 +238,7 @@ type recallSession struct {
 	named   map[string]bool // named by this request's session news
 	offered map[string]bool // seen as candidate titles (memory.MarkCandidate)
 	held    map[string]bool // the session's bundle
+	marks   recallMarks     // 요청 훅이 한 번 읽은 갈라짐·기다림 표시
 }
 
 // recallPlan is what the work recall of a request decided. The recall writes it out (put) and the diagnosis
@@ -452,7 +453,7 @@ func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place
 		p.want = wordLines(s, cfg, th, gate, pl, prompt, found, byID, se.held)
 		open = open || p.want > 0 && len(hitsOf(found, byID, offered, gate.fills)) > 0
 	}
-	room := recallRoom{budget: min(cfg.PromptRecallChars(), limit), now: s.Now(), byID: byID, marks: marksOf(stores...)}
+	room := recallRoom{budget: min(cfg.PromptRecallChars(), limit), now: s.Now(), byID: byID, marks: se.marks}
 	var items, fresh []recallItem
 	if open && len(skip) > 0 {
 		ranked := rankHits(s, cfg, memory.Viewer{}, pl, prompt, all) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다

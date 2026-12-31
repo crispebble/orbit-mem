@@ -392,6 +392,8 @@ type SplitNews struct {
 	Later bool
 	// Held says that the memory is held for review: its title is not to be put into a session.
 	Held bool
+	// Trust is Memory.Trust: a title of a memory not to be believed is told as such.
+	Trust string
 }
 
 // SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
@@ -407,6 +409,10 @@ func (s *Store) SplitNews() ([]SplitNews, error) {
 		if err != nil {
 			return nil, err
 		}
+		trust, err := memoryTrustTx(s.db, m.ID)
+		if err != nil {
+			return nil, err
+		}
 		now, err := otherTextTx(s.db, m.ID, m.Version)
 		if err != nil {
 			return nil, err
@@ -415,7 +421,7 @@ func (s *Store) SplitNews() ([]SplitNews, error) {
 		if err != nil {
 			return nil, err
 		}
-		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now())}
+		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust}
 		lines, err := ledgerLinesTx(s.db, `notes LIKE ?`, `%"`+mark.ID+`"%`)
 		if err != nil {
 			return nil, err

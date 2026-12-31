@@ -107,7 +107,7 @@ func (c *call) openCloud() {
 	c.setUp(s)
 	s.LocalFiles = false // 사본의 기억이 적은 파일은 다른 기기의 것일 수 있다
 	s.Beside, c.store.Beside = c.store, s
-	c.cloud, c.cloudAway = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device)}, false
+	c.cloud, c.cloudAway = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device), ReadOnly: where.ReadOnly}, false
 }
 
 func (c *call) compute(op string) (any, *Error) {
