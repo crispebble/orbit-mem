@@ -42,12 +42,10 @@ func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res
 		if _, err := tx.Exec(`SAVEPOINT undo`); err != nil {
 			return err
 		}
-		switch err := s.undoPlannedTx(tx, p, who, reason, res); err {
-		case nil:
+		if err := s.undoPlannedTx(tx, p, who, reason, res); err == nil {
 			// 되돌리기의 되돌리기는 쓴 쪽이 본 적 없는 글을 덮을 수 있다.
 			return s.markLinesTx(tx, 0)
-		case ErrUnseen:
-		default:
+		} else if mayPass(err) {
 			return err
 		}
 		if _, err := tx.Exec(`ROLLBACK TO undo`); err != nil {

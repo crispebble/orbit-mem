@@ -241,9 +241,10 @@ func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) 
 // what its writer saw as well.
 //
 // judged writes in the place of fn, of which nothing is left, a late write whose memories are not as its writer saw them
-// (writeJudgedTx), or that puts away a text said again after the write was made (removesSaidSince); then follows it too. It
-// fills anew whatever fn filled. nil, or a write that does not say what it left (Late.Mine), refuses the first kind with
-// ErrUnseen and leaves the second to fn.
+// (writeJudgedTx), that puts away a text said again after the write was made (removesSaidSince), or that fn or then refuses:
+// one that says what it left (Late.Mine) was accepted where it was made, so a refusal here is only final when judged refuses
+// it too. then follows judged as well. It fills anew whatever fn filled. nil, or a write that does not say what it left,
+// refuses the first kind with ErrUnseen and leaves the others to fn.
 func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ...func(used int64) error) error {
 	return s.onceCheckedTx(func(tx *sql.Tx, done func() error) error {
 		l := s.Late
@@ -264,7 +265,7 @@ func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ..
 			}
 		}
 		if !said {
-			if same, err := s.asSeenTx(tx, fn, then, done); err != nil || same {
+			if same, err := s.asSeenTx(tx, fn, then, done, merges); err != nil || same {
 				return err
 			}
 		}
@@ -288,8 +289,9 @@ func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ..
 }
 
 // asSeenTx is the write of changeThenTx for a late write whose memories are as its writer saw them. When they are not, before
-// or after it, nothing of it is left in tx and same is false.
-func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func() error) (same bool, err error) {
+// or after it, or when it is refused and merges says that it can be written another way, nothing of it is left in tx and same
+// is false.
+func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func() error, merges bool) (same bool, err error) {
 	l := s.Late
 	if l.First {
 		for _, id := range l.Named { // 바뀐 것이 없어 원장 줄이 없는 고침도 바탕을 갖게 쓰기 전에 읽는다
@@ -304,22 +306,22 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	if _, err := tx.Exec(`SAVEPOINT late`); err != nil {
 		return false, err
 	}
-	if err = fn(tx); err != nil && !(l.Mine != nil && (errors.Is(err, ErrCoreFull) || errors.Is(err, ErrUnseen))) {
-		return false, err
-	}
-	// 쓴 쪽에서는 들어간 핵심이 여기서 가득 찼으면 핵심이 그 뒤에 바뀐 것이다: 거절하지 않고 갈라진 쓰기로 적는다. fn이 스스로
-	// ErrUnseen이라고 한 것(orUnseen)도 같다.
-	refused := err != nil
+	refusal := func(err error) bool { return merges && !mayPass(err) } // 쓴 쪽에서는 받아들인 쓰기다
 	// fn이 건드린 것은 자리를 묻기 전에 본다: 본 적 없는 기억이면 자리가 나도 이대로는 적을 수 없다. then이 건드린 것은 자리를 물은 뒤에
 	// sameAsMine이 본다.
-	if refused {
-		same, err = false, nil
-	} else if same, err = l.onlySeen(); err == nil && same {
-		if err = done(); err == nil {
-			err = then(tx)
+	if err = fn(tx); err != nil {
+		if !refusal(err) {
+			return false, err
 		}
-		if err == nil {
+		err = nil
+	} else if same, err = l.onlySeen(); err == nil && same {
+		if err = done(); err != nil {
+			return false, err
+		}
+		if err = then(tx); err == nil {
 			same, err = l.sameAsMine()
+		} else if refusal(err) {
+			same, err = false, nil
 		}
 	}
 	if err != nil || same {
@@ -330,15 +332,6 @@ func (s *Store) asSeenTx(tx *sql.Tx, fn, then func(tx *sql.Tx) error, done func(
 	}
 	l.run = newLateRun(tx)
 	return false, nil
-}
-
-// orUnseen is err, a refusal of the store as it stands, for the write that asked: a late write that says what it left was not
-// refused where it was made, so the memories are not as its writer saw them (ErrUnseen) and it is merged.
-func (l *Late) orUnseen(err error) error {
-	if l != nil && l.Mine != nil && !l.First {
-		return ErrUnseen
-	}
-	return err
 }
 
 // onceTx is inTx that applies a late write once: when its op is recorded already nothing is written and fn does not run
@@ -392,6 +385,9 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 		l.Outcome = LateUnseen
 		return err
 	case err != nil:
+		if full, ok := errors.AsType[noRoom](err); ok {
+			return full.error
+		}
 		return err
 	case ran == nil:
 		l.alreadyAs(applied)

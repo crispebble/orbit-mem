@@ -383,15 +383,22 @@ func (s *Store) watchTx(tx *sql.Tx, instead ...func(used int64) error) (func() e
 	}, nil
 }
 
-// noRoom is a refusal of Room inside besideTx, told by its type from a failure of the DB (refused): the caller of the store
-// gives Room, so its errors have no name here.
+// noRoom is a refusal of Room inside besideTx, told by its type from a failure of the DB (refused) and from the rules of the
+// memories (mayPass): the caller of the store gives Room, so its errors have no name here, and it gets them as they are.
 type noRoom struct{ error }
+
+// mayPass says whether err, of a late write, is none of the memories' rules but a fault of the DB or a lack of room: the same
+// write may pass when it is sent again.
+func mayPass(err error) bool {
+	_, full := errors.AsType[noRoom](err)
+	return full || Fault(err) != nil
+}
 
 // besideTx runs fn, one thing a write does beside what was asked for, in the write's transaction. When a rule refuses it
 // (refused), it alone is undone and done is false: the write goes on without it. Any other error is one of the whole write.
 // Room is asked for it on its own, or instead[0] in its place.
 //
-// 늦은 쓰기에서는 자리의 거절도 쓰기 전체의 오류고, Room이 준 그대로 올린다: 그것만 빼고 적으면 보낸 쪽의 결과(Late.Mine)와 어긋나
+// 늦은 쓰기에서는 자리의 거절도 쓰기 전체의 오류다: 그것만 빼고 적으면 보낸 쪽의 결과(Late.Mine)와 어긋나
 // 까닭을 알 수 없는 ErrUnseen이 되고, op가 남아 자리가 난 뒤에도 빠진 것을 적을 길이 없다.
 func (s *Store) besideTx(tx *sql.Tx, fn func() error, instead ...func(used int64) error) (done bool, err error) {
 	if _, err := tx.Exec(`SAVEPOINT beside`); err != nil {
@@ -415,7 +422,7 @@ func (s *Store) besideTx(tx *sql.Tx, fn func() error, instead ...func(used int64
 		err = check()
 	}
 	if full, ok := errors.AsType[noRoom](err); ok && s.late(tx) != nil {
-		return false, full.error
+		return false, full
 	}
 	if err != nil && !refused(err) {
 		return false, err
@@ -785,12 +792,6 @@ func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (und
 // nothing here any more is passed by; when that is all of them there is nothing to revert.
 func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	*res = RevertResult{}
-	refuse := func(err error) error {
-		if errors.Is(err, ErrNotRevertable) {
-			return err
-		}
-		return s.late(tx).orUnseen(err)
-	}
 	nothing := i18n.Errorf("memory.err.session_nothing", ErrInvalid, p.session)
 	f, err := revertFactsTx(tx, p)
 	if err != nil {
@@ -799,15 +800,15 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	var left map[string]int
 	if p.session == "" {
 		if err := revertRefusal(p.set[0], f); err != nil {
-			return refuse(err)
+			return err
 		}
 	} else {
 		s.late(tx).linePerRevert()
 		if len(p.set)+len(p.revived) == 0 {
-			return refuse(nothing)
+			return nothing
 		}
 		if err := sessionRefusal(p, f); err != nil {
-			return refuse(err)
+			return err
 		}
 		left = map[string]int{}
 	}
@@ -828,14 +829,12 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			}
 		}
 		passes := len(e.Before.Memories) < len(p.set[i].Before.Memories)
-		if err := s.revertOneTx(tx, e, who, reason, left, passes, res); errors.Is(err, ErrMemoryChanged) || errors.Is(err, ErrRejected) {
-			return refuse(err)
-		} else if err != nil {
+		if err := s.revertOneTx(tx, e, who, reason, left, passes, res); err != nil {
 			return err
 		}
 	}
 	if len(res.Reverted) == 0 {
-		return refuse(nothing)
+		return nothing
 	}
 	return nil
 }
@@ -2246,10 +2245,10 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 			return err
 		}
 		if !ok {
-			return s.late(tx).orUnseen(i18n.Errorf("memory.err.no_version", ErrInvalid, id, version))
+			return i18n.Errorf("memory.err.no_version", ErrInvalid, id, version)
 		}
 		if snap, err = screenSnapshot(snap); err != nil {
-			return s.late(tx).orUnseen(fmt.Errorf("%w (%s v%d)", err, id, version))
+			return fmt.Errorf("%w (%s v%d)", err, id, version)
 		}
 		m, err := getTx(tx, id)
 		if err != nil {
