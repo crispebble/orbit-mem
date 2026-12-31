@@ -638,3 +638,107 @@ func TestCloudBundle_자리가_없으면_바뀐_사본_묶음을_비운다(t *te
 		t.Fatalf("%v %v", ok, ids)
 	}
 }
+
+// lapseReplica is a session that started with a core memory of the replica, which is then put away: the resume
+// rebuilds both bundles although nothing of this computer lapsed.
+func lapseReplica(t *testing.T, own *memory.Store, c Cloud) (lapse func()) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	gone := pinned(t, c.Store, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+	return func() {
+		if _, err := c.Store.SetState(gone.ID, memory.StateRemoved, "치움"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSessionBundles_새_묶음이_새_값을_실은_대체는_다시_알리지_않는다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	old := save(t, own, memory.KindRule, "배포는 오전에 한다", "", memory.ScopeGlobal, true)
+	lapse := lapseReplica(t, own, c)
+	resume(t, own, &c)
+	later(own, time.Hour)
+	if _, err := own.Pin(old.ID, by("s-other", "핵심에 올려")); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := own.Save(memory.SaveInput{Kind: memory.KindRule, Title: "배포는 오후에 한다", Topic: "배포 시각", Supersedes: []string{old.ID},
+		Session: "s-other", Who: by("s-other", "배포는 오후에 한다"), Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "배포는 오후에 한다"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lapse()
+	if got := resume(t, own, &c); !slices.Contains(got.MemoryIDs, cur.ID) {
+		t.Fatalf("준비가 어긋났습니다: 새 값이 묶음에 없습니다\n%s", got.Text)
+	}
+	if got := askBoth(t, own, &c).Text; strings.Contains(got, "대체됨") {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 둘을 대체한 한 변경 뒤에 하나를 옛 버전으로 살리면, 그 변경에는 새 묶음이 새 값을 실은 줄과 아닌 줄이 함께 있다.
+func TestSessionBundles_실리지_않은_줄이_있는_변경은_알린다(t *testing.T) {
+	own := store(t)
+	c := cloudOf(t, own)
+	back := save(t, own, memory.KindRule, "배포는 오전에 한다", "", memory.ScopeGlobal, true)
+	gone := save(t, own, memory.KindRule, "검수는 전날에 한다", "", memory.ScopeGlobal, true)
+	lapse := lapseReplica(t, own, c)
+	resume(t, own, &c)
+	later(own, time.Hour)
+	// 시작 뒤에 핵심에 올라 이 컴퓨터의 묶음에는 없다: 이 컴퓨터의 원장 자리는 옮겨지지 않는다
+	for _, m := range []memory.Memory{back, gone} {
+		if _, err := own.Pin(m.ID, memory.Who{Actor: memory.ActorUser}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := own.Save(memory.SaveInput{Kind: memory.KindRule, Title: "배포와 검수는 오후에 한다", Topic: "배포 시각", Supersedes: []string{back.ID, gone.ID},
+		Session: "s-other", Who: by("s-other", "배포와 검수는 오후에 한다"), Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "배포와 검수는 오후에 한다"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 살린 것은 대체가 풀려 새 묶음이 옛 값을 싣는다
+	if _, err := own.RestoreVersion(back.ID, 2, memory.Who{Actor: memory.ActorUser}); err != nil {
+		t.Fatal(err)
+	}
+	lapse()
+	if got := resume(t, own, &c); !slices.Contains(got.MemoryIDs, back.ID) || slices.Contains(got.MemoryIDs, gone.ID) {
+		t.Fatalf("준비가 어긋났습니다\n%s", got.Text)
+	}
+	if got := askBoth(t, own, &c).Text; !strings.Contains(got, "대체됨 — "+back.Title) {
+		t.Fatalf("%s", got)
+	}
+}
+
+// 바뀌거나 지워진 기억이 사본에 있으면, 새 묶음이 반영한 사본의 다른 바뀜(핵심에서 내림)은 다시 알리지 않는다.
+func TestSessionBundles_바뀐_기억이_있는_공간의_바뀜은_다시_알리지_않는다(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		connected bool // 시작할 때 연결했다. 아니면 이어 열 때 사본 묶음을 처음 만든다
+		deleted   bool
+	}{{"치움", true, false}, {"완전 삭제", true, true}, {"처음 만드는 사본 묶음", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			own := store(t)
+			c := cloudOf(t, own)
+			a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
+			down := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다"})
+			at := &c
+			if !tc.connected {
+				at = nil
+			}
+			resume(t, own, at)
+			later(own, time.Hour)
+			move(t, own, c, a.ID, down.ID)
+			if _, err := c.Store.Unpin(down.ID, by("s-other", "핵심에서 내려")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.deleted {
+				forget(t, c.Store, a)
+			} else if _, err := c.Store.SetState(a.ID, memory.StateRemoved, "치움"); err != nil {
+				t.Fatal(err)
+			}
+			resume(t, own, &c)
+			if got := askBoth(t, own, &c).Text; strings.Contains(got, "상시 핵심 바뀜") {
+				t.Fatalf("%s", got)
+			}
+		})
+	}
+}
