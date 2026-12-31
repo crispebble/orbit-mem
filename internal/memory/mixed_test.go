@@ -724,8 +724,14 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 		raised           bool
 	}
 	var claims []claim
+	replaced := map[string][]string{} // 되돌린 줄이 만든 기억 → 그 줄이 그것으로 대체한 현재값
 	for i, l := range before.lines {
 		if mine[l.id] {
+			for _, was := range l.before.Memories {
+				if m, _ := w.version(was.ID, l.before.After[was.ID]); was.State == StateCurrent && m.State == StateSuperseded && slices.Contains(l.before.Created, m.SupersededBy) {
+					replaced[m.SupersededBy] = append(replaced[m.SupersededBy], was.ID)
+				}
+			}
 			for _, id := range l.before.SourceIDs {
 				sources[id] = true
 			}
@@ -821,6 +827,26 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 		now, is := after.reviews[id]
 		if i, touched := last[id]; was && is && (!touched || i < n) && now < at {
 			w.wrong("%s(%s)가 뒤에 한 확인(%s)을 지웠다: %d, 앞 %d", op.what, op.late.Op, id, now, at)
+		}
+	}
+	// 만든 기억을 거두고 옛 기억을 세우거나, 만든 기억이 남고 옛 기억은 서지 않는다. 사슬이면 끝까지 그렇다.
+	current := func(id string) bool {
+		m, err := getTx(w.server.db, id)
+		return err == nil && m.State == StateCurrent
+	}
+	for made := range replaced {
+		reach := slices.Clone(replaced[made])
+		for i := 0; i < len(reach); i++ {
+			for _, id := range replaced[reach[i]] {
+				if !slices.Contains(reach, id) {
+					reach = append(reach, id)
+				}
+			}
+			_, stood := w.texts[made]
+			_, beside := w.texts[reach[i]]
+			if reach[i] != made && current(made) && current(reach[i]) && !(stood && beside) { // 앞에서 이미 함께 섰으면 남이 그렇게 한 것이다
+				w.wrong("%s(%s) 뒤에 되돌린 줄이 만든 %s와 그것이 대체했던 %s가 함께 현재값이다", op.what, op.late.Op, made, reach[i])
+			}
 		}
 	}
 	for _, m := range w.marks() {
