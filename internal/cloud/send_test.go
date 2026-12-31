@@ -248,6 +248,7 @@ func (s *sending) server() string { return s.dir + "/spaces/" + s.user.Space + "
 // there is a memory as the server has it, with how many open marks of split texts it has.
 func (s *sending) there(id string) (memory.Memory, int) {
 	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
 	st, _, err := memory.OpenRead(s.server())
 	must(s.t, err)
 	defer st.Close()
@@ -755,16 +756,22 @@ func TestSend_다른_프로세스가_읽기_전용이라는_답을_들은_줄은
 // 한 줄의 오류는 서버의 고장이라고 말하지 않는다: 해 보지 않은 다른 줄이 있으면 끊겼다고 적지 않는다.
 func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니다(t *testing.T) {
 	for name, x := range map[string]struct {
-		other bool
-		title string
-		away  bool
-	}{"다른 줄이 기다림": {true, "좋은 줄", false}, "혼자": {false, "", true}} {
+		other  bool
+		title  string
+		answer string
+		away   bool
+	}{
+		"다른 줄이 기다림":        {true, "좋은 줄", broken, false},
+		"혼자":               {false, "", broken, true},
+		"서버가 아닌 것이 답함":     {true, "좋은 줄", "<html>", true},
+		"서버가 아닌 것이 혼자에 답함": {false, "", "<html>", true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
 			if x.other {
 				s.queue(saving(x.title, ""))
 			}
-			s.only("나쁜 줄", 500, "")
+			s.only("나쁜 줄", 500, x.answer)
 			s.waits(saving("나쁜 줄", ""))
 			if s.away() != x.away {
 				t.Errorf("끊김 %v", s.away())

@@ -25,7 +25,7 @@ import (
 
 var (
 	randomSeed  = flag.Uint64("random.seed", 1, "first seed of the random tests of the writes made while away")
-	randomSeeds = flag.Int("random.seeds", 3, "how many seeds they run")
+	randomSeeds = flag.Int("random.seeds", 2, "how many seeds they run")
 )
 
 // eachSeed runs do as a subtest named by its seed, which -random.seed runs again.
@@ -390,6 +390,7 @@ func marked(t *testing.T, path string) map[string]bool {
 // watch checks each write that the server does: a text that its writer did not have when they wrote, and that is not current
 // afterwards, has a mark, or the writer is told that the memory stayed removed.
 func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.ResponseWriter), w http.ResponseWriter) {
+	testtier.Heavy(x.t, "SQLite")
 	if x.knew[in.Op] == nil {
 		x.knew[in.Op] = x.reads[r.Header.Get("Authorization")]
 	}

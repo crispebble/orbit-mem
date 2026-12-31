@@ -272,8 +272,10 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		return did, nil
 	}
 	if streak < maxFaults {
-		// 바로 쓴 줄만 보내는 길은 다른 줄을 해 보지 않는다. 해 볼 줄이 남았으면 누구의 탓인지 아직 모른다.
-		if _, untried, err := w.Next(device, held); err != nil || untried {
+		// 바로 쓴 줄만 보내는 길은 다른 줄을 해 보지 않는다. 해 볼 줄이 남았으면 서버의 오류가 누구의 탓인지 아직 모른다. 서버의 답이
+		// 아예 없었으면 끊긴 것으로 본다: 도구가 부를 때마다 기다리지 않게 하고, 틀렸으면 뒤에서 보내는 쪽이 다른 줄을 보내고 지운다.
+		silent := errors.Is(why, ErrUnreachable) || errors.Is(why, ErrNotServer)
+		if _, untried, err := w.Next(device, held); err != nil || untried && !silent {
 			return did, err
 		}
 	}

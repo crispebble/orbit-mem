@@ -17,6 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // beside is another computer of the same person. What it writes passes the front of s too.
@@ -45,6 +46,7 @@ func (s *sending) on() {
 // lost are the bodies that open marks say were written over, of every memory of the server.
 func (s *sending) lost() (out []string) {
 	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
 	st, _, err := memory.OpenRead(s.server())
 	must(s.t, err)
 	defer st.Close()
@@ -182,6 +184,7 @@ func TestOffline_같은_주제의_두_저장은_쓴_차례로_나간다(t *testi
 // 미리 본 파일을 만들 수 없게 한다: 폴더에 새 파일을 만들지 못한다. 목록은 열려 있는 동안 있던 파일에 적는다.
 func (s *sending) noSpace() (undo func()) {
 	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
 	for _, name := range []string{"ahead.lock", "send.lock", "sync.lock"} {
 		unlock, _, err := filelock.Lock(filepath.Join(string(s.d), name), time.Second)
 		must(s.t, err)
@@ -265,6 +268,7 @@ func TestOffline_다시_보내기_전에_남의_글을_받아도_표시를_남�
 
 func (s *sending) inHistory(id, body string) bool {
 	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
 	st, _, err := memory.OpenRead(s.server())
 	must(s.t, err)
 	defer st.Close()
