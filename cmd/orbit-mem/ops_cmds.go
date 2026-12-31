@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/inject"
@@ -808,7 +810,7 @@ func cmdDoctor(a *app, args []string) error {
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.path_binary", orNone(rep.PathBinary)))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.language", i18n.Current()))
 	if c := rep.Cloud; c != nil {
-		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.cloud", c.Waiting, c.Refused))
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.cloud", cmp.Or(cloud.Counts{Waiting: c.Waiting, Refused: c.Refused}.Words(), i18n.T("cli.doctor.no"))))
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories", rep.Memories[memory.StateCurrent], rep.Memories[memory.StateSuperseded], rep.Memories[memory.StateRemoved], rep.Pending))
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.recall", cfg.RecallMode(), cfg.PromptRecallChars(), onOff(rep.Tidy.Auto), orNone(rep.Tidy.LastDay)))

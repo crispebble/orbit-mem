@@ -206,6 +206,11 @@ func cmdLogin(a *app, args []string) error {
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.connected", kept.URL, kept.Name))
 	}
+	if d.ReadOnly() { // 다시 연결하면 읽기 전용이 기본이라 남은 것이 나가지 않는다
+		if left, err := d.Unsent(); err == nil && left.Words() != "" {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.login.unsent_read_only", left.Words(), kept.URL))
+		}
+	}
 	return a.afterConnect(ctx, d, out.Schema, keys)
 }
 

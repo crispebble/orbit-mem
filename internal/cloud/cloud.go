@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -189,11 +190,23 @@ func (d Dir) Leave(drop bool, keep func() error) error {
 	return d.leaving(drop, keep, func() error { return nil })
 }
 
+// Words says how many writes wait and were turned down, leaving out a number that is none; "" when both are.
+func (c Counts) Words() string {
+	var said []string
+	if c.Waiting > 0 {
+		said = append(said, i18n.T("cloud.count.waiting", c.Waiting))
+	}
+	if c.Refused > 0 {
+		said = append(said, i18n.T("cloud.count.refused", c.Refused))
+	}
+	return strings.Join(said, ", ")
+}
+
 // UnsentError is a connection that was not ended or replaced, as writes of it are not on the server.
 type UnsentError struct{ Counts Counts }
 
 func (e *UnsentError) Error() string {
-	return i18n.T("cloud.err.unsent_left", e.Counts.Waiting, e.Counts.Refused)
+	return i18n.T("cloud.err.unsent_left", e.Counts.Words())
 }
 
 // Unsent counts the writes of this connection that the server does not have: those that wait and those it turned down.
@@ -215,6 +228,10 @@ func (d Dir) Unsent() (Counts, error) {
 
 // ErrLeaving is a write that was not kept, as the connection is ending or has ended.
 var ErrLeaving = i18n.Err("cloud.err.leaving")
+
+// ErrListGone is a write that was in the list when the connection was ended or changed: whether it was moved to this
+// computer's memories is not known to its caller.
+var ErrListGone = i18n.Err("cloud.err.list_gone")
 
 func (d Dir) leaveLock() string { return filepath.Join(string(d), "leave.lock") }
 
@@ -285,17 +302,23 @@ func (d Dir) leaving(drop bool, keep, next func() error) error {
 	}
 	var did error
 	held, err := d.sending(leaveWait, func() error {
-		if keep != nil {
-			if did = keep(); did != nil {
-				return nil
-			}
-		}
+		// 옮기기 전에 다 쥔다: 옮긴 뒤에 잠금을 못 쥐어 그만두면, 옮긴 것과 목록이 둘 다 남아 다시 나간다.
 		release, err := d.lock(10 * time.Second)
 		if err != nil {
 			return err
 		}
 		defer release()
-		if err := d.clear(drop || keep != nil); err != nil {
+		unhold, err := d.holdAhead(leaveWait)
+		if err != nil {
+			return err
+		}
+		defer unhold()
+		if keep != nil {
+			if did = keep(); did != nil {
+				return nil
+			}
+		}
+		if err := d.clearHeld(drop || keep != nil); err != nil {
 			return err
 		}
 		return next()
@@ -309,6 +332,15 @@ func (d Dir) leaving(drop bool, keep, next func() error) error {
 // clear deletes what the folder holds of the connection, the list of writes included. Without drop it refuses a connection
 // with writes the server does not have. The caller holds leave.lock and sync.lock.
 func (d Dir) clear(drop bool) error {
+	// 만드는 중인 미리 본 파일이 지운 뒤에 남지 않게 한다. 쥐지 못하면 그냥 지운다: 남은 것은 다음에 만드는 쪽이 지운다.
+	if unlock, err := d.holdAhead(aheadWait); err == nil {
+		defer unlock()
+	}
+	return d.clearHeld(drop)
+}
+
+// clearHeld is clear for a caller that holds ahead.lock too.
+func (d Dir) clearHeld(drop bool) error {
 	_, connected, err := d.Account()
 	if err != nil && !drop {
 		return err
@@ -319,10 +351,6 @@ func (d Dir) clear(drop bool) error {
 		} else if left.Waiting+left.Refused > 0 {
 			return &UnsentError{left}
 		}
-	}
-	// 만드는 중인 미리 본 파일이 지운 뒤에 남지 않게 한다. 쥐지 못하면 그냥 지운다: 남은 것은 다음에 만드는 쪽이 지운다.
-	if unlock, err := d.holdAhead(aheadWait); err == nil {
-		defer unlock()
 	}
 	var errs []error
 	if connected && exists(d.WaitingDB()) {

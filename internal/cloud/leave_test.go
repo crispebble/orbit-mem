@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func waitFor(t *testing.T, done func() bool) {
@@ -251,7 +254,7 @@ func TestForget_지운_글은_목록과_미리_본_파일의_바이트에_남지
 		t.Fatal("지우기 전에도 글이 없다")
 	}
 
-	_, err := s.d.Forget([]string{m.ID}, "", "")
+	_, err := s.d.Forget(ForgetPlan{Server: []string{m.ID}}, "", "")
 	must(t, err)
 
 	if holding := filesHolding(t, s.d, "지울 비밀 글귀"); len(holding) != 0 {
@@ -266,7 +269,7 @@ func TestForget_서버에_닿지_않으면_아무것도_지우지_않는다(t *t
 	s.unsentSave("먼저 보낼 글")
 	s.http.Close()
 
-	_, err := s.d.Forget([]string{m.ID}, "", "")
+	_, err := s.d.Forget(ForgetPlan{Server: []string{m.ID}}, "", "")
 
 	if !errors.Is(err, ErrNotSent) {
 		t.Errorf("%v", err)
@@ -286,7 +289,8 @@ func TestForget_보낸_적_없는_새_기억은_서버_없이_목록에서_지�
 	if !slices.Equal(plan.Local, []string{out.Memory.ID}) || len(plan.Server)+len(plan.Unsure) != 0 {
 		t.Fatalf("%+v", plan)
 	}
-	must(t, s.d.DropUnsent(plan.Local))
+	_, err = s.d.Forget(ForgetPlan{Local: plan.Local}, "", "")
+	must(t, err)
 
 	if len(s.list()) != 0 {
 		t.Errorf("%+v", s.list())
@@ -307,7 +311,7 @@ func TestForget_보냈는데_답이_없는_새_기억은_보냈는지_모른다(
 	if !slices.Equal(plan.Unsure, []string{out.Memory.ID}) || len(plan.Local)+len(plan.Server) != 0 {
 		t.Errorf("%+v", plan)
 	}
-	if err := s.d.DropUnsent(plan.Unsure); !errors.Is(err, ErrUnsure) || len(s.list()) != 1 {
+	if _, err := s.d.Forget(ForgetPlan{Local: plan.Unsure}, "", ""); !errors.Is(err, ErrUnsure) || len(s.list()) != 1 {
 		t.Errorf("답이 없던 줄을 지웠다: %v %d", err, len(s.list()))
 	}
 }
@@ -387,4 +391,119 @@ func TestStrip_지운_기억만_쓰던_자리의_해시는_남는_줄에서도_�
 	if got := s.list(); len(got) != 1 || !slices.Equal(got[0].Touches, []string{"other"}) {
 		t.Errorf("%+v", got)
 	}
+}
+
+// elsewhere makes a memory that waits to be edited here and is then deleted for good at the server.
+func (s *sending) deletedThere(body string) memory.Memory {
+	s.t.Helper()
+	testtier.Heavy(s.t, "SQLite")
+	m := s.save(body)
+	must(s.t, s.sync())
+	s.goAway()
+	s.waits(rewriting(m.ID, body+"를 고친 글"))
+	st, err := memory.Open(s.server())
+	must(s.t, err)
+	defer st.Close()
+	_, err = st.Forget(memory.ForgetInput{IDs: []string{m.ID}, Who: memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI}})
+	must(s.t, err)
+	return m
+}
+
+func (s *sending) droppedOnce() {
+	s.t.Helper()
+	var dropped []string
+	for _, n := range s.notices() {
+		if n.Kind == NoticeDropped {
+			dropped = append(dropped, string(n.Args))
+		}
+	}
+	if !slices.Equal(dropped, []string{`{"count":1}`}) {
+		s.t.Errorf("버린 수: %v", dropped)
+	}
+}
+
+func TestSync_빼기가_바쁘면_받은_것을_넣지_않고_다음에_다시_한다(t *testing.T) {
+	s := newSending(t)
+	m := s.deletedThere("바쁠 때 지울 글귀")
+	was := s.d.position()
+	other, err := s.d.OpenWaiting()
+	must(t, err)
+	defer other.Close()
+	rows, err := other.db.Query(`SELECT seq FROM writes`)
+	must(t, err)
+	rows.Next()
+
+	if err := s.sync(); err == nil {
+		t.Error("빼지 못했는데 받았다고 한다")
+	}
+	if now := s.d.position(); now != was {
+		t.Errorf("받은 자리가 넘어갔다: %+v", now)
+	}
+	must(t, rows.Close())
+	must(t, s.sync())
+
+	if holding := filesHolding(t, s.d, "바쁠 때 지울 글귀"); len(holding) != 0 || s.d.position() == was {
+		t.Errorf("%v %s", holding, m.ID)
+	}
+	s.droppedOnce()
+}
+
+func TestSync_뺀_뒤_넣기_전에_그쳐도_글이_남지_않고_한_번만_센다(t *testing.T) {
+	s := newSending(t)
+	s.deletedThere("그칠 때 지울 글귀")
+	page, err := s.d.Client(s.a).Changes(t.Context(), s.d.position())
+	must(t, err)
+	st, err := memory.Open(s.d.DB())
+	must(t, err)
+	page.Schema = 0 // 넣기가 실패한다
+	if err := s.d.applyPage(st, page); err == nil {
+		t.Fatal("넣었다")
+	}
+	must(t, st.Close())
+	if holding := filesHolding(t, s.d, "그칠 때 지울 글귀"); len(holding) != 0 {
+		t.Errorf("지운 글이 남았다: %v", holding)
+	}
+
+	must(t, s.sync())
+	s.droppedOnce()
+}
+
+func TestLeave_기다리던_저장에는_목록에_남았다고_하지_않는다(t *testing.T) {
+	s := newSending(t)
+	q := s.queue(saving("옮겨지는 글", ""))
+	x := s.sender()
+	w, err := x.open()
+	must(t, err)
+	defer w.Close()
+	if err := x.overheard(w, s.a, q, false, ErrBusy); !errors.Is(err, ErrQueued) {
+		t.Errorf("끊지 않았는데: %v", err)
+	}
+	must(t, s.d.Leave(true, nil))
+	if err := x.overheard(w, s.a, q, false, ErrBusy); !errors.Is(err, ErrListGone) {
+		t.Errorf("%v", err)
+	}
+	if over, _, err := x.read(w, s.a.Device, q.Seq); !over || !errors.Is(err, ErrListGone) {
+		t.Errorf("%v %v", over, err)
+	}
+}
+
+func TestLeave_옮기기_전에_필요한_잠금을_모두_쥔다(t *testing.T) {
+	s := newSending(t)
+	s.unsentSave("옮길 글")
+	mine, err := memory.Open(t.TempDir() + "/memory.db")
+	must(t, err)
+	defer mine.Close()
+
+	must(t, s.d.Leave(false, func() error {
+		for _, name := range []string{"send.lock", "sync.lock", "ahead.lock"} {
+			unlock, ok, err := filelock.Lock(filepath.Join(string(s.d), name), 0)
+			must(t, err)
+			if ok {
+				unlock()
+				t.Errorf("%s을 쥐지 않고 옮긴다", name)
+			}
+		}
+		_, err := s.d.Keep(mine) // 쥔 채로 옮길 수 있다
+		return err
+	}))
 }

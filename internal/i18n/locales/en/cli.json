@@ -440,16 +440,17 @@
   "cli.export.unsent": "not sent yet: %s",
   "cli.forget.item_same": "- %s · %s (same text, deleted with it)",
   "cli.forget.item_same_cloud": "- %s · %s (same text, deleted with it in the cloud)",
-  "cli.forget.unsure": "Nothing was deleted. These were sent and got no answer, so they cannot be deleted now: %s. Try again once the server can be reached",
+  "cli.forget.unsure": "Nothing was deleted. These were sent and got no answer, so they cannot be deleted now: %s. Run orbit-mem cloud sync to get the server's answer, then try again",
   "cli.backup.done_waiting": "Copied the list of saves to send too: %s",
-  "cli.uninstall.unsent": "%d saves were not sent to the server. Without the plugin they are not sent by themselves",
+  "cli.uninstall.unsent": "%d saves were not sent to the server. Without the plugin they are not sent by themselves. To send them first, run orbit-mem cloud sync",
   "cli.uninstall.need_yes": "Nothing was done. To remove it all the same, run again with --yes",
   "cli.uninstall.ask": "Remove it all the same? [y/N] ",
   "cli.uninstall.unsent_unknown": "Could not check for saves not sent: %v",
   "flag.uninstall.yes": "remove without asking, also when saves were not sent",
-  "cli.doctor.cloud": "cloud: %d saves not sent, %d not taken",
+  "cli.doctor.cloud": "cloud: to send - %s",
   "cli.doctor.problem.cloud-refused": "The server did not take %d saves",
   "cli.doctor.problem.cloud-waiting-old": "%d saves have not been sent for over a day (the oldest from %s)",
   "cli.doctor.problem.cloud-list-unreadable": "The list of saves to send cannot be read: %v",
-  "cli.update.reopen": "Sessions that are open still use the old version: open them anew"
+  "cli.update.reopen": "Sessions that are open still use the old version: open them anew",
+  "cli.forget.partly": "Deleted for good: %s. Not deleted and still there: %s"
 }

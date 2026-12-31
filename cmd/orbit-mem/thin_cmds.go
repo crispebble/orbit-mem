@@ -547,6 +547,11 @@ func cmdForget(a *app, args []string) error {
 	var lines []string
 	var mine, theirs []string // 이 기기의 것과 클라우드의 것
 	asked := map[string]bool{}
+	d := cloudDir()
+	inList, err := d.UnsentWrites()
+	if err != nil {
+		return err
+	}
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		asked[id] = true
@@ -558,6 +563,11 @@ func cmdForget(a *app, args []string) error {
 				title = got.Items[0].Title
 			}
 			lines = append(lines, i18n.T("cli.forget.item_cloud", id, oneLine(title, 100)))
+			theirs = append(theirs, id)
+			continue
+		} else if i := slices.IndexFunc(inList, func(u cloud.Unsent) bool { return u.Memory == id }); i >= 0 {
+			// 서버가 받지 않은 새 기억처럼 목록에만 있는 것이다.
+			lines = append(lines, i18n.T("cli.forget.item_cloud", id, oneLine(inList[i].Title, 100)))
 			theirs = append(theirs, id)
 			continue
 		} else {
@@ -586,7 +596,6 @@ func cmdForget(a *app, args []string) error {
 			return err
 		}
 	}
-	d := cloudDir()
 	var plan cloud.ForgetPlan
 	if len(theirs) > 0 {
 		all := theirs
@@ -600,16 +609,9 @@ func cmdForget(a *app, args []string) error {
 		if plan, err = d.PlanForget(all); err != nil {
 			return err
 		}
-		if len(plan.Unsure) > 0 { // 지금 보내 보면 알 수 있다
-			ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
-			_, _ = d.Drain(ctx, cloudAskWait)
-			cancel()
-			if plan, err = d.PlanForget(all); err != nil {
-				return err
-			}
-			if len(plan.Unsure) > 0 {
-				return i18n.Errorf("cli.forget.unsure", strings.Join(plan.Unsure, ", "))
-			}
+		// 여기서 보내 보지 않는다: 보내는 것에 지우려는 글이 들어 있다.
+		if len(plan.Unsure) > 0 {
+			return i18n.Errorf("cli.forget.unsure", strings.Join(plan.Unsure, ", "))
 		}
 		// 서버에는 사람이 가리킨 것만 보낸다: 함께 지울 것은 서버가 넓힌다.
 		if named := slices.DeleteFunc(slices.Clone(plan.Server), func(id string) bool { return !asked[id] }); len(named) > 0 {
@@ -639,18 +641,16 @@ func cmdForget(a *app, args []string) error {
 		}
 	}
 	var res memory.ForgetResult
-	if len(plan.Server) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 실패하면 아무것도 지우지 않은 것이다
-		out, err := d.Forget(plan.Server, *reason, strings.TrimSpace(*quote))
+	if len(plan.Server)+len(plan.Local) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 이 컴퓨터의 것은 그 뒤다
+		out, err := d.Forget(plan, *reason, strings.TrimSpace(*quote))
 		if err != nil {
+			if len(out.Forgotten) > 0 {
+				rest := slices.DeleteFunc(slices.Concat(plan.Server, mine), func(id string) bool { return slices.Contains(out.Forgotten, id) })
+				fmt.Fprintln(a.stderr, i18n.T("cli.forget.partly", strings.Join(out.Forgotten, ", "), strings.Join(rest, ", ")))
+			}
 			return err
 		}
 		res.Forgotten, res.Touched = out.Forgotten, out.Touched
-	}
-	if local := slices.DeleteFunc(slices.Clone(plan.Local), func(id string) bool { return slices.Contains(res.Forgotten, id) }); len(local) > 0 {
-		if err := d.DropUnsent(local); err != nil {
-			return err
-		}
-		res.Forgotten = append(res.Forgotten, local...)
 	}
 	if len(mine) > 0 {
 		out, err := s.Forget(memory.ForgetInput{

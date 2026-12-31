@@ -96,6 +96,9 @@ type Options struct {
 	// whose memories did not change gets the same bytes. Not called for a subagent or with recall off.
 	// nil: none.
 	SessionNotes func() []string
+	// SessionTold is given the text of a session start as it goes out, so that a line of SessionNotes counts as said only
+	// when it is in it. nil: none.
+	SessionTold func(text string)
 }
 
 // DeviceOptions are the options of a tool call from a device of an account, the same on the server that applies a write and

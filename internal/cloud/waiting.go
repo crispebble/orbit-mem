@@ -1149,35 +1149,40 @@ func (w *WaitingList) AddNotice(kind string, args json.RawMessage) error {
 	return err
 }
 
-// TakeNotices gives what has not been told, oldest first, and marks it told: each notice is given to one caller, once.
-func (w *WaitingList) TakeNotices() (out []Notice, err error) {
-	err = w.write(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id, kind, args, at FROM notices WHERE told_at IS NULL ORDER BY id`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var n Notice
-			var args sql.NullString
-			if err := rows.Scan(&n.ID, &n.Kind, &args, &n.At); err != nil {
-				return err
-			}
-			if args.Valid {
-				n.Args = json.RawMessage(args.String)
-			}
-			out = append(out, n)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE notices SET told_at=? WHERE told_at IS NULL`, w.now())
-		return err
-	})
+// Untold gives what has not been told, oldest first. It marks nothing (MarkTold).
+func (w *WaitingList) Untold() (out []Notice, err error) {
+	rows, err := w.db.Query(`SELECT id, kind, args, at FROM notices WHERE told_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		var n Notice
+		var args sql.NullString
+		if err := rows.Scan(&n.ID, &n.Kind, &args, &n.At); err != nil {
+			return nil, err
+		}
+		if args.Valid {
+			n.Args = json.RawMessage(args.String)
+		}
+		out = append(out, n)
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// MarkTold marks the notices ids told.
+func (w *WaitingList) MarkTold(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return w.write(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE notices SET told_at=? WHERE id=? AND told_at IS NULL`, w.now(), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Rev grows whenever the writes to run over the replica, or what they rest on, change. What a send only records about a
@@ -1427,8 +1432,8 @@ func (d Dir) UnsentWrites() ([]Unsent, error) {
 	}
 	var out []Unsent
 	for _, q := range lines {
-		text := textOf(q)
-		u := Unsent{Number: q.Seq, At: q.MadeAt, Action: actionOf(q), Memory: cmp.Or(q.Subject, q.Memory), Title: text.Title, Body: text.Body,
+		title, body := textOf(q)
+		u := Unsent{Number: q.Seq, At: q.MadeAt, Action: actionOf(q), Memory: cmp.Or(q.Subject, q.Memory), Title: title, Body: body,
 			Refused: q.State == StateRefused, Why: q.Why}
 		if u.Title == "" {
 			u.Title = q.Seen[u.Memory].Content.Title
@@ -1568,10 +1573,15 @@ type Told struct {
 	Dropped int
 	// Notes are what writes that were sent could not do as asked.
 	Notes []memory.LateNote
+	// The notices behind what is told here, for MarkTold: of each line of Refused by its Number, of Dropped, and of the
+	// Notes by their kind.
+	RefusedNotices map[int64]int64
+	DroppedNotices []int64
+	NoteNotices    map[string][]int64
 }
 
-// Tell gives what has not been told, and marks it told: each is given to one caller, once. Waiting writes are not marked:
-// they are told as long as they wait. It makes no file.
+// Tell gives what has not been told. The caller marks what it has said (MarkTold); what there is nothing to say of is
+// marked here. Waiting writes are not marked: they are told as long as they wait. It makes no file.
 func (d Dir) Tell(older time.Duration) (Told, error) {
 	_, ok, err := d.Account()
 	if err != nil || !ok || !exists(d.WaitingDB()) {
@@ -1586,7 +1596,7 @@ func (d Dir) Tell(older time.Duration) (Told, error) {
 		return Told{}, err
 	}
 	defer w.Close()
-	var out Told
+	out := Told{RefusedNotices: map[int64]int64{}, NoteNotices: map[string][]int64{}}
 	limit := w.Now().Add(-older).UnixMilli()
 	refused := map[int64]Unsent{}
 	for _, u := range writes {
@@ -1598,10 +1608,11 @@ func (d Dir) Tell(older time.Duration) (Told, error) {
 			}
 		}
 	}
-	notices, err := w.TakeNotices()
+	notices, err := w.Untold()
 	if err != nil {
 		return out, err
 	}
+	var nothing []int64
 	for _, n := range notices {
 		var args struct {
 			Seq    int64  `json:"seq"`
@@ -1609,22 +1620,39 @@ func (d Dir) Tell(older time.Duration) (Told, error) {
 			Count  int    `json:"count"`
 		}
 		if json.Unmarshal(n.Args, &args) != nil {
+			nothing = append(nothing, n.ID)
 			continue
 		}
 		switch n.Kind {
 		case NoticeRefused:
 			if u, still := refused[args.Seq]; still {
-				out.Refused = append(out.Refused, u)
+				out.Refused, out.RefusedNotices[u.Number] = append(out.Refused, u), n.ID
+			} else {
+				nothing = append(nothing, n.ID)
 			}
 		case NoticeDropped:
-			out.Dropped += args.Count
+			out.Dropped, out.DroppedNotices = out.Dropped+args.Count, append(out.DroppedNotices, n.ID)
 		case noticeForgotten:
-			out.Dropped++
+			out.Dropped, out.DroppedNotices = out.Dropped+1, append(out.DroppedNotices, n.ID)
 		default:
 			out.Notes = append(out.Notes, memory.LateNote{Kind: n.Kind, Memory: args.Memory})
+			out.NoteNotices[n.Kind] = append(out.NoteNotices[n.Kind], n.ID)
 		}
 	}
-	return out, nil
+	return out, w.MarkTold(nothing)
+}
+
+// MarkTold marks the notices ids of Tell told.
+func (d Dir) MarkTold(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.MarkTold(ids)
 }
 
 // CopyList copies the list of writes into the file to, which only the person can read. false when there is no list.

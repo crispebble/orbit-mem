@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/crispebble/orbit-mem/internal/host"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -259,27 +260,31 @@ type Kept struct {
 	Skipped   []string `json:"skipped,omitempty"`   // 이미 있거나 이 기기에서 지운 것
 	Elsewhere int      `json:"elsewhere,omitempty"` // 다른 기기의 폴더에 묶인 것
 	Unpinned  []string `json:"unpinned,omitempty"`
-	// Left are the texts of writes the server does not have that did not become a memory here: the person is shown them, as
-	// the list goes with the connection.
+	// Left are the writes the server does not have that did not end up in the memories here, whatever kept them out: the
+	// list goes with the connection, so the caller keeps them for the person first.
 	Left []Left `json:"left,omitempty"`
 }
 
-// Left is the text of a write that Keep could not bring into this device's memories.
+// Left is what one write wanted of a memory and Keep did not leave in this device's memories.
 type Left struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Action string `json:"action"` // Unsent.Action
+	Title  string `json:"title"`
+	Body   string `json:"body,omitempty"` // empty when the write wrote no text
+	At     int64  `json:"at"`             // when it was written (Unix ms)
+	Why    string `json:"why,omitempty"`  // why the server turned it down
 }
 
 // Keep copies the memories of the account into s, for a device that goes on without the server: the replica with the writes
 // that are not on the server. A new memory that the server turned down, or that could not be seen ahead, is made of the
-// last text written of it, unless that write put it away. The caller has kept a copy of s, and holds the list still (Leave).
+// last text written of it, unless that write put it away. What the writes wanted is then compared with s (Kept.Left).
+// The caller has kept a copy of s, and holds the list and what is seen ahead still (Leave).
 func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	out := Kept{Kept: []string{}}
 	a, ok, err := d.Account()
 	if err != nil || !ok {
 		return out, err
 	}
-	from, waiting, err := d.keptFrom(a)
+	from, lines, err := d.keptFrom(a)
 	if err != nil {
 		return out, err
 	}
@@ -289,10 +294,10 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 		return out, err
 	}
 	var unseen []Queued // 읽는 것에 담기지 않은 줄
-	for _, q := range waiting {
+	for _, q := range lines {
 		if there, err := applied(from, q.Op); err != nil {
 			return out, err
-		} else if !there && q.Kind == KindTool {
+		} else if !there && q.Kind == KindTool && q.State != StateSent {
 			unseen = append(unseen, q)
 		}
 	}
@@ -302,15 +307,12 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			continue
 		}
 		added[q.Memory] = true // 치운 것도 다시 보지 않는다
-		if m, ok := madeBy(q, unseen); ok {
-			list = append(list, m)
+		m, ok, err := d.madeBy(q, unseen)
+		if err != nil {
+			return out, err
 		}
-	}
-	for _, q := range unseen {
-		if subject := cmp.Or(q.Subject, q.Memory); !added[subject] {
-			if left := textOf(q); left != (Left{}) {
-				out.Left = append(out.Left, left)
-			}
+		if ok {
+			list = append(list, m)
 		}
 	}
 
@@ -318,13 +320,9 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	who := memory.Who{Actor: memory.ActorUser}
 	var came []memory.Memory
 	for _, m := range list {
-		unsent := added[m.ID] || from.Unsent(m.ID)
 		scope, project, here := place.FromDevice(m.Scope, m.Project, a.Device)
 		if !here {
 			out.Elsewhere++
-			if unsent {
-				out.Left = append(out.Left, Left{m.Title, m.Body})
-			}
 			continue
 		}
 		m.Scope, m.Project = scope, project
@@ -334,9 +332,6 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 		}
 		if res.Status != memory.ImportDone {
 			out.Skipped = append(out.Skipped, m.ID)
-			if unsent && res.Status != memory.ImportForgotten { // 지운 글은 다시 보이지 않는다
-				out.Left = append(out.Left, Left{m.Title, m.Body})
-			}
 			continue
 		}
 		if m.Pinned {
@@ -353,10 +348,12 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			}
 		}
 	}
-	return out, nil
+	// 들인 뒤에 견준다: 빠지는 까닭이 무엇이든 여기에 없으면 남은 것이다.
+	out.Left, err = lostOf(s, a.Device, lines)
+	return out, err
 }
 
-// keptFrom opens what Keep copies and gives the lines that wait or were turned down. It does not fall back to the replica
+// keptFrom opens what Keep copies and gives the lines that wait, were sent or were turned down. It does not fall back to the replica
 // alone when the writes cannot be seen ahead: they would be lost with the connection.
 func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 	var waiting []Queued
@@ -368,7 +365,7 @@ func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 			return nil, nil, err
 		}
 		defer w.Close()
-		if waiting, err = w.List(a.Device, StateWaiting, StateRefused); err != nil {
+		if waiting, err = w.List(a.Device, StateWaiting, StateSent, StateRefused); err != nil {
 			return nil, nil, err
 		}
 		unheld, err := w.unheld(a.Device)
@@ -376,11 +373,6 @@ func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 			return nil, nil, err
 		}
 		if unheld {
-			unlock, err := d.holdAhead(aheadWait)
-			if err != nil {
-				return nil, nil, err
-			}
-			defer unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), writeWait)
 			defer cancel()
 			now, err := sender.upToDate(ctx, w, a.Device)
@@ -399,18 +391,50 @@ func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 }
 
 // madeBy is the memory that the line q was to make, with what the later of lines left of it; false when the last of them put
-// it away.
-func madeBy(q Queued, lines []Queued) (memory.Memory, bool) {
-	var call struct {
-		Args mcpserver.SaveIn `json:"args"`
+// it away, or the tools do not take the save. The save is run by the tool itself on an empty file, so that its sources
+// and their trust are those a save gets.
+func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
+	// 빈 파일에는 잇거나 대체할 기억이 없다.
+	request, err := rewritten(q.Request, func(v any) {
+		if req, ok := v.(map[string]any); ok {
+			if args, ok := req["args"].(map[string]any); ok {
+				delete(args, "links")
+				delete(args, "supersedes")
+				delete(args, "idempotencyKey")
+			}
+		}
+	})
+	if err != nil {
+		return memory.Memory{}, false, err
 	}
-	if req, herr := host.Decode(q.Request); herr != nil || json.Unmarshal(req.Args, &call.Args) != nil {
-		return memory.Memory{}, false
+	path := filepath.Join(string(d), "ahead-keep.db") // 도중에 꺼지면 미리 본 파일과 함께 치워진다
+	removeDB(path)
+	defer removeDB(path)
+	empty, err := memory.Open(path)
+	if err != nil {
+		return memory.Memory{}, false, err
 	}
-	in := call.Args
-	scope, _ := place.ScopeOf(cmp.Or(in.AppliesTo, "user"))
-	c := memory.Content{Kind: in.Kind, Scope: cmp.Or(scope, memory.ScopeGlobal), Title: in.Title, Body: in.Body, Tags: in.Tags,
-		Aliases: in.Aliases, Tools: in.Tools, Topic: memory.TopicKey(in.Topic), Retention: in.Retention, State: memory.StateCurrent}
+	if err := empty.Close(); err != nil {
+		return memory.Memory{}, false, err
+	}
+	at := time.UnixMilli(q.MadeAt)
+	r := run{path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
+	made := q
+	made.Request = request
+	if _, _, err := r.tool(made, true, nil); refusedBy(err) != nil {
+		return memory.Memory{}, false, nil // 들이지 않은 글은 lostOf가 남긴다
+	} else if err != nil {
+		return memory.Memory{}, false, err
+	}
+	st, _, err := memory.OpenRead(path)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	defer st.Close()
+	m, err := st.Get(q.Memory)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
 	removed := false
 	for _, l := range lines {
 		if l.Seq < q.Seq || l.Memory != q.Memory && !slices.Contains(l.Touches, q.Memory) {
@@ -420,21 +444,20 @@ func madeBy(q Queued, lines []Queued) (memory.Memory, bool) {
 		if edit.ID == q.Memory {
 			removed = edit.Action == "remove" || removed && edit.Action != "restore"
 			if edit.Title != nil {
-				c.Title = *edit.Title
+				m.Title = *edit.Title
 			}
 			if edit.Body != nil {
-				c.Body = *edit.Body
+				m.Body = *edit.Body
 			}
 		}
 		if left, ok := l.Mine[q.Memory]; ok {
-			c, removed = left, left.State == memory.StateRemoved
+			removed = left.State == memory.StateRemoved
+			m.Kind, m.Scope, m.Project, m.Topic, m.Title, m.Body = left.Kind, left.Scope, left.Project, left.Topic, left.Title, left.Body
+			m.Tags, m.Aliases, m.Tools, m.Pinned, m.Retention = left.Tags, left.Aliases, left.Tools, left.Pinned, left.Retention
+			m.ReviewDays, m.ExpiresAt = left.ReviewDays, left.ExpiresAt
 		}
 	}
-	src := memory.Source{Kind: in.Source.Kind, Ref: memory.MaskSecrets(in.Source.Ref),
-		Excerpt: memory.MaskSecrets(cmp.Or(in.Source.Excerpt, strings.Join(in.Source.Excerpts, "\n"))), Trust: in.Source.Trust}
-	return memory.Memory{ID: q.Memory, Kind: c.Kind, Scope: c.Scope, Project: c.Project, State: cmp.Or(c.State, memory.StateCurrent),
-		Title: c.Title, Body: c.Body, Tags: c.Tags, Aliases: c.Aliases, Tools: c.Tools, Topic: c.Topic, Retention: c.Retention,
-		ReviewDays: c.ReviewDays, ExpiresAt: c.ExpiresAt, Pinned: c.Pinned, CreatedAt: q.MadeAt, Sources: []memory.Source{src}}, !removed
+	return m, !removed, nil
 }
 
 // updateOf is the arguments of a line of memory_update, the zero value for any other.
@@ -445,14 +468,215 @@ func updateOf(q Queued) (out mcpserver.UpdateIn) {
 	return out
 }
 
-// textOf is the text a line carries, the zero value when it carries none.
-func textOf(q Queued) Left {
+// textOf is the title and body a line carries, empty when it carries none.
+func textOf(q Queued) (title, body string) {
 	if c, ok := q.Mine[q.Subject]; ok {
-		return Left{c.Title, c.Body}
+		return c.Title, c.Body
 	}
 	var call struct {
 		Args struct{ Title, Body string } `json:"args"`
 	}
 	_ = json.Unmarshal(q.Request, &call)
-	return Left{call.Args.Title, call.Args.Body}
+	return call.Args.Title, call.Args.Body
+}
+
+// aim is one thing that the last of the lines to speak of it wants of a memory: the title, the body, the state, a link...
+type aim struct{ id, what string }
+
+type wanted struct {
+	line int                        // in the lines
+	held func(m memory.Memory) bool // nil이면 견줄 길이 없어 남은 것으로 본다
+}
+
+// lostOf is what the lines that wait or were turned down want of the memories and s does not hold. What a later line of
+// this device wrote over is not wanted any more, and nothing of a memory deleted for good is given.
+func lostOf(s *memory.Store, device string, lines []Queued) ([]Left, error) {
+	aims := map[aim]wanted{}
+	made := map[string]bool{} // 이 줄들이 새로 만드는 기억
+	gone := map[string]bool{} // 마지막이 치움
+	for i, q := range lines {
+		if q.Kind != KindTool {
+			continue // 정리 줄은 여기서 다루지 않는다
+		}
+		var call struct {
+			Name string `json:"name"`
+			Args struct {
+				Title, Body string
+			} `json:"args"`
+		}
+		if len(q.Request) > 0 {
+			if err := json.Unmarshal(q.Request, &call); err != nil {
+				return nil, err
+			}
+		}
+		set := func(id, what string, held func(memory.Memory) bool) { aims[aim{id, what}] = wanted{i, held} }
+		text := func(id, what, want string) {
+			set(id, what, func(m memory.Memory) bool {
+				got := m.Body
+				if what == "title" {
+					got = m.Title
+				}
+				return strings.TrimSpace(got) == strings.TrimSpace(want)
+			})
+		}
+		state := func(id, want string) {
+			gone[id] = want == memory.StateRemoved
+			set(id, "state", func(m memory.Memory) bool { return m.State == want })
+		}
+		switch call.Name {
+		case "memory_save":
+			id := cmp.Or(q.Subject, q.Memory)
+			made[id] = made[id] || id == q.Memory
+			c, ran := q.Mine[id]
+			if !ran {
+				c = memory.Content{Title: call.Args.Title, Body: call.Args.Body, State: memory.StateCurrent}
+			}
+			text(id, "title", c.Title)
+			text(id, "body", c.Body)
+			state(id, cmp.Or(c.State, memory.StateCurrent))
+			for other := range q.Mine { // 이 저장이 대체한 기억은 앞의 줄이 바란 모습이 아니어도 된다
+				if other != id {
+					delete(aims, aim{other, "state"})
+				}
+			}
+		case "memory_update":
+			edit := updateOf(q)
+			c, ran := q.Mine[edit.ID]
+			if edit.Title != nil {
+				text(edit.ID, "title", cmp.Or(c.Title, *edit.Title))
+			}
+			if edit.Body != nil {
+				want := *edit.Body
+				if ran {
+					want = c.Body
+				}
+				text(edit.ID, "body", want)
+			}
+			field := func(what string, held func(memory.Memory) bool) {
+				if !ran {
+					held = nil
+				}
+				set(edit.ID, what, held)
+			}
+			switch edit.Action {
+			case "remove":
+				state(edit.ID, memory.StateRemoved)
+			case "restore":
+				if ran {
+					text(edit.ID, "title", c.Title)
+					text(edit.ID, "body", c.Body)
+				}
+				state(edit.ID, memory.StateCurrent)
+			case "pin":
+				set(edit.ID, "pin", func(m memory.Memory) bool { return m.Pinned })
+			case "unpin":
+				set(edit.ID, "pin", func(m memory.Memory) bool { return !m.Pinned })
+			case "reviewed":
+				field("reviewed", func(m memory.Memory) bool { return m.ReviewAt >= c.ReviewDue })
+			}
+			if edit.Kind != nil {
+				field("kind", func(m memory.Memory) bool { return m.Kind == c.Kind })
+			}
+			if edit.AppliesTo != "" || edit.Scope != "" {
+				field("place", func(m memory.Memory) bool {
+					scope, project, here := place.FromDevice(c.Scope, c.Project, device)
+					return here && m.Scope == scope && m.Project == project
+				})
+			}
+			if edit.Tags != nil {
+				field("tags", func(m memory.Memory) bool { return sameSet(m.Tags, c.Tags) })
+			}
+			if edit.Tools != nil {
+				field("tools", func(m memory.Memory) bool { return sameSet(m.Tools, c.Tools) })
+			}
+			if edit.Aliases != nil {
+				field("aliases", func(m memory.Memory) bool { return sameSet(m.Aliases, c.Aliases) })
+			}
+			if edit.ReviewAfterDays != 0 {
+				field("reviewDays", func(m memory.Memory) bool { return m.ReviewDays == c.ReviewDays })
+			}
+			link := func(other string, want bool) {
+				set(edit.ID, "link "+other, func(m memory.Memory) bool {
+					links, err := s.LinksOf(m.ID)
+					return err == nil && want == slices.ContainsFunc(links, func(l memory.MemoryLink) bool { return l.MemoryID == other })
+				})
+			}
+			for _, l := range edit.Link {
+				link(l.ID, true)
+			}
+			for _, l := range edit.Unlink {
+				link(l.ID, false)
+			}
+		default: // 되돌리기: 되돌린 뒤의 모습을 바란다
+			if len(q.Mine) == 0 {
+				set("", fmt.Sprint("revert ", q.Seq), nil)
+			}
+			for id, c := range q.Mine {
+				text(id, "title", c.Title)
+				text(id, "body", c.Body)
+				state(id, cmp.Or(c.State, memory.StateCurrent))
+			}
+		}
+	}
+
+	lost := map[aim]bool{} // {id, 줄} 마다 한 번. 참이면 글을 잃었다
+	var order []aim
+	of := map[aim]int{}
+	for a, w := range aims {
+		if q := lines[w.line]; q.State == StateSent {
+			continue
+		}
+		if forgotten, err := s.IsForgotten(a.id, ""); err != nil {
+			return nil, err
+		} else if forgotten {
+			continue
+		}
+		m, err := s.Get(a.id)
+		there := err == nil
+		if err != nil && !errors.Is(err, memory.ErrNotFound) {
+			return nil, err
+		}
+		if !there && gone[a.id] && (made[a.id] || a.what == "state") { // 치운 것이 없는 것은 바란 대로다
+			continue
+		}
+		if there && w.held != nil && w.held(m) {
+			continue
+		}
+		key := aim{a.id, strconv.Itoa(w.line)}
+		if _, seen := of[key]; !seen {
+			of[key] = w.line
+			order = append(order, key)
+		}
+		lost[key] = lost[key] || a.what == "title" || a.what == "body"
+	}
+	slices.SortFunc(order, func(x, y aim) int { return cmp.Or(of[x]-of[y], cmp.Compare(x.id, y.id)) })
+	var out []Left
+	for _, key := range order {
+		q := lines[of[key]]
+		c, ran := q.Mine[key.id]
+		if !ran {
+			c.Title, c.Body = textOf(q)
+		}
+		if c.Title == "" {
+			if m, err := s.Get(key.id); err == nil {
+				c.Title = m.Title
+			}
+		}
+		l := Left{Action: actionOf(q), Title: c.Title, At: q.MadeAt}
+		if q.State == StateRefused {
+			l.Why = q.Why
+		}
+		if lost[key] {
+			l.Body = c.Body
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+func sameSet(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }

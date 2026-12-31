@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -411,9 +412,12 @@ func startDetached(args ...string) (reaped <-chan struct{}, err error) {
 	return done, nil
 }
 
-// copyWaiting copies the list of writes to send beside the copies of the memory DB, and gives the file, "" when there is
-// no list. The one before is replaced.
+// copyWaiting copies the list of writes to send beside the copies of the memory DB, and gives the file. The one before is
+// replaced. With nothing waiting or turned down it leaves the one before and gives "".
 func copyWaiting() (string, error) {
+	if left, err := cloudDir().Unsent(); err != nil || left == (cloud.Counts{}) {
+		return "", err
+	}
 	to := filepath.Join(paths().Backups(), "waiting.sqlite")
 	if err := os.MkdirAll(paths().Backups(), 0o700); err != nil {
 		return "", err

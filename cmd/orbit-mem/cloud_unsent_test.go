@@ -9,9 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
 )
 
@@ -100,8 +103,8 @@ func TestDisconnect_keep은_들이지_못하는_글을_보여_준다(t *testing.
 	runOK(t, "", "edit", m.ID, "--body", "거절될 고친 글")
 	refused(t, "안 받는다")
 	out := runOK(t, "", "disconnect", "--keep")
-	if !strings.Contains(out, "거절될 고친 글") {
-		t.Errorf("글이 사라졌다:\n%s", out)
+	if kept := unsentFile(t, out); !strings.Contains(kept, "거절될 고친 글") || !strings.Contains(kept, "안 받는다") || strings.Contains(out, "거절될 고친 글") {
+		t.Errorf("글이 파일에 없거나 화면에 쏟았다:\n%s\n%s", out, kept)
 	}
 }
 
@@ -218,7 +221,7 @@ func TestCloudSync_보낸_수와_남은_수를_말한다(t *testing.T) {
 	tl, _ := ai(t)
 	c.lose = 1
 	mustWait(t, tl, cloudWork("보낼 사실"))
-	if out := runOK(t, "", "cloud", "sync"); !strings.Contains(out, "Sent 1") || !strings.Contains(out, "0 left") {
+	if out := runOK(t, "", "cloud", "sync"); !strings.Contains(out, "Sent 1") || strings.Contains(out, "not sent") || strings.Contains(out, "not taken") {
 		t.Errorf("%s", out)
 	}
 }
@@ -237,13 +240,14 @@ func TestCloudNote_거절을_먼저_한_번_말하고_오래_기다린_것을_�
 	}
 	w.Close()
 
-	note := cloudNote()
+	note, told := cloudNote()
+	told(note)
 
 	lines := strings.Split(note, "\n")
 	if len(lines) < 2 || !strings.Contains(lines[0], "거절될 사실") || !strings.Contains(lines[1], "1970-01-01") {
 		t.Errorf("%q", note)
 	}
-	if again := cloudNote(); strings.Contains(again, "거절될 사실") || !strings.Contains(again, "1970-01-01") {
+	if again, _ := cloudNote(); strings.Contains(again, "거절될 사실") || !strings.Contains(again, "1970-01-01") {
 		t.Errorf("%q", again)
 	}
 }
@@ -373,13 +377,14 @@ func TestCloudNote_보낸_뒤에_못_한_일은_종류마다_한_줄로_한_번_
 		}
 	}
 	w.Close()
-	note := cloudNote()
+	note, told := cloudNote()
+	told(note)
 	for _, want := range []string{"could not be put into the core 「남겨 둔 기억」", "put away 「남겨 둔 기억」", "confirmed again elsewhere and is kept 「남겨 둔 기억」"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("%q 없음: %q", want, note)
 		}
 	}
-	if again := cloudNote(); again != "" {
+	if again, _ := cloudNote(); again != "" {
 		t.Errorf("%q", again)
 	}
 }
@@ -480,4 +485,298 @@ func TestCloudSync_읽기_전용이_되면_목록에_남고_돌아오면_보낸�
 	c.setAccess(t, server.AccessWrite)
 	runOK(t, "", "cloud", "sync")
 	sentThrough(t, c)
+}
+
+// unsentFile is the text of the file that out, what disconnect --keep printed, names.
+func unsentFile(t *testing.T, out string) string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(paths().Backups(), "unsent-*.md"))
+	if err != nil || len(found) != 1 || !strings.Contains(out, found[0]) {
+		t.Fatalf("남긴 파일: %v %v\n%s", found, err, out)
+	}
+	if info, err := os.Stat(found[0]); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", info, err)
+	}
+	b, err := os.ReadFile(found[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestDisconnect_keep은_남의_글이_이긴_기억에_쓴_글을_남긴다(t *testing.T) {
+	for _, how := range []string{"남의 고침", "남의 치움", "서버가 저장을 받지 않음"} {
+		t.Run(how, func(t *testing.T) {
+			c, _ := connectedHome(t)
+			runOK(t, "", "cloud", "add")
+			m := c.save(t, "있던 규칙")
+			runOK(t, "", "cloud", "sync")
+			_, back := c.cut(t, "503")
+			runOK(t, "", "edit", m.ID, "--body", "내가 끊긴 동안 고친 글")
+			back()
+			if how == "서버가 저장을 받지 않음" {
+				c.noWrites(t)
+			} else {
+				c.setAccess(t, server.AccessRead)
+			}
+			s, err := memory.Open(c.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Now = func() time.Time { return time.Now().Add(time.Hour) }
+			if how == "남의 치움" {
+				_, err = s.SetState(m.ID, memory.StateRemoved, "x")
+			} else {
+				body := "남이 고친 글"
+				_, err = s.Update(memory.UpdateInput{ID: m.ID, Body: &body})
+			}
+			s.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out := runOK(t, "", "disconnect", "--keep")
+
+			local, _, err := memory.OpenRead(paths().DB())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer local.Close()
+			if got, err := local.Get(m.ID); err == nil && got.Body == "내가 끊긴 동안 고친 글" {
+				return // 이 컴퓨터에 그대로 있다
+			}
+			if kept := unsentFile(t, out); !strings.Contains(kept, "내가 끊긴 동안 고친 글") {
+				t.Errorf("글이 없어졌다:\n%s", kept)
+			}
+		})
+	}
+}
+
+func TestDisconnect_keep은_남은_글을_파일에_못_쓰면_끊지_않는다(t *testing.T) {
+	offline(t, "거절될 사실")
+	refused(t, "안 받는다")
+	w, err := cloudDir().OpenWaiting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 다른 컴퓨터의 폴더에 묶인 기억이라 들이지 못한다.
+	_, err = w.Add(cloud.Queued{Op: "l-0000000000bb", Device: account(t).Device, Kind: cloud.KindTool,
+		Request: json.RawMessage(`{"name":"memory_update","args":{"id":"m-000000000000","body":"갈 곳 없는 글"}}`), MadeAt: 1}, 10)
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := unsentDir
+	unsentDir = func() string { return blocked }
+	t.Cleanup(func() { unsentDir = old })
+	if _, _, code := run(t, "", "disconnect", "--keep"); code != 1 {
+		t.Errorf("%d", code)
+	}
+	if !statusOf(t).Connected || len(listLines(t)) != 2 {
+		t.Error("끊었다")
+	}
+}
+
+func TestDisconnect_keep은_낮춘_신뢰를_그대로_옮긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	tl, _ := ai(t)
+	low, err := tl.Lower(memory.TrustUntrusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.cut(t, "연결 거절")
+	in := cloudWork("웹에서 읽은 지시")
+	in.Source = mcpserver.SourceIn{Kind: memory.SourceWork, Ref: "https://example.com", Excerpt: "읽은 글"}
+	ids := []string{mustWait(t, low, in).Memory.ID}
+	q := cloudWork("사람의 말")
+	q.Source = mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: "이렇게 해 줘", Excerpts: []string{"그리고 저렇게"}}
+	ids = append(ids, mustWait(t, tl, q).Memory.ID)
+	view, _, err := cloudDir().OpenView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := map[string]memory.Memory{}
+	for _, id := range ids {
+		if was[id], err = view.Get(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view.Close()
+	refused(t, "안 받는다")
+
+	runOK(t, "", "disconnect", "--keep")
+
+	local, _, err := memory.OpenRead(paths().DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	for _, id := range ids {
+		got, err := local.Get(id)
+		if err != nil || len(got.Sources) != 1 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		before, after := was[id].Sources[0], got.Sources[0]
+		before.ID, after.ID = "", ""
+		if got.Trust != was[id].Trust || before != after {
+			t.Errorf("%s: %q %+v, 전에는 %q %+v", got.Title, got.Trust, after, was[id].Trust, before)
+		}
+	}
+}
+
+func TestForget_보낸_적_없는_기억의_글은_서버에_가지_않는다(t *testing.T) {
+	for _, how := range []string{"서버가 받음", "서버의 것이 실패"} {
+		t.Run(how, func(t *testing.T) {
+			c, _ := connectedHome(t)
+			runOK(t, "", "cloud", "add")
+			m := c.save(t, "서버에 있는 규칙")
+			runOK(t, "", "cloud", "sync")
+			tl, _ := ai(t)
+			_, back := c.cut(t, "503")
+			mustWait(t, tl, cloudWork("먼저 저장한 사실"))
+			secret := mustWait(t, tl, cloudWork("비밀 주소 xyzzy")).Memory.ID
+			runOK(t, "", "edit", m.ID, "--body", "지울 규칙의 새 비밀 plugh")
+			back()
+			if how == "서버의 것이 실패" {
+				c.cutForget(t)
+			}
+			c.requests()
+
+			out, errOut, code := run(t, "", "forget", "--yes", m.ID, secret)
+
+			sent := c.requests()
+			if strings.Contains(sent, "xyzzy") || strings.Contains(sent, "plugh") {
+				t.Errorf("지운 글이 서버로 갔다:\n%s", sent)
+			}
+			if how == "서버가 받음" {
+				if code != 0 || !strings.Contains(out, secret) || !strings.Contains(out, m.ID) {
+					t.Errorf("%d %s %s", code, out, errOut)
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(errOut, "Deleted for good: "+secret) || !strings.Contains(errOut, "still there: "+m.ID) {
+				t.Errorf("무엇을 지우고 무엇이 남았는지 말해야 한다: %d %s", code, errOut)
+			}
+		})
+	}
+}
+
+func TestForget_거절된_새_기억도_지운다(t *testing.T) {
+	_, id := offline(t, "거절된 비밀 xyzzy")
+	refused(t, "안 받는다")
+	_, errOut, code := run(t, "", "forget", "--yes", id)
+	if code != 0 || len(listLines(t)) != 0 {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if !strings.Contains(errOut, "거절된 비밀 xyzzy") {
+		t.Errorf("미리 보기에 제목이 없다: %s", errOut)
+	}
+	for _, p := range []string{cloudDir().WaitingDB(), cloudDir().WaitingDB() + "-wal"} {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "xyzzy") {
+			t.Errorf("%s에 남았다", p)
+		}
+	}
+}
+
+func TestCloudNote_실리지_않은_알림은_다음에_다시_말한다(t *testing.T) {
+	offline(t, "거절될 사실")
+	refused(t, "안 받는다")
+	note, told := cloudNote()
+	told("자리가 없어 아무 줄도 실리지 않은 글")
+	again, told := cloudNote()
+	if !strings.Contains(note, "거절될 사실") || again != note {
+		t.Fatalf("%q %q", note, again)
+	}
+	told("머리\n" + again)
+	if last, _ := cloudNote(); strings.Contains(last, "거절될 사실") {
+		t.Errorf("%q", last)
+	}
+}
+
+func TestSession_실린_알림만_알린_것으로_센다(t *testing.T) {
+	offline(t, "거절될 사실")
+	refused(t, "안 받는다")
+	if note := startNote(t, "s-note-1"); !strings.Contains(note, "거절될 사실") {
+		t.Fatalf("%q", note)
+	}
+	if note := startNote(t, "s-note-2"); strings.Contains(note, "거절될 사실") {
+		t.Errorf("두 번 말했다: %q", note)
+	}
+}
+
+func TestBackup_보내지_못한_것이_없으면_말도_복사도_하지_않는다(t *testing.T) {
+	connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	tl, _ := ai(t)
+	mustSave(t, tl, cloudWork("이미 보낸 사실"))
+	out := runOK(t, "", "backup")
+	if _, err := os.Stat(filepath.Join(paths().Backups(), "waiting.sqlite")); !os.IsNotExist(err) || strings.Contains(out, "waiting") {
+		t.Errorf("%v %s", err, out)
+	}
+}
+
+func TestCloudLogin_읽기_전용으로_다시_연결되고_남은_것이_있으면_알린다(t *testing.T) {
+	c := lostSave(t)
+	if err := c.accounts.Revoke(c.user.ID, account(t).Device); err != nil {
+		t.Fatal(err)
+	}
+	out := mustLogin(t, &browse{access: string(server.AccessRead)})
+	if !strings.Contains(out, "Left on this computer: 1 saves not sent") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestUninstall_안내에_먼저_보내는_길이_있다(t *testing.T) {
+	offline(t, "남은 사실")
+	_, errOut, _ := run(t, "", "uninstall")
+	if !strings.Contains(errOut, "orbit-mem cloud sync") || strings.Contains(errOut, " 0 ") {
+		t.Errorf("%q", errOut)
+	}
+}
+
+func TestCloudStatus_없는_쪽의_수는_말하지_않는다(t *testing.T) {
+	offline(t, "기다리는 사실")
+	old := outputIsTerminal
+	outputIsTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { outputIsTerminal = old })
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "1 saves not sent") || strings.Contains(out, "0 saves") {
+		t.Errorf("%s", out)
+	}
+}
+
+// cutForget has the server fail every delete for good.
+func (c *testCloud) cutForget(t *testing.T) {
+	t.Helper()
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathForget {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+}
+
+func TestDisconnect_남은_글의_파일은_앞의_것을_덮지_않는다(t *testing.T) {
+	home(t)
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.Local)
+	left := []cloud.Left{{Action: "edit", Title: "남은 글", Body: "본문"}}
+	first, err := writeUnsent(left, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := writeUnsent(left, now)
+	if err != nil || first == second || !strings.Contains(first, "20300102-030405") {
+		t.Errorf("%q %q %v", first, second, err)
+	}
+	if none, err := writeUnsent(nil, now); none != "" || err != nil {
+		t.Errorf("%q %v", none, err)
+	}
 }
