@@ -23,8 +23,9 @@ import (
 //     디스크의 쓰기 캐시까지 내린다.
 //   - 같은 기억이나 변경을 다루는 줄은 쓴 차례대로 나간다. 겹치지 않으면 앞 줄이 막혀 있어도 나간다.
 //   - 줄에 처음 적은 바탕(seen), 쓴 때(made_at), 쓴 때의 사본 자리(at_epoch, at_seq)는 바꾸지 않는다. 다시 돌려 얻은 바탕으로
-//     바꾸면 그새 온 남의 글이 「본 글」이 되어 표시 없이 덮인다. 바탕의 예외는 둘이다: 앞 줄이 거절되거나 다시 보내기로 돌아와
-//     그 줄의 고침만큼 옮기는 것, 사본의 자리가 그대로일 때 없던 기억의 바탕을 더하는 것.
+//     바꾸면 그새 온 남의 글이 「본 글」이 되어 표시 없이 덮인다. 바탕의 예외는 둘이다: 앞 줄이 거절되어 그 줄의 고침만큼 옮기는 것
+//     (옮기기 전의 값은 seen_was, mine_was에 두었다가 다시 보내기가 되돌린다), 사본의 자리가 그대로일 때 없던 기억의 바탕을
+//     더하는 것.
 //   - 키 칸에는 키의 해시만 둔다. 요청 글은 부른 쪽이 준 것이라 보낼 때까지 키를 담는다.
 //   - 번호(seq)는 다시 쓰지 않는다. 사람이 번호로 줄을 가리킨다.
 //   - 지운 글은 파일에 남기지 않는다(secure_delete, Strip).
@@ -87,6 +88,7 @@ CREATE TABLE writes (
   request TEXT, person INTEGER, made_at INTEGER,
   at_epoch TEXT, at_seq INTEGER,
   seen TEXT, mine TEXT, splits TEXT,
+  seen_was TEXT, mine_was TEXT,
   touches TEXT,
   key_hash TEXT, args_hash TEXT,
   state TEXT NOT NULL,
@@ -127,6 +129,10 @@ type Queued struct {
 	Why                   string
 	Answer                json.RawMessage // the answer for whoever asked for the write
 	EndedAt               int64           // when it was refused or done
+
+	// 거절이 옮기기 전의 Seen과 Mine. 옮긴 적이 없으면 비어 있다. Retry가 되돌린다.
+	seenWas map[string]memory.Basis
+	mineWas map[string]memory.Content
 }
 
 // Added is what Add did.
@@ -370,7 +376,8 @@ func next(tx *sql.Tx, device string, held []int64) (Queued, bool, error) {
 // MarkSent records that the server took the waiting line seq: it stays until the replica is at through. answer is kept
 // for whoever asked for the write; nil when the caller is that one.
 func (w *WaitingList) MarkSent(seq int64, through memory.Position, answer json.RawMessage) error {
-	return changed(w.db.Exec(`UPDATE writes SET state=?, epoch=?, through=?, answer=?, why=NULL, failing_since=NULL
+	return changed(w.db.Exec(`UPDATE writes SET state=?, epoch=?, through=?, answer=?, why=NULL, failing_since=NULL,
+		seen_was=NULL, mine_was=NULL
 		WHERE seq=? AND state=?`, StateSent, through.Epoch, through.Seq, text(string(answer)), seq, StateWaiting))
 }
 
@@ -424,8 +431,8 @@ func (w *WaitingList) end(tx *sql.Tx, q Queued, answer json.RawMessage) error {
 	case len(answer) > 0:
 		_, err = tx.Exec(`UPDATE writes SET state=?, answer=?, ended_at=? WHERE seq=?`, StateDone, string(answer), q.EndedAt, q.Seq)
 	case q.KeyHash != "":
-		_, err = tx.Exec(`UPDATE writes SET state=?, request=NULL, seen=NULL, mine=NULL, splits=NULL, touches=NULL, why=NULL,
-			answer=NULL, ended_at=? WHERE seq=?`, StateDone, q.EndedAt, q.Seq)
+		_, err = tx.Exec(`UPDATE writes SET state=?, request=NULL, seen=NULL, mine=NULL, seen_was=NULL, mine_was=NULL, splits=NULL,
+			touches=NULL, why=NULL, answer=NULL, ended_at=? WHERE seq=?`, StateDone, q.EndedAt, q.Seq)
 	default:
 		_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
 	}
@@ -486,8 +493,9 @@ func (w *WaitingList) Drop(seq int64, why string) ([]int64, error) {
 	return w.turnDown(seq, why, false)
 }
 
-// 앞 줄이 사라지거나 돌아오면 뒤 줄의 바탕과 결과가 그 줄의 몫만큼 달라져야 한다. 기억마다 「앞 줄이 남긴 것」을 (전, 후)로
-// 들고 뒤 줄을 차례로 지나가며, 한 줄을 지날 때마다 그 줄의 옛 결과와 새 결과로 바꿔 든다.
+// 앞 줄이 사라지면 뒤 줄의 바탕과 결과가 그 줄의 몫만큼 달라져야 한다. 기억마다 「앞 줄이 남긴 것」을 (전, 후)로 들고 뒤
+// 줄을 차례로 지나가며, 한 줄을 지날 때마다 그 줄의 옛 결과와 새 결과로 바꿔 든다. 거꾸로 옮기면 그 줄에서 되돌려 놓은 값이
+// 「바뀐 것 없음」이 되어 잃으므로, 다시 보내기는 옮기지 않고 처음 값을 되돌려 놓는다.
 type shift struct{ from, to memory.Content }
 
 // pass moves what l has of the shifted memories: its base by memory.Rebase and its result along with the base. When
@@ -514,19 +522,54 @@ func pass(shifts map[string]shift, l Queued, onward bool) (seen map[string]memor
 	return seen, mine
 }
 
-// shiftsOf is what q changed, to be taken out of the lines after it, or with back put into them again.
-func shiftsOf(q Queued, back bool) map[string]shift {
+// shiftsOf is what q changed, to be taken out of the lines after it.
+func shiftsOf(q Queued) map[string]shift {
 	out := map[string]shift{}
 	for id, after := range q.Mine {
 		if before, ok := q.Seen[id]; ok {
-			if back {
-				out[id] = shift{before.Content, after}
-			} else {
-				out[id] = shift{after, before.Content}
-			}
+			out[id] = shift{after, before.Content}
 		}
 	}
 	return out
+}
+
+// written is q with the Seen and Mine it had before any refusal moved them.
+func written(q Queued) Queued {
+	if q.seenWas != nil {
+		q.Seen, q.Mine = q.seenWas, q.mineWas
+	}
+	return q
+}
+
+// linesAfter are the lines of tools that may still be sent and were written after q.
+func linesAfter(tx *sql.Tx, q Queued) ([]Queued, error) {
+	return lines(tx, `WHERE device=? AND kind=? AND state IN (?,?) AND seq>? ORDER BY seq`,
+		q.Device, KindTool, StateWaiting, StateRefused, q.Seq)
+}
+
+// forget takes what the deleted line r changed out of the values the lines after it had before any refusal moved them,
+// so that putting those back does not bring r's words with them. A line that was never moved has no other such values
+// than its own: of those, only the ones in refused are changed here (a waiting line's were moved as it was turned down).
+func forget(tx *sql.Tx, r Queued, later []Queued, refused map[int64]bool) error {
+	shifts := shiftsOf(written(r))
+	for _, l := range later {
+		was := written(l)
+		seen, mine := pass(shifts, was, true)
+		if reflect.DeepEqual(seen, was.Seen) && reflect.DeepEqual(mine, was.Mine) {
+			continue
+		}
+		var err error
+		switch {
+		case l.seenWas != nil:
+			_, err = tx.Exec(`UPDATE writes SET seen_was=?, mine_was=? WHERE seq=?`, column(seen), column(mine), l.Seq)
+		case refused[l.Seq]:
+			_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, turn=turn+1 WHERE seq=?`, column(seen), column(mine), l.Seq)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, err error) {
@@ -542,6 +585,13 @@ func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, 
 			_, err := tx.Exec(`UPDATE writes SET state=?, why=?, ended_at=?, turn=turn+1 WHERE seq=?`, StateRefused, why, w.now(), seq)
 			return err
 		}
+		// 지우는 줄의 글은 뒤 줄들의 처음 값에서도 빼야 한다. 옮기기 전에 읽어 둔다.
+		var after []Queued
+		if !keep {
+			if after, err = linesAfter(tx, q); err != nil {
+				return err
+			}
+		}
 		if keep {
 			err = refuse(seq)
 		} else {
@@ -555,7 +605,7 @@ func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, 
 			return err
 		}
 		gone := []Queued{q} // 거절된 줄, 쓴 차례
-		shifts := shiftsOf(q, false)
+		shifts := shiftsOf(q)
 		for _, l := range later {
 			dead := slices.ContainsFunc(gone, func(g Queued) bool { return g.Memory != "" && slices.Contains(l.Touches, g.Memory) })
 			if !dead && !slices.ContainsFunc(gone, func(g Queued) bool { return overlaps(g, l) }) {
@@ -578,8 +628,22 @@ func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, 
 				continue
 			}
 			// 결과가 없어 옮길 것이 없어도 버전은 올린다: 이 줄을 돌리던 결과에는 거절된 글이 들어 있다.
-			l.Seen, l.Mine = pass(shifts, l, true)
+			seen, mine := pass(shifts, l, true)
+			// 지운 줄은 돌아오지 않으므로 처음 값을 새로 두지 않는다.
+			if keep && l.seenWas == nil && !(reflect.DeepEqual(seen, l.Seen) && reflect.DeepEqual(mine, l.Mine)) {
+				l.seenWas, l.mineWas = l.Seen, l.Mine
+			}
+			l.Seen, l.Mine = seen, mine
 			if err := rebase(tx, l); err != nil {
+				return err
+			}
+		}
+		if !keep {
+			refused := map[int64]bool{}
+			for _, l := range after {
+				refused[l.Seq] = l.State == StateRefused || slices.Contains(also, l.Seq)
+			}
+			if err := forget(tx, q, after, refused); err != nil {
 				return err
 			}
 		}
@@ -592,9 +656,10 @@ func (w *WaitingList) turnDown(seq int64, why string, keep bool) (also []int64, 
 	return also, nil
 }
 
-// rebase writes the Seen and Mine the list moved, and turns the line.
+// rebase writes the Seen and Mine the list moved or put back, with what they were, and turns the line.
 func rebase(tx *sql.Tx, q Queued) error {
-	_, err := tx.Exec(`UPDATE writes SET seen=?, mine=?, turn=turn+1 WHERE seq=?`, column(q.Seen), column(q.Mine), q.Seq)
+	_, err := tx.Exec(`UPDATE writes SET seen=?, mine=?, seen_was=?, mine_was=?, turn=turn+1 WHERE seq=?`,
+		column(q.Seen), column(q.Mine), column(q.seenWas), column(q.mineWas), q.Seq)
 	return err
 }
 
@@ -610,63 +675,57 @@ func overlaps(a, b Queued) bool {
 	})
 }
 
-// Retry makes the refused lines of the connection device waiting again, and says how many. It puts what each changed
-// back into the lines after it, the reverse of Refuse. A refused line stays refused when another line has its key: a
-// waiting, sent or done one, or a later refused one.
+// Retry makes the refused lines of the connection device waiting again, and says how many. A waiting line that a
+// refusal moved gets the Seen and Mine it had before, once no line before it that deals with the same memory is still
+// refused. A refused line stays refused when another line has its key: a waiting, sent or done one, or a later refused
+// one.
 func (w *WaitingList) Retry(device string) (n int, err error) {
 	err = w.write(func(tx *sql.Tx) error {
 		if err := w.prune(tx); err != nil {
 			return err
 		}
 		// 같은 키로 다시 온 저장이 있으면 그 줄이 그 저장이다.
-		back, err := lines(tx, `AS r WHERE device=? AND state=? AND (key_hash IS NULL OR NOT EXISTS (SELECT 1 FROM writes o
+		refused, err := lines(tx, `AS r WHERE device=? AND state=? AND (key_hash IS NULL OR NOT EXISTS (SELECT 1 FROM writes o
 			WHERE o.device=r.device AND o.key_hash=r.key_hash AND (o.state<>r.state OR o.seq>r.seq))) ORDER BY seq`,
 			device, StateRefused)
-		if err != nil || len(back) == 0 {
+		if err != nil || len(refused) == 0 {
 			return err
 		}
-		all, err := lines(tx, `WHERE device=? AND state IN (?,?) AND kind=? ORDER BY seq`, device, StateWaiting, StateRefused, KindTool)
-		if err != nil {
-			return err
-		}
-		returning := map[int64]bool{}
-		for _, q := range back {
-			returning[q.Seq] = true
-		}
-		moved := map[int64]bool{}
-		for i, a := range all {
-			if !returning[a.Seq] {
-				continue
-			}
-			// 쓴 차례대로 하나씩 되돌린다. a는 앞의 것이 돌아오며 옮겨진 바탕일 수 있다.
-			a.State, returning[a.Seq] = StateWaiting, false
-			all[i] = a
-			shifts := shiftsOf(a, true)
-			for j := i + 1; j < len(all); j++ {
-				l := all[j]
-				waiting := l.State == StateWaiting
-				if !waiting && !returning[l.Seq] || !overlaps(a, l) {
-					continue
-				}
-				// 아직 거절 상태인 줄은 바탕만 따라 옮기고 다음 줄에는 넘기지 않는다: 제 차례에 넘긴다.
-				l.Seen, l.Mine = pass(shifts, l, waiting)
-				all[j], moved[l.Seq] = l, true
-			}
-		}
-		for _, l := range all {
-			if moved[l.Seq] {
-				if err := rebase(tx, l); err != nil {
-					return err
-				}
-			}
-		}
-		for _, q := range back {
+		returned := map[int64]bool{}
+		for _, q := range refused {
 			if _, err := tx.Exec(`UPDATE writes SET state=?, why=NULL, tries=NULL, tried_at=NULL, failing_since=NULL, answer=NULL,
 				ended_at=NULL, turn=turn+1 WHERE seq=?`, StateWaiting, q.Seq); err != nil {
 				return err
 			}
+			returned[q.Seq] = true
 		}
-		n = len(back)
+		n = len(refused)
+		all, err := lines(tx, `WHERE device=? AND kind=? AND state IN (?,?) ORDER BY seq`, device, KindTool, StateWaiting, StateRefused)
+		if err != nil {
+			return err
+		}
+		var back, still []Queued // 앞의 줄 가운데 돌아온 것과 아직 거절된 것
+		for _, l := range all {
+			over := func(r Queued) bool { return overlaps(r, l) }
+			switch {
+			case l.State == StateRefused:
+				still = append(still, l)
+				continue
+			case l.seenWas != nil && !slices.ContainsFunc(still, over):
+				l = written(l)
+				l.seenWas, l.mineWas = nil, nil
+				err = rebase(tx, l)
+			case !returned[l.Seq] && slices.ContainsFunc(back, over):
+				// 값은 그대로여도 앞 줄이 돌아왔으므로 돌리던 결과는 낡았다.
+				err = rebase(tx, l)
+			}
+			if err != nil {
+				return err
+			}
+			if returned[l.Seq] {
+				back = append(back, l)
+			}
+		}
 		_, err = bump(tx)
 		return err
 	})
@@ -677,9 +736,10 @@ func (w *WaitingList) Retry(device string) (n int, err error) {
 }
 
 // Replayed records what running the waiting line seq again gave: Mine, further Touches and, when given, Answer and
-// Subject. It is ErrTurned, with nothing written, when the list changed the line since it was read. Its
-// Seen only grows, by the memories it did not have, and only while the replica is where it was when the line was
-// written: after that, what the device has now is not what the writer saw.
+// Subject. It is ErrTurned, with nothing written, when the list changed the line since it was read. A new Mine
+// replaces what a refusal had moved, so Retry no longer puts that back. Seen only grows, by the memories it did not
+// have, and only while the replica is where it was when the line was written: after that, what the device has now is
+// not what the writer saw.
 func (w *WaitingList) Replayed(seq int64, r Replay) error {
 	return w.write(func(tx *sql.Tx) error {
 		q, ok, err := first(lines(tx, `WHERE seq=? AND state=?`, seq, StateWaiting))
@@ -704,7 +764,14 @@ func (w *WaitingList) Replayed(seq int64, r Replay) error {
 					q.Seen = map[string]memory.Basis{}
 				}
 				q.Seen[id] = basis
+				// 결과 없이 바탕만 더했으면 다시 보내기가 되돌릴 값에도 있어야 한다.
+				if q.seenWas != nil {
+					q.seenWas[id] = basis
+				}
 			}
+		}
+		if len(r.Mine) > 0 {
+			q.seenWas, q.mineWas = nil, nil
 		}
 		for _, id := range r.Touches {
 			if !slices.Contains(q.Touches, id) {
@@ -714,8 +781,9 @@ func (w *WaitingList) Replayed(seq int64, r Replay) error {
 		if r.Answer != nil {
 			q.Answer = r.Answer
 		}
-		_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, touches=?, answer=?, subject=? WHERE seq=?`,
-			column(q.Seen), column(r.Mine), column(q.Touches), text(string(q.Answer)), text(q.Subject), seq)
+		_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, seen_was=?, mine_was=?, touches=?, answer=?, subject=? WHERE seq=?`,
+			column(q.Seen), column(r.Mine), column(q.seenWas), column(q.mineWas), column(q.Touches), text(string(q.Answer)),
+			text(q.Subject), seq)
 		return err
 	})
 }
@@ -758,11 +826,13 @@ func (w *WaitingList) Strip(id string) error {
 			return err
 		}
 		did := false
+		var erased []Queued // 지운 거절 줄
 		for _, q := range all {
 			_, seen := q.Seen[id]
 			_, mine := q.Mine[id]
+			_, seenWas := q.seenWas[id]
 			held := len(q.Request) > 0 || q.Seen != nil || q.Mine != nil || len(q.Answer) > 0 || q.Why != ""
-			named := q.Subject == id || q.Memory == id || seen || mine || slices.Contains(q.Touches, id) ||
+			named := q.Subject == id || q.Memory == id || seen || mine || seenWas || slices.Contains(q.Touches, id) ||
 				bytes.Contains(q.Request, []byte(id)) || bytes.Contains(q.Answer, []byte(id)) || strings.Contains(q.Why, id)
 			if !held || !named {
 				continue
@@ -786,15 +856,30 @@ func (w *WaitingList) Strip(id string) error {
 				// 끝난 줄은 바로 끝낸다. 글이 키와 함께 30일 남지 않는다.
 				err = w.end(tx, q, nil)
 			case whole:
+				if q.State == StateRefused && q.Kind == KindTool {
+					erased = append(erased, q)
+				}
 				_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
 			default:
 				delete(q.Seen, id)
 				delete(q.Mine, id)
+				delete(q.seenWas, id)
+				delete(q.mineWas, id)
 				// 답과 까닭은 글을 옮겨 담을 수 있는 자유 글이라 통째로 지운다.
-				_, err = tx.Exec(`UPDATE writes SET request=?, seen=?, mine=?, answer=NULL, why=NULL, turn=turn+1 WHERE seq=?`,
-					text(string(request)), column(q.Seen), column(q.Mine), q.Seq)
+				_, err = tx.Exec(`UPDATE writes SET request=?, seen=?, mine=?, seen_was=?, mine_was=?, answer=NULL, why=NULL, turn=turn+1
+					WHERE seq=?`, text(string(request)), column(q.Seen), column(q.Mine), column(q.seenWas), column(q.mineWas), q.Seq)
 			}
 			if err != nil {
+				return err
+			}
+		}
+		// 지운 거절 줄이 다른 기억에 한 고침도 뒤 줄의 처음 값에서 뺀다. 위에서 바꾼 줄을 다시 읽는다.
+		for _, r := range erased {
+			later, err := linesAfter(tx, r)
+			if err != nil {
+				return err
+			}
+			if err := forget(tx, r, later, nil); err != nil {
 				return err
 			}
 		}
@@ -848,8 +933,10 @@ func withoutItems(request json.RawMessage, id string) (out json.RawMessage, empt
 			item, _ := entry["item"].(map[string]any)
 			// 대체의 memoryId는 대체당하는 옛 기억이고 글은 새 기억의 것이다.
 			absorb, _ := item["absorb"].([]any)
+			// 교정의 대상은 target에 있다.
+			corrects := item["targetKind"] == memory.TargetKindMemory && item["target"] == id
 			return item["kind"] != memory.LearnSupersede &&
-				(item["memoryId"] == id || item["otherId"] == id || slices.Contains(absorb, any(id)))
+				(item["memoryId"] == id || item["otherId"] == id || corrects || slices.Contains(absorb, any(id)))
 		})
 		top["items"], empty = kept, len(kept) == 0 && len(items) > 0
 	})
@@ -990,8 +1077,26 @@ func (w *WaitingList) Prune() error { return w.write(w.prune) }
 
 func (w *WaitingList) prune(tx *sql.Tx) error {
 	ago := func(d time.Duration) int64 { return w.Now().Add(-d).UnixMilli() }
-	if _, err := tx.Exec(`DELETE FROM writes WHERE state=? AND ended_at<=? OR state=? AND ended_at<=?`,
-		StateRefused, ago(refusedFor), StateDone, ago(keyedFor)); err != nil {
+	// 지워지는 거절 줄의 글은 뒤 줄의 처음 값에서도 뺀다.
+	expired, err := lines(tx, `WHERE state=? AND ended_at<=? ORDER BY seq`, StateRefused, ago(refusedFor))
+	if err != nil {
+		return err
+	}
+	for _, r := range expired {
+		if r.Kind == KindTool {
+			later, err := linesAfter(tx, r)
+			if err != nil {
+				return err
+			}
+			if err := forget(tx, r, later, nil); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM writes WHERE seq=?`, r.Seq); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM writes WHERE state=? AND ended_at<=?`, StateDone, ago(keyedFor)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM notices WHERE told_at<=?`, ago(toldFor)); err != nil {
@@ -1016,7 +1121,7 @@ type querier interface {
 
 // lines reads the rows of writes that tail picks.
 func lines(q querier, tail string, args ...any) ([]Queued, error) {
-	rows, err := q.Query(`SELECT subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits,
+	rows, err := q.Query(`SELECT seen_was, mine_was, subject, turn, seq, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine, splits,
 		touches, key_hash, args_hash, state, epoch, through, tries, tried_at, failing_since, why, answer, ended_at
 		FROM writes `+tail, args...)
 	if err != nil {
@@ -1026,10 +1131,10 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 	var out []Queued
 	for rows.Next() {
 		var l Queued
-		var subject, mem, request, atEpoch, seen, mine, splits, touches, keyHashed, argsHash, epoch, why, answer sql.NullString
+		var seenWas, mineWas, subject, mem, request, atEpoch, seen, mine, splits, touches, keyHashed, argsHash, epoch, why, answer sql.NullString
 		var madeAt, atSeq, through, tries, triedAt, failing, ended sql.NullInt64
 		var person sql.NullBool
-		if err := rows.Scan(&subject, &l.Turn, &l.Seq, &l.Op, &mem, &l.Device, &l.Kind, &request, &person, &madeAt, &atEpoch, &atSeq, &seen, &mine,
+		if err := rows.Scan(&seenWas, &mineWas, &subject, &l.Turn, &l.Seq, &l.Op, &mem, &l.Device, &l.Kind, &request, &person, &madeAt, &atEpoch, &atSeq, &seen, &mine,
 			&splits, &touches, &keyHashed, &argsHash, &l.State, &epoch, &through, &tries, &triedAt, &failing, &why, &answer,
 			&ended); err != nil {
 			return nil, err
@@ -1046,7 +1151,8 @@ func lines(q querier, tail string, args ...any) ([]Queued, error) {
 		if answer.Valid {
 			l.Answer = json.RawMessage(answer.String)
 		}
-		if err := errors.Join(parse(seen, &l.Seen), parse(mine, &l.Mine), parse(splits, &l.Splits), parse(touches, &l.Touches)); err != nil {
+		if err := errors.Join(parse(seenWas, &l.seenWas), parse(mineWas, &l.mineWas), parse(seen, &l.Seen), parse(mine, &l.Mine),
+			parse(splits, &l.Splits), parse(touches, &l.Touches)); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
