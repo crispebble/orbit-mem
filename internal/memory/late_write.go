@@ -21,7 +21,7 @@ import (
 
 // The actions of the versions only a diverged write makes.
 const (
-	actionSplitLost = "split_lost" // 밀린 글. 현재값이 된 적이 없다
+	actionSplitLost = "split_lost" // 밀린 글이거나, 지금 글이 아닌 글의 근거로 온 출처와 그 글. 이 버전으로 현재값이 된 적이 없다
 	actionSameText  = "same_text"  // 글이 같은 기억이 먼저 있어 그것에 대체됨: 이 id를 고치는 뒤의 쓰기는 남은 기억에 적용한다
 	actionRestated  = "restated"   // 지금 글과 같은 글로 고침: 글이 그때 다시 말해졌다
 )
@@ -68,7 +68,7 @@ type lateWrite struct {
 type judgedWrite struct {
 	change     string // 원장 줄
 	memory     string // 쓰기가 닿은 기억. 적을 것이 남지 않았으면 빈 값이다
-	lost       bool   // 이 쓰기의 글이 현재값이 되지 못했다
+	aside      bool   // 이 쓰기가 말한 글이 지금 글이 아니다: 함께 온 말로 어긋남을 풀지 않는다
 	changed    bool   // 이 쓰기가 본문을 바꿨다
 	superseded []string
 	removed    bool // 이 쓰기가 기억을 치웠다
@@ -386,6 +386,7 @@ func (j *judging) editTx(id string) error {
 	if w.only != nil {
 		mine = w.only(seen.Content, mine)
 	}
+	told := mine // 쓴 쪽이 말한 글: 함께 온 출처가 근거가 되는 글이다
 	edited, restates := !SameText(mine, seen.Content), w.save != nil
 	now, err := getTx(tx, id)
 	if missing(err) {
@@ -461,7 +462,7 @@ func (j *judging) editTx(id string) error {
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
 	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
-		if !lost {
+		if !lost && SameText(ContentOf(next), told) {
 			next.Trust = higherTrust(next.Trust, src.Trust)
 		}
 	}
@@ -474,10 +475,10 @@ func (j *judging) editTx(id string) error {
 			lost = true
 		}
 	}
-	said := next.ID // 이 쓰기의 출처가 말하는 글을 지닌 기억
+	holder := next // 이 쓰기의 글을 지닐 기억
 	if lost && where == "" && next.State != StateCurrent {
 		if heir, err := heirTx(tx, next); err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), mine) {
-			lost, said = false, heir.ID // 대체한 기억이 이미 이 글이다
+			lost, holder = false, heir // 대체한 기억이 이미 이 글이다
 		} else if err != nil && !missing(err) {
 			return err
 		}
@@ -506,31 +507,38 @@ func (j *judging) editTx(id string) error {
 	}
 
 	next.Version = now.Version + 1
-	if lost {
-		if err := j.keepLostTx(now, mine, common); err != nil {
+	// 출처는 그 글의 근거다. 쓴 쪽이 말한 글을 지닌 기억에만 붙고 그 등급을 올린다. 아니면 말한 글과 함께 이력에 둔다: 보지 못한 글의
+	// 근거로 삼으면 웹 글이 사용자의 등급을 얻는다.
+	points := slices.ContainsFunc(w.srcs, Source.points)
+	keeps := lost || points && !SameText(ContentOf(holder), told)
+	if keeps {
+		if err := j.keepLostTx(now, told, common); err != nil {
 			return err
 		}
-		k := keptText{holder: now.ID, where: where, text: mine, note: base}
-		k.note.Lost = next.Version
+		if lost {
+			k := keptText{holder: now.ID, where: where, text: told, note: base}
+			k.note.Lost = next.Version
+			j.kept = append(j.kept, k)
+		}
 		next.Version++
-		j.kept, j.out.lost = append(j.kept, k), true
+		j.out.aside = true
 	} else {
 		for _, src := range w.srcs {
-			if err := addSourceTx(tx, said, src, j.now); err != nil {
-				return err
-			}
-		}
-		if restates {
-			if err := recordSightingTx(tx, said, w.save.Session, w.save.day(j.s), j.now); err != nil {
+			if err := addSourceTx(tx, holder.ID, src, j.now); err != nil {
 				return err
 			}
 		}
 	}
-	attached := !lost && said == next.ID && slices.ContainsFunc(w.srcs, Source.points)
+	if restates && !lost {
+		if err := recordSightingTx(tx, holder.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
+			return err
+		}
+	}
+	attached := points && holder.ID == next.ID
 	changed := !sameContent(now, next) || next.Pinned != now.Pinned || next.Retention != now.Retention || next.ExpiresAt != now.ExpiresAt
 	restated := edited && SameText(mine, ContentOf(now)) && j.now > times.TextAt
 	switch {
-	case lost || changed || restated || !restates && (confirmed || attached):
+	case keeps || changed || restated || !restates && (confirmed || attached):
 		action, reason := w.action, w.reason
 		if restated && !changed && !lost {
 			action = actionRestated
@@ -722,7 +730,7 @@ func (j *judging) settleNewTx(id string) error {
 		return err
 	}
 	m.Version++
-	j.out.lost = true
+	j.out.aside = true
 	return writeTx(j.tx, m, "supersede", m.StaleReason, j.now)
 }
 
