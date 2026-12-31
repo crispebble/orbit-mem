@@ -540,7 +540,7 @@ type SaveReport struct {
 	Replayed *SaveRequest `json:"-"`
 
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
-	lost      bool     // 갈라진 저장의 글이 현재값이 되지 못했다: 그 말로 어긋남을 풀지 않는다
+	lost      bool     // 갈라진 저장이 말한 글이 지금 글이 아니다: 그 말로 어긋남을 풀지 않는다
 }
 
 // saveTrust is the trust a save stands on: the highest of its sources' trusts, as resolveSources gave them.
@@ -615,7 +615,7 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 			return err
 		}
 		id, rep = done.memory, done.rep
-		rep.ChangeID, rep.Superseded, rep.Unpinned, rep.BodyChanged, rep.lost = done.change, done.superseded, done.unpinned, done.changed, done.lost
+		rep.ChangeID, rep.Superseded, rep.Unpinned, rep.BodyChanged, rep.lost = done.change, done.superseded, done.unpinned, done.changed, done.aside
 		if id != "" {
 			m, err := getTx(tx, id)
 			if err != nil {
@@ -1484,7 +1484,7 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 				return err
 			}
 			post = &updatePost{m: m}
-			if !done.lost {
+			if !done.aside {
 				post.quote = userWordsOf(in.Who, w.srcs)
 			}
 		}

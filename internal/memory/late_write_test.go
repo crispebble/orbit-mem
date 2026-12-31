@@ -925,7 +925,247 @@ func TestLate_합치지_않는_치움은_바탕이_같으면_적용한다(t *tes
 	}
 }
 
-// 다시 저장한 글이 현재값이 되지 못하면 고친 글이 진 것과 같다: 출처까지 밀린 글로 남는다.
+// 다시 저장한 글이 지금의 글과 상태보다 먼저 한 것이면 진 것이 아니다: 쓴 차례대로 왔을 때와 끝이 같다. 남이 글을 고쳤으면 출처와
+// 등급만 다르다. 늦게 온 출처는 지금 글의 근거가 아니다.
+func TestLate_먼저_다시_저장한_것은_늦게_와도_밀린_글이_아니다(t *testing.T) {
+	words := fact("기억", "바탕", "주제")
+	words.Source = Source{Kind: SourceQuote, Excerpt: userWords}
+	words.Session = "s-말한 곳"
+	bare := fact("기억", "바탕", "주제")
+	bare.Source = Source{Kind: SourceFile} // 가리킬 것이 없어 다시 나온 날만 남는다
+	for _, k := range []struct {
+		name   string
+		theirs func(*Store) error
+		at     time.Duration
+		edited bool
+		want   func(t *testing.T, s *Store)
+	}{
+		{"남이 글을 고침", bodyEdit(oldID, "B가 고친 글"), h13, true, bodyIs(oldID, "B가 고친 글")},
+		{"남이 같은 때에 글을 고침", bodyEdit(oldID, "B가 고친 글"), h10, true, bodyIs(oldID, "B가 고친 글")},
+		{"남이 대체함", replacing(fact("새 기억", "새 글", "주제"), oldID), h13, false, stateIs(oldID, StateSuperseded, bID)},
+		{"남이 치움", removal(oldID), h13, false, stateIs(oldID, StateRemoved, "")},
+	} {
+		for name, in := range map[string]SaveInput{"사용자의 말": words, "말 없음": fact("기억", "바탕", "주제"), "가리킬 것 없는 출처": bare} {
+			t.Run(k.name+"/"+name, func(t *testing.T) {
+				var ends []string
+				for _, order := range orders(1, 1) {
+					s, c := newTestStore(t)
+					seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
+					w := goOffline(t, s, c, 2)
+					two(h10, saveBy(in), k.at, k.theirs)(w)
+					c.t = c.t.Add(24 * time.Hour)
+					for _, pc := range order {
+						if l := w.mustSend(w.pcs[pc].waiting[0]); l.Outcome != LateApplied || len(l.Notes) != 0 {
+							t.Errorf("차례 %v: %q %v", order, l.Outcome, l.Notes)
+						}
+					}
+					k.want(t, s)
+					if n, err := s.SplitCount(); err != nil || n != 0 {
+						t.Errorf("차례 %v: 표시 %d개 %v", order, n, err)
+					}
+					ends = append(ends, provenance(t, s, !k.edited))
+					if m, _ := s.Get(oldID); k.edited && order[0] == 1 && (m.Trust != TrustAgent || len(m.Sources) != 1) {
+						t.Errorf("보지 못한 글에 출처가 붙었다: 등급 %s, 출처 %+v", m.Trust, m.Sources)
+					}
+					if name == "사용자의 말" && len(holdsText(t, s, userWords)) == 0 {
+						t.Errorf("차례 %v: 사용자의 말이 어디에도 없다", order)
+					}
+				}
+				if ends[0] != ends[1] {
+					t.Errorf("두 차례의 끝이 다르다:\n%s\n%s", ends[0], ends[1])
+				}
+			})
+		}
+	}
+}
+
+// provenance는 기억마다의 값과 다시 나온 날이고, sources면 등급과 출처도 든다. 재검토일은 현재값의 것만 본다.
+func provenance(t *testing.T, s *Store, sources bool) string {
+	t.Helper()
+	ms, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, m := range ms {
+		m, err := s.Get(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := []string{m.ID, m.State, m.SupersededBy, m.Title, m.Body, strings.Join(m.Days, ",")}
+		if m.State == StateCurrent {
+			line = append(line, fmt.Sprint(m.ReviewAt))
+		}
+		var srcs []string
+		if sources {
+			for _, src := range m.Sources {
+				srcs = append(srcs, fmt.Sprintf("%s:%s:%s", src.Kind, src.Ref, src.Excerpt))
+			}
+			slices.Sort(srcs)
+			line = append(line, m.Trust)
+		}
+		var sessions int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sighting_sessions WHERE memory_id=? AND day<>''`, m.ID).Scan(&sessions); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, strings.Join(append(append(line, srcs...), fmt.Sprint(sessions)), "|"))
+	}
+	slices.Sort(out)
+	return strings.Join(out, "\n")
+}
+
+// 출처는 그것이 말한 글의 근거다: 어느 차례로 와도 웹 글이 사용자나 AI의 등급을 얻지 않는다.
+func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t *testing.T) {
+	from := func(ref string) Source { return Source{Kind: SourceFile, Ref: ref, Trust: TrustUntrusted} }
+	words := []Source{{Kind: SourceQuote, Excerpt: userWords}}
+	again := fact("기억", "바탕", "")
+	again.Source = words[0]
+	byAI := fact("기억", "바탕", "")
+	byAI.Source = Source{Kind: SourceSession, Ref: userWords}
+	pin := func(s *Store) error {
+		_, _, err := s.SetPin(oldID, true, Who{Actor: ActorAI, UserQuote: userWords})
+		return err
+	}
+	for _, k := range []struct {
+		name string
+		mine []func(*Store) error
+	}{
+		{"사용자의 말로 다시 저장", []func(*Store) error{saveBy(again)}},
+		{"AI가 다시 저장", []func(*Store) error{saveBy(byAI)}},
+		{"말을 달고 태그만 고침", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Sources: words})}},
+		{"말만 더함", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Sources: words})}},
+		{"다시 저장하고 핵심에 올림", []func(*Store) error{saveBy(again), pin}},
+	} {
+		for _, order := range orders(len(k.mine), 1) {
+			t.Run(fmt.Sprint(k.name, order), func(t *testing.T) {
+				s, c := newTestStore(t)
+				web := fact("기억", "바탕", "")
+				web.Source = from("https://example.com")
+				seedMemory(t, s, oldID, web)
+				w := goOffline(t, s, c, 2)
+				for i, run := range k.mine {
+					w.pcs[0].writes(h10+time.Duration(i)*time.Minute, aID, []string{oldID}, run)
+				}
+				body := "다른 웹 글"
+				w.pcs[1].writes(h13, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: &body, Sources: []Source{from("https://example.com/2")}}))
+				c.t = c.t.Add(24 * time.Hour)
+				next := []int{0, 0}
+				for _, pc := range order {
+					op := w.pcs[pc].waiting[next[pc]]
+					next[pc]++
+					l := w.send(op)
+					// 믿을 수 있게 된 기억을 웹 글로 고치는 것은 지금처럼 거절된다.
+					if op.err != nil && !(pc == 1 && errors.Is(op.err, ErrUntrusted)) {
+						t.Fatal(op.err)
+					}
+					if order[0] == 1 && (l.Outcome != LateApplied || len(l.Notes) != 0) {
+						t.Errorf("%q %v", l.Outcome, l.Notes)
+					}
+				}
+				m, err := s.Get(oldID)
+				if err != nil || m.Body == body && (m.Trust != TrustUntrusted || m.Pinned) || m.Body != body && order[0] == 1 {
+					t.Errorf("글 %q의 등급 %s, 핵심 %v, 출처 %+v %v", m.Body, m.Trust, m.Pinned, m.Sources, err)
+				}
+				if len(holdsText(t, s, userWords)) == 0 {
+					t.Error("함께 온 말이 어디에도 없다")
+				}
+				if order[0] == 1 {
+					if n, err := s.SplitCount(); err != nil || n != 0 {
+						t.Errorf("진 글이 없는데 표시 %d개 %v", n, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// 믿을 수 있는 기억도 같다. 요청한 값은 적고, 말은 말한 글과 함께 이력에 둔다.
+func TestLate_남이_고친_글을_핵심에_올려도_말은_그_글에_붙지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 1)
+	op := w.pcs[0].writes(h12, "", []string{oldID}, func(s *Store) error {
+		_, _, err := s.SetPin(oldID, true, Who{Actor: ActorAI, UserQuote: userWords})
+		return err
+	})
+	c.t = c.t.Add(h10)
+	if err := bodyEdit(oldID, "남의 글")(s); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	if l := w.mustSend(op); l.Outcome != LateApplied || len(l.Notes) != 0 {
+		t.Fatalf("%q %v", l.Outcome, l.Notes)
+	}
+	if m, _ := s.Get(oldID); !m.Pinned || m.Body != "남의 글" || m.Trust != TrustAgent || len(m.Sources) != 1 {
+		t.Fatalf("%+v", m)
+	}
+	vs, err := s.History(oldID)
+	i := slices.IndexFunc(vs, func(v Version) bool { return v.Action == actionSplitLost })
+	if err != nil || i < 0 || vs[i].Memory.Body != "바탕" || len(vs[i].Memory.Sources) != 1 || vs[i].Memory.Sources[0].Excerpt != userWords {
+		t.Fatalf("%+v %v", vs, err)
+	}
+}
+
+// 앞의 고침이 거절됐으면 쓴 쪽이 말한 글은 여기에 온 적이 없다. 남은 바탕의 근거로 삼지 않는다.
+func TestLate_거절된_글에_단_말은_남은_글에_붙지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 1)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "거절된 글"))
+	op := w.pcs[0].writes(h11, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(op)
+	if m, _ := s.Get(oldID); m.Body != "바탕" || m.Trust != TrustAgent || len(m.Tags) != 1 || !textKeptIn(t, s, "거절된 글") {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// 등급이 오르지 않으니 자리도 얻지 못한다: 얻으면 웹 글이 같은 주제의 사용자의 기억을 대체한다.
+func TestLate_보지_못한_웹_글에_단_말은_자리를_빼앗지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	web := fact("웹 기억", "웹 바탕", "주제")
+	web.Source = Source{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}
+	seedMemory(t, s, oldID, web)
+	seedMemory(t, s, cID, fact("기억", "바탕", "주제"))
+	w := goOffline(t, s, c, 2)
+	a := w.pcs[0].writes(h10, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}))
+	body := "다른 웹 글"
+	b := w.pcs[1].writes(h13, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: &body, Sources: []Source{web.Source}}))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(b)
+	w.mustSend(a)
+	stateIs(cID, StateCurrent, "")(t, s)
+	if m, _ := s.Get(oldID); m.State != StateCurrent || m.Body != body || m.Trust != TrustUntrusted || len(m.Tags) != 1 {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// 지금 글의 근거가 아닌 말로는 어긋난 쌍도 풀지 않는다: 웹 글이 사용자의 규칙을 대체하게 된다.
+func TestLate_보지_못한_글에_단_말은_어긋남을_풀지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	neu, old := openPair(t, s)
+	w := goOffline(t, s, c, 1)
+	op := w.pcs[0].writes(h10, "", []string{neu.ID}, updateBy(UpdateInput{ID: neu.ID, Tags: &[]string{"태그"}, Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}))
+	if _, err := s.db.Exec(`UPDATE sources SET kind=?, trust=? WHERE memory_id=?`, SourceFile, TrustUntrusted, neu.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(h11)
+	body := "웹 글"
+	if err := updateBy(UpdateInput{ID: neu.ID, Body: &body, Sources: []Source{{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}}})(s); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(op)
+	stateIs(old.ID, StateCurrent, "")(t, s)
+	if m, _ := s.Get(neu.ID); m.Trust != TrustUntrusted || len(m.Tags) != 1 {
+		t.Fatalf("%+v", m)
+	}
+	if open, err := s.OpenConflicts(); err != nil || len(open) != 1 {
+		t.Fatalf("어긋남 %v %v", open, err)
+	}
+}
+
+// 나중에 다시 저장한 글이 남지 않으면 고친 글이 진 것과 같다: 출처까지 밀린 글로 남는다.
 func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남는다(t *testing.T) {
 	words := fact("기억", "바탕", "주제")
 	words.Source = Source{Kind: SourceQuote, Excerpt: userWords}
@@ -933,27 +1173,29 @@ func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남�
 	quoted := func(t *testing.T, s *Store) bool { t.Helper(); return len(holdsText(t, s, userWords)) > 0 }
 	for _, k := range []struct {
 		name   string
-		theirs func(*Store) error
-		at     time.Duration
-		seed   func(t *testing.T, s *Store)
+		theirs []func(*Store) error
 		lost   []string
-		notes  []LateNote
 		want   func(t *testing.T, s *Store)
 	}{
-		{name: "남이 글을 고침", theirs: bodyEdit(oldID, "B가 고친 글"), at: h11, lost: []string{oldID + ": 바탕 < 바탕"}, want: bodyIs(oldID, "B가 고친 글")},
-		{name: "남이 대체함", theirs: replacing(fact("새 기억", "새 글", "주제"), oldID), at: h11, lost: []string{bID + ": 바탕 < 바탕"},
+		{name: "남이 글을 고침", theirs: []func(*Store) error{bodyEdit(oldID, "B가 고친 글")}, lost: []string{oldID + ": 바탕 < 바탕"}, want: bodyIs(oldID, "B가 고친 글")},
+		{name: "남이 대체함", theirs: []func(*Store) error{replacing(fact("새 기억", "새 글", "주제"), oldID)}, lost: []string{bID + ": 바탕 < 바탕"},
 			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
-		{name: "남이 나중에 치움", theirs: removal(oldID), at: h13, notes: []LateNote{{noteKeptRemoved, oldID}}, want: stateIs(oldID, StateRemoved, "")},
+		{name: "남이 치우고 그 주제에 새로 저장함", theirs: []func(*Store) error{removal(oldID), saveBy(fact("새 기억", "새 글", "주제"))}, lost: []string{bID + ": 바탕 < 바탕"},
+			want: all(stateIs(oldID, StateRemoved, ""), bodyIs(bID, "새 글"))},
 	} {
 		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)
 			seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
 			w := goOffline(t, s, c, 2)
 			mine := w.pcs[0].writes(h12, aID, []string{oldID}, restate)
-			theirs := w.pcs[1].writes(k.at, bID, []string{oldID}, k.theirs)
+			for i, run := range k.theirs {
+				w.pcs[1].writes(h10+time.Duration(i)*time.Minute, bID, []string{oldID}, run)
+			}
 			c.t = c.t.Add(24 * time.Hour)
-			w.mustSend(theirs)
-			if l := w.mustSend(mine); l.Outcome == LateDropped || !slices.Equal(l.Notes, k.notes) {
+			for _, theirs := range w.pcs[1].waiting {
+				w.mustSend(theirs)
+			}
+			if l := w.mustSend(mine); l.Outcome != LateSplit || len(l.Notes) != 0 {
 				t.Fatalf("%q %v", l.Outcome, l.Notes)
 			}
 			k.want(t, s)
@@ -968,12 +1210,12 @@ func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남�
 				t.Fatal(err)
 			}
 			for _, of := range open {
-				if !of[0].Lost.UserWords {
-					t.Fatalf("밀린 글에 사용자의 말이 없다: %+v", of[0])
+				if one := of[0].Lost; !one.UserWords || one.At != w.left.Add(h12).UnixMilli() {
+					t.Fatalf("밀린 글에 사용자의 말이나 말한 때가 없다: %+v", one)
 				}
 			}
-			if m, _ := s.Get(oldID); m.State == StateCurrent && slices.ContainsFunc(m.Sources, func(src Source) bool { return src.Kind == SourceQuote }) {
-				t.Fatalf("진 글의 말이 지금 글에 붙었다: %+v", m.Sources)
+			if m, _ := s.Get(oldID); slices.ContainsFunc(m.Sources, func(src Source) bool { return src.Kind == SourceQuote }) {
+				t.Fatalf("진 글의 말이 기억에 붙었다: %+v", m.Sources)
 			}
 			forgetNow(t, s, oldID)
 			if quoted(t, s) {
@@ -983,7 +1225,7 @@ func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남�
 	}
 }
 
-// 대체한 기억이 이미 그 글이면 진 글이 없다. 출처는 버리지 않는다.
+// 대체한 기억이 이미 그 글이면 진 글이 없다. 출처와 다시 나온 날은 그 글을 지닌 기억의 것이다.
 func TestLate_대체한_기억이_다시_저장한_글이면_표시하지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
 	seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
@@ -1003,8 +1245,18 @@ func TestLate_대체한_기억이_다시_저장한_글이면_표시하지_않는
 		t.Fatalf("%q %v %q", l.Outcome, l.Notes, got)
 	}
 	stateIs(oldID, StateSuperseded, neu.ID)(t, s)
-	if len(holdsText(t, s, userWords)) == 0 {
-		t.Fatal("사용자의 말이 어디에도 없다")
+	for id, want := range map[string]bool{oldID: false, neu.ID: true} {
+		m, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		said := slices.ContainsFunc(m.Sources, func(src Source) bool { return src.Excerpt == userWords })
+		if said != want || (m.Trust == TrustOwner) != want || (len(m.Days) > 0) != want {
+			t.Errorf("%s: 등급 %s, 출처 %+v, 날 %v, 말이 있어야 함 %v", id, m.Trust, m.Sources, m.Days, want)
+		}
+	}
+	if !slices.Contains(l.Touched, neu.ID) {
+		t.Errorf("건드린 기억 %v", l.Touched)
 	}
 }
 
@@ -1039,6 +1291,29 @@ func TestSplit_더_먼저_쓴_글은_표시를_이어_닫지_않는다(t *testin
 	w.mustSend(next) // 다시 저장한 쪽이 이어 고쳤다
 	if got, want := lostTexts(t, s), []string{oldID + ": 10시의 글 < 바탕", oldID + ": 11시의 글 < 바탕"}; !slices.Equal(got, want) {
 		t.Fatalf("이어 고친 뒤 표시 %q, 바라는 것 %q", got, want)
+	}
+}
+
+// 밀린 글이 그 기억에 있는 글과 같아도 말한 때는 다시 저장한 때다. 그래야 그 전에 고친 것이 표시를 이어 닫지 않는다.
+func TestSplit_대체된_기억의_다시_저장은_뒤에_온_이른_고침에_닫히지_않는다(t *testing.T) {
+	words := fact("기억", "바탕", "주제")
+	words.Source = Source{Kind: SourceQuote, Excerpt: userWords}
+	for _, order := range [][]int{{1, 0, 2}, {1, 2, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", "주제"))
+			w := goOffline(t, s, c, 3)
+			w.pcs[0].writes(h12, aID, []string{oldID}, saveBy(words))
+			w.pcs[1].writes(h10, bID, []string{oldID}, replacing(fact("새 기억", "새 글", "주제"), oldID))
+			w.pcs[2].writes(h11, "", []string{oldID}, bodyEdit(oldID, "11시의 글"))
+			c.t = c.t.Add(24 * time.Hour)
+			for _, pc := range order {
+				w.mustSend(w.pcs[pc].waiting[0])
+			}
+			if got, want := lostTexts(t, s), []string{bID + ": 11시의 글 < 바탕", bID + ": 바탕 < 바탕"}; !slices.Equal(got, want) {
+				t.Fatalf("표시 %q, 바라는 것 %q", got, want)
+			}
+		})
 	}
 }
 
