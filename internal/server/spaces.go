@@ -181,11 +181,13 @@ func onlyRemoves(req host.Request) bool {
 }
 
 // call runs the tool req names on id's space: the tool's answer, or the contract's error. The error at the end is this
-// server's: ErrNoTool, ErrLongName, ErrReadOnly when the tool needs an access the connection does not have, ErrUnauthorized when the
-// connection of a writing tool was ended meanwhile, or a space that does not open. Nothing was run then.
+// server's: ErrNoTool (also for a late write, Options.Late, of a tool that only reads), ErrLongName, ErrReadOnly when the tool
+// needs an access the connection does not have, ErrUnauthorized when the connection of a writing tool was ended meanwhile, or
+// a space that does not open. Nothing was run then.
 func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host.Error, error) {
 	needs, known := toolNeeds[req.Name]
-	if !known || req.Contract != contractVersion { // 옛 계약은 같은 이름의 도구가 받는 인자가 다르다
+	// 옛 계약은 같은 이름의 도구가 받는 인자가 다르다. 읽는 도구는 op를 남기지 않아 쓰기로 받으면 끝났다고 답할 수 없다
+	if !known || req.Contract != contractVersion || o.Late != nil && needs != AccessWrite {
 		return nil, nil, ErrNoTool
 	}
 	if !id.Access.allows(needs) {
