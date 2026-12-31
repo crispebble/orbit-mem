@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/host"
@@ -189,5 +190,55 @@ func TestCloud_사본을_읽지_못하면_옮긴_핵심이_든_묶음을_그대�
 	t.Cleanup(e.svc.Wait)
 	if again := e.adapter("s-1").recall(host.OpContext, map[string]any{"source": "resume"}); again.Text != start.Text {
 		t.Fatalf("이어 열기:\n%q\n원래:\n%q", again.Text, start.Text)
+	}
+}
+
+// 이어 열 때 묶음을 다시 만들어도 그 전에 이 세션이 저장한 기억은 새 기억이 아니다.
+func TestCloud_묶음을_다시_만든_뒤에도_자기_저장은_새_기억이_아니다(t *testing.T) {
+	for _, mode := range []string{"연결 없음", "올리지 않음", "올림"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			local := e.store()
+			lapsing := local
+			var replica *memory.Store
+			if mode != "연결 없음" {
+				replica = e.withCloud()
+				lapsing = replica
+			}
+			core := save(t, lapsing, rule("커밋은 영어로 쓴다", "커밋"))
+			if _, err := lapsing.Pin(core.ID, memory.Who{}); err != nil {
+				t.Fatal(err)
+			}
+			ad := e.adapter("s-1")
+			ad.recall(host.OpContext, nil)
+			time.Sleep(5 * time.Millisecond)
+			in := rule("회의록은 그날 올린다", "회의록")
+			in.Session, in.Who = "s-1", memory.Who{Actor: memory.ActorAI, Channel: memory.ChannelConversation, Session: "s-1", UserQuote: in.Title}
+			in.Source = memory.Source{Kind: memory.SourceQuote, Excerpt: in.Title}
+			mine := save(t, local, in)
+			if mode == "올림" {
+				list, err := local.Export(memory.StateCurrent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range list {
+					if _, err := replica.ImportWith(m, "올리기", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := local.MoveOut([]string{mine.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := lapsing.SetState(core.ID, memory.StateRemoved, "치움"); err != nil {
+				t.Fatal(err)
+			}
+			ad.recall(host.OpContext, map[string]any{"source": "resume"})
+			got := ad.recall(host.OpRecall, map[string]any{"prompt": "ㅇㅇ"})
+			e.svc.Wait()
+			if strings.Contains(got.Text, mine.ID) {
+				t.Fatalf("%s", got.Text)
+			}
+		})
 	}
 }

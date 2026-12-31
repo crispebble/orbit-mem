@@ -169,7 +169,9 @@ func (s *Store) CoreChangesAcross(host, session string, from int64, told map[str
 	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told, beside: beside})
 }
 
-// TouchedBySession lists the memories the changes of the session touched since its bundle.
+// TouchedBySession lists the memories the changes of the session touched since it started: the time of its bundle,
+// which a rebuild keeps. Not its ledger row, which a rebuild moves to now: what the session saved before is still
+// its own.
 func (s *Store) TouchedBySession(host, session string) (map[string]bool, error) {
 	return s.TouchedBySessionFrom(host, session, 0)
 }
@@ -180,7 +182,10 @@ func (s *Store) TouchedBySessionFrom(host, session string, from int64) (map[stri
 	if session == "" {
 		return out, nil
 	}
-	entries, err := s.sessionEntries(host, session, from)
+	if from == 0 {
+		from = s.SessionBundleAt(host, session)
+	}
+	entries, err := s.ledgerAfterAt(from - 1) // 묶음과 같은 밀리초의 저장도 센다
 	if err != nil {
 		return nil, err
 	}
