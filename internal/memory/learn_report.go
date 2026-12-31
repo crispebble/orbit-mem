@@ -323,7 +323,7 @@ type LearnUsed struct{ Changes, CoreDown int }
 // nothing and says so (LearnReportResult.Already), without saying what was used. The id of the ledger line is then Late.Op.
 //
 // A store with a Room asks it for each item, and RemovalRoom, where there is one, for a removal: an item that does not fit
-// is rejected (LearnRejectNoRoom) and the others go on. The ledger line and the closing of marks may go past the limit as a mark may.
+// is rejected (LearnRejectNoRoom) and the others go on. What ends the bundle asks no Room (learnLineRoom).
 func (s *Store) ApplyLearn(items []LearnItem, o LearnApply) (LearnReportResult, LearnUsed, error) {
 	out := LearnReportResult{Items: make([]LearnItemResult, len(items))}
 	for i, it := range items {
@@ -393,14 +393,16 @@ func (o LearnApply) saidAt(items []LearnItem) []int64 {
 	return out
 }
 
-// learnLineRoom is Room for the end of a bundle, whose items were each asked for: the ledger line, the marks it closes and the
-// record of a late write. A removal applied to a DB that is over its limit must not fail for them.
+// learnLineRoom is Room for the end of a bundle: the ledger line, the marks it closes and the record of a late write. It asks for
+// the disk's last reserve only (RemovalRoom), and for nothing where there is none.
+//
+// 항목은 저마다 물었고, 한 묶음의 항목 수가 묶여 있어 끝에서 넘는 양도 정해져 있다. 여기서 다시 물으면 다 들어간 묶음이 통째로 거절되고,
+// 늦은 쓰기면 다시 올 때마다 그렇다. 표시의 여유(markSlack)로는 모자란다: 원장 줄은 고치기 전의 글을 모두 담는다.
 func (s *Store) learnLineRoom(used int64) error {
-	err := s.markRoom(used)
-	if err != nil && s.RemovalRoom != nil {
-		return s.RemovalRoom(used)
+	if s.RemovalRoom == nil {
+		return nil
 	}
-	return err
+	return s.RemovalRoom(used)
 }
 
 // learnBundle is one ApplyLearn in its transaction.

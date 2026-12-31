@@ -624,7 +624,70 @@ func TestApplyLearn_자리가_모자라면_그_항목만_버리고_치우기는_
 	sameDump(t, before, dumpOf(t, s, lateTables...))
 }
 
-// 원장 한 줄과 닫는 표시는 표시와 같은 여유로 본다: 항목마다 물어 들어간 묶음이 끝에서 통째로 거절되지 않는다.
+// 항목은 저마다 물었다. 끝의 원장 줄은 표시의 여유(markSlack)보다 클 수 있으니, 그것으로 묶음을 통째로 거절하면 안 된다.
+func TestApplyLearn_원장_줄이_커도_들어간_항목이_통째로_거절되지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	var items []LearnItem
+	for i := range 40 {
+		m, _ := savedAs(t, s, fact(fmt.Sprintf("긴 기억 %d", i), strings.Repeat("가", MaxClaimRunes), ""))
+		items = append(items, editItem(m.ID, strings.Repeat("나", MaxClaimRunes)))
+	}
+	asked, limit := 0, int64(0)
+	s.Room = func(used int64) error { // 마지막 항목까지 들어가면 꼭 찬다
+		if asked++; asked <= len(items) {
+			limit = used
+		}
+		if used > limit {
+			return errNoRoom
+		}
+		return nil
+	}
+	l := &Late{Op: lateOp}
+	must(t, asLate(s, l, c.t, c.t, func(s *Store) error {
+		got, used := applyLearn(t, s, learnRoomy(), items...)
+		for _, r := range got {
+			wantResult(t, r, true, "")
+		}
+		if used.Changes != len(items) {
+			t.Errorf("쓴 몫 %+v", used)
+		}
+		return nil
+	}))
+	var line int
+	must(t, s.db.QueryRow(`SELECT length(CAST(before AS BLOB)) FROM ledger WHERE id=?`, lateOp).Scan(&line))
+	if l.Outcome != LateApplied || line <= markSlack {
+		t.Fatalf("%q, 원장 줄 %d바이트: 시험의 전제가 다르다", l.Outcome, line)
+	}
+}
+
+// 이미 한도를 훌쩍 넘은 DB에서도 치우기는 자리를 만들고, 모두 거절된 묶음은 op를 남긴다. RemovalRoom이 없으면 묻지 않는다.
+func TestApplyLearn_한도를_넘은_DB에서도_치우기와_거절된_묶음의_op가_남는다(t *testing.T) {
+	for name, spare := range map[string]func(int64) error{"디스크를 본다": func(int64) error { return nil }, "묻지 않는다": nil} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("치울 기억", "본문", ""))
+			seedMemory(t, s, bID, fact("고칠 기억", "본문", ""))
+			s.Room, s.RemovalRoom = upTo(usedOf(t, s)-10*markSlack), spare
+			for i, it := range []LearnItem{{Kind: LearnRemove, MemoryID: oldID}, editItem(bID, "고친 본문")} {
+				l := &Late{Op: fmt.Sprintf("l-%012d", i+1)}
+				must(t, asLate(s, l, c.t, c.t, func(s *Store) error {
+					got, _ := applyLearn(t, s, learnRoomy(), it)
+					if i == 0 && spare != nil {
+						wantResult(t, got[0], true, "")
+					} else {
+						wantResult(t, got[0], false, LearnRejectNoRoom)
+					}
+					return nil
+				}))
+				if _, ok := saveRequestOf(t, s, opKey+l.Op); !ok || l.Outcome != LateApplied {
+					t.Fatalf("%q, op 줄 %v", l.Outcome, ok)
+				}
+			}
+		})
+	}
+}
+
+// 닫는 표시와 원장 줄은 항목이 찬 뒤에 적는다.
 func TestApplyLearn_들어간_항목은_원장_줄_때문에_되돌아가지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	m, _ := savedAs(t, s, fact("기억", "본문", ""))
