@@ -459,6 +459,15 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	l.run.knew(now.ID, lostBase{note: base, unseen: unseen})
+	if w.undoes {
+		// 되돌리면 서는 글은 되돌린 줄이 여기서 밀어낸 글이다. 쓴 쪽의 답은 남의 글을 모른 채 공통 글일 수 있다.
+		if text, ok, err := j.undoneTextTx(id, now); err != nil {
+			return err
+		} else if ok {
+			seen.Title, seen.Body, mine.Title, mine.Body = now.Title, now.Body, text.Title, text.Body
+			told, edited = mine, !SameText(mine, seen.Content)
+		}
+	}
 
 	// 시계에서 나온 값은 바꾼 것만 이 시계로 옮긴다. 주기가 없는 것과 기본 주기는 같다.
 	if reviewPeriod(mine.ReviewDays) == reviewPeriod(seen.ReviewDays) {
@@ -475,7 +484,7 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
-	if now.State == StateSuperseded && j.replaced(now.SupersededBy) && j.now > times.StateAt {
+	if now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt {
 		// 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 	}
@@ -627,7 +636,7 @@ func (j *judging) editTx(id string) error {
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다. 되돌리기는 표시된 두 글을 보고 고른 것이 아니다.
-	if mayOver && !w.undoes && (edited || confirmed && (w.looked || restates)) {
+	if mayOver && !w.undoes && (edited || confirmed && (w.looked || w.save != nil)) {
 		how := splitReviewed
 		if edited {
 			how = splitEdited
@@ -938,7 +947,7 @@ func (j *judging) markTx() error {
 	for _, id := range j.cs.order {
 		was = append(was, j.cs.before[id])
 	}
-	if err := j.s.markLostTx(j.tx, was); err != nil {
+	if err := j.s.markLostTx(j.tx, was, j.undone); err != nil {
 		return err
 	}
 	// 이 쓰기의 기억이 자리에서 밀린 것이다. 쓴 쪽은 현재값으로 알고 있다.
@@ -966,9 +975,20 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 	if err := run.collect(); err != nil {
 		return err
 	}
+	var undone []LedgerEntry
+	for _, c := range run.lines[from:] {
+		if c.RevertOf == "" {
+			continue
+		}
+		e, err := ledgerLineTx(tx, c.RevertOf)
+		if err != nil {
+			return err
+		}
+		undone = append(undone, e)
+	}
 	for _, c := range run.lines[from:] {
 		marked := len(run.marked)
-		if err := s.markLostTx(tx, c.Before.Memories); err != nil {
+		if err := s.markLostTx(tx, c.Before.Memories, undone); err != nil {
 			return err
 		}
 		if len(run.marked) == marked {
@@ -986,8 +1006,8 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 }
 
 // markLostTx marks each text of was, the memories as they were before the late write of tx, that is no current value any more
-// and that its writer did not see.
-func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
+// and that its writer did not see. One that a line of undone said is taken back, not lost.
+func (s *Store) markLostTx(tx *sql.Tx, was []Memory, undone []LedgerEntry) error {
 	l := s.late(tx)
 	for _, b := range was {
 		m, err := getTx(tx, b.ID)
@@ -1007,6 +1027,17 @@ func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
 			}
 		}
 		if mine, ok := l.Mine[b.ID]; !known.unseen || ok && SameText(mine, text) {
+			continue
+		}
+		said := false
+		for _, e := range undone {
+			if said, err = saidTx(tx, e, b.ID, b.Version); err != nil {
+				return err
+			} else if said {
+				break
+			}
+		}
+		if said {
 			continue
 		}
 		known.note.Lost = b.Version

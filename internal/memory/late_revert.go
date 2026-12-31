@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -16,18 +17,35 @@ import (
 // revertLateTx undoes the lines of p for the late write of tx whose memories are not as its writer saw them.
 func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	l := s.late(tx)
+	if p.session != "" && len(l.Undone) == 0 {
+		return ErrUnseen // 쓴 쪽이 무엇을 되돌렸는지 모른다: 그쪽이 본 적 없는 줄까지 되돌릴 수 있다
+	}
+	f, err := revertFactsTx(tx, p)
+	if err != nil {
+		return err
+	}
+	for _, e := range p.about {
+		// 완전히 지운 기억만 빼고 되돌린다. 옮긴 기억은 다른 저장소에 있으니 여기에 다시 만들지 않고, 파일에는 합칠 결과가 없다.
+		refusal := lineRefusal(e, f)
+		if p.session != "" {
+			refusal = sessionLineRefusal(e, f)
+		} else if refusal == nil && e.Before.File != nil {
+			refusal = ErrNoLocalFiles
+		}
+		if refusal != nil && !errors.Is(refusal, ErrLedgerForgotten) {
+			return refusal
+		}
+	}
 	if said, err := l.removesSaidSince(s.nowMs()); err != nil {
 		return err
 	} else if !said {
 		if _, err := tx.Exec(`SAVEPOINT undo`); err != nil {
 			return err
 		}
-		switch err := s.undoPlannedTx(tx, p, who, reason, res); err {
-		case nil:
+		if err := s.undoPlannedTx(tx, p, who, reason, res); err == nil {
 			// 되돌리기의 되돌리기는 쓴 쪽이 본 적 없는 글을 덮을 수 있다.
 			return s.markLinesTx(tx, 0)
-		case ErrUnseen:
-		default:
+		} else if mayPass(err) {
 			return err
 		}
 		if _, err := tx.Exec(`ROLLBACK TO undo`); err != nil {
@@ -46,9 +64,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	l := s.late(tx)
 	set := p.set
 	if p.session == "" {
-		if e := set[0]; e.Before.File != nil {
-			return ErrNoLocalFiles // 파일에는 합칠 결과가 없다
-		} else if e.RevertedBy != "" {
+		if set[0].RevertedBy != "" {
 			set = nil
 		}
 	} else {
@@ -56,7 +72,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	}
 	j := &judging{s: s, tx: tx, l: l, now: s.nowMs(), w: lateWrite{undoes: true, who: who, action: "revert",
 		confirms: func(_, _ Memory) bool { return false }}, undone: set}
-	j.w.reason = "되돌림 " + p.read[0].ID
+	j.w.reason = "되돌림 " + p.about[0].ID
 	first := Change{Kind: ChangeRevert, Basis: strings.TrimSpace(j.w.reason + "\n" + ClipRunes(MaskSecrets(reason), 300))}
 	lines := append(slices.Clone(set), LedgerEntry{})[:max(1, len(set))]
 	for i, e := range lines {
@@ -64,8 +80,13 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			j.cs, j.kept = beginChange(tx), nil
 			defer j.cs.close(tx)
 			if i == 0 {
-				if err := j.undoTextsTx(p.read); err != nil {
+				if err := j.undoTextsTx(p.about); err != nil {
 					return err
+				}
+				for _, e := range p.about {
+					if err := closeUndoneSplitsTx(tx, e, s.recordedAt(j.now)); err != nil {
+						return err
+					}
 				}
 			}
 			c := first
@@ -139,6 +160,37 @@ func (j *judging) undoTextsTx(read []LedgerEntry) error {
 	return nil
 }
 
+// undoneTextTx is what the text of now, the memory of Late.Mine id, comes to when each line undone here takes back the text it
+// left: a line that left no other text than it found takes back none. ok is false when no line undone here changed the memory,
+// or another text came after one. A memory the undo puts away has no text of its own to put back then, nor when it is put away
+// here already: what the writer was left with is that of the lines undone, and would be marked as a text that lost.
+func (j *judging) undoneTextTx(id string, now Memory) (text Content, ok bool, err error) {
+	text = ContentOf(now)
+	away := j.l.Mine[id].State != StateCurrent
+	if away && now.State != StateCurrent {
+		return text, true, nil
+	}
+	for _, e := range j.undone {
+		i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == now.ID })
+		if i < 0 || !bumped(e, now.ID) {
+			continue
+		}
+		left, had, err := versionSnapshotTx(j.tx, now.ID, e.Before.After[now.ID])
+		if err != nil || !had {
+			return ContentOf(now), away, err
+		}
+		ok = true
+		was := ContentOf(e.Before.Memories[i])
+		if SameText(ContentOf(left), was) || SameText(text, was) {
+			continue
+		} else if !SameText(text, ContentOf(left)) {
+			return ContentOf(now), away, nil
+		}
+		text = was
+	}
+	return text, ok || away, nil
+}
+
 // undoneMemories are the memories of Late.Mine the undo writes, in the order it does. One the lines read say nothing of, not
 // even as what stood in the place of one of theirs, is left alone: the change never did anything to it here.
 func (j *judging) undoneMemories(read []LedgerEntry) []string {
@@ -182,6 +234,9 @@ func (j *judging) putAwayTx(now Memory, seen Content, mine *Content) error {
 	}
 	if mine.State == StateCurrent || stateBundle(*mine) == stateBundle(seen) {
 		return nil
+	}
+	if j.l.Mine[mine.SupersededBy].State == StateRemoved { // 대신하는 기억도 같은 되돌리기가 치웠다: 저장이 모두 없던 것이 된다
+		mine.State, mine.SupersededBy = StateRemoved, ""
 	}
 	keep := now.State != StateCurrent
 	if mine.State == StateSuperseded && !keep {

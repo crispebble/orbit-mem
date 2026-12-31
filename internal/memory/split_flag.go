@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -156,25 +155,14 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if i < 0 {
 		return OtherText{}, nil
 	}
-	first := i
-	if vs[i].Action != actionSplitLost {
-		for k := i - 1; k >= 0; k-- {
-			if vs[k].Action == actionSplitLost {
-				continue
-			}
-			if !SameText(ContentOf(vs[k].Memory), ContentOf(vs[i].Memory)) {
-				break
-			}
-			first = k
-		}
-	}
+	first := textSince(vs, i)
 	out := OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
 	lines, err := linesOfTx(q, id)
 	if err != nil {
 		return OtherText{}, err
 	}
 	if k := slices.IndexFunc(lines, func(l memoryLine) bool {
-		return l.made && vs[first].Version == 1 || wroteVersion(l.LedgerEntry, id, vs[first].Version)
+		return wroteText(l.LedgerEntry, id, vs[first].Version)
 	}); k >= 0 {
 		out.Connection = lines[k].Connection
 	}
@@ -197,12 +185,34 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	return out, err
 }
 
-// memoryLine is a ledger line about one memory: version is the one the memory had once the line was written, and made says
-// that the line made it.
+// textSince is the place in vs, the versions of a memory, of the one that first held the text of the one at i: a later change of
+// the tags alone makes a version of the same text.
+func textSince(vs []Version, i int) int {
+	if vs[i].Action == actionSplitLost {
+		return i
+	}
+	first := i
+	for k := i - 1; k >= 0; k-- {
+		if vs[k].Action == actionSplitLost {
+			continue
+		}
+		if !SameText(ContentOf(vs[k].Memory), ContentOf(vs[i].Memory)) {
+			break
+		}
+		first = k
+	}
+	return first
+}
+
+// wroteText says whether line l wrote version v of memory id, in making the memory or in changing it. Pure.
+func wroteText(l LedgerEntry, id string, v int) bool {
+	return slices.Contains(l.Before.Created, id) && v <= max(1, l.Before.After[id]) || wroteVersion(l, id, v)
+}
+
+// memoryLine is a ledger line about one memory: version is the one the memory had once the line was written.
 type memoryLine struct {
 	LedgerEntry
 	version int
-	made    bool
 }
 
 // linesOfTx are the ledger lines about memory id, newest first.
@@ -217,7 +227,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	}
 	out, version := make([]memoryLine, 0, len(lines)), m.Version
 	for _, e := range lines {
-		l := memoryLine{LedgerEntry: e, version: version, made: slices.Contains(e.Before.Created, id)}
+		l := memoryLine{LedgerEntry: e, version: version}
 		for _, b := range e.Before.Memories {
 			if b.ID == id {
 				version = b.Version
@@ -270,14 +280,39 @@ func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
 	return err
 }
 
-// closeSplitsByTx closes the marks that the change of line e left (NoteSplits), for the undo of e: the text it kept out of the
-// current values is current again, or was put away by the undo itself. Left open, a mark would have a later merge bring back
-// what was undone.
-func closeSplitsByTx(tx *sql.Tx, e LedgerEntry, now int64) error {
-	ids, _ := e.Notes[NoteSplits].([]any)
-	for _, id := range ids {
-		if err := closeSplitTx(tx, fmt.Sprint(id), splitReverted, now); err != nil {
-			return err
+// saidTx says whether the text of version n of memory id is one line e said. A revert says none: it brings back that of another
+// line.
+func saidTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
+	if e.RevertOf != "" || !slices.Contains(lineMemories(e), id) {
+		return false, nil
+	}
+	vs, err := historyTx(tx, id)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == n })
+	return i >= 0 && wroteText(e, id, vs[textSince(vs, i)].Version), nil
+}
+
+// closeUndoneSplitsTx closes the marks that the undo of line e settles: those the change of e left (NoteSplits), and those whose
+// losing text e wrote, whichever line has them. Left open, a mark would have a later merge bring back what was undone.
+func closeUndoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
+	marks, err := openSplitsTx(tx, "")
+	if err != nil {
+		return err
+	}
+	left, _ := e.Notes[NoteSplits].([]any)
+	for _, m := range marks {
+		undone := slices.Contains(left, any(m.ID))
+		if !undone {
+			if undone, err = saidTx(tx, e, m.holder(), m.Lost); err != nil {
+				return err
+			}
+		}
+		if undone {
+			if err := closeSplitTx(tx, m.ID, splitReverted, now); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
