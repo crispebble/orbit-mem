@@ -111,11 +111,6 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return err
 		}
 	}
-	for _, t := range plan {
-		if err := closeSplitTx(tx, t.settles, splitReverted, s.recordedAt(j.now)); err != nil {
-			return err
-		}
-	}
 	return closeUndoneSplitsTx(tx, p.about, s.recordedAt(j.now))
 }
 
