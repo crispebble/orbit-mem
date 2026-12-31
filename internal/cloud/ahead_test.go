@@ -562,8 +562,10 @@ func TestOffline_치우고_같은_제목이나_주제로_저장해도_쓴_차례
 			if next.Memory.ID == was.Memory.ID {
 				t.Fatalf("치운 기억에 들어갔다: %+v", next)
 			}
+			want := openSeen(t, s.d.OpenView)
 			s.on()
 			s.done()
+			openSeen(t, at(s.server())).sameAs(t, want, 0, time.Second)
 			if m := s.serverMemory(was.Memory.ID); m.State != memory.StateRemoved {
 				t.Errorf("%+v", m)
 			}
@@ -1038,5 +1040,27 @@ func TestAhead_미리_본_때는_쓰기_시작한_때보다_앞서지_않는다(
 		if at := c.sending.here(was.Memory.ID).UpdatedAt; at < begun {
 			t.Errorf("고친 때가 %dms 앞선다", begun-at)
 		}
+	}
+}
+
+// 결과를 채우기 전에 받은 남의 글은 이 쓰기가 바꾼 것이 아니다. 그 뒤에 또 바뀐 글을 되돌려 놓지 않는다.
+func TestOffline_결과를_나중에_채워도_이_쓰기가_바꾼_것만_싣는다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	o := s.beside("데스크톱")
+	s.queue(updating(mcpserver.UpdateIn{ID: was.Memory.ID, Tags: &[]string{"내 꼬리표"}}))
+	_, err = o.write(rewriting(was.Memory.ID, "남의 글"))
+	must(t, err)
+	must(t, s.sync())
+	_, err = o.write(rewriting(was.Memory.ID, "남이 또 고친 글"))
+	must(t, err)
+	q := s.list()[0]
+	if seen, mine := q.Seen[was.Memory.ID], q.Mine[was.Memory.ID]; seen.Body != "기억" || mine.Body != "기억" || !slices.Equal(mine.Tags, []string{"내 꼬리표"}) {
+		t.Errorf("본 것 %+v, 남긴 것 %+v", seen, mine)
+	}
+	s.done() // 시계가 그대로라 이 쓰기가 가장 나중 것이다
+	if m, splits := s.there(was.Memory.ID); m.Body != "남이 또 고친 글" || !slices.Equal(m.Tags, []string{"내 꼬리표"}) || splits != 0 {
+		t.Errorf("%+v, 갈라짐 %d", m, splits)
 	}
 }

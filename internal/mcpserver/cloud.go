@@ -413,19 +413,24 @@ func (h handlers) cloudRevert(sp *space, in RevertIn) (RevertOut, error) {
 var errTried = errors.New("tried")
 
 // tryRevert says why the session cannot be reverted on this device, nil when it can. Nothing is changed.
+//
+// 따로 연 저장소로 해 본다: 이 저장소의 Room을 바꾸면 그사이 함께 온 다른 부름의 저장이 errTried로 끝난다.
 func (h handlers) tryRevert(session string) error {
-	room := h.s.Room
-	defer func() { h.s.Room = room }()
-	h.s.Room = func(used int64) error { // 쓸 것을 다 쓴 뒤, 커밋하기 전에 묻는 곳이다
-		if room != nil {
-			if err := room(used); err != nil {
+	s, err := memory.Open(h.s.Path())
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	s.Policy, s.Now, s.LocalFiles, s.Guarded = h.s.Policy, h.s.Now, h.s.LocalFiles, h.s.Guarded
+	s.Room = func(used int64) error { // 쓸 것을 다 쓴 뒤, 커밋하기 전에 묻는 곳이다
+		if h.s.Room != nil {
+			if err := h.s.Room(used); err != nil {
 				return err
 			}
 		}
 		return errTried
 	}
-	_, err := h.s.RevertSession(session, h.o.who("", ""))
-	if errors.Is(err, errTried) {
+	if _, err = s.RevertSession(session, h.o.who("", "")); errors.Is(err, errTried) {
 		return nil
 	}
 	return err

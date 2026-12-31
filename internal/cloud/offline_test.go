@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -133,23 +134,65 @@ func TestOffline_두_곳에_걸친_세션은_함께_되돌리거나_그대로_�
 			t.Errorf("%+v", m)
 		}
 	})
-	t.Run("그대로", func(t *testing.T) {
-		c, there, here := setUp(t)
-		c.unplug()
-		c.waits(saving("끊긴 것을 알게 한 사실", ""))
-		must(t, os.Remove(c.aheadFile()))
-		undo := c.noSpace()
-		_, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"})
-		undo()
-		if err == nil || len(c.list()) != 1 {
-			t.Errorf("%v, 줄 %+v", err, c.list())
+	for name, known := range map[string]bool{"끊긴 것을 알 때 그대로": true, "보내다 끊길 때 그대로": false} {
+		t.Run(name, func(t *testing.T) {
+			c, there, here := setUp(t)
+			c.unplug()
+			lines := 0
+			if known {
+				c.waits(saving("끊긴 것을 알게 한 사실", ""))
+				must(t, os.Remove(c.aheadFile()))
+				lines = 1
+			}
+			undo := c.noSpace()
+			_, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"})
+			undo()
+			if err == nil || len(c.list()) != lines {
+				t.Errorf("%v, 줄 %+v", err, c.list())
+			}
+			c.plug()
+			c.done()
+			if m := c.serverMemory(there.Memory.ID); m.State != memory.StateCurrent || state(t, c, here.Memory.ID) != memory.StateCurrent {
+				t.Errorf("서버 쪽 %s, 이 컴퓨터 쪽 %s", m.State, state(t, c, here.Memory.ID))
+			}
+		})
+	}
+}
+
+// 되돌릴 수 있는지 미리 해 보는 동안에도 같은 프로세스의 다른 저장은 저장된다.
+func TestOffline_두_곳의_되돌리기와_함께_온_저장이_실패하지_않는다(t *testing.T) {
+	c := computers(t, 0)[0]
+	save := func(tl mcpserver.Tools, title string) error {
+		_, err := tl.Save(mcpserver.SaveIn{Kind: memory.KindFact, Title: title, Body: title, AppliesTo: "user", Source: mcpserver.SourceIn{Kind: memory.SourceWork}})
+		return err
+	}
+	other := mcpserver.NewTools(c.local, mcpserver.Options{Actor: memory.ActorUser, TrustLimit: memory.TrustOwner, Session: "s-other"})
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := save(other, fmt.Sprint("함께 온 사실 ", n)); err != nil {
+				t.Error(err)
+				return
+			}
 		}
-		c.plug()
-		c.done()
-		if m := c.serverMemory(there.Memory.ID); m.State != memory.StateCurrent || state(t, c, here.Memory.ID) != memory.StateCurrent {
-			t.Errorf("서버 쪽 %s, 이 컴퓨터 쪽 %s", m.State, state(t, c, here.Memory.ID))
+	}()
+	for n := range 8 {
+		c.here.Store(false)
+		must(t, save(c.tools, fmt.Sprint("서버의 것 ", n)))
+		c.here.Store(true)
+		must(t, save(c.tools, fmt.Sprint("이 컴퓨터의 것 ", n)))
+		if _, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"}); err != nil {
+			t.Error(err)
 		}
-	})
+	}
+	close(stop)
+	<-done
 }
 
 // 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다. 뒤의 고침은 쓴 사람이 본 대로 적용된다.
