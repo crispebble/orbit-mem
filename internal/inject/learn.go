@@ -91,6 +91,8 @@ func learnCountPart(kind string, n int) string {
 		return i18n.T("learn.count.topic", n)
 	case memory.LearnLink:
 		return i18n.T("learn.count.link", n)
+	case memory.LearnResolve:
+		return i18n.T("learn.count.resolve", n)
 	default: // memory.LearnCorrection
 		return i18n.T("learn.count.correction", n)
 	}

@@ -236,7 +236,6 @@ func TestLearnTools_메인_대화의_연결이_표를_모르면_거절되고_표
 		t.Fatalf("표 상태 %s %d", st, items)
 	}
 	// 표를 가진 호출이면 어느 연결이든 같은 정리 통로(learn_report·automation)로 쓰인다: 합침이 바로 적용되고 원장에 그 통로로 남는다.
-	e.material(tk)
 	user, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindRule, Title: "배포는 금요일 오후에 하지 않는다", Topic: "deploy-day",
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "배포는 금요일 오후에 하지 않는다"}, Who: memory.Who{Actor: memory.ActorAI}})
 	if err != nil {
@@ -244,6 +243,7 @@ func TestLearnTools_메인_대화의_연결이_표를_모르면_거절되고_표
 	}
 	other, _, _ := e.s.SaveWith(memory.SaveInput{Kind: memory.KindLesson, Title: "롤백은 이전 태그로 한다",
 		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
+	e.material(tk) // 재료 뒤에 남이 저장한 기억은 합치지 못한다
 	var out memory.LearnReportResult
 	res := e.call("memory_learn_report", map[string]any{"ticket": tk, "items": []any{
 		map[string]any{"kind": "merge", "memoryId": other.ID, "absorb": []string{user.ID}}}})

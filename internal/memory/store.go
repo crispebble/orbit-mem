@@ -1671,12 +1671,6 @@ func (in UpdateInput) permitted() ([]Source, Permit, error) {
 	return srcs, permit, err
 }
 
-// afterUpdate is settleUpdateTx in a transaction of its own, for an update of a cleanup report, whose items are committed
-// together before it. A failure leaves the marks as they are.
-func (s *Store) afterUpdate(p updatePost) {
-	_ = s.inCheckedTx(func(tx *sql.Tx, _ func() error) error { return s.settleUpdateTx(tx, p) })
-}
-
 // settleUpdateTx settles, once an update is written, the conflict marks its user's words or its new state touch.
 func (s *Store) settleUpdateTx(tx *sql.Tx, p updatePost) error {
 	m, quote := p.m, p.quote

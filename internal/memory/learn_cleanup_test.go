@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 정리 에이전트 보고의 시험: 승인 없이 바로 적용되는 항목 열 가지, 항목마다 입구 검사와
+// 정리 에이전트 보고의 시험: 승인 없이 바로 적용되는 항목 열한 가지, 항목마다 입구 검사와
 // 상시 핵심 한도, 보고 한 번 = 변경 하나, 교정 인용과 대화 요지 대조.
 
 // digestWith is LearnOptions for which the person said prompts, and nothing else, in every session and window.
@@ -48,8 +48,8 @@ func pinnedUserRules(t *testing.T, s *Store, n int) []Memory {
 	return out
 }
 
-func TestLearnCleanup_항목_종류는_명세의_열_가지이고_judgment는_없다(t *testing.T) {
-	want := []string{"add", "supersede", "edit", "remove", "pin", "unpin", "merge", "topic", "link", "correction"}
+func TestLearnCleanup_항목_종류는_명세의_열한_가지이고_judgment는_없다(t *testing.T) {
+	want := []string{"add", "supersede", "edit", "remove", "pin", "unpin", "merge", "topic", "link", "resolve", "correction"}
 	if !slices.Equal(LearnKinds, want) {
 		t.Fatalf("LearnKinds %v", LearnKinds)
 	}
@@ -591,8 +591,9 @@ func TestLearnCleanup_제목이_같은_핵심_기억을_핵심에서_빠뜨리�
 			if _, err := s.Pin(m.ID, Who{}); err != nil {
 				t.Fatal(err)
 			}
+			grow := item(s, t, "", pins[5]) // 재료 뒤에 남이 저장한 기억은 대체하지 못한다
 			tk, ids := materialRun(t, s, LearnOptions{})
-			grow := item(s, t, ids[0], pins[5])
+			grow.Session = ids[0]
 			grow.Body = strings.Repeat("가", 950) // 층의 한도를 넘어 핵심에서 빠진다
 			wantResult(t, report(t, s, tk, LearnOptions{}, grow)[0], true, "")
 			if got := mustGet(t, s, pins[5].ID); got.State != StateCurrent || got.Pinned || got.Body != grow.Body {

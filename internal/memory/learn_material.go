@@ -86,7 +86,8 @@ type LearnOptions struct {
 	Digest SessionDigest
 	// Said says whether the user said quote (white space folded) in the session, whenever that was. nil: nothing was.
 	Said func(host, session, quote string) (bool, error)
-	// ChangedAt is when the session's record last changed (Unix ms, 0 when there is none). nil: 0 for every one.
+	// ChangedAt is when the session's record last changed (Unix ms, 0 when there is none). nil: 0 for every one. LearnReport
+	// takes it for the time of the session's last words (LearnApply.Evidence).
 	ChangedAt func(host, session string) (int64, error)
 	// SkipAgent is the agent kind of the cleanup agent itself: an injection event whose data has this agentType
 	// is not an injection into the session (the cleanup's own reading). "" skips nothing. The host hooks must
@@ -311,8 +312,14 @@ func (s *Store) withLiveRun(ticket string, fn func(tx *sql.Tx, r learnRun, now i
 func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptions) (LearnMaterial, bool, error) {
 	horizon := run.sinceAt // 1쪽이 정한 하한
 	listsFailed := false
+	var from learnPlaces
 	if page == 1 {
-		var err error
+		// 재료를 읽기 전의 자리다. 읽는 사이에 바뀐 기억은 재료에 실렸는지 알 수 없어, 재료 뒤에 바뀐 것으로 본다.
+		at, err := s.Clock()
+		if err != nil {
+			return LearnMaterial{}, false, err
+		}
+		from.Local = Position{Epoch: at.Epoch, Seq: at.Seq}
 		if horizon, err = learnHorizon(s.db, run.createdAt, run.host); err != nil {
 			return LearnMaterial{}, false, err
 		}
@@ -403,6 +410,13 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	err = s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, _ int64) (err error) {
 		recorded, err = recordLearnPageTx(tx, r, page, horizon, given, waiting, more)
 		if err != nil || !recorded || page != 1 {
+			return err
+		}
+		places, err := json.Marshal(from)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+learnCountAt+`', json(?)) WHERE id=?`, string(places), r.id); err != nil {
 			return err
 		}
 		return recordLearnShownTx(tx, r.id, d.m.Duplicates, d.m.Topicless, listsFailed)

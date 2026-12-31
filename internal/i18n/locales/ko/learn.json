@@ -8,6 +8,7 @@
   "learn.count.merge": "합침 %d",
   "learn.count.pin": "핵심 올림 %d",
   "learn.count.remove": "치움 %d",
+  "learn.count.resolve": "갈라짐 정리 %d",
   "learn.count.supersede": "대체 %d",
   "learn.count.topic": "주제 %d",
   "learn.count.unpin": "핵심 내림 %d",
@@ -15,5 +16,10 @@
   "learn.result_unfinished": "지난 정리(끝내지 않고 멈춤): %s",
   "learn.unfinished": "지난 정리는 재료를 받고 끝내지 않은 채 멈췄다 — 바뀐 것이 있으면 「바뀐 것」 줄의 변경 id로 되돌린다",
   "learn.merge.missing": "합친 글에 지금 글의 값이 빠졌다: %s.",
-  "learn.merge.added": "밀린 글이 새로 쓴 값이 아니어서 넣을 수 없다: %s."
+  "learn.merge.added": "밀린 글이 새로 쓴 값이 아니어서 넣을 수 없다: %s.",
+  "learn.reject.stale": "재료를 준 뒤에 다른 곳에서 바뀐 기억이라 건드리지 않았다. 다음 정리에서 새 내용으로 다시 본다",
+  "learn.reject.newer": "근거로 든 대화보다 나중에 쓴 글이 있어 옛 내용으로 덮지 않았다",
+  "learn.reject.keep_not_allowed": "밀린 글이 지금 글보다 나중에 쓴 것이라 그대로 닫을 수 없다. 밀린 글의 새 내용을 지금 글에 합치거나, 합칠 수 없으면 그대로 남겨 둔다",
+  "learn.reject.too_long": "합친 규칙이나 결정이 1,000자를 넘는다. 합치지 말고, 빠진 내용을 새 기억으로 더해 이 기억과 잇는다",
+  "learn.reject.no_room": "저장할 자리가 모자라 이 항목만 적용하지 않았다. 다른 항목에는 영향이 없다"
 }

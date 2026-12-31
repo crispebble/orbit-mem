@@ -220,8 +220,8 @@ func (s *Store) closeOtherPlaceFlagsOf(tx *sql.Tx, m Memory, resolution string) 
 	return nil
 }
 
-// closeFlagsOf is closeFlagsTx after the commit of a change that is no save and no update of a caller's own (a cleanup report,
-// a split, a journal put away). A failure leaves the marks open.
+// closeFlagsOf is closeFlagsTx after the commit of a change that is no save and no update of a caller's own (a
+// split, a journal put away). A failure leaves the marks open.
 func (s *Store) closeFlagsOf(memoryID, resolution string) {
 	_ = s.closeFlagsTx(s.db, memoryID, resolution)
 }

@@ -380,7 +380,27 @@ func learnCounts(raw string) map[string]int {
 	if out == nil { // 「null」은 맵을 nil로 만든다: 부르는 쪽이 더해 쓴다
 		out = map[string]int{}
 	}
+	delete(out, learnCountAt) // 수가 아니다
 	return out
+}
+
+// learnCountAt is the counts key of where the DB was before the run's first page was read (learnPlaces). It is kept there
+// because the table has no column for it.
+const learnCountAt = "at"
+
+// learnPlaces is what learnCountAt holds: a place for each DB the material came from, as the numbers of one mean nothing in
+// another. Local is this DB.
+type learnPlaces struct {
+	Local Position `json:"local"`
+}
+
+// learnReadAt is the place of this DB in counts, the zero Position for a run whose first page kept none.
+func learnReadAt(counts string) Position {
+	var c struct {
+		At learnPlaces `json:"at"`
+	}
+	_ = json.Unmarshal([]byte(counts), &c)
+	return c.At.Local
 }
 
 // LearnState is the learning cleanup's state for the session start: the alert and the one result line.

@@ -8,6 +8,7 @@
   "learn.count.merge": "merged %d",
   "learn.count.pin": "pinned %d",
   "learn.count.remove": "removed %d",
+  "learn.count.resolve": "settled splits %d",
   "learn.count.supersede": "replaced %d",
   "learn.count.topic": "topics %d",
   "learn.count.unpin": "unpinned %d",
@@ -15,5 +16,10 @@
   "learn.result_unfinished": "Last cleanup (stopped without finishing): %s",
   "learn.unfinished": "The last cleanup took its material and stopped without finishing — anything it changed is told in the changes block with a change id to undo it",
   "learn.merge.missing": "The merged text lacks values of the current text: %s.",
-  "learn.merge.added": "These values cannot go in, as they are not new in the text that lost: %s."
+  "learn.merge.added": "These values cannot go in, as they are not new in the text that lost: %s.",
+  "learn.reject.stale": "Not touched: the memory was changed elsewhere after the material was given. The next cleanup looks at it as it is then",
+  "learn.reject.newer": "Not written over: there is a text newer than the conversation this item rests on",
+  "learn.reject.keep_not_allowed": "Cannot be closed as it is: the text that lost was written later than the current one. Merge what is new in it into the current text, or leave the split open",
+  "learn.reject.too_long": "The merged rule or decision is longer than 1,000 characters. Do not merge: add what is missing as a new memory and link it to this one",
+  "learn.reject.no_room": "Not applied: there is no room left to store this item. The other items are not affected"
 }
