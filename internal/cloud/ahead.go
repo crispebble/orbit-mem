@@ -3,7 +3,9 @@ package cloud
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -340,6 +342,7 @@ func rowsOf(db *sql.DB) (sum string, at memory.Position, err error) {
 type run struct {
 	path string
 	now  time.Time // 줄을 돌리는 때
+	sent int64     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
 	s    sender
 }
 
@@ -355,7 +358,8 @@ func (s sender) runOn(path string) (run, error) {
 	if err != nil {
 		return run{}, err
 	}
-	r := run{path: path, now: s.now(), s: s}
+	now := s.now()
+	r := run{path: path, now: now, sent: now.UnixMilli(), s: s}
 	if len(last) > 0 && last[0].At > r.now.UnixMilli() {
 		r.now = time.UnixMilli(last[0].At)
 	}
@@ -397,7 +401,7 @@ func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memor
 	st.Now = func() time.Time { return r.now }
 	when := *l
 	when.Seen, when.Mine = q.Seen, q.Mine
-	o.At, err = st.LateAt(o.Connection, r.s.now().UnixMilli(), &when)
+	o.At, err = st.LateAt(o.Connection, r.sent, &when)
 	if err = errors.Join(err, st.Close()); err != nil {
 		return nil, nil, err
 	}
@@ -430,10 +434,7 @@ func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int6
 	}
 	if !q.whole() {
 		if q.State == StateSent { // 서버가 적었다: 무엇을 남겼는지 더 보낼 일이 없다
-			named, err := r.named(q.Request)
-			if err == nil {
-				_, _, err = r.tool(q, true, named)
-			}
+			_, _, _, err := r.first(q)
 			return passRefusal(err)
 		}
 		filled, err := r.fill(w, q, at)
@@ -455,6 +456,80 @@ func passRefusal(err error) error {
 		return nil
 	}
 	return err
+}
+
+// first runs the write q on the file as its writer's own. touches is what it dealt with (Queued.Touches): the memories, and the
+// places that one took or left.
+func (r run) first(q Queued) (answer json.RawMessage, l *memory.Late, touches []string, err error) {
+	named, err := r.named(q.Request)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	before, err := r.places()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if answer, l, err = r.tool(q, true, named); err != nil {
+		return nil, nil, nil, err
+	}
+	after, err := r.places()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	touches = append(append([]string{q.Op}, l.Touched...), changedPlaces(before, after)...)
+	slices.Sort(touches)
+	return answer, l, slices.Compact(touches), nil
+}
+
+// places are what each current memory holds that no other may, or that a save finds it by: its topic seat and its title.
+//
+// 줄이 겹치는지는 기억의 id만으로 알 수 없다. 기억을 치운 뒤 같은 제목이나 주제로 새로 저장하면 두 줄이 다룬 기억이 서로 다르다. 새
+// 저장이 먼저 나가면 옛 기억에 합쳐지고, 뒤따라간 치움이 그것까지 치운다.
+func (r run) places() (map[string][]string, error) {
+	st, _, err := memory.OpenRead(r.path)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	rows, err := st.DB().Query(`SELECT id, topic_seat, kind, scope, project, title_key FROM memories WHERE state=?`, memory.StateCurrent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var id, seat, kind, scope, project, title string
+		if err := rows.Scan(&id, &seat, &kind, &scope, &project, &title); err != nil {
+			return nil, err
+		}
+		out[id] = []string{placeKey("title", kind, scope, project, title)}
+		if seat != "" {
+			out[id] = append(out[id], placeKey("seat", seat))
+		}
+	}
+	return out, rows.Err()
+}
+
+// placeKey names a place in Queued.Touches. It holds nothing of the words: they may have to be forgotten.
+func placeKey(of ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(of, "\x00")))
+	return "at-" + hex.EncodeToString(sum[:8])
+}
+
+// changedPlaces are the places that a memory holds in one of before and after and not in the other.
+func changedPlaces(before, after map[string][]string) (out []string) {
+	gone := func(from, to map[string][]string) {
+		for id, places := range from {
+			for _, p := range places {
+				if !slices.Contains(to[id], p) {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	gone(before, after)
+	gone(after, before)
+	return out
 }
 
 func (r run) named(request json.RawMessage) ([]string, error) {
@@ -482,7 +557,7 @@ func (r run) named(request json.RawMessage) ([]string, error) {
 func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) {
 	var aside []string // 치워 둘, 쓴 쪽이 본 적 없는 기억
 	for {
-		answer, l, err := r.trial(q, aside)
+		answer, l, touches, err := r.trial(q, aside)
 		if err != nil {
 			return Queued{}, err
 		}
@@ -514,7 +589,7 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 		if seen, err = r.s.serverTimes(seen); err != nil {
 			return Queued{}, err
 		}
-		re := Replay{Turn: q.Turn, At: at, Seen: seen, Mine: mine, Undoes: l.Undone, Touches: append(l.Touched, q.Op), Answer: answer}
+		re := Replay{Turn: q.Turn, At: at, Seen: seen, Mine: mine, Undoes: l.Undone, Touches: touches, Answer: answer}
 		if q.Memory != "" && into != q.Memory {
 			re.Subject = into
 		}
@@ -543,37 +618,33 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 }
 
 // trial runs q as its writer's own on a copy of the file, from which aside are put away, and throws the copy away.
-func (r run) trial(q Queued, aside []string) (json.RawMessage, *memory.Late, error) {
+func (r run) trial(q Queued, aside []string) (json.RawMessage, *memory.Late, []string, error) {
 	path := strings.TrimSuffix(r.path, ".db") + "-try.db"
 	defer removeDB(path)
 	src, err := sqlitedb.OpenWith(r.path, sqlitedb.Options{Busy: waitingFor, Existing: true})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	err = copyDB(src, path)
 	if err = errors.Join(err, src.Close()); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(aside) > 0 {
 		st, _, err := memory.OpenRead(path)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, id := range aside { // 버릴 복사본이라 기억의 규칙을 거치지 않는다
 			_, werr := st.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, memory.StateRemoved, id)
 			err = errors.Join(err, werr)
 		}
 		if err = errors.Join(err, st.Close()); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	on := r
 	on.path = path
-	named, err := on.named(q.Request)
-	if err != nil {
-		return nil, nil, err
-	}
-	return on.tool(q, true, named)
+	return on.first(q)
 }
 
 // answerMemory is the id of the memory in the answer of a save or an update, "" when it has none.
@@ -673,17 +744,13 @@ func (s sender) addAhead(ctx context.Context, w *WaitingList, a Account, in mcps
 	if err != nil {
 		return no(err)
 	}
-	named, err := r.named(q.Request)
-	if err != nil {
-		return Added{}, cmp.Or(refusedBy(err), err)
-	}
 	// 돌린 것이 줄이 되기 전에 꺼지면 이 파일에는 어느 줄에도 없는 쓰기가 남는다: 다음에 새로 만들게 먼저 적어 둔다.
 	open := now
 	open.Rev = unfinished
 	if err := s.writeJSON(s.aheadPath(), open); err != nil {
 		return no(err)
 	}
-	answer, l, err := r.tool(q, true, named)
+	answer, l, touches, err := r.first(q)
 	if why := refusedBy(err); why != nil { // 도구가 거절한 쓰기는 파일에 아무것도 남기지 않는다
 		_ = s.writeJSON(s.aheadPath(), now)
 		return Added{}, why
@@ -694,14 +761,17 @@ func (s sender) addAhead(ctx context.Context, w *WaitingList, a Account, in mcps
 		return no(err)
 	}
 	q.Mine, q.Undoes, q.Answer = l.Mine, l.Undone, answer
-	q.Touches = append(q.Touches, l.Touched...)
+	q.Touches = append(q.Touches, touches...)
 	slices.Sort(q.Touches)
 	q.Touches = slices.Compact(q.Touches)
 	if into := answerMemory(answer); q.Memory != "" && into != "" {
 		q.Subject = into
 	}
 	added, err := s.add(w, q)
-	if err != nil || added.Existing {
+	if err != nil || added.Existing { // 줄이 되지 못한 쓰기가 읽히지 않게 한다
+		remake, cancel := context.WithTimeout(context.WithoutCancel(ctx), aheadWait)
+		defer cancel()
+		_, _, _ = s.make(remake, w, a.Device)
 		return added, err
 	}
 	if added.Rev == now.Rev+1 { // 아니면 그사이 목록이 바뀌었다

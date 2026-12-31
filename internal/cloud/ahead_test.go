@@ -536,3 +536,503 @@ func TestOffline_잠금을_기다리다_들은_거절도_종류가_남는다(t *
 		})
 	}
 }
+
+// 치운 기억의 제목이나 자리를 이어받은 저장은 다루는 기억이 달라도 그 뒤에 선다. 먼저 나가면 치운 기억에 합쳐져 함께 치워진다.
+func TestOffline_치우고_같은_제목이나_주제로_저장해도_쓴_차례로_나간다(t *testing.T) {
+	again := saving("기억", "")
+	again.ArgsHash, again.Save.Body = "다시", "새로 쓴 글"
+	args := again.Args.(mcpserver.SaveIn)
+	args.Body = "새로 쓴 글"
+	again.Args = args
+	for name, x := range map[string][2]mcpserver.Sending{
+		"제목": {saving("기억", ""), again},
+		"주제": {ruling("배포", "옛 규칙"), ruling("배포", "새로 쓴 글")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			was, err := s.write(x[0])
+			must(t, err)
+			s.off()
+			s.waits(updating(mcpserver.UpdateIn{ID: was.Memory.ID, Action: "remove"})) // 해 본 줄이라 다음에는 나중에 고른다
+			next := s.waits(x[1])
+			if next.Memory.ID == was.Memory.ID {
+				t.Fatalf("치운 기억에 들어갔다: %+v", next)
+			}
+			s.on()
+			s.done()
+			if m := s.serverMemory(was.Memory.ID); m.State != memory.StateRemoved {
+				t.Errorf("%+v", m)
+			}
+			if m := s.serverMemory(next.Memory.ID); m.State != memory.StateCurrent || m.Body != "새로 쓴 글" {
+				t.Errorf("%+v", m)
+			}
+		})
+	}
+}
+
+// aheadFile is the file the writes seen ahead are read from.
+func (s *sending) aheadFile() string {
+	s.t.Helper()
+	now, ok := s.d.ahead()
+	if !ok {
+		s.t.Fatal("미리 본 파일이 없다")
+	}
+	return filepath.Join(string(s.d), now.File)
+}
+
+func TestAhead_목록과_미리_본_파일은_본인만_읽는다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("사실", ""))
+	paths := append(s.d.aheadFiles(), s.d.WaitingDB(), s.d.aheadPath())
+	if len(paths) < 3 {
+		t.Fatalf("%q", paths)
+	}
+	for _, p := range paths {
+		if info, err := os.Stat(p); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s %v %v", filepath.Base(p), info.Mode(), err)
+		}
+	}
+}
+
+func TestAhead_기다리는_것이_있어도_받은_사본은_서버와_같고_목록은_그대로다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	o := s.beside("데스크톱")
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "내 글"))
+	s.waits(saving("새 사실", ""))
+	lines := s.list()
+	s.ask(nil)
+	_, err = o.write(saving("남의 사실", ""))
+	must(t, err)
+	must(t, s.sync())
+	openSeen(t, at(s.d.DB())).sameAs(t, openSeen(t, at(s.server())), 0, 0)
+	if got := s.list(); len(got) != 2 || got[0].Seq != lines[0].Seq || got[1].Seq != lines[1].Seq || string(got[0].Request) != string(lines[0].Request) {
+		t.Errorf("%+v", got)
+	}
+	// 읽는 것에는 받은 것과 기다리는 것이 함께 있다
+	if m := s.here(was.Memory.ID); m.Body != "내 글" {
+		t.Errorf("%+v", m)
+	}
+	texts, _ := currentTexts(t, s.d.OpenView)
+	if !texts["새 사실"] || !texts["남의 사실"] {
+		t.Errorf("%v", texts)
+	}
+}
+
+// 다른 프로세스가 열어 둔 파일은 새 파일이 생겨 지워져도 끝까지 읽힌다. 지운 파일은 남지 않는다.
+func TestAhead_읽던_파일이_지워져도_읽기가_이어진다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	first := s.waits(saving("첫 사실", ""))
+	st, _, err := s.d.OpenView()
+	must(t, err)
+	defer st.Close()
+	old := s.aheadFile()
+	s.save("그새 저장된 사실")
+	must(t, s.sync())
+	if now := s.aheadFile(); now == old {
+		t.Fatal("받았는데 새로 만들지 않았다")
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("옛 파일이 남았다: %v", err)
+	}
+	if m, err := st.Get(first.Memory.ID); err != nil || m.Title != "첫 사실" {
+		t.Errorf("%+v %v", m, err)
+	}
+	if err := st.MarkSession("claude", "s-1", memory.MarkShown, first.Memory.ID); err != nil {
+		t.Errorf("세션 표시: %v", err)
+	}
+	for _, p := range s.d.aheadFiles() {
+		if !strings.HasPrefix(p, s.aheadFile()) {
+			t.Errorf("쓰지 않는 파일이 남았다: %s", p)
+		}
+	}
+}
+
+// 새 파일을 만들다 꺼져도 앞의 파일이 읽히고, 다음에 만드는 쪽이 만들다 만 것을 지운다.
+func TestAhead_만들다_꺼지면_앞의_파일이_쓰인다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	first := s.waits(saving("첫 사실", ""))
+	old := s.aheadFile()
+	s.save("그새 저장된 사실")
+	x := s.sender()
+	x.pause = func(at stop) {
+		if at == stopMaking {
+			panic("꺼짐")
+		}
+	}
+	_, err := s.d.receive(t.Context(), time.Second)
+	must(t, err)
+	func() {
+		defer func() { _ = recover() }()
+		_ = x.refresh(t.Context())
+	}()
+	if s.aheadFile() != old || s.here(first.Memory.ID).Title != "첫 사실" {
+		t.Error("앞의 파일이 쓰이지 않는다")
+	}
+	must(t, s.sync())
+	if s.aheadFile() == old {
+		t.Error("새로 만들지 않았다")
+	}
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["첫 사실"] || !texts["그새 저장된 사실"] {
+		t.Errorf("%v", texts)
+	}
+	for _, p := range s.d.aheadFiles() {
+		if !strings.HasPrefix(p, s.aheadFile()) {
+			t.Errorf("만들다 만 파일이 남았다: %s", p)
+		}
+	}
+}
+
+// 파일에 돌린 쓰기가 줄이 되기 전에 꺼지면 답한 적도 없는 쓰기다: 읽히더라도 다음 쓰기부터는 없다.
+func TestAhead_줄이_되기_전에_꺼진_쓰기_위에_돌리지_않는다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("첫 사실", ""))
+	now, _ := s.d.ahead()
+	r, err := s.sender().runOn(s.aheadFile())
+	must(t, err)
+	now.Rev = unfinished
+	must(t, s.d.writeJSON(s.d.aheadPath(), now))
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	lost := s.list()[0]
+	lost.Op, lost.Memory = memory.NewID("l-"), memory.NewID("m-")
+	lost.Request = []byte(strings.ReplaceAll(string(lost.Request), "첫 사실", "줄이 되지 못한 사실"))
+	_, _, _, err = r.first(lost)
+	must(t, err)
+	s.waits(saving("둘째 사실", ""))
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["첫 사실"] || !texts["둘째 사실"] || texts["줄이 되지 못한 사실"] {
+		t.Errorf("%v", texts)
+	}
+}
+
+func TestOffline_미리_본_파일을_못_만들면_목록에_남기고_그렇게_말한다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(inSession("S", saving("기억", "")))
+	must(t, err)
+	s.off()
+	s.waits(saving("끊긴 것을 알게 한 사실", ""))
+	must(t, os.Remove(s.aheadFile()))
+	undo := s.noSpace()
+	unseen := "does not find the new text"
+	save := s.waits(saving("디스크 없이 쓴 사실", "k-1"))
+	if !strings.Contains(save.Unsent, unseen) || save.Memory.Title != "디스크 없이 쓴 사실" || save.Memory.ID == "" {
+		t.Errorf("%+v", save)
+	}
+	if again := s.waits(saving("디스크 없이 쓴 사실", "k-1")); again.Memory.ID != save.Memory.ID {
+		t.Errorf("같은 키: %+v", again)
+	}
+	if edit := s.waits(rewriting(was.Memory.ID, "디스크 없이 고친 글")); !strings.Contains(edit.Unsent, unseen) || edit.Memory.Body != "디스크 없이 고친 글" || edit.Memory.Title != "기억" {
+		t.Errorf("%+v", edit)
+	}
+	n := len(s.list())
+	for name, in := range map[string]mcpserver.Sending{
+		"되돌리기":    {Name: "memory_revert", Args: mcpserver.RevertIn{Change: was.ChangeID}},
+		"세션 되돌리기": {Name: "memory_revert", Session: "S", Args: mcpserver.RevertIn{Session: "S"}},
+		"되살리기":    updating(mcpserver.UpdateIn{ID: was.Memory.ID, Action: "restore", Version: 1}),
+	} {
+		if _, err := s.write(in); !errors.Is(err, errNoAhead) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := len(s.list()); got != n {
+		t.Errorf("오류로 답한 것이 목록에 남았다: %d줄에서 %d줄", n, got)
+	}
+	undo()
+	s.on()
+	s.done()
+	s.once("기억", "끊긴 것을 알게 한 사실", "디스크 없이 쓴 사실")
+	if m, splits := s.there(was.Memory.ID); m.Body != "디스크 없이 고친 글" || splits != 0 {
+		t.Errorf("%+v, 갈라짐 %d", m, splits)
+	}
+}
+
+func TestOffline_목록에도_못_쓰면_오류다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("앞의 사실", ""))
+	writable := func(mode os.FileMode) {
+		for _, tail := range []string{"", "-wal", "-shm"} {
+			if err := os.Chmod(s.d.WaitingDB()+tail, mode); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+	}
+	writable(0o400)
+	out, err := s.write(saving("적을 데 없는 사실", ""))
+	writable(0o600)
+	if err == nil {
+		t.Errorf("%+v", out)
+	}
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["앞의 사실"] || texts["적을 데 없는 사실"] {
+		t.Errorf("%v", texts)
+	}
+	s.on()
+	s.done()
+	s.once("앞의 사실")
+}
+
+// 받은 것이 없으면 무엇을 고치는지 모른다. 저장도 하지 않는다.
+func TestOffline_사본이_없는_컴퓨터의_저장은_오류이고_남지_않는다(t *testing.T) {
+	s := newSending(t)
+	d := s.device("새 컴퓨터")
+	a, _, err := d.Account()
+	must(t, err)
+	s.http.Close()
+	for range 2 { // 두 번째는 끊긴 것을 안 뒤다
+		x := newSender(d)
+		if _, err := x.write(a, saving("사실", "")); !errors.Is(err, ErrNotSent) {
+			t.Errorf("%v", err)
+		}
+		w, err := d.OpenWaiting()
+		must(t, err)
+		if c, err := w.Count(a.Device); err != nil || c.Waiting != 0 {
+			t.Errorf("%+v %v", c, err)
+		}
+		w.Close()
+	}
+}
+
+func TestOffline_목록이_차면_다음_저장은_오류이고_앞의_것은_그대로다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("앞의 사실", ""))
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	line := s.list()[0]
+	for range MaxWaiting - 1 { // 도구의 줄이 아니면 돌리지 않아 빨리 찬다
+		_, err := w.Add(Queued{Op: memory.NewID("l-"), Device: line.Device, Kind: KindLearn, Request: []byte(`{}`), MadeAt: line.MadeAt}, 10)
+		must(t, err)
+	}
+	if _, err := s.write(saving("넘치는 사실", "")); !errors.Is(err, ErrWaitingFull) {
+		t.Errorf("%v", err)
+	}
+	if got := s.list(StateWaiting); len(got) != MaxWaiting || got[0].Op != line.Op {
+		t.Errorf("%d줄", len(got))
+	}
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["앞의 사실"] || texts["넘치는 사실"] {
+		t.Errorf("%v", texts)
+	}
+}
+
+// 이어진 직후 목록이 비기 전에 또 고친다. 아직 보내지 않은 새 기억도 그렇다.
+func TestOffline_이어진_직후에_또_고쳐도_마지막_글이_현재값이다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "끊긴 동안의 글"))
+	made := s.waits(saving("새 사실", ""))
+	s.on()
+	for _, id := range []string{was.Memory.ID, made.Memory.ID} {
+		if out, err := s.write(rewriting(id, "마지막 글")); err != nil || out.Memory.Body != "마지막 글" {
+			t.Fatalf("%+v %v", out, err)
+		}
+	}
+	s.done()
+	for _, id := range []string{was.Memory.ID, made.Memory.ID} {
+		if m, splits := s.there(id); m.Body != "마지막 글" || splits != 0 {
+			t.Errorf("%+v, 갈라짐 %d", m, splits)
+		}
+	}
+}
+
+// 끊긴 동안 만든 기억을 고치고 잇고 되돌린다. 다른 컴퓨터가 같은 제목을 먼저 저장했어도 알려 준 id로 읽힌다.
+func TestOffline_만든_기억을_고치고_잇고_되돌려도_차례대로_적용된다(t *testing.T) {
+	for name, taken := range map[string]bool{"혼자": false, "같은 제목이 먼저 저장됨": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			other, err := s.write(saving("이을 기억", ""))
+			must(t, err)
+			o := s.beside("데스크톱")
+			s.off()
+			made := s.waits(saving("새 기억", ""))
+			id := made.Memory.ID
+			s.waits(rewriting(id, "고친 글"))
+			s.waits(updating(mcpserver.UpdateIn{ID: id, Link: []mcpserver.LinkIn{{ID: other.Memory.ID}}}))
+			last := s.waits(rewriting(id, "되돌릴 글"))
+			s.waits(mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Change: last.ChangeID}})
+			if m := s.here(id); m.Body != "고친 글" || len(m.Links) != 1 {
+				t.Errorf("이 컴퓨터에서: %+v", m)
+			}
+			if taken {
+				theirs := saving("새 기억", "")
+				args := theirs.Args.(mcpserver.SaveIn)
+				args.Body = "남의 글"
+				theirs.Args, theirs.Save.Body, theirs.ArgsHash = args, "남의 글", "남"
+				s.ask(nil)
+				_, err := o.write(theirs)
+				must(t, err)
+			}
+			s.on()
+			s.done()
+			if m := s.serverMemory(id); m.Body != "고친 글" || len(m.Links) != 1 || m.State != memory.StateCurrent {
+				t.Errorf("서버에서: %+v", m)
+			}
+			if m := s.here(id); m.Body != "고친 글" {
+				t.Errorf("알려 준 id로 읽은 것: %+v", m)
+			}
+			want := []string{"새 기억", "이을 기억"}
+			if taken {
+				want = append(want, "새 기억")
+			}
+			s.once(want...)
+		})
+	}
+}
+
+// 끊긴 채 같은 기억을 세 번 고치고 하나를 되돌린다.
+func TestOffline_세_번_고치고_하나를_되돌려도_본_모습_그대로다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "하나"))
+	s.waits(rewriting(was.Memory.ID, "둘"))
+	third := s.waits(rewriting(was.Memory.ID, "셋"))
+	s.waits(mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Change: third.ChangeID}})
+	want := s.here(was.Memory.ID)
+	s.on()
+	s.done()
+	if m, splits := s.there(was.Memory.ID); m.Body != "둘" || m.Body != want.Body || m.Version != want.Version || splits != 0 {
+		t.Errorf("%+v, 바랐던 것 %+v, 갈라짐 %d", m, want, splits)
+	}
+}
+
+func TestOffline_두_세션이_함께_저장하고_서로의_것을_고쳐도_모두_남는다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("앞의 사실", ""))
+	var wg sync.WaitGroup
+	want := []string{"앞의 사실"}
+	for i := range 4 {
+		title := fmt.Sprintf("세션 %d의 사실", i)
+		want = append(want, title)
+		wg.Go(func() {
+			raw, err := s.sender().write(s.a, inSession(fmt.Sprint("s-", i), saving(title, "")))
+			if err != nil || !strings.Contains(string(raw), `"unsent"`) {
+				t.Errorf("%s %v", raw, err)
+			}
+		})
+	}
+	wg.Wait()
+	texts, ids := currentTexts(t, s.d.OpenView)
+	if len(texts) != 5 || len(ids) != 5 {
+		t.Fatalf("%v", texts)
+	}
+	s.waits(inSession("다른 세션", rewriting(s.list()[1].Memory, "다른 세션이 고친 글")))
+	s.on()
+	s.done()
+	s.once(want...)
+	if m := s.serverMemory(ids[0]); m.ID == "" {
+		t.Error("없다")
+	}
+	if texts, _ := currentTexts(t, at(s.server())); !texts["다른 세션이 고친 글"] {
+		t.Errorf("%v", texts)
+	}
+}
+
+// 용량이 차서 기다리는 기억을 고치면 그 까닭을 함께 말하고, 자리가 나면 차례로 간다. 다른 기억의 치우기는 그사이에도 간다.
+func TestOffline_용량이_차서_기다리는_기억을_고치면_까닭을_말한다(t *testing.T) {
+	s := newSending(t)
+	other, err := s.write(saving("치울 기억", ""))
+	must(t, err)
+	s.off()
+	made := s.waits(saving("큰 기억", ""))
+	s.on()
+	s.only("큰 기억", 200, noRoom)
+	s.drain()
+	out := s.waits(rewriting(made.Memory.ID, "고친 글"))
+	if !strings.Contains(out.Unsent, "용량이 부족하다") || out.Memory.Body != "고친 글" {
+		t.Errorf("%+v", out)
+	}
+	if gone, err := s.write(updating(mcpserver.UpdateIn{ID: other.Memory.ID, Action: "remove"})); err != nil || gone.Unsent != "" {
+		t.Errorf("%+v %v", gone, err)
+	}
+	s.on()
+	s.done()
+	if m := s.serverMemory(made.Memory.ID); m.Body != "고친 글" || m.State != memory.StateCurrent {
+		t.Errorf("%+v", m)
+	}
+}
+
+// 서버가 앞의 고침을 거절해도 그 위의 고침은 쓴 사람이 본 대로 가고, 알림이 남는다.
+func TestOffline_거절된_고침_위의_고침은_쓴_대로_적용된다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "거절될 글"))
+	s.waits(rewriting(was.Memory.ID, "그 위의 글"))
+	before := s.list()
+	s.on()
+	s.only("거절될 글", 200, `{"why":"받을 수 없다","error":{"code":"tool","error":"받을 수 없다"}}`)
+	s.drain()
+	must(t, s.sync())
+	if n := s.notices(); len(n) != 1 || n[0].Kind != NoticeRefused {
+		t.Errorf("%+v", n)
+	}
+	if got := s.list(StateRefused); len(got) != 1 || got[0].Seq != before[0].Seq {
+		t.Errorf("%+v", got)
+	}
+	if got := s.list(StateWaiting); len(got) != 0 {
+		t.Errorf("%+v", got)
+	}
+	if m := s.serverMemory(was.Memory.ID); m.Body != "그 위의 글" {
+		t.Errorf("%+v", m)
+	}
+	if m := s.here(was.Memory.ID); m.Body != "그 위의 글" {
+		t.Errorf("이 컴퓨터에서 읽은 것 %+v", m)
+	}
+}
+
+// 공통 글은 서버가 준 때로 찾는다. 기다리는 줄이 이미 바꾼 기억을 또 고치면 사본의 고친 때를, 아직 보내지 않은 기억이면 0을 싣는다.
+func TestOffline_바탕의_때는_서버의_것이거나_없다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "하나"))
+	s.waits(rewriting(was.Memory.ID, "둘"))
+	made := s.waits(saving("새 기억", ""))
+	s.waits(rewriting(made.Memory.ID, "고친 새 기억"))
+	lines := s.list()
+	for _, q := range lines[:2] {
+		if q.Seen[was.Memory.ID].At != was.Memory.UpdatedAt {
+			t.Errorf("%d, 사본의 때 %d", q.Seen[was.Memory.ID].At, was.Memory.UpdatedAt)
+		}
+	}
+	if basis, ok := lines[3].Seen[made.Memory.ID]; !ok || basis.At != 0 {
+		t.Errorf("%+v", basis)
+	}
+}
+
+// 쓰기 전에 시작한 다른 세션이 그 쓰기를 새것으로 알아보려면, 미리 본 때가 쓴 때보다 앞서지 않아야 한다.
+func TestAhead_미리_본_때는_쓰기_시작한_때보다_앞서지_않는다(t *testing.T) {
+	c := computers(t, 0)[0]
+	was, err := c.write(saving("기억", ""))
+	must(t, err)
+	c.unplug()
+	for n := range 3 {
+		begun := time.Now().UnixMilli()
+		made, err := c.tools.Save(mcpserver.SaveIn{Kind: memory.KindFact, Title: fmt.Sprint("사실 ", n), AppliesTo: "user", Source: mcpserver.SourceIn{Kind: memory.SourceWork}})
+		must(t, err)
+		if at := c.sending.here(made.Memory.ID).CreatedAt; at < begun {
+			t.Errorf("%dms 앞선다", begun-at)
+		}
+		body := fmt.Sprint("글 ", n)
+		begun = time.Now().UnixMilli()
+		_, err = c.tools.Update(mcpserver.UpdateIn{ID: was.Memory.ID, Body: &body})
+		must(t, err)
+		if at := c.sending.here(was.Memory.ID).UpdatedAt; at < begun {
+			t.Errorf("고친 때가 %dms 앞선다", begun-at)
+		}
+	}
+}

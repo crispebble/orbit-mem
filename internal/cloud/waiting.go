@@ -125,7 +125,7 @@ type Queued struct {
 	// Undoes are the ledger lines a revert undid on the device (memory.Late.Undone): it undoes these and no others at the
 	// server.
 	Undoes  []string
-	Touches []string // ids of the memories and changes the write deals with
+	Touches []string // ids of the memories and changes the write deals with, and the places it moved memories in and out of (placeKey)
 	// Key is the caller's idempotency key. Only Add reads it: the list keeps KeyHash, never the key.
 	Key, KeyHash, ArgsHash string
 

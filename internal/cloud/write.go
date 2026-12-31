@@ -361,11 +361,9 @@ func (s sender) marked(w *WaitingList, q Queued, answer json.RawMessage, seen bo
 	if err != nil {
 		return nil, err
 	}
-	for _, l := range lines {
-		if l.Why != "" && l.Tries > 0 && !l.Unsure && l.FailingSince == 0 { // 서버가 까닭을 대고 적지 않은 줄이다
-			text += " " + i18n.T("cloud.unsent.behind", l.Why)
-			break
-		}
+	// 닿지 못하는 동안에는 까닭이 그것이다. 닿는데도 기다리면 앞줄이 듣고 있는 까닭을 말한다(용량이 찼다).
+	if i := slices.IndexFunc(lines, func(l Queued) bool { return l.Why != "" }); i >= 0 && !w.away() {
+		text += " " + i18n.T("cloud.unsent.behind", lines[i].Why)
 	}
 	if out["unsent"], err = json.Marshal(text); err != nil {
 		return nil, err

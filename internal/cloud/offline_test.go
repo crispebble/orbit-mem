@@ -1,0 +1,408 @@
+package cloud
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/mcpserver"
+	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/testtier"
+)
+
+const killAt = "ORBIT_MEM_TEST_KILL"
+
+// 프로세스가 어디에서 죽어도, 줄이 된 쓰기는 한 번 적히고 줄이 되지 못한 쓰기는 다시 해도 하나다.
+func TestOffline_진짜_프로세스를_어디에서_죽여도_한_번씩만_적힌다(t *testing.T) {
+	const left = stop("left") // 목록에서 지운 뒤
+	testtier.Heavy(t, "하위 프로세스, SQLite, localhost 서버")
+	if at, dir, ok := strings.Cut(os.Getenv(killAt), "|"); ok { // 아래가 띄운 프로세스다
+		x := newSender(Dir(dir))
+		x.pause = func(here stop) {
+			if string(here) == at {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+				select {}
+			}
+		}
+		a, _, err := x.Account()
+		must(t, err)
+		_, _ = x.write(a, saving("죽으며 쓴 사실", ""))
+		x.pause(left)
+		t.Fatal("죽지 않았다")
+	}
+	for name, x := range map[string]struct {
+		at    stop
+		off   bool
+		ahead bool   // 앞서 기다리는 것이 있다
+		state string // 죽은 뒤 그 줄의 상태. 비면 목록에 없다
+		there bool   // 죽은 뒤 서버에 있다
+	}{
+		"목록에 적은 뒤":            {stopAdded, false, false, StateWaiting, false},
+		"서버가 적은 뒤":            {stopAnswered, false, false, StateWaiting, true},
+		"사본에 반영한 뒤":           {stopApplied, false, false, StateSent, true},
+		"목록에서 지운 뒤":           {left, false, false, "", true},
+		"미리 본 파일을 만드는 중":      {stopMaking, true, false, StateWaiting, false},
+		"앞줄이 있어 먼저 파일을 만드는 중": {stopMaking, true, true, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			want := []string{"있던 사실", "죽으며 쓴 사실"}
+			_, err := s.write(saving("있던 사실", ""))
+			must(t, err)
+			if x.off {
+				s.off()
+			}
+			if x.ahead {
+				s.waits(saving("앞서 기다리던 사실", ""))
+				want = append(want, "앞서 기다리던 사실")
+				w, err := s.d.OpenWaiting()
+				must(t, err)
+				must(t, errors.Join(w.SetMeta(MetaAway, ""), w.Close())) // 바로 보내 보고, 끊겨서 파일을 만든다
+				for _, p := range s.d.aheadFiles() {
+					must(t, os.Remove(p))
+				}
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^"+strings.Split(t.Name(), "/")[0]+"$")
+			cmd.Env = append(os.Environ(), killAt+"="+string(x.at)+"|"+string(s.d))
+			out, err := cmd.CombinedOutput()
+			var died *exec.ExitError
+			if !errors.As(err, &died) || died.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("죽지 않았다: %v\n%s", err, out)
+			}
+			state := ""
+			for _, q := range s.list() {
+				if strings.Contains(string(q.Request), "죽으며 쓴 사실") {
+					state = q.State
+				}
+			}
+			if there := slices.Contains(titles(t, s.server()), "죽으며 쓴 사실"); state != x.state || there != x.there {
+				t.Errorf("죽은 뒤 줄은 %q이고 서버에 있나 %v, 바랐던 것 %+v", state, there, x)
+			}
+			s.on()
+			if state == "" && !x.there { // 답하지도, 목록에 적지도 못했으니 쓴 쪽이 다시 한다
+				_, err := s.write(saving("죽으며 쓴 사실", ""))
+				must(t, err)
+			}
+			s.done()
+			s.once(want...)
+		})
+	}
+}
+
+// 두 곳에 걸친 세션의 되돌리기는 끊긴 동안에도 두 곳을 함께 되돌린다. 서버 쪽을 못 하면 어느 쪽도 하지 않고 줄도 남기지 않는다.
+func TestOffline_두_곳에_걸친_세션은_함께_되돌리거나_그대로_둔다(t *testing.T) {
+	setUp := func(t *testing.T) (c computer, there, here mcpserver.SaveOut) {
+		c = computers(t, 0)[0]
+		save := func(title string) mcpserver.SaveOut {
+			out, err := c.tools.Save(mcpserver.SaveIn{Kind: memory.KindFact, Title: title, Body: title, AppliesTo: "user", Source: mcpserver.SourceIn{Kind: memory.SourceWork}})
+			must(t, err)
+			return out
+		}
+		there = save("서버의 것")
+		c.here.Store(true)
+		here = save("이 컴퓨터의 것")
+		return c, there, here
+	}
+	state := func(t *testing.T, c computer, id string) string {
+		m, err := c.local.Get(id)
+		must(t, err)
+		return m.State
+	}
+	t.Run("함께", func(t *testing.T) {
+		c, there, here := setUp(t)
+		c.unplug()
+		did, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"})
+		if err != nil || did.Unsent == "" || len(did.Reverted) != 2 {
+			t.Fatalf("%+v %v", did, err)
+		}
+		if m := c.sending.here(there.Memory.ID); m.State != memory.StateRemoved || state(t, c, here.Memory.ID) != memory.StateRemoved {
+			t.Errorf("서버 쪽 %s, 이 컴퓨터 쪽 %s", m.State, state(t, c, here.Memory.ID))
+		}
+		c.plug()
+		c.done()
+		if m := c.serverMemory(there.Memory.ID); m.State != memory.StateRemoved {
+			t.Errorf("%+v", m)
+		}
+	})
+	t.Run("그대로", func(t *testing.T) {
+		c, there, here := setUp(t)
+		c.unplug()
+		c.waits(saving("끊긴 것을 알게 한 사실", ""))
+		must(t, os.Remove(c.aheadFile()))
+		undo := c.noSpace()
+		_, err := c.tools.Revert(mcpserver.RevertIn{Session: "s-0"})
+		undo()
+		if err == nil || len(c.list()) != 1 {
+			t.Errorf("%v, 줄 %+v", err, c.list())
+		}
+		c.plug()
+		c.done()
+		if m := c.serverMemory(there.Memory.ID); m.State != memory.StateCurrent || state(t, c, here.Memory.ID) != memory.StateCurrent {
+			t.Errorf("서버 쪽 %s, 이 컴퓨터 쪽 %s", m.State, state(t, c, here.Memory.ID))
+		}
+	})
+}
+
+// 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다. 뒤의 고침은 쓴 사람이 본 대로 적용된다.
+func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤에_거절한다(t *testing.T) {
+	s := computers(t, 0)[0]
+	was, err := s.write(saving("기억", ""))
+	must(t, err)
+	s.off()
+	s.waits(rewriting(was.Memory.ID, "늘 실패하는 글"))
+	s.waits(rewriting(was.Memory.ID, "뒤의 글"))
+	s.on()
+	s.only("늘 실패하는 글", 500, broken)
+	for range 14 {
+		_, err := s.d.Drain(t.Context(), time.Second) // 받기는 된다: 서버가 통째로 고장 난 것이 아니다
+		must(t, err)
+		must(t, s.sync())
+		if len(s.list(StateRefused)) > 0 {
+			break
+		}
+		if m := s.sending.here(was.Memory.ID); m.Body != "뒤의 글" {
+			t.Fatalf("기다리는 동안 읽은 것 %+v", m)
+		}
+		w, err := s.d.OpenWaiting()
+		must(t, err)
+		w.Now = func() time.Time { return time.Now().Add(*s.skew) } // 받은 때는 시험의 시계를 모른다
+		must(t, errors.Join(w.setTime(metaReached), w.Close()))
+		*s.skew += 2 * time.Hour
+	}
+	_, err = s.d.Drain(t.Context(), time.Second)
+	must(t, err)
+	must(t, s.sync())
+	if got := s.list(); len(got) != 1 || got[0].State != StateRefused || got[0].Why != ErrLineFails.Error() {
+		t.Errorf("%+v", got)
+	}
+	if m := s.serverMemory(was.Memory.ID); m.Body != "뒤의 글" {
+		t.Errorf("%+v", m)
+	}
+}
+
+// 비행기에서 저장하고 이튿날, 또는 40일 뒤에 잇는다. 서버와 다른 컴퓨터에는 쓴 때로 보이고, 7일짜리의 만료일도 쓴 때부터다.
+func TestOffline_오래_지나_보내도_쓴_때의_것으로_적힌다(t *testing.T) {
+	for name, ago := range map[string]time.Duration{"이튿날": 24 * time.Hour, "40일 뒤": 40 * 24 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			o := s.beside("데스크톱")
+			was, err := o.write(saving("있던 사실", ""))
+			must(t, err)
+			must(t, s.sync())
+			s.off()
+			// 서버의 시계는 못 옮기니 쓰는 때를 앞으로 당긴다: 사본의 기억은 그보다 앞선 것이어야 한다
+			old := time.Now().Add(-ago)
+			for _, path := range []string{s.server(), s.d.DB(), o.d.DB()} {
+				st, err := memory.Open(path)
+				must(t, err)
+				for _, stmt := range []string{`UPDATE memories SET created_at=created_at-?, updated_at=updated_at-?`, `UPDATE ledger SET at=at-? WHERE at>?`} {
+					_, err = st.DB().Exec(stmt, 2*ago.Milliseconds(), 2*ago.Milliseconds())
+					must(t, err)
+				}
+				must(t, st.Close())
+			}
+			s.now = old
+			made := s.waits(mcpserver.Sending{Name: "memory_save", ArgsHash: "한 주",
+				Args: mcpserver.SaveIn{Kind: memory.KindFact, Title: "한 주만 맞는 사실", AppliesTo: "user", Retention: memory.RetentionVolatile, TTLDays: 7, Source: mcpserver.SourceIn{Kind: memory.SourceWork}},
+				Save: &memory.SaveInput{Kind: memory.KindFact, Title: "한 주만 맞는 사실", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}}})
+			s.waits(rewriting(was.Memory.ID, "비행기에서 고친 글"))
+			near := func(what string, got, want int64) {
+				t.Helper()
+				if d := time.Duration(got-want) * time.Millisecond; d < 0 || d > time.Minute {
+					t.Errorf("%s: 바랐던 때와 %s 다르다", what, d)
+				}
+			}
+			week := old.Add(7 * 24 * time.Hour).UnixMilli()
+			near("답의 만료일", made.Memory.ExpiresAt, week)
+			s.now = time.Now()
+			s.on()
+			s.done()
+			s.done()
+			must(t, o.sync())
+			for who, d := range map[string]Dir{"이 컴퓨터": s.d, "다른 컴퓨터": o.d} {
+				st, _, err := memory.OpenRead(d.DB())
+				must(t, err)
+				m, err := st.Get(made.Memory.ID)
+				must(t, err)
+				near(who+"의 쓴 때", m.CreatedAt, old.UnixMilli())
+				near(who+"의 만료일", m.ExpiresAt, week)
+				edited, err := st.Get(was.Memory.ID)
+				must(t, err)
+				near(who+"의 고친 때", edited.UpdatedAt, old.UnixMilli())
+				if edited.Body != "비행기에서 고친 글" || edited.Version != 2 || m.Version != 1 {
+					t.Errorf("%s: %+v %+v", who, edited, m)
+				}
+				must(t, st.Close())
+			}
+		})
+	}
+}
+
+// 읽기 전용이 된 뒤에도 아직 보내지 않은 새 기억은 목록에서 고치고 치운다. 새 저장은 이 컴퓨터에 하고, 서버의 기억은 고치지 못한다. 권한이
+// 돌아오면 기다리던 것이 차례대로 간다.
+func TestOffline_읽기_전용이_된_뒤에도_보내지_않은_기억은_고친다(t *testing.T) {
+	c := computers(t, 0)[0]
+	fact := func(title string) (mcpserver.SaveOut, error) {
+		return c.tools.Save(mcpserver.SaveIn{Kind: memory.KindFact, Title: title, Body: title, AppliesTo: "user", Source: mcpserver.SourceIn{Kind: memory.SourceWork}})
+	}
+	there, err := fact("서버의 사실")
+	must(t, err)
+	c.unplug()
+	made, err := fact("보내지 않은 사실")
+	must(t, err)
+	gone, err := fact("치울 사실")
+	must(t, err)
+	access := func(a server.Access) { must(t, c.accounts.SetAccess(c.user.ID, c.a.Device, a)) }
+	access(server.AccessRead)
+	c.plug()
+	c.drain()
+	if !c.d.ReadOnly() {
+		t.Fatal("읽기 전용인 것을 모른다")
+	}
+	if out, err := fact("새 사실"); err != nil || out.Space != mcpserver.SpaceDevice || out.Unsent != "" {
+		t.Errorf("%+v %v", out, err)
+	}
+	body := "고친 글"
+	if out, err := c.tools.Update(mcpserver.UpdateIn{ID: made.Memory.ID, Body: &body}); err != nil || out.Unsent == "" || out.Memory.Body != body {
+		t.Errorf("%+v %v", out, err)
+	}
+	if out, err := c.tools.Update(mcpserver.UpdateIn{ID: gone.Memory.ID, Action: "remove"}); err != nil || out.Unsent == "" {
+		t.Errorf("%+v %v", out, err)
+	}
+	n := len(c.list())
+	if out, err := c.tools.Update(mcpserver.UpdateIn{ID: there.Memory.ID, Body: &body}); err == nil || len(c.list()) != n {
+		t.Errorf("서버의 기억을 고쳤다: %+v %v", out, err)
+	}
+	if got := c.list(StateWaiting); len(got) != 4 {
+		t.Errorf("줄 %d개", len(got))
+	}
+	access(server.AccessWrite)
+	must(t, c.sync())
+	c.done()
+	if m, splits := c.there(made.Memory.ID); m.Body != body || splits != 0 {
+		t.Errorf("%+v, 갈라짐 %d", m, splits)
+	}
+	if m := c.serverMemory(gone.Memory.ID); m.State != memory.StateRemoved {
+		t.Errorf("%+v", m)
+	}
+	c.once("서버의 사실", "보내지 않은 사실", "치울 사실")
+}
+
+// 사본을 처음부터 다시 받는 사이에 저장한다.
+func TestOffline_처음부터_다시_받는_사이의_저장도_남고_받은_뒤_보인다(t *testing.T) {
+	s := newSending(t)
+	_, err := s.write(saving("있던 사실", ""))
+	must(t, err)
+	s.off()
+	s.waits(saving("앞의 사실", ""))
+	begun, finish := make(chan struct{}, 1), make(chan struct{})
+	serve := s.http.Config.Handler
+	s.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathChanges {
+			select {
+			case begun <- struct{}{}:
+			default:
+			}
+			<-finish
+		}
+		serve.ServeHTTP(w, r)
+	})
+	st, err := memory.Open(s.server())
+	must(t, err)
+	_, err = st.DB().Exec(`UPDATE space_clock SET epoch='other'`) // 서버를 백업으로 되살린 것처럼 자리가 이어지지 않는다
+	must(t, errors.Join(err, st.Close()))
+	synced := make(chan error, 1)
+	go func() { _, err := s.d.Sync(t.Context(), 20*time.Second); synced <- err }()
+	select {
+	case <-begun:
+	case err := <-synced:
+		t.Fatalf("처음부터 받지 않았다: %v", err)
+	}
+	s.waits(saving("받는 사이의 사실", ""))
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["받는 사이의 사실"] || !texts["앞의 사실"] || !texts["있던 사실"] {
+		t.Errorf("받는 사이 %v", texts)
+	}
+	close(finish)
+	must(t, <-synced)
+	if texts, _ := currentTexts(t, s.d.OpenView); !texts["받는 사이의 사실"] || !texts["앞의 사실"] || !texts["있던 사실"] {
+		t.Errorf("받은 뒤 %v", texts)
+	}
+	s.on()
+	s.done()
+	s.once("있던 사실", "앞의 사실", "받는 사이의 사실")
+}
+
+// 답을 잃은 키의 저장을 끊긴 채 여러 번 다시 해도 id가 같고 서버에는 하나다. 같은 키에 다른 글이면 거절한다.
+func TestOffline_같은_키로_다시_저장하면_같은_id이고_하나만_적힌다(t *testing.T) {
+	s := newSending(t)
+	s.ask(func(_ http.ResponseWriter, _ *http.Request, _ cloudapi.WriteIn, serve func(http.ResponseWriter)) bool {
+		serve(discard{})
+		panic(http.ErrAbortHandler)
+	})
+	lost := s.waits(saving("답을 잃은 사실", "k-1"))
+	s.off()
+	first := s.waits(saving("끊긴 채 쓴 사실", "k-2"))
+	for range 2 {
+		if again := s.waits(saving("끊긴 채 쓴 사실", "k-2")); again.Memory.ID != first.Memory.ID || again.ChangeID != first.ChangeID {
+			t.Errorf("%+v, 처음 %+v", again, first)
+		}
+		if again := s.waits(saving("답을 잃은 사실", "k-1")); again.Memory.ID != lost.Memory.ID {
+			t.Errorf("%+v, 처음 %+v", again, lost)
+		}
+	}
+	if out, err := s.write(saving("같은 키의 다른 글", "k-2")); err == nil {
+		t.Errorf("%+v", out)
+	}
+	s.on()
+	s.done()
+	s.once("답을 잃은 사실", "끊긴 채 쓴 사실")
+	if m := s.serverMemory(first.Memory.ID); m.Title != "끊긴 채 쓴 사실" {
+		t.Errorf("%+v", m)
+	}
+}
+
+type discard struct{}
+
+func (discard) Header() http.Header         { return http.Header{} }
+func (discard) Write(b []byte) (int, error) { return io.Discard.Write(b) }
+func (discard) WriteHeader(int)             {}
+
+// 떠 있는 프로세스는 아무도 부르지 않아도 서버가 돌아온 것을 알아 보낸다. 다른 컴퓨터에는 알려 준 id로 나온다.
+func TestOffline_떠_있는_프로세스가_스스로_보내고_다른_컴퓨터가_같은_id로_받는다(t *testing.T) {
+	if time.Minute+awayFor > 2*time.Minute || resendEvery > time.Minute {
+		t.Errorf("돌아온 뒤 2분 안에 보내지 못한다: 쉬는 때 %s, 되풀이 %s", awayFor, resendEvery)
+	}
+	shortAway(t, 50*time.Millisecond)
+	was := resendEvery
+	resendEvery = 20 * time.Millisecond
+	t.Cleanup(func() { resendEvery = was })
+	s := newSending(t)
+	o := s.beside("데스크톱")
+	s.off()
+	r := s.d.NewResender()
+	defer r.Close()
+	made := s.waits(saving("끊긴 채 쓴 사실", ""))
+	r.Wake()
+	time.Sleep(200 * time.Millisecond)
+	if got := s.list(); len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	s.ask(nil)
+	for deadline := time.Now().Add(20 * time.Second); len(s.list()) != 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.once("끊긴 채 쓴 사실")
+	must(t, o.sync())
+	if m := o.here(made.Memory.ID); m.Title != "끊긴 채 쓴 사실" {
+		t.Errorf("%+v", m)
+	}
+}
