@@ -44,7 +44,7 @@ const sameTextReason = "같은 글의 기억이 먼저 있음: "
 // The kinds of a LateNote.
 const (
 	noteForgotten   = "forgotten"    // 완전히 지운 기억이라 그 부분을 뺐다
-	noteCoreFull    = "core_full"    // 핵심이 가득 차 올리지 않았다
+	noteCoreFull    = "core_full"    // 핵심에 올리지 않았다: 가득 찼거나, 그새 핵심에 오를 수 없는 기억이 됐다
 	noteKeptRemoved = "kept_removed" // 치워진 채로 두어 글이 이력에만 있다
 )
 
@@ -499,6 +499,9 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
+	if !mayOver && !restates && !v.KeepMine {
+		return fmt.Errorf("%w: %s", ErrUntrusted, id) // 적용할 것도 남길 글도 없다: 지금 청한 고침처럼 통째로 거절한다
+	}
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
 	switch {
@@ -541,8 +544,14 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
+	pins := mine.Pinned && !seen.Pinned && !w.undoes // 되돌리기가 돌려주는 핵심은 undoTextsTx가 올린다
+	if pins && !restates {
+		if err := checkPinTx(tx, next); err != nil {
+			return err
+		}
+	}
 	if next.Pinned && next.State == StateCurrent && !stillPinned(tx, next) {
-		if pinnable(next) == nil {
+		if pins || pinnable(next) == nil {
 			l.run.note(noteCoreFull, next.ID)
 		}
 		next.Pinned = false
@@ -652,6 +661,18 @@ func (j *judging) editTx(id string) error {
 		return j.pinHeirTx(next, mine.Pinned, now.Pinned)
 	}
 	return nil
+}
+
+// checkPinTx refuses a write that asks for a core place alone when what stands in the place of m now can have none, as a pin
+// made now is refused. One that finds the core full is no such write: the memory gets its place once there is room.
+func checkPinTx(tx *sql.Tx, m Memory) error {
+	heir, err := heirTx(tx, m)
+	if missing(err) {
+		heir = m
+	} else if err != nil {
+		return err
+	}
+	return pinnable(heir)
 }
 
 // reseatTx has memory id take, or leave, its topic seat when the grade it has now says another than the one it holds.
@@ -895,7 +916,7 @@ func (j *judging) supersedeTx(id string, in SaveInput) error {
 	return err
 }
 
-// pinTx pins the memory that stands in the place of id, or tells that the core is full.
+// pinTx pins the memory that stands in the place of id, or tells that it did not.
 func (j *judging) pinTx(id string) error {
 	m, err := getTx(j.tx, id)
 	if err == nil {
@@ -907,7 +928,7 @@ func (j *judging) pinTx(id string) error {
 		return err
 	}
 	_, reason, err := j.s.pinIfFits(j.tx, m.ID, j.w.who)
-	if reason == PinReasonCoreFull {
+	if reason != "" {
 		j.l.run.note(noteCoreFull, m.ID)
 	}
 	return err

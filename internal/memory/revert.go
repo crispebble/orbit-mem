@@ -2305,10 +2305,20 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		done, err := s.writeJudgedTx(tx, lateWrite{main: id, restores: true, change: Change{Kind: ChangeRestore, Basis: reason}, who: who,
 			action: actionRestore, reason: reason})
 		res = VersionRestore{ChangeID: done.change, Displaced: done.superseded}
-		if slices.ContainsFunc(s.late(tx).run.notes, func(n LateNote) bool { return n.Kind == noteCoreFull }) {
-			res.PinReason = PinReasonCoreFull
+		if err != nil {
+			return err
 		}
-		return err
+		notes := s.late(tx).run.notes
+		if i := slices.IndexFunc(notes, func(n LateNote) bool { return n.Kind == noteCoreFull }); i >= 0 {
+			m, err := getTx(tx, notes[i].Memory)
+			if err != nil {
+				return err
+			}
+			if res.PinReason = PinReasonCoreFull; pinnable(m) != nil {
+				res.PinReason = PinReasonNotPinnable
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return VersionRestore{}, err
