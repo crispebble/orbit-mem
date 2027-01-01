@@ -63,6 +63,8 @@ const (
 	metaErased = "erased"
 	// metaLeft are the ids, as JSON, of memories that were taken out of the lines while the file may still hold their bytes.
 	metaLeft = "erase_left"
+	// metaGone is what goneIDs gives, as JSON.
+	metaGone = "erase_gone"
 )
 
 // The bounds of what may wait of one connection.
@@ -1085,6 +1087,70 @@ func leftIDs(q querier) (ids []string, err error) {
 		return nil, err
 	}
 	return ids, json.Unmarshal([]byte(v), &ids)
+}
+
+// goneIDs are the memories that the server said it deleted for good while this device may still have them, each with the epoch the
+// server was in. Forgetting one again does not ask the server, which does not know it any more.
+func goneIDs(q querier) (map[string]string, error) {
+	gone := map[string]string{}
+	var v string
+	err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaGone).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return gone, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return gone, json.Unmarshal([]byte(v), &gone)
+}
+
+// markGone adds ids to goneIDs. Without ids it only finds out whether the list can be written to.
+func (w *WaitingList) markGone(epoch string, ids []string) error {
+	return w.changeGone(func(gone map[string]string) {
+		for _, id := range ids {
+			gone[id] = epoch
+		}
+	})
+}
+
+// dropGone takes ids off goneIDs: this device does not have them any more.
+func (w *WaitingList) dropGone(ids []string) error {
+	return w.changeGone(func(gone map[string]string) {
+		for _, id := range ids {
+			delete(gone, id)
+		}
+	})
+}
+
+func (w *WaitingList) changeGone(change func(map[string]string)) error {
+	return stripBusy(w.write(func(tx *sql.Tx) error {
+		gone, err := goneIDs(tx)
+		if err != nil {
+			return err
+		}
+		if change(gone); len(gone) == 0 {
+			return setMeta(tx, metaGone, "")
+		}
+		b, err := json.Marshal(gone)
+		if err != nil {
+			return err
+		}
+		return setMeta(tx, metaGone, string(b))
+	}))
+}
+
+// erasingIDs are leftIDs and goneIDs together.
+func erasingIDs(q querier) ([]string, error) {
+	ids, err := leftIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	gone, err := goneIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	ids = slices.AppendSeq(ids, maps.Keys(gone))
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them somewhere reads it
