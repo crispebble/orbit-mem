@@ -490,3 +490,13 @@ func TestOffline_떠_있는_프로세스가_스스로_보내고_다른_컴퓨터
 		t.Errorf("%+v", m)
 	}
 }
+
+// 서버에 닿지 않을 때의 답도 가까운 기억을 알려 준다: 앞서 쓰고 아직 보내지 못한 것과 겹치는 저장을 부른 쪽이 본다.
+func TestOffline_닿지_않을_때의_답도_가까운_기억을_알려_준다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("배포 공지는 하루 전에 올린다", ""))
+	if out := s.waits(saving("배포 공지는 팀 채널에 미리 알린다", "")); !strings.Contains(out.Near, "배포 공지는 하루 전에 올린다") {
+		t.Errorf("답이 %+v", out)
+	}
+}

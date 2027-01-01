@@ -701,7 +701,7 @@ func (c *call) tool() (any, *Error) {
 		changed = func() { c.after = append(c.after, f) } // 알리는 일이 답을 늦추지 않게 기록 단계로 미룬다
 	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(), Connection: c.opts.Connection,
-		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin,
+		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin, Unread: c.opts.Unread,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed, Cloud: c.svc.setup.Cloud})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error

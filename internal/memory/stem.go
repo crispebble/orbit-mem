@@ -43,11 +43,11 @@ const (
 	afterOpenOrRieul          // 받침 없거나 ㄹ 받침 뒤(로)
 )
 
-// stemTails are the closed tails, matched longest first (stemTailOrder).
-var stemTails = map[string]tailRule{}
-
-// stemTailOrder is stemTails, longest first, then by text.
-var stemTailOrder []string
+// stemTails are the closed tails, matched longest first. The longest has stemTailMax characters.
+var (
+	stemTails   = map[string]tailRule{}
+	stemTailMax int
+)
 
 // oneSyllableStemTails are the tails taken off even when one syllable is left.
 var oneSyllableStemTails = map[string]bool{"은": true, "는": true, "을": true, "를": true, "이": true}
@@ -64,6 +64,7 @@ func init() {
 	add := func(rule tailRule, list string) {
 		for _, t := range strings.Fields(list) {
 			stemTails[t] = rule
+			stemTailMax = max(stemTailMax, utf8.RuneCountInString(t))
 		}
 	}
 	add(afterFinal, `이 은 을 과 으로 으로는 으로도 으로의 이랑 이나 이야 이다 이고 이면 이라 이란 이라도 이라서 이라고 이에요 이죠 이지`)
@@ -81,30 +82,10 @@ func init() {
 		새로 따로 별로 서로 절로 주로`) {
 		fixedAdverbs[w] = true
 	}
-	for t := range stemTails {
-		stemTailOrder = append(stemTailOrder, t)
-	}
-	sortTails(stemTailOrder)
 	for _, w := range strings.Fields(`이 그 저 뭐 왜 좀 더 잘 안 못 꼭 또 다 각 한 두 세 및 수 것 거 게 걸 건 데 때 뭘 곧 막 늘
 		하 되 될 할 해 돼 줘 나 너 날 내 네 제 난 넌 은 는 을 를 가 에 의 도 만 와 과 로 어 아 음 응 예`) {
 		functionSyllables[w] = true
 	}
-}
-
-// sortTails orders tails longest first, then by text, so the same word always loses the same tail.
-func sortTails(ts []string) {
-	for i := 1; i < len(ts); i++ {
-		for j := i; j > 0 && tailLess(ts[j], ts[j-1]); j-- {
-			ts[j], ts[j-1] = ts[j-1], ts[j]
-		}
-	}
-}
-
-func tailLess(a, b string) bool {
-	if la, lb := utf8.RuneCountInString(a), utf8.RuneCountInString(b); la != lb {
-		return la > lb
-	}
-	return a < b
 }
 
 // syllableFinal says whether a Hangul syllable has a final consonant, and whether it is ㄹ.
@@ -147,24 +128,19 @@ func stemWord(w string) string {
 		}
 		return w
 	}
-	for _, t := range stemTailOrder {
-		tr := []rune(t)
-		n := len(rs) - len(tr)
-		if n < 1 || string(rs[n:]) != t {
+	// 저장할 때마다 같은 범위의 기억 전부를 이 함수에 넣는다: 꼬리 목록을 훑지 않고, 낱말의 끝을 긴 것부터 목록에서 찾는다.
+	for n := max(1, len(rs)-stemTailMax); n < len(rs); n++ {
+		t := string(rs[n:])
+		rule, ok := stemTails[t]
+		if !ok || n == 1 && !oneSyllableStemTails[t] {
 			continue
 		}
-		if n == 1 && !oneSyllableStemTails[t] {
-			continue
+		if slices.ContainsFunc(rs[:n], func(r rune) bool { return kindOf(r) != kindHangul }) {
+			return w
 		}
-		for _, r := range rs[:n] {
-			if kindOf(r) != kindHangul {
-				return w
-			}
+		if tailFits(rule, rs[n-1]) {
+			return string(rs[:n])
 		}
-		if !tailFits(stemTails[t], rs[n-1]) {
-			continue
-		}
-		return string(rs[:n])
 	}
 	return w
 }
