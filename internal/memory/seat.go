@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -110,16 +111,51 @@ func seatHolderTx(q querier, seat, id string) (string, error) {
 	return holder, err
 }
 
-// seatedAtTx is when m came to the topic seat it holds: when its place took the value it has, or when a save first gave it a
-// source a seat needs, whichever is later. A text of the web alone stands beside the seat of its topic until then.
+// NoteSeated is the notes key of a late save of a memory that had no topic seat for its writer, as its words were of the web
+// alone: the ids of such memories. The save gave it the seat there, so it says the memory for the seat at the time it was made,
+// though another such save came here first.
+const NoteSeated = "seated"
+
+// seatedAtTx is when m came to the topic seat it holds: when its place took the value it has, or when it was last saved with a
+// source a seat needs by someone for whom it had none, whichever is later. A text of the web alone stands beside the seat of its
+// topic until then. A save of a memory that had the seat for its writer too does not count: it took nothing.
 func seatedAtTx(q querier, m Memory) (int64, error) {
 	times, err := bundleTimesTx(q, m)
 	if err != nil {
 		return 0, err
 	}
-	rows, err := q.Query(`SELECT id, kind, trust FROM sources WHERE memory_id=?`, m.ID)
+	givers, always, err := seatGiversTx(q, m)
+	if err != nil || always {
+		return times.PlaceAt, err
+	}
+	came := int64(0)
+	if n := len(givers); n > 0 {
+		came = givers[n-1].madeAt() // 먼저 온 것은 자리가 없는 기억에 자리를 주었다. 그 뒤에 온 것은 저마다 적어 둔다(NoteSeated)
+	}
+	lines, err := linesOfTx(q, m.ID)
 	if err != nil {
 		return 0, err
+	}
+	for _, e := range lines {
+		if !slices.Contains(e.noteIDs(NoteSeated), m.ID) {
+			continue
+		}
+		if undone, err := undoneBeforeTx(q, e.ID, ""); err != nil {
+			return 0, err
+		} else if !undone {
+			came = max(came, e.madeAt())
+		}
+	}
+	return max(times.PlaceAt, came), nil
+}
+
+// seatGiversTx are the ledger lines that attached to m a source its topic seat needs, newest first. always says that it had one from
+// the start: the line that made it is among them, or no line tells of the source.
+func seatGiversTx(q querier, m Memory) (givers []memoryLine, always bool, err error) {
+	m.State = StateCurrent // 대체된 기억도 현재값이었다면 가질 자리로 본다
+	rows, err := q.Query(`SELECT id, kind, trust FROM sources WHERE memory_id=?`, m.ID)
+	if err != nil {
+		return nil, false, err
 	}
 	defer rows.Close()
 	gives := map[string]bool{} // 자리를 가질 수 있게 하는 출처
@@ -127,35 +163,54 @@ func seatedAtTx(q querier, m Memory) (int64, error) {
 		var id string
 		var src Source
 		if err := rows.Scan(&id, &src.Kind, &src.Trust); err != nil {
-			return 0, err
+			return nil, false, err
 		}
 		if seatOf(m, SourceTrust(src)) != "" {
 			gives[id] = true
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return nil, false, err
 	}
 	rows.Close() // 연결 하나를 쥔 채 다시 읽으면 막힌다
 	lines, err := linesOfTx(q, m.ID)
 	if err != nil {
-		return 0, err
+		return nil, false, err
 	}
-	came := int64(0)
 	for _, e := range lines {
+		attached := false
 		for _, id := range e.Before.SourceIDs {
 			if gives[id] {
 				delete(gives, id)
-				if at := e.madeAt(); came == 0 || at < came {
-					came = at
-				}
+				attached = true
 			}
 		}
+		if attached {
+			givers = append(givers, e)
+			always = always || slices.Contains(e.Before.Created, m.ID)
+		}
 	}
-	if len(gives) > 0 { // 붙인 줄을 모르는 출처는 처음부터 있던 것으로 본다
-		came = 0
+	return givers, always || len(gives) > 0, nil
+}
+
+// noteSeatedTx keeps (NoteSeated), and says, that the late save l with the sources srcs gave memory m its topic seat on its writer's
+// side: m, which it saw as id, was of the web alone there, or the writer did not know it. It is told before srcs are attached.
+func (l *Late) noteSeatedTx(tx *sql.Tx, m Memory, srcs []Source, id string) (bool, error) {
+	m.State = StateCurrent
+	if l == nil || l.First || !slices.ContainsFunc(srcs, func(src Source) bool { return seatOf(m, SourceTrust(src)) != "" }) {
+		return false, nil
 	}
-	return max(times.PlaceAt, came), nil
+	givers, always, err := seatGiversTx(tx, m)
+	if err != nil || always {
+		return false, err
+	}
+	if seen, ok := l.Seen[id]; ok && slices.ContainsFunc(givers, func(e memoryLine) bool { return e.madeAt() <= seen.At }) {
+		return false, nil
+	}
+	if cs := changeOf(tx); cs != nil {
+		cs.seated = append(cs.seated, m.ID)
+	}
+	return true, nil
 }
 
 // seatTakenTx says whether a memory other than m holds the topic seat m, as it is given, would come to: writing m would have

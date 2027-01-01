@@ -1131,6 +1131,9 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 	if err != nil {
 		return false, nil, err
 	}
+	if _, err := s.late(tx).noteSeatedTx(tx, m, []Source{src}, m.ID); err != nil {
+		return false, nil, err
+	}
 	if err := addSourceTx(tx, m.ID, src, now); err != nil {
 		return false, nil, err
 	}

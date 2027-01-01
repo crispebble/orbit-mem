@@ -2,11 +2,16 @@ package memory
 
 import (
 	"database/sql"
+	"flag"
 	"fmt"
+	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+var seatSeeds = flag.Int("seat.seeds", 20, "seeds of the saves that take one topic seat")
 
 // 웹 글뿐인 기억은 주제의 자리를 갖지 못한다. 믿을 수 있는 출처로 다시 저장해 자리를 가질 수 있게 되면 새로 저장한 것처럼 자리를 갖는다.
 
@@ -325,8 +330,8 @@ func TestLate_자리를_가진_기억의_다시_저장은_자리에_온_때를_�
 	}
 }
 
-// 웹 글을 두 컴퓨터가 다시 저장했으면 자리에 온 때는 앞의 것이다. 늦게 온 것이 앞의 것이어도 그렇다.
-func TestLate_자리에_온_때는_먼저_한_다시_저장의_때다(t *testing.T) {
+// 웹 글을 두 컴퓨터가 저마다 다시 저장했으면 자리에 온 때는 뒤의 것이다. 늦게 온 것이 앞의 것이어도 그렇다.
+func TestLate_자리에_온_때는_마지막에_한_다시_저장의_때다(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		s, c := newTestStore(t)
 		seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
@@ -343,7 +348,7 @@ func TestLate_자리에_온_때는_먼저_한_다시_저장의_때다(t *testing
 		for _, op := range append(ops, other) {
 			w.mustSend(op)
 		}
-		if now := currentValues(t, s); len(now) != 1 || now[cID].title == "" {
+		if now := currentValues(t, s); len(now) != 1 || now[aID].title == "" {
 			t.Errorf("뒤집은 차례=%v: 현재값 %v", late, now)
 		}
 	}
@@ -392,5 +397,206 @@ func TestSave_말하지_않은_주제로_대체한_기억을_말한다(t *testin
 				}
 			})
 		}
+	}
+}
+
+// claim은 끊긴 컴퓨터의 저장 하나다. 기억은 모두 주제 하나에 있고, 저마다 하나씩 다른 컴퓨터가 쓴다.
+type claim struct {
+	at    time.Duration
+	web   bool // 웹 글의 다시 저장이다. 아니면 새 값이다
+	blind bool // 웹 글을 모르는 컴퓨터다
+}
+
+func (k claim) String() string {
+	what := "새 값"
+	if k.web {
+		what = "다시 저장"
+	}
+	if k.blind {
+		what += "(모르고)"
+	}
+	return fmt.Sprintf("%s %v", what, k.at)
+}
+
+// seatAfter는 claims를 order의 차례로 보낸 서버의 현재값이다.
+func seatAfter(t *testing.T, claims []claim, order []int) string {
+	t.Helper()
+	s, c := newTestStore(t)
+	w := goOffline(t, s, c, len(claims))
+	seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+	var ops []*offlineWrite
+	for i, k := range claims {
+		named := []string(nil)
+		if !k.blind {
+			w.pcs[i].receive()
+		}
+		in := fact(fmt.Sprintf("새 포트 %d", i), fmt.Sprintf("909%d", i), "포트")
+		if k.web {
+			in = fact("웹의 포트", "7070", "포트")
+			if !k.blind {
+				named = []string{aID}
+			}
+		}
+		ops = append(ops, w.pcs[i].writes(k.at, fmt.Sprintf("m-0000000000c%d", i), named, saveBy(in)))
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	for _, i := range order {
+		w.mustSend(ops[i])
+	}
+	soundStore(t, s)
+	return standingOf(t, s)
+}
+
+// 자리는 저마다 마지막으로 믿을 수 있게 말한 때로 정해진다. 웹 글을 믿을 수 있는 출처로 다시 저장한 것이 여럿이고 그 사이에 같은 주제의
+// 새 값이 있어도, 어느 차례로 오든 마지막에 말한 것이 현재값이다.
+func TestLate_자리는_쓰기가_어느_차례로_와도_마지막에_말한_것이_갖는다(t *testing.T) {
+	for name, k := range map[string]struct {
+		claims []claim
+		body   string
+	}{
+		"새 값이 가운데":        {[]claim{{h10, true, false}, {h12, true, false}, {h11, false, false}}, "7070"},
+		"새 값이 가운데, 모르고":   {[]claim{{h10, true, true}, {h12, true, true}, {h11, false, true}}, "7070"},
+		"새 값이 마지막":        {[]claim{{h10, true, false}, {h11, true, false}, {h12, false, false}}, "9092"},
+		"새 값이 처음":         {[]claim{{h11, true, false}, {h12, true, false}, {h10, false, false}}, "7070"},
+		"새 값 둘 사이의 다시 저장": {[]claim{{h11, true, false}, {h10, false, false}, {h12, false, false}}, "9092"},
+		"새 값이 새 값을 대체함":   {[]claim{{h10, true, false}, {h11, false, false}, {h12, false, true}, {h13, true, false}}, "7070"},
+		"새 값 둘 뒤의 다시 저장":  {[]claim{{h12, true, false}, {h10, false, false}, {h11, false, false}}, "7070"},
+	} {
+		counts := make([]int, len(k.claims))
+		for i := range counts {
+			counts[i] = 1
+		}
+		for _, order := range orders(counts...) {
+			t.Run(fmt.Sprintf("%s/%v", name, order), func(t *testing.T) {
+				if got := seatAfter(t, k.claims, order); !strings.Contains(got, `"`+k.body+`"`) {
+					t.Errorf("현재값 %s, 바라는 것 %s", got, k.body)
+				}
+			})
+		}
+	}
+}
+
+// 저장 셋이나 넷을 아무렇게나 골라도 현재값은 마지막에 말한 것이고, 어느 차례로 와도 같다.
+func TestLate_자리는_저장을_아무렇게나_골라도_마지막에_말한_것이_갖는다(t *testing.T) {
+	split := 0
+	for seed := range int64(*seatSeeds) {
+		rng := rand.New(rand.NewSource(seed + 1))
+		at := rng.Perm(6)
+		var claims []claim
+		for i := range 3 + rng.Intn(2) {
+			claims = append(claims, claim{h10 + time.Duration(at[i])*time.Minute, rng.Intn(5) < 3, rng.Intn(3) == 0})
+		}
+		last := 0
+		for i, k := range claims {
+			if k.at > claims[last].at {
+				last = i
+			}
+		}
+		want := fmt.Sprintf(`"909%d"`, last)
+		if claims[last].web {
+			want = `"7070"`
+		}
+		for range 3 {
+			order := rng.Perm(len(claims))
+			if got := seatAfter(t, claims, order); !strings.Contains(got, want) {
+				split++
+				t.Errorf("씨앗 %d %v, 차례 %v: 현재값 %s, 바라는 것 %s", seed+1, claims, order, got, want)
+				break
+			}
+		}
+	}
+	if split > 0 {
+		t.Errorf("%d건 가운데 %d건이 어긋났다", *seatSeeds, split)
+	}
+}
+
+// 웹 글을 세 컴퓨터가 저마다 다른 근거로 저장한 서버에서, 그 사이에 일어난 일에 따라 새 값과 웹 글 가운데 무엇이 남는지다.
+func TestLate_자리를_준_저장이_거둬졌거나_사람이_고른_뒤면_그것을_따른다(t *testing.T) {
+	again := func(ref string) func(*Store) error {
+		in := fact("웹의 포트", "7070", "포트")
+		in.Source.Ref = ref
+		return saveBy(in)
+	}
+	for name, k := range map[string]struct {
+		run  func(w *apart, first, last, other *offlineWrite)
+		want string
+	}{
+		"앱이 먼저 자리를 주었다": {func(w *apart, first, _, other *offlineWrite) { // 앱의 저장은 모두보다 나중이다
+			doing(w.t, w.server, again("앱"))
+			w.mustSend(first)
+			w.mustSend(other)
+		}, aID},
+		"마지막 저장을 되돌렸다": {func(w *apart, first, last, other *offlineWrite) {
+			w.mustSend(first)
+			w.mustSend(last)
+			doing(w.t, w.server, reverting(last.late.Op))
+			w.mustSend(other)
+		}, cID},
+		"사람이 새 값을 맞다고 했다": {func(w *apart, first, last, other *offlineWrite) {
+			w.mustSend(first)
+			w.mustSend(other)
+			w.server.Guarded = true
+			_, _, err := w.server.ReviewedWith(cID, 0, ai)
+			w.server.Guarded = false
+			must(w.t, err)
+			w.mustSend(last)
+		}, cID},
+		"새 값이 웹 글을 알고 대체했다": {func(w *apart, first, last, _ *offlineWrite) {
+			w.mustSend(first)
+			w.pcs[2].receive()
+			w.mustSend(w.pcs[2].writes(h11, "m-00000000000d", nil, saveBy(fact("새 포트", "9090", "포트"))))
+			w.mustSend(w.pcs[3].writes(h10+time.Minute, "m-00000000000e", nil, saveBy(fact("또 다른 포트", "6060", "포트")))) // 다른 글의 표시
+			w.mustSend(last)
+		}, "m-00000000000d"},
+		"새 값이 그새 다른 주제로 갔다": {func(w *apart, first, last, other *offlineWrite) {
+			w.mustSend(first)
+			w.mustSend(other)
+			doing(w.t, w.server, topicEdit(cID, "다른 포트"))
+			w.mustSend(last)
+		}, aID},
+		"자리를 본 컴퓨터의 다시 저장이다": {func(w *apart, first, _, other *offlineWrite) {
+			w.mustSend(first)
+			w.pcs[1].receive()
+			late := w.pcs[1].writes(h13, bID, []string{aID}, again("자리를 봄"))
+			w.mustSend(late)
+			w.mustSend(other)
+		}, cID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+			w := goOffline(t, s, c, 4)
+			first := w.pcs[0].writes(h10, bID, []string{aID}, again("첫째"))
+			last := w.pcs[1].writes(h12, bID, []string{aID}, again("둘째"))
+			other := w.pcs[2].writes(h11, cID, nil, saveBy(fact("새 포트", "9090", "포트")))
+			c.t = c.t.Add(24 * time.Hour)
+			k.run(w, first, last, other)
+			soundStore(t, s)
+			if got := getNow(t, s, k.want); got.State != StateCurrent || got.Topic != "포트" {
+				t.Errorf("현재값 %v, 바라는 것 %s", currentValues(t, s), k.want)
+			}
+		})
+	}
+}
+
+// 이미 새 값에 밀린 웹 글을 그보다 앞서 또 저장한 것이 와도, 같은 글의 표시가 둘이 되지 않는다.
+func TestLate_밀린_웹_글의_앞선_다시_저장은_표시를_더하지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+	w := goOffline(t, s, c, 3)
+	var ops []*offlineWrite
+	ops = append(ops, w.pcs[2].writes(h12, cID, nil, saveBy(fact("새 포트", "9090", "포트"))))
+	for i, after := range []time.Duration{h10, h11} {
+		in := fact("웹의 포트", "7070", "포트")
+		in.Source.Ref = fmt.Sprintf("작업 %d", i)
+		ops = append(ops, w.pcs[i].writes(after, bID, []string{aID}, saveBy(in)))
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	for _, op := range ops {
+		w.mustSend(op)
+	}
+	bodyIs(cID, "9090")(t, s)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{cID + ": 7070 < "}) {
+		t.Errorf("표시 %q", got)
 	}
 }

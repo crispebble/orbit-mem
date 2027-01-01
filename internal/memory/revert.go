@@ -132,6 +132,7 @@ type changeSet struct {
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
 	moves       []reviewMove
 	said        []string // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
+	seated      []string // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -206,7 +207,7 @@ func (cs *changeSet) unmoved(m Memory) Memory {
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
-	moves, said                                                                            int
+	moves, said, seated                                                                    int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -253,6 +254,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.expiryReset = append(dst.expiryReset, cs.expiryReset...)
 	dst.moves = append(dst.moves, cs.moves...)
 	dst.said = append(dst.said, cs.said...)
+	dst.seated = append(dst.seated, cs.seated...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -270,7 +272,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -285,12 +287,12 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.sourcesGone, cs.links, cs.linksGone = cs.sourcesGone[:m.gone], cs.links[:m.links], cs.linksGone[:m.linksGone]
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
 	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
-	cs.said = cs.said[:m.said]
+	cs.said, cs.seated = cs.said[:m.said], cs.seated[:m.seated]
 }
 
 func (cs *changeSet) empty() bool {
 	return len(cs.order) == 0 && len(cs.created) == 0 && len(cs.sources) == 0 && len(cs.sourcesGone) == 0 &&
-		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0 && len(cs.said) == 0
+		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0 && len(cs.said) == 0 && len(cs.seated) == 0
 }
 
 // sourceOwners are the memories the change attached a source to, or took one off.
@@ -611,6 +613,13 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		}
 		c.Notes[NoteSaidAgain] = uniq(cs.said)
 		c.Targets = uniq(append(c.Targets, cs.said...))
+	}
+	if len(cs.seated) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteSeated] = uniq(cs.seated)
+		c.Targets = uniq(append(c.Targets, cs.seated...))
 	}
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
