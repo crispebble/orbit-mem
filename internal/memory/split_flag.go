@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -119,23 +121,33 @@ func lostSplitsTx(q querier) ([]splitMark, error) {
 }
 
 func splitsTx(q querier, where string, args ...any) ([]splitMark, error) {
-	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
-	if err != nil {
+	out, broken, err := readableSplitsTx(q, where, args...)
+	if err = cmp.Or(err, broken); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// readableSplitsTx is splitsTx without the marks that cannot be read: broken is why the first of them cannot.
+func readableSplitsTx(q querier, where string, args ...any) (out []splitMark, broken, err error) {
+	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer rows.Close()
-	var out []splitMark
 	for rows.Next() {
 		var m splitMark
-		if m.Flag, err = scanFlag(rows); err != nil {
-			return nil, err
+		var bad error
+		if m.Flag, bad = scanFlag(rows); bad == nil {
+			bad = json.Unmarshal([]byte(m.Note), &m.splitNote)
 		}
-		if err := json.Unmarshal([]byte(m.Note), &m.splitNote); err != nil {
-			return nil, err
+		if bad != nil {
+			broken = cmp.Or(broken, bad)
+			continue
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	return out, broken, rows.Err()
 }
 
 // OpenSplits gives the open marks of split texts of each memory of ids, newest first and three at most; nil ids is every
@@ -352,7 +364,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines, err := ledgerLinesTx(q, `targets LIKE ?`, `%"`+id+`"%`)
+	lines, err := linesAboutTx(q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -370,6 +382,92 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// splitLedger is a querier that has read the ledger once for many marks: to tell one takes several looks at the whole of it
+// (linesAboutTx, lineThatLeftTx, learnUndoneTx), which then look here.
+type splitLedger struct {
+	querier
+	about  map[string][]LedgerEntry // of each memory the marks name, its lines, newest first
+	left   map[string]string        // of each mark, the newest line that left it
+	undone map[string]bool          // the item keys of the cleanup reports that were reverted
+}
+
+// withLedgerOf is q with the ledger read for marks.
+//
+// 함께 읽지 못하면 q를 그대로 준다: 그러면 표시마다 제 줄만 읽어, 깨진 줄 하나가 다른 표시까지 가리지 않는다.
+func withLedgerOf(q querier, marks []splitMark) querier {
+	if len(marks) == 0 {
+		return q
+	}
+	l := &splitLedger{querier: q, about: map[string][]LedgerEntry{}, left: map[string]string{}, undone: map[string]bool{}}
+	for _, m := range marks {
+		for _, id := range []string{m.MemoryID, m.holder(), m.BaseOf} {
+			l.about[id] = nil
+		}
+	}
+	ids, err := json.Marshal(slices.Collect(maps.Keys(l.about)))
+	if err != nil {
+		return q
+	}
+	lines, err := ledgerLinesTx(q, `EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))
+		OR notes LIKE '%"`+NoteSplits+`":%' OR proposal_kind=? AND reverted_by<>''`, string(ids), ChangeLearnReport)
+	if err != nil {
+		return q
+	}
+	for _, e := range lines {
+		for _, id := range uniq(e.Targets) {
+			if have, asked := l.about[id]; asked {
+				l.about[id] = append(have, e)
+			}
+		}
+		for _, id := range e.noteIDs(NoteSplits) {
+			if l.left[id] == "" {
+				l.left[id] = e.ID
+			}
+		}
+		if e.ProposalKind == ChangeLearnReport && e.RevertedBy != "" {
+			for _, key := range e.noteIDs(learnNoteItems) {
+				l.undone[key] = true
+			}
+		}
+	}
+	return l
+}
+
+// noteIDs is the list of strings the line has in its notes under key.
+func (e LedgerEntry) noteIDs(key string) (out []string) {
+	list, _ := e.Notes[key].([]any)
+	for _, v := range list {
+		if id, ok := v.(string); ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// linesAboutTx are the ledger lines whose targets have memory id, newest first.
+func linesAboutTx(q querier, id string) ([]LedgerEntry, error) {
+	if l, ok := q.(*splitLedger); ok {
+		if lines, asked := l.about[id]; asked {
+			return lines, nil
+		}
+	}
+	return ledgerLinesTx(q, `targets LIKE ?`, `%"`+id+`"%`)
+}
+
+// lineThatLeftTx is the newest ledger line that left mark, "" when there is none.
+func lineThatLeftTx(q querier, mark string) (string, error) {
+	if l, ok := q.(*splitLedger); ok {
+		return l.left[mark], nil
+	}
+	lines, err := ledgerLinesTx(q, `notes LIKE ?`, `%"`+mark+`"%`)
+	for _, e := range lines {
+		if slices.Contains(e.noteIDs(NoteSplits), mark) {
+			return e.ID, nil
+		}
+	}
+	return "", err
 }
 
 // splitID is the id of a mark of the late write op, the same in every database that applies it: of names the losing text.

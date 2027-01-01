@@ -2,6 +2,8 @@ package memory
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,6 +99,49 @@ func TestSplit_출처_없이_쓴_밀린_글은_보고_쓴_글의_등급을_따�
 				t.Errorf("%+v %v", news, err)
 			}
 		})
+	}
+}
+
+// 세션 시작은 원장을 한 번 읽어 모든 표시에 짝짓는다. 표시마다 원장을 읽은 것과 답이 같아야 한다.
+func TestSplitNews_원장을_한_번_읽어도_표시마다_읽은_것과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	s, c := newTestStore(t)
+	marks := manySplits(t, s, 4)
+	across := splitAcross(t, s, c, time.Minute) // 밀린 글이 다른 기억의 이력에 있다
+	_, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.base',-1) WHERE id=?`, marks[1])
+	must(t, err)
+	_, err = s.db.Exec(`UPDATE ledger SET notes='' WHERE notes LIKE ?`, `%"`+marks[2]+`"%`) // 표시를 단 줄을 찾지 못한다
+	must(t, err)
+	var undone string
+	must(t, s.db.QueryRow(`SELECT memory_id FROM audit_flags WHERE id=?`, marks[3]).Scan(&undone))
+	got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: undone, Split: marks[3], Keep: true})
+	mustRevert(t, s, got[0].LedgerIDs[0], aiIn("s-1"))
+	_, err = s.db.Exec(`UPDATE audit_flags SET resolved_at=0, resolution='' WHERE id=?`, marks[3])
+	must(t, err)
+
+	news, err := s.SplitNews()
+	must(t, err)
+	open, err := openSplitsTx(s.db, "")
+	must(t, err)
+	var each []SplitNews
+	for _, mark := range open {
+		one, err := s.splitNewsTx(s.db, mark)
+		must(t, err)
+		each = append(each, one)
+	}
+	if !reflect.DeepEqual(news, each) {
+		t.Errorf("한 번 읽은 것 %+v\n표시마다 읽은 것 %+v", news, each)
+	}
+	if len(news) != 5 {
+		t.Fatalf("표시 %d개", len(news))
+	}
+	for _, n := range news {
+		if want := n.ID == marks[0] || n.ID == marks[2] || n.ID == across; n.Merges != want {
+			t.Errorf("%d번 표시: 합칠 수 있나 %v", slices.Index(marks, n.ID), n.Merges)
+		}
+		if n.Change == "" != (n.ID == marks[2]) {
+			t.Errorf("%d번 표시: 단 줄 %q", slices.Index(marks, n.ID), n.Change)
+		}
 	}
 }
 

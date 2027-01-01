@@ -474,17 +474,26 @@ func (x *learnSpace) savedOf(session string) []string {
 
 // 읽지 못한 표시가 있어도 다른 표시는 싣고, 무엇이 끝났는지 모르니 앞당기기는 지우지 않는다.
 func TestLearnSplits_읽지_못한_표시가_있으면_나머지는_싣고_앞당기기를_지우지_않는다(t *testing.T) {
-	x := newLearnSpace(t)
-	marks := manySplits(t, x.far, 2)
-	// 새것부터 읽으니 나중에 만든 것을 못 읽게 한다.
-	_, err := x.far.db.Exec(`UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`, marks[1])
-	must(t, err)
-	if !x.early(marks...) {
-		t.Error("읽을 수 있는 표시를 앞당기지 않는다")
-	}
-	_, m, settled := x.material(func(o *LearnOptions) { o.Early = marks })
-	if !slices.Equal(splitIDs(m), marks[:1]) || len(settled) != 0 {
-		t.Errorf("실은 것 %v, 뺀 것 %v", splitIDs(m), settled)
+	for name, breaks := range map[string]string{
+		"기억의 이력":   `UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`,
+		"표시의 note": `UPDATE audit_flags SET note='{' WHERE id=?`,
+		"표시의 때":    `UPDATE audit_flags SET at='x' WHERE id=?`,
+		"원장의 줄":    `UPDATE ledger SET at='x' WHERE targets LIKE (SELECT '%'||memory_id||'%' FROM audit_flags WHERE id=?)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newLearnSpace(t)
+			marks := manySplits(t, x.far, 3)
+			// 새것부터 읽으니 가운데 것을 못 읽게 한다.
+			_, err := x.far.db.Exec(breaks, marks[1])
+			must(t, err)
+			if !x.early(marks...) || x.early(marks[1]) {
+				t.Error("읽을 수 있는 표시만 앞당겨야 한다")
+			}
+			_, m, settled := x.material(func(o *LearnOptions) { o.Early = marks })
+			if got := splitIDs(m); len(got) != 2 || !slices.Contains(got, marks[0]) || !slices.Contains(got, marks[2]) || len(settled) != 0 {
+				t.Errorf("실은 것 %v, 뺀 것 %v, 만든 것 %v", got, settled, marks)
+			}
+		})
 	}
 }
 

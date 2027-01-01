@@ -92,7 +92,7 @@ func (s *Store) learnSplitCandidates(o LearnOptions, again bool) ([]splitCandida
 	var failed error
 	seen := map[string]bool{}
 	for _, src := range sources {
-		err := src.eachMergeable(nil, func(tx *sql.Tx, c splitCandidate) (bool, error) {
+		err := src.eachMergeable(nil, func(tx querier, c splitCandidate) (bool, error) {
 			if !seen[c.Split] && (again || splitShows(shown[splitShownKey(c.MemoryID, c.Split)]) < learnSplitShows) {
 				before, err := getTx(tx, c.MemoryID)
 				if err != nil {
@@ -123,7 +123,27 @@ func (s *Store) learnSplitCandidates(o LearnOptions, again bool) ([]splitCandida
 // eachMergeable calls do for the open marks of s that a merge may settle, newest first, until it says false; only those of
 // ids when ids is not nil. The candidate it is given has no Now, which do reads in tx when it wants it. A mark that cannot
 // be read is passed over, and the first such error is given once the others were called.
-func (s *Store) eachMergeable(ids []string, do func(tx *sql.Tx, c splitCandidate) (more bool, err error)) error {
+func (s *Store) eachMergeable(ids []string, do func(tx querier, c splitCandidate) (more bool, err error)) error {
+	return s.readSplits(ids, func(tx querier, marks []splitMark, failed error) error {
+		for _, m := range marks {
+			c, ok, err := mergeableTx(tx, m)
+			more := true
+			if err == nil && ok {
+				more, err = do(tx, c)
+			}
+			failed = cmp.Or(failed, err)
+			if !more {
+				break
+			}
+		}
+		return failed
+	})
+}
+
+// readSplits calls do once with the open marks of s that can be read, newest first, and why the first other one cannot
+// (broken); only those of ids when ids is not nil. What do reads in tx is of the same moment, and the ledger is read once for
+// all the marks.
+func (s *Store) readSplits(ids []string, do func(tx querier, marks []splitMark, broken error) error) error {
 	// 쓰기 잠금 없이 읽는다: 훅이 부른다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -138,27 +158,15 @@ func (s *Store) eachMergeable(ids []string, do func(tx *sql.Tx, c splitCandidate
 		}
 		cond, args = ` AND id IN (SELECT value FROM json_each(?))`, []any{string(list)}
 	}
-	marks, err := openSplitsTx(tx, cond, args...)
+	marks, broken, err := readableSplitsTx(tx, openSplitSQL+cond, args...)
 	if err != nil {
 		return err
 	}
-	var failed error
-	for _, m := range marks {
-		c, ok, err := mergeableTx(tx, m)
-		more := true
-		if err == nil && ok {
-			more, err = do(tx, c)
-		}
-		failed = cmp.Or(failed, err)
-		if !more {
-			break
-		}
-	}
-	return failed
+	return do(withLedgerOf(tx, marks), marks, broken)
 }
 
 // mergeableTx is the mark m as a candidate, ok false when a cleanup does not settle it.
-func mergeableTx(tx *sql.Tx, m splitMark) (c splitCandidate, ok bool, err error) {
+func mergeableTx(tx querier, m splitMark) (c splitCandidate, ok bool, err error) {
 	before, err := getTx(tx, m.MemoryID)
 	if err != nil {
 		return c, false, err
@@ -231,7 +239,7 @@ func (s *Store) LearnEarly(o LearnOptions) bool {
 	// 훅이 부른다: 앞당길 표시만 읽고, 하나가 되면 멈춘다.
 	found := false
 	for _, src := range s.learnSplitSources(o) {
-		_ = src.eachMergeable(o.Early, func(_ *sql.Tx, c splitCandidate) (bool, error) {
+		_ = src.eachMergeable(o.Early, func(_ querier, c splitCandidate) (bool, error) {
 			found = splitShows(shown[splitShownKey(c.MemoryID, c.Split)]) < learnSplitShows
 			return !found, nil
 		})

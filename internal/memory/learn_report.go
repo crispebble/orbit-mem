@@ -1324,7 +1324,10 @@ func pinnedCountTx(tx *sql.Tx, ids ...string) int {
 
 // learnUndoneTx says whether one of the item keys was applied by an earlier report whose change was reverted: the
 // cleanup does not do again what a person or the conversation AI undid.
-func learnUndoneTx(tx *sql.Tx, keys []string) (bool, error) {
+func learnUndoneTx(tx querier, keys []string) (bool, error) {
+	if l, ok := tx.(*splitLedger); ok {
+		return slices.ContainsFunc(keys, func(k string) bool { return l.undone[k] }), nil
+	}
 	for _, k := range keys {
 		var n int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger WHERE proposal_kind=? AND reverted_by<>'' AND notes LIKE ?`,
