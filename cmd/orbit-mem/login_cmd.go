@@ -115,7 +115,11 @@ func cmdLogin(a *app, args []string) error {
 			suggested = "orbit-mem"
 		}
 	}
-	login, err := server.Listen(was.Device, suggested)
+	previous := ""
+	if !again {
+		previous = endBefore(ask, d)
+	}
+	login, err := server.Listen(was.Device, previous, suggested)
 	if err != nil {
 		return err
 	}

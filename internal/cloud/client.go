@@ -210,10 +210,10 @@ type frontStatus string
 
 func (s frontStatus) Error() string { return string(s) }
 
-// Connect trades a connect code for this device's token.
-func (c Client) Connect(ctx context.Context, code, name string) (cloudapi.ConnectOut, error) {
+// Connect trades a connect code for this device's token. was is the device it was before (Dir.Before).
+func (c Client) Connect(ctx context.Context, code, name, was string) (cloudapi.ConnectOut, error) {
 	var out cloudapi.ConnectOut
-	err := c.do(ctx, http.MethodPost, cloudapi.PathConnect, cloudapi.ConnectIn{Code: code, Name: name}, &out)
+	err := c.do(ctx, http.MethodPost, cloudapi.PathConnect, cloudapi.ConnectIn{Code: code, Name: name, Was: was}, &out)
 	if err == nil && (out.Token == "" || out.Device == "") {
 		err = ErrNotServer
 	}

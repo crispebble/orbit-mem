@@ -43,7 +43,7 @@ const (
 	PushDiffers   = "differs"   // 같은 id의 기억이 다른 내용으로 이미 클라우드에 있다
 	PushMissing   = "missing"   // 보냈는데 받은 사본에 없다
 	PushWaits     = "waits"     // 아직 보내지 못한 쓰기와 겹친다(PushBehind): 보내지 않았다
-	PushElsewhere = "elsewhere" // 클라우드에서 아직 이어진 다른 연결의 폴더에 묶여 있다
+	PushElsewhere = "elsewhere" // 클라우드에서는 다른 연결의 폴더에 묶여 있다
 	PushChanged   = "changed"   // 옮기는 사이에 이 기기에서 바뀌었다: 클라우드에는 바뀌기 전의 것이 있다
 )
 
@@ -205,11 +205,12 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 		if slices.Contains(out.Unpinned, m.ID) {
 			there.Pinned = m.Pinned // 자리가 없던 것은 따로 말한다
 		}
+		if !made[m.ID] && elsewhere(there, m, a.Device) { // 서버의 것이 나중 것이어도, 여기서 빼면 이 폴더에서는 보이지 않는다
+			out.Stayed[m.ID] = PushElsewhere
+			continue
+		}
 		if then, ok := unchanged[m.ID]; !made[m.ID] && !mayGo(there, asThere(m, a.Device), then, ok && then.Epoch == now.Epoch, s.Exists) {
 			out.Stayed[m.ID] = PushDiffers
-			if elsewhere(there, m, a.Device) {
-				out.Stayed[m.ID] = PushElsewhere
-			}
 			continue
 		}
 		out.Moved = append(out.Moved, m.ID)
@@ -459,7 +460,12 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	if err != nil {
 		return out, err
 	}
-	var unseen []Queued // 읽는 것에 담기지 않은 줄
+	erasing, err := d.Erasing()
+	if err != nil {
+		return out, err
+	}
+	list = slices.DeleteFunc(list, func(m memory.Memory) bool { return slices.Contains(erasing, m.ID) }) // 완전히 지웠는데 사본에서 못 뺀 것이다
+	var unseen []Queued                                                                                  // 읽는 것에 담기지 않은 줄
 	for _, q := range lines {
 		if there, err := applied(from, q.Op); err != nil {
 			return out, err

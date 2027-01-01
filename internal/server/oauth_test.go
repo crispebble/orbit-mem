@@ -1043,3 +1043,37 @@ func TestOAuth_비밀값이_기록과_DB에_없다(t *testing.T) {
 		}
 	}
 }
+
+// 끊은 컴퓨터는 연결되어 있지 않아 connection을 말하지 못한다. 앞의 것을 말하면 이을 수 있는 것만 잇고, 아니면 말없이 새 연결이다.
+func TestAuthorize_끊었던_컴퓨터는_앞의_연결로_돌아온다(t *testing.T) {
+	o := newOAuth(t)
+	u := userWith(t, o.accounts, "하영", goodPassword)
+	_, ended := connect(t, o.accounts, u.ID, "거실 컴퓨터")
+	_, live := connect(t, o.accounts, u.ID, "노트북")
+	if err := o.accounts.Revoke(u.ID, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := addUser(t, o.accounts, "민")
+	_, theirs := connect(t, o.accounts, other.ID, "민의 컴퓨터")
+	has(t, o.choosing(with(computerAsks(""), "previous", ended.ID), "하영").Body.String(), `name="name" value="거실 컴퓨터"`)
+	for what, c := range map[string]struct {
+		was  string
+		same bool
+	}{"끊긴 것": {ended.ID, true}, "모르는 것": {"d-0123456789ab", true}, "이어진 것": {live.ID, false}, "남의 것": {theirs.ID, false}} {
+		ask := with(computerAsks(""), "previous", c.was)
+		if out := o.exchange(codeForm(ask, o.agreed(ask, "하영", AccessWrite))); (out.Device == c.was) != c.same || out.Access != "write" {
+			t.Errorf("%s: %+v", what, out)
+		}
+	}
+	if got := connection(t, o.accounts, u, live); got != "write" {
+		t.Errorf("이어진 연결이 %s", got)
+	}
+	// 앱은 컴퓨터의 연결을 잇지 못한다
+	if err := o.accounts.Revoke(u.ID, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	app := with(claudeAsks(), "previous", ended.ID)
+	if out := o.exchange(codeForm(app, o.agreed(app, "하영", AccessRead))); out.Refresh == "" || connection(t, o.accounts, u, ended) != "끊음" {
+		t.Errorf("%+v", out)
+	}
+}

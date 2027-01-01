@@ -242,7 +242,7 @@ func cmdConnect(a *app, args []string) error {
 	defer end()
 	var access string
 	c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
-	out, err := c.Connect(ask, *code, *name)
+	out, err := c.Connect(ask, *code, *name, endBefore(ask, d))
 	if errors.Is(err, cloud.ErrMisdirected) { // 아직 연결이 없어 login으로 옮기라고 할 수 없다
 		return i18n.Errorf("cli.cloud.connect.misdirected", url)
 	}
@@ -530,7 +530,6 @@ func cmdDisconnect(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	eraseMovedNow()
 	if !*unsent { // 버리겠다고 하지 않았으면 먼저 보낸다. 못 보낸 것은 아래에서 센다
 		ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 		_, _ = d.Drain(ctx, 0)
@@ -552,6 +551,7 @@ func cmdDisconnect(a *app, args []string) error {
 	if *keep { // 실패하면 아직 연결되어 있어 다시 할 수 있다
 		err = a.cloudKeep(d)
 	} else {
+		eraseMovedNow() // 보내면서 받은 지움까지
 		err = d.Leave(*unsent, nil)
 	}
 	if err != nil {
@@ -559,7 +559,14 @@ func cmdDisconnect(a *app, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 	defer cancel()
-	rerr := acc.Client().Revoke(ctx, acc.Device) // 끊은 다음이다: 끊지 못한 연결의 토큰은 살려 둔다
+	// 끊은 다음이다: 끊지 못한 연결의 토큰은 살려 둔다. 끊었다고 들을 때까지는 토큰도 적어 두어, 다음에 연결하기 전에 끊는다.
+	before := cloud.Before{URL: acc.URL, Device: acc.Device, Token: acc.Token}
+	_ = d.KeepBefore(before)
+	rerr := acc.Client().Revoke(ctx, acc.Device)
+	if rerr == nil || errors.Is(rerr, cloud.ErrUnauthorized) {
+		before.Token = ""
+		_ = d.KeepBefore(before)
+	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.disconnected", acc.URL))
 	if errors.Is(rerr, cloud.ErrMisdirected) { // 끊은 뒤라 주소를 옮기라는 말은 뺀다
 		rerr = cloud.ErrMisdirected
@@ -568,6 +575,18 @@ func cmdDisconnect(a *app, args []string) error {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", acc.Device, rerr))
 	}
 	return nil
+}
+
+// endBefore is the device this computer was before it disconnected, "" when it was none. What the server was not told of then, it
+// is told now: a connection that has not ended is not gone on with.
+func endBefore(ctx context.Context, d cloud.Dir) string {
+	before := d.Before()
+	if before.Token != "" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_ = (cloud.Client{URL: before.URL, Token: before.Token}).Revoke(ctx, before.Device)
+	}
+	return before.Device
 }
 
 // unsentKept adds to err, a refusal to change the connection, how the writes not on the server can be kept or thrown away.

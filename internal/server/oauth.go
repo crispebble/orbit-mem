@@ -129,7 +129,7 @@ func (s *Server) resourceOf(client string) string {
 // computer has besides. What else an app sends is ignored.
 var (
 	requestFields = []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "resource", "state", "scope"}
-	loginFields   = []string{"connection", "device_name"}
+	loginFields   = []string{"connection", "previous", "device_name"}
 )
 
 // asked is a request for a connection. Its app and return address are good.
@@ -331,8 +331,13 @@ func (s *Server) consentLogin(w http.ResponseWriter, r *http.Request, q asked) {
 		if d.RevokedAt == 0 {
 			page.Access = d.Access
 		}
-	} else if page.Computer && u.Devices == 0 { // 처음 연결하는 컴퓨터는 기억을 쓰려는 것이다. 앱은 늘 사람이 골라 올린다
-		page.Access = AccessWrite
+	} else if page.Computer {
+		if d, err := s.accounts.Renewable(u.ID, q.get("previous")); err == nil && d.RevokedAt != 0 {
+			page.Name = d.Name
+		}
+		if u.Devices == 0 { // 처음 연결하는 컴퓨터는 기억을 쓰려는 것이다. 앱은 늘 사람이 골라 올린다
+			page.Access = AccessWrite
+		}
 	}
 	token, _, err := s.accounts.StartConsent(u, q.text())
 	if err != nil {
@@ -352,7 +357,7 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 	}
 	token, name := r.PostForm.Get(consentField), r.PostForm.Get("name")
 	code, err := s.accounts.Allow(token, q.text(), Grant{Client: q.app.ID, ReturnTo: q.get("redirect_uri"), Challenge: q.get("code_challenge"),
-		Resource: s.resourceOf(q.app.ID), Name: name, Access: access, Connection: q.get("connection")})
+		Resource: s.resourceOf(q.app.ID), Name: name, Access: access, Connection: q.get("connection"), Previous: q.get("previous")})
 	page := q.page()
 	switch {
 	case err == nil:

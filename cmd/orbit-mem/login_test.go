@@ -1092,3 +1092,47 @@ func TestLogin_이름이_아닌_오류_값은_보이지_않는다(t *testing.T) 
 		})
 	}
 }
+
+// 폴더에 묶인 기억은 기기의 id를 따라간다.
+func TestConnect_끊었던_컴퓨터는_코드로도_로그인으로도_앞의_기기로_돌아온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	c := newLoginCloud(t)
+	home(t)
+	t.Chdir(t.TempDir())
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	tl, _ := ai(t)
+	mustSave(t, tl, fact("이 폴더의 이야기", "product:?"))
+	runOK(t, "", "cloud", "add", "--all")
+	pushed(t)
+	first := statusOf(t).Device
+	again := func(how string) {
+		t.Helper()
+		if now := statusOf(t).Device; now != first {
+			t.Errorf("%s: 기기 %s, 전에는 %s", how, now, first)
+		}
+		if out := runOK(t, "", "search", "이 폴더의 이야기"); !strings.Contains(out, "이 폴더의 이야기") {
+			t.Errorf("%s: 폴더의 기억이 보이지 않는다: %s", how, out)
+		}
+	}
+	runOK(t, "", "disconnect", "--drop")
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	again("코드")
+	runOK(t, "", "disconnect", "--drop")
+	mustLogin(t, &browse{access: "write"}, c.url)
+	again("로그인")
+	// 서버에 닿지 않아 끊었다고 말하지 못했다: 다음에 연결하기 전에 말한다
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	runOK(t, "", "disconnect", "--drop")
+	c.http.Config.Handler = serve
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	again("끊지 못하고 떠난 뒤")
+	// 적어 둔 것은 끊겨 있는 동안만 있다
+	if b := cloudDir().Before(); b.Device != "" {
+		t.Errorf("%+v", b)
+	}
+	runOK(t, "", "disconnect", "--drop")
+	if b := cloudDir().Before(); b.Device != first || b.Token != "" {
+		t.Errorf("끝낸 연결의 토큰을 남겼다: %+v", b)
+	}
+}

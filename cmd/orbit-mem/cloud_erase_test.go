@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -85,8 +86,12 @@ func TestForget_옮긴_기억을_클라우드에서_지우면_이_컴퓨터의_�
 func TestDisconnect_받은_지움을_이_컴퓨터의_기록에_옮기고_끊는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	const words = "쀍쓩뙗 끊기 전에 지운 글"
-	for _, how := range []string{"--drop", "--keep"} {
-		t.Run(how, func(t *testing.T) {
+	for name, c := range map[string]struct {
+		how   string
+		sends bool
+	}{"버림": {"--drop", false}, "가져옴": {"--keep", false}, "보내고 버림": {"--drop", true}} {
+		how, sends := c.how, c.sends
+		t.Run(name, func(t *testing.T) {
 			c, _ := connectedHome(t)
 			tl, local := ai(t)
 			id := mustSave(t, tl, fact("옮길 사실", "user")).Memory.ID
@@ -110,7 +115,12 @@ func TestDisconnect_받은_지움을_이_컴퓨터의_기록에_옮기고_끊는
 			if err := there.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := cloudDir().Sync(t.Context(), cloudAskWait); err != nil { // 훅의 받기: 이 컴퓨터의 저장소를 열지 않는다
+			if sends { // 못 보낸 저장을 보낸 답에 지움이 실려 온다
+				serve := c.http.Config.Handler
+				c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+				mustWait(t, tl, fact("아직 못 보낸 사실", "user"))
+				c.http.Config.Handler = serve
+			} else if _, err := cloudDir().Sync(t.Context(), cloudAskWait); err != nil { // 훅의 받기: 이 컴퓨터의 저장소를 열지 않는다
 				t.Fatal(err)
 			}
 			runOK(t, "", "disconnect", how)

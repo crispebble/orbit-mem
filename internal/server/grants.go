@@ -67,6 +67,7 @@ type Grant struct {
 	Name       string // 연결의 이름
 	Access     Access
 	Connection string // 다시 로그인하는 컴퓨터의 연결. 비면 새 연결
+	Previous   string // 끊은 컴퓨터가 끊기 전에 쓰던 연결. 이을 수 없으면 새 연결이다(follow)
 }
 
 // CodeUse is a request to trade a code for tokens. ReturnTo and Resource are compared when they are there.
@@ -107,6 +108,39 @@ func renewable(q rowQuerier, user, connection string) (Device, error) {
 	return d, err
 }
 
+var deviceIDForm = regexp.MustCompile(`^d-[0-9a-f]{12}$`)
+
+// follow is the connection that a computer of user goes on with that was the connection was before it disconnected, "" when it
+// gets a new one: was has not ended, or is of another account or an app. One that nobody has here becomes an ended connection
+// of user first: this server came back from a copy made before it.
+//
+// 끝나지 않은 것을 이으면, 이름을 아는 것만으로 다른 컴퓨터를 밀어낼 수 있다.
+func (a *Accounts) follow(tx *sql.Tx, user, was, name string) (string, error) {
+	if !deviceIDForm.MatchString(was) {
+		return "", nil
+	}
+	var owner string
+	var kind Kind
+	var ended int64
+	err := tx.QueryRow(`SELECT user_id, kind, revoked_at FROM devices WHERE id=?`, was).Scan(&owner, &kind, &ended)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		never, err := randomToken("")
+		if err != nil {
+			return "", err
+		}
+		now := a.Now().UnixMilli()
+		_, err = tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, revoked_at, kind, access) VALUES(?,?,?,?,?,?,?,?,?)`,
+			was, user, name, hashOf(never), now, now, now, KindDevice, AccessRead)
+		return was, err
+	case err != nil:
+		return "", err
+	case owner != user || kind != KindDevice || ended == 0:
+		return "", nil
+	}
+	return was, nil
+}
+
 // Allow writes down g for the person whose consent session token (StartConsent) is of request, and gives the code the app
 // trades for its tokens (Redeem) within a minute, or within five for a computer's login. ErrBadName, ErrBadAccess and ErrNoDevice (a Connection that is not
 // Renewable) leave the session good; ErrNoSession says it was not.
@@ -131,6 +165,10 @@ func (a *Accounts) Allow(token, request string, g Grant) (code string, err error
 				return ErrNoDevice
 			}
 			if _, err := renewable(tx, u.ID, g.Connection); err != nil {
+				return err
+			}
+		} else if kindOf(g.Client) == KindDevice {
+			if g.Connection, err = a.follow(tx, u.ID, g.Previous, g.Name); err != nil {
 				return err
 			}
 		}

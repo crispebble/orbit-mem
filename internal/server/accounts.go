@@ -918,6 +918,12 @@ func hashOf(secret string) string {
 
 // Connect trades a connect code for a new device of its account, with the access of the code. The token is given here only.
 func (a *Accounts) Connect(code, name string) (token string, d Device, err error) {
+	return a.ConnectAgain(code, name, "")
+}
+
+// ConnectAgain is Connect of a computer that was the connection was before it disconnected, "" when it was none: it goes on
+// with that one when it may (follow), as the memories of its folders go by it.
+func (a *Accounts) ConnectAgain(code, name, was string) (token string, d Device, err error) {
 	if name, err = cleanName(name); err != nil {
 		return "", Device{}, err
 	}
@@ -934,6 +940,13 @@ func (a *Accounts) Connect(code, name string) (token string, d Device, err error
 			return ErrBadCode
 		}
 		if err != nil {
+			return err
+		}
+		if before, err := a.follow(tx, user, was, name); err != nil {
+			return err
+		} else if before != "" {
+			got, err := a.connectComputer(tx, user, Grant{Name: name, Access: d.Access, Connection: before})
+			token, d = got.Access, got.Device
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, kind, access) VALUES(?,?,?,?,?,?,?,?)`,

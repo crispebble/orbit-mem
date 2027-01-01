@@ -285,7 +285,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if !read(w, r, &in) {
 		return
 	}
-	token, d, err := s.accounts.Connect(in.Code, in.Name)
+	token, d, err := s.accounts.ConnectAgain(in.Code, in.Name, in.Was)
 	if err != nil {
 		s.fail(w, err)
 		return

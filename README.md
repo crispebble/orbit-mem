@@ -558,7 +558,7 @@ Codex는 플러그인 훅을 사용자가 `/hooks`에서 신뢰해야 돌리고,
 
 - 위치: `ORBIT_HOME`, 없으면 Mac `~/Library/Application Support/orbit`, Windows `%AppData%\orbit`.
 - `memory.db`(SQLite: 기억·옛 제안·사건·원장·활동 기록·감사 표시·대화 기록 경로·`meta`. 걷어낸 회고·실험실의 표 `retros`·`session_ends`·`retro_coverage`·`judgments`·`lab_experiments`·`lab_runs`는 형식을 바꾸지 않으려고 그대로 둔다), `config.json`, `backups/`(아래 「백업」), `logs/`(`backup.log`·`tidy.log`).
-- 서버에 연결하면 `cloud/`가 생긴다. 연결 정보, 서버 기억의 사본 `memory.db`, 서버로 보낼 목록 `waiting.db`, 보낼 것이 있을 때 만드는 `ahead-<번호>.db`와 `ahead.json`이 든다.
+- 서버에 연결하면 `cloud/`가 생긴다. 연결 정보, 서버 기억의 사본 `memory.db`, 서버로 보낼 목록 `waiting.db`, 보낼 것이 있을 때 만드는 `ahead-<번호>.db`와 `ahead.json`이 든다. 연결을 끊으면 앞 연결의 id를 적은 `before.json`과 빈 `waiting.db`가 남는다.
 - 검색 모델 확장팩을 설치하면 `packs/`, `search-vectors.db`, 잠금 파일 두 개, `logs/pack.log`가 더해진다(위 「검색 모델 확장팩」).
 - 옛 `retro/`·`lab/` 폴더와 `work.db`는 0.17.0부터 쓰지도 읽지도 않는다. 지우지 않는다.
 - `config.json`에서 이 판이 모르는 키(걷어낸 회고 설정 `retroHost`·`retroModel`·`retroHour`·`sessionRetro*`·`graphTidy*`·`legacy*`·`claudePath`·`codexPath`·`applyTargets`·`pluginSource`·`retiredNames`, 옛 작업 기록 설정 `work`·`workStaleAfter`·`workTestCommands`, 없어진 설정 `autoMode`·`candidateExpiryDays`·`confirmFollowedVerified`·`confirmSeenDays`·`hostMemory`·`hosts`·`ledgerWindowDays`·`recentDecisions`·`saveSimilarMin` 등)는 읽을 때 무시하고, 다시 저장할 때 파일에 있던 그대로 남긴다. 없어진 설정 아홉 개를 `config set`하면 「없어진 설정입니다」 오류가 난다.

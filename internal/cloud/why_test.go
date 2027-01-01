@@ -151,7 +151,7 @@ func TestClient_앞단의_408과_413은_쓰기에서만_그_요청의_일이다(
 			}
 		}
 		_, received := c.Changes(t.Context(), memory.Position{})
-		_, connected := c.Connect(t.Context(), "AAAAA-AAAAA", "x")
+		_, connected := c.Connect(t.Context(), "AAAAA-AAAAA", "x", "")
 		for _, err := range []error{received, connected} {
 			if !errors.Is(err, ErrNotServer) || err.Error() != ErrNotServer.Error() {
 				t.Errorf("%d: 다른 요청의 오류가 달라졌다: %#v", status, err)

@@ -108,6 +108,9 @@ func (e *Error) Error() string {
 type ConnectIn struct {
 	Code string `json:"code"`
 	Name string `json:"name"`
+	// Was is the device this computer was before it disconnected: it goes on with it when it may. 0.30.0
+	// does not read it.
+	Was string `json:"was,omitempty"`
 }
 
 // ConnectOut is the new device. Token is given here only.

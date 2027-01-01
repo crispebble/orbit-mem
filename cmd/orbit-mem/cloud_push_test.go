@@ -661,8 +661,8 @@ func TestCloudPush_연결을_끊으며_가져온_기억은_다시_연결하면_�
 	}
 }
 
-// 같은 이름의 폴더라도 아직 이어진 다른 컴퓨터의 것은 그 컴퓨터의 것이다.
-func TestCloudPush_이어진_다른_연결의_폴더_기억은_가져오지_않는다(t *testing.T) {
+// 이 컴퓨터가 아닌 연결의 폴더에 묶인 것은 여기서 보이지 않는다. 서버의 것이 나중 것이어도 이 기기에서 빼지 않는다.
+func TestCloudPush_다른_연결의_폴더에_묶인_기억은_이_기기에_남긴다(t *testing.T) {
 	c, _ := connectedHome(t)
 	tl, _ := ai(t)
 	id := mustSave(t, tl, fact("이 폴더의 이야기", "product:?")).Memory.ID
@@ -670,15 +670,19 @@ func TestCloudPush_이어진_다른_연결의_폴더_기억은_가져오지_않�
 	pushed(t)
 	before := c.memories(t)[0].Project
 	runOK(t, "", "disconnect", "--keep")
-	dir, _, _ := strings.Cut(c.db, "/spaces/")
-	accounts, err := sql.Open("sqlite", "file:"+dir+"/server.db")
+	if err := os.Remove(filepath.Join(filepath.Dir(cloudDir().DB()), "before.json")); err != nil { // 앞의 연결을 모르는 컴퓨터
+		t.Fatal(err)
+	}
+	there, err := memory.Open(c.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := accounts.Exec(`UPDATE devices SET revoked_at=0`); err != nil { // 끊겼다는 것을 서버가 듣지 못했다
+	if _, err := there.Update(memory.UpdateInput{ID: id, Tags: &[]string{"웹에서"}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
 		t.Fatal(err)
 	}
-	accounts.Close()
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
 	runOK(t, "", "connect", c.url, "--code", c.code(t))
 	runOK(t, "", "cloud", "add", "--all")
 	if got := pushed(t); got.Stayed[id] != cloud.PushElsewhere {
@@ -687,8 +691,35 @@ func TestCloudPush_이어진_다른_연결의_폴더_기억은_가져오지_않�
 	if now := c.memories(t)[0].Project; now != before {
 		t.Errorf("%s, 전에는 %s", now, before)
 	}
-	if out := runOK(t, "", "cloud", "status"); strings.Contains(out, "other contents") || !strings.Contains(out, "folder of another connection") {
+	if out := runOK(t, "", "search", "이 폴더의 이야기"); !strings.Contains(out, "이 폴더의 이야기") {
+		t.Errorf("보이지 않는다: %s", out)
+	}
+	if out := runOK(t, "", "cloud", "status"); strings.Contains(out, "other contents") || strings.Contains(out, "orbit-mem remove") || !strings.Contains(out, "folder of another connection") {
 		t.Errorf("%s", out)
+	}
+}
+
+// 다시 이은 컴퓨터가 옮기는 옛 기억은 그사이 같은 주제로 저장한 새 기억을 이기지 못한다.
+func TestCloudPush_다시_이어도_옛_폴더_기억이_새것을_대체하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, _ := ai(t)
+	in := func(body string) mcpserver.SaveIn {
+		out := fact("배포는 "+body, "product:?")
+		out.Kind, out.Topic, out.Source = memory.KindRule, "배포 시각", mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: body}
+		return out
+	}
+	old := mustSave(t, tl, in("오전")).Memory.ID
+	runOK(t, "", "cloud", "add", "--all")
+	pushed(t)
+	runOK(t, "", "disconnect", "--keep")
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--all")
+	now := mustSave(t, tl, in("오후")).Memory.ID
+	pushed(t)
+	for _, m := range c.memories(t) {
+		if want := map[string]string{old: memory.StateSuperseded, now: memory.StateCurrent}[m.ID]; m.State != want {
+			t.Errorf("%s: %s, 바라는 것 %s", m.Title, m.State, want)
+		}
 	}
 }
 
