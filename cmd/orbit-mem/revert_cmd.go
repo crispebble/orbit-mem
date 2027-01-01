@@ -146,7 +146,8 @@ func cmdHistory(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	from := s // 이 기억의 판이 있는 곳
+	from := s           // 이 기억의 판이 있는 곳
+	var unsent []string // 서버에 아직 없는 변경
 	if replica, end := t.Space(); replica != nil {
 		defer end()
 		theirs, err := replica.Ledger(memory.LedgerFilter{})
@@ -154,6 +155,11 @@ func cmdHistory(a *app, args []string) error {
 			return err
 		}
 		lines = append(lines, theirs...)
+		for _, e := range theirs {
+			if replica.Unsent(e.ID) {
+				unsent = append(unsent, e.ID)
+			}
+		}
 		slices.SortStableFunc(lines, func(a, b memory.LedgerEntry) int { return cmp.Compare(b.At, a.At) })
 		if *session == "" {
 			if _, err := s.Get(pos[0]); errors.Is(err, memory.ErrNotFound) {
@@ -176,7 +182,11 @@ func cmdHistory(a *app, args []string) error {
 		}
 	}
 	if a.wantJSON(*asJSON) {
-		return a.json(map[string]any{"versions": versions, "changes": changes})
+		out := map[string]any{"versions": versions, "changes": changes}
+		if len(unsent) > 0 {
+			out["unsent"] = unsent
+		}
+		return a.json(out)
 	}
 	if len(versions)+len(changes) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.history.none"))
@@ -193,6 +203,9 @@ func cmdHistory(a *app, args []string) error {
 		rev := ""
 		if e.RevertedBy != "" {
 			rev = " · " + i18n.T("cli.history.reverted_by", e.RevertedBy)
+		}
+		if slices.Contains(unsent, e.ID) {
+			rev += " · " + i18n.T("cli.unsent_mark")
 		}
 		fmt.Fprintln(a.stdout, i18n.T("cli.history.change", e.ID, time.UnixMilli(e.At).Format("2006-01-02 15:04"), e.ProposalKind, by, rev))
 	}

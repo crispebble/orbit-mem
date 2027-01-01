@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -54,6 +55,9 @@ const (
 	MetaEarly = "early"   // split flags that bring the next cleanup forward
 
 	metaReached = "reached_at" // 받기가 마지막으로 끝까지 된 때: 서버가 살아 있었다
+	// metaSalt is mixed into the names of places (placeKey): a title cannot be looked up in a table made in advance. It does
+	// not change while the file lasts, as lines are compared to each other by it.
+	metaSalt = "salt"
 )
 
 // The bounds of what may wait.
@@ -172,6 +176,13 @@ type Replay struct {
 // have the kinds of memory.LateNote.
 const NoticeRefused = "refused"
 
+// NoticeDropped is the kind of the notice of writes that were thrown away unsent, as their memory was deleted for good
+// elsewhere; its Args are {"count": n}.
+const NoticeDropped = "dropped"
+
+// noticeForgotten is the kind of memory.LateNote for a write to a memory that was deleted for good.
+const noticeForgotten = "forgotten"
+
 // noticeOf is Notice.Args: ids alone, never a title or a text.
 type noticeOf struct {
 	Seq    int64  `json:"seq,omitempty"`    // the line refused
@@ -198,6 +209,8 @@ type WaitingList struct {
 	// Now tells the time of everything the list stamps and ages.
 	Now func() time.Time
 	db  *sql.DB
+	// takesWrites, when set, is asked inside the transaction of Add whether a write of a connection may still be added.
+	takesWrites func(device string) error
 }
 
 // WaitingDB is the file of the list of writes to send.
@@ -276,6 +289,11 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 		// 찾기와 넣기 사이에 다른 프로세스가 같은 키를 넣었을 수 있어 같은 트랜잭션에서 다시 본다.
 		if out, err = w.takes(tx, q); err != nil || out.Existing {
 			return err
+		}
+		if w.takesWrites != nil {
+			if err := w.takesWrites(q.Device); err != nil {
+				return err
+			}
 		}
 		seen, mine := column(q.Seen), column(q.Mine)
 		res, err := tx.Exec(`INSERT INTO writes (subject, op, memory, device, kind, request, person, made_at, at_epoch, at_seq, seen, mine,
@@ -835,16 +853,24 @@ func (w *WaitingList) keyed(q querier, device, hash string) (Queued, bool, error
 // a supersede, whose words are the new memory's. The answer and why of a line that names id are emptied, a done one is ended, and notices that name
 // id are deleted.
 //
+// The names of the places that only that memory held (placeKey) are taken out of every line too; had are what the caller
+// knows the memory held, beside what the lines say of it.
+//
 // gone are the numbers of the lines that went before they were sent, and refused those of the waiting lines refused with
 // them, for ErrMakerGone: what they deal with was to be made by one that went. ErrStripBusy says that another process holds
 // the file and text may be left in it: call again until it does not. The numbers may come with it, and are not given again.
-func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
+func (w *WaitingList) Strip(id string, had ...memory.Content) (gone, refused []int64, err error) {
+	salt, err := w.salt()
+	if err != nil {
+		return nil, nil, err
+	}
 	err = w.write(func(tx *sql.Tx) error {
 		gone, refused = nil, nil
 		all, err := lines(tx, ``)
 		if err != nil {
 			return err
 		}
+		places := placesOnlyOf(salt, id, all, had)
 		var unsent []Queued // 없앤, 아직 보내지 않은 줄
 		for _, q := range all {
 			_, seen := q.Seen[id]
@@ -888,7 +914,8 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0`, id); err != nil {
+		// 「지운 기억이라 적지 않았다」는 알림은 id만 담고, 사람은 그것으로 버려진 것을 안다.
+		if _, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0 AND kind<>?`, id, noticeForgotten); err != nil {
 			return err
 		}
 		// 그 기억을 모르는 줄도, 돌리고 있는 결과에는 지운 글이 들어 있을 수 있다.
@@ -904,6 +931,9 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 			}
 			refused = append(refused, with...)
 		}
+		if err := dropPlaces(tx, places); err != nil {
+			return err
+		}
 		_, err = bump(tx)
 		return err
 	})
@@ -916,6 +946,104 @@ func (w *WaitingList) Strip(id string) (gone, refused []int64, err error) {
 		err = ErrStripBusy
 	}
 	return gone, refused, err
+}
+
+// placesOnlyOf are the names of the places that the memory id held, by what lines and had say of it, and that no other
+// memory of lines held.
+func placesOnlyOf(salt, id string, lines []Queued, had []memory.Content) (only []string) {
+	of := func(c memory.Content) []string {
+		return placesOf(salt, memory.Memory{Kind: c.Kind, Scope: c.Scope, Project: c.Project, Title: c.Title, Topic: c.Topic}, true).keys
+	}
+	var theirs []string
+	mine := slices.Clone(had)
+	for _, q := range lines {
+		for other, basis := range q.Seen {
+			if other == id {
+				mine = append(mine, basis.Content)
+			} else {
+				theirs = append(theirs, of(basis.Content)...)
+			}
+		}
+		for other, c := range q.Mine {
+			if other == id {
+				mine = append(mine, c)
+			} else {
+				theirs = append(theirs, of(c)...)
+			}
+		}
+	}
+	for _, c := range mine {
+		for _, key := range of(c) {
+			if !slices.Contains(theirs, key) && !slices.Contains(only, key) {
+				only = append(only, key)
+			}
+		}
+	}
+	return only
+}
+
+func dropPlaces(tx *sql.Tx, places []string) error {
+	if len(places) == 0 {
+		return nil
+	}
+	all, err := lines(tx, `WHERE touches IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, q := range all {
+		kept := slices.DeleteFunc(slices.Clone(q.Touches), func(p string) bool { return slices.Contains(places, p) })
+		if len(kept) == len(q.Touches) {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE writes SET touches=? WHERE seq=?`, column(kept), q.Seq); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// salt is the value of metaSalt, made at the first call.
+func (w *WaitingList) salt() (string, error) {
+	salt, err := w.Meta(metaSalt)
+	if err != nil || salt != "" {
+		return salt, err
+	}
+	// 동시에 만들어도 먼저 적은 것이 남고 모두 그것을 읽는다.
+	if _, err := w.db.Exec(`INSERT INTO meta (key, value) VALUES (?, lower(hex(randomblob(16)))) ON CONFLICT(key) DO NOTHING`, metaSalt); err != nil {
+		return "", err
+	}
+	return w.Meta(metaSalt)
+}
+
+// settledCount is Count taken in a write transaction: after every Add under way has ended.
+func (w *WaitingList) settledCount(device string) (c Counts, err error) {
+	err = w.write(func(tx *sql.Tx) error {
+		return tx.QueryRow(countSQL, StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
+	})
+	return c, err
+}
+
+// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on.
+func (w *WaitingList) empty() error {
+	err := w.write(func(tx *sql.Tx) error {
+		for _, q := range []string{`DELETE FROM writes`, `DELETE FROM notices`} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?)`, revKey, metaSalt); err != nil {
+			return err
+		}
+		_, err := bump(tx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := w.compact(); err != nil && !errors.Is(err, ErrStripBusy) && !sqlitedb.IsBusy(err) {
+		return err
+	}
+	return nil
 }
 
 // 파일을 다시 쓰고 -wal을 비운다: secure_delete가 지운 자리를 덮어도 -wal에는 앞의 쪽이 남는다.
@@ -1021,35 +1149,40 @@ func (w *WaitingList) AddNotice(kind string, args json.RawMessage) error {
 	return err
 }
 
-// TakeNotices gives what has not been told, oldest first, and marks it told: each notice is given to one caller, once.
-func (w *WaitingList) TakeNotices() (out []Notice, err error) {
-	err = w.write(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id, kind, args, at FROM notices WHERE told_at IS NULL ORDER BY id`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var n Notice
-			var args sql.NullString
-			if err := rows.Scan(&n.ID, &n.Kind, &args, &n.At); err != nil {
-				return err
-			}
-			if args.Valid {
-				n.Args = json.RawMessage(args.String)
-			}
-			out = append(out, n)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE notices SET told_at=? WHERE told_at IS NULL`, w.now())
-		return err
-	})
+// Untold gives what has not been told, oldest first. It marks nothing (MarkTold).
+func (w *WaitingList) Untold() (out []Notice, err error) {
+	rows, err := w.db.Query(`SELECT id, kind, args, at FROM notices WHERE told_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		var n Notice
+		var args sql.NullString
+		if err := rows.Scan(&n.ID, &n.Kind, &args, &n.At); err != nil {
+			return nil, err
+		}
+		if args.Valid {
+			n.Args = json.RawMessage(args.String)
+		}
+		out = append(out, n)
+	}
+	return out, errors.Join(rows.Err(), rows.Close())
+}
+
+// MarkTold marks the notices ids told.
+func (w *WaitingList) MarkTold(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return w.write(func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE notices SET told_at=? WHERE id=? AND told_at IS NULL`, w.now(), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Rev grows whenever the writes to run over the replica, or what they rest on, change. What a send only records about a
@@ -1094,11 +1227,12 @@ func setMeta(q querier, key, value string) error {
 
 // Count counts the lines of the connection device that are not on the server.
 func (w *WaitingList) Count(device string) (c Counts, err error) {
-	err = w.db.QueryRow(`SELECT count(*) FILTER (WHERE state=?1), count(*) FILTER (WHERE state=?2),
-		ifnull(min(made_at) FILTER (WHERE state=?1),0) FROM writes WHERE device=?3`,
-		StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
+	err = w.db.QueryRow(countSQL, StateWaiting, StateRefused, device).Scan(&c.Waiting, &c.Refused, &c.Oldest)
 	return c, err
 }
+
+const countSQL = `SELECT count(*) FILTER (WHERE state=?1), count(*) FILTER (WHERE state=?2),
+	ifnull(min(made_at) FILTER (WHERE state=?1),0) FROM writes WHERE device=?3`
 
 // has says whether the connection device has a line in one of states.
 func (w *WaitingList) has(device string, states ...string) (some bool, err error) {
@@ -1257,4 +1391,285 @@ func parse(col sql.NullString, v any) error {
 		return nil
 	}
 	return json.Unmarshal([]byte(col.String), v)
+}
+
+// Unsent is one write that the server does not have, as a person is told about it.
+type Unsent struct {
+	Number int64  `json:"number"`
+	At     int64  `json:"at"`     // when it was written (Unix ms)
+	Action string `json:"action"` // save, edit, remove, restore, pin, unpin, reviewed, link, revert or learn
+	Memory string `json:"memory,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Body   string `json:"body,omitempty"`
+	// Refused says that the server turned it down, for Why; otherwise it waits to be sent.
+	Refused bool   `json:"refused"`
+	Why     string `json:"why,omitempty"`
+}
+
+// UnsentWrites are the writes of this connection that wait or were turned down, in the order they were written.
+func (d Dir) UnsentWrites() ([]Unsent, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return nil, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	lines, err := w.List(a.Device, StateWaiting, StateRefused)
+	if err != nil {
+		return nil, err
+	}
+	st, info, err := d.OpenView()
+	if err == nil {
+		defer st.Close()
+		if info.State != memory.SchemaOK {
+			st = nil
+		}
+	} else {
+		st = nil // 제목을 읽을 곳이 없다: 줄에 있는 것만 보인다
+	}
+	var out []Unsent
+	for _, q := range lines {
+		title, body := textOf(q)
+		u := Unsent{Number: q.Seq, At: q.MadeAt, Action: actionOf(q), Memory: cmp.Or(q.Subject, q.Memory), Title: title, Body: body,
+			Refused: q.State == StateRefused, Why: q.Why}
+		if u.Title == "" {
+			u.Title = q.Seen[u.Memory].Content.Title
+		}
+		if u.Title == "" && st != nil && u.Memory != "" {
+			if m, err := st.Get(u.Memory); err == nil {
+				u.Title = m.Title
+			}
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// actionOf is the Unsent.Action of a line.
+func actionOf(q Queued) string {
+	if q.Kind == KindLearn {
+		return "learn"
+	}
+	var call struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(q.Request, &call)
+	switch call.Name {
+	case "memory_save":
+		return "save"
+	case "memory_revert":
+		return "revert"
+	}
+	switch action := updateOf(q).Action; action {
+	case "":
+		return "edit"
+	default:
+		return action
+	}
+}
+
+// RetryRefused has the refused writes of this connection wait to be sent again. retried are those that do, stays those the
+// server cannot be asked about again.
+func (d Dir) RetryRefused() (retried, stays []Unsent, err error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return nil, nil, err
+	}
+	before, err := d.UnsentWrites()
+	if err != nil {
+		return nil, nil, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer w.Close()
+	if _, err := w.Retry(a.Device); err != nil {
+		return nil, nil, err
+	}
+	now, err := w.List(a.Device, StateRefused)
+	if err != nil {
+		return nil, nil, err
+	}
+	refused := map[int64]bool{}
+	for _, q := range now {
+		refused[q.Seq] = true
+	}
+	for _, u := range before {
+		switch {
+		case !u.Refused:
+		case refused[u.Number]:
+			stays = append(stays, u)
+		default:
+			retried = append(retried, u)
+		}
+	}
+	return retried, stays, nil
+}
+
+// Reach is how the writes of this connection stand with the server.
+type Reach struct {
+	// Away says that the server was last found out of reach, LastReached when it last answered (Unix ms, 0 never).
+	Away        bool
+	LastReached int64
+	Counts      Counts
+	// NoWrites says that the server gives its memories but does not know how to take writes: it has not been upgraded.
+	NoWrites bool
+}
+
+// Reached reads how the writes of this connection stand.
+func (d Dir) Reached() (Reach, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok {
+		return Reach{}, err
+	}
+	st := d.State()
+	out := Reach{LastReached: st.OK}
+	if !exists(d.WaitingDB()) {
+		return out, nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return out, err
+	}
+	defer w.Close()
+	away, err := w.time(MetaAway)
+	if err != nil {
+		return out, err
+	}
+	out.Away = away != 0
+	for _, key := range []string{metaReached, metaTaken} {
+		at, err := w.time(key)
+		if err != nil {
+			return out, err
+		}
+		out.LastReached = max(out.LastReached, at)
+	}
+	if out.Counts, err = w.Count(a.Device); err != nil {
+		return out, err
+	}
+	lines, err := w.List(a.Device, StateWaiting)
+	if err != nil {
+		return out, err
+	}
+	for _, q := range lines { // 받기는 되는데 쓰기의 길만 다른 것이 답한다
+		if st.Error == "" && st.OK > 0 && q.Why == ErrNotServer.Error() {
+			out.NoWrites = true
+		}
+	}
+	return out, nil
+}
+
+// Told is what a session's start says about writes that are not on the server.
+type Told struct {
+	Refused []Unsent // turned down and not told yet
+	// Waiting are the writes made more than the given time ago that still wait, Oldest the time of the first of them.
+	Waiting int
+	Oldest  int64
+	// Dropped is how many writes were thrown away unsent because their memory was deleted for good elsewhere.
+	Dropped int
+	// Notes are what writes that were sent could not do as asked.
+	Notes []memory.LateNote
+	// The notices behind what is told here, for MarkTold: of each line of Refused by its Number, of Dropped, and of the
+	// Notes by their kind.
+	RefusedNotices map[int64]int64
+	DroppedNotices []int64
+	NoteNotices    map[string][]int64
+}
+
+// Tell gives what has not been told. The caller marks what it has said (MarkTold); what there is nothing to say of is
+// marked here. Waiting writes are not marked: they are told as long as they wait. It makes no file.
+func (d Dir) Tell(older time.Duration) (Told, error) {
+	_, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return Told{}, err
+	}
+	writes, err := d.UnsentWrites()
+	if err != nil {
+		return Told{}, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return Told{}, err
+	}
+	defer w.Close()
+	out := Told{RefusedNotices: map[int64]int64{}, NoteNotices: map[string][]int64{}}
+	limit := w.Now().Add(-older).UnixMilli()
+	refused := map[int64]Unsent{}
+	for _, u := range writes {
+		if u.Refused {
+			refused[u.Number] = u
+		} else if u.At <= limit {
+			if out.Waiting++; out.Oldest == 0 || u.At < out.Oldest {
+				out.Oldest = u.At
+			}
+		}
+	}
+	notices, err := w.Untold()
+	if err != nil {
+		return out, err
+	}
+	var nothing []int64
+	for _, n := range notices {
+		var args struct {
+			Seq    int64  `json:"seq"`
+			Memory string `json:"memory"`
+			Count  int    `json:"count"`
+		}
+		if json.Unmarshal(n.Args, &args) != nil {
+			nothing = append(nothing, n.ID)
+			continue
+		}
+		switch n.Kind {
+		case NoticeRefused:
+			if u, still := refused[args.Seq]; still {
+				out.Refused, out.RefusedNotices[u.Number] = append(out.Refused, u), n.ID
+			} else {
+				nothing = append(nothing, n.ID)
+			}
+		case NoticeDropped:
+			out.Dropped, out.DroppedNotices = out.Dropped+args.Count, append(out.DroppedNotices, n.ID)
+		case noticeForgotten:
+			out.Dropped, out.DroppedNotices = out.Dropped+1, append(out.DroppedNotices, n.ID)
+		default:
+			out.Notes = append(out.Notes, memory.LateNote{Kind: n.Kind, Memory: args.Memory})
+			out.NoteNotices[n.Kind] = append(out.NoteNotices[n.Kind], n.ID)
+		}
+	}
+	return out, w.MarkTold(nothing)
+}
+
+// MarkTold marks the notices ids of Tell told.
+func (d Dir) MarkTold(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.MarkTold(ids)
+}
+
+// CopyList copies the list of writes into the file to, which only the person can read. false when there is no list.
+func (d Dir) CopyList(to string) (bool, error) {
+	if !exists(d.WaitingDB()) {
+		return false, nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return false, err
+	}
+	defer w.Close()
+	next := to + ".tmp"
+	removeDB(next)
+	if err := copyDB(w.db, next); err != nil {
+		removeDB(next)
+		return false, err
+	}
+	return true, os.Rename(next, to)
 }

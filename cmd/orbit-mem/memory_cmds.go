@@ -210,16 +210,23 @@ func cmdHook(a *app, args []string) error {
 	if ev == hooks.SessionStart { // 새 판 확인은 세션 시작마다(resume 포함), 유지보수(사본·정리)보다 먼저 띄운다
 		check = startUpdateCheck(cfg)
 	}
+	var told func(text string) // 클라우드 안내 줄이 나간 글에 있는지 본다
 	hooks.Runner{
 		Service: hostServiceWith(func() (config.Config, error) { return cfg, nil }, launcherHuman),
-		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion)},
+		Options: host.Options{At: at, CleanupAgent: cleanupAgentAllowed(*hostName, *pluginVersion), SessionTold: func(text string) {
+			if told != nil {
+				told(text)
+			}
+		}},
 		// 세션 묶음의 판·새 판·확장팩 안내 줄. 묶음을 새로 만들 때만
 		// 불리고 묶음과 함께 저장된다(설계 보완 T-20). 재개는 묶음 안 기억이 현재 값이 아니게 됐을 때만 다시 만든다.
 		Notes: func(ev hooks.Event, plan hooks.Plan) []string {
 			if ev != hooks.SessionStart {
 				return nil
 			}
-			return []string{versionNote(*pluginVersion), updateNote(check), packNote(cfg), cloudNote()}
+			note, mark := cloudNote()
+			told = mark
+			return []string{versionNote(*pluginVersion), updateNote(check), packNote(cfg), note}
 		},
 		Failed: func(op string, e *host.Error) {
 			if e.Code == host.CodeTimeout && !timedOut {

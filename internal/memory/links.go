@@ -371,6 +371,9 @@ func (s *Store) linked(x, y string) (bool, error) {
 	return n > 0, err
 }
 
+// LinkByID reads a link, live or removed; ErrNotFound when there is none.
+func (s *Store) LinkByID(id string) (Link, error) { return s.linkByID(id) }
+
 // linkByID reads a link, live or removed.
 func (s *Store) linkByID(id string) (Link, error) {
 	l, err := scanLink(s.db.QueryRow(`SELECT `+linkCols+` FROM memory_links WHERE id=?`, id))

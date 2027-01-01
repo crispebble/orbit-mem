@@ -511,6 +511,9 @@ func (c *call) context() (any, *Error) {
 	c.locate()
 	c.openCloud()
 	inj := inject.SessionBundles(c.store, c.cloud, c.cloudAway, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
+	if c.opts.SessionTold != nil {
+		c.opts.SessionTold(inj.Text)
+	}
 	c.shown(memory.EventInjectSessionStart, inj)
 	c.activity(memory.ActivityStart, "")
 	if u := c.svc.setup.Upkeep; u != nil {

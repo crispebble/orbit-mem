@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -171,6 +172,7 @@ type sender struct {
 	now   func() time.Time
 	pause func(stop)
 	until time.Time // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
+	hold  []string  // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
 }
 
 var newSender = func(d Dir) sender { return sender{Dir: d, now: time.Now, pause: func(stop) {}} }
@@ -179,6 +181,7 @@ func (s sender) open() (*WaitingList, error) {
 	w, err := s.OpenWaiting()
 	if err == nil {
 		w.Now = s.now
+		w.takesWrites = s.takesWrites
 	}
 	return w, err
 }
@@ -206,6 +209,26 @@ const (
 	gone               // the line does not wait any more: its caller took it back, or its memory was deleted
 )
 
+// holding is the waiting lines that deal with any of the memories s.hold.
+func (s sender) holding(w *WaitingList, device string) (held []int64, err error) {
+	if len(s.hold) == 0 {
+		return nil, nil
+	}
+	lines, err := w.List(device, StateWaiting)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range lines {
+		if slices.ContainsFunc(s.hold, func(id string) bool {
+			_, mine := q.Mine[id]
+			return mine || q.Subject == id || q.Memory == id || slices.Contains(q.Touches, id) || bytes.Contains(q.Request, []byte(id))
+		}) {
+			held = append(held, q.Seq)
+		}
+	}
+	return held, nil
+}
+
 // drain sends the lines of the connection device, with me only the one of me and those before it. The caller holds the
 // lock. The error is one of the list itself.
 func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *own) (did Drained, err error) {
@@ -216,7 +239,10 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	if err := s.fillAll(ctx, w, device, me); err != nil {
 		return did, err
 	}
-	var held []int64    // 이번에 이미 해 본 줄
+	held, err := s.holding(w, device) // 이번에 이미 해 본 줄과 보내지 않을 줄
+	if err != nil {
+		return did, err
+	}
 	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
 	var why error       // 마지막 실패의 까닭
 	answered, streak, stayed := false, 0, 0
@@ -371,6 +397,9 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	}
 	if mine != nil {
 		mine.last = err
+	}
+	if _, never := errors.AsType[notConnected](err); never { // 서버가 받지 못한 것이 분명하다: 답을 못 받은 줄로 남기지 않는다
+		return halt, err, w.NotDone(q, "", false) // 까닭을 적지 않는다: 서버가 한 말이 아니다(heard)
 	}
 	return halt, err, w.Tried(q.Seq, err.Error(), q.FailingSince != 0)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,15 +61,121 @@ func startCloudSync() {
 	}
 }
 
+// The bounds of what a session's start says of writes that are not on the server.
+const (
+	noteUnsentAfter = 10 * time.Minute // 방금 쓴 것은 곧 나간다
+	noteRefusedMax  = 3
+)
+
 // cloudNote are the lines of a session's start about the connection: what needs the person, and that the connection is read
-// only, which the AI must know before it saves. "" otherwise.
-func cloudNote() string {
+// only, which the AI must know before it saves. "" otherwise. The lines are dropped from the end when there is no room, so
+// the refused writes come first, then those that wait. told is given the text that went out: it marks the notices whose
+// line is in it.
+func cloudNote() (note string, told func(text string)) {
 	d := cloudDir()
-	problem := cloudProblem(d.State())
-	if d.State().Error == cloud.ProblemUnauthorized || !d.ReadOnly() { // 거절된 연결의 권한은 말할 것이 없다
-		return problem
+	news, err := d.Tell(noteUnsentAfter)
+	if err != nil {
+		news = cloud.Told{} // 알림을 못 읽어도 세션 시작은 된다
 	}
-	return strings.TrimPrefix(problem+"\n"+i18n.T("cli.cloud.note.read_only"), "\n")
+	var lines []string
+	of := map[string][]int64{} // 줄이 말하는 알림
+	say := func(line string, notices ...int64) {
+		lines = append(lines, line)
+		of[line] = append(of[line], notices...)
+	}
+	for i, u := range news.Refused {
+		if i == noteRefusedMax {
+			var rest []int64
+			for _, u := range news.Refused[i:] {
+				rest = append(rest, news.RefusedNotices[u.Number])
+			}
+			say(i18n.T("cli.cloud.note.refused_more", len(rest)), rest...)
+			break
+		}
+		say(i18n.T("cli.cloud.note.refused", titled(u.Title), oneLine(u.Why, 60), u.Number), news.RefusedNotices[u.Number])
+	}
+	if news.Waiting > 0 {
+		lines = append(lines, i18n.T("cli.cloud.note.waiting", news.Waiting, clockOf(news.Oldest)))
+	}
+	if problem := cloudProblem(d.State()); problem != "" {
+		lines = append(lines, problem)
+	}
+	if d.State().Error != cloud.ProblemUnauthorized && d.ReadOnly() { // 거절된 연결의 권한은 말할 것이 없다
+		lines = append(lines, i18n.T("cli.cloud.note.read_only"))
+	}
+	if news.Dropped > 0 {
+		say(i18n.T("cli.cloud.note.dropped", news.Dropped), news.DroppedNotices...)
+	}
+	for _, n := range lateNotes(news.Notes) {
+		say(n.line, news.NoteNotices[n.kind]...)
+	}
+	return strings.Join(lines, "\n"), func(text string) {
+		var said []int64
+		for line, notices := range of {
+			if strings.Contains(text, line) {
+				said = append(said, notices...)
+			}
+		}
+		_ = d.MarkTold(said) // 못 적으면 다음에 다시 말한다
+	}
+}
+
+// andLeft is what is left after a send, as it follows the number sent: "" when nothing is.
+func andLeft(left cloud.Counts) string {
+	if words := left.Words(); words != "" {
+		return ", " + words
+	}
+	return ""
+}
+
+// titled is a title as the lines of the notes and lists show it, "" for none.
+func titled(title string) string {
+	if title == "" {
+		return ""
+	}
+	return "「" + oneLine(title, 40) + "」"
+}
+
+// lateNotes says what writes that were sent could not do as asked, one line a kind.
+func lateNotes(notes []memory.LateNote) (lines []struct{ kind, line string }) {
+	if len(notes) == 0 {
+		return nil
+	}
+	views := []*memory.Store{}
+	if s, info, err := cloudDir().OpenView(); err == nil {
+		defer s.Close()
+		if info.State == memory.SchemaOK {
+			views = append(views, s)
+		}
+	}
+	byKind := map[string][]string{}
+	var kinds []string
+	for _, n := range notes {
+		if byKind[n.Kind] == nil {
+			kinds = append(kinds, n.Kind)
+			byKind[n.Kind] = []string{}
+		}
+		for _, s := range views {
+			if m, err := s.Get(n.Memory); err == nil {
+				byKind[n.Kind] = append(byKind[n.Kind], titled(m.Title))
+			}
+		}
+	}
+	for _, kind := range kinds {
+		titles, line := strings.Join(byKind[kind], " "), ""
+		switch kind {
+		case memory.PinReasonCoreFull:
+			line = i18n.T("cli.cloud.note.core_full", titles)
+		case "kept_removed":
+			line = i18n.T("cli.cloud.note.kept_removed", titles)
+		case "kept_said":
+			line = i18n.T("cli.cloud.note.kept_said", titles)
+		}
+		if line != "" {
+			lines = append(lines, struct{ kind, line string }{kind, strings.TrimSpace(line)})
+		}
+	}
+	return lines
 }
 
 // cloudProblem is the line of what the last sync needs the person for: "" when nothing.
@@ -101,7 +210,7 @@ func cmdConnect(a *app, args []string) error {
 	if old, ok, err := d.Account(); err != nil {
 		return err
 	} else if ok {
-		return i18n.Errorf("cli.cloud.err.connected", old.URL)
+		return unsentKept(d, i18n.Errorf("cli.cloud.err.connected", old.URL))
 	}
 	keys := newTyped(a.stdin)
 	defer keys.close()
@@ -312,7 +421,7 @@ func (a *app) cloudSync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
 	d := cloudDir()
-	_, listed := d.Drain(ctx, 0) // 보내기가 먼저다: 받기가 보낸 것까지 가져온다. 다른 프로세스가 보내고 있으면 맡긴다
+	drained, listed := d.Drain(ctx, 0) // 보내기가 먼저다: 받기가 보낸 것까지 가져온다. 다른 프로세스가 보내고 있으면 맡긴다
 	if errors.Is(listed, cloud.ErrBusy) {
 		listed = nil
 	}
@@ -320,23 +429,30 @@ func (a *app) cloudSync(ctx context.Context) error {
 	if errors.Is(err, cloud.ErrBusy) {
 		return i18n.Errorf("cli.cloud.err.busy")
 	}
-	if err := errors.Join(err, listed); err != nil {
+	// 받기가 실패해도 보낸 것과 남은 것은 말한다.
+	left, lerr := d.Unsent()
+	if drained.Sent+left.Waiting+left.Refused > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.sent", drained.Sent, andLeft(left)))
+	}
+	if err := errors.Join(err, listed, lerr); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.synced", did.Changes))
 	return nil
 }
 
-// cmdDisconnect ends the connection: the token at the server, and the connection and the replica here.
+// cmdDisconnect ends the connection: the token at the server, and the connection and the replica here. Writes that the
+// server does not have stop it, unless they are kept (--keep) or thrown away (--drop --unsent).
 func cmdDisconnect(a *app, args []string) error {
 	fs := a.flags("disconnect")
 	keep := fs.Bool("keep", false, i18n.T("flag.disconnect.keep"))
 	drop := fs.Bool("drop", false, i18n.T("flag.disconnect.drop"))
+	unsent := fs.Bool("unsent", false, i18n.T("flag.disconnect.unsent"))
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 0 || *keep && *drop {
+	if len(pos) != 0 || *keep && *drop || *unsent && !*drop {
 		return errUsage
 	}
 	d := cloudDir()
@@ -344,21 +460,35 @@ func cmdDisconnect(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !*keep && !*drop && stdinIsTerminal(a.stdin) {
-		fmt.Fprint(a.stdout, i18n.T("cli.cloud.ask_keep"))
-		*keep = saidYes(a.stdin)
+	if !*unsent { // 버리겠다고 하지 않았으면 먼저 보낸다. 못 보낸 것은 아래에서 센다
+		ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
+		_, _ = d.Drain(ctx, 0)
+		cancel()
 	}
-	if *keep { // 연결을 끊기 전에: 실패하면 아직 연결되어 있어 다시 할 수 있다
-		if err := a.cloudKeep(d); err != nil {
+	if !*keep && !*unsent {
+		left, err := d.Unsent()
+		if err != nil {
 			return err
 		}
+		if left.Waiting+left.Refused > 0 {
+			return &cloud.UnsentError{Counts: left}
+		}
+		if !*drop && stdinIsTerminal(a.stdin) {
+			fmt.Fprint(a.stdout, i18n.T("cli.cloud.ask_keep"))
+			*keep = saidYes(a.stdin)
+		}
+	}
+	if *keep { // 실패하면 아직 연결되어 있어 다시 할 수 있다
+		err = a.cloudKeep(d)
+	} else {
+		err = d.Leave(*unsent, nil)
+	}
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 	defer cancel()
-	rerr := acc.Client().Revoke(ctx, acc.Device)
-	if err := d.Disconnect(); err != nil {
-		return err
-	}
+	rerr := acc.Client().Revoke(ctx, acc.Device) // 끊은 다음이다: 끊지 못한 연결의 토큰은 살려 둔다
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.disconnected", acc.URL))
 	if errors.Is(rerr, cloud.ErrMisdirected) { // 끊은 뒤라 주소를 옮기라는 말은 뺀다
 		rerr = cloud.ErrMisdirected
@@ -367,6 +497,15 @@ func cmdDisconnect(a *app, args []string) error {
 		fmt.Fprintln(a.stderr, i18n.T("cli.cloud.token_left", acc.Device, rerr))
 	}
 	return nil
+}
+
+// unsentKept adds to err, a refusal to change the connection, how the writes not on the server can be kept or thrown away.
+func unsentKept(d cloud.Dir, err error) error {
+	left, lerr := d.Unsent()
+	if lerr != nil || left.Waiting+left.Refused == 0 {
+		return err
+	}
+	return fmt.Errorf("%w\n%s", err, i18n.T("cli.cloud.unsent_kept", left.Words()))
 }
 
 func connected(d cloud.Dir) (cloud.Account, error) {
@@ -383,7 +522,7 @@ func saidYes(in io.Reader) bool {
 	return ans == "y" || ans == "yes"
 }
 
-// cloudKeep copies the cloud's memories into this device's before the connection ends.
+// cloudKeep copies the cloud's memories, with the writes not on the server, into this device's and ends the connection.
 func (a *app) cloudKeep(d cloud.Dir) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 	defer cancel()
@@ -399,10 +538,135 @@ func (a *app) cloudKeep(d cloud.Dir) error {
 	if err != nil {
 		return err
 	}
-	got, err := d.Keep(s)
-	if err != nil {
+	var got cloud.Kept
+	err = d.Leave(false, func() (err error) {
+		if got, err = d.Keep(s); err != nil {
+			return err
+		}
+		// 목록이 없어지기 전에 적는다: 적지 못하면 끊지 않는다.
+		file, err := writeUnsent(got.Left, time.Now())
+		if err == nil {
+			a.tellKept(got, copied, file)
+		}
 		return err
+	})
+	return err
+}
+
+// unsentDir is where writeUnsent writes (tests change it).
+var unsentDir = func() string { return paths().Backups() }
+
+// writeUnsent writes what did not get into this computer's memories as a file for the person, over no other one, and
+// gives its path; "" when there is nothing.
+func writeUnsent(left []cloud.Left, now time.Time) (path string, err error) {
+	if len(left) == 0 {
+		return "", nil
 	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n", i18n.T("cli.cloud.left.head"))
+	for _, l := range left {
+		fmt.Fprintf(&b, "\n## %s\n\n- %s\n- %s\n", cmp.Or(oneLine(l.Title, 100), "-"),
+			i18n.T("cli.cloud.left.action", actionName(l.Action)), i18n.T("cli.cloud.left.at", clockOf(l.At)))
+		if l.Why != "" {
+			fmt.Fprintf(&b, "- %s\n", i18n.T("cli.cloud.left.why", oneLine(l.Why, 200)))
+		}
+		for _, w := range l.Wants {
+			fmt.Fprintf(&b, "- %s\n", wantText(l, w))
+		}
+		if l.Body != "" {
+			fmt.Fprintf(&b, "\n%s\n", l.Body)
+		}
+	}
+	dir := unsentDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	name := "unsent-" + now.Format("20060102-150405")
+	var f *os.File
+	for i := 1; ; i++ {
+		path = filepath.Join(dir, name+".md")
+		if i > 1 {
+			path = filepath.Join(dir, fmt.Sprintf("%s-%d.md", name, i))
+		}
+		if f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); !errors.Is(err, os.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(b.String())
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// wantText says one thing of a write that did not get into this computer's memories.
+func wantText(l cloud.Left, w cloud.Want) string {
+	value := cmp.Or(oneLine(w.Value, 200), "-")
+	mine, other := oneLine(l.Title, 100), oneLine(w.Title, 100)
+	switch w.What {
+	case "replacedBy":
+		return i18n.T("cli.cloud.want.replaced", mine, l.Memory, other, w.Memory)
+	case "link":
+		return i18n.T("cli.cloud.want.link", mine, l.Memory, other, w.Memory)
+	case "unlink":
+		return i18n.T("cli.cloud.want.unlink", mine, l.Memory, other, w.Memory)
+	case "title":
+		return i18n.T("cli.cloud.want.title", value)
+	case "state":
+		return i18n.T("cli.cloud.want.state", stateName(w.Value))
+	case "kind":
+		return i18n.T("cli.cloud.want.kind", kindName(w.Value))
+	case "place":
+		return i18n.T("cli.cloud.want.place", value)
+	case "topic":
+		return i18n.T("cli.cloud.want.topic", value)
+	case "retention":
+		return i18n.T("cli.cloud.want.retention", value)
+	case "pin":
+		return i18n.T("cli.cloud.want.pin")
+	case "unpin":
+		return i18n.T("cli.cloud.want.unpin")
+	case "reviewDays":
+		return i18n.T("cli.cloud.want.review_days", value)
+	case "reviewDue":
+		return i18n.T("cli.cloud.want.review_due", value)
+	case "expiresAt":
+		return i18n.T("cli.cloud.want.expires", value)
+	case "staleReason":
+		return i18n.T("cli.cloud.want.stale", value)
+	case "reviewed":
+		return i18n.T("cli.cloud.want.reviewed")
+	case "tag+":
+		return i18n.T("cli.cloud.want.tag_add", value)
+	case "tag-":
+		return i18n.T("cli.cloud.want.tag_remove", value)
+	case "alias+":
+		return i18n.T("cli.cloud.want.alias_add", value)
+	case "alias-":
+		return i18n.T("cli.cloud.want.alias_remove", value)
+	case "tool+":
+		return i18n.T("cli.cloud.want.tool_add", value)
+	case "tool-":
+		return i18n.T("cli.cloud.want.tool_remove", value)
+	case "tags":
+		return i18n.T("cli.cloud.want.tags", value)
+	case "aliases":
+		return i18n.T("cli.cloud.want.aliases", value)
+	case "tools":
+		return i18n.T("cli.cloud.want.tools", value)
+	case "revert":
+		return i18n.T("cli.cloud.want.revert")
+	case "otherText":
+		return i18n.T("cli.cloud.want.other_text", l.Memory)
+	}
+	return w.What + " " + value
+}
+
+func (a *app) tellKept(got cloud.Kept, copied, file string) {
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept", len(got.Kept), copied))
 	if len(got.Skipped) > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_skipped", strings.Join(got.Skipped, ", ")))
@@ -413,7 +677,12 @@ func (a *app) cloudKeep(d cloud.Dir) error {
 	if len(got.Unpinned) > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
 	}
-	return nil
+	if len(got.Left) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_left", len(got.Left), file))
+		for _, l := range got.Left {
+			fmt.Fprintf(a.stdout, "- %s %s\n", actionName(l.Action), titled(l.Title))
+		}
+	}
 }
 
 // cloudCopy opens the replica, brought up to date when the server answers.
@@ -454,6 +723,19 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	}
 	if err := mustWrite(ctx, d); err != nil {
 		return err
+	}
+	if !dry { // 기다리는 것을 먼저 보낸다: 옮기기는 서버의 것을 보고 이 기기에서 지운다
+		drained, err := d.Drain(ctx, cloudAskWait)
+		if err != nil {
+			return err
+		}
+		left, err := d.Unsent()
+		if err != nil {
+			return err
+		}
+		if left.Waiting > 0 {
+			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, cloud.ErrNotSent))
+		}
 	}
 	choice, err := d.Choice()
 	if err != nil {
@@ -551,6 +833,13 @@ type cloudStatus struct {
 	// of this device are of what was chosen: those saved while it could only read, or before the choice.
 	Access   string `json:"access,omitempty"`
 	Unpushed int    `json:"unpushed,omitempty"`
+	// The writes of this device that are not on the server (cloud.Reach), and the memories of the account with two texts.
+	Away        bool  `json:"away,omitempty"`
+	LastReached int64 `json:"lastReached,omitempty"`
+	Waiting     int   `json:"waiting,omitempty"`
+	Refused     int   `json:"refused,omitempty"`
+	Split       int   `json:"split,omitempty"`
+	NoWrites    bool  `json:"noWrites,omitempty"`
 }
 
 // choose adds to or takes from what new memories go to the server, and gives what is chosen then. With nothing named it
@@ -670,6 +959,8 @@ func cmdCloud(a *app, args []string) error {
 	switch what := strings.Join(pos[:min(2, len(pos))], " "); {
 	case *readOnly && what != "code":
 		return errUsage
+	case pos[0] == "waiting" && !*all && !*personal:
+		return a.cloudWaiting(ctx, d, pos[1:], *asJSON)
 	case pos[0] == "add" || pos[0] == "remove":
 		return a.cloudChoose(d, pos[0] == "add", *all, *personal, pos[1:], *asJSON)
 	case *all || *personal:
@@ -758,6 +1049,129 @@ func cmdCloud(a *app, args []string) error {
 	return errUsage
 }
 
+// cloudWaiting lists the writes of this device that are not on the server, shows one, or has the refused ones sent again.
+func (a *app) cloudWaiting(ctx context.Context, d cloud.Dir, args []string, asJSON bool) error {
+	if _, err := connected(d); err != nil {
+		return err
+	}
+	if len(args) > 1 {
+		return errUsage
+	}
+	if len(args) == 1 && args[0] == "retry" {
+		return a.cloudRetry(ctx, d, asJSON)
+	}
+	list, err := d.UnsentWrites()
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 {
+		n, err := strconv.ParseInt(args[0], 10, 64)
+		if err != nil {
+			return errUsage
+		}
+		i := slices.IndexFunc(list, func(u cloud.Unsent) bool { return u.Number == n })
+		if i < 0 {
+			return i18n.Errorf("cli.cloud.waiting.none_numbered", n)
+		}
+		if asJSON {
+			return a.json(list[i])
+		}
+		u := list[i]
+		fmt.Fprintln(a.stdout, unsentLine(u))
+		if u.Body != "" {
+			fmt.Fprintln(a.stdout, u.Body)
+		}
+		if u.Why != "" {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.why", u.Why))
+		}
+		return nil
+	}
+	if asJSON {
+		if list == nil {
+			list = []cloud.Unsent{}
+		}
+		return a.json(list)
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.empty"))
+	}
+	for _, u := range list {
+		fmt.Fprintln(a.stdout, unsentLine(u))
+	}
+	return nil
+}
+
+func unsentLine(u cloud.Unsent) string {
+	state := i18n.T("cli.cloud.waiting.state.waiting")
+	if u.Refused {
+		state = i18n.T("cli.cloud.waiting.state.refused")
+	}
+	return fmt.Sprintf("%d  %s  %s  %s %s", u.Number, clockOf(u.At), state, actionName(u.Action), titled(u.Title))
+}
+
+// actionName is what a person reads of cloud.Unsent.Action.
+func actionName(action string) string {
+	switch action {
+	case "save":
+		return i18n.T("cli.cloud.waiting.action.save")
+	case "edit":
+		return i18n.T("cli.cloud.waiting.action.edit")
+	case "remove":
+		return i18n.T("cli.cloud.waiting.action.remove")
+	case "restore":
+		return i18n.T("cli.cloud.waiting.action.restore")
+	case "pin":
+		return i18n.T("cli.cloud.waiting.action.pin")
+	case "unpin":
+		return i18n.T("cli.cloud.waiting.action.unpin")
+	case "reviewed":
+		return i18n.T("cli.cloud.waiting.action.reviewed")
+	case "link":
+		return i18n.T("cli.cloud.waiting.action.link")
+	case "revert":
+		return i18n.T("cli.cloud.waiting.action.revert")
+	case "learn":
+		return i18n.T("cli.cloud.waiting.action.learn")
+	case "copy":
+		return i18n.T("cli.cloud.left.copy")
+	}
+	return action
+}
+
+func (a *app) cloudRetry(ctx context.Context, d cloud.Dir, asJSON bool) error {
+	retried, stays, err := d.RetryRefused()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
+	defer cancel()
+	drained, err := d.Drain(ctx, cloudAskWait)
+	if err != nil {
+		return err
+	}
+	_, _ = d.Sync(ctx, cloudAskWait) // 보낸 것이 읽히게 한다. 못 받아도 보낸 결과는 말한다
+	left, err := d.Unsent()
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return a.json(map[string]any{"retried": retried, "stays": stays, "sent": drained.Sent, "waiting": left.Waiting, "refused": left.Refused})
+	}
+	if len(retried)+len(stays) == 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.nothing_refused"))
+	}
+	for _, u := range retried {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.retried", u.Number, titled(u.Title)))
+	}
+	for _, u := range stays {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.stays", u.Number, titled(u.Title)))
+	}
+	if len(retried) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.sent", drained.Sent, andLeft(left)))
+	}
+	return nil
+}
+
 // deviceColumns are the name of v and, as far as the server says them, what it is and what it may do.
 func deviceColumns(v cloud.Device) string {
 	out := v.Name
@@ -790,8 +1204,18 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	if out.Choice, err = d.Choice(); err != nil {
 		return err
 	}
+	reach, err := d.Reached()
+	if err != nil {
+		return err
+	}
+	out.Away, out.LastReached, out.NoWrites = reach.Away, reach.LastReached, reach.NoWrites
+	out.Waiting, out.Refused = reach.Counts.Waiting, reach.Counts.Refused
 	if s, info, err := d.OpenView(); err == nil {
 		if info.State == memory.SchemaOK {
+			if out.Split, err = s.SplitCount(); err != nil {
+				s.Close()
+				return err
+			}
 			list, err := s.List(memory.StateCurrent)
 			if err != nil {
 				s.Close()
@@ -852,6 +1276,22 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		fmt.Fprintln(a.stdout, i18n.Errorf("cloud.err.misdirected_how", cloud.ErrMisdirected, acc.URL))
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
+	}
+	if out.Away {
+		if out.LastReached == 0 {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.away_never"))
+		} else {
+			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.away", clockOf(out.LastReached)))
+		}
+	}
+	if out.Waiting+out.Refused > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unsent", cloud.Counts{Waiting: out.Waiting, Refused: out.Refused}.Words()))
+	}
+	if out.Split > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.split", out.Split))
+	}
+	if out.NoWrites {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.no_writes"))
 	}
 	return nil
 }

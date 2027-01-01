@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptrace"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // callWait is how long one call of a write tool takes at most, with what it waits for: the server, the locks, and running the
@@ -170,6 +173,9 @@ func (s sender) write(a Account, in mcpserver.Sending) (json.RawMessage, error) 
 		return nil, err
 	}
 	defer w.Close()
+	if err := s.takesWrites(a.Device); err != nil { // 넣을 때 다시 본다
+		return nil, err
+	}
 	if s.until.IsZero() {
 		s.until = time.Now().Add(callWait)
 	}
@@ -301,7 +307,11 @@ func (s sender) unrunLine(w *WaitingList, a Account, in mcpserver.Sending) (Queu
 	if err != nil {
 		return Queued{}, err
 	}
-	places, err := placesHeld(st, in, q)
+	salt, err := w.salt()
+	if err != nil {
+		return Queued{}, err
+	}
+	places, err := placesHeld(st, salt, in, q)
 	if err != nil {
 		return Queued{}, err
 	}
@@ -430,7 +440,7 @@ func (s sender) waitsForUnsent(w *WaitingList, q Queued) (bool, error) {
 func (s sender) unsent(w *WaitingList, q Queued) (json.RawMessage, error) {
 	seq, why := q.Seq, error(nil)
 	for range aheadTries {
-		if over, answer, err := s.read(w, seq); over || err != nil { // 그사이 다른 프로세스가 보냈다
+		if over, answer, err := s.read(w, q.Device, seq); over || err != nil { // 그사이 다른 프로세스가 보냈다
 			return answer, err
 		}
 		now, ok, err := w.Get(seq)
@@ -577,7 +587,7 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 	for {
 		var over bool
 		var answer json.RawMessage
-		look := func() (err error) { over, answer, err = s.read(w, q.Seq); return err }
+		look := func() (err error) { over, answer, err = s.read(w, a.Device, q.Seq); return err }
 		held, err := s.sending(0, func() error {
 			if err := look(); over || err != nil { // 잠금을 쥐었던 프로세스가 이 줄도 보냈다
 				return err
@@ -629,6 +639,9 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 // another process sent the line meanwhile and heard that the server does not write it, or that the connection a cannot, the
 // line is taken back and that is the error.
 func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why error) error {
+	if s.left(a.Device) {
+		return ErrListGone
+	}
 	now, ok, err := w.Get(q.Seq)
 	if err != nil {
 		return err
@@ -657,10 +670,18 @@ func (s sender) heard(a Account, q Queued) error {
 	return nil
 }
 
+// left says that the connection device is being ended or changed, or was: what its list held may have been moved.
+func (s sender) left(device string) bool {
+	a, ok, err := s.Account()
+	return err == nil && (!ok || a.Device != device) || !s.mayAdd()
+}
+
 // read gives what became of the line seq when it is over: another process sent it.
-func (s sender) read(w *WaitingList, seq int64) (over bool, answer json.RawMessage, err error) {
+func (s sender) read(w *WaitingList, device string, seq int64) (over bool, answer json.RawMessage, err error) {
 	q, ok, err := w.Get(seq)
 	switch {
+	case (err != nil || !ok) && s.left(device): // 연결을 끊으며 목록이 비었다
+		return true, nil, ErrListGone
 	case err != nil:
 		return true, nil, err
 	case !ok: // 그 기억을 완전히 지웠다
@@ -868,19 +889,335 @@ func request(in mcpserver.Sending) (json.RawMessage, error) {
 	return json.Marshal(req)
 }
 
-// Forget deletes memories of the space for good.
-func (d Dir) Forget(ids []string, reason, quote string) (cloudapi.ForgetOut, error) {
+// Forget deletes memories for good as plan sorted them (PlanForget): first plan.Local, which the server does not have,
+// from the list and from what is seen ahead, then plan.Server, after the list was sent without the writes that deal with
+// any of them. Nothing else sends the list meanwhile, so the text of a memory named here does not go to the server. The
+// answer names what was deleted, with an error too.
+func (d Dir) Forget(plan ForgetPlan, reason, quote string) (out cloudapi.ForgetOut, err error) {
 	a, ok, err := d.Account()
 	if err != nil || !ok {
-		return cloudapi.ForgetOut{}, err
+		return out, err
 	}
-	out, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
-	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), writeWait)
-		defer cancel()
-		d.take(ctx, out.Changes)
+	var changes *memory.Changes
+	held, err := d.sending(leaveWait, func() (err error) {
+		if len(plan.Local) > 0 {
+			if err := d.dropUnsent(plan.Local); err != nil {
+				return err
+			}
+			out.Forgotten = slices.Clone(plan.Local)
+		}
+		ids, err := d.stripGone(plan.Server)
+		if err != nil {
+			return err
+		}
+		for _, id := range plan.Server {
+			if !slices.Contains(ids, id) && !slices.Contains(out.Forgotten, id) {
+				out.Forgotten = append(out.Forgotten, id)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		// 목록을 먼저 보낸다: 지운 뒤에 나가는 줄은 지운 기억의 글을 다시 싣는다. 지울 기억을 다루는 줄은 보내지 않는다.
+		if err := d.sendBut(a.Device, slices.Concat(ids, plan.Local)); err != nil {
+			return err
+		}
+		all, had, err := d.seenToForget(ids)
+		if err != nil {
+			return err
+		}
+		there, err := d.Client(a).Forget(cloudapi.ForgetIn{IDs: ids, Reason: memory.MaskSecrets(reason), Quote: memory.MaskSecrets(quote), At: d.position()})
+		if err != nil {
+			return err
+		}
+		for _, id := range there.Forgotten {
+			if !slices.Contains(out.Forgotten, id) {
+				out.Forgotten = append(out.Forgotten, id)
+			}
+		}
+		out.Touched, changes = there.Touched, there.Changes
+		// 답의 바뀐 것을 넣기 전에 여기서 지운다: 직접 지운 것은 「버렸다」고 다시 알리지 않는다.
+		_, err = d.stripList(all, had)
+		return err
+	})
+	if err == nil && !held {
+		err = ErrBusy
 	}
-	return out, err
+	if len(out.Forgotten) == 0 {
+		return out, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	if changes != nil {
+		d.take(ctx, changes)
+	}
+	return out, errors.Join(err, d.remakeAhead(ctx))
+}
+
+// stripGone receives what there is and gives the ids that were not deleted for good already, taking the text of the
+// others out of the list: the server deleted them and it could not be taken out then. 받는 것이 안 되면 그대로 돌려준다:
+// 닿지 않는 것은 뒤의 보내기와 지우기가 말한다.
+func (d Dir) stripGone(ids []string) (left []string, err error) {
+	if len(ids) == 0 { // 서버에 지울 것이 없으면 서버를 기다리지 않는다
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	_, _ = d.receive(ctx, 0)
+	st, info, err := memory.OpenRead(d.DB())
+	if errors.Is(err, fs.ErrNotExist) {
+		return ids, nil
+	} else if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	if info.State != memory.SchemaOK {
+		return ids, nil
+	}
+	var gone []string
+	for _, id := range ids {
+		if forgotten, err := st.IsForgotten(id, ""); err != nil {
+			return nil, err
+		} else if forgotten {
+			gone = append(gone, id)
+		} else {
+			left = append(left, id)
+		}
+	}
+	_, err = d.stripList(gone, nil)
+	return left, err
+}
+
+// sendBut sends the list but the lines that deal with any of the memories ids. It fails when the server cannot be reached
+// or does not take writes of this connection. The caller holds send.lock.
+func (d Dir) sendBut(device string, ids []string) error {
+	if !exists(d.WaitingDB()) {
+		return nil
+	}
+	s := newSender(d)
+	s.hold = ids
+	w, err := s.open()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	drained, err := s.drain(ctx, w, device, nil)
+	switch {
+	case err != nil:
+		return err
+	case errors.Is(drained.Away, mcpserver.ErrReadOnly), errors.Is(drained.Away, ErrUnauthorized):
+		return drained.Away
+	case drained.Away != nil:
+		return i18n.Errorf("cloud.err.unreachable_why", ErrNotSent, drained.Away)
+	}
+	return nil
+}
+
+// dropUnsent takes the text of memories the server does not have out of the list. It is ErrUnsure, with nothing deleted,
+// when one of them may be on the server by now. The caller holds send.lock.
+func (d Dir) dropUnsent(ids []string) error {
+	plan, err := d.PlanForget(ids)
+	if err != nil {
+		return err
+	}
+	if len(plan.Server)+len(plan.Unsure) > 0 {
+		return ErrUnsure
+	}
+	all, had, err := d.seenToForget(ids)
+	if err != nil {
+		return err
+	}
+	_, err = d.stripList(all, had)
+	return err
+}
+
+// seenToForget is ids with the memories that would be deleted with them (memory.Store.ForgetSet), and what this device reads
+// each of them to hold.
+func (d Dir) seenToForget(ids []string) (all []string, had map[string]memory.Content, err error) {
+	had = map[string]memory.Content{}
+	st, info, err := d.OpenView()
+	if errors.Is(err, fs.ErrNotExist) || err == nil && info.State != memory.SchemaOK {
+		if err == nil {
+			st.Close()
+		}
+		return ids, had, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	defer st.Close()
+	if all, err = st.ForgetSet(ids); err != nil {
+		return nil, nil, err
+	}
+	for _, id := range all {
+		if c, ok := contentOf(st, id); ok {
+			had[id] = c
+		}
+	}
+	return all, had, nil
+}
+
+func contentOf(st *memory.Store, id string) (memory.Content, bool) {
+	m, err := st.Get(id)
+	if err != nil {
+		return memory.Content{}, false
+	}
+	return memory.Content{Kind: m.Kind, Scope: m.Scope, Project: m.Project, Topic: m.Topic, Title: m.Title, Body: m.Body}, true
+}
+
+// stripWait is how long the list is asked again while another process holds it.
+const stripWait = 10 * time.Second
+
+// stripList takes the text of the memories ids, deleted for good, out of the list (WaitingList.Strip). dropped is how many
+// writes that were not sent went with them.
+func (d Dir) stripList(ids []string, had map[string]memory.Content) (dropped int, err error) {
+	if len(ids) == 0 || !exists(d.WaitingDB()) {
+		return 0, nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return 0, err
+	}
+	defer w.Close()
+	var some bool
+	if err := w.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM writes)`).Scan(&some); err != nil {
+		return 0, err
+	} else if !some { // 앞에서 빼고 파일을 다시 쓰지 못했으면 지운 글이 -wal에 남아 있다
+		for until := time.Now().Add(stripWait); ; time.Sleep(50 * time.Millisecond) {
+			err := w.compact()
+			if sqlitedb.IsBusy(err) {
+				err = ErrStripBusy
+			}
+			if !errors.Is(err, ErrStripBusy) || time.Now().After(until) {
+				return 0, err
+			}
+		}
+	}
+	for _, id := range ids {
+		var was []memory.Content
+		if c, ok := had[id]; ok {
+			was = append(was, c)
+		}
+		for until := time.Now().Add(stripWait); ; time.Sleep(50 * time.Millisecond) {
+			gone, refused, err := w.Strip(id, was...)
+			dropped += len(gone) + len(refused)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, ErrStripBusy) || time.Now().After(until) {
+				return dropped, err
+			}
+		}
+	}
+	return dropped, nil
+}
+
+// dropAhead removes the files of the writes seen ahead: they are copies that may hold deleted text. The next write or sync
+// makes one again.
+func (d Dir) dropAhead() error {
+	if len(d.aheadFiles()) == 0 {
+		return nil
+	}
+	unlock, err := d.holdAhead(aheadWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	err = os.Remove(d.aheadPath())
+	d.sweep("")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// remakeAhead is dropAhead, after which the writes that are left are seen ahead again.
+func (d Dir) remakeAhead(ctx context.Context) error {
+	if err := d.dropAhead(); err != nil {
+		return err
+	}
+	_ = newSender(d).refresh(ctx) // 만들지 못하면 다음 받기나 쓰기가 만든다
+	return nil
+}
+
+// applyPage is memory.Store.ApplyChanges of the replica s. What the page says was deleted for good is taken out of the list
+// and of what is seen ahead before that: when it cannot be, or the process ends between the two, the page is not applied and
+// the next receive does it again. Writes thrown away so are told at the next session start (NoticeDropped).
+func (d Dir) applyPage(s *memory.Store, page memory.Changes) error {
+	var gone []string
+	had := map[string]memory.Content{}
+	for _, it := range page.Items {
+		if it.Kind == memory.ChangedMemory && len(it.Rows["memories"]) == 0 {
+			gone = append(gone, it.ID)
+			if c, ok := contentOf(s, it.ID); ok { // 넣기 전에 읽는다
+				had[it.ID] = c
+			}
+		}
+	}
+	if len(gone) == 0 || !exists(d.WaitingDB()) {
+		return s.ApplyChanges(page)
+	}
+	dropped, err := d.stripList(gone, had)
+	if dropped > 0 { // 지금 말해 둔다: 다음에 다시 뺄 때에는 셀 것이 없다
+		w, werr := d.OpenWaiting()
+		if werr == nil {
+			werr = errors.Join(w.AddNotice(NoticeDropped, fmt.Appendf(nil, `{"count":%d}`, dropped)), w.Close())
+		}
+		err = errors.Join(err, werr)
+	}
+	if err = errors.Join(err, d.dropAhead()); err != nil {
+		return err
+	}
+	if err := s.ApplyChanges(page); err != nil {
+		return err
+	}
+	return d.dropAhead() // 그사이 옛 사본으로 다시 만든 것
+}
+
+// ForgetPlan is what deleting memories for good takes, by memory id.
+type ForgetPlan struct {
+	Server []string // the server has them, or may be asked about them
+	Local  []string // made by writes that the server does not have: they are deleted without it
+	Unsure []string // made by writes that were sent and got no answer: they cannot be deleted until the server answers
+}
+
+// PlanForget sorts ids by where they are. It changes nothing.
+func (d Dir) PlanForget(ids []string) (plan ForgetPlan, err error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return ForgetPlan{Server: ids}, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return plan, err
+	}
+	defer w.Close()
+	lines, err := w.List(a.Device, StateWaiting, StateSent, StateRefused, StateDone)
+	if err != nil {
+		return plan, err
+	}
+	var replica *memory.Store
+	if r, _, err := memory.OpenRead(d.DB()); err == nil {
+		replica = r
+		defer r.Close()
+	}
+	for _, id := range ids {
+		made := slices.IndexFunc(lines, func(q Queued) bool { return q.Memory == id })
+		switch {
+		case replica != nil && replica.Exists(id), made < 0:
+			plan.Server = append(plan.Server, id)
+		case lines[made].State == StateRefused:
+			plan.Local = append(plan.Local, id)
+		case lines[made].State != StateWaiting:
+			plan.Server = append(plan.Server, id)
+		case lines[made].Unsure:
+			plan.Unsure = append(plan.Unsure, id)
+		default:
+			plan.Local = append(plan.Local, id)
+		}
+	}
+	return plan, nil
 }
 
 // position is where the replica is; the zero Position, from which the server starts over, when there is none.
@@ -924,7 +1261,7 @@ func (d Dir) apply(c *memory.Changes) error {
 	if at, err := s.ReplicaPosition(); err != nil || at.Epoch != c.Epoch {
 		return cmp.Or(err, errNotWhole)
 	}
-	if err := s.ApplyChanges(*c); err != nil {
+	if err := d.applyPage(s, *c); err != nil {
 		return err
 	}
 	if c.More {

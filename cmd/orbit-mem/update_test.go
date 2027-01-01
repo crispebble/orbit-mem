@@ -137,6 +137,15 @@ func TestUpdate_check는_바꾸지_않고_알린다(t *testing.T) {
 	}
 }
 
+func TestUpdate_올리면_열려_있는_세션을_새로_열라고_한다(t *testing.T) {
+	srv, _ := releaseServer(t, nextVersion(), "NEW")
+	updateSetup(t, srv)
+	out, errOut, code := run(t, "", "update")
+	if code != 0 || !strings.Contains(out, "open them anew") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+}
+
 func TestUpdate_dry_run은_할_일만_보인다(t *testing.T) {
 	srv, _ := releaseServer(t, nextVersion(), "NEW")
 	e := updateSetup(t, srv)
