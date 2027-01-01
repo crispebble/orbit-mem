@@ -365,6 +365,109 @@ func TestSaid_그_세션에서_한_말이면_언제_한_말이든_받는다(t *t
 	}
 }
 
+// reopened are the lines the host adds at minute m when a session is opened again: none of them is a word of anyone.
+func reopened(m int) [][]byte {
+	at, _ := minute(m)
+	return [][]byte{
+		userLine(map[string]any{"timestamp": at, "isMeta": true, "origin": nil, "message": map[string]any{"role": "user", "content": "Continue from where you left off."}}),
+		line(map[string]any{"type": "assistant", "timestamp": at, "message": map[string]any{"role": "assistant", "model": "<synthetic>",
+			"content": []any{map[string]any{"type": "text", "text": "No response requested."}}}}),
+	}
+}
+
+// 호스트가 답의 꼴로 적은 줄은 요지에도 답으로 실리지 않는다: 근거의 때(SpokeAt)와 같은 것을 말로 친다.
+func TestDigest_다시_열_때_붙은_줄은_답이_아니다(t *testing.T) {
+	s, _ := record(t, slices.Concat([][]byte{said("말", 1), answer1("답", 2)}, reopened(5), [][]byte{said("이어 한 말", 6)}, reopened(8))...)
+	wantTurns(t, digestOf(t, s, memory.LearnWindow{}), "U: 말", "A: 답", "U: 이어 한 말")
+}
+
+// ranInside is the line the host writes at minute m for a tool call that ran inside another one (REPL): a real call, in a line of
+// the host's own.
+func ranInside(name, path string, m int) []byte {
+	at, _ := minute(m)
+	return line(map[string]any{"type": "assistant", "isVirtual": true, "ranByToolUseId": "tu", "timestamp": at, "message": map[string]any{"role": "assistant", "model": "<synthetic>",
+		"content": []any{map[string]any{"type": "text", "text": "호스트가 적은 글"}, map[string]any{"type": "tool_use", "id": "in", "name": name, "input": map[string]any{"file_path": path}}}}})
+}
+
+func TestDigest_다른_도구_안에서_실행한_호출도_실린다(t *testing.T) {
+	s, _ := record(t, said("고쳐 줘", 1), tool1("REPL", "/w/run.js", 2), ranInside("Edit", "/w/config.go", 3))
+	wantTurns(t, digestOf(t, s, memory.LearnWindow{}), "U: 고쳐 줘", "T: REPL: /w/run.js", "T: Edit: /w/config.go")
+}
+
+// 근거의 때는 끝으로 삼은 시각까지 사람이나 AI가 마지막으로 말한 줄의 것이다. 말이 아닌 줄은 언제 붙어도 때를 옮기지 않는다.
+func TestSpokeAt_끝까지의_마지막_말의_때다(t *testing.T) {
+	system := func(m int) []byte {
+		at, _ := minute(m)
+		return line(map[string]any{"type": "system", "subtype": "informational", "content": "다시 열었다", "timestamp": at})
+	}
+	timed := func(m int, fields map[string]any) []byte {
+		fields["timestamp"], _ = minute(m)
+		return userLine(fields)
+	}
+	untimed := func(l []byte) []byte {
+		var m map[string]any
+		if err := json.Unmarshal(l, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "timestamp")
+		return line(m)
+	}
+	side := func(m int) []byte {
+		at, _ := minute(m)
+		return line(map[string]any{"type": "assistant", "isSidechain": true, "timestamp": at,
+			"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "서브에이전트의 답"}}}})
+	}
+	thinking := func(m int) []byte {
+		at, _ := minute(m)
+		return line(map[string]any{"type": "assistant", "timestamp": at,
+			"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "thinking", "thinking": "생각"}, map[string]any{"type": "text", "text": " "}}}})
+	}
+	for name, c := range map[string]struct {
+		lines [][]byte
+		want  int64
+	}{
+		"세션을 다시 열기만 했다":          {append([][]byte{said("말", 1), answer1("답", 2)}, reopened(5)...), ms(2)},
+		"다른 도구 안에서 실행한 호출로 끝난다":  {append([][]byte{said("말", 1), tool1("REPL", "/w/run.js", 2), ranInside("Edit", "/w/config.go", 3)}, reopened(5)...), ms(3)},
+		"생각만 적힌 줄이 붙었다":          {[][]byte{said("말", 1), answer1("답", 2), thinking(5)}, ms(2)},
+		"사람의 말로 끝난다":             {[][]byte{answer1("답", 1), said("말", 2)}, ms(2)},
+		"답으로 끝난다":                {[][]byte{said("말", 1), answer1("답", 2)}, ms(2)},
+		"도구 호출로 끝난다":             {[][]byte{said("말", 1), tool1("Edit", "/w/a.go", 2)}, ms(2)},
+		"말이 아닌 줄이 붙었다":           {[][]byte{said("말", 1), answer1("답", 2), system(5), side(6), timed(7, map[string]any{"isMeta": true})}, ms(2)},
+		"끝 뒤에 말이 이어졌다":           {[][]byte{said("말", 1), answer1("답", 2), said("새 말", 11), answer1("새 답", 12)}, ms(2)},
+		"끝과 같은 때의 말":             {[][]byte{said("말", 1), answer1("답", 10)}, ms(10)},
+		"마지막 말에 때가 없다":           {[][]byte{said("말", 1), untimed(answer1("답", 2))}, 0},
+		"때가 없는 말 뒤에 때가 있는 말이 온다": {[][]byte{untimed(said("말", 1)), answer1("답", 2)}, ms(2)},
+		"끝 뒤에 이어진 말에 때가 없다":      {[][]byte{said("말", 1), said("새 말", 11), untimed(answer1("새 답", 12))}, ms(1)},
+		"모두 끝 뒤의 말이다":            {[][]byte{said("말", 11)}, 0},
+		"말이 없다":                  {[][]byte{system(1)}, 0},
+		"다른 호스트의 기록이다": {[][]byte{ // Codex의 줄
+			line(map[string]any{"timestamp": "2026-12-11T12:00:00.000Z", "type": "session_meta", "payload": map[string]any{"id": "s-1", "originator": "codex_cli_rs"}}),
+			line(map[string]any{"timestamp": "2026-12-11T12:00:01.000Z", "type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "human answers"}}}}),
+			line(map[string]any{"timestamp": "2026-12-11T12:00:02.000Z", "type": "response_item", "payload": map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "답"}}}}),
+		}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, path := record(t, c.lines...)
+			if err := os.Chtimes(path, now.Add(time.Hour), now.Add(time.Hour)); err != nil { // 파일의 때는 쓰지 않는다
+				t.Fatal(err)
+			}
+			if got, err := (Reader{}).SpokeAt(s, host, "s-1", ms(10)); err != nil || got != c.want {
+				t.Fatalf("%d %v, want %d", got, err, c.want)
+			}
+		})
+	}
+	s, path := record(t, said("말", 1))
+	if got, err := (Reader{}).SpokeAt(s, host, "none", ms(10)); err != nil || got != 0 {
+		t.Fatalf("경로를 모르는 세션(Codex의 세션이 그렇다): %d %v", got, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Reader{}).SpokeAt(s, host, "s-1", ms(10)); err != nil || got != 0 {
+		t.Fatalf("없어진 기록: %d %v", got, err)
+	}
+}
+
 func TestChangedAt_기록_파일이_바뀐_때다(t *testing.T) {
 	s, path := record(t, said("말", 1))
 	at := time.UnixMilli(1_700_000_000_123)

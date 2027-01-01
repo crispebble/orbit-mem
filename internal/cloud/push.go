@@ -256,7 +256,7 @@ type Kept struct {
 	Kept      []string `json:"kept"`
 	Skipped   []string `json:"skipped,omitempty"`   // 이미 있거나 이 기기에서 지운 것
 	Elsewhere int      `json:"elsewhere,omitempty"` // 다른 기기의 폴더에 묶인 것
-	Unpinned  []string `json:"unpinned,omitempty"`
+	Unpinned  []string `json:"unpinned,omitempty"`  // in the core there and not in this device's
 	// Left are the writes the server does not have that did not end up in the memories here, whatever kept them out: the
 	// list goes with the connection, so the caller keeps them for the person first.
 	Left []Left `json:"left,omitempty"`
@@ -351,11 +351,20 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			continue
 		}
 		if m.Pinned {
-			if _, _, err := s.SetPin(m.ID, true, who); err != nil {
-				out.Unpinned = append(out.Unpinned, m.ID)
-			}
+			_, _, _ = s.SetPin(m.ID, true, who) // 자리가 없으면 아래에서 말한다
 		}
 		out.Kept = append(out.Kept, m.ID)
+	}
+	// 앞서 그친 Keep이 들이기만 한 것도 여기서 드러난다. 사람이 이 기기에서 내린 것일 수도 있어 올리지는 않는다.
+	for _, m := range taken {
+		if !m.Pinned {
+			continue
+		}
+		if here, err := s.Get(m.ID); err == nil && !here.Pinned {
+			out.Unpinned = append(out.Unpinned, m.ID)
+		} else if err != nil && !errors.Is(err, memory.ErrNotFound) {
+			return out, err
+		}
 	}
 	// 앞서 그친 Keep이 들인 것까지 잇는다.
 	for _, m := range taken {
@@ -389,9 +398,6 @@ func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 			return nil, nil, err
 		}
 		defer w.Close()
-		if waiting, err = w.List(a.Device, StateWaiting, StateSent, StateRefused); err != nil {
-			return nil, nil, err
-		}
 		unheld, err := w.unheld(a.Device)
 		if err != nil {
 			return nil, nil, err
@@ -404,6 +410,9 @@ func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
 				return nil, nil, noAhead(err)
 			}
 			file = filepath.Join(string(d), now.File)
+		}
+		if waiting, err = w.List(a.Device, StateWaiting, StateSent, StateRefused); err != nil { // 그 파일을 만들며 줄의 결과가 채워진다
+			return nil, nil, err
 		}
 	}
 	if file != "" {

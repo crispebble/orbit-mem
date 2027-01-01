@@ -15,7 +15,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 )
 
-// textOf is the title and body a line carries, empty when it carries none.
+// textOf is the title and body a line carries, empty when it carries none. Those of a line of the cleanup are told by item
+// (itemsOf).
 func textOf(q Queued) (title, body string) {
 	if c, ok := q.Mine[q.Subject]; ok {
 		return c.Title, c.Body
@@ -49,13 +50,22 @@ type aims struct {
 
 // aimsOf gathers what lines want. A line that was run says so by what it changed, of what its writer saw (Queued.Seen) to
 // what it left (Queued.Mine), whatever the write was; of one that was not run it is read from its request. What a request
-// names itself, a text or a removal, is wanted also when it changed nothing. from is what Keep copies, where the titles and
-// the links of a revert are read.
+// names itself, a text or a removal, is wanted also when it changed nothing. A report of the cleanup that from holds wants
+// nothing more: what it was not given there, the server refused. from is what Keep copies, where the titles and the links of a
+// revert are read.
 func aimsOf(from *memory.Store, device string, lines []Queued) (*aims, error) {
 	a := &aims{device: device, from: from, lines: lines, of: map[aim]wanted{}, made: map[string]bool{}, gone: map[string]bool{}}
 	for i, q := range lines {
-		if q.Kind != KindTool {
-			continue // 정리 줄은 여기서 다루지 않는다
+		if q.Kind == KindLearn {
+			if there, err := applied(from, q.Op); err != nil {
+				return nil, err
+			} else if there {
+				continue
+			}
+			if err := a.learned(i, q); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		var call struct {
 			Name string          `json:"name"`
@@ -253,6 +263,72 @@ func (a *aims) saved(i int, q Queued, in mcpserver.SaveIn) {
 	}
 }
 
+// learned adds what the items of the cleanup's report q want, each as the call of a tool that does the same.
+func (a *aims) learned(i int, q Queued) error {
+	items, err := itemsOf(q)
+	if err != nil {
+		return err
+	}
+	given := func(text string) *string { // 빈 칸은 바꾸지 않는다는 뜻이다
+		if text == "" {
+			return nil
+		}
+		return &text
+	}
+	for _, one := range items {
+		it := one.Item
+		edit := mcpserver.UpdateIn{ID: it.MemoryID}
+		switch it.Kind {
+		case memory.LearnAdd, memory.LearnSupersede:
+			a.saved(i, Queued{Memory: one.Memory}, mcpserver.SaveIn{Kind: it.MemoryKind, Title: it.Title, Body: it.Body, AppliesTo: it.AppliesTo,
+				Topic: it.Topic, Tags: it.Tags, Aliases: it.Aliases, Supersedes: it.Names()})
+			continue
+		case memory.LearnEdit, memory.LearnResolve:
+			edit.Kind, edit.Title, edit.Body, edit.AppliesTo = given(it.MemoryKind), given(it.Title), given(it.Body), it.AppliesTo
+			if len(it.Tags) > 0 {
+				edit.Tags = &it.Tags
+			}
+		case memory.LearnRemove:
+			edit.Action = "remove"
+		case memory.LearnPin, memory.LearnUnpin:
+			edit.Action = it.Kind
+		case memory.LearnMerge:
+			for _, old := range it.Absorb {
+				a.replaced(i, old, it.MemoryID)
+			}
+			continue
+		case memory.LearnLink:
+			a.link(i, it.MemoryID, it.OtherID, true)
+			continue
+		}
+		a.edited(i, Queued{}, edit)
+		if it.Topic != "" {
+			a.set(i, it.MemoryID, "topic", Want{What: "topic", Value: it.Topic}, func(m memory.Memory) bool { return memory.TopicKey(m.Topic) == memory.TopicKey(it.Topic) })
+		}
+	}
+	return nil
+}
+
+// words are the title and body that line q gives memory id, empty when it gives none.
+func words(q Queued, id string) (title, body string) {
+	if q.Kind != KindLearn {
+		if c, ran := q.Mine[id]; ran {
+			return c.Title, c.Body
+		}
+		if id == cmp.Or(q.Subject, q.Memory, updateOf(q).ID) {
+			return textOf(q)
+		}
+		return "", ""
+	}
+	items, _ := itemsOf(q) // 못 읽는 줄은 aimsOf가 오류로 돌려준다
+	for _, one := range items {
+		if it := one.Item; one.Memory == id || !it.Makes() && it.MemoryID == id {
+			title, body = cmp.Or(it.Title, title), cmp.Or(it.Body, body)
+		}
+	}
+	return title, body
+}
+
 func (a *aims) edited(i int, q Queued, in mcpserver.UpdateIn) {
 	c, ran := q.Mine[in.ID]
 	if in.Title != nil {
@@ -358,13 +434,8 @@ func (a *aims) reverted(i int, q Queued) error {
 
 // title is the title of memory id as line q wanted it, else as it is here or in what Keep copies.
 func (a *aims) title(s *memory.Store, q Queued, id string) string {
-	if c, ok := q.Mine[id]; ok && c.Title != "" {
-		return c.Title
-	}
-	if id == cmp.Or(q.Subject, q.Memory, updateOf(q).ID) {
-		if title, _ := textOf(q); title != "" {
-			return title
-		}
+	if title, _ := words(q, id); title != "" {
+		return title
 	}
 	for _, st := range []*memory.Store{s, a.from} {
 		if m, err := st.Get(id); err == nil {
@@ -384,7 +455,7 @@ func (a *aims) left(s *memory.Store) ([]Left, error) {
 	}
 	lost := map[of][]Want{}
 	for k, w := range a.of {
-		if a.lines[w.line].State == StateSent {
+		if q := a.lines[w.line]; q.State == StateSent && q.Kind == KindTool { // 정리의 줄은 미리 본 파일에 없어, 보냈어도 옮긴 것에 없을 수 있다
 			continue
 		}
 		ids := strings.Fields(k.id)
@@ -428,11 +499,7 @@ func (a *aims) left(s *memory.Store) ([]Left, error) {
 		})
 		for _, w := range wants {
 			if w.What == "title" || w.What == "body" { // 잃은 글은 통째로 싣는다
-				if c, ran := q.Mine[key.id]; ran {
-					l.Body = c.Body
-				} else {
-					_, l.Body = textOf(q)
-				}
+				_, l.Body = words(q, key.id)
 			}
 			if w.What == "body" {
 				continue

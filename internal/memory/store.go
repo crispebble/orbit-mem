@@ -65,9 +65,6 @@ type Store struct {
 	// first find; one operation uses the two, one at a time.
 	Beside  *Store
 	counted *wordCounts
-	// LearnSkips, when set, is asked once for each look at the sessions a learning cleanup may read; what it gives says of
-	// a session's folder scope whether to leave the session out (its memories go to another space). nil leaves none out.
-	LearnSkips func() func(scope string) bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()
@@ -1098,7 +1095,11 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
 		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
 		from := m.ReviewAt
-		m.confirm(s.late(tx).confirmed(m, now))
+		said := m
+		if strings.TrimSpace(body) != "" {
+			said.Body = body
+		}
+		m.confirm(s.late(tx).confirmed(m, said, now))
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
@@ -1640,7 +1641,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
-		m.confirm(s.late(tx).confirmed(was, m.UpdatedAt))
+		m.confirm(s.late(tx).confirmed(was, m, m.UpdatedAt))
 	}
 	action := in.Action
 	if action == "" {
@@ -1680,12 +1681,6 @@ func (in UpdateInput) permitted() ([]Source, Permit, error) {
 	}
 	permit, err := checkWrite(in.Who, op, srcTrust)
 	return srcs, permit, err
-}
-
-// afterUpdate is settleUpdateTx in a transaction of its own, for an update of a cleanup report, whose items are committed
-// together before it. A failure leaves the marks as they are.
-func (s *Store) afterUpdate(p updatePost) {
-	_ = s.inCheckedTx(func(tx *sql.Tx, _ func() error) error { return s.settleUpdateTx(tx, p) })
 }
 
 // settleUpdateTx settles, once an update is written, the conflict marks its user's words or its new state touch.

@@ -234,6 +234,96 @@ func TestOffline_줄이_되지_못한_쓰기가_있는_화면을_바탕으로_�
 	}
 }
 
+// 쓰기를 돌리다 꺼진 파일이 남고, 그 뒤 사본이 움직였는데 파일을 새로 만들지 못한다. 그 사이에도 바탕을 아는 쓰기는 받는다.
+func TestOffline_꺼진_파일_뒤에_사본이_움직여도_상관없는_쓰기는_받는다(t *testing.T) {
+	shortAhead(t)
+	s := newSending(t)
+	o := s.beside("데스크톱")
+	half, err := s.write(ruling("하나", "처음 글"))
+	must(t, err)
+	theirs, err := s.write(ruling("둘", "둘의 처음 글"))
+	must(t, err)
+	must(t, o.sync())
+	s.off()
+	mine := s.waits(saving("기다리는 사실", ""))
+	x := s.sender()
+	x.pause = func(at stop) {
+		if at == stopRan {
+			panic("꺼짐")
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = x.write(s.a, rewriting(half.Memory.ID, "줄이 못 된 글"))
+	}()
+	s.ask(nil)
+	_, err = o.write(rewriting(theirs.Memory.ID, "남의 글"))
+	must(t, err)
+	was := s.d.position()
+	undo := s.holdAhead()
+	_ = s.sync()
+	if s.d.position() == was {
+		t.Fatal("사본이 움직이지 않았다")
+	}
+	s.off()
+	s.waits(saving("상관없는 새 저장", ""))
+	s.waits(rewriting(theirs.Memory.ID, "이 컴퓨터의 글")) // 읽는 화면에는 남의 글이 없다
+	s.refuses(rewriting(half.Memory.ID, "줄이 못 된 글 위의 글"), errNoAhead)
+	undo()
+	s.on()
+	s.done()
+	s.once("규칙 둘의 처음 글", "규칙 처음 글", "기다리는 사실", "상관없는 새 저장")
+	if m := s.serverMemory(half.Memory.ID); m.Body != "처음 글" {
+		t.Errorf("줄이 못 된 글이 적혔다: %q", m.Body)
+	}
+	if _, splits := s.there(theirs.Memory.ID); splits != 1 { // 본 적 없는 남의 글을 말없이 덮지 않는다
+		t.Errorf("갈라짐 %d", splits)
+	}
+	if m := s.serverMemory(mine.Memory.ID); m.State != memory.StateCurrent {
+		t.Errorf("%+v", m)
+	}
+}
+
+// 바로 보내려다 끊긴 줄은 무엇을 남겼는지 아직 채우지 못했다. 그래도 그 뒤의 쓰기보다 먼저 나가야 한다.
+func TestOffline_바로_보내려던_내림을_채우지_못해도_뒤의_올림보다_먼저_나간다(t *testing.T) {
+	shortAhead(t)
+	s := newSending(t)
+	var ids []string
+	for _, name := range []string{"하나", "둘", "셋", "넷"} {
+		in := ruling(name, name)
+		args := in.Args.(mcpserver.SaveIn)
+		args.Body += " " + strings.Repeat("가", 900)
+		in.Args, in.Save.Body = args, args.Body
+		out, err := s.write(in)
+		must(t, err)
+		ids = append(ids, out.Memory.ID)
+	}
+	for _, id := range ids[:3] {
+		_, err := s.write(pinning(id, "pin"))
+		must(t, err)
+	}
+	x := s.sender()
+	x.pause = func(at stop) {
+		if at == stopSending {
+			panic("꺼짐")
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = x.write(s.a, pinning(ids[0], "unpin"))
+	}()
+	if lines := s.list(StateWaiting); len(lines) != 1 || lines[0].whole() {
+		t.Fatalf("채우지 못한 줄이 남지 않았다: %+v", lines)
+	}
+	undo := s.holdAhead()
+	_, err := s.write(pinning(ids[3], "pin"))
+	undo()
+	must(t, err)
+	if a, d := s.serverMemory(ids[0]), s.serverMemory(ids[3]); a.Pinned || !d.Pinned {
+		t.Errorf("내린 것 %v, 올린 것 %v", a.Pinned, d.Pinned)
+	}
+}
+
 // 못 돌린 채 받은 새 저장들은 채우기 전에 사본이 움직여도 서로를 남의 것으로 보지 않는다. 앞의 고침으로 제목이 같아진 것도 그렇다. 앞의 것이 이미 서버에 적혀 사본으로 돌아왔어도
 // 같다.
 func TestOffline_못_돌린_두_저장은_사본이_움직인_뒤에_채워도_갈라지지_않는다(t *testing.T) {

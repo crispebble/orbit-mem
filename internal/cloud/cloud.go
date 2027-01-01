@@ -270,8 +270,8 @@ func (staleConnection) Is(target error) bool {
 	return target == ErrLeaving || target == ErrUnauthorized
 }
 
-// leaveWait is how long ending the connection waits for a send under way.
-const leaveWait = 40 * time.Second
+// leaveWait is how long ending the connection waits for a send under way: longer than any one line may take (sendWait).
+const leaveWait = 70 * time.Second
 
 // leaving empties the folder of the connection that is there and then does next, all under the locks. 잠금 차례는
 // leave.lock, send.lock, sync.lock, ahead.lock이다.

@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -38,7 +40,8 @@ type OtherText struct {
 	UserWords  bool   `json:"userWords,omitempty"`
 	// Trust is how far the text is believed: the highest trust of the sources it was written with. A text written without one
 	// follows the sources the memory had by then, TrustUntrusted when none of those is believed and TrustAgent else
-	// (memoryTrustTx). It is "" only when the history does not have who wrote the text.
+	// (memoryTrustTx); one that lost is TrustUntrusted also when none was believed that the text it went on from had
+	// (lostTextTx). It is "" only when the history does not have who wrote the text.
 	Trust string `json:"trust,omitempty"`
 }
 
@@ -118,23 +121,33 @@ func lostSplitsTx(q querier) ([]splitMark, error) {
 }
 
 func splitsTx(q querier, where string, args ...any) ([]splitMark, error) {
-	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
-	if err != nil {
+	out, broken, err := readableSplitsTx(q, where, args...)
+	if err = cmp.Or(err, broken); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// readableSplitsTx is splitsTx without the marks that cannot be read: broken is why the first of them cannot.
+func readableSplitsTx(q querier, where string, args ...any) (out []splitMark, broken, err error) {
+	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer rows.Close()
-	var out []splitMark
 	for rows.Next() {
 		var m splitMark
-		if m.Flag, err = scanFlag(rows); err != nil {
-			return nil, err
+		var bad error
+		if m.Flag, bad = scanFlag(rows); bad == nil {
+			bad = json.Unmarshal([]byte(m.Note), &m.splitNote)
 		}
-		if err := json.Unmarshal([]byte(m.Note), &m.splitNote); err != nil {
-			return nil, err
+		if bad != nil {
+			broken = cmp.Or(broken, bad)
+			continue
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	return out, broken, rows.Err()
 }
 
 // OpenSplits gives the open marks of split texts of each memory of ids, newest first and three at most; nil ids is every
@@ -165,7 +178,7 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
 			return nil, err
 		}
-		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
+		if one.Lost, err = lostTextTx(s.db, m); err != nil {
 			return nil, err
 		}
 		if m.Base > 0 {
@@ -211,19 +224,47 @@ func (s *Store) SplitCount() (int, error) {
 // otherTextTx is the text of version of memory id. When and by whom it was written is told by the version that first held it:
 // a later change of the tags alone makes a version of the same text. Empty when the version is not there.
 func otherTextTx(q querier, id string, version int) (OtherText, error) {
+	out, _, err := writtenTextTx(q, id, version)
+	return out, err
+}
+
+// lostTextTx is the losing text of m. Its writer knew the common text and the sources it had when it was written, and not what
+// was added to them since: a text without a source of its own is then no more believed than those.
+//
+// 다시 저장해 출처만 붙은 기억은 버전이 오르지 않는다. 그것을 받지 못한 쪽이 웹의 글을 보고 쓴 것이, 이쪽에 붙은 사용자의 말 덕에 믿는
+// 글이 되면 안 된다.
+func lostTextTx(q querier, m splitMark) (OtherText, error) {
+	out, sourced, err := writtenTextTx(q, m.holder(), m.Lost)
+	if err != nil || sourced || out.Trust == "" || Untrusted(out.Trust) || m.Base <= 0 {
+		return out, err
+	}
+	base, err := otherTextTx(q, m.BaseOf, m.Base)
+	if err != nil || base == (OtherText{}) {
+		return out, err
+	}
+	if by, err := trustByThenTx(q, m.BaseOf, base.At); err != nil {
+		return OtherText{}, err
+	} else if Untrusted(by) {
+		out.Trust = by
+	}
+	return out, nil
+}
+
+// writtenTextTx is otherTextTx, and whether the text was written with a source of its own.
+func writtenTextTx(q querier, id string, version int) (out OtherText, sourced bool, err error) {
 	vs, err := historyTx(q, id)
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == version })
 	if i < 0 {
-		return OtherText{}, nil
+		return OtherText{}, false, nil
 	}
 	first := textSince(vs, i)
-	out := OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
+	out = OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
 	lines, err := linesOfTx(q, id)
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	k := slices.IndexFunc(lines, func(l memoryLine) bool {
 		return wroteText(l.LedgerEntry, id, vs[first].Version)
@@ -239,10 +280,10 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 		for _, src := range vs[i].Memory.Sources {
 			said(src)
 		}
-		if out.Trust == "" {
+		if sourced = out.Trust != ""; !sourced {
 			out.Trust, err = trustByThenTx(q, id, out.At)
 		}
-		return out, err
+		return out, sourced, err
 	}
 	var words []string
 	for _, l := range lines {
@@ -252,27 +293,27 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	}
 	list, err := json.Marshal(nonNil(words))
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var src Source
 		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
-			return OtherText{}, err
+			return OtherText{}, false, err
 		}
 		said(src)
 	}
 	if err := rows.Err(); err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
-	if out.Trust == "" && k >= 0 {
+	if sourced = out.Trust != ""; !sourced && k >= 0 {
 		out.Trust, err = trustByThenTx(q, id, out.At)
 	}
-	return out, err
+	return out, sourced, err
 }
 
 // trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
@@ -323,7 +364,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines, err := ledgerLinesTx(q, `targets LIKE ?`, `%"`+id+`"%`)
+	lines, err := linesAboutTx(q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +382,92 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// splitLedger is a querier that has read the ledger once for many marks: to tell one takes several looks at the whole of it
+// (linesAboutTx, lineThatLeftTx, learnUndoneTx), which then look here.
+type splitLedger struct {
+	querier
+	about  map[string][]LedgerEntry // of each memory the marks name, its lines, newest first
+	left   map[string]string        // of each mark, the newest line that left it
+	undone map[string]bool          // the item keys of the cleanup reports that were reverted
+}
+
+// withLedgerOf is q with the ledger read for marks.
+//
+// 함께 읽지 못하면 q를 그대로 준다: 그러면 표시마다 제 줄만 읽어, 깨진 줄 하나가 다른 표시까지 가리지 않는다.
+func withLedgerOf(q querier, marks []splitMark) querier {
+	if len(marks) == 0 {
+		return q
+	}
+	l := &splitLedger{querier: q, about: map[string][]LedgerEntry{}, left: map[string]string{}, undone: map[string]bool{}}
+	for _, m := range marks {
+		for _, id := range []string{m.MemoryID, m.holder(), m.BaseOf} {
+			l.about[id] = nil
+		}
+	}
+	ids, err := json.Marshal(slices.Collect(maps.Keys(l.about)))
+	if err != nil {
+		return q
+	}
+	lines, err := ledgerLinesTx(q, `EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))
+		OR notes LIKE '%"`+NoteSplits+`":%' OR proposal_kind=? AND reverted_by<>''`, string(ids), ChangeLearnReport)
+	if err != nil {
+		return q
+	}
+	for _, e := range lines {
+		for _, id := range uniq(e.Targets) {
+			if have, asked := l.about[id]; asked {
+				l.about[id] = append(have, e)
+			}
+		}
+		for _, id := range e.noteIDs(NoteSplits) {
+			if l.left[id] == "" {
+				l.left[id] = e.ID
+			}
+		}
+		if e.ProposalKind == ChangeLearnReport && e.RevertedBy != "" {
+			for _, key := range e.noteIDs(learnNoteItems) {
+				l.undone[key] = true
+			}
+		}
+	}
+	return l
+}
+
+// noteIDs is the list of strings the line has in its notes under key.
+func (e LedgerEntry) noteIDs(key string) (out []string) {
+	list, _ := e.Notes[key].([]any)
+	for _, v := range list {
+		if id, ok := v.(string); ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// linesAboutTx are the ledger lines whose targets have memory id, newest first.
+func linesAboutTx(q querier, id string) ([]LedgerEntry, error) {
+	if l, ok := q.(*splitLedger); ok {
+		if lines, asked := l.about[id]; asked {
+			return lines, nil
+		}
+	}
+	return ledgerLinesTx(q, `targets LIKE ?`, `%"`+id+`"%`)
+}
+
+// lineThatLeftTx is the newest ledger line that left mark, "" when there is none.
+func lineThatLeftTx(q querier, mark string) (string, error) {
+	if l, ok := q.(*splitLedger); ok {
+		return l.left[mark], nil
+	}
+	lines, err := ledgerLinesTx(q, `notes LIKE ?`, `%"`+mark+`"%`)
+	for _, e := range lines {
+		if slices.Contains(e.noteIDs(NoteSplits), mark) {
+			return e.ID, nil
+		}
+	}
+	return "", err
 }
 
 // splitID is the id of a mark of the late write op, the same in every database that applies it: of names the losing text.

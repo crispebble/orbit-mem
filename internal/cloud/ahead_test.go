@@ -806,6 +806,26 @@ func TestOffline_사본이_없는_컴퓨터의_저장은_오류이고_남지_않
 	}
 }
 
+// 다른 프로세스가 처음 받는 중이면 사본이 아직 없다. 파일을 열지 못했다는 말은 무엇을 해야 하는지 알려 주지 않는다.
+func TestOffline_처음_받는_중의_저장은_받는_중이라고_말한다(t *testing.T) {
+	s := newSending(t)
+	d := s.device("새 컴퓨터")
+	a, _, err := d.Account()
+	must(t, err)
+	unlock, err := d.lock(0)
+	must(t, err)
+	if _, err := newSender(d).write(a, saving("사실", "")); !errors.Is(err, errNotReceived) {
+		t.Errorf("%v", err)
+	}
+	unlock()
+	if _, err := newSender(d).write(a, saving("사실", "")); err != nil {
+		t.Error(err)
+	}
+	if got := titles(t, s.server()); !slices.Equal(got, []string{"사실"}) {
+		t.Errorf("서버의 기억 %q", got)
+	}
+}
+
 // 이어진 직후 목록이 비기 전에 또 고친다. 아직 보내지 않은 새 기억도 그렇다.
 func TestOffline_이어진_직후에_또_고쳐도_마지막_글이_현재값이다(t *testing.T) {
 	s := newSending(t)

@@ -71,6 +71,13 @@ type LedgerBefore struct {
 // ErrMemoryChanged means a memory changed again after the change being undone.
 var ErrMemoryChanged = i18n.Err("memory.err.memory_changed")
 
+// ErrNothingToRevert is the ErrInvalid that a session has no change left to undo (Store.RevertSession).
+var ErrNothingToRevert error = nothingToRevert{ErrInvalid}
+
+type nothingToRevert struct{ error }
+
+func (e nothingToRevert) Unwrap() error { return e.error }
+
 // Window counts the signals about a change's memories in one period.
 type Window struct {
 	Bad        int `json:"bad"`        // 그 기억을 가리킨 교정 + 어김 판정

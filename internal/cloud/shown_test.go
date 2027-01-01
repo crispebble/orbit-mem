@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -585,7 +586,7 @@ func TestShown_믿을_수_없는_글은_읽기와_갈라짐_줄에_표시가_붙
 			if c.mine.Kind == memory.SourceQuote && (v.Split.Current.Trust != "" || v.Split.Current.Note != "") {
 				t.Errorf("지금 글: %+v", v.Split.Current)
 			}
-			if got := a.start("claude", "n"); !strings.Contains(got, c.title) {
+			if got := a.start("claude", "n"); !strings.Contains(got, c.title) || strings.Contains(got, "곧 합칩니다") { // 믿을 수 없는 밀린 글은 합치지 않는다
 				t.Errorf("%q가 없다:\n%s", c.title, got)
 			}
 		})
@@ -611,6 +612,109 @@ func TestShown_읽기_전용_연결은_곧_합친다고_하지_않는다(t *test
 	text := fmt.Sprintf("%+v", out)
 	if !strings.Contains(text, "두 글을 함께 보여 줍니다") || strings.Contains(text, "곧 합칩니다") {
 		t.Errorf("%s", text)
+	}
+}
+
+// 이 컴퓨터의 핵심과 안내 줄이 자리를 차지해 「바뀐 것」 덩이가 다 들어가지 않는 때다. 갈라짐 줄을 뒤에서부터 덜어 내 들어가는 만큼 싣고,
+// 덜어 낸 것은 다음 세션 시작이 마저 알린다.
+func TestShown_자리가_모자라면_갈라짐_줄을_뒤에서부터_덜고_다음에_알린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	korean(t)
+	s := newSending(t)
+	var ids []string
+	for i := range 4 {
+		in := saving(fmt.Sprintf("갈라질 기억 %d번의 제목은 조금 길게 적어 둔다", i), fmt.Sprintf("idem-key-%d", i))
+		if i == 0 { // 사용자의 말이라야 그 고침이 「바뀐 것」의 줄이 된다
+			args := in.Args.(mcpserver.SaveIn)
+			args.Source, in.Save.Source = mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: "그렇게 하자"}, memory.Source{Kind: memory.SourceQuote, Excerpt: "그렇게 하자"}
+			in.Args = args
+		}
+		was, err := s.write(in)
+		must(t, err)
+		ids = append(ids, was.Memory.ID)
+	}
+	core, err := s.write(sureRule("deploy", "배포는 금요일에 하지 않는다"))
+	must(t, err)
+	a := deskOf(s)
+	local, err := memory.Open(a.local)
+	must(t, err)
+	for i, scope := range []string{memory.ScopeGlobal, memory.ScopeGlobal, memory.ScopeGlobal, "product:app", "product:app"} {
+		title := fmt.Sprintf("방식 %d", i)
+		_, err := local.Save(memory.SaveInput{Kind: memory.KindRule, Title: title, Body: strings.Repeat("가", 950), Topic: title, Scope: scope, Pin: true, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: title}})
+		must(t, err)
+	}
+	must(t, local.Close())
+	start := func(session string, notes int) (text string) {
+		a.hook(func(local *memory.Store, cloud *inject.Cloud) {
+			f := place.Folder{Scope: "project:/x", Machine: place.ThisMachine(), Products: []place.Named{{Name: "app"}}}
+			cloud.Folder = f
+			in := inject.SessionBundles(local, cloud, false, a.cfg, f, "claude", session, func() []string { return []string{strings.Repeat("안", notes)} })
+			inject.RecordShown(local, "claude", session, in)
+			inject.RecordCloud(*cloud, "claude", session, in)
+			text = in.Text
+		})
+		return text
+	}
+	start("first", 1)
+	o := s.beside("데스크톱")
+	later := func() { s.now = s.now.Add(2e9); o.now = s.now }
+	later()
+	_, err = o.write(rewriting(core.Memory.ID, "배포는 월요일에 하지 않는다"))
+	must(t, err)
+	for i, id := range ids {
+		later()
+		_, err = o.write(rewriting(id, fmt.Sprintf("남의 %d", i)))
+		must(t, err)
+		later()
+		_, err = s.write(inSession("writer", rewriting(id, fmt.Sprintf("내 %d", i))))
+		must(t, err)
+	}
+	must(t, s.sync())
+	splitAt := func(text string) (out []int) {
+		for i := range ids {
+			if strings.Contains(text, fmt.Sprintf("갈라질 기억 %d번의 제목은 조금 길게 적어 둔다」 기억을 두 컴퓨터가 다르게", i)) {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	one := start("s0", 400)
+	if n := len([]rune(one)); n > inject.MaxSessionStartRunes {
+		t.Fatalf("한도를 넘었다: %d자", n)
+	}
+	got := splitAt(one)
+	if !strings.Contains(one, inject.ChangedHead) || len(got) == 0 || len(got) == len(ids) || got[0] != len(ids)-len(got) { // 새 갈라짐부터다
+		t.Fatalf("첫 세션 시작의 갈라짐 %v:\n%s", got, one)
+	}
+	// 덜어 낸 기억의 고침은 고침으로 말한다: 남의 것과, 갈라짐 줄이 대신하던 내 것이다.
+	if strings.Count(one, "고침 「갈라질 기억 0번") != 2 || !strings.Contains(one, "고침 「규칙 배포") {
+		t.Errorf("고침 줄이 없다:\n%s", one)
+	}
+	two := start("s1", 1)
+	rest := splitAt(two)
+	if strings.Contains(two, "고침 「") {
+		t.Errorf("줄인 덩이로 알린 고침을 또 알렸다:\n%s", two)
+	}
+	if all := slices.Sorted(slices.Values(slices.Concat(got, rest))); !slices.Equal(all, []int{0, 1, 2, 3}) {
+		t.Errorf("두 세션 시작이 알린 갈라짐 %v, %v", got, rest)
+	}
+	if text := start("s2", 1); strings.Contains(text, inject.ChangedHead) {
+		t.Errorf("알린 것을 또 알렸다:\n%s", text)
+	}
+}
+
+// 합치기는 둘이 함께 알던 글을 찾지 못한 갈라짐을 받지 않는다. 그런 갈라짐을 곧 합친다고 하지 않는다.
+func TestShown_공통_글을_찾지_못한_갈라짐은_곧_합친다고_하지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	korean(t)
+	a, _, _ := split(t)
+	replica, err := memory.Open(a.d.DB())
+	must(t, err)
+	_, err = replica.DB().Exec(`UPDATE audit_flags SET note=json_set(note,'$.base',-1) WHERE kind='split'`)
+	must(t, err)
+	must(t, replica.Close())
+	if got := a.start("claude", "next"); !strings.Contains(got, splitWords) || strings.Contains(got, "곧 합칩니다") || !strings.Contains(got, "두 글을 함께 보여 줍니다") {
+		t.Errorf("%s", got)
 	}
 }
 

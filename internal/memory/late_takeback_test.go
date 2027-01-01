@@ -295,6 +295,36 @@ func TestLate_이미_진_두_고침_가운데_뒤의_것만_되돌리면_앞의_
 	}
 }
 
+// 남이 기억을 다른 기억으로 대체해 고친 글이 밀렸으면, 남이 알던 공통 글은 밀린 글의 표시에 있는 것이다. 되돌린 글을 공통 글로 표시하면
+// 되돌린 것을 바탕으로 합치게 된다. 돌아온 글이 그 공통 글이면 알릴 것이 없다.
+func TestLate_대체되어_밀린_고침을_되돌리면_표시의_공통_글은_되돌린_글이_아니다(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		t.Run(fmt.Sprintf("모두 되돌림=%v", both), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 2)
+			mine := []*offlineWrite{
+				w.pcs[0].writes(h10, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("A의 첫 글")})),
+				w.pcs[0].writes(h10+time.Minute, "", []string{oldID}, editIn("s-1", UpdateInput{ID: oldID, Body: textOf("A의 둘째 글")})),
+			}
+			run, want := reverting(mine[1].late.Op), []string{bID + ": A의 첫 글 < 바탕"}
+			if both {
+				run, want = revertingSession("s-1"), nil
+			}
+			undo := w.pcs[0].writes(h12, "", []string{oldID}, run)
+			theirs := w.pcs[1].writes(h11, bID, []string{oldID}, replacing(fact("대신", "B의 글", ""), oldID))
+			c.t = c.t.Add(24 * time.Hour)
+			for _, op := range append(mine, theirs, undo) {
+				w.mustSend(op)
+			}
+			all(bodyIs(bID, "B의 글"), stateIs(oldID, StateSuperseded, bID))(t, s)
+			if got := lostTexts(t, s); !slices.Equal(got, want) {
+				t.Errorf("표시 %q, 바라는 것 %q", got, want)
+			}
+		})
+	}
+}
+
 func TestLate_핵심을_물려받은_대체를_되돌리면_핵심도_돌아간다(t *testing.T) {
 	for _, topic := range []string{"포트", ""} {
 		t.Run(fmt.Sprintf("주제=%q", topic), func(t *testing.T) {

@@ -150,3 +150,25 @@ func TestCall_memory_save_막지_않은_저장에_가까운_기억을_붙이고_
 		}
 	}
 }
+
+// 답을 읽을 쪽이 없으면(Options.Unread, 미리 본 파일을 새로 만들며 줄을 다시 돌릴 때) 가까운 기억을 찾지 않는다: 찾기는 기억이 많을수록
+// 오래 걸리고, 줄마다 하면 파일이 그만큼 늦게 된다. 저장은 같다.
+func TestCall_읽을_쪽이_없는_답에는_가까운_기억을_찾지_않는다(t *testing.T) {
+	e := newEnv(t)
+	a := e.adapter("c-1")
+	save := func(title string, o host.Options) mcpserver.SaveOut {
+		out, err := e.svc.Do(host.OpCall, a.request(map[string]any{"name": "memory_save",
+			"args": json.RawMessage(`{"kind":"lesson","appliesTo":"user","title":"` + title + `","source":{"kind":"session","ref":"x:s"}}`)}), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(host.CallOut).Result.(mcpserver.SaveOut)
+	}
+	save("배포 공지는 하루 전에 올린다", host.Options{})
+	if out := save("배포 공지는 팀 채널에 미리 알린다", host.Options{}); out.Near == "" {
+		t.Fatalf("no close memory to leave out: %+v", out)
+	}
+	if out := save("배포 공지는 영어로 쓴다", host.Options{Unread: true}); !out.Saved || out.Near != "" {
+		t.Errorf("unread answer: %+v", out)
+	}
+}

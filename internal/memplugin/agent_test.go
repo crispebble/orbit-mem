@@ -134,6 +134,7 @@ func TestCleanup_본문이_T6_항목_모양과_맞는다(t *testing.T) {
 		memory.LearnMerge:      {"memoryId", "absorb"},
 		memory.LearnTopic:      {"memoryId", "topic"},
 		memory.LearnLink:       {"memoryId", "otherId"},
+		memory.LearnResolve:    {"memoryId", "split", "title", "body", "keep"},
 	}
 	for _, k := range memory.LearnKinds {
 		var line string

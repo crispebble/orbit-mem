@@ -836,7 +836,7 @@ func TestCloudWrite_명령이_클라우드_기억을_다룬다(t *testing.T) {
 	}
 }
 
-func TestCloudWrite_정리는_클라우드로_가는_폴더의_세션을_건너뛴다(t *testing.T) {
+func TestCloudWrite_정리는_클라우드로_가는_폴더의_세션도_읽는다(t *testing.T) {
 	_, dir := connectedHome(t)
 	s := seed(t)
 	hook := func(session, cwd string) {
@@ -856,7 +856,7 @@ func TestCloudWrite_정리는_클라우드로_가는_폴더의_세션을_건너�
 	s.Now = laterClock
 	before := count()
 	runOK(t, "", "cloud", "add")
-	if after := count(); before != 2 || after != 1 {
+	if after := count(); before != 2 || after != 2 {
 		t.Errorf("고르기 전 %d, 뒤 %d", before, after)
 	}
 }

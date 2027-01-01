@@ -220,8 +220,15 @@ func TestOffline_두_곳의_되돌리기와_함께_온_저장이_실패하지_�
 	<-done
 }
 
-// 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다. 뒤의 고침은 쓴 사람이 본 대로 적용된다.
-func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤에_거절한다(t *testing.T) {
+// 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다: 그사이 서버가 다른 저장을 받았으면 하루 뒤에 거절하고, 뒤의
+// 고침은 쓴 사람이 본 대로 적용된다. 받은 저장이 없으면 쓰기가 통째로 고장 난 것일 수 있어 기다린다.
+func TestOffline_겹치는_줄만_있으면_서버가_다른_저장을_받은_하루_뒤에만_거절한다(t *testing.T) {
+	for name, others := range map[string]bool{"다른 저장이 나간다": true, "나가는 저장이 없다": false} {
+		t.Run(name, func(t *testing.T) { failsBehind(t, others) })
+	}
+}
+
+func failsBehind(t *testing.T, others bool) {
 	s := computers(t, 0)[0]
 	was, err := s.write(saving("기억", ""))
 	must(t, err)
@@ -230,8 +237,11 @@ func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤�
 	s.waits(rewriting(was.Memory.ID, "뒤의 글"))
 	s.on()
 	s.only("늘 실패하는 글", 500, broken)
-	for range 14 {
-		_, err := s.d.Drain(t.Context(), time.Second) // 받기는 된다: 서버가 통째로 고장 난 것이 아니다
+	for hour := range 14 {
+		if others {
+			s.queue(saving(fmt.Sprint("다른 저장 ", hour), ""))
+		}
+		_, err := s.d.Drain(t.Context(), time.Second)
 		must(t, err)
 		must(t, s.sync())
 		if len(s.list(StateRefused)) > 0 {
@@ -246,10 +256,16 @@ func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤�
 		must(t, errors.Join(w.setTime(metaReached), w.Close()))
 		*s.skew += 2 * time.Hour
 	}
+	if !others {
+		if got := s.list(StateWaiting); len(got) != 2 {
+			t.Fatalf("받은 저장이 없는데 거절했다: %+v", s.list())
+		}
+		s.ask(nil)
+	}
 	_, err = s.d.Drain(t.Context(), time.Second)
 	must(t, err)
 	must(t, s.sync())
-	if got := s.list(); len(got) != 1 || got[0].State != StateRefused || got[0].Why != ErrLineFails.Error() {
+	if got := s.list(); !others && len(got) != 0 || others && (len(got) != 1 || got[0].State != StateRefused || got[0].Why != ErrLineFails.Error()) {
 		t.Errorf("%+v", got)
 	}
 	if m := s.serverMemory(was.Memory.ID); m.Body != "뒤의 글" {
@@ -472,5 +488,15 @@ func TestOffline_떠_있는_프로세스가_스스로_보내고_다른_컴퓨터
 	must(t, o.sync())
 	if m := o.here(made.Memory.ID); m.Title != "끊긴 채 쓴 사실" {
 		t.Errorf("%+v", m)
+	}
+}
+
+// 서버에 닿지 않을 때의 답도 가까운 기억을 알려 준다: 앞서 쓰고 아직 보내지 못한 것과 겹치는 저장을 부른 쪽이 본다.
+func TestOffline_닿지_않을_때의_답도_가까운_기억을_알려_준다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("배포 공지는 하루 전에 올린다", ""))
+	if out := s.waits(saving("배포 공지는 팀 채널에 미리 알린다", "")); !strings.Contains(out.Near, "배포 공지는 하루 전에 올린다") {
+		t.Errorf("답이 %+v", out)
 	}
 }

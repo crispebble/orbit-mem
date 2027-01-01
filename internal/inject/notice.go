@@ -46,6 +46,21 @@ type noticeTold struct {
 	splits    splitsTold
 	retention retentionNotice
 	learn     learnNotice
+	// fewer는 갈라짐 줄을 앞의 n개만 둔 「바뀐 것」 덩이다.
+	fewer func(n int) changesTold
+}
+
+// fitChanges makes the changes block again with fewer lines of split memories, dropped from the last on, so that it takes room
+// runes at most, and has it told in place of the one it was. "" when there are none to drop or the block is too long without
+// them. A dropped line is not told (splitsTold.keep): the next session start has it.
+func (t *noticeTold) fitChanges(room int) string {
+	for n := len(t.splits.lines) - 1; n >= 0; n-- {
+		if c := t.fewer(n); c.block != "" && runes(c.block) <= room {
+			t.changes = c
+			return c.block
+		}
+	}
+	return ""
 }
 
 // changesTold is the changes block of a session start and where its viewer stands after it.
@@ -102,12 +117,10 @@ func noticeLines(s *memory.Store, cfg config.Config, pl place.Place, host, sessi
 		}
 	}
 	told.splits = splitLines(s, merges(cfg, host))
-	c := changesBlock(s, host, session, held, told.splits)
-	if c.viewer != "" {
-		told.changes = c
-	}
-	if c.block != "" {
-		lines = append(lines, c.block)
+	told.fewer = func(n int) changesTold { return changesBlock(s, host, session, held, told.splits.first(n)) }
+	told.changes = told.fewer(len(told.splits.lines))
+	if told.changes.block != "" {
+		lines = append(lines, told.changes.block)
 	}
 	if due > 0 {
 		note := ""
@@ -136,8 +149,12 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool, s
 		viewer = "default"
 	}
 	var splits strings.Builder
-	for _, line := range split.lines {
+	says := map[string]bool{}
+	for i, line := range split.lines {
 		splits.WriteString(line + "\n")
+		for _, edit := range split.says[i] {
+			says[edit] = true
+		}
 	}
 	view, err := s.ChangesFor(viewer)
 	if err != nil { // 읽지 못하면 알리지도, 표시를 옮기지도 않는다: 다음 세션 시작이 다시 본다
@@ -149,7 +166,7 @@ func changesBlock(s *memory.Store, host, session string, held map[string]bool, s
 	seen, _ := s.ChangeSeenOf(viewer)
 	c := changesTold{viewer: viewer, session: session, seen: seen, head: view.Head, report: view.Report != nil}
 	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
-		return l.Label == memory.ChangeLabelEdit && split.says[l.ChangeID+"|"+l.Memory]
+		return l.Label == memory.ChangeLabelEdit && says[l.ChangeID+"|"+l.Memory]
 	})
 	var hidden []memory.ChangeLine
 	view.Lines = slices.DeleteFunc(view.Lines, func(l memory.ChangeLine) bool {
@@ -302,8 +319,14 @@ const metaSplitTold = "split.told"
 type splitsTold struct {
 	open  map[string]bool // 읽었을 때 열린 표시. nil이면 읽지 못했다
 	lines []string
-	ids   [][]string      // lines[i]가 말한 표시
-	says  map[string]bool // lines가 이름 붙인 "<change id>|<memory id>"
+	ids   [][]string // lines[i]가 말한 표시
+	says  [][]string // lines[i]가 이름 붙인 "<change id>|<memory id>"
+}
+
+// first is t with its first n lines only.
+func (t splitsTold) first(n int) splitsTold {
+	t.lines, t.ids, t.says = t.lines[:n], t.ids[:n], t.says[:n]
+	return t
 }
 
 // merges says whether the learning cleanup, which puts a split memory's two texts together, runs on this computer. Only
@@ -319,7 +342,7 @@ func splitLines(s *memory.Store, merging bool) splitsTold {
 	if err != nil {
 		return splitsTold{}
 	}
-	told := splitsTold{open: map[string]bool{}, says: map[string]bool{}}
+	told := splitsTold{open: map[string]bool{}}
 	seen := toldSplits(s)
 	var order []string
 	byMemory := map[string][]memory.SplitNews{}
@@ -333,13 +356,10 @@ func splitLines(s *memory.Store, merging bool) splitsTold {
 		}
 		byMemory[n.Memory] = append(byMemory[n.Memory], n)
 	}
-	then := i18n.TIn(i18n.KO, "memory.split.both")
-	if merging {
-		then = i18n.TIn(i18n.KO, "memory.split.merge")
-	}
 	for i, id := range order {
 		if i == maxChangeLines {
 			told.lines, told.ids = append(told.lines, i18n.TIn(i18n.KO, "memory.split.more", len(order)-i)), append(told.ids, nil)
+			told.says = append(told.says, nil)
 			break
 		}
 		marks := byMemory[id]
@@ -353,16 +373,19 @@ func splitLines(s *memory.Store, merging bool) splitsTold {
 		if trust != "" {
 			trust = "(" + trust + ")"
 		}
+		then := i18n.TIn(i18n.KO, "memory.split.both")
+		if merging && !slices.ContainsFunc(marks, func(n memory.SplitNews) bool { return !n.Merges }) {
+			then = i18n.TIn(i18n.KO, "memory.split.merge")
+		}
 		line := "- " + i18n.TIn(i18n.KO, "memory.split.notice", clipTitle(first.Title, changeTitleRunes), trust, follow, then)
 		if first.Change != "" {
 			line += " — " + first.Change
 		}
-		var ids []string
+		var ids, says []string
 		for _, n := range marks {
-			ids = append(ids, n.ID)
-			told.says[n.Change+"|"+n.Memory] = true
+			ids, says = append(ids, n.ID), append(says, n.Change+"|"+n.Memory)
 		}
-		told.lines, told.ids = append(told.lines, line), append(told.ids, ids)
+		told.lines, told.ids, told.says = append(told.lines, line), append(told.ids, ids), append(told.says, says)
 	}
 	return told
 }

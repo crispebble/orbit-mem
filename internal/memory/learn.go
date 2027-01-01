@@ -204,7 +204,15 @@ type LearnTicket struct {
 // transaction, and gives the ticket. Of several callers (other processes too) one wins; the others get
 // ErrLearnBusy. ErrLearnNotDue when it is not due for another reason. The ticket expires LearnMaterialTTL
 // later unless its material is taken.
-func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
+func (s *Store) LearnAcquire(host string) (LearnTicket, error) { return s.learnAcquire(host, false) }
+
+// LearnAcquireEarly is LearnAcquire without asking whether the cleanup is due: for a mark of split texts that brings it
+// forward (LearnEarly). Only a live ticket stands in its way (ErrLearnBusy).
+func (s *Store) LearnAcquireEarly(host string) (LearnTicket, error) {
+	return s.learnAcquire(host, true)
+}
+
+func (s *Store) learnAcquire(host string, early bool) (LearnTicket, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return LearnTicket{}, err
@@ -226,7 +234,7 @@ func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
 	switch {
 	case d.Live:
 		return LearnTicket{}, ErrLearnBusy
-	case !d.Due:
+	case !d.Due && !early:
 		return LearnTicket{}, ErrLearnNotDue
 	}
 	tk.CreatedAt, tk.Since, tk.Cutoff, tk.ExpiresAt = now, d.Since, d.Until, now+LearnMaterialTTL.Milliseconds()
@@ -380,7 +388,28 @@ func learnCounts(raw string) map[string]int {
 	if out == nil { // 「null」은 맵을 nil로 만든다: 부르는 쪽이 더해 쓴다
 		out = map[string]int{}
 	}
+	delete(out, learnCountAt) // 수가 아니다
 	return out
+}
+
+// learnCountAt is the counts key of where the DB was before the run's first page was read (learnPlaces). It is kept there
+// because the table has no column for it.
+const learnCountAt = "at"
+
+// learnPlaces is what learnCountAt holds: a place for each DB the material came from, as the numbers of one mean nothing in
+// another. Local is this DB, and Space the copy of the server's memories (LearnOptions.SpaceAt), on the server's numbers.
+type learnPlaces struct {
+	Local Position `json:"local"`
+	Space Position `json:"space,omitzero"`
+}
+
+// learnReadAt are the places in counts, each the zero Position when the run's first page kept none.
+func learnReadAt(counts string) learnPlaces {
+	var c struct {
+		At learnPlaces `json:"at"`
+	}
+	_ = json.Unmarshal([]byte(counts), &c)
+	return c.At
 }
 
 // LearnState is the learning cleanup's state for the session start: the alert and the one result line.

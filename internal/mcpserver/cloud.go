@@ -32,12 +32,21 @@ type Cloud struct {
 	Name   string // 사람과 AI에게 보일 서버의 이름
 	// Takes says whether new memories of a scope go to the space. nil: none do.
 	Takes func(scope string) bool
-	// LearnSkips says of a session's folder scope whether what is saved there goes to the space, so that the learning
-	// cleanup, which writes on this device only, leaves the session out. nil: none.
-	LearnSkips func(scope string) bool
+	// Early gives the ids of the marks of split texts that writes of this device left and no learning cleanup has dealt
+	// with, so that one is brought forward (memory.LearnOptions.Early), and Settled drops those one did
+	// (memory.LearnOptions.Settled). nil: none.
+	Early   func() []string
+	Settled func(ids []string)
+	// Fresh says whether a learning cleanup may start now: the replica is recent enough for what the account keeps on
+	// the server. nil: it may.
+	Fresh func() bool
 	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
 	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)
+	// Learn has the space apply the items of a cleanup report, as memory.LearnOptions.Send, and LearnMax is its SendMax. nil: the
+	// space is only read.
+	Learn    func(memory.LearnSending) (memory.LearnSent, error)
+	LearnMax int
 	// Sync brings the replica up to date.
 	Sync func() error
 	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then
@@ -436,17 +445,11 @@ func (h handlers) tryRevert(session string) error {
 	return err
 }
 
-// nothingToRevert says whether err is that session has nothing left to undo (memory.Store.RevertSession), which is no refusal.
-// 기억 쪽의 이 오류에는 가려 볼 이름이 없고 ErrInvalid는 다른 거절도 감싼다. 그래서 같은 글로 가린다.
-func nothingToRevert(err error, session string) bool {
-	return errors.Is(err, memory.ErrInvalid) && err.Error() == i18n.Errorf("memory.err.session_nothing", memory.ErrInvalid, session).Error()
-}
-
 // revertBoth is cloudRevert and then the same session on this device. This device's part is tried first, so that the two are
 // done together or not at all: only what changes here in between can still come between them. When nothing of the session is
 // left to undo on this device, the space's part is all there is to do.
 func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
-	if err := h.tryRevert(session); nothingToRevert(err, session) {
+	if err := h.tryRevert(session); errors.Is(err, memory.ErrNothingToRevert) {
 		return h.cloudRevert(sp, RevertIn{Session: session})
 	} else if err != nil {
 		return RevertOut{}, err

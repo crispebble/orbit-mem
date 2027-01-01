@@ -117,7 +117,7 @@ func TestAsk_바로_실패해도_잠시_묻지_않는다(t *testing.T) {
 	}
 }
 
-func TestAsk_배우기가_건너뛸_폴더는_알던_대로_고른다(t *testing.T) {
+func TestAsk_배우기를_시작할지_볼_때는_서버에_묻지_않는다(t *testing.T) {
 	s := newServer(t)
 	d := s.device("노트북")
 	a, _, err := d.Account()
@@ -128,5 +128,9 @@ func TestAsk_배우기가_건너뛸_폴더는_알던_대로_고른다(t *testing
 		t.Fatal(err)
 	}
 	s.http.Config.Handler = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("물었다: %s", r.URL.Path) })
-	space(t, d).LearnSkips("project:github.com/a/b")
+	c := space(t, d)
+	c.Early()
+	if c.Fresh != nil {
+		t.Error("읽기 전용인데 받기를 기다린다")
+	}
 }

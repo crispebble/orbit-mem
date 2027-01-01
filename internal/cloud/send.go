@@ -25,13 +25,14 @@ import (
 //   - 답을 받은 줄은 「서버가 적음」으로 표시하고(MarkSent), 바뀐 것을 사본에 넣고(ApplyChanges), 사본이 거기에 닿았을 때 치운다
 //     (Settle). 이 차례를 바꾸면 그사이 꺼졌을 때 저장한 것이 사라지거나 사라졌다 나타난다. 어디서 꺼져도 다시 보내면 되고, 다시
 //     온 것은 서버가 op로 가린다.
-//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 그 줄만 하루 넘게 서버의 오류를
-//     냈을 때뿐이다.
+//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 서버 안의 오류가 그 줄에서만 하루
+//     넘게 났을 때뿐이다. 쓰기의 길이 없는 서버, 앞에 선 웹 서버, 알아볼 수 없는 답은 닿지 않은 것과 같다: 세지 않고 기다린다.
 //   - 줄을 적은 연결로만, 그 연결의 주소와 토큰으로 보낸다.
-//   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults).
+//   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults). 정리의 줄은 이번에 더 갈 도구의 줄이 없을
+//     때 간다: 자리를 만드는 치우기가, 자리를 기다리는 저장의 뒤에서 멈추면 안 된다.
 
 // How long a send waits (tests shorten them): one that a tool waits for, with the wait for the lock, and one line sent from
-// behind.
+// behind (sendWait).
 var (
 	toolWait = 3 * time.Second
 	lineWait = 30 * time.Second
@@ -44,7 +45,7 @@ const (
 	// maxStays is after how many writes that the server answered and did not take a drain ends. The next one begins with the
 	// lines tried longest ago.
 	maxStays = 20
-	// refuseAfter is how long the server fails at one line, and not at others, before the line is given up.
+	// refuseAfter is how long the server itself fails at one line (ErrServer), and not at others, before the line is given up.
 	refuseAfter = 24 * time.Hour
 )
 
@@ -164,6 +165,7 @@ const (
 	stopAnswered stop = "answered" // the server has done the write and nothing of the answer is kept
 	stopMarked   stop = "marked"   // the line is sent
 	stopApplied  stop = "applied"  // the replica holds the write
+	stopGaveUp   stop = "gaveUp"   // the wait of a report is over, and it has not looked what became of its line
 )
 
 // sender sends the lines of one cloud folder. Its hooks are for tests.
@@ -232,9 +234,9 @@ func (s sender) holding(w *WaitingList, device string) (held []int64, err error)
 // drain sends the lines of the connection device, with me only the one of me and those before it. The caller holds the
 // lock. The error is one of the list itself.
 func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *own) (did Drained, err error) {
-	next := func(held []int64) (Queued, bool, error) { return w.Next(device, held) }
+	only := int64(0)
 	if me != nil {
-		next = func(held []int64) (Queued, bool, error) { return w.NextFor(device, me.seq, held) }
+		only = me.seq
 	}
 	if err := s.fillAll(ctx, w, device, me); err != nil {
 		return did, err
@@ -244,10 +246,19 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		return did, err
 	}
 	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
+	var broke []int64   // 그 가운데 서버가 안에서 오류를 낸 줄
 	var why error       // 마지막 실패의 까닭
-	answered, streak, stayed := false, 0, 0
-	for ctx.Err() == nil && streak < maxFaults && stayed < maxStays {
-		q, ok, err := next(held)
+	answered, streak, stayed, learnOnly := false, 0, 0, false
+	for ctx.Err() == nil {
+		if streak >= maxFaults || stayed >= maxStays {
+			// 도구의 줄은 이번에 그만 보낸다. 무엇이든 답은 하고 있으면 정리의 줄에도 차례를 준다: 늘 막히는 줄 둘이 정리를 영영
+			// 멈추지 않게 한다.
+			if learnOnly || streak >= maxFaults && silent(why) {
+				break
+			}
+			learnOnly, stayed = true, 0
+		}
+		q, ok, err := w.next(device, held, only, learnOnly)
 		if err != nil {
 			return did, err
 		}
@@ -259,13 +270,18 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			mine = me
 		}
 		how, cause, err := s.send(ctx, w, q, mine)
+		if errors.Is(err, ErrNotWaiting) { // 답을 기다리는 사이에 다른 프로세스가 그 줄을 치웠다
+			how, err = gone, nil
+		}
 		if err != nil {
 			return did, err
 		}
-		held = append(held, q.Seq)
+		held, learnOnly = append(held, q.Seq), learnOnly || q.Kind == KindLearn
 		switch how {
 		case fault:
-			why, streak, failed = cause, streak+1, append(failed, q)
+			if why, streak, failed = cause, streak+1, append(failed, q); errors.Is(cause, ErrServer) {
+				broke = append(broke, q.Seq)
+			}
 			continue
 		case halt:
 			if did.Away = cause; !isAway(cause) {
@@ -276,12 +292,12 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			continue
 		case took:
 			did.Sent++
-			for _, f := range failed { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
-				if err := w.failsAlone(f.Seq); err != nil {
+			for _, seq := range broke { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
+				if err := w.failsAlone(seq); err != nil && !errors.Is(err, ErrNotWaiting) {
 					return did, err
 				}
 			}
-			failed = nil
+			failed, broke = nil, nil
 		case refused:
 			did.Refused++
 		case stays:
@@ -301,13 +317,19 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	if streak < maxFaults {
 		// 바로 쓴 줄만 보내는 길은 다른 줄을 해 보지 않는다. 해 볼 줄이 남았으면 서버의 오류가 누구의 탓인지 아직 모른다. 서버의 답이
 		// 아예 없었으면 끊긴 것으로 본다: 도구가 부를 때마다 기다리지 않게 하고, 틀렸으면 뒤에서 보내는 쪽이 다른 줄을 보내고 지운다.
-		silent := errors.Is(why, ErrUnreachable) || errors.Is(why, ErrNotServer)
-		if _, untried, err := w.Next(device, held); err != nil || untried && !silent {
+		unreached := errors.Is(why, ErrUnreachable) || errors.Is(why, ErrNotServer)
+		if _, untried, err := w.Next(device, held); err != nil || untried && !unreached {
 			return did, err
 		}
 	}
 	did.Away = why
 	return did, s.keepAwayAs(ctx, w)
+}
+
+// silent says of an error of Client.late that nothing at all answered, neither the server nor what stands in front of it.
+func silent(err error) bool {
+	_, front := errors.AsType[frontStatus](err)
+	return errors.Is(err, ErrUnreachable) && !front
 }
 
 // keepAwayAs records that the server is out of reach, unless this process ended the sending itself.
@@ -348,7 +370,7 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	if !ok || a.Device != q.Device {
 		return halt, ErrUnauthorized, nil
 	}
-	line, cancel := context.WithTimeout(ctx, lineWait)
+	line, cancel := context.WithTimeout(ctx, sendWait(q))
 	defer cancel()
 	var out cloudapi.WriteOut
 	for again := false; ; again = true {
@@ -358,10 +380,13 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 			return halt, nil, err
 		}
 		s.pause(stopSending)
-		out, err = s.Client(a).Write(line, cloudapi.WriteIn{Request: q.Request, Person: q.Person, At: s.position(), Op: q.Op, Memory: q.Memory,
-			MadeAt: q.MadeAt, SentAt: s.now().UnixMilli(), Seen: q.Seen, Mine: q.Mine, Splits: q.Splits, Undoes: q.Undoes})
+		path, body, unread := bodyOf(q, s.position(), s.now().UnixMilli())
+		if unread != nil { // 목록의 글이 상했다
+			return s.turnDown(w, q, unread, mine)
+		}
+		out, err = s.Client(a).late(line, path, body)
 		s.pause(stopAnswered)
-		if err != nil || out.Outcome != memory.LateUnseen || again {
+		if err != nil || out.Outcome != memory.LateUnseen || again || q.Kind != KindTool {
 			break
 		}
 		// 답의 바뀐 것을 사본에 넣기 전에 채운다: 넣고 나면 남의 새 글이 쓴 쪽이 본 글처럼 보인다.
@@ -374,6 +399,9 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 		}
 		full.Unsure = q.Unsure
 		q = full
+	}
+	if err := w.heardOfWrites(err); err != nil {
+		return halt, nil, err
 	}
 	switch {
 	case err == nil:
@@ -401,7 +429,25 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	if _, never := errors.AsType[notConnected](err); never { // 서버가 받지 못한 것이 분명하다: 답을 못 받은 줄로 남기지 않는다
 		return halt, err, w.NotDone(q, "", false) // 까닭을 적지 않는다: 서버가 한 말이 아니다(heard)
 	}
-	return halt, err, w.Tried(q.Seq, err.Error(), q.FailingSince != 0)
+	return halt, err, w.Tried(q.Seq, err.Error(), false)
+}
+
+// heardOfWrites keeps what an answer to a write, of Client.late, says of the server: that it does not know how to take writes, or
+// something in front of it answers them (Reach.NoWrites), until it answers one itself. An error that no answer came with says
+// nothing of that.
+func (w *WaitingList) heardOfWrites(answer error) error {
+	_, front := errors.AsType[frontStatus](answer)
+	_, coded := errors.AsType[*cloudapi.Error](answer)
+	switch {
+	case errors.Is(answer, ErrMisdirected), silent(answer):
+		return nil
+	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
+		return w.setTime(metaNoWrites)
+	}
+	if at, err := w.time(metaNoWrites); err != nil || at == 0 {
+		return err
+	}
+	return w.SetMeta(metaNoWrites, "")
 }
 
 // answered does what the server's answer to q says (cloudapi.WriteOut).
@@ -499,8 +545,9 @@ func (s sender) turnDown(w *WaitingList, q Queued, why error, mine *own) (end, e
 	return refused, why, err
 }
 
-// fault records that q got no usable answer. A line the server has failed at for long while it took others is refused: it
-// would hold up what must go after it for ever.
+// fault records that q got no usable answer. A line that the server itself has failed at for long (ErrServer) while it took others
+// is refused: it would hold up what must go after it for ever. While it takes no other the server is the cause, and after any other
+// error it has not seen the line: the line waits on, however long.
 func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
 	if mine != nil {
 		mine.last = why
@@ -508,21 +555,16 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return halt, why, nil
 	}
-	alive, err := w.TakenAt()
+	if !errors.Is(why, ErrServer) {
+		return fault, why, w.Tried(q.Seq, why.Error(), false)
+	}
+	taken, err := w.TakenAt()
 	if err != nil {
 		return fault, why, err
 	}
-	if _, others, err := w.Next(q.Device, []int64{q.Seq}); err != nil {
-		return fault, why, err
-	} else if !others { // 남은 줄은 모두 이 줄의 뒤에 선다. 다른 줄이 갈 수 없으니 받기가 된 것으로 서버가 살아 있음을 안다
-		reached, err := w.time(metaReached)
-		if err != nil {
-			return fault, why, err
-		}
-		alive = max(alive, reached)
-	}
-	// 앞의 시도 뒤에 서버가 다른 것에는 답했으면 서버가 아니라 이 줄의 탓이다. 서버가 통째로 고장 난 동안에는 그런 것이 없다.
-	specific := q.TriedAt != 0 && alive >= q.TriedAt
+	// 앞의 시도 뒤에 서버가 다른 줄을 받았으면 서버가 아니라 이 줄의 탓이다. 받기가 되는 것은 증거가 아니다: 디스크에 쓰지 못하는 서버도
+	// 바뀐 것은 준다. 보낼 다른 줄이 없으면 이 줄과 그 뒤의 것은 다른 저장이 하나 갈 때까지 기다린다.
+	specific := q.TriedAt != 0 && taken >= q.TriedAt
 	if specific && s.failedLong(q) {
 		return s.turnDown(w, q, ErrLineFails, mine)
 	}

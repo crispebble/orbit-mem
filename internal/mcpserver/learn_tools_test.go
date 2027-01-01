@@ -236,7 +236,6 @@ func TestLearnTools_메인_대화의_연결이_표를_모르면_거절되고_표
 		t.Fatalf("표 상태 %s %d", st, items)
 	}
 	// 표를 가진 호출이면 어느 연결이든 같은 정리 통로(learn_report·automation)로 쓰인다: 합침이 바로 적용되고 원장에 그 통로로 남는다.
-	e.material(tk)
 	user, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindRule, Title: "배포는 금요일 오후에 하지 않는다", Topic: "deploy-day",
 		Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "배포는 금요일 오후에 하지 않는다"}, Who: memory.Who{Actor: memory.ActorAI}})
 	if err != nil {
@@ -244,6 +243,7 @@ func TestLearnTools_메인_대화의_연결이_표를_모르면_거절되고_표
 	}
 	other, _, _ := e.s.SaveWith(memory.SaveInput{Kind: memory.KindLesson, Title: "롤백은 이전 태그로 한다",
 		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
+	e.material(tk) // 재료 뒤에 남이 저장한 기억은 합치지 못한다
 	var out memory.LearnReportResult
 	res := e.call("memory_learn_report", map[string]any{"ticket": tk, "items": []any{
 		map[string]any{"kind": "merge", "memoryId": other.ID, "absorb": []string{user.ID}}}})
@@ -622,6 +622,124 @@ func (e *learnEnv) givenWords() (words, turns map[string][]string) {
 		e.t.Fatalf("done: %s", text(res))
 	}
 	return words, turns
+}
+
+// 근거로 든 대화의 때는 기록에 적힌 마지막 말의 때다. 정리가 읽은 뒤에 붙은 줄은, 말이든 아니든 그 근거를 새것으로 만들지 않는다.
+func TestLearnTools_옛_대화를_근거로_나중에_쓴_글을_덮지_않는다(t *testing.T) {
+	system := func(at time.Time) string {
+		return fmt.Sprintf(`{"type":"system","subtype":"informational","content":"다시 열었다","timestamp":%q}`, at.UTC().Format(time.RFC3339Nano))
+	}
+	for name, c := range map[string]struct {
+		saved time.Duration // 대화의 첫 말에서 글을 쓴 때까지. 마지막 답은 2분 뒤다
+		later func(at time.Time) []string
+		want  string
+	}{
+		"재료 뒤에 말이 아닌 줄이 붙었다":     {24 * time.Hour, func(at time.Time) []string { return []string{system(at)} }, memory.LearnRejectNewer},
+		"재료 뒤에 새 말이 이어졌다":        {24 * time.Hour, func(at time.Time) []string { return []string{wordLine(at, "새 말"), answerLine(at, "새 답")} }, memory.LearnRejectNewer},
+		"그 세션이 스스로 저장한 기억이다":     {time.Minute, func(at time.Time) []string { return []string{system(at)} }, ""},
+		"때가 없는 마지막 답은 때를 모르게 한다": {24 * time.Hour, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+			talk, dir := e.now.Add(-72*time.Hour), t.TempDir()
+			lines := []string{wordLine(talk, "포트는 8080이야"), answerLine(talk.Add(2*time.Minute), "적어 두었습니다")}
+			if c.later == nil {
+				lines = append(lines, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"끝"}]}}`)
+			}
+			path := e.recordFile(dir, "old", "", lines, talk)
+			id := e.savedPort(talk.Add(c.saved))
+			tk := e.ticket()
+			e.material(tk)
+			if c.later != nil {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if _, err := f.WriteString(strings.Join(c.later(e.now.Add(time.Minute)), "\n") + "\n"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.wantEdit(tk, id, learnTestHost, "old", c.want)
+		})
+	}
+}
+
+// 대화 하루 뒤에 글을 쓰고, 그 하루 뒤에 세션을 다시 열기만 했다. 여는 때 붙는 줄은 말이 아니다.
+func TestLearnTools_다시_열기만_한_옛_대화로_나중에_쓴_글을_덮지_않는다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	talk := e.now.Add(-72 * time.Hour)
+	at := talk.Add(48 * time.Hour).UTC().Format(time.RFC3339Nano)
+	e.recordFile(t.TempDir(), "old", "", []string{wordLine(talk, "포트는 8080이야"), answerLine(talk.Add(2*time.Minute), "적어 두었습니다"),
+		fmt.Sprintf(`{"type":"user","isMeta":true,"timestamp":%q,"message":{"role":"user","content":"Continue from where you left off."}}`, at),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`, at)}, talk)
+	id := e.savedPort(talk.Add(24 * time.Hour))
+	tk := e.ticket()
+	e.material(tk)
+	e.wantEdit(tk, id, learnTestHost, "old", memory.LearnRejectNewer)
+}
+
+// 말이 한도를 넘는 세션은 앞부분만 재료에 실린다. 정리가 받지 못한 뒤의 말은 그 고침의 근거가 아니다.
+func TestLearnTools_재료에_실리지_않은_뒤의_말은_근거의_때가_아니다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	talk := e.now.Add(-72 * time.Hour)
+	lines := []string{wordLine(talk, "포트는 8080이야")}
+	for i := range 30 {
+		lines = append(lines, wordLine(talk.Add(time.Duration(i+1)*time.Minute), fmt.Sprintf("긴 말 %d %s", i, strings.Repeat("가", 480))))
+	}
+	e.recordFile(t.TempDir(), "old", "", append(lines, wordLine(talk.Add(48*time.Hour), "마지막 말")), talk)
+	id := e.savedPort(talk.Add(24 * time.Hour))
+	tk := e.ticket()
+	m, _ := e.material(tk)
+	i := slices.IndexFunc(m.Sessions, func(ss memory.LearnSession) bool { return ss.Session == "old" })
+	if i < 0 || m.Sessions[i].Digest == nil {
+		t.Fatal("시험의 전제가 다르다: 재료에 그 세션이 없다")
+	}
+	if all := strings.Join(m.Sessions[i].Digest.Turns, "\n"); !strings.Contains(all, "8080") || strings.Contains(all, "마지막 말") {
+		t.Fatal("시험의 전제가 다르다: 앞부분만 실려야 한다")
+	}
+	e.wantEdit(tk, id, learnTestHost, "old", memory.LearnRejectNewer)
+}
+
+// savedPort saves the memory wantEdit edits, at at.
+func (e *learnEnv) savedPort(at time.Time) string {
+	e.t.Helper()
+	defer func(now time.Time) { e.now = now }(e.now)
+	e.now = at
+	m, _, err := e.s.SaveWith(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 포트", Body: "포트는 9090이다",
+		Source: memory.Source{Kind: memory.SourceSession, Ref: "s"}, Who: memory.Who{Actor: memory.ActorAI}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return m.ID
+}
+
+// Codex의 훅은 기록의 위치를 주지 않는다. 때를 알 수 없는 대화는 고침을 막지 않는다.
+func TestLearnTools_기록을_모르는_호스트의_대화는_고침을_막지_않는다(t *testing.T) {
+	e := newLearnEnv(t, Options{Host: learnTestHost, Session: "main", Transcript: transcript.Reader{}})
+	if err := e.s.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "codex", Session: "c-1", Prompt: "요청", At: e.now.Add(-72 * time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.savedPort(e.now)
+	tk := e.ticket()
+	e.material(tk)
+	e.wantEdit(tk, id, "codex", "c-1", "")
+}
+
+// wantEdit reports an edit of memory id grounded in session and wants it applied (reason "") or rejected for reason.
+func (e *learnEnv) wantEdit(ticket, id, host, session, reason string) {
+	e.t.Helper()
+	res := e.call("memory_learn_report", map[string]any{"ticket": ticket, "items": []any{
+		map[string]any{"kind": "edit", "memoryId": id, "body": "포트는 8080이다", "host": host, "session": session}}})
+	if res.IsError {
+		e.t.Fatalf("report: %s", text(res))
+	}
+	var out memory.LearnReportResult
+	b, _ := json.Marshal(res.StructuredContent)
+	_ = json.Unmarshal(b, &out)
+	if len(out.Items) != 1 || out.Items[0].Reason != reason || out.Items[0].Applied != (reason == "") {
+		e.t.Fatalf("%+v, want %q", out, reason)
+	}
 }
 
 // 갈라져 나온 세션의 기록에는 앞 세션의 줄이 옛 시각 그대로 들어 있다. 어느 쪽을 먼저 읽든 한 말은 한 번만 나온다. 자기 첫 말의 바로 앞

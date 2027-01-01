@@ -70,6 +70,8 @@ var (
 	errMoved   = errors.New("the replica or the list changed meanwhile")
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
+	// errNotReceived is a write on a device that is receiving the memories of the server for the first time.
+	errNotReceived = i18n.Err("cloud.err.not_received")
 	// errUnread is a write to a memory that this device changed in a way it cannot read yet.
 	errUnread = i18n.Err("cloud.err.unread_change")
 )
@@ -354,6 +356,8 @@ type run struct {
 	sent int64                     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
 	left map[string]memory.Content // what the lines run so far left of each memory
 	s    sender
+	// unread says that the answers are thrown away (host.Options.Unread)
+	unread bool
 }
 
 // runOn is the run on the file at path. Its clock is this computer's, but not behind what the server has recorded already: a
@@ -407,7 +411,7 @@ func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memor
 		l.Seen, l.Mine, l.Undone = q.Seen, q.Mine, q.Undoes
 	}
 	o := host.DeviceOptions(q.Device, q.Person)
-	o.Late = l
+	o.Late, o.Unread = l, r.unread
 	st, _, err := memory.OpenRead(r.path)
 	if err != nil {
 		return nil, nil, err
@@ -445,9 +449,11 @@ func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int6
 	if err = errors.Join(err, st.Close()); err != nil || there { // 받기가 이미 가져온 줄이다
 		return err
 	}
+	again := r // 줄의 답은 이미 있다
+	again.unread = true
 	if !q.whole() {
 		if q.State == StateSent { // 서버가 적었다: 무엇을 남겼는지 더 보낼 일이 없다
-			_, _, _, err := r.first(q)
+			_, _, _, err := again.first(q)
 			return passRefusal(err)
 		}
 		filled, err := r.fill(w, q, at)
@@ -459,7 +465,7 @@ func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int6
 		}
 		q = filled
 	}
-	if _, _, err = r.tool(q, false, nil); err != nil {
+	if _, _, err = again.tool(q, false, nil); err != nil {
 		return passRefusal(err)
 	}
 	maps.Copy(r.left, q.Mine)
@@ -707,6 +713,22 @@ func placesHeld(st *memory.Store, salt string, in mcpserver.Sending, q Queued) (
 		}
 	}
 	return out, nil
+}
+
+// withPlaces is q, the line of the call in, touching also the places that it may take or leave as far as st tells (placesHeld).
+func (w *WaitingList) withPlaces(st *memory.Store, in mcpserver.Sending, q Queued) (Queued, error) {
+	salt, err := w.salt()
+	if err != nil {
+		return Queued{}, err
+	}
+	places, err := placesHeld(st, salt, in, q)
+	if err != nil {
+		return Queued{}, err
+	}
+	q.Touches = append(q.Touches, places...)
+	slices.Sort(q.Touches)
+	q.Touches = slices.Compact(q.Touches)
+	return q, nil
 }
 
 func (r run) named(request json.RawMessage) ([]string, error) {

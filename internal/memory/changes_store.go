@@ -394,47 +394,54 @@ type SplitNews struct {
 	Held bool
 	// Trust is Memory.Trust: a title of a memory not to be believed is told as such.
 	Trust string
+	// Merges says that a cleanup may put the two texts together: the material of one has only such marks.
+	Merges bool
 }
 
 // SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
 func (s *Store) SplitNews() ([]SplitNews, error) {
 	s = s.replica()
-	marks, err := openSplitsTx(s.db, "")
+	var out []SplitNews
+	err := s.readSplits(nil, func(tx querier, marks []splitMark, broken error) error {
+		if broken != nil {
+			return broken
+		}
+		for _, mark := range marks {
+			one, err := s.splitNewsTx(tx, mark)
+			if err != nil {
+				return err
+			}
+			out = append(out, one)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var out []SplitNews
-	for _, mark := range marks {
-		m, err := getTx(s.db, mark.MemoryID)
-		if err != nil {
-			return nil, err
-		}
-		trust, err := memoryTrustTx(s.db, m.ID)
-		if err != nil {
-			return nil, err
-		}
-		now, err := otherTextTx(s.db, m.ID, m.Version)
-		if err != nil {
-			return nil, err
-		}
-		lost, err := otherTextTx(s.db, mark.holder(), mark.Lost)
-		if err != nil {
-			return nil, err
-		}
-		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust}
-		lines, err := ledgerLinesTx(s.db, `notes LIKE ?`, `%"`+mark.ID+`"%`)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range lines { // 새것부터다
-			if left, _ := e.Notes[NoteSplits].([]any); slices.Contains(left, any(mark.ID)) {
-				one.Change = e.ID
-				break
-			}
-		}
-		out = append(out, one)
-	}
 	return out, nil
+}
+
+func (s *Store) splitNewsTx(tx querier, mark splitMark) (one SplitNews, err error) {
+	m, err := getTx(tx, mark.MemoryID)
+	if err != nil {
+		return one, err
+	}
+	now, err := otherTextTx(tx, m.ID, m.Version)
+	if err != nil {
+		return one, err
+	}
+	lost, err := lostTextTx(tx, mark)
+	if err != nil {
+		return one, err
+	}
+	change, err := lineThatLeftTx(tx, mark.ID)
+	if err != nil {
+		return one, err
+	}
+	_, merges, err := mergeableTx(tx, mark)
+	merges = merges && err == nil // 읽지 못하면 합치지 못하는 것으로 둔다
+	return SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, Change: change, At: now.At, Later: now.At >= lost.At,
+		Held: m.HeldForReview(s.Now()), Trust: m.Trust, Merges: merges}, nil
 }
 
 // appTook reads the ledger lines from before entries, oldest first, of the memories of now that an app had taken the

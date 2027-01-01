@@ -96,6 +96,18 @@ func seatHolderTx(q querier, seat, id string) (string, error) {
 	return holder, err
 }
 
+// seatTakenTx says whether a memory other than m holds the topic seat m, as it is given, would come to: writing m would have
+// settleSeatTx supersede one of the two.
+func seatTakenTx(q querier, m Memory) (bool, error) {
+	seat := seatOf(m, m.Trust)
+	id, err := seatHolderTx(q, seat, m.ID)
+	if err != nil || id == "" {
+		return false, err
+	}
+	holder, err := getTx(q, id)
+	return err == nil && seatOf(holder, holder.Trust) == seat, err
+}
+
 // displaceTx supersedes loser by winner: the same change a save's replacement makes (writeTx action "supersede").
 func displaceTx(tx *sql.Tx, loser, winner Memory, now int64) error {
 	reason := seatReason + winner.Title

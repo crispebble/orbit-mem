@@ -94,6 +94,22 @@ func TestSave_가까운_하한은_Options의_saveNearMin을_쓰고_LoadSaveNearM
 	}
 }
 
+// 가까운 기억을 찾는 데는 시간 상한이 있다. 넘으면 찾은 만큼만 붙이고 저장은 그대로 된다: 참고 한 줄이 저장을 실패하게 하지 않는다.
+func TestSave_가까운_기억을_찾다_시간이_다해도_저장은_된다(t *testing.T) {
+	was := nearWait
+	t.Cleanup(func() { nearWait = was })
+	cs, _ := connect(t)
+	ids := []string{}
+	for _, ti := range []string{"배포 공지는 하루 전에 올린다", "배포 공지는 영어로 쓴다"} {
+		ids = append(ids, saveMCP(t, cs, nearArgs(ti)).Memory.ID)
+	}
+	nearWait = 1
+	out := saveMCP(t, cs, nearArgs(nearProbe))
+	if !out.Saved || strings.Contains(out.Near, ids[0]) == strings.Contains(out.Near, ids[1]) {
+		t.Fatalf("want a save with the one looked at in time: %+v", out)
+	}
+}
+
 func TestNearLine_제목을_잘라_글자_상한을_지키고_같은_입력이면_같은_줄이다(t *testing.T) {
 	long := strings.Repeat("아주 긴 제목의 낱말 ", 20)
 	var near []memory.Similar

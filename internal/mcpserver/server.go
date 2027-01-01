@@ -65,6 +65,8 @@ type Options struct {
 	// set, reads it on every save instead.
 	SaveNearMin     float64
 	LoadSaveNearMin func() float64
+	// Unread says that nobody reads the answers: a save does not look for the close memories.
+	Unread bool
 	// LoadFindStripParticles, when set, says on every memory_find whether the stems of the query's words are
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
 	// not (the setting's default).
@@ -117,6 +119,8 @@ type Transcript interface {
 	Said(s *memory.Store, host, session, quote string) (bool, error)
 	// ChangedAt is when the session's record last changed (Unix ms), 0 when there is none.
 	ChangedAt(s *memory.Store, host, session string) (int64, error)
+	// SpokeAt is when the user or the assistant last said something in the session up to until (Unix ms), 0 when that is not known.
+	SpokeAt(s *memory.Store, host, session string, until int64) (int64, error)
 }
 
 // maxExcerpts bounds the excerpts of one quote source.
@@ -133,10 +137,14 @@ func quoteTexts(excerpt string, more []string) []string {
 	return out
 }
 
-// checkMins is the floor of the close memories memory_save shows now. A save stops on no similar memory,
-// so the threshold of the similar ones is set where it is used.
+// nearWait is how long a save looks for close memories to show beside it (tests change it). A device waits no longer than
+// cloud.toolWait for the server, which looks for them in that time too.
+var nearWait = 500 * time.Millisecond
+
+// checkMins is the floor of the close memories memory_save shows now, and how long it looks for them. A save stops on no
+// similar memory, so the threshold of the similar ones is set where it is used.
 func (o Options) checkMins() memory.CheckMins {
-	m := memory.CheckMins{Near: o.SaveNearMin}
+	m := memory.CheckMins{Near: o.SaveNearMin, For: nearWait}
 	if o.LoadSaveNearMin != nil {
 		m.Near = o.LoadSaveNearMin()
 	}
@@ -1110,11 +1118,14 @@ func (h handlers) tidy(in SaveIn, si memory.SaveInput) (SaveOut, error) {
 	}
 	// 비슷한 기억은 막지 않고 가까운 기억 줄로 알린다: 하한 이상인 것이 모두 점수 순으로 Near에 온다. 같은 내용이면 부른 AI가
 	// 합치거나 고치고, 같은 주제를 바꾸는 것이면 그 주제나 supersedes로 다시 저장한다.
-	mins := h.o.checkMins()
-	mins.Similar = math.Inf(1)
-	chk, err := h.s.SaveCheck(si, mins)
-	if err != nil {
-		return SaveOut{}, err
+	var chk memory.SaveCheckResult
+	if !h.o.Unread {
+		mins := h.o.checkMins()
+		mins.Similar = math.Inf(1)
+		var err error
+		if chk, err = h.s.SaveCheck(si, mins); err != nil {
+			return SaveOut{}, err
+		}
 	}
 	out, err := h.saveNow(si)
 	if err != nil {

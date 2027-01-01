@@ -116,6 +116,7 @@ type lateRun struct {
 	marked  []string            // 단 갈라짐 표시
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
+	undoes  []LedgerEntry       // 되돌리기면 그것이 되돌리는 줄
 	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
 
@@ -155,12 +156,35 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 // 앞 쓰기를 원장에서 읽고 나서 l을 적기까지는 한 트랜잭션이 아니다. 컴퓨터는 앞의 것에 답을 받은 다음에야 같은 기억의 다음 것을 보낸다.
 func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
 	ids := slices.Concat([]string{l.Memory}, slices.Collect(maps.Keys(l.Seen)), slices.Collect(maps.Keys(l.Mine)))
+	return s.lateAfter(sent, l, ids, `connection=?`, connection)
+}
+
+// LearnAt is LateAt for a report of the cleanup that connection made at made, on material read when this DB was at since. ids are
+// the memories its items name or make. It is after the earlier reports of connection, and after what the material held, whoever
+// wrote it; not after what connection wrote since.
+//
+// 보고는 도구의 쓰기 뒤에 나가므로 보고보다 나중에 한 쓰기가 먼저 와 있을 수 있다. 그 뒤로 당기면 묶음의 다른 기억까지 늦은 것이 되어
+// 남의 더 새 글을 밀어낸다. 그 쓰기가 고친 기억의 항목은 재료 뒤에 바뀐 것이라 ApplyLearn이 버린다.
+func (s *Store) LearnAt(connection string, sent, made int64, since Position, ids []string) (int64, error) {
+	now, err := s.Clock()
+	if err != nil {
+		return 0, err
+	}
+	if since.Epoch != now.Epoch { // 모르는 자리다: 재료에 무엇이 있었는지 말할 수 없다
+		since.Seq = 0
+	}
+	return s.lateAfter(sent, &Late{Made: made}, ids, `(connection=? AND proposal_kind=? OR id IN (SELECT id FROM changed WHERE kind=? AND seq<=?))`,
+		connection, ChangeLearnReport, ChangedLedger, since.Seq)
+}
+
+// lateAfter is when l was made, held to after every line of the ledger that cond says and that changed one of ids.
+func (s *Store) lateAfter(sent int64, l *Late, ids []string, cond string, args ...any) (int64, error) {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
 	}
-	lines, err := ledgerLinesTx(s.db, `connection=? AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`,
-		connection, string(list))
+	lines, err := ledgerLinesTx(s.db, cond+` AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`,
+		append(args, string(list))...)
 	if err != nil {
 		return 0, err
 	}
@@ -455,6 +479,24 @@ func unmetOf(notes map[string]any) (out []LateNote, err error) {
 	return out, err
 }
 
+// SplitsLeft are the ids of the marks of split texts the late write op left, by its ledger lines here (NoteSplits).
+func (s *Store) SplitsLeft(op string) ([]string, error) {
+	lines, err := opLinesTx(s.db, op)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range lines {
+		left, _ := e.Notes[NoteSplits].([]any)
+		for _, one := range left {
+			if id, ok := one.(string); ok && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
+}
+
 // opLinesTx are the ledger lines of the late write op, in the order they were written.
 func opLinesTx(q querier, op string) ([]LedgerEntry, error) {
 	lines, err := ledgerLinesTx(q, `id=? OR notes LIKE ?`, op, `%"`+NoteOp+`":"`+op+`"%`)
@@ -601,16 +643,24 @@ func (l *Late) edits(id string) error {
 	return l.touch(id)
 }
 
-// confirmed is when a confirmation of m made at now counts from, m being as it is before the write: the later of now and
-// the last confirmation, which someone else may have made after this late write was. The caller adds the review period, so
-// the later confirmation and the period of this write both stand.
+// confirmed is when a confirmation made at now counts from, for a write that makes after of m: the later of now and the last
+// confirmation of m, which someone else may have made after this late write was. A confirmation of a text that after does not say
+// is not counted. The caller adds the review period that stays, so that whichever of two writes comes first the review date is the
+// last time anyone confirmed or wrote the text that stays, and the period that stays.
+//
+// A review date that does not fit the period (the memory was put away with a shorter one, or a longer one was undone) says
+// a time still to come, which confirms nothing: no confirmation is later than the clock of the store.
 //
 // 남이 확인했는지는 바탕의 재검토일(Late.Seen)로 가리지 않는다: 제 쓰기에 이어 쓴 바탕에는 컴퓨터의 시계에서 나온 날이 있다.
-func (l *Late) confirmed(m Memory, now int64) int64 {
-	if l == nil {
+func (l *Late) confirmed(m, after Memory, now int64) int64 {
+	if l == nil || !SameText(ContentOf(m), ContentOf(after)) {
 		return now
 	}
-	return max(now, lastConfirmed(m))
+	recorded := now
+	if l.Recorded != nil {
+		recorded = l.Recorded().UnixMilli()
+	}
+	return max(now, min(lastConfirmed(m), recorded))
 }
 
 // lastConfirmed is when m was last confirmed, read back from its review date (Memory.confirm); 0 for a volatile memory and
@@ -631,7 +681,8 @@ func reviewPeriod(days int) int {
 }
 
 // undoneReviewTx is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
-// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m.
+// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m. What a line the same late
+// write undoes confirmed goes with that line.
 func undoneReviewTx(tx *sql.Tx, e LedgerEntry, cur, m Memory) (int64, error) {
 	if lastConfirmed(m) == 0 {
 		return m.ReviewAt, nil
@@ -643,7 +694,42 @@ func undoneReviewTx(tx *sql.Tx, e LedgerEntry, cur, m Memory) (int64, error) {
 	if left.ID == "" || left.ReviewAt == cur.ReviewAt || lastConfirmed(cur) <= lastConfirmed(m) {
 		return m.ReviewAt, nil
 	}
+	if own, err := lateOf(tx).undoesConfirmation(e, cur); err != nil || own {
+		return m.ReviewAt, err
+	}
 	return lastConfirmed(cur) + int64(reviewPeriod(m.ReviewDays))*dayMs, nil
+}
+
+// undoesConfirmation says whether the last confirmation of cur was made by one of the lines this write undoes, and no one else
+// confirmed the memory since line e.
+//
+// 같은 글의 다시 저장은 버전을 남기지 않아, 그 줄의 때로만 누구의 확인인지 안다. 그 앞에 남이 확인한 때는 덮여서 알 수 없다: 그때는
+// 남의 확인으로 둔다.
+func (l *Late) undoesConfirmation(e LedgerEntry, cur Memory) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
+	r, last := l.run, lastConfirmed(cur)
+	if !slices.ContainsFunc(r.undoes, func(u LedgerEntry) bool { return u.madeAt() == last && slices.Contains(u.Targets, cur.ID) }) {
+		return false, nil
+	}
+	later, err := laterLinesTx(r.tx, e.ID, cur.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range later {
+		if slices.ContainsFunc(r.undoes, func(u LedgerEntry) bool { return u.ID == id }) || slices.ContainsFunc(r.lines, func(c Change) bool { return c.id == id }) {
+			continue
+		}
+		line, err := ledgerLineTx(r.tx, id)
+		if err != nil {
+			return false, err
+		}
+		if _, _, moved, err := reviewMoveOfTx(r.tx, line, cur.ID); err != nil || moved || len(line.Before.SourceIDs) > 0 {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // keep adds m, as it was before the write, to what the write touched.

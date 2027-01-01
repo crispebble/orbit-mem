@@ -47,7 +47,6 @@ func openStore() (*memory.Store, error) {
 		cfg, err := loadConfig()
 		return err == nil && cfg.Metrics
 	}
-	s.LearnSkips = host.LearnSkips(cloudSpace)
 	return s, nil
 }
 

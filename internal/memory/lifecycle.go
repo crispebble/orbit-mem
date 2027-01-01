@@ -328,7 +328,7 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 			return i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 		}
 		now := s.nowMs()
-		confirmed := s.late(tx).confirmed(m, now)
+		confirmed := s.late(tx).confirmed(m, m, now)
 		if days != 0 {
 			m.ReviewDays = days
 		}

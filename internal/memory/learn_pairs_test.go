@@ -386,7 +386,7 @@ func TestLearnPairs_짝을_찾는_동안_쓰기_잠금을_쥐지_않는다(t *te
 	if _, err := tx.Exec(`UPDATE meta SET value=value`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.learnPairs(); err != nil {
+	if _, err := s.learnPairs(nil, false); err != nil {
 		t.Fatalf("pair search waited for the write lock: %v", err)
 	}
 }
