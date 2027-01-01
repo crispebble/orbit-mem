@@ -1,7 +1,6 @@
 package cloud
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -62,6 +61,10 @@ var (
 	ErrChangedThere = i18n.Err("cloud.err.changed_there")
 	// ErrLineFails is Why of a line the server kept failing at while it took others.
 	ErrLineFails = i18n.Err("cloud.err.line_fails")
+	// ErrLineCut and ErrLineTooLarge are ErrLineFails of a line that never came whole (ErrCutShort) and of one that something in
+	// front of the server does not let through (ErrFrontLimit).
+	ErrLineCut      = i18n.Err("cloud.err.line_cut")
+	ErrLineTooLarge = i18n.Err("cloud.err.line_too_large")
 	// ErrRevertTooBig is a revert of more memories than one request holds.
 	ErrRevertTooBig = i18n.Err("cloud.err.revert_too_big")
 )
@@ -79,11 +82,25 @@ type Drained struct {
 // Drain sends what waits in the list, in the order WaitingList.Next gives. A drain that another process is doing is ErrBusy
 // after wait. A line whose write the server did not take stays waiting; one it turned down is refused, with a notice.
 func (d Dir) Drain(ctx context.Context, wait time.Duration) (Drained, error) {
+	return d.drainResting(ctx, wait, 0)
+}
+
+// DrainUnasked is Drain for what nobody asked for: a hook, a command after its write and a Resender. It leaves the lines that
+// the server itself failed at within resendAfter().
+//
+// ToSend와 보내기는 한 걸음이 아니다: 둘이 함께 보낼 것이 있다고 들었으면, 나중에 잠금을 쥔 쪽이 방금 실패한 줄을 또 보낸다. 그래서
+// 잠금 안에서 한 번 더 가린다.
+func (d Dir) DrainUnasked(ctx context.Context, wait time.Duration) (Drained, error) {
+	return d.drainResting(ctx, wait, resendAfter())
+}
+
+func (d Dir) drainResting(ctx context.Context, wait, rest time.Duration) (Drained, error) {
 	a, ok, err := d.Account()
 	if err != nil || !ok || !exists(d.WaitingDB()) {
 		return Drained{}, err
 	}
 	s := newSender(d)
+	s.rest = rest
 	w, err := s.open()
 	if err != nil {
 		return Drained{}, err
@@ -178,8 +195,9 @@ type sender struct {
 	Dir
 	now   func() time.Time
 	pause func(stop)
-	until time.Time // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
-	hold  []string  // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
+	until time.Time     // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
+	hold  []string      // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
+	rest  time.Duration // 이 시간 안에 서버가 실패한 줄은 보내지 않는다. 도구는 따로 정한다(drain)
 }
 
 var newSender = func(d Dir) sender { return sender{Dir: d, now: time.Now, pause: func(stop) {}} }
@@ -226,10 +244,7 @@ func (s sender) holding(w *WaitingList, device string) (held []int64, err error)
 		return nil, err
 	}
 	for _, q := range lines {
-		if slices.ContainsFunc(s.hold, func(id string) bool {
-			_, mine := q.Mine[id]
-			return mine || q.Subject == id || q.Memory == id || slices.Contains(q.Touches, id) || bytes.Contains(q.Request, []byte(id))
-		}) {
+		if slices.ContainsFunc(s.hold, q.names) {
 			held = append(held, q.Seq)
 		}
 	}
@@ -250,8 +265,12 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	if err != nil {
 		return did, err
 	}
-	if me != nil { // 도구가 부를 때마다 같은 실패를 기다리지 않게 한다. 뒤에서 보내는 쪽은 스스로 간격을 둔다(ToSend)
-		resting, err := w.resting(device)
+	rest := s.rest
+	if me != nil { // 도구가 부를 때마다 같은 실패를 기다리지 않게 한다
+		rest = awayFor
+	}
+	if rest > 0 {
+		resting, err := w.resting(device, rest)
 		if err != nil {
 			return did, err
 		}
@@ -324,8 +343,8 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			}
 		}
 	}
-	another := false // 앞서 보낼 때도 다른 줄이 실패했고, 그 뒤로 서버가 답한 줄이 없다
-	if len(failed) > 0 && itsOwn(why) {
+	another := false               // 앞서 보낼 때도 다른 줄이 실패했고, 그 뒤로 서버가 답한 줄이 없다
+	if streak > 0 && itsOwn(why) { // 실패한 줄 뒤에 서버가 답했으면 잇달아 실패한 것이 아니다
 		last := failed[len(failed)-1].Seq
 		before, err := w.time(metaFaulted)
 		if err != nil {
@@ -356,25 +375,33 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	return did, s.keepAwayAs(ctx, w)
 }
 
-// itsOwn says of an error of Client.late that the server answered and failed at this line, or did not get it whole: another line
-// may go all the same.
-func itsOwn(err error) bool { return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) }
+// itsOwn says of an error of Client.late that the server answered and failed at this line, or did not get it whole for what the line
+// is: another line may go all the same.
+func itsOwn(err error) bool {
+	return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) || errors.Is(err, ErrFrontLimit)
+}
 
-// resting are the waiting lines of the connection device that the server itself failed at (itsOwn) within awayFor.
-// 목록에는 글만 남으므로 글로 가린다. 말을 바꾼 바로 뒤에는 한 번 더 보낼 뿐이다.
-func (w *WaitingList) resting(device string) (seqs []int64, err error) {
-	rows, err := w.db.Query(`SELECT seq FROM writes WHERE device=? AND state=? AND why IN (?,?) AND tried_at>? AND tried_at<=?`,
-		device, StateWaiting, ErrServer.Error(), ErrCutShort.Error(), w.now()-awayFor.Milliseconds(), w.now())
+// resting are the waiting lines of the connection device that the server itself failed at (itsOwn) at their last send, within the
+// given time.
+func (w *WaitingList) resting(device string, within time.Duration) (seqs []int64, err error) {
+	faults, err := readFaults(w.db)
+	if err != nil || len(faults) == 0 {
+		return nil, err
+	}
+	rows, err := w.db.Query(`SELECT seq, tried_at FROM writes WHERE device=? AND state=? AND tried_at>? AND tried_at<=?`,
+		device, StateWaiting, w.now()-within.Milliseconds(), w.now())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var seq int64
-		if err := rows.Scan(&seq); err != nil {
+		var seq, tried int64
+		if err := rows.Scan(&seq, &tried); err != nil {
 			return nil, err
 		}
-		seqs = append(seqs, seq)
+		if faults[seq] == tried {
+			seqs = append(seqs, seq)
+		}
 	}
 	return seqs, rows.Err()
 }
@@ -492,7 +519,7 @@ func (w *WaitingList) heardOfWrites(answer error) error {
 	_, front := errors.AsType[frontStatus](answer)
 	_, coded := errors.AsType[*cloudapi.Error](answer)
 	switch {
-	case errors.Is(answer, ErrMisdirected), silent(answer):
+	case errors.Is(answer, ErrMisdirected), silent(answer), errors.Is(answer, ErrFrontLimit), errors.Is(answer, ErrCutShort) && !coded: // 앞단이 막았다
 		return nil
 	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer) && !itsOwn(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
 		return w.setTime(metaNoWrites)
@@ -619,9 +646,38 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	// 바뀐 것은 준다. 보낼 다른 줄이 없으면 이 줄과 그 뒤의 것은 다른 저장이 하나 갈 때까지 기다린다.
 	specific := q.TriedAt != 0 && taken >= q.TriedAt
 	if specific && s.failedLong(q) {
-		return s.turnDown(w, q, ErrLineFails, mine)
+		given := gaveUp(why)
+		if mine != nil {
+			given = gaveUpFor(given)
+		}
+		return s.turnDown(w, q, given, mine)
 	}
-	return fault, why, w.Tried(q.Seq, why.Error(), specific || q.FailingSince != 0)
+	// 서버의 408은 본문을 읽다 그친 것이라 적은 것이 없다. 앞단이 직접 막은 것은 서버에 닿았는지 말하지 않는다.
+	_, coded := errors.AsType[*cloudapi.Error](why)
+	unsure := q.Unsure || !(coded && errors.Is(why, ErrCutShort))
+	return fault, why, w.faulted(q.Seq, why.Error(), specific || q.FailingSince != 0, unsure)
+}
+
+// gaveUp is Why of a line that is no longer sent, as why kept coming of it alone.
+func gaveUp(why error) error {
+	switch {
+	case errors.Is(why, ErrCutShort):
+		return ErrLineCut
+	case errors.Is(why, ErrFrontLimit):
+		return ErrLineTooLarge
+	}
+	return ErrLineFails
+}
+
+// gaveUpFor is gaveUp for a caller who waits. 그 줄은 지워진다: 다시 보내라고 하면, 남지 않은 것을 남았다고 여긴다.
+func gaveUpFor(why error) error {
+	switch why.Error() { // 목록에서 읽은 까닭은 글뿐이다
+	case ErrLineCut.Error():
+		return ErrCutShort
+	case ErrLineTooLarge.Error():
+		return ErrFrontLimit
+	}
+	return why
 }
 
 // failedLong says whether the server has failed at q alone for refuseAfter.
@@ -724,7 +780,7 @@ func (r *Resender) run() {
 			return
 		}
 		if r.d.ToSend(time.Now()) {
-			_, _ = r.d.Drain(r.ctx, 0)
+			_, _ = r.d.DrainUnasked(r.ctx, 0)
 		}
 		if r.d.received() {
 			ctx, cancel := context.WithTimeout(r.ctx, lineWait)

@@ -295,6 +295,29 @@ func TestCloud_서버가_한_저장에서_실패하면_그렇다고_말하고_�
 	}
 }
 
+// 훅이 띄운 보내기가 겹쳐도 방금 실패한 줄을 또 보내지 않는다. 사람이 시킨 것은 바로 보낸다.
+func TestCloudSync_훅이_띄우면_방금_실패한_저장을_다시_보내지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	asked := 0
+	c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(500)
+		_, _ = io.WriteString(w, `{"code":"internal"}`)
+	})
+	tl, _ := ai(t)
+	mustWait(t, tl, cloudWork("나쁜 사실"))
+	for _, x := range []struct {
+		args []string
+		want int
+	}{{[]string{"--auto"}, 1}, {[]string{"--auto"}, 1}, {nil, 2}} {
+		if runOK(t, "", append([]string{"cloud", "sync"}, x.args...)...); asked != x.want {
+			t.Errorf("sync %v 뒤 %d번 나갔다. 바란 것 %d번", x.args, asked, x.want)
+		}
+	}
+}
+
 func TestCloudStatus_사본의_수에_보내지_못한_것을_섞지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
@@ -554,6 +577,39 @@ func TestDoctor_기억_수는_이_컴퓨터와_클라우드를_나눠_보인다(
 	}
 	if rep := report(); rep.CloudMemories != nil {
 		t.Errorf("끊은 뒤: %+v", rep)
+	}
+}
+
+// 받기는 묻기 전에 빈 사본을 만든다. 한 번도 받지 못했으면 그 사본의 0개는 클라우드의 수가 아니다.
+func TestDoctor_한_번도_받지_못했으면_클라우드의_기억을_0개라고_하지_않는다(t *testing.T) {
+	onTerminal(t)
+	c, _ := connectedHome(t)
+	c.save(t, "서버의 사실")
+	runOK(t, "", "disconnect", "--drop")
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathChanges {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	if _, _, code := run(t, "", "connect", c.url, "--code", c.code(t)); code == 0 || !statusOf(t).Connected {
+		t.Fatalf("받지 못한 연결이 아니다: %d", code)
+	}
+	if _, err := os.Stat(cloudDir().DB()); err != nil {
+		t.Fatalf("빈 사본이 없다: %v", err)
+	}
+	if out := runOK(t, "", "doctor"); strings.Contains(out, "Memories in the cloud: current") || !strings.Contains(out, "Memories in the cloud: not counted") {
+		t.Errorf("%s", out)
+	}
+	if out := runOK(t, "", "doctor", "--json"); strings.Contains(out, "cloudMemories") {
+		t.Errorf("%s", out)
+	}
+	c.http.Config.Handler = serve
+	runOK(t, "", "cloud", "sync")
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, "Memories in the cloud: current 1 ·") {
+		t.Errorf("받은 뒤: %s", out)
 	}
 }
 

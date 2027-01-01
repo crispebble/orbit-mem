@@ -554,7 +554,7 @@ type doctorReport struct {
 	// Cloud are the writes of this device that are not on the server. Absent when there are none.
 	Cloud *cloudDoctor `json:"cloud,omitempty"`
 	// CloudMemories are the memories of the server by state, as the replica here has them. Absent when this device is not
-	// connected or has no replica that it can read.
+	// connected, has no replica that it can read or has received nothing yet.
 	CloudMemories map[string]int `json:"cloudMemories,omitzero"`
 	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
 	// MCP server). Information only: orbit-mem does not ask to turn them off.
@@ -868,9 +868,12 @@ func cmdDoctor(a *app, args []string) error {
 	return nil
 }
 
-// replicaStates counts the memories of the replica of d by state, nil when there is none that can be read. Writes that wait are
-// not in it.
+// replicaStates counts the memories of the replica of d by state, nil when there is none that can be read or nothing was received
+// yet. Writes that wait are not in it.
 func replicaStates(d cloud.Dir) map[string]int {
+	if !d.State().Received() {
+		return nil
+	}
 	s, info, err := memory.OpenRead(d.DB())
 	if err != nil {
 		return nil

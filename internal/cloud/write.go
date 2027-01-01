@@ -60,7 +60,7 @@ func (c Client) Write(ctx context.Context, in cloudapi.WriteIn) (cloudapi.WriteO
 // late is Write of any late write: body is what path takes, and is answered with a cloudapi.WriteOut.
 func (c Client) late(ctx context.Context, path string, body any) (out cloudapi.WriteOut, err error) {
 	if err := c.post(ctx, path, body, &out); err != nil {
-		return cloudapi.WriteOut{}, err
+		return cloudapi.WriteOut{}, ofRequest(err)
 	}
 	if out.Outcome == "" && !out.Retry && out.Error == nil { // 다른 것이 200과 JSON으로 답했다. 거절로 읽으면 쓰기가 사라진다
 		return cloudapi.WriteOut{}, ErrNotServer
@@ -690,7 +690,11 @@ func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why e
 	if err != nil {
 		return unsureOf(err)
 	}
-	if told := s.heard(a, now); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
+	said := now
+	if w.justFaulted(now) { // 서버가 이 쓰기를 거절한 것이 아니라 실패한 것이다: 까닭이 있어도 줄은 기다린다
+		said = Queued{}
+	}
+	if told := s.heard(a, said); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
 		if gone, _ := w.Withdraw(q.Seq, told.Error()); gone {
 			return told
 		}
@@ -734,7 +738,7 @@ func (s sender) read(w *WaitingList, device string, seq int64) (over bool, answe
 		return false, nil, nil
 	case q.State == StateRefused:
 		_, err := w.Drop(seq, q.Why)
-		return true, nil, cmp.Or(err, errors.New(q.Why))
+		return true, nil, cmp.Or(err, gaveUpFor(errors.New(q.Why)))
 	case len(q.Answer) == 0:
 		return true, nil, ErrUnsure
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -137,6 +138,24 @@ func TestClient_408만_본문이_잘렸다는_답이고_code는_그대로_읽힌
 		err := c.do(t.Context(), http.MethodPost, cloudapi.PathWrite, struct{}{}, nil)
 		if e, ok := errors.AsType[*cloudapi.Error](err); errors.Is(err, ErrCutShort) != cut || !ok || e.Code != cloudapi.CodeNotReady || !unanswered(err) {
 			t.Errorf("%d: %#v", status, err)
+		}
+	}
+}
+
+func TestClient_앞단의_408과_413은_쓰기에서만_그_요청의_일이다(t *testing.T) {
+	for status, want := range map[int]error{http.StatusRequestTimeout: ErrCutShort, http.StatusRequestEntityTooLarge: ErrFrontLimit, http.StatusNotFound: ErrNotServer} {
+		c := Client{URL: "https://mem.example.com", HTTP: &http.Client{Transport: answering{status, "<html>"}}}
+		for _, path := range []string{cloudapi.PathWrite, cloudapi.PathLearn} {
+			if _, err := c.late(t.Context(), path, struct{}{}); !errors.Is(err, want) || (want != ErrNotServer) == errors.Is(err, ErrNotServer) {
+				t.Errorf("%d %s: %#v", status, path, err)
+			}
+		}
+		_, received := c.Changes(t.Context(), memory.Position{})
+		_, connected := c.Connect(t.Context(), "AAAAA-AAAAA", "x")
+		for _, err := range []error{received, connected} {
+			if !errors.Is(err, ErrNotServer) || err.Error() != ErrNotServer.Error() {
+				t.Errorf("%d: 다른 요청의 오류가 달라졌다: %#v", status, err)
+			}
 		}
 	}
 }

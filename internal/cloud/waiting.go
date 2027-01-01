@@ -78,6 +78,9 @@ const (
 	metaNoWrites = "no_writes_at"
 	// metaFaulted is the number of the line the server itself last failed at; none once it answers a line.
 	metaFaulted = "faulted_line"
+	// metaFaults are the lines whose last send the server itself failed at, as JSON: Queued.TriedAt of that send by number. Only
+	// those of the last faultsFor() are kept.
+	metaFaults = "server_faults"
 )
 
 // Errors of the list.
@@ -618,9 +621,61 @@ func (w *WaitingList) Settle(at memory.Position, caughtUp bool) (n int, err erro
 // Tried records a send of the waiting line seq that did not end it. failing says that the server fails at this line and
 // not at others: FailingSince then keeps when that began, and is cleared otherwise.
 func (w *WaitingList) Tried(seq int64, why string, failing bool) error {
-	return changed(w.db.Exec(`UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?,
-		failing_since=CASE WHEN ? THEN ifnull(failing_since, ?) END WHERE seq=? AND state=?`,
-		w.now(), why, failing, w.now(), seq, StateWaiting))
+	return changed(w.db.Exec(triedSQL, w.now(), why, failing, w.now(), seq, StateWaiting))
+}
+
+const triedSQL = `UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?,
+	failing_since=CASE WHEN ? THEN ifnull(failing_since, ?) END WHERE seq=? AND state=?`
+
+// faulted is Tried of a line that the server itself failed at, which it keeps too (resting). unsure says whether the server may
+// have the write (Queued.Unsure).
+func (w *WaitingList) faulted(seq int64, why string, failing, unsure bool) error {
+	return w.write(func(tx *sql.Tx) error {
+		now := w.now()
+		if err := changed(tx.Exec(triedSQL, now, why, failing, now, seq, StateWaiting)); err != nil {
+			return err
+		}
+		if !unsure {
+			if _, err := tx.Exec(`UPDATE writes SET unsure=NULL WHERE seq=?`, seq); err != nil {
+				return err
+			}
+		}
+		faults, err := readFaults(tx)
+		if err != nil {
+			return err
+		}
+		maps.DeleteFunc(faults, func(_, at int64) bool { return at <= now-faultsFor().Milliseconds() })
+		faults[seq] = now
+		b, err := json.Marshal(faults)
+		if err != nil {
+			return err
+		}
+		return setMeta(tx, metaFaults, string(b))
+	})
+}
+
+// faultsFor is the longest time resting is asked about.
+func faultsFor() time.Duration { return max(awayFor, resendAfter()) }
+
+// readFaults reads metaFaults. 같은 줄이 다른 까닭으로 다시 실패하면 마지막으로 해 본 때가 달라져, 지우지 않아도 맞지 않게 된다.
+func readFaults(q querier) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	var v string
+	err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaFaults).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err == nil && json.Unmarshal([]byte(v), &out) != nil {
+		out = map[int64]int64{} // 못 읽으면 한 번 더 보낼 뿐이다
+	}
+	return out, err
+}
+
+// justFaulted says whether the last send of q ended with the server itself failing at it, a moment ago.
+func (w *WaitingList) justFaulted(q Queued) bool {
+	faults, err := readFaults(w.db)
+	at, ok := faults[q.Seq]
+	return err == nil && ok && at == q.TriedAt
 }
 
 // NotDone records that the server answered a send of the waiting line q and did not write it, for why, and that q stays. q is

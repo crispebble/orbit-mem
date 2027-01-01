@@ -22,6 +22,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/host"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -426,6 +427,9 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		"서버 앞의 502":       {502, "Content-Type: text/html", "<html>", away},
 		"준비 안 됨":          {503, asJSON, code(cloudapi.CodeNotReady), away},
 		"본문이 잘림":          {408, asJSON, unready, waits},
+		"서버 앞의 408":       {408, "Content-Type: text/html", "<html>", waits},
+		"서버 앞의 413":       {413, "Content-Type: text/html", "<html>", waits},
+		"서버 앞의 413과 JSON": {413, asJSON, code("request-too-big"), waits},
 		"421":             {421, "", "", away},
 		"429":             {429, asJSON, code(cloudapi.CodeTooMany), away},
 		"까닭 없는 429":       {429, asJSON, `{"code":"too-many"}`, away},
@@ -834,7 +838,7 @@ func TestDrain_본문이_잘린_줄은_건너뛰고_준비_안_된_서버에는_
 				t.Errorf("쓰기의 길이 없다고 했다: %+v %v", reach, err)
 			}
 			if x.sent > 0 {
-				if got := s.list(StateWaiting); len(got) != 1 || got[0].Why != ErrCutShort.Error() || !got[0].Unsure || got[0].FailingSince == 0 {
+				if got := s.list(StateWaiting); len(got) != 1 || got[0].Why != ErrCutShort.Error() || got[0].Unsure || got[0].FailingSince == 0 {
 					t.Errorf("%+v", got)
 				}
 			}
@@ -842,6 +846,75 @@ func TestDrain_본문이_잘린_줄은_건너뛰고_준비_안_된_서버에는_
 			s.drain()
 			s.once(want...)
 		})
+	}
+}
+
+// 앞에 선 웹 서버가 직접 답하는 408과 413은 그 요청의 시간과 크기의 일이다. 서버가 쓰기를 받지 않는 것도, 닿지 않는 것도 아니다.
+func TestDrain_앞단이_크기나_시간으로_막은_줄은_저만_기다린다(t *testing.T) {
+	for name, x := range map[string]struct {
+		status int
+		why    error
+	}{"408": {408, ErrCutShort}, "413": {413, ErrFrontLimit}} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.only("큰 사실", x.status, "<html>")
+			s.waits(saving("큰 사실", ""))
+			reach, err := s.d.Reached()
+			if err != nil || reach.NoWrites || reach.Away {
+				t.Errorf("혼자 기다릴 때: %+v %v", reach, err)
+			}
+			if out, err := s.write(saving("작은 사실", "")); err != nil || out.Unsent != "" {
+				t.Errorf("다른 저장이 늦었다: %+v %v", out, err)
+			}
+			got := s.list(StateWaiting)
+			if len(got) != 1 || got[0].Why != x.why.Error() || !got[0].Unsure {
+				t.Errorf("%+v", got)
+			}
+			s.ask(nil)
+			s.drain()
+			s.once("작은 사실", "큰 사실")
+		})
+	}
+}
+
+// 서버의 408은 본문을 읽다 그친 것이라 아무것도 적지 않았다. 그 줄이 「닿았을 수 있음」으로 남으면 서버 없이 지우거나 물릴 수 없다.
+func TestSend_서버의_408을_받은_줄은_닿았을_수_있는_줄이_아니다(t *testing.T) {
+	s := newSending(t)
+	s.only("큰 사실", 408, unready)
+	id := s.waits(saving("큰 사실", "")).Memory.ID // 오류로 답하지 않고 기다린다
+	s.queue(saving("작은 사실", ""))
+	s.later()
+	s.drain()
+	got := s.list(StateWaiting)
+	if len(got) != 1 || got[0].Unsure || got[0].Why != ErrCutShort.Error() || got[0].Tries != 2 || got[0].TriedAt != s.now.UnixMilli() || got[0].FailingSince == 0 {
+		t.Fatalf("%+v", got)
+	}
+	if plan, err := s.d.PlanForget([]string{id}); err != nil || len(plan.Local) != 1 {
+		t.Errorf("서버에 물어야 지울 수 있다고 했다: %+v %v", plan, err)
+	}
+	// 앞선 시도의 답을 잃었으면 그 뒤의 408은 그것을 말하지 않는다
+	s.later()
+	s.says(502, "", "")
+	s.drain()
+	s.later()
+	s.only("큰 사실", 408, unready)
+	s.drain()
+	if got := s.list(StateWaiting); len(got) != 1 || !got[0].Unsure {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 앞단의 답은 서버가 쓰기를 받는지 말하지 않는다: 앞서 알던 것을 지우지 않는다.
+func TestDrain_앞단의_413은_쓰기의_길이_없다는_것을_지우지_않는다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("사실", ""))
+	s.says(404, "", "404 page not found")
+	s.drain()
+	s.says(413, "", "<html>")
+	s.drain()
+	must(t, s.sync())
+	if reach, err := s.d.Reached(); err != nil || !reach.NoWrites {
+		t.Errorf("%+v %v", reach, err)
 	}
 }
 
@@ -878,6 +951,37 @@ func TestSend_깨진_서버에는_잇달아_두_줄까지만_묻는다(t *testin
 	s.once(append(want, "나쁜 사실")...)
 }
 
+// 실패한 줄 뒤에 서버가 다른 줄에 답했으면 잇달아 실패한 것이 아니다. 받지 않았다는 답도 답이다.
+func TestSend_실패한_줄_뒤에_서버가_답했으면_다음_실패를_끊김으로_적지_않는다(t *testing.T) {
+	for name, answer := range map[string]string{
+		"자리 없음": noRoom,
+		"거절":    `{"why":"까닭","error":{"code":"tool","error":"까닭"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.queue(saving("나쁜 사실 하나", ""))
+			s.queue(saving("받지 않는 사실", ""))
+			s.ask(func(w http.ResponseWriter, _ *http.Request, in cloudapi.WriteIn, _ func(http.ResponseWriter)) bool {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(string(in.Request), "나쁜 사실") {
+					w.WriteHeader(500)
+					_, _ = io.WriteString(w, broken)
+				} else {
+					_, _ = io.WriteString(w, answer)
+				}
+				return true
+			})
+			if s.drain(); len(s.got) != 2 || s.away() {
+				t.Fatalf("%d번 나갔고 끊김 %v", len(s.got), s.away())
+			}
+			s.waits(saving("나쁜 사실 둘", ""))
+			if s.away() {
+				t.Error("서버가 답하고 있는데 끊김으로 적었다")
+			}
+		})
+	}
+}
+
 // 끊김이라고 적지 않아도, 방금 실패한 줄은 1분이 지나기 전에 다시 보내지 않는다.
 func TestSend_서버가_방금_실패한_줄은_도구가_불러도_1분_안에_다시_보내지_않는다(t *testing.T) {
 	s := newSending(t)
@@ -907,12 +1011,39 @@ func TestSend_서버가_방금_실패한_줄은_도구가_불러도_1분_안에_
 	}
 }
 
+// 서버가 실패한 줄인지는 까닭의 글로 가리지 않는다: 말이 바뀌거나 글이 지워져도 같다.
+func TestSend_말을_바꿔도_서버가_방금_실패한_줄은_쉰다(t *testing.T) {
+	s := newSending(t)
+	was := i18n.Current()
+	t.Cleanup(func() { i18n.Set(was) })
+	s.says(500, "Content-Type: application/json", broken)
+	for _, lang := range []i18n.Lang{i18n.EN, i18n.KO} {
+		i18n.Set(lang)
+		s.waits(saving("나쁜 사실", "k-1"))
+	}
+	if len(s.got) != 1 {
+		t.Errorf("%d번 나갔다", len(s.got))
+	}
+	// 다음에 다른 까닭으로 실패하면 더는 서버가 실패한 줄이 아니다
+	s.later()
+	s.ask(func(http.ResponseWriter, *http.Request, cloudapi.WriteIn, func(http.ResponseWriter)) bool {
+		panic(http.ErrAbortHandler)
+	})
+	s.drain()
+	w, err := s.sender().open()
+	must(t, err)
+	defer w.Close()
+	if got, err := w.resting(s.a.Device, awayFor); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
 // 떠 있는 프로세스와 훅도 그 줄을 쉬지 않고 다시 보내지 않는다.
 func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(t *testing.T) {
 	was := resendEvery
 	resendEvery = 300 * time.Millisecond
 	t.Cleanup(func() { resendEvery = was })
-	for name, hook := range map[string]bool{"떠 있는 프로세스": false, "훅": true} {
+	for name, by := range map[string]struct{ process, hook bool }{"떠 있는 프로세스": {true, false}, "훅": {false, true}, "둘이 함께": {true, true}} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
 			s.says(500, "Content-Type: application/json", broken)
@@ -922,10 +1053,11 @@ func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(
 			s.now = begin // 뒤에서 보내는 쪽은 진짜 시계를 본다
 			s.waits(saving("나쁜 사실", ""))
 			for time.Since(begin) < 1200*time.Millisecond {
-				if !hook {
+				if by.process {
 					r.Wake()
-				} else if s.d.ToSend(time.Now()) {
-					_, _ = s.d.Drain(t.Context(), 0)
+				}
+				if by.hook && s.d.ToSend(time.Now()) {
+					_, _ = s.d.DrainUnasked(t.Context(), 0)
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -939,6 +1071,34 @@ func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(
 				t.Error("끊김으로 적었다")
 			}
 		})
+	}
+}
+
+// 보낼 것이 있는지 묻는 것과 보내는 것은 한 걸음이 아니다. 둘이 함께 물었으면, 나중에 잠금을 쥔 쪽이 방금 실패한 줄을 또 보내지 않아야 한다.
+func TestSend_훅과_떠_있는_프로세스가_겹쳐도_방금_실패한_줄은_한_번만_나간다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("나쁜 사실", ""))
+	s.only("나쁜 사실", 500, broken)
+	now := time.Now()
+	if !s.d.ToSend(now) || !s.d.ToSend(now) { // 훅과 떠 있는 프로세스
+		t.Fatal("보낼 것이 없다")
+	}
+	for range 2 {
+		if _, err := s.d.DrainUnasked(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.got) != 1 {
+		t.Errorf("%d번 나갔다", len(s.got))
+	}
+	// 그 줄에 막히지 않은 새 줄은 간다
+	s.queue(saving("좋은 사실", ""))
+	if did, err := s.d.DrainUnasked(t.Context(), 0); err != nil || did.Sent != 1 || len(s.got) != 2 {
+		t.Errorf("%+v %v, %d번 나갔다", did, err, len(s.got))
+	}
+	// 사람이 시키면 바로 보낸다
+	if _, err := s.d.Drain(t.Context(), 0); err != nil || len(s.got) != 3 {
+		t.Errorf("%v, %d번 나갔다", err, len(s.got))
 	}
 }
 
@@ -1122,10 +1282,13 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 	for name, answer := range map[string]struct {
 		status int
 		body   string
+		why    error
 	}{
-		"500":   {500, broken},
-		"408":   {408, unready},
-		"서버의 탓": {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`},
+		"500":     {500, broken, ErrLineFails},
+		"408":     {408, unready, ErrLineCut},
+		"앞단의 408": {408, "<html>", ErrLineCut},
+		"앞단의 413": {413, "<html>", ErrLineTooLarge},
+		"서버의 탓":   {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`, ErrLineFails},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
@@ -1144,7 +1307,7 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 				s.now = s.now.Add(2 * time.Hour)
 			}
 			got := s.list(StateRefused)
-			if len(got) != 1 || got[0].Seq != bad.Seq || got[0].Why != ErrLineFails.Error() {
+			if len(got) != 1 || got[0].Seq != bad.Seq || got[0].Why != answer.why.Error() {
 				t.Errorf("%+v", got)
 			}
 			if told := s.notices(); len(told) != 1 || told[0].Kind != NoticeRefused {
@@ -1154,6 +1317,55 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 				t.Errorf("서버의 기억 %d개, 바랐던 것 %d", n, len(good))
 			}
 		})
+	}
+}
+
+// 그만 보낸 줄의 까닭은 할 일까지 말한다. 듣고 있던 쪽에는 줄이 남지 않으므로 다시 보내라고 하지 않는다.
+func TestSend_그만_보낸_까닭은_다시_보낼_줄이_남을_때만_그렇게_말한다(t *testing.T) {
+	inEnglish(t)
+	const retry = "orbit-mem cloud waiting retry"
+	for name, x := range map[string]struct {
+		status     int
+		body, says string
+	}{
+		"본문이 잘림":  {408, unready, "limits"},
+		"앞단의 413": {413, "<html>", "limit"},
+	} {
+		for _, behind := range []bool{true, false} { // 다른 프로세스가 그만둔 줄, 부른 쪽이 보내다 그만둔 줄
+			t.Run(fmt.Sprint(name, "/", behind), func(t *testing.T) {
+				s := newSending(t)
+				s.only("나쁜 사실", x.status, x.body)
+				s.waits(saving("나쁜 사실", "k-1"))
+				long := func() {
+					s.later()
+					s.queue(saving(fmt.Sprint("좋은 사실 ", s.now), ""))
+					s.drain()
+					s.now = s.now.Add(25 * time.Hour)
+				}
+				long()
+				y := s.sender()
+				if behind {
+					if s.queue(saving("또 좋은 사실", "")); s.drain().Refused != 1 {
+						t.Fatalf("%+v", s.list())
+					}
+					if got := s.list(StateRefused); len(got) != 1 || !strings.Contains(got[0].Why, retry) || !strings.Contains(got[0].Why, x.says) || strings.Contains(got[0].Why, "log") {
+						t.Errorf("%+v", got)
+					}
+					w, err := y.open()
+					must(t, err)
+					defer w.Close()
+					_, _, err = y.read(w, s.a.Device, s.list(StateRefused)[0].Seq) // 그 줄을 기다리던 쪽이 듣는다
+					if err == nil || strings.Contains(err.Error(), retry) {
+						t.Errorf("%v", err)
+					}
+				} else if _, err := y.write(s.a, saving("나쁜 사실", "k-1")); err == nil || errors.Is(err, ErrQueued) || strings.Contains(err.Error(), retry) {
+					t.Errorf("%v", err)
+				}
+				if got := s.list(); len(got) != 0 {
+					t.Errorf("%+v", got)
+				}
+			})
+		}
 	}
 }
 

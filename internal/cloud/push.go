@@ -37,11 +37,12 @@ var ErrPushFull = i18n.Err("cloud.err.push_full")
 // maxImportBytes is about how large the memories of one request are, well under cloudapi.MaxBody.
 const maxImportBytes = 512 << 10
 
-// PushSecret and PushDiffers are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
+// PushSecret, PushDiffers, PushMissing and PushWaits are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
 const (
 	PushSecret  = "secret"  // 비밀값이나 막힌 글이 들었다: 보내지 않았다
 	PushDiffers = "differs" // 같은 id의 다른 글이 이미 클라우드에 있다
 	PushMissing = "missing" // 보냈는데 받은 사본에 없다
+	PushWaits   = "waits"   // 아직 보내지 못한 쓰기와 겹친다(PushBehind): 보내지 않았다
 )
 
 // Pushed is what a push did.
@@ -60,12 +61,29 @@ func (c Choice) ToPush(s *memory.Store) ([]memory.Memory, error) {
 
 // Push sends list to the space, takes the space's memories, and only then deletes from s those whose words came back
 // the same. A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
-// room for list, nothing is sent: ErrNoRoom. ErrPushCut and ErrPushFull are pushes that stopped with part of it sent.
+// room for list, nothing is sent: ErrNoRoom. Those that a write which waits deals with stay (PushBehind). ErrPushCut
+// and ErrPushFull are pushes that stopped with part of it sent.
 func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (Pushed, error) {
 	out := Pushed{Moved: []string{}, Stayed: map[string]string{}}
 	a, ok, err := d.Account()
 	if err != nil || !ok {
 		return out, err
+	}
+	behind, err := d.PushBehind(list)
+	if err != nil {
+		return out, err
+	}
+	all := list
+	list = nil
+	for _, m := range all {
+		switch {
+		case !behind[m.ID]:
+			list = append(list, m)
+		case !Clean(m): // 저장이 간 뒤에도 남는다
+			out.Stayed[m.ID] = PushSecret
+		default:
+			out.Stayed[m.ID] = PushWaits
+		}
 	}
 	c := d.Client(a)
 	if err := d.fits(ctx, c, list); err != nil {
@@ -158,8 +176,11 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 			out.Moved = append(out.Moved, m.ID)
 		}
 	}
-	out.Moved, err = s.MoveOut(out.Moved)
-	return out, err
+	if out.Moved, err = s.MoveOut(out.Moved); err != nil {
+		return out, err
+	}
+	_ = d.keepStayed(all, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
+	return out, nil
 }
 
 // fits refuses, before anything is sent, a push that the account has no room for. The replica is brought up to date
@@ -232,6 +253,30 @@ func Clean(m memory.Memory) bool {
 	return !slices.ContainsFunc(m.Sources, func(src memory.Source) bool {
 		return memory.MaskSecrets(src.Excerpt) != src.Excerpt || memory.MaskSecrets(src.Ref) != src.Ref
 	})
+}
+
+// The parts of a memory Unclean names. A topic and the sources cannot be edited.
+const (
+	PartTitle   = "title"
+	PartBody    = "body"
+	PartTopic   = "topic"
+	PartTags    = "tags"
+	PartAliases = "aliases"
+	PartSources = "sources"
+)
+
+// Unclean are the parts of m, which is not Clean, that hold what keeps it on the device. It is empty when no part does by itself.
+func Unclean(m memory.Memory) (parts []string) {
+	for _, p := range []struct {
+		name string
+		only memory.Memory
+	}{{PartTitle, memory.Memory{Title: m.Title}}, {PartBody, memory.Memory{Body: m.Body}}, {PartTopic, memory.Memory{Topic: m.Topic}},
+		{PartTags, memory.Memory{Tags: m.Tags}}, {PartAliases, memory.Memory{Aliases: m.Aliases}}, {PartSources, memory.Memory{Sources: m.Sources}}} {
+		if !Clean(p.only) {
+			parts = append(parts, p.name)
+		}
+	}
+	return parts
 }
 
 func (c Client) importIn(ctx context.Context, in cloudapi.ImportIn) (out cloudapi.ImportOut, err error) {
