@@ -3,7 +3,9 @@ package memory
 // 저장·고침에 딸린 연결은 저장·고침과 같은 변경 하나다(계획 T3이 T6으로 넘긴 것).
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +83,27 @@ func TestSave_연결_이음이_실패하면_저장도_남지_않는다(t *testin
 	_ = s.DB().QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&after)
 	if after != n || ledgerLines(t, s) != lines {
 		t.Fatalf("저장이 남았다: 기억 %d→%d, 줄 %d→%d", n, after, lines, ledgerLines(t, s))
+	}
+}
+
+func TestLink_id가_비면_자기_자신이_아니라_비었다고_말한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m, err := s.Save(fact("기억", "본문", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func() error{
+		"잇기":  func() error { _, _, err := s.Link(LinkInput{From: m.ID, Origin: LinkOriginAI}); return err },
+		"둘 다": func() error { _, _, err := s.Link(LinkInput{Origin: LinkOriginAI}); return err },
+		"저장": func() error {
+			in := fact("다른 기억", "본문", "")
+			in.Links = []LinkTo{{}}
+			_, err := s.Save(in)
+			return err
+		},
+	} {
+		if err := run(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "to link is empty") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

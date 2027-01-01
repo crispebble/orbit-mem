@@ -77,6 +77,35 @@ func TestLinks_잘못된_연결은_아무것도_바꾸지_않고_거절(t *testi
 	}
 }
 
+// 빈 id(이름을 잘못 쓴 칸도 빈 id로 온다)는 자기 자신이 아니라 빈 것이다.
+func TestLinks_연결할_기억의_id가_비면_비었다고_말하고_아무것도_바꾸지_않는다(t *testing.T) {
+	cs, s := connect(t)
+	src := map[string]any{"kind": "session", "ref": "claude:abc"}
+	var a MemoryOut
+	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "A", "source": src}, &a)
+	empty := []map[string]any{{"id": "", "note": "까닭"}}
+	for name, in := range map[string]struct {
+		tool string
+		args map[string]any
+	}{
+		"저장":           {"memory_save", map[string]any{"kind": "fact", "title": "B", "source": src, "links": empty}},
+		"고침과 잇기":       {"memory_update", map[string]any{"id": a.Memory.ID, "body": "고침", "link": empty}},
+		"잇기만":          {"memory_update", map[string]any{"id": a.Memory.ID, "link": empty}},
+		"고침과 떼기":       {"memory_update", map[string]any{"id": a.Memory.ID, "body": "고침", "unlink": []map[string]any{{"id": ""}}}},
+		"떼기만(빈칸뿐인 id)": {"memory_update", map[string]any{"id": a.Memory.ID, "unlink": []map[string]any{{"id": " "}}}},
+	} {
+		if res := call(t, cs, in.tool, in.args, nil); !res.IsError || !strings.Contains(text(res), "연결할 기억의 id가 비었습니다") {
+			t.Errorf("%s: %s", name, text(res))
+		}
+	}
+	if n, _ := s.Count(); n != 1 {
+		t.Errorf("거절했는데 기억이 저장됐습니다: %d", n)
+	}
+	if m, _ := s.Get(a.Memory.ID); m.Version != a.Memory.Version {
+		t.Error("거절했는데 고치기가 들어갔습니다")
+	}
+}
+
 // 끝 기준 4: AI 호스트의 안내가 저장할 때 관련 기억을 잇고 memory_get의 links를 따라가라고 말한다.
 func TestLinks_안내(t *testing.T) {
 	cs, _ := connect(t)

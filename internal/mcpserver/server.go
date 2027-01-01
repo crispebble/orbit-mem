@@ -750,6 +750,23 @@ func (h handlers) checkLinks(self string, ids ...string) error {
 	return nil
 }
 
+// namesLinks refuses a link to make or to remove that names no memory. An unlink of a late write is left as it is: its writer
+// was told that it was done, and it changes nothing.
+func (h handlers) namesLinks(links []LinkIn, unlinks []UnlinkIn) error {
+	ids := linkIDs(links)
+	if h.s.Late == nil {
+		for _, u := range unlinks {
+			ids = append(ids, u.ID)
+		}
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return i18n.Errorf("memory.err.link_empty", memory.ErrInvalid)
+		}
+	}
+	return nil
+}
+
 func linkIDs(in []LinkIn) []string {
 	ids := make([]string, len(in))
 	for i, l := range in {
@@ -981,6 +998,10 @@ func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut,
 	}
 	if len(in.Source.Excerpts) > 0 && in.Source.Kind != memory.SourceQuote || len(in.Source.Excerpts) > maxExcerpts {
 		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
+		return r, SaveOut{}, nil
+	}
+	if err := h.namesLinks(in.Links, nil); err != nil {
+		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
 	if !remote {
@@ -1319,6 +1340,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			m, _ = h.s.Get(in.ID)
 		}
 		return nil, MemoryOut{Memory: m, ChangeID: r.ChangeID}, nil
+	}
+	if err := h.namesLinks(in.Link, in.Unlink); err != nil {
+		return fail(err)
 	}
 	sp := h.cloud()
 	defer func() { sp.close() }()

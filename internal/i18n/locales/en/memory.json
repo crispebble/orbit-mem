@@ -32,6 +32,7 @@
   "memory.err.ledger_forgotten": "the change cannot be reverted: a memory it changed was forgotten",
   "memory.err.ledger_moved": "the change cannot be reverted here: a memory it changed was moved from this computer to the server",
   "memory.err.ledger_write": "the change was applied but could not be recorded in the ledger: %w",
+  "memory.err.link_empty": "%w: the id of the memory to link is empty",
   "memory.err.link_kind_origin": "%w: the link kind is %s and the creator is ai, retro or user",
   "memory.err.link_no_edit": "%w: a link proposal cannot be approved with edits; approve it, then fix the basis with memory_update",
   "memory.err.link_self": "%w: a memory cannot be linked to itself",
