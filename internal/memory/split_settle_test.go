@@ -1,0 +1,169 @@
+package memory
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// flagRows는 표시마다 표에 적힌 그대로다.
+func flagRows(t *testing.T, s *Store) map[string][4]string {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT id, memory_id||'/'||other_id, note, resolved_at, resolution FROM audit_flags WHERE kind=?`, FlagSplit)
+	must(t, err)
+	defer rows.Close()
+	out := map[string][4]string{}
+	for rows.Next() {
+		var id string
+		var row [4]string
+		must(t, rows.Scan(&id, &row[0], &row[1], &row[2], &row[3]))
+		out[id] = row
+	}
+	must(t, rows.Err())
+	return out
+}
+
+// changedSeqs는 기억마다 마지막으로 바뀐 순번이다. 순번이 오르면 모든 컴퓨터가 그 기억을 다시 받는다.
+func changedSeqs(t *testing.T, s *Store) map[string]int64 {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT id, seq FROM changed WHERE kind='memory'`)
+	must(t, err)
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var seq int64
+		must(t, rows.Scan(&id, &seq))
+		out[id] = seq
+	}
+	must(t, rows.Err())
+	return out
+}
+
+// 0.30.0은 표시에 밀린 글과 공통 글만 적었다.
+func TestSplit_말한_줄을_적지_않던_때의_표시를_이어받는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 2)
+	first := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+	second := w.pcs[0].writes(h10+time.Minute, "", []string{oldID}, bodyEdit(oldID, secondText))
+	theirs := theirEdit(w)
+	undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(second.late.Op))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	w.mustSend(first)
+	w.mustSend(second)
+	if _, err := s.db.Exec(`UPDATE audit_flags SET note=json_remove(note,'$.by','$.said','$.ends')`); err != nil {
+		t.Fatal(err)
+	}
+	closed, open := map[string][4]string{}, ""
+	for id, row := range flagRows(t, s) {
+		if row[2] == "0" {
+			open = id
+		} else {
+			closed[id] = row
+		}
+	}
+	if open == "" || len(closed) == 0 {
+		t.Fatalf("시험 전제: 표시 %v", flagRows(t, s))
+	}
+
+	doing(t, s, tagEdit(oldID, "태그"))
+	rows := flagRows(t, s)
+	if by, want := rows[open][1], `"by":"`+second.late.Op+`"`; !strings.Contains(by, want) || rows[open][2] != "0" {
+		t.Errorf("처음 닿은 열린 표시 %v: %s가 있어야 한다", rows[open], want)
+	}
+	w.mustSend(undo)
+	rows = flagRows(t, s)
+	if rows[open][3] != splitReverted {
+		t.Errorf("그 글을 쓴 줄을 되돌린 뒤의 표시 %v", rows[open])
+	}
+	for id, was := range closed {
+		if rows[id] != was {
+			t.Errorf("닫혀 있던 표시가 %v에서 %v로 바뀌었다", was, rows[id])
+		}
+	}
+}
+
+func TestSplit_달라진_것이_없는_표시는_다시_적지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 2)
+	edit := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+	replace := theirReplacement(w)
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(replace)
+	w.mustSend(edit)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{bID + ": " + firstText + " < 바탕"}) {
+		t.Fatalf("시험 전제: 표시 %q", got)
+	}
+
+	was, rows := changedSeqs(t, s), flagRows(t, s)
+	doing(t, s, tagEdit(bID, "태그"))
+	if now := changedSeqs(t, s); now[oldID] != was[oldID] || now[bID] == was[bID] {
+		t.Errorf("태그를 고친 뒤 순번이 %v에서 %v가 됐다: %s만 올라야 한다", was, now, bID)
+	}
+	was = changedSeqs(t, s)
+	w.mustSend(edit)
+	if now := changedSeqs(t, s); !maps.Equal(now, was) {
+		t.Errorf("이미 적용한 쓰기를 다시 받은 뒤 순번이 %v에서 %v가 됐다", was, now)
+	}
+	if now := flagRows(t, s); !maps.Equal(now, rows) {
+		t.Errorf("표시가 %v에서 %v로 바뀌었다", rows, now)
+	}
+}
+
+// 둘째 치움은 여기서 바꾸는 것이 없어도 때를 남긴다. 그 사이에 쓴 고침이 어느 차례로 와도 나중 치움이 이긴다.
+func TestLate_나중에_또_치운_것은_그_사이의_고침을_이긴다(t *testing.T) {
+	for _, order := range orders(1, 1, 1) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+		w := goOffline(t, s, c, 3)
+		ops := []*offlineWrite{
+			w.pcs[0].writes(h10, "", []string{oldID}, removal(oldID)),
+			w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, theirText)),
+			w.pcs[2].writes(h12, "", []string{oldID}, removal(oldID)),
+		}
+		c.t = c.t.Add(24 * time.Hour)
+		for _, pc := range order {
+			w.mustSend(ops[pc])
+		}
+		soundStore(t, s)
+		if got := mustGet(t, s, oldID); got.State != StateRemoved {
+			t.Errorf("차례 %s: %s %q", orderName(order), got.State, got.Body)
+		}
+		if got := lostTexts(t, s); len(got) != 0 {
+			t.Errorf("차례 %s: 표시 %q", orderName(order), got)
+		}
+	}
+}
+
+// 표시의 곁에 있던 기억이나 그 뒤를 이은 기억을 완전히 지운 뒤에도 늦은 쓰기는 거절되지 않는다.
+func TestLate_대신하던_기억을_완전히_지웠어도_늦은_쓰기를_받는다(t *testing.T) {
+	for name, late := range map[string]func(*Store) error{
+		"고침":    bodyEdit(oldID, secondText),
+		"태그":    tagEdit(oldID, "태그"),
+		"치움":    removal(oldID),
+		"다시 저장": saveBy(fact("기억", "바탕", "")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 3)
+			edit := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+			replace := theirReplacement(w)
+			last := w.pcs[2].writes(h12, "", []string{oldID}, late)
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(replace)
+			w.mustSend(edit)
+			forgetNow(t, s, bID)
+			w.mustSend(last)
+			soundStore(t, s)
+			if got := lostTexts(t, s); len(got) != 0 {
+				t.Errorf("지운 기억 곁의 표시 %q", got)
+			}
+		})
+	}
+}
