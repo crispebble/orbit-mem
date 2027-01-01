@@ -485,6 +485,25 @@ func TestLearn_용량이_차_기다리는_고침과_겹치는_정리는_그_뒤�
 	}
 }
 
+// 앞의 정리가 도구의 줄 뒤에서 기다리는 동안 같은 기억을 고친 뒤의 정리가 먼저 나가면, 나중에 나간 앞의 글이 뒤의 글을 덮는다.
+func TestLearn_기다리는_정리를_같은_기억의_뒤의_정리가_앞지르지_않는다(t *testing.T) {
+	s := newSending(t)
+	c := cleanerOf(s)
+	both, held := c.said("두 번 고칠 기억"), c.said("사람이 고칠 기억")
+	c.read()
+	s.goAway()
+	s.waits(rewriting(held, "사람의 글"))
+	c.report(learnedEdit(both, "앞 정리의 글"), memory.LearnItem{Kind: memory.LearnRemove, MemoryID: held})
+	c.report(learnedEdit(both, "뒤 정리의 글"))
+	s.only("사람의 글", 200, noRoom)
+	s.drain()
+	s.ask(nil)
+	s.drain()
+	if m, _ := s.there(both); m.Body != "뒤 정리의 글" || len(s.list()) != 0 {
+		t.Errorf("남은 글 %q, 남은 줄 %d", m.Body, len(s.list()))
+	}
+}
+
 func TestLearn_크기를_넘는_항목만_거절되고_가장_큰_보고도_한_본문에_담긴다(t *testing.T) {
 	s := newSending(t)
 	c := cleanerOf(s)
