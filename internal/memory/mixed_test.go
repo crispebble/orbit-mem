@@ -671,6 +671,11 @@ func (w *mixed) reopened(op *mixedWrite, marks []mixedMark, held map[string]bool
 			if settled || !slices.Contains(ids, any(m.ID)) || m.ResolvedAt == 0 || m.Resolution != splitContinued || held[m.lost] || w.said(undone, m.holder, m.lost) {
 				continue
 			}
+			if slices.ContainsFunc(marks, func(o mixedMark) bool {
+				return o.ResolvedAt == 0 && o.MemoryID == m.MemoryID && o.holder == m.holder && o.lost == m.lost
+			}) {
+				continue // 같은 글을 알리는 표시가 열려 있다: 글마다 표시는 하나다
+			}
 			if now, err := w.server.Get(m.MemoryID); err == nil && now.State == StateCurrent {
 				w.wrong("%s(%s)가 되돌린 줄 %s가 이어 쓴 글 %q(%s)가 표시 없이 밀렸다", op.what, op.late.Op, line, m.lost, m.holder)
 			}

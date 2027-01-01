@@ -641,7 +641,11 @@ func (j *judging) editTx(id string) error {
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다.
 	if confirmed && (w.looked || w.restores) {
-		if err := sharedTextTx(tx, next.ID, mine, nil); err != nil {
+		var sets *splitNote
+		if !SameText(mine, l.Seen[id].Content) {
+			sets = &splitNote{Base: base.Base, BaseOf: base.BaseOf}
+		}
+		if err := sharedTextTx(tx, next.ID, mine, sets, nil); err != nil {
 			return err
 		}
 	}

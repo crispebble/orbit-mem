@@ -530,14 +530,23 @@ func lineThatLeftTx(q querier, mark string) (string, error) {
 func splitID(op, of string) string { return "f-" + strings.TrimPrefix(OpLine(op, "split|"+of), "l-") }
 
 // markSplitTx marks, for the late write of tx, that the text version note.Lost of memory holder lost to the one memory winner
-// has now. of names the text among those of the write.
+// has now. of names the text among those of the write. A mark that is there for it already (openTwinTx) is the one of the write.
 func (s *Store) markSplitTx(tx *sql.Tx, winner, holder, of string, note splitNote) error {
 	run := s.late(tx).run
 	f := s.newSplit(tx, winner, holder, of)
+	twin, err := splitMark{Flag: f, splitNote: note}.openTwinTx(tx)
+	if err != nil {
+		return err
+	} else if twin != "" {
+		f.ID = twin
+	}
 	if slices.Contains(run.marked, f.ID) {
 		return nil
 	}
 	run.marked = append(run.marked, f.ID)
+	if twin != "" {
+		return nil
+	}
 	return insertSplitTx(tx, f, note)
 }
 
@@ -555,6 +564,64 @@ func (s *Store) coverNewSplitTx(tx *sql.Tx, now Memory, holder, of string, note 
 	run.covered = append(run.covered, f.ID)
 	f.ResolvedAt, f.Resolution = f.At, now.State
 	return insertSplitTx(tx, f, note)
+}
+
+// openTwinTx is an open mark that tells of the losing text of m already, "" when there is none: one beside the same memory of the text
+// that the same line wrote (saidAtTx), a revert having brought it back in between. Two that were each written are two.
+func (m splitMark) openTwinTx(tx *sql.Tx) (string, error) {
+	marks, err := openSplitsTx(tx, ` AND memory_id=? AND other_id=? AND id<>?`, m.MemoryID, m.OtherID, m.ID)
+	if err != nil || len(marks) == 0 {
+		return "", err
+	}
+	at, err := saidAtTx(tx, m.holder(), m.Lost)
+	if unreadable(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	for _, other := range marks {
+		if too, err := saidAtTx(tx, m.holder(), other.Lost); unreadable(err) {
+			continue
+		} else if err != nil {
+			return "", err
+		} else if at > 0 && too == at {
+			return other.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// saidAtTx is the version of memory id that first held the text of version n: where a revert brought it back, that of the version it
+// went back to. It is 0 when the history does not have n.
+func saidAtTx(tx *sql.Tx, id string, n int) (int, error) {
+	vs, err := historyTx(tx, id)
+	if err != nil {
+		return 0, err
+	}
+	lines, err := linesOfTx(tx, id)
+	if err != nil {
+		return 0, err
+	}
+	for {
+		i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == n })
+		if i < 0 {
+			return 0, nil
+		}
+		n = vs[textSince(vs, i)].Version
+		k := slices.IndexFunc(lines, func(l memoryLine) bool { return l.RevertOf != "" && wroteText(l.LedgerEntry, id, n) })
+		if k < 0 {
+			return n, nil
+		}
+		k = slices.IndexFunc(lines, func(l memoryLine) bool { return l.ID == lines[k].RevertOf })
+		if k < 0 {
+			return n, nil
+		}
+		was := slices.IndexFunc(lines[k].Before.Memories, func(b Memory) bool { return b.ID == id })
+		if was < 0 || lines[k].Before.Memories[was].Version >= n || !SameText(ContentOf(lines[k].Before.Memories[was]), ContentOf(vs[i].Memory)) {
+			return n, nil
+		}
+		n = lines[k].Before.Memories[was].Version
+	}
 }
 
 // newSplit is the mark of markSplitTx, without its note.

@@ -2621,7 +2621,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 			return err
 		}
 		if same {
-			err = sharedTextTx(tx, id, ContentOf(snap), nil)
+			err = sharedTextTx(tx, id, ContentOf(snap), nil, nil)
 		} else {
 			err = s.closeSeenSplitsTx(tx, id, splitEdited)
 		}
