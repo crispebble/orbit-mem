@@ -971,7 +971,7 @@ func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(
 	was := resendEvery
 	resendEvery = 300 * time.Millisecond
 	t.Cleanup(func() { resendEvery = was })
-	for name, hook := range map[string]bool{"떠 있는 프로세스": false, "훅": true} {
+	for name, by := range map[string]struct{ process, hook bool }{"떠 있는 프로세스": {true, false}, "훅": {false, true}, "둘이 함께": {true, true}} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
 			s.says(500, "Content-Type: application/json", broken)
@@ -981,10 +981,11 @@ func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(
 			s.now = begin // 뒤에서 보내는 쪽은 진짜 시계를 본다
 			s.waits(saving("나쁜 사실", ""))
 			for time.Since(begin) < 1200*time.Millisecond {
-				if !hook {
+				if by.process {
 					r.Wake()
-				} else if s.d.ToSend(time.Now()) {
-					_, _ = s.d.Drain(t.Context(), 0)
+				}
+				if by.hook && s.d.ToSend(time.Now()) {
+					_, _ = s.d.DrainUnasked(t.Context(), 0)
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -998,6 +999,34 @@ func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(
 				t.Error("끊김으로 적었다")
 			}
 		})
+	}
+}
+
+// 보낼 것이 있는지 묻는 것과 보내는 것은 한 걸음이 아니다. 둘이 함께 물었으면, 나중에 잠금을 쥔 쪽이 방금 실패한 줄을 또 보내지 않아야 한다.
+func TestSend_훅과_떠_있는_프로세스가_겹쳐도_방금_실패한_줄은_한_번만_나간다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("나쁜 사실", ""))
+	s.only("나쁜 사실", 500, broken)
+	now := time.Now()
+	if !s.d.ToSend(now) || !s.d.ToSend(now) { // 훅과 떠 있는 프로세스
+		t.Fatal("보낼 것이 없다")
+	}
+	for range 2 {
+		if _, err := s.d.DrainUnasked(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.got) != 1 {
+		t.Errorf("%d번 나갔다", len(s.got))
+	}
+	// 그 줄에 막히지 않은 새 줄은 간다
+	s.queue(saving("좋은 사실", ""))
+	if did, err := s.d.DrainUnasked(t.Context(), 0); err != nil || did.Sent != 1 || len(s.got) != 2 {
+		t.Errorf("%+v %v, %d번 나갔다", did, err, len(s.got))
+	}
+	// 사람이 시키면 바로 보낸다
+	if _, err := s.d.Drain(t.Context(), 0); err != nil || len(s.got) != 3 {
+		t.Errorf("%v, %d번 나갔다", err, len(s.got))
 	}
 }
 

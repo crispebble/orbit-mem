@@ -295,6 +295,29 @@ func TestCloud_서버가_한_저장에서_실패하면_그렇다고_말하고_�
 	}
 }
 
+// 훅이 띄운 보내기가 겹쳐도 방금 실패한 줄을 또 보내지 않는다. 사람이 시킨 것은 바로 보낸다.
+func TestCloudSync_훅이_띄우면_방금_실패한_저장을_다시_보내지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	asked := 0
+	c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(500)
+		_, _ = io.WriteString(w, `{"code":"internal"}`)
+	})
+	tl, _ := ai(t)
+	mustWait(t, tl, cloudWork("나쁜 사실"))
+	for _, x := range []struct {
+		args []string
+		want int
+	}{{[]string{"--auto"}, 1}, {[]string{"--auto"}, 1}, {nil, 2}} {
+		if runOK(t, "", append([]string{"cloud", "sync"}, x.args...)...); asked != x.want {
+			t.Errorf("sync %v 뒤 %d번 나갔다. 바란 것 %d번", x.args, asked, x.want)
+		}
+	}
+}
+
 func TestCloudStatus_사본의_수에_보내지_못한_것을_섞지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")

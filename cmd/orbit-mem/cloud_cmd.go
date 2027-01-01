@@ -1080,7 +1080,7 @@ func cmdCloud(a *app, args []string) error {
 	case what == "sync" && *auto: // 훅이 띄운 것: 아무도 보지 않는다. 결과는 state.json에 남는다
 		ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 		defer cancel()
-		_, _ = d.Drain(ctx, 0)
+		_, _ = d.DrainUnasked(ctx, 0)
 		_, _ = d.Sync(ctx, 0)
 		return nil
 	case what == "sync":

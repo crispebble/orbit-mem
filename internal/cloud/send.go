@@ -79,11 +79,25 @@ type Drained struct {
 // Drain sends what waits in the list, in the order WaitingList.Next gives. A drain that another process is doing is ErrBusy
 // after wait. A line whose write the server did not take stays waiting; one it turned down is refused, with a notice.
 func (d Dir) Drain(ctx context.Context, wait time.Duration) (Drained, error) {
+	return d.drainResting(ctx, wait, 0)
+}
+
+// DrainUnasked is Drain for what nobody asked for: a hook, a command after its write and a Resender. It leaves the lines that
+// the server itself failed at within resendAfter().
+//
+// ToSend와 보내기는 한 걸음이 아니다: 둘이 함께 보낼 것이 있다고 들었으면, 나중에 잠금을 쥔 쪽이 방금 실패한 줄을 또 보낸다. 그래서
+// 잠금 안에서 한 번 더 가린다.
+func (d Dir) DrainUnasked(ctx context.Context, wait time.Duration) (Drained, error) {
+	return d.drainResting(ctx, wait, resendAfter())
+}
+
+func (d Dir) drainResting(ctx context.Context, wait, rest time.Duration) (Drained, error) {
 	a, ok, err := d.Account()
 	if err != nil || !ok || !exists(d.WaitingDB()) {
 		return Drained{}, err
 	}
 	s := newSender(d)
+	s.rest = rest
 	w, err := s.open()
 	if err != nil {
 		return Drained{}, err
@@ -178,8 +192,9 @@ type sender struct {
 	Dir
 	now   func() time.Time
 	pause func(stop)
-	until time.Time // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
-	hold  []string  // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
+	until time.Time     // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
+	hold  []string      // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
+	rest  time.Duration // 이 시간 안에 서버가 실패한 줄은 보내지 않는다. 도구는 따로 정한다(drain)
 }
 
 var newSender = func(d Dir) sender { return sender{Dir: d, now: time.Now, pause: func(stop) {}} }
@@ -250,8 +265,12 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	if err != nil {
 		return did, err
 	}
-	if me != nil { // 도구가 부를 때마다 같은 실패를 기다리지 않게 한다. 뒤에서 보내는 쪽은 스스로 간격을 둔다(ToSend)
-		resting, err := w.resting(device, awayFor)
+	rest := s.rest
+	if me != nil { // 도구가 부를 때마다 같은 실패를 기다리지 않게 한다
+		rest = awayFor
+	}
+	if rest > 0 {
+		resting, err := w.resting(device, rest)
 		if err != nil {
 			return did, err
 		}
@@ -730,7 +749,7 @@ func (r *Resender) run() {
 			return
 		}
 		if r.d.ToSend(time.Now()) {
-			_, _ = r.d.Drain(r.ctx, 0)
+			_, _ = r.d.DrainUnasked(r.ctx, 0)
 		}
 		if r.d.received() {
 			ctx, cancel := context.WithTimeout(r.ctx, lineWait)
