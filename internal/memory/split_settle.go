@@ -69,12 +69,8 @@ func (e splitEnd) after(line string) splitEnd {
 
 // back adds that line made the text of m stand again in undoing another.
 func (m *splitMark) back(line, undone string) {
-	i := slices.IndexFunc(m.Ends, func(e splitEnd) bool { return e.By == undone && e.How != splitBack && !e.Beside })
-	back := splitEnd{By: line, How: splitBack}
-	if i < 0 {
-		return
-	}
-	if back.Via = cmp.Or(m.Ends[i].Via, undone); !slices.Contains(m.Ends, back) {
+	went := slices.ContainsFunc(m.Ends, func(e splitEnd) bool { return e.By == undone && e.How != splitBack && !e.Beside })
+	if back := (splitEnd{By: line, How: splitBack, Via: undone}); went && !slices.Contains(m.Ends, back) {
 		m.Ends = append(m.Ends, back)
 	}
 }

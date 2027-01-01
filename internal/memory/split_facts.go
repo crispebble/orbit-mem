@@ -299,9 +299,6 @@ func (w *splitWork) wentPastTx(m *splitMark, text Content, s sayer, about []*spl
 		if at > 0 {
 			end = from[at].by.after(l.ID)
 		}
-		if !SameText(was, left) && SameText(left, text) {
-			continue // 다시 이 글로 왔다
-		}
 		m.end(end)
 		from = append(from, wrote{left, end})
 	}
@@ -545,8 +542,8 @@ func (w *splitWork) wentTx(holders []string, text, left Content, how string, see
 	for _, m := range w.rows {
 		if said, err := w.textTx(m); err != nil {
 			return nil, err
-		} else if said == nil || SameText(*said, left) && !SameText(left, text) {
-			continue // 앞의 글로 돌아왔다
+		} else if said == nil {
+			continue
 		}
 		if i := slices.IndexFunc(m.Ends, func(e splitEnd) bool { return e.How != splitBack && known[e.By] && e.By != w.line.id }); i >= 0 {
 			m.end(m.Ends[i].after(w.line.id))

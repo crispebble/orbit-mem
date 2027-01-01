@@ -228,3 +228,32 @@ func TestLate_본_적_없는_글_위에_온_확인은_그_글을_말한_것이_�
 		t.Errorf("표시 %q", got)
 	}
 }
+
+// 두 기억을 하나로 대신했는데 그 두 기억에 밀린 글이 같다. 보이는 표시는 하나이고, 그것을 보고 고치면 남는 것이 없다.
+func TestSplit_다른_기억에_있는_같은_글의_표시도_본_것을_고치면_닫힌다(t *testing.T) {
+	const twinID = "m-000000000002"
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	seedMemory(t, s, twinID, fact("다른 기억", "다른 바탕", ""))
+	w := goOffline(t, s, c, 3)
+	title, body := "기억", firstText
+	both := fact("대신", theirText, "")
+	both.Supersedes = []string{oldID, twinID}
+	replace := w.pcs[1].writes(h11, bID, both.Supersedes, saveBy(both))
+	one := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+	other := w.pcs[2].writes(h10+time.Minute, "", []string{twinID}, updateBy(UpdateInput{ID: twinID, Title: &title, Body: &body}))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(replace)
+	w.mustSend(one)
+	w.mustSend(other)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{bID + ": " + firstText + " < 바탕"}) {
+		t.Fatalf("시험 전제: 표시 %q", got)
+	}
+	s.Guarded = true
+	doing(t, s, bodyEdit(bID, "둘을 합친 글"))
+	s.Guarded = false
+	soundStore(t, s)
+	if got := lostTexts(t, s); len(got) != 0 {
+		t.Errorf("보고 고친 뒤의 표시 %q", got)
+	}
+}
