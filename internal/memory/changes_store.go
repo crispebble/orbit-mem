@@ -4,6 +4,7 @@ package memory
 // 여기는 원장·기억을 읽어 건네고 보는 곳별 표시를 meta에 남기기만 한다. 표 하나를 더하지 않는다: 본 표시는 판 8 안의 meta 줄이다.
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -399,26 +400,22 @@ type SplitNews struct {
 }
 
 // SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
+// With an error the list has those that could be read.
 func (s *Store) SplitNews() ([]SplitNews, error) {
 	s = s.replica()
 	var out []SplitNews
-	err := s.readSplits(nil, func(tx querier, marks []splitMark, broken error) error {
-		if broken != nil {
-			return broken
-		}
+	err := s.readSplits(nil, func(tx querier, marks []splitMark, failed error) error {
 		for _, mark := range marks {
 			one, err := s.splitNewsTx(tx, mark)
 			if err != nil {
-				return err
+				failed = cmp.Or(failed, err)
+				continue
 			}
 			out = append(out, one)
 		}
-		return nil
+		return failed
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, err
 }
 
 func (s *Store) splitNewsTx(tx querier, mark splitMark) (one SplitNews, err error) {
