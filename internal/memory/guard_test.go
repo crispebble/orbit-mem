@@ -431,10 +431,10 @@ func TestGuarded_앱이_닿는_쓰기는_inTx로만_쓴다(t *testing.T) {
 		[]string{"AutoApply", "RecordSkip", "apply", "finish", "insertProposal", "recordLedger"}, // 제안과 회고
 		[]string{"ApplyChanges", "MoveOut"},                                                                               // 기기의 사본과 공간 옮기기
 		[]string{"Forget", "ImportWith", "RenameProduct"},                                                                 // 사람의 명령
-		[]string{"MarkSession", "ResetSession", "ClearSessionState", "ClaimDay", "SetMeta"},                               // 훅의 표시와 설정값
+		[]string{"MarkSession", "ClearSessionState", "ClaimDay", "SetMeta"},                                               // 훅의 표시와 설정값
 		[]string{"SaveDelegation", "TakeDelegation", "DropDelegations", "DrainPendingWith"},                               // 위임과 대기열
 		[]string{"BridgeClaimTry", "BridgeClearTried", "BridgeUnclaimTry"},                                                // 읽기 다리
-		[]string{"PruneMetricEvents", "PruneSaveRequests", "PruneSessionState"},                                           // 하루 정리의 지우기
+		[]string{"PruneMetricEvents", "PruneSaveRequests"},                                                                // 하루 정리의 지우기
 		[]string{"FillIndex", "Reindex", "migrate", "addColumns", "To", "MarkThrowawayCopy", "copyToTemp", "restoreFrom"}, // 색인, 이전, 사본
 	)
 	files, err := filepath.Glob("*.go")

@@ -360,3 +360,72 @@ func TestEraseLeft_표시가_없어도_남은_임시_사본을_치운다(t *test
 		t.Errorf("임시 사본이 남았다: %v", err)
 	}
 }
+
+// 진행 중인 세션의 묶음은 완전히 지운 기억의 글을 든 채 남는다. 그 묶음이 바뀌거나 없어지면 그 글도 파일에서 비운다. 바꾸는 훅은 표시만
+// 남기고 파일을 다시 쓰지 않는다.
+func TestForget_묶음에_남은_글은_묶음이_바뀌거나_없어진_뒤에_비운다(t *testing.T) {
+	const host, session = "claude-code", "s-1"
+	for name, change := range map[string]func(s *Store, c *clock, id, other string) error{
+		"뺀 묶음으로 바꿈": func(s *Store, _ *clock, id, other string) error {
+			_, err := s.ReplaceSessionBundleAt(host, session, "새 묶음", []string{other}, []string{id}, -1)
+			return err
+		},
+		"다른 묶음으로 바꿈": func(s *Store, _ *clock, id, other string) error {
+			_, err := s.SwapSessionBundleAt(host, session, []string{id, other}, "새 묶음", []string{other}, nil, -1)
+			return err
+		},
+		"세션을 처음부터": func(s *Store, _ *clock, _, _ string) error { return s.ResetSession(host, session) },
+		"오래되어 지움": func(s *Store, c *clock, _, _ string) error {
+			c.t = c.t.AddDate(0, 0, SessionStateDays+1)
+			return s.PruneSessionState(SessionStateDays)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			r := rand.New(rand.NewSource(12))
+			id, _ := secrets(t, s, c, r)
+			other := quoteSave(t, s, "남는 기억", "남는 본문").ID
+			bundled := secretText(r, 300)
+			must(t, s.SaveSessionBundle(host, session, bundled, []string{id, other}))
+			forgetHuman(t, s, id)
+			if text, _, _ := s.SessionBundle(host, session); text != bundled || s.Meta(metaErase) != "" {
+				t.Fatalf("묶음이 그대로가 아니거나 표시가 남았다: %q", s.Meta(metaErase))
+			}
+			rewrote := false
+			old := rewriteFile
+			onRewrite(t, func(string, time.Duration) error { rewrote = true; return nil })
+			must(t, change(s, c, id, other))
+			rewriteFile = old
+			mustTrace(t, s.Path(), bundled)
+			if rewrote {
+				t.Error("묶음을 바꾸는 훅이 파일을 다시 쓴다")
+			}
+			must(t, s.EraseLeft())
+			mustNoTrace(t, "비운 뒤", s.Path(), bundled)
+		})
+	}
+}
+
+// 지운 기억이 없는 묶음은 바뀌어도 파일을 다시 쓸 까닭이 없다. 이 저장소에 줄이 없는 다리 기억과 읽지 못하는 목록도 그렇다.
+func TestForget_지운_기억이_없는_묶음은_비울_것을_남기지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	id := quoteSave(t, s, "남는 기억", "남는 본문").ID
+	for i, ids := range []string{`["` + id + `","h-0123456789abcdef"]`, `[]`, `[`} {
+		for name, change := range map[string]func(session string) error{
+			"처음부터": func(session string) error { return s.ResetSession("claude-code", session) },
+			"오래됨": func(string) error {
+				c.t = c.t.AddDate(0, 0, SessionStateDays+1)
+				return s.PruneSessionState(SessionStateDays)
+			},
+		} {
+			session := fmt.Sprintf("s-%d-%s", i, name)
+			must(t, s.SaveSessionBundle("claude-code", session, "묶음", nil))
+			_, err := s.db.Exec(`UPDATE session_bundles SET memory_ids=? WHERE session=?`, ids, session)
+			must(t, err)
+			must(t, change(session))
+			if _, _, ok := s.SessionBundle("claude-code", session); ok || s.Meta(metaErase) != "" {
+				t.Errorf("%s %s: 묶음이 남음 %v, 표시 %q", ids, name, ok, s.Meta(metaErase))
+			}
+		}
+	}
+}
