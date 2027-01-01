@@ -1146,6 +1146,7 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 			said.Body = body
 		}
 		m.confirm(s.late(tx).confirmed(m, said, now))
+		noteSaidTx(tx, m.ID, src)
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}

@@ -335,3 +335,115 @@ func TestRevertSession_남의_확인으로_거절하면_말한_두_길이_풀린
 		})
 	}
 }
+
+// bareBy는 가리키는 것이 없는 근거(종류뿐)를 댄 저장이다. 그런 근거는 기억에 붙지 않는다.
+func bareBy(session string, in SaveInput) func(*Store) error {
+	in.Source = Source{Kind: SourceWork}
+	return saveIn(session, in)
+}
+
+// 근거가 가리키는 것이 없어 출처가 붙지 않아도, 다른 세션이 같은 글을 다시 저장한 것은 그 세션도 한 말이다. 그 저장도 되돌릴 수 있다.
+func TestRevert_가리키는_것이_없는_근거로_다시_저장한_기억도_남의_말이다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for name, k := range map[string]struct {
+		first, second string
+		stays         bool
+	}{
+		"다른 세션":  {"s-a", "s-b", true},
+		"모르는 세션": {"s-a", "", true},
+		"같은 세션":  {"s-a", "s-a", false},
+		"서브에이전트": {"s-a", "s-a/agent-1", false},
+		"둘 다 모름": {"", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, clock := newTestStore(t)
+			line := changeBy(t, s, bareBy(k.first, port))
+			id := currentValuesOne(t, s)
+			clock.t = clock.t.Add(time.Hour)
+			again := changeBy(t, s, bareBy(k.second, port))
+			if got := getNow(t, s, id).Version; got != 1 || again == line {
+				t.Fatalf("버전 %d, 다시 저장의 변경 %q", got, again)
+			}
+			clock.t = clock.t.Add(time.Hour)
+			err := reverting(line)(s)
+			var conflict *RevertConflict
+			if refused := errors.As(err, &conflict) && conflict.Confirmed && slices.Equal(conflict.Later, []string{again}); refused != k.stays {
+				t.Fatalf("되돌리기가 %v, 거절해야 하는지 %v", err, k.stays)
+			} else if !k.stays {
+				must(t, err)
+			}
+			if got := len(currentValues(t, s)) == 1; got != k.stays {
+				t.Fatalf("남았는지 %v", got)
+			}
+			if !k.stays {
+				return
+			}
+			// 그 저장을 되돌리면 앞 세션만의 말이고, 그 되돌리기를 되돌리면 다시 둘의 말이다
+			back := changeBy(t, s, reverting(again))
+			more := changeBy(t, s, reverting(back))
+			if err := reverting(line)(s); !errors.As(err, &conflict) {
+				t.Errorf("되돌리기를 되돌린 뒤 %v, 거절이어야 한다", err)
+			}
+			doing(t, s, reverting(more))
+			doing(t, s, reverting(line))
+			if now := currentValues(t, s); len(now) != 0 {
+				t.Errorf("현재값 %v", now)
+			}
+		})
+	}
+}
+
+// 늦은 쓰기도 같다: 남의 확인이 본 그대로 적용됐든, 그새 태그가 바뀌어 견주어 적용됐든, 제 기억으로 저장했든 기억이 남는다.
+func TestLate_가리키는_것이_없는_근거의_다시_저장도_늦은_되돌리기에_남는다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for _, how := range []string{"본 그대로", "태그가 바뀜", "모르고"} {
+		for _, own := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 저=%v", how, own), func(t *testing.T) {
+				s, c := newTestStore(t)
+				w := goOffline(t, s, c, 2)
+				save := w.pcs[0].writes(h10, bID, nil, bareBy("s-a", port))
+				back := w.pcs[0].writes(h12, "", []string{bID}, reverting(save.late.Op))
+				w.mustSend(save)
+				named, session := []string{bID}, "s-b"
+				if how == "모르고" {
+					named = nil
+				} else {
+					w.pcs[1].receive()
+				}
+				if own {
+					session = "s-a"
+				}
+				again := w.pcs[1].writes(h11, cID, named, bareBy(session, port))
+				c.t = c.t.Add(24 * time.Hour)
+				if how == "태그가 바뀜" {
+					doing(t, s, tagEdit(bID, "남의 태그"))
+				}
+				w.mustSend(again)
+				w.mustSend(back)
+				if stays := len(currentValues(t, s)) == 1; stays == own {
+					t.Errorf("남았는지 %v: %v", stays, currentValues(t, s))
+				}
+			})
+		}
+	}
+}
+
+// 다시 저장한 글은 그때 다시 말한 것이라, 그보다 먼저 치운 것이 늦게 와도 남는다.
+func TestLate_가리키는_것이_없는_근거의_다시_저장도_먼저_한_치우기를_이긴다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for _, undone := range []bool{false, true} {
+		s, c := newTestStore(t)
+		seedMemory(t, s, aID, port)
+		w, start := goOffline(t, s, c, 1), c.t
+		gone := w.pcs[0].writes(h10, "", []string{aID}, removal(aID))
+		c.t = start.Add(h11)
+		again := changeBy(t, s, bareBy("s-b", port))
+		if undone { // 거둔 말은 세지 않는다
+			doing(t, s, reverting(again))
+		}
+		w.mustSend(gone)
+		if stays := len(currentValues(t, s)) == 1; stays == undone {
+			t.Errorf("되돌림=%v: 남았는지 %v", undone, stays)
+		}
+	}
+}

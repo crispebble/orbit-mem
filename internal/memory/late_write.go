@@ -572,6 +572,9 @@ func (j *judging) editTx(id string) error {
 			}
 		}
 	}
+	if w.save != nil && SameText(ContentOf(holder), told) && holder.State == StateCurrent {
+		noteSaidTx(tx, holder.ID, w.save.Source)
+	}
 	if w.save != nil && !lost {
 		if err := recordSightingTx(tx, holder.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
 			return err
@@ -1257,7 +1260,7 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 			put = slices.ContainsFunc(e.Before.Memories, func(b Memory) bool { return b.ID == m.ID && b.State == StateCurrent })
 			st.Expired = put && e.ProposalKind == ChangeExpire
 		}
-		// 같은 글로 다시 저장한 것은 버전을 남기지 않아, 저장 줄이 붙인 출처로 안다.
+		// 같은 글로 다시 저장한 것은 버전을 남기지 않아, 저장 줄이 붙인 출처나 적어 둔 것(NoteSaidAgain)으로 안다.
 		if e.version < first || e.ProposalKind != ChangeSave && e.ProposalKind != ChangeSupersede {
 			continue
 		}
@@ -1265,7 +1268,15 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 		if err != nil {
 			return st, err
 		}
-		if slices.Contains(owners, m.ID) {
+		again := slices.Contains(owners, m.ID)
+		if !again && slices.Contains(e.noteIDs(NoteSaidAgain), m.ID) {
+			undone, err := undoneBeforeTx(tx, e.ID, "")
+			if err != nil {
+				return st, err
+			}
+			again = !undone
+		}
+		if again {
 			st.TextAt = max(st.TextAt, e.madeAt())
 		}
 	}

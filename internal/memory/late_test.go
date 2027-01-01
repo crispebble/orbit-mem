@@ -98,7 +98,7 @@ var lateKinds = []lateKind{
 		m, _ := savedAs(t, s, lateSave("같은 글", "본문", ""))
 		return lateCase{victim: m.ID, run: saveBy(lateSave("같은 글", "본문", ""))}
 	}},
-	{name: "출처 없는 같은 글의 다시 저장", saves: true, silent: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "출처 없는 같은 글의 다시 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("출처 없는 글", "본문", ""))
 		in := lateSave("출처 없는 글", "본문", "")
 		in.Source = Source{Kind: SourceWork}
