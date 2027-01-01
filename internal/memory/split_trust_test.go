@@ -251,3 +251,29 @@ func TestSplits_읽지_못한_표시_하나가_나머지를_가리지_않는다(
 		})
 	}
 }
+
+// 믿을 수 없는 글은 더 나중에 썼어도 지금 글을 이길 수 없다: 합칠 수 없다고 한 것을 그대로 두는 것까지 막으면 닫을 길이 없다.
+func TestResolve_더_나중이어도_믿을_수_없는_글은_그대로_두고_닫는다(t *testing.T) {
+	s, c := newTestStore(t)
+	old := fact("옛 기억", "포트는 8080이다", "포트")
+	old.Source = fromWeb
+	seedMemory(t, s, oldID, old)
+	w := goOffline(t, s, c, 2)
+	late := w.pcs[0].writes(h11+time.Minute, "", []string{oldID},
+		updateBy(UpdateInput{ID: oldID, Body: textOf("포트는 7070이다"), Sources: []Source{fromWeb}}))
+	newer := w.pcs[1].writes(h11, bID, []string{oldID}, replacing(fact("새 기억", "포트는 9090이다", "포트"), oldID))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(newer)
+	w.mustSend(late)
+	mark := splitOf(t, s, bID)
+	it := LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: "포트는 7070이다"}
+	got, _ := applyLearn(t, s, learnRoomy(), it)
+	wantResult(t, got[0], false, LearnRejectUntrusted)
+	it.Body, it.Keep = "", true
+	got, _ = applyLearn(t, s, learnRoomy(), it)
+	wantResult(t, got[0], true, "")
+	bodyIs(bID, "포트는 9090이다")(t, s)
+	if closed, how := flagState(t, s, mark); !closed || how != splitKept {
+		t.Errorf("표시 %v %q", closed, how)
+	}
+}

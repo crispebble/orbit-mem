@@ -114,7 +114,7 @@ const (
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
 //	            the losing one adds, MergeKeeps; what it brought holds when LearnSplit.LostLater, MergeFollows; one not given stays) or
-//	            Keep (the current text as it is, not with LostLater); Note. Only Keep when the losing text is not to be believed, or
+//	            Keep (the current text as it is; not with LostLater); Note. Only Keep, LostLater or not, when the losing text is not to be believed, or
 //	            cannot be told to be (OtherText.Trust), and the current one is
 //	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
 //
@@ -1135,7 +1135,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			if _, err := checkWrite(who, OpEdit, before.Trust); err != nil {
 				return out, err
 			}
-			if later {
+			if later && no != LearnRejectUntrusted { // 믿을 수 없는 글은 나중에 썼어도 지금 글을 이기지 못한다
 				return reject(LearnRejectKeepNotAllowed)
 			}
 			// 바뀌는 글이 없어도 원장 줄은 남는다.
