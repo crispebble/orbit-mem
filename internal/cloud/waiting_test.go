@@ -306,6 +306,52 @@ func TestWaiting_줄_하나를_보낼_때는_그_앞에_서야_하는_줄만_고
 	}
 }
 
+// 이번에 더 갈 도구의 줄이 없으면(이미 해 본 줄과 그 뒤에 선 줄뿐이면) 기다리는 도구의 줄과 겹치지 않는 정리의 줄이 간다.
+func TestWaiting_정리의_줄은_갈_수_있는_도구의_줄이_없을_때_겹치지_않으면_나간다(t *testing.T) {
+	type line = func(t *testing.T, l *testList)
+	tool := func(op string, ids ...string) line {
+		return func(t *testing.T, l *testList) {
+			q := update(op, ids...)
+			q.Mine = mine(ids[0], content("글"))
+			l.add(t, q)
+		}
+	}
+	blind := func(op string) line { return func(t *testing.T, l *testList) { l.add(t, update(op)) } } // 무엇을 다루는지 아직 모른다
+	learn := func(op string, touches ...string) line {
+		return func(t *testing.T, l *testList) {
+			q := update(op, touches...)
+			q.Kind = KindLearn
+			l.add(t, q)
+		}
+	}
+	const a, b, c, d = "l-000000000001", "l-000000000002", "l-00000000000c", "l-00000000000d"
+	for name, x := range map[string]struct {
+		lines []line
+		held  []int64
+		want  string
+	}{
+		"갈 수 있는 도구의 줄이 있다":     {lines: []line{learn(c, memB), tool(a, memA)}, want: a},
+		"다른 도구의 줄이 아직 갈 수 있다":  {lines: []line{tool(a, memA), tool(b, memN), learn(c, memB)}, held: []int64{1}, want: b},
+		"해 본 줄과 겹치지 않는다":       {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1}, want: c},
+		"해 본 줄과 겹친다":           {lines: []line{tool(a, memA), learn(c, memA, memB)}, held: []int64{1}},
+		"겹치는 것은 기다리고 그다음이 간다":  {lines: []line{tool(a, memA), learn(c, memA), learn(d, memB)}, held: []int64{1}, want: d},
+		"해 본 줄의 뒤에 선 줄과 겹친다":   {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memN)}, held: []int64{1}},
+		"해 본 줄의 뒤에 선 줄뿐이다":     {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memB)}, held: []int64{1}, want: c},
+		"무엇을 다루는지 모르는 줄이 기다린다": {lines: []line{blind(a), learn(c, memB)}, held: []int64{1}},
+		"정리의 줄도 이미 해 봤다":       {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1, 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waitingList(t)
+			for _, add := range x.lines {
+				add(t, l)
+			}
+			if got := l.next(t, x.held...); got != x.want {
+				t.Errorf("%q, 바랐던 것 %q", got, x.want)
+			}
+		})
+	}
+}
+
 func TestWaiting_거절과_다_하지_못한_것은_글_없이_알림이_된다(t *testing.T) {
 	l := waitingList(t)
 	made := update("l-000000000001", memN)
@@ -379,7 +425,7 @@ func TestWaiting_세션_되돌리기는_그것이_다루는_줄하고만_겹친�
 	}
 }
 
-func TestWaiting_정리의_줄은_도구의_줄이_모두_나간_뒤에_차례로_나간다(t *testing.T) {
+func TestWaiting_정리의_줄은_겹치는_도구의_줄이_모두_나간_뒤에_차례로_나간다(t *testing.T) {
 	l := waitingList(t)
 	learn := func(op string) Queued {
 		q := update(op, memA)
@@ -393,7 +439,7 @@ func TestWaiting_정리의_줄은_도구의_줄이_모두_나간_뒤에_차례�
 		t.Errorf("정리가 먼저 나갔거나 도구의 줄을 막았다: %s", got)
 	}
 	if got := l.next(t, tool.Seq); got != "" {
-		t.Errorf("도구의 줄이 남았는데 정리가 나갔다: %s", got)
+		t.Errorf("겹치는 도구의 줄이 남았는데 정리가 나갔다: %s", got)
 	}
 	must(t, l.MarkSent(tool.Seq, replicaAt, nil))
 	if got := l.next(t); got != one.Op {

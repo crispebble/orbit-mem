@@ -28,7 +28,8 @@ import (
 //   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 서버 안의 오류가 그 줄에서만 하루
 //     넘게 났을 때뿐이다. 쓰기의 길이 없는 서버, 앞에 선 웹 서버, 알아볼 수 없는 답은 닿지 않은 것과 같다: 세지 않고 기다린다.
 //   - 줄을 적은 연결로만, 그 연결의 주소와 토큰으로 보낸다.
-//   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults).
+//   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults). 정리의 줄은 이번에 더 갈 도구의 줄이 없을
+//     때 간다: 자리를 만드는 치우기가, 자리를 기다리는 저장의 뒤에서 멈추면 안 된다.
 
 // How long a send waits (tests shorten them): one that a tool waits for, with the wait for the lock, and one line sent from
 // behind (sendWait).
@@ -233,9 +234,9 @@ func (s sender) holding(w *WaitingList, device string) (held []int64, err error)
 // drain sends the lines of the connection device, with me only the one of me and those before it. The caller holds the
 // lock. The error is one of the list itself.
 func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *own) (did Drained, err error) {
-	next := func(held []int64) (Queued, bool, error) { return w.Next(device, held) }
+	only := int64(0)
 	if me != nil {
-		next = func(held []int64) (Queued, bool, error) { return w.NextFor(device, me.seq, held) }
+		only = me.seq
 	}
 	if err := s.fillAll(ctx, w, device, me); err != nil {
 		return did, err
@@ -247,9 +248,17 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
 	var broke []int64   // 그 가운데 서버가 안에서 오류를 낸 줄
 	var why error       // 마지막 실패의 까닭
-	answered, streak, stayed := false, 0, 0
-	for ctx.Err() == nil && streak < maxFaults && stayed < maxStays {
-		q, ok, err := next(held)
+	answered, streak, stayed, learnOnly := false, 0, 0, false
+	for ctx.Err() == nil {
+		if streak >= maxFaults || stayed >= maxStays {
+			// 도구의 줄은 이번에 그만 보낸다. 무엇이든 답은 하고 있으면 정리의 줄에도 차례를 준다: 늘 막히는 줄 둘이 정리를 영영
+			// 멈추지 않게 한다.
+			if learnOnly || streak >= maxFaults && silent(why) {
+				break
+			}
+			learnOnly, stayed = true, 0
+		}
+		q, ok, err := w.next(device, held, only, learnOnly)
 		if err != nil {
 			return did, err
 		}
@@ -264,7 +273,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		if err != nil {
 			return did, err
 		}
-		held = append(held, q.Seq)
+		held, learnOnly = append(held, q.Seq), learnOnly || q.Kind == KindLearn
 		switch how {
 		case fault:
 			if why, streak, failed = cause, streak+1, append(failed, q); errors.Is(cause, ErrServer) {
@@ -305,13 +314,19 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	if streak < maxFaults {
 		// 바로 쓴 줄만 보내는 길은 다른 줄을 해 보지 않는다. 해 볼 줄이 남았으면 서버의 오류가 누구의 탓인지 아직 모른다. 서버의 답이
 		// 아예 없었으면 끊긴 것으로 본다: 도구가 부를 때마다 기다리지 않게 하고, 틀렸으면 뒤에서 보내는 쪽이 다른 줄을 보내고 지운다.
-		silent := errors.Is(why, ErrUnreachable) || errors.Is(why, ErrNotServer)
-		if _, untried, err := w.Next(device, held); err != nil || untried && !silent {
+		unreached := errors.Is(why, ErrUnreachable) || errors.Is(why, ErrNotServer)
+		if _, untried, err := w.Next(device, held); err != nil || untried && !unreached {
 			return did, err
 		}
 	}
 	did.Away = why
 	return did, s.keepAwayAs(ctx, w)
+}
+
+// silent says of an error of Client.late that nothing at all answered, neither the server nor what stands in front of it.
+func silent(err error) bool {
+	_, front := errors.AsType[frontStatus](err)
+	return errors.Is(err, ErrUnreachable) && !front
 }
 
 // keepAwayAs records that the server is out of reach, unless this process ended the sending itself.
@@ -421,7 +436,7 @@ func (w *WaitingList) heardOfWrites(answer error) error {
 	_, front := errors.AsType[frontStatus](answer)
 	_, coded := errors.AsType[*cloudapi.Error](answer)
 	switch {
-	case errors.Is(answer, ErrMisdirected), errors.Is(answer, ErrUnreachable) && !front:
+	case errors.Is(answer, ErrMisdirected), silent(answer):
 		return nil
 	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
 		return w.setTime(metaNoWrites)
