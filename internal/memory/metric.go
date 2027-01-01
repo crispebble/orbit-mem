@@ -290,13 +290,14 @@ func WriteEffects(entries []LedgerEntry, now map[string]Memory) []WriteEffect {
 type learnMetric struct {
 	Kind     string         `json:"kind"`
 	Applied  int            `json:"applied"`
+	Pending  int            `json:"pending,omitempty"` // 서버에 맡겼고 결과를 모른다
 	Rejected map[string]int `json:"rejected,omitempty"`
 }
 
 // recordLearnMetric keeps what became of the items of one report: counts by item kind and reject reason, the run
 // and the ledger line of its change. An item kind is the agent's own string, so one that is not in LearnKinds is
-// counted as "unknown" and its text is not kept.
-func (s *Store) recordLearnMetric(runID string, items []LearnItem, results []LearnItemResult) {
+// counted as "unknown" and its text is not kept. away are the items that went to the server: their ledger line is not here.
+func (s *Store) recordLearnMetric(runID string, items []LearnItem, results []LearnItemResult, away []int) {
 	if !s.MetricsEnabled() {
 		return
 	}
@@ -314,9 +315,13 @@ func (s *Store) recordLearnMetric(runID string, items []LearnItem, results []Lea
 		}
 		if res.Applied {
 			m.Applied++
-			if len(res.LedgerIDs) > 0 {
+			if len(res.LedgerIDs) > 0 && !slices.Contains(away, i) {
 				change = res.LedgerIDs[0]
 			}
+			continue
+		}
+		if res.State != "" {
+			m.Pending++
 			continue
 		}
 		if m.Rejected == nil {

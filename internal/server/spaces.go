@@ -137,6 +137,9 @@ func (s *spaces) room(id Identity) (func(used int64) error, error) {
 	}, nil
 }
 
+// removalRoom is the memory.Store.RemovalRoom of every account: the limit of the account does not count.
+func (s *spaces) removalRoom(int64) error { return s.spare(leastFreeToRemove) }
+
 // spare says with nil that the disk of the data folder has least bytes left: else ErrDiskLow, or ErrNoMeasure when it cannot
 // be read. 재는 법이 없는 운영체제(릴리스가 없다)에서는 막지 않는다.
 func (s *spaces) spare(least int64) error {
@@ -215,7 +218,7 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 		return nil, nil, err
 	}
 	if onlyRemoves(req) {
-		o.RemovalRoom = func(int64) error { return s.spare(leastFreeToRemove) }
+		o.RemovalRoom = s.removalRoom
 	}
 	out, herr := svc.Do(host.OpCall, req, o)
 	return out, herr, nil

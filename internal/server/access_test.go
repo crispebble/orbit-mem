@@ -163,6 +163,12 @@ func lateBody(t *testing.T, name string, args map[string]any) cloudapi.WriteIn {
 	return cloudapi.WriteIn{Request: callBody(t, name, args).Request, Person: true, Op: memory.NewID("l-"), Memory: memory.NewID("m-"), MadeAt: 1, SentAt: 1}
 }
 
+// learnBody is a cleanup report that adds one fact.
+func learnBody(title string) cloudapi.LearnIn {
+	return cloudapi.LearnIn{LearnSending: memory.LearnSending{Run: learnRun, Changes: 1, Items: []memory.LearnSendItem{
+		{Item: learnedFact("세션", title, "본문"), Memory: memory.NewID("m-")}}}, Op: memory.NewID("l-"), MadeAt: 1, SentAt: 1}
+}
+
 // toolArgs are arguments with which each tool does its work on id and ledger.
 func toolArgs(id, ledger string) map[string]map[string]any {
 	quote := map[string]any{"kind": "quote", "excerpt": "그렇게"}
@@ -210,6 +216,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		"POST " + cloudapi.PathCodes:               {{cloudapi.PathCodes, nil}, {cloudapi.PathCodes, cloudapi.CodeIn{Access: "read"}}},
 		"POST " + cloudapi.PathCall:                {{cloudapi.PathCall, callBody(t, "memory_save", toolArgs("", "")["memory_save"])}},
 		"POST " + cloudapi.PathWrite:               {{cloudapi.PathWrite, lateBody(t, "memory_save", toolArgs("", "")["memory_save"])}},
+		"POST " + cloudapi.PathLearn:               {{cloudapi.PathLearn, learnBody("정리의 사실")}},
 		"POST " + pathMCP:                          {{pathMCP, rpc("tools/call", map[string]any{"name": "memory_save", "arguments": toolArgs("", "")["memory_save"]})}},
 	}
 	args := toolArgs(id, ledger)
@@ -843,6 +850,7 @@ func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다
 		"올리기": {cloudapi.PathImport, cloudapi.ImportIn{Memories: []memory.Memory{{ID: memory.NewID("m-"), Kind: memory.KindFact, Scope: memory.ScopeGlobal,
 			State: memory.StateCurrent, Title: "올릴 뻔한 기억", Body: "본문", Version: 1, CreatedAt: 1, UpdatedAt: 1}}}},
 		"저장": {cloudapi.PathWrite, lateBody(t, "memory_save", rule("늦은 규칙", "늦은 글", "늦은 주제"))},
+		"정리": {cloudapi.PathLearn, learnBody("늦은 사실")},
 	}
 	changes := []struct {
 		name         string
@@ -856,7 +864,7 @@ func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다
 		{"그대로", func(Device) error { return nil }, 200, "", cloudapi.AccessWrite}, // 요청 자체는 되는 것이다. 맨 뒤에 둔다
 	}
 	for _, c := range changes {
-		for _, name := range []string{"저장", "올리기", "영구 삭제"} {
+		for _, name := range []string{"저장", "정리", "올리기", "영구 삭제"} {
 			token, d := connect(t, w.accounts, u.ID, "기기")
 			before := w.memoryRows(u)
 			status, code, access := w.sendHeld(bodies[name].path, token, bodies[name].body, func() {

@@ -155,12 +155,35 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 // 앞 쓰기를 원장에서 읽고 나서 l을 적기까지는 한 트랜잭션이 아니다. 컴퓨터는 앞의 것에 답을 받은 다음에야 같은 기억의 다음 것을 보낸다.
 func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
 	ids := slices.Concat([]string{l.Memory}, slices.Collect(maps.Keys(l.Seen)), slices.Collect(maps.Keys(l.Mine)))
+	return s.lateAfter(sent, l, ids, `connection=?`, connection)
+}
+
+// LearnAt is LateAt for a report of the cleanup that connection made at made, on material read when this DB was at since. ids are
+// the memories its items name or make. It is after the earlier reports of connection, and after what the material held, whoever
+// wrote it; not after what connection wrote since.
+//
+// 보고는 도구의 쓰기 뒤에 나가므로 보고보다 나중에 한 쓰기가 먼저 와 있을 수 있다. 그 뒤로 당기면 묶음의 다른 기억까지 늦은 것이 되어
+// 남의 더 새 글을 밀어낸다. 그 쓰기가 고친 기억의 항목은 재료 뒤에 바뀐 것이라 ApplyLearn이 버린다.
+func (s *Store) LearnAt(connection string, sent, made int64, since Position, ids []string) (int64, error) {
+	now, err := s.Clock()
+	if err != nil {
+		return 0, err
+	}
+	if since.Epoch != now.Epoch { // 모르는 자리다: 재료에 무엇이 있었는지 말할 수 없다
+		since.Seq = 0
+	}
+	return s.lateAfter(sent, &Late{Made: made}, ids, `(connection=? AND proposal_kind=? OR id IN (SELECT id FROM changed WHERE kind=? AND seq<=?))`,
+		connection, ChangeLearnReport, ChangedLedger, since.Seq)
+}
+
+// lateAfter is when l was made, held to after every line of the ledger that cond says and that changed one of ids.
+func (s *Store) lateAfter(sent int64, l *Late, ids []string, cond string, args ...any) (int64, error) {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
 	}
-	lines, err := ledgerLinesTx(s.db, `connection=? AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`,
-		connection, string(list))
+	lines, err := ledgerLinesTx(s.db, cond+` AND EXISTS (SELECT 1 FROM json_each(targets) WHERE value IN (SELECT value FROM json_each(?)))`,
+		append(args, string(list))...)
 	if err != nil {
 		return 0, err
 	}

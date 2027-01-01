@@ -50,7 +50,7 @@ type sending struct {
 	// front, when set, answers a write itself (true) or leaves it to the server.
 	front atomic.Pointer[func(w http.ResponseWriter, r *http.Request, in cloudapi.WriteIn, serve func(http.ResponseWriter)) bool]
 	mu    sync.Mutex
-	got   []string // 보낸 쓰기의 op
+	got   []string // 보낸 쓰기와 정리 보고의 op
 	text  []string // 보낸 본문
 }
 
@@ -64,7 +64,7 @@ func newSending(t *testing.T) *sending {
 	}
 	serve := s.http.Config.Handler
 	s.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != cloudapi.PathWrite {
+		if r.URL.Path != cloudapi.PathWrite && r.URL.Path != cloudapi.PathLearn { // 둘에 함께 있는 칸(op)만 읽는다
 			serve.ServeHTTP(w, r)
 			return
 		}

@@ -370,7 +370,8 @@ func (w *WaitingList) Next(device string, held []int64) (Queued, bool, error) {
 	return w.next(device, held, 0)
 }
 
-// NextFor is Next of only the waiting line seq of a tool and the lines that must go before it.
+// NextFor is Next of only the waiting line seq and the lines that must go before it: for one of the cleanup every line of a tool
+// and the earlier ones of the cleanup.
 func (w *WaitingList) NextFor(device string, seq int64, held []int64) (Queued, bool, error) {
 	return w.next(device, held, seq)
 }
@@ -382,7 +383,9 @@ func (w *WaitingList) next(device string, held []int64, only int64) (out Queued,
 		if err != nil {
 			return err
 		}
-		if only != 0 {
+		if i := slices.Index(learn, only); i >= 0 {
+			learn = learn[:i+1]
+		} else if only != 0 {
 			tools, learn = beforeAnd(tools, only), nil
 		}
 		pick := pickOf(tools, learn, held)
@@ -1404,6 +1407,17 @@ type Unsent struct {
 	// Refused says that the server turned it down, for Why; otherwise it waits to be sent.
 	Refused bool   `json:"refused"`
 	Why     string `json:"why,omitempty"`
+	// Items are what a report of the cleanup holds (Action learn). Title is then the first one that an item has.
+	Items []UnsentItem `json:"items,omitempty"`
+}
+
+// UnsentItem is one item of a report of the cleanup, as a person is told about it. Memory is the memory it is for, or the one
+// it makes, and Title the title it gives it, else the one this device reads.
+type UnsentItem struct {
+	Kind   string `json:"kind"` // memory.LearnKinds
+	Memory string `json:"memory,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Body   string `json:"body,omitempty"`
 }
 
 // UnsentWrites are the writes of this connection that wait or were turned down, in the order they were written.
@@ -1430,6 +1444,14 @@ func (d Dir) UnsentWrites() ([]Unsent, error) {
 	} else {
 		st = nil // 제목을 읽을 곳이 없다: 줄에 있는 것만 보인다
 	}
+	titleOf := func(id string) string {
+		if st != nil && id != "" {
+			if m, err := st.Get(id); err == nil {
+				return m.Title
+			}
+		}
+		return ""
+	}
 	var out []Unsent
 	for _, q := range lines {
 		title, body := textOf(q)
@@ -1438,9 +1460,15 @@ func (d Dir) UnsentWrites() ([]Unsent, error) {
 		if u.Title == "" {
 			u.Title = q.Seen[u.Memory].Content.Title
 		}
-		if u.Title == "" && st != nil && u.Memory != "" {
-			if m, err := st.Get(u.Memory); err == nil {
-				u.Title = m.Title
+		if u.Title == "" {
+			u.Title = titleOf(u.Memory)
+		}
+		if q.Kind == KindLearn {
+			items, _ := itemsOf(q) // 못 읽는 줄도 줄로는 보인다
+			for _, one := range items {
+				of := UnsentItem{Kind: one.Item.Kind, Memory: cmp.Or(one.Memory, one.Item.MemoryID), Title: one.Item.Title, Body: one.Item.Body}
+				of.Title = cmp.Or(of.Title, titleOf(of.Memory))
+				u.Title, u.Items = cmp.Or(u.Title, of.Title), append(u.Items, of)
 			}
 		}
 		out = append(out, u)

@@ -20,6 +20,13 @@
   "learn.reject.stale": "Not touched: the memory was changed elsewhere after the material was given. The next cleanup looks at it as it is then",
   "learn.reject.newer": "Not written over: there is a text newer than the conversation this item rests on",
   "learn.reject.keep_not_allowed": "Cannot be closed as it is: the text that lost was written later than the current one. Merge what is new in it into the current text, or leave the split open",
+  "learn.reject.untrusted_split": "Not merged: the text that lost comes from a source that is not trusted, or who wrote it is not known. Close the split with keep if the current text is right, or leave it open",
   "learn.reject.too_long": "The merged rule or decision is longer than 1,000 characters. Do not merge: add what is missing as a new memory and link it to this one",
-  "learn.reject.no_room": "Not applied: there is no room left to store this item. The other items are not affected"
+  "learn.reject.no_room": "Not applied: there is no room left to store this item. The other items are not affected",
+  "learn.reject.other_space": "One of the memories to merge or link is on the server and another on this computer, so they cannot be handled together. Leave them as they are",
+  "learn.reject.read_only": "The memory is on the server and this computer may not write there. Nothing was changed",
+  "learn.reject.unknown_session": "The session given as the ground is not in this material, so the new memory was not added. Report it again with the host and session of a session in the material, exactly as given",
+  "learn.reject.too_large": "This item was not sent: the report is past the size that can be sent to the server at once. The other items are not affected",
+  "learn.notice.unsent": "The items whose state is unsent have not reached the server yet. They are applied once when the server is reached, and cannot be reverted before that. Do not report them again",
+  "learn.notice.taken": "The server already has, or may have, the items whose state is taken, but the result of each was not received. This is not an error. Do not report them again"
 }

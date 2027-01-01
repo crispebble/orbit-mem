@@ -55,6 +55,7 @@ func (s *Server) routes() []route {
 		{"POST " + cloudapi.PathConnect, needPublic, s.connect},
 		{"POST " + cloudapi.PathCall, needRead, s.oldCall}, // 아무 일도 하지 않는다: 읽기 연결도 까닭을 듣는다
 		{"POST " + cloudapi.PathWrite, needWrite, s.write},
+		{"POST " + cloudapi.PathLearn, needWrite, s.learn},
 		{"GET " + cloudapi.PathChanges, needRead, s.changes},
 		{"POST " + cloudapi.PathForget, needWrite, s.forget},
 		{"POST " + cloudapi.PathImport, needWrite, s.importIn},

@@ -417,7 +417,7 @@ func (s *Store) SplitNews() ([]SplitNews, error) {
 		if err != nil {
 			return nil, err
 		}
-		lost, err := otherTextTx(s.db, mark.holder(), mark.Lost)
+		lost, err := lostTextTx(s.db, mark)
 		if err != nil {
 			return nil, err
 		}

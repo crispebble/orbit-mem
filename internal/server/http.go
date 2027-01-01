@@ -329,11 +329,15 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, id Identity) {
 		s.fail(w, err)
 		return
 	}
-	out := s.written(id, req, o.Late, res, herr, err)
+	s.answerLate(w, r, id, in.At, s.written(id, req.Name, o.Late, res, herr, err))
+}
+
+// answerLate answers out, of written, to a device whose replica is at at.
+func (s *Server) answerLate(w http.ResponseWriter, r *http.Request, id Identity, at memory.Position, out cloudapi.WriteOut) {
 	if ended(out.Outcome) {
 		out.Through = s.reached(id)
 	}
-	out.Changes = s.after(id, in.At)
+	out.Changes = s.after(id, at)
 	writePacked(w, r, out)
 }
 
@@ -369,18 +373,19 @@ func ended(outcome string) bool {
 	return outcome != "" && outcome != memory.LateUnseen
 }
 
-// written is the answer to the late write l of req, which gave res, herr and err (runWith), without its Changes and Through.
+// written is the answer to the late write l of what name calls, which gave res, herr and err (runWith), without its Changes and
+// Through. Every late write is answered by it (write, learn).
 //
 // 여기가 「끝났다」, 「나중에 다시 보낸다」, 「거절이다」를 가르는 한 곳이다. 모르는 것은 나중에 다시 보내게 한다: 다시 온 것은 op가 막지만,
 // 거절로 잘못 알린 쓰기는 사라진다.
-func (s *Server) written(id Identity, req host.Request, l *memory.Late, res any, herr *host.Error, err error) (out cloudapi.WriteOut) {
+func (s *Server) written(id Identity, name string, l *memory.Late, res any, herr *host.Error, err error) (out cloudapi.WriteOut) {
 	if err != nil { // 도구가 돌기 전이다
 		if !roomless(err) {
 			s.log.Printf("error %v", err)
-			out.Retry, out.Error = true, &host.Error{Code: host.CodeInternal, Name: req.Name}
+			out.Retry, out.Error = true, &host.Error{Code: host.CodeInternal, Name: name}
 			return out
 		}
-		herr = &host.Error{Code: host.CodeTool, Message: err.Error(), Name: req.Name}
+		herr = &host.Error{Code: host.CodeTool, Message: err.Error(), Name: name}
 		out.Retry, out.Why, out.Error = true, herr.Message, herr
 		return out
 	}
@@ -405,8 +410,8 @@ func (s *Server) written(id Identity, req host.Request, l *memory.Late, res any,
 	}
 	switch {
 	case herr == nil: // 쓰는 도구가 오류 없이 끝났는데 op가 적히지 않았다
-		s.log.Printf("write %s: no outcome %s", req.Name, id.Device)
-		herr = &host.Error{Code: host.CodeInternal, Name: req.Name}
+		s.log.Printf("write %s: no outcome %s", name, id.Device)
+		herr = &host.Error{Code: host.CodeInternal, Name: name}
 		out.Retry = true
 	case herr.Code == host.CodeTool && roomless(l.Err):
 		out.Retry, out.Why = true, herr.Message
@@ -414,8 +419,8 @@ func (s *Server) written(id Identity, req host.Request, l *memory.Late, res any,
 		out.Why = herr.Message
 	default:
 		if herr.Code == host.CodeTool {
-			s.log.Printf("write %s: %v %s", req.Name, memory.Fault(l.Err), id.Device) // 겉의 글에는 기억의 글이 들었을 수 있다
-			herr = &host.Error{Code: host.CodeInternal, Name: req.Name}
+			s.log.Printf("write %s: %v %s", name, memory.Fault(l.Err), id.Device) // 겉의 글에는 기억의 글이 들었을 수 있다
+			herr = &host.Error{Code: host.CodeInternal, Name: name}
 		}
 		out.Retry = true
 	}

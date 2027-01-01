@@ -33,11 +33,15 @@ type Cloud struct {
 	// Takes says whether new memories of a scope go to the space. nil: none do.
 	Takes func(scope string) bool
 	// LearnSkips says of a session's folder scope whether what is saved there goes to the space, so that the learning
-	// cleanup, which writes on this device only, leaves the session out. nil: none.
+	// cleanup, whose material holds no memory of the space, leaves the session out. nil: none.
 	LearnSkips func(scope string) bool
 	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
 	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)
+	// Learn has the space apply the items of a cleanup report, as memory.LearnOptions.Send, and LearnMax is its SendMax. nil: the
+	// space is only read.
+	Learn    func(memory.LearnSending) (memory.LearnSent, error)
+	LearnMax int
 	// Sync brings the replica up to date.
 	Sync func() error
 	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then

@@ -38,7 +38,8 @@ type OtherText struct {
 	UserWords  bool   `json:"userWords,omitempty"`
 	// Trust is how far the text is believed: the highest trust of the sources it was written with. A text written without one
 	// follows the sources the memory had by then, TrustUntrusted when none of those is believed and TrustAgent else
-	// (memoryTrustTx). It is "" only when the history does not have who wrote the text.
+	// (memoryTrustTx); one that lost is TrustUntrusted also when none was believed that the text it went on from had
+	// (lostTextTx). It is "" only when the history does not have who wrote the text.
 	Trust string `json:"trust,omitempty"`
 }
 
@@ -165,7 +166,7 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
 			return nil, err
 		}
-		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
+		if one.Lost, err = lostTextTx(s.db, m); err != nil {
 			return nil, err
 		}
 		if m.Base > 0 {
@@ -211,19 +212,47 @@ func (s *Store) SplitCount() (int, error) {
 // otherTextTx is the text of version of memory id. When and by whom it was written is told by the version that first held it:
 // a later change of the tags alone makes a version of the same text. Empty when the version is not there.
 func otherTextTx(q querier, id string, version int) (OtherText, error) {
+	out, _, err := writtenTextTx(q, id, version)
+	return out, err
+}
+
+// lostTextTx is the losing text of m. Its writer knew the common text and the sources it had when it was written, and not what
+// was added to them since: a text without a source of its own is then no more believed than those.
+//
+// 다시 저장해 출처만 붙은 기억은 버전이 오르지 않는다. 그것을 받지 못한 쪽이 웹의 글을 보고 쓴 것이, 이쪽에 붙은 사용자의 말 덕에 믿는
+// 글이 되면 안 된다.
+func lostTextTx(q querier, m splitMark) (OtherText, error) {
+	out, sourced, err := writtenTextTx(q, m.holder(), m.Lost)
+	if err != nil || sourced || out.Trust == "" || Untrusted(out.Trust) || m.Base <= 0 {
+		return out, err
+	}
+	base, err := otherTextTx(q, m.BaseOf, m.Base)
+	if err != nil || base == (OtherText{}) {
+		return out, err
+	}
+	if by, err := trustByThenTx(q, m.BaseOf, base.At); err != nil {
+		return OtherText{}, err
+	} else if Untrusted(by) {
+		out.Trust = by
+	}
+	return out, nil
+}
+
+// writtenTextTx is otherTextTx, and whether the text was written with a source of its own.
+func writtenTextTx(q querier, id string, version int) (out OtherText, sourced bool, err error) {
 	vs, err := historyTx(q, id)
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == version })
 	if i < 0 {
-		return OtherText{}, nil
+		return OtherText{}, false, nil
 	}
 	first := textSince(vs, i)
-	out := OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
+	out = OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
 	lines, err := linesOfTx(q, id)
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	k := slices.IndexFunc(lines, func(l memoryLine) bool {
 		return wroteText(l.LedgerEntry, id, vs[first].Version)
@@ -239,10 +268,10 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 		for _, src := range vs[i].Memory.Sources {
 			said(src)
 		}
-		if out.Trust == "" {
+		if sourced = out.Trust != ""; !sourced {
 			out.Trust, err = trustByThenTx(q, id, out.At)
 		}
-		return out, err
+		return out, sourced, err
 	}
 	var words []string
 	for _, l := range lines {
@@ -252,27 +281,27 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	}
 	list, err := json.Marshal(nonNil(words))
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
 	if err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var src Source
 		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
-			return OtherText{}, err
+			return OtherText{}, false, err
 		}
 		said(src)
 	}
 	if err := rows.Err(); err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	}
-	if out.Trust == "" && k >= 0 {
+	if sourced = out.Trust != ""; !sourced && k >= 0 {
 		out.Trust, err = trustByThenTx(q, id, out.At)
 	}
-	return out, err
+	return out, sourced, err
 }
 
 // trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
