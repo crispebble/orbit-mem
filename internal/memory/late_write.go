@@ -710,7 +710,7 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	times, err := bundleTimesTx(j.tx, holder)
+	came, err := seatedAtTx(j.tx, holder)
 	if err != nil {
 		return false, err
 	}
@@ -718,7 +718,7 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 	if knew {
 		j.knowing = append(j.knowing, id)
 	}
-	if knew || j.now > times.PlaceAt {
+	if knew || j.now > came {
 		return false, displaceTx(j.tx, holder, *next, j.now)
 	}
 	next.State, next.SupersededBy, next.StaleReason = StateSuperseded, id, seatReason+holder.Title

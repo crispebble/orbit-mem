@@ -110,6 +110,54 @@ func seatHolderTx(q querier, seat, id string) (string, error) {
 	return holder, err
 }
 
+// seatedAtTx is when m came to the topic seat it holds: when its place took the value it has, or when a save first gave it a
+// source a seat needs, whichever is later. A text of the web alone stands beside the seat of its topic until then.
+func seatedAtTx(q querier, m Memory) (int64, error) {
+	times, err := bundleTimesTx(q, m)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := q.Query(`SELECT id, kind, trust FROM sources WHERE memory_id=?`, m.ID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	gives := map[string]bool{} // 자리를 가질 수 있게 하는 출처
+	for rows.Next() {
+		var id string
+		var src Source
+		if err := rows.Scan(&id, &src.Kind, &src.Trust); err != nil {
+			return 0, err
+		}
+		if seatOf(m, SourceTrust(src)) != "" {
+			gives[id] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	rows.Close() // 연결 하나를 쥔 채 다시 읽으면 막힌다
+	lines, err := linesOfTx(q, m.ID)
+	if err != nil {
+		return 0, err
+	}
+	came := int64(0)
+	for _, e := range lines {
+		for _, id := range e.Before.SourceIDs {
+			if gives[id] {
+				delete(gives, id)
+				if at := e.madeAt(); came == 0 || at < came {
+					came = at
+				}
+			}
+		}
+	}
+	if len(gives) > 0 { // 붙인 줄을 모르는 출처는 처음부터 있던 것으로 본다
+		came = 0
+	}
+	return max(times.PlaceAt, came), nil
+}
+
 // seatTakenTx says whether a memory other than m holds the topic seat m, as it is given, would come to: writing m would have
 // settleSeatTx supersede one of the two.
 func seatTakenTx(q querier, m Memory) (bool, error) {
