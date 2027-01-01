@@ -572,11 +572,19 @@ func cmdForget(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
+	replica, end := t.Space()
+	defer end()
+	var both []string // 양쪽에 있는 것: 완전히 지우라는 것은 어디에 있든 지우라는 것이다
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		asked[id] = true
 		if m, err := s.Get(id); err == nil {
-			lines = append(lines, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+			if replica != nil && replica.Exists(id) {
+				lines = append(lines, i18n.T("cli.forget.item_both", m.ID, oneLine(m.Title, 100)))
+				both, theirs = append(both, id), append(theirs, id)
+			} else {
+				lines = append(lines, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+			}
 		} else if t.InCloud(id) {
 			title := ""
 			if got, err := t.Get(mcpserver.GetIn{IDs: []string{id}}); err == nil {
@@ -623,10 +631,8 @@ func cmdForget(a *app, args []string) error {
 	var plan cloud.ForgetPlan
 	if len(theirs) > 0 {
 		all := theirs
-		if replica, end := t.Space(); replica != nil {
-			all, err = also(replica, theirs, func(id, title string) string { return i18n.T("cli.forget.item_same_cloud", id, title) })
-			end()
-			if err != nil {
+		if replica != nil {
+			if all, err = also(replica, theirs, func(id, title string) string { return i18n.T("cli.forget.item_same_cloud", id, title) }); err != nil {
 				return err
 			}
 		}
@@ -642,12 +648,19 @@ func cmdForget(a *app, args []string) error {
 			plan.Server = named
 		}
 	}
+	// 읽기만 할 수 있는 연결이 이 컴퓨터의 것까지 못 지우게 하지 않는다. 클라우드에만 있는 것이 섞였으면 아무것도 지우지 않는다.
+	hereOnly := func(err error) bool {
+		return errors.Is(err, mcpserver.ErrReadOnly) && len(plan.Local) == 0 && !slices.ContainsFunc(plan.Server, func(id string) bool { return !slices.Contains(both, id) })
+	}
 	fmt.Fprintln(preview, i18n.T("cli.forget.plan", len(lines)))
 	for _, line := range lines {
 		fmt.Fprintln(preview, line)
 	}
 	if len(plan.Server) > 0 { // 지우지 못할 것을 확인해 달라고 묻지 않는다
-		if err := mustWrite(context.Background(), d); err != nil {
+		if err := mustWrite(context.Background(), d); hereOnly(err) {
+			fmt.Fprintln(preview, i18n.T("cli.forget.both_read", strings.Join(plan.Server, ", ")))
+			plan = cloud.ForgetPlan{}
+		} else if err != nil {
 			return err
 		}
 	}
@@ -679,7 +692,9 @@ func cmdForget(a *app, args []string) error {
 			_ = st.DeletedElsewhere() // 지우는 사이에 적힌 묶음까지. 못 해도 앞의 표시가 있다
 			_ = st.EraseLeft()
 		}
-		if err != nil {
+		if hereOnly(err) { // 이 컴퓨터가 아직 듣지 못한 사이에 바뀌었다
+			fmt.Fprintln(preview, i18n.T("cli.forget.both_read", strings.Join(plan.Server, ", ")))
+		} else if err != nil {
 			a.sayForgotten(err, out.Forgotten, plan, mine)
 			return err
 		}
@@ -697,7 +712,12 @@ func cmdForget(a *app, args []string) error {
 			}
 			return err
 		}
-		res.Forgotten, res.Touched = append(res.Forgotten, out.Forgotten...), append(res.Touched, out.Touched...)
+		for _, id := range out.Forgotten {
+			if !slices.Contains(res.Forgotten, id) {
+				res.Forgotten = append(res.Forgotten, id)
+			}
+		}
+		res.Touched = append(res.Touched, out.Touched...)
 	}
 	// 기억은 이미 지워졌다. 벡터를 못 지운 것은 알리기만 한다: 다음 채우기가 없는 기억의 벡터를 지운다.
 	if err := pack.Forget(paths().Home, res.Forgotten); err != nil {

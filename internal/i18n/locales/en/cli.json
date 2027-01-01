@@ -81,6 +81,8 @@
   "cli.doctor.yes": "yes",
   "cli.err.usage": "wrong usage",
   "cli.export.done": "Exported %d memories: %s",
+  "cli.forget.both_read": "Also in the cloud, which can only be read from here, so it is not deleted there: %s",
+  "cli.forget.item_both": "- %s · %s (on this device and in the cloud)",
   "cli.hook.bad_args": "unknown arguments, skipping (orbit-mem hook session-start|prompt|pre-tool|subagent-start|session-end|stop|agent-gate --host claude|codex)",
   "cli.hook.config_failed": "could not read the settings, skipping: %v",
   "cli.hook.timeout": "taking too long, skipping",

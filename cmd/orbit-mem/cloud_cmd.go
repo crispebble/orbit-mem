@@ -250,6 +250,7 @@ func cmdConnect(a *app, args []string) error {
 		return err
 	}
 	acc := cloud.Account{URL: url, Token: out.Token, Device: out.Device, Name: *name, ConnectedAt: time.Now().UnixMilli()}
+	eraseMovedNow()
 	if err := d.Connect(acc); err != nil {
 		_ = acc.Client().Revoke(ask, out.Device) // 토큰을 간직하지 못했다: 아무도 못 쓰는 기기를 남기지 않는다
 		return err
@@ -529,6 +530,7 @@ func cmdDisconnect(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
+	eraseMovedNow()
 	if !*unsent { // 버리겠다고 하지 않았으면 먼저 보낸다. 못 보낸 것은 아래에서 센다
 		ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 		_, _ = d.Drain(ctx, 0)

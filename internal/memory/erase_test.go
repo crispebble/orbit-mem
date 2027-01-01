@@ -561,3 +561,42 @@ func TestForget_사본이_지움을_받은_뒤_묶음의_글도_비운다(t *tes
 		})
 	}
 }
+
+// 되살린 서버에서는 지운 기억이 돌아왔다가 다시 지워진다. 그 줄이 표의 어디에 들어가든 빠뜨리지 않는다.
+func TestEraseBeside_지운_줄_번호를_다시_써도_빠뜨리지_않는다(t *testing.T) {
+	own, _ := newTestStore(t)
+	replica, _ := newTestStore(t)
+	const words = "쀍쓩뙗 옮긴 글"
+	for _, id := range []string{oldID, "m-000000000002"} {
+		seedMemory(t, own, id, fact(id, words, ""))
+		if _, err := own.Update(UpdateInput{ID: id, Body: new("고친 글")}); err != nil { // 옛 글이 원장에 남는다
+			t.Fatal(err)
+		}
+		if _, err := own.MoveOut([]string{id}, 1<<62); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func(id string) (n int) {
+		if err := own.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instr(targets, ?)>0 AND instr(before, ?)>0`, id, words).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, id := range []string{oldID, "m-000000000002"} {
+		if left(id) == 0 {
+			t.Fatal("준비: 원장에 옛 글이 없다")
+		}
+		if _, err := replica.db.Exec(`DELETE FROM forgotten`); err != nil { // 되살린 것: 다음 줄이 같은 번호를 받는다
+			t.Fatal(err)
+		}
+		if _, err := replica.db.Exec(`INSERT INTO forgotten(id, at, actor) VALUES(?,1,'automation')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := own.EraseBeside(replica); err != nil {
+			t.Fatal(err)
+		}
+		if n := left(id); n != 0 {
+			t.Errorf("%s: 글이 든 원장 줄 %d개", id, n)
+		}
+	}
+}

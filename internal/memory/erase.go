@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -84,19 +85,18 @@ func (s *Store) DeletedElsewhere() error {
 	return s.stateTx(func(tx *sql.Tx) error { return markEraseTx(tx, s.nowMs()) })
 }
 
-// metaErasedBeside is the meta key, in a replica, of the last row of its forgotten table that EraseBeside has taken to the store
-// beside it.
-const metaErasedBeside = "erase.beside"
+// erasedBeside is the reason, in the forgotten table of a replica, of the memories that EraseBeside has taken to the store beside
+// it. A replica has no reason of its own there (putRowsTx).
+const erasedBeside = "beside"
 
 // EraseBeside blanks what this store still says of the memories that replica heard were deleted for good since the last call: a
 // memory that moved (MoveOut) leaves its text in the ledger and the proposals here, and session bundles and delegations may have
 // that of any. A memory this store holds is left as it is. EraseLeft then erases the text from the file.
 //
-// 이 컴퓨터의 저장소는 서버의 지움을 받지 않는다. 사본에 적힌 것을 저장소를 여는 쪽이 옮긴다. 어디까지 옮겼는지는 사본에 적는다: 사본을 새로
-// 받으면 줄 번호도 처음부터다.
+// 이 컴퓨터의 저장소는 서버의 지움을 받지 않는다. 사본에 적힌 것을 저장소를 여는 쪽이 옮긴다. 옮긴 것은 그 줄에 적는다: 되살아났다가 다시
+// 지워진 기억이나 다시 쓰인 줄 번호도 가린다.
 func (s *Store) EraseBeside(replica *Store) error {
-	after, _ := strconv.ParseInt(replica.Meta(metaErasedBeside), 10, 64)
-	rows, err := replica.db.Query(`SELECT rowid, id FROM forgotten WHERE rowid>? ORDER BY rowid`, after)
+	rows, err := replica.db.Query(`SELECT id FROM forgotten WHERE reason<>?`, erasedBeside)
 	if noForgottenTable(err) {
 		return nil
 	}
@@ -107,7 +107,7 @@ func (s *Store) EraseBeside(replica *Store) error {
 	var ids []string
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&after, &id); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
 		ids = append(ids, id)
@@ -118,7 +118,11 @@ func (s *Store) EraseBeside(replica *Store) error {
 	if err := s.inTx(func(tx *sql.Tx) error { return blankTx(tx, ids, s.nowMs()) }); err != nil {
 		return err
 	}
-	return replica.SetMeta(metaErasedBeside, strconv.FormatInt(after, 10))
+	list, _ := json.Marshal(ids)
+	return replica.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE forgotten SET reason=? WHERE id IN (SELECT value FROM json_each(?))`, erasedBeside, string(list))
+		return err
+	})
 }
 
 // blankTx blanks what this store says of those of ids that it does not hold, and marks the file to be erased.

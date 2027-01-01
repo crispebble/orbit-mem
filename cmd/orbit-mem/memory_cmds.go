@@ -65,6 +65,19 @@ func eraseMoved(own *memory.Store) {
 	}
 }
 
+// eraseMovedNow is eraseMoved for a command that is about to end the connection: what the replica heard goes with it.
+func eraseMovedNow() {
+	own, info, err := memory.OpenWrite(paths().DB())
+	if err != nil {
+		return
+	}
+	defer own.Close()
+	if info.State == memory.SchemaOK {
+		eraseMoved(own)
+		_ = own.EraseLeft()
+	}
+}
+
 // policyOf is the write policy of the configuration (the repeated-correction count, A2).
 func policyOf(cfg config.Config) memory.Policy {
 	return memory.Policy{CorrectionSessions: cfg.CorrectionRepeatSessions}

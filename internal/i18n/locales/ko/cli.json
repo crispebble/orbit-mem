@@ -81,6 +81,8 @@
   "cli.doctor.yes": "있음",
   "cli.err.usage": "사용법이 맞지 않습니다",
   "cli.export.done": "기억 %d개를 내보냈습니다: %s",
+  "cli.forget.both_read": "클라우드에도 있지만 읽기만 할 수 있는 연결이라 거기서는 지우지 않습니다: %s",
+  "cli.forget.item_both": "- %s · %s (이 기기와 클라우드에 모두 있습니다)",
   "cli.hook.bad_args": "인자를 알 수 없어 넘어갑니다 (orbit-mem hook session-start|prompt|pre-tool|subagent-start|session-end|stop|agent-gate --host claude|codex)",
   "cli.hook.config_failed": "설정을 읽지 못해 넘어갑니다: %v",
   "cli.hook.timeout": "시간이 걸려 넘어갑니다",
