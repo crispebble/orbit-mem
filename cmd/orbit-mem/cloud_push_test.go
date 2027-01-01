@@ -1,7 +1,10 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -328,6 +332,136 @@ func TestCloudStatus_서버가_받지_않아_남은_기억을_계속_옮기라�
 	runOK(t, "", "cloud", "add", "--personal")
 	if got := counts(); got.Unpushed != 2 || got.Unpushable != 0 {
 		t.Errorf("새 연결에서 %+v", got)
+	}
+}
+
+// badWrite makes the server fail at the write of every line that says words, until the returned func.
+func (c *testCloud) badWrite(t *testing.T, words string) (mend func()) {
+	t.Helper()
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if (r.URL.Path == cloudapi.PathWrite || r.URL.Path == cloudapi.PathLearn) && strings.Contains(string(b), words) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"code":"internal"}`)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		serve.ServeHTTP(w, r)
+	})
+	return func() { c.http.Config.Handler = serve }
+}
+
+// 한 저장이 늘 실패한다고 그것과 상관없는 기억까지 못 옮기지 않는다. 겹치는 것을 옮기면 뒤따라간 저장이 그것을 대체하거나 그것에 합쳐진다.
+func TestCloudPush_기다리는_저장과_겹치지_않는_기억만_옮긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	with := func(title, topic string, pin bool, links ...mcpserver.LinkIn) string {
+		t.Helper()
+		in := fact(title, "user")
+		in.Topic, in.Pin, in.Links = topic, pin, links
+		return mustSave(t, tl, in).Memory.ID
+	}
+	overlap := map[string]string{
+		"주제": with("같은 주제의 옛 사실", "겹치는 주제", false),
+		"제목": with("나쁜 사실", "다른 주제 하나", false),
+		"핵심": with("핵심의 사실", "다른 주제 둘", true),
+	}
+	overlap["이어짐"] = with("겹친 것과 이은 사실", "다른 주제 셋", false, mcpserver.LinkIn{ID: overlap["주제"], Note: "함께 본다"})
+	free := []string{with("상관없는 사실", "상관없는 주제", false), with("상관없는 다른 사실", "상관없는 다른 주제", false)}
+	runOK(t, "", "cloud", "add", "--personal")
+	mend := c.badWrite(t, "나쁜 사실")
+	bad := fact("나쁜 사실", "user")
+	bad.Topic, bad.Pin = "겹치는 주제", true
+	waiting := mustWait(t, tl, bad).Memory.ID
+	out := runOK(t, "", "cloud", "push", "--yes")
+	for _, want := range []string{"1 saves", "The server had an error"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("기다리는 저장과 까닭을 말하지 않았다(%q): %s", want, out)
+		}
+	}
+	there := c.memories(t)
+	for _, id := range free {
+		if !slices.ContainsFunc(there, func(m memory.Memory) bool { return m.ID == id }) || local.Exists(id) {
+			t.Errorf("상관없는 기억 %s을 옮기지 않았다: %s", id, out)
+		}
+	}
+	for name, id := range overlap {
+		if slices.ContainsFunc(there, func(m memory.Memory) bool { return m.ID == id }) || !local.Exists(id) {
+			t.Errorf("%s이 겹치는 %s을 옮겼다", name, id)
+		}
+		if !slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+			return strings.Contains(line, id) && strings.Contains(line, "a save that waits")
+		}) {
+			t.Errorf("%s이 겹치는 %s이 남은 까닭이 없다: %s", name, id, out)
+		}
+	}
+	if m, err := local.Get(overlap["이어짐"]); err != nil || len(m.Links) != 1 {
+		t.Errorf("연결을 잃었다: %+v %v", m, err)
+	}
+	if st := statusOf(t); st.Unpushed != 4 || st.Unpushable != 0 || st.Waiting != 1 {
+		t.Errorf("%+v", st)
+	}
+	// 기다리던 저장이 가도 옮긴 것은 그대로다
+	mend()
+	runOK(t, "", "cloud", "sync")
+	there = c.memories(t)
+	for _, id := range append(free, waiting) {
+		if !slices.ContainsFunc(there, func(m memory.Memory) bool {
+			return m.ID == id && m.State == memory.StateCurrent && (id == waiting || m.Version == 1)
+		}) {
+			t.Errorf("%s이 그대로가 아니다: %+v", id, there)
+		}
+	}
+	if got := pushed(t); len(got.Moved)+len(got.Stayed) != 4 || got.Stayed[overlap["제목"]] != memory.ImportDuplicate || len(got.Moved) != 3 {
+		t.Errorf("저장이 간 뒤 %+v", got)
+	}
+}
+
+// 폴더의 기억은 서버에서 이 기기의 이름이 붙은 자리에 놓인다. 기다리는 저장도 그 이름으로 적혀 있다.
+func TestCloudPush_폴더의_기억도_기다리는_저장과_겹치면_남긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	same := mustSave(t, tl, fact("나쁜 사실", "product:?")).Memory.ID
+	free := mustSave(t, tl, fact("상관없는 사실", "product:?")).Memory.ID
+	runOK(t, "", "cloud", "add", "--all")
+	c.badWrite(t, "나쁜 사실")
+	mustWait(t, tl, fact("나쁜 사실", "product:?"))
+	if got := pushed(t); !slices.Equal(got.Moved, []string{free}) || got.Stayed[same] != cloud.PushWaits || !local.Exists(same) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 모두 겹치거나, 겹치는지 알 수 없는 줄이 있으면 전처럼 아무것도 옮기지 않는다.
+func TestCloudPush_겹침을_가를_수_없으면_아무것도_옮기지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	id := mustSave(t, tl, fact("나쁜 사실", "user")).Memory.ID
+	runOK(t, "", "cloud", "add", "--personal")
+	c.badWrite(t, "")
+	mustWait(t, tl, fact("나쁜 사실", "user"))
+	stops := func(name string) {
+		t.Helper()
+		out, errOut, code := run(t, "", "cloud", "push", "--yes")
+		if code == 0 || !strings.Contains(errOut, "Nothing was moved: 1 saves") && !strings.Contains(errOut, "Nothing was moved: 2 saves") || !local.Exists(id) {
+			t.Errorf("%s: %d %s%s", name, code, out, errOut)
+		}
+	}
+	stops("모두 겹칠 때")
+	if _, err := local.ImportWith(memory.Memory{ID: "m-aaaaaaaaaaaa", Kind: memory.KindFact, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: "상관없는 사실", Body: "글"}, "시험", false); err != nil {
+		t.Fatal(err)
+	}
+	list, err := sql.Open("sqlite", cloudDir().WaitingDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
+	if _, err := list.Exec(`UPDATE writes SET kind=?`, cloud.KindLearn); err != nil {
+		t.Fatal(err)
+	}
+	stops("배우는 정리의 줄이 기다릴 때")
+	if !local.Exists("m-aaaaaaaaaaaa") {
+		t.Error("옮겼다")
 	}
 }
 

@@ -826,6 +826,8 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	if err := mustWrite(ctx, d); err != nil {
 		return err
 	}
+	waiting := 0 // 먼저 보냈어야 하는데 남은 저장
+	var why, unsent error
 	if !dry { // 기다리는 것을 먼저 보낸다: 옮기기는 서버의 것을 보고 이 기기에서 지운다
 		drained, err := d.Drain(ctx, cloudAskWait)
 		if err != nil {
@@ -835,8 +837,10 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 		if err != nil {
 			return err
 		}
-		if left.Waiting > 0 {
-			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, drained.Why, cloud.ErrNotSent))
+		if waiting, why = left.Waiting, cmp.Or(drained.Away, drained.Why, cloud.ErrNotSent); waiting > 0 {
+			if unsent = i18n.Errorf("cli.cloud.push.unsent", waiting, why); drained.Away != nil {
+				return unsent
+			}
 		}
 	}
 	choice, err := d.Choice()
@@ -852,12 +856,25 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	if err != nil {
 		return err
 	}
+	var behind map[string]bool
+	if unsent != nil {
+		behind, err = d.PushBehind(list)
+		if errors.Is(err, cloud.ErrPushBehind) || err == nil && len(behind) == len(list) { // 옮겨도 되는 것을 가를 수 없거나 없다
+			return unsent
+		}
+		if err != nil {
+			return err
+		}
+	}
 	told := a.stdout
 	if asJSON {
 		told = a.stderr
 	}
 	fmt.Fprintln(told, choiceLine(choice))
-	fmt.Fprintln(told, i18n.T("cli.cloud.push.plan", len(list)))
+	fmt.Fprintln(told, i18n.T("cli.cloud.push.plan", len(list)-len(behind)))
+	if unsent != nil {
+		fmt.Fprintln(told, i18n.T("cli.cloud.push.behind", waiting, plainWhy(why.Error()), len(behind)))
+	}
 	if len(list) == 0 || dry {
 		for _, m := range list {
 			if !cloud.Clean(m) {
@@ -951,6 +968,8 @@ func stayedWhy(code string) string {
 		return i18n.T("cli.cloud.push.why.duplicate")
 	case memory.ImportForgotten:
 		return i18n.T("cli.cloud.push.why.forgotten")
+	case cloud.PushWaits:
+		return i18n.T("cli.cloud.push.why.waits")
 	}
 	return code
 }

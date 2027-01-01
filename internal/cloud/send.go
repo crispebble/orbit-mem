@@ -1,7 +1,6 @@
 package cloud
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -245,10 +244,7 @@ func (s sender) holding(w *WaitingList, device string) (held []int64, err error)
 		return nil, err
 	}
 	for _, q := range lines {
-		if slices.ContainsFunc(s.hold, func(id string) bool {
-			_, mine := q.Mine[id]
-			return mine || q.Subject == id || q.Memory == id || slices.Contains(q.Touches, id) || bytes.Contains(q.Request, []byte(id))
-		}) {
+		if slices.ContainsFunc(s.hold, q.names) {
 			held = append(held, q.Seq)
 		}
 	}
