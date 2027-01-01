@@ -470,7 +470,12 @@ func toolOptions(id Identity, person bool) host.Options {
 
 // runTool runs one memory tool for the connection id, whichever way its request came: runWith with the toolOptions.
 func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	return s.runWith(id, req, toolOptions(id, person))
+	o := toolOptions(id, person)
+	o.ConnectionNames = func() map[string]string {
+		names, _ := s.names(id)
+		return names.Names
+	}
+	return s.runWith(id, req, o)
 }
 
 // runWith runs one memory tool for the connection id: the tool's answer (host.CallOut), or the contract's error without what is
@@ -509,15 +514,29 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, id Identity) {
 		}
 		at.Seq = n
 	}
-	var c memory.Changes
+	var out cloudapi.ChangesOut
 	if err := s.spaces.read(id, func(st *memory.Store) (err error) {
-		c, err = st.Changes(at, pageItems)
+		out.Changes, err = st.Changes(at, pageItems)
 		return err
 	}); err != nil {
 		s.fail(w, err)
 		return
 	}
-	writePacked(w, r, c)
+	if q := r.URL.Query(); q.Has(cloudapi.QueryNames) {
+		if names, ok := s.names(id); ok && names.Tag != q.Get(cloudapi.QueryNames) {
+			out.Connections = &names
+		}
+	}
+	writePacked(w, r, out)
+}
+
+// names is Accounts.ConnectionNames, false when they cannot be read: what they go with is right without them.
+func (s *Server) names(id Identity) (memory.ConnectionNames, bool) {
+	names, err := s.accounts.ConnectionNames(id)
+	if err != nil {
+		s.log.Printf("connection names: %v", err)
+	}
+	return names, err == nil
 }
 
 // writePacked is writeJSON, compressed for a device that takes it: a first page is megabytes of text.

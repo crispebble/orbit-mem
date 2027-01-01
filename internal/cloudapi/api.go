@@ -49,7 +49,16 @@ type LoginOut struct {
 const (
 	QueryEpoch = "epoch"
 	QueryAfter = "after"
+	QueryNames = "names" // 받아 둔 연결 이름의 Tag, 없으면 빈 값. 칸이 없으면 서버가 이름을 주지 않는다
 )
+
+// ChangesOut is the answer of PathChanges. Connections are the names of the connections of the account, all of them, when the
+// request has QueryNames and they are not those it names. A connection that may only read gets none, as it may not list the
+// connections either (PathDevices). A server of before this field ignores the query, and a computer of before it the field.
+type ChangesOut struct {
+	memory.Changes
+	Connections *memory.ConnectionNames `json:"connections,omitempty"`
+}
 
 // MaxBody is the size of the largest request body the server reads.
 const MaxBody = 1 << 20

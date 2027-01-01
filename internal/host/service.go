@@ -73,6 +73,9 @@ type Options struct {
 	// itself cannot say: the ledger lines keep it, and the folders of a device get keys of their own (place.DeviceKey).
 	// Empty is this computer.
 	Connection string
+	// ConnectionNames gives the names of the connections the memories were written over, by id, asked only when one is shown.
+	// nil, or a connection that is not among them: the id is shown.
+	ConnectionNames func() map[string]string
 	// Guarded says that the caller is an app, whose words may be those of someone else (memory.Store.Guarded). Off is every
 	// other caller.
 	Guarded bool

@@ -86,6 +86,9 @@ type Options struct {
 	Host string
 	// Connection is what the changes of this connection come over (memory.Who.Connection), set by the assembly point only.
 	Connection string
+	// ConnectionNames gives the names of the connections that wrote the memories of the store, by id (host.Options). Those of
+	// the space are in its replica (memory.Store.ConnectionNames).
+	ConnectionNames func() map[string]string
 	// Transcript reads a session's conversation record for the cleanup material's digest and the check of a
 	// correction's quote (learn_tools.go). nil: the material leaves every digest out and no quote is accepted.
 	Transcript Transcript
@@ -616,11 +619,13 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		}
 		var split *SplitView
 		if marks := from.split[m.ID]; len(marks) > 0 {
-			device := ""
+			device, names := "", map[string]string(nil)
 			if from != mine {
-				device = sp.Device
+				device, names = sp.Device, sp.s.ConnectionNames().Names
+			} else if h.o.ConnectionNames != nil {
+				names = h.o.ConnectionNames()
 			}
-			split = splitView(m, marks, device)
+			split = splitView(m, marks, device, names)
 		}
 		out.Items = append(out.Items, memoryViewSplit(m, noticeOf(m, vis.Why, successor), conflict, review, split, from.peers, in.Full))
 		if from != mine {
