@@ -409,7 +409,7 @@ func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memor
 		l.Seen, l.Mine, l.Undone = q.Seen, q.Mine, q.Undoes
 	}
 	o := host.DeviceOptions(q.Device, q.Person)
-	o.Late = l
+	o.Late, o.Unread = l, !first // 처음 도는 것의 답만 줄에 남는다
 	st, _, err := memory.OpenRead(r.path)
 	if err != nil {
 		return nil, nil, err

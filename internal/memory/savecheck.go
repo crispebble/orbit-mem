@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 )
 
 // 저장 전 판정. 저장을 받는 쪽(MCP·host call 처리기)이 저장하기 전에
@@ -50,10 +51,12 @@ const DefaultNearMin = 0.22
 // CheckMins are the scores of SaveCheck. Similar is the score of a memory so like the new one that it counts as the
 // same claim (0 or less: DefaultSimilarMin); a caller that stops no save (memory_save since 2판, 명세 6절) gives
 // +Inf, so every memory over Near comes in Near ranked by score. Near is the floor of the close memories shown
-// beside a save (0 or less: DefaultNearMin).
+// beside a save (0 or less: DefaultNearMin). For is how long the comparing may take (0: no limit), for a caller to which
+// the close memories are no more than a hint: after it, those found so far are given.
 type CheckMins struct {
 	Similar float64
 	Near    float64
+	For     time.Duration
 }
 
 // similarSummaryRunes is the most characters of a similar memory's summary.
@@ -87,6 +90,7 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	if err := in.validate(); err != nil { // in은 값 복사본이다: 부르는 쪽 입력은 그대로
 		return SaveCheckResult{}, err
 	}
+	began := time.Now()
 	min := mins.Similar
 	if min <= 0 {
 		min = DefaultSimilarMin
@@ -123,7 +127,10 @@ func (s *Store) SaveCheck(in SaveInput, mins CheckMins) (SaveCheckResult, error)
 	}
 	n := memoryTokens(in.Title, in.Topic, in.Tags, in.Body)
 	r := SaveCheckResult{Verdict: CheckNew}
-	for _, h := range hits {
+	for i, h := range hits {
+		if mins.For > 0 && i > 0 && time.Since(began) > mins.For {
+			break
+		}
 		m := h.Memory
 		sc := similarity(n, memoryTokens(m.Title, m.Topic, m.Tags, m.Body))
 		if sc < min && sc < near {

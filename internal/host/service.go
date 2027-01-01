@@ -85,6 +85,8 @@ type Options struct {
 	// others) is there once Result has given an answer of the tool or its error; after a timeout it never is, for the write
 	// still goes on.
 	Late *memory.Late
+	// Unread says that nobody reads the answer: the close memories of a save, a hint of that answer, are not looked for.
+	Unread bool
 	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
 	// it out from the host and the plugin version the hook was called with, so a
 	// host with no such agent, or a plugin that does not carry it, never takes the lock. Without it a recall never

@@ -2,7 +2,9 @@ package memory
 
 import (
 	"math"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // 두 기억 사이 비슷함(설계 6.1 L-16, T-14 · 계획 a6c, 1-6 b6d 2차). 저장 전 판정(SaveCheck)이 같은 범위의 기억마다 매긴다.
@@ -40,20 +42,29 @@ const similarPrefixRunes = 2
 // begins the longer one.
 const similarLatinPrefix = 4
 
-// tokenSet is the distinct words of a memory, all fields together, in first-seen order.
+// tokenSet is the distinct words of a memory, all fields together, in first-seen order. hangul and latin are where
+// sameForm looks for another form of a word: the first two characters of the Hangul words, and the Latin words by their
+// first similarLatinPrefix letters.
 type tokenSet struct {
-	list []string
-	has  map[string]bool
+	list   []string
+	has    map[string]bool
+	hangul map[[similarPrefixRunes]rune]bool
+	latin  map[string][]string
 }
 
 // memoryTokens is the word set of a memory's title, topic, tags and body (similarWords of each).
 func memoryTokens(title, topic string, tags []string, body string) tokenSet {
-	s := tokenSet{has: map[string]bool{}}
+	s := tokenSet{has: map[string]bool{}, hangul: map[[similarPrefixRunes]rune]bool{}, latin: map[string][]string{}}
 	for _, part := range []string{title, strings.Join(append([]string{topic}, wordTags(tags)...), " "), body} {
 		for _, w := range similarWords(part) {
 			if !s.has[w] {
 				s.has[w] = true
 				s.list = append(s.list, w)
+				if k, ok := hangulForm(w); ok {
+					s.hangul[k] = true
+				} else if k, ok := latinForm(w); ok {
+					s.latin[k] = append(s.latin[k], w)
+				}
 			}
 		}
 	}
@@ -84,43 +95,40 @@ func cover(a, b tokenSet) float64 {
 		switch {
 		case b.has[w]:
 			sum++
-		case sameForm(w, b.list):
+		case b.sameForm(w):
 			sum += 0.5
 		}
 	}
 	return sum / float64(len(a.list))
 }
 
-// sameForm says whether list has another form of the word w: for a Hangul word of similarPrefixRunes or more
+// sameForm says whether s has another form of the word w: for a Hangul word of similarPrefixRunes or more
 // characters, a word with the same first character and a second one that differs at most in its final consonant;
 // for a Latin word, a word that it begins or that begins it, the shorter of similarLatinPrefix letters or more.
-func sameForm(w string, list []string) bool {
-	if isHangulStart(w) {
-		rw := []rune(w)
-		if len(rw) < similarPrefixRunes {
-			return false
-		}
-		for _, x := range list {
-			rx := []rune(x)
-			if len(rx) >= similarPrefixRunes && rx[0] == rw[0] && syllableBase(rx[1]) == syllableBase(rw[1]) {
-				return true
-			}
-		}
-		return false
+func (s tokenSet) sameForm(w string) bool {
+	if k, ok := hangulForm(w); ok {
+		return s.hangul[k]
 	}
-	if !isLatinWord(w) {
-		return false
+	k, ok := latinForm(w)
+	return ok && slices.ContainsFunc(s.latin[k], func(x string) bool { return strings.HasPrefix(x, w) || strings.HasPrefix(w, x) })
+}
+
+// hangulForm is what the other forms of a Hangul word share, false for a word that has none.
+func hangulForm(w string) (k [similarPrefixRunes]rune, ok bool) {
+	if !isHangulStart(w) {
+		return k, false
 	}
-	for _, x := range list {
-		short, long := w, x
-		if len(short) > len(long) {
-			short, long = long, short
-		}
-		if len(short) >= similarLatinPrefix && isLatinWord(x) && strings.HasPrefix(long, short) {
-			return true
-		}
+	first, n := utf8.DecodeRuneInString(w)
+	second, m := utf8.DecodeRuneInString(w[n:])
+	return [similarPrefixRunes]rune{first, syllableBase(second)}, m > 0
+}
+
+// latinForm is what the other forms of a Latin word share, false for a word that has none.
+func latinForm(w string) (string, bool) {
+	if len(w) < similarLatinPrefix || !isLatinWord(w) {
+		return "", false
 	}
-	return false
+	return w[:similarLatinPrefix], true
 }
 
 // syllableBase is a Hangul syllable without its final consonant; any other character as it is.
