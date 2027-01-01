@@ -942,6 +942,9 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if !takeChanges(1) {
 			return out, nil
 		}
+		if upd.onlyLabels(before) { // 주제나 태그만 바꾼 것은 글을 확인한 것도, 그 글을 함께 말한 것도 아니다(topic 항목과 같다)
+			upd.labels, upd.Sources = true, nil
+		}
 		displacedBefore := pinnedSupersededByTx(tx, it.MemoryID)
 		_, post, err := s.update(tx, upd)
 		if err != nil {
@@ -1310,6 +1313,13 @@ func learnEditInput(it LearnItem, who Who, basis string) (UpdateInput, bool) {
 		in.Sources = []Source{{Kind: SourceSession, Ref: it.Host + ":" + it.Session}}
 	}
 	return in, any
+}
+
+// onlyLabels says whether the update of an edit item leaves m's text, kind and place as they are: at most its topic and its
+// tags change.
+func (in UpdateInput) onlyLabels(m Memory) bool {
+	same := func(given *string, now string) bool { return given == nil || BodyKey(*given) == BodyKey(now) }
+	return same(in.Title, m.Title) && same(in.Body, m.Body) && same(in.Kind, m.Kind) && same(in.Scope, m.Scope)
 }
 
 // pinnedSupersededByTx is how many pinned memories were superseded by memory id.

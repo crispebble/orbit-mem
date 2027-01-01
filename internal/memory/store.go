@@ -1432,7 +1432,7 @@ type UpdateInput struct {
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
 	// labels says that the writer only put a label on the memory and did not look at what it says (a topic item of a cleanup
-	// report): the update is no confirmation (confirmsReview).
+	// report, or an edit item of its topic or tags alone): the update is no confirmation (confirmsReview).
 	labels bool
 	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
 	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a

@@ -457,6 +457,67 @@ func TestLearnTopic_주제만_달면_재검토일과_확인한_때가_그대로�
 	}
 }
 
+// 고침 항목도 이름표(주제, 태그)만 바꾸면 주제 항목과 같다. 글이나 종류, 적용 대상을 바꾸는 것은 그 기억을 보고 정한 것이라 확인이다.
+func TestLearnEdit_이름표만_바꾸면_확인이_아니다(t *testing.T) {
+	for name, k := range map[string]struct {
+		item     LearnItem
+		confirms bool
+	}{
+		"주제":        {LearnItem{Topic: "주제"}, false},
+		"태그":        {LearnItem{Tags: []string{"배포"}}, false},
+		"주제와 태그":    {LearnItem{Topic: "주제", Tags: []string{"배포"}}, false},
+		"주제와 같은 글":  {LearnItem{Topic: "주제", Title: "기억", Body: "본문", MemoryKind: KindFact, AppliesTo: "user"}, false},
+		"주제와 다른 본문": {LearnItem{Topic: "주제", Body: "다른 본문"}, true},
+		"주제와 다른 제목": {LearnItem{Topic: "주제", Title: "다른 기억"}, true},
+		"주제와 종류":    {LearnItem{Topic: "주제", MemoryKind: KindLesson}, true},
+		"주제와 적용 대상": {LearnItem{Topic: "주제", AppliesTo: "product:app"}, true},
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 늦음=%v", name, late), func(t *testing.T) {
+				s, c := newTestStore(t)
+				var m Memory
+				line := changeBy(t, s, func(s *Store) (err error) {
+					in := fact("기억", "본문", "")
+					in.Session = "s-a"
+					m, err = s.Save(in)
+					return err
+				})
+				srcs := sourceCount(t, s, m.ID)
+				c.t = c.t.Add(80 * 24 * time.Hour)
+				item := k.item
+				item.Kind, item.MemoryID, item.Host, item.Session = LearnEdit, m.ID, learnHost, "s1"
+				run := func(s *Store) error {
+					got, _ := applyLearn(t, s, learnRoomy(), item)
+					wantResult(t, got[0], true, "")
+					return nil
+				}
+				if late {
+					must(t, asLate(s, &Late{Op: lateOp, Seen: seenNow(t, s)}, c.t.Add(-time.Hour), c.t, run))
+				} else {
+					must(t, run(s))
+				}
+				got := mustGet(t, s, m.ID)
+				if moved := got.ReviewAt != m.ReviewAt; moved != k.confirms {
+					t.Errorf("재검토일 %v, 앞 %v", time.UnixMilli(got.ReviewAt), time.UnixMilli(m.ReviewAt))
+				}
+				if more := sourceCount(t, s, m.ID) > srcs; more != k.confirms {
+					t.Errorf("출처가 늘었는지 %v", more)
+				}
+				if got.Topic != item.Topic || len(item.Tags) > 0 && !slices.Equal(got.Tags, item.Tags) {
+					t.Errorf("주제 %q 태그 %q", got.Topic, got.Tags)
+				}
+				if !k.confirms { // 이름표는 그 글을 함께 말한 것이 아니다
+					err := reverting(line)(s)
+					var conflict *RevertConflict
+					if errors.As(err, &conflict) && conflict.Confirmed {
+						t.Errorf("이름표를 남의 확인으로 셌다: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // 주제 달기는 기억에 이름표를 붙이는 일이다. 그 자리의 다른 기억을 말없이 대체하면 쓴 사람이 모르는 새 현재값이 사라진다.
 func TestLearnTopic_이미_찬_자리에는_주제를_달지_않고_아무것도_바꾸지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
