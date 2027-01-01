@@ -526,7 +526,10 @@ func (j *judging) editTx(id string) error {
 		if w.looked && next.ReviewDays <= 0 {
 			next.ReviewDays = DefaultReviewDays
 		}
-		next.confirm(l.confirmed(before, j.now))
+		next.confirm(l.confirmed(before, next, j.now))
+	} else if last := l.confirmed(now, now, 0); last > 0 && !holds && next.State == StateCurrent && reviewPeriod(next.ReviewDays) != reviewPeriod(now.ReviewDays) {
+		// 이 쓰기가 본 글은 밀렸고 주기만 남는다: 남는 글을 마지막으로 확인한 때에 그 주기를 더한다.
+		next.confirm(last)
 	}
 	if err := checkLeft(next, now, common); err != nil {
 		return err

@@ -55,7 +55,9 @@ type Standing struct {
 
 // Verdict is what Judge decided about one write.
 type Verdict struct {
-	// Write is what the memory is to hold. Its slices are not shared with the arguments.
+	// Write is what the memory is to hold. Its slices are not shared with the arguments. Its review date is that of the side whose
+	// confirmation counts, as that side worked it out: who writes it down counts it again on one clock and with the period that
+	// stays (Late.confirmed).
 	Write Content
 	// KeepMine says the writer changed the title or the body and Write does not say it: that text goes to the
 	// history.
@@ -172,14 +174,14 @@ func Judge(base Content, now Standing, edit Edit) Verdict {
 	cadence := threeWay(cadenceBundle(base), cadenceBundle(now.Content), cadenceBundle(mine), edit.At > now.CadenceAt)
 	out.ReviewDays, out.Retention, out.ExpiresAt = cadence.days, cadence.retention, cadence.expiresAt
 
-	// 확인은 확인한 글이 남는 글일 때만 센다. 둘 다 확인했으면 재검토일은 뒤로 가지 않는다.
+	// 확인은 확인한 글이 남는 글일 때만 센다. 둘 다 그 글을 확인했으면 재검토일은 뒤로 가지 않는다.
 	drop := false
 	out.ReviewDue = now.ReviewDue
 	switch {
 	case mine.ReviewDue == base.ReviewDue:
 	case !SameText(out, mine):
 		drop = !mineText
-	case now.ReviewDue == base.ReviewDue:
+	case now.ReviewDue == base.ReviewDue, !SameText(out, now.Content):
 		out.ReviewDue = mine.ReviewDue
 	default:
 		out.ReviewDue = max(now.ReviewDue, mine.ReviewDue)

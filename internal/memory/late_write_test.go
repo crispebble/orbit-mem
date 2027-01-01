@@ -836,6 +836,72 @@ func TestLate_확인은_확인한_글이_지금_글일_때만_센다(t *testing.
 	})
 }
 
+// 재검토일은 남는 글을 마지막으로 확인하거나 쓴 때에 남는 주기를 더한 것이다. 밀린 글의 확인은 세지 않는다. A는 확인하고 B는 쓴다.
+func TestLate_재검토일은_보낸_차례와_상관없이_남는_글을_마지막으로_본_때에_남는_주기를_더한_것이다(t *testing.T) {
+	again := fact("기억", "바탕", "")
+	again.Source.Excerpt = "다시 말함"
+	shorter := "B의 글"
+	writes := map[string]struct {
+		run   func(*Store) error
+		other bool // 글이 달라진다
+		days  int
+	}{
+		"글을 고친다":        {run: bodyEdit(oldID, "B의 글"), other: true},
+		"글과 주기를 고친다":    {run: updateBy(UpdateInput{ID: oldID, Body: &shorter, ReviewAfterDays: 30}), other: true, days: 30},
+		"태그를 고친다":       {run: tagEdit(oldID, "태그")},
+		"같은 글로 다시 저장한다": {run: saveBy(again)},
+		"저도 확인한다":       {run: reviewing(oldID, 0)},
+	}
+	const atB = h11
+	for name, b := range writes {
+		for _, days := range []int{0, 200} {
+			for _, atA := range []time.Duration{h10, h12} {
+				looked, period := max(atA, atB), DefaultReviewDays
+				if b.other {
+					looked = atB
+				}
+				if b.days != 0 && (days == 0 || atA < atB) { // 주기는 나중에 바꾼 쪽의 것이다
+					period = b.days
+				} else if days != 0 {
+					period = days
+				}
+				t.Run(fmt.Sprintf("%s/확인 %v %d일", name, atA, days), splitCase{
+					setup:  seeded(fact("기억", "바탕", "")),
+					writes: two(atA, reviewing(oldID, days), atB, b.run),
+					want: func(t *testing.T, s *Store) {
+						m, err := s.Get(oldID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						left := time.Date(2026, 10, 27, 11, 0, 0, 0, time.Local) // newTestStore의 때에서 한 시간 뒤에 끊긴다
+						got := time.Duration(m.ReviewAt-int64(period)*dayMs-left.UnixMilli()) * time.Millisecond
+						if reviewPeriod(m.ReviewDays) != period || got != looked {
+							t.Errorf("%q: 주기 %d, 마지막으로 본 때 %v, 바란 것 %d %v", m.Body, m.ReviewDays, got, period, looked)
+						}
+					},
+				}.run)
+			}
+		}
+	}
+}
+
+// 며칠만 맞는 기억은 확인의 때를 재검토일에 두지 않는다. 밀린 확인의 주기가 남아도 재검토일이 생기지 않는다.
+func TestLate_며칠만_맞는_기억은_밀린_확인의_주기로_재검토일을_얻지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := fact("기억", "바탕", "")
+	in.Retention, in.TTLDays = RetentionVolatile, 7
+	seedMemory(t, s, oldID, in)
+	w := goOffline(t, s, c, 2)
+	theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "B의 글"))
+	mine := w.pcs[0].writes(h10, "", []string{oldID}, reviewing(oldID, 200))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	w.mustSend(mine)
+	if m := mustGet(t, s, oldID); m.Body != "B의 글" || m.ReviewAt != 0 || m.ExpiresAt == 0 {
+		t.Errorf("%+v", m)
+	}
+}
+
 func TestLate_핵심이_가득_차면_올리지_않고_나머지를_적는다(t *testing.T) {
 	fill := func(t *testing.T, s *Store) {
 		t.Helper()

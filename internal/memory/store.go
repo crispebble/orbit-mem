@@ -1095,7 +1095,11 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
 		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
 		from := m.ReviewAt
-		m.confirm(s.late(tx).confirmed(m, now))
+		said := m
+		if strings.TrimSpace(body) != "" {
+			said.Body = body
+		}
+		m.confirm(s.late(tx).confirmed(m, said, now))
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
@@ -1637,7 +1641,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
-		m.confirm(s.late(tx).confirmed(was, m.UpdatedAt))
+		m.confirm(s.late(tx).confirmed(was, m, m.UpdatedAt))
 	}
 	action := in.Action
 	if action == "" {
