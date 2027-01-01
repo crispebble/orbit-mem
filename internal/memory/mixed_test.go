@@ -333,7 +333,7 @@ func (w *mixed) bodies(s *Store, cond string, args ...any) map[string]bool {
 
 // call은 컴퓨터 pc의 걸음 p가 부르는 것이다. 고를 것이 없으면 nil이다.
 func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string, named []string) {
-	who := Who{Actor: ActorAI, Session: pc.name}
+	who := Who{Actor: ActorAI, Session: pc.name, Connection: DeviceConnection(pc.name)}
 	topic := func(n int) string { return fmt.Sprintf("주제 %d", n%4) }
 	save := func(title, topic, body string) SaveInput {
 		return SaveInput{Kind: KindFact, Title: title, Body: body, Topic: topic, Scope: ScopeGlobal, Session: pc.name,
