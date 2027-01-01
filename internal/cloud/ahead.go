@@ -70,6 +70,8 @@ var (
 	errMoved   = errors.New("the replica or the list changed meanwhile")
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
+	// errNotReceived is a write on a device that is receiving the memories of the server for the first time.
+	errNotReceived = i18n.Err("cloud.err.not_received")
 	// errUnread is a write to a memory that this device changed in a way it cannot read yet.
 	errUnread = i18n.Err("cloud.err.unread_change")
 )
@@ -707,6 +709,22 @@ func placesHeld(st *memory.Store, salt string, in mcpserver.Sending, q Queued) (
 		}
 	}
 	return out, nil
+}
+
+// withPlaces is q, the line of the call in, touching also the places that it may take or leave as far as st tells (placesHeld).
+func (w *WaitingList) withPlaces(st *memory.Store, in mcpserver.Sending, q Queued) (Queued, error) {
+	salt, err := w.salt()
+	if err != nil {
+		return Queued{}, err
+	}
+	places, err := placesHeld(st, salt, in, q)
+	if err != nil {
+		return Queued{}, err
+	}
+	q.Touches = append(q.Touches, places...)
+	slices.Sort(q.Touches)
+	q.Touches = slices.Compact(q.Touches)
+	return q, nil
 }
 
 func (r run) named(request json.RawMessage) ([]string, error) {
