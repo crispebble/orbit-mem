@@ -605,7 +605,7 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		noted := func(kind, id string) bool { return slices.Contains(l.Notes, LateNote{Kind: kind, Memory: id}) }
 		shown := func(id, body string) bool {
 			return held[body] || noted(noteKeptRemoved, id) || slices.ContainsFunc(marks, func(m mixedMark) bool {
-				settled := m.Resolution == splitEdited || m.Resolution == splitReviewed || m.Resolution == splitReverted && w.said(op.late.Undone, m.holder, body)
+				settled := m.Resolution == splitEdited || m.Resolution == splitReviewed || m.Resolution == splitReverted && w.said(w.undoneBy(op.late.Undone), m.holder, body)
 				return m.lost == body && (m.ResolvedAt == 0 || settled)
 			})
 		}
@@ -636,7 +636,7 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 			w.wrong("%s(%s)가 표시 %s를 되돌린 것으로 닫았다", op.what, op.late.Op, m.ID)
 		}
 		// 되돌리기가 닫는 것은 되돌린 줄이 쓴 글의 표시와, 다시 현재값이 된 글의 표시다. 되돌린 줄이 되돌리기면 쓴 쪽이 세운 글의 것이다.
-		if op != nil && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(op.late.Undone, m.holder, m.lost) &&
+		if op != nil && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(w.undoneBy(op.late.Undone), m.holder, m.lost) &&
 			!w.stoodUp(op.late.Undone, m.holder, m.lost) {
 			w.wrong("%s(%s)가 다시 서지 못한 남의 글 %q(%s)의 표시 %s를 닫았다", op.what, op.late.Op, m.lost, m.holder, m.ID)
 		}
@@ -724,6 +724,23 @@ func (w *mixed) alsoSet(undo *mixedWrite, id, body string) bool {
 		}
 	}
 	return false
+}
+
+// undoneBy는 lines를 되돌려 없던 일이 된 줄이다. 되돌리기의 되돌리기를 되돌리면 맨 앞의 쓰기가 다시 없던 일이 된다.
+func (w *mixed) undoneBy(lines []string) (out []string) {
+	for _, line := range lines {
+		for undone := true; line != ""; undone = !undone {
+			if undone {
+				out = append(out, line)
+			}
+			e, err := w.server.LedgerEntry(line)
+			if err != nil {
+				break
+			}
+			line = e.RevertOf
+		}
+	}
+	return out
 }
 
 // said는 원장의 lines 가운데 기억 id에 본문 body를 쓴 줄이 있는지다. 되돌리기는 다른 줄의 글을 돌려놓을 뿐이다.
@@ -861,8 +878,8 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 				if action == "" {
 					continue
 				}
-				// 밀린 채로 남은 글은 앞의 글과 같아도 그 줄이 말한 것이다
-				if m.Body != was.Body || m.Title != was.Title || action == "split_lost" {
+				// 밀린 채로 남은 글과 되살린 글은 앞의 글과 같아도 그 줄이 말한 것이다
+				if m.Body != was.Body || m.Title != was.Title || action == "split_lost" || action == actionRestore {
 					if key := was.ID + " " + m.Body; mine[l.id] {
 						wrote[key] = true
 					} else {
@@ -877,7 +894,11 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 					undoes[was.ID] = true
 				}
 				if !mine[l.id] {
-					for _, f := range mixedFields(was, m) {
+					from := was
+					if action == actionRestore { // 되살리기는 그 버전을 통째로 고른 것이다
+						from = Memory{}
+					}
+					for _, f := range mixedFields(from, m) {
 						fields[was.ID+f] = true
 					}
 				} else if c := changes[was.ID]; c != nil {
