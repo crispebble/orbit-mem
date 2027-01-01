@@ -321,14 +321,14 @@ type splitPlace struct {
 
 // placeTx is where m is now, but for its twins (placesTx). ok is false for a mark that stays as it is. The first rule that fits holds:
 //
-//	끝난 표시                           그대로
-//	글을 말한 줄이 되돌려져 있음        reverted
-//	알고 지나간 줄 하나라도 살아 있음   그 줄의 까닭. 그 뒤 되돌리기가 글을 다시 세웠으면 세지 않는다(endsTx)
-//	대신하는 기억을 완전히 지움         superseded
-//	대신하는 기억이 현재값이 아님       그 상태(그 기억을 치운 줄을 되돌리면 다시 열린다)
-//	대신하는 기억의 글이 같음           same
-//	같은 글의 표시가 그 곁에 열려 있음  same(placesTx)
-//	나머지                              열림
+//	P1 끝난 표시(finished)               그대로
+//	P2 글을 말한 줄이 되돌려져 있음      reverted
+//	P3 알고 지나간 줄이 하나라도 살아 있음  그 줄의 까닭. 그 뒤 되돌리기가 글을 다시 세웠으면 세지 않는다(endsTx)
+//	P4 대신하는 기억을 완전히 지움       superseded
+//	P5 대신하는 기억이 현재값이 아님     그 상태. 그 기억을 치운 줄을 되돌리면 다시 열린다
+//	P6 대신하는 기억의 글이 같음         same
+//	P7 같은 글의 표시가 그 곁에 열려 있음  same. 먼저 말한 것이 열려 있는다(placesTx)
+//	P8 나머지                            대신하는 기억 곁에 열림
 func (w *splitWork) placeTx(m *splitMark) (p splitPlace, ok bool, err error) {
 	if m.finished() {
 		return p, false, nil
@@ -339,9 +339,7 @@ func (w *splitWork) placeTx(m *splitMark) (p splitPlace, ok bool, err error) {
 	}
 	// 닫힌 것도 후계의 끝을 따라간다: 그 뒤의 쓰기가 무엇을 이었는지를 거기서 읽는다(passedTx).
 	heir, lost := Memory{}, false
-	if heir, err = getTx(w.tx, m.holder()); err == nil {
-		heir, err = heirTx(w.tx, heir)
-	}
+	heir, err = w.heirTx(m.holder())
 	if lost = missing(err); err != nil && !lost {
 		return p, false, err
 	}
@@ -369,6 +367,15 @@ func (w *splitWork) placeTx(m *splitMark) (p splitPlace, ok bool, err error) {
 		p.how = splitSame
 	}
 	return p, true, nil
+}
+
+// heirTx is the memory that stands in the place of memory id now.
+func (w *splitWork) heirTx(id string) (Memory, error) {
+	m, err := getTx(w.tx, id)
+	if err != nil {
+		return m, err
+	}
+	return heirTx(w.tx, m)
 }
 
 // endsTx are the lines in effect that went past the text of m, but for those a revert made it stand again after (splitBack).
