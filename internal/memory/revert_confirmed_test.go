@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 한 세션이 남긴 글을 다른 세션이 같은 글로 다시 저장하면 버전은 그대로고 근거만 늘어난다. 그 기억은 둘이 함께 말한 것이라, 앞 세션을
@@ -508,6 +509,7 @@ func TestRevertSession_거절이_안내하는_줄은_차례대로_모두_되돌�
 
 // 두 세션이 몇 안 되는 기억과 자리를 아무렇게나 저장하고 고치고 되돌려도, 거절이 안내하는 줄은 모두 되돌려진다.
 func TestRevertSession_무엇을_섞어도_안내한_줄은_되돌려진다(t *testing.T) {
+	testtier.Heavy(t, "SQLite") // 아래의 셈은 씨앗이 돌아야 뜻이 있다
 	refused, named := 0, 0
 	for seed := range int64(150) {
 		t.Run(fmt.Sprintf("씨앗 %d", seed+1), func(t *testing.T) {
