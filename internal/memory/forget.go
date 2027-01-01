@@ -174,7 +174,7 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 			return ForgetResult{}, err
 		}
 	}
-	if err := markEraseTx(tx); err != nil {
+	if err := markEraseTx(tx, now); err != nil {
 		return ForgetResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
