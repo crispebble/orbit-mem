@@ -1137,6 +1137,16 @@ var opens struct {
 	n    atomic.Int64
 }
 
+// dropAhead removes the files seen ahead.
+func (d Dir) dropAhead() error {
+	unlock, err := d.holdAhead(aheadWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return d.removeAhead()
+}
+
 // openedAhead is how many connections to a file seen ahead do opens.
 func openedAhead(do func()) int64 {
 	opens.once.Do(func() {
@@ -1245,7 +1255,7 @@ func TestAhead_줄을_돌리는_사이_지운_기억의_글이_되살아나지_�
 		w, err := s.d.OpenWaiting()
 		must(t, err)
 		defer w.Close()
-		_, _, err = w.Strip(was.Memory.ID)
+		_, _, err = stripOne(w, was.Memory.ID)
 		must(t, err)
 		replica, err := memory.Open(s.d.DB())
 		must(t, err)

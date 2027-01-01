@@ -130,9 +130,18 @@ func (l *testList) next(t *testing.T, held ...int64) string {
 	return q.Op
 }
 
+// stripOne strips one memory and rewrites the file, as a delete does.
+func stripOne(w *WaitingList, id string) (gone, refused []int64, err error) {
+	gone, refused, _, err = w.Strip([]string{id}, nil, true, false)
+	if err == nil {
+		err = w.compactLeft()
+	}
+	return gone, refused, err
+}
+
 func (l *testList) strip(t *testing.T, id string) (gone, refused []int64) {
 	t.Helper()
-	gone, refused, err := l.Strip(id)
+	gone, refused, err := stripOne(l.WaitingList, id)
 	must(t, err)
 	return gone, refused
 }
@@ -865,7 +874,7 @@ func TestWaiting_돌리는_사이에_바뀐_줄의_결과는_적지_않는다(t 
 			_, err := l.Retry("d-1")
 			return err
 		}},
-		{"글 지우기", func() error { _, _, err := l.Strip(memA); return err }},
+		{"글 지우기", func() error { _, _, err := stripOne(l.WaitingList, memA); return err }},
 	} {
 		read := l.line(t, b.Seq)
 		must(t, change.do())
@@ -1508,7 +1517,7 @@ func TestWaiting_다른_프로세스가_읽는_중이면_글이_남았을_수_�
 	rows, err := other.db.Query(`SELECT seq FROM writes`)
 	must(t, err)
 	rows.Next()
-	if _, _, err := l.Strip(memA); !errors.Is(err, ErrStripBusy) {
+	if _, _, err := stripOne(l.WaitingList, memA); !errors.Is(err, ErrStripBusy) {
 		t.Errorf("읽는 중: %v", err)
 	}
 	must(t, rows.Close())

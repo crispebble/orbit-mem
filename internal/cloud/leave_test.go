@@ -386,7 +386,7 @@ func TestStrip_지운_기억만_쓰던_자리의_해시는_남는_줄에서도_�
 		Seen: map[string]memory.Basis{"m-gone": {Content: memory.Content{Kind: memory.KindFact, Scope: memory.ScopeGlobal, Title: "지울 자리"}}}}, 10)
 	must(t, err)
 
-	_, _, err = w.Strip("m-gone")
+	_, _, err = stripOne(w, "m-gone")
 	must(t, err)
 
 	if got := s.list(); len(got) != 1 || !slices.Equal(got[0].Touches, []string{"other"}) {
@@ -544,7 +544,7 @@ func TestForget_서버에_지울_것이_없으면_서버에_묻지_않는다(t *
 		serve.ServeHTTP(w, r)
 	})
 
-	_, err := s.d.stripGone(nil)
+	_, _, err := s.d.stripGone(nil)
 
 	must(t, err)
 	if n := asked.Load(); n != 0 {

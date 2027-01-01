@@ -40,6 +40,8 @@ import (
 //     연 다음에 지워져도 읽던 것은 끝까지 읽는다.
 //   - 결과(Mine)가 없는 줄은 여기서 채운다. 줄에 처음 적은 바탕은 바꾸지 않는다: 그새 받은 남의 글이 본 글이 되면 표시 없이 덮인다.
 //   - 채운 결과는 줄을 돌린 끝에 모아 목록에 적는다. 그사이 바뀐 줄(Queued.Turn)에는 적지 않는다: 아주 지운 글이 되살아난다.
+//   - 아주 지운 글은 그 뒤에 쓰이는 파일에 없다. 지우는 쪽(Dir.erase)은 ahead.lock을 쥔 채 목록과 사본에서 글을 빼고 파일을 지운다. 만드는
+//     쪽은 그만두라는 번호(WaitingList.erasures)를 줄마다, 그리고 ahead.json을 쓰기 바로 앞에서 보고 잠금을 내준다.
 //   - 만드는 시간이 줄의 수만큼만 늘게 한다. 파일은 한 번 열고, 줄마다 모든 기억이나 원장을 훑지 않는다.
 
 // ahead is what ahead.json says: the file, and what it was made of.
@@ -72,7 +74,9 @@ const (
 )
 
 var (
-	errMoved   = errors.New("the replica or the list changed meanwhile")
+	errMoved = errors.New("the replica or the list changed meanwhile")
+	// errErased is errMoved because memories were deleted for good. Whoever holds ahead.lock gives it up for it.
+	errErased  = fmt.Errorf("%w: memories were deleted for good", errMoved)
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
 	// errNotReceived is a write on a device that is receiving the memories of the server for the first time.
@@ -225,10 +229,11 @@ func (d Dir) sweep(keep string) {
 
 // make makes the file anew and has ahead.json name it. A waiting line that does not say what it left (Queued.Mine) gets that
 // here, and keeps it when the file is not finished in time, so that the next try has less to do; refused is why the tools
-// refuse those that cannot get it. Lines added meanwhile are in the file too. The caller holds ahead.lock.
+// refuse those that cannot get it. Lines added meanwhile are in the file too. It is errErased when memories are deleted for good
+// meanwhile, and the caller is to let go of ahead.lock, which it holds: the one that deletes them waits for it.
 func (s sender) make(ctx context.Context, w *WaitingList, device string) (out ahead, refused map[int64]error, err error) {
 	for range aheadTries {
-		if out, refused, err = s.makeOnce(ctx, w, device); !errors.Is(err, errMoved) {
+		if out, refused, err = s.makeOnce(ctx, w, device); !errors.Is(err, errMoved) || errors.Is(err, errErased) {
 			break
 		}
 	}
@@ -236,6 +241,10 @@ func (s sender) make(ctx context.Context, w *WaitingList, device string) (out ah
 }
 
 func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (out ahead, refused map[int64]error, err error) {
+	asOf, err := w.erasures()
+	if err != nil {
+		return ahead{}, nil, err
+	}
 	rev, err := w.Rev() // 줄보다 먼저 읽는다: 그사이 바뀌면 이 파일이 옛것으로 보여 다시 만든다
 	if err != nil {
 		return ahead{}, nil, err
@@ -265,7 +274,7 @@ func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (ou
 	if err != nil {
 		return ahead{}, nil, err
 	}
-	r.replica = replica
+	r.replica, r.asOf = replica, asOf
 	refused = map[int64]error{}
 	for more := lines; err == nil && len(more) > 0; {
 		if err = r.lines(ctx, w, more, at, refused); err == nil {
@@ -280,6 +289,9 @@ func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (ou
 		return ahead{}, nil, err
 	}
 	s.pause(stopMaking)
+	if err := erasedSince(w.db, asOf); err != nil {
+		return ahead{}, nil, err
+	}
 	if err := s.writeJSON(s.aheadPath(), out); err != nil {
 		return ahead{}, nil, err
 	}
@@ -372,6 +384,7 @@ type run struct {
 	held *heldPlaces
 	// replica is for fill alone.
 	replica *memory.Store
+	asOf    int64 // WaitingList.erasures from before anything was read, for lines
 	s       sender
 	// unread says that the answers are thrown away (host.Options.Unread)
 	unread bool
@@ -481,8 +494,8 @@ func (r run) lines(ctx context.Context, w *WaitingList, lines []Queued, at memor
 		if q.Kind != KindTool || there[q.Op] { // 받기가 이미 가져온 줄이다
 			continue
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := cmp.Or(ctx.Err(), erasedSince(w.db, r.asOf)); err != nil {
+			return err
 		}
 		with, err := r.line(q, at)
 		if with != nil {
@@ -1181,6 +1194,7 @@ func (s sender) add(w *WaitingList, q Queued) (Added, error) {
 	if err != nil {
 		return Added{}, err
 	}
+	q.asOf = s.asOf
 	added, err := w.Add(q, size)
 	if errors.Is(err, ErrWaitingTooBig) {
 		err = tooBig(q)

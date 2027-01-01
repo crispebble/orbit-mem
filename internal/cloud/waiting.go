@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,6 +59,10 @@ const (
 	// metaSalt is mixed into the names of places (placeKey): a title cannot be looked up in a table made in advance. It does
 	// not change while the file lasts, as lines are compared to each other by it.
 	metaSalt = "salt"
+	// metaErased is the number erasures gives.
+	metaErased = "erased"
+	// metaLeft are the ids, as JSON, of memories that were taken out of the lines while the file may still hold their bytes.
+	metaLeft = "erase_left"
 )
 
 // The bounds of what may wait of one connection.
@@ -154,6 +159,10 @@ type Queued struct {
 	// Lost says of a refused line that Retry will never bring it back: what it deals with was to be made by a line that is
 	// gone.
 	Lost bool
+
+	// asOf, when set, is erasures from before the texts of the line were read. Add does not take the line when it has grown
+	// (errErased): the texts may be of a memory deleted for good since.
+	asOf *int64
 }
 
 // Added is what Add did.
@@ -300,6 +309,11 @@ func (w *WaitingList) Add(q Queued, bodySize int) (Added, error) {
 		}
 		if w.takesWrites != nil {
 			if err := w.takesWrites(q.Device); err != nil {
+				return err
+			}
+		}
+		if q.asOf != nil {
+			if err := erasedSince(tx, *q.asOf); err != nil {
 				return err
 			}
 		}
@@ -985,106 +999,205 @@ func (w *WaitingList) keyed(q querier, device, hash string) (Queued, bool, error
 		device, hash, StateRefused, StateDone, w.Now().Add(-keyedFor).UnixMilli()))
 }
 
-// Strip takes the text of the memory id, which was deleted for good, out of every line of every connection, and rewrites
-// the file so that it is not left in its bytes. A line of a tool whose Subject or Memory is id goes (one the server took
-// is ended as Finish does). Any other loses what it has of the memory: its Seen and Mine, and the links and replacements
-// in its request that name it. Of a line of the cleanup the items that make it go, and the items that name it, but for
-// a supersede, whose words are the new memory's. The answer and why of a line that names id are emptied, a done one is ended, and notices that name
-// id are deleted.
+// stripBusy is err, and ErrStripBusy for a list that another process holds.
+func stripBusy(err error) error {
+	if sqlitedb.IsBusy(err) {
+		return ErrStripBusy
+	}
+	return err
+}
+
+// Strip takes the text of the memories ids, which were deleted for good, out of every line of every connection, all in one go. What is
+// left in the bytes of the file is for compactLeft, and until then metaLeft names the ids. The caller holds ahead.lock.
 //
-// The names of the places that only that memory held (placeKey) are taken out of every line too; had are what the caller
-// knows the memory held, beside what the lines say of it.
+// A line of a tool whose Subject or Memory is such a memory goes (one the server took is ended as Finish does). Any other loses what it
+// has of the memory: its Seen and Mine, and the links and replacements in its request that name it. Of a line of the cleanup the items
+// that make it go, and the items that name it, but for a supersede, whose words are the new memory's. The answer and why of a line that
+// names it are emptied, a done one is ended, and notices that name it are deleted.
 //
-// gone are the numbers of the lines that went before they were sent, and refused those of the waiting lines refused with
-// them, for ErrMakerGone: what they deal with was to be made by one that went. ErrStripBusy says that another process holds
-// the file and text may be left in it: call again until it does not. The numbers may come with it, and are not given again.
-func (w *WaitingList) Strip(id string, had ...memory.Content) (gone, refused []int64, err error) {
+// The names of the places that only that memory held (placeKey) are taken out of every line too; had are what the caller knows the
+// memories held, beside what the lines say of them.
+//
+// gone are the numbers of the lines that went before they were sent, and refused those of the waiting lines refused with them, for
+// ErrMakerGone: what they deal with was to be made by one that went. With tell a notice says how many they are (NoticeDropped). hit says
+// that a line or a notice was changed; unless it was, or always is set, compactLeft has nothing to do. ErrStripBusy says that another
+// process holds the list and nothing was done.
+func (w *WaitingList) Strip(ids []string, had map[string]memory.Content, always, tell bool) (gone, refused []int64, hit bool, err error) {
 	salt, err := w.salt()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	err = w.write(func(tx *sql.Tx) error {
-		gone, refused = nil, nil
-		all, err := lines(tx, ``)
+		gone, refused, hit = nil, nil, false
+		for _, id := range ids {
+			var was []memory.Content
+			if c, ok := had[id]; ok {
+				was = append(was, c)
+			}
+			went, with, some, err := w.stripTx(tx, salt, id, was)
+			if err != nil {
+				return err
+			}
+			gone, refused, hit = append(gone, went...), append(refused, with...), hit || some
+		}
+		if dropped := len(gone) + len(refused); tell && dropped > 0 {
+			if err := w.addNotice(tx, NoticeDropped, fmt.Appendf(nil, `{"count":%d}`, dropped)); err != nil {
+				return err
+			}
+		}
+		if !hit && !always {
+			return nil
+		}
+		left, err := leftIDs(tx)
 		if err != nil {
 			return err
 		}
-		places := placesOnlyOf(salt, id, all, had)
-		var unsent []Queued // 없앤, 아직 보내지 않은 줄
-		for _, q := range all {
-			_, seen := q.Seen[id]
-			_, mine := q.Mine[id]
-			held := len(q.Request) > 0 || q.Seen != nil || q.Mine != nil || len(q.Answer) > 0 || q.Why != ""
-			named := q.Subject == id || q.Memory == id || seen || mine || slices.Contains(q.Touches, id) ||
-				bytes.Contains(q.Request, []byte(id)) || bytes.Contains(q.Answer, []byte(id)) || strings.Contains(q.Why, id)
-			if !held || !named {
-				continue
-			}
-			var request json.RawMessage
-			whole := false
-			switch {
-			case q.Kind == KindLearn:
-				request, whole, err = withoutItems(q.Request, id)
-			case q.Subject == id || q.Memory == id:
-				whole = true
-			default:
-				request, err = withoutLinks(q.Request, id)
-			}
-			if err != nil {
-				return err
-			}
-			switch {
-			case q.State == StateDone || whole && q.State == StateSent:
-				// 끝난 줄은 바로 끝낸다. 글이 키와 함께 30일 남지 않는다.
-				err = w.end(tx, q, nil)
-			case whole:
-				if q.State == StateWaiting || q.State == StateRefused {
-					unsent, gone = append(unsent, q), append(gone, q.Seq)
-				}
-				_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
-			default:
-				delete(q.Seen, id)
-				delete(q.Mine, id)
-				// 답과 까닭은 글을 옮겨 담을 수 있는 자유 글이라 통째로 지운다.
-				_, err = tx.Exec(`UPDATE writes SET request=?, seen=?, mine=?, answer=NULL, why=NULL WHERE seq=?`,
-					text(string(request)), column(q.Seen), column(q.Mine), q.Seq)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		// 「지운 기억이라 적지 않았다」는 알림은 id만 담고, 사람은 그것으로 버려진 것을 안다.
-		if _, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0 AND kind<>?`, id, noticeForgotten); err != nil {
+		left = append(left, ids...)
+		slices.Sort(left)
+		b, err := json.Marshal(slices.Compact(left))
+		if err != nil {
 			return err
 		}
-		// 그 기억을 모르는 줄도, 돌리고 있는 결과에는 지운 글이 들어 있을 수 있다.
-		if _, err := tx.Exec(`UPDATE writes SET turn=turn+1 WHERE state=? AND kind=?`, StateWaiting, KindTool); err != nil {
-			return err
-		}
-		// 없앤 줄이 만들려던 것은 생기지 않는다. 지운 기억 자체는 뺀다: 그것을 가리키던 연결은 요청에서 이미 뺐다.
-		for _, q := range unsent {
-			made := slices.DeleteFunc([]string{q.Memory, q.Op}, func(v string) bool { return v == id })
-			with, err := w.orphan(tx, q, made, ErrMakerGone.Error(), true)
-			if err != nil {
-				return err
-			}
-			refused = append(refused, with...)
-		}
-		if err := dropPlaces(tx, places); err != nil {
-			return err
-		}
-		_, err = bump(tx)
-		return err
+		return setMeta(tx, metaLeft, string(b))
 	})
 	if err != nil {
-		gone, refused = nil, nil
-	} else {
-		err = w.compact()
+		return nil, nil, false, stripBusy(err)
 	}
-	if sqlitedb.IsBusy(err) {
-		err = ErrStripBusy
+	return gone, refused, hit, nil
+}
+
+// compactLeft rewrites the file, so that no bytes are left of what Strip took out, now or before. The caller holds ahead.lock, as
+// that of Strip does.
+func (w *WaitingList) compactLeft() error {
+	if err := w.compact(); err != nil {
+		return stripBusy(err)
 	}
-	return gone, refused, err
+	return stripBusy(w.SetMeta(metaLeft, ""))
+}
+
+// leftIDs are the memories whose text Strip took out of the lines and that compactLeft has not dealt with.
+func leftIDs(q querier) (ids []string, err error) {
+	var v string
+	err = q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaLeft).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return ids, json.Unmarshal([]byte(v), &ids)
+}
+
+// erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them somewhere reads it
+// first, and throws them away when it has grown by then (erasedSince): one of the memories may have been deleted meanwhile.
+func (w *WaitingList) erasures() (int64, error) { return readErased(w.db) }
+
+func readErased(q querier) (n int64, err error) {
+	err = q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaErased).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// erasedSince is errErased when erasures is not asOf any more.
+func erasedSince(q querier, asOf int64) error {
+	now, err := readErased(q)
+	if err == nil && now != asOf {
+		err = errErased
+	}
+	return err
+}
+
+// giveUp has erasures grow: whoever works with what was read before stops.
+func (w *WaitingList) giveUp() error { return raiseErased(w.db) }
+
+func raiseErased(q querier) error {
+	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1`, metaErased)
+	return err
+}
+
+// stripTx is Strip of one memory, without compactLeft and the notice.
+func (w *WaitingList) stripTx(tx *sql.Tx, salt, id string, had []memory.Content) (gone, refused []int64, hit bool, err error) {
+	all, err := lines(tx, ``)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	places := placesOnlyOf(salt, id, all, had)
+	var unsent []Queued // 없앤, 아직 보내지 않은 줄
+	for _, q := range all {
+		_, seen := q.Seen[id]
+		_, mine := q.Mine[id]
+		held := len(q.Request) > 0 || q.Seen != nil || q.Mine != nil || len(q.Answer) > 0 || q.Why != ""
+		named := q.Subject == id || q.Memory == id || seen || mine || slices.Contains(q.Touches, id) ||
+			bytes.Contains(q.Request, []byte(id)) || bytes.Contains(q.Answer, []byte(id)) || strings.Contains(q.Why, id)
+		if !held || !named {
+			continue
+		}
+		hit = true
+		var request json.RawMessage
+		whole := false
+		switch {
+		case q.Kind == KindLearn:
+			request, whole, err = withoutItems(q.Request, id)
+		case q.Subject == id || q.Memory == id:
+			whole = true
+		default:
+			request, err = withoutLinks(q.Request, id)
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
+		switch {
+		case q.State == StateDone || whole && q.State == StateSent:
+			// 끝난 줄은 바로 끝낸다. 글이 키와 함께 30일 남지 않는다.
+			err = w.end(tx, q, nil)
+		case whole:
+			if q.State == StateWaiting || q.State == StateRefused {
+				unsent, gone = append(unsent, q), append(gone, q.Seq)
+			}
+			_, err = tx.Exec(`DELETE FROM writes WHERE seq=?`, q.Seq)
+		default:
+			delete(q.Seen, id)
+			delete(q.Mine, id)
+			// 답과 까닭은 글을 옮겨 담을 수 있는 자유 글이라 통째로 지운다.
+			_, err = tx.Exec(`UPDATE writes SET request=?, seen=?, mine=?, answer=NULL, why=NULL WHERE seq=?`,
+				text(string(request)), column(q.Seen), column(q.Mine), q.Seq)
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	// 「지운 기억이라 적지 않았다」는 알림은 id만 담고, 사람은 그것으로 버려진 것을 안다.
+	res, err := tx.Exec(`DELETE FROM notices WHERE instr(args, ?)>0 AND kind<>?`, id, noticeForgotten)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, nil, false, err
+	} else if n > 0 {
+		hit = true
+	}
+	// 그 기억을 모르는 줄도, 돌리고 있는 결과에는 지운 글이 들어 있을 수 있다.
+	if _, err := tx.Exec(`UPDATE writes SET turn=turn+1 WHERE state=? AND kind=?`, StateWaiting, KindTool); err != nil {
+		return nil, nil, false, err
+	}
+	// 없앤 줄이 만들려던 것은 생기지 않는다. 지운 기억 자체는 뺀다: 그것을 가리키던 연결은 요청에서 이미 뺐다.
+	for _, q := range unsent {
+		made := slices.DeleteFunc([]string{q.Memory, q.Op}, func(v string) bool { return v == id })
+		with, err := w.orphan(tx, q, made, ErrMakerGone.Error(), true)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		refused = append(refused, with...)
+	}
+	if err := dropPlaces(tx, places); err != nil {
+		return nil, nil, false, err
+	}
+	if err := raiseErased(tx); err != nil {
+		return nil, nil, false, err
+	}
+	_, err = bump(tx)
+	return gone, refused, hit, err
 }
 
 // placesOnlyOf are the names of the places that the memory id held, by what lines and had say of it, and that no other
@@ -1170,7 +1283,10 @@ func (w *WaitingList) empty() error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?)`, revKey, metaSalt); err != nil {
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?)`, revKey, metaSalt, metaErased); err != nil {
+			return err
+		}
+		if err := raiseErased(tx); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
 			return err
 		}
 		_, err := bump(tx)
@@ -1284,7 +1400,11 @@ func (w *WaitingList) notice(tx *sql.Tx, kind string, args noticeOf) error {
 
 // AddNotice keeps something to tell the person at the start of a session.
 func (w *WaitingList) AddNotice(kind string, args json.RawMessage) error {
-	_, err := w.db.Exec(`INSERT INTO notices (kind, args, at) VALUES (?,?,?)`, kind, text(string(args)), w.now())
+	return w.addNotice(w.db, kind, args)
+}
+
+func (w *WaitingList) addNotice(q querier, kind string, args json.RawMessage) error {
+	_, err := q.Exec(`INSERT INTO notices (kind, args, at) VALUES (?,?,?)`, kind, text(string(args)), w.now())
 	return err
 }
 
