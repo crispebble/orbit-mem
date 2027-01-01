@@ -71,8 +71,7 @@ func settleSeatTx(tx *sql.Tx, id string, now int64) ([]Displaced, error) {
 				}
 				out = append(out, Displaced{Before: loser, Winner: winner.ID})
 				if loser.ID == id {
-					// 자리를 지킨 기억은 바뀌지 않아 원장 줄에 없다. 서버에서는 이 쓰기가 나중일 수 있으니 그것을 봤다고 적어 둔다
-					if err := lateOf(tx).touch(holder.ID); err != nil {
+					if err := lateOf(tx).outdoneBy(holder.ID); err != nil {
 						return nil, err
 					}
 					return out, nil // 진 쪽은 displaceTx의 writeTx가 자리를 비웠다

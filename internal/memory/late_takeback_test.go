@@ -1384,3 +1384,86 @@ func mergedPick(r *rand.Rand, pc *offlinePC, n, step int, known, sent []string, 
 		return session, "세션 되돌리기", "", revertingSession(session)
 	}
 }
+
+// 치워졌거나 대체된 기억을 되살린 뒤에 다른 세션이 그 글을 말한 것이 왔으면, 되살리기를 되돌려도 기억이 남는다. 치우기 전에 한 말이면
+// 뒤늦게 왔을 뿐 그 뒤의 치움이나 대체가 이긴 것이라 물러난다.
+func TestLate_되살리기를_되돌려도_그새_남이_말한_기억은_남는다(t *testing.T) {
+	port := fact("포트", "8080", "")
+	for name, away := range map[string]func(*Store) error{"치움": removal(oldID), "대체": replacing(fact("새 포트", "9090", ""), oldID)} {
+		for when, k := range map[string]struct {
+			at    time.Duration
+			stays bool
+		}{"치우기 전": {time.Minute, false}, "되살리기 전": {h10, true}, "되살린 뒤": {h11 + 30*time.Minute, true}} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, port)
+				w := goOffline(t, s, c, 2)
+				theirs := w.pcs[1].writes(k.at, cID, nil, saveIn("s-b", port))
+				c.t = w.left.Add(h10 - 30*time.Minute)
+				doing(t, s, away)
+				w.pcs[0].receive()
+				restore := w.pcs[0].writes(h11, "", []string{oldID}, restoring(oldID, 1))
+				undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(restore.late.Op))
+				c.t = w.left.Add(24 * time.Hour)
+				w.mustSend(restore)
+				w.mustSend(theirs)
+				l := w.mustSend(undo)
+				if _, is := currentValues(t, s)[oldID]; is != k.stays {
+					t.Errorf("남았는지 %v, 바라는 것 %v", is, k.stays)
+				}
+				if noted := slices.Contains(l.Notes, LateNote{Kind: noteKeptSaid, Memory: oldID}); noted != k.stays {
+					t.Errorf("알림 %v", l.Notes)
+				}
+			})
+		}
+	}
+}
+
+// 본 글이 고쳐졌다가 도로 그 글이 되어 있으면 서버의 기억은 본 것과 같아 보이지만 더 새롭다. 시계가 늦은 컴퓨터의 저장이 제 쪽에서 그
+// 기억에 밀렸으면 결과까지 같아 보인다. 그래도 그것을 대체한 저장이 도리어 말없이 밀리지 않는다.
+func TestLate_되돌아온_글의_자리에_저장한_것이_말없이_밀리지_않는다(t *testing.T) {
+	for _, skew := range []time.Duration{0, -3 * time.Hour} {
+		t.Run(fmt.Sprint(skew), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("포트", "8080", "포트"))
+			w := goOffline(t, s, c, 2)
+			w.pcs[1].skew = skew
+			edits := []*offlineWrite{w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "7070")), w.pcs[0].writes(h12, "", []string{oldID}, bodyEdit(oldID, "8080"))}
+			save := w.pcs[1].writes(h11, bID, nil, saveBy(fact("새 포트", "9090", "포트")))
+			c.t = c.t.Add(24 * time.Hour)
+			for _, op := range append(edits, save) {
+				w.mustSend(op)
+			}
+			all(bodyIs(bID, "9090"), stateIs(oldID, StateSuperseded, bID))(t, s)
+		})
+	}
+}
+
+// 세션이 고쳤다가 처음 글로 도로 고친 것을 통째로 되돌리는 사이에, 앞의 고침만 남이 먼저 되돌렸다. 처음 글을 다른 세션도 말했으면 그
+// 기억은 남는다.
+func TestLate_남이_먼저_되돌린_줄이_끼어도_남도_말한_기억은_거두지_않는다(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("남이 먼저=%v", first), func(t *testing.T) {
+			s, c := newTestStore(t)
+			port := fact("포트", "8080", "포트")
+			alreadyDone(t, s, "l-3333000000c1", oldID, saveIn("s-a", port))
+			w := goOffline(t, s, c, 2)
+			edit := w.pcs[0].writes(time.Minute, "", []string{oldID}, editIn("s-a", UpdateInput{ID: oldID, Body: textOf("9090")}))
+			w.mustSend(w.pcs[1].writes(2*time.Minute, "", nil, saidBy("s-b", port)))
+			w.mustSend(edit)
+			w.pcs[1].receive()
+			back := w.pcs[0].writes(h10, "", []string{oldID}, editIn("s-a", UpdateInput{ID: oldID, Body: textOf("8080")}))
+			undo := w.pcs[0].writes(h11, "", []string{oldID}, revertingSession("s-a"))
+			theirs := w.pcs[1].writes(h12, "", []string{oldID}, reverting(edit.late.Op))
+			c.t = c.t.Add(24 * time.Hour)
+			ops := []*offlineWrite{back, undo}
+			if first {
+				ops = []*offlineWrite{back, theirs, undo}
+			}
+			for _, op := range ops {
+				w.mustSend(op)
+			}
+			bodyIs(oldID, "8080")(t, s)
+		})
+	}
+}

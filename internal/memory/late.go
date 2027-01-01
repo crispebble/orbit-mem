@@ -120,6 +120,7 @@ type lateRun struct {
 	covered []string            // 기억이 치워져 있어 닫힌 채 단 표시(split_revert.go)
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
+	outdone bool                // 이 쓰기의 기억이 고친 때로 견준 자리에서 밀렸다(settleSeatTx)
 	undoes  []LedgerEntry       // 되돌리기면 그것이 되돌리는 줄
 	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
@@ -651,6 +652,16 @@ func (l *Late) touch(id string) error {
 	return nil
 }
 
+// outdoneBy says that memory id kept its topic seat against the one the write changes. Nothing of it changed, so no ledger line
+// tells of it: it is kept as one the write saw, since on the server's clock the write may be the later one.
+func (l *Late) outdoneBy(id string) error {
+	if l == nil {
+		return nil
+	}
+	l.run.outdone = true
+	return l.touch(id)
+}
+
 // edits says that the write is an edit of memory id: a request that does not say how its writer saw it is a wrong one, not
 // one made without seeing the memory.
 func (l *Late) edits(id string) error {
@@ -876,6 +887,9 @@ func (l *Late) removesSaidSince(now int64) (bool, error) {
 func (l *Late) onlySeen() (bool, error) {
 	if err := l.run.collect(); err != nil || l.First {
 		return err == nil, err
+	}
+	if l.run.outdone { // 쓴 쪽의 늦은 시계로도 밀렸으면 그 결과와 같아 보인다: 누가 나중인지는 서버의 시각으로 다시 정한다
+		return false, nil
 	}
 	knows := func(id string) bool { _, ok := l.Seen[id]; return ok || slices.Contains(l.run.created, id) }
 	for _, id := range l.run.order {
