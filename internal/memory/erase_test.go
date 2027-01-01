@@ -30,10 +30,10 @@ func secretText(r *rand.Rand, n int) string {
 	return strings.Join(words, " ")
 }
 
-// traces는 DB 파일과 -wal에 바이트로 남은 글의 조각(6바이트 창)이다.
+// traces는 DB 파일과 -wal, -shm에 바이트로 남은 글의 조각(6바이트 창)이다.
 func traces(t *testing.T, path string, texts ...string) (found []string) {
 	t.Helper()
-	for _, file := range []string{path, path + "-wal"} {
+	for _, file := range []string{path, path + "-wal", path + "-shm"} {
 		raw, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -427,5 +427,137 @@ func TestForget_지운_기억이_없는_묶음은_비울_것을_남기지_않는
 				t.Errorf("%s %s: 묶음이 남음 %v, 표시 %q", ids, name, ok, s.Meta(metaErase))
 			}
 		}
+	}
+}
+
+// 묶음의 글에는 memory_ids에 없는 기억의 글도 든다: 「바뀐 것」 줄의 제목, 위임 글. 지울 때 있던 줄이 바뀌거나 없어지면 그 글도 비운다.
+func TestForget_기억_목록에_없는_글도_그_줄이_바뀌거나_없어진_뒤에_비운다(t *testing.T) {
+	const host, session, kind = "claude-code", "s-1", "worker"
+	bundle := func(t *testing.T, s *Store, text string) { must(t, s.SaveSessionBundle(host, session, text, nil)) }
+	waiting := func(t *testing.T, s *Store, text string) { must(t, s.SaveDelegation(host, session, kind, text)) }
+	taken := func(t *testing.T, s *Store, text string) {
+		waiting(t, s, text)
+		if got, ok, err := s.TakeDelegation(host, session, kind, "agent-1"); got != text || !ok || err != nil {
+			t.Fatalf("위임을 가져가지 못한다: %v %v", ok, err)
+		}
+	}
+	drop := func(s *Store, _ *clock) error { return s.DropDelegations(host, session) }
+	reset := func(s *Store, _ *clock) error { return s.ResetSession(host, session) }
+	prune := func(s *Store, c *clock) error {
+		c.t = c.t.AddDate(0, 0, SessionStateDays+1)
+		return s.PruneSessionState(SessionStateDays)
+	}
+	for name, x := range map[string]struct {
+		hold   func(t *testing.T, s *Store, text string)
+		change func(s *Store, c *clock) error
+	}{
+		"묶음, 처음부터":   {bundle, reset},
+		"묶음, 오래됨":    {bundle, prune},
+		"위임, 세션 끝":   {waiting, drop},
+		"위임, 처음부터":   {waiting, reset},
+		"위임, 오래됨":    {waiting, prune},
+		"가져간 위임, 끝남": {taken, drop},
+		"위임, 시작되지 않아 지움": {waiting, func(s *Store, c *clock) error {
+			c.t = c.t.Add(DelegationTTL + time.Second)
+			_, _, err := s.TakeDelegation(host, session, kind, "agent-2")
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			r := rand.New(rand.NewSource(21))
+			id, _ := secrets(t, s, c, r)
+			text := secretText(r, 300)
+			x.hold(t, s, text)
+			forgetHuman(t, s, id)
+			mustTrace(t, s.Path(), text)
+			must(t, x.change(s, c))
+			must(t, s.EraseLeft())
+			mustNoTrace(t, "비운 뒤", s.Path(), text)
+		})
+	}
+}
+
+// 지운 때를 놓치지 않는다: 지우기 전에 만들고 지운 뒤에 적은 묶음, 시계가 뒤로 간 뒤의 지우기, 이 표시를 모르는 버전의 지우기.
+func TestForget_지운_때를_모르거나_어긋나도_묶음의_글을_비운다(t *testing.T) {
+	const host, session = "claude-code", "s-1"
+	for name, run := range map[string]func(t *testing.T, s *Store, c *clock, id string, save func()){
+		"지운 뒤에 적음": func(t *testing.T, s *Store, c *clock, id string, save func()) {
+			forgetHuman(t, s, id)
+			c.t = c.t.Add(10 * time.Second)
+			save()
+		},
+		"시계가 뒤로 감": func(t *testing.T, s *Store, c *clock, id string, save func()) {
+			save()
+			c.t = c.t.Add(-time.Hour)
+			forgetHuman(t, s, id)
+		},
+		"옛 버전이 지움": func(t *testing.T, s *Store, _ *clock, id string, save func()) {
+			save()
+			forgetHuman(t, s, id)
+			_, err := s.db.Exec(`DELETE FROM meta WHERE key=?`, metaEraseBundles)
+			must(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			r := rand.New(rand.NewSource(22))
+			id, _ := secrets(t, s, c, r)
+			text := secretText(r, 300)
+			run(t, s, c, id, func() { must(t, s.SaveSessionBundle(host, session, text, nil)) })
+			must(t, s.EraseLeft())
+			must(t, s.ResetSession(host, session))
+			must(t, s.EraseLeft())
+			mustNoTrace(t, "비운 뒤", s.Path(), text)
+		})
+	}
+}
+
+// 지운 뒤에 시작한 세션에는 지운 글이 없다: 그 묶음과 위임은 바뀌어도 파일을 다시 쓰게 하지 않는다.
+func TestForget_지운_뒤에_시작한_세션은_비울_것을_남기지_않는다(t *testing.T) {
+	const host, session = "claude-code", "s-1"
+	s, c := newTestStore(t)
+	id := quoteSave(t, s, "지울 기억", "지울 것").ID
+	other := quoteSave(t, s, "남는 기억", "남는 것").ID
+	forgetHuman(t, s, id)
+	c.t = c.t.Add(bundleGrace + time.Second)
+	must(t, s.SaveSessionBundle(host, session, "묶음", []string{other}))
+	must(t, s.SaveDelegation(host, session, "worker", "맡긴 일"))
+	_, err := s.SwapSessionBundleAt(host, session, []string{other}, "새 묶음", nil, []string{other}, -1)
+	must(t, err)
+	must(t, s.ResetSession(host, session))
+	if mark := s.Meta(metaErase); mark != "" {
+		t.Errorf("표시 %q", mark)
+	}
+}
+
+// 사본이 지움을 받으면 그때 있던 묶음도 같다. 이 컴퓨터가 보낸 기억은 사본이 줄로 받기 전에 지워져도, 그 글이 묶음과 이미 지운 묶음의
+// 자리에 있을 수 있다.
+func TestForget_사본이_지움을_받은_뒤_묶음의_글도_비운다(t *testing.T) {
+	const host = "claude-code"
+	for name, held := range map[string]bool{"받은 기억": true, "받은 적 없는 기억": false} {
+		t.Run(name, func(t *testing.T) {
+			from, c := newTestStore(t)
+			to, _ := newTestStore(t)
+			r := rand.New(rand.NewSource(23))
+			quoteSave(t, from, "남는 기억", "남는 것")
+			pull(t, from, to, 500)
+			id, _ := secrets(t, from, c, r)
+			if held {
+				pull(t, from, to, 500)
+			}
+			open, ended := secretText(r, 300), strings.Repeat("bdfmnprstlyc ", 40)
+			must(t, to.SaveSessionBundle(host, "s-1", open, nil))
+			must(t, to.SaveSessionBundle(host, "s-2", ended, nil))
+			must(t, to.ResetSession(host, "s-2"))
+			mustTrace(t, to.Path(), ended)
+			forgetHuman(t, from, id)
+			pull(t, from, to, 500)
+			mustNoTrace(t, "받은 뒤", to.Path(), ended)
+			mustTrace(t, to.Path(), open)
+			must(t, to.ResetSession(host, "s-1"))
+			must(t, to.EraseLeft())
+			mustNoTrace(t, "비운 뒤", to.Path(), open)
+		})
 	}
 }

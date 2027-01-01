@@ -1223,3 +1223,51 @@ func TestDisconnect_keep은_남은_글의_파일에_다시_할_수_있게_적는
 		}
 	}
 }
+
+// 서버에 간 적 없는 기억도 그 글은 사본에 든 세션 묶음과 이 컴퓨터의 DB에 든 위임에 있을 수 있다. 두 파일에는 그 기억의 줄이 없어 지움을
+// 받지도 않는다.
+func TestForget_보낸_적_없는_기억의_글이_든_세션_묶음도_없어지면_비운다(t *testing.T) {
+	const ended, open = "쀍쓩뙗 끝난 묶음", "뷁쀍뙗 열린 묶음" // 지울 기억의 글이다
+	_, id := offline(t, "지울 새 사실")
+	both := func(run func(s *memory.Store) error) {
+		t.Helper()
+		for _, path := range []string{paths().DB(), cloudDir().DB()} {
+			s, _, err := memory.OpenRead(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = run(s)
+			s.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	left := func(text string) (files []string) {
+		for _, path := range []string{paths().DB(), cloudDir().DB()} {
+			for _, end := range []string{"", "-wal", "-shm"} {
+				if b, err := os.ReadFile(path + end); err == nil && strings.Contains(string(b), text) {
+					files = append(files, path+end)
+				}
+			}
+		}
+		return files
+	}
+	both(func(s *memory.Store) error {
+		return s.SaveSessionBundle("claude", "ended", strings.Repeat(ended, 400), nil)
+	})
+	both(func(s *memory.Store) error { return s.ResetSession("claude", "ended") })
+	both(func(s *memory.Store) error { return s.SaveDelegation("claude", "open", "worker", open) })
+	if len(left(ended)) < 2 {
+		t.Fatal("준비: 지운 묶음의 글이 파일에 없다")
+	}
+	runOK(t, "", "forget", "--yes", id)
+	if files := left(ended); len(files) > 0 {
+		t.Errorf("앞서 지운 묶음의 글이 남았다: %q", files)
+	}
+	both(func(s *memory.Store) error { return s.ResetSession("claude", "open") })
+	both((*memory.Store).EraseLeft)
+	if files := left(open); len(files) > 0 {
+		t.Errorf("열려 있던 위임의 글이 남았다: %q", files)
+	}
+}

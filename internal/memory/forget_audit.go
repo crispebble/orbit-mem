@@ -45,7 +45,8 @@ type auditLine struct {
 // id only in observe loses text but not the way back.
 //
 // A proposal is a target when its memory_ids hold an id or a target line belongs to it: its title becomes
-// forgetProposalTitle, body and payload are emptied and memory_ids stay. A revert proposal of a target line
+// forgetProposalTitle, as does a note (the words of the decision, or why it was not applied), body and payload are emptied and
+// memory_ids stay. A revert proposal of a target line
 // is one too (payload.ledgerId): one for a file change has no memory_ids and no ledger line when it is
 // pending or its apply failed. A pending one is closed
 // (StatusDropped). The title of an audit.auto_reverted event of a target line goes too; its ledgerId stays.
@@ -78,7 +79,7 @@ func scrubAuditTx(tx *sql.Tx, ids []string, now int64) error {
 	sort.Strings(pids)
 	for _, pid := range pids {
 		title := fmt.Sprintf(forgetProposalTitle, strings.Join(proposals[pid], ", "))
-		if _, err := tx.Exec(`UPDATE proposals SET title=?, body='', payload='{}' WHERE id=?`, title, pid); err != nil {
+		if _, err := tx.Exec(`UPDATE proposals SET title=?, body='', payload='{}', note=CASE note WHEN '' THEN '' ELSE ? END WHERE id=?`, title, title, pid); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE proposals SET status=?, note=?, decided_at=? WHERE id=? AND status=?`, StatusDropped, forgetDropNote, now, pid, StatusPending); err != nil {

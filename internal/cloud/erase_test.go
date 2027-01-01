@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/inject"
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // filesWith는 dir 아래에서 words를 바이트로 담은 파일이다.
@@ -77,5 +80,27 @@ func TestDisconnect_다시_쓰다_남은_임시_사본도_지운다(t *testing.T
 	}
 	if found := filesWith(t, string(d), "기억의 글"); len(found) > 0 {
 		t.Error(found)
+	}
+}
+
+// 갈라짐 줄에만 제목이 든 세션 묶음도, 그 기억을 완전히 지운 뒤에 없어지면 사본의 파일에서 비운다.
+func TestForget_갈라짐_줄에만_든_제목도_묶음이_없어지면_사본에서_비운다(t *testing.T) {
+	const title = "배포 시간" // split이 만드는 기억의 제목이다
+	korean(t)
+	a, _, id := split(t)
+	if text := a.start("claude", "next"); !strings.Contains(text, splitWords) {
+		t.Fatalf("준비: 갈라짐 줄이 없다:\n%s", text)
+	}
+	_, err := a.d.Forget(ForgetPlan{Server: []string{id}}, "", "")
+	must(t, err)
+	if len(filesWith(t, string(a.d), title)) == 0 {
+		t.Fatal("준비: 진행 중인 세션의 묶음에 제목이 없다")
+	}
+	a.hook(func(local *memory.Store, cloud *inject.Cloud) {
+		must(t, cloud.Store.ResetSession("claude", "next"))
+	})
+	must(t, a.sync())
+	if found := filesWith(t, string(a.d), title); len(found) > 0 {
+		t.Errorf("지운 기억의 제목이 %q에 남았다", found)
 	}
 }

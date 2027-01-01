@@ -278,7 +278,7 @@ func (s *Store) ApplyChanges(c Changes) error {
 		return err
 	}
 	if gone || left {
-		if err := markEraseTx(tx); err != nil {
+		if err := markEraseTx(tx, now); err != nil {
 			return err
 		}
 	}
@@ -301,8 +301,8 @@ func setMetaTx(tx *sql.Tx, key, value string) error {
 	return err
 }
 
-// putRowsTx writes the rows of items over what the replica has of them. erased says that the replica had one of the memories
-// that were deleted for good.
+// putRowsTx writes the rows of items over what the replica has of them. erased says that some of the memories were deleted for
+// good. The replica need not have had them: one this device sent was in its session bundles before.
 func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) (erased bool, err error) {
 	ids := map[string][]string{}
 	var gone []string
@@ -314,9 +314,6 @@ func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) (erased bool, err err
 		if it.Kind == ChangedMemory && len(it.Rows["memories"]) == 0 {
 			gone = append(gone, it.ID)
 		}
-	}
-	if erased, err = heldTx(tx, gone); err != nil {
-		return false, err
 	}
 	// 지우기가 넣기보다 먼저다: 묶음 안에서 주제 자리나 rowid가 한 기억에서 다른 기억으로 옮겨 갔을 수 있다.
 	for _, src := range changeSources {
@@ -361,7 +358,7 @@ func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) (erased bool, err err
 			}
 		}
 	}
-	return erased, nil
+	return len(gone) > 0, nil
 }
 
 // rowWriter inserts rows into one table. The names of the columns come from the replica's own table, never from the row.

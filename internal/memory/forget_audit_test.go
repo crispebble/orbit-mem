@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 func forgetHuman(t *testing.T, s *Store, ids ...string) {
@@ -462,5 +464,65 @@ func TestRevert_적용_직전에_원장_줄을_다시_읽어_지운_기억이_�
 	}
 	if len(r.Changed) != 0 {
 		t.Fatalf("바뀐 기억 %v", r.Changed)
+	}
+}
+
+// columnsWith are the columns of the whole DB that hold word, as table.column.
+func columnsWith(t *testing.T, s *Store, word string) (found []string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	rows, err := s.DB().Query(`SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type='table' ORDER BY 1, 2`)
+	must(t, err)
+	var columns [][2]string
+	for rows.Next() {
+		var c [2]string
+		must(t, rows.Scan(&c[0], &c[1]))
+		columns = append(columns, c)
+	}
+	must(t, rows.Close())
+	for _, c := range columns {
+		if countOf(t, s, fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE instr(CAST("%s" AS TEXT), ?)>0`, c[0], c[1]), word) > 0 {
+			found = append(found, c[0]+"."+c[1])
+		}
+	}
+	return found
+}
+
+// 지운 기억의 글은 일부러 두는 칸에만 남는다: 다른 기억의 판 이력에 적힌 제목(README.md 「지우지 않는 것」).
+func TestForget_지운_기억의_글은_다른_기억의_판_이력에만_남는다(t *testing.T) {
+	const word = "쀍쓩뙗"
+	s, c := newTestStore(t)
+	quoteSave(t, s, "옛 글", "자리")
+	other := quoteSave(t, s, "다른 글", "다른 자리")
+	w := Who{Actor: ActorAI, Session: "S", Host: "claude"}
+	c.t = c.t.Add(time.Minute)
+	m, err := s.Save(SaveInput{Kind: KindRule, Title: word + " 제목", Body: word + " 본문", Topic: "자리", Tags: []string{word}, Aliases: []string{word + " 별칭"},
+		Scope: ScopeGlobal, Source: Source{Kind: SourceQuote, Excerpt: word + " 발췌"}, Who: w, Session: "S"})
+	must(t, err)
+	body := word + " 고친 본문"
+	_, err = s.Update(UpdateInput{ID: m.ID, Body: &body, Who: w, Action: "edit", Reason: word + " 까닭"})
+	must(t, err)
+	_, _, err = s.Link(LinkInput{From: m.ID, To: other.ID, Origin: LinkOriginAI, Note: word})
+	must(t, err)
+	_, err = s.FlagConflict(other.ID, m.ID, word, w)
+	must(t, err)
+	must(t, s.RecordCorrection(CorrectionInput{Quote: word, TargetKind: TargetKindMemory, Target: m.ID}))
+	for _, decision := range []string{"reject", ""} {
+		p, err := s.Propose(ProposalInput{Kind: ProposalEdit, Title: word + decision, Body: word, MemoryIDs: []string{m.ID}, Payload: Payload{Body: word + decision}})
+		must(t, err)
+		if decision != "" {
+			_, err = s.Decide(DecideInput{ID: p.ID, Decision: decision, Note: word + " 메모"})
+			must(t, err)
+		}
+	}
+	if found := columnsWith(t, s, word); len(found) < 15 {
+		t.Fatalf("준비: 글이 든 칸이 모자라다: %q", found)
+	}
+	forgetHuman(t, s, m.ID)
+	if found := columnsWith(t, s, word); !slices.Equal(found, []string{"memory_versions.reason", "memory_versions.snapshot"}) {
+		t.Errorf("지운 글이 남은 칸: %q", found)
+	}
+	if n := countOf(t, s, `SELECT COUNT(*) FROM proposals WHERE status=? AND note<>''`, StatusRejected); n != 1 {
+		t.Errorf("결정의 메모가 있었다는 것도 없어졌다")
 	}
 }

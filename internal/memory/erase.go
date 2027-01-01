@@ -2,9 +2,9 @@ package memory
 
 import (
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +16,8 @@ import (
 // 지키는 것:
 //   - 지우는 트랜잭션이 색인을 새로 만들고 「비울 것이 있다」는 표시(metaErase)를 함께 남긴다. 꺼지거나 실패해도 표시가 남아 다음 명령이나
 //     MCP 서버의 시작, 사본의 다음 받기, 서버의 돌보기가 이어 한다.
-//   - 진행 중인 세션의 묶음은 지운 기억의 글을 든 채 남는다(keepTables). 그 묶음을 바꾸거나 지우는 트랜잭션이 표시를 남긴다.
+//   - 진행 중인 세션의 묶음과 위임은 지운 기억의 글을 든 채 남는다(keepTables). 지울 때 있던 그 줄을 바꾸거나 지우는 트랜잭션이 표시를
+//     남긴다. 어느 줄에 그 글이 들었는지는 가리지 않는다: 글은 잘리고 바뀌어 들어가고, memory_ids에는 핵심만 있다.
 //   - 비우지 못한 것은 지우기의 실패가 아니다. 읽는 중인 다른 프로세스가 있으면 -wal은 그것이 끝난 뒤에야 비울 수 있다.
 //   - 표시에는 지울 때마다 다른 이름이 붙는다. 비우는 사이에 다른 프로세스가 또 지웠으면 이름이 달라, 그 표시를 걷지 않는다.
 //   - 줄 번호(rowid)는 그대로다(sqlitedb.Rewrite). 원장의 줄 번호는 세션과 사본이 어디까지 보았는지의 기준이다.
@@ -26,6 +27,13 @@ import (
 
 // metaErase is the meta key that says deleted text may still be in the file: eraseRewrite or eraseWAL and a name of its own.
 const metaErase = "erase.pending"
+
+// metaEraseBundles is the meta key of the time (Unix ms) up to which a session bundle or delegation may hold deleted text: that
+// of the last delete for good, and never before the newest bundle there was then, whatever the clock said.
+const metaEraseBundles = "erase.bundles"
+
+// bundleGrace is how much later than the delete a hook may still keep a bundle it made from what was there before.
+const bundleGrace = time.Minute
 
 const (
 	eraseRewrite = "rewrite " // 파일을 다시 써야 한다
@@ -38,27 +46,41 @@ const eraseWait = 300 * time.Millisecond
 // rewriteFile is sqlitedb.Rewrite; a test swaps it for one that fails.
 var rewriteFile = sqlitedb.Rewrite
 
-// markEraseTx notes, in the transaction that deletes memories, that their text is to be erased from the file, and makes the
-// search index anew: an old part of it keeps the words of deleted rows, and copying the file would keep them too.
-func markEraseTx(tx *sql.Tx) error {
+// markEraseTx notes, in the transaction that deletes memories at now, that their text is to be erased from the file, now and once
+// more when a session bundle there is goes (markEraseBundlesTx), and makes the search index anew: an old part of it keeps the
+// words of deleted rows, and copying the file would keep them too.
+func markEraseTx(tx *sql.Tx, now int64) error {
 	if _, err := tx.Exec(`INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil && !noIndexTable(err) {
+		return err
+	}
+	var until int64
+	if err := tx.QueryRow(`SELECT MAX(?, COALESCE((SELECT MAX(at) FROM session_bundles),0))`, now).Scan(&until); err != nil {
+		return err
+	}
+	if err := setMetaTx(tx, metaEraseBundles, strconv.FormatInt(until, 10)); err != nil {
 		return err
 	}
 	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
 }
 
 // markEraseBundlesTx notes, before the session bundles that where picks are changed or deleted, that their text is to be erased
-// from the file when one of them holds a memory that is no longer here. Only the note is left: hooks call it, and the file is
-// rewritten at the next EraseLeft.
+// from the file when one of them was there at a delete for good. Only the note is left: hooks call it, and the file is rewritten
+// at the next EraseLeft.
 func markEraseBundlesTx(tx *sql.Tx, where string, args ...any) error {
 	var held bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM (SELECT memory_ids FROM session_bundles WHERE `+where+`) b,
-		json_each(CASE WHEN json_valid(b.memory_ids) THEN b.memory_ids ELSE '[]' END) j
-		WHERE substr(j.value,1,?)<>? AND j.value NOT IN (SELECT id FROM memories))`, // 다리 기억은 처음부터 여기에 줄이 없다
-		append(slices.Clone(args), len(bridgeIDPrefix), bridgeIDPrefix)...).Scan(&held); err != nil || !held {
+	// forgotten의 때도 본다: metaEraseBundles를 모르는 버전이 지웠을 수 있다.
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM session_bundles WHERE (`+where+`) AND at <= ? +
+		MAX(COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key=?),0), COALESCE((SELECT MAX(at) FROM forgotten),0)))`,
+		append(slices.Clone(args), bundleGrace.Milliseconds(), metaEraseBundles)...).Scan(&held); err != nil || !held {
 		return err
 	}
 	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
+}
+
+// DeletedElsewhere notes that memories this store does not hold now were deleted for good: their text may be in its session
+// bundles, and in the file where they were before they moved or as writes not sent yet. EraseLeft then erases it.
+func (s *Store) DeletedElsewhere() error {
+	return s.stateTx(func(tx *sql.Tx) error { return markEraseTx(tx, s.nowMs()) })
 }
 
 // EraseLeft erases from the file what deleted memories left there, when an earlier try could not, and deletes the temp copies of
@@ -103,15 +125,3 @@ func (s *Store) markErased(q string, args ...any) error {
 
 // eraseNow is erase right after a delete, which stands whatever becomes of this: what is not done stays marked.
 func (s *Store) eraseNow() { _ = s.erase(eraseWait) }
-
-// heldTx says whether one of the memories ids is here.
-func heldTx(tx *sql.Tx, ids []string) (bool, error) {
-	for _, id := range ids {
-		if _, err := getTx(tx, id); err == nil {
-			return true, nil
-		} else if !errors.Is(err, ErrNotFound) {
-			return false, err
-		}
-	}
-	return false, nil
-}
