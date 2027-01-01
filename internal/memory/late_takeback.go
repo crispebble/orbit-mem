@@ -111,7 +111,11 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 	if err != nil {
 		return nil, err
 	}
-	marks, err := lostSplitsTx(j.tx)
+	var ids []string
+	for _, e := range j.undone {
+		ids = append(ids, lineMemories(e)...)
+	}
+	marks, err := lostSplitsTx(j.tx, uniq(ids))
 	if err != nil {
 		return nil, err
 	}

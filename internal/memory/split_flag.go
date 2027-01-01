@@ -14,7 +14,8 @@ import (
 //
 //   - memory_id는 지금 현재값인 기억, other_id는 밀린 글이 다른 기억의 이력에 있을 때 그 기억이다.
 //   - note는 밀린 글과 공통 글의 버전 번호뿐이다(splitNote). 글은 버전 이력에만 있어, 기억을 완전히 지우면 함께 없어진다.
-//   - 그 기억이 현재값이 아니게 되거나 밀린 글이 다시 지금 글이 되면 닫는다. 그 일은 writeSeatTx 한 곳에서 한다.
+//   - 그 기억이 현재값이 아니게 되거나 밀린 글이 다시 지금 글이 되면 닫는다. 그 일은 writeSeatTx 한 곳에서 한다. 앞의 까닭으로 닫은
+//     것은 그 기억을 치운 줄을 되돌리면 도로 연다(split_revert.go).
 
 // Split is one open mark of a split text: Memory holds the current text, Now, Lost is the one that lost to it, and Base the last
 // text both sides had. At is when the mark was made.
@@ -121,20 +122,39 @@ func openSplitsTx(q querier, cond string, args ...any) ([]splitMark, error) {
 // of the DB, whose errors end the write.
 func unreadable(err error) bool { return err != nil && Fault(err) == nil }
 
-// lostSplitsTx are the marks whose losing text did not come back, newest first: the open ones, and those closed in favour of the
-// text that stood. One that someone went on from (splitContinued) did come back. Those that cannot be read come last, with the
-// ids alone (unread): which text lost is not known, but that one of the memory did is.
-func lostSplitsTx(q querier) ([]splitMark, error) {
-	const where = splitSQL + ` AND (resolved_at=0 OR resolution IN (?,?))`
-	out, broken, err := readableSplitsTx(q, where, splitEdited, splitReviewed)
-	if err != nil || broken == nil {
-		return out, err
+// lostSplitsTx are the marks of texts in the history of one of ids whose losing text did not come back, newest first: the open ones, and those closed in favour of the
+// text that stood, or covered (coverSplitTx). One that someone went on from (splitContinued) did come back. Those that cannot be read
+// come last, with the ids alone (unread): which text lost is not known, but that one of the memory did is.
+func lostSplitsTx(q *sql.Tx, ids []string) ([]splitMark, error) {
+	list, err := json.Marshal(nonNil(ids))
+	if err != nil {
+		return nil, err
+	}
+	const of = ` AND CASE other_id WHEN '' THEN memory_id ELSE other_id END IN (SELECT value FROM json_each(?))`
+	const where = splitSQL + ` AND (resolved_at=0 OR resolution IN (?,?))` + of
+	out, broken, err := readableSplitsTx(q, where, splitEdited, splitReviewed, string(list))
+	if err != nil {
+		return nil, err
+	}
+	away, _, err := readableSplitsTx(q, `kind=? AND resolution IN (?,?)`+of, FlagSplit, StateRemoved, StateSuperseded, string(list))
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range away {
+		if covered, err := m.coveredTx(q); err != nil {
+			return nil, err
+		} else if covered {
+			out = append(out, m)
+		}
+	}
+	if broken == nil {
+		return out, nil
 	}
 	read := map[string]bool{}
 	for _, m := range out {
 		read[m.ID] = true
 	}
-	rows, err := q.Query(`SELECT id, memory_id, other_id FROM audit_flags WHERE `+where, splitEdited, splitReviewed)
+	rows, err := q.Query(`SELECT id, memory_id, other_id FROM audit_flags WHERE `+where, splitEdited, splitReviewed, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -512,24 +532,48 @@ func splitID(op, of string) string { return "f-" + strings.TrimPrefix(OpLine(op,
 // markSplitTx marks, for the late write of tx, that the text version note.Lost of memory holder lost to the one memory winner
 // has now. of names the text among those of the write.
 func (s *Store) markSplitTx(tx *sql.Tx, winner, holder, of string, note splitNote) error {
-	l := s.late(tx)
-	f := Flag{ID: splitID(l.Op, of+"|"+holder), Kind: FlagSplit, MemoryID: winner, Actor: ActorAutomation, At: s.recordedAt(s.nowMs())}
-	if slices.Contains(l.run.marked, f.ID) {
+	run := s.late(tx).run
+	f := s.newSplit(tx, winner, holder, of)
+	if slices.Contains(run.marked, f.ID) {
 		return nil
 	}
+	run.marked = append(run.marked, f.ID)
+	return insertSplitTx(tx, f, note)
+}
+
+// coverNewSplitTx is markSplitTx beside memory now, which is put away: the mark opens once the line that did that is undone
+// (coverSplitTx). There is none when no line did.
+func (s *Store) coverNewSplitTx(tx *sql.Tx, now Memory, holder, of string, note splitNote) error {
+	run := s.late(tx).run
+	f := s.newSplit(tx, now.ID, holder, of)
+	if slices.Contains(run.covered, f.ID) {
+		return nil
+	}
+	if covered, err := coverSplitTx(tx, f.ID, now); err != nil || !covered {
+		return err
+	}
+	run.covered = append(run.covered, f.ID)
+	f.ResolvedAt, f.Resolution = f.At, now.State
+	return insertSplitTx(tx, f, note)
+}
+
+// newSplit is the mark of markSplitTx, without its note.
+func (s *Store) newSplit(tx *sql.Tx, winner, holder, of string) Flag {
+	f := Flag{ID: splitID(s.late(tx).Op, of+"|"+holder), Kind: FlagSplit, MemoryID: winner, Actor: ActorAutomation, At: s.recordedAt(s.nowMs())}
 	if holder != winner {
 		f.OtherID = holder
 	}
+	return f
+}
+
+func insertSplitTx(tx *sql.Tx, f Flag, note splitNote) error {
 	body, err := json.Marshal(note)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at) VALUES(?,?,?,?,?,?,?)`,
-		f.ID, f.Kind, f.MemoryID, f.OtherID, string(body), f.Actor, f.At); err != nil {
-		return err
-	}
-	l.run.marked = append(l.run.marked, f.ID)
-	return nil
+	_, err = tx.Exec(`INSERT INTO audit_flags(id,kind,memory_id,other_id,note,actor,at,resolved_at,resolution) VALUES(?,?,?,?,?,?,?,?,?)`,
+		f.ID, f.Kind, f.MemoryID, f.OtherID, string(body), f.Actor, f.At, f.ResolvedAt, f.Resolution)
+	return err
 }
 
 // closeSplitsOfTx closes every open mark of memory id at now with how it was settled. A mark is not closed before it was made:

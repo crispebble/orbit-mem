@@ -117,6 +117,7 @@ type lateRun struct {
 	created []string
 	notes   []LateNote
 	marked  []string            // 단 갈라짐 표시
+	covered []string            // 기억이 치워져 있어 닫힌 채 단 표시(split_revert.go)
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
 	undoes  []LedgerEntry       // 되돌리기면 그것이 되돌리는 줄

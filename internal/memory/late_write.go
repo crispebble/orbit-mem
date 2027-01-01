@@ -136,12 +136,12 @@ func (s *Store) writeJudgedTx(tx *sql.Tx, w lateWrite) (judgedWrite, error) {
 // finishTx marks the texts that lost in the change collected so far and writes its ledger line, which names the marks.
 func (j *judging) finishTx(c Change) error {
 	run := j.l.run
-	marked := len(run.marked)
+	since := run.marks()
 	if err := j.markTx(); err != nil {
 		return err
 	}
-	if len(run.marked) > marked {
-		c.Notes = map[string]any{NoteSplits: slices.Clone(run.marked[marked:])}
+	if ids := run.marksSince(since); len(ids) > 0 {
+		c.Notes = map[string]any{NoteSplits: ids}
 	}
 	if len(j.continued) > 0 {
 		if c.Notes == nil {
@@ -1023,7 +1023,7 @@ func (j *judging) markTx() error {
 		if err != nil {
 			return err
 		}
-		marked := had && SameText(ContentOf(b), ContentOf(m)) && slices.Contains(j.l.run.marked, splitID(j.l.Op, textTheirs+"|"+id))
+		marked := had && SameText(ContentOf(b), ContentOf(m)) && slices.Contains(j.l.run.marksSince([2]int{}), splitID(j.l.Op, textTheirs+"|"+id))
 		if m.State != StateSuperseded || had && b.State != StateCurrent || slices.Contains(j.knowing, id) || marked {
 			continue
 		}
@@ -1055,7 +1055,7 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 	// 되돌리는 줄이 여럿이면 뒤의 줄이 바꾸기 전의 글은 앞의 줄이 막 세운 것이다: 되돌리는 길에 지나간 글이지 밀린 남의 글이 아니다.
 	passed := map[string]bool{}
 	for _, c := range run.lines[from:] {
-		marked := len(run.marked)
+		since := run.marks()
 		was := slices.DeleteFunc(slices.Clone(c.Before.Memories), func(m Memory) bool { return passed[m.ID] })
 		if err := s.markLostTx(tx, was, undone); err != nil {
 			return err
@@ -1065,10 +1065,11 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 				passed[m.ID] = true
 			}
 		}
-		if len(run.marked) == marked {
+		left := run.marksSince(since)
+		if len(left) == 0 {
 			continue
 		}
-		ids, err := json.Marshal(run.marked[marked:])
+		ids, err := json.Marshal(left)
 		if err != nil {
 			return err
 		}
@@ -1133,8 +1134,16 @@ func (l *Late) knownTx(m Memory) (lostBase, error) {
 	return lostBase{note: note, unseen: !SameText(seen.Content, text) && !(note.Base != baseUnknown && SameText(common, text))}, err
 }
 
+// marks says how many marks the write has left so far, the covered ones apart, for marksSince.
+func (r *lateRun) marks() [2]int { return [2]int{len(r.marked), len(r.covered)} }
+
+// marksSince are the marks the write left since n (marks).
+func (r *lateRun) marksSince(n [2]int) []string {
+	return slices.Concat(r.marked[n[0]:], r.covered[n[1]:])
+}
+
 // markTextTx marks text, in the history of holder, as the one that lost to the memory that stands in the place of m now. When
-// none does, the memory stays put away and that is told instead.
+// none does, the memory stays put away and that is told instead: the mark opens once what put it away is undone (coverSplitTx).
 func (s *Store) markTextTx(tx *sql.Tx, m Memory, holder, of string, text Content, note splitNote) error {
 	heir, err := heirTx(tx, m)
 	if err != nil && !missing(err) {
@@ -1143,7 +1152,10 @@ func (s *Store) markTextTx(tx *sql.Tx, m Memory, holder, of string, text Content
 	switch {
 	case err != nil || heir.State != StateCurrent:
 		s.late(tx).run.note(noteKeptRemoved, holder)
-		return nil
+		if err != nil {
+			return nil
+		}
+		return s.coverNewSplitTx(tx, heir, holder, of, note)
 	case SameText(ContentOf(heir), text):
 		return nil
 	}

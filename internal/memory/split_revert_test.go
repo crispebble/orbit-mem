@@ -733,3 +733,83 @@ func TestRevert_그새_다른_기억이_대신한_기억의_표시는_열리지_
 		t.Errorf("표시 %q", lostTexts(t, s))
 	}
 }
+
+// 밀린 글을 쓴 쪽이 그것을 되돌린 것과, 그 기억을 남이 치우거나 대체했다가 되돌린 것은 어느 것이 먼저 와도 같다: 쓴 쪽에 서 있는 글만
+// 밀린 글이다. 되돌리기 줄을 또 되돌리면 그것이 거둔 글이 다시 밀린 글이다.
+func TestRevert_치운_사이에_온_되돌리기도_치움을_되돌리면_그_뒤의_표시를_남긴다(t *testing.T) {
+	kinds := map[string]func(*Store) error{"치움": removal(oldID), "지목한 대체": replacing(fact("대신", "C의 글", ""), oldID)}
+	for name, away := range kinds {
+		for _, edits := range orders(2, 1) {
+			for _, rest := range orders(2, 2) {
+				t.Run(fmt.Sprintf("%s %v %v", name, edits, rest), func(t *testing.T) {
+					s, c := newTestStore(t)
+					seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+					w := goOffline(t, s, c, 3)
+					w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+					second := w.pcs[0].writes(h10+time.Minute, "", []string{oldID}, bodyEdit(oldID, secondText))
+					undo := w.pcs[0].writes(h10+2*time.Minute, "", []string{oldID}, reverting(second.late.Op))
+					w.pcs[0].writes(h10+3*time.Minute, "", []string{oldID}, reverting(undo.late.Op))
+					theirEdit(w)
+					gone := w.pcs[2].writes(h12, cID, []string{oldID}, away)
+					w.pcs[2].writes(h13, "", []string{oldID}, reverting(gone.late.Op))
+					c.t = c.t.Add(24 * time.Hour)
+					next := make([]int, 3)
+					send := func(pc int) {
+						w.mustSend(w.pcs[pc].waiting[next[pc]])
+						next[pc]++
+					}
+					for _, pc := range edits {
+						send(pc)
+					}
+					for _, pc := range rest {
+						send(2 * pc)
+						if next[2] == 1 {
+							continue // 치워진 동안에는 열린 표시가 없다
+						}
+						want := []string{secondText, secondText, firstText, secondText}[next[0]-1]
+						bodyIs(oldID, theirText)(t, s)
+						if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + want + " < 바탕"}) {
+							t.Errorf("A의 쓰기 %d, C의 쓰기 %d 뒤 표시 %q, 밀린 글은 %q", next[0], next[2], got, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// 치우거나 대체한 기억에 늦게 온 글은 이력에만 남는다. 그 치움을 되돌리면 그 글이 밀린 글로 보이고, 그 되돌리기를 다시 되돌렸다가 또
+// 되돌려도 같다.
+func TestRevert_치워진_기억에_온_글은_치움을_되돌리면_표시로_보인다(t *testing.T) {
+	for name, k := range map[string]struct {
+		away func(*Store) error
+		gone []string // 치워진 동안의 표시
+	}{
+		"치움":     {removal(oldID), nil},
+		"지목한 대체": {replacing(fact("대신", "C의 글", ""), oldID), []string{cID + ": " + firstText + " < 바탕"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 2)
+			mine := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+			gone := w.pcs[1].writes(h11, cID, []string{oldID}, k.away)
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(gone)
+			w.mustSend(mine)
+			line := gone.late.Op
+			for i := range 4 {
+				if got := lostTexts(t, s); !slices.Equal(got, k.gone) {
+					t.Errorf("%d번 되돌린 뒤 표시 %q, 바라는 것 %q", 2*i, got, k.gone)
+				}
+				line = changeBy(t, s, reverting(line))
+				bodyIs(oldID, "바탕")(t, s)
+				if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + firstText + " < 바탕"}) {
+					t.Errorf("%d번 되돌린 뒤 표시 %q", 2*i+1, got)
+				}
+				line = changeBy(t, s, reverting(line))
+				soundStore(t, s)
+			}
+		})
+	}
+}
