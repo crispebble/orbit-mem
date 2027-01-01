@@ -425,6 +425,7 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		"500":             {500, asJSON, code(cloudapi.CodeInternal), waits},
 		"서버 앞의 502":       {502, "Content-Type: text/html", "<html>", away},
 		"준비 안 됨":          {503, asJSON, code(cloudapi.CodeNotReady), away},
+		"본문이 잘림":          {408, asJSON, unready, waits},
 		"421":             {421, "", "", away},
 		"429":             {429, asJSON, code(cloudapi.CodeTooMany), away},
 		"까닭 없는 429":       {429, asJSON, `{"code":"too-many"}`, away},
@@ -806,6 +807,44 @@ func TestSend_한_줄만_실패하면_새_저장은_바로_서버로_간다(t *t
 	}
 }
 
+// 앞에 선 것이 큰 본문을 자르면 서버는 그 줄에만 408로 답한다. 아직 답할 수 없는 서버(503)는 어느 줄에도 같은 답을 한다.
+func TestDrain_본문이_잘린_줄은_건너뛰고_준비_안_된_서버에는_그만_보낸다(t *testing.T) {
+	for name, x := range map[string]struct {
+		status      int
+		cut         string // 이 글이 든 줄이 그 답을 받는다
+		asked, sent int
+		away        bool
+	}{
+		"한 줄만 잘림":   {408, "큰 사실", 3, 2, false},
+		"잇달아 둘이 잘림": {408, "사실", 2, 0, true},
+		"준비 안 된 서버": {503, "사실", 1, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			want := []string{"큰 사실", "작은 사실 1", "작은 사실 2"}
+			for _, title := range want {
+				s.queue(saving(title, ""))
+			}
+			s.only(x.cut, x.status, unready)
+			if did := s.drain(); len(s.got) != x.asked || did.Sent != x.sent || s.away() != x.away || (did.Away != nil) != x.away {
+				t.Errorf("%d번 나갔고 끊김 %v, %+v", len(s.got), s.away(), did)
+			}
+			must(t, s.sync())
+			if reach, err := s.d.Reached(); err != nil || reach.NoWrites {
+				t.Errorf("쓰기의 길이 없다고 했다: %+v %v", reach, err)
+			}
+			if x.sent > 0 {
+				if got := s.list(StateWaiting); len(got) != 1 || got[0].Why != ErrCutShort.Error() || !got[0].Unsure || got[0].FailingSince == 0 {
+					t.Errorf("%+v", got)
+				}
+			}
+			s.ask(nil)
+			s.drain()
+			s.once(want...)
+		})
+	}
+}
+
 // 도구는 부름마다 제 줄만 보낸다. 실패한 줄을 기억하지 않으면 깨진 서버에서 부름마다 답을 기다린다.
 func TestSend_깨진_서버에는_잇달아_두_줄까지만_묻는다(t *testing.T) {
 	s := newSending(t)
@@ -970,8 +1009,9 @@ func TestSend_진짜_프로세스_둘이_함께_보내도_한_번만_나간다(t
 }
 
 const (
-	noRoom = `{"retry":true,"why":"용량이 부족하다","error":{"code":"tool","error":"용량이 부족하다"}}`
-	broken = `{"code":"internal"}`
+	noRoom  = `{"retry":true,"why":"용량이 부족하다","error":{"code":"tool","error":"용량이 부족하다"}}`
+	broken  = `{"code":"internal"}`
+	unready = `{"code":"not-ready","message":"x"}` // 408이면 본문이 끝까지 오지 않았다는 답이고, 503이면 서버가 아직 답할 수 없다는 답이다
 )
 
 // only answers the writes whose request holds title with status and body, and leaves the rest to the server.
@@ -1084,6 +1124,7 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 		body   string
 	}{
 		"500":   {500, broken},
+		"408":   {408, unready},
 		"서버의 탓": {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {

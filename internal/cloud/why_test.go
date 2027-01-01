@@ -130,3 +130,22 @@ func TestClient_진짜_연결에서도_닿지_못한_까닭을_쉬운_말로_한
 		}
 	}
 }
+
+func TestClient_408만_본문이_잘렸다는_답이고_code는_그대로_읽힌다(t *testing.T) {
+	for status, cut := range map[int]bool{http.StatusRequestTimeout: true, http.StatusServiceUnavailable: false} {
+		c := Client{URL: "https://mem.example.com", HTTP: &http.Client{Transport: answering{status, unready}}}
+		err := c.do(t.Context(), http.MethodPost, cloudapi.PathWrite, struct{}{}, nil)
+		if e, ok := errors.AsType[*cloudapi.Error](err); errors.Is(err, ErrCutShort) != cut || !ok || e.Code != cloudapi.CodeNotReady || !unanswered(err) {
+			t.Errorf("%d: %#v", status, err)
+		}
+	}
+}
+
+type answering struct {
+	status int
+	body   string
+}
+
+func (a answering) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: a.status, Body: io.NopCloser(strings.NewReader(a.body)), Request: r}, nil
+}

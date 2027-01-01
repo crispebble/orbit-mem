@@ -115,6 +115,7 @@
   "cloud.err.bad_code": "The connect code is wrong, used or expired. Get a new one",
   "cloud.err.changed_there": "This was changed somewhere else meanwhile, so nothing was written. Read it again and then change it",
   "cloud.err.half_reverted": "The changes in the cloud were undone (%s) but those on this device were not",
+  "cloud.err.cut_short": "The request did not reach the server whole: the connection is slow, or a web server in front of it cut the body",
   "cloud.err.line_fails": "The server failed at this change, and at no other, for more than a day, so it is no longer sent. See the log of the server",
   "cloud.err.login_changed": "The connection of this computer changed while you logged in, so nothing was changed. Run it again",
   "cloud.err.login_info": "What the server says about its login is not of this address. Check the server's public address",

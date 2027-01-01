@@ -26,8 +26,8 @@ import (
 //   - 답을 받은 줄은 「서버가 적음」으로 표시하고(MarkSent), 바뀐 것을 사본에 넣고(ApplyChanges), 사본이 거기에 닿았을 때 치운다
 //     (Settle). 이 차례를 바꾸면 그사이 꺼졌을 때 저장한 것이 사라지거나 사라졌다 나타난다. 어디서 꺼져도 다시 보내면 되고, 다시
 //     온 것은 서버가 op로 가린다.
-//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 서버 안의 오류가 그 줄에서만 하루
-//     넘게 났을 때뿐이다. 쓰기의 길이 없는 서버, 앞에 선 웹 서버, 알아볼 수 없는 답은 닿지 않은 것과 같다: 세지 않고 기다린다.
+//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 서버 안의 오류나 본문이 잘렸다는 답이
+//     그 줄에서만 하루 넘게 났을 때뿐이다(itsOwn). 쓰기의 길이 없는 서버, 앞에 선 웹 서버, 알아볼 수 없는 답은 닿지 않은 것과 같다: 세지 않고 기다린다.
 //   - 줄을 적은 연결로만, 그 연결의 주소와 토큰으로 보낸다.
 //   - 서버가 한 줄에서만 낸 오류는 닿지 않음(MetaAway)이 아니다: 적으면 상관없는 새 저장까지 1분을 기다린다. 다른 줄 둘이 잇달아
 //     실패하거나 답이 아예 없을 때만 적는다. 도구는 부름마다 제 줄만 보내므로, 앞에 실패한 줄을 목록에 적어 두고 견준다(metaFaulted).
@@ -48,7 +48,7 @@ const (
 	// maxStays is after how many writes that the server answered and did not take a drain ends. The next one begins with the
 	// lines tried longest ago.
 	maxStays = 20
-	// refuseAfter is how long the server itself fails at one line (ErrServer), and not at others, before the line is given up.
+	// refuseAfter is how long the server itself fails at one line (itsOwn), and not at others, before the line is given up.
 	refuseAfter = 24 * time.Hour
 )
 
@@ -294,7 +294,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		}
 		switch how {
 		case fault:
-			if why, streak, failed = cause, streak+1, append(failed, q); errors.Is(cause, ErrServer) {
+			if why, streak, failed = cause, streak+1, append(failed, q); itsOwn(cause) {
 				broke = append(broke, q.Seq)
 			}
 			continue
@@ -356,14 +356,15 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	return did, s.keepAwayAs(ctx, w)
 }
 
-// itsOwn says of an error of Client.late that the server answered and failed at this line: another line may go all the same.
-func itsOwn(err error) bool { return errors.Is(err, ErrServer) }
+// itsOwn says of an error of Client.late that the server answered and failed at this line, or did not get it whole: another line
+// may go all the same.
+func itsOwn(err error) bool { return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) }
 
 // resting are the waiting lines of the connection device that the server itself failed at (itsOwn) within awayFor.
 // 목록에는 글만 남으므로 글로 가린다. 말을 바꾼 바로 뒤에는 한 번 더 보낼 뿐이다.
 func (w *WaitingList) resting(device string) (seqs []int64, err error) {
-	rows, err := w.db.Query(`SELECT seq FROM writes WHERE device=? AND state=? AND why=? AND tried_at>? AND tried_at<=?`,
-		device, StateWaiting, ErrServer.Error(), w.now()-awayFor.Milliseconds(), w.now())
+	rows, err := w.db.Query(`SELECT seq FROM writes WHERE device=? AND state=? AND why IN (?,?) AND tried_at>? AND tried_at<=?`,
+		device, StateWaiting, ErrServer.Error(), ErrCutShort.Error(), w.now()-awayFor.Milliseconds(), w.now())
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +494,7 @@ func (w *WaitingList) heardOfWrites(answer error) error {
 	switch {
 	case errors.Is(answer, ErrMisdirected), silent(answer):
 		return nil
-	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
+	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer) && !itsOwn(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
 		return w.setTime(metaNoWrites)
 	}
 	if at, err := w.time(metaNoWrites); err != nil || at == 0 {
@@ -597,7 +598,7 @@ func (s sender) turnDown(w *WaitingList, q Queued, why error, mine *own) (end, e
 	return refused, why, err
 }
 
-// fault records that q got no usable answer. A line that the server itself has failed at for long (ErrServer) while it took others
+// fault records that q got no usable answer. A line that the server itself has failed at for long (itsOwn) while it took others
 // is refused: it would hold up what must go after it for ever. While it takes no other the server is the cause, and after any other
 // error it has not seen the line: the line waits on, however long.
 func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
@@ -607,7 +608,7 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return halt, why, nil
 	}
-	if !errors.Is(why, ErrServer) {
+	if !itsOwn(why) {
 		return fault, why, w.Tried(q.Seq, why.Error(), false)
 	}
 	taken, err := w.TakenAt()
@@ -644,6 +645,9 @@ func isAway(err error) bool {
 func haltsAll(err error) bool {
 	if _, ok := errors.AsType[notConnected](err); ok {
 		return true
+	}
+	if errors.Is(err, ErrCutShort) { // code는 서버가 답할 수 없다는 것과 같다
+		return false
 	}
 	e, ok := errors.AsType[*cloudapi.Error](err)
 	return errors.Is(err, ErrMisdirected) || errors.Is(err, ErrTooMany) || ok && (e.Code == cloudapi.CodeNotReady || e.Code == cloudapi.CodeTooMany)
