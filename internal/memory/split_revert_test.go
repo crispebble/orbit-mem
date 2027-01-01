@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -609,5 +610,126 @@ func TestRevert_그_사이에_남의_글을_확인해도_다시_되돌린_글은
 	bodyIs(oldID, theirText)(t, s)
 	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + secondText + " < 바탕"}) {
 		t.Errorf("표시 %q", got)
+	}
+}
+
+// 표시를 닫은 변경을 되돌리면 그 표시도 다시 열리고, 그 되돌리기를 되돌리면 다시 닫힌다. 밀린 글을 알리는 길은 그 표시뿐이다.
+func TestRevert_표시를_닫은_변경을_되돌리면_표시가_다시_열린다(t *testing.T) {
+	shown := []string{oldID + ": 포트는 8080이다. 시간 제한은 30초다 < 포트는 8080이다"}
+	resolve := func(it LearnItem) func(t *testing.T, s *Store, mark string) string {
+		return func(t *testing.T, s *Store, mark string) string {
+			it.Kind, it.MemoryID, it.Split = LearnResolve, oldID, mark
+			got, _ := applyLearn(t, s, learnRoomy(), it)
+			wantResult(t, got[0], true, "")
+			return got[0].LedgerIDs[0]
+		}
+	}
+	by := func(run func(*Store) error) func(*testing.T, *Store, string) string {
+		return func(t *testing.T, s *Store, _ string) string { return changeBy(t, s, run) }
+	}
+	for name, closes := range map[string]func(t *testing.T, s *Store, mark string) string{
+		"정리의 합침":      resolve(LearnItem{Body: "포트는 9090이다. 시간 제한은 30초다"}),
+		"정리가 그대로 둠":   resolve(LearnItem{Keep: true}),
+		"대체":          by(replacing(fact("대신", "포트는 7070이다", ""), oldID)),
+		"치움":          by(removal(oldID)),
+		"밀린 글과 같게 고침": by(bodyEdit(oldID, "포트는 8080이다. 시간 제한은 30초다")),
+	} {
+		for _, how := range []string{"앱", "늦음", "세션"} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				s, c := newTestStore(t)
+				mark := splitWithin(t, s)
+				c.t = c.t.Add(time.Hour)
+				line := closes(t, s, mark)
+				closed, was := flagState(t, s, mark)
+				if !closed {
+					t.Fatal("표시가 닫히지 않았다")
+				}
+				if how == "세션" { // 변경 하나를 되돌린 뒤 세션의 되돌리기로 다시 되돌린다
+					undo, err := s.Revert(line, aiIn("s-x"))
+					must(t, err)
+					line = undo.ChangeID
+				}
+				for i := range 4 {
+					c.t = c.t.Add(time.Hour)
+					if how == "세션" && i == 0 {
+						if got := lostTexts(t, s); !slices.Equal(got, shown) {
+							t.Errorf("먼저 되돌린 뒤 표시 %q", got)
+						}
+						must(t, revertingSession("s-x")(s))
+						lines, err := s.Ledger(LedgerFilter{Limit: 1})
+						must(t, err)
+						line = lines[0].ID
+					} else if how == "늦음" {
+						w := goOffline(t, s, c, 1)
+						w.ops = i // op의 id가 앞의 것과 겹치지 않게 한다
+						undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(line))
+						c.t = c.t.Add(24 * time.Hour)
+						doing(t, s, saveBy(fact("상관없는 기억", fmt.Sprint(i), "")))
+						w.mustSend(undo)
+						line = undo.late.Op
+					} else {
+						r, err := s.Revert(line, aiIn("s-1"))
+						must(t, err)
+						line = r.ChangeID
+					}
+					soundStore(t, s)
+					open := i%2 == 0
+					if how == "세션" {
+						open = !open
+					}
+					if got := lostTexts(t, s); open && !slices.Equal(got, shown) || !open && len(got) != 0 {
+						t.Errorf("%d번 되돌린 뒤 표시 %q, 열려야 하나 %v", i+1, got, open)
+					}
+					if _, now := flagState(t, s, mark); !open && now != was {
+						t.Errorf("%d번 되돌린 뒤 닫힌 까닭 %q, 처음 %q", i+1, now, was)
+					}
+				}
+			})
+		}
+	}
+}
+
+// 표시를 닫은 대체를 되돌려도 그 기억이 다른 까닭으로 현재값이 아니면 표시는 닫힌 채다. 그새 사람이 글을 확인한 것도 그대로다.
+func TestRevert_표시를_닫은_변경을_되돌려도_그새_끝난_갈라짐은_그대로다(t *testing.T) {
+	s, c := newTestStore(t)
+	mark := splitWithin(t, s)
+	c.t = c.t.Add(time.Hour)
+	gone := changeBy(t, s, removal(oldID))
+	back := changeBy(t, s, reverting(gone))
+	if closed, _ := flagState(t, s, mark); closed {
+		t.Fatal("표시가 다시 열리지 않았다")
+	}
+	s.Guarded = true
+	_, _, err := s.ReviewedWith(oldID, 0, ai)
+	s.Guarded = false
+	must(t, err)
+	again := changeBy(t, s, reverting(back))
+	stateIs(oldID, StateRemoved, "")(t, s)
+	doing(t, s, reverting(again))
+	stateIs(oldID, StateCurrent, "")(t, s)
+	if closed, how := flagState(t, s, mark); !closed || how != splitReviewed {
+		t.Errorf("표시 %v %q", closed, how)
+	}
+}
+
+// 표시를 닫은 대체를 되돌려도 그새 또 다른 기억이 그 자리를 이었으면 갈라짐은 그 기억의 일이 아니다.
+func TestRevert_그새_다른_기억이_대신한_기억의_표시는_열리지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	mark := splitWithin(t, s)
+	c.t = c.t.Add(time.Hour)
+	line := changeBy(t, s, replacing(fact("대신", "포트는 7070이다", ""), oldID))
+	w := goOffline(t, s, c, 1)
+	undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(line))
+	c.t = c.t.Add(24 * time.Hour)
+	again := fact("또 대신", "포트는 6060이다", "")
+	again.Supersedes = slices.Collect(maps.Keys(currentValues(t, s)))
+	doing(t, s, saveBy(again))
+	w.mustSend(undo)
+	soundStore(t, s)
+	if got := mustGet(t, s, oldID); got.State == StateCurrent {
+		t.Fatalf("시험 전제: %+v", got)
+	}
+	if closed, _ := flagState(t, s, mark); !closed {
+		t.Errorf("표시 %q", lostTexts(t, s))
 	}
 }

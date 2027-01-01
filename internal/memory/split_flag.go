@@ -535,14 +535,33 @@ func (s *Store) markSplitTx(tx *sql.Tx, winner, holder, of string, note splitNot
 // closeSplitsOfTx closes every open mark of memory id at now with how it was settled. A mark is not closed before it was made:
 // a late write has a time of its own.
 func closeSplitsOfTx(tx *sql.Tx, id, how string, now int64) error {
-	_, err := tx.Exec(`UPDATE audit_flags SET resolved_at=MAX(at,?), resolution=? WHERE kind=? AND memory_id=? AND resolved_at=0`, now, how, FlagSplit, id)
-	return err
+	return closeMarksTx(tx, `memory_id=?`, id, how, now)
 }
 
 // closeSplitTx closes the open mark flag with how.
 func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
-	_, err := tx.Exec(`UPDATE audit_flags SET resolved_at=MAX(at,?), resolution=? WHERE kind=? AND id=? AND resolved_at=0`, now, how, FlagSplit, flag)
-	return err
+	return closeMarksTx(tx, `id=?`, flag, how, now)
+}
+
+// closeMarksTx closes the open marks where cond holds of arg, and has the change of tx keep those it is to open again when it is
+// undone (NoteClosed).
+func closeMarksTx(tx *sql.Tx, cond, arg, how string, now int64) error {
+	rows, err := tx.Query(`UPDATE audit_flags SET resolved_at=MAX(at,?), resolution=? WHERE kind=? AND `+cond+` AND resolved_at=0 RETURNING id`, now, how, FlagSplit, arg)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	cs := changeOf(tx)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if cs != nil && slices.Contains([]string{splitMerged, splitKept, splitSame, StateSuperseded, StateRemoved}, how) {
+			cs.closed = append(cs.closed, closedMark{id, how})
+		}
+	}
+	return rows.Err()
 }
 
 // saidTx says whether the text of version n of memory id is one line e said. A revert says none: it brings back that of another

@@ -1102,7 +1102,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
 			return reject(reason)
 		}
-		// 되돌린 것인지는 표시보다 먼저 본다: 되돌려도 표시는 닫힌 채다.
+		// 되돌린 것인지는 표시보다 먼저 본다: 되돌리면 표시가 다시 열려도 정리는 그것을 또 닫지 않는다.
 		out.keys = []string{resolveKey(it.Split)}
 		if no, err := barred([]string{it.MemoryID}); err != nil || no {
 			return out, err

@@ -939,7 +939,7 @@ func splitFrom(t *testing.T, s *Store, in SaveInput, lost, now string) string {
 	return splitOf(t, s, oldID)
 }
 
-func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글만_돌아온다(t *testing.T) {
+func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글과_표시가_돌아온다(t *testing.T) {
 	s, c := newTestStore(t)
 	mark := splitWithin(t, s)
 	c.t = c.t.Add(time.Hour)
@@ -959,9 +959,10 @@ func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글만_돌�
 	}
 	mustRevert(t, s, change, aiIn("s-1"))
 	bodyIs(oldID, "포트는 9090이다")(t, s)
-	if closed, _ := flagState(t, s, mark); !closed {
-		t.Fatal("되돌린 사람이 지금 글을 골랐는데 표시가 다시 열렸다")
+	if closed, _ := flagState(t, s, mark); closed {
+		t.Fatal("합침을 되돌렸는데 밀린 글이 표시 없이 남았다")
 	}
+	// 되돌린 것을 정리가 또 하지 않는다
 	for _, again := range []LearnItem{merged, {Kind: LearnResolve, MemoryID: oldID, Split: mark, Keep: true}} {
 		got, _ = applyLearn(t, s, learnRoomy(), again)
 		wantResult(t, got[0], false, LearnRejectSkipped)
@@ -985,8 +986,11 @@ func TestResolve_그대로_두면_글은_같고_원장_줄이_남는다(t *testi
 	if err != nil || !slices.Equal(e.Targets, []string{oldID}) || !strings.Contains(e.Change, mark) || strings.Contains(e.Change, "9090") {
 		t.Fatalf("%+v %v", e, err)
 	}
-	mustRevert(t, s, e.ID, aiIn("s-1")) // 바꾼 글이 없어 되돌릴 것도 없지만 거절하지 않는다
+	mustRevert(t, s, e.ID, aiIn("s-1")) // 바꾼 글은 없고 닫은 표시만 다시 열린다
 	bodyIs(oldID, was.Body)(t, s)
+	if closed, how := flagState(t, s, mark); closed {
+		t.Errorf("표시 %v %q", closed, how)
+	}
 }
 
 func TestResolve_어긋난_합침은_까닭을_주고_기억도_표시도_그대로다(t *testing.T) {

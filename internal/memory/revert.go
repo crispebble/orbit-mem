@@ -133,6 +133,7 @@ type changeSet struct {
 	moves       []reviewMove
 	said        []string // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
 	seated      []string // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
+	closed      []closedMark
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -207,7 +208,7 @@ func (cs *changeSet) unmoved(m Memory) Memory {
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
-	moves, said, seated                                                                    int
+	moves, said, seated, closed                                                            int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -255,6 +256,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.moves = append(dst.moves, cs.moves...)
 	dst.said = append(dst.said, cs.said...)
 	dst.seated = append(dst.seated, cs.seated...)
+	dst.closed = append(dst.closed, cs.closed...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -272,7 +274,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated), len(cs.closed)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -288,6 +290,7 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
 	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
 	cs.said, cs.seated = cs.said[:m.said], cs.seated[:m.seated]
+	cs.closed = cs.closed[:m.closed]
 }
 
 func (cs *changeSet) empty() bool {
@@ -621,6 +624,7 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		c.Notes[NoteSeated] = uniq(cs.seated)
 		c.Targets = uniq(append(c.Targets, cs.seated...))
 	}
+	c.noteClosed(cs.closed)
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
 			c.Notes = map[string]any{}
