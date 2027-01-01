@@ -336,7 +336,7 @@ func TestLearnReport_자리가_없는_실행은_재료_뒤의_확인을_하지_�
 	tk, _ := materialRun(t, s, LearnOptions{})
 	var counts string
 	must(t, s.db.QueryRow(`SELECT counts FROM learn_runs`).Scan(&counts))
-	if at := learnReadAt(counts); at != from {
+	if at := learnReadAt(counts); at != (learnPlaces{Local: from}) {
 		t.Fatalf("적은 자리 %+v, 재료를 읽기 전 %+v", at, from)
 	}
 	if _, ok := learnCounts(counts)[learnCountAt]; ok {

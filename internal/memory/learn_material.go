@@ -91,6 +91,20 @@ type LearnOptions struct {
 	// SpokeAt is when the user or the assistant last said something in the session up to until (Unix ms, 0 when that is not
 	// known). LearnReport holds the texts an item changes against it (LearnApply.Evidence). nil: 0 for every one.
 	SpokeAt func(host, session string, until int64) (int64, error)
+	// The next five are for a computer that is connected to a server, whose memories it reads in a copy; all nil says that this
+	// DB is all there is. SpaceAt is where the copy is, on the server's numbers. LearnMaterial asks it before it reads anything.
+	SpaceAt func() (Position, error)
+	// InSpace says whether the copy has memory id. LearnReport asks only for one this DB does not have.
+	InSpace func(id string) bool
+	// Takes says whether a new memory of scope goes to the server. nil: none does.
+	Takes func(scope string) bool
+	// Send gives the server the items of a report that are its to apply. It is called once in a LearnReport, after the items of
+	// this DB, and may take long. An error says that the items were not sent and will not be: they are then rejected. nil: the
+	// server cannot be written to (LearnRejectReadOnly).
+	Send func(LearnSending) (LearnSent, error)
+	// SendMax is how many bytes the items of a LearnSending may have as JSON (0: no limit). The ones that do not fit are
+	// rejected (LearnRejectTooLarge).
+	SendMax int
 	// SkipAgent is the agent kind of the cleanup agent itself: an injection event whose data has this agentType
 	// is not an injection into the session (the cleanup's own reading). "" skips nothing. The host hooks must
 	// record agentType in the injection events for this to take effect.
@@ -322,6 +336,9 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 			return LearnMaterial{}, false, err
 		}
 		from.Local = Position{Epoch: at.Epoch, Seq: at.Seq}
+		if o.SpaceAt != nil { // 읽지 못하면 비워 둔다: 서버의 기억을 고치지 못할 뿐이고 정리는 이어진다
+			from.Space, _ = o.SpaceAt()
+		}
 		if horizon, err = learnHorizon(s.db, run.createdAt, run.host); err != nil {
 			return LearnMaterial{}, false, err
 		}
