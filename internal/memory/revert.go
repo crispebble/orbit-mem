@@ -2574,10 +2574,13 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
-		if !same {
-			if err := s.closeSeenSplitsTx(tx, id, splitEdited); err != nil {
-				return err
-			}
+		if same {
+			err = sharedTextTx(tx, id, ContentOf(snap), nil)
+		} else {
+			err = s.closeSeenSplitsTx(tx, id, splitEdited)
+		}
+		if err != nil {
+			return err
 		}
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)

@@ -414,6 +414,9 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 		if err := l.recordNotesTx(); err != nil {
 			return err
 		}
+		if err := l.sharedTextsTx(tx); err != nil {
+			return err
+		}
 		ran = l.run
 		mine, err = ran.left()
 		return err

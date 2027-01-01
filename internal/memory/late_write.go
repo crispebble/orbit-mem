@@ -620,6 +620,11 @@ func (j *judging) editTx(id string) error {
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다.
+	if confirmed && (w.looked || w.restores) {
+		if err := sharedTextTx(tx, next.ID, mine, nil); err != nil {
+			return err
+		}
+	}
 	if mayOver && (edited || confirmed && (w.looked || w.save != nil)) {
 		how := splitReviewed
 		if edited {

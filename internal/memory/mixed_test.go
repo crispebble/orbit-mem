@@ -49,18 +49,39 @@ func (p step) String() string {
 // mixedKinds는 컴퓨터가 하는 쓰기다. 여러 번 적은 것은 그만큼 자주 나온다.
 var mixedKinds = []string{
 	"새 제목", "새 제목", "같은 제목", "같은 주제", "같은 주제", "지목한 대체", "연결이 있는 저장", "다시 저장", "웹 글 저장",
-	"말이 든 저장", "말로 다시 저장", "말이 든 고침", "핵심으로 저장", "핵심으로 저장", "글", "글", "글", "글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인", "확인",
+	"말이 든 저장", "말로 다시 저장", "말이 든 고침", "핵심으로 저장", "핵심으로 저장", "글", "글", "글", "글", "앞의 글", "앞의 글", "태그", "태그", "주제 옮기기", "바뀐 것 없음", "치움", "치움", "핵심 올림", "핵심 내림", "확인", "확인",
 	"되돌리기", "되돌리기", "되돌리기", "세션 되돌리기", "되살리기", "되살리기", "잇기", "떼기",
 }
 
-func mixedSteps(seed int64) []step {
+// sharedKinds는 기억 하나의 몇 안 되는 글을 여럿이 세우고 되돌리는 쓰기다. 온갖 쓰기를 섞으면 셋이 같은 글에서 만나는 일이 드물다.
+var sharedKinds = []string{"글", "앞의 글", "앞의 글", "마지막 것 되돌리기", "마지막 것 되돌리기", "마지막 것 되돌리기", "되살리기", "확인", "태그"}
+
+// sharedSteps는 셋이 같은 것을 받고 끊긴 채 저마다 몇 번 쓴 뒤 섞어 보내기를 두 번 한다.
+func sharedSteps(seed int64) []step {
+	rng := rand.New(rand.NewSource(seed))
+	steps := []step{{what: "새 제목"}, {what: "글", wait: time.Minute}}
+	for range 2 {
+		for range 9 {
+			steps = append(steps, step{what: "보내기", pc: rng.Intn(3), wait: time.Minute})
+		}
+		for pc := range 3 {
+			steps = append(steps, step{what: "받기", pc: pc})
+		}
+		for range 7 {
+			steps = append(steps, step{sharedKinds[rng.Intn(len(sharedKinds))], rng.Intn(3), rng.Intn(1000), rng.Intn(1000), rng.Intn(1000), time.Duration(rng.Intn(90)) * time.Minute})
+		}
+	}
+	return steps
+}
+
+func mixedSteps(seed int64, kinds []string, count int) []step {
 	rng := rand.New(rand.NewSource(seed))
 	var steps []step
-	for writes := 0; writes < mixedWrites; {
+	for writes := 0; writes < count; {
 		p := step{pc: rng.Intn(3), a: rng.Intn(1000), b: rng.Intn(1000), c: rng.Intn(1000), wait: time.Duration(rng.Intn(90)) * time.Minute}
 		switch n := rng.Intn(100); {
 		case n < 52:
-			p.what = mixedKinds[rng.Intn(len(mixedKinds))]
+			p.what = kinds[rng.Intn(len(kinds))]
 			writes++
 		case n < 57:
 			p.what = "앱의 고침"
@@ -85,6 +106,7 @@ type mixed struct {
 	server *Store
 	pcs    [3]*mixedPC
 	n      int // 지금까지 만든 id와 글
+	sent   int // 서버에 닿은 쓰기
 	bad    []string
 
 	kept    map[string]bool   // 어딘가에 있어야 하는 본문
@@ -110,6 +132,7 @@ type mixedWrite struct {
 	fresh string          // 이 쓰기가 처음 말한 본문
 	knew  map[string]bool // 쓴 때 이 컴퓨터에 있던 본문
 	run   func(*Store) error
+	sent  int // 몇째로 서버에 닿았는지
 }
 
 // open은 비었거나 from을 베낀 저장소다. 꺼지는 것도 여러 프로세스도 보지 않는 시험이라 파일 없이 메모리에만 둔다.
@@ -353,6 +376,15 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 	case "글":
 		fresh = w.text()
 		return edit(UpdateInput{Body: &fresh})
+	case "앞의 글": // 이 컴퓨터가 아는 그 기억의 글 하나로 도로 고친다. 두 컴퓨터가 같은 글을 세우는 길이다
+		if !ok {
+			return nil, "", nil
+		}
+		past, err := pc.ahead.History(m.ID)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return edit(UpdateInput{Body: &past[p.b%len(past)].Memory.Body})
 	case "태그":
 		return edit(UpdateInput{Tags: &[]string{fmt.Sprintf("태그 %d", p.b%3)}})
 	case "주제 옮기기":
@@ -382,6 +414,16 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 			return nil, "", nil
 		}
 		id := lines[p.a%len(lines)].ID
+		return func(s *Store) error { _, err := s.Revert(id, who); return err }, "", nil
+	case "마지막 것 되돌리기":
+		lines, err := pc.ahead.Ledger(LedgerFilter{Limit: 2})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if len(lines) == 0 {
+			return nil, "", nil
+		}
+		id := lines[p.a%5/4%len(lines)].ID // 다섯에 넷은 이 컴퓨터가 아는 마지막 변경이다: 되돌리기의 되돌리기가 이어진다
 		return func(s *Store) error { _, err := s.Revert(id, who); return err }, "", nil
 	case "세션 되돌리기":
 		return func(s *Store) error { _, err := s.RevertSession(w.pcs[p.a%3].name, who); return err }, "", nil
@@ -488,6 +530,8 @@ func (w *mixed) send(pc *mixedPC) {
 		w.after(nil, nil)
 		return
 	}
+	w.sent++
+	op.sent = w.sent
 	pc.sent = append(pc.sent, op)
 	if op.fresh != "" && !w.about(op, l) {
 		w.kept[op.fresh] = true
@@ -656,11 +700,27 @@ func (w *mixed) stoodUp(lines []string, id, body string) bool {
 			for _, pc := range w.pcs {
 				for _, op := range pc.sent {
 					if mine, ok := op.late.Mine[id]; undone && e.RevertOf != "" && ok && mine.Body == body && op.late.Op == cmp.Or(by, e.ID) {
-						return true
+						return !w.alsoSet(op, id, body)
 					}
 				}
 			}
 			line = e.RevertOf
+		}
+	}
+	return false
+}
+
+// alsoSet은 되돌리기 undo가 기억 id에 세운 본문 body를, 그 뒤에 온 다른 컴퓨터의 쓰기도 세웠는지다. 그러면 그 글은 그쪽의 것이기도 하다.
+func (w *mixed) alsoSet(undo *mixedWrite, id, body string) bool {
+	for _, pc := range w.pcs {
+		if slices.Contains(pc.sent, undo) {
+			continue
+		}
+		for _, op := range pc.sent {
+			mine, ok := op.late.Mine[id]
+			if seen, had := op.late.Seen[id]; op.sent > undo.sent && ok && mine.Body == body && !(had && seen.Body == body) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1032,13 +1092,22 @@ func shorten(steps []step, fails func([]step) bool) []step {
 
 func TestMixed_컴퓨터_셋이_무엇을_어떤_차례로_보내도_글이_사라지지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
+	mixedRuns(t, *mixedSeeds, func(seed int64) []step { return mixedSteps(seed, mixedKinds, mixedWrites) })
+}
+
+func TestMixed_컴퓨터_셋이_같은_글을_세우고_되돌려도_글이_사라지지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	mixedRuns(t, 5**mixedSeeds, sharedSteps)
+}
+
+func mixedRuns(t *testing.T, seeds int, of func(seed int64) []step) {
 	slots := make(chan struct{}, 2) // SQLite 드라이버의 잠금 하나를 나눠 써서, 둘보다 많이 함께 돌면 오히려 느리다
-	for seed := range int64(*mixedSeeds) {
+	for seed := range int64(seeds) {
 		t.Run(fmt.Sprintf("씨앗 %d", seed+1), func(t *testing.T) {
 			t.Parallel()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			steps := mixedSteps(seed + 1)
+			steps := of(seed + 1)
 			bad := runMixed(t, steps)
 			if bad == "" {
 				return

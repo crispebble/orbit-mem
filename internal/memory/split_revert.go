@@ -23,7 +23,8 @@ const NoteContinued = "continued"
 // NoteStood is the notes key of the ledger line of a revert: the ids of the memories it gave a text back, or tried to, that its
 // writer had there too. To revert the line takes that text back, and closes the marks of it. A memory is not named when the text
 // it got back here is one the writer never saw: that is someone else's, and its marks stay. So they do with a line from before
-// the key.
+// the key. A memory is taken out again once another write gave it, or chose for it, the same text (sharedTextTx): the text is
+// then theirs too, whatever becomes of the revert.
 const NoteStood = "stood"
 
 // noteStood names ids in the notes of c (NoteStood).
@@ -59,6 +60,71 @@ func (s *Store) stoodTx(tx *sql.Tx, cs *changeSet) (ids []string, err error) {
 		}
 	}
 	return ids, nil
+}
+
+// sharedTextTx takes memory id out of NoteStood of the reverts that brought back text, which another write has just given it. The
+// reverts among own, which that write undid or is part of, are left alone.
+//
+// 그런 쓰기는 이력에 흔적이 없을 수 있다. 여기 같은 글이 이미 서 있으면 버전이 늘지 않고, 같은 변경을 저마다 되돌린 것이면 원장 줄도 없다.
+// 그래서 나중에 이력에서 찾지 않고 온 때에 적는다.
+func sharedTextTx(tx *sql.Tx, id string, text Content, own map[string]bool) error {
+	lines, err := ledgerLinesTx(tx, `revert_of<>'' AND notes LIKE ? AND notes LIKE ?`, `%"`+NoteStood+`":%`, `%"`+id+`"%`)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	vs, unread := historyTx(tx, id) // 읽지 못하면 같은 글로 본다: 가릴 수 없으면 표시가 남아야 한다
+	for _, e := range lines {
+		stood := e.noteIDs(NoteStood)
+		if own[e.ID] || !slices.Contains(stood, id) {
+			continue
+		}
+		if unread == nil && !slices.ContainsFunc(vs, func(v Version) bool { return wroteText(e, id, v.Version) && SameText(ContentOf(v.Memory), text) }) {
+			continue
+		}
+		left, err := json.Marshal(nonNil(slices.DeleteFunc(stood, func(one string) bool { return one == id })))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE ledger SET notes=json_set(notes,'$.`+NoteStood+`',json(?)) WHERE id=?`, string(left), e.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sharedTextsTx is sharedTextTx for each memory whose text the late write l changed on its writer's side.
+func (l *Late) sharedTextsTx(tx *sql.Tx) error {
+	if l.First {
+		return nil
+	}
+	var own map[string]bool
+	for id, mine := range l.Mine {
+		if seen, ok := l.Seen[id]; ok && SameText(seen.Content, mine) {
+			continue
+		}
+		if own == nil {
+			own = map[string]bool{}
+			for _, c := range l.run.lines {
+				for own[c.id], c.id = true, c.RevertOf; c.id != "" && !own[c.id]; {
+					own[c.id] = true
+					e, err := ledgerLineTx(tx, c.id)
+					if errors.Is(err, ErrInvalid) { // 그 줄이 원장에 없다
+						break
+					} else if err != nil {
+						return err
+					}
+					c.id = e.RevertOf
+				}
+			}
+		}
+		if err := sharedTextTx(tx, id, mine, own); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // turnSplitsTx has the marks follow the undo of line e, written already: e is undone by it, the line e undid is in effect again,

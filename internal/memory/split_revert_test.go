@@ -3,6 +3,7 @@ package memory
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -438,6 +439,101 @@ func TestRevert_이어_고친_글의_기록이_깨져도_되돌린다(t *testing
 					bodyIs(oldID, theirText)(t, s)
 				})
 			}
+		}
+	}
+}
+
+// 되돌리기가 세운 글을 남도 세웠으면, 그 되돌리기를 되돌려도 글은 남의 것이다. 남이 어떤 쓰기로 세웠든, 무엇이 먼저 도착하든 같다.
+func TestRevert_남도_세운_글은_내_되돌리기를_다시_되돌려도_보인다(t *testing.T) {
+	for _, same := range []struct {
+		name string
+		run  func(change string) func(*Store) error
+	}{
+		{"고침", func(string) func(*Store) error { return bodyEdit(oldID, "8080") }},
+		{"태그도 바꾼 고침", func(string) func(*Store) error {
+			body, tags := "8080", []string{"남의 태그"}
+			return updateBy(UpdateInput{ID: oldID, Body: &body, Tags: &tags})
+		}},
+		{"같은 변경의 되돌리기", reverting},
+		{"버전 복원", func(string) func(*Store) error {
+			return func(s *Store) error { _, err := s.RestoreVersion(oldID, 1, ai); return err }
+		}},
+		{"다시 저장", func(string) func(*Store) error { return saveBy(fact("포트", "8080", "")) }},
+	} {
+		for _, order := range orders(2, 1, 1) {
+			if slices.Equal(order, []int{0, 1, 0, 2}) { // 둘째 되돌리기가 저도 알던 글을 나중에 바꿨다: 고침과 같이 표시하지 않는다
+				continue
+			}
+			t.Run(fmt.Sprintf("%s %v", same.name, order), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("포트", "8080", ""))
+				c.t = c.t.Add(time.Minute)
+				change := changeBy(t, s, bodyEdit(oldID, "9090"))
+				w := goOffline(t, s, c, 3)
+				undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+				again := w.pcs[0].writes(h13, "", []string{oldID}, reverting(undo.late.Op))
+				ops := [][]*offlineWrite{{undo, again}, {w.pcs[1].writes(h11, "", []string{oldID}, same.run(change))}, {w.pcs[2].writes(h12, "", []string{oldID}, bodyEdit(oldID, "7070"))}}
+				c.t = c.t.Add(24 * time.Hour)
+				for _, i := range order {
+					w.mustSend(ops[i][0])
+					ops[i] = ops[i][1:]
+				}
+				soundStore(t, s)
+				shown := slices.ContainsFunc(lostTexts(t, s), func(l string) bool { return strings.Contains(l, ": 8080 < ") })
+				for _, v := range currentValues(t, s) {
+					shown = shown || v.body == "8080"
+				}
+				if !shown {
+					t.Errorf("8080이 보이지 않는다: %v %q", currentValues(t, s), lostTexts(t, s))
+				}
+			})
+		}
+	}
+}
+
+// 서 있는 글을 보고 그것이 맞다고 고르면, 바뀐 글이 없어도 그 글은 고른 쪽의 것이기도 하다. 앱이 하든, 받은 컴퓨터의 것이 늦게 오든,
+// 그새 태그가 바뀌었든 같다.
+func TestRevert_남이_고른_글은_그것을_세운_되돌리기를_다시_되돌려도_보인다(t *testing.T) {
+	sourced := UpdateInput{ID: oldID, Sources: []Source{{Kind: SourceWork, Ref: "app"}}}
+	for name, run := range map[string]func(*Store) error{
+		"태그만":   tagEdit(oldID, "태그"),
+		"버전 복원": func(s *Store) error { _, err := s.RestoreVersion(oldID, 1, ai); return err },
+		"확인":    func(s *Store) error { _, err := s.Reviewed(oldID, ai); return err },
+		"근거":    updateBy(sourced),
+	} {
+		for _, how := range []string{"앱", "늦음", "태그 뒤에 늦음"} {
+			t.Run(name+" "+how, func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("포트", "8080", ""))
+				c.t = c.t.Add(time.Minute)
+				change := changeBy(t, s, bodyEdit(oldID, "9090"))
+				w := goOffline(t, s, c, 3)
+				undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+				again := w.pcs[0].writes(h13, "", []string{oldID}, reverting(undo.late.Op))
+				theirs := w.pcs[1].writes(h12, "", []string{oldID}, bodyEdit(oldID, "7070"))
+				c.t = w.left.Add(h11)
+				w.mustSend(undo)
+				if how == "앱" {
+					must(t, run(s))
+				} else {
+					w.pcs[2].receive()
+					late := w.pcs[2].writes(h11, "", []string{oldID}, run)
+					if how != "늦음" {
+						doing(t, s, tagEdit(oldID, "또 다른 태그"))
+					}
+					w.mustSend(late)
+				}
+				c.t = c.t.Add(24 * time.Hour)
+				w.mustSend(theirs)
+				bodyIs(oldID, "7070")(t, s)
+				if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
+					t.Fatalf("남의 글 뒤 표시 %q", got)
+				}
+				w.mustSend(again)
+				if got := lostTexts(t, s); (len(got) > 0) != (name != "태그만") {
+					t.Errorf("다시 되돌린 뒤 표시 %q", got)
+				}
+			})
 		}
 	}
 }
