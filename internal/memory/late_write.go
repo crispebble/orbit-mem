@@ -108,6 +108,7 @@ type judging struct {
 	out     judgedWrite
 	kept    []keptText
 	knowing []string // 이 쓰기가 알고 대체한 기억
+	weighed []string // 물러나 있었으나 현재값으로 보고 견준 기억
 	// continued는 이 쓰기가 이어 써서 닫은 표시다(NoteContinued).
 	continued []string
 	stood     []string      // 이 되돌리기가 세우려는 글이 쓴 쪽의 것인 기억(NoteStood)
@@ -522,6 +523,7 @@ func (j *judging) editTx(id string) error {
 	}
 	if back {
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
+		j.weighed = append(j.weighed, id)
 	}
 	mayOver := w.mayOver == nil || w.mayOver(now)
 	if w.restores && !SameText(mine, ContentOf(now)) && j.now > times.TextAt {
@@ -875,9 +877,12 @@ func (j *judging) resaidTx() error {
 // 대체된 기억은 다시 저장해도 대체된 채다. 쓴 쪽이 자리 없는 웹 글로 보고 자리를 준 저장만 다르다: 새로 저장한 것과 같아, 먼저 왔으면
 // 그 때로 자리를 겨뤘을 것이다.
 func (j *judging) contestsTx(m Memory) (bool, error) {
-	// 자리를 가져간 기억이 그 뒤에 대체됐으면 표시도 그때 닫혔다. 사람이나 글이 닫은 표시는 끝난 갈라짐이다.
-	marks, _, err := readableSplitsTx(j.tx, `kind=? AND memory_id=? AND (resolved_at=0 OR resolution=?)`, FlagSplit, m.SupersededBy, StateSuperseded)
-	return slices.ContainsFunc(marks, func(mark splitMark) bool { return mark.holder() == m.ID }), err
+	// 자리를 가져간 기억이 그 뒤에 대체됐으면 표시도 그때 닫혔다. 이 쓰기가 그 글을 이어 써서 방금 닫은 것도 열려 있던 것이다. 사람이나
+	// 다른 글이 닫은 표시는 끝난 갈라짐이다.
+	marks, _, err := readableSplitsTx(j.tx, `kind=? AND memory_id=?`, FlagSplit, m.SupersededBy)
+	return slices.ContainsFunc(marks, func(mark splitMark) bool {
+		return mark.holder() == m.ID && (mark.ResolvedAt == 0 || mark.Resolution == StateSuperseded || slices.Contains(j.continued, mark.ID))
+	}), err
 }
 
 // replaced says whether the write put memory id out of date for the one it wrote, on its writer's side: also when it was the one it
@@ -1167,6 +1172,8 @@ func (j *judging) markTx() error {
 		// 물러나 있던 것을 쓴 쪽이 되살렸는데 자리를 얻지 못한 것도 그렇다.
 		revived := j.l.Seen[id].State != StateCurrent && j.l.Mine[id].State == StateCurrent &&
 			!slices.ContainsFunc(j.kept, func(k keptText) bool { return k.holder == id })
+		// 견준 끝에 도로 물러난 기억은 새 글이 진 것이다. 글이 그대로면 처음 밀릴 때 이미 표시했다.
+		revived = revived || slices.Contains(j.weighed, id) && !SameText(ContentOf(b), ContentOf(m))
 		if m.State != StateSuperseded || had && b.State != StateCurrent && !revived || slices.Contains(j.knowing, id) || marked {
 			continue
 		}
