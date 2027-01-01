@@ -61,8 +61,12 @@ const (
 	metaSalt = "salt"
 	// metaErased is the number erasures gives.
 	metaErased = "erased"
+	// metaStop is how often giveUp was called.
+	metaStop = "give_up"
 	// metaLeft are the ids, as JSON, of memories that were taken out of the lines while the file may still hold their bytes.
 	metaLeft = "erase_left"
+	// metaGone is what goneIDs gives, as JSON.
+	metaGone = "erase_gone"
 )
 
 // The bounds of what may wait of one connection.
@@ -1052,13 +1056,7 @@ func (w *WaitingList) Strip(ids []string, had map[string]memory.Content, always,
 		if err != nil {
 			return err
 		}
-		left = append(left, ids...)
-		slices.Sort(left)
-		b, err := json.Marshal(slices.Compact(left))
-		if err != nil {
-			return err
-		}
-		return setMeta(tx, metaLeft, string(b))
+		return setLeft(tx, append(left, ids...))
 	})
 	if err != nil {
 		return nil, nil, false, stripBusy(err)
@@ -1087,32 +1085,124 @@ func leftIDs(q querier) (ids []string, err error) {
 	return ids, json.Unmarshal([]byte(v), &ids)
 }
 
-// erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them somewhere reads it
-// first, and throws them away when it has grown by then (erasedSince): one of the memories may have been deleted meanwhile.
-func (w *WaitingList) erasures() (int64, error) { return readErased(w.db) }
-
-func readErased(q querier) (n int64, err error) {
-	err = q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaErased).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+// setLeft has leftIDs give ids.
+func setLeft(q querier, ids []string) error {
+	if len(ids) == 0 {
+		return setMeta(q, metaLeft, "")
 	}
-	return n, err
+	slices.Sort(ids)
+	b, err := json.Marshal(slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	return setMeta(q, metaLeft, string(b))
 }
 
+// goneIDs are the memories that the server said it deleted for good while this device may still have them, each with the epoch the
+// server was in. Forgetting one again does not ask the server, which does not know it any more.
+func goneIDs(q querier) (map[string]string, error) {
+	gone := map[string]string{}
+	var v string
+	err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaGone).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return gone, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return gone, json.Unmarshal([]byte(v), &gone)
+}
+
+// markGone adds ids to goneIDs. Without ids it only finds out whether the list can be written to.
+func (w *WaitingList) markGone(epoch string, ids []string) error {
+	return w.changeGone(func(gone map[string]string) {
+		for _, id := range ids {
+			gone[id] = epoch
+		}
+	})
+}
+
+// dropGone takes ids off goneIDs: this device does not have them any more.
+func (w *WaitingList) dropGone(ids []string) error {
+	return w.changeGone(func(gone map[string]string) {
+		for _, id := range ids {
+			delete(gone, id)
+		}
+	})
+}
+
+func (w *WaitingList) changeGone(change func(map[string]string)) error {
+	return stripBusy(w.write(func(tx *sql.Tx) error {
+		gone, err := goneIDs(tx)
+		if err != nil {
+			return err
+		}
+		if change(gone); len(gone) == 0 {
+			return setMeta(tx, metaGone, "")
+		}
+		b, err := json.Marshal(gone)
+		if err != nil {
+			return err
+		}
+		return setMeta(tx, metaGone, string(b))
+	}))
+}
+
+// erasingIDs are leftIDs and goneIDs together.
+func erasingIDs(q querier) ([]string, error) {
+	ids, err := leftIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	gone, err := goneIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	ids = slices.AppendSeq(ids, maps.Keys(gone))
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+// erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them in the list reads it
+// first, and throws them away when it has grown by then (erasedSince): one of the memories may have been deleted meanwhile.
+func (w *WaitingList) erasures() (int64, error) { return numbers(w.db, metaErased) }
+
 // erasedSince is errErased when erasures is not asOf any more.
-func erasedSince(q querier, asOf int64) error {
-	now, err := readErased(q)
+func erasedSince(q querier, asOf int64) error { return changedSince(q, asOf, metaErased) }
+
+// stops is a number that grows with erasures, and when giveUp is called. Whoever makes the file seen ahead reads it first, and throws the
+// file away when it has grown by then (stoppedSince).
+//
+// 줄을 적는 쪽은 이것을 보지 않는다: 지우려는 쪽이 멈춘 프로세스를 기다리며 거듭 올리는 동안 상관없는 저장까지 거절하게 된다.
+func (w *WaitingList) stops() (int64, error) { return numbers(w.db, metaErased, metaStop) }
+
+// stoppedSince is errErased when stops is not asOf any more.
+func stoppedSince(q querier, asOf int64) error { return changedSince(q, asOf, metaErased, metaStop) }
+
+// numbers is the sum of the numbers under keys, each of which only grows.
+func numbers(q querier, keys ...string) (sum int64, err error) {
+	for _, key := range keys {
+		var n int64
+		if err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, key).Scan(&n); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		sum += n
+	}
+	return sum, nil
+}
+
+func changedSince(q querier, asOf int64, keys ...string) error {
+	now, err := numbers(q, keys...)
 	if err == nil && now != asOf {
 		err = errErased
 	}
 	return err
 }
 
-// giveUp has erasures grow: whoever works with what was read before stops.
-func (w *WaitingList) giveUp() error { return raiseErased(w.db) }
+// giveUp has stops grow: whoever makes the file seen ahead stops, to let go of ahead.lock.
+func (w *WaitingList) giveUp() error { return raise(w.db, metaStop) }
 
-func raiseErased(q querier) error {
-	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1`, metaErased)
+func raise(q querier, key string) error {
+	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1`, key)
 	return err
 }
 
@@ -1193,7 +1283,7 @@ func (w *WaitingList) stripTx(tx *sql.Tx, salt, id string, had []memory.Content)
 	if err := dropPlaces(tx, places); err != nil {
 		return nil, nil, false, err
 	}
-	if err := raiseErased(tx); err != nil {
+	if err := raise(tx, metaErased); err != nil {
 		return nil, nil, false, err
 	}
 	_, err = bump(tx)
@@ -1275,7 +1365,9 @@ func (w *WaitingList) settledCount(device string) (c Counts, err error) {
 	return c, err
 }
 
-// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on.
+// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on. When another process reads the
+// file, so that the bytes stay, leftIDs goes on naming the memories whose text was to go: the caller deletes the replica and what is seen
+// ahead, and what goneIDs named is then left in this file alone.
 func (w *WaitingList) empty() error {
 	err := w.write(func(tx *sql.Tx) error {
 		for _, q := range []string{`DELETE FROM writes`, `DELETE FROM notices`} {
@@ -1283,19 +1375,27 @@ func (w *WaitingList) empty() error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?)`, revKey, metaSalt, metaErased); err != nil {
+		left, err := erasingIDs(tx)
+		if err != nil {
 			return err
 		}
-		if err := raiseErased(tx); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
+		// 번호는 남긴다. 줄어들면 그만둘 것을 모르고 지나칠 수 있다.
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?,?)`, revKey, metaSalt, metaErased, metaStop); err != nil {
 			return err
 		}
-		_, err := bump(tx)
+		if err := setLeft(tx, left); err != nil {
+			return err
+		}
+		if err := raise(tx, metaErased); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
+			return err
+		}
+		_, err = bump(tx)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if err := w.compact(); err != nil && !errors.Is(err, ErrStripBusy) && !sqlitedb.IsBusy(err) {
+	if err := w.compactLeft(); err != nil && !errors.Is(err, ErrStripBusy) {
 		return err
 	}
 	return nil

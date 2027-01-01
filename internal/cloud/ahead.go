@@ -75,7 +75,8 @@ const (
 
 var (
 	errMoved = errors.New("the replica or the list changed meanwhile")
-	// errErased is errMoved because memories were deleted for good. Whoever holds ahead.lock gives it up for it.
+	// errErased is errMoved because memories were deleted for good, or are to be and who does it waits for ahead.lock: whoever holds it
+	// gives it up.
 	errErased  = fmt.Errorf("%w: memories were deleted for good", errMoved)
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
@@ -241,7 +242,7 @@ func (s sender) make(ctx context.Context, w *WaitingList, device string) (out ah
 }
 
 func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (out ahead, refused map[int64]error, err error) {
-	asOf, err := w.erasures()
+	asOf, err := w.stops()
 	if err != nil {
 		return ahead{}, nil, err
 	}
@@ -289,7 +290,7 @@ func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (ou
 		return ahead{}, nil, err
 	}
 	s.pause(stopMaking)
-	if err := erasedSince(w.db, asOf); err != nil {
+	if err := stoppedSince(w.db, asOf); err != nil {
 		return ahead{}, nil, err
 	}
 	if err := s.writeJSON(s.aheadPath(), out); err != nil {
@@ -384,7 +385,7 @@ type run struct {
 	held *heldPlaces
 	// replica is for fill alone.
 	replica *memory.Store
-	asOf    int64 // WaitingList.erasures from before anything was read, for lines
+	asOf    int64 // WaitingList.stops from before anything was read, for lines
 	s       sender
 	// unread says that the answers are thrown away (host.Options.Unread)
 	unread bool
@@ -494,7 +495,7 @@ func (r run) lines(ctx context.Context, w *WaitingList, lines []Queued, at memor
 		if q.Kind != KindTool || there[q.Op] { // 받기가 이미 가져온 줄이다
 			continue
 		}
-		if err := cmp.Or(ctx.Err(), erasedSince(w.db, r.asOf)); err != nil {
+		if err := cmp.Or(ctx.Err(), stoppedSince(w.db, r.asOf)); err != nil {
 			return err
 		}
 		with, err := r.line(q, at)
