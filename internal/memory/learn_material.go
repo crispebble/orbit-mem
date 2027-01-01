@@ -167,7 +167,7 @@ type LearnSession struct {
 // LearnSplit is an open mark of split texts of memory MemoryID as the material has it: the text the memory has Now, the one
 // that Lost to it, and Base, the last text both had (empty when they had none). The names of Split and MemoryID are those
 // of the item that resolves it (LearnResolve). LostLater says that Lost lost to another memory though it was written later
-// than Now: where the two differ, a merge takes what Lost says.
+// than Now: where the two differ, a merge takes what Lost brought beside Base.
 type LearnSplit struct {
 	Split    string    `json:"split"`
 	MemoryID string    `json:"memoryId"`

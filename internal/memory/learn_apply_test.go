@@ -1072,8 +1072,13 @@ func TestResolve_다른_기억에_밀린_나중_고침은_그대로_닫지_못�
 		wantResult(t, got[2], false, LearnRejectKeepNotAllowed)
 		got2, _ := applyLearn(t, s, learnRoomy(), keep) // 앞 보고가 고친 때도
 		wantResult(t, got2[0], false, LearnRejectKeepNotAllowed)
-		got, _ = applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: "포트는 8080이다. 시간 제한은 30초다"})
-		wantResult(t, got[0], true, "")
+		merged := func(body string) LearnItemResult {
+			got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: body})
+			return got[0]
+		}
+		// 밀린 글의 8080은 그 글이 고친 값이 아니라 함께 알던 글의 것이다
+		wantResult(t, merged("포트는 8080이다. 시간 제한은 30초다"), false, LearnRejectMergeCheck)
+		wantResult(t, merged("포트는 9090이다. 시간 제한은 30초다"), true, "")
 	}
 }
 

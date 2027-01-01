@@ -113,7 +113,7 @@ const (
 //	topic:      MemoryID, Topic (required). It takes no seat another memory holds (LearnRejectTopicTaken)
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
-//	            the losing one adds, MergeKeeps; the other way round when LearnSplit.LostLater, MergeFollows; one not given stays) or
+//	            the losing one adds, MergeKeeps; what it brought holds when LearnSplit.LostLater, MergeFollows; one not given stays) or
 //	            Keep (the current text as it is, not with LostLater); Note. Only Keep when the losing text is not to be believed, or
 //	            cannot be told to be (OtherText.Trust), and the current one is
 //	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
@@ -1168,7 +1168,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		}
 		now, other, merged := before.Title+"\n"+before.Body, lost.Title+"\n"+lost.Body, title+"\n"+body
 		if later {
-			err = MergeFollows(now, other, merged)
+			err = MergeFollows(base.Title+"\n"+base.Body, now, other, merged)
 		} else {
 			err = MergeKeeps(base.Title+"\n"+base.Body, now, other, merged)
 		}
