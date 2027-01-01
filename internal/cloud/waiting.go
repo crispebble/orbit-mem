@@ -1056,13 +1056,7 @@ func (w *WaitingList) Strip(ids []string, had map[string]memory.Content, always,
 		if err != nil {
 			return err
 		}
-		left = append(left, ids...)
-		slices.Sort(left)
-		b, err := json.Marshal(slices.Compact(left))
-		if err != nil {
-			return err
-		}
-		return setMeta(tx, metaLeft, string(b))
+		return setLeft(tx, append(left, ids...))
 	})
 	if err != nil {
 		return nil, nil, false, stripBusy(err)
@@ -1089,6 +1083,19 @@ func leftIDs(q querier) (ids []string, err error) {
 		return nil, err
 	}
 	return ids, json.Unmarshal([]byte(v), &ids)
+}
+
+// setLeft has leftIDs give ids.
+func setLeft(q querier, ids []string) error {
+	if len(ids) == 0 {
+		return setMeta(q, metaLeft, "")
+	}
+	slices.Sort(ids)
+	b, err := json.Marshal(slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	return setMeta(q, metaLeft, string(b))
 }
 
 // goneIDs are the memories that the server said it deleted for good while this device may still have them, each with the epoch the
@@ -1358,7 +1365,9 @@ func (w *WaitingList) settledCount(device string) (c Counts, err error) {
 	return c, err
 }
 
-// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on.
+// empty deletes every line and notice, and what is kept of the server. The numbers of the lines go on. When another process reads the
+// file, so that the bytes stay, leftIDs goes on naming the memories whose text was to go: the caller deletes the replica and what is seen
+// ahead, and what goneIDs named is then left in this file alone.
 func (w *WaitingList) empty() error {
 	err := w.write(func(tx *sql.Tx) error {
 		for _, q := range []string{`DELETE FROM writes`, `DELETE FROM notices`} {
@@ -1366,19 +1375,27 @@ func (w *WaitingList) empty() error {
 				return err
 			}
 		}
+		left, err := erasingIDs(tx)
+		if err != nil {
+			return err
+		}
+		// 번호는 남긴다. 줄어들면 그만둘 것을 모르고 지나칠 수 있다.
 		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?,?)`, revKey, metaSalt, metaErased, metaStop); err != nil {
+			return err
+		}
+		if err := setLeft(tx, left); err != nil {
 			return err
 		}
 		if err := raise(tx, metaErased); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
 			return err
 		}
-		_, err := bump(tx)
+		_, err = bump(tx)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if err := w.compact(); err != nil && !errors.Is(err, ErrStripBusy) && !sqlitedb.IsBusy(err) {
+	if err := w.compactLeft(); err != nil && !errors.Is(err, ErrStripBusy) {
 		return err
 	}
 	return nil

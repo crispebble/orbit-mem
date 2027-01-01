@@ -1235,6 +1235,31 @@ func TestForget_서버에_없던_기억의_글을_못_없애면_서버에서_지
 	}
 }
 
+func TestForget_못_없앤_글은_연결을_끊은_뒤에도_알려_준_명령으로_없앤다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	tl, _ := ai(t)
+	c.cut(t, "503")
+	mustWait(t, tl, cloudWork("남을 사실")) // 보내 보다 끊긴 것은 지울 수 없다. 그 뒤의 것은 보내지 않는다
+	id := mustWait(t, tl, cloudWork("보내지 않은 비밀 plugh")).Memory.ID
+
+	done := readingList(t)
+	if _, errOut, code := run(t, "", "forget", "--yes", id); code != 1 || !strings.Contains(errOut, "orbit-mem forget "+id+"\n") {
+		t.Errorf("%d %s", code, errOut)
+	}
+	runOK(t, "", "disconnect", "--drop", "--unsent")
+	done()
+
+	if out := runOK(t, "", "forget", "--yes", id); !strings.Contains(out, id) {
+		t.Errorf("%s", out)
+	}
+	for _, p := range []string{cloudDir().WaitingDB(), cloudDir().WaitingDB() + "-wal"} {
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "plugh") {
+			t.Errorf("%s에 남았다", p)
+		}
+	}
+}
+
 func TestDisconnect_보통의_keep은_남은_글의_파일을_만들지_않는다(t *testing.T) {
 	c := lostSave(t)
 	c.setAccess(t, server.AccessRead)

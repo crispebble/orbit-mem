@@ -977,11 +977,18 @@ func (e *TextLeft) Unwrap() error { return e.Err }
 // any of them. Nothing else sends the list meanwhile, so the text of a memory named here does not go to the server.
 //
 // Without an error the text of what was deleted is in no line, not in the replica and in no file seen ahead, nor in one made later.
-// The answer names what was deleted, with an error too; a *TextLeft says that text of it may be left.
+// The answer names what was deleted, with an error too; a *TextLeft says that text of it may be left. Without a connection only
+// plan.Local is dealt with: what was left when the connection was given up (Erasing).
 func (d Dir) Forget(plan ForgetPlan, reason, quote string) (out cloudapi.ForgetOut, err error) {
 	a, ok, err := d.Account()
-	if err != nil || !ok {
+	if err != nil {
 		return out, err
+	}
+	if !ok {
+		plan.Server = nil
+	}
+	if len(plan.Local)+len(plan.Server) == 0 {
+		return out, nil
 	}
 	var asked []string // 서버에 지워 달라고 한 것
 	var changes *memory.Changes
@@ -1414,8 +1421,8 @@ type ForgetPlan struct {
 
 // PlanForget sorts ids by where they are. It changes nothing.
 func (d Dir) PlanForget(ids []string) (plan ForgetPlan, err error) {
-	a, ok, err := d.Account()
-	if err != nil || !ok || !exists(d.WaitingDB()) {
+	a, connected, err := d.Account()
+	if err != nil || !exists(d.WaitingDB()) {
 		return ForgetPlan{Server: ids}, err
 	}
 	w, err := d.OpenWaiting()
@@ -1423,9 +1430,11 @@ func (d Dir) PlanForget(ids []string) (plan ForgetPlan, err error) {
 		return plan, err
 	}
 	defer w.Close()
-	lines, err := w.List(a.Device, StateWaiting, StateSent, StateRefused, StateDone)
-	if err != nil {
-		return plan, err
+	var lines []Queued
+	if connected { // 끊은 뒤에도 남은 글은 마저 지운다
+		if lines, err = w.List(a.Device, StateWaiting, StateSent, StateRefused, StateDone); err != nil {
+			return plan, err
+		}
 	}
 	erasing, err := erasingIDs(w.db)
 	if err != nil {

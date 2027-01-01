@@ -183,3 +183,86 @@ func TestForget_막혀_기다리는_동안에도_상관없는_저장은_목록�
 		t.Errorf("지우기가 먼저 끝나 시험하지 못했다: %v", err)
 	}
 }
+
+func TestDisconnect_지운_글의_바이트를_못_없앤_채_끊어도_다시_하면_없앤다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, free := range map[string]bool{"끊을 때는 풀렸다": true, "끊을 때도 막혔다": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			id := s.unsentSave(gonewords).Memory.ID
+			s.unsentSave("남을 사실")
+			s.unsentSave("남을 사실 둘")
+			shortStrip(t)
+			done := s.reading()
+			got, err := s.forget(id)
+			s.leftOf("처음", id, got, err)
+			if free {
+				done()
+			}
+			must(t, s.d.Leave(true, nil))
+			left, err := s.d.Erasing()
+			must(t, err)
+			if free {
+				if len(left) != 0 {
+					t.Errorf("%v", left)
+				}
+			} else {
+				done()
+				if !slices.Equal(left, []string{id}) {
+					t.Fatalf("다시 할 것을 잊었다: %v", left)
+				}
+				if got, err := s.forget(id); err != nil || !slices.Equal(got, []string{id}) {
+					t.Errorf("%v %v", got, err)
+				}
+			}
+			if found := filesWith(t, string(s.d), gonewords); len(found) > 0 {
+				t.Errorf("%v에 남았다", found)
+			}
+			if left, err := s.d.Erasing(); err != nil || len(left) != 0 {
+				t.Errorf("%v %v", left, err)
+			}
+		})
+	}
+}
+
+// 미리 본 파일이 막혀 목록에서 아직 빼지도 못했으면 그 글은 목록의 줄에 있다. 끊기가 줄은 지워도 바이트는 못 없앨 수 있다.
+func TestDisconnect_목록에서_아직_못_뺀_기억도_끊은_뒤에_마저_지운다(t *testing.T) {
+	s := newSending(t)
+	id := s.editedHere()
+	shortStrip(t)
+	undo := s.holdAhead()
+	got, err := s.forget(id)
+	s.leftOf("처음", id, got, err)
+	undo()
+	done := s.reading()
+	must(t, s.d.Leave(true, nil))
+	done()
+	if left, err := s.d.Erasing(); err != nil || !slices.Equal(left, []string{id}) {
+		t.Fatalf("다시 할 것을 잊었다: %v %v", left, err)
+	}
+	if got, err := s.forget("m-000000000000"); err != nil || len(got) != 0 {
+		t.Errorf("끊은 뒤에 모르는 것을 지웠다고 했다: %v %v", got, err)
+	}
+	if got, err := s.forget(id); err != nil || !slices.Equal(got, []string{id}) {
+		t.Errorf("%v %v", got, err)
+	}
+	if found := filesWith(t, string(s.d), gonewords); len(found) > 0 {
+		t.Errorf("%v에 남았다", found)
+	}
+}
+
+// 끊기가 번호 하나를 지우고 하나를 올리면 합이 그대로라, 만들던 쪽이 끊긴 폴더에 파일을 남긴다.
+func TestDisconnect_기다리던_지우기가_있었어도_만들던_쪽이_그만둔다(t *testing.T) {
+	s := newSending(t)
+	s.unsentSave("남을 사실")
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	must(t, w.giveUp())
+	asOf, err := w.stops()
+	must(t, err)
+	must(t, w.empty())
+	if err := stoppedSince(w.db, asOf); !errors.Is(err, errErased) {
+		t.Errorf("%v", err)
+	}
+}
