@@ -464,6 +464,50 @@ func TestLearnSpace_폴더의_경로는_폴더를_서버에_두기로_했을_때
 	}
 }
 
+// 에이전트가 appliesTo에 적은 글은 저장소의 원격이 만드는 꼴일 때만 나간다. appliesTo를 쓰지 않는 종류에서는 나가지도, 막지도 않는다.
+func TestLearnSpace_저장소는_원격의_꼴일_때만_나가고_쓰지_않는_종류는_보지_않는다(t *testing.T) {
+	x := newLearnSpace(t)
+	x.takes = false
+	theirs := aiMemories(t, x.far, "서버", 9)
+	tk := x.run()
+	folder := "repo:/home/someone/app"
+	var items []LearnItem
+	for i, to := range []string{"repo:myserver:project", "repo:github.com/me/app", "repo:Users/someone/work/app", "repo:file:///home/someone/app", "repo:../someone/app", folder} {
+		items = append(items, LearnItem{Kind: LearnEdit, MemoryID: theirs[i], AppliesTo: to})
+	}
+	items = append(items, LearnItem{Kind: LearnRemove, MemoryID: theirs[6], AppliesTo: folder}, LearnItem{Kind: LearnTopic, MemoryID: theirs[7], Topic: "주제", AppliesTo: "repo:이름만"})
+	for i, r := range x.report(tk, items...).Items {
+		if sent := i < 2 || i > 5; sent {
+			wantResult(t, r, true, "")
+		} else {
+			wantResult(t, r, false, LearnRejectInvalid)
+		}
+	}
+	raw, err := json.Marshal(x.sent)
+	must(t, err)
+	if strings.Contains(string(raw), "someone") {
+		t.Errorf("보낸 것 %s", raw)
+	}
+}
+
+// 저장이 받지 않을 글은 보내기 전에 거절한다.
+func TestLearnSpace_저장의_한도를_넘는_고침은_보내지_않는다(t *testing.T) {
+	x := newLearnSpace(t)
+	theirs := aiMemories(t, x.far, "서버", 3)
+	tk := x.run()
+	rule := editItem(theirs[1], strings.Repeat("가", MaxClaimRunes+1))
+	rule.MemoryKind = KindRule
+	fits := editItem(theirs[2], strings.Repeat("가", MaxClaimRunes))
+	fits.MemoryKind, fits.Topic = KindRule, "주제"
+	got := x.report(tk, editItem(theirs[0], strings.Repeat("a", 32<<10+1)), rule, fits).Items
+	wantResult(t, got[0], false, LearnRejectInvalid)
+	wantResult(t, got[1], false, LearnRejectInvalid)
+	wantResult(t, got[2], true, "")
+	if len(x.sent) != 1 || len(x.sent[0].Items) != 1 {
+		t.Errorf("보낸 묶음 %d개: 거절할 글을 보냈다", len(x.sent))
+	}
+}
+
 func TestLearnSpace_꼴이_틀린_갈라짐_표시는_없는_표시처럼_거절하고_보내지_않는다(t *testing.T) {
 	x := newLearnSpace(t)
 	theirs := aiMemories(t, x.far, "서버", 1)[0]
