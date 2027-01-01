@@ -842,3 +842,27 @@ func TestOpenAhead_복사한_자리는_다시_적어도_옮기지_않는다(t *t
 		t.Errorf("원장 끝: %d, 서버 %d %v", head, server, err)
 	}
 }
+
+// 아직 보내지 않은 핵심은 사본에 줄이 없지만 지워진 것이 아니다.
+func TestOpenAhead_보내지_않은_핵심이_든_묶음은_비울_것을_남기지_않는다(t *testing.T) {
+	const host, session = "claude", "s"
+	w := newAheadWorld(t)
+	must(t, coreRule("서버의 핵심", theirWho)(w.server))
+	w.receive()
+	w.pend(coreRule("새 핵심", mineWho))
+	v := w.view()
+	core, err := v.Core(ScopeGlobal)
+	must(t, err)
+	if len(core) != 2 {
+		t.Fatalf("핵심 %d건", len(core))
+	}
+	ids := []string{core[0].ID, core[1].ID}
+	must(t, v.SaveSessionBundle(host, session, "묶음", ids))
+	if done, err := v.SwapSessionBundleAt(host, session, ids, "새 묶음", ids, nil, -1); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	must(t, v.ResetSession(host, session))
+	if mark := v.StateMeta(metaErase); mark != "" {
+		t.Errorf("표시 %q", mark)
+	}
+}
