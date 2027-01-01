@@ -88,7 +88,6 @@ type mixed struct {
 
 	kept    map[string]bool   // 어딘가에 있어야 하는 본문
 	gone    map[string]bool   // 완전히 지운 기억
-	sighted map[string]bool   // 보통의 다시 저장이 등급만 올린 웹 글 기억(seatless)
 	texts   map[string]string // 서버의 지금 현재값. 기억 → 본문
 	closed  map[string]bool   // 이미 닫힌 표시
 	checked map[string]int    // 기억 → 마지막 확인이 오기 전의 원장 줄 수. 그 자리부터가 확인의 줄과 그 뒤의 줄이다
@@ -145,7 +144,7 @@ func (w *mixed) wrong(format string, args ...any) {
 func runMixed(t *testing.T, steps []step) string {
 	t.Helper()
 	w := &mixed{t: t, c: &clock{t: time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)},
-		kept: map[string]bool{}, gone: map[string]bool{}, sighted: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}, checked: map[string]int{}}
+		kept: map[string]bool{}, gone: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}, checked: map[string]int{}}
 	w.server = w.open(nil)
 	for i, skew := range []time.Duration{0, 3 * time.Hour, -3 * time.Hour} {
 		pc := &mixedPC{name: fmt.Sprintf("s-%d", i), skew: skew, replica: w.open(nil)}
@@ -471,10 +470,6 @@ func (w *mixed) receive(pc *mixedPC) {
 func (w *mixed) send(pc *mixedPC) {
 	op := pc.waiting[0]
 	pc.waiting = pc.waiting[1:]
-	was, err := w.server.List()
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	undoes := strings.HasSuffix(op.what, "되돌리기")
 	var before mixedStand
 	if undoes {
@@ -501,19 +496,6 @@ func (w *mixed) send(pc *mixedPC) {
 	}
 	if op.what == "확인" && l.Outcome != LateDropped {
 		w.checked[l.Named[0]] = known
-	}
-	for _, m := range was {
-		// 웹 글뿐인 기억을 믿을 수 있는 출처로 다시 저장한 것이 합치지 않고 적용된 걸음만이다(seatless).
-		if m.Trust != TrustUntrusted || !strings.HasSuffix(op.what, "다시 저장") || l.Outcome != LateApplied {
-			continue
-		}
-		now, err := getTx(w.server.db, m.ID)
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		if now.Trust != TrustUntrusted && now.Version == m.Version {
-			w.sighted[m.ID] = true
-		}
 	}
 	w.after(op, l)
 }
@@ -554,7 +536,14 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		if m.Pinned {
 			core[m.Scope] += CoreRunes(m)
 		}
-		if seat := seatOf(m, m.Trust); seat != "" && !w.seatless(m) {
+		seat, has := seatOf(m, m.Trust), ""
+		if err := w.server.db.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, m.ID).Scan(&has); err != nil {
+			w.t.Fatal(err)
+		}
+		if has != seat { // 웹 글뿐이던 기억에 믿을 수 있는 출처가 붙거나, 그것을 떼어 낸 뒤에도 같다
+			w.wrong("%s의 자리 칸이 %q이다: %q이어야 한다", m.ID, has, seat)
+		}
+		if seat != "" {
 			if other, ok := seats[seat]; ok {
 				w.wrong("%s에 현재값이 둘이다: %s %s", m.Topic, other.ID, m.ID)
 			}
@@ -625,19 +614,6 @@ func (w *mixed) said(lines []string, id, body string) bool {
 		}
 	}
 	return false
-}
-
-// seatless는 기억 m이 제 주제의 자리 없이 현재값인 것이 알려진 결함 때문인지다. 믿을 수 없는 웹 글뿐이던 기억을 믿을 수 있는 출처로
-// 다시 저장하면 보통의 저장(sightTx)은 버전을 쓰지 않고 등급만 올려, 자리 칸이 빈 채로 남는다. 그 길을 지난 기억만, 자리가 빈 동안만 뺀다.
-func (w *mixed) seatless(m Memory) bool {
-	if !w.sighted[m.ID] {
-		return false
-	}
-	var seat string
-	if err := w.server.db.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, m.ID).Scan(&seat); err != nil {
-		w.t.Fatal(err)
-	}
-	return seat == ""
 }
 
 // mixedLine은 원장의 한 줄이고, mixedStand는 되돌리기의 앞이나 뒤에 서버에 서 있는 것이다. 구현이 고르는 함수를 부르지 않고 표에서

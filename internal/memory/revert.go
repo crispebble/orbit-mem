@@ -206,9 +206,12 @@ var changeSets sync.Map // *sql.Tx → *changeSet
 // beginChange starts collecting the change written in tx. The caller ends it with close.
 func beginChange(tx *sql.Tx) *changeSet {
 	cs := newChangeSet()
-	changeSets.Store(tx, cs)
+	cs.collect(tx)
 	return cs
 }
+
+// collect has cs keep what is written in tx from now on, in place of any other.
+func (cs *changeSet) collect(tx *sql.Tx) { changeSets.Store(tx, cs) }
 
 func newChangeSet() *changeSet {
 	return &changeSet{before: map[string]Memory{}, owners: map[string]string{}, back: map[string]GoneSource{}}
@@ -278,6 +281,18 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 func (cs *changeSet) empty() bool {
 	return len(cs.order) == 0 && len(cs.created) == 0 && len(cs.sources) == 0 && len(cs.sourcesGone) == 0 &&
 		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0
+}
+
+// sourceOwners are the memories the change attached a source to, or took one off.
+func (cs *changeSet) sourceOwners() []string {
+	var ids []string
+	for _, id := range cs.sources {
+		ids = append(ids, cs.owners[id])
+	}
+	for _, g := range cs.sourcesGone {
+		ids = append(ids, g.MemoryID)
+	}
+	return uniq(ids)
 }
 
 // noteBeforeTx keeps memory id as it is in tx before the change of tx first writes it.
@@ -962,12 +977,17 @@ func (r *RevertResult) add(id, undone string, changed []string, cs *changeSet) {
 
 // undoTx writes, in tx, the undo of line e: the memories it made first (so they leave their topic seat and core
 // place), then the memories it changed back to their before: those that were not current first, then those that were
-// not in the core, then those that were. It gives the memories it wrote. left is that of revertOneTx.
+// not in the core, then those that were. It gives the memories it wrote. left is that of revertOneTx. The sources are put right
+// before the memories, as their trust says which topic seat and core place a memory can have.
 func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, left map[string]int) ([]string, error) {
 	now := s.nowMs()
 	why := "되돌림 " + e.ID
 	snaps := e.Before.Memories
 	inSnaps := func(id string) bool { return slices.ContainsFunc(snaps, func(m Memory) bool { return m.ID == id }) }
+	took, err := takeSourcesTx(tx, cs, e.Before)
+	if err != nil {
+		return nil, err
+	}
 	var changed []string
 	demote := map[string]string{} // 만든 기억 → 그것이 대체했던 기억("" = 치움)
 	var order []string
@@ -1042,6 +1062,28 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		}
 	}
 	written := writtenMemories(e)
+	// displaces checks the memories the undo put out of their topic seat, and keeps them for the answer: one changed since the
+	// line may not go.
+	displaces := func(displaced []Displaced) error {
+		for _, d := range displaced {
+			if slices.Contains(written, d.Before.ID) {
+				continue // 그 줄의 기억끼리 자리를 되돌린다
+			}
+			since, err := changedSinceTx(tx, e, d.Before)
+			if err != nil {
+				return err
+			}
+			if since {
+				later, err := laterLinesTx(tx, e.ID, d.Before.ID)
+				if err != nil {
+					return err
+				}
+				return &RevertConflict{Change: e.ID, Memory: d.Before.ID, Now: d.Before.Version, Later: later}
+			}
+			cs.displaced = append(cs.displaced, d.Before.ID)
+		}
+		return nil
+	}
 	for _, snap := range sorted {
 		if unchangedBy(e, snap) {
 			continue // 그 변경이 쓰지 않은 기억(대체의 대신하는 쪽 같은 것): 되돌릴 것이 없다
@@ -1081,22 +1123,8 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		if err != nil {
 			return nil, err
 		}
-		for _, d := range displaced {
-			if slices.Contains(written, d.Before.ID) {
-				continue // 그 줄의 기억끼리 자리를 되돌린다
-			}
-			since, err := changedSinceTx(tx, e, d.Before)
-			if err != nil {
-				return nil, err
-			}
-			if since {
-				later, err := laterLinesTx(tx, e.ID, d.Before.ID)
-				if err != nil {
-					return nil, err
-				}
-				return nil, &RevertConflict{Change: e.ID, Memory: d.Before.ID, Now: d.Before.Version, Later: later}
-			}
-			cs.displaced = append(cs.displaced, d.Before.ID)
+		if err := displaces(displaced); err != nil {
+			return nil, err
 		}
 		if snap.Pinned && snap.State == StateCurrent && left[m.ID] == 0 {
 			if got, err := getTx(tx, m.ID); err == nil && !got.Pinned {
@@ -1110,8 +1138,26 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		return nil, err
 	}
 	changed = append(changed, moved...)
-	if err := undoSourcesTx(tx, cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: s.Guarded}}, e.Before); err != nil {
+	if err := putSourcesBackTx(tx, cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: s.Guarded}}, e.Before, took); err != nil {
 		return nil, err
+	}
+	// 이 줄이 쓰지 않은 기억도 출처가 바뀌면 자리를 얻거나 놓는다.
+	for _, id := range cs.sourceOwners() {
+		if left[id] > 0 {
+			continue // 세션 되돌리기가 이 기억을 또 쓴다
+		}
+		if moves, err := outOfStepTx(tx, id); err != nil {
+			return nil, err
+		} else if !moves {
+			continue
+		}
+		displaced, err := settleSeatTx(tx, id, now)
+		if err == nil {
+			err = displaces(displaced)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := undoLinksTx(tx, e, why, now); err != nil {
 		return nil, err
@@ -1260,31 +1306,48 @@ func revertsOfTx(tx *sql.Tx, id, undoing string) (int, error) {
 	return n, err
 }
 
-// undoSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts
-// back the ones b took off. c is the undo being written.
+// takeSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts back those b
+// took off that are in no pair. It comes before the undo writes the memories, and putSourcesBackTx after: which one of a pair
+// comes back depends on what the memory says then. took gives for each source b attached the place in cs.sourcesGone of what
+// was taken off for it.
 //
 // 앱의 글이 되었거나 앱이 되살린 기억에서는 붙인 출처 대신 등급을 낮춘 사본이 서 있을 수 있다(lowerWordsTx). 둘은 한 출처의 두
 // 모습이다. 그래서 떼는 것은 둘 가운데 서 있는 쪽이고, 도로 붙이는 것은 지금 글에 맞는 쪽이다. 하나를 다른 하나로 바꾼 줄을 되돌릴 때,
 // 그 줄이 세운 것을 그 사이에 누가 거두었으면 도로 붙이지 않는다: 거둔 출처가 다른 변경을 되돌린다고 살아나면 안 된다.
-func undoSourcesTx(tx *sql.Tx, cs *changeSet, c Change, b LedgerBefore) error {
-	took := map[string]int{} // b가 붙인 출처 → 그 몫으로 뗀 것의 cs.sourcesGone 자리
+func takeSourcesTx(tx *sql.Tx, cs *changeSet, b LedgerBefore) (took map[string]int, err error) {
+	took = map[string]int{}
 	for _, id := range b.SourceIDs {
 		g, ok, err := standingTx(tx, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
 			continue
 		}
 		if g.Version, err = cs.versionBeforeTx(tx, g.MemoryID); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := tx.Exec(`DELETE FROM sources WHERE id=?`, g.ID); err != nil {
-			return err
+			return nil, err
 		}
 		took[id] = len(cs.sourcesGone)
 		cs.sourcesGone = append(cs.sourcesGone, g)
 	}
+	for _, g := range b.SourcesGone {
+		if pairs, err := loweredPairsTx(tx, g.ID); err != nil {
+			return nil, err
+		} else if len(pairs) > 0 {
+			continue
+		}
+		if err := cs.putBackTx(tx, g); err != nil {
+			return nil, err
+		}
+	}
+	return took, nil
+}
+
+// putSourcesBackTx puts back the sources b took off that are still missing after takeSourcesTx. c is the undo being written.
+func putSourcesBackTx(tx *sql.Tx, cs *changeSet, c Change, b LedgerBefore, took map[string]int) error {
 	for _, g := range b.SourcesGone {
 		m, err := getTx(tx, g.MemoryID)
 		if err != nil {
@@ -1305,21 +1368,39 @@ func undoSourcesTx(tx *sql.Tx, cs *changeSet, c Change, b LedgerBefore) error {
 		} else if g, err = cs.unloweredTx(tx, c, g, pairs, m); err != nil {
 			return err
 		}
-		rechecked := 0
-		if g.Rechecked {
-			rechecked = 1
-		}
-		res, err := tx.Exec(`INSERT OR IGNORE INTO sources(id,memory_id,kind,ref,excerpt,hash,at,trust,rechecked) VALUES(?,?,?,?,?,?,?,?,?)`,
-			g.ID, g.MemoryID, g.Kind, g.Ref, g.Excerpt, g.Hash, g.At, g.Trust, rechecked)
-		if err != nil {
+		if err := cs.putBackTx(tx, g); err != nil {
 			return err
-		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			noteSource(tx, g.ID, g.MemoryID)
-			cs.back[g.ID] = g
 		}
 	}
 	return nil
+}
+
+// putBackTx attaches the source g, which was taken off, to its memory again, unless it is there or the memory is gone.
+func (cs *changeSet) putBackTx(tx *sql.Tx, g GoneSource) error {
+	if _, err := getTx(tx, g.MemoryID); missing(err) {
+		return nil
+	}
+	attached, err := reattachTx(tx, g)
+	if attached {
+		noteSource(tx, g.ID, g.MemoryID)
+		cs.back[g.ID] = g
+	}
+	return err
+}
+
+// reattachTx writes the source g as it was, and says whether it was not there.
+func reattachTx(tx *sql.Tx, g GoneSource) (bool, error) {
+	rechecked := 0
+	if g.Rechecked {
+		rechecked = 1
+	}
+	res, err := tx.Exec(`INSERT OR IGNORE INTO sources(id,memory_id,kind,ref,excerpt,hash,at,trust,rechecked) VALUES(?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.MemoryID, g.Kind, g.Ref, g.Excerpt, g.Hash, g.At, g.Trust, rechecked)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // unloweredTx is what comes back to m for source g: the user's own that g is a copy of (pairs), when m says again what it

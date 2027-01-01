@@ -94,21 +94,26 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 		w: lateWrite{who: who, action: "revert", reason: "되돌림 " + p.about[0].ID}}
 	first := Change{Kind: ChangeRevert, Basis: strings.TrimSpace(j.w.reason + "\n" + ClipRunes(MaskSecrets(reason), 300))}
 	var plan map[string]*taken
-	lines := append(slices.Clone(set), LedgerEntry{})[:max(1, len(set))]
-	for i, e := range lines {
+	var lines []*besideUndo
+	for _, e := range append(slices.Clone(set), LedgerEntry{})[:max(1, len(set))] {
+		lines = append(lines, &besideUndo{e: e, cs: newChangeSet()})
+	}
+	for i, u := range lines {
+		e := u.e
 		if err := func() error {
-			j.cs, j.kept = beginChange(tx), nil
+			j.cs, j.kept = u.cs, nil
+			j.cs.collect(tx)
 			defer j.cs.close(tx)
 			if i == 0 {
 				var err error
-				if plan, err = j.takeBackTx(p.read); err != nil {
+				if plan, err = j.takeBackTx(p.read, lines); err != nil {
 					return err
 				}
 			}
 			c := first
 			if e.ID != "" {
 				c = undoChange(e, reason)
-				if err := j.undoBesideTx(e, plan); err != nil {
+				if err := j.undoBesideTx(u); err != nil {
 					return err
 				}
 			}
@@ -160,28 +165,82 @@ func (j *judging) reviewBeforeTx(t *taken, next Memory) (int64, error) {
 	return undoneReviewTx(j.tx, *newest, t.now, next)
 }
 
-// undoBesideTx undoes what line e did beside the values of its memories, which plan has written: the review dates it moved, its
-// sources (but for taken.keepsSources), its links and its activity row.
-func (j *judging) undoBesideTx(e LedgerEntry, plan map[string]*taken) error {
+// besideUndo is what the undo of line e does beside the values of its memories, collected in cs. Its sources go first
+// (takeSourcesTx), before any memory is written: their trust says which topic seat and core place a memory can have.
+type besideUndo struct {
+	e    LedgerEntry
+	cs   *changeSet
+	b    LedgerBefore   // what the line did to sources, without those a memory keeps (taken.keepsSources)
+	took map[string]int // takeSourcesTx
+}
+
+// takeSourcesTx takes off the sources the line attached, and puts back those it took off, but for the memories of plan that
+// keep them.
+func (u *besideUndo) takeSourcesTx(tx *sql.Tx, plan map[string]*taken) error {
+	keeps := func(id string) bool { return plan[id] != nil && plan[id].keepsSources(u.e) }
+	u.b = u.e.Before
+	u.b.SourceIDs, u.b.SourcesGone = nil, nil
+	for _, id := range u.e.Before.SourceIDs {
+		if g, ok, err := standingTx(tx, id); err != nil {
+			return err
+		} else if ok && !keeps(g.MemoryID) {
+			u.b.SourceIDs = append(u.b.SourceIDs, id)
+		}
+	}
+	for _, g := range u.e.Before.SourcesGone {
+		if !keeps(g.MemoryID) {
+			u.b.SourcesGone = append(u.b.SourcesGone, g)
+		}
+	}
+	u.cs.collect(tx)
+	var err error
+	u.took, err = takeSourcesTx(tx, u.cs, u.b)
+	return err
+}
+
+// keepSourcesTx undoes takeSourcesTx for memory id, whose text lost: it keeps the sources as the line left them.
+func (u *besideUndo) keepSourcesTx(tx *sql.Tx, id string) error {
+	took := map[string]int{}
+	var gone []GoneSource
+	var ids []string
+	for i, g := range u.cs.sourcesGone {
+		if g.MemoryID != id {
+			for src, at := range u.took {
+				if at == i {
+					took[src] = len(gone)
+					ids = append(ids, src)
+				}
+			}
+			gone = append(gone, g)
+		} else if _, err := reattachTx(tx, g); err != nil {
+			return err
+		}
+	}
+	var attached []string
+	for _, src := range u.cs.sources {
+		if u.cs.owners[src] != id {
+			attached = append(attached, src)
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM sources WHERE id=?`, src); err != nil {
+			return err
+		}
+		delete(u.cs.owners, src)
+		delete(u.cs.back, src)
+	}
+	u.cs.sourcesGone, u.cs.sources, u.took, u.b.SourceIDs = gone, attached, took, ids
+	u.b.SourcesGone = slices.DeleteFunc(u.b.SourcesGone, func(g GoneSource) bool { return g.MemoryID == id })
+	return nil
+}
+
+// undoBesideTx does the rest of u, once the memories are written: the review dates the line moved, the sources that depend on
+// what the memories say now, its links and its activity row.
+func (j *judging) undoBesideTx(u *besideUndo) error {
+	e := u.e
 	if _, err := undoMovesTx(j.tx, j.cs, e); err != nil {
 		return err
 	}
-	keeps := func(id string) bool { return plan[id] != nil && plan[id].keepsSources(e) }
-	b := e.Before
-	b.SourceIDs, b.SourcesGone = nil, nil
-	for _, id := range e.Before.SourceIDs {
-		if g, ok, err := standingTx(j.tx, id); err != nil {
-			return err
-		} else if ok && !keeps(g.MemoryID) {
-			b.SourceIDs = append(b.SourceIDs, id)
-		}
-	}
-	for _, g := range e.Before.SourcesGone {
-		if !keeps(g.MemoryID) {
-			b.SourcesGone = append(b.SourcesGone, g)
-		}
-	}
-	if err := undoSourcesTx(j.tx, j.cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: j.s.Guarded}}, b); err != nil {
+	if err := putSourcesBackTx(j.tx, j.cs, Change{Kind: ChangeRevert, RevertOf: e.ID, Before: LedgerBefore{App: j.s.Guarded}}, u.b, u.took); err != nil {
 		return err
 	}
 	for _, id := range lineMemories(e) {
