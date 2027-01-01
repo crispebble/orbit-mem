@@ -134,7 +134,7 @@ func TestRevert_이어_고친_둘을_되돌리고_다시_되돌리면_표시도_
 	revert(one)
 	shows("첫째도 되돌림")
 	revert(last)
-	shows("첫째가 되돌려진 채 둘째가 돌아옴")
+	shows("첫째가 되돌려진 채 둘째가 돌아옴", secondText)
 }
 
 // 첫째를 먼저 되돌려 두었으면 그 글은 거둔 것이다. 둘째를 되돌려도 다시 알리지 않는다.
@@ -535,5 +535,79 @@ func TestRevert_남이_고른_글은_그것을_세운_되돌리기를_다시_되
 				}
 			})
 		}
+	}
+}
+
+// 밀린 고침 하나를 되돌리면 그 글은 거둔 것이고, 그 되돌리기를 되돌리면 다시 밀린 글이다. offline은 끊긴 채 쓴 되돌리기의 수고, 나머지는
+// 앱이 되돌린다.
+func TestRevert_밀린_고침_하나도_다시_되돌리면_표시가_돌아온다(t *testing.T) {
+	for name, k := range map[string]struct {
+		theirsLast bool
+		offline    int
+	}{
+		"앱의 되돌리기":            {false, 0},
+		"늦은 되돌리기 하나":         {false, 1},
+		"늦은 되돌리기 둘":          {false, 2},
+		"남의 글이 나중에 옴, 늦은 하나": {true, 1},
+		"남의 글이 나중에 옴, 늦은 둘":  {true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 2)
+			mine, theirs := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText)), theirEdit(w)
+			line := mine.late.Op
+			var late []*offlineWrite
+			for i := range k.offline {
+				late = append(late, w.pcs[0].writes(h12+time.Duration(i)*time.Minute, "", []string{oldID}, reverting(line)))
+				line = late[i].late.Op
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			ops := []*offlineWrite{theirs, mine}
+			if k.theirsLast {
+				slices.Reverse(ops)
+			}
+			w.mustSend(ops[0])
+			w.mustSend(ops[1])
+			for i := range 5 { // i번 되돌린 뒤
+				if i > 0 && i <= len(late) {
+					w.mustSend(late[i-1])
+				} else if i > 0 {
+					r, err := s.Revert(line, ai)
+					must(t, err)
+					line = r.ChangeID
+				}
+				var want []string
+				if i%2 == 0 {
+					want = []string{oldID + ": " + firstText + " < 바탕"}
+				}
+				bodyIs(oldID, theirText)(t, s)
+				if got := lostTexts(t, s); !slices.Equal(got, want) {
+					t.Errorf("%d번 되돌린 뒤 표시 %q, 바라는 것 %q", i, got, want)
+				}
+			}
+			soundStore(t, s)
+		})
+	}
+}
+
+// 둘째를 되돌린 사이에 사람이 남의 글을 맞다고 한 것은 그때 보이던 첫째 글을 두고 한 말이다. 다시 되돌린 둘째 글은 그 뒤에 돌아왔다.
+func TestRevert_그_사이에_남의_글을_확인해도_다시_되돌린_글은_보인다(t *testing.T) {
+	w, _, two := lostPair(t, bodyEdit(oldID, secondText), theirEdit)
+	s := w.server
+	r, err := s.Revert(two, ai)
+	must(t, err)
+	s.Guarded = true
+	_, _, err = s.ReviewedWith(oldID, 0, ai)
+	s.Guarded = false
+	must(t, err)
+	if got := lostTexts(t, s); len(got) != 0 {
+		t.Fatalf("확인한 뒤 표시 %q", got)
+	}
+	_, err = s.Revert(r.ChangeID, ai)
+	must(t, err)
+	bodyIs(oldID, theirText)(t, s)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + secondText + " < 바탕"}) {
+		t.Errorf("표시 %q", got)
 	}
 }

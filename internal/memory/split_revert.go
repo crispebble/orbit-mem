@@ -222,7 +222,7 @@ func (m splitMark) settledTx(tx *sql.Tx) (bool, error) {
 // one it said, or brought back, is the one that lost.
 func redoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 	from, err := beforeSplitsTx(tx, e, `resolved_at=0`)
-	if err != nil || len(from) == 0 && e.RevertOf == "" {
+	if err != nil {
 		return err
 	}
 	for _, m := range from {

@@ -255,12 +255,16 @@ func TestRevert_갈라진_쓰기의_줄을_되돌리면_그_쓰기가_단_표시
 				t.Error("밀린 글이 이력에 없다")
 			}
 			soundStore(t, s)
-			// 되돌리기를 되돌려도 닫힌 표시는 다시 열리지 않는다
+			// 되돌리기를 되돌리면 진 글은 다시 밀린 글이다. 이긴 글이 다시 서는 것은 지금 글을 보고 바꾼 것이라 표시가 없다
 			if _, err := s.Revert(r.ChangeID, ai); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := s.SplitCount(); err != nil || n != 0 {
-				t.Errorf("다시 열린 표시 %d %v", n, err)
+			var want []string
+			if name == "진 쪽" {
+				want = []string{oldID + ": A의 글 < 바탕"}
+			}
+			if got := lostTexts(t, s); !slices.Equal(got, want) {
+				t.Errorf("다시 되돌린 뒤 표시 %q, 바라는 것 %q", got, want)
 			}
 		})
 	}
