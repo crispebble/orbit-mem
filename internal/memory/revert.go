@@ -754,8 +754,8 @@ type RevertConflict struct {
 	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
 	// their own since: what it says is theirs too.
 	Confirmed bool `json:"confirmed,omitempty"`
-	// Rest are the other changes of the session to revert, newest first, that can be reverted one by one in this order while
-	// Memory stays. Only with Confirmed, and empty for the revert of one change.
+	// Rest are the changes of the session, newest first, that Revert undoes one after the other in this order as things stand
+	// now: each was tried (Store.undoable). Only with Confirmed, and empty for the revert of one change.
 	Rest []string `json:"rest,omitempty"`
 }
 
@@ -881,6 +881,12 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return nothing
 		}
 		if err := sessionRefusal(p, f); err != nil {
+			if c, ok := errors.AsType[*RevertConflict](err); ok && c.Confirmed {
+				if c.Rest, err = s.undoable(tx, p.set, who, reason); err != nil {
+					return err
+				}
+				return c
+			}
 			return err
 		}
 		left = map[string]int{}
@@ -2462,27 +2468,54 @@ func sessionRefusal(p undoPlan, f revertFacts) error {
 		}
 		for _, id := range writtenMemories(e) {
 			if f.Steps[e.ID][id] == stepRefuse {
-				c := f.conflict(e, id, f.outside(p.read, e, id))
-				if c.Confirmed {
-					c.Rest = f.undoable(p.set)
-				}
-				return c
+				return f.conflict(e, id, f.outside(p.read, e, id))
 			}
 		}
 	}
 	return nil
 }
 
-// undoable are the lines of set nothing refuses to undo, in its order.
-func (f revertFacts) undoable(set []LedgerEntry) []string {
-	var out []string
-	for _, e := range set {
-		refused := slices.ContainsFunc(writtenMemories(e), func(id string) bool { return f.Steps[e.ID][id] == stepRefuse })
-		if !refused && sessionLineRefusal(e, f) == nil {
-			out = append(out, e.ID)
+// undoable are the lines of set that Revert undoes one after the other, in the order of set. It undoes them in tx, passing by
+// each that is refused, and leaves nothing of it there.
+//
+// 세션의 줄이 모두 되돌려진다고 보고 고르면, 남는 줄이 뒤에 바꾼 기억의 앞 줄까지 든다. 무엇이 남는지는 되돌려 봐야 안다.
+func (s *Store) undoable(tx *sql.Tx, set []LedgerEntry, who Who, reason string) (out []string, err error) {
+	if l := s.late(tx); l != nil {
+		if !l.First {
+			return nil, nil // 다른 컴퓨터가 되돌린 것을 적는 길이다: 거절은 읽을 사람이 없고, 줄마다 따로 적는다
 		}
 	}
-	return out
+	if _, err := tx.Exec(`SAVEPOINT rest`); err != nil {
+		return nil, err
+	}
+	for _, e := range set {
+		if e.Before.File != nil {
+			continue // 파일은 되돌려 볼 수 없다
+		}
+		if l := s.late(tx); l != nil {
+			l.run = newLateRun(tx)
+			l.linePerRevert() // 줄 여럿이 op 하나의 id를 나눠 쓰지 못한다
+		}
+		if _, err := tx.Exec(`SAVEPOINT one`); err != nil {
+			return nil, err
+		}
+		only := []LedgerEntry{e}
+		if err := s.undoPlannedTx(tx, undoPlan{read: only, set: only, about: only}, who, reason, new(RevertResult)); err == nil {
+			out = append(out, e.ID)
+		} else if Fault(err) != nil {
+			return nil, err
+		} else if _, err := tx.Exec(`ROLLBACK TO one`); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`RELEASE one`); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`ROLLBACK TO rest`); err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(`RELEASE rest`)
+	return out, err
 }
 
 // VersionRestore is what a restore did.

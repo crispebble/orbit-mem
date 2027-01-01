@@ -3,6 +3,9 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -445,5 +448,131 @@ func TestLate_가리키는_것이_없는_근거의_다시_저장도_먼저_한_�
 		if stays := len(currentValues(t, s)) == 1; stays == undone {
 			t.Errorf("되돌림=%v: 남았는지 %v", undone, stays)
 		}
+	}
+}
+
+// restWorks는 세션 a의 되돌리기를 남의 확인으로 거절한 글이 댄 줄이, 댄 차례대로 모두 되돌려지는지 본다. 거절이 아니면 false다.
+func restWorks(t *testing.T, s *Store, clock *clock) (refused bool, rest []string) {
+	t.Helper()
+	before := dumpOf(t, s, lateTables...)
+	var conflict, offline *RevertConflict
+	if err := revertingSession("s-a")(s); !errors.As(err, &conflict) || !conflict.Confirmed {
+		return false, nil
+	}
+	s.Late = &Late{Op: setUpOp, First: true} // 끊긴 컴퓨터가 제 사본에 쓸 때도 같은 줄을 안내한다
+	err := revertingSession("s-a")(s)
+	s.Late = nil
+	if !errors.As(err, &offline) || !slices.Equal(offline.Rest, conflict.Rest) {
+		t.Errorf("끊긴 컴퓨터의 거절 %v, 바라는 줄 %q", err, conflict.Rest)
+	}
+	sameDump(t, before, dumpOf(t, s, lateTables...))
+	for i, id := range conflict.Rest {
+		clock.t = clock.t.Add(time.Minute)
+		if err := reverting(id)(s); err != nil {
+			t.Fatalf("안내한 %d번째 줄 %s을 되돌리지 못했다: %v", i+1, id, err)
+		}
+	}
+	return true, conflict.Rest
+}
+
+// 남는 줄이 뒤에 바꾼 기억은, 그 줄이 남아 있는 한 앞의 줄을 되돌릴 수 없다: 그런 줄을 안내하지 않는다.
+func TestRevertSession_거절이_안내하는_줄은_차례대로_모두_되돌려진다(t *testing.T) {
+	s, clock := newTestStore(t)
+	port := fact("포트 번호", "7070", "포트")
+	next := func(run func(*Store) error) string {
+		clock.t = clock.t.Add(time.Minute)
+		return changeBy(t, s, run)
+	}
+	seedMemory(t, s, aID, fact("배포 포트", "8080", "포트"))
+	tagged := next(editIn("s-a", UpdateInput{ID: aID, Tags: &[]string{"배포"}}))
+	apart := next(saidBy("s-a", fact("재시도", "세 번", "")))
+	next(saidBy("s-a", port))
+	var made string
+	for id := range currentValues(t, s) {
+		if getNow(t, s, id).Body == "7070" {
+			made = id
+		}
+	}
+	stateIs(aID, StateSuperseded, made)(t, s)
+	next(editIn("s-a", UpdateInput{ID: made, Body: textOf("7071")}))
+	port.Body = "7071"
+	next(saidBy("s-b", port))
+
+	clock.t = clock.t.Add(time.Minute)
+	refused, rest := restWorks(t, s, clock)
+	if !refused || !slices.Equal(rest, []string{apart}) {
+		t.Errorf("거절 %v, 안내한 줄 %q, 바라는 것 %q(태그 줄은 %s)", refused, rest, []string{apart}, tagged)
+	}
+	bodyIs(made, "7071")(t, s)
+}
+
+// 두 세션이 몇 안 되는 기억과 자리를 아무렇게나 저장하고 고치고 되돌려도, 거절이 안내하는 줄은 모두 되돌려진다.
+func TestRevertSession_무엇을_섞어도_안내한_줄은_되돌려진다(t *testing.T) {
+	refused, named := 0, 0
+	for seed := range int64(150) {
+		t.Run(fmt.Sprintf("씨앗 %d", seed+1), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(seed + 1))
+			s, clock := newTestStore(t)
+			seedMemory(t, s, aID, fact("기억 0", "글 0", "자리 0"))
+			seedMemory(t, s, bID, fact("기억 1", "글 1", "자리 1"))
+			for range 10 {
+				clock.t = clock.t.Add(time.Minute)
+				who := []string{"s-a", "s-a", "s-b"}[rng.Intn(3)]
+				mems, err := s.List()
+				must(t, err)
+				m := mems[rng.Intn(len(mems))]
+				// 거절된 걸음은 없는 셈이다
+				switch rng.Intn(9) {
+				case 0, 1:
+					_ = saidBy(who, fact(fmt.Sprintf("기억 %d", rng.Intn(3)), fmt.Sprintf("글 %d", rng.Intn(4)), fmt.Sprintf("자리 %d", rng.Intn(2))))(s)
+				case 2, 3: // 지금 글을 그대로 다시 말한다
+					_ = saidBy(who, fact(m.Title, m.Body, m.Topic))(s)
+				case 4:
+					_ = editIn(who, UpdateInput{ID: m.ID, Body: textOf(fmt.Sprintf("글 %d", rng.Intn(4)))})(s)
+				case 5:
+					_ = editIn(who, UpdateInput{ID: m.ID, Tags: &[]string{fmt.Sprintf("태그%d", rng.Intn(3))}})(s)
+				case 6:
+					_ = editIn(who, UpdateInput{ID: m.ID, Topic: textOf(fmt.Sprintf("자리 %d", rng.Intn(3)))})(s)
+				case 7:
+					gone := StateRemoved
+					_ = editIn(who, UpdateInput{ID: m.ID, State: &gone, Action: "remove"})(s)
+				case 8:
+					lines, err := s.Ledger(LedgerFilter{})
+					must(t, err)
+					if len(lines) > 0 {
+						_, _ = s.Revert(lines[rng.Intn(len(lines))].ID, Who{Actor: ActorAI, Session: who})
+					}
+				}
+			}
+			clock.t = clock.t.Add(time.Minute)
+			if no, rest := restWorks(t, s, clock); no {
+				refused, named = refused+1, named+len(rest)
+			}
+			soundStore(t, s)
+		})
+	}
+	if refused < 10 || named < 10 {
+		t.Errorf("거절 %d번에 안내한 줄 %d개뿐이다", refused, named)
+	}
+}
+
+// 거절이 안내할 줄은 되돌려 보고 고른다. 파일을 바꾼 줄은 되돌려 보지 않는다: 파일은 DB와 함께 돌아오지 않는다.
+func TestRevertSession_거절은_파일을_바꾼_줄을_되돌려_보지_않는다(t *testing.T) {
+	s, clock := newTestStore(t)
+	s.LocalFiles = true
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	must(t, os.WriteFile(path, []byte("새\n"), 0o600))
+	must(t, insertLedgerTx(s.DB(), LedgerEntry{ID: "l-file", At: s.nowMs(), ProposalKind: ProposalApplyFile, TargetKind: TargetInstruction,
+		Targets: []string{path}, Session: "s-a", Before: LedgerBefore{File: &FileBefore{Path: path, Content: "옛\n", AfterHash: hashBytes([]byte("새\n"))}}}))
+	for _, session := range []string{"s-a", "s-b"} {
+		clock.t = clock.t.Add(time.Minute)
+		must(t, saidBy(session, fact("배포 포트", "7070", "포트"))(s))
+	}
+	var conflict *RevertConflict
+	if err := revertingSession("s-a")(s); !errors.As(err, &conflict) || len(conflict.Rest) != 0 {
+		t.Errorf("되돌리기 %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "새\n" {
+		t.Errorf("파일이 바뀌었다: %q %v", got, err)
 	}
 }
