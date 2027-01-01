@@ -24,7 +24,8 @@ func reopened(t *testing.T, s *Store, unsynced bool) *OpenedOnce {
 	return o
 }
 
-// 이어 읽은 것만으로 잰 때가 원장을 모두 읽어 잰 때와 같다. 해 보고 무른 쓰기는 앞의 쓰기가 아니다.
+// 이어 읽은 것만으로 잰 때가 원장을 모두 읽어 잰 때와 같다. 해 보고 무른 쓰기는 앞의 쓰기가 아니다. 연결을 바꾸면 처음부터 다시 읽으니, 한
+// 연결을 잇달아 묻는 사이에 쓴다.
 func TestOpenedOnce_이어_읽은_원장으로_잰_때가_모두_읽은_것과_같다(t *testing.T) {
 	s, c := newTestStore(t)
 	o := reopened(t, s, true)
@@ -35,7 +36,7 @@ func TestOpenedOnce_이어_읽은_원장으로_잰_때가_모두_읽은_것과_�
 		t.Helper()
 		st := o.Store()
 		defer st.Close()
-		st.Now = func() time.Time { return c.t.Add(time.Duration(n) * time.Minute) }
+		st.Now = func() time.Time { return c.t.Add(time.Duration(n*7%30) * time.Minute) } // 뒤에 적힌 줄이 더 이른 때일 수 있다
 		in := lateSave(fmt.Sprint("사실 ", n%3), fmt.Sprint("글 ", n), "")
 		in.Who.Connection = who
 		m, _, err := st.SaveWith(in)
@@ -44,30 +45,32 @@ func TestOpenedOnce_이어_읽은_원장으로_잰_때가_모두_읽은_것과_�
 		}
 		ids = append(ids, m.ID)
 	}
-	same := func(n int) {
+	same := func(n int, who string) {
 		t.Helper()
 		for _, id := range append([]string{"m-000000000000"}, ids...) {
-			for _, who := range []string{"dev:a", "dev:b"} {
-				l := &Late{Op: lateOp, Memory: id, Made: c.t.UnixMilli()}
-				st := o.Store()
-				st.Now = func() time.Time { return c.t.Add(time.Hour) }
-				got, gerr := o.LateAt(st, who, sent, l)
-				want, werr := st.LateAt(who, sent, l)
-				if err := errors.Join(gerr, werr, st.Close()); err != nil || got != want {
-					t.Fatalf("%d째 뒤 %s %s: %d, 원하는 것 %d %v", n, who, id, got, want, err)
-				}
+			l := &Late{Op: lateOp, Memory: id, Made: c.t.UnixMilli()}
+			st := o.Store()
+			st.Now = func() time.Time { return c.t.Add(time.Hour) }
+			got, gerr := o.LateAt(st, who, sent, l)
+			want, werr := st.LateAt(who, sent, l)
+			if err := errors.Join(gerr, werr, st.Close()); err != nil || got != want {
+				t.Fatalf("%d째 뒤 %s %s: %d, 원하는 것 %d %v", n, who, id, got, want, err)
 			}
 		}
 	}
-	for n := range 8 {
-		same(n)
-		if err := o.Try(func() error { write(40+n, "dev:a"); return nil }); err != nil {
-			t.Fatal(err)
+	n := 0
+	for _, who := range []string{"dev:a", "dev:b", "dev:a"} {
+		for range 6 {
+			same(n, who)
+			if err := o.Try(func() error { write(40+n, who); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			ids = ids[:len(ids)-1]
+			write(n, []string{"dev:a", "dev:b"}[n%2])
+			n++
 		}
-		ids = ids[:len(ids)-1]
-		write(n, []string{"dev:a", "dev:b"}[n%2])
+		same(n, who)
 	}
-	same(8)
 }
 
 func TestStore_여러_op를_한_번에_물어도_하나씩_물은_것과_같다(t *testing.T) {
