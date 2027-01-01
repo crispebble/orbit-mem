@@ -246,3 +246,157 @@ func TestRevert_셋을_이어_고친_뒤에도_서_있던_글만_밀린_글이�
 		})
 	}
 }
+
+// 되돌리기를 다시 되돌리면 쓴 쪽이 바꾼 것은 없다. 첫 되돌리기가 세우려던 글은 밀린 글이 아니다. 남의 글이 어느 차례로 오든, 둘째
+// 되돌리기가 늦게 오든 앱이 하든 같다. 둘째도 되돌리면 첫째가 세우려던 글이 다시 밀린 글이다.
+func TestRevert_되돌리기를_다시_되돌리면_그것이_세우려던_글의_표시도_닫힌다(t *testing.T) {
+	for at := range 4 {
+		for _, app := range []bool{false, true} {
+			for _, tag := range []bool{false, true} {
+				if app && (at > 0 || tag) { // 앱의 되돌리기는 그 뒤에 바뀐 기억이면 거절한다
+					continue
+				}
+				t.Run(fmt.Sprintf("남의 글의 차례=%d 앱=%v 태그=%v", at, app, tag), func(t *testing.T) {
+					s, c := newTestStore(t)
+					seedMemory(t, s, oldID, fact("포트", "8080", ""))
+					c.t = c.t.Add(time.Minute)
+					change := changeBy(t, s, bodyEdit(oldID, "9090"))
+					w := goOffline(t, s, c, 2)
+					undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+					again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
+					more := w.pcs[0].writes(h13, "", []string{oldID}, reverting(again.late.Op))
+					theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
+					c.t = c.t.Add(24 * time.Hour)
+					theirsAt := func(i int) {
+						if i == at {
+							w.mustSend(theirs)
+						} else if tag && i < 3 {
+							doing(t, s, tagEdit(oldID, fmt.Sprintf("태그 %d", i)))
+						}
+					}
+					theirsAt(0)
+					w.mustSend(undo)
+					theirsAt(1)
+					line := again.late.Op
+					if app {
+						line = changeBy(t, s, reverting(undo.late.Op))
+					} else {
+						w.mustSend(again)
+					}
+					theirsAt(2)
+					if at <= 2 {
+						bodyIs(oldID, "7070")(t, s)
+						if got := lostTexts(t, s); len(got) != 0 {
+							t.Fatalf("다시 되돌린 뒤 표시 %q", got)
+						}
+					}
+					if app {
+						doing(t, s, reverting(line))
+					} else {
+						w.mustSend(more)
+					}
+					theirsAt(3)
+					soundStore(t, s)
+					if at == 0 {
+						bodyIs(oldID, "7070")(t, s)
+						if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
+							t.Errorf("둘째도 되돌린 뒤 표시 %q", got)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// 되돌리기가 세운 글을 남이 다시 말한 뒤에 밀렸으면 그 글은 남의 것이기도 하다. 쓴 쪽이 알던 글인지 적지 않은 옛 줄도 가릴 수 없다.
+// 둘 다 그 되돌리기를 되돌려도 표시가 남는다.
+func TestRevert_되돌리기를_다시_되돌려도_남이_다시_말한_글의_표시는_남는다(t *testing.T) {
+	for _, c0 := range []struct {
+		name              string
+		again, old, first bool
+		markRemains       bool
+	}{
+		{name: "아무도 다시 말하지 않음"},
+		{name: "쓴 컴퓨터에서 처음 도는 되돌리기", first: true},
+		{name: "남이 다시 저장함", again: true, markRemains: true},
+		{name: "적지 않은 옛 줄", old: true, markRemains: true},
+	} {
+		t.Run(c0.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("포트", "8080", ""))
+			c.t = c.t.Add(time.Minute)
+			change := changeBy(t, s, bodyEdit(oldID, "9090"))
+			w := goOffline(t, s, c, 3)
+			undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+			redo := w.pcs[0].writes(h13, "", []string{oldID}, reverting(undo.late.Op))
+			theirs := w.pcs[1].writes(h12, "", []string{oldID}, bodyEdit(oldID, "7070"))
+			c.t = c.t.Add(24 * time.Hour)
+			if c0.first {
+				if err := asLate(s, &Late{Op: undo.late.Op, First: true}, w.left.Add(h10), s.Now(), reverting(change)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w.mustSend(undo)
+			}
+			if c0.again {
+				w.pcs[2].receive()
+				w.mustSend(w.pcs[2].writes(h11, "", []string{oldID}, saveBy(fact("포트", "8080", ""))))
+			}
+			if c0.old {
+				if _, err := s.db.Exec(`UPDATE ledger SET notes=json_remove(notes,'$.stood') WHERE notes LIKE '%"stood"%'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.mustSend(theirs)
+			bodyIs(oldID, "7070")(t, s)
+			if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
+				t.Fatalf("남의 글 뒤 표시 %q", got)
+			}
+			w.mustSend(redo)
+			bodyIs(oldID, "7070")(t, s)
+			if got := lostTexts(t, s); (len(got) == 1) != c0.markRemains {
+				t.Errorf("다시 되돌린 뒤 표시 %q", got)
+			}
+		})
+	}
+}
+
+// 글을 바꾸지 않은 되돌리기의 원장 줄은 세운 글을 말하지 않는다.
+func TestRevert_글을_바꾼_되돌리기만_세운_글의_기억을_적는다(t *testing.T) {
+	for _, late := range []bool{false, true} { // 늦은 되돌리기는 그새 바뀐 기억에 온다
+		for _, text := range []bool{false, true} {
+			t.Run(fmt.Sprintf("늦음=%v 글=%v", late, text), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("포트", "8080", ""))
+				c.t = c.t.Add(time.Minute)
+				edit := tagEdit(oldID, "태그")
+				if text {
+					edit = bodyEdit(oldID, "9090")
+				}
+				change := changeBy(t, s, edit)
+				w := goOffline(t, s, c, 1)
+				undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
+				line := undo.late.Op
+				c.t = c.t.Add(24 * time.Hour)
+				if late {
+					doing(t, s, tagEdit(oldID, "남의 태그"))
+					w.mustSend(undo)
+				} else {
+					line = changeBy(t, s, reverting(change))
+				}
+				e, err := s.LedgerEntry(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want []string
+				if text {
+					want = []string{oldID}
+				}
+				if got := e.noteIDs(NoteStood); !slices.Equal(got, want) {
+					t.Errorf("적은 기억 %q, 바라는 것 %q", got, want)
+				}
+			})
+		}
+	}
+}

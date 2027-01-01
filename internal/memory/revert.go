@@ -986,6 +986,11 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 		}
 		res.File = e.Before.File.Path
 	}
+	stood, err := s.stoodTx(tx, cs)
+	if err != nil {
+		return err
+	}
+	c.noteStood(stood)
 	id, err := s.finishChangeTx(tx, cs, c, who)
 	if err != nil {
 		return err

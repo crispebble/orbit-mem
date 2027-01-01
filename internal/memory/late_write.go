@@ -109,6 +109,7 @@ type judging struct {
 	knowing []string // 이 쓰기가 알고 대체한 기억
 	// continued는 이 쓰기가 이어 써서 닫은 표시다(NoteContinued).
 	continued []string
+	stood     []string      // 이 되돌리기가 세우려는 글이 쓴 쪽의 것인 기억(NoteStood)
 	undone    []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
 	nothing   bool
 }
@@ -148,6 +149,7 @@ func (j *judging) finishTx(c Change) error {
 		}
 		c.Notes[NoteContinued] = j.continued
 	}
+	c.noteStood(j.stood)
 	run.dropped = j.nothing && j.cs.empty()
 	var err error
 	if j.out.change, err = j.s.finishChangeTx(j.tx, j.cs, c, j.w.who); err != nil {

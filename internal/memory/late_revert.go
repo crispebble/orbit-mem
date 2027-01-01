@@ -101,7 +101,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	for i, u := range lines {
 		e := u.e
 		if err := func() error {
-			j.cs, j.kept = u.cs, nil
+			j.cs, j.kept, j.stood = u.cs, nil, nil
 			j.cs.collect(tx)
 			defer j.cs.close(tx)
 			if i == 0 {

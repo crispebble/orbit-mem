@@ -11,11 +11,55 @@ import (
 // 쓰기를 되돌리면 쓴 쪽에서 서 있는 글은 이어 쓴 글이라, 밀린 글도 그것이다: 닫았던 표시를 도로 연다. 그 되돌리기를 다시 되돌리면
 // 거꾸로 한다.
 //
+// 되돌리기도 글을 세운다. 그것을 되돌리면 쓴 쪽이 바꾼 것은 없으니, 그 글이 밀려 남은 표시를 닫는다. 쓴 쪽이 알던 글일 때만이다
+// (NoteStood): 여기서 세운 것이 쓴 쪽이 본 적 없는 남의 글이면 그 표시가 그 글을 알리는 하나뿐인 길이다.
+//
 // 도로 여는 것은 그 쓰기가 닫은 것뿐이다. 그 뒤에 사람이나 정리가 닫았거나, 글이 다시 섰거나, 그 글을 쓴 줄도 되돌려졌으면 그대로 둔다.
 
 // NoteContinued is the notes key of a ledger line of a late write that went on from texts that had lost: the ids of the marks it
 // closed for that (continueSplitsTx). To revert the line opens them again.
 const NoteContinued = "continued"
+
+// NoteStood is the notes key of the ledger line of a revert: the ids of the memories it gave a text back, or tried to, that its
+// writer had there too. To revert the line takes that text back, and closes the marks of it. A memory is not named when the text
+// it got back here is one the writer never saw: that is someone else's, and its marks stay. So they do with a line from before
+// the key.
+const NoteStood = "stood"
+
+// noteStood names ids in the notes of c (NoteStood).
+func (c *Change) noteStood(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	if c.Notes == nil {
+		c.Notes = map[string]any{}
+	}
+	c.Notes[NoteStood] = uniq(ids)
+}
+
+// stoodThere says whether memory id had text on the writer's side once the write was made. One that is no late write, or whose
+// writer saw what is here, had what it left.
+func (l *Late) stoodThere(id string, text Content) bool {
+	if l == nil || l.First {
+		return true
+	}
+	mine, ok := l.Mine[id]
+	return ok && SameText(mine, text)
+}
+
+// stoodTx gives the memories whose text the revert collected in cs changed to one its writer had.
+func (s *Store) stoodTx(tx *sql.Tx, cs *changeSet) (ids []string, err error) {
+	for _, id := range cs.order {
+		m, err := getTx(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if text := ContentOf(m); !SameText(text, ContentOf(cs.before[id])) && s.late(tx).stoodThere(id, text) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
 
 // turnSplitsTx has the marks follow the undo of line e, written already: e is undone by it, the line e undid is in effect again,
 // the one that undid is undone again, and so on.
@@ -107,10 +151,10 @@ func (m splitMark) settledTx(tx *sql.Tx) (bool, error) {
 }
 
 // redoneSplitsTx undoes undoneSplitsTx for line e, in effect again: the texts from before it are gone on from once more, and the
-// one it said is the one that lost.
+// one it said, or brought back, is the one that lost.
 func redoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 	from, err := beforeSplitsTx(tx, e, `resolved_at=0`)
-	if err != nil || len(from) == 0 {
+	if err != nil || len(from) == 0 && e.RevertOf == "" {
 		return err
 	}
 	for _, m := range from {
@@ -144,24 +188,44 @@ func beforeSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error)
 	return out, err
 }
 
-// saidSplitsTx are the marks where cond holds whose losing text line e said.
+// saidSplitsTx are the marks where cond holds whose losing text line e said, or brought back for its writer (broughtTx).
 func saidSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error) {
-	if e.RevertOf != "" {
-		return nil, nil
-	}
 	marks, _, err := readableSplitsTx(tx, `kind=? AND `+cond, FlagSplit)
 	if err != nil {
 		return nil, err
 	}
 	var out []splitMark
 	for _, m := range marks {
-		if said, err := saidTx(tx, e, m.holder(), m.Lost); err != nil {
+		var is bool
+		if e.RevertOf != "" {
+			is, err = m.broughtTx(tx, e)
+		} else {
+			is, err = saidTx(tx, e, m.holder(), m.Lost)
+		}
+		if err != nil {
 			return nil, err
-		} else if said {
+		} else if is {
 			out = append(out, m)
 		}
 	}
 	return out, nil
+}
+
+// broughtTx says whether the losing text of m is one the revert e brought back, its writer having it too (NoteStood), and nobody
+// said it again before it lost: then it is theirs as well.
+func (m splitMark) broughtTx(tx *sql.Tx, e LedgerEntry) (bool, error) {
+	if !slices.Contains(e.noteIDs(NoteStood), m.holder()) {
+		return false, nil
+	}
+	if brought, err := leftTextTx(tx, e, m.holder(), m.Lost); err != nil || !brought {
+		return false, err
+	}
+	by, err := lineThatLeftTx(tx, m.ID)
+	if err != nil || by == "" {
+		return false, err
+	}
+	again, err := groundedSinceTx(tx, e, by, m.holder(), nil)
+	return err == nil && len(again) == 0, err
 }
 
 // reopenSplitTx opens the closed mark m, whose losing text is lost, again, beside the memory that stands in the place of the one

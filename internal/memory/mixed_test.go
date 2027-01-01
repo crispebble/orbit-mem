@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -590,8 +591,9 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		if op != nil && m.Resolution == splitReverted && !strings.HasSuffix(op.what, "되돌리기") {
 			w.wrong("%s(%s)가 표시 %s를 되돌린 것으로 닫았다", op.what, op.late.Op, m.ID)
 		}
-		// 되돌리기가 닫는 것은 되돌린 줄이 쓴 글의 표시와, 다시 현재값이 된 글의 표시다.
-		if op != nil && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(op.late.Undone, m.holder, m.lost) {
+		// 되돌리기가 닫는 것은 되돌린 줄이 쓴 글의 표시와, 다시 현재값이 된 글의 표시다. 되돌린 줄이 되돌리기면 쓴 쪽이 세운 글의 것이다.
+		if op != nil && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(op.late.Undone, m.holder, m.lost) &&
+			!w.stoodUp(op.late.Undone, m.holder, m.lost) {
 			w.wrong("%s(%s)가 다시 서지 못한 남의 글 %q(%s)의 표시 %s를 닫았다", op.what, op.late.Op, m.lost, m.holder, m.ID)
 		}
 		if op != nil && (m.Resolution == splitEdited || m.Resolution == splitReviewed) && !slices.Contains(op.late.Splits, m.ID) {
@@ -639,6 +641,29 @@ func revertsOfLine(s *Store, id string) (int, error) {
 	}
 	defer tx.Rollback()
 	return revertsOfTx(tx, id, "")
+}
+
+// stoodUp은 lines를 되돌려 없던 일이 된 되돌리기 가운데, 쓴 컴퓨터에서 기억 id에 본문 body를 세운 것이 있는지다. 되돌리기의 되돌리기를
+// 되돌리면 맨 앞의 되돌리기도 없던 일이 된다.
+func (w *mixed) stoodUp(lines []string, id, body string) bool {
+	for _, line := range lines {
+		for undone := true; line != ""; undone = !undone {
+			e, err := w.server.LedgerEntry(line)
+			if err != nil {
+				break
+			}
+			by, _ := e.Notes["op"].(string)
+			for _, pc := range w.pcs {
+				for _, op := range pc.sent {
+					if mine, ok := op.late.Mine[id]; undone && e.RevertOf != "" && ok && mine.Body == body && op.late.Op == cmp.Or(by, e.ID) {
+						return true
+					}
+				}
+			}
+			line = e.RevertOf
+		}
+	}
+	return false
 }
 
 // said는 원장의 lines 가운데 기억 id에 본문 body를 쓴 줄이 있는지다. 되돌리기는 다른 줄의 글을 돌려놓을 뿐이다.
