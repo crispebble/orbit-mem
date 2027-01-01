@@ -732,7 +732,13 @@ type RevertConflict struct {
 	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
 	// their own since: what it says is theirs too.
 	Confirmed bool `json:"confirmed,omitempty"`
+	// Rest are the other changes of the session to revert, newest first, that can be reverted one by one in this order while
+	// Memory stays. Only with Confirmed, and empty for the revert of one change.
+	Rest []string `json:"rest,omitempty"`
 }
+
+// restNamed is how many of RevertConflict.Rest its message names: once those are reverted, the next refusal names the others.
+const restNamed = 20
 
 func (c *RevertConflict) Error() string {
 	later := strings.Join(c.Later, ", ")
@@ -743,7 +749,12 @@ func (c *RevertConflict) Error() string {
 		later = "-"
 	}
 	if c.Confirmed {
-		return i18n.Errorf("memory.err.revert_confirmed", ErrMemoryChanged, c.Memory, c.Change, later).Error()
+		// 「다시 바뀌었습니다」(ErrMemoryChanged)를 앞에 붙이지 않는다: 근거만 늘었고 글은 그대로다.
+		msg := i18n.T("memory.err.revert_confirmed", c.Memory, c.Change, later)
+		if len(c.Rest) > 0 {
+			msg += i18n.T("memory.err.revert_confirmed_rest", strings.Join(c.Rest[:min(len(c.Rest), restNamed)], ", "))
+		}
+		return msg
 	}
 	return i18n.Errorf("memory.err.revert_conflict", ErrMemoryChanged, c.Change, c.Memory, c.Now, c.Target, later).Error()
 }
@@ -2399,11 +2410,27 @@ func sessionRefusal(p undoPlan, f revertFacts) error {
 		}
 		for _, id := range writtenMemories(e) {
 			if f.Steps[e.ID][id] == stepRefuse {
-				return f.conflict(e, id, f.outside(p.read, e, id))
+				c := f.conflict(e, id, f.outside(p.read, e, id))
+				if c.Confirmed {
+					c.Rest = f.undoable(p.set)
+				}
+				return c
 			}
 		}
 	}
 	return nil
+}
+
+// undoable are the lines of set nothing refuses to undo, in its order.
+func (f revertFacts) undoable(set []LedgerEntry) []string {
+	var out []string
+	for _, e := range set {
+		refused := slices.ContainsFunc(writtenMemories(e), func(id string) bool { return f.Steps[e.ID][id] == stepRefuse })
+		if !refused && sessionLineRefusal(e, f) == nil {
+			out = append(out, e.ID)
+		}
+	}
+	return out
 }
 
 // VersionRestore is what a restore did.
