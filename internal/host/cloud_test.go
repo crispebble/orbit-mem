@@ -180,7 +180,7 @@ func TestCloud_사본을_읽지_못하면_옮긴_핵심이_든_묶음을_그대�
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := local.MoveOut([]string{a.ID}, 1<<62); err != nil {
+	if _, err := local.MoveOut([]string{a.ID}, 1<<62); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.Wait()
@@ -226,7 +226,7 @@ func TestCloud_묶음을_다시_만든_뒤에도_자기_저장은_새_기억이_
 						t.Fatal(err)
 					}
 				}
-				if _, _, err := local.MoveOut([]string{mine.ID}, 1<<62); err != nil {
+				if _, err := local.MoveOut([]string{mine.ID}, 1<<62); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
@@ -245,7 +246,7 @@ func TestCloudPush_비밀값이_든_칸을_말하고_값은_보이지_않는다(
 			}
 		}
 	}
-	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "a topic or a source cannot be changed") {
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "a topic, a source or where it applies cannot be changed") {
 		t.Errorf("%s", out)
 	}
 }
@@ -297,7 +298,7 @@ func TestCloudStatus_서버가_받지_않아_남은_기억을_계속_옮기라�
 		t.Errorf("올린 뒤 %+v", got)
 	}
 	out := runOK(t, "", "cloud", "status")
-	for _, why := range []string{"a memory with this title", "permanently deleted in the cloud", "this memory with other words"} {
+	for _, why := range []string{"a memory with this title", "permanently deleted in the cloud", "this memory with other contents"} {
 		if !strings.Contains(out, why) {
 			t.Errorf("까닭 %q가 없다: %s", why, out)
 		}
@@ -333,6 +334,19 @@ func TestCloudStatus_서버가_받지_않아_남은_기억을_계속_옮기라�
 	if got := counts(); got.Unpushed != 2 || got.Unpushable != 0 {
 		t.Errorf("새 연결에서 %+v", got)
 	}
+}
+
+// midway runs fn once, when the first memories of a push have left the device and the server has not taken them yet.
+func (c *testCloud) midway(t *testing.T, fn func()) {
+	t.Helper()
+	serve := c.http.Config.Handler
+	var once sync.Once
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathImport {
+			once.Do(fn)
+		}
+		serve.ServeHTTP(w, r)
+	})
 }
 
 // badWrite makes the server fail at the write of every line that says words, until the returned func.
@@ -506,12 +520,8 @@ func TestCloudPush_옮기는_사이에_바뀐_기억은_바뀐_채로_이_기기
 		id[name] = mustSave(t, tl, fact(name+" 이야기", "user")).Memory.ID
 	}
 	runOK(t, "", "cloud", "add", "--personal")
-	serve, changed := c.http.Config.Handler, false
-	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serve.ServeHTTP(w, r)
-		if r.URL.Path != cloudapi.PathImport || changed {
-			return
-		}
+	changed := false
+	c.midway(t, func() {
 		changed = true
 		person := memory.Who{Actor: memory.ActorUser}
 		if _, err := local.Update(memory.UpdateInput{ID: id["본문"], Body: new("그사이 고친 글"), Who: person}); err != nil {
@@ -550,6 +560,96 @@ func TestCloudPush_옮기는_사이에_바뀐_기억은_바뀐_채로_이_기기
 	kept("다시 옮긴 뒤")
 }
 
+// 글과 버전이 같아도 서버에 없는 것이 있을 수 있다. 핵심은 서버가 들인 뒤에 고정해 서버의 것이 더 나중에 바뀐 것이 되고, 같은 글의 다시 저장은
+// 버전을 올리지 않는다.
+func TestCloudPush_옮기는_사이에_바뀐_것은_시각이나_버전으로_드러나지_않아도_남는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	core, said := fact("핵심 이야기", "user"), fact("다시 들은 이야기", "user")
+	core.Pin = true
+	pinned, heard := mustSave(t, tl, core).Memory.ID, mustSave(t, tl, said).Memory.ID
+	folder := mustSave(t, tl, fact("이 폴더의 이야기", "product:?")).Memory.ID // 서버에서는 적용 대상의 이름이 다르다
+	runOK(t, "", "cloud", "add", "--all")
+	c.midway(t, func() {
+		for _, id := range []string{pinned, folder} {
+			if _, err := local.Update(memory.UpdateInput{ID: id, Tags: &[]string{"그사이"}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+				t.Error(err)
+			}
+		}
+		if out, err := local.Save(memory.SaveInput{Kind: said.Kind, Title: said.Title, Body: said.Body, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "그사이 한 말"}}); err != nil || out.ID != heard {
+			t.Errorf("다른 기억이 됐다: %+v %v", out, err)
+		}
+	})
+	for _, want := range []string{cloud.PushChanged, cloud.PushDiffers} {
+		if got := pushed(t); len(got.Moved) != 0 || got.Stayed[pinned] != want || got.Stayed[heard] != want || got.Stayed[folder] != want {
+			t.Errorf("%s: %+v", want, got)
+		}
+	}
+	if m, err := local.Get(pinned); err != nil || !slices.Equal(m.Tags, []string{"그사이"}) {
+		t.Errorf("태그 %q %v", m.Tags, err)
+	}
+	if m, err := local.Get(heard); err != nil || len(m.Sources) != 1 || m.Sources[0].Excerpt != "그사이 한 말" {
+		t.Errorf("출처 %+v %v", m.Sources, err)
+	}
+	// 그사이 바뀐 것을 서버의 것과 같게 되돌리면 옮긴다
+	for _, id := range []string{pinned, folder} {
+		if _, err := local.Update(memory.UpdateInput{ID: id, Tags: &[]string{}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pushed(t); len(got.Moved) != 2 || got.Stayed[heard] != cloud.PushDiffers {
+		t.Errorf("되돌린 뒤 %+v", got)
+	}
+}
+
+// 서버에서 가져온 기억은 들인 때가 서버의 것보다 나중이다. 이 기기에서 바꾸지 않았으면 그것만으로 남기지 않는다.
+func TestCloudPush_연결을_끊으며_가져온_기억은_다시_연결하면_모두_옮긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	core := fact("핵심 이야기", "user")
+	core.Pin = true
+	mustSave(t, tl, core)
+	mustSave(t, tl, fact("보통 이야기", "user"))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); len(got.Moved) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if left := local.Meta("moving"); left != "" {
+		t.Errorf("옮긴 뒤에도 표시가 남았다: %s", left)
+	}
+	runOK(t, "", "disconnect", "--keep")
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); len(got.Moved) != 2 || len(got.Stayed) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 지웠다고 여긴 글이 서버에 남는 것을 말하지 않으면, 지울 길을 모른다.
+func TestCloudPush_옮기는_사이에_영구_삭제한_기억이_서버에_남았다고_말한다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	id := mustSave(t, tl, fact("지울 이야기", "user")).Memory.ID
+	runOK(t, "", "cloud", "add", "--personal")
+	c.midway(t, func() {
+		if _, err := local.Forget(memory.ForgetInput{IDs: []string{id}, Who: memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI}}); err != nil {
+			t.Error(err)
+		}
+	})
+	if out := runOK(t, "", "cloud", "push", "--yes"); !strings.Contains(out, "orbit-mem forget "+id) {
+		t.Errorf("%s", out)
+	}
+	runOK(t, "", "forget", id, "--yes")
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer there.Close()
+	if there.Exists(id) {
+		t.Error("안내대로 해도 서버에 남았다")
+	}
+}
+
 // 한쪽만 옮겨진 연결은 이을 곳이 없어 없어진다: 말없이 없애지 않는다.
 func TestCloudPush_한쪽만_옮겨_없어진_연결을_말한다(t *testing.T) {
 	connectedHome(t)
@@ -568,6 +668,27 @@ func TestCloudPush_한쪽만_옮겨_없어진_연결을_말한다(t *testing.T) 
 	runOK(t, "", "cloud", "add", "--personal")
 	out := runOK(t, "", "cloud", "push", "--yes")
 	if !strings.Contains(out, "Links made: 1") || !strings.Contains(out, "1 links are gone") {
+		t.Errorf("%s", out)
+	}
+}
+
+// 남은 쪽의 기억이 서버에도 있으면 서버가 연결을 만든다.
+func TestCloudPush_서버가_만든_연결은_없어졌다고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	goes, stays := mustSave(t, tl, fact("옮길 사실", "user")).Memory.ID, mustSave(t, tl, fact("남을 사실", "user")).Memory.ID
+	person := memory.Who{Actor: memory.ActorUser}
+	if _, _, err := local.Link(memory.LinkInput{From: goes, To: stays, Kind: memory.LinkRelated, Origin: memory.LinkOriginUser, Who: person}); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	c.midway(t, func() {
+		if _, err := local.Update(memory.UpdateInput{ID: stays, Body: new("그사이 고친 글"), Who: person}); err != nil {
+			t.Error(err)
+		}
+	})
+	out := runOK(t, "", "cloud", "push", "--yes")
+	if !strings.Contains(out, "Links made: 1") || strings.Contains(out, "links are gone") {
 		t.Errorf("%s", out)
 	}
 }

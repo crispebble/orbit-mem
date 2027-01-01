@@ -40,7 +40,7 @@ const maxImportBytes = 512 << 10
 // PushSecret and the others are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
 const (
 	PushSecret  = "secret"  // 비밀값이나 막힌 글이 들었다: 보내지 않았다
-	PushDiffers = "differs" // 같은 id의 다른 글이 이미 클라우드에 있다
+	PushDiffers = "differs" // 같은 id의 기억이 다른 내용으로 이미 클라우드에 있다
 	PushMissing = "missing" // 보냈는데 받은 사본에 없다
 	PushWaits   = "waits"   // 아직 보내지 못한 쓰기와 겹친다(PushBehind): 보내지 않았다
 	PushChanged = "changed" // 옮기는 사이에 이 기기에서 바뀌었다: 클라우드에는 바뀌기 전의 것이 있다
@@ -53,6 +53,7 @@ type Pushed struct {
 	Unpinned []string          `json:"unpinned,omitempty"` // 상시 핵심에 자리가 없던 것
 	Linked   int               `json:"linked"`
 	Unlinked int               `json:"unlinked,omitempty"` // 한쪽만 옮겨져 없어진 연결
+	Erased   []string          `json:"erased,omitempty"`   // 옮기는 사이에 이 기기에서 영구 삭제한 것: 클라우드에는 있다
 }
 
 // ToPush are the memories of s the choice takes, whole. Those put away stay on the device. read is where the ledger of s stood
@@ -124,6 +125,20 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 		batch, size = cloudapi.ImportIn{}, 0
 		return nil
 	}
+	// 앞서 보내다 그친 것이 그 뒤로 바뀌었는지는 이 기기만 안다: 보내기 전에 적는다.
+	var ids []string
+	for _, m := range list {
+		if Clean(m) {
+			ids = append(ids, m.ID)
+		}
+	}
+	changed, err := s.ChangedSinceMoving()
+	if err != nil {
+		return out, err
+	}
+	if err := s.MarkMoving(ids, read); err != nil {
+		return out, err
+	}
 	var links []cloudapi.ImportLink
 	seen := map[string]bool{}
 	for _, m := range list {
@@ -166,6 +181,7 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 		return out, err
 	}
 	defer got.Close()
+	linked := map[string]bool{} // 클라우드의 연결: 두 기억의 id
 	for _, m := range list {
 		if out.Stayed[m.ID] != "" {
 			continue
@@ -176,35 +192,45 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 			out.Stayed[m.ID] = PushMissing
 		case err != nil:
 			return out, err
-		case there.Title != m.Title || there.Body != m.Body,
-			m.UpdatedAt > there.UpdatedAt: // 앞서 옮기다 남은 것이고(PushChanged) 그 뒤로 이 기기에서만 바뀌었다: 들인 기억은 보낸 때를 지닌다
+		case there.Title != m.Title || there.Body != m.Body || changed[m.ID] && !memory.Holds(there, asThere(m, a.Device)):
 			out.Stayed[m.ID] = PushDiffers
 		default:
 			out.Moved = append(out.Moved, m.ID)
+			for _, l := range there.Links {
+				linked[pairOf(m.ID, l.MemoryID)] = true
+			}
 		}
 	}
-	moved, changed, err := s.MoveOut(out.Moved, read)
+	gone, err := s.MoveOut(out.Moved, read)
 	if err != nil {
 		return out, err
 	}
-	out.Moved = append([]string{}, moved...)
-	for _, id := range changed {
+	out.Moved, out.Erased = append([]string{}, gone.Moved...), gone.Forgotten
+	for _, id := range gone.Changed {
 		out.Stayed[id] = PushChanged
 	}
-	out.Unlinked = cutLinks(list, out.Moved)
+	out.Unlinked = cutLinks(list, out.Moved, linked)
 	_ = d.keepStayed(all, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
 	return out, nil
 }
 
-// cutLinks is how many links of list have one end among moved and the other not: what MoveOut deletes and the server does not make.
-func cutLinks(list []memory.Memory, moved []string) int {
+// asThere is m with the names the server has for where it applies.
+func asThere(m memory.Memory, device string) memory.Memory {
+	m.Scope, m.Project = place.ToDevice(m.Scope, m.Project, device)
+	return m
+}
+
+func pairOf(a, b string) string { return min(a, b) + " " + max(a, b) }
+
+// cutLinks is how many links of list MoveOut deleted with one end, moved, while the server (linked) has none for them.
+func cutLinks(list []memory.Memory, moved []string, linked map[string]bool) int {
 	went, cut := map[string]bool{}, map[string]bool{}
 	for _, id := range moved {
 		went[id] = true
 	}
 	for _, m := range list {
 		for _, l := range m.Links {
-			if went[m.ID] != went[l.MemoryID] {
+			if went[m.ID] != went[l.MemoryID] && !linked[pairOf(m.ID, l.MemoryID)] {
 				cut[l.ID] = true
 			}
 		}

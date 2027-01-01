@@ -921,6 +921,9 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 			fmt.Fprintln(a.stdout, stayedLine(m, why))
 		}
 	}
+	if len(got.Erased) > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.erased", len(got.Erased), strings.Join(got.Erased, " ")))
+	}
 	if got.Unlinked > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.unlinked", got.Unlinked, copied))
 	}

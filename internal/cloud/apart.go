@@ -6,7 +6,6 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/place"
 )
 
 // ErrPushBehind is a push that cannot tell its memories apart from the writes that wait: nothing was moved.
@@ -63,8 +62,7 @@ func (d Dir) PushBehind(list []memory.Memory) (map[string]bool, error) {
 
 // placesThere are the keys of the places m takes on the server once the connection device has moved it.
 func placesThere(salt string, m memory.Memory, device string) []string {
-	m.Scope, m.Project = place.ToDevice(m.Scope, m.Project, device) // 서버의 이름이다. 줄은 사본과 같은 이름으로 적혀 있다
-	p := placesOf(salt, m, m.Topic != "")
+	p := placesOf(salt, asThere(m, device), m.Topic != "") // 줄은 사본과 같은 이름으로 적혀 있다
 	if p.core != "" {
 		p.keys = append(p.keys, p.core)
 	}

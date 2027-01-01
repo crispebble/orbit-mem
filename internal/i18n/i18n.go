@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -146,6 +147,12 @@ func (e *Error) Error() string { return lookup(e.Key) }
 
 // Err is a fixed error with the message of key.
 func Err(key string) error { return &Error{Key: key} }
+
+// Says tells whether text is the message of err, which Err made, in any language: text was written by a process of another one.
+func Says(text string, err error) bool {
+	e, ok := err.(*Error)
+	return ok && slices.ContainsFunc(Langs, func(l Lang) bool { return text == lookupIn(l, e.Key) })
+}
 
 var verbRe = regexp.MustCompile(`%%|%[-+# 0]*(\d+|\*)?(\.(\d+|\*))?[a-zA-Z]`)
 

@@ -671,10 +671,10 @@ func gaveUp(why error) error {
 
 // gaveUpFor is gaveUp for a caller who waits. 그 줄은 지워진다: 다시 보내라고 하면, 남지 않은 것을 남았다고 여긴다.
 func gaveUpFor(why error) error {
-	switch why.Error() { // 목록에서 읽은 까닭은 글뿐이다
-	case ErrLineCut.Error():
+	switch text := why.Error(); { // 목록에서 읽은 까닭은 글뿐이고, 그 글은 거절을 적은 프로세스의 언어다
+	case i18n.Says(text, ErrLineCut):
 		return ErrCutShort
-	case ErrLineTooLarge.Error():
+	case i18n.Says(text, ErrLineTooLarge):
 		return ErrFrontLimit
 	}
 	return why
