@@ -533,7 +533,7 @@ func TestCloudNote_보낸_뒤에_못_한_일은_종류마다_한_줄로_한_번_
 	w.Close()
 	note, told := cloudNote()
 	told(note)
-	for _, want := range []string{"could not be put into the core 「남겨 둔 기억」", "changed in one place and put away in another", "just say so 「남겨 둔 기억」", "confirmed again elsewhere and is kept 「남겨 둔 기억」"} {
+	for _, want := range []string{"could not be put into the core 「남겨 둔 기억」", "changed or undone in one place and put away in another", "just say so 「남겨 둔 기억」", "confirmed again elsewhere and is kept 「남겨 둔 기억」"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("%q 없음: %q", want, note)
 		}

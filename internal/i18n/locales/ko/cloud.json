@@ -188,7 +188,7 @@
   "cli.cloud.note.waiting": "orbit-mem 클라우드: 서버에 보내지 못한 저장 %d건(가장 오래된 것 %s)",
   "cli.cloud.note.dropped": "orbit-mem 클라우드: 완전히 지운 기억에 대한 저장 %d건은 버렸습니다",
   "cli.cloud.note.core_full": "orbit-mem 클라우드: 핵심에 올리지 못했습니다 %s",
-  "cli.cloud.note.kept_removed": "orbit-mem 클라우드: 한 곳에서는 고치고 다른 곳에서는 치운 기억이라 치운 채로 두었습니다. 고친 글은 이력에 있고, 되살리고 싶으면 말씀만 하시면 됩니다 %s",
+  "cli.cloud.note.kept_removed": "orbit-mem 클라우드: 한 곳에서는 고치거나 되돌리고 다른 곳에서는 치운 기억이라 치운 채로 두었습니다. 글은 이력에 남아 있고, 되살리고 싶으면 말씀만 하시면 됩니다 %s",
   "cli.cloud.note.kept_said": "orbit-mem 클라우드: 되돌리지 못했습니다. 다른 곳에서 다시 확인한 기억이라 남겨 두었습니다 %s",
   "cli.cloud.sent": "보낸 저장 %d건%s",
   "cli.cloud.unsent_kept": "이 연결에 남아 있는 것: %s. 이 기기에 남기고 끊으려면 orbit-mem disconnect --keep, 버리고 끊으려면 orbit-mem disconnect --drop --unsent",

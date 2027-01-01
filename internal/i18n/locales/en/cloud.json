@@ -188,7 +188,7 @@
   "cli.cloud.note.waiting": "orbit-mem cloud: %d saves not sent to the server (the oldest from %s)",
   "cli.cloud.note.dropped": "orbit-mem cloud: %d saves about memories deleted for good were thrown away",
   "cli.cloud.note.core_full": "orbit-mem cloud: could not be put into the core %s",
-  "cli.cloud.note.kept_removed": "orbit-mem cloud: changed in one place and put away in another, so it stays put away. The changed text is in its history; to bring it back, just say so %s",
+  "cli.cloud.note.kept_removed": "orbit-mem cloud: changed or undone in one place and put away in another, so it stays put away. The text is in its history; to bring it back, just say so %s",
   "cli.cloud.note.kept_said": "orbit-mem cloud: could not be undone; the memory was confirmed again elsewhere and is kept %s",
   "cli.cloud.sent": "Sent %d%s",
   "cli.cloud.unsent_kept": "Left on this connection: %s. To keep them on this computer and disconnect, run orbit-mem disconnect --keep; to throw them away, orbit-mem disconnect --drop --unsent",
