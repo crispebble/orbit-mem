@@ -1578,7 +1578,13 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		}
 		m.Title = t
 	}
-	if in.Body != nil {
+	if in.Body != nil && *in.Body != m.Body {
+		// 쓴 컴퓨터가 이미 받아들여 결과를 싣고 온 글은 길어도 적는다: 거절하면 쓴 사람이 성공으로 들은 글을 잃는다.
+		if l := s.late(tx); l == nil || l.Mine == nil {
+			if err := checkBodySize(*in.Body); err != nil {
+				return m, nil, err
+			}
+		}
 		m.Body = *in.Body
 	}
 	if in.Tags != nil {
