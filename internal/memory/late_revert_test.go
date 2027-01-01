@@ -102,10 +102,9 @@ func TestLate_갈라진_되살리기는_어느_차례로_와도_같다(t *testin
 			lost: []string{oldID + ": B의 글 < 둘째 글"}, want: bodyIs(oldID, "처음 글")},
 		{name: "남의 고침보다 먼저", setup: edited, writes: two(h10, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
 			lost: []string{oldID + ": 처음 글 < 둘째 글"}, want: bodyIs(oldID, "B의 글")},
-		// 되살리기가 먼저 오면 B의 글이 남는다: B는 되살린 글을 보고 고쳤고, 서버의 글은 B가 본 것과 같아 남이 고친 것이 아니다(Judge).
+		// 되살리기가 먼저 오면 서버의 글은 B가 본 것과 같지만, A가 B보다 나중에 그 글을 골랐다(Standing.ChosenAt).
 		{name: "글이 그대로인 버전을 나중에", setup: retagged, writes: two(h12, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
-			loose: "한쪽만 글을 고쳤으면 때를 견주지 않는다", ends: map[int][]string{0: {oldID + ": B의 글 < 글"}, 1: nil}, texts: []string{"B의 글", "글"},
-			want: tagsAre(oldID, "처음")},
+			lost: []string{oldID + ": B의 글 < 글"}, want: all(bodyIs(oldID, "글"), tagsAre(oldID, "처음"))},
 		{name: "글이 그대로인 버전을 먼저", setup: retagged, writes: two(h10, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
 			want: all(bodyIs(oldID, "B의 글"), tagsAre(oldID, "처음"))},
 		{name: "남이 치운 뒤", setup: edited, writes: two(h12, restoring(oldID, 2), h11, removal(oldID)),

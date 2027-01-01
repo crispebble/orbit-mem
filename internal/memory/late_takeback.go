@@ -426,9 +426,9 @@ func (t *taken) moves() bool {
 	return stateBundle(t.base) != stateBundle(t.mine) || placeBundle(t.base) != placeBundle(t.mine)
 }
 
-// putAwayTx is the state bundle the undo writes on t, which it puts away: replaced by the memory that stands, at the end of
-// the replacements the undo itself leaves, or removed when none does. One that is put away here already, in another way than
-// the lines undone left it, stays so.
+// putAwayTx is the state bundle the undo writes on t, which it puts away: replaced by the memory at the end of the replacements,
+// those the undo itself leaves and those made here, though that one may have been removed since, or removed when there is none.
+// One that is put away here already, in another way than the lines undone left it, stays so.
 func (j *judging) putAwayTx(t *taken, plan map[string]*taken) (base, mine stateValues, err error) {
 	base, mine = stateBundle(t.base), stateBundle(t.mine)
 	if now := stateBundle(ContentOf(t.now)); now.state != StateCurrent && now != base {
@@ -445,7 +445,7 @@ func (j *judging) putAwayTx(t *taken, plan map[string]*taken) (base, mine stateV
 	if err == nil {
 		m, err = heirTx(j.tx, m)
 	}
-	if missing(err) || err == nil && (m.State != StateCurrent || m.ID == t.now.ID) {
+	if missing(err) || err == nil && m.ID == t.now.ID {
 		return base, stateValues{state: StateRemoved}, nil
 	}
 	return base, stateValues{StateSuperseded, m.ID}, err
@@ -498,12 +498,17 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken, lines []*beside
 	}
 	if v.Revives {
 		if where = t.behind; where == "" {
-			if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
+			if where, err = j.newerHolderTx(next, times); err != nil {
 				return err
 			}
 		}
-		if where != "" || stateBundle(base) == stateBundle(mine) { // 되돌리기는 그 줄이 치운 것일 때만 되살린다
+		if stateBundle(base) == stateBundle(mine) { // 되돌리기는 그 줄이 치운 것일 때만 되살린다
 			next, lost = next.leftAway(now), true
+		} else if where != "" {
+			if next, err = j.behindHolderTx(next.leftAway(now), where); err != nil {
+				return err
+			}
+			lost = true
 		}
 	}
 	if lost && where == "" && next.State != StateCurrent {

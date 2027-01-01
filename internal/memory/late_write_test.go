@@ -1249,7 +1249,7 @@ func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남�
 		{name: "남이 대체함", theirs: []func(*Store) error{replacing(fact("새 기억", "새 글", "주제"), oldID)}, lost: []string{bID + ": 바탕 < 바탕"},
 			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
 		{name: "남이 치우고 그 주제에 새로 저장함", theirs: []func(*Store) error{removal(oldID), saveBy(fact("새 기억", "새 글", "주제"))}, lost: []string{bID + ": 바탕 < 바탕"},
-			want: all(stateIs(oldID, StateRemoved, ""), bodyIs(bID, "새 글"))},
+			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
 	} {
 		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)

@@ -45,17 +45,21 @@ func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res
 			return refusal
 		}
 	}
-	if said, err := l.removesSaidSince(s.nowMs()); err != nil {
+	if said, err := l.outdatesSaidSince(s.nowMs()); err != nil {
 		return err
 	} else if !said {
 		if _, err := tx.Exec(`SAVEPOINT undo`); err != nil {
 			return err
 		}
-		if err := s.undoPlannedTx(tx, p, who, reason, res); err == nil {
-			// 되돌리기의 되돌리기는 쓴 쪽이 본 적 없는 글을 덮을 수 있다.
-			return s.markLinesTx(tx, 0)
-		} else if mayPass(err) {
+		if err := s.undoPlannedTx(tx, p, who, reason, res); err != nil && mayPass(err) {
 			return err
+		} else if err == nil {
+			if out, err := l.outseated(); err != nil {
+				return err
+			} else if !out {
+				// 되돌리기의 되돌리기는 쓴 쪽이 본 적 없는 글을 덮을 수 있다.
+				return s.markLinesTx(tx, 0)
+			}
 		}
 		if _, err := tx.Exec(`ROLLBACK TO undo`); err != nil {
 			return err
@@ -63,6 +67,22 @@ func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res
 		l.run = newLateRun(tx)
 	}
 	return s.undoAsEditsTx(tx, p, who, reason, res)
+}
+
+// outseated says whether a memory the revert made current again on its writer's side came back here only to lose its topic seat to
+// another one: that is told only when the undo is written beside what stands here (undoAsEditsTx).
+func (l *Late) outseated() (bool, error) {
+	for id, mine := range l.Mine {
+		if mine.State != StateCurrent || l.Seen[id].State == StateCurrent {
+			continue
+		}
+		if m, err := getTx(l.run.tx, id); err != nil && !missing(err) {
+			return false, err
+		} else if err == nil && m.State == StateSuperseded {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // changedNothingTx says whether change is a write applied here that left no line, as there was nothing left for it to change, and
@@ -91,7 +111,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 		l.linePerRevert()
 	}
 	j := &judging{s: s, tx: tx, l: l, now: s.nowMs(), undone: p.about,
-		w: lateWrite{who: who, action: "revert", reason: "되돌림 " + p.about[0].ID}}
+		w: lateWrite{who: who, action: actionUndo, reason: "되돌림 " + p.about[0].ID}}
 	first := Change{Kind: ChangeRevert, Basis: strings.TrimSpace(j.w.reason + "\n" + ClipRunes(MaskSecrets(reason), 300))}
 	var plan map[string]*taken
 	var lines []*besideUndo

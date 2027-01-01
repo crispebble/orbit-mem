@@ -856,10 +856,10 @@ func (w *mixed) stand() mixedStand {
 
 // undone은 되돌리기 op가 서버에서 한 일을 원장과 견준다: 되돌렸다고 적은 줄이 한 것만, 그리고 그것은 모두 없어졌는가.
 func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
-	mine := map[string]bool{} // 되돌렸다고 적은 줄
+	mine, made := map[string]bool{}, int64(0) // 되돌렸다고 적은 줄과 되돌린 때
 	for _, l := range after.lines {
 		if l.op == op.late.Op && l.revertOf != "" {
-			mine[l.revertOf] = true
+			mine[l.revertOf], made = true, l.made
 		}
 	}
 	for line := range mine {
@@ -937,6 +937,9 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 					given := mixedFields(was, m)
 					if action == actionRestore { // 되살리기는 그 버전을 통째로 고른 것이다. 빈 칸도 고른 값이다
 						given = mixedFields(Memory{Title: "\x00", Tags: []string{"\x00"}, Topic: "\x00"}, m)
+					}
+					if action == actionRestated && l.made > made { // 되돌리기보다 나중에 같은 글로 고친 것도 그 글을 고른 것이다
+						given = append(given, " 글 "+m.Title+m.Body)
 					}
 					for _, f := range given {
 						fields[was.ID+f] = true

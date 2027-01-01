@@ -928,7 +928,7 @@ func TestLate_남이_옮겨_온_기억의_자리는_어느_id로도_되돌아오
 			}
 			c.t = c.t.Add(24 * time.Hour)
 			w.mustSend(undo)
-			all(bodyIs(moved, "처음 글"), stateIs(gone, StateRemoved, ""))(t, s)
+			all(bodyIs(moved, "처음 글"), stateIs(gone, StateSuperseded, moved))(t, s)
 			if got := lostTexts(t, s); len(got) != 1 || !strings.HasPrefix(got[0], moved+": 치운 글 < ") {
 				t.Errorf("표시 %q", got)
 			}
