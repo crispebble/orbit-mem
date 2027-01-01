@@ -780,16 +780,29 @@ func (c *call) subagentTask() string {
 	return task
 }
 
+// resetWait is how long a reset waits for another process's lock: emptying deleted text out of a large file holds it for about a
+// second (memory.Forget). The session start hook runs the reset and then the context, and has more time than both.
+const resetWait = 2 * time.Second
+
+// untilFree runs write again while another process holds the DB, for resetWait at most.
+func (c *call) untilFree(write func() error) error {
+	for until := time.Now().Add(resetWait); ; { // 한 번마다 SQLite가 readBusy만큼 기다린다
+		if err := write(); !sqlitedb.IsBusy(err) || c.late() || time.Now().After(until) {
+			return err
+		}
+	}
+}
+
 func (c *call) reset() (any, *Error) {
 	if err := c.openRead(); err != nil {
 		return nil, err
 	}
 	// 표시를 지우지 못한 reset을 성공으로 숨기지 않는다: 숨기면 압축 뒤 회상에서 기억이 「이미 보인 것」으로 빠진다.
-	if err := c.store.ResetSession(c.req.Host, c.req.Session); err != nil {
+	if err := c.untilFree(func() error { return c.store.ResetSession(c.req.Host, c.req.Session) }); err != nil {
 		return nil, c.internal(err)
 	}
 	if c.openCloud(); c.cloud != nil {
-		if err := c.cloud.Store.ResetSession(c.req.Host, c.req.Session); err != nil {
+		if err := c.untilFree(func() error { return c.cloud.Store.ResetSession(c.req.Host, c.req.Session) }); err != nil {
 			return nil, c.internal(err)
 		}
 	}

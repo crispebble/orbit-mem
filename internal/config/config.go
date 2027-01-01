@@ -270,7 +270,7 @@ var defaultHostTimeouts = map[string]time.Duration{
 	"tool-context": 500 * time.Millisecond,
 	"call":         5 * time.Second,
 	"delivered":    500 * time.Millisecond,
-	"reset":        500 * time.Millisecond,
+	"reset":        3 * time.Second, // 다른 프로세스의 잠금을 기다린다(host의 resetWait)
 	"session-end":  500 * time.Millisecond,
 	"trail":        time.Second,            // 턴 끝의 대화 기록 읽기: 요청 훅의 recall과 같은 한도
 	"gate":         500 * time.Millisecond, // 에이전트 시작 직전의 허용 판정

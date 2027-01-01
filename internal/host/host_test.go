@@ -1160,6 +1160,25 @@ func TestReset_표시를_지우지_못하면_internal이다(t *testing.T) {
 	}
 }
 
+// 큰 DB에서 지운 글을 비우는 동안 잠금이 1초쯤 이어진다. 그사이의 압축이나 /clear가 표시를 그대로 두면, 사라진 문맥의 기억을 이미 보인 것으로 여긴다.
+func TestReset_다른_프로세스가_잠깐_쥔_잠금을_기다린다(t *testing.T) {
+	e := newEnv(t)
+	s := e.store()
+	pin(t, s, memory.SaveInput{Kind: memory.KindRule, Title: "답은 존댓말", Body: "반말 금지", Scope: memory.ScopeGlobal})
+	a := e.adapter("rs-2")
+	a.recall(host.OpContext, map[string]any{"source": "startup"})
+	release := holdWriteLock(t, e.db)
+	done := make(chan struct{})
+	go func() { defer close(done); time.Sleep(time.Second); release() }()
+	if out, err := a.do(host.OpReset, nil); err != nil || mustJSON(out) != `{"ok":true}` {
+		t.Errorf("reset = %v %+v", out, err)
+	}
+	<-done
+	if _, _, ok := s.SessionBundle("host-x", "rs-2"); ok {
+		t.Error("묶음이 남았다")
+	}
+}
+
 // 사용법·계약 오류의 세부는 사람 글이 아니라 구조(Detail: 세부 코드와 인자)다(검토 L5): 글은 CLI가 언어 설정대로 만든다.
 // Detail은 계약 JSON에 나가지 않는다(짝 파일의 오류 꼴 {error, code}는 그대로).
 func TestError_사용법과_계약_오류의_세부는_구조다(t *testing.T) {
