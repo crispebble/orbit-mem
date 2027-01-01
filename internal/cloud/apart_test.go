@@ -59,7 +59,7 @@ func TestPushBehind_무엇을_다루는지_모르는_줄이_있으면_가르지_
 			w, err := s.d.OpenWaiting()
 			must(t, err)
 			defer w.Close()
-			_, err = w.Add(Queued{Op: memory.NewID("l-"), Device: s.a.Device, Kind: KindLearn, Request: []byte("{}")}, 2)
+			_, err = w.Add(Queued{Op: memory.NewID("l-"), Device: s.a.Device, Kind: KindLearn, Request: []byte("{}"), Mine: map[string]memory.Content{"m-bbbbbbbbbbbb": {}}}, 2)
 			must(t, err)
 		},
 	} {

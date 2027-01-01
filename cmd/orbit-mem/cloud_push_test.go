@@ -432,6 +432,19 @@ func TestCloudPush_폴더의_기억도_기다리는_저장과_겹치면_남긴�
 	}
 }
 
+// 쓰기의 길에 닿지 않는 동안에는 겹치지 않는 것도 옮기지 않는다.
+func TestCloudPush_서버에_닿지_않으면_겹치지_않아도_옮기지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	free := mustSave(t, tl, fact("상관없는 사실", "user")).Memory.ID
+	runOK(t, "", "cloud", "add", "--personal")
+	c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	mustWait(t, tl, fact("기다리는 사실", "user"))
+	if _, errOut, code := run(t, "", "cloud", "push", "--yes"); code == 0 || !strings.Contains(errOut, "Nothing was moved: 1 saves") || !local.Exists(free) {
+		t.Errorf("%d %s", code, errOut)
+	}
+}
+
 // 모두 겹치거나, 겹치는지 알 수 없는 줄이 있으면 전처럼 아무것도 옮기지 않는다.
 func TestCloudPush_겹침을_가를_수_없으면_아무것도_옮기지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
