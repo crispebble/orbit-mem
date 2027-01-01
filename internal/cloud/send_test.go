@@ -411,6 +411,7 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		away    bool
 	}
 	away := want{nil, true, false, true}
+	waits := want{nil, true, false, false} // 서버는 답하고 있다. 이 줄만 기다린다
 	for name, x := range map[string]struct {
 		status       int
 		header, body string
@@ -421,15 +422,15 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		"뜻 없는 JSON":       {200, asJSON, `{}`, away},
 		"404":             {404, "", "not found", away},
 		"서버의 404":         {404, asJSON, code(cloudapi.CodeNotFound), away},
-		"500":             {500, asJSON, code(cloudapi.CodeInternal), away},
+		"500":             {500, asJSON, code(cloudapi.CodeInternal), waits},
 		"서버 앞의 502":       {502, "Content-Type: text/html", "<html>", away},
 		"준비 안 됨":          {503, asJSON, code(cloudapi.CodeNotReady), away},
 		"421":             {421, "", "", away},
 		"429":             {429, asJSON, code(cloudapi.CodeTooMany), away},
 		"까닭 없는 429":       {429, asJSON, `{"code":"too-many"}`, away},
 		"처음 보는 오류":        {418, asJSON, code("teapot"), away},
-		"시간 초과라는 답":       {200, asJSON, `{"retry":true,"error":{"code":"` + host.CodeTimeout + `","message":"x"}}`, away},
-		"서버의 탓이라는 답":      {200, asJSON, `{"retry":true,"error":{"code":"internal","message":"x"}}`, away},
+		"시간 초과라는 답":       {200, asJSON, `{"retry":true,"error":{"code":"` + host.CodeTimeout + `","message":"x"}}`, waits},
+		"서버의 탓이라는 답":      {200, asJSON, `{"retry":true,"error":{"code":"internal","message":"x"}}`, waits},
 		"연결 해제":           {401, asJSON, code(cloudapi.CodeUnauthorized), want{ErrUnauthorized, false, false, false}},
 		"읽기 전용":           {403, asJSON, code(cloudapi.CodeReadOnly), want{mcpserver.ErrReadOnly, false, false, false}},
 		"틀린 요청":           {400, asJSON, code(cloudapi.CodeBadRequest), want{nil, false, true, false}},
@@ -756,8 +757,8 @@ func TestSend_다른_프로세스가_읽기_전용이라는_답을_들은_줄은
 	}
 }
 
-// 한 줄의 오류는 서버의 고장이라고 말하지 않는다: 해 보지 않은 다른 줄이 있으면 끊겼다고 적지 않는다.
-func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니다(t *testing.T) {
+// 한 줄의 오류는 서버의 고장이라고 말하지 않는다: 서버의 답이면 혼자여도, 해 보지 않은 다른 줄이 있어도 끊겼다고 적지 않는다.
+func TestSend_한_줄의_오류는_서버의_답이면_끊김이_아니다(t *testing.T) {
 	for name, x := range map[string]struct {
 		other  bool
 		title  string
@@ -765,7 +766,7 @@ func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니�
 		away   bool
 	}{
 		"다른 줄이 기다림":        {true, "좋은 줄", broken, false},
-		"혼자":               {false, "", broken, true},
+		"혼자":               {false, "", broken, false},
 		"서버가 아닌 것이 답함":     {true, "좋은 줄", "<html>", true},
 		"서버가 아닌 것이 혼자에 답함": {false, "", "<html>", true},
 	} {
@@ -778,6 +779,125 @@ func TestSend_한_줄의_오류는_다른_줄이_기다리면_끊김이_아니�
 			s.waits(saving("나쁜 줄", ""))
 			if s.away() != x.away {
 				t.Errorf("끊김 %v", s.away())
+			}
+		})
+	}
+}
+
+// 서버가 한 줄에서만 실패하는 동안 새 저장이 이 컴퓨터에만 적히면, 다른 컴퓨터는 상관없는 저장까지 1분 늦게 본다.
+func TestSend_한_줄만_실패하면_새_저장은_바로_서버로_간다(t *testing.T) {
+	s := newSending(t)
+	s.only("나쁜 사실", 500, broken)
+	s.waits(saving("나쁜 사실", ""))
+	for n := range 3 {
+		if s.away() {
+			t.Fatalf("%d번째: 한 줄의 실패를 끊김으로 적었다", n)
+		}
+		if out, err := s.write(saving(fmt.Sprint("좋은 사실 ", n), "")); err != nil || out.Unsent != "" {
+			t.Errorf("%d번째 저장이 서버로 가지 않았다: %+v %v", n, out, err)
+		}
+		if did := s.drain(); did.Away != nil || !errors.Is(did.Why, ErrServer) { // 뒤에서 그 줄만 다시 보낸다
+			t.Errorf("%d번째: %+v", n, did)
+		}
+		s.now = s.now.Add(10 * time.Second)
+	}
+	if got := s.list(StateWaiting); len(got) != 1 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 도구는 부름마다 제 줄만 보낸다. 실패한 줄을 기억하지 않으면 깨진 서버에서 부름마다 답을 기다린다.
+func TestSend_깨진_서버에는_잇달아_두_줄까지만_묻는다(t *testing.T) {
+	s := newSending(t)
+	s.says(500, "Content-Type: application/json", broken)
+	var want []string
+	save := func(asked int) {
+		t.Helper()
+		want = append(want, fmt.Sprint("사실 ", len(want)))
+		s.waits(saving(want[len(want)-1], ""))
+		if len(s.got) != asked || s.away() != (asked > 1) {
+			t.Errorf("저장 %d번에 %d번 물었고 끊김 %v, 바란 것 %d번", len(want), len(s.got), s.away(), asked)
+		}
+	}
+	for _, asked := range []int{1, 2, 2, 2} {
+		save(asked)
+	}
+	s.later() // 그 뒤에는 1분에 한 번만 묻는다
+	for _, asked := range []int{3, 3, 3} {
+		save(asked)
+	}
+	// 서버가 답하면 앞의 실패를 잊는다
+	s.ask(nil)
+	s.drain()
+	s.only("나쁜 사실", 500, broken)
+	s.waits(saving("나쁜 사실", ""))
+	if s.away() {
+		t.Error("서버가 답한 뒤의 첫 실패를 끊김으로 적었다")
+	}
+	s.ask(nil)
+	s.drain()
+	s.once(append(want, "나쁜 사실")...)
+}
+
+// 끊김이라고 적지 않아도, 방금 실패한 줄은 1분이 지나기 전에 다시 보내지 않는다.
+func TestSend_서버가_방금_실패한_줄은_도구가_불러도_1분_안에_다시_보내지_않는다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(saving("고칠 사실", ""))
+	must(t, err)
+	for name, again := range map[string]mcpserver.Sending{
+		"같은 키의 저장":  saving("키가 있는 나쁜 사실", "k-1"),
+		"같은 기억의 고침": rewriting(was.Memory.ID, "나쁜 사실의 글"),
+	} {
+		s.says(500, "Content-Type: application/json", broken)
+		s.got = nil
+		for range 3 {
+			s.waits(again)
+		}
+		if len(s.got) != 1 || s.away() {
+			t.Errorf("%s: %d번 나갔고 끊김 %v", name, len(s.got), s.away())
+		}
+		s.later()
+		if s.waits(again); len(s.got) != 2 {
+			t.Errorf("%s: 1분 뒤에도 %d번 나갔다", name, len(s.got))
+		}
+		s.ask(nil)
+		s.drain()
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 떠 있는 프로세스와 훅도 그 줄을 쉬지 않고 다시 보내지 않는다.
+func TestSend_서버가_늘_실패하는_줄은_1분마다_한_번만_나간다(t *testing.T) {
+	was := resendEvery
+	resendEvery = 300 * time.Millisecond
+	t.Cleanup(func() { resendEvery = was })
+	for name, hook := range map[string]bool{"떠 있는 프로세스": false, "훅": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.says(500, "Content-Type: application/json", broken)
+			r := s.d.NewResender()
+			defer r.Close()
+			begin := time.Now()
+			s.now = begin // 뒤에서 보내는 쪽은 진짜 시계를 본다
+			s.waits(saving("나쁜 사실", ""))
+			for time.Since(begin) < 1200*time.Millisecond {
+				if !hook {
+					r.Wake()
+				} else if s.d.ToSend(time.Now()) {
+					_, _ = s.d.Drain(t.Context(), 0)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			s.mu.Lock()
+			n := len(s.got)
+			s.mu.Unlock()
+			if most := 1 + int(time.Since(begin)/resendAfter()); n < 2 || n > most {
+				t.Errorf("%d번 나갔다. 많아야 %d번이다", n, most)
+			}
+			if s.away() {
+				t.Error("끊김으로 적었다")
 			}
 		})
 	}

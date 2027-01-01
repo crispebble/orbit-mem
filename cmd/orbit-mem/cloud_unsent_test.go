@@ -263,6 +263,38 @@ func TestCloudStatus_쓰기의_길이_없을_때는_닿지_않는다고_하지_�
 	}
 }
 
+// 서버가 답은 하면서 한 줄에서 실패하면, 닿지 않는다고 하지 않고 그 까닭을 말한다.
+func TestCloud_서버가_한_저장에서_실패하면_그렇다고_말하고_다른_저장은_간다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path == cloudapi.PathWrite && strings.Contains(string(b), "나쁜 사실") {
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"code":"internal"}`)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		serve.ServeHTTP(w, r)
+	})
+	tl, _ := ai(t)
+	mustWait(t, tl, cloudWork("나쁜 사실"))
+	if out := mustSave(t, tl, cloudWork("좋은 사실")); out.Space != mcpserver.SpaceCloud || out.Unsent != "" {
+		t.Errorf("다른 저장이 서버로 가지 않았다: %+v", out)
+	}
+	_, push, _ := run(t, "", "cloud", "push", "--yes")
+	for name, out := range map[string]string{"status": runOK(t, "", "cloud", "status"), "sync": runOK(t, "", "cloud", "sync"), "push": push} {
+		if strings.Count(out, "The server had an error") != 1 || strings.Contains(out, "could not be reached") || strings.Contains(out, "cannot be reached") {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+	if st := statusOf(t); st.Away || st.Waiting != 1 {
+		t.Errorf("%+v", st)
+	}
+}
+
 func TestCloudStatus_사본의_수에_보내지_못한_것을_섞지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")

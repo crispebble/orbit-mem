@@ -465,6 +465,11 @@ func unsentWhy(d cloud.Dir) string {
 	if line := awayLine(reach); line != "" {
 		return line
 	}
+	return lineWhy(d)
+}
+
+// lineWhy is the line of what the server said of the first write that waits, "" when it said nothing of any.
+func lineWhy(d cloud.Dir) string {
 	list, _ := d.UnsentWrites()
 	for _, u := range list {
 		if !u.Refused && u.Why != "" {
@@ -831,7 +836,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 			return err
 		}
 		if left.Waiting > 0 {
-			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, cloud.ErrNotSent))
+			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, drained.Why, cloud.ErrNotSent))
 		}
 	}
 	choice, err := d.Choice()
@@ -1420,11 +1425,17 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}
-	if line := awayLine(reach); line != "" {
-		fmt.Fprintln(a.stdout, line)
+	away := awayLine(reach)
+	if away != "" {
+		fmt.Fprintln(a.stdout, away)
 	}
 	if out.Waiting+out.Refused > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unsent", cloud.Counts{Waiting: out.Waiting, Refused: out.Refused}.Words()))
+	}
+	if out.Waiting > 0 && away == "" && !readOnly && !refused { // 닿는데도 남았다: 까닭은 위에서 말하지 않았다
+		if line := lineWhy(d); line != "" {
+			fmt.Fprintln(a.stdout, line)
+		}
 	}
 	if out.Split > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.split", out.Split))
