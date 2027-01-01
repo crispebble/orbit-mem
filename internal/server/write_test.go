@@ -1040,7 +1040,7 @@ func TestWrite_오류마다_끝남과_다시와_거절을_가른다(t *testing.T
 		"돌기 전의 모르는 오류":   {memory.Late{}, nil, errors.New("서버의 일"), server},
 	} {
 		w.log.Reset()
-		out := w.server.written(Identity{Device: c.dev.ID}, req, &x.late, map[string]any{"ok": true}, x.herr, x.err)
+		out := w.server.written(Identity{Device: c.dev.ID}, req.Name, &x.late, map[string]any{"ok": true}, x.herr, x.err)
 		got := answer{outcome: out.Outcome, retry: out.Retry, why: out.Why}
 		if out.Error != nil {
 			got.code = out.Error.Code

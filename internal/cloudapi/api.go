@@ -15,6 +15,7 @@ const (
 	PathConnect = "/v1/connect"
 	PathCall    = "/v1/call" // 0.30.0 전의 쓰기. 컴퓨터를 올리라는 거절만 답한다
 	PathWrite   = "/v1/write"
+	PathLearn   = "/v1/learn"
 	PathChanges = "/v1/changes"
 	PathForget  = "/v1/forget"
 	PathImport  = "/v1/import"
@@ -186,6 +187,34 @@ type WriteOut struct {
 	// Through is at or after the last change of a write that has ended: a replica that has come so far has it. The zero
 	// Position is not known. Changes may end before it, when there are more pages.
 	Through memory.Position `json:"through,omitzero"`
+}
+
+// LearnName is what a cleanup report is called where a write is named by its tool (host.CallOut.Name, host.Error.Name).
+const LearnName = "memory_learn_report"
+
+// LearnIn gives the server the items of a learning cleanup that change its memories, perhaps long after they were worked out,
+// and perhaps sent before: as with WriteIn the server applies them once, however often they come, also when it could apply
+// none. Op, MadeAt, SentAt and At are those of WriteIn. The answer is a WriteOut that is never memory.LateUnseen; its CallOut
+// has a LearnOut, and one that is memory.LateAlready no items.
+//
+// Since is where the device's replica was before the cleanup read its material: an item is not applied to a memory that
+// something else than Run changed after it, nor, without an epoch, to any memory there was. LearnSendItem.EvidenceAt is on the
+// device's clock, as MadeAt is. A folder in LearnItem.AppliesTo is one of the device that sends it. Changes and CoreDown are
+// what the run may still change. The server holds them, and the number of items, to the limits of one cleanup.
+//
+// It has no LearnCorrection, which is an event of the device, and nothing of a conversation but the quotes of the items.
+type LearnIn struct {
+	memory.LearnSending
+	At     memory.Position `json:"at"`
+	Op     string          `json:"op"`
+	MadeAt int64           `json:"madeAt"`
+	SentAt int64           `json:"sentAt"`
+}
+
+// LearnOut is what became of each item of a LearnIn, in order, and how much of the limits they took.
+type LearnOut struct {
+	memory.LearnReportResult
+	Used memory.LearnUsed `json:"used"`
 }
 
 // ForgetIn deletes memories for good. Only a person asks for it.

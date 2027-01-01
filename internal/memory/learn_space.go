@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -51,6 +52,11 @@ type LearnSent struct {
 	State    string
 	ReadOnly bool
 }
+
+var learnRunForm = regexp.MustCompile(`^lr-[0-9a-f]{12}$`)
+
+// ValidLearnRun tells whether id has the form of the id of a cleanup run.
+func ValidLearnRun(id string) bool { return learnRunForm.MatchString(id) }
 
 // Names are the ids of the memories the item names, as far as its kind uses them.
 func (it LearnItem) Names() []string {

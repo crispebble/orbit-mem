@@ -361,7 +361,10 @@ func (o LearnApply) who() Who {
 }
 
 // LearnUsed is how much of the limits of LearnApply the applied items took.
-type LearnUsed struct{ Changes, CoreDown int }
+type LearnUsed struct {
+	Changes  int `json:"changes"`
+	CoreDown int `json:"coreDown"`
+}
 
 // ApplyLearn applies the items of a cleanup that change memories as one change: one transaction with a SAVEPOINT for each
 // item, so one that is rejected or fails is undone alone, and one ledger line of the cleanup's channel (ChannelLearnReport) for
