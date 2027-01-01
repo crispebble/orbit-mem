@@ -394,6 +394,8 @@ type SplitNews struct {
 	Held bool
 	// Trust is Memory.Trust: a title of a memory not to be believed is told as such.
 	Trust string
+	// Merges says that a cleanup may put the two texts together: the material of one has only such marks.
+	Merges bool
 }
 
 // SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
@@ -402,6 +404,14 @@ func (s *Store) SplitNews() ([]SplitNews, error) {
 	marks, err := openSplitsTx(s.db, "")
 	if err != nil {
 		return nil, err
+	}
+	given, err := s.mergeableSplits()
+	if err != nil {
+		return nil, err
+	}
+	merges := map[string]bool{}
+	for _, c := range given {
+		merges[c.Split] = true
 	}
 	var out []SplitNews
 	for _, mark := range marks {
@@ -421,7 +431,7 @@ func (s *Store) SplitNews() ([]SplitNews, error) {
 		if err != nil {
 			return nil, err
 		}
-		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust}
+		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust, Merges: merges[mark.ID]}
 		lines, err := ledgerLinesTx(s.db, `notes LIKE ?`, `%"`+mark.ID+`"%`)
 		if err != nil {
 			return nil, err
