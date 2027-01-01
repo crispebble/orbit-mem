@@ -118,6 +118,8 @@
   "cloud.err.half_reverted": "The changes in the cloud were undone (%s) but those on this device were not",
   "cloud.err.cut_short": "The request did not reach the server whole: the connection is slow, or a web server in front of it cut the body",
   "cloud.err.line_fails": "The server failed at this change, and at no other, for more than a day, so it is no longer sent. See the log of the server",
+  "cloud.err.line_cut": "For more than a day the body of this change, and of no other, was cut on its way to the server, so it is no longer sent. Look at the limits on size and time of the web server in front of it, then send it again with orbit-mem cloud waiting retry",
+  "cloud.err.line_too_large": "For more than a day a web server in front of the server kept out this change, and no other, for its size, so it is no longer sent. Raise its limit on the size of a body, then send it again with orbit-mem cloud waiting retry",
   "cloud.err.login_changed": "The connection of this computer changed while you logged in, so nothing was changed. Run it again",
   "cloud.err.login_info": "What the server says about its login is not of this address. Check the server's public address",
   "cloud.err.login_refused": "The server did not take the login code (more than 5 minutes may have passed since Allow was pressed)",

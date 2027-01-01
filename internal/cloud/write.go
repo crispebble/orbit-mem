@@ -738,7 +738,7 @@ func (s sender) read(w *WaitingList, device string, seq int64) (over bool, answe
 		return false, nil, nil
 	case q.State == StateRefused:
 		_, err := w.Drop(seq, q.Why)
-		return true, nil, cmp.Or(err, errors.New(q.Why))
+		return true, nil, cmp.Or(err, gaveUpFor(errors.New(q.Why)))
 	case len(q.Answer) == 0:
 		return true, nil, ErrUnsure
 	}

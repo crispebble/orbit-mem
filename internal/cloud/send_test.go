@@ -1282,12 +1282,13 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 	for name, answer := range map[string]struct {
 		status int
 		body   string
+		why    error
 	}{
-		"500":     {500, broken},
-		"408":     {408, unready},
-		"앞단의 408": {408, "<html>"},
-		"앞단의 413": {413, "<html>"},
-		"서버의 탓":   {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`},
+		"500":     {500, broken, ErrLineFails},
+		"408":     {408, unready, ErrLineCut},
+		"앞단의 408": {408, "<html>", ErrLineCut},
+		"앞단의 413": {413, "<html>", ErrLineTooLarge},
+		"서버의 탓":   {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`, ErrLineFails},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
@@ -1306,7 +1307,7 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 				s.now = s.now.Add(2 * time.Hour)
 			}
 			got := s.list(StateRefused)
-			if len(got) != 1 || got[0].Seq != bad.Seq || got[0].Why != ErrLineFails.Error() {
+			if len(got) != 1 || got[0].Seq != bad.Seq || got[0].Why != answer.why.Error() {
 				t.Errorf("%+v", got)
 			}
 			if told := s.notices(); len(told) != 1 || told[0].Kind != NoticeRefused {
@@ -1316,6 +1317,55 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 				t.Errorf("서버의 기억 %d개, 바랐던 것 %d", n, len(good))
 			}
 		})
+	}
+}
+
+// 그만 보낸 줄의 까닭은 할 일까지 말한다. 듣고 있던 쪽에는 줄이 남지 않으므로 다시 보내라고 하지 않는다.
+func TestSend_그만_보낸_까닭은_다시_보낼_줄이_남을_때만_그렇게_말한다(t *testing.T) {
+	inEnglish(t)
+	const retry = "orbit-mem cloud waiting retry"
+	for name, x := range map[string]struct {
+		status     int
+		body, says string
+	}{
+		"본문이 잘림":  {408, unready, "limits"},
+		"앞단의 413": {413, "<html>", "limit"},
+	} {
+		for _, behind := range []bool{true, false} { // 다른 프로세스가 그만둔 줄, 부른 쪽이 보내다 그만둔 줄
+			t.Run(fmt.Sprint(name, "/", behind), func(t *testing.T) {
+				s := newSending(t)
+				s.only("나쁜 사실", x.status, x.body)
+				s.waits(saving("나쁜 사실", "k-1"))
+				long := func() {
+					s.later()
+					s.queue(saving(fmt.Sprint("좋은 사실 ", s.now), ""))
+					s.drain()
+					s.now = s.now.Add(25 * time.Hour)
+				}
+				long()
+				y := s.sender()
+				if behind {
+					if s.queue(saving("또 좋은 사실", "")); s.drain().Refused != 1 {
+						t.Fatalf("%+v", s.list())
+					}
+					if got := s.list(StateRefused); len(got) != 1 || !strings.Contains(got[0].Why, retry) || !strings.Contains(got[0].Why, x.says) || strings.Contains(got[0].Why, "log") {
+						t.Errorf("%+v", got)
+					}
+					w, err := y.open()
+					must(t, err)
+					defer w.Close()
+					_, _, err = y.read(w, s.a.Device, s.list(StateRefused)[0].Seq) // 그 줄을 기다리던 쪽이 듣는다
+					if err == nil || strings.Contains(err.Error(), retry) {
+						t.Errorf("%v", err)
+					}
+				} else if _, err := y.write(s.a, saving("나쁜 사실", "k-1")); err == nil || errors.Is(err, ErrQueued) || strings.Contains(err.Error(), retry) {
+					t.Errorf("%v", err)
+				}
+				if got := s.list(); len(got) != 0 {
+					t.Errorf("%+v", got)
+				}
+			})
+		}
 	}
 }
 

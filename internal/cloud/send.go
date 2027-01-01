@@ -62,6 +62,10 @@ var (
 	ErrChangedThere = i18n.Err("cloud.err.changed_there")
 	// ErrLineFails is Why of a line the server kept failing at while it took others.
 	ErrLineFails = i18n.Err("cloud.err.line_fails")
+	// ErrLineCut and ErrLineTooLarge are ErrLineFails of a line that never came whole (ErrCutShort) and of one that something in
+	// front of the server does not let through (ErrFrontLimit).
+	ErrLineCut      = i18n.Err("cloud.err.line_cut")
+	ErrLineTooLarge = i18n.Err("cloud.err.line_too_large")
 	// ErrRevertTooBig is a revert of more memories than one request holds.
 	ErrRevertTooBig = i18n.Err("cloud.err.revert_too_big")
 )
@@ -646,12 +650,38 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	// 바뀐 것은 준다. 보낼 다른 줄이 없으면 이 줄과 그 뒤의 것은 다른 저장이 하나 갈 때까지 기다린다.
 	specific := q.TriedAt != 0 && taken >= q.TriedAt
 	if specific && s.failedLong(q) {
-		return s.turnDown(w, q, ErrLineFails, mine)
+		given := gaveUp(why)
+		if mine != nil {
+			given = gaveUpFor(given)
+		}
+		return s.turnDown(w, q, given, mine)
 	}
 	// 서버의 408은 본문을 읽다 그친 것이라 적은 것이 없다. 앞단이 직접 막은 것은 서버에 닿았는지 말하지 않는다.
 	_, coded := errors.AsType[*cloudapi.Error](why)
 	unsure := q.Unsure || !(coded && errors.Is(why, ErrCutShort))
 	return fault, why, w.faulted(q.Seq, why.Error(), specific || q.FailingSince != 0, unsure)
+}
+
+// gaveUp is Why of a line that is no longer sent, as why kept coming of it alone.
+func gaveUp(why error) error {
+	switch {
+	case errors.Is(why, ErrCutShort):
+		return ErrLineCut
+	case errors.Is(why, ErrFrontLimit):
+		return ErrLineTooLarge
+	}
+	return ErrLineFails
+}
+
+// gaveUpFor is gaveUp for a caller who waits. 그 줄은 지워진다: 다시 보내라고 하면, 남지 않은 것을 남았다고 여긴다.
+func gaveUpFor(why error) error {
+	switch why.Error() { // 목록에서 읽은 까닭은 글뿐이다
+	case ErrLineCut.Error():
+		return ErrCutShort
+	case ErrLineTooLarge.Error():
+		return ErrFrontLimit
+	}
+	return why
 }
 
 // failedLong says whether the server has failed at q alone for refuseAfter.

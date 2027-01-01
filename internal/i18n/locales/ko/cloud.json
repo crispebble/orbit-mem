@@ -118,6 +118,8 @@
   "cloud.err.half_reverted": "클라우드 쪽 변경은 되돌렸고(%s) 이 기기 쪽은 되돌리지 못했습니다",
   "cloud.err.cut_short": "서버가 요청을 끝까지 받지 못했습니다. 연결이 느리거나, 서버 앞의 웹 서버가 본문을 잘랐을 수 있습니다",
   "cloud.err.line_fails": "서버가 이 변경에서만 하루 넘게 오류를 내서 보내기를 그만뒀습니다. 서버의 기록을 확인해 주세요",
+  "cloud.err.line_cut": "하루 넘게 이 변경만 본문이 도중에 잘려 서버에 닿지 못해서 보내기를 그만뒀습니다. 서버 앞에 선 웹 서버의 본문 크기 제한과 시간 제한을 보고, 고친 뒤 orbit-mem cloud waiting retry로 다시 보내 주세요",
+  "cloud.err.line_too_large": "하루 넘게 서버 앞에 선 웹 서버가 이 변경만 크기 때문에 막아서 보내기를 그만뒀습니다. 그 웹 서버의 본문 크기 제한을 늘린 뒤 orbit-mem cloud waiting retry로 다시 보내 주세요",
   "cloud.err.login_changed": "로그인하는 동안 이 컴퓨터의 연결이 바뀌어 아무것도 바꾸지 않았습니다. 다시 실행해 주세요",
   "cloud.err.login_info": "서버의 로그인 안내가 이 주소의 것이 아닙니다. 서버의 공개 주소를 확인해 주세요",
   "cloud.err.login_refused": "서버가 로그인 코드를 받지 않았습니다(「허용」을 누른 지 5분이 넘었을 수 있습니다)",
