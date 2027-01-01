@@ -580,6 +580,39 @@ func TestDoctor_기억_수는_이_컴퓨터와_클라우드를_나눠_보인다(
 	}
 }
 
+// 받기는 묻기 전에 빈 사본을 만든다. 한 번도 받지 못했으면 그 사본의 0개는 클라우드의 수가 아니다.
+func TestDoctor_한_번도_받지_못했으면_클라우드의_기억을_0개라고_하지_않는다(t *testing.T) {
+	onTerminal(t)
+	c, _ := connectedHome(t)
+	c.save(t, "서버의 사실")
+	runOK(t, "", "disconnect", "--drop")
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathChanges {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	if _, _, code := run(t, "", "connect", c.url, "--code", c.code(t)); code == 0 || !statusOf(t).Connected {
+		t.Fatalf("받지 못한 연결이 아니다: %d", code)
+	}
+	if _, err := os.Stat(cloudDir().DB()); err != nil {
+		t.Fatalf("빈 사본이 없다: %v", err)
+	}
+	if out := runOK(t, "", "doctor"); strings.Contains(out, "Memories in the cloud: current") || !strings.Contains(out, "Memories in the cloud: not counted") {
+		t.Errorf("%s", out)
+	}
+	if out := runOK(t, "", "doctor", "--json"); strings.Contains(out, "cloudMemories") {
+		t.Errorf("%s", out)
+	}
+	c.http.Config.Handler = serve
+	runOK(t, "", "cloud", "sync")
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, "Memories in the cloud: current 1 ·") {
+		t.Errorf("받은 뒤: %s", out)
+	}
+}
+
 func TestBackup_보낼_목록도_본인만_읽게_복사한다(t *testing.T) {
 	offline(t, "백업할 사실")
 	runOK(t, "", "backup")

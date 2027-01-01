@@ -737,7 +737,7 @@ go run ./cmd/orbit-mem plugin build --repo .
 | `tidy` | 하루 정리: `auto`(설정 `autoTidy`), `lastDay`(마지막으로 정리한 날), `retention`(오래된 기록의 종류 `kind`(`inject`·`marks`·`snapshots`)마다 지울 차례인 수 `waiting`·크기 `bytes`, 알린 날 `toldDays`, 가장 이르게 지울 수 있는 날 `from`(아직 알리지 않았으면 빠진다), 알림을 마쳤는지 `released`, 마지막으로 지운 것 `last`) |
 | `searchPack` | 검색 모델 확장팩을 설정한 때만: `pack status --json`과 같은 값(`problems` 제외) |
 | `cloud` | 서버에 없는 저장이 있을 때만: `waiting`(못 보낸 것)과 `refused`(받지 않은 것)의 수 |
-| `cloudMemories` | 서버에 이어져 있고 읽을 수 있는 사본이 있을 때만: 클라우드에 둔 기억의 상태별 수. 마지막으로 받은 사본에서 세며 못 보낸 저장은 넣지 않는다 |
+| `cloudMemories` | 서버에 이어져 있고, 한 번이라도 다 받은 읽을 수 있는 사본이 있을 때만: 클라우드에 둔 기억의 상태별 수. 마지막으로 받은 사본에서 세며 못 보낸 저장은 넣지 않는다 |
 | `lastBackup` | 마지막 기억 하루 사본 경로 |
 | `backups` | `dir`, `auto`, `keep`, `count`(기억 하루 사본이 있는 날수), `last`·`lastPath`·`lastAt`, `due`, `nextAfter`, `workCopies`, `snapshots` |
 | `update` | `current`, `latest`(하루 한 번 세션 시작 훅이 남긴 캐시 `update-check.json`의 최신 판, 없으면 빈 문자열), `checkedAt`, `available`(새 판이 있는가), `enabled`(설정 `updateCheck`). doctor는 네트워크를 하지 않고 캐시만 읽는다 |

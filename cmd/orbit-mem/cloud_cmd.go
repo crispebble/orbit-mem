@@ -1387,7 +1387,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		return nil
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.connected", acc.URL, acc.Name, acc.Device))
-	if st.OK == 0 {
+	if !st.Received() {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.never"))
 	} else {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.synced", out.Memories, clockOf(st.OK)))

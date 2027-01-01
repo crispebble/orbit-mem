@@ -93,6 +93,10 @@ type State struct {
 	Tidy  int64  `json:"tidy,omitempty"`  // 마지막으로 끝난 세션의 표시를 치운 때
 }
 
+// Received says whether the replica has ever been brought up to date. Until it has, what is in it is no count of the memories of
+// the server: a sync makes the file, empty, before it asks.
+func (s State) Received() bool { return s.OK != 0 }
+
 // Problems of a State: those a person has to do something about, and the rest.
 const (
 	ProblemUnauthorized = "unauthorized"
