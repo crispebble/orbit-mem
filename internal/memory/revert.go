@@ -132,6 +132,8 @@ type changeSet struct {
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
 	moves       []reviewMove
 	said        []string // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
+	seated      []string // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
+	closed      []closedMark
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -206,7 +208,7 @@ func (cs *changeSet) unmoved(m Memory) Memory {
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
-	moves, said                                                                            int
+	moves, said, seated, closed                                                            int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -253,6 +255,8 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.expiryReset = append(dst.expiryReset, cs.expiryReset...)
 	dst.moves = append(dst.moves, cs.moves...)
 	dst.said = append(dst.said, cs.said...)
+	dst.seated = append(dst.seated, cs.seated...)
+	dst.closed = append(dst.closed, cs.closed...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -270,7 +274,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated), len(cs.closed)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -285,12 +289,13 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.sourcesGone, cs.links, cs.linksGone = cs.sourcesGone[:m.gone], cs.links[:m.links], cs.linksGone[:m.linksGone]
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
 	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
-	cs.said = cs.said[:m.said]
+	cs.said, cs.seated = cs.said[:m.said], cs.seated[:m.seated]
+	cs.closed = cs.closed[:m.closed]
 }
 
 func (cs *changeSet) empty() bool {
 	return len(cs.order) == 0 && len(cs.created) == 0 && len(cs.sources) == 0 && len(cs.sourcesGone) == 0 &&
-		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0 && len(cs.said) == 0
+		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0 && len(cs.said) == 0 && len(cs.seated) == 0
 }
 
 // sourceOwners are the memories the change attached a source to, or took one off.
@@ -612,6 +617,14 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		c.Notes[NoteSaidAgain] = uniq(cs.said)
 		c.Targets = uniq(append(c.Targets, cs.said...))
 	}
+	if len(cs.seated) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteSeated] = uniq(cs.seated)
+		c.Targets = uniq(append(c.Targets, cs.seated...))
+	}
+	c.noteClosed(cs.closed)
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
 			c.Notes = map[string]any{}
@@ -754,8 +767,8 @@ type RevertConflict struct {
 	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
 	// their own since: what it says is theirs too.
 	Confirmed bool `json:"confirmed,omitempty"`
-	// Rest are the other changes of the session to revert, newest first, that can be reverted one by one in this order while
-	// Memory stays. Only with Confirmed, and empty for the revert of one change.
+	// Rest are the changes of the session, newest first, that Revert undoes one after the other in this order as things stand
+	// now: each was tried (Store.undoable). Only with Confirmed, and empty for the revert of one change.
 	Rest []string `json:"rest,omitempty"`
 }
 
@@ -881,6 +894,12 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return nothing
 		}
 		if err := sessionRefusal(p, f); err != nil {
+			if c, ok := errors.AsType[*RevertConflict](err); ok && c.Confirmed {
+				if c.Rest, err = s.undoable(tx, p.set, who, reason); err != nil {
+					return err
+				}
+				return c
+			}
 			return err
 		}
 		left = map[string]int{}
@@ -2462,27 +2481,54 @@ func sessionRefusal(p undoPlan, f revertFacts) error {
 		}
 		for _, id := range writtenMemories(e) {
 			if f.Steps[e.ID][id] == stepRefuse {
-				c := f.conflict(e, id, f.outside(p.read, e, id))
-				if c.Confirmed {
-					c.Rest = f.undoable(p.set)
-				}
-				return c
+				return f.conflict(e, id, f.outside(p.read, e, id))
 			}
 		}
 	}
 	return nil
 }
 
-// undoable are the lines of set nothing refuses to undo, in its order.
-func (f revertFacts) undoable(set []LedgerEntry) []string {
-	var out []string
-	for _, e := range set {
-		refused := slices.ContainsFunc(writtenMemories(e), func(id string) bool { return f.Steps[e.ID][id] == stepRefuse })
-		if !refused && sessionLineRefusal(e, f) == nil {
-			out = append(out, e.ID)
+// undoable are the lines of set that Revert undoes one after the other, in the order of set. It undoes them in tx, passing by
+// each that is refused, and leaves nothing of it there.
+//
+// 세션의 줄이 모두 되돌려진다고 보고 고르면, 남는 줄이 뒤에 바꾼 기억의 앞 줄까지 든다. 무엇이 남는지는 되돌려 봐야 안다.
+func (s *Store) undoable(tx *sql.Tx, set []LedgerEntry, who Who, reason string) (out []string, err error) {
+	if l := s.late(tx); l != nil {
+		if !l.First {
+			return nil, nil // 다른 컴퓨터가 되돌린 것을 적는 길이다: 거절은 읽을 사람이 없고, 줄마다 따로 적는다
 		}
 	}
-	return out
+	if _, err := tx.Exec(`SAVEPOINT rest`); err != nil {
+		return nil, err
+	}
+	for _, e := range set {
+		if e.Before.File != nil {
+			continue // 파일은 되돌려 볼 수 없다
+		}
+		if l := s.late(tx); l != nil {
+			l.run = newLateRun(tx)
+			l.linePerRevert() // 줄 여럿이 op 하나의 id를 나눠 쓰지 못한다
+		}
+		if _, err := tx.Exec(`SAVEPOINT one`); err != nil {
+			return nil, err
+		}
+		only := []LedgerEntry{e}
+		if err := s.undoPlannedTx(tx, undoPlan{read: only, set: only, about: only}, who, reason, new(RevertResult)); err == nil {
+			out = append(out, e.ID)
+		} else if Fault(err) != nil {
+			return nil, err
+		} else if _, err := tx.Exec(`ROLLBACK TO one`); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`RELEASE one`); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`ROLLBACK TO rest`); err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(`RELEASE rest`)
+	return out, err
 }
 
 // VersionRestore is what a restore did.
@@ -2574,10 +2620,13 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
-		if !same {
-			if err := s.closeSeenSplitsTx(tx, id, splitEdited); err != nil {
-				return err
-			}
+		if same {
+			err = sharedTextTx(tx, id, ContentOf(snap), nil)
+		} else {
+			err = s.closeSeenSplitsTx(tx, id, splitEdited)
+		}
+		if err != nil {
+			return err
 		}
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)

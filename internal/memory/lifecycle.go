@@ -346,6 +346,9 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 		if err := s.closeSeenSplitsTx(tx, id, splitReviewed); err != nil {
 			return err
 		}
+		if err := sharedTextTx(tx, id, ContentOf(m), nil); err != nil {
+			return err
+		}
 		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w)
 		return err
 	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {

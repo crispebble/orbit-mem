@@ -113,8 +113,8 @@ const (
 //	topic:      MemoryID, Topic (required). It takes no seat another memory holds (LearnRejectTopicTaken)
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
-//	            the losing one adds, MergeKeeps; the other way round when LearnSplit.LostLater, MergeFollows; one not given stays) or
-//	            Keep (the current text as it is, not with LostLater); Note. Only Keep when the losing text is not to be believed, or
+//	            the losing one adds, MergeKeeps; what it brought holds when LearnSplit.LostLater, MergeFollows; one not given stays) or
+//	            Keep (the current text as it is; not with LostLater); Note. Only Keep, LostLater or not, when the losing text is not to be believed, or
 //	            cannot be told to be (OtherText.Trust), and the current one is
 //	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
 //
@@ -1102,7 +1102,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
 			return reject(reason)
 		}
-		// 되돌린 것인지는 표시보다 먼저 본다: 되돌려도 표시는 닫힌 채다.
+		// 되돌린 것인지는 표시보다 먼저 본다: 되돌리면 표시가 다시 열려도 정리는 그것을 또 닫지 않는다.
 		out.keys = []string{resolveKey(it.Split)}
 		if no, err := barred([]string{it.MemoryID}); err != nil || no {
 			return out, err
@@ -1135,7 +1135,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			if _, err := checkWrite(who, OpEdit, before.Trust); err != nil {
 				return out, err
 			}
-			if later {
+			if later && no != LearnRejectUntrusted { // 믿을 수 없는 글은 나중에 썼어도 지금 글을 이기지 못한다
 				return reject(LearnRejectKeepNotAllowed)
 			}
 			// 바뀌는 글이 없어도 원장 줄은 남는다.
@@ -1168,7 +1168,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		}
 		now, other, merged := before.Title+"\n"+before.Body, lost.Title+"\n"+lost.Body, title+"\n"+body
 		if later {
-			err = MergeFollows(now, other, merged)
+			err = MergeFollows(base.Title+"\n"+base.Body, now, other, merged)
 		} else {
 			err = MergeKeeps(base.Title+"\n"+base.Body, now, other, merged)
 		}

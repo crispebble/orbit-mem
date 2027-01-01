@@ -481,8 +481,20 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
-	if now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt {
-		// 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
+	back := now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt
+	// back이면 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
+	if w.save != nil {
+		seats, err := l.noteSeatedTx(tx, now, w.srcs, id)
+		if err != nil {
+			return err
+		}
+		if seats && !back && now.State == StateSuperseded {
+			if back, err = j.contestsTx(now); err != nil {
+				return err
+			}
+		}
+	}
+	if back {
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 	}
 	mayOver := w.mayOver == nil || w.mayOver(now)
@@ -496,7 +508,15 @@ func (j *judging) editTx(id string) error {
 	}
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
-	next.StaleReason = staleReason(next, now, w.reason)
+	if next.StaleReason = staleReason(next, now, w.reason); next.SupersededBy != now.SupersededBy {
+		// 쓴 쪽에서 이것을 대체한 기억을 그새 완전히 지웠으면, 지울 때처럼 대체된 채 가리키는 것만 비운다(clearSuccessorTx).
+		by := next.SupersededBy
+		if next.SupersededBy, err = j.reachTx(by); err != nil {
+			return err
+		} else if next.SupersededBy != by && next.SupersededBy == "" {
+			next.StaleReason = forgetSuccessorGone
+		}
+	}
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
 	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
@@ -620,6 +640,11 @@ func (j *judging) editTx(id string) error {
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다.
+	if confirmed && (w.looked || w.restores) {
+		if err := sharedTextTx(tx, next.ID, mine, nil); err != nil {
+			return err
+		}
+	}
 	if mayOver && (edited || confirmed && (w.looked || w.save != nil)) {
 		how := splitReviewed
 		if edited {
@@ -728,6 +753,18 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 	}
 	next.State, next.SupersededBy, next.StaleReason = StateSuperseded, id, seatReason+holder.Title
 	return true, nil
+}
+
+// contestsTx says whether memory m, out of date, is to be weighed against the one that took its topic seat as a current one
+// (seatTx), now that a save gives it that seat once more (Late.noteSeatedTx): the other took it unaware of m, and nothing settled
+// that since (a mark tells of the text of m).
+//
+// 대체된 기억은 다시 저장해도 대체된 채다. 쓴 쪽이 자리 없는 웹 글로 보고 자리를 준 저장만 다르다: 새로 저장한 것과 같아, 먼저 왔으면
+// 그 때로 자리를 겨뤘을 것이다.
+func (j *judging) contestsTx(m Memory) (bool, error) {
+	// 자리를 가져간 기억이 그 뒤에 대체됐으면 표시도 그때 닫혔다. 사람이나 글이 닫은 표시는 끝난 갈라짐이다.
+	marks, _, err := readableSplitsTx(j.tx, `kind=? AND memory_id=? AND (resolved_at=0 OR resolution=?)`, FlagSplit, m.SupersededBy, StateSuperseded)
+	return slices.ContainsFunc(marks, func(mark splitMark) bool { return mark.holder() == m.ID }), err
 }
 
 // replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.

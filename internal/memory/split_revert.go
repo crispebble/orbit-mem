@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 )
 
@@ -23,8 +24,49 @@ const NoteContinued = "continued"
 // NoteStood is the notes key of the ledger line of a revert: the ids of the memories it gave a text back, or tried to, that its
 // writer had there too. To revert the line takes that text back, and closes the marks of it. A memory is not named when the text
 // it got back here is one the writer never saw: that is someone else's, and its marks stay. So they do with a line from before
-// the key.
+// the key. A memory is taken out again once another write gave it, or chose for it, the same text (sharedTextTx): the text is
+// then theirs too, whatever becomes of the revert.
 const NoteStood = "stood"
+
+// NoteClosed is the notes key of a change that closed marks: the id of each with how (audit_flags.resolution), for those the
+// change settled by what it did to the memories or by what the cleanup said of them. Undone, it settled nothing: they open again.
+// A mark an edit or a review closed stays closed, as whoever made it had both texts before them.
+const NoteClosed = "closed"
+
+// closedMark is a mark a change closed.
+type closedMark struct{ id, how string }
+
+// noteClosed names marks in the notes of c (NoteClosed).
+func (c *Change) noteClosed(marks []closedMark) {
+	if c.RevertOf != "" { // 되돌리기가 도로 세운 글은 그것을 되돌리면 알고 물리는 것이다
+		marks = slices.DeleteFunc(slices.Clone(marks), func(m closedMark) bool { return m.how == splitSame })
+	}
+	if len(marks) == 0 {
+		return
+	}
+	if c.Notes == nil {
+		c.Notes = map[string]any{}
+	}
+	how := map[string]string{}
+	for _, m := range marks {
+		how[m.id] = m.how
+	}
+	c.Notes[NoteClosed] = how
+}
+
+// closedSplitsTx are the marks where cond holds that line e closed, and how it closed each.
+func closedSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) (marks []splitMark, how map[string]any, err error) {
+	how, _ = e.Notes[NoteClosed].(map[string]any)
+	if len(how) == 0 {
+		return nil, nil, nil
+	}
+	ids, err := json.Marshal(slices.Collect(maps.Keys(how)))
+	if err != nil {
+		return nil, nil, err
+	}
+	marks, _, err = readableSplitsTx(tx, `kind=? AND `+cond+` AND id IN (SELECT value FROM json_each(?))`, FlagSplit, string(ids))
+	return marks, how, err
+}
 
 // noteStood names ids in the notes of c (NoteStood).
 func (c *Change) noteStood(ids []string) {
@@ -61,6 +103,71 @@ func (s *Store) stoodTx(tx *sql.Tx, cs *changeSet) (ids []string, err error) {
 	return ids, nil
 }
 
+// sharedTextTx takes memory id out of NoteStood of the reverts that brought back text, which another write has just given it. The
+// reverts among own, which that write undid or is part of, are left alone.
+//
+// 그런 쓰기는 이력에 흔적이 없을 수 있다. 여기 같은 글이 이미 서 있으면 버전이 늘지 않고, 같은 변경을 저마다 되돌린 것이면 원장 줄도 없다.
+// 그래서 나중에 이력에서 찾지 않고 온 때에 적는다.
+func sharedTextTx(tx *sql.Tx, id string, text Content, own map[string]bool) error {
+	lines, err := ledgerLinesTx(tx, `revert_of<>'' AND notes LIKE ? AND notes LIKE ?`, `%"`+NoteStood+`":%`, `%"`+id+`"%`)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	vs, unread := historyTx(tx, id) // 읽지 못하면 같은 글로 본다: 가릴 수 없으면 표시가 남아야 한다
+	for _, e := range lines {
+		stood := e.noteIDs(NoteStood)
+		if own[e.ID] || !slices.Contains(stood, id) {
+			continue
+		}
+		if unread == nil && !slices.ContainsFunc(vs, func(v Version) bool { return wroteText(e, id, v.Version) && SameText(ContentOf(v.Memory), text) }) {
+			continue
+		}
+		left, err := json.Marshal(nonNil(slices.DeleteFunc(stood, func(one string) bool { return one == id })))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE ledger SET notes=json_set(notes,'$.`+NoteStood+`',json(?)) WHERE id=?`, string(left), e.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sharedTextsTx is sharedTextTx for each memory whose text the late write l changed on its writer's side.
+func (l *Late) sharedTextsTx(tx *sql.Tx) error {
+	if l.First {
+		return nil
+	}
+	var own map[string]bool
+	for id, mine := range l.Mine {
+		if seen, ok := l.Seen[id]; ok && SameText(seen.Content, mine) {
+			continue
+		}
+		if own == nil {
+			own = map[string]bool{}
+			for _, c := range l.run.lines {
+				for own[c.id], c.id = true, c.RevertOf; c.id != "" && !own[c.id]; {
+					own[c.id] = true
+					e, err := ledgerLineTx(tx, c.id)
+					if errors.Is(err, ErrInvalid) { // 그 줄이 원장에 없다
+						break
+					} else if err != nil {
+						return err
+					}
+					c.id = e.RevertOf
+				}
+			}
+		}
+		if err := sharedTextTx(tx, id, mine, own); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // turnSplitsTx has the marks follow the undo of line e, written already: e is undone by it, the line e undid is in effect again,
 // the one that undid is undone again, and so on.
 func turnSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
@@ -77,9 +184,30 @@ func turnSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 	}
 }
 
-// undoneSplitsTx closes the marks of the texts line e, undone now, said, and opens those of the texts it went on from: unless
-// what it said was settled since, which settled those too.
+// undoneSplitsTx closes the marks of the texts line e, undone now, said, and opens those it closed and those of the texts it went
+// on from: unless what it said was settled since, which settled those too.
 func undoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
+	marks, how, err := closedSplitsTx(tx, e, `resolved_at>0`)
+	if err != nil {
+		return err
+	}
+	for _, m := range marks {
+		if m.Resolution != how[m.ID] {
+			continue // 그 뒤에 다른 것이 닫았다
+		}
+		if now, err := getTx(tx, m.MemoryID); missing(err) || err == nil && now.State != StateCurrent {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost); unreadable(err) || err == nil && !ok {
+			continue
+		} else if err != nil {
+			return err
+		} else if err := reopenSplitTx(tx, m, ContentOf(lost)); err != nil {
+			return err
+		}
+	}
 	own, err := saidSplitsTx(tx, e, `1`)
 	if err != nil {
 		return err
@@ -108,13 +236,15 @@ func reopenBeforeTx(tx *sql.Tx, e LedgerEntry, seen map[string]bool) error {
 	}
 	for _, m := range from {
 		lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost)
-		if err != nil {
-			return err
-		} else if !ok {
+		if unreadable(err) || err == nil && !ok {
 			continue
+		} else if err != nil {
+			return err
 		}
 		undone, err := takenBackTx(tx, m.holder(), ContentOf(lost))
-		if err != nil {
+		if unreadable(err) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		for _, l := range undone {
@@ -153,8 +283,20 @@ func (m splitMark) settledTx(tx *sql.Tx) (bool, error) {
 // redoneSplitsTx undoes undoneSplitsTx for line e, in effect again: the texts from before it are gone on from once more, and the
 // one it said, or brought back, is the one that lost.
 func redoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
+	marks, how, err := closedSplitsTx(tx, e, `resolved_at=0`)
+	if err != nil {
+		return err
+	}
+	for _, m := range marks {
+		// 나머지는 그 변경이 다시 쓴 기억이 닫는다.
+		if h := how[m.ID]; h == splitMerged || h == splitKept {
+			if err := closeSplitTx(tx, m.ID, h.(string), now); err != nil {
+				return err
+			}
+		}
+	}
 	from, err := beforeSplitsTx(tx, e, `resolved_at=0`)
-	if err != nil || len(from) == 0 && e.RevertOf == "" {
+	if err != nil {
 		return err
 	}
 	for _, m := range from {
@@ -167,7 +309,9 @@ func redoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 		return err
 	}
 	for _, m := range own {
-		if lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost); err != nil {
+		if lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost); unreadable(err) {
+			continue
+		} else if err != nil {
 			return err
 		} else if ok {
 			if err := reopenSplitTx(tx, m, ContentOf(lost)); err != nil {
@@ -188,7 +332,8 @@ func beforeSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error)
 	return out, err
 }
 
-// saidSplitsTx are the marks where cond holds whose losing text line e said, or brought back for its writer (broughtTx).
+// saidSplitsTx are the marks where cond holds whose losing text line e said, or brought back for its writer (broughtTx), without
+// those of which that cannot be read: they stop no revert, and stay as they are.
 func saidSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error) {
 	marks, _, err := readableSplitsTx(tx, `kind=? AND `+cond, FlagSplit)
 	if err != nil {
@@ -202,7 +347,9 @@ func saidSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error) {
 		} else {
 			is, err = saidTx(tx, e, m.holder(), m.Lost)
 		}
-		if err != nil {
+		if unreadable(err) {
+			continue
+		} else if err != nil {
 			return nil, err
 		} else if is {
 			out = append(out, m)
