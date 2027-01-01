@@ -797,6 +797,9 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	if err != nil {
 		return err
 	}
+	if l := s.late(tx); l != nil {
+		l.run.undoes = p.set
+	}
 	var left map[string]int
 	if p.session == "" {
 		if err := revertRefusal(p.set[0], f); err != nil {

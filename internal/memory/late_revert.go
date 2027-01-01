@@ -62,6 +62,7 @@ func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res
 func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	*res = RevertResult{}
 	l := s.late(tx)
+	l.run.undoes = p.about
 	set := p.set
 	if p.session == "" {
 		if set[0].RevertedBy != "" {
