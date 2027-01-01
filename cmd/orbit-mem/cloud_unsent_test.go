@@ -263,6 +263,38 @@ func TestCloudStatus_쓰기의_길이_없을_때는_닿지_않는다고_하지_�
 	}
 }
 
+// 서버가 답은 하면서 한 줄에서 실패하면, 닿지 않는다고 하지 않고 그 까닭을 말한다.
+func TestCloud_서버가_한_저장에서_실패하면_그렇다고_말하고_다른_저장은_간다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path == cloudapi.PathWrite && strings.Contains(string(b), "나쁜 사실") {
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"code":"internal"}`)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		serve.ServeHTTP(w, r)
+	})
+	tl, _ := ai(t)
+	mustWait(t, tl, cloudWork("나쁜 사실"))
+	if out := mustSave(t, tl, cloudWork("좋은 사실")); out.Space != mcpserver.SpaceCloud || out.Unsent != "" {
+		t.Errorf("다른 저장이 서버로 가지 않았다: %+v", out)
+	}
+	_, push, _ := run(t, "", "cloud", "push", "--yes")
+	for name, out := range map[string]string{"status": runOK(t, "", "cloud", "status"), "sync": runOK(t, "", "cloud", "sync"), "push": push} {
+		if strings.Count(out, "The server had an error") != 1 || strings.Contains(out, "could not be reached") || strings.Contains(out, "cannot be reached") {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+	if st := statusOf(t); st.Away || st.Waiting != 1 {
+		t.Errorf("%+v", st)
+	}
+}
+
 func TestCloudStatus_사본의_수에_보내지_못한_것을_섞지_않는다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
@@ -330,7 +362,7 @@ func TestCloudWaiting_기다리는_줄에는_받지_않은_까닭이라고_하�
 	number := strconv.FormatInt(listLines(t)[0].Seq, 10)
 	out := runOK(t, "", "cloud", "waiting", number)
 	if !strings.Contains(out, "Why it was not sent yet: ") || !strings.Contains(out, "the connection ended before an answer came") ||
-		strings.Contains(out, "not taken: ") || strings.Contains(out, "EOF") || !strings.Contains(raw, "EOF") {
+		strings.Contains(out, "not taken: ") || strings.Contains(out, "EOF") || strings.Contains(raw, "EOF") {
 		t.Errorf("%q\n%s", raw, out)
 	}
 	var one cloud.Unsent
@@ -340,6 +372,18 @@ func TestCloudWaiting_기다리는_줄에는_받지_않은_까닭이라고_하�
 	refused(t, "자리가 없습니다")
 	if out := runOK(t, "", "cloud", "waiting", number); !strings.Contains(out, "Why it was not taken: 자리가 없습니다") || strings.Contains(out, "not sent yet") {
 		t.Errorf("%s", out)
+	}
+}
+
+func TestCloud_서버가_꺼졌으면_명령마다_쉬운_말로_까닭을_말한다(t *testing.T) {
+	offline(t, "꺼진 사이의 사실")
+	_, sync, _ := run(t, "", "cloud", "sync")
+	_, push, _ := run(t, "", "cloud", "push", "--yes")
+	_, devices, _ := run(t, "", "cloud", "devices")
+	for name, out := range map[string]string{"sync": sync, "push": push, "devices": devices} {
+		if !strings.Contains(out, "takes no connection") || strings.Contains(out, "dial tcp") || strings.Contains(out, "connection refused") {
+			t.Errorf("%s: %s", name, out)
+		}
 	}
 }
 
@@ -468,6 +512,48 @@ func TestDoctor_보내지_못한_것을_말한다(t *testing.T) {
 	t.Cleanup(func() { outputIsTerminal = old })
 	if out := runOK(t, "", "doctor"); !strings.Contains(out, "not on the server - ") {
 		t.Errorf("%s", out)
+	}
+}
+
+func TestDoctor_기억_수는_이_컴퓨터와_클라우드를_나눠_보인다(t *testing.T) {
+	onTerminal(t)
+	c, _ := connectedHome(t)
+	s := seed(t)
+	save := func(title string) {
+		if _, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: title, Body: title, Source: memory.Source{Kind: memory.SourceWork}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("이 컴퓨터의 사실")
+	report := func() (rep struct{ Memories, CloudMemories map[string]int }) {
+		if err := json.Unmarshal([]byte(runOK(t, "", "doctor", "--json")), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	c.save(t, "서버의 사실 하나")
+	c.save(t, "서버의 사실 둘")
+	runOK(t, "", "cloud", "sync")
+	const local, there = "Memories on this computer: current 1 ·", "Memories in the cloud: current 2 ·"
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, local) || !strings.Contains(out, there) {
+		t.Errorf("%s", out)
+	}
+	if rep := report(); rep.Memories[memory.StateCurrent] != 1 || rep.CloudMemories[memory.StateCurrent] != 2 {
+		t.Errorf("%+v", rep)
+	}
+	// 읽을 사본이 없으면 0개라고 하지 않는다
+	if err := os.Remove(cloudDir().DB()); err != nil {
+		t.Fatal(err)
+	}
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, local) || strings.Contains(out, "Memories in the cloud: current") || !strings.Contains(out, "Memories in the cloud: ") {
+		t.Errorf("사본이 없을 때: %s", out)
+	}
+	runOK(t, "", "disconnect", "--drop")
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, "Memories: current 1 ·") || strings.Contains(out, "cloud: ") {
+		t.Errorf("끊은 뒤: %s", out)
+	}
+	if rep := report(); rep.CloudMemories != nil {
+		t.Errorf("끊은 뒤: %+v", rep)
 	}
 }
 

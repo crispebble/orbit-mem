@@ -103,7 +103,7 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	var links []cloudapi.ImportLink
 	seen := map[string]bool{}
 	for _, m := range list {
-		if !clean(m) {
+		if !Clean(m) {
 			out.Stayed[m.ID] = PushSecret
 			continue
 		}
@@ -204,7 +204,7 @@ func (d Dir) sizeOfNew(list []memory.Memory) (int64, error) {
 		return 0, err
 	}
 	for _, m := range list {
-		if !clean(m) || have.Exists(m.ID) {
+		if !Clean(m) || have.Exists(m.ID) {
 			continue
 		}
 		if _, err := s.ImportWith(m, "room", false); err != nil {
@@ -222,8 +222,9 @@ func sizeText(bytes int64) string {
 	return fmt.Sprintf("%.1fMB", float64(bytes)/(1<<20))
 }
 
-// clean says whether m may leave the device: the check a save has.
-func clean(m memory.Memory) bool {
+// Clean says whether m may leave the device: the check a save has. Push leaves every other memory where it is (PushSecret),
+// however often it is run. m has its sources, as Store.Get and Store.Export give it.
+func Clean(m memory.Memory) bool {
 	texts := append([]string{m.Title, m.Body, m.Topic}, m.Tags...)
 	if memory.ScreenEntry(append(texts, m.Aliases...), m.Sources) != nil {
 		return false

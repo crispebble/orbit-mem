@@ -11,6 +11,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -149,6 +150,61 @@ func TestCloudPush_옮기지_못한_것은_까닭과_함께_남는다(t *testing
 	// 꺼진 서버에서도 사본의 것은 남길 수 있다
 	if out, errOut, code := run(t, "", "disconnect", "--keep"); code != 0 || !strings.Contains(out+errOut, "Skipped") {
 		t.Errorf("%d %s %s", code, out, errOut)
+	}
+}
+
+// 비밀값이 든 기억은 올리기가 늘 남긴다. 그것까지 옮기라고 하면 아무리 올려도 같은 말이 되풀이된다.
+func TestCloudStatus_올릴_수_없는_기억은_따로_세고_옮기라고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	can := mustSave(t, tl, fact("옮길 수 있는 사실", "user")).Memory.ID
+	for id, m := range map[string]memory.Memory{
+		"m-aaaaaaaaaaaa": {Title: "옛 토큰", Body: "ghp_abcdefghijklmnopqrstuvwxyz0123456789"},
+		"m-bbbbbbbbbbbb": {Title: "출처에 든 토큰", Body: "글에는 없다", Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: "토큰을 바꿨다"}}},
+	} {
+		m.ID, m.Kind, m.Scope, m.State = id, memory.KindFact, memory.ScopeGlobal, memory.StateCurrent
+		if got, err := local.ImportWith(m, "시험", false); err != nil || got.Status != memory.ImportDone {
+			t.Fatal(got, err)
+		}
+	}
+	// 들일 때는 출처의 비밀값을 가린다: 가리기 전의 버전이 쓴 것을 흉내 낸다
+	if _, err := local.DB().Exec(`UPDATE sources SET excerpt='ghp_abcdefghijklmnopqrstuvwxyz0123456789' WHERE memory_id='m-bbbbbbbbbbbb'`); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	counts := func() (all, never int) {
+		var st struct{ Unpushed, Unpushable int }
+		if err := json.Unmarshal([]byte(runOK(t, "", "cloud", "status", "--json")), &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Unpushed, st.Unpushable
+	}
+	const move, never = "Move them with: orbit-mem cloud push", "2 memories stay on this device only"
+	if all, stay := counts(); all != 3 || stay != 2 {
+		t.Errorf("모두 %d, 올릴 수 없는 것 %d", all, stay)
+	}
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "1 memories on this device are of what you chose") || !strings.Contains(out, move) || !strings.Contains(out, never) {
+		t.Errorf("%s", out)
+	}
+	// 어느 것인지는 미리 보기가 말한다
+	for line := range strings.Lines(runOK(t, "", "cloud", "push", "--dry-run")) {
+		if stays := strings.Contains(line, "stayed"); strings.Contains(line, can) && stays || strings.Contains(line, "m-aaaaaaaaaaaa") && !stays {
+			t.Errorf("미리 보기: %s", line)
+		}
+	}
+	if got := pushed(t); len(got.Moved) != 1 || len(got.Stayed) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if all, stay := counts(); all != 2 || stay != 2 {
+		t.Errorf("올린 뒤 모두 %d, 올릴 수 없는 것 %d", all, stay)
+	}
+	if out := runOK(t, "", "cloud", "status"); strings.Contains(out, move) || !strings.Contains(out, never) {
+		t.Errorf("올린 뒤: %s", out)
+	}
+	c.setAccess(t, server.AccessRead)
+	runOK(t, "", "cloud", "sync")
+	if out := runOK(t, "", "cloud", "status"); strings.Contains(out, "cloud push") || !strings.Contains(out, never) {
+		t.Errorf("읽기 전용: %s", out)
 	}
 }
 

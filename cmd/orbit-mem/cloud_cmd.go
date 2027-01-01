@@ -465,6 +465,11 @@ func unsentWhy(d cloud.Dir) string {
 	if line := awayLine(reach); line != "" {
 		return line
 	}
+	return lineWhy(d)
+}
+
+// lineWhy is the line of what the server said of the first write that waits, "" when it said nothing of any.
+func lineWhy(d cloud.Dir) string {
 	list, _ := d.UnsentWrites()
 	for _, u := range list {
 		if !u.Refused && u.Why != "" {
@@ -487,14 +492,15 @@ func awayLine(r cloud.Reach) string {
 	return i18n.T("cli.cloud.status.away", clockOf(r.LastReached))
 }
 
-// plainWhy is why with an error of the network in it put in plain words.
+// plainWhy is why, as a line of the list has it, with an error of the network in it put in plain words. 0.30.0까지의 줄에는 날것이 적혀
+// 있다. 그 뒤의 줄은 적을 때 이미 쉬운 말이다(internal/cloud의 plain).
 func plainWhy(why string) string {
 	plain := ""
 	switch {
 	case slices.ContainsFunc([]string{"EOF", "connection reset by peer", "broken pipe", "server closed idle connection"}, func(raw string) bool { return strings.HasSuffix(why, raw) }):
-		plain = i18n.T("cli.cloud.why.cut")
+		plain = i18n.T("cloud.why.cut")
 	case strings.Contains(why, "context deadline exceeded"), strings.HasSuffix(why, "i/o timeout"):
-		plain = i18n.T("cli.cloud.why.slow")
+		plain = i18n.T("cloud.why.slow")
 	default:
 		return why
 	}
@@ -830,7 +836,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 			return err
 		}
 		if left.Waiting > 0 {
-			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, cloud.ErrNotSent))
+			return i18n.Errorf("cli.cloud.push.unsent", left.Waiting, cmp.Or(drained.Away, drained.Why, cloud.ErrNotSent))
 		}
 	}
 	choice, err := d.Choice()
@@ -854,6 +860,10 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	fmt.Fprintln(told, i18n.T("cli.cloud.push.plan", len(list)))
 	if len(list) == 0 || dry {
 		for _, m := range list {
+			if !cloud.Clean(m) {
+				fmt.Fprintln(told, i18n.T("cli.cloud.push.stayed", m.ID, oneLine(m.Title, 80), stayedWhy(cloud.PushSecret)))
+				continue
+			}
 			fmt.Fprintln(told, i18n.T("cli.cloud.push.item", m.ID, place.AppliesTo(m.Scope), oneLine(m.Title, 80)))
 		}
 		if asJSON {
@@ -926,9 +936,11 @@ type cloudStatus struct {
 	// Choice is what goes to the server; nothing else leaves this device.
 	Choice cloud.Choice `json:"choice"`
 	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), empty when the server refused it, and Unpushed how many current memories
-	// of this device are of what was chosen: those saved while it could only read, or before the choice.
-	Access   string `json:"access,omitempty"`
-	Unpushed int    `json:"unpushed,omitempty"`
+	// of this device are of what was chosen: those saved while it could only read, or before the choice. Unpushable are those of
+	// Unpushed that a push always leaves here (cloud.Clean).
+	Access     string `json:"access,omitempty"`
+	Unpushed   int    `json:"unpushed,omitempty"`
+	Unpushable int    `json:"unpushable,omitempty"`
 	// The writes of this device that are not on the server (cloud.Reach), and the memories of the account with two texts.
 	Away        bool  `json:"away,omitempty"`
 	LastReached int64 `json:"lastReached,omitempty"`
@@ -1363,7 +1375,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		default:
 			out.Access = cloudapi.AccessWrite
 		}
-		if out.Unpushed, err = unpushed(out.Choice); err != nil {
+		if out.Unpushed, out.Unpushable, err = unpushed(out.Choice); err != nil {
 			return err
 		}
 	}
@@ -1388,12 +1400,20 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_write"))
 		fmt.Fprintln(a.stdout, choiceLine(out.Choice))
 	}
+	movable, never := out.Unpushed-out.Unpushable, out.Unpushable
 	switch {
-	case out.Unpushed == 0:
+	case movable == 0:
 	case readOnly:
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed_read", out.Unpushed))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed_read", movable))
 	default:
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", out.Unpushed))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", movable))
+	}
+	switch {
+	case never == 0:
+	case readOnly, refused: // 미리 보기도 거절된다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable", never))
+	default:
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable_how", never))
 	}
 	switch st.Error {
 	case "":
@@ -1405,11 +1425,17 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}
-	if line := awayLine(reach); line != "" {
-		fmt.Fprintln(a.stdout, line)
+	away := awayLine(reach)
+	if away != "" {
+		fmt.Fprintln(a.stdout, away)
 	}
 	if out.Waiting+out.Refused > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unsent", cloud.Counts{Waiting: out.Waiting, Refused: out.Refused}.Words()))
+	}
+	if out.Waiting > 0 && away == "" && !readOnly && !refused { // 닿는데도 남았다: 까닭은 위에서 말하지 않았다
+		if line := lineWhy(d); line != "" {
+			fmt.Fprintln(a.stdout, line)
+		}
 	}
 	if out.Split > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.split", out.Split))
@@ -1417,19 +1443,34 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	return nil
 }
 
-// unpushed is how many current memories of this device are of what c sends to the server.
-func unpushed(c cloud.Choice) (int, error) {
+// unpushed is how many current memories of this device are of what c sends to the server, and how many of them a push always
+// leaves here.
+func unpushed(c cloud.Choice) (all, never int, err error) {
 	s, info, err := memory.OpenRead(paths().DB())
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer s.Close()
 	if info.State != memory.SchemaOK {
-		return 0, nil
+		return 0, 0, nil
 	}
 	list, err := s.List(memory.StateCurrent)
-	return len(slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) })), err
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, m := range list {
+		if !c.Takes(m.Scope) {
+			continue
+		}
+		if m, err = s.Get(m.ID); err != nil { // 목록에는 출처가 없다
+			return 0, 0, err
+		}
+		if all++; !cloud.Clean(m) {
+			never++
+		}
+	}
+	return all, never, nil
 }

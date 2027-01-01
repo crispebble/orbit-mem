@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -28,6 +27,8 @@ var (
 	ErrNotServer    = i18n.Err("cloud.err.not_server")
 	ErrTooMany      = i18n.Err("cloud.err.too_many")
 	ErrServer       = i18n.Err("cloud.err.server")
+	// ErrCutShort is the server's 408: the request did not reach it whole. Another one may.
+	ErrCutShort = i18n.Err("cloud.err.cut_short")
 	// ErrMisdirected is the server's 421: it does not answer at the address it was asked at, usually because its public
 	// address changed. The connection stays good for the new one (Dir.Move). Its text does not say what to do: the error
 	// of a request wraps it with the address and that.
@@ -121,7 +122,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	res, err := h.Do(req)
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	defer res.Body.Close()
 	if access := res.Header.Get(cloudapi.HeaderAccess); c.Answered != nil && (access == cloudapi.AccessRead || access == cloudapi.AccessWrite) {
@@ -129,7 +130,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	if res.StatusCode/100 == 2 {
 		if out != nil && json.Unmarshal(b, out) != nil {
@@ -163,23 +164,24 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 		}
 	case cloudapi.CodeInternal:
 		return ErrServer
+	case cloudapi.CodeNotReady:
+		if res.StatusCode == http.StatusRequestTimeout { // code는 503과 같다. 503은 서버의 일이고 이것은 이 요청의 일이다
+			return cutShort{&e}
+		}
 	}
 	return &e
 }
+
+// cutShort is the server's answer that is ErrCutShort.
+type cutShort struct{ answer *cloudapi.Error }
+
+func (c cutShort) Error() string   { return ErrCutShort.Error() }
+func (c cutShort) Unwrap() []error { return []error{ErrCutShort, c.answer} }
 
 // frontStatus is the status of a failure that something in front of the server answered with.
 type frontStatus string
 
 func (s frontStatus) Error() string { return string(s) }
-
-// unwrapURL drops the method and the address net/http puts before an error.
-func unwrapURL(err error) error {
-	var u *url.Error
-	if errors.As(err, &u) {
-		return u.Err
-	}
-	return err
-}
 
 // Connect trades a connect code for this device's token.
 func (c Client) Connect(ctx context.Context, code, name string) (cloudapi.ConnectOut, error) {

@@ -76,6 +76,8 @@ const (
 	metaTaken  = "taken_at" // 서버가 마지막으로 줄을 받은 때
 	// metaNoWrites is when a write was last answered by something that does not take writes; none once the server answers one.
 	metaNoWrites = "no_writes_at"
+	// metaFaulted is the number of the line the server itself last failed at; none once it answers a line.
+	metaFaulted = "faulted_line"
 )
 
 // Errors of the list.
