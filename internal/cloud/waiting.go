@@ -795,50 +795,103 @@ func (w *WaitingList) Retry(device string) (n int, err error) {
 // Its Seen only grows, by the memories it did not have: by Replay.Own, and by Replay.Seen only while the replica is where it was
 // when the line was written, as after that what the device has now is not what the writer saw.
 func (w *WaitingList) Replayed(seq int64, r Replay) error {
-	return w.write(func(tx *sql.Tx) error {
-		q, ok, err := first(lines(tx, `WHERE seq=? AND state=?`, seq, StateWaiting))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return ErrNotWaiting
-		}
-		if r.Turn != q.Turn {
-			return ErrTurned
-		}
-		switch {
-		case r.Subject != "":
-			q.Subject = r.Subject
-		case len(r.Mine) > 0 && q.Memory != "":
-			// 합친 기억이 없어졌으면 이 줄의 기억은 만드는 것이다. 옛 기억이 남으면 그 기억을 지울 때 새 저장이 함께 사라진다.
-			q.Subject = q.Memory
-		}
-		more := map[string]memory.Basis{}
-		if r.At == q.At {
-			maps.Copy(more, r.Seen)
-		}
-		maps.Copy(more, r.Own)
-		for id, basis := range more {
-			if _, has := q.Seen[id]; has {
+	return w.replayed([]replayOf{{seq, r}})
+}
+
+// replayOf is what running the line seq again gave.
+type replayOf struct {
+	seq int64
+	Replay
+}
+
+// replayed is Replayed of many lines in one transaction. Those that can be written are, whatever the error says of others.
+func (w *WaitingList) replayed(all []replayOf) (left error) {
+	if len(all) == 0 {
+		return nil
+	}
+	err := w.write(func(tx *sql.Tx) error {
+		left = nil
+		for _, r := range all {
+			q, ok, err := first(lines(tx, `WHERE seq=? AND state=?`, r.seq, StateWaiting))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				left = ErrNotWaiting
 				continue
 			}
-			if q.Seen == nil {
-				q.Seen = map[string]memory.Basis{}
+			if r.Turn != q.Turn {
+				left = ErrTurned
+				continue
 			}
-			q.Seen[id] = basis
-		}
-		for _, id := range r.Touches {
-			if !slices.Contains(q.Touches, id) {
-				q.Touches = append(q.Touches, id)
+			if q, err = q.replayed(r.Replay); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, undoes=?, touches=?, answer=?, subject=? WHERE seq=?`,
+				column(q.Seen), column(q.Mine), column(q.Undoes), column(q.Touches), text(string(q.Answer)), text(q.Subject), r.seq); err != nil {
+				return err
 			}
 		}
-		if r.Answer != nil {
-			q.Answer = r.Answer
-		}
-		_, err = tx.Exec(`UPDATE writes SET seen=?, mine=?, undoes=?, touches=?, answer=?, subject=? WHERE seq=?`,
-			column(q.Seen), column(r.Mine), column(r.Undoes), column(q.Touches), text(string(q.Answer)), text(q.Subject), seq)
-		return err
+		return nil
 	})
+	return cmp.Or(err, left)
+}
+
+// replayed is the line q with what r gave, as the list gives it after Replayed.
+func (q Queued) replayed(r Replay) (Queued, error) {
+	switch {
+	case r.Subject != "":
+		q.Subject = r.Subject
+	case len(r.Mine) > 0 && q.Memory != "":
+		// 합친 기억이 없어졌으면 이 줄의 기억은 만드는 것이다. 옛 기억이 남으면 그 기억을 지울 때 새 저장이 함께 사라진다.
+		q.Subject = q.Memory
+	}
+	more := map[string]memory.Basis{}
+	if r.At == q.At {
+		maps.Copy(more, r.Seen)
+	}
+	maps.Copy(more, r.Own)
+	seen := maps.Clone(q.Seen)
+	for id, basis := range more {
+		if _, has := seen[id]; has {
+			continue
+		}
+		if seen == nil {
+			seen = map[string]memory.Basis{}
+		}
+		seen[id] = basis
+	}
+	touches := slices.Clone(q.Touches)
+	for _, id := range r.Touches {
+		if !slices.Contains(touches, id) {
+			touches = append(touches, id)
+		}
+	}
+	if r.Answer != nil {
+		q.Answer = r.Answer
+	}
+	// 빈 묶음이 없음이 되는 것까지 목록에서 읽은 것과 같게 한다.
+	q.Seen, q.Mine, q.Undoes, q.Touches = nil, nil, nil, nil
+	return q, errors.Join(parse(column(seen), &q.Seen), parse(column(r.Mine), &q.Mine), parse(column(r.Undoes), &q.Undoes), parse(column(touches), &q.Touches))
+}
+
+// after are the lines of the connection device that were added after lines, all there were at rev, with Rev of the list that has
+// them. There are none, and rev stays, when none was added or something else changed too.
+func (w *WaitingList) after(device string, lines []Queued, rev int64) (more []Queued, now int64, err error) {
+	now, err = w.Rev() // 줄보다 먼저 읽는다: 그사이 더 들어온 줄은 다음에 또 본다
+	if err != nil || now == rev {
+		return nil, rev, err
+	}
+	all, err := w.List(device, StateWaiting, StateSent)
+	if err != nil || len(all) <= len(lines) {
+		return nil, rev, err
+	}
+	for i, q := range lines {
+		if all[i].Seq != q.Seq || all[i].Turn != q.Turn {
+			return nil, rev, nil
+		}
+	}
+	return all[len(lines):], now, nil
 }
 
 // keyHash is what the list keeps of an idempotency key.

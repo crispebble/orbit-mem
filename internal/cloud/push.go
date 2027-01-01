@@ -451,8 +451,13 @@ func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
 	if err := empty.Close(); err != nil {
 		return memory.Memory{}, false, err
 	}
+	file, _, err := memory.OpenOnce(path, true)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	defer file.Close()
 	at := time.UnixMilli(q.MadeAt)
-	r := run{path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
+	r := run{file: file, path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
 	made := q
 	made.Request = request
 	if _, _, err := r.tool(made, true, nil); refusedBy(err) != nil {
@@ -460,10 +465,7 @@ func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
 	} else if err != nil {
 		return memory.Memory{}, false, err
 	}
-	st, _, err := memory.OpenRead(path)
-	if err != nil {
-		return memory.Memory{}, false, err
-	}
+	st := file.Store()
 	defer st.Close()
 	m, err := st.Get(q.Memory)
 	if err != nil {
