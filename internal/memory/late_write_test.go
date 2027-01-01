@@ -161,6 +161,11 @@ func soundStore(t *testing.T, s *Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if m.SupersededBy != "" {
+			if _, err := getTx(s.db, m.SupersededBy); err != nil {
+				t.Errorf("%s를 대체했다는 %s가 없다: %v", m.ID, m.SupersededBy, err)
+			}
+		}
 		if seat := seatOf(m, m.Trust); seat != "" {
 			if other := seats[seat]; other != "" {
 				t.Errorf("한 자리 %s에 현재값이 둘이다: %s %s", seat, other, m.ID)
@@ -2497,4 +2502,49 @@ func TestLate_핵심에_오를_수_없게_된_기억은_핵심만_청하면_거�
 			t.Errorf("%+v", m)
 		}
 	})
+}
+
+// 쓴 쪽에서는 되살린 기억의 자리를 더 나중 기억이 가져가 있었고, 그 기억을 여기서 먼저 완전히 지웠다. 쓰기가 먼저 온 것과 같이 대체된 채
+// 가리키는 것만 비운다.
+func TestLate_완전히_지운_기억에_대체된_결과는_지운_기억을_가리키지_않는다(t *testing.T) {
+	for _, forgetFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint("먼저 지움=", forgetFirst), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("첫 포트", "7070", "포트"))
+			c.t = c.t.Add(time.Hour)
+			second, _ := savedAs(t, s, fact("둘째 포트", "8080", "포트"))
+			stateIs(oldID, StateSuperseded, second.ID)(t, s)
+			seen := Basis{Content: ContentOf(mustGet(t, s, oldID)), At: c.t.UnixMilli()}
+			restored := c.t.Add(time.Hour)
+			c.t = c.t.Add(2 * time.Hour)
+			third, _ := savedAs(t, s, fact("셋째 포트", "9090", "포트"))
+
+			mine := seen.Content
+			mine.SupersededBy, mine.StaleReason = third.ID, seatReason+third.Title
+			l := &Late{Op: "l-222200000001", Seen: map[string]Basis{oldID: seen}, Mine: map[string]Content{oldID: mine}}
+			restore := func() {
+				must(t, asLate(s, l, restored, c.t, func(s *Store) error { _, err := s.RestoreVersion(oldID, 1, ai); return err }))
+			}
+			forget := func() {
+				_, err := s.Forget(ForgetInput{IDs: []string{third.ID}})
+				must(t, err)
+			}
+			if forgetFirst {
+				forget()
+				restore()
+			} else {
+				restore()
+				stateIs(oldID, StateSuperseded, third.ID)(t, s)
+				forget()
+			}
+			soundStore(t, s)
+			stateIs(oldID, StateSuperseded, "")(t, s)
+			if m := mustGet(t, s, oldID); m.StaleReason != forgetSuccessorGone {
+				t.Errorf("대체된 까닭 %q", m.StaleReason)
+			}
+			if told := slices.Contains(l.Notes, LateNote{Kind: noteForgotten, Memory: third.ID}); told != forgetFirst {
+				t.Errorf("알린 것 %+v", l.Notes)
+			}
+		})
+	}
 }

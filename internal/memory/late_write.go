@@ -508,7 +508,15 @@ func (j *judging) editTx(id string) error {
 	}
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
-	next.StaleReason = staleReason(next, now, w.reason)
+	if next.StaleReason = staleReason(next, now, w.reason); next.SupersededBy != now.SupersededBy {
+		// 쓴 쪽에서 이것을 대체한 기억을 그새 완전히 지웠으면, 지울 때처럼 대체된 채 가리키는 것만 비운다(clearSuccessorTx).
+		by := next.SupersededBy
+		if next.SupersededBy, err = j.reachTx(by); err != nil {
+			return err
+		} else if next.SupersededBy != by && next.SupersededBy == "" {
+			next.StaleReason = forgetSuccessorGone
+		}
+	}
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
 	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
