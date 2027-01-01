@@ -570,6 +570,10 @@ func TestLearn_나중에_거절된_보고는_거절된_줄로_알린다(t *testi
 	if len(told.Refused) != 1 || told.Refused[0].Action != "learn" || !strings.Contains(told.Refused[0].Why, "못 받는다") {
 		t.Errorf("%+v", told)
 	}
+	if items := told.Refused[0].Items; told.Refused[0].Title != "서버의 사실" || len(items) != 2 || items[0] != (UnsentItem{Kind: "edit", Memory: id, Title: "서버의 사실", Body: "정리의 글"}) ||
+		items[1].Kind != "add" || items[1].Title != "새로 배운 사실" || !memory.ValidMemoryID(items[1].Memory) {
+		t.Errorf("보이는 항목 %+v", told.Refused[0])
+	}
 	// 다시 보내면 적용된다
 	s.ask(nil)
 	if retried, stays, err := s.d.RetryRefused(); err != nil || len(retried) != 1 || len(stays) != 0 {
@@ -577,4 +581,104 @@ func TestLearn_나중에_거절된_보고는_거절된_줄로_알린다(t *testi
 	}
 	s.drain()
 	s.once("서버의 사실", "새로 배운 사실")
+}
+
+// --keep으로 끊으면 서버에 닿지 못한 항목의 글은 남은 글로 말하고, 이 컴퓨터의 기억으로 들이지 않는다.
+func TestLearn_보내지_못한_보고는_keep이_남은_글로_말한다(t *testing.T) {
+	for name, refused := range map[string]bool{"기다림": false, "거절됨": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			c := cleanerOf(s)
+			var ids []string
+			for i := range 8 {
+				ids = append(ids, c.said(fmt.Sprintf("서버의 사실 %d", i)))
+			}
+			c.read()
+			s.goAway()
+			replaces := learnedFact("대신하는 사실")
+			replaces.Kind, replaces.MemoryID = memory.LearnSupersede, ids[1]
+			wantOutcomes(t, c.report(learnedFact("새로 배운 사실"), replaces, learnedEdit(ids[0], "정리가 고친 글"),
+				memory.LearnItem{Kind: memory.LearnRemove, MemoryID: ids[2]}, memory.LearnItem{Kind: memory.LearnMerge, MemoryID: ids[3], Absorb: []string{ids[4]}},
+				memory.LearnItem{Kind: memory.LearnLink, MemoryID: ids[5], OtherID: ids[6]}, memory.LearnItem{Kind: memory.LearnTopic, MemoryID: ids[7], Topic: "새 주제"},
+				memory.LearnItem{Kind: memory.LearnPin, MemoryID: ids[7]}), slices.Repeat([]string{memory.LearnUnsent}, 8)...)
+			if refused {
+				s.says(400, "Content-Type: application/json", `{"code":"bad-request","message":"못 받는다"}`)
+				s.drain()
+			}
+			st, kept := s.kept()
+			all, err := st.List()
+			must(t, err)
+			for _, m := range all {
+				if !strings.HasPrefix(m.Title, "서버의 사실") || m.Body != m.Title || m.Pinned || m.State != memory.StateCurrent {
+					t.Errorf("정리의 것을 들였다: %+v", m)
+				}
+			}
+			told := map[string]string{} // 기억의 제목 → 바라던 것
+			bodies := map[string]string{}
+			for _, l := range kept.Left {
+				if l.Action != "learn" || (l.Why != "") != refused {
+					t.Errorf("%+v", l)
+				}
+				bodies[l.Title] = l.Body
+				for _, w := range l.Wants {
+					told[l.Title] += w.What + " "
+				}
+			}
+			for title, want := range map[string]string{"새로 배운 사실": "title", "대신하는 사실": "title", "서버의 사실 1": "replacedBy", "서버의 사실 2": "state",
+				"서버의 사실 4": "replacedBy", "서버의 사실 5": "link", "서버의 사실 7": "pin topic"} {
+				if !strings.Contains(told[title], want) {
+					t.Errorf("%s: 바라던 것 %q에 %q가 없다", title, told[title], want)
+				}
+			}
+			if bodies["새로 배운 사실"] != "새로 배운 사실의 본문" || bodies["대신하는 사실"] != "대신하는 사실의 본문" || bodies["서버의 사실 0"] != "정리가 고친 글" {
+				t.Errorf("남은 글 %q", bodies)
+			}
+			if len(kept.Left) != 8 {
+				t.Errorf("남은 것 %d개: %+v", len(kept.Left), kept.Left)
+			}
+		})
+	}
+}
+
+func TestLearn_적용된_보고는_keep이_남은_글로_말하지_않는다(t *testing.T) {
+	for name, heard := range map[string]bool{"답을 들음": true, "답을 잃음": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			c := cleanerOf(s)
+			id := c.said("서버의 사실")
+			c.read()
+			if !heard {
+				s.lose()
+			}
+			c.report(learnedEdit(id, "정리가 고친 글"), learnedFact("새로 배운 사실"))
+			s.ask(nil)
+			must(t, s.sync())
+			s.theirs(func(st *memory.Store) error { // 그 뒤에 남이 고친 것은 잃은 글이 아니다
+				body := "남이 고친 글"
+				_, err := st.Update(memory.UpdateInput{ID: id, Body: &body, Action: "edit", Who: memory.Who{Actor: memory.ActorAI}})
+				return err
+			})
+			must(t, s.sync())
+			if _, kept := s.kept(); len(kept.Left) != 0 || len(kept.Kept) != 2 {
+				t.Errorf("%+v", kept)
+			}
+		})
+	}
+}
+
+// 보냈지만 사본에 아직 없는 보고는 미리 본 파일에도 없으므로 남은 글로 말한다.
+func TestLearn_보낸_보고가_사본에_없으면_keep이_말한다(t *testing.T) {
+	s := newSending(t)
+	c := cleanerOf(s)
+	c.read()
+	s.changing(func(_ cloudapi.WriteIn, out *cloudapi.WriteOut) { out.Changes = nil })
+	s.goAway()
+	c.report(learnedFact("새로 배운 사실"))
+	s.drain()
+	if left := s.list(); len(left) != 1 || left[0].State != StateSent {
+		t.Fatalf("%+v", left)
+	}
+	if _, kept := s.kept(); len(kept.Left) != 1 || kept.Left[0].Body != "새로 배운 사실의 본문" {
+		t.Errorf("%+v", kept)
+	}
 }

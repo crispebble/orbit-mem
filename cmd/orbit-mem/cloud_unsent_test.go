@@ -170,6 +170,37 @@ func TestCloudWaiting_목록과_전문을_보이고_없는_번호는_오류다(t
 	}
 }
 
+// 배우는 정리의 보고는 한 줄에 여러 항목이다. 보내지 못했으면 도구가 부른 뒤에 뒤에서 보내는 쪽을 깨우고, 목록은 항목까지 보인다.
+func TestCloudWaiting_정리의_보고는_제목과_건수와_항목의_글을_보인다(t *testing.T) {
+	c, _ := connectedHome(t)
+	m := c.save(t, "있던 규칙")
+	runOK(t, "", "cloud", "sync")
+	c.http.Close()
+	woke := 0
+	space, ok := cloudSending(func() { woke++ })()
+	if !ok {
+		t.Fatal("이어지지 않았다")
+	}
+	sent, err := space.Learn(memory.LearnSending{Run: "lr-0123456789ab", Items: []memory.LearnSendItem{
+		{Item: memory.LearnItem{Kind: memory.LearnPin, MemoryID: m.ID}},
+		{Item: memory.LearnItem{Kind: memory.LearnAdd, Title: "배운 사실", Body: "배운 사실의 본문"}, Memory: "m-0123456789ab"},
+	}})
+	if err != nil || sent.State != memory.LearnUnsent || woke != 1 {
+		t.Fatalf("%+v %v, 깨운 수 %d", sent, err, woke)
+	}
+	number := strconv.FormatInt(listLines(t)[0].Seq, 10)
+	if out := runOK(t, "", "cloud", "waiting"); !strings.Contains(out, "cleanup 「있던 규칙」 and 1 more") {
+		t.Errorf("%s", out)
+	}
+	if out := runOK(t, "", "cloud", "waiting", number); !strings.Contains(out, "- pin 「있던 규칙」\n- save 「배운 사실」\n배운 사실의 본문\n") {
+		t.Errorf("%s", out)
+	}
+	out := runOK(t, "", "disconnect", "--keep")
+	if kept := unsentFile(t, out); !strings.Contains(kept, "배운 사실의 본문") || has(t, paths().DB(), "배운 사실") {
+		t.Errorf("글이 파일에 없거나 기억으로 들였다:\n%s\n%s", out, kept)
+	}
+}
+
 func TestCloudWaiting_비었으면_비었다고_말한다(t *testing.T) {
 	connectedHome(t)
 	if out := runOK(t, "", "cloud", "waiting"); !strings.Contains(out, "Nothing is waiting") {

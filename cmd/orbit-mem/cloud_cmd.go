@@ -98,7 +98,7 @@ func cloudNote() (note string, told func(text string)) {
 			say(i18n.T("cli.cloud.note.refused_more", len(rest)), rest...)
 			break
 		}
-		say(i18n.T("cli.cloud.note.refused", titled(u.Title), oneLine(u.Why, 60), u.Number), news.RefusedNotices[u.Number])
+		say(i18n.T("cli.cloud.note.refused", unsentTitle(u), oneLine(u.Why, 60), u.Number), news.RefusedNotices[u.Number])
 	}
 	if news.Waiting > 0 {
 		lines = append(lines, i18n.T("cli.cloud.note.waiting", news.Waiting, clockOf(news.Oldest)))
@@ -1087,6 +1087,12 @@ func (a *app) cloudWaiting(ctx context.Context, d cloud.Dir, args []string, asJS
 		if u.Body != "" {
 			fmt.Fprintln(a.stdout, u.Body)
 		}
+		for _, it := range u.Items {
+			fmt.Fprintln(a.stdout, strings.TrimSpace(fmt.Sprintf("- %s %s", actionName(it.Kind), cmp.Or(titled(it.Title), it.Memory))))
+			if it.Body != "" {
+				fmt.Fprintln(a.stdout, it.Body)
+			}
+		}
 		if u.Why != "" {
 			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.why", u.Why))
 		}
@@ -1112,13 +1118,21 @@ func unsentLine(u cloud.Unsent) string {
 	if u.Refused {
 		state = i18n.T("cli.cloud.waiting.state.refused")
 	}
-	return fmt.Sprintf("%d  %s  %s  %s %s", u.Number, clockOf(u.At), state, actionName(u.Action), titled(u.Title))
+	return fmt.Sprintf("%d  %s  %s  %s %s", u.Number, clockOf(u.At), state, actionName(u.Action), unsentTitle(u))
 }
 
-// actionName is what a person reads of cloud.Unsent.Action.
+// unsentTitle is the title of a write, and how many more items than that one a report of the cleanup holds.
+func unsentTitle(u cloud.Unsent) string {
+	if len(u.Items) < 2 {
+		return titled(u.Title)
+	}
+	return strings.TrimSpace(titled(u.Title) + " " + i18n.T("cli.cloud.waiting.more", len(u.Items)-1))
+}
+
+// actionName is what a person reads of cloud.Unsent.Action and of cloud.UnsentItem.Kind.
 func actionName(action string) string {
 	switch action {
-	case "save":
+	case "save", memory.LearnAdd:
 		return i18n.T("cli.cloud.waiting.action.save")
 	case "edit":
 		return i18n.T("cli.cloud.waiting.action.edit")
@@ -1138,6 +1152,14 @@ func actionName(action string) string {
 		return i18n.T("cli.cloud.waiting.action.revert")
 	case "learn":
 		return i18n.T("cli.cloud.waiting.action.learn")
+	case memory.LearnSupersede:
+		return i18n.T("cli.cloud.waiting.action.supersede")
+	case memory.LearnMerge:
+		return i18n.T("cli.cloud.waiting.action.merge")
+	case memory.LearnTopic:
+		return i18n.T("cli.cloud.waiting.action.topic")
+	case memory.LearnResolve:
+		return i18n.T("cli.cloud.waiting.action.resolve")
 	case "copy":
 		return i18n.T("cli.cloud.left.copy")
 	}
