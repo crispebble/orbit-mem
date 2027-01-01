@@ -518,6 +518,38 @@ func TestLearnReport_근거의_창은_재료로_준_데까지다(t *testing.T) {
 	}
 }
 
+// 앞 정리가 읽어 둔 세션을 이 실행이 읽지 못했거나, 다시 청한 쪽에서 잃었으면 준 말이 없다: 앞 정리가 읽은 데가 창이 되지 않는다.
+func TestLearnReport_준_말이_없는_세션의_근거의_창은_표의_끝까지다(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("다시 청해 잃음=%v", lost), func(t *testing.T) {
+			s, c := newTestStore(t)
+			m, _ := savedAs(t, s, fact("기억", "본문", ""))
+			f := newFakeRecords()
+			f.fillers(t, s, "a", 5)
+			first := mustAcquire(t, s)
+			mustMaterial(t, s, first, f.options(1))
+			mustDone(t, s, first)
+			c.t = c.t.Add(25 * time.Hour)
+			f.fillers(t, s, "b", 4)
+			f.said(t, s, "a-1", hoursAgo(s, 2), "이어서 한 말")
+			tk := mustAcquire(t, s)
+			if lost {
+				mustMaterial(t, s, tk, f.options(1))
+			}
+			f.failing["a-1"] = true
+			if got := mustMaterial(t, s, tk, f.options(1)); got.DigestErrors != 1 {
+				t.Fatalf("시험의 전제가 다르다: %+v", got)
+			}
+			var asked int64
+			o := LearnOptions{SpokeAt: func(_, _ string, until int64) (int64, error) { asked = until; return 0, nil }}
+			report(t, s, tk, o, learnEditIn("a-1", m.ID, "고친 글"))
+			if asked != tk.Cutoff {
+				t.Errorf("창의 끝 %d, 바랐던 것 %d", asked, tk.Cutoff)
+			}
+		})
+	}
+}
+
 // --- 한도 ---
 
 // 핵심의 몫은 핵심을 실제로 내릴 때만 쓴다.
