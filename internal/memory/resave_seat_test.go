@@ -348,3 +348,49 @@ func TestLate_자리에_온_때는_먼저_한_다시_저장의_때다(t *testing
 		}
 	}
 }
+
+// 저장이 말하지 않은 주제로 다른 기억을 대체했으면 그 주제와 대체한 기억을 말한다. 끊긴 컴퓨터의 답과 서버의 답이 같다.
+func TestSave_말하지_않은_주제로_대체한_기억을_말한다(t *testing.T) {
+	old := []TopicReplaced{{ID: oldID, Title: "옛 포트", Topic: "포트"}}
+	for name, k := range map[string]struct {
+		topic string
+		named []string
+		want  []TopicReplaced
+	}{
+		"주제가 빔":    {"", nil, old},
+		"주제가 다름":   {"서버", nil, old},
+		"주제가 같음":   {" 포트 ", nil, nil},
+		"이름을 대고 함": {"", []string{oldID}, nil},
+	} {
+		for _, other := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 남의 태그=%v", name, other), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+				seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+				w := goOffline(t, s, c, 1)
+				in := fact("웹의 포트", "7070", k.topic)
+				in.Supersedes = k.named
+				var said [][]TopicReplaced
+				op := w.pcs[0].writes(h10, bID, []string{aID}, func(s *Store) error {
+					_, rep, err := s.SaveWith(in)
+					said = append(said, rep.TopicReplaced)
+					return err
+				})
+				c.t = c.t.Add(24 * time.Hour)
+				if other {
+					doing(t, s, tagEdit(aID, "남의 태그"))
+				}
+				w.mustSend(op)
+				stateIs(oldID, StateSuperseded, aID)(t, s)
+				for i, got := range said {
+					if !slices.Equal(got, k.want) {
+						t.Errorf("%d번째 답 %v, 바라는 것 %v", i, got, k.want)
+					}
+				}
+				if len(said) != 2 {
+					t.Errorf("답 %d개", len(said))
+				}
+			})
+		}
+	}
+}

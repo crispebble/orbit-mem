@@ -519,6 +519,13 @@ func (s *Store) Save(in SaveInput) (Memory, error) {
 	return m, err
 }
 
+// TopicReplaced is a memory a save replaced because the memory it went into has the same topic, Topic.
+type TopicReplaced struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Topic string `json:"topic"`
+}
+
 // SaveReport is what a save did besides storing the memory.
 type SaveReport struct {
 	Superseded []string `json:"superseded,omitempty"` // 이 저장이 대체한 옛 버전(자동 대체 포함: 그것은 원장에도 남는다)
@@ -539,6 +546,10 @@ type SaveReport struct {
 	// value and were therefore not applied: tags, topic, tools, aliases, retention, ttlDays, reviewAfterDays. A field the save
 	// did not give, or gave with the stored value, is not listed. Change them with Update.
 	FieldsKept []string `json:"fieldsKept,omitempty"`
+
+	// TopicReplaced are the memories among Superseded that the save replaced by a topic it did not give: it went into a memory
+	// of its title, which has that topic.
+	TopicReplaced []TopicReplaced `json:"topicReplaced,omitempty"`
 
 	// ChangeID is the ledger line of the save: revert it to undo the save with
 	// everything it replaced. Empty when the save wrote nothing (a replayed idempotency key).
@@ -599,6 +610,9 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 		if err := rep.finish(s, tx, cs, change, who); err != nil {
 			return err
 		}
+		if err := rep.unaskedTx(tx, in, id); err != nil {
+			return err
+		}
 		return keepChangeTx(tx, in.Idem, rep.ChangeID)
 	}, func(tx *sql.Tx) error {
 		if rep.Replayed != nil || id == "" {
@@ -630,6 +644,9 @@ func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
 				return err
 			}
 			rep.FieldsKept = keptFields(m, in, given)
+			if err := rep.unaskedTx(tx, in, id); err != nil {
+				return err
+			}
 		}
 		if err := recordTx(tx, in.Idem, id, in.applied(), s.recordedAt(s.nowMs())); err != nil {
 			return err
@@ -829,6 +846,25 @@ func (rep *SaveReport) outOfSeat(id string, displaced []Displaced) {
 			rep.Superseded = append(rep.Superseded, d.Before.ID)
 		}
 	}
+}
+
+// unaskedTx notes the memories the save in of memory id replaced by a topic it did not give (TopicReplaced).
+func (rep *SaveReport) unaskedTx(tx *sql.Tx, in SaveInput, id string) error {
+	m, err := getTx(tx, id)
+	if err != nil || m.Topic == "" || m.Topic == TopicKey(in.Topic) {
+		return err
+	}
+	for _, old := range rep.Superseded {
+		if old == in.Replaces || slices.Contains(in.Supersedes, old) {
+			continue
+		}
+		was, err := getTx(tx, old)
+		if err != nil {
+			return err
+		}
+		rep.TopicReplaced = append(rep.TopicReplaced, TopicReplaced{ID: old, Title: was.Title, Topic: m.Topic})
+	}
+	return nil
 }
 
 // createTx makes the memory of the save in, written at now, with its sources, its session and its first version. It takes no
