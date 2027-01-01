@@ -521,6 +521,23 @@ func (j *judging) editTx(id string) error {
 			edited, seen.Title, seen.Body = true, now.Title, now.Body
 		}
 	}
+	if mine.State == StateRemoved && seen.State == StateCurrent && now.State == StateSuperseded {
+		// 이 치움보다 나중에 온 글이 대체한 기억 옆에 밀려 있다: 치움은 그 글에 졌다.
+		if later, _, err := j.saidLaterTx(now.ID); err != nil {
+			return err
+		} else if later != nil {
+			mine.State, mine.StaleReason = seen.State, seen.StaleReason
+		}
+	}
+	if w.restores && now.State == StateSuperseded && mine.State == StateCurrent {
+		// 대체된 기억을 되살리는데, 그보다 나중에 온 글이 대체한 기억 옆에 밀려 있다: 되살린 기억에는 그 글이 선다.
+		if later, at, err := j.saidLaterTx(now.ID); err != nil {
+			return err
+		} else if later != nil {
+			now.Title, now.Body, times.Title, times.Body, times.TextAt, times.ChosenAt = later.Title, later.Body, later.Title, later.Body, at, at
+			edited, seen.Title, seen.Body = true, later.Title, later.Body
+		}
+	}
 	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
 	if !mayOver && !restates && !v.KeepMine {
 		return fmt.Errorf("%w: %s", ErrUntrusted, id) // 적용할 것도 남길 글도 없다: 지금 청한 고침처럼 통째로 거절한다
@@ -550,6 +567,12 @@ func (j *judging) editTx(id string) error {
 		}
 		if j.replaced(where) {
 			where = "" // 알고 물린 기억이다: seatTx가 대체한다
+		}
+		if where == "" && seen.State == StateCurrent && !w.restores {
+			// 치움은 이 글에 졌지만, 그 앞의 대체는 옛 글을 나중에 고쳐도 지지 않는다.
+			if where, err = replacedByTx(tx, now); err != nil {
+				return err
+			}
 		}
 		if where != "" {
 			if next, err = j.behindHolderTx(next.leftAway(now), where); err != nil {
@@ -704,6 +727,69 @@ func (j *judging) newerHolderTx(next Memory, times Standing) (string, error) {
 		return "", err
 	}
 	return id, nil
+}
+
+// replacedByTx is the memory that stands in the place of m, a removed one, for a line in effect that replaced m before it was removed, or was
+// made before and came after (replaceTx). It is "" when there is none.
+func replacedByTx(tx *sql.Tx, m Memory) (string, error) {
+	lines, err := linesOfTx(tx, m.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range lines {
+		i := slices.IndexFunc(l.Before.Memories, func(b Memory) bool { return b.ID == m.ID })
+		if i < 0 || l.undoes() {
+			continue
+		}
+		if undone, err := undoneBeforeTx(tx, l.ID, ""); err != nil {
+			return "", err
+		} else if undone {
+			continue
+		}
+		left, ok, err := versionSnapshotTx(tx, m.ID, l.version)
+		if err != nil || !ok || left.State == StateCurrent {
+			return "", err
+		}
+		by := left.SupersededBy
+		if b := l.Before.Memories[i]; left.State == StateRemoved && b.State == StateRemoved && len(l.Before.Created) == 1 {
+			by = l.Before.Created[0]
+		}
+		if by == "" {
+			continue
+		}
+		heir, err := getTx(tx, by)
+		if err == nil {
+			heir, err = heirTx(tx, heir)
+		}
+		if missing(err) || err == nil && heir.State != StateCurrent {
+			return "", nil
+		}
+		return by, err
+	}
+	return "", nil
+}
+
+// saidLaterTx is the last text said after the write was made that waits in a mark of memory id, and when it was said. It is nil when there is
+// none.
+func (j *judging) saidLaterTx(id string) (text *Content, at int64, err error) {
+	w := j.s.newSplitWork(j.tx, changeLine{conn: j.w.who.Connection})
+	if err := w.loadTx([]string{id}); err != nil {
+		return nil, 0, err
+	}
+	at = j.now
+	for _, m := range w.rows {
+		if p, ok, err := w.placeTx(m); err != nil {
+			return nil, 0, err
+		} else if !ok || m.holder() != id || p.how != "" && !p.covered {
+			continue
+		}
+		if said, err := w.saidAtTx(m); err != nil {
+			return nil, 0, err
+		} else if said > at {
+			text, at = w.texts[m.ID], said
+		}
+	}
+	return text, at, nil
 }
 
 // behindHolderTx is m, which a write would have made current again but for memory holder in its topic seat: out of date for that one,
@@ -942,6 +1028,10 @@ func (j *judging) replaceTx(id string) error {
 				j.knowing = append(j.knowing, old)
 			}
 			if err := displaceTx(j.tx, b, m, j.now); err != nil {
+				return err
+			}
+		} else if b.State == StateRemoved { // 치움에 진 대체도 줄에 남는다: 치움이 나중 글에 지면 이 기억이 선다(replacedByTx)
+			if err := noteBeforeTx(j.tx, old); err != nil {
 				return err
 			}
 		}

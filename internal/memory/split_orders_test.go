@@ -442,12 +442,9 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 // ordersKnown은 아직 어긋나는 장면이다. 줄기만 한다: 여기 없는 장면이 어긋나거나, 있는 장면이 맞으면 실패한다.
 var ordersKnown = map[string][]string{
 	orderBases: {
-		"EE P R 번갈아", "P EE R 번갈아", "P R E", "P R EE 번갈아", "P R S", "SE S E", "T R E", "T R EE", "T R S",
+		"SE S E",
 	},
 	orderExtra: {
 		"EU EU", "EU PU", "EU RU 번갈아", "PU EU",
-	},
-	orderValues: {
-		"EE P R 번갈아", "EPB E", "ETB E", "P EE R 번갈아", "P R E", "P R EE 번갈아", "P R S", "T R E", "T R EE", "T R S",
 	},
 }
