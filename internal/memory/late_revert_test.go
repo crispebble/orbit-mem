@@ -339,6 +339,53 @@ func TestLate_되돌릴_변경이_서버에_없으면_없다는_오류고_아무
 	sameDump(t, before, dumpOf(t, s, lateTables...))
 }
 
+// 쓴 쪽에서는 바뀌었지만 여기서는 이미 그렇게 되어 있어 원장에 줄이 없는 쓰기를 쓴 쪽이 되돌린다. 여기서 한 일이 없으니 거둘 것도 없다.
+func TestLate_여기서_바꾼_것이_없던_쓰기의_되돌리기는_받고_아무것도_바꾸지_않는다(t *testing.T) {
+	for name, x := range map[string]struct {
+		mine  func(s *Store) error
+		other func(s *Store) error
+		want  func(t *testing.T, s *Store)
+		notes []LateNote // 되돌리기의 것
+	}{
+		"남도 핵심에 올렸다": {pinning(oldID, true), pinning(oldID, true), func(t *testing.T, s *Store) {
+			if !pinned(t, s, oldID) {
+				t.Error("핵심에서 내려갔다")
+			}
+		}, nil},
+		"남이 먼저 치웠다": {removal(oldID), removal(oldID), stateIs(oldID, StateRemoved, ""), []LateNote{{Kind: noteKeptRemoved, Memory: oldID}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 1)
+			did := w.pcs[0].writes(h10, "", []string{oldID}, x.mine)
+			undo := w.pcs[0].writes(h11, "", []string{oldID}, reverting(did.late.Op))
+			again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
+			c.t = c.t.Add(time.Hour)
+			if err := x.other(s); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(did)
+			if _, err := s.LedgerEntry(did.late.Op); err == nil {
+				t.Fatal("원장에 적힌 쓰기다")
+			}
+			before := dumpOf(t, s, "memories", "ledger", "memory_versions", "proposals")
+			for i, op := range []*offlineWrite{undo, again} {
+				notes := [][]LateNote{x.notes, nil}[i]
+				if l := w.mustSend(op); l.Outcome != LateApplied || !slices.Equal(l.Notes, notes) {
+					t.Errorf("%d: %s %v", i, l.Outcome, l.Notes)
+				}
+				if l := w.send(op); l.Outcome != LateAlready || op.err != nil { // 다시 와도 한 번이다
+					t.Errorf("다시 온 %d: %s %v", i, l.Outcome, op.err)
+				}
+			}
+			sameDump(t, before, dumpOf(t, s, "memories", "ledger", "memory_versions", "proposals"))
+			x.want(t, s)
+		})
+	}
+}
+
 func TestLate_되돌릴_기억_하나가_완전히_지워졌으면_나머지만_되돌린다(t *testing.T) {
 	s, c := newTestStore(t)
 	changed(fact("옛 값", "옛 글", "주제"), saveBy(fact("새 값", "새 글", "주제")))(t, s)

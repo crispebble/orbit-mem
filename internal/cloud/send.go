@@ -25,8 +25,8 @@ import (
 //   - 답을 받은 줄은 「서버가 적음」으로 표시하고(MarkSent), 바뀐 것을 사본에 넣고(ApplyChanges), 사본이 거기에 닿았을 때 치운다
 //     (Settle). 이 차례를 바꾸면 그사이 꺼졌을 때 저장한 것이 사라지거나 사라졌다 나타난다. 어디서 꺼져도 다시 보내면 되고, 다시
 //     온 것은 서버가 op로 가린다.
-//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 그 줄만 하루 넘게 서버의 오류를
-//     냈을 때뿐이다.
+//   - 모르는 것은 다시 보낸다. 줄을 거절로 바꾸는 것은 서버가 그 쓰기를 보고 까닭을 댔을 때와, 서버 안의 오류가 그 줄에서만 하루
+//     넘게 났을 때뿐이다. 쓰기의 길이 없는 서버, 앞에 선 웹 서버, 알아볼 수 없는 답은 닿지 않은 것과 같다: 세지 않고 기다린다.
 //   - 줄을 적은 연결로만, 그 연결의 주소와 토큰으로 보낸다.
 //   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults).
 
@@ -44,7 +44,7 @@ const (
 	// maxStays is after how many writes that the server answered and did not take a drain ends. The next one begins with the
 	// lines tried longest ago.
 	maxStays = 20
-	// refuseAfter is how long the server fails at one line, and not at others, before the line is given up.
+	// refuseAfter is how long the server itself fails at one line (ErrServer), and not at others, before the line is given up.
 	refuseAfter = 24 * time.Hour
 )
 
@@ -245,6 +245,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		return did, err
 	}
 	var failed []Queued // 마지막으로 간 줄 뒤에 실패한 줄
+	var broke []int64   // 그 가운데 서버가 안에서 오류를 낸 줄
 	var why error       // 마지막 실패의 까닭
 	answered, streak, stayed := false, 0, 0
 	for ctx.Err() == nil && streak < maxFaults && stayed < maxStays {
@@ -266,7 +267,9 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		held = append(held, q.Seq)
 		switch how {
 		case fault:
-			why, streak, failed = cause, streak+1, append(failed, q)
+			if why, streak, failed = cause, streak+1, append(failed, q); errors.Is(cause, ErrServer) {
+				broke = append(broke, q.Seq)
+			}
 			continue
 		case halt:
 			if did.Away = cause; !isAway(cause) {
@@ -277,12 +280,12 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			continue
 		case took:
 			did.Sent++
-			for _, f := range failed { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
-				if err := w.failsAlone(f.Seq); err != nil {
+			for _, seq := range broke { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
+				if err := w.failsAlone(seq); err != nil {
 					return did, err
 				}
 			}
-			failed = nil
+			failed, broke = nil, nil
 		case refused:
 			did.Refused++
 		case stays:
@@ -379,6 +382,9 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 		full.Unsure = q.Unsure
 		q = full
 	}
+	if err := w.heardOfWrites(err); err != nil {
+		return halt, nil, err
+	}
 	switch {
 	case err == nil:
 		return s.answered(w, q, out, mine)
@@ -405,7 +411,25 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	if _, never := errors.AsType[notConnected](err); never { // 서버가 받지 못한 것이 분명하다: 답을 못 받은 줄로 남기지 않는다
 		return halt, err, w.NotDone(q, "", false) // 까닭을 적지 않는다: 서버가 한 말이 아니다(heard)
 	}
-	return halt, err, w.Tried(q.Seq, err.Error(), q.FailingSince != 0)
+	return halt, err, w.Tried(q.Seq, err.Error(), false)
+}
+
+// heardOfWrites keeps what an answer to a write, of Client.late, says of the server: that it does not know how to take writes, or
+// something in front of it answers them (Reach.NoWrites), until it answers one itself. An error that no answer came with says
+// nothing of that.
+func (w *WaitingList) heardOfWrites(answer error) error {
+	_, front := errors.AsType[frontStatus](answer)
+	_, coded := errors.AsType[*cloudapi.Error](answer)
+	switch {
+	case errors.Is(answer, ErrMisdirected), errors.Is(answer, ErrUnreachable) && !front:
+		return nil
+	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
+		return w.setTime(metaNoWrites)
+	}
+	if at, err := w.time(metaNoWrites); err != nil || at == 0 {
+		return err
+	}
+	return w.SetMeta(metaNoWrites, "")
 }
 
 // answered does what the server's answer to q says (cloudapi.WriteOut).
@@ -503,14 +527,18 @@ func (s sender) turnDown(w *WaitingList, q Queued, why error, mine *own) (end, e
 	return refused, why, err
 }
 
-// fault records that q got no usable answer. A line the server has failed at for long while it took others is refused: it
-// would hold up what must go after it for ever.
+// fault records that q got no usable answer. A line that the server itself has failed at for long (ErrServer) while it took others
+// is refused: it would hold up what must go after it for ever. After any other error the server has not seen the line, which
+// waits on, however long.
 func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
 	if mine != nil {
 		mine.last = why
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return halt, why, nil
+	}
+	if !errors.Is(why, ErrServer) {
+		return fault, why, w.Tried(q.Seq, why.Error(), false)
 	}
 	alive, err := w.TakenAt()
 	if err != nil {

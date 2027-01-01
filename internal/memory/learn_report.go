@@ -328,9 +328,10 @@ func (s *Store) lastWordAt(run learnRun, o LearnOptions) func(host, session stri
 // learnGivenUntil is up to when the material of run held the words of session: a session too long for one run is given in part.
 // It is the cutoff of run for a session it gave nothing of.
 func learnGivenUntil(q querier, run learnRun, host, session string) (int64, error) {
-	var at int64
-	err := q.QueryRow(`SELECT given_at FROM learn_reads WHERE host=? AND session=? AND run_id=?`, host, session, run.id).Scan(&at)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && at == 0 { // 0: 실었지만 읽지 못한 세션이다. 끝이 없는 창으로 읽히면 안 된다
+	var at, read int64
+	err := q.QueryRow(`SELECT given_at, read_at FROM learn_reads WHERE host=? AND session=? AND run_id=?`, host, session, run.id).Scan(&at, &read)
+	// 실었지만 읽지 못한 세션과 다시 청한 쪽에서 잃은 세션은 앞의 실행이 읽은 데(read_at, 없으면 0)가 적혀 있다.
+	if errors.Is(err, sql.ErrNoRows) || err == nil && at <= read {
 		return run.cutoffAt, nil
 	}
 	return at, err

@@ -43,6 +43,7 @@ type taken struct {
 	saidAt     int       // 그 글을 쓴 줄이 lines의 몇째인지
 	stays      bool      // 거두려던 기억이 그 근거 때문에 남는다
 	gone       bool      // 되돌리는 글이 이미 여기서 남의 글에 졌다: 지금 글은 되돌릴 것이 아니다
+	marked     bool      // 되돌리는 글이 밀려 표시가 있다: common은 그 표시의 것이다
 	behind     string    // 이것이 다시 서지 못하게 그 자리에 남는 현재값
 	lost       bool      // 되돌린 글이나 상태가 끝내 적히지 않았다
 }
@@ -171,10 +172,13 @@ func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitM
 	switch {
 	case t.said || t.gone || !wrote || !SameText(t.mine, st.left): // 이미 멈췄거나, 그 줄이 여기서 남긴 글이 아니다
 	case SameText(ContentOf(t.now), t.base):
-		t.said, err = j.saidSinceTx(e, st.id)
+		if t.said, err = j.saidSinceTx(e, st.id); err == nil && !t.said && !t.marked { // 기억이 대체되어 밀린 글은 그 기억에 그대로 있다
+			t.marked, err = j.lostTx(t, e, marks)
+		}
 		t.saidAt = len(t.lines)
 	default:
-		err = j.goneTx(t, e, marks)
+		t.gone, err = j.lostTx(t, e, marks)
+		t.marked = t.marked || t.gone
 	}
 	if err != nil {
 		return err
@@ -209,21 +213,22 @@ func (j *judging) saidSinceTx(e LedgerEntry, id string) (bool, error) {
 	return groundedSinceTx(j.tx, e, "", id, apart)
 }
 
-// goneTx finds the mark that has the text line e left in t as the one that lost since, if there is one: the text here is not the
-// line's to take back, whether or not someone closed the mark by saying that it holds, and the common text is that of the mark.
-func (j *judging) goneTx(t *taken, e LedgerEntry, marks []splitMark) error {
+// lostTx finds the mark that has the text line e left in t as the one that lost since, if there is one, whether or not someone
+// closed the mark by saying that the other holds: the common text is then that of the mark. When the text here is another, it is
+// not the line's to take back (taken.gone).
+func (j *judging) lostTx(t *taken, e LedgerEntry, marks []splitMark) (bool, error) {
 	for _, m := range marks {
 		if m.holder() != t.now.ID {
 			continue
 		}
 		if said, err := leftTextTx(j.tx, e, t.now.ID, m.Lost); err != nil {
-			return err
+			return false, err
 		} else if said {
-			t.gone, t.common = true, m.splitNote
-			return nil
+			t.common = m.splitNote
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // putBack is the newest revert the writer did not undo that put a memory back: it left version after, which stands for version
@@ -429,7 +434,7 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
 	next := v.Write.onto(now)
 	next.StaleReason = staleReason(next, now, j.w.reason)
 	lost, where := v.KeepMine || (t.said || t.gone) && !SameText(v.Write, t.text), ""
-	if lost && t.gone { // 돌아온 글이 두 글의 공통 글이면 이 쪽이 바꾼 글은 없던 일이 됐다
+	if lost && t.marked { // 돌아온 글이 두 글의 공통 글이면 이 쪽이 바꾼 글은 없던 일이 됐다
 		if common, ok, err := versionSnapshotTx(tx, t.common.BaseOf, t.common.Base); err != nil {
 			return err
 		} else if ok && SameText(ContentOf(common), t.text) {

@@ -739,6 +739,9 @@ func (c *RevertConflict) Unwrap() error { return ErrMemoryChanged }
 // (ErrLedgerForgotten) or was reverted already. A line of apply_file writes its file back. A reverted review mark
 // takes the review date back; a volatile memory brought back past its end date gets its end date started again from
 // now (ExpiryReset). Lines of before schema 8 go the same way.
+//
+// A late write (Store.Late) may undo one that was applied here and changed nothing, so that the ledger has no line of it: then
+// this one changes nothing either.
 func (s *Store) Revert(changeID string, who Who) (RevertResult, error) {
 	return s.revertChange(changeID, who, "")
 }
@@ -746,6 +749,11 @@ func (s *Store) Revert(changeID string, who Who) (RevertResult, error) {
 func (s *Store) revertChange(changeID string, who Who, reason string) (RevertResult, error) {
 	return s.revertPlanned(who, reason, func(tx *sql.Tx) (undoPlan, error) {
 		e, err := ledgerLineTx(tx, changeID)
+		if errors.Is(err, ErrInvalid) {
+			if did, ok := s.changedNothingTx(tx, changeID); ok {
+				return undoPlan{unchanged: &did}, nil
+			}
+		}
 		only := []LedgerEntry{e}
 		return undoPlan{read: only, set: only, about: only}, err
 	})
@@ -758,6 +766,7 @@ type undoPlan struct {
 	read, set, about []LedgerEntry
 	revived          []revivedLine
 	session          string
+	unchanged        *SaveRequest // 되돌릴 쓰기가 여기서 바꾼 것이 없다(changedNothingTx). 있으면 다른 칸은 비어 있다
 }
 
 // revertPlanned undoes the lines plan finds, in one transaction.
@@ -792,10 +801,16 @@ func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (und
 // nothing here any more is passed by; when that is all of them there is nothing to revert.
 func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	*res = RevertResult{}
-	nothing := i18n.Errorf("memory.err.session_nothing", ErrInvalid, p.session)
+	if p.unchanged != nil {
+		return nil
+	}
+	nothing := i18n.Errorf("memory.err.session_nothing", ErrNothingToRevert, p.session)
 	f, err := revertFactsTx(tx, p)
 	if err != nil {
 		return err
+	}
+	if l := s.late(tx); l != nil {
+		l.run.undoes = p.set
 	}
 	var left map[string]int
 	if p.session == "" {
@@ -849,10 +864,10 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 // undo: it is passed by and is not in Reverted.
 //
 // A late write (Store.Late) undoes only the lines its writer undid (Late.Undone): those of them that are not here are left out,
-// and when none is there is nothing to revert.
+// and when none is there is nothing to revert (ErrNothingToRevert).
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	session = strings.TrimSpace(session)
-	nothing := i18n.Errorf("memory.err.session_nothing", ErrInvalid, session)
+	nothing := i18n.Errorf("memory.err.session_nothing", ErrNothingToRevert, session)
 	if session == "" {
 		return RevertResult{}, nothing
 	}

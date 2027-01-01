@@ -695,6 +695,57 @@ func TestKeep_들이다_그친_뒤_다시_하면_연결을_마저_잇고_달라�
 	}
 }
 
+// 들이기만 하고 핵심에 올리기 전에 그친 뒤 다시 하면, 그 기억은 이미 있는 것이라 건너뛴다. 사람이 여기서 내린 것일 수도 있어 올리지는 않고 말한다.
+func TestKeep_서버에서_핵심인데_여기서_아닌_것을_말한다(t *testing.T) {
+	s := newSending(t)
+	half, whole := s.save("들이다 그친 규칙").ID, s.save("들일 규칙").ID
+	for _, id := range []string{half, whole} {
+		_, err := s.write(pinning(id, "pin"))
+		must(t, err)
+	}
+	must(t, s.sync())
+	st, got := s.keptTimes(2, func(st *memory.Store) { s.copyHere(st, half) })
+	if !slices.Equal(got.Unpinned, []string{half}) || !holds(st, whole, func(m memory.Memory) bool { return m.Pinned }) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 처음 부를 때는 미리 돌려 보지 못한 줄도, 옮길 것을 만들며 채워진다.
+func TestKeep_채우지_못했던_줄이_있어도_다시_부르면_같다(t *testing.T) {
+	s := newSending(t)
+	id := s.save("고칠 사실").ID
+	must(t, s.sync())
+	lesson := memory.KindLesson
+	s.queue(updating(mcpserver.UpdateIn{ID: id, Kind: &lesson}))
+	if s.list()[0].whole() {
+		t.Fatal("채운 줄이다")
+	}
+	st, got := s.keptTimes(2, func(*memory.Store) {})
+	if len(got.Left) != 0 || !holds(st, id, func(m memory.Memory) bool { return m.Kind == lesson }) {
+		t.Errorf("%+v", got.Left)
+	}
+}
+
+// 같은 기억을 두 컴퓨터가 따로 적어 id만 다르다. 글이 여기에 있으니 남은 것이 아니다.
+func TestKeep_id만_다르고_글이_같은_기억은_남은_것으로_적지_않는다(t *testing.T) {
+	s := newSending(t)
+	same, other := s.save("같은 글의 규칙"), s.save("다른 글의 규칙")
+	must(t, s.sync())
+	_, got := s.keptTimes(2, func(st *memory.Store) {
+		for title, body := range map[string]string{same.Title: same.Body, other.Title: "이 컴퓨터의 글"} {
+			_, err := st.Save(memory.SaveInput{Kind: memory.KindRule, Scope: memory.ScopeGlobal, Title: title, Body: body, Topic: "t/" + title,
+				Source: memory.Source{Kind: memory.SourceWork}})
+			must(t, err)
+		}
+	})
+	if !slices.Contains(got.Skipped, same.ID) {
+		t.Errorf("건너뛴 것이 아니다: %+v", got)
+	}
+	if len(got.Left) != 1 || got.Left[0].Memory != other.ID {
+		t.Errorf("%+v", got.Left)
+	}
+}
+
 func TestKeep_대체를_이루지_못하면_남은_것으로_말한다(t *testing.T) {
 	s := newSending(t)
 	old := s.save("옛 결정").ID

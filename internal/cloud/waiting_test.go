@@ -965,6 +965,16 @@ func TestWaiting_1000건을_넘으면_넣지_않고_앞의_것은_그대로다(t
 	l.add(t, update("l-ffffffffffff", memB))
 }
 
+// 다른 연결로 적은 줄은 지금 연결로 보내지도 치우지도 못한다. 그것이 지금 연결의 쓰기를 막으면 풀 길이 없다.
+func TestWaiting_한도는_지금_연결의_줄만_센다(t *testing.T) {
+	l := waitingList(t)
+	fillWaiting(t, l.WaitingList, "d-0", MaxWaiting)
+	l.add(t, update("l-eeeeeeeeeeee", memA))
+	_, err := l.db.Exec(`UPDATE writes SET request=zeroblob(?) WHERE seq=1`, MaxWaitingBytes)
+	must(t, err)
+	l.add(t, update("l-ffffffffffff", memB))
+}
+
 func TestWaiting_글이_50MB를_넘으면_넣지_않는다(t *testing.T) {
 	l := waitingList(t)
 	big := func(i, size int) Queued {

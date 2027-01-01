@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
 const badBody = "abc​‮ 숨은 글자" // 보이지 않는 유니코드: 입구 검사가 거절한다
@@ -360,6 +362,29 @@ func TestRevertSession_세션_밖에서_이미_되돌린_변경이_있어도_나
 	}
 	if a, b := mustGet(t, s, x.ID).Body, mustGet(t, s, y.ID).Body; a != x.Body || b != y.Body {
 		t.Fatalf("되돌린 뒤 %q, %q", a, b)
+	}
+}
+
+// 되돌릴 것이 없는 것은 다른 거절과 이름으로 가린다. 글은 그대로다.
+func TestRevertSession_되돌릴_것이_없는_것은_이름_있는_오류다(t *testing.T) {
+	s := supStore(t)
+	x, _ := mustSave(t, s, aiLearns(KindFact, "빌드 서버는 b1", "빌드 서버"))
+	body := "빌드 서버는 b2"
+	if _, _, err := s.UpdateWith(UpdateInput{ID: x.ID, Body: &body, Who: aiIn("s-9")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevertSession("s-9", Who{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []string{"", "s-0", "s-9"} {
+		_, err := s.RevertSession(session, Who{})
+		want := i18n.Errorf("memory.err.session_nothing", ErrInvalid, session).Error()
+		if !errors.Is(err, ErrNothingToRevert) || !errors.Is(err, ErrInvalid) || err.Error() != want {
+			t.Errorf("세션 %q: %v", session, err)
+		}
+	}
+	if _, err := s.Revert("l-없음", Who{}); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrNothingToRevert) {
+		t.Errorf("원장에 없는 변경: %v", err)
 	}
 }
 

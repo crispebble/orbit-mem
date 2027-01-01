@@ -116,6 +116,7 @@ type lateRun struct {
 	marked  []string            // 단 갈라짐 표시
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
+	undoes  []LedgerEntry       // 되돌리기면 그것이 되돌리는 줄
 	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
 
@@ -646,12 +647,19 @@ func (l *Late) edits(id string) error {
 // the last confirmation, which someone else may have made after this late write was. The caller adds the review period, so
 // the later confirmation and the period of this write both stand.
 //
+// A review date that does not fit the period (the memory was put away with a shorter one, or a longer one was undone) says
+// a time still to come, which confirms nothing: no confirmation is later than the clock of the store.
+//
 // 남이 확인했는지는 바탕의 재검토일(Late.Seen)로 가리지 않는다: 제 쓰기에 이어 쓴 바탕에는 컴퓨터의 시계에서 나온 날이 있다.
 func (l *Late) confirmed(m Memory, now int64) int64 {
 	if l == nil {
 		return now
 	}
-	return max(now, lastConfirmed(m))
+	recorded := now
+	if l.Recorded != nil {
+		recorded = l.Recorded().UnixMilli()
+	}
+	return max(now, min(lastConfirmed(m), recorded))
 }
 
 // lastConfirmed is when m was last confirmed, read back from its review date (Memory.confirm); 0 for a volatile memory and
@@ -672,7 +680,8 @@ func reviewPeriod(days int) int {
 }
 
 // undoneReviewTx is the review date the undo of line e gives m, back as it was before e, from cur, as it is now: that of m,
-// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m.
+// unless someone confirmed the memory after e. Then that confirmation stands, with the period of m. What a line the same late
+// write undoes confirmed goes with that line.
 func undoneReviewTx(tx *sql.Tx, e LedgerEntry, cur, m Memory) (int64, error) {
 	if lastConfirmed(m) == 0 {
 		return m.ReviewAt, nil
@@ -684,7 +693,42 @@ func undoneReviewTx(tx *sql.Tx, e LedgerEntry, cur, m Memory) (int64, error) {
 	if left.ID == "" || left.ReviewAt == cur.ReviewAt || lastConfirmed(cur) <= lastConfirmed(m) {
 		return m.ReviewAt, nil
 	}
+	if own, err := lateOf(tx).undoesConfirmation(e, cur); err != nil || own {
+		return m.ReviewAt, err
+	}
 	return lastConfirmed(cur) + int64(reviewPeriod(m.ReviewDays))*dayMs, nil
+}
+
+// undoesConfirmation says whether the last confirmation of cur was made by one of the lines this write undoes, and no one else
+// confirmed the memory since line e.
+//
+// 같은 글의 다시 저장은 버전을 남기지 않아, 그 줄의 때로만 누구의 확인인지 안다. 그 앞에 남이 확인한 때는 덮여서 알 수 없다: 그때는
+// 남의 확인으로 둔다.
+func (l *Late) undoesConfirmation(e LedgerEntry, cur Memory) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
+	r, last := l.run, lastConfirmed(cur)
+	if !slices.ContainsFunc(r.undoes, func(u LedgerEntry) bool { return u.madeAt() == last && slices.Contains(u.Targets, cur.ID) }) {
+		return false, nil
+	}
+	later, err := laterLinesTx(r.tx, e.ID, cur.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range later {
+		if slices.ContainsFunc(r.undoes, func(u LedgerEntry) bool { return u.ID == id }) || slices.ContainsFunc(r.lines, func(c Change) bool { return c.id == id }) {
+			continue
+		}
+		line, err := ledgerLineTx(r.tx, id)
+		if err != nil {
+			return false, err
+		}
+		if _, _, moved, err := reviewMoveOfTx(r.tx, line, cur.ID); err != nil || moved || len(line.Before.SourceIDs) > 0 {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // keep adds m, as it was before the write, to what the write touched.

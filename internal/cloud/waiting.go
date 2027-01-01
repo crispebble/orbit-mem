@@ -60,7 +60,7 @@ const (
 	metaSalt = "salt"
 )
 
-// The bounds of what may wait.
+// The bounds of what may wait of one connection.
 const (
 	MaxWaiting      = 1000
 	MaxWaitingBytes = 50 << 20 // 요청, 바탕, 결과의 글
@@ -74,6 +74,8 @@ const (
 	waitingFor = 2 * time.Second // 다른 프로세스의 잠금을 기다리는 시간. 도구의 답은 5초 안에 나와야 한다
 	revKey     = "rev"
 	metaTaken  = "taken_at" // 서버가 마지막으로 줄을 받은 때
+	// metaNoWrites is when a write was last answered by something that does not take writes; none once the server answers one.
+	metaNoWrites = "no_writes_at"
 )
 
 // Errors of the list.
@@ -337,7 +339,7 @@ func (w *WaitingList) takes(on querier, q Queued) (out Added, err error) {
 	}
 	var n, size int
 	err = on.QueryRow(`SELECT count(*), ifnull(sum(ifnull(length(CAST(request AS BLOB)),0)+ifnull(length(CAST(seen AS BLOB)),0)
-		+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE state=?`, StateWaiting).Scan(&n, &size)
+		+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE device=? AND state=?`, q.Device, StateWaiting).Scan(&n, &size)
 	if err == nil && (n >= MaxWaiting || size+len(q.Request)+len(column(q.Seen).String)+len(column(q.Mine).String) > MaxWaitingBytes) {
 		err = ErrWaitingFull
 	}
@@ -1552,7 +1554,8 @@ type Reach struct {
 	Away        bool
 	LastReached int64
 	Counts      Counts
-	// NoWrites says that the server gives its memories but does not know how to take writes: it has not been upgraded.
+	// NoWrites says that writes wait and the server gives its memories but does not know how to take writes: it has not been upgraded,
+	// or something in front of it answers them. It stays so until the server answers a write.
 	NoWrites bool
 }
 
@@ -1587,15 +1590,11 @@ func (d Dir) Reached() (Reach, error) {
 	if out.Counts, err = w.Count(a.Device); err != nil {
 		return out, err
 	}
-	lines, err := w.List(a.Device, StateWaiting)
+	refused, err := w.time(metaNoWrites)
 	if err != nil {
 		return out, err
 	}
-	for _, q := range lines { // 받기는 되는데 쓰기의 길만 다른 것이 답한다
-		if st.Error == "" && st.OK > 0 && q.Why == ErrNotServer.Error() {
-			out.NoWrites = true
-		}
-	}
+	out.NoWrites = refused != 0 && out.Counts.Waiting > 0 && st.Error == "" && st.OK > 0 // 받기는 되는데 쓰기의 길만 다른 것이 답한다
 	return out, nil
 }
 

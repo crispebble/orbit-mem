@@ -129,6 +129,19 @@ func (m Map) Validate() error {
 // IsFolder says whether the key of a scope is a folder, not a git remote.
 func IsFolder(key string) bool { return isFolder(key) }
 
+// remoteRE: 호스트(포트까지), 그 뒤에 / 나 :, 그 뒤에 경로. git의 짧은 꼴(host:path)은 사용자 이름이 없으면 :이 그대로 남는다.
+var remoteRE = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9._-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?[/:][^\s\p{Cc}]+$`)
+
+// IsRemote says whether key has the form project.NormalizeRemote gives a git remote: a host and then a path, in lower case. A
+// folder, a path that climbs (. or ..) and a whole address (scheme://) are not of it.
+func IsRemote(key string) bool {
+	if isFolder(key) || !remoteRE.MatchString(key) || key != strings.ToLower(key) || strings.Contains(key, "://") {
+		return false
+	}
+	steps := strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == ':' })
+	return !slices.Contains(steps, ".") && !slices.Contains(steps, "..")
+}
+
 func isFolder(line string) bool {
 	return strings.HasPrefix(line, "/") || strings.HasPrefix(line, "~") || filepath.IsAbs(line) || (len(line) > 2 && line[1] == ':' && (line[2] == '/' || line[2] == '\\'))
 }

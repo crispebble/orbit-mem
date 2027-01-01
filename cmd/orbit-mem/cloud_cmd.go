@@ -559,6 +559,18 @@ func (a *app) cloudKeep(d cloud.Dir) error {
 	return err
 }
 
+// leftKinds splits left into what writes wanted and the memories that were not copied because this computer holds other text.
+func leftKinds(left []cloud.Left) (writes, copies []cloud.Left) {
+	for _, l := range left {
+		if l.Action == "copy" {
+			copies = append(copies, l)
+		} else {
+			writes = append(writes, l)
+		}
+	}
+	return writes, copies
+}
+
 // unsentDir is where writeUnsent writes (tests change it).
 var unsentDir = func() string { return paths().Backups() }
 
@@ -569,8 +581,14 @@ func writeUnsent(left []cloud.Left, now time.Time) (path string, err error) {
 		return "", nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", i18n.T("cli.cloud.left.head"))
-	for _, l := range left {
+	writes, copies := leftKinds(left)
+	if len(writes) > 0 {
+		fmt.Fprintf(&b, "# %s\n", i18n.T("cli.cloud.left.head"))
+	}
+	for i, l := range append(writes, copies...) {
+		if i == len(writes) {
+			fmt.Fprintf(&b, "%s# %s\n", strings.Repeat("\n", min(i, 1)), i18n.T("cli.cloud.left.other_head"))
+		}
 		fmt.Fprintf(&b, "\n## %s\n\n- %s\n- %s\n", cmp.Or(oneLine(l.Title, 100), "-"),
 			i18n.T("cli.cloud.left.action", actionName(l.Action)), i18n.T("cli.cloud.left.at", clockOf(l.At)))
 		if l.Why != "" {
@@ -631,7 +649,13 @@ func wantText(l cloud.Left, w cloud.Want) string {
 	case "topic":
 		return i18n.T("cli.cloud.want.topic", value)
 	case "retention":
-		return i18n.T("cli.cloud.want.retention", value)
+		switch w.Value {
+		case memory.RetentionVolatile:
+			return i18n.T("cli.cloud.want.volatile")
+		case memory.RetentionDurable:
+			return i18n.T("cli.cloud.want.durable")
+		}
+		return i18n.T("cli.cloud.want.normal")
 	case "pin":
 		return i18n.T("cli.cloud.want.pin")
 	case "unpin":
@@ -643,6 +667,9 @@ func wantText(l cloud.Left, w cloud.Want) string {
 	case "expiresAt":
 		return i18n.T("cli.cloud.want.expires", value)
 	case "staleReason":
+		if w.Value == "" {
+			return i18n.T("cli.cloud.want.not_stale")
+		}
 		return i18n.T("cli.cloud.want.stale", value)
 	case "reviewed":
 		return i18n.T("cli.cloud.want.reviewed")
@@ -681,14 +708,20 @@ func (a *app) tellKept(got cloud.Kept, copied, file string) {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_elsewhere", got.Elsewhere))
 	}
 	if len(got.Unpinned) > 0 {
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_unpinned", strings.Join(got.Unpinned, ", ")))
 	}
-	if len(got.Left) > 0 {
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.kept_left", len(got.Left), file))
-		for _, l := range got.Left {
+	writes, copies := leftKinds(got.Left)
+	tell := func(head string, left []cloud.Left) {
+		if len(left) == 0 {
+			return
+		}
+		fmt.Fprintln(a.stdout, head)
+		for _, l := range left {
 			fmt.Fprintf(a.stdout, "- %s %s\n", actionName(l.Action), titled(l.Title))
 		}
 	}
+	tell(i18n.T("cli.cloud.kept_left", len(writes), file), writes)
+	tell(i18n.T("cli.cloud.kept_other", len(copies), file), copies)
 }
 
 // cloudCopy opens the replica, brought up to date when the server answers.

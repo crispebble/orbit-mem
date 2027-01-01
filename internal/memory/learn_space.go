@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/place"
@@ -122,7 +121,7 @@ func learnPlaceSound(applies string, takes func(scope string) bool) bool {
 	case place.IsFolder(key):
 		return takes != nil && takes(scope)
 	}
-	return strings.Contains(key, "/") && !strings.ContainsFunc(key, unicode.IsSpace)
+	return place.IsRemote(key)
 }
 
 // learnOutbound is the item as it leaves this computer: only the fields its kind uses, with the secrets of the quote and the
@@ -135,7 +134,7 @@ func learnOutbound(it LearnItem, takes func(scope string) bool) (LearnItem, erro
 	if !learnSound(it) {
 		return LearnItem{}, fmt.Errorf("%w: a field is missing", ErrInvalid)
 	}
-	if slices.ContainsFunc(it.Names(), func(id string) bool { return !ValidMemoryID(id) }) || !learnPlaceSound(it.AppliesTo, takes) {
+	if slices.ContainsFunc(it.Names(), func(id string) bool { return !ValidMemoryID(id) }) {
 		return LearnItem{}, fmt.Errorf("%w: a field is not in its form", ErrInvalid)
 	}
 	out := LearnItem{Kind: it.Kind, Host: it.Host, Session: it.Session}
@@ -174,11 +173,15 @@ func learnOutbound(it LearnItem, takes func(scope string) bool) (LearnItem, erro
 		}
 		out.Split, out.Keep, out.Title, out.Body = it.Split, it.Keep, it.Title, it.Body
 	}
+	if !learnPlaceSound(out.AppliesTo, takes) { // 이 종류가 쓰는 때만 적혀 있다
+		return LearnItem{}, fmt.Errorf("%w: a field is not in its form", ErrInvalid)
+	}
 	title := strings.TrimSpace(out.Title)
 	if title != "" && !titleFits(title) {
 		return LearnItem{}, fmt.Errorf("%w: the title", ErrInvalid)
 	}
-	return out, cmp.Or(ScreenShape(title, out.Body, false), ScreenEntry(append([]string{title, out.Body, out.Topic, out.AppliesTo}, out.Tags...), nil))
+	// 종류를 주지 않은 고침이 규칙의 글 길이를 넘는지는 그 기억이 있는 서버가 본다.
+	return out, cmp.Or(checkBodySize(out.Body), CheckClaim(out.MemoryKind, out.Body), ScreenShape(title, out.Body, false), ScreenEntry(append([]string{title, out.Body, out.Topic, out.AppliesTo}, out.Tags...), nil))
 }
 
 // learnSpaceBatch has the server apply the items idx of items, with what this DB's items left of the run's limits; results[i]

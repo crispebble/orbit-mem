@@ -317,7 +317,8 @@ func rebuildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, ses
 // and a replay of session starts alone sees the same as a replay of everything. It keeps nothing itself: the
 // caller calls the returned noticeTold's keep once the bundle is settled (kept for the session or handed back), so
 // a bundle that is thrown away does not use up the notice. A note element is added whole or not at all, so a block
-// is never cut in the middle; a bundle too long for it drops it and the next session start tells it.
+// is never cut in the middle; a bundle too long for it drops it and the next session start tells it. Only the changes block is
+// made shorter first (noticeTold.fitChanges).
 func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, session string, notes func() []string, form bundleForm) (Injection, noticeTold) {
 	noticeCfg := cfg
 	if form.readOnly { // 읽기만 하는 연결의 사본 알림이다: 이 컴퓨터의 정리는 그 갈라짐을 합치지 못한다(클라우드 알림에서 이 설정을 보는 것은 갈라짐 줄뿐이다)
@@ -341,7 +342,13 @@ func buildBundle(s *memory.Store, cfg config.Config, f place.Folder, host, sessi
 			if el == "" {
 				continue
 			}
-			if runes(b.String())+1+runes(el) > form.limit {
+			room := form.limit - runes(b.String()) - 1
+			if runes(el) > room && el == told.changes.block {
+				if el = told.fitChanges(room); el == "" {
+					break
+				}
+			}
+			if runes(el) > room {
 				break
 			}
 			if b.Len() > 0 {

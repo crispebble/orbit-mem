@@ -225,17 +225,20 @@ func (s sender) put(ctx context.Context, w *WaitingList, a Account, in mcpserver
 			return Added{}, err
 		}
 		q, missing, err := s.lineOf(a, in, replica, at)
-		replica.Close()
 		if err == nil && missing {
 			// 다른 기기가 방금 만든 것일 수 있다. 없는 채로 보내면 서버에는 본 적 없는 기억이다.
 			if _, serr := s.receive(ctx, 0); serr == nil {
+				replica.Close()
 				if replica, at, err = s.replica(ctx); err != nil {
 					return Added{}, err
 				}
 				q, _, err = s.lineOf(a, in, replica, at)
-				replica.Close()
 			}
 		}
+		if err == nil { // 보내다 끊기면 채우지 못한 채 남는다. 그 뒤에 쓴 것이 이 줄보다 먼저 나가지 않아야 한다
+			q, err = w.withPlaces(replica, in, q)
+		}
+		replica.Close()
 		if err != nil {
 			return Added{}, err
 		}
@@ -290,10 +293,8 @@ func (s sender) unrunLine(w *WaitingList, a Account, in mcpserver.Sending) (Queu
 	}
 	was, _ := s.ahead()
 	open, busy := s.OpenView, was.Rev == unfinished
-	if busy { // 줄이 아닌 쓰기가 그 파일에 있을 수 있다. 사본이 같은 자리면, 남의 글은 부른 쪽이 읽던 그대로다
-		if was.at() != s.position() {
-			return Queued{}, errMoved
-		}
+	moved := busy && was.at() != s.position()
+	if busy && !moved { // 줄이 아닌 쓰기가 그 파일에 있을 수 있다. 사본이 같은 자리면, 남의 글은 부른 쪽이 읽던 그대로다
 		open = func() (*memory.Store, memory.SchemaInfo, error) { return memory.OpenRead(s.DB()) }
 	}
 	st, _, err := open()
@@ -313,15 +314,17 @@ func (s sender) unrunLine(w *WaitingList, a Account, in mcpserver.Sending) (Queu
 	if err != nil {
 		return Queued{}, err
 	}
-	salt, err := w.salt()
-	if err != nil {
+	if moved { // 사본에는 부른 쪽이 읽지 못한 남의 글이 있다. 그 파일을 바탕으로 하되, 줄이 아닌 쓰기가 바꾼 기억은 가린다
+		if stray, err := s.stray(lines, q, st); err != nil {
+			return Queued{}, err
+		} else if stray {
+			return Queued{}, errMoved
+		}
+	}
+	if q, err = w.withPlaces(st, in, q); err != nil {
 		return Queued{}, err
 	}
-	places, err := placesHeld(st, salt, in, q)
-	if err != nil {
-		return Queued{}, err
-	}
-	if now, _ := s.ahead(); !busy && now != was {
+	if now, _ := s.ahead(); (!busy || moved) && now != was {
 		return Queued{}, errMoved
 	}
 	if unread && busy { // 그 파일이 다 되면 담겨 있을 수 있다
@@ -329,9 +332,6 @@ func (s sender) unrunLine(w *WaitingList, a Account, in mcpserver.Sending) (Queu
 	} else if unread {
 		return Queued{}, errUnread
 	}
-	q.Touches = append(q.Touches, places...)
-	slices.Sort(q.Touches)
-	q.Touches = slices.Compact(q.Touches)
 	q.Seen, err = s.serverTimes(q.Seen)
 	return q, err
 }
@@ -361,6 +361,29 @@ func (s sender) unread(lines []Queued, q Queued, st *memory.Store) (bool, error)
 	}
 	for _, op := range ops {
 		if there, err := applied(st, op); err != nil || !there {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// stray says whether st holds a change by this device, to a memory that q names, which is neither of lines nor in the replica: a
+// write that did not become a line.
+func (s sender) stray(lines []Queued, q Queued, st *memory.Store) (bool, error) {
+	ops, err := changesBy(st, q.Device, q.Touches)
+	if err != nil {
+		return false, err
+	}
+	r, _, err := memory.OpenRead(s.DB())
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	for _, op := range ops {
+		if slices.ContainsFunc(lines, func(l Queued) bool { return l.Op == op }) {
+			continue
+		}
+		if received, err := applied(r, op); err != nil || !received {
 			return err == nil, err
 		}
 	}
@@ -789,7 +812,9 @@ func (s sender) replica(ctx context.Context) (*memory.Store, memory.Position, er
 		}
 	}
 	r, info, err := memory.OpenRead(s.DB())
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) { // 다른 프로세스가 처음 받는 중이다
+		return nil, memory.Position{}, errNotReceived
+	} else if err != nil {
 		return nil, memory.Position{}, err
 	}
 	if info.State != memory.SchemaOK {
