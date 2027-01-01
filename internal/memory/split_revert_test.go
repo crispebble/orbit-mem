@@ -952,3 +952,24 @@ func TestRevert_같은_글의_표시_하나가_닫혀도_남도_쓴_글은_보�
 	bodyIs(oldID, "둘")(t, s)
 	visible("첫 컴퓨터의 되돌리기를 되돌린 뒤")
 }
+
+// 되돌리기가 세운 적 없는 글을 확인하거나 고칠 때는 원장을 훑지 않는다. 원장은 지우지 않고 쌓이므로 확인 하나가 점점 느려진다. 읽으면
+// 걸리는 줄을 넣어 훑었는지 가린다.
+func TestRevert_되돌리기가_세운_적_없는_글의_확인과_고침은_원장을_훑지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("포트", "8080", "포트"))
+	change := changeBy(t, s, tagEdit(oldID, "태그"))
+	w := goOffline(t, s, c, 1)
+	edit := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, "9090"))
+	look := w.pcs[0].writes(h11, "", []string{oldID}, reviewing(oldID, 90))
+	c.t = c.t.Add(24 * time.Hour)
+	if _, err := s.db.Exec(`INSERT INTO ledger(id,at,day,proposal_kind,target_kind,targets,verdict,revert_of,notes,before)
+		SELECT 'l-eeee00000001','깨진 때',day,'revert',target_kind,'[]',verdict,'l-eeee00000000',json_object('stood',json_array(?)),'{}' FROM ledger WHERE id=?`, oldID, change); err != nil {
+		t.Fatal(err)
+	}
+	doing(t, s, reviewing(oldID, 30))
+	w.mustSend(edit)
+	w.mustSend(look)
+	doing(t, s, restoring(oldID, 1))
+	doing(t, s, reviewing(oldID, 30))
+}

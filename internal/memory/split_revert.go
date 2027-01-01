@@ -115,15 +115,15 @@ func (s *Store) stoodTx(tx *sql.Tx, cs *changeSet) (ids []string, err error) {
 //
 // 그런 쓰기는 이력에 흔적이 없을 수 있다. 여기 같은 글이 이미 서 있으면 버전이 늘지 않고, 같은 변경을 저마다 되돌린 것이면 원장 줄도 없다.
 // 그래서 나중에 이력에서 찾지 않고 온 때에 적는다.
-func sharedTextTx(tx *sql.Tx, id string, text Content, base *splitNote, own map[string]bool) error {
+func sharedTextTx(tx *sql.Tx, id string, text Content, base func() (splitNote, error), own map[string]bool) error {
+	vs, unread := historyTx(tx, id) // 읽지 못하면 같은 글로 본다: 가릴 수 없으면 표시가 남아야 한다
+	if unread == nil && !slices.ContainsFunc(vs, func(v Version) bool { return v.mayBeUndo() && SameText(ContentOf(v.Memory), text) }) {
+		return nil // 되돌리기가 이 글을 세운 적이 없다. 아래는 원장 전체를 훑으므로 이력만 보고 그친다
+	}
 	lines, err := ledgerLinesTx(tx, `revert_of<>'' AND notes LIKE ? AND notes LIKE ?`, `%"`+NoteStood+`":%`, `%"`+id+`"%`)
 	if err != nil {
 		return err
 	}
-	if len(lines) == 0 {
-		return nil
-	}
-	vs, unread := historyTx(tx, id) // 읽지 못하면 같은 글로 본다: 가릴 수 없으면 표시가 남아야 한다
 	for _, e := range lines {
 		stood := e.noteIDs(NoteStood)
 		if own[e.ID] || !slices.Contains(stood, id) {
@@ -146,7 +146,9 @@ func sharedTextTx(tx *sql.Tx, id string, text Content, base *splitNote, own map[
 		if shared = maps.Clone(shared); shared == nil {
 			shared = map[string]any{}
 		}
-		shared[id] = *base
+		if shared[id], err = base(); err != nil {
+			return err
+		}
 		raw, err := json.Marshal(shared)
 		if err != nil {
 			return err
@@ -156,6 +158,11 @@ func sharedTextTx(tx *sql.Tx, id string, text Content, base *splitNote, own map[
 		}
 	}
 	return nil
+}
+
+// mayBeUndo says that a revert may have written v: its action is none of those that only another kind of write leaves.
+func (v Version) mayBeUndo() bool {
+	return !slices.Contains([]string{"create", "update", "reviewed", actionRestore}, v.Action)
 }
 
 // sharedTextsTx is sharedTextTx for each memory whose text the late write l changed on its writer's side.
@@ -183,15 +190,14 @@ func (l *Late) sharedTextsTx(tx *sql.Tx) error {
 				}
 			}
 		}
-		base, known := l.run.bases[id]
-		if !known {
-			var err error
-			if base.note, _, err = commonTextTx(tx, []string{id}, l.Seen[id]); err != nil {
-				return err
+		base := func() (splitNote, error) {
+			if known, ok := l.run.bases[id]; ok {
+				return splitNote{Base: known.note.Base, BaseOf: known.note.BaseOf}, nil
 			}
+			note, _, err := commonTextTx(tx, []string{id}, l.Seen[id])
+			return splitNote{Base: note.Base, BaseOf: note.BaseOf}, err
 		}
-		base.note.Lost = 0
-		if err := sharedTextTx(tx, id, mine, &base.note, own); err != nil {
+		if err := sharedTextTx(tx, id, mine, base, own); err != nil {
 			return err
 		}
 	}
