@@ -279,9 +279,10 @@ func TestLearnReport_재료_뒤에_생긴_같은_주제와_제목의_기억도_�
 	add.Topic = "새 주제"
 	move := LearnItem{Kind: LearnEdit, MemoryID: mine.ID, Topic: "새 주제"}
 	got := report(t, s, tk, LearnOptions{}, add, addItem(ids[0], "남이 만든 기억", "정리의 글"), move, LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "새 주제"})
-	for _, r := range got {
+	for _, r := range got[:3] {
 		wantResult(t, r, false, LearnRejectStale)
 	}
+	wantResult(t, got[3], false, LearnRejectTopicTaken) // 주제 달기는 자리가 차 있으면 누가 언제 차지했든 대체하지 않는다
 	if m := mustGet(t, s, theirs.ID); m.State != StateCurrent || m.Version != theirs.Version || mustGet(t, s, mine.ID).Topic != "" {
 		t.Fatalf("%+v", m)
 	}
@@ -411,13 +412,41 @@ func TestApplyLearn_자리를_얻지_못한_기억은_저장한_것으로_답하
 	edit := LearnItem{Kind: LearnEdit, MemoryID: bare.ID, Topic: "주제"}
 	must(t, asLate(s, &Late{Op: lateOp}, made, c.t, func(s *Store) error {
 		got, _ := applyLearn(t, s, learnRoomy(), add, edit, LearnItem{Kind: LearnTopic, MemoryID: bare.ID, Topic: "주제"})
-		for _, r := range got {
-			wantResult(t, r, false, LearnRejectStale)
+		for i, want := range []string{LearnRejectStale, LearnRejectStale, LearnRejectTopicTaken} {
+			wantResult(t, got[i], false, want)
 		}
 		return nil
 	}))
 	if m := mustGet(t, s, bare.ID); m.State != StateCurrent || m.Topic != "" || mustGet(t, s, holder.ID).State != StateCurrent {
 		t.Fatalf("%+v", m)
+	}
+}
+
+// 주제 달기는 기억에 이름표를 붙이는 일이다. 그 자리의 다른 기억을 말없이 대체하면 쓴 사람이 모르는 새 현재값이 사라진다.
+func TestLearnTopic_이미_찬_자리에는_주제를_달지_않고_아무것도_바꾸지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	holder, _ := savedAs(t, s, fact("자리를 쥔 기억", "본문", "배포"))
+	bare, _ := savedAs(t, s, fact("주제가 없는 기억", "본문", ""))
+	first, _ := savedAs(t, s, fact("먼저 주제를 받을 기억", "본문", ""))
+	second, _ := savedAs(t, s, fact("같은 주제를 받을 기억", "본문", ""))
+	elsewhere := fact("다른 적용 대상의 기억", "본문", "")
+	elsewhere.Scope = "product:app"
+	other, _ := savedAs(t, s, elsewhere)
+	topic := func(id, topic string) LearnItem { return LearnItem{Kind: LearnTopic, MemoryID: id, Topic: topic} }
+	got, used := applyLearn(t, s, learnRoomy(), topic(bare.ID, " 배포 "), topic(first.ID, "시험"), topic(second.ID, "시험"), topic(other.ID, "배포"))
+	for i, want := range []string{LearnRejectTopicTaken, "", LearnRejectTopicTaken, ""} {
+		wantResult(t, got[i], want == "", want)
+	}
+	if got[0].Detail == "" || used.Changes != 2 {
+		t.Errorf("까닭 %q, 쓴 몫 %+v", got[0].Detail, used)
+	}
+	for _, was := range []Memory{holder, bare, second} {
+		if m := mustGet(t, s, was.ID); m.State != StateCurrent || m.Version != was.Version || m.Topic != was.Topic {
+			t.Errorf("바뀌었다 %+v", m)
+		}
+	}
+	if mustGet(t, s, first.ID).Topic != "시험" || mustGet(t, s, other.ID).Topic != "배포" {
+		t.Error("빈 자리의 주제를 달지 않았다")
 	}
 }
 

@@ -35,7 +35,7 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
 - `pin`: 상시 핵심에 올리기. `memoryId`가 필요하다.
 - `unpin`: 상시 핵심에서 내리기. `memoryId`가 필요하다.
 - `merge`: 같은 내용의 기억 합치기. 남길 기억의 `memoryId`와 그것으로 흡수할 기억 1~10개의 `absorb`가 필요하다. 덧붙일 말은 `note`에 적는다.
-- `topic`: 주제 없는 기억에 주제 달기. `memoryId`와 `topic`이 필요하다.
+- `topic`: 주제 없는 기억에 주제 달기. `memoryId`와 `topic`이 필요하다. 같은 적용 대상에 그 주제의 기억이 이미 있으면 거절된다(`topic_taken`). 내용이 다르면 더 좁은 주제를 주고, 같은 내용이면 `merge`를 쓴다.
 - `link`: 함께 읽을 두 기억 잇기. `memoryId`와 `otherId`가 필요하다. 잇는 까닭은 `note`에 적는다.
 - `resolve`: 갈라진 글 정리하기. 여러 곳에서 저마다 고친 글 가운데 하나가 밀려나 열린 표시를 닫는다. 재료의 `splits`에 있는 것만 쓰고, 없으면 만들어 보고하지 않는다. 지금 글이 있는 기억의 `memoryId`와 그 표시의 id `split`이 필요하다. 밀린 글의 새 내용을 지금 글에 더했으면 합친 글을 `title`·`body`(바꾸는 칸만)에 적고, 더할 것이 없으면 `keep`을 `true`로 준다. 둘을 함께 주지 않는다. 에이전트가 하는 일은 더하기뿐이다. 지금 글에 없고 지금 글과 어긋나지 않는 것을 지금 글에 넣는다. 지금 글의 문장은 바꾸거나 지우지 않고 덧붙이기만 하고, `lost`가 `now`와 어긋나는 내용은 넣지 않는다. 두 글이 서로 반대되면 지금 글을 두고 `keep`으로 닫는다(지금 글의 수·날짜·주소·경로·명령은 그대로 남는다). 예: `now`가 「포트는 9090이다」, `base`가 「포트는 8080이다」, `lost`가 「포트는 8080이다. 시간 제한은 30초다」이면 `{"kind":"resolve","memoryId":"<splits의 memoryId>","split":"<splits의 split>","body":"포트는 9090이다. 시간 제한은 30초다"}`이다. 두 글이 반대되는 예: `now`가 「배포는 자동으로 한다」, `lost`가 「배포는 손으로 한다」이면 `lost`의 말을 넣지 않고 `{"kind":"resolve","memoryId":"<splits의 memoryId>","split":"<splits의 split>","keep":true}`이다.
 - `correction`: 사용자가 AI의 말이나 일을 고친 발언. `host`·`session`·`quote`(그 세션에서 사용자가 한 말 그대로)가 필요하다. 서버가 `quote`를 그 세션에서 사용자가 한 말과 맞춰 보고, 없는 말이면 거절한다. 무엇을 고쳤는지 알면 `targetKind`(memory·skill·role)와 `target`, 덧붙일 말은 `note`에 적는다.
@@ -57,6 +57,7 @@ tools: mcp__plugin_orbit-mem_orbit-mem__memory_learn_material, mcp__plugin_orbit
   - `too_long`: 합친 규칙이나 결정이 1,000자를 넘는다. 합치지 않고 빠진 내용을 `add`로 더한다.
   - `keep_not_allowed`: 밀린 글이 더 나중에 쓴 것이라 그대로 닫지 못한다. 합칠 수 없으면 남겨 둔다.
   - `untrusted`: 믿을 수 없는 글이 걸렸다. 갈라짐이면 밀린 글을 합칠 수 없으니, 지금 글이 맞으면 `keep`으로 닫고 아니면 남겨 둔다.
+  - `topic_taken`: 그 주제의 다른 기억이 이미 있다. 위 `topic`의 말을 따른다.
   - `other_space`: 두 기억이 하나는 서버에, 하나는 이 컴퓨터에 있다. 그대로 둔다.
   - `too_large`: 한 번에 서버로 보낼 수 있는 크기를 넘는다. 그대로 둔다.
   - `read_only`: 서버의 기억인데 이 컴퓨터는 서버에 쓸 수 없다. 바뀐 것은 없다.
