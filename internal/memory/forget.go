@@ -128,7 +128,8 @@ func (e *ForgetMissingError) Unwrap() error { return ErrNotFound }
 //
 // A memory outside the set that the forgotten ones superseded stays stale: its superseded_by is cleared and
 // its stale reason says the successor was forgotten, without a new version (ForgetResult.Touched). Ledger
-// and proposal text are blanked by scrubAuditTx in the same transaction. Backup copies and text copied into
+// and proposal text are blanked by scrubAuditTx in the same transaction. The bytes of the text are then erased from the file,
+// now or, while another process reads it, when it is next opened for writing (erase.go). Backup copies and text copied into
 // other memories are not touched, except that a memory put aside for saying what a forgotten one says (two computers saved
 // the same text while apart) is forgotten with it and named in ForgetResult.Forgotten.
 func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
@@ -173,9 +174,13 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 			return ForgetResult{}, err
 		}
 	}
+	if err := markEraseTx(tx); err != nil {
+		return ForgetResult{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return ForgetResult{}, err
 	}
+	s.eraseNow()
 	return ForgetResult{Forgotten: ids, Touched: touched}, nil
 }
 

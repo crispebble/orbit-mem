@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -208,5 +210,45 @@ func TestForgetCmd_에이전트_셸이면_거절하고_아무것도_지우지_�
 				t.Fatalf("지워졌다: %v", err)
 			}
 		})
+	}
+}
+
+// 지울 때 다른 프로세스가 읽는 중이면 지운 글이 파일에 남는다. 그 뒤 처음 부르는 명령이 비운다.
+func TestForgetCmd_읽는_중이라_못_비운_글은_다음_명령이_비운다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	const words = "qzxwvkjhgq"
+	m := forgetSeed(t, s, words)
+	left := func() (found bool) {
+		for _, p := range []string{s.Path(), s.Path() + "-wal"} {
+			raw, err := os.ReadFile(p)
+			found = found || err == nil && bytes.Contains(raw, []byte(words))
+		}
+		return found
+	}
+	reader, _, err := memory.OpenReadOnly(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	tx, err := reader.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(new(int)); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := run(t, "", "forget", m.ID, "--yes"); code != 0 {
+		t.Fatalf("code %d, err %q", code, errOut)
+	}
+	if !left() {
+		t.Fatal("읽는 중인데 비워져 시험하지 못한다")
+	}
+	tx.Rollback()
+	if _, errOut, code := run(t, "", "list"); code != 0 {
+		t.Fatalf("code %d, err %q", code, errOut)
+	}
+	if left() {
+		t.Error("지운 글이 남았다")
 	}
 }

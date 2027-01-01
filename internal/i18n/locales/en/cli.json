@@ -414,7 +414,7 @@
   "cli.forget.plan": "Deleting %d memories for good:",
   "cli.forget.item": "- %s · %s",
   "cli.forget.item_missing": "- %s · (no such memory: nothing is deleted if any id is missing)",
-  "cli.forget.kept": "This cannot be undone. Backup copies, exported files and text copied into other memories are not touched. To get them back, run backup restore with a copy made before.",
+  "cli.forget.kept": "This cannot be undone. Backup copies, exported files, text copied into other memories and text already in open sessions are not touched. To get them back, run backup restore with a copy made before.",
   "cli.forget.ask": "Delete them for good? [y/N] ",
   "cli.forget.need_yes": "Nothing deleted. Run it again with --yes to delete.",
   "cli.forget.not_person": "Only the person deletes for good (ORBIT_ACTOR is not user). Nothing deleted. Run it from the person's own terminal. An AI puts a memory away with memory_update action=remove",

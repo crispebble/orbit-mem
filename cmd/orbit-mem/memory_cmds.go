@@ -38,6 +38,7 @@ func openStore() (*memory.Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = s.EraseLeft()   // 못 하면 표시가 남아 다음에 한다
 	s.LocalFiles = true // 이 컴퓨터의 기억이다: 원장과 출처의 경로는 여기 있는 파일이다
 	if cfg, err := loadConfig(); err == nil {
 		s.Policy = policyOf(cfg)

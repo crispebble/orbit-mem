@@ -1,0 +1,88 @@
+package memory
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
+)
+
+// 지운 글을 파일에서도 없애기. 줄을 지워도 그 글의 바이트는 빈 쪽, 쪽 안의 빈자리, 검색 색인의 옛 조각, -wal에 남는다.
+//
+// 지키는 것:
+//   - 지우는 트랜잭션이 색인을 새로 만들고 「비울 것이 있다」는 표시(metaErase)를 함께 남긴다. 꺼지거나 실패해도 표시가 남아 다음 명령이나
+//     MCP 서버의 시작, 사본의 다음 받기, 서버의 돌보기가 이어 한다.
+//   - 비우지 못한 것은 지우기의 실패가 아니다. 읽는 중인 다른 프로세스가 있으면 -wal은 그것이 끝난 뒤에야 비울 수 있다.
+//   - 표시에는 지울 때마다 다른 이름이 붙는다. 비우는 사이에 다른 프로세스가 또 지웠으면 이름이 달라, 그 표시를 걷지 않는다.
+//   - 줄 번호(rowid)는 그대로다(sqlitedb.Rewrite). 원장의 줄 번호는 세션과 사본이 어디까지 보았는지의 기준이다.
+//
+// secure_delete만으로는 모자란다: 켜기 전에 남은 조각, 쪽을 나누며 옮긴 자리, 색인의 옛 조각에는 미치지 않는다. 파일을 다시 쓰면 그것까지
+// 없어지므로 따로 켜지 않는다. 색인의 secure-delete 설정은 SQLite 3.42 앞의 실행 파일이 그 색인을 읽지 못하게 해서 쓰지 않는다.
+
+// metaErase is the meta key that says deleted text may still be in the file: eraseRewrite or eraseWAL and a name of its own.
+const metaErase = "erase.pending"
+
+const (
+	eraseRewrite = "rewrite " // 파일을 다시 써야 한다
+	eraseWAL     = "wal "     // 다시 썼고 -wal을 비워야 한다
+)
+
+// eraseWait is how long erasing waits for the locks of others right after a delete. A later try does not wait.
+const eraseWait = 300 * time.Millisecond
+
+// rewriteFile is sqlitedb.Rewrite; a test swaps it for one that fails.
+var rewriteFile = sqlitedb.Rewrite
+
+// markEraseTx notes, in the transaction that deletes memories, that their text is to be erased from the file, and makes the
+// search index anew: an old part of it keeps the words of deleted rows, and copying the file would keep them too.
+func markEraseTx(tx *sql.Tx) error {
+	if _, err := tx.Exec(`INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`); err != nil && !noIndexTable(err) {
+		return err
+	}
+	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
+}
+
+// EraseLeft erases from the file what deleted memories left there, when an earlier try could not: nothing when there is none.
+// An error, or a reader that is still there, leaves the rest to the next time. It may take as long as copying the file, and
+// waits for no lock.
+func (s *Store) EraseLeft() error { return s.erase(0) }
+
+func (s *Store) erase(wait time.Duration) error {
+	mark := s.Meta(metaErase)
+	if mark == "" || s.path == "" {
+		return nil
+	}
+	if name, ok := strings.CutPrefix(mark, eraseRewrite); ok {
+		if err := rewriteFile(s.path, wait); err != nil {
+			return err
+		}
+		next := eraseWAL + name
+		if _, err := s.db.Exec(`UPDATE meta SET value=? WHERE key=? AND value=?`, next, metaErase, mark); err != nil {
+			return err
+		}
+		mark = next
+	}
+	done, err := sqlitedb.EmptyWAL(s.path, wait)
+	if err != nil || !done {
+		return err
+	}
+	_, err = s.db.Exec(`DELETE FROM meta WHERE key=? AND value=?`, metaErase, mark)
+	return err
+}
+
+// eraseNow is erase right after a delete, which stands whatever becomes of this: what is not done stays marked.
+func (s *Store) eraseNow() { _ = s.erase(eraseWait) }
+
+// heldTx says whether one of the memories ids is here.
+func heldTx(tx *sql.Tx, ids []string) (bool, error) {
+	for _, id := range ids {
+		if _, err := getTx(tx, id); err == nil {
+			return true, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}

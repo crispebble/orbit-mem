@@ -19,6 +19,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
@@ -366,6 +367,7 @@ func (d Dir) clearHeld(drop bool) error {
 			errs = append(errs, err)
 		}
 	}
+	sqlitedb.RemoveRewrites(string(d)) // 사본을 다시 쓰다 꺼진 프로세스가 남긴 것
 	return errors.Join(errs...)
 }
 
