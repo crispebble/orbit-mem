@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,8 +10,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/filelock"
@@ -703,7 +707,7 @@ func TestAhead_줄이_되기_전에_꺼진_쓰기_위에_돌리지_않는다(t *
 	w, err := s.d.OpenWaiting()
 	must(t, err)
 	defer w.Close()
-	r, err := s.sender().runOn(w, s.aheadFile())
+	r, err := s.sender().runOn(w, s.aheadFile(), false)
 	must(t, err)
 	now.Rev = unfinished
 	must(t, s.d.writeJSON(s.d.aheadPath(), now))
@@ -711,7 +715,7 @@ func TestAhead_줄이_되기_전에_꺼진_쓰기_위에_돌리지_않는다(t *
 	lost.Op, lost.Memory = memory.NewID("l-"), memory.NewID("m-")
 	lost.Request = []byte(strings.ReplaceAll(string(lost.Request), "첫 사실", "줄이 되지 못한 사실"))
 	_, _, _, err = r.first(lost)
-	must(t, err)
+	must(t, errors.Join(err, r.file.Close()))
 	s.waits(saving("둘째 사실", ""))
 	if texts, _ := currentTexts(t, s.d.OpenView); !texts["첫 사실"] || !texts["둘째 사실"] || texts["줄이 되지 못한 사실"] {
 		t.Errorf("%v", texts)
@@ -1125,5 +1129,205 @@ func TestOffline_그새_남이_고친_세션을_되돌리면_거절하지_않고
 	told := slices.ContainsFunc(s.notices(), func(n Notice) bool { return n.Kind == "kept_removed" })
 	if m := s.serverMemory(was.Memory.ID); m.State != memory.StateRemoved || !told || !s.inHistory(was.Memory.ID, "남의 글") {
 		t.Errorf("%+v, 알림 %+v", m, s.notices())
+	}
+}
+
+var opens struct {
+	once sync.Once
+	n    atomic.Int64
+}
+
+// openedAhead is how many connections to a file seen ahead do opens.
+func openedAhead(do func()) int64 {
+	opens.once.Do(func() {
+		sqlite.RegisterConnectionHook(func(_ sqlite.ExecQuerierContext, dsn string) error {
+			if strings.Contains(dsn, "/ahead-") {
+				opens.n.Add(1)
+			}
+			return nil
+		})
+	})
+	was := opens.n.Load()
+	do()
+	return opens.n.Load() - was
+}
+
+// 줄마다 파일을 열거나 복사하면 수백 줄이 쌓였을 때 도구가 기다리는 안에 만들지 못한다.
+func TestAhead_새로_만들_때_여는_횟수가_줄의_수에_매이지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, unfilled := range map[string]bool{"채운 줄": false, "채우지 못한 줄": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.off()
+			s.waits(saving("끊긴 것을 알게 한 사실", ""))
+			made := func() int64 {
+				must(t, s.d.dropAhead())
+				if unfilled {
+					s.unfill(1)
+				}
+				return openedAhead(func() { must(t, s.sender().refresh(t.Context())) })
+			}
+			few := made()
+			for i := range 12 {
+				s.waits(saving(fmt.Sprint("사실 ", i), ""))
+			}
+			if many := made(); few == 0 || many != few {
+				t.Errorf("1줄에 %d번, 13줄에 %d번 연다", few, many)
+			}
+			if got, _ := currentTexts(t, s.d.OpenView); len(got) != 13 {
+				t.Errorf("%v", got)
+			}
+		})
+	}
+}
+
+// unfill takes from every nth line what running it gave, as of one that was put in the list without being run.
+func (s *sending) unfill(nth int) {
+	s.t.Helper()
+	w, err := s.d.OpenWaiting()
+	must(s.t, err)
+	defer w.Close()
+	_, err = w.db.Exec(`UPDATE writes SET mine=NULL, undoes=NULL, answer=NULL WHERE seq%?=0`, nth)
+	must(s.t, err)
+}
+
+// 만들다 시간이 다 되어도 거기까지 채운 것은 목록에 남아, 다음에는 덜 돌려도 된다. 만들던 파일은 쓰이지 않는다.
+func TestAhead_시간이_다_되어도_그때까지_채운_줄은_남는다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	for i := range 4 {
+		s.queue(saving(fmt.Sprint("사실 ", i), ""))
+	}
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	ctx, x := &countdown{Context: t.Context(), left: 2}, s.sender()
+	if _, _, err := x.make(ctx, w, s.a.Device); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v", err)
+	}
+	for i, q := range s.list() {
+		if q.whole() != (i < 2) {
+			t.Errorf("%d째 줄이 채워졌는가: %v", i, q.whole())
+		}
+	}
+	if left := s.d.aheadFiles(); len(left) != 0 {
+		t.Errorf("만들다 만 파일이 남았다: %q", left)
+	}
+}
+
+// countdown is over after it was asked left times whether it is.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// 줄을 돌리는 사이 기억을 아주 지우면, 그 기억을 대체하는 줄을 돌려서 얻은 결과에는 지운 글이 들어 있다. 목록에 적지 않는다.
+func TestAhead_줄을_돌리는_사이_지운_기억의_글이_되살아나지_않는다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(ruling("하나", "지울 글"))
+	must(t, err)
+	s.off()
+	s.queue(ruling("하나", "대체하는 글"))
+	s.queue(saving("남을 사실", ""))
+	x, stripped := s.sender(), false
+	x.pause = func(at stop) {
+		if at != stopFilling || stripped {
+			return
+		}
+		stripped = true
+		w, err := s.d.OpenWaiting()
+		must(t, err)
+		defer w.Close()
+		_, _, err = w.Strip(was.Memory.ID)
+		must(t, err)
+		replica, err := memory.Open(s.d.DB())
+		must(t, err)
+		defer replica.Close()
+		for _, q := range []string{`DELETE FROM memory_versions WHERE memory_id=?`, `DELETE FROM sources WHERE memory_id=?`, `DELETE FROM memories WHERE id=?`} {
+			_, err = replica.DB().Exec(q, was.Memory.ID)
+			must(t, err)
+		}
+	}
+	w, err := x.open()
+	must(t, err)
+	defer w.Close()
+	_, _, err = x.make(t.Context(), w, s.a.Device)
+	must(t, err)
+	var left int
+	must(t, w.db.QueryRow(`SELECT count(*) FROM writes WHERE instr(ifnull(mine,'')||ifnull(seen,'')||ifnull(answer,''), '지울 글')>0`).Scan(&left))
+	if left != 0 {
+		t.Errorf("지운 글이 목록의 %d줄에 있다", left)
+	}
+	if lines := s.list(StateWaiting); !stripped || len(lines) != 2 || !lines[0].whole() || !lines[1].whole() {
+		t.Errorf("남은 줄을 채우지 않았다: %+v", lines)
+	}
+}
+
+// 오래 걸려 만드는 동안 들어온 줄이 있어도 다 만든 파일이 곧바로 옛것이 되지 않는다.
+func TestAhead_만드는_사이_들어온_줄도_새_파일에_있다(t *testing.T) {
+	s := newSending(t)
+	s.off()
+	s.waits(saving("먼저 있던 사실", ""))
+	must(t, s.d.dropAhead())
+	x := s.sender()
+	more := []string{"그새 저장한 사실", "이어서 저장한 사실"}
+	var files []string
+	x.pause = func(at stop) {
+		switch {
+		case at == stopFilling && len(more) > 0:
+			s.queue(saving(more[0], ""))
+			more = more[1:]
+		case at == stopMaking:
+			files = s.d.aheadFiles()
+		}
+	}
+	w, err := x.open()
+	must(t, err)
+	defer w.Close()
+	now, _, err := x.make(t.Context(), w, s.a.Device)
+	must(t, err)
+	if !x.current(w, now) {
+		t.Error("다 만든 파일이 벌써 옛것이다")
+	}
+	if got, _ := currentTexts(t, s.d.OpenView); len(got) != 3 {
+		t.Errorf("%v", got)
+	}
+	if len(files) != 1 { // -wal이나 -journal에 남은 것이 있으면 이름을 적는 순간 꺼질 때 잃는다
+		t.Errorf("파일 하나에 다 담기지 않았다: %q", files)
+	}
+}
+
+// 쓴 쪽이 본 적 없어 치워 둔 기억의 자리는 이 쓰기가 비운 것이 아니다. 섞이면 상관없는 줄이 이 줄 뒤로 밀린다.
+func TestAhead_치워_둔_기억의_자리는_쓰기가_다룬_것에_넣지_않는다(t *testing.T) {
+	s := newSending(t)
+	was, err := s.write(ruling("하나", "남의 글"))
+	must(t, err)
+	s.off()
+	q := s.queue(pinning(was.Memory.ID, "remove"))
+	w, err := s.d.OpenWaiting()
+	must(t, err)
+	defer w.Close()
+	path := filepath.Join(t.TempDir(), "file.db")
+	_, err = copyReplica(s.d.DB(), path)
+	must(t, err)
+	r, err := s.sender().runOn(w, path, true)
+	must(t, err)
+	defer r.file.Close()
+	title := placeKey(r.salt, "title", memory.KindRule, memory.ScopeGlobal, "", memory.TitleKey("규칙 남의 글"))
+	for _, aside := range [][]string{nil, {was.Memory.ID}, nil} { // 앞에서 치운 것이 다음에 남지도 않는다
+		_, _, touches, err := r.trial(q, aside)
+		if err = passRefusal(err); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(touches, title); got != (aside == nil) {
+			t.Errorf("치워 둔 것 %q: 다룬 것 %q", aside, touches)
+		}
 	}
 }

@@ -54,21 +54,7 @@ func OpenWith(path string, o Options) (*sql.DB, error) {
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := FileURI(path) + "?"
-	switch {
-	case o.ReadOnly:
-		// WAL 전환 pragma는 mode=ro에서 열기를 SQLITE_READONLY로 실패시키므로 돌리지 않는다.
-		dsn += "mode=ro&_pragma=query_only(1)&"
-	case o.Existing:
-		dsn += "mode=rw&_txlock=immediate&"
-	default:
-		dsn += "_txlock=immediate&"
-	}
-	dsn += fmt.Sprintf("_pragma=busy_timeout(%d)", o.Busy.Milliseconds())
-	for _, p := range o.Pragmas {
-		dsn += "&_pragma=" + p
-	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsnOf(path, o))
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +72,25 @@ func OpenWith(path string, o Options) (*sql.DB, error) {
 	}
 	_ = os.Chmod(path, 0o600)
 	return db, nil
+}
+
+// dsnOf is the driver's name for path opened as o says.
+func dsnOf(path string, o Options) string {
+	dsn := FileURI(path) + "?"
+	switch {
+	case o.ReadOnly:
+		// WAL 전환 pragma는 mode=ro에서 열기를 SQLITE_READONLY로 실패시키므로 돌리지 않는다.
+		dsn += "mode=ro&_pragma=query_only(1)&"
+	case o.Existing:
+		dsn += "mode=rw&_txlock=immediate&"
+	default:
+		dsn += "_txlock=immediate&"
+	}
+	dsn += fmt.Sprintf("_pragma=busy_timeout(%d)", o.Busy.Milliseconds())
+	for _, p := range o.Pragmas {
+		dsn += "&_pragma=" + p
+	}
+	return dsn
 }
 
 // FileURI is the driver's file: name for path, with the characters that would
