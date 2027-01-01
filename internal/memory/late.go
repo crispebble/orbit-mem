@@ -36,6 +36,9 @@ type Late struct {
 	// Op is the id of the write: its first ledger line gets it ("l-" and 12 hex digits). Memory is the id of the memory
 	// the write makes, if it makes one (ValidMemoryID); empty is an id of its own.
 	Op, Memory string
+	// Unapplied says that the caller knows Op to be recorded nowhere in the DB, so that it is not looked for in all the lines.
+	// If it is there all the same, the write fails.
+	Unapplied bool
 	// Recorded is the server's clock, for the ledger, save_requests and the marks: Store.Now is when the write was made.
 	// nil is Store.Now.
 	Recorded func() time.Time
@@ -155,8 +158,12 @@ func MadeAt(now, sent, made int64, seen map[string]Basis) int64 {
 //
 // 앞 쓰기를 원장에서 읽고 나서 l을 적기까지는 한 트랜잭션이 아니다. 컴퓨터는 앞의 것에 답을 받은 다음에야 같은 기억의 다음 것을 보낸다.
 func (s *Store) LateAt(connection string, sent int64, l *Late) (int64, error) {
-	ids := slices.Concat([]string{l.Memory}, slices.Collect(maps.Keys(l.Seen)), slices.Collect(maps.Keys(l.Mine)))
-	return s.lateAfter(sent, l, ids, `connection=?`, connection)
+	return s.lateAfter(sent, l, l.about(), `connection=?`, connection)
+}
+
+// about are the memories of l whose changes by its writer l comes after (LateAt).
+func (l *Late) about() []string {
+	return slices.Concat([]string{l.Memory}, slices.Collect(maps.Keys(l.Seen)), slices.Collect(maps.Keys(l.Mine)))
 }
 
 // LearnAt is LateAt for a report of the cleanup that connection made at made, on material read when this DB was at since. ids are
@@ -192,8 +199,13 @@ func (s *Store) lateAfter(sent int64, l *Late, ids []string, cond string, args .
 	for _, e := range lines {
 		last = max(last, e.madeAt())
 	}
+	return s.lateAt(sent, l, last), nil
+}
+
+// lateAt is when l was made, held to after last.
+func (s *Store) lateAt(sent int64, l *Late, last int64) int64 {
 	now := s.nowMs()
-	return max(min(MadeAt(now, sent, l.Made, l.Seen), now), last+1), nil // 같은 때면 먼저 온 것이 이기므로 하나 더한다
+	return max(min(MadeAt(now, sent, l.Made, l.Seen), now), last+1) // 같은 때면 먼저 온 것이 이기므로 하나 더한다
 }
 
 // ValidOp tells whether op has the form of Late.Op.
@@ -380,7 +392,12 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 	err := s.inCheckedTx(func(tx *sql.Tx, check func() error) error {
 		var already bool
 		var err error
-		if applied, already, err = opTx(tx, l.Op); err != nil || already {
+		if !l.Unapplied {
+			applied, already, err = opTx(tx, l.Op)
+		} else if !ValidOp(l.Op) {
+			err = fmt.Errorf("%w: op %q", ErrInvalid, l.Op)
+		}
+		if err != nil || already {
 			return err
 		}
 		l.run = newLateRun(tx)
@@ -945,7 +962,7 @@ func (s *Store) getWritten(id string) (Memory, error) {
 // checks of the arguments, which the write itself or a later one may have made fail. Without a late write it is false.
 func (s *Store) Applied() (SaveRequest, Memory, bool, error) {
 	l := s.Late
-	if l == nil {
+	if l == nil || l.Unapplied {
 		return SaveRequest{}, Memory{}, false, nil
 	}
 	r, ok, err := opTx(s.db, l.Op)

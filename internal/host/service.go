@@ -38,7 +38,10 @@ type UtteranceSource interface {
 
 // Setup is what the assembly point gives a Service: nothing in this package reads the environment.
 type Setup struct {
-	DB         string                        // 기억 DB 경로
+	DB string // 기억 DB 경로
+	// Open, when set, opens DB in the place of memory.Open and memory.OpenRead: for a caller that runs many operations one
+	// after another on a file it keeps open. The store it gives has the schema of this binary, and is closed as ever.
+	Open       func() *memory.Store
 	LoadConfig func() (config.Config, error) // op마다 부른다. 없으면 기본 설정
 	Upkeep     Upkeep                        // 없어도 된다
 	Utterances UtteranceSource               // 대화 기록 읽기. 없으면 trail을 읽지 않는다
@@ -85,7 +88,8 @@ type Options struct {
 	// others) is there once Result has given an answer of the tool or its error; after a timeout it never is, for the write
 	// still goes on.
 	Late *memory.Late
-	// Unread says that nobody reads the answer: the close memories of a save, a hint of that answer, are not looked for.
+	// Unread says that nobody reads the answer: the close memories of a save and how full the core is, hints of that answer, are
+	// not looked for.
 	Unread bool
 	// CleanupAgent says the hook that makes this call may tell a session to start the cleanup agent: the assembly point works
 	// it out from the host and the plugin version the hook was called with, so a
@@ -291,7 +295,7 @@ func (s *Service) Start(op string, req Request, o Options) *Run {
 	r := &Run{deadline: time.Now().Add(cfg.HostTimeout(op)), write: op == OpCall && slices.Contains(writeTools, req.Name),
 		res: make(chan outcome, 1), recorded: make(chan struct{})}
 	if given := o.Late; given != nil { // 시간 초과 뒤에도 계산은 계속된다: 부른 쪽이 가진 것은 건드리지 않는다
-		own := &memory.Late{Op: given.Op, Memory: given.Memory, Recorded: given.Recorded, First: given.First, Named: slices.Clone(given.Named),
+		own := &memory.Late{Op: given.Op, Memory: given.Memory, Unapplied: given.Unapplied, Recorded: given.Recorded, First: given.First, Named: slices.Clone(given.Named),
 			Seen: maps.Clone(given.Seen), Mine: maps.Clone(given.Mine), Splits: slices.Clone(given.Splits),
 			Undone: slices.Clone(given.Undone), Made: given.Made}
 		if own.Recorded == nil {

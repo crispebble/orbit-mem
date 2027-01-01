@@ -199,6 +199,10 @@ func stateCode(st memory.SchemaState) string {
 
 // openRead opens the DB for a read operation: no migration, no copy, no new file.
 func (c *call) openRead() *Error {
+	if open := c.svc.setup.Open; open != nil {
+		c.adopt(open())
+		return c.inTime()
+	}
 	s, info, err := memory.OpenRead(c.svc.setup.DB)
 	if err != nil {
 		if info.State == memory.SchemaMissing {
@@ -217,6 +221,10 @@ func (c *call) openRead() *Error {
 // openWrite opens the DB for a write tool: it migrates an older DB and makes a missing one,
 // and never touches a newer one.
 func (c *call) openWrite() *Error {
+	if open := c.svc.setup.Open; open != nil {
+		c.adopt(open())
+		return c.inTime()
+	}
 	s, err := memory.Open(c.svc.setup.DB)
 	if errors.Is(err, memory.ErrSchemaNewer) {
 		return &Error{Code: CodeSchemaNewer, Message: err.Error()}

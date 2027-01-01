@@ -65,7 +65,8 @@ type Options struct {
 	// set, reads it on every save instead.
 	SaveNearMin     float64
 	LoadSaveNearMin func() float64
-	// Unread says that nobody reads the answers: a save does not look for the close memories.
+	// Unread says that nobody reads the answers: a save does not look for the close memories, and how full the core is is not
+	// counted.
 	Unread bool
 	// LoadFindStripParticles, when set, says on every memory_find whether the stems of the query's words are
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
@@ -912,7 +913,7 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 
 // everywhere is the warning of a memory that applies to all work, with how full the core of h's store is.
 func (h handlers) everywhere(scope string) []string {
-	if scope != memory.ScopeGlobal {
+	if scope != memory.ScopeGlobal || h.o.Unread {
 		return nil
 	}
 	core, _ := h.s.Core(memory.ScopeGlobal)
