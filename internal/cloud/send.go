@@ -251,7 +251,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		return did, err
 	}
 	if me != nil { // 도구가 부를 때마다 같은 실패를 기다리지 않게 한다. 뒤에서 보내는 쪽은 스스로 간격을 둔다(ToSend)
-		resting, err := w.resting(device)
+		resting, err := w.resting(device, awayFor)
 		if err != nil {
 			return did, err
 		}
@@ -324,7 +324,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			}
 		}
 	}
-	another := false // 앞서 보낼 때도 다른 줄이 실패했고, 그 뒤로 서버가 답한 줄이 없다
+	another := false               // 앞서 보낼 때도 다른 줄이 실패했고, 그 뒤로 서버가 답한 줄이 없다
 	if streak > 0 && itsOwn(why) { // 실패한 줄 뒤에 서버가 답했으면 잇달아 실패한 것이 아니다
 		last := failed[len(failed)-1].Seq
 		before, err := w.time(metaFaulted)
@@ -360,21 +360,27 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 // may go all the same.
 func itsOwn(err error) bool { return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) }
 
-// resting are the waiting lines of the connection device that the server itself failed at (itsOwn) within awayFor.
-// 목록에는 글만 남으므로 글로 가린다. 말을 바꾼 바로 뒤에는 한 번 더 보낼 뿐이다.
-func (w *WaitingList) resting(device string) (seqs []int64, err error) {
-	rows, err := w.db.Query(`SELECT seq FROM writes WHERE device=? AND state=? AND why IN (?,?) AND tried_at>? AND tried_at<=?`,
-		device, StateWaiting, ErrServer.Error(), ErrCutShort.Error(), w.now()-awayFor.Milliseconds(), w.now())
+// resting are the waiting lines of the connection device that the server itself failed at (itsOwn) at their last send, within the
+// given time.
+func (w *WaitingList) resting(device string, within time.Duration) (seqs []int64, err error) {
+	faults, err := readFaults(w.db)
+	if err != nil || len(faults) == 0 {
+		return nil, err
+	}
+	rows, err := w.db.Query(`SELECT seq, tried_at FROM writes WHERE device=? AND state=? AND tried_at>? AND tried_at<=?`,
+		device, StateWaiting, w.now()-within.Milliseconds(), w.now())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var seq int64
-		if err := rows.Scan(&seq); err != nil {
+		var seq, tried int64
+		if err := rows.Scan(&seq, &tried); err != nil {
 			return nil, err
 		}
-		seqs = append(seqs, seq)
+		if faults[seq] == tried {
+			seqs = append(seqs, seq)
+		}
 	}
 	return seqs, rows.Err()
 }
@@ -621,7 +627,7 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	if specific && s.failedLong(q) {
 		return s.turnDown(w, q, ErrLineFails, mine)
 	}
-	return fault, why, w.Tried(q.Seq, why.Error(), specific || q.FailingSince != 0)
+	return fault, why, w.faulted(q.Seq, why.Error(), specific || q.FailingSince != 0)
 }
 
 // failedLong says whether the server has failed at q alone for refuseAfter.

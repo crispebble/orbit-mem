@@ -22,6 +22,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/host"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -935,6 +936,33 @@ func TestSend_서버가_방금_실패한_줄은_도구가_불러도_1분_안에_
 	}
 	if got := s.list(); len(got) != 0 {
 		t.Errorf("%+v", got)
+	}
+}
+
+// 서버가 실패한 줄인지는 까닭의 글로 가리지 않는다: 말이 바뀌거나 글이 지워져도 같다.
+func TestSend_말을_바꿔도_서버가_방금_실패한_줄은_쉰다(t *testing.T) {
+	s := newSending(t)
+	was := i18n.Current()
+	t.Cleanup(func() { i18n.Set(was) })
+	s.says(500, "Content-Type: application/json", broken)
+	for _, lang := range []i18n.Lang{i18n.EN, i18n.KO} {
+		i18n.Set(lang)
+		s.waits(saving("나쁜 사실", "k-1"))
+	}
+	if len(s.got) != 1 {
+		t.Errorf("%d번 나갔다", len(s.got))
+	}
+	// 다음에 다른 까닭으로 실패하면 더는 서버가 실패한 줄이 아니다
+	s.later()
+	s.ask(func(http.ResponseWriter, *http.Request, cloudapi.WriteIn, func(http.ResponseWriter)) bool {
+		panic(http.ErrAbortHandler)
+	})
+	s.drain()
+	w, err := s.sender().open()
+	must(t, err)
+	defer w.Close()
+	if got, err := w.resting(s.a.Device, awayFor); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
 	}
 }
 
