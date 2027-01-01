@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -389,6 +390,98 @@ func TestLearn_서버의_설정을_읽지_못하면_서버로_보내지_않는�
 	wantOutcomes(t, c.report(learnedEdit(id, "정리의 글"), learnedFact("새로 배운 사실")), memory.LearnRejectReadOnly, "applied")
 	if len(s.got) != 0 {
 		t.Errorf("보낸 것 %v", s.got)
+	}
+}
+
+// 용량이 차면 도구의 줄은 자리가 날 때까지 남는다. 자리를 만드는 치우기가 그 뒤에 서면 아무것도 나가지 않는다.
+func TestLearn_용량이_차_저장이_기다려도_겹치지_않는_정리의_치우기는_나가고_자리를_만든다(t *testing.T) {
+	s := newSending(t)
+	c := cleanerOf(s)
+	useless := c.said("치울 기억")
+	c.read()
+	s.goAway()
+	for n := range maxStays + 2 { // 한 번에 다 보내 보지 못할 만큼 기다려도
+		s.queue(saving(fmt.Sprint("큰 기억 ", n), ""))
+	}
+	wantOutcomes(t, c.report(memory.LearnItem{Kind: memory.LearnRemove, MemoryID: useless}), memory.LearnUnsent)
+	var freed atomic.Bool
+	s.ask(func(w http.ResponseWriter, r *http.Request, _ cloudapi.WriteIn, serve func(http.ResponseWriter)) bool {
+		if r.URL.Path == cloudapi.PathLearn {
+			freed.Store(true)
+			return false
+		}
+		if freed.Load() {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, noRoom)
+		return true
+	})
+	for range 3 {
+		s.drain()
+		s.later()
+	}
+	if m, _ := s.there(useless); m.State != memory.StateRemoved {
+		t.Errorf("치우기가 나가지 않았다: %s", m.State)
+	}
+	if left := s.list(); len(left) != 0 {
+		t.Errorf("자리가 났는데 %d줄이 남았다", len(left))
+	}
+}
+
+// 늘 막히는 도구의 줄 때문에 정리가 멈추지 않는다. 그런 줄이 maxFaults개를 넘어 이번 보내기를 끝낼 때도 같다.
+func TestLearn_늘_실패하는_저장이_있어도_겹치지_않는_정리는_나간다(t *testing.T) {
+	for name, x := range map[string]struct {
+		status, lines int
+		body          string
+	}{
+		"서버 안의 오류 하나":  {500, 1, broken},
+		"서버 안의 오류 셋":   {500, 3, broken},
+		"앞단이 막는 줄 하나":  {403, 1, "<html>"},
+		"앞단이 막는 줄 셋":   {403, 3, "<html>"},
+		"알아볼 수 없는 답 셋": {200, 3, "<html>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			c := cleanerOf(s)
+			useless := c.said("치울 기억")
+			c.read()
+			for n := range x.lines {
+				s.queue(saving(fmt.Sprint("막히는 사실 ", n), ""))
+			}
+			s.only("막히는 사실", x.status, x.body)
+			s.drain()
+			s.goAway()
+			wantOutcomes(t, c.report(memory.LearnItem{Kind: memory.LearnRemove, MemoryID: useless}), memory.LearnUnsent)
+			s.later()
+			did := s.drain()
+			if m, _ := s.there(useless); m.State != memory.StateRemoved {
+				t.Errorf("정리가 나가지 않았다: %s, %+v", m.State, did)
+			}
+			if got := s.list(StateWaiting); len(got) != x.lines || s.away() {
+				t.Errorf("남은 줄 %d, 끊김 %v", len(got), s.away())
+			}
+		})
+	}
+}
+
+func TestLearn_용량이_차_기다리는_고침과_겹치는_정리는_그_뒤에_선다(t *testing.T) {
+	s := newSending(t)
+	c := cleanerOf(s)
+	id := c.said("고칠 기억")
+	c.read()
+	s.goAway()
+	s.waits(rewriting(id, "사람의 글"))
+	wantOutcomes(t, c.report(memory.LearnItem{Kind: memory.LearnRemove, MemoryID: id}), memory.LearnUnsent)
+	s.only("사람의 글", 200, noRoom)
+	s.drain()
+	if m, _ := s.there(id); m.State != memory.StateCurrent || len(s.list(StateWaiting)) != 2 {
+		t.Fatalf("정리가 앞질렀다: %s, 남은 줄 %d", m.State, len(s.list(StateWaiting)))
+	}
+	s.ask(nil)
+	s.drain()
+	if left := s.list(); len(left) != 0 || len(s.got) < 2 {
+		t.Errorf("남은 줄 %+v", left)
 	}
 }
 

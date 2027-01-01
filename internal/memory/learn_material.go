@@ -674,6 +674,12 @@ func learnSavedThere(q querier, session string) ([]savedAt, error) {
 			if err != nil {
 				return nil, err
 			}
+			// 도구의 대체(memory_update)도 저장과 같은 종류의 줄이지만 저장한 것이 없다: 그 줄의 답은 대체된 옛 기억이다.
+			if replaced, err := supersededByTx(q, e, id); err != nil {
+				return nil, err
+			} else if replaced {
+				continue
+			}
 			ids = []string{id}
 		}
 		for _, id := range ids {
@@ -686,6 +692,22 @@ func learnSavedThere(q querier, session string) ([]savedAt, error) {
 		}
 	}
 	return out, nil
+}
+
+// supersededByTx says whether line e put memory id out of date.
+func supersededByTx(q querier, e LedgerEntry, id string) (bool, error) {
+	for _, was := range e.Before.Memories {
+		if was.ID != id {
+			continue
+		}
+		after, ok := e.Before.After[id]
+		if !ok {
+			after = was.Version + 1 // 바꾼 뒤의 버전을 적지 않은 옛 줄
+		}
+		left, ok, err := versionSnapshotTx(q, id, after)
+		return ok && left.State == StateSuperseded, err
+	}
+	return false, nil
 }
 
 // learnSavedBoth are the ids of the memories saved in a session, in this DB up to until and in space (nil: none), by the

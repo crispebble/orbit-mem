@@ -12,8 +12,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
-// 배우는 정리의 보고도 저장처럼 보낼 목록을 지난다. 다른 것은 셋이다: 도구의 줄이 모두 간 뒤에 나가고(pickOf), 이 컴퓨터에서 미리
-// 돌려 보지 않으며(ahead.go), 한 줄에 항목이 여럿이라 더 오래 기다린다. 줄 하나가 서버의 변경 하나다.
+// 배우는 정리의 보고도 저장처럼 보낼 목록을 지난다. 다른 것은 셋이다: 갈 수 있는 도구의 줄이 없을 때 나가고
+// (pickLearn), 이 컴퓨터에서 미리 돌려 보지 않으며(ahead.go), 한 줄에 항목이 여럿이라 더 오래 기다린다. 줄 하나가 서버의 변경 하나다.
 
 // How long a report of the cleanup waits for the server (tests shorten them): a line sent, and the call of the tool with what
 // must go before it. The call ends before the minute in which a host may give a tool up: a report the host gave up comes again

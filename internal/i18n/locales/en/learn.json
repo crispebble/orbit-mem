@@ -21,6 +21,7 @@
   "learn.reject.newer": "Not written over: there is a text newer than the conversation this item rests on",
   "learn.reject.keep_not_allowed": "Cannot be closed as it is: the text that lost was written later than the current one. Merge what is new in it into the current text, or leave the split open",
   "learn.reject.untrusted_split": "Not merged: the text that lost comes from a source that is not trusted, or who wrote it is not known. Close the split with keep if the current text is right, or leave it open",
+  "learn.reject.topic_taken": "The topic was not given: another memory that applies to the same place already has it. Give a narrower topic if the two say different things, or use merge if they say the same",
   "learn.reject.too_long": "The merged rule or decision is longer than 1,000 characters. Do not merge: add what is missing as a new memory and link it to this one",
   "learn.reject.no_room": "Not applied: there is no room left to store this item. The other items are not affected",
   "learn.reject.other_space": "One of the memories to merge or link is on the server and another on this computer, so they cannot be handled together. Leave them as they are",

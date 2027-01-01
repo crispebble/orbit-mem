@@ -1201,6 +1201,24 @@ func TestDrain_48시간_고장_뒤에_모두_적힌다(t *testing.T) {
 	_ = first
 }
 
+// 쓰기만 안에서 실패하는 서버(디스크에 쓰지 못한다)도 받기에는 답한다. 혼자 기다리는 줄이 그 탓을 지지 않는다.
+func TestDrain_쓰기만_고장_난_서버에서_혼자_기다리는_줄은_거절하지_않는다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("혼자 기다리는 사실", ""))
+	s.says(500, "Content-Type: application/json", broken)
+	for range 14 {
+		s.drain()
+		s.received()
+		s.now = s.now.Add(2 * time.Hour)
+	}
+	if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || len(s.notices()) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	s.ask(nil)
+	s.drain()
+	s.once("혼자 기다리는 사실")
+}
+
 func TestSend_늘_늦게_답하는_서버에도_뒤에서_보내면_다_나간다(t *testing.T) {
 	shortSend(t, 300*time.Millisecond, 10*time.Second)
 	s := newSending(t)
@@ -1590,4 +1608,85 @@ func TestSend_다른_원본의_답은_사본에_넣지_않는다(t *testing.T) {
 	if err := d.apply(&memory.Changes{Epoch: "e-1", Next: 3}); err == nil || exists(d.DB()) {
 		t.Errorf("빈 사본에 넣었다: %v", err)
 	}
+}
+
+// 보내는 사이에 목록을 적지 못하거나 다른 프로세스가 줄을 치워도, 오류라고 답한 쓰기는 서버에 적히지 않는다: 오류로 들은 쪽은 같은 것을 다시
+// 쓴다. break는 서버가 답하기 직전에 목록에 하는 일이다.
+func TestWrite_목록의_오류를_부른_쪽의_실패로_답하지_않는다(t *testing.T) {
+	aborts := func(when string) string {
+		return `CREATE TRIGGER broken BEFORE ` + when + ` BEGIN SELECT RAISE(ABORT, 'no'); END`
+	}
+	for name, x := range map[string]struct {
+		breaks string // 첫 요청에 하는 일
+		before bool   // 같은 기억을 고치는 앞줄이 기다린다
+		answer string // 비면 서버의 답 그대로다
+		unsent bool
+	}{
+		"앞줄을 다른 프로세스가 치웠다":  {breaks: `DELETE FROM writes WHERE seq=(SELECT min(seq) FROM writes WHERE state='waiting')`, before: true, answer: broken},
+		"앞줄의 결과를 적지 못했다":    {breaks: aborts(`UPDATE OF tries ON writes`), before: true, answer: broken, unsent: true},
+		"제 답을 받고 적지 못했다":    {breaks: aborts(`UPDATE OF state ON writes`)},
+		"거절을 듣고 줄을 지우지 못했다": {breaks: aborts(`DELETE ON writes`), answer: noRoom, unsent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			was, err := s.write(saving("기억", "처음"))
+			must(t, err)
+			if x.before {
+				s.queue(rewriting(was.Memory.ID, "앞의 글"))
+			}
+			exec := func(stmt string) {
+				w, err := s.d.OpenWaiting()
+				must(t, err)
+				_, err = w.db.Exec(stmt)
+				must(t, errors.Join(err, w.Close()))
+			}
+			var once sync.Once
+			s.ask(func(w http.ResponseWriter, _ *http.Request, _ cloudapi.WriteIn, serve func(http.ResponseWriter)) bool {
+				first := false
+				once.Do(func() { first = true; exec(x.breaks) })
+				if !first || x.answer == "" {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if x.answer == broken {
+					w.WriteHeader(500)
+				}
+				_, _ = io.WriteString(w, x.answer)
+				return true
+			})
+			out, err := s.write(rewriting(was.Memory.ID, "내 글"))
+			if err != nil || (out.Unsent != "") != x.unsent {
+				t.Fatalf("%q %v", out.Unsent, err)
+			}
+			exec(`DROP TRIGGER IF EXISTS broken`)
+			s.ask(nil)
+			s.later()
+			s.drain()
+			must(t, s.sync())
+			if m := s.serverMemory(was.Memory.ID); m.Body != "내 글" || len(s.list()) != 0 {
+				t.Errorf("%q, 남은 줄 %+v", m.Body, s.list())
+			}
+		})
+	}
+}
+
+// 다른 프로세스가 대신 보낸 쓰기의 답을 얻고, 읽어 갔다고 적지 못한 것이다.
+func TestWrite_다른_프로세스가_받아_둔_답은_목록에_적지_못해도_그대로_준다(t *testing.T) {
+	s := newSending(t)
+	x := s.sender()
+	x.pause = func(at stop) {
+		if at == stopAdded {
+			s.drain()
+			w, err := s.d.OpenWaiting()
+			must(t, err)
+			_, err = w.db.Exec(`CREATE TRIGGER broken BEFORE UPDATE ON writes BEGIN SELECT RAISE(ABORT, 'no'); END;
+				CREATE TRIGGER broken2 BEFORE DELETE ON writes BEGIN SELECT RAISE(ABORT, 'no'); END`)
+			must(t, errors.Join(err, w.Close()))
+		}
+	}
+	raw, err := x.write(s.a, saving("내 사실", ""))
+	if err != nil || !strings.Contains(string(raw), "내 사실") || strings.Contains(string(raw), `"unsent"`) {
+		t.Errorf("%s %v", raw, err)
+	}
+	s.once("내 사실")
 }

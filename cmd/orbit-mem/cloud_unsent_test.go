@@ -246,6 +246,119 @@ func TestCloudStatus_쓰기의_길이_없으면_서버를_올렸는지_보라고
 	}
 }
 
+// 받기는 되는데 쓰기의 길이 없으면 닿지 않는다는 말은 사실이 아니다.
+func TestCloudStatus_쓰기의_길이_없을_때는_닿지_않는다고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	c.noWrites(t)
+	tl, _ := ai(t)
+	mustWait(t, tl, cloudWork("갈 길이 없는 사실"))
+	out := runOK(t, "", "cloud", "status")
+	if st := statusOf(t); !st.Away || !st.NoWrites {
+		t.Fatalf("%+v", st)
+	}
+	if !strings.Contains(out, "does not take saves") || strings.Contains(out, "cannot be reached") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestCloudStatus_사본의_수에_보내지_못한_것을_섞지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	c.save(t, "서버의 사실")
+	runOK(t, "", "cloud", "sync")
+	tl, _ := ai(t)
+	c.http.Close()
+	mustWait(t, tl, cloudWork("보내지 못한 사실"))
+	if st := statusOf(t); st.Memories != 1 || st.Waiting != 1 {
+		t.Errorf("%+v", st)
+	}
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "1 current memories in the copy") {
+		t.Errorf("%s", out)
+	}
+}
+
+// 받기는 됐는데 저장이 남았으면, 남은 까닭을 한 줄로 말한다.
+func TestCloudSync_보내지_못한_것이_남으면_까닭을_말한다(t *testing.T) {
+	answers := func(status int, body string) func(*testing.T, *testCloud) { // 0이면 답하지 않고 끊는다
+		return func(t *testing.T, c *testCloud) {
+			c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) {
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			})
+		}
+	}
+	for name, x := range map[string]struct {
+		cause      func(t *testing.T, c *testCloud)
+		want, none string
+	}{
+		"읽기 전용":     {func(t *testing.T, c *testCloud) { c.setAccess(t, server.AccessRead) }, "Access: read only", "Why it was not sent"},
+		"쓰기의 길이 없다": {func(t *testing.T, c *testCloud) { c.noWrites(t) }, "does not take saves", "cannot be reached"},
+		"서버 안의 오류":  {answers(500, `{"code":"internal"}`), "Why it was not sent yet: The server had an error", "cannot be reached"},
+		"용량이 없다":    {answers(200, `{"retry":true,"why":"no room left","error":{"code":"tool","error":"no room left"}}`), "Why it was not sent yet: no room left", "cannot be reached"},
+		"답 앞에서 끊겼다": {answers(0, ""), "the connection ended before an answer came", "EOF"},
+		"남은 것이 없다":  {func(*testing.T, *testCloud) {}, "Sent 1", "Why it was not sent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := connectedHome(t)
+			runOK(t, "", "cloud", "add")
+			runOK(t, "", "cloud", "sync")
+			tl, _ := ai(t)
+			c.lose = 1
+			mustWait(t, tl, cloudWork("보낼 사실"))
+			x.cause(t, c)
+			if out := runOK(t, "", "cloud", "sync"); strings.Count(out, x.want) != 1 || strings.Contains(out, x.none) {
+				t.Errorf("%s", out)
+			}
+		})
+	}
+}
+
+func TestCloudWaiting_기다리는_줄에는_받지_않은_까닭이라고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	tl, _ := ai(t)
+	c.lose = 1
+	mustWait(t, tl, cloudWork("답을 잃은 사실"))
+	raw := listLines(t)[0].Why
+	number := strconv.FormatInt(listLines(t)[0].Seq, 10)
+	out := runOK(t, "", "cloud", "waiting", number)
+	if !strings.Contains(out, "Why it was not sent yet: ") || !strings.Contains(out, "the connection ended before an answer came") ||
+		strings.Contains(out, "not taken: ") || strings.Contains(out, "EOF") || !strings.Contains(raw, "EOF") {
+		t.Errorf("%q\n%s", raw, out)
+	}
+	var one cloud.Unsent
+	if err := json.Unmarshal([]byte(runOK(t, "", "cloud", "waiting", number, "--json")), &one); err != nil || one.Why != raw {
+		t.Errorf("JSON의 까닭 %q, 줄의 까닭 %q %v", one.Why, raw, err)
+	}
+	refused(t, "자리가 없습니다")
+	if out := runOK(t, "", "cloud", "waiting", number); !strings.Contains(out, "Why it was not taken: 자리가 없습니다") || strings.Contains(out, "not sent yet") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestPlainWhy_날것의_까닭만_쉬운_말로_바꾼다(t *testing.T) {
+	const cut, slow = "the connection ended before an answer came", "no answer came in time"
+	for why, want := range map[string]string{
+		"EOF":                             cut,
+		"Could not reach the server: EOF": "Could not reach the server: " + cut,
+		"Could not reach the server: read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer": "Could not reach the server: " + cut,
+		"Could not reach the server: context deadline exceeded":                                         "Could not reach the server: " + slow,
+		"Could not reach the server: 502 Bad Gateway":                                                   "Could not reach the server: 502 Bad Gateway",
+		"The server had an error. See its log":                                                          "The server had an error. See its log",
+	} {
+		if got := plainWhy(why); got != want {
+			t.Errorf("%q: %q, 바란 것 %q", why, got, want)
+		}
+	}
+}
+
 func TestCloudSync_보낸_수와_남은_수를_말한다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
@@ -350,6 +463,12 @@ func TestDoctor_보내지_못한_것을_말한다(t *testing.T) {
 	if rep.Cloud == nil || rep.Cloud.Refused != 1 || !strings.Contains(out, "cloud-refused") {
 		t.Errorf("%s", out)
 	}
+	old := outputIsTerminal
+	outputIsTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { outputIsTerminal = old })
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, "not on the server - ") {
+		t.Errorf("%s", out)
+	}
 }
 
 func TestBackup_보낼_목록도_본인만_읽게_복사한다(t *testing.T) {
@@ -382,12 +501,15 @@ func TestCloudPush_먼저_보내고_닿지_못하면_거절한다(t *testing.T) 
 }
 
 // noWrites has the server answer as one of before writes could be sent to it.
-func (c *testCloud) noWrites(t *testing.T) {
+func (c *testCloud) noWrites(t *testing.T) { c.writesGet(t, http.NotFound) }
+
+// writesGet has the writes of the tools answered by answer, and everything else by the server.
+func (c *testCloud) writesGet(t *testing.T, answer http.HandlerFunc) {
 	t.Helper()
 	serve := c.http.Config.Handler
 	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == cloudapi.PathWrite {
-			http.NotFound(w, r)
+			answer(w, r)
 			return
 		}
 		serve.ServeHTTP(w, r)
@@ -411,7 +533,7 @@ func TestCloudNote_보낸_뒤에_못_한_일은_종류마다_한_줄로_한_번_
 	w.Close()
 	note, told := cloudNote()
 	told(note)
-	for _, want := range []string{"could not be put into the core 「남겨 둔 기억」", "put away 「남겨 둔 기억」", "confirmed again elsewhere and is kept 「남겨 둔 기억」"} {
+	for _, want := range []string{"could not be put into the core 「남겨 둔 기억」", "changed or undone in one place and put away in another", "just say so 「남겨 둔 기억」", "confirmed again elsewhere and is kept 「남겨 둔 기억」"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("%q 없음: %q", want, note)
 		}

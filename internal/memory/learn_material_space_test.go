@@ -421,6 +421,29 @@ func (x *learnSpace) saveThere(session, title, body string, supersedes ...string
 	return m.ID
 }
 
+// 도구의 대체도 대체하는 저장과 같은 종류의 줄이다. 그 세션이 저장한 것은 대체된 옛 기억도, 남이 저장해 둔 새 기억도 아니다.
+func TestLearnSaved_도구로_대체한_옛_기억은_없다(t *testing.T) {
+	x := newLearnSpace(t)
+	session := recentSessions(t, x.s, "talk", LearnMinSessions)[0]
+	var old []string
+	for _, title := range []string{"하나", "둘", "셋"} {
+		old = append(old, x.saveThere("other-1", "낡은 절차 "+title, "낡은 본문"))
+	}
+	neu := x.saveThere("other-2", "남이 저장한 절차", "새 본문")
+	x.c.t = x.c.t.Add(time.Minute)
+	by := Who{Session: session, Host: learnHost, Actor: ActorAI}
+	_, err := x.far.SupersedeAs(old[0], neu, "새 절차로 바꿈", by)
+	must(t, err)
+	quoted := by
+	quoted.UserQuote = "새 절차로 하자" // 사용자의 말은 옛 기억의 출처로 붙는다
+	_, err = x.far.SupersedeAs(old[1], neu, "", quoted)
+	must(t, err)
+	made := x.saveThere(session, "저장하며 대체한 절차", "본문", old[2])
+	if got := x.savedOf(session); !slices.Equal(got, []string{made}) {
+		t.Errorf("저장한 기억 %v, 바랐던 것 %s, 대체된 것 %v, 남의 것 %s", got, made, old, neu)
+	}
+}
+
 // lateThere는 made에 쓴 늦은 저장이다. made는 서버의 시계다.
 func (x *learnSpace) lateThere(session, title string, made time.Time) (id string) {
 	x.t.Helper()
@@ -451,17 +474,26 @@ func (x *learnSpace) savedOf(session string) []string {
 
 // 읽지 못한 표시가 있어도 다른 표시는 싣고, 무엇이 끝났는지 모르니 앞당기기는 지우지 않는다.
 func TestLearnSplits_읽지_못한_표시가_있으면_나머지는_싣고_앞당기기를_지우지_않는다(t *testing.T) {
-	x := newLearnSpace(t)
-	marks := manySplits(t, x.far, 2)
-	// 새것부터 읽으니 나중에 만든 것을 못 읽게 한다.
-	_, err := x.far.db.Exec(`UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`, marks[1])
-	must(t, err)
-	if !x.early(marks...) {
-		t.Error("읽을 수 있는 표시를 앞당기지 않는다")
-	}
-	_, m, settled := x.material(func(o *LearnOptions) { o.Early = marks })
-	if !slices.Equal(splitIDs(m), marks[:1]) || len(settled) != 0 {
-		t.Errorf("실은 것 %v, 뺀 것 %v", splitIDs(m), settled)
+	for name, breaks := range map[string]string{
+		"기억의 이력":   `UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`,
+		"표시의 note": `UPDATE audit_flags SET note='{' WHERE id=?`,
+		"표시의 때":    `UPDATE audit_flags SET at='x' WHERE id=?`,
+		"원장의 줄":    `UPDATE ledger SET at='x' WHERE targets LIKE (SELECT '%'||memory_id||'%' FROM audit_flags WHERE id=?)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newLearnSpace(t)
+			marks := manySplits(t, x.far, 3)
+			// 새것부터 읽으니 가운데 것을 못 읽게 한다.
+			_, err := x.far.db.Exec(breaks, marks[1])
+			must(t, err)
+			if !x.early(marks...) || x.early(marks[1]) {
+				t.Error("읽을 수 있는 표시만 앞당겨야 한다")
+			}
+			_, m, settled := x.material(func(o *LearnOptions) { o.Early = marks })
+			if got := splitIDs(m); len(got) != 2 || !slices.Contains(got, marks[0]) || !slices.Contains(got, marks[2]) || len(settled) != 0 {
+				t.Errorf("실은 것 %v, 뺀 것 %v, 만든 것 %v", got, settled, marks)
+			}
+		})
 	}
 }
 

@@ -220,8 +220,15 @@ func TestOffline_두_곳의_되돌리기와_함께_온_저장이_실패하지_�
 	<-done
 }
 
-// 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다. 뒤의 고침은 쓴 사람이 본 대로 적용된다.
-func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤에_거절한다(t *testing.T) {
+// 겹치는 줄만 있는 목록에서도 늘 실패하는 줄 하나가 뒤를 영영 막지 않는다: 그사이 서버가 다른 저장을 받았으면 하루 뒤에 거절하고, 뒤의
+// 고침은 쓴 사람이 본 대로 적용된다. 받은 저장이 없으면 쓰기가 통째로 고장 난 것일 수 있어 기다린다.
+func TestOffline_겹치는_줄만_있으면_서버가_다른_저장을_받은_하루_뒤에만_거절한다(t *testing.T) {
+	for name, others := range map[string]bool{"다른 저장이 나간다": true, "나가는 저장이 없다": false} {
+		t.Run(name, func(t *testing.T) { failsBehind(t, others) })
+	}
+}
+
+func failsBehind(t *testing.T, others bool) {
 	s := computers(t, 0)[0]
 	was, err := s.write(saving("기억", ""))
 	must(t, err)
@@ -230,8 +237,11 @@ func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤�
 	s.waits(rewriting(was.Memory.ID, "뒤의 글"))
 	s.on()
 	s.only("늘 실패하는 글", 500, broken)
-	for range 14 {
-		_, err := s.d.Drain(t.Context(), time.Second) // 받기는 된다: 서버가 통째로 고장 난 것이 아니다
+	for hour := range 14 {
+		if others {
+			s.queue(saving(fmt.Sprint("다른 저장 ", hour), ""))
+		}
+		_, err := s.d.Drain(t.Context(), time.Second)
 		must(t, err)
 		must(t, s.sync())
 		if len(s.list(StateRefused)) > 0 {
@@ -246,10 +256,16 @@ func TestOffline_겹치는_줄만_있어도_늘_실패하는_줄은_하루_뒤�
 		must(t, errors.Join(w.setTime(metaReached), w.Close()))
 		*s.skew += 2 * time.Hour
 	}
+	if !others {
+		if got := s.list(StateWaiting); len(got) != 2 {
+			t.Fatalf("받은 저장이 없는데 거절했다: %+v", s.list())
+		}
+		s.ask(nil)
+	}
 	_, err = s.d.Drain(t.Context(), time.Second)
 	must(t, err)
 	must(t, s.sync())
-	if got := s.list(); len(got) != 1 || got[0].State != StateRefused || got[0].Why != ErrLineFails.Error() {
+	if got := s.list(); !others && len(got) != 0 || others && (len(got) != 1 || got[0].State != StateRefused || got[0].Why != ErrLineFails.Error()) {
 		t.Errorf("%+v", got)
 	}
 	if m := s.serverMemory(was.Memory.ID); m.Body != "뒤의 글" {

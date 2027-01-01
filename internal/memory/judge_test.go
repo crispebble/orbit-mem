@@ -366,6 +366,7 @@ func TestJudge_확인은_확인한_글이_지금_글일_때만_센다(t *testing
 		{"남만 확인", judged(due(20000)), judgeBase(), 20000, false},
 		{"밀린 글을 고치며 한 확인은 세지 않는다", judged(text("남의 글")), judged(text("내 글"), due(20000)), 10000, false},
 		{"이긴 글을 고치며 한 확인은 센다", judgeBase(), judged(text("내 글"), due(20000)), 20000, false},
+		{"내 글이 이기면 남이 옛 글을 더 늦게 확인한 것은 세지 않는다", judged(due(30000)), judged(text("내 글"), due(20000)), 20000, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

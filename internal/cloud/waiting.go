@@ -368,30 +368,36 @@ func (w *WaitingList) List(device string, states ...string) ([]Queued, error) {
 //
 // A line of a tool goes after every earlier waiting one it shares an id with. Of those free to go, the one tried longest
 // ago is first, and those never tried before it, in their order: a line that keeps failing is not in the way of the rest.
-// The lines of the cleanup go, in their order, once no line of a tool waits.
+//
+// The lines of the cleanup go, in their order, when no line of a tool can. One that shares an id with a line of a tool that waits
+// stays behind it, and so does every one while a line of a tool was not run on this computer: what such a line deals with is not known.
 func (w *WaitingList) Next(device string, held []int64) (Queued, bool, error) {
-	return w.next(device, held, 0)
+	return w.next(device, held, 0, false)
 }
 
 // NextFor is Next of only the waiting line seq and the lines that must go before it: for one of the cleanup every line of a tool
 // and the earlier ones of the cleanup.
 func (w *WaitingList) NextFor(device string, seq int64, held []int64) (Queued, bool, error) {
-	return w.next(device, held, seq)
+	return w.next(device, held, seq, false)
 }
 
-func (w *WaitingList) next(device string, held []int64, only int64) (out Queued, ok bool, err error) {
+// next is Next, or with only NextFor that line. learnOnly gives lines of the cleanup alone, as if no line of a tool could go now.
+func (w *WaitingList) next(device string, held []int64, only int64, learnOnly bool) (out Queued, ok bool, err error) {
 	// 고른 뒤에 다른 프로세스가 그 줄을 끝내거나 거절하지 않게 한 트랜잭션에서 읽는다.
 	err = w.write(func(tx *sql.Tx) error {
 		tools, learn, err := waitingTx(tx, device)
 		if err != nil {
 			return err
 		}
-		if i := slices.Index(learn, only); i >= 0 {
+		if i := slices.IndexFunc(learn, func(t turnOf) bool { return t.seq == only }); i >= 0 {
 			learn = learn[:i+1]
 		} else if only != 0 {
 			tools, learn = beforeAnd(tools, only), nil
 		}
-		pick := pickOf(tools, learn, held)
+		pick := pickOf(tools, held)
+		if pick == 0 || learnOnly {
+			pick = pickLearn(tools, learn, held)
+		}
 		if pick == 0 {
 			return nil
 		}
@@ -408,6 +414,7 @@ func (w *WaitingList) next(device string, held []int64, only int64) (out Queued,
 type turnOf struct {
 	seq, tried int64
 	touches    []string
+	known      bool // it was run on this computer (Queued.Mine), so touches is all it deals with
 }
 
 // overlaps says whether the lines may not change places: they share an id.
@@ -415,10 +422,10 @@ func (t turnOf) overlaps(o turnOf) bool {
 	return slices.ContainsFunc(t.touches, func(id string) bool { return slices.Contains(o.touches, id) })
 }
 
-// waitingTx are the waiting lines of the connection device in the order they were written: those of a tool, and the numbers
-// of those of the cleanup. 글은 읽지 않는다: 기다리는 글이 50MB까지 된다.
-func waitingTx(tx *sql.Tx, device string) (tools []turnOf, learn []int64, err error) {
-	rows, err := tx.Query(`SELECT seq, kind, touches, ifnull(tried_at,0) FROM writes WHERE device=? AND state=? ORDER BY seq`, device, StateWaiting)
+// waitingTx are the waiting lines of the connection device in the order they were written: those of a tool, and those of the
+// cleanup. 글은 읽지 않는다: 기다리는 글이 50MB까지 된다.
+func waitingTx(tx *sql.Tx, device string) (tools, learn []turnOf, err error) {
+	rows, err := tx.Query(`SELECT seq, kind, touches, ifnull(tried_at,0), mine IS NOT NULL FROM writes WHERE device=? AND state=? ORDER BY seq`, device, StateWaiting)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -427,11 +434,11 @@ func waitingTx(tx *sql.Tx, device string) (tools []turnOf, learn []int64, err er
 		var t turnOf
 		var kind string
 		var col sql.NullString
-		if err := errors.Join(rows.Scan(&t.seq, &kind, &col, &t.tried), parse(col, &t.touches)); err != nil {
+		if err := errors.Join(rows.Scan(&t.seq, &kind, &col, &t.tried, &t.known), parse(col, &t.touches)); err != nil {
 			return nil, nil, err
 		}
 		if kind == KindLearn {
-			learn = append(learn, t.seq)
+			learn = append(learn, t)
 			continue
 		}
 		tools = append(tools, t)
@@ -450,8 +457,8 @@ func beforeAnd(tools []turnOf, seq int64) (out []turnOf) {
 	return out
 }
 
-// pickOf is the number of the line Next gives, 0 when there is none.
-func pickOf(tools []turnOf, learn, held []int64) (seq int64) {
+// pickOf is the number of the line of a tool Next gives, 0 when there is none.
+func pickOf(tools []turnOf, held []int64) (seq int64) {
 	ahead, tried := map[string]bool{}, int64(0)
 	for _, t := range tools {
 		behind := slices.ContainsFunc(t.touches, func(id string) bool { return ahead[id] })
@@ -462,12 +469,18 @@ func pickOf(tools []turnOf, learn, held []int64) (seq int64) {
 			ahead[id] = true
 		}
 	}
-	if len(tools) > 0 {
-		return seq
+	return seq
+}
+
+// pickLearn is the number of the line of the cleanup that goes while tools wait, 0 when there is none.
+func pickLearn(tools, learn []turnOf, held []int64) int64 {
+	if slices.ContainsFunc(tools, func(t turnOf) bool { return !t.known }) {
+		return 0
 	}
+
 	for _, l := range learn {
-		if !slices.Contains(held, l) {
-			return l
+		if !slices.Contains(held, l.seq) && !slices.ContainsFunc(tools, l.overlaps) {
+			return l.seq
 		}
 	}
 	return 0

@@ -76,8 +76,9 @@ const (
 	CodeRefused      = "refused"   // 규칙에 어긋난 일: 까닭은 Message
 	CodeFull         = "full"      // 계정의 용량이나 서버의 디스크가 모자란다: 까닭은 Message. 앞의 일부는 들어갔을 수 있다(ImportIn)
 	CodeInternal     = "internal"
-	// CodeNotReady comes with 503 from a server that nobody has set up, that closed before anybody did, or that cannot tell. It
-	// says nothing of the token: do not connect again because of it.
+	// CodeNotReady comes with 503 from a server that nobody has set up, that closed before anybody did, or that cannot tell, and
+	// with 408 from one that the request did not reach whole. It says nothing of the token or the request: do not connect again
+	// because of it, and send the request again later.
 	CodeNotReady = "not-ready"
 )
 

@@ -55,6 +55,7 @@
   "server.err.bad_password_code": "비밀번호 링크가 틀렸거나 이미 쓰였거나 시간이 지났습니다. 새 링크를 받아 주세요",
   "server.err.bad_signup": "가입 방식은 open(바로 가입), request(가입 요청), closed(가입 받지 않음) 가운데 하나로 써 주세요",
   "server.err.bad_user_name": "계정 이름은 한 줄, 64자 이하로 써 주세요. 눈에 보이는 글자만 쓸 수 있고 공백은 하나씩만 됩니다. 전각 영문과 숫자는 쓸 수 없습니다",
+  "server.err.body_cut": "요청이 끝까지 오지 않았습니다. 연결이 느리거나 중간에 끊겼습니다. 잠시 뒤 다시 해 주세요",
   "server.err.busy": "지금 로그인이 몰려 있습니다. 잠시 뒤 다시 해 주세요",
   "server.err.disabled": "%s 계정은 멈춰 있습니다. user enable로 다시 켠 뒤 코드를 만드세요",
   "server.err.disk_low": "서버의 디스크에 빈자리가 모자라 저장하지 못했습니다. 서버 관리자에게 알려 주세요. 찾기와 읽기는 됩니다",

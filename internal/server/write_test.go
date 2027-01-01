@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bufio"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1177,5 +1181,61 @@ func TestWrite_기록에_글이_없다(t *testing.T) {
 	w.do("POST", cloudapi.PathWrite, c.token, "{"+marker, nil)
 	if s := w.log.String(); strings.Contains(s, "없어야") || strings.Contains(s, c.token) {
 		t.Errorf("기록:\n%s", s)
+	}
+}
+
+// 느린 회선의 큰 저장은 서버가 본문을 기다리는 시간을 넘길 수 있다. 틀린 요청이라고 답하면 컴퓨터가 그 저장을 버린다.
+func TestWrite_본문을_끝까지_받지_못한_요청은_틀린_요청이_아니라_다시_보낼_것이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	c := w.computer("하영")
+	slow := httptest.NewUnstartedServer(w.server)
+	slow.Config.ReadTimeout = 300 * time.Millisecond
+	slow.Start()
+	t.Cleanup(slow.Close)
+	post := func(send func(conn *net.TCPConn, head, body string)) (int, string) {
+		t.Helper()
+		conn, err := net.Dial("tcp", slow.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		body := lateBody(t, "memory_save", rule("큰 저장", "글", "주제"))
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		send(conn.(*net.TCPConn), fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n",
+			cloudapi.PathWrite, slow.Listener.Addr(), c.token, len(b)), string(b))
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var e cloudapi.Error
+		if err := json.NewDecoder(res.Body).Decode(&e); err != nil || e.Message == "" && e.Code != cloudapi.CodeBadRequest {
+			t.Errorf("%+v %v", e, err)
+		}
+		return res.StatusCode, e.Code
+	}
+	for name, x := range map[string]struct {
+		send   func(conn *net.TCPConn, head, body string)
+		status int
+		code   string
+	}{
+		"시간이 넘었다": {func(conn *net.TCPConn, head, body string) { fmt.Fprint(conn, head, body[:len(body)/2]) }, 408, cloudapi.CodeNotReady},
+		"중간에 끊겼다": {func(conn *net.TCPConn, head, body string) {
+			fmt.Fprint(conn, head, body[:len(body)/2])
+			_ = conn.CloseWrite()
+		}, 408, cloudapi.CodeNotReady},
+		"다 왔지만 꼴이 틀렸다": {func(conn *net.TCPConn, head, body string) {
+			fmt.Fprint(conn, head, body[:len(body)/2], strings.Repeat(" ", len(body)-len(body)/2))
+		}, 400, cloudapi.CodeBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if st, code := post(x.send); st != x.status || code != x.code {
+				t.Errorf("%d %s, 바랐던 것 %d %s", st, code, x.status, x.code)
+			}
+		})
 	}
 }
