@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -345,5 +347,16 @@ func TestForget_자리가_없어도_비운_뒤에_표시가_남지_않는다(t *
 	mustNoTrace(t, "지운 뒤", s.Path(), texts...)
 	if mark := s.Meta(metaErase); mark != "" {
 		t.Errorf("표시가 남았다: %q", mark)
+	}
+}
+
+// 다시 쓰다 죽은 프로세스의 사본은 비울 표시가 없어도 다음에 비울 때가 오면 없어진다.
+func TestEraseLeft_표시가_없어도_남은_임시_사본을_치운다(t *testing.T) {
+	s, _ := newTestStore(t)
+	left := filepath.Join(filepath.Dir(s.Path()), ".rewrite-1.tmp")
+	must(t, os.WriteFile(left, []byte("지운 글"), 0o600))
+	must(t, s.EraseLeft())
+	if _, err := os.Stat(left); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("임시 사본이 남았다: %v", err)
 	}
 }

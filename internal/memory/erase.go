@@ -3,6 +3,7 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -44,15 +45,20 @@ func markEraseTx(tx *sql.Tx) error {
 	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
 }
 
-// EraseLeft erases from the file what deleted memories left there, when an earlier try could not: nothing when there is none.
+// EraseLeft erases from the file what deleted memories left there, when an earlier try could not, and deletes the temp copies of
+// a try that died (sqlitedb.SweepRewrites): nothing when there is none.
 // An error, or a reader that is still there, leaves the rest to the next time. It may take as long as copying the file, and
 // waits for no lock.
 func (s *Store) EraseLeft() error { return s.erase(0) }
 
 func (s *Store) erase(wait time.Duration) error {
-	mark := s.Meta(metaErase)
-	if mark == "" || s.path == "" {
+	if s.path == "" {
 		return nil
+	}
+	swept := sqlitedb.SweepRewrites(filepath.Dir(s.path)) // 표시를 걷은 뒤에 남은 것도 있다
+	mark := s.Meta(metaErase)
+	if mark == "" {
+		return swept
 	}
 	if name, ok := strings.CutPrefix(mark, eraseRewrite); ok {
 		if err := rewriteFile(s.path, wait); err != nil {
