@@ -673,7 +673,8 @@ func resultOf(out cloudapi.WriteOut) json.RawMessage {
 }
 
 // Resender sends the list again every resendEvery for a process that lives long, in one goroutine that is there only while
-// anything is left to send or to receive.
+// anything is left to send or to receive. It also makes the file seen ahead (ahead.go) that a write could not wait for, so
+// that the write is soon found.
 type Resender struct {
 	d      Dir
 	ctx    context.Context
@@ -681,6 +682,7 @@ type Resender struct {
 
 	mu      sync.Mutex
 	running bool
+	woken   chan struct{} // 도는 중에 온 Wake
 	done    sync.WaitGroup
 }
 
@@ -693,16 +695,24 @@ func resendAfter() time.Duration { return resendEvery * 5 / 6 }
 
 // NewResender is a Resender of the folder d, asleep until Wake.
 func (d Dir) NewResender() *Resender {
-	r := &Resender{d: d}
+	r := &Resender{d: d, woken: make(chan struct{}, 1)}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	return r
 }
 
-// Wake has the list sent in the background when something is left in it. It does not wait.
+// Wake has the list seen ahead and sent in the background when something is left in it. It does not wait. What was tried a
+// while ago is not sent any sooner for it.
 func (r *Resender) Wake() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.running || r.ctx.Err() != nil {
+	if r.ctx.Err() != nil {
+		return
+	}
+	if r.running {
+		select {
+		case r.woken <- struct{}{}:
+		default:
+		}
 		return
 	}
 	r.running = true
@@ -723,6 +733,7 @@ func (r *Resender) run() {
 		if !r.left() {
 			return
 		}
+		r.see()
 		if r.d.ToSend(time.Now()) {
 			_, _ = r.d.Drain(r.ctx, 0)
 		}
@@ -734,11 +745,24 @@ func (r *Resender) run() {
 		if !r.left() {
 			return
 		}
-		select {
-		case <-r.ctx.Done():
-		case <-time.After(resendEvery):
+		for next := time.After(resendEvery); next != nil; {
+			select {
+			case <-r.ctx.Done():
+				next = nil
+			case <-next:
+				next = nil
+			case <-r.woken:
+				r.see()
+			}
 		}
 	}
+}
+
+// see makes the file seen ahead when it is not as the list is.
+func (r *Resender) see() {
+	ctx, cancel := context.WithTimeout(r.ctx, lineWait)
+	defer cancel()
+	_ = newSender(r.d).refresh(ctx) // 만들지 못하면 다음 받기나 쓰기가 만든다
 }
 
 // left says whether the goroutine goes on, and if not, takes it off: a Wake from then on starts another.

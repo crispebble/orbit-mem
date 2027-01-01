@@ -500,3 +500,38 @@ func TestOffline_닿지_않을_때의_답도_가까운_기억을_알려_준다(t
 		t.Errorf("답이 %+v", out)
 	}
 }
+
+// 쌓인 줄이 많아 도구가 기다리는 안에 미리 본 파일을 만들지 못했어도, 떠 있는 프로세스가 뒤에서 이어 만든다: 서버에 닿지 않아도,
+// 다시 보낼 때가 아니어도 찾기에 나온다.
+func TestOffline_기다리는_안에_못_만든_파일을_떠_있는_프로세스가_뒤에서_만든다(t *testing.T) {
+	shortAhead(t)
+	s := newSending(t)
+	s.off()
+	s.waits(saving("끊긴 것을 알게 한 사실", ""))
+	r := s.d.NewResender()
+	defer r.Close()
+	sees := func(title string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if got, _ := currentTexts(t, s.d.OpenView); got[title] {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("나오지 않는다: %v", got)
+			}
+		}
+	}
+	for _, title := range []string{"자던 프로세스가 볼 사실", "깨어 있는 프로세스가 볼 사실"} {
+		undo := s.holdAhead()
+		s.waits(saving(title, ""))
+		undo()
+		if got, _ := currentTexts(t, s.d.OpenView); got[title] {
+			t.Fatal("파일을 만들지 못한 채 답한 것이 아니다")
+		}
+		asked := len(s.got)
+		r.Wake()
+		sees(title)
+		if n := len(s.got) - asked; n != 0 {
+			t.Errorf("방금 시도한 것을 %d번 더 보냈다", n)
+		}
+	}
+}
