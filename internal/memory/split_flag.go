@@ -570,8 +570,13 @@ func leftTextTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
 // closeUndoneSplitsTx closes, once the undo of lines is written, the marks it settles: those whose losing text one of them wrote,
 // whichever line has them, and those the lines left (NoteSplits) whose losing text is a current value again. Left open, one of
 // the first would have a later merge bring back what was undone. One of the second whose text did not come back stays open:
-// nothing else tells of that text.
+// nothing else tells of that text. What the lines did to marks themselves goes back first (turnSplitsTx).
 func closeUndoneSplitsTx(tx *sql.Tx, lines []LedgerEntry, now int64) error {
+	for _, e := range lines {
+		if err := turnSplitsTx(tx, e, now); err != nil {
+			return err
+		}
+	}
 	marks, err := openSplitsTx(tx, "")
 	if err != nil {
 		return err
@@ -653,33 +658,33 @@ func (s *Store) closeSeenSplitsTx(tx *sql.Tx, id, how string) error {
 
 // continueSplitsTx closes the marks whose losing text, in the history of one of holders, is the text seen the writer went on
 // from: what it wrote stands for that text now. It gives the common text of the first of them, for the mark that takes its
-// place; nil when there is none.
-func (s *Store) continueSplitsTx(tx *sql.Tx, holders []string, seen Content) (*splitNote, error) {
+// place, nil when there is none, and the ids of those closed.
+func (s *Store) continueSplitsTx(tx *sql.Tx, holders []string, seen Content) (from *splitNote, closed []string, err error) {
 	marks, err := openSplitsTx(tx, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var from *splitNote
 	for _, m := range slices.Backward(marks) {
 		if !slices.Contains(holders, m.holder()) {
 			continue
 		}
 		lost, err := otherTextTx(tx, m.holder(), m.Lost)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// 다시 저장해 진 글은 모두가 본 공통 글일 수 있다. 그 글이 말해지기 전에 쓴 것은 그것을 이어 쓴 것이 아니다.
 		if !SameText(Content{Title: lost.Title, Body: lost.Body}, seen) || lost.At > s.nowMs() {
 			continue
 		}
 		if err := closeSplitTx(tx, m.ID, splitContinued, s.recordedAt(s.nowMs())); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		closed = append(closed, m.ID)
 		if from == nil {
 			from = &splitNote{Base: m.Base, BaseOf: m.BaseOf}
 		}
 	}
-	return from, nil
+	return from, closed, nil
 }
 
 // commonTextTx finds, in the history of the first of ids that has it, the text both sides started from: the version whose text

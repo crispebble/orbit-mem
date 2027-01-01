@@ -1231,6 +1231,9 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	if rep.TopicMade != "" {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.topic_made", rep.TopicMade))
 	}
+	for _, old := range rep.TopicReplaced {
+		out.Warnings = append(out.Warnings, i18n.T("memory.save.topic_replaced", old.Topic, old.Title, old.ID))
+	}
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}

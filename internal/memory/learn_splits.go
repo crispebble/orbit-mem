@@ -44,6 +44,13 @@ func mergeSides(q querier, mark splitMark, before Memory) (lost, base OtherText,
 	return lost, base, "", nil
 }
 
+// lostIsLater says whether the losing text of mark is the later one, for a current text written at `at`: then a merge follows it,
+// and the mark is not closed without one. In one memory the later text is the current one, whatever its version says: saying a
+// text again makes no version.
+func lostIsLater(mark splitMark, lost OtherText, at int64) bool {
+	return mark.OtherID != "" && lost.At > at
+}
+
 // believedText says whether t is known to be written from a source to be believed.
 func believedText(t OtherText) bool { return t.Trust != "" && !Untrusted(t.Trust) }
 
@@ -180,7 +187,15 @@ func mergeableTx(tx querier, m splitMark) (c splitCandidate, ok bool, err error)
 	if err != nil || undone {
 		return c, false, err
 	}
-	return splitCandidate{LearnSplit{Split: m.ID, MemoryID: before.ID, Base: base, Lost: lost}, m.At}, true, nil
+	c = splitCandidate{LearnSplit{Split: m.ID, MemoryID: before.ID, Base: base, Lost: lost}, m.At}
+	if m.OtherID != "" {
+		now, err := bundleTimesTx(tx, before)
+		if err != nil {
+			return c, false, err
+		}
+		c.LostLater = lostIsLater(m, lost, now.TextAt)
+	}
+	return c, true, nil
 }
 
 // addSplits puts the candidates at the head of the page, as many as it has room for and learnSplitLimit at most, and gives

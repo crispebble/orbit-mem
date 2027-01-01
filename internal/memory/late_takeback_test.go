@@ -653,8 +653,8 @@ func TestLate_되돌리기의_되돌리기는_그새_이긴_남의_글을_덮지
 	bodyIs(oldID, "7070")(t, s)
 }
 
-// 첫 되돌리기가 도착하면서 이미 졌으면 그것이 남긴 표시의 글은 다른 줄의 것이다. 남의 글은 남고, 그 글을 알리는 하나뿐인 표시도 남는다.
-func TestLate_진_되돌리기가_남긴_표시는_그_되돌리기를_되돌려도_남는다(t *testing.T) {
+// 첫 되돌리기가 도착하면서 이미 졌어도 남의 글은 남는다. 그것이 남긴 표시의 글은 쓴 쪽이 세우려다 도로 거둔 글이라 함께 닫힌다.
+func TestLate_진_되돌리기가_남긴_표시는_그_되돌리기를_되돌리면_닫힌다(t *testing.T) {
 	s, c := newTestStore(t)
 	seedMemory(t, s, oldID, fact("포트", "8080", ""))
 	c.t = c.t.Add(time.Minute)
@@ -664,11 +664,14 @@ func TestLate_진_되돌리기가_남긴_표시는_그_되돌리기를_되돌려
 	again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
 	theirs := w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "7070"))
 	c.t = c.t.Add(24 * time.Hour)
-	for _, op := range []*offlineWrite{theirs, undo, again} {
-		w.mustSend(op)
-	}
-	bodyIs(oldID, "7070")(t, s)
+	w.mustSend(theirs)
+	w.mustSend(undo)
 	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
+		t.Fatalf("진 되돌리기 뒤 표시 %q", got)
+	}
+	w.mustSend(again)
+	bodyIs(oldID, "7070")(t, s)
+	if got := lostTexts(t, s); len(got) != 0 {
 		t.Errorf("표시 %q", got)
 	}
 }

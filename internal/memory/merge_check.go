@@ -13,7 +13,7 @@ import (
 )
 
 // 합친 글의 기계 확인. 합치기는 밀린 글이 새로 쓴 것을 지금 글에 더하는 일이라, 지금 글의 값이 빠지거나 밀린 글의 새 값이 아닌
-// 것이 들어오면 잘못 합친 것이다. 뜻은 보지 못한다: 「쓴다」가 「쓰지 않는다」로 바뀌거나 두 값의 자리가 뒤바뀐 것, 같은 수를 다른
+// 것이 들어오면 잘못 합친 것이다. 밀린 글이 더 나중에 쓴 것이면 두 글의 자리가 바뀐다(MergeFollows). 뜻은 보지 못한다: 「쓴다」가 「쓰지 않는다」로 바뀌거나 두 값의 자리가 뒤바뀐 것, 같은 수를 다른
 // 뜻으로 쓴 것은 지나간다. 그것은 이력과 되돌리기에 기댄다.
 
 // MergeKeeps checks a text that merges a losing text into the current one by the values in them, and gives nil or an error
@@ -29,12 +29,26 @@ func MergeKeeps(base, now, lost, merged string) error {
 	was, have, other, got := valuesIn(base), valuesIn(now), valuesIn(lost), valuesIn(merged)
 	missing := have.without(got.has)
 	added := got.without(func(v textValue) bool { return have.has(v) || other.has(v) && !was.has(v) })
+	return mergeFault(missing, i18n.T("learn.merge.missing", missing.String()), added, i18n.T("learn.merge.added", added.String()))
+}
+
+// MergeFollows is MergeKeeps for a losing text written later than the current one: where the two differ, later is what holds.
+// Every value of later must be in merged, and a value merged has beside those must be one of now. One of now may be gone.
+func MergeFollows(now, later, merged string) error {
+	have, other, got := valuesIn(later), valuesIn(now), valuesIn(merged)
+	missing := have.without(got.has)
+	added := got.without(func(v textValue) bool { return have.has(v) || other.has(v) })
+	return mergeFault(missing, i18n.T("learn.merge.missing_later", missing.String()), added, i18n.T("learn.merge.added_later", added.String()))
+}
+
+// mergeFault is the error that says lacks when values are missing and extra when some were added, nil when neither is so.
+func mergeFault(missing textValues, lacks string, added textValues, extra string) error {
 	var says []string
 	if len(missing) > 0 {
-		says = append(says, i18n.T("learn.merge.missing", missing.String()))
+		says = append(says, lacks)
 	}
 	if len(added) > 0 {
-		says = append(says, i18n.T("learn.merge.added", added.String()))
+		says = append(says, extra)
 	}
 	if len(says) == 0 {
 		return nil

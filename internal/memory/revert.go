@@ -70,6 +70,10 @@ const NotePinDropped = "pin_dropped"
 // and started its end date again from now; its value is the list of those memory ids.
 const NoteExpiryReset = "expiry_reset"
 
+// NoteSaidAgain is the notes key of a change that saved the text a memory had once more with a source that points at nothing, so
+// that no source of the memory tells of it: the ids of such memories. Who made the change said that text too.
+const NoteSaidAgain = "said_again"
+
 // NoteReviewMoved is the notes key of a change that moved the review date of a memory with a short period without
 // writing a version of it (a save of its title and body once more): undoing the change moves the date back.
 const NoteReviewMoved = "review_moved"
@@ -127,6 +131,7 @@ type changeSet struct {
 	displaced   []string // 되살린 기억에 주제 자리를 내준, 그 줄과 무관한 기억(되돌리기·복원 결과에 실음)
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
 	moves       []reviewMove
+	said        []string // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -201,7 +206,7 @@ func (cs *changeSet) unmoved(m Memory) Memory {
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
-	moves                                                                                  int
+	moves, said                                                                            int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -247,6 +252,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.displaced = append(dst.displaced, cs.displaced...)
 	dst.expiryReset = append(dst.expiryReset, cs.expiryReset...)
 	dst.moves = append(dst.moves, cs.moves...)
+	dst.said = append(dst.said, cs.said...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -264,7 +270,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset), len(cs.moves)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -279,11 +285,12 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.sourcesGone, cs.links, cs.linksGone = cs.sourcesGone[:m.gone], cs.links[:m.links], cs.linksGone[:m.linksGone]
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
 	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
+	cs.said = cs.said[:m.said]
 }
 
 func (cs *changeSet) empty() bool {
 	return len(cs.order) == 0 && len(cs.created) == 0 && len(cs.sources) == 0 && len(cs.sourcesGone) == 0 &&
-		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0
+		len(cs.links) == 0 && len(cs.linksGone) == 0 && len(cs.moves) == 0 && len(cs.said) == 0
 }
 
 // sourceOwners are the memories the change attached a source to, or took one off.
@@ -323,6 +330,14 @@ func noteBeforeTx(tx *sql.Tx, id string) error {
 func noteCreatedTx(tx *sql.Tx, id string) {
 	if cs := changeOf(tx); cs != nil {
 		cs.created = append(cs.created, id)
+	}
+}
+
+// noteSaidTx keeps that the change of tx saved the text memory id has once more, with src: as a source of the memory tells of it
+// when src points at something, it does so for one that does not.
+func noteSaidTx(tx *sql.Tx, id string, src Source) {
+	if cs := changeOf(tx); cs != nil && !src.points() {
+		cs.said = append(cs.said, id)
 	}
 }
 
@@ -590,6 +605,13 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		}
 		c.Targets = slices.DeleteFunc(uniq(targets), func(id string) bool { _, err := getTx(tx, id); return err != nil })
 	}
+	if len(cs.said) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteSaidAgain] = uniq(cs.said)
+		c.Targets = uniq(append(c.Targets, cs.said...))
+	}
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
 			c.Notes = map[string]any{}
@@ -732,7 +754,13 @@ type RevertConflict struct {
 	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
 	// their own since: what it says is theirs too.
 	Confirmed bool `json:"confirmed,omitempty"`
+	// Rest are the other changes of the session to revert, newest first, that can be reverted one by one in this order while
+	// Memory stays. Only with Confirmed, and empty for the revert of one change.
+	Rest []string `json:"rest,omitempty"`
 }
+
+// restNamed is how many of RevertConflict.Rest its message names: once those are reverted, the next refusal names the others.
+const restNamed = 20
 
 func (c *RevertConflict) Error() string {
 	later := strings.Join(c.Later, ", ")
@@ -743,7 +771,12 @@ func (c *RevertConflict) Error() string {
 		later = "-"
 	}
 	if c.Confirmed {
-		return i18n.Errorf("memory.err.revert_confirmed", ErrMemoryChanged, c.Memory, c.Change, later).Error()
+		// 「다시 바뀌었습니다」(ErrMemoryChanged)를 앞에 붙이지 않는다: 근거만 늘었고 글은 그대로다.
+		msg := i18n.T("memory.err.revert_confirmed", c.Memory, c.Change, later)
+		if len(c.Rest) > 0 {
+			msg += i18n.T("memory.err.revert_confirmed_rest", strings.Join(c.Rest[:min(len(c.Rest), restNamed)], ", "))
+		}
+		return msg
 	}
 	return i18n.Errorf("memory.err.revert_conflict", ErrMemoryChanged, c.Change, c.Memory, c.Now, c.Target, later).Error()
 }
@@ -953,6 +986,11 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 		}
 		res.File = e.Before.File.Path
 	}
+	stood, err := s.stoodTx(tx, cs)
+	if err != nil {
+		return err
+	}
+	c.noteStood(stood)
 	id, err := s.finishChangeTx(tx, cs, c, who)
 	if err != nil {
 		return err
@@ -1314,6 +1352,14 @@ func revertsOfTx(tx *sql.Tx, id, undoing string) (int, error) {
 	err := tx.QueryRow(`WITH RECURSIVE chain(id) AS (VALUES(?) UNION SELECT l.reverted_by FROM ledger l JOIN chain c ON l.id=c.id WHERE l.reverted_by<>'')
 		SELECT COUNT(*)-1+SUM(id=?) FROM chain`, id, undoing).Scan(&n)
 	return n, err
+}
+
+// undoneBeforeTx says whether ledger line id was undone right before line until (is now, when that is empty).
+func undoneBeforeTx(q querier, id, until string) (bool, error) {
+	var n int
+	err := q.QueryRow(`WITH RECURSIVE chain(id) AS (VALUES(?) UNION SELECT l.reverted_by FROM ledger l JOIN chain c ON l.id=c.id WHERE l.reverted_by<>'')
+		SELECT COUNT(*)-1 FROM chain c JOIN ledger l ON l.id=c.id WHERE ?='' OR l.rowid < (SELECT rowid FROM ledger WHERE id=?)`, id, until, until).Scan(&n)
+	return n%2 == 1, err
 }
 
 // takeSourcesTx takes off the sources b attached (keeping each whole in cs, for the undo of this undo) and puts back those b
@@ -1882,8 +1928,8 @@ func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, own ow
 }
 
 // groundedSinceTx gives the lines after e, oldest first, whose sources memory id stood on right before line until (stands on
-// now, when that is empty), but for those of own. What it says is then not e's alone: undone, a text others said too would go,
-// or the text from before e would stand on a source that spoke of another.
+// now, when that is empty), or that saved its text again without one (NoteSaidAgain), but for those of own. What it says is then
+// not e's alone: undone, a text others said too would go, or the text from before e would stand on a source that spoke of another.
 func groundedSinceTx(tx *sql.Tx, e LedgerEntry, until, id string, own ownLine) ([]string, error) {
 	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND (?='' OR rowid < (SELECT rowid FROM ledger WHERE id=?)) AND targets LIKE ?`,
 		e.ID, until, until, `%"`+id+`"%`)
@@ -1912,6 +1958,23 @@ func groundedSinceTx(tx *sql.Tx, e LedgerEntry, until, id string, own ownLine) (
 		}
 	}
 	by := map[string]bool{}
+	for _, l := range lines {
+		if !slices.Contains(l.noteIDs(NoteSaidAgain), id) {
+			continue
+		}
+		if own != nil {
+			if is, err := own(l); err != nil {
+				return nil, err
+			} else if is {
+				continue
+			}
+		}
+		if undone, err := undoneBeforeTx(tx, l.ID, until); err != nil {
+			return nil, err
+		} else if !undone {
+			by[l.ID] = true
+		}
+	}
 	for src, line := range added {
 		if owners, err := sourceOwners(tx, []string{src}); err != nil {
 			return nil, err
@@ -2399,11 +2462,27 @@ func sessionRefusal(p undoPlan, f revertFacts) error {
 		}
 		for _, id := range writtenMemories(e) {
 			if f.Steps[e.ID][id] == stepRefuse {
-				return f.conflict(e, id, f.outside(p.read, e, id))
+				c := f.conflict(e, id, f.outside(p.read, e, id))
+				if c.Confirmed {
+					c.Rest = f.undoable(p.set)
+				}
+				return c
 			}
 		}
 	}
 	return nil
+}
+
+// undoable are the lines of set nothing refuses to undo, in its order.
+func (f revertFacts) undoable(set []LedgerEntry) []string {
+	var out []string
+	for _, e := range set {
+		refused := slices.ContainsFunc(writtenMemories(e), func(id string) bool { return f.Steps[e.ID][id] == stepRefuse })
+		if !refused && sessionLineRefusal(e, f) == nil {
+			out = append(out, e.ID)
+		}
+	}
+	return out
 }
 
 // VersionRestore is what a restore did.

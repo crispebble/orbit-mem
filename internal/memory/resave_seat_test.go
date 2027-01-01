@@ -247,3 +247,150 @@ func TestSave_다시_저장이_자리의_기억을_지목해도_한_번만_대�
 		t.Errorf("옛 기억의 버전 %d", got)
 	}
 }
+
+// 자리는 나중에 말한 쪽의 것이다. 다시 저장으로 자리를 얻은 기억은 그 저장의 때에 말한 것이라, 그보다 먼저 쓴 저장이 늦게 와도 지킨다.
+// 그 웹 글을 모르는 컴퓨터가 같은 글을 새로 저장한 것도 그 기억을 다시 저장한 것이다.
+func TestLate_다시_저장으로_얻은_자리는_도착_차례와_상관없이_나중_것이_갖는다(t *testing.T) {
+	for _, k := range []struct {
+		name         string
+		again, other time.Duration
+		body, want   string
+		blind        bool
+	}{
+		{"다시 저장이 나중", h11, h10, "7070", aID, false},
+		{"다시 저장이 나중, 새 본문", h11, h10, "7070으로 정했다", aID, false},
+		{"다시 저장이 나중, 모르고", h11, h10, "7070", aID, true},
+		{"새 값이 나중", h10, h11, "7070", cID, false},
+		{"새 값이 나중, 새 본문", h10, h11, "7070으로 정했다", cID, false},
+		{"새 값이 나중, 모르고", h10, h11, "7070", cID, true},
+	} {
+		for _, first := range []string{"다시 저장", "새 값"} {
+			t.Run(k.name+"/먼저 온 것="+first, func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+				w := goOffline(t, s, c, 2)
+				seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+				named := []string{aID}
+				if k.blind {
+					named = nil
+				} else {
+					w.pcs[0].receive()
+				}
+				w.pcs[1].receive()
+				again := w.pcs[0].writes(k.again, bID, named, saveBy(fact("웹의 포트", k.body, "포트")))
+				other := w.pcs[1].writes(k.other, cID, nil, saveBy(fact("새 포트", "9090", "포트")))
+				c.t = c.t.Add(24 * time.Hour)
+				if first == "새 값" {
+					again, other = other, again
+				}
+				w.mustSend(again)
+				w.mustSend(other)
+				if now := currentValues(t, s); len(now) != 1 || now[k.want].title == "" {
+					t.Errorf("현재값 %v, 바라는 것 %s", now, k.want)
+				}
+			})
+		}
+	}
+}
+
+// 처음부터 자리를 가진 기억은 다시 저장해도 그 자리에 온 때가 바뀌지 않는다. 만든 줄이 원장에 없는 기억(들여온 것)도 그렇다.
+func TestLate_자리를_가진_기억의_다시_저장은_자리에_온_때를_미루지_않는다(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		for _, first := range []string{"다시 저장", "새 값"} {
+			t.Run(fmt.Sprintf("들여온 것=%v/먼저 온 것=%s", imported, first), func(t *testing.T) {
+				s, c := newTestStore(t)
+				w := goOffline(t, s, c, 2)
+				seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+				if imported {
+					if _, err := s.db.Exec(`DELETE FROM ledger`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				w.pcs[0].receive() // 새 값을 쓸 컴퓨터는 이 기억을 모른다
+				said := fact("옛 포트", "8080", "포트")
+				said.Source.Ref = "다른 작업"
+				again := w.pcs[0].writes(h11, bID, []string{oldID}, saveBy(said))
+				other := w.pcs[1].writes(h10, cID, nil, saveBy(fact("새 포트", "9090", "포트")))
+				c.t = c.t.Add(24 * time.Hour)
+				if first == "새 값" {
+					again, other = other, again
+				}
+				w.mustSend(again)
+				w.mustSend(other)
+				if now := currentValues(t, s); len(now) != 1 || now[cID].title == "" {
+					t.Errorf("현재값 %v", now)
+				}
+			})
+		}
+	}
+}
+
+// 웹 글을 두 컴퓨터가 다시 저장했으면 자리에 온 때는 앞의 것이다. 늦게 온 것이 앞의 것이어도 그렇다.
+func TestLate_자리에_온_때는_먼저_한_다시_저장의_때다(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		s, c := newTestStore(t)
+		seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+		w := goOffline(t, s, c, 3)
+		ops := []*offlineWrite{
+			w.pcs[0].writes(h10, bID, []string{aID}, saveBy(fact("웹의 포트", "7070", "포트"))),
+			w.pcs[1].writes(h12, bID, []string{aID}, saveBy(fact("웹의 포트", "7070", "포트"))),
+		}
+		other := w.pcs[2].writes(h11, cID, nil, saveBy(fact("새 포트", "9090", "포트")))
+		c.t = c.t.Add(24 * time.Hour)
+		if late {
+			slices.Reverse(ops)
+		}
+		for _, op := range append(ops, other) {
+			w.mustSend(op)
+		}
+		if now := currentValues(t, s); len(now) != 1 || now[cID].title == "" {
+			t.Errorf("뒤집은 차례=%v: 현재값 %v", late, now)
+		}
+	}
+}
+
+// 저장이 말하지 않은 주제로 다른 기억을 대체했으면 그 주제와 대체한 기억을 말한다. 끊긴 컴퓨터의 답과 서버의 답이 같다.
+func TestSave_말하지_않은_주제로_대체한_기억을_말한다(t *testing.T) {
+	old := []TopicReplaced{{ID: oldID, Title: "옛 포트", Topic: "포트"}}
+	for name, k := range map[string]struct {
+		topic string
+		named []string
+		want  []TopicReplaced
+	}{
+		"주제가 빔":    {"", nil, old},
+		"주제가 다름":   {"서버", nil, old},
+		"주제가 같음":   {" 포트 ", nil, nil},
+		"이름을 대고 함": {"", []string{oldID}, nil},
+	} {
+		for _, other := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 남의 태그=%v", name, other), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, aID, webFact("웹의 포트", "7070", "포트"))
+				seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+				w := goOffline(t, s, c, 1)
+				in := fact("웹의 포트", "7070", k.topic)
+				in.Supersedes = k.named
+				var said [][]TopicReplaced
+				op := w.pcs[0].writes(h10, bID, []string{aID}, func(s *Store) error {
+					_, rep, err := s.SaveWith(in)
+					said = append(said, rep.TopicReplaced)
+					return err
+				})
+				c.t = c.t.Add(24 * time.Hour)
+				if other {
+					doing(t, s, tagEdit(aID, "남의 태그"))
+				}
+				w.mustSend(op)
+				stateIs(oldID, StateSuperseded, aID)(t, s)
+				for i, got := range said {
+					if !slices.Equal(got, k.want) {
+						t.Errorf("%d번째 답 %v, 바라는 것 %v", i, got, k.want)
+					}
+				}
+				if len(said) != 2 {
+					t.Errorf("답 %d개", len(said))
+				}
+			})
+		}
+	}
+}

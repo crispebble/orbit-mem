@@ -1,8 +1,11 @@
 package mcpserver
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/i18n"
 )
 
 // 같은 제목 경로가 버리는 다른 칸도 응답이 알린다(성공으로 답하고 반영하지 않는 길을 남기지 않는다).
@@ -54,6 +57,40 @@ func TestMemorySave_같은_제목_다른_본문은_새_판이_된다(t *testing.
 	for _, w := range append(second.Warnings, same.Warnings...) {
 		if strings.Contains(w, "memory_update") && strings.Contains(w, "본문") {
 			t.Errorf("본문 안내가 남았습니다: %v", w)
+		}
+	}
+}
+
+// 저장이 말하지 않은 주제로 다른 기억을 대체했으면, 그 주제와 대체한 기억, 바로잡는 길을 답이 말한다.
+func TestMemorySave_말하지_않은_주제로_대체하면_경고가_말한다(t *testing.T) {
+	for lang, want := range map[i18n.Lang][]string{
+		i18n.KO: {"전부터 주제 「포트」", "「옛 포트」"},
+		i18n.EN: {`already had the topic "포트"`, `"옛 포트"`},
+	} {
+		for _, topic := range []string{"", "서버", "포트"} {
+			was := i18n.Current()
+			i18n.Set(lang)
+			cs, _ := connect(t)
+			save := func(title, topic string, source map[string]any) SaveOut {
+				var out SaveOut
+				if res := call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": title, "body": title + "의 값", "topic": topic, "source": source}, &out); res.IsError {
+					t.Fatalf("save: %s", text(res))
+				}
+				return out
+			}
+			save("웹의 포트", "포트", map[string]any{"kind": "file", "ref": "https://example.com", "trust": "untrusted"})
+			old := save("옛 포트", "포트", map[string]any{"kind": "work", "ref": "작업"})
+			out := save("웹의 포트", topic, map[string]any{"kind": "work", "ref": "작업"})
+			i18n.Set(was)
+			if len(out.Superseded) != 1 || out.Superseded[0] != old.Memory.ID {
+				t.Fatalf("대체한 것 %v", out.Superseded)
+			}
+			said := slices.ContainsFunc(out.Warnings, func(w string) bool {
+				return !slices.ContainsFunc(append(want, old.Memory.ID, "memory_update", "memory_revert"), func(part string) bool { return !strings.Contains(w, part) })
+			})
+			if said != (topic != "포트") {
+				t.Errorf("%v 주제=%q: 경고 %q", lang, topic, out.Warnings)
+			}
 		}
 	}
 }

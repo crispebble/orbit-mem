@@ -91,7 +91,7 @@ const (
 	LearnRejectStale          = "stale"            // 재료를 읽은 뒤에 남이 바꾼 기억이다
 	LearnRejectNewer          = "newer"            // 근거로 댄 대화보다 나중에 쓴 글이 있다
 	LearnRejectKeepNotAllowed = "keep_not_allowed" // 다른 기억에 밀린 글이 지금 글보다 나중이라 그대로 닫지 못한다
-	LearnRejectMergeCheck     = "merge_check"      // 합친 글에 지금 글의 값이 빠졌거나 넣을 수 없는 값이 있다(MergeKeeps)
+	LearnRejectMergeCheck     = "merge_check"      // 합친 글에 있어야 할 값이 빠졌거나 넣을 수 없는 값이 있다(MergeKeeps, MergeFollows)
 	LearnRejectTooLong        = "too_long"         // 합친 규칙이나 결정이 MaxClaimRunes를 넘는다
 	LearnRejectNoRoom         = "no_room"          // 이 항목을 적을 자리가 없다(Store.Room)
 
@@ -113,8 +113,9 @@ const (
 //	topic:      MemoryID, Topic (required). It takes no seat another memory holds (LearnRejectTopicTaken)
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
-//	            the losing one adds, MergeKeeps; one not given stays) or Keep (the current text as it is); Note. Only Keep when the
-//	            losing text is not to be believed, or cannot be told to be (OtherText.Trust), and the current one is
+//	            the losing one adds, MergeKeeps; the other way round when LearnSplit.LostLater, MergeFollows; one not given stays) or
+//	            Keep (the current text as it is, not with LostLater); Note. Only Keep when the losing text is not to be believed, or
+//	            cannot be told to be (OtherText.Trust), and the current one is
 //	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
 //
 // Every item that writes goes through the entry check and the write policy of the cleanup report channel as any write
@@ -472,7 +473,7 @@ type learnBundle struct {
 	results []LearnItemResult
 	used    LearnUsed
 
-	// moved are the memories something else than this run changed after o.Since; anew says that the numbers since then are lost
+	// moved are the memories something else than this run changed, or brought in, after o.Since; anew says that the numbers since then are lost
 	// (another epoch), so that any of them may have been.
 	moved map[string]bool
 	anew  bool
@@ -515,6 +516,13 @@ func (s *Store) newLearnBundle(tx *sql.Tx, items []LearnItem, said []int64, o Le
 		for _, id := range e.Targets {
 			b.moved[id] = true
 		}
+	}
+	came, err := importedSinceTx(tx, o.Since)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range came {
+		b.moved[id] = true
 	}
 	return b, nil
 }
@@ -941,6 +949,9 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if !takeChanges(1) {
 			return out, nil
 		}
+		if upd.onlyLabels(before) { // 주제나 태그만 바꾼 것은 글을 확인한 것도, 그 글을 함께 말한 것도 아니다(topic 항목과 같다)
+			upd.labels, upd.Sources = true, nil
+		}
 		displacedBefore := pinnedSupersededByTx(tx, it.MemoryID)
 		_, post, err := s.update(tx, upd)
 		if err != nil {
@@ -1115,16 +1126,17 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if err != nil {
 			return out, err
 		}
+		at, err := b.textAt(it.MemoryID)
+		if err != nil {
+			return out, err
+		}
+		later := lostIsLater(mark, lost, at)
 		if it.Keep {
 			if _, err := checkWrite(who, OpEdit, before.Trust); err != nil {
 				return out, err
 			}
-			if mark.OtherID != "" {
-				if at, err := b.textAt(it.MemoryID); err != nil {
-					return out, err
-				} else if lost.At > at {
-					return reject(LearnRejectKeepNotAllowed)
-				}
+			if later {
+				return reject(LearnRejectKeepNotAllowed)
 			}
 			// 바뀌는 글이 없어도 원장 줄은 남는다.
 			if err := noteBeforeTx(tx, it.MemoryID); err != nil {
@@ -1154,7 +1166,13 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if err := cmp.Or(ScreenShape(title, body, false), ScreenEntry([]string{title, body}, nil)); err != nil {
 			return out, err
 		}
-		if err := MergeKeeps(base.Title+"\n"+base.Body, before.Title+"\n"+before.Body, lost.Title+"\n"+lost.Body, title+"\n"+body); err != nil {
+		now, other, merged := before.Title+"\n"+before.Body, lost.Title+"\n"+lost.Body, title+"\n"+body
+		if later {
+			err = MergeFollows(now, other, merged)
+		} else {
+			err = MergeKeeps(base.Title+"\n"+base.Body, now, other, merged)
+		}
+		if err != nil {
 			out.detail = ClipRunes(err.Error(), learnDetailRunes)
 			return reject(LearnRejectMergeCheck)
 		}
@@ -1304,6 +1322,13 @@ func learnEditInput(it LearnItem, who Who, basis string) (UpdateInput, bool) {
 	return in, any
 }
 
+// onlyLabels says whether the update of an edit item leaves m's text, kind and place as they are: at most its topic and its
+// tags change.
+func (in UpdateInput) onlyLabels(m Memory) bool {
+	same := func(given *string, now string) bool { return given == nil || BodyKey(*given) == BodyKey(now) }
+	return same(in.Title, m.Title) && same(in.Body, m.Body) && same(in.Kind, m.Kind) && same(in.Scope, m.Scope)
+}
+
 // pinnedSupersededByTx is how many pinned memories were superseded by memory id.
 func pinnedSupersededByTx(tx *sql.Tx, id string) int {
 	var n int
@@ -1443,7 +1468,7 @@ func learnReasonText(reason string) string {
 	case LearnRejectTopicTaken:
 		return i18n.T("learn.reject.topic_taken")
 	}
-	return "" // LearnRejectMergeCheck는 MergeKeeps의 오류가 값까지 말한다
+	return "" // LearnRejectMergeCheck는 MergeKeeps와 MergeFollows의 오류가 값까지 말한다
 }
 
 func learnApplyReason(err error) string {

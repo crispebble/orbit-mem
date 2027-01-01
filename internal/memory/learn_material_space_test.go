@@ -105,6 +105,18 @@ func TestLearnSplits_갈라짐은_첫_쪽_맨_앞에_공통_글과_함께_온다
 	}
 }
 
+// 어느 글의 값을 따를지는 정리가 때를 견줘 짐작하지 않고 재료가 말한다. 보고를 받을 때의 판단과 같아야 한다.
+func TestLearnSplits_다른_기억에_밀린_글이_더_나중이면_재료가_말한다(t *testing.T) {
+	for _, after := range []time.Duration{-time.Minute, time.Minute} {
+		x := newLearnSpace(t)
+		mark := splitAcross(t, x.far, x.c, after)
+		_, m, _ := x.material(nil)
+		if !slices.Equal(splitIDs(m), []string{mark}) || m.Splits[0].LostLater != (after > 0) {
+			t.Errorf("%v 뒤에 쓴 글: %+v", after, m.Splits)
+		}
+	}
+}
+
 // 이어지지 않은 컴퓨터의 재료와 본 기록과 도는 때는 갈라짐 표시가 있어도 전과 같다: 새 칸도 새 줄도 없다.
 func TestLearnSplits_서버에_이어지지_않은_컴퓨터의_재료와_때는_전과_같다(t *testing.T) {
 	s, _ := newTestStore(t)
