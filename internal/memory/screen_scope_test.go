@@ -22,6 +22,7 @@ var secretPlaces = map[string]struct{ scope, project string }{
 	"폴더의 키":          {"project:/home/me/work/" + fakeKey, ""},
 	"마디가 나뉜 키":       {"project:/home/me/work/sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF", ""},
 	"제품 이름의 키":       {"product:" + fakeKey, ""},
+	"숫자가 하나뿐인 키":     {"project:/home/me/work/sk-InventoryServic3Client", ""},
 	"product:?의 폴더":  {"product:?", "/home/me/work/" + fakeKey},
 	"주소의 password=값": {"project:example.com/r?password=hunter2", ""},
 }
@@ -72,6 +73,13 @@ func TestScope_갈라진_늦은_고침의_적용_대상도_검사한다(t *testi
 	}
 }
 
+// 낱말로 봐 주는 것은 적용 대상뿐이다. 글에서는 숫자가 없어도 키의 모양이면 거절한다.
+func TestScreenEntry_글에서는_숫자가_없는_키도_거절한다(t *testing.T) {
+	if err := ScreenEntry([]string{"sk-InventoryManagementServiceClient"}, nil); !isSecretRefusal(err) {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestScope_보통의_저장소와_제품과_긴_폴더는_거절되지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
 	for i, p := range []struct{ scope, project string }{
@@ -89,6 +97,8 @@ func TestScope_보통의_저장소와_제품과_긴_폴더는_거절되지_않�
 		{"project:/home/me/work/app/.claude/worktrees/sk-refactor-authentication-flow", ""},
 		{"project:/home/me/work/app/.claude/worktrees/sk-agent-aef5efa0b689f85e2", ""},
 		{"project:/home/me/work/sk-internationalization", ""},
+		{"project:/home/me/work/sk-InventoryService", ""},
+		{"product:?", "/home/me/work/sk-InventoryManagementServiceClient/src"},
 		{"project:/home/me/work/risk-assessment-for-2026-q4/task-0123456789abcdef0123", ""},
 	} {
 		in := fact(fmt.Sprintf("기억 %d", i), "본문", "")

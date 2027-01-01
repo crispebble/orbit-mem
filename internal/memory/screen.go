@@ -181,10 +181,14 @@ func ScreenScope(scope, project string) error {
 var skName = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)
 
 // skKey says whether name, which starts with sk-, is a key and not the name of a folder or a repository made of words
-// (sk-refactor-login-flow): it has a long run of letters and digits. An id at the end of a worktree's name is a shorter run.
+// (sk-refactor-login-flow, sk-InventoryService): it has a digit and a long run of letters and digits. An id at the end of a
+// worktree's name is a shorter run.
 //
 // 폴더에서 저절로 정해진 적용 대상이 걸리면 그 폴더에서는 아무것도 저장하지 못한다. 그래서 글보다 좁게 본다.
 func skKey(name string) bool {
+	if !strings.ContainsAny(name, "0123456789") {
+		return false
+	}
 	for i, run := range strings.FieldsFunc(name[len("sk-"):], func(r rune) bool { return r == '-' || r == '_' }) {
 		word := strings.Trim(run, "abcdefghijklmnopqrstuvwxyz") == ""
 		if len(run) > 20 || !word && (len(run) == 20 || i == 0 && len(run) >= 16) {
