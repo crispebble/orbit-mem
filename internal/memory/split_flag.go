@@ -74,6 +74,7 @@ type splitNote struct {
 type splitMark struct {
 	Flag
 	splitNote
+	unread bool // 읽지 못한 표시다: 어느 기억의 것인지만 안다(lostSplitsTx)
 }
 
 // holder is the memory whose history has the losing text.
@@ -109,26 +110,49 @@ const (
 	openSplitSQL = splitSQL + ` AND resolved_at=0`
 )
 
-// openSplitsTx are the open marks that cond picks (SQL that begins with AND), newest first.
+// openSplitsTx are the open marks that cond picks (SQL that begins with AND), newest first, without those that cannot be read: a
+// write goes on without them, and they stay open.
 func openSplitsTx(q querier, cond string, args ...any) ([]splitMark, error) {
-	return splitsTx(q, openSplitSQL+cond, args...)
+	out, _, err := readableSplitsTx(q, openSplitSQL+cond, args...)
+	return out, err
 }
+
+// unreadable says whether err, of reading what a mark is about, comes of the mark or the history it names being broken, and not
+// of the DB, whose errors end the write.
+func unreadable(err error) bool { return err != nil && Fault(err) == nil }
 
 // lostSplitsTx are the marks whose losing text did not come back, newest first: the open ones, and those closed in favour of the
-// text that stood. One that someone went on from (splitContinued) did come back.
+// text that stood. One that someone went on from (splitContinued) did come back. Those that cannot be read come last, with the
+// ids alone (unread): which text lost is not known, but that one of the memory did is.
 func lostSplitsTx(q querier) ([]splitMark, error) {
-	return splitsTx(q, splitSQL+` AND (resolved_at=0 OR resolution IN (?,?))`, splitEdited, splitReviewed)
-}
-
-func splitsTx(q querier, where string, args ...any) ([]splitMark, error) {
-	out, broken, err := readableSplitsTx(q, where, args...)
-	if err = cmp.Or(err, broken); err != nil {
+	const where = splitSQL + ` AND (resolved_at=0 OR resolution IN (?,?))`
+	out, broken, err := readableSplitsTx(q, where, splitEdited, splitReviewed)
+	if err != nil || broken == nil {
+		return out, err
+	}
+	read := map[string]bool{}
+	for _, m := range out {
+		read[m.ID] = true
+	}
+	rows, err := q.Query(`SELECT id, memory_id, other_id FROM audit_flags WHERE `+where, splitEdited, splitReviewed)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		m := splitMark{unread: true}
+		if err := rows.Scan(&m.ID, &m.MemoryID, &m.OtherID); err != nil {
+			return nil, err
+		}
+		if !read[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out, rows.Err()
 }
 
-// readableSplitsTx is splitsTx without the marks that cannot be read: broken is why the first of them cannot.
+// readableSplitsTx are the marks where picks, newest first, without those that cannot be read: broken is why the first of them
+// cannot.
 func readableSplitsTx(q querier, where string, args ...any) (out []splitMark, broken, err error) {
 	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
 	if err != nil {
@@ -173,7 +197,9 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		}
 		one, err := splitTx(s.db, m, have)
 		if err != nil {
-			failed = cmp.Or(failed, err)
+			if failed == nil || !unreadable(err) { // DB의 오류는 깨진 표시에 가려지지 않는다
+				failed = err
+			}
 			continue
 		}
 		out[m.MemoryID] = append(have, one)
@@ -552,7 +578,9 @@ func closeUndoneSplitsTx(tx *sql.Tx, lines []LedgerEntry, now int64) error {
 	}
 	for _, m := range marks {
 		for _, e := range lines {
-			if settled, err := m.undoneTx(tx, e); err != nil {
+			if settled, err := m.undoneTx(tx, e); unreadable(err) {
+				continue
+			} else if err != nil {
 				return err
 			} else if !settled {
 				continue
@@ -584,7 +612,9 @@ func closeSaidSplitsTx(tx *sql.Tx, m Memory, now int64) error {
 		return err
 	}
 	for _, mark := range marks {
-		if lost, ok, err := versionSnapshotTx(tx, mark.holder(), mark.Lost); err != nil {
+		if lost, ok, err := versionSnapshotTx(tx, mark.holder(), mark.Lost); unreadable(err) {
+			continue
+		} else if err != nil {
 			return err
 		} else if ok && SameText(ContentOf(lost), ContentOf(m)) {
 			if err := closeSplitTx(tx, mark.ID, splitSame, now); err != nil {

@@ -213,6 +213,13 @@ func (j *judging) lostTx(t *taken, e LedgerEntry, marks []splitMark) (bool, erro
 		if m.holder() != t.now.ID {
 			continue
 		}
+		if m.unread { // 어느 글이 졌는지 모른다. 지금 글이 그 줄의 것이 아니면 이긴 남의 글로 보아 두고, 돌아온 글을 표시로 남긴다
+			if SameText(ContentOf(t.now), t.base) {
+				continue
+			}
+			t.common = splitNote{Base: baseUnknown}
+			return true, nil
+		}
 		if said, err := leftTextTx(j.tx, e, t.now.ID, m.Lost); err != nil {
 			return false, err
 		} else if said {
