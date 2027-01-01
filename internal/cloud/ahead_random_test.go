@@ -532,23 +532,6 @@ func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.Resp
 	_, _ = w.Write(rec.Body.Bytes())
 }
 
-// leftNothing says whether q is the revert of a change that the server, which has every other write by now, has no record of: there
-// was nothing left to change. 차례가 뒤바뀌어 거절된 것이면 그 변경은 나중에라도 적혔다.
-func (x *mixed) leftNothing(q Queued) (nothing bool) {
-	x.t.Helper()
-	testtier.Heavy(x.t, "SQLite")
-	var call struct{ Args mcpserver.RevertIn }
-	must(x.t, json.Unmarshal(q.Request, &call))
-	if call.Args.Change == "" {
-		return false
-	}
-	st, _, err := memory.OpenRead(x.path)
-	must(x.t, err)
-	defer st.Close()
-	must(x.t, st.DB().QueryRow(`SELECT NOT EXISTS (SELECT 1 FROM ledger WHERE id=?)`, call.Args.Change).Scan(&nothing))
-	return nothing
-}
-
 // app does a random write of the web app, at the server.
 func (x *mixed) app(r *rand.Rand, n int, user string) {
 	x.t.Helper()
@@ -683,9 +666,8 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 		_, kept := texts(t, at(x.path))
 		for i, c := range cs {
 			for _, q := range c.list() {
-				// 완전히 지워 버려진 쓰기는 되돌릴 것이 없다. 서버에 가니 이미 그렇게 되어 있어 아무것도 바꾸지 않은 쓰기의 되돌리기도 그렇다.
-				// 그 밖에는 모두 갔어야 한다.
-				if q.State != StateRefused || !x.gone[q.Op] && !x.leftNothing(q) && !slices.ContainsFunc(q.Touches, func(id string) bool { return x.deleted[id] }) {
+				// 완전히 지워 버려진 쓰기는 되돌릴 것이 없다. 그 밖에는 모두 갔어야 한다.
+				if q.State != StateRefused || !x.gone[q.Op] && !slices.ContainsFunc(q.Touches, func(id string) bool { return x.deleted[id] }) {
 					t.Errorf("컴퓨터 %d의 목록에 남았다: %+v", i, q)
 				}
 			}

@@ -17,6 +17,15 @@ import (
 // revertLateTx undoes the lines of p for the late write of tx whose memories are not as its writer saw them.
 func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	l := s.late(tx)
+	if p.unchanged != nil {
+		*res = RevertResult{}
+		if m, err := getTx(tx, p.unchanged.MemoryID); err == nil && m.State == StateRemoved { // 쓴 쪽은 되살아난 줄 안다
+			l.run.note(noteKeptRemoved, m.ID)
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return nil
+	}
 	if p.session != "" && len(l.Undone) == 0 {
 		return ErrUnseen // 쓴 쪽이 무엇을 되돌렸는지 모른다: 그쪽이 본 적 없는 줄까지 되돌릴 수 있다
 	}
@@ -54,6 +63,16 @@ func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res
 		l.run = newLateRun(tx)
 	}
 	return s.undoAsEditsTx(tx, p, who, reason, res)
+}
+
+// changedNothingTx says whether change is a write applied here that left no line, as there was nothing left for it to change, and
+// gives the record of it. Only the revert that comes as a late write asks: its writer saw the change made.
+func (s *Store) changedNothingTx(tx *sql.Tx, change string) (SaveRequest, bool) {
+	if l := s.late(tx); l == nil || l.First {
+		return SaveRequest{}, false
+	}
+	did, ok, err := opTx(tx, change)
+	return did, ok && err == nil // 읽지 못하면 없다고 한 오류가 그대로 나간다
 }
 
 // undoAsEditsTx writes the revert of the lines of p as an edit of each memory they wrote (takeBackTx), all with the first line it
