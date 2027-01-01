@@ -455,6 +455,9 @@
   "cli.doctor.problem.cloud-waiting-old": "%d saves have not been sent for over a day (the oldest from %s)",
   "cli.doctor.problem.cloud-list-unreadable": "The list of saves to send cannot be read: %v",
   "cli.update.reopen": "Sessions that are open still use the old version: open them anew",
-  "cli.forget.list_left": "Deleted on the server, but the text is not out of this computer's list of saves to send yet. Run the same command again: orbit-mem forget %s",
+  "cli.forget.list_left": "Deleted on the server, but not all of the text is off this computer yet. Run the same command again: orbit-mem forget %s",
+  "cli.forget.files_left": "Taken out of the list of saves to send, but this computer's files may still hold the text. Run the same command again: orbit-mem forget %s",
+  "cli.forget.rest": "Not deleted yet: %s",
+  "cli.forget.item_left": "- %s · (deleted before; what is left of the text in the files of this computer is deleted now)",
   "cli.forget.partly": "Deleted for good: %s. Not deleted and still there: %s"
 }
