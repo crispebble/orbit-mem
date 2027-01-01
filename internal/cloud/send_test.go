@@ -1622,11 +1622,10 @@ func TestWrite_목록의_오류를_부른_쪽의_실패로_답하지_않는다(t
 		answer string // 비면 서버의 답 그대로다
 		unsent bool
 	}{
-		"앞줄을 다른 프로세스가 치웠다":   {breaks: `DELETE FROM writes WHERE seq=(SELECT min(seq) FROM writes WHERE state='waiting')`, before: true, answer: broken},
-		"앞줄의 결과를 적지 못했다":     {breaks: aborts(`UPDATE OF tries ON writes`), before: true, answer: broken, unsent: true},
-		"제 답을 받고 적지 못했다":     {breaks: aborts(`UPDATE OF state ON writes`)},
-		"거절을 듣고 줄을 지우지 못했다":  {breaks: aborts(`DELETE ON writes`), answer: noRoom, unsent: true},
-
+		"앞줄을 다른 프로세스가 치웠다":  {breaks: `DELETE FROM writes WHERE seq=(SELECT min(seq) FROM writes WHERE state='waiting')`, before: true, answer: broken},
+		"앞줄의 결과를 적지 못했다":    {breaks: aborts(`UPDATE OF tries ON writes`), before: true, answer: broken, unsent: true},
+		"제 답을 받고 적지 못했다":    {breaks: aborts(`UPDATE OF state ON writes`)},
+		"거절을 듣고 줄을 지우지 못했다": {breaks: aborts(`DELETE ON writes`), answer: noRoom, unsent: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)
