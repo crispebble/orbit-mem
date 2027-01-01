@@ -1059,7 +1059,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			return out, nil
 		}
 		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, Topic: &topic, Action: "edit", ExpectState: StateCurrent,
-			Reason: "배우는 정리 주제: " + basis, Who: who})
+			Reason: "배우는 정리 주제: " + basis, Who: who, labels: true})
 		if err != nil {
 			return out, err
 		}

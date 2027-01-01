@@ -1374,6 +1374,9 @@ type UpdateInput struct {
 	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
+	// labels says that the writer only put a label on the memory and did not look at what it says (a topic item of a cleanup
+	// report): the update is no confirmation (confirmsReview).
+	labels bool
 	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
 	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a
 	// reviewed mark (ReviewedWith): the period alone would put it in again with nobody having looked at it.
@@ -1725,8 +1728,12 @@ func (s *Store) settleUpdateTx(tx *sql.Tx, p updatePost) error {
 // date: every edit of what the memory says or a new source is, whoever makes it. A change of state alone (a removal,
 // a revival) is not: it says nothing new about the memory. The caller makes no version for an edit that changes
 // nothing (sameContent), so such an edit confirms nothing either. A held memory (HeldForReview) is confirmed only by
-// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them.
+// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them. Neither is a
+// label put on it (UpdateInput.labels).
 func confirmsReview(in UpdateInput, srcs []Source, held bool, before, after Memory) bool {
+	if in.labels {
+		return false
+	}
 	if held {
 		return saysOtherwise(before, after)
 	}
