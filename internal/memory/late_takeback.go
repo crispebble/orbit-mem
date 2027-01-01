@@ -181,6 +181,10 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitMark) (err error) {
 	wrote := st.made || !SameText(st.left, st.was)
 	switch {
+	case !t.said && len(t.lines) > 0 && st.left.State == StateCurrent && st.was.State != StateCurrent && SameText(ContentOf(t.now), st.left) && !SameText(ContentOf(t.now), t.base):
+		// 되돌리는 뒤의 줄은 졌거나 남이 이미 되돌려, 이 줄이 세운 글이 여기 서 있다. 남도 그 글을 말했으면 기억은 그들의 것이기도 하다.
+		t.said, err = j.saidSinceTx(e, st.id)
+		t.saidAt = len(t.lines)
 	case t.said || t.gone || !SameText(t.mine, st.left): // 이미 멈췄거나, 그 줄이 여기서 남긴 글이 아니다
 	case !wrote && st.was.State != StateCurrent && st.left.State == StateCurrent && SameText(ContentOf(t.now), t.base):
 		t.said, err = j.saidAwayTx(e, st)

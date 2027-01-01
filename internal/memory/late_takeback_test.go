@@ -1467,3 +1467,29 @@ func TestLate_남이_먼저_되돌린_줄이_끼어도_남도_말한_기억은_�
 		})
 	}
 }
+
+// 되돌리는 세션이 세웠던 글을 남도 말했으면, 그 글이 다른 되돌리기와 부딪쳐 표시가 생긴 뒤에도 기억은 남는다.
+func TestLate_진_표시가_있어도_남도_말한_글의_기억은_거두지_않는다(t *testing.T) {
+	for _, order := range orders(1, 1) {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			s, c := newTestStore(t)
+			port := fact("포트", "8080", "포트")
+			alreadyDone(t, s, "l-3333000000c1", oldID, saveIn("s-a", port))
+			c.t = c.t.Add(time.Minute)
+			alreadyDone(t, s, "l-3333000000c2", "", editIn("s-a", UpdateInput{ID: oldID, Body: textOf("9090")}))
+			c.t = c.t.Add(time.Minute)
+			alreadyDone(t, s, "l-3333000000c3", "", func(s *Store) error { _, err := s.RestoreVersion(oldID, 1, aiIn("s-a")); return err })
+			w := goOffline(t, s, c, 3)
+			w.mustSend(w.pcs[2].writes(time.Minute, "", nil, saidBy("s-b", port)))
+			ops := []*offlineWrite{
+				w.pcs[0].writes(h10, "", []string{oldID}, revertingSession("s-a")),
+				w.pcs[1].writes(h11, "", []string{oldID}, reverting("l-3333000000c3")),
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			for _, pc := range order {
+				w.mustSend(ops[pc])
+			}
+			bodyIs(oldID, "8080")(t, s)
+		})
+	}
+}
