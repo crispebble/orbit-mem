@@ -20,7 +20,7 @@
   "learn.merge.missing_later": "The text that lost was written later than the current one, so the merged text must have every value it brought. It lacks: %s.",
   "learn.reject.stale": "Not touched: the memory was changed elsewhere after the material was given. The next cleanup looks at it as it is then",
   "learn.reject.newer": "Not written over: there is a text newer than the conversation this item rests on",
-  "learn.reject.keep_not_allowed": "Cannot be closed as it is: the text that lost was written later than the current one. Report a merged text in title and body that takes what this later text says where the two differ",
+  "learn.reject.keep_not_allowed": "Cannot be closed as it is: the text that lost was written later than the current one. Report a merged text in title and body that takes only the values this later text newly wrote, and keeps the rest as the current text has it",
   "learn.reject.untrusted_split": "Not merged: the text that lost comes from a source that is not trusted, or who wrote it is not known. Close the split with keep if the current text is right, or leave it open",
   "learn.reject.topic_taken": "The topic was not given: another memory that applies to the same place already has it. Give a narrower topic if the two say different things, or use merge if they say the same",
   "learn.reject.too_long": "The merged rule or decision is longer than 1,000 characters. Do not merge: add what is missing as a new memory and link it to this one",

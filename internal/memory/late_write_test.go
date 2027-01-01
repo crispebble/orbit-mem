@@ -1249,7 +1249,7 @@ func TestLate_다시_저장한_글이_지면_출처와_함께_밀린_글로_남�
 		{name: "남이 대체함", theirs: []func(*Store) error{replacing(fact("새 기억", "새 글", "주제"), oldID)}, lost: []string{bID + ": 바탕 < 바탕"},
 			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
 		{name: "남이 치우고 그 주제에 새로 저장함", theirs: []func(*Store) error{removal(oldID), saveBy(fact("새 기억", "새 글", "주제"))}, lost: []string{bID + ": 바탕 < 바탕"},
-			want: all(stateIs(oldID, StateRemoved, ""), bodyIs(bID, "새 글"))},
+			want: all(stateIs(oldID, StateSuperseded, bID), bodyIs(bID, "새 글"))},
 	} {
 		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)
@@ -2546,5 +2546,104 @@ func TestLate_완전히_지운_기억에_대체된_결과는_지운_기억을_�
 				t.Errorf("알린 것 %+v", l.Notes)
 			}
 		})
+	}
+}
+
+// 시계가 늦은 컴퓨터의 쓰기는 그 컴퓨터에서 같은 주제의 기억에 밀려 대체될 수 있다. 서버는 제 시각으로 다시 견주니 시계가 맞는
+// 컴퓨터의 것과 같은 결과다.
+func TestLate_시계가_늦은_컴퓨터가_주제_자리에_쓴_것도_시계가_맞는_것과_같다(t *testing.T) {
+	web := fact("웹의 글", "웹에서 읽은 글", "주제")
+	web.Source = Source{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}
+	for name, k := range map[string]struct {
+		named []string
+		run   func(*Store) error
+	}{
+		"웹 글을 그대로 다시 저장": {nil, saveBy(fact("웹의 글", "웹에서 읽은 글", "주제"))},
+		"웹 글을 고쳐 다시 저장":  {nil, saveBy(fact("웹의 글", "고쳐 저장한 글", "주제"))},
+		"자리의 기억을 다시 저장":  {nil, saveBy(fact("AI의 기억", "고쳐 저장한 글", "주제"))},
+		"새 기억":           {nil, saveBy(fact("새 기억", "새 글", "주제"))},
+		"주제 옮기기":         {[]string{cID}, topicEdit(cID, "주제")},
+	} {
+		for since, other := range map[string]func(*Store) error{
+			"그대로": nil, "남의 태그": tagEdit(oldID, "남의 태그"), "남의 글": bodyEdit(oldID, "남의 글"), "남이 옮김": topicEdit(oldID, "다른 주제"),
+		} {
+			want := ""
+			for _, skew := range []time.Duration{0, -10 * time.Minute, -3 * time.Hour, 3 * time.Hour} {
+				t.Run(fmt.Sprintf("%s %s 시계 %v", name, since, skew), func(t *testing.T) {
+					s, c := newTestStore(t)
+					seedMemory(t, s, cID, fact("다른 기억", "다른 글", "옛 주제"))
+					seedMemory(t, s, oldID, fact("AI의 기억", "AI의 글", "주제"))
+					c.t = c.t.Add(time.Minute)
+					seedMemory(t, s, aID, web)
+					w := goOffline(t, s, c, 2)
+					w.pcs[0].skew = skew
+					op := w.pcs[0].writes(5*time.Minute, bID, k.named, k.run)
+					if other != nil {
+						theirs := w.pcs[1].writes(2*time.Minute, "", []string{oldID}, other)
+						c.t = c.t.Add(24 * time.Hour)
+						w.mustSend(theirs)
+					}
+					c.t = c.t.Add(24 * time.Hour)
+					w.mustSend(op)
+					ms, err := s.List()
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got []string
+					for _, m := range ms {
+						got = append(got, fmt.Sprintf("%s %s %s %s %q %q", m.ID, m.State, m.SupersededBy, m.Topic, m.Body, m.Tags))
+					}
+					slices.Sort(got)
+					all := fmt.Sprintf("%s\n표시 %q", strings.Join(got, "\n"), lostTexts(t, s))
+					if want == "" {
+						want = all
+					}
+					if all != want {
+						t.Errorf("%s\n시계가 맞을 때\n%s", all, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// 웹 글을 제 말로 고쳐 저장하고 이어 고친 사이에 남이 그 주제에 새 값과 다른 글을 저장했다. 어느 차례로 오든 마지막에 말한 것이 현재값이고,
+// 이어 고친 글은 자리를 얻지 못해도 밀린 글로 보인다.
+func TestLate_웹_글을_이어_고쳐_저장한_것도_마지막에_말한_때로_자리를_겨룬다(t *testing.T) {
+	web := func(title, body string) SaveInput {
+		in := fact(title, body, "주제")
+		in.Source = Source{Kind: SourceFile, Ref: "https://example.com", Trust: TrustUntrusted}
+		return in
+	}
+	for _, counts := range [][]int{{2, 1}, {2, 1, 1}} {
+		for _, order := range orders(counts...) {
+			t.Run(fmt.Sprint(order), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, aID, web("웹의 글", "웹에서 읽은 글"))
+				c.t = c.t.Add(time.Minute)
+				seedMemory(t, s, cID, web("웹의 다른 글", "웹에서 읽은 다른 글"))
+				w := goOffline(t, s, c, 3)
+				ops := [][]*offlineWrite{
+					{w.pcs[0].writes(1*time.Hour, oldID, nil, saveBy(fact("웹의 글", "첫 고침", "주제"))),
+						w.pcs[0].writes(3*time.Hour, oldID, nil, saveBy(fact("웹의 글", "둘째 고침", "주제")))},
+					{w.pcs[1].writes(2*time.Hour, bID, nil, saveBy(fact("새 기억", "새 글", "주제")))},
+					{w.pcs[2].writes(4*time.Hour, oldID, nil, saveBy(fact("웹의 다른 글", "웹에서 읽은 다른 글", "주제")))},
+				}
+				c.t = c.t.Add(24 * time.Hour)
+				for _, pc := range order {
+					w.mustSend(ops[pc][0])
+					ops[pc] = ops[pc][1:]
+				}
+				soundStore(t, s)
+				stands, lost := aID, "새 글"
+				if len(counts) == 3 {
+					stands, lost = cID, "둘째 고침"
+				}
+				stateIs(stands, StateCurrent, "")(t, s)
+				if got := lostTexts(t, s); !slices.ContainsFunc(got, func(m string) bool { return strings.HasPrefix(m, stands+": "+lost+" < ") }) {
+					t.Errorf("%s의 표시가 없다: %q", lost, got)
+				}
+			})
+		}
 	}
 }

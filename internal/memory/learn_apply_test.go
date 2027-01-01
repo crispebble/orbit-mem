@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -1083,6 +1084,19 @@ func TestResolve_다른_기억에_밀린_나중_고침은_그대로_닫지_못�
 		// 밀린 글의 8080은 그 글이 고친 값이 아니라 함께 알던 글의 것이다
 		wantResult(t, merged("포트는 8080이다. 시간 제한은 30초다"), false, LearnRejectMergeCheck)
 		wantResult(t, merged("포트는 9090이다. 시간 제한은 30초다"), true, "")
+	}
+}
+
+// 밀린 글이 전부터 지닌 값(위 시험의 8080)까지 옮기면 거절되므로, 안내는 그 글이 새로 쓴 값만 따르라고 말한다.
+func TestResolve_그대로_닫지_못할_때의_안내가_합치는_규칙과_같다(t *testing.T) {
+	defer i18n.Set(i18n.Current())
+	for lang, says := range map[i18n.Lang][]string{i18n.KO: {"새로 쓴 값만", "나머지는 지금 글"}, i18n.EN: {"only the values this later text newly wrote", "the rest as the current text"}} {
+		i18n.Set(lang)
+		for _, want := range says {
+			if got := learnReasonText(LearnRejectKeepNotAllowed); !strings.Contains(got, want) {
+				t.Errorf("%s: 안내 %q에 %q가 없다", lang, got, want)
+			}
+		}
 	}
 }
 

@@ -117,8 +117,10 @@ type lateRun struct {
 	created []string
 	notes   []LateNote
 	marked  []string            // 단 갈라짐 표시
+	covered []string            // 기억이 치워져 있어 닫힌 채 단 표시(split_revert.go)
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
+	outdone bool                // 이 쓰기의 기억이 고친 때로 견준 자리에서 밀렸다(settleSeatTx)
 	undoes  []LedgerEntry       // 되돌리기면 그것이 되돌리는 줄
 	bases   map[string]lostBase // 쓴 쪽이 기억마다 그 글을 어디까지 알았는지(late_write.go)
 }
@@ -274,7 +276,7 @@ func (s *Store) changeTx(fn func(tx *sql.Tx) error, instead ...func(used int64) 
 // what its writer saw as well.
 //
 // judged writes in the place of fn, of which nothing is left, a late write whose memories are not as its writer saw them
-// (writeJudgedTx), that puts away a text said again after the write was made (removesSaidSince), or that fn or then refuses:
+// (writeJudgedTx), that outdates a text said again after the write was made (outdatesSaidSince), or that fn or then refuses:
 // one that says what it left (Late.Mine) was accepted where it was made, so a refusal here is only final when judged refuses
 // it too. then follows judged as well. It fills anew whatever fn filled. nil, or a write that does not say what it left,
 // refuses the first kind with ErrUnseen and leaves the others to fn.
@@ -292,8 +294,11 @@ func (s *Store) changeThenTx(fn, then, judged func(tx *sql.Tx) error, instead ..
 		}
 		merges, said := judged != nil && l.Mine != nil && !l.First, false
 		if merges {
-			var err error
-			if said, err = l.removesSaidSince(s.nowMs()); err != nil {
+			same, err := l.sameAsSeen() // 다르면 asSeenTx가 그치니, 원장을 훑어 물을 것이 없다
+			if err == nil && same {
+				said, err = l.outdatesSaidSince(s.nowMs())
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -650,6 +655,16 @@ func (l *Late) touch(id string) error {
 	return nil
 }
 
+// outdoneBy says that memory id kept its topic seat against the one the write changes. Nothing of it changed, so no ledger line
+// tells of it: it is kept as one the write saw, since on the server's clock the write may be the later one.
+func (l *Late) outdoneBy(id string) error {
+	if l == nil {
+		return nil
+	}
+	l.run.outdone = true
+	return l.touch(id)
+}
+
 // edits says that the write is an edit of memory id: a request that does not say how its writer saw it is a wrong one, not
 // one made without seeing the memory.
 func (l *Late) edits(id string) error {
@@ -849,13 +864,21 @@ func (l *Late) sameAsSeen() (bool, error) {
 	return true, nil
 }
 
-// removesSaidSince says whether the write, made at now, puts away a memory whose text was said again later than that, or is a
-// revert that takes such a text back. Saving the same text again changes nothing sameAsSeen compares, and neither must win
-// over a later word for the text just because it came after it.
-func (l *Late) removesSaidSince(now int64) (bool, error) {
+// outdatesSaidSince says whether the write, made at now, puts another text in the place of one that was said again later than that,
+// or puts the memory of it away. Saving the same text again changes nothing sameAsSeen compares, and neither must win over a
+// later word for the text, unnoticed, just because it came after it.
+func (l *Late) outdatesSaidSince(now int64) (bool, error) {
 	for id, mine := range l.Mine {
-		undoes := len(l.Undone) > 0 && (mine.State != StateCurrent || !SameText(mine, l.Seen[id].Content))
-		if mine.State != StateRemoved && !undoes || l.Seen[id].State != StateCurrent {
+		if seen := l.Seen[id]; seen.State != StateCurrent || mine.State == StateCurrent && SameText(mine, seen.Content) {
+			continue
+		}
+		// 글의 때를 읽으면 원장 전체를 훑는다. 그 뒤에 이 기억을 두고 적은 줄이 없으면 아무도 말하지 않았다(ledger_at,
+		// 쓴 때는 적은 때보다 늦지 않다).
+		var wrote bool
+		if err := l.run.tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM ledger WHERE at>? AND targets LIKE ?)`,
+			now, `%"`+id+`"%`).Scan(&wrote); err != nil {
+			return false, err
+		} else if !wrote {
 			continue
 		}
 		m, err := getTx(l.run.tx, id)
@@ -875,6 +898,9 @@ func (l *Late) removesSaidSince(now int64) (bool, error) {
 func (l *Late) onlySeen() (bool, error) {
 	if err := l.run.collect(); err != nil || l.First {
 		return err == nil, err
+	}
+	if l.run.outdone { // 쓴 쪽의 늦은 시계로도 밀렸으면 그 결과와 같아 보인다: 누가 나중인지는 서버의 시각으로 다시 정한다
+		return false, nil
 	}
 	knows := func(id string) bool { _, ok := l.Seen[id]; return ok || slices.Contains(l.run.created, id) }
 	for _, id := range l.run.order {

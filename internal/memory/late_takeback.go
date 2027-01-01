@@ -105,22 +105,25 @@ func lineStepsTx(tx *sql.Tx, e LedgerEntry) ([]lineStep, error) {
 }
 
 // planTx takes the lines undone here out of the memories they wrote, in memory. read are the lines the revert looked at. A line
-// that is undone here already took its values back then, and is passed by.
+// that is undone here already took its values back then, and is passed by but for those a later line undone now had brought back.
 func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 	back, err := j.putBackTx(read)
 	if err != nil {
 		return nil, err
 	}
-	marks, err := lostSplitsTx(j.tx)
+	var ids []string
+	for _, e := range j.undone {
+		ids = append(ids, lineMemories(e)...)
+	}
+	marks, err := lostSplitsTx(j.tx, uniq(ids))
 	if err != nil {
 		return nil, err
 	}
 	plan := map[string]*taken{}
 	for _, e := range j.undone {
-		if n, err := revertsOfTx(j.tx, e.ID, ""); err != nil {
+		n, err := revertsOfTx(j.tx, e.ID, "")
+		if err != nil {
 			return nil, err
-		} else if n%2 == 1 {
-			continue
 		}
 		steps, err := lineStepsTx(j.tx, e)
 		if err != nil {
@@ -128,6 +131,12 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 		}
 		for _, st := range steps {
 			t := plan[st.id]
+			if n%2 == 1 {
+				if t != nil && !t.said && !t.gone { // 뒤의 줄을 거두어 그 값이 다시 나왔으면, 이미 되돌린 줄이라도 그 앞으로 간다
+					t.mine, t.text = takeBack(t.mine, st.left, st.was), takeBack(t.text, st.left, st.was)
+				}
+				continue
+			}
 			if is, err := back[st.id].tookTx(j.tx, st, t); err != nil {
 				return nil, err
 			} else if is {
@@ -172,7 +181,15 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitMark) (err error) {
 	wrote := st.made || !SameText(st.left, st.was)
 	switch {
-	case t.said || t.gone || !wrote || !SameText(t.mine, st.left): // 이미 멈췄거나, 그 줄이 여기서 남긴 글이 아니다
+	case !t.said && len(t.lines) > 0 && st.left.State == StateCurrent && st.was.State != StateCurrent && SameText(ContentOf(t.now), st.left) && !SameText(ContentOf(t.now), t.base):
+		// 되돌리는 뒤의 줄은 졌거나 남이 이미 되돌려, 이 줄이 세운 글이 여기 서 있다. 남도 그 글을 말했으면 기억은 그들의 것이기도 하다.
+		t.said, err = j.saidSinceTx(e, st.id)
+		t.saidAt = len(t.lines)
+	case t.said || t.gone || !SameText(t.mine, st.left): // 이미 멈췄거나, 그 줄이 여기서 남긴 글이 아니다
+	case !wrote && st.was.State != StateCurrent && st.left.State == StateCurrent && SameText(ContentOf(t.now), t.base):
+		t.said, err = j.saidAwayTx(e, st)
+		t.saidAt = len(t.lines)
+	case !wrote:
 	case SameText(ContentOf(t.now), t.base):
 		if t.said, err = j.saidSinceTx(e, st.id); err == nil && !t.said && !t.marked { // 기억이 대체되어 밀린 글은 그 기억에 그대로 있다
 			t.marked, err = j.lostTx(t, e, marks)
@@ -204,6 +221,32 @@ func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitM
 func (j *judging) saidSinceTx(e LedgerEntry, id string) (bool, error) {
 	said, err := groundedSinceTx(j.tx, e, "", id, resavesTx(j.tx, e, id, j.undone, j.now))
 	return len(said) > 0, err
+}
+
+// saidAwayTx says whether others said the text of st, a memory that line e brought back as it was, since it had been put away
+// (saidSinceTx): the undo of e would put away what they said knowing of it or later. A word from before that is one the memory was put
+// away after, late as it may have come.
+func (j *judging) saidAwayTx(e LedgerEntry, st lineStep) (bool, error) {
+	said, err := groundedSinceTx(j.tx, e, "", st.id, resavesTx(j.tx, e, st.id, j.undone, j.now))
+	if err != nil || len(said) == 0 {
+		return false, err
+	}
+	vs, err := historyTx(j.tx, st.id)
+	if err != nil {
+		return false, err
+	}
+	var away int64
+	if i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == st.before }); i >= 0 {
+		for ; i > 0 && stateBundle(ContentOf(vs[i-1].Memory)) == stateBundle(st.was); i-- {
+		}
+		away = vs[i].At
+	}
+	for _, id := range said {
+		if l, err := ledgerLineTx(j.tx, id); err != nil || l.madeAt() > away {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // lostTx finds the mark that has the text line e left in t as the one that lost since, if there is one, whether or not someone
@@ -387,9 +430,9 @@ func (t *taken) moves() bool {
 	return stateBundle(t.base) != stateBundle(t.mine) || placeBundle(t.base) != placeBundle(t.mine)
 }
 
-// putAwayTx is the state bundle the undo writes on t, which it puts away: replaced by the memory that stands, at the end of
-// the replacements the undo itself leaves, or removed when none does. One that is put away here already, in another way than
-// the lines undone left it, stays so.
+// putAwayTx is the state bundle the undo writes on t, which it puts away: replaced by the memory at the end of the replacements,
+// those the undo itself leaves and those made here, though that one may have been removed since, or removed when there is none.
+// One that is put away here already, in another way than the lines undone left it, stays so.
 func (j *judging) putAwayTx(t *taken, plan map[string]*taken) (base, mine stateValues, err error) {
 	base, mine = stateBundle(t.base), stateBundle(t.mine)
 	if now := stateBundle(ContentOf(t.now)); now.state != StateCurrent && now != base {
@@ -406,7 +449,7 @@ func (j *judging) putAwayTx(t *taken, plan map[string]*taken) (base, mine stateV
 	if err == nil {
 		m, err = heirTx(j.tx, m)
 	}
-	if missing(err) || err == nil && (m.State != StateCurrent || m.ID == t.now.ID) {
+	if missing(err) || err == nil && m.ID == t.now.ID {
 		return base, stateValues{state: StateRemoved}, nil
 	}
 	return base, stateValues{StateSuperseded, m.ID}, err
@@ -459,12 +502,17 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken, lines []*beside
 	}
 	if v.Revives {
 		if where = t.behind; where == "" {
-			if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
+			if where, err = j.newerHolderTx(next, times); err != nil {
 				return err
 			}
 		}
-		if where != "" || stateBundle(base) == stateBundle(mine) { // 되돌리기는 그 줄이 치운 것일 때만 되살린다
+		if stateBundle(base) == stateBundle(mine) { // 되돌리기는 그 줄이 치운 것일 때만 되살린다
 			next, lost = next.leftAway(now), true
+		} else if where != "" {
+			if next, err = j.behindHolderTx(next.leftAway(now), where); err != nil {
+				return err
+			}
+			lost = true
 		}
 	}
 	if lost && where == "" && next.State != StateCurrent {

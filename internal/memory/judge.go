@@ -41,6 +41,13 @@ type Standing struct {
 	// TextAt is when the title and body took the value they have, or when the memory was last saved again with the
 	// same text, whichever is later.
 	TextAt int64
+	// ChosenAt is when a writer last set the title and body to what they are, by making, editing or restoring the memory: TextAt
+	// without the saves that only said the same text again and without what the undo of another change brought back.
+	ChosenAt int64
+	// SaidAt is ChosenAt, or when the memory was last saved again with the text, whichever is later.
+	SaidAt int64
+	// Undone says that an undo brought the text back and nobody has said it since. An undo of a text says nothing of the state.
+	Undone bool
 	// PlaceAt and StateAt are when the place and the state took the value they have.
 	PlaceAt, StateAt int64
 	// CadenceAt is when the review period, the retention or the expiry last changed. It is not when the review date
@@ -98,8 +105,9 @@ type Edit struct {
 // text of its own to keep.
 //
 // A bundle one side alone changed takes that side's value. A bundle both changed takes the later one, the server's
-// at the same time; the sets take both sides' additions and removals. A removal gives way to a text the server's
-// side changed at the same time or later, and to a later save of the same text. A memory replaced by a new one stays
+// at the same time; the sets take both sides' additions and removals. A text the server's side chose after mine was
+// made counts as changed though it is that of base (Standing.ChosenAt). A removal gives way to a text the server's
+// side changed at the same time or later, and to a later save of the same text, but not to one an undo brought back. A memory replaced by a new one stays
 // replaced. A memory the server removed comes back by a later edit of the title or the body, a later save or
 // restore (Edit.Restates) or the writer's own later change of its state; one removed by its days running out comes
 // back only by the last of these.
@@ -108,7 +116,8 @@ type Edit struct {
 // title), are the caller's to settle. The arguments are not changed.
 func Judge(base Content, now Standing, edit Edit) Verdict {
 	mine := edit.Content
-	mineText, theirsText := !SameText(mine, base), !SameText(now.Content, base)
+	// 바탕과 같은 글이어도 내가 쓴 뒤에 남이 그것을 고른 것이면 남이 바꾼 글이다.
+	mineText, theirsText := !SameText(mine, base), !SameText(now.Content, base) || now.ChosenAt > edit.At
 	// 믿을 수 없는 출처의 고침은 저장소가 통째로 거절한다(updateTx). 여기서도 어느 값도 바꾸지 않는다.
 	if !edit.MayOverwrite {
 		return Verdict{Write: cloneSets(now.Content), KeepMine: mineText && !SameText(now.Content, mine)}
@@ -126,8 +135,9 @@ func Judge(base Content, now Standing, edit Edit) Verdict {
 		// 내가 치운 뒤에 남이 글을 고쳤거나 같은 글로 다시 저장했으면 치움이 밀린다. 대체는 때를 따지지 않는다.
 		// 같은 때는 남이 글을 고친 것만 치움을 이긴다. 글이 바탕 그대로면 쓴 때가 바탕의 고친 때와 같을 뿐
 		// 아무도 쓰지 않은 것이다.
-		overruled := edit.At < now.TextAt || theirsText && edit.At == now.TextAt
-		if !(mine.State == StateRemoved && overruled) {
+		// 되돌리기가 도로 세운 글은 누가 고친 것이 아니다.
+		overruled := !now.Undone && (edit.At < now.TextAt || theirsText && edit.At == now.TextAt)
+		if !(mine.State == StateRemoved && base.State == StateCurrent && overruled) {
 			stateFrom = mine
 		}
 	case theirsMoved:

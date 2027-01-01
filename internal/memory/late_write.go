@@ -26,6 +26,7 @@ const (
 	actionSplitLost = "split_lost" // 밀린 글이거나, 지금 글이 아닌 글의 근거로 온 출처와 그 글. 이 버전으로 현재값이 된 적이 없다
 	actionSameText  = "same_text"  // 글이 같은 기억이 먼저 있어 그것에 대체됨: 이 id를 고치는 뒤의 쓰기는 남은 기억에 적용한다
 	actionRestated  = "restated"   // 지금 글과 같은 글로 고침: 글이 그때 다시 말해졌다
+	actionUndo      = "revert"     // 되돌리기가 적은 것: 글이 바뀌었어도 누가 그 글을 고른 것은 아니다
 	actionRestore   = "restore"    // 앞 버전으로 되살림(갈라지지 않은 것도 이 이름이다): 그 글을 그때 고른 것이다
 )
 
@@ -107,6 +108,7 @@ type judging struct {
 	out     judgedWrite
 	kept    []keptText
 	knowing []string // 이 쓰기가 알고 대체한 기억
+	weighed []string // 물러나 있었으나 현재값으로 보고 견준 기억
 	// continued는 이 쓰기가 이어 써서 닫은 표시다(NoteContinued).
 	continued []string
 	stood     []string      // 이 되돌리기가 세우려는 글이 쓴 쪽의 것인 기억(NoteStood)
@@ -136,12 +138,12 @@ func (s *Store) writeJudgedTx(tx *sql.Tx, w lateWrite) (judgedWrite, error) {
 // finishTx marks the texts that lost in the change collected so far and writes its ledger line, which names the marks.
 func (j *judging) finishTx(c Change) error {
 	run := j.l.run
-	marked := len(run.marked)
+	since := run.marks()
 	if err := j.markTx(); err != nil {
 		return err
 	}
-	if len(run.marked) > marked {
-		c.Notes = map[string]any{NoteSplits: slices.Clone(run.marked[marked:])}
+	if ids := run.marksSince(since); len(ids) > 0 {
+		c.Notes = map[string]any{NoteSplits: ids}
 	}
 	if len(j.continued) > 0 {
 		if c.Notes == nil {
@@ -168,6 +170,9 @@ func (j *judging) finishTx(c Change) error {
 
 func (j *judging) writeTx() error {
 	w := &j.w
+	if err := j.resaidTx(); err != nil {
+		return err
+	}
 	if w.save == nil {
 		if err := j.editTx(w.main); err != nil || j.out.memory == "" {
 			return err
@@ -263,23 +268,34 @@ func (j *judging) checkMine() error {
 	return nil
 }
 
-// mergedInto is the memory a save went into on its writer's side by its title (sameTitleTx), "" when there is none.
+// mergedInto is the memory a save went into on its writer's side by its title (sameTitleTx), "" when there is none. That memory may have
+// lost its topic seat there as soon as the save gave it one: the writer's clock is behind, and the one in the seat looked newer.
 func (j *judging) mergedInto() string {
-	in, found := j.w.save, ""
+	in, found, lost := j.w.save, "", ""
 	key := TitleKey(in.Title)
 	for _, id := range slices.Sorted(maps.Keys(j.l.Mine)) {
 		c, seen := j.l.Mine[id], j.l.Seen[id]
 		if seen.State != StateCurrent || c.Kind != in.Kind || c.Scope != in.Scope || c.Project != in.Project || TitleKey(c.Title) != key ||
-			c.State != StateCurrent || (c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
+			(c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
+			continue
+		}
+		said := BodyKey(c.Body) == BodyKey(in.Body)
+		if c.State != StateCurrent {
+			if c.lostSeat() && said {
+				lost = id
+			}
 			continue
 		}
 		// 같은 제목이 둘이면 저장이 바꾼 쪽이고, 바꾼 것이 없으면 저장한 글이 있는 쪽이다.
 		if !sameWritten(seen.Content, c) {
 			return id
 		}
-		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) {
+		if found == "" || said {
 			found = id
 		}
+	}
+	if lost != "" && (found == "" || BodyKey(j.l.Mine[found].Body) != BodyKey(in.Body)) {
+		return lost
 	}
 	return found
 }
@@ -481,6 +497,17 @@ func (j *judging) editTx(id string) error {
 	if err != nil {
 		return err
 	}
+	if w.save != nil && times.Undone && !SameText(mine, ContentOf(now)) {
+		// 남의 되돌리기가 거둔 글을 이 쓰기가 다시 말했다: 먼저 왔으면 그 글의 근거가 되어 되돌리기가 남겼다(saidSinceTx).
+		if takes, err := j.resaysUndoneTx(now, mine); err != nil {
+			return err
+		} else if takes {
+			edited, seen.Title, seen.Body, times.TextAt = true, now.Title, now.Body, 0
+		}
+	}
+	if edited && times.SaidAt > j.now { // 이 쓰기보다 나중에 남이 그 글을 다시 말했다: 쓴 쪽이 본 글이어도 밀리면 남의 글이다
+		l.run.knew(now.ID, lostBase{note: base, unseen: true})
+	}
 	back := now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt
 	// back이면 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
 	if w.save != nil {
@@ -496,6 +523,7 @@ func (j *judging) editTx(id string) error {
 	}
 	if back {
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
+		j.weighed = append(j.weighed, id)
 	}
 	mayOver := w.mayOver == nil || w.mayOver(now)
 	if w.restores && !SameText(mine, ContentOf(now)) && j.now > times.TextAt {
@@ -525,15 +553,18 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	if v.Revives {
-		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다.
-		if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
+		// 그 주제에 새 기억이 있으면 되살리지 않고 그것에 대체된 것으로 둔다: 옛 글이 새로 정한 값을 밀어내면 안 된다.
+		if where, err = j.newerHolderTx(next, times); err != nil {
 			return err
 		}
 		if j.replaced(where) {
 			where = "" // 알고 물린 기억이다: seatTx가 대체한다
 		}
 		if where != "" {
-			next, lost = next.leftAway(now), true
+			if next, err = j.behindHolderTx(next.leftAway(now), where); err != nil {
+				return err
+			}
+			lost = true
 		}
 	}
 	holder := next // 이 쓰기의 글을 지닐 기억
@@ -641,7 +672,11 @@ func (j *judging) editTx(id string) error {
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
 	// 덮지 못한 쓰기는 아무것도 풀지 못했다.
 	if confirmed && (w.looked || w.restores) {
-		if err := sharedTextTx(tx, next.ID, mine, nil); err != nil {
+		var sets func() (splitNote, error)
+		if !SameText(mine, l.Seen[id].Content) {
+			sets = func() (splitNote, error) { return splitNote{Base: base.Base, BaseOf: base.BaseOf}, nil }
+		}
+		if err := sharedTextTx(tx, next.ID, mine, sets, nil); err != nil {
 			return err
 		}
 	}
@@ -658,6 +693,34 @@ func (j *judging) editTx(id string) error {
 		return j.pinHeirTx(next, mine.Pinned, now.Pinned)
 	}
 	return nil
+}
+
+// newerHolderTx is the memory in the topic seat next would come back to, "" when there is none or it came there before next was given
+// that place (times): then it is no newer value, and the two are weighed as any two are (seatTx).
+func (j *judging) newerHolderTx(next Memory, times Standing) (string, error) {
+	id, err := seatHolderTx(j.tx, seatOf(next, next.Trust), next.ID)
+	if err != nil || id == "" {
+		return "", err
+	}
+	holder, err := getTx(j.tx, id)
+	if err != nil {
+		return "", err
+	}
+	if came, err := seatedAtTx(j.tx, holder); err != nil || came < times.PlaceAt {
+		return "", err
+	}
+	return id, nil
+}
+
+// behindHolderTx is m, which a write would have made current again but for memory holder in its topic seat: out of date for that one,
+// as it is when the write came first and the seat was taken from it then.
+func (j *judging) behindHolderTx(m Memory, holder string) (Memory, error) {
+	h, err := getTx(j.tx, holder)
+	if err != nil {
+		return m, err
+	}
+	m.State, m.SupersededBy, m.StaleReason = StateSuperseded, holder, seatReason+h.Title
+	return m, nil
 }
 
 // staleReason is why next is out of date, when a write made for reason why leaves it of now.
@@ -755,6 +818,58 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 	return true, nil
 }
 
+// resaysUndoneTx says whether text, which the save says again, is the one an undo took from m, and the save would have kept it there
+// had it come first: it is not one of the session whose line was undone, made before the undo (resavesTx).
+func (j *judging) resaysUndoneTx(m Memory, text Content) (bool, error) {
+	lines, err := linesOfTx(j.tx, m.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range lines {
+		i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == m.ID })
+		if i < 0 || SameText(ContentOf(e.Before.Memories[i]), ContentOf(m)) {
+			continue
+		}
+		if e.RevertOf == "" || !SameText(ContentOf(e.Before.Memories[i]), text) { // 지금 글을 세운 줄이다
+			return false, nil
+		}
+		undone, err := ledgerLineTx(j.tx, e.RevertOf)
+		if err != nil {
+			return false, err
+		}
+		return j.now > e.madeAt() || SessionKey(undone.Session) != SessionKey(j.w.save.Session), nil
+	}
+	return false, nil
+}
+
+// resaidTx keeps, of each memory the write replaced, that its writer did not see its text when someone said that text again after the
+// write was made, though it had the text: it is marked then (markLostTx).
+func (j *judging) resaidTx() error {
+	for id := range j.l.Mine {
+		if !j.replaced(id) {
+			continue
+		}
+		m, err := getTx(j.tx, id)
+		if missing(err) || err == nil && m.State != StateCurrent {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if times, err := bundleTimesTx(j.tx, m); err != nil {
+			return err
+		} else if times.SaidAt <= j.now {
+			continue
+		}
+		known, err := j.l.knownTx(m)
+		if err != nil {
+			return err
+		}
+		known.unseen = true
+		j.l.run.knew(id, known)
+	}
+	return nil
+}
+
 // contestsTx says whether memory m, out of date, is to be weighed against the one that took its topic seat as a current one
 // (seatTx), now that a save gives it that seat once more (Late.noteSeatedTx): the other took it unaware of m, and nothing settled
 // that since (a mark tells of the text of m).
@@ -762,15 +877,33 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 // 대체된 기억은 다시 저장해도 대체된 채다. 쓴 쪽이 자리 없는 웹 글로 보고 자리를 준 저장만 다르다: 새로 저장한 것과 같아, 먼저 왔으면
 // 그 때로 자리를 겨뤘을 것이다.
 func (j *judging) contestsTx(m Memory) (bool, error) {
-	// 자리를 가져간 기억이 그 뒤에 대체됐으면 표시도 그때 닫혔다. 사람이나 글이 닫은 표시는 끝난 갈라짐이다.
-	marks, _, err := readableSplitsTx(j.tx, `kind=? AND memory_id=? AND (resolved_at=0 OR resolution=?)`, FlagSplit, m.SupersededBy, StateSuperseded)
-	return slices.ContainsFunc(marks, func(mark splitMark) bool { return mark.holder() == m.ID }), err
+	// 자리를 가져간 기억이 그 뒤에 대체됐으면 표시도 그때 닫혔다. 이 쓰기가 그 글을 이어 써서 방금 닫은 것도 열려 있던 것이다. 사람이나
+	// 다른 글이 닫은 표시는 끝난 갈라짐이다.
+	marks, _, err := readableSplitsTx(j.tx, `kind=? AND memory_id=?`, FlagSplit, m.SupersededBy)
+	return slices.ContainsFunc(marks, func(mark splitMark) bool {
+		return mark.holder() == m.ID && (mark.ResolvedAt == 0 || mark.Resolution == StateSuperseded || slices.Contains(j.continued, mark.ID))
+	}), err
 }
 
-// replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.
+// replaced says whether the write put memory id out of date for the one it wrote, on its writer's side: also when it was the one it
+// wrote that lost the topic seat to id there (lostHere).
 func (j *judging) replaced(id string) bool {
 	mine := j.l.Mine[id]
-	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about
+	return j.about != "" && (j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about || id != "" && id == j.lostHere())
+}
+
+// lostHere is the memory that kept the topic seat against the one the write gave it on its writer's side, "" when none did. There the
+// write was the last one all the same: only a clock that is behind had the other look newer.
+func (j *judging) lostHere() string {
+	if seen, mine := j.l.Seen[j.about], j.l.Mine[j.about]; seen.State != StateSuperseded && mine.lostSeat() {
+		return mine.SupersededBy
+	}
+	return ""
+}
+
+// lostSeat says whether c is out of date for another having its topic seat (settleSeatTx).
+func (c Content) lostSeat() bool {
+	return c.State == StateSuperseded && strings.HasPrefix(c.StaleReason, seatReason)
 }
 
 // replaceTx puts the memories the write replaced, by their topic or by the user's words on a conflict, out of date for memory
@@ -798,16 +931,23 @@ func (j *judging) replaceTx(id string) error {
 		} else if err != nil {
 			return err
 		}
-		_, touched := j.cs.before[old]
-		switch {
-		case b.State == StateCurrent:
-			j.knowing = append(j.knowing, old)
-			err = displaceTx(j.tx, b, m, j.now)
-		case b.Pinned && !touched && j.l.Seen[old].Pinned:
-			err = j.pinTx(id)
-		}
+		times, err := bundleTimesTx(j.tx, b)
 		if err != nil {
 			return err
+		}
+		_, touched := j.cs.before[old]
+		if b.SupersededBy != id && j.now > times.StateAt { // 나중에 쓴 것이 상태를 정한다
+			if b.State == StateCurrent {
+				j.knowing = append(j.knowing, old)
+			}
+			if err := displaceTx(j.tx, b, m, j.now); err != nil {
+				return err
+			}
+		}
+		if b.State != StateCurrent && b.Pinned && !touched && j.l.Seen[old].Pinned {
+			if err := j.pinTx(id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -954,6 +1094,11 @@ func (j *judging) supersedeTx(id string, in SaveInput) error {
 	if err != nil || m.State != StateCurrent {
 		return err
 	}
+	// 쓴 쪽에서 이미 물러나 있어 아무 일도 하지 않은 대체다. 그새 누가 되살렸으면 그쪽이 상태를 정했다.
+	in.Supersedes = slices.DeleteFunc(slices.Clone(in.Supersedes), func(old string) bool {
+		seen, ok := j.l.Seen[old]
+		return ok && seen.State != StateCurrent && !j.replaced(old)
+	})
 	made := j.out.rep.TopicMade
 	j.out.rep, err = j.s.supersedeTx(j.tx, m, in, j.now)
 	j.out.rep.TopicMade = made
@@ -1023,8 +1168,13 @@ func (j *judging) markTx() error {
 		if err != nil {
 			return err
 		}
-		marked := had && SameText(ContentOf(b), ContentOf(m)) && slices.Contains(j.l.run.marked, splitID(j.l.Op, textTheirs+"|"+id))
-		if m.State != StateSuperseded || had && b.State != StateCurrent || slices.Contains(j.knowing, id) || marked {
+		marked := had && SameText(ContentOf(b), ContentOf(m)) && slices.Contains(j.l.run.marksSince([2]int{}), splitID(j.l.Op, textTheirs+"|"+id))
+		// 물러나 있던 것을 쓴 쪽이 되살렸는데 자리를 얻지 못한 것도 그렇다.
+		revived := j.l.Seen[id].State != StateCurrent && j.l.Mine[id].State == StateCurrent &&
+			!slices.ContainsFunc(j.kept, func(k keptText) bool { return k.holder == id })
+		// 견준 끝에 도로 물러난 기억은 새 글이 진 것이다. 글이 그대로면 처음 밀릴 때 이미 표시했다.
+		revived = revived || slices.Contains(j.weighed, id) && !SameText(ContentOf(b), ContentOf(m))
+		if m.State != StateSuperseded || had && b.State != StateCurrent && !revived || slices.Contains(j.knowing, id) || marked {
 			continue
 		}
 		if err := j.s.markTextTx(j.tx, m, id, textMine, ContentOf(m), splitNote{Lost: m.Version}); err != nil {
@@ -1055,7 +1205,7 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 	// 되돌리는 줄이 여럿이면 뒤의 줄이 바꾸기 전의 글은 앞의 줄이 막 세운 것이다: 되돌리는 길에 지나간 글이지 밀린 남의 글이 아니다.
 	passed := map[string]bool{}
 	for _, c := range run.lines[from:] {
-		marked := len(run.marked)
+		since := run.marks()
 		was := slices.DeleteFunc(slices.Clone(c.Before.Memories), func(m Memory) bool { return passed[m.ID] })
 		if err := s.markLostTx(tx, was, undone); err != nil {
 			return err
@@ -1065,10 +1215,11 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 				passed[m.ID] = true
 			}
 		}
-		if len(run.marked) == marked {
+		left := run.marksSince(since)
+		if len(left) == 0 {
 			continue
 		}
-		ids, err := json.Marshal(run.marked[marked:])
+		ids, err := json.Marshal(left)
 		if err != nil {
 			return err
 		}
@@ -1100,7 +1251,7 @@ func (s *Store) markLostTx(tx *sql.Tx, was []Memory, undone []LedgerEntry) error
 				return err
 			}
 		}
-		if mine, ok := l.Mine[b.ID]; !known.unseen || ok && SameText(mine, text) {
+		if mine, ok := l.Mine[b.ID]; !known.unseen || ok && SameText(mine, text) && mine.State != StateSuperseded {
 			continue
 		}
 		said := false
@@ -1133,8 +1284,16 @@ func (l *Late) knownTx(m Memory) (lostBase, error) {
 	return lostBase{note: note, unseen: !SameText(seen.Content, text) && !(note.Base != baseUnknown && SameText(common, text))}, err
 }
 
+// marks says how many marks the write has left so far, the covered ones apart, for marksSince.
+func (r *lateRun) marks() [2]int { return [2]int{len(r.marked), len(r.covered)} }
+
+// marksSince are the marks the write left since n (marks).
+func (r *lateRun) marksSince(n [2]int) []string {
+	return slices.Concat(r.marked[n[0]:], r.covered[n[1]:])
+}
+
 // markTextTx marks text, in the history of holder, as the one that lost to the memory that stands in the place of m now. When
-// none does, the memory stays put away and that is told instead.
+// none does, the memory stays put away and that is told instead: the mark opens once what put it away is undone (coverSplitTx).
 func (s *Store) markTextTx(tx *sql.Tx, m Memory, holder, of string, text Content, note splitNote) error {
 	heir, err := heirTx(tx, m)
 	if err != nil && !missing(err) {
@@ -1143,7 +1302,10 @@ func (s *Store) markTextTx(tx *sql.Tx, m Memory, holder, of string, text Content
 	switch {
 	case err != nil || heir.State != StateCurrent:
 		s.late(tx).run.note(noteKeptRemoved, holder)
-		return nil
+		if err != nil {
+			return nil
+		}
+		return s.coverNewSplitTx(tx, heir, holder, of, note)
 	case SameText(ContentOf(heir), text):
 		return nil
 	}
@@ -1279,15 +1441,18 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 		return at, version
 	}
 	textAt, first := since(func(c Content) bool { return SameText(c, st.Content) })
-	st.TextAt = textAt
 	st.PlaceAt, _ = since(func(c Content) bool { return placeBundle(c) == placeBundle(st.Content) })
 	st.StateAt, _ = since(func(c Content) bool { return stateBundle(c) == stateBundle(st.Content) })
 	st.CadenceAt, _ = since(func(c Content) bool { return cadenceBundle(c) == cadenceBundle(st.Content) })
 	for _, v := range vs {
-		if v.Version > first && (v.Action == actionRestated || v.Action == actionRestore) {
-			st.TextAt = max(st.TextAt, v.At)
+		switch {
+		case v.Version > first && (v.Action == actionRestated || v.Action == actionRestore):
+			st.ChosenAt = max(st.ChosenAt, v.At)
+		case v.Version == first && v.Action != actionUndo:
+			st.ChosenAt = v.At
 		}
 	}
+	st.SaidAt = st.ChosenAt
 	lines, err := linesOfTx(tx, m.ID)
 	if err != nil {
 		return st, err
@@ -1316,9 +1481,10 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 			again = !undone
 		}
 		if again {
-			st.TextAt = max(st.TextAt, e.madeAt())
+			st.SaidAt = max(st.SaidAt, e.madeAt())
 		}
 	}
+	st.TextAt, st.Undone = max(textAt, st.SaidAt), st.SaidAt < textAt
 	return st, nil
 }
 

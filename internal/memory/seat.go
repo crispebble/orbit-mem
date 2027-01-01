@@ -71,6 +71,9 @@ func settleSeatTx(tx *sql.Tx, id string, now int64) ([]Displaced, error) {
 				}
 				out = append(out, Displaced{Before: loser, Winner: winner.ID})
 				if loser.ID == id {
+					if err := lateOf(tx).outdoneBy(holder.ID); err != nil {
+						return nil, err
+					}
 					return out, nil // 진 쪽은 displaceTx의 writeTx가 자리를 비웠다
 				}
 			}
@@ -124,6 +127,11 @@ func seatedAtTx(q querier, m Memory) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	took, err := seatRestoredTx(q, m)
+	if err != nil {
+		return 0, err
+	}
+	times.PlaceAt = max(times.PlaceAt, took)
 	givers, always, err := seatGiversTx(q, m)
 	if err != nil || always {
 		return times.PlaceAt, err
@@ -147,6 +155,27 @@ func seatedAtTx(q querier, m Memory) (int64, error) {
 		}
 	}
 	return max(times.PlaceAt, came), nil
+}
+
+// seatRestoredTx is when a restore last brought m back and put the holder of its topic seat out of date for it, 0 when none did: its
+// writer chose m over the value the seat had then. One that brought m back to an empty seat chose it over nothing.
+func seatRestoredTx(q querier, m Memory) (int64, error) {
+	lines, err := linesOfTx(q, m.ID)
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range lines {
+		if e.ProposalKind != ChangeRestore || !slices.ContainsFunc(e.Before.Memories, func(b Memory) bool { return b.ID == m.ID && b.State != StateCurrent }) {
+			continue
+		}
+		if !slices.ContainsFunc(e.Before.Memories, func(b Memory) bool { return b.ID != m.ID && b.State == StateCurrent && seatOf(b, b.Trust) != "" }) {
+			continue
+		}
+		if undone, err := undoneBeforeTx(q, e.ID, ""); err != nil || !undone {
+			return e.madeAt(), err
+		}
+	}
+	return 0, nil
 }
 
 // seatGiversTx are the ledger lines that attached to m a source its topic seat needs, newest first. always says that it had one from

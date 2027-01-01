@@ -1099,7 +1099,7 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		m.Pinned = false
 		m.Version++
 		m.UpdatedAt = max(now, m.UpdatedAt)
-		if err := writeTx(tx, m, "revert", why, now); err != nil {
+		if err := writeTx(tx, m, actionUndo, why, now); err != nil {
 			return nil, err
 		}
 		changed = append(changed, id)
@@ -1572,12 +1572,12 @@ func undoSeatTx(tx *sql.Tx, m Memory, why string, now int64, left map[string]int
 		}
 	}
 	if holder == "" || left[m.ID]+left[holder] == 0 {
-		return writeSeatTx(tx, m, "revert", why, now)
+		return writeSeatTx(tx, m, actionUndo, why, now)
 	}
 	if err := setSeatTx(tx, holder, ""); err != nil {
 		return nil, err
 	}
-	displaced, err := writeSeatTx(tx, m, "revert", why, now)
+	displaced, err := writeSeatTx(tx, m, actionUndo, why, now)
 	if err != nil || left[m.ID] == 0 {
 		return displaced, err
 	}
@@ -2621,7 +2621,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 			return err
 		}
 		if same {
-			err = sharedTextTx(tx, id, ContentOf(snap), nil)
+			err = sharedTextTx(tx, id, ContentOf(snap), nil, nil)
 		} else {
 			err = s.closeSeenSplitsTx(tx, id, splitEdited)
 		}

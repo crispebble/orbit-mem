@@ -56,10 +56,12 @@ var mixedKinds = []string{
 // sharedKinds는 기억 하나의 몇 안 되는 글을 여럿이 세우고 되돌리는 쓰기다. 온갖 쓰기를 섞으면 셋이 같은 글에서 만나는 일이 드물다.
 var sharedKinds = []string{"글", "앞의 글", "앞의 글", "마지막 것 되돌리기", "마지막 것 되돌리기", "마지막 것 되돌리기", "되살리기", "확인", "태그"}
 
-// sharedSteps는 셋이 같은 것을 받고 끊긴 채 저마다 몇 번 쓴 뒤 섞어 보내기를 두 번 한다.
-func sharedSteps(seed int64) []step {
+func sharedSteps(seed int64) []step { return fewSteps(seed, "새 제목", sharedKinds) }
+
+// fewSteps는 셋이 같은 것을 받고 끊긴 채 저마다 몇 번 쓴 뒤 섞어 보내기를 두 번 한다.
+func fewSteps(seed int64, first string, kinds []string) []step {
 	rng := rand.New(rand.NewSource(seed))
-	steps := []step{{what: "새 제목"}, {what: "글", wait: time.Minute}}
+	steps := []step{{what: first}, {what: "글", wait: time.Minute}}
 	for range 2 {
 		for range 9 {
 			steps = append(steps, step{what: "보내기", pc: rng.Intn(3), wait: time.Minute})
@@ -68,11 +70,27 @@ func sharedSteps(seed int64) []step {
 			steps = append(steps, step{what: "받기", pc: pc})
 		}
 		for range 7 {
-			steps = append(steps, step{sharedKinds[rng.Intn(len(sharedKinds))], rng.Intn(3), rng.Intn(1000), rng.Intn(1000), rng.Intn(1000), time.Duration(rng.Intn(90)) * time.Minute})
+			steps = append(steps, step{kinds[rng.Intn(len(kinds))], rng.Intn(3), rng.Intn(1000), rng.Intn(1000), rng.Intn(1000), time.Duration(rng.Intn(90)) * time.Minute})
 		}
 	}
 	return steps
 }
+
+// slowKinds는 주제 자리 몇 개와 같은 제목에 몰리는 쓰기다. 자리는 고친 때로 겨루니 시계가 어긋난 컴퓨터에서 다르게 정해지기 쉽다.
+var slowKinds = []string{"같은 주제", "같은 주제", "웹 글 저장", "웹 글 저장", "다시 저장", "다시 저장", "바꿔 다시 저장", "바꿔 다시 저장", "말로 다시 저장",
+	"주제 옮기기", "주제 옮기기", "글", "태그", "치움", "지목한 대체", "되돌리기", "마지막 것 되돌리기", "세션 되돌리기", "되살리기", "확인"}
+
+// slowSteps는 시계가 늦은 컴퓨터 둘이 낀 걸음이다.
+func slowSteps(seed int64) []step {
+	rng := rand.New(rand.NewSource(seed))
+	behind := []int{10, 180, 1, 60 * 24}
+	return append([]step{{what: "시계", pc: 0, a: -behind[rng.Intn(len(behind))]}, {what: "시계", pc: 1}, {what: "시계", pc: 2, a: -behind[rng.Intn(len(behind))]}},
+		mixedSteps(seed, slowKinds, 30)...)
+}
+
+// undoKinds는 기억 몇 개에 몰리는 쓰기와, 그것을 통째로나 하나씩 되돌리는 것이다.
+var undoKinds = []string{"같은 주제", "같은 주제", "지목한 대체", "글", "글", "앞의 글", "말이 든 고침", "말이 든 고침", "다시 저장", "말로 다시 저장", "웹 글 저장", "태그",
+	"되살리기", "되살리기", "치움", "세션 되돌리기", "세션 되돌리기", "마지막 것 되돌리기", "마지막 것 되돌리기", "되돌리기"}
 
 func mixedSteps(seed int64, kinds []string, count int) []step {
 	rng := rand.New(rand.NewSource(seed))
@@ -227,6 +245,8 @@ func runMixed(t *testing.T, steps []step) string {
 func (w *mixed) step(p step) {
 	pc := w.pcs[p.pc]
 	switch p.what {
+	case "시계": // 서버보다 a분 앞선다
+		pc.skew = time.Duration(p.a) * time.Minute
 	case "보내기":
 		if len(pc.waiting) > 0 {
 			w.send(pc)
@@ -361,15 +381,19 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 			in.Links, named = []LinkTo{{ID: any.ID}}, []string{any.ID}
 		}
 		return saves(in), fresh, named
-	case "다시 저장", "말로 다시 저장":
+	case "다시 저장", "말로 다시 저장", "바꿔 다시 저장":
 		if !ok {
 			return nil, "", nil
 		}
 		in := save(m.Title, m.Topic, m.Body)
+		if p.what == "바꿔 다시 저장" {
+			fresh = w.text()
+			in.Body = fresh
+		}
 		if p.what == "말로 다시 저장" {
 			in.Source = said(m.Body)
 		}
-		return saves(in), "", []string{m.ID}
+		return saves(in), fresh, []string{m.ID}
 	case "말이 든 고침":
 		fresh = w.text()
 		return edit(UpdateInput{Body: &fresh, Sources: []Source{said(fresh)}})
@@ -671,6 +695,11 @@ func (w *mixed) reopened(op *mixedWrite, marks []mixedMark, held map[string]bool
 			if settled || !slices.Contains(ids, any(m.ID)) || m.ResolvedAt == 0 || m.Resolution != splitContinued || held[m.lost] || w.said(undone, m.holder, m.lost) {
 				continue
 			}
+			if slices.ContainsFunc(marks, func(o mixedMark) bool {
+				return o.ResolvedAt == 0 && o.MemoryID == m.MemoryID && o.holder == m.holder && o.lost == m.lost
+			}) {
+				continue // 같은 글을 알리는 표시가 열려 있다: 글마다 표시는 하나다
+			}
 			if now, err := w.server.Get(m.MemoryID); err == nil && now.State == StateCurrent {
 				w.wrong("%s(%s)가 되돌린 줄 %s가 이어 쓴 글 %q(%s)가 표시 없이 밀렸다", op.what, op.late.Op, line, m.lost, m.holder)
 			}
@@ -769,6 +798,7 @@ func (w *mixed) said(lines []string, id, body string) bool {
 type mixedLine struct {
 	id, revertOf, revertedBy string
 	op, session              string // 이 줄을 남긴 쓰기와 그 세션
+	made                     int64
 	before                   LedgerBefore
 }
 
@@ -808,8 +838,9 @@ func (w *mixed) stand() mixedStand {
 	var line mixedLine
 	var before, a, b string
 	var at int64
-	each(`SELECT id, revert_of, reverted_by, CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.op'),id) ELSE id END, session, before FROM ledger ORDER BY rowid`,
-		[]any{&line.id, &line.revertOf, &line.revertedBy, &line.op, &line.session, &before}, func() {
+	each(`SELECT id, revert_of, reverted_by, CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.op'),id) ELSE id END, session,
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.made'),at) ELSE at END, before FROM ledger ORDER BY rowid`,
+		[]any{&line.id, &line.revertOf, &line.revertedBy, &line.op, &line.session, &line.made, &before}, func() {
 			line.before = LedgerBefore{}
 			if err := json.Unmarshal([]byte(before), &line.before); err != nil {
 				w.t.Fatal(err)
@@ -825,10 +856,10 @@ func (w *mixed) stand() mixedStand {
 
 // undone은 되돌리기 op가 서버에서 한 일을 원장과 견준다: 되돌렸다고 적은 줄이 한 것만, 그리고 그것은 모두 없어졌는가.
 func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
-	mine := map[string]bool{} // 되돌렸다고 적은 줄
+	mine, made := map[string]bool{}, int64(0) // 되돌렸다고 적은 줄과 되돌린 때
 	for _, l := range after.lines {
 		if l.op == op.late.Op && l.revertOf != "" {
-			mine[l.revertOf] = true
+			mine[l.revertOf], made = true, l.made
 		}
 	}
 	for line := range mine {
@@ -847,7 +878,10 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 	type claim struct {
 		source, id, body string
 		others           bool
+		made             int64
 	}
+	// revived는 되돌린 줄이 글은 그대로 두고 다시 세우기만 한 기억의 글이 그 앞에 물러난 때다. 그 전에 한 말은 늦게 왔어도 물러난 것에 진 말이다.
+	revived := map[string]int64{}
 	by := map[string]string{} // 기억 → 그것을 바꾼 마지막 되돌린 줄의 세션
 	var claims []claim
 	replaced := map[string][]string{} // 되돌린 줄이 만든 기억 → 그 줄이 그것으로 대체한 현재값
@@ -878,10 +912,16 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 				if action == "" {
 					continue
 				}
-				// 밀린 채로 남은 글과 되살린 글은 앞의 글과 같아도 그 줄이 말한 것이다
-				if m.Body != was.Body || m.Title != was.Title || action == "split_lost" || action == actionRestore {
+				// 밀린 채로 남은 글과 되살린 글은 앞의 글과 같아도 그 줄이 말한 것이다. 진 되살리기의 마지막 버전은 그것을 이긴 남의 글이다
+				_, before := w.version(was.ID, v-1)
+				restored := action == actionRestore && !(v-1 > was.Version && before == actionSplitLost)
+				if m.Body != was.Body || m.Title != was.Title || action == actionSplitLost || restored {
 					if key := was.ID + " " + m.Body; mine[l.id] {
-						wrote[key] = true
+						if wrote[key] = true; restored && m.Body == was.Body && was.State != StateCurrent {
+							revived[key] = was.UpdatedAt
+						} else {
+							delete(revived, key)
+						}
 					} else {
 						others[key] = true
 					}
@@ -894,11 +934,14 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 					undoes[was.ID] = true
 				}
 				if !mine[l.id] {
-					from := was
-					if action == actionRestore { // 되살리기는 그 버전을 통째로 고른 것이다
-						from = Memory{}
+					given := mixedFields(was, m)
+					if action == actionRestore { // 되살리기는 그 버전을 통째로 고른 것이다. 빈 칸도 고른 값이다
+						given = mixedFields(Memory{Title: "\x00", Tags: []string{"\x00"}, Topic: "\x00"}, m)
 					}
-					for _, f := range mixedFields(from, m) {
+					if action == actionRestated && l.made > made { // 되돌리기보다 나중에 같은 글로 고친 것도 그 글을 고른 것이다
+						given = append(given, " 글 "+m.Title+m.Body)
+					}
+					for _, f := range given {
 						fields[was.ID+f] = true
 					}
 				} else if c := changes[was.ID]; c != nil {
@@ -922,7 +965,7 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 			// 앱이 등급을 낮춘 사본은 앞의 글을 말한 것이다
 			copied := slices.ContainsFunc(l.before.SourcesGone, func(g GoneSource) bool { return g.Lowered == src })
 			if undoes[id] && !mine[l.id] && !copied {
-				claims = append(claims, claim{src, id, text[id], l.session != by[id] && l.revertOf == ""})
+				claims = append(claims, claim{src, id, text[id], l.session != by[id] && l.revertOf == "", l.made})
 			}
 		}
 	}
@@ -990,7 +1033,8 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 	}
 	for _, c := range claims {
 		// 되돌린 줄이 쓴 글에 붙은 것만 본다. 남이 다른 글로 고쳤으면 나중 것이 남고, 컴퓨터의 고침처럼 있던 근거도 남는다.
-		if !c.others || !wrote[c.id+" "+c.body] || w.texts[c.id] != c.body || before.sources[c.source] != c.id {
+		if !c.others || !wrote[c.id+" "+c.body] || w.texts[c.id] != c.body || before.sources[c.source] != c.id ||
+			c.made <= revived[c.id+" "+c.body] {
 			continue
 		}
 		if now, err := getTx(w.server.db, c.id); err == nil && (now.State != StateCurrent || now.Body != c.body) {
@@ -1119,6 +1163,29 @@ func TestMixed_컴퓨터_셋이_무엇을_어떤_차례로_보내도_글이_사�
 func TestMixed_컴퓨터_셋이_같은_글을_세우고_되돌려도_글이_사라지지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	mixedRuns(t, 5**mixedSeeds, sharedSteps)
+}
+
+func TestMixed_시계가_늦은_컴퓨터가_끼어도_글이_사라지지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	mixedRuns(t, 2**mixedSeeds, slowSteps)
+	if bad := runMixed(t, []step{
+		{"같은 주제", 0, 0, 0, 0, 0}, {"보내기", 0, 0, 0, 0, time.Minute}, {"웹 글 저장", 0, 168, 988, 559, 16 * time.Minute}, {"보내기", 0, 0, 0, 0, time.Minute},
+		{"받기", 2, 0, 0, 0, 0}, {"다시 저장", 2, 221, 524, 963, 47 * time.Minute},
+	}); bad != "" {
+		t.Error(bad)
+	}
+}
+
+func TestMixed_세션_되돌리기가_잦아도_남의_말을_거두지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	mixedRuns(t, 5**mixedSeeds, func(seed int64) []step { return fewSteps(seed, "같은 주제", undoKinds) })
+	// 진 되살리기의 마지막 버전에 있는 글은 되살린 세션의 것이 아니다. 저장까지 되돌렸으면 기억은 치워지고, 남의 글은 치움을 되돌리면 보인다.
+	if bad := runMixed(t, []step{
+		{"같은 주제", 0, 0, 0, 0, 0}, {"글", 0, 0, 0, 0, time.Minute}, {"보내기", 0, 0, 0, 0, time.Minute}, {"받기", 2, 0, 0, 0, 0},
+		{"되살리기", 0, 324, 17, 149, 29 * time.Minute}, {"말이 든 고침", 2, 4, 642, 246, 38 * time.Minute}, {"세션 되돌리기", 0, 273, 532, 733, 56 * time.Minute},
+	}); bad != "" {
+		t.Error(bad)
+	}
 }
 
 func mixedRuns(t *testing.T, seeds int, of func(seed int64) []step) {
