@@ -471,6 +471,48 @@ func TestDoctor_보내지_못한_것을_말한다(t *testing.T) {
 	}
 }
 
+func TestDoctor_기억_수는_이_컴퓨터와_클라우드를_나눠_보인다(t *testing.T) {
+	onTerminal(t)
+	c, _ := connectedHome(t)
+	s := seed(t)
+	save := func(title string) {
+		if _, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: title, Body: title, Source: memory.Source{Kind: memory.SourceWork}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("이 컴퓨터의 사실")
+	report := func() (rep struct{ Memories, CloudMemories map[string]int }) {
+		if err := json.Unmarshal([]byte(runOK(t, "", "doctor", "--json")), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	c.save(t, "서버의 사실 하나")
+	c.save(t, "서버의 사실 둘")
+	runOK(t, "", "cloud", "sync")
+	const local, there = "Memories on this computer: current 1 ·", "Memories in the cloud: current 2 ·"
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, local) || !strings.Contains(out, there) {
+		t.Errorf("%s", out)
+	}
+	if rep := report(); rep.Memories[memory.StateCurrent] != 1 || rep.CloudMemories[memory.StateCurrent] != 2 {
+		t.Errorf("%+v", rep)
+	}
+	// 읽을 사본이 없으면 0개라고 하지 않는다
+	if err := os.Remove(cloudDir().DB()); err != nil {
+		t.Fatal(err)
+	}
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, local) || strings.Contains(out, "Memories in the cloud: current") || !strings.Contains(out, "Memories in the cloud: ") {
+		t.Errorf("사본이 없을 때: %s", out)
+	}
+	runOK(t, "", "disconnect", "--drop")
+	if out := runOK(t, "", "doctor"); !strings.Contains(out, "Memories: current 1 ·") || strings.Contains(out, "cloud: ") {
+		t.Errorf("끊은 뒤: %s", out)
+	}
+	if rep := report(); rep.CloudMemories != nil {
+		t.Errorf("끊은 뒤: %+v", rep)
+	}
+}
+
 func TestBackup_보낼_목록도_본인만_읽게_복사한다(t *testing.T) {
 	offline(t, "백업할 사실")
 	runOK(t, "", "backup")
