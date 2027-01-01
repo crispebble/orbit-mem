@@ -375,9 +375,11 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 	return did, s.keepAwayAs(ctx, w)
 }
 
-// itsOwn says of an error of Client.late that the server answered and failed at this line, or did not get it whole: another line
-// may go all the same.
-func itsOwn(err error) bool { return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) }
+// itsOwn says of an error of Client.late that the server answered and failed at this line, or did not get it whole for what the line
+// is: another line may go all the same.
+func itsOwn(err error) bool {
+	return errors.Is(err, ErrServer) || errors.Is(err, ErrCutShort) || errors.Is(err, ErrFrontLimit)
+}
 
 // resting are the waiting lines of the connection device that the server itself failed at (itsOwn) at their last send, within the
 // given time.
@@ -517,7 +519,7 @@ func (w *WaitingList) heardOfWrites(answer error) error {
 	_, front := errors.AsType[frontStatus](answer)
 	_, coded := errors.AsType[*cloudapi.Error](answer)
 	switch {
-	case errors.Is(answer, ErrMisdirected), silent(answer):
+	case errors.Is(answer, ErrMisdirected), silent(answer), errors.Is(answer, ErrFrontLimit), errors.Is(answer, ErrCutShort) && !coded: // 앞단이 막았다
 		return nil
 	case front, errors.Is(answer, ErrNotServer), coded && !refusedRequest(answer) && !haltsAll(answer) && !itsOwn(answer): // 처음 보는 code도 쓰기를 본 답이 아니다
 		return w.setTime(metaNoWrites)

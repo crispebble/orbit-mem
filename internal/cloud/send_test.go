@@ -427,6 +427,9 @@ func TestSend_서버의_답마다_줄을_남기거나_지운다(t *testing.T) {
 		"서버 앞의 502":       {502, "Content-Type: text/html", "<html>", away},
 		"준비 안 됨":          {503, asJSON, code(cloudapi.CodeNotReady), away},
 		"본문이 잘림":          {408, asJSON, unready, waits},
+		"서버 앞의 408":       {408, "Content-Type: text/html", "<html>", waits},
+		"서버 앞의 413":       {413, "Content-Type: text/html", "<html>", waits},
+		"서버 앞의 413과 JSON": {413, asJSON, code("request-too-big"), waits},
 		"421":             {421, "", "", away},
 		"429":             {429, asJSON, code(cloudapi.CodeTooMany), away},
 		"까닭 없는 429":       {429, asJSON, `{"code":"too-many"}`, away},
@@ -846,6 +849,48 @@ func TestDrain_본문이_잘린_줄은_건너뛰고_준비_안_된_서버에는_
 	}
 }
 
+// 앞에 선 웹 서버가 직접 답하는 408과 413은 그 요청의 시간과 크기의 일이다. 서버가 쓰기를 받지 않는 것도, 닿지 않는 것도 아니다.
+func TestDrain_앞단이_크기나_시간으로_막은_줄은_저만_기다린다(t *testing.T) {
+	for name, x := range map[string]struct {
+		status int
+		why    error
+	}{"408": {408, ErrCutShort}, "413": {413, ErrFrontLimit}} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.only("큰 사실", x.status, "<html>")
+			s.waits(saving("큰 사실", ""))
+			reach, err := s.d.Reached()
+			if err != nil || reach.NoWrites || reach.Away {
+				t.Errorf("혼자 기다릴 때: %+v %v", reach, err)
+			}
+			if out, err := s.write(saving("작은 사실", "")); err != nil || out.Unsent != "" {
+				t.Errorf("다른 저장이 늦었다: %+v %v", out, err)
+			}
+			got := s.list(StateWaiting)
+			if len(got) != 1 || got[0].Why != x.why.Error() || !got[0].Unsure {
+				t.Errorf("%+v", got)
+			}
+			s.ask(nil)
+			s.drain()
+			s.once("작은 사실", "큰 사실")
+		})
+	}
+}
+
+// 앞단의 답은 서버가 쓰기를 받는지 말하지 않는다: 앞서 알던 것을 지우지 않는다.
+func TestDrain_앞단의_413은_쓰기의_길이_없다는_것을_지우지_않는다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("사실", ""))
+	s.says(404, "", "404 page not found")
+	s.drain()
+	s.says(413, "", "<html>")
+	s.drain()
+	must(t, s.sync())
+	if reach, err := s.d.Reached(); err != nil || !reach.NoWrites {
+		t.Errorf("%+v %v", reach, err)
+	}
+}
+
 // 도구는 부름마다 제 줄만 보낸다. 실패한 줄을 기억하지 않으면 깨진 서버에서 부름마다 답을 기다린다.
 func TestSend_깨진_서버에는_잇달아_두_줄까지만_묻는다(t *testing.T) {
 	s := newSending(t)
@@ -1211,9 +1256,11 @@ func TestDrain_한_줄만_하루_넘게_실패하면_거절한다(t *testing.T) 
 		status int
 		body   string
 	}{
-		"500":   {500, broken},
-		"408":   {408, unready},
-		"서버의 탓": {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`},
+		"500":     {500, broken},
+		"408":     {408, unready},
+		"앞단의 408": {408, "<html>"},
+		"앞단의 413": {413, "<html>"},
+		"서버의 탓":   {200, `{"retry":true,"error":{"code":"internal","message":"x"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSending(t)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -27,8 +28,10 @@ var (
 	ErrNotServer    = i18n.Err("cloud.err.not_server")
 	ErrTooMany      = i18n.Err("cloud.err.too_many")
 	ErrServer       = i18n.Err("cloud.err.server")
-	// ErrCutShort is the server's 408: the request did not reach it whole. Another one may.
+	// ErrCutShort is a 408, of the server or of something in front of it: the request did not reach it whole. Another one may.
 	ErrCutShort = i18n.Err("cloud.err.cut_short")
+	// ErrFrontLimit is a write that something in front of the server takes to be too large. A smaller one may go.
+	ErrFrontLimit = i18n.Err("cloud.err.front_limit")
 	// ErrMisdirected is the server's 421: it does not answer at the address it was asked at, usually because its public
 	// address changed. The connection stays good for the new one (Dir.Move). Its text does not say what to do: the error
 	// of a request wraps it with the address and that.
@@ -146,7 +149,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 		if res.StatusCode >= 500 {
 			return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, frontStatus(res.Status))
 		}
-		return ErrNotServer
+		return frontAnswer{res.StatusCode, ErrNotServer}
 	}
 	switch e.Code {
 	case cloudapi.CodeUnauthorized:
@@ -169,6 +172,9 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 			return cutShort{&e}
 		}
 	}
+	if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusRequestEntityTooLarge && e.Code != cloudapi.CodeTooLarge {
+		return frontAnswer{res.StatusCode, &e} // 서버는 두 상태를 이 code로 답하지 않는다
+	}
 	return &e
 }
 
@@ -177,6 +183,27 @@ type cutShort struct{ answer *cloudapi.Error }
 
 func (c cutShort) Error() string   { return ErrCutShort.Error() }
 func (c cutShort) Unwrap() []error { return []error{ErrCutShort, c.answer} }
+
+// frontAnswer is the error of an answer that something in front of the server gave, with its status.
+type frontAnswer struct {
+	status int
+	error
+}
+
+func (f frontAnswer) Unwrap() error { return f.error }
+
+// ofRequest is the error of a write for err: a 408 and a 413 of something in front of the server are about the time and the size of
+// that one request. They say nothing of whether the server takes writes, nor whether it got this one.
+func ofRequest(err error) error {
+	front, _ := errors.AsType[frontAnswer](err)
+	switch front.status {
+	case http.StatusRequestTimeout:
+		return ErrCutShort
+	case http.StatusRequestEntityTooLarge:
+		return ErrFrontLimit
+	}
+	return err
+}
 
 // frontStatus is the status of a failure that something in front of the server answered with.
 type frontStatus string

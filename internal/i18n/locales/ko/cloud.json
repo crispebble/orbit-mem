@@ -114,6 +114,7 @@
   "cloud.err.address": "서버 주소가 올바르지 않습니다. 예: https://mem.example.com",
   "cloud.err.bad_code": "연결 코드가 틀렸거나 이미 쓰였거나 시간이 지났습니다. 새 코드를 받아 주세요",
   "cloud.err.changed_there": "그새 다른 곳에서 바뀌어 적지 않았습니다. 다시 읽고 고쳐 주세요",
+  "cloud.err.front_limit": "서버 앞에 선 웹 서버가 이 크기의 요청을 받지 않습니다. 그 웹 서버의 본문 크기 제한을 늘려 주세요",
   "cloud.err.half_reverted": "클라우드 쪽 변경은 되돌렸고(%s) 이 기기 쪽은 되돌리지 못했습니다",
   "cloud.err.cut_short": "서버가 요청을 끝까지 받지 못했습니다. 연결이 느리거나, 서버 앞의 웹 서버가 본문을 잘랐을 수 있습니다",
   "cloud.err.line_fails": "서버가 이 변경에서만 하루 넘게 오류를 내서 보내기를 그만뒀습니다. 서버의 기록을 확인해 주세요",

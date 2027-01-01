@@ -114,6 +114,7 @@
   "cloud.err.address": "The server address is not valid. Example: https://mem.example.com",
   "cloud.err.bad_code": "The connect code is wrong, used or expired. Get a new one",
   "cloud.err.changed_there": "This was changed somewhere else meanwhile, so nothing was written. Read it again and then change it",
+  "cloud.err.front_limit": "A web server in front of the server does not take a request of this size. Raise its limit on the size of a body",
   "cloud.err.half_reverted": "The changes in the cloud were undone (%s) but those on this device were not",
   "cloud.err.cut_short": "The request did not reach the server whole: the connection is slow, or a web server in front of it cut the body",
   "cloud.err.line_fails": "The server failed at this change, and at no other, for more than a day, so it is no longer sent. See the log of the server",

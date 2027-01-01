@@ -60,7 +60,7 @@ func (c Client) Write(ctx context.Context, in cloudapi.WriteIn) (cloudapi.WriteO
 // late is Write of any late write: body is what path takes, and is answered with a cloudapi.WriteOut.
 func (c Client) late(ctx context.Context, path string, body any) (out cloudapi.WriteOut, err error) {
 	if err := c.post(ctx, path, body, &out); err != nil {
-		return cloudapi.WriteOut{}, err
+		return cloudapi.WriteOut{}, ofRequest(err)
 	}
 	if out.Outcome == "" && !out.Retry && out.Error == nil { // 다른 것이 200과 JSON으로 답했다. 거절로 읽으면 쓰기가 사라진다
 		return cloudapi.WriteOut{}, ErrNotServer
