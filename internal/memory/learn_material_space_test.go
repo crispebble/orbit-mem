@@ -373,45 +373,114 @@ func TestLearnSpaceLists_한도는_두_곳을_합쳐_센다(t *testing.T) {
 	}
 }
 
-// 끊긴 채 어제 저장해 오늘 도착한 기억은 원장의 때가 오늘이다. 쓴 때로 견준다.
-func TestLearnSaved_사본의_원장에서_그_세션이_만든_기억을_더하고_쓴_때로_견준다(t *testing.T) {
+// 사본 원장의 때는 서버의 시계다. 이 컴퓨터의 때와 견줘 거르면 시계가 어긋난 만큼 방금 저장한 것이 빠진다.
+func TestLearnSaved_서버의_시계가_어긋나도_방금_저장한_기억이_있다(t *testing.T) {
+	for name, skew := range map[string]time.Duration{"서버가 5분 빠르다": 5 * time.Minute, "서버가 5분 늦다": -5 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			x := newLearnSpace(t)
+			session := recentSessions(t, x.s, "talk", LearnMinSessions)[0]
+			x.far.Now = func() time.Time { return x.c.now().Add(skew) }
+			direct := x.saveThere(session, "바로 보낸 저장", "본문 하나")
+			late := x.lateThere(session, "답을 못 받아 늦게 간 저장", x.far.Now())
+			yesterday := x.lateThere(session, "어제 끊긴 채 저장", x.far.Now().Add(-24*time.Hour))
+			got := x.savedOf(session)
+			for _, id := range []string{direct, late, yesterday} {
+				if !slices.Contains(got, id) {
+					t.Errorf("저장한 기억 %v에 %s가 없다", got, id)
+				}
+			}
+		})
+	}
+}
+
+func TestLearnSaved_같은_제목으로_덮어쓴_저장도_있고_도구의_고침은_없다(t *testing.T) {
 	x := newLearnSpace(t)
 	session := recentSessions(t, x.s, "talk", LearnMinSessions)[0]
-	now := x.c.t
-	save := func(title string, made, arrived time.Time) string {
-		t.Helper()
-		in := fact(title, title+" 본문", "")
-		in.Who = Who{Session: session + "/sub", Host: learnHost, Actor: ActorAI}
-		var id string
-		run := func(s *Store) error {
-			m, _, err := s.SaveWith(in)
-			id = m.ID
-			return err
-		}
-		if made.IsZero() { // 원장에 서버의 때만 있다
-			x.far.Now = func() time.Time { return arrived }
-			must(t, run(x.far))
-		} else {
-			must(t, asLate(x.far, &Late{Op: NewID("l-")}, made, arrived, run))
-		}
-		x.far.Now = x.c.now
-		return id
-	}
-	yesterday := save("어제 끊긴 채 저장", now.Add(-24*time.Hour), now.Add(time.Minute))
-	slow := save("시계가 앞선 서버", time.Time{}, now.Add(time.Hour))
-	after := save("표를 잡은 뒤에 쓴 것", now.Add(time.Hour), now.Add(time.Hour))
-	tk, err := x.s.LearnAcquire(learnHost)
+	rewritten := x.saveThere("other-1", "배포 절차", "옛 본문")
+	confirmed := x.saveThere("other-2", "시험 절차", "같은 본문")
+	replaced := x.saveThere("other-3", "낡은 절차", "낡은 본문")
+	edited := x.saveThere("other-4", "고치기만 할 기억", "처음 본문")
+	x.c.t = x.c.t.Add(time.Minute)
+	x.saveThere(session, "배포 절차", "새 본문")
+	x.saveThere(session, "시험 절차", "같은 본문", replaced)
+	body := "고친 본문"
+	_, _, err := x.far.UpdateWith(UpdateInput{ID: edited, Body: &body, Who: Who{Session: session, Host: learnHost, Actor: ActorAI}})
 	must(t, err)
+	got := x.savedOf(session)
+	if !slices.Contains(got, rewritten) || !slices.Contains(got, confirmed) || slices.Contains(got, edited) || slices.Contains(got, replaced) {
+		t.Errorf("저장한 기억 %v: 덮어쓴 %s, 다시 확인한 %s, 고친 %s, 대체된 %s", got, rewritten, confirmed, edited, replaced)
+	}
+}
+
+func (x *learnSpace) saveThere(session, title, body string, supersedes ...string) string {
+	x.t.Helper()
+	in := fact(title, body, "")
+	in.Who, in.Supersedes = Who{Session: session + "/sub", Host: learnHost, Actor: ActorAI}, supersedes
+	m, _, err := x.far.SaveWith(in)
+	must(x.t, err)
+	return m.ID
+}
+
+// lateThere는 made에 쓴 늦은 저장이다. made는 서버의 시계다.
+func (x *learnSpace) lateThere(session, title string, made time.Time) (id string) {
+	x.t.Helper()
+	in := fact(title, title+" 본문", "")
+	in.Who = Who{Session: session + "/sub", Host: learnHost, Actor: ActorAI}
+	must(x.t, asLate(x.far, &Late{Op: NewID("l-")}, made, x.far.Now(), func(s *Store) error {
+		m, _, err := s.SaveWith(in)
+		id = m.ID
+		return err
+	}))
+	return id
+}
+
+// savedOf는 새 정리의 재료에서 session이 저장한 기억이다.
+func (x *learnSpace) savedOf(session string) []string {
+	x.t.Helper()
+	tk, err := x.s.LearnAcquire(learnHost)
+	must(x.t, err)
 	o := x.options()
 	o.Space = x.far
-	m := mustMaterial(t, x.s, tk, o)
+	m := mustMaterial(x.t, x.s, tk, o)
 	i := slices.IndexFunc(m.Sessions, func(s LearnSession) bool { return s.Session == session })
 	if i < 0 {
-		t.Fatalf("세션이 없다 %+v", m.Sessions)
+		x.t.Fatalf("세션이 없다 %+v", m.Sessions)
 	}
-	got := m.Sessions[i].Saved
-	if !slices.Contains(got, yesterday) || !slices.Contains(got, slow) || slices.Contains(got, after) {
-		t.Errorf("저장한 기억 %v, 어제 %s, 앞선 시계 %s, 뒤 %s", got, yesterday, slow, after)
+	return m.Sessions[i].Saved
+}
+
+// 읽지 못한 표시가 있어도 다른 표시는 싣고, 무엇이 끝났는지 모르니 앞당기기는 지우지 않는다.
+func TestLearnSplits_읽지_못한_표시가_있으면_나머지는_싣고_앞당기기를_지우지_않는다(t *testing.T) {
+	x := newLearnSpace(t)
+	marks := manySplits(t, x.far, 2)
+	// 새것부터 읽으니 나중에 만든 것을 못 읽게 한다.
+	_, err := x.far.db.Exec(`UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`, marks[1])
+	must(t, err)
+	if !x.early(marks...) {
+		t.Error("읽을 수 있는 표시를 앞당기지 않는다")
+	}
+	_, m, settled := x.material(func(o *LearnOptions) { o.Early = marks })
+	if !slices.Equal(splitIDs(m), marks[:1]) || len(settled) != 0 {
+		t.Errorf("실은 것 %v, 뺀 것 %v", splitIDs(m), settled)
+	}
+}
+
+func TestLearnSplits_완전히_지운_서버_기억의_본_횟수는_다음_정리가_지운다(t *testing.T) {
+	x := newLearnSpace(t)
+	theirs := manySplits(t, x.far, 1)
+	mine := splitWithin(t, x.s)
+	tk, m, _ := x.material(nil)
+	if len(m.Splits) != 2 {
+		t.Fatalf("갈라짐 %v", splitIDs(m))
+	}
+	x.done(tk)
+	for _, q := range []string{`DELETE FROM audit_flags WHERE id=?`, `DELETE FROM memories WHERE id=(SELECT 'm-000000000100' WHERE ?<>'')`} {
+		_, err := x.far.db.Exec(q, theirs[0])
+		must(t, err)
+	}
+	x.material(nil)
+	if shownFor(t, x.s, theirs[0]) != 0 || shownFor(t, x.s, mine) != 1 {
+		t.Errorf("지운 것 %d줄, 이 컴퓨터의 것 %d줄", shownFor(t, x.s, theirs[0]), shownFor(t, x.s, mine))
 	}
 }
 

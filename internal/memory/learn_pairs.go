@@ -438,7 +438,8 @@ func recordLearnShownTx(tx *sql.Tx, runID string, page LearnMaterial, space *Sto
 }
 
 // pruneFarShownTx drops the rows of pairs and memories without a topic of the server's copy that name a memory which is
-// not current there: what confirmLearnShownTx does for those of this DB.
+// not current there (what confirmLearnShownTx does for those of this DB), and the counts of marks of split texts whose
+// memory neither has any more: one deleted for good on another computer.
 func pruneFarShownTx(tx *sql.Tx, space *Store) error {
 	live, err := space.list([]string{StateCurrent})
 	if err != nil {
@@ -450,6 +451,31 @@ func pruneFarShownTx(tx *sql.Tx, space *Store) error {
 	}
 	list, err := json.Marshal(ids)
 	if err != nil {
+		return err
+	}
+	rows, err := space.db.Query(`SELECT id FROM memories`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	kept := []string{} // nil은 JSON의 null이고, NOT IN에 NULL이 들면 아무것도 지워지지 않는다
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		kept = append(kept, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	there, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM learn_shown WHERE substr(key,1,2)=? AND substr(key,3,instr(key,char(31))-3) NOT IN
+		(SELECT value FROM json_each(?) UNION ALL SELECT id FROM memories)`, learnShownMark, string(there)); err != nil {
 		return err
 	}
 	pairs, bare := farKey(true, learnShownPair), farKey(true, learnShownBare)
@@ -553,10 +579,7 @@ func (s *Store) learnListsShown(run string, o LearnOptions) (LearnMaterial, erro
 	if len(marks) == 0 {
 		return out, nil
 	}
-	candidates, err := s.learnSplitCandidates(o, true)
-	if err != nil {
-		return out, err
-	}
+	candidates, _ := s.learnSplitCandidates(o, true) // 읽지 못한 표시는 이 쪽에서 빠진다
 	slices.SortFunc(marks, func(x, y shownOne) int { return cmp.Compare(x.order, y.order) })
 	for _, t := range marks {
 		if i := slices.IndexFunc(candidates, func(c splitCandidate) bool { return c.Split == t.id }); i >= 0 {

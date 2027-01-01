@@ -379,14 +379,14 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: horizon, Sessions: []LearnSession{}}, limit: o.maxRunes()}
 	var candidates []splitCandidate
 	var tooLarge []string
+	var unread error // 갈라짐 표시를 다 읽지 못했다: 무엇이 끝났는지 모른다
 	space := o.Space
 	if o.SpaceReadOnly {
 		space = nil
 	}
 	if page == 1 {
-		if candidates, err = s.learnSplitCandidates(o, false); err != nil {
-			candidates, listsFailed = nil, true
-		}
+		candidates, unread = s.learnSplitCandidates(o, false)
+		listsFailed = unread != nil
 		tooLarge = d.addSplits(candidates)
 		var failed bool
 		d.m.Duplicates, d.m.Topicless, failed = s.learnLists(space)
@@ -481,7 +481,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 		}
 		return recordLearnShownTx(tx, r.id, d.m, space, listsFailed, now)
 	})
-	if err == nil && recorded && page == 1 && o.Settled != nil {
+	if err == nil && recorded && page == 1 && o.Settled != nil && unread == nil {
 		if ids := s.splitsSettled(o, d.m.Splits, candidates, tooLarge); len(ids) > 0 {
 			o.Settled(ids)
 		}
@@ -654,11 +654,10 @@ func learnSaved(q querier, session string, until int64) ([]savedAt, error) {
 	return out, rows.Err()
 }
 
-// learnSavedThere is the memories of the server's copy q that a session made, by its ledger. A line says when its write was
-// made on the computer that made it (NoteMade), this one, and then those after until are left out. A line without it has
-// the time of the server's clock only, which until is not to be held against: naming one more is safer than having the
-// cleanup save it again.
-func learnSavedThere(q querier, session string, until int64) ([]savedAt, error) {
+// learnSavedThere is the memories of the server's copy q that a session saved, by its ledger: the ones it made, and the
+// ones a save of it wrote over or saw again under their title. The times of the lines are those of the server's clock, so
+// none is left out by a time of this computer: naming one more is safer than having the cleanup save it again.
+func learnSavedThere(q querier, session string) ([]savedAt, error) {
 	key := SessionKey(session)
 	if key == "" {
 		return nil, nil
@@ -669,30 +668,35 @@ func learnSavedThere(q querier, session string, until int64) ([]savedAt, error) 
 	}
 	var out []savedAt
 	for _, e := range lines {
-		at := e.madeAt()
-		if _, made := e.Notes[NoteMade]; made && at > until {
-			continue
+		ids := e.Before.Created
+		if len(ids) == 0 && (e.ProposalKind == ChangeSave || e.ProposalKind == ChangeSupersede) {
+			id, err := answerOf(q, e)
+			if err != nil {
+				return nil, err
+			}
+			ids = []string{id}
 		}
-		for _, id := range e.Before.Created {
+		for _, id := range ids {
 			if _, err := getTx(q, id); missing(err) {
 				continue
 			} else if err != nil {
 				return nil, err
 			}
-			out = append(out, savedAt{id, at})
+			out = append(out, savedAt{id, e.madeAt()})
 		}
 	}
 	return out, nil
 }
 
-// learnSavedBoth are the ids of the memories saved in a session, in this DB and in space (nil: none), the latest last.
+// learnSavedBoth are the ids of the memories saved in a session, in this DB up to until and in space (nil: none), by the
+// time of each, the latest last.
 func (s *Store) learnSavedBoth(space *Store, session string, until int64) ([]string, error) {
 	list, err := learnSaved(s.db, session, until)
 	if err != nil {
 		return nil, err
 	}
 	if space != nil {
-		there, err := learnSavedThere(space.db, session, until)
+		there, err := learnSavedThere(space.db, session)
 		if err != nil {
 			return nil, err
 		}

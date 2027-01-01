@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// 배우는 정리의 재료에 싣는 갈라짐. 앞당길지와 재료에 실을지는 이 파일의 한 함수(learnSplitCandidates)가 정하고, 합칠 수
+// 배우는 정리의 재료에 싣는 갈라짐. 앞당길지와 재료에 실을지는 이 파일의 한 함수(mergeableTx)가 정하고, 합칠 수
 // 있는지는 LearnResolve가 거절할 때 쓰는 함수(mergeSides)로 가른다.
 //
 // 본 것은 이 컴퓨터의 learn_shown에 「s:<기억>\x1f<표시>」로 적고 mark는 「본 횟수 쪽의 차례」다. 정리를 끝내지 않아도 센다:
@@ -77,7 +78,7 @@ func (s *Store) learnSplitSources(o LearnOptions) []*Store {
 
 // learnSplitCandidates are the open marks a cleanup can settle, those of o.Early first and then the newest: the ones whose
 // two texts may be merged, and that the person did not undo a settling of. Those given learnSplitShows times are among
-// them only with again.
+// them only with again. With an error the list has those that could be read.
 func (s *Store) learnSplitCandidates(o LearnOptions, again bool) ([]splitCandidate, error) {
 	sources := s.learnSplitSources(o)
 	if len(sources) == 0 {
@@ -88,18 +89,24 @@ func (s *Store) learnSplitCandidates(o LearnOptions, again bool) ([]splitCandida
 		return nil, err
 	}
 	var out []splitCandidate
+	var failed error
 	seen := map[string]bool{}
 	for _, src := range sources {
-		list, err := src.mergeableSplits()
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range list {
+		err := src.eachMergeable(nil, func(tx *sql.Tx, c splitCandidate) (bool, error) {
 			if !seen[c.Split] && (again || splitShows(shown[splitShownKey(c.MemoryID, c.Split)]) < learnSplitShows) {
+				before, err := getTx(tx, c.MemoryID)
+				if err != nil {
+					return true, err
+				}
+				if c.Now, err = otherTextTx(tx, before.ID, before.Version); err != nil {
+					return true, err
+				}
 				out = append(out, c)
 			}
 			seen[c.Split] = true
-		}
+			return true, nil
+		})
+		failed = cmp.Or(failed, err)
 	}
 	late := func(c splitCandidate) int {
 		if slices.Contains(o.Early, c.Split) {
@@ -110,47 +117,62 @@ func (s *Store) learnSplitCandidates(o LearnOptions, again bool) ([]splitCandida
 	slices.SortStableFunc(out, func(a, b splitCandidate) int {
 		return cmp.Or(cmp.Compare(late(a), late(b)), cmp.Compare(b.at, a.at), strings.Compare(a.Split, b.Split))
 	})
-	return out, nil
+	return out, failed
 }
 
-// mergeableSplits are the open marks of s that a merge may settle.
-func (s *Store) mergeableSplits() ([]splitCandidate, error) {
+// eachMergeable calls do for the open marks of s that a merge may settle, newest first, until it says false; only those of
+// ids when ids is not nil. The candidate it is given has no Now, which do reads in tx when it wants it. A mark that cannot
+// be read is passed over, and the first such error is given once the others were called.
+func (s *Store) eachMergeable(ids []string, do func(tx *sql.Tx, c splitCandidate) (more bool, err error)) error {
 	// 쓰기 잠금 없이 읽는다: 훅이 부른다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
-	marks, err := openSplitsTx(tx, "")
+	cond, args := "", []any(nil)
+	if ids != nil {
+		list, err := json.Marshal(ids)
+		if err != nil {
+			return err
+		}
+		cond, args = ` AND id IN (SELECT value FROM json_each(?))`, []any{string(list)}
+	}
+	marks, err := openSplitsTx(tx, cond, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []splitCandidate
+	var failed error
 	for _, m := range marks {
-		before, err := getTx(tx, m.MemoryID)
-		if err != nil {
-			return nil, err
+		c, ok, err := mergeableTx(tx, m)
+		more := true
+		if err == nil && ok {
+			more, err = do(tx, c)
 		}
-		lost, base, reason, err := mergeSides(tx, m, before)
-		if err != nil {
-			return nil, err
+		failed = cmp.Or(failed, err)
+		if !more {
+			break
 		}
-		// 믿는 기억이 아니어도 믿을 수 없는 밀린 글은 싣지 않는다: 두 글이 계속 함께 보이면 된다.
-		if reason != "" || !believedText(lost) {
-			continue
-		}
-		if undone, err := learnUndoneTx(tx, []string{learnKeyHash(resolveKey(m.ID))}); err != nil {
-			return nil, err
-		} else if undone {
-			continue
-		}
-		now, err := otherTextTx(tx, before.ID, before.Version)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, splitCandidate{LearnSplit{Split: m.ID, MemoryID: before.ID, Base: base, Now: now, Lost: lost}, m.At})
 	}
-	return out, nil
+	return failed
+}
+
+// mergeableTx is the mark m as a candidate, ok false when a cleanup does not settle it.
+func mergeableTx(tx *sql.Tx, m splitMark) (c splitCandidate, ok bool, err error) {
+	before, err := getTx(tx, m.MemoryID)
+	if err != nil {
+		return c, false, err
+	}
+	lost, base, reason, err := mergeSides(tx, m, before)
+	// 믿는 기억이 아니어도 믿을 수 없는 밀린 글은 싣지 않는다: 두 글이 계속 함께 보이면 된다.
+	if err != nil || reason != "" || !believedText(lost) {
+		return c, false, err
+	}
+	undone, err := learnUndoneTx(tx, []string{learnKeyHash(resolveKey(m.ID))})
+	if err != nil || undone {
+		return c, false, err
+	}
+	return splitCandidate{LearnSplit{Split: m.ID, MemoryID: before.ID, Base: base, Lost: lost}, m.At}, true, nil
 }
 
 // addSplits puts the candidates at the head of the page, as many as it has room for and learnSplitLimit at most, and gives
@@ -197,8 +219,25 @@ func (s *Store) hasMark(o LearnOptions, id string) bool {
 }
 
 // LearnEarly says whether a mark of o.Early would be in the material of a cleanup that began now. It writes nothing. Of o
-// it reads Space, SpaceReadOnly and Early. An error reads as false.
+// it reads Space, SpaceReadOnly and Early. A mark that cannot be read does not count.
 func (s *Store) LearnEarly(o LearnOptions) bool {
-	list, err := s.learnSplitCandidates(o, false)
-	return err == nil && slices.ContainsFunc(list, func(c splitCandidate) bool { return slices.Contains(o.Early, c.Split) })
+	if len(o.Early) == 0 {
+		return false
+	}
+	shown, err := learnShownConfirmed(s.db)
+	if err != nil {
+		return false
+	}
+	// 훅이 부른다: 앞당길 표시만 읽고, 하나가 되면 멈춘다.
+	found := false
+	for _, src := range s.learnSplitSources(o) {
+		_ = src.eachMergeable(o.Early, func(_ *sql.Tx, c splitCandidate) (bool, error) {
+			found = splitShows(shown[splitShownKey(c.MemoryID, c.Split)]) < learnSplitShows
+			return !found, nil
+		})
+		if found {
+			break
+		}
+	}
+	return found
 }
