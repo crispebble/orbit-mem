@@ -631,9 +631,10 @@ func TestLate_남이_확인하거나_같은_글로_다시_저장한_것은_갈�
 	}
 }
 
-// 재검토일은 뒤로 가지 않는다. 바탕 뒤에 남이 확인하지 않았으면 주기를 줄인 것은 그대로 따른다.
+// 글이 그대로 남으면 재검토일은 뒤로 가지 않는다. 글이 바뀌면 남이 확인한 것은 밀린 글이라 쓴 때부터 센다. 바탕 뒤에 남이 확인하지
+// 않았으면 주기를 줄인 것은 그대로 따른다.
 func TestLate_남이_더_늦게_확인한_재검토일을_앞당기지_않는다(t *testing.T) {
-	for _, k := range []string{"같은 제목", "같은 글의 다시 저장", "고침", "reviewed", "restore"} {
+	for k, rewrites := range map[string]bool{"같은 제목": true, "같은 글의 다시 저장": false, "고침": true, "reviewed": false, "restore": true} {
 		t.Run(k, func(t *testing.T) {
 			s, c := newTestStore(t)
 			kase := lateKinds[slices.IndexFunc(lateKinds, func(x lateKind) bool { return x.name == k })].setup(t, s)
@@ -646,9 +647,12 @@ func TestLate_남이_더_늦게_확인한_재검토일을_앞당기지_않는다
 			if err := asLate(s, &Late{Op: lateOp, Seen: seen}, made, c.t, kase.run); err != nil {
 				t.Fatal(err)
 			}
+			if rewrites {
+				due = made.UnixMilli() + DefaultReviewDays*dayMs
+			}
 			got := mustGet(t, s, kase.victim)
 			if got.ReviewAt != due {
-				t.Fatalf("재검토일 %v, 남이 확인해 둔 날 %v", got.ReviewAt, due)
+				t.Fatalf("재검토일 %v, 바란 날 %v", got.ReviewAt, due)
 			}
 		})
 	}
@@ -771,7 +775,8 @@ func copyOf(t *testing.T, s *Store, c *clock) *Store {
 	return out
 }
 
-// 확인의 때는 늦은 쪽이 서고, 주기는 이 쓰기의 것이 선다. 되돌리기는 그 줄 뒤에 남이 확인했을 때만 늦은 쪽을 둔다.
+// 같은 글을 확인한 때는 늦은 쪽이 서고, 주기는 이 쓰기의 것이 선다. 글을 고치면 남이 옛 글을 확인한 때는 세지 않는다. 되돌리기는 그 줄
+// 뒤에 남이 확인했을 때만 늦은 쪽을 둔다.
 func TestLate_남의_확인이_이르든_늦든_늦은_확인에_내_주기를_더한다(t *testing.T) {
 	body := "새 본문"
 	day := func(c *clock, n int) time.Time { return c.t.AddDate(0, 0, n) }
@@ -783,7 +788,7 @@ func TestLate_남의_확인이_이르든_늦든_늦은_확인에_내_주기를_�
 			return updateBy(UpdateInput{ID: id, Body: &body, ReviewAfterDays: 7})
 		},
 	} {
-		for _, c2 := range []struct{ mine, theirs, want int }{{1, 10, 10}, {10, 1, 10}} {
+		for _, c2 := range []struct{ mine, theirs, want int }{{1, 10, map[string]int{"주기를 줄인 확인": 10, "주기를 줄인 고침": 1}[name]}, {10, 1, 10}} {
 			t.Run(fmt.Sprintf("%s/내 것 %d일 남의 것 %d일", name, c2.mine, c2.theirs), func(t *testing.T) {
 				s, c := newTestStore(t)
 				start := *c

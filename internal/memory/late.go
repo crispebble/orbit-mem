@@ -643,16 +643,17 @@ func (l *Late) edits(id string) error {
 	return l.touch(id)
 }
 
-// confirmed is when a confirmation of m made at now counts from, m being as it is before the write: the later of now and
-// the last confirmation, which someone else may have made after this late write was. The caller adds the review period, so
-// the later confirmation and the period of this write both stand.
+// confirmed is when a confirmation made at now counts from, for a write that makes after of m: the later of now and the last
+// confirmation of m, which someone else may have made after this late write was. A confirmation of a text that after does not say
+// is not counted. The caller adds the review period that stays, so that whichever of two writes comes first the review date is the
+// last time anyone confirmed or wrote the text that stays, and the period that stays.
 //
 // A review date that does not fit the period (the memory was put away with a shorter one, or a longer one was undone) says
 // a time still to come, which confirms nothing: no confirmation is later than the clock of the store.
 //
 // 남이 확인했는지는 바탕의 재검토일(Late.Seen)로 가리지 않는다: 제 쓰기에 이어 쓴 바탕에는 컴퓨터의 시계에서 나온 날이 있다.
-func (l *Late) confirmed(m Memory, now int64) int64 {
-	if l == nil {
+func (l *Late) confirmed(m, after Memory, now int64) int64 {
+	if l == nil || !SameText(ContentOf(m), ContentOf(after)) {
 		return now
 	}
 	recorded := now

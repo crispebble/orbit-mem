@@ -2245,7 +2245,7 @@ type VersionRestore struct {
 }
 
 // versionSnapshotTx is version of memory id as it was written; ok is false when there is no such version.
-func versionSnapshotTx(tx *sql.Tx, id string, version int) (m Memory, ok bool, err error) {
+func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, err error) {
 	var raw string
 	err = tx.QueryRow(`SELECT snapshot FROM memory_versions WHERE memory_id=? AND version=?`, id, version).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2293,7 +2293,7 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
-		confirmed, same := s.late(tx).confirmed(m, now), SameText(ContentOf(m), ContentOf(snap))
+		confirmed, same := s.late(tx).confirmed(m, snap, now), SameText(ContentOf(m), ContentOf(snap))
 		m.Kind, m.Scope, m.Project, m.Title, m.Body = snap.Kind, snap.Scope, snap.Project, snap.Title, snap.Body
 		m.Tags, m.Topic, m.Tools, m.Aliases = snap.Tags, snap.Topic, snap.Tools, snap.Aliases
 		m.Retention, m.ReviewDays, m.ExpiresAt = snap.Retention, snap.ReviewDays, snap.ExpiresAt

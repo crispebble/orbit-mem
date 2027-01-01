@@ -84,6 +84,7 @@ const (
 	LearnRejectQuote       = "quote_mismatch"    // 교정 인용이 그 세션의 대화 요지에 없다(요지를 읽지 못한 때도)
 	LearnRejectRepeat      = "already_counted"   // 같은 교정을 이미 셌다(표가 달라도)
 	LearnRejectHasTopic    = "has_topic"         // 이미 주제가 있다
+	LearnRejectTopicTaken  = "topic_taken"       // 같은 적용 대상에 그 주제의 다른 기억이 있다
 	LearnRejectSkipped     = "skipped"           // 할 일이 없다(이미 됨)거나 사람·대화 AI가 되돌린 같은 변경이다
 	LearnRejectFailed      = "failed"            // 적용하다 오류가 났다
 
@@ -109,7 +110,7 @@ const (
 //	remove:     MemoryID (required); Note
 //	pin, unpin: MemoryID (required); Note
 //	merge:      MemoryID (kept), Absorb (1 to 10 others folded into it) (required); Note
-//	topic:      MemoryID, Topic (required)
+//	topic:      MemoryID, Topic (required). It takes no seat another memory holds (LearnRejectTopicTaken)
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
 //	            the losing one adds, MergeKeeps; one not given stays) or Keep (the current text as it is); Note. Only Keep when the
@@ -1036,12 +1037,23 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if reason := learnLiveTx(tx, it.MemoryID); reason != "" {
 			return reject(reason)
 		}
-		if m, err := getTx(tx, it.MemoryID); err == nil && m.Topic != "" {
+		m, err := getTx(tx, it.MemoryID)
+		if err != nil {
+			return out, err
+		}
+		if m.Topic != "" {
 			return reject(LearnRejectHasTopic)
 		}
 		out.keys = []string{"topic|" + it.MemoryID + "|" + TopicKey(topic)}
 		if no, err := barred([]string{it.MemoryID}); err != nil || no {
 			return out, err
+		}
+		// 주제를 다는 일이 다른 기억을 대체하면 안 된다: 항목은 어느 기억이 밀려나는지 말하지 않는다.
+		m.Topic = TopicKey(topic)
+		if taken, err := seatTakenTx(tx, m); err != nil {
+			return out, err
+		} else if taken {
+			return reject(LearnRejectTopicTaken)
 		}
 		if !takeChanges(1) {
 			return out, nil
@@ -1049,9 +1061,6 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, Topic: &topic, Action: "edit", ExpectState: StateCurrent,
 			Reason: "배우는 정리 주제: " + basis, Who: who})
 		if err != nil {
-			return out, err
-		}
-		if _, ok, err := stands(it.MemoryID); err != nil || !ok {
 			return out, err
 		}
 		if post != nil {
@@ -1315,7 +1324,10 @@ func pinnedCountTx(tx *sql.Tx, ids ...string) int {
 
 // learnUndoneTx says whether one of the item keys was applied by an earlier report whose change was reverted: the
 // cleanup does not do again what a person or the conversation AI undid.
-func learnUndoneTx(tx *sql.Tx, keys []string) (bool, error) {
+func learnUndoneTx(tx querier, keys []string) (bool, error) {
+	if l, ok := tx.(*splitLedger); ok {
+		return slices.ContainsFunc(keys, func(k string) bool { return l.undone[k] }), nil
+	}
 	for _, k := range keys {
 		var n int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger WHERE proposal_kind=? AND reverted_by<>'' AND notes LIKE ?`,
@@ -1428,6 +1440,8 @@ func learnReasonText(reason string) string {
 		return i18n.T("learn.reject.read_only")
 	case LearnRejectTooLarge:
 		return i18n.T("learn.reject.too_large")
+	case LearnRejectTopicTaken:
+		return i18n.T("learn.reject.topic_taken")
 	}
 	return "" // LearnRejectMergeCheck는 MergeKeeps의 오류가 값까지 말한다
 }
