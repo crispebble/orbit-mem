@@ -18,7 +18,7 @@ type stayedOf struct {
 }
 
 // verdicts are the reasons of Pushed.Stayed that the server's memories give: the same text gets the same answer again.
-var verdicts = []string{PushDiffers, memory.ImportDuplicate, memory.ImportForgotten, memory.ImportInvalid, cloudapi.ImportRefused}
+var verdicts = []string{PushDiffers, PushElsewhere, memory.ImportDuplicate, memory.ImportForgotten, memory.ImportInvalid, cloudapi.ImportRefused}
 
 // keepStayed keeps the verdicts of a push of list, in place of those of the push before it but for the memories it did not ask the
 // server about (PushWaits).

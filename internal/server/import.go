@@ -21,10 +21,19 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
 		return
 	}
+	devices, err := s.accounts.Devices(id.User)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	live := map[string]bool{}
+	for _, d := range devices {
+		live[d.ID] = d.RevokedAt == 0
+	}
 	out := cloudapi.ImportOut{Status: map[string]string{}}
 	reason := "import: " + memory.DeviceConnection(id.Device)
 	who := memory.Who{Actor: memory.ActorUser, Connection: memory.DeviceConnection(id.Device)}
-	err := s.spaces.write(id, func(st *memory.Store) error {
+	err = s.spaces.write(id, func(st *memory.Store) error {
 		for _, m := range in.Memories {
 			if screenImport(m) != nil {
 				out.Status[m.ID] = cloudapi.ImportRefused
@@ -36,6 +45,11 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 				return err
 			}
 			out.Status[m.ID] = res.Status
+			if res.Status == memory.ImportExists {
+				if err := takeFolder(st, m, live, reason, who); err != nil {
+					return err
+				}
+			}
 			if m.Pinned && (res.Status == memory.ImportDone || res.Status == memory.ImportExists && unpinned(st, m)) {
 				if _, _, err := st.SetPin(m.ID, true, who); roomless(err) {
 					return err
@@ -61,6 +75,29 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// takeFolder gives m, which is there already as of a folder of a connection that has ended, to the same folder of the device that
+// sends it now (m has its names): the folder of an ended connection is nowhere, and no device would see the memory again.
+//
+// 연결을 끊고 다시 잇은 컴퓨터는 다른 기기가 된다. live에 없는 기기는 옛 사본으로 되살린 서버가 모르는 것이라 끊긴 것으로 본다. 아직 이어진
+// 기기의 것은 두 컴퓨터의 폴더 이름이 같을 뿐일 수 있어 그대로 둔다.
+func takeFolder(st *memory.Store, m memory.Memory, live map[string]bool, reason string, who memory.Who) error {
+	there, err := st.Get(m.ID)
+	if err != nil {
+		return err
+	}
+	old := place.DeviceOf(there.Scope, there.Project)
+	if old == "" || live[old] {
+		return nil
+	}
+	now := place.DeviceOf(m.Scope, m.Project)
+	scope, project, mine := place.FromDevice(there.Scope, there.Project, old)
+	if scope, project = place.ToDevice(scope, project, now); !mine || scope != m.Scope || project != m.Project {
+		return nil
+	}
+	_, err = st.Update(memory.UpdateInput{ID: m.ID, Scope: &scope, Project: &project, Reason: reason, Who: who})
+	return err
 }
 
 // unpinned says whether m, which is there already, is as an earlier import that stopped before the core left it: sent again, it

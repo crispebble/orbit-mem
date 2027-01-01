@@ -16,10 +16,14 @@ import (
 // 나중이며, 같은 글의 다시 저장은 버전을 올리지 않는다. 그래서 같은 것을 본 때만 적고, 보냈을 뿐인 것은 적지 않는다.
 const metaShared = "shared"
 
-// SharedAt is when a memory was the same here and in another store: the ledger row here and the version there.
+// SharedAt is when a memory was the same here and in another store: the ledger row here, and there the store (Position.Epoch) and
+// the version.
 type SharedAt struct {
-	Row     int64 `json:"row"`
-	Version int   `json:"version"`
+	Row     int64  `json:"row"`
+	Epoch   string `json:"epoch"`
+	Version int    `json:"version"`
+	// Unpinned says that it was in the core there alone, as the core here had no place for it.
+	Unpinned bool `json:"unpinned,omitempty"`
 }
 
 // MarkShared keeps that the memories of at were the same here and in the other store, over what it kept of them before. MoveOut
@@ -38,15 +42,15 @@ func (s *Store) MarkShared(at map[string]SharedAt) error {
 	})
 }
 
-// Unchanged are the marked memories (MarkShared) that no ledger line after their row is about, with the version the other store had.
-func (s *Store) Unchanged() (map[string]int, error) {
+// Unchanged are the marked memories (MarkShared) that no ledger line after their row is about.
+func (s *Store) Unchanged() (map[string]SharedAt, error) {
 	marks, err := sharedTx(s.db)
 	if err != nil || len(marks) == 0 {
 		return nil, err
 	}
-	out, first := map[string]int{}, int64(math.MaxInt64)
-	for id, at := range marks {
-		out[id], first = at.Version, min(first, at.Row)
+	out, first := maps.Clone(marks), int64(math.MaxInt64)
+	for _, at := range marks {
+		first = min(first, at.Row)
 	}
 	err = touchedAfter(s.db, first, func(row int64, id string) {
 		if row > marks[id].Row {

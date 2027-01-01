@@ -974,6 +974,8 @@ func stayedWhy(code string) string {
 		return i18n.T("cli.cloud.push.why.refused")
 	case cloud.PushDiffers:
 		return i18n.T("cli.cloud.push.why.differs")
+	case cloud.PushElsewhere:
+		return i18n.T("cli.cloud.push.why.elsewhere")
 	case memory.ImportDuplicate:
 		return i18n.T("cli.cloud.push.why.duplicate")
 	case memory.ImportForgotten:
@@ -1488,7 +1490,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	for _, line := range stayedCounts(out.UnpushableWhy) {
 		fmt.Fprintln(a.stdout, line)
 	}
-	if again := out.Unpushable - secret - out.UnpushableWhy[memory.ImportForgotten]; again > 0 && !readOnly && !refused {
+	if again := out.Unpushable - secret - out.UnpushableWhy[memory.ImportForgotten] - out.UnpushableWhy[cloud.PushElsewhere]; again > 0 && !readOnly && !refused {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.stayed_again"))
 	}
 	switch st.Error {
@@ -1526,6 +1528,9 @@ func stayedCounts(why map[string]int) (out []string) {
 	}
 	if n := why[cloud.PushDiffers]; n > 0 {
 		out = append(out, i18n.T("cli.cloud.status.stayed.differs", n))
+	}
+	if n := why[cloud.PushElsewhere]; n > 0 {
+		out = append(out, i18n.T("cli.cloud.status.stayed.elsewhere", n))
 	}
 	if n := why[memory.ImportForgotten]; n > 0 {
 		out = append(out, i18n.T("cli.cloud.status.stayed.forgotten", n))

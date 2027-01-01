@@ -338,6 +338,25 @@ func TestCloudStatus_서버가_받지_않아_남은_기억을_계속_옮기라�
 	}
 }
 
+// fillCore leaves no place in the personal core of s, not for a short memory either.
+func fillCore(t *testing.T, s *memory.Store) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	for i, size := 0, 100; i < 300; i++ {
+		m, err := s.Save(memory.SaveInput{Kind: memory.KindFact, Title: fmt.Sprint("핵심", i), Body: fmt.Sprint(i, strings.Repeat(" 긴 글", size)), Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = s.SetPin(m.ID, true, memory.Who{Actor: memory.ActorUser}); err != nil {
+			if size == 0 {
+				return
+			}
+			size = 0
+		}
+	}
+	t.Fatal("핵심이 차지 않는다")
+}
+
 // midway runs fn once, when the first memories of a push have left the device and the server has not taken them yet.
 func (c *testCloud) midway(t *testing.T, fn func()) {
 	t.Helper()
@@ -621,8 +640,9 @@ func TestCloudPush_연결을_끊으며_가져온_기억은_다시_연결하면_�
 	core.Pin = true
 	mustSave(t, tl, core)
 	mustSave(t, tl, fact("보통 이야기", "user"))
-	runOK(t, "", "cloud", "add", "--personal")
-	if got := pushed(t); len(got.Moved) != 2 {
+	mustSave(t, tl, fact("이 폴더의 이야기", "product:?")) // 서버에서는 연결마다 이름이 다르다
+	runOK(t, "", "cloud", "add", "--all")
+	if got := pushed(t); len(got.Moved) != 3 {
 		t.Fatalf("%+v", got)
 	}
 	if left := local.Meta("shared"); left != "" {
@@ -630,8 +650,85 @@ func TestCloudPush_연결을_끊으며_가져온_기억은_다시_연결하면_�
 	}
 	runOK(t, "", "disconnect", "--keep")
 	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--all")
+	if got := pushed(t); len(got.Moved) != 3 || len(got.Stayed) != 0 {
+		t.Errorf("%+v", got)
+	}
+	for _, title := range []string{"핵심 이야기", "보통 이야기", "이 폴더의 이야기"} {
+		if out := runOK(t, "", "search", title); !strings.Contains(out, title) {
+			t.Errorf("옮긴 뒤 보이지 않는다: %s\n%s", title, out)
+		}
+	}
+}
+
+// 같은 이름의 폴더라도 아직 이어진 다른 컴퓨터의 것은 그 컴퓨터의 것이다.
+func TestCloudPush_이어진_다른_연결의_폴더_기억은_가져오지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, _ := ai(t)
+	id := mustSave(t, tl, fact("이 폴더의 이야기", "product:?")).Memory.ID
+	runOK(t, "", "cloud", "add", "--all")
+	pushed(t)
+	before := c.memories(t)[0].Project
+	runOK(t, "", "disconnect", "--keep")
+	dir, _, _ := strings.Cut(c.db, "/spaces/")
+	accounts, err := sql.Open("sqlite", "file:"+dir+"/server.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Exec(`UPDATE devices SET revoked_at=0`); err != nil { // 끊겼다는 것을 서버가 듣지 못했다
+		t.Fatal(err)
+	}
+	accounts.Close()
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--all")
+	if got := pushed(t); got.Stayed[id] != cloud.PushElsewhere {
+		t.Errorf("%+v", got)
+	}
+	if now := c.memories(t)[0].Project; now != before {
+		t.Errorf("%s, 전에는 %s", now, before)
+	}
+	if out := runOK(t, "", "cloud", "status"); strings.Contains(out, "other contents") || !strings.Contains(out, "folder of another connection") {
+		t.Errorf("%s", out)
+	}
+}
+
+// 이 기기의 핵심에 자리가 없어 내려 둔 것은 사람이 내린 것이 아니다.
+func TestCloudPush_자리가_없어_내려서_가져온_핵심도_옮긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	core := fact("핵심 이야기", "user")
+	core.Pin = true
+	id := mustSave(t, tl, core).Memory.ID
 	runOK(t, "", "cloud", "add", "--personal")
-	if got := pushed(t); len(got.Moved) != 2 || len(got.Stayed) != 0 {
+	pushed(t)
+	fillCore(t, local)
+	runOK(t, "", "disconnect", "--keep")
+	if m, err := local.Get(id); err != nil || m.Pinned {
+		t.Fatalf("준비: %+v %v", m, err)
+	}
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); !slices.Contains(got.Moved, id) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 연결을 뗀 것도 바꾼 것이다.
+func TestCloudPush_끊은_동안_뗀_연결은_말없이_되살아나지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	person := memory.Who{Actor: memory.ActorUser}
+	a, b := mustSave(t, tl, fact("하나", "user")).Memory.ID, mustSave(t, tl, fact("둘", "user")).Memory.ID
+	if _, _, err := local.Link(memory.LinkInput{From: a, To: b, Kind: memory.LinkRelated, Origin: memory.LinkOriginUser, Who: person}); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	pushed(t)
+	runOK(t, "", "disconnect", "--keep")
+	runOK(t, "", "edit", a, "--unlink", b)
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); got.Stayed[a] != cloud.PushDiffers || got.Stayed[b] != cloud.PushDiffers {
 		t.Errorf("%+v", got)
 	}
 }
@@ -708,6 +805,33 @@ func TestCloudPush_끊은_동안_바뀐_기억은_바꾼_쪽의_것이_남는다
 	}
 }
 
+// 버전은 한 원본의 이력 안에서만 견줄 수 있다: 되살린 원본의 높은 버전은 나중 것이라는 뜻이 아니다.
+func TestCloudPush_서버의_원본이_바뀌었으면_버전으로_정하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	id := mustSave(t, tl, fact("사실", "user")).Memory.ID
+	runOK(t, "", "cloud", "add", "--personal")
+	pushed(t)
+	runOK(t, "", "disconnect", "--keep")
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`UPDATE space_clock SET epoch='other'`, `UPDATE memories SET body='다른 원본의 글', version=version+5`} {
+		if _, err := there.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); got.Stayed[id] != cloud.PushDiffers || !local.Exists(id) {
+		t.Errorf("%+v", got)
+	}
+}
+
 // 끊을 때 이 기기의 것이 서버의 것과 다르면, 그 뒤로 바꾸지 않았다는 것이 서버의 것을 따를 까닭이 되지 않는다.
 func TestCloudPush_끊을_때_서버에_없던_것은_서버가_나중에_바뀌어도_남는다(t *testing.T) {
 	c, _ := connectedHome(t)
@@ -775,18 +899,9 @@ func TestCloudPush_답을_못_받고_그친_뒤_바뀐_기억은_다시_옮겨�
 	if err != nil {
 		t.Fatal(err)
 	}
-	full := false
-	for i, size := 0, 100; i < 300 && !full; i++ { // 긴 것으로 채운 뒤, 짧은 것의 자리도 없앤다
-		m, err := there.Save(memory.SaveInput{Kind: memory.KindFact, Title: fmt.Sprint("핵심", i), Body: fmt.Sprint(i, strings.Repeat(" 긴 글", size)), Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err = there.SetPin(m.ID, true, memory.Who{Actor: memory.ActorUser}); err != nil {
-			size, full = 0, size == 0
-		}
-	}
-	if err := there.Close(); err != nil || !full {
-		t.Fatal(full, err)
+	fillCore(t, there)
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
 	}
 	serve, cut := c.http.Config.Handler, true
 	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -957,7 +1072,7 @@ func TestCloudPush_앞단이_크기로_막으면_주소가_틀렸다고_하지_�
 }
 
 func TestStayedWhy_모든_까닭을_말로_한다(t *testing.T) {
-	for _, code := range []string{cloud.PushSecret, cloud.PushDiffers, cloud.PushMissing, cloud.PushWaits, cloud.PushChanged,
+	for _, code := range []string{cloud.PushSecret, cloud.PushDiffers, cloud.PushMissing, cloud.PushWaits, cloud.PushChanged, cloud.PushElsewhere,
 		memory.ImportDuplicate, memory.ImportForgotten, memory.ImportInvalid, cloudapi.ImportRefused} {
 		if stayedWhy(code) == code {
 			t.Errorf("%s: 글이 없다", code)
