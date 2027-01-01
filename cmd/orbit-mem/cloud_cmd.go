@@ -487,14 +487,15 @@ func awayLine(r cloud.Reach) string {
 	return i18n.T("cli.cloud.status.away", clockOf(r.LastReached))
 }
 
-// plainWhy is why with an error of the network in it put in plain words.
+// plainWhy is why, as a line of the list has it, with an error of the network in it put in plain words. 0.30.0까지의 줄에는 날것이 적혀
+// 있다. 그 뒤의 줄은 적을 때 이미 쉬운 말이다(internal/cloud의 plain).
 func plainWhy(why string) string {
 	plain := ""
 	switch {
 	case slices.ContainsFunc([]string{"EOF", "connection reset by peer", "broken pipe", "server closed idle connection"}, func(raw string) bool { return strings.HasSuffix(why, raw) }):
-		plain = i18n.T("cli.cloud.why.cut")
+		plain = i18n.T("cloud.why.cut")
 	case strings.Contains(why, "context deadline exceeded"), strings.HasSuffix(why, "i/o timeout"):
-		plain = i18n.T("cli.cloud.why.slow")
+		plain = i18n.T("cloud.why.slow")
 	default:
 		return why
 	}

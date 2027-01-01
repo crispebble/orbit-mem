@@ -330,7 +330,7 @@ func TestCloudWaiting_기다리는_줄에는_받지_않은_까닭이라고_하�
 	number := strconv.FormatInt(listLines(t)[0].Seq, 10)
 	out := runOK(t, "", "cloud", "waiting", number)
 	if !strings.Contains(out, "Why it was not sent yet: ") || !strings.Contains(out, "the connection ended before an answer came") ||
-		strings.Contains(out, "not taken: ") || strings.Contains(out, "EOF") || !strings.Contains(raw, "EOF") {
+		strings.Contains(out, "not taken: ") || strings.Contains(out, "EOF") || strings.Contains(raw, "EOF") {
 		t.Errorf("%q\n%s", raw, out)
 	}
 	var one cloud.Unsent
@@ -340,6 +340,18 @@ func TestCloudWaiting_기다리는_줄에는_받지_않은_까닭이라고_하�
 	refused(t, "자리가 없습니다")
 	if out := runOK(t, "", "cloud", "waiting", number); !strings.Contains(out, "Why it was not taken: 자리가 없습니다") || strings.Contains(out, "not sent yet") {
 		t.Errorf("%s", out)
+	}
+}
+
+func TestCloud_서버가_꺼졌으면_명령마다_쉬운_말로_까닭을_말한다(t *testing.T) {
+	offline(t, "꺼진 사이의 사실")
+	_, sync, _ := run(t, "", "cloud", "sync")
+	_, push, _ := run(t, "", "cloud", "push", "--yes")
+	_, devices, _ := run(t, "", "cloud", "devices")
+	for name, out := range map[string]string{"sync": sync, "push": push, "devices": devices} {
+		if !strings.Contains(out, "takes no connection") || strings.Contains(out, "dial tcp") || strings.Contains(out, "connection refused") {
+			t.Errorf("%s: %s", name, out)
+		}
 	}
 }
 

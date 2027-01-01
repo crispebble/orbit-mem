@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -121,7 +120,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	res, err := h.Do(req)
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	defer res.Body.Close()
 	if access := res.Header.Get(cloudapi.HeaderAccess); c.Answered != nil && (access == cloudapi.AccessRead || access == cloudapi.AccessWrite) {
@@ -129,7 +128,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	if res.StatusCode/100 == 2 {
 		if out != nil && json.Unmarshal(b, out) != nil {
@@ -171,15 +170,6 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 type frontStatus string
 
 func (s frontStatus) Error() string { return string(s) }
-
-// unwrapURL drops the method and the address net/http puts before an error.
-func unwrapURL(err error) error {
-	var u *url.Error
-	if errors.As(err, &u) {
-		return u.Err
-	}
-	return err
-}
 
 // Connect trades a connect code for this device's token.
 func (c Client) Connect(ctx context.Context, code, name string) (cloudapi.ConnectOut, error) {

@@ -113,12 +113,12 @@ func (c Client) httpClient() *http.Client {
 func answerOf(h *http.Client, req *http.Request) (*http.Response, []byte, error) {
 	res, err := h.Do(req)
 	if err != nil {
-		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxLoginAnswer))
 	if err != nil {
-		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	return res, b, nil
 }
