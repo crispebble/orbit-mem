@@ -59,7 +59,7 @@ func (s *Store) erase(wait time.Duration) error {
 			return err
 		}
 		next := eraseWAL + name
-		if _, err := s.db.Exec(`UPDATE meta SET value=? WHERE key=? AND value=?`, next, metaErase, mark); err != nil {
+		if err := s.markErased(`UPDATE meta SET value=? WHERE key=? AND value=?`, next, metaErase, mark); err != nil {
 			return err
 		}
 		mark = next
@@ -68,8 +68,15 @@ func (s *Store) erase(wait time.Duration) error {
 	if err != nil || !done {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM meta WHERE key=? AND value=?`, metaErase, mark)
-	return err
+	return s.markErased(`DELETE FROM meta WHERE key=? AND value=?`, metaErase, mark)
+}
+
+// markErased changes the mark with q.
+func (s *Store) markErased(q string, args ...any) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(q, args...)
+		return err
+	}, func(int64) error { return nil }) // 자리를 묻지 않는다: 한도를 넘은 계정의 표시가 걷히지 않으면 돌볼 때마다 파일을 다시 쓴다
 }
 
 // eraseNow is erase right after a delete, which stands whatever becomes of this: what is not done stays marked.

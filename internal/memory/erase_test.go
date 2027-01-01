@@ -335,3 +335,15 @@ func TestForget_저장과_겹쳐도_아무것도_잃지_않는다(t *testing.T) 
 		mustNoTrace(t, "다 지운 뒤", st.Path(), texts...)
 	}
 }
+
+// 자리가 모자란 계정도 지운 글을 비운 뒤의 표시를 걷는다: 남으면 돌볼 때마다 파일을 다시 쓴다.
+func TestForget_자리가_없어도_비운_뒤에_표시가_남지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	id, texts := secrets(t, s, c, rand.New(rand.NewSource(11)))
+	s.Room = func(int64) error { return errors.New("자리가 없다") }
+	forgetHuman(t, s, id)
+	mustNoTrace(t, "지운 뒤", s.Path(), texts...)
+	if mark := s.Meta(metaErase); mark != "" {
+		t.Errorf("표시가 남았다: %q", mark)
+	}
+}
