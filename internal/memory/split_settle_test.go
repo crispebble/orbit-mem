@@ -51,6 +51,7 @@ func TestSplit_말한_줄을_적지_않던_때의_표시를_이어받는다(t *t
 	second := w.pcs[0].writes(h10+time.Minute, "", []string{oldID}, bodyEdit(oldID, secondText))
 	theirs := theirEdit(w)
 	undo := w.pcs[0].writes(h12, "", []string{oldID}, reverting(second.late.Op))
+	third := w.pcs[0].writes(h13, "", []string{oldID}, bodyEdit(oldID, "A의 셋째 글"))
 	c.t = c.t.Add(24 * time.Hour)
 	w.mustSend(theirs)
 	w.mustSend(first)
@@ -80,6 +81,8 @@ func TestSplit_말한_줄을_적지_않던_때의_표시를_이어받는다(t *t
 	if rows[open][3] != splitReverted {
 		t.Errorf("그 글을 쓴 줄을 되돌린 뒤의 표시 %v", rows[open])
 	}
+	w.mustSend(third) // 닫혀 있던 표시의 글을 다시 지나간다
+	rows = flagRows(t, s)
 	for id, was := range closed {
 		if rows[id] != was {
 			t.Errorf("닫혀 있던 표시가 %v에서 %v로 바뀌었다", was, rows[id])
@@ -165,5 +168,29 @@ func TestLate_대신하던_기억을_완전히_지웠어도_늦은_쓰기를_받
 				t.Errorf("지운 기억 곁의 표시 %q", got)
 			}
 		})
+	}
+}
+
+// 확인은 본 글이 맞다는 말이다. 늦게 와서 본 적 없는 글 위에 적혀도 그 글을 말한 것이 아니라서, 그 글을 쓴 쪽이 거두면 남지 않는다.
+func TestLate_본_적_없는_글_위에_온_확인은_그_글을_말한_것이_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 3)
+	look := w.pcs[0].writes(h12, "", []string{oldID}, reviewing(oldID, 30))
+	theirs := theirEdit(w)
+	undo := w.pcs[1].writes(h13, "", []string{oldID}, reverting(theirs.late.Op))
+	last := w.pcs[2].writes(h13, "", []string{oldID}, bodyEdit(oldID, "C의 글"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	w.mustSend(look)
+	bodyIs(oldID, theirText)(t, s)
+	w.mustSend(last)
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + theirText + " < 바탕"}) {
+		t.Fatalf("시험 전제: 표시 %q", got)
+	}
+	w.mustSend(undo)
+	soundStore(t, s)
+	if got := lostTexts(t, s); len(got) != 0 {
+		t.Errorf("표시 %q", got)
 	}
 }
