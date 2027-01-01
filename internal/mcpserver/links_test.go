@@ -1,8 +1,12 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 끝 기준 1~3: 저장할 때 잇고, 고칠 때 잇고 떼며, memory_get이 양쪽에서 연결을 보인다.
@@ -113,6 +117,36 @@ func TestLinks_안내(t *testing.T) {
 	for _, want := range []string{"links로 잇는다", "memory_get의 links"} {
 		if !strings.Contains(ins, want) {
 			t.Errorf("안내에 %q가 없습니다:\n%s", want, ins)
+		}
+	}
+}
+
+// 서버의 기억을 고칠 때도 이 컴퓨터가 먼저 본다: 비밀 값과 빈 연결은 서버로 나가지 않는다.
+func TestCloudUpdate_거절할_입력은_서버로_보내지_않는다(t *testing.T) {
+	local, _ := lateTools(t)
+	db := filepath.Join(t.TempDir(), "space.db")
+	there, err := memory.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := there.Save(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 기억", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}})
+	there.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	tools := NewTools(local.h.s, Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Project: "project:github.com/me/app", Cloud: func() (Cloud, bool) {
+		return Cloud{DB: db, Send: func(Sending) (json.RawMessage, error) { sent++; return json.RawMessage(`{}`), nil }}, true
+	}})
+	if _, err := tools.Update(UpdateIn{ID: m.ID, AppliesTo: "repo:github.com/me/app"}); err != nil || sent != 1 {
+		t.Fatalf("보통의 고침: %v, 보낸 것 %d", err, sent)
+	}
+	for want, in := range map[string]UpdateIn{
+		"비밀": {ID: m.ID, AppliesTo: "repo:github.com/me/ghp_abcdefghijklmnopqrstuvwxyz0123"},
+		"연결할 기억의 id가 비었습니다": {ID: m.ID, Unlink: []UnlinkIn{{}}},
+	} {
+		if _, err := tools.Update(in); err == nil || !strings.Contains(err.Error(), want) || sent != 1 {
+			t.Errorf("%s: %v, 보낸 것 %d", want, err, sent)
 		}
 	}
 }

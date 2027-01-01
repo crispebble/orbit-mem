@@ -1739,8 +1739,16 @@ func sameContent(a, b Memory) bool {
 		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason && a.ReviewDays == b.ReviewDays
 }
 
-// screenEntry is ScreenEntry for the fields an update gives and its new sources srcs.
+// screenEntry is ScreenEntry for the fields an update gives and its new sources srcs, and ScreenScope for where it moves the
+// memory.
 func (in UpdateInput) screenEntry(srcs []Source) error {
+	for _, at := range []*string{in.Scope, in.Project} {
+		if at != nil {
+			if err := ScreenScope(*at, ""); err != nil {
+				return err
+			}
+		}
+	}
 	var texts []string
 	for _, p := range []*string{in.Title, in.Body, in.Topic} {
 		if p != nil {
