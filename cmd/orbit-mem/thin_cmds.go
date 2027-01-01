@@ -509,6 +509,21 @@ func agentShell() bool {
 	return os.Getenv("CLAUDECODE") == "1" || strings.TrimSpace(os.Getenv("AI_AGENT")) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != ""
 }
 
+// besides are the stores that plan deletes nothing from and that may have the text of its memories all the same: this
+// computer's own, where a memory was before it moved, and the replica, whose session bundles show what was not sent yet. A
+// memory the server deletes is erased from the replica when it is received.
+func besides(own *memory.Store, d cloud.Dir, plan cloud.ForgetPlan) (stores []*memory.Store, end func()) {
+	if len(plan.Local) > 0 {
+		if replica, info, err := memory.OpenRead(d.DB()); err == nil {
+			if info.State == memory.SchemaOK {
+				return []*memory.Store{own, replica}, func() { replica.Close() }
+			}
+			replica.Close()
+		}
+	}
+	return []*memory.Store{own}, func() {}
+}
+
 // cmdForget deletes memories for good. A person runs it: it first shows each memory's id and title, and
 // without --yes it changes nothing (on a terminal it asks). It calls Store.Forget itself instead of the MCP
 // tool, as core --pin does: the writer is ORBIT_ACTOR (default user). Only the person forgets here: an AI or an
@@ -642,7 +657,18 @@ func cmdForget(a *app, args []string) error {
 	}
 	var res memory.ForgetResult
 	if len(plan.Server)+len(plan.Local) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 이 컴퓨터의 것은 그 뒤다
+		beside, end := besides(s, d, plan)
+		defer end()
+		for _, st := range beside { // 지우기보다 먼저 적는다: 지운 뒤에 꺼져도 남는다
+			if err := st.DeletedElsewhere(); err != nil {
+				return err
+			}
+		}
 		out, err := d.Forget(plan, *reason, strings.TrimSpace(*quote))
+		for _, st := range beside {
+			_ = st.DeletedElsewhere() // 지우는 사이에 적힌 묶음까지. 못 해도 앞의 표시가 있다
+			_ = st.EraseLeft()
+		}
 		if err != nil {
 			if len(out.Forgotten) > 0 {
 				rest := slices.DeleteFunc(slices.Concat(plan.Server, mine), func(id string) bool { return slices.Contains(out.Forgotten, id) })

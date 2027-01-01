@@ -77,6 +77,12 @@ func markEraseBundlesTx(tx *sql.Tx, where string, args ...any) error {
 	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
 }
 
+// DeletedElsewhere notes that memories this store does not hold now were deleted for good: their text may be in its session
+// bundles, and in the file where they were before they moved or as writes not sent yet. EraseLeft then erases it.
+func (s *Store) DeletedElsewhere() error {
+	return s.stateTx(func(tx *sql.Tx) error { return markEraseTx(tx, s.nowMs()) })
+}
+
 // EraseLeft erases from the file what deleted memories left there, when an earlier try could not, and deletes the temp copies of
 // a try that died (sqlitedb.SweepRewrites): nothing when there is none.
 // An error, or a reader that is still there, leaves the rest to the next time. It may take as long as copying the file, and
