@@ -400,3 +400,44 @@ func TestRevert_글을_바꾼_되돌리기만_세운_글의_기억을_적는다(
 		}
 	}
 }
+
+// 이어 고친 둘의 표시나 그 글의 이력이 깨졌어도 되돌리기와 그것의 되돌리기는 된다. 글을 모르는 표시는 그대로 둔다.
+func TestRevert_이어_고친_글의_기록이_깨져도_되돌린다(t *testing.T) {
+	for broken, breaks := range brokenMarks {
+		if broken == "원장의 줄" {
+			continue // 되돌리기가 스스로 읽는다
+		}
+		for _, which := range []int{0, 1} {
+			for _, from := range []int{0, 1} { // 몇째 되돌리기 앞에서 깨지는지
+				t.Run(fmt.Sprintf("%s %d %d", broken, which, from), func(t *testing.T) {
+					w, _, line := lostPair(t, bodyEdit(oldID, secondText), theirEdit)
+					s := w.server
+					var marks []string
+					rows, err := s.db.Query(`SELECT id FROM audit_flags WHERE kind=? ORDER BY resolved_at DESC`, FlagSplit)
+					must(t, err)
+					for rows.Next() {
+						var id string
+						must(t, rows.Scan(&id))
+						marks = append(marks, id)
+					}
+					rows.Close()
+					if len(marks) != 2 {
+						t.Fatalf("표시 %v", marks)
+					}
+					for i := range 2 {
+						if i == from {
+							_, err := s.db.Exec(breaks, marks[which])
+							must(t, err)
+						}
+						r, err := s.Revert(line, ai)
+						if err != nil {
+							t.Fatalf("%d번째 되돌리기: %v", i, err)
+						}
+						line = r.ChangeID
+					}
+					bodyIs(oldID, theirText)(t, s)
+				})
+			}
+		}
+	}
+}

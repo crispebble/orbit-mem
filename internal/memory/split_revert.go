@@ -108,13 +108,15 @@ func reopenBeforeTx(tx *sql.Tx, e LedgerEntry, seen map[string]bool) error {
 	}
 	for _, m := range from {
 		lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost)
-		if err != nil {
-			return err
-		} else if !ok {
+		if unreadable(err) || err == nil && !ok {
 			continue
+		} else if err != nil {
+			return err
 		}
 		undone, err := takenBackTx(tx, m.holder(), ContentOf(lost))
-		if err != nil {
+		if unreadable(err) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		for _, l := range undone {
@@ -167,7 +169,9 @@ func redoneSplitsTx(tx *sql.Tx, e LedgerEntry, now int64) error {
 		return err
 	}
 	for _, m := range own {
-		if lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost); err != nil {
+		if lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost); unreadable(err) {
+			continue
+		} else if err != nil {
 			return err
 		} else if ok {
 			if err := reopenSplitTx(tx, m, ContentOf(lost)); err != nil {
@@ -188,7 +192,8 @@ func beforeSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error)
 	return out, err
 }
 
-// saidSplitsTx are the marks where cond holds whose losing text line e said, or brought back for its writer (broughtTx).
+// saidSplitsTx are the marks where cond holds whose losing text line e said, or brought back for its writer (broughtTx), without
+// those of which that cannot be read: they stop no revert, and stay as they are.
 func saidSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error) {
 	marks, _, err := readableSplitsTx(tx, `kind=? AND `+cond, FlagSplit)
 	if err != nil {
@@ -202,7 +207,9 @@ func saidSplitsTx(tx *sql.Tx, e LedgerEntry, cond string) ([]splitMark, error) {
 		} else {
 			is, err = saidTx(tx, e, m.holder(), m.Lost)
 		}
-		if err != nil {
+		if unreadable(err) {
+			continue
+		} else if err != nil {
 			return nil, err
 		} else if is {
 			out = append(out, m)
