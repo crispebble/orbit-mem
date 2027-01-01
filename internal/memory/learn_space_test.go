@@ -3,6 +3,8 @@ package memory
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +19,8 @@ type learnSpace struct {
 	t      *testing.T
 	s, far *Store
 	c      *clock
-	takes  bool // 새 기억이 서버로 가는가
+	takes  bool   // 새 기억이 서버로 가는가
+	talk   string // 재료에 준 세션(run)
 	sent   []LearnSending
 	answer func(LearnSending) (LearnSent, error) // 없으면 서버가 적용한다
 }
@@ -66,7 +69,8 @@ func (x *learnSpace) apply(in LearnSending) (LearnSent, error) {
 
 func (x *learnSpace) run() LearnTicket {
 	x.t.Helper()
-	tk, _ := materialRun(x.t, x.s, x.options())
+	tk, talks := materialRun(x.t, x.s, x.options())
+	x.talk = talks[0]
 	return tk
 }
 
@@ -91,12 +95,12 @@ func TestLearnSpace_항목마다_기억이_있는_곳에_적용되고_곳마다_
 	x := newLearnSpace(t)
 	mine, theirs := aiMemories(t, x.s, "여기", 3), aiMemories(t, x.far, "서버", 4)
 	tk := x.run()
-	old := addItem("세션", "대신하는 기억", "새 글")
+	old := addItem(x.talk, "대신하는 기억", "새 글")
 	old.Kind, old.MemoryID = LearnSupersede, theirs[1]
 	got := x.report(tk,
 		editItem(theirs[0], "서버에서 고친 글"),
 		editItem(mine[0], "여기서 고친 글"),
-		addItem("세션", "서버로 가는 새 기억", "본문"),
+		addItem(x.talk, "서버로 가는 새 기억", "본문"),
 		LearnItem{Kind: LearnMerge, MemoryID: theirs[2], Absorb: []string{mine[1]}},
 		LearnItem{Kind: LearnLink, MemoryID: mine[2], OtherID: theirs[2]},
 		editItem("m-0123456789ab", "없는 기억"),
@@ -137,7 +141,7 @@ func TestLearnSpace_새_기억은_고른_곳으로_간다(t *testing.T) {
 	x := newLearnSpace(t)
 	x.takes = false
 	tk := x.run()
-	wantResult(t, x.report(tk, addItem("세션", "여기 둘 기억", "본문")).Items[0], true, "")
+	wantResult(t, x.report(tk, addItem(x.talk, "여기 둘 기억", "본문")).Items[0], true, "")
 	if len(x.sent) != 0 {
 		t.Fatalf("이 컴퓨터에 둘 기억을 보냈다: %+v", x.sent)
 	}
@@ -215,7 +219,7 @@ func TestLearnSpace_읽기만_하는_연결이면_새_기억은_여기에_남고
 	theirs := aiMemories(t, x.far, "서버", 1)[0]
 	tk := x.run()
 	x.answer = func(LearnSending) (LearnSent, error) { return LearnSent{ReadOnly: true}, nil }
-	got := x.report(tk, editItem(theirs, "글"), addItem("세션", "새 기억", "본문")).Items
+	got := x.report(tk, editItem(theirs, "글"), addItem(x.talk, "새 기억", "본문")).Items
 	wantResult(t, got[0], false, LearnRejectReadOnly)
 	wantResult(t, got[1], true, "")
 	if got[0].Detail == "" {
@@ -229,7 +233,7 @@ func TestLearnSpace_읽기만_하는_연결이면_새_기억은_여기에_남고
 	o.Send, o.Takes = nil, nil
 	sent := len(x.sent)
 	wantResult(t, report(t, x.s, tk, o, editItem(theirs, "글"))[0], false, LearnRejectReadOnly)
-	wantResult(t, report(t, x.s, tk, o, addItem("세션", "또 새 기억", "본문"))[0], true, "")
+	wantResult(t, report(t, x.s, tk, o, addItem(x.talk, "또 새 기억", "본문"))[0], true, "")
 	if len(x.sent) != sent {
 		t.Error("보낼 수 없는데 보냈다")
 	}
@@ -258,8 +262,8 @@ func TestLearnSpace_재료_전의_자리를_보내고_모르면_있던_기억을
 		theirs := aiMemories(t, y.far, "서버", 1)[0]
 		o := y.options()
 		o.SpaceAt = at
-		tk, _ := materialRun(t, y.s, o)
-		got := report(t, y.s, tk, y.options(), editItem(theirs, "글"), addItem("세션", "새 기억", "본문"))
+		tk, talks := materialRun(t, y.s, o)
+		got := report(t, y.s, tk, y.options(), editItem(theirs, "글"), addItem(talks[0], "새 기억", "본문"))
 		if got[0].Reason != LearnRejectStale || !got[1].Applied || len(y.sent[0].Items) != 1 {
 			t.Errorf("%s: %+v, 보낸 것 %+v", name, got, y.sent)
 		}
@@ -270,15 +274,17 @@ func TestLearnSpace_대화의_마지막_말의_때를_항목에_싣는다(t *tes
 	x := newLearnSpace(t)
 	theirs := aiMemories(t, x.far, "서버", 2)
 	said := x.c.t.Add(-time.Hour).UnixMilli()
-	tk := x.run()
+	tk, talks := materialRun(t, x.s, x.options())
+	x.talk = talks[0]
+	other := talks[1] // 기록을 읽지 못하는 세션
 	o := x.options()
 	o.SpokeAt = func(_, session string, _ int64) (int64, error) {
-		if session == "옛 대화" {
+		if session == x.talk {
 			return said, nil
 		}
 		return 0, errors.New("읽지 못했다")
 	}
-	got := report(t, x.s, tk, o, learnEditIn("옛 대화", theirs[0], "옛말"), learnEditIn("모르는 대화", theirs[1], "글"))
+	got := report(t, x.s, tk, o, learnEditIn(x.talk, theirs[0], "옛말"), learnEditIn(other, theirs[1], "글"))
 	wantResult(t, got[0], false, LearnRejectNewer) // 기억의 글이 그 대화보다 나중이다
 	wantResult(t, got[1], true, "")
 	if in := x.sent[0].Items; in[0].EvidenceAt != said || in[1].EvidenceAt != 0 {
@@ -295,10 +301,10 @@ func TestLearnSpace_보내는_것은_그_항목의_글과_300자_인용뿐이다
 	edit := editItem(theirs[0], "고친 글")
 	edit.Quote, edit.Target, edit.Split, edit.OtherID, edit.Absorb = talk, talk, talk, talk, []string{talk}
 	edit.Note = "까닭 token=sk-abcdefghijklmnop1234 " + strings.Repeat("가", 400)
-	add := addItem("세션", "새 기억", "본문")
+	add := addItem(x.talk, "새 기억", "본문")
 	add.Quote = LearnTurnUser + "password=hunter2secret " + strings.Repeat("나", 400)
 	add.Target, add.Split, add.OtherID = talk, talk, talk
-	secret := addItem("세션", "비밀", "token=sk-abcdefghijklmnop1234")
+	secret := addItem(x.talk, "비밀", "token=sk-abcdefghijklmnop1234")
 	log := editItem(theirs[1], "user: 하나\nassistant: 둘\nuser: 셋\nassistant: 넷")
 	got := x.report(tk, edit, add, secret, log,
 		LearnItem{Kind: LearnLink, MemoryID: theirs[1], OtherID: theirs[2], Note: "sk-abcdefghijklmnop1234"},
@@ -320,17 +326,172 @@ func TestLearnSpace_보내는_것은_그_항목의_글과_300자_인용뿐이다
 	}
 }
 
+// learnFieldsSent는 항목의 칸마다, 거기에 적은 글이 그대로 서버로 나가는 종류다. 비어 있는 칸은 정해진 값만 나가거나 아예 나가지 않는다.
+var learnFieldsSent = map[string][]string{
+	"Kind": nil, "Host": nil, "Session": nil, "TargetKind": nil, "Target": nil, "MemoryID": nil, "MemoryKind": nil, "AppliesTo": nil,
+	"Absorb": nil, "OtherID": nil, "Split": nil, "Keep": nil,
+	"Title":   {LearnAdd, LearnSupersede, LearnEdit, LearnResolve},
+	"Body":    {LearnAdd, LearnSupersede, LearnEdit, LearnResolve},
+	"Tags":    {LearnAdd, LearnSupersede, LearnEdit},
+	"Aliases": {LearnAdd, LearnSupersede},
+	"Topic":   {LearnAdd, LearnSupersede, LearnEdit, LearnTopic},
+	"Quote":   {LearnAdd, LearnSupersede},
+	"Note":    {LearnSupersede, LearnEdit, LearnRemove, LearnMerge, LearnTopic, LearnLink, LearnResolve},
+}
+
+// 정리 에이전트는 믿을 수 없는 대화를 읽는다: 어느 칸에든 대화의 글이나 비밀 값을 적을 수 있다고 보고 모든 칸을 돌려 본다.
+func TestLearnSpace_어느_칸에_적어도_그_종류가_쓰는_글만_나가고_비밀_값은_나가지_않는다(t *testing.T) {
+	const marker, secret = "표식이 되는 말", "ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2"
+	var names []string
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[LearnItem]()) {
+		names = append(names, f.Name)
+	}
+	if known := slices.Sorted(maps.Keys(learnFieldsSent)); !slices.Equal(known, slices.Sorted(slices.Values(names))) {
+		t.Fatalf("항목의 칸 %v, 서버로 나가도 되는지 정한 칸 %v", names, known)
+	}
+	x := newLearnSpace(t)
+	theirs := aiMemories(t, x.far, "서버", 3)
+	tk := x.run()
+	x.answer = func(LearnSending) (LearnSent, error) { return LearnSent{State: LearnTaken}, nil }
+	for _, kind := range LearnKinds {
+		base := LearnItem{Kind: kind, Host: learnHost, Session: x.talk, MemoryID: theirs[0]}
+		switch kind {
+		case LearnAdd, LearnSupersede:
+			base.MemoryKind, base.AppliesTo, base.Title, base.Body = KindFact, "user", "제목", "본문"
+		case LearnEdit, LearnResolve:
+			base.Title, base.Body = "제목", "본문"
+		case LearnMerge:
+			base.Absorb = []string{theirs[1]}
+		case LearnTopic:
+			base.Topic = "주제"
+		case LearnLink:
+			base.OtherID = theirs[2]
+		}
+		if kind == LearnResolve {
+			base.Split = "f-0123456789ab"
+		}
+		sends := func(it LearnItem) (sent bool, body string) {
+			x.sent = nil
+			_, err := x.s.DB().Exec(`UPDATE learn_runs SET items=0`) // 한 정리의 항목 수에 막히지 않게
+			must(t, err)
+			x.report(tk, it)
+			raw, err := json.Marshal(x.sent)
+			must(t, err)
+			return len(x.sent) > 0, string(raw)
+		}
+		if sent, _ := sends(base); sent == (kind == LearnCorrection) {
+			t.Errorf("%s: 바탕이 되는 항목을 보냈는가 %v", kind, sent)
+		}
+		for _, name := range names {
+			for _, value := range []string{marker, "repo:" + marker, "product:" + marker, "m-" + marker, secret, "repo:github.com/" + secret, "product:" + secret, "m-" + secret, "f-" + secret} {
+				it := base
+				switch f := reflect.ValueOf(&it).Elem().FieldByName(name); f.Interface().(type) {
+				case string:
+					f.SetString(value)
+				case []string:
+					f.Set(reflect.ValueOf([]string{value}))
+				case bool: // 글을 담지 못한다
+					continue
+				default:
+					t.Fatalf("%s: 이 꼴의 칸에 글을 넣어 볼 줄 모른다", name)
+				}
+				_, body := sends(it)
+				if strings.Contains(body, secret) {
+					t.Errorf("%s의 %s: %q의 비밀 값이 나갔다", kind, name, value)
+				}
+				if got := strings.Contains(body, marker); strings.HasSuffix(value, marker) && got != slices.Contains(learnFieldsSent[name], kind) {
+					t.Errorf("%s의 %s에 적은 글이 나갔는가 %v", kind, name, got)
+				}
+			}
+		}
+	}
+}
+
+func TestLearnSpace_재료에_주지_않은_세션은_이름도_때도_나가지_않는다(t *testing.T) {
+	x := newLearnSpace(t)
+	theirs := aiMemories(t, x.far, "서버", 2)
+	_, err := x.s.LearnDone(x.run().Ticket)
+	must(t, err)
+	before := x.talk // 앞 정리가 읽은 세션이다
+	x.c.t = x.c.t.Add(25 * time.Hour)
+	tk := x.run()
+	wantResult(t, x.report(tk, learnEditIn(before, theirs[0], "앞 정리의 세션으로 고침")).Items[0], true, "")
+	if it := x.sent[0].Items[0].Item; it.Session != "" {
+		t.Errorf("이 실행이 주지 않은 세션 %q", it.Session)
+	}
+	x.sent = nil
+	o := x.options()
+	o.SpokeAt = func(string, string, int64) (int64, error) { return x.c.t.UnixMilli(), nil }
+	got := report(t, x.s, tk, o, learnEditIn("대화에서 옮긴 말", theirs[0], "글"), learnEditIn(x.talk, theirs[1], "글"), addItem("대화에서 옮긴 말", "새 기억", "본문"))
+	wantResult(t, got[0], true, "")
+	wantResult(t, got[1], true, "")
+	wantResult(t, got[2], false, LearnRejectInvalid) // 새 기억은 읽은 세션에 근거해야 한다
+	if got[2].Detail == "" {
+		t.Error("까닭을 쉬운 말로 주지 않았다")
+	}
+	in := x.sent[0].Items
+	if len(in) != 2 || in[0].Item.Host != "" || in[0].Item.Session != "" || in[0].EvidenceAt != 0 {
+		t.Errorf("주지 않은 세션을 실었다: %+v", in)
+	}
+	if in[1].Item.Host != learnHost || in[1].Item.Session != x.talk || in[1].EvidenceAt == 0 {
+		t.Errorf("준 세션을 싣지 않았다: %+v", in[1])
+	}
+	// 이 컴퓨터의 기억에 적용할 때는 전과 같다
+	wantResult(t, report(t, x.s, tk, LearnOptions{}, addItem("다른 세션", "여기의 새 기억", "본문"))[0], true, "")
+}
+
+// 폴더의 기억을 서버에 두기로 고르지 않았으면, 있는 기억을 그 폴더로 옮기는 항목도 폴더의 경로를 싣지 않는다.
+func TestLearnSpace_폴더의_경로는_폴더를_서버에_두기로_했을_때만_나간다(t *testing.T) {
+	for _, takes := range []bool{false, true} {
+		x := newLearnSpace(t)
+		theirs := aiMemories(t, x.far, "서버", 3)
+		x.takes = takes
+		tk := x.run()
+		got := x.report(tk, LearnItem{Kind: LearnEdit, MemoryID: theirs[0], AppliesTo: "repo:/home/someone/app"},
+			LearnItem{Kind: LearnEdit, MemoryID: theirs[1], AppliesTo: "repo:github.com/me/app"}, LearnItem{Kind: LearnEdit, MemoryID: theirs[2], AppliesTo: "repo:이름만"}).Items
+		want := ""
+		if !takes {
+			want = LearnRejectInvalid
+		}
+		wantResult(t, got[0], takes, want)
+		wantResult(t, got[1], true, "")
+		wantResult(t, got[2], false, LearnRejectInvalid)
+		raw, err := json.Marshal(x.sent)
+		must(t, err)
+		if strings.Contains(string(raw), "/home/someone") != takes {
+			t.Errorf("폴더를 서버에 두는가 %v: 보낸 것 %s", takes, raw)
+		}
+	}
+}
+
+func TestLearnSpace_꼴이_틀린_갈라짐_표시는_없는_표시처럼_거절하고_보내지_않는다(t *testing.T) {
+	x := newLearnSpace(t)
+	theirs := aiMemories(t, x.far, "서버", 1)[0]
+	tk := x.run()
+	for _, split := range []string{"대화에서 옮긴 말", "f-0123", "f-0123456789abc", "m-0123456789ab", "f-0123456789ab\n말"} {
+		got := x.report(tk, LearnItem{Kind: LearnResolve, MemoryID: theirs, Split: split, Keep: true})
+		wantResult(t, got.Items[0], false, LearnRejectNotLive)
+	}
+	if len(x.sent) != 0 {
+		t.Errorf("보냈다: %+v", x.sent)
+	}
+	wantResult(t, x.report(tk, LearnItem{Kind: LearnResolve, MemoryID: theirs, Split: "f-0123456789ab", Keep: true}).Items[0], false, LearnRejectNotLive)
+	if len(x.sent) != 1 {
+		t.Errorf("꼴이 맞는 표시를 서버에 묻지 않았다")
+	}
+}
+
 func TestLearnSpace_한_번에_보낼_크기를_넘는_항목만_거절한다(t *testing.T) {
 	x := newLearnSpace(t)
 	tk := x.run()
 	o := x.options()
 	o.SendMax = 5000
 	big := func(title string) LearnItem {
-		it := addItem("세션", title, strings.Repeat("가나다 ", 200)) // 한 글자가 3바이트다
+		it := addItem(x.talk, title, strings.Repeat("가나다 ", 200)) // 한 글자가 3바이트다
 		it.MemoryKind = KindLesson
 		return it
 	}
-	got := report(t, x.s, tk, o, big("하나"), big("둘"), big("셋"), addItem("세션", "작은 것", "본문"))
+	got := report(t, x.s, tk, o, big("하나"), big("둘"), big("셋"), addItem(x.talk, "작은 것", "본문"))
 	for i, want := range []string{"", "", LearnRejectTooLarge, ""} {
 		wantResult(t, got[i], want == "", want)
 	}

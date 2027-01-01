@@ -682,3 +682,37 @@ func TestLearn_보낸_보고가_사본에_없으면_keep이_말한다(t *testing
 		t.Errorf("%+v", kept)
 	}
 }
+
+// 정리 에이전트가 읽은 대화가 시키는 대로 어느 칸에든 적어도, 이 컴퓨터를 떠나는 본문과 서버의 기억에 남지 않는다.
+func TestLearn_세션과_표시의_칸에_적은_글은_본문과_서버의_출처에_없다(t *testing.T) {
+	s := newSending(t)
+	c := cleanerOf(s)
+	one, two := c.said("하나"), c.said("둘")
+	c.read()
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	bad := talkFolder + "/" + talkText + " " + secret
+	edit, add := learnedEdit(one, "고친 글"), learnedFact("새로 배운 사실")
+	edit.Session, add.Host = bad, bad
+	wantOutcomes(t, c.report(edit, add, memory.LearnItem{Kind: memory.LearnResolve, MemoryID: two, Split: bad, Keep: true}, learnedEdit(two, "고친 글")),
+		"applied", memory.LearnRejectInvalid, memory.LearnRejectNotLive, "applied")
+	for _, no := range []string{talkText, talkFolder, secret} {
+		if strings.Contains(strings.Join(s.text, ""), no) {
+			t.Errorf("본문에 %q가 있다", no)
+		}
+	}
+	refs := func(id string) (out []string) {
+		m, _ := s.there(id)
+		for _, src := range m.Sources {
+			if src.Kind == memory.SourceSession {
+				out = append(out, src.Ref)
+			}
+		}
+		return out
+	}
+	if got := refs(one); len(got) != 0 {
+		t.Errorf("재료에 없던 세션이 출처에 남았다: %q", got)
+	}
+	if got := refs(two); !slices.Equal(got, []string{"claude:talk-0"}) {
+		t.Errorf("재료에 준 세션의 출처 %q", got)
+	}
+}

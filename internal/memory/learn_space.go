@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/place"
@@ -18,7 +19,8 @@ import (
 // 늘 참이어야 하는 것:
 //   - 항목은 많아야 한 곳에 한 번 적용된다. 서버에 맡긴 것의 결과를 모르면 이 DB에 대신 적지 않고, 다시 보고하지 말라고 답한다.
 //   - 두 곳을 합쳐 한도를 지킨다. 서버의 몫은 보내기 전에 잡고, 얼마나 썼는지 들은 때에만 나머지를 돌려받는다.
-//   - 이 컴퓨터를 떠나는 것은 그 종류가 쓰는 칸뿐이고, 여기서 거르고 가린 뒤다(learnOutbound).
+//   - 이 컴퓨터를 떠나는 것은 그 종류가 쓰는 칸뿐이고, 여기서 거르고 가린 뒤다(learnOutbound). 세션의 이름은 재료에 준 것만
+//     나간다(learnGave).
 
 // Values of LearnItemResult.State.
 const (
@@ -99,31 +101,67 @@ func (s *Store) learnWhere(it LearnItem, o LearnOptions) (there bool, reason str
 	return far == len(names), ""
 }
 
+// learnGave says whether the material of run named session: only the name of such a session is known not to be words the agent
+// took from a conversation.
+func (s *Store) learnGave(run learnRun, host, session string) bool {
+	var one int
+	return s.db.QueryRow(`SELECT 1 FROM learn_reads WHERE host=? AND session=? AND run_id=?`, host, session, run.id).Scan(&one) == nil
+}
+
+// splitForm is the id of a mark of split texts (splitID).
+var splitForm = regexp.MustCompile(`^f-[0-9a-f]{12}$`)
+
+// learnPlaceSound says whether the applies-to value of an item may leave this computer: a repository is named by its remote,
+// and a folder only where the person has the folders go to the server (takes).
+func learnPlaceSound(applies string, takes func(scope string) bool) bool {
+	scope, _ := place.ScopeOf(strings.TrimSpace(applies))
+	key, repo := strings.CutPrefix(scope, "project:")
+	switch {
+	case !repo: // 정해진 값이거나 꼴을 본 제품 이름이다(learnSound)
+		return true
+	case place.IsFolder(key):
+		return takes != nil && takes(scope)
+	}
+	return strings.Contains(key, "/") && !strings.ContainsFunc(key, unicode.IsSpace)
+}
+
 // learnOutbound is the item as it leaves this computer: only the fields its kind uses, with the secrets of the quote and the
-// note hidden. The error is the one this DB gives for an item it would refuse without looking at a memory (learnApplyReason).
-func learnOutbound(it LearnItem) (LearnItem, error) {
+// note hidden. Its session is one the caller knows (learnGave). The error is the one this DB gives for an item it would refuse
+// without looking at a memory (learnApplyReason).
+//
+// 정리 에이전트는 믿을 수 없는 대화를 읽으므로 어느 칸에든 대화의 글을 적을 수 있다. 꼴이 있는 칸은 꼴이 아니면 거절하고, 글인 칸은
+// 저장이 보는 검사를 지난다. 칸이 늘면 여기에 적어야 나간다.
+func learnOutbound(it LearnItem, takes func(scope string) bool) (LearnItem, error) {
 	if !learnSound(it) {
 		return LearnItem{}, fmt.Errorf("%w: a field is missing", ErrInvalid)
 	}
-	out := LearnItem{Kind: it.Kind, MemoryID: it.MemoryID, Host: it.Host, Session: it.Session}
+	if slices.ContainsFunc(it.Names(), func(id string) bool { return !ValidMemoryID(id) }) || !learnPlaceSound(it.AppliesTo, takes) {
+		return LearnItem{}, fmt.Errorf("%w: a field is not in its form", ErrInvalid)
+	}
+	out := LearnItem{Kind: it.Kind, Host: it.Host, Session: it.Session}
+	if it.Kind != LearnAdd {
+		out.MemoryID = it.MemoryID
+	}
 	if it.Kind == LearnLink { // 가리기 전에 본다: 연결의 쪽지는 비밀 값이 있으면 거절되는 글이다
 		if err := ScreenEntry([]string{it.Note}, nil); err != nil {
 			return LearnItem{}, err
 		}
 	}
-	out.Note = ClipRunes(MaskSecrets(it.Note), 300)
+	switch it.Kind {
+	case LearnAdd, LearnPin, LearnUnpin: // 쪽지를 적을 데가 없다
+	default:
+		out.Note = ClipRunes(MaskSecrets(it.Note), 300)
+	}
 	switch it.Kind {
 	case LearnAdd, LearnSupersede:
 		in, _ := learnSaveInput(it, LearnApply{}.who())
-		out.MemoryKind, out.Title, out.Body, out.AppliesTo = it.MemoryKind, it.Title, it.Body, it.AppliesTo
-		out.Topic, out.Tags, out.Aliases, out.Quote = it.Topic, it.Tags, it.Aliases, in.Source.Excerpt
-		if it.Kind == LearnAdd {
-			out.MemoryID = ""
+		if _, err := learnPrepare(&in); err != nil {
+			return LearnItem{}, err
 		}
-		_, err := learnPrepare(&in)
-		return out, err
+		out.MemoryKind, out.Title, out.Body, out.AppliesTo = in.Kind, in.Title, in.Body, it.AppliesTo
+		out.Topic, out.Tags, out.Aliases, out.Quote = in.Topic, in.Tags, in.Aliases, in.Source.Excerpt
 	case LearnEdit:
-		out.MemoryKind, out.Title, out.Body, out.AppliesTo, out.Topic, out.Tags = it.MemoryKind, it.Title, it.Body, it.AppliesTo, it.Topic, it.Tags
+		out.MemoryKind, out.Title, out.Body, out.AppliesTo, out.Topic, out.Tags = it.MemoryKind, it.Title, it.Body, it.AppliesTo, it.Topic, cleanTags(it.Tags)
 	case LearnMerge:
 		out.Absorb = it.Absorb
 	case LearnTopic:
@@ -131,9 +169,16 @@ func learnOutbound(it LearnItem) (LearnItem, error) {
 	case LearnLink:
 		out.OtherID = it.OtherID
 	case LearnResolve:
+		if !splitForm.MatchString(it.Split) {
+			return LearnItem{}, fmt.Errorf("%w: no such mark", ErrNotFound)
+		}
 		out.Split, out.Keep, out.Title, out.Body = it.Split, it.Keep, it.Title, it.Body
 	}
-	return out, cmp.Or(ScreenShape(strings.TrimSpace(out.Title), out.Body, false), ScreenEntry(append([]string{out.Title, out.Body, out.Topic}, out.Tags...), nil))
+	title := strings.TrimSpace(out.Title)
+	if title != "" && !titleFits(title) {
+		return LearnItem{}, fmt.Errorf("%w: the title", ErrInvalid)
+	}
+	return out, cmp.Or(ScreenShape(title, out.Body, false), ScreenEntry(append([]string{title, out.Body, out.Topic, out.AppliesTo}, out.Tags...), nil))
 }
 
 // learnSpaceBatch has the server apply the items idx of items, with what this DB's items left of the run's limits; results[i]
@@ -148,17 +193,22 @@ func (s *Store) learnSpaceBatch(r learnRun, items []LearnItem, idx []int, o Lear
 	in := LearnSending{Run: r.id, Since: learnReadAt(r.counts).Space}
 	mine := make([]LearnItem, len(idx))
 	for k, i := range idx {
-		mine[k] = items[i]
+		if mine[k] = items[i]; !s.learnGave(r, items[i].Host, items[i].Session) {
+			mine[k].Host, mine[k].Session = "", ""
+		}
 	}
 	said := LearnApply{Evidence: s.lastWordAt(r, o)}.saidAt(mine)
 	var sent []int       // 보내는 항목의 자리
 	var bare []LearnItem // 그 항목
 	size := len("[]")
 	for k, i := range idx {
-		it, err := learnOutbound(items[i])
+		it, err := learnOutbound(mine[k], o.Takes)
 		switch {
 		case o.Send == nil:
 			reject(i, LearnRejectReadOnly, "")
+			continue
+		case mine[k].Makes() && mine[k].Session == "": // 새 기억은 읽은 세션에 근거한다(learnSaveInput)
+			reject(i, LearnRejectInvalid, i18n.T("learn.reject.unknown_session"))
 			continue
 		case err != nil:
 			reject(i, learnApplyReason(err), "")

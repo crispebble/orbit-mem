@@ -96,7 +96,8 @@ type LearnOptions struct {
 	SpaceAt func() (Position, error)
 	// InSpace says whether the copy has memory id. LearnReport asks only for one this DB does not have.
 	InSpace func(id string) bool
-	// Takes says whether a new memory of scope goes to the server. nil: none does.
+	// Takes says whether a new memory of scope goes to the server; an item that moves a memory of the server to a folder names the
+	// folder there only when it does. nil: none does.
 	Takes func(scope string) bool
 	// Send gives the server the items of a report that are its to apply. It is called once in a LearnReport, after the items of
 	// this DB, and may take long. An error says that the items were not sent and will not be: they are then rejected. nil: the

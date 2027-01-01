@@ -92,9 +92,10 @@ func applyLearn(st *memory.Store, in cloudapi.LearnIn, connection, device string
 }
 
 // learnItemOf is an item of device as the space names things: a folder is one of the device. One whose host or session is too
-// long to keep is left with nothing but its kind, and is refused alone.
+// long to keep, or holds a secret, is left with nothing but its kind, and is refused alone.
 func learnItemOf(it memory.LearnItem, device string) memory.LearnItem {
-	if len(it.Host) > longestName || len(it.Session) > longestName {
+	from := it.Host + ":" + it.Session // 출처에 이 꼴로 남는다
+	if len(it.Host) > longestName || len(it.Session) > longestName || memory.MaskSecrets(from) != from {
 		return memory.LearnItem{Kind: it.Kind}
 	}
 	if scope, ok := place.ScopeOf(strings.TrimSpace(it.AppliesTo)); ok {

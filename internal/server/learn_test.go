@@ -372,3 +372,27 @@ func TestLearn_같은_컴퓨터가_앞서_보낸_쓰기보다_나중이다(t *te
 		t.Errorf("쓴 때 %v, 앞의 것 %v", made(0), made(1))
 	}
 }
+
+// 컴퓨터가 거르지 않고 보내도 비밀 값은 기억의 출처에 남지 않는다.
+func TestLearn_세션의_이름에_비밀_값이_있으면_그_항목만_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	c := w.computer("하영")
+	id := w.kept(c.token, "하나", "user", false)
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	in := learnedEdit(id, "고친 글")
+	in.Host, in.Session = "claude-code", secret
+	remove := memory.LearnItem{Kind: memory.LearnRemove, MemoryID: id, Host: secret, Session: "세션"}
+	good := learnedEdit(id, "바른 고침")
+	good.Host, good.Session = "claude-code", "세션"
+	reasons, _ := c.learned(c.report(c.at(), in, learnedFact(secret, "새 사실", "본문"), remove, good))
+	wantReasons(t, reasons, memory.LearnRejectInvalid, memory.LearnRejectInvalid, memory.LearnRejectInvalid, "")
+	for _, src := range w.memory(c.user, id).Sources {
+		if strings.Contains(src.Ref, secret) {
+			t.Errorf("출처에 남았다: %q", src.Ref)
+		}
+	}
+	if s := w.log.String(); strings.Contains(s, secret) {
+		t.Error("기록에 남았다")
+	}
+}
