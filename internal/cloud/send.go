@@ -270,6 +270,9 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 			mine = me
 		}
 		how, cause, err := s.send(ctx, w, q, mine)
+		if errors.Is(err, ErrNotWaiting) { // 답을 기다리는 사이에 다른 프로세스가 그 줄을 치웠다
+			how, err = gone, nil
+		}
 		if err != nil {
 			return did, err
 		}
@@ -290,7 +293,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		case took:
 			did.Sent++
 			for _, seq := range broke { // 그 뒤에 다른 줄이 갔다: 서버가 아니라 그 줄의 탓이다
-				if err := w.failsAlone(seq); err != nil {
+				if err := w.failsAlone(seq); err != nil && !errors.Is(err, ErrNotWaiting) {
 					return did, err
 				}
 			}

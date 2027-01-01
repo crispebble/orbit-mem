@@ -418,10 +418,13 @@ func column1(st *memory.Store, query string, args ...any) (out []string, err err
 }
 
 // sendOrKeep has the waiting line q sent, unless it cannot be now, and answers for it.
+//
+// 지킬 문장: 오류라고 답했으면 그 쓰기는 적용되지 않았고 앞으로도 적용되지 않는다. 오류로 들은 쪽은 같은 것을 다시 쓴다. 그래서 목록을 읽거나
+// 적지 못한 것은 이 쓰기의 오류로 답하지 않는다: 답을 받았으면 그 답을, 줄이 남아 있으면 아직 보내지 않았다고, 그것도 모르면 ErrUnsure를 준다.
 func (s sender) sendOrKeep(ctx context.Context, w *WaitingList, a Account, q Queued) (json.RawMessage, error) {
 	keeps, err := s.waitsForUnsent(w, q)
 	if err != nil {
-		return nil, err
+		return s.unsent(w, q)
 	}
 	readOnly := s.readOnly(a)
 	if !w.away() && !(readOnly && keeps) {
@@ -446,12 +449,20 @@ func (s sender) sendOrKeep(ctx context.Context, w *WaitingList, a Account, q Que
 func takeBack(w *WaitingList, q Queued, why error) (bool, error) {
 	gone, err := w.Withdraw(q.Seq, why.Error())
 	if gone || err != nil || q.Subject != "" || q.Kind == KindLearn {
-		return gone, err
+		return gone, unsureOf(err)
 	}
 	if _, err = w.Drop(q.Seq, why.Error()); errors.Is(err, ErrNotWaiting) {
 		err = nil
 	}
-	return false, err
+	return false, unsureOf(err)
+}
+
+// unsureOf is ErrUnsure for err, an error of the list that leaves it unknown whether a line of it is still sent; nil for none.
+func unsureOf(err error) error {
+	if err == nil {
+		return nil
+	}
+	return i18n.Errorf("cloud.err.unreachable_why", ErrUnsure, err)
 }
 
 // waitsForUnsent says whether q changes a memory, or undoes a change, that itself waits to be sent.
@@ -474,7 +485,7 @@ func (s sender) unsent(w *WaitingList, q Queued) (json.RawMessage, error) {
 		}
 		now, ok, err := w.Get(seq)
 		if err != nil || !ok {
-			return nil, cmp.Or(err, error(ErrNotWaiting))
+			return nil, cmp.Or(unsureOf(err), error(ErrNotWaiting))
 		}
 		if q = now; q.whole() && len(q.Answer) > 0 {
 			return s.marked(w, q, q.Answer, true)
@@ -482,7 +493,7 @@ func (s sender) unsent(w *WaitingList, q Queued) (json.RawMessage, error) {
 		_, why = s.fillInTime(context.Background(), w, q)
 		if refusal := refusedBy(why); refusal != nil {
 			_, err := w.Drop(seq, refusal.Error())
-			return nil, cmp.Or(err, refusal)
+			return nil, cmp.Or(unsureOf(err), refusal)
 		}
 		if why != nil && !errors.Is(why, errMoved) {
 			break
@@ -513,14 +524,12 @@ func (s sender) marked(w *WaitingList, q Queued, answer json.RawMessage, seen bo
 	if !seen {
 		text += " " + i18n.T("cloud.unsent.unseen")
 	}
-	lines, err := w.before(q)
-	if err != nil {
-		return nil, err
-	}
 	// 닿지 못하는 동안에는 까닭이 그것이다. 닿는데도 기다리면 앞줄이 듣고 있는 까닭을 말한다(용량이 찼다).
+	lines, _ := w.before(q) // 읽지 못하면 까닭을 더하지 않을 뿐이다
 	if i := slices.IndexFunc(lines, func(l Queued) bool { return l.Why != "" }); i >= 0 && !w.away() {
 		text += " " + i18n.T("cloud.unsent.behind", lines[i].Why)
 	}
+	var err error
 	if out["unsent"], err = json.Marshal(text); err != nil {
 		return nil, err
 	}
@@ -571,7 +580,8 @@ func (s sender) again(ctx context.Context, a Account, w *WaitingList, was Queued
 		return s.sendOrKeep(ctx, w, a, was)
 	}
 	if len(was.Answer) > 0 {
-		return was.Answer, w.Taken(was.Seq)
+		_ = w.Taken(was.Seq) // 답은 얻었다
+		return was.Answer, nil
 	}
 	// 답은 이미 읽어 갔다. 서버는 같은 op에 그 기억의 지금 모습으로 답한다. 닿지 못하면 이 컴퓨터가 아는 지금 모습이다.
 	if w.away() {
@@ -613,25 +623,24 @@ func (s sender) savedAnswer(was Queued) (json.RawMessage, error) {
 func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued, keeps bool) (json.RawMessage, error) {
 	me := &own{seq: q.Seq, keeps: keeps}
 	var did Drained
+	var trouble error // 보내다 난 목록이나 잠금의 오류. 이 줄이 어떻게 됐는지는 말하지 않는다
 	for {
-		var over bool
-		var answer json.RawMessage
-		look := func() (err error) { over, answer, err = s.read(w, a.Device, q.Seq); return err }
-		held, err := s.sending(0, func() error {
-			if err := look(); over || err != nil { // 잠금을 쥐었던 프로세스가 이 줄도 보냈다
-				return err
+		over, answer, err := false, json.RawMessage(nil), error(nil)
+		look := func() { over, answer, err = s.read(w, a.Device, q.Seq) }
+		held, failed := s.sending(0, func() (failed error) {
+			if look(); !over { // 잠금을 쥐었던 프로세스가 이 줄도 보냈을 수 있다
+				did, failed = s.drain(ctx, w, q.Device, me)
 			}
-			var err error
-			did, err = s.drain(ctx, w, q.Device, me)
-			return err
+			return failed
 		})
-		if !held && err == nil {
-			err = look()
+		told := me.answer != nil || me.err != nil
+		if !held || failed != nil && !told {
+			look()
 		}
-		if over || err != nil {
+		if over && !told {
 			return answer, err
 		}
-		if held {
+		if trouble = failed; held || failed != nil {
 			break
 		}
 		select {
@@ -647,7 +656,13 @@ func (s sender) finish(ctx context.Context, w *WaitingList, a Account, q Queued,
 		}
 		return me.answer, nil
 	case me.err != nil:
-		return nil, me.err
+		if now, ok, err := w.Get(q.Seq); trouble == nil || err == nil && !(ok && now.State == StateWaiting) {
+			return nil, me.err
+		}
+		trouble = me.err // 받지 않는다는 답을 들었는데 줄을 지우지 못했다: 다음에 또 나간다
+	}
+	if trouble != nil {
+		return nil, s.overheard(w, a, q, keeps, trouble)
 	}
 	why := cmp.Or(me.last, did.Away)
 	if why == nil || isAway(why) || keeps && errors.Is(why, mcpserver.ErrReadOnly) {
@@ -673,11 +688,11 @@ func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why e
 	}
 	now, ok, err := w.Get(q.Seq)
 	if err != nil {
-		return err
+		return unsureOf(err)
 	}
 	if told := s.heard(a, now); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
-		if gone, err := w.Withdraw(q.Seq, told.Error()); gone || err != nil {
-			return cmp.Or(err, told)
+		if gone, _ := w.Withdraw(q.Seq, told.Error()); gone {
+			return told
 		}
 	}
 	return i18n.Errorf("cloud.err.unreachable_why", ErrQueued, why)
@@ -712,7 +727,7 @@ func (s sender) read(w *WaitingList, device string, seq int64) (over bool, answe
 	case (err != nil || !ok) && s.left(device): // 연결을 끊으며 목록이 비었다
 		return true, nil, ErrListGone
 	case err != nil:
-		return true, nil, err
+		return true, nil, unsureOf(err)
 	case !ok: // 그 기억을 완전히 지웠다
 		return true, nil, ErrNotWaiting
 	case q.State == StateWaiting:
@@ -723,7 +738,8 @@ func (s sender) read(w *WaitingList, device string, seq int64) (over bool, answe
 	case len(q.Answer) == 0:
 		return true, nil, ErrUnsure
 	}
-	return true, q.Answer, w.Taken(seq)
+	_ = w.Taken(seq) // 답은 얻었다
+	return true, q.Answer, nil
 }
 
 // lineOf is the call in as a line of the list: with ids of its own, and with what st, which is at, has of each memory of it.
