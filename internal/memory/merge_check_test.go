@@ -85,3 +85,30 @@ func TestMergeKeeps_오류는_빠진_값과_넣을_수_없는_값을_나누어_�
 		t.Fatalf("%v", err)
 	}
 }
+
+// 밀린 글이 더 나중이면 두 글의 자리가 바뀐다: 나중 글의 값은 모두 있어야 하고, 지금 글의 값은 빠져도 된다.
+func TestMergeFollows_나중_글의_값은_지키고_앞_글의_값은_빠져도_된다(t *testing.T) {
+	for name, c := range map[string]struct {
+		now, later, merged string
+		says               []string
+	}{
+		"나중 글 그대로":     {"포트는 9090이다", "포트는 8080이다", "포트는 8080이다", nil},
+		"앞 글의 값을 더한다":  {"포트는 9090이다. 서버는 3대다", "포트는 8080이다", "포트는 8080이다. 서버는 3대다", nil},
+		"나중 글의 값이 빠졌다": {"포트는 9090이다", "포트는 8080이다", "포트는 9090이다", []string{"8080"}},
+		"어디에도 없던 값":    {"포트는 9090이다", "포트는 8080이다", "포트는 8080이다. 서버는 4대다", []string{"4"}},
+		"빠지고 새로 들어왔다":  {"포트는 9090이다", "포트는 8080이다", "포트는 7070이다", []string{"8080", "7070"}},
+		"날짜의 표기만 다르다":  {"", "마감은 12월 31일이다", "마감은 12-31이다", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := MergeFollows(c.now, c.later, c.merged)
+			if (err != nil) != (len(c.says) > 0) {
+				t.Fatalf("오류 %v, 바랐던 값 %q", err, c.says)
+			}
+			for _, v := range c.says {
+				if !strings.Contains(err.Error(), v) {
+					t.Errorf("오류 %q에 %q가 없다", err, v)
+				}
+			}
+		})
+	}
+}

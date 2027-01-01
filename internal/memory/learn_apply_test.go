@@ -1011,8 +1011,61 @@ func TestResolve_다른_기억에_밀린_나중_고침은_그대로_닫지_못�
 		wantResult(t, got[2], false, LearnRejectKeepNotAllowed)
 		got2, _ := applyLearn(t, s, learnRoomy(), keep) // 앞 보고가 고친 때도
 		wantResult(t, got2[0], false, LearnRejectKeepNotAllowed)
-		got, _ = applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: "포트는 9090이다. 고침. 시간 제한은 30초다"})
+		got, _ = applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: "포트는 8080이다. 시간 제한은 30초다"})
 		wantResult(t, got[0], true, "")
+	}
+}
+
+// 새 기억에 밀린 글이 더 나중이면 어긋나는 값은 나중 글의 것이다. 그러지 않으면 반대되는 두 글은 합칠 수도 닫을 수도 없다.
+func TestResolve_밀린_글이_더_나중이면_나중_글의_값으로_합친다(t *testing.T) {
+	split := func(t *testing.T, after time.Duration) (*Store, string) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, fact("옛 기억", "포트는 8080이다", "포트"))
+		w := goOffline(t, s, c, 2)
+		w.pcs[0].writes(h11+after, "", []string{oldID}, bodyEdit(oldID, "포트는 7070이고 서버는 3대다"))
+		w.pcs[1].writes(h11, bID, nil, saveBy(fact("새 기억", "포트는 9090이고 시간 제한은 30초다", "포트")))
+		c.t = c.t.Add(24 * time.Hour)
+		w.mustSend(w.pcs[1].waiting[0])
+		w.mustSend(w.pcs[0].waiting[0])
+		return s, splitOf(t, s, bID)
+	}
+	for name, c := range map[string]struct {
+		after        time.Duration
+		body         string
+		want         string
+		says, silent string
+	}{
+		"나중 글의 값으로 바꾼다":     {time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", "", "", ""},
+		"앞의 글의 값은 빠져도 된다":   {time.Minute, "포트는 7070이고 서버는 3대다", "", "", ""},
+		"나중 글의 값이 빠졌다":      {time.Minute, "포트는 9090이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "7070", "9090"},
+		"어디에도 없던 값이 들어왔다":   {time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 60초다", LearnRejectMergeCheck, "60", "30"},
+		"지금 글이 더 나중이면 그대로다": {-time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "9090", "7070"},
+		"지금 글이 더 나중이면 더하기만": {-time.Minute, "포트는 9090이고 서버는 3대다. 시간 제한은 30초다", "", "", ""},
+		"같은 때면 지금 글을 따른다":   {0, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "9090", "7070"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, mark := split(t, c.after)
+			before := dumpOf(t, s, lateTables...)
+			got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: c.body})
+			wantResult(t, got[0], c.want == "", c.want)
+			if c.want != "" {
+				if !strings.Contains(got[0].Detail, c.says) || strings.Contains(got[0].Detail, c.silent) {
+					t.Errorf("까닭 %q", got[0].Detail)
+				}
+				sameDump(t, before, dumpOf(t, s, lateTables...))
+				return
+			}
+			bodyIs(bID, c.body)(t, s)
+			if closed, how := flagState(t, s, mark); !closed || how != splitMerged && how != splitSame {
+				t.Fatalf("표시 %v %q", closed, how)
+			}
+			if len(got[0].LedgerIDs) != 1 {
+				t.Fatalf("원장 줄 %v", got[0].LedgerIDs)
+			}
+			mustRevert(t, s, got[0].LedgerIDs[0], aiIn("s-1"))
+			bodyIs(bID, "포트는 9090이고 시간 제한은 30초다")(t, s)
+			stateIs(oldID, StateSuperseded, bID)(t, s)
+		})
 	}
 }
 

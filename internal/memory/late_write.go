@@ -1203,7 +1203,7 @@ func checkLeft(next, was Memory, common Content) error {
 
 // bundleTimesTx is m as it is now with when each bundle of its values took the value it has, read back from its versions. A
 // version of a text that lost is no value the memory had. The times are those the writes were made at, not when they came.
-func bundleTimesTx(tx *sql.Tx, m Memory) (Standing, error) {
+func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 	st := Standing{Content: ContentOf(m), Version: m.Version}
 	vs, err := historyTx(tx, m.ID)
 	if err != nil {
