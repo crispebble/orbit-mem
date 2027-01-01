@@ -82,9 +82,8 @@ func (c Client) Forget(in cloudapi.ForgetIn) (out cloudapi.ForgetOut, err error)
 	return out, err
 }
 
-// Space is the account's space for the tools and the recall, false on a device that is not connected. products is the
-// device's product map: a session's folder is left to the space by the product it belongs to.
-func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
+// Space is the account's space for the tools and the recall, false on a device that is not connected.
+func (d Dir) Space() (mcpserver.Cloud, bool) {
 	a, ok, err := d.Account()
 	if err == nil && !ok {
 		return mcpserver.Cloud{}, false
@@ -95,16 +94,12 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 		out.Broken = err
 	}
 	if out.Broken != nil {
+		out.Fresh = func() bool { return false } // 어디까지 서버의 것인지 모른다
 		return out, true
 	}
 	began := sync.OnceValue(time.Now) // 이 부름이 서버를 처음 찾은 때. 묻기, 받기, 보내기가 한 번의 부름의 시간을 나눠 쓴다
 	takes := func(c *mcpserver.Cloud, chosen Choice) {
 		c.Takes = chosen.Takes
-		// 배우기 정리는 마지막으로 안 권한을 따르고 묻지 않는다: 훅이 부르는 길이라 네트워크를 기다리지 않는다. 권한이 올랐으면
-		// 다음 저장이나 받기가 알려 주고, 그때부터 고른 폴더를 건너뛴다.
-		c.LearnSkips = func(scope string) bool {
-			return chosen.Takes(scope) || chosen.Takes("product:"+place.In(place.Folder{Scope: scope, Machine: place.ThisMachine()}, products()).Product())
-		}
 	}
 	if out.ReadOnly = d.readOnly(a); out.ReadOnly { // 고른 것은 파일에 두고, 읽기 전용인 동안에는 아무것도 서버에 두지 않는다
 		takes(&out, Choice{})
@@ -123,6 +118,10 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 	}
 	out.Sent = func(key string) error { return d.saved(a.Device, key) }
 	out.Open = d.OpenView
+	out.Early, out.Settled = d.Early, d.SettleEarly
+	if !out.ReadOnly { // 읽기 전용이면 정리가 서버의 기억을 바꾸지 않는다: 받기를 기다릴 까닭이 없다
+		out.Fresh = func() bool { return d.fresh(choice) }
+	}
 	out.Send = func(in mcpserver.Sending) (json.RawMessage, error) {
 		s := newSender(d)
 		s.until = began().Add(callWait)

@@ -30,6 +30,8 @@ type call struct {
 	store     *memory.Store // 이 실행 파일이 읽는 판(ok)으로 열었을 때만
 	cloud     *inject.Cloud // 클라우드 사본. 연결하지 않았거나 읽지 못하면 없다
 	cloudAway bool          // 연결했지만 사본을 읽지 못한다
+	space     *Cloud        // 연결한 계정의 공간. 연결하지 않았거나 묻지 못했으면 없다
+	early     bool          // 정리가 밀린 글 때문에 앞당겨진다
 	p         project.Project
 	folder    place.Folder
 	request   string // 사람이 쓴 요청 글(recall 판정 뒤): 사용 사건의 「빈 요청」 판정이 본다
@@ -95,6 +97,7 @@ func (c *call) openCloud() {
 	if !ok {
 		return
 	}
+	c.space = &where
 	c.cloudAway = true // 열리면 아래에서 지운다
 	s, info, err := where.View()
 	if err != nil {
@@ -178,20 +181,6 @@ func (c *call) setUp(s *memory.Store) {
 	s.LocalFiles = c.svc.setup.LocalFiles
 	s.Guarded = c.opts.Guarded
 	s.Room, s.RemovalRoom = c.opts.Room, c.opts.RemovalRoom
-	s.LearnSkips = LearnSkips(c.svc.setup.Cloud)
-}
-
-// LearnSkips is memory.Store.LearnSkips for a device whose cloud space ask gives.
-func LearnSkips(ask func() (Cloud, bool)) func() func(scope string) bool {
-	if ask == nil {
-		return nil
-	}
-	return func() func(string) bool {
-		if c, ok := ask(); ok {
-			return c.LearnSkips
-		}
-		return nil
-	}
 }
 
 // stateCode is the error code of a DB this binary does not read ("" for one it reads).
@@ -561,7 +550,11 @@ func (c *call) recall() (any, *Error) {
 	// 사소한 요청은 요청 회상만 건너뛰고 세션 중 바뀐 것은 싣는다.
 	inj := inject.PromptInjectionFor(c.store, c.cfg, c.folder, text, c.req.Host, c.req.Session, inject.Options{NewsOnly: trivial, Reserve: reserve, Meaning: c.meaning(), Cloud: c.cloud})
 	if wantInstruction && !c.late() {
-		if tk, err := c.store.LearnAcquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
+		acquire := c.store.LearnAcquire
+		if c.early {
+			acquire = c.store.LearnAcquireEarly
+		}
+		if tk, err := acquire(c.req.Host); err == nil { // 잡은 표는 곧바로 이 출력에 싣는다
 			inj = inj.WithLine(inject.CleanupInstruction(tk.Ticket))
 		}
 	}
@@ -606,8 +599,26 @@ func (c *call) cleanupInstructionWanted() bool {
 	if n, found, err := c.store.SessionPromptCount(c.req.Host, c.req.Session); err != nil || !found || n != 0 {
 		return false
 	}
+	// 서버에 둔 것이 있으면 사본이 최근 것일 때만 시작한다: 옛 사본을 재료로 정리하지 않는다.
+	if w := c.space; w != nil && w.Fresh != nil && !w.Fresh() {
+		return false
+	}
 	d, err := c.store.LearnDueReadOnly(c.req.Host)
-	return err == nil && d.Due
+	if err != nil || d.Due {
+		return err == nil
+	}
+	c.early = !d.Live && c.splitsEarly()
+	return c.early
+}
+
+// splitsEarly says whether split texts this computer's writes left bring the cleanup forward.
+func (c *call) splitsEarly() bool {
+	w := c.space
+	if w == nil || w.Early == nil || c.cloud == nil {
+		return false
+	}
+	ids := w.Early()
+	return len(ids) > 0 && c.store.LearnEarly(memory.LearnOptions{Space: c.cloud.Store, SpaceReadOnly: w.ReadOnly, Early: ids})
 }
 
 // isCleanupAgent says whether kind names the cleanup agent, as gate's delegation skip does: spaces around it and

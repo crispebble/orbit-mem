@@ -211,6 +211,7 @@ type WaitingList struct {
 	db  *sql.DB
 	// takesWrites, when set, is asked inside the transaction of Add whether a write of a connection may still be added.
 	takesWrites func(device string) error
+	splitsOf    func(ops []string) []string // 쓰기들이 남긴 갈라짐 표시. nil이면 앞당기기를 적지 않는다
 }
 
 // WaitingDB is the file of the list of writes to send.
@@ -225,7 +226,7 @@ func (d Dir) OpenWaiting() (*WaitingList, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &WaitingList{Now: time.Now, db: db}
+	w := &WaitingList{Now: time.Now, db: db, splitsOf: d.splitsLeft}
 	if err := w.create(); err != nil {
 		db.Close()
 		return nil, err
@@ -565,6 +566,7 @@ func (w *WaitingList) Settle(at memory.Position, caughtUp bool) (n int, err erro
 		if err != nil {
 			return err
 		}
+		var ops []string
 		for _, q := range sent {
 			held := q.Through.Epoch == at.Epoch && at.Seq >= q.Through.Seq ||
 				q.Through.Epoch != at.Epoch && q.At.Epoch != at.Epoch && caughtUp
@@ -575,6 +577,12 @@ func (w *WaitingList) Settle(at memory.Position, caughtUp bool) (n int, err erro
 				return err
 			}
 			n++
+			ops = append(ops, q.Op)
+		}
+		// 사본이 쓰기를 지녔으니 그 원장 줄에 남긴 갈라짐이 있다. 서버의 답을 잃고 「이미 적었다」를 받은 쓰기도 이 길이다. 줄을 끝내는
+		// 트랜잭션에서 적어, 한 줄의 갈라짐은 한 번만 앞당긴다.
+		if err := w.keepEarly(tx, ops); err != nil {
+			return err
 		}
 		if n > 0 {
 			_, err = bump(tx)

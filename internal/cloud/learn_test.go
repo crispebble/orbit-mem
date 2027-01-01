@@ -18,7 +18,6 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
@@ -49,6 +48,27 @@ func (c *cleaner) SpokeAt(*memory.Store, string, string, int64) (int64, error) {
 	return c.spoke, nil
 }
 
+// cleanerOn is the tool server of s's cleanup over the memories local, which the caller opened.
+func cleanerOn(s *sending, local *memory.Store) *cleaner {
+	s.t.Helper()
+	c := &cleaner{sending: s, local: local}
+	srv := mcpserver.New(local, mcpserver.Options{Version: "test", Project: "project:" + talkFolder, Dir: talkFolder, Host: "claude", Session: "main", Transcript: c,
+		Cloud: func() (mcpserver.Cloud, bool) {
+			out, ok := s.d.Space()
+			if c.wrap != nil {
+				c.wrap(&out)
+			}
+			return out, ok
+		}})
+	ct, st := mcp.NewInMemoryTransports()
+	_, err := srv.Connect(s.t.Context(), st, nil)
+	must(s.t, err)
+	c.tools, err = mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(s.t.Context(), ct, nil)
+	must(s.t, err)
+	s.t.Cleanup(func() { c.tools.Close() })
+	return c
+}
+
 // cleanerOf gives s a cleanup that has not read anything yet (read). New memories go to the server.
 func cleanerOf(s *sending) *cleaner {
 	s.t.Helper()
@@ -58,21 +78,7 @@ func cleanerOf(s *sending) *cleaner {
 	s.t.Cleanup(func() { local.Close() })
 	_, err = s.d.Choose(func(c *Choice) error { c.All = true; return nil })
 	must(s.t, err)
-	c := &cleaner{sending: s, local: local}
-	srv := mcpserver.New(local, mcpserver.Options{Version: "test", Project: "project:" + talkFolder, Dir: talkFolder, Host: "claude", Session: "main", Transcript: c,
-		Cloud: func() (mcpserver.Cloud, bool) {
-			out, ok := s.d.Space(func() place.Map { return nil })
-			if c.wrap != nil {
-				c.wrap(&out)
-			}
-			return out, ok
-		}})
-	ct, st := mcp.NewInMemoryTransports()
-	_, err = srv.Connect(s.t.Context(), st, nil)
-	must(s.t, err)
-	c.tools, err = mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(s.t.Context(), ct, nil)
-	must(s.t, err)
-	s.t.Cleanup(func() { c.tools.Close() })
+	c := cleanerOn(s, local)
 	for i := range memory.LearnMinSessions {
 		must(s.t, local.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "claude", Session: fmt.Sprintf("talk-%d", i),
 			Prompt: talkText, Cwd: talkFolder, At: time.Now().Add(-time.Hour - time.Duration(i)*time.Minute).UnixMilli()}))

@@ -1082,7 +1082,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			return reject(reason)
 		}
 		// 되돌린 것인지는 표시보다 먼저 본다: 되돌려도 표시는 닫힌 채다.
-		out.keys = []string{"resolve|" + it.Split}
+		out.keys = []string{resolveKey(it.Split)}
 		if no, err := barred([]string{it.MemoryID}); err != nil || no {
 			return out, err
 		}
@@ -1101,7 +1101,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if err != nil {
 			return out, err
 		}
-		lost, err := lostTextTx(tx, mark)
+		lost, base, no, err := mergeSides(tx, mark, before)
 		if err != nil {
 			return out, err
 		}
@@ -1126,19 +1126,11 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			}
 			break
 		}
-		// 합친 글은 밀린 글의 새 값을 지닌다: 믿을 수 없는 글의 값이 그 길로 믿는 기억에 들어가면 안 된다. 누가 썼는지 모르는 글도 그렇다.
-		if !Untrusted(before.Trust) && (lost.Trust == "" || Untrusted(lost.Trust)) {
-			out.detail = i18n.T("learn.reject.untrusted_split")
-			return reject(LearnRejectUntrusted)
-		}
-		base := OtherText{}
-		if mark.Base > 0 {
-			if base, err = otherTextTx(tx, mark.BaseOf, mark.Base); err != nil {
-				return out, err
+		if no != "" {
+			if no == LearnRejectUntrusted {
+				out.detail = i18n.T("learn.reject.untrusted_split")
 			}
-		}
-		if mark.Base != baseNone && base == (OtherText{}) { // 밀린 글이 무엇을 새로 썼는지 알 수 없다
-			return reject(LearnRejectNotAllowed)
+			return reject(no)
 		}
 		if title == "" {
 			title = before.Title

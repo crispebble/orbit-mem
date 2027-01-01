@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,18 @@ type LearnOptions struct {
 	// SendMax is how many bytes the items of a LearnSending may have as JSON (0: no limit). The ones that do not fit are
 	// rejected (LearnRejectTooLarge).
 	SendMax int
+	// The next four are for the material, and for LearnEarly, on the same computer. Space is the copy of the server's
+	// memories as this computer reads it, the one SpaceAt tells the place of: the material then also has its memories, and
+	// the marks of split texts of both. nil: this DB is all there is, and the material has no mark.
+	Space *Store
+	// SpaceReadOnly says that the memories of Space cannot be changed: they are not in the material, but for the ones a
+	// session saved.
+	SpaceReadOnly bool
+	// Early are the ids of the marks of split texts that bring the next cleanup forward. They come first in the material.
+	Early []string
+	// Settled is called once the first page is recorded, with the ids of Early that bring no cleanup forward any more:
+	// the page gave them, or no page will.
+	Settled func(ids []string)
 	// SkipAgent is the agent kind of the cleanup agent itself: an injection event whose data has this agentType
 	// is not an injection into the session (the cleanup's own reading). "" skips nothing. The host hooks must
 	// record agentType in the injection events for this to take effect.
@@ -125,6 +138,7 @@ type LearnBrief struct {
 	Kind      string `json:"kind"`
 	Title     string `json:"title"`
 	AppliesTo string `json:"appliesTo"`
+	far       bool   // 서버 사본의 기억이다
 }
 
 func briefOf(m Memory) LearnBrief {
@@ -137,6 +151,7 @@ type LearnDuplicate struct {
 	A     LearnBrief `json:"a"`
 	B     LearnBrief `json:"b"`
 	Score float64    `json:"score"`
+	far   bool       // 서버 사본의 기억이다
 }
 
 // LearnSession is one target session.
@@ -149,6 +164,17 @@ type LearnSession struct {
 	Digest    *LearnDigest `json:"digest,omitempty"`
 }
 
+// LearnSplit is an open mark of split texts of memory MemoryID as the material has it: the text the memory has Now, the one
+// that Lost to it, and Base, the last text both had (empty when they had none). The names of Split and MemoryID are those
+// of the item that resolves it (LearnResolve).
+type LearnSplit struct {
+	Split    string    `json:"split"`
+	MemoryID string    `json:"memoryId"`
+	Base     OtherText `json:"base,omitzero"`
+	Now      OtherText `json:"now"`
+	Lost     OtherText `json:"lost"`
+}
+
 // LearnMaterial is one page of what the cleanup agent works from.
 type LearnMaterial struct {
 	RunID string `json:"runId"`
@@ -156,7 +182,9 @@ type LearnMaterial struct {
 	Page int  `json:"page"`
 	More bool `json:"more"`
 	// Since is the run's horizon: a session last active before it is not in the material (learnHorizon).
-	Since    int64          `json:"since"`
+	Since int64 `json:"since"`
+	// Splits come on page 1 only, three at most, those of LearnOptions.Early first.
+	Splits   []LearnSplit   `json:"splits,omitempty"`
 	Sessions []LearnSession `json:"sessions"` // 읽지 않은 말이 오래된 것부터, 말이 없는 세션은 그 뒤
 	// Duplicates and Topicless come on page 1 only.
 	Duplicates []LearnDuplicate `json:"duplicates,omitempty"`
@@ -349,8 +377,20 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 		return LearnMaterial{}, false, err
 	}
 	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: horizon, Sessions: []LearnSession{}}, limit: o.maxRunes()}
+	var candidates []splitCandidate
+	var tooLarge []string
+	space := o.Space
+	if o.SpaceReadOnly {
+		space = nil
+	}
 	if page == 1 {
-		d.m.Duplicates, d.m.Topicless, listsFailed = s.learnLists()
+		if candidates, err = s.learnSplitCandidates(o, false); err != nil {
+			candidates, listsFailed = nil, true
+		}
+		tooLarge = d.addSplits(candidates)
+		var failed bool
+		d.m.Duplicates, d.m.Topicless, failed = s.learnLists(space)
+		listsFailed = listsFailed || failed
 		d.trimLists(d.limit / 2)
 	}
 	var todo []learnRead
@@ -427,7 +467,7 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 	}
 	d.m.More = more && page < o.pages()
 	recorded := false
-	err = s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, _ int64) (err error) {
+	err = s.withLiveRun(ticket, func(tx *sql.Tx, r learnRun, now int64) (err error) {
 		recorded, err = recordLearnPageTx(tx, r, page, horizon, given, waiting, more)
 		if err != nil || !recorded || page != 1 {
 			return err
@@ -439,8 +479,13 @@ func (s *Store) newLearnPage(ticket string, run learnRun, page int, o LearnOptio
 		if _, err := tx.Exec(`UPDATE learn_runs SET counts=json_set(counts, '$.`+learnCountAt+`', json(?)) WHERE id=?`, string(places), r.id); err != nil {
 			return err
 		}
-		return recordLearnShownTx(tx, r.id, d.m.Duplicates, d.m.Topicless, listsFailed)
+		return recordLearnShownTx(tx, r.id, d.m, space, listsFailed, now)
 	})
+	if err == nil && recorded && page == 1 && o.Settled != nil {
+		if ids := s.splitsSettled(o, d.m.Splits, candidates, tooLarge); len(ids) > 0 {
+			o.Settled(ids)
+		}
+	}
 	return d.done(), recorded && err == nil, err
 }
 
@@ -453,10 +498,15 @@ func (s *Store) repeatLearnPage(ticket string, run learnRun, page int, o LearnOp
 	}
 	d := learnDraft{m: LearnMaterial{RunID: run.id, Page: page, Since: run.sinceAt, Sessions: []LearnSession{}}, limit: o.maxRunes()}
 	if page == 1 {
-		if d.m.Duplicates, d.m.Topicless, err = s.learnListsShown(run.id); err != nil {
+		shown, err := s.learnListsShown(run.id, o)
+		if err != nil {
 			return LearnMaterial{}, err
 		}
+		d.m.Splits, d.m.Duplicates, d.m.Topicless = shown.Splits, shown.Duplicates, shown.Topicless
 		d.trimLists(d.limit / 2)
+		for len(d.m.Splits) > 0 && d.size() > d.limit { // 그새 지금 글이 늘었다
+			d.m.Splits = d.m.Splits[:len(d.m.Splits)-1]
+		}
 	}
 	var lost, places []learnRead
 	var worded, rest []LearnSession
@@ -518,7 +568,7 @@ func (s *Store) learnSession(run learnRun, r learnRead, dg *LearnDigest, o Learn
 	if ss.Injected, err = learnInjected(s.db, r.host, r.session, o.SkipAgent, run.createdAt); err != nil {
 		return ss, err
 	}
-	if ss.Saved, err = learnSaved(s.db, r.session, run.createdAt); err != nil {
+	if ss.Saved, err = s.learnSavedBoth(o.Space, r.session, run.createdAt); err != nil {
 		return ss, err
 	}
 	ss.Injected = lastOf(ss.Injected, learnInjectedLimit)
@@ -576,26 +626,88 @@ func learnInjected(q querier, host, session, skipAgent string, until int64) ([]s
 	return out, rows.Err()
 }
 
+// savedAt is a memory a session saved and when, Unix ms.
+type savedAt struct {
+	id string
+	at int64
+}
+
 // learnSaved is the memories saved in a session up to until (sighting_sessions keys a subagent's save by its parent).
-func learnSaved(q querier, session string, until int64) ([]string, error) {
+func learnSaved(q querier, session string, until int64) ([]savedAt, error) {
 	key := SessionKey(session)
 	if key == "" {
 		return nil, nil
 	}
-	rows, err := q.Query(`SELECT memory_id FROM sighting_sessions WHERE session=? AND at<=? GROUP BY memory_id ORDER BY MIN(at), memory_id`, key, until)
+	rows, err := q.Query(`SELECT memory_id, MIN(at) FROM sighting_sessions WHERE session=? AND at<=? GROUP BY memory_id ORDER BY MIN(at), memory_id`, key, until)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []savedAt
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var one savedAt
+		if err := rows.Scan(&one.id, &one.at); err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		out = append(out, one)
 	}
 	return out, rows.Err()
+}
+
+// learnSavedThere is the memories of the server's copy q that a session made, by its ledger. A line says when its write was
+// made on the computer that made it (NoteMade), this one, and then those after until are left out. A line without it has
+// the time of the server's clock only, which until is not to be held against: naming one more is safer than having the
+// cleanup save it again.
+func learnSavedThere(q querier, session string, until int64) ([]savedAt, error) {
+	key := SessionKey(session)
+	if key == "" {
+		return nil, nil
+	}
+	lines, err := ledgerLinesTx(q, `(session=?1 OR substr(session,1,length(?1)+1)=?1||'/') AND revert_of=''`, key)
+	if err != nil {
+		return nil, err
+	}
+	var out []savedAt
+	for _, e := range lines {
+		at := e.madeAt()
+		if _, made := e.Notes[NoteMade]; made && at > until {
+			continue
+		}
+		for _, id := range e.Before.Created {
+			if _, err := getTx(q, id); missing(err) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+			out = append(out, savedAt{id, at})
+		}
+	}
+	return out, nil
+}
+
+// learnSavedBoth are the ids of the memories saved in a session, in this DB and in space (nil: none), the latest last.
+func (s *Store) learnSavedBoth(space *Store, session string, until int64) ([]string, error) {
+	list, err := learnSaved(s.db, session, until)
+	if err != nil {
+		return nil, err
+	}
+	if space != nil {
+		there, err := learnSavedThere(space.db, session, until)
+		if err != nil {
+			return nil, err
+		}
+		if len(there) > 0 {
+			list = append(list, there...)
+			slices.SortFunc(list, func(a, b savedAt) int { return cmp.Or(cmp.Compare(a.at, b.at), strings.Compare(a.id, b.id)) })
+		}
+	}
+	var out []string
+	for _, one := range list {
+		if !slices.Contains(out, one.id) {
+			out = append(out, one.id)
+		}
+	}
+	return out, nil
 }
 
 // learnInjectedHas says whether memory id was injected into a host session (its subagents included,

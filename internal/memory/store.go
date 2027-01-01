@@ -65,9 +65,6 @@ type Store struct {
 	// first find; one operation uses the two, one at a time.
 	Beside  *Store
 	counted *wordCounts
-	// LearnSkips, when set, is asked once for each look at the sessions a learning cleanup may read; what it gives says of
-	// a session's folder scope whether to leave the session out (its memories go to another space). nil leaves none out.
-	LearnSkips func() func(scope string) bool
 	// findStep, when set, runs inside FindScored after its first read (tests put another connection's
 	// write there).
 	findStep func()

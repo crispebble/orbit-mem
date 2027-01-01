@@ -6,13 +6,12 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
-	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/server"
 )
 
 func space(t *testing.T, d Dir) mcpserver.Cloud {
 	t.Helper()
-	c, ok := d.Space(func() place.Map { return nil })
+	c, ok := d.Space()
 	if !ok || c.Broken != nil {
 		t.Fatal(c.Broken)
 	}
@@ -25,7 +24,7 @@ func TestAccess_읽기_전용이면_아무것도_서버로_두지_않는다(t *t
 	if _, err := d.Choose(func(c *Choice) error { c.All = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if c := space(t, d); c.ReadOnly || !c.Takes("user") || !c.LearnSkips("project:github.com/a/b") {
+	if c := space(t, d); c.ReadOnly || !c.Takes("user") {
 		t.Error("권한을 모를 때는 읽기·쓰기다")
 	}
 	a, _, err := d.Account()
@@ -35,7 +34,7 @@ func TestAccess_읽기_전용이면_아무것도_서버로_두지_않는다(t *t
 	if err := d.KeepAccess(a.Device, cloudapi.AccessRead); err != nil {
 		t.Fatal(err)
 	}
-	if c := space(t, d); !c.ReadOnly || c.Takes("user") || c.LearnSkips("project:github.com/a/b") || c.Send == nil {
+	if c := space(t, d); !c.ReadOnly || c.Takes("user") || c.Send == nil {
 		t.Error("읽기 전용인데 서버로 둔다")
 	}
 	if c, err := d.Choice(); err != nil || !c.All {

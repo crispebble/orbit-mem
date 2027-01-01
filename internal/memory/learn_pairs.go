@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -18,7 +19,8 @@ import (
 // 따라가며, 왼쪽은 최근에 바뀐 learnPairLeft건까지다. 읽기는 쓰기 잠금 없는 트랜잭션 하나로 끝내고 견주기는 그 밖에서 한다.
 //
 // 기록의 불변식.
-//   - 한 줄의 key는 "t:<id>"(주제 없는 기억)나 "p:<a>\x1f<b>"(짝, a<b)다. run_id가 있으면 그 정리가 쪽에 실었고 아직 완료하지
+//   - 한 줄의 key는 "t:<id>"(주제 없는 기억)나 "p:<a>\x1f<b>"(짝, a<b)다. 서버 사본의 기억은 "T:"와 "P:"다(farKey). 갈라짐은
+//     "s:"로 따로 센다(learn_splits.go). run_id가 있으면 그 정리가 쪽에 실었고 아직 완료하지
 //     않은 것이고, at은 마지막으로 확정한 때다(0: 확정한 적 없음). 확정은 완료(LearnDone)의 트랜잭션만 한다.
 //   - 짝의 mark는 "<a의 버전>,<b의 버전> <비슷함>"이다. 확정한 줄의 두 버전이 지금과 같으면 다시 보이지 않는다.
 //   - 주제 없는 기억의 mark는 쪽에 실은 차례다. 같은 정리의 1쪽을 다시 청하면 기록에서 같은 차례로 만든다.
@@ -53,10 +55,20 @@ const (
 const LearnCountPairErrors = "pairErrors"
 
 const (
-	learnShownPair  = "p:"
-	learnShownBare  = "t:"
-	learnShownSplit = "\x1f"
+	learnShownPair = "p:"
+	learnShownBare = "t:"
+	learnShownMark = "s:"
+	learnShownSep  = "\x1f"
 )
+
+// farKey is key (learnShownPair or learnShownBare) for memories of the server's copy. Their rows are told apart, so that
+// LearnDone, which knows no copy, does not drop them as rows of memories this DB does not have.
+func farKey(far bool, key string) string {
+	if far {
+		return strings.ToUpper(key[:1]) + key[1:]
+	}
+	return key
+}
 
 // pairDoc is one memory as the pair search compares it.
 type pairDoc struct {
@@ -193,7 +205,7 @@ func learnShownConfirmed(q querier) (map[string]shownMark, error) {
 
 func pairShownKey(a, b string) string {
 	a, b = pair(a, b)
-	return learnShownPair + a + learnShownSplit + b
+	return learnShownPair + a + learnShownSep + b
 }
 
 // pairVersions is the part of a pair's mark that says which versions of its two memories were shown.
@@ -216,9 +228,10 @@ func duplicateOf(a, b Memory, score float64) LearnDuplicate {
 	return LearnDuplicate{A: briefOf(a), B: briefOf(b), Score: score}
 }
 
-// learnPairs are the duplicate candidates of the current memories: the most alike pairs of one scope that are not
-// linked and were not shown as they are now.
-func (s *Store) learnPairs() ([]LearnDuplicate, error) {
+// learnPairs are the duplicate candidates of the current memories of s: the most alike pairs of one scope that are not
+// linked and were not shown as they are now, by shown, the confirmed rows of the computer's DB. far says that s is the
+// server's copy.
+func (s *Store) learnPairs(shown map[string]shownMark, far bool) ([]LearnDuplicate, error) {
 	// 쓰기 잠금 없이 읽는다(store.go readFind와 같다). 저장소의 연결은 하나라 읽자마자 닫고 견주기는 그 뒤에 한다.
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -230,10 +243,6 @@ func (s *Store) learnPairs() ([]LearnDuplicate, error) {
 		return nil, err
 	}
 	live, err := listTx(tx, []string{StateCurrent})
-	if err != nil {
-		return nil, err
-	}
-	shown, err := learnShownConfirmed(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +276,7 @@ func (s *Store) learnPairs() ([]LearnDuplicate, error) {
 		if linked[key] || a.SupersededBy == b.ID || b.SupersededBy == a.ID {
 			return true
 		}
-		m, ok := shown[key]
+		m, ok := shown[farKey(far, key)]
 		return ok && strings.HasPrefix(m.mark, pairVersions(a, b)+" ")
 	}}
 	for scope, list := range scopes {
@@ -275,7 +284,9 @@ func (s *Store) learnPairs() ([]LearnDuplicate, error) {
 	}
 	var out []LearnDuplicate
 	for _, p := range best.list {
-		out = append(out, duplicateOf(byID[p.a], byID[p.b], p.score))
+		d := duplicateOf(byID[p.a], byID[p.b], p.score)
+		d.far = far
+		out = append(out, d)
 	}
 	return out, nil
 }
@@ -298,64 +309,124 @@ func liveLinkPairs(q querier) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-// learnTopicless are the current memories without a topic (journals aside) a run is shown: those never shown first,
-// the most recently changed of them first, then those shown longest ago.
-func (s *Store) learnTopicless() ([]LearnBrief, error) {
+// bareMemory is a memory without a topic and what orders it among them.
+type bareMemory struct {
+	LearnBrief
+	shownAt, updatedAt int64
+}
+
+// learnTopicless are the current memories without a topic (journals aside) of s a run is shown: those never shown first,
+// the most recently changed of them first, then those shown longest ago. shown and far are those of learnPairs.
+func (s *Store) learnTopicless(shown map[string]shownMark, far bool) ([]bareMemory, error) {
 	live, err := s.list([]string{StateCurrent})
 	if err != nil {
 		return nil, err
 	}
-	shown, err := learnShownConfirmed(s.db)
-	if err != nil {
-		return nil, err
-	}
+	key := farKey(far, learnShownBare)
 	bare := slices.DeleteFunc(live, func(m Memory) bool { return m.Topic != "" || m.Kind == KindJournal })
 	slices.SortStableFunc(bare, func(x, y Memory) int { // live가 이미 최근에 바뀐 차례다
-		return cmp.Compare(shown[learnShownBare+x.ID].at, shown[learnShownBare+y.ID].at)
+		return cmp.Compare(shown[key+x.ID].at, shown[key+y.ID].at)
 	})
-	var out []LearnBrief
+	var out []bareMemory
 	for _, m := range bare[:min(len(bare), learnTopiclessLimit)] {
-		out = append(out, briefOf(m))
+		b := briefOf(m)
+		b.far = far
+		out = append(out, bareMemory{b, shown[key+m.ID].at, m.UpdatedAt})
 	}
 	return out, nil
 }
 
-// learnLists makes the two lists of a new page 1. A list that cannot be made is left out, and failed says so: the
-// cleanup goes on with its sessions.
-func (s *Store) learnLists() (dups []LearnDuplicate, topicless []LearnBrief, failed bool) {
-	dups, err := s.learnPairs()
+// learnLists makes the two lists of a new page 1, of the memories of s and of space, the server's copy that may be
+// changed (nil: none). Each is looked through by itself, as memories of two places cannot be merged, and the two are
+// mixed under one limit. A list that cannot be made is left out, and failed says so: the cleanup goes on with its sessions.
+func (s *Store) learnLists(space *Store) (dups []LearnDuplicate, topicless []LearnBrief, failed bool) {
+	shown, err := learnShownConfirmed(s.db)
 	if err != nil {
-		dups, failed = nil, true
+		return nil, nil, true
 	}
-	if topicless, err = s.learnTopicless(); err != nil {
-		topicless, failed = nil, true
+	var bare []bareMemory
+	for i, src := range []*Store{s, space} {
+		if src == nil {
+			continue
+		}
+		pairs, err := src.learnPairs(shown, i == 1)
+		if err != nil {
+			failed = true
+		}
+		list, err := src.learnTopicless(shown, i == 1)
+		if err != nil {
+			failed = true
+		}
+		dups, bare = append(dups, pairs...), append(bare, list...)
+	}
+	if space != nil {
+		slices.SortStableFunc(dups, compareDuplicates)
+		dups = dups[:min(len(dups), learnDuplicateLimit)]
+		slices.SortStableFunc(bare, func(x, y bareMemory) int {
+			return cmp.Or(cmp.Compare(x.shownAt, y.shownAt), cmp.Compare(y.updatedAt, x.updatedAt))
+		})
+	}
+	for _, b := range bare[:min(len(bare), learnTopiclessLimit)] {
+		topicless = append(topicless, b.LearnBrief)
 	}
 	return dups, topicless, failed
 }
 
-// recordLearnShownTx records the lists page 1 of run has, and whether one could not be made. Only memories that are
-// still there are recorded, so a memory forgotten while the page was made leaves no trace.
-func recordLearnShownTx(tx *sql.Tx, runID string, dups []LearnDuplicate, topicless []LearnBrief, failed bool) error {
-	for _, d := range dups {
-		var va, vb int
-		err := tx.QueryRow(`SELECT a.version, b.version FROM memories a, memories b WHERE a.id=? AND b.id=?`, d.A.ID, d.B.ID).Scan(&va, &vb)
-		if err == sql.ErrNoRows {
-			continue
+// recordLearnShownTx records the lists page 1 of run has and the marks of split texts it gives, and whether a list could
+// not be made. Only memories that are still there are recorded, so a memory forgotten while the page was made leaves no
+// trace. space is the server's copy that may be changed (nil: none): what is kept of memories it no longer has is dropped.
+func recordLearnShownTx(tx *sql.Tx, runID string, page LearnMaterial, space *Store, failed bool, now int64) error {
+	if space != nil {
+		if err := pruneFarShownTx(tx, space); err != nil {
+			return err
 		}
+	}
+	// there are the versions of the memories a and b, 0 for one that is gone.
+	there := func(far bool, a, b string) (va, vb int, err error) {
+		q := querier(tx)
+		if far {
+			q = space.db
+		}
+		err = q.QueryRow(`SELECT COALESCE((SELECT version FROM memories WHERE id=?),0), COALESCE((SELECT version FROM memories WHERE id=?),0)`, a, b).Scan(&va, &vb)
+		return va, vb, err
+	}
+	for _, d := range page.Duplicates {
+		va, vb, err := there(d.far, d.A.ID, d.B.ID)
 		if err != nil {
 			return err
+		}
+		if va == 0 || vb == 0 {
+			continue
 		}
 		mark := pairVersions(Memory{ID: d.A.ID, Version: va}, Memory{ID: d.B.ID, Version: vb}) + " " + strconv.FormatFloat(d.Score, 'f', -1, 64)
 		// 짝을 다시 보이는 것은 확정한 버전과 달라졌을 때뿐이라 앞의 확정(at)은 버린다.
 		if _, err := tx.Exec(`INSERT INTO learn_shown(key, mark, run_id) VALUES(?,?,?)
-			ON CONFLICT(key) DO UPDATE SET mark=excluded.mark, run_id=excluded.run_id, at=0`, pairShownKey(d.A.ID, d.B.ID), mark, runID); err != nil {
+			ON CONFLICT(key) DO UPDATE SET mark=excluded.mark, run_id=excluded.run_id, at=0`, farKey(d.far, pairShownKey(d.A.ID, d.B.ID)), mark, runID); err != nil {
 			return err
 		}
 	}
-	for i, b := range topicless {
+	for i, b := range page.Topicless {
+		if v, _, err := there(b.far, b.ID, b.ID); err != nil {
+			return err
+		} else if v == 0 {
+			continue
+		}
 		// 차례를 정하는 앞의 확정(at)은 남긴다.
-		if _, err := tx.Exec(`INSERT INTO learn_shown(key, mark, run_id) SELECT ?,?,? FROM memories WHERE id=?
-			ON CONFLICT(key) DO UPDATE SET mark=excluded.mark, run_id=excluded.run_id`, learnShownBare+b.ID, strconv.Itoa(i), runID, b.ID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO learn_shown(key, mark, run_id) VALUES(?,?,?)
+			ON CONFLICT(key) DO UPDATE SET mark=excluded.mark, run_id=excluded.run_id`, farKey(b.far, learnShownBare)+b.ID, strconv.Itoa(i), runID); err != nil {
+			return err
+		}
+	}
+	for i, sp := range page.Splits {
+		key := splitShownKey(sp.MemoryID, sp.Split)
+		var mark string
+		if err := tx.QueryRow(`SELECT COALESCE((SELECT mark FROM learn_shown WHERE key=?),'')`, key).Scan(&mark); err != nil {
+			return err
+		}
+		mark = strconv.Itoa(splitShows(shownMark{mark: mark})+1) + " " + strconv.Itoa(i)
+		// at을 바로 적는다: 끝내지 않은 정리의 줄(at=0)은 지워지는데, 이 횟수는 남아야 한다.
+		if _, err := tx.Exec(`INSERT INTO learn_shown(key, mark, run_id, at) VALUES(?,?,?,?)
+			ON CONFLICT(key) DO UPDATE SET mark=excluded.mark, run_id=excluded.run_id, at=excluded.at`, key, mark, runID, now); err != nil {
 			return err
 		}
 	}
@@ -366,68 +437,133 @@ func recordLearnShownTx(tx *sql.Tx, runID string, dups []LearnDuplicate, topicle
 	return err
 }
 
-// learnListsShown are the lists run's page 1 recorded, of the memories that are still current.
-func (s *Store) learnListsShown(runID string) ([]LearnDuplicate, []LearnBrief, error) {
-	rows, err := s.db.Query(`SELECT key, mark FROM learn_shown WHERE run_id=?`, runID)
+// pruneFarShownTx drops the rows of pairs and memories without a topic of the server's copy that name a memory which is
+// not current there: what confirmLearnShownTx does for those of this DB.
+func pruneFarShownTx(tx *sql.Tx, space *Store) error {
+	live, err := space.list([]string{StateCurrent})
 	if err != nil {
-		return nil, nil, err
+		return err
+	}
+	ids := make([]string, len(live))
+	for i, m := range live {
+		ids[i] = m.ID
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	pairs, bare := farKey(true, learnShownPair), farKey(true, learnShownBare)
+	_, err = tx.Exec(`WITH cur(id) AS (SELECT value FROM json_each(?1))
+		DELETE FROM learn_shown WHERE (substr(key,1,2)=?2 AND substr(key,3) NOT IN cur)
+		OR (substr(key,1,2)=?3 AND (substr(key,3,instr(key,char(31))-3) NOT IN cur OR substr(key,instr(key,char(31))+1) NOT IN cur))`, string(list), bare, pairs)
+	return err
+}
+
+// learnListsShown are the lists and marks run's page 1 recorded, of the memories that are still current. o is what
+// LearnMaterial was given.
+func (s *Store) learnListsShown(run string, o LearnOptions) (LearnMaterial, error) {
+	var out LearnMaterial
+	rows, err := s.db.Query(`SELECT key, mark FROM learn_shown WHERE run_id=?`, run)
+	if err != nil {
+		return out, err
 	}
 	defer rows.Close()
 	type shownPair struct {
 		a, b  string
 		score float64
+		far   bool
 	}
-	type shownBare struct {
+	type shownOne struct {
 		id    string
 		order int
+		far   bool
 	}
 	var pairs []shownPair
-	var bare []shownBare
-	var ids []string
+	var bare, marks []shownOne
+	var here, there []string
+	name := func(far bool, ids ...string) {
+		if far {
+			there = append(there, ids...)
+		} else {
+			here = append(here, ids...)
+		}
+	}
 	for rows.Next() {
 		var key, mark string
 		if err := rows.Scan(&key, &mark); err != nil {
-			return nil, nil, err
+			return out, err
 		}
-		if rest, ok := strings.CutPrefix(key, learnShownPair); ok {
-			a, b, _ := strings.Cut(rest, learnShownSplit)
+		prefix, rest := key[:min(2, len(key))], key[min(2, len(key)):]
+		far := prefix != strings.ToLower(prefix)
+		switch strings.ToLower(prefix) {
+		case learnShownPair:
+			a, b, _ := strings.Cut(rest, learnShownSep)
 			_, sc, _ := strings.Cut(mark, " ")
 			score, _ := strconv.ParseFloat(sc, 64)
-			pairs, ids = append(pairs, shownPair{a, b, score}), append(ids, a, b)
-		} else if id, ok := strings.CutPrefix(key, learnShownBare); ok {
+			pairs = append(pairs, shownPair{a, b, score, far})
+			name(far, a, b)
+		case learnShownBare:
 			order, _ := strconv.Atoi(mark)
-			bare, ids = append(bare, shownBare{id, order}), append(ids, id)
+			bare = append(bare, shownOne{rest, order, far})
+			name(far, rest)
+		case learnShownMark:
+			_, id, _ := strings.Cut(rest, learnShownSep)
+			_, at, _ := strings.Cut(mark, " ")
+			order, _ := strconv.Atoi(at)
+			marks = append(marks, shownOne{id: id, order: order})
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return out, err
 	}
 	rows.Close()
-	list, err := memoriesTx(s.db, ids, []string{StateCurrent})
-	if err != nil {
-		return nil, nil, err
+	byID := [2]map[string]Memory{{}, {}}
+	side := func(far bool) map[string]Memory {
+		if far {
+			return byID[1]
+		}
+		return byID[0]
 	}
-	byID := map[string]Memory{}
-	for _, m := range list {
-		byID[m.ID] = m
+	for i, src := range []*Store{s, o.Space} {
+		if src == nil || i == 1 && o.SpaceReadOnly {
+			continue
+		}
+		list, err := memoriesTx(src.db, [][]string{here, there}[i], []string{StateCurrent})
+		if err != nil {
+			return out, err
+		}
+		for _, m := range list {
+			byID[i][m.ID] = m
+		}
 	}
-	var dups []LearnDuplicate
 	for _, p := range pairs {
-		a, aok := byID[p.a]
-		b, bok := byID[p.b]
+		a, aok := side(p.far)[p.a]
+		b, bok := side(p.far)[p.b]
 		if aok && bok {
-			dups = append(dups, duplicateOf(a, b, p.score))
+			out.Duplicates = append(out.Duplicates, duplicateOf(a, b, p.score))
 		}
 	}
-	slices.SortFunc(dups, compareDuplicates)
-	slices.SortFunc(bare, func(x, y shownBare) int { return cmp.Compare(x.order, y.order) })
-	var topicless []LearnBrief
+	slices.SortFunc(out.Duplicates, compareDuplicates)
+	slices.SortFunc(bare, func(x, y shownOne) int { return cmp.Compare(x.order, y.order) })
 	for _, t := range bare {
-		if m, ok := byID[t.id]; ok {
-			topicless = append(topicless, briefOf(m))
+		if m, ok := side(t.far)[t.id]; ok {
+			out.Topicless = append(out.Topicless, briefOf(m))
 		}
 	}
-	return dups, topicless, nil
+	if len(marks) == 0 {
+		return out, nil
+	}
+	candidates, err := s.learnSplitCandidates(o, true)
+	if err != nil {
+		return out, err
+	}
+	slices.SortFunc(marks, func(x, y shownOne) int { return cmp.Compare(x.order, y.order) })
+	for _, t := range marks {
+		if i := slices.IndexFunc(candidates, func(c splitCandidate) bool { return c.Split == t.id }); i >= 0 {
+			out.Splits = append(out.Splits, candidates[i].LearnSplit)
+		}
+	}
+	return out, nil
 }
 
 // confirmLearnShownTx makes what run showed shown, at now, and drops the rows that say nothing any more: those a run
