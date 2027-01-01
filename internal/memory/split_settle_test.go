@@ -81,12 +81,46 @@ func TestSplit_말한_줄을_적지_않던_때의_표시를_이어받는다(t *t
 	if rows[open][3] != splitReverted {
 		t.Errorf("그 글을 쓴 줄을 되돌린 뒤의 표시 %v", rows[open])
 	}
+	if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": " + firstText + " < 바탕"}) {
+		t.Errorf("되돌려서 드러난 글의 표시 %q", got) // 닫힌 표시는 그대로 두고 이력에서 새로 만든다
+	}
 	w.mustSend(third) // 닫혀 있던 표시의 글을 다시 지나간다
 	rows = flagRows(t, s)
 	for id, was := range closed {
 		if rows[id] != was {
 			t.Errorf("닫혀 있던 표시가 %v에서 %v로 바뀌었다", was, rows[id])
 		}
+	}
+}
+
+// 앱이 고침을 되돌려 앞의 글이 다시 섰다. 그 고침에서 이어 쓴 글이 늦게 와도, 다시 선 글은 지나간 글이 아니다.
+func TestRevert_되돌려_다시_선_글은_거둔_고침을_이은_글이_와도_보인다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	w := goOffline(t, s, c, 4)
+	first := w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, firstText))
+	theirs := theirEdit(w)
+	undo := w.pcs[1].writes(h12, "", []string{oldID}, reverting(theirs.late.Op))
+	second := w.pcs[0].writes(h13, "", []string{oldID}, bodyEdit(oldID, secondText))
+	last := w.pcs[3].writes(40*time.Hour, "", []string{oldID}, bodyEdit(oldID, "D의 글"))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(first)
+	w.mustSend(theirs)
+	w.mustSend(undo)
+	w.mustSend(second)
+	bodyIs(oldID, secondText)(t, s)
+	w.pcs[2].receive()
+	after := w.pcs[2].writes(h13+time.Minute, "", []string{oldID}, bodyEdit(oldID, "C의 글"))
+	reverts["앱의 되돌리기"](t, w, second.late.Op, 0)()
+	bodyIs(oldID, firstText)(t, s)
+	w.mustSend(after)
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(last)
+	soundStore(t, s)
+	bodyIs(oldID, "D의 글")(t, s)
+	got := lostTexts(t, s)
+	if !slices.Contains(got, oldID+": "+firstText+" < 바탕") {
+		t.Errorf("표시 %q", got)
 	}
 }
 
