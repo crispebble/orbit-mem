@@ -6,8 +6,10 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // asksToForget counts how often the server is asked to delete.
@@ -155,4 +157,29 @@ func (s *sending) lockList() (free func()) {
 	_, err = tx.Exec(`INSERT INTO meta (key, value) VALUES ('held', '1')`)
 	must(s.t, err)
 	return func() { must(s.t, errors.Join(tx.Rollback(), other.Close())) }
+}
+
+// 지우기가 멈춘 프로세스를 기다리는 몇 초 동안에도 저장은 받는다.
+func TestForget_막혀_기다리는_동안에도_상관없는_저장은_목록에_들어간다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	wasAhead, wasStrip := aheadWait, stripWait
+	t.Cleanup(func() { aheadWait, stripWait = wasAhead, wasStrip })
+	s := newSending(t)
+	id := s.unsentSave(gonewords).Memory.ID
+	aheadWait, stripWait = 700*time.Millisecond, 4*time.Second // 한 번 적어 보는 사이에 기다리는 쪽이 한 번은 재촉한다
+	undo := s.holdAhead()
+	defer undo()
+	done := make(chan error, 1)
+	go func() { _, err := s.d.Forget(ForgetPlan{Local: []string{id}}, "", ""); done <- err }()
+	time.Sleep(100 * time.Millisecond)
+
+	if _, err := s.write(saving("남을 사실", "")); err != nil {
+		t.Errorf("저장을 거절했다: %v", err)
+	}
+	if n := len(s.list()); n != 2 {
+		t.Errorf("%d줄", n)
+	}
+	if err := <-done; !errors.Is(err, ErrEraseBusy) {
+		t.Errorf("지우기가 먼저 끝나 시험하지 못했다: %v", err)
+	}
 }

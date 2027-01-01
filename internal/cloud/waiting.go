@@ -61,6 +61,8 @@ const (
 	metaSalt = "salt"
 	// metaErased is the number erasures gives.
 	metaErased = "erased"
+	// metaStop is how often giveUp was called.
+	metaStop = "give_up"
 	// metaLeft are the ids, as JSON, of memories that were taken out of the lines while the file may still hold their bytes.
 	metaLeft = "erase_left"
 	// metaGone is what goneIDs gives, as JSON.
@@ -1153,32 +1155,47 @@ func erasingIDs(q querier) ([]string, error) {
 	return slices.Compact(ids), nil
 }
 
-// erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them somewhere reads it
+// erasures is a number that grows when memories are deleted for good. Whoever reads texts of memories to keep them in the list reads it
 // first, and throws them away when it has grown by then (erasedSince): one of the memories may have been deleted meanwhile.
-func (w *WaitingList) erasures() (int64, error) { return readErased(w.db) }
-
-func readErased(q querier) (n int64, err error) {
-	err = q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaErased).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	return n, err
-}
+func (w *WaitingList) erasures() (int64, error) { return numbers(w.db, metaErased) }
 
 // erasedSince is errErased when erasures is not asOf any more.
-func erasedSince(q querier, asOf int64) error {
-	now, err := readErased(q)
+func erasedSince(q querier, asOf int64) error { return changedSince(q, asOf, metaErased) }
+
+// stops is a number that grows with erasures, and when giveUp is called. Whoever makes the file seen ahead reads it first, and throws the
+// file away when it has grown by then (stoppedSince).
+//
+// 줄을 적는 쪽은 이것을 보지 않는다: 지우려는 쪽이 멈춘 프로세스를 기다리며 거듭 올리는 동안 상관없는 저장까지 거절하게 된다.
+func (w *WaitingList) stops() (int64, error) { return numbers(w.db, metaErased, metaStop) }
+
+// stoppedSince is errErased when stops is not asOf any more.
+func stoppedSince(q querier, asOf int64) error { return changedSince(q, asOf, metaErased, metaStop) }
+
+// numbers is the sum of the numbers under keys, each of which only grows.
+func numbers(q querier, keys ...string) (sum int64, err error) {
+	for _, key := range keys {
+		var n int64
+		if err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, key).Scan(&n); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		sum += n
+	}
+	return sum, nil
+}
+
+func changedSince(q querier, asOf int64, keys ...string) error {
+	now, err := numbers(q, keys...)
 	if err == nil && now != asOf {
 		err = errErased
 	}
 	return err
 }
 
-// giveUp has erasures grow: whoever works with what was read before stops.
-func (w *WaitingList) giveUp() error { return raiseErased(w.db) }
+// giveUp has stops grow: whoever makes the file seen ahead stops, to let go of ahead.lock.
+func (w *WaitingList) giveUp() error { return raise(w.db, metaStop) }
 
-func raiseErased(q querier) error {
-	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1`, metaErased)
+func raise(q querier, key string) error {
+	_, err := q.Exec(`INSERT INTO meta (key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value=value+1`, key)
 	return err
 }
 
@@ -1259,7 +1276,7 @@ func (w *WaitingList) stripTx(tx *sql.Tx, salt, id string, had []memory.Content)
 	if err := dropPlaces(tx, places); err != nil {
 		return nil, nil, false, err
 	}
-	if err := raiseErased(tx); err != nil {
+	if err := raise(tx, metaErased); err != nil {
 		return nil, nil, false, err
 	}
 	_, err = bump(tx)
@@ -1349,10 +1366,10 @@ func (w *WaitingList) empty() error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?)`, revKey, metaSalt, metaErased); err != nil {
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key NOT IN (?,?,?,?)`, revKey, metaSalt, metaErased, metaStop); err != nil {
 			return err
 		}
-		if err := raiseErased(tx); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
+		if err := raise(tx, metaErased); err != nil { // 만드는 중이던 미리 본 파일이 지운 폴더에 남지 않는다
 			return err
 		}
 		_, err := bump(tx)
