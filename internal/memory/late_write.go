@@ -673,14 +673,7 @@ func checkPinTx(tx *sql.Tx, m Memory) error {
 
 // reseatTx has memory id take, or leave, its topic seat when the grade it has now says another than the one it holds.
 func (j *judging) reseatTx(id string) error {
-	m, err := getTx(j.tx, id)
-	if missing(err) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	var seat string
-	if err := j.tx.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, id).Scan(&seat); err != nil || seat == seatOf(m, m.Trust) {
+	if moves, err := outOfStepTx(j.tx, id); err != nil || !moves {
 		return err
 	}
 	return j.settleNewTx(id)
@@ -879,7 +872,7 @@ func (j *judging) saveNewTx(in SaveInput) error {
 				return err
 			}
 		}
-		if _, err := j.s.sightTx(tx, left.ID, in.Source, in.Session, in.day(j.s), "", j.now); err != nil {
+		if _, _, err := j.s.sightTx(tx, left.ID, in.Source, in.Session, in.day(j.s), "", j.now, false); err != nil {
 			return err
 		}
 		if err := j.reseatTx(left.ID); err != nil {

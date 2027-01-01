@@ -83,6 +83,20 @@ func settleSeatTx(tx *sql.Tx, id string, now int64) ([]Displaced, error) {
 	return out, nil
 }
 
+// outOfStepTx says whether memory id holds another topic seat than seatOf says for it as it is in tx: its sources changed, and
+// with them its trust, and it was not written since. A memory that is gone does not.
+func outOfStepTx(tx *sql.Tx, id string) (bool, error) {
+	m, err := getTx(tx, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var seat string
+	err = tx.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, id).Scan(&seat)
+	return seat != seatOf(m, m.Trust), err
+}
+
 // seatHolderTx is the memory other than id in the topic seat, "" when there is none or seat is "".
 func seatHolderTx(q querier, seat, id string) (string, error) {
 	if seat == "" {

@@ -422,6 +422,41 @@ func TestApplyLearn_자리를_얻지_못한_기억은_저장한_것으로_답하
 	}
 }
 
+// 주제만 다는 것은 글을 읽고 맞다고 한 것이 아니다: 재검토일이 뒤로 밀리면 낡은 글이 재검토에서 빠진다. 서버에 늦게 온 정리도 같다.
+func TestLearnTopic_주제만_달면_재검토일과_확인한_때가_그대로다(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		for _, dated := range []bool{true, false} {
+			t.Run(fmt.Sprintf("늦음=%v 재검토일=%v", late, dated), func(t *testing.T) {
+				s, c := newTestStore(t)
+				m, _ := savedAs(t, s, fact("주제가 없는 기억", "본문", ""))
+				if !dated { // 재검토일이 없던 때의 기억은 고친 때에서 센다
+					_, err := s.db.Exec(`UPDATE memories SET review_at=0 WHERE id=?`, m.ID)
+					must(t, err)
+				}
+				due := m.ReviewAt
+				c.t = c.t.Add(80 * 24 * time.Hour)
+				run := func(s *Store) error {
+					got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnTopic, MemoryID: m.ID, Topic: "주제"})
+					wantResult(t, got[0], true, "")
+					return nil
+				}
+				if late {
+					must(t, asLate(s, &Late{Op: lateOp, Seen: seenNow(t, s)}, c.t.Add(-time.Hour), c.t, run))
+				} else {
+					must(t, run(s))
+				}
+				got := mustGet(t, s, m.ID)
+				if got.Topic != "주제" || got.ReviewAt != due || lastConfirmed(got) != lastConfirmed(m) {
+					t.Errorf("주제 %q, 재검토일 %v, 바라는 것 %v", got.Topic, time.UnixMilli(got.ReviewAt), time.UnixMilli(due))
+				}
+				if got.Freshness(c.t.Add(20*24*time.Hour)) != FreshReviewDue {
+					t.Error("재검토 후보가 되지 않는다")
+				}
+			})
+		}
+	}
+}
+
 // 주제 달기는 기억에 이름표를 붙이는 일이다. 그 자리의 다른 기억을 말없이 대체하면 쓴 사람이 모르는 새 현재값이 사라진다.
 func TestLearnTopic_이미_찬_자리에는_주제를_달지_않고_아무것도_바꾸지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)

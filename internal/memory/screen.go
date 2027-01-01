@@ -160,8 +160,45 @@ func ScreenEntry(texts []string, srcs []Source) error {
 	return nil
 }
 
-// screenEntry is ScreenEntry for a save's fields and sources.
+// ScreenScope refuses a place a memory applies to (Memory.Scope, and the folder or repository in Memory.Project) that holds a
+// secret, as ScreenEntry refuses one in a text. Nothing else of ScreenEntry is asked of a place: it is no sentence.
+func ScreenScope(scope, project string) error {
+	for _, at := range []string{scope, project} {
+		at = skName.ReplaceAllStringFunc(at, func(name string) string {
+			if skKey(name) {
+				return name
+			}
+			return "sk"
+		})
+		if MaskSecrets(at) != at {
+			return &RejectError{Reason: RejectSecret}
+		}
+	}
+	return nil
+}
+
+// skName is what secretPatterns takes for a key that starts with sk-.
+var skName = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)
+
+// skKey says whether name, which starts with sk-, is a key and not the name of a folder or a repository made of words
+// (sk-refactor-login-flow): it has a long run of letters and digits. An id at the end of a worktree's name is a shorter run.
+//
+// 폴더에서 저절로 정해진 적용 대상이 걸리면 그 폴더에서는 아무것도 저장하지 못한다. 그래서 글보다 좁게 본다.
+func skKey(name string) bool {
+	for i, run := range strings.FieldsFunc(name[len("sk-"):], func(r rune) bool { return r == '-' || r == '_' }) {
+		word := strings.Trim(run, "abcdefghijklmnopqrstuvwxyz") == ""
+		if len(run) > 20 || !word && (len(run) == 20 || i == 0 && len(run) >= 16) {
+			return true
+		}
+	}
+	return false
+}
+
+// screenEntry is ScreenEntry for a save's fields and sources, and ScreenScope for where it applies.
 func (in *SaveInput) screenEntry() error {
+	if err := ScreenScope(in.Scope, in.Project); err != nil {
+		return err
+	}
 	texts := append([]string{in.Title, in.Body, in.Topic}, in.Tags...)
 	return ScreenEntry(append(texts, in.Aliases...), append([]Source{in.Source}, in.Extra...))
 }

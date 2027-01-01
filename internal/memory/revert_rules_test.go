@@ -899,7 +899,8 @@ func (w *connected) line(s *Store, n int) string {
 	return lines[n].ID
 }
 
-// 되돌린 줄과 그 되돌리기 사이의 확인은 내용을 바꾸지 않았고, 되돌리기 뒤에 붙은 근거는 그 되돌리기가 한 일과 상관없다.
+// 되돌린 줄과 그 되돌리기 사이의 확인은 내용을 바꾸지 않았고, 되돌리기 뒤에 붙은 근거는 그 되돌리기가 한 일과 상관없다. 다만 그 근거가
+// 다른 세션의 것이면, 되돌리기로 다시 선 앞 줄의 글도 그 세션의 것이 되어 세션 되돌리기가 거두지 않는다.
 func TestRevertSession_줄_하나를_되돌린_뒤에도_이어진_쓰기는_Late가_없을_때와_같다(t *testing.T) {
 	type step = func(w *connected, s *Store, at int) (string, error)
 	who := Who{Actor: ActorAI, Session: "s-1"}
@@ -932,25 +933,36 @@ func TestRevertSession_줄_하나를_되돌린_뒤에도_이어진_쓰기는_Lat
 			return "", err
 		}
 	}
-	quoted := func(body string) step { // 같은 글을 사용자의 말과 함께 다시 저장한다: 버전은 그대로고 출처만 붙는다
+	quoted := func(session, body string) step { // 같은 글을 사용자의 말과 함께 다시 저장한다: 버전은 그대로고 출처만 붙는다
 		in := fact("첫 사실", body, "")
 		in.Source = Source{Kind: SourceQuote, Excerpt: "그렇게 해"}
-		return save("s-0", in, false)
+		return save(session, in, false)
 	}
-	for name, steps := range map[string][]step{
-		"대체를 확인하고 되돌림": {save("s-1", fact("첫 사실", "바탕", ""), false), save("s-1", fact("둘째 사실", "둘째", "검사"), true), confirm(1), undo("s-1", 1)},
-		"되돌린 뒤에 붙은 근거": {save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), undo("s-1", 1), quoted("하나")},
-		"떼었다가 되돌린 뒤에 도로 붙인 근거": {save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), quoted("둘"), undo("s-0", 0),
-			undo("s-1", 3), undo("s-0", 1)},
+	for name, c := range map[string]struct {
+		steps []step
+		said  bool // 세션 되돌리기가 거둘 글에 다른 세션의 근거가 있다
+	}{
+		"대체를 확인하고 되돌림":    {[]step{save("s-1", fact("첫 사실", "바탕", ""), false), save("s-1", fact("둘째 사실", "둘째", "검사"), true), confirm(1), undo("s-1", 1)}, false},
+		"되돌린 뒤에 붙은 근거":    {[]step{save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), undo("s-1", 1), quoted("s-0", "하나")}, true},
+		"되돌린 뒤에 붙은 제 근거":  {[]step{save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), undo("s-1", 1), quoted("s-1", "하나")}, false},
+		"되돌린 뒤에 거둔 남의 근거": {[]step{save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), undo("s-1", 1), quoted("s-0", "하나"), undo("s-0", 0)}, false},
+		"떼었다가 되돌린 뒤에 도로 붙인 근거": {[]step{save("s-0", fact("첫 사실", "바탕", ""), false), edit("하나"), edit("둘"), confirm(0), quoted("s-0", "둘"), undo("s-0", 0),
+			undo("s-1", 3), undo("s-0", 1)}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newConnected(t)
-			for i, step := range append(steps, func(w *connected, s *Store, at int) (string, error) {
+			for i, step := range append(c.steps, func(w *connected, s *Store, at int) (string, error) {
 				_, err := s.RevertSession(who.Session, who)
 				return "", err
 			}) {
 				w.c.t = w.c.t.Add(time.Hour)
-				if err := w.do(fmt.Sprintf("걸음 %d", i), func(s *Store, at int) (string, error) { return step(w, s, at) }); err != nil {
+				err := w.do(fmt.Sprintf("걸음 %d", i), func(s *Store, at int) (string, error) { return step(w, s, at) })
+				if c.said && i == len(c.steps) {
+					var conflict *RevertConflict
+					if !errors.As(err, &conflict) || !conflict.Confirmed {
+						t.Errorf("세션 되돌리기가 %v, 거절이어야 한다", err)
+					}
+				} else if err != nil {
 					t.Fatalf("걸음 %d: %v", i, err)
 				}
 			}

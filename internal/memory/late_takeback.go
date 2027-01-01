@@ -159,6 +159,7 @@ func (j *judging) planTx(read []LedgerEntry) (map[string]*taken, error) {
 		}
 	}
 	for _, t := range plan {
+		t.lost = t.said
 		if t.behind, err = j.behindTx(t, plan); err != nil {
 			return nil, err
 		}
@@ -197,20 +198,11 @@ func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitM
 	return nil
 }
 
-// saidSinceTx says whether others gave the text line e left of memory id a source of their own since. One that came with the
-// same text saved again before the undo was made, raising no version, does not count, as in an undo made here (heldSinceTx).
+// saidSinceTx says whether others gave the text line e left of memory id a source of their own since, as an undo made here asks
+// it (stepsTx, resavesTx).
 func (j *judging) saidSinceTx(e LedgerEntry, id string) (bool, error) {
-	later, err := ledgerLinesTx(j.tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+id+`"%`)
-	if err != nil {
-		return false, err
-	}
-	apart := slices.Clone(j.undone)
-	for _, l := range later {
-		if !bumped(l, id) && l.madeAt() <= j.now {
-			apart = append(apart, l)
-		}
-	}
-	return groundedSinceTx(j.tx, e, "", id, apart)
+	said, err := groundedSinceTx(j.tx, e, "", id, resavesTx(j.tx, e, id, j.undone, j.now))
+	return len(said) > 0, err
 }
 
 // lostTx finds the mark that has the text line e left in t as the one that lost since, if there is one, whether or not someone
@@ -301,7 +293,9 @@ func (j *judging) behindTx(t *taken, plan map[string]*taken) (string, error) {
 // back, once there is room. Those whose seat it does not change come before them all.
 //
 // 이 되돌리기로 바뀌는 주제 자리는 먼저 모두 비운다: 저희끼리 주고받은 자리에서 차례 때문에 서로를 밀어내면 안 된다(undoSeatTx와 같은 까닭).
-func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
+//
+// lines are the undos that take the sources off: before the memories are written, and not from those whose text lost.
+func (j *judging) takeBackTx(read []LedgerEntry, lines []*besideUndo) (map[string]*taken, error) {
 	gone, here := 0, 0
 	for _, e := range j.undone {
 		for _, id := range lineMemories(e) {
@@ -320,6 +314,12 @@ func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, u := range lines {
+		if err := u.takeSourcesTx(j.tx, plan); err != nil {
+			return nil, err
+		}
+	}
+	j.cs.collect(j.tx)
 	order := []string{StateCurrent, StateRemoved, StateSuperseded}
 	rank := func(id string) int {
 		if t := plan[id]; t.moves() {
@@ -340,8 +340,13 @@ func (j *judging) takeBackTx(read []LedgerEntry) (map[string]*taken, error) {
 		if plan[id].mine.State != StateCurrent {
 			j.knowing = append(j.knowing, id)
 		}
-		if err := j.writeTakenTx(plan[id], plan); err != nil {
+		if err := j.writeTakenTx(plan[id], plan, lines); err != nil {
 			return nil, err
+		}
+		if !plan[id].moves() { // 출처가 떨어져 자리를 놓는 기억이다: 자리로 돌아오는 기억보다 먼저 비운다
+			if err := j.reseatTx(id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, id := range ids {
@@ -401,7 +406,7 @@ func (j *judging) putAwayTx(t *taken, plan map[string]*taken) (base, mine stateV
 
 // writeTakenTx writes t on its memory: what Judge makes of it against what the memory is now. A text of the undo that does not
 // become the text here is kept in the history and marked, as in any write that comes apart (editTx).
-func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
+func (j *judging) writeTakenTx(t *taken, plan map[string]*taken, lines []*besideUndo) error {
 	tx, run := j.tx, j.l.run
 	if err := j.l.touch(t.now.ID); err != nil {
 		return err
@@ -458,8 +463,30 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
 			lost = false
 		}
 	}
+	keep := func(lost bool) error { // 진 되돌리기다: 남은 글의 근거가 그대로 있어야 등급과 자리, 핵심도 그대로다
+		if !lost || t.lost {
+			return nil
+		}
+		t.lost = true
+		for _, u := range lines {
+			if t.keepsSources(u.e) {
+				if err := u.keepSourcesTx(tx, next.ID); err != nil {
+					return err
+				}
+			}
+		}
+		m, err := getTx(tx, next.ID)
+		now.Trust, next.Trust = m.Trust, m.Trust
+		return err
+	}
+	if err := keep(lost && !t.gone || stateBundle(mine) != stateBundle(base) && next.State != mine.State); err != nil {
+		return err
+	}
 	outseated, err := j.seatTx(&next)
 	if err != nil {
+		return err
+	}
+	if err := keep(stateBundle(mine) != stateBundle(base) && next.State != mine.State); err != nil {
 		return err
 	}
 	j.fitPinTx(&next, false)
@@ -479,7 +506,6 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken) error {
 		j.kept = append(j.kept, k)
 		next.Version++
 	}
-	t.lost = t.said || lost && !t.gone || stateBundle(mine) != stateBundle(base) && next.State != mine.State
 	if t.stays && next.State == StateCurrent && j.now > times.TextAt { // 때로는 거뒀을 것이 근거 때문에 남았다
 		run.note(noteKeptSaid, now.ID)
 	}

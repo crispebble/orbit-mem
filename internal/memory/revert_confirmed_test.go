@@ -1,0 +1,263 @@
+package memory
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 한 세션이 남긴 글을 다른 세션이 같은 글로 다시 저장하면 버전은 그대로고 근거만 늘어난다. 그 기억은 둘이 함께 말한 것이라, 앞 세션을
+// 되돌린다고 치우지 않는다.
+
+// saidBy는 세션마다 다른 근거를 댄 같은 글의 저장이다.
+func saidBy(session string, in SaveInput) func(*Store) error {
+	in.Source = Source{Kind: SourceWork, Ref: "작업 " + session}
+	return saveIn(session, in)
+}
+
+func TestRevert_다른_세션이_근거를_더한_기억은_그대로_두고_까닭을_말한다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for name, c := range map[string]struct {
+		setUp func(*testing.T, *Store)
+		line  func(*Store) error
+		body  string
+		to    int
+	}{
+		"만든 기억": {func(*testing.T, *Store) {}, saidBy("s-a", port), "7070", 0},
+		"고친 기억": {func(t *testing.T, s *Store) { seedMemory(t, s, aID, port) }, saidBy("s-a", fact("배포 포트", "9090", "포트")), "9090", 1},
+	} {
+		for _, whole := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: " 변경 하나", true: " 세션"}[whole], func(t *testing.T) {
+				s, clock := newTestStore(t)
+				c.setUp(t, s)
+				clock.t = clock.t.Add(time.Hour)
+				line := changeBy(t, s, c.line)
+				id := currentValuesOne(t, s)
+				clock.t = clock.t.Add(time.Hour)
+				confirmed := changeBy(t, s, saidBy("s-b", fact("배포 포트", c.body, "포트")))
+				before, srcs := standingOf(t, s), sourceCount(t, s, id)
+
+				undo := reverting(line)
+				if whole {
+					undo = revertingSession("s-a")
+				}
+				clock.t = clock.t.Add(time.Hour)
+				err := undo(s)
+				var conflict *RevertConflict
+				if !errors.As(err, &conflict) {
+					t.Fatalf("되돌리기가 %v, 거절이어야 한다", err)
+				}
+				if conflict.Change != line || conflict.Memory != id || conflict.Target != c.to || !conflict.Confirmed || !slices.Equal(conflict.Later, []string{confirmed}) {
+					t.Errorf("까닭 %+v", conflict)
+				}
+				if msg := err.Error(); !strings.Contains(msg, id) || !strings.Contains(msg, confirmed) || !strings.Contains(msg, "another session") {
+					t.Errorf("말한 까닭 %q", msg)
+				}
+				if got := standingOf(t, s); got != before || sourceCount(t, s, id) != srcs {
+					t.Errorf("거절한 되돌리기가 기억을 바꿨다: %s, 앞 %s", got, before)
+				}
+
+				// 근거를 더한 저장을 먼저 되돌리면 그 기억은 다시 앞 세션만의 것이다
+				doing(t, s, reverting(confirmed))
+				if err := undo(s); err != nil {
+					t.Errorf("근거를 거둔 뒤의 되돌리기: %v", err)
+				}
+				if m := getNow(t, s, id); m.Body == c.body && m.State == StateCurrent {
+					t.Errorf("되돌리지 않았다: %+v", m)
+				}
+			})
+		}
+	}
+}
+
+func currentValuesOne(t *testing.T, s *Store) string {
+	t.Helper()
+	for id := range currentValues(t, s) {
+		return id
+	}
+	t.Fatal("현재값이 없다")
+	return ""
+}
+
+// 같은 세션의 다시 저장은 저 혼자 한 말이다. 서브에이전트의 저장도 그 세션의 것이고, 누가 했는지 모르는 둘은 서로 다르다고 하지 못한다.
+func TestRevert_같은_세션이_다시_저장한_기억은_되돌린다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for name, c := range map[string][2]string{"같은 세션": {"s-a", "s-a"}, "서브에이전트": {"s-a", "s-a/agent-1"}, "모르는 세션": {"", ""}} {
+		for _, web := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "", true: " 웹 글"}[web], func(t *testing.T) {
+				s, clock := newTestStore(t)
+				first := saidBy(c[0], port)
+				if web { // 다시 저장이 자리를 얻어 버전이 오른다
+					first = saveIn(c[0], webFact(port.Title, port.Body, port.Topic))
+				}
+				line := changeBy(t, s, first)
+				clock.t = clock.t.Add(time.Hour)
+				again := port
+				again.Source = Source{Kind: SourceWork, Ref: "또 한 일"}
+				doing(t, s, saveIn(c[1], again))
+				clock.t = clock.t.Add(time.Hour)
+				doing(t, s, reverting(line))
+				if now := currentValues(t, s); len(now) != 0 {
+					t.Errorf("현재값 %v", now)
+				}
+			})
+		}
+	}
+}
+
+// 세션 전체를 되돌릴 때 그 세션의 다시 저장은 함께 되돌리는 줄이다.
+func TestRevertSession_제_다시_저장은_저를_막지_않는다(t *testing.T) {
+	s, clock := newTestStore(t)
+	port := fact("배포 포트", "7070", "포트")
+	doing(t, s, saidBy("s-a", port))
+	clock.t = clock.t.Add(time.Hour)
+	port.Source = Source{Kind: SourceQuote, Excerpt: "포트는 7070이야"}
+	doing(t, s, saveIn("s-a", port))
+	doing(t, s, revertingSession("s-a"))
+	if now := currentValues(t, s); len(now) != 0 {
+		t.Errorf("현재값 %v", now)
+	}
+}
+
+// 같은 세션이 웹 글을 다시 저장하며 자리의 옛 기억을 대체했으면 그 줄이 먼저다: 앞 줄만 되돌리면 옛 기억도 새 기억도 없는 주제가 된다.
+func TestRevert_같은_세션의_다시_저장이_남을_대체했으면_그_줄부터다(t *testing.T) {
+	s, clock := newTestStore(t)
+	seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+	clock.t = clock.t.Add(time.Hour)
+	line := changeBy(t, s, saveIn("s-a", webFact("배포 포트", "7070", "포트")))
+	clock.t = clock.t.Add(time.Hour)
+	doing(t, s, saidBy("s-a", fact("배포 포트", "7070", "포트")))
+	before := standingOf(t, s)
+	if err := reverting(line)(s); !errors.Is(err, ErrMemoryChanged) {
+		t.Errorf("되돌리기가 %v, 거절이어야 한다", err)
+	}
+	if got := standingOf(t, s); got != before {
+		t.Errorf("거절한 되돌리기가 바꿨다: %s, 앞 %s", got, before)
+	}
+	doing(t, s, revertingSession("s-a"))
+	if got, want := standingOf(t, s), `[m-000000000001 옛 포트 "8080" 핵심=false agent]`; got != want {
+		t.Errorf("세션을 되돌린 뒤 %s, 바라는 것 %s", got, want)
+	}
+}
+
+// 끊긴 컴퓨터의 되돌리기도 같다. 남의 확인을 되돌리기 전에 했든 뒤에 했든 기억이 남고, 쓴 쪽에 알린다.
+func TestLate_다른_세션이_근거를_더한_기억은_늦은_되돌리기에도_남는다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	for _, whole := range []bool{false, true} {
+		for name, at := range map[string]time.Duration{"되돌리기 앞": h10 + 30*time.Minute, "되돌리기 뒤": h12} {
+			for _, own := range []bool{false, true} {
+				t.Run(name+map[bool]string{false: " 변경 하나", true: " 세션"}[whole]+map[bool]string{false: " 남", true: " 저"}[own], func(t *testing.T) {
+					s, c := newTestStore(t)
+					w, start := goOffline(t, s, c, 1), c.t
+					save := w.pcs[0].writes(h10, bID, nil, saidBy("s-a", port))
+					undo := reverting(save.late.Op)
+					if whole {
+						undo = revertingSession("s-a")
+					}
+					back := w.pcs[0].writes(h11, "", []string{bID}, undo)
+					w.mustSend(save)
+					c.t = start.Add(at)
+					session := "s-b"
+					if own {
+						session = "s-a"
+					}
+					confirm := port
+					confirm.Source = Source{Kind: SourceWork, Ref: "확인한 일"}
+					doing(t, s, saveIn(session, confirm))
+					w.mustSend(back)
+					soundStore(t, s)
+					if stays := len(currentValues(t, s)) == 1; stays == (own && at < h11) {
+						t.Errorf("남았는지 %v", stays)
+					} else if stays && sourceCount(t, s, bID) == 0 {
+						t.Error("남은 기억의 근거가 없다")
+					}
+				})
+			}
+		}
+	}
+}
+
+// 웹 글에 자리를 준 다시 저장도 같다. 되돌리면 그것이 대체한 옛 기억이 돌아와, 남이 확인한 기억을 밀어낸다.
+func TestRevert_남이_확인한_기억을_옛_기억이_밀어내지_않는다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	s, clock := newTestStore(t)
+	seedMemory(t, s, aID, webFact(port.Title, port.Body, port.Topic))
+	clock.t = clock.t.Add(time.Hour)
+	seedMemory(t, s, oldID, fact("옛 포트", "8080", "포트"))
+	clock.t = clock.t.Add(time.Hour)
+	w := goOffline(t, s, clock, 1)
+	save := w.pcs[0].writes(h10, bID, []string{aID}, saidBy("s-a", port))
+	back := w.pcs[0].writes(h11, "", []string{aID, oldID}, reverting(save.late.Op))
+	w.mustSend(save)
+	doing(t, s, saidBy("s-b", port))
+	want := `[m-00000000000a 배포 포트 "7070" 핵심=false agent]`
+	var conflict *RevertConflict
+	if err := reverting(save.late.Op)(s); !errors.As(err, &conflict) || !conflict.Confirmed {
+		t.Errorf("되돌리기가 %v, 거절이어야 한다", err)
+	}
+	if got := standingOf(t, s); got != want {
+		t.Errorf("거절한 뒤 %s, 바라는 것 %s", got, want)
+	}
+	w.mustSend(back)
+	soundStore(t, s)
+	if got := standingOf(t, s); got != want {
+		t.Errorf("늦은 되돌리기 뒤 %s, 바라는 것 %s", got, want)
+	}
+}
+
+// 기억을 바꾸지 않은 줄(확인)은 남이 그 뒤에 근거를 더했어도 되돌린다: 남의 말이 사라지지 않는다.
+func TestRevert_확인만_한_줄은_남의_근거가_막지_않는다(t *testing.T) {
+	s, clock := newTestStore(t)
+	port := fact("배포 포트", "7070", "포트")
+	seedMemory(t, s, aID, port)
+	clock.t = clock.t.Add(time.Hour)
+	line := changeBy(t, s, reviewing(aID, 0))
+	clock.t = clock.t.Add(time.Hour)
+	doing(t, s, saidBy("s-b", port))
+	before, srcs := standingOf(t, s), sourceCount(t, s, aID)
+	doing(t, s, reverting(line))
+	if got := standingOf(t, s); got != before || sourceCount(t, s, aID) != srcs {
+		t.Errorf("되돌린 뒤 %s, 앞 %s", got, before)
+	}
+}
+
+// 끊긴 컴퓨터가 세션을 되돌리는 사이 서버에서 남이 확인했으면, 그 글과 마지막 확인이 함께 남는다. 세션이 제 글을 다시 저장한 것이 남의
+// 확인 앞이든 뒤든, 그새 다른 칸이 바뀌었든 같다.
+func TestLate_남의_확인은_늦은_세션_되돌리기에도_재검토일과_함께_남는다(t *testing.T) {
+	port := fact("배포 포트", "9090", "")
+	for _, first := range []bool{false, true} {
+		for _, pin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("남이 먼저=%v 그새 핵심=%v", first, pin), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, aID, fact("배포 포트", "7070", ""))
+				w := goOffline(t, s, c, 1)
+				edit := w.pcs[0].writes(h10, "", []string{aID}, editIn("s-1", UpdateInput{ID: aID, Body: textOf("9090")}))
+				own := w.pcs[0].writes(h10+time.Minute, bID, []string{aID}, saidBy("s-1", port))
+				undo := w.pcs[0].writes(h12, "", []string{aID}, revertingSession("s-1"))
+				bodyIs(aID, "7070")(t, w.pcs[0].s)
+				c.t = c.t.Add(h11)
+				w.mustSend(edit)
+				if first {
+					doing(t, s, saidBy("s-2", port))
+					w.mustSend(own)
+				} else {
+					w.mustSend(own)
+					doing(t, s, saidBy("s-2", port))
+				}
+				if pin {
+					doing(t, s, pinning(aID, true))
+				}
+				at := getNow(t, s, aID).ReviewAt
+				c.t = c.t.Add(24 * time.Hour)
+				w.mustSend(undo)
+				bodyIs(aID, "9090")(t, s)
+				if got := getNow(t, s, aID).ReviewAt; got != at {
+					t.Errorf("재검토일 %v, 바라는 것 %v", time.UnixMilli(got), time.UnixMilli(at))
+				}
+			})
+		}
+	}
+}

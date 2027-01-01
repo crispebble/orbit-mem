@@ -1,8 +1,12 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 끝 기준 1~3: 저장할 때 잇고, 고칠 때 잇고 떼며, memory_get이 양쪽에서 연결을 보인다.
@@ -77,6 +81,35 @@ func TestLinks_잘못된_연결은_아무것도_바꾸지_않고_거절(t *testi
 	}
 }
 
+// 빈 id(이름을 잘못 쓴 칸도 빈 id로 온다)는 자기 자신이 아니라 빈 것이다.
+func TestLinks_연결할_기억의_id가_비면_비었다고_말하고_아무것도_바꾸지_않는다(t *testing.T) {
+	cs, s := connect(t)
+	src := map[string]any{"kind": "session", "ref": "claude:abc"}
+	var a MemoryOut
+	call(t, cs, "memory_save", map[string]any{"kind": "fact", "title": "A", "source": src}, &a)
+	empty := []map[string]any{{"id": "", "note": "까닭"}}
+	for name, in := range map[string]struct {
+		tool string
+		args map[string]any
+	}{
+		"저장":           {"memory_save", map[string]any{"kind": "fact", "title": "B", "source": src, "links": empty}},
+		"고침과 잇기":       {"memory_update", map[string]any{"id": a.Memory.ID, "body": "고침", "link": empty}},
+		"잇기만":          {"memory_update", map[string]any{"id": a.Memory.ID, "link": empty}},
+		"고침과 떼기":       {"memory_update", map[string]any{"id": a.Memory.ID, "body": "고침", "unlink": []map[string]any{{"id": ""}}}},
+		"떼기만(빈칸뿐인 id)": {"memory_update", map[string]any{"id": a.Memory.ID, "unlink": []map[string]any{{"id": " "}}}},
+	} {
+		if res := call(t, cs, in.tool, in.args, nil); !res.IsError || !strings.Contains(text(res), "연결할 기억의 id가 비었습니다") {
+			t.Errorf("%s: %s", name, text(res))
+		}
+	}
+	if n, _ := s.Count(); n != 1 {
+		t.Errorf("거절했는데 기억이 저장됐습니다: %d", n)
+	}
+	if m, _ := s.Get(a.Memory.ID); m.Version != a.Memory.Version {
+		t.Error("거절했는데 고치기가 들어갔습니다")
+	}
+}
+
 // 끝 기준 4: AI 호스트의 안내가 저장할 때 관련 기억을 잇고 memory_get의 links를 따라가라고 말한다.
 func TestLinks_안내(t *testing.T) {
 	cs, _ := connect(t)
@@ -84,6 +117,36 @@ func TestLinks_안내(t *testing.T) {
 	for _, want := range []string{"links로 잇는다", "memory_get의 links"} {
 		if !strings.Contains(ins, want) {
 			t.Errorf("안내에 %q가 없습니다:\n%s", want, ins)
+		}
+	}
+}
+
+// 서버의 기억을 고칠 때도 이 컴퓨터가 먼저 본다: 비밀 값과 빈 연결은 서버로 나가지 않는다.
+func TestCloudUpdate_거절할_입력은_서버로_보내지_않는다(t *testing.T) {
+	local, _ := lateTools(t)
+	db := filepath.Join(t.TempDir(), "space.db")
+	there, err := memory.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := there.Save(memory.SaveInput{Kind: memory.KindFact, Title: "서버의 기억", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}})
+	there.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	tools := NewTools(local.h.s, Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Project: "project:github.com/me/app", Cloud: func() (Cloud, bool) {
+		return Cloud{DB: db, Send: func(Sending) (json.RawMessage, error) { sent++; return json.RawMessage(`{}`), nil }}, true
+	}})
+	if _, err := tools.Update(UpdateIn{ID: m.ID, AppliesTo: "repo:github.com/me/app"}); err != nil || sent != 1 {
+		t.Fatalf("보통의 고침: %v, 보낸 것 %d", err, sent)
+	}
+	for want, in := range map[string]UpdateIn{
+		"비밀": {ID: m.ID, AppliesTo: "repo:github.com/me/ghp_abcdefghijklmnopqrstuvwxyz0123"},
+		"연결할 기억의 id가 비었습니다": {ID: m.ID, Unlink: []UnlinkIn{{}}},
+	} {
+		if _, err := tools.Update(in); err == nil || !strings.Contains(err.Error(), want) || sent != 1 {
+			t.Errorf("%s: %v, 보낸 것 %d", want, err, sent)
 		}
 	}
 }

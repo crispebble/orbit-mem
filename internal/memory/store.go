@@ -765,7 +765,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		if err := s.late(tx).touch(existingID); err != nil {
 			return "", rep, err
 		}
-		changed, err := s.sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
+		changed, displaced, err := s.sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now, true)
 		if err != nil {
 			return "", rep, err
 		}
@@ -781,6 +781,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		// 본문 밖의 칸(태그·주제 등)은 같은 제목 저장이 바꾸지 않는다: 호출한 쪽이 적용된 것으로 읽지 않게 알린다(S-1).
 		// supersedeTx가 rep를 다시 채우므로 그 뒤에 정한다.
 		rep.BodyChanged = changed
+		rep.outOfSeat(existingID, displaced)
 		rep.FieldsKept = keptFields(before, in, given)
 		if err := savePinTx(tx, in, existingID, now); err != nil {
 			return "", rep, err
@@ -808,11 +809,7 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	if err != nil {
 		return "", rep, err
 	}
-	for _, d := range displaced {
-		if d.Winner == m.ID && !slices.Contains(rep.Superseded, d.Before.ID) {
-			rep.Superseded = append(rep.Superseded, d.Before.ID)
-		}
-	}
+	rep.outOfSeat(m.ID, displaced)
 	if err := savePinTx(tx, in, m.ID, now); err != nil {
 		return "", rep, err
 	}
@@ -823,6 +820,15 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		return "", rep, err
 	}
 	return m.ID, rep, nil
+}
+
+// outOfSeat adds the memories that memory id put out of its topic seat to those the save replaced.
+func (rep *SaveReport) outOfSeat(id string, displaced []Displaced) {
+	for _, d := range displaced {
+		if d.Winner == id && !slices.Contains(rep.Superseded, d.Before.ID) {
+			rep.Superseded = append(rep.Superseded, d.Before.ID)
+		}
+	}
 }
 
 // createTx makes the memory of the save in, written at now, with its sources, its session and its first version. It takes no
@@ -1080,16 +1086,20 @@ func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 // replaces it as a new version and changed is true; the same body or none changes nothing of the memory and makes
 // no version, only the source and the sighting are added (명세 10절 「정규화한 본문이 같으면 판을 올리지 않는다」).
 // The save path looks up current memories only, so a superseded or removed one never comes back by its title.
-func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
+//
+// seats says that the memory takes the topic seat that the trust of src lets it have, as a new memory would (settleSeatTx):
+// that is a new version, and displaced are the memories it put out of the seat. Without seats the caller settles it
+// (reseatTx).
+func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64, seats bool) (changed bool, displaced []Displaced, err error) {
 	m, err := getTx(tx, id)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := addSourceTx(tx, m.ID, src, now); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := recordSightingTx(tx, m.ID, session, day, now); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if m.State == StateCurrent {
 		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
@@ -1104,20 +1114,31 @@ func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body st
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
 		}
 		if err := s.closeSeenSplitsTx(tx, m.ID, splitReviewed); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
-	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
-		m.Body = body
+	reason := ""
+	if changed = strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body); changed {
+		m.Body, reason = body, "다시 저장: 새 본문 "+day
+	} else if seats {
+		// 버전을 올려야 자리에서 나중에 바뀐 쪽이 되고, 되돌릴 때 앞의 모습이 원장에 있다.
+		if gains, err := outOfStepTx(tx, m.ID); err != nil {
+			return false, nil, err
+		} else if gains {
+			reason = "다시 저장: 주제의 자리 " + day
+		}
+	}
+	if reason != "" {
 		m.Version++
 		m.UpdatedAt = now
-		return true, writeTx(tx, m, "update", "다시 저장: 새 본문 "+day, now)
+		displaced, err = writeSeatTx(tx, m, "update", reason, now)
+		return changed, displaced, err
 	}
 	// 같은 본문: 판을 올리지 않는다. 확인은 재검토일에만 남는다(판 스냅숏에 들지 않는 칸이다).
 	if _, err := tx.Exec(`UPDATE memories SET review_at=? WHERE id=?`, m.ReviewAt, m.ID); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return false, syncIndexTx(tx, m.ID)
+	return false, nil, syncIndexTx(tx, m.ID)
 }
 
 // BodyKey is the normalized form two bodies are compared by: Unicode NFC, line ends and runs of spaces made one
@@ -1374,6 +1395,9 @@ type UpdateInput struct {
 	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
+	// labels says that the writer only put a label on the memory and did not look at what it says (a topic item of a cleanup
+	// report): the update is no confirmation (confirmsReview).
+	labels bool
 	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
 	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a
 	// reviewed mark (ReviewedWith): the period alone would put it in again with nobody having looked at it.
@@ -1578,7 +1602,13 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		}
 		m.Title = t
 	}
-	if in.Body != nil {
+	if in.Body != nil && *in.Body != m.Body {
+		// 쓴 컴퓨터가 이미 받아들여 결과를 싣고 온 글은 길어도 적는다: 거절하면 쓴 사람이 성공으로 들은 글을 잃는다.
+		if l := s.late(tx); l == nil || l.Mine == nil {
+			if err := checkBodySize(*in.Body); err != nil {
+				return m, nil, err
+			}
+		}
 		m.Body = *in.Body
 	}
 	if in.Tags != nil {
@@ -1719,8 +1749,12 @@ func (s *Store) settleUpdateTx(tx *sql.Tx, p updatePost) error {
 // date: every edit of what the memory says or a new source is, whoever makes it. A change of state alone (a removal,
 // a revival) is not: it says nothing new about the memory. The caller makes no version for an edit that changes
 // nothing (sameContent), so such an edit confirms nothing either. A held memory (HeldForReview) is confirmed only by
-// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them.
+// a change of its title or its body: a change of what surrounds them is no sign that anyone looked at them. Neither is a
+// label put on it (UpdateInput.labels).
 func confirmsReview(in UpdateInput, srcs []Source, held bool, before, after Memory) bool {
+	if in.labels {
+		return false
+	}
 	if held {
 		return saysOtherwise(before, after)
 	}
@@ -1739,8 +1773,16 @@ func sameContent(a, b Memory) bool {
 		a.Topic == b.Topic && a.State == b.State && a.SupersededBy == b.SupersededBy && a.StaleReason == b.StaleReason && a.ReviewDays == b.ReviewDays
 }
 
-// screenEntry is ScreenEntry for the fields an update gives and its new sources srcs.
+// screenEntry is ScreenEntry for the fields an update gives and its new sources srcs, and ScreenScope for where it moves the
+// memory.
 func (in UpdateInput) screenEntry(srcs []Source) error {
+	for _, at := range []*string{in.Scope, in.Project} {
+		if at != nil {
+			if err := ScreenScope(*at, ""); err != nil {
+				return err
+			}
+		}
+	}
 	var texts []string
 	for _, p := range []*string{in.Title, in.Body, in.Topic} {
 		if p != nil {

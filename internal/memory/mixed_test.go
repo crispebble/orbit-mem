@@ -88,7 +88,6 @@ type mixed struct {
 
 	kept    map[string]bool   // 어딘가에 있어야 하는 본문
 	gone    map[string]bool   // 완전히 지운 기억
-	sighted map[string]bool   // 보통의 다시 저장이 등급만 올린 웹 글 기억(seatless)
 	texts   map[string]string // 서버의 지금 현재값. 기억 → 본문
 	closed  map[string]bool   // 이미 닫힌 표시
 	checked map[string]int    // 기억 → 마지막 확인이 오기 전의 원장 줄 수. 그 자리부터가 확인의 줄과 그 뒤의 줄이다
@@ -145,7 +144,7 @@ func (w *mixed) wrong(format string, args ...any) {
 func runMixed(t *testing.T, steps []step) string {
 	t.Helper()
 	w := &mixed{t: t, c: &clock{t: time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)},
-		kept: map[string]bool{}, gone: map[string]bool{}, sighted: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}, checked: map[string]int{}}
+		kept: map[string]bool{}, gone: map[string]bool{}, texts: map[string]string{}, closed: map[string]bool{}, checked: map[string]int{}}
 	w.server = w.open(nil)
 	for i, skew := range []time.Duration{0, 3 * time.Hour, -3 * time.Hour} {
 		pc := &mixedPC{name: fmt.Sprintf("s-%d", i), skew: skew, replica: w.open(nil)}
@@ -471,10 +470,6 @@ func (w *mixed) receive(pc *mixedPC) {
 func (w *mixed) send(pc *mixedPC) {
 	op := pc.waiting[0]
 	pc.waiting = pc.waiting[1:]
-	was, err := w.server.List()
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	undoes := strings.HasSuffix(op.what, "되돌리기")
 	var before mixedStand
 	if undoes {
@@ -501,19 +496,6 @@ func (w *mixed) send(pc *mixedPC) {
 	}
 	if op.what == "확인" && l.Outcome != LateDropped {
 		w.checked[l.Named[0]] = known
-	}
-	for _, m := range was {
-		// 웹 글뿐인 기억을 믿을 수 있는 출처로 다시 저장한 것이 합치지 않고 적용된 걸음만이다(seatless).
-		if m.Trust != TrustUntrusted || !strings.HasSuffix(op.what, "다시 저장") || l.Outcome != LateApplied {
-			continue
-		}
-		now, err := getTx(w.server.db, m.ID)
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		if now.Trust != TrustUntrusted && now.Version == m.Version {
-			w.sighted[m.ID] = true
-		}
 	}
 	w.after(op, l)
 }
@@ -554,7 +536,14 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		if m.Pinned {
 			core[m.Scope] += CoreRunes(m)
 		}
-		if seat := seatOf(m, m.Trust); seat != "" && !w.seatless(m) {
+		seat, has := seatOf(m, m.Trust), ""
+		if err := w.server.db.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, m.ID).Scan(&has); err != nil {
+			w.t.Fatal(err)
+		}
+		if has != seat { // 웹 글뿐이던 기억에 믿을 수 있는 출처가 붙거나, 그것을 떼어 낸 뒤에도 같다
+			w.wrong("%s의 자리 칸이 %q이다: %q이어야 한다", m.ID, has, seat)
+		}
+		if seat != "" {
 			if other, ok := seats[seat]; ok {
 				w.wrong("%s에 현재값이 둘이다: %s %s", m.Topic, other.ID, m.ID)
 			}
@@ -627,24 +616,11 @@ func (w *mixed) said(lines []string, id, body string) bool {
 	return false
 }
 
-// seatless는 기억 m이 제 주제의 자리 없이 현재값인 것이 알려진 결함 때문인지다. 믿을 수 없는 웹 글뿐이던 기억을 믿을 수 있는 출처로
-// 다시 저장하면 보통의 저장(sightTx)은 버전을 쓰지 않고 등급만 올려, 자리 칸이 빈 채로 남는다. 그 길을 지난 기억만, 자리가 빈 동안만 뺀다.
-func (w *mixed) seatless(m Memory) bool {
-	if !w.sighted[m.ID] {
-		return false
-	}
-	var seat string
-	if err := w.server.db.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, m.ID).Scan(&seat); err != nil {
-		w.t.Fatal(err)
-	}
-	return seat == ""
-}
-
 // mixedLine은 원장의 한 줄이고, mixedStand는 되돌리기의 앞이나 뒤에 서버에 서 있는 것이다. 구현이 고르는 함수를 부르지 않고 표에서
 // 바로 읽는다.
 type mixedLine struct {
 	id, revertOf, revertedBy string
-	op                       string // 이 줄을 남긴 쓰기
+	op, session              string // 이 줄을 남긴 쓰기와 그 세션
 	before                   LedgerBefore
 }
 
@@ -684,8 +660,8 @@ func (w *mixed) stand() mixedStand {
 	var line mixedLine
 	var before, a, b string
 	var at int64
-	each(`SELECT id, revert_of, reverted_by, CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.op'),id) ELSE id END, before FROM ledger ORDER BY rowid`,
-		[]any{&line.id, &line.revertOf, &line.revertedBy, &line.op, &before}, func() {
+	each(`SELECT id, revert_of, reverted_by, CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.op'),id) ELSE id END, session, before FROM ledger ORDER BY rowid`,
+		[]any{&line.id, &line.revertOf, &line.revertedBy, &line.op, &line.session, &before}, func() {
 			line.before = LedgerBefore{}
 			if err := json.Unmarshal([]byte(before), &line.before); err != nil {
 				w.t.Fatal(err)
@@ -718,15 +694,20 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 	wrote, others := map[string]bool{}, map[string]bool{}  // 되돌린 줄이, 그리고 나머지 줄이 기억에 쓴 본문
 	fields := map[string]bool{}                            // 나머지 줄이 기억에 준 칸의 값
 	text, undoes := map[string]string{}, map[string]bool{} // 원장을 따라간 기억의 본문과, 되돌린 줄이 바꾼 기억
-	// claim은 되돌린 줄 뒤에 나머지 줄이 붙인 출처와 그때의 글이다. raised는 그 줄이 버전을 올렸는지다.
+	// claim은 되돌린 줄 뒤에 나머지 줄이 붙인 출처와 그때의 글이다. others는 다른 세션이 새로 말한 것인지다: 같은 세션의 다시 저장과, 뗀
+	// 출처를 도로 붙인 되돌리기는 아니다.
 	type claim struct {
 		source, id, body string
-		raised           bool
+		others           bool
 	}
+	by := map[string]string{} // 기억 → 그것을 바꾼 마지막 되돌린 줄의 세션
 	var claims []claim
 	replaced := map[string][]string{} // 되돌린 줄이 만든 기억 → 그 줄이 그것으로 대체한 현재값
 	for i, l := range before.lines {
 		if mine[l.id] {
+			for _, id := range slices.Concat(l.before.Created, slices.Collect(maps.Keys(l.before.After))) {
+				by[id] = l.session
+			}
 			for _, was := range l.before.Memories {
 				if m, _ := w.version(was.ID, l.before.After[was.ID]); was.State == StateCurrent && m.State == StateSuperseded && slices.Contains(l.before.Created, m.SupersededBy) {
 					replaced[m.SupersededBy] = append(replaced[m.SupersededBy], was.ID)
@@ -789,8 +770,7 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 			// 앱이 등급을 낮춘 사본은 앞의 글을 말한 것이다
 			copied := slices.ContainsFunc(l.before.SourcesGone, func(g GoneSource) bool { return g.Lowered == src })
 			if undoes[id] && !mine[l.id] && !copied {
-				raised := slices.ContainsFunc(l.before.Memories, func(was Memory) bool { return was.ID == id && was.Version < l.before.After[id] })
-				claims = append(claims, claim{src, id, text[id], raised})
+				claims = append(claims, claim{src, id, text[id], l.session != by[id] && l.revertOf == ""})
 			}
 		}
 	}
@@ -850,18 +830,19 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 		}
 	}
 	for _, m := range w.marks() {
-		if key := m.holder + " " + m.lost; m.ResolvedAt == 0 && wrote[key] && !others[key] {
+		// 다른 세션이 같은 글을 다시 저장했으면 그 글은 그 세션의 것이기도 하다: 밀렸으면 표시로 보여야 한다
+		resaid := slices.ContainsFunc(claims, func(c claim) bool { return c.others && c.id == m.holder && c.body == m.lost })
+		if key := m.holder + " " + m.lost; m.ResolvedAt == 0 && wrote[key] && !others[key] && !resaid {
 			w.wrong("%s(%s)가 되돌린 글 %q(%s)를 표시 %s가 가리킨다", op.what, op.late.Op, m.lost, m.holder, m.ID)
 		}
 	}
 	for _, c := range claims {
-		// 되돌린 줄이 쓴 글에 붙은 것만 본다. 남이 다른 글로 고쳤으면 나중 것이 남고, 컴퓨터의 고침처럼 있던 근거도 남는다. 같은 글의
-		// 다시 저장이 버전을 올리지 않고 붙인 근거는 보통의 되돌리기가 전부터 보지 않는다.
-		if !c.raised || !wrote[c.id+" "+c.body] {
+		// 되돌린 줄이 쓴 글에 붙은 것만 본다. 남이 다른 글로 고쳤으면 나중 것이 남고, 컴퓨터의 고침처럼 있던 근거도 남는다.
+		if !c.others || !wrote[c.id+" "+c.body] || w.texts[c.id] != c.body || before.sources[c.source] != c.id {
 			continue
 		}
-		if now, err := getTx(w.server.db, c.id); err == nil && now.State == StateCurrent && after.sources[c.source] == c.id && w.texts[c.id] == c.body && now.Body != c.body {
-			w.wrong("%s(%s)가 세운 글 %q(%s)에 %q를 말한 남의 근거 %s가 남았다", op.what, op.late.Op, now.Body, c.id, c.body, c.source)
+		if now, err := getTx(w.server.db, c.id); err == nil && (now.State != StateCurrent || now.Body != c.body) {
+			w.wrong("%s(%s)가 남의 근거 %s가 말한 글 %q(%s)를 거두었다: %s %q", op.what, op.late.Op, c.source, c.body, c.id, now.State, now.Body)
 		}
 	}
 	for id, c := range changes {
