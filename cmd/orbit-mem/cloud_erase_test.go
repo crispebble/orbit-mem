@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // 옮긴 기억은 이 컴퓨터의 기억에서 빠지지만, 그 글은 여기서 고친 기록(원장)에 남는다. 클라우드에서 영구 삭제하면 그것도 비운다.
 func TestForget_옮긴_기억을_클라우드에서_지우면_이_컴퓨터의_기록에서도_비운다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
 	const words = "쀍쓩뙗 옮긴 기억의 글"
 	for name, forget := range map[string]func(t *testing.T, c *testCloud, id string){
 		"이 컴퓨터에서": func(t *testing.T, _ *testCloud, id string) { runOK(t, "", "forget", "--yes", id) },
