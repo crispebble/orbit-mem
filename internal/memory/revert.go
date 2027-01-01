@@ -9,6 +9,8 @@ package memory
 //   - 대상 기억이 그 변경 뒤에 다시 바뀌었으면(내용이 다르면) 아무것도 바꾸지 않고 거절한다(RevertConflict): 되돌리면 뒤의
 //     변경을 말없이 지운다. 그 버전은 Restore로 늘 새 버전으로 되살린다. 번호만 다른 것(밀린 글을 이력에 넣었거나, 바꿨다가 도로
 //     돌려놓은 것)은 지울 변경이 없어 되돌린다.
+//   - 그 변경 뒤에 다른 세션이 근거를 더한 기억도 내용이 그대로여도 거절한다: 둘이 함께 말한 글을 한쪽만 거둘 수 없다. 같은 세션의 다시
+//     저장은 세지 않는다(resavesTx). 늦은 되돌리기도 같은 것을 묻고, 거절하는 대신 글을 남기고 알린다.
 //   - 늦은 되돌리기(late.go)는 거절하지 않는다. 그 변경을 여기서도 되돌릴 수 있으면 되돌리고, 아니면 되돌린 결과로 고친 것으로
 //     적는다(late_revert.go).
 //   - 세션 되돌리기는 한 트랜잭션이다: 하나라도 거절되면 아무것도 바뀌지 않는다.
@@ -29,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -726,6 +729,9 @@ type RevertConflict struct {
 	// Revived says that Change, a change of the session to revert, had been reverted and is in effect only because
 	// another session brought it back by Later: once that is reverted, the session revert goes on.
 	Revived bool `json:"revived,omitempty"`
+	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
+	// their own since: what it says is theirs too.
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 func (c *RevertConflict) Error() string {
@@ -735,6 +741,9 @@ func (c *RevertConflict) Error() string {
 	}
 	if later == "" {
 		later = "-"
+	}
+	if c.Confirmed {
+		return i18n.Errorf("memory.err.revert_confirmed", ErrMemoryChanged, c.Memory, c.Change, later).Error()
 	}
 	return i18n.Errorf("memory.err.revert_conflict", ErrMemoryChanged, c.Change, c.Memory, c.Now, c.Target, later).Error()
 }
@@ -747,7 +756,8 @@ func (c *RevertConflict) Unwrap() error { return ErrMemoryChanged }
 // made are removed, and what it took off comes back (a link only as far as the changes still in effect say,
 // undoLinksTx). The revert is itself a change, so it can be reverted. The write policy decides who may (writePolicy
 // OpRevert: the person and the conversation AI, not the cleanup agent nor the daily tidy). It is refused, changing
-// nothing, when a memory the change touched changed again since (*RevertConflict) or one made or changed after it
+// nothing, when a memory the change touched changed again since (*RevertConflict), another session gave it a source of its
+// own since (*RevertConflict, Confirmed) or one made or changed after it
 // holds the topic seat a memory it brings back takes (*RevertConflict naming that memory; an older holder is put
 // out and listed in Displaced), when the title or body it would write fails the entry check (*RejectError; a tag or
 // an alias that fails is left out), when its file changed since (ErrFileChanged), when it holds a forgotten memory
@@ -870,7 +880,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 }
 
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
-// be undone (a memory changed again by a change of another session, a forgotten memory) nothing is changed and the
+// be undone (a memory changed again or confirmed by another session, a forgotten memory) nothing is changed and the
 // refusal names it. A session holding a file line is refused too (ErrNotRevertable): a file written is not taken
 // back by the database rollback, so revert its changes one by one. A change of the session and the revert of it
 // cancel out and are left as they are, whichever session made the revert; one the session reverted and then brought
@@ -1691,6 +1701,7 @@ type revertFacts struct {
 	Now   map[string]int
 	Later map[string]map[string][]string // 줄 id → 기억 id → 뒤의 줄 id(오래된 것부터)
 	Steps map[string]map[string]undoStep // 되돌릴 줄 id → 그 줄이 쓴 기억 id
+	Said  map[string]map[string][]string // 되돌릴 줄 id → 기억 id → 그 줄이 남긴 글에 근거를 더한 다른 쪽의 줄 id(오래된 것부터)
 	Moved map[string]bool                // Now에 없지만 지운 기록도 없는 것(MoveOut)
 }
 
@@ -1701,11 +1712,14 @@ type undoStep int
 const (
 	stepUndo   undoStep = iota // 그 줄이 남긴 그대로다: 되돌린다
 	stepBack                   // 그 줄 앞의 것이다: 되돌릴 것이 남지 않았다
-	stepRefuse                 // 둘 다 아니다: 되돌리면 뒤의 변경을 지운다
+	stepRefuse                 // 둘 다 아니거나 다른 세션도 말한 글이다: 되돌리면 뒤의 변경이나 남의 말을 지운다
 )
 
 // conflict is the refusal to undo line e for memory id. outside are the later lines to name, none for all of them.
 func (f revertFacts) conflict(e LedgerEntry, id string, outside []string) *RevertConflict {
+	if said := f.Said[e.ID][id]; len(said) > 0 {
+		return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: said, Confirmed: true}
+	}
 	if len(outside) == 0 {
 		outside = f.Later[e.ID][id]
 	}
@@ -1727,7 +1741,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 	}
 	held := map[string]Memory{}
 	for _, e := range p.set {
-		f.Steps[e.ID] = map[string]undoStep{}
+		f.Steps[e.ID], f.Said[e.ID] = map[string]undoStep{}, map[string][]string{}
 		for _, id := range writtenMemories(e) {
 			m, ok := held[id]
 			if !ok {
@@ -1748,18 +1762,34 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				if err != nil {
 					return err
 				}
-				if ok {
-					if undo, err = heldSinceTx(tx, e, "", left, m, p.set); err != nil {
-						return err
-					}
-				}
+				undo = ok && sameHeld(left, m)
 			}
 			before := Memory{ID: id} // 그 줄이 만들었으면 앞의 내용이 없다
 			i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == id })
 			if i >= 0 {
 				before = e.Before.Memories[i]
 			}
+			if undo { // 그 줄이 남긴 그대로여도, 남이 근거를 더했으면 그 줄만의 것이 아니다
+				own := resavesTx(tx, e, id, p.set, math.MaxInt64)
+				if !known {
+					own = func(l LedgerEntry) (bool, error) { return sameSession(l, e), nil }
+				}
+				said, err := groundedSinceTx(tx, e, "", id, own)
+				if err != nil {
+					return err
+				}
+				// 되돌려도 기억이 그대로인 줄(확인만 한 것)은 남의 말을 거두지 않는다. 남을 대체한 줄은 그렇지 않다: 대체된 기억이 돌아오면 이
+				// 기억이 밀려난다.
+				changes := i < 0 || !sameHeld(before, m) || len(writtenMemories(e)) > 1
+				if len(said) > 0 && changes {
+					f.Said[e.ID][id] = said
+				} else if len(said) > 0 {
+					undo = version == after
+				}
+			}
 			switch {
+			case len(f.Said[e.ID][id]) > 0:
+				f.Steps[e.ID][id] = stepRefuse
 			case undo:
 				m = before
 			case i >= 0 && (sameHeld(before, m) || version <= before.Version): // 뒤의 되돌리기가 그 줄 앞의 버전으로 돌려놓은 것도 같다
@@ -1843,47 +1873,112 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 // heldSinceTx says whether m, memory m.ID right before line until (now, when that is empty), still holds what it did as left,
 // right after line e: the same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade
 // (memoryTrustTx).
-func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, undone []LedgerEntry) (bool, error) {
+func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, own ownLine) (bool, error) {
 	if !sameHeld(left, m) {
 		return false, nil
 	}
-	grounded, err := groundedSinceTx(tx, e, until, m.ID, undone)
-	return err == nil && !grounded, err
+	said, err := groundedSinceTx(tx, e, until, m.ID, own)
+	return err == nil && len(said) == 0, err
 }
 
-// groundedSinceTx says whether memory id stood right before line until (stands now, when that is empty) on a source that a line
-// after e gave it, one that is not of undone. What it says is then not e's alone: undone, the text from before e would stand on
-// a source that spoke of another.
-func groundedSinceTx(tx *sql.Tx, e LedgerEntry, until, id string, undone []LedgerEntry) (bool, error) {
+// groundedSinceTx gives the lines after e, oldest first, whose sources memory id stood on right before line until (stands on
+// now, when that is empty), but for those of own. What it says is then not e's alone: undone, a text others said too would go,
+// or the text from before e would stand on a source that spoke of another.
+func groundedSinceTx(tx *sql.Tx, e LedgerEntry, until, id string, own ownLine) ([]string, error) {
 	lines, err := ledgerLinesTx(tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND (?='' OR rowid < (SELECT rowid FROM ledger WHERE id=?)) AND targets LIKE ?`,
 		e.ID, until, until, `%"`+id+`"%`)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	had, added := map[string]bool{}, map[string]bool{} // e 때부터 있던 출처(그 사본도)와 그 뒤에 붙은 출처
+	had, added := map[string]bool{}, map[string]string{} // e 때부터 있던 출처(그 사본도)와, 그 뒤에 붙은 출처 → 붙인 줄
 	for _, l := range slices.Backward(lines) {
 		for _, g := range l.Before.SourcesGone {
-			if !added[g.ID] {
+			if added[g.ID] == "" {
 				had[g.ID], had[g.Lowered] = true, true
 			}
 			delete(added, g.ID) // until 뒤에 도로 붙었어도 그때는 없었다
 		}
-		if slices.ContainsFunc(undone, func(u LedgerEntry) bool { return u.ID == l.ID }) {
-			continue
+		if own != nil && len(l.Before.SourceIDs) > 0 {
+			if is, err := own(l); err != nil {
+				return nil, err
+			} else if is {
+				continue
+			}
 		}
 		for _, src := range l.Before.SourceIDs {
-			added[src] = added[src] || !had[src]
+			if added[src] == "" && !had[src] {
+				added[src] = l.ID
+			}
 		}
 	}
-	for src, is := range added {
-		if !is {
+	by := map[string]bool{}
+	for src, line := range added {
+		if owners, err := sourceOwners(tx, []string{src}); err != nil {
+			return nil, err
+		} else if !slices.Contains(owners, id) {
 			continue
 		}
-		if owners, err := sourceOwners(tx, []string{src}); err != nil || slices.Contains(owners, id) {
-			return err == nil, err
+		if old, err := gaveByTx(tx, e, id, src); err != nil {
+			return nil, err
+		} else if !old { // e 전에 붙었다가 떼어진 것을 도로 붙인 줄은 e가 남긴 글을 두고 새로 말한 것이 아니다
+			by[line] = true
 		}
 	}
-	return false, nil
+	var out []string
+	for _, l := range slices.Backward(lines) {
+		if by[l.ID] {
+			out = append(out, l.ID)
+		}
+	}
+	return out, nil
+}
+
+// gaveByTx says whether memory id had source src, or the one src is a copy of, by line e or one before it.
+func gaveByTx(tx *sql.Tx, e LedgerEntry, id, src string) (bool, error) {
+	pairs, err := loweredPairsTx(tx, src)
+	if err != nil {
+		return false, err
+	}
+	same := []string{src}
+	for _, p := range pairs {
+		same = append(same, p.other(src))
+	}
+	lines, err := ledgerLinesTx(tx, `rowid <= (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+id+`"%`)
+	return slices.ContainsFunc(lines, func(l LedgerEntry) bool {
+		return slices.ContainsFunc(l.Before.SourceIDs, func(s string) bool { return slices.Contains(same, s) }) ||
+			slices.ContainsFunc(l.Before.SourcesGone, func(g GoneSource) bool { return slices.Contains(same, g.ID) })
+	}), err
+}
+
+// ownLine says of a later line whether the sources it gave are not those of others (groundedSinceTx).
+type ownLine func(LedgerEntry) (bool, error)
+
+// sameSession says whether two lines were made in one session (SessionKey). Of two whose session is not known nobody can say
+// that they were not.
+func sameSession(a, b LedgerEntry) bool { return SessionKey(a.Session) == SessionKey(b.Session) }
+
+// resavesTx is the ownLine of an undo of line e, made at made: the lines undone, and those of the session of e that, before the
+// undo, only said again what memory id said. The undo here and the one that comes late both go by it, so a memory another
+// session confirmed stays in both.
+func resavesTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry, made int64) ownLine {
+	return func(l LedgerEntry) (bool, error) {
+		if slices.ContainsFunc(undone, func(u LedgerEntry) bool { return u.ID == l.ID }) {
+			return true, nil
+		}
+		if !sameSession(l, e) || l.madeAt() > made {
+			return false, nil
+		}
+		if !bumped(l, id) {
+			return true, nil
+		}
+		// 다시 저장이 자리를 얻으면 글이 같아도 버전이 오른다(sightTx). 그러면서 남을 대체했으면 그 줄이 먼저 되돌려져야 한다.
+		i := slices.IndexFunc(l.Before.Memories, func(b Memory) bool { return b.ID == id })
+		if l.ProposalKind != ChangeSave || i < 0 || len(writtenMemories(l)) > 1 {
+			return false, nil
+		}
+		left, ok, err := versionSnapshotTx(tx, id, l.Before.After[id])
+		return ok && sameHeld(l.Before.Memories[i], left), err
+	}
 }
 
 // sameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing. The
@@ -1910,7 +2005,7 @@ func lineMemories(e LedgerEntry) []string {
 
 // revertFactsTx reads the facts about the lines of p.
 func revertFactsTx(tx *sql.Tx, p undoPlan) (revertFacts, error) {
-	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}, Steps: map[string]map[string]undoStep{}, Moved: map[string]bool{}}
+	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}, Steps: map[string]map[string]undoStep{}, Said: map[string]map[string][]string{}, Moved: map[string]bool{}}
 	for _, e := range p.read {
 		f.Later[e.ID] = map[string][]string{}
 		for _, id := range lineMemories(e) {

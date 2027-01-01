@@ -198,20 +198,11 @@ func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitM
 	return nil
 }
 
-// saidSinceTx says whether others gave the text line e left of memory id a source of their own since. One that came with the
-// same text saved again before the undo was made, raising no version, does not count, as in an undo made here (heldSinceTx).
+// saidSinceTx says whether others gave the text line e left of memory id a source of their own since, as an undo made here asks
+// it (stepsTx, resavesTx).
 func (j *judging) saidSinceTx(e LedgerEntry, id string) (bool, error) {
-	later, err := ledgerLinesTx(j.tx, `rowid > (SELECT rowid FROM ledger WHERE id=?) AND targets LIKE ?`, e.ID, `%"`+id+`"%`)
-	if err != nil {
-		return false, err
-	}
-	apart := slices.Clone(j.undone)
-	for _, l := range later {
-		if !bumped(l, id) && l.madeAt() <= j.now {
-			apart = append(apart, l)
-		}
-	}
-	return groundedSinceTx(j.tx, e, "", id, apart)
+	said, err := groundedSinceTx(j.tx, e, "", id, resavesTx(j.tx, e, id, j.undone, j.now))
+	return len(said) > 0, err
 }
 
 // lostTx finds the mark that has the text line e left in t as the one that lost since, if there is one, whether or not someone

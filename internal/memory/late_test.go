@@ -881,7 +881,8 @@ func TestLate_되짚은_확인의_때는_서버의_지금을_넘지_않는다(t 
 	}
 }
 
-// 세션이 고치고 같은 글로 다시 저장한 것은 그 세션의 확인이라 세션과 함께 물린다. 남이 한 확인은 남는다.
+// 세션이 고치고 같은 글로 다시 저장한 것은 그 세션의 확인이라 세션과 함께 물린다. 남도 확인했으면 그 글은 남의 것이기도 해서 되돌리지
+// 않고, 재검토일도 그대로다.
 func TestLate_세션_되돌리기는_그_세션의_다시_저장을_남의_확인으로_보지_않는다(t *testing.T) {
 	body := "세션의 본문"
 	in := lateSave("기억", "본문", "")
@@ -915,6 +916,16 @@ func TestLate_세션_되돌리기는_그_세션의_다시_저장을_남의_확�
 				ahead, made := copyOf(t, s, c), c.t.AddDate(0, 0, 1)
 				first := &Late{Op: lateOp, First: true}
 				undo := func(s *Store) error { _, err := s.RevertSession("s-1", ai); return err }
+				if others > 0 {
+					var conflict *RevertConflict
+					if err := asLate(ahead, first, made, made, undo); !errors.As(err, &conflict) || !conflict.Confirmed {
+						t.Errorf("되돌리기가 %v, 거절이어야 한다", err)
+					}
+					if got := mustGet(t, ahead, m.ID); got.ReviewAt != was || got.Body != body {
+						t.Errorf("거절한 뒤 %q의 재검토일 %v, 바랐던 것 %v", got.Body, time.UnixMilli(got.ReviewAt), time.UnixMilli(was))
+					}
+					return
+				}
 				if err := asLate(ahead, first, made, made, undo); err != nil {
 					t.Fatal(err)
 				}
