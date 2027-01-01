@@ -143,7 +143,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	var e cloudapi.Error
 	if json.Unmarshal(b, &e) != nil || e.Code == "" { // 서버 앞의 다른 것(앞단, 엉뚱한 주소)이 답했다
 		if res.StatusCode >= 500 {
-			return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, errors.New(res.Status))
+			return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, frontStatus(res.Status))
 		}
 		return ErrNotServer
 	}
@@ -166,6 +166,11 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	return &e
 }
+
+// frontStatus is the status of a failure that something in front of the server answered with.
+type frontStatus string
+
+func (s frontStatus) Error() string { return string(s) }
 
 // unwrapURL drops the method and the address net/http puts before an error.
 func unwrapURL(err error) error {
