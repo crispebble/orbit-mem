@@ -373,6 +373,100 @@ func TestLearn_같은_컴퓨터가_앞서_보낸_쓰기보다_나중이다(t *te
 	}
 }
 
+// 정리의 줄은 도구의 줄 뒤에 나간다: 보고한 뒤에 이 컴퓨터가 한 저장이 먼저 와 있어도, 보고는 보고한 때에 한 것이다. 그 사이에 다른
+// 컴퓨터가 다른 기억에 쓴 글은 정리의 글보다 나중이다.
+func TestLearn_보고_뒤에_한_저장이_먼저_와도_보고한_때의_글로_견준다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, x := range map[string]struct {
+		skew  time.Duration
+		items func(a, b string) []memory.LearnItem
+		want  []string
+	}{
+		"나만": {0, func(_, b string) []memory.LearnItem { return []memory.LearnItem{learnedEdit(b, "정리의 나")} }, []string{""}},
+		"가와 나": {0, func(a, b string) []memory.LearnItem {
+			return []memory.LearnItem{learnedEdit(b, "정리의 나"), learnedEdit(a, "정리의 가")}
+		}, []string{"", memory.LearnRejectStale}},
+		"세 시간 느린 시계": {-3 * time.Hour, func(a, b string) []memory.LearnItem {
+			return []memory.LearnItem{learnedEdit(b, "정리의 나"), learnedEdit(a, "정리의 가")}
+		}, []string{"", memory.LearnRejectStale}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWeb(t)
+			c, d := w.computer("하영"), w.computer("하영")
+			c.skew = x.skew
+			a, b := w.kept(c.token, "가", "user", false), w.kept(c.token, "나", "user", false)
+			w.later(time.Hour)
+			c.sync()
+			d.sync()
+			report := c.report(c.at(), x.items(a, b)...)
+			made := w.clock.t
+			w.later(time.Minute)
+			theirs := d.make("memory_update", edit(b, "다른 컴퓨터의 나"))
+			w.later(time.Minute)
+			mine := c.make("memory_update", edit(a, "이 컴퓨터의 가"))
+			w.later(time.Hour)
+			c.sent(mine, memory.LateApplied)
+			w.later(time.Minute)
+			reasons, _ := c.learned(report)
+			wantReasons(t, reasons, x.want...)
+			if got, _ := w.lines(c.user)[0].Notes[memory.NoteMade].(float64); int64(got) != made.Add(time.Second).UnixMilli() {
+				t.Errorf("보고의 때 %d, 바랐던 것 %d", int64(got), made.Add(time.Second).UnixMilli())
+			}
+			if out := d.send(theirs, time.Second); out.Error != nil {
+				t.Fatalf("%+v", out)
+			}
+			if got := w.memory(c.user, a).Body + ", " + w.memory(c.user, b).Body; got != "이 컴퓨터의 가, 다른 컴퓨터의 나" {
+				t.Errorf("글 %q", got)
+			}
+		})
+	}
+}
+
+func TestLearn_잇달은_보고는_전송이_늦어도_보고한_차례대로다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	c := w.computer("하영")
+	id := w.kept(c.token, "하나", "user", false)
+	w.later(time.Hour)
+	since := c.at()
+	first := c.report(since, learnedEdit(id, "첫 보고의 글"))
+	w.later(time.Second)
+	second := c.report(since, learnedEdit(id, "둘째 보고의 글"))
+	c.learn(first, time.Minute) // 가는 데 오래 걸렸다
+	reasons, _ := c.learned(second)
+	wantReasons(t, reasons, "")
+	if got := w.memory(c.user, id).Body; got != "둘째 보고의 글" {
+		t.Errorf("글 %q", got)
+	}
+	lines := w.lines(c.user)
+	if made := func(i int) float64 { n, _ := lines[i].Notes[memory.NoteMade].(float64); return n }; made(1) == 0 || made(0) <= made(1) {
+		t.Errorf("쓴 때 %v, 앞의 것 %v", made(0), made(1))
+	}
+}
+
+// 보고는 읽은 것보다 나중이다. 컴퓨터의 시계가 보고와 보내기 사이에 앞으로 가면 쓴 때가 그만큼 이르게 계산된다.
+func TestLearn_시계가_보고와_보내기_사이에_바뀌어도_읽은_글보다_나중이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newWeb(t)
+	c, d := w.computer("하영"), w.computer("하영")
+	id := w.kept(d.token, "하나", "user", false) // 다른 컴퓨터가 쓴 글이다
+	w.later(time.Hour)
+	read := w.memory(c.user, id).UpdatedAt
+	for _, skew := range []time.Duration{3 * time.Hour, -3 * time.Hour} {
+		report := c.report(c.at(), learnedEdit(id, "정리의 글 "+skew.String()))
+		report.Run = memory.NewID("lr-")
+		c.skew += skew
+		reasons, _ := c.learned(report)
+		wantReasons(t, reasons, "")
+		m := w.memory(c.user, id)
+		if m.Body != "정리의 글 "+skew.String() || m.UpdatedAt <= read {
+			t.Errorf("%s: 글 %q, 쓴 때 %d, 읽은 글 %d", skew, m.Body, m.UpdatedAt, read)
+		}
+		read = m.UpdatedAt
+		w.later(time.Minute)
+	}
+}
+
 // 컴퓨터가 거르지 않고 보내도 비밀 값은 기억의 출처에 남지 않는다.
 func TestLearn_세션의_이름에_비밀_값이_있으면_그_항목만_거절한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")

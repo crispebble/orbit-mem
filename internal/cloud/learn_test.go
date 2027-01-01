@@ -716,3 +716,45 @@ func TestLearn_세션과_표시의_칸에_적은_글은_본문과_서버의_출�
 		t.Errorf("재료에 준 세션의 출처 %q", got)
 	}
 }
+
+// 보고한 뒤에 이 컴퓨터가 고친 것이 먼저 나가도, 보고의 글은 보고한 때의 것이다.
+func TestLearn_보고_뒤에_한_고침이_먼저_나가도_남의_나중_글을_밀어내지_않는다(t *testing.T) {
+	for name, withA := range map[string]bool{"나만": false, "가와 나": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			c := cleanerOf(s)
+			a, b := c.said("가"), c.said("나")
+			other := &sending{cloudServer: s.cloudServer, t: t, now: s.now, d: s.device("다른 컴퓨터")}
+			var err error
+			other.a, _, err = other.d.Account()
+			must(t, err)
+			must(t, other.sync())
+			tick := func(x *sending) { time.Sleep(30 * time.Millisecond); x.now = time.Now() } // 서버의 시계는 실제의 시계다
+			tick(s)
+			c.read()
+			tick(s)
+			s.goAway()
+			items := []memory.LearnItem{learnedEdit(b, "정리가 쓴 나의 글")}
+			if withA {
+				items = append(items, learnedEdit(a, "정리가 쓴 가의 글"))
+			}
+			c.report(items...)
+			tick(other)
+			other.goAway()
+			other.waits(rewriting(b, "다른 컴퓨터에서 나중에 고친 나의 글"))
+			tick(s)
+			s.goAway()
+			s.waits(rewriting(a, "이 컴퓨터에서 고친 가의 글"))
+			tick(s)
+			s.drain()
+			tick(other)
+			other.drain()
+			if m, _ := s.there(b); m.Body != "다른 컴퓨터에서 나중에 고친 나의 글" {
+				t.Errorf("나의 글 %q", m.Body)
+			}
+			if m, _ := s.there(a); m.Body != "이 컴퓨터에서 고친 가의 글" {
+				t.Errorf("가의 글 %q", m.Body)
+			}
+		})
+	}
+}

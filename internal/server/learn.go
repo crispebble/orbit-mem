@@ -30,7 +30,11 @@ func (s *Server) learn(w http.ResponseWriter, r *http.Request, id Identity) {
 	var herr *host.Error
 	err := s.spaces.write(id, func(st *memory.Store) error {
 		conn := memory.DeviceConnection(id.Device)
-		at, err := learnMadeAt(st, conn, in)
+		var about []string
+		for _, one := range in.Items {
+			about = append(append(about, one.Item.Names()...), one.Memory)
+		}
+		at, err := st.LearnAt(conn, in.SentAt, in.MadeAt, in.Since, about)
 		if err != nil {
 			return err
 		}
@@ -48,17 +52,6 @@ func (s *Server) learn(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	s.answerLate(w, r, id, in.At, s.written(id, cloudapi.LearnName, late, host.CallOut{Name: cloudapi.LearnName, Result: out}, herr, err))
-}
-
-// learnMadeAt is when the report in was made (memory.Store.LateAt), for all the memories its items name or make.
-func learnMadeAt(st *memory.Store, connection string, in cloudapi.LearnIn) (int64, error) {
-	about := &memory.Late{Made: in.MadeAt, Seen: map[string]memory.Basis{}}
-	for _, one := range in.Items {
-		for _, name := range append(one.Item.Names(), one.Memory) {
-			about.Seen[name] = memory.Basis{}
-		}
-	}
-	return st.LateAt(connection, in.SentAt, about)
 }
 
 // applyLearn is Store.ApplyLearn for the report in of device. now is the server's clock, as st.Now is when the report was made.
