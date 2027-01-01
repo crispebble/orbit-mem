@@ -325,7 +325,7 @@ func (s sender) drain(ctx context.Context, w *WaitingList, device string, me *ow
 		}
 	}
 	another := false // 앞서 보낼 때도 다른 줄이 실패했고, 그 뒤로 서버가 답한 줄이 없다
-	if len(failed) > 0 && itsOwn(why) {
+	if streak > 0 && itsOwn(why) { // 실패한 줄 뒤에 서버가 답했으면 잇달아 실패한 것이 아니다
 		last := failed[len(failed)-1].Seq
 		before, err := w.time(metaFaulted)
 		if err != nil {

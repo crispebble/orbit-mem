@@ -878,6 +878,37 @@ func TestSend_깨진_서버에는_잇달아_두_줄까지만_묻는다(t *testin
 	s.once(append(want, "나쁜 사실")...)
 }
 
+// 실패한 줄 뒤에 서버가 다른 줄에 답했으면 잇달아 실패한 것이 아니다. 받지 않았다는 답도 답이다.
+func TestSend_실패한_줄_뒤에_서버가_답했으면_다음_실패를_끊김으로_적지_않는다(t *testing.T) {
+	for name, answer := range map[string]string{
+		"자리 없음": noRoom,
+		"거절":    `{"why":"까닭","error":{"code":"tool","error":"까닭"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSending(t)
+			s.queue(saving("나쁜 사실 하나", ""))
+			s.queue(saving("받지 않는 사실", ""))
+			s.ask(func(w http.ResponseWriter, _ *http.Request, in cloudapi.WriteIn, _ func(http.ResponseWriter)) bool {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(string(in.Request), "나쁜 사실") {
+					w.WriteHeader(500)
+					_, _ = io.WriteString(w, broken)
+				} else {
+					_, _ = io.WriteString(w, answer)
+				}
+				return true
+			})
+			if s.drain(); len(s.got) != 2 || s.away() {
+				t.Fatalf("%d번 나갔고 끊김 %v", len(s.got), s.away())
+			}
+			s.waits(saving("나쁜 사실 둘", ""))
+			if s.away() {
+				t.Error("서버가 답하고 있는데 끊김으로 적었다")
+			}
+		})
+	}
+}
+
 // 끊김이라고 적지 않아도, 방금 실패한 줄은 1분이 지나기 전에 다시 보내지 않는다.
 func TestSend_서버가_방금_실패한_줄은_도구가_불러도_1분_안에_다시_보내지_않는다(t *testing.T) {
 	s := newSending(t)
