@@ -15,7 +15,8 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// ErrNoRoom says that the disk was full. Told gives errors that are it.
+// ErrNoRoom says that the disk was full, and not what was being done: a read opens files that need room too. Told gives errors that
+// are it.
 var ErrNoRoom = i18n.Err("memory.err.disk_full")
 
 // roomError is an error that came of a full disk, in words: the text of cause in it is replaced.

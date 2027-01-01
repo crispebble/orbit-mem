@@ -104,7 +104,7 @@ func TestTold_디스크_이야기를_하고_앞의_말은_남긴다(t *testing.T
 		err  error
 		want string
 	}{
-		{full, "디스크에 남은 공간이 없어 저장하지 못했습니다. 공간을 만든 뒤 다시 하세요"},
+		{full, "디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요"},
 		{i18n.Errorf("memory.err.db_open", cantOpen), "기억 DB를 열 수 없습니다: 디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요"},
 		{&fs.PathError{Op: "mkdir", Path: "/x", Err: syscall.ENOSPC}, "mkdir /x: 디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요"},
 	} {
@@ -114,7 +114,7 @@ func TestTold_디스크_이야기를_하고_앞의_말은_남긴다(t *testing.T
 		}
 	}
 	i18n.Set(i18n.EN)
-	if got := Told(full, "/x").Error(); got != "There is no room left on the disk, so this could not be saved. Free some space and try again" {
+	if got := Told(full, "/x").Error(); got != "There is no room left on the disk. Free some space and try again" {
 		t.Errorf("%q", got)
 	}
 }

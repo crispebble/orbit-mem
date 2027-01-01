@@ -22,7 +22,7 @@ func TestSave_디스크가_차면_공간이_없다고_말한다(t *testing.T) {
 	if _, err := s.DB().Exec(`PRAGMA max_page_count=1`); err != nil { // 지금 크기에서 더 늘지 못한다
 		t.Fatal(err)
 	}
-	const want = "디스크에 남은 공간이 없어 저장하지 못했습니다. 공간을 만든 뒤 다시 하세요"
+	const want = "디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요"
 	in := map[string]any{"kind": "fact", "title": "긴 기억", "body": strings.Repeat("가나다라", 240), "appliesTo": "user", "source": map[string]any{"kind": "work", "ref": "r"}}
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "memory_save", Arguments: in})
 	if err != nil {
