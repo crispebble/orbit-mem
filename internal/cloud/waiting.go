@@ -370,7 +370,8 @@ func (w *WaitingList) List(device string, states ...string) ([]Queued, error) {
 // ago is first, and those never tried before it, in their order: a line that keeps failing is not in the way of the rest.
 //
 // The lines of the cleanup go, in their order, when no line of a tool can. One that shares an id with a line of a tool that waits
-// stays behind it, and so does every one while a line of a tool was not run on this computer: what such a line deals with is not known.
+// stays behind it, and a later one of the cleanup behind that one in the same way. So does every one while a line of a tool was not
+// run on this computer: what such a line deals with is not known.
 func (w *WaitingList) Next(device string, held []int64) (Queued, bool, error) {
 	return w.next(device, held, 0, false)
 }
@@ -477,9 +478,11 @@ func pickLearn(tools, learn []turnOf, held []int64) int64 {
 	if slices.ContainsFunc(tools, func(t turnOf) bool { return !t.known }) {
 		return 0
 	}
-
+	blocked := slices.Clone(tools)
 	for _, l := range learn {
-		if !slices.Contains(held, l.seq) && !slices.ContainsFunc(tools, l.overlaps) {
+		if slices.ContainsFunc(blocked, l.overlaps) {
+			blocked = append(blocked, l) // 뒤의 정리가 이것을 앞지르면 먼저 쓴 글이 나중 글을 덮는다
+		} else if !slices.Contains(held, l.seq) {
 			return l.seq
 		}
 	}

@@ -330,15 +330,16 @@ func TestWaiting_정리의_줄은_갈_수_있는_도구의_줄이_없을_때_겹
 		held  []int64
 		want  string
 	}{
-		"갈 수 있는 도구의 줄이 있다":     {lines: []line{learn(c, memB), tool(a, memA)}, want: a},
-		"다른 도구의 줄이 아직 갈 수 있다":  {lines: []line{tool(a, memA), tool(b, memN), learn(c, memB)}, held: []int64{1}, want: b},
-		"해 본 줄과 겹치지 않는다":       {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1}, want: c},
-		"해 본 줄과 겹친다":           {lines: []line{tool(a, memA), learn(c, memA, memB)}, held: []int64{1}},
-		"겹치는 것은 기다리고 그다음이 간다":  {lines: []line{tool(a, memA), learn(c, memA), learn(d, memB)}, held: []int64{1}, want: d},
-		"해 본 줄의 뒤에 선 줄과 겹친다":   {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memN)}, held: []int64{1}},
-		"해 본 줄의 뒤에 선 줄뿐이다":     {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memB)}, held: []int64{1}, want: c},
-		"무엇을 다루는지 모르는 줄이 기다린다": {lines: []line{blind(a), learn(c, memB)}, held: []int64{1}},
-		"정리의 줄도 이미 해 봤다":       {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1, 2}},
+		"갈 수 있는 도구의 줄이 있다":           {lines: []line{learn(c, memB), tool(a, memA)}, want: a},
+		"다른 도구의 줄이 아직 갈 수 있다":        {lines: []line{tool(a, memA), tool(b, memN), learn(c, memB)}, held: []int64{1}, want: b},
+		"해 본 줄과 겹치지 않는다":             {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1}, want: c},
+		"해 본 줄과 겹친다":                 {lines: []line{tool(a, memA), learn(c, memA, memB)}, held: []int64{1}},
+		"겹치는 것은 기다리고 그다음이 간다":        {lines: []line{tool(a, memA), learn(c, memA), learn(d, memB)}, held: []int64{1}, want: d},
+		"기다리는 정리의 줄을 뒤의 것이 앞지르지 않는다": {lines: []line{tool(a, memA), learn(c, memA, memB), learn(d, memB)}, held: []int64{1}},
+		"해 본 줄의 뒤에 선 줄과 겹친다":         {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memN)}, held: []int64{1}},
+		"해 본 줄의 뒤에 선 줄뿐이다":           {lines: []line{tool(a, memA), tool(b, memA, memN), learn(c, memB)}, held: []int64{1}, want: c},
+		"무엇을 다루는지 모르는 줄이 기다린다":       {lines: []line{blind(a), learn(c, memB)}, held: []int64{1}},
+		"정리의 줄도 이미 해 봤다":             {lines: []line{tool(a, memA), learn(c, memB)}, held: []int64{1, 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := waitingList(t)
