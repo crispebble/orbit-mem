@@ -263,23 +263,34 @@ func (j *judging) checkMine() error {
 	return nil
 }
 
-// mergedInto is the memory a save went into on its writer's side by its title (sameTitleTx), "" when there is none.
+// mergedInto is the memory a save went into on its writer's side by its title (sameTitleTx), "" when there is none. That memory may have
+// lost its topic seat there as soon as the save gave it one: the writer's clock is behind, and the one in the seat looked newer.
 func (j *judging) mergedInto() string {
-	in, found := j.w.save, ""
+	in, found, lost := j.w.save, "", ""
 	key := TitleKey(in.Title)
 	for _, id := range slices.Sorted(maps.Keys(j.l.Mine)) {
 		c, seen := j.l.Mine[id], j.l.Seen[id]
 		if seen.State != StateCurrent || c.Kind != in.Kind || c.Scope != in.Scope || c.Project != in.Project || TitleKey(c.Title) != key ||
-			c.State != StateCurrent || (c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
+			(c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
+			continue
+		}
+		said := BodyKey(c.Body) == BodyKey(in.Body)
+		if c.State != StateCurrent {
+			if c.lostSeat() && said {
+				lost = id
+			}
 			continue
 		}
 		// 같은 제목이 둘이면 저장이 바꾼 쪽이고, 바꾼 것이 없으면 저장한 글이 있는 쪽이다.
 		if !sameWritten(seen.Content, c) {
 			return id
 		}
-		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) {
+		if found == "" || said {
 			found = id
 		}
+	}
+	if lost != "" && (found == "" || BodyKey(j.l.Mine[found].Body) != BodyKey(in.Body)) {
+		return lost
 	}
 	return found
 }
@@ -771,10 +782,25 @@ func (j *judging) contestsTx(m Memory) (bool, error) {
 	return slices.ContainsFunc(marks, func(mark splitMark) bool { return mark.holder() == m.ID }), err
 }
 
-// replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.
+// replaced says whether the write put memory id out of date for the one it wrote, on its writer's side: also when it was the one it
+// wrote that lost the topic seat to id there (lostHere).
 func (j *judging) replaced(id string) bool {
 	mine := j.l.Mine[id]
-	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about
+	return j.about != "" && (j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about || id != "" && id == j.lostHere())
+}
+
+// lostHere is the memory that kept the topic seat against the one the write gave it on its writer's side, "" when none did. There the
+// write was the last one all the same: only a clock that is behind had the other look newer.
+func (j *judging) lostHere() string {
+	if seen, mine := j.l.Seen[j.about], j.l.Mine[j.about]; seen.State != StateSuperseded && mine.lostSeat() {
+		return mine.SupersededBy
+	}
+	return ""
+}
+
+// lostSeat says whether c is out of date for another having its topic seat (settleSeatTx).
+func (c Content) lostSeat() bool {
+	return c.State == StateSuperseded && strings.HasPrefix(c.StaleReason, seatReason)
 }
 
 // replaceTx puts the memories the write replaced, by their topic or by the user's words on a conflict, out of date for memory

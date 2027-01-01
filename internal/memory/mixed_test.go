@@ -74,6 +74,18 @@ func sharedSteps(seed int64) []step {
 	return steps
 }
 
+// slowKinds는 주제 자리 몇 개와 같은 제목에 몰리는 쓰기다. 자리는 고친 때로 겨루니 시계가 어긋난 컴퓨터에서 다르게 정해지기 쉽다.
+var slowKinds = []string{"같은 주제", "같은 주제", "웹 글 저장", "웹 글 저장", "다시 저장", "다시 저장", "바꿔 다시 저장", "바꿔 다시 저장", "말로 다시 저장",
+	"주제 옮기기", "주제 옮기기", "글", "태그", "치움", "지목한 대체", "되돌리기", "마지막 것 되돌리기", "세션 되돌리기", "되살리기", "확인"}
+
+// slowSteps는 시계가 늦은 컴퓨터 둘이 낀 걸음이다.
+func slowSteps(seed int64) []step {
+	rng := rand.New(rand.NewSource(seed))
+	behind := []int{10, 180, 1, 60 * 24}
+	return append([]step{{what: "시계", pc: 0, a: -behind[rng.Intn(len(behind))]}, {what: "시계", pc: 1}, {what: "시계", pc: 2, a: -behind[rng.Intn(len(behind))]}},
+		mixedSteps(seed, slowKinds, 30)...)
+}
+
 func mixedSteps(seed int64, kinds []string, count int) []step {
 	rng := rand.New(rand.NewSource(seed))
 	var steps []step
@@ -227,6 +239,8 @@ func runMixed(t *testing.T, steps []step) string {
 func (w *mixed) step(p step) {
 	pc := w.pcs[p.pc]
 	switch p.what {
+	case "시계": // 서버보다 a분 앞선다
+		pc.skew = time.Duration(p.a) * time.Minute
 	case "보내기":
 		if len(pc.waiting) > 0 {
 			w.send(pc)
@@ -361,15 +375,19 @@ func (w *mixed) call(pc *mixedPC, p step) (run func(*Store) error, fresh string,
 			in.Links, named = []LinkTo{{ID: any.ID}}, []string{any.ID}
 		}
 		return saves(in), fresh, named
-	case "다시 저장", "말로 다시 저장":
+	case "다시 저장", "말로 다시 저장", "바꿔 다시 저장":
 		if !ok {
 			return nil, "", nil
 		}
 		in := save(m.Title, m.Topic, m.Body)
+		if p.what == "바꿔 다시 저장" {
+			fresh = w.text()
+			in.Body = fresh
+		}
 		if p.what == "말로 다시 저장" {
 			in.Source = said(m.Body)
 		}
-		return saves(in), "", []string{m.ID}
+		return saves(in), fresh, []string{m.ID}
 	case "말이 든 고침":
 		fresh = w.text()
 		return edit(UpdateInput{Body: &fresh, Sources: []Source{said(fresh)}})
@@ -1124,6 +1142,17 @@ func TestMixed_컴퓨터_셋이_무엇을_어떤_차례로_보내도_글이_사�
 func TestMixed_컴퓨터_셋이_같은_글을_세우고_되돌려도_글이_사라지지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	mixedRuns(t, 5**mixedSeeds, sharedSteps)
+}
+
+func TestMixed_시계가_늦은_컴퓨터가_끼어도_글이_사라지지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	mixedRuns(t, 2**mixedSeeds, slowSteps)
+	if bad := runMixed(t, []step{
+		{"같은 주제", 0, 0, 0, 0, 0}, {"보내기", 0, 0, 0, 0, time.Minute}, {"웹 글 저장", 0, 168, 988, 559, 16 * time.Minute}, {"보내기", 0, 0, 0, 0, time.Minute},
+		{"받기", 2, 0, 0, 0, 0}, {"다시 저장", 2, 221, 524, 963, 47 * time.Minute},
+	}); bad != "" {
+		t.Error(bad)
+	}
 }
 
 func mixedRuns(t *testing.T, seeds int, of func(seed int64) []step) {
