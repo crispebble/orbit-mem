@@ -575,7 +575,13 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 			}
 		}
 	}
+	if op != nil && strings.HasSuffix(op.what, "되돌리기") {
+		w.reopened(op, marks, held)
+	}
 	for _, m := range marks {
+		if m.ResolvedAt == 0 {
+			delete(w.closed, m.ID) // 되돌리기가 도로 연 것은 다음에 닫힐 때 다시 본다
+		}
 		if m.ResolvedAt == 0 || w.closed[m.ID] {
 			continue
 		}
@@ -593,6 +599,46 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		}
 	}
 	w.texts = now
+}
+
+// reopened는 밀린 글을 이어 고친 줄을 되돌린 op 뒤에, 이어 쓴 그 글이 다시 보이는지 본다. 그 줄의 글이 그새 정리됐거나, 이어 쓴 글도
+// 되돌려졌거나, 그 기억이 현재값이 아니면 묻지 않는다.
+func (w *mixed) reopened(op *mixedWrite, marks []mixedMark, held map[string]bool) {
+	var undone []string // 지금 되돌려진 채인 줄
+	for _, line := range w.stand().lines {
+		if n, err := revertsOfLine(w.server, line.id); err != nil {
+			w.t.Fatal(err)
+		} else if n%2 == 1 {
+			undone = append(undone, line.id)
+		}
+	}
+	for _, line := range op.late.Undone {
+		e, err := w.server.LedgerEntry(line)
+		if err != nil || !slices.Contains(undone, line) {
+			continue
+		}
+		ids, _ := e.Notes["continued"].([]any)
+		settled := slices.ContainsFunc(marks, func(m mixedMark) bool {
+			return m.ResolvedAt > 0 && m.Resolution != splitReverted && w.said([]string{line}, m.holder, m.lost)
+		})
+		for _, m := range marks {
+			if settled || !slices.Contains(ids, any(m.ID)) || m.ResolvedAt == 0 || m.Resolution != splitContinued || held[m.lost] || w.said(undone, m.holder, m.lost) {
+				continue
+			}
+			if now, err := w.server.Get(m.MemoryID); err == nil && now.State == StateCurrent {
+				w.wrong("%s(%s)가 되돌린 줄 %s가 이어 쓴 글 %q(%s)가 표시 없이 밀렸다", op.what, op.late.Op, line, m.lost, m.holder)
+			}
+		}
+	}
+}
+
+func revertsOfLine(s *Store, id string) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	return revertsOfTx(tx, id, "")
 }
 
 // said는 원장의 lines 가운데 기억 id에 본문 body를 쓴 줄이 있는지다. 되돌리기는 다른 줄의 글을 돌려놓을 뿐이다.

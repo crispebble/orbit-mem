@@ -18,7 +18,8 @@ import (
 //     때(bundleTimesTx)로 견준다. 같은 때면 먼저 와 있던 것을 둔다.
 //
 // 모두 그 쓰기의 트랜잭션 하나에서 적고, 기억을 바꾼 것은 원장 한 줄에 든다. 그 줄을 되돌리면 기억의 값은 돌아가지만
-// 표시는 함께 돌아가지 않는다. 돌아온 글이 밀렸던 글이거나 그 기억이 현재값이 아니게 될 때만 닫힌다(split_flag.go).
+// 표시는 함께 돌아가지 않는다. 돌아온 글이 밀렸던 글이거나 그 기억이 현재값이 아니게 될 때만 닫힌다(split_flag.go). 그 쓰기가 밀린
+// 제 글을 이어 쓰느라 닫은 표시만 도로 열린다(split_revert.go).
 
 // The actions of the versions only a diverged write makes.
 const (
@@ -105,9 +106,11 @@ type judging struct {
 	about   string // 지금 적는 기억. 쓴 쪽에서 이것에 대체된 기억은 알고 대체한 것이다(replaced)
 	out     judgedWrite
 	kept    []keptText
-	knowing []string      // 이 쓰기가 알고 대체한 기억
-	undone  []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
-	nothing bool
+	knowing []string // 이 쓰기가 알고 대체한 기억
+	// continued는 이 쓰기가 이어 써서 닫은 표시다(NoteContinued).
+	continued []string
+	undone    []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
+	nothing   bool
 }
 
 // writeJudgedTx writes the late write of tx whose memories are not as its writer saw them: it reads each, has Judge decide what
@@ -138,6 +141,12 @@ func (j *judging) finishTx(c Change) error {
 	}
 	if len(run.marked) > marked {
 		c.Notes = map[string]any{NoteSplits: slices.Clone(run.marked[marked:])}
+	}
+	if len(j.continued) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteContinued] = j.continued
 	}
 	run.dropped = j.nothing && j.cs.empty()
 	var err error
@@ -441,11 +450,16 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	if edited {
-		from, err := j.s.continueSplitsTx(tx, holders, l.Seen[id].Content)
+		from, closed, err := j.s.continueSplitsTx(tx, holders, l.Seen[id].Content)
 		if err != nil {
 			return err
 		} else if from != nil {
 			base = *from
+			// 글이 지금 글과 같아 바뀌는 것이 없어도 원장 줄은 남는다: 되돌리면 이어 쓴 글이 다시 밀린 글이다.
+			if err := noteBeforeTx(tx, now.ID); err != nil {
+				return err
+			}
+			j.continued = closed
 		}
 	}
 	l.run.knew(now.ID, lostBase{note: base, unseen: unseen})
