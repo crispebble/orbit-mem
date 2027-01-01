@@ -443,8 +443,65 @@ func (a *app) cloudSync(ctx context.Context) error {
 	if err := errors.Join(err, listed, lerr); err != nil {
 		return err
 	}
+	if left.Waiting > 0 {
+		if line := unsentWhy(d); line != "" {
+			fmt.Fprintln(a.stdout, line)
+		}
+	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.synced", did.Changes))
 	return nil
+}
+
+// unsentWhy is the line of why writes still wait after a sync that reached the server, "" when it is not known.
+func unsentWhy(d cloud.Dir) string {
+	if d.ReadOnly() {
+		choice, _ := d.Choice() // 못 읽으면 고른 것이 없는 글이다
+		return readOnlyLine(choice)
+	}
+	reach, err := d.Reached()
+	if err != nil {
+		return ""
+	}
+	if line := awayLine(reach); line != "" {
+		return line
+	}
+	list, _ := d.UnsentWrites()
+	for _, u := range list {
+		if !u.Refused && u.Why != "" {
+			return i18n.T("cli.cloud.waiting.why_waiting", plainWhy(u.Why))
+		}
+	}
+	return ""
+}
+
+// awayLine says that the server does not take writes, or else that it cannot be reached; "" when neither was found.
+func awayLine(r cloud.Reach) string {
+	switch {
+	case r.NoWrites: // 받기는 되고 있다: 닿지 않는 것이 아니다
+		return i18n.T("cli.cloud.status.no_writes")
+	case !r.Away:
+		return ""
+	case r.LastReached == 0:
+		return i18n.T("cli.cloud.status.away_never")
+	}
+	return i18n.T("cli.cloud.status.away", clockOf(r.LastReached))
+}
+
+// plainWhy is why with an error of the network in it put in plain words.
+func plainWhy(why string) string {
+	plain := ""
+	switch {
+	case slices.ContainsFunc([]string{"EOF", "connection reset by peer", "broken pipe", "server closed idle connection"}, func(raw string) bool { return strings.HasSuffix(why, raw) }):
+		plain = i18n.T("cli.cloud.why.cut")
+	case strings.Contains(why, "context deadline exceeded"), strings.HasSuffix(why, "i/o timeout"):
+		plain = i18n.T("cli.cloud.why.slow")
+	default:
+		return why
+	}
+	if said, _, ok := strings.Cut(why, ": "); ok { // 앞은 우리의 글이고 뒤는 주소까지 든 날것이다
+		return said + ": " + plain
+	}
+	return plain
 }
 
 // cmdDisconnect ends the connection: the token at the server, and the connection and the replica here. Writes that the
@@ -1127,7 +1184,11 @@ func (a *app) cloudWaiting(ctx context.Context, d cloud.Dir, args []string, asJS
 			}
 		}
 		if u.Why != "" {
-			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.waiting.why", u.Why))
+			line := i18n.T("cli.cloud.waiting.why_waiting", plainWhy(u.Why))
+			if u.Refused {
+				line = i18n.T("cli.cloud.waiting.why", u.Why)
+			}
+			fmt.Fprintln(a.stdout, line)
 		}
 		return nil
 	}
@@ -1277,6 +1338,12 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 				s.Close()
 				return err
 			}
+		}
+		s.Close()
+	}
+	// 보내지 못한 것은 따로 센다: 사본에 있는 것만 본다.
+	if s, info, err := memory.OpenRead(d.DB()); err == nil {
+		if info.State == memory.SchemaOK {
 			list, err := s.List(memory.StateCurrent)
 			if err != nil {
 				s.Close()
@@ -1338,21 +1405,14 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	default:
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.failed", clockOf(st.At)))
 	}
-	if out.Away {
-		if out.LastReached == 0 {
-			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.away_never"))
-		} else {
-			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.away", clockOf(out.LastReached)))
-		}
+	if line := awayLine(reach); line != "" {
+		fmt.Fprintln(a.stdout, line)
 	}
 	if out.Waiting+out.Refused > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unsent", cloud.Counts{Waiting: out.Waiting, Refused: out.Refused}.Words()))
 	}
 	if out.Split > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.split", out.Split))
-	}
-	if out.NoWrites {
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.no_writes"))
 	}
 	return nil
 }

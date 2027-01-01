@@ -447,7 +447,7 @@
   "cli.uninstall.ask": "Remove it all the same? [y/N] ",
   "cli.uninstall.unsent_unknown": "Could not check for saves not sent: %v",
   "flag.uninstall.yes": "remove without asking, also when saves were not sent",
-  "cli.doctor.cloud": "cloud: to send - %s",
+  "cli.doctor.cloud": "cloud: not on the server - %s",
   "cli.doctor.problem.cloud-refused": "The server did not take %d saves",
   "cli.doctor.problem.cloud-waiting-old": "%d saves have not been sent for over a day (the oldest from %s)",
   "cli.doctor.problem.cloud-list-unreadable": "The list of saves to send cannot be read: %v",
