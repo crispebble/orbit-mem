@@ -60,6 +60,19 @@ func (s sender) learn(a Account, in memory.LearnSending) (out memory.LearnSent, 
 	ctx, cancel := context.WithTimeout(context.Background(), learnCallWait)
 	defer cancel()
 	raw, err := s.finish(ctx, w, a, q, false)
+	if errors.Is(err, ErrQueued) {
+		if s.pause(stopGaveUp); s.readOnly(a) {
+			if gone, _ := takeBack(w, q, mcpserver.ErrReadOnly); gone {
+				return memory.LearnSent{ReadOnly: true}, nil
+			}
+		}
+		// 기다림이 끝나는 사이에 다른 프로세스가 답을 들었을 수 있다. 거절됐으면 read가 줄을 거둔다.
+		over, answer, heard := s.read(w, a.Device, q.Seq)
+		if !over {
+			return memory.LearnSent{State: memory.LearnUnsent}, nil
+		}
+		raw, err = answer, heard
+	}
 	if err == nil {
 		var got cloudapi.LearnOut
 		if json.Unmarshal(raw, &got) != nil {
@@ -67,16 +80,11 @@ func (s sender) learn(a Account, in memory.LearnSending) (out memory.LearnSent, 
 		}
 		return memory.LearnSent{Result: got.LearnReportResult, Used: got.Used}, nil
 	}
-	if errors.Is(err, ErrQueued) && s.readOnly(a) {
-		if gone, _ := takeBack(w, q, mcpserver.ErrReadOnly); gone {
-			err = mcpserver.ErrReadOnly
-		}
-	}
 	now, there, lost := w.Get(q.Seq)
 	switch {
 	case errors.Is(err, ErrUnsure), errors.Is(err, ErrNotWaiting), errors.Is(err, ErrListGone), lost != nil, there && (now.State == StateSent || now.State == StateDone):
 		return memory.LearnSent{State: memory.LearnTaken}, nil
-	case there && now.State == StateWaiting:
+	case there: // 기다리거나, 거절됐는데 거두지 못했다: 사람이 다시 보내게 하면 나간다
 		return memory.LearnSent{State: memory.LearnUnsent}, nil
 	case errors.Is(err, mcpserver.ErrReadOnly):
 		return memory.LearnSent{ReadOnly: true}, nil

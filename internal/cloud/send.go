@@ -164,6 +164,7 @@ const (
 	stopAnswered stop = "answered" // the server has done the write and nothing of the answer is kept
 	stopMarked   stop = "marked"   // the line is sent
 	stopApplied  stop = "applied"  // the replica holds the write
+	stopGaveUp   stop = "gaveUp"   // the wait of a report is over, and it has not looked what became of its line
 )
 
 // sender sends the lines of one cloud folder. Its hooks are for tests.

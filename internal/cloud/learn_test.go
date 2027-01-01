@@ -758,3 +758,108 @@ func TestLearn_보고_뒤에_한_고침이_먼저_나가도_남의_나중_글을
 		})
 	}
 }
+
+// 도구의 기다림이 끝나는 바로 그때 뒤에서 보내던 프로세스가 그 줄을 거절한다.
+func TestLearn_기다림이_끝날_때_뒤에서_거절된_보고는_목록에_남지_않는다(t *testing.T) {
+	was := learnCallWait
+	t.Cleanup(func() { learnCallWait = was })
+	for name, x := range map[string]struct {
+		stuck bool // 그 줄을 목록에서 뺄 수 없다
+		want  string
+		lines int
+	}{"거둠": {false, memory.LearnRejectFailed, 0}, "거두지 못함": {true, memory.LearnUnsent, 1}} {
+		t.Run(name, func(t *testing.T) {
+			learnCallWait = 100 * time.Millisecond
+			s := newSending(t)
+			c := cleanerOf(s)
+			id := c.said("서버의 사실")
+			c.read()
+			hooked := newSender
+			newSender = func(d Dir) sender {
+				out := hooked(d)
+				out.pause = func(at stop) {
+					if at != stopGaveUp {
+						return
+					}
+					w, err := d.OpenWaiting()
+					must(t, err)
+					defer w.Close()
+					for _, q := range s.list(StateWaiting) {
+						_, err := w.Refuse(q.Seq, "못 받는다")
+						must(t, err)
+					}
+					if x.stuck {
+						_, err := w.db.Exec(`CREATE TRIGGER stuck BEFORE DELETE ON writes BEGIN SELECT RAISE(ABORT, '지울 수 없다'); END`)
+						must(t, err)
+					}
+				}
+				return out
+			}
+			t.Cleanup(func() { newSender = hooked })
+			var res memory.LearnReportResult
+			held, err := s.d.sending(0, func() error { res = c.report(learnedEdit(id, "정리의 글")); return nil }) // 다른 프로세스가 보내는 중이다
+			if !held || err != nil {
+				t.Fatal(held, err)
+			}
+			wantOutcomes(t, res, x.want)
+			if !x.stuck && !strings.Contains(res.Items[0].Detail, "못 받는다") {
+				t.Errorf("까닭 %q", res.Items[0].Detail)
+			}
+			if got := s.list(); len(got) != x.lines {
+				t.Errorf("남은 줄 %+v", got)
+			}
+			if x.stuck {
+				return
+			}
+			if got := s.notices(); len(got) != 0 {
+				t.Errorf("알림이 남았다: %+v", got)
+			}
+			// 사람이 거절된 것을 다시 보내게 해도 두 번 적용될 줄이 없다
+			if retried, stays, err := s.d.RetryRefused(); err != nil || len(retried)+len(stays) != 0 {
+				t.Errorf("다시 보낼 줄 %+v %+v %v", retried, stays, err)
+			}
+			newSender, learnCallWait = hooked, was
+			wantOutcomes(t, c.report(learnedEdit(id, "정리의 글")), "applied")
+			if m, _ := s.there(id); m.Version != 2 || len(s.learnedLines()) != 1 {
+				t.Errorf("버전 %d, 원장 %d줄", m.Version, len(s.learnedLines()))
+			}
+		})
+	}
+}
+
+// 기다림이 끝나는 바로 그때 뒤에서 보내던 프로세스가 답을 받았으면 그 답이 보고의 결과다.
+func TestLearn_기다림이_끝날_때_뒤에서_적용된_보고는_그_결과를_답한다(t *testing.T) {
+	s := newSending(t)
+	was := learnCallWait
+	learnCallWait = 100 * time.Millisecond
+	t.Cleanup(func() { learnCallWait = was })
+	c := cleanerOf(s)
+	id := c.said("서버의 사실")
+	c.read()
+	s.changing(func(_ cloudapi.WriteIn, out *cloudapi.WriteOut) { out.Changes = nil }) // 사본이 닿기 전이라 줄과 답이 남는다
+	hooked := newSender
+	newSender = func(d Dir) sender {
+		out := hooked(d)
+		out.pause = func(at stop) {
+			if at == stopGaveUp {
+				x := hooked(d)
+				w, err := x.open()
+				must(t, err)
+				defer w.Close()
+				did, err := x.drain(t.Context(), w, s.a.Device, nil)
+				if err != nil || did.Sent != 1 {
+					t.Errorf("%+v %v", did, err)
+				}
+			}
+		}
+		return out
+	}
+	t.Cleanup(func() { newSender = hooked })
+	var res memory.LearnReportResult
+	_, err := s.d.sending(0, func() error { res = c.report(learnedEdit(id, "정리의 글")); return nil })
+	must(t, err)
+	wantOutcomes(t, res, "applied")
+	if len(res.Items[0].LedgerIDs) != 1 {
+		t.Errorf("결과 %+v", res.Items)
+	}
+}
