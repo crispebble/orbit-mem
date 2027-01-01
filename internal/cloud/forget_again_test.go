@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -264,5 +265,26 @@ func TestDisconnect_기다리던_지우기가_있었어도_만들던_쪽이_그�
 	must(t, w.empty())
 	if err := stoppedSince(w.db, asOf); !errors.Is(err, errErased) {
 		t.Errorf("%v", err)
+	}
+}
+
+// 서버는 지웠는데 사본에서 못 뺀 기억이 있다. 그대로 끊으면서 가져오면 완전히 지운 기억이 이 컴퓨터에 되살아난다.
+func TestKeep_서버가_지웠는데_사본에_남은_기억은_가져오지_않는다(t *testing.T) {
+	s := newSending(t)
+	id := s.editedHere()
+	shortStrip(t)
+	undo := s.holdAhead()
+	got, err := s.forget(id)
+	s.leftOf("막힌 채", id, got, err)
+	undo()
+	s.http.Close() // 끊는 동안에도 받지 못한다
+	st, _ := s.kept()
+	if m, err := st.Get(id); !errors.Is(err, memory.ErrNotFound) {
+		t.Errorf("되살아났다: %+v %v", m, err)
+	}
+	all, err := st.Export()
+	must(t, err)
+	if len(all) != 1 || all[0].Title != "남을 사실" {
+		t.Errorf("%+v", all)
 	}
 }

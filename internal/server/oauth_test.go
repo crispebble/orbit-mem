@@ -1055,7 +1055,8 @@ func TestAuthorize_끊었던_컴퓨터는_앞의_연결로_돌아온다(t *testi
 	}
 	other := addUser(t, o.accounts, "민")
 	_, theirs := connect(t, o.accounts, other.ID, "민의 컴퓨터")
-	has(t, o.choosing(with(computerAsks(""), "previous", ended.ID), "하영").Body.String(), `name="name" value="거실 컴퓨터"`)
+	// 이름은 컴퓨터가 정해 보낸다: 앞의 이름을 알고 있고, 사람이 새로 준 이름일 수도 있다
+	has(t, o.choosing(with(computerAsks(""), "previous", ended.ID), "하영").Body.String(), `name="name" value="노트북"`)
 	for what, c := range map[string]struct {
 		was  string
 		same bool
@@ -1075,5 +1076,43 @@ func TestAuthorize_끊었던_컴퓨터는_앞의_연결로_돌아온다(t *testi
 	app := with(claudeAsks(), "previous", ended.ID)
 	if out := o.exchange(codeForm(app, o.agreed(app, "하영", AccessRead))); out.Refresh == "" || connection(t, o.accounts, u, ended) != "끊음" {
 		t.Errorf("%+v", out)
+	}
+}
+
+// 옛 사본으로 되살린 서버는 그 뒤에 이은 기기를 모른다. 허락만 하고 만 것은 기기로 남지 않는다.
+func TestAuthorize_모르는_앞_연결은_코드를_쓸_때_기기가_된다(t *testing.T) {
+	o := newOAuth(t)
+	u := userWith(t, o.accounts, "하영", goodPassword)
+	const was = "d-0123456789ab"
+	ask := with(computerAsks(""), "previous", was)
+	code, other := o.agreed(ask, "하영", AccessWrite), o.agreed(ask, "하영", AccessWrite)
+	if n := count(t, o.accounts, `SELECT COUNT(*) FROM devices`); n != 0 {
+		t.Errorf("쓰지 않은 허락이 기기 %d개로 남았다", n)
+	}
+	if out := o.exchange(codeForm(ask, code)); out.Device != was || out.Access != "write" {
+		t.Errorf("%+v", out)
+	}
+	if n := count(t, o.accounts, `SELECT COUNT(*) FROM audit WHERE what='device.added' AND user_id=?`, u.ID); n != 1 {
+		t.Errorf("더한 기록 %d", n)
+	}
+	if n := count(t, o.accounts, `SELECT COUNT(*) FROM audit WHERE what='device.renewed'`); n != 0 {
+		t.Errorf("새 기기를 다시 이었다고 적었다: %d", n)
+	}
+	// 그사이 이어진 기기를 먼저 받아 둔 다른 허락이 밀어내지 못한다
+	if st, _, w := o.send(pathToken, codeForm(ask, other)); st == 200 {
+		t.Errorf("%s", w.Body)
+	}
+	if got := connection(t, o.accounts, u, Device{ID: was}); got != "write" {
+		t.Errorf("이어진 연결이 %s", got)
+	}
+	// 연결 코드로 먼저 이어진 것도 같다
+	const coded = "d-0123456789ac"
+	ask = with(computerAsks(""), "previous", coded)
+	other = o.agreed(ask, "하영", AccessRead)
+	if _, d, err := o.accounts.ConnectAgain(newCode(t, o.accounts, u.ID), "노트북", coded); err != nil || d.ID != coded {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if st, _, w := o.send(pathToken, codeForm(ask, other)); st == 200 || connection(t, o.accounts, u, Device{ID: coded}) != "write" {
+		t.Errorf("%s", w.Body)
 	}
 }

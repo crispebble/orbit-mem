@@ -942,12 +942,22 @@ func (a *Accounts) ConnectAgain(code, name, was string) (token string, d Device,
 		if err != nil {
 			return err
 		}
-		if before, err := a.follow(tx, user, was, name); err != nil {
+		before, err := follow(tx, user, was)
+		if err != nil {
 			return err
-		} else if before != "" {
+		}
+		if there, err := isDevice(tx, before); err != nil {
+			return err
+		} else if there {
 			got, err := a.connectComputer(tx, user, Grant{Name: name, Access: d.Access, Connection: before})
 			token, d = got.Access, got.Device
 			return err
+		}
+		if before != "" {
+			d.ID = before
+			if err := dropCodesOf(tx, before); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, kind, access) VALUES(?,?,?,?,?,?,?,?)`,
 			d.ID, user, name, hashOf(token), now, now, d.Kind, d.Access); err != nil {

@@ -46,9 +46,7 @@ type Dir string
 func In(home string) Dir { return Dir(filepath.Join(home, "cloud")) }
 
 func (d Dir) account() string { return filepath.Join(string(d), "account.json") }
-
-func (d Dir) beforePath() string { return filepath.Join(string(d), "before.json") }
-func (d Dir) state() string      { return filepath.Join(string(d), "state.json") }
+func (d Dir) state() string   { return filepath.Join(string(d), "state.json") }
 func (d Dir) lockFile() string {
 	return filepath.Join(string(d), "sync.lock")
 }
@@ -70,26 +68,6 @@ type Account struct {
 
 // Client talks to the account's server.
 func (a Account) Client() Client { return Client{URL: a.URL, Token: a.Token} }
-
-// Before is the connection this device had before it disconnected. Connected again, it goes on with the same device id where the
-// server lets it: the memories of its folders go by that id. Token is there only when the server could not be told of the end:
-// it is ended with it before the next connection.
-type Before struct {
-	URL    string `json:"url"`
-	Device string `json:"device"`
-	Token  string `json:"token,omitempty"`
-}
-
-// KeepBefore writes b down for the next connection.
-func (d Dir) KeepBefore(b Before) error { return d.writeJSON(d.beforePath(), b) }
-
-// Before is what KeepBefore wrote, empty when there is none or it cannot be read: the next connection is then a new device.
-func (d Dir) Before() (b Before) {
-	if raw, err := os.ReadFile(d.beforePath()); err != nil || json.Unmarshal(raw, &b) != nil {
-		return Before{}
-	}
-	return b
-}
 
 // Account reads the connection; ok is false when the device is not connected.
 func (d Dir) Account() (a Account, ok bool, err error) {
@@ -209,7 +187,7 @@ func (d Dir) Connect(a Account) error {
 	return d.leaving(false, nil, func() error {
 		err := d.writeJSON(d.account(), a)
 		if err == nil {
-			_ = os.Remove(d.beforePath())
+			d.forgetBefore(a.URL)
 		}
 		return err
 	})

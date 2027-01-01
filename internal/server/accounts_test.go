@@ -266,6 +266,9 @@ func TestConnectAgain_끊긴_제_연결만_이어_쓴다(t *testing.T) {
 	if _, d := again("d-0123456789ab"); d.ID != "d-0123456789ab" {
 		t.Errorf("모르는 연결: %+v", d)
 	}
+	if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE device_id='d-0123456789ab' AND what='device.added'`); n != 1 {
+		t.Errorf("더한 기록 %d", n)
+	}
 	for what, was := range map[string]string{"이어진 것": live.ID, "남의 것": theirs.ID, "앱의 것": app.ID, "꼴이 틀린 것": "d-../x", "없음": ""} {
 		if _, d := again(was); d.ID == was || d.ID == "" {
 			t.Errorf("%s을 이었다: %+v", what, d)

@@ -110,16 +110,16 @@ func cmdLogin(a *app, args []string) error {
 		}
 		suggested = was.Name
 	}
-	if suggested == "" {
-		if suggested, _ = os.Hostname(); suggested == "" {
-			suggested = "orbit-mem"
+	var before cloud.Before
+	if !again {
+		if before, err = d.EndBefore(ask, address); ctx.Err() != nil {
+			return i18n.Errorf("cli.cloud.login.stopped")
+		} else if err != nil {
+			return err
 		}
 	}
-	previous := ""
-	if !again {
-		previous = endBefore(ask, d)
-	}
-	login, err := server.Listen(was.Device, previous, suggested)
+	suggested = deviceName(suggested, before)
+	login, err := server.Listen(was.Device, before.Device, suggested)
 	if err != nil {
 		return err
 	}

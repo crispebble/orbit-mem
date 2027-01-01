@@ -231,18 +231,18 @@ func cmdConnect(a *app, args []string) error {
 			return errUsage
 		}
 	}
-	if *name == "" {
-		if *name, _ = os.Hostname(); *name == "" {
-			*name = "orbit-mem"
-		}
-	}
 	ctx, cancel := signalContext()
 	defer cancel()
 	ask, end := context.WithTimeout(ctx, cloudAskWait)
 	defer end()
+	before, err := d.EndBefore(ask, url) // 코드를 쓰기 전이다
 	var access string
-	c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
-	out, err := c.Connect(ask, *code, *name, endBefore(ask, d))
+	var out cloudapi.ConnectOut
+	if err == nil {
+		*name = deviceName(*name, before)
+		c := cloud.Client{URL: url, Answered: func(got string) { access = got }}
+		out, err = c.Connect(ask, *code, *name, before.Device)
+	}
 	if errors.Is(err, cloud.ErrMisdirected) { // 아직 연결이 없어 login으로 옮기라고 할 수 없다
 		return i18n.Errorf("cli.cloud.connect.misdirected", url)
 	}
@@ -560,7 +560,7 @@ func cmdDisconnect(a *app, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cloudAskWait)
 	defer cancel()
 	// 끊은 다음이다: 끊지 못한 연결의 토큰은 살려 둔다. 끊었다고 들을 때까지는 토큰도 적어 두어, 다음에 연결하기 전에 끊는다.
-	before := cloud.Before{URL: acc.URL, Device: acc.Device, Token: acc.Token}
+	before := cloud.Before{URL: acc.URL, Device: acc.Device, Name: acc.Name, Token: acc.Token}
 	_ = d.KeepBefore(before)
 	rerr := acc.Client().Revoke(ctx, acc.Device)
 	if rerr == nil || errors.Is(rerr, cloud.ErrUnauthorized) {
@@ -577,16 +577,10 @@ func cmdDisconnect(a *app, args []string) error {
 	return nil
 }
 
-// endBefore is the device this computer was before it disconnected, "" when it was none. What the server was not told of then, it
-// is told now: a connection that has not ended is not gone on with.
-func endBefore(ctx context.Context, d cloud.Dir) string {
-	before := d.Before()
-	if before.Token != "" {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		_ = (cloud.Client{URL: before.URL, Token: before.Token}).Revoke(ctx, before.Device)
-	}
-	return before.Device
+// deviceName is the name of a new connection: given, or else the one this computer had at that server, or else its own.
+func deviceName(given string, before cloud.Before) string {
+	host, _ := os.Hostname()
+	return cmp.Or(given, before.Name, host, "orbit-mem")
 }
 
 // unsentKept adds to err, a refusal to change the connection, how the writes not on the server can be kept or thrown away.

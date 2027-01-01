@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -111,34 +112,34 @@ func renewable(q rowQuerier, user, connection string) (Device, error) {
 var deviceIDForm = regexp.MustCompile(`^d-[0-9a-f]{12}$`)
 
 // follow is the connection that a computer of user goes on with that was the connection was before it disconnected, "" when it
-// gets a new one: was has not ended, or is of another account or an app. One that nobody has here becomes an ended connection
-// of user first: this server came back from a copy made before it.
+// gets a new one: was has not ended, or is of another account or an app. One that nobody has here is good too: this server came
+// back from a copy made before it. There is no device of it yet then.
 //
 // 끝나지 않은 것을 이으면, 이름을 아는 것만으로 다른 컴퓨터를 밀어낼 수 있다.
-func (a *Accounts) follow(tx *sql.Tx, user, was, name string) (string, error) {
+func follow(q rowQuerier, user, was string) (string, error) {
 	if !deviceIDForm.MatchString(was) {
 		return "", nil
 	}
 	var owner string
 	var kind Kind
 	var ended int64
-	err := tx.QueryRow(`SELECT user_id, kind, revoked_at FROM devices WHERE id=?`, was).Scan(&owner, &kind, &ended)
+	err := q.QueryRow(`SELECT user_id, kind, revoked_at FROM devices WHERE id=?`, was).Scan(&owner, &kind, &ended)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		never, err := randomToken("")
-		if err != nil {
-			return "", err
-		}
-		now := a.Now().UnixMilli()
-		_, err = tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, revoked_at, kind, access) VALUES(?,?,?,?,?,?,?,?,?)`,
-			was, user, name, hashOf(never), now, now, now, KindDevice, AccessRead)
-		return was, err
+		return was, nil
 	case err != nil:
 		return "", err
 	case owner != user || kind != KindDevice || ended == 0:
 		return "", nil
 	}
 	return was, nil
+}
+
+// isDevice says whether there is a connection of this id, whoever has it.
+func isDevice(q rowQuerier, id string) (bool, error) {
+	var n int
+	err := q.QueryRow(`SELECT COUNT(*) FROM devices WHERE id=?`, id).Scan(&n)
+	return n > 0, err
 }
 
 // Allow writes down g for the person whose consent session token (StartConsent) is of request, and gives the code the app
@@ -168,7 +169,7 @@ func (a *Accounts) Allow(token, request string, g Grant) (code string, err error
 				return err
 			}
 		} else if kindOf(g.Client) == KindDevice {
-			if g.Connection, err = a.follow(tx, u.ID, g.Previous, g.Name); err != nil {
+			if g.Connection, err = follow(tx, u.ID, g.Previous); err != nil {
 				return err
 			}
 		}
@@ -255,7 +256,7 @@ func (a *Accounts) endReused(tx *sql.Tx, user, device string) error {
 }
 
 // connectComputer gives the computer of user its token: that of a new device, or a new one for g.Connection, which is live
-// again when it had ended.
+// again when it had ended and is made when it is not there (follow).
 func (a *Accounts) connectComputer(tx *sql.Tx, user string, g Grant) (Tokens, error) {
 	token, err := randomToken(tokenPrefix)
 	if err != nil {
@@ -268,6 +269,12 @@ func (a *Accounts) connectComputer(tx *sql.Tx, user string, g Grant) (Tokens, er
 	// 앞의 토큰을 가졌던 사람이 만든 코드와, 앞의 허락 코드가 이 연결을 끊을 길을 함께 끝낸다
 	if err := dropCodesOf(tx, g.Connection); err != nil {
 		return Tokens{}, err
+	}
+	if there, err := isDevice(tx, g.Connection); err != nil {
+		return Tokens{}, err
+	} else if !there {
+		d, err := a.addConnection(tx, user, hashOf(token), g)
+		return Tokens{Access: token, User: user, Device: d}, err
 	}
 	if _, err := tx.Exec(`UPDATE auth_codes SET device_id='' WHERE device_id=? AND used_at<>0`, g.Connection); err != nil {
 		return Tokens{}, err
@@ -300,9 +307,10 @@ func (a *Accounts) connectApp(tx *sql.Tx, user string, g Grant) (Tokens, error) 
 	return a.newPair(tx, user, d)
 }
 
+// addConnection makes the connection of g, with the id g.Connection when that is not empty.
 func (a *Accounts) addConnection(tx *sql.Tx, user, tokenHash string, g Grant) (Device, error) {
 	now := a.Now().UnixMilli()
-	d := Device{ID: memory.NewID("d-"), Name: g.Name, Kind: kindOf(g.Client), Access: g.Access, CreatedAt: now, UsedAt: now}
+	d := Device{ID: cmp.Or(g.Connection, memory.NewID("d-")), Name: g.Name, Kind: kindOf(g.Client), Access: g.Access, CreatedAt: now, UsedAt: now}
 	if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, kind, access, client) VALUES(?,?,?,?,?,?,?,?,?)`,
 		d.ID, user, d.Name, tokenHash, now, now, d.Kind, d.Access, g.Client); err != nil {
 		return Device{}, err

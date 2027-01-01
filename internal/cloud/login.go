@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -495,7 +494,7 @@ func (d Dir) logIn(asked string, check func(Account) error, redeem func() (Accou
 	}
 	if err == nil {
 		err = d.writeJSON(d.account(), keep)
-		_ = os.Remove(d.beforePath())
+		d.forgetBefore(keep.URL)
 	}
 	if err != nil {
 		return got, i18n.Errorf("cloud.err.unreachable_why", ErrNotKept, err)
