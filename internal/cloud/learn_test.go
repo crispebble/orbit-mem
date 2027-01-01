@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -735,7 +736,20 @@ func TestLearn_보고_뒤에_한_고침이_먼저_나가도_남의_나중_글을
 			other.a, _, err = other.d.Account()
 			must(t, err)
 			must(t, other.sync())
-			tick := func(x *sending) { time.Sleep(30 * time.Millisecond); x.now = time.Now() } // 서버의 시계는 실제의 시계다
+			// 차례는 실제로 흐른 시간이 아니라 서버와 컴퓨터들이 함께 보는 시계로 정한다. 보낸 때와 받은 때가 같아, 서버가 셈하는
+			// 쓴 때가 곧 쓴 때다.
+			var clock atomic.Int64
+			clock.Store(time.Now().UnixMilli())
+			now := func() time.Time { return time.UnixMilli(clock.Load()) }
+			s.accounts.Now = now
+			hooked := newSender
+			t.Cleanup(func() { newSender = hooked })
+			newSender = func(d Dir) sender {
+				out := hooked(d)
+				out.now = now
+				return out
+			}
+			tick := func(x *sending) { clock.Add(1000); x.now = now() }
 			tick(s)
 			c.read()
 			tick(s)
