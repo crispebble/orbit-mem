@@ -122,7 +122,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.log.Printf("%s %d %s %dms", path, sw.status, sw.device, time.Since(begin).Milliseconds())
 	}()
 	sw.Header().Set("Cache-Control", "no-store")
-	r.Body = http.MaxBytesReader(sw, r.Body, cloudapi.MaxBody)
+	r.Body = incoming{http.MaxBytesReader(sw, r.Body, cloudapi.MaxBody)}
 	s.mux.ServeHTTP(sw, r)
 }
 
@@ -185,11 +185,28 @@ func readOptional(w http.ResponseWriter, r *http.Request, v any) bool {
 	return decoded(w, err)
 }
 
+// incoming is the body of a request, whose errors are brokenOff when it did not come whole: the time was up, or the connection ended.
+// 해독기의 오류만으로는 잘린 본문과 다 왔지만 꼴이 틀린 본문을 가르지 못한다.
+type incoming struct{ io.ReadCloser }
+
+type brokenOff struct{ error }
+
+func (b incoming) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if _, big := errors.AsType[*http.MaxBytesError](err); err != nil && err != io.EOF && !big {
+		err = brokenOff{err}
+	}
+	return n, err
+}
+
 func decoded(w http.ResponseWriter, err error) bool {
 	var big *http.MaxBytesError
+	_, cut := errors.AsType[brokenOff](err)
 	switch {
 	case errors.As(err, &big):
 		writeError(w, http.StatusRequestEntityTooLarge, cloudapi.CodeTooLarge, "")
+	case cut: // 틀린 요청이라고 답하면 컴퓨터가 그 쓰기를 버린다
+		writeError(w, http.StatusRequestTimeout, cloudapi.CodeNotReady, i18n.T("server.err.body_cut"))
 	case err != nil:
 		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
 	}

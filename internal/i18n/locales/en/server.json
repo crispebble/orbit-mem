@@ -55,6 +55,7 @@
   "server.err.bad_password_code": "The password link is wrong, used or expired. Get a new one",
   "server.err.bad_signup": "The signup is open, request (an admin approves) or closed",
   "server.err.bad_user_name": "The name of an account is one line of at most 64 characters, all of them visible, with single spaces and no full-width letters or digits",
+  "server.err.body_cut": "The request did not arrive whole: the connection is slow or was cut. Try again in a moment",
   "server.err.busy": "Too many logins at the moment. Try again shortly",
   "server.err.disabled": "The account %s is disabled. Enable it with user enable, then make a code",
   "server.err.disk_low": "The disk of the server has too little room left, so this could not be saved. Tell the server admin. Finding and reading still work",
