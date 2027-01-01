@@ -48,7 +48,7 @@ func move(t *testing.T, own *memory.Store, c Cloud, ids ...string) {
 			}
 		}
 	}
-	if out, err := own.MoveOut(ids); err != nil || len(out) != len(ids) {
+	if out, _, err := own.MoveOut(ids, 1<<62); err != nil || len(out) != len(ids) {
 		t.Fatal(out, err)
 	}
 }
@@ -501,7 +501,7 @@ func TestSessionBundles_연결이_없으면_없어진_기억은_전처럼_뺀다
 	a := pinned(t, own, memory.SaveInput{Title: "답은 존댓말로 한다"})
 	b := pinned(t, own, memory.SaveInput{Title: "보고는 한글로 쓴다"})
 	SessionBundle(own, config.Default(), folder(here), "claude", "s1")
-	if _, err := own.MoveOut([]string{b.ID}); err != nil {
+	if _, _, err := own.MoveOut([]string{b.ID}, 1<<62); err != nil {
 		t.Fatal(err)
 	}
 	if got := SessionBundle(own, config.Default(), folder(here), "claude", "s1"); !slices.Equal(got.MemoryIDs, []string{a.ID}) {

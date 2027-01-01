@@ -465,7 +465,7 @@ func TestLate_옮긴_기억의_되돌리기는_하나든_세션이든_거절하�
 			alreadyDone(t, s, sessionOp, "", editIn("s-1", UpdateInput{ID: oldID, Body: textOf("s-1의 고침")}))
 			w := goOffline(t, s, c, 1)
 			undo := w.pcs[0].writes(h11, "", []string{oldID}, undoes)
-			if _, err := s.MoveOut([]string{oldID}); err != nil {
+			if _, _, err := s.MoveOut([]string{oldID}, 1<<62); err != nil {
 				t.Fatal(err)
 			}
 			before := dumpOf(t, s, lateTables...)

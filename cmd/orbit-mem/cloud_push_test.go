@@ -496,3 +496,136 @@ func TestCloudPush_폴더_기억은_이_기기의_이름으로_갔다가_돌아�
 		t.Errorf("%+v", m)
 	}
 }
+
+// 옮기기는 글을 읽어 보내고, 서버의 것을 본 다음에 이 기기에서 뺀다. 그사이 다른 프로세스가 바꾼 기억을 빼면 바뀐 것은 서버에도 여기에도 없다.
+func TestCloudPush_옮기는_사이에_바뀐_기억은_바뀐_채로_이_기기에_남는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	id := map[string]string{}
+	for _, name := range []string{"본문", "태그", "연결", "그대로"} {
+		id[name] = mustSave(t, tl, fact(name+" 이야기", "user")).Memory.ID
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	serve, changed := c.http.Config.Handler, false
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve.ServeHTTP(w, r)
+		if r.URL.Path != cloudapi.PathImport || changed {
+			return
+		}
+		changed = true
+		person := memory.Who{Actor: memory.ActorUser}
+		if _, err := local.Update(memory.UpdateInput{ID: id["본문"], Body: new("그사이 고친 글"), Who: person}); err != nil {
+			t.Error(err)
+		}
+		if _, err := local.Update(memory.UpdateInput{ID: id["태그"], Tags: &[]string{"그사이"}, Who: person}); err != nil {
+			t.Error(err)
+		}
+		if _, _, err := local.Link(memory.LinkInput{From: id["연결"], To: id["본문"], Kind: memory.LinkRelated, Origin: memory.LinkOriginUser, Who: person}); err != nil {
+			t.Error(err)
+		}
+	})
+	kept := func(when string) {
+		t.Helper()
+		if m, err := local.Get(id["본문"]); err != nil || m.Body != "그사이 고친 글" {
+			t.Errorf("%s: 고친 글이 없다: %q %v", when, m.Body, err)
+		}
+		if m, err := local.Get(id["태그"]); err != nil || !slices.Equal(m.Tags, []string{"그사이"}) {
+			t.Errorf("%s: 고친 태그가 없다: %q %v", when, m.Tags, err)
+		}
+	}
+	got := pushed(t)
+	if !changed || !slices.Equal(got.Moved, []string{id["그대로"]}) || len(got.Stayed) != 3 {
+		t.Errorf("%+v", got)
+	}
+	for _, name := range []string{"본문", "태그", "연결"} {
+		if got.Stayed[id[name]] != cloud.PushChanged {
+			t.Errorf("%s: 까닭 %q", name, got.Stayed[id[name]])
+		}
+	}
+	kept("옮긴 뒤")
+	// 다시 옮겨도 서버의 옛 글을 보고 빼지 않는다
+	if got := pushed(t); got.Stayed[id["본문"]] != cloud.PushDiffers || got.Stayed[id["태그"]] != cloud.PushDiffers {
+		t.Errorf("다시: %+v", got)
+	}
+	kept("다시 옮긴 뒤")
+}
+
+// 한쪽만 옮겨진 연결은 이을 곳이 없어 없어진다: 말없이 없애지 않는다.
+func TestCloudPush_한쪽만_옮겨_없어진_연결을_말한다(t *testing.T) {
+	connectedHome(t)
+	tl, local := ai(t)
+	goes, also := mustSave(t, tl, fact("옮길 사실", "user")).Memory.ID, mustSave(t, tl, fact("함께 옮길 사실", "user")).Memory.ID
+	stays := mustSave(t, tl, fact("남을 사실", "user")).Memory.ID
+	person := memory.Who{Actor: memory.ActorUser}
+	for _, to := range []string{also, stays} {
+		if _, _, err := local.Link(memory.LinkInput{From: goes, To: to, Kind: memory.LinkRelated, Origin: memory.LinkOriginUser, Who: person}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := local.DB().Exec(`UPDATE memories SET body='ghp_abcdefghijklmnopqrstuvwxyz0123456789' WHERE id=?`, stays); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	out := runOK(t, "", "cloud", "push", "--yes")
+	if !strings.Contains(out, "Links made: 1") || !strings.Contains(out, "1 links are gone") {
+		t.Errorf("%s", out)
+	}
+}
+
+// 적용 대상에도 비밀값이 들 수 있다: 저장이 막는 것을 옮기기도 막는다.
+func TestCloudPush_적용_대상의_비밀값도_보내지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	_, local := ai(t)
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	m := memory.Memory{ID: "m-aaaaaaaaaaaa", Kind: memory.KindFact, Scope: "product:" + secret, State: memory.StateCurrent, Title: "사실", Body: "글",
+		Sources: []memory.Source{{Kind: memory.SourceWork}}}
+	if got, err := local.ImportWith(m, "시험", false); err != nil || got.Status != memory.ImportDone {
+		t.Fatal(got, err)
+	}
+	runOK(t, "", "cloud", "add", "--all")
+	if got := pushed(t); got.Stayed[m.ID] != cloud.PushSecret {
+		t.Errorf("%+v", got)
+	}
+	out := runOK(t, "", "cloud", "push", "--dry-run")
+	if strings.Contains(out, secret) || !strings.Contains(out, "(applies to)") {
+		t.Errorf("%s", out)
+	}
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer there.Close()
+	if there.Exists(m.ID) {
+		t.Error("서버로 갔다")
+	}
+}
+
+// 앞에 선 웹 서버가 큰 요청을 막으면 그렇게 말한다.
+func TestCloudPush_앞단이_크기로_막으면_주소가_틀렸다고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, _ := ai(t)
+	mustSave(t, tl, fact("사실", "user"))
+	runOK(t, "", "cloud", "add", "--personal")
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathImport {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = io.WriteString(w, "<html>413</html>")
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	_, errs, code := run(t, "", "cloud", "push", "--yes")
+	if code == 0 || strings.Contains(errs, cloud.ErrNotServer.Error()) || !strings.Contains(errs, cloud.ErrFrontLimit.Error()) {
+		t.Errorf("종료 %d: %s", code, errs)
+	}
+}
+
+func TestStayedWhy_모든_까닭을_말로_한다(t *testing.T) {
+	for _, code := range []string{cloud.PushSecret, cloud.PushDiffers, cloud.PushMissing, cloud.PushWaits, cloud.PushChanged,
+		memory.ImportDuplicate, memory.ImportForgotten, memory.ImportInvalid, cloudapi.ImportRefused} {
+		if stayedWhy(code) == code {
+			t.Errorf("%s: 글이 없다", code)
+		}
+	}
+}

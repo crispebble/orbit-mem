@@ -72,7 +72,7 @@ func TestPushBehind_무엇을_다루는지_모르는_줄이_있으면_가르지_
 			if got, err := s.d.PushBehind(list); !errors.Is(err, ErrPushBehind) {
 				t.Errorf("%v %v", got, err)
 			}
-			if out, err := s.d.Push(t.Context(), nil, list); !errors.Is(err, ErrPushBehind) || len(out.Moved) != 0 {
+			if out, err := s.d.Push(t.Context(), nil, list, 0); !errors.Is(err, ErrPushBehind) || len(out.Moved) != 0 {
 				t.Errorf("옮겼다: %+v %v", out, err)
 			}
 		})

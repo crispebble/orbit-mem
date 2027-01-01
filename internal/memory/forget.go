@@ -229,31 +229,47 @@ func dropMemoriesTx(tx *sql.Tx, ids []string) error {
 // leaves no note that they are gone (they may come back by an import) and keeps the ledger lines as they are. The caller
 // has kept a copy of the DB: the versions of before the move are nowhere else. An id that is not here is left out of the
 // result. A memory that stays and was superseded by one that goes is told so (clearSuccessorTx).
-func (s *Store) MoveOut(ids []string) ([]string, error) {
+//
+// read is where the ledger stood before the caller read what the other store has (LedgerHead). A memory that any line after it is
+// about stays and is in changed: the other store does not have that change.
+func (s *Store) MoveOut(ids []string, read int64) (moved, changed []string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
-	var here []string
+	lines, err := ledgerLinesTx(tx, `rowid > ?`, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	touched := map[string]bool{}
+	for _, e := range lines {
+		for _, id := range slices.Concat(lineMemories(e), e.Targets) {
+			touched[id] = true
+		}
+	}
 	for _, id := range uniq(ids) {
 		if _, err := getTx(tx, id); errors.Is(err, ErrNotFound) {
 			continue
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		here = append(here, id)
+		if touched[id] {
+			changed = append(changed, id)
+		} else {
+			moved = append(moved, id)
+		}
 	}
-	if len(here) == 0 {
-		return nil, nil
+	if len(moved) == 0 {
+		return nil, changed, nil
 	}
-	if _, err := clearSuccessorTx(tx, here); err != nil {
-		return nil, err
+	if _, err := clearSuccessorTx(tx, moved); err != nil {
+		return nil, nil, err
 	}
-	if err := dropMemoriesTx(tx, here); err != nil {
-		return nil, err
+	if err := dropMemoriesTx(tx, moved); err != nil {
+		return nil, nil, err
 	}
-	return here, tx.Commit()
+	return moved, changed, tx.Commit()
 }
 
 // ForgetSet is ids with the memories that Forget would delete with them, as their text is the same: what a person is shown

@@ -37,12 +37,13 @@ var ErrPushFull = i18n.Err("cloud.err.push_full")
 // maxImportBytes is about how large the memories of one request are, well under cloudapi.MaxBody.
 const maxImportBytes = 512 << 10
 
-// PushSecret, PushDiffers, PushMissing and PushWaits are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
+// PushSecret and the others are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
 const (
 	PushSecret  = "secret"  // 비밀값이나 막힌 글이 들었다: 보내지 않았다
 	PushDiffers = "differs" // 같은 id의 다른 글이 이미 클라우드에 있다
 	PushMissing = "missing" // 보냈는데 받은 사본에 없다
 	PushWaits   = "waits"   // 아직 보내지 못한 쓰기와 겹친다(PushBehind): 보내지 않았다
+	PushChanged = "changed" // 옮기는 사이에 이 기기에서 바뀌었다: 클라우드에는 바뀌기 전의 것이 있다
 )
 
 // Pushed is what a push did.
@@ -51,19 +52,24 @@ type Pushed struct {
 	Stayed   map[string]string `json:"stayed,omitempty"`   // 이 기기에 남은 것과 까닭
 	Unpinned []string          `json:"unpinned,omitempty"` // 상시 핵심에 자리가 없던 것
 	Linked   int               `json:"linked"`
+	Unlinked int               `json:"unlinked,omitempty"` // 한쪽만 옮겨져 없어진 연결
 }
 
-// ToPush are the memories of s the choice takes, whole. Those put away stay on the device.
-func (c Choice) ToPush(s *memory.Store) ([]memory.Memory, error) {
-	list, err := s.Export(memory.StateCurrent, memory.StateSuperseded)
-	return slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) }), err
+// ToPush are the memories of s the choice takes, whole. Those put away stay on the device. read is where the ledger of s stood
+// before they were read, for Push.
+func (c Choice) ToPush(s *memory.Store) (list []memory.Memory, read int64, err error) {
+	if read, err = s.LedgerHead(); err != nil { // 기억보다 먼저 읽는다: 그사이 바뀐 것은 바뀐 것으로 본다
+		return nil, 0, err
+	}
+	list, err = s.Export(memory.StateCurrent, memory.StateSuperseded)
+	return slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) }), read, err
 }
 
 // Push sends list to the space, takes the space's memories, and only then deletes from s those whose words came back
-// the same. A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
+// the same and that were not changed here since they were read (ToPush gives list and read). A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
 // room for list, nothing is sent: ErrNoRoom. Those that a write which waits deals with stay (PushBehind). ErrPushCut
 // and ErrPushFull are pushes that stopped with part of it sent.
-func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (Pushed, error) {
+func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, read int64) (Pushed, error) {
 	out := Pushed{Moved: []string{}, Stayed: map[string]string{}}
 	a, ok, err := d.Account()
 	if err != nil || !ok {
@@ -170,17 +176,40 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 			out.Stayed[m.ID] = PushMissing
 		case err != nil:
 			return out, err
-		case there.Title != m.Title || there.Body != m.Body:
+		case there.Title != m.Title || there.Body != m.Body,
+			m.UpdatedAt > there.UpdatedAt: // 앞서 옮기다 남은 것이고(PushChanged) 그 뒤로 이 기기에서만 바뀌었다: 들인 기억은 보낸 때를 지닌다
 			out.Stayed[m.ID] = PushDiffers
 		default:
 			out.Moved = append(out.Moved, m.ID)
 		}
 	}
-	if out.Moved, err = s.MoveOut(out.Moved); err != nil {
+	moved, changed, err := s.MoveOut(out.Moved, read)
+	if err != nil {
 		return out, err
 	}
+	out.Moved = append([]string{}, moved...)
+	for _, id := range changed {
+		out.Stayed[id] = PushChanged
+	}
+	out.Unlinked = cutLinks(list, out.Moved)
 	_ = d.keepStayed(all, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
 	return out, nil
+}
+
+// cutLinks is how many links of list have one end among moved and the other not: what MoveOut deletes and the server does not make.
+func cutLinks(list []memory.Memory, moved []string) int {
+	went, cut := map[string]bool{}, map[string]bool{}
+	for _, id := range moved {
+		went[id] = true
+	}
+	for _, m := range list {
+		for _, l := range m.Links {
+			if went[m.ID] != went[l.MemoryID] {
+				cut[l.ID] = true
+			}
+		}
+	}
+	return len(cut)
 }
 
 // fits refuses, before anything is sent, a push that the account has no room for. The replica is brought up to date
@@ -247,7 +276,7 @@ func sizeText(bytes int64) string {
 // however often it is run. m has its sources, as Store.Get and Store.Export give it.
 func Clean(m memory.Memory) bool {
 	texts := append([]string{m.Title, m.Body, m.Topic}, m.Tags...)
-	if memory.ScreenEntry(append(texts, m.Aliases...), m.Sources) != nil {
+	if memory.ScreenEntry(append(texts, m.Aliases...), m.Sources) != nil || memory.ScreenScope(m.Scope, m.Project) != nil {
 		return false
 	}
 	return !slices.ContainsFunc(m.Sources, func(src memory.Source) bool {
@@ -255,7 +284,7 @@ func Clean(m memory.Memory) bool {
 	})
 }
 
-// The parts of a memory Unclean names. A topic and the sources cannot be edited.
+// The parts of a memory Unclean names. A topic, the sources and where it applies cannot be edited.
 const (
 	PartTitle   = "title"
 	PartBody    = "body"
@@ -263,6 +292,7 @@ const (
 	PartTags    = "tags"
 	PartAliases = "aliases"
 	PartSources = "sources"
+	PartScope   = "scope"
 )
 
 // Unclean are the parts of m, which is not Clean, that hold what keeps it on the device. It is empty when no part does by itself.
@@ -271,7 +301,8 @@ func Unclean(m memory.Memory) (parts []string) {
 		name string
 		only memory.Memory
 	}{{PartTitle, memory.Memory{Title: m.Title}}, {PartBody, memory.Memory{Body: m.Body}}, {PartTopic, memory.Memory{Topic: m.Topic}},
-		{PartTags, memory.Memory{Tags: m.Tags}}, {PartAliases, memory.Memory{Aliases: m.Aliases}}, {PartSources, memory.Memory{Sources: m.Sources}}} {
+		{PartTags, memory.Memory{Tags: m.Tags}}, {PartAliases, memory.Memory{Aliases: m.Aliases}}, {PartSources, memory.Memory{Sources: m.Sources}},
+		{PartScope, memory.Memory{Scope: m.Scope, Project: m.Project}}} {
 		if !Clean(p.only) {
 			parts = append(parts, p.name)
 		}
@@ -284,7 +315,7 @@ func (c Client) importIn(ctx context.Context, in cloudapi.ImportIn) (out cloudap
 		err = func() error {
 			ctx, cancel := context.WithTimeout(ctx, pushWait)
 			defer cancel()
-			return c.do(ctx, http.MethodPost, cloudapi.PathImport, in, &out)
+			return ofRequest(c.do(ctx, http.MethodPost, cloudapi.PathImport, in, &out))
 		}()
 		if !errors.Is(err, ErrTooMany) || try == 5 {
 			return out, err

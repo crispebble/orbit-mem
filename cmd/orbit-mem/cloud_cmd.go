@@ -346,7 +346,7 @@ func (a *app) pick(ctx context.Context, d cloud.Dir, keys *typed) error {
 	}
 	defer s.Close()
 	count := func(c cloud.Choice) (string, error) {
-		list, err := c.ToPush(s)
+		list, _, err := c.ToPush(s)
 		return grouped(len(list)), err
 	}
 	all, err := count(cloud.Choice{All: true})
@@ -852,7 +852,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 		return err
 	}
 	defer s.Close()
-	list, err := choice.ToPush(s)
+	list, read, err := choice.ToPush(s)
 	if err != nil {
 		return err
 	}
@@ -905,7 +905,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	fmt.Fprintln(told, i18n.T("cli.cloud.push.copied", copied))
 	ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 	defer cancel()
-	got, err := d.Push(ctx, s, list)
+	got, err := d.Push(ctx, s, list, read)
 	if errors.Is(err, mcpserver.ErrReadOnly) || errors.Is(err, cloud.ErrPushCut) || errors.Is(err, cloud.ErrPushFull) || errors.Is(err, cloud.ErrNoRoom) { // 곧바로 다시 실행해도 되지 않는다
 		return err
 	}
@@ -920,6 +920,9 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 		if why := got.Stayed[m.ID]; why != "" {
 			fmt.Fprintln(a.stdout, stayedLine(m, why))
 		}
+	}
+	if got.Unlinked > 0 {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.unlinked", got.Unlinked, copied))
 	}
 	if len(got.Unpinned) > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
@@ -954,6 +957,8 @@ func partName(part string) string {
 		return i18n.T("cli.cloud.push.part.tags")
 	case cloud.PartAliases:
 		return i18n.T("cli.cloud.push.part.aliases")
+	case cloud.PartScope:
+		return i18n.T("cli.cloud.push.part.scope")
 	}
 	return i18n.T("cli.cloud.push.part.sources")
 }
@@ -970,6 +975,12 @@ func stayedWhy(code string) string {
 		return i18n.T("cli.cloud.push.why.forgotten")
 	case cloud.PushWaits:
 		return i18n.T("cli.cloud.push.why.waits")
+	case cloud.PushChanged:
+		return i18n.T("cli.cloud.push.why.changed")
+	case cloud.PushMissing:
+		return i18n.T("cli.cloud.push.why.missing")
+	case memory.ImportInvalid:
+		return i18n.T("cli.cloud.push.why.invalid")
 	}
 	return code
 }
