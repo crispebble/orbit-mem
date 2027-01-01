@@ -97,6 +97,8 @@
   "cli.cloud.status.never": "아직 기억을 받지 못했습니다",
   "cli.cloud.status.none": "클라우드에 연결되어 있지 않습니다. 기억은 모두 이 기기에만 있습니다",
   "cli.cloud.status.synced": "사본에 지금 값인 기억 %d개, 마지막으로 받은 때 %s",
+  "cli.cloud.status.unpushable": "비밀값이나 저장할 수 없는 글이 들어 있어 올리지 못하는 기억 %d개는 이 기기에만 있습니다",
+  "cli.cloud.status.unpushable_how": "비밀값이나 저장할 수 없는 글이 들어 있어 올리지 못하는 기억 %d개는 이 기기에만 있습니다. orbit-mem cloud push --dry-run으로 어느 것인지 보고, 그 글을 빼면 옮길 수 있습니다",
   "cli.cloud.status.unpushed": "클라우드에 두기로 고른 범위인데 이 기기에 있는 기억 %d개. 옮기기: orbit-mem cloud push",
   "cli.cloud.status.unpushed_read": "클라우드에 두기로 고른 범위인데 이 기기에 있는 기억 %d개. 읽기·쓰기가 되면 orbit-mem cloud push로 옮길 수 있습니다",
   "cli.cloud.synced": "받기를 마쳤습니다. 바뀐 기억과 기록 %d개",

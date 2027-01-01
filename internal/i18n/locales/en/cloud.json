@@ -97,6 +97,8 @@
   "cli.cloud.status.never": "No memories received yet",
   "cli.cloud.status.none": "Not connected to a cloud. All memories are on this device only",
   "cli.cloud.status.synced": "%d current memories in the copy, last synced %s",
+  "cli.cloud.status.unpushable": "%d memories stay on this device only: they hold a secret or text that cannot be saved",
+  "cli.cloud.status.unpushable_how": "%d memories stay on this device only: they hold a secret or text that cannot be saved. See which with orbit-mem cloud push --dry-run; they can be moved once it is taken out",
   "cli.cloud.status.unpushed": "%d memories on this device are of what you chose for the cloud. Move them with: orbit-mem cloud push",
   "cli.cloud.status.unpushed_read": "%d memories on this device are of what you chose for the cloud. Once the connection can write, move them with orbit-mem cloud push",
   "cli.cloud.synced": "Synced. %d changed memories and records",

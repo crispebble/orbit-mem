@@ -854,6 +854,10 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	fmt.Fprintln(told, i18n.T("cli.cloud.push.plan", len(list)))
 	if len(list) == 0 || dry {
 		for _, m := range list {
+			if !cloud.Clean(m) {
+				fmt.Fprintln(told, i18n.T("cli.cloud.push.stayed", m.ID, oneLine(m.Title, 80), stayedWhy(cloud.PushSecret)))
+				continue
+			}
 			fmt.Fprintln(told, i18n.T("cli.cloud.push.item", m.ID, place.AppliesTo(m.Scope), oneLine(m.Title, 80)))
 		}
 		if asJSON {
@@ -926,9 +930,11 @@ type cloudStatus struct {
 	// Choice is what goes to the server; nothing else leaves this device.
 	Choice cloud.Choice `json:"choice"`
 	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), empty when the server refused it, and Unpushed how many current memories
-	// of this device are of what was chosen: those saved while it could only read, or before the choice.
-	Access   string `json:"access,omitempty"`
-	Unpushed int    `json:"unpushed,omitempty"`
+	// of this device are of what was chosen: those saved while it could only read, or before the choice. Unpushable are those of
+	// Unpushed that a push always leaves here (cloud.Clean).
+	Access     string `json:"access,omitempty"`
+	Unpushed   int    `json:"unpushed,omitempty"`
+	Unpushable int    `json:"unpushable,omitempty"`
 	// The writes of this device that are not on the server (cloud.Reach), and the memories of the account with two texts.
 	Away        bool  `json:"away,omitempty"`
 	LastReached int64 `json:"lastReached,omitempty"`
@@ -1363,7 +1369,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		default:
 			out.Access = cloudapi.AccessWrite
 		}
-		if out.Unpushed, err = unpushed(out.Choice); err != nil {
+		if out.Unpushed, out.Unpushable, err = unpushed(out.Choice); err != nil {
 			return err
 		}
 	}
@@ -1388,12 +1394,20 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_write"))
 		fmt.Fprintln(a.stdout, choiceLine(out.Choice))
 	}
+	movable, never := out.Unpushed-out.Unpushable, out.Unpushable
 	switch {
-	case out.Unpushed == 0:
+	case movable == 0:
 	case readOnly:
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed_read", out.Unpushed))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed_read", movable))
 	default:
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", out.Unpushed))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", movable))
+	}
+	switch {
+	case never == 0:
+	case readOnly, refused: // 미리 보기도 거절된다
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable", never))
+	default:
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable_how", never))
 	}
 	switch st.Error {
 	case "":
@@ -1417,19 +1431,34 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	return nil
 }
 
-// unpushed is how many current memories of this device are of what c sends to the server.
-func unpushed(c cloud.Choice) (int, error) {
+// unpushed is how many current memories of this device are of what c sends to the server, and how many of them a push always
+// leaves here.
+func unpushed(c cloud.Choice) (all, never int, err error) {
 	s, info, err := memory.OpenRead(paths().DB())
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer s.Close()
 	if info.State != memory.SchemaOK {
-		return 0, nil
+		return 0, 0, nil
 	}
 	list, err := s.List(memory.StateCurrent)
-	return len(slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) })), err
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, m := range list {
+		if !c.Takes(m.Scope) {
+			continue
+		}
+		if m, err = s.Get(m.ID); err != nil { // 목록에는 출처가 없다
+			return 0, 0, err
+		}
+		if all++; !cloud.Clean(m) {
+			never++
+		}
+	}
+	return all, never, nil
 }
