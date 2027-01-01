@@ -291,7 +291,7 @@ func (s *Store) learnApplyBatch(r learnRun, items []LearnItem, idx []int, o Lear
 	for k, i := range idx {
 		batch[k] = items[i]
 	}
-	share, err := s.learnReserve(r.id, learnMostChanges(batch...))
+	share, err := s.learnReserve(r.id, LearnUsed{Changes: learnMostChanges(batch...), CoreDown: LearnMaxCoreDown})
 	if err != nil {
 		return err
 	}
@@ -1355,15 +1355,13 @@ func learnMostChanges(items ...LearnItem) (n int) {
 	return n
 }
 
-// learnReserve takes changes of the run's memory changes, or as many as are left, and every place left of the memories it may
-// take out of the core. It counts them as used at once, so reports that run together never have more than the limits between
-// them.
+// learnReserve takes want of the run's limits, or as much as is left. It counts it as used at once, so reports that run
+// together never have more than the limits between them.
 //
-// 핵심은 남은 몫을 통째로 잡는다. 어느 항목이 핵심을 내릴지는 적용해 봐야 알고, 항목마다 하나씩 잡으면 핵심이 아닌 기억의 고침
-// 여섯 개부터 막힌다.
-func (s *Store) learnReserve(runID string, changes int) (share LearnUsed, err error) {
+// 이 DB에 적용하는 묶음은 핵심의 남은 몫을 통째로 잡는다. 어느 항목이 핵심을 내릴지는 적용해 봐야 알고, 쓰지 않은 것은 바로 돌려준다.
+func (s *Store) learnReserve(runID string, want LearnUsed) (share LearnUsed, err error) {
 	err = s.learnShare(runID, func(held LearnUsed) LearnUsed {
-		share = LearnUsed{Changes: min(changes, max(0, LearnMaxChangedMemories-held.Changes)), CoreDown: max(0, LearnMaxCoreDown-held.CoreDown)}
+		share = LearnUsed{Changes: min(want.Changes, max(0, LearnMaxChangedMemories-held.Changes)), CoreDown: min(want.CoreDown, max(0, LearnMaxCoreDown-held.CoreDown))}
 		return LearnUsed{Changes: held.Changes + share.Changes, CoreDown: held.CoreDown + share.CoreDown}
 	})
 	return share, err

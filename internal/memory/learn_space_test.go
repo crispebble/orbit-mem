@@ -191,7 +191,7 @@ func TestLearnSpace_답을_못_받으면_보낸_항목을_기다린다고_말하
 	if counts[LearnCountPending] != 2 || counts[LearnCountRejected] != 2 || counts[LearnEdit] != 2 {
 		t.Errorf("센 것 %v", counts)
 	}
-	if counts[LearnCountChanged] != 4 || counts[LearnCountCoreDown] != LearnMaxCoreDown { // 여기서 둘, 답 없는 둘. 핵심은 남은 것을 통째로 잡았다
+	if counts[LearnCountChanged] != 4 || counts[LearnCountCoreDown] != 2 { // 여기서 둘, 답 없는 둘. 답 없는 것이 핵심에서 내릴 수 있는 것도 둘까지다
 		t.Errorf("쓴 몫 %v", counts)
 	}
 	if x.report(tk, editItem(mine, "또 고침")).Notice != "" {
@@ -478,6 +478,25 @@ func TestLearnSpace_꼴이_틀린_갈라짐_표시는_없는_표시처럼_거절
 	wantResult(t, x.report(tk, LearnItem{Kind: LearnResolve, MemoryID: theirs, Split: "f-0123456789ab", Keep: true}).Items[0], false, LearnRejectNotLive)
 	if len(x.sent) != 1 {
 		t.Errorf("꼴이 맞는 표시를 서버에 묻지 않았다")
+	}
+}
+
+func TestLearnSpace_답_없는_묶음은_바꿀_수_있는_기억만큼만_핵심의_몫을_쥔다(t *testing.T) {
+	x := newLearnSpace(t)
+	pinned := pinnedUserRules(t, x.s, LearnMaxCoreDown)
+	tk := x.run()
+	x.answer = func(LearnSending) (LearnSent, error) { return LearnSent{State: LearnUnsent}, nil }
+	x.report(tk, addItem(x.talk, "새 기억", "본문"))
+	if in := x.sent[0]; in.CoreDown != 1 || runCount(t, x.s, LearnCountCoreDown) != 1 {
+		t.Errorf("준 핵심의 몫 %d, 쥔 것 %d", in.CoreDown, runCount(t, x.s, LearnCountCoreDown))
+	}
+	for i, m := range pinned { // 답 없는 것까지 합쳐 한도를 지킨다
+		ok := i < LearnMaxCoreDown-1
+		want := LearnRejectCoreLimit
+		if ok {
+			want = ""
+		}
+		wantResult(t, x.report(tk, LearnItem{Kind: LearnUnpin, MemoryID: m.ID}).Items[0], ok, want)
 	}
 }
 

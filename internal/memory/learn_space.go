@@ -235,7 +235,10 @@ func (s *Store) learnSpaceBatch(r learnRun, items []LearnItem, idx []int, o Lear
 	if len(sent) == 0 {
 		return "", nil
 	}
-	share, err := s.learnReserve(r.id, learnMostChanges(bare...))
+	// 핵심의 몫은 이 묶음이 바꿀 수 있는 기억만큼만 잡고 준다: 답을 듣지 못하면 잡은 것을 쓴 것으로 두는데, 다 잡으면 이 컴퓨터의
+	// 핵심을 내리는 항목이 모두 막힌다.
+	most := learnMostChanges(bare...)
+	share, err := s.learnReserve(r.id, LearnUsed{Changes: most, CoreDown: most})
 	if err != nil {
 		return "", err
 	}
