@@ -41,6 +41,9 @@ type Store struct {
 	// the ones that come before a tool call (ErrKeepCore, ErrKeepTools), and what it writes never reads as the user's own
 	// words (guard.go). Off, the default, is every other writer. Set it before the first write.
 	Guarded bool
+	// Late, when set, is the write this store is opened for: one made earlier, perhaps sent more than once (late.go).
+	// Now is then the time it was made. nil, the default, is every other write.
+	Late *Late
 	// Room, when set, is asked at the end of every write of memories, in its transaction, with how many bytes the DB would
 	// use after it (sqlitedb.Used). A call that writes nothing does not ask. An error undoes the write and is its error; an
 	// event that gets one is dropped, and what it was of goes on (RecordEvent). With it the DB keeps only the records of
@@ -65,6 +68,9 @@ type Store struct {
 	findStep func()
 	// rankStep, when set, runs in FindScored after its read transaction ended, before it filters and orders.
 	rankStep func()
+	// commitStep, when set, runs in inCheckedTx just before the commit, in its transaction; an error undoes the write
+	// (tests stop a write there).
+	commitStep func(tx *sql.Tx) error
 	// words keeps the words of the memories for the finds with FindInput.Related (wordsim.go).
 	words wordIndex
 }
@@ -446,13 +452,26 @@ func cleanTags(tags []string) []string {
 	return out
 }
 
+// titleFits says whether t, trimmed, can be a title: one line, not empty, 200 characters at most.
+func titleFits(t string) bool {
+	return t != "" && !strings.ContainsAny(t, "\r\n") && utf8.RuneCountInString(t) <= 200
+}
+
+// checkBodySize refuses a body past the most a memory keeps.
+func checkBodySize(body string) error {
+	if len(body) > 32<<10 {
+		return i18n.Errorf("memory.err.body_size", ErrInvalid)
+	}
+	return nil
+}
+
 func (in *SaveInput) validate() error {
 	in.Title = strings.TrimSpace(in.Title)
-	if !validKind(in.Kind) || in.Title == "" || strings.ContainsAny(in.Title, "\r\n") || utf8.RuneCountInString(in.Title) > 200 {
+	if !validKind(in.Kind) || !titleFits(in.Title) {
 		return i18n.Errorf("memory.err.check_kind_title", ErrInvalid, strings.Join(Kinds, "|"))
 	}
-	if len(in.Body) > 32<<10 {
-		return i18n.Errorf("memory.err.body_size", ErrInvalid)
+	if err := checkBodySize(in.Body); err != nil {
+		return err
 	}
 	if in.Scope == "" {
 		in.Scope = ScopeGlobal
@@ -521,6 +540,7 @@ type SaveReport struct {
 	Replayed *SaveRequest `json:"-"`
 
 	untrusted []string // Conflicts 가운데 새 버전의 출처가 믿을 수 없는 것뿐이라 남긴 것
+	lost      bool     // 갈라진 저장이 말한 글이 지금 글이 아니다: 그 말로 어긋남을 풀지 않는다
 }
 
 // saveTrust is the trust a save stands on: the highest of its sources' trusts, as resolveSources gave them.
@@ -537,57 +557,73 @@ func (in SaveInput) saveTrust() string {
 // (「최신이 이긴다」). It does not replace by a topic the server made (TopicMade), by a
 // volatile save (the user said it is for now: it lies over the value while it lasts) or by a save standing on
 // untrusted sources only (writePolicy: it is kept current beside the value and replaces no trusted memory). A
-// pinned memory it replaces hands its core place to the new value when that fits (inheritPin, else Unpinned).
+// pinned memory it replaces hands its core place to the new value when that fits (inheritPinsTx, else Unpinned).
+// Once it returns without an error the conflict marks it touches are settled too (settleSaveTx).
 func (s *Store) SaveWith(in SaveInput) (Memory, SaveReport, error) {
-	m, rep, err := s.save(in)
-	if err != nil || rep.Replayed != nil { // 다시 온 키: 이번에는 아무것도 쓰지 않았다
-		return m, rep, err
-	}
-	for _, id := range rep.Superseded {
-		s.closeFlagsOf(id, StateSuperseded)
-	}
-	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 판이 잇는 것도 저장 트랜잭션 안에서 했다(finishChangeTx).
-	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
-	if in.Source.Kind == SourceQuote {
-		if changed, gone := s.settleConflictsAfterQuote(m.ID, in.Source.Excerpt); changed {
-			if m, err = s.Get(m.ID); err != nil {
-				return m, rep, err
-			}
-			if rep.Unpinned == "" {
-				rep.Unpinned = gone
-			}
-		}
-	}
-	// 기억은 이미 저장됐다: 표시는 할 수 있는 만큼 단다(없는 규칙 id는 부르는 쪽이 먼저 거른다).
-	for _, rule := range in.ConflictsWith {
-		_, _ = s.FlagConflict(m.ID, rule, "사용자 규칙과 어긋남", in.Who)
-	}
-	for _, id := range rep.Conflicts {
-		note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
-		if slices.Contains(rep.untrusted, id) {
-			note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
-		}
-		_, _ = s.FlagConflict(m.ID, id, note, in.Who)
-	}
-	return m, rep, nil
-}
-
-func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	var rep SaveReport
 	given, err := in.prepare()
 	if err != nil {
 		return Memory{}, rep, err
 	}
 	var id string
-	err = s.inTx(func(tx *sql.Tx) error {
+	var linked []Link
+	replayed := func(tx *sql.Tx) (err error) {
+		if s.late(tx) == nil {
+			return nil
+		}
+		// 늦은 쓰기로는 처음이다: 도구가 저장 뒤에 거는 연결도 op와 함께 적어야, 다시 왔을 때 남이 뗀 것을 또 걸지 않는다.
+		rep.ChangeID = rep.Replayed.ChangeID
+		s.late(tx).answers(id)
+		linked, err = s.linkEachTx(tx, linksFrom(id, in.Links, in.Who))
+		return err
+	}
+	err = s.changeThenTx(func(tx *sql.Tx) error {
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		var err error
-		if id, rep, err = s.saveTx(tx, in, given); err != nil || rep.Replayed != nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+		if id, rep, err = s.saveTx(tx, in, given); err != nil {
 			return err
+		}
+		if rep.Replayed != nil { // 다시 온 키는 쓰지 않았으니 원장 줄도 없다
+			return replayed(tx)
 		}
 		change, who := in.ledgerChange()
 		if err := rep.finish(s, tx, cs, change, who); err != nil {
+			return err
+		}
+		return keepChangeTx(tx, in.Idem, rep.ChangeID)
+	}, func(tx *sql.Tx) error {
+		if rep.Replayed != nil || id == "" {
+			return nil
+		}
+		return s.settleSaveTx(tx, in, id, &rep)
+	}, func(tx *sql.Tx) error {
+		id, rep, linked = "", SaveReport{}, nil
+		var err error
+		if rep.Replayed, err = replayTx(tx, in.Idem, in.applied()); err != nil {
+			return err
+		} else if rep.Replayed != nil {
+			id = rep.Replayed.MemoryID
+			return replayed(tx)
+		}
+		w, err := in.lateSave()
+		if err != nil {
+			return err
+		}
+		done, err := s.writeJudgedTx(tx, w)
+		if err != nil {
+			return err
+		}
+		id, rep = done.memory, done.rep
+		rep.ChangeID, rep.Superseded, rep.Unpinned, rep.BodyChanged, rep.lost = done.change, done.superseded, done.unpinned, done.changed, done.aside
+		if id != "" {
+			m, err := getTx(tx, id)
+			if err != nil {
+				return err
+			}
+			rep.FieldsKept = keptFields(m, in, given)
+		}
+		if err := recordTx(tx, in.Idem, id, in.applied(), s.recordedAt(s.nowMs())); err != nil {
 			return err
 		}
 		return keepChangeTx(tx, in.Idem, rep.ChangeID)
@@ -595,8 +631,54 @@ func (s *Store) save(in SaveInput) (Memory, SaveReport, error) {
 	if err != nil {
 		return Memory{}, rep, err
 	}
-	m, err := s.Get(id)
+	s.recordLinked(linked)
+	if r := s.Late.again(); r != nil {
+		id, rep.Replayed, rep.ChangeID = r.MemoryID, r, r.ChangeID
+	}
+	m, err := s.getWritten(id)
 	return m, rep, err
+}
+
+// settleSaveTx does what the save in of memory id does beside it, in its transaction (changeThenTx): it closes the marks of
+// the memories the save replaced, settles the conflict pairs its user's words chose a side of, and marks the memories it goes
+// against. A step a rule refuses is left out, but for one a late write has no room for (besideTx).
+func (s *Store) settleSaveTx(tx *sql.Tx, in SaveInput, id string, rep *SaveReport) error {
+	for _, old := range rep.Superseded {
+		if err := s.closeFlagsTx(tx, old, StateSuperseded); err != nil {
+			return err
+		}
+	}
+	// 상시 핵심: 요청한 승격도, 대체한 핵심 기억의 자리를 새 값이 잇는 것도 저장의 원장 줄 안에서 했다(finishChangeTx).
+	// 사용자 말 출처가 어긋남 쌍의 어느 쪽에 붙었으면 사람이 고른 것이라 쌍을 푼다(settleConflictsAfterQuote).
+	if in.Source.Kind == SourceQuote && !rep.lost {
+		gone, err := s.settleConflictsAfterQuote(tx, id, in.Source.Excerpt)
+		if err != nil {
+			return err
+		}
+		if rep.Unpinned == "" {
+			rep.Unpinned = gone
+		}
+	}
+	// 없는 규칙 id는 부르는 쪽이 먼저 거른다.
+	mark := func(old, note string) error {
+		_, err := s.besideTx(tx, func() error { _, err := s.flagConflictTx(tx, id, old, note, in.Who); return err }, s.markRoom)
+		return err
+	}
+	for _, rule := range in.ConflictsWith {
+		if err := mark(rule, "사용자 규칙과 어긋남"); err != nil {
+			return err
+		}
+	}
+	for _, old := range rep.Conflicts {
+		note := "같은 주제의 사용자 말과 어긋남(대체하지 않음)"
+		if slices.Contains(rep.untrusted, old) {
+			note = i18n.TIn(i18n.KO, "memory.conflict.untrusted_topic")
+		}
+		if err := mark(old, note); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // prepare checks a save before any transaction: the fields, the sources' trust, the entry check and the write
@@ -644,18 +726,8 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	var rep SaveReport
 	var err error
 	now := s.nowMs()
-	at := in.At
-	if at == 0 {
-		at = now
-	}
-	day := in.Day
-	if day == "" {
-		day = Day(s.Now())
-	}
-	action := ApplySave
-	if in.Replaces != "" {
-		action = ApplySupersede
-	}
+	day := in.day(s)
+	action := in.applied()
 	// 멱등 키: 같은 트랜잭션에서 먼저 본다. 적용된 키면 쓰지 않고 기록한 기억을 지금 상태로 돌려준다.
 	if rep.Replayed, err = replayTx(tx, in.Idem, action); err != nil {
 		return "", rep, err
@@ -672,22 +744,20 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		}
 	}
 	key := TitleKey(in.Title)
-	var existingID string
-	if in.LegacyID == "" { // LegacyID가 있으면 같은 제목이어도 따로 남긴다
-		// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
-		// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
-		// 휘발과 비휘발은 같은 제목이어도 다른 기억이다: 휘발 저장은 비휘발 값 위에 얹히고(명세 10절), 비휘발 저장은 만료될
-		// 휘발 기억에 들어가지 않는다.
-		if existingID, err = sameTitleTx(tx, in, key); err != nil {
-			return "", rep, err
-		}
+	existingID, err := sameTitleTx(tx, in, key)
+	if err != nil {
+		return "", rep, err
 	}
 	if existingID != "" {
 		before, err := getTx(tx, existingID)
 		if err != nil {
 			return "", rep, err
 		}
-		changed, err := sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
+		s.late(tx).answers(existingID)
+		if err := s.late(tx).touch(existingID); err != nil {
+			return "", rep, err
+		}
+		changed, err := s.sightTx(tx, existingID, in.Source, in.Session, day, in.Body, now)
 		if err != nil {
 			return "", rep, err
 		}
@@ -710,58 +780,16 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 		if err := relinkTx(tx, existingID, in.Links, nil, now); err != nil {
 			return "", rep, err
 		}
-		if err := recordTx(tx, in.Idem, existingID, action, now); err != nil {
+		if err := recordTx(tx, in.Idem, existingID, action, s.recordedAt(now)); err != nil {
 			return "", rep, err
 		}
 		return existingID, rep, nil
 	}
 
-	// LegacyID가 있는 저장에는 주제를 지어 붙이지 않는다.
-	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
-		if in.Topic, err = newTopicTx(tx, in.Scope, in.Project, in.Title); err != nil {
-			return "", rep, err
-		}
-		rep.TopicMade = in.Topic
-	}
-	state := in.State
-	if state == "" {
-		state = StateCurrent
-	}
-	m := Memory{ID: NewID("m-"), Kind: in.Kind, Scope: in.Scope, Project: in.Project, State: state, Title: in.Title,
-		Body: in.Body, Tags: in.Tags, Version: 1, CreatedAt: at, UpdatedAt: now, LegacyID: in.LegacyID, Tools: in.Tools, Aliases: in.Aliases}
-	in.lifecycle(&m, at)
-	var legacy any
-	if in.LegacyID != "" {
-		legacy = in.LegacyID
-	}
-	tags, _ := json.Marshal(m.Tags)
-	if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at,legacy_id,
-		retention,review_days,review_at,expires_at,topic,tools,aliases) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Kind, m.Scope, m.Project, m.State, m.Title, key, m.Body, string(tags), 1, m.CreatedAt, m.UpdatedAt, legacy,
-		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases)); err != nil {
+	m, made, err := s.createTx(tx, in, now)
+	if err != nil {
 		return "", rep, err
 	}
-	noteCreatedTx(tx, m.ID)
-	if err := addSourceTx(tx, m.ID, in.Source, now); err != nil {
-		return "", rep, err
-	}
-	for _, src := range in.Extra {
-		if !contains(SourceKinds, src.Kind) {
-			return "", rep, ErrInvalid
-		}
-		if err := addSourceTx(tx, m.ID, src, now); err != nil {
-			return "", rep, err
-		}
-	}
-	if err := recordCreationSessionTx(tx, m.ID, in.Session, now); err != nil {
-		return "", rep, err
-	}
-	if err := versionTx(tx, m, "create", "", now); err != nil {
-		return "", rep, err
-	}
-	if err := syncIndexTx(tx, m.ID); err != nil { // 색인: 새 기억의 줄과 늦은 줄(쓰기 트랜잭션 끝)
-		return "", rep, err
-	}
-	made := rep.TopicMade
 	if rep, err = s.supersedeTx(tx, m, in, now); err != nil {
 		return "", rep, err
 	}
@@ -783,10 +811,92 @@ func (s *Store) saveTx(tx *sql.Tx, in SaveInput, given givenLifecycle) (string, 
 	if err := relinkTx(tx, m.ID, in.Links, nil, now); err != nil {
 		return "", rep, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, action, now); err != nil {
+	if err := recordTx(tx, in.Idem, m.ID, action, s.recordedAt(now)); err != nil {
 		return "", rep, err
 	}
 	return m.ID, rep, nil
+}
+
+// createTx makes the memory of the save in, written at now, with its sources, its session and its first version. It takes no
+// topic seat yet: the caller settles that. made is the topic it gave a rule or a decision that came without one.
+func (s *Store) createTx(tx *sql.Tx, in SaveInput, now int64) (m Memory, made string, err error) {
+	at := in.At
+	if at == 0 {
+		at = now
+	}
+	// LegacyID가 있는 저장에는 주제를 지어 붙이지 않는다.
+	if KindGroup(in.Kind) == GroupRule && TopicKey(in.Topic) == "" && in.LegacyID == "" {
+		if in.Topic, err = newTopicTx(tx, in.Scope, in.Project, in.Title); err != nil {
+			return m, "", err
+		}
+		made = in.Topic
+	}
+	m = in.newMemory(at, now)
+	if m.ID, err = s.late(tx).newID(); err != nil {
+		return m, "", err
+	}
+	s.late(tx).answers(m.ID)
+	for _, src := range in.Extra {
+		if !contains(SourceKinds, src.Kind) {
+			return m, "", ErrInvalid
+		}
+	}
+	if err := insertMemoryTx(tx, m, append([]Source{in.Source}, in.Extra...), now); err != nil {
+		return m, "", err
+	}
+	return m, made, recordCreationSessionTx(tx, m.ID, in.Session, now)
+}
+
+// insertMemoryTx writes the row of the new memory m, its sources, its first version and its index row at now.
+func insertMemoryTx(tx *sql.Tx, m Memory, srcs []Source, now int64) error {
+	var legacy any
+	if m.LegacyID != "" {
+		legacy = m.LegacyID
+	}
+	tags, _ := json.Marshal(m.Tags)
+	if _, err := tx.Exec(`INSERT INTO memories(id,kind,scope,project,state,title,title_key,body,tags,version,created_at,updated_at,legacy_id,
+		retention,review_days,review_at,expires_at,topic,tools,aliases) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.Kind, m.Scope, m.Project, m.State, m.Title, TitleKey(m.Title), m.Body, string(tags), m.Version, m.CreatedAt, m.UpdatedAt, legacy,
+		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases)); err != nil {
+		return err
+	}
+	noteCreatedTx(tx, m.ID)
+	for _, src := range srcs {
+		if err := addSourceTx(tx, m.ID, src, now); err != nil {
+			return err
+		}
+	}
+	if err := versionTx(tx, m, "create", "", now); err != nil {
+		return err
+	}
+	return syncIndexTx(tx, m.ID) // 색인: 새 기억의 줄과 늦은 줄(쓰기 트랜잭션 끝)
+}
+
+// newMemory is the memory the save makes when it goes into none by its title, made at at and written at now, without an id.
+func (in SaveInput) newMemory(at, now int64) Memory {
+	state := in.State
+	if state == "" {
+		state = StateCurrent
+	}
+	m := Memory{Kind: in.Kind, Scope: in.Scope, Project: in.Project, State: state, Title: in.Title,
+		Body: in.Body, Tags: in.Tags, Version: 1, CreatedAt: at, UpdatedAt: now, LegacyID: in.LegacyID, Tools: in.Tools, Aliases: in.Aliases}
+	in.lifecycle(&m, at)
+	return m
+}
+
+// day is the day the save is sighted on.
+func (in SaveInput) day(s *Store) string {
+	if in.Day == "" {
+		return Day(s.Now())
+	}
+	return in.Day
+}
+
+// applied is what the save is in save_requests.
+func (in SaveInput) applied() string {
+	if in.Replaces != "" {
+		return ApplySupersede
+	}
+	return ApplySave
 }
 
 // finish writes the save's ledger line in tx (finishChangeTx) and says in rep what it holds: the change id, and
@@ -809,41 +919,64 @@ func (rep *SaveReport) finish(s *Store, tx *sql.Tx, cs *changeSet, c Change, who
 // one whose body is the save's (or the save brings none), so only the source is added, or one the write policy
 // lets this save write over (writePolicy OpEdit with the save's trust). A trusted memory an untrusted save may not
 // write over is passed by, and an untrusted memory already beside it takes the save instead, so saving the same
-// untrusted text again does not make one more memory each time (명세 7절·10절).
-func sameTitleTx(tx *sql.Tx, in SaveInput, key string) (string, error) {
+// untrusted text again does not make one more memory each time (명세 7절·10절). A save with a LegacyID stays apart.
+func sameTitleTx(q querier, in SaveInput, key string) (string, error) {
+	if in.LegacyID != "" {
+		return "", nil
+	}
 	permit, err := checkWrite(in.Who, OpEdit, in.saveTrust())
 	if err != nil {
 		return "", err
 	}
-	rows, err := tx.Query(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
-		in.Kind, in.Scope, in.Project, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
+	titled, err := titledTx(q, in, key)
 	if err != nil {
 		return "", err
+	}
+	for _, m := range titled {
+		if in.mayGoInto(m, permit) {
+			return m.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// mayGoInto says whether the save may go into m, a memory of its title: the texts agree, or the save's sources may write
+// over m.
+func (in SaveInput) mayGoInto(m Memory, permit Permit) bool {
+	return strings.TrimSpace(in.Body) == "" || BodyKey(in.Body) == BodyKey(m.Body) || permit.mayWriteOver(m.Trust)
+}
+
+// titledTx are the current memories of in's kind, scope, title (key) and volatility, oldest first.
+func titledTx(q querier, in SaveInput, key string) ([]Memory, error) {
+	// 현재값만 제목으로 찾는다. 대체된·치운 기억의 제목으로 저장하면 새 기억이 된다: 스키마 8은 거절한 후보(옛 hidden)와
+	// 만료·치움(옛 stale)을 같은 removed로 두므로 옛 숨김 되살리기를 따로 가를 수 없다.
+	rows, err := q.Query(`SELECT id FROM memories WHERE kind=? AND `+sameScopeSQL+` AND title_key=? AND state=? AND (retention=?)=? ORDER BY created_at, id`,
+		in.Kind, in.Scope, in.Project, key, StateCurrent, RetentionVolatile, in.Retention == RetentionVolatile)
+	if err != nil {
+		return nil, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return "", err
+			return nil, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close() // 다 읽고 닫은 뒤에 기억을 읽는다: 연결 하나를 쥔 채 다시 읽으면 막힌다
 	if err := rows.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
-	noBody := strings.TrimSpace(in.Body) == ""
+	var out []Memory
 	for _, id := range ids {
-		m, err := getTx(tx, id)
+		m, err := getTx(q, id)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		if noBody || BodyKey(in.Body) == BodyKey(m.Body) || permit.mayWriteOver(m.Trust) {
-			return id, nil
-		}
+		out = append(out, m)
 	}
-	return "", nil
+	return out, nil
 }
 
 // givenLifecycle is the retention, ttlDays and reviewAfterDays the caller gave, before validate fills the
@@ -939,7 +1072,7 @@ func recordCreationSessionTx(tx *sql.Tx, id, session string, now int64) error {
 // replaces it as a new version and changed is true; the same body or none changes nothing of the memory and makes
 // no version, only the source and the sighting are added (명세 10절 「정규화한 본문이 같으면 판을 올리지 않는다」).
 // The save path looks up current memories only, so a superseded or removed one never comes back by its title.
-func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
+func (s *Store) sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now int64) (changed bool, err error) {
 	m, err := getTx(tx, id)
 	if err != nil {
 		return false, err
@@ -954,9 +1087,12 @@ func sightTx(tx *sql.Tx, id string, src Source, session, day, body string, now i
 		// 짧은 주기의 기억은 이 저장이 옮긴 날을 적어 둔다: 뒤의 쓰기가 남기는 「고치기 전」과 되돌리기가 옮기기 전의
 		// 날을 안다. 적지 않으면 되돌려도 확인한 것으로 남아 빠졌던 기억이 돌아온다.
 		from := m.ReviewAt
-		m.confirm(now)
+		m.confirm(s.late(tx).confirmed(m, now))
 		if m.hasShortPeriod() && m.ReviewAt != from {
 			noteReviewMoveTx(tx, m.ID, from, m.ReviewAt)
+		}
+		if err := s.closeSeenSplitsTx(tx, m.ID, splitReviewed); err != nil {
+			return false, err
 		}
 	}
 	if strings.TrimSpace(body) != "" && BodyKey(body) != BodyKey(m.Body) {
@@ -1027,10 +1163,15 @@ func (s *Store) atOr(at int64) int64 {
 	return s.nowMs()
 }
 
+// points says whether src has something to keep: a source with nothing to point at is not attached (addSourceTx).
+func (src Source) points() bool {
+	return src.Ref != "" || src.Excerpt != "" || src.Kind == SourceSession || storedTrust(src) != ""
+}
+
 // addSourceTx attaches src to memory id. A source with nothing to point at is left out, unless it carries
 // a trust other than its kind's: dropping a lowered one would make the memory read as trusted.
 func addSourceTx(tx *sql.Tx, id string, src Source, now int64) error {
-	if src.Ref == "" && src.Excerpt == "" && src.Kind != SourceSession && storedTrust(src) == "" {
+	if !src.points() {
 		return nil
 	}
 	at := src.At
@@ -1077,6 +1218,13 @@ func writeSeatTx(tx *sql.Tx, m Memory, action, reason string, now int64) ([]Disp
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases), m.Pinned, m.ID); err != nil {
 		return nil, err
 	}
+	if m.State != StateCurrent {
+		if err := closeSplitsOfTx(tx, m.ID, m.State, now); err != nil {
+			return nil, err
+		}
+	} else if err := closeSaidSplitsTx(tx, m, now); err != nil {
+		return nil, err
+	}
 	// 주제 자리는 고친 기억이 들어간 뒤에 맞춘다: 같은 자리의 옛 현재값은 여기서 대체된다(seat.go).
 	displaced, err := settleSeatTx(tx, m.ID, now)
 	if err != nil {
@@ -1090,6 +1238,11 @@ func writeSeatTx(tx *sql.Tx, m Memory, action, reason string, now int64) ([]Disp
 
 func versionTx(tx *sql.Tx, m Memory, action, reason string, now int64) error {
 	m.Sources, m.Days, m.Links = nil, nil, nil
+	return insertVersionTx(tx, m, action, reason, now)
+}
+
+// insertVersionTx is versionTx that keeps m whole.
+func insertVersionTx(tx *sql.Tx, m Memory, action, reason string, now int64) error {
 	snap, _ := json.Marshal(m)
 	_, err := tx.Exec(`INSERT INTO memory_versions(memory_id,version,action,reason,at,snapshot) VALUES(?,?,?,?,?,?)`, m.ID, m.Version, action, reason, now, string(snap))
 	return err
@@ -1245,7 +1398,8 @@ type UpdateReport struct {
 // (in.Idem) it gives the earlier application: then nothing was written and the memory comes back as it is now.
 // The key is checked before anything else (a stale ExpectedVersion of the retried call does not matter) and
 // recorded in the update's transaction. A pinned memory the update put out of its topic seat hands its core place
-// to the memory now in the seat when that fits (inheritPin, as a save's replacement does), else Unpinned says so.
+// to the memory now in the seat when that fits (inheritPinsTx, as a save's replacement does), else Unpinned says so. Once it
+// returns without an error the conflict marks it touches are settled too (settleUpdateTx).
 func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	var rep UpdateReport
 	if err := in.Idem.validate(); err != nil {
@@ -1254,8 +1408,18 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	var m Memory
 	var post *updatePost
 	removes := false // 이 고침이 기억을 치웠는가
-	err := s.inTx(func(tx *sql.Tx) error {
+	kind := in.changeKind
+	if kind == "" {
+		kind = ChangeUpdate
+		if in.State != nil && *in.State == StateRemoved {
+			kind = ChangeRemove
+		}
+	}
+	err := s.changeThenTx(func(tx *sql.Tx) error {
 		var err error
+		if err = s.late(tx).edits(in.ID); err != nil {
+			return err
+		}
 		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
 			return err
 		}
@@ -1266,13 +1430,6 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		}
 		if err := relinkTx(tx, in.ID, in.Link, in.Unlink, s.nowMs()); err != nil {
 			return err
-		}
-		kind := in.changeKind
-		if kind == "" {
-			kind = ChangeUpdate
-			if in.State != nil && *in.State == StateRemoved {
-				kind = ChangeRemove
-			}
 		}
 		// 핵심 자리 잇기와 원장 줄은 고침과 같은 트랜잭션이다: 자리를 빼앗긴 기억도 그 줄에 들어 함께 되돌려진다(T1 검토 F4).
 		if rep.ChangeID, err = s.finishChangeTx(tx, cs, Change{Kind: kind, Basis: in.Reason}, in.Who); err != nil {
@@ -1295,6 +1452,46 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 		b, ok := cs.before[in.ID]
 		removes = ok && b.State != StateRemoved && m.State == StateRemoved
 		return nil
+	}, func(tx *sql.Tx) error {
+		if post != nil {
+			if err := s.settleUpdateTx(tx, *post); err != nil {
+				return err
+			}
+		}
+		for _, id := range rep.Superseded {
+			if err := s.closeFlagsTx(tx, id, StateSuperseded); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, func(tx *sql.Tx) error {
+		m, post, rep, removes = Memory{}, nil, UpdateReport{}, false
+		var err error
+		if rep.Replayed, err = replayTx(tx, in.Idem, ApplyUpdate); err != nil || rep.Replayed != nil {
+			return err
+		}
+		w, err := s.lateUpdate(in, kind)
+		if err != nil {
+			return err
+		}
+		done, err := s.writeJudgedTx(tx, w)
+		if err != nil {
+			return err
+		}
+		rep.ChangeID, rep.Superseded, rep.Unpinned, removes = done.change, done.superseded, done.unpinned, done.removed
+		if done.memory != "" {
+			if m, err = getTx(tx, done.memory); err != nil {
+				return err
+			}
+			post = &updatePost{m: m}
+			if !done.aside {
+				post.quote = userWordsOf(in.Who, w.srcs)
+			}
+		}
+		if err := recordTx(tx, in.Idem, in.ID, ApplyUpdate, s.recordedAt(s.nowMs())); err != nil {
+			return err
+		}
+		return keepChangeTx(tx, in.Idem, rep.ChangeID)
 	}, func(used int64) error {
 		if removes && s.RemovalRoom != nil {
 			return s.RemovalRoom(used)
@@ -1304,27 +1501,25 @@ func (s *Store) UpdateWith(in UpdateInput) (Memory, UpdateReport, error) {
 	if err != nil {
 		return m, rep, err
 	}
+	if r := s.Late.again(); r != nil {
+		r.MemoryID = in.ID
+		rep.Replayed, rep.ChangeID = r, r.ChangeID
+	}
 	if rep.Replayed != nil {
-		m, err := s.Get(rep.Replayed.MemoryID)
+		m, err := s.getWritten(rep.Replayed.MemoryID)
 		return m, rep, err
 	}
-	if post != nil {
-		s.afterUpdate(*post)
-	}
-	for _, id := range rep.Superseded {
-		s.closeFlagsOf(id, StateSuperseded)
-	}
-	m, err = s.Get(m.ID)
+	m, err = s.getWritten(m.ID)
 	return m, rep, err
 }
 
-// updatePost is what an update does after its commit: the conflict marks it settles (afterUpdate).
+// updatePost is what an update does beside it once it is written: the conflict marks it settles (settleUpdateTx).
 type updatePost struct {
 	m     Memory
 	quote string
 }
 
-// update is the body of Update in its transaction tx; the caller commits it and then runs afterUpdate with the
+// update is the body of Update in its transaction tx; the caller ends the change and then runs settleUpdateTx with the
 // post it gives (nil for an update that changed nothing).
 func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) {
 	m, err := getTx(tx, in.ID)
@@ -1337,24 +1532,11 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if in.ExpectState != "" && m.State != in.ExpectState {
 		return m, nil, fmt.Errorf("%w: %s %s", ErrAutoSkip, in.ID, m.State)
 	}
+	was := m
 	m.holdReview() // 고치기 전의 상태와 고친 시각으로 굳힌다: 확인이 아닌 수정이 90일 시계를 되감지 못하게
 	// 고침의 새 출처: 출처가 믿을 수 없는 것뿐인 고침은 사용자 말 없이 owner·agent 기억을 고쳐 쓰지 못한다(D7,
 	// 대체와 같은 규칙). 출처는 고침과 같은 트랜잭션에 붙어, 붙이지 못하면 고침도 남지 않는다.
-	srcs, srcTrust, err := resolveTrusts(in.TrustLimit, in.Sources)
-	if err != nil {
-		return m, nil, err
-	}
-	if err := in.screenEntry(srcs); err != nil {
-		return m, nil, err
-	}
-	op := OpEdit
-	if in.State != nil && *in.State == StateRemoved {
-		op = OpRemove
-	}
-	if in.Who.quote() != "" { // 함께 준 사용자 말은 사용자 말 출처처럼 믿는다(owner)
-		srcTrust = TrustOwner
-	}
-	permit, err := checkWrite(in.Who, op, srcTrust)
+	srcs, permit, err := in.permitted()
 	if err != nil {
 		return m, nil, err
 	}
@@ -1379,7 +1561,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	if in.Title != nil {
 		t := strings.TrimSpace(*in.Title)
-		if t == "" || strings.ContainsAny(t, "\r\n") || utf8.RuneCountInString(t) > 200 {
+		if !titleFits(t) {
 			return m, nil, ErrInvalid
 		}
 		m.Title = t
@@ -1438,7 +1620,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	}
 	if (in.Action == "" || in.Action == "edit" || in.Action == "update") && len(srcs) == 0 && in.Who.quote() == "" && sameContent(before, m) {
 		// 바뀐 것이 없는 고침(정규화한 본문이 같고 다른 칸도 그대로): 판을 올리지 않는다.
-		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.nowMs()); err != nil {
+		if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedAt(s.nowMs())); err != nil {
 			return m, nil, err
 		}
 		got, err := getTx(tx, m.ID)
@@ -1447,7 +1629,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {
-		m.confirm(m.UpdatedAt)
+		m.confirm(s.late(tx).confirmed(was, m.UpdatedAt))
 	}
 	action := in.Action
 	if action == "" {
@@ -1457,14 +1639,46 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
-	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, m.UpdatedAt); err != nil {
+	if saysOtherwise(before, m) {
+		if err := s.closeSeenSplitsTx(tx, m.ID, splitEdited); err != nil {
+			return m, nil, err
+		}
+	}
+	if err := recordTx(tx, in.Idem, m.ID, ApplyUpdate, s.recordedAt(m.UpdatedAt)); err != nil {
 		return m, nil, err
 	}
 	return m, &updatePost{m: m, quote: quote}, nil
 }
 
-// afterUpdate settles, after an update's commit, the conflict marks its user's words or its new state touch.
+// permitted checks what an update brings before it writes: it gives the new sources with their trust, and what the write policy
+// allows a write standing on them.
+func (in UpdateInput) permitted() ([]Source, Permit, error) {
+	srcs, srcTrust, err := resolveTrusts(in.TrustLimit, in.Sources)
+	if err != nil {
+		return nil, Permit{}, err
+	}
+	if err := in.screenEntry(srcs); err != nil {
+		return nil, Permit{}, err
+	}
+	op := OpEdit
+	if in.State != nil && *in.State == StateRemoved {
+		op = OpRemove
+	}
+	if in.Who.quote() != "" { // 함께 준 사용자 말은 사용자 말 출처처럼 믿는다(owner)
+		srcTrust = TrustOwner
+	}
+	permit, err := checkWrite(in.Who, op, srcTrust)
+	return srcs, permit, err
+}
+
+// afterUpdate is settleUpdateTx in a transaction of its own, for an update of a cleanup report, whose items are committed
+// together before it. A failure leaves the marks as they are.
 func (s *Store) afterUpdate(p updatePost) {
+	_ = s.inCheckedTx(func(tx *sql.Tx, _ func() error) error { return s.settleUpdateTx(tx, p) })
+}
+
+// settleUpdateTx settles, once an update is written, the conflict marks its user's words or its new state touch.
+func (s *Store) settleUpdateTx(tx *sql.Tx, p updatePost) error {
 	m, quote := p.m, p.quote
 	// 사용자 말(사용자 말 출처나 함께 준 말)이 어긋남 쌍의 어느 쪽에 닿았으면 쌍을 푼다(settleConflictsAfterQuote).
 	// 사용자 말로 확정했으면 표시를 상태로 닫기 전에 푼다: 먼저 닫으면 쌍을 찾지 못해 옛 쪽이 대체되지 않은 채 둘 다 확정으로
@@ -1472,18 +1686,27 @@ func (s *Store) afterUpdate(p updatePost) {
 	settled := false
 	if quote != "" && m.State == StateCurrent {
 		// 다른 자리 쌍은 예전처럼 상태(확정)로 닫는다: 쌍 풀기에 맡기면 사용자 말로 닫혀, 다른 자리의 옛 쪽이 「사용자가 고른 값」이 된다.
-		s.closeOtherPlaceFlagsOf(m, m.State)
-		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
+		if err := s.closeOtherPlaceFlagsOf(tx, m, m.State); err != nil {
+			return err
+		}
+		if _, err := s.settleConflictsAfterQuote(tx, m.ID, quote); err != nil {
+			return err
+		}
 		settled = true
 	}
 	// 표시는 새 쪽이 살아 있지 않게 됐거나(낡음·숨김) 옛 후보가 확정될 때 닫는다. 확정 기억의 보통 고침은 닫지 않는다: 새 저장이
 	// 늘 확정이라, 상태만 보고 닫으면 태그 하나 고친 것으로 어긋남이 사라진다.
 	if !live(m.State) {
-		s.closeFlagsOf(m.ID, m.State)
+		if err := s.closeFlagsTx(tx, m.ID, m.State); err != nil {
+			return err
+		}
 	}
 	if quote != "" && !settled {
-		_, _ = s.settleConflictsAfterQuote(m.ID, quote)
+		if _, err := s.settleConflictsAfterQuote(tx, m.ID, quote); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // confirmsReview says whether an update that made after of before is a confirmation of the memory for its review
@@ -1561,12 +1784,7 @@ func (s *Store) Supersede(oldID, newID, reason string) (Memory, error) {
 // stay on the old memory as a quote source. It is one change with its ledger line.
 func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) {
 	err := s.inTx(func(tx *sql.Tx) error {
-		cs := beginChange(tx)
-		defer cs.close(tx)
-		if err := s.supersedeInTx(tx, oldID, newID, reason, w); err != nil {
-			return err
-		}
-		_, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeSupersede, Basis: reason}, w)
+		_, err := s.supersedeChangeTx(tx, oldID, newID, reason, w)
 		return err
 	})
 	if err != nil {
@@ -1575,7 +1793,24 @@ func (s *Store) SupersedeAs(oldID, newID, reason string, w Who) (Memory, error) 
 	return s.Get(oldID)
 }
 
-// supersedeInTx is the body of SupersedeAs in tx, for a caller that writes the ledger line of a larger change.
+// supersedeChangeTx is SupersedeAs in tx, as a change with its own ledger line. unpinned is oldID when its core place could
+// not pass to newID.
+func (s *Store) supersedeChangeTx(tx *sql.Tx, oldID, newID, reason string, w Who) (unpinned string, err error) {
+	cs := beginChange(tx)
+	defer cs.close(tx)
+	if err := s.supersedeInTx(tx, oldID, newID, reason, w); err != nil {
+		return "", err
+	}
+	if _, err := s.finishChangeTx(tx, cs, Change{Kind: ChangeSupersede, Basis: reason}, w); err != nil {
+		return "", err
+	}
+	if len(cs.dropped) > 0 {
+		unpinned = cs.dropped[0].Memory
+	}
+	return unpinned, nil
+}
+
+// supersedeInTx is the replacement of supersedeChangeTx, for a caller that writes the ledger line of a larger change.
 func (s *Store) supersedeInTx(tx *sql.Tx, oldID, newID, reason string, w Who) error {
 	if oldID == newID {
 		return ErrInvalid
@@ -1613,7 +1848,16 @@ func (s *Store) supersedeInTx(tx *sql.Tx, oldID, newID, reason string, w Who) er
 
 // History lists every version of a memory, oldest first.
 func (s *Store) History(id string) ([]Version, error) {
-	rows, err := s.db.Query(`SELECT version,action,reason,at,snapshot FROM memory_versions WHERE memory_id=? ORDER BY version`, id)
+	out, err := historyTx(s.db, id)
+	if err == nil && len(out) == 0 {
+		err = fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return out, err
+}
+
+// historyTx is History that gives none for a memory that is not there.
+func historyTx(q querier, id string) ([]Version, error) {
+	rows, err := q.Query(`SELECT version,action,reason,at,snapshot FROM memory_versions WHERE memory_id=? ORDER BY version`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1627,9 +1871,6 @@ func (s *Store) History(id string) ([]Version, error) {
 		}
 		v.Memory, _ = decodeSnapshot([]byte(snap))
 		out = append(out, v)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return out, rows.Err()
 }

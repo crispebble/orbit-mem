@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -281,9 +282,8 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 	if !read(w, r, &in) {
 		return
 	}
-	req, herr := host.Decode(in.Request)
-	if herr != nil {
-		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
+	req, ok := toolRequest(w, in.Request)
+	if !ok {
 		return
 	}
 	res, herr, err := s.runTool(id, req, in.Person)
@@ -291,26 +291,186 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
 		s.fail(w, err)
 		return
 	}
-	out := cloudapi.CallOut{Error: herr}
-	if herr == nil {
-		if out.Result, err = json.Marshal(res); err != nil {
-			s.fail(w, err)
-			return
-		}
+	out, err := toolAnswer(res, herr)
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
 	out.Changes = s.after(id, in.At)
 	writePacked(w, r, out)
 }
 
-// runTool runs one memory tool for the connection id, whichever way its request came: the tool's answer (host.CallOut), or
-// the contract's error without what is only the server's to know. The error at the end is of spaces.call: the tool did not
-// run. person says a person gave the command and not an AI. Only a device can say so; an app's word for it is not taken. What
-// is no device is an app, held to what an app may write (host.Options.Guarded).
-func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	o := host.Options{Actor: memory.ActorAI, TrustLimit: memory.TrustAgent, Connection: memory.DeviceConnection(id.Device), Guarded: id.Kind != KindDevice}
-	if person && id.Kind == KindDevice {
-		o.Actor, o.TrustLimit = memory.ActorUser, memory.TrustOwner
+// toolRequest reads the tool request of a body, or answers that it is not one.
+func toolRequest(w http.ResponseWriter, raw json.RawMessage) (host.Request, bool) {
+	req, herr := host.Decode(raw)
+	if herr != nil {
+		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
 	}
+	return req, herr == nil
+}
+
+// toolAnswer is what runTool gave in the form of an answer, without the changes.
+func toolAnswer(res any, herr *host.Error) (out cloudapi.CallOut, err error) {
+	if out.Error = herr; herr == nil {
+		out.Result, err = json.Marshal(res)
+	}
+	return out, err
+}
+
+// write applies a late write (memory.Late) and tells the device what to do with it (cloudapi.WriteOut).
+func (s *Server) write(w http.ResponseWriter, r *http.Request, id Identity) {
+	var in cloudapi.WriteIn
+	if !read(w, r, &in) {
+		return
+	}
+	req, ok := toolRequest(w, in.Request)
+	if !ok {
+		return
+	}
+	if !soundWrite(in) {
+		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
+		return
+	}
+	o := toolOptions(id, in.Person)
+	o.Late = &memory.Late{Op: in.Op, Memory: in.Memory, Seen: in.Seen, Mine: in.Mine, Splits: in.Splits, Undone: in.Undoes, Made: in.MadeAt}
+	err := s.spaces.read(id, func(st *memory.Store) (err error) {
+		o.At, err = st.LateAt(o.Connection, in.SentAt, o.Late)
+		return err
+	})
+	var res any
+	var herr *host.Error
+	if err == nil {
+		res, herr, err = s.runWith(id, req, o)
+	}
+	if notTaken(err) {
+		s.fail(w, err)
+		return
+	}
+	out := s.written(id, req, o.Late, res, herr, err)
+	if ended(out.Outcome) {
+		out.Through = s.reached(id)
+	}
+	out.Changes = s.after(id, in.At)
+	writePacked(w, r, out)
+}
+
+// newMemoryForm is the id a device gives a new memory (memory.NewID).
+var newMemoryForm = regexp.MustCompile(`^m-[0-9a-f]{12}$`)
+
+// soundWrite says whether in has what every late write has, in the right form. 있던 기억의 id는 들여온 것일 수 있어 더 넓게 받는다.
+func soundWrite(in cloudapi.WriteIn) bool {
+	if !memory.ValidOp(in.Op) || in.MadeAt <= 0 || in.SentAt <= 0 || in.Memory != "" && !newMemoryForm.MatchString(in.Memory) {
+		return false
+	}
+	for id := range in.Seen {
+		if !memory.ValidMemoryID(id) {
+			return false
+		}
+	}
+	for id := range in.Mine {
+		if !memory.ValidMemoryID(id) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(in.Undoes, func(line string) bool { return !memory.ValidOp(line) }) // 원장 줄의 id는 모두 이 꼴이다
+}
+
+// notTaken says whether err, of spaces, is one of the request or the connection, which fail answers with a status of its
+// own. Any other is the server's: the write has to come again (WriteOut.Retry).
+func notTaken(err error) bool {
+	return errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrReadOnly) || errors.Is(err, ErrNoTool) || errors.Is(err, ErrLongName)
+}
+
+// ended says whether a late write with this outcome is over for the device that sent it.
+func ended(outcome string) bool {
+	return outcome != "" && outcome != memory.LateUnseen
+}
+
+// written is the answer to the late write l of req, which gave res, herr and err (runWith), without its Changes and Through.
+//
+// 여기가 「끝났다」, 「나중에 다시 보낸다」, 「거절이다」를 가르는 한 곳이다. 모르는 것은 나중에 다시 보내게 한다: 다시 온 것은 op가 막지만,
+// 거절로 잘못 알린 쓰기는 사라진다.
+func (s *Server) written(id Identity, req host.Request, l *memory.Late, res any, herr *host.Error, err error) (out cloudapi.WriteOut) {
+	if err != nil { // 도구가 돌기 전이다
+		if !roomless(err) {
+			s.log.Printf("error %v", err)
+			out.Retry, out.Error = true, &host.Error{Code: host.CodeInternal, Name: req.Name}
+			return out
+		}
+		herr = &host.Error{Code: host.CodeTool, Message: err.Error(), Name: req.Name}
+		out.Retry, out.Why, out.Error = true, herr.Message, herr
+		return out
+	}
+	if herr != nil && herr.Code == host.CodeTimeout { // 계산이 아직 돌고 있다: l에서 나온 값을 읽지 않는다
+		out.Retry, out.Error = true, herr
+		return out
+	}
+	// 커밋한 뒤 답을 만들다 난 오류는 쓰기의 결과를 바꾸지 않는다.
+	if ended(l.Outcome) {
+		out.Outcome, out.Notes = l.Outcome, l.Notes
+		if herr != nil {
+			return out
+		}
+		if out.CallOut, err = toolAnswer(res, nil); err != nil {
+			s.log.Printf("error %v", err)
+		}
+		return out
+	}
+	if l.Outcome == memory.LateUnseen {
+		out.Outcome = l.Outcome
+		return out
+	}
+	switch {
+	case herr == nil: // 쓰는 도구가 오류 없이 끝났는데 op가 적히지 않았다
+		s.log.Printf("write %s: no outcome %s", req.Name, id.Device)
+		herr = &host.Error{Code: host.CodeInternal, Name: req.Name}
+		out.Retry = true
+	case herr.Code == host.CodeTool && roomless(l.Err):
+		out.Retry, out.Why = true, herr.Message
+	case herr.Code == host.CodeTool && l.Err != nil && memory.Fault(l.Err) == nil, herr.Code == host.CodeUsage:
+		out.Why = herr.Message
+	default:
+		if herr.Code == host.CodeTool {
+			s.log.Printf("write %s: %v %s", req.Name, memory.Fault(l.Err), id.Device) // 겉의 글에는 기억의 글이 들었을 수 있다
+			herr = &host.Error{Code: host.CodeInternal, Name: req.Name}
+		}
+		out.Retry = true
+	}
+	out.Error = herr
+	return out
+}
+
+// reached is where the space of id is now, the zero Position when it cannot be read: what was written stands.
+func (s *Server) reached(id Identity) (at memory.Position) {
+	err := s.spaces.read(id, func(st *memory.Store) error {
+		c, err := st.Clock()
+		at = memory.Position{Epoch: c.Epoch, Seq: c.Seq}
+		return err
+	})
+	if err != nil {
+		s.log.Printf("clock: %v", err)
+		return memory.Position{}
+	}
+	return at
+}
+
+// toolOptions are the options of a tool call of the connection id. person says a person gave the command and not an AI. Only a
+// device can say so; an app's word for it is not taken. What is no device is an app, held to what an app may write
+// (host.Options.Guarded).
+func toolOptions(id Identity, person bool) host.Options {
+	o := host.DeviceOptions(id.Device, person && id.Kind == KindDevice)
+	o.Guarded = id.Kind != KindDevice
+	return o
+}
+
+// runTool runs one memory tool for the connection id, whichever way its request came: runWith with the toolOptions.
+func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
+	return s.runWith(id, req, toolOptions(id, person))
+}
+
+// runWith runs one memory tool for the connection id: the tool's answer (host.CallOut), or the contract's error without what is
+// only the server's to know. The error at the end is of spaces.call: the tool did not run.
+func (s *Server) runWith(id Identity, req host.Request, o host.Options) (any, *host.Error, error) {
 	res, herr, err := s.spaces.call(id, req, o)
 	if herr != nil && herr.Code == host.CodeInternal {
 		// 글(herr.Message)은 적지 않는다: 되살린 panic의 값이라 기억의 글이 들었을 수 있다

@@ -156,28 +156,35 @@ func stillPinned(q querier, m Memory) bool {
 // Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Any writer pins
 // without the user's words; words who carries stay on the memory as a quote source.
 func (s *Store) Pin(id string, who Who) (Memory, error) {
-	m, _, err := s.setPin(id, true, who, true)
+	m, _, err := s.setPin(id, true, who)
 	return m, err
 }
 
 // Unpin takes a memory out of the core. It stays confirmed and comes through the work recall. Like Pin it
 // needs no user's words.
 func (s *Store) Unpin(id string, who Who) (Memory, error) {
-	m, _, err := s.setPin(id, false, who, true)
+	m, _, err := s.setPin(id, false, who)
 	return m, err
 }
 
 // SetPin is Pin (on) or Unpin that also gives the change's ledger line ("" when the memory already was so and
 // nothing was written).
 func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) {
-	return s.setPin(id, on, who, true)
+	return s.setPin(id, on, who)
 }
 
-// setPin pins or unpins memory id in one transaction with its ledger line; withWords keeps the user's words who
-// carries on it (a writer's own pin, not a core place passed on by a replacement).
-func (s *Store) setPin(id string, on bool, who Who, withWords bool) (Memory, string, error) {
+// setPin pins or unpins memory id in one transaction with its ledger line, and keeps the user's words who carries on it.
+// The core place a replaced memory leaves is not passed on here but by the replacement itself (inheritPinsTx).
+func (s *Store) setPin(id string, on bool, who Who) (Memory, string, error) {
 	var change string
-	err := s.inTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+	kind := ChangePin
+	if !on {
+		kind = ChangeUnpin
+	}
+	err := s.changeThenTx(func(tx *sql.Tx) error { // _txlock=immediate: 검사와 쓰기 사이에 다른 프로세스가 끼지 못한다
+		if err := s.late(tx).edits(id); err != nil {
+			return err
+		}
 		m, err := getTx(tx, id)
 		if err != nil || m.Pinned == on {
 			return err
@@ -185,25 +192,29 @@ func (s *Store) setPin(id string, on bool, who Who, withWords bool) (Memory, str
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
-		if withWords {
-			if err := attachQuoteTx(tx, who, now, id); err != nil {
-				return err
-			}
+		if err := attachQuoteTx(tx, who, now, id); err != nil {
+			return err
 		}
 		if err := pinTx(tx, &m, on, who, now); err != nil {
 			return err
 		}
-		kind := ChangePin
-		if !on {
-			kind = ChangeUnpin
-		}
 		change, err = s.finishChangeTx(tx, cs, Change{Kind: kind}, who)
+		return err
+	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
+		action, reason := pinVersion(on, who)
+		done, err := s.writeJudgedTx(tx, lateWrite{main: id, change: Change{Kind: kind}, who: who, action: action, reason: reason, srcs: who.quoteSources(),
+			only:     func(seen, _ Content) Content { seen.Pinned = on; return seen },
+			confirms: func(_, _ Memory) bool { return false }}) // 핵심에 올리고 내리는 것은 글을 본 것이 아니다
+		change = done.change
 		return err
 	})
 	if err != nil {
 		return Memory{}, "", err
 	}
-	m, err := s.Get(id)
+	if r := s.Late.again(); r != nil {
+		change = r.ChangeID
+	}
+	m, err := s.getWritten(id)
 	return m, change, err
 }
 
@@ -220,14 +231,20 @@ func pinTx(tx *sql.Tx, m *Memory, on bool, who Who, now int64) error {
 	m.Pinned = on
 	m.Version++
 	m.UpdatedAt = now
-	action, reason := "pin", "상시 핵심으로 승격"
+	action, reason := pinVersion(on, who)
+	return writeTx(tx, *m, action, reason, now)
+}
+
+// pinVersion is the action and the reason of the version a pin (on) or an unpin by who makes.
+func pinVersion(on bool, who Who) (action, reason string) {
+	action, reason = "pin", "상시 핵심으로 승격"
 	if !on {
 		action, reason = "unpin", "상시 핵심에서 내림"
 	}
 	if who.actor() != ActorUser {
 		reason += " (" + who.actor() + ")"
 	}
-	return writeTx(tx, *m, action, reason, now)
+	return action, reason
 }
 
 // passSeatPinTx passes the core place of loser, the version a memory had before tx superseded it, on to heir, the
@@ -256,27 +273,4 @@ func (s *Store) passSeatPinTx(tx *sql.Tx, loser Memory, heir string, w Who) (bef
 		return before, []PinDrop{{Memory: loser.ID, Heir: heir, Reason: reason}}, nil
 	}
 	return append(before, was), nil, nil
-}
-
-// inheritPin passes the core place of the pinned memories a save superseded to the new value when it fits,
-// and says which pinned one left the core when it does not.
-func (s *Store) inheritPin(m Memory, superseded []string, who Who) (Memory, string) {
-	if m.Pinned {
-		return m, ""
-	}
-	var gone string
-	for _, id := range superseded {
-		if old, err := s.Get(id); err == nil && old.Pinned {
-			gone = id
-			break
-		}
-	}
-	if gone == "" {
-		return m, ""
-	}
-	// 사용자의 새 말이 옛 핵심을 대체했으면 새 판이 그 자리를 잇는다: 저장 자체가 근거라 사용자 말을 다시 묻지 않는다.
-	if pm, _, err := s.setPin(m.ID, true, who, false); err == nil {
-		return pm, ""
-	}
-	return m, gone
 }

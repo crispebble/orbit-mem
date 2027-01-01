@@ -312,39 +312,57 @@ func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error)
 	}
 	var m Memory
 	var change string
-	err := s.inTx(func(tx *sql.Tx) error {
-		var err error
+	reason := "재검토함"
+	if w.actor() != ActorUser {
+		reason += " (" + w.actor() + ")"
+	}
+	err := s.changeThenTx(func(tx *sql.Tx) error {
+		err := s.late(tx).edits(id)
+		if err != nil {
+			return err
+		}
 		if m, err = getTx(tx, id); err != nil {
 			return err
 		}
 		if m.State != StateCurrent {
 			return i18n.Errorf("memory.err.review_live_only", ErrInvalid, id, m.State)
 		}
+		now := s.nowMs()
+		confirmed := s.late(tx).confirmed(m, now)
 		if days != 0 {
 			m.ReviewDays = days
 		}
 		if m.ReviewDays <= 0 {
 			m.ReviewDays = DefaultReviewDays
 		}
-		now := s.nowMs()
-		m.ReviewAt = now + int64(m.ReviewDays)*dayMs
+		m.ReviewAt = confirmed + int64(m.ReviewDays)*dayMs
 		m.Version++
 		m.UpdatedAt = now
-		reason := "재검토함"
-		if w.actor() != ActorUser {
-			reason += " (" + w.actor() + ")"
-		}
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		if err := writeTx(tx, m, "reviewed", reason, now); err != nil {
 			return err
 		}
+		if err := s.closeSeenSplitsTx(tx, id, splitReviewed); err != nil {
+			return err
+		}
 		change, err = s.finishChangeTx(tx, cs, Change{Kind: ChangeReviewed, Basis: reason}, w)
+		return err
+	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
+		done, err := s.writeJudgedTx(tx, lateWrite{main: id, change: Change{Kind: ChangeReviewed, Basis: reason}, who: w, action: "reviewed", reason: reason, looked: true,
+			only: func(seen, mine Content) Content {
+				seen.ReviewDays, seen.ReviewDue = mine.ReviewDays, mine.ReviewDue
+				return seen
+			}})
+		change = done.change
 		return err
 	})
 	if err != nil {
 		return m, "", err
 	}
-	m, err = s.Get(id)
+	if r := s.Late.again(); r != nil {
+		change = r.ChangeID
+	}
+	m, err = s.getWritten(id)
 	return m, change, err
 }

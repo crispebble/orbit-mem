@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -87,9 +88,11 @@ var keepTables = []idColumn{
 	// 지운 기억을 받은 세션에 「지움」 무효 줄을 한 번 알리고(명세 F-2), 이미 알렸는지 기억하려고 남긴다. 줄은 세션·기억 id·
 	// 종류·시각뿐이라 지운 기억의 글은 남지 않는다(id는 forgotten에도 남는다). 세션을 초기화(압축·clear)할 때 지워진다.
 	{"session_marks", "memory_id"},
-	{"save_requests", "memory_id"}, // 같은 키의 재시도를 「지웠다」로 거절하는 근거. 30일 정리에 맡긴다
-	{"changed", "id"},              // 변경 순번: 기억이 없어졌다는 것을 이 줄이 알린다(schema9.go)
-	{"forgotten", "id"},            // 되살아남을 막는 기록 자체
+	// 같은 키의 재시도를 「지웠다」로 거절하는 근거다. 30일 정리에 맡긴다. 늦은 쓰기의 줄(op:)은 정리도 지우지 않는다: 지우면 다시 온
+	// 쓰기가 지운 기억을 되살린다(late.go).
+	{"save_requests", "memory_id"},
+	{"changed", "id"},   // 변경 순번: 기억이 없어졌다는 것을 이 줄이 알린다(schema9.go)
+	{"forgotten", "id"}, // 되살아남을 막는 기록 자체
 }
 
 // ForgetInput asks to forget memories.
@@ -101,7 +104,7 @@ type ForgetInput struct {
 
 // ForgetResult is what Forget did.
 type ForgetResult struct {
-	Forgotten []string // 지운 기억 id(준 순서, 중복 없이)
+	Forgotten []string // 지운 기억 id(준 순서, 중복 없이). 같은 글이라 함께 지운 것은 뒤에 온다
 	Touched   []string // 지운 기억이 대체했던 옛 판으로 대체 표시를 비운 것(id 순)
 }
 
@@ -126,7 +129,8 @@ func (e *ForgetMissingError) Unwrap() error { return ErrNotFound }
 // A memory outside the set that the forgotten ones superseded stays stale: its superseded_by is cleared and
 // its stale reason says the successor was forgotten, without a new version (ForgetResult.Touched). Ledger
 // and proposal text are blanked by scrubAuditTx in the same transaction. Backup copies and text copied into
-// other memories are not touched.
+// other memories are not touched, except that a memory put aside for saying what a forgotten one says (two computers saved
+// the same text while apart) is forgotten with it and named in ForgetResult.Forgotten.
 func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 	ids, err := in.check()
 	if err != nil {
@@ -138,6 +142,9 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 		return ForgetResult{}, err
 	}
 	defer tx.Rollback()
+	if ids, err = withSameTextTx(tx, ids); err != nil {
+		return ForgetResult{}, err
+	}
 	legacy, err := legacyIDsTx(tx, ids)
 	if err != nil {
 		return ForgetResult{}, err
@@ -170,6 +177,30 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 		return ForgetResult{}, err
 	}
 	return ForgetResult{Forgotten: ids, Touched: touched}, nil
+}
+
+// withSameTextTx is ids and the memories put aside for one of them because the two say the same (actionSameText): nobody was
+// shown that second copy of the text, so forgetting the one that was shown has to take it along.
+func withSameTextTx(tx *sql.Tx, ids []string) ([]string, error) {
+	list, _ := json.Marshal(ids)
+	rows, err := tx.Query(`WITH RECURSIVE gone(id) AS (SELECT value FROM json_each(?) UNION
+		SELECT m.id FROM memories m JOIN gone ON m.superseded_by=gone.id
+			JOIN memory_versions v ON v.memory_id=m.id AND v.version=m.version AND v.action=?)
+		SELECT id FROM gone`, string(list), actionSameText)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 // dropMemoriesTx deletes the rows of memories ids in every table of forgetTables.

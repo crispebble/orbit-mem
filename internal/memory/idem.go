@@ -15,7 +15,8 @@ import (
 // BEGIN IMMEDIATE(_txlock=immediate)라 같은 키의 두 연결은 차례로 지나고, 뒤의 것은 앞의 기록을 본다.
 // 적용된 것(저장, update, supersede, skip)만 기록한다. 실패한 쓰기는 트랜잭션과 함께 기록도 사라진다.
 // 다시 오면 쓰지 않고 기록한 기억을 지금 상태로 돌려준다. 같은 키에 다른 인자(해시)나 다른 동작이면 충돌이다.
-// 키는 부르는 쪽(호스트)과 묶지 않는다. 오래된 줄은 하루 정리가 SaveRequestDays일 뒤에 지운다.
+// 키는 부르는 쪽(호스트)과 묶지 않는다. 오래된 줄은 하루 정리가 SaveRequestDays일 뒤에 지운다. 늦은 쓰기가 적용됐다는 줄(ApplyLate,
+// late.go)은 지우지 않는다: 얼마나 뒤에 다시 와도 한 번만 적용한다.
 //
 // save_requests 표가 없는 DB(판 4 사본으로 복구된 뒤 이미 떠 있던 프로세스, H3)에서는 키를 기록하지 않고
 // 저장한다: 저장을 실패시키면 기억을 잃고, 다음 쓰기 열기가 이전으로 표를 만든다. 그 사이 같은 인자의 재시도는
@@ -33,18 +34,21 @@ const (
 	ApplyUpdate    = "update"    // Update로 고른 기억을 고침
 	ApplySupersede = "supersede" // Save + Replaces: 고른 기억을 낡게 하고 새로 저장
 	ApplySkip      = "skip"      // 아무것도 쓰지 않음(고른 기억을 돌려줌)
+	ApplyLate      = "late"      // 늦은 쓰기가 적용됨. 키는 부른 쪽의 것이 아니라 그 쓰기의 op다(late.go)
 )
 
 // SaveRequest is an applied write recorded under its idempotency key.
 type SaveRequest struct {
 	Key      string
-	Hash     string
+	Hash     string // 인자 해시. 늦은 쓰기의 줄에서는 빈 값이다(그 칸은 알림을 갖는다: recordNotesTx)
 	MemoryID string // 저장·고친·건너뛴 기억(supersede면 새 판)
 	Action   string
 	At       int64 // 적용한 시각(ms)
 	// ChangeID is the ledger line of the write the key was first applied by ("" for a key recorded before the ledger line
 	// was kept with it, or for a write that made no line).
 	ChangeID string
+
+	notes []LateNote // 늦은 쓰기(ApplyLate)가 처음에 준 알림
 }
 
 // ErrIdempotencyConflict is a write that comes again with an applied key but other arguments.
@@ -169,10 +173,11 @@ func (s *Store) RecordSkip(idem Idem, id string) (Memory, *SaveRequest, error) {
 	return m, replay, err
 }
 
-// PruneSaveRequests drops the keys applied more than days ago and says how many it dropped.
+// PruneSaveRequests drops the keys applied more than days ago and says how many it dropped. The records of late writes
+// (ApplyLate) stay for good.
 func (s *Store) PruneSaveRequests(days int) (int, error) {
 	cutoff := s.Now().AddDate(0, 0, -days).UnixMilli()
-	res, err := s.db.Exec(`DELETE FROM save_requests WHERE CAST(at AS INTEGER) < ?`, cutoff)
+	res, err := s.db.Exec(`DELETE FROM save_requests WHERE CAST(at AS INTEGER) < ? AND action<>?`, cutoff, ApplyLate)
 	if noSaveRequests(err) {
 		return 0, nil
 	}
