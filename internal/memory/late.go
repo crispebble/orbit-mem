@@ -904,7 +904,8 @@ func (s *Store) appliedReverts() (RevertResult, error) {
 }
 
 // RevertNames are the memories that undoing ledger line change is about, or with no change every change of session that is
-// in effect: the ones the lines changed, made, linked or gave a source. One that is gone is among them.
+// in effect: the ones the lines changed, made, linked or gave a source, and the ones that a memory they changed had been
+// replaced by, as undoing them has it replaced again. One that is gone is among them.
 func (s *Store) RevertNames(change, session string) ([]string, error) {
 	var set []LedgerEntry
 	if change != "" {
@@ -923,6 +924,9 @@ func (s *Store) RevertNames(change, session string) ([]string, error) {
 	var ids []string
 	for _, e := range set {
 		ids = append(ids, lineMemories(e)...)
+		for _, m := range e.Before.Memories {
+			ids = append(ids, m.SupersededBy)
+		}
 	}
 	return uniq(ids), nil
 }

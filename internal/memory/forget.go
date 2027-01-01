@@ -251,6 +251,17 @@ func (s *Store) MoveOut(ids []string) ([]string, error) {
 	return here, tx.Commit()
 }
 
+// ForgetSet is ids with the memories that Forget would delete with them, as their text is the same: what a person is shown
+// and asked about before a delete. It changes nothing.
+func (s *Store) ForgetSet(ids []string) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return withSameTextTx(tx, ids)
+}
+
 // check validates the input before any transaction and gives the ids without repeats, in order.
 func (in ForgetInput) check() ([]string, error) {
 	// 개수는 중복을 빼기 전에 센다: 21개를 주면 같은 id여도 거절한다.

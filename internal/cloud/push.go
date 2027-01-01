@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -255,17 +257,47 @@ type Kept struct {
 	Skipped   []string `json:"skipped,omitempty"`   // 이미 있거나 이 기기에서 지운 것
 	Elsewhere int      `json:"elsewhere,omitempty"` // 다른 기기의 폴더에 묶인 것
 	Unpinned  []string `json:"unpinned,omitempty"`
+	// Left are the writes the server does not have that did not end up in the memories here, whatever kept them out: the
+	// list goes with the connection, so the caller keeps them for the person first.
+	Left []Left `json:"left,omitempty"`
 }
 
-// Keep copies the memories of the replica into s, for a device that goes on without the server. The caller has kept a
-// copy of s.
+// Left is what one write wanted of a memory and Keep did not leave in this device's memories.
+type Left struct {
+	Memory string `json:"memory,omitempty"`
+	Action string `json:"action"` // Unsent.Action, or "copy" for a memory that was not copied
+	Title  string `json:"title"`
+	Body   string `json:"body,omitempty"` // empty when the write wrote no text
+	At     int64  `json:"at"`             // when it was written (Unix ms)
+	Why    string `json:"why,omitempty"`  // why the server turned it down
+	Wants  []Want `json:"wants,omitempty"`
+}
+
+// Want is one thing of a Left, said so that a person can do it again. What is "title", "state", "kind", "place", "topic",
+// "retention", "pin", "unpin", "reviewDays", "reviewDue", "expiresAt", "staleReason" or "reviewed"; "tag+", "tag-",
+// "alias+", "alias-", "tool+" or "tool-" for one element; "tags", "aliases" or "tools" for a whole list; "replacedBy",
+// "link" or "unlink" with the other memory; "revert" for a revert that could not be read; or "otherText" for a memory
+// whose text here is another one.
+type Want struct {
+	What   string `json:"what"`
+	Value  string `json:"value,omitempty"`
+	Memory string `json:"memory,omitempty"` // the other memory
+	Title  string `json:"title,omitempty"`  // the title of the other memory
+}
+
+// Keep copies the memories of the account into s, for a device that goes on without the server: the replica with the writes
+// that are not on the server. A new memory that the server turned down, or that could not be seen ahead, is made of the
+// last text written of it, unless that write put it away. It does not change the text or the state of a memory that s holds
+// already, but for the rule of ImportWith on a topic, and replaces or links nothing by itself: what the writes wanted, and
+// the text s did not take, is compared with s (Kept.Left). Called again it gives the same.
+// The caller has kept a copy of s, and holds the list and what is seen ahead still (Leave).
 func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	out := Kept{Kept: []string{}}
 	a, ok, err := d.Account()
 	if err != nil || !ok {
 		return out, err
 	}
-	from, _, err := memory.OpenRead(d.DB())
+	from, lines, err := d.keptFrom(a)
 	if err != nil {
 		return out, err
 	}
@@ -274,20 +306,48 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	if err != nil {
 		return out, err
 	}
+	var unseen []Queued // 읽는 것에 담기지 않은 줄
+	for _, q := range lines {
+		if there, err := applied(from, q.Op); err != nil {
+			return out, err
+		} else if !there && q.Kind == KindTool && q.State != StateSent {
+			unseen = append(unseen, q)
+		}
+	}
+	added := map[string]bool{}
+	for _, q := range unseen {
+		if q.Memory == "" || from.Exists(q.Memory) || added[q.Memory] {
+			continue
+		}
+		added[q.Memory] = true // 치운 것도 다시 보지 않는다
+		m, ok, err := d.madeBy(q, unseen)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			list = append(list, m)
+		}
+	}
+
 	reason := "import: " + a.URL
 	who := memory.Who{Actor: memory.ActorUser}
-	var added []memory.Memory
+	differs := map[string]bool{}
+	var taken []memory.Memory
 	for _, m := range list {
-		if m.Scope, m.Project, ok = place.FromDevice(m.Scope, m.Project, a.Device); !ok {
+		scope, project, here := place.FromDevice(m.Scope, m.Project, a.Device)
+		if !here {
 			out.Elsewhere++
 			continue
 		}
+		m.Scope, m.Project = scope, project
+		taken = append(taken, m)
 		res, err := s.ImportWith(m, reason, false)
 		if err != nil {
 			return out, err
 		}
 		if res.Status != memory.ImportDone {
 			out.Skipped = append(out.Skipped, m.ID)
+			differs[m.ID] = res.Status == memory.ImportExists || res.Status == memory.ImportDuplicate
 			continue
 		}
 		if m.Pinned {
@@ -295,14 +355,139 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 				out.Unpinned = append(out.Unpinned, m.ID)
 			}
 		}
-		out.Kept, added = append(out.Kept, m.ID), append(added, m)
+		out.Kept = append(out.Kept, m.ID)
 	}
-	for _, m := range added {
+	// 앞서 그친 Keep이 들인 것까지 잇는다.
+	for _, m := range taken {
 		for _, l := range m.Links {
-			if s.Exists(l.MemoryID) {
+			if s.Exists(m.ID) && s.Exists(l.MemoryID) {
 				_, _, _ = s.Link(memory.LinkInput{From: m.ID, To: l.MemoryID, Kind: l.Kind, Note: l.Note, Origin: l.Origin, OriginRef: reason})
 			}
 		}
 	}
-	return out, nil
+	aims, err := aimsOf(from, a.Device, lines)
+	if err != nil {
+		return out, err
+	}
+	// 들인 뒤에 견준다: 빠지는 까닭이 무엇이든 여기에 없으면 남은 것이다.
+	if out.Left, err = aims.left(s); err != nil {
+		return out, err
+	}
+	out.Left, err = differing(s, taken, differs, out.Left)
+	return out, err
+}
+
+// keptFrom opens what Keep copies and gives the lines that wait, were sent or were turned down. It does not fall back to the replica
+// alone when the writes cannot be seen ahead: they would be lost with the connection.
+func (d Dir) keptFrom(a Account) (*memory.Store, []Queued, error) {
+	var waiting []Queued
+	file := ""
+	if exists(d.WaitingDB()) {
+		sender := newSender(d)
+		w, err := sender.open()
+		if err != nil {
+			return nil, nil, err
+		}
+		defer w.Close()
+		if waiting, err = w.List(a.Device, StateWaiting, StateSent, StateRefused); err != nil {
+			return nil, nil, err
+		}
+		unheld, err := w.unheld(a.Device)
+		if err != nil {
+			return nil, nil, err
+		}
+		if unheld {
+			ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+			defer cancel()
+			now, err := sender.upToDate(ctx, w, a.Device)
+			if err != nil {
+				return nil, nil, noAhead(err)
+			}
+			file = filepath.Join(string(d), now.File)
+		}
+	}
+	if file != "" {
+		st, _, err := memory.OpenAhead(d.DB(), file)
+		return st, waiting, err
+	}
+	st, _, err := memory.OpenRead(d.DB())
+	return st, waiting, err
+}
+
+// madeBy is the memory that the line q was to make, with what the later of lines left of it; false when the last of them put
+// it away, or the tools do not take the save. The save is run by the tool itself on an empty file, so that its sources
+// and their trust are those a save gets.
+func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
+	// 빈 파일에는 잇거나 대체할 기억이 없다.
+	request, err := rewritten(q.Request, func(v any) {
+		if req, ok := v.(map[string]any); ok {
+			if args, ok := req["args"].(map[string]any); ok {
+				delete(args, "links")
+				delete(args, "supersedes")
+				delete(args, "idempotencyKey")
+			}
+		}
+	})
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	path := filepath.Join(string(d), "ahead-keep.db") // 도중에 꺼지면 미리 본 파일과 함께 치워진다
+	removeDB(path)
+	defer removeDB(path)
+	empty, err := memory.Open(path)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	if err := empty.Close(); err != nil {
+		return memory.Memory{}, false, err
+	}
+	at := time.UnixMilli(q.MadeAt)
+	r := run{path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
+	made := q
+	made.Request = request
+	if _, _, err := r.tool(made, true, nil); refusedBy(err) != nil {
+		return memory.Memory{}, false, nil // 들이지 않은 글은 lostOf가 남긴다
+	} else if err != nil {
+		return memory.Memory{}, false, err
+	}
+	st, _, err := memory.OpenRead(path)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	defer st.Close()
+	m, err := st.Get(q.Memory)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	removed := false
+	for _, l := range lines {
+		if l.Seq < q.Seq || l.Memory != q.Memory && !slices.Contains(l.Touches, q.Memory) {
+			continue
+		}
+		edit := updateOf(l)
+		if edit.ID == q.Memory {
+			removed = edit.Action == "remove" || removed && edit.Action != "restore"
+			if edit.Title != nil {
+				m.Title = *edit.Title
+			}
+			if edit.Body != nil {
+				m.Body = *edit.Body
+			}
+		}
+		if left, ok := l.Mine[q.Memory]; ok {
+			removed = left.State == memory.StateRemoved
+			m.Kind, m.Scope, m.Project, m.Topic, m.Title, m.Body = left.Kind, left.Scope, left.Project, left.Topic, left.Title, left.Body
+			m.Tags, m.Aliases, m.Tools, m.Pinned, m.Retention = left.Tags, left.Aliases, left.Tools, left.Pinned, left.Retention
+			m.ReviewDays, m.ExpiresAt = left.ReviewDays, left.ExpiresAt
+		}
+	}
+	return m, !removed, nil
+}
+
+// updateOf is the arguments of a line of memory_update, the zero value for any other.
+func updateOf(q Queued) (out mcpserver.UpdateIn) {
+	if req, herr := host.Decode(q.Request); herr == nil && req.Name == "memory_update" {
+		_ = json.Unmarshal(req.Args, &out)
+	}
+	return out
 }

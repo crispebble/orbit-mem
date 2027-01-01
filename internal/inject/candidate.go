@@ -202,8 +202,8 @@ func wordLines(s *memory.Store, cfg config.Config, th thresholds, g candidateGat
 }
 
 // candidateLine is a candidate's title (60 characters at most), id and source, with the marks of a recall line
-// (recallLine). It has no kind, body or conflict note: memory_get gives them.
-func candidateLine(m memory.Memory, now time.Time) string {
+// (recallLine). It has no kind, body or conflict note: memory_get gives them. mark is recallMarks.tail.
+func candidateLine(m memory.Memory, now time.Time, mark string) string {
 	state := sourceWord(m)
 	if m.Freshness(now) == memory.FreshReviewDue {
 		state += " · " + reviewMark
@@ -211,7 +211,7 @@ func candidateLine(m memory.Memory, now time.Time) string {
 	if note := memory.TrustNoteIn(i18n.KO, m); note != "" {
 		state += " · " + note
 	}
-	return fmt.Sprintf("- %s — %s · %s\n", clipTitle(m.Title, candidateTitleRunes), m.ID, state)
+	return fmt.Sprintf("- %s — %s · %s%s\n", clipTitle(m.Title, candidateTitleRunes), m.ID, state, mark)
 }
 
 // CandidateShare is the candidate tier's share of a request hook's ids (PromptInjectionFor): the last ids, as many
@@ -238,6 +238,7 @@ type recallSession struct {
 	named   map[string]bool // named by this request's session news
 	offered map[string]bool // seen as candidate titles (memory.MarkCandidate)
 	held    map[string]bool // the session's bundle
+	marks   recallMarks     // 요청 훅이 한 번 읽은 갈라짐·기다림 표시
 }
 
 // recallPlan is what the work recall of a request decided. The recall writes it out (put) and the diagnosis
@@ -299,6 +300,7 @@ type recallRoom struct {
 	now       time.Time
 	byID      map[string]memory.Memory
 	conflicts conflictReaders
+	marks     recallMarks
 }
 
 // sureTier is the sure lines of a request.
@@ -329,10 +331,10 @@ func (r recallRoom) sureOf(items []recallItem) sureTier {
 				}
 			}
 			best := r.byID[it.ids[0]] // 그 분야에서 가장 앞선(가장 맞은) 기억: 제목과 id만, 본문은 넣지 않는다
-			line = fmt.Sprintf("- 분야 「%s」 신호 %d개 · 가장 맞은 것 「%s」 %s — memory_find tags=%s%s\n",
-				it.domain, n, clipTitle(best.Title, newsTitleRunes), best.ID, memory.DomainPrefix, it.domain)
+			line = fmt.Sprintf("- 분야 「%s」 신호 %d개 · 가장 맞은 것 「%s」 %s — memory_find tags=%s%s%s\n",
+				it.domain, n, clipTitle(best.Title, newsTitleRunes), best.ID, memory.DomainPrefix, it.domain, r.marks.tail(best.ID))
 		} else {
-			line = recallLine(it.m, r.now, r.conflicts.note(it.m.ID))
+			line = recallLine(it.m, r.now, r.conflicts.note(it.m.ID)+r.marks.note(it.m.ID))
 		}
 		if t.used+runes(line) > r.budget {
 			break
@@ -372,7 +374,7 @@ func (r recallRoom) listOf(sure sureTier, pool []memory.Memory, maxLines int) (l
 		if len(sure.lines)+len(ids) >= maxLines {
 			break
 		}
-		line := candidateLine(m, r.now)
+		line := candidateLine(m, r.now, r.marks.tail(m.ID))
 		cost := runes(line)
 		if len(ids) == 0 {
 			cost += runes(candidateHead) + 1
@@ -451,7 +453,7 @@ func planRecall(s *memory.Store, cfg config.Config, by memory.RecallBy, pl place
 		p.want = wordLines(s, cfg, th, gate, pl, prompt, found, byID, se.held)
 		open = open || p.want > 0 && len(hitsOf(found, byID, offered, gate.fills)) > 0
 	}
-	room := recallRoom{budget: min(cfg.PromptRecallChars(), limit), now: s.Now(), byID: byID}
+	room := recallRoom{budget: min(cfg.PromptRecallChars(), limit), now: s.Now(), byID: byID, marks: se.marks}
 	var items, fresh []recallItem
 	if open && len(skip) > 0 {
 		ranked := rankHits(s, cfg, memory.Viewer{}, pl, prompt, all) // 순위는 Viewer를 읽지 않는다(rankHits): 요청마다 주제 표를 읽지 않는다

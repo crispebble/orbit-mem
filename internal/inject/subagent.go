@@ -57,9 +57,14 @@ func SubagentStartWith(s *memory.Store, cfg config.Config, f place.Folder, task 
 	if cloud != nil {
 		from, pl = append(from, taskStoreOf(cloud.Store, recall)), pl.With(place.In(cloud.Folder, cfg.Products))
 	}
-	role, coreIDs := roleLines(from)
+	stores := make([]*memory.Store, len(from))
+	for i, t := range from {
+		stores[i] = t.s
+	}
+	marks := marksOf(stores...)
+	role, coreIDs := roleLines(from, marks)
 	if recall {
-		b.WriteString(taskRecall(cfg, from, pl, task, coreIDs, &inj))
+		b.WriteString(taskRecall(cfg, from, pl, task, coreIDs, &inj, marks))
 	}
 	if role != "" {
 		b.WriteString(role)
@@ -97,14 +102,14 @@ func taskStoreOf(s *memory.Store, recall bool) taskStore {
 
 // roleLines are the role share: the heading and one title line per user core memory in core order, within
 // maxRoleRunes. Lines that do not fit are counted in one line at the end. "" without a core.
-func roleLines(from []taskStore) (string, []string) {
+func roleLines(from []taskStore, marks recallMarks) (string, []string) {
 	var lines, ids []string
 	for _, t := range from {
 		for _, m := range t.core {
 			if vis := t.vw.Of(m); !vis.Current() || vis.HeldForReview {
 				continue
 			}
-			lines = append(lines, fmt.Sprintf("- %s — %s\n", clipTitle(m.Title, recallTitleRunes), m.ID))
+			lines = append(lines, fmt.Sprintf("- %s — %s%s\n", clipTitle(m.Title, recallTitleRunes), m.ID, marks.tail(m.ID)))
 			ids = append(ids, m.ID)
 		}
 	}
@@ -144,7 +149,7 @@ func roleLines(from []taskStore) (string, []string) {
 
 // taskRecall is the recall share for a task, "" without a match. The memories of the user core (in the
 // role share) are left out; the old versions it saw are counted, never named.
-func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string, coreIDs []string, inj *Injection) string {
+func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string, coreIDs []string, inj *Injection, marks recallMarks) string {
 	th := taskThresholds(cfg)
 	byID := map[string]memory.Memory{}
 	seats := map[string]bool{} // 로컬의 주제 자리: 클라우드의 같은 자리는 싣지 않는다
@@ -209,7 +214,7 @@ func taskRecall(cfg config.Config, from []taskStore, pl place.Place, task string
 	entries := make([]entry, 0, len(hits))
 	fixed := runes(head) + runes(oldLine)
 	for _, h := range hits {
-		note := conflicts.note(h.Memory.ID)
+		note := conflicts.note(h.Memory.ID) + marks.note(h.Memory.ID)
 		top := recallLine(h.Memory, now, note) + reasonLine(h)
 		if fixed+runes(top) > maxTaskRecallRunes {
 			break

@@ -277,27 +277,10 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Identity) {
 	writeJSON(w, http.StatusOK, cloudapi.ConnectOut{Token: token, Device: d.ID, Server: version.Version, Schema: memory.SchemaVersion, Contract: contractVersion})
 }
 
-func (s *Server) call(w http.ResponseWriter, r *http.Request, id Identity) {
-	var in cloudapi.CallIn
-	if !read(w, r, &in) {
-		return
-	}
-	req, ok := toolRequest(w, in.Request)
-	if !ok {
-		return
-	}
-	res, herr, err := s.runTool(id, req, in.Person)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out, err := toolAnswer(res, herr)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out.Changes = s.after(id, in.At)
-	writePacked(w, r, out)
+// oldCall answers what a computer of before 0.30.0 sends its writes to: it shows the message to the person. The body is not
+// read.
+func (s *Server) oldCall(w http.ResponseWriter, _ *http.Request, _ Identity) {
+	writeError(w, http.StatusUnprocessableEntity, cloudapi.CodeRefused, i18n.T("server.err.old_computer"))
 }
 
 // toolRequest reads the tool request of a body, or answers that it is not one.

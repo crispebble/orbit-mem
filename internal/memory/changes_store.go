@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ChangeSeen is how far a place that shows the changes (one viewer: the host of a person's session) has told
@@ -26,7 +27,7 @@ const metaChangeSeen = "notice.changes_seen:"
 // ChangeSeenOf reads the mark of viewer, false when it has none yet.
 func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
 	var c ChangeSeen
-	raw := s.Meta(metaChangeSeen + viewer)
+	raw := s.StateMeta(metaChangeSeen + viewer)
 	if raw == "" || json.Unmarshal([]byte(raw), &c) != nil {
 		return ChangeSeen{}, false
 	}
@@ -37,7 +38,7 @@ func (s *Store) ChangeSeenOf(viewer string) (ChangeSeen, bool) {
 // let another connection in between). A mark never moves back: a slower session start that read the ledger
 // earlier does not undo a newer one's row and session. Report is the OR of both: once told, always told.
 func (s *Store) SetChangeSeen(viewer string, c ChangeSeen) error {
-	return s.inTx(func(tx *sql.Tx) error {
+	return s.stateTx(func(tx *sql.Tx) error {
 		var raw string
 		err := tx.QueryRow(`SELECT value FROM meta WHERE key=?`, metaChangeSeen+viewer).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -69,8 +70,10 @@ type ChangesView struct {
 
 // ChangesFor reads the changes viewer has not been told (PickChanges, without the session of its last session
 // start). A viewer with no mark has been told nothing: it hears of the changes since the schema 8 migration when
-// the database was migrated (its report is part of the first notice), else of none (it starts from now).
+// the database was migrated (its report is part of the first notice), else of none (it starts from now). A store
+// OpenAhead opened reads all of it from the replica, Head too: only what the server has is told.
 func (s *Store) ChangesFor(viewer string) (ChangesView, error) {
+	s = s.replica()
 	head, err := s.ledgerHead()
 	if err != nil {
 		return ChangesView{}, err
@@ -101,7 +104,8 @@ func (s *Store) ChangesFor(viewer string) (ChangesView, error) {
 // as an id): the changes after it are what the request hook tells the session.
 const MarkLedgerRow = "ledger_row"
 
-// LedgerHead is the newest row of the ledger, 0 when it is empty.
+// LedgerHead is the newest row of the ledger, 0 when it is empty. In a file that shows writes not sent yet (MarkAhead)
+// it is the last row the file was copied with.
 func (s *Store) LedgerHead() (int64, error) { return s.ledgerHead() }
 
 // MarkSessionLedgerRow keeps that the session's bundle was made when the ledger stood at row.
@@ -143,7 +147,7 @@ func (s *Store) sessionEntries(host, session string, from int64) ([]LedgerEntry,
 // bundle of a session that had started at at is kept with this row, so the changes since the start stay news.
 func (s *Store) LedgerRowBefore(at int64) (int64, error) {
 	var first sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MIN(rowid) FROM ledger WHERE at>?`, at).Scan(&first); err != nil || !first.Valid {
+	if err := s.db.QueryRow(`SELECT MIN(rowid) FROM ledger WHERE at>? AND `+copiedLedger, at).Scan(&first); err != nil || !first.Valid {
 		if err != nil {
 			return 0, err
 		}
@@ -160,13 +164,19 @@ func (s *Store) CoreChangesSince(host, session string, told map[string]bool) ([]
 
 // CoreChangesAcross is CoreChangesSince of a session that reads two stores. A memory a change touched that s no
 // longer has is read from beside, where it was moved, and from is when the session started (Unix ms), for a store
-// that has no bundle of it.
+// that has no bundle of it. A store OpenAhead opened, s or one of beside, is read from its replica: only what the server
+// has is told.
 func (s *Store) CoreChangesAcross(host, session string, from int64, told map[string]bool, beside ...*Store) ([]ChangeLine, error) {
+	s = s.replica()
+	others := make([]*Store, len(beside)) // 부른 쪽의 조각은 그대로 둔다
+	for i, b := range beside {
+		others[i] = b.replica()
+	}
 	entries, err := s.sessionEntries(host, session, from)
 	if err != nil {
 		return nil, err
 	}
-	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told, beside: beside})
+	return s.pick(entries, PickOptions{ExcludeSession: session, CoreOnly: true, Told: told, beside: others})
 }
 
 // TouchedBySession lists the memories the changes of the session touched since it started: the time of its bundle,
@@ -201,7 +211,7 @@ func (s *Store) TouchedBySessionFrom(host, session string, from int64) (map[stri
 
 func (s *Store) ledgerHead() (int64, error) {
 	var head int64
-	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM ledger`).Scan(&head)
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(rowid),0) FROM ledger WHERE ` + copiedLedger).Scan(&head)
 	return head, err
 }
 
@@ -244,6 +254,85 @@ func (s *Store) ledgerAfterAt(at int64) ([]LedgerEntry, error) {
 	return out, rows.Err()
 }
 
+// metaAheadLedger is the meta key of a file made to show writes not sent yet (OpenAhead): the last ledger row it was
+// copied with. The lines after it are those writes; the replica will have other lines under the same rows.
+const metaAheadLedger = "ahead.ledger"
+
+// copiedLedger는 원장에서 복사해 온 줄만 남기는 조건이다. 값이 없는 보통의 파일에서는 모든 줄이다. 원장의 끝(LedgerHead,
+// LedgerRowBefore)에 건다: 세션의 묶음은 미리 본 파일의 기억으로 만들므로, 사본이 그보다 새로우면 그 뒤의 줄은 세션이 아직
+// 보지 못한 것이다.
+const copiedLedger = `rowid <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='` + metaAheadLedger + `'), 9223372036854775807)`
+
+// MarkAhead marks a file just copied from a replica: the ledger ends here as far as the server knows. Call it before
+// running the writes not sent yet on the file. A file marked already keeps its mark.
+func (s *Store) MarkAhead() error {
+	return s.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO meta(key,value) SELECT ?, COALESCE(MAX(rowid),0) FROM ledger WHERE true ON CONFLICT(key) DO NOTHING`, metaAheadLedger)
+		return err
+	})
+}
+
+type unsentIDs struct {
+	sync.Mutex
+	ids   map[string]bool // nil이면 아직 읽지 않았다
+	lines []LedgerEntry
+}
+
+// Unsent says whether a write not sent yet (MarkAhead) made, changed, linked or undid the memory or change id, or is
+// the change itself. It is false in every other file. The lines are read at the first call and kept: writes run on the
+// file later are not seen by this Store. A read that fails answers false and is tried again at the next call.
+func (s *Store) Unsent(id string) bool {
+	s.unsent.Lock()
+	defer s.unsent.Unlock()
+	return s.readUnsentLocked() && s.unsent.ids[id]
+}
+
+// UnsentChanges are the ids of the changes not sent yet that are about id (Unsent): the server gives its lines of them the
+// same ids.
+func (s *Store) UnsentChanges(id string) (changes []string) {
+	s.unsent.Lock()
+	defer s.unsent.Unlock()
+	if !s.readUnsentLocked() {
+		return nil
+	}
+	for _, e := range s.unsent.lines {
+		if touchedBy([]LedgerEntry{e})[id] {
+			changes = append(changes, e.ID)
+		}
+	}
+	return changes
+}
+
+// readUnsentLocked reads the lines of the writes not sent yet once; false when they cannot be read.
+func (s *Store) readUnsentLocked() bool {
+	if s.unsent.ids == nil {
+		lines, err := ledgerLinesTx(s.db, `rowid > (SELECT CAST(value AS INTEGER) FROM meta WHERE key=?)`, metaAheadLedger) // 값이 없으면 없다
+		if err != nil {
+			return false
+		}
+		s.unsent.ids, s.unsent.lines = touchedBy(lines), lines
+	}
+	return true
+}
+
+// touchedBy are the ids the lines are about: the lines themselves, the ones they undo and the memories they touched
+// (Targets holds the ones made, changed and linked).
+func touchedBy(lines []LedgerEntry) map[string]bool {
+	out := map[string]bool{}
+	add := func(ids ...string) {
+		for _, id := range ids {
+			if id != "" {
+				out[id] = true
+			}
+		}
+	}
+	for _, e := range lines {
+		add(e.ID, e.RevertOf)
+		add(e.Targets...)
+	}
+	return out
+}
+
 // pick is PickChanges of entries, with what it needs read from the store.
 func (s *Store) pick(entries []LedgerEntry, o PickOptions) ([]ChangeLine, error) {
 	now := s.memoriesOf(entries, o)
@@ -253,7 +342,99 @@ func (s *Store) pick(entries []LedgerEntry, o PickOptions) ([]ChangeLine, error)
 			return nil, err
 		}
 	}
-	return PickChanges(entries, now, o), nil
+	lines := PickChanges(entries, now, o)
+	return lines, s.setRows(lines)
+}
+
+// setRows fills ChangeLine.Row.
+func (s *Store) setRows(lines []ChangeLine) error {
+	if len(lines) == 0 {
+		return nil
+	}
+	ids := make([]string, len(lines))
+	for i, l := range lines {
+		ids[i] = l.ChangeID
+	}
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Query(`SELECT id, rowid FROM ledger WHERE id IN (SELECT value FROM json_each(?))`, string(b))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	at := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var row int64
+		if err := rows.Scan(&id, &row); err != nil {
+			return err
+		}
+		at[id] = row
+	}
+	for i := range lines {
+		lines[i].Row = at[lines[i].ChangeID]
+	}
+	return rows.Err()
+}
+
+// SplitNews is one open mark of a split text as a session start tells it.
+type SplitNews struct {
+	// ID is the mark, Memory and Title the memory that holds the current text.
+	ID, Memory, Title string
+	// Change is the change that left the mark, the id memory_revert takes; "" when its line cannot be found.
+	Change string
+	// At is when the current text was written (Unix ms).
+	At int64
+	// Later says that the current text is not older than the lost one: a text of a source that is not believed loses even
+	// when it is the later one, and the other way round.
+	Later bool
+	// Held says that the memory is held for review: its title is not to be put into a session.
+	Held bool
+	// Trust is Memory.Trust: a title of a memory not to be believed is told as such.
+	Trust string
+}
+
+// SplitNews are all the open marks of split texts the server has, newest first: a store OpenAhead opened reads its replica.
+func (s *Store) SplitNews() ([]SplitNews, error) {
+	s = s.replica()
+	marks, err := openSplitsTx(s.db, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []SplitNews
+	for _, mark := range marks {
+		m, err := getTx(s.db, mark.MemoryID)
+		if err != nil {
+			return nil, err
+		}
+		trust, err := memoryTrustTx(s.db, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		now, err := otherTextTx(s.db, m.ID, m.Version)
+		if err != nil {
+			return nil, err
+		}
+		lost, err := otherTextTx(s.db, mark.holder(), mark.Lost)
+		if err != nil {
+			return nil, err
+		}
+		one := SplitNews{ID: mark.ID, Memory: m.ID, Title: m.Title, At: now.At, Later: now.At >= lost.At, Held: m.HeldForReview(s.Now()), Trust: trust}
+		lines, err := ledgerLinesTx(s.db, `notes LIKE ?`, `%"`+mark.ID+`"%`)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range lines { // 새것부터다
+			if left, _ := e.Notes[NoteSplits].([]any); slices.Contains(left, any(mark.ID)) {
+				one.Change = e.ID
+				break
+			}
+		}
+		out = append(out, one)
+	}
+	return out, nil
 }
 
 // appTook reads the ledger lines from before entries, oldest first, of the memories of now that an app had taken the

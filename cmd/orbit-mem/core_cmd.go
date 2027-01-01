@@ -126,6 +126,7 @@ func corePin(a *app, t mcpserver.Tools, s *memory.Store, list string, asJSON boo
 		ID     string `json:"id"`
 		Pinned bool   `json:"pinned"`
 		Error  string `json:"error,omitempty"`
+		Unsent string `json:"unsent,omitempty"`
 	}
 	var res []result
 	var errs []error
@@ -133,16 +134,14 @@ func corePin(a *app, t mcpserver.Tools, s *memory.Store, list string, asJSON boo
 		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
-		var m memory.Memory
+		var out mcpserver.MemoryOut
 		var err error
 		if t.InCloud(id) {
-			var out mcpserver.MemoryOut
 			out, err = t.Update(mcpserver.UpdateIn{ID: id, Action: "pin"})
-			m = out.Memory
 		} else {
-			m, err = s.Pin(id, who)
+			out.Memory, err = s.Pin(id, who)
 		}
-		r := result{ID: id, Pinned: err == nil && m.Pinned}
+		r := result{ID: id, Pinned: err == nil && out.Memory.Pinned, Unsent: out.Unsent}
 		if err != nil {
 			r.Error = err.Error()
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
@@ -157,6 +156,7 @@ func corePin(a *app, t mcpserver.Tools, s *memory.Store, list string, asJSON boo
 		for _, r := range res {
 			if r.Pinned {
 				fmt.Fprintln(a.stdout, i18n.T("cli.core.pin_ok", r.ID))
+				a.tellUnsent(r.Unsent)
 			}
 		}
 	}

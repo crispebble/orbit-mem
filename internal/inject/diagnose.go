@@ -281,7 +281,7 @@ func (d *Diagnosis) selected(s *memory.Store, cfg config.Config, by memory.Recal
 		case candidate:
 			add(Yes, "meaning_candidate", args...)
 		default:
-			plan := planRecall(s, cfg, by, pl, prompt, byID, recallSession{held: held}, MaxHookRunes)
+			plan := planRecall(s, cfg, by, pl, prompt, byID, recallSession{held: held, marks: marksOf(s)}, MaxHookRunes)
 			switch lines := plan.eligibles(); {
 			case lines.filled[m.ID]:
 				add(Yes, "meaning_filled", args...)

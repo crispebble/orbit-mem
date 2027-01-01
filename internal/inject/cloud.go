@@ -24,6 +24,9 @@ import (
 type Cloud struct {
 	Store  *memory.Store
 	Folder place.Folder
+	// ReadOnly says that this computer's connection is known to only read the space: it cannot put the two texts of a split
+	// memory of the space together.
+	ReadOnly bool
 }
 
 // RecordCloud is RecordShown of the cloud space's memories, in their own store.
@@ -75,7 +78,7 @@ func CloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, ho
 func cloudBundle(s *memory.Store, c Cloud, cfg config.Config, f place.Folder, host, session string, own Injection, judged bundleForm) Injection {
 	form := bundleForm{limit: MaxSessionStartRunes - own.Chars - 1, cloud: true, told: strings.Contains(own.Text, strings.TrimSpace(findLine)),
 		judged: judged.judged, lapsed: judged.lapsed, joint: judged.joint, startedAt: judged.startedAt,
-		stale: judged.stale, failed: judged.failed}
+		stale: judged.stale, failed: judged.failed, readOnly: c.ReadOnly}
 	if form.limit <= 0 {
 		if _, ids, ok := c.Store.SessionBundle(host, session); ok && form.lapsed && len(ids) > 0 { // 자리가 없으면 옛 묶음도 비운다
 			done, _ := c.Store.SwapSessionBundleAt(host, session, ids, "", nil, ids, -1)
@@ -171,6 +174,14 @@ func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f p
 	if own.joint {
 		own.stale, own.later = stale[0], &write
 	}
+	// 함께 다시 만들 때, 묶음을 만들기 전의 원장 끝. 미리 본 파일이면 복사한 끝이다: 그 뒤의 서버 줄은 묶음에 없다.
+	var heads []int64
+	if form.joint {
+		for _, st := range []*memory.Store{s, c.Store} {
+			head, _ := st.LedgerHead()
+			heads = append(heads, head)
+		}
+	}
 	inj := bundleIn(s, cfg, f, host, session, notes, own)
 	if c != nil {
 		other := form
@@ -185,7 +196,7 @@ func SessionBundles(s *memory.Store, c *Cloud, away bool, cfg config.Config, f p
 	if form.joint && form.lapsed { // 원장 자리를 두는 공간의 바뀜 가운데 세션이 지금 받은 것은 다시 알리지 않는다
 		for i, st := range []*memory.Store{s, c.Store} {
 			if !stale[i] {
-				markCarried(st, host, session, inj.MemoryIDs, []*memory.Store{s, c.Store}[1-i])
+				markCarried(st, host, session, inj.MemoryIDs, []*memory.Store{s, c.Store}[1-i], heads[i])
 			}
 		}
 	}

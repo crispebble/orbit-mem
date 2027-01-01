@@ -147,14 +147,14 @@ type attempt struct {
 }
 
 // callBody is a tool call of contract 3, as a device sends it for a person.
-func callBody(t *testing.T, name string, args map[string]any) cloudapi.CallIn {
+func callBody(t *testing.T, name string, args map[string]any) toolCall {
 	t.Helper()
 	req, err := json.Marshal(map[string]any{"contract": 3, "host": "claude", "session": "s-1", "name": name, "args": args,
 		"cwd": "/home/ha/app", "where": map[string]any{"key": "github.com/acme/app", "kind": "remote", "dir": "/home/ha/app", "home": "/home/ha", "git": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cloudapi.CallIn{Request: req, Person: true}
+	return toolCall{Request: req, Person: true}
 }
 
 // lateBody is callBody as a late write, made and sent at once.
@@ -208,7 +208,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 		"GET " + cloudapi.PathRoom:                 {{cloudapi.PathRoom, nil}},
 		"DELETE " + cloudapi.PathDevices + "/{id}": {{cloudapi.PathDevices + "/" + sd.ID, nil}},
 		"POST " + cloudapi.PathCodes:               {{cloudapi.PathCodes, nil}, {cloudapi.PathCodes, cloudapi.CodeIn{Access: "read"}}},
-		"POST " + cloudapi.PathCall:                nil, // 도구마다 따로 본다
+		"POST " + cloudapi.PathCall:                {{cloudapi.PathCall, callBody(t, "memory_save", toolArgs("", "")["memory_save"])}},
 		"POST " + cloudapi.PathWrite:               {{cloudapi.PathWrite, lateBody(t, "memory_save", toolArgs("", "")["memory_save"])}},
 		"POST " + pathMCP:                          {{pathMCP, rpc("tools/call", map[string]any{"name": "memory_save", "arguments": toolArgs("", "")["memory_save"]})}},
 	}
@@ -232,6 +232,9 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 				if rt.need == needApp { // 앱의 길은 기기의 토큰을 권한과 상관없이 받지 않는다
 					want = 401
 				}
+				if a.path == cloudapi.PathCall && want == 200 { // 올리라는 거절만 답한다
+					want = 422
+				}
 				if st != want || st == 403 && code != cloudapi.CodeReadOnly {
 					t.Errorf("%s %s: %d %s, 바라는 것 %d", who, rt.pattern, st, code, want)
 				}
@@ -244,7 +247,7 @@ func TestAccess_읽기_연결은_어떤_길로도_기억과_계정을_바꾸지_
 				continue
 			}
 			var out cloudapi.CallOut
-			st, code := w.do("POST", cloudapi.PathCall, token, callBody(t, name, in), &out)
+			st, code := w.tool(token, callBody(t, name, in), &out)
 			if want := status(toolNeeds[name] != AccessRead); st != want || st == 403 && code != cloudapi.CodeReadOnly || out.Error != nil {
 				t.Errorf("%s %s: %d %s %+v, 바라는 것 %d", who, name, st, code, out.Error, want)
 			}
@@ -550,7 +553,7 @@ func TestHTTP_답의_머리글이_권한을_알린다(t *testing.T) {
 	if st, got := header("GET", cloudapi.PathChanges, token, ""); st != 200 || got != cloudapi.AccessWrite {
 		t.Errorf("쓰기: %d %q", st, got)
 	}
-	if st, got := header("POST", cloudapi.PathCall, token, "{"); st != 400 || got != cloudapi.AccessWrite {
+	if st, got := header("POST", cloudapi.PathWrite, token, "{"); st != 400 || got != cloudapi.AccessWrite {
 		t.Errorf("틀린 요청: %d %q", st, got)
 	}
 	w.lower(u, d)
@@ -839,8 +842,7 @@ func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다
 		"영구 삭제": {cloudapi.PathForget, cloudapi.ForgetIn{IDs: []string{id}}},
 		"올리기": {cloudapi.PathImport, cloudapi.ImportIn{Memories: []memory.Memory{{ID: memory.NewID("m-"), Kind: memory.KindFact, Scope: memory.ScopeGlobal,
 			State: memory.StateCurrent, Title: "올릴 뻔한 기억", Body: "본문", Version: 1, CreatedAt: 1, UpdatedAt: 1}}}},
-		"저장":    {cloudapi.PathCall, callBody(t, "memory_save", toolArgs(id, "")["memory_save"])},
-		"늦은 저장": {cloudapi.PathWrite, lateBody(t, "memory_save", rule("늦은 규칙", "늦은 글", "늦은 주제"))},
+		"저장": {cloudapi.PathWrite, lateBody(t, "memory_save", rule("늦은 규칙", "늦은 글", "늦은 주제"))},
 	}
 	changes := []struct {
 		name         string
@@ -854,7 +856,7 @@ func TestHTTP_본문을_기다리는_동안_권한이_바뀌면_쓰지_않는다
 		{"그대로", func(Device) error { return nil }, 200, "", cloudapi.AccessWrite}, // 요청 자체는 되는 것이다. 맨 뒤에 둔다
 	}
 	for _, c := range changes {
-		for _, name := range []string{"저장", "늦은 저장", "올리기", "영구 삭제"} {
+		for _, name := range []string{"저장", "올리기", "영구 삭제"} {
 			token, d := connect(t, w.accounts, u.ID, "기기")
 			before := w.memoryRows(u)
 			status, code, access := w.sendHeld(bodies[name].path, token, bodies[name].body, func() {

@@ -66,7 +66,8 @@ func (s *Store) SaveDelegation(host, session, kind, text string) error {
 		return nil
 	}
 	now := s.nowMs()
-	_, err := s.db.Exec(`INSERT INTO session_bundles(host,session,text,memory_ids,at) VALUES(?,?,?,'[]',?)`,
+	db := s.stateDB()
+	_, err := db.Exec(`INSERT INTO session_bundles(host,session,text,memory_ids,at) VALUES(?,?,?,'[]',?)`,
 		host, waitingPrefix(session, kind)+serial(now), text, now)
 	return err
 }
@@ -88,12 +89,13 @@ func (s *Store) TakeDelegation(host, session, kind, taker string) (string, bool,
 	prefix := waitingPrefix(session, kind)
 	n := utf8.RuneCountInString(prefix)
 	oldest := s.nowMs() - DelegationTTL.Milliseconds() // 이보다 앞에 적힌 대기 행은 시작되지 않은 위임이다
-	if _, err := s.db.Exec(`DELETE FROM session_bundles WHERE host=? AND substr(session,1,?)=? AND at<?`, host, n, prefix, oldest); err != nil {
+	db := s.stateDB()
+	if _, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND substr(session,1,?)=? AND at<?`, host, n, prefix, oldest); err != nil {
 		return "", false, err
 	}
 	for range 16 { // 다른 프로세스가 같은 줄을 먼저 가져가면 다음 줄로
 		var key string
-		err := s.db.QueryRow(`SELECT session FROM session_bundles WHERE host=? AND substr(session,1,?)=? AND at>=? ORDER BY at, rowid LIMIT 1`,
+		err := db.QueryRow(`SELECT session FROM session_bundles WHERE host=? AND substr(session,1,?)=? AND at>=? ORDER BY at, rowid LIMIT 1`,
 			host, n, prefix, oldest).Scan(&key)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", false, nil
@@ -106,7 +108,7 @@ func (s *Store) TakeDelegation(host, session, kind, taker string) (string, bool,
 			who = strings.TrimPrefix(key, prefix)
 		}
 		var text string
-		err = s.db.QueryRow(`UPDATE session_bundles SET session=? WHERE host=? AND session=? RETURNING text`,
+		err = db.QueryRow(`UPDATE session_bundles SET session=? WHERE host=? AND session=? RETURNING text`,
 			takenKey(session, who), host, key).Scan(&text)
 		switch {
 		case err == nil:
@@ -124,7 +126,7 @@ func (s *Store) TakeDelegation(host, session, kind, taker string) (string, bool,
 
 func (s *Store) takenDelegation(host, session, taker string) (string, bool, error) {
 	var text string
-	err := s.db.QueryRow(`SELECT text FROM session_bundles WHERE host=? AND session=?`, host, takenKey(session, taker)).Scan(&text)
+	err := s.stateDB().QueryRow(`SELECT text FROM session_bundles WHERE host=? AND session=?`, host, takenKey(session, taker)).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -138,7 +140,8 @@ func (s *Store) DropDelegations(host, session string) error {
 	}
 	waiting := delegationWaiting + session + delegationSep
 	taken := delegationTaken + session + delegationSep
-	_, err := s.db.Exec(`DELETE FROM session_bundles WHERE host=? AND (substr(session,1,?)=? OR substr(session,1,?)=?)`,
+	db := s.stateDB()
+	_, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND (substr(session,1,?)=? OR substr(session,1,?)=?)`,
 		host, utf8.RuneCountInString(waiting), waiting, utf8.RuneCountInString(taken), taken)
 	return err
 }

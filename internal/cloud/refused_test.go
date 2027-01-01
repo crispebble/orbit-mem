@@ -8,14 +8,13 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
-	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // refusedSave runs a write on a connection that was ended.
 func refusedSave(t *testing.T, d Dir, a Account) {
 	t.Helper()
-	if _, err := d.send(a, mcpserver.Sending{Name: "memory_revert", Args: mcpserver.RevertIn{Change: "l-1"}}); !errors.Is(err, ErrUnauthorized) {
+	if _, err := newSender(d).write(a, saving("사실", "")); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("끊긴 연결의 쓰기: %v", err)
 	}
 }

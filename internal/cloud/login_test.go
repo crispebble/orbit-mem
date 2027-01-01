@@ -409,12 +409,21 @@ func TestLogIn_같은_연결이면_연결만_바꾼다(t *testing.T) {
 	if _, err := d.Choose(func(c *Choice) error { c.Personal = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.setSent(was.Device, "k", func(*sentKey) *sentKey { return &sentKey{Saved: true} }); err != nil {
+	l, err := d.OpenWaiting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := update("l-000000000001", memA)
+	line.Device, line.Key = was.Device, "k"
+	if _, err := l.Add(line, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
 	files := func() string {
 		var b strings.Builder
-		for _, p := range []string{d.choice(), d.state(), d.sentPath(), d.DB()} {
+		for _, p := range []string{d.choice(), d.state(), d.WaitingDB(), d.DB()} {
 			x, err := os.ReadFile(p)
 			if err != nil {
 				t.Fatal(err)
@@ -436,7 +445,7 @@ func TestLogIn_같은_연결이면_연결만_바꾼다(t *testing.T) {
 		t.Errorf("%+v %+v %v", now, kept, err)
 	}
 	if files() != before {
-		t.Error("고른 것, 상태, 보낸 키, 사본이 달라졌다")
+		t.Error("고른 것, 상태, 보낼 목록, 사본이 달라졌다")
 	}
 
 	refuse := func(name, asked string, got Account, want error) {
