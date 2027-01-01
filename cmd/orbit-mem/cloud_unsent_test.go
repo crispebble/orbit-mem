@@ -813,6 +813,66 @@ func TestDisconnect_남은_글의_파일은_앞의_것을_덮지_않는다(t *te
 	}
 }
 
+func TestDisconnect_옮기지_않은_기억을_들어가지_못한_저장이라고_하지_않는다(t *testing.T) {
+	home(t)
+	write := cloud.Left{Action: "edit", Title: "못 들어간 고침", Body: "고친 글"}
+	other := cloud.Left{Action: "copy", Memory: "m-1", Title: "다른 글의 기억", Body: "서버의 글", Wants: []cloud.Want{{What: "otherText"}}}
+	const writes, others = "# Saves that did not get", "# Memories not copied"
+	for name, x := range map[string]struct {
+		left []cloud.Left
+		want []string // 이 차례로 나온다
+		not  string
+	}{
+		"저장만":    {[]cloud.Left{write}, []string{writes, write.Title}, others},
+		"다른 글만":  {[]cloud.Left{other}, []string{others, other.Title}, writes},
+		"섞여 있어도": {[]cloud.Left{other, write}, []string{writes, write.Title, others, other.Title}, "\x00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, err := writeUnsent(x.left, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			(&app{stdout: &out}).tellKept(cloud.Kept{Left: x.left}, "copy.db", path)
+			if said := out.String(); strings.Contains(said, "1 saves did not get") == (x.not == writes) || strings.Contains(said, "1 memories were not copied") == (x.not == others) {
+				t.Errorf("%s", said)
+			}
+			at := 0
+			for _, want := range x.want {
+				i := strings.Index(string(b)[at:], want)
+				if i < 0 {
+					t.Fatalf("%q가 없거나 차례가 다르다:\n%s", want, b)
+				}
+				at += i
+			}
+			if strings.Contains(string(b), x.not) {
+				t.Errorf("맞지 않는 머리글:\n%s", b)
+			}
+		})
+	}
+}
+
+func TestDisconnect_두려던_기한과_낡음을_말로_적는다(t *testing.T) {
+	for _, x := range []struct {
+		want cloud.Want
+		said string
+	}{
+		{cloud.Want{What: "retention", Value: memory.RetentionVolatile}, "To be kept for a few days only"},
+		{cloud.Want{What: "retention", Value: memory.RetentionDurable}, "To be kept for long and reviewed from time to time"},
+		{cloud.Want{What: "retention"}, "To be kept with no end date"},
+		{cloud.Want{What: "staleReason", Value: "새 규칙이 있다"}, "To be marked as out of date. Why: 새 규칙이 있다"},
+		{cloud.Want{What: "staleReason"}, "No longer to be marked as out of date"},
+	} {
+		if got := wantText(cloud.Left{}, x.want); got != x.said {
+			t.Errorf("%+v: %q", x.want, got)
+		}
+	}
+}
+
 func TestForget_서버에서_지우고_목록의_글을_못_빼면_다음에_할_일을_말한다(t *testing.T) {
 	c, _ := connectedHome(t)
 	runOK(t, "", "cloud", "add")
