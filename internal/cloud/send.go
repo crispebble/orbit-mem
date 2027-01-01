@@ -648,7 +648,10 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	if specific && s.failedLong(q) {
 		return s.turnDown(w, q, ErrLineFails, mine)
 	}
-	return fault, why, w.faulted(q.Seq, why.Error(), specific || q.FailingSince != 0)
+	// 서버의 408은 본문을 읽다 그친 것이라 적은 것이 없다. 앞단이 직접 막은 것은 서버에 닿았는지 말하지 않는다.
+	_, coded := errors.AsType[*cloudapi.Error](why)
+	unsure := q.Unsure || !(coded && errors.Is(why, ErrCutShort))
+	return fault, why, w.faulted(q.Seq, why.Error(), specific || q.FailingSince != 0, unsure)
 }
 
 // failedLong says whether the server has failed at q alone for refuseAfter.

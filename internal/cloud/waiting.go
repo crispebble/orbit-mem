@@ -627,12 +627,18 @@ func (w *WaitingList) Tried(seq int64, why string, failing bool) error {
 const triedSQL = `UPDATE writes SET tries=ifnull(tries,0)+1, tried_at=?, why=?,
 	failing_since=CASE WHEN ? THEN ifnull(failing_since, ?) END WHERE seq=? AND state=?`
 
-// faulted is Tried of a line that the server itself failed at, which it keeps too (resting).
-func (w *WaitingList) faulted(seq int64, why string, failing bool) error {
+// faulted is Tried of a line that the server itself failed at, which it keeps too (resting). unsure says whether the server may
+// have the write (Queued.Unsure).
+func (w *WaitingList) faulted(seq int64, why string, failing, unsure bool) error {
 	return w.write(func(tx *sql.Tx) error {
 		now := w.now()
 		if err := changed(tx.Exec(triedSQL, now, why, failing, now, seq, StateWaiting)); err != nil {
 			return err
+		}
+		if !unsure {
+			if _, err := tx.Exec(`UPDATE writes SET unsure=NULL WHERE seq=?`, seq); err != nil {
+				return err
+			}
 		}
 		faults, err := readFaults(tx)
 		if err != nil {
@@ -663,6 +669,13 @@ func readFaults(q querier) (map[int64]int64, error) {
 		out = map[int64]int64{} // 못 읽으면 한 번 더 보낼 뿐이다
 	}
 	return out, err
+}
+
+// justFaulted says whether the last send of q ended with the server itself failing at it, a moment ago.
+func (w *WaitingList) justFaulted(q Queued) bool {
+	faults, err := readFaults(w.db)
+	at, ok := faults[q.Seq]
+	return err == nil && ok && at == q.TriedAt
 }
 
 // NotDone records that the server answered a send of the waiting line q and did not write it, for why, and that q stays. q is

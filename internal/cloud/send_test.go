@@ -838,7 +838,7 @@ func TestDrain_본문이_잘린_줄은_건너뛰고_준비_안_된_서버에는_
 				t.Errorf("쓰기의 길이 없다고 했다: %+v %v", reach, err)
 			}
 			if x.sent > 0 {
-				if got := s.list(StateWaiting); len(got) != 1 || got[0].Why != ErrCutShort.Error() || !got[0].Unsure || got[0].FailingSince == 0 {
+				if got := s.list(StateWaiting); len(got) != 1 || got[0].Why != ErrCutShort.Error() || got[0].Unsure || got[0].FailingSince == 0 {
 					t.Errorf("%+v", got)
 				}
 			}
@@ -874,6 +874,33 @@ func TestDrain_앞단이_크기나_시간으로_막은_줄은_저만_기다린�
 			s.drain()
 			s.once("작은 사실", "큰 사실")
 		})
+	}
+}
+
+// 서버의 408은 본문을 읽다 그친 것이라 아무것도 적지 않았다. 그 줄이 「닿았을 수 있음」으로 남으면 서버 없이 지우거나 물릴 수 없다.
+func TestSend_서버의_408을_받은_줄은_닿았을_수_있는_줄이_아니다(t *testing.T) {
+	s := newSending(t)
+	s.only("큰 사실", 408, unready)
+	id := s.waits(saving("큰 사실", "")).Memory.ID // 오류로 답하지 않고 기다린다
+	s.queue(saving("작은 사실", ""))
+	s.later()
+	s.drain()
+	got := s.list(StateWaiting)
+	if len(got) != 1 || got[0].Unsure || got[0].Why != ErrCutShort.Error() || got[0].Tries != 2 || got[0].TriedAt != s.now.UnixMilli() || got[0].FailingSince == 0 {
+		t.Fatalf("%+v", got)
+	}
+	if plan, err := s.d.PlanForget([]string{id}); err != nil || len(plan.Local) != 1 {
+		t.Errorf("서버에 물어야 지울 수 있다고 했다: %+v %v", plan, err)
+	}
+	// 앞선 시도의 답을 잃었으면 그 뒤의 408은 그것을 말하지 않는다
+	s.later()
+	s.says(502, "", "")
+	s.drain()
+	s.later()
+	s.only("큰 사실", 408, unready)
+	s.drain()
+	if got := s.list(StateWaiting); len(got) != 1 || !got[0].Unsure {
+		t.Errorf("%+v", got)
 	}
 }
 

@@ -690,7 +690,11 @@ func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why e
 	if err != nil {
 		return unsureOf(err)
 	}
-	if told := s.heard(a, now); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
+	said := now
+	if w.justFaulted(now) { // 서버가 이 쓰기를 거절한 것이 아니라 실패한 것이다: 까닭이 있어도 줄은 기다린다
+		said = Queued{}
+	}
+	if told := s.heard(a, said); ok && told != nil && !(keeps && errors.Is(told, mcpserver.ErrReadOnly)) && (now.Tries > q.Tries || s.heard(a, Queued{}) != nil) {
 		if gone, _ := w.Withdraw(q.Seq, told.Error()); gone {
 			return told
 		}
