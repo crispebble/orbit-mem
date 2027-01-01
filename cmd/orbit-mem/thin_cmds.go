@@ -665,6 +665,7 @@ func cmdForget(a *app, args []string) error {
 			}
 		}
 		out, err := d.Forget(plan, *reason, strings.TrimSpace(*quote))
+		eraseMoved(s)
 		for _, st := range beside {
 			_ = st.DeletedElsewhere() // 지우는 사이에 적힌 묶음까지. 못 해도 앞의 표시가 있다
 			_ = st.EraseLeft()

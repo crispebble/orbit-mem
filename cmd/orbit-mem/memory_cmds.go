@@ -38,6 +38,7 @@ func openStore() (*memory.Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	eraseMoved(s)
 	_ = s.EraseLeft()   // 못 하면 표시가 남아 다음에 한다
 	s.LocalFiles = true // 이 컴퓨터의 기억이다: 원장과 출처의 경로는 여기 있는 파일이다
 	if cfg, err := loadConfig(); err == nil {
@@ -49,6 +50,19 @@ func openStore() (*memory.Store, error) {
 		return err == nil && cfg.Metrics
 	}
 	return s, nil
+}
+
+// eraseMoved blanks in own, this computer's store, what it still says of the memories that were deleted for good in the cloud
+// (memory.Store.EraseBeside). What it cannot do now the next open does.
+func eraseMoved(own *memory.Store) {
+	replica, info, err := memory.OpenRead(cloudDir().DB())
+	if err != nil { // 연결하지 않았으면 사본이 없다
+		return
+	}
+	defer replica.Close()
+	if info.State == memory.SchemaOK {
+		_ = own.EraseBeside(replica)
+	}
 }
 
 // policyOf is the write policy of the configuration (the repeated-correction count, A2).

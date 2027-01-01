@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -81,6 +82,59 @@ func markEraseBundlesTx(tx *sql.Tx, where string, args ...any) error {
 // bundles, and in the file where they were before they moved or as writes not sent yet. EraseLeft then erases it.
 func (s *Store) DeletedElsewhere() error {
 	return s.stateTx(func(tx *sql.Tx) error { return markEraseTx(tx, s.nowMs()) })
+}
+
+// metaErasedBeside is the meta key, in a replica, of the last row of its forgotten table that EraseBeside has taken to the store
+// beside it.
+const metaErasedBeside = "erase.beside"
+
+// EraseBeside blanks what this store still says of the memories that replica heard were deleted for good since the last call: a
+// memory that moved (MoveOut) leaves its text in the ledger and the proposals here, and session bundles and delegations may have
+// that of any. A memory this store holds is left as it is. EraseLeft then erases the text from the file.
+//
+// 이 컴퓨터의 저장소는 서버의 지움을 받지 않는다. 사본에 적힌 것을 저장소를 여는 쪽이 옮긴다. 어디까지 옮겼는지는 사본에 적는다: 사본을 새로
+// 받으면 줄 번호도 처음부터다.
+func (s *Store) EraseBeside(replica *Store) error {
+	after, _ := strconv.ParseInt(replica.Meta(metaErasedBeside), 10, 64)
+	rows, err := replica.db.Query(`SELECT rowid, id FROM forgotten WHERE rowid>? ORDER BY rowid`, after)
+	if noForgottenTable(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&after, &id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return err
+	}
+	if err := s.inTx(func(tx *sql.Tx) error { return blankTx(tx, ids, s.nowMs()) }); err != nil {
+		return err
+	}
+	return replica.SetMeta(metaErasedBeside, strconv.FormatInt(after, 10))
+}
+
+// blankTx blanks what this store says of those of ids that it does not hold, and marks the file to be erased.
+func blankTx(tx *sql.Tx, ids []string, now int64) error {
+	var away []string
+	for _, id := range ids {
+		if _, err := getTx(tx, id); errors.Is(err, ErrNotFound) {
+			away = append(away, id)
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := scrubAuditTx(tx, away, now); err != nil {
+		return err
+	}
+	return markEraseTx(tx, now)
 }
 
 // EraseLeft erases from the file what deleted memories left there, when an earlier try could not, and deletes the temp copies of
