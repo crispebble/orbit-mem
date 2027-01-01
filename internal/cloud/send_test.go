@@ -1201,6 +1201,24 @@ func TestDrain_48시간_고장_뒤에_모두_적힌다(t *testing.T) {
 	_ = first
 }
 
+// 쓰기만 안에서 실패하는 서버(디스크에 쓰지 못한다)도 받기에는 답한다. 혼자 기다리는 줄이 그 탓을 지지 않는다.
+func TestDrain_쓰기만_고장_난_서버에서_혼자_기다리는_줄은_거절하지_않는다(t *testing.T) {
+	s := newSending(t)
+	s.queue(saving("혼자 기다리는 사실", ""))
+	s.says(500, "Content-Type: application/json", broken)
+	for range 14 {
+		s.drain()
+		s.received()
+		s.now = s.now.Add(2 * time.Hour)
+	}
+	if got := s.list(); len(got) != 1 || got[0].State != StateWaiting || len(s.notices()) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	s.ask(nil)
+	s.drain()
+	s.once("혼자 기다리는 사실")
+}
+
 func TestSend_늘_늦게_답하는_서버에도_뒤에서_보내면_다_나간다(t *testing.T) {
 	shortSend(t, 300*time.Millisecond, 10*time.Second)
 	s := newSending(t)

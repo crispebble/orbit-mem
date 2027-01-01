@@ -543,8 +543,8 @@ func (s sender) turnDown(w *WaitingList, q Queued, why error, mine *own) (end, e
 }
 
 // fault records that q got no usable answer. A line that the server itself has failed at for long (ErrServer) while it took others
-// is refused: it would hold up what must go after it for ever. After any other error the server has not seen the line, which
-// waits on, however long.
+// is refused: it would hold up what must go after it for ever. While it takes no other the server is the cause, and after any other
+// error it has not seen the line: the line waits on, however long.
 func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, mine *own) (end, error, error) {
 	if mine != nil {
 		mine.last = why
@@ -555,21 +555,13 @@ func (s sender) fault(ctx context.Context, w *WaitingList, q Queued, why error, 
 	if !errors.Is(why, ErrServer) {
 		return fault, why, w.Tried(q.Seq, why.Error(), false)
 	}
-	alive, err := w.TakenAt()
+	taken, err := w.TakenAt()
 	if err != nil {
 		return fault, why, err
 	}
-	if _, others, err := w.Next(q.Device, []int64{q.Seq}); err != nil {
-		return fault, why, err
-	} else if !others { // 남은 줄은 모두 이 줄의 뒤에 선다. 다른 줄이 갈 수 없으니 받기가 된 것으로 서버가 살아 있음을 안다
-		reached, err := w.time(metaReached)
-		if err != nil {
-			return fault, why, err
-		}
-		alive = max(alive, reached)
-	}
-	// 앞의 시도 뒤에 서버가 다른 것에는 답했으면 서버가 아니라 이 줄의 탓이다. 서버가 통째로 고장 난 동안에는 그런 것이 없다.
-	specific := q.TriedAt != 0 && alive >= q.TriedAt
+	// 앞의 시도 뒤에 서버가 다른 줄을 받았으면 서버가 아니라 이 줄의 탓이다. 받기가 되는 것은 증거가 아니다: 디스크에 쓰지 못하는 서버도
+	// 바뀐 것은 준다. 보낼 다른 줄이 없으면 이 줄과 그 뒤의 것은 다른 저장이 하나 갈 때까지 기다린다.
+	specific := q.TriedAt != 0 && taken >= q.TriedAt
 	if specific && s.failedLong(q) {
 		return s.turnDown(w, q, ErrLineFails, mine)
 	}
