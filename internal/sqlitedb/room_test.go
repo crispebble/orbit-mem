@@ -153,3 +153,55 @@ func TestIsFull_빈자리가_적을_때만_써_보고_정한다(t *testing.T) {
 		t.Errorf("써 본 파일이 남았다: %v %v", left, err)
 	}
 }
+
+// 꽉 찬 APFS에는 128KB 파일은 써지는데 -shm을 늘리지 못하는 구간이 있다(SQLITE_IOERR_SHMSIZE). 써 보는 검사만으로는 그것을 모른다.
+func TestFullCode_쓰다_난_입출력_오류는_빈자리가_적으면_디스크_탓이고_나머지는_써_보고_정한다(t *testing.T) {
+	const (
+		never = iota // 디스크 탓이 아니다
+		tried        // 써지지 않을 때만
+		low          // 빈자리가 적기만 해도
+	)
+	oldFull, oldLow := DiskFull, diskLow
+	t.Cleanup(func() { DiskFull, diskLow = oldFull, oldLow })
+	for name, c := range map[string]struct{ code, blames int }{
+		"IOERR_SHMSIZE":   {4874, low},
+		"IOERR_WRITE":     {778, low},
+		"IOERR_FSYNC":     {1034, low},
+		"IOERR_DIR_FSYNC": {1290, low},
+		"IOERR_TRUNCATE":  {1546, low},
+		"IOERR":           {10, tried},
+		"IOERR_READ":      {266, tried},
+		"IOERR_ACCESS":    {3338, tried},
+		"IOERR_SHMOPEN":   {4618, tried}, // 권한이 없어도 난다
+		"CANTOPEN":        {14, tried},
+		"READONLY":        {8, never},
+		"AUTH":            {23, never},
+		"CORRUPT":         {11, never},
+	} {
+		for _, disk := range []int{never, low, tried} { // 넉넉함, 적지만 써짐, 적고 써지지 않음
+			DiskFull = func(string) bool { return disk == tried }
+			diskLow = func(string) bool { return disk != never }
+			want := c.blames == low && disk != never || c.blames == tried && disk == tried
+			if got := fullCode(c.code, "/x"); got != want {
+				t.Errorf("%s, 디스크 %d: %v", name, disk, got)
+			}
+		}
+	}
+	if !fullCode(13, "/x") {
+		t.Error("SQLite가 꽉 찼다고 했다")
+	}
+}
+
+func TestIsLow_빈자리의_수로_정하고_재지_못하면_아니다(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		free int64
+		err  error
+		want bool
+	}{{0, nil, true}, {2848 << 10, nil, true}, {lowRoom, nil, false}, {1 << 40, nil, false}, {0, errors.ErrUnsupported, false}} {
+		asked := ""
+		if got := isLow(filepath.Join(dir, "없는", "폴더"), func(d string) (int64, error) { asked = d; return c.free, c.err }); got != c.want || asked != dir {
+			t.Errorf("%d %v: %v, 본 곳 %q", c.free, c.err, got, asked)
+		}
+	}
+}
