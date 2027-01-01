@@ -1291,13 +1291,6 @@ func writeSeatTx(tx *sql.Tx, m Memory, action, reason string, now int64) ([]Disp
 		m.Retention, m.ReviewDays, m.ReviewAt, m.ExpiresAt, m.Topic, toolsJSON(m.Tools), aliasesJSON(m.Aliases), m.Pinned, m.ID); err != nil {
 		return nil, err
 	}
-	if m.State != StateCurrent {
-		if err := closeSplitsOfTx(tx, m.ID, m.State, now); err != nil {
-			return nil, err
-		}
-	} else if err := closeSaidSplitsTx(tx, m, now); err != nil {
-		return nil, err
-	}
 	// 주제 자리는 고친 기억이 들어간 뒤에 맞춘다: 같은 자리의 옛 현재값은 여기서 대체된다(seat.go).
 	displaced, err := settleSeatTx(tx, m.ID, now)
 	if err != nil {

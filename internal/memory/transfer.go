@@ -193,10 +193,14 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			notes = map[string]any{NotePinDropped: drops}
 			res.PinDropped = append(res.PinDropped, drops...)
 		}
-		if _, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
+		id, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
 			Targets: []string{d.Before.ID, d.Winner}, Before: LedgerBefore{Memories: before}, Notes: notes,
 			Summary: "들여오기: 같은 자리의 현재값 " + d.Before.ID + "를 더 새 " + d.Winner + "가 대체함",
-			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason}); err != nil {
+			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason})
+		if err != nil {
+			return res, err
+		}
+		if err := s.settleSplitsTx(tx, changeLine{id: id, kind: ChangeImportSeat, before: before}, splitFacts{}); err != nil {
 			return res, err
 		}
 	}

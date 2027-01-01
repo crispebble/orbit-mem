@@ -50,13 +50,29 @@ func savedAs(t *testing.T, s *Store, in SaveInput) (Memory, SaveReport) {
 	return m, rep
 }
 
+// lateConns는 끊긴 컴퓨터의 쓰기(*Late)마다 그 컴퓨터의 연결이다: 서버는 늦게 온 쓰기를 어느 컴퓨터가 보냈는지 안다.
+var lateConns sync.Map
+
+// whoOn은 지금 s에서 도는 쓰기의 주체다. 연결을 적지 않은 늦은 쓰기는 그것을 쓴 컴퓨터의 것이다.
+func whoOn(s *Store, who Who) Who {
+	if conn, ok := lateConns.Load(s.Late); ok && who.Connection == "" {
+		who.Connection = conn.(string)
+	}
+	return who
+}
+
 func saveBy(in SaveInput) func(s *Store) error {
-	return func(s *Store) error { _, _, err := s.SaveWith(in); return err }
+	return func(s *Store) error {
+		in := in
+		in.Who = whoOn(s, in.Who)
+		_, _, err := s.SaveWith(in)
+		return err
+	}
 }
 
 func updateBy(in UpdateInput) func(s *Store) error {
 	in.Who = ai
-	return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }
+	return updateAs(in)
 }
 
 // openPair는 같은 자리의 어긋남 쌍이다: 사용자의 핵심 규칙 old와, 그것과 어긋난다고 표시된 새 기억 neu. 종류 무리가 달라 둘 다 현재값이다.

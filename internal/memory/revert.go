@@ -131,9 +131,9 @@ type changeSet struct {
 	displaced   []string // 되살린 기억에 주제 자리를 내준, 그 줄과 무관한 기억(되돌리기·복원 결과에 실음)
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
 	moves       []reviewMove
-	said        []string // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
-	seated      []string // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
-	closed      []closedMark
+	said        []string   // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
+	seated      []string   // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
+	facts       splitFacts // 갈라진 글에 대해 줄이 스스로 말하지 않는 것(split_facts.go)
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -208,7 +208,7 @@ func (cs *changeSet) unmoved(m Memory) Memory {
 // changeMark is a place in a changeSet to go back to (a SAVEPOINT of the learn report).
 type changeMark struct {
 	order, created, sources, gone, links, linksGone, ends, dropped, displaced, expiryReset int
-	moves, said, seated, closed                                                            int
+	moves, said, seated, settled                                                           int
 }
 
 var changeSets sync.Map // *sql.Tx → *changeSet
@@ -256,7 +256,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.moves = append(dst.moves, cs.moves...)
 	dst.said = append(dst.said, cs.said...)
 	dst.seated = append(dst.seated, cs.seated...)
-	dst.closed = append(dst.closed, cs.closed...)
+	dst.facts.ends = append(dst.facts.ends, cs.facts.ends...)
 }
 
 func (cs *changeSet) close(tx *sql.Tx) { changeSets.Delete(tx) }
@@ -274,7 +274,7 @@ func changeOf(q any) *changeSet {
 
 func (cs *changeSet) mark() changeMark {
 	return changeMark{len(cs.order), len(cs.created), len(cs.sources), len(cs.sourcesGone), len(cs.links), len(cs.linksGone), len(cs.linkEnds), len(cs.dropped),
-		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated), len(cs.closed)}
+		len(cs.displaced), len(cs.expiryReset), len(cs.moves), len(cs.said), len(cs.seated), len(cs.facts.ends)}
 }
 
 // rollbackTo forgets what was collected after m (its writes were rolled back to the matching SAVEPOINT).
@@ -290,7 +290,7 @@ func (cs *changeSet) rollbackTo(m changeMark) {
 	cs.linkEnds, cs.dropped = cs.linkEnds[:m.ends], cs.dropped[:m.dropped]
 	cs.displaced, cs.expiryReset, cs.moves = cs.displaced[:m.displaced], cs.expiryReset[:m.expiryReset], cs.moves[:m.moves]
 	cs.said, cs.seated = cs.said[:m.said], cs.seated[:m.seated]
-	cs.closed = cs.closed[:m.closed]
+	cs.facts.ends = cs.facts.ends[:m.settled]
 }
 
 func (cs *changeSet) empty() bool {
@@ -543,9 +543,13 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	if err := lowerWordsTx(tx, cs, c); err != nil {
 		return "", err
 	}
+	line := changeLine{conn: w.Connection, kind: c.Kind, revertOf: c.RevertOf, created: cs.created}
+	for _, id := range cs.order {
+		line.before = append(line.before, cs.before[id])
+	}
 	if w.collect != nil {
 		cs.mergeInto(w.collect)
-		return "", nil
+		return "", s.settleSplitsTx(tx, line, splitFacts{})
 	}
 	if cs.empty() && c.RevertOf == "" {
 		return "", nil
@@ -624,7 +628,6 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		c.Notes[NoteSeated] = uniq(cs.seated)
 		c.Targets = uniq(append(c.Targets, cs.seated...))
 	}
-	c.noteClosed(cs.closed)
 	if len(cs.expiryReset) > 0 {
 		if c.Notes == nil {
 			c.Notes = map[string]any{}
@@ -636,7 +639,12 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	} else {
 		c.Summary = strings.TrimSpace(c.Summary) + "\n" + diff.String()
 	}
-	return s.recordChangeTx(tx, c)
+	id, err := s.recordChangeTx(tx, c)
+	if err != nil {
+		return "", err
+	}
+	line.id = id
+	return id, s.settleSplitsTx(tx, line, cs.facts)
 }
 
 // inheritPinsTx passes, for every memory of ids the change made superseded while it was a current pinned one, its core
@@ -928,7 +936,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	if len(res.Reverted) == 0 {
 		return nothing
 	}
-	return closeUndoneSplitsTx(tx, set, s.recordedAt(s.nowMs()))
+	return nil
 }
 
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
@@ -1005,11 +1013,6 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 		}
 		res.File = e.Before.File.Path
 	}
-	stood, err := s.stoodTx(tx, cs)
-	if err != nil {
-		return err
-	}
-	c.noteStood(stood)
 	id, err := s.finishChangeTx(tx, cs, c, who)
 	if err != nil {
 		return err
@@ -2620,13 +2623,10 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
-		if same {
-			err = sharedTextTx(tx, id, ContentOf(snap), nil, nil)
-		} else {
-			err = s.closeSeenSplitsTx(tx, id, splitEdited)
-		}
-		if err != nil {
-			return err
+		if !same {
+			if err := s.closeSeenSplitsTx(tx, id, splitEdited); err != nil {
+				return err
+			}
 		}
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)

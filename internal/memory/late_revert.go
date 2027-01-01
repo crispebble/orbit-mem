@@ -121,7 +121,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	for i, u := range lines {
 		e := u.e
 		if err := func() error {
-			j.cs, j.kept, j.stood = u.cs, nil, nil
+			j.cs, j.kept = u.cs, nil
 			j.cs.collect(tx)
 			defer j.cs.close(tx)
 			if i == 0 {
@@ -156,7 +156,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return err
 		}
 	}
-	return closeUndoneSplitsTx(tx, p.about, s.recordedAt(j.now))
+	return nil
 }
 
 // reviewBeforeTx is the review date next, what the undo leaves of t, gets: the one from before the lines taken out, unless

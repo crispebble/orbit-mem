@@ -100,14 +100,6 @@ var pairEnds = map[string][]string{
 	"고친 글/마지막 줄 되돌리기, 다시 저장": {`현재값 "바탕"`, "표시 처음 글"},
 }
 
-// pairsKnown은 아직 차례에 따라 공통 글이 「바탕」이나 「없음」으로 갈리는 쌍이다. 줄기만 한다.
-var pairsKnown = []string{
-	"치운 것/같은 주제, 되살리기", "치운 것/같은 주제, 마지막 줄 되돌리기", "치운 것/고쳐 다시 저장, 되살리기", "치운 것/고쳐 다시 저장, 마지막 줄 되돌리기",
-	"치운 것/되살리기, 같은 주제", "치운 것/되살리기, 고쳐 다시 저장", "치운 것/마지막 줄 되돌리기, 같은 주제", "치운 것/마지막 줄 되돌리기, 고쳐 다시 저장",
-	"대체된 것/같은 주제, 마지막 줄 되돌리기", "대체된 것/고쳐 다시 저장, 마지막 줄 되돌리기",
-	"대체된 것/마지막 줄 되돌리기, 같은 주제", "대체된 것/마지막 줄 되돌리기, 고쳐 다시 저장",
-}
-
 // TestLate_두_쓰기의_어느_쌍이든_온_차례가_달라도_같다는 한 기억에 두 컴퓨터가 하는 일의 모든 쌍을 두 차례로 보낸다. 나중에 쓴 것이 상태를
 // 정하고, 진 글마다 표시가 하나다.
 func TestLate_두_쓰기의_어느_쌍이든_온_차례가_달라도_같다(t *testing.T) {
@@ -133,6 +125,7 @@ func TestLate_두_쓰기의_어느_쌍이든_온_차례가_달라도_같다(t *t
 						for pc, act := range []pairAct{first, second} {
 							id := []string{aID, bID}[pc]
 							l := Late{Op: fmt.Sprintf("l-%012x", pc+1), Memory: id, First: true, Named: []string{oldID}}
+							lateConns.Store(&l, w.pcs[pc].conn)
 							at := w.left.Add([]time.Duration{h10, h11}[pc])
 							run := act.run([]string{"s-a", "s-b"}[pc], id)
 							if err := asLate(w.pcs[pc].s, &l, at, at, run); err != nil {
@@ -158,11 +151,7 @@ func TestLate_두_쓰기의_어느_쌍이든_온_차례가_달라도_같다(t *t
 							t.Errorf("%q가 없다:\n%s", want, got[0])
 						}
 					}
-					if slices.Contains(pairsKnown, name) {
-						if got[0] == got[1] {
-							t.Errorf("이제 같다: pairsKnown에서 뺀다")
-						}
-					} else if got[0] != got[1] {
+					if got[0] != got[1] {
 						t.Errorf("먼저 쓴 것이 먼저 오면\n%s\n나중에 쓴 것이 먼저 오면\n%s", got[0], got[1])
 					}
 				})

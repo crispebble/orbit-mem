@@ -116,8 +116,8 @@ type lateRun struct {
 	was     map[string]Basis // 건드린 기억의 쓰기 전 내용
 	created []string
 	notes   []LateNote
-	marked  []string            // 단 갈라짐 표시
-	covered []string            // 기억이 치워져 있어 닫힌 채 단 표시(split_revert.go)
+	asked   []askedSplit        // 이 쓰기가 밀리게 둔 글의 표시
+	marked  []string            // 그 가운데 끝에 열린 것(tellSplitsTx)
 	links   []string            // 잇거나 뗀 연결(links.go)
 	dropped bool                // 적을 것이 남지 않았다
 	outdone bool                // 이 쓰기의 기억이 고친 때로 견준 자리에서 밀렸다(settleSeatTx)
@@ -416,10 +416,10 @@ func (s *Store) onceCheckedTx(fn func(tx *sql.Tx, done func() error) error, inst
 		}); err != nil {
 			return err
 		}
-		if err := l.recordNotesTx(); err != nil {
+		if err := s.tellSplitsTx(tx); err != nil {
 			return err
 		}
-		if err := l.sharedTextsTx(tx); err != nil {
+		if err := l.recordNotesTx(); err != nil {
 			return err
 		}
 		ran = l.run

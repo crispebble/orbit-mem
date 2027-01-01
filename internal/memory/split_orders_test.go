@@ -46,6 +46,13 @@ var orderFixed = []orderScene{
 	{scripts: []string{"EPU", "E"}},
 	{scripts: []string{"ER", "E"}},
 	{scripts: []string{"ERU", "E"}},
+	{scripts: []string{"ETB", "T"}},
+	{scripts: []string{"ETB", "E"}},
+	{scripts: []string{"ETB", "E", "T"}},
+	{scripts: []string{"ERB", "E"}},
+	{scripts: []string{"EEB", "E"}},
+	{scripts: []string{"EPB", "E"}},
+	{scripts: []string{"EPB", "P"}},
 }
 
 type orderScene struct {
@@ -171,6 +178,14 @@ func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 				run = saveBy(in)
 			case 'T':
 				run = saveBy(save(name+"의 새 기억", name+"의 새 글", "주제"))
+			case 'B':
+				run = func(s *Store) error {
+					m, err := s.Get(oldID)
+					if err == nil {
+						_, err = s.RestoreVersion(oldID, m.Version-1, who)
+					}
+					return err
+				}
 			case 'U':
 				last := w.writes[pc][i-1].late.Op
 				run = func(s *Store) error { _, err := s.Revert(last, who); return err }
@@ -416,8 +431,7 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 					w.mustSend(ops[pc])
 				}
 				bodyIs(oldID, "8080")(t, s)
-				// 남의 것이 먼저 오면 아직 표시가 더 남는다
-				if got := lostTexts(t, s); (len(got) != 0) != (order[0] == 1) {
+				if got := lostTexts(t, s); len(got) != 0 {
 					t.Errorf("표시 %q", got)
 				}
 			})
@@ -428,47 +442,12 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 // ordersKnown은 아직 어긋나는 장면이다. 줄기만 한다: 여기 없는 장면이 어긋나거나, 있는 장면이 맞으면 실패한다.
 var ordersKnown = map[string][]string{
 	orderBases: {
-		"E EE R 번갈아", "EE E P 번갈아", "EE E T", "EE P E 번갈아", "EE P S", "EE R E", "EE R P 번갈아", "EE R S 번갈아", "EE R T", "EE S P 번갈아",
-		"EE S T", "EE T E", "EE T S 번갈아", "EE T T", "EP E", "P EE E 번갈아", "P EE S", "S EE R 번갈아", "SE S", "SE S E", "SU S E", "T EE E",
-		"T EE S 번갈아", "T EE T", "T T EE",
-	},
-	orderHidden: {
-		"E E P", "E E T", "E EE P", "E EE R 번갈아", "E EE T 번갈아", "E EU P", "E EU T 번갈아", "E P E", "E P EE 번갈아", "E P EU", "E P PU 번갈아",
-		"E P RU 번갈아", "E P S", "E PU P 번갈아", "E PU T", "E R E", "E R EE 번갈아", "E R P", "E R S", "E R T", "E RU P 번갈아", "E RU T",
-		"E S P", "E S T", "E T E", "E T EE 번갈아", "E T EU", "E T PU 번갈아", "E T RU 번갈아", "E T S", "E T T", "EE E P 번갈아", "EE E T",
-		"EE P E 번갈아", "EE P S", "EE R E", "EE R T", "EE S P 번갈아", "EE S T", "EE T E", "EE T S 번갈아", "EE T T", "EUU E P", "EUU E PU",
-		"P E E", "P E EE", "P E EU 번갈아", "P E PU", "P E RU", "P E S", "P EE E 번갈아", "P EE S", "P PU E", "P PU S 번갈아", "P S E",
-		"P S EE 번갈아", "P S EU", "P S PU 번갈아", "P S RU 번갈아", "PU E P 번갈아", "PU E T", "PU P E 번갈아", "PU P S", "PU S P 번갈아", "PU S T",
-		"PU T E", "PU T S 번갈아", "S E P", "S E T", "S EE P", "S EE R 번갈아", "S EE T 번갈아", "S EU P", "S EU T 번갈아", "S P E", "S P EE 번갈아",
-		"S P EU", "S P PU 번갈아", "S P RU 번갈아", "S PU P 번갈아", "S PU T", "S R E", "S R EE 번갈아", "S R P", "S R T", "S RU P 번갈아", "S RU T",
-		"S T E", "S T EE 번갈아", "S T EU", "S T PU 번갈아", "S T RU 번갈아", "S T T", "SE S E", "SU S E", "T E E", "T E EE 번갈아", "T E EU",
-		"T E PU 번갈아", "T E RU 번갈아", "T E S", "T E T", "T EE E", "T EE S 번갈아", "T EE T", "T PU E 번갈아", "T PU S", "T S E", "T S EE",
-		"T S EU 번갈아", "T S PU", "T S RU", "T S T", "T T E", "T T EE", "T T S", "T T T", "TU E T",
-	},
-	orderOther: {
-		"E EE R 번갈아", "E P P", "E P T", "E RU P 번갈아", "E T P", "E T RU 번갈아", "EE P P", "EE P T 번갈아", "EE R E", "EE R T", "EE T P 번갈아",
-		"EE T T", "P E P", "P E T", "P EE P", "P EE T 번갈아", "P P E", "P P EE 번갈아", "P P S", "P S P", "P S T", "P T E", "P T EE 번갈아",
-		"P T S", "S EE R 번갈아", "S P P", "S P T", "S RU P 번갈아", "S T P", "S T RU 번갈아", "T E P", "T E RU 번갈아", "T EE P 번갈아", "T EE T",
-		"T P E", "T P EE", "T P S", "T S P", "T S RU", "T T EE",
+		"EE P R 번갈아", "P EE R 번갈아", "P R E", "P R EE 번갈아", "P R S", "SE S E", "T R E", "T R EE", "T R S",
 	},
 	orderExtra: {
-		"E EU E 번갈아", "E EU S", "E P P", "E P R", "E P T", "E PU P 번갈아", "E RU P 번갈아", "E T P", "E T PU 번갈아", "E T R", "E T RU 번갈아",
-		"EE P P", "EE P R 번갈아", "EE P T 번갈아", "EE PU", "EE R 번갈아", "EE RU", "EE RU 번갈아", "EE S S 번갈아", "EE T P 번갈아", "EE T R",
-		"EEU E RUUU", "ER E", "EU P P", "EU P T 번갈아", "EU R E", "EU R P 번갈아", "EU R S 번갈아", "EU R T", "EU RU 번갈아", "EU T P 번갈아",
-		"EU T T", "P E P", "P E R", "P E T", "P EE P", "P EE R 번갈아", "P EE T 번갈아", "P EU P", "P EU T 번갈아", "P P E", "P P EE 번갈아",
-		"P P EU", "P P S", "P PU P 번갈아", "P R E", "P R EE 번갈아", "P R S", "P RU E", "P RU P 번갈아", "P RU S 번갈아", "P S P", "P S R",
-		"P S S", "P S T", "P T E", "P T EE 번갈아", "P T EU", "P T PU 번갈아", "P T RU 번갈아", "P T S", "PU E P 번갈아", "PU EE 번갈아",
-		"PU P E 번갈아", "PU P R 번갈아", "PU P T 번갈아", "PU R P 번갈아", "PU S P 번갈아", "PU S S 번갈아", "PU T P 번갈아", "PU T S 번갈아", "PU T 번갈아",
-		"R PU T 번갈아", "R RU T 번갈아", "R T PU", "R T RU", "RU E T 번갈아", "RU P P 번갈아", "RU P S 번갈아", "RU P 번갈아", "RU R T 번갈아",
-		"RU S T 번갈아", "RU T E 번갈아", "RU T R 번갈아", "RU T T 번갈아", "S EU E 번갈아", "S P P", "S P R", "S P S", "S P T", "S PU P 번갈아",
-		"S PU S 번갈아", "S RU P 번갈아", "S S E", "S S EE 번갈아", "S S EU", "S S P", "S S PU 번갈아", "S S RU 번갈아", "S S T", "S T P",
-		"S T PU 번갈아", "S T R", "S T RU 번갈아", "S T S", "T E P", "T E PU 번갈아", "T E R", "T E RU 번갈아", "T EE P 번갈아", "T EE R",
-		"T EU P 번갈아", "T EU T", "T P E", "T P EE", "T P EU 번갈아", "T P PU", "T P RU", "T P S", "T PU", "T PU E 번갈아", "T PU P",
-		"T PU R 번갈아", "T PU S", "T PU T 번갈아", "T R E", "T R EE", "T R EU 번갈아", "T R PU", "T R RU", "T R S", "T RU", "T RU E 번갈아",
-		"T RU P", "T RU R 번갈아", "T RU S", "T RU T 번갈아", "T S P", "T S PU", "T S R", "T S RU", "T S S", "T T EU 번갈아", "T T PU",
-		"T T RU", "TE E",
+		"EU EU", "EU PU", "EU RU 번갈아", "PU EU",
 	},
 	orderValues: {
-		"EE P R 번갈아", "P EE R 번갈아", "P R E", "P R EE 번갈아", "P R S", "R E R", "R EE R", "R P R", "R S R", "R T R",
+		"EE P R 번갈아", "EPB E", "ETB E", "P EE R 번갈아", "P R E", "P R EE 번갈아", "P R S", "T R E", "T R EE", "T R S",
 	},
 }

@@ -1143,7 +1143,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 				return out, err
 			}
 			out.settled = "갈라짐 표시 " + mark.ID + " 닫음: 지금 글을 그대로 둠"
-			if err := closeSplitTx(tx, mark.ID, splitKept, s.recordedAt(s.nowMs())); err != nil {
+			if err := s.settleSplitTx(tx, mark.ID, splitKept); err != nil {
 				return out, err
 			}
 			break
@@ -1191,7 +1191,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			return out, nil
 		}
 		out.settled = "갈라짐 표시 " + mark.ID + " 닫음: 두 글을 합침"
-		if err := closeSplitTx(tx, mark.ID, splitMerged, s.recordedAt(s.nowMs())); err != nil {
+		if err := s.settleSplitTx(tx, mark.ID, splitMerged); err != nil {
 			return out, err
 		}
 	default:

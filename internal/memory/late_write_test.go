@@ -28,6 +28,7 @@ type apart struct {
 type offlinePC struct {
 	w        *apart
 	s        *Store
+	conn     string // 이 컴퓨터의 연결
 	skew     time.Duration
 	received map[string]int64 // 받아 둔 기억의 고친 때. 아직 보내지 않은 새 기억은 없다
 	splits   []string
@@ -47,8 +48,8 @@ type offlineWrite struct {
 func goOffline(t *testing.T, server *Store, c *clock, n int) *apart {
 	t.Helper()
 	w := &apart{t: t, server: server, c: c, left: c.t}
-	for range n {
-		pc := &offlinePC{w: w}
+	for i := range n {
+		pc := &offlinePC{w: w, conn: DeviceConnection(fmt.Sprintf("d-%d-%d", c.t.Unix(), i))}
 		w.pcs = append(w.pcs, pc)
 		pc.receive()
 	}
@@ -83,6 +84,7 @@ func (p *offlinePC) writes(after time.Duration, memory string, named []string, r
 	p.w.ops++
 	op := &offlineWrite{late: Late{Op: fmt.Sprintf("l-%012x", p.w.ops), Memory: memory, First: true, Named: named, Splits: p.splits},
 		made: p.w.left.Add(after + p.skew), pc: p, run: run}
+	lateConns.Store(&op.late, p.conn)
 	if err := asLate(p.s, &op.late, op.made, op.made, run); err != nil {
 		t.Fatalf("끊긴 컴퓨터의 쓰기: %v", err)
 	}
@@ -100,6 +102,7 @@ func (w *apart) send(op *offlineWrite) *Late {
 	w.c.t = w.c.t.Add(time.Second)
 	l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Undone: op.late.Undone, Made: op.made.UnixMilli()}
 	made := MadeAt(w.c.t.UnixMilli(), w.c.t.Add(op.pc.skew).UnixMilli(), op.made.UnixMilli(), l.Seen)
+	lateConns.Store(l, op.pc.conn)
 	op.err = asLate(w.server, l, time.UnixMilli(made), w.c.t, op.run)
 	soundStore(w.t, w.server)
 	if op.err == nil {
@@ -1915,7 +1918,7 @@ func TestLate_갈라진_쓰기는_원장_한_줄이고_다시_와도_한_번이�
 	w.mustSend(theirs)
 	w.mustSend(mine)
 	e, err := s.LedgerEntry(mine.late.Op)
-	if err != nil || e.ProposalKind != ChangeUpdate || fmt.Sprint(e.Notes[NoteSplits]) != fmt.Sprint([]string{splitID(mine.late.Op, textTheirs+"|"+oldID)}) {
+	if err != nil || e.ProposalKind != ChangeUpdate || fmt.Sprint(e.Notes[NoteSplits]) != fmt.Sprint([]string{splitID(theirs.late.Op, "text|"+oldID)}) {
 		t.Fatalf("%+v %v", e, err)
 	}
 	before := dumpOf(t, s, lateTables...)

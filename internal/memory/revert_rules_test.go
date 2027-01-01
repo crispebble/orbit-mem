@@ -33,7 +33,12 @@ func saveIn(session string, in SaveInput) func(*Store) error {
 }
 
 func updateAs(in UpdateInput) func(*Store) error {
-	return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }
+	return func(s *Store) error {
+		in := in
+		in.Who = whoOn(s, in.Who)
+		_, _, err := s.UpdateWith(in)
+		return err
+	}
 }
 
 func revertedBy(t *testing.T, s *Store, line string) string {
@@ -672,7 +677,7 @@ func TestRevert_다른_기억에서_다시_선_글의_표시도_닫힌다(t *tes
 		t.Fatal(err)
 	}
 	all(bodyIs(old.ID, "남이 고친 옛 규칙"), bodyIs(neu.ID, neu.Body))(t, s)
-	if got := resolutions(t, s); !slices.Equal(got, []string{splitReverted}) {
+	if got := resolutions(t, s); !slices.Equal(got, []string{splitSame}) {
 		t.Errorf("표시 %q", got)
 	}
 }

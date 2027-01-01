@@ -311,18 +311,17 @@ func TestRevert_되돌리기를_다시_되돌리면_그것이_세우려던_글�
 	}
 }
 
-// 되돌리기가 세운 글을 남이 다시 말한 뒤에 밀렸으면 그 글은 남의 것이기도 하다. 쓴 쪽이 알던 글인지 적지 않은 옛 줄도 가릴 수 없다.
-// 둘 다 그 되돌리기를 되돌려도 표시가 남는다.
+// 되돌리기가 세운 글을 남이 다시 말한 뒤에 밀렸으면 그 글은 남의 것이기도 하다. 그 되돌리기를 되돌려도 표시가
+// 남는다.
 func TestRevert_되돌리기를_다시_되돌려도_남이_다시_말한_글의_표시는_남는다(t *testing.T) {
 	for _, c0 := range []struct {
-		name              string
-		again, old, first bool
-		markRemains       bool
+		name         string
+		again, first bool
+		markRemains  bool
 	}{
 		{name: "아무도 다시 말하지 않음"},
 		{name: "쓴 컴퓨터에서 처음 도는 되돌리기", first: true},
 		{name: "남이 다시 저장함", again: true, markRemains: true},
-		{name: "적지 않은 옛 줄", old: true, markRemains: true},
 	} {
 		t.Run(c0.name, func(t *testing.T) {
 			s, c := newTestStore(t)
@@ -345,11 +344,6 @@ func TestRevert_되돌리기를_다시_되돌려도_남이_다시_말한_글의_
 				w.pcs[2].receive()
 				w.mustSend(w.pcs[2].writes(h11, "", []string{oldID}, saveBy(fact("포트", "8080", ""))))
 			}
-			if c0.old {
-				if _, err := s.db.Exec(`UPDATE ledger SET notes=json_remove(notes,'$.stood') WHERE notes LIKE '%"stood"%'`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			w.mustSend(theirs)
 			bodyIs(oldID, "7070")(t, s)
 			if got := lostTexts(t, s); !slices.Equal(got, []string{oldID + ": 8080 < 9090"}) {
@@ -361,45 +355,6 @@ func TestRevert_되돌리기를_다시_되돌려도_남이_다시_말한_글의_
 				t.Errorf("다시 되돌린 뒤 표시 %q", got)
 			}
 		})
-	}
-}
-
-// 글을 바꾸지 않은 되돌리기의 원장 줄은 세운 글을 말하지 않는다.
-func TestRevert_글을_바꾼_되돌리기만_세운_글의_기억을_적는다(t *testing.T) {
-	for _, late := range []bool{false, true} { // 늦은 되돌리기는 그새 바뀐 기억에 온다
-		for _, text := range []bool{false, true} {
-			t.Run(fmt.Sprintf("늦음=%v 글=%v", late, text), func(t *testing.T) {
-				s, c := newTestStore(t)
-				seedMemory(t, s, oldID, fact("포트", "8080", ""))
-				c.t = c.t.Add(time.Minute)
-				edit := tagEdit(oldID, "태그")
-				if text {
-					edit = bodyEdit(oldID, "9090")
-				}
-				change := changeBy(t, s, edit)
-				w := goOffline(t, s, c, 1)
-				undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(change))
-				line := undo.late.Op
-				c.t = c.t.Add(24 * time.Hour)
-				if late {
-					doing(t, s, tagEdit(oldID, "남의 태그"))
-					w.mustSend(undo)
-				} else {
-					line = changeBy(t, s, reverting(change))
-				}
-				e, err := s.LedgerEntry(line)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var want []string
-				if text {
-					want = []string{oldID}
-				}
-				if got := e.noteIDs(NoteStood); !slices.Equal(got, want) {
-					t.Errorf("적은 기억 %q, 바라는 것 %q", got, want)
-				}
-			})
-		}
 	}
 }
 
@@ -673,6 +628,8 @@ func TestRevert_표시를_닫은_변경을_되돌리면_표시가_다시_열린�
 					open := i%2 == 0
 					if how == "세션" {
 						open = !open
+					}
+					if i == 0 {
 					}
 					if got := lostTexts(t, s); open && !slices.Equal(got, shown) || !open && len(got) != 0 {
 						t.Errorf("%d번 되돌린 뒤 표시 %q, 열려야 하나 %v", i+1, got, open)

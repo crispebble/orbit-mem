@@ -15,8 +15,7 @@ import (
 //   - 되돌린 줄이 여기서 남긴 값은 그 줄 앞의 값으로 돌아가고, 다른 값은 그대로다.
 //   - 상관없는 남의 변경(다른 칸)이 끼어도 나머지 결과는 끼지 않았을 때와 같다.
 //   - 되돌린 줄이 거둔 기억과 되돌아온 기억이 함께 현재값으로 남지 않는다. 앞의 것이 남의 근거로 남으면 옛 글은 그 옆에 밀린 글로 보인다.
-//   - 되돌린 줄이 쓴 글을 가리키는 열린 표시는 남지 않는다(closeUndoneSplitsTx). 되돌리기 줄이 세운 글은 다른 줄의 것이라 그 표시는
-//     남는다. 되돌리기를 쓴 쪽이 알고 세운 글이면 그 되돌리기를 되돌릴 때 닫힌다(NoteStood).
+//   - 되돌린 줄이 쓴 글을 가리키는 열린 표시는 남지 않는다(split_settle.go). 되돌리기가 다시 세운 글은 그것을 말한 줄의 것이다.
 //   - 되돌리려던 기억이 남의 근거 때문에 남으면 표시나 알림이 있다.
 //
 // 돌아올 기억의 주제 자리에 되돌리지 않는 기억이 서 있으면 돌아오지 않고 그 옆에 표시한다. 버전 기록이 없는 옛 줄은 그 기억의 값을
@@ -192,11 +191,11 @@ func (j *judging) takeOutTx(t *taken, e LedgerEntry, st lineStep, marks []splitM
 	case !wrote:
 	case SameText(ContentOf(t.now), t.base):
 		if t.said, err = j.saidSinceTx(e, st.id); err == nil && !t.said && !t.marked { // 기억이 대체되어 밀린 글은 그 기억에 그대로 있다
-			t.marked, err = j.lostTx(t, e, marks)
+			t.marked, err = j.lostTx(t, marks)
 		}
 		t.saidAt = len(t.lines)
 	default:
-		t.gone, err = j.lostTx(t, e, marks)
+		t.gone, err = j.lostTx(t, marks)
 		t.marked = t.marked || t.gone
 	}
 	if err != nil {
@@ -249,10 +248,10 @@ func (j *judging) saidAwayTx(e LedgerEntry, st lineStep) (bool, error) {
 	return false, nil
 }
 
-// lostTx finds the mark that has the text line e left in t as the one that lost since, if there is one, whether or not someone
+// lostTx finds the mark that has the text the line taken out left in t as the one that lost since, if there is one, whether or not someone
 // closed the mark by saying that the other holds: the common text is then that of the mark. When the text here is another, it is
 // not the line's to take back (taken.gone).
-func (j *judging) lostTx(t *taken, e LedgerEntry, marks []splitMark) (bool, error) {
+func (j *judging) lostTx(t *taken, marks []splitMark) (bool, error) {
 	for _, m := range marks {
 		if m.holder() != t.now.ID {
 			continue
@@ -264,9 +263,9 @@ func (j *judging) lostTx(t *taken, e LedgerEntry, marks []splitMark) (bool, erro
 			t.common = splitNote{Base: baseUnknown}
 			return true, nil
 		}
-		if said, err := leftTextTx(j.tx, e, t.now.ID, m.Lost); err != nil {
+		if lost, ok, err := versionSnapshotTx(j.tx, t.now.ID, m.Lost); err != nil {
 			return false, err
-		} else if said {
+		} else if ok && SameText(ContentOf(lost), t.mine) {
 			t.common = m.splitNote
 			return true, nil
 		}
@@ -467,9 +466,6 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken, lines []*beside
 		return err
 	}
 	run.knew(t.now.ID, known)
-	if !SameText(t.text, t.base) && j.l.stoodThere(t.now.ID, t.text) {
-		j.stood = append(j.stood, t.now.ID)
-	}
 	now, err := getTx(tx, t.now.ID) // 같은 되돌리기의 앞 쓰기가 이 기억을 밀어냈으면 그 위에 적는다
 	if err != nil {
 		return err

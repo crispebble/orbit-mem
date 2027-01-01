@@ -11,15 +11,15 @@ import (
 // 갈라진 되돌리기와 앞 버전으로 되살리기, 그리고 갈라진 쓰기의 되돌리기다.
 
 func restoring(id string, version int) func(*Store) error {
-	return func(s *Store) error { _, err := s.RestoreVersion(id, version, ai); return err }
+	return func(s *Store) error { _, err := s.RestoreVersion(id, version, whoOn(s, ai)); return err }
 }
 
 func reverting(change string) func(*Store) error {
-	return func(s *Store) error { _, err := s.Revert(change, ai); return err }
+	return func(s *Store) error { _, err := s.Revert(change, whoOn(s, ai)); return err }
 }
 
 func revertingSession(session string) func(*Store) error {
-	return func(s *Store) error { _, err := s.RevertSession(session, ai); return err }
+	return func(s *Store) error { _, err := s.RevertSession(session, whoOn(s, ai)); return err }
 }
 
 // changeOf는 run이 남긴 원장 줄이다.
@@ -364,7 +364,7 @@ func TestLate_여기서_바꾼_것이_없던_쓰기의_되돌리기는_받고_�
 			did := w.pcs[0].writes(h10, "", []string{oldID}, x.mine)
 			undo := w.pcs[0].writes(h11, "", []string{oldID}, reverting(did.late.Op))
 			again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
-			c.t = c.t.Add(time.Hour)
+			c.t = w.left.Add(h13) // 그보다 나중에 치운 것이면 그때가 원장에 남는다
 			if err := x.other(s); err != nil {
 				t.Fatal(err)
 			}

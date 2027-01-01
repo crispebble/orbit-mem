@@ -131,6 +131,7 @@ type mixed struct {
 	gone    map[string]bool   // 완전히 지운 기억
 	texts   map[string]string // 서버의 지금 현재값. 기억 → 본문
 	closed  map[string]bool   // 이미 닫힌 표시
+	opened  map[string]bool   // 앞 걸음 뒤에 열려 있던 표시
 	checked map[string]int    // 기억 → 마지막 확인이 오기 전의 원장 줄 수. 그 자리부터가 확인의 줄과 그 뒤의 줄이다
 }
 
@@ -588,6 +589,66 @@ func (w *mixed) about(op *mixedWrite, l *Late) bool {
 	return false
 }
 
+// movedOn은 컴퓨터가 쓴 본문 body가 이제 어느 컴퓨터에도 서 있지 않은지다. 쓴 쪽이 그 글을 지나갔는데 다른 쓰기의 되돌리기가 서버에서만 도로 세운
+// 것이면, 밀려도 알릴 글이 아니다.
+func (w *mixed) movedOn(body string) bool {
+	wrote := false
+	for _, pc := range w.pcs {
+		wrote = wrote || slices.ContainsFunc(pc.sent, func(op *mixedWrite) bool { return op.fresh == body })
+		ms, err := pc.replica.List(StateCurrent)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if slices.ContainsFunc(ms, func(m Memory) bool { return m.Body == body }) {
+			return false
+		}
+	}
+	return wrote
+}
+
+// followed는 기억 id의 본문 body를 보고 이어 고치거나 물린 쓰기가 살아 있고, 그 쓰기가 남긴 글이 보이는지다. 그러면 갈라진 글은 뒤의 것이다.
+func (w *mixed) followed(id, body string, shown func(id, body string) bool, seen map[string]bool) bool {
+	if seen[body] {
+		return false
+	}
+	seen[body] = true
+	sent := map[string]bool{}
+	for _, pc := range w.pcs {
+		for _, op := range pc.sent {
+			sent[op.late.Op] = true
+			was, mine := op.late.Seen[id], op.late.Mine[id]
+			if was.Body != body || was.State != StateCurrent || mine.Body == body && mine.State == StateCurrent || strings.HasSuffix(op.what, "되돌리기") {
+				continue
+			}
+			if n, err := revertsOfLine(w.server, op.late.Op); err != nil {
+				w.t.Fatal(err)
+			} else if n%2 == 1 {
+				continue
+			}
+			next := id
+			if mine.Body == body {
+				if next = mine.SupersededBy; mine.State == StateRemoved {
+					return true
+				}
+				mine = op.late.Mine[next]
+			}
+			if mine.Body != "" && (shown(next, mine.Body) || w.followed(next, mine.Body, shown, seen)) {
+				return true
+			}
+		}
+	}
+	for _, l := range w.stand().lines { // 서버에서 앱이 고친 것은 서 있던 글을 보고 고친 것이다
+		i := slices.IndexFunc(l.before.Memories, func(m Memory) bool { return m.ID == id && m.Body == body && m.State == StateCurrent })
+		if i < 0 || sent[l.op] || l.revertOf != "" || l.revertedBy != "" {
+			continue
+		}
+		if m, _ := w.version(id, l.before.After[id]); m.Body != body && m.Body != "" && (shown(id, m.Body) || w.followed(id, m.Body, shown, seen)) {
+			return true
+		}
+	}
+	return false
+}
+
 // after는 서버를 바꾼 걸음마다 참이어야 하는 것이다. op가 nil이면 서버의 지금을 보고 한 일이라 덮은 글을 묻지 않는다.
 func (w *mixed) after(op *mixedWrite, l *Late) {
 	now := map[string]string{}
@@ -625,16 +686,15 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 		}
 	}
 	marks := w.marks()
+	shown := func(id, body string) bool {
+		return held[body] || slices.Contains(l.Notes, LateNote{Kind: noteKeptRemoved, Memory: id}) || slices.ContainsFunc(marks, func(m mixedMark) bool {
+			settled := m.Resolution == splitEdited || m.Resolution == splitReviewed || m.Resolution == splitReverted && w.said(w.undoneBy(op.late.Undone), m.holder, body)
+			return m.lost == body && (m.ResolvedAt == 0 || settled)
+		})
+	}
 	if op != nil {
-		noted := func(kind, id string) bool { return slices.Contains(l.Notes, LateNote{Kind: kind, Memory: id}) }
-		shown := func(id, body string) bool {
-			return held[body] || noted(noteKeptRemoved, id) || slices.ContainsFunc(marks, func(m mixedMark) bool {
-				settled := m.Resolution == splitEdited || m.Resolution == splitReviewed || m.Resolution == splitReverted && w.said(w.undoneBy(op.late.Undone), m.holder, body)
-				return m.lost == body && (m.ResolvedAt == 0 || settled)
-			})
-		}
 		for id, body := range w.texts {
-			if now[id] != body && !op.knew[body] && !w.gone[id] && !shown(id, body) {
+			if now[id] != body && !op.knew[body] && !w.gone[id] && !shown(id, body) && !w.movedOn(body) && !w.followed(id, body, shown, map[string]bool{}) {
 				w.wrong("%s(%s)가 받은 적 없는 글 %q(%s)를 말없이 덮었다", op.what, op.late.Op, body, id)
 			}
 		}
@@ -647,24 +707,30 @@ func (w *mixed) after(op *mixedWrite, l *Late) {
 	if op != nil && strings.HasSuffix(op.what, "되돌리기") {
 		w.reopened(op, marks, held)
 	}
+	opened := w.opened
+	w.opened = map[string]bool{}
 	for _, m := range marks {
 		if m.ResolvedAt == 0 {
+			w.opened[m.ID] = true
 			delete(w.closed, m.ID) // 되돌리기가 도로 연 것은 다음에 닫힐 때 다시 본다
 		}
 		if m.ResolvedAt == 0 || w.closed[m.ID] {
 			continue
 		}
 		w.closed[m.ID] = true
+		// 닫힌 채 생긴 표시는 이 쓰기가 닫은 것이 아니다: 그 글을 말한 줄이 그 앞에 이미 되돌려졌다.
 		// 고침과 확인이 닫는 것은 그 표시를 본 쓰기뿐이다. 나머지 까닭은 밀린 글이 다시 섰거나, 이어 고쳤거나, 되돌렸거나, 기억이 치워진 것이다.
-		if op != nil && m.Resolution == splitReverted && !strings.HasSuffix(op.what, "되돌리기") {
+		if op != nil && opened[m.ID] && m.Resolution == splitReverted && !strings.HasSuffix(op.what, "되돌리기") {
 			w.wrong("%s(%s)가 표시 %s를 되돌린 것으로 닫았다", op.what, op.late.Op, m.ID)
 		}
 		// 되돌리기가 닫는 것은 되돌린 줄이 쓴 글의 표시와, 다시 현재값이 된 글의 표시다. 되돌린 줄이 되돌리기면 쓴 쪽이 세운 글의 것이다.
-		if op != nil && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(w.undoneBy(op.late.Undone), m.holder, m.lost) &&
-			!w.stoodUp(op.late.Undone, m.holder, m.lost) {
+		if op != nil && opened[m.ID] && m.Resolution == splitReverted && now[m.holder] != m.lost && now[m.MemoryID] != m.lost && !w.said(w.undoneBy(op.late.Undone), m.holder, m.lost) &&
+			!w.stoodUp(op.late.Undone, m.holder, m.lost) && !w.followed(m.holder, m.lost, shown, map[string]bool{}) {
 			w.wrong("%s(%s)가 다시 서지 못한 남의 글 %q(%s)의 표시 %s를 닫았다", op.what, op.late.Op, m.lost, m.holder, m.ID)
 		}
-		if op != nil && (m.Resolution == splitEdited || m.Resolution == splitReviewed) && !slices.Contains(op.late.Splits, m.ID) {
+		if op != nil && (m.Resolution == splitEdited || m.Resolution == splitReviewed) && !slices.ContainsFunc(marks, func(o mixedMark) bool { // 같은 글의 표시는 하나만 열려 있다
+			return slices.Contains(op.late.Splits, o.ID) && o.lost == m.lost
+		}) {
 			w.wrong("%s(%s)가 보지 못한 표시 %s를 닫았다", op.what, op.late.Op, m.ID)
 		}
 	}
@@ -683,16 +749,18 @@ func (w *mixed) reopened(op *mixedWrite, marks []mixedMark, held map[string]bool
 		}
 	}
 	for _, line := range op.late.Undone {
-		e, err := w.server.LedgerEntry(line)
-		if err != nil || !slices.Contains(undone, line) {
+		if !slices.Contains(undone, line) {
 			continue
 		}
-		ids, _ := e.Notes["continued"].([]any)
 		settled := slices.ContainsFunc(marks, func(m mixedMark) bool {
 			return m.ResolvedAt > 0 && m.Resolution != splitReverted && w.said([]string{line}, m.holder, m.lost)
 		})
 		for _, m := range marks {
-			if settled || !slices.Contains(ids, any(m.ID)) || m.ResolvedAt == 0 || m.Resolution != splitContinued || held[m.lost] || w.said(undone, m.holder, m.lost) {
+			continued := slices.ContainsFunc(m.ends, func(e splitEnd) bool { return e.By == line && e.How == splitContinued && e.Via == "" })
+			other := slices.ContainsFunc(m.ends, func(e splitEnd) bool { // 되돌려지지 않은 다른 줄도 그 글을 알고 지나갔다
+				return e.By != line && e.How != splitBack && !slices.Contains(undone, e.By)
+			})
+			if settled || !continued || other || m.ResolvedAt == 0 || m.Resolution != splitContinued || held[m.lost] || w.said(undone, m.holder, m.lost) {
 				continue
 			}
 			if slices.ContainsFunc(marks, func(o mixedMark) bool {
@@ -728,7 +796,7 @@ func (w *mixed) stoodUp(lines []string, id, body string) bool {
 			by, _ := e.Notes["op"].(string)
 			for _, pc := range w.pcs {
 				for _, op := range pc.sent {
-					if mine, ok := op.late.Mine[id]; undone && e.RevertOf != "" && ok && mine.Body == body && op.late.Op == cmp.Or(by, e.ID) {
+					if mine, ok := op.late.Mine[id]; undone && e.undoes() && ok && mine.Body == body && op.late.Op == cmp.Or(by, e.ID) {
 						return !w.alsoSet(op, id, body)
 					}
 				}
@@ -747,12 +815,19 @@ func (w *mixed) alsoSet(undo *mixedWrite, id, body string) bool {
 		}
 		for _, op := range pc.sent {
 			mine, ok := op.late.Mine[id]
-			if seen, had := op.late.Seen[id]; op.sent > undo.sent && ok && mine.Body == body && !(had && seen.Body == body) {
+			if seen, had := op.late.Seen[id]; op.sent > undo.sent && ok && mine.Body == body && !(had && seen.Body == body) && !redoes(pc.sent, op) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// redoes는 쓰기 op가 같은 컴퓨터의 쓰기 sent 가운데 되돌리기를 되돌렸는지다. 둘을 합치면 그 컴퓨터가 바꾼 것은 없다.
+func redoes(sent []*mixedWrite, op *mixedWrite) bool {
+	return strings.HasSuffix(op.what, "되돌리기") && slices.ContainsFunc(sent, func(o *mixedWrite) bool {
+		return strings.HasSuffix(o.what, "되돌리기") && slices.Contains(op.late.Undone, o.late.Op)
+	})
 }
 
 // undoneBy는 lines를 되돌려 없던 일이 된 줄이다. 되돌리기의 되돌리기를 되돌리면 맨 앞의 쓰기가 다시 없던 일이 된다.
@@ -776,8 +851,11 @@ func (w *mixed) undoneBy(lines []string) (out []string) {
 func (w *mixed) said(lines []string, id, body string) bool {
 	for _, line := range lines {
 		e, err := w.server.LedgerEntry(line)
-		if err != nil || e.RevertOf != "" {
+		if err != nil || e.undoes() {
 			continue
+		}
+		if w.restated(line, id, body) {
+			return true
 		}
 		if m, action := w.version(id, 1); slices.Contains(e.Before.Created, id) && action != "" && m.Body == body {
 			return true
@@ -787,6 +865,20 @@ func (w *mixed) said(lines []string, id, body string) bool {
 				if m, action := w.version(id, v); action != "" && m.Body == body {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// restated는 줄 line을 남긴 쓰기가 글 body를 말했거나, 서 있는 그 글을 다시 저장하고 되살리고 확인해 제 말로도 한 것인지다. 쓴 쪽이 적은
+// 것으로 본다: 그런 줄은 새 버전을 남기지 않을 수 있고, 완전히 지운 기억이 든 줄은 앞의 값이 비워진다.
+func (w *mixed) restated(line, id, body string) bool {
+	for _, pc := range w.pcs {
+		for _, op := range pc.sent {
+			if op.late.Op == line {
+				again := strings.Contains(op.what, "다시 저장") || op.what == "되살리기" || op.what == "앞의 글" || op.what == "확인"
+				return (again || op.fresh == body) && op.late.Mine[id].Body == body
 			}
 		}
 	}
@@ -1026,7 +1118,8 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 	}
 	for _, m := range w.marks() {
 		// 다른 세션이 같은 글을 다시 저장했으면 그 글은 그 세션의 것이기도 하다: 밀렸으면 표시로 보여야 한다
-		resaid := slices.ContainsFunc(claims, func(c claim) bool { return c.others && c.id == m.holder && c.body == m.lost })
+		resaid := slices.ContainsFunc(claims, func(c claim) bool { return c.others && c.id == m.holder && c.body == m.lost }) ||
+			slices.ContainsFunc(before.lines, func(l mixedLine) bool { return !mine[l.id] && w.restated(l.id, m.holder, m.lost) })
 		if key := m.holder + " " + m.lost; m.ResolvedAt == 0 && wrote[key] && !others[key] && !resaid {
 			w.wrong("%s(%s)가 되돌린 글 %q(%s)를 표시 %s가 가리킨다", op.what, op.late.Op, m.lost, m.holder, m.ID)
 		}
@@ -1085,12 +1178,13 @@ func (w *mixed) version(id string, n int) (m Memory, action string) {
 type mixedMark struct {
 	Flag
 	lost, holder string // 밀린 글과 그 글이 이력에 있는 기억
+	ends         []splitEnd
 }
 
 func (w *mixed) marks() []mixedMark {
 	w.t.Helper()
 	rows, err := w.server.db.Query(`SELECT f.id, f.memory_id, f.resolved_at, f.resolution, CASE f.other_id WHEN '' THEN f.memory_id ELSE f.other_id END, COALESCE((SELECT json_extract(v.snapshot,'$.body') FROM memory_versions v
-		WHERE v.memory_id=CASE f.other_id WHEN '' THEN f.memory_id ELSE f.other_id END AND v.version=json_extract(f.note,'$.lost')),'')
+		WHERE v.memory_id=CASE f.other_id WHEN '' THEN f.memory_id ELSE f.other_id END AND v.version=json_extract(f.note,'$.lost')),''), f.note
 		FROM audit_flags f WHERE f.kind=?`, FlagSplit)
 	if err != nil {
 		w.t.Fatal(err)
@@ -1099,9 +1193,14 @@ func (w *mixed) marks() []mixedMark {
 	var out []mixedMark
 	for rows.Next() {
 		var m mixedMark
-		if err := rows.Scan(&m.ID, &m.MemoryID, &m.ResolvedAt, &m.Resolution, &m.holder, &m.lost); err != nil {
+		if err := rows.Scan(&m.ID, &m.MemoryID, &m.ResolvedAt, &m.Resolution, &m.holder, &m.lost, &m.Note); err != nil {
 			w.t.Fatal(err)
 		}
+		var note splitNote
+		if err := json.Unmarshal([]byte(m.Note), &note); err != nil {
+			w.t.Fatal(err)
+		}
+		m.ends = note.Ends
 		out = append(out, m)
 	}
 	return out
