@@ -158,8 +158,11 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 			out.Moved = append(out.Moved, m.ID)
 		}
 	}
-	out.Moved, err = s.MoveOut(out.Moved)
-	return out, err
+	if out.Moved, err = s.MoveOut(out.Moved); err != nil {
+		return out, err
+	}
+	_ = d.keepStayed(list, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
+	return out, nil
 }
 
 // fits refuses, before anything is sent, a push that the account has no room for. The replica is brought up to date

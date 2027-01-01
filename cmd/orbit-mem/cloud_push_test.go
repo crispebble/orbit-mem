@@ -246,6 +246,91 @@ func TestCloudPush_비밀값이_든_칸을_말하고_값은_보이지_않는다(
 	}
 }
 
+// 서버의 답으로 남은 기억은 다시 올려도 같은 답을 받는다. 그 답을 들은 버전인 동안에는 옮기라고 하지 않고 까닭을 말한다.
+func TestCloudStatus_서버가_받지_않아_남은_기억을_계속_옮기라고_하지_않는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	same := mustSave(t, tl, fact("제목이 같은 사실", "user")).Memory.ID
+	moved := mustSave(t, tl, fact("옮겨 갈 사실", "user")).Memory.ID
+	gone := mustSave(t, tl, fact("서버에서 지운 사실", "user")).Memory.ID
+	differs := mustSave(t, tl, fact("글이 다른 사실", "user")).Memory.ID
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, title := range map[string]string{gone: "서버의 것 하나", differs: "서버의 것 둘", "m-aaaaaaaaaaaa": "제목이 같은 사실"} {
+		if got, err := there.ImportWith(memory.Memory{ID: id, Kind: memory.KindFact, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: title, Body: "서버의 글 " + id}, "시험", false); err != nil || got.Status != memory.ImportDone {
+			t.Fatal(got, err)
+		}
+	}
+	if _, err := there.Forget(memory.ForgetInput{IDs: []string{gone}, Who: memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	type counted struct {
+		Unpushed, Unpushable int
+		UnpushableWhy        map[string]int
+	}
+	counts := func() (st counted) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(runOK(t, "", "cloud", "status", "--json")), &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	const move = "Move them with: orbit-mem cloud push"
+	if got := counts(); got.Unpushed != 4 || got.Unpushable != 0 {
+		t.Errorf("올리기 전 %+v", got)
+	}
+	got := pushed(t)
+	if len(got.Moved) != 1 || got.Moved[0] != moved || got.Stayed[same] != memory.ImportDuplicate || got.Stayed[gone] != memory.ImportForgotten || got.Stayed[differs] != cloud.PushDiffers {
+		t.Fatalf("%+v", got)
+	}
+	if got := counts(); got.Unpushed != 3 || got.Unpushable != 3 || got.UnpushableWhy[memory.ImportDuplicate] != 1 || got.UnpushableWhy[memory.ImportForgotten] != 1 || got.UnpushableWhy[cloud.PushDiffers] != 1 {
+		t.Errorf("올린 뒤 %+v", got)
+	}
+	out := runOK(t, "", "cloud", "status")
+	for _, why := range []string{"a memory with this title", "permanently deleted in the cloud", "this memory with other words"} {
+		if !strings.Contains(out, why) {
+			t.Errorf("까닭 %q가 없다: %s", why, out)
+		}
+	}
+	if strings.Contains(out, move) {
+		t.Errorf("옮기라고 했다: %s", out)
+	}
+	// 적어 둔 것에는 글이 없다
+	if b, err := os.ReadFile(cloudDir().WaitingDB()); err != nil || strings.Contains(string(b), "제목이 같은 사실") || strings.Contains(string(b), "글이 다른 사실") {
+		t.Errorf("목록에 글이 있다: %v", err)
+	}
+	// 바뀐 기억은 다시 옮길 수 있는 것이다
+	if _, err := local.Update(memory.UpdateInput{ID: same, Title: new("제목을 바꾼 사실"), Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := counts(); got.Unpushed != 3 || got.Unpushable != 2 {
+		t.Errorf("고친 뒤 %+v", got)
+	}
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "1 memories on this device are of what you chose") || !strings.Contains(out, move) {
+		t.Errorf("고친 뒤: %s", out)
+	}
+	if got := pushed(t); len(got.Moved) != 1 || len(got.Stayed) != 2 {
+		t.Errorf("%+v", got)
+	}
+	// 다시 올리면 새로 정한다
+	if got := counts(); got.Unpushed != 2 || got.Unpushable != 2 {
+		t.Errorf("다시 올린 뒤 %+v", got)
+	}
+	// 연결이 바뀌면 그 서버의 답은 남지 않는다
+	runOK(t, "", "disconnect", "--drop")
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := counts(); got.Unpushed != 2 || got.Unpushable != 0 {
+		t.Errorf("새 연결에서 %+v", got)
+	}
+}
+
 func TestCloudPush_폴더_기억은_이_기기의_이름으로_갔다가_돌아온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	c, dir := connectedHome(t)

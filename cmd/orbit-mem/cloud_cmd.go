@@ -968,10 +968,11 @@ type cloudStatus struct {
 	Choice cloud.Choice `json:"choice"`
 	// Access is what the connection may do (cloudapi.AccessRead or AccessWrite), empty when the server refused it, and Unpushed how many current memories
 	// of this device are of what was chosen: those saved while it could only read, or before the choice. Unpushable are those of
-	// Unpushed that a push always leaves here (cloud.Clean).
-	Access     string `json:"access,omitempty"`
-	Unpushed   int    `json:"unpushed,omitempty"`
-	Unpushable int    `json:"unpushable,omitempty"`
+	// Unpushed that a push leaves here as they are, and UnpushableWhy counts them by the reason (cloud.Dir.Stays).
+	Access        string         `json:"access,omitempty"`
+	Unpushed      int            `json:"unpushed,omitempty"`
+	Unpushable    int            `json:"unpushable,omitempty"`
+	UnpushableWhy map[string]int `json:"unpushableWhy,omitempty"`
 	// The writes of this device that are not on the server (cloud.Reach), and the memories of the account with two texts.
 	Away        bool  `json:"away,omitempty"`
 	LastReached int64 `json:"lastReached,omitempty"`
@@ -1406,8 +1407,11 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		default:
 			out.Access = cloudapi.AccessWrite
 		}
-		if out.Unpushed, out.Unpushable, err = unpushed(out.Choice); err != nil {
+		if out.Unpushed, out.UnpushableWhy, err = unpushed(d, out.Choice); err != nil {
 			return err
+		}
+		for _, n := range out.UnpushableWhy {
+			out.Unpushable += n
 		}
 	}
 	if asJSON {
@@ -1431,7 +1435,7 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.access_write"))
 		fmt.Fprintln(a.stdout, choiceLine(out.Choice))
 	}
-	movable, never := out.Unpushed-out.Unpushable, out.Unpushable
+	movable, secret := out.Unpushed-out.Unpushable, out.UnpushableWhy[cloud.PushSecret]
 	switch {
 	case movable == 0:
 	case readOnly:
@@ -1440,11 +1444,17 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushed", movable))
 	}
 	switch {
-	case never == 0:
+	case secret == 0:
 	case readOnly, refused: // 미리 보기도 거절된다
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable", never))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable", secret))
 	default:
-		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable_how", never))
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.unpushable_how", secret))
+	}
+	for _, line := range stayedCounts(out.UnpushableWhy) {
+		fmt.Fprintln(a.stdout, line)
+	}
+	if again := out.Unpushable - secret - out.UnpushableWhy[memory.ImportForgotten]; again > 0 && !readOnly && !refused {
+		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.status.stayed_again"))
 	}
 	switch st.Error {
 	case "":
@@ -1474,33 +1484,56 @@ func (a *app) cloudStatus(d cloud.Dir, asJSON bool) error {
 	return nil
 }
 
-// unpushed is how many current memories of this device are of what c sends to the server, and how many of them a push always
-// leaves here.
-func unpushed(c cloud.Choice) (all, never int, err error) {
+// stayedCounts says how many memories the server's answer keeps on this device, a line for each reason of cloud.Dir.Stays.
+func stayedCounts(why map[string]int) (out []string) {
+	if n := why[memory.ImportDuplicate]; n > 0 {
+		out = append(out, i18n.T("cli.cloud.status.stayed.duplicate", n))
+	}
+	if n := why[cloud.PushDiffers]; n > 0 {
+		out = append(out, i18n.T("cli.cloud.status.stayed.differs", n))
+	}
+	if n := why[memory.ImportForgotten]; n > 0 {
+		out = append(out, i18n.T("cli.cloud.status.stayed.forgotten", n))
+	}
+	if n := why[cloudapi.ImportRefused] + why[memory.ImportInvalid]; n > 0 {
+		out = append(out, i18n.T("cli.cloud.status.stayed.refused", n))
+	}
+	return out
+}
+
+// unpushed is how many current memories of this device are of what c sends to the server, and by reason how many of them a push
+// leaves here as they are.
+func unpushed(d cloud.Dir, c cloud.Choice) (all int, never map[string]int, err error) {
 	s, info, err := memory.OpenRead(paths().DB())
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, nil
+		return 0, nil, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	defer s.Close()
 	if info.State != memory.SchemaOK {
-		return 0, 0, nil
+		return 0, nil, nil
 	}
 	list, err := s.List(memory.StateCurrent)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
+	stays, err := d.Stays()
+	if err != nil {
+		return 0, nil, err
+	}
+	never = map[string]int{}
 	for _, m := range list {
 		if !c.Takes(m.Scope) {
 			continue
 		}
 		if m, err = s.Get(m.ID); err != nil { // 목록에는 출처가 없다
-			return 0, 0, err
+			return 0, nil, err
 		}
-		if all++; !cloud.Clean(m) {
-			never++
+		all++
+		if why := stays(m); why != "" {
+			never[why]++
 		}
 	}
 	return all, never, nil
