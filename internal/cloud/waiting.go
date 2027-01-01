@@ -60,7 +60,7 @@ const (
 	metaSalt = "salt"
 )
 
-// The bounds of what may wait.
+// The bounds of what may wait of one connection.
 const (
 	MaxWaiting      = 1000
 	MaxWaitingBytes = 50 << 20 // 요청, 바탕, 결과의 글
@@ -337,7 +337,7 @@ func (w *WaitingList) takes(on querier, q Queued) (out Added, err error) {
 	}
 	var n, size int
 	err = on.QueryRow(`SELECT count(*), ifnull(sum(ifnull(length(CAST(request AS BLOB)),0)+ifnull(length(CAST(seen AS BLOB)),0)
-		+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE state=?`, StateWaiting).Scan(&n, &size)
+		+ifnull(length(CAST(mine AS BLOB)),0)),0) FROM writes WHERE device=? AND state=?`, q.Device, StateWaiting).Scan(&n, &size)
 	if err == nil && (n >= MaxWaiting || size+len(q.Request)+len(column(q.Seen).String)+len(column(q.Mine).String) > MaxWaitingBytes) {
 		err = ErrWaitingFull
 	}
