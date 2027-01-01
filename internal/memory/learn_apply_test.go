@@ -37,7 +37,7 @@ func applyLearn(t *testing.T, s *Store, o LearnApply, items ...LearnItem) ([]Lea
 
 func editItem(id, body string) LearnItem { return LearnItem{Kind: LearnEdit, MemoryID: id, Body: body} }
 
-func editIn(session, id, body string) LearnItem {
+func learnEditIn(session, id, body string) LearnItem {
 	it := editItem(id, body)
 	it.Host, it.Session = learnHost, session
 	return it
@@ -296,11 +296,11 @@ func TestLearnReport_이_실행이_바꾼_기억은_또_바꿀_수_있다(t *tes
 	o := LearnOptions{SpokeAt: func(string, string, int64) (int64, error) { return said, nil }}
 	tk, ids := materialRun(t, s, LearnOptions{})
 	c.t = c.t.Add(time.Hour)
-	for _, r := range report(t, s, tk, o, editItem(m.ID, "하나"), editIn(ids[0], m.ID, "둘")) {
+	for _, r := range report(t, s, tk, o, editItem(m.ID, "하나"), learnEditIn(ids[0], m.ID, "둘")) {
 		wantResult(t, r, true, "")
 	}
 	c.t = c.t.Add(time.Minute)
-	for _, r := range report(t, s, tk, o, editIn(ids[0], m.ID, "셋"), LearnItem{Kind: LearnTopic, MemoryID: m.ID, Topic: "주제"}) {
+	for _, r := range report(t, s, tk, o, learnEditIn(ids[0], m.ID, "셋"), LearnItem{Kind: LearnTopic, MemoryID: m.ID, Topic: "주제"}) {
 		wantResult(t, r, true, "")
 	}
 	bodyIs(m.ID, "셋")(t, s)
@@ -454,14 +454,14 @@ func TestLearnReport_근거로_든_대화보다_나중에_쓴_글은_덮지_않�
 	add := addItem("옛 대화", "옛 대화의 기억", "옛말")
 	add.Topic = "겨루는 주제"
 	got := report(t, s, tk, o,
-		editIn("옛 대화", texts["글"].ID, "옛말"),
+		learnEditIn("옛 대화", texts["글"].ID, "옛말"),
 		addItem("옛 대화", "글 기억", "옛말"), // 같은 제목으로 덮는다
 		add,
-		editIn("옛 대화", texts["다시 저장"].ID, "옛말"), // 사용자가 그 글이 맞다고 다시 말했다
-		editIn("옛 대화", texts["태그"].ID, "옛말"),
+		learnEditIn("옛 대화", texts["다시 저장"].ID, "옛말"), // 사용자가 그 글이 맞다고 다시 말했다
+		learnEditIn("옛 대화", texts["태그"].ID, "옛말"),
 		editItem(texts["근거 없음"].ID, "정리의 글"),
-		editIn("읽지 못한 대화", texts["모르는 때"].ID, "정리의 글"),
-		editIn("옛 대화", texts["근거 없음"].ID, "옛말"), // 앞 항목이 고쳤어도 그 전의 글이 대화보다 나중이다
+		learnEditIn("읽지 못한 대화", texts["모르는 때"].ID, "정리의 글"),
+		learnEditIn("옛 대화", texts["근거 없음"].ID, "옛말"), // 앞 항목이 고쳤어도 그 전의 글이 대화보다 나중이다
 	)
 	for i, want := range []string{LearnRejectNewer, LearnRejectNewer, LearnRejectNewer, LearnRejectNewer, "", "", "", LearnRejectNewer} {
 		wantResult(t, got[i], want == "", want)
@@ -470,7 +470,7 @@ func TestLearnReport_근거로_든_대화보다_나중에_쓴_글은_덮지_않�
 		t.Error("까닭을 쉬운 말로 주지 않았다")
 	}
 	// 앞 보고가 고친 기억도 그 전의 글로 견준다.
-	wantResult(t, report(t, s, tk, o, editIn("옛 대화", texts["근거 없음"].ID, "옛말 둘"))[0], false, LearnRejectNewer)
+	wantResult(t, report(t, s, tk, o, learnEditIn("옛 대화", texts["근거 없음"].ID, "옛말 둘"))[0], false, LearnRejectNewer)
 	bodyIs(texts["주제"].ID, "나중 글")(t, s)
 }
 
@@ -504,7 +504,7 @@ func TestLearnReport_근거의_창은_재료로_준_데까지다(t *testing.T) {
 	o.SpokeAt = func(_, session string, until int64) (int64, error) { asked[session] = until; return 0, nil }
 	var items []LearnItem
 	for _, id := range append(ids, "재료에 없는 세션") {
-		items = append(items, editIn(id, m.ID, "고친 "+id))
+		items = append(items, learnEditIn(id, m.ID, "고친 "+id))
 	}
 	report(t, s, tk, o, items...)
 	for _, it := range items {
