@@ -208,6 +208,44 @@ func TestCloudStatus_올릴_수_없는_기억은_따로_세고_옮기라고_하�
 	}
 }
 
+// 출처와 주제는 고칠 수 없다. 고치면 옮길 수 있다고 하면 따를 수 없는 말이고, 어느 칸인지 말하지 않으면 찾을 수도 없다.
+func TestCloudPush_비밀값이_든_칸을_말하고_값은_보이지_않는다(t *testing.T) {
+	connectedHome(t)
+	_, local := ai(t)
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	in := map[string]string{"m-aaaaaaaaaaaa": "title", "m-bbbbbbbbbbbb": "body", "m-cccccccccccc": "topic", "m-dddddddddddd": "tags", "m-eeeeeeeeeeee": "aliases", "m-ffffffffffff": "sources"}
+	for id, place := range in {
+		if got, err := local.ImportWith(memory.Memory{ID: id, Kind: memory.KindFact, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: "사실 " + id, Body: "글",
+			Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: "말"}}}, "시험", false); err != nil || got.Status != memory.ImportDone {
+			t.Fatal(got, err)
+		}
+		sql := map[string]string{"title": `UPDATE memories SET title='토큰 ` + secret + `' WHERE id=?`, "tags": `UPDATE memories SET tags='["` + secret + `"]' WHERE id=?`,
+			"aliases": `UPDATE memories SET aliases='["` + secret + `"]' WHERE id=?`, "sources": `UPDATE sources SET excerpt='` + secret + `' WHERE memory_id=?`}[place]
+		if sql == "" {
+			sql = `UPDATE memories SET ` + place + `='` + secret + `' WHERE id=?`
+		}
+		if _, err := local.DB().Exec(sql, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	for name, out := range map[string]string{"미리 보기": runOK(t, "", "cloud", "push", "--dry-run"), "옮기기": runOK(t, "", "cloud", "push", "--yes")} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%s: 비밀값을 보였다: %s", name, out)
+		}
+		for id, place := range in {
+			if !slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+				return strings.Contains(line, "stayed") && strings.Contains(line, id) && strings.HasSuffix(line, "("+place+")")
+			}) {
+				t.Errorf("%s: %s의 칸 %s을 말하지 않았다: %s", name, id, place, out)
+			}
+		}
+	}
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "a topic or a source cannot be changed") {
+		t.Errorf("%s", out)
+	}
+}
+
 func TestCloudPush_폴더_기억은_이_기기의_이름으로_갔다가_돌아온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	c, dir := connectedHome(t)

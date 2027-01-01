@@ -861,7 +861,7 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	if len(list) == 0 || dry {
 		for _, m := range list {
 			if !cloud.Clean(m) {
-				fmt.Fprintln(told, i18n.T("cli.cloud.push.stayed", m.ID, oneLine(m.Title, 80), stayedWhy(cloud.PushSecret)))
+				fmt.Fprintln(told, stayedLine(m, cloud.PushSecret))
 				continue
 			}
 			fmt.Fprintln(told, i18n.T("cli.cloud.push.item", m.ID, place.AppliesTo(m.Scope), oneLine(m.Title, 80)))
@@ -901,13 +901,44 @@ func (a *app) cloudPush(ctx context.Context, d cloud.Dir, yes, dry, asJSON bool)
 	fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.done", len(got.Moved), len(got.Stayed), got.Linked))
 	for _, m := range list {
 		if why := got.Stayed[m.ID]; why != "" {
-			fmt.Fprintln(a.stdout, i18n.T("cli.cloud.push.stayed", m.ID, oneLine(m.Title, 80), stayedWhy(why)))
+			fmt.Fprintln(a.stdout, stayedLine(m, why))
 		}
 	}
 	if len(got.Unpinned) > 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.cloud.unpinned", strings.Join(got.Unpinned, ", ")))
 	}
 	return nil
+}
+
+// stayedLine says that m stays on this device for the reason code, and of one that may not leave it (cloud.Clean) where that is.
+func stayedLine(m memory.Memory, code string) string {
+	why := stayedWhy(code)
+	if code == cloud.PushSecret {
+		var in []string
+		for _, part := range cloud.Unclean(m) {
+			in = append(in, partName(part))
+		}
+		if len(in) > 0 {
+			why += " (" + strings.Join(in, ", ") + ")"
+		}
+	}
+	return i18n.T("cli.cloud.push.stayed", m.ID, oneLine(memory.MaskSecrets(m.Title), 80), why)
+}
+
+func partName(part string) string {
+	switch part {
+	case cloud.PartTitle:
+		return i18n.T("cli.cloud.push.part.title")
+	case cloud.PartBody:
+		return i18n.T("cli.cloud.push.part.body")
+	case cloud.PartTopic:
+		return i18n.T("cli.cloud.push.part.topic")
+	case cloud.PartTags:
+		return i18n.T("cli.cloud.push.part.tags")
+	case cloud.PartAliases:
+		return i18n.T("cli.cloud.push.part.aliases")
+	}
+	return i18n.T("cli.cloud.push.part.sources")
 }
 
 func stayedWhy(code string) string {

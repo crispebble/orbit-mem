@@ -234,6 +234,30 @@ func Clean(m memory.Memory) bool {
 	})
 }
 
+// The parts of a memory Unclean names. A topic and the sources cannot be edited.
+const (
+	PartTitle   = "title"
+	PartBody    = "body"
+	PartTopic   = "topic"
+	PartTags    = "tags"
+	PartAliases = "aliases"
+	PartSources = "sources"
+)
+
+// Unclean are the parts of m, which is not Clean, that hold what keeps it on the device. It is empty when no part does by itself.
+func Unclean(m memory.Memory) (parts []string) {
+	for _, p := range []struct {
+		name string
+		only memory.Memory
+	}{{PartTitle, memory.Memory{Title: m.Title}}, {PartBody, memory.Memory{Body: m.Body}}, {PartTopic, memory.Memory{Topic: m.Topic}},
+		{PartTags, memory.Memory{Tags: m.Tags}}, {PartAliases, memory.Memory{Aliases: m.Aliases}}, {PartSources, memory.Memory{Sources: m.Sources}}} {
+		if !Clean(p.only) {
+			parts = append(parts, p.name)
+		}
+	}
+	return parts
+}
+
 func (c Client) importIn(ctx context.Context, in cloudapi.ImportIn) (out cloudapi.ImportOut, err error) {
 	for try := 0; ; try++ {
 		err = func() error {
