@@ -370,7 +370,8 @@ func (w *WaitingList) Next(device string, held []int64) (Queued, bool, error) {
 	return w.next(device, held, 0)
 }
 
-// NextFor is Next of only the waiting line seq of a tool and the lines that must go before it.
+// NextFor is Next of only the waiting line seq and the lines that must go before it: for one of the cleanup every line of a tool
+// and the earlier ones of the cleanup.
 func (w *WaitingList) NextFor(device string, seq int64, held []int64) (Queued, bool, error) {
 	return w.next(device, held, seq)
 }
@@ -382,7 +383,9 @@ func (w *WaitingList) next(device string, held []int64, only int64) (out Queued,
 		if err != nil {
 			return err
 		}
-		if only != 0 {
+		if i := slices.Index(learn, only); i >= 0 {
+			learn = learn[:i+1]
+		} else if only != 0 {
 			tools, learn = beforeAnd(tools, only), nil
 		}
 		pick := pickOf(tools, learn, held)

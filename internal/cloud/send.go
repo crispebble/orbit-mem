@@ -31,7 +31,7 @@ import (
 //   - 한 줄이 실패해도 겹치지 않는 줄은 간다(WaitingList.Next의 차례와 아래의 maxFaults).
 
 // How long a send waits (tests shorten them): one that a tool waits for, with the wait for the lock, and one line sent from
-// behind.
+// behind (sendWait).
 var (
 	toolWait = 3 * time.Second
 	lineWait = 30 * time.Second
@@ -348,7 +348,7 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 	if !ok || a.Device != q.Device {
 		return halt, ErrUnauthorized, nil
 	}
-	line, cancel := context.WithTimeout(ctx, lineWait)
+	line, cancel := context.WithTimeout(ctx, sendWait(q))
 	defer cancel()
 	var out cloudapi.WriteOut
 	for again := false; ; again = true {
@@ -358,10 +358,13 @@ func (s sender) send(ctx context.Context, w *WaitingList, q Queued, mine *own) (
 			return halt, nil, err
 		}
 		s.pause(stopSending)
-		out, err = s.Client(a).Write(line, cloudapi.WriteIn{Request: q.Request, Person: q.Person, At: s.position(), Op: q.Op, Memory: q.Memory,
-			MadeAt: q.MadeAt, SentAt: s.now().UnixMilli(), Seen: q.Seen, Mine: q.Mine, Splits: q.Splits, Undoes: q.Undoes})
+		path, body, unread := bodyOf(q, s.position(), s.now().UnixMilli())
+		if unread != nil { // 목록의 글이 상했다
+			return s.turnDown(w, q, unread, mine)
+		}
+		out, err = s.Client(a).late(line, path, body)
 		s.pause(stopAnswered)
-		if err != nil || out.Outcome != memory.LateUnseen || again {
+		if err != nil || out.Outcome != memory.LateUnseen || again || q.Kind != KindTool {
 			break
 		}
 		// 답의 바뀐 것을 사본에 넣기 전에 채운다: 넣고 나면 남의 새 글이 쓴 쪽이 본 글처럼 보인다.

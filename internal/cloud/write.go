@@ -53,8 +53,13 @@ func (c Client) post(ctx context.Context, path string, in, out any) error {
 // Write sends one write of the list. An error says that the server did not say what became of it, and then the same WriteIn
 // may be sent again; ErrUnauthorized and mcpserver.ErrReadOnly are the server's refusal of the connection, and a
 // *cloudapi.Error its refusal of the request, both before it looked whether it has the write.
-func (c Client) Write(ctx context.Context, in cloudapi.WriteIn) (out cloudapi.WriteOut, err error) {
-	if err := c.post(ctx, cloudapi.PathWrite, in, &out); err != nil {
+func (c Client) Write(ctx context.Context, in cloudapi.WriteIn) (cloudapi.WriteOut, error) {
+	return c.late(ctx, cloudapi.PathWrite, in)
+}
+
+// late is Write of any late write: body is what path takes, and is answered with a cloudapi.WriteOut.
+func (c Client) late(ctx context.Context, path string, body any) (out cloudapi.WriteOut, err error) {
+	if err := c.post(ctx, path, body, &out); err != nil {
 		return cloudapi.WriteOut{}, err
 	}
 	if out.Outcome == "" && !out.Retry && out.Error == nil { // 다른 것이 200과 JSON으로 답했다. 거절로 읽으면 쓰기가 사라진다
@@ -123,6 +128,8 @@ func (d Dir) Space(products func() place.Map) (mcpserver.Cloud, bool) {
 		s.until = began().Add(callWait)
 		return s.write(a, in)
 	}
+	out.Learn = func(in memory.LearnSending) (memory.LearnSent, error) { return newSender(d).learn(a, in) }
+	out.LearnMax = learnMax
 	out.Sync = func() error {
 		if d.away() { // 방금 닿지 못했다. 또 기다려도 같다
 			return ErrUnreachable
@@ -412,11 +419,11 @@ func (s sender) sendOrKeep(ctx context.Context, w *WaitingList, a Account, q Que
 }
 
 // takeBack ends the wait of the line q, whose caller gets the error why. It is false when an earlier send may have reached the
-// server: a save or an edit then stays in the list. An undo goes all the same: done later, it would take back what its caller was
-// told is still there.
+// server: a save, an edit or a report of the cleanup then stays in the list. An undo goes all the same: done later, it would
+// take back what its caller was told is still there.
 func takeBack(w *WaitingList, q Queued, why error) (bool, error) {
 	gone, err := w.Withdraw(q.Seq, why.Error())
-	if gone || err != nil || q.Subject != "" {
+	if gone || err != nil || q.Subject != "" || q.Kind == KindLearn {
 		return gone, err
 	}
 	if _, err = w.Drop(q.Seq, why.Error()); errors.Is(err, ErrNotWaiting) {
@@ -865,8 +872,11 @@ func mergedInto(r *memory.Store, in *memory.SaveInput) (string, error) {
 // bodySize is the size of the request that sends q, at most.
 func bodySize(q Queued) (int, error) {
 	const late = 1<<63 - 1 // 보내는 때와 자리는 아직 모른다: 가장 긴 수로 잰다
-	b, err := json.Marshal(cloudapi.WriteIn{Request: q.Request, Person: q.Person, At: memory.Position{Epoch: q.At.Epoch, Seq: late}, Op: q.Op,
-		Memory: q.Memory, MadeAt: q.MadeAt, SentAt: late, Seen: q.Seen, Mine: q.Mine, Splits: q.Splits, Undoes: q.Undoes})
+	_, body, err := bodyOf(q, memory.Position{Epoch: q.At.Epoch, Seq: late}, late)
+	if err != nil {
+		return 0, err
+	}
+	b, err := json.Marshal(body)
 	return len(b), err
 }
 

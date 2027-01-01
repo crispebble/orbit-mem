@@ -27,5 +27,5 @@
   "learn.reject.read_only": "The memory is on the server and this computer may not write there. Nothing was changed",
   "learn.reject.too_large": "This item was not sent: the report is past the size that can be sent to the server at once. The other items are not affected",
   "learn.notice.unsent": "The items whose state is unsent have not reached the server yet. They are applied once when the server is reached, and cannot be reverted before that. Do not report them again",
-  "learn.notice.taken": "The server already has the items whose state is taken, but the result of each was not received. This is not an error. Do not report them again"
+  "learn.notice.taken": "The server already has, or may have, the items whose state is taken, but the result of each was not received. This is not an error. Do not report them again"
 }

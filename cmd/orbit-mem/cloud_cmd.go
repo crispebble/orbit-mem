@@ -43,6 +43,12 @@ func cloudSending(wrote func()) func() (host.Cloud, bool) {
 				return send(in)
 			}
 		}
+		if learn := c.Learn; ok && learn != nil {
+			c.Learn = func(in memory.LearnSending) (memory.LearnSent, error) {
+				defer wrote()
+				return learn(in)
+			}
+		}
 		return c, ok
 	}
 }

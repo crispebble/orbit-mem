@@ -38,6 +38,10 @@ type Cloud struct {
 	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
 	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)
+	// Learn has the space apply the items of a cleanup report, as memory.LearnOptions.Send, and LearnMax is its SendMax. nil: the
+	// space is only read.
+	Learn    func(memory.LearnSending) (memory.LearnSent, error)
+	LearnMax int
 	// Sync brings the replica up to date.
 	Sync func() error
 	// ReadOnly says that this connection is known to only read the space: new memories stay on this device (Takes is then

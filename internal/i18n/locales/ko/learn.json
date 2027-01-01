@@ -27,5 +27,5 @@
   "learn.reject.read_only": "서버에 있는 기억인데 이 컴퓨터는 서버에 쓸 수 없다. 바뀐 것은 없다",
   "learn.reject.too_large": "한 번에 서버로 보낼 수 있는 크기를 넘어 이 항목은 보내지 않았다. 다른 항목에는 영향이 없다",
   "learn.notice.unsent": "state가 unsent인 항목은 서버에 아직 보내지 못했다. 서버에 이어지면 한 번만 적용되고, 그 전에는 되돌릴 수 없다. 다시 보고하지 않는다",
-  "learn.notice.taken": "state가 taken인 항목은 서버가 이미 받았는데 항목마다의 결과를 듣지 못했다. 오류가 아니다. 다시 보고하지 않는다"
+  "learn.notice.taken": "state가 taken인 항목은 서버가 이미 받았거나 받았을 수 있는데 항목마다의 결과를 듣지 못했다. 오류가 아니다. 다시 보고하지 않는다"
 }

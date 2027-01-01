@@ -61,6 +61,26 @@ func (h handlers) learnOptions() memory.LearnOptions {
 	return o
 }
 
+// learnSpace adds to o what the account's space on a server is to the cleanup, for its material. A space this binary cannot read
+// has no place: the cleanup then changes no memory of it.
+func learnSpace(sp *space, o *memory.LearnOptions) {
+	if sp.replica() {
+		o.SpaceAt, o.InSpace = sp.s.ReplicaPosition, func(id string) bool { return hasMemory(id)(sp.s) }
+	}
+}
+
+// learnSend is learnSpace for a report: with the way to send to the space, unless it may only be read or its settings are broken.
+// What is new then stays on this device (memory.LearnOptions.Takes).
+func learnSend(sp *space, o *memory.LearnOptions) {
+	learnSpace(sp, o)
+	if sp == nil {
+		return
+	}
+	if sp.confirm(); sp.Broken == nil && !sp.ReadOnly && sp.Learn != nil {
+		o.Takes, o.Send, o.SendMax = sp.takes, sp.Learn, sp.LearnMax
+	}
+}
+
 // learnMaterial gives a page of the material of the ticket's run. Every refusal is the store's error as the tool error;
 // nothing of the ticket or of the material's words is put in an event.
 func (h handlers) learnMaterial(_ context.Context, _ *mcp.CallToolRequest, in LearnMaterialIn) (*mcp.CallToolResult, LearnMaterialOut, error) {
@@ -73,6 +93,9 @@ func (h handlers) learnMaterial(_ context.Context, _ *mcp.CallToolRequest, in Le
 	bare, _ := json.Marshal(out.LearnMaterial)
 	o.MaxRunes = min(memory.LearnMaterialMaxRunes, learnResponseMaxRunes-(responseRunes(out)-utf8.RuneCount(bare)))
 	o.Page = in.Page
+	sp := h.cloud()
+	defer sp.close()
+	learnSpace(sp, &o)
 	m, err := h.s.LearnMaterial(in.Ticket, o)
 	if err != nil {
 		r, _ := toolError(err)
@@ -89,9 +112,15 @@ func responseRunes(out LearnMaterialOut) int {
 }
 
 // learnReport hands the items to the store, which checks the ticket, the limits, the entry check, the write policy
-// and the quotes against what the user said in the session, applies them as one change and writes the ledger. A rejected item is in the result with its reason; only a ticket the store refuses is a tool error.
+// and the quotes against what the user said in the session, applies them as one change and writes the ledger. The items for
+// memories of the account's space go there as one change of their own. A rejected item is in the result with its reason; only a
+// ticket the store refuses is a tool error.
 func (h handlers) learnReport(_ context.Context, _ *mcp.CallToolRequest, in LearnReportIn) (*mcp.CallToolResult, memory.LearnReportResult, error) {
-	res, err := h.s.LearnReport(in.Ticket, in.Items, h.learnOptions())
+	o := h.learnOptions()
+	sp := h.cloud()
+	defer sp.close()
+	learnSend(sp, &o)
+	res, err := h.s.LearnReport(in.Ticket, in.Items, o)
 	if err != nil {
 		r, _ := toolError(err)
 		return r, memory.LearnReportResult{}, nil
@@ -120,13 +149,19 @@ func addLearnTools(srv *mcp.Server, h handlers) {
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_learn_report", Description: "정리 에이전트 전용(잠금 표 필요). 정리 결과 항목(50개 이하)을 보고한다. 항목은 승인 없이 바로 적용되고 보고 한 번이 변경 하나로 남는다.", Annotations: writeHints(false, false)},
 		track(h, "memory_learn_report", h.learnReport, func(in LearnReportIn, out memory.LearnReportResult) map[string]any {
-			applied := 0
+			applied, pending := 0, 0
 			for _, it := range out.Items {
 				if it.Applied {
 					applied++
+				} else if it.State != "" {
+					pending++
 				}
 			}
-			return map[string]any{"items": len(in.Items), "applied": applied}
+			data := map[string]any{"items": len(in.Items), "applied": applied}
+			if pending > 0 {
+				data["pending"] = pending
+			}
+			return data
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_learn_done", Description: "정리 에이전트 전용(잠금 표 필요). 정리를 끝낸다.", Annotations: writeHints(false, true)},
 		track(h, "memory_learn_done", h.learnDone, func(_ LearnTicketIn, out memory.LearnDoneResult) map[string]any {

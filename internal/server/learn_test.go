@@ -223,6 +223,19 @@ func TestLearn_몫과_항목의_수는_서버도_자른다(t *testing.T) {
 	if reasons[49] != "" || reasons[50] != memory.LearnRejectOverLimit || reasons[51] != memory.LearnRejectOverLimit || used.Changes != memory.LearnMaxChangedMemories {
 		t.Errorf("항목 %q, 쓴 것 %+v", reasons[48:], used)
 	}
+	// 대체는 한 항목이 기억 둘을 바꾼다
+	var replaces []memory.LearnItem
+	for i := range memory.LearnMaxChangedMemories/2 + 1 {
+		it := learnedFact("세션", fmt.Sprintf("대신하는 사실 %d", i), fmt.Sprintf("새 본문 %d", i))
+		it.Kind, it.MemoryID = memory.LearnSupersede, w.kept(c.token, fmt.Sprintf("대신될 사실 %d", i), "user", false)
+		replaces = append(replaces, it)
+	}
+	in = c.report(c.at(), replaces...)
+	in.Changes = 1000
+	reasons, used = c.learned(in)
+	if reasons[24] != "" || reasons[25] != memory.LearnRejectChangeLimit || used.Changes != memory.LearnMaxChangedMemories {
+		t.Errorf("대체 %q, 쓴 것 %+v", reasons, used)
+	}
 	in = c.report(c.at(), learnedFact("세션", "몫이 없다", "본문"))
 	in.Changes, in.CoreDown = -5, -5
 	reasons, _ = c.learned(in)
