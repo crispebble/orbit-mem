@@ -445,17 +445,11 @@ func (h handlers) tryRevert(session string) error {
 	return err
 }
 
-// nothingToRevert says whether err is that session has nothing left to undo (memory.Store.RevertSession), which is no refusal.
-// 기억 쪽의 이 오류에는 가려 볼 이름이 없고 ErrInvalid는 다른 거절도 감싼다. 그래서 같은 글로 가린다.
-func nothingToRevert(err error, session string) bool {
-	return errors.Is(err, memory.ErrInvalid) && err.Error() == i18n.Errorf("memory.err.session_nothing", memory.ErrInvalid, session).Error()
-}
-
 // revertBoth is cloudRevert and then the same session on this device. This device's part is tried first, so that the two are
 // done together or not at all: only what changes here in between can still come between them. When nothing of the session is
 // left to undo on this device, the space's part is all there is to do.
 func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
-	if err := h.tryRevert(session); nothingToRevert(err, session) {
+	if err := h.tryRevert(session); errors.Is(err, memory.ErrNothingToRevert) {
 		return h.cloudRevert(sp, RevertIn{Session: session})
 	} else if err != nil {
 		return RevertOut{}, err

@@ -804,7 +804,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	if p.unchanged != nil {
 		return nil
 	}
-	nothing := i18n.Errorf("memory.err.session_nothing", ErrInvalid, p.session)
+	nothing := i18n.Errorf("memory.err.session_nothing", ErrNothingToRevert, p.session)
 	f, err := revertFactsTx(tx, p)
 	if err != nil {
 		return err
@@ -864,10 +864,10 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 // undo: it is passed by and is not in Reverted.
 //
 // A late write (Store.Late) undoes only the lines its writer undid (Late.Undone): those of them that are not here are left out,
-// and when none is there is nothing to revert.
+// and when none is there is nothing to revert (ErrNothingToRevert).
 func (s *Store) RevertSession(session string, who Who) (RevertResult, error) {
 	session = strings.TrimSpace(session)
-	nothing := i18n.Errorf("memory.err.session_nothing", ErrInvalid, session)
+	nothing := i18n.Errorf("memory.err.session_nothing", ErrNothingToRevert, session)
 	if session == "" {
 		return RevertResult{}, nothing
 	}
