@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -83,5 +84,28 @@ func TestShown_이름을_모르는_옛_서버와도_받고_id로_보인다(t *te
 	})
 	if v := deskOf(a.beside("새 컴퓨터")).read(id); v.Split == nil || v.Split.Others[0].From != "다른 컴퓨터나 앱 ("+b.a.Device+")" {
 		t.Errorf("%+v", v.Split)
+	}
+}
+
+// 받은 사본의 표시 하나를 읽지 못해도 그 기억을 고칠 수 있다. 보지 못한 표시는 서버에서 닫히지 않는다.
+func TestWrite_읽지_못한_갈라짐_표시가_고침을_막지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	a, _, id := split(t)
+	db, err := sql.Open("sqlite", a.d.DB())
+	must(t, err)
+	_, err = db.Exec(`UPDATE audit_flags SET note='{' WHERE memory_id=?`, id)
+	must(t, errors.Join(err, db.Close()))
+	a.now = a.now.Add(2e9)
+	if _, err := a.write(rewriting(id, "다시 고친 글")); err != nil {
+		t.Fatalf("고치지 못했다: %v", err)
+	}
+	space, err := sql.Open("sqlite", filepath.Join(a.dir, "spaces", a.user.Space, "memory.db"))
+	must(t, err)
+	defer space.Close()
+	var body string
+	var open int
+	must(t, space.QueryRow(`SELECT body, (SELECT COUNT(*) FROM audit_flags WHERE memory_id=m.id AND resolved_at=0) FROM memories m WHERE id=?`, id).Scan(&body, &open))
+	if body != "다시 고친 글" || open != 1 {
+		t.Errorf("서버의 글 %q, 열린 표시 %d개", body, open)
 	}
 }

@@ -18,7 +18,7 @@
   "memory.err.db_upgrade": "기억 DB를 새 판으로 올리지 못했습니다: %w",
   "memory.err.decided": "이미 결정한 제안입니다",
   "memory.err.decision_is": "%w: decision은 approve 또는 reject",
-  "memory.err.disk_full": "디스크에 남은 공간이 없어 저장하지 못했습니다. 공간을 만든 뒤 다시 하세요",
+  "memory.err.disk_full": "디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요",
   "memory.err.disk_full_why": "디스크에 남은 공간이 없습니다. 공간을 만든 뒤 다시 하세요",
   "memory.err.duplicate_pending": "%w (대기 중인 %s가 같은 태그를 묶습니다)",
   "memory.err.duplicate_proposal": "같은 제안이 이미 있거나 거절됐습니다",

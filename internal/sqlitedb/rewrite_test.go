@@ -286,3 +286,51 @@ func TestEmptyWAL_읽는_중이면_나중에_하라고_한다(t *testing.T) {
 		t.Errorf("다 읽은 뒤: %v %v", done, err)
 	}
 }
+
+// 죽은 프로세스가 남긴 사본에는 DB의 글이 모두 들어 있다: 방금 남긴 것이어도 다음에 다시 쓸 때, 또 치우라고 할 때 없어진다.
+func TestRewrite_남은_사본은_나이와_상관없이_치우고_쓰는_중인_것은_둔다(t *testing.T) {
+	_, path := numbered(t)
+	dir := filepath.Dir(path)
+	leave := func() {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rewritePrefix+"1.tmp"), []byte("지운 글"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leave()
+	if err := Rewrite(path, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if left := rewriteCopies(dir); len(left) > 0 {
+		t.Errorf("다시 쓴 뒤 %v", left)
+	}
+	leave()
+	if err := SweepRewrites(dir); err != nil {
+		t.Fatal(err)
+	}
+	if left := rewriteCopies(dir); len(left) > 0 {
+		t.Errorf("치운 뒤 %v", left)
+	}
+
+	during, nested := 0, false
+	onCopied(t, func() { // 다른 프로세스가 다시 쓰는 중이다
+		if nested {
+			t.Error("둘이 함께 다시 쓴다")
+			return
+		}
+		nested = true
+		defer func() { nested = false }()
+		if err := SweepRewrites(dir); err != nil {
+			t.Error(err)
+		}
+		if during = len(rewriteCopies(dir)); during != 1 {
+			t.Errorf("쓰고 있는 사본 %d개", during)
+		}
+		if err := Rewrite(path, 30*time.Millisecond); !errors.Is(err, ErrRewriting) {
+			t.Errorf("동시에 다시 쓴 쪽: %v", err)
+		}
+	})
+	if err := Rewrite(path, time.Second); err != nil || during == 0 {
+		t.Fatal(err, during)
+	}
+}

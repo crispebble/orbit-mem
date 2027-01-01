@@ -782,9 +782,9 @@ func (s sender) lineOf(a Account, in mcpserver.Sending, st *memory.Store, at mem
 		q.Seen[id] = memory.Basis{Content: memory.ContentOf(m), At: m.UpdatedAt}
 	}
 	splits, err := st.OpenSplits(names)
-	if err != nil {
+	if err := memory.Fault(err); err != nil {
 		return Queued{}, false, err
-	}
+	} // 그 밖의 오류는 깨진 표시다: 본 적이 없으니 싣지 않고, 서버에서 열린 채로 남는다
 	for _, id := range names {
 		for _, split := range splits[id] {
 			q.Splits = append(q.Splits, split.ID)

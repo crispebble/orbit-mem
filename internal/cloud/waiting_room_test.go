@@ -33,7 +33,7 @@ func TestOffline_디스크가_차서_목록에_적지_못하면_까닭을_말한
 	for _, disk := range []bool{true, false} {
 		sqlitedb.DiskFull = func(string) bool { return disk }
 		_, err := tools.Save(mcpserver.SaveIn{Kind: memory.KindFact, Title: "새 기억", AppliesTo: "user", Source: mcpserver.SourceIn{Kind: memory.SourceWork, Ref: "r"}})
-		if err == nil || strings.Contains(err.Error(), "디스크에 남은 공간이 없어 저장하지 못했습니다") != disk {
+		if err == nil || strings.Contains(err.Error(), "디스크에 남은 공간이 없습니다") != disk {
 			t.Errorf("디스크가 참 %v: %v", disk, err)
 		}
 	}

@@ -309,13 +309,14 @@ func (s *spaces) service(space string) (*host.Service, error) {
 }
 
 // with runs f on the store of space, open for writing. The first use of a space makes its DB, and the first of a new
-// version of the server brings it to the schema. It checks no access.
+// version of the server brings it to the schema. It waits for the write lock of others (memory.OpenWrite), for less time than a
+// device waits for the answer to what comes this way: a delete, a report or a push. It checks no access.
 func (s *spaces) with(space string, f func(st *memory.Store) error) error {
 	db, err := s.file(space)
 	if err != nil {
 		return err
 	}
-	st, info, err := memory.OpenRead(db)
+	st, info, err := memory.OpenWrite(db)
 	if err == nil && info.State != memory.SchemaOK {
 		st.Close()
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/diskfree"
+	"github.com/crispebble/orbit-mem/internal/filelock"
 	"modernc.org/sqlite"
 )
 
@@ -29,11 +30,15 @@ var ErrCramped = errors.New("too little room on the disk to rewrite the database
 // rewriteTries is how often Rewrite copies anew because another process wrote meanwhile.
 const rewriteTries = 3
 
-// Temp copies of Rewrite: rewritePrefix, a random part, ".tmp". One that is rewriteStale old was left by a process that died.
-const (
-	rewritePrefix = ".rewrite-"
-	rewriteStale  = time.Hour
-)
+// ErrRewriting says that another Rewrite works in the folder; nothing was changed.
+var ErrRewriting = errors.New("another process is rewriting a database file here")
+
+// rewritePrefix begins the names of the temp copies of Rewrite: a random part and ".tmp" follow.
+const rewritePrefix = ".rewrite-"
+
+// rewriteLock is the lock file of the folder of a database: who has it is the only one with a temp copy there, so any other copy
+// was left by a process that died. 사본에는 그때의 DB가 모두 들어 있어, 그 뒤에 지운 글도 읽힌다.
+const rewriteLock = ".rewrite.lock"
 
 // freeRoom is diskfree.Of; a test swaps it.
 var freeRoom = diskfree.Of
@@ -46,14 +51,25 @@ var copied = func() {}
 // What is replaced still lies in the -wal until EmptyWAL. An open connection of any process goes on and sees the same rows.
 //
 // It is all or nothing, and no write of another process is lost: when one comes between the copy and its use the copy is made
-// again, and after a few times the error is ErrMoved. busy is how long it waits for a lock. It takes room for two copies of the
-// database next to it while it runs. No transaction may be open on the caller's own connection.
+// again, and after a few times the error is ErrMoved. One works in a folder at a time (ErrRewriting), and deletes what one that
+// died left there. busy is how long it waits for a lock. It takes room for two copies of the database next to it while it runs.
+// No transaction may be open on the caller's own connection.
 func Rewrite(path string, busy time.Duration) error {
+	if _, err := os.Stat(path); err != nil { // 잠금이 없는 폴더를 만들지 않게 먼저 본다
+		return err
+	}
+	unlock, ok, err := filelock.Lock(filepath.Join(filepath.Dir(path), rewriteLock), busy)
+	if err != nil {
+		return err
+	} else if !ok {
+		return ErrRewriting
+	}
+	defer unlock()
+	RemoveRewrites(filepath.Dir(path))
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	sweepRewrites(filepath.Dir(path))
 	// 사본과 -wal이 파일만큼씩 든다. 디스크를 채워 다른 프로세스의 쓰기까지 실패시키지 않는다.
 	if free, err := freeRoom(filepath.Dir(path)); err == nil && free < 3*info.Size() {
 		return fmt.Errorf("%w: %d bytes left", ErrCramped, free)
@@ -194,12 +210,18 @@ func sameRows(db *sql.DB, path string) (err error) {
 
 func quoted(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-func sweepRewrites(dir string) {
-	for _, p := range rewriteCopies(dir) {
-		if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) > rewriteStale {
-			_ = os.Remove(p)
-		}
+// SweepRewrites deletes the temp copies that a Rewrite which died left in dir. It leaves those of one that works, without waiting.
+func SweepRewrites(dir string) error {
+	if len(rewriteCopies(dir)) == 0 { // 보통 때는 폴더를 한 번 읽는 것뿐이다
+		return nil
 	}
+	unlock, ok, err := filelock.Lock(filepath.Join(dir, rewriteLock), 0)
+	if err != nil || !ok {
+		return err
+	}
+	defer unlock()
+	RemoveRewrites(dir)
+	return nil
 }
 
 // RemoveRewrites deletes the temp copies of Rewrite in dir, for one who deletes the database there.

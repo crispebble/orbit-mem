@@ -3,6 +3,8 @@ package memory
 import (
 	"database/sql"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 // 지키는 것:
 //   - 지우는 트랜잭션이 색인을 새로 만들고 「비울 것이 있다」는 표시(metaErase)를 함께 남긴다. 꺼지거나 실패해도 표시가 남아 다음 명령이나
 //     MCP 서버의 시작, 사본의 다음 받기, 서버의 돌보기가 이어 한다.
+//   - 진행 중인 세션의 묶음은 지운 기억의 글을 든 채 남는다(keepTables). 그 묶음을 바꾸거나 지우는 트랜잭션이 표시를 남긴다.
 //   - 비우지 못한 것은 지우기의 실패가 아니다. 읽는 중인 다른 프로세스가 있으면 -wal은 그것이 끝난 뒤에야 비울 수 있다.
 //   - 표시에는 지울 때마다 다른 이름이 붙는다. 비우는 사이에 다른 프로세스가 또 지웠으면 이름이 달라, 그 표시를 걷지 않는다.
 //   - 줄 번호(rowid)는 그대로다(sqlitedb.Rewrite). 원장의 줄 번호는 세션과 사본이 어디까지 보았는지의 기준이다.
@@ -44,22 +47,41 @@ func markEraseTx(tx *sql.Tx) error {
 	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
 }
 
-// EraseLeft erases from the file what deleted memories left there, when an earlier try could not: nothing when there is none.
+// markEraseBundlesTx notes, before the session bundles that where picks are changed or deleted, that their text is to be erased
+// from the file when one of them holds a memory that is no longer here. Only the note is left: hooks call it, and the file is
+// rewritten at the next EraseLeft.
+func markEraseBundlesTx(tx *sql.Tx, where string, args ...any) error {
+	var held bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM (SELECT memory_ids FROM session_bundles WHERE `+where+`) b,
+		json_each(CASE WHEN json_valid(b.memory_ids) THEN b.memory_ids ELSE '[]' END) j
+		WHERE substr(j.value,1,?)<>? AND j.value NOT IN (SELECT id FROM memories))`, // 다리 기억은 처음부터 여기에 줄이 없다
+		append(slices.Clone(args), len(bridgeIDPrefix), bridgeIDPrefix)...).Scan(&held); err != nil || !held {
+		return err
+	}
+	return setMetaTx(tx, metaErase, NewID(eraseRewrite))
+}
+
+// EraseLeft erases from the file what deleted memories left there, when an earlier try could not, and deletes the temp copies of
+// a try that died (sqlitedb.SweepRewrites): nothing when there is none.
 // An error, or a reader that is still there, leaves the rest to the next time. It may take as long as copying the file, and
 // waits for no lock.
 func (s *Store) EraseLeft() error { return s.erase(0) }
 
 func (s *Store) erase(wait time.Duration) error {
-	mark := s.Meta(metaErase)
-	if mark == "" || s.path == "" {
+	if s.path == "" {
 		return nil
+	}
+	swept := sqlitedb.SweepRewrites(filepath.Dir(s.path)) // 표시를 걷은 뒤에 남은 것도 있다
+	mark := s.Meta(metaErase)
+	if mark == "" {
+		return swept
 	}
 	if name, ok := strings.CutPrefix(mark, eraseRewrite); ok {
 		if err := rewriteFile(s.path, wait); err != nil {
 			return err
 		}
 		next := eraseWAL + name
-		if _, err := s.db.Exec(`UPDATE meta SET value=? WHERE key=? AND value=?`, next, metaErase, mark); err != nil {
+		if err := s.markErased(`UPDATE meta SET value=? WHERE key=? AND value=?`, next, metaErase, mark); err != nil {
 			return err
 		}
 		mark = next
@@ -68,8 +90,15 @@ func (s *Store) erase(wait time.Duration) error {
 	if err != nil || !done {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM meta WHERE key=? AND value=?`, metaErase, mark)
-	return err
+	return s.markErased(`DELETE FROM meta WHERE key=? AND value=?`, metaErase, mark)
+}
+
+// markErased changes the mark with q.
+func (s *Store) markErased(q string, args ...any) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(q, args...)
+		return err
+	}, func(int64) error { return nil }) // 자리를 묻지 않는다: 한도를 넘은 계정의 표시가 걷히지 않으면 돌볼 때마다 파일을 다시 쓴다
 }
 
 // eraseNow is erase right after a delete, which stands whatever becomes of this: what is not done stays marked.
