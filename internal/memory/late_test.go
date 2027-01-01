@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,8 +28,6 @@ type lateKind struct {
 	silent bool
 	// saves는 고칠 기억을 대지 않는 쓰기(저장, 되돌리기)다.
 	saves bool
-	// alone은 갈라지면 합치지 않고 거절하는 쓰기다.
-	alone bool
 }
 
 type lateCase struct {
@@ -189,12 +188,12 @@ var lateKinds = []lateKind{
 		m, _ := savedAs(t, s, lateSave("확인할 기억", "본문", ""))
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, _, err := s.ReviewedWith(m.ID, 0, ai); return err }}
 	}},
-	{name: "잇기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "잇기", setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); return err }}
 	}},
-	{name: "떼기", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "떼기", setup: func(t *testing.T, s *Store) lateCase {
 		a, _ := savedAs(t, s, lateSave("한쪽", "본문", ""))
 		b, _ := savedAs(t, s, lateSave("다른 쪽", "본문", ""))
 		if _, err := s.Relink(a.ID, []LinkTo{{ID: b.ID}}, nil, ai); err != nil {
@@ -202,7 +201,7 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: a.ID, victim: a.ID, run: func(s *Store) error { _, err := s.Relink(a.ID, nil, []UnlinkOf{{ID: b.ID}}, ai); return err }}
 	}},
-	{name: "restore", alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "restore", setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("되살릴 기억", "첫 본문", ""))
 		body := "둘째 본문"
 		if err := updateBy(UpdateInput{ID: m.ID, Body: &body})(s); err != nil {
@@ -210,12 +209,12 @@ var lateKinds = []lateKind{
 		}
 		return lateCase{edits: m.ID, victim: m.ID, run: func(s *Store) error { _, err := s.RestoreVersion(m.ID, 1, ai); return err }}
 	}},
-	{name: "변경 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "변경 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		old, _ := savedAs(t, s, lateSave("되돌릴 주제의 옛 값", "본문", "포트"))
 		_, rep := savedAs(t, s, lateSave("되돌릴 주제의 새 값", "본문", "포트"))
 		return lateCase{victim: old.ID, run: func(s *Store) error { _, err := s.Revert(rep.ChangeID, ai); return err }}
 	}},
-	{name: "세션 되돌리기", saves: true, alone: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "세션 되돌리기", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		in := lateSave("세션의 첫 기억", "본문", "")
 		in.Session = "s-1"
 		m, _ := savedAs(t, s, in)
@@ -473,22 +472,17 @@ func TestLate_첫_시도_뒤_남이_뗀_연결을_다시_걸지_않는다(t *tes
 	}
 }
 
-// 바탕이 다른 쓰기는 종류마다 아무것도 남기지 않는다. 합쳐 적지 않는 종류(alone)는 결과(Mine)를 실었어도 같다.
+// 바탕이 다른 쓰기는 결과(Mine)를 싣지 않았으면 종류마다 아무것도 남기지 않는다. 실은 것은 합쳐 적는다(late_write_test.go).
 func TestLate_남이_고친_기억을_다루면_아무것도_적지_않고_unseen이다(t *testing.T) {
 	for _, k := range lateKinds {
-		for _, mine := range []bool{false, true} {
-			if mine && !k.alone {
-				continue
-			}
-			t.Run(fmt.Sprintf("%s/결과 %v", k.name, mine), func(t *testing.T) {
-				s, c := newTestStore(t)
-				kase := k.setup(t, s)
-				seen := seenNow(t, s)
-				c.t = c.t.Add(time.Hour)
-				kase.othersWrite(t, s)
-				unseenWritesNothing(t, s, c, seen, mine, kase.run)
-			})
-		}
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			kase := k.setup(t, s)
+			seen := seenNow(t, s)
+			c.t = c.t.Add(time.Hour)
+			kase.othersWrite(t, s)
+			unseenWritesNothing(t, s, c, seen, false, kase.run)
+		})
 	}
 }
 
@@ -1350,10 +1344,20 @@ func TestLate_RevertNames는_되돌릴_변경의_기억을_준다(t *testing.T) 
 	in.Session = "s-1"
 	other, _ := savedAs(t, s, in)
 	savedAs(t, s, lateSave("다른 세션의 값", "본문", ""))
+	// 대체된 기억을 되살린 것을 되돌리면 다시 새 값에 대체된 기억이 된다: 그 새 값도 다룬다
+	was, _ := savedAs(t, s, lateSave("옛 사실", "본문", ""))
+	in = lateSave("새 사실", "본문", "")
+	in.Supersedes = []string{was.ID}
+	now, _ := savedAs(t, s, in)
+	back, err := s.RestoreVersion(was.ID, 1, Who{Actor: ActorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		change, session string
 		want            []string
-	}{{rep.ChangeID, "", []string{old.ID, m.ID}}, {"", "s-1", []string{old.ID, m.ID, other.ID}}, {"", "s-2", nil}} {
+	}{{rep.ChangeID, "", []string{old.ID, m.ID}}, {"", "s-1", []string{old.ID, m.ID, other.ID}}, {"", "s-2", nil},
+		{back.ChangeID, "", []string{was.ID, now.ID}}} {
 		got, err := s.RevertNames(c.change, c.session)
 		slices.Sort(got)
 		slices.Sort(c.want)
@@ -1463,6 +1467,86 @@ func TestMadeAt_쓴_때는_보낸_때와의_차이로_구한다(t *testing.T) {
 	} {
 		if got := MadeAt(now, c.sent, c.made, c.seen); got != c.want {
 			t.Errorf("%s: %d, 바랐던 것 %d", name, got, c.want)
+		}
+	}
+}
+
+// 요청마다 전송에 걸린 시간이 다르다: 먼저 쓴 것이 늦게 닿으면 그 때는 다음 쓰기보다 뒤로 계산된다. 한 연결은 쓴 차례대로 보내므로
+// 같은 기억에 남긴 앞 쓰기보다 늘 뒤다.
+func TestLate_한_연결의_쓰기는_전송이_늦어도_앞_쓰기보다_뒤에_쓴_것이다(t *testing.T) {
+	s, c := newTestStore(t)
+	start := c.t
+	mine, other := Who{Actor: ActorAI, Connection: "dev:c-1"}, Who{Actor: ActorAI, Connection: "dev:c-2"}
+	if err := asLate(s, &Late{Op: lateOp, Memory: "m-0a1b2c3d4e5f"}, start.Add(2*time.Second), start.Add(2*time.Second), func(s *Store) error {
+		in := lateSave("기억", "본문", "")
+		in.Who = mine
+		_, _, err := s.SaveWith(in)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms := func(d time.Duration) int64 { return start.Add(d).UnixMilli() }
+	about := func(ids ...string) *Late {
+		l := &Late{Op: "l-000000000002", Seen: map[string]Basis{}, Made: ms(time.Second)}
+		for _, id := range ids {
+			l.Seen[id] = Basis{}
+		}
+		return l
+	}
+	seenAt := func(at int64) *Late {
+		l := about("m-0a1b2c3d4e5f")
+		l.Seen["m-0a1b2c3d4e5f"] = Basis{At: at}
+		return l
+	}
+	inMine := &Late{Op: "l-000000000002", Mine: map[string]Content{"m-0a1b2c3d4e5f": {}}, Made: ms(time.Second)}
+	for name, x := range map[string]struct {
+		who       Who
+		now, sent time.Duration
+		l         *Late
+		want      int64
+	}{
+		"앞 쓰기보다 이르게 나온 때":       {mine, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"결과에만 있는 기억":            {mine, 3 * time.Second, 3 * time.Second, inMine, ms(2*time.Second) + 1},
+		"이미 뒤인 때는 그대로다":         {mine, 9 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(8 * time.Second)},
+		"다른 기억의 앞 쓰기는 상관없다":     {mine, 3 * time.Second, 3 * time.Second, about("m-000000000009"), ms(time.Second)},
+		"다른 연결의 앞 쓰기는 상관없다":     {other, 3 * time.Second, 3 * time.Second, about("m-0a1b2c3d4e5f"), ms(time.Second)},
+		"서버의 시계가 뒤로 갔다":         {mine, time.Second, time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"앞 쓰기와 같은 밀리초에 왔다":      {mine, 2 * time.Second, 2 * time.Second, about("m-0a1b2c3d4e5f"), ms(2*time.Second) + 1},
+		"바탕의 고친 때가 서버의 지금보다 뒤다": {mine, 3 * time.Second, 3 * time.Second, seenAt(ms(time.Hour)), ms(3 * time.Second)},
+		"바탕의 고친 때를 모른다":         {other, 3 * time.Second, 3 * time.Second, seenAt(0), ms(time.Second)},
+	} {
+		c.t = start.Add(x.now)
+		got, err := s.LateAt(x.who.Connection, ms(x.sent), x.l)
+		if err != nil || got != x.want {
+			t.Errorf("%s: %d %v, 바랐던 것 %d", name, got-ms(0), err, x.want-ms(0))
+		}
+	}
+}
+
+func TestFault_DB의_오류만_서버의_탓이다(t *testing.T) {
+	s, _ := newTestStore(t)
+	other, err := sql.Open("sqlite", s.Path()+"?_pragma=busy_timeout(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, busy := other.Exec(`UPDATE meta SET value=value`)
+	_, table := other.Exec(`SELECT * FROM 없는_표`)
+	_, file := os.Open(filepath.Join(t.TempDir(), "없음"))
+	for name, err := range map[string]error{"잠금": busy, "표": table, "파일": file, "끝난 트랜잭션": sql.ErrTxDone, "줄": sql.ErrNoRows} {
+		if err == nil || Fault(fmt.Errorf("기억의 글: %w", err)) == nil || strings.Contains(Fault(fmt.Errorf("기억의 글: %w", err)).Error(), "기억의 글") {
+			t.Errorf("%s: %v → %v", name, err, Fault(err))
+		}
+	}
+	for _, err := range []error{nil, ErrInvalid, ErrNotFound, ErrNotAllowed, ErrCoreFull, ErrForgotten, ErrLedgerForgotten, ErrIdempotencyConflict,
+		ErrVersionConflict, ErrUnseen, &RejectError{}, errors.New("도구가 준 글")} {
+		if got := Fault(err); got != nil {
+			t.Errorf("%v는 거절이다: %v", err, got)
 		}
 	}
 }

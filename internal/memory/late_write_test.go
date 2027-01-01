@@ -1,8 +1,10 @@
 package memory
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -96,7 +98,7 @@ func (p *offlinePC) writes(after time.Duration, memory string, named []string, r
 func (w *apart) send(op *offlineWrite) *Late {
 	w.t.Helper()
 	w.c.t = w.c.t.Add(time.Second)
-	l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Made: op.made.UnixMilli()}
+	l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Splits: op.late.Splits, Undone: op.late.Undone, Made: op.made.UnixMilli()}
 	made := MadeAt(w.c.t.UnixMilli(), w.c.t.Add(op.pc.skew).UnixMilli(), op.made.UnixMilli(), l.Seen)
 	op.err = asLate(w.server, l, time.UnixMilli(made), w.c.t, op.run)
 	soundStore(w.t, w.server)
@@ -672,9 +674,6 @@ func TestLate_이어_고친_글은_앞의_표시를_대신하고_공통_글을_�
 // 어느 종류의 쓰기든 남이 고친 기억에 결과를 싣고 오면 거절하지 않고 한 번 적는다.
 func TestLate_결과를_싣고_오면_종류마다_합쳐_적고_다시_와도_그대로다(t *testing.T) {
 	for _, k := range lateKinds {
-		if k.alone {
-			continue
-		}
 		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)
 			kase := k.setup(t, s)
@@ -900,20 +899,18 @@ func TestLate_다시_저장한_글은_그보다_이른_치움에_치워지지_�
 	}, want: stateIs(oldID, StateRemoved, "")}.run)
 }
 
-// 결과를 싣지 않은 치움과, 갈라지면 합치지 않는 되돌리기는 다시 저장한 것을 묻지 않고 바탕만 견준다.
+// 결과를 싣지 않은 치움은 다시 저장한 것을 묻지 않고 바탕만 견준다. 되돌리기가 치우는 것도 같다.
 func TestLate_합치지_않는_치움은_바탕이_같으면_적용한다(t *testing.T) {
 	for name, run := range map[string]func(*Store) error{
-		"결과가 없는 치움": removal(oldID),
-		"저장의 되돌리기":  func(s *Store) error { _, err := s.Revert("l-1111"+oldID[len(oldID)-8:], ai); return err },
+		"결과가 없는 치움":       removal(oldID),
+		"결과가 없는 저장의 되돌리기": func(s *Store) error { _, err := s.Revert("l-1111"+oldID[len(oldID)-8:], ai); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, c := newTestStore(t)
 			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
 			w := goOffline(t, s, c, 1)
 			op := w.pcs[0].writes(h11, "", []string{oldID}, run)
-			if name == "결과가 없는 치움" {
-				op.late.Mine = nil
-			}
+			op.late.Mine = nil
 			c.t = w.left.Add(h12)
 			savedAs(t, s, fact("기억", "바탕", ""))
 			c.t = c.t.Add(24 * time.Hour)
@@ -1054,11 +1051,11 @@ func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t
 					op := w.pcs[pc].waiting[next[pc]]
 					next[pc]++
 					l := w.send(op)
-					// 믿을 수 있게 된 기억을 웹 글로 고치는 것은 지금처럼 거절된다.
-					if op.err != nil && !(pc == 1 && errors.Is(op.err, ErrUntrusted)) {
+					// 믿을 수 있게 된 기억을 웹 글로 고치는 것과 웹 글을 핵심에 올리는 것은 지금처럼 거절된다.
+					if refusable := pc == 1 || len(k.mine) == 2 && next[pc] == 2; op.err != nil && !(refusable && errors.Is(op.err, ErrUntrusted)) {
 						t.Fatal(op.err)
 					}
-					if order[0] == 1 && (l.Outcome != LateApplied || len(l.Notes) != 0) {
+					if order[0] == 1 && op.err == nil && (l.Outcome != LateApplied || len(l.Notes) != 0) {
 						t.Errorf("%q %v", l.Outcome, l.Notes)
 					}
 				}
@@ -2107,4 +2104,331 @@ func TestLate_갈라진_쓰기의_자리가_모자라면_아무것도_남기지_
 	if l := w.mustSend(mine); l.Outcome != LateSplit {
 		t.Fatalf("%q", l.Outcome)
 	}
+}
+
+// 제목이 같은 현재값이 둘이면 저장은 그 하나에 들어간다. 그 결과 둘의 글이 같아져도, 저장이 바꾼 쪽이 그 쓰기의 기억이다.
+func TestLate_같은_제목이_둘일_때의_저장은_글이_바뀐_쪽에_적는다(t *testing.T) {
+	s, c := newTestStore(t)
+	w := goOffline(t, s, c, 2)
+	two(h10, saveBy(fact("같은 제목", "하나", "")), h11, saveBy(fact("같은 제목", "둘", "")))(w)
+	c.t = c.t.Add(h13)
+	w.mustSend(w.pcs[0].waiting[0])
+	w.mustSend(w.pcs[1].waiting[0])
+	ids := slices.Sorted(maps.Keys(currentValues(t, s)))
+	if len(ids) != 2 {
+		t.Fatalf("현재값 %v", ids)
+	}
+	for _, body := range []string{"하나", "둘"} {
+		t.Run(body, func(t *testing.T) {
+			s, c := copyOf(t, s, c), &clock{t: c.t}
+			s.Now = c.now
+			before := w.ops
+			w := goOffline(t, s, c, 2)
+			w.ops = before
+			op := w.pcs[0].writes(h10, cID, ids, saveBy(fact("같은 제목", body, "")))
+			w.pcs[1].writes(h11, "", ids[:1], tagEdit(ids[0], "태그"))
+			w.pcs[1].writes(h11, "", ids[1:], tagEdit(ids[1], "태그"))
+			c.t = c.t.Add(h13)
+			w.mustSend(w.pcs[1].waiting[0])
+			w.mustSend(w.pcs[1].waiting[1])
+			w.mustSend(op)
+			for id, now := range currentValues(t, s) {
+				if want := op.late.Mine[id].Body; now.body != want {
+					t.Errorf("%s의 글 %q, 바라는 것 %q", id, now.body, want)
+				}
+			}
+		})
+	}
+}
+
+// 결과를 실은 쓰기는 쓴 쪽에서 받아들인 것이다. 남이 기억을 확인하거나 고쳤다 되돌리면 글은 본 그대로인데 때만 나중이 된다. 그래서 난
+// 거절로 쓰기를 버리지 않는다.
+func TestLate_쓴_쪽에서_받아들인_쓰기는_글이_그대로인_기억_때문에_거절되지_않는다(t *testing.T) {
+	pin := func(in SaveInput) SaveInput { in.Pin = true; return in }
+	topic := "주제"
+	isPinned := func(id string) func(*testing.T, *Store) {
+		return func(t *testing.T, s *Store) {
+			t.Helper()
+			if m, err := s.Get(id); err != nil || !m.Pinned || m.State != StateCurrent {
+				t.Errorf("%s: 핵심 %v, %s, %v", id, m.Pinned, m.State, err)
+			}
+		}
+	}
+	seedPinned := func(id string, in SaveInput) func(*testing.T, *Store) {
+		return func(t *testing.T, s *Store) { seedMemory(t, s, id, pin(in)) }
+	}
+	for name, k := range map[string]struct {
+		setup  func(t *testing.T, s *Store)
+		touch  string // 남이 손댄 기억
+		memory string
+		named  []string
+		run    func(*Store) error
+		check  func(t *testing.T, s *Store)
+	}{
+		"핵심으로 저장": {seeded(fact("규칙", "옛 값", topic)), oldID, aID, nil, saveBy(pin(fact("새 값", "새 글", topic))),
+			func(t *testing.T, s *Store) {
+				if !textKeptIn(t, s, "새 글") || !textKeptIn(t, s, "옛 값") {
+					t.Error("글이 사라졌다")
+				}
+			}},
+		"핵심으로 올림":    {seeded(fact("규칙", "옛 값", topic)), oldID, "", []string{oldID}, pinning(oldID, true), isPinned(oldID)},
+		"핵심으로 다시 저장": {seeded(fact("규칙", "옛 값", topic)), oldID, aID, []string{oldID}, saveBy(pin(fact("규칙", "옛 값", topic))), isPinned(oldID)},
+		"핵심의 고침": {func(t *testing.T, s *Store) {
+			seedMemory(t, s, oldID, fact("규칙", "옛 값", topic))
+			seedPinned(cID, fact("다른 규칙", "다른 글", ""))(t, s)
+		}, oldID, "", []string{cID}, updateBy(UpdateInput{ID: cID, Topic: &topic}), bodyIs(cID, "다른 글")},
+		"핵심의 되돌리기": {func(t *testing.T, s *Store) {
+			seedPinned(oldID, fact("규칙", "옛 값", topic))(t, s)
+			alreadyDone(t, s, setUpOp, bID, saveBy(fact("새 값", "새 글", topic)))
+		}, bID, "", []string{oldID, bID}, reverting(setUpOp), isPinned(oldID)},
+	} {
+		for how, theirs := range map[string]func(*testing.T, *Store){
+			"확인": func(t *testing.T, s *Store) {
+				if err := reviewing(k.touch, 0)(s); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"고쳤다가 되돌림": func(t *testing.T, s *Store) {
+				if _, err := s.Revert(changeBy(t, s, bodyEdit(k.touch, "잠깐 고친 글")), ai); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				s, c := newTestStore(t)
+				k.setup(t, s)
+				w := goOffline(t, s, c, 1)
+				op := w.pcs[0].writes(h11, k.memory, k.named, k.run)
+				c.t = c.t.Add(h13)
+				theirs(t, s)
+				c.t = c.t.Add(24 * time.Hour)
+				w.mustSend(op)
+				k.check(t, s)
+			})
+		}
+	}
+}
+
+// 갈라진 쓰기로도 적을 수 없는 것은 그 까닭으로 거절되고 아무것도 남지 않는다.
+func TestLate_다시_적어_봐도_안_되는_쓰기는_그_까닭으로_거절된다(t *testing.T) {
+	secret := "토큰 ghp_" + strings.Repeat("a1B2", 9)
+	for name, k := range map[string]struct {
+		run  func(*Store) error
+		mine func(c *Content)
+		want error
+	}{
+		"비밀 값":          {bodyEdit(oldID, secret), func(c *Content) { c.Body = secret }, ErrRejected},
+		"보이지 않는 글자":     {bodyEdit(oldID, badBody), func(c *Content) { c.Body = badBody }, ErrRejected},
+		"빈 제목":          {updateBy(UpdateInput{ID: oldID, Title: new(string)}), func(c *Content) { c.Title = "" }, ErrInvalid},
+		"없는 변경의 되돌리기":   {reverting("l-00000000dead"), func(*Content) {}, ErrInvalid},
+		"없는 세션의 되돌리기":   {revertingSession("없는 세션"), func(*Content) {}, ErrInvalid},
+		"없는 버전 되살리기의 글": {restoring(oldID, 99), func(c *Content) { c.Body = badBody }, ErrRejected},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			c.t = c.t.Add(time.Hour)
+			seen, before := seenNow(t, s), dumpOf(t, s, lateTables...)
+			mine := seen[oldID].Content
+			k.mine(&mine)
+			l := &Late{Op: "l-2222000000d1", Named: []string{oldID}, Seen: seen, Mine: map[string]Content{oldID: mine}, Undone: []string{"l-00000000dead"}}
+			err := asLate(s, l, c.t, c.t, k.run)
+			if !errors.Is(err, k.want) {
+				t.Errorf("%v, 바라는 것 %v", err, k.want)
+			}
+			sameDump(t, before, dumpOf(t, s, lateTables...))
+		})
+	}
+}
+
+// 거절은 갈라진 쓰기로 다시 적어 보고, 다시 보내면 될 수 있는 DB의 탓은 그대로 올린다. 결과가 없거나 처음 하는 쓰기의 거절은 그대로다.
+func TestLate_거절만_갈라진_쓰기로_다시_적는다(t *testing.T) {
+	refusal, fault := ErrInvalid, &fs.PathError{Op: "write", Path: "db", Err: errors.New("입출력")}
+	for name, k := range map[string]struct {
+		inThen, first, bare bool
+		err                 error
+		merged              bool
+	}{
+		"쓰기의 거절":      {err: refusal, merged: true},
+		"딸린 일의 거절":    {inThen: true, err: refusal, merged: true},
+		"쓰기의 DB 오류":   {err: fault},
+		"딸린 일의 DB 오류": {inThen: true, err: fault},
+		"처음 하는 쓰기":    {first: true, err: refusal},
+		"결과가 없는 쓰기":   {bare: true, err: refusal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			seen := seenNow(t, s)
+			l := &Late{Op: "l-2222000000d1", First: k.first, Named: []string{oldID}, Seen: seen, Mine: map[string]Content{oldID: seen[oldID].Content}}
+			if k.bare {
+				l.Mine = nil
+			}
+			merged := false
+			err := asLate(s, l, c.t, c.t, func(s *Store) error {
+				return s.changeThenTx(func(tx *sql.Tx) error {
+					if merged || k.inThen {
+						return nil
+					}
+					return k.err
+				}, func(*sql.Tx) error {
+					if merged || !k.inThen {
+						return nil
+					}
+					return k.err
+				}, func(*sql.Tx) error { merged = true; return nil })
+			})
+			if merged != k.merged || k.merged != (err == nil) || !k.merged && !errors.Is(err, k.err) {
+				t.Errorf("다시 적음 %v, 오류 %v", merged, err)
+			}
+		})
+	}
+}
+
+// 믿을 수 없는 출처의 쓰기가 그새 등급이 오른 기억에 닿으면 거기서 하나도 적용되지 않는다. 남길 글도 없으면 거절이고, 출처도 남기지
+// 않는다: 적용했다고 답하면 쓴 쪽은 버려진 것을 모르고, 그 기억은 제 글을 말하지 않은 웹의 근거를 얻는다.
+func TestLate_등급에_막힌_쓰기는_남길_글이_없으면_거절된다(t *testing.T) {
+	web := []Source{{Kind: SourceFile, Ref: "https://example.com/2", Excerpt: "웹 글", Trust: TrustUntrusted}}
+	removed := StateRemoved
+	theirs := UpdateInput{ID: oldID, Body: textOf("사용자의 글"), Sources: []Source{{Kind: SourceQuote, Excerpt: userWords}}}
+	confirmed := theirs
+	confirmed.Body = nil
+	for name, k := range map[string]struct {
+		in      UpdateInput
+		by      UpdateInput // 그새 남이 한 것
+		refused bool
+	}{
+		"태그":            {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}}, confirmed, true},
+		"치움":            {UpdateInput{ID: oldID, State: &removed}, confirmed, true},
+		"출처만":           {UpdateInput{ID: oldID}, confirmed, true},
+		"연결":            {UpdateInput{ID: oldID, Link: []LinkTo{{ID: cID}}}, confirmed, true},
+		"글까지 바뀐 기억의 태그": {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}}, theirs, true},
+		"그새 같은 글이 된 고침": {UpdateInput{ID: oldID, Body: textOf("사용자의 글"), Tags: &[]string{"웹 태그"}}, theirs, true},
+		"글":             {UpdateInput{ID: oldID, Body: textOf("웹의 고친 글")}, confirmed, false},
+		"사용자의 말을 함께 단 웹의 태그": {UpdateInput{ID: oldID, Tags: &[]string{"웹 태그"}, Who: Who{Actor: ActorAI, UserQuote: userWords}}, confirmed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seed := fact("기억", "바탕", "")
+			seed.Source = Source{Kind: SourceFile, Ref: "https://example.com", Excerpt: "바탕", Trust: TrustUntrusted}
+			seedMemory(t, s, oldID, seed)
+			seedMemory(t, s, cID, fact("다른 기억", "다른 글", ""))
+			w := goOffline(t, s, c, 1)
+			k.in.Sources = web
+			if k.in.Who.Actor == "" {
+				k.in.Who = ai
+			}
+			op := w.pcs[0].writes(h10, "", []string{oldID, cID}, updateAs(k.in))
+			c.t = c.t.Add(time.Hour)
+			k.by.Who = ai
+			if err := updateAs(k.by)(s); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			before := dumpOf(t, s, lateTables...)
+			l := w.send(op)
+			if !k.refused {
+				if op.err != nil {
+					t.Fatal(op.err)
+				}
+				return
+			}
+			if !errors.Is(op.err, ErrUntrusted) {
+				t.Errorf("%q %v", l.Outcome, op.err)
+			}
+			sameDump(t, before, dumpOf(t, s, lateTables...))
+		})
+	}
+}
+
+// 그새 핵심에 오를 수 없게 된 기억을 핵심에 올리는 것도 같다. 글이 함께 있으면 글은 적고 핵심만 빼며, 뺀 것을 알린다.
+func TestLate_핵심에_오를_수_없게_된_기억은_핵심만_청하면_거절되고_글은_적는다(t *testing.T) {
+	repo, removed := "project:demo", StateRemoved
+	seed := fact("기억", "바탕", "")
+	replaced := fact("새 기억", "새 값", "")
+	for name, k := range map[string]struct {
+		theirs func(*Store) error
+		want   error
+	}{
+		"핵심이 없는 범위로 옮김": {updateBy(UpdateInput{ID: oldID, Scope: &repo}), ErrInvalid},
+		"치움":            {updateBy(UpdateInput{ID: oldID, State: &removed}), ErrInvalid},
+		"핵심에 못 오르는 기억에 대체됨": {func(s *Store) error {
+			if err := replacing(replaced, oldID)(s); err != nil {
+				return err
+			}
+			m, err := s.List(StateCurrent)
+			if err != nil {
+				return err
+			}
+			return updateBy(UpdateInput{ID: m[0].ID, Scope: &repo})(s)
+		}, ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, seed)
+			w := goOffline(t, s, c, 1)
+			pin := w.pcs[0].writes(h10, "", []string{oldID}, pinning(oldID, true))
+			c.t = c.t.Add(time.Hour)
+			if err := k.theirs(s); err != nil {
+				t.Fatal(err)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			before := dumpOf(t, s, lateTables...)
+			if l := w.send(pin); !errors.Is(pin.err, k.want) {
+				t.Errorf("%q %v %v", l.Outcome, l.Notes, pin.err)
+			}
+			sameDump(t, before, dumpOf(t, s, lateTables...))
+		})
+	}
+	t.Run("되살리기", func(t *testing.T) {
+		s, c := newTestStore(t)
+		pinned := seed
+		pinned.Pin = true
+		seedMemory(t, s, oldID, pinned)
+		for _, run := range []func(*Store) error{pinning(oldID, false), bodyEdit(oldID, "둘째 글")} {
+			if err := run(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := goOffline(t, s, c, 1)
+		var got VersionRestore
+		restore := w.pcs[0].writes(h10, "", []string{oldID}, func(s *Store) (err error) {
+			got, err = s.RestoreVersion(oldID, 2, ai) // 저장하고 핵심에 올린 버전
+			return err
+		})
+		if !got.Pinned {
+			t.Fatalf("%+v", got)
+		}
+		c.t = c.t.Add(time.Hour)
+		if err := updateBy(UpdateInput{ID: oldID, Scope: &repo})(s); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(24 * time.Hour)
+		if l := w.mustSend(restore); !slices.Equal(l.Notes, []LateNote{{Kind: noteCoreFull, Memory: oldID}}) || got.PinReason != PinReasonNotPinnable {
+			t.Errorf("알림 %v, 까닭 %q", l.Notes, got.PinReason)
+		}
+		if m := getNow(t, s, oldID); m.Body != seed.Body || m.Pinned {
+			t.Errorf("%+v", m)
+		}
+	})
+	t.Run("글이 함께 있는 저장", func(t *testing.T) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, seed)
+		w := goOffline(t, s, c, 1)
+		in := fact("기억", "고친 글", "")
+		in.Pin = true
+		save := w.pcs[0].writes(h10, aID, []string{oldID}, saveBy(in))
+		c.t = c.t.Add(time.Hour)
+		if err := updateBy(UpdateInput{ID: oldID, Scope: &repo})(s); err != nil {
+			t.Fatal(err)
+		}
+		c.t = c.t.Add(24 * time.Hour)
+		l := w.mustSend(save)
+		if !slices.Equal(l.Notes, []LateNote{{Kind: noteCoreFull, Memory: oldID}}) {
+			t.Errorf("알림 %v", l.Notes)
+		}
+		if m := getNow(t, s, oldID); m.Body != "고친 글" || m.Pinned || m.Scope != repo {
+			t.Errorf("%+v", m)
+		}
+	})
 }

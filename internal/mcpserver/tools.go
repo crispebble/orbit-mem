@@ -165,7 +165,7 @@ func (t Tools) Update(in UpdateIn) (MemoryOut, error) {
 }
 
 // Revert runs memory_revert: the change or the session named in the input is undone.
-func (t Tools) Revert(in RevertIn) (memory.RevertResult, error) {
+func (t Tools) Revert(in RevertIn) (RevertOut, error) {
 	res, out, _ := t.h.revert(context.Background(), nil, in)
 	return out, t.writeError(res)
 }
@@ -238,7 +238,7 @@ func (t Tools) Call(name string, input []byte, host, session string) (any, error
 	case "memory_revert":
 		var in RevertIn
 		if err = decode(input, &in); err == nil {
-			var r memory.RevertResult
+			var r RevertOut
 			if r, err = t.Revert(in); err == nil {
 				out, data = r, map[string]any{"changes": len(r.Changes), "reverted": len(r.Reverted), "session": in.Session != ""}
 			}

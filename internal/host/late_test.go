@@ -3,6 +3,7 @@ package host_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -61,6 +62,40 @@ func TestLate_첫_실행이_얻은_바탕과_거절의_오류를_부른_쪽에_�
 	l = &memory.Late{Op: "l-000000000002", Seen: map[string]memory.Basis{m.ID: l.Seen[m.ID]}}
 	if _, err := e.svc.Do(host.OpCall, in, host.Options{Late: l}); err == nil || !errors.Is(l.Err, memory.ErrUnseen) || l.Outcome != memory.LateUnseen {
 		t.Fatalf("%v %v %q", err, l.Err, l.Outcome)
+	}
+}
+
+// 되돌린 줄은 첫 실행이 부른 쪽에 주고, 다시 보낸 쓰기가 받아 그 줄만 되돌린다.
+func TestLate_세션_되돌리기가_되돌린_줄을_양쪽으로_나른다(t *testing.T) {
+	first := newEnv(t)
+	call := func(name, args string) host.Request {
+		return host.Request{Host: "host-x", Session: "s-1", Cwd: first.dir, Name: name, Args: json.RawMessage(args)}
+	}
+	revert := call("memory_revert", `{"session":"s-1"}`)
+	const saveOp, moreOp = "l-0000000000c1", "l-0000000000c2"
+	saving := func(e *env, op, id, title string) {
+		t.Helper()
+		in := call("memory_save", `{"kind":"fact","title":"`+title+`","body":"`+title+`의 본문","source":{"kind":"session","ref":"s"}}`)
+		if _, err := e.svc.Do(host.OpCall, in, host.Options{Late: &memory.Late{Op: op, Memory: id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saving(first, saveOp, lateID, "첫 저장")
+	l := &memory.Late{Op: lateOp, First: true, Named: []string{lateID}}
+	if _, err := first.svc.Do(host.OpCall, revert, host.Options{Late: l}); err != nil || !slices.Equal(l.Undone, []string{saveOp}) {
+		t.Fatalf("%v %v", err, l.Undone)
+	}
+	server := newEnv(t)
+	saving(server, saveOp, lateID, "첫 저장")
+	saving(server, moreOp, "m-0000000000c2", "뒤의 저장")
+	again := &memory.Late{Op: lateOp, Named: l.Named, Seen: l.Seen, Mine: l.Mine, Undone: l.Undone}
+	if _, err := server.svc.Do(host.OpCall, revert, host.Options{Late: again}); err != nil {
+		t.Fatal(err)
+	}
+	for line, undone := range map[string]bool{saveOp: true, moreOp: false} {
+		if e, err := server.store().LedgerEntry(line); err != nil || (e.RevertedBy != "") != undone {
+			t.Errorf("%s: %q %v", line, e.RevertedBy, err)
+		}
 	}
 }
 

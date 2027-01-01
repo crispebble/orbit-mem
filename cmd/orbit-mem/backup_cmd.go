@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -65,6 +66,11 @@ func backupNow(a *app, args []string) error {
 		return i18n.Errorf("cli.backup.busy")
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.backup.done", r.Memory))
+	if copied, err := copyWaiting(); err != nil {
+		return err
+	} else if copied != "" {
+		fmt.Fprintln(a.stdout, i18n.T("cli.backup.done_waiting", copied))
+	}
 	if r.NotPacked != nil {
 		fmt.Fprintln(a.stderr, i18n.T("cli.backup.not_packed", r.NotPacked))
 	}
@@ -343,6 +349,9 @@ func backupAuto(a *app, args []string) error {
 			line += " removed " + strings.Join(r.Removed, ",")
 		}
 		backupLog(p, line)
+		if _, err := copyWaiting(); err != nil {
+			backupLog(p, "waiting list: "+err.Error())
+		}
 	}
 	return nil
 }
@@ -401,4 +410,21 @@ func startDetached(args ...string) (reaped <-chan struct{}, err error) {
 		_ = cmd.Wait()
 	}()
 	return done, nil
+}
+
+// copyWaiting copies the list of writes to send beside the copies of the memory DB, and gives the file. The one before is
+// replaced. With nothing waiting or turned down it leaves the one before and gives "".
+func copyWaiting() (string, error) {
+	if left, err := cloudDir().Unsent(); err != nil || left == (cloud.Counts{}) {
+		return "", err
+	}
+	to := filepath.Join(paths().Backups(), "waiting.sqlite")
+	if err := os.MkdirAll(paths().Backups(), 0o700); err != nil {
+		return "", err
+	}
+	copied, err := cloudDir().CopyList(to)
+	if !copied {
+		to = ""
+	}
+	return to, err
 }

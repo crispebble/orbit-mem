@@ -3,23 +3,29 @@
 package cloud
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/filelock"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 )
 
 // 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
 //   - account.json이 있으면 연결된 것이다. 토큰이 들어 있어 본인만 읽는다(0600). 설정 파일에는 토큰을 두지 않는다.
 //   - access.json은 서버가 마지막으로 알려 준 이 연결의 권한이다. access.unanswered는 그것을 물었다가 답을 못 받은 때다(access.go).
-//   - sent.json은 서버에 적혔거나 적혔을 수 있는 저장의 키다(sent.go).
+//   - waiting.db는 서버로 가는 쓰기를 보내기 전에 적어 두는 목록이다(waiting.go). 보내기는 한 번에 한 프로세스만 한다(send.lock).
+//   - ahead-<번호>.db는 아직 서버에 없는 쓰기를 사본의 복사본에 미리 돌린 것이고, ahead.json이 지금 것을 가리킨다(ahead.go).
 //   - memory.db는 사본이다. 언제 지워도 다시 받는다. 로컬 기억 DB와 다른 파일이라 서로 섞이지 않는다.
 //   - 받기는 한 번에 한 프로세스만 한다(sync.lock). 연결을 바꾸는 일도 같은 잠금을 잡는다: 끊는 사이에 사본이 다시 생기지 않는다.
 
@@ -167,32 +173,195 @@ func (d Dir) lock(wait time.Duration) (func(), error) {
 	return unlock, err
 }
 
-// Connect keeps the connection a and starts with an empty replica: the one of an earlier account must not stay.
+// Connect keeps the connection a and starts with an empty replica: the one of an earlier account must not stay. While the
+// connection that is there has writes the server does not have, it is *UnsentError and nothing changes.
 func (d Dir) Connect(a Account) error {
-	unlock, err := d.lock(10 * time.Second)
+	return d.leaving(false, nil, func() error { return d.writeJSON(d.account(), a) })
+}
+
+// Disconnect is Leave of nothing: it forgets the connection and deletes the replica, unless writes are not on the server.
+func (d Dir) Disconnect() error { return d.Leave(false, nil) }
+
+// Leave forgets the connection and deletes the replica and the list of writes. The token stays good until the server is told
+// (Client.Revoke). With writes that the server does not have it is *UnsentError and nothing changes, unless drop says to
+// throw them away or keep is given, which takes them over first. keep runs while no write can be added to the list and
+// none is sent; its error stops the leaving.
+func (d Dir) Leave(drop bool, keep func() error) error {
+	return d.leaving(drop, keep, func() error { return nil })
+}
+
+// Words says how many writes wait and were turned down, leaving out a number that is none; "" when both are.
+func (c Counts) Words() string {
+	var said []string
+	if c.Waiting > 0 {
+		said = append(said, i18n.T("cloud.count.waiting", c.Waiting))
+	}
+	if c.Refused > 0 {
+		said = append(said, i18n.T("cloud.count.refused", c.Refused))
+	}
+	return strings.Join(said, ", ")
+}
+
+// UnsentError is a connection that was not ended or replaced, as writes of it are not on the server.
+type UnsentError struct{ Counts Counts }
+
+func (e *UnsentError) Error() string {
+	return i18n.T("cloud.err.unsent_left", e.Counts.Words())
+}
+
+// Unsent counts the writes of this connection that the server does not have: those that wait and those it turned down.
+// Zero when the device is not connected.
+//
+// 연결을 끊거나 바꾸는 모든 길이 지우기 전에 묻는 한 곳이다. 쓰기 트랜잭션에서 세어, 넣는 중인 줄은 끝난 뒤에 센다.
+func (d Dir) Unsent() (Counts, error) {
+	a, ok, err := d.Account()
+	if err != nil || !ok || !exists(d.WaitingDB()) {
+		return Counts{}, err
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return Counts{}, err
+	}
+	defer w.Close()
+	return w.settledCount(a.Device)
+}
+
+// ErrLeaving is a write that was not kept, as the connection is ending or has ended.
+var ErrLeaving = i18n.Err("cloud.err.leaving")
+
+// ErrListGone is a write that was in the list when the connection was ended or changed: whether it was moved to this
+// computer's memories is not known to its caller.
+var ErrListGone = i18n.Err("cloud.err.list_gone")
+
+func (d Dir) leaveLock() string { return filepath.Join(string(d), "leave.lock") }
+
+// leaveProbe is how long mayAdd waits for the lock. The writes that ask hold it only for a moment each.
+const leaveProbe = 200 * time.Millisecond
+
+// mayAdd says whether no one is ending the connection.
+func (d Dir) mayAdd() bool {
+	// 바로 포기하지 않는다: 같은 때에 묻는 다른 저장이 쥐고 있을 수 있다.
+	unlock, ok, err := filelock.Lock(d.leaveLock(), leaveProbe)
+	if ok {
+		unlock()
+	}
+	return err == nil && ok
+}
+
+// takesWrites says whether a write made on the connection device may still go in the list. It is asked inside the
+// transaction that adds the line: leaving takes leave.lock first and counts in a transaction after, so that a line is
+// either counted or not added.
+func (d Dir) takesWrites(device string) error {
+	if !d.mayAdd() {
+		return ErrLeaving
+	}
+	if a, ok, err := d.Account(); err != nil || !ok || a.Device != device {
+		return cmp.Or(err, error(staleConnection{}))
+	}
+	return nil
+}
+
+// staleConnection is ErrLeaving of a write made on a connection that is gone: for its caller it is also a refused one.
+type staleConnection struct{}
+
+func (staleConnection) Error() string { return ErrLeaving.Error() }
+
+func (staleConnection) Is(target error) bool {
+	return target == ErrLeaving || target == ErrUnauthorized
+}
+
+// leaveWait is how long ending the connection waits for a send under way.
+const leaveWait = 40 * time.Second
+
+// leaving empties the folder of the connection that is there and then does next, all under the locks. 잠금 차례는
+// leave.lock, send.lock, sync.lock, ahead.lock이다.
+func (d Dir) leaving(drop bool, keep, next func() error) error {
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return err
+	}
+	unlock, ok, err := filelock.Lock(d.leaveLock(), leaveWait)
+	if err == nil && !ok {
+		err = ErrBusy
+	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := d.clear(); err != nil {
+	gate := func() error {
+		if drop || keep != nil {
+			return nil
+		}
+		left, err := d.Unsent()
+		if err == nil && left.Waiting+left.Refused > 0 {
+			err = &UnsentError{left}
+		}
 		return err
 	}
-	return d.writeJSON(d.account(), a)
-}
-
-// Disconnect forgets the connection and deletes the replica. The token stays good until the server is told (Client.Revoke).
-func (d Dir) Disconnect() error {
-	unlock, err := d.lock(10 * time.Second)
-	if err != nil {
+	if err := gate(); err != nil {
 		return err
 	}
-	defer unlock()
-	return d.clear()
+	var did error
+	held, err := d.sending(leaveWait, func() error {
+		// 옮기기 전에 다 쥔다: 옮긴 뒤에 잠금을 못 쥐어 그만두면, 옮긴 것과 목록이 둘 다 남아 다시 나간다.
+		release, err := d.lock(10 * time.Second)
+		if err != nil {
+			return err
+		}
+		defer release()
+		unhold, err := d.holdAhead(leaveWait)
+		if err != nil {
+			return err
+		}
+		defer unhold()
+		if keep != nil {
+			if did = keep(); did != nil {
+				return nil
+			}
+		}
+		if err := d.clearHeld(drop || keep != nil); err != nil {
+			return err
+		}
+		return next()
+	})
+	if err == nil && !held {
+		err = ErrBusy
+	}
+	return errors.Join(did, err)
 }
 
-func (d Dir) clear() error {
+// clear deletes what the folder holds of the connection, the list of writes included. Without drop it refuses a connection
+// with writes the server does not have. The caller holds leave.lock and sync.lock.
+func (d Dir) clear(drop bool) error {
+	// 만드는 중인 미리 본 파일이 지운 뒤에 남지 않게 한다. 쥐지 못하면 그냥 지운다: 남은 것은 다음에 만드는 쪽이 지운다.
+	if unlock, err := d.holdAhead(aheadWait); err == nil {
+		defer unlock()
+	}
+	return d.clearHeld(drop)
+}
+
+// clearHeld is clear for a caller that holds ahead.lock too.
+func (d Dir) clearHeld(drop bool) error {
+	_, connected, err := d.Account()
+	if err != nil && !drop {
+		return err
+	}
+	if !drop {
+		if left, err := d.Unsent(); err != nil {
+			return err
+		} else if left.Waiting+left.Refused > 0 {
+			return &UnsentError{left}
+		}
+	}
 	var errs []error
-	for _, p := range []string{d.account(), d.accessPath(), d.quietPath(), d.sentPath(), d.choice(), d.state(), d.DB(), d.DB() + "-wal", d.DB() + "-shm"} { // 연결을 먼저 지운다
+	if connected && exists(d.WaitingDB()) {
+		if err := d.emptyList(); err != nil && !drop {
+			return err
+		} else if err != nil { // 읽지 못하는 목록은 버리겠다고 한 것이라 파일째 지운다
+			removeDB(d.WaitingDB())
+		}
+	}
+	for _, p := range slices.Concat([]string{d.account(), d.accessPath(), d.quietPath(), d.oldSent(), d.choice(), d.state(), d.aheadPath()},
+		d.aheadFiles(), []string{d.DB(), d.DB() + "-wal", d.DB() + "-shm"}) { // 연결을 먼저 지운다
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
@@ -200,13 +369,24 @@ func (d Dir) clear() error {
 	return errors.Join(errs...)
 }
 
-// Due says whether a hook should start a sync now: the device is connected and the last try is a while ago.
+// emptyList deletes every line and notice of the list, but not the file: its numbers are not given again.
+func (d Dir) emptyList() error {
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.empty()
+}
+
+// Due says whether a hook should start a sync now: the device is connected, and the last try is a while ago or there is
+// something to send (ToSend).
 func (d Dir) Due(now time.Time) bool {
 	if _, err := os.Stat(d.account()); err != nil {
 		return false
 	}
 	age := now.Sub(time.UnixMilli(d.State().At))
-	return age < 0 || age >= syncEvery
+	return age < 0 || age >= syncEvery || d.ToSend(now)
 }
 
 // Synced is what a sync did.
@@ -214,8 +394,18 @@ type Synced struct {
 	Changes int // 받은 기억과 원장 줄
 }
 
-// Sync brings the replica up to date. A sync that another process is doing is ErrBusy after wait.
+// Sync brings the replica up to date, and with it what is read of the writes that wait (OpenView). A sync that another
+// process is doing is ErrBusy after wait.
 func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
+	did, err := d.receive(ctx, wait)
+	if err == nil {
+		_ = newSender(d).refresh(ctx) // 만들지 못하면 앞의 파일이 남고, 다음 받기나 쓰기가 다시 만든다
+	}
+	return did, err
+}
+
+// receive is Sync of the replica alone. Whether the server answered is kept for the writes of the next minute (WaitingList.away).
+func (d Dir) receive(ctx context.Context, wait time.Duration) (Synced, error) {
 	unlock, err := d.lock(wait)
 	if err != nil {
 		return Synced{}, err
@@ -228,6 +418,13 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 	st := d.State()
 	tidy := time.Since(time.UnixMilli(st.Tidy)) > tidyEvery
 	did, err := d.pull(ctx, d.Client(a), tidy)
+	var listed error // 목록의 탈은 받기의 탈로 적지 않는다: 사본은 새것이다
+	switch {
+	case err == nil:
+		listed = d.settle()
+	case did.Changes == 0 && unanswered(err) && !errors.Is(ctx.Err(), context.Canceled):
+		listed = d.keepAway()
+	}
 	st.At, st.Error = time.Now().UnixMilli(), problemOf(err)
 	if err == nil {
 		st.OK = st.At
@@ -235,8 +432,43 @@ func (d Dir) Sync(ctx context.Context, wait time.Duration) (Synced, error) {
 			st.Tidy = st.At
 		}
 	}
-	return did, errors.Join(err, d.writeJSON(d.state(), st))
+	return did, errors.Join(err, listed, d.writeJSON(d.state(), st))
 }
+
+// settle takes the sent writes the replica now holds off the list, and what is too old, at the end of a pull.
+func (d Dir) settle() error {
+	_ = os.Remove(d.oldSent())
+	if !exists(d.WaitingDB()) {
+		return nil
+	}
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	_, err = w.Settle(d.position(), true)
+	return errors.Join(err, w.SetMeta(MetaAway, ""), w.setTime(metaReached), w.Prune())
+}
+
+// keepAway records that the server did not answer (MetaAway).
+func (d Dir) keepAway() error {
+	w, err := d.OpenWaiting()
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.setTime(MetaAway)
+}
+
+// unanswered says of an error of a request that no answer of the server came: it is not one of this computer's own.
+func unanswered(err error) bool {
+	e, ok := errors.AsType[*cloudapi.Error](err)
+	return errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotServer) || errors.Is(err, ErrServer) || errors.Is(err, ErrMisdirected) ||
+		errors.Is(err, ErrTooMany) || ok && (e.Code == cloudapi.CodeNotReady || e.Code == cloudapi.CodeTooMany)
+}
+
+// oldSent is the file that kept the keys of saves before there was a list. Nothing reads it.
+func (d Dir) oldSent() string { return filepath.Join(string(d), "sent.json") }
 
 // pull takes the changes to the end; tidy also drops the session state of old sessions.
 func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
@@ -255,7 +487,7 @@ func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
 		if err != nil {
 			return did, err
 		}
-		if err := s.ApplyChanges(page); errors.Is(err, memory.ErrReplicaGap) { // 저장의 답이 먼저 들어왔다: 새 위치에서 다시
+		if err := d.applyPage(s, page); errors.Is(err, memory.ErrReplicaGap) { // 저장의 답이 먼저 들어왔다: 새 위치에서 다시
 			if ctx.Err() != nil {
 				return did, ctx.Err()
 			}

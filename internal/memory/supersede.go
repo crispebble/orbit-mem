@@ -154,8 +154,9 @@ func (s *Store) MarkSession(host, session, kind string, ids ...string) error {
 	if session == "" {
 		return nil
 	}
+	db := s.stateDB()
 	for _, id := range ids {
-		if _, err := s.db.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, id, kind, s.nowMs()); err != nil {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO session_marks(host,session,memory_id,kind,at) VALUES(?,?,?,?,?)`, host, session, id, kind, s.nowMs()); err != nil {
 			return err
 		}
 	}
@@ -168,7 +169,7 @@ func (s *Store) SessionMarks(host, session, kind string) map[string]bool {
 	if session == "" {
 		return out
 	}
-	rows, err := s.db.Query(`SELECT memory_id FROM session_marks WHERE host=? AND session=? AND kind=?`, host, session, kind)
+	rows, err := s.stateDB().Query(`SELECT memory_id FROM session_marks WHERE host=? AND session=? AND kind=?`, host, session, kind)
 	if err != nil {
 		return out
 	}
@@ -191,17 +192,18 @@ func (s *Store) ResetSession(host, session string) error {
 	if err := s.DropDelegations(host, session); err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`DELETE FROM session_bundles WHERE host=? AND session=?`, host, session); err != nil {
+	db := s.stateDB()
+	if _, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND session=?`, host, session); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM session_marks WHERE host=? AND session=?`, host, session)
+	_, err := db.Exec(`DELETE FROM session_marks WHERE host=? AND session=?`, host, session)
 	return err
 }
 
 // SessionBundleAt is when the session's bundle was made (Unix ms), or 0 without one.
 func (s *Store) SessionBundleAt(host, session string) int64 {
 	var at int64
-	_ = s.db.QueryRow(`SELECT at FROM session_bundles WHERE host=? AND session=?`, host, session).Scan(&at)
+	_ = s.stateDB().QueryRow(`SELECT at FROM session_bundles WHERE host=? AND session=?`, host, session).Scan(&at)
 	return at
 }
 

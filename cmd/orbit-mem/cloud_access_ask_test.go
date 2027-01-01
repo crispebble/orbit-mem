@@ -46,7 +46,7 @@ func TestCloudAsk_다시_올린_권한은_받기_전의_저장부터_서버로_�
 		t.Errorf("%+v", out)
 	}
 	sent := c.requests()
-	if got := askedPaths(sent); len(got) != 2 || got[0] != cloudapi.PathDevices || got[1] != cloudapi.PathCall {
+	if got := askedPaths(sent); len(got) != 2 || got[0] != cloudapi.PathDevices || got[1] != cloudapi.PathWrite {
 		t.Errorf("요청 %v", got)
 	}
 	if ask, _, _ := strings.Cut(sent, "\n"); strings.Contains(ask, "올린 뒤의 사실") {
@@ -150,7 +150,7 @@ func TestCloudAsk_쓸_수_있는_컴퓨터는_묻지_않는다(t *testing.T) {
 		t.Errorf("고르지 않은 저장: %v", got)
 	}
 	mustSave(t, tl, cloudWork("고른 사실"))
-	if got := askedPaths(c.requests()); len(got) != 1 || got[0] != cloudapi.PathCall {
+	if got := askedPaths(c.requests()); len(got) != 1 || got[0] != cloudapi.PathWrite {
 		t.Errorf("고른 저장: %v", got)
 	}
 }

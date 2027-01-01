@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -24,6 +25,7 @@ const (
 	actionSplitLost = "split_lost" // 밀린 글이거나, 지금 글이 아닌 글의 근거로 온 출처와 그 글. 이 버전으로 현재값이 된 적이 없다
 	actionSameText  = "same_text"  // 글이 같은 기억이 먼저 있어 그것에 대체됨: 이 id를 고치는 뒤의 쓰기는 남은 기억에 적용한다
 	actionRestated  = "restated"   // 지금 글과 같은 글로 고침: 글이 그때 다시 말해졌다
+	actionRestore   = "restore"    // 앞 버전으로 되살림(갈라지지 않은 것도 이 이름이다): 그 글을 그때 고른 것이다
 )
 
 // Which text of a memory a mark of the write is about (splitID).
@@ -42,8 +44,9 @@ const sameTextReason = "같은 글의 기억이 먼저 있음: "
 // The kinds of a LateNote.
 const (
 	noteForgotten   = "forgotten"    // 완전히 지운 기억이라 그 부분을 뺐다
-	noteCoreFull    = "core_full"    // 핵심이 가득 차 올리지 않았다
+	noteCoreFull    = "core_full"    // 핵심에 올리지 않았다: 가득 찼거나, 그새 핵심에 오를 수 없는 기억이 됐다
 	noteKeptRemoved = "kept_removed" // 치워진 채로 두어 글이 이력에만 있다
+	noteKeptSaid    = "kept_said"    // 되돌리기가 거두려던 기억을 남겼다: 남이 그 글에 근거를 붙였다
 )
 
 // lateWrite is what a call asked for, for writeJudgedTx.
@@ -57,6 +60,7 @@ type lateWrite struct {
 	action, reason string   // main에 적을 버전의 것
 	srcs           []Source // 함께 온 출처. 등급은 정해졌고, 함께 준 사용자의 말도 든다
 	looked         bool     // 확인만 하는 쓰기
+	restores       bool     // 앞 버전으로 되살리기
 	// only는 결과 mine에서 이 요청이 바꿀 수 있는 칸만 seen에 얹은 것이다. 나머지는 앞선 쓰기의 것이라 이 쓰기로 검사하지도 적지도 않는다.
 	only func(seen, mine Content) Content
 	// mayOver는 이 쓰기의 출처로 지금의 기억을 덮어도 되는지, confirms는 before를 after로 고친 것이 확인인지다. nil이면 그렇다.
@@ -98,9 +102,11 @@ type judging struct {
 	w       lateWrite
 	cs      *changeSet
 	now     int64
+	about   string // 지금 적는 기억. 쓴 쪽에서 이것에 대체된 기억은 알고 대체한 것이다(replaced)
 	out     judgedWrite
 	kept    []keptText
-	knowing []string // 이 쓰기가 알고 대체한 기억
+	knowing []string      // 이 쓰기가 알고 대체한 기억
+	undone  []LedgerEntry // 되돌리기가 되돌리는 줄. 새것부터다
 	nothing bool
 }
 
@@ -117,17 +123,26 @@ func (s *Store) writeJudgedTx(tx *sql.Tx, w lateWrite) (judgedWrite, error) {
 	if err := j.writeTx(); err != nil {
 		return judgedWrite{}, err
 	}
-	run := j.l.run
-	if err := j.markTx(); err != nil {
+	if err := j.finishTx(j.w.change); err != nil {
 		return judgedWrite{}, err
 	}
-	if len(run.marked) > 0 {
-		j.w.change.Notes = map[string]any{NoteSplits: slices.Clone(run.marked)}
+	return j.out, j.reportTx()
+}
+
+// finishTx marks the texts that lost in the change collected so far and writes its ledger line, which names the marks.
+func (j *judging) finishTx(c Change) error {
+	run := j.l.run
+	marked := len(run.marked)
+	if err := j.markTx(); err != nil {
+		return err
+	}
+	if len(run.marked) > marked {
+		c.Notes = map[string]any{NoteSplits: slices.Clone(run.marked[marked:])}
 	}
 	run.dropped = j.nothing && j.cs.empty()
 	var err error
-	if j.out.change, err = s.finishChangeTx(tx, j.cs, j.w.change, w.who); err != nil {
-		return judgedWrite{}, err
+	if j.out.change, err = j.s.finishChangeTx(j.tx, j.cs, c, j.w.who); err != nil {
+		return err
 	}
 	for _, d := range j.cs.dropped {
 		if d.Reason == PinReasonCoreFull {
@@ -137,7 +152,7 @@ func (s *Store) writeJudgedTx(tx *sql.Tx, w lateWrite) (judgedWrite, error) {
 			j.out.unpinned = d.Memory
 		}
 	}
-	return j.out, j.reportTx()
+	return nil
 }
 
 func (j *judging) writeTx() error {
@@ -223,6 +238,7 @@ func (j *judging) checkMine() error {
 	for _, x := range w.unlinks {
 		named = append(named, x.ID)
 	}
+	j.about = about
 	if _, ok := l.Mine[about]; !ok || about == "" {
 		return fmt.Errorf("%w: the result of the write is missing", ErrInvalid)
 	}
@@ -246,7 +262,11 @@ func (j *judging) mergedInto() string {
 			c.State != StateCurrent || (c.Retention == RetentionVolatile) != (in.Retention == RetentionVolatile) {
 			continue
 		}
-		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) { // 같은 제목이 둘이면 저장한 글이 있는 쪽이다
+		// 같은 제목이 둘이면 저장이 바꾼 쪽이고, 바꾼 것이 없으면 저장한 글이 있는 쪽이다.
+		if !sameWritten(seen.Content, c) {
+			return id
+		}
+		if found == "" || BodyKey(c.Body) == BodyKey(in.Body) {
 			found = id
 		}
 	}
@@ -387,7 +407,7 @@ func (j *judging) editTx(id string) error {
 		mine = w.only(seen.Content, mine)
 	}
 	told := mine // 쓴 쪽이 말한 글: 함께 온 출처가 근거가 되는 글이다
-	edited, restates := !SameText(mine, seen.Content), w.save != nil
+	edited, restates := !SameText(mine, seen.Content), w.save != nil || w.restores
 	now, err := getTx(tx, id)
 	if missing(err) {
 		return j.absentTx(id, mine, edited || restates || seen.State != StateCurrent && mine.State == StateCurrent)
@@ -436,29 +456,31 @@ func (j *judging) editTx(id string) error {
 	}
 	if mine.ExpiresAt == seen.ExpiresAt {
 		mine.ExpiresAt, seen.ExpiresAt = now.ExpiresAt, now.ExpiresAt
-	} else {
+	} else if had, err := hadExpiryTx(tx, now.ID, mine.ExpiresAt); err != nil {
+		return err
+	} else if !had {
 		mine.ExpiresAt = l.serverTime(mine.ExpiresAt, j.now)
 	}
 	times, err := bundleTimesTx(tx, now)
 	if err != nil {
 		return err
 	}
-	if now.State == StateSuperseded && j.replaced(now.SupersededBy) && j.now > times.StateAt {
+	if now.State == StateSuperseded && l.Mine[id].State == StateCurrent && j.replaced(now.SupersededBy) && j.now > times.StateAt {
 		// 두 쪽이 서로를 대체했다(주제를 맞바꿔 옮긴 것): 나중 것이 남는다. replaceTx가 상대를 이것으로 대체한다.
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 	}
 	mayOver := w.mayOver == nil || w.mayOver(now)
+	if w.restores && !SameText(mine, ContentOf(now)) && j.now > times.TextAt {
+		// 되살리기는 그 글을 고른 것이다. 쓴 쪽이 보던 글과 같은 글이어도 그새 바뀐 글을 고친 것으로 본다.
+		edited, seen.Title, seen.Body = true, now.Title, now.Body
+	}
 	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
+	if !mayOver && !restates && !v.KeepMine {
+		return fmt.Errorf("%w: %s", ErrUntrusted, id) // 적용할 것도 남길 글도 없다: 지금 청한 고침처럼 통째로 거절한다
+	}
 	next := v.Write.onto(now)
 	next.ReviewAt = now.ReviewAt // 날은 아래에서 서버의 값으로 다시 구한다
-	switch {
-	case stateBundle(ContentOf(next)) == stateBundle(ContentOf(now)):
-		next.StaleReason = now.StaleReason
-	case next.State == StateSuperseded:
-		next.StaleReason = w.reason
-	default:
-		next.StaleReason = ""
-	}
+	next.StaleReason = staleReason(next, now, w.reason)
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
 	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
@@ -470,29 +492,33 @@ func (j *judging) editTx(id string) error {
 		// 그 주제에 새 기억이 있으면 되살리지 않는다: 옛 글이 새로 정한 값을 밀어내면 안 된다.
 		if where, err = seatHolderTx(tx, seatOf(next, next.Trust), next.ID); err != nil {
 			return err
-		} else if where != "" {
-			next.State, next.SupersededBy, next.StaleReason, next.Title, next.Body, next.Trust = now.State, now.SupersededBy, now.StaleReason, now.Title, now.Body, now.Trust
-			lost = true
+		}
+		if j.replaced(where) {
+			where = "" // 알고 물린 기억이다: seatTx가 대체한다
+		}
+		if where != "" {
+			next, lost = next.leftAway(now), true
 		}
 	}
 	holder := next // 이 쓰기의 글을 지닐 기억
 	if lost && where == "" && next.State != StateCurrent {
-		if heir, err := heirTx(tx, next); err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), mine) {
-			lost, holder = false, heir // 대체한 기억이 이미 이 글이다
-		} else if err != nil && !missing(err) {
+		if heir, says, err := heirSaysTx(tx, next, mine); err != nil {
 			return err
+		} else if says {
+			lost, holder = false, heir
 		}
 	}
 	taken, err := j.seatTx(&next)
 	if err != nil {
 		return err
 	}
-	if next.Pinned && next.State == StateCurrent && !stillPinned(tx, next) {
-		if pinnable(next) == nil {
-			l.run.note(noteCoreFull, next.ID)
+	pins := mine.Pinned && !seen.Pinned
+	if pins && !restates {
+		if err := checkPinTx(tx, next); err != nil {
+			return err
 		}
-		next.Pinned = false
 	}
+	j.fitPinTx(&next, pins)
 	holds := SameText(ContentOf(next), mine)
 	confirmed := !v.Drop && holds && next.State == StateCurrent &&
 		(w.confirms == nil || w.confirms(l.Seen[id].Content.onto(now), mine.onto(now)))
@@ -529,18 +555,23 @@ func (j *judging) editTx(id string) error {
 			}
 		}
 	}
-	if restates && !lost {
+	if w.save != nil && !lost {
 		if err := recordSightingTx(tx, holder.ID, w.save.Session, w.save.day(j.s), j.now); err != nil {
 			return err
 		}
 	}
+	if holder.ID != next.ID {
+		if err := j.reseatTx(holder.ID); err != nil {
+			return err
+		}
+	}
 	attached := points && holder.ID == next.ID
-	changed := !sameContent(now, next) || next.Pinned != now.Pinned || next.Retention != now.Retention || next.ExpiresAt != now.ExpiresAt
+	changed := changedMemory(now, next)
 	restated := edited && SameText(mine, ContentOf(now)) && j.now > times.TextAt
 	switch {
-	case keeps || changed || restated || !restates && (confirmed || attached):
+	case keeps || changed || restated || w.save == nil && (confirmed || attached):
 		action, reason := w.action, w.reason
-		if restated && !changed && !lost {
+		if restated && !changed && !lost && !w.restores {
 			action = actionRestated
 		} else if taken {
 			action, reason = "supersede", next.StaleReason
@@ -566,7 +597,8 @@ func (j *judging) editTx(id string) error {
 	}
 	j.out.changed = BodyKey(next.Body) != BodyKey(now.Body)
 	j.out.removed = now.State != StateRemoved && next.State == StateRemoved
-	if mayOver && (edited || confirmed && (w.looked || restates)) { // 덮지 못한 쓰기는 아무것도 풀지 못했다
+	// 덮지 못한 쓰기는 아무것도 풀지 못했다.
+	if mayOver && (edited || confirmed && (w.looked || w.save != nil)) {
 		how := splitReviewed
 		if edited {
 			how = splitEdited
@@ -579,6 +611,82 @@ func (j *judging) editTx(id string) error {
 		return j.pinHeirTx(next, mine.Pinned, now.Pinned)
 	}
 	return nil
+}
+
+// staleReason is why next is out of date, when a write made for reason why leaves it of now.
+func staleReason(next, now Memory, why string) string {
+	switch {
+	case stateBundle(ContentOf(next)) == stateBundle(ContentOf(now)):
+		return now.StaleReason
+	case next.State == StateSuperseded:
+		return why
+	}
+	return ""
+}
+
+// leftAway is m staying put away as now is, with the text and the grade it has there.
+func (m Memory) leftAway(now Memory) Memory {
+	m.State, m.SupersededBy, m.StaleReason, m.Title, m.Body, m.Trust = now.State, now.SupersededBy, now.StaleReason, now.Title, now.Body, now.Trust
+	return m
+}
+
+// heirSaysTx says whether the memory that stands in the place of m, heir, has text already: nothing is lost then.
+func heirSaysTx(tx *sql.Tx, m Memory, text Content) (heir Memory, says bool, err error) {
+	if heir, err = heirTx(tx, m); missing(err) {
+		return heir, false, nil
+	}
+	return heir, err == nil && heir.State == StateCurrent && SameText(ContentOf(heir), text), err
+}
+
+// fitPinTx takes the core place off next when it can have none or there is no room for it, and tells so when it could have had
+// one, or when the write asked for it.
+func (j *judging) fitPinTx(next *Memory, asked bool) {
+	if !next.Pinned || next.State != StateCurrent || stillPinned(j.tx, *next) {
+		return
+	}
+	if asked || pinnable(*next) == nil {
+		j.l.run.note(noteCoreFull, next.ID)
+	}
+	next.Pinned = false
+}
+
+// changedMemory says whether next is another memory than now to write. The grade counts: a memory that became trusted gets the
+// seat of its topic only by being written (writeSeatTx). The review date does not.
+func changedMemory(now, next Memory) bool {
+	return !sameContent(now, next) || next.Pinned != now.Pinned || next.Retention != now.Retention || next.ExpiresAt != now.ExpiresAt || next.Trust != now.Trust
+}
+
+// checkPinTx refuses a write that asks for a core place alone when what stands in the place of m now can have none, as a pin
+// made now is refused. One that finds the core full is no such write: the memory gets its place once there is room.
+func checkPinTx(tx *sql.Tx, m Memory) error {
+	heir, err := heirTx(tx, m)
+	if missing(err) {
+		heir = m
+	} else if err != nil {
+		return err
+	}
+	return pinnable(heir)
+}
+
+// reseatTx has memory id take, or leave, its topic seat when the grade it has now says another than the one it holds.
+func (j *judging) reseatTx(id string) error {
+	m, err := getTx(j.tx, id)
+	if missing(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var seat string
+	if err := j.tx.QueryRow(`SELECT topic_seat FROM memories WHERE id=?`, id).Scan(&seat); err != nil || seat == seatOf(m, m.Trust) {
+		return err
+	}
+	return j.settleNewTx(id)
+}
+
+// hadExpiryTx says whether memory id ended at at in a version it had here: such a date is on the server's clock already.
+func hadExpiryTx(tx *sql.Tx, id string, at int64) (bool, error) {
+	vs, err := historyTx(tx, id)
+	return slices.ContainsFunc(vs, func(v Version) bool { return v.Memory.ExpiresAt == at }), err
 }
 
 // seatTx makes room for next in its topic seat, when it takes one another memory holds: the one that came to the topic later
@@ -609,12 +717,8 @@ func (j *judging) seatTx(next *Memory) (taken bool, err error) {
 
 // replaced says whether the write put memory id out of date for the one it wrote, on its writer's side.
 func (j *judging) replaced(id string) bool {
-	about := j.w.main
-	if about == "" {
-		about = j.l.Memory
-	}
 	mine := j.l.Mine[id]
-	return about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == about
+	return j.about != "" && j.l.Seen[id].State == StateCurrent && mine.State == StateSuperseded && mine.SupersededBy == j.about
 }
 
 // replaceTx puts the memories the write replaced, by their topic or by the user's words on a conflict, out of date for memory
@@ -775,6 +879,9 @@ func (j *judging) saveNewTx(in SaveInput) error {
 		if _, err := j.s.sightTx(tx, left.ID, in.Source, in.Session, in.day(j.s), "", j.now); err != nil {
 			return err
 		}
+		if err := j.reseatTx(left.ID); err != nil {
+			return err
+		}
 		if err := j.supersedeTx(left.ID, in); err != nil || !in.Pin {
 			return err
 		}
@@ -802,7 +909,7 @@ func (j *judging) supersedeTx(id string, in SaveInput) error {
 	return err
 }
 
-// pinTx pins the memory that stands in the place of id, or tells that the core is full.
+// pinTx pins the memory that stands in the place of id, or tells that it did not.
 func (j *judging) pinTx(id string) error {
 	m, err := getTx(j.tx, id)
 	if err == nil {
@@ -814,7 +921,7 @@ func (j *judging) pinTx(id string) error {
 		return err
 	}
 	_, reason, err := j.s.pinIfFits(j.tx, m.ID, j.w.who)
-	if reason == PinReasonCoreFull {
+	if reason != "" {
 		j.l.run.note(noteCoreFull, m.ID)
 	}
 	return err
@@ -854,7 +961,7 @@ func (j *judging) markTx() error {
 	for _, id := range j.cs.order {
 		was = append(was, j.cs.before[id])
 	}
-	if err := j.s.markLostTx(j.tx, was); err != nil {
+	if err := j.s.markLostTx(j.tx, was, j.undone); err != nil {
 		return err
 	}
 	// 이 쓰기의 기억이 자리에서 밀린 것이다. 쓴 쪽은 현재값으로 알고 있다.
@@ -882,8 +989,38 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 	if err := run.collect(); err != nil {
 		return err
 	}
+	var undone []LedgerEntry
 	for _, c := range run.lines[from:] {
-		if err := s.markLostTx(tx, c.Before.Memories); err != nil {
+		if c.RevertOf == "" {
+			continue
+		}
+		e, err := ledgerLineTx(tx, c.RevertOf)
+		if err != nil {
+			return err
+		}
+		undone = append(undone, e)
+	}
+	// 되돌리는 줄이 여럿이면 뒤의 줄이 바꾸기 전의 글은 앞의 줄이 막 세운 것이다: 되돌리는 길에 지나간 글이지 밀린 남의 글이 아니다.
+	passed := map[string]bool{}
+	for _, c := range run.lines[from:] {
+		marked := len(run.marked)
+		was := slices.DeleteFunc(slices.Clone(c.Before.Memories), func(m Memory) bool { return passed[m.ID] })
+		if err := s.markLostTx(tx, was, undone); err != nil {
+			return err
+		}
+		if c.RevertOf != "" {
+			for _, m := range c.Before.Memories {
+				passed[m.ID] = true
+			}
+		}
+		if len(run.marked) == marked {
+			continue
+		}
+		ids, err := json.Marshal(run.marked[marked:])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE ledger SET notes=json_set(notes,'$.`+NoteSplits+`',json(?)) WHERE id=?`, string(ids), c.id); err != nil {
 			return err
 		}
 	}
@@ -891,8 +1028,8 @@ func (s *Store) markLinesTx(tx *sql.Tx, from int) error {
 }
 
 // markLostTx marks each text of was, the memories as they were before the late write of tx, that is no current value any more
-// and that its writer did not see.
-func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
+// and that its writer did not see. One that a line of undone said is taken back, not lost.
+func (s *Store) markLostTx(tx *sql.Tx, was []Memory, undone []LedgerEntry) error {
 	l := s.late(tx)
 	for _, b := range was {
 		m, err := getTx(tx, b.ID)
@@ -912,6 +1049,17 @@ func (s *Store) markLostTx(tx *sql.Tx, was []Memory) error {
 			}
 		}
 		if mine, ok := l.Mine[b.ID]; !known.unseen || ok && SameText(mine, text) {
+			continue
+		}
+		said := false
+		for _, e := range undone {
+			if said, err = saidTx(tx, e, b.ID, b.Version); err != nil {
+				return err
+			} else if said {
+				break
+			}
+		}
+		if said {
 			continue
 		}
 		known.note.Lost = b.Version
@@ -1084,7 +1232,7 @@ func bundleTimesTx(tx *sql.Tx, m Memory) (Standing, error) {
 	st.StateAt, _ = since(func(c Content) bool { return stateBundle(c) == stateBundle(st.Content) })
 	st.CadenceAt, _ = since(func(c Content) bool { return cadenceBundle(c) == cadenceBundle(st.Content) })
 	for _, v := range vs {
-		if v.Version > first && v.Action == actionRestated {
+		if v.Version > first && (v.Action == actionRestated || v.Action == actionRestore) {
 			st.TextAt = max(st.TextAt, v.At)
 		}
 	}

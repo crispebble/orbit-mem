@@ -13,7 +13,8 @@ import (
 const (
 	PathHealth  = "/healthz"
 	PathConnect = "/v1/connect"
-	PathCall    = "/v1/call"
+	PathCall    = "/v1/call" // 0.30.0 전의 쓰기. 컴퓨터를 올리라는 거절만 답한다
+	PathWrite   = "/v1/write"
 	PathChanges = "/v1/changes"
 	PathForget  = "/v1/forget"
 	PathImport  = "/v1/import"
@@ -107,20 +108,84 @@ type ConnectOut struct {
 	Contract int    `json:"contract"` // host 계약
 }
 
-// CallIn runs one memory tool: a request of host contract 3 for its operation call. At is where the device's replica is.
-type CallIn struct {
-	Request json.RawMessage `json:"request"`
-	// Person says that the person ran a command, and not the AI. The device says so: whoever holds its token could.
-	Person bool            `json:"person,omitempty"`
-	At     memory.Position `json:"at"`
-}
-
-// CallOut is what the tool gave, or the contract's error, and the changes after At: the call's own are among them, on a
-// later page when there are many.
+// CallOut is what the tool gave, or the contract's error, and the changes after WriteIn.At: the call's own are among them, on
+// a later page when there are many.
 type CallOut struct {
 	Result  json.RawMessage `json:"result,omitempty"` // host.CallOut
 	Error   *host.Error     `json:"error,omitempty"`
 	Changes *memory.Changes `json:"changes,omitempty"`
+}
+
+// WriteIn runs one memory tool that writes (memory_save, memory_update, memory_revert), perhaps long after it was called,
+// and perhaps sent before: the server applies it once, however often it comes. A device sends its writes to one memory in
+// the order it made them, each once the one before has ended (WriteOut).
+//
+// A body over MaxBody is answered with status 413, always: that is a refusal, and sending the write again does not help. A
+// device measures the body before it sends it.
+type WriteIn struct {
+	// Request is a request of host contract 3 for its operation call.
+	Request json.RawMessage `json:"request"`
+	// Person says that the person ran a command, and not the AI. The device says so: whoever holds its token could.
+	Person bool `json:"person,omitempty"`
+	// At is where the device's replica is now, and not where it was when the write was made.
+	At memory.Position `json:"at"`
+	// Op names the write: "l-" and 12 hex digits, made by the device. It is the id of the write's first ledger line. What
+	// comes with an Op the server has applied is the same write, whatever else it says.
+	Op string `json:"op"`
+	// Memory is the id the memory gets when the write makes one: "m-" and 12 hex digits. Empty is an id the server makes.
+	Memory string `json:"memory,omitempty"`
+	// MadeAt is when the write was made and SentAt when this request was sent, both on the clock of the device (Unix ms),
+	// which may be wrong: the server counts the time between them back from its own now. A write is always later than the
+	// one the device sent before it to the same memory, even when the server's clock went back in between.
+	MadeAt int64 `json:"madeAt"`
+	SentAt int64 `json:"sentAt"`
+	// Seen is each memory of the write, by id, as the device had it when the write was made. It stays the same however often
+	// the write is sent. Basis.At is on the clock of the server, as it gave it; 0 is a memory it has not given a time to.
+	Seen map[string]memory.Basis `json:"seen,omitempty"`
+	// Mine is each memory of the write as the write left it on the device. Without it a write whose memories have changed on
+	// the server is not applied (memory.LateUnseen); with it the two are merged.
+	Mine map[string]memory.Content `json:"mine,omitempty"`
+	// Splits are the open marks of split texts the device had when the write was made: an edit settles those of its memory.
+	Splits []string `json:"splits,omitempty"`
+	// Undoes are the ids of the ledger lines a memory_revert undid on the device. The revert of a session undoes these and
+	// no others, as the session may have written on at the server since: those that are not there are left out, and with
+	// none there the write is refused. When it has none and the server cannot undo the session as Seen has it, the answer
+	// is memory.LateUnseen, even with Mine.
+	Undoes []string `json:"undoes,omitempty"`
+}
+
+// WriteOut is what became of a write. It comes with status 200; an Error with another status says that the request was not
+// taken, and nothing of the write itself. Exactly one of these holds:
+//
+//   - Outcome is not empty and not memory.LateUnseen: the write has ended. The device takes it off its list.
+//   - Outcome is memory.LateUnseen: nothing was written, and the same request gets the same answer. The device works out Mine,
+//     and Undoes for a revert, and sends the write again with them, with the same Op, MadeAt and Seen.
+//   - Outcome is empty and Retry is true: the device keeps the write and sends it again later, with nothing changed but SentAt
+//     and At.
+//   - Outcome is empty and Retry is false: the write is refused and always will be. Why says it to the user.
+type WriteOut struct {
+	// CallOut has the tool's answer, or its error when Outcome is empty. Result may be missing from a write that has ended:
+	// its memory was deleted for good since. Changes come with every answer the server could read them for.
+	CallOut
+	// Outcome is how the write ended:
+	//
+	//	memory.LateApplied  written now; a value that someone else set later stands
+	//	memory.LateAlready  written before, when it came with the same Op; Notes are those of that time
+	//	memory.LateSplit    written, and a text that lost to a later one is kept in the history with a mark on the memory
+	//	memory.LateDropped  nothing of it was left to write
+	//	memory.LateUnseen   not written: a memory of it is not as Seen has it, and there is no Mine, or no Undoes for a session
+	Outcome string `json:"outcome,omitempty"`
+	// Retry says that the server could not write now and may later: the account or the disk is full, it took too long, the
+	// database was locked, or the server has a trouble of its own. It may have been written after all, which the Op settles.
+	Retry bool `json:"retry,omitempty"`
+	// Why is why the write is refused or has to wait, for the user to read. It is empty when that is the server's own
+	// trouble or a time limit: Error.Code tells those apart.
+	Why string `json:"why,omitempty"`
+	// Notes are what a write that has ended could not do as asked.
+	Notes []memory.LateNote `json:"notes,omitempty"`
+	// Through is at or after the last change of a write that has ended: a replica that has come so far has it. The zero
+	// Position is not known. Changes may end before it, when there are more pages.
+	Through memory.Position `json:"through,omitzero"`
 }
 
 // ForgetIn deletes memories for good. Only a person asks for it.

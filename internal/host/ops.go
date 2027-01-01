@@ -96,7 +96,7 @@ func (c *call) openCloud() {
 		return
 	}
 	c.cloudAway = true // 열리면 아래에서 지운다
-	s, info, err := memory.OpenRead(where.DB)
+	s, info, err := where.View()
 	if err != nil {
 		return
 	}
@@ -107,7 +107,7 @@ func (c *call) openCloud() {
 	c.setUp(s)
 	s.LocalFiles = false // 사본의 기억이 적은 파일은 다른 기기의 것일 수 있다
 	s.Beside, c.store.Beside = c.store, s
-	c.cloud, c.cloudAway = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device)}, false
+	c.cloud, c.cloudAway = &inject.Cloud{Store: s, Folder: c.folder.On(where.Device), ReadOnly: where.ReadOnly}, false
 }
 
 func (c *call) compute(op string) (any, *Error) {
@@ -511,6 +511,9 @@ func (c *call) context() (any, *Error) {
 	c.locate()
 	c.openCloud()
 	inj := inject.SessionBundles(c.store, c.cloud, c.cloudAway, c.cfg, c.folder, c.req.Host, c.req.Session, c.opts.SessionNotes)
+	if c.opts.SessionTold != nil {
+		c.opts.SessionTold(inj.Text)
+	}
 	c.shown(memory.EventInjectSessionStart, inj)
 	c.activity(memory.ActivityStart, "")
 	if u := c.svc.setup.Upkeep; u != nil {

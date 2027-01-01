@@ -53,7 +53,8 @@ func (s *Server) routes() []route {
 	out := []route{
 		{"GET " + cloudapi.PathHealth, needAlways, s.health},
 		{"POST " + cloudapi.PathConnect, needPublic, s.connect},
-		{"POST " + cloudapi.PathCall, needRead, s.call}, // 도구마다 필요한 권한은 spaces.call이 본다
+		{"POST " + cloudapi.PathCall, needRead, s.oldCall}, // 아무 일도 하지 않는다: 읽기 연결도 까닭을 듣는다
+		{"POST " + cloudapi.PathWrite, needWrite, s.write},
 		{"GET " + cloudapi.PathChanges, needRead, s.changes},
 		{"POST " + cloudapi.PathForget, needWrite, s.forget},
 		{"POST " + cloudapi.PathImport, needWrite, s.importIn},

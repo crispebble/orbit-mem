@@ -42,7 +42,7 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	}
 	defer s.Close()
 	who := memory.Who{Actor: actorOf("", memory.ActorUser)}
-	var res memory.RevertResult
+	var res mcpserver.RevertOut
 	if session != "" {
 		res, err = t.Revert(mcpserver.RevertIn{Session: session})
 	} else if t.ChangeInCloud(pos[0]) {
@@ -53,7 +53,7 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	} else {
 		var d memory.DecideResult
 		if d, err = s.RevertChange(pos[0], who, note); err == nil {
-			res = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
+			res.RevertResult = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
 		}
 	}
 	if err != nil {
@@ -66,7 +66,15 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	for _, d := range res.PinDropped {
 		fmt.Fprintln(a.stdout, i18n.T("cli.revert.pin_dropped", d.Memory, d.Reason))
 	}
+	a.tellUnsent(res.Unsent)
 	return nil
+}
+
+// tellUnsent tells of a write that is not at the server yet (mcpserver.MemoryOut.Unsent), nothing of any other.
+func (a *app) tellUnsent(text string) {
+	if text != "" {
+		fmt.Fprintln(a.stdout, text)
+	}
 }
 
 func cmdRestore(a *app, args []string) error {
@@ -100,6 +108,7 @@ func cmdRestore(a *app, args []string) error {
 		for _, w := range out.Warnings {
 			fmt.Fprintln(a.stdout, w)
 		}
+		a.tellUnsent(out.Unsent)
 		return nil
 	}
 	res, err := s.RestoreVersion(pos[0], version, memory.Who{Actor: actorOf("", memory.ActorUser)})
@@ -137,7 +146,8 @@ func cmdHistory(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	from := s // 이 기억의 판이 있는 곳
+	from := s           // 이 기억의 판이 있는 곳
+	var unsent []string // 서버에 아직 없는 변경
 	if replica, end := t.Space(); replica != nil {
 		defer end()
 		theirs, err := replica.Ledger(memory.LedgerFilter{})
@@ -145,6 +155,11 @@ func cmdHistory(a *app, args []string) error {
 			return err
 		}
 		lines = append(lines, theirs...)
+		for _, e := range theirs {
+			if replica.Unsent(e.ID) {
+				unsent = append(unsent, e.ID)
+			}
+		}
 		slices.SortStableFunc(lines, func(a, b memory.LedgerEntry) int { return cmp.Compare(b.At, a.At) })
 		if *session == "" {
 			if _, err := s.Get(pos[0]); errors.Is(err, memory.ErrNotFound) {
@@ -167,7 +182,11 @@ func cmdHistory(a *app, args []string) error {
 		}
 	}
 	if a.wantJSON(*asJSON) {
-		return a.json(map[string]any{"versions": versions, "changes": changes})
+		out := map[string]any{"versions": versions, "changes": changes}
+		if len(unsent) > 0 {
+			out["unsent"] = unsent
+		}
+		return a.json(out)
 	}
 	if len(versions)+len(changes) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.history.none"))
@@ -184,6 +203,9 @@ func cmdHistory(a *app, args []string) error {
 		rev := ""
 		if e.RevertedBy != "" {
 			rev = " · " + i18n.T("cli.history.reverted_by", e.RevertedBy)
+		}
+		if slices.Contains(unsent, e.ID) {
+			rev += " · " + i18n.T("cli.unsent_mark")
 		}
 		fmt.Fprintln(a.stdout, i18n.T("cli.history.change", e.ID, time.UnixMilli(e.At).Format("2006-01-02 15:04"), e.ProposalKind, by, rev))
 	}

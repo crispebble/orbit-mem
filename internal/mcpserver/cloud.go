@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,12 +19,15 @@ import (
 //   - 새 기억: 적용 대상(appliesTo)을 사람이 클라우드에 두기로 골랐으면 클라우드, 아니면 이 기기.
 //   - 고침과 되돌리기: 그 기억이나 변경이 있는 곳. 고른 것이 그새 달라졌어도 옮기지 않는다.
 //
-// 클라우드로 가는 쓰기는 서버가 판정하고 적는다. 닿지 못하면 오류이고, 이 기기에 대신 적지 않는다: 어디에 있는지 모르는 기억이
-// 생기지 않게 한다. 비밀값 검사는 보내기 전에 이 기기가 한다.
+// 클라우드로 가는 쓰기는 서버가 판정하고 적는다. 닿지 못하면 이 컴퓨터의 보낼 목록에 남기고 성공으로 답한다(MemoryOut.Unsent). 이
+// 기기의 DB에 대신 적지 않는다: 어디에 있는지 모르는 기억이 생기지 않게 한다. 비밀값 검사는 보내기 전에 이 기기가 한다.
 
 // Cloud is the account's space on a server, as this device reaches it.
 type Cloud struct {
-	DB     string // 사본
+	DB string // 사본
+	// Open opens what this device reads of the space: the replica with the writes that wait to be sent. nil: DB alone. Its
+	// results are those of memory.OpenRead.
+	Open   func() (*memory.Store, memory.SchemaInfo, error)
 	Device string // 서버가 준 기기 id. 원격이 없는 폴더의 기억을 다른 기기의 것과 가른다
 	Name   string // 사람과 AI에게 보일 서버의 이름
 	// Takes says whether new memories of a scope go to the space. nil: none do.
@@ -31,7 +35,8 @@ type Cloud struct {
 	// LearnSkips says of a session's folder scope whether what is saved there goes to the space, so that the learning
 	// cleanup, which writes on this device only, leaves the session out. nil: none.
 	LearnSkips func(scope string) bool
-	// Send runs a write tool in the space and brings the replica up to it. nil: the space is only read.
+	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
+	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)
 	// Sync brings the replica up to date.
 	Sync func() error
@@ -56,15 +61,18 @@ var ErrReadOnly = i18n.Err("cloud.err.read_only")
 type Sending struct {
 	Name string
 	Args any
-	Key  string // memory_save의 멱등 키: 답을 받지 못하면 같은 키로 다시 보낸다
-	// Repeatable says that Key is the caller's own, so the caller may send it again.
-	Repeatable bool
-	Person     bool   // 사람이 부른 명령
-	Trust      string // 출처 등급의 상한
-	Host       string
-	Session    string
-	Folder     *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
-	Evidence   *Evidence
+	// Key is the caller's idempotency key of a memory_save, empty without one, and ArgsHash the hash the server compares a
+	// repeated call by.
+	Key, ArgsHash string
+	// Save is a memory_save as this device checked it, with its scope and project as the space names them: what it may write
+	// over is looked for with it (memory.Store.SavesOver). It is not sent.
+	Save     *memory.SaveInput
+	Person   bool   // 사람이 부른 명령
+	Trust    string // 출처 등급의 상한
+	Host     string
+	Session  string
+	Folder   *place.Folder // 폴더에 묶인 기억일 때만: 폴더의 경로를 까닭 없이 보내지 않는다
+	Evidence *Evidence
 }
 
 // Spaces of a memory (MemoryOut.Space), given only on a device that is connected to a server.
@@ -93,8 +101,16 @@ func (h handlers) cloud() *space {
 	return sp
 }
 
+// View opens what this device reads of the space (Open, DB).
+func (c Cloud) View() (*memory.Store, memory.SchemaInfo, error) {
+	if c.Open != nil {
+		return c.Open()
+	}
+	return memory.OpenRead(c.DB)
+}
+
 func (sp *space) open(local *memory.Store) {
-	s, info, err := memory.OpenRead(sp.DB)
+	s, info, err := sp.View()
 	if err != nil {
 		return
 	}
@@ -270,8 +286,8 @@ func (h handlers) pointsThere(sp *space, ids []string) error {
 	return nil
 }
 
-// cloudSave sends a save that passed this device's checks (si, from in) to the space.
-func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut, error) {
+// cloudSave sends a save that passed this device's checks (si, from in) to the space. hash is saveHash of the call as it came.
+func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput, hash string) (SaveOut, error) {
 	if err := h.linksIn(sp, append(linkIDs(in.Links), in.Supersedes...)); err != nil {
 		return SaveOut{}, err
 	}
@@ -280,11 +296,9 @@ func (h handlers) cloudSave(sp *space, in SaveIn, si memory.SaveInput) (SaveOut,
 	}
 	in.AppliesTo, in.Scope, in.Project = place.AppliesTo(si.Scope), "", ""
 	in.ReviewAfterDays, in.Source = si.ReviewAfterDays, maskSource(in.Source)
-	repeatable := in.IdempotencyKey != ""
-	if !repeatable {
-		in.IdempotencyKey = memory.NewID("k-")
-	}
-	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, Repeatable: repeatable, Folder: h.folderFor(si.Scope, si.Project)}
+	there := si
+	there.Scope, there.Project = place.ToDevice(si.Scope, si.Project, sp.Device)
+	req := Sending{Name: "memory_save", Args: in, Key: in.IdempotencyKey, ArgsHash: hash, Save: &there, Folder: h.folderFor(si.Scope, si.Project)}
 	if si.Source.Rechecked || si.Source.Hash != "" {
 		req.Evidence = &Evidence{Rechecked: si.Source.Rechecked, Hash: si.Source.Hash}
 	}
@@ -324,6 +338,7 @@ func (h handlers) cloudUpdate(sp *space, in UpdateIn) (MemoryOut, error) {
 		return MemoryOut{}, err
 	}
 	in.Reason = memory.MaskSecrets(in.Reason)
+	rewrites := h.dated(&in, before)
 	req := Sending{Name: "memory_update"}
 	var warns []string
 	if in.Scope != "" || in.AppliesTo != "" {
@@ -340,8 +355,40 @@ func (h handlers) cloudUpdate(sp *space, in UpdateIn) (MemoryOut, error) {
 	if err := h.send(sp, req, &out); err != nil {
 		return MemoryOut{}, err
 	}
-	out.Space, out.Warnings = SpaceCloud, join(warns, out.Warnings)
+	out.Space, out.Warnings, out.Rewrites = SpaceCloud, join(warns, out.Warnings), join(rewrites, out.Rewrites)
 	return out, nil
+}
+
+// dated turns the relative times of the title and body that in gives the memory before into dates, as a save does: the server
+// may get the edit on another day. It gives what it turned (MemoryOut.Rewrites).
+func (h handlers) dated(in *UpdateIn, before memory.Memory) []string {
+	texts := memory.SaveInput{Kind: before.Kind}
+	if in.Kind != nil {
+		texts.Kind = *in.Kind
+	}
+	if in.Title != nil {
+		texts.Title = *in.Title
+	}
+	if in.Body != nil {
+		texts.Body = *in.Body
+	}
+	for _, src := range before.Sources { // 옮겨 적은 사용자의 말은 그대로 둔다
+		if src.Kind == memory.SourceQuote {
+			texts.Source = memory.Source{Kind: src.Kind, Excerpt: src.Excerpt}
+			break
+		}
+	}
+	notes, err := memory.Screen(&texts, h.s.Now())
+	if err != nil { // 받지 않을 글인지는 서버가 말한다
+		return nil
+	}
+	if in.Title != nil {
+		in.Title = &texts.Title
+	}
+	if in.Body != nil {
+		in.Body = &texts.Body
+	}
+	return notes
 }
 
 // join is a and then what b adds to it.
@@ -356,21 +403,61 @@ func join(a, b []string) []string {
 
 // cloudRevert undoes a change or a session's changes in the space. The changes of a session may be on both sides: the
 // server's go first, since they are the ones that may not be reached, and this device's follow.
-func (h handlers) cloudRevert(sp *space, in RevertIn) (memory.RevertResult, error) {
-	var out memory.RevertResult
+func (h handlers) cloudRevert(sp *space, in RevertIn) (RevertOut, error) {
+	var out RevertOut
 	err := h.send(sp, Sending{Name: "memory_revert", Args: in}, &out)
 	return out, err
 }
 
-// revertBoth is cloudRevert and then the same session on this device.
-func (h handlers) revertBoth(sp *space, session string) (memory.RevertResult, error) {
+// errTried ends a revert that was only tried.
+var errTried = errors.New("tried")
+
+// tryRevert says why the session cannot be reverted on this device, nil when it can. Nothing is changed.
+//
+// 따로 연 저장소로 해 본다: 이 저장소의 Room을 바꾸면 그사이 함께 온 다른 부름의 저장이 errTried로 끝난다.
+func (h handlers) tryRevert(session string) error {
+	s, err := memory.Open(h.s.Path())
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	s.Policy, s.Now, s.LocalFiles, s.Guarded = h.s.Policy, h.s.Now, h.s.LocalFiles, h.s.Guarded
+	s.Room = func(used int64) error { // 쓸 것을 다 쓴 뒤, 커밋하기 전에 묻는 곳이다
+		if h.s.Room != nil {
+			if err := h.s.Room(used); err != nil {
+				return err
+			}
+		}
+		return errTried
+	}
+	if _, err = s.RevertSession(session, h.o.who("", "")); errors.Is(err, errTried) {
+		return nil
+	}
+	return err
+}
+
+// nothingToRevert says whether err is that session has nothing left to undo (memory.Store.RevertSession), which is no refusal.
+// 기억 쪽의 이 오류에는 가려 볼 이름이 없고 ErrInvalid는 다른 거절도 감싼다. 그래서 같은 글로 가린다.
+func nothingToRevert(err error, session string) bool {
+	return errors.Is(err, memory.ErrInvalid) && err.Error() == i18n.Errorf("memory.err.session_nothing", memory.ErrInvalid, session).Error()
+}
+
+// revertBoth is cloudRevert and then the same session on this device. This device's part is tried first, so that the two are
+// done together or not at all: only what changes here in between can still come between them. When nothing of the session is
+// left to undo on this device, the space's part is all there is to do.
+func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
+	if err := h.tryRevert(session); nothingToRevert(err, session) {
+		return h.cloudRevert(sp, RevertIn{Session: session})
+	} else if err != nil {
+		return RevertOut{}, err
+	}
 	res, err := h.cloudRevert(sp, RevertIn{Session: session})
 	if err != nil {
 		return res, err
 	}
 	mine, err := h.s.RevertSession(session, h.o.who("", ""))
 	if err != nil {
-		return memory.RevertResult{}, fmt.Errorf("%s: %w", i18n.T("cloud.err.half_reverted", strings.Join(res.Changes, ", ")), err)
+		return RevertOut{}, fmt.Errorf("%s: %w", i18n.T("cloud.err.half_reverted", strings.Join(res.Changes, ", ")), err)
 	}
 	res.Changes = append(res.Changes, mine.Changes...)
 	res.Reverted = append(res.Reverted, mine.Reverted...)

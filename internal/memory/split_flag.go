@@ -14,7 +14,7 @@ import (
 //   - note는 밀린 글과 공통 글의 버전 번호뿐이다(splitNote). 글은 버전 이력에만 있어, 기억을 완전히 지우면 함께 없어진다.
 //   - 그 기억이 현재값이 아니게 되거나 밀린 글이 다시 지금 글이 되면 닫는다. 그 일은 writeSeatTx 한 곳에서 한다.
 
-// Split is one open mark of a split text: Memory holds the current text, Lost is the one that lost to it, and Base the last
+// Split is one open mark of a split text: Memory holds the current text, Now, Lost is the one that lost to it, and Base the last
 // text both sides had. At is when the mark was made.
 //
 // Base is empty when the two texts never had one in common. Base.At is then 0, and -1 when they had one that cannot be told
@@ -22,6 +22,7 @@ import (
 type Split struct {
 	ID     string    `json:"id"`
 	Memory string    `json:"memory"`
+	Now    OtherText `json:"now"`
 	Lost   OtherText `json:"lost"`
 	Base   OtherText `json:"base"`
 	At     int64     `json:"at"`
@@ -35,6 +36,10 @@ type OtherText struct {
 	At         int64  `json:"at"`
 	Connection string `json:"connection,omitempty"`
 	UserWords  bool   `json:"userWords,omitempty"`
+	// Trust is how far the text is believed: the highest trust of the sources it was written with. A text written without one
+	// follows the sources the memory had by then, TrustUntrusted when none of those is believed and TrustAgent else
+	// (memoryTrustTx). It is "" only when the history does not have who wrote the text.
+	Trust string `json:"trust,omitempty"`
 }
 
 // maxSplitsShown is how many marks of one memory OpenSplits gives.
@@ -52,6 +57,7 @@ const (
 	splitReviewed  = "reviewed"  // 표시를 본 쪽이나 앱이 지금 글이 맞다고 했다
 	splitContinued = "continued" // 밀린 글을 이어 고친 글이 왔다
 	splitSame      = "same"      // 지금 글이 밀렸던 글과 같아졌다
+	splitReverted  = "reverted"  // 밀린 글을 쓴 줄을 되돌렸거나, 표시를 단 줄을 되돌려 밀린 글이 다시 현재값이다
 )
 
 // splitNote is the note of a mark: the version of the losing text, in the memory other_id or else memory_id, and the version
@@ -75,11 +81,44 @@ func (m splitMark) holder() string {
 	return m.MemoryID
 }
 
-const openSplitSQL = `kind='` + FlagSplit + `' AND resolved_at=0 AND EXISTS (SELECT 1 FROM memories m WHERE m.id=memory_id AND m.state='` + StateCurrent + `')`
+// standsTx says whether the losing text is a current value now, of the memory that has it in its history or of the marked one.
+func (m splitMark) standsTx(tx *sql.Tx) (bool, error) {
+	lost, ok, err := versionSnapshotTx(tx, m.holder(), m.Lost)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, id := range uniq([]string{m.holder(), m.MemoryID}) {
+		now, err := getTx(tx, id)
+		if missing(err) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if now.State == StateCurrent && SameText(ContentOf(now), ContentOf(lost)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+const (
+	splitSQL     = `kind='` + FlagSplit + `' AND EXISTS (SELECT 1 FROM memories m WHERE m.id=memory_id AND m.state='` + StateCurrent + `')`
+	openSplitSQL = splitSQL + ` AND resolved_at=0`
+)
 
 // openSplitsTx are the open marks that cond picks (SQL that begins with AND), newest first.
 func openSplitsTx(q querier, cond string, args ...any) ([]splitMark, error) {
-	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+openSplitSQL+cond+` ORDER BY at DESC, rowid DESC`, args...)
+	return splitsTx(q, openSplitSQL+cond, args...)
+}
+
+// lostSplitsTx are the marks whose losing text did not come back, newest first: the open ones, and those closed in favour of the
+// text that stood. One that someone went on from (splitContinued) did come back.
+func lostSplitsTx(q querier) ([]splitMark, error) {
+	return splitsTx(q, splitSQL+` AND (resolved_at=0 OR resolution IN (?,?))`, splitEdited, splitReviewed)
+}
+
+func splitsTx(q querier, where string, args ...any) ([]splitMark, error) {
+	rows, err := q.Query(`SELECT `+flagCols+` FROM audit_flags WHERE `+where+` ORDER BY at DESC, rowid DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +158,13 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 			continue
 		}
 		one := Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
+		if have := out[m.MemoryID]; len(have) > 0 {
+			one.Now = have[0].Now
+		} else if current, err := getTx(s.db, m.MemoryID); err != nil {
+			return nil, err
+		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
+			return nil, err
+		}
 		if one.Lost, err = otherTextTx(s.db, m.holder(), m.Lost); err != nil {
 			return nil, err
 		}
@@ -134,6 +180,25 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		out[m.MemoryID] = append(out[m.MemoryID], one)
 	}
 	return out, nil
+}
+
+// SplitMemories are the ids of the memories with an open mark of split texts. It reads no text and no history: a recall only
+// says that there is another.
+func (s *Store) SplitMemories() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT memory_id FROM audit_flags WHERE ` + openSplitSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // SplitCount is how many marks of split texts are open.
@@ -154,31 +219,30 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if i < 0 {
 		return OtherText{}, nil
 	}
-	first := i
-	if vs[i].Action != actionSplitLost {
-		for k := i - 1; k >= 0; k-- {
-			if vs[k].Action == actionSplitLost {
-				continue
-			}
-			if !SameText(ContentOf(vs[k].Memory), ContentOf(vs[i].Memory)) {
-				break
-			}
-			first = k
-		}
-	}
+	first := textSince(vs, i)
 	out := OtherText{Title: vs[i].Memory.Title, Body: vs[i].Memory.Body, At: vs[first].At}
 	lines, err := linesOfTx(q, id)
 	if err != nil {
 		return OtherText{}, err
 	}
-	if k := slices.IndexFunc(lines, func(l memoryLine) bool {
-		return l.made && vs[first].Version == 1 || wroteVersion(l.LedgerEntry, id, vs[first].Version)
-	}); k >= 0 {
+	k := slices.IndexFunc(lines, func(l memoryLine) bool {
+		return wroteText(l.LedgerEntry, id, vs[first].Version)
+	})
+	if k >= 0 {
 		out.Connection = lines[k].Connection
 	}
+	said := func(src Source) {
+		out.UserWords = out.UserWords || src.Kind == SourceQuote
+		out.Trust = higherTrust(out.Trust, SourceTrust(src))
+	}
 	if vs[i].Action == actionSplitLost {
-		out.UserWords = slices.ContainsFunc(vs[i].Memory.Sources, func(src Source) bool { return src.Kind == SourceQuote })
-		return out, nil
+		for _, src := range vs[i].Memory.Sources {
+			said(src)
+		}
+		if out.Trust == "" {
+			out.Trust, err = trustByThenTx(q, id, out.At)
+		}
+		return out, err
 	}
 	var words []string
 	for _, l := range lines {
@@ -190,17 +254,67 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 	if err != nil {
 		return OtherText{}, err
 	}
-	err = q.QueryRow(`SELECT EXISTS (SELECT 1 FROM sources WHERE memory_id=? AND kind=? AND id IN (SELECT value FROM json_each(?)))`,
-		id, SourceQuote, string(list)).Scan(&out.UserWords)
+	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
+	if err != nil {
+		return OtherText{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src Source
+		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
+			return OtherText{}, err
+		}
+		said(src)
+	}
+	if err := rows.Err(); err != nil {
+		return OtherText{}, err
+	}
+	if out.Trust == "" && k >= 0 {
+		out.Trust, err = trustByThenTx(q, id, out.At)
+	}
 	return out, err
 }
 
-// memoryLine is a ledger line about one memory: version is the one the memory had once the line was written, and made says
-// that the line made it.
+// trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
+func trustByThenTx(q querier, id string, at int64) (string, error) {
+	trusts, err := readTrusts(q, `memory_id=? AND at<=?`, id, at)
+	if err != nil {
+		return "", err
+	}
+	if Untrusted(trusts[id]) {
+		return TrustUntrusted, nil
+	}
+	return TrustAgent, nil
+}
+
+// textSince is the place in vs, the versions of a memory, of the one that first held the text of the one at i: a later change of
+// the tags alone makes a version of the same text.
+func textSince(vs []Version, i int) int {
+	if vs[i].Action == actionSplitLost {
+		return i
+	}
+	first := i
+	for k := i - 1; k >= 0; k-- {
+		if vs[k].Action == actionSplitLost {
+			continue
+		}
+		if !SameText(ContentOf(vs[k].Memory), ContentOf(vs[i].Memory)) {
+			break
+		}
+		first = k
+	}
+	return first
+}
+
+// wroteText says whether line l wrote version v of memory id, in making the memory or in changing it. Pure.
+func wroteText(l LedgerEntry, id string, v int) bool {
+	return slices.Contains(l.Before.Created, id) && v <= max(1, l.Before.After[id]) || wroteVersion(l, id, v)
+}
+
+// memoryLine is a ledger line about one memory: version is the one the memory had once the line was written.
 type memoryLine struct {
 	LedgerEntry
 	version int
-	made    bool
 }
 
 // linesOfTx are the ledger lines about memory id, newest first.
@@ -215,7 +329,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	}
 	out, version := make([]memoryLine, 0, len(lines)), m.Version
 	for _, e := range lines {
-		l := memoryLine{LedgerEntry: e, version: version, made: slices.Contains(e.Before.Created, id)}
+		l := memoryLine{LedgerEntry: e, version: version}
 		for _, b := range e.Before.Memories {
 			if b.ID == id {
 				version = b.Version
@@ -266,6 +380,64 @@ func closeSplitsOfTx(tx *sql.Tx, id, how string, now int64) error {
 func closeSplitTx(tx *sql.Tx, flag, how string, now int64) error {
 	_, err := tx.Exec(`UPDATE audit_flags SET resolved_at=MAX(at,?), resolution=? WHERE kind=? AND id=? AND resolved_at=0`, now, how, FlagSplit, flag)
 	return err
+}
+
+// saidTx says whether the text of version n of memory id is one line e said. A revert says none: it brings back that of another
+// line.
+func saidTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
+	if e.RevertOf != "" {
+		return false, nil
+	}
+	return leftTextTx(tx, e, id, n)
+}
+
+// leftTextTx says whether line e wrote the text of version n of memory id there, one of its own or one it brought back.
+func leftTextTx(tx *sql.Tx, e LedgerEntry, id string, n int) (bool, error) {
+	if !slices.Contains(lineMemories(e), id) {
+		return false, nil
+	}
+	vs, err := historyTx(tx, id)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == n })
+	return i >= 0 && wroteText(e, id, vs[textSince(vs, i)].Version), nil
+}
+
+// closeUndoneSplitsTx closes, once the undo of lines is written, the marks it settles: those whose losing text one of them wrote,
+// whichever line has them, and those the lines left (NoteSplits) whose losing text is a current value again. Left open, one of
+// the first would have a later merge bring back what was undone. One of the second whose text did not come back stays open:
+// nothing else tells of that text.
+func closeUndoneSplitsTx(tx *sql.Tx, lines []LedgerEntry, now int64) error {
+	marks, err := openSplitsTx(tx, "")
+	if err != nil {
+		return err
+	}
+	for _, m := range marks {
+		for _, e := range lines {
+			if settled, err := m.undoneTx(tx, e); err != nil {
+				return err
+			} else if !settled {
+				continue
+			}
+			if err := closeSplitTx(tx, m.ID, splitReverted, now); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// undoneTx says whether the undo of line e, written already, settles the mark (closeUndoneSplitsTx).
+func (m splitMark) undoneTx(tx *sql.Tx, e LedgerEntry) (bool, error) {
+	if said, err := saidTx(tx, e, m.holder(), m.Lost); err != nil || said {
+		return said, err
+	}
+	if left, _ := e.Notes[NoteSplits].([]any); !slices.Contains(left, any(m.ID)) {
+		return false, nil
+	}
+	return m.standsTx(tx)
 }
 
 // closeSaidSplitsTx closes the marks of m, a current memory, whose losing text is the one m has now: nothing is lost any more.

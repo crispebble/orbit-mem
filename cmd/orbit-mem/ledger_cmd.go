@@ -1,7 +1,11 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,11 +46,28 @@ func cmdLedger(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
-		if rows == nil {
-			rows = []memory.LedgerEntry{}
+	unsent, err := unsentLines()
+	if err != nil {
+		return err
+	}
+	if len(unsent) > 0 { // 보내지 못한 것이 없으면 이 컴퓨터의 원장 그대로다
+		rows = append(rows, unsent...)
+		slices.SortStableFunc(rows, func(a, b memory.LedgerEntry) int { return cmp.Compare(b.At, a.At) })
+		if *n > 0 && len(rows) > *n {
+			rows = rows[:*n]
 		}
-		return a.json(rows)
+	}
+	if *asJSON {
+		// 보내지 못한 줄은 JSON에도 표시한다: 서버에는 아직 없는 변경이다.
+		type row struct {
+			memory.LedgerEntry
+			Unsent bool `json:"unsent,omitempty"`
+		}
+		out := []row{}
+		for _, e := range rows {
+			out = append(out, row{e, slices.ContainsFunc(unsent, func(u memory.LedgerEntry) bool { return u.ID == e.ID })})
+		}
+		return a.json(out)
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(a.stdout, i18n.T("cli.ledger.empty"))
@@ -58,6 +79,9 @@ func cmdLedger(a *app, args []string) error {
 			verdict = i18n.T("cli.ledger.no_evidence", verdict)
 		}
 		title, _, _ := strings.Cut(e.Basis, "\n")
+		if slices.ContainsFunc(unsent, func(u memory.LedgerEntry) bool { return u.ID == e.ID }) {
+			title = "[" + i18n.T("cli.unsent_mark") + "] " + title
+		}
 		fmt.Fprintf(a.stdout, "%s %s %-6s %s %s · %s %s\n", time.UnixMilli(e.At).Format("2006-01-02"), e.ID, verdict, e.ProposalKind,
 			oneLine(title, 60), targetName(e.TargetKind), oneLine(strings.Join(e.Targets, ", "), 80))
 		if e.Verdict != memory.VerdictPending {
@@ -75,4 +99,21 @@ func cmdLedger(a *app, args []string) error {
 		}
 	}
 	return nil
+}
+
+// unsentLines are the lines of the account's ledger of changes made here that the server does not have yet.
+func unsentLines() (out []memory.LedgerEntry, err error) {
+	view, info, err := cloudDir().OpenView()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer view.Close()
+	if info.State != memory.SchemaOK {
+		return nil, nil
+	}
+	rows, err := view.Ledger(memory.LedgerFilter{})
+	return slices.DeleteFunc(rows, func(e memory.LedgerEntry) bool { return !view.Unsent(e.ID) }), err
 }

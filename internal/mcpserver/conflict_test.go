@@ -167,7 +167,7 @@ func TestFindItem_고칠_수_없다는_표시가_있어도_상한을_지킨다(t
 	esc := strings.Repeat("<", 400)
 	m := memory.Memory{ID: "m-0123456789ab", Kind: "decision", State: "current", AppliesTo: "repo:github.com/me/app", Title: esc[:200]}
 	for _, conflict := range []string{"", conflictNote([]memory.Memory{{ID: "m-bbbbbbbbbbbb", Title: esc}})} {
-		it := findItemLocked(m, DetailIndex, reviewNote, conflict, memory.GuardTools)
+		it := findItemLocked(m, DetailIndex, reviewNote, conflict, memory.GuardTools, true)
 		if n := jsonLen(it); n > findItemBudget || it.Locked != memory.GuardTools || it.Title == "" {
 			t.Errorf("%d룬 %+v", n, it)
 		}

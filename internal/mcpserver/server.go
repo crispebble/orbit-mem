@@ -251,7 +251,7 @@ func New(s *memory.Store, o Options) *mcp.Server {
 			return map[string]any{"action": in.Action, "memoryId": in.ID}
 		}))
 	addPlain(srv, &mcp.Tool{Name: "memory_revert", Description: "변경을 되돌린다. change는 저장·고침 응답의 changeId(그 변경이 바꾼 기억 모두를 바꾸기 전 판으로), session은 그 세션의 변경을 최신부터 모두. 뒤에 다시 바뀐 기억이 있으면 거절하고 지금 판·뒤의 변경을 보인다(그 판은 memory_update restore). 되돌리기도 변경이라 다시 되돌릴 수 있다.", Annotations: writeHints(false, false)},
-		track(h, "memory_revert", h.revert, func(in RevertIn, out memory.RevertResult) map[string]any {
+		track(h, "memory_revert", h.revert, func(in RevertIn, out RevertOut) map[string]any {
 			return map[string]any{"changes": len(out.Changes), "reverted": len(out.Reverted), "session": in.Session != ""}
 		}))
 	addPlain(srv, &mcp.Tool{Name: "activity_find", Description: "세션 활동 기록(언제·호스트·프로젝트·요청)을 최신순으로 찾는다.", Annotations: readHints()},
@@ -487,6 +487,7 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 			cv, _ = s.Viewer()
 			cv = cv.WithConflictSides(sides)
 		}
+		splits, _ := s.OpenSplits(ids) // 읽지 못하면 표시만 빠진다
 		now := h.s.Now()
 		for _, n := range at {
 			m, note, conflict := hits[n].Memory, "", ""
@@ -500,7 +501,11 @@ func (h handlers) find(_ context.Context, _ *mcp.CallToolRequest, in FindIn) (*m
 			if current && m.Freshness(now) == memory.FreshReviewDue { // 찾기에서는 빼지 않고 표시만 한다(L-2)
 				note = reviewNote
 			}
-			out.Items[n] = findItemLocked(m, detail, note, conflict, s.GuardOf(m))
+			split := ""
+			if len(splits[m.ID]) > 0 {
+				split = i18n.T("memory.mark.split")
+			}
+			out.Items[n] = findItemSplit(m, detail, note, conflict, s.GuardOf(m), s.Unsent(m.ID), split)
 		}
 	}
 	draw(h.s, seeFrom, false)
@@ -538,11 +543,13 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		handlers
 		v, cv memory.Viewer
 		peers linkPeers
+		split map[string][]memory.Split
 	}
 	read := func(h handlers) *reader {
 		r := &reader{handlers: h}
 		r.v, _ = h.s.Viewer() // 주제 머리를 못 읽으면 옛 버전 표시만 빠진다
 		r.peers = h.peers(r.v)
+		r.split, _ = h.s.OpenSplits(in.IDs)
 		r.cv, _ = r.v.WithConflicts(in.IDs) // 어긋남은 읽을 기억 전부를 질의 하나로 읽는다(C-5). 연결의 상대에는 붙이지 않는다
 		return r
 	}
@@ -586,9 +593,18 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 				review = reviewNote
 			}
 		}
-		out.Items = append(out.Items, memoryViewReview(m, noticeOf(m, vis.Why, successor), conflict, review, from.peers, in.Full))
+		var split *SplitView
+		if marks := from.split[m.ID]; len(marks) > 0 {
+			device := ""
+			if from != mine {
+				device = sp.Device
+			}
+			split = splitView(m, marks, device)
+		}
+		out.Items = append(out.Items, memoryViewSplit(m, noticeOf(m, vis.Why, successor), conflict, review, split, from.peers, in.Full))
 		if from != mine {
 			out.Items[len(out.Items)-1].Space = SpaceCloud
+			out.Items[len(out.Items)-1].Unsent = sp.s.Unsent(id)
 		} else {
 			out.Items[len(out.Items)-1].Locked = h.s.GuardOf(m)
 		}
@@ -752,6 +768,9 @@ type MemoryOut struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Space is where the memory is (SpaceDevice, SpaceCloud); empty on a device that is not connected to a server.
 	Space string `json:"space,omitempty"`
+	// Unsent says, in words for the person, that the write is not at the server yet: it is read here, by no other computer, and
+	// goes out once the server can be reached. Empty when it is written.
+	Unsent string `json:"unsent,omitempty"`
 }
 
 // errOtherComputer: 폴더 경로를 git으로 풀 수 있는 것은 그 폴더가 있는 컴퓨터뿐이다(memory.Store.LocalFiles).
@@ -1014,7 +1033,9 @@ func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut,
 		return r, SaveOut{}, nil
 	}
 	if remote {
-		out, err := h.cloudSave(sp, in, si)
+		hash := saveHash(in) // 부른 쪽이 준 인자의 것이다: 같은 키가 다른 날 다시 오면 날짜로 바꾼 글은 다르다
+		in.Title, in.Body = si.Title, si.Body
+		out, err := h.cloudSave(sp, in, si, hash)
 		if errors.Is(err, ErrReadOnly) { // 방금 읽기 전용이 된 것을 서버가 알렸다
 			return h.saveIn(in, true)
 		}
@@ -1428,17 +1449,23 @@ type RevertIn struct {
 	Session string `json:"session,omitempty" jsonschema:"그 세션의 변경을 최신부터 모두 되돌린다(하나라도 못 하면 아무것도 안 함)"`
 }
 
+// RevertOut is memory_revert's result.
+type RevertOut struct {
+	memory.RevertResult
+	Unsent string `json:"unsent,omitempty"` // MemoryOut.Unsent
+}
+
 // revert undoes a change or a session's changes through Store.Revert and Store.RevertSession, which check the write
 // policy, refuse a change a later one built on (with the version now, the version the revert would put back and the
 // later change ids) and write the revert as a change of its own.
-func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn) (*mcp.CallToolResult, memory.RevertResult, error) {
+func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn) (*mcp.CallToolResult, RevertOut, error) {
 	change, session := strings.TrimSpace(in.Change), strings.TrimSpace(in.Session)
 	if (change == "") == (session == "") {
 		r, _ := toolError(fmt.Errorf("%w: change와 session 가운데 하나만 줍니다", memory.ErrInvalid))
-		return r, memory.RevertResult{}, nil
+		return r, RevertOut{}, nil
 	}
 	who := h.o.who("", "")
-	var res memory.RevertResult
+	var res RevertOut
 	var err error
 	sp := h.cloud()
 	defer func() { sp.close() }()
@@ -1446,17 +1473,17 @@ func (h handlers) revert(_ context.Context, _ *mcp.CallToolRequest, in RevertIn)
 	case change != "" && h.owns(sp, hasChange(change)):
 		res, err = h.cloudRevert(sp, RevertIn{Change: change})
 	case change != "":
-		res, err = h.s.Revert(change, who)
+		res.RevertResult, err = h.s.Revert(change, who)
 	case sp.replica() && hasSession(session)(sp.s) && hasSession(session)(h.s):
 		res, err = h.revertBoth(sp, session)
 	case h.owns(sp, hasSession(session)):
 		res, err = h.cloudRevert(sp, RevertIn{Session: session})
 	default:
-		res, err = h.s.RevertSession(session, who)
+		res.RevertResult, err = h.s.RevertSession(session, who)
 	}
 	if err != nil {
 		r, _ := toolError(err)
-		return r, memory.RevertResult{}, nil
+		return r, RevertOut{}, nil
 	}
 	h.changed()
 	return nil, res, nil

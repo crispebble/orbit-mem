@@ -69,11 +69,12 @@ func TestAsk_답이_없으면_한_번만_기다리고_잠시_묻지_않는다(t 
 	}
 	// 잠시가 지나면 다시 묻는다
 	askQuiet = 0
+	shortAway(t, 0)
 	if confirm() || asked.Load() != 2 {
 		t.Errorf("다시 묻지 않았다: %d", asked.Load())
 	}
 	// 그새 받기가 답을 들었으면 더 쉬지 않는다
-	askQuiet = time.Hour
+	askQuiet, awayFor = time.Hour, time.Hour
 	silent.Store(false)
 	if _, err := d.Sync(t.Context(), 0); err != nil || !d.ReadOnly() {
 		t.Fatal(err)
@@ -86,8 +87,8 @@ func TestAsk_답이_없으면_한_번만_기다리고_잠시_묻지_않는다(t 
 	}
 }
 
-// 바로 끊기는 서버는 기다린 것이 없어 다음에도 묻는다.
-func TestAsk_바로_실패하면_다음에도_묻는다(t *testing.T) {
+// 바로 끊긴 것도 끊긴 것이다: 잠시 묻지 않고 알던 대로 답하고, 그 뒤에 다시 묻는다.
+func TestAsk_바로_실패해도_잠시_묻지_않는다(t *testing.T) {
 	s := newServer(t)
 	d := s.device("노트북")
 	a, _, err := d.Account()
@@ -102,13 +103,16 @@ func TestAsk_바로_실패하면_다음에도_묻는다(t *testing.T) {
 		asked.Add(1)
 		panic(http.ErrAbortHandler)
 	})
-	for i := range 2 {
+	for i, asks := range []bool{true, false, true} {
+		if i == 2 {
+			shortAway(t, 0)
+		}
 		before := asked.Load() // 클라이언트가 GET을 스스로 다시 보낼 수 있어 번마다 센다
 		if _, ok := space(t, d).Confirm(); ok {
 			t.Error("답이 없는데 쓸 수 있다고 한다")
 		}
-		if asked.Load() == before {
-			t.Errorf("%d번째에 묻지 않았다", i+1)
+		if (asked.Load() != before) != asks {
+			t.Errorf("%d번째에 물었나 %v", i+1, !asks)
 		}
 	}
 }

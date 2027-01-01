@@ -54,7 +54,7 @@ func hostServiceWith(load func() (config.Config, error), launcher string) *host.
 		Parent:     os.Getenv(parentEnv),
 		Meaning:    packSearcher(load),
 		Changed:    packChanged(load),
-		Cloud:      cloudSpace,
+		Cloud:      cloudSending(startCloudSync),
 	})
 	if hostCreated != nil {
 		hostCreated(svc)

@@ -19,7 +19,7 @@ func (s *Store) SaveSessionBundle(host, session, text string, ids []string) erro
 // lost the race leaves the winner's row alone.
 func (s *Store) SaveSessionBundleAt(host, session, text string, ids []string, row int64) error {
 	b, _ := json.Marshal(nonNil(ids))
-	return s.inTx(func(tx *sql.Tx) error {
+	return s.stateTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO session_bundles(host,session,text,memory_ids,at) VALUES(?,?,?,?,?) ON CONFLICT(host,session) DO NOTHING`,
 			host, session, text, string(b), s.nowMs())
 		if err != nil {
@@ -44,7 +44,7 @@ func markLedgerRowTx(tx *sql.Tx, host, session string, row, now int64) error {
 // SessionBundle reads the session-start context made for a session.
 func (s *Store) SessionBundle(host, session string) (string, []string, bool) {
 	var text, ids string
-	if err := s.db.QueryRow(`SELECT text, memory_ids FROM session_bundles WHERE host=? AND session=?`, host, session).Scan(&text, &ids); err != nil {
+	if err := s.stateDB().QueryRow(`SELECT text, memory_ids FROM session_bundles WHERE host=? AND session=?`, host, session).Scan(&text, &ids); err != nil {
 		return "", nil, false
 	}
 	var out []string
@@ -58,7 +58,8 @@ func (s *Store) SessionBundle(host, session string) (string, []string, bool) {
 // longer written and stay as they are.
 func (s *Store) PruneSessionState(days int) error {
 	cutoff := s.Now().AddDate(0, 0, -days).UnixMilli()
-	_, err := s.db.Exec(`DELETE FROM session_bundles WHERE at<?`, cutoff)
+	db := s.stateDB()
+	_, err := db.Exec(`DELETE FROM session_bundles WHERE at<?`, cutoff)
 	return err
 }
 
@@ -101,7 +102,7 @@ func (s *Store) putBundle(host, session, text string, ids, dropped []string, row
 	}
 	newIDs, _ := json.Marshal(nonNil(ids))
 	done := false
-	err := s.inTx(func(tx *sql.Tx) error { // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
+	err := s.stateTx(func(tx *sql.Tx) error { // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
 		res, err := tx.Exec(`UPDATE session_bundles SET text=?, memory_ids=? WHERE host=? AND session=? AND `+cond,
 			text, string(newIDs), host, session, arg)
 		if err != nil {

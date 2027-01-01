@@ -47,7 +47,7 @@ func (w *web) refusal(token, name string, args map[string]any) string {
 	w.t.Helper()
 	w.clock.t = w.clock.t.Add(time.Second) // 분당 횟수에 걸리지 않게 한다
 	var out cloudapi.CallOut
-	if st, code := w.do("POST", cloudapi.PathCall, token, callBody(w.t, name, args), &out); st != 200 {
+	if st, code := w.tool(token, callBody(w.t, name, args), &out); st != 200 {
 		w.t.Fatalf("%s: %d %s", name, st, code)
 	}
 	if out.Error == nil {
@@ -260,7 +260,7 @@ func TestRoom_찬_계정과_읽기_연결은_무엇을_보내도_DB를_늘리지
 			t.Fatal(err)
 		}
 		change(in.Request)
-		return w.do("POST", cloudapi.PathCall, token, map[string]any{"request": in.Request}, nil)
+		return w.tool(token, map[string]any{"request": in.Request}, nil)
 	}
 	field := func(name string, value any) func(map[string]any) { return func(r map[string]any) { r[name] = value } }
 	args := func(name string, value map[string]any) func(map[string]any) {
@@ -520,7 +520,7 @@ func TestSpaces_확인한_뒤_지워진_계정은_토큰이_틀린_것과_같다
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if st, _ := w.do("POST", cloudapi.PathCall, token, callBody(t, "memory_find", map[string]any{"query": "하나"}), nil); st != 401 {
+	if st, _ := w.tool(token, callBody(t, "memory_find", map[string]any{"query": "하나"}), nil); st != 401 {
 		t.Errorf("찾기: %d", st)
 	}
 }

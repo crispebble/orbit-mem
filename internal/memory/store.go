@@ -25,7 +25,12 @@ import (
 type Store struct {
 	db   *sql.DB
 	path string
-	Now  func() time.Time
+	// state, when set, is the connection the state of sessions is read and written with (OpenAhead); nil, the default,
+	// is db. Read it with stateDB.
+	state *sql.DB
+	// unsent is what Unsent read at its first call.
+	unsent unsentIDs
+	Now    func() time.Time
 	// Policy holds the counts of the confirmation rules (A2). Open sets the
 	// defaults; the command line sets the configured ones.
 	Policy Policy
@@ -344,7 +349,13 @@ func MigrateCopy(path string) (SchemaInfo, error) {
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	err := s.db.Close()
+	if s.state != nil {
+		err = errors.Join(err, s.state.Close())
+	}
+	return err
+}
 
 // DB exposes the handle for packages that keep their own tables in the same file.
 func (s *Store) DB() *sql.DB { return s.db }

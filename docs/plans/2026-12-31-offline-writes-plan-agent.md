@@ -128,7 +128,7 @@ type Late struct {
     Notes      []LateNote           // 나온 값
     Err        error                // 나온 값: 글로 펴기 전의 오류
 }
-type LateNote struct { Kind, Memory string } // forgotten | core_full | kept_removed. 기억의 글은 넣지 않는다
+type LateNote struct { Kind, Memory string } // forgotten | core_full | kept_removed | kept_said. 기억의 글은 넣지 않는다
 // Store.Late *Late
 func (s *Store) changeTx(fn func(tx *sql.Tx) error, ...) error
 func OpLine(op, of string) string // "l-" + hex(sha256(op+"|"+of))[:12]
