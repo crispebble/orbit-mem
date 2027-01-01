@@ -1178,3 +1178,71 @@ func TestResolve_핵심에서_빠뜨리는_합침은_핵심_몫을_쓴다(t *tes
 		t.Fatalf("쓴 몫 %+v", used)
 	}
 }
+
+// 들여온 기억은 파일의 옛 날짜를 지니고 원장 줄도 없다. 그래도 재료를 준 뒤에 들어왔으면 정리는 그것을 모른다.
+func TestApplyLearn_재료_뒤에_들여온_기억은_건드리지_않는다(t *testing.T) {
+	old := Memory{ID: aID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "들여온 값", Body: "8080", Topic: "포트", Version: 3,
+		CreatedAt: 1, UpdatedAt: 2, Sources: []Source{{Kind: SourceWork, Ref: "file"}}}
+	imports := func(t *testing.T, s *Store, m Memory) {
+		t.Helper()
+		if res, err := s.Import(m, "옮김", false); err != nil || res != ImportDone {
+			t.Fatalf("들여오기 %q %v", res, err)
+		}
+	}
+	add := addItem("s1", "새 값", "9090")
+	add.Topic = old.Topic
+	named := add
+	named.Kind, named.MemoryID = LearnSupersede, oldID
+	for _, c := range []struct {
+		name string
+		it   LearnItem
+	}{{"같은 주제의 더하기", add}, {"같은 주제의 대체", named}, {"고침", editItem(aID, "정리의 글")}} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, after := range []bool{false, true} {
+				s, _ := newTestStore(t)
+				seedMemory(t, s, oldID, fact("다른 기억", "본문", ""))
+				if !after {
+					imports(t, s, old)
+				}
+				o := learnRoomy()
+				o.Since = here(t, s)
+				if after {
+					imports(t, s, old)
+				}
+				got, _ := applyLearn(t, s, o, c.it)
+				if !after {
+					wantResult(t, got[0], true, "")
+					continue
+				}
+				wantResult(t, got[0], false, LearnRejectStale)
+				if m := mustGet(t, s, aID); m.State != StateCurrent || m.Body != "8080" {
+					t.Errorf("들여온 기억이 %s %q", m.State, m.Body)
+				}
+				stateIs(oldID, StateCurrent, "")(t, s)
+			}
+		})
+	}
+}
+
+// 재료보다 먼저 들여온 기억은 그 뒤에 연결이나 이 실행의 앞 보고가 닿았어도 정리가 아는 기억이다. 다른 DB에서 들어온 자리는 여기의 것이 아니다.
+func TestApplyLearn_재료보다_먼저_들여온_기억은_그_뒤에_닿았어도_고친다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("다른 기억", "본문", ""))
+	for _, id := range []string{aID, bID} {
+		if res, err := s.Import(Memory{ID: id, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "들여온 " + id, Body: "8080"}, "옮김", false); err != nil || res != ImportDone {
+			t.Fatalf("들여오기 %q %v", res, err)
+		}
+	}
+	o := learnRoomy()
+	o.Since = here(t, s)
+	got, _ := applyLearn(t, s, o, editItem(aID, "하나"), LearnItem{Kind: LearnLink, MemoryID: oldID, OtherID: bID})
+	wantResult(t, got[0], true, "")
+	got, _ = applyLearn(t, s, o, editItem(aID, "둘"), editItem(bID, "둘"))
+	wantResult(t, got[0], true, "")
+	wantResult(t, got[1], true, "")
+	if _, err := s.db.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot,'$.entered',?) WHERE action=?`, strings.Repeat("0", len(o.Since.Epoch))+":999999", VersionImport); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = applyLearn(t, s, o, editItem(aID, "셋"))
+	wantResult(t, got[0], true, "")
+}

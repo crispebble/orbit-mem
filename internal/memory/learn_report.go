@@ -473,7 +473,7 @@ type learnBundle struct {
 	results []LearnItemResult
 	used    LearnUsed
 
-	// moved are the memories something else than this run changed after o.Since; anew says that the numbers since then are lost
+	// moved are the memories something else than this run changed, or brought in, after o.Since; anew says that the numbers since then are lost
 	// (another epoch), so that any of them may have been.
 	moved map[string]bool
 	anew  bool
@@ -516,6 +516,13 @@ func (s *Store) newLearnBundle(tx *sql.Tx, items []LearnItem, said []int64, o Le
 		for _, id := range e.Targets {
 			b.moved[id] = true
 		}
+	}
+	came, err := importedSinceTx(tx, o.Since)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range came {
+		b.moved[id] = true
 	}
 	return b, nil
 }
