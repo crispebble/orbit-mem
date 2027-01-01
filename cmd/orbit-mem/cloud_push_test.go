@@ -3,8 +3,10 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -569,6 +571,9 @@ func TestCloudPush_옮기는_사이에_바뀐_것은_시각이나_버전으로_�
 	core.Pin = true
 	pinned, heard := mustSave(t, tl, core).Memory.ID, mustSave(t, tl, said).Memory.ID
 	folder := mustSave(t, tl, fact("이 폴더의 이야기", "product:?")).Memory.ID // 서버에서는 적용 대상의 이름이 다르다
+	tagged, unpinned := fact("태그를 뺄 이야기", "user"), fact("핵심에서 내릴 이야기", "user")
+	tagged.Tags, unpinned.Pin = []string{"뺄 것"}, true
+	less := []string{mustSave(t, tl, tagged).Memory.ID, mustSave(t, tl, unpinned).Memory.ID}
 	runOK(t, "", "cloud", "add", "--all")
 	c.midway(t, func() {
 		for _, id := range []string{pinned, folder} {
@@ -576,12 +581,18 @@ func TestCloudPush_옮기는_사이에_바뀐_것은_시각이나_버전으로_�
 				t.Error(err)
 			}
 		}
+		if _, err := local.Update(memory.UpdateInput{ID: less[0], Tags: &[]string{}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+			t.Error(err)
+		}
+		if _, _, err := local.SetPin(less[1], false, memory.Who{Actor: memory.ActorUser}); err != nil {
+			t.Error(err)
+		}
 		if out, err := local.Save(memory.SaveInput{Kind: said.Kind, Title: said.Title, Body: said.Body, Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "그사이 한 말"}}); err != nil || out.ID != heard {
 			t.Errorf("다른 기억이 됐다: %+v %v", out, err)
 		}
 	})
 	for _, want := range []string{cloud.PushChanged, cloud.PushDiffers} {
-		if got := pushed(t); len(got.Moved) != 0 || got.Stayed[pinned] != want || got.Stayed[heard] != want || got.Stayed[folder] != want {
+		if got := pushed(t); len(got.Moved) != 0 || got.Stayed[pinned] != want || got.Stayed[heard] != want || got.Stayed[folder] != want || got.Stayed[less[0]] != want || got.Stayed[less[1]] != want {
 			t.Errorf("%s: %+v", want, got)
 		}
 	}
@@ -614,13 +625,216 @@ func TestCloudPush_연결을_끊으며_가져온_기억은_다시_연결하면_�
 	if got := pushed(t); len(got.Moved) != 2 {
 		t.Fatalf("%+v", got)
 	}
-	if left := local.Meta("moving"); left != "" {
+	if left := local.Meta("shared"); left != "" {
 		t.Errorf("옮긴 뒤에도 표시가 남았다: %s", left)
 	}
 	runOK(t, "", "disconnect", "--keep")
 	runOK(t, "", "connect", c.url, "--code", c.code(t))
 	runOK(t, "", "cloud", "add", "--personal")
 	if got := pushed(t); len(got.Moved) != 2 || len(got.Stayed) != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 다시 연결하면 같은 기억이 두 곳에 있다. 이 기기에서 바꾼 것은 잃지 않고, 바꾸지 않은 것은 서버에서 그 뒤에 바뀐 것을 따른다.
+func TestCloudPush_끊은_동안_바뀐_기억은_바꾼_쪽의_것이_남는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	person := memory.Who{Actor: memory.ActorUser}
+	id := map[string]string{}
+	for _, name := range []string{"내린 핵심", "붙인 태그", "들은 말", "서버가 고친 것", "서버가 되돌아간 것", "둘 다 고친 것"} {
+		in := fact(name, "user")
+		in.Pin = name == "내린 핵심"
+		id[name] = mustSave(t, tl, in).Memory.ID
+		if _, err := local.Update(memory.UpdateInput{ID: id[name], Body: new(name + "의 글"), Who: person}); err != nil { // 버전을 2로
+			t.Fatal(err)
+		}
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); len(got.Moved) != len(id) {
+		t.Fatalf("%+v", got)
+	}
+	runOK(t, "", "disconnect", "--keep")
+	if _, _, err := local.SetPin(id["내린 핵심"], false, person); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := local.Update(memory.UpdateInput{ID: id["붙인 태그"], Tags: &[]string{"끊은 동안"}, Who: person}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := local.Save(memory.SaveInput{Kind: memory.KindFact, Title: "들은 말", Body: "들은 말의 글", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "끊은 동안 한 말"}}); err != nil || m.ID != id["들은 말"] {
+		t.Fatal(m, err)
+	}
+	if _, err := local.Update(memory.UpdateInput{ID: id["둘 다 고친 것"], Tags: &[]string{"끊은 동안"}, Who: person}); err != nil {
+		t.Fatal(err)
+	}
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"서버가 고친 것", "둘 다 고친 것"} {
+		if _, err := there.Update(memory.UpdateInput{ID: id[name], Body: new("서버에서 고친 글"), Who: person}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := there.DB().Exec(`UPDATE memories SET body='옛 글', version=1 WHERE id=?`, id["서버가 되돌아간 것"]); err != nil { // 옛 사본으로 되살린 서버
+		t.Fatal(err)
+	}
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	got := pushed(t)
+	if !slices.Equal(got.Moved, []string{id["서버가 고친 것"]}) || len(got.Stayed) != len(id)-1 {
+		t.Errorf("%+v", got)
+	}
+	for name, id := range id {
+		if name != "서버가 고친 것" && got.Stayed[id] != cloud.PushDiffers {
+			t.Errorf("%s: %q", name, got.Stayed[id])
+		}
+	}
+	if m, err := local.Get(id["내린 핵심"]); err != nil || m.Pinned {
+		t.Errorf("%+v %v", m, err)
+	}
+	// 서버의 것이 맞으면 안내대로 이 기기의 것을 치운다
+	if out := runOK(t, "", "cloud", "status"); !strings.Contains(out, "orbit-mem remove") {
+		t.Errorf("%s", out)
+	}
+	for id := range got.Stayed {
+		runOK(t, "", "remove", id)
+	}
+	if out := runOK(t, "", "cloud", "status", "--json"); strings.Contains(out, "unpushed") {
+		t.Errorf("치운 뒤에도 센다: %s", out)
+	}
+}
+
+// 끊을 때 이 기기의 것이 서버의 것과 다르면, 그 뒤로 바꾸지 않았다는 것이 서버의 것을 따를 까닭이 되지 않는다.
+func TestCloudPush_끊을_때_서버에_없던_것은_서버가_나중에_바뀌어도_남는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	person := memory.Who{Actor: memory.ActorUser}
+	here, unsent := mustSave(t, tl, fact("옮기는 사이에 바뀐 것", "user")).Memory.ID, mustSave(t, tl, fact("못 보낸 고침이 있는 것", "user")).Memory.ID
+	again := fact("못 보낸 다시 저장이 있는 것", "user")
+	heard := mustSave(t, tl, again).Memory.ID
+	runOK(t, "", "cloud", "add", "--personal")
+	c.midway(t, func() {
+		if _, err := local.Update(memory.UpdateInput{ID: here, Tags: &[]string{"이 기기의 것"}, Who: person}); err != nil {
+			t.Error(err)
+		}
+	})
+	if got := pushed(t); len(got.Moved) != 2 || got.Stayed[here] != cloud.PushChanged {
+		t.Fatalf("%+v", got)
+	}
+	serve := c.http.Config.Handler
+	c.writesGet(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	if _, err := tl.Update(mcpserver.UpdateIn{ID: unsent, Tags: &[]string{"못 보낸 것"}}); err != nil {
+		t.Fatal(err)
+	}
+	again.Source = mcpserver.SourceIn{Kind: memory.SourceQuote, Excerpt: "못 보낸 말"} // 버전은 오르지 않는다
+	if out := mustSave(t, tl, again); out.Memory.ID != heard {
+		t.Fatalf("%+v", out)
+	}
+	runOK(t, "", "disconnect", "--keep")
+	c.http.Config.Handler = serve
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{here, unsent, heard} {
+		for _, body := range []string{"서버의 고침 하나", "서버의 고침 둘", "서버의 고침 셋"} {
+			if _, err := there.Update(memory.UpdateInput{ID: id, Body: &body, Who: person}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); len(got.Moved) != 0 || got.Stayed[here] != cloud.PushDiffers || got.Stayed[unsent] != cloud.PushDiffers || got.Stayed[heard] != cloud.PushDiffers {
+		t.Errorf("%+v", got)
+	}
+	for id, tag := range map[string]string{here: "이 기기의 것", unsent: "못 보낸 것"} {
+		if m, err := local.Get(id); err != nil || !slices.Equal(m.Tags, []string{tag}) {
+			t.Errorf("%s: %q %v", tag, m.Tags, err)
+		}
+	}
+}
+
+// 답을 받지 못했으면 서버에 간 것이 지금의 것인지 모른다: 내용이 같을 때만 뺀다.
+func TestCloudPush_답을_못_받고_그친_뒤_바뀐_기억은_다시_옮겨도_남는다(t *testing.T) {
+	c, _ := connectedHome(t)
+	tl, local := ai(t)
+	same, changed := fact("그대로인 이야기", "user"), fact("바뀔 이야기", "user")
+	same.Pin = true
+	ids := []string{mustSave(t, tl, same).Memory.ID, mustSave(t, tl, changed).Memory.ID}
+	runOK(t, "", "cloud", "add", "--personal")
+	// 서버의 핵심이 찼다: 자리가 없는 것은 따로 말하고, 그 때문에 남기지 않는다
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := false
+	for i, size := 0, 100; i < 300 && !full; i++ { // 긴 것으로 채운 뒤, 짧은 것의 자리도 없앤다
+		m, err := there.Save(memory.SaveInput{Kind: memory.KindFact, Title: fmt.Sprint("핵심", i), Body: fmt.Sprint(i, strings.Repeat(" 긴 글", size)), Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceWork}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = there.SetPin(m.ID, true, memory.Who{Actor: memory.ActorUser}); err != nil {
+			size, full = 0, size == 0
+		}
+	}
+	if err := there.Close(); err != nil || !full {
+		t.Fatal(full, err)
+	}
+	serve, cut := c.http.Config.Handler, true
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cloudapi.PathImport && cut {
+			serve.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+		serve.ServeHTTP(w, r)
+	})
+	if _, _, code := run(t, "", "cloud", "push", "--yes"); code == 0 {
+		t.Fatal("답을 못 받았는데 됐다고 했다")
+	}
+	cut = false
+	if _, err := local.Update(memory.UpdateInput{ID: ids[1], Tags: &[]string{"그친 뒤"}, Who: memory.Who{Actor: memory.ActorUser}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pushed(t); !slices.Equal(got.Moved, ids[:1]) || !slices.Equal(got.Unpinned, ids[:1]) || got.Stayed[ids[1]] != cloud.PushDiffers {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 서버가 들이며 맞춘 것은 서버의 것이 된 것이지 다른 것이 아니다.
+func TestCloudPush_서버가_들이며_맞춘_기억도_옮긴다(t *testing.T) {
+	c, _ := connectedHome(t)
+	_, local := ai(t)
+	var ids []string
+	for _, body := range []string{"옛 값", "새 값"} { // 같은 주제라 뒤의 것이 앞의 것을 대체한다
+		m, err := local.Save(memory.SaveInput{Kind: memory.KindFact, Title: body, Body: body, Topic: "포트", Scope: memory.ScopeGlobal, Source: memory.Source{Kind: memory.SourceQuote, Excerpt: body}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	there, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := there.ImportWith(memory.Memory{ID: ids[1], Kind: memory.KindFact, Scope: memory.ScopeGlobal, State: memory.StateCurrent, Title: "지울 것", Body: "글"}, "시험", false); err != nil || got.Status != memory.ImportDone {
+		t.Fatal(got, err)
+	}
+	if _, err := there.Forget(memory.ForgetInput{IDs: ids[1:], Who: memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := there.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add", "--personal")
+	if got := pushed(t); !slices.Equal(got.Moved, ids[:1]) || got.Stayed[ids[1]] != memory.ImportForgotten {
 		t.Errorf("%+v", got)
 	}
 }

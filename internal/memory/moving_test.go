@@ -2,8 +2,8 @@ package memory
 
 import "testing"
 
-// 저쪽에 더 있는 것은 잃을 것이 아니고, 이쪽에만 있는 것은 하나라도 잃으면 안 된다.
-func TestHolds_이쪽에만_있는_것이_있으면_다_갖지_않은_것이다(t *testing.T) {
+// 뺀 것도 바꾼 것이라 저쪽에 더 있어도 다르다. 출처만은 저쪽에 더 있어도 된다: 이쪽에서 빼는 일이 없다.
+func TestSame_내용이_같고_이쪽의_출처를_다_가질_때만_같다(t *testing.T) {
 	said := Source{ID: "s-1", Kind: SourceQuote, Excerpt: "한 말", At: 1}
 	base := func() Memory {
 		return Memory{ID: "m-1", Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "사실", Body: "글", Topic: "주제",
@@ -15,10 +15,14 @@ func TestHolds_이쪽에만_있는_것이_있으면_다_갖지_않은_것이다(
 	}{
 		"같다": {func(_, _ *Memory) {}, true},
 		"시각과 버전과 검토일만 다르다": {func(there, here *Memory) { here.UpdatedAt, here.Version, here.ReviewAt = 900, 7, 5; there.ReviewAt = 9 }, true},
-		"저쪽에 더 있다": {func(there, _ *Memory) {
-			there.Tags, there.Pinned = []string{"하나", "둘"}, true
+		"저쪽에 출처가 더 있다": {func(there, _ *Memory) {
 			there.Sources = append(there.Sources, Source{ID: "s-9", Kind: SourceWork, Ref: "pr"})
 		}, true},
+		"태그의 차례만 다르다": {func(there, here *Memory) {
+			there.Tags, here.Tags = []string{"둘", "하나"}, []string{"하나", "둘"}
+		}, true},
+		"저쪽에 태그가 더 있다": {func(there, _ *Memory) { there.Tags = []string{"하나", "둘"} }, false},
+		"저쪽에만 고정했다":    {func(there, _ *Memory) { there.Pinned = true }, false},
 		"출처의 id만 다르다": {func(there, _ *Memory) {
 			there.Sources = []Source{{ID: "s-2", Kind: SourceQuote, Excerpt: "한 말", At: 2}}
 		}, true},
@@ -42,7 +46,7 @@ func TestHolds_이쪽에만_있는_것이_있으면_다_갖지_않은_것이다(
 	} {
 		there, here := base(), base()
 		c.change(&there, &here)
-		if got := Holds(there, here); got != c.want {
+		if got := Same(there, here); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}

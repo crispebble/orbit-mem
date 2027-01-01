@@ -115,7 +115,7 @@
   "cli.cloud.status.stayed.duplicate": "클라우드에 제목이 같은 기억이 있어 옮기지 못한 기억 %d개가 이 기기에 있습니다",
   "cli.cloud.status.stayed.forgotten": "클라우드에서 영구 삭제해 다시 올라가지 않는 기억 %d개가 이 기기에 있습니다",
   "cli.cloud.status.stayed.refused": "서버가 저장할 수 없다고 답한 기억 %d개가 이 기기에 있습니다",
-  "cli.cloud.status.stayed_again": "기억을 고쳐 그 까닭이 없어지면 orbit-mem cloud push로 다시 옮길 수 있습니다",
+  "cli.cloud.status.stayed_again": "기억을 고쳐 그 까닭이 없어지면 orbit-mem cloud push로 다시 옮길 수 있습니다. 클라우드의 것을 쓰려면 이 기기의 것을 orbit-mem remove <id>로 치웁니다",
   "cli.cloud.status.unpushable": "비밀값이나 저장할 수 없는 글이 들어 있어 올리지 못하는 기억 %d개는 이 기기에만 있습니다",
   "cli.cloud.status.unpushable_how": "비밀값이나 저장할 수 없는 글이 들어 있어 올리지 못하는 기억 %d개는 이 기기에만 있습니다. 어느 기억의 어느 칸인지는 orbit-mem cloud push --dry-run으로 봅니다. 제목, 본문, 태그, 별칭에 있으면 그 글을 뺀 뒤 옮길 수 있습니다. 주제, 출처, 적용 대상에 있으면 고칠 수 없어 계속 이 기기에 남습니다",
   "cli.cloud.status.unpushed": "클라우드에 두기로 고른 범위인데 이 기기에 있는 기억 %d개. 옮기기: orbit-mem cloud push",

@@ -5,47 +5,55 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"slices"
 )
 
-// metaMoving keeps the memories that were sent to another store and are in this one still, with the ledger row they were read at:
-// a JSON object of the row by memory id. It holds no words of them.
+// metaShared keeps, of the memories that another store has too, when the two were seen to be the same: a JSON object of SharedAt by
+// memory id. It holds no words of them.
 //
-// 보내다 그친 뒤 바뀐 기억은, 다시 보낼 때 이미 있다는 답을 받는다. 두 곳의 시각이나 버전으로는 어느 쪽이 바뀌었는지 모른다: 핵심은 들인 뒤에
-// 고정해 저쪽이 더 나중이고, 끊으며 가져온 것은 이쪽이 더 나중이며, 같은 글의 다시 저장은 버전을 올리지 않는다.
-const metaMoving = "moving"
+// 어느 쪽이 바뀌었는지는 두 곳의 시각이나 버전만으로는 모른다: 핵심은 들인 뒤에 고정해 저쪽이 더 나중이고, 끊으며 가져온 것은 이쪽이 더
+// 나중이며, 같은 글의 다시 저장은 버전을 올리지 않는다. 그래서 같은 것을 본 때만 적고, 보냈을 뿐인 것은 적지 않는다.
+const metaShared = "shared"
 
-// MarkMoving keeps, before the memories ids are sent to another store, that they were read at ledger row read (LedgerHead). One that
-// is marked already keeps its row: the other store may have it as it was then. MoveOut takes the marks off.
-func (s *Store) MarkMoving(ids []string, read int64) error {
+// SharedAt is when a memory was the same here and in another store: the ledger row here and the version there.
+type SharedAt struct {
+	Row     int64 `json:"row"`
+	Version int   `json:"version"`
+}
+
+// MarkShared keeps that the memories of at were the same here and in the other store, over what it kept of them before. MoveOut
+// takes the marks off.
+func (s *Store) MarkShared(at map[string]SharedAt) error {
+	if len(at) == 0 {
+		return nil
+	}
 	return s.inTx(func(tx *sql.Tx) error {
-		rows, err := movingTx(tx)
+		marks, err := sharedTx(tx)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			if _, ok := rows[id]; !ok {
-				rows[id] = read
-			}
-		}
-		return setMovingTx(tx, rows)
+		maps.Copy(marks, at)
+		return setSharedTx(tx, marks)
 	})
 }
 
-// ChangedSinceMoving are the marked memories (MarkMoving) that a ledger line after their row is about.
-func (s *Store) ChangedSinceMoving() (map[string]bool, error) {
-	rows, err := movingTx(s.db)
-	if err != nil || len(rows) == 0 {
+// Unchanged are the marked memories (MarkShared) that no ledger line after their row is about, with the version the other store had.
+func (s *Store) Unchanged() (map[string]int, error) {
+	marks, err := sharedTx(s.db)
+	if err != nil || len(marks) == 0 {
 		return nil, err
 	}
-	changed := map[string]bool{}
-	first := slices.Min(slices.Collect(maps.Values(rows)))
+	out, first := map[string]int{}, int64(math.MaxInt64)
+	for id, at := range marks {
+		out[id], first = at.Version, min(first, at.Row)
+	}
 	err = touchedAfter(s.db, first, func(row int64, id string) {
-		if read, ok := rows[id]; ok && row > read {
-			changed[id] = true
+		if row > marks[id].Row {
+			delete(out, id)
 		}
 	})
-	return changed, err
+	return out, err
 }
 
 // touchedAfter gives every memory that a ledger line after row is about, with the row of the line.
@@ -68,28 +76,28 @@ func touchedAfter(q querier, row int64, touched func(row int64, id string)) erro
 	return rows.Err()
 }
 
-func movingTx(q querier) (map[string]int64, error) {
-	rows := map[string]int64{}
+func sharedTx(q querier) (map[string]SharedAt, error) {
+	marks := map[string]SharedAt{}
 	var v string
-	switch err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaMoving).Scan(&v); {
+	switch err := q.QueryRow(`SELECT value FROM meta WHERE key=?`, metaShared).Scan(&v); {
 	case errors.Is(err, sql.ErrNoRows):
-		return rows, nil
+		return marks, nil
 	case err != nil:
 		return nil, err
 	}
-	return rows, json.Unmarshal([]byte(v), &rows)
+	return marks, json.Unmarshal([]byte(v), &marks)
 }
 
-func setMovingTx(tx *sql.Tx, rows map[string]int64) error {
-	if len(rows) == 0 {
-		_, err := tx.Exec(`DELETE FROM meta WHERE key=?`, metaMoving)
+func setSharedTx(tx *sql.Tx, marks map[string]SharedAt) error {
+	if len(marks) == 0 {
+		_, err := tx.Exec(`DELETE FROM meta WHERE key=?`, metaShared)
 		return err
 	}
-	v, err := json.Marshal(rows)
+	v, err := json.Marshal(marks)
 	if err != nil {
 		return err
 	}
-	return setMetaTx(tx, metaMoving, string(v))
+	return setMetaTx(tx, metaShared, string(v))
 }
 
 // MovedOut is what MoveOut did with each memory it was given. One that is not here for another reason is in none.
@@ -133,14 +141,14 @@ func (s *Store) MoveOut(ids []string, read int64) (out MovedOut, err error) {
 			out.Moved = append(out.Moved, id)
 		}
 	}
-	marked, err := movingTx(tx)
+	marked, err := sharedTx(tx)
 	if err != nil {
 		return MovedOut{}, err
 	}
 	for _, id := range slices.Concat(out.Moved, out.Forgotten) {
 		delete(marked, id)
 	}
-	if err := setMovingTx(tx, marked); err != nil {
+	if err := setSharedTx(tx, marked); err != nil {
 		return MovedOut{}, err
 	}
 	if len(out.Moved) > 0 {
@@ -154,26 +162,20 @@ func (s *Store) MoveOut(ids []string, read int64) (out MovedOut, err error) {
 	return out, tx.Commit()
 }
 
-// Holds says whether there has all that m, the same memory in another store, says: the same text and place, and every element of its
-// sets and every source. The review date is left out, as each store moves its own, and so is why it is stale, which goes with the state.
-func Holds(there, m Memory) bool {
+// Same says whether there, the memory m in another store, has the same content, and every source of m: one that only it has is
+// nothing of m. The review date is left out, as each store moves its own, and so is why it is stale, which goes with the state.
+func Same(there, m Memory) bool {
 	a, b := ContentOf(there), ContentOf(m)
 	for _, c := range []*Content{&a, &b} {
-		c.Tags, c.Aliases, c.Tools, c.ReviewDue, c.StaleReason = nil, nil, nil, 0, ""
+		c.StaleReason = ""
+		for _, set := range []*[]string{&c.Tags, &c.Aliases, &c.Tools} {
+			slices.Sort(*set)
+		}
 	}
-	if b.SupersededBy == "" {
-		a.SupersededBy = ""
-	}
-	a.Pinned = a.Pinned && b.Pinned // 저쪽에서만 고정한 것은 잃을 것이 아니다
-	if !sameWritten(a, b) || there.ExpiresAt != m.ExpiresAt {
-		return false
-	}
-	lacks := func(have, want []string) bool {
-		return slices.ContainsFunc(want, func(v string) bool { return !slices.Contains(have, v) })
-	}
-	if lacks(there.Tags, m.Tags) || lacks(there.Aliases, m.Aliases) || lacks(there.Tools, m.Tools) {
-		return false
-	}
+	return sameWritten(a, b) && there.ExpiresAt == m.ExpiresAt && hasSources(there, m)
+}
+
+func hasSources(there, m Memory) bool {
 	return !slices.ContainsFunc(m.Sources, func(want Source) bool {
 		return want.points() && !slices.ContainsFunc(there.Sources, func(have Source) bool {
 			return have.Kind == want.Kind && have.Ref == want.Ref && have.Excerpt == want.Excerpt && SourceTrust(have) == SourceTrust(want)

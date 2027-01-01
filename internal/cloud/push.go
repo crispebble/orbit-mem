@@ -98,7 +98,8 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 	}
 	var batch cloudapi.ImportIn
 	size := 0
-	took := false // 서버가 받은 요청이 있다
+	took := false             // 서버가 받은 요청이 있다
+	made := map[string]bool{} // 지금 들어간 것: 서버의 것이 곧 보낸 것이다
 	flush := func() error {
 		if len(batch.Memories)+len(batch.Links) == 0 {
 			return nil
@@ -115,29 +116,23 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 			return err
 		}
 		took = true
-		for id, status := range res.Status {
-			if status != memory.ImportDone && status != memory.ImportExists {
-				out.Stayed[id] = status
+		shared := map[string]memory.SharedAt{}
+		for _, m := range batch.Memories {
+			switch status := res.Status[m.ID]; status {
+			case memory.ImportDone:
+				shared[m.ID], made[m.ID] = memory.SharedAt{Row: read, Version: m.Version}, true
+			case memory.ImportExists, "":
+			default:
+				out.Stayed[m.ID] = status
 			}
+		}
+		if err := s.MarkShared(shared); err != nil {
+			return err
 		}
 		out.Unpinned = append(out.Unpinned, res.Unpinned...)
 		out.Linked += res.Linked
 		batch, size = cloudapi.ImportIn{}, 0
 		return nil
-	}
-	// 앞서 보내다 그친 것이 그 뒤로 바뀌었는지는 이 기기만 안다: 보내기 전에 적는다.
-	var ids []string
-	for _, m := range list {
-		if Clean(m) {
-			ids = append(ids, m.ID)
-		}
-	}
-	changed, err := s.ChangedSinceMoving()
-	if err != nil {
-		return out, err
-	}
-	if err := s.MarkMoving(ids, read); err != nil {
-		return out, err
 	}
 	var links []cloudapi.ImportLink
 	seen := map[string]bool{}
@@ -181,6 +176,10 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 		return out, err
 	}
 	defer got.Close()
+	unchanged, err := s.Unchanged()
+	if err != nil {
+		return out, err
+	}
 	linked := map[string]bool{} // 클라우드의 연결: 두 기억의 id
 	for _, m := range list {
 		if out.Stayed[m.ID] != "" {
@@ -192,7 +191,7 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 			out.Stayed[m.ID] = PushMissing
 		case err != nil:
 			return out, err
-		case there.Title != m.Title || there.Body != m.Body || changed[m.ID] && !memory.Holds(there, asThere(m, a.Device)):
+		case !made[m.ID] && !goesOn(there, asThere(m, a.Device), unchanged, slices.Contains(out.Unpinned, m.ID)):
 			out.Stayed[m.ID] = PushDiffers
 		default:
 			out.Moved = append(out.Moved, m.ID)
@@ -212,6 +211,22 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, re
 	out.Unlinked = cutLinks(list, out.Moved, linked)
 	_ = d.keepStayed(all, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
 	return out, nil
+}
+
+// goesOn says whether m, a memory of this device, may go for there, the one that the server had already: they are the same, or m was
+// not changed since they were and the server's was. unchanged is Store.Unchanged, and roomless says that the core there has no place
+// for it, which the push tells by itself.
+//
+// 서버의 버전이 그때보다 높지 않은데 다르면 옛 사본으로 되살린 서버다: 이 기기의 것이 나중 것이다.
+func goesOn(there, m memory.Memory, unchanged map[string]int, roomless bool) bool {
+	if roomless {
+		there.Pinned = m.Pinned
+	}
+	if memory.Same(there, m) {
+		return true
+	}
+	then, ok := unchanged[m.ID]
+	return ok && there.Version > then
 }
 
 // asThere is m with the names the server has for where it applies.
@@ -477,6 +492,9 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			}
 		}
 	}
+	if err := d.markKept(s, taken, a.Device); err != nil {
+		return out, err
+	}
 	aims, err := aimsOf(from, a.Device, lines)
 	if err != nil {
 		return out, err
@@ -487,6 +505,41 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	}
 	out.Left, err = differing(s, taken, differs, out.Left)
 	return out, err
+}
+
+// markKept keeps, for a push to the same server later, which memories of taken s has as the server has them: not those with a write
+// that is not there, nor those that s had already with other contents.
+func (d Dir) markKept(s *memory.Store, taken []memory.Memory, device string) error {
+	server, _, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	row, err := s.LedgerHead() // 견주기 전에 읽는다: 그 뒤에 바뀐 것은 바뀐 것으로 본다
+	if err != nil {
+		return err
+	}
+	shared := map[string]memory.SharedAt{}
+	for _, m := range taken {
+		there, err := server.Get(m.ID)
+		if errors.Is(err, memory.ErrNotFound) || err == nil && !memory.Same(there, asThere(m, device)) { // 보내지 못한 쓰기가 들었다
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		here, err := s.Get(m.ID)
+		if errors.Is(err, memory.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if memory.Same(here, m) {
+			shared[m.ID] = memory.SharedAt{Row: row, Version: there.Version}
+		}
+	}
+	return s.MarkShared(shared)
 }
 
 // keptFrom opens what Keep copies and gives the lines that wait, were sent or were turned down. It does not fall back to the replica

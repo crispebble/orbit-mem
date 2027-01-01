@@ -706,11 +706,11 @@ func (s sender) overheard(w *WaitingList, a Account, q Queued, keeps bool, why e
 // nil when that is not known. 목록에는 글만 남으므로, 연결에 대한 것은 연결의 파일이 말하는 종류로 돌려준다.
 func (s sender) heard(a Account, q Queued) error {
 	switch {
-	case s.State().Error == ProblemUnauthorized || q.Why == ErrUnauthorized.Error():
+	case s.State().Error == ProblemUnauthorized || i18n.Says(q.Why, ErrUnauthorized):
 		return ErrUnauthorized
-	case s.readOnly(a) || q.Why == mcpserver.ErrReadOnly.Error():
+	case s.readOnly(a) || i18n.Says(q.Why, mcpserver.ErrReadOnly):
 		return mcpserver.ErrReadOnly
-	case q.Why == ErrChangedThere.Error():
+	case i18n.Says(q.Why, ErrChangedThere):
 		return ErrChangedThere
 	case q.Why != "":
 		return errors.New(q.Why)
