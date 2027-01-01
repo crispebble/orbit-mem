@@ -64,7 +64,16 @@ func (h handlers) learnOptions() memory.LearnOptions {
 // learnSpace adds to o what the account's space on a server is to the cleanup, for its material. A space this binary cannot read
 // has no place: the cleanup then changes no memory of it.
 func learnSpace(sp *space, o *memory.LearnOptions) {
+	if sp == nil {
+		return
+	}
+	if o.Settled = sp.Settled; sp.Early != nil {
+		o.Early = sp.Early()
+	}
 	if sp.replica() {
+		// 재료는 아직 보내지 못한 쓰기까지 얹은 것에서 읽는다: 방금 세션이 저장한 것을 또 저장하지 않게. 그 쓰기로 바뀐 것은 보내고
+		// 나면 재료의 자리보다 새것이라, 그 기억을 고치는 항목은 stale로 돌아올 수 있다.
+		o.Space, o.SpaceReadOnly = sp.s, sp.ReadOnly || sp.Broken != nil || sp.Learn == nil
 		o.SpaceAt, o.InSpace = sp.s.ReplicaPosition, func(id string) bool { return hasMemory(id)(sp.s) }
 	}
 }

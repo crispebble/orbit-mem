@@ -20,7 +20,6 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -69,7 +68,7 @@ func computers(t *testing.T, skews ...time.Duration) []computer {
 		clocks[s.d], cuts["Bearer "+s.a.Token] = &skew, c.cut
 		c.tools = mcpserver.NewTools(local, mcpserver.Options{Actor: memory.ActorUser, TrustLimit: memory.TrustOwner, Session: fmt.Sprint("s-", i),
 			Cloud: func() (mcpserver.Cloud, bool) {
-				sp, ok := s.d.Space(func() place.Map { return place.Map{} })
+				sp, ok := s.d.Space()
 				if !sp.ReadOnly {
 					sp.Takes = func(string) bool { return !c.here.Load() }
 				}

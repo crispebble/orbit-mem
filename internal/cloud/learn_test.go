@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,7 +19,6 @@ import (
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
-	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/server"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
@@ -49,6 +49,27 @@ func (c *cleaner) SpokeAt(*memory.Store, string, string, int64) (int64, error) {
 	return c.spoke, nil
 }
 
+// cleanerOn is the tool server of s's cleanup over the memories local, which the caller opened.
+func cleanerOn(s *sending, local *memory.Store) *cleaner {
+	s.t.Helper()
+	c := &cleaner{sending: s, local: local}
+	srv := mcpserver.New(local, mcpserver.Options{Version: "test", Project: "project:" + talkFolder, Dir: talkFolder, Host: "claude", Session: "main", Transcript: c,
+		Cloud: func() (mcpserver.Cloud, bool) {
+			out, ok := s.d.Space()
+			if c.wrap != nil {
+				c.wrap(&out)
+			}
+			return out, ok
+		}})
+	ct, st := mcp.NewInMemoryTransports()
+	_, err := srv.Connect(s.t.Context(), st, nil)
+	must(s.t, err)
+	c.tools, err = mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(s.t.Context(), ct, nil)
+	must(s.t, err)
+	s.t.Cleanup(func() { c.tools.Close() })
+	return c
+}
+
 // cleanerOf gives s a cleanup that has not read anything yet (read). New memories go to the server.
 func cleanerOf(s *sending) *cleaner {
 	s.t.Helper()
@@ -58,21 +79,7 @@ func cleanerOf(s *sending) *cleaner {
 	s.t.Cleanup(func() { local.Close() })
 	_, err = s.d.Choose(func(c *Choice) error { c.All = true; return nil })
 	must(s.t, err)
-	c := &cleaner{sending: s, local: local}
-	srv := mcpserver.New(local, mcpserver.Options{Version: "test", Project: "project:" + talkFolder, Dir: talkFolder, Host: "claude", Session: "main", Transcript: c,
-		Cloud: func() (mcpserver.Cloud, bool) {
-			out, ok := s.d.Space(func() place.Map { return nil })
-			if c.wrap != nil {
-				c.wrap(&out)
-			}
-			return out, ok
-		}})
-	ct, st := mcp.NewInMemoryTransports()
-	_, err = srv.Connect(s.t.Context(), st, nil)
-	must(s.t, err)
-	c.tools, err = mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(s.t.Context(), ct, nil)
-	must(s.t, err)
-	s.t.Cleanup(func() { c.tools.Close() })
+	c := cleanerOn(s, local)
 	for i := range memory.LearnMinSessions {
 		must(s.t, local.RecordActivity(memory.ActivityEvent{Kind: memory.ActivityPrompt, Host: "claude", Session: fmt.Sprintf("talk-%d", i),
 			Prompt: talkText, Cwd: talkFolder, At: time.Now().Add(-time.Hour - time.Duration(i)*time.Minute).UnixMilli()}))
@@ -729,7 +736,20 @@ func TestLearn_보고_뒤에_한_고침이_먼저_나가도_남의_나중_글을
 			other.a, _, err = other.d.Account()
 			must(t, err)
 			must(t, other.sync())
-			tick := func(x *sending) { time.Sleep(30 * time.Millisecond); x.now = time.Now() } // 서버의 시계는 실제의 시계다
+			// 차례는 실제로 흐른 시간이 아니라 서버와 컴퓨터들이 함께 보는 시계로 정한다. 보낸 때와 받은 때가 같아, 서버가 셈하는
+			// 쓴 때가 곧 쓴 때다.
+			var clock atomic.Int64
+			clock.Store(time.Now().UnixMilli())
+			now := func() time.Time { return time.UnixMilli(clock.Load()) }
+			s.accounts.Now = now
+			hooked := newSender
+			t.Cleanup(func() { newSender = hooked })
+			newSender = func(d Dir) sender {
+				out := hooked(d)
+				out.now = now
+				return out
+			}
+			tick := func(x *sending) { clock.Add(1000); x.now = now() }
 			tick(s)
 			c.read()
 			tick(s)

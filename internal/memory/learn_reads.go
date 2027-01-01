@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -142,47 +141,11 @@ func learnUnreadArgs(horizon, cutoff int64, host string) []any {
 	return []any{horizon, cutoff, host, host}
 }
 
-// learnSkipped is the condition that leaves the sessions of the folders LearnSkips names out of learnUnreadFrom, with
-// its parameters; it is added right after it. Such a session stays as it was: read again once its folder is no longer
-// named, when it is still within the horizon.
-func (s *Store) learnSkipped(q querier) (string, []any, error) {
-	if s.LearnSkips == nil {
-		return "", nil, nil
-	}
-	skips := s.LearnSkips()
-	if skips == nil {
-		return "", nil, nil
-	}
-	rows, err := q.Query(`SELECT DISTINCT project_scope FROM activity WHERE launcher='human' AND prompts>0`)
-	if err != nil {
-		return "", nil, err
-	}
-	defer rows.Close()
-	var out []any
-	for rows.Next() {
-		var scope string
-		if err := rows.Scan(&scope); err != nil {
-			return "", nil, err
-		}
-		if skips(scope) {
-			out = append(out, scope)
-		}
-	}
-	if err := rows.Err(); err != nil || len(out) == 0 {
-		return "", nil, err
-	}
-	return ` AND a.project_scope NOT IN (?` + strings.Repeat(",?", len(out)-1) + `)`, out, nil
-}
-
 // learnSessionCount is how many sessions had a request since they were read. The hook asks this, and it has no time to
 // open a record, so what was said is judged by the activity log's request counts.
 func (s *Store) learnSessionCount(q querier, host string, horizon, cutoff int64) (int, error) {
-	skip, args, err := s.learnSkipped(q)
-	if err != nil {
-		return 0, err
-	}
 	var n int
-	err = q.QueryRow(`SELECT COUNT(*)`+learnUnreadFrom+skip+` AND a.prompts>COALESCE(r.prompts,0)`, append(learnUnreadArgs(horizon, cutoff, host), args...)...).Scan(&n)
+	err := q.QueryRow(`SELECT COUNT(*)`+learnUnreadFrom+` AND a.prompts>COALESCE(r.prompts,0)`, learnUnreadArgs(horizon, cutoff, host)...).Scan(&n)
 	return n, err
 }
 
@@ -227,14 +190,10 @@ const learnParentFrom = ` FROM transcript_cursors t JOIN activity p ON p.host=t.
 // learnReadsOf are the sessions within horizon and cutoff and the ones run gave (whatever they are), those with the
 // oldest unread words first.
 func (s *Store) learnReadsOf(q querier, run learnRun, horizon int64) ([]learnRead, error) {
-	skip, args, err := s.learnSkipped(q)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := q.Query(`SELECT a.host, a.session, a.started_at, a.last_at, a.prompts, COALESCE(r.read_at,0), COALESCE(r.prompts,0),
 		COALESCE(r.run_id,''), COALESCE(r.page,0), COALESCE(r.given_at,0), COALESCE(r.given_prompts,0),
 		COALESCE((SELECT p.session`+learnParentFrom+`),''), COALESCE((SELECT p.last_at`+learnParentFrom+`),0),
-		COALESCE((SELECT pr.read_at`+learnParentFrom+`),0)`+learnUnreadFrom+skip, append(learnUnreadArgs(horizon, run.cutoffAt, run.host), args...)...)
+		COALESCE((SELECT pr.read_at`+learnParentFrom+`),0)`+learnUnreadFrom, learnUnreadArgs(horizon, run.cutoffAt, run.host)...)
 	if err != nil {
 		return nil, err
 	}

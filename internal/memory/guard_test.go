@@ -420,13 +420,13 @@ func TestGuarded_앱이_닿는_쓰기는_inTx로만_쓴다(t *testing.T) {
 		// 나누기와 일지 치우기가 커밋한 뒤에 부르고 앱은 닿지 않는다. 앱의 저장과 치우기는 closeFlagsTx를 제 트랜잭션에서 부른다
 		[]string{"closeFlagsOf"},
 		// 읽기만 하는 트랜잭션이다
-		[]string{"findRanked", "genitiveKnown", "learnPairs", "Changes", "ForgetSet", "LearnDue", "LearnStatus"},
+		[]string{"findRanked", "genitiveKnown", "learnPairs", "eachMergeable", "Changes", "ForgetSet", "LearnDue", "LearnStatus"},
 		// 기억이 아니라 사건과 통계를 적는다
 		[]string{"RecordEvent"},
 		// 아래는 앱의 도구가 부르지 않는다
 		[]string{"AddSource", "ResolveFlag", "Acknowledge"},            // 감사 명령과 시험
 		[]string{"AdvanceTranscript", "EndActivity", "RecordActivity"}, // 활동 기록
-		[]string{"LearnAcquire", "LearnDone", "LearnReport", "journalToActivity", "learnItemKey", "learnOnce", "learnShare", "learnTakePlace", "splitTx", "withLiveRun",
+		[]string{"learnAcquire", "LearnDone", "LearnReport", "journalToActivity", "learnItemKey", "learnOnce", "learnShare", "learnTakePlace", "splitTx", "withLiveRun",
 			"LearnAlertTold", "LearnMarkShown", "LearnShownThrough"}, // 배우기와 정리
 		[]string{"AutoApply", "RecordSkip", "apply", "finish", "insertProposal", "recordLedger"}, // 제안과 회고
 		[]string{"ApplyChanges", "MoveOut"},                                                                               // 기기의 사본과 공간 옮기기

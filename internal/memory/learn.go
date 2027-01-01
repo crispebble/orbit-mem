@@ -204,7 +204,15 @@ type LearnTicket struct {
 // transaction, and gives the ticket. Of several callers (other processes too) one wins; the others get
 // ErrLearnBusy. ErrLearnNotDue when it is not due for another reason. The ticket expires LearnMaterialTTL
 // later unless its material is taken.
-func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
+func (s *Store) LearnAcquire(host string) (LearnTicket, error) { return s.learnAcquire(host, false) }
+
+// LearnAcquireEarly is LearnAcquire without asking whether the cleanup is due: for a mark of split texts that brings it
+// forward (LearnEarly). Only a live ticket stands in its way (ErrLearnBusy).
+func (s *Store) LearnAcquireEarly(host string) (LearnTicket, error) {
+	return s.learnAcquire(host, true)
+}
+
+func (s *Store) learnAcquire(host string, early bool) (LearnTicket, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return LearnTicket{}, err
@@ -226,7 +234,7 @@ func (s *Store) LearnAcquire(host string) (LearnTicket, error) {
 	switch {
 	case d.Live:
 		return LearnTicket{}, ErrLearnBusy
-	case !d.Due:
+	case !d.Due && !early:
 		return LearnTicket{}, ErrLearnNotDue
 	}
 	tk.CreatedAt, tk.Since, tk.Cutoff, tk.ExpiresAt = now, d.Since, d.Until, now+LearnMaterialTTL.Milliseconds()

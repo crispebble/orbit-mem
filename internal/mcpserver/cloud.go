@@ -32,9 +32,14 @@ type Cloud struct {
 	Name   string // 사람과 AI에게 보일 서버의 이름
 	// Takes says whether new memories of a scope go to the space. nil: none do.
 	Takes func(scope string) bool
-	// LearnSkips says of a session's folder scope whether what is saved there goes to the space, so that the learning
-	// cleanup, whose material holds no memory of the space, leaves the session out. nil: none.
-	LearnSkips func(scope string) bool
+	// Early gives the ids of the marks of split texts that writes of this device left and no learning cleanup has dealt
+	// with, so that one is brought forward (memory.LearnOptions.Early), and Settled drops those one did
+	// (memory.LearnOptions.Settled). nil: none.
+	Early   func() []string
+	Settled func(ids []string)
+	// Fresh says whether a learning cleanup may start now: the replica is recent enough for what the account keeps on
+	// the server. nil: it may.
+	Fresh func() bool
 	// Send runs a write tool in the space and brings the replica up to it. The answer of a write that the server has not
 	// got yet has the field "unsent" (MemoryOut.Unsent, RevertOut.Unsent). nil: the space is only read.
 	Send func(Sending) (json.RawMessage, error)

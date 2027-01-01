@@ -29,7 +29,7 @@ func cloudDir() cloud.Dir { return cloud.In(paths().Home) }
 
 // cloudSpace is the account's space for the recall and the tools (host.Setup.Cloud, mcpserver.Options.Cloud), false on a device that is not connected.
 func cloudSpace() (host.Cloud, bool) {
-	return cloudDir().Space(productsOf)
+	return cloudDir().Space()
 }
 
 // cloudSending is cloudSpace with wrote called after every write that was put in the list of what goes to the server,

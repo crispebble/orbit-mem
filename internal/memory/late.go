@@ -478,6 +478,24 @@ func unmetOf(notes map[string]any) (out []LateNote, err error) {
 	return out, err
 }
 
+// SplitsLeft are the ids of the marks of split texts the late write op left, by its ledger lines here (NoteSplits).
+func (s *Store) SplitsLeft(op string) ([]string, error) {
+	lines, err := opLinesTx(s.db, op)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range lines {
+		left, _ := e.Notes[NoteSplits].([]any)
+		for _, one := range left {
+			if id, ok := one.(string); ok && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
+}
+
 // opLinesTx are the ledger lines of the late write op, in the order they were written.
 func opLinesTx(q querier, op string) ([]LedgerEntry, error) {
 	lines, err := ledgerLinesTx(q, `id=? OR notes LIKE ?`, op, `%"`+NoteOp+`":"`+op+`"%`)
