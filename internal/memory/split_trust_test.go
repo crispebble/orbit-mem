@@ -210,3 +210,44 @@ func TestResolve_그대로_둔_줄은_바뀐_것으로_알리지_않고_합친_�
 		}
 	}
 }
+
+// 표시 하나를 읽지 못해도 나머지는 세션 시작과 찾기·읽기에 나오고, 수는 줄지 않는다. 읽지 못했다는 것은 오류로 말한다.
+func TestSplits_읽지_못한_표시_하나가_나머지를_가리지_않는다(t *testing.T) {
+	for name, breaks := range map[string]string{
+		"기억의 이력":   `UPDATE memory_versions SET at='x' WHERE memory_id=(SELECT memory_id FROM audit_flags WHERE id=?)`,
+		"표시의 note": `UPDATE audit_flags SET note='{' WHERE id=?`,
+		"표시의 때":    `UPDATE audit_flags SET at='x' WHERE id=?`,
+		"원장의 줄":    `UPDATE ledger SET at='x' WHERE targets LIKE (SELECT '%'||memory_id||'%' FROM audit_flags WHERE id=?)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testtier.Heavy(t, "SQLite")
+			s, _ := newTestStore(t)
+			marks := manySplits(t, s, 3)
+			_, err := s.db.Exec(breaks, marks[1])
+			must(t, err)
+			var told, shown []string
+			news, err := s.SplitNews()
+			for _, n := range news {
+				told = append(told, n.ID)
+			}
+			if err == nil || len(told) != 2 || slices.Contains(told, marks[1]) {
+				t.Errorf("세션 시작 %v %v, 만든 것 %v", told, err, marks)
+			}
+			open, err := s.OpenSplits(nil)
+			for _, of := range open {
+				for _, one := range of {
+					shown = append(shown, one.ID)
+				}
+			}
+			if err == nil || len(shown) != 2 || slices.Contains(shown, marks[1]) {
+				t.Errorf("찾기·읽기 %v %v, 만든 것 %v", shown, err, marks)
+			}
+			if n, err := s.SplitCount(); err != nil || n != 3 {
+				t.Errorf("수 %d %v", n, err)
+			}
+			if of, err := s.SplitMemories(); err != nil || len(of) != 3 {
+				t.Errorf("회상의 표시 %v %v", of, err)
+			}
+		})
+	}
+}

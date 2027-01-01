@@ -417,7 +417,7 @@
   "cli.forget.plan": "기억 %d개를 완전히 지웁니다.",
   "cli.forget.item": "- %s · %s",
   "cli.forget.item_missing": "- %s · (없는 기억입니다. id가 하나라도 없으면 아무것도 지우지 않습니다)",
-  "cli.forget.kept": "되돌릴 수 없습니다. 백업 사본, 내보낸 파일, 다른 기억에 복사된 글은 지우지 않습니다. 되돌리려면 지우기 전 사본으로 backup restore합니다.",
+  "cli.forget.kept": "되돌릴 수 없습니다. 백업 사본, 내보낸 파일, 다른 기억에 복사된 글, 이미 연 세션에 들어간 글은 지우지 않습니다. 되돌리려면 지우기 전 사본으로 backup restore합니다.",
   "cli.forget.ask": "완전히 지울까요? [y/N] ",
   "cli.forget.need_yes": "아무것도 지우지 않았습니다. 지우려면 --yes를 붙여 다시 실행하세요.",
   "cli.forget.not_person": "영구 삭제는 사람만 합니다(ORBIT_ACTOR가 user가 아님). 아무것도 지우지 않았습니다. 사람이 자기 터미널에서 실행하세요. AI는 memory_update action=remove로 치웁니다",

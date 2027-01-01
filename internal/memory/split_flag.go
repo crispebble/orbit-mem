@@ -151,7 +151,7 @@ func readableSplitsTx(q querier, where string, args ...any) (out []splitMark, br
 }
 
 // OpenSplits gives the open marks of split texts of each memory of ids, newest first and three at most; nil ids is every
-// memory. A memory without one is absent from the map.
+// memory. A memory without one is absent from the map. With an error the map has those that could be read.
 func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	cond, args := "", []any(nil)
 	if ids != nil {
@@ -161,38 +161,48 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 		}
 		cond, args = ` AND memory_id IN (SELECT value FROM json_each(?))`, []any{string(list)}
 	}
-	marks, err := openSplitsTx(s.db, cond, args...)
+	marks, failed, err := readableSplitsTx(s.db, openSplitSQL+cond, args...)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string][]Split{}
 	for _, m := range marks {
-		if len(out[m.MemoryID]) == maxSplitsShown {
+		have := out[m.MemoryID]
+		if len(have) == maxSplitsShown {
 			continue
 		}
-		one := Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
-		if have := out[m.MemoryID]; len(have) > 0 {
-			one.Now = have[0].Now
-		} else if current, err := getTx(s.db, m.MemoryID); err != nil {
-			return nil, err
-		} else if one.Now, err = otherTextTx(s.db, current.ID, current.Version); err != nil {
-			return nil, err
-		}
-		if one.Lost, err = lostTextTx(s.db, m); err != nil {
-			return nil, err
-		}
-		if m.Base > 0 {
-			one.Base, err = otherTextTx(s.db, m.BaseOf, m.Base)
-		}
+		one, err := splitTx(s.db, m, have)
 		if err != nil {
-			return nil, err
+			failed = cmp.Or(failed, err)
+			continue
 		}
-		if m.Base != baseNone && one.Base == (OtherText{}) { // 처음부터 못 찾았거나, 공통 글을 지닌 기억을 그 뒤에 지웠다
-			one.Base.At = -1
-		}
-		out[m.MemoryID] = append(out[m.MemoryID], one)
+		out[m.MemoryID] = append(have, one)
 	}
-	return out, nil
+	return out, failed
+}
+
+// splitTx is the mark m with its texts. have are those of the same memory read before it.
+func splitTx(q querier, m splitMark, have []Split) (one Split, err error) {
+	one = Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
+	if len(have) > 0 {
+		one.Now = have[0].Now
+	} else if current, err := getTx(q, m.MemoryID); err != nil {
+		return one, err
+	} else if one.Now, err = otherTextTx(q, current.ID, current.Version); err != nil {
+		return one, err
+	}
+	if one.Lost, err = lostTextTx(q, m); err != nil {
+		return one, err
+	}
+	if m.Base > 0 {
+		if one.Base, err = otherTextTx(q, m.BaseOf, m.Base); err != nil {
+			return one, err
+		}
+	}
+	if m.Base != baseNone && one.Base == (OtherText{}) { // 처음부터 못 찾았거나, 공통 글을 지닌 기억을 그 뒤에 지웠다
+		one.Base.At = -1
+	}
+	return one, nil
 }
 
 // SplitMemories are the ids of the memories with an open mark of split texts. It reads no text and no history: a recall only

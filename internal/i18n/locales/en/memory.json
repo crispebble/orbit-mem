@@ -18,6 +18,8 @@
   "memory.err.db_upgrade": "cannot upgrade the memory DB: %w",
   "memory.err.decided": "the proposal is already decided",
   "memory.err.decision_is": "%w: decision is approve or reject",
+  "memory.err.disk_full": "There is no room left on the disk, so this could not be saved. Free some space and try again",
+  "memory.err.disk_full_why": "there is no room left on the disk. Free some space and try again",
   "memory.err.duplicate_pending": "%w (pending %s already merges the same tags)",
   "memory.err.duplicate_proposal": "the same proposal already exists or was rejected",
   "memory.err.file_abs_path": "%w: the file to apply must be an absolute path",

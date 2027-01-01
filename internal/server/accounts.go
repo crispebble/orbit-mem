@@ -993,6 +993,25 @@ func (a *Accounts) Devices(user string) ([]Device, error) {
 	return out, rows.Err()
 }
 
+// ConnectionNames are the names of the connections of id's account, for the connection id: none when it may only read, as it
+// may not list them (cloudapi.PathDevices). The revoked ones are left out.
+func (a *Accounts) ConnectionNames(id Identity) (memory.ConnectionNames, error) {
+	if !id.Access.allows(AccessWrite) {
+		return memory.ConnectionNames{}, nil
+	}
+	all, err := a.Devices(id.User)
+	if err != nil {
+		return memory.ConnectionNames{}, err
+	}
+	names := map[string]string{}
+	for _, d := range all {
+		if d.RevokedAt == 0 {
+			names[d.ID] = d.Name
+		}
+	}
+	return memory.NewConnectionNames(names), nil
+}
+
 // SetAccess changes what a connection of the account may do, from its next request on. The connect codes a connection
 // made end when it becomes read-only. A connection of another account, or one already revoked, is ErrNoDevice.
 func (a *Accounts) SetAccess(user, device string, access Access) error {

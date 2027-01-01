@@ -178,6 +178,55 @@ func TestShown_정리가_돌지_않는_컴퓨터는_곧_합친다고_하지_않�
 	}
 }
 
+// 사본에서 표시 하나의 기록이 깨져도 다른 갈라짐은 알린다. 깨진 것은 다시 읽힐 때 알리고, 이미 알린 것은 다시 말하지 않는다.
+func TestShown_읽지_못한_표시가_있어도_나머지_갈라짐을_알린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	korean(t)
+	s := newSending(t)
+	o := s.beside("데스크톱")
+	titles := []string{"배포 시간", "점검 시간", "회의 시간"}
+	marks := make([]string, len(titles))
+	for i, title := range titles {
+		was, err := s.write(saving(title, "key-"+title))
+		must(t, err)
+		must(t, o.sync())
+		_, err = o.write(rewriting(was.Memory.ID, "남의 글"))
+		must(t, err)
+		s.now = s.now.Add(2e9)
+		o.now = s.now
+		_, err = s.write(inSession("writer", rewriting(was.Memory.ID, "내 글")))
+		must(t, err)
+		marks[i] = was.Memory.ID
+	}
+	must(t, s.sync())
+	a := deskOf(s)
+	replica := func(q string, id string) {
+		st, err := memory.Open(s.d.DB())
+		must(t, err)
+		defer st.Close()
+		_, err = st.DB().Exec(q, id)
+		must(t, err)
+	}
+	const breaks = `UPDATE audit_flags SET note='x'||note WHERE memory_id=?`
+	const mends = `UPDATE audit_flags SET note=substr(note,2) WHERE memory_id=? AND note LIKE 'x%'`
+	told := func(session string, want ...int) {
+		t.Helper()
+		got := a.start("claude", session)
+		for i, title := range titles {
+			if strings.Contains(got, "「"+title+"」 기억을 두 컴퓨터가 다르게 고쳤습니다") != slices.Contains(want, i) {
+				t.Errorf("%s: %s 갈라짐, 바라는 것 %v:\n%s", session, title, want, got)
+			}
+		}
+	}
+	replica(breaks, marks[1])
+	told("first", 0, 2)
+	replica(breaks, marks[0]) // 알린 뒤에 깨졌다
+	told("second")
+	replica(mends, marks[0])
+	replica(mends, marks[1])
+	told("third", 1)
+}
+
 func TestShown_닫힌_표시는_알린_목록에서_빠진다(t *testing.T) {
 	korean(t)
 	a, _, id := split(t)

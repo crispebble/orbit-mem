@@ -43,6 +43,7 @@ func (s *Server) learn(w http.ResponseWriter, r *http.Request, id Identity) {
 		st.Now, st.Late = func() time.Time { return time.UnixMilli(at) }, late
 		st.RemovalRoom = s.spaces.removalRoom
 		if out, err = applyLearn(st, in, conn, id.Device, now().UnixMilli()); err != nil {
+			err = s.spaces.low(err)
 			late.Err, herr = err, &host.Error{Code: host.CodeTool, Message: err.Error(), Name: cloudapi.LearnName}
 		}
 		return nil

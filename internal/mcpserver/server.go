@@ -23,6 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/sessionlink"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -85,6 +86,9 @@ type Options struct {
 	Host string
 	// Connection is what the changes of this connection come over (memory.Who.Connection), set by the assembly point only.
 	Connection string
+	// ConnectionNames gives the names of the connections that wrote the memories of the store, by id (host.Options). Those of
+	// the space are in its replica (memory.Store.ConnectionNames).
+	ConnectionNames func() map[string]string
 	// Transcript reads a session's conversation record for the cleanup material's digest and the check of a
 	// correction's quote (learn_tools.go). nil: the material leaves every digest out and no quote is accepted.
 	Transcript Transcript
@@ -287,10 +291,11 @@ type handlers struct {
 	o Options
 }
 
-// track records each call of a tool as a "tool.<name>" event.
+// track records each call of a tool as a "tool.<name>" event, and words its error when the disk was full.
 func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], data func(In, Out) map[string]any) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := f(ctx, req, in)
+		h.tellRoom(res)
 		ok := err == nil && (res == nil || !res.IsError)
 		d := map[string]any{}
 		if ok {
@@ -383,6 +388,19 @@ type FindOut struct {
 func (h handlers) changed() {
 	if h.o.Changed != nil {
 		h.o.Changed()
+	}
+}
+
+// tellRoom gives the error of res in words that name the full disk, when that is what it came of.
+func (h handlers) tellRoom(res *mcp.CallToolResult) {
+	if res == nil || res.GetError() == nil {
+		return
+	}
+	// 클라우드의 사본과 보낼 목록도 이 DB와 같은 폴더 아래에 있다
+	if dir := filepath.Dir(h.s.Path()); sqlitedb.NoRoom(res.GetError(), dir) {
+		err := sqlitedb.Told(res.GetError(), dir)
+		res.Content = nil // SetError는 있는 글을 바꾸지 않는다
+		res.SetError(err)
 	}
 }
 
@@ -601,11 +619,13 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		}
 		var split *SplitView
 		if marks := from.split[m.ID]; len(marks) > 0 {
-			device := ""
+			device, names := "", map[string]string(nil)
 			if from != mine {
-				device = sp.Device
+				device, names = sp.Device, sp.s.ConnectionNames().Names
+			} else if h.o.ConnectionNames != nil {
+				names = h.o.ConnectionNames()
 			}
-			split = splitView(m, marks, device)
+			split = splitView(m, marks, device, names)
 		}
 		out.Items = append(out.Items, memoryViewSplit(m, noticeOf(m, vis.Why, successor), conflict, review, split, from.peers, in.Full))
 		if from != mine {

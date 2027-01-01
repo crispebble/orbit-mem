@@ -102,9 +102,12 @@ func cmdHost(a *app, args []string) error {
 // input (hooks.ReadInput, the same function). hooks.ErrInputWait is a request that never ended.
 func readRequest(rd io.Reader) ([]byte, error) { return hooks.ReadInput(rd, 1<<20, hookInputWait) }
 
-// hostMessage is the words of an operation error. A tool's own error is told as it is; the rest
-// are the catalog's.
+// hostMessage is the words of an operation error. A tool's own error and one of a full disk are told as they
+// are; the rest are the catalog's.
 func hostMessage(e *host.Error) string {
+	if e.NoRoom {
+		return e.Message
+	}
 	switch e.Code {
 	case host.CodeTool:
 		return e.Message

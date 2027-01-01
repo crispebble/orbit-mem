@@ -14,6 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/host"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // ErrNoTool refuses a tool call this server does not run: a name it does not know, or another contract.
@@ -113,10 +114,18 @@ func (s *spaces) write(id Identity, f func(st *memory.Store) error) error {
 	if err != nil {
 		return err
 	}
-	return s.with(id.Space, func(st *memory.Store) error {
+	return s.low(s.with(id.Space, func(st *memory.Store) error {
 		st.Room = room
 		return f(st)
-	})
+	}))
+}
+
+// low is the error of a write, ErrDiskLow when it came of a full disk.
+func (s *spaces) low(err error) error {
+	if sqlitedb.NoRoom(err, s.dir) {
+		return ErrDiskLow
+	}
+	return err
 }
 
 // room is the memory.Store.Room of the account of id: ErrFull past its limit, or the error of spare. ErrUnauthorized when the
@@ -186,7 +195,7 @@ func onlyRemoves(req host.Request) bool {
 // call runs the tool req names on id's space: the tool's answer, or the contract's error. The error at the end is this
 // server's: ErrNoTool (also for a late write, Options.Late, of a tool that only reads), ErrLongName, ErrReadOnly when the tool
 // needs an access the connection does not have, ErrUnauthorized when the connection of a writing tool was ended meanwhile, or
-// a space that does not open. Nothing was run then.
+// a space that does not open. Nothing was run then. A write that failed for a full disk gets ErrDiskLow or its words.
 func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host.Error, error) {
 	needs, known := toolNeeds[req.Name]
 	// 옛 계약은 같은 이름의 도구가 받는 인자가 다르다. 읽는 도구는 op를 남기지 않아 쓰기로 받으면 끝났다고 답할 수 없다
@@ -202,6 +211,9 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 	}
 	st, err := s.openReady(id.Space) // host.Service는 읽는 도구로는 DB를 만들거나 올리지 않는다
 	if err != nil {
+		if needs == AccessWrite {
+			err = s.low(err)
+		}
 		return nil, nil, err
 	}
 	st.Close()
@@ -221,6 +233,12 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 		o.RemovalRoom = s.removalRoom
 	}
 	out, herr := svc.Do(host.OpCall, req, o)
+	if herr != nil && herr.NoRoom { // 그 글은 이 컴퓨터의 디스크를 말한다. 부른 쪽의 디스크가 아니다
+		if needs != AccessWrite { // 「찾기와 읽기는 됩니다」라고 할 수 없다
+			return out, &host.Error{Code: host.CodeInternal, Name: req.Name}, nil
+		}
+		herr = &host.Error{Code: host.CodeTool, Message: ErrDiskLow.Error(), Name: req.Name, NoRoom: true}
+	}
 	return out, herr, nil
 }
 

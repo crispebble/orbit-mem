@@ -207,6 +207,9 @@ func addRemote[In any](s *Server, srv *mcp.Server, id Identity, name, about stri
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: about, Annotations: hints}, func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		if err := prepare(&in); err != nil {
+			if !hints.ReadOnlyHint {
+				err = s.spaces.low(err)
+			}
 			return nil, nil, s.told(err)
 		}
 		out, err := s.runRemote(id, name, in)

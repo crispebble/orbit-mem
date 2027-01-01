@@ -317,7 +317,8 @@ const metaSplitTold = "split.told"
 
 // splitsTold is what the lines of split memories keep once the bundle is settled.
 type splitsTold struct {
-	open  map[string]bool // 읽었을 때 열린 표시. nil이면 읽지 못했다
+	open  map[string]bool // 읽었을 때 열린 표시. nil이면 하나도 읽지 못했다
+	part  bool            // 읽지 못한 표시가 있다: 알린 것이 닫혔는지 알 수 없다
 	lines []string
 	ids   [][]string // lines[i]가 말한 표시
 	says  [][]string // lines[i]가 이름 붙인 "<change id>|<memory id>"
@@ -339,10 +340,10 @@ func merges(cfg config.Config, host string) bool { return cfg.AutoLearn && host 
 // setting is, as the recall text is.
 func splitLines(s *memory.Store, merging bool) splitsTold {
 	news, err := s.SplitNews()
-	if err != nil {
+	if err != nil && len(news) == 0 {
 		return splitsTold{}
 	}
-	told := splitsTold{open: map[string]bool{}}
+	told := splitsTold{open: map[string]bool{}, part: err != nil} // 읽지 못한 표시는 건너뛰고 나머지를 알린다
 	seen := toldSplits(s)
 	var order []string
 	byMemory := map[string][]memory.SplitNews{}
@@ -414,7 +415,7 @@ func (t splitsTold) keep(s *memory.Store, text string) {
 	had := toldSplits(s)
 	now := map[string]bool{}
 	for id := range had {
-		if t.open[id] {
+		if t.open[id] || t.part {
 			now[id] = true
 		}
 	}
