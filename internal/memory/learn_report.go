@@ -104,7 +104,8 @@ const (
 //	topic:      MemoryID, Topic (required)
 //	link:       MemoryID, OtherID (required); Note
 //	resolve:    MemoryID, Split (its open mark, OpenSplits) (required), and either Title, Body or both (the current text with what
-//	            the losing one adds, MergeKeeps; one not given stays) or Keep (the current text as it is); Note
+//	            the losing one adds, MergeKeeps; one not given stays) or Keep (the current text as it is); Note. Only Keep when the
+//	            losing text is not to be believed, or cannot be told to be (OtherText.Trust), and the current one is
 //	correction: Host, Session, Quote (required, and said by the user in that session); TargetKind (memory|skill|role) and Target; Note
 //
 // Every item that writes goes through the entry check and the write policy of the cleanup report channel as any write
@@ -1094,7 +1095,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		if err != nil {
 			return out, err
 		}
-		lost, err := otherTextTx(tx, mark.holder(), mark.Lost)
+		lost, err := lostTextTx(tx, mark)
 		if err != nil {
 			return out, err
 		}
@@ -1118,6 +1119,11 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 				return out, err
 			}
 			break
+		}
+		// 합친 글은 밀린 글의 새 값을 지닌다: 믿을 수 없는 글의 값이 그 길로 믿는 기억에 들어가면 안 된다. 누가 썼는지 모르는 글도 그렇다.
+		if !Untrusted(before.Trust) && (lost.Trust == "" || Untrusted(lost.Trust)) {
+			out.detail = i18n.T("learn.reject.untrusted_split")
+			return reject(LearnRejectUntrusted)
 		}
 		base := OtherText{}
 		if mark.Base > 0 {
