@@ -396,7 +396,7 @@ func ended(outcome string) bool {
 // 여기가 「끝났다」, 「나중에 다시 보낸다」, 「거절이다」를 가르는 한 곳이다. 모르는 것은 나중에 다시 보내게 한다: 다시 온 것은 op가 막지만,
 // 거절로 잘못 알린 쓰기는 사라진다.
 func (s *Server) written(id Identity, name string, l *memory.Late, res any, herr *host.Error, err error) (out cloudapi.WriteOut) {
-	if err != nil { // 도구가 돌기 전이다
+	if err = s.spaces.low(err); err != nil { // 도구가 돌기 전이다
 		if !roomless(err) {
 			s.log.Printf("error %v", err)
 			out.Retry, out.Error = true, &host.Error{Code: host.CodeInternal, Name: name}
@@ -430,7 +430,7 @@ func (s *Server) written(id Identity, name string, l *memory.Late, res any, herr
 		s.log.Printf("write %s: no outcome %s", name, id.Device)
 		herr = &host.Error{Code: host.CodeInternal, Name: name}
 		out.Retry = true
-	case herr.Code == host.CodeTool && roomless(l.Err):
+	case herr.Code == host.CodeTool && (roomless(l.Err) || herr.NoRoom):
 		out.Retry, out.Why = true, herr.Message
 	case herr.Code == host.CodeTool && l.Err != nil && memory.Fault(l.Err) == nil, herr.Code == host.CodeUsage:
 		out.Why = herr.Message

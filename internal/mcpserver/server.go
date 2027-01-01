@@ -23,6 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/sessionlink"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -287,10 +288,11 @@ type handlers struct {
 	o Options
 }
 
-// track records each call of a tool as a "tool.<name>" event.
+// track records each call of a tool as a "tool.<name>" event, and words its error when the disk was full.
 func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], data func(In, Out) map[string]any) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := f(ctx, req, in)
+		h.tellRoom(res)
 		ok := err == nil && (res == nil || !res.IsError)
 		d := map[string]any{}
 		if ok {
@@ -383,6 +385,19 @@ type FindOut struct {
 func (h handlers) changed() {
 	if h.o.Changed != nil {
 		h.o.Changed()
+	}
+}
+
+// tellRoom gives the error of res in words that name the full disk, when that is what it came of.
+func (h handlers) tellRoom(res *mcp.CallToolResult) {
+	if res == nil || res.GetError() == nil {
+		return
+	}
+	// 클라우드의 사본과 보낼 목록도 이 DB와 같은 폴더 아래에 있다
+	if dir := filepath.Dir(h.s.Path()); sqlitedb.NoRoom(res.GetError(), dir) {
+		err := sqlitedb.Told(res.GetError(), dir)
+		res.Content = nil // SetError는 있는 글을 바꾸지 않는다
+		res.SetError(err)
 	}
 }
 

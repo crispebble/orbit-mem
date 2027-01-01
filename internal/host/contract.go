@@ -244,6 +244,8 @@ type Error struct {
 	MayHaveApplied bool `json:"mayHaveApplied,omitempty"`
 	// Detail is what a usage or contract error is about, in parts (not in the contract JSON).
 	Detail *Detail `json:"-"`
+	// NoRoom says that the disk was full (sqlitedb.ErrNoRoom): Message says so in words (not in the contract JSON).
+	NoRoom bool `json:"-"`
 }
 
 // Detail is the reason of a usage or contract error and its arguments, for the CLI to word.

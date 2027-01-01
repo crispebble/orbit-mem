@@ -14,6 +14,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/activity"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -88,10 +89,14 @@ func (t Tools) Lower(trust string) (Tools, error) {
 	return t, nil
 }
 
-// asError turns a tool error result into an error.
-func asError(res *mcp.CallToolResult) error {
+// asError turns a tool error result into an error, one of a full disk into one that is sqlitedb.ErrNoRoom.
+func (t Tools) asError(res *mcp.CallToolResult) error {
 	if res == nil || !res.IsError {
 		return nil
+	}
+	t.h.tellRoom(res)
+	if err := res.GetError(); errors.Is(err, sqlitedb.ErrNoRoom) {
+		return err
 	}
 	var b strings.Builder
 	for _, c := range res.Content {
@@ -104,12 +109,13 @@ func asError(res *mcp.CallToolResult) error {
 
 // writeError is asError of a write tool's result. The late write of the store keeps the error itself (memory.Late.Err).
 func (t Tools) writeError(res *mcp.CallToolResult) error {
+	err := t.asError(res)
 	if l := t.h.s.Late; l != nil {
 		if l.Err = nil; res != nil {
 			l.Err = res.GetError()
 		}
 	}
-	return asError(res)
+	return err
 }
 
 // Named are the memories the input args of write tool name (memory_save, memory_update, memory_revert) names: those it
@@ -151,12 +157,12 @@ func (t Tools) Named(name string, args json.RawMessage) ([]string, error) {
 
 func (t Tools) Find(in FindIn) (FindOut, error) {
 	res, out, _ := t.h.find(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.asError(res)
 }
 
 func (t Tools) Get(in GetIn) (GetOut, error) {
 	res, out, _ := t.h.get(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.asError(res)
 }
 
 func (t Tools) Update(in UpdateIn) (MemoryOut, error) {
@@ -172,7 +178,7 @@ func (t Tools) Revert(in RevertIn) (RevertOut, error) {
 
 func (t Tools) Activity(in ActivityIn) (activity.Result, error) {
 	res, out, _ := t.h.activity(context.Background(), nil, in)
-	return out, asError(res)
+	return out, t.asError(res)
 }
 
 // HostTools are the memory tools a host without an MCP client calls through
