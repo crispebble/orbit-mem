@@ -421,6 +421,29 @@ func (x *learnSpace) saveThere(session, title, body string, supersedes ...string
 	return m.ID
 }
 
+// 도구의 대체도 대체하는 저장과 같은 종류의 줄이다. 그 세션이 저장한 것은 대체된 옛 기억도, 남이 저장해 둔 새 기억도 아니다.
+func TestLearnSaved_도구로_대체한_옛_기억은_없다(t *testing.T) {
+	x := newLearnSpace(t)
+	session := recentSessions(t, x.s, "talk", LearnMinSessions)[0]
+	var old []string
+	for _, title := range []string{"하나", "둘", "셋"} {
+		old = append(old, x.saveThere("other-1", "낡은 절차 "+title, "낡은 본문"))
+	}
+	neu := x.saveThere("other-2", "남이 저장한 절차", "새 본문")
+	x.c.t = x.c.t.Add(time.Minute)
+	by := Who{Session: session, Host: learnHost, Actor: ActorAI}
+	_, err := x.far.SupersedeAs(old[0], neu, "새 절차로 바꿈", by)
+	must(t, err)
+	quoted := by
+	quoted.UserQuote = "새 절차로 하자" // 사용자의 말은 옛 기억의 출처로 붙는다
+	_, err = x.far.SupersedeAs(old[1], neu, "", quoted)
+	must(t, err)
+	made := x.saveThere(session, "저장하며 대체한 절차", "본문", old[2])
+	if got := x.savedOf(session); !slices.Equal(got, []string{made}) {
+		t.Errorf("저장한 기억 %v, 바랐던 것 %s, 대체된 것 %v, 남의 것 %s", got, made, old, neu)
+	}
+}
+
 // lateThere는 made에 쓴 늦은 저장이다. made는 서버의 시계다.
 func (x *learnSpace) lateThere(session, title string, made time.Time) (id string) {
 	x.t.Helper()

@@ -2245,7 +2245,7 @@ type VersionRestore struct {
 }
 
 // versionSnapshotTx is version of memory id as it was written; ok is false when there is no such version.
-func versionSnapshotTx(tx *sql.Tx, id string, version int) (m Memory, ok bool, err error) {
+func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, err error) {
 	var raw string
 	err = tx.QueryRow(`SELECT snapshot FROM memory_versions WHERE memory_id=? AND version=?`, id, version).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
