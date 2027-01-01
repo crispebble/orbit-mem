@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
+	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
 // offline is a connected home with one write that could not be sent: the server is gone.
@@ -1168,6 +1170,68 @@ func TestForget_서버에서_지우고_목록의_글을_못_빼면_다음에_할
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), "plugh") {
 			t.Errorf("%s에 남았다", p)
 		}
+	}
+}
+
+// readingList has another process read the list, so that its file cannot be rewritten, until done.
+func readingList(t *testing.T) (done func()) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	other, err := sql.Open("sqlite", cloudDir().WaitingDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := other.Query(`SELECT seq FROM writes`)
+	if err != nil || !rows.Next() {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := errors.Join(rows.Close(), other.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestForget_서버에_없던_기억의_글을_못_없애면_서버에서_지웠다고_하지_않는다(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		t.Run(map[bool]string{false: "혼자", true: "서버의 것과 함께"}[both], func(t *testing.T) {
+			c, _ := connectedHome(t)
+			runOK(t, "", "cloud", "add")
+			there := c.save(t, "서버에 있는 규칙")
+			runOK(t, "", "cloud", "sync")
+			tl, _ := ai(t)
+			_, back := c.cut(t, "503")
+			mustWait(t, tl, cloudWork("남을 사실"))
+			id := mustWait(t, tl, cloudWork("보내지 않은 비밀 plugh")).Memory.ID
+			ids := id
+			if both {
+				back()
+				ids += " " + there.ID
+			}
+
+			done := readingList(t)
+			_, errOut, code := run(t, "", append([]string{"forget", "--yes"}, strings.Fields(ids)...)...)
+			done()
+
+			if code != 1 || strings.Contains(errOut, "on the server") || strings.Contains(errOut, "for good: "+id) ||
+				!strings.Contains(errOut, "Run the same command again: orbit-mem forget "+ids+"\n") {
+				t.Errorf("%d %s", code, errOut)
+			}
+			if strings.Contains(errOut, "Not deleted yet: "+there.ID) != both {
+				t.Errorf("아직 지우지 않은 것을 바로 말하지 않았다: %s", errOut)
+			}
+			if !both {
+				c.http.Close() // 다시 할 때도 서버가 필요 없다
+			}
+			if out := runOK(t, "", append([]string{"forget", "--yes"}, strings.Fields(ids)...)...); !strings.Contains(out, id) {
+				t.Errorf("%s", out)
+			}
+			for _, p := range []string{cloudDir().WaitingDB(), cloudDir().WaitingDB() + "-wal"} {
+				if b, _ := os.ReadFile(p); strings.Contains(string(b), "plugh") {
+					t.Errorf("%s에 남았다", p)
+				}
+			}
+		})
 	}
 }
 

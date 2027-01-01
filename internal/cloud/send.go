@@ -196,6 +196,7 @@ type sender struct {
 	now   func() time.Time
 	pause func(stop)
 	until time.Time     // 도구의 한 번의 부름이 끝나야 하는 때. 없으면 write가 정한다
+	asOf  *int64        // WaitingList.erasures from before the texts of the line to add were read (Queued.asOf)
 	hold  []string      // 이 기억들을 다루는 줄은 보내지 않는다(Forget)
 	rest  time.Duration // 이 시간 안에 서버가 실패한 줄은 보내지 않는다. 도구는 따로 정한다(drain)
 }

@@ -128,6 +128,8 @@
   "cli.forget.item_cloud": "  %s  %s  (클라우드: 모든 기기에서 지워집니다)",
   "cli.memory.in_cloud": "클라우드의 기억",
   "cli.revert.cloud_note": "클라우드의 변경을 되돌릴 때는 --note를 쓸 수 없습니다",
+  "cloud.err.erase_busy": "다른 orbit-mem이 아직 보내지 않은 저장을 다루는 중이거나 그 일을 하다 멈춰 있어, 이 컴퓨터에서 글을 지우지 못했습니다. 잠시 뒤에 같은 명령을 다시 실행해 주세요",
+  "cloud.err.replica_left": "서버에서는 지웠지만 그 사실을 아직 받지 못해 이 컴퓨터의 사본에 글이 남아 있습니다. 서버에 이어진 뒤 같은 명령을 다시 실행해 주세요",
   "cloud.err.leaving": "연결을 끊거나 바꾸는 중이거나 이미 바꿔서 적지 않았습니다. 잠시 뒤에 다시 해 주세요",
   "cloud.err.unsent_left": "서버에 없는 것(%s)이 있어 아무것도 바꾸지 않았습니다. 무엇인지는 orbit-mem cloud waiting으로 봅니다. 이 기기에 남기고 끊으려면 orbit-mem disconnect --keep, 버리고 끊으려면 orbit-mem disconnect --drop --unsent",
   "cloud.err.address": "서버 주소가 올바르지 않습니다. 예: https://mem.example.com",
