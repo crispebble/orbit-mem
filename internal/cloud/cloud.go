@@ -520,6 +520,13 @@ func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
 		if page.Connections != nil {
 			_ = s.SetConnectionNames(*page.Connections) // 적지 못해도 기억은 받았다: Tag가 그대로라 다음 받기에서 다시 온다
 		}
+		said := "" // 주지 않았으면 앞에 적어 둔 것도 믿지 않는다(products.go)
+		if page.Products != nil {
+			said = *page.Products
+		}
+		if s.StateMeta(metaProductsTag) != said {
+			_ = s.SetStateMeta(metaProductsTag, said) // 적지 못해도 기억은 받았다: 짝을 한 번 더 보내거나 다음에 보낸다
+		}
 		did.Changes += len(page.Items)
 		if !page.More {
 			if tidy {

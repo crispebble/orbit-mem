@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -25,6 +28,24 @@ func productsOf() place.Map {
 		return nil
 	}
 	return cfg.Products
+}
+
+// productsWait is the longest a sync waits for the request that sends the product pairs. The waits for the cloud folder's lock
+// and for the replica's writes are not counted in it.
+var productsWait = 5 * time.Second
+
+// sendProducts tells the server of d the product pairs of this computer, after a sync that received everything. Nothing is
+// said of how it went and nothing else depends on it: pairs that did not get there are sent after the next sync.
+//
+// productsOf를 쓰지 않는다: 설정을 못 읽어도 nil인데, 서버는 빈 짝을 「모두 지운다」로 안다.
+func sendProducts(ctx context.Context, d cloud.Dir) {
+	cfg, err := loadConfig()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, productsWait)
+	defer cancel()
+	_ = d.SendProducts(ctx, cfg.Products)
 }
 
 // saveNearMinOf is the floor of memory_save's close memories in the configuration (config saveNearMin).

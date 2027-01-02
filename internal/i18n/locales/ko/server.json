@@ -82,6 +82,7 @@
   "server.err.not_waiting": "승인을 기다리는 계정이 아닙니다",
   "server.err.old_accounts": "계정 DB가 옛 버전입니다. 서버를 먼저 새 버전으로 다시 켜세요",
   "server.err.old_computer": "이 컴퓨터의 orbit-mem을 0.30.0 이상으로 올리세요",
+  "server.err.other_account": "이 화면을 연 뒤에 다른 계정으로 로그인했습니다. 아무것도 바꾸지 않았습니다",
   "server.err.public_url": "--public-url은 https://mem.example.com이나 http://192.168.0.10:8377처럼 길 없이 주세요. 화면 없이 쓰려면 none을 주세요",
   "server.err.read_only": "이 연결은 읽기 전용입니다. 아무것도 바꾸지 않았습니다",
   "server.err.self": "지금 로그인한 계정은 멈출 수 없습니다",

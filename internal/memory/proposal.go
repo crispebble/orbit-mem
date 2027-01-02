@@ -472,6 +472,9 @@ func (s *Store) finish(p *Proposal, status, note string) error {
 	return err
 }
 
+// proposalApprovedHead는 승인한 제안이 바꾼 기억에 저장소가 적는 까닭의 머리다. RemovalNote가 이것으로 알아본다.
+const proposalApprovedHead = "제안 승인 "
+
 func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	// 적용하는 쓰기는 결정한 쪽의 통로로 읽힌다(쓰기 정책 표, 계획 T3 「T2b에서 넘어온 것」). 원장 줄은 제안 승인이 한 줄로
 	// 남기므로(recordLedger) 안쪽 쓰기는 따로 줄을 남기지 않는다.
@@ -690,7 +693,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 				continue
 			}
 			m.Tags, m.Version, m.UpdatedAt = next, m.Version+1, now
-			if err := writeTx(tx, m, "retag", "제안 승인 "+p.ID, now); err != nil {
+			if err := writeTx(tx, m, "retag", proposalApprovedHead+p.ID, now); err != nil {
 				return err
 			}
 			changed = append(changed, id)

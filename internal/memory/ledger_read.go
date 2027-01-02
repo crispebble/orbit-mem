@@ -50,6 +50,9 @@ type LedgerChange struct {
 	// After is the version of each memory as the line left it, without its sources and links. A memory that was deleted
 	// for good or moved to another store is not in it.
 	After map[string]Memory
+	// Reasons is, for the memories of After, the reason written on the version the line left: why it was removed, for
+	// one. A memory without one, and one deleted for good, is not in it.
+	Reasons map[string]string
 	// Linked are the links the line made or removed; Before.Links and Before.LinksGone say which.
 	Linked []Link
 	// Imported says that the line is a link or a core place that came with the move of memories into this store. A core
@@ -363,6 +366,9 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 		if c.After, err = leftBy(s.db, e); err != nil {
 			return nil, err
 		}
+		if c.Reasons, err = reasonsLeft(s.db, e, c.After); err != nil {
+			return nil, err
+		}
 		for _, id := range uniq(slices.Concat(linksMade(e.Before), e.Before.LinksGone)) {
 			if l, err := s.linkByID(id); err == nil {
 				c.Linked = append(c.Linked, l)
@@ -407,6 +413,46 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 		}
 	}
 	return out, nil
+}
+
+// reasonsLeft는 줄 e가 남긴 버전(after)에 적힌 까닭이다. 완전히 지운 기억의 것은 지운 글을 담을 수 있어 뺀다.
+func reasonsLeft(q querier, e LedgerEntry, after map[string]Memory) (map[string]string, error) {
+	out := map[string]string{}
+	for id, m := range after {
+		if slices.Contains(e.Before.Forgotten, id) {
+			continue
+		}
+		var reason string
+		err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, id, m.Version).Scan(&reason)
+		if errors.Is(err, sql.ErrNoRows) { // 남긴 버전을 읽은 뒤에 완전히 지웠다
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			out[id] = reason
+		}
+	}
+	return out, nil
+}
+
+// RemovalNote is what a screen shows of the reason of a removal: the words a person or an AI wrote. Of one a learning
+// cleanup wrote it is the agent's note alone; one the store wrote by itself is "".
+func RemovalNote(reason string) string {
+	if basis, ok := strings.CutPrefix(reason, learnRemoveHead); ok {
+		if strings.HasPrefix(basis, learnBasisHead) { // 실행 id의 줄
+			_, note, _ := strings.Cut(basis, "\n")
+			return note
+		}
+		return basis
+	}
+	// 머리 뒤에 id까지 보아 같은 말로 시작하는 사람의 글은 남긴다.
+	for _, head := range []string{proposalApprovedHead + "p-", revertReasonHead + "l-", JournalReason + ": "} {
+		if strings.HasPrefix(reason, head) {
+			return ""
+		}
+	}
+	return reason
 }
 
 // importReason은 ImportReason의 머리다. 서버로 옮길 때는 연결이 뒤에 오고, 연결은 OriginRef에, 핵심은 그 앞 버전의 까닭에 남는다.

@@ -1,7 +1,7 @@
 {{define "main"}}<h1>{{.T "web.account.title"}}</h1>
 <p class="lead">{{.T "web.account.lead"}}</p>
-{{template "notices" .}}{{template "exposed" .}}<form class="narrow" method="post" action="/account">
-{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
+{{template "notices" .}}<form class="plate pad" method="post" action="/account">
+{{template "exposed" .}}{{if and .Error (not .Field)}}{{template "form-error" .}}{{end}}
 <label for="current">{{.T "web.field.current_password"}}</label>
 <input id="current" type="password" name="current" autocomplete="current-password" required{{if eq .Field "current"}} aria-invalid="true" aria-describedby="form-error" autofocus{{end}}>
 {{if eq .Field "current"}}{{template "error" .}}{{end}}
@@ -12,6 +12,6 @@
 <label for="confirm">{{.T "web.field.confirm"}}</label>
 <input id="confirm" type="password" name="confirm" autocomplete="new-password" required{{if eq .Field "confirm"}} aria-invalid="true" aria-describedby="form-error"{{end}}>
 {{if eq .Field "confirm"}}{{template "error" .}}{{end}}
-<div class="actions one"><button class="primary">{{.T "web.account.submit"}}</button></div>
+<div class="actions"><button class="primary">{{.T "web.account.submit"}}</button></div>
 </form>
 {{end}}

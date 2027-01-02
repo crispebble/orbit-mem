@@ -986,7 +986,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 		}
 		removed := StateRemoved
 		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, State: &removed, Action: StateRemoved, ExpectState: StateCurrent,
-			Reason: "배우는 정리 치움: " + basis, Who: who})
+			Reason: learnRemoveHead + basis, Who: who})
 		if err != nil {
 			return out, err
 		}
@@ -1494,9 +1494,15 @@ func learnApplyReason(err error) string {
 	return LearnRejectFailed
 }
 
+// learnBasisHead는 learnBasis의 첫 줄(실행 id)의 머리이고, learnRemoveHead는 정리가 치운 기억의 까닭 앞에 붙는 말이다.
+const (
+	learnBasisHead  = "배우는 정리 "
+	learnRemoveHead = "배우는 정리 치움: "
+)
+
 // learnBasis is the proposal body of a cleanup change: the run it came from and the agent's note.
 func learnBasis(runID, note string) string {
-	return strings.TrimSpace("배우는 정리 " + runID + "\n" + ClipRunes(MaskSecrets(note), 300))
+	return strings.TrimSpace(learnBasisHead + runID + "\n" + ClipRunes(MaskSecrets(note), 300))
 }
 
 // learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session, so it is matched

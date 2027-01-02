@@ -115,7 +115,7 @@ func (p *pages) login(name, password string) *http.Cookie {
 	p.t.Helper()
 	w := p.post("/login", nil, url.Values{"user": {name}, "password": {password}})
 	c := sessionCookie(w)
-	if w.Code != 303 || w.Header().Get("Location") != "/connections" || c == nil {
+	if at := w.Header().Get("Location"); w.Code != 303 || at != "/connections" && at != "/memories" || c == nil { // 어느 쪽인지는 TestFirstPage가 본다
 		p.t.Fatalf("로그인: %d %q", w.Code, w.Header().Get("Location"))
 	}
 	return c
@@ -259,7 +259,13 @@ func TestWeb_모든_화면에_머리글이_있다(t *testing.T) {
 		wantPage(t, p.get(at, c), 200, `<html lang="ko">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`)
 	}
 	css := p.get("/style.css", nil)
-	wantHeaders(t, css)
+	// 꾸밈 파일은 브라우저가 갖고 있다가 다시 묻는다(no-cache). 나머지 머리글은 화면과 같다
+	for name, want := range map[string]string{"Content-Security-Policy": strictCSP, "X-Frame-Options": "DENY",
+		"Referrer-Policy": "strict-origin", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"} {
+		if got := css.Header().Get(name); got != want {
+			t.Errorf("style.css %s: %q, 바라는 것 %q", name, got, want)
+		}
+	}
 	if css.Code != 200 || !strings.HasPrefix(css.Header().Get("Content-Type"), "text/css") || !strings.Contains(css.Body.String(), "prefers-color-scheme: dark") {
 		t.Errorf("style.css %d %q", css.Code, css.Header().Get("Content-Type"))
 	}
@@ -440,7 +446,7 @@ func TestWeb_로그인_없이_목록을_열면_로그인한_뒤_목록으로_간
 	if w := p.get("/connections", nil); w.Code != 303 || w.Header().Get("Location") != "/login" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Location"))
 	}
-	// 돌아갈 곳은 요청에서 받지 않는다
+	// 모르는 곳으로는 보내지 않는다. 받는 주소는 web_return_test.go가 본다
 	w := p.post("/login?next=https://evil.example.com/&return_to=//evil.example.com", nil,
 		url.Values{"user": {"하영"}, "password": {goodPassword}, "next": {"https://evil.example.com/"}})
 	if w.Code != 303 || w.Header().Get("Location") != "/connections" {

@@ -77,6 +77,7 @@ func Standings(heads []LedgerHead) map[string]ChangeStanding // 첫 변경 id마
 type LedgerChange struct {
 	LedgerEntry
 	After    map[string]Memory // 그 줄이 남긴 버전. 완전히 지운 기억은 없다
+	Reasons  map[string]string // 그 버전에 적힌 까닭(치운 까닭이 여기 있다). 완전히 지운 기억은 없다
 	Linked   []Link            // 뗀 것도 든다
 	Imported bool              // 서버로 옮길 때 생긴 연결과 핵심
 	Stuck    error             // 되돌릴 수 없는 까닭. 되돌릴 수 있으면 nil
@@ -150,6 +151,9 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 - 되돌린 줄은 묶음을 만들지 않는다. 묶음의 때는 첫 변경 가운데 가장 새것이다.
 - 합침은 통로가 `learn_report`이고, 대신한 기억이 그 줄에서 새로 생긴 것이 아니거나 둘 이상을 대신했을 때다.
 - 한 변경이 같은 일을 여러 기억에 했으면 한 줄로 모은다. `Imported`인 것도 한 줄로 모은다.
+- 변경 하나가 줄을 여럿 내면(저장하면서 이은 것) 되돌리기 단추는 첫 줄에만 있다. 나머지 줄의 `Block`은 `same`이고 그 변경의 줄 수는 `Row.Parts`다.
+- 적용 대상의 `ID`와 `Under`는 `Identify(space, places)`가 채운다. `Lookup`인 줄의 제목은 읽어서 `LookedUp`으로 채운다.
+- 화면과 단추가 함께 쓰는 차례: `Standings`(모든 줄) → `Groups`(`through`까지) → `Page` → `LedgerChanges` → `Held` → `Rows` → `Fold` → `Bulk` → `SeenHash`. `through`는 첫 쪽을 만든 때의 원장 마지막 줄이다.
 - 낱말 차이는 앞뒤의 같은 부분을 먼저 자르고, 남은 두 쪽의 낱말 수를 곱해 100만을 넘으면 통째로 바뀐 것으로 본다.
 - `Place.ID`는 공간 id와 적용 대상의 SHA-256 앞 6자리다. 색은 제품이 처음 생긴 차례 × 137.5°로 정한 `#rrggbb`이고, 저장소는 제 제품의 옅은 색이다.
 - 저장소의 이름은 원격 주소의 마지막 이름이고, 겹치면 앞의 이름까지 붙인다. 폴더는 폴더 이름과 컴퓨터 이름이다.

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -22,27 +25,40 @@ func toLogin(w http.ResponseWriter, r *http.Request, notice string) {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request, _ Identity) {
-	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	http.Redirect(w, r, s.firstPage(s.sessionToken(r)), http.StatusSeeOther)
 }
 
 func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
-	css, err := pageFiles.ReadFile("web/style.css")
+	s.asset(w, r, "style.css", "text/css; charset=utf-8")
+}
+
+// asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
+// the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
+func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	b, err := pageFiles.ReadFile("web/" + name)
 	if err != nil {
 		s.showServerError(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	_, _ = w.Write(css)
+	sum := sha256.Sum256(b)
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", "no-cache") // 화면의 no-store를 바꾼다
+	h.Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b)) // If-None-Match가 맞으면 304
 }
 
 type loginData struct {
 	Name   string
+	Next   string // 로그인한 뒤 돌아갈 기억 화면(returnTo)
 	Signup Signup // 가입 링크를 고른다
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
-	if _, err := s.accounts.Session(s.sessionToken(r)); err == nil {
-		http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	next := r.URL.Query().Get("next")
+	token := s.sessionToken(r)
+	if _, err := s.accounts.Session(token); err == nil {
+		http.Redirect(w, r, s.afterLogin(next, token), http.StatusSeeOther)
 		return
 	}
 	v := newView(r, "web.login.title")
@@ -60,30 +76,30 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, _ Identity) {
 	default:
 		v.Notice = v.signupNotice(notice)
 	}
-	v.Data = loginData{Signup: s.signupNow()}
+	v.Data = loginData{Next: s.returnTo(next), Signup: s.signupNow()}
 	s.show(w, http.StatusOK, "login", v)
 }
 
 func (s *Server) logIn(w http.ResponseWriter, r *http.Request, _ Identity) {
-	name := r.PostForm.Get("user")
+	name, next, token := r.PostForm.Get("user"), r.PostForm.Get("next"), ""
 	u, err := s.accounts.Login(name, r.PostForm.Get("password"), s.remoteAddr(r))
 	if err == nil {
-		err = s.signIn(w, r, u)
+		token, err = s.signIn(w, r, u)
 	}
 	if err != nil {
 		v := newView(r, "web.login.title")
-		v.Data = loginData{Name: name, Signup: s.signupNow()}
+		v.Data = loginData{Name: name, Next: s.returnTo(next), Signup: s.signupNow()}
 		s.showForm(w, r, "login", v, err)
 		return
 	}
-	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	http.Redirect(w, r, s.afterLogin(next, token), http.StatusSeeOther)
 }
 
-// signIn logs this browser in to u, which the accounts have just checked. It answers nothing.
-func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u User) error {
+// signIn logs this browser in to u, which the accounts have just checked, and gives the token of the login. It answers nothing.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u User) (token string, err error) {
 	token, until, err := s.accounts.StartSession(u)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if old := s.sessionToken(r); old != "" { // 이 브라우저의 앞 로그인은 더 쓰지 않는다
 		if err := s.accounts.EndSession(old); err != nil {
@@ -93,7 +109,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, u User) error {
 	c := s.cookie()
 	c.Value, c.MaxAge = token, int(until.Sub(s.accounts.Now()).Round(time.Second).Seconds())
 	http.SetCookie(w, c)
-	return nil
+	return token, nil
 }
 
 func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {

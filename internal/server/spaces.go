@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -20,7 +22,7 @@ import (
 // ErrNoTool refuses a tool call this server does not run: a name it does not know, or another contract.
 var ErrNoTool = i18n.Err("server.err.no_tool")
 
-// Errors of a write there is no room for: the write was undone.
+// Errors of a write that was refused or undone. The first three are of one there is no room for.
 var (
 	// ErrFull says that the account has used up its storage (Accounts.LimitOf).
 	ErrFull = i18n.Err("server.err.full")
@@ -28,6 +30,8 @@ var (
 	ErrDiskLow = i18n.Err("server.err.disk_low")
 	// ErrNoMeasure says that the room on the disk could not be read, so nothing is written.
 	ErrNoMeasure = i18n.Err("server.err.no_measure")
+	// ErrOtherAccount refuses a form that was made while another account was logged in (accountMark).
+	ErrOtherAccount = i18n.Err("server.err.other_account")
 	// ErrLongName refuses a call whose host, session or agent is too long to keep in every event.
 	ErrLongName = i18n.Err("server.err.long_name")
 )
@@ -35,7 +39,8 @@ var (
 // spaces are the memory DBs, one a space: <data>/spaces/<space id>/memory.db. Nothing else opens them, and the space of a
 // request is always the one of its Identity: a request cannot name another.
 //
-// 읽기 전용 연결이 기억을 바꾸지 못한다는 약속은 여기서 지킨다. 공간을 여는 길은 넷이고, 이 파일 밖에서는 이것만 쓴다(시험이 확인한다).
+// 읽기 전용 연결이 기억을 바꾸지 못한다는 약속과, 웹에 로그인한 사람이 제 기억만 본다는 약속은 여기서 지킨다. 공간을 여는 길은 이것뿐이고,
+// 이 파일 밖에서는 이것만 쓴다(시험이 확인한다).
 //
 //	read      읽기 전용으로 연 저장소. 쓰려고 해도 SQLite가 거절한다
 //	write     쓰는 연결만
@@ -43,11 +48,16 @@ var (
 //	          write와 call의 쓰는 도구는 mayWrite를 거친다: 토큰을 확인한 뒤 본문이 오는 동안 권한이 바뀌었을 수 있다
 //	          둘 다 room을 건다: 계정의 용량이나 디스크가 모자라면 그 쓰기는 되돌려진다(memory.Store.Room)
 //	maintain  서버 자신의 일. 누구의 요청도 아니므로 Identity를 받지 않는다: upkeep.go와 공간 준비만 쓴다
+//	size      크기만 읽는다
+//	readOwn, writeOwn, roomOwn, anyOwn
+//	          웹에 로그인한 사람의 것. 로그인의 토큰만 받고 공간은 그 계정에서 정한다: 화면은 남의 공간을 말할 방법이 없다.
+//	          웹 요청의 Identity에는 공간도 권한도 채우지 않는다. 채우면 웹 로그인이 read, write, call까지 연다
 type spaces struct {
 	dir string
 	now func() time.Time // 없으면 time.Now
 
 	stillWrites func(id Identity) error          // Accounts.stillWrites. 없으면 아무도 쓰지 못한다
+	session     func(token string) (User, error) // Accounts.Session. 없으면 웹에서는 아무것도 열지 못한다
 	limit       func(user string) (int64, error) // Accounts.LimitOf
 	free        func(dir string) (int64, error)  // diskfree.Of
 
@@ -242,27 +252,126 @@ func (s *spaces) call(id Identity, req host.Request, o host.Options) (any, *host
 	return out, herr, nil
 }
 
+// own is the account that is logged in with the web session token, or ErrNoSession.
+func (s *spaces) own(token string) (User, error) {
+	if s.session == nil {
+		return User{}, ErrNoSession
+	}
+	return s.session(token)
+}
+
+// readOwn runs f on the memories of who is logged in with token, open read only. ErrNoSession when nobody is.
+func (s *spaces) readOwn(token string, f func(st *memory.Store) error) error {
+	u, err := s.own(token)
+	if err != nil {
+		return err
+	}
+	st, err := s.openReady(u.Space)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return f(st)
+}
+
+// writeOwn runs f on the memories of who is logged in with token. f writes with who, which the store holds to what the web may
+// do. mark is the accountMark of the page the write came from: ErrOtherAccount when another account is logged in by now.
+// ErrNoSession when the login has ended, also while f ran or waited: what it wrote is undone. So is what there is no room for.
+//
+// 로그인은 두 번 본다. 앞의 것은 어느 공간인지를 정하고, 뒤의 것은 f가 쓴 트랜잭션 안에서, 곧 공간의 쓰기 잠금을 쥔 채 커밋 바로 앞에서
+// 본다(Store.Room은 줄을 하나라도 쓴 트랜잭션이 거기서 묻는 것이다). 앞의 것만으로는 잠금을 기다리는 동안의 로그아웃을 모른다.
+// 계정 DB의 잠금을 쥐고 공간의 잠금을 기다리는 곳이 없어야 서로 기다리지 않는다.
+func (s *spaces) writeOwn(token, mark string, f func(st *memory.Store, who memory.Who) error) error {
+	u, err := s.own(token)
+	if err != nil {
+		return err
+	}
+	if mark != accountMark(u.ID) {
+		return ErrOtherAccount
+	}
+	room, err := s.room(Identity{User: u.ID})
+	if err != nil {
+		return err
+	}
+	return s.low(s.with(u.Space, func(st *memory.Store) error {
+		st.Room = func(used int64) error {
+			if _, err := s.own(token); err != nil {
+				return err
+			}
+			return room(used)
+		}
+		return f(st, memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelWeb, Connection: memory.WebConnection(u.ID)})
+	}))
+}
+
+// roomOwn says with nil that writeOwn has room now for who is logged in with token: else the error it would give (roomless).
+// A page asks it before it offers a write.
+func (s *spaces) roomOwn(token string) error {
+	u, err := s.own(token)
+	if err != nil {
+		return err
+	}
+	room, err := s.room(Identity{User: u.ID})
+	if err != nil {
+		return err
+	}
+	used, err := s.size(u.Space)
+	if err != nil {
+		return err
+	}
+	return room(used)
+}
+
+// anyOwn says whether who is logged in with token has a memory, of any state. A space that has no DB yet is not made.
+func (s *spaces) anyOwn(token string) (some bool, err error) {
+	u, err := s.own(token)
+	if err != nil {
+		return false, err
+	}
+	err = s.look(u.Space, func(st *memory.Store) error {
+		n, err := st.Count()
+		some = n > 0
+		return err
+	})
+	return some, err
+}
+
+// accountMark tells the pages of one account from those of another without giving its id. 한 컴퓨터가 두 계정에 기억을 옮기면 두 계정에
+// 같은 id와 버전의 기억이 있다. 그래서 다른 계정으로 다시 로그인한 브라우저의 옛 화면이 지금 계정의 기억을 바꿀 수 있고, 쓰는 폼은
+// 이 표시를 함께 보낸다.
+func accountMark(user string) string {
+	sum := sha256.Sum256([]byte(user))
+	return hex.EncodeToString(sum[:6])
+}
+
 // maintain runs f on the store of space for the server itself: no connection asked for it.
 func (s *spaces) maintain(space string, f func(st *memory.Store) error) error {
 	return s.with(space, f)
 }
 
 // size is how many bytes the memories of space use, for the pages of the admin: 0 for a space that has no DB yet, which is
-// not made. The DB is open read only and only while it is measured. It checks no access and reads nothing but the size.
-func (s *spaces) size(space string) (int64, error) {
+// not made. It checks no access and reads nothing but the size.
+func (s *spaces) size(space string) (used int64, err error) {
+	err = s.look(space, func(st *memory.Store) (err error) { used, err = st.Used(); return err })
+	return used, err
+}
+
+// look runs f on the store of space as it is, open read only and only while f runs: a space that has no DB yet is not made and
+// f is not run, and an older schema is not brought up. It checks no access.
+func (s *spaces) look(space string, f func(st *memory.Store) error) error {
 	file, err := s.file(space)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	st, _, err := memory.OpenReadOnly(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer st.Close()
-	return st.Used()
+	return f(st)
 }
 
 // openReady opens the DB of space read only, once it is there and of this server's schema. A new account that is only
