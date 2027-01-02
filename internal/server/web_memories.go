@@ -776,7 +776,7 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		case lost:
 			did = p.say("web.memory.did.edited")
 		case did != "":
-		case was != nil && was.Memory.Title == v.Memory.Title && was.Memory.Body == v.Memory.Body:
+		case was != nil && was.Memory.Title == v.Memory.Title && was.Memory.Body == v.Memory.Body && was.Memory.SupersededBy == v.Memory.SupersededBy:
 			did = changedWhat(p.say, was.Memory, v.Memory)
 		default:
 			did = p.say("web.memory.did.edited")
@@ -843,6 +843,8 @@ func (p *memoriesPager) sentence(at int64, who, did string) string {
 
 // lineOf is the ledger line that wrote the version of the memory id, nil when none did: a memory moved here has no line, and
 // a line that only linked it or attached a source to it wrote no version. 줄은 고치기 전의 버전 뒤부터 남긴 버전까지를 썼다.
+// 완전 삭제는 지운 기억의 앞 값을 줄에서 비운다(Before.Forgotten). 비운 줄이 쓴 버전은 못 찾으므로, 그 버전을 남긴 가장 오래된
+// 비운 줄로 본다.
 func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerChange {
 	for i := range lines {
 		l := &lines[i]
@@ -852,6 +854,11 @@ func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerC
 		if slices.Contains(l.Before.Created, id) ||
 			slices.ContainsFunc(l.Before.Memories, func(m memory.Memory) bool { return m.ID == id && version > m.Version }) {
 			return l
+		}
+	}
+	for i := len(lines) - 1; i >= 0; i-- { // lines는 새것부터다
+		if after, ok := lines[i].After[id]; ok && after.Version == version && len(lines[i].Before.Forgotten) > 0 {
+			return &lines[i]
 		}
 	}
 	return nil

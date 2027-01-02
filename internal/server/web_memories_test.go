@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -838,6 +839,50 @@ func TestMemories_이력의_줄은_그_버전을_쓴_변경의_때와_곳을_말
 	c := madeID(t, h.on("memory_save", args))
 	if line := versionLine(t, p.get("/memories/"+c, h.who.cookie).Body.String(), 1); !strings.Contains(line, "거실 노트북에서 옛 기억 대신 저장했습니다") {
 		t.Errorf("대신 저장한 기억의 첫 줄 %q", line)
+	}
+}
+
+func TestMemories_완전히_지운_뒤에도_남은_기억의_이력에_바꾼_곳이_나온다(t *testing.T) {
+	h := newHistory(t)
+	b := madeID(t, h.on("memory_save", rule("옛 규칙", "옛 글.", "규칙")))
+	saved := h.on("memory_save", rule("새 규칙", "새 글.", "규칙"))
+	a := madeID(t, saved)
+	var res struct{ Result struct{ ChangeID string } }
+	if err := json.Unmarshal(saved.Result, &res); err != nil || res.Result.ChangeID == "" {
+		t.Fatalf("%v: %s", err, saved.Result)
+	}
+	who := memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI, Connection: memory.DeviceConnection(h.laptop.dev.ID)}
+	// 대체 → 되돌리기 → 다시 되돌리기. 마지막 줄의 앞 값은 지울 A뿐이어서 완전 삭제가 비운다.
+	change := res.Result.ChangeID
+	for range 2 {
+		h.w.later(time.Minute)
+		h.write(func(st *memory.Store) error {
+			r, err := st.Revert(change, who)
+			change = r.ChangeID
+			return err
+		})
+	}
+	h.write(func(st *memory.Store) error {
+		_, err := st.Forget(memory.ForgetInput{IDs: []string{a}})
+		return err
+	})
+	body := h.w.browser().get("/memories/"+b, h.who.cookie).Body.String()
+	for version := 1; version <= 4; version++ {
+		if line := versionLine(t, body, version); !strings.Contains(line, "거실 노트북") {
+			t.Errorf("버전 %d의 줄에 바꾼 곳이 없다: %q", version, line)
+		}
+	}
+}
+
+func TestMemories_글이_같고_대체_대상만_바뀐_버전은_자기_제목을_상대로_적지_않는다(t *testing.T) {
+	p := &memoriesPager{say: func(key string, args ...any) string { return fmt.Sprint(key, args) }, now: time.Now(), devices: map[string]Device{}}
+	m := memory.Memory{ID: "m-000000000001", Title: "배포 요일", Body: "월요일.", State: memory.StateSuperseded, SupersededBy: "m-000000000002", Version: 1}
+	next := m
+	next.SupersededBy, next.Version = "m-000000000003", 2
+	d := &memoryData{}
+	p.versions(d, next, []memory.Version{{Version: 1, Action: "create", Memory: m}, {Version: 2, Memory: next}}, nil)
+	if line := d.Versions[0].Line; !strings.Contains(line, "web.memory.did.edited") || strings.Contains(line, "배포 요일") {
+		t.Errorf("줄 %q", line)
 	}
 }
 
