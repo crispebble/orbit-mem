@@ -53,12 +53,17 @@ type AutoInput struct {
 //
 // AutoApply is reached only from commands the person runs (the pending queue drain, plan apply): an empty Who is
 // an automation's change applied by the person's command, so the write policy reads the command line channel.
+// A writer whose channel may not edit (the web page) gets ErrNotAllowed and nothing is written.
 func (s *Store) AutoApply(in AutoInput) (DecideResult, error) {
 	if in.Who.Actor == "" {
 		in.Who.Actor = ActorAutomation
 		if in.Who.Channel == "" {
 			in.Who.Channel = ChannelCLI
 		}
+	}
+	// 채운 뒤에 본다: 빈 Who의 자동화는 터미널 통로다. 제안 행과 사용자 말이 적용보다 먼저 쓰여 여기서 막는다.
+	if _, err := checkWrite(in.Who, OpEdit, ""); err != nil {
+		return DecideResult{}, err
 	}
 	if !slices.Contains(AutoKinds, in.Kind) {
 		return DecideResult{}, i18n.Errorf("memory.err.auto_kind", ErrInvalid, in.Kind, strings.Join(AutoKinds, "|"))

@@ -4,6 +4,8 @@ package memory
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -31,6 +33,38 @@ func TestPolicy_웹에서는_저장소의_쓰기가_모두_거절되고_아무�
 	add.Who = webWho
 	over := aiLearns(KindFact, "빌드는 go build", "빌드 도구")
 	over.Who, over.Supersedes = webWho, []string{c.ID}
+	path := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(path, []byte("옛\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tagged := aiLearns(KindFact, "태그를 단 사실", "태그")
+	tagged.Tags = []string{"옛태그"}
+	mustSave(t, s, tagged)
+	propose := func(in ProposalInput) string {
+		t.Helper()
+		p, err := s.Propose(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	retag := ProposalInput{Kind: ProposalRetag, Title: "태그 묶기", Payload: Payload{FromTags: []string{"옛태그"}, ToTags: []string{"새태그"}}}
+	retagID := propose(retag)
+	fileID := propose(ProposalInput{Kind: ProposalApplyFile, Title: "지침 고치기", Payload: Payload{Path: path, Content: "새\n"}})
+	decide := func(id, decision string) func() error {
+		return func() error {
+			_, err := s.Decide(DecideInput{ID: id, Decision: decision, Who: webWho})
+			return err
+		}
+	}
+	quoted := webWho
+	quoted.UserQuote = "그렇게 해"
+	auto := func(who Who) func() error {
+		return func() error {
+			_, err := s.AutoApply(AutoInput{Kind: ProposalEdit, Title: "고치기", MemoryIDs: []string{a.ID}, Payload: Payload{Title: "새 제목"}, Who: who})
+			return err
+		}
+	}
 	before := allRows(t, s)
 	for _, w := range []struct {
 		name string
@@ -68,11 +102,48 @@ func TestPolicy_웹에서는_저장소의_쓰기가_모두_거절되고_아무�
 		{"FlagConflict", func() error { _, err := s.FlagConflict(c.ID, b.ID, "웹", webWho); return err }},
 		{"ResolveFlag", func() error { return s.ResolveFlag(flag.ID, "dismissed", webWho) }},
 		{"Acknowledge", func() error { return s.Acknowledge("correction:답", webWho) }},
+		{"Decide 태그 승인", decide(retagID, "approve")},
+		{"Decide 파일 승인", decide(fileID, "approve")},
+		{"Decide 거절", decide(retagID, "reject")},
+		{"Decide 없는 제안", decide("p-none", "approve")},
+		{"AutoApply", auto(webWho)},
+		{"AutoApply 사용자 말", auto(quoted)},
+		{"AutoApply 쓴 이 없음", auto(Who{Connection: webWho.Connection})},
 	} {
 		if err := w.do(); !errors.Is(err, ErrNotAllowed) {
 			t.Errorf("%s: err %v, want ErrNotAllowed", w.name, err)
 		}
 		sameTables(t, w.name, before, allRows(t, s))
+		if got, err := os.ReadFile(path); err != nil || string(got) != "옛\n" {
+			t.Errorf("%s: 파일 %q %v", w.name, got, err)
+		}
+	}
+}
+
+// 지우기의 거절은 누가 불렀는지로 갈린다: 자동화와 대화 AI는 제 까닭을, 표에서 막힌 통로의 사람은 표의 거절을 듣는다.
+func TestPolicy_지우기의_거절은_쓴_이와_통로를_따른다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, aiLearns(KindFact, "지우지 않을 사실", "지우기"))
+	webAI, webAuto := webWho, webWho
+	webAI.Actor, webAuto.Actor = ActorAI, ActorAutomation
+	refusals := []error{ErrNotAllowed, ErrForgetAutomation, ErrForgetNeedsWords}
+	for _, c := range []struct {
+		name string
+		who  Who
+		want error
+	}{
+		{"웹의 사람", webWho, ErrNotAllowed},
+		{"웹의 AI", webAI, ErrNotAllowed},
+		{"웹의 자동화", webAuto, ErrForgetAutomation},
+		{"하루 정리", Who{Actor: ActorAutomation}, ErrForgetAutomation},
+		{"대화 AI", Who{Actor: ActorAI}, ErrForgetNeedsWords},
+	} {
+		_, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: c.who})
+		for _, r := range refusals {
+			if errors.Is(err, r) != (r == c.want) {
+				t.Errorf("%s: %v, want %v", c.name, err, c.want)
+			}
+		}
 	}
 }
 

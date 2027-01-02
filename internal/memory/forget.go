@@ -122,7 +122,8 @@ func (e *ForgetMissingError) Unwrap() error { return ErrNotFound }
 //
 // The person forgets without words; any other writer needs the user's words (in.Who.UserQuote), or the
 // error is ErrForgetNeedsWords, which is ErrProtected too; an automation is refused with
-// ErrForgetAutomation. 0 or more than 20 ids, or a quote or reason over 500 characters, is ErrInvalid; a
+// ErrForgetAutomation; any other writer on a channel that may not forget (the web page) is refused with
+// ErrNotAllowed. 0 or more than 20 ids, or a quote or reason over 500 characters, is ErrInvalid; a
 // quote or reason holding a secret is a *RejectError (RejectSecret). An id that is not there makes it a
 // *ForgetMissingError and nothing is forgotten.
 //
@@ -252,8 +253,11 @@ func (in ForgetInput) check() ([]string, error) {
 	// 쓰기 규칙 표(rules.go writePolicy): 영구 삭제는 사람 명령만이고 정리 보고·하루 정리는 늘 거절한다. 대화(AI)는 사용자 말을
 	// 받았어도 거절한다(명세 F-1): MCP에는 영구 삭제 도구가 없고 이 함수를 부르는 곳은 사람 명령뿐이다.
 	switch ch := in.Who.channel(); {
-	case in.Who.actor() == ActorAutomation || (ch != ChannelConversation && !channelTable[ch][OpForget].allowed):
+	case in.Who.actor() == ActorAutomation:
 		return nil, ErrForgetAutomation
+	case ch != ChannelConversation && !channelTable[ch][OpForget].allowed:
+		_, err := checkWrite(in.Who, OpForget, "")
+		return nil, err
 	case !in.Who.human(): // 대화 AI·알 수 없는 actor도 사람이 아니다
 		return nil, forgetWordsError{}
 	}

@@ -87,15 +87,8 @@ var ErrProtected = i18n.Err("memory.err.protected")
 // words that ask for it. Forget returns it so that it is ErrProtected as well.
 var ErrForgetNeedsWords = i18n.Err("memory.err.forget_words")
 
-// ErrForgetAutomation means an automation, or a channel the write policy never lets forget, tried to forget
-// memories: it never does, words or not. It is ErrNotAllowed as well.
-var ErrForgetAutomation error = notAllowed{i18n.Err("memory.err.forget_automation")}
-
-// notAllowed is a refusal with its own message that callers looking for ErrNotAllowed find too: wrapping
-// ErrNotAllowed with fmt.Errorf would put its text in front of the message.
-type notAllowed struct{ error }
-
-func (notAllowed) Is(target error) bool { return target == ErrNotAllowed }
+// ErrForgetAutomation means an automation tried to forget memories: it never does, words or not.
+var ErrForgetAutomation = i18n.Err("memory.err.forget_automation")
 
 // ErrForgotten means a memory or a save request points at a memory that was forgotten (deleted for good).
 var ErrForgotten = i18n.Err("memory.err.forgotten")
