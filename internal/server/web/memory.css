@@ -144,6 +144,8 @@ ins { background: var(--add); text-decoration: underline; }
 del { background: var(--del-bg); color: var(--del); text-decoration: line-through; }
 
 /* ── 바뀐 곳과 지금 글, 두 글 ── */
+.seg small { margin-left: 4px; color: var(--faint); font-size: var(--small); }
+.mlead .seg.tabs { display: none; }
 .look > .seg { margin-top: 12px; }
 .look:has(#look-now:checked) > .was, .look:not(:has(#look-now:checked)) > .now { display: none; }
 .sheet .body .vtitle { margin: 0 0 6px; font-weight: 600; }
@@ -212,6 +214,10 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   /* 누르는 곳은 44px이고 보이는 알약은 더 낮다: 위아래의 비친 테두리 밖에는 바탕을 칠하지 않는다 */
   .mlead .seg button, .mlead .seg a { border-block: 6px solid transparent; background-clip: padding-box; border-radius: 999px; }
   .mlead .seg button[aria-pressed=true], .mlead .seg a[aria-current] { background-color: var(--wash2); box-shadow: none; }
+  /* 탭은 알약을 담은 바탕이 있다. 탭이 이름을 말하므로 거르지 않은 목록의 제목은 눈에만 감춘다 */
+  .mlead .seg.tabs { display: flex; margin: 0 0 6px; background: var(--wash2); }
+  .mlead .seg.tabs a[aria-current] { background-color: var(--raised); }
+  .mlead .tabs ~ h1.under { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .group { margin: 0 0 14px; padding: 0 6px; }
   .ghead { height: 38px; padding: 0 4px 0 10px; }
   .open { gap: 2px 12px; padding: 10px; }

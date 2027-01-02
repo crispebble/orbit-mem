@@ -53,3 +53,6 @@
 <p class="command">{{.AppAddress}}</p>
 {{end}}{{end}}<a class="button" href="/connections">{{$.T "web.memory.empty.more"}}</a>
 </section>{{end}}
+
+{{/* 좁은 화면에서 두 목록을 오가는 탭. 메뉴처럼 길이 있는 화면만 나온다 */}}
+{{define "view-tabs"}}{{$n := .Menu.Counts}}<div class="seg tabs" role="group" aria-label="{{.T "web.memory.views"}}">{{range .Menu.Pages}}{{if or (eq .Name "changes") (eq .Name "memories")}}<a href="/{{.Name}}"{{if eq $.Menu.Section .Name}} aria-current="page"{{end}}>{{$.T .Text}}{{if eq .Name "changes"}}{{if $n.Recent}}<small>{{$n.Recent}}</small>{{end}}{{else if $n.Current}}<small>{{$n.Current}}</small>{{end}}</a>{{end}}{{end}}</div>{{end}}

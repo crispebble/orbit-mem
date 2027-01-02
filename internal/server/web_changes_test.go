@@ -731,6 +731,36 @@ func TestChanges_서버로_온_쓰기의_머리에_앱_이름이_나온다(t *te
 	}
 }
 
+func TestChanges_좁은_화면의_탭은_두_화면에_있다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.save(h.session("s-a"), memory.KindFact, "하나", "첫 글.", "")
+	tabs := regexp.MustCompile(`(?s)<div class="seg tabs"[^>]*>(.*?)</div>`)
+	for path, current := range map[string]string{"/changes": "바뀐 것", "/memories": "모든 기억"} {
+		m := tabs.FindStringSubmatch(h.page(path))
+		if m == nil {
+			t.Errorf("%s: 탭이 없다", path)
+			continue
+		}
+		links := regexp.MustCompile(`(?s)<a href="([^"]*)"( aria-current="page")?>(.*?)</a>`).FindAllStringSubmatch(m[1], -1)
+		var got []string
+		for _, l := range links {
+			got = append(got, l[1]+" "+plainText(l[3]))
+			if on := l[2] != ""; on != strings.HasPrefix(plainText(l[3]), current) {
+				t.Errorf("%s: 지금 탭 %q %v", path, l[3], on)
+			}
+		}
+		if want := []string{"/changes 바뀐 것 1", "/memories 모든 기억 1"}; !slices.Equal(got, want) {
+			t.Errorf("%s: 탭 %q", path, got)
+		}
+	}
+	for _, path := range []string{"/connections", "/account"} {
+		if tabs.MatchString(h.page(path)) {
+			t.Errorf("%s에 탭이 있다", path)
+		}
+	}
+}
+
 func TestChanges_변경_하나는_바뀐_곳과_기억을_보인다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)

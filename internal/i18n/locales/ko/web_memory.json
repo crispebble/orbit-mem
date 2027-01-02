@@ -197,6 +197,7 @@
   "web.memory.undone": "되돌림",
   "web.memory.version": "버전 %d",
   "web.memory.versions": "버전 %d개",
+  "web.memory.views": "보기",
   "web.memory.when": "%[1]s에 %[2]s에서 %[3]s",
   "web.memory.when_alone": "%[1]s에 %[2]s",
   "web.memory.who.cleanup": "%s의 기억 정리",

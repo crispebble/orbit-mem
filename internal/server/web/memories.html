@@ -21,7 +21,7 @@
 <div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
 {{end}}{{template "exposed" .}}</div></div>
 {{with .Data}}{{if .Start}}{{template "welcome" $}}
-{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
+{{else}}<div class="mlead">{{if not .AtPlace}}{{template "view-tabs" $}}{{end}}<h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{else if not (or .Filtered .Query.Q .Query.Kind)}} class="under"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
 <div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div>{{with .Capped}}<p class="capped">{{.}}</p>{{end}}</div>
 {{range .Groups}}<section class="group plate"><div class="ghead"><h2>{{.Name}}</h2></div><ul>
 {{range .Rows}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="row-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<b lang="">{{template "marked" .Title}}</b>{{if .Excerpt}}<p class="clip" lang="">{{template "marked" .Excerpt}}</p>{{end}}<p class="rowmeta"><span>{{.Kind}}</span><span>{{.Place}}</span>{{range .Tags}}<span class="tag{{if .Warn}} warn{{end}}">{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</p></a></li>

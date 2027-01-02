@@ -197,6 +197,7 @@
   "web.memory.undone": "Undone",
   "web.memory.version": "Version %d",
   "web.memory.versions": "Versions: %d",
+  "web.memory.views": "View",
   "web.memory.when": "%[3]s %[1]s from %[2]s",
   "web.memory.when_alone": "%[2]s %[1]s",
   "web.memory.who.cleanup": "memory cleanup of %s",

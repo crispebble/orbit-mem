@@ -16,7 +16,7 @@
 <div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
 {{end}}{{template "exposed" .}}</div></div>
 {{with .Data}}{{if .Start}}{{template "welcome" $}}
-{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1">{{$.T "web.menu.changes"}}{{if .Recent}} <small id="list-count">{{$.T "web.memory.recent" .Recent}}</small>{{end}}</h1>
+{{else}}<div class="mlead">{{template "view-tabs" $}}<h1 id="list-title" tabindex="-1"{{if not .Filtered}} class="under"{{end}}>{{$.T "web.menu.changes"}}{{if .Recent}} <small id="list-count">{{$.T "web.memory.recent" .Recent}}</small>{{end}}</h1>
 <div class="seg" role="group" aria-label="{{$.T "web.memory.types"}}">{{range $i, $t := .Types}}<a id="type-{{$i}}" href="{{$t.Href}}" data-swap="list notice"{{if $t.On}} aria-current="true"{{end}}>{{$t.Text}}</a>{{end}}</div></div>
 {{if .Splits}}<section class="group plate"><div class="ghead">{{template "micon" "alert"}}<h2>{{$.T "web.memory.first"}}</h2></div><ul>
 {{range .Splits}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="split-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" "split"}}<b lang="">{{.Title}}</b><p>{{.Why}}</p></a></li>
