@@ -1312,7 +1312,7 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	}
 }
 
-// 웹은 상시 핵심에 올리지 않는다. 핵심이던 것이 빠질 때만 알림이 말한다.
+// 옛 버전이 핵심이었다고 올리지 않는다. 핵심의 자리가 없어질 때만 알림이 말한다.
 func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	const left = "핵심에서는 내렸습니다"
@@ -1346,11 +1346,11 @@ func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말
 	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || h.w.memory(h.who.User, a.ID).Pinned {
 		t.Errorf("치운 핵심: 알림 %q", got)
 	}
-	// 핵심인 기억의 자리를 얻지만 핵심의 자리는 잇지 않는다.
+	// 대체한 기억이 핵심이면 그 자리를 잇는다.
 	remove()
 	b := h.save(h.session("s-b"), memory.KindRule, "새 배포 요일", "수요일에 배포한다.", "배포 요일")
 	pin(b.ID, true)
-	if got := restore(a.ID); !strings.Contains(got, "「새 배포 요일」 기억은 대체됐습니다") || !strings.Contains(got, left) || h.w.memory(h.who.User, a.ID).Pinned {
+	if got := restore(a.ID); !strings.Contains(got, "「새 배포 요일」 기억은 대체됐습니다") || strings.Contains(got, left) || !h.w.memory(h.who.User, a.ID).Pinned {
 		t.Errorf("핵심을 대체함: 알림 %q", got)
 	}
 	// 되살린 글이 길어 자리가 모자란다.
@@ -1362,6 +1362,12 @@ func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말
 	}
 	if got := restore(c.ID); !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
 		t.Errorf("자리가 모자람: 알림 %q", got)
+	}
+	// 대체한 핵심의 자리도 되살린 글이 길면 잇지 못한다.
+	d := h.save(h.session("s-e"), memory.KindRule, "짧은 규칙", "짧게 쓴다.", "긴 규칙")
+	pin(d.ID, true)
+	if got := restore(c.ID); !strings.Contains(got, "「짧은 규칙」 기억은 대체됐습니다") || !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("대체한 핵심의 자리가 모자람: 알림 %q", got)
 	}
 }
 

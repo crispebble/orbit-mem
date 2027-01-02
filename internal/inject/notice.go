@@ -307,8 +307,6 @@ func pinDropWord(reason string) string {
 		return "한도 초과"
 	case memory.PinReasonNotPinnable:
 		return "올릴 수 없는 기억"
-	case memory.PinReasonWeb:
-		return "웹에서 되살린 기억으로 대체"
 	}
 	return "까닭 미상"
 }

@@ -608,7 +608,7 @@ func (p *memoriesPager) restored(st *memory.Store, l ledger, head memory.LedgerH
 		return nil, nil
 	}
 	out := &message{Text: p.say("web.memory.done.restore", version) + p.displaced(line, shown)}
-	// 이 기억이 핵심에서 빠졌거나, 핵심이던 기억을 대체하고 그 자리를 잇지 않았다
+	// 이 기억이 핵심에서 빠졌거나, 핵심이던 기억을 대체하고 그 자리를 잇지 못했다
 	if !after.Pinned && slices.ContainsFunc(line.Before.Memories, func(m memory.Memory) bool { return m.Pinned && m.State == memory.StateCurrent }) {
 		out.Text += ". " + p.say("web.memory.done.unpinned")
 	}

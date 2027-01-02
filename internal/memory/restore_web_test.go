@@ -1,6 +1,7 @@
 package memory
 
-// 웹의 되살리기(RestoreSeen)가 지키는 둘: 바깥에서 온 글을 더 믿는 기억의 지금 글로 만들지 않고, 기억을 상시 핵심에 올리지 않는다.
+// 웹의 되살리기(RestoreSeen)가 지키는 둘: 바깥에서 온 글을 더 믿는 기억의 지금 글로 만들지 않고, 옛 버전이 핵심이었다고
+// 기억을 상시 핵심에 올리지 않는다.
 
 import (
 	"errors"
@@ -251,33 +252,63 @@ func TestRestoreSeen_자리가_모자라면_핵심에서_내리고_까닭을_남
 	sameHeldNow(t, "되돌림", before, held(t, s))
 }
 
-// 치운 기억은 핵심이 아니다. 되살려도 오르지 않고, 그 주제의 핵심을 대체해도 그 자리를 잇지 않는다: 웹은 기억을 핵심에 올리지 못한다.
-func TestRestoreSeen_치운_기억은_핵심이었어도_핵심의_자리를_얻지_않는다(t *testing.T) {
-	for _, held1 := range []bool{false, true} {
-		t.Run(fmt.Sprintf("핵심이 그 주제에 있다 %v", held1), func(t *testing.T) {
+// 치운 기억은 핵심이 아니다: 그 버전이 핵심이었어도 되살린다고 오르지 않는다. 그 주제의 핵심을 대체하면 저장이 대체할 때처럼 그 자리를
+// 잇고, 자리가 모자라면 까닭을 남긴다.
+func TestRestoreSeen_치운_기억은_대체한_핵심의_자리만_잇는다(t *testing.T) {
+	for _, k := range []struct {
+		name              string
+		holds, core, full bool // 딴 기억이 그 주제에 있다, 그것이 핵심이다, 되살릴 글은 한도를 넘는다
+		drops             int
+	}{
+		{name: "빈 주제"},
+		{name: "핵심이 아닌 기억", holds: true},
+		{name: "핵심", holds: true, core: true},
+		{name: "핵심인데 한도를 넘는다", holds: true, core: true, full: true, drops: 1},
+	} {
+		t.Run(k.name, func(t *testing.T) {
 			s, c := newTestStore(t)
-			seedMemory(t, s, oldID, fact("기억", "처음", "주제"))
+			body := "처음"
+			if k.full {
+				body = strings.Repeat("라", 900)
+			}
+			seedMemory(t, s, oldID, fact("기억", body, "주제"))
 			must(t, pinning(oldID, true)(s))
 			must(t, removal(oldID)(s))
 			holder := ""
-			if held1 {
+			if k.holds {
 				c.t = c.t.Add(time.Minute)
 				m, err := s.Save(fact("딴 기억", "자리를 얻은 글", "주제"))
 				must(t, err)
-				must(t, pinning(m.ID, true)(s))
 				holder = m.ID
+			}
+			if k.core {
+				must(t, pinning(holder, true)(s))
+			}
+			for i := range 3 {
+				if k.full {
+					m, err := s.Save(fact(fmt.Sprintf("채움 %d", i), strings.Repeat("가", 780), ""))
+					must(t, err)
+					must(t, pinning(m.ID, true)(s))
+				}
 			}
 			before := held(t, s)
 			c.t = c.t.Add(time.Minute)
 			got, err := s.RestoreSeen(oldID, 2, mustGet(t, s, oldID).Version, webWho)
-			if err != nil || got.Pinned || mustGet(t, s, oldID).Pinned || mustGet(t, s, oldID).State != StateCurrent {
+			if want := k.core && !k.full; err != nil || got.Pinned != want || got.Memory.State != StateCurrent || got.Memory.Pinned != want {
 				t.Fatalf("%+v %v", got, err)
 			}
-			if drops := pinDropsOf(mustLine(t, s, got.ChangeID).Notes); held1 != (len(drops) == 1) || held1 && (drops[0].Memory != holder || drops[0].Heir != oldID) {
+			if k.holds && mustGet(t, s, holder).SupersededBy != oldID {
+				t.Errorf("대체되지 않았다: %+v", mustGet(t, s, holder))
+			}
+			drops := pinDropsOf(mustLine(t, s, got.ChangeID).Notes)
+			if len(drops) != k.drops || k.full && drops[0] != (PinDrop{Memory: holder, Heir: oldID, Reason: PinReasonCoreFull}) {
 				t.Errorf("원장의 까닭 %+v", drops)
 			}
+			after := held(t, s)
 			mustFlip(t, s, false, got.ChangeID)
 			sameHeldNow(t, "되돌림", before, held(t, s))
+			mustFlip(t, s, true, got.ChangeID)
+			sameHeldNow(t, "다시 적용", after, held(t, s))
 		})
 	}
 }
