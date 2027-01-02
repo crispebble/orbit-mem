@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -49,7 +50,7 @@ var (
 //	          둘 다 room을 건다: 계정의 용량이나 디스크가 모자라면 그 쓰기는 되돌려진다(memory.Store.Room)
 //	maintain  서버 자신의 일. 누구의 요청도 아니므로 Identity를 받지 않는다: upkeep.go와 공간 준비만 쓴다
 //	size      크기만 읽는다
-//	readOwn, writeOwn, roomOwn, anyOwn
+//	readOwn, madeOwn, writeOwn, roomOwn, anyOwn
 //	          웹에 로그인한 사람의 것. 로그인의 토큰만 받고 공간은 그 계정에서 정한다: 화면은 남의 공간을 말할 방법이 없다.
 //	          웹 요청의 Identity에는 공간도 권한도 채우지 않는다. 채우면 웹 로그인이 read, write, call까지 연다
 type spaces struct {
@@ -272,6 +273,22 @@ func (s *spaces) readOwn(token string, f func(st *memory.Store) error) error {
 	}
 	defer st.Close()
 	return f(st)
+}
+
+// madeOwn is readOwn for what only counts: a space that has no DB yet is not made, and f is not run.
+func (s *spaces) madeOwn(token string, f func(st *memory.Store) error) error {
+	u, err := s.own(token)
+	if err != nil {
+		return err
+	}
+	file, err := s.file(u.Space)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return s.readOwn(token, f) // 옛 스키마의 DB는 readOwn처럼 올려서 센다
 }
 
 // writeOwn runs f on the memories of who is logged in with token. f writes with who, which the store holds to what the web may

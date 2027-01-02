@@ -876,6 +876,8 @@ type undoPlan struct {
 	session          string
 	chosen           [][]string   // 사람이 골라 함께 되돌리는 줄(RevertChanges). 한 조각은 모두 되거나 하나도 안 되는 줄들이다
 	unchanged        *SaveRequest // 되돌릴 쓰기가 여기서 바꾼 것이 없다(changedNothingTx). 있으면 다른 칸은 비어 있다
+	// refuses, unless nil, is asked in the same transaction once the lines are undone: its error takes all of it back.
+	refuses func(tx *sql.Tx) error
 }
 
 // several says whether the lines are undone together (RevertSession, RevertChanges): each on what the ones before it left, and
@@ -893,7 +895,10 @@ func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (und
 		if err != nil {
 			return err
 		}
-		return s.undoPlannedTx(tx, p, who, reason, &res)
+		if err := s.undoPlannedTx(tx, p, who, reason, &res); err != nil || p.refuses == nil {
+			return err
+		}
+		return p.refuses(tx)
 	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
 		p, err := plan(tx)
 		if err != nil {
@@ -1898,7 +1903,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				if err != nil {
 					return err
 				}
-				undo = ok && sameHeld(left, m)
+				undo = ok && SameHeld(left, m)
 			}
 			before := Memory{ID: id} // 그 줄이 만들었으면 앞의 내용이 없다
 			i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == id })
@@ -1916,7 +1921,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				}
 				// 되돌려도 기억이 그대로인 줄(확인만 한 것)은 남의 말을 거두지 않는다. 남을 대체한 줄은 그렇지 않다: 대체된 기억이 돌아오면 이
 				// 기억이 밀려난다.
-				changes := i < 0 || !sameHeld(before, m) || len(writtenMemories(e)) > 1
+				changes := i < 0 || !SameHeld(before, m) || len(writtenMemories(e)) > 1
 				if len(said) > 0 && changes {
 					same, err := allOfSessionTx(tx, e, said)
 					if err != nil {
@@ -1933,7 +1938,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				f.Steps[e.ID][id] = stepRefuse
 			case undo:
 				m = before
-			case i >= 0 && (sameHeld(before, m) || version <= before.Version): // 뒤의 되돌리기가 그 줄 앞의 버전으로 돌려놓은 것도 같다
+			case i >= 0 && (SameHeld(before, m) || version <= before.Version): // 뒤의 되돌리기가 그 줄 앞의 버전으로 돌려놓은 것도 같다
 				f.Steps[e.ID][id] = stepBack
 			default:
 				f.Steps[e.ID][id] = stepRefuse
@@ -2015,7 +2020,7 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 // right after line e: the same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade
 // (memoryTrustTx).
 func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, own ownLine) (bool, error) {
-	if !sameHeld(left, m) {
+	if !SameHeld(left, m) {
 		return false, nil
 	}
 	said, err := groundedSinceTx(tx, e, until, m.ID, own)
@@ -2145,13 +2150,14 @@ func resavesTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry, made 
 			return false, nil
 		}
 		left, ok, err := versionSnapshotTx(tx, id, l.Before.After[id])
-		return ok && sameHeld(l.Before.Memories[i], left), err
+		return ok && SameHeld(l.Before.Memories[i], left), err
 	}
 }
 
-// sameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing. The
-// review date is no part of it, as a confirmation is kept by itself (undoneReviewTx).
-func sameHeld(a, b Memory) bool {
+// SameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing, and
+// one of a change that left the other is refused. The review date is no part of it, as a confirmation is kept by itself
+// (undoneReviewTx).
+func SameHeld(a, b Memory) bool {
 	return sameWritten(ContentOf(a), ContentOf(b)) && a.ExpiresAt == b.ExpiresAt
 }
 
@@ -2654,28 +2660,35 @@ func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, e
 // it at once. A pinned version gets its core place back when it fits (pinIfFits); else it is
 // restored without the pin and the result and the ledger note say so. The write policy is that of a revert.
 func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore, error) {
-	return s.restoreVersion(id, version, who, func(*sql.Tx) error { return nil })
+	return s.restoreVersion(id, version, who, false, func(*sql.Tx) error { return nil })
 }
 
 // RestoreSeen is RestoreVersion for one who saw the memory at version seen: when it is at another one now it changes nothing
 // (ErrVersionConflict), and when it was deleted for good or moved away it is ErrNotFound. No memory is at version 0, so a caller
 // that does not say what it saw is refused. It is not for a late write (Store.Late), whose versions are not those here.
+//
+// A version whose text came from outside is refused (ErrUntrusted) unless the memory itself is from outside (OutsideVersions): a restore keeps the
+// sources of the memory, so the text would be believed as much as they are.
+//
+// Whether the version was in the core does not count: a memory that is in the core now stays when it fits (else PinReason says why not),
+// and one that is not goes in only in the place of a core memory it puts out of its topic seat, as by a save (inheritPinsTx).
 func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionRestore, error) {
 	if s.Late != nil {
 		return VersionRestore{}, ErrUnseen
 	}
-	return s.restoreVersion(id, version, who, func(tx *sql.Tx) error {
+	return s.restoreVersion(id, version, who, true, func(tx *sql.Tx) error {
 		if m, err := getTx(tx, id); err != nil {
 			return err
 		} else if m.Version != seen {
 			return ErrVersionConflict
 		}
-		return nil
+		return refuseOutside(tx, id, version)
 	})
 }
 
-// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes.
-func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
+// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes. keepsCore goes by whether the memory is
+// in the core now (RestoreSeen) instead of whether the version was.
+func (s *Store) restoreVersion(id string, version int, who Who, keepsCore bool, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
 	var res VersionRestore
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
@@ -2708,6 +2721,7 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
+		inCore := m.State == StateCurrent && m.Pinned
 		confirmed, same := s.late(tx).confirmed(m, snap, now), SameText(ContentOf(m), ContentOf(snap))
 		m.Kind, m.Scope, m.Project, m.Title, m.Body = snap.Kind, snap.Scope, snap.Project, snap.Title, snap.Body
 		m.Tags, m.Topic, m.Tools, m.Aliases = snap.Tags, snap.Topic, snap.Tools, snap.Aliases
@@ -2716,8 +2730,8 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 			m.Tags = []string{}
 		}
 		// 판을 pin 없이 먼저 쓰고(자리를 잡는다), 그 판이 pin이었으면 pinIfFits로 자리가 있을 때만 다시 올린다: 한도를 넘어도
-		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」).
-		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", false
+		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」). 핵심을 그대로 두는 복원은 고침처럼 쓴다: 맞지 않을 때만 쓰면서 빠진다.
+		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", keepsCore && inCore
 		// 복원은 사람·AI가 그 판을 다시 보고 고른 것이라 한 번의 확인으로 센다: 재검토일은 지금부터 그 주기로(검토 3).
 		reviewDays := m.ReviewDays
 		if reviewDays <= 0 {
@@ -2742,7 +2756,7 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)
 		}
-		if snap.Pinned {
+		if keepsCore && inCore || !keepsCore && snap.Pinned {
 			pinned, why, err := s.pinIfFits(tx, id, who)
 			if err != nil {
 				return err

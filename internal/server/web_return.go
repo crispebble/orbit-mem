@@ -39,7 +39,7 @@ var returnPaths = []string{"/memories", "/memories/{id}", "/changes", "/changes/
 var (
 	returnIDs    = map[string]func(string) bool{"{id}": memory.ValidMemoryID, "{change}": memory.ValidOp}
 	returnValues = map[string]func(string) bool{"in": placeForm.MatchString, "through": memory.ValidOp, "after": memory.ValidOp,
-		"type": validRowKind, "from": fromForm.MatchString, "split": memory.ValidMemoryID, "open": memory.ValidOp}
+		"type": validRowKind, "from": fromForm.MatchString, "split": memory.ValidMemoryID, "open": memory.ValidOp, "at": memory.ValidMemoryID}
 	placeForm = regexp.MustCompile(`^[0-9a-f]{6}$`) // memview.PlaceID
 )
 

@@ -365,11 +365,12 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
 		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
-		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /changes/{change}/redo",
-			"POST /changes/{change}/undo", "POST /memories", "POST /memories/{id}/restore", "POST /memories/{id}/split"},
+		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /graph", "GET /graph.json", "GET /memories", "GET /memories/{id}",
+			"POST /changes/{change}/redo", "POST /changes/{change}/undo", "POST /graph/find", "POST /memories", "POST /memories/{id}/restore",
+			"POST /memories/{id}/split"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
-		needAsset:  {"GET /app.js", "GET /memory.css", "GET /style.css"},
+		needAsset:  {"GET /app.js", "GET /graph.js", "GET /memory.css", "GET /style.css"},
 		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
@@ -473,7 +474,7 @@ func TestSource_웹의_길은_정한_저장소_쓰기만_부른다(t *testing.T)
 		"EraseLeft": {"upkeep.go"}, "PruneToolRecords": {"upkeep.go"},
 	}
 	reads := []string{"Changes", "Clock", "Close", "Core", "Count", "CurrentCount", "Exists", "Find", "Get", "History", "IsForgotten",
-		"LateAt", "LearnAt", "LedgerAbout", "LedgerChanges", "LedgerHeads", "LedgerLinking", "LedgerReplacedBy", "Links", "List", "OpenSplits", "Used", "Viewer"}
+		"LateAt", "LearnAt", "LedgerAbout", "LedgerChanges", "LedgerHeads", "LedgerLinking", "LedgerReplacedBy", "Links", "List", "OpenSplits", "OutsideVersions", "OutsideVersionsIn", "Used", "Viewer"}
 	store, who := reflect.TypeFor[*memory.Store](), reflect.TypeFor[memory.Who]()
 	takesWho := func(m reflect.Method) bool {
 		for i := range m.Type.NumIn() {
@@ -1412,7 +1413,7 @@ func TestScripts_화면은_스크립트가_쓸_글과_다시_보낼_폼을_적�
 	for at, swap := range map[string]string{"/memories": "list notice", "/changes": "nav list notice"} {
 		body := p.get(at, a.cookie).Body.String()
 		has(t, body, `<form class="finder" method="post" action="/memories" data-swap="`+swap+`" data-resend>`,
-			`data-failed="`, `data-prev="앞 기억"`, `data-next="다음 기억"`, `data-ties="이어진 기억"`)
+			`data-failed="`, `data-unsure="서버의 답을 받지 못했습니다. 바뀌었는지는 새로 고쳐 확인해 주십시오."`, `data-prev="앞 기억"`, `data-next="다음 기억"`, `data-ties="이어진 기억"`)
 		if n := strings.Count(body, "data-resend"); n != 1 {
 			t.Errorf("%s: 다시 보내는 폼 %d개", at, n)
 		}

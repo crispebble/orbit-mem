@@ -167,14 +167,14 @@ func TestRows_실제_원장의_설계의_줄_표(t *testing.T) {
 	c := r.save("빌드", "Node 20으로 빌드한다")
 	r.link(b, c)
 	rows := r.rows(r.last())
-	if len(rows) != 1 || !strings.HasSuffix(rows[0].Text, " 기억과 이었습니다") {
+	if len(rows) != 1 || !strings.HasSuffix(rows[0].Text, " 기억을 이었습니다") || !strings.Contains(rows[0].Text, "「새 배포 시간」") || !strings.Contains(rows[0].Text, "「빌드」") {
 		t.Errorf("%q", brief(rows))
 	}
 
 	_, err = r.s.Unlink(b, c, memory.LinkOriginAI, "", talk)
 	r.must(err)
 	rows = r.rows(r.last())
-	if len(rows) != 1 || !strings.HasSuffix(rows[0].Text, " 기억과의 연결을 뗐습니다") {
+	if len(rows) != 1 || !strings.HasSuffix(rows[0].Text, " 기억의 연결을 뗐습니다") || !strings.Contains(rows[0].Text, "「새 배포 시간」") || !strings.Contains(rows[0].Text, "「빌드」") {
 		t.Errorf("%q", brief(rows))
 	}
 

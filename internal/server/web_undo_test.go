@@ -406,6 +406,31 @@ func TestUndo_뒤에_다시_바뀌었으면_때와_곳을_말하고_되살리는
 	}
 }
 
+// 끊겨 있던 컴퓨터의 쓰기는 서버에 늦게 닿는다. 거절의 글은 다른 화면처럼 그 글을 쓴 때를 말한다.
+func TestUndo_늦게_온_변경으로_거절하면_닿은_때가_아니라_쓴_때를_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	id := h.seed("가")
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), id, "고친 글이다.")
+	h.save(h.session("s-a"), memory.KindFact, "곁의 것", "곁의 글.", "")
+	all := one(t, h.page("/changes"), "모두 되돌리기 2")
+	h.desk.sync()
+	late := h.desk.make("memory_update", edit(id, "늦게 온 글이다."))
+	h.w.later(3 * time.Hour)
+	h.desk.send(late, time.Second)
+	when := whenOf(h.page("/changes/" + h.w.lines(h.who.User)[0].ID + "/" + id))
+	wrote := regexp.MustCompile(`^(.*? UTC)에 `).FindStringSubmatch(when)
+	came := regexp.MustCompile(`서버에는 (.*? UTC)에 도착했습니다`).FindStringSubmatch(when)
+	if wrote == nil || came == nil || wrote[1] == came[1] {
+		t.Fatalf("제목 아래 %q", when)
+	}
+	said := alertText(h.refused(all, "다시 바뀌었습니다"))
+	if !strings.Contains(said, wrote[1]+"에 ") || strings.Contains(said, came[1]) {
+		t.Errorf("쓴 때 %q가 아니라 닿은 때 %q를 말한다: %q", wrote[1], came[1], said)
+	}
+}
+
 func TestUndo_되돌리지_않는_때마다_까닭과_다음에_할_일을_말한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	// 이 변경으로 생긴 기억이 그 뒤에 바뀌었다: 되돌아갈 버전이 없다.
@@ -804,6 +829,46 @@ func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 	h.w.later(time.Minute)
 	if got := toastText(h.page(at)); got != "" {
 		t.Errorf("1분 뒤의 알림 %q", got)
+	}
+}
+
+// 두 번 누른 화면의 「이미」도 새로 고침에 계속 남지 않는다.
+func TestUndo_이미_되돌렸다는_알림도_방금_누른_것에만_나온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.save(h.session("s-a"), memory.KindFact, "포트", "4300.", "")
+	p := one(t, h.page("/changes"), "되돌리기: 포트")
+	h.follow(p)
+	body, at := h.follow(p)
+	if got := toastText(body); got != "이미 되돌렸습니다" {
+		t.Fatalf("알림 %q", got)
+	}
+	h.w.later(time.Minute)
+	if got := toastText(h.page(at)); got != "" {
+		t.Errorf("1분 뒤의 알림 %q (%s)", got, at)
+	}
+}
+
+// 스크립트는 답의 화면이 어느 주소의 것인지 알아야 한다: 막은 기억을 연 거절은 누른 화면의 주소가 아니다. 안 그러면 좁은 화면의
+// 목록에서 누른 사람에게 까닭이 가려진 칸에 놓인다.
+func TestUndo_거절한_화면의_주소를_스크립트에_알려_준다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	m := h.save(h.session("s-0"), memory.KindFact, "개발 포트", "4300 포트를 쓴다.", "")
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), m.ID, "4310 포트를 쓴다.")
+	blocked := one(t, h.page("/changes"), "되돌리기: 개발 포트")
+	first := strings.Split(blocked.action, "/")[2]
+	h.revise(h.session("s-b"), m.ID, "4320 포트를 쓴다.")
+	got := h.press(blocked)
+	if want := "/changes/" + first + "/" + m.ID; got.Code != http.StatusConflict || got.Header().Get("Content-Location") != want {
+		t.Errorf("막은 기억: %d %q, 바라는 것 %q", got.Code, got.Header().Get("Content-Location"), want)
+	}
+	// 기억을 열지 않는 거절은 보던 화면 그대로다.
+	stale := one(t, h.page("/changes"), "되돌리기: 개발 포트")
+	stale.form.Set("seen", "x")
+	if got := h.press(stale); got.Code != http.StatusConflict || got.Header().Get("Content-Location") != "/changes" {
+		t.Errorf("보던 화면: %d %q", got.Code, got.Header().Get("Content-Location"))
 	}
 }
 
@@ -1272,6 +1337,163 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	}
 }
 
+// 옛 버전이 핵심이었다고 올리지 않는다. 핵심의 자리가 없어질 때만 알림이 말한다.
+func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const left = "핵심에서는 내렸습니다"
+	h := newHistory(t)
+	pin := func(id string, on bool) {
+		h.write(func(st *memory.Store) error {
+			_, _, err := st.SetPin(id, on, h.terminal(h.laptop))
+			return err
+		})
+	}
+	restore := func(id string) string {
+		body, _ := h.follow(one(t, h.page("/memories/"+id), "되살리기: 버전 1"))
+		return toastText(body)
+	}
+	long := strings.Repeat("긴 글 ", 220)
+	a := h.save(h.session("s-a"), memory.KindRule, "배포 요일", "월요일에 배포한다.", "배포 요일")
+	h.revise(h.session("s-a"), a.ID, "화요일에 배포한다.")
+	pin(a.ID, true)
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || !h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("지금 핵심인 기억: 알림 %q", got)
+	}
+	remove := func() {
+		h.write(func(st *memory.Store) error {
+			state := memory.StateRemoved
+			_, err := st.Update(memory.UpdateInput{ID: a.ID, State: &state, Who: h.terminal(h.laptop)})
+			return err
+		})
+	}
+	// 치운 기억은 이미 핵심이 아니다: 이번에 빠진 것이 아니다.
+	remove()
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("치운 핵심: 알림 %q", got)
+	}
+	// 대체한 기억이 핵심이면 그 자리를 잇는다.
+	remove()
+	b := h.save(h.session("s-b"), memory.KindRule, "새 배포 요일", "수요일에 배포한다.", "배포 요일")
+	pin(b.ID, true)
+	if got := restore(a.ID); !strings.Contains(got, "「새 배포 요일」 기억은 대체됐습니다") || strings.Contains(got, left) || !h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("핵심을 대체함: 알림 %q", got)
+	}
+	// 되살린 글이 길어 자리가 모자란다.
+	c := h.save(h.session("s-c"), memory.KindRule, "긴 규칙", long, "긴 규칙")
+	h.revise(h.session("s-c"), c.ID, "짧은 규칙.")
+	pin(c.ID, true)
+	for _, title := range []string{"채움 하나", "채움 둘", "채움 셋"} {
+		pin(h.save(h.session("s-d"), memory.KindRule, title, long, title).ID, true)
+	}
+	if got := restore(c.ID); !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("자리가 모자람: 알림 %q", got)
+	}
+	// 대체한 핵심의 자리도 되살린 글이 길면 잇지 못한다.
+	d := h.save(h.session("s-e"), memory.KindRule, "짧은 규칙", "짧게 쓴다.", "긴 규칙")
+	pin(d.ID, true)
+	if got := restore(c.ID); !strings.Contains(got, "「짧은 규칙」 기억은 대체됐습니다") || !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("대체한 핵심의 자리가 모자람: 알림 %q", got)
+	}
+}
+
+// 바깥에서 온 글은 더 믿는 기억으로 되살리지 못한다. 단추 자리에 까닭이 있고, 거절의 화면에도 그 단추가 없다.
+func TestRestore_바깥_글이면_단추_대신_까닭이_있고_직접_보내도_거절된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const why = "바깥에서 온 글이라 이 글로 바꿀 수 없습니다"
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", map[string]any{"kind": "fact", "title": "휴지통", "body": "바깥의 글.", "appliesTo": "user",
+		"source": map[string]any{"kind": "file", "ref": "https://example.com/a", "trust": "untrusted"}}))
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), id, "바깥의 글을 보고 쓴 글.")
+	// 기억도 바깥 글뿐이면 전처럼 되살린다.
+	body := h.page("/memories/" + id)
+	first := one(t, body, "되살리기: 버전 1")
+	if strings.Contains(plainText(body), why) {
+		t.Errorf("바깥 글뿐인 기억인데 막는다")
+	}
+	h.w.later(time.Hour)
+	say := func(who memory.Who, text string) {
+		h.write(func(st *memory.Store) error {
+			_, err := st.Update(memory.UpdateInput{ID: id, Body: &text, Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: text}}, TrustLimit: memory.TrustOwner, Who: who})
+			return err
+		})
+	}
+	say(h.session("s-b"), "내 글.")
+	undo := one(t, h.page("/changes"), "되돌리기: 휴지통")
+	h.w.later(time.Hour)
+	say(h.session("s-c"), "내 다음 글.")
+	body = h.page("/memories/" + id)
+	if got := buttonsNamed(body, "되살리기: "); len(got) != 1 || got[0].name != "되살리기: 버전 3" || strings.Count(plainText(body), why) != 2 {
+		t.Errorf("단추 %+v\n%s", got, plainText(body))
+	}
+	first.form.Set("seen", "4")
+	h.refused(first, "되살리지 못했습니다", why)
+	if got := h.body(id); got != "내 다음 글." {
+		t.Errorf("지금 글 %q", got)
+	}
+	// 버전 3의 고침을 되돌리려다 막힌 화면: 되돌아갈 버전 2가 바깥 글이라 기억을 여는 길만 있다.
+	got := h.refused(undo, "되돌리지 못했습니다", "다시 바뀌었습니다")
+	if len(buttonsNamed(got, "버전 2로 되살리기")) != 0 || !strings.Contains(got, ">기억 열기</a>") {
+		t.Errorf("다음에 할 일: %s", alertBlock.FindString(got))
+	}
+}
+
+// 되돌리기와 다시 적용은 남는 글이 바깥 글이면 거절하고, 화면은 어느 기억 때문인지 말한다.
+func TestUndo_남는_글이_바깥에서_온_글이면_제목을_말하고_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	outside := func(h *history) string {
+		id := madeID(t, h.on("memory_save", map[string]any{"kind": "fact", "title": "휴지통", "body": "바깥의 글.", "appliesTo": "user",
+			"source": map[string]any{"kind": "file", "ref": "https://example.com/a", "trust": "untrusted"}}))
+		h.w.later(time.Hour)
+		return id
+	}
+	words := func(h *history, id, text string) {
+		h.again(id, "s-b", func(in *memory.SaveInput) {
+			in.Title, in.Body = "휴지통", text
+			in.Source, in.TrustLimit = memory.Source{Kind: memory.SourceQuote, Excerpt: "그 글로 하자"}, memory.TrustOwner
+		})
+		if m := h.w.memory(h.who.User, id); m.Trust != memory.TrustOwner {
+			t.Fatalf("말이 붙지 않았다: %+v", m)
+		}
+	}
+	t.Run("되돌리기", func(t *testing.T) {
+		h := newHistory(t)
+		id := outside(h)
+		h.revise(h.session("s-b"), id, "보고 고친 글.")
+		h.w.later(time.Hour)
+		words(h, id, "보고 고친 글.")
+		other := h.save(h.session("s-b"), "fact", "딴 기억", "딴 글.", "")
+		var edit string
+		for _, e := range h.w.lines(h.who.User) {
+			if e.ProposalKind == memory.ChangeUpdate {
+				edit = e.ID
+			}
+		}
+		undo := slices.DeleteFunc(buttonsNamed(h.page("/changes"), "되돌리기: 휴지통"), func(p pressable) bool { return p.action != "/changes/"+edit+"/undo" })
+		if len(undo) != 1 {
+			t.Fatalf("고침의 단추 %+v", undo)
+		}
+		h.refused(undo[0], "되돌리지 못했습니다", "「휴지통」: 되돌아갈 글이 바깥에서 온 글이라 바꿀 수 없습니다")
+		if got := h.body(id); got != "보고 고친 글." || h.body(other.ID) != "딴 글." {
+			t.Errorf("지금 글 %q", got)
+		}
+	})
+	t.Run("다시 적용", func(t *testing.T) {
+		h := newHistory(t)
+		id := outside(h)
+		words(h, id, "바깥의 글.")
+		change := h.firstChanges()[0]
+		h.follow(one(t, h.page("/changes"), "되돌리기: 휴지통"))
+		redo := one(t, h.page("/changes/"+change+"/"+id), "다시 적용: 휴지통")
+		h.w.later(time.Hour)
+		h.revise(h.session("s-c"), id, "보고 고친 글.")
+		h.refused(redo, "다시 적용하지 못했습니다", "「휴지통」: 다시 적용하면 남는 글이 바깥에서 온 글이라 바꿀 수 없습니다")
+		if m := h.w.memory(h.who.User, id); m.Trust != memory.TrustUntrusted {
+			t.Errorf("%+v", m)
+		}
+	})
+}
+
 // linkOnly links the memory from to to with a memory_update that changes nothing else, and gives the line it wrote,
 // "" when it wrote none.
 func (h *history) linkOnly(from, to string) (line string) {
@@ -1381,6 +1603,10 @@ func TestChooseSplit_두_단추는_글을_고르고_되돌리면_표시가_돌�
 			}
 			if got := toastText(body); got != c.said {
 				t.Errorf("알림 %q", got)
+			}
+			// 두 글이 끝난 주소의 화면은 목록이고 창 제목도 목록의 것이다.
+			if !strings.Contains(body, "<title>바뀐 것 · ") {
+				t.Errorf("창 제목이 목록의 것이 아니다 (%s)", at)
 			}
 			body, _ = h.follow(toasted(t, body, "되돌리기"))
 			if got := h.body(id); got != "지운 것은 30일 동안 둔다." {

@@ -37,14 +37,14 @@ const (
 var pageFiles embed.FS
 
 // pageParts are the other files a page takes templates from.
-var pageParts = map[string][]string{"memories": {"memory.html"}, "changes": {"memory.html"}}
+var pageParts = map[string][]string{"memories": {"memory.html"}, "changes": {"memory.html"}, "graph": {"memory.html"}}
 
 // pageTemplates are the pages, each with its own "main" inside one of two frames: "app" (layout of a logged-in page, with
 // the sidebar) and "layout" (a page without a web login).
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
 	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
-		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account", "memories", "changes"} {
+		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account", "memories", "changes", "graph"} {
 		files := []string{"web/layout.html", "web/app.html", "web/drawing.html"}
 		for _, part := range pageParts[name] {
 			files = append(files, "web/"+part)
@@ -80,10 +80,15 @@ type menu struct {
 	Mark    string       // 로그인한 계정의 표시(accountMark)
 	Scripts bool         // 스크립트를 쓸 수 있는 길인가. guardPage만 정한다
 	counts  func() menuNumbers
+
+	connections func() int
 }
 
-// Counts are the numbers of the menu.
+// Counts are the numbers of the memory screens in the menu.
 func (m *menu) Counts() menuNumbers { return m.counts() }
+
+// Connections is the number beside the connections in the menu, 0 for none to show.
+func (m *menu) Connections() int { return m.connections() }
 
 // T is the text of key in the language of the page.
 func (v *view) T(key string, args ...any) string { return i18n.TIn(v.Lang, key, args...) }
@@ -102,7 +107,7 @@ func newView(r *http.Request, title string) *view {
 	v.Title = v.T(title)
 	if who, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
 		v.User, v.Disk = who.name, who.disk
-		v.Menu = &menu{who.admin, who.section, who.waiting, who.pages, who.mark, who.scripts, who.counts}
+		v.Menu = &menu{who.admin, who.section, who.waiting, who.pages, who.mark, who.scripts, who.counts, who.connections}
 	}
 	return v
 }

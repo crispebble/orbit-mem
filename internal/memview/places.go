@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -68,6 +69,35 @@ func Identify(space string, places []Place) []Place {
 	return places
 }
 
+// 처음 다섯 제품은 차례대로 이 색이다.
+var productColors = []string{"#5b93ff", "#f5b75c", "#ff7f8e", "#4fd6c4", "#a98bff"}
+
+// productColor는 i번째(0부터) 제품의 색이다. 여섯째부터는 색의 각도를 황금각으로 나누되 앞의 다섯 색의 각도 둘레는
+// 건너뛰고, 채도와 밝기는 앞의 것과 비슷하게 둔다. 제품이 늘어도 앞의 색은 그대로다.
+func productColor(i int) string {
+	if i < len(productColors) {
+		return productColors[i]
+	}
+	taken := []float64{219.5, 35.7, 353, 172, 255.5} // productColors의 각도
+	for k, n := 0, len(productColors); ; k++ {
+		hue := math.Mod(100+float64(k)*137.508, 360)
+		if slices.ContainsFunc(taken, func(a float64) bool { return math.Abs(math.Remainder(hue-a, 360)) < 14 }) {
+			continue
+		}
+		if n == i {
+			return hsl(hue, 0.8, 0.68)
+		}
+		n++
+	}
+}
+
+// tint는 #rrggbb 색을 흰색 쪽으로 옅게 한다.
+func tint(color string) string {
+	n, _ := strconv.ParseUint(color[1:], 16, 32)
+	light := func(c uint64) uint64 { return c + (255-c)*28/100 }
+	return fmt.Sprintf("#%02x%02x%02x", light(n>>16), light(n>>8&255), light(n&255))
+}
+
 const (
 	colorAll     = "#cbd7f0"
 	colorRepo    = "#9aa6bd" // 제품이 없는 저장소와 폴더
@@ -123,13 +153,12 @@ func Places(ms []memory.Memory, pairs, names map[string]string) []Place {
 		out = append(out, Place{Scope: place.ScopeGlobal, Kind: PlaceAll, Color: colorAll})
 	}
 	for i, name := range products {
-		// 색의 각도를 황금각으로 나눠, 앞 제품의 색을 두고 몇 개든 는다.
-		hue := math.Mod(float64(i)*137.5+217, 360)
+		color := productColor(i)
 		scope := "product:" + name
-		out = append(out, Place{Scope: scope, Kind: PlaceProduct, Name: name, Color: hsl(hue, 0.85, 0.65)})
+		out = append(out, Place{Scope: scope, Kind: PlaceProduct, Name: name, Color: color})
 		for _, c := range children {
 			if c.under == scope {
-				c.Color = hsl(hue, 0.85, 0.77)
+				c.Color = tint(color)
 				out = append(out, c)
 			}
 		}

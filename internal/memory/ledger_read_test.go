@@ -81,7 +81,7 @@ func TestLedgerReadHeads_적힌_차례이고_때가_같아도_흔들리지_않�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := (LedgerHead{ID: e.ID, At: e.At, Kind: ChangeSave, Actor: ActorAI, Channel: e.Channel, Connection: ConnectionLocal}); first != w {
+	if w := (LedgerHead{ID: e.ID, At: e.At, Written: e.At, Kind: ChangeSave, Actor: ActorAI, Channel: e.Channel, Connection: ConnectionLocal}); first != w {
 		t.Errorf("첫 줄 %+v, 바라는 것 %+v", first, w)
 	}
 	if last.RevertOf != want[len(want)-2] || heads[len(heads)-2].RevertedBy != last.ID || last.Kind != ChangeRevert {
@@ -276,6 +276,77 @@ func TestLedgerReadLinking_그_기억들의_연결을_더하거나_뗀_줄만_�
 		if got, err := s.LedgerLinking(x.ids); err != nil || !slices.Equal(lineIDs(got), x.want) {
 			t.Errorf("%v: %v %v, 바라는 것 %v", x.ids, lineIDs(got), err, x.want)
 		}
+	}
+}
+
+// 원장의 한 줄이 깨져도(빈 글, 끊긴 JSON) 기억 화면이 쓰는 읽기는 된다: 그 줄만 넘긴다(scanLedger가 하는 대로).
+func TestLedgerRead_깨진_줄이_있어도_대체와_연결을_읽는다(t *testing.T) {
+	for name, broken := range map[string]string{
+		"빈 targets":    `targets=''`,
+		"끊긴 targets":   `targets='["m-'`,
+		"빈 before":     `before=''`,
+		"끊긴 links":     `before='{"links":["'`,
+		"끊긴 linksGone": `before='{"linksGone":["'`,
+		"끊긴 link":      `before='{"link":"'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			winner, loser, other := "m-0000000000a1", "m-0000000000a2", "m-0000000000a3"
+			for i, id := range []string{winner, loser, other} {
+				seedMemory(t, s, id, fact(fmt.Sprintf("사실 %d", i), fmt.Sprintf("%d번 글", i), ""))
+			}
+			last := func() string {
+				heads := headsOf(t, s)
+				return heads[len(heads)-1].ID
+			}
+			c.t = c.t.Add(time.Hour)
+			bad := changeBy(t, s, bodyEdit(other, "고친 글"))
+			c.t = c.t.Add(time.Hour)
+			if _, err := s.SupersedeAs(loser, winner, "새것", ai); err != nil {
+				t.Fatal(err)
+			}
+			replaced := last()
+			c.t = c.t.Add(time.Hour)
+			if _, _, err := s.Link(LinkInput{From: winner, To: other, Origin: LinkOriginAI, Who: ai}); err != nil {
+				t.Fatal(err)
+			}
+			linked := last()
+			if _, err := s.DB().Exec(`UPDATE ledger SET `+broken+` WHERE id=?`, bad); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.LedgerReplacedBy(winner); err != nil || !slices.Equal(lineIDs(got), []string{replaced}) {
+				t.Errorf("대체: %v %v", lineIDs(got), err)
+			}
+			if got, err := s.LedgerLinking([]string{winner}); err != nil || !slices.Equal(lineIDs(got), []string{linked}) {
+				t.Errorf("연결: %v %v", lineIDs(got), err)
+			}
+		})
+	}
+}
+
+// schema 8 전에 연결 제안을 받아들인 줄은 만든 연결을 before.link 하나에만 적는다: links만 보면 그 줄이 빠진다.
+func TestLedgerReadLinking_links가_없는_연결_제안의_줄도_준다(t *testing.T) {
+	s, _ := newTestStore(t)
+	a, b := "m-0000000000a1", "m-0000000000a2"
+	seedMemory(t, s, a, fact("하나", "하나의 글", ""))
+	seedMemory(t, s, b, fact("둘", "둘의 글", ""))
+	p, err := s.Propose(ProposalInput{Kind: ProposalLink, Title: "잇기", MemoryIDs: []string{a, b}, Payload: Payload{Note: "함께 본다"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE ledger SET before=json_remove(before,'$.links') WHERE id=?`, res.LedgerID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LedgerLinking([]string{a})
+	if err != nil || !slices.Equal(lineIDs(got), []string{res.LedgerID}) {
+		t.Fatalf("%v %v, 바라는 줄 %s", lineIDs(got), err, res.LedgerID)
+	}
+	if got[0].Before.Link == "" || len(got[0].Before.Links) != 0 {
+		t.Fatalf("바탕: 줄이 link만 적지 않는다: %+v", got[0].Before)
 	}
 }
 

@@ -28,7 +28,8 @@ func targetName(t string) string {
 	return i18n.T("target." + t)
 }
 
-// cmdLedger prints the change effect ledger, newest first.
+// cmdLedger prints the change effect ledger, newest first: the lines of this computer and, on a connected one, those of the
+// account's ledger it has received or not sent yet.
 func cmdLedger(a *app, args []string) error {
 	fs := a.flags("ledger")
 	all := fs.Bool("all", false, i18n.T("flag.ledger.all"))
@@ -46,12 +47,12 @@ func cmdLedger(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
-	unsent, err := unsentLines()
+	theirs, unsent, err := accountLines(*n)
 	if err != nil {
 		return err
 	}
-	if len(unsent) > 0 { // 보내지 못한 것이 없으면 이 컴퓨터의 원장 그대로다
-		rows = append(rows, unsent...)
+	if len(theirs) > 0 {
+		rows = append(rows, theirs...)
 		slices.SortStableFunc(rows, func(a, b memory.LedgerEntry) int { return cmp.Compare(b.At, a.At) })
 		if *n > 0 && len(rows) > *n {
 			rows = rows[:*n]
@@ -65,7 +66,7 @@ func cmdLedger(a *app, args []string) error {
 		}
 		out := []row{}
 		for _, e := range rows {
-			out = append(out, row{e, slices.ContainsFunc(unsent, func(u memory.LedgerEntry) bool { return u.ID == e.ID })})
+			out = append(out, row{e, unsent[e.ID]})
 		}
 		return a.json(out)
 	}
@@ -82,7 +83,7 @@ func cmdLedger(a *app, args []string) error {
 		if e.Channel == memory.ChannelWeb {
 			title = "[" + i18n.T("cli.ledger.web") + "] " + title
 		}
-		if slices.ContainsFunc(unsent, func(u memory.LedgerEntry) bool { return u.ID == e.ID }) {
+		if unsent[e.ID] {
 			title = "[" + i18n.T("cli.unsent_mark") + "] " + title
 		}
 		fmt.Fprintf(a.stdout, "%s %s %-6s %s %s · %s %s\n", time.UnixMilli(e.At).Format("2006-01-02"), e.ID, verdict, e.ProposalKind,
@@ -104,19 +105,29 @@ func cmdLedger(a *app, args []string) error {
 	return nil
 }
 
-// unsentLines are the lines of the account's ledger of changes made here that the server does not have yet.
-func unsentLines() (out []memory.LedgerEntry, err error) {
+// accountLines are the newest n lines (all for 0) of the account's ledger as this computer has it, with the changes made here that
+// the server does not have yet: unsent holds the ids of those. None when the computer has no copy (it is not connected) or the copy
+// has a schema this version does not read. Any other failure to read the copy is the error.
+func accountLines(n int) (rows []memory.LedgerEntry, unsent map[string]bool, err error) {
 	view, info, err := cloudDir().OpenView()
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer view.Close()
 	if info.State != memory.SchemaOK {
-		return nil, nil
+		return nil, nil, nil
 	}
-	rows, err := view.Ledger(memory.LedgerFilter{})
-	return slices.DeleteFunc(rows, func(e memory.LedgerEntry) bool { return !view.Unsent(e.ID) }), err
+	if rows, err = view.Ledger(memory.LedgerFilter{Limit: n}); err != nil {
+		return nil, nil, err
+	}
+	unsent = map[string]bool{}
+	for _, e := range rows {
+		if view.Unsent(e.ID) {
+			unsent[e.ID] = true
+		}
+	}
+	return rows, unsent, nil
 }

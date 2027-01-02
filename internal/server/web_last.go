@@ -56,7 +56,12 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 			lines = append(lines, t)
 		}
 	}
-	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(l.index(b.ID), l.index(a.ID)) })
+	// 줄의 자리는 한 번만 찾는다: 견줄 때마다 원장을 훑으면 버전이 많은 기억의 화면이 늦다.
+	place := make(map[string]int, len(l.heads))
+	for i, h := range l.heads {
+		place[h.ID] = i
+	}
+	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(place[b.ID], place[a.ID]) })
 	m, err := st.Get(id)
 	if err != nil {
 		return c, nil, false, err
@@ -77,10 +82,11 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 }
 
 // overtaken says whether the change c only put others out of use for the memory id, without writing it, and one of them is not
-// so any more: undoing c is always refused then, and the memory itself has nothing to take back.
+// as the change left it any more (in use again, or changed since): undoing c is always refused then, and the memory itself has
+// nothing to take back.
 func (p *memoriesPager) overtaken(c memory.LedgerChange, id string) bool {
 	return !wrote(c, id) && slices.ContainsFunc(c.Before.Memories, func(old memory.Memory) bool {
-		return old.State != memory.StateSuperseded && c.After[old.ID].SupersededBy == id && p.byID[old.ID].SupersededBy != id
+		return old.State != memory.StateSuperseded && c.After[old.ID].SupersededBy == id && !memory.SameHeld(c.After[old.ID], p.byID[old.ID])
 	})
 }
 
@@ -335,11 +341,8 @@ func (p *memoriesPager) says(c memory.LedgerChange, id string, o outcome, told b
 	did := p.didTo(c, id)
 	var out []string
 	if !told {
-		at := c.At
-		if wrote(c, id) { // 이력은 버전을 쓴 때를 적는다: 늦게 온 쓰기의 줄은 그보다 나중에 적힌다
-			at = cmp.Or(c.After[id].UpdatedAt, at)
-		}
-		out = append(out, p.say("web.memory.press.change", p.when(at), strings.Join(did, ", ")))
+		// 이력은 버전을 쓴 때를 적는다: 늦게 온 쓰기의 줄은 그보다 나중에 적힌다.
+		out = append(out, p.say("web.memory.press.change", p.when(c.Written()), strings.Join(did, ", ")))
 	} else if len(did) > 1 {
 		out = append(out, strings.Join(did, ", "))
 	}

@@ -120,9 +120,71 @@ func noSplitError(in SplitChoice) error {
 	return i18n.Errorf("memory.err.no_flag", ErrInvalid, in.Mark)
 }
 
+// choosableTx is the losing text of mark with the trust ChooseSplit goes by, which the screens show as well (splitTx): that of
+// lostTextTx, but a text written without a source of its own is from outside also when
+//   - the memory, or the one of the common text, had sources from outside alone when that text was written, whatever was taken off since:
+//     바깥 글의 저장을 되돌려도 그 글을 보고 쓴 쪽은 그대로다;
+//   - the common text is itself from outside in a memory that is believed, or is not told of a memory that had a source from outside
+//     (outsideOfTx): RestoreSeen and the revert of this choice would refuse it then.
+//
+// lostTextTx를 고치지 않는다: 늦은 쓰기가 치운 기억을 되살릴지를 그것으로 정하므로(believedTx), 먼저 적용된 되돌리기에 따라 판정이 달라진다.
+func choosableTx(q *readTexts, mark splitMark) (OtherText, error) {
+	lost, based, err := sinceTakenOffTx(q, mark)
+	if err != nil || !believedText(lost) {
+		return lost, err
+	}
+	id, version := mark.holder(), mark.Lost
+	if based {
+		id, version = mark.BaseOf, mark.Base
+	}
+	outside, err := q.outsideOf(id, id == mark.holder())
+	if err != nil {
+		return OtherText{}, err
+	}
+	if outside[version] {
+		lost.Trust = TrustUntrusted
+	}
+	return lost, nil
+}
+
+// sinceTakenOffTx is the first half of choosableTx, which outsideOfTx goes by: 공통 글이 바깥 글인지를 묻지 않아 서로 부르며 돌지 않는다.
+// based says that the trust of the text is that of the common one, which is there: it has no source of its own.
+func sinceTakenOffTx(q *readTexts, mark splitMark) (lost OtherText, based bool, err error) {
+	lost, sourced, err := lostWrittenTx(q, mark)
+	if err != nil || sourced || !believedText(lost) {
+		return lost, false, err
+	}
+	for _, text := range []struct {
+		id      string
+		version int
+	}{{mark.holder(), mark.Lost}, {mark.BaseOf, mark.Base}} {
+		if text.version <= 0 {
+			continue
+		}
+		vs, err := q.history(text.id)
+		if err != nil {
+			return lost, false, err
+		}
+		i := slices.IndexFunc(vs, func(v Version) bool { return v.Version == text.version })
+		if i < 0 {
+			continue
+		}
+		based = text.version == mark.Base && text.id == mark.BaseOf
+		past, err := q.sourcesOf(text.id)
+		if err != nil {
+			return lost, false, err
+		}
+		// 그 글을 처음 쓴 때와, 쓴 쪽이 본 버전이 생긴 때를 함께 본다: 글은 그대로인데 그사이 믿는 출처가 떨어졌을 수 있다.
+		if Untrusted(past.trustBy(vs[textSince(vs, i)])) || Untrusted(past.trustBy(vs[i])) {
+			lost.Trust = TrustUntrusted
+		}
+	}
+	return lost, based, nil
+}
+
 // takeLostTx makes the losing text of mark the current one of its memory, as part of the change cs.
 func (s *Store) takeLostTx(tx *sql.Tx, cs *changeSet, in SplitChoice, mark splitMark, who Who) error {
-	lost, err := lostTextTx(tx, mark)
+	lost, err := choosableTx(readOnce(tx), mark)
 	if err != nil {
 		return err
 	}

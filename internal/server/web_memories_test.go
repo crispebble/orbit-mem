@@ -364,7 +364,7 @@ func TestMemories_스크립트가_바꿔_끼울_자리를_표시한다(t *testin
 	page := p.get("/memories/"+a.ID, who.cookie)
 	wantMemory(t, page, 200,
 		`data-part="nav"`, `data-part="list"`, `data-part="notice"`, `data-part="memory"`, `data-scroll="list"`, `data-scroll="memory"`,
-		`id="words" data-failed="`, `action="/memories" data-swap="list notice"`,
+		`id="words" data-failed="`, `data-unlisted="`, `action="/memories" data-swap="list notice"`,
 		`id="place-`+place+`" href="/memories?in=`+place+`" data-swap="nav list memory notice"`,
 		`id="row-`+b.ID+`" href="/memories/`+b.ID+`" data-swap="memory notice"`,
 		`<h1 id="list-title" tabindex="-1"`, `<h1 id="memory-title" tabindex="-1"`)
@@ -1075,5 +1075,77 @@ func TestMemories_앞뒤와_자리의_칸은_늘_있고_이어진_것이_없으�
 	lacks(t, page, ">이어진 기억") // 보이는 글로는 없다. #words의 data-ties는 스크립트의 것이다
 	if n := len(slots.FindAllString(page.Body.String(), -1)); n != 2 {
 		t.Errorf("목록에 없는 기억의 앞뒤 칸 %d개", n)
+	}
+}
+
+// 원장의 한 줄이 깨져도 기억 화면은 열린다: 읽는 길은 그 줄만 넘긴다.
+func TestMemories_원장의_한_줄이_깨져도_기억_화면은_열린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	a, b := h.seed("가"), h.seed("나")
+	h.must(func(st *memory.Store) error {
+		if _, err := st.SupersedeAs(b, a, "새것", h.terminal(h.laptop)); err != nil {
+			return err
+		}
+		_, _, err := st.Link(memory.LinkInput{From: a, To: h.seed("다"), Origin: memory.LinkOriginAI, Who: h.session("s-l")})
+		return err
+	})
+	first := h.w.lines(h.who.User)
+	bad := first[len(first)-1].ID // 가장 옛 줄: 가의 저장
+	for _, broken := range []string{`targets=''`, `targets='["m-'`, `before='{"links":["'`, `before='{"linksGone":["'`, `before='{"link":"'`} {
+		h.must(func(st *memory.Store) error {
+			_, err := st.DB().Exec(`UPDATE ledger SET `+broken+` WHERE id=?`, bad)
+			return err
+		})
+		for _, path := range []string{"/memories/" + a, "/memories", "/changes", "/graph", "/graph.json"} {
+			if got := h.get(path); got.Code != http.StatusOK {
+				t.Errorf("%s: %s = %d\n%s", broken, path, got.Code, h.w.log)
+			}
+		}
+	}
+}
+
+// 버전을 쓴 줄은 줄의 모양(저장, 고침, 여러 버전을 한 번에 씀, 완전 삭제로 비움)에서 나온다. 지어낸 줄들로 버전마다
+// 가장 새 줄을, 없으면 비운 줄 가운데 가장 옛 것을 고르는지 본다.
+func TestLinesByVersion_버전마다_그_버전을_쓴_줄을_준다(t *testing.T) {
+	const id = "m-0000000000a1"
+	rng := rand.New(rand.NewPCG(3, 4))
+	for n := range 500 {
+		lines := make([]memory.LedgerChange, rng.IntN(12))
+		for i := range lines {
+			l := &lines[i]
+			l.ID, l.After = fmt.Sprint("l-", i), map[string]memory.Memory{}
+			if rng.IntN(5) > 0 {
+				l.After[id] = memory.Memory{ID: id, Version: 1 + rng.IntN(8)}
+			}
+			switch rng.IntN(4) {
+			case 0:
+				l.Before.Created = []string{id}
+			case 1:
+				l.Before.Memories = []memory.Memory{{ID: id, Version: rng.IntN(8)}}
+			case 2:
+				l.Before.Forgotten = []string{"m-0000000000b2"}
+			}
+		}
+		got := linesByVersion(lines, id)
+		for version := range 10 {
+			var want *memory.LedgerChange
+			for i := range lines { // 새것부터다
+				after, ok := lines[i].After[id]
+				wrote := slices.Contains(lines[i].Before.Created, id) ||
+					slices.ContainsFunc(lines[i].Before.Memories, func(m memory.Memory) bool { return version > m.Version })
+				if want == nil && ok && version >= 1 && version <= after.Version && wrote {
+					want = &lines[i]
+				}
+			}
+			for i := len(lines) - 1; i >= 0 && want == nil; i-- {
+				if after, ok := lines[i].After[id]; ok && after.Version == version && len(lines[i].Before.Forgotten) > 0 {
+					want = &lines[i]
+				}
+			}
+			if version >= 1 && got[version] != want {
+				t.Fatalf("%d번째 버전 %d: %v, 바라는 것 %v", n, version, got[version], want)
+			}
+		}
 	}
 }

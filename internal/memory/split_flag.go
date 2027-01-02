@@ -200,13 +200,13 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]Split{}
+	out, texts := map[string][]Split{}, readOnce(s.db)
 	for _, m := range marks {
 		have := out[m.MemoryID]
 		if len(have) == MaxSplitsShown {
 			continue
 		}
-		one, err := splitTx(s.db, m, have)
+		one, err := splitTx(texts, m, have)
 		if err != nil {
 			if failed == nil || !unreadable(err) { // DB의 오류는 깨진 표시에 가려지지 않는다
 				failed = err
@@ -218,8 +218,8 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	return out, failed
 }
 
-// splitTx is the mark m with its texts. have are those of the same memory read before it.
-func splitTx(q querier, m splitMark, have []Split) (one Split, err error) {
+// splitTx is the mark m with its texts, the losing one as ChooseSplit reads it (choosableTx). have are those of the same memory read before it.
+func splitTx(q *readTexts, m splitMark, have []Split) (one Split, err error) {
 	one = Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
 	if len(have) > 0 {
 		one.Now = have[0].Now
@@ -228,7 +228,7 @@ func splitTx(q querier, m splitMark, have []Split) (one Split, err error) {
 	} else if one.Now, err = otherTextTx(q, current.ID, current.Version); err != nil {
 		return one, err
 	}
-	if one.Lost, err = lostTextTx(q, m); err != nil {
+	if one.Lost, err = choosableTx(q, m); err != nil {
 		return one, err
 	}
 	if m.Base > 0 {
@@ -281,20 +281,26 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 // 다시 저장해 출처만 붙은 기억은 버전이 오르지 않는다. 그것을 받지 못한 쪽이 웹의 글을 보고 쓴 것이, 이쪽에 붙은 사용자의 말 덕에 믿는
 // 글이 되면 안 된다.
 func lostTextTx(q querier, m splitMark) (OtherText, error) {
-	out, sourced, err := writtenTextTx(q, m.holder(), m.Lost)
+	out, _, err := lostWrittenTx(q, m)
+	return out, err
+}
+
+// lostWrittenTx is lostTextTx, and whether the text was written with a source of its own.
+func lostWrittenTx(q querier, m splitMark) (out OtherText, sourced bool, err error) {
+	out, sourced, err = writtenTextTx(q, m.holder(), m.Lost)
 	if err != nil || sourced || out.Trust == "" || Untrusted(out.Trust) || m.Base <= 0 {
-		return out, err
+		return out, sourced, err
 	}
 	base, err := otherTextTx(q, m.BaseOf, m.Base)
 	if err != nil || base == (OtherText{}) {
-		return out, err
+		return out, false, err
 	}
 	if by, err := trustByThenTx(q, m.BaseOf, base.At); err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	} else if Untrusted(by) {
 		out.Trust = by
 	}
-	return out, nil
+	return out, false, nil
 }
 
 // writtenTextTx is otherTextTx, and whether the text was written with a source of its own.
@@ -343,7 +349,7 @@ func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLi
 	first := vs[textSince(vs, i)].Version
 	var ids []string
 	for _, l := range lines {
-		if l.version >= first && l.version <= vs[i].Version {
+		if l.version >= first && l.version <= vs[i].Version && len(l.Before.SourceIDs) > 0 && lineSaysText(l, id, first, vs) {
 			ids = append(ids, l.Before.SourceIDs...)
 		}
 	}
@@ -368,8 +374,11 @@ func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLi
 }
 
 // trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
+//
+// 들여온 기억(ImportWith)의 바깥 출처는 때와 상관없이 센다: 그 때는 보낸 컴퓨터의 시계라 여기서 쓴 글보다 늦을 수 있다.
 func trustByThenTx(q querier, id string, at int64) (string, error) {
-	trusts, err := readTrusts(q, `memory_id=? AND at<=?`, id, at)
+	trusts, err := readTrusts(q, `memory_id=? AND (at<=? OR trust IN (?,?)
+		AND (SELECT action FROM memory_versions WHERE memory_id=? ORDER BY version LIMIT 1)=?)`, id, at, TrustUntrusted, TrustSystem, id, VersionImport)
 	if err != nil {
 		return "", err
 	}
@@ -403,6 +412,19 @@ func wroteText(l LedgerEntry, id string, v int) bool {
 	return slices.Contains(l.Before.Created, id) && v <= max(1, l.Before.After[id]) || wroteVersion(l, id, v)
 }
 
+// lineSaysText says whether line l, which left memory id at the text that its version first was the first to hold, said that text: it wrote it, or
+// saved it once more and left the memory, whose versions are vs, a current one. Only the sources of such a line are those of the text. Pure.
+//
+// 기억을 물리거나 치우거나 잇거나 태그를 바꾸며 붙은 사용자의 말은 그 글을 말한 것이 아니다. 저장이 대체를 겸한 줄도, 기억 하나를 대체만 한
+// 줄도 ChangeSupersede다. 뒤의 것은 그 기억을 지금 쓰지 않는 것으로 둔다.
+func lineSaysText(l memoryLine, id string, first int, vs []Version) bool {
+	if wroteText(l.LedgerEntry, id, first) {
+		return true
+	}
+	i, ok := slices.BinarySearchFunc(vs, l.version, func(v Version, version int) int { return cmp.Compare(v.Version, version) })
+	return ok && vs[i].Memory.State == StateCurrent && (l.ProposalKind == ChangeSave || l.ProposalKind == ChangeSupersede)
+}
+
 // memoryLine is a ledger line about one memory: version is the one the memory had once the line was written.
 type memoryLine struct {
 	LedgerEntry
@@ -411,6 +433,9 @@ type memoryLine struct {
 
 // linesOfTx are the ledger lines about memory id, newest first.
 func linesOfTx(q querier, id string) ([]memoryLine, error) {
+	if r, ok := q.(*readTexts); ok {
+		return r.linesOf(id)
+	}
 	m, err := getTx(q, id)
 	if err != nil {
 		return nil, err
@@ -419,6 +444,12 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	if err != nil {
 		return nil, err
 	}
+	return memoryLines(m, lines), nil
+}
+
+// memoryLines are lines, those about m from the newest on, each with the version m had once it was written. Pure.
+func memoryLines(m Memory, lines []LedgerEntry) []memoryLine {
+	id := m.ID
 	out, version := make([]memoryLine, 0, len(lines)), m.Version
 	for _, e := range lines {
 		l := memoryLine{LedgerEntry: e, version: version}
@@ -432,7 +463,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return out
 }
 
 // splitLedger is a querier that has read the ledger once for many marks: to tell one takes several looks at the whole of it

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1082,4 +1083,193 @@ func (h *history) stillGone(gone []string) (out []string) {
 		}
 	}
 	return out
+}
+
+// 끊긴 컴퓨터의 쓰기는 쓴 때보다 늦게 원장에 적힌다. 한 화면에서 한 변경의 때는 하나(이력이 적는 쓴 때)이고, 묶음이 나뉘는 도착한
+// 때가 다르면 그것은 「서버에는」이라고 덧붙여 말한다.
+func TestChanges_늦게_온_변경의_때는_이력이_말하는_쓴_때이고_도착한_때를_덧붙인다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	stamp := regexp.MustCompile(`^(.*? UTC)에 `)
+	arrivedAt := regexp.MustCompile(`서버에는 (.*? UTC)에 도착했습니다`)
+	// late는 서재 컴퓨터가 끊긴 동안 한 쓰기를 세 시간 뒤에 보내고, 그 앞에 laptop이 다른 일을 한다.
+	for name, prepare := range map[string]func(h *history, id string) (change string){
+		"적용된 고침": func(h *history, id string) string {
+			h.desk.sync()
+			late := h.desk.make("memory_update", edit(id, "늦게 온 글이다."))
+			h.w.later(3 * time.Hour)
+			h.desk.send(late, time.Second)
+			return h.w.lines(h.who.User)[0].ID
+		},
+		"밀린 고침": func(h *history, id string) string {
+			h.desk.sync()
+			late := h.desk.make("memory_update", edit(id, "늦게 온 글이다."))
+			h.w.later(3 * time.Hour)
+			h.on("memory_update", edit(id, "먼저 닿은 글이다."))
+			h.desk.send(late, time.Second)
+			return h.w.lines(h.who.User)[0].ID
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHistory(t)
+			id := h.seed("가")
+			change := prepare(h, id)
+			body := h.page("/changes/" + change + "/" + id)
+			when := whenOf(body)
+			wrote := stamp.FindStringSubmatch(when)
+			came := arrivedAt.FindStringSubmatch(when)
+			if wrote == nil || came == nil || wrote[1] == came[1] {
+				t.Fatalf("제목 아래 %q", when)
+			}
+			article := plainText(body[strings.Index(body, `<ol class="ver">`):])
+			if !strings.Contains(article, wrote[1]+"에 서재 컴퓨터") || strings.Contains(article, came[1]+"에 서재 컴퓨터") {
+				t.Errorf("제목 아래 %q의 쓴 때가 이력에 없다:\n%s", when, article)
+			}
+		})
+	}
+	t.Run("바로 쓴 변경", func(t *testing.T) {
+		h := newHistory(t)
+		id := h.seed("가")
+		h.w.later(time.Hour)
+		h.revise(h.session("s-b"), id, "고친 글이다.")
+		change := h.w.lines(h.who.User)[0].ID
+		if when := whenOf(h.page("/changes/" + change + "/" + id)); strings.Contains(when, "도착") {
+			t.Errorf("제목 아래 %q", when)
+		}
+	})
+	// 늦게 온 되돌리기도 되돌린 때를 이력의 때로 말한다: 목록의 줄과 제목 아래가 같다.
+	t.Run("늦게 온 되돌리기", func(t *testing.T) {
+		h := newHistory(t)
+		id := h.seed("가")
+		h.on("memory_update", edit(id, "고친 글이다."))
+		change := h.w.lines(h.who.User)[0].ID
+		h.desk.sync()
+		late := h.desk.make("memory_revert", map[string]any{"change": change})
+		h.w.later(3 * time.Hour)
+		h.desk.send(late, time.Second)
+		body := h.page("/changes/" + change + "/" + id)
+		when := whenOf(body)
+		m := regexp.MustCompile(`· (.*? UTC)에 서재 컴퓨터[^·]*되돌렸습니다`).FindStringSubmatch(when)
+		if m == nil {
+			t.Fatalf("제목 아래 %q", when)
+		}
+		article := plainText(body[strings.Index(body, `<ol class="ver">`):])
+		if !strings.Contains(article, m[1]+"에 서재 컴퓨터") {
+			t.Errorf("되돌린 때 %q가 이력에 없다:\n%s", m[1], article)
+		}
+		list := plainText(body[:strings.Index(body, `<article`)])
+		if !strings.Contains(list, m[1]+"에 서재 컴퓨터") {
+			t.Errorf("목록의 줄에 되돌린 때 %q가 없다:\n%s", m[1], list)
+		}
+	})
+}
+
+// 메뉴의 수를 세느라 기억 DB를 만들지 않는다.
+func TestChanges_기억을_저장한_적_없는_계정은_메뉴를_보아도_DB가_생기지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	for _, path := range []string{"/connections", "/account"} {
+		got := w.browser().get(path, who.cookie)
+		if body := got.Body.String(); got.Code != http.StatusOK || menuCurrent.MatchString(body) {
+			t.Fatalf("%s: %d\n%s", path, got.Code, body)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(w.spaceFile(who.User))); !os.IsNotExist(err) {
+		t.Errorf("메뉴를 보기만 했는데 폴더가 생겼다: %v", err)
+	}
+}
+
+// 두 글의 표시를 DB의 오류로 못 읽고 센 수는 기억해 두지 않는다: 순번이 그대로라 다시 세지 않게 된다.
+func TestChanges_읽기_오류로_센_메뉴의_수는_기억해_두지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+	// 표의 칸 이름을 잠깐 바꿔 두 글의 표시만 못 읽게 한다.
+	rename := func(from, to string) {
+		h.must(func(st *memory.Store) error {
+			_, err := st.DB().Exec(`ALTER TABLE audit_flags RENAME COLUMN ` + from + ` TO ` + to)
+			return err
+		})
+	}
+	rename("resolved_at", "resolved_at_away")
+	if body := h.page("/connections"); menuSplits.MatchString(body) || menuNumber(menuCurrent, body) != 1 {
+		t.Fatalf("바탕: 두 글만 못 읽어야 한다 %s", h.w.log)
+	}
+	rename("resolved_at_away", "resolved_at")
+	if got := menuNumber(menuSplits, h.page("/connections")); got != 1 {
+		t.Errorf("두 글의 수 %d", got)
+	}
+}
+
+// 메뉴의 「연결」 곁 수는 연결 화면 제목의 수(끊지 않은 연결)와 같다.
+func TestMenu_연결의_수는_연결_화면의_제목과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	menu := regexp.MustCompile(`id="menu-connections"[^>]*>([0-9]+)<`)
+	title := regexp.MustCompile(`</h1><small>([0-9]+)</small>`)
+	h := newHistory(t) // 연결 셋: 기기, 거실 노트북, 서재 컴퓨터
+	// 끊은 연결은 세지 않는다.
+	if err := h.w.accounts.Revoke(h.who.ID, h.desk.dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := menuNumber(title, h.page("/connections")); got != 2 {
+		t.Fatalf("바탕: 연결 화면의 수 %d", got)
+	}
+	for _, path := range []string{"/connections", "/account", "/changes", "/memories"} {
+		if got := menuNumber(menu, h.page(path)); got != 2 {
+			t.Errorf("%s의 메뉴: %d", path, got)
+		}
+	}
+	// 연결이 없으면 수를 두지 않는다.
+	w := newPublicWeb(t)
+	userWith(t, w.accounts, "하늘", goodPassword)
+	if body := w.browser().get("/account", w.browser().login("하늘", goodPassword)).Body.String(); menu.MatchString(body) || !strings.Contains(body, `href="/connections"`) {
+		t.Errorf("연결이 없는 계정의 메뉴:\n%s", body)
+	}
+	// 세지 못하면 수 없이 나온다.
+	if _, err := h.w.accounts.db.Exec(`ALTER TABLE devices RENAME COLUMN name TO name_away`); err != nil {
+		t.Fatal(err)
+	}
+	if body := h.page("/account"); menu.MatchString(body) || !strings.Contains(body, `href="/connections"`) {
+		t.Errorf("세지 못한 메뉴:\n%s", body)
+	}
+}
+
+// 연결은 원장의 줄에 한 끝을 주어로 적힌다. 반대쪽 끝의 기억으로 연 화면도 「바꿨습니다」가 아니라 이은 일로 말한다.
+func TestChanges_이은_변경은_어느_끝으로_열어도_이은_일로_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	said := func(change, id, want string) {
+		t.Helper()
+		if got := whenOf(h.page("/changes/" + change + "/" + id)); !strings.HasSuffix(got, " "+want) {
+			t.Errorf("제목 아래 %q, 바라는 끝 %q", got, want)
+		}
+	}
+	newest := func() string { return h.w.lines(h.who.User)[0].ID }
+	ids := h.plain("가", "나")
+
+	// 두 기억만 이은 줄은 두 끝이 같은 말을 한다.
+	line := h.linkOnly(ids["가"], ids["나"])
+	first := whenOf(h.page("/changes/" + line + "/" + ids["가"]))
+	if second := whenOf(h.page("/changes/" + line + "/" + ids["나"])); second != first || !strings.HasSuffix(first, " 기억을 이었습니다") {
+		t.Errorf("두 끝의 말 %q, %q", first, second)
+	}
+
+	// 새 기억이 이으며 저장되면 줄의 주어는 새 기억이다.
+	h.w.later(time.Minute)
+	from := h.saveLinked(h.session("s-c"), "다", ids["가"])
+	said(newest(), ids["가"], "「이은 다」 기억과 이었습니다")
+
+	// 뗀 것은 뗀 일로 말한다.
+	h.w.later(time.Minute)
+	h.must(func(st *memory.Store) error {
+		_, err := st.Unlink(from.ID, ids["가"], memory.LinkOriginAI, "뗌", h.session("s-d"))
+		return err
+	})
+	change := newest()
+	for _, id := range []string{ids["가"], from.ID} {
+		if got := whenOf(h.page("/changes/" + change + "/" + id)); !strings.HasSuffix(got, "연결을 뗐습니다") {
+			t.Errorf("뗀 줄의 제목 아래 %q", got)
+		}
+	}
 }
