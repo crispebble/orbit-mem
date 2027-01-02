@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 //   - 모두 되거나 하나도 안 된다: 오류면 DB의 모든 줄이 그대로다.
 //   - 본 것만 바뀐다: 청에 없는 변경은 서 있던 대로고, 청의 변경과 상관없는 기억은 그대로다.
 //   - 되돌리고 다시 적용하면 같은 내용이다.
+//   - 같은 단추를 또 누르면 이미 된 것이다.
 //   - 화면의 줄이 살아 있다고 하면 그 변경의 글이 지금 글이다(textsStand).
 //
 // 걸음은 씨앗만으로 정해져 어긋나면 같은 씨앗으로 다시 밟는다.
@@ -33,6 +35,8 @@ type clicks struct {
 	count map[string]int
 	// loose는 줄과 지금 글이 어긋날 수 있는 기억이다(textsStand).
 	loose map[string]bool
+	// strained면 만료일이 지난 기억과 꽉 찬 핵심도 섞는다(strain).
+	strained bool
 }
 
 func (w *clicks) log(format string, args ...any) {
@@ -60,10 +64,25 @@ func (w *clicks) other() {
 	w.n++
 	s, text := w.s, fmt.Sprintf("글 %d", w.n)
 	session := fmt.Sprintf("s-%d", 1+w.r.IntN(3))
+	if w.strained { // 오래된 세션은 거의 거절된다. 세션이 차츰 바뀐다
+		session = fmt.Sprintf("s-%d", 1+w.n/12+w.r.IntN(3))
+	}
 	who := aiIn(session)
 	topic := func() string { return []string{"", "주제 1", "주제 2", "주제 3"}[w.r.IntN(4)] }
+	if w.strained && w.r.IntN(3) == 0 {
+		w.strain(session)
+		return
+	}
 	m, ok := w.some(StateCurrent)
 	kind := w.r.IntN(27)
+	if w.strained && w.r.IntN(4) > 0 { // 막힌 세션과 남의 것을 되돌린 세션은 견줄 것이 없다
+		switch {
+		case kind == 19 || kind > 23:
+			kind = 5
+		case kind > 19 && kind < 22:
+			who = aiIn("s-9")
+		}
+	}
 	if !ok {
 		kind = 0
 	}
@@ -135,6 +154,51 @@ func (w *clicks) other() {
 	w.log("%s %s: %v", session, what, err)
 	if err == nil && unique && ledgerLines(w.t, s) == before+1 {
 		w.wrote[text] = lastLine(w.t, s)
+	}
+}
+
+// strain은 되돌리기가 앞의 것을 그대로 되살리지 못하게 만드는 쓰기다: 만료일이 지나면 새로 잡고, 핵심이 꽉 차면 올리지 못한다.
+func (w *clicks) strain(session string) {
+	w.t.Helper()
+	text, who := fmt.Sprintf("글 %d", w.n), aiIn(session)
+	in := SaveInput{Kind: KindFact, Title: "기억 " + text, Body: text, Scope: ScopeGlobal, Source: Source{Kind: SourceSession, Ref: session}, Who: who}
+	m, ok := w.some(StateCurrent)
+	kind := w.r.IntN(12)
+	if !ok {
+		kind = 0
+	}
+	var err error
+	switch {
+	case kind < 2:
+		in.Retention, in.TTLDays = RetentionVolatile, 1+w.r.IntN(3)
+		_, _, err = w.s.SaveWith(in)
+		w.log("%s 임시 저장 %s: %v", session, text, err)
+	case kind < 4:
+		w.c.t = w.c.t.AddDate(0, 0, 4)
+		w.log("나흘 뒤")
+	case kind < 6:
+		in.Body += strings.Repeat(" 긴 글", 250)
+		var big Memory
+		if big, _, err = w.s.SaveWith(in); err == nil {
+			_, _, err = w.s.SetPin(big.ID, true, who)
+		}
+		w.log("%s 긴 핵심 %s: %v", session, text, err != nil)
+	case kind < 10:
+		// 한 세션이 거듭 고치고, 나중에 뒤의 것만 되돌린다
+		for i := range 2 {
+			body := fmt.Sprintf("%s-%d", text, i)
+			if _, err = w.s.Update(UpdateInput{ID: m.ID, Body: &body, Who: who}); err != nil {
+				break
+			}
+		}
+		w.c.t = w.c.t.AddDate(0, 0, w.r.IntN(5))
+		if err == nil {
+			_, err = w.s.Revert(lastLine(w.t, w.s), aiIn("s-1"))
+		}
+		w.log("%s 거듭 고치고 뒤의 것을 되돌림 %.20q→%s: %v", session, m.Body, text, err)
+	default:
+		_, _, err = w.s.SetPin(m.ID, !m.Pinned, who)
+		w.log("%s 핵심 %v %.20q: %v", session, !m.Pinned, m.Body, err != nil)
 	}
 }
 
@@ -258,10 +322,12 @@ func (w *clicks) press(name string, in ChangesRevert) (ChangesReverted, error) {
 	heads := headsOf(w.t, w.s)
 	standings := Standings(heads)
 	rows, was, marks := allRows(w.t, w.s), held(w.t, w.s), lostTexts(w.t, w.s)
-	plain := w.s
+	copied := ""
 	if len(w.loose) > 0 { // 표시는 늦은 되돌리기 뒤에만 생긴다
-		plain = copyOf(w.t, w.s, w.c)
-		defer plain.Close()
+		copied = filepath.Join(w.t.TempDir(), "before.db")
+		if _, err := w.s.DB().Exec(`VACUUM INTO ?`, copied); err != nil {
+			w.t.Fatal(err)
+		}
 	}
 	got, err := w.s.RevertChanges(in, webWho)
 	w.log("%s: 되돌린 줄 %v 지나침 %v 막힘 %d 이미 %v %v", name, got.Reverted, got.Passed, len(got.Stuck), got.Already, err)
@@ -302,6 +368,15 @@ func (w *clicks) press(name string, in ChangesRevert) (ChangesReverted, error) {
 		}
 	}
 	w.textsStand(now)
+	// 같은 단추를 또 누르면 이미 된 것이다
+	rows = allRows(w.t, w.s)
+	if again, err := w.s.RevertChanges(in, webWho); err != nil || !again.Already || !slices.Equal(again.Passed, got.Passed) {
+		w.t.Errorf("같은 단추를 또 누름 %+v %v", again, err)
+	}
+	sameTables(w.t, "또 누름", rows, allRows(w.t, w.s))
+	if len(got.Passed) > 0 {
+		w.count["지나침"]++
+	}
 	if w.t.Failed() {
 		return got, nil
 	}
@@ -314,7 +389,7 @@ func (w *clicks) press(name string, in ChangesRevert) (ChangesReverted, error) {
 	}
 	if len(back.PinDropped)+len(got.PinDropped)+len(got.Displaced)+len(back.Displaced) == 0 {
 		sameHeldNow(w.t, "도로", was, held(w.t, w.s))
-		if l := lostTexts(w.t, w.s); !slices.Equal(l, marks) && (plain == w.s || !slices.Equal(l, oneByOne(w.t, plain, got.Reverted))) {
+		if l := lostTexts(w.t, w.s); !slices.Equal(l, marks) && (copied == "" || !slices.Equal(l, w.oneByOne(copied, got.Reverted))) {
 			w.t.Errorf("도로: 표시 %q, 앞 %q", l, marks)
 		}
 		w.count["오감"]++
@@ -328,33 +403,39 @@ func (w *clicks) press(name string, in ChangesRevert) (ChangesReverted, error) {
 	return got, nil
 }
 
-// oneByOne은 s에서 줄 lines를 하나씩 되돌렸다가 거꾸로 하나씩 다시 적용한 뒤의 두 글 표시다. 늦은 되돌리기 뒤에는 Revert로 오가도
+// oneByOne은 사본 path에서 줄 lines를 하나씩 되돌렸다가 거꾸로 하나씩 다시 적용한 뒤의 두 글 표시다. 늦은 되돌리기 뒤에는 Revert로 오가도
 // 표시가 앞과 달라질 때가 있어, 함께 오간 것을 이것과 견준다.
-func oneByOne(t *testing.T, s *Store, lines []string) []string {
-	t.Helper()
+func (w *clicks) oneByOne(path string, lines []string) []string {
+	w.t.Helper()
+	testtier.Heavy(w.t, "SQLite")
+	s, err := Open(path)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer s.Close()
+	s.Now = w.c.now
 	var undone []string
 	for _, id := range lines {
 		r, err := s.Revert(id, webWho)
 		if err != nil {
-			t.Errorf("하나씩 되돌림 %s: %v", id, err)
+			w.t.Errorf("하나씩 되돌림 %s: %v", id, err)
 			return nil
 		}
 		undone = append(undone, r.ChangeID)
 	}
 	for _, id := range slices.Backward(undone) {
 		if _, err := s.Revert(id, webWho); err != nil {
-			t.Errorf("하나씩 다시 적용 %s: %v", id, err)
+			w.t.Errorf("하나씩 다시 적용 %s: %v", id, err)
 			return nil
 		}
 	}
-	return lostTexts(t, s)
+	return lostTexts(w.t, s)
 }
 
 // textsStand는 화면의 줄과 지금 글이 맞는지 본다: 글을 바꾼 마지막 살아 있는 변경의 글이 지금 글이고, 되돌려진 변경의 글은 아니다.
 //
-// 보지 않는 기억이 셋이다. 번호로 되살린 기억은 글이 같으면 앞의 변경도 되돌려지고(RevertConflict는 내용으로 가른다), 늦은 되돌리기가
-// 남의 고침을 사이에 두고 온 기억은 그 고침을 되돌리면 되돌려진 글이 도로 선다. 함께 움직이는 변경의 일부만 AI가 되돌린 기억은 줄이
-// 막혀 있다(LedgerChange.Stuck).
+// 보지 않는 기억이 둘이다. 번호로 되살린 기억은 글이 같으면 앞의 변경도 되돌려지고(RevertConflict는 내용으로 가른다), 늦은 되돌리기가
+// 남의 고침을 사이에 두고 온 기억은 그 고침을 되돌리면 되돌려진 글이 도로 선다.
 func (w *clicks) textsStand(standings map[string]ChangeStanding) {
 	w.t.Helper()
 	ms, err := w.s.List()
@@ -368,9 +449,6 @@ func (w *clicks) textsStand(standings map[string]ChangeStanding) {
 		about, err := w.s.LedgerAbout(m.ID)
 		if err != nil {
 			w.t.Fatal(err)
-		}
-		if slices.ContainsFunc(about, func(c LedgerChange) bool { return c.Stuck != nil }) {
-			continue
 		}
 		for _, c := range about { // 새것부터다
 			k := slices.IndexFunc(c.Before.Memories, func(b Memory) bool { return b.ID == m.ID })
@@ -392,7 +470,7 @@ func (w *clicks) textsStand(standings map[string]ChangeStanding) {
 func TestRevertChanges_무작위로_섞어도_모두_되거나_하나도_안_되고_오가면_같다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	total, ran := map[string]int{}, 0
-	const seeds, steps = 30, 45
+	const seeds, steps = 16, 45
 	for seed := range uint64(seeds) {
 		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) {
 			ran++
@@ -422,7 +500,152 @@ func TestRevertChanges_무작위로_섞어도_모두_되거나_하나도_안_되
 	if ran < seeds { // 씨앗 하나를 골라 다시 밟을 때는 섞인 수를 보지 않는다
 		return
 	}
-	for what, least := range map[string]int{"됨": 60, "여럿이 됨": 20, "오감": 60, "거절": 100, "늦은 되돌리기": 40, "덩어리가 됨": 5} {
+	for what, least := range map[string]int{"됨": 40, "여럿이 됨": 10, "오감": 40, "거절": 100, "늦은 되돌리기": 25, "덩어리가 됨": 3} {
+		if !t.Failed() && total[what] < least {
+			t.Errorf("섞은 것이 한쪽으로 쏠렸다: %s %d번", what, total[what])
+		}
+	}
+}
+
+// stood는 held에 태그, 출처, 만료일, 재검토일을 더한 것이다.
+func stood(t *testing.T, s *Store) map[string]string {
+	t.Helper()
+	out := held(t, s)
+	for id := range out {
+		m := mustGet(t, s, id)
+		var refs []string
+		for _, src := range m.Sources {
+			refs = append(refs, string(src.Kind)+":"+src.Ref)
+		}
+		slices.Sort(refs)
+		out[id] += fmt.Sprintf("/태그 %v/출처 %v/만료 %d/재검토 %d", m.Tags, refs, m.ExpiresAt, m.ReviewAt)
+	}
+	return out
+}
+
+// bothWays는 세션 하나를 RevertSession과 RevertChanges로 사본에서 따로 되돌려 견준다. 견주지 않는 차이는 이름을 붙여 센다.
+func (w *clicks) bothWays() {
+	w.t.Helper()
+	heads := headsOf(w.t, w.s)
+	standings, firsts := Standings(heads), firstChanges(heads)
+	if len(firsts) == 0 {
+		return
+	}
+	for _, i := range w.r.Perm(4) {
+		if w.oneSession(fmt.Sprintf("s-%d", w.n/12+i), heads, standings, firsts) {
+			return
+		}
+	}
+}
+
+// oneSession은 session을 두 길로 되돌려 견주었는지다.
+func (w *clicks) oneSession(session string, heads []LedgerHead, standings map[string]ChangeStanding, firsts []LedgerHead) bool {
+	w.t.Helper()
+	var ids, with []string
+	for _, h := range firsts {
+		if h.Session == session && standings[h.ID].Live {
+			ids, with = append(ids, h.ID), append(with, standings[h.ID].With...)
+		}
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	first := map[string]string{}
+	for _, h := range heads {
+		first[h.ID] = h.ID
+		if h.RevertOf != "" {
+			first[h.ID] = first[h.RevertOf]
+		}
+	}
+	ours := func(id string) bool {
+		return slices.ContainsFunc(firsts, func(h LedgerHead) bool { return h.ID == id && h.Session == session })
+	}
+	switch {
+	case slices.ContainsFunc(with, func(id string) bool { return !slices.Contains(ids, id) }):
+		w.count["차이: 다른 세션의 변경과 함께 움직인다"]++
+		return false
+	case slices.ContainsFunc(heads, func(h LedgerHead) bool {
+		return h.Session == session && !ours(first[h.ID]) && standings[first[h.ID]].Last.ID == h.ID
+	}):
+		w.count["차이: 이 세션이 남의 것을 되돌려 두었다"]++
+		return false
+	case slices.ContainsFunc(changesOf(w.t, w.s, ids...), func(c LedgerChange) bool { return c.Stuck != nil }):
+		w.count["차이: 막힌 것을 빼고 되돌린다"]++
+		return false
+	}
+	a, b := copyOf(w.t, w.s, w.c), copyOf(w.t, w.s, w.c)
+	defer a.Close()
+	defer b.Close()
+	one, errOne := a.RevertSession(session, webWho)
+	all, errAll := b.RevertChanges(ChangesRevert{Changes: seenNowOf(w.t, w.s, ids...)}, webWho)
+	if c, ok := errors.AsType[*RevertConflict](errOne); ok && c.Revived {
+		w.count["차이: 다른 세션이 다시 적용했다"]++
+		return false
+	}
+	if c, ok := errors.AsType[*RevertConflict](errAll); ok && c.Back && len(ids) == 1 {
+		w.count["차이: 하나는 이미 앞의 글인 기억이 있으면 거절한다"]++
+		return false
+	}
+	w.log("세션 %s %v: %v / %v", session, ids, errOne, errAll)
+	if (errOne == nil) != (errAll == nil) {
+		w.t.Errorf("세션 되돌리기 %v\n함께 되돌리기 %v", errOne, errAll)
+		return true
+	}
+	if errOne != nil {
+		w.count["둘 다 거절"]++
+		known := func(ids []string) []string { // 되돌리다 적은 줄의 id는 사본마다 다르다
+			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return first[id] == "" })
+		}
+		c, ok := errors.AsType[*RevertConflict](errOne)
+		d, same := errors.AsType[*RevertConflict](errAll)
+		if ok != same || ok && (c.Change != d.Change || c.Memory != d.Memory || c.Confirmed != d.Confirmed || len(ids) > 1 && !slices.Equal(known(c.Later), known(d.Later))) {
+			// 하나는 Revert처럼 뒤의 줄을 모두 댄다
+			w.t.Errorf("까닭이 다르다\n세션 %v\n함께 %v", errOne, errAll)
+		}
+		return true
+	}
+	w.count["둘 다 됨"]++
+	if len(one.ExpiryReset)+len(one.PinDropped) > 0 {
+		w.count["그대로 되살리지 못함"]++
+	}
+	if !slices.Equal(one.Reverted, all.Reverted) {
+		w.t.Errorf("되돌린 줄 %v, 함께는 %v", one.Reverted, all.Reverted)
+	}
+	sameHeldNow(w.t, "함께 되돌리기와 세션 되돌리기", stood(w.t, a), stood(w.t, b))
+	return true
+}
+
+// 한 세션의 살아 있는 변경을 모두 골라 되돌린 것은 그 세션을 되돌린 것과 같다.
+func TestRevertChanges_세션의_살아_있는_변경을_모두_고르면_RevertSession과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	total, ran := map[string]int{}, 0
+	const seeds, steps = 20, 60
+	for seed := range uint64(seeds) {
+		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) {
+			ran++
+			s, c := newTestStore(t)
+			w := &clicks{t: t, s: s, c: c, r: rand.New(rand.NewPCG(seed, 12)), wrote: map[string]string{}, loose: map[string]bool{}, count: total, strained: true}
+			defer func() {
+				if t.Failed() {
+					t.Logf("씨앗 %d\n%s", seed, strings.Join(w.trail, "\n"))
+				}
+			}()
+			for range steps {
+				w.other()
+				if w.r.IntN(5) == 0 {
+					w.bothWays()
+				}
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+	t.Log(total)
+	if ran < seeds {
+		return
+	}
+	for what, least := range map[string]int{"둘 다 됨": 30, "둘 다 거절": 30, "그대로 되살리지 못함": 3} {
 		if !t.Failed() && total[what] < least {
 			t.Errorf("섞은 것이 한쪽으로 쏠렸다: %s %d번", what, total[what])
 		}

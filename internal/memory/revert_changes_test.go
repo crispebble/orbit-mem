@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -203,6 +204,63 @@ func TestRevertChanges_만료일이_새로_잡힌_사슬도_함께_되돌린다(
 	bodyIs(oldID, "둘")(t, s)
 }
 
+// 이미 되돌려진 변경은 청에 없어도 그 세션의 것으로 읽는다: 그 되돌리기가 만료일이나 핵심 자리를 다르게 남겼어도 앞의 변경과 이어진다.
+func TestRevertChanges_부르지_않은_되돌려진_변경이_만료일이나_핵심을_바꿔_두었어도_된다(t *testing.T) {
+	for _, k := range []struct {
+		name string
+		run  func(t *testing.T, s *Store, c *clock) (one, two string)
+	}{
+		{"만료일", func(t *testing.T, s *Store, c *clock) (one, two string) {
+			in := fact("기억", "바탕", "")
+			in.Retention, in.TTLDays = RetentionVolatile, 3
+			seedMemory(t, s, oldID, in)
+			one, two = changeBy(t, s, sessionEdit("s-1", oldID, "하나")), changeBy(t, s, sessionEdit("s-1", oldID, "둘"))
+			c.t = c.t.AddDate(0, 0, 10)
+			if got := mustFlip(t, s, false, two); len(got.ExpiryReset) != 1 {
+				t.Fatalf("만료일이 그대로다: %+v", got)
+			}
+			return one, two
+		}},
+		{"핵심", func(t *testing.T, s *Store, c *clock) (one, two string) {
+			seedMemory(t, s, oldID, fact("기억", "바탕"+strings.Repeat(" 긴 글", 200), ""))
+			pin := func(id string, on bool) func(*Store) error {
+				return func(s *Store) error { _, _, err := s.SetPin(id, on, aiIn("s-1")); return err }
+			}
+			changeBy(t, s, pin(oldID, true))
+			one, two = changeBy(t, s, sessionEdit("s-1", oldID, "하나"+strings.Repeat(" 긴 글", 200))), changeBy(t, s, pin(oldID, false))
+			for i := range 3 {
+				m, _, err := s.SaveWith(fact(fmt.Sprintf("자리 %d", i), fmt.Sprint(i)+strings.Repeat(" 긴 글", 220), ""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := s.SetPin(m.ID, true, aiIn("s-2")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := mustFlip(t, s, false, two); len(got.PinDropped) != 1 {
+				t.Fatalf("핵심으로 돌아왔다: %+v", got)
+			}
+			return one, two
+		}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			one, _ := k.run(t, s, c)
+			three := changeBy(t, s, savedIn("s-1", fact("딴 기억", "셋", "")))
+			for _, ids := range [][]string{{one, three}, {one}} { // 하나만 골라도 같다
+				cp := copyOf(t, s, c)
+				mustFlip(t, cp, false, ids...)
+				if m := mustGet(t, cp, oldID); !strings.HasPrefix(m.Body, "바탕") {
+					t.Errorf("%d개: %q", len(ids), m.Body)
+				}
+			}
+			// 그사이 남이 고쳐 둔 것은 그대로 막는다
+			changeBy(t, s, sessionEdit("s-2", oldID, "남의 글"))
+			refusedWhole(t, s, ChangesRevert{Changes: seenNowOf(t, s, one, three)})
+		})
+	}
+}
+
 func TestRevertChanges_뒤에_다른_세션이_바꾸거나_확인한_것이_섞이면_아무것도_바꾸지_않는다(t *testing.T) {
 	for name, k := range map[string]struct {
 		later     func(*Store) error
@@ -318,9 +376,13 @@ func TestRevertChanges_배우는_정리는_통째로_되돌리고_하나가_앞�
 	if _, err := s.RestoreSeen(old.ID, 1, m.Version, webWho); err != nil {
 		t.Fatal(err)
 	}
-	err := refusedWhole(t, s, ChangesRevert{Changes: seenNowOf(t, s, change)})
-	if conflict, ok := errors.AsType[*RevertConflict](err); !ok || !conflict.Back || conflict.Memory != old.ID {
-		t.Errorf("%+v", err)
+	done := changeBy(t, s, savedIn("s-1", fact("딴 기억", "딴 글", "")))
+	mustFlip(t, s, false, done)
+	for _, ids := range [][]string{{change}, {done, change}} { // 이미 된 것과 함께 불러도 하나만 남는다
+		err := refusedWhole(t, s, ChangesRevert{Changes: seenNowOf(t, s, ids...)})
+		if conflict, ok := errors.AsType[*RevertConflict](err); !ok || !conflict.Back || conflict.Memory != old.ID {
+			t.Errorf("%v: %+v", ids, err)
+		}
 	}
 }
 
@@ -494,6 +556,103 @@ func TestRevertChanges_두_번_부르면_둘째는_Already다(t *testing.T) {
 			sameTables(t, "둘째", before, allRows(t, s))
 		}
 	}
+}
+
+// 고르지 않은 살아 있는 변경은 같은 세션의 것이어도 뒤의 변경이다. 바꾼 뒤의 버전을 적지 않은 옛 줄은 그것으로만 막힌다.
+func TestRevertChanges_고르지_않은_살아_있는_변경은_같은_세션의_것이어도_막는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	one, two := changeBy(t, s, sessionEdit("s-1", oldID, "하나")), changeBy(t, s, sessionEdit("s-1", oldID, "둘"))
+	three := changeBy(t, s, savedIn("s-1", fact("딴 기억", "셋", "")))
+	setLedger(t, s, `before=json_remove(before,'$.after')`, one)
+	err := refusedWhole(t, s, ChangesRevert{Changes: seenNowOf(t, s, one, three)})
+	if c, ok := errors.AsType[*RevertConflict](err); !ok || c.Change != one || !slices.Equal(c.Later, []string{two}) {
+		t.Errorf("%+v", err)
+	}
+	mustFlip(t, s, false, one, two, three)
+	bodyIs(oldID, "바탕")(t, s)
+}
+
+// 청에 든 것이 이미 되어 있으면 다른 세션의 것이어도 읽는다.
+func TestRevertChanges_이미_된_것은_다른_세션의_것이어도_앞의_변경과_이어진다(t *testing.T) {
+	s, c := newTestStore(t)
+	in := fact("기억", "바탕", "")
+	in.Retention, in.TTLDays = RetentionVolatile, 3
+	seedMemory(t, s, oldID, in)
+	one, two := changeBy(t, s, sessionEdit("s-1", oldID, "하나")), changeBy(t, s, sessionEdit("s-2", oldID, "둘"))
+	c.t = c.t.AddDate(0, 0, 10)
+	if got := mustFlip(t, s, false, two); len(got.ExpiryReset) != 1 {
+		t.Fatalf("만료일이 그대로다: %+v", got)
+	}
+	got, err := s.RevertChanges(ChangesRevert{Changes: seenNowOf(t, s, one, two)}, webWho)
+	if err != nil || !slices.Equal(got.Reverted, []string{one}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	bodyIs(oldID, "바탕")(t, s)
+}
+
+func TestRevertChanges_지나칠_것만_여럿_남아도_Already다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("하나", "하나의 처음", ""))
+	seedMemory(t, s, cID, fact("둘", "둘의 처음", ""))
+	done := changeBy(t, s, savedIn("s-1", fact("딴 기억", "셋", "")))
+	first := []string{changeBy(t, s, sessionEdit("s-1", oldID, "하나의 고침")), changeBy(t, s, sessionEdit("s-1", cID, "둘의 고침"))}
+	changeBy(t, s, sessionEdit("s-2", oldID, "하나의 처음"))
+	changeBy(t, s, sessionEdit("s-2", cID, "둘의 처음"))
+	mustFlip(t, s, false, done)
+	before := allRows(t, s)
+	got, err := s.RevertChanges(ChangesRevert{Changes: seenNowOf(t, s, append(first, done)...)}, webWho)
+	if err != nil || !got.Already || !slices.Equal(got.Passed, first) {
+		t.Errorf("%+v %v", got, err)
+	}
+	sameTables(t, "Already", before, allRows(t, s))
+}
+
+// 첫 번째가 지나친 것을 남겼어도, 같은 것을 또 부르면 이미 된 것이다.
+func TestRevertChanges_지나친_것이_남은_뒤에_또_불러도_Already다(t *testing.T) {
+	s, c := newTestStore(t)
+	first := threeChanges(t, s, c)
+	changeBy(t, s, sessionEdit("s-2", cID, mustLine(t, s, first[1]).Before.Memories[0].Body))
+	seen := ChangesRevert{Changes: seenNowOf(t, s, first...)}
+	got, err := s.RevertChanges(seen, webWho)
+	if err != nil || !slices.Equal(got.Passed, first[1:2]) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	before := allRows(t, s)
+	for what, in := range map[string]ChangesRevert{"같은 단추": seen, "새로 연 화면": {Changes: seenNowOf(t, s, first...)}} {
+		again, err := s.RevertChanges(in, webWho)
+		if err != nil || !again.Already || !slices.Equal(again.Passed, first[1:2]) {
+			t.Errorf("%s: %+v %v", what, again, err)
+		}
+	}
+	sameTables(t, "둘째", before, allRows(t, s))
+
+	// 지나친 것이 그 뒤에 정말 바뀌었으면 본 것과 다르다
+	changeBy(t, s, sessionEdit("s-2", cID, "또 바꾼 글"))
+	if err := refusedWhole(t, s, seen); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("바뀐 뒤: %v", err)
+	}
+}
+
+// 내린 핵심을 남이 도로 올려 두었으면 내린 것은 지나친다. 올린 것까지 물러난 뒤에는 내린 것도 되돌릴 수 있게 되지만, 같은 단추는 이미 된 것이다.
+func TestRevertChanges_지나친_것을_이제_되돌릴_수_있어도_같은_단추는_Already다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "하나", ""))
+	pin := func(session string, on bool) string {
+		return changeBy(t, s, func(s *Store) error { _, _, err := s.SetPin(oldID, on, aiIn(session)); return err })
+	}
+	on, off := pin("s-1", true), pin("s-1", false)
+	pin("s-2", true)
+	seen := ChangesRevert{Changes: seenNowOf(t, s, on, off)}
+	got, err := s.RevertChanges(seen, webWho)
+	if err != nil || !slices.Equal(got.Passed, []string{off}) || mustGet(t, s, oldID).Pinned {
+		t.Fatalf("%+v %v", got, err)
+	}
+	before := allRows(t, s)
+	if again, err := s.RevertChanges(seen, webWho); err != nil || !again.Already || !slices.Equal(again.Passed, []string{off}) {
+		t.Errorf("%+v %v", again, err)
+	}
+	sameTables(t, "둘째", before, allRows(t, s))
 }
 
 func TestRevertChanges_없는_변경과_되돌리기_줄은_첫_변경이_아니다(t *testing.T) {
