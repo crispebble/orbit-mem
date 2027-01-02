@@ -212,20 +212,67 @@ func (p *memoriesPager) changeForm(id string, st *memory.Store, l ledger, change
 	return p.pressForm(id, l, change, through, back, []memview.Row{r}, r.Reverted, false), r.Reverted, nil
 }
 
-// paneButton is the button above the memory opened: undo, the name of the button in words (key), or apply again.
-func (p *memoriesPager) paneButton(st *memory.Store, l ledger, change, through, back, key string) (*writeForm, error) {
+// paneButton is the button above the memory mid: undo, the name of the button in words (key), or apply again. A change
+// that other memories change with says so, and names how many.
+func (p *memoriesPager) paneButton(st *memory.Store, l ledger, mid, change, through, back, key string) (*writeForm, error) {
 	form, reverted, err := p.changeForm("press-memory", st, l, change, through, back)
 	if form == nil {
 		return nil, err
 	}
+	others, err := p.others(st, l, change, mid)
+	if err != nil {
+		return nil, err
+	}
+	redo := "web.memory.redo"
+	if others > 0 {
+		key = map[string]string{"web.memory.undo.this": "web.memory.undo.this.together", "web.memory.undo.last": "web.memory.undo.last.together"}[key]
+		redo = "web.memory.redo.together"
+	}
 	form.Class, form.Icon, form.Text = "button", "undo", p.say(key)
 	if reverted {
-		form.Icon, form.Text = "redo", p.say("web.memory.redo")
+		form.Icon, form.Text = "redo", p.say(redo)
+	}
+	if others > 0 {
+		form.Label = p.say("web.memory.together.name", form.Text, others)
+		form.Title = form.Label
 	}
 	return form, nil
 }
 
-// lastChange is the newest change of the memory id that the button above it reverts, "" for none. 바꾼 것이 없는 줄은 건너뛴다.
+// others counts the memories but mid that the change, and those that move with it, gave a new version: reverting it
+// changes them too.
+func (p *memoriesPager) others(st *memory.Store, l ledger, change, mid string) (int, error) {
+	lines, err := st.LedgerChanges(append([]string{change}, l.standings[change].With...))
+	if err != nil {
+		return 0, err
+	}
+	out := map[string]bool{}
+	for _, c := range lines {
+		ids := slices.Clone(c.Before.Created)
+		for _, m := range c.Before.Memories {
+			ids = append(ids, m.ID)
+		}
+		for _, id := range ids {
+			if id != mid && rewrote(c, id) {
+				out[id] = true
+			}
+		}
+	}
+	return len(out), nil
+}
+
+// rewrote says whether the change c gave the memory id a new version: it made it, or left another version than it
+// found. A line that only linked the memory or attached a source to it did not.
+func rewrote(c memory.LedgerChange, id string) bool {
+	if slices.Contains(c.Before.Created, id) {
+		return true
+	}
+	after, ok := c.After[id]
+	return ok && slices.ContainsFunc(c.Before.Memories, func(m memory.Memory) bool { return m.ID == id && m.Version != after.Version })
+}
+
+// lastChange is the newest change of the memory id that gave it a new version, which the button above it reverts; "" for
+// none. 남이 연결만 단 것은 이 기억의 변경이 아니다: 되돌리면 남의 기억이 치워진다.
 func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (string, error) {
 	lines, err := st.LedgerAbout(id)
 	if err != nil {
@@ -234,7 +281,7 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (strin
 	last, at := "", -1
 	for _, c := range lines {
 		i := slices.IndexFunc(l.heads, func(h memory.LedgerHead) bool { return h.ID == c.ID })
-		if c.RevertOf != "" || i <= at {
+		if c.RevertOf != "" || i <= at || !rewrote(c, id) {
 			continue
 		}
 		if rows := memview.Rows(c, l.standings[c.ID], p.say); len(rows) == 0 || rows[0].Block == memview.BlockNothing {
@@ -282,7 +329,7 @@ func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, chang
 		}
 	}
 	var err error
-	m.Press, err = p.paneButton(st, l, change, l.latest(), back, key)
+	m.Press, err = p.paneButton(st, l, m.ID, change, l.latest(), back, key)
 	return err
 }
 

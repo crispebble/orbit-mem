@@ -887,6 +887,45 @@ func TestUndo_기억_하나의_마지막_변경을_되돌린다(t *testing.T) {
 	}
 }
 
+func TestUndo_기억_화면의_마지막_변경은_그_기억이_바뀐_변경만_되돌린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	ga := h.save(h.session("s-a"), memory.KindFact, "가", "가 글.", "")
+	na := h.saveLinked(h.session("s-b"), "나 글.", ga.ID)
+	was := h.w.memory(h.who.User, ga.ID).Version
+	p := one(t, h.page("/memories/"+ga.ID), "마지막 변경 되돌리기")
+	h.follow(p)
+	if m := h.w.memory(h.who.User, na.ID); m.State != memory.StateCurrent {
+		t.Errorf("가의 화면에서 눌렀는데 나가 %s", m.State)
+	}
+	if m := h.w.memory(h.who.User, ga.ID); m.Version == was {
+		t.Errorf("가가 그대로다: %d", m.Version)
+	}
+}
+
+func TestUndo_다른_기억도_함께_바뀌는_마지막_변경은_단추가_그렇게_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	old := h.save(h.session("s-a"), memory.KindDecision, "옛 날", "배포는 금요일이다.", "배포")
+	young := h.save(h.session("s-b"), memory.KindDecision, "새 날", "배포는 목요일이다.", "배포")
+	for _, id := range []string{old.ID, young.ID} {
+		p := one(t, h.page("/memories/"+id), "마지막 변경 함께 되돌리기")
+		if !strings.Contains(p.name, "다른 기억 1개") {
+			t.Errorf("단추의 이름 %q", p.name)
+		}
+	}
+	body, _ := h.follow(one(t, h.page("/memories/"+young.ID), "마지막 변경 함께 되돌리기"))
+	if m := h.w.memory(h.who.User, old.ID); m.State != memory.StateCurrent {
+		t.Errorf("옛 기억이 %s", m.State)
+	}
+	one(t, body, "함께 다시 적용")
+	// 혼자 바뀌는 변경에는 붙지 않는다.
+	alone := h.save(h.session("s-c"), memory.KindFact, "홀로", "홀로 글.", "")
+	if p := one(t, h.page("/memories/"+alone.ID), "마지막 변경"); p.name != "마지막 변경 되돌리기" {
+		t.Errorf("혼자인 단추의 이름 %q", p.name)
+	}
+}
+
 func TestRestore_첫_버전을_되살리면_넷째_버전이_생기고_되돌리기로_돌아온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
@@ -1028,6 +1067,20 @@ func TestChooseSplit_그사이_바뀌었거나_정리된_두_글은_고르지_�
 	h.refused(take, "완전히 지운 기억입니다")
 }
 
+// saveLinked saves a memory of body that links to the memory to.
+func (h *history) saveLinked(who memory.Who, body, to string) (m memory.Memory) {
+	h.w.t.Helper()
+	h.write(func(st *memory.Store) (err error) {
+		m, err = st.Save(memory.SaveInput{Kind: memory.KindFact, Title: "이은 " + body, Body: body, Scope: memory.ScopeGlobal,
+			Source: memory.Source{Kind: memory.SourceQuote, Excerpt: body}, Links: []memory.LinkTo{{ID: to}}, Who: who})
+		return err
+	})
+	if m.ID == "" {
+		h.w.t.Fatalf("저장하지 못했다: %s", body)
+	}
+	return m
+}
+
 // scrambled makes a history of steps random writes of computers, a terminal and late computers, and gives its memories.
 func (h *history) scrambled(seed uint64, steps int) (ids []string) {
 	t := h.w.t
@@ -1041,7 +1094,7 @@ func (h *history) scrambled(seed uint64, steps int) (ids []string) {
 	}
 	for range steps {
 		var m memory.Memory
-		op := r.IntN(9)
+		op := r.IntN(10)
 		if len(ids) < 3 {
 			op = 0
 		} else {
@@ -1081,6 +1134,8 @@ func (h *history) scrambled(seed uint64, steps int) (ids []string) {
 		case op == 8 && current && r.IntN(3) == 0:
 			h.forget(m.ID)
 			ids = slices.DeleteFunc(ids, func(id string) bool { return id == m.ID })
+		case op == 9 && current:
+			ids = append(ids, h.saveLinked(h.session("s-link"), words(), m.ID).ID)
 		}
 		h.w.later(time.Minute)
 	}
@@ -1098,7 +1153,7 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	shownRow := regexp.MustCompile(`<li class="row([^"]*)" data-changes="([^"]*)">`)
 	pressAction := regexp.MustCompile(`^/changes/(l-[0-9a-f]+)/(undo|redo)$`)
-	done, refusals := 0, 0
+	done, refusals, last := 0, 0, 0
 	for seed := range uint64(3) {
 		t.Run(fmt.Sprintf("무작위 %d", seed), func(t *testing.T) {
 			h := newHistory(t)
@@ -1173,7 +1228,31 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 					press(at, ps[len(ps)-1])
 				}
 			}
+			// 기억 화면의 마지막 변경 단추는 그 기억의 버전을 반드시 바꾼다. 남이 연결만 단 것이 마지막 줄인 기억을 만들어 둔다.
+			for i, id := range ids {
+				if i%2 == 0 && h.w.memory(h.who.User, id).State == memory.StateCurrent {
+					h.saveLinked(h.session("s-end"), fmt.Sprintf("%d번 기억에 잇는 글은 %d일 동안 둔다.", i, i+1), id)
+				}
+			}
+			for _, id := range ids {
+				found := buttonsByID(h.page("/memories/"+id), "press-memory")
+				if len(found) == 0 {
+					continue
+				}
+				was := h.w.memory(h.who.User, id).Version
+				got := h.press(found[0])
+				if got.Code != http.StatusSeeOther || strings.Contains(got.Header().Get("Location"), "again=") {
+					continue
+				}
+				last++
+				if h.w.memory(h.who.User, id).Version == was {
+					t.Fatalf("/memories/%s의 %q: 됐다는데 이 기억은 그대로다", id, found[0].name)
+				}
+			}
 		})
+	}
+	if last < 10 {
+		t.Errorf("마지막 변경을 누른 것 %d", last)
 	}
 	if done < 30 || refusals < 10 {
 		t.Errorf("된 것 %d, 거절한 것 %d: 시험이 두 길을 보지 못한다", done, refusals)
