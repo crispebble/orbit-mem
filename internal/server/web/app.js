@@ -77,8 +77,10 @@
   }
 
   /**
-   * Fetches the page at url and gives its element whose data-part is name, for the caller to read or move.
-   * A login that ended or another account moves the whole page; a failure is said in the notice part.
+   * Fetches the page at url and gives its element whose data-part is name, for the caller to read or move. The
+   * element belongs to the fetched document, not to the one on screen. A login that ended or another account moves
+   * the whole page and gives null. A failure, and a page without that part, is said in the notice part and gives null;
+   * a success takes that notice away.
    * @param {string} url
    * @param {string} name
    * @returns {Promise<Element|null>}
@@ -93,10 +95,11 @@
 
   /**
    * Asks the server for data: a POST with form as the body when there is one, else a GET. The answer must carry the
-   * account of the page in Orbit-Account. A login that ended or another account moves the whole page.
+   * account of the page in Orbit-Account. A login that ended or another account moves the whole page. A failure is
+   * said in the notice part; a success takes that notice away.
    * @param {string} url
    * @param {URLSearchParams=} form
-   * @returns {Promise<any>} the JSON of the answer; null for a 204 and for a failure, which is said in the notice part
+   * @returns {Promise<any>} the JSON of the answer; null for a 204, for a failure and when the whole page moves
    */
   async function json(url, form) {
     const res = await ask(url, form);
@@ -159,7 +162,8 @@
     };
   }
 
-  // 부분을 바꿀 답을 받는다. 그사이 새로 물은 부분이 있으면 버린다. 알림은 누구나 함께 바꾸므로 밀려남을 따지지 않는다
+  // 부분을 바꿀 답을 받는다. 그사이 새로 물은 부분이 있으면 답 전체를 버린다. 알림은 누구나 함께 묻는 부분이라 알림만
+  // 밀렸으면 답은 쓰고, 알림은 새로 물은 쪽에 남긴다
   async function swap(parts, from, fetcher) {
     const ticket = take(parts), done = busy(parts, from);
     try {
@@ -176,7 +180,7 @@
     }
   }
 
-  // url의 화면에 찾던 목록을 끼운 답을 받는다. 서버의 화면은 처음 목록이라, 합친 뒤에 한 번에 바꾼다.
+  // 화면의 답(screen)에 찾던 목록(form)을 끼워 준다. 서버의 화면은 처음 목록이라, 합친 뒤에 한 번에 바꾼다.
   // first는 합치기 전의 첫 줄(기억 칸의 기억)이다
   async function pageWithSearch(screen, form) {
     const [asked, found] = await Promise.all([screen, form ? page('/memories', new URLSearchParams(form)) : undefined]);

@@ -37,7 +37,8 @@ func (s *Server) memoryStyle(w http.ResponseWriter, r *http.Request, _ Identity)
 	s.asset(w, r, "memory.css", "text/css; charset=utf-8")
 }
 
-// appScript changes parts of the pages in place. Only a page that may run a script loads it (needMemory).
+// appScript is the script that changes parts of a page in place. Only a page that may run a script loads it
+// (needMemory), and the pages work without it.
 func (s *Server) appScript(w http.ResponseWriter, r *http.Request, _ Identity) {
 	s.asset(w, r, "app.js", "text/javascript; charset=utf-8")
 }
