@@ -883,6 +883,28 @@ func TestUndo_쓴_뒤에는_보던_화면으로_돌아온다(t *testing.T) {
 	}
 }
 
+func TestUndo_묶음에_변경이_더해져도_편_것과_모두_되돌리기의_id는_그대로다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	for i := range 12 {
+		h.save(h.session("s-a"), memory.KindFact, fmt.Sprintf("사실 %d", i), fmt.Sprintf("%d번 글.", i), "")
+	}
+	body := h.page("/changes")
+	all := one(t, body, "모두 되돌리기")
+	rest := pressablesIn(body, body[strings.Index(body, `<details class="rest">`):])[0]
+	h.save(h.session("s-a"), memory.KindFact, "더한 것", "더한 글.", "")
+	after, at := h.follow(rest) // 첫 쪽으로는 through 없이 돌아온다
+	if !strings.Contains(plainText(after), "더한 것") {
+		t.Fatalf("%q에 더한 것이 없다", at)
+	}
+	if !strings.Contains(after, `<details class="rest" open>`) {
+		t.Errorf("펴 둔 것이 닫혔다: %s", at)
+	}
+	if got := buttonsByID(after, all.id); len(got) != 1 {
+		t.Errorf("단추 %s가 %d개", all.id, len(got))
+	}
+}
+
 func TestUndo_다른_계정의_화면에서_보낸_쓰기는_모두_아무것도_바꾸지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)

@@ -614,7 +614,7 @@ func (p *changesPager) row(r memview.Row) changeRow {
 
 func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 	icon, who := p.groupHead(g.group)
-	out := changeGroup{Icon: icon, Who: who, When: p.when(g.group.At), Open: g.group.ID == p.q.Open}
+	out := changeGroup{Icon: icon, Who: who, When: p.when(g.group.At), Open: slices.Contains(g.group.Changes, p.q.Open)}
 	back := p.screenBack()
 	for i, r := range g.rows {
 		row := p.row(r)
@@ -687,7 +687,8 @@ func (p *changesPager) allForm(l ledger, g groupRows, back string) *writeForm {
 	if taken < 2 && alone {
 		return nil
 	}
-	form := p.pressForm("all-"+g.group.ID, l, g.group.Changes[0], p.q.Through, back, rows, redo, true)
+	// 묶음의 id는 가장 새 변경이라 묶음에 변경이 더해지면 달라진다: 단추의 id는 달라지지 않는 가장 옛 변경으로 만든다.
+	form := p.pressForm("all-"+g.group.Changes[len(g.group.Changes)-1], l, g.group.Changes[0], p.q.Through, back, rows, redo, true)
 	if form == nil {
 		return nil
 	}
