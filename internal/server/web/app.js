@@ -6,7 +6,9 @@
 //   - 서버에 묻는 길은 ask 하나다. 로그인이 끝났으면 로그인 화면으로, 계정이 다르면 새 화면으로 옮긴다.
 //   - 부분마다 마지막에 물은 답을 끼운다. 한 부분이 밀려도 나머지는 끼우고, 밀린 부분에 딸린 일(주소, 이력)만 건너뛴다.
 //     바라는 부분이 하나라도 없는 답은 아무것도 바꾸지 않고 알림만 보인다. 쓰기의 알림은 늘 보인다.
-//   - 가라앉은 화면은 그 주소를 새로 연 것과 같다.
+//   - 가라앉은 화면은 그 주소를 새로 연 것과 같다. 누른 쪽은 답을 끼우고 주소를 정할 뿐이고, 겹친 답의 뒤처리는 mend 한 곳이
+//     한다. 새 요청이 도는 요청의 일을 다 하지 않거나 쓰기와 겹쳤으면, 모두 끝난 뒤 지금 이력의 화면을 한 번 다시 받는다.
+//     겹치지 않으면 다시 받지 않는다.
 //   - 찾은 말은 주소와 history.state에 두지 않는다. history.state는 key만이고, 나머지는 계정 표시로 시작하는 sessionStorage의
 //     칸에 있다.
 //   - data-resend 폼(찾기)만 저장해 두었다가 다시 보낸다. 기억을 바꾸는 폼은 저절로 다시 나가지 않는다.
@@ -28,14 +30,17 @@
 
   /* ── 알림 ── */
 
-  let asked = 0; // 부분을 물은 차례
-  let held = 0;  // 이 차례까지 물은 답은 알림을 바꾸지 못한다: 그 답이 오기 전에 보인 쓰기의 알림과 실패가 남는다
+  const flying = new Set(); // 답을 기다리는, 부분을 바꾸는 요청
 
+  // 지금 도는 요청의 답은 알림을 바꾸지 못한다: 그 답이 오기 전에 보인 쓰기의 알림과 실패가 남는다
+  const keepNotice = () => { for (const t of flying) t.quiet = true; };
   const calm = () => document.getElementById('failed')?.remove();
 
   function tell() {
-    held = asked;
+    keepNotice();
     calm();
+    // 알림은 서랍 뒤의 화면에 있다: 열려 있으면 가려지고, inert라 읽히지도 않는다
+    if (drawerOpen()) drawer(false, menu.contains(document.activeElement));
     const box = part('notice');
     if (!box) return;
     const note = document.createElement('div'), inner = document.createElement('div'), text = document.createElement('p');
@@ -46,7 +51,7 @@
     inner.append(text);
     note.append(inner);
     box.append(note);
-    note.scrollIntoView({ block: 'nearest' });
+    note.scrollIntoView({ block: 'center' }); // 가장 가까운 자리는 좁은 화면의 머리 줄 밑이다
   }
 
   /* ── 서버에 묻기 ── */
@@ -86,7 +91,7 @@
    * Fetches the page at url and gives its element whose data-part is name, for the caller to read or move. The
    * element belongs to the fetched document, not to the one on screen. A login that ended or another account moves
    * the whole page and gives null. A failure, and a page without that part, is said in the notice part and gives null;
-   * a success takes that notice away.
+   * the menu drawer closes when it would cover that notice. A success takes the notice away.
    * @param {string} url
    * @param {string} name
    * @returns {Promise<Element|null>}
@@ -102,7 +107,7 @@
   /**
    * Asks the server for data: a POST with form as the body when there is one, else a GET. The answer must carry the
    * account of the page in Orbit-Account. A login that ended or another account moves the whole page. A failure is
-   * said in the notice part; a success takes that notice away.
+   * said in the notice part, closing the menu drawer that would cover it; a success takes that notice away.
    * @param {string} url
    * @param {URLSearchParams=} form
    * @returns {Promise<any>} the JSON of the answer; null for a 204, for a failure and when the whole page moves
@@ -137,16 +142,18 @@
   };
 
   const latest = new Map(); // 부분 → 마지막에 물은 것
-  let lists = 0;            // 목록을 끼운 수: 그사이 바뀌었으면 누른 주소는 옛 목록의 것이다
-  let column = 0;           // 기억 칸에 있는 답의 차례
-  let edited = 0;           // 마지막으로 칸에 친 때까지 물은 차례
-  function take(parts) {
-    const ticket = { parts, stop: new AbortController(), n: ++asked, lists };
+  let crossed = false;      // 겹침이 있었다: 도는 요청이 모두 끝나면 mend가 맞춘다
+  function take(parts, writes) {
+    const ticket = { parts, writes, stop: new AbortController() };
+    // 새 요청이 하지 않는 부분이 있는 답은 반만 끼우거나 버린다. 쓰기는 서버를 바꾸므로 무엇과 겹쳐도 그렇다
+    for (const old of flying) crossed ||= writes || old.writes || !old.parts.every((p) => parts.includes(p));
     for (const name of parts) {
       const old = latest.get(name);
       latest.set(name, ticket);
       if (old && old.parts.every((p) => latest.get(p) !== old)) old.stop.abort();
     }
+    ticket.opened = latest.get('memory'); // 뒤에 바뀌면 이 요청보다 뒤에 연 기억이 있다
+    flying.add(ticket);
     return ticket;
   }
 
@@ -172,23 +179,24 @@
   }
 
   // 부분을 바꿀 답을 받는다. 그사이 새로 물은 부분은 빼고 남은 것(got.parts)을 끼우며, 빠진 부분에 딸린 일은 부른 쪽이
-  // 건너뛴다. nav의 지금 자리는 목록을 따른다. 쓰기(writes)는 다 밀려도 알림과 실패를 보인다
+  // 건너뛴다. 쓰기(writes)는 다 밀려도 알림과 실패를 보인다
   async function swap(parts, from, fetcher, writes) {
-    const ticket = take(parts), done = busy(parts, from);
+    const ticket = take(parts, writes), done = busy(parts, from);
     try {
       const got = await fetcher(ticket.stop.signal, ticket);
       if (!got) return null;
-      let mine = parts.filter((p) => p !== 'notice' && latest.get(p) === ticket);
-      if (parts.includes('list') && !mine.includes('list')) mine = mine.filter((p) => p !== 'nav');
+      const mine = parts.filter((p) => p !== 'notice' && latest.get(p) === ticket);
       if (!mine.length && !writes) return null;
       if (got.failed || parts.some((p) => !got.doc.querySelector(`[data-part="${p}"]`))) {
         tell();
         return null;
       }
-      const notice = parts.includes('notice') && (writes || (latest.get('notice') === ticket && ticket.n > held));
+      const notice = parts.includes('notice') && (writes || (latest.get('notice') === ticket && !ticket.quiet));
       return Object.assign(got, { parts: notice ? [...mine, 'notice'] : mine, ticket, writes });
     } finally {
       done();
+      flying.delete(ticket);
+      setTimeout(mend); // 부른 쪽이 답을 끼우고 주소를 정한 뒤다
     }
   }
 
@@ -204,6 +212,8 @@
       if (!list) return { failed: true };
       const notice = asked.doc.querySelector('[data-part="notice"]'); // 알림은 목록 안에 있다: 화면의 답의 것을 둔다
       asked.doc.querySelector('[data-part="list"]')?.replaceWith(list);
+      // 새로 열 때처럼 두 칸을 감싼 것의 모양도 찾기의 답의 것이다
+      asked.doc.querySelector('.cols.mem')?.setAttribute('class', found.doc.querySelector('.cols.mem')?.className ?? '');
       if (notice) list.querySelector('[data-part="notice"]')?.replaceWith(notice);
     }
     return asked;
@@ -246,9 +256,8 @@
     const list = parts.includes('list'), memory = parts.includes('memory');
     const next = doc.querySelector('.cols.mem');
     if ((list || memory) && cols() && next) {
-      const was = showing(), newer = !memory && column > ticket.n; // 이 답보다 뒤에 연 기억이 이미 있다
       cols().className = next.className;
-      if (newer) show(was);
+      show(oneMemory(url) ? 'memory' : 'list'); // 좁은 화면이 보이는 칸은 주소를 따른다
     }
     if (parts.includes('nav')) part('nav').replaceChildren(...theirs('nav').childNodes);
     // 알림은 목록 안에 있다: 목록을 바꾼 뒤에 넣는다
@@ -263,15 +272,13 @@
       graft(old, neu, keep.filter(([a, b]) => a && b));
       // 남긴 칸의 글도 목록을 따른다(뒤로 가기, 다른 목록). 물은 뒤에 친 글과, 그 칸의 찾기의 답에서는 칸의 글이 맞다
       const [box, sent] = keep[1] ?? [];
-      if (box && sent && !got.searched && ticket.n > edited) box.value = sent.value;
+      if (box && sent && !got.searched && !ticket.typed) box.value = sent.value;
       if (scroller('list')) scroller('list').scrollTop = top;
       window.scrollTo(0, y);
     }
     if (memory) part('memory').replaceChildren(...theirs('memory').childNodes);
     if (notes) part('notice')?.replaceChildren(...notes);
-    if (list) lists++;
-    if (memory) column = ticket.n;
-    if (got.writes) held = asked;
+    if (got.writes) keepNotice();
     if (memory || (list && !oneMemory(url))) document.title = doc.title;
     tidy();
   }
@@ -291,13 +298,19 @@
   };
 
   const oneMemory = (url) => /^\/memories\/[^?]|^\/changes\/[^/?]+\/|^\/changes\?(.*&)?split=/.test(url);
-  // 기억의 주소를 화면의 목록 주소에 맞춘다: 거르기(in, type)는 목록의 것이고 길과 split은 기억의 것이다
+  // 기억의 주소를 화면의 목록 주소에 맞춘다: 거르기(in, type)는 목록의 것이고 길과 split은 기억의 것이다. 모든 기억의 목록에
+  // 놓이는 바뀐 것의 기억은 모든 기억의 주소가 된다: 바뀐 것의 주소에 찾은 목록이 남으면 사이드바와 목록이 어긋난다
   function onList(list, memory) {
     const of = new URL(list, location.origin), to = new URL(memory, location.origin), split = to.searchParams.get('split');
     of.searchParams.delete('split');
+    if (of.pathname.startsWith('/memories') && to.pathname.startsWith('/changes')) {
+      return '/memories/' + (split ?? to.pathname.split('/').pop()) + of.search;
+    }
     if (split) of.searchParams.set('split', split);
     return to.pathname + of.search;
   }
+  // ticket을 보낼 때의 주소가 then이다: 그 뒤에 연 기억이 이미 화면에 있다
+  const openedSince = (ticket, then) => latest.get('memory') !== ticket.opened && path() !== then && oneMemory(path());
   // 기억 칸의 기억: 주소가 기억 하나면 그것이고, 목록만 열었으면 첫 줄의 것이다
   const firstRow = (root) => root.querySelector('[data-part="list"] li.first > a.open')?.getAttribute('href') ?? '';
   const inColumn = () => (oneMemory(path()) ? path() : firstRow(document));
@@ -382,7 +395,7 @@
     if (scroller('memory')) scroller('memory').scrollTop = p.memory ?? 0;
     window.scrollTo(0, p.y ?? 0);
   }
-  const snapshot = () => ({ ...entry, show: showing(), ...positions() });
+  const snapshot = () => ({ ...entry, ...positions() });
   const save = () => { if (settled && !forgotten) write(entry.key, snapshot()); };
 
   const newKey = () => Math.random().toString(36).slice(2, 10);
@@ -415,6 +428,7 @@
   /* ── 링크와 폼 ── */
 
   let typing = 0; // 치기를 멈추기를 기다리는 찾기
+  const hush = () => { clearTimeout(typing); typing = 0; };
   const sending = new Set(); // 답을 기다리는 쓰기 폼
 
   async function follow(a, parts) {
@@ -424,25 +438,26 @@
       return;
     }
     const opening = !parts.includes('list');
-    if (!opening) clearTimeout(typing);
-    const url = a.pathname + a.search;
+    if (!opening) hush();
+    const url = a.pathname + a.search, base = path();
     const again = back ? entry.form : null; // 「목록으로」는 찾던 목록으로 간다
     const got = await swap(parts, a, (signal) => (again ? page('/memories', new URLSearchParams(again), signal) : page(url, null, signal)));
     if (!got) return;
     const has = (p) => got.parts.includes(p);
-    const stale = opening && got.ticket.lists !== lists;  // 누른 뒤에 목록이 바뀌었다
-    const behind = !opening && column > got.ticket.n;     // 이 목록보다 뒤에 연 기억이 이미 있다
-    const memory = path();
-    const to = stale ? onList(memory, url) : behind ? onList(url, memory) : url;
-    const depth = !opening ? 0 : showing() === 'list' ? 1 : entry.depth && entry.depth + 1;
+    // 주소는 누른 차례를 따른다. 누른 뒤에 목록이 바뀌었으면 연 기억을 지금 목록에 놓고, 이 목록보다 뒤에 연 기억이
+    // 있으면 그 기억을 이 목록에 놓는다
+    const stale = opening && path() !== base;
+    const behind = !opening && openedSince(got.ticket, base);
+    const to = stale ? onList(path(), url) : behind ? onList(url, path()) : url;
+    const depth = !opening ? 0 : !oneMemory(path()) ? 1 : entry.depth && entry.depth + 1;
     const refocus = keepFocus(got.parts), fromDrawer = drawerOpen() && part('nav').contains(a);
     save();
-    place(got, to);
+    place(got, opening || has('list') ? to : path());
     if (!opening && has('list')) entry.form = filtered = again;
     if (behind && has('list')) {
       // 이력에는 누른 차례대로 둔다: 지금 칸을 목록의 것으로 바꾸고 기억을 그 위에 다시 쌓는다
       entry = { key: entry.key, form: entry.form, depth: 0 };
-      write(entry.key, { ...entry, show: 'list', y: 0, list: 0, memory: 0, open: [] });
+      write(entry.key, { ...entry, y: 0, list: 0, memory: 0, open: [] });
       replace(url);
       push(to, 1);
     } else if (opening || has('list')) {
@@ -457,22 +472,6 @@
     if (fromDrawer) heading(got.parts)?.focus({ preventScroll: true }); else refocus();
     settled = true;
     save();
-    if (stale || behind) await reread();
-  }
-
-  // 기억의 주소를 목록에 맞춰 고쳤으면 기억 칸도 그 주소의 것으로 다시 받는다(「목록으로」의 주소, 자리의 수, 앞뒤).
-  // 더 새로 연 기억이 오는 중이면 그것이 맞춘다
-  async function reread() {
-    if (!oneMemory(path()) || latest.get('memory')?.n > column) return;
-    const got = await swap(['memory'], null, (signal) => page(path(), null, signal));
-    if (!got) return;
-    const was = showing(), refocus = keepFocus(got.parts);
-    place(got, path());
-    show(was);
-    shown = path();
-    markRow();
-    if (filtered) recount();
-    refocus();
   }
 
   // typed는 치는 동안의 찾기다: 낱말이 맞는 것부터 본다(near를 비운다)
@@ -480,8 +479,10 @@
     const parts = swapParts(form);
     if (!parts) return;
     const search = form.hasAttribute('data-resend');
-    if (search) clearTimeout(typing); else if (sending.has(form)) return; // 같은 쓰기를 겹쳐 보내지 않는다
-    const body = new URLSearchParams(new FormData(form));
+    if (search) hush(); else if (sending.has(form)) return; // 같은 쓰기를 겹쳐 보내지 않는다
+    const body = new URLSearchParams(new FormData(form)), base = path();
+    // 찾는 적용 대상은 주소의 것이다: 뒤로 간 직후의 화면은 아직 떠난 자리의 것이다
+    if (search) body.set('in', new URLSearchParams(location.search).get('in') ?? '');
     if (typed) body.set('near', '');
     if (button?.name) {
       body.append(button.name, button.value);
@@ -509,10 +510,10 @@
     const refocus = keepFocus(got.parts), moved = got.res.redirected ? new URL(got.res.url) : null;
     const under = location.pathname === action || location.pathname.startsWith(action + '/');
     let to = search && !under ? action : path();
-    if (moved) to = got.ticket.lists !== lists ? onList(path(), moved.pathname + moved.search) : moved.pathname + moved.search;
+    if (moved) to = path() !== base ? onList(path(), moved.pathname + moved.search) : moved.pathname + moved.search;
     // 주소는 기억 칸을 바꾸는 쓰기면 기억에, 아니면 목록에 딸린다: 밀렸으면 새로 물은 쪽이 정한다
     const mine = has(!search && parts.includes('memory') ? 'memory' : 'list');
-    const elsewhere = column > got.ticket.n; // 찾는 동안 연 기억이 있다
+    const elsewhere = openedSince(got.ticket, base); // 찾는 동안 연 기억이 있다
     save();
     place(got, mine ? to : path());
     if (mine) replace(to);
@@ -530,22 +531,33 @@
     if (got.unlisted && latest.get('list') === got.ticket) tell();
   }
 
-  // 저장한 찾기를 다시 보내 목록만 바꾼다
+  /* ── 지금 이력의 화면 다시 받기 ── */
+
+  // 지금 이력의 화면은 주소의 화면에 저장한 찾기(form)의 목록을 끼운 것이다
+  const current = (parts, url, form) => swap(parts, null, (signal) => pageWithSearch(page(url, null, signal), form));
+
+  // 그 답을 끼운다. settle은 초점을 옮기기 전에 자리를 놓는다
+  function put(got, form, settle) {
+    const has = (p) => got.parts.includes(p);
+    const refocus = keepFocus(got.parts);
+    place(got, path());
+    if (has('list')) filtered = form;
+    if (has('memory')) shown = oneMemory(path()) ? path() : got.first;
+    markRow();
+    if (filtered || !has('memory')) recount();
+    settle?.();
+    refocus();
+  }
+
+  // 새로 읽힌 찾던 화면: 나머지는 주소의 것이라 저장한 찾기만 다시 보내 목록을 바꾼다
   async function research(form) {
     const got = await swap(['list', 'notice'], null, (signal) => page('/memories', new URLSearchParams(form), signal));
-    if (!got) return;
-    const was = showing(), refocus = keepFocus(got.parts);
-    place(got, path());
-    show(was);
-    if (got.parts.includes('list')) filtered = form;
-    markRow();
-    recount();
-    refocus();
+    if (got) put(got, form);
   }
 
   // 다시 온 화면(뒤로, 앞으로, 브라우저가 그대로 꺼낸 옛 화면)은 지금 상태를 다시 받고 자리를 되돌린다
   async function revisit(was) {
-    clearTimeout(typing);
+    hush();
     if (!part('list') || !part('memory')) { // 그래프: 로그인과 계정만 본다
       if ((await page(path()))?.failed) tell();
       return;
@@ -554,35 +566,46 @@
     const url = path();
     const parts = ['nav', 'list', 'memory', 'notice'].filter(part);
     // 같은 목록으로 돌아왔으면 목록은 화면에 있다: 받기 전에 보인다
-    const early = was.show === 'list' && JSON.stringify(was.form) === JSON.stringify(filtered);
-    const refocus = keepFocus(parts);
+    const early = !oneMemory(url) && JSON.stringify(was.form) === JSON.stringify(filtered);
     if (early) {
+      const refocus = keepFocus(parts);
       show('list');
       scrollBack(was);
       refocus();
     }
-    const got = await swap(parts, null, (signal) => pageWithSearch(page(url, null, signal), was.form));
+    const got = await current(parts, url, was.form);
     if (!got) return;
-    const has = (p) => got.parts.includes(p);
-    const newer = column > got.ticket.n; // 답이 오기 전에 연 기억이 이미 있다
+    // 답이 오기 전에 연 기억이 있으면 그 기억을 이 목록에 놓는다
+    if (got.parts.includes('list') && openedSince(got.ticket, url)) replace(onList(url, path()));
     const back = early ? positions() : was; // 미리 보인 목록은 그사이 사람이 넘겼을 수 있다
-    place(got, newer ? path() : url);
-    if (has('list')) filtered = was.form;
-    if (has('memory')) {
-      show(was.show ?? showing());
-      shown = oneMemory(url) ? url : got.first;
-    }
-    markRow();
-    if (filtered) recount();
     // 그사이 다른 기억을 열었으면 그 화면의 자리는 두고 목록의 것만 되돌린다
-    scrollBack(has('memory') ? back : { ...back, y: scrollY, memory: scroller('memory')?.scrollTop });
-    refocus();
+    put(got, was.form, () => scrollBack(got.parts.includes('memory') ? back : { ...back, y: scrollY, memory: scroller('memory')?.scrollTop }));
     settled = true;
     save();
-    if (newer && has('list')) {
-      replace(onList(url, path()));
-      await reread();
-    }
+  }
+
+  // 겹친 뒤에 화면을 맞춘다: 도는 요청과 기다리는 찾기가 없을 때 지금 이력의 화면을 다시 받는다. 알림은 받지 않아 쓰기의
+  // 것과 실패가 남고, 넘긴 자리, 열어 둔 것(거르기 창, 나머지 줄, 이력의 바뀐 곳), 고른 글(바뀐 곳·지금 글)은 그대로다
+  async function mend() {
+    if (!crossed || flying.size || typing || leaving) return;
+    crossed = false;
+    const url = path(), form = entry.form;
+    const got = await current(['nav', 'list', 'memory'].filter(part), url, form);
+    if (!got) return;
+    const folds = () => [...document.querySelectorAll('details.filter, [data-part="memory"] details')];
+    // 겹친 거르기는 기억의 주소의 ?in, ?type만 바꾼다: 같은 기억인지는 길과 split으로 본다
+    const who = (memory) => { const to = new URL(memory, location.origin); return to.pathname + (to.searchParams.get('split') ?? ''); };
+    const before = who(shown), here = positions(), open = folds().map((d) => d.open);
+    const look = document.querySelector('input[name="look"]:checked')?.id;
+    put(got, form, () => {
+      const same = who(shown) === before; // 다른 기억이면 그 칸의 자리와 펼친 것, 고른 글은 처음대로다
+      scrollBack(same ? here : { ...here, memory: 0 });
+      folds().forEach((d, i) => { if (same || d.matches('.filter')) d.open = open[i] ?? d.open; });
+      const chosen = same && look && document.getElementById(look);
+      if (chosen) chosen.checked = true;
+    });
+    settled = true;
+    save();
   }
 
   /* ── 메뉴 서랍 ── */
@@ -645,11 +668,14 @@
 
   document.addEventListener('input', (e) => {
     if (e.target.id !== 'q') return;
-    edited = asked;
+    for (const t of flying) t.typed = true; // 물은 뒤에 친 글은 그 답이 덮지 않는다
     const form = e.target.form;
     if (!form || !form.hasAttribute('data-resend') || !swapParts(form)) return;
-    clearTimeout(typing);
-    typing = setTimeout(() => { if (form.isConnected) send(form, null, true); }, 250);
+    hush();
+    typing = setTimeout(() => {
+      typing = 0;
+      if (form.isConnected) send(form, null, true); else mend();
+    }, 250);
   });
 
   // graph.js보다 먼저 듣는다: 서랍을 닫은 Escape는 그래프에 가지 않는다
@@ -711,11 +737,7 @@
     document.documentElement.classList.add('restoring');
     research(was.form).finally(() => {
       document.documentElement.classList.remove('restoring');
-      if (!latest.has('memory')) { // 그사이 다른 기억을 열었으면 그 화면을 둔다
-        show(was.show);
-        markRow();
-        scrollBack(was);
-      }
+      if (!latest.has('memory')) scrollBack(was); // 그사이 다른 기억을 열었으면 그 화면의 자리를 둔다
       settled = true;
     });
   } else if (was) {
