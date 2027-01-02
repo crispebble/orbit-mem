@@ -12,7 +12,9 @@
 (() => {
   'use strict';
   const TAU = Math.PI * 2, GOLD = 2.399963, DEPTH = 900;
-  const SLOW = 24; // 한 장에 이보다(ms) 오래 걸리면 저절로 흔들리지 않는다
+  const SLOW = 24; // 그리기 명령이 이보다(ms) 오래 걸리는 장이 이어지면 느린 기기이고, 저절로 흔들리지 않는다
+  const LATE = 34; // 장 사이가 이보다(ms) 긴 장이 이어져도 느린 기기다. 30프레임 절전(33ms)은 느림이 아니다
+  const WARM = 10; // 처음과 가려졌다 돌아온 뒤의 이만큼의 장은 세지 않는다
   const IDLE = 40000; // 손대지 않고 이만큼 지나면 멈춘다
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ease = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
@@ -108,11 +110,21 @@
     function size() {
       const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return false;
       pad = o.pad(!!sel);
-      const d = Math.min(2, window.devicePixelRatio || 1);
-      if (w !== W || h !== H || d !== D) { W = w; H = h; D = d; canvas.width = W * D; canvas.height = H * D; }
+      const d = Math.min(2, window.devicePixelRatio || 1), wide = w !== W, was = shape;
+      if (wide || h !== H || d !== D) { W = w; H = h; D = d; canvas.width = W * D; canvas.height = H * D; }
       place();
       base = Math.max(.01, Math.min((W - pad.l - pad.r) / extent[0], (H - pad.t - pad.b) / extent[1]) * (o.local ? .98 : .97));
+      // 폭이나 배치가 바뀌면 보던 곳이 옮겨 간다: 고른 기억은 다시 따라가고, 고른 적용 대상은 다시 겨눈다
+      if (was && (wide || shape !== was)) {
+        if (sel) follow = true; else if (focus) toZone(); else if (shape !== was) goal.x = goal.y = goal.z = 0;
+      }
       return true;
+    }
+    // toZone은 고른 묶음(focus)이 빈 자리에 차게 겨눈다.
+    function toZone() {
+      const gs = groups.filter((x) => focus.has(x.key) && x.n); if (!gs.length) return;
+      const a = Math.min(...gs.map((x) => x.x - x.R)), b = Math.max(...gs.map((x) => x.x + x.R)), c = Math.min(...gs.map((x) => x.y - x.R)), d = Math.max(...gs.map((x) => x.y + x.R));
+      follow = false; goal.x = (a + b) / 2; goal.y = (c + d) / 2; goal.z = 0; goal.zoom = clamp(Math.min(extent[0] / (b - a), extent[1] / (d - c)) * .78, 1, 4);
     }
     const spot = (n) => {
       const x = n.g, q = ease((time - (o.local ? n.ring * .12 : .1 + (n.rank || 0) * Math.min(.006, 3 / nodes.length))) / 1.2), r = n.rad * q;
@@ -264,25 +276,28 @@
     }
 
     /* ── 도는 때 ── */
-    // 한 장에 걸린 시간을 본다. 캔버스는 그리기 명령 뒤에 더 칠해서, 명령이 가볍지 않으면 앞 장부터의 사이가 걸린 시간이다.
-    // 명령이 가벼운데 사이만 긴 것(절전으로 30프레임, 바쁜 기기)은 이 그림 탓이 아니다.
-    const spent = [];
-    function weigh(ms) {
-      spent.push(ms > SLOW ? 1 : 0); if (spent.length > 12) spent.shift();
-      if (spent.reduce((a, b) => a + b, 0) >= 8) { slow = true; time = 9; pulses.length = 0; canvas.dataset.calm = 'slow'; }
+    // 두 가지를 본다. 그리기 명령에 걸린 시간과, 이어서 그린 장 사이의 시간이다. 캔버스는 명령 뒤에 더 칠해서, 명령이
+    // 짧아도 장 사이가 긴 기기가 있다. 열두 장 가운데 여덟 장이 넘으면 느린 기기다.
+    const costs = [], gaps = [];
+    let skip = WARM;
+    const often = (list, over) => { list.push(over ? 1 : 0); if (list.length > 12) list.shift(); return list.reduce((a, b) => a + b, 0) >= 8; };
+    function weigh(cost, gap) {
+      if (skip > 0) { skip--; return; }
+      const heavy = often(costs, cost > SLOW), late = gap !== null && often(gaps, gap > LATE);
+      if (heavy || late) { slow = true; time = 9; pulses.length = 0; canvas.dataset.calm = 'slow'; }
     }
     function frame(now) {
       raf = 0; if (dead) return; if (!canvas.isConnected) { end(); return; }
       const gap = now - last, dt = Math.min(.05, gap / 1000 || .016); last = now;
       if (!calm()) time += dt;
       const from = performance.now(), shaped = shape, moving = !calm();
-      if (size()) { draw(dt); took = performance.now() - from; if (moving && shape === shaped) weigh(chained && took > SLOW / 3 ? Math.max(took, gap) : took); }
+      if (size()) { draw(dt); took = performance.now() - from; if (moving && shape === shaped) weigh(took, chained ? gap : null); }
       chained = !calm() && !document.hidden && now - touched < IDLE;
       // 느린 기기로 바뀐 장은 밝기와 자리가 가던 중이다: 멈춘 모양으로 한 장 더 그린다
       if (chained || (moving && slow)) raf = requestAnimationFrame(frame);
     }
     const wake = () => { if (dead) return; touched = performance.now(); if (!raf) { chained = false; last = performance.now(); raf = requestAnimationFrame(frame); } };
-    const seen = () => { if (!document.hidden) wake(); };
+    const seen = () => { if (!document.hidden) { skip = WARM; costs.length = gaps.length = 0; chained = false; wake(); } };
     document.addEventListener('visibilitychange', seen);
     const ro = new ResizeObserver(wake); ro.observe(canvas);
     function end() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', seen); }
@@ -315,16 +330,15 @@
       select(id) { sel = by.has(id) ? id : null; follow = !!sel; if (sel) goal.zoom = Math.max(goal.zoom, 2.7); else if (!focus) api.fit(); wake(); },
       focus(keys) {
         focus = keys ? new Set(keys) : null; if (!focus) { api.fit(); return; }
-        const gs = groups.filter((x) => focus.has(x.key) && x.n); if (!gs.length) { wake(); return; }
-        const a = Math.min(...gs.map((x) => x.x - x.R)), b = Math.max(...gs.map((x) => x.x + x.R)), c = Math.min(...gs.map((x) => x.y - x.R)), d = Math.max(...gs.map((x) => x.y + x.R));
-        follow = false; goal.x = (a + b) / 2; goal.y = (c + d) / 2; goal.z = 0; goal.zoom = clamp(Math.min(extent[0] / (b - a), extent[1] / (d - c)) * .78, 1, 4); wake();
+        toZone(); wake();
       },
       peek(keys) { const s = keys ? new Set(keys) : null; if (s || peek) { peek = s; wake(); } },
       match(set) { match = set; wake(); },
       cut(v) { cut = v; wake(); return order[clamp(Math.ceil(v * nodes.length) - 1, 0, nodes.length - 1)]; },
       zoom(f) { zoomAt(f); }, fit() { follow = false; goal.x = goal.y = goal.z = 0; goal.zoom = 1; wake(); },
       hover(id) { const next = by.has(id) ? id : null; if (next !== hover) { hover = next; wake(); } },
-      // 화면 확인 도구가 점의 자리와 한 장에 걸린 시간을 읽는다
+      // 화면 확인 도구가 점의 자리, 그린 점과 선, 한 장에 걸린 시간을 읽는다
+      parts: () => ({ nodes: nodes.map((n) => n.id), links: edges.map((e) => [e.a.id, e.b.id].sort().join(' ')) }),
       at(id) { const n = by.get(id); return n && { x: n.sx, y: n.sy, lit: n.lit }; },
       cost: () => took,
       end,
@@ -348,21 +362,30 @@
   // 바로 이어진 것이 안쪽 궤도, 한 번 더 건너간 것이 바깥 궤도다.
   function ringsOf(scene, center) {
     const by = new Map(scene.nodes.map((n) => [n.id, n]));
-    const ties = (id) => scene.links.flatMap((l) => (l.a === id ? [{ id: l.b, old: l.old }] : l.b === id ? [{ id: l.a, old: l.old }] : []));
+    // 두 기억 사이에 연결과 대체가 함께 있어도 상대는 한 번, 선은 한 줄이다(대체면 점선)
+    const ties = (id) => {
+      const out = new Map();
+      for (const l of scene.links) {
+        const other = l.a === id ? l.b : l.b === id ? l.a : null;
+        if (other !== null && other !== id) out.set(other, { id: other, old: l.old || !!(out.get(other) || {}).old });
+      }
+      return [...out.values()];
+    };
+    const lines = new Map(), line = (a, b, old) => { const key = a < b ? a + ' ' + b : b + ' ' + a; if (!lines.has(key)) lines.set(key, { a, b, old }); };
     const inner = ties(center).slice(0, 9), taken = new Set([center].concat(inner.map((t) => t.id)));
     const start = inner.length === 1 ? -32 : inner.length === 2 ? -152 : inner.length === 3 ? -148 : -90;
-    const nodes = [Object.assign(by.get(center), { ring: 0, deg0: 0, size: 7, old: false })], links = [];
-    inner.forEach((t, i) => { t.deg = start + 360 / inner.length * i; nodes.push(Object.assign(by.get(t.id), { ring: 1, deg0: t.deg, size: 4.6 })); links.push({ a: center, b: t.id, old: t.old }); });
+    const nodes = [Object.assign(by.get(center), { ring: 0, deg0: 0, size: 7, old: false })];
+    inner.forEach((t, i) => { t.deg = start + 360 / inner.length * i; nodes.push(Object.assign(by.get(t.id), { ring: 1, deg0: t.deg, size: 4.6 })); line(center, t.id, t.old); });
     for (const t of inner) {
       const next = ties(t.id).filter((x) => x.id !== center);
       next.filter((x) => !taken.has(x.id)).slice(0, 5).forEach((x, k) => {
         taken.add(x.id);
         nodes.push(Object.assign(by.get(x.id), { ring: 2, deg0: t.deg + (k % 2 ? 1 : -1) * Math.min(38 + (k >> 1) * 20, (150 + (k >> 1) * 40) / inner.length), size: 2.8 }));
       });
-      for (const x of next) if (taken.has(x.id)) links.push({ a: t.id, b: x.id, old: x.old });
+      for (const x of next) if (taken.has(x.id)) line(t.id, x.id, x.old);
     }
     const mine = by.get(center).group;
-    return { nodes, links, groups: scene.groups.slice().sort((a, b) => (b.key === mine) - (a.key === mine)) };
+    return { nodes, links: [...lines.values()], groups: scene.groups.slice().sort((a, b) => (b.key === mine) - (a.key === mine)) };
   }
 
   const pageOf = (id) => '/memories/' + encodeURIComponent(id);
@@ -596,7 +619,10 @@
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.isComposing) return;
       if (e.target === search && search.value) return; // 찾는 칸의 Escape는 말을 지운다
-      if (sel) select('', null); else reset();
+      if (sel) select('', null, 'keys'); else reset();
     });
+    // 자료를 기다리는 동안 친 찾는 말과, 브라우저가 되살린 시간 막대를 화면에 맞춘다
+    if (search.value.trim()) search.dispatchEvent(new Event('input'));
+    if (Number(when.value) < 1000) scrub(Number(when.value));
   }
 })();
