@@ -158,10 +158,25 @@ func TestRows_설계의_줄_표(t *testing.T) {
 		c := line(memory.ChangeLink, nil, next(b), next(a))
 		c.Before.Created, c.Before.Links = nil, []string{"k-1", "k-2"}
 		c.Linked = []memory.Link{{ID: "k-1", A: "b", B: "a", Note: "함께 본다"}}
-		wantRows(t, c, "edited b 「배포 시간」 기억과 이었습니다")
+		// 원장은 어느 쪽이 이었는지 말하지 않는다: 두 기억을 함께 말하고, 한 기억의 제목을 줄의 제목으로 두지 않는다.
+		rows := wantRows(t, c, "edited b 「빌드」, 「배포 시간」 기억을 이었습니다")
+		if rows[0].Title != "" {
+			t.Errorf("제목 %q", rows[0].Title)
+		}
 		c.Before.Links, c.Before.LinksGone = nil, []string{"k-1"}
 		c.ProposalKind = memory.ChangeUnlink
-		wantRows(t, c, "edited b 「배포 시간」 기억과의 연결을 뗐습니다")
+		wantRows(t, c, "edited b 「빌드」, 「배포 시간」 기억의 연결을 뗐습니다")
+	})
+	t.Run("고침: 저장하며 이음", func(t *testing.T) {
+		// 줄이 b를 저장했으니 연결을 쓴 것은 b다. id가 작은 a가 아니다.
+		c := line(memory.ChangeSave, nil, b)
+		c.After["a"] = a
+		c.Before.Links = []string{"k-1"}
+		c.Linked = []memory.Link{{ID: "k-1", A: "a", B: "b"}}
+		rows := wantRows(t, c, "saved b 저장했습니다", "edited b 「배포 시간」 기억과 이었습니다")
+		if rows[1].Title != "빌드" {
+			t.Errorf("제목 %q", rows[1].Title)
+		}
 	})
 	t.Run("고침: 한 기억을 둘과 이음", func(t *testing.T) {
 		other := mem("c", "백업", "글")
@@ -469,6 +484,8 @@ func TestKeys_이_패키지의_글은_두_언어에_있다(t *testing.T) {
 	for _, id := range []string{"linked", "unlinked", "replaced", "merged"} {
 		say("web.memory.change."+id, "x")
 	}
+	say("web.memory.change.linked.both", "x", "y")
+	say("web.memory.change.unlinked.both", "x", "y")
 	say("web.memory.change.imported.links", 2)
 	say("web.memory.change.imported.pins", 2)
 	say("web.memory.change.imported.both", 2, 1)
@@ -526,13 +543,21 @@ func TestRows_만들거나_뗀_연결은_방향이_어느_쪽이든_모두_나�
 		}
 		rows := Rows(c, live, korean(t))
 		for i, p := range pairs {
-			end := " 기억과 이었습니다"
+			end, both := " 기억과 이었습니다", " 기억을 이었습니다"
 			if i%3 == 2 {
-				end = " 기억과의 연결을 뗐습니다"
+				end, both = " 기억과의 연결을 뗐습니다", " 기억의 연결을 뗐습니다"
 			}
+			name := func(id string) string { return "「제목 " + id + "」" }
 			if !slices.ContainsFunc(rows, func(r Row) bool {
-				return strings.HasSuffix(r.Text, end) && (r.Memory == p[0] && strings.Contains(r.Text, "「제목 "+p[1]+"」") ||
-					r.Memory == p[1] && strings.Contains(r.Text, "「제목 "+p[0]+"」"))
+				if r.Memory != p[0] && r.Memory != p[1] {
+					return strings.HasSuffix(r.Text, both) && strings.Contains(r.Text, name(p[0])) && strings.Contains(r.Text, name(p[1]))
+				}
+				other := p[0]
+				if r.Memory == p[0] {
+					other = p[1]
+				}
+				return strings.HasSuffix(r.Text, end) && strings.Contains(r.Text, name(other)) ||
+					strings.HasSuffix(r.Text, both) && strings.Contains(r.Text, name(p[0])) && strings.Contains(r.Text, name(p[1]))
 			}) {
 				t.Fatalf("%d번째: 연결 %v가 없다: %q", n, p, brief(rows))
 			}
@@ -597,7 +622,7 @@ func TestRows_변경_하나의_단추는_첫_줄에만_있고_첫_줄은_주된_
 		next(a, func(m *memory.Memory) { m.ReviewAt = 5 }), next(b, func(m *memory.Memory) { m.Body = "고친 글" }))
 	c.Linked = []memory.Link{{ID: "k", A: "a", B: "b"}}
 	c.Before.Links = []string{"k"}
-	rows := wantRows(t, c, "edited b 글을 고쳤습니다", "edited a 맞다고 확인했습니다", "edited a 「고친 것」 기억과 이었습니다")
+	rows := wantRows(t, c, "edited b 글을 고쳤습니다", "edited a 맞다고 확인했습니다", "edited a 「확인한 것」, 「고친 것」 기억을 이었습니다")
 	for i, r := range rows {
 		if r.Parts != 3 || !r.Bulk {
 			t.Errorf("%d: %+v", i, r)
