@@ -488,7 +488,7 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 		}
 	}
 
-	reason := "import: " + a.URL
+	reason := memory.ImportReason(a.URL)
 	who := memory.Who{Actor: memory.ActorUser}
 	differs := map[string]bool{}
 	var taken []memory.Memory
