@@ -340,3 +340,50 @@ func TestPage_실제_원장의_쪽_넘기는_사이의_변경(t *testing.T) {
 		t.Errorf("%v, 바라는 것 %v", got, want)
 	}
 }
+
+func TestRows_실제_원장의_저장하거나_고치며_이은_변경의_단추는_하나다(t *testing.T) {
+	check := func(t *testing.T, r *real, main, other string, want ...string) {
+		t.Helper()
+		rows := r.rows(r.last())
+		if len(rows) != 2 {
+			t.Fatalf("%q", brief(rows))
+		}
+		first, second := rows[0], rows[1]
+		if string(first.Kind)+" "+first.Text != want[0] || first.Memory != main || !first.Button || first.Parts != 2 {
+			t.Errorf("첫 줄: %+v", first)
+		}
+		if second.Memory != main || second.Text != "「"+other+"」 기억과 이었습니다" || second.Button || second.Block != BlockSame ||
+			!second.Bulk || second.Parts != 2 {
+			t.Errorf("연결 줄: %+v", second)
+		}
+	}
+	for name, id := range map[string]string{"다른 끝의 id가 작다": "m-000000000000", "다른 끝의 id가 크다": "m-ffffffffffff"} {
+		t.Run("저장: "+name, func(t *testing.T) {
+			r := newReal(t)
+			r.put(id, "다른 것")
+			m := r.save("새 것", "새 글", func(in *memory.SaveInput) { in.Links = []memory.LinkTo{{ID: id}} })
+			check(t, r, m, "다른 것", "saved 저장했습니다")
+		})
+		t.Run("고침: "+name, func(t *testing.T) {
+			r := newReal(t)
+			r.put(id, "다른 것")
+			m := r.put("m-888888888888", "고칠 것")
+			body := "고친 글"
+			r.update(memory.UpdateInput{ID: m, Body: &body, Link: []memory.LinkTo{{ID: id}}})
+			check(t, r, m, "다른 것", "edited 글을 고쳤습니다")
+		})
+	}
+}
+
+// 저장소가 스스로 적은 까닭은 보이지 않는다.
+func TestRows_실제_원장의_저장소가_적은_치움의_까닭은_비운다(t *testing.T) {
+	r := newReal(t)
+	m := r.save("지난 일", "끝난 일이다")
+	p, err := r.s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡은 기억", MemoryIDs: []string{m}})
+	r.must(err)
+	_, err = r.s.Decide(memory.DecideInput{ID: p.ID, Decision: "approve", Who: memory.Who{Actor: memory.ActorUser}})
+	r.must(err)
+	if rows := r.rows(r.last()); rows[0].Kind != RowRemoved || rows[0].Reason != "" {
+		t.Errorf("%+v", rows)
+	}
+}

@@ -424,7 +424,9 @@ func reasonsLeft(q querier, e LedgerEntry, after map[string]Memory) (map[string]
 		}
 		var reason string
 		err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, id, m.Version).Scan(&reason)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) { // 남긴 버전을 읽은 뒤에 완전히 지웠다
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		if reason != "" {
@@ -432,6 +434,25 @@ func reasonsLeft(q querier, e LedgerEntry, after map[string]Memory) (map[string]
 		}
 	}
 	return out, nil
+}
+
+// RemovalNote is what a screen shows of the reason of a removal: the words a person or an AI wrote. Of one a learning
+// cleanup wrote it is the agent's note alone; one the store wrote by itself is "".
+func RemovalNote(reason string) string {
+	if basis, ok := strings.CutPrefix(reason, learnRemoveHead); ok {
+		if strings.HasPrefix(basis, learnBasisHead) { // 실행 id의 줄
+			_, note, _ := strings.Cut(basis, "\n")
+			return note
+		}
+		return basis
+	}
+	// 머리 뒤에 id까지 보아 같은 말로 시작하는 사람의 글은 남긴다.
+	for _, head := range []string{proposalApprovedHead + "p-", revertReasonHead + "l-", JournalReason + ": "} {
+		if strings.HasPrefix(reason, head) {
+			return ""
+		}
+	}
+	return reason
 }
 
 // importReason은 ImportReason의 머리다. 서버로 옮길 때는 연결이 뒤에 오고, 연결은 OriginRef에, 핵심은 그 앞 버전의 까닭에 남는다.
