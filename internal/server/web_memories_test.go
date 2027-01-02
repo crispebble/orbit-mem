@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -265,7 +267,7 @@ func TestMemories_기한_지남과_바깥_글과_내가_한_말을_알린다(t *
 	page = p.get("/memories/"+said.ID, who.cookie)
 	wantMemory(t, page, 200, "내가 한 말</span>")
 	// 같은 출처가 둘이어도 한 번만 보인다.
-	if n := strings.Count(page.Body.String(), "<q>금요일에는 배포하지 마</q>"); n != 1 {
+	if n := strings.Count(page.Body.String(), `<q lang="">금요일에는 배포하지 마</q>`); n != 1 {
 		t.Errorf("같은 말이 %d번 나왔다", n)
 	}
 	lacks(t, page, "확인되지 않았습니다")
@@ -469,12 +471,22 @@ func TestMemories_찾은_낱말을_표시하고_없으면_비슷한_말까지_�
 	if strings.Contains(strings.ToLower(w.log.String()), "deploy") {
 		t.Errorf("찾는 말이 기록에 있다: %s", w.log)
 	}
-	// 치는 동안(near가 비었음)에는 낱말만 본다.
-	none := p.post("/memories", who.cookie, url.Values{"q": {"배포"}, "near": {""}})
-	wantMemory(t, none, 200, "「배포」에 맞는 기억이 없습니다", "낱말을 줄이거나")
+	// 치는 동안(near가 비었음)에도 낱말이 맞는 것이 없으면 비슷한 말까지 찾고, 그래도 없으면 알린다.
+	wantRows(t, "비슷한 말", p.post("/memories", who.cookie, url.Values{"q": {"배포"}, "near": {""}}), m)
 	near := p.post("/memories", who.cookie, url.Values{"q": {"배포"}, "near": {"1"}})
 	wantRows(t, "비슷한 말", near, m)
 	lacks(t, near, "<mark>")
+	none := p.post("/memories", who.cookie, url.Values{"q": {"없는낱말"}})
+	wantMemory(t, none, 200, "「없는낱말」에 맞는 기억이 없습니다", "낱말을 줄이거나")
+	// 낱말이 맞는 것이 있어도 Enter는 비슷한 말까지 보이고, 치는 동안에는 낱말이 맞는 것만 보인다.
+	literal := w.aged(memory.KindFact, "배포 창", 100, 20)
+	w.imports(who, literal)
+	wantRows(t, "치는 동안", p.post("/memories", who.cookie, url.Values{"q": {"배포"}, "near": {""}}), literal)
+	both := p.post("/memories", who.cookie, url.Values{"q": {"배포"}, "near": {"1"}, "order": {"born"}})
+	if got := listed(both); len(got) != 2 {
+		t.Errorf("Enter로 찾은 것 %v, 바라는 것 둘", got)
+	}
+	wantMemory(t, both, 200, "<mark>배포</mark> 창")
 }
 
 // 로그인마다 도는 찾기 하나와 기다리는 찾기 하나뿐이다: 새것은 기다리던 것을 밀어내고, 도는 것의 답은 버린다.
@@ -611,4 +623,391 @@ func TestMemories_밀려난_찾기는_204다(t *testing.T) {
 	}
 	close(release)
 	wantMemory(t, <-second, 200, "<mark>배포</mark> 시간")
+}
+
+// history is what a test does to the memories of one account: computers write, some of it late, and the store takes the rest.
+type history struct {
+	w            *web
+	who          someone
+	laptop, desk *computer
+}
+
+func newHistory(t *testing.T) *history {
+	t.Helper()
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	return &history{w: w, who: who, laptop: w.named(who, "거실 노트북"), desk: w.named(who, "서재 컴퓨터")}
+}
+
+func (h *history) write(do func(st *memory.Store) error) {
+	h.w.t.Helper()
+	if err := h.w.server.spaces.maintain(h.who.Space, do); err != nil {
+		h.w.t.Log(err) // 저장소가 거절한 것은 이력을 남기지 않는다
+	}
+}
+
+// on is a write the laptop makes on what the server holds now.
+func (h *history) on(tool string, args map[string]any) cloudapi.WriteOut {
+	h.w.t.Helper()
+	h.laptop.sync()
+	return h.laptop.send(h.laptop.make(tool, args), time.Second)
+}
+
+// late is an edit of the desk computer that arrives after the laptop has made a newer one.
+func (h *history) late(older, newer map[string]any) {
+	h.w.t.Helper()
+	h.desk.sync()
+	in := h.desk.make("memory_update", older)
+	h.w.later(time.Hour)
+	h.on("memory_update", newer)
+	h.desk.send(in, time.Second)
+}
+
+var nowTag = `class="tag">지금</span>`
+
+// opens checks the page of the memory id: it opens, "지금" stands once, only texts that lost stand above it, and the text it
+// shows as the change of now is the text the memory has.
+func (h *history) opens(p *pages, id, after string) {
+	t := h.w.t
+	t.Helper()
+	var m memory.Memory
+	h.w.store(h.who.User, func(st *memory.Store) (err error) { m, err = st.Get(id); return err })
+	page := p.get("/memories/"+id, h.who.cookie)
+	body := page.Body.String()
+	if page.Code != 200 {
+		t.Fatalf("%s 뒤: %s의 화면 %d %s", after, id, page.Code, h.w.log)
+	}
+	if n := strings.Count(body, nowTag); n != 1 {
+		t.Fatalf("%s 뒤: %s의 「지금」이 %d번:\n%s", after, id, n, body[strings.Index(body, "<article"):])
+	}
+	above := body[strings.Index(body, `<ol class="ver">`):strings.Index(body, nowTag)]
+	if newer, lost := strings.Count(above, "<li")-1, strings.Count(above, "고쳤지만 쓰이지 않았습니다"); newer != lost {
+		t.Fatalf("%s 뒤: %s의 「지금」 위에 밀린 글이 아닌 버전이 있다: %s", after, id, above)
+	}
+	now := body[strings.Index(body, nowTag):]
+	now = now[:strings.Index(now, "</li>")]
+	if diff := regexp.MustCompile(`(?s)<p lang="">(.*?)</p></blockquote>`).FindStringSubmatch(now); diff != nil {
+		text := regexp.MustCompile(`(?s)<del>.*?</del>|</?ins>`).ReplaceAllString(diff[1], "")
+		if text = html.UnescapeString(text); !strings.Contains(text, "…") && text != m.Body {
+			t.Fatalf("%s 뒤: %s의 「지금」의 글 %q, 지금 글 %q", after, id, text, m.Body)
+		}
+	}
+}
+
+func TestMemories_어떤_이력이든_열리고_지금은_지금_버전에_한_번이다(t *testing.T) {
+	// 밀린 늦은 고침은 숨는 버전을 남기고, 그 뒤의 고침은 그보다 뒤에 선다.
+	t.Run("밀린 늦은 고침 뒤의 고침", func(t *testing.T) {
+		h := newHistory(t)
+		id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+		h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+		h.on("memory_update", edit(id, "지운 것은 60일 동안 둔다."))
+		h.opens(h.w.browser(), id, "고침")
+	})
+	for seed := range uint64(3) {
+		t.Run(fmt.Sprintf("무작위 %d", seed), func(t *testing.T) {
+			h := newHistory(t)
+			p := h.w.browser()
+			r := rand.New(rand.NewPCG(seed, 7))
+			who := memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI, Connection: memory.DeviceConnection(h.laptop.dev.ID)}
+			var ids []string
+			n := 0
+			words := func() string {
+				n++
+				return fmt.Sprintf("%d번째로 적은 글은 %d일 동안 둔다.", n, r.IntN(90)+1)
+			}
+			pick := func() memory.Memory {
+				return h.w.memory(h.who.User, ids[r.IntN(len(ids))])
+			}
+			for step := range 60 {
+				op := r.IntN(11)
+				if len(ids) < 2 {
+					op = 0
+				}
+				var m memory.Memory
+				if op != 0 {
+					m = pick()
+				}
+				current := m.State == memory.StateCurrent
+				switch {
+				case op == 0:
+					text := words()
+					ids = append(ids, madeID(t, h.on("memory_save", rule("규칙 "+text, text, fmt.Sprintf("주제 %d", r.IntN(5))))))
+				case op == 1 && current:
+					h.on("memory_update", edit(m.ID, words()))
+				case op == 2 && current:
+					h.late(edit(m.ID, words()), edit(m.ID, words()))
+				case op == 3:
+					h.write(func(st *memory.Store) error {
+						lines, err := st.LedgerAbout(m.ID)
+						if err != nil || len(lines) == 0 {
+							return err
+						}
+						_, err = st.Revert(lines[r.IntN(len(lines))].ID, who)
+						return err
+					})
+				case op == 4 && current:
+					if other := pick(); other.ID != m.ID && other.State == memory.StateCurrent {
+						h.write(func(st *memory.Store) error { _, err := st.SupersedeAs(m.ID, other.ID, "새것", who); return err })
+					}
+				case op == 5 && current:
+					action := "pin"
+					if m.Pinned {
+						action = "unpin"
+					}
+					h.write(func(st *memory.Store) error {
+						_, err := st.Update(memory.UpdateInput{ID: m.ID, Action: action, Who: who})
+						return err
+					})
+				case op == 6:
+					other := pick()
+					h.write(func(st *memory.Store) error {
+						_, _, err := st.Link(memory.LinkInput{From: m.ID, To: other.ID, Origin: "user", Who: who})
+						return err
+					})
+				case op == 7 && current:
+					h.on("memory_update", removal(m.ID))
+				case op == 8:
+					h.write(func(st *memory.Store) error {
+						_, err := st.RestoreVersion(m.ID, r.IntN(m.Version)+1, who)
+						return err
+					})
+				case op == 9 && current:
+					h.write(func(st *memory.Store) error {
+						aliases := []string{words()[:8]}
+						_, err := st.Update(memory.UpdateInput{ID: m.ID, Aliases: &aliases, Who: who})
+						return err
+					})
+				case op == 10 && current:
+					// 밀린 고침 뒤에 이어 고친다.
+					h.late(edit(m.ID, words()), edit(m.ID, words()))
+					h.on("memory_update", edit(m.ID, words()))
+				default:
+					continue
+				}
+				h.opens(p, ids[r.IntN(len(ids))], fmt.Sprintf("%d번째(%d)", step, op))
+				if m.ID != "" {
+					h.opens(p, m.ID, fmt.Sprintf("%d번째(%d)", step, op))
+				}
+			}
+			for _, id := range ids {
+				h.opens(p, id, "끝")
+			}
+		})
+	}
+}
+
+// versionLine is the line of the version n of the history on a page.
+func versionLine(t *testing.T, body string, n int) string {
+	t.Helper()
+	m := regexp.MustCompile(fmt.Sprintf(`버전 %d</b>(?:<span class="tag">지금</span>)?<span>([^<]*)</span>`, n)).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("버전 %d의 줄이 없다:\n%s", n, body)
+	}
+	return m[1]
+}
+
+func TestMemories_이력의_줄은_그_버전을_쓴_변경의_때와_곳을_말한다(t *testing.T) {
+	h := newHistory(t)
+	old := h.w.aged(memory.KindFact, "옮겨 온 기억", 100_000, 50_000)
+	peer := h.w.aged(memory.KindFact, "옮겨 온 이웃", 100_000, 40_000)
+	h.w.imports(h.who, old, peer)
+	p := h.w.browser()
+	before := versionLine(t, p.get("/memories/"+old.ID, h.who.cookie).Body.String(), 1)
+	// 옮겨 온 버전에는 원장 줄이 없다. 뒤에 이은 줄은 그 버전을 쓰지 않았다.
+	h.w.later(time.Hour)
+	who := memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI, Connection: memory.DeviceConnection(h.laptop.dev.ID)}
+	h.write(func(st *memory.Store) error {
+		_, _, err := st.Link(memory.LinkInput{From: old.ID, To: peer.ID, Origin: "user", Who: who})
+		return err
+	})
+	after := versionLine(t, p.get("/memories/"+old.ID, h.who.cookie).Body.String(), 1)
+	if strings.Contains(after, "거실 노트북") || !strings.HasSuffix(after, "옮겨 왔습니다") || strings.Contains(before, "거실 노트북") {
+		t.Errorf("옮겨 온 버전의 줄: 이은 앞 %q, 뒤 %q", before, after)
+	}
+
+	// 다른 기억을 나중에 대신해도 첫 버전은 저장한 것이다.
+	a := madeID(t, h.on("memory_save", rule("첫 규칙", "첫 글.", "하나")))
+	b := madeID(t, h.on("memory_save", rule("둘째 규칙", "둘째 글.", "둘")))
+	h.write(func(st *memory.Store) error { _, err := st.SupersedeAs(a, b, "새것", who); return err })
+	if line := versionLine(t, p.get("/memories/"+b, h.who.cookie).Body.String(), 1); strings.Contains(line, "대신") {
+		t.Errorf("나중에 대신한 기억의 첫 줄 %q", line)
+	}
+	// 저장하면서 대신했으면 그렇게 적는다.
+	args := rule("셋째 규칙", "셋째 글.", "셋")
+	args["supersedes"] = []string{b}
+	c := madeID(t, h.on("memory_save", args))
+	if line := versionLine(t, p.get("/memories/"+c, h.who.cookie).Body.String(), 1); !strings.Contains(line, "거실 노트북에서 옛 기억 대신 저장했습니다") {
+		t.Errorf("대신 저장한 기억의 첫 줄 %q", line)
+	}
+}
+
+func TestMemories_글로_보이지_않는_것만_다른_버전도_숨기지_않고_무엇을_바꿨는지_적는다(t *testing.T) {
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.on("memory_update", map[string]any{"id": id, "aliases": []string{"쓰레기통"}})
+	// 글은 밀리고 별칭은 남는다: 밀린 글 뒤의 버전은 별칭이 다르다.
+	older := edit(id, "지운 것은 7일 동안 둔다.")
+	older["aliases"] = []string{"버린 것"}
+	h.late(older, edit(id, "지운 것은 30일 동안 둔다."))
+	page := h.w.browser().get("/memories/"+id, h.who.cookie)
+	wantMemory(t, page, 200, "버전 4개", "고쳤지만 쓰이지 않았습니다")
+	body := page.Body.String()
+	if line := versionLine(t, body, 2); !strings.Contains(line, "찾는 말을 바꿨습니다") {
+		t.Errorf("별칭만 바꾼 버전의 줄 %q", line)
+	}
+	if n := strings.Count(body, "찾는 말을 바꿨습니다</span>"); n != 2 {
+		t.Errorf("찾는 말을 바꾼 줄 %d개, 바라는 것 2:\n%s", n, body[strings.Index(body, "<article"):])
+	}
+}
+
+// 기억의 글은 어느 언어인지 화면이 모른다. 화면의 언어를 물려받으면 읽어 주는 소리와 글꼴이 어긋난다.
+func TestMemories_기억의_글에는_화면의_언어가_붙지_않는다(t *testing.T) {
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("Trash", "Deleted items stay in the trash.", "trash")))
+	h.on("memory_update", edit(id, "Deleted items stay for 30 days."))
+	peer := h.w.aged(memory.KindFact, "Backup window", 100_000, 40_000)
+	h.w.imports(h.who, peer)
+	who := memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI}
+	h.write(func(st *memory.Store) error {
+		_, _, err := st.Link(memory.LinkInput{From: id, To: peer.ID, Origin: "user", Note: "Same schedule", Who: who})
+		if err != nil {
+			return err
+		}
+		tags := []string{"retention"}
+		_, err = st.Update(memory.UpdateInput{ID: id, Tags: &tags, Who: who})
+		return err
+	})
+	p := h.w.browser()
+	page := p.get("/memories/"+id, h.who.cookie)
+	wantMemory(t, page, 200,
+		`<h1 id="memory-title" tabindex="-1" lang="">Trash</h1>`, `<div class="body" lang="">Deleted items`, `<q lang="">Deleted items`,
+		`<blockquote><p lang="">`, `<b lang="">Backup window</b>`, `<span lang="">Same schedule</span>`, `<span class="chip plain" lang="">#retention</span>`,
+		`<b lang="">Trash</b>`)
+	found := p.post("/memories", h.who.cookie, url.Values{"q": {"trash"}, "near": {"1"}})
+	wantMemory(t, found, 200, `<b lang=""><mark>Trash</mark></b>`, `<p class="clip" lang="">`)
+
+	gone := h.w.aged(memory.KindFact, "Old window", 100_000, 40_000, func(m *memory.Memory) { m.State, m.StaleReason = memory.StateRemoved, "No longer true" })
+	h.w.imports(h.who, gone)
+	wantMemory(t, p.get("/memories/"+gone.ID, h.who.cookie), 200, `<p lang="">No longer true</p>`)
+}
+
+func TestMemories_때는_서버의_시간대로_말하고_UTC면_그렇다고_적는다(t *testing.T) {
+	seoul, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		zone       *time.Location
+		night, day string // 서울의 1월 1일 20시와 2026년 12월 31일 23시에 바뀐 기억의 제목 줄
+		early      string
+	}{
+		"서울":  {zone: seoul, early: "오늘", night: "어제", day: "2026년 12월 31일"},
+		"UTC": {zone: time.UTC, early: "오늘", night: "오늘", day: "어제"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPublicWeb(t)
+			now := time.Date(2027, 1, 2, 3, 0, 0, 0, seoul)
+			w.clock.t = now.In(c.zone)
+			who := w.someone("하영")
+			aged := func(title string, at time.Time) memory.Memory {
+				return w.aged(memory.KindFact, title, 100_000_000, now.Sub(at).Milliseconds())
+			}
+			early := aged("새벽", time.Date(2027, 1, 2, 0, 10, 0, 0, seoul))
+			night := aged("저녁", time.Date(2027, 1, 1, 20, 0, 0, 0, seoul))
+			day := aged("그제", time.Date(2026, 12, 31, 23, 0, 0, 0, seoul))
+			w.imports(who, early, night, day)
+			p := w.browser()
+			body := p.get("/memories", who.cookie).Body.String()
+			group := func(m memory.Memory) string {
+				head := body[:strings.Index(body, `id="row-`+m.ID+`"`)]
+				return regexp.MustCompile(`<h2>([^<]*)</h2>`).FindAllStringSubmatch(head, -1)[strings.Count(head, `<div class="ghead">`)-1][1]
+			}
+			for m, want := range map[*memory.Memory]string{&early: c.early, &night: c.night, &day: c.day} {
+				if got := group(*m); got != want {
+					t.Errorf("%s의 제목 줄 %q, 바라는 것 %q", m.Title, got, want)
+				}
+			}
+			// 옮겨 온 때가 이력의 때다.
+			page := p.get("/memories/"+early.ID, who.cookie).Body.String()
+			want := map[string]string{"서울": "오늘 03:00에", "UTC": "오늘 18:00 UTC에"}[name]
+			if !strings.Contains(page[strings.Index(page, "<article"):], want) {
+				t.Errorf("때 %q가 없다:\n%s", want, page[strings.Index(page, "<article"):])
+			}
+		})
+	}
+}
+
+func TestMemories_지금_쓰는_기억이_없으면_지난_기억을_보는_길을_준다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	gone := w.aged(memory.KindFact, "치운 기억", 100, 10, func(m *memory.Memory) { m.State = memory.StateRemoved })
+	w.imports(who, gone)
+	p := w.browser()
+	page := p.get("/memories", who.cookie)
+	wantMemory(t, page, 200, "지금 쓰는 기억이 없습니다", `id="blank-past" name="status" value="past"`)
+	lacks(t, page, "조건 지우기", "고른 조건")
+	wantRows(t, "지난 기억", p.post("/memories", who.cookie, url.Values{"status": {"past"}}), gone)
+	// 거른 것이 있으면 조건을 지우는 길이다.
+	page = p.post("/memories", who.cookie, url.Values{"kind": {"rule"}})
+	wantMemory(t, page, 200, "고른 조건에 맞는 기억이 없습니다", `id="blank-reset"`)
+	lacks(t, page, `id="blank-past"`)
+}
+
+func TestMemories_제목_옆의_수는_보이는_목록의_수다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	var ms []memory.Memory
+	for i := range 65 {
+		ms = append(ms, w.aged(memory.KindFact, fmt.Sprintf("배포 %02d", i), 100_000, int64(i+1)*1000))
+	}
+	ms = append(ms, w.aged(memory.KindRule, "금요일 규칙", 100_000, 500))
+	w.imports(who, ms...)
+	p := w.browser()
+	count := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		m := regexp.MustCompile(`<small id="list-count">(\d+)</small>`).FindStringSubmatch(w.Body.String())
+		if m == nil {
+			t.Fatal("제목 옆의 수가 없다:", w.Body)
+		}
+		return m[1]
+	}
+	capped := "60개까지만 보입니다"
+	all := p.get("/memories", who.cookie)
+	rules := p.post("/memories", who.cookie, url.Values{"kind": {"rule"}})
+	found := p.post("/memories", who.cookie, url.Values{"q": {"배포"}})
+	few := p.post("/memories", who.cookie, url.Values{"q": {"금요일"}})
+	for what, c := range map[string]struct {
+		page *httptest.ResponseRecorder
+		want string
+	}{"전체": {all, "66"}, "거른 것": {rules, "1"}, "한도": {found, "60"}, "찾은 것": {few, "1"}} {
+		if got := count(c.page); got != c.want {
+			t.Errorf("%s: 수 %s, 바라는 것 %s", what, got, c.want)
+		}
+		if has := strings.Contains(c.page.Body.String(), capped); has != (what == "한도") {
+			t.Errorf("%s: 한도의 글 %v", what, has)
+		}
+	}
+	wantMemory(t, p.get("/memories/"+ms[65].ID, who.cookie), 200, `<small id="at">1 / 66</small>`)
+}
+
+// 스크립트는 찾거나 거른 목록에서 기억을 열면 자리와 앞뒤를 화면의 줄에서 다시 센다. 그 칸은 늘 있다.
+func TestMemories_앞뒤와_자리의_칸은_늘_있고_이어진_것이_없으면_비어_있다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	m := w.aged(memory.KindFact, "하나뿐인 기억", 100, 10)
+	gone := w.aged(memory.KindFact, "치운 기억", 100, 20, func(m *memory.Memory) { m.State = memory.StateRemoved })
+	w.imports(who, m, gone)
+	p := w.browser()
+	slots := regexp.MustCompile(`<(a|span) class="ic[^"]*" id="(prev|next)"`)
+	page := p.get("/memories/"+m.ID, who.cookie)
+	wantMemory(t, page, 200, `<small id="at">1 / 1</small>`)
+	if n := len(slots.FindAllString(page.Body.String(), -1)); n != 2 {
+		t.Errorf("앞뒤의 칸 %d개", n)
+	}
+	page = p.get("/memories/"+gone.ID, who.cookie)
+	wantMemory(t, page, 200, `<small id="at"></small>`)
+	lacks(t, page, "이어진 기억")
+	if n := len(slots.FindAllString(page.Body.String(), -1)); n != 2 {
+		t.Errorf("목록에 없는 기억의 앞뒤 칸 %d개", n)
+	}
 }

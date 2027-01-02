@@ -128,8 +128,9 @@ type memoriesData struct {
 	Places []placeLink
 
 	Heading  string
-	AtPlace  bool // 제목이 적용 대상의 이름이다
-	Count    int  // 제목 옆의 수
+	AtPlace  bool   // 제목이 적용 대상의 이름이다
+	Count    int    // 제목 옆의 수: 이 목록의 기억. 아직 펴지 않은 것도 센다
+	Capped   string // 찾기의 한도에 걸렸을 때의 글
 	ListHref string
 
 	Kinds, Statuses, Onlys, Orders []choice
@@ -180,7 +181,8 @@ type piece struct {
 // blankList says that the list has nothing, with a way out of it.
 type blankList struct {
 	Title, Text string
-	Words       bool // 찾는 말을 지우는 단추를 낸다. 아니면 조건을 지우는 링크를 낸다
+	Words       bool // 찾는 말을 지우는 단추를 낸다
+	Past        bool // 치우거나 대체한 기억을 보는 단추를 낸다. 둘 다 아니면 조건을 지우는 링크를 낸다
 }
 
 // memoryData is what the template "memory" shows of one memory.
@@ -203,7 +205,10 @@ type chip struct {
 	Warn, Plain bool
 }
 
-type tie struct{ ID, Href, Icon, Title, Reason string }
+type tie struct {
+	ID, Href, Icon, Title, Reason string
+	Own                           bool // 까닭이 이을 때 적은 글이다
+}
 
 type versionData struct {
 	Name, Line          string
@@ -320,26 +325,25 @@ func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names ma
 	for _, at := range list {
 		p.places[at.Scope] = at
 	}
-	counts, total := map[string]int{}, 0
+	counts := map[string]int{}
 	for _, m := range all {
 		p.byID[m.ID] = m
 		if m.State != memory.StateCurrent {
 			continue
 		}
-		total++
 		at := p.places[m.Scope]
 		counts[at.ID]++
 		if at.Under != "" {
 			counts[at.Under]++
 		}
 	}
-	p.d.Heading, p.d.Count = p.say("web.menu.memories"), total
+	p.d.Heading = p.say("web.menu.memories")
 	found := false
 	for _, at := range list {
 		here := at.ID == p.q.In
 		if here {
 			found = true
-			p.d.Heading, p.d.AtPlace, p.d.Count = at.Label(p.say), true, counts[at.ID]
+			p.d.Heading, p.d.AtPlace = at.Label(p.say), true
 		}
 		if counts[at.ID] > 0 || here {
 			p.d.Places = append(p.d.Places, placeLink{ID: at.ID, Href: "/memories?in=" + at.ID, Icon: placeIcon(at.Kind), Name: at.Label(p.say),
@@ -359,8 +363,8 @@ func (p *memoriesPager) here(m memory.Memory) bool {
 	return p.q.In == "" || at.ID == p.q.In || at.Under == p.q.In
 }
 
-// found are the memories the query asks for, in its order. highlight says whether the words of a search stand in them.
-func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memory.Memory, highlight bool, err error) {
+// found are the memories the query asks for, in its order. capped says that a search found more than it shows.
+func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memory.Memory, capped bool, err error) {
 	keep := func(m memory.Memory) bool { return p.q.keeps(m) && p.here(m) }
 	if p.q.Q == "" {
 		for _, m := range all {
@@ -372,7 +376,8 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 		return out, false, nil
 	}
 	// AI가 쓰는 찾기와 같은 것이다. 한도를 화면의 거르기보다 먼저 걸면 뒤에 있는 맞는 기억이 사라지므로 모두 받는다.
-	for _, related := range []bool{false, true} {
+	// Enter(Near)는 처음부터 비슷한 말까지 보고, 치는 동안에는 낱말이 맞는 것이 없을 때만 본다.
+	for _, related := range []bool{p.q.Near, true} {
 		hits, err := st.Find(memory.FindInput{Query: p.q.Q, AllProjects: true, States: p.q.states(), Related: related, Limit: len(all) + 1})
 		if err != nil {
 			return nil, false, err
@@ -382,19 +387,19 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 				out = append(out, m)
 			}
 		}
-		if len(out) > 0 || !p.q.Near {
-			highlight = !related
+		if len(out) > 0 || related {
 			break
 		}
 	}
+	capped = len(out) > searchMost
 	out = out[:min(len(out), searchMost)]
 	p.q.sort(out)
-	return out, highlight, nil
+	return out, capped, nil
 }
 
 // fill makes the list and the memory beside it.
 func (p *memoriesPager) fill(st *memory.Store, all []memory.Memory) (err error) {
-	found, highlight, err := p.found(st, all)
+	found, capped, err := p.found(st, all)
 	if err != nil {
 		return err
 	}
@@ -402,6 +407,10 @@ func (p *memoriesPager) fill(st *memory.Store, all []memory.Memory) (err error) 
 		return err
 	}
 	d := p.d
+	d.Count = len(found)
+	if capped {
+		d.Capped = p.say("web.memory.capped", searchMost)
+	}
 	p.choices()
 	open, at := p.open, -1
 	if open == "" && len(found) > 0 {
@@ -415,10 +424,7 @@ func (p *memoriesPager) fill(st *memory.Store, all []memory.Memory) (err error) 
 	}
 	shown = min(shown, len(found))
 	d.Left, d.More = len(found)-shown, shown+pageSize
-	words := []string(nil)
-	if highlight {
-		words = strings.Fields(p.q.Q)
-	}
+	words := strings.Fields(p.q.Q) // 낱말이 그대로 든 곳만 표시한다
 	for _, m := range found[:shown] {
 		name := p.group(m)
 		if n := len(d.Groups); n == 0 || d.Groups[n-1].Name != name {
@@ -478,6 +484,11 @@ func (p *memoriesPager) choices() {
 func (p *memoriesPager) blank() {
 	if p.q.Q != "" {
 		p.d.Blank = &blankList{Title: p.say("web.memory.none.query", p.q.Q), Text: p.say("web.memory.none.query_text"), Words: true}
+		return
+	}
+	if p.q.Kind == "" && p.q.Status == "" && p.q.Only == "" {
+		// 거르지 않았는데 비었으면 지울 조건이 없다: 남은 것은 치우거나 대체한 기억이다.
+		p.d.Blank = &blankList{Title: p.say("web.memory.none.current"), Text: p.say("web.memory.none.current_text"), Past: true}
 		return
 	}
 	p.d.Blank = &blankList{Title: p.say("web.memory.none.filter"), Text: p.say("web.memory.none.filter_text")}
@@ -660,7 +671,7 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 		}
 	}
 	p.ties(d, m, olds)
-	p.versions(d, m, history, lines, len(olds) > 0)
+	p.versions(d, m, history, lines)
 	return d, nil
 }
 
@@ -711,10 +722,10 @@ func sources(d *memoryData, m memory.Memory, say memview.Say) {
 // replaced. 치운 것과 완전히 지운 것은 나오지 않는다.
 func (p *memoriesPager) ties(d *memoryData, m memory.Memory, olds []memory.Memory) {
 	seen := map[string]bool{m.ID: true}
-	add := func(other memory.Memory, reason string) {
+	add := func(other memory.Memory, reason string, own bool) {
 		if !seen[other.ID] {
 			seen[other.ID] = true
-			d.Ties = append(d.Ties, tie{ID: other.ID, Href: p.href(other.ID), Icon: other.Kind, Title: other.Title, Reason: reason})
+			d.Ties = append(d.Ties, tie{ID: other.ID, Href: p.href(other.ID), Icon: other.Kind, Title: other.Title, Reason: reason, Own: own})
 		}
 	}
 	// 대신한 기억도 다시 대체됐을 수 있어 지금 것까지 따라간다.
@@ -726,54 +737,58 @@ func (p *memoriesPager) ties(d *memoryData, m memory.Memory, olds []memory.Memor
 			break
 		}
 		if after.State == memory.StateCurrent {
-			add(after, p.say("web.memory.tie.now"))
+			add(after, p.say("web.memory.tie.now"), false)
 			break
 		}
 		next = after.SupersededBy
 	}
 	for _, l := range m.Links {
 		if other, ok := p.byID[l.MemoryID]; ok && other.State == memory.StateCurrent {
-			add(other, cmp.Or(l.Note, p.say("web.memory.tie.linked")))
+			add(other, cmp.Or(l.Note, p.say("web.memory.tie.linked")), l.Note != "")
 		}
 	}
 	slices.SortFunc(olds, func(a, b memory.Memory) int {
 		return cmp.Or(cmp.Compare(b.UpdatedAt, a.UpdatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	for _, old := range olds {
-		add(old, p.say("web.memory.tie.old"))
+		add(old, p.say("web.memory.tie.old"), false)
 	}
 }
 
-// versions are the history of m, the newest first, and the line under its title. replaces says that m replaced others.
-func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memory.Version, lines []memory.LedgerChange, replaces bool) {
+// versions are the history of m, the newest first, and the line under its title.
+func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memory.Version, lines []memory.LedgerChange) {
 	var was *memory.Version // 앞의, 현재값이었던 버전
-	current := -1
+	current := -1           // 지금 버전의 d.Versions 자리. 숨긴 버전이 있어 이력의 자리와 다르다
 	for i, v := range history {
 		lost := v.Action == versionLost
 		// 밀린 쓰기는 밀린 글의 버전 뒤에 지금 글 그대로인 버전을 같은 때로 하나 더 남긴다. 아무것도 바꾸지 않은 그 버전을 보이면
-		// 지금 글을 그 컴퓨터가 쓴 것처럼 읽힌다. 그 줄을 남긴 원장 줄은 밀린 글을 쓴 곳을 말해 준다.
-		if !lost && i > 0 && history[i-1].Action == versionLost && history[i-1].At == v.At && was != nil && sameContent(was.Memory, v.Memory) {
+		// 지금 글을 그 컴퓨터가 쓴 것처럼 읽힌다.
+		if !lost && i > 0 && history[i-1].Action == versionLost && history[i-1].At == v.At && was != nil && looksSame(was.Memory, v.Memory) {
 			continue
 		}
-		line := lineOf(lines, m.ID, v)
-		if lost && line == nil && i+1 < len(history) && history[i+1].At == v.At {
-			line = lineOf(lines, m.ID, history[i+1])
-		}
+		line := lineOf(lines, m.ID, v.Version)
 		did := didText(p.say, v.Action)
-		if v.Action == "create" && replaces {
+		switch {
+		case v.Action == "create" && replacedOthers(line, m.ID):
 			did = p.say("web.memory.did.succeeded")
+		case lost:
+			did = p.say("web.memory.did.edited")
+		case did != "":
+		case was != nil && was.Memory.Title == v.Memory.Title && was.Memory.Body == v.Memory.Body:
+			did = changedWhat(p.say, was.Memory, v.Memory)
+		default:
+			did = p.say("web.memory.did.edited")
 		}
 		out := versionData{Name: p.say("web.memory.version", v.Version), Line: p.sentence(v.At, p.writer(line), did)}
 		if lost {
 			out.Name = p.say("web.memory.did.lost")
-			out.Line = p.sentence(v.At, p.writer(line), p.say("web.memory.did.edited"))
 		}
 		if was != nil {
 			out.TitleDiff = changedWords(was.Memory.Title, v.Memory.Title)
 			out.BodyDiff = changedWords(was.Memory.Body, v.Memory.Body)
 		}
 		if !lost {
-			was, current = &history[i], i
+			was, current = &history[i], len(d.Versions)
 			d.Count++
 			d.When = out.Line
 		}
@@ -788,10 +803,25 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 	}
 }
 
-// sameContent says whether two versions of a memory hold the same: what a person can see of it did not change.
-func sameContent(a, b memory.Memory) bool {
-	return a.Title == b.Title && a.Body == b.Body && a.Kind == b.Kind && a.Scope == b.Scope && a.State == b.State &&
-		a.Pinned == b.Pinned && slices.Equal(a.Tags, b.Tags)
+// looksSame says whether a person sees no difference between two versions of a memory. memory.Same leaves out why it is
+// stale, and reads texts that differ only in spacing as one.
+func looksSame(a, b memory.Memory) bool {
+	return a.Title == b.Title && a.Body == b.Body && a.StaleReason == b.StaleReason && memory.Same(a, b)
+}
+
+// changedWhat says what differs between two versions with the same text, in the words of the changes (memview).
+func changedWhat(say memview.Say, was, now memory.Memory) string {
+	c := memory.LedgerChange{LedgerEntry: memory.LedgerEntry{Before: memory.LedgerBefore{Memories: []memory.Memory{was}}},
+		After: map[string]memory.Memory{was.ID: now}}
+	return memview.Rows(c, memory.ChangeStanding{Live: true}, say)[0].Text
+}
+
+// replacedOthers says whether the line that made the memory id also put another out of use for it. nil is no line.
+func replacedOthers(line *memory.LedgerChange, id string) bool {
+	return line != nil && slices.ContainsFunc(line.Before.Memories, func(old memory.Memory) bool {
+		now, ok := line.After[old.ID]
+		return ok && old.State != memory.StateSuperseded && now.State == memory.StateSuperseded && now.SupersededBy == id
+	})
 }
 
 // changedWords is nil when a and b are the same text.
@@ -809,24 +839,20 @@ func (p *memoriesPager) sentence(at int64, who, did string) string {
 	return p.say("web.memory.when", p.when(at), who, did)
 }
 
-// lineOf is the ledger line that wrote the version v of the memory id, nil when the ledger has none. 연결을 잇는 줄처럼
-// 글을 쓰지 않은 줄도 그 버전의 기억을 지녀서, 같은 때의 줄을 먼저 고르고 없으면 가장 앞의 것을 고른다.
-func lineOf(lines []memory.LedgerChange, id string, v memory.Version) *memory.LedgerChange {
-	var wrote, then *memory.LedgerChange
-	for i := range lines { // 새것부터다
-		after, ok := lines[i].After[id]
-		same := ok && v.Action != versionLost && after.Version == v.Version && after.Title == v.Memory.Title && after.Body == v.Memory.Body
-		if lines[i].At == v.At {
-			if same {
-				return &lines[i]
-			}
-			then = &lines[i]
+// lineOf is the ledger line that wrote the version of the memory id, nil when none did: a memory moved here has no line, and
+// a line that only linked it or attached a source to it wrote no version. 줄은 고치기 전의 버전 뒤부터 남긴 버전까지를 썼다.
+func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerChange {
+	for i := range lines {
+		l := &lines[i]
+		if after, ok := l.After[id]; !ok || version > after.Version {
+			continue
 		}
-		if same {
-			wrote = &lines[i]
+		if slices.Contains(l.Before.Created, id) ||
+			slices.ContainsFunc(l.Before.Memories, func(m memory.Memory) bool { return m.ID == id && version > m.Version }) {
+			return l
 		}
 	}
-	return cmp.Or(wrote, then)
+	return nil
 }
 
 // writer names where the change of line was made, "" when the ledger does not say.
@@ -854,7 +880,7 @@ func (p *memoriesPager) writer(line *memory.LedgerChange) string {
 	return p.say("web.memory.who.tool", device.Name, tool)
 }
 
-// didText is what the version action did.
+// didText is what the version action did, "" for an edit, which has no name of its own.
 func didText(say memview.Say, action string) string {
 	switch action {
 	case "create":
@@ -878,5 +904,5 @@ func didText(say memview.Say, action string) string {
 	case memory.VersionImport:
 		return say("web.memory.did.imported")
 	}
-	return say("web.memory.did.edited")
+	return ""
 }

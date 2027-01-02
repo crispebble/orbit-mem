@@ -45,6 +45,7 @@
 .mlead { padding: 4px 6px 10px; }
 .mlead h1 { display: flex; align-items: baseline; gap: 7px; margin: 0; font-size: 18px; font-weight: 600; line-height: 26px; letter-spacing: -.012em; }
 .mlead h1 small { display: inline; font-size: 13px; font-weight: 400; letter-spacing: 0; }
+.capped { margin: 8px 0 0; color: var(--faint); font-size: var(--small); line-height: 18px; }
 .seg { display: flex; width: max-content; max-width: 100%; margin-top: 8px; padding: 2px; overflow-x: auto; border-radius: 999px; background: var(--wash2); scrollbar-width: none; }
 .seg button { height: calc(var(--row) - 4px); padding: 0 11px; border-radius: 999px; background: none; box-shadow: none; color: var(--faint); }
 .seg button[aria-pressed=true] { background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgb(16 24 44 / .08); color: var(--text); }
@@ -65,7 +66,7 @@
 .tag { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--wash2); color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
 .tag .mi { width: 11px; height: 11px; }
 .tag.warn { background: var(--warn-bg); color: var(--warn); }
-.mem mark { background: var(--add); color: inherit; }
+.mem mark { background: var(--add); color: var(--text); } /* 옅은 글 안에서도 표시 위의 글자는 읽혀야 한다 */
 .more-row { display: flex; justify-content: center; padding: 4px 0 10px; }
 .more-row small { display: inline; }
 .tail { padding: 6px 10px 12px; color: var(--faint); font-size: var(--small); line-height: 18px; }
@@ -80,6 +81,7 @@
 .turn small { display: inline; padding: 0 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .turn .off { display: grid; place-items: center; opacity: .35; }
 .turn .back { display: none; }
+.turn [hidden] { display: none; }
 .mem .detail > .top { justify-content: flex-start; }
 .mem .scroll > .sheet { flex: 1 0 auto; }
 .sheet { padding: 30px clamp(20px, 6cqw, 52px) 36px; }
@@ -146,6 +148,8 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 
 @media (min-width: 768px) {
   .row.first { background: var(--wash2); }
+  /* 목록에 없고 이어진 것도 없는 기억은 머리 줄에 넓은 화면에서 보일 것이 없다 */
+  .mem .detail > .top:not(:has(a.ic:not(.back), .off:not([hidden]), small:not(:empty))) { display: none; }
 }
 
 /* ── 사이드바를 접은 폭 ── */
@@ -160,7 +164,10 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   .mem .finder { display: block; height: auto; }
   .mem .scroll { display: block; margin: 0; padding: 0 0 24px; overflow: visible; }
   .mem.show-list > .detail { display: none; }
-  .mem.show-memory > .list { display: none; }
+  /* 좁은 기억 화면에서도 안내(data-part="notice")는 보인다: 목록 칸은 상자만 없애고 그 안의 안내만 남긴다 */
+  .mem.show-memory > .list, .mem.show-memory .finder, .mem.show-memory .list .scroll { display: contents; }
+  .mem.show-memory .finder > .top, .mem.show-memory .finder > .enter, .mem.show-memory .list .scroll > :not(.live) { display: none; }
+  .mem.show-memory .live .notice { margin: 10px 12px 0; }
   .mem .top { position: sticky; z-index: 3; top: 0; gap: 0; margin-bottom: 0; }
   .find.piece { padding: 0 4px; }
   .find input[type=search] { height: 44px; padding: 0 12px; border-block: 5px solid transparent; border-radius: 9px / 14px; background: var(--wash2) padding-box; font-size: 16px; }

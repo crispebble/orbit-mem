@@ -1,19 +1,19 @@
 {{/* 기억 하나: 머리 줄(목록으로, 앞뒤), 종류와 적용 대상, 제목, 언제 누가, 글, 출처, 이어진 기억, 이력. 읽기만 한다.
    기억의 글은 글자 그대로라 .body와 이력의 글은 줄바꿈을 지킨다: 그 태그 안에는 빈칸을 더하지 않는다. */}}
-{{define "memory"}}{{$v := .V}}<div class="top"><div class="piece glass turn"><a class="ic back" href="{{.Back}}" data-swap="list notice" aria-label="{{$v.T "web.memory.back"}}" title="{{$v.T "web.memory.back"}}">{{template "micon" "back"}}</a>{{if .Of}}{{if .Prev}}<a class="ic" id="prev" href="{{.Prev}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.prev"}}" title="{{$v.T "web.memory.prev"}}">{{template "micon" "up"}}</a>{{else}}<span class="ic off" aria-hidden="true">{{template "micon" "up"}}</span>{{end}}{{if .Next}}<a class="ic" id="next" href="{{.Next}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.next"}}" title="{{$v.T "web.memory.next"}}">{{template "micon" "down"}}</a>{{else}}<span class="ic off" aria-hidden="true">{{template "micon" "down"}}</span>{{end}}<small>{{.At}} / {{.Of}}</small>{{else}}<small>{{$v.T "web.memory.ties"}}</small>{{end}}</div></div>
+{{define "memory"}}{{$v := .V}}<div class="top"><div class="piece glass turn"><a class="ic back" href="{{.Back}}" data-swap="list notice" aria-label="{{$v.T "web.memory.back"}}" title="{{$v.T "web.memory.back"}}">{{template "micon" "back"}}</a>{{if .Prev}}<a class="ic" id="prev" href="{{.Prev}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.prev"}}" title="{{$v.T "web.memory.prev"}}">{{template "micon" "up"}}</a>{{else}}<span class="ic off" id="prev" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "up"}}</span>{{end}}{{if .Next}}<a class="ic" id="next" href="{{.Next}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.next"}}" title="{{$v.T "web.memory.next"}}">{{template "micon" "down"}}</a>{{else}}<span class="ic off" id="next" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "down"}}</span>{{end}}<small id="at">{{if .Of}}{{.At}} / {{.Of}}{{else if .Ties}}{{$v.T "web.memory.ties"}}{{end}}</small></div></div>
 <div class="scroll" data-scroll="memory"><article class="sheet plate">
-<div class="facts">{{range .Chips}}<span class="chip{{if .Warn}} warn{{end}}{{if .Plain}} plain{{end}}">{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</div>
-<h1 id="memory-title" tabindex="-1">{{.Title}}</h1>
+<div class="facts">{{range .Chips}}<span class="chip{{if .Warn}} warn{{end}}{{if .Plain}} plain{{end}}"{{if .Plain}} lang=""{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</div>
+<h1 id="memory-title" tabindex="-1" lang="">{{.Title}}</h1>
 <p class="when">{{.When}}</p>
-{{if .Note}}<div class="mnote">{{template "micon" "remove"}}<div><p>{{.Note}}</p>{{if .Why}}<p>{{.Why}}</p>{{end}}</div></div>
-{{end}}<div class="body">{{.Body}}</div>
-{{range .Said}}<p class="said"><span>{{$v.T "web.memory.said"}}</span><q>{{.}}</q></p>
+{{if .Note}}<div class="mnote">{{template "micon" "remove"}}<div><p>{{.Note}}</p>{{if .Why}}<p lang="">{{.Why}}</p>{{end}}</div></div>
+{{end}}<div class="body" lang="">{{.Body}}</div>
+{{range .Said}}<p class="said"><span>{{$v.T "web.memory.said"}}</span><q lang="">{{.}}</q></p>
 {{end}}{{range .Unverified}}<p class="said"><span>{{$v.T "web.memory.source"}}</span>{{.}}</p>
 {{end}}{{if .Ties}}<section class="mpart"><h2>{{$v.T "web.memory.ties"}} <small>{{len .Ties}}</small></h2><ul class="ties">
-{{range .Ties}}<li><a id="tie-{{.ID}}" href="{{.Href}}" data-swap="memory notice">{{template "micon" .Icon}}<b>{{.Title}}</b><span>{{.Reason}}</span></a></li>
+{{range .Ties}}<li><a id="tie-{{.ID}}" href="{{.Href}}" data-swap="memory notice">{{template "micon" .Icon}}<b lang="">{{.Title}}</b><span{{if .Own}} lang=""{{end}}>{{.Reason}}</span></a></li>
 {{end}}</ul></section>
 {{end}}{{if .Versions}}<section class="mpart"><h2>{{$v.T "web.memory.history"}} <small>{{$v.T "web.memory.versions" .Count}}</small></h2><ol class="ver">
-{{range .Versions}}<li{{if .Current}} class="now"{{end}}><p class="vline"><b>{{.Name}}</b>{{if .Current}}<span class="tag">{{$v.T "web.memory.current"}}</span>{{end}}<span>{{.Line}}</span></p>{{if or .TitleDiff .BodyDiff}}<details><summary>{{$v.T "web.memory.changed"}}</summary><blockquote>{{with .TitleDiff}}<p class="vtitle">{{template "diff" .}}</p>{{end}}{{with .BodyDiff}}<p>{{template "diff" .}}</p>{{end}}</blockquote></details>{{end}}</li>
+{{range .Versions}}<li{{if .Current}} class="now"{{end}}><p class="vline"><b>{{.Name}}</b>{{if .Current}}<span class="tag">{{$v.T "web.memory.current"}}</span>{{end}}<span>{{.Line}}</span></p>{{if or .TitleDiff .BodyDiff}}<details><summary>{{$v.T "web.memory.changed"}}</summary><blockquote>{{with .TitleDiff}}<p class="vtitle" lang="">{{template "diff" .}}</p>{{end}}{{with .BodyDiff}}<p lang="">{{template "diff" .}}</p>{{end}}</blockquote></details>{{end}}</li>
 {{end}}</ol></section>
 {{end}}</article></div>{{end}}
 

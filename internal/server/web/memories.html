@@ -24,7 +24,7 @@
 <input type="hidden" name="kind" value="{{.Query.Kind}}"><input type="hidden" name="status" value="{{.Query.Status}}"><input type="hidden" name="only" value="{{.Query.Only}}"><input type="hidden" name="order" value="{{.Query.Order}}"><input type="hidden" name="in" value="{{.Query.In}}"><input type="hidden" name="near" value="1">
 {{end}}{{end}}{{template "bar" .}}
 <div class="scroll" data-scroll="list">
-<div aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+<div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
 {{end}}{{template "exposed" .}}</div></div>
 {{with .Data}}{{if .Start}}<section class="plate welcome">{{template "logo"}}<h1 tabindex="-1">{{$.T "web.memory.empty"}}</h1>
 <p>{{$.T "web.memory.empty.text"}}</p>
@@ -36,13 +36,13 @@
 <p class="command">{{.AppAddress}}</p>
 {{end}}{{end}}<a class="button" href="/connections">{{$.T "web.memory.empty.more"}}</a>
 </section>
-{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{end}}>{{.Heading}} <small>{{.Count}}</small></h1>
-<div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div></div>
+{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
+<div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div>{{with .Capped}}<p class="capped">{{.}}</p>{{end}}</div>
 {{range .Groups}}<section class="group plate"><div class="ghead"><h2>{{.Name}}</h2></div><ul>
-{{range .Rows}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="row-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<b>{{template "marked" .Title}}</b>{{if .Excerpt}}<p class="clip">{{template "marked" .Excerpt}}</p>{{end}}<p class="rowmeta"><span>{{.Kind}}</span><span>{{.Place}}</span>{{range .Tags}}<span class="tag{{if .Warn}} warn{{end}}">{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</p></a></li>
+{{range .Rows}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="row-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<b lang="">{{template "marked" .Title}}</b>{{if .Excerpt}}<p class="clip" lang="">{{template "marked" .Excerpt}}</p>{{end}}<p class="rowmeta"><span>{{.Kind}}</span><span>{{.Place}}</span>{{range .Tags}}<span class="tag{{if .Warn}} warn{{end}}">{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</p></a></li>
 {{end}}</ul></section>
 {{end}}{{if .Left}}<div class="more-row"><button class="button" id="more" name="n" value="{{.More}}">{{$.T "web.memory.more"}} <small>{{$.T "web.memory.left" .Left}}</small></button></div>
-{{end}}{{with .Blank}}<section class="plate mblank"><h2>{{.Title}}</h2><p>{{.Text}}</p>{{if .Words}}<button class="button" id="blank-clear" name="q" value="">{{$.T "web.memory.clear"}}</button>{{else}}<a class="button" id="blank-reset" href="{{$.Data.ListHref}}" data-swap="list notice">{{$.T "web.memory.none.reset"}}</a>{{end}}</section>
+{{end}}{{with .Blank}}<section class="plate mblank"><h2>{{.Title}}</h2><p>{{.Text}}</p>{{if .Words}}<button class="button" id="blank-clear" name="q" value="">{{$.T "web.memory.clear"}}</button>{{else if .Past}}<button class="button" id="blank-past" name="status" value="past">{{$.T "web.memory.none.past"}}</button>{{else}}<a class="button" id="blank-reset" href="{{$.Data.ListHref}}" data-swap="list notice">{{$.T "web.memory.none.reset"}}</a>{{end}}</section>
 {{end}}<p class="tail">{{$.T "web.memory.tail"}} <a href="/connections">{{$.T "web.memory.tail.link"}}</a></p>
 {{end}}{{end}}</div>
 </form>
