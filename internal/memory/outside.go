@@ -60,16 +60,17 @@ func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int]bool, error) {
 	texts := readOnce(q)
 	texts.vs[m.ID], texts.lines[m.ID] = vs, lines
-	return texts.outsideIn(m.ID, vs)
+	return texts.outsideIn(m.ID, vs, true)
 }
 
-// outsideIn is outsideOfTx of memory id, whose versions are vs.
-func (r *readTexts) outsideIn(id string, vs []Version) (map[int]bool, error) {
+// outsideIn is outsideOfTx of memory id, whose versions are vs. far says to ask the other memories that the common texts of its marks are in, too:
+// each answers without asking further, so that two memories never ask each other in turn.
+func (r *readTexts) outsideIn(id string, vs []Version, far bool) (map[int]bool, error) {
 	past, err := r.sourcesOf(id)
 	if err != nil {
 		return nil, err
 	}
-	lost, err := lostVersionsTx(r, id)
+	lost, err := lostVersionsTx(r, id, far)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +96,7 @@ func (r *readTexts) outsideIn(id string, vs []Version) (map[int]bool, error) {
 			outside = Untrusted(own)
 		case behind:
 			outside = true
-		case !seen && aside && lost[first.Version].base > 0: // 무엇을 보고 썼는지 안다
+		case !seen && aside && lost[first.Version].based: // 무엇을 보고 썼는지 안다. 딴 기억의 바깥 글이었으면 behind다
 			outside = out[lost[first.Version].base]
 		case !seen:
 			outside = standing || aside && (past.outside || len(out) > 0) || past.outside && Untrusted(past.trustBy(first))
@@ -146,12 +147,18 @@ type readTexts struct {
 	vs      map[string][]Version
 	lines   map[string][]memoryLine
 	past    map[string]*pastSources
-	outside map[string]map[int]bool
+	outside map[outsideKey]map[int]bool
+}
+
+// outsideKey is what outsideIn was asked.
+type outsideKey struct {
+	id  string
+	far bool
 }
 
 // readOnce is q as a readTexts that has read nothing yet.
 func readOnce(q querier) *readTexts {
-	return &readTexts{q, map[string][]Version{}, map[string][]memoryLine{}, map[string]*pastSources{}, map[string]map[int]bool{}}
+	return &readTexts{q, map[string][]Version{}, map[string][]memoryLine{}, map[string]*pastSources{}, map[outsideKey]map[int]bool{}}
 }
 
 // sourcesOf is pastSourcesTx of memory id.
@@ -174,18 +181,19 @@ func (r *readTexts) sourcesOf(id string) (*pastSources, error) {
 	return p, err
 }
 
-// outsideOf is outsideOfTx of memory id, whatever its trust.
-func (r *readTexts) outsideOf(id string) (map[int]bool, error) {
-	if out, ok := r.outside[id]; ok {
+// outsideOf is outsideIn of memory id, whatever its trust.
+func (r *readTexts) outsideOf(id string, far bool) (map[int]bool, error) {
+	key := outsideKey{id, far}
+	if out, ok := r.outside[key]; ok {
 		return out, nil
 	}
 	vs, err := r.history(id)
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.outsideIn(id, vs)
+	out, err := r.outsideIn(id, vs, far)
 	if err == nil {
-		r.outside[id] = out
+		r.outside[key] = out
 	}
 	return out, err
 }
@@ -215,12 +223,13 @@ func (r *readTexts) linesOf(id string) ([]memoryLine, error) {
 // lostVersion is a version that is the losing text of a mark, open or closed.
 type lostVersion struct {
 	refused bool // 바깥 글이다
-	// base is the version of the same memory whose text it went on from without a source of its own, 0 when that is not told.
-	base int
+	// based says that the text it went on from without a source of its own is known, and base is its version, 0 for one of another memory.
+	based bool
+	base  int
 }
 
-// lostVersionsTx are the versions of memory id that are the losing text of a mark.
-func lostVersionsTx(q *readTexts, id string) (map[int]lostVersion, error) {
+// lostVersionsTx are the versions of memory id that are the losing text of a mark. far is that of outsideIn.
+func lostVersionsTx(q *readTexts, id string, far bool) (map[int]lostVersion, error) {
 	// 읽지 못하는 표시는 고를 수도 없다: 그 버전은 나머지 기록으로 가린다.
 	marks, _, err := readableSplitsTx(q, `kind=? AND (memory_id=? OR other_id=?)`, FlagSplit, id, id)
 	if err != nil {
@@ -235,8 +244,9 @@ func lostVersionsTx(q *readTexts, id string) (map[int]lostVersion, error) {
 		if err != nil {
 			return nil, err
 		}
-		one := lostVersion{refused: Untrusted(text.Trust)}
-		if text.Trust == "" { // 누가 썼는지 모른다
+		one := lostVersion{refused: Untrusted(text.Trust), based: based && (far || m.BaseOf == id)}
+		switch {
+		case text.Trust == "": // 누가 썼는지 모른다
 			for _, of := range uniq([]string{id, cmp.Or(m.BaseOf, id)}) {
 				past, err := q.sourcesOf(of)
 				if err != nil {
@@ -244,9 +254,14 @@ func lostVersionsTx(q *readTexts, id string) (map[int]lostVersion, error) {
 				}
 				one.refused = one.refused || past.outside
 			}
-		}
-		if based && m.BaseOf == id {
+		case one.based && m.BaseOf == id:
 			one.base = m.Base
+		case one.based:
+			outside, err := q.outsideOf(m.BaseOf, false)
+			if err != nil {
+				return nil, err
+			}
+			one.refused = one.refused || outside[m.Base]
 		}
 		out[m.Lost] = one
 	}

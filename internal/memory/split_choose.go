@@ -124,19 +124,24 @@ func noSplitError(in SplitChoice) error {
 // lostTextTx, but a text written without a source of its own is from outside also when
 //   - the memory, or the one of the common text, had sources from outside alone when that text was written, whatever was taken off since:
 //     바깥 글의 저장을 되돌려도 그 글을 보고 쓴 쪽은 그대로다;
-//   - the common text is itself from outside in a memory that is believed (outsideOfTx).
+//   - the common text is itself from outside in a memory that is believed, or is not told of a memory that had a source from outside
+//     (outsideOfTx): RestoreSeen and the revert of this choice would refuse it then.
 //
 // lostTextTx를 고치지 않는다: 늦은 쓰기가 치운 기억을 되살릴지를 그것으로 정하므로(believedTx), 먼저 적용된 되돌리기에 따라 판정이 달라진다.
 func choosableTx(q *readTexts, mark splitMark) (OtherText, error) {
 	lost, based, err := sinceTakenOffTx(q, mark)
-	if err != nil || !based || !believedText(lost) {
+	if err != nil || !believedText(lost) {
 		return lost, err
 	}
-	outside, err := q.outsideOf(mark.BaseOf)
+	id, version := mark.holder(), mark.Lost
+	if based {
+		id, version = mark.BaseOf, mark.Base
+	}
+	outside, err := q.outsideOf(id, id == mark.holder())
 	if err != nil {
 		return OtherText{}, err
 	}
-	if outside[mark.Base] {
+	if outside[version] {
 		lost.Trust = TrustUntrusted
 	}
 	return lost, nil
