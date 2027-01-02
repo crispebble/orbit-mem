@@ -279,6 +279,51 @@ func TestLedgerReadLinking_그_기억들의_연결을_더하거나_뗀_줄만_�
 	}
 }
 
+// 원장의 한 줄이 깨져도(빈 글, 끊긴 JSON) 기억 화면이 쓰는 읽기는 된다: 그 줄만 넘긴다(scanLedger가 하는 대로).
+func TestLedgerRead_깨진_줄이_있어도_대체와_연결을_읽는다(t *testing.T) {
+	for name, broken := range map[string]string{
+		"빈 targets":    `targets=''`,
+		"끊긴 targets":   `targets='["m-'`,
+		"빈 before":     `before=''`,
+		"끊긴 links":     `before='{"links":["'`,
+		"끊긴 linksGone": `before='{"linksGone":["'`,
+		"끊긴 link":      `before='{"link":"'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			winner, loser, other := "m-0000000000a1", "m-0000000000a2", "m-0000000000a3"
+			for i, id := range []string{winner, loser, other} {
+				seedMemory(t, s, id, fact(fmt.Sprintf("사실 %d", i), fmt.Sprintf("%d번 글", i), ""))
+			}
+			last := func() string {
+				heads := headsOf(t, s)
+				return heads[len(heads)-1].ID
+			}
+			c.t = c.t.Add(time.Hour)
+			bad := changeBy(t, s, bodyEdit(other, "고친 글"))
+			c.t = c.t.Add(time.Hour)
+			if _, err := s.SupersedeAs(loser, winner, "새것", ai); err != nil {
+				t.Fatal(err)
+			}
+			replaced := last()
+			c.t = c.t.Add(time.Hour)
+			if _, _, err := s.Link(LinkInput{From: winner, To: other, Origin: LinkOriginAI, Who: ai}); err != nil {
+				t.Fatal(err)
+			}
+			linked := last()
+			if _, err := s.DB().Exec(`UPDATE ledger SET `+broken+` WHERE id=?`, bad); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.LedgerReplacedBy(winner); err != nil || !slices.Equal(lineIDs(got), []string{replaced}) {
+				t.Errorf("대체: %v %v", lineIDs(got), err)
+			}
+			if got, err := s.LedgerLinking([]string{winner}); err != nil || !slices.Equal(lineIDs(got), []string{linked}) {
+				t.Errorf("연결: %v %v", lineIDs(got), err)
+			}
+		})
+	}
+}
+
 // 줄마다 버전 이력이나 연결을 다시 훑으면 기억과 변경이 함께 늘 때 화면이 열리지 않는다: 찾을 것은 한 번만 읽어 둔다.
 func TestLedgerRead_줄마다_다른_표를_다시_읽지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)

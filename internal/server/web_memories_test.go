@@ -1077,3 +1077,30 @@ func TestMemories_앞뒤와_자리의_칸은_늘_있고_이어진_것이_없으�
 		t.Errorf("목록에 없는 기억의 앞뒤 칸 %d개", n)
 	}
 }
+
+// 원장의 한 줄이 깨져도 기억 화면은 열린다: 읽는 길은 그 줄만 넘긴다.
+func TestMemories_원장의_한_줄이_깨져도_기억_화면은_열린다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	a, b := h.seed("가"), h.seed("나")
+	h.must(func(st *memory.Store) error {
+		if _, err := st.SupersedeAs(b, a, "새것", h.terminal(h.laptop)); err != nil {
+			return err
+		}
+		_, _, err := st.Link(memory.LinkInput{From: a, To: h.seed("다"), Origin: memory.LinkOriginAI, Who: h.session("s-l")})
+		return err
+	})
+	first := h.w.lines(h.who.User)
+	bad := first[len(first)-1].ID // 가장 옛 줄: 가의 저장
+	for _, broken := range []string{`targets=''`, `targets='["m-'`, `before='{"links":["'`, `before='{"linksGone":["'`, `before='{"link":"'`} {
+		h.must(func(st *memory.Store) error {
+			_, err := st.DB().Exec(`UPDATE ledger SET `+broken+` WHERE id=?`, bad)
+			return err
+		})
+		for _, path := range []string{"/memories/" + a, "/memories", "/changes", "/graph", "/graph.json"} {
+			if got := h.get(path); got.Code != http.StatusOK {
+				t.Errorf("%s: %s = %d\n%s", broken, path, got.Code, h.w.log)
+			}
+		}
+	}
+}
