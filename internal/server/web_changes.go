@@ -334,7 +334,7 @@ func (s *Server) changesView(r *http.Request, user string, q changesQuery, chang
 	if err != nil {
 		return nil, err
 	}
-	if p.c.Memory != nil && change+q.Split != "" {
+	if p.c.Memory != nil && p.c.Show == "memory" {
 		v.Title = p.c.Memory.Title
 	}
 	v.Data = p.c

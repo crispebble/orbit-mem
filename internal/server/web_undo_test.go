@@ -807,6 +807,46 @@ func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 	}
 }
 
+// 두 번 누른 화면의 「이미」도 새로 고침에 계속 남지 않는다.
+func TestUndo_이미_되돌렸다는_알림도_방금_누른_것에만_나온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.save(h.session("s-a"), memory.KindFact, "포트", "4300.", "")
+	p := one(t, h.page("/changes"), "되돌리기: 포트")
+	h.follow(p)
+	body, at := h.follow(p)
+	if got := toastText(body); got != "이미 되돌렸습니다" {
+		t.Fatalf("알림 %q", got)
+	}
+	h.w.later(time.Minute)
+	if got := toastText(h.page(at)); got != "" {
+		t.Errorf("1분 뒤의 알림 %q (%s)", got, at)
+	}
+}
+
+// 스크립트는 답의 화면이 어느 주소의 것인지 알아야 한다: 막은 기억을 연 거절은 누른 화면의 주소가 아니다. 안 그러면 좁은 화면의
+// 목록에서 누른 사람에게 까닭이 가려진 칸에 놓인다.
+func TestUndo_거절한_화면의_주소를_스크립트에_알려_준다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	m := h.save(h.session("s-0"), memory.KindFact, "개발 포트", "4300 포트를 쓴다.", "")
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), m.ID, "4310 포트를 쓴다.")
+	blocked := one(t, h.page("/changes"), "되돌리기: 개발 포트")
+	first := strings.Split(blocked.action, "/")[2]
+	h.revise(h.session("s-b"), m.ID, "4320 포트를 쓴다.")
+	got := h.press(blocked)
+	if want := "/changes/" + first + "/" + m.ID; got.Code != http.StatusConflict || got.Header().Get("Content-Location") != want {
+		t.Errorf("막은 기억: %d %q, 바라는 것 %q", got.Code, got.Header().Get("Content-Location"), want)
+	}
+	// 기억을 열지 않는 거절은 보던 화면 그대로다.
+	stale := one(t, h.page("/changes"), "되돌리기: 개발 포트")
+	stale.form.Set("seen", "x")
+	if got := h.press(stale); got.Code != http.StatusConflict || got.Header().Get("Content-Location") != "/changes" {
+		t.Errorf("보던 화면: %d %q", got.Code, got.Header().Get("Content-Location"))
+	}
+}
+
 func TestUndo_누른_단추의_자리에는_같은_id의_단추가_온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
@@ -1381,6 +1421,10 @@ func TestChooseSplit_두_단추는_글을_고르고_되돌리면_표시가_돌�
 			}
 			if got := toastText(body); got != c.said {
 				t.Errorf("알림 %q", got)
+			}
+			// 두 글이 끝난 주소의 화면은 목록이고 창 제목도 목록의 것이다.
+			if !strings.Contains(body, "<title>바뀐 것 · ") {
+				t.Errorf("창 제목이 목록의 것이 아니다 (%s)", at)
 			}
 			body, _ = h.follow(toasted(t, body, "되돌리기"))
 			if got := h.body(id); got != "지운 것은 30일 동안 둔다." {
