@@ -1121,13 +1121,14 @@ func (p *memoriesPager) conflict(st *memory.Store, l ledger, c *memory.RevertCon
 		out.Text = p.say("web.memory.refused.made", m.Title)
 	default:
 		who := p.writer(&memory.LedgerChange{LedgerEntry: memory.LedgerEntry{Channel: later.Channel, Connection: later.Connection, Host: later.Host}})
+		wrote := p.when(later.Written) // 닿은 때(At)가 아니다: 다른 화면처럼 글을 쓴 때다
 		switch {
 		case later.ID == "":
 			out.Text = p.say("web.memory.refused.later_alone", m.Title)
 		case who == "":
-			out.Text = p.say("web.memory.refused.later_when", m.Title, p.when(later.At))
+			out.Text = p.say("web.memory.refused.later_when", m.Title, wrote)
 		default:
-			out.Text = p.say("web.memory.refused.later", m.Title, p.when(later.At), who)
+			out.Text = p.say("web.memory.refused.later", m.Title, wrote, who)
 		}
 	}
 	here := "/memories/" + c.Memory
