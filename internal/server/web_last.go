@@ -77,10 +77,11 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 }
 
 // overtaken says whether the change c only put others out of use for the memory id, without writing it, and one of them is not
-// so any more: undoing c is always refused then, and the memory itself has nothing to take back.
+// as the change left it any more (in use again, or changed since): undoing c is always refused then, and the memory itself has
+// nothing to take back.
 func (p *memoriesPager) overtaken(c memory.LedgerChange, id string) bool {
 	return !wrote(c, id) && slices.ContainsFunc(c.Before.Memories, func(old memory.Memory) bool {
-		return old.State != memory.StateSuperseded && c.After[old.ID].SupersededBy == id && p.byID[old.ID].SupersededBy != id
+		return old.State != memory.StateSuperseded && c.After[old.ID].SupersededBy == id && !memory.SameHeld(c.After[old.ID], p.byID[old.ID])
 	})
 }
 

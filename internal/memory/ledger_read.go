@@ -289,7 +289,7 @@ func changedNothing(q querier, e LedgerEntry) (bool, error) {
 	written := writtenMemories(e)
 	return !slices.ContainsFunc(e.Before.Memories, func(m Memory) bool {
 		left, ok := after[m.ID]
-		return slices.Contains(written, m.ID) && (!ok || !sameHeld(m, left))
+		return slices.Contains(written, m.ID) && (!ok || !SameHeld(m, left))
 	}), nil
 }
 

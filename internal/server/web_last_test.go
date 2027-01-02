@@ -965,3 +965,40 @@ func TestUndo_늦게_온_연결의_단추_곁의_때는_변경_화면의_때와_
 		t.Errorf("곁의 때 %q, 제목 아래 %q", at, when)
 	}
 }
+
+// 대체 줄은 다만 바꿨다. 다의 글이나 태그가 그 뒤로 바뀌었으면 그 줄의 되돌리기는 늘 거절된다: 가에는 단추를 두지 않는다.
+// 바뀐 것을 되돌려 줄이 남긴 대로면 단추가 다시 되고, 누르면 된다.
+func TestUndo_밀어낸_기억이_바뀌면_늘_거절될_단추를_두지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	for name, args := range map[string]map[string]any{
+		"글":  {"body": "대체된 뒤에 고친 글이다."},
+		"태그": {"tags": []string{"새태그"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHistory(t)
+			old, id := h.seed("다"), h.seed("가")
+			h.must(func(st *memory.Store) error {
+				_, err := st.SupersedeAs(old, id, "새것", h.terminal(h.laptop))
+				return err
+			})
+			h.w.later(time.Minute)
+			args["id"] = old
+			h.on("memory_update", args)
+			change := h.w.lines(h.who.User)[0].ID
+			if found := buttonsByID(h.page("/memories/"+id), "press-memory"); len(found) != 0 {
+				h.refused(found[0], "") // 남아 있다면 눌러서 거절되는 것까지 말한다
+				t.Fatalf("늘 거절될 단추: %q", found[0].name)
+			}
+			h.w.later(time.Minute)
+			h.on("memory_revert", map[string]any{"change": change})
+			h.follow(buttonAt(h, id, "마지막 변경 함께 되돌리기"))
+			h.must(func(st *memory.Store) error {
+				m, err := st.Get(old)
+				if err == nil && m.State != memory.StateCurrent {
+					t.Errorf("다: %s %q", m.State, m.SupersededBy)
+				}
+				return err
+			})
+		})
+	}
+}
