@@ -2371,6 +2371,12 @@ func (s *Store) List(states ...string) ([]Memory, error) {
 
 func (s *Store) list(states []string) ([]Memory, error) { return listTx(s.db, states) }
 
+// CurrentCount is how many memories are in use. It reads no text.
+func (s *Store) CurrentCount() (n int, err error) {
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE state=?`, StateCurrent).Scan(&n)
+	return n, err
+}
+
 func listTx(q querier, states []string) ([]Memory, error) {
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(states)), ",")
 	args := make([]any, len(states))

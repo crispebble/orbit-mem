@@ -826,6 +826,23 @@ func TestMemories_이력의_줄은_그_버전을_쓴_변경의_때와_곳을_말
 		t.Errorf("옮겨 온 버전의 줄: 이은 앞 %q, 뒤 %q", before, after)
 	}
 
+	// 다른 컴퓨터가 새 기억을 저장하며 이었다가 그 새 기억을 완전히 지워도 옮겨 온 것이다.
+	h.w.later(time.Hour)
+	var made memory.Memory
+	h.write(func(st *memory.Store) (err error) {
+		made, err = st.Save(memory.SaveInput{Kind: memory.KindFact, Title: "새 이웃", Body: "새 이웃 글.", Scope: memory.ScopeGlobal,
+			Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "새 이웃 글."}, Links: []memory.LinkTo{{ID: old.ID}},
+			Who: memory.Who{Actor: memory.ActorUser, Channel: memory.ChannelCLI, Connection: memory.DeviceConnection(h.desk.dev.ID)}})
+		return err
+	})
+	h.write(func(st *memory.Store) error {
+		_, err := st.Forget(memory.ForgetInput{IDs: []string{made.ID}, Reason: "시험", Who: who})
+		return err
+	})
+	if got := versionLine(t, p.get("/memories/"+old.ID, h.who.cookie).Body.String(), 1); strings.Contains(got, "서재 컴퓨터") || !strings.HasSuffix(got, "옮겨 왔습니다") {
+		t.Errorf("이은 새 기억을 지운 뒤의 옮겨 온 버전: %q", got)
+	}
+
 	// 다른 기억을 나중에 대신해도 첫 버전은 저장한 것이다.
 	a := madeID(t, h.on("memory_save", rule("첫 규칙", "첫 글.", "하나")))
 	b := madeID(t, h.on("memory_save", rule("둘째 규칙", "둘째 글.", "둘")))

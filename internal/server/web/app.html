@@ -41,7 +41,7 @@
 {{end}}
 
 {{/* 길이 있는 기억 화면만 나온다(memoryPages). 켜고 끄는 것은 routes의 표다 */}}
-{{define "nav-memory"}}{{range .Menu.Pages}}<a href="/{{.Name}}"{{if eq $.Menu.Section .Name}} aria-current="page"{{end}}>{{template "icon" .Icon}}<span>{{$.T .Text}}</span>{{if eq .Name "changes"}}{{if $.Menu.Splits}}<b class="count split" id="menu-splits" role="img" aria-label="{{$.T "web.memory.menu.splits" $.Menu.Splits}}">{{$.Menu.Splits}}</b>{{end}}{{if $.Menu.Recent}}<small class="count" id="menu-recent" title="{{$.T "web.memory.menu.recent" $.Menu.Recent}}">{{$.Menu.Recent}}</small>{{end}}{{end}}</a>
+{{define "nav-memory"}}{{$n := .Menu.Counts}}{{range .Menu.Pages}}<a href="/{{.Name}}"{{if eq $.Menu.Section .Name}} aria-current="page"{{end}}>{{template "icon" .Icon}}<span>{{$.T .Text}}</span>{{if eq .Name "changes"}}{{if $n.Splits}}<b class="count split" id="menu-splits" role="img" aria-label="{{$.T "web.memory.menu.splits" $n.Splits}}">{{$n.Splits}}</b>{{end}}{{if $n.Recent}}<small class="count" id="menu-recent" title="{{$.T "web.memory.menu.recent" $n.Recent}}">{{$n.Recent}}</small>{{end}}{{end}}{{if eq .Name "memories"}}{{if $n.Current}}<small class="count" id="menu-current">{{$n.Current}}</small>{{end}}{{end}}</a>
 {{end}}{{end}}
 
 {{/* 기억을 바꾸는 폼은 모두 이 칸을 갖는다: 다른 계정으로 다시 로그인한 뒤에 보낸 옛 화면의 폼을 writeOwn이 가려낸다 */}}

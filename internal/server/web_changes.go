@@ -165,32 +165,6 @@ func (l ledger) recentRows(st *memory.Store, now time.Time, say memview.Say) (in
 	return n, err
 }
 
-// menuCounts are the numbers beside the changes in the menu of who is logged in with token: the rows of the last seven
-// days and the memories with split texts. Both are 0 when the memories cannot be read.
-func (s *Server) menuCounts(token string) (recent, splits int) {
-	err := s.spaces.readOwn(token, func(st *memory.Store) error {
-		l, err := ledgerOf(st)
-		if err != nil {
-			return err
-		}
-		marks, err := st.OpenSplits(nil)
-		if err != nil {
-			return err
-		}
-		// 글을 내지 않으니 어느 언어든 수는 같다.
-		recent, err = l.recentRows(st, s.accounts.Now(), func(key string, _ ...any) string { return key })
-		splits = len(marks)
-		return err
-	})
-	if err != nil {
-		if !errors.Is(err, ErrNoSession) {
-			s.logMemories(err)
-		}
-		return 0, 0
-	}
-	return recent, splits
-}
-
 // changesData is what changes.html shows.
 type changesData struct {
 	Start    *startData // 기억도 변경도 없는 계정: 다른 것은 비어 있다
@@ -239,6 +213,7 @@ type changeRow struct {
 	Current, First bool
 	Changes        string // 줄이 담은 첫 변경들
 	change, memory string // Href가 여는 변경과 기억
+	again          bool   // 앞의 줄이 같은 것을 연다
 }
 
 // changeView is what the memory pane says of the change it was opened from.
@@ -303,7 +278,7 @@ func (s *Server) changesView(r *http.Request, user string, q changesQuery, chang
 		return nil, err
 	}
 	v := newView(r, "web.menu.changes")
-	p := &changesPager{memoriesPager: memoriesPager{say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}},
+	p := &changesPager{memoriesPager: memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}},
 		q: q, change: change, mid: mid, c: &changesData{Show: "list"}}
 	names := map[string]string{}
 	for _, d := range devices {
@@ -344,6 +319,7 @@ type changesPager struct {
 	change, mid string // 연 줄. 비면 연 것이 없다
 	c           *changesData
 	lines       map[string]memory.LedgerChange
+	listed      map[string]bool // 목록에 든 주소
 }
 
 func (p *changesPager) fill(st *memory.Store, l ledger) error {
@@ -357,11 +333,9 @@ func (p *changesPager) fill(st *memory.Store, l ledger) error {
 	}
 	groups := memview.Groups(l.heads[:through+1], p.now.Location())
 	p.choose(l)
+	p.openSplits(st)
 	var err error
-	if p.splits, err = st.OpenSplits(nil); err != nil {
-		return err
-	}
-	p.lines = map[string]memory.LedgerChange{}
+	p.lines, p.listed = map[string]memory.LedgerChange{}, map[string]bool{}
 	page, more, err := p.page(st, l, groups)
 	if err != nil {
 		return err
@@ -377,7 +351,7 @@ func (p *changesPager) fill(st *memory.Store, l ledger) error {
 		p.splitRows()
 	}
 	if !c.Filtered && p.view.Menu != nil {
-		c.Recent = p.view.Menu.Recent // 메뉴의 수를 다시 세지 않는다: 원장이 크면 그만큼 느리다
+		c.Recent = p.view.Menu.Counts().Recent
 	}
 	if more {
 		next := p.q
@@ -428,6 +402,9 @@ func (p *changesPager) page(st *memory.Store, l ledger, groups []memview.Group) 
 func (p *changesPager) choose(l ledger) {
 	var froms []string
 	for _, h := range l.heads {
+		if h.RevertOf != "" { // 되돌린 일을 적은 줄은 줄이 아니라, 고르면 빈 화면이다
+			continue
+		}
 		from := memory.ConnectionDevice(h.Connection)
 		if h.Channel == channelWeb {
 			from = channelWeb
@@ -549,8 +526,12 @@ func (p *changesPager) row(r memview.Row) changeRow {
 		out.Title, out.Text, out.Own = r.Text, "", false
 	}
 	if out.Href != "" {
-		out.ID, out.change, out.memory = "ch-"+r.Change+"-"+r.Memory, r.Change, r.Memory
-		out.Current = r.Change == p.change && r.Memory == p.mid
+		// 저장하며 이은 것처럼 두 줄이 같은 것을 열면 첫 줄만 id와 선택 표시를 갖고 앞뒤 목록에 든다.
+		if out.again = p.listed[out.Href]; !out.again {
+			out.ID, out.change, out.memory = "ch-"+r.Change+"-"+r.Memory, r.Change, r.Memory
+			out.Current = r.Change == p.change && r.Memory == p.mid
+			p.listed[out.Href] = true
+		}
 	}
 	if here && !r.Gone && r.Count == 1 && memory.Untrusted(m.Trust) {
 		out.Outside = p.say("web.memory.tag.outside")
@@ -659,8 +640,11 @@ func (p *changesPager) splitTexts(id string) *splitView {
 	}
 	_, now := p.textName(s.Now)
 	out := &splitView{Lead: p.say("web.memory.split.lead", now), Sides: []splitSide{side(s.Now, true, s.Lost), side(s.Lost, false, s.Now)}}
-	if len(marks) > 1 {
-		out.More = p.say("web.memory.split.more", len(marks)-1)
+	switch n := len(marks); {
+	case n >= memory.MaxSplitsShown: // 읽어 온 수에 끝이 있어 몇 개인지 모른다
+		out.More = p.say("web.memory.split.more_unknown")
+	case n > 1:
+		out.More = p.say("web.memory.split.more", n-1)
 	}
 	return out
 }
@@ -684,7 +668,7 @@ func (p *changesPager) open(st *memory.Store, l ledger) error {
 		for _, rows := range [][]changeRow{c.Groups[i].Rows, c.Groups[i].Rest} {
 			for j := range rows {
 				r := &rows[j]
-				if r.Href == "" {
+				if r.Href == "" || r.again {
 					continue
 				}
 				items = append(items, item{href: r.Href, id: r.memory, change: r.change, first: &r.First, selected: r.Current})

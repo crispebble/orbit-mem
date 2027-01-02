@@ -497,7 +497,26 @@ func TestChanges_묶음은_8줄까지_보이고_나머지는_편다(t *testing.T
 	}
 }
 
-func TestChanges_메뉴의_수는_화면의_줄_수다(t *testing.T) {
+// listCount is the number beside the heading of the list of all memories.
+var (
+	listCount   = regexp.MustCompile(`id="list-count">([0-9]+)<`)
+	menuCurrent = regexp.MustCompile(`id="menu-current"[^>]*>([0-9]+)<`)
+)
+
+// wantMenu checks the numbers of the menu on every kind of framed page: the rows of seven days, the memories in use and the
+// memories with two texts.
+func (h *history) wantMenu(after string, recent, current, splits int) {
+	h.w.t.Helper()
+	for _, path := range []string{"/changes", "/memories", "/connections", "/account"} {
+		body := h.page(path)
+		got := [3]int{menuNumber(menuRecent, body), menuNumber(menuCurrent, body), menuNumber(menuSplits, body)}
+		if want := [3]int{recent, current, splits}; got != want {
+			h.w.t.Errorf("%s: %s의 수 %v, 바라는 것 %v", after, path, got, want)
+		}
+	}
+}
+
+func TestChanges_메뉴의_수는_틀이_있는_모든_화면에서_화면의_줄_수다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
 	old := h.save(h.session("s-old"), memory.KindFact, "오래된 것", "여드레 전의 글.", "")
@@ -505,25 +524,210 @@ func TestChanges_메뉴의_수는_화면의_줄_수다(t *testing.T) {
 	a := h.save(h.session("s-a"), memory.KindFact, "하나", "첫 글.", "")
 	h.revise(h.session("s-a"), a.ID, "첫 글을 고쳤다.")
 	h.revise(h.session("s-a"), old.ID, "여드레 전의 글을 고쳤다.")
-	for _, path := range []string{"/changes", "/memories"} {
-		if got := menuNumber(menuRecent, h.page(path)); got != 3 {
-			t.Errorf("%s: 메뉴의 수 %d, 바라는 것 3", path, got)
-		}
-	}
+	h.wantMenu("처음", 3, 2, 0)
 	if got := rowCount(groupsShown(h.page("/changes"))); got != 4 {
 		t.Errorf("화면의 줄 %d", got)
 	}
-	// 계정 화면과 연결 관리는 기억 DB를 읽지 않는다.
-	for _, path := range []string{"/connections", "/account"} {
-		if strings.Contains(h.page(path), `id="menu-recent"`) {
-			t.Errorf("%s에 수가 있다", path)
+	if got := menuNumber(listCount, h.page("/memories")); got != 2 {
+		t.Errorf("목록의 수 %d", got)
+	}
+	// 다른 계정에는 제 수만 나온다.
+	other := h.w.someone("하늘")
+	if body := h.w.browser().get("/changes", other.cookie).Body.String(); menuRecent.MatchString(body) || menuCurrent.MatchString(body) {
+		t.Errorf("다른 계정의 메뉴:\n%s", body)
+	}
+	// 기억해 둔 수는 새 쓰기, 두 글, 완전 삭제, 7일이 지나는 때에 다시 센다.
+	two := h.save(h.session("s-a"), memory.KindFact, "둘", "둘째 글.", "")
+	h.wantMenu("새 저장", 4, 3, 0)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+	recent := rowCount(groupsShown(h.page("/changes"))) - 1 // 여드레 전의 저장
+	h.wantMenu("두 글", recent, 4, 1)
+	h.write(func(st *memory.Store) error {
+		_, err := st.Forget(memory.ForgetInput{IDs: []string{a.ID}, Reason: "시험", Who: h.terminal(h.laptop)})
+		return err
+	})
+	shown := rowCount(groupsShown(h.page("/changes")))
+	h.wantMenu("완전 삭제", shown-1, 3, 1)
+	h.w.later(7*24*time.Hour + time.Second)
+	h.wantMenu("7일 뒤", 0, 3, 1)
+	// 치운 기억은 쓰는 기억이 아니다.
+	h.on("memory_update", removal(two.ID))
+	h.wantMenu("치운 뒤", 1, 2, 1)
+	// 기억 DB를 읽지 못하면 수 없이 나온다.
+	file, err := h.w.server.spaces.file(h.who.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{file + "-wal", file + "-shm"} {
+		if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
 		}
 	}
-	// 연결 관리와 계정 화면은 기억을 읽지 않아 수가 없다.
+	if err := os.WriteFile(file, []byte(strings.Repeat("깨진 DB", 500)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"/connections", "/account"} {
-		if body := h.page(path); menuRecent.MatchString(body) {
-			t.Errorf("%s: 메뉴에 수가 있다", path)
+		if body := h.page(path); menuRecent.MatchString(body) || menuCurrent.MatchString(body) || menuSplits.MatchString(body) {
+			t.Errorf("읽지 못하는데 %s에 수가 있다:\n%s", path, body)
 		}
+	}
+}
+
+func TestChanges_읽지_못하는_두_글_표시_하나는_화면을_막지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	var ids []string
+	for i, title := range []string{"휴지통", "보관함"} {
+		id := madeID(t, h.on("memory_save", rule(title, title+"은 둔다.", title)))
+		h.late(edit(id, fmt.Sprintf("%s은 %d일 둔다.", title, i+7)), edit(id, fmt.Sprintf("%s은 %d일 둔다.", title, i+30)))
+		ids = append(ids, id)
+	}
+	h.write(func(st *memory.Store) error {
+		_, err := st.DB().Exec(`UPDATE audit_flags SET note='{' WHERE memory_id=?`, ids[0])
+		return err
+	})
+	for _, path := range []string{"/changes", "/changes?split=" + ids[1], "/memories", "/memories/" + ids[0]} {
+		body := h.page(path)
+		if menuNumber(menuSplits, body) != 1 || menuNumber(menuCurrent, body) != 2 {
+			t.Errorf("%s: 메뉴의 수 %d %d", path, menuNumber(menuSplits, body), menuNumber(menuCurrent, body))
+		}
+	}
+	if text := plainText(h.page("/changes")); !strings.Contains(text, "먼저 살펴볼 것") {
+		t.Errorf("읽은 표시가 없다:\n%s", text)
+	}
+	if log := h.w.log.String(); strings.Contains(log, "보관함은") || strings.Contains(log, "휴지통은") {
+		t.Errorf("로그에 글이 있다:\n%s", log)
+	}
+}
+
+var idAttr = regexp.MustCompile(`\sid="([^"]*)"`)
+
+// nextWalk opens the first page and follows "다음" to the end: every thing of the list is passed once, and no page has an
+// id twice.
+func (h *history) nextWalk(after, path string) {
+	t := h.w.t
+	t.Helper()
+	list := h.page(path)
+	want := map[string]bool{}
+	for _, href := range append(hrefs(splitHref, list), hrefs(rowHref, list)...) {
+		want[href] = true
+	}
+	next := regexp.MustCompile(`<a[^>]*id="next"[^>]*href="([^"]*)"`)
+	body, seen := list, map[string]bool{}
+	for step := 0; ; step++ {
+		ids := map[string]bool{}
+		for _, m := range idAttr.FindAllStringSubmatch(body, -1) {
+			if ids[m[1]] {
+				t.Fatalf("%s 뒤: %s의 %d번째 화면에 id %q가 둘이다", after, path, step, m[1])
+			}
+			ids[m[1]] = true
+		}
+		got := hrefs(next, body)
+		if len(got) == 0 {
+			break
+		}
+		if seen[got[0]] || step > len(want) {
+			t.Fatalf("%s 뒤: %s에서 「다음」이 끝나지 않는다: %s", after, path, got[0])
+		}
+		seen[got[0]] = true
+		body = h.page(got[0])
+	}
+	if n := max(len(want)-1, 0); len(seen) != n {
+		t.Fatalf("%s 뒤: %s에서 「다음」으로 %d곳, 바라는 것 %d곳", after, path, len(seen), n)
+	}
+}
+
+var splitHref = regexp.MustCompile(`href="(/changes\?split=[^"]*)"`)
+
+func TestChanges_연결을_달아_저장한_줄은_한_번만_고른다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	a := h.save(h.session("s-a"), memory.KindFact, "하나", "첫 글.", "")
+	h.w.later(48 * time.Hour)
+	h.write(func(st *memory.Store) error {
+		_, err := st.Save(memory.SaveInput{Kind: memory.KindFact, Title: "둘", Body: "둘째 글.", Scope: memory.ScopeGlobal,
+			Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "둘째 글."}, Links: []memory.LinkTo{{ID: a.ID}}, Who: h.session("s-b")})
+		return err
+	})
+	if gs := groupsShown(h.page("/changes")); len(gs) != 2 || len(gs[0].Rows) != 2 {
+		t.Fatalf("저장과 이은 줄이 아니다: %+v", gs)
+	}
+	h.nextWalk("연결을 단 저장", "/changes")
+}
+
+func TestChanges_거르기에_나온_연결을_고르면_묶음이_있다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.save(h.session("s-a"), memory.KindFact, "하나", "첫 글.", "")
+	change := h.w.lines(h.who.User)[0].ID
+	h.write(func(st *memory.Store) error {
+		_, err := st.Revert(change, h.terminal(h.desk))
+		return err
+	})
+	if body := h.page("/changes"); strings.Contains(body, "from="+h.desk.dev.ID) {
+		t.Errorf("되돌리기만 한 연결이 선택지에 있다")
+	}
+}
+
+func TestChanges_거르기를_켜도_한_쪽은_맞는_묶음_20개다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	var ids []string
+	for i := range 25 {
+		h.w.later(time.Minute)
+		ids = append(ids, h.save(h.session(fmt.Sprintf("s-%d", i)), memory.KindFact, fmt.Sprintf("사실 %d", i), fmt.Sprintf("%d번 사실이다.", i), "").ID)
+	}
+	for i, id := range ids { // 고친 묶음 사이사이에 저장한 묶음이 낀다
+		h.w.later(time.Minute)
+		h.revise(h.session(fmt.Sprintf("e-%d", i)), id, fmt.Sprintf("%d번 사실을 고쳤다.", i))
+		h.w.later(time.Minute)
+		h.save(h.session(fmt.Sprintf("n-%d", i)), memory.KindFact, fmt.Sprintf("새 %d", i), fmt.Sprintf("새 %d번.", i), "")
+	}
+	first := h.page("/changes?type=edited")
+	older := hrefs(olderLink, first)
+	if n := len(groupsShown(first)); n != 20 || len(older) != 1 {
+		t.Fatalf("첫 쪽의 묶음 %d개, 다음 %q", n, older)
+	}
+	if rest := h.page(older[0]); len(groupsShown(rest)) != 5 || len(hrefs(olderLink, rest)) != 0 {
+		t.Errorf("다음 쪽의 묶음 %d개", len(groupsShown(rest)))
+	}
+}
+
+func TestChanges_밀린_글의_수를_셀_수_없으면_수_없이_적는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	for i, want := range []string{"", "밀린 글이 1개 더 있습니다", "밀린 글이 더 있습니다", "밀린 글이 더 있습니다"} {
+		h.late(edit(id, fmt.Sprintf("지운 것은 %d일 둔다.", i*2+1)), edit(id, fmt.Sprintf("지운 것은 %d일 둔다.", i*2+2)))
+		text := plainText(h.page("/changes?split=" + id))
+		if want == "" && strings.Contains(text, "더 있습니다") || !strings.Contains(text, want) {
+			t.Errorf("밀린 글 %d개: %q가 아니다:\n%s", i+1, want, text)
+		}
+	}
+}
+
+func TestChanges_밀려서_쓰이지_않은_고침의_줄은_그렇게_적는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+	text := plainText(h.page("/changes"))
+	if !strings.Contains(text, "고쳤지만 쓰이지 않았습니다") || strings.Contains(text, "기억을 바꿨습니다") {
+		t.Errorf("밀린 줄:\n%s", text)
+	}
+}
+
+func TestChanges_서버로_온_쓰기의_머리에_앱_이름이_나온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.laptop.sync()
+	in := h.laptop.make("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통"))
+	in.Person = false // AI가 쓴 것이다
+	h.laptop.send(in, time.Second)
+	gs := groupsShown(h.page("/changes"))
+	if len(gs) != 1 || gs[0].Who != "거실 노트북의 Claude Code" {
+		t.Errorf("머리: %+v", gs)
 	}
 }
 
@@ -589,6 +793,48 @@ func (h *history) importsLinked(ms []memory.Memory, links []cloudapi.ImportLink)
 	}
 }
 
+var (
+	rowLine  = regexp.MustCompile(`<li class="row[^"]*" data-changes="([^"]*)"`)
+	fromHref = regexp.MustCompile(`href="(/changes\?from=[^"&]*)"`)
+)
+
+// sameNumbers checks the numbers of the menu against what the pages show: the rows of every page that hold a change of the
+// last seven days and the count of the list of all memories, and that every connection offered has a group.
+func (h *history) sameNumbers(after string) {
+	t := h.w.t
+	t.Helper()
+	since := h.w.clock.t.Add(-7 * 24 * time.Hour).UnixMilli()
+	at := map[string]int64{}
+	for _, e := range h.w.lines(h.who.User) {
+		at[e.ID] = e.At
+	}
+	recent := 0
+	for path := "/changes"; path != ""; {
+		body := h.page(path)
+		for _, row := range rowLine.FindAllStringSubmatch(body, -1) {
+			if slices.ContainsFunc(strings.Fields(row[1]), func(id string) bool { return at[id] >= since }) {
+				recent++
+			}
+		}
+		path = ""
+		if next := hrefs(olderLink, body); len(next) > 0 {
+			path = next[0]
+		}
+	}
+	list := h.page("/memories")
+	if got := menuNumber(menuRecent, list); got != recent {
+		t.Fatalf("%s 뒤: 메뉴의 7일 수 %d, 화면의 줄 %d", after, got, recent)
+	}
+	if got, want := menuNumber(menuCurrent, list), menuNumber(listCount, list); got != want {
+		t.Fatalf("%s 뒤: 메뉴의 기억 수 %d, 목록 %d", after, got, want)
+	}
+	for _, from := range hrefs(fromHref, h.page("/changes")) {
+		if len(groupsShown(h.page(from))) == 0 {
+			t.Fatalf("%s 뒤: %s에 묶음이 없다", after, from)
+		}
+	}
+}
+
 // walks opens every page of the changes and every change behind a row, checks that each first change stands in one group,
 // and that no text of gone is on any of them.
 func (h *history) walks(after string, gone []string) {
@@ -619,11 +865,13 @@ func (h *history) walks(after string, gone []string) {
 			}
 			got = append(got, g.Changes...)
 		}
+		h.nextWalk(after, path)
 		path = ""
 		if next := hrefs(olderLink, body); len(next) > 0 {
 			path = next[0]
 		}
 	}
+	h.sameNumbers(after)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
@@ -804,28 +1052,4 @@ func (h *history) stillGone(gone []string) (out []string) {
 		}
 	}
 	return out
-}
-
-func TestChanges_밀려서_쓰이지_않은_고침의_줄은_그렇게_적는다(t *testing.T) {
-	testtier.Heavy(t, "SQLite")
-	h := newHistory(t)
-	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
-	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
-	text := plainText(h.page("/changes"))
-	if !strings.Contains(text, "고쳤지만 쓰이지 않았습니다") || strings.Contains(text, "기억을 바꿨습니다") {
-		t.Errorf("밀린 줄:\n%s", text)
-	}
-}
-
-func TestChanges_서버로_온_쓰기의_머리에_앱_이름이_나온다(t *testing.T) {
-	testtier.Heavy(t, "SQLite")
-	h := newHistory(t)
-	h.laptop.sync()
-	in := h.laptop.make("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통"))
-	in.Person = false // AI가 쓴 것이다
-	h.laptop.send(in, time.Second)
-	gs := groupsShown(h.page("/changes"))
-	if len(gs) != 1 || gs[0].Who != "거실 노트북의 Claude Code" {
-		t.Errorf("머리: %+v", gs)
-	}
 }

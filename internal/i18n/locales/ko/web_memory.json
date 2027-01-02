@@ -160,6 +160,7 @@
   "web.memory.source.unchecked_unknown": "바깥에서 읽은 것이라 사실인지 확인되지 않았습니다.",
   "web.memory.split.lead": "서로의 글을 못 본 채 고쳤습니다. 지금은 %s의 글을 씁니다.",
   "web.memory.split.more": "밀린 글이 %d개 더 있습니다.",
+  "web.memory.split.more_unknown": "밀린 글이 더 있습니다.",
   "web.memory.split.now": "지금 쓰는 글",
   "web.memory.split.source.ai": "AI의 글",
   "web.memory.split.source.outside": "바깥 글",

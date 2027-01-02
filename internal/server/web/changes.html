@@ -36,6 +36,6 @@
 <div hidden id="words" data-failed="{{.T "web.memory.failed"}}"></div>
 </div>{{end}}
 
-{{define "change-row"}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}{{if .Off}} off{{end}}" data-changes="{{.Changes}}">{{if .Href}}<a class="open" id="{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "row-text" .}}</a>{{else}}<div class="open">{{template "row-text" .}}</div>{{end}}</li>{{end}}
+{{define "change-row"}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}{{if .Off}} off{{end}}" data-changes="{{.Changes}}">{{if .Href}}<a class="open"{{if .ID}} id="{{.ID}}"{{end}} href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "row-text" .}}</a>{{else}}<div class="open">{{template "row-text" .}}</div>{{end}}</li>{{end}}
 
 {{define "row-text"}}{{template "micon" .Icon}}<b{{if .Own}} lang=""{{end}}>{{.Title}}</b><p class="clip"><em>{{.Kind}}</em>{{if .Words}}<span lang="">{{template "diff" .Words}}</span>{{else if .Excerpt}}<span lang="">{{template "marked" .Excerpt}}</span>{{else if .Reason}}<span lang="">{{.Reason}}</span>{{else}}{{.Text}}{{end}}</p>{{with .Outside}}<p class="rowmeta"><span class="tag warn">{{.}}</span></p>{{end}}{{end}}

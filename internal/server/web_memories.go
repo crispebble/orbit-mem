@@ -276,7 +276,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 		return nil, err
 	}
 	v := newView(r, "web.menu.memories")
-	page := &memoriesPager{say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
+	page := &memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
 		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}}
 	names := map[string]string{}
 	for _, d := range devices {
@@ -307,6 +307,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 
 // memoriesPager makes a memoriesData of the memories of one store.
 type memoriesPager struct {
+	warn    func(error) // 화면을 막지 않는 읽기 실패를 기록한다
 	say     memview.Say
 	view    *view
 	now     time.Time
@@ -399,15 +400,21 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 	return out, capped, nil
 }
 
+// openSplits reads the marks of split texts. One that cannot be read is logged and left out: the page still opens.
+func (p *memoriesPager) openSplits(st *memory.Store) {
+	var err error
+	if p.splits, err = st.OpenSplits(nil); err != nil {
+		p.warn(err)
+	}
+}
+
 // fill makes the list and the memory beside it.
 func (p *memoriesPager) fill(st *memory.Store, all []memory.Memory) (err error) {
 	found, capped, err := p.found(st, all)
 	if err != nil {
 		return err
 	}
-	if p.splits, err = st.OpenSplits(nil); err != nil {
-		return err
-	}
+	p.openSplits(st)
 	d := p.d
 	d.Count = len(found)
 	if capped {
@@ -768,7 +775,10 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		if !lost && i > 0 && history[i-1].Action == versionLost && history[i-1].At == v.At && was != nil && looksSame(was.Memory, v.Memory) {
 			continue
 		}
-		line := lineOf(lines, m.ID, v.Version)
+		var line *memory.LedgerChange
+		if v.Action != memory.VersionImport { // 옮겨 온 버전을 쓴 줄은 이 저장소에 없다
+			line = lineOf(lines, m.ID, v.Version)
+		}
 		did := didText(p.say, v.Action)
 		switch {
 		case v.Action == "create" && replacedOthers(line, m.ID):
