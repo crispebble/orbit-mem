@@ -292,8 +292,8 @@
     // 알림은 목록 안에 있다: 목록을 바꾼 뒤에 넣는다
     const notice = parts.includes('notice') ? theirs('notice') : part('notice');
     const notes = notice && (list || parts.includes('notice')) ? [...notice.childNodes] : null;
-    // 옮기기 전에 모은다: 알림의 단추가 쓰는 폼, 그리고 끼우지 않는 기억 칸의 말
-    const forms = (notes ?? []).flatMap((n) => [...(n.querySelectorAll?.('button[form]') ?? [])])
+    // 옮기기 전에 모은다: 알림의 단추(새로 끼울 것, 아니면 남는 것)가 쓰는 폼, 그리고 끼우지 않는 기억 칸의 말
+    const forms = [...(notes ?? notice?.childNodes ?? [])].flatMap((n) => [...(n.querySelectorAll?.('button[form]') ?? [])])
       .map((b) => b.ownerDocument.getElementById(b.getAttribute('form'))).filter(Boolean);
     const said = got.writes && !memory && saidIn(theirs('memory'));
     held.replaceChildren();
@@ -523,6 +523,25 @@
     save();
   }
 
+  // 주소의 목록: 모든 기억인지 바뀐 것인지와 거르기다
+  const listOf = (url) => {
+    const to = new URL(url, location.origin);
+    return JSON.stringify([to.pathname.split('/')[1], ...['in', 'type', 'from'].map((k) => to.searchParams.get(k))]);
+  };
+
+  // 쓰기 폼의 돌아올 곳(back)은 그 단추를 만든 때의 주소다. 스크립트는 단추를 두고 다른 부분만 바꾸므로(기억 열기, 거르기),
+  // 그 뒤에 연 기억과 목록이 남게 지금 주소로 바꾼다. 알림의 단추는 그 누름이 다룬 줄을 back의 거르기로 고르므로 목록이
+  // 다르면 바꾸지 않고 true를 돌려준다: 그 답의 화면은 지금 것이 아니다. 두 글의 단추는 서버가 정한 목록으로 간다
+  function backHere(body, button, base) {
+    const back = body.get('back');
+    if (!back || button?.closest('.two')) return false;
+    const told = !!part('notice')?.contains(button), same = listOf(back) === listOf(base);
+    if (told && !same) return true;
+    const section = (url) => new URL(url, location.origin).pathname.split('/')[1];
+    if (section(back) === section(base) && (oneMemory(base) || (!told && !oneMemory(back)))) body.set('back', base);
+    return false;
+  }
+
   // typed는 치는 동안의 찾기다: 낱말이 맞는 것부터 본다(near를 비운다)
   async function send(form, button, typed) {
     const parts = swapParts(form);
@@ -530,6 +549,7 @@
     const search = form.hasAttribute('data-resend');
     if (search) hush(); else if (sending.has(form)) return; // 같은 쓰기를 겹쳐 보내지 않는다
     const body = new URLSearchParams(new FormData(form)), base = path();
+    const away = !search && backHere(body, button, base);
     // 찾는 적용 대상은 주소의 것이다: 뒤로 간 직후의 화면은 아직 떠난 자리의 것이다
     if (search) body.set('in', new URLSearchParams(location.search).get('in') ?? '');
     if (typed) body.set('near', '');
@@ -555,6 +575,11 @@
     if (!got) return;
     got.searched = search;
     if (got.unlisted) got.parts = got.parts.filter((p) => p !== 'list');
+    // 알림의 단추는 그 말을 낸 화면의 것이다. 그 뒤에 다른 곳을 보고 있으면 답의 말만 끼우고 지금 화면을 다시 받는다
+    if (away) {
+      got.parts = got.parts.filter((p) => p === 'nav' || p === 'notice');
+      crossed = true;
+    }
     // 목록에서 누르고 답 전에 다른 곳으로 갔으면 기억 칸은 간 곳의 것이다: 쓰기의 말만 알림 자리로 온다
     const left = !search && path() !== base;
     if (left && !oneMemory(base)) got.parts = got.parts.filter((p) => p !== 'memory');
