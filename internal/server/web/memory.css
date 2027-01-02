@@ -20,7 +20,8 @@
 .mem .finder { display: flex; flex-direction: column; height: 100%; min-height: 0; margin: 0; }
 .mem .scroll { flex: 1; display: flex; flex-direction: column; min-height: 0; margin: 0 -8px; padding: 0 8px 24px; overflow-y: auto; overscroll-behavior: contain; }
 .mem .scroll > * { flex: none; }
-.mem .detail { container-type: inline-size; }
+/* 기억의 칸이 아니라 그 안의 넘어가는 곳이 크기의 기준이다: 칸이 기준이면 아래에 붙는 알림(.toast)이 칸 안에 갇힌다 */
+.mem .detail > .scroll { container-type: inline-size; }
 .mem .top { display: flex; flex: none; position: relative; z-index: 3; top: 0; gap: 8px; margin-bottom: 8px; }
 
 /* ── 찾기와 거르기 ── */
@@ -159,6 +160,47 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 .two .vtitle { margin: 10px 0 0; font-weight: 600; overflow-wrap: anywhere; }
 .two .said-text { margin: 10px 0 0; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* ── 바꾸는 단추 ── */
+.mem .act { display: contents; } /* 단추가 그 자리의 칸이다. 폼은 상자를 만들지 않는다 */
+.mem button:disabled, .mem button:disabled:hover { background: var(--wash2); box-shadow: none; color: var(--faint); cursor: default; }
+.mem .ic:disabled, .mem .ic:disabled:hover { background: none; color: var(--faint); opacity: .45; }
+.row:has(> button) { display: flex; align-items: center; }
+.row:has(> button) > .open { flex: 1; min-width: 0; }
+.row > .ic { margin-right: 5px; }
+.open .why { color: var(--muted); }
+.group { container-type: inline-size; }
+.ghead > .end { margin-left: auto; }
+/* 좁은 칸: 이름 아래에 때를 두고 단추를 옆에 세운다 */
+@container (max-width: 340px) {
+  .ghead:has(> .end) { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; align-content: center; column-gap: 8px; height: auto; min-height: 44px; }
+  .ghead:has(> .end) > .i, .ghead:has(> .end) > .mi { grid-area: 1 / 1; }
+  .ghead:has(> .end) > h2 { grid-area: 1 / 2; }
+  .ghead:has(> .end) > .nw { grid-area: 2 / 2; line-height: 16px; }
+  .ghead > .end { grid-area: 1 / 3 / 3 / 4; }
+}
+.mem .press.piece { margin-left: auto; padding: 0 5px; }
+.press button { height: 28px; background: none; box-shadow: none; }
+.press button:hover { background: var(--wash2); }
+.ver .button { margin: 4px 0 2px; }
+.two section { display: flex; flex-direction: column; }
+.two .said-text { flex: 1; }
+.two .button { align-self: flex-start; margin-top: 12px; }
+.two .why { margin: 12px 0 0; color: var(--faint); font-size: var(--small); line-height: 18px; }
+
+/* ── 거절과 알림 ── */
+.mnote.warn { background: var(--warn-bg); }
+.mnote.warn > .mi { color: var(--warn); }
+.mnote > div { min-width: 0; overflow-wrap: anywhere; }
+.mnote .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sheet > .mnote:first-child { margin-top: 0; margin-bottom: 14px; }
+.live .mnote { margin: 0 0 10px; }
+.toast { position: fixed; z-index: 40; left: 50%; bottom: 22px; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px); min-height: 44px; padding: 6px 7px 6px 16px; border-radius: 22px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 18px 44px -14px rgb(16 24 44 / .34); color: var(--text); font-weight: 500; transform: translateX(-50%); }
+.toast p { min-width: 0; overflow-wrap: anywhere; }
+.toast button { border-radius: 999px; background: var(--wash2); box-shadow: none; }
+.toast:not(:has(button)) { padding-right: 16px; }
+.mem > .col:has(.toast) { z-index: 4; } /* 칸을 넘는 알림이 옆 칸에 가리지 않는다 */
+.mem:has(.toast) .scroll { padding-bottom: 76px; }
+
 /* ── 기억이 하나도 없을 때: 한 칸 ── */
 .mem.solo { display: block; }
 .mem.solo > .col { position: static; height: auto; }
@@ -183,7 +225,8 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 @media (min-width: 768px) {
   .row.first { background: var(--wash2); }
   /* 목록에 없고 이어진 것도 없는 기억은 머리 줄에 넓은 화면에서 보일 것이 없다 */
-  .mem .detail > .top:not(:has(a.ic:not(.back), .off:not([hidden]), small:not(:empty))) { display: none; }
+  .mem .detail > .top:not(:has(a.ic:not(.back), .off:not([hidden]), small:not(:empty), .press)) { display: none; }
+  .mem .detail > .top:has(.press) > .turn:not(:has(a.ic:not(.back), .off:not([hidden]), small:not(:empty))) { visibility: hidden; }
 }
 
 /* ── 사이드바를 접은 폭 ── */
@@ -201,7 +244,8 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   /* 좁은 기억 화면에서도 안내(data-part="notice")는 보인다: 목록 칸은 상자만 없애고 그 안의 안내만 남긴다 */
   .mem.show-memory > .list, .mem.show-memory .finder, .mem.show-memory .list .scroll { display: contents; }
   .mem.show-memory .finder > .top, .mem.show-memory .finder > .enter, .mem.show-memory .list .scroll > :not(.live) { display: none; }
-  .mem.show-memory .live .notice { margin: 10px 12px 0; }
+  .mem.show-memory .live .notice, .mem .live .mnote { margin: 10px 12px 0; }
+  .toast { bottom: 16px; }
   .mem .top { position: sticky; z-index: 3; top: 0; gap: 0; margin-bottom: 0; }
   .find.piece { padding: 0 4px; }
   .find input[type=search] { height: 44px; padding: 0 12px; border-block: 5px solid transparent; border-radius: 9px / 14px; background: var(--wash2) padding-box; font-size: 16px; }
@@ -223,6 +267,7 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   .open { gap: 2px 12px; padding: 10px; }
   .row + .row::before { inset-inline: 38px 10px; }
   .row.on { background: none; }
+  .row > .ic { margin-right: 2px; }
   .sheet { padding: 18px 16px 40px; }
   .sheet h1 { font-size: 20px; line-height: 28px; }
   .sheet .body { margin-top: 10px; }
