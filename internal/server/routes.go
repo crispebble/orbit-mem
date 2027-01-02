@@ -84,6 +84,9 @@ func (s *Server) routes() []route {
 		{"GET /memories", needMemory, s.memoriesPage},
 		{"POST /memories", needMemory, s.findMemories},
 		{"GET /memories/{id}", needMemory, s.oneMemory},
+		{"GET /graph", needMemory, s.graphPage},
+		{"GET /graph.json", needMemory, s.graphJSON},
+		{"POST /graph/find", needMemory, s.findInGraph},
 
 		{"GET /connections", needWeb, s.connections},
 		{"GET /connections/{id}/access", needWeb, s.accessPage},

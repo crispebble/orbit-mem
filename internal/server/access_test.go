@@ -359,7 +359,7 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
 		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
-		needMemory: {"GET /memories", "GET /memories/{id}", "POST /memories"},
+		needMemory: {"GET /graph", "GET /graph.json", "GET /memories", "GET /memories/{id}", "POST /graph/find", "POST /memories"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
 		needAsset:  {"GET /memory.css", "GET /style.css"},

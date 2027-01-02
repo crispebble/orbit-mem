@@ -1,0 +1,16 @@
+{{/* 그래프(/graph)의 뼈대. 그림은 스크립트가 #graph에 그리고, 자료는 data-src와 data-find에서 받는다. 스크립트나 캔버스를 쓸 수
+   없으면 #graph-list만 남는다: 그린 스크립트가 감춘다. 글은 #words의 data-…에 있다. */}}
+{{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
+
+{{define "work"}}<div class="col pg">
+{{template "bar" .}}
+<div class="scroll"><div class="pane">
+<div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+{{end}}{{template "exposed" .}}</div></div>
+{{if .Data.Start}}<div class="mem">{{template "welcome" .}}</div>
+{{else}}<h1 id="graph-title" tabindex="-1">{{.Title}}</h1>
+<div id="graph" data-src="/graph.json" data-find="/graph/find"></div>
+<p><a class="button" id="graph-list" href="/memories">{{.T "web.menu.memories"}}</a></p>
+{{end}}</div></div>
+<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-search="{{.T "web.memory.graph.search"}}" data-found="{{.T "web.memory.graph.found"}}" data-canvas="{{.T "web.memory.graph.canvas"}}" data-close="{{.T "web.memory.graph.close"}}" data-open="{{.T "web.memory.graph.open"}}" data-ties="{{.T "web.memory.ties"}}" data-no-ties="{{.T "web.memory.graph.no_ties"}}" data-zoom-in="{{.T "web.memory.graph.zoom_in"}}" data-zoom-out="{{.T "web.memory.graph.zoom_out"}}" data-fit="{{.T "web.memory.graph.fit"}}" data-play="{{.T "web.memory.graph.play"}}" data-pause="{{.T "web.memory.graph.pause"}}" data-time="{{.T "web.memory.graph.time"}}" data-today="{{.T "web.memory.day.today"}}" data-zones="{{.T "web.memory.places"}}"></div>
+</div>{{end}}

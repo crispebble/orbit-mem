@@ -416,6 +416,9 @@ var memoryAsks = map[string]func(id, change string) url.Values{
 	"GET /memories":      nil,
 	"GET /memories/{id}": nil,
 	"POST /memories":     func(string, string) url.Values { return url.Values{"q": {"글"}} },
+	"GET /graph":         nil,
+	"GET /graph.json":    nil,
+	"POST /graph/find":   func(string, string) url.Values { return url.Values{"q": {"글"}} },
 }
 
 // memoryReads are the routes of the memories that take a form and change nothing: the words of a search do not go into an address.
