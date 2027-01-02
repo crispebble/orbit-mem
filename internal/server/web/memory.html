@@ -3,11 +3,11 @@
    기억의 글은 글자 그대로라 .body와 이력의 글은 줄바꿈을 지킨다: 그 태그 안에는 빈칸을 더하지 않는다. */}}
 {{define "memory"}}{{$v := .V}}<div class="top"><div class="piece glass turn"><a class="ic back" href="{{.Back}}" data-swap="list notice" aria-label="{{$v.T "web.memory.back"}}" title="{{$v.T "web.memory.back"}}">{{template "micon" "back"}}</a>{{if .Prev}}<a class="ic" id="prev" href="{{.Prev}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.prev"}}" title="{{$v.T "web.memory.prev"}}">{{template "micon" "up"}}</a>{{else}}<span class="ic off" id="prev" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "up"}}</span>{{end}}{{if .Next}}<a class="ic" id="next" href="{{.Next}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.next"}}" title="{{$v.T "web.memory.next"}}">{{template "micon" "down"}}</a>{{else}}<span class="ic off" id="next" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "down"}}</span>{{end}}<small id="at">{{if .Of}}{{.At}} / {{.Of}}{{else if .Ties}}{{$v.T "web.memory.ties"}}{{end}}</small></div>{{with .Press}}<div class="piece glass press">{{template "write" .}}</div>{{end}}</div>
 <div class="scroll" data-scroll="memory"><article class="sheet plate">
-{{with .Refusal}}{{template "refusal" .}}
-{{end}}<div class="facts">{{range .Chips}}<span class="chip{{if .Warn}} warn{{end}}{{if .Plain}} plain{{end}}"{{if .Plain}} lang=""{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</div>
+<div class="facts">{{range .Chips}}<span class="chip{{if .Warn}} warn{{end}}{{if .Plain}} plain{{end}}"{{if .Plain}} lang=""{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</div>
 <h1 id="memory-title" tabindex="-1" lang="">{{.Title}}</h1>
 <p class="when">{{.When}}</p>
-{{if .Note}}<div class="mnote">{{template "micon" "remove"}}<div><p>{{.Note}}</p>{{if .Why}}<p lang="">{{.Why}}</p>{{end}}</div></div>
+{{with .Refusal}}{{template "refusal" .}}
+{{end}}{{if .Note}}<div class="mnote">{{template "micon" "remove"}}<div><p>{{.Note}}</p>{{if .Why}}<p lang="">{{.Why}}</p>{{end}}</div></div>
 {{end}}{{if .Split}}{{template "split-texts" .}}{{else if and .Change (or .Change.TitleDiff .Change.BodyDiff)}}<div class="look"><div class="seg" role="radiogroup" aria-label="{{$v.T "web.memory.look"}}"><label><input type="radio" name="look" id="look-diff" checked>{{$v.T "web.memory.changed"}}</label><label><input type="radio" name="look" id="look-now">{{$v.T "web.memory.look.now"}}</label></div>
 <div class="body was" lang="">{{with .Change.TitleDiff}}<p class="vtitle">{{template "diff" .}}</p>{{end}}{{template "diff" .Change.BodyDiff}}</div><div class="body now" lang="">{{.Body}}</div></div>
 {{else}}<div class="body" lang="">{{.Body}}</div>
@@ -33,7 +33,7 @@
 {{define "write-button"}}<button id="{{.ID}}"{{with .Form}} form="{{.}}"{{end}} class="{{.Class}}"{{if .Label}} aria-label="{{.Label}}"{{end}}{{if .Title}} title="{{.Title}}"{{end}}{{if .Off}} disabled{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</button>{{end}}
 
 {{/* 방금 한 일. 안에 div를 두지 않는다 */}}
-{{define "toast"}}<div class="toast" role="status"><p>{{.Text}}</p>{{range .Forms}}{{template "write" .}}{{end}}</div>{{end}}
+{{define "toast"}}<div class="toast" role="status">{{template "micon" "check"}}<p>{{.Text}}</p>{{range .Forms}}{{template "write" .}}{{end}}</div>{{end}}
 
 {{/* 하지 못한 까닭과 지금 할 수 있는 일 */}}
 {{define "refusal"}}<div class="mnote warn" role="alert">{{template "micon" "alert"}}<div><p>{{.Text}}</p>{{if or .Forms .Links}}<div class="acts">{{range .Forms}}{{template "write" .}}{{end}}{{range .Links}}<a class="button" href="{{.Href}}" data-swap="memory notice">{{.Text}}</a>{{end}}</div>{{end}}</div></div>{{end}}

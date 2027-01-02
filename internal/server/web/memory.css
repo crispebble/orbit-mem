@@ -192,9 +192,9 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 .mnote.warn > .mi { color: var(--warn); }
 .mnote > div { min-width: 0; overflow-wrap: anywhere; }
 .mnote .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.sheet > .mnote:first-child { margin-top: 0; margin-bottom: 14px; }
 .live .mnote { margin: 0 0 10px; }
 .toast { position: fixed; z-index: 40; left: 50%; bottom: 22px; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 24px); min-height: 44px; padding: 6px 7px 6px 16px; border-radius: 22px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 18px 44px -14px rgb(16 24 44 / .34); color: var(--text); font-weight: 500; transform: translateX(-50%); }
+.toast > .mi { color: var(--icon); }
 .toast p { min-width: 0; overflow-wrap: anywhere; }
 .toast button { border-radius: 999px; background: var(--wash2); box-shadow: none; }
 .toast:not(:has(button)) { padding-right: 16px; }
