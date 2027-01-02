@@ -3,7 +3,6 @@ package memory
 // 이력의 어느 버전이 바깥에서 온 글인지 가린다. 웹의 되살리기(RestoreSeen)와 그 단추를 그리는 화면이 함께 쓴다.
 
 import (
-	"cmp"
 	"database/sql"
 	"fmt"
 	"math"
@@ -272,16 +271,16 @@ func pastSourcesTx(q querier, id string, vs []Version, lines []memoryLine) (*pas
 // trustOf is the highest trust of the sources that say the text of run, versions next to each other with one text, "" when none
 // does. wrote says that the text was written with one. since is when the version before run was made.
 //
-// 줄이 붙인 출처는 그 줄이 글을 썼거나 다시 저장했을 때만 그 글을 말한 것이다. 줄이 없는 출처는, 쓴 줄도 없는 글이면 앞 버전과 그 글 사이의
+// 줄이 붙인 출처는 그 줄이 글을 말했을 때만 센다(lineSaysText). 줄이 없는 출처는, 쓴 줄도 없는 글이면 앞 버전과 그 글 사이의
 // 때로 가린다.
 func (p *pastSources) trustOf(run []Version, since int64) (trust string, wrote bool) {
 	first := run[0]
 	for v := first.Version; v <= run[len(run)-1].Version; v++ {
 		for _, l := range p.attached[v] {
-			writes := wroteText(l.LedgerEntry, p.id, first.Version)
-			if !writes && !p.savedAgain(l) {
+			if !lineSaysText(l, p.id, first.Version, p.vs) {
 				continue
 			}
+			writes := wroteText(l.LedgerEntry, p.id, first.Version)
 			for _, sid := range l.Before.SourceIDs {
 				if src := p.all[sid]; src.trust != "" && !p.lowered[sid] {
 					trust, wrote = higherTrust(trust, src.trust), wrote || writes
@@ -299,23 +298,11 @@ func (p *pastSources) trustOf(run []Version, since int64) (trust string, wrote b
 			with, mixed = higherTrust(with, src.trust), mixed || Untrusted(src.trust)
 		}
 	}
-	// 지금 쓰지 않는 기억으로 들어왔으면 함께 온 사용자의 말이 그 글을 물린 것일 수 있다.
-	if made && p.copied && mixed && first.Memory.State != StateCurrent {
+	// 함께 온 사용자의 말이, 지금 쓰지 않는 기억으로 들어왔으면 그 글을 물린 것일 수 있고, 나눈 조각이면 다른 일을 시킨 것일 수 있다.
+	if made && p.copied && mixed && (first.Memory.State != StateCurrent || first.Action == ProposalSplit) {
 		with = TrustUntrusted
 	}
 	return higherTrust(trust, with), wrote || with != ""
-}
-
-// savedAgain says whether line l, which did not write the text the memory has, saved it once more and left it the current one.
-// 저장이 대체를 겸한 줄도, 기억 하나를 대체만 한 줄도 ChangeSupersede다. 뒤의 것은 그 기억을 지금 쓰지 않는 것으로 둔다.
-func (p *pastSources) savedAgain(l memoryLine) bool {
-	return (l.ProposalKind == ChangeSave || l.ProposalKind == ChangeSupersede) && stoodAfter(l, p.vs)
-}
-
-// stoodAfter says whether line l left its memory, whose versions are vs, a current one. Pure.
-func stoodAfter(l memoryLine, vs []Version) bool {
-	i, ok := slices.BinarySearchFunc(vs, l.version, func(v Version, version int) int { return cmp.Compare(v.Version, version) })
-	return ok && vs[i].Memory.State == StateCurrent
 }
 
 // trustBy is the highest trust of the sources the memory had when v, the first version of its text, was written. "" when it had none.
