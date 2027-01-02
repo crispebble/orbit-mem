@@ -5,6 +5,7 @@
   "web.memory.block.moved": "It cannot be undone: a memory was moved to another store",
   "web.memory.block.nothing": "Nothing was changed, so there is nothing to undo",
   "web.memory.block.other": "This cannot be undone here",
+  "web.memory.block.same": "Undone or applied again together with the change above",
   "web.memory.block.together": "A computer that was offline undid these together, so they cannot be undone here",
   "web.memory.change.aliases": "Changed the search words",
   "web.memory.change.aliases.many": "Changed the search words of %d memories",

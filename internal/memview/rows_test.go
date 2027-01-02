@@ -571,3 +571,40 @@ func TestLookedUp_찾은_제목을_넣고_없으면_지운_기억이라고만_�
 		t.Errorf("찾을 것이 없는 줄: %+v", got)
 	}
 }
+
+func TestRows_변경_하나의_단추는_첫_줄에만_있고_첫_줄은_주된_일이다(t *testing.T) {
+	a, b := mem("a", "확인한 것", "글"), mem("b", "고친 것", "글")
+	c := line(memory.ChangeUpdate, []memory.Memory{a, b},
+		next(a, func(m *memory.Memory) { m.ReviewAt = 5 }), next(b, func(m *memory.Memory) { m.Body = "고친 글" }))
+	c.Linked = []memory.Link{{ID: "k", A: "a", B: "b"}}
+	c.Before.Links = []string{"k"}
+	rows := wantRows(t, c, "edited b 글을 고쳤습니다", "edited a 맞다고 확인했습니다", "edited a 「고친 것」 기억과 이었습니다")
+	for i, r := range rows {
+		if r.Parts != 3 || !r.Bulk {
+			t.Errorf("%d: %+v", i, r)
+		}
+		if i == 0 && (!r.Button || r.Block != "" || r.Why != "") {
+			t.Errorf("첫 줄: %+v", r)
+		}
+		if i > 0 && (r.Button || r.Block != BlockSame || r.Why != "위의 변경과 함께 되돌리거나 다시 적용합니다") {
+			t.Errorf("다음 줄: %+v", r)
+		}
+	}
+	if n, seen := Bulk(rows, map[string]memory.ChangeStanding{"l-1": live}, false); n != 3 || len(seen) != 1 {
+		t.Errorf("%d %v", n, seen)
+	}
+
+	// 정리의 줄과 막힌 줄의 까닭은 줄마다 같다
+	c.Channel = memory.ChannelLearnReport
+	for _, r := range Rows(c, live, korean(t)) {
+		if r.Button || r.Block != BlockLearn || !r.Bulk {
+			t.Errorf("정리: %+v", r)
+		}
+	}
+	c.Stuck = memory.ErrNotRevertable
+	for _, r := range Rows(c, live, korean(t)) {
+		if r.Button || r.Block != BlockOther || r.Bulk {
+			t.Errorf("막힘: %+v", r)
+		}
+	}
+}

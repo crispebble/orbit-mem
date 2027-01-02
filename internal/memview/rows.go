@@ -32,10 +32,11 @@ const (
 	BlockFile      Block = "file"      // 파일을 함께 바꾼 옛 변경
 	BlockTogether  Block = "together"  // 함께 움직이는 변경 때문에
 	BlockNothing   Block = "nothing"   // 바꾼 것이 없다
+	BlockSame      Block = "same"      // 같은 변경의 첫 줄에 단추가 있다
 	BlockOther     Block = "other"
 )
 
-var blocks = []Block{BlockLearn, BlockForgotten, BlockMoved, BlockFile, BlockTogether, BlockNothing, BlockOther}
+var blocks = []Block{BlockLearn, BlockForgotten, BlockMoved, BlockFile, BlockTogether, BlockNothing, BlockSame, BlockOther}
 
 // Row is one line of a group: how one memory changed, or how several changed in the same way.
 type Row struct {
@@ -67,6 +68,8 @@ type Row struct {
 	// With are the other first changes that move with Changes, and Moves is how many changes move in all.
 	With  []string
 	Moves int
+	// Parts is how many rows the change has; its first row's button reverts, or applies again, all of them.
+	Parts int
 	// Reverted says that the change is not in effect, and By is then the line that took it back, for who did and when.
 	Reverted bool
 	By       *memory.LedgerHead
@@ -121,10 +124,13 @@ type event struct {
 }
 
 // Rows are the rows of the first change c, which stands as st. Every line gives at least one row, whatever its
-// kind. A memory that was deleted for good leaves neither title nor text. Rows of an imported line (Imported) are
+// kind. The main thing the change did (a save, an edit, a replacement, a removal) comes first, and of a change with
+// a button only the first row has it. A memory that was deleted for good leaves neither title nor text. Rows of an imported line (Imported) are
 // one per line: Fold joins those of a group. c should have gone through Held.
 func Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row {
 	events := eventsOf(c)
+	// 첫 줄에 단추가 있으니 주된 일이 연결, 출처, 확인보다 앞이다.
+	slices.SortStableFunc(events, func(a, b event) int { return cmp.Compare(aside(a), aside(b)) })
 	block := blockOf(c, events)
 	var out []Row
 	var said []event       // out과 짝: 글은 몇 기억의 줄인지 안 뒤에 만든다
@@ -165,8 +171,21 @@ func Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row {
 	}
 	for i := range out {
 		out[i].Text = textOf(c, out[i], said[i], say)
+		out[i].Parts = len(out)
+		if i > 0 && block == "" {
+			out[i].setBlock(BlockSame, say)
+		}
 	}
 	return out
+}
+
+// aside는 곁의 일(연결, 출처, 확인)이면 1이다.
+func aside(e event) int {
+	switch e.name {
+	case "linked", "unlinked", "sourced", "unsourced", "reviewed":
+		return 1
+	}
+	return 0
 }
 
 // textOf는 줄 r의 글이다.
@@ -192,7 +211,7 @@ func textOf(c memory.LedgerChange, r Row, e event, say Say) string {
 }
 
 func (r *Row) setBlock(b Block, say Say) {
-	r.Block, r.Button, r.Bulk = b, b == "", b == "" || b == BlockLearn
+	r.Block, r.Button, r.Bulk = b, b == "", b == "" || b == BlockLearn || b == BlockSame
 	if b != "" {
 		r.Why = say("web.memory.block." + string(b))
 	}
@@ -382,7 +401,7 @@ func eventsOf(c memory.LedgerChange) []event {
 }
 
 // linkEvents는 줄의 연결 ids를 연결의 줄로 더한다. 연결은 id가 작은 쪽이 앞이라 어느 끝이든 주어일 수 있으니, 가장
-// 많은 연결에 공통인 끝을 주어로 삼아 남은 끝의 이름을 모은다. 이미 다른 일의 줄이 있는 기억이어도 연결은 따로 적는다.
+// 많은 연결에 공통인 끝을, 수가 같으면 이 변경의 줄이 이미 있는 기억을 주어로 삼아 남은 끝의 이름을 모은다. 이미 다른 일의 줄이 있는 기억이어도 연결은 따로 적는다.
 // 어느 연결도 빠지지 않는다.
 func linkEvents(c memory.LedgerChange, ids []string, name string, done map[string]bool, out *[]event) {
 	var left []memory.Link
@@ -398,11 +417,13 @@ func linkEvents(c memory.LedgerChange, ids []string, name string, done map[strin
 			degree[l.B]++
 		}
 		subject := left[0].A
+		listed := func(id string) bool { return slices.ContainsFunc(*out, func(e event) bool { return e.id == id }) }
 		for _, l := range left {
 			for _, id := range []string{l.A, l.B} {
 				// 완전히 지운 기억은 이름을 말할 수 없으니 주어는 남은 기억이 먼저다.
 				x, y := forgotten(c, id), forgotten(c, subject)
-				if x != y && y || x == y && degree[id] > degree[subject] {
+				more := degree[id] > degree[subject] || degree[id] == degree[subject] && listed(id) && !listed(subject)
+				if x != y && y || x == y && more {
 					subject = id
 				}
 			}
