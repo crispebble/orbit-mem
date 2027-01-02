@@ -850,6 +850,7 @@ func (p *memoriesPager) ties(d *memoryData, m memory.Memory, olds []memory.Memor
 func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memory.Version, lines []memory.LedgerChange) {
 	var was *memory.Version // 앞의, 현재값이었던 버전
 	current := -1           // 지금 버전의 d.Versions 자리. 숨긴 버전이 있어 이력의 자리와 다르다
+	wrote := linesByVersion(lines, m.ID)
 	for i, v := range history {
 		lost := v.Action == versionLost
 		// 밀린 쓰기는 밀린 글의 버전 뒤에 지금 글 그대로인 버전을 같은 때로 하나 더 남긴다. 아무것도 바꾸지 않은 그 버전을 보이면
@@ -859,7 +860,7 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		}
 		var line *memory.LedgerChange
 		if v.Action != memory.VersionImport { // 옮겨 온 버전을 쓴 줄은 이 저장소에 없다
-			line = lineOf(lines, m.ID, v.Version)
+			line = wrote[v.Version]
 		}
 		did := didText(p.say, v.Action)
 		switch {
@@ -933,27 +934,45 @@ func (p *memoriesPager) sentence(at int64, who, did string) string {
 	return p.say("web.memory.when", p.when(at), who, did)
 }
 
-// lineOf is the ledger line that wrote the version of the memory id, nil when none did: a memory moved here has no line, and
-// a line that only linked it or attached a source to it wrote no version. 줄은 고치기 전의 버전 뒤부터 남긴 버전까지를 썼다.
-// 완전 삭제는 지운 기억의 앞 값을 줄에서 비운다(Before.Forgotten). 비운 줄이 쓴 버전은 못 찾으므로, 그 버전을 남긴 가장 오래된
-// 비운 줄로 본다.
+// lineOf is the ledger line that wrote the version of the memory id, nil when none did (linesByVersion). To ask about many
+// versions of one memory, ask linesByVersion once.
 func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerChange {
-	for i := range lines {
+	return linesByVersion(lines, id)[version]
+}
+
+// linesByVersion gives for each version of the memory id the ledger line that wrote it. A version no line wrote is not in
+// the map: a memory moved here has no line, and a line that only linked it or attached a source to it wrote no version. 줄은
+// 고치기 전의 버전 뒤부터 남긴 버전까지를 썼다. 완전 삭제는 지운 기억의 앞 값을 줄에서 비운다(Before.Forgotten). 비운 줄이 쓴
+// 버전은 못 찾으므로, 그 버전을 남긴 가장 오래된 비운 줄로 본다.
+func linesByVersion(lines []memory.LedgerChange, id string) map[int]*memory.LedgerChange {
+	out := map[int]*memory.LedgerChange{}
+	for i := range lines { // lines는 새것부터다: 먼저 적은 줄을 두고 간다
 		l := &lines[i]
-		if after, ok := l.After[id]; !ok || version > after.Version {
+		after, ok := l.After[id]
+		if !ok {
 			continue
 		}
-		if slices.Contains(l.Before.Created, id) ||
-			slices.ContainsFunc(l.Before.Memories, func(m memory.Memory) bool { return m.ID == id && version > m.Version }) {
-			return l
+		from := after.Version + 1 // 이 줄이 쓴 가장 앞 버전
+		if slices.Contains(l.Before.Created, id) {
+			from = 1
+		}
+		for j := range l.Before.Memories {
+			if m := &l.Before.Memories[j]; m.ID == id {
+				from = min(from, m.Version+1)
+			}
+		}
+		for v := from; v <= after.Version; v++ {
+			if out[v] == nil {
+				out[v] = l
+			}
 		}
 	}
-	for i := len(lines) - 1; i >= 0; i-- { // lines는 새것부터다
-		if after, ok := lines[i].After[id]; ok && after.Version == version && len(lines[i].Before.Forgotten) > 0 {
-			return &lines[i]
+	for i := len(lines) - 1; i >= 0; i-- {
+		if after, ok := lines[i].After[id]; ok && len(lines[i].Before.Forgotten) > 0 && out[after.Version] == nil {
+			out[after.Version] = &lines[i]
 		}
 	}
-	return nil
+	return out
 }
 
 // writer names where the change of line was made, "" when the ledger does not say.

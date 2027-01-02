@@ -56,7 +56,12 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 			lines = append(lines, t)
 		}
 	}
-	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(l.index(b.ID), l.index(a.ID)) })
+	// 줄의 자리는 한 번만 찾는다: 견줄 때마다 원장을 훑으면 버전이 많은 기억의 화면이 늦다.
+	place := make(map[string]int, len(l.heads))
+	for i, h := range l.heads {
+		place[h.ID] = i
+	}
+	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(place[b.ID], place[a.ID]) })
 	m, err := st.Get(id)
 	if err != nil {
 		return c, nil, false, err

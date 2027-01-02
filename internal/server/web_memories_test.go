@@ -1104,3 +1104,48 @@ func TestMemories_원장의_한_줄이_깨져도_기억_화면은_열린다(t *t
 		}
 	}
 }
+
+// 버전을 쓴 줄은 줄의 모양(저장, 고침, 여러 버전을 한 번에 씀, 완전 삭제로 비움)에서 나온다. 지어낸 줄들로 버전마다
+// 가장 새 줄을, 없으면 비운 줄 가운데 가장 옛 것을 고르는지 본다.
+func TestLinesByVersion_버전마다_그_버전을_쓴_줄을_준다(t *testing.T) {
+	const id = "m-0000000000a1"
+	rng := rand.New(rand.NewPCG(3, 4))
+	for n := range 500 {
+		lines := make([]memory.LedgerChange, rng.IntN(12))
+		for i := range lines {
+			l := &lines[i]
+			l.ID, l.After = fmt.Sprint("l-", i), map[string]memory.Memory{}
+			if rng.IntN(5) > 0 {
+				l.After[id] = memory.Memory{ID: id, Version: 1 + rng.IntN(8)}
+			}
+			switch rng.IntN(4) {
+			case 0:
+				l.Before.Created = []string{id}
+			case 1:
+				l.Before.Memories = []memory.Memory{{ID: id, Version: rng.IntN(8)}}
+			case 2:
+				l.Before.Forgotten = []string{"m-0000000000b2"}
+			}
+		}
+		got := linesByVersion(lines, id)
+		for version := range 10 {
+			var want *memory.LedgerChange
+			for i := range lines { // 새것부터다
+				after, ok := lines[i].After[id]
+				wrote := slices.Contains(lines[i].Before.Created, id) ||
+					slices.ContainsFunc(lines[i].Before.Memories, func(m memory.Memory) bool { return version > m.Version })
+				if want == nil && ok && version >= 1 && version <= after.Version && wrote {
+					want = &lines[i]
+				}
+			}
+			for i := len(lines) - 1; i >= 0 && want == nil; i-- {
+				if after, ok := lines[i].After[id]; ok && after.Version == version && len(lines[i].Before.Forgotten) > 0 {
+					want = &lines[i]
+				}
+			}
+			if version >= 1 && got[version] != want {
+				t.Fatalf("%d번째 버전 %d: %v, 바라는 것 %v", n, version, got[version], want)
+			}
+		}
+	}
+}
