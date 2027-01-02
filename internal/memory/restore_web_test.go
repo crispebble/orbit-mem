@@ -408,7 +408,12 @@ func TestRestoreSeen_글을_쓴_뒤에_되돌리거나_다시_적용한_출처�
 			c.t = c.t.Add(time.Minute)
 			must(t, bodyEdit(oldID, "보고 고친 글")(s))
 			c.t = c.t.Add(time.Minute)
-			mustFlip(t, s, k.undone, words)
+			if k.undone { // 웹의 다시 적용은 이것을 거절한다(BecomesOutside)
+				_, err := s.Revert(Standings(headsOf(t, s))[words].Last.ID, Who{})
+				must(t, err)
+			} else {
+				mustFlip(t, s, false, words)
+			}
 			c.t = c.t.Add(time.Minute)
 			must(t, saidEdit("내 글")(s))
 			restoresAs(t, s, c, oldID, k.want...)

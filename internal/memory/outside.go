@@ -3,7 +3,6 @@ package memory
 // 이력의 어느 버전이 바깥에서 온 글인지 가린다. 웹의 되살리기(RestoreSeen)와 그 단추를 그리는 화면이 함께 쓴다.
 
 import (
-	"cmp"
 	"database/sql"
 	"fmt"
 	"math"
@@ -51,16 +50,23 @@ func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 //  1. 그 글을 쓰거나 다시 저장한 줄이 붙인 출처(pastSources.trustOf). 기억을 물리거나 태그를 바꾸며 붙은 사용자의 말은 세지 않는다.
 //     되돌리기로 떼어 낸 출처는 센다: 저장을 되돌려도 그 글을 쓴 쪽은 그대로다. 출처 없이 쓴 글을 바깥에서 다시 말한 것은 그 글을 낮추지
 //     않는다.
-//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(lostTextTx). 그쪽처럼 누가 썼는지 모르는 글도 바깥 글로 본다.
+//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(sinceTakenOffTx). 그쪽처럼 누가 썼는지 모르는 글도 바깥 글로 본다.
 //  3. 앞서 같은 글이 있었으면 그때의 등급. 바깥 글을 되살리거나 되돌려 다시 선 글이 AI의 글로 읽히지 않게 한다.
 //  4. 출처 없이 쓴 글은 그때 서 있던 글을 보고 쓴 것이다. 그 글이 바깥 글이거나 그때의 기억이 바깥 글뿐이면 바깥 글이다. 쓰이지 않은 글은
-//     무엇을 보고 썼는지 모르므로 바깥 출처가 있던 기억이면 그렇다. 앞의 글이 없으면 AI의 글이다.
+//     표시가 말하는 공통 글을 따르고, 그것도 모르면 바깥 출처가 있던 기억이면 그렇다. 앞의 글이 없으면 AI의 글이다.
 func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int]bool, error) {
-	past, err := pastSourcesTx(q, m.ID, vs, lines)
+	texts := readOnce(q)
+	texts.vs[m.ID], texts.lines[m.ID] = vs, lines
+	return texts.outsideIn(m.ID, vs)
+}
+
+// outsideIn is outsideOfTx of memory id, whose versions are vs.
+func (r *readTexts) outsideIn(id string, vs []Version) (map[int]bool, error) {
+	past, err := r.sourcesOf(id)
 	if err != nil {
 		return nil, err
 	}
-	lost, err := unbelievedLostTx(&readTexts{q, map[string][]Version{m.ID: vs}, map[string][]memoryLine{m.ID: lines}}, m.ID)
+	lost, err := lostVersionsTx(r, id)
 	if err != nil {
 		return nil, err
 	}
@@ -79,13 +85,15 @@ func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int
 		} else {
 			own, wrote = past.trustOf(run, since)
 		}
-		behind := slices.ContainsFunc(run, func(v Version) bool { return lost[v.Version] })
+		behind := slices.ContainsFunc(run, func(v Version) bool { return lost[v.Version].refused })
 		outside, seen := before[key]
 		switch {
 		case own != "" && (wrote || !Untrusted(own)):
 			outside = Untrusted(own)
 		case behind:
 			outside = true
+		case !seen && aside && lost[first.Version].base > 0: // 무엇을 보고 썼는지 안다
+			outside = out[lost[first.Version].base]
 		case !seen:
 			outside = standing || aside && (past.outside || len(out) > 0) || past.outside && Untrusted(past.trustBy(first))
 		}
@@ -102,23 +110,29 @@ func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int
 			}
 		}
 	}
-	var run []Version
-	var text said
+	// 쓰이지 않은 글은 서 있던 글의 덩이를 끊지 않고(textSince), 그 덩이를 보고 쓴 것일 수 있어 그 뒤에 가린다.
+	var run, asides []Version
+	textOf := func(v Version) said { return said{BodyKey(v.Memory.Title), BodyKey(v.Memory.Body)} }
+	settle := func() {
+		if len(run) > 0 {
+			judge(run, textOf(run[0]))
+		}
+		for _, v := range asides {
+			judge([]Version{v}, textOf(v))
+		}
+		run, asides = nil, nil
+	}
 	for _, v := range vs {
-		key := said{BodyKey(v.Memory.Title), BodyKey(v.Memory.Body)}
-		if v.Action == actionSplitLost { // 서 있던 글의 덩이를 끊지 않는다(textSince)
-			judge([]Version{v}, key)
+		if v.Action == actionSplitLost {
+			asides = append(asides, v)
 			continue
 		}
-		if len(run) > 0 && key != text {
-			judge(run, text)
-			run = nil
+		if len(run) > 0 && textOf(v) != textOf(run[0]) {
+			settle()
 		}
-		run, text = append(run, v), key
+		run = append(run, v)
 	}
-	if len(run) > 0 {
-		judge(run, text)
-	}
+	settle()
 	return out, nil
 }
 
@@ -126,8 +140,51 @@ func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int
 // takes the whole of both, and a memory keeps the marks closed long ago. What it gives is shared: a reader does not change it.
 type readTexts struct {
 	querier
-	vs    map[string][]Version
-	lines map[string][]memoryLine
+	vs      map[string][]Version
+	lines   map[string][]memoryLine
+	past    map[string]*pastSources
+	outside map[string]map[int]bool
+}
+
+// readOnce is q as a readTexts that has read nothing yet.
+func readOnce(q querier) *readTexts {
+	return &readTexts{q, map[string][]Version{}, map[string][]memoryLine{}, map[string]*pastSources{}, map[string]map[int]bool{}}
+}
+
+// sourcesOf is pastSourcesTx of memory id.
+func (r *readTexts) sourcesOf(id string) (*pastSources, error) {
+	if p, ok := r.past[id]; ok {
+		return p, nil
+	}
+	vs, err := r.history(id)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := r.linesOf(id)
+	if err != nil {
+		return nil, err
+	}
+	p, err := pastSourcesTx(r.querier, id, vs, lines)
+	if err == nil {
+		r.past[id] = p
+	}
+	return p, err
+}
+
+// outsideOf is outsideOfTx of memory id, whatever its trust.
+func (r *readTexts) outsideOf(id string) (map[int]bool, error) {
+	if out, ok := r.outside[id]; ok {
+		return out, nil
+	}
+	vs, err := r.history(id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.outsideIn(id, vs)
+	if err == nil {
+		r.outside[id] = out
+	}
+	return out, err
 }
 
 func (r *readTexts) history(id string) ([]Version, error) {
@@ -152,24 +209,34 @@ func (r *readTexts) linesOf(id string) ([]memoryLine, error) {
 	return lines, err
 }
 
-// unbelievedLostTx are the versions of memory id that are the losing text of a mark, open or closed, which ChooseSplit would not take.
-func unbelievedLostTx(q querier, id string) (map[int]bool, error) {
+// lostVersion is a version that is the losing text of a mark, open or closed.
+type lostVersion struct {
+	refused bool // 두 글 고르기가 받지 않는다(sinceTakenOffTx)
+	// base is the version of the same memory whose text it went on from without a source of its own, 0 when that is not told.
+	base int
+}
+
+// lostVersionsTx are the versions of memory id that are the losing text of a mark.
+func lostVersionsTx(q *readTexts, id string) (map[int]lostVersion, error) {
 	// 읽지 못하는 표시는 고를 수도 없다: 그 버전은 나머지 기록으로 가린다.
 	marks, _, err := readableSplitsTx(q, `kind=? AND (memory_id=? OR other_id=?)`, FlagSplit, id, id)
 	if err != nil {
 		return nil, err
 	}
-	out, asked := map[int]bool{}, map[int]bool{}
+	out := map[int]lostVersion{}
 	for _, m := range marks {
-		if m.holder() != id || asked[m.Lost] {
+		if _, asked := out[m.Lost]; asked || m.holder() != id {
 			continue
 		}
-		asked[m.Lost] = true
-		text, err := lostTextTx(q, m)
+		text, based, err := sinceTakenOffTx(q, m)
 		if err != nil {
 			return nil, err
 		}
-		out[m.Lost] = !believedText(text)
+		one := lostVersion{refused: !believedText(text)}
+		if based && m.BaseOf == id {
+			one.base = m.Base
+		}
+		out[m.Lost] = one
 	}
 	return out, nil
 }
@@ -272,16 +339,16 @@ func pastSourcesTx(q querier, id string, vs []Version, lines []memoryLine) (*pas
 // trustOf is the highest trust of the sources that say the text of run, versions next to each other with one text, "" when none
 // does. wrote says that the text was written with one. since is when the version before run was made.
 //
-// 줄이 붙인 출처는 그 줄이 글을 썼거나 다시 저장했을 때만 그 글을 말한 것이다. 줄이 없는 출처는, 쓴 줄도 없는 글이면 앞 버전과 그 글 사이의
+// 줄이 붙인 출처는 그 줄이 글을 말했을 때만 센다(lineSaysText). 줄이 없는 출처는, 쓴 줄도 없는 글이면 앞 버전과 그 글 사이의
 // 때로 가린다.
 func (p *pastSources) trustOf(run []Version, since int64) (trust string, wrote bool) {
 	first := run[0]
 	for v := first.Version; v <= run[len(run)-1].Version; v++ {
 		for _, l := range p.attached[v] {
-			writes := wroteText(l.LedgerEntry, p.id, first.Version)
-			if !writes && !p.savedAgain(l) {
+			if !lineSaysText(l, p.id, first.Version, p.vs) {
 				continue
 			}
+			writes := wroteText(l.LedgerEntry, p.id, first.Version)
 			for _, sid := range l.Before.SourceIDs {
 				if src := p.all[sid]; src.trust != "" && !p.lowered[sid] {
 					trust, wrote = higherTrust(trust, src.trust), wrote || writes
@@ -299,23 +366,11 @@ func (p *pastSources) trustOf(run []Version, since int64) (trust string, wrote b
 			with, mixed = higherTrust(with, src.trust), mixed || Untrusted(src.trust)
 		}
 	}
-	// 지금 쓰지 않는 기억으로 들어왔으면 함께 온 사용자의 말이 그 글을 물린 것일 수 있다.
-	if made && p.copied && mixed && first.Memory.State != StateCurrent {
+	// 함께 온 사용자의 말이, 지금 쓰지 않는 기억으로 들어왔으면 그 글을 물린 것일 수 있고, 나눈 조각이면 다른 일을 시킨 것일 수 있다.
+	if made && p.copied && mixed && (first.Memory.State != StateCurrent || first.Action == ProposalSplit) {
 		with = TrustUntrusted
 	}
 	return higherTrust(trust, with), wrote || with != ""
-}
-
-// savedAgain says whether line l, which did not write the text the memory has, saved it once more and left it the current one.
-// 저장이 대체를 겸한 줄도, 기억 하나를 대체만 한 줄도 ChangeSupersede다. 뒤의 것은 그 기억을 지금 쓰지 않는 것으로 둔다.
-func (p *pastSources) savedAgain(l memoryLine) bool {
-	return (l.ProposalKind == ChangeSave || l.ProposalKind == ChangeSupersede) && stoodAfter(l, p.vs)
-}
-
-// stoodAfter says whether line l left its memory, whose versions are vs, a current one. Pure.
-func stoodAfter(l memoryLine, vs []Version) bool {
-	i, ok := slices.BinarySearchFunc(vs, l.version, func(v Version, version int) int { return cmp.Compare(v.Version, version) })
-	return ok && vs[i].Memory.State == StateCurrent
 }
 
 // trustBy is the highest trust of the sources the memory had when v, the first version of its text, was written. "" when it had none.

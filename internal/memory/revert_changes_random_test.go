@@ -725,23 +725,30 @@ func TestRevertChanges_세션의_살아_있는_변경을_모두_고르면_Revert
 // outsiders는 바깥 글과 AI의 글, 사용자의 말이 몇 안 되는 기억에서 섞이는 세상이다.
 type outsiders struct {
 	*clicks
-	// trust는 글마다 그것을 쓴 쪽의 등급이다: 댄 출처의 것, 없으면 쓸 때 본 기억의 것. 다시 말한 글은 높은 쪽이다.
+	// trust는 글마다 그것을 쓴 쪽의 등급이다: 댄 출처의 것, 없으면 쓸 때 본 기억과 글(seen) 가운데 낮은 쪽의 것. 다시 말한 글은 높은 쪽이다.
 	trust map[string]string
-	// raised는 웹이 아닌 쪽이 바깥 글을 믿는 기억의 지금 글로 만든 적이 있는 기억이다.
-	raised map[string]bool
 }
 
 // believes는 바깥 글이 지금 글인데 그보다 믿는 기억들이다.
-func (w *outsiders) believes() (out []Memory) {
+func (w *outsiders) believes() map[string]Memory {
 	w.t.Helper()
+	out := map[string]Memory{}
 	ms, err := w.s.List()
 	must(w.t, err)
 	for _, m := range ms {
 		if m = mustGet(w.t, w.s, m.ID); m.State == StateCurrent && !Untrusted(m.Trust) && Untrusted(w.trust[m.Body]) {
-			out = append(out, m)
+			out[m.ID] = m
 		}
 	}
 	return out
+}
+
+// seen은 m을 보고 출처 없이 쓰는 글의 등급이다.
+func (w *outsiders) seen(m Memory) string {
+	if Untrusted(w.trust[m.Body]) {
+		return TrustUntrusted
+	}
+	return m.Trust
 }
 
 func (w *outsiders) said(body string, srcs []Source, seen string) {
@@ -762,11 +769,6 @@ func (w *outsiders) sources() []Source {
 // writes는 웹이 아닌 쪽의 쓰기 하나다.
 func (w *outsiders) writes() {
 	w.t.Helper()
-	defer func() {
-		for _, m := range w.believes() {
-			w.raised[m.ID] = true
-		}
-	}()
 	w.c.t = w.c.t.Add(time.Minute)
 	w.n++
 	text, srcs, who := fmt.Sprintf("글 %d", w.n), w.sources(), aiIn(fmt.Sprintf("s-%d", 1+w.r.IntN(2)))
@@ -794,13 +796,15 @@ func (w *outsiders) writes() {
 	case kind < 11:
 		what = fmt.Sprintf("고침 %q→%s", m.Body, text)
 		if _, err = w.s.Update(UpdateInput{ID: m.ID, Body: &text, Sources: srcs, TrustLimit: TrustOwner, Who: who}); err == nil {
-			w.said(text, srcs, m.Trust)
+			w.said(text, srcs, w.seen(m))
 		}
 	case kind < 14:
 		if len(srcs) == 0 {
 			srcs = []Source{byWords}
 		}
-		who = aiIn(fmt.Sprintf("s-다시%d", w.n))
+		if w.n%2 == 0 { // 홀수면 그 글을 고친 세션일 수 있다: 고침만 되돌려도 막히지 않고 말이 남는다
+			who = aiIn(fmt.Sprintf("s-다시%d", w.n))
+		}
 		what, err = fmt.Sprintf("다시 말함 %q", m.Body), save(m.Title, m.Body, m.Topic, srcs)
 	case kind < 15:
 		what, err = fmt.Sprintf("치움 %q", m.Body), removal(m.ID)(w.s)
@@ -877,11 +881,11 @@ func (w *outsiders) parts(m Memory, text string, srcs []Source) {
 	a.ops = 1000 + 10*w.n
 	body := text + "-끊긴 쪽"
 	a.pcs[0].writes(time.Minute, "", []string{m.ID}, updateBy(UpdateInput{ID: m.ID, Body: &body, Sources: srcs, TrustLimit: TrustOwner}))
-	w.said(body, srcs, m.Trust)
+	w.said(body, srcs, w.seen(m))
 	here, now := w.sources(), text+"-서버"
 	w.c.t = w.c.t.Add(time.Duration(w.r.IntN(3)) * time.Minute)
 	if _, err := w.s.Update(UpdateInput{ID: m.ID, Body: &now, Sources: here, TrustLimit: TrustOwner, Who: aiIn("s-2")}); err == nil {
-		w.said(now, here, m.Trust)
+		w.said(now, here, w.seen(m))
 	}
 	w.c.t = w.c.t.Add(time.Hour)
 	op := a.pcs[0].waiting[0]
@@ -894,6 +898,7 @@ func (w *outsiders) web() {
 	w.t.Helper()
 	w.c.t = w.c.t.Add(time.Minute)
 	var err error
+	before := w.believes()
 	m, ok := w.some()
 	if !ok {
 		return
@@ -902,18 +907,15 @@ func (w *outsiders) web() {
 	switch kind := w.r.IntN(8); {
 	case kind < 4:
 		in, ok := w.ask()
-		if in.Redo { // 글 없이 출처만 붙인 줄
-			in.Changes = slices.DeleteFunc(in.Changes, func(c SeenChange) bool {
-				e := mustLine(w.t, w.s, c.First)
-				return len(e.Before.Memories)+len(e.Before.Created) == 0
-			})
-		}
-		if !ok || len(in.Changes) == 0 {
+		if !ok {
 			return
 		}
 		what = map[bool]string{false: "되돌리기", true: "다시 적용"}[in.Redo]
 		_, err = w.s.RevertChanges(in, webWho)
 		w.log("웹 %s %v: %v", what, in.Changes, err)
+		if errors.Is(err, ErrUntrusted) {
+			w.count[what+" 거절"]++
+		}
 	case kind < 7:
 		what = "되살리기"
 		v := 1 + w.r.IntN(m.Version)
@@ -929,6 +931,11 @@ func (w *outsiders) web() {
 			what = "두 글 고르기"
 			_, err = w.s.ChooseSplit(SplitChoice{Mark: open[id][0].ID, Memory: id, Lost: true, Seen: mustGet(w.t, w.s, id).Version}, webWho)
 			w.log("웹 %s의 두 글 고르기: %v", id, err)
+			if refuses := Untrusted(open[id][0].Lost.Trust); errors.Is(err, ErrUntrusted) != refuses {
+				w.t.Errorf("화면은 밀린 글 %+v를 보이는데 고르기는 %v", open[id][0].Lost, err)
+			} else if refuses {
+				w.count["두 글 고르기 거절"]++
+			}
 			break
 		}
 	}
@@ -936,8 +943,8 @@ func (w *outsiders) web() {
 		return
 	}
 	w.count[what]++
-	for _, now := range w.believes() {
-		if what == "되살리기" && now.ID == m.ID || !w.raised[now.ID] {
+	for id, now := range w.believes() {
+		if was, ok := before[id]; what == "되살리기" && id == m.ID || !ok || was.Body != now.Body && what == "두 글 고르기" {
 			w.t.Errorf("웹의 %s 뒤에 바깥 글 %q가 %s(%s)의 지금 글이다", what, now.Body, now.ID, now.Trust)
 		}
 	}
@@ -946,11 +953,11 @@ func (w *outsiders) web() {
 // 늘 참이어야 한다: 웹의 어떤 쓰기(되돌리기, 모두 되돌리기, 다시 적용, 되살리기, 두 글 고르기)도 믿을 수 없는 글을 그보다 높은 등급의
 // 기억의 지금 글로 만들지 않는다.
 //
-// 되살리기는 빠짐없이 본다. 바깥 글의 저장을 되돌려 출처를 뗀 뒤에 그 글에서 갈라진 글을 두 글 고르기로 고르는 것은 막지 못하나 이 씨앗들에는
-// 없다. 되돌리기와 다시 적용은 출처를 그 줄이 붙인 것만 떼고 붙이므로 다음 셋은 섞지 않는다.
-//   - 터미널이나 MCP가 이미 바깥 글을 믿는 기억의 글로 만든 기억(raised)
+// 되살리기와 두 글 고르기는 빠짐없이 보고, 되돌리기와 다시 적용은 누르기 전에 그렇지 않던 기억이 그렇게 되는 것을 본다. 터미널이나 MCP가
+// 이미 바깥 글을 믿는 기억의 지금 글로 만든 것은 되돌리기와 다시 적용이 그대로 둘 수 있다. 다음도 섞인다.
 //   - 바깥 글을 고친 세션이 그 글을 다시 말한 뒤 고침만 되돌리는 것. 다시 말하며 붙인 출처는 남는다
 //   - 출처만 붙인 줄을 되돌리고, 글이 바깥 글로 바뀐 뒤에 그 줄을 다시 적용하는 것
+//   - 바깥 글의 저장을 되돌려 출처를 뗀 뒤에 그 글에서 갈라진 글을 고르는 것
 func TestWebWrites_무작위로_섞어도_바깥_글을_믿는_기억의_지금_글로_만들지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	total, ran := map[string]int{}, 0
@@ -959,7 +966,7 @@ func TestWebWrites_무작위로_섞어도_바깥_글을_믿는_기억의_지금_
 		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) {
 			ran++
 			s, c := newTestStore(t)
-			w := &outsiders{trust: map[string]string{}, raised: map[string]bool{}, clicks: &clicks{t: t, s: s, c: c, r: rand.New(rand.NewPCG(seed, 17)), count: total}}
+			w := &outsiders{trust: map[string]string{}, clicks: &clicks{t: t, s: s, c: c, r: rand.New(rand.NewPCG(seed, 17)), count: total}}
 			defer func() {
 				if t.Failed() {
 					t.Logf("씨앗 %d\n%s", seed, strings.Join(w.trail, "\n"))

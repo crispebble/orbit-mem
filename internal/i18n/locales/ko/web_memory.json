@@ -221,6 +221,8 @@
   "web.memory.refused.later_when": "「%s」 기억은 %s에 다시 바뀌었습니다.",
   "web.memory.refused.made": "「%s」 기억은 이 변경으로 생긴 뒤에 다시 바뀌어 되돌아갈 버전이 없습니다.",
   "web.memory.refused.nothing": "아무것도 바꾸지 않았습니다.",
+  "web.memory.refused.outside.redo": "「%s」: 다시 적용하면 남는 글이 바깥에서 온 글이라 바꿀 수 없습니다.",
+  "web.memory.refused.outside.undo": "「%s」: 되돌아갈 글이 바깥에서 온 글이라 바꿀 수 없습니다.",
   "web.memory.refused.screen": "그 버전의 글은 지금 저장 규칙에 맞지 않습니다.",
   "web.memory.refused.settled": "두 글은 그사이 정리됐습니다.",
   "web.memory.refused.since": "그사이 바뀌었습니다. 지금 화면을 보고 다시 골라 주십시오.",

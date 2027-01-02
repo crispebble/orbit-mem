@@ -8,6 +8,7 @@ package memory
 //     있으면 아무것도 바꾸지 않는다. 빠진 것을 말없이 더하지 않는다.
 //   - 함께 움직이는 변경은 일부만 움직이지 않는다(undoPlan.torn).
 //   - 되돌릴 수 있는지는 화면과 같은 함수(blockStuck)가 정한다.
+//   - 바깥에서 온 글을 그보다 믿는 기억의 지금 글로 새로 만들지 않는다(BecomesOutside). 누르기 전부터 그랬던 기억은 막지 않는다.
 //
 //   - 한 세션의 살아 있는 변경을 모두 고르면 RevertSession과 같게 된다. 그래서 고르지 않은 것도 이미 상쇄된 줄이면 함께 읽는다
 //     (cancelled).
@@ -53,6 +54,14 @@ type ChangesReverted struct {
 	Passed []string
 }
 
+// BecomesOutside is the refusal of a revert after which Memory, a believed memory, would newly have a text from outside as its
+// current one (RestoreSeen refuses such a text too). It is ErrUntrusted.
+type BecomesOutside struct{ Memory string }
+
+func (b *BecomesOutside) Error() string { return ErrUntrusted.Error() + ": " + b.Memory }
+
+func (b *BecomesOutside) Unwrap() error { return ErrUntrusted }
+
 // errAlready ends the transaction of RevertChanges when nothing is left to do.
 var errAlready = errors.New("the changes stand as asked already")
 
@@ -69,6 +78,8 @@ var errAlready = errors.New("the changes stand as asked already")
 //     is refused as Revert refuses it: a memory of it that is back already refuses it too (Back). So does a memory that is back of
 //     changes that move together;
 //   - ErrNothingToRevert when in is empty, or when none of the changes stands as asked and yet every memory is back already;
+//   - *BecomesOutside when a believed memory would be left with a text from outside that it does not have now: a revert takes off and
+//     puts back the sources of its own line alone, so those of another may stay beside the text;
 //   - the reason of the first change (StuckChange.Why) when all of them are stuck;
 //   - ErrInvalid when an id is not that of a first change;
 //   - ErrNotAllowed when who may not revert (OpRevert).
@@ -79,7 +90,7 @@ func (s *Store) RevertChanges(in ChangesRevert, who Who) (ChangesReverted, error
 		return ChangesReverted{}, ErrUnseen
 	}
 	var p pickedChanges
-	done, err := s.revertPlanned(who, "", func(tx *sql.Tx) (undoPlan, error) {
+	plan := func(tx *sql.Tx) (undoPlan, error) {
 		var err error
 		if p, err = pickChangesTx(tx, in); err != nil {
 			return undoPlan{}, err
@@ -101,6 +112,13 @@ func (s *Store) RevertChanges(in ChangesRevert, who Who) (ChangesReverted, error
 		}
 		plan.chosen = nil
 		return plan, nil
+	}
+	done, err := s.revertPlanned(who, "", func(tx *sql.Tx) (undoPlan, error) {
+		p, err := plan(tx)
+		if err == nil {
+			p.refuses, err = refuseNewOutside(tx, p.set)
+		}
+		return p, err
 	})
 	if errors.Is(err, errAlready) || len(p.met) > 0 && errors.Is(err, ErrNothingToRevert) {
 		out := ChangesReverted{Already: true, Stuck: p.stuck}
@@ -115,6 +133,87 @@ func (s *Store) RevertChanges(in ChangesRevert, who Who) (ChangesReverted, error
 	for _, c := range p.todo {
 		if !slices.Contains(done.Reverted, c.Last) {
 			out.Passed = append(out.Passed, c.First)
+		}
+	}
+	return out, nil
+}
+
+// refuseNewOutside gives what refuses the undo of lines with *BecomesOutside. It is to be made before the undo and asked after it.
+func refuseNewOutside(tx *sql.Tx, lines []LedgerEntry) (func(tx *sql.Tx) error, error) {
+	var ids []string
+	for _, e := range lines {
+		ids = append(ids, lineMemories(e)...)
+	}
+	ids, err := metOutsideTx(tx, uniq(ids))
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	before, err := believeOutsideTx(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return func(tx *sql.Tx) error {
+		now, err := believeOutsideTx(tx, ids)
+		if err != nil {
+			return err
+		}
+		for _, id := range now {
+			if !slices.Contains(before, id) {
+				return &BecomesOutside{id}
+			}
+		}
+		return nil
+	}, nil
+}
+
+// metOutsideTx are those of the memories ids that may have a text from outside: a source of them was from outside once, or one of their
+// texts was split. The others have none (outsideOfTx).
+func metOutsideTx(q querier, ids []string) ([]string, error) {
+	list, err := json.Marshal(nonNil(ids))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(`WITH asked AS (SELECT value AS id FROM json_each(?)), met AS (
+			SELECT memory_id AS id FROM sources WHERE memory_id IN (SELECT id FROM asked) AND trust NOT IN ('',?,?)
+			UNION SELECT json_extract(g.value,'$.memoryId') FROM ledger, json_each(ledger.before,'$.sourcesGone') g
+				WHERE ledger.before LIKE '%"sourcesGone":%' AND COALESCE(json_extract(g.value,'$.trust'),'') NOT IN ('',?,?)
+			UNION SELECT memory_id FROM memory_versions WHERE memory_id IN (SELECT id FROM asked) AND action=?
+			UNION SELECT memory_id FROM audit_flags WHERE kind=? UNION SELECT other_id FROM audit_flags WHERE kind=?)
+		SELECT id FROM asked WHERE id IN (SELECT id FROM met)`, string(list), TrustOwner, TrustAgent, TrustOwner, TrustAgent, actionSplitLost, FlagSplit, FlagSplit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// believeOutsideTx are those of the memories ids that are believed and whose current text came from outside (outsideOfTx). It reads the
+// ledger once.
+func believeOutsideTx(tx *sql.Tx, ids []string) (out []string, err error) {
+	marks := make([]splitMark, len(ids))
+	for i, id := range ids {
+		marks[i].MemoryID = id
+	}
+	q := withLedgerOf(tx, marks)
+	for _, id := range ids {
+		m, err := getTx(q, id)
+		if missing(err) || err == nil && m.State != StateCurrent {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if outside, err := outsideVersionsTx(q, id); err != nil {
+			return nil, err
+		} else if outside[m.Version] {
+			out = append(out, id)
 		}
 	}
 	return out, nil

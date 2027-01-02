@@ -876,6 +876,8 @@ type undoPlan struct {
 	session          string
 	chosen           [][]string   // 사람이 골라 함께 되돌리는 줄(RevertChanges). 한 조각은 모두 되거나 하나도 안 되는 줄들이다
 	unchanged        *SaveRequest // 되돌릴 쓰기가 여기서 바꾼 것이 없다(changedNothingTx). 있으면 다른 칸은 비어 있다
+	// refuses, unless nil, is asked in the same transaction once the lines are undone: its error takes all of it back.
+	refuses func(tx *sql.Tx) error
 }
 
 // several says whether the lines are undone together (RevertSession, RevertChanges): each on what the ones before it left, and
@@ -893,7 +895,10 @@ func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (und
 		if err != nil {
 			return err
 		}
-		return s.undoPlannedTx(tx, p, who, reason, &res)
+		if err := s.undoPlannedTx(tx, p, who, reason, &res); err != nil || p.refuses == nil {
+			return err
+		}
+		return p.refuses(tx)
 	}, func(*sql.Tx) error { return nil }, func(tx *sql.Tx) error {
 		p, err := plan(tx)
 		if err != nil {
