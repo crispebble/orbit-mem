@@ -131,6 +131,12 @@ func GraphOf(ms []memory.Memory, links []memory.Link, places []Place, around str
 	return g
 }
 
+// InGraph says whether the graph of the whole space (GraphOf with an empty around) has the memory id. ms and places
+// are the ones of GraphOf.
+func InGraph(ms []memory.Memory, places []Place, id string) bool {
+	return slices.ContainsFunc(shownInGraph(ms, places, ""), func(m memory.Memory) bool { return m.ID == id })
+}
+
 // shownInGraph는 지금 쓰는 기억과 그것이 바로 대신한 기억을 고른다. around가 있으면 그 기억, 그것이 바로 대신한 기억,
 // 그것을 대신한 기억(치운 것은 빼고)을 더한다. 적용 대상이 places에 없는 것은 뺀다.
 func shownInGraph(ms []memory.Memory, places []Place, around string) []memory.Memory {

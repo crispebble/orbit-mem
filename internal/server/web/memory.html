@@ -12,7 +12,7 @@
 {{end}}{{range .Said}}<p class="said"><span>{{$v.T "web.memory.said"}}</span><q lang="">{{.}}</q></p>
 {{end}}{{range .Unverified}}<p class="said"><span>{{$v.T "web.memory.source"}}</span>{{.}}</p>
 {{end}}{{if .Ties}}<section class="mpart"><h2>{{$v.T "web.memory.ties"}} <small>{{len .Ties}}</small></h2>
-<div class="gorbit" data-orbit="{{.ID}}" data-label="{{$v.T "web.memory.graph.orbit"}}"><a class="ic glass" href="/graph?at={{.ID}}" aria-label="{{$v.T "web.memory.graph.see"}}" title="{{$v.T "web.memory.graph.see"}}">{{template "micon" "expand"}}</a></div>
+{{if .InGraph}}<div class="gorbit" data-orbit="{{.ID}}" data-label="{{$v.T "web.memory.graph.orbit"}}"><a class="ic glass" href="/graph?at={{.ID}}" aria-label="{{$v.T "web.memory.graph.see"}}" title="{{$v.T "web.memory.graph.see"}}">{{template "micon" "expand"}}</a></div>{{end}}
 <ul class="ties">
 {{range .Ties}}<li><a id="tie-{{.ID}}" href="{{.Href}}" data-swap="memory notice">{{template "micon" .Icon}}<b lang="">{{.Title}}</b><span{{if .Own}} lang=""{{end}}>{{.Reason}}</span></a></li>
 {{end}}</ul></section>

@@ -196,6 +196,7 @@ type memoryData struct {
 	When, Note, Why  string
 	Said, Unverified []string
 	Ties             []tie
+	InGraph          bool          // 그래프 화면에 점이 있다: 작은 그래프의 자리를 낸다
 	Versions         []versionData // 새것부터
 	Count            int           // 쓰인 적이 있는 버전의 수
 	Change           *changeView   // 바뀐 것에서 연 기억: 본문 자리에 바뀐 곳을 함께 보인다
@@ -333,6 +334,8 @@ type memoriesPager struct {
 	open    string // 연 기억. 비면 목록만 연 것이다
 	d       *memoriesData
 
+	all    []memory.Memory          // place가 받은 모든 기억
+	listed []memview.Place          // place가 만든 적용 대상
 	places map[string]memview.Place // scope → 적용 대상
 	byID   map[string]memory.Memory
 	splits map[string][]memory.Split
@@ -341,6 +344,7 @@ type memoriesPager struct {
 // place fills the places of the sidebar and the heading, and gives the places it made. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
 func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names map[string]string) []memview.Place {
 	list := memview.Identify(space, memview.Places(all, pairs, names))
+	p.all, p.listed = all, list
 	p.places, p.byID = map[string]memview.Place{}, map[string]memory.Memory{}
 	for _, at := range list {
 		p.places[at.Scope] = at
@@ -691,7 +695,7 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 	if err != nil {
 		return nil, err
 	}
-	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body}
+	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body, InGraph: memview.InGraph(p.all, p.listed, id)}
 	p.chips(d, m)
 	switch m.State {
 	case memory.StateSuperseded:

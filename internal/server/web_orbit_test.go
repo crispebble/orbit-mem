@@ -30,6 +30,29 @@ func TestOrbit_이어진_기억이_있는_기억에만_작은_그래프의_자�
 	lacks(t, p.get("/memories/"+alone.ID, who.cookie), `data-orbit=`, `/graph?at=`)
 }
 
+// 그래프 화면에 점이 없는 기억(치운 것, 두 번 넘게 대체된 것)의 화면에는 자리와 「그래프에서 보기」가 처음부터 없고, 이어진 기억의
+// 목록은 그대로다. 바로 대신된 옛 기억은 점이 있어 자리가 있다.
+func TestOrbit_그래프에_점이_없는_기억의_화면에는_작은_그래프의_자리가_없다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	now := w.aged(memory.KindFact, "지금", 10, 10)
+	old := w.aged(memory.KindFact, "옛", 20, 20, supersededBy(now.ID))
+	older := w.aged(memory.KindFact, "더 옛", 30, 30, supersededBy(old.ID))
+	gone := w.aged(memory.KindFact, "치움", 10, 10, removedState)
+	w.imports(who, now, old, older, gone)
+	w.links(who, [2]memory.Memory{now, gone})
+	p := w.browser()
+	for _, m := range []memory.Memory{now, old} {
+		wantMemory(t, p.get("/memories/"+m.ID, who.cookie), 200, `data-orbit="`+m.ID+`"`, `href="/graph?at=`+m.ID+`"`)
+	}
+	for _, m := range []memory.Memory{older, gone} {
+		page := p.get("/memories/"+m.ID, who.cookie)
+		wantMemory(t, page, 200, `<ul class="ties">`, `id="tie-`+now.ID+`"`)
+		lacks(t, page, `data-orbit=`, `/graph?at=`)
+	}
+}
+
 // 작은 그래프의 스크립트는 기억 화면만 app.js 뒤에 defer로 싣는다.
 func TestOrbit_기억_화면은_graph_js를_app_js_뒤에_늦춰_싣는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
