@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -544,4 +545,24 @@ func TestChooseSplit_밀린_글이_이력에_없으면_거절한다(t *testing.T
 	choiceRefused(t, s, in, webWho, ErrInvalid)
 	in.Lost = true
 	choiceRefused(t, s, in, webWho, ErrUntrusted)
+}
+
+// 핵심의 한도를 넘는 글을 고르면 다른 고침처럼 핵심에서 빠지고, 되돌리면 핵심으로 돌아온다.
+func TestChooseSplit_한도를_넘는_글을_고르면_핵심에서_빠지고_되돌리면_돌아온다(t *testing.T) {
+	s, _ := newTestStore(t)
+	long := strings.Repeat("가", CoreLimit(ScopeGlobal)+1)
+	mark := splitFrom(t, s, fact("서버의 포트", "포트는 8080이다", ""), long, nowBody)
+	if _, err := s.Pin(oldID, Who{}); err != nil {
+		t.Fatal(err)
+	}
+	change := chosen(t, s, oldID, mark, true)
+	if m := mustGet(t, s, oldID); m.Body != long || m.Pinned {
+		t.Errorf("고른 뒤 핵심 %v, 글 %d자", m.Pinned, len([]rune(m.Body)))
+	}
+	soundStore(t, s)
+	mustRevert(t, s, change, webWho)
+	if m := mustGet(t, s, oldID); m.Body != nowBody || !m.Pinned {
+		t.Errorf("되돌린 뒤 핵심 %v, 글 %q", m.Pinned, m.Body)
+	}
+	markIs(t, s, mark, "")
 }

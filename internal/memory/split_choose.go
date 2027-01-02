@@ -32,7 +32,8 @@ type SplitChoice struct {
 // brings back the text and opens the mark again. Other marks of the memory stay open.
 //
 // A losing text that is chosen becomes the title and body of a new version, with the sources it was written with added to those
-// of the memory, so that the user's words stay theirs. Nothing else of the memory changes, nor any other memory.
+// of the memory, so that the user's words stay theirs. That is an edit like any other: it counts as a confirmation for the review
+// date, and a pinned memory whose new text does not fit the core leaves it until the change is reverted. No other memory changes.
 //
 // Nothing is written with an error: ErrNotAllowed on a channel other than the web, or when the sources of the chosen text would
 // have the memory take the topic seat of another one; ErrUntrusted for a losing text that is not to be believed, or of which it is
