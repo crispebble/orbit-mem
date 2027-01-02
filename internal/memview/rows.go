@@ -45,8 +45,8 @@ type Row struct {
 	// Memory is the id of the memory, the first one of a row that stands for several, and "" when the line
 	// names none.
 	Memory string
-	// Title is the title the change left, "" for a row of several memories, a memory that is gone and one to look
-	// up.
+	// Title is the title the change left, "" for a row of several memories, a link whose writer the line does not
+	// tell (Text names both ends), a memory that is gone and one to look up.
 	Title string
 	// Lookup says that the line does not hold the memory (it was replaced into one that did not change): the
 	// caller reads its title, and one that is not there is gone for good.
@@ -122,6 +122,7 @@ type event struct {
 	words        []Piece
 	reason       string
 	gone, lookup bool
+	both         bool // 연결의 두 끝을 함께 말한다: names가 두 끝이다
 }
 
 // Rows are the rows of the first change c, which stands as st. Every line gives at least one row, whatever its
@@ -144,7 +145,7 @@ func Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row {
 		}
 		r := Row{Kind: e.kind, Memory: e.id, Gone: e.gone, Lookup: e.lookup, Words: e.words, Reason: e.reason, Count: 1,
 			Change: c.ID, Changes: []string{c.ID}, With: st.With, Moves: 1 + len(st.With), Reverted: !st.Live}
-		if !e.gone && !e.lookup {
+		if !e.gone && !e.lookup && !e.both {
 			r.Title = c.After[e.id].Title
 		}
 		if !st.Live {
@@ -189,6 +190,9 @@ func aside(e event) int {
 	return 0
 }
 
+// bothKeys는 두 끝을 함께 말하는 연결의 글이다.
+var bothKeys = map[string]string{"linked": "web.memory.change.linked.both", "unlinked": "web.memory.change.unlinked.both"}
+
 // textOf는 줄 r의 글이다.
 func textOf(c memory.LedgerChange, r Row, e event, say Say) string {
 	key := "web.memory.change." + e.name
@@ -203,6 +207,9 @@ func textOf(c memory.LedgerChange, r Row, e event, say Say) string {
 				title = say("web.memory.gone")
 			}
 			quoted[i] = say("web.memory.name", title)
+		}
+		if e.both {
+			return say(bothKeys[e.name], quoted[0], quoted[1])
 		}
 		return say(key, strings.Join(quoted, ", "))
 	case r.Count > 1:
@@ -353,8 +360,12 @@ func eventsOf(c memory.LedgerChange) []event {
 	}
 
 	// 버전이 바뀌지 않은 일: 연결, 출처, 확인.
-	linkEvents(c, linksMade(c), "linked", done, &out)
-	linkEvents(c, c.Before.LinksGone, "unlinked", done, &out)
+	wrote := map[string]bool{} // 연결 말고도 이 줄에 제 일이 있는 기억
+	for _, e := range out {
+		wrote[e.id] = true
+	}
+	linkEvents(c, linksMade(c), "linked", wrote, done, &out)
+	linkEvents(c, c.Before.LinksGone, "unlinked", wrote, done, &out)
 	for _, g := range c.Before.SourcesGone {
 		if _, ok := c.After[g.MemoryID]; ok && !done[g.MemoryID] {
 			add(event{kind: RowEdited, name: "unsourced", id: g.MemoryID})
@@ -404,7 +415,10 @@ func eventsOf(c memory.LedgerChange) []event {
 // linkEvents는 줄의 연결 ids를 연결의 줄로 더한다. 연결은 id가 작은 쪽이 앞이라 어느 끝이든 주어일 수 있으니, 가장
 // 많은 연결에 공통인 끝을, 수가 같으면 이 변경의 줄이 이미 있는 기억을 주어로 삼아 남은 끝의 이름을 모은다. 이미 다른 일의 줄이 있는 기억이어도 연결은 따로 적는다.
 // 어느 연결도 빠지지 않는다.
-func linkEvents(c memory.LedgerChange, ids []string, name string, done map[string]bool, out *[]event) {
+//
+// 원장은 연결을 어느 쪽에서 썼는지 적지 않는다. 연결이 하나이고 두 끝에 가릴 것이 없으면(둘 다 이 줄에 제 일이 있거나(wrote)
+// 둘 다 없으면) 한 끝의 줄로 보이지 않게 두 기억을 함께 말한다. 저장하거나 고치며 이은 줄과 한 기억에 연결이 모인 줄은 그 기억의 것이다.
+func linkEvents(c memory.LedgerChange, ids []string, name string, wrote, done map[string]bool, out *[]event) {
 	var left []memory.Link
 	for _, l := range c.Linked {
 		if slices.Contains(ids, l.ID) {
@@ -450,6 +464,10 @@ func linkEvents(c memory.LedgerChange, ids []string, name string, done map[strin
 				continue // 이미 지운 기억이라고 적은 줄이 있다
 			}
 			e.name, e.names = "gone", nil
+		}
+		named := func(id string) bool { return !forgotten(c, id) && c.After[id].Title != "" }
+		if len(e.names) == 1 && wrote[subject] == wrote[e.names[0]] && named(subject) && named(e.names[0]) {
+			e.both, e.names = true, []string{subject, e.names[0]}
 		}
 		done[subject] = true
 		for _, id := range e.names {

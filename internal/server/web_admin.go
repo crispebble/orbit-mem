@@ -33,6 +33,8 @@ type viewer struct {
 	mark    string       // 계정의 표시(accountMark)
 	scripts bool         // 스크립트를 쓸 수 있는 길인가
 	counts  func() menuNumbers
+
+	connections func() int // 끊지 않은 연결의 수
 }
 
 type viewerKey struct{}
@@ -60,7 +62,24 @@ func (s *Server) withViewer(r *http.Request, u User, n need) *http.Request {
 	// 틀을 그릴 때 한 번만 센다. 이동과 거절에는 세지 않는다.
 	token := s.sessionToken(r)
 	who.counts = sync.OnceValue(func() menuNumbers { return s.menuCounts(token) })
+	who.connections = sync.OnceValue(func() int { return s.liveConnections(u.ID) })
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, who))
+}
+
+// liveConnections is how many connections of the account user have not ended, as the title of the list of connections
+// counts them. 0 when they cannot be read.
+func (s *Server) liveConnections(user string) (n int) {
+	ds, err := s.accounts.Devices(user)
+	if err != nil {
+		s.log.Printf("error %v", err) // 수 없이 보인다
+		return 0
+	}
+	for _, d := range ds {
+		if d.RevokedAt == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // adminOnly is handle for an admin. Anyone else is told that there is no such page.

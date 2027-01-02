@@ -21,7 +21,10 @@ import (
 // LedgerHead is a ledger line without its text and without what it replaced.
 type LedgerHead struct {
 	ID string
-	At int64 // Unix ms
+	At int64 // Unix ms, when the line was recorded
+	// Written is when the change was made (Unix ms), the time the history of a memory gives its version. It is At
+	// but for a late write, which is recorded later than it was made.
+	Written int64
 	// Kind is the kind of the change (ChangeSave and the others).
 	Kind string
 	// Actor, Channel, Session, Host and Connection are those of LedgerEntry.
@@ -68,6 +71,9 @@ type LedgerChange struct {
 	Stuck error
 }
 
+// Written is when the change of the line was made (LedgerHead.Written).
+func (c LedgerChange) Written() int64 { return c.madeAt() }
+
 // ErrMovesTogether is the ErrNotRevertable of a change that moves with others (ChangeStanding.With) when one of them
 // cannot be reverted or some are in effect and some are not.
 var ErrMovesTogether error = movesTogether{ErrNotRevertable}
@@ -82,7 +88,8 @@ func (s *Store) LedgerHeads() ([]LedgerHead, error) { return ledgerHeads(s.db) }
 // ledgerHeads는 LedgerHeads다. 차례는 rowid다: 때(at)는 같을 수도, 시계가 뒤로 가 거꾸로일 수도 있다.
 func ledgerHeads(q querier) ([]LedgerHead, error) {
 	rows, err := q.Query(`SELECT id,at,proposal_kind,actor,channel,session,host,connection,revert_of,reverted_by,
-		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteOp + `'),'') ELSE '' END FROM ledger ORDER BY rowid`)
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteOp + `'),'') ELSE '' END,
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteMade + `'),at) ELSE at END FROM ledger ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +97,7 @@ func ledgerHeads(q querier) ([]LedgerHead, error) {
 	var out []LedgerHead
 	for rows.Next() {
 		var h LedgerHead
-		if err := rows.Scan(&h.ID, &h.At, &h.Kind, &h.Actor, &h.Channel, &h.Session, &h.Host, &h.Connection, &h.RevertOf, &h.RevertedBy, &h.Op); err != nil {
+		if err := rows.Scan(&h.ID, &h.At, &h.Kind, &h.Actor, &h.Channel, &h.Session, &h.Host, &h.Connection, &h.RevertOf, &h.RevertedBy, &h.Op, &h.Written); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -282,7 +289,7 @@ func changedNothing(q querier, e LedgerEntry) (bool, error) {
 	written := writtenMemories(e)
 	return !slices.ContainsFunc(e.Before.Memories, func(m Memory) bool {
 		left, ok := after[m.ID]
-		return slices.Contains(written, m.ID) && (!ok || !sameHeld(m, left))
+		return slices.Contains(written, m.ID) && (!ok || !SameHeld(m, left))
 	}), nil
 }
 
@@ -375,8 +382,9 @@ func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) {
 
 // replacedByCond는 그 기억(두 번 넣는다)에 대체된 적이 있는 기억이 든 줄이다. 대체된 적이 있는지는 지금 상태가 아니라 버전 이력에만
 // 남는다. 이력은 한 번만 훑어 목록으로 둔다: 줄마다 훑으면 기억과 변경이 함께 늘 때 화면이 열리지 않는다. 앞의 조건은 글이 긴
-// 버전의 JSON을 모두 풀지 않게 한다.
-const replacedByCond = `rowid IN (SELECT l.rowid FROM ledger l, json_each(l.targets) t WHERE t.value IN (
+// 버전의 JSON을 모두 풀지 않게 한다. json_valid는 빈 글이나 끊긴 JSON인 줄 하나 때문에 질의 전체가 실패하지 않게 한다(scanLedger도
+// 그런 칸을 넘긴다). json_each에 NULL을 주면 줄이 없으니 조건의 차례와 상관이 없다.
+const replacedByCond = `rowid IN (SELECT l.rowid FROM ledger l, json_each(CASE WHEN json_valid(l.targets) THEN l.targets END) t WHERE t.value IN (
 	SELECT memory_id FROM memory_versions WHERE instr(snapshot,?)>0 AND json_extract(snapshot,'$.supersededBy')=?))`
 
 // LedgerReplacedBy reads the lines that put another memory out of use for memory memoryID, reverts among them, newest
@@ -400,14 +408,15 @@ func (s *Store) LedgerReplacedBy(memoryID string) ([]LedgerChange, error) {
 }
 
 // linkingCond는 기억들(JSON 배열 하나)의 연결을 더하거나 뗀 줄이다. 뗀 연결도 memory_links에 남아 있다. instr은 연결이 없는 줄의
-// JSON을 풀지 않게 한다.
+// JSON을 풀지 않게 한다. 끊긴 JSON인 before는 replacedByCond처럼 넘긴다. 마지막 갈래는 links 없이 link 하나만 적은 schema 8 전의
+// 줄(연결 제안을 받아들인 줄)이다.
 const linkingCond = `rowid IN (WITH ours AS MATERIALIZED (SELECT id FROM memory_links
 		WHERE a IN (SELECT value FROM json_each(?1)) OR b IN (SELECT value FROM json_each(?1)))
-	SELECT l.rowid FROM ledger l, json_each(l.before,'$.links') t WHERE instr(l.before,'"links":')>0 AND t.value IN (SELECT id FROM ours)
+	SELECT l.rowid FROM ledger l, json_each(CASE WHEN json_valid(l.before) THEN l.before END,'$.links') t WHERE instr(l.before,'"links":')>0 AND t.value IN (SELECT id FROM ours)
 	UNION ALL
-	SELECT l.rowid FROM ledger l, json_each(l.before,'$.linksGone') t WHERE instr(l.before,'"linksGone":')>0 AND t.value IN (SELECT id FROM ours)
+	SELECT l.rowid FROM ledger l, json_each(CASE WHEN json_valid(l.before) THEN l.before END,'$.linksGone') t WHERE instr(l.before,'"linksGone":')>0 AND t.value IN (SELECT id FROM ours)
 	UNION ALL
-	SELECT rowid FROM ledger WHERE instr(before,'"link":')>0 AND json_extract(before,'$.link') IN (SELECT id FROM ours))`
+	SELECT rowid FROM ledger WHERE instr(before,'"link":')>0 AND json_extract(CASE WHEN json_valid(before) THEN before END,'$.link') IN (SELECT id FROM ours))`
 
 // LedgerLinking reads the lines that made or removed a link of one of the memories ids, reverts among them, newest first.
 func (s *Store) LedgerLinking(ids []string) ([]LedgerChange, error) {

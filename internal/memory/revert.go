@@ -1898,7 +1898,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				if err != nil {
 					return err
 				}
-				undo = ok && sameHeld(left, m)
+				undo = ok && SameHeld(left, m)
 			}
 			before := Memory{ID: id} // 그 줄이 만들었으면 앞의 내용이 없다
 			i := slices.IndexFunc(e.Before.Memories, func(b Memory) bool { return b.ID == id })
@@ -1916,7 +1916,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				}
 				// 되돌려도 기억이 그대로인 줄(확인만 한 것)은 남의 말을 거두지 않는다. 남을 대체한 줄은 그렇지 않다: 대체된 기억이 돌아오면 이
 				// 기억이 밀려난다.
-				changes := i < 0 || !sameHeld(before, m) || len(writtenMemories(e)) > 1
+				changes := i < 0 || !SameHeld(before, m) || len(writtenMemories(e)) > 1
 				if len(said) > 0 && changes {
 					same, err := allOfSessionTx(tx, e, said)
 					if err != nil {
@@ -1933,7 +1933,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				f.Steps[e.ID][id] = stepRefuse
 			case undo:
 				m = before
-			case i >= 0 && (sameHeld(before, m) || version <= before.Version): // 뒤의 되돌리기가 그 줄 앞의 버전으로 돌려놓은 것도 같다
+			case i >= 0 && (SameHeld(before, m) || version <= before.Version): // 뒤의 되돌리기가 그 줄 앞의 버전으로 돌려놓은 것도 같다
 				f.Steps[e.ID][id] = stepBack
 			default:
 				f.Steps[e.ID][id] = stepRefuse
@@ -2015,7 +2015,7 @@ func standInsTx(tx *sql.Tx, read []LedgerEntry) (func(id string, version int) in
 // right after line e: the same content, with no source more than it stood on then (groundedSinceTx), and so no higher grade
 // (memoryTrustTx).
 func heldSinceTx(tx *sql.Tx, e LedgerEntry, until string, left, m Memory, own ownLine) (bool, error) {
-	if !sameHeld(left, m) {
+	if !SameHeld(left, m) {
 		return false, nil
 	}
 	said, err := groundedSinceTx(tx, e, until, m.ID, own)
@@ -2145,13 +2145,14 @@ func resavesTx(tx *sql.Tx, e LedgerEntry, id string, undone []LedgerEntry, made 
 			return false, nil
 		}
 		left, ok, err := versionSnapshotTx(tx, id, l.Before.After[id])
-		return ok && sameHeld(l.Before.Memories[i], left), err
+		return ok && SameHeld(l.Before.Memories[i], left), err
 	}
 }
 
-// sameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing. The
-// review date is no part of it, as a confirmation is kept by itself (undoneReviewTx).
-func sameHeld(a, b Memory) bool {
+// SameHeld says whether two versions of a memory hold the same: an undo that takes one for the other wipes nothing, and
+// one of a change that left the other is refused. The review date is no part of it, as a confirmation is kept by itself
+// (undoneReviewTx).
+func SameHeld(a, b Memory) bool {
 	return sameWritten(ContentOf(a), ContentOf(b)) && a.ExpiresAt == b.ExpiresAt
 }
 

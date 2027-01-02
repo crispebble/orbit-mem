@@ -1,4 +1,5 @@
 {
+  "web.memory.arrived": "서버에는 %s에 도착했습니다",
   "web.memory.back": "목록으로",
   "web.memory.block.file": "파일을 함께 바꾼 변경이라 여기서 되돌릴 수 없습니다",
   "web.memory.block.forgotten": "완전히 지운 기억이 있어 되돌릴 수 없습니다",
@@ -30,6 +31,7 @@
   "web.memory.change.kind": "종류를 바꿨습니다",
   "web.memory.change.kind.many": "기억 %d개의 종류를 바꿨습니다",
   "web.memory.change.linked": "%s 기억과 이었습니다",
+  "web.memory.change.linked.both": "%[1]s, %[2]s 기억을 이었습니다",
   "web.memory.change.lost": "고쳤지만 쓰이지 않았습니다",
   "web.memory.change.lost.many": "고쳤지만 쓰이지 않은 기억 %d개",
   "web.memory.change.merged": "%s 기억을 여기에 합쳤습니다",
@@ -63,6 +65,7 @@
   "web.memory.change.topic": "주제를 바꿨습니다",
   "web.memory.change.topic.many": "기억 %d개의 주제를 바꿨습니다",
   "web.memory.change.unlinked": "%s 기억과의 연결을 뗐습니다",
+  "web.memory.change.unlinked.both": "%[1]s, %[2]s 기억의 연결을 뗐습니다",
   "web.memory.change.unpinned": "핵심에서 내렸습니다",
   "web.memory.change.unpinned.many": "기억 %d개를 핵심에서 내렸습니다",
   "web.memory.change.unsourced": "출처를 뺐습니다",
