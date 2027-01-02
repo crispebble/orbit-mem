@@ -336,6 +336,8 @@ func writtenTextTx(q querier, id string, version int) (out OtherText, sourced bo
 // sourcesOfTextTx are the sources the text of vs[i] was written with, of vs, the versions of memory id, and lines, its ledger lines
 // (linesOfTx): those the version itself keeps when the text lost at once, else those of the memory that the lines of the text
 // attached and that are still there. It is what the trust of a text is told by, and what goes with a text that is chosen.
+//
+// 그 기억을 지금 쓰지 않게 만든 줄이 붙인 출처는 그 글의 것이 아니다: 사용자가 그 글 대신 딴 글이 맞다고 한 말이다.
 func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLine) ([]Source, error) {
 	if vs[i].Action == actionSplitLost {
 		return vs[i].Memory.Sources, nil
@@ -343,7 +345,7 @@ func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLi
 	first := vs[textSince(vs, i)].Version
 	var ids []string
 	for _, l := range lines {
-		if l.version >= first && l.version <= vs[i].Version {
+		if l.version >= first && l.version <= vs[i].Version && len(l.Before.SourceIDs) > 0 && (wroteText(l.LedgerEntry, id, first) || stoodAfter(l, vs)) {
 			ids = append(ids, l.Before.SourceIDs...)
 		}
 	}

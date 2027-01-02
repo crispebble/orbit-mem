@@ -771,7 +771,7 @@ func (w *outsiders) writes() {
 	w.n++
 	text, srcs, who := fmt.Sprintf("글 %d", w.n), w.sources(), aiIn(fmt.Sprintf("s-%d", 1+w.r.IntN(2)))
 	m, ok := w.some()
-	kind := w.r.IntN(20)
+	kind := w.r.IntN(25)
 	if !ok {
 		kind = 0
 	}
@@ -808,11 +808,60 @@ func (w *outsiders) writes() {
 		v := 1 + w.r.IntN(m.Version)
 		what = fmt.Sprintf("터미널에서 %q의 %d로", m.Body, v)
 		_, err = w.s.RestoreVersion(m.ID, v, Who{})
-	default:
+	case kind < 20:
 		w.parts(m, text, srcs)
+		return
+	case kind < 23:
+		w.overruled(m, text)
+		return
+	default:
+		w.brought(text)
 		return
 	}
 	w.log("%s %s %v: %v", who.Session, what, srcs, err)
+}
+
+// overruled는 바깥 글이 m을 대체하려다 거절된 뒤, 사용자가 m을 다시 저장해 그 바깥 글을 물린 것이다.
+func (w *outsiders) overruled(m Memory, text string) {
+	w.t.Helper()
+	if m.State != StateCurrent || m.Topic == "" || Untrusted(m.Trust) {
+		return
+	}
+	in := SaveInput{Kind: m.Kind, Title: "기억 " + text, Body: text, Scope: m.Scope, Topic: m.Topic, Source: fromWeb, Supersedes: []string{m.ID}, Who: aiIn(fmt.Sprintf("s-물림%d", w.n))}
+	web, err := w.s.Save(in)
+	must(w.t, err)
+	w.said(text, []Source{fromWeb}, "")
+	w.c.t = w.c.t.Add(time.Minute)
+	in.Title, in.Body, in.Source, in.Supersedes = m.Title, m.Body, byWords, nil
+	must(w.t, w.s.changeBySave(in))
+	w.said(m.Body, []Source{byWords}, "")
+	if web = mustGet(w.t, w.s, web.ID); web.State == StateSuperseded && web.Trust == TrustOwner {
+		w.count["사용자의 말로 물린 바깥 글"]++
+	}
+	w.log("바깥 글 %s를 물리고 %q를 다시 말함", text, m.Body)
+}
+
+// brought는 시계가 어긋난 컴퓨터의 기억을 들여온 것이다.
+func (w *outsiders) brought(text string) {
+	w.t.Helper()
+	m := Memory{ID: NewID("m-"), Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "기억 " + text, Body: text, Version: 1, CreatedAt: w.c.t.UnixMilli(),
+		Topic: []string{"", "주제 1", "주제 2"}[w.r.IntN(3)]}
+	if w.r.IntN(3) == 0 {
+		m.State = StateSuperseded
+	}
+	for _, src := range [][]Source{nil, {fromWeb}, {fromWeb}, {byWords}, {fromWeb, byWords}}[w.r.IntN(5)] {
+		src.At = w.c.t.Add(time.Duration(w.r.IntN(7)-3) * 40 * time.Second).UnixMilli()
+		m.Sources = append(m.Sources, src)
+	}
+	status, err := w.s.Import(m, "시험", false)
+	if err != nil || status != ImportDone {
+		w.t.Fatal(status, err)
+	}
+	if w.said(text, m.Sources, TrustAgent); m.State != StateCurrent && len(m.Sources) == 2 { // 사용자의 말이 그 글을 물린 것일 수 있다
+		w.trust[text] = TrustUntrusted
+	}
+	w.count["들여옴"]++
+	w.log("들여옴 %s %s %v", text, m.State, m.Sources)
 }
 
 // parts는 끊긴 컴퓨터와 서버가 m을 저마다 고친 것이다.
@@ -897,7 +946,8 @@ func (w *outsiders) web() {
 // 늘 참이어야 한다: 웹의 어떤 쓰기(되돌리기, 모두 되돌리기, 다시 적용, 되살리기, 두 글 고르기)도 믿을 수 없는 글을 그보다 높은 등급의
 // 기억의 지금 글로 만들지 않는다.
 //
-// 되살리기는 빠짐없이 본다. 되돌리기와 다시 적용은 출처를 그 줄이 붙인 것만 떼고 붙이므로 다음 셋은 섞지 않는다.
+// 되살리기는 빠짐없이 본다. 바깥 글의 저장을 되돌려 출처를 뗀 뒤에 그 글에서 갈라진 글을 두 글 고르기로 고르는 것은 막지 못하나 이 씨앗들에는
+// 없다. 되돌리기와 다시 적용은 출처를 그 줄이 붙인 것만 떼고 붙이므로 다음 셋은 섞지 않는다.
 //   - 터미널이나 MCP가 이미 바깥 글을 믿는 기억의 글로 만든 기억(raised)
 //   - 바깥 글을 고친 세션이 그 글을 다시 말한 뒤 고침만 되돌리는 것. 다시 말하며 붙인 출처는 남는다
 //   - 출처만 붙인 줄을 되돌리고, 글이 바깥 글로 바뀐 뒤에 그 줄을 다시 적용하는 것
@@ -934,7 +984,7 @@ func TestWebWrites_무작위로_섞어도_바깥_글을_믿는_기억의_지금_
 	if ran < seeds {
 		return
 	}
-	for what, least := range map[string]int{"되돌리기": 20, "다시 적용": 2, "되살리기": 60, "되살리기 거절": 8, "두 글 고르기": 3} {
+	for what, least := range map[string]int{"되돌리기": 20, "다시 적용": 2, "되살리기": 60, "되살리기 거절": 8, "두 글 고르기": 3, "사용자의 말로 물린 바깥 글": 10, "들여옴": 20} {
 		if !t.Failed() && total[what] < least {
 			t.Errorf("섞은 것이 한쪽으로 쏠렸다: %s %d번", what, total[what])
 		}
