@@ -1,12 +1,13 @@
 package memory
 
-// 웹의 되살리기(RestoreSeen)가 지키는 것: 바깥에서 온 글을 더 믿는 기억의 지금 글로 만들지 않는다.
+// 웹의 되살리기(RestoreSeen)가 지키는 둘: 바깥에서 온 글을 더 믿는 기억의 지금 글로 만들지 않고, 기억을 상시 핵심에 올리지 않는다.
 
 import (
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -189,5 +190,94 @@ func TestRevertChanges_바깥_글을_고친_것을_되돌리면_그_고침의_�
 		if m := mustGet(t, s, oldID); m.Body+" "+m.Trust != want {
 			t.Errorf("redo=%v: %q %s, 바라는 것 %s", redo, m.Body, m.Trust, want)
 		}
+	}
+}
+
+// 웹에서 되살려도 상시 핵심은 되살리기 직전 그대로다: 그 버전이 핵심이었는지는 보지 않는다.
+func TestRestoreSeen_상시_핵심은_되살리기_직전_그대로다(t *testing.T) {
+	for _, was := range []bool{false, true} {
+		for _, now := range []bool{false, true} {
+			t.Run(fmt.Sprintf("그 버전 %v/지금 %v", was, now), func(t *testing.T) {
+				s, c := newTestStore(t)
+				seedMemory(t, s, oldID, fact("기억", "처음", "주제"))
+				if was {
+					must(t, pinning(oldID, true)(s))
+				}
+				version := mustGet(t, s, oldID).Version
+				must(t, bodyEdit(oldID, "다음")(s))
+				if was != now {
+					must(t, pinning(oldID, now)(s))
+				}
+				before := held(t, s)
+				c.t = c.t.Add(time.Minute)
+				seen := mustGet(t, s, oldID).Version
+				got, err := s.RestoreSeen(oldID, version, seen, webWho)
+				if err != nil || got.Memory.Version != seen+1 || got.Pinned != now || got.Memory.Body != "처음" || got.PinReason != "" {
+					t.Fatalf("%+v %v", got, err)
+				}
+				after := held(t, s)
+				back := mustFlip(t, s, false, got.ChangeID)
+				sameHeldNow(t, "되살리기를 되돌림", before, held(t, s))
+				if len(back.PinDropped) > 0 {
+					t.Errorf("잃은 핵심 %+v", back.PinDropped)
+				}
+				mustFlip(t, s, true, got.ChangeID)
+				sameHeldNow(t, "다시 적용", after, held(t, s))
+			})
+		}
+	}
+}
+
+func TestRestoreSeen_자리가_모자라면_핵심에서_내리고_까닭을_남긴다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", strings.Repeat("라", 900), ""))
+	must(t, bodyEdit(oldID, "짧은 글")(s))
+	must(t, pinning(oldID, true)(s))
+	for i := range 3 {
+		m, err := s.Save(fact(fmt.Sprintf("채움 %d", i), strings.Repeat("가", 780), ""))
+		must(t, err)
+		must(t, pinning(m.ID, true)(s))
+	}
+	before := held(t, s)
+	c.t = c.t.Add(time.Minute)
+	got, err := s.RestoreSeen(oldID, 1, mustGet(t, s, oldID).Version, webWho)
+	if err != nil || got.Pinned || got.PinReason != PinReasonCoreFull {
+		t.Fatalf("%v %v %q", err, got.Pinned, got.PinReason)
+	}
+	if e := mustLine(t, s, got.ChangeID); len(pinDropsOf(e.Notes)) != 1 {
+		t.Errorf("원장의 까닭 %v", e.Notes)
+	}
+	mustFlip(t, s, false, got.ChangeID)
+	sameHeldNow(t, "되돌림", before, held(t, s))
+}
+
+// 치운 기억은 핵심이 아니다. 되살려도 오르지 않고, 그 주제의 핵심을 대체해도 그 자리를 잇지 않는다: 웹은 기억을 핵심에 올리지 못한다.
+func TestRestoreSeen_치운_기억은_핵심이었어도_핵심의_자리를_얻지_않는다(t *testing.T) {
+	for _, held1 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("핵심이 그 주제에 있다 %v", held1), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "처음", "주제"))
+			must(t, pinning(oldID, true)(s))
+			must(t, removal(oldID)(s))
+			holder := ""
+			if held1 {
+				c.t = c.t.Add(time.Minute)
+				m, err := s.Save(fact("딴 기억", "자리를 얻은 글", "주제"))
+				must(t, err)
+				must(t, pinning(m.ID, true)(s))
+				holder = m.ID
+			}
+			before := held(t, s)
+			c.t = c.t.Add(time.Minute)
+			got, err := s.RestoreSeen(oldID, 2, mustGet(t, s, oldID).Version, webWho)
+			if err != nil || got.Pinned || mustGet(t, s, oldID).Pinned || mustGet(t, s, oldID).State != StateCurrent {
+				t.Fatalf("%+v %v", got, err)
+			}
+			if drops := pinDropsOf(mustLine(t, s, got.ChangeID).Notes); held1 != (len(drops) == 1) || held1 && (drops[0].Memory != holder || drops[0].Heir != oldID) {
+				t.Errorf("원장의 까닭 %+v", drops)
+			}
+			mustFlip(t, s, false, got.ChangeID)
+			sameHeldNow(t, "되돌림", before, held(t, s))
+		})
 	}
 }

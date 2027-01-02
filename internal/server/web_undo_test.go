@@ -1312,6 +1312,59 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	}
 }
 
+// 웹은 상시 핵심에 올리지 않는다. 핵심이던 것이 빠질 때만 알림이 말한다.
+func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const left = "핵심에서는 내렸습니다"
+	h := newHistory(t)
+	pin := func(id string, on bool) {
+		h.write(func(st *memory.Store) error {
+			_, _, err := st.SetPin(id, on, h.terminal(h.laptop))
+			return err
+		})
+	}
+	restore := func(id string) string {
+		body, _ := h.follow(one(t, h.page("/memories/"+id), "되살리기: 버전 1"))
+		return toastText(body)
+	}
+	long := strings.Repeat("긴 글 ", 220)
+	a := h.save(h.session("s-a"), memory.KindRule, "배포 요일", "월요일에 배포한다.", "배포 요일")
+	h.revise(h.session("s-a"), a.ID, "화요일에 배포한다.")
+	pin(a.ID, true)
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || !h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("지금 핵심인 기억: 알림 %q", got)
+	}
+	remove := func() {
+		h.write(func(st *memory.Store) error {
+			state := memory.StateRemoved
+			_, err := st.Update(memory.UpdateInput{ID: a.ID, State: &state, Who: h.terminal(h.laptop)})
+			return err
+		})
+	}
+	// 치운 기억은 이미 핵심이 아니다: 이번에 빠진 것이 아니다.
+	remove()
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("치운 핵심: 알림 %q", got)
+	}
+	// 핵심인 기억의 자리를 얻지만 핵심의 자리는 잇지 않는다.
+	remove()
+	b := h.save(h.session("s-b"), memory.KindRule, "새 배포 요일", "수요일에 배포한다.", "배포 요일")
+	pin(b.ID, true)
+	if got := restore(a.ID); !strings.Contains(got, "「새 배포 요일」 기억은 대체됐습니다") || !strings.Contains(got, left) || h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("핵심을 대체함: 알림 %q", got)
+	}
+	// 되살린 글이 길어 자리가 모자란다.
+	c := h.save(h.session("s-c"), memory.KindRule, "긴 규칙", long, "긴 규칙")
+	h.revise(h.session("s-c"), c.ID, "짧은 규칙.")
+	pin(c.ID, true)
+	for _, title := range []string{"채움 하나", "채움 둘", "채움 셋"} {
+		pin(h.save(h.session("s-d"), memory.KindRule, title, long, title).ID, true)
+	}
+	if got := restore(c.ID); !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("자리가 모자람: 알림 %q", got)
+	}
+}
+
 // 바깥에서 온 글은 더 믿는 기억으로 되살리지 못한다. 단추 자리에 까닭이 있고, 거절의 화면에도 그 단추가 없다.
 func TestRestore_바깥_글이면_단추_대신_까닭이_있고_직접_보내도_거절된다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")

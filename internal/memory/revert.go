@@ -95,6 +95,7 @@ type PinDrop struct {
 const (
 	PinReasonCoreFull    = "core_full"    // 그 층의 한도를 넘는다
 	PinReasonNotPinnable = "not_pinnable" // 그 기억은 핵심에 오를 수 없다(층·상태·믿음)
+	PinReasonWeb         = "web"          // 자리를 이을 기억을 웹에서 되살렸다: 웹은 핵심에 올리지 않는다
 )
 
 // ErrNotRevertable means a ledger line cannot be undone at all: it names a file but holds no content of it to put
@@ -139,6 +140,7 @@ type changeSet struct {
 	said        []string          // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
 	behind      map[string]string // 치워진 채 이 변경에 대체된 기억 → 대신한 기억(NoteBehind)
 	seated      []string          // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
+	noHeirs     bool              // 핵심 자리를 잇지 않는다(inheritPinsTx). 웹의 되살리기다
 	facts       splitFacts        // 갈라진 글에 대해 줄이 스스로 말하지 않는 것(split_facts.go)
 }
 
@@ -543,8 +545,10 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 	if c.Kind == ChangeRevert {
 		replaced = cs.displaced
 	}
-	if err := s.inheritPinsTx(tx, cs, replaced, w); err != nil {
-		return "", err
+	if !cs.noHeirs {
+		if err := s.inheritPinsTx(tx, cs, replaced, w); err != nil {
+			return "", err
+		}
 	}
 	c.Before.App = s.Guarded
 	if err := lowerWordsTx(tx, cs, c); err != nil {
@@ -2655,7 +2659,7 @@ func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, e
 // it at once. A pinned version gets its core place back when it fits (pinIfFits); else it is
 // restored without the pin and the result and the ledger note say so. The write policy is that of a revert.
 func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore, error) {
-	return s.restoreVersion(id, version, who, func(*sql.Tx) error { return nil })
+	return s.restoreVersion(id, version, who, false, func(*sql.Tx) error { return nil })
 }
 
 // RestoreSeen is RestoreVersion for one who saw the memory at version seen: when it is at another one now it changes nothing
@@ -2664,11 +2668,14 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 //
 // A version whose text came from outside is refused (ErrUntrusted) unless the memory itself is from outside (OutsideVersions): a restore keeps the
 // sources of the memory, so the text would be believed as much as they are.
+//
+// It leaves the core as it is, whether the version was in it or not: a memory that is in the core stays when it fits (else PinReason says
+// why not), and one that is not is not put in, nor takes the core place of a memory it puts out of its topic seat.
 func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionRestore, error) {
 	if s.Late != nil {
 		return VersionRestore{}, ErrUnseen
 	}
-	return s.restoreVersion(id, version, who, func(tx *sql.Tx) error {
+	return s.restoreVersion(id, version, who, true, func(tx *sql.Tx) error {
 		if m, err := getTx(tx, id); err != nil {
 			return err
 		} else if m.Version != seen {
@@ -2678,8 +2685,9 @@ func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionResto
 	})
 }
 
-// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes.
-func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
+// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes. keepsCore leaves the core as it is (RestoreSeen)
+// instead of going by the version.
+func (s *Store) restoreVersion(id string, version int, who Who, keepsCore bool, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
 	var res VersionRestore
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
@@ -2712,6 +2720,7 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
+		inCore := m.State == StateCurrent && m.Pinned
 		confirmed, same := s.late(tx).confirmed(m, snap, now), SameText(ContentOf(m), ContentOf(snap))
 		m.Kind, m.Scope, m.Project, m.Title, m.Body = snap.Kind, snap.Scope, snap.Project, snap.Title, snap.Body
 		m.Tags, m.Topic, m.Tools, m.Aliases = snap.Tags, snap.Topic, snap.Tools, snap.Aliases
@@ -2720,8 +2729,8 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 			m.Tags = []string{}
 		}
 		// 판을 pin 없이 먼저 쓰고(자리를 잡는다), 그 판이 pin이었으면 pinIfFits로 자리가 있을 때만 다시 올린다: 한도를 넘어도
-		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」).
-		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", false
+		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」). 핵심을 그대로 두는 복원은 고침처럼 쓴다: 맞지 않을 때만 쓰면서 빠진다.
+		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", keepsCore && inCore
 		// 복원은 사람·AI가 그 판을 다시 보고 고른 것이라 한 번의 확인으로 센다: 재검토일은 지금부터 그 주기로(검토 3).
 		reviewDays := m.ReviewDays
 		if reviewDays <= 0 {
@@ -2743,10 +2752,14 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 				return err
 			}
 		}
+		cs.noHeirs = keepsCore && !inCore
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)
+			if cs.noHeirs && d.Winner == id && d.Before.Pinned {
+				cs.dropped = append(cs.dropped, PinDrop{Memory: d.Before.ID, Heir: id, Reason: PinReasonWeb})
+			}
 		}
-		if snap.Pinned {
+		if keepsCore && inCore || !keepsCore && snap.Pinned {
 			pinned, why, err := s.pinIfFits(tx, id, who)
 			if err != nil {
 				return err
