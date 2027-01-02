@@ -81,7 +81,7 @@ func TestLedgerReadHeads_적힌_차례이고_때가_같아도_흔들리지_않�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := (LedgerHead{ID: e.ID, At: e.At, Kind: ChangeSave, Actor: ActorAI, Channel: e.Channel, Connection: ConnectionLocal}); first != w {
+	if w := (LedgerHead{ID: e.ID, At: e.At, Written: e.At, Kind: ChangeSave, Actor: ActorAI, Channel: e.Channel, Connection: ConnectionLocal}); first != w {
 		t.Errorf("첫 줄 %+v, 바라는 것 %+v", first, w)
 	}
 	if last.RevertOf != want[len(want)-2] || heads[len(heads)-2].RevertedBy != last.ID || last.Kind != ChangeRevert {
