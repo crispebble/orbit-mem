@@ -1312,6 +1312,48 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	}
 }
 
+// 바깥에서 온 글은 더 믿는 기억으로 되살리지 못한다. 단추 자리에 까닭이 있고, 거절의 화면에도 그 단추가 없다.
+func TestRestore_바깥_글이면_단추_대신_까닭이_있고_직접_보내도_거절된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const why = "바깥에서 온 글이라 이 글로 바꿀 수 없습니다"
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", map[string]any{"kind": "fact", "title": "휴지통", "body": "바깥의 글.", "appliesTo": "user",
+		"source": map[string]any{"kind": "file", "ref": "https://example.com/a", "trust": "untrusted"}}))
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), id, "바깥의 글을 보고 쓴 글.")
+	// 기억도 바깥 글뿐이면 전처럼 되살린다.
+	body := h.page("/memories/" + id)
+	first := one(t, body, "되살리기: 버전 1")
+	if strings.Contains(plainText(body), why) {
+		t.Errorf("바깥 글뿐인 기억인데 막는다")
+	}
+	h.w.later(time.Hour)
+	say := func(who memory.Who, text string) {
+		h.write(func(st *memory.Store) error {
+			_, err := st.Update(memory.UpdateInput{ID: id, Body: &text, Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: text}}, TrustLimit: memory.TrustOwner, Who: who})
+			return err
+		})
+	}
+	say(h.session("s-b"), "내 글.")
+	undo := one(t, h.page("/changes"), "되돌리기: 휴지통")
+	h.w.later(time.Hour)
+	say(h.session("s-c"), "내 다음 글.")
+	body = h.page("/memories/" + id)
+	if got := buttonsNamed(body, "되살리기: "); len(got) != 1 || got[0].name != "되살리기: 버전 3" || strings.Count(plainText(body), why) != 2 {
+		t.Errorf("단추 %+v\n%s", got, plainText(body))
+	}
+	first.form.Set("seen", "4")
+	h.refused(first, "되살리지 못했습니다", why)
+	if got := h.body(id); got != "내 다음 글." {
+		t.Errorf("지금 글 %q", got)
+	}
+	// 버전 3의 고침을 되돌리려다 막힌 화면: 되돌아갈 버전 2가 바깥 글이라 기억을 여는 길만 있다.
+	got := h.refused(undo, "되돌리지 못했습니다", "다시 바뀌었습니다")
+	if len(buttonsNamed(got, "버전 2로 되살리기")) != 0 || !strings.Contains(got, ">기억 열기</a>") {
+		t.Errorf("다음에 할 일: %s", alertBlock.FindString(got))
+	}
+}
+
 // linkOnly links the memory from to to with a memory_update that changes nothing else, and gives the line it wrote,
 // "" when it wrote none.
 func (h *history) linkOnly(from, to string) (line string) {

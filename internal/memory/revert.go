@@ -2661,6 +2661,9 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 // RestoreSeen is RestoreVersion for one who saw the memory at version seen: when it is at another one now it changes nothing
 // (ErrVersionConflict), and when it was deleted for good or moved away it is ErrNotFound. No memory is at version 0, so a caller
 // that does not say what it saw is refused. It is not for a late write (Store.Late), whose versions are not those here.
+//
+// A version whose text came from outside is refused (ErrUntrusted) unless the memory itself is from outside (OutsideVersions): a restore keeps the
+// sources of the memory, so the text would be believed as much as they are.
 func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionRestore, error) {
 	if s.Late != nil {
 		return VersionRestore{}, ErrUnseen
@@ -2671,7 +2674,7 @@ func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionResto
 		} else if m.Version != seen {
 			return ErrVersionConflict
 		}
-		return nil
+		return refuseOutside(tx, id, version)
 	})
 }
 
