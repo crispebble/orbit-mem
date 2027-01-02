@@ -168,6 +168,23 @@ func TestRestoreSeen_바깥_글은_그보다_믿는_기억의_지금_글이_되�
 	}
 }
 
+// 두 글 고르기도 들여온 출처의 때를 믿지 않는다: 바깥 글을 보고 여기서 출처 없이 고친 글은 밀렸을 때 고를 수 없다.
+func TestChooseSplit_시계가_빠른_컴퓨터에서_들여온_바깥_글을_보고_고친_글은_고르지_못한다(t *testing.T) {
+	s, c := newTestStore(t)
+	src := fromWeb
+	src.At = c.t.Add(48 * time.Hour).UnixMilli()
+	_, err := s.Import(Memory{ID: oldID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "기억", Body: "들여온 글", Version: 1, Sources: []Source{src}}, "시험", false)
+	must(t, err)
+	w := goOffline(t, s, c, 2)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, lostBody))
+	w.pcs[1].writes(h11, "", []string{oldID}, saidEdit(nowBody))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(w.pcs[0].waiting[0])
+	c.t = c.t.Add(time.Minute)
+	w.mustSend(w.pcs[1].waiting[0])
+	choiceRefused(t, s, SplitChoice{Mark: splitOf(t, s, oldID), Memory: oldID, Lost: true, Seen: mustGet(t, s, oldID).Version}, webWho, ErrUntrusted)
+}
+
 // 표시의 공통 글은 다른 기억의 버전일 수 있다(splitNote.BaseOf): 그 기억의 이력으로 가린다.
 func TestRestoreSeen_다른_기억의_바깥_글에서_시작한_밀린_글도_바깥_글이다(t *testing.T) {
 	for _, k := range []struct {

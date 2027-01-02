@@ -368,8 +368,11 @@ func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLi
 }
 
 // trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).
+//
+// 들여온 기억(ImportWith)의 바깥 출처는 때와 상관없이 센다: 그 때는 보낸 컴퓨터의 시계라 여기서 쓴 글보다 늦을 수 있다.
 func trustByThenTx(q querier, id string, at int64) (string, error) {
-	trusts, err := readTrusts(q, `memory_id=? AND at<=?`, id, at)
+	trusts, err := readTrusts(q, `memory_id=? AND (at<=? OR trust IN (?,?)
+		AND (SELECT action FROM memory_versions WHERE memory_id=? ORDER BY version LIMIT 1)=?)`, id, at, TrustUntrusted, TrustSystem, id, VersionImport)
 	if err != nil {
 		return "", err
 	}
