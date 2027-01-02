@@ -532,9 +532,19 @@ func commonTextTx(q querier, ids []string, seen Basis) (note splitNote, text Con
 		}
 		for _, lost := range []bool{false, true} { // 밀린 글보다 현재값이었던 글을 먼저 본다
 			for _, v := range slices.Backward(vs) {
-				if c := ContentOf(v.Memory); (v.Action == actionSplitLost) == lost && SameText(c, seen.Content) {
-					return splitNote{Base: v.Version, BaseOf: id}, c, nil
+				c := ContentOf(v.Memory)
+				if (v.Action == actionSplitLost) != lost || !SameText(c, seen.Content) {
+					continue
 				}
+				if note.Base == baseUnknown || v.At <= seen.At {
+					note, text = splitNote{Base: v.Version, BaseOf: id}, c
+				}
+				if v.At <= seen.At { // 쓴 쪽이 본 뒤에 남이 다시 말한 버전은 그쪽이 시작한 글이 아니다
+					break
+				}
+			}
+			if note.Base != baseUnknown {
+				return note, text, nil
 			}
 		}
 	}

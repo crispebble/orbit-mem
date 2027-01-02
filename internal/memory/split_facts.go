@@ -627,8 +627,17 @@ func (w *splitWork) untoldTx(id string, text Content, seenAt int64, all bool) er
 	if err != nil {
 		return err
 	}
+	past, err := w.pastTx(id)
+	if err != nil {
+		return err
+	}
+	if err := w.loadTx([]string{id}); err != nil {
+		return err
+	}
 	for _, s := range by {
-		if s.again || s.line == w.line.id {
+		// 밀리고도 표시가 없는 글은, 다시 저장한 뒤에 남이 고쳐 갈라진 것이 아니라고 본 것이다(editTx).
+		if s.again || s.line == w.line.id || !slices.ContainsFunc(w.rows, func(m *splitMark) bool { return m.By == s.line && m.holder() == id }) &&
+			slices.ContainsFunc(past.versions, func(v Version) bool { return v.Version == s.version && v.Action == actionSplitLost }) {
 			continue
 		}
 		knows, err := w.knowsSaidTx(s.line, s.at, seenAt)

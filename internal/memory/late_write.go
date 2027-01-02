@@ -488,6 +488,19 @@ func (j *judging) editTx(id string) error {
 			edited, seen.Title, seen.Body, times.TextAt = true, now.Title, now.Body, 0
 		}
 	}
+	trusted := slices.ContainsFunc(w.srcs, func(src Source) bool { return !Untrusted(src.Trust) })
+	putsBack := false // 고치지 않은 글이 믿을 수 없는 글을 물리고 도로 섰다
+	if (edited || w.save != nil) && trusted && Untrusted(now.Trust) && mine.State == StateCurrent && !SameText(mine, ContentOf(now)) {
+		// 믿을 수 없는 글은 나중에 썼어도 믿는 글을 이기지 못한다: 때를 견주지 않고 이 쓰기의 글이 선다.
+		putsBack = !edited
+		edited, seen.Title, seen.Body = true, now.Title, now.Body
+		times.TextAt, times.ChosenAt, times.SaidAt = 0, 0, 0
+		if was, err := awayBeforeTx(tx, now); err != nil {
+			return err
+		} else if was != nil { // 그 글이 되살린 기억이다: 되살리기 전의 치움과 때를 견준다
+			times.State, times.StaleReason, times.StateAt = was.Memory.State, was.Memory.StaleReason, was.At
+		}
+	}
 	if edited && times.SaidAt > j.now { // 이 쓰기보다 나중에 남이 그 글을 다시 말했다: 쓴 쪽이 본 글이어도 밀리면 남의 글이다
 		l.run.knew(now.ID, lostBase{note: base, unseen: true})
 	}
@@ -498,7 +511,7 @@ func (j *judging) editTx(id string) error {
 		if err != nil {
 			return err
 		}
-		if seats && !back && now.State == StateSuperseded {
+		if seats && !back && now.State == StateSuperseded && !putsBack { // 곁의 표시는 물린 글의 것이라 이 글의 자리를 말하지 않는다
 			if back, err = j.contestsTx(now); err != nil {
 				return err
 			}
@@ -509,6 +522,14 @@ func (j *judging) editTx(id string) error {
 		j.weighed = append(j.weighed, id)
 	}
 	mayOver := w.mayOver == nil || w.mayOver(now)
+	if mayOver && now.State == StateRemoved && len(w.srcs) > 0 && !trusted {
+		// 치워진 기억 곁에서 믿는 글이 기다린다: 믿을 수 없는 글로 되살리면 그 글을 이긴 것이 된다.
+		waits, err := j.believedTx(now.ID)
+		if err != nil {
+			return err
+		}
+		mayOver = !waits
+	}
 	if w.restores && !SameText(mine, ContentOf(now)) {
 		// 되살리기는 그 글을 고른 것이다. 쓴 쪽이 보던 글과 같은 글이어도 그새 바뀐 글을 고친 것으로 본다. 더 나중 글에 지면 밀린 글이지만,
 		// 그 글이 바로 되살린 글에서 이어 쓴 것이면 갈라진 것이 없다.
@@ -546,7 +567,7 @@ func (j *judging) editTx(id string) error {
 		}
 	}
 	// 다시 저장한 글은 지금의 글과 상태보다 나중에 한 것인데도 남지 않았을 때만 진 것이다. 먼저 한 것이면 남이 그 뒤에 바꾼 것이다.
-	lost, where := v.KeepMine || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
+	lost, where := v.KeepMine && !(putsBack && j.now <= times.StateAt) || restates && j.now > max(times.TextAt, times.StateAt) && !(next.State == StateCurrent && SameText(v.Write, mine)), ""
 	for _, src := range w.srcs {
 		if !lost && SameText(ContentOf(next), told) {
 			next.Trust = higherTrust(next.Trust, src.Trust)
@@ -654,6 +675,8 @@ func (j *judging) editTx(id string) error {
 			action = actionRestated
 		} else if taken {
 			action, reason = "supersede", next.StaleReason
+		} else if putsBack && !lost {
+			action = actionUndo // 그 글을 새로 고른 것이 아니다: 앞뒤의 고침과는 다시 저장한 것으로 견준다
 		} else if w.looked && !holds { // 본 적 없는 글은 확인한 것이 아니다: 주기만 바꿨다(sayersTx)
 			action = "update"
 		}
@@ -779,6 +802,49 @@ func (j *judging) saidLaterTx(m Memory) (bool, error) {
 		text, sourced, err := writtenTextTx(j.tx, m.ID, o.Lost)
 		if err != nil || !sourced || !Untrusted(text.Trust) || Untrusted(m.Trust) {
 			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// awayBeforeTx is the version in which m, a current memory, was removed until the text it has now made it current again. nil when that text did not.
+func awayBeforeTx(tx *sql.Tx, m Memory) (*Version, error) {
+	vs, err := historyTx(tx, m.ID)
+	if err != nil || len(vs) == 0 {
+		return nil, err
+	}
+	vs = slices.DeleteFunc(vs, func(v Version) bool { return v.Action == actionSplitLost })
+	i := textSince(vs, len(vs)-1) - 1
+	if m.State != StateCurrent || i < 0 || vs[i].Memory.State != StateRemoved {
+		return nil, nil
+	}
+	for i > 0 && vs[i-1].Memory.State == StateRemoved {
+		i--
+	}
+	return &vs[i], nil
+}
+
+// believedTx says whether a text with a source that is believed waits in a mark of memory id, put aside by nothing but the state of the memory.
+func (j *judging) believedTx(id string) (bool, error) {
+	w := j.s.newSplitWork(j.tx, changeLine{conn: j.w.who.Connection})
+	if err := w.loadTx([]string{id}); err != nil {
+		return false, err
+	}
+	for _, o := range w.rows {
+		if o.holder() != id {
+			continue
+		}
+		if alive, err := w.aliveTx(o.By); err != nil {
+			return false, err
+		} else if ends, err := w.endsTx(o); err != nil {
+			return false, err
+		} else if !alive || o.finished() || len(ends) > 0 {
+			continue
+		}
+		if text, err := lostTextTx(j.tx, *o); err != nil {
+			return false, err
+		} else if text.Trust != "" && !Untrusted(text.Trust) {
+			return true, nil
 		}
 	}
 	return false, nil

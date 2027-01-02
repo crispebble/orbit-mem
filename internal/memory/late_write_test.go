@@ -1102,14 +1102,15 @@ func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t
 		return err
 	}
 	for _, k := range []struct {
-		name string
-		mine []func(*Store) error
+		name   string
+		mine   []func(*Store) error
+		resaid bool
 	}{
-		{"사용자의 말로 다시 저장", []func(*Store) error{saveBy(again)}},
-		{"AI가 다시 저장", []func(*Store) error{saveBy(byAI)}},
-		{"말을 달고 태그만 고침", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Sources: words})}},
-		{"말만 더함", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Sources: words})}},
-		{"다시 저장하고 핵심에 올림", []func(*Store) error{saveBy(again), pin}},
+		{"사용자의 말로 다시 저장", []func(*Store) error{saveBy(again)}, true},
+		{"AI가 다시 저장", []func(*Store) error{saveBy(byAI)}, true},
+		{"말을 달고 태그만 고침", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}, Sources: words})}, false},
+		{"말만 더함", []func(*Store) error{updateBy(UpdateInput{ID: oldID, Sources: words})}, false},
+		{"다시 저장하고 핵심에 올림", []func(*Store) error{saveBy(again), pin}, true},
 	} {
 		for _, order := range orders(len(k.mine), 1) {
 			t.Run(fmt.Sprint(k.name, order), func(t *testing.T) {
@@ -1133,21 +1134,28 @@ func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t
 					if refusable := pc == 1 || len(k.mine) == 2 && next[pc] == 2; op.err != nil && !(refusable && errors.Is(op.err, ErrUntrusted)) {
 						t.Fatal(op.err)
 					}
-					if order[0] == 1 && op.err == nil && (l.Outcome != LateApplied || len(l.Notes) != 0) {
-						t.Errorf("%q %v", l.Outcome, l.Notes)
+					outcome := LateApplied
+					if k.resaid && pc == 0 && next[pc] == 1 {
+						outcome = LateSplit // 먼저 온 웹 글이 밀렸다
+					}
+					if order[0] == 1 && op.err == nil && (l.Outcome != outcome || len(l.Notes) != 0) {
+						t.Errorf("%q %v, 바라는 것 %q", l.Outcome, l.Notes, outcome)
 					}
 				}
 				m, err := s.Get(oldID)
-				if err != nil || m.Body == body && (m.Trust != TrustUntrusted || m.Pinned) || m.Body != body && order[0] == 1 {
+				stands := order[0] == 0 || k.resaid // 그 글을 다시 말한 쪽은 믿는 글이라, 나중에 쓴 웹 글이 먼저 와 있어도 선다
+				if err != nil || m.Body == body && (m.Trust != TrustUntrusted || m.Pinned) || (m.Body == "바탕") != stands || stands && Untrusted(m.Trust) {
 					t.Errorf("글 %q의 등급 %s, 핵심 %v, 출처 %+v %v", m.Body, m.Trust, m.Pinned, m.Sources, err)
 				}
 				if len(holdsText(t, s, userWords)) == 0 {
 					t.Error("함께 온 말이 어디에도 없다")
 				}
-				if order[0] == 1 {
-					if n, err := s.SplitCount(); err != nil || n != 0 {
-						t.Errorf("진 글이 없는데 표시 %d개 %v", n, err)
-					}
+				want := []string{}
+				if k.resaid && order[0] == 1 {
+					want = []string{oldID + ": " + body + " < 바탕"}
+				}
+				if got := lostTexts(t, s); order[0] == 1 && !slices.Equal(got, want) {
+					t.Errorf("표시 %q, 바라는 것 %q", got, want)
 				}
 			})
 		}

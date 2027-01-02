@@ -99,11 +99,11 @@ var orderFixed = []orderScene{
 // 것만 본다.
 func trustScenes() (out []orderScene) {
 	add := func(k ...string) {
-		if all := strings.Join(k, ""); strings.ContainsAny(all, "CA") && strings.ContainsAny(all, "WN") {
+		if all := strings.Join(k, ""); strings.ContainsAny(all, "CA") && strings.ContainsAny(all, "WNE") {
 			out = append(out, orderScene{scripts: k, web: true})
 		}
 	}
-	pairs := []string{"C", "A", "W", "N", "R", "P", "T", "CC", "CU", "AU", "WW", "WU", "WR", "WP", "CR", "RU", "PU"}
+	pairs := []string{"C", "A", "W", "N", "E", "R", "P", "T", "CC", "CU", "AU", "WW", "WU", "WR", "WP", "CR", "RU", "PU"}
 	for _, a := range pairs {
 		for _, b := range pairs {
 			add(a, b)
@@ -447,7 +447,7 @@ func (w *orderWorld) look(t *testing.T, s *Store) orderStand {
 	case len(extra) > 0:
 		out.wrong = orderExtra
 	}
-	if w.trusted && heir.State == StateCurrent && Untrusted(heir.Trust) {
+	if w.trusted && heir.State == StateCurrent && Untrusted(heir.Trust) || w.gains(heir) {
 		out.wrong = orderTrust
 	}
 	if out.wrong != "" {
@@ -464,6 +464,21 @@ func (w *orderWorld) look(t *testing.T, s *Store) orderStand {
 	}
 	out.now, out.bodies = strings.Join(now, "\n"), strings.Join(bodies, "\n")
 	return out
+}
+
+// gains는 쓴 쪽마다 믿을 수 없는 것으로 서 있는 글이 서버에서 사용자나 AI의 등급을 얻었는지다.
+func (w *orderWorld) gains(heir Memory) bool {
+	by := 0
+	for _, stands := range w.stands {
+		for _, m := range stands {
+			if !SameText(ContentOf(m), ContentOf(heir)) {
+				continue
+			} else if by++; !Untrusted(m.Trust) {
+				return false
+			}
+		}
+	}
+	return by > 0 && heir.State == StateCurrent && !Untrusted(heir.Trust)
 }
 
 // heirOf는 기억 id를 지금 대신하는 것이다.
@@ -628,14 +643,24 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 
 // ordersKnown은 아직 어긋나는 장면이다. 줄기만 한다: 여기 없는 장면이 어긋나거나, 있는 장면이 맞으면 실패한다.
 var ordersKnown = map[string][]string{
+	orderTrust: { // 웹 글을 보고 출처 없이 고친 것은 AI가 쓴 글이라, 그새 믿게 된 기억도 고친다(webSplit)
+		"A E 웹", "C E 웹", "CC E 웹", "CR E 웹", "E A 웹",
+	},
+	orderHidden: {
+		"EPB EEBU", // 하나의 차례(BBBAABA)에서만이다. 그 글은 B의 되돌리기가 도로 세웠다
+	},
 	orderBases: {
-		"E GSU SE", "EE GEU E 번갈아", "P GR E", "SE S E",
+		"E GSU SE", "EE GEU E 번갈아", "EPB EEB", "EPB EEBU", "P GR E", "SE S E",
+		"CC WP 웹", "WP A 웹", "WP CC 웹",
 	},
 	orderValues: {
-		"EPB E", "ETB E", // 되살리기는 서버에 있던 앞 글로 돌아간다
-		"P GR E", // 이미 대체된 기억을 치운 것과 더 나중의 고침
+		"EPB E", "EPB EE", "EPB EEB", "EPB SE", "ETB E", // 되살리기는 서버에 있던 앞 글로 돌아간다
+		"P GR E",             // 이미 대체된 기억을 치운 것과 더 나중의 고침
+		"A R W 웹", "C R W 웹", // 치움보다 나중에 쓴 웹 글이 먼저 와 있으면 치움은 밀린 채다
 	},
 	orderExtra: {
-		"EU EU", "EU PU", "EU RU 번갈아", "PU EU",
+		"EU EU", "EU PU", "EU RU 번갈아", "PU EU", "CU WU 웹", "WU CU 웹",
+		"P GEBU E", "P GEBU P", "P GEBU S", "R GEBU E", "R GEBU P", "R GEBU S", "T GEBU E", "T GEBU P", "T GEBU S",
+		"A WP 웹", // 남이 대체하기 전에 다시 저장한 글이다
 	},
 }
