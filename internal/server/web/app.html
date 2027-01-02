@@ -17,7 +17,7 @@
 <nav class="menu" aria-label="{{.T "web.menu.label"}}" data-part="nav">
 <div class="navs">{{template "nav-memory" .}}{{/* 적용 대상이 놓일 자리 */}}{{block "nav-places" .}}{{end}}</div>
 <div class="foot">
-<a href="/connections"{{if eq .Menu.Section "connections"}} aria-current="page"{{end}}>{{template "icon" "link"}}<span>{{.T "web.menu.connections"}}</span></a>
+<a href="/connections"{{if eq .Menu.Section "connections"}} aria-current="page"{{end}}>{{template "icon" "link"}}<span>{{.T "web.menu.connections"}}</span>{{with .Menu.Connections}}<small class="count" id="menu-connections">{{.}}</small>{{end}}</a>
 {{if .Menu.Admin}}<a href="/users"{{if eq .Menu.Section "users"}} aria-current="page"{{end}}>{{template "icon" "users"}}<span>{{.T "web.menu.users"}}</span>{{if .Menu.Waiting}} <b class="count" role="img" aria-label="{{.T "web.users.requests" .Menu.Waiting}}">{{.Menu.Waiting}}</b>{{end}}</a>
 <a href="/settings"{{if eq .Menu.Section "settings"}} aria-current="page"{{end}}>{{template "icon" "settings"}}<span>{{.T "web.menu.settings"}}</span></a>
 {{end}}<a href="/account"{{if eq .Menu.Section "account"}} aria-current="page"{{end}}>{{template "icon" "account"}}<span>{{.T "web.menu.account"}}</span></a>

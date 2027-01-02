@@ -1201,3 +1201,36 @@ func TestChanges_읽기_오류로_센_메뉴의_수는_기억해_두지_않는�
 		t.Errorf("두 글의 수 %d", got)
 	}
 }
+
+// 메뉴의 「연결」 곁 수는 연결 화면 제목의 수(끊지 않은 연결)와 같다.
+func TestMenu_연결의_수는_연결_화면의_제목과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	menu := regexp.MustCompile(`id="menu-connections"[^>]*>([0-9]+)<`)
+	title := regexp.MustCompile(`</h1><small>([0-9]+)</small>`)
+	h := newHistory(t) // 연결 셋: 기기, 거실 노트북, 서재 컴퓨터
+	// 끊은 연결은 세지 않는다.
+	if err := h.w.accounts.Revoke(h.who.ID, h.desk.dev.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := menuNumber(title, h.page("/connections")); got != 2 {
+		t.Fatalf("바탕: 연결 화면의 수 %d", got)
+	}
+	for _, path := range []string{"/connections", "/account", "/changes", "/memories"} {
+		if got := menuNumber(menu, h.page(path)); got != 2 {
+			t.Errorf("%s의 메뉴: %d", path, got)
+		}
+	}
+	// 연결이 없으면 수를 두지 않는다.
+	w := newPublicWeb(t)
+	userWith(t, w.accounts, "하늘", goodPassword)
+	if body := w.browser().get("/account", w.browser().login("하늘", goodPassword)).Body.String(); menu.MatchString(body) || !strings.Contains(body, `href="/connections"`) {
+		t.Errorf("연결이 없는 계정의 메뉴:\n%s", body)
+	}
+	// 세지 못하면 수 없이 나온다.
+	if _, err := h.w.accounts.db.Exec(`ALTER TABLE devices RENAME COLUMN name TO name_away`); err != nil {
+		t.Fatal(err)
+	}
+	if body := h.page("/account"); menu.MatchString(body) || !strings.Contains(body, `href="/connections"`) {
+		t.Errorf("세지 못한 메뉴:\n%s", body)
+	}
+}

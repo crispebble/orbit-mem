@@ -80,10 +80,15 @@ type menu struct {
 	Mark    string       // 로그인한 계정의 표시(accountMark)
 	Scripts bool         // 스크립트를 쓸 수 있는 길인가. guardPage만 정한다
 	counts  func() menuNumbers
+
+	connections func() int
 }
 
-// Counts are the numbers of the menu.
+// Counts are the numbers of the memory screens in the menu.
 func (m *menu) Counts() menuNumbers { return m.counts() }
+
+// Connections is the number beside the connections in the menu, 0 for none to show.
+func (m *menu) Connections() int { return m.connections() }
 
 // T is the text of key in the language of the page.
 func (v *view) T(key string, args ...any) string { return i18n.TIn(v.Lang, key, args...) }
@@ -102,7 +107,7 @@ func newView(r *http.Request, title string) *view {
 	v.Title = v.T(title)
 	if who, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
 		v.User, v.Disk = who.name, who.disk
-		v.Menu = &menu{who.admin, who.section, who.waiting, who.pages, who.mark, who.scripts, who.counts}
+		v.Menu = &menu{who.admin, who.section, who.waiting, who.pages, who.mark, who.scripts, who.counts, who.connections}
 	}
 	return v
 }
