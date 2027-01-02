@@ -1428,6 +1428,9 @@ type UpdateInput struct {
 	// changeKind is the kind of change the ledger line keeps (Change.Kind) when the caller is a path of its own
 	// (the daily tidy's expiry and map move); empty is update or remove.
 	changeKind string
+	// op, when set, is the operation the write policy is asked for instead of edit or remove: OpChoose for the text
+	// chosen of a split, which a channel that may not edit does.
+	op string
 	// labels says that the writer only put a label on the memory and did not look at what it says (a topic item of a cleanup
 	// report, or an edit item of its topic or tags alone): the update is no confirmation (confirmsReview).
 	labels bool
@@ -1744,6 +1747,9 @@ func (in UpdateInput) permitted() ([]Source, Permit, error) {
 	op := OpEdit
 	if in.State != nil && *in.State == StateRemoved {
 		op = OpRemove
+	}
+	if in.op != "" {
+		op = in.op
 	}
 	if in.Who.quote() != "" { // 함께 준 사용자 말은 사용자 말 출처처럼 믿는다(owner)
 		srcTrust = TrustOwner
@@ -2364,6 +2370,12 @@ func (s *Store) List(states ...string) ([]Memory, error) {
 }
 
 func (s *Store) list(states []string) ([]Memory, error) { return listTx(s.db, states) }
+
+// CurrentCount is how many memories are in use. It reads no text.
+func (s *Store) CurrentCount() (n int, err error) {
+	err = s.db.QueryRow(`SELECT COUNT(*) FROM memories WHERE state=?`, StateCurrent).Scan(&n)
+	return n, err
+}
 
 func listTx(q querier, states []string) ([]Memory, error) {
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(states)), ",")

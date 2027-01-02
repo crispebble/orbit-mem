@@ -133,7 +133,12 @@ const (
 	ChannelLearnReport  = "learn_report" // 정리 에이전트의 보고
 	ChannelDaily        = "daily"        // 하루 정리(모델 없음): 휘발 만료, 범위 옮기기, 스키마 이전의 조정
 	ChannelCLI          = "cli"          // 사람의 명령
+	ChannelWeb          = "web"          // 서버 웹에 로그인한 사람: 되돌리기와 두 글 고르기만
 )
+
+// ChangeChoose is the kind of the change that settles a split text by choosing one of the two (the one the memory
+// has now, or the other one).
+const ChangeChoose = "choose"
 
 // ConnectionLocal is the connection of a change made by this computer's own orbit-mem (the only one in this
 // version; the next one adds device tokens and connectors).

@@ -251,8 +251,8 @@ func TestServe_포트를_잡은_뒤_옛_계정_DB를_올린다(t *testing.T) {
 	if err := <-ended; err != nil {
 		t.Error(err)
 	}
-	copies, err := filepath.Glob(filepath.Join(dir, "backups", "before-accounts-3-*.sqlite"))
-	if v := userVersion(t, dir); v != 3 || err != nil || len(copies) != 1 {
+	copies, err := filepath.Glob(filepath.Join(dir, "backups", "before-accounts-4-*.sqlite"))
+	if v := userVersion(t, dir); v != 4 || err != nil || len(copies) != 1 {
 		t.Errorf("버전 %d, 사본 %v %v", v, copies, err)
 	}
 	// 올린 뒤에는 명령이 된다

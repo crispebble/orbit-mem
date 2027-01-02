@@ -56,6 +56,10 @@ type Server struct {
 	direct   bool             // WithoutProxy
 	mcp      http.Handler     // remote.go
 	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
+
+	memoryPaths map[string]bool // 이 서버에 있는 기억 화면의 길(web_return.go)
+	searches    searchQueue     // 로그인마다 도는 찾기 하나(searches.go)
+	counted     menuCache       // 메뉴의 수(menu_counts.go)
 }
 
 // New is a Server on the data folder dir. logs may be nil.
@@ -65,7 +69,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	}
 	now := func() time.Time { return accounts.Now() }
 	s := &Server{accounts: accounts, log: logs, lang: i18n.Current(),
-		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, session: accounts.Session, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
 		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},
@@ -79,7 +83,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	if s.setup && s.public != nil {
 		s.gate = &gate{now: now, any: func() (bool, error) { users, err := accounts.Users(); return len(users) > 0, err }}
 	}
-	s.mux = s.newMux(s.routes())
+	routes := s.routes()
+	s.memoryPaths = memoryPaths(routes)
+	s.mux = s.newMux(routes)
 	return s
 }
 
@@ -527,7 +533,30 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, id Identity) {
 			out.Connections = &names
 		}
 	}
+	if id.Access.allows(AccessWrite) { // 읽기 전용 연결은 짝을 보내지 않는다
+		if tag, err := s.accounts.ProductsTag(id); err != nil { // 이름처럼, 읽지 못해도 바뀐 것은 준다
+			s.log.Printf("products: %v", err)
+		} else {
+			out.Products = &tag
+		}
+	}
 	writePacked(w, r, out)
+}
+
+// setProducts keeps what the device says of its products in place of what it said before.
+func (s *Server) setProducts(w http.ResponseWriter, r *http.Request, id Identity) {
+	var in cloudapi.ProductsIn
+	if !read(w, r, &in) {
+		return
+	}
+	switch err := s.accounts.SetProducts(id, in.Pairs); {
+	case errors.Is(err, errPairs): // 까닭에 키를 싣지 않는다: 저장소의 이름과 폴더의 경로다
+		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
+	case err != nil:
+		s.fail(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
 }
 
 // names is Accounts.ConnectionNames, false when they cannot be read: what they go with is right without them.

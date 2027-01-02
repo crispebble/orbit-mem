@@ -87,8 +87,12 @@ const markSlack = 64 << 10
 // FlagConflict marks candidate memoryID as going against the user's rule
 // ruleID. A marked candidate is not confirmed automatically; the audit list
 // shows it. The same open mark is returned as is. In a store with a Room the mark may take the DB a little past it
-// (markSlack): the save it is about went in just before.
+// (markSlack): the save it is about went in just before. A writer whose channel may not edit (the web page) gets
+// ErrNotAllowed.
 func (s *Store) FlagConflict(memoryID, ruleID, note string, w Who) (Flag, error) {
+	if _, err := checkWrite(w, OpEdit, ""); err != nil {
+		return Flag{}, err
+	}
 	var f Flag
 	err := s.inTx(func(tx *sql.Tx) (err error) { // 표시는 옛 기억 옆에 보인다: 지키는 기억 옆이면 inTx가 막는다(guard.go)
 		f, err = s.flagConflictTx(tx, memoryID, ruleID, note, w)
@@ -130,8 +134,12 @@ func (s *Store) flagConflictTx(tx *sql.Tx, memoryID, ruleID, note string, w Who)
 // ResolveFlag closes a mark with how it was settled (dismissed, confirmed, hidden…). Closing a conflict as
 // dismissed keeps the old value: nothing is replaced, and only the user's words replace it afterwards
 // (revertedOldTx). The user's words on the newer side make it the current value then (settleConflictsAfterQuote
-// reads the dismissed pair as a kept one).
+// reads the dismissed pair as a kept one). A writer whose channel may not edit gets ErrNotAllowed: the web page
+// settles a split text by choosing, which keeps a ledger line.
 func (s *Store) ResolveFlag(id, resolution string, w Who) error {
+	if _, err := checkWrite(w, OpEdit, ""); err != nil {
+		return err
+	}
 	if err := s.inTx(func(tx *sql.Tx) error {
 		ids := []string{id}
 		var split bool
@@ -546,8 +554,11 @@ func (s *Store) countProcedureSince(r *RepeatedCorrection, works map[string]bool
 }
 
 // Acknowledge marks an audit item reviewed: a repeated correction counts again
-// from now on.
+// from now on. A writer whose channel may not edit gets ErrNotAllowed.
 func (s *Store) Acknowledge(key string, w Who) error {
+	if _, err := checkWrite(w, OpEdit, ""); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(key, "correction:") {
 		return i18n.Errorf("memory.err.no_flag", ErrInvalid, key)
 	}

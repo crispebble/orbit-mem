@@ -81,7 +81,7 @@ func (s *Server) setUp(w http.ResponseWriter, r *http.Request, _ Identity) {
 		s.showSetup(w, r, setupData{Code: code, Name: in.Name, Signup: in.Signup}, err) // 비밀번호는 다시 싣지 않는다
 		return
 	}
-	if err := s.signIn(w, r, u); err != nil { // 계정은 만들었다: 설정은 끝났고, 로그인만 남았다
+	if _, err := s.signIn(w, r, u); err != nil { // 계정은 만들었다: 설정은 끝났고, 로그인만 남았다
 		s.log.Printf("error %v", err)
 		toLogin(w, r, "setup-done")
 		return

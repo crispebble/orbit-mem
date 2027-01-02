@@ -436,6 +436,9 @@ func (a *app) cloudSync(ctx context.Context) error {
 	if errors.Is(err, cloud.ErrBusy) {
 		return i18n.Errorf("cli.cloud.err.busy")
 	}
+	if err == nil {
+		sendProducts(ctx, d)
+	}
 	// 받기가 실패해도 보낸 것과 남은 것은 말한다.
 	left, lerr := d.Unsent()
 	if drained.Sent+left.Waiting+left.Refused > 0 {
@@ -1163,7 +1166,9 @@ func cmdCloud(a *app, args []string) error {
 		ctx, cancel := context.WithTimeout(ctx, cloudSyncWait)
 		defer cancel()
 		_, _ = d.DrainUnasked(ctx, 0)
-		_, _ = d.Sync(ctx, 0)
+		if _, err := d.Sync(ctx, 0); err == nil {
+			sendProducts(ctx, d)
+		}
 		return nil
 	case what == "sync":
 		if _, err := connected(d); err != nil {

@@ -1,0 +1,61 @@
+{{/* 기억 하나: 머리 줄(목록으로, 앞뒤), 종류와 적용 대상, 제목, 언제 누가, 글, 출처, 이어진 기억, 이력. 읽기만 한다.
+   기억의 글은 글자 그대로라 .body와 이력의 글은 줄바꿈을 지킨다: 그 태그 안에는 빈칸을 더하지 않는다. */}}
+{{define "memory"}}{{$v := .V}}<div class="top"><div class="piece glass turn"><a class="ic back" href="{{.Back}}" data-swap="list notice" aria-label="{{$v.T "web.memory.back"}}" title="{{$v.T "web.memory.back"}}">{{template "micon" "back"}}</a>{{if .Prev}}<a class="ic" id="prev" href="{{.Prev}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.prev"}}" title="{{$v.T "web.memory.prev"}}">{{template "micon" "up"}}</a>{{else}}<span class="ic off" id="prev" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "up"}}</span>{{end}}{{if .Next}}<a class="ic" id="next" href="{{.Next}}" data-swap="memory notice" aria-label="{{$v.T "web.memory.next"}}" title="{{$v.T "web.memory.next"}}">{{template "micon" "down"}}</a>{{else}}<span class="ic off" id="next" aria-hidden="true"{{if not .Of}} hidden{{end}}>{{template "micon" "down"}}</span>{{end}}<small id="at">{{if .Of}}{{.At}} / {{.Of}}{{else if .Ties}}{{$v.T "web.memory.ties"}}{{end}}</small></div></div>
+<div class="scroll" data-scroll="memory"><article class="sheet plate">
+<div class="facts">{{range .Chips}}<span class="chip{{if .Warn}} warn{{end}}{{if .Plain}} plain{{end}}"{{if .Plain}} lang=""{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</div>
+<h1 id="memory-title" tabindex="-1" lang="">{{.Title}}</h1>
+<p class="when">{{.When}}</p>
+{{if .Note}}<div class="mnote">{{template "micon" "remove"}}<div><p>{{.Note}}</p>{{if .Why}}<p lang="">{{.Why}}</p>{{end}}</div></div>
+{{end}}{{if .Split}}{{template "split-texts" .}}{{else if and .Change (or .Change.TitleDiff .Change.BodyDiff)}}<div class="look"><div class="seg" role="radiogroup" aria-label="{{$v.T "web.memory.look"}}"><label><input type="radio" name="look" id="look-diff" checked>{{$v.T "web.memory.changed"}}</label><label><input type="radio" name="look" id="look-now">{{$v.T "web.memory.look.now"}}</label></div>
+<div class="body was" lang="">{{with .Change.TitleDiff}}<p class="vtitle">{{template "diff" .}}</p>{{end}}{{template "diff" .Change.BodyDiff}}</div><div class="body now" lang="">{{.Body}}</div></div>
+{{else}}<div class="body" lang="">{{.Body}}</div>
+{{end}}{{range .Said}}<p class="said"><span>{{$v.T "web.memory.said"}}</span><q lang="">{{.}}</q></p>
+{{end}}{{range .Unverified}}<p class="said"><span>{{$v.T "web.memory.source"}}</span>{{.}}</p>
+{{end}}{{if .Ties}}<section class="mpart"><h2>{{$v.T "web.memory.ties"}} <small>{{len .Ties}}</small></h2><ul class="ties">
+{{range .Ties}}<li><a id="tie-{{.ID}}" href="{{.Href}}" data-swap="memory notice">{{template "micon" .Icon}}<b lang="">{{.Title}}</b><span{{if .Own}} lang=""{{end}}>{{.Reason}}</span></a></li>
+{{end}}</ul></section>
+{{end}}{{if .Versions}}<section class="mpart"><h2>{{$v.T "web.memory.history"}} <small>{{$v.T "web.memory.versions" .Count}}</small></h2><ol class="ver">
+{{range .Versions}}<li{{if .Current}} class="now"{{end}}><p class="vline"><b>{{.Name}}</b>{{if .Current}}<span class="tag">{{$v.T "web.memory.current"}}</span>{{end}}<span>{{.Line}}</span></p>{{if or .TitleDiff .BodyDiff}}<details><summary>{{$v.T "web.memory.changed"}}</summary><blockquote>{{with .TitleDiff}}<p class="vtitle" lang="">{{template "diff" .}}</p>{{end}}{{with .BodyDiff}}<p lang="">{{template "diff" .}}</p>{{end}}</blockquote></details>{{end}}</li>
+{{end}}</ol></section>
+{{end}}</article></div>{{end}}
+
+{{/* app.js가 넣는 글. 스크립트 안에는 글을 두지 않는다 */}}
+{{define "words"}}<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-prev="{{.T "web.memory.prev"}}" data-next="{{.T "web.memory.next"}}" data-ties="{{.T "web.memory.ties"}}"></div>{{end}}
+
+{{/* 두 글: 지금 쓰는 글과 밀린 글을 나란히 놓고 서로 다른 낱말을 표시한다. 고르는 단추는 아직 없다 */}}
+{{define "split-texts"}}{{$v := .V}}<p class="when">{{.Split.Lead}}</p>
+<div class="two">{{range .Split.Sides}}<section><h2>{{template "icon" .Icon}}<span>{{.Name}}</span>{{if .Now}}<span class="tag">{{$v.T "web.memory.split.now"}}</span>{{end}}</h2><p class="tmeta"><span>{{.When}}</span>{{with .Source}}<span>{{.}}</span>{{end}}</p>{{with .Title}}<p class="vtitle" lang="">{{template "sides" .}}</p>{{end}}<p class="said-text" lang="">{{template "sides" .Body}}</p></section>{{end}}</div>
+{{with .Split.More}}<p class="when">{{.}}</p>
+{{end}}{{end}}
+
+{{define "sides"}}{{range .}}{{if eq .Mark "same"}}{{.Text}}{{else}}<mark>{{.Text}}</mark>{{end}}{{end}}{{end}}
+
+{{/* 찾은 낱말이 표시된 글 */}}
+{{define "marked"}}{{range .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{/* memview.Diff의 조각: 더한 말과 뺀 말은 색과 밑줄, 가운뎃줄로 함께 가른다 */}}
+{{define "diff"}}{{range .}}{{if eq .Mark "added"}}<ins>{{.Text}}</ins>{{else if eq .Mark "gone"}}<del>{{.Text}}</del>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{/* 기억 화면의 아이콘. Lucide(ISC)의 길이다 */}}
+{{define "micon"}}<svg class="mi" viewBox="0 0 24 24" aria-hidden="true">{{if eq . "saved"}}<path d="M5 12h14"/><path d="M12 5v14"/>{{else if eq . "edited"}}<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>{{else if eq . "replaced"}}<path d="M14 4a1 1 0 0 1 1-1"/><path d="M15 10a1 1 0 0 1-1-1"/><path d="M21 4a1 1 0 0 0-1-1"/><path d="M21 9a1 1 0 0 1-1 1"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a2 2 0 0 1 2-2h2"/><rect x="3" y="14" width="7" height="7" rx="1"/>{{else if eq . "merged"}}<path d="m8 6 4-4 4 4"/><path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22"/><path d="m20 22-5-5"/>{{else if eq . "search"}}<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>{{else if eq . "filter"}}<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>{{else if eq . "x"}}<path d="M18 6 6 18"/><path d="m6 6 12 12"/>{{else if eq . "check"}}<path d="M20 6 9 17l-5-5"/>{{else if eq . "up"}}<path d="m18 15-6-6-6 6"/>{{else if eq . "down"}}<path d="m6 9 6 6 6-6"/>{{else if eq . "back"}}<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>{{else if eq . "globe"}}<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>{{else if eq . "product"}}<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>{{else if eq . "repo"}}<path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/>{{else if eq . "fact"}}<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>{{else if eq . "rule"}}<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>{{else if eq . "decision"}}<path d="M12 13v8"/><path d="M12 3v3"/><path d="M18.172 6a2 2 0 0 1 1.414.586l2.06 2.06a1.207 1.207 0 0 1 0 1.708l-2.06 2.06a2 2 0 0 1-1.414.586H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/>{{else if eq . "lesson"}}<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>{{else if eq . "journal"}}<path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9.5 8h5"/><path d="M9.5 12H16"/><path d="M9.5 16H14"/>{{else if eq . "pin"}}<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>{{else if eq . "split"}}<path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/>{{else if eq . "remove"}}<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>{{else if eq . "alert"}}<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>{{end}}</svg>{{end}}
+
+
+{{/* 기억 화면 사이드바의 적용 대상. 누르면 모든 기억의 그 자리다 */}}
+{{define "nav-places"}}{{with .Data}}{{if .Places}}<h2 class="places">{{$.T "web.memory.places"}}</h2>
+{{range .Places}}<a class="place{{if .Sub}} sub{{end}}" id="place-{{.ID}}" href="{{.Href}}" data-swap="nav list memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<span>{{.Name}}</span><small class="count">{{.Count}}</small></a>
+{{end}}{{end}}{{end}}{{end}}
+
+{{/* 기억이 하나도 없는 계정의 연결 안내. 화면 전체(view)를 받고 안내는 .Data.Start다 */}}
+{{define "welcome"}}<section class="plate welcome">{{template "logo"}}<h1 tabindex="-1">{{$.T "web.memory.empty"}}</h1>
+<p>{{$.T "web.memory.empty.text"}}</p>
+{{with .Data.Start}}<p class="command">orbit-mem login {{.Address}}</p>
+<p>{{$.T .Computer}}</p>
+{{if .NeedsNew}}<p>{{$.T "web.start.computer_new"}}</p>
+{{end}}{{if .AppAddress}}<h2>{{$.T "web.start.apps"}}</h2>
+<p>{{$.T .Apps}}</p>
+<p class="command">{{.AppAddress}}</p>
+{{end}}{{end}}<a class="button" href="/connections">{{$.T "web.memory.empty.more"}}</a>
+</section>{{end}}
+
+{{/* 좁은 화면에서 두 목록을 오가는 탭. 메뉴처럼 길이 있는 화면만 나온다 */}}
+{{define "view-tabs"}}{{$n := .Menu.Counts}}<div class="seg tabs" role="group" aria-label="{{.T "web.memory.views"}}">{{range .Menu.Pages}}{{if or (eq .Name "changes") (eq .Name "memories")}}<a href="/{{.Name}}"{{if eq $.Menu.Section .Name}} aria-current="page"{{end}}>{{$.T .Text}}{{if eq .Name "changes"}}{{if $n.Recent}}<small>{{$n.Recent}}</small>{{end}}{{else if $n.Current}}<small>{{$n.Current}}</small>{{end}}</a>{{end}}{{end}}</div>{{end}}

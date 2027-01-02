@@ -190,10 +190,11 @@ var HostTools = []string{"memory_find", "memory_get", "memory_save", "memory_upd
 // "tool.<name>" event of that host and session, which the
 // recall diagnosis reads as use. A memory_save counts its sighting under that
 // session (a subagent's "<session>/<agent>" under its session, memory.SessionKey);
-// an empty session keeps the connection's Options.Session.
+// an empty session keeps the connection's Options.Session. With a session the host of the call is the one whose
+// conversation it is (Options.Host); without one it is not known.
 func (t Tools) Call(name string, input []byte, host, session string) (any, error) {
 	if session != "" {
-		t.h.o.Session = session
+		t.h.o.Session, t.h.o.Host = session, host
 	}
 	var out any
 	var data map[string]any

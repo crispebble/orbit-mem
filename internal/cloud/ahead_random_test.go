@@ -427,6 +427,8 @@ type mixed struct {
 	gone    map[string]bool            // 이미 현재값이 아닌 기억을 핵심에 올리려 한 쓰기의 op. 서버는 거절하고 그 사람에게 알린다
 	knew    map[string]map[string]bool // 쓰기의 op → 쓴 쪽이 그때까지 받은 글
 	wrote   map[string]map[string]bool // 컴퓨터의 토큰 → 저장했다고 답한 글
+	// 앱의 고침과 완전 삭제가 된 수. 모두 거절되면 이 시험은 앱의 쓰기를 섞지 않고도 통과한다.
+	edits, forgets int
 }
 
 // texts are the bodies that a store has: of its current memories by id, and all of them, with the history.
@@ -535,7 +537,7 @@ func (x *mixed) watch(r *http.Request, in cloudapi.WriteIn, serve func(http.Resp
 	_, _ = w.Write(rec.Body.Bytes())
 }
 
-// app does a random write of the web app, at the server.
+// app does a random write of another connection, at the server.
 func (x *mixed) app(r *rand.Rand, n int, user string) {
 	x.t.Helper()
 	testtier.Heavy(x.t, "SQLite")
@@ -548,13 +550,14 @@ func (x *mixed) app(r *rand.Rand, n int, user string) {
 		return
 	}
 	slices.SortFunc(all, func(a, b memory.Memory) int { return cmp.Compare(a.CreatedAt, b.CreatedAt) })
-	id, who := all[r.IntN(len(all))].ID, memory.Who{Actor: memory.ActorUser, Connection: memory.WebConnection(user)}
+	id, who := all[r.IntN(len(all))].ID, memory.Who{Actor: memory.ActorUser, Connection: memory.DeviceConnection(user)}
 	if r.IntN(4) == 0 {
 		vs, err := st.History(id)
 		must(x.t, err)
 		did, err := st.Forget(memory.ForgetInput{IDs: []string{id}, Who: who})
 		x.log = append(x.log, fmt.Sprintf("앱 완전히 지움 %v: %v", did.Forgotten, err))
 		if err == nil {
+			x.forgets++
 			for _, id := range did.Forgotten {
 				x.deleted[id] = true
 			}
@@ -568,6 +571,7 @@ func (x *mixed) app(r *rand.Rand, n int, user string) {
 	_, err = st.Update(memory.UpdateInput{ID: id, Body: &text, Who: who})
 	x.log = append(x.log, fmt.Sprintf("앱 고침 %s %q: %v", id, text, err))
 	if err == nil {
+		x.edits++
 		x.said[text] = id
 	}
 }
@@ -576,7 +580,9 @@ func (x *mixed) app(r *rand.Rand, n int, user string) {
 // 본 적 없는 글을 덮으면 표시가 남는다.
 func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_덮이지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	eachSeed(t, 2, func(t *testing.T, _ uint64, r *rand.Rand) {
+	const few = 2
+	var seeds, edits, forgets int // 씨앗 하나에는 한 번도 없을 수 있어 기본 씨앗을 모두 돌린 때에만 더해 본다
+	eachSeed(t, few, func(t *testing.T, _ uint64, r *rand.Rand) {
 		cs := computers(t, 0, 0)
 		x := &mixed{t: t, path: cs[0].server(), said: map[string]string{}, deleted: map[string]bool{}, gone: map[string]bool{}, reads: map[string]map[string]bool{}, knew: map[string]map[string]bool{}, wrote: map[string]map[string]bool{}}
 		cut := *cs[0].front.Load()
@@ -682,7 +688,13 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 				t.Errorf("답한 글이 사라졌다: %q (%s)", text, id)
 			}
 		}
+		seeds, edits, forgets = seeds+1, edits+x.edits, forgets+x.forgets
 	})
+	// 씨앗을 골라 돌리면(-random.seed, -random.seeds, -run) 그 씨앗의 확인만 남긴다.
+	whole := *randomSeed == 1 && *randomSeeds == 0 && seeds == few
+	if whole && !t.Failed() && (edits == 0 || forgets == 0) {
+		t.Errorf("앱의 고침 %d번, 완전 삭제 %d번: 앱의 쓰기를 섞지 않았다", edits, forgets)
+	}
 }
 
 // 한 번 연 파일에 모아 돌리며 기억해 두는 것(자리, 마지막으로 쓴 때, 이미 있는 줄)이 있어도, 파일을 줄마다 새로 열어 하나씩 돌린 것과

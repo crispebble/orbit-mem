@@ -367,8 +367,13 @@ type DecideResult struct {
 	Link      string `json:"link,omitempty"`     // 이은 연결(link), 뗀 연결(link 되돌리기)
 }
 
-// Decide approves or rejects a proposal and applies it.
+// Decide approves or rejects a proposal and applies it. A writer whose channel may not edit (the web page) gets
+// ErrNotAllowed, whatever the proposal and the decision, and nothing is written.
 func (s *Store) Decide(in DecideInput) (DecideResult, error) {
+	// 읽기보다 먼저 본다: 적용 가운데 태그 묶기와 파일 반영은 기억 쓰기의 검사를 거치지 않고, 거절도 제안을 닫는다.
+	if _, err := checkWrite(in.Who, OpEdit, ""); err != nil {
+		return DecideResult{}, err
+	}
 	p, err := s.GetProposal(in.ID)
 	if err != nil {
 		return DecideResult{}, err
@@ -466,6 +471,9 @@ func (s *Store) finish(p *Proposal, status, note string) error {
 	_, err := s.db.Exec(`UPDATE proposals SET status=?, decided_at=?, note=? WHERE id=?`, p.Status, p.DecidedAt, p.Note, p.ID)
 	return err
 }
+
+// proposalApprovedHead는 승인한 제안이 바꾼 기억에 저장소가 적는 까닭의 머리다. RemovalNote가 이것으로 알아본다.
+const proposalApprovedHead = "제안 승인 "
 
 func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 	// 적용하는 쓰기는 결정한 쪽의 통로로 읽힌다(쓰기 정책 표, 계획 T3 「T2b에서 넘어온 것」). 원장 줄은 제안 승인이 한 줄로
@@ -685,7 +693,7 @@ func (s *Store) apply(p Proposal, in DecideInput, res *DecideResult) error {
 				continue
 			}
 			m.Tags, m.Version, m.UpdatedAt = next, m.Version+1, now
-			if err := writeTx(tx, m, "retag", "제안 승인 "+p.ID, now); err != nil {
+			if err := writeTx(tx, m, "retag", proposalApprovedHead+p.ID, now); err != nil {
 				return err
 			}
 			changed = append(changed, id)

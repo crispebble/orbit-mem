@@ -46,8 +46,8 @@ type OtherText struct {
 	Trust string `json:"trust,omitempty"`
 }
 
-// maxSplitsShown is how many marks of one memory OpenSplits gives.
-const maxSplitsShown = 3
+// MaxSplitsShown is how many marks of one memory OpenSplits gives: at that many there may be more.
+const MaxSplitsShown = 3
 
 // The bases of a mark that name no version (splitNote.Base).
 const (
@@ -203,7 +203,7 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	out := map[string][]Split{}
 	for _, m := range marks {
 		have := out[m.MemoryID]
-		if len(have) == maxSplitsShown {
+		if len(have) == MaxSplitsShown {
 			continue
 		}
 		one, err := splitTx(s.db, m, have)
@@ -319,48 +319,52 @@ func writtenTextTx(q querier, id string, version int) (out OtherText, sourced bo
 	if k >= 0 {
 		out.Connection = lines[k].Connection
 	}
-	said := func(src Source) {
+	srcs, err := sourcesOfTextTx(q, id, vs, i, lines)
+	if err != nil {
+		return OtherText{}, false, err
+	}
+	for _, src := range srcs {
 		out.UserWords = out.UserWords || src.Kind == SourceQuote
 		out.Trust = higherTrust(out.Trust, SourceTrust(src))
 	}
-	if vs[i].Action == actionSplitLost {
-		for _, src := range vs[i].Memory.Sources {
-			said(src)
-		}
-		if sourced = out.Trust != ""; !sourced {
-			out.Trust, err = trustByThenTx(q, id, out.At)
-		}
-		return out, sourced, err
-	}
-	var words []string
-	for _, l := range lines {
-		if l.version >= vs[first].Version && l.version <= version {
-			words = append(words, l.Before.SourceIDs...)
-		}
-	}
-	list, err := json.Marshal(nonNil(words))
-	if err != nil {
-		return OtherText{}, false, err
-	}
-	rows, err := q.Query(`SELECT kind, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?))`, id, string(list))
-	if err != nil {
-		return OtherText{}, false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var src Source
-		if err := rows.Scan(&src.Kind, &src.Trust); err != nil {
-			return OtherText{}, false, err
-		}
-		said(src)
-	}
-	if err := rows.Err(); err != nil {
-		return OtherText{}, false, err
-	}
-	if sourced = out.Trust != ""; !sourced && k >= 0 {
+	if sourced = out.Trust != ""; !sourced && (k >= 0 || vs[i].Action == actionSplitLost) {
 		out.Trust, err = trustByThenTx(q, id, out.At)
 	}
 	return out, sourced, err
+}
+
+// sourcesOfTextTx are the sources the text of vs[i] was written with, of vs, the versions of memory id, and lines, its ledger lines
+// (linesOfTx): those the version itself keeps when the text lost at once, else those of the memory that the lines of the text
+// attached and that are still there. It is what the trust of a text is told by, and what goes with a text that is chosen.
+func sourcesOfTextTx(q querier, id string, vs []Version, i int, lines []memoryLine) ([]Source, error) {
+	if vs[i].Action == actionSplitLost {
+		return vs[i].Memory.Sources, nil
+	}
+	first := vs[textSince(vs, i)].Version
+	var ids []string
+	for _, l := range lines {
+		if l.version >= first && l.version <= vs[i].Version {
+			ids = append(ids, l.Before.SourceIDs...)
+		}
+	}
+	list, err := json.Marshal(nonNil(ids))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(`SELECT kind, ref, excerpt, hash, at, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY at, rowid`, id, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Source
+	for rows.Next() {
+		var src Source
+		if err := rows.Scan(&src.Kind, &src.Ref, &src.Excerpt, &src.Hash, &src.At, &src.Trust); err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, rows.Err()
 }
 
 // trustByThenTx is the trust of a text of memory id written at `at` without a source of its own (OtherText.Trust).

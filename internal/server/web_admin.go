@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,17 +26,22 @@ import (
 type viewer struct {
 	name    string
 	admin   bool
-	section string // 메뉴에서 지금 있는 곳: 길의 첫 마디
-	waiting int    // 승인을 기다리는 가입 요청. 관리자에게만 센다
-	disk    string // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	section string       // 메뉴에서 지금 있는 곳: 길의 첫 마디
+	waiting int          // 승인을 기다리는 가입 요청. 관리자에게만 센다
+	disk    string       // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	pages   []memoryPage // 메뉴에 놓을 기억 화면
+	mark    string       // 계정의 표시(accountMark)
+	scripts bool         // 스크립트를 쓸 수 있는 길인가
+	counts  func() menuNumbers
 }
 
 type viewerKey struct{}
 
-// withViewer is r with the account u of its web session, for the pages made for it.
-func (s *Server) withViewer(r *http.Request, u User) *http.Request {
+// withViewer is r, for a route of need n, with the account u of its web session, for the pages made for it. 틀이 있는 화면은
+// 모두 메뉴의 수를 기억 DB에서 센다. 읽지 못하면 수 없이 나온다.
+func (s *Server) withViewer(r *http.Request, u User, n need) *http.Request {
 	section, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	who := &viewer{name: u.Name, admin: u.Admin, section: section}
+	who := &viewer{name: u.Name, admin: u.Admin, section: section, pages: s.menuPages(), mark: accountMark(u.ID), scripts: n == needMemory}
 	if u.Admin {
 		waiting, err := s.accounts.Applicants()
 		if err != nil {
@@ -51,6 +57,9 @@ func (s *Server) withViewer(r *http.Request, u User) *http.Request {
 			}
 		}
 	}
+	// 틀을 그릴 때 한 번만 센다. 이동과 거절에는 세지 않는다.
+	token := s.sessionToken(r)
+	who.counts = sync.OnceValue(func() menuNumbers { return s.menuCounts(token) })
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, who))
 }
 

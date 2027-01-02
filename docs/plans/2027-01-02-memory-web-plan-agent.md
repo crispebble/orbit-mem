@@ -46,7 +46,7 @@ func (s *spaces) roomOwn(token string) error // nil, ErrFull, ErrDiskLow, ErrNoM
 - `channelTable[ChannelWeb]`는 `OpRevert`와 `OpChoose`만 참이다. 나머지 통로에서 `OpChoose`는 거짓이다.
 - `trustTable`의 두 줄에도 `OpChoose`를 넣는다. 믿을 수 없는 쪽은 `{false, false, false}`다. `Trust`가 빈 글은 넘기기 전에 바깥 글로 바꾼다. 표는 빈 값을 AI의 글로 본다.
 - `Who.channel()`은 `Connection`이 `web:`으로 시작하면 늘 `ChannelWeb`이다. `Channel`을 빠뜨려도 터미널의 권한이 되지 않는다.
-- `setPin` 첫머리에 `checkWrite(who, OpPin, "")`를, `Link`, `Unlink`, `Reviewed`, `FlagConflict`, `ResolveFlag` 첫머리에 `checkWrite(who, OpEdit, "")`를 둔다. 지금은 통로를 보지 않아 웹으로도 된다. 다른 네 통로는 고치기가 모두 되므로 지금과 같다. 하루 정리의 핵심 올리기는 표에서 거짓이지만, 지금 `SetPin`을 부르는 곳(옮겨 오기, 명령, 도구)은 모두 사람이나 대화의 통로다.
+- `setPin`은 웹 통로일 때만 거절한다. 통로를 적지 않은 자동화(`--actor automation`)는 하루 정리의 통로가 되고 표에서는 핵심을 올리지 못하지만, 지금은 표를 보지 않아 된다. 그것을 줄이지 않는다. `Link`, `LinkSaved`, `Unlink`, `Relink`, `Reviewed`, `FlagConflict`, `ResolveFlag`, `Acknowledge`, `Decide`, `AutoApply`는 첫머리에서 `checkWrite(who, OpEdit, "")`를 본다. 다른 네 통로는 고치기가 모두 되므로 지금과 같다.
 - 고르기의 변경 종류는 `ChangeChoose = "choose"`다. 그대로 두기와 바꾸기 둘 다 이것이다.
 - 새 오류 `ErrSplitSettled`, `ErrChangedSince`와 그 글(`locales/{ko,en}/memory.json`)은 이 작업이 한꺼번에 넣는다. T11과 T12가 같은 파일을 고치지 않게 하려는 것이다.
 - `UpdateInput`에 안쪽 칸 `op`를 더하고 `permitted`가 비어 있지 않으면 그것으로 표를 본다.
@@ -67,16 +67,17 @@ func (s *spaces) roomOwn(token string) error // nil, ErrFull, ErrDiskLow, ErrNoM
 type LedgerHead struct{ ID string; At int64; Kind, Actor, Channel, Session, Host, Connection, RevertOf, RevertedBy, Op string }
 func (s *Store) LedgerHeads() ([]LedgerHead, error) // 적힌 차례, 옛것부터. 바뀌기 전 값과 글은 읽지 않는다
 
-type Standing struct {
+type ChangeStanding struct { // memory.Standing은 judge.go에 이미 있다
 	Live bool
 	Last LedgerHead
 	With []string // 늘 함께 움직이는 다른 첫 변경
 }
-func Standings(heads []LedgerHead) map[string]Standing // 첫 변경 id마다. 순수 함수
+func Standings(heads []LedgerHead) map[string]ChangeStanding // 첫 변경 id마다. 순수 함수
 
 type LedgerChange struct {
 	LedgerEntry
 	After    map[string]Memory // 그 줄이 남긴 버전. 완전히 지운 기억은 없다
+	Reasons  map[string]string // 그 버전에 적힌 까닭(치운 까닭이 여기 있다). 완전히 지운 기억은 없다
 	Linked   []Link            // 뗀 것도 든다
 	Imported bool              // 서버로 옮길 때 생긴 연결과 핵심
 	Stuck    error             // 되돌릴 수 없는 까닭. 되돌릴 수 있으면 nil
@@ -88,10 +89,10 @@ func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) // 새것�
 - 첫 변경은 `RevertOf`가 빈 줄이다. 그 줄에서 시작한 되돌리기의 사슬에서 끝줄이 `Last`이고, 첫 변경이 지금 살아 있으면 `Live`다.
 - `Op`는 늦은 쓰기가 남긴 `notes`의 `NoteOp`다(`late.go:100`). 늦게 온 세션 되돌리기가 갈라지면 첫 줄이 모든 기억의 값을 들고 나머지 줄은 비어 있다(`late_revert.go:118`). 한 줄씩 다시 적용하면 화면의 줄과 실제가 어긋난다. 그래서 사슬의 어디에서든 `Op`가 같은 되돌리기를 나눠 가진 첫 변경들을 `With`로 묶고, 그 뒤의 되돌리기와 다시 적용도 늘 함께 한다.
 - `With`로 묶인 것들은 한 덩어리다. 하나라도 되돌릴 수 없거나, `Live`가 서로 다르거나, 화면의 묶음이 서로 다르면 모두 되돌릴 수 없는 것이다. 까닭은 「끊겨 있던 컴퓨터가 함께 되돌린 변경이라 여기서 되돌릴 수 없습니다」이고, 단추를 두지 않고 개수에서도 뺀다. 그 기억은 이력에서 되살린다. 일부만 움직이면 다른 묶음의 기억이 말없이 바뀌거나, 성공했다고 하고 아무것도 바뀌지 않는다.
-- 되돌릴 수 없는지와 `Live`는 `memory`의 함수 하나가 정하고 화면과 `RevertChanges`가 함께 쓴다. 묶음이 다른지는 `memview`의 함수 하나가 정하고 화면과 `web_undo.go`가 함께 쓴다.
-- 종류가 `revert`인데 `RevertOf`가 빈 줄이 있다(`late_revert.go:141`). 이미 되돌려진 것을 늦게 온 쓰기가 또 되돌린 것이다. 첫 변경으로 치고, 화면에는 「이미 되돌린 것을 되돌리려 했습니다」로 보이며 단추를 두지 않는다.
+- 되돌릴 수 없는지와 `Live`는 `memory`의 함수 하나(`blockStuck`, `ledger_read.go`)가 정하고 화면(`LedgerChange.Stuck`)과 `RevertChanges`가 함께 쓴다. 덩어리 때문에 막힌 것은 `ErrMovesTogether`다. 묶음이 다른지는 `memview`의 함수 하나가 정하고 화면과 `web_undo.go`가 함께 쓴다.
+- 종류가 `revert`인데 `RevertOf`가 빈 줄이 있다(`late_revert.go:141`). 이미 되돌려진 것을 늦게 온 쓰기가 또 되돌린 것이다. 첫 변경으로 친다. 그 줄이 아무것도 바꾸지 않았으면 화면에는 「이미 되돌린 것을 되돌리려 했습니다」로 보이고 단추를 두지 않는다. 그사이 다시 적용된 글을 바꿨으면 「앞의 글로 되돌렸습니다」로 보이고 다른 줄처럼 되돌릴 수 있다.
 - `LedgerChanges`는 `ledgerLinesTx`, `versionSnapshotTx`, `linkByID`를 쓴다.
-- `Imported`는 연결이면 `OriginRef`가 `import: `로 시작할 때, 핵심이면 바로 앞 버전의 까닭이 `import: `로 시작할 때다.
+- `Imported`는 연결이면 `OriginRef`가 `import: `로 시작할 때, 핵심이면 바로 앞 버전의 까닭이 `import: `로 시작하고, 그 연결이 줄의 연결과 같고, 그 버전이 생긴 지 1분 안일 때다.
 - `Stuck`은 `sessionLineRefusal`(`revert.go:2480`)과 같은 규칙을 쓴다. 되돌리기와 화면의 단추가 다른 답을 내면 안 된다.
 
 ### 4. 함께 되돌리기와 되살리기: `internal/memory/revert_changes.go`, `revert.go`
@@ -139,7 +140,7 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 | 파일 | 함수 |
 | --- | --- |
 | `groups.go` | `Groups(heads []memory.LedgerHead, loc *time.Location) []Group`, `Page(groups []Group, after string, n int) []Group` |
-| `rows.go` | `Rows(c memory.LedgerChange, st memory.Standing, say Say) []Row`. 종류는 `saved`, `edited`, `replaced`, `merged`, `removed` |
+| `rows.go` | `Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row`. 종류는 `saved`, `edited`, `replaced`, `merged`, `removed` |
 | `words.go` | `Diff(a, b string) []Piece`, `Around(ps []Piece, n int) []Piece`. `Piece{Text, Mark}`의 `Mark`는 `same`, `added`, `gone` |
 | `places.go` | `Places(ms []memory.Memory, pairs, names map[string]string) []Place`. `Place{ID, Name, Kind, Under, Color}` |
 | `graph.go` | `GraphOf(ms, links, places, around) Graph` (T14) |
@@ -150,6 +151,9 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 - 되돌린 줄은 묶음을 만들지 않는다. 묶음의 때는 첫 변경 가운데 가장 새것이다.
 - 합침은 통로가 `learn_report`이고, 대신한 기억이 그 줄에서 새로 생긴 것이 아니거나 둘 이상을 대신했을 때다.
 - 한 변경이 같은 일을 여러 기억에 했으면 한 줄로 모은다. `Imported`인 것도 한 줄로 모은다.
+- 변경 하나가 줄을 여럿 내면(저장하면서 이은 것) 되돌리기 단추는 첫 줄에만 있다. 나머지 줄의 `Block`은 `same`이고 그 변경의 줄 수는 `Row.Parts`다.
+- 적용 대상의 `ID`와 `Under`는 `Identify(space, places)`가 채운다. `Lookup`인 줄의 제목은 읽어서 `LookedUp`으로 채운다.
+- 화면과 단추가 함께 쓰는 차례: `Standings`(모든 줄) → `Groups`(`through`까지) → `Page` → `LedgerChanges` → `Held` → `Rows` → `Fold` → `Bulk` → `SeenHash`. `through`는 첫 쪽을 만든 때의 원장 마지막 줄이다.
 - 낱말 차이는 앞뒤의 같은 부분을 먼저 자르고, 남은 두 쪽의 낱말 수를 곱해 100만을 넘으면 통째로 바뀐 것으로 본다.
 - `Place.ID`는 공간 id와 적용 대상의 SHA-256 앞 6자리다. 색은 제품이 처음 생긴 차례 × 137.5°로 정한 `#rrggbb`이고, 저장소는 제 제품의 옅은 색이다.
 - 저장소의 이름은 원격 주소의 마지막 이름이고, 겹치면 앞의 이름까지 붙인다. 폴더는 폴더 이름과 컴퓨터 이름이다.
@@ -182,7 +186,7 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 - 꾸밈 파일 넷은 처리 함수 하나가 준다. 내용의 해시를 `ETag`로 내고 `Cache-Control: no-cache`다.
 - `returnTo(raw string) string`은 받은 글을 쓰지 않는다. 아는 길, id의 꼴, `in`, `through`, `after`만 읽어 주소를 새로 만들고, 아니면 첫 화면이다.
 - 첫 화면은 `firstPage(token)` 하나가 정한다. `/`, 로그인 성공, 이미 로그인한 `/login`이 함께 부른다.
-- 메뉴의 7일 수(화면의 줄 수)와 두 글의 수는 `withViewer` 한 곳에서 읽고, 실패하면 수 없이 낸다. 연결 관리는 기억 DB 없이도 나와야 한다. 줄의 수는 `memview.Rows`가 있어야 세므로 T9가 넣고, T6은 수 없는 메뉴를 만든다.
+- 메뉴의 7일 수(화면의 줄 수)와 두 글의 수는 `withViewer` 한 곳에서 읽고, 실패하면 수 없이 낸다. 연결 관리는 기억 DB 없이도 나와야 한다. 센 수는 DB의 순번(`memory.Clock`)과 7일이 지나는 때로 기억해 둔다(`menu_counts.go`). 줄의 수는 `memview.Rows`가 있어야 세므로 T9가 넣고, T6은 수 없는 메뉴를 만든다.
 - 기억 화면의 오류는 `showServerError`에 그대로 넘기지 않는다. 오류 글에 기억의 글이 들 수 있다(`http.go:439`). `memory.Fault(err)`나 오류의 종류만 기록한다.
 - 연결 이름은 `Accounts.Devices`에서 읽는다. `ConnectionNames`는 해제한 연결을 뺀다.
 
@@ -206,7 +210,12 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 | 스크롤 | `data-scroll`인 칸은 목록을 바꿔도 두고, 새 찾기면 맨 위로 간다 |
 | 글 | `<div hidden id="words" data-failed="…">`에 템플릿이 `{{.T "web.…"}}`로 넣는다. 스크립트 안에 글을 두지 않는다 |
 
-- 찾기 폼의 숨은 칸 `near`는 기본이 1이고, 치는 동안만 스크립트가 비운다. 낱말이 맞는 것이 없을 때 비슷한 말까지 찾는 일은 서버가 한다.
+- `app.js`는 `window.orbitMem`에 둘을 내놓고 `graph.js`는 그것만으로 서버에 묻는다. 401, 계정 표시, 끊김, 부분 꺼내기를 한 곳에서 한다.
+  - `load(path, part)`: 화면을 받아 `data-part`가 `part`인 요소를 준다. 로그인이 끝났거나 계정이 다르면 화면 전체를 옮기고, 실패하면 `notice`에 글을 넣고 `null`을 준다.
+  - `json(path, form)`: 자료를 받아 준다. `form`이 있으면 POST다. 실패와 계정은 위와 같다. 204는 `null`이다.
+- 링크의 `data-swap`이 가리키는 자리가 지금 화면에 하나라도 없으면 브라우저의 보통 이동이다(그래프에서 적용 대상을 누를 때).
+- 찾기 폼의 숨은 칸 `near`는 기본이 1이고, 치는 동안만 스크립트가 비운다. `near=1`이면 서버가 처음부터 비슷한 말까지 찾는다. 비었으면 낱말이 맞는 것을 찾고, 하나도 없을 때만 비슷한 말까지 찾는다.
+- 찾거나 거른 목록에서 연 기억의 「N / M」과 앞뒤는 스크립트가 화면의 목록에서 다시 계산한다. 서버의 답은 처음 목록 기준이다.
 - 로그인마다 도는 찾기 하나와 기다리는 찾기 하나를 둔다. 새것은 기다리던 것을 밀어내고, 도는 것은 끝까지 간 뒤 답을 버린다.
 - 목록의 「50개 더 보기」는 보일 수(`n`)를 보내 처음부터 다시 만든다.
 - 묶음은 `변경 id, all=1, through=<첫 쪽을 연 때의 마지막 줄 id>, seen=<본 것의 해시>`를 폼으로 보낸다. `seen`은 단추가 다룰 첫 변경과 그 사슬의 끝줄을 차례대로 이은 글의 해시다. 되돌릴 수 없는 줄은 뺀다.
@@ -410,6 +419,12 @@ CREATE TABLE IF NOT EXISTS product_pairs (
 - 역할: `worker`. 노력: `high`. 파일: `web_undo.go`, `web_changes.go`, `web_memories.go`, `routes.go`, `web/{changes,memory,memories}.html`, `memory.css`, `access_test.go`, `web_memory.json`, `real.mjs`, `real-flow.mjs`.
 - 하는 일: 단추와 폼, 거절할 때의 까닭과 되살리는 길, 누른 뒤의 알림과 다시 적용, 용량과 디스크의 안내, 두 글 고르기. 함께 움직이는 변경이 있는 줄은 「함께 되돌리는 변경 2개」처럼 개수를 적는다. 지나친 것(`Passed`)은 알림에 적고 단추의 개수에서 뺀다.
 - 저장소의 쓰기는 `RevertChanges`, `RestoreSeen`, `ChooseSplit`만 부른다. 이름 시험으로 묶는다.
+- 기억 화면의 「마지막 변경 되돌리기」는 이 기억에 닿은 첫 변경을 새것부터 보며 고른다. 이 기억이 다른 기억을 대신한 줄도 든다(그 줄의 `Targets`에 없을 수 있다).
+  1. 배우는 정리, 옮겨 온 줄, 되돌릴 수 없는 줄이면 멈추고 단추를 두지 않는다. 다만 3에 드는 것이 분명하면 건너뛴다.
+  2. 이 기억을 만들었거나, 새 버전을 만들었거나, 이 기억이 다른 기억을 대신했거나, 어느 기억에도 새 버전을 만들지 않았으면(연결, 출처, 표시) 그것이다.
+  3. 다른 기억을 쓰면서 이 기억은 연결의 끝으로만 들었으면 건너뛴다. 건너뛰는 것은 이것뿐이다.
+  4. 나머지는 멈추고 단추를 두지 않는다. 이력의 「되살리기」가 남는다.
+- 까닭: 내 변경인 것을 골라내는 규칙은 조건이 조금만 틀려도 말없이 그 앞의 변경(흔히 저장)을 되돌려 기억을 치운다. 모르면 멈추면 단추가 없을 뿐이다.
 - 시험: 함께 움직이는 줄 하나를 누르면 모두 움직이고, 되돌릴 수 없는 덩어리에는 단추가 없다. 설계 「되돌리지 않는 때」의 표마다 하나. 화면을 연 뒤의 변경, 다른 세션의 다시 적용, 완전 삭제, 바뀐 시간대, 없어진 `through`. 다른 계정의 표시로 보낸 모든 쓰기. 다른 사이트에서 온 요청. 로그인이 끝난 뒤 다시 로그인해도 저절로 실행되지 않는다. 배우는 정리의 줄에는 단추가 없고 요청을 직접 보내도 거절된다. 그 사이 완전히 지운 기억.
 - 명령: `go test ./internal/server -run 'Undo|Redo|Restore|Choose'`, `node real-flow.mjs`.
 - 기준: AC-4, 6, 15부터 24까지, 27부터 30까지, 33, 34, 35, 39, 51.

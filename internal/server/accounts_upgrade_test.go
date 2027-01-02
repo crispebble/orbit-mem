@@ -23,7 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
-// testdata/accounts-v1.sql과 accounts-v2.sql에 해시로 든 값의 원문. 버전 2에만 있는 것은 뒤쪽이다.
+// testdata/accounts-v1.sql, accounts-v2.sql, accounts-v3.sql에 해시로 든 값의 원문. 버전 1에 없는 것은 뒤쪽이다.
 const (
 	oldToken   = "omd_testdata-laptop-token"
 	oldRevoked = "omd_testdata-revoked-token"
@@ -43,10 +43,21 @@ const (
 	stoppedSession      = "omw_testdata-stopped-session"
 	stoppedCode         = "STKPA-11111"
 	stoppedPasswordCode = "STKPB-22222"
+
+	// 버전 3에만 있는 것. 버전 3에서는 관리자(Sol)가 따로 있고 oldUser는 일반 계정이다
+	oldAdmin        = "u-0000000000a3"
+	oldAdminToken   = "omd_testdata-admin-token"
+	oldAdminSession = "omw_testdata-admin-session"
+	oldReaderToken  = "omd_testdata-reader-token"
+	waitingUser     = "u-0000000000a4"
 )
 
 // oldVersions are the versions of server.db that are brought up to this one, each with its file in testdata.
-var oldVersions = []int{1, 2}
+var oldVersions = []int{1, 2, 3}
+
+// stateless are those of oldVersions whose accounts had no state, no admin and no settings yet: only from them the upgrade
+// decides these.
+var stateless = []int{1, 2}
 
 // oldAccounts makes a data folder with the server.db of 0.27.0.
 func oldAccounts(t *testing.T) string {
@@ -157,7 +168,7 @@ func TestUpgradeAccounts_옛_기기가_쓰기로_이어지고_사본이_남는�
 		t.Errorf("옛 코드: %+v %v", d, err)
 	}
 	copies := upgradeCopies(t, dir)
-	if len(copies) != 1 || !strings.HasPrefix(copies[0], "before-accounts-3-") || !strings.HasSuffix(copies[0], ".sqlite") {
+	if len(copies) != 1 || !strings.HasPrefix(copies[0], "before-accounts-4-") || !strings.HasSuffix(copies[0], ".sqlite") {
 		t.Fatalf("사본 %v", copies)
 	}
 	file := filepath.Join(dir, "backups", copies[0])
@@ -226,7 +237,7 @@ func TestUpgradeAccounts_올린_꼴은_새로_만든_것과_같다(t *testing.T)
 			t.Errorf("버전 %d에서 올린 표가 모르는 상태를 받는다", version)
 		}
 	}
-	for _, table := range []string{"password_codes", "web_sessions", "login_failures", "auth_codes", "app_tokens", "settings"} {
+	for _, table := range []string{"password_codes", "web_sessions", "login_failures", "auth_codes", "app_tokens", "settings", "product_pairs"} {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(want)), func(k string) bool { return strings.HasPrefix(k, "table "+table+" ") }) {
 			t.Errorf("표 %s가 없다", table)
 		}
@@ -331,7 +342,7 @@ func TestUpgradeAccounts_잠금을_얻지_못해도_옛_버전의_사본만_남�
 			t.Error("사본 없이 올렸다")
 		}
 		for _, name := range got {
-			if v := userVersion(t, filepath.Join(dir, "backups", name)); v != version || !strings.HasPrefix(name, "before-accounts-3-") {
+			if v := userVersion(t, filepath.Join(dir, "backups", name)); v != version || !strings.HasPrefix(name, "before-accounts-4-") {
 				t.Errorf("사본 %s의 버전 %d", name, v)
 			}
 		}
@@ -389,6 +400,8 @@ func TestUpgradeAccounts_도중에_실패하면_옛_꼴_그대로이고_다시_�
 		{"버전 1의 첫 단계", 1, `ALTER TABLE users ADD COLUMN password_hash TEXT`, `ALTER TABLE users DROP COLUMN password_hash`}, // 앞의 표를 고친 뒤 이 표에서 「이미 있는 칸」으로 실패한다
 		{"버전 1의 둘째 단계", 1, `ALTER TABLE users ADD COLUMN signup_from TEXT`, `ALTER TABLE users DROP COLUMN signup_from`},
 		{"버전 2", 2, `ALTER TABLE users ADD COLUMN signup_from TEXT`, `ALTER TABLE users DROP COLUMN signup_from`},
+		{"버전 1에 새 표를 만들 때", 1, `CREATE INDEX product_pairs ON audit(at)`, `DROP INDEX product_pairs`}, // 표의 이름을 다른 것이 쓰고 있다
+		{"버전 3", 3, `CREATE INDEX product_pairs ON audit(at)`, `DROP INDEX product_pairs`},
 		{"마지막에 적는 설정", 2, `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK(value<>'closed'))`, `DROP TABLE settings`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -447,7 +460,7 @@ func TestUpgrade_사본의_이름은_계정의_시계를_따른다(t *testing.T)
 	if err := a.upgrade(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := upgradeCopies(t, dir), "before-accounts-3-"+at.Format("20060102T150405")+".sqlite"; !slices.Equal(got, []string{want}) {
+	if got, want := upgradeCopies(t, dir), "before-accounts-4-"+at.Format("20060102T150405")+".sqlite"; !slices.Equal(got, []string{want}) {
 		t.Errorf("사본 %v, 바라는 것 %s", got, want)
 	}
 }
@@ -561,8 +574,75 @@ func TestUpgradeAccounts_멈췄던_계정의_옛_로그인은_다시_사용해�
 	login(t, a, "Min", stoppedPassword) // 지금의 규칙이 막는 비밀번호로도 로그인한다
 }
 
+// 앞 버전의 단계가 버전 3에서 돌면 가입이 닫히고, 용량이 가장 큰 계정에 맞춰 바뀌고, 멈춘 계정의 것이 지워진다.
+func TestUpgradeAccounts_버전_3의_줄은_하나도_바뀌지_않는다(t *testing.T) {
+	dir := oldAccountsOf(t, 3)
+	file := filepath.Join(dir, "spaces", "s-0000000000b1", "memory.db")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, nil, 0o600), os.Truncate(file, 300<<20)); err != nil {
+		t.Fatal(err)
+	}
+	changeOld(t, dir, `INSERT INTO connect_codes(code_hash, user_id, expires_at) VALUES('code-of-the-stopped', ?, 4102444800000)`, stoppedUser)
+	db := openDB(t, filepath.Join(dir, "server.db"))
+	before := rowsOf(t, db, nil)
+	db.Close()
+	a := upgraded(t, dir)
+	sameRows(t, "버전 3", before, rowsOf(t, a.db, nil))
+
+	if got, err := a.Settings(); err != nil || got != (Settings{Address: "https://mem.example.com", AddressFrom: FromGiven, Signup: SignupRequest, MaxAccounts: 7, MaxBytes: 30 << 20}) {
+		t.Errorf("설정 %+v %v", got, err)
+	}
+	for _, c := range []struct {
+		token string
+		want  Identity
+	}{
+		{oldToken, Identity{oldUser, "s-0000000000b1", oldDevice, KindDevice, AccessWrite}},
+		{oldReaderToken, Identity{oldUser, "s-0000000000b1", "d-0000000000c6", KindDevice, AccessRead}},
+		{oldAdminToken, Identity{oldAdmin, "s-0000000000b3", "d-0000000000c5", KindDevice, AccessWrite}},
+	} {
+		if id, err := a.Authenticate(c.token); err != nil || id != c.want {
+			t.Errorf("컴퓨터의 토큰: %+v %v, 바라는 것 %+v", id, err, c.want)
+		}
+	}
+	for _, token := range []string{oldRevoked, stoppedToken} {
+		if _, err := a.Authenticate(token); !errors.Is(err, ErrUnauthorized) {
+			t.Errorf("해제한 연결이나 멈춘 계정의 토큰: %v", err)
+		}
+	}
+	if id, err := a.AuthenticateApp(oldAppAccess); err != nil || id.User != oldUser || id.Access != AccessRead {
+		t.Errorf("앱의 토큰: %+v %v", id, err)
+	}
+	if u, err := a.Session(oldSession); err != nil || u.ID != oldUser || u.Admin {
+		t.Errorf("일반 계정의 웹 로그인: %+v %v", u, err)
+	}
+	if u, err := a.Session(oldAdminSession); err != nil || u.ID != oldAdmin || !u.Admin {
+		t.Errorf("관리자의 웹 로그인: %+v %v", u, err)
+	}
+	login(t, a, "하영", oldPassword)
+	if err := a.Approve(oldAdminSession, waitingUser); err != nil {
+		t.Errorf("관리자의 승인: %v", err)
+	}
+	copies := upgradeCopies(t, dir)
+	if len(copies) != 1 || !strings.HasPrefix(copies[0], "before-accounts-4-") || userVersion(t, filepath.Join(dir, "backups", copies[0])) != 3 {
+		t.Fatalf("사본 %v", copies)
+	}
+	sameRows(t, "사본", before, rowsOf(t, openDB(t, filepath.Join(dir, "backups", copies[0])), nil))
+}
+
+// 버전 3은 관리자를 이미 정했다: 관리자 없이 쓰던 서버에서 남은 일반 계정이 올리는 것만으로 관리자가 되지 않는다.
+func TestUpgradeAccounts_버전_3의_하나뿐인_일반_계정은_관리자가_되지_않는다(t *testing.T) {
+	dir := oldAccountsOf(t, 3)
+	changeOld(t, dir, `UPDATE users SET admin=0, state=CASE id WHEN ? THEN 'active' ELSE 'stopped' END`, oldUser)
+	a := upgraded(t, dir)
+	if n := count(t, a, `SELECT COUNT(*) FROM users WHERE admin=1`); n != 0 {
+		t.Errorf("관리자 %d", n)
+	}
+	if lacks, err := a.LacksAdmin(); err != nil || !lacks {
+		t.Errorf("관리자가 없다고 알리지 않는다: %v %v", lacks, err)
+	}
+}
+
 func TestUpgradeAccounts_쓰는_계정이_하나일_때만_관리자가_된다(t *testing.T) {
-	for _, version := range oldVersions {
+	for _, version := range stateless {
 		for name, c := range map[string]struct {
 			change string
 			admins string
@@ -583,7 +663,7 @@ func TestUpgradeAccounts_쓰는_계정이_하나일_때만_관리자가_된다(t
 }
 
 func TestUpgradeAccounts_가입을_받지_않고_주소가_없던_서버로_적는다(t *testing.T) {
-	for _, version := range oldVersions {
+	for _, version := range stateless {
 		dir := oldAccountsOf(t, version)
 		got, err := upgraded(t, dir).Settings()
 		if want := (Settings{AddressFrom: "none", Signup: SignupClosed, MaxAccounts: 50, MaxBytes: 200 << 20}); err != nil || got != want {

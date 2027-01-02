@@ -21,18 +21,19 @@ import (
 
 // 쓰기 규칙 표는 명세 10절 표 그대로다: 통로 × 동작 × 믿음 등급마다 되는지, 자리를 차지하는지, 믿을 수 있는 기억을 덮는지.
 func TestPolicy_쓰기_규칙_표는_명세_10절과_같다(t *testing.T) {
-	ops := []string{OpAdd, OpEdit, OpSupersede, OpRemove, OpForget, OpRevert, OpPin}
+	ops := []string{OpAdd, OpEdit, OpSupersede, OpRemove, OpForget, OpRevert, OpPin, OpChoose}
 	want := map[string]string{ // 통로마다 ops 차례로 되는 것(1)과 안 되는 것(0)
-		ChannelConversation: "1111011",
-		ChannelLearnReport:  "1111001",
-		ChannelDaily:        "0101000",
-		ChannelCLI:          "1111111",
+		ChannelConversation: "11110110",
+		ChannelLearnReport:  "11110010",
+		ChannelDaily:        "01010000",
+		ChannelCLI:          "11111110",
+		ChannelWeb:          "00000101",
 	}
 	for ch, row := range want {
 		for i, op := range ops {
 			for _, trust := range []string{"", TrustOwner, TrustAgent, TrustUntrusted, TrustSystem} {
 				p := writePolicy(ch, op, trust)
-				allowed := row[i] == '1' && !(Untrusted(trust) && op == OpPin)
+				allowed := row[i] == '1' && !(Untrusted(trust) && (op == OpPin || op == OpChoose))
 				if p.Allowed != allowed {
 					t.Errorf("%s %s %q: allowed %v, want %v", ch, op, trust, p.Allowed, allowed)
 				}
@@ -56,7 +57,12 @@ func TestPolicy_쓰기_규칙_표는_명세_10절과_같다(t *testing.T) {
 	}
 	// 통로는 Who에서 읽는다: 준 것이 먼저이고, 없으면 쓰는 쪽(actor)의 통로다.
 	for w, ch := range map[Who]string{{}: ChannelCLI, {Actor: ActorAI}: ChannelConversation, {Actor: ActorAutomation}: ChannelDaily,
-		{Actor: ActorAutomation, Channel: ChannelLearnReport}: ChannelLearnReport} {
+		{Actor: ActorAutomation, Channel: ChannelLearnReport}: ChannelLearnReport,
+		// 웹 연결은 통로를 빠뜨리거나 잘못 줘도 웹이다.
+		{Connection: WebConnection("u-1")}:                      ChannelWeb,
+		{Connection: WebConnection("u-1"), Channel: ChannelCLI}: ChannelWeb,
+		{Connection: WebConnection("u-1"), Actor: ActorAI}:      ChannelWeb,
+		{Connection: DeviceConnection("d-1")}:                   ChannelCLI} {
 		if got := w.channel(); got != ch {
 			t.Errorf("%+v channel %s, want %s", w, got, ch)
 		}
