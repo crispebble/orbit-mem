@@ -664,6 +664,10 @@ func (p *changesPager) screenBackOpen(q changesQuery) string {
 // all of them again. A group whose one row has its own button has none.
 func (p *changesPager) allForm(l ledger, g groupRows, back string) *writeForm {
 	passed := p.opts.done.passed
+	// 방금 모두 누른 묶음은 그때 지나친 것을 세지 않는다.
+	if d := p.opts.done; d.all && !d.again && slices.Contains(g.group.Changes, d.at) {
+		passed = p.passedIn(l, g.rows, d)
+	}
 	rows := slices.DeleteFunc(slices.Clone(g.rows), func(r memview.Row) bool { return isPassed(r, passed) })
 	n, _ := memview.Bulk(rows, l.standings, false)
 	redo := n == 0

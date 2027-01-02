@@ -568,6 +568,158 @@ func TestUndo_두_번_누르면_한_번만_적용되고_둘째는_이미_되돌�
 
 func first(a, _ string) string { return a }
 
+// 이미 된 것을 또 누르면 묶음의 첫 변경이 목록에 없거나 지워졌어도, 지나친 것이 남았어도 「이미 되돌렸습니다」다.
+func TestUndo_묶음을_두_번_누르면_늘_이미_되돌렸다고_한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	twice := func(h *history, t *testing.T, path, name string) {
+		t.Helper()
+		p := one(t, h.page(path), name)
+		h.follow(p)
+		was := h.kept()
+		body, at := h.follow(p)
+		if !maps.Equal(h.kept(), was) {
+			t.Errorf("두 번 적용했다")
+		}
+		if got := toastText(body); got != "이미 되돌렸습니다" {
+			t.Errorf("둘째의 알림 %q (%s)", got, at)
+		}
+	}
+	// saved are two memories of an earlier day, for the group to edit.
+	saved := func(h *history) (a, b memory.Memory) {
+		a = h.save(h.session("s-0"), memory.KindFact, "가", "가의 처음.", "")
+		b = h.save(h.session("s-0"), memory.KindFact, "나", "나의 처음.", "")
+		h.w.later(48 * time.Hour)
+		return a, b
+	}
+	t.Run("첫 변경이 거르기에 빠졌다", func(t *testing.T) {
+		h := newHistory(t)
+		a, b := saved(h)
+		h.revise(h.session("s-a"), a.ID, "가의 고침.")
+		h.revise(h.session("s-a"), b.ID, "나의 고침.")
+		h.save(h.session("s-a"), memory.KindFact, "새 것", "새 글.", "") // 묶음의 단추는 가장 새 변경의 길로 간다
+		twice(h, t, "/changes?type=edited", "모두 되돌리기 2")
+	})
+	t.Run("첫 변경의 기억을 완전히 지웠다", func(t *testing.T) {
+		h := newHistory(t)
+		h.save(h.session("s-a"), memory.KindFact, "다", "다 글.", "")
+		h.save(h.session("s-a"), memory.KindFact, "라", "라 글.", "")
+		gone := h.save(h.session("s-a"), memory.KindFact, "지울 것", "지울 글.", "")
+		h.forget(gone.ID)
+		twice(h, t, "/changes", "모두 되돌리기 2")
+	})
+	// 지나친 것은 살아 있어 둘째에는 남은 것이 있다: 누르기 전의 원장으로 다시 견준다.
+	t.Run("지나친 것이 남았다", func(t *testing.T) {
+		h := newHistory(t)
+		a, b := saved(h)
+		h.revise(h.session("s-a"), a.ID, "가의 고침.")
+		h.revise(h.session("s-a"), b.ID, "나의 고침.")
+		h.revise(h.session("s-b"), a.ID, "가의 처음.")
+		twice(h, t, "/changes", "모두 되돌리기 2")
+	})
+	t.Run("따로 되돌린 줄이 있고 지나친 것이 남았다", func(t *testing.T) {
+		h := newHistory(t)
+		a, b := saved(h)
+		h.revise(h.session("s-a"), a.ID, "가의 고침.")
+		h.revise(h.session("s-a"), b.ID, "나의 고침.")
+		h.save(h.session("s-a"), memory.KindFact, "마", "마 글.", "")
+		h.revise(h.session("s-b"), a.ID, "가의 처음.")
+		h.follow(one(t, h.page("/changes"), "되돌리기: 마"))
+		twice(h, t, "/changes", "모두 되돌리기 2")
+	})
+	// 둘째가 원장을 읽은 뒤에 첫째가 쓴다.
+	t.Run("동시에 두 번", func(t *testing.T) {
+		h := newHistory(t)
+		a, b := saved(h)
+		h.revise(h.session("s-a"), a.ID, "가의 고침.")
+		h.revise(h.session("s-a"), b.ID, "나의 고침.")
+		h.revise(h.session("s-b"), a.ID, "가의 처음.")
+		p := one(t, h.page("/changes"), "모두 되돌리기 2")
+		pressed := 0
+		pressRead = func() {
+			if pressed++; pressed == 1 {
+				if got := h.press(p); got.Code != http.StatusSeeOther {
+					t.Fatalf("첫째: %d", got.Code)
+				}
+			}
+		}
+		body, _ := h.follow(p)
+		pressRead = nil
+		if pressed != 2 {
+			t.Fatalf("누른 것 %d번", pressed)
+		}
+		if got := toastText(body); got != "이미 되돌렸습니다" {
+			t.Errorf("둘째의 알림 %q", got)
+		}
+	})
+}
+
+// 알림의 「다시 적용」은 방금 한 일만 되돌린다. 묶음 머리의 것은 따로 되돌린 것까지다.
+func TestUndo_알림의_다시_적용은_방금_되돌린_것만_돌려놓는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	var ids []string
+	for _, name := range []string{"하나", "둘", "셋", "넷"} {
+		ids = append(ids, h.save(h.session("s-a"), memory.KindFact, name, name+" 글.", "").ID)
+	}
+	states := func() (out []string) {
+		for _, id := range ids {
+			out = append(out, h.w.memory(h.who.User, id).State)
+		}
+		return out
+	}
+	h.revert(h.terminal(h.laptop), ids[0])
+	h.follow(one(t, h.page("/changes"), "되돌리기: 둘"))
+	was := states()
+	body, _ := h.follow(one(t, h.page("/changes"), "모두 되돌리기 2"))
+	if got := toastText(body); got != "2개를 되돌렸습니다" {
+		t.Errorf("알림 %q", got)
+	}
+	again := toasted(t, body, "다시 적용")
+	body, _ = h.follow(again)
+	if got := states(); !slices.Equal(got, was) {
+		t.Errorf("방금 한 것만 돌아와야 한다: %q, 누르기 전 %q", got, was)
+	}
+	if got := toastText(body); got != "2개를 다시 적용했습니다" {
+		t.Errorf("다시 적용의 알림 %q", got)
+	}
+	body, _ = h.follow(again)
+	if got := toastText(body); got != "이미 다시 적용했습니다" {
+		t.Errorf("둘째의 알림 %q", got)
+	}
+}
+
+func TestUndo_지나친_것은_스물이_넘어도_알림에_적고_단추에서_뺀다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	var ids []string
+	for i := range 23 {
+		ids = append(ids, h.save(h.session("s-0"), memory.KindFact, fmt.Sprintf("기억 %d", i), fmt.Sprintf("%d의 처음.", i), "").ID)
+	}
+	h.w.later(48 * time.Hour)
+	for i, id := range ids {
+		h.revise(h.session("s-a"), id, fmt.Sprintf("%d의 고침.", i))
+	}
+	for i, id := range ids[1:] {
+		h.revise(h.session("s-b"), id, fmt.Sprintf("%d의 처음.", i+1))
+	}
+	all := one(t, h.page("/changes"), "모두 되돌리기 23")
+	body, at := h.follow(all)
+	if got := toastText(body); got != "1개를 되돌렸습니다. 이미 앞의 글이라 지나친 변경 22개" {
+		t.Errorf("알림 %q (%s)", got, at)
+	}
+	// 지나친 22개만 살아 있는 묶음에는 다시 되돌릴 것이 없다.
+	for _, p := range buttonsByID(body, all.id) {
+		if strings.HasPrefix(p.name, "모두 되돌리기") {
+			t.Errorf("지나친 것을 세는 단추 %q", p.name)
+		}
+	}
+	back := toasted(t, body, "다시 적용")
+	h.follow(back)
+	if got := h.body(ids[0]); got != "0의 고침." {
+		t.Errorf("다시 적용 뒤 %q", got)
+	}
+}
+
 func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
@@ -584,6 +736,18 @@ func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 		if got := toastText(h.page("/memories/" + m.ID + "?" + query)); got != "" {
 			t.Errorf("기억의 화면 %s: 알림 %q", query, got)
 		}
+	}
+	// 남이 만든 링크는 단추를 줄이지도 못한다.
+	h.save(h.session("s-a"), memory.KindFact, "곳", "서울.", "")
+	names := func(path string) (out []string) {
+		for _, p := range pressables(h.page(path)) {
+			out = append(out, p.name)
+		}
+		return out
+	}
+	crafted := "/changes?done=undo&all=1&at=" + id + "&passed=" + id + "&wrote=" + id + "," + id
+	if got, want := names(crafted), names("/changes"); !slices.Equal(got, want) {
+		t.Errorf("링크가 단추를 바꿨다: %q, 원래 %q", got, want)
 	}
 	// 방금 한 것은 나오고, 한참 뒤에 다시 열면 나오지 않는다.
 	body, at := h.follow(one(t, h.page("/changes"), "되돌리기: 포트"))
@@ -1188,10 +1352,6 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 				location := got.Header().Get("Location")
 				followed = h.page(location)
 				promised(t, location, followed)
-				u, err := url.Parse(location)
-				if err != nil {
-					t.Fatal(err)
-				}
 				m := pressAction.FindStringSubmatch(p.action)
 				if m == nil {
 					if maps.Equal(h.kept(), was) {
@@ -1201,8 +1361,13 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 				}
 				change, live := m[1], m[2] == "redo"
 				standings := h.standings()
-				if !strings.Contains(u.Query().Get("passed"), change) && standings[change].Live != live {
-					t.Fatalf("%s의 %s %v: %s의 상태가 그대로다", at, p.action, p.form, change)
+				// 묶음은 지나치는 것이 있다: 무엇이든 적었거나 이미 된 것이라고 말한다. 줄 하나는 그 상태가 된다.
+				if p.form.Get("all") != "1" {
+					if standings[change].Live != live {
+						t.Fatalf("%s의 %s %v: %s의 상태가 그대로다", at, p.action, p.form, change)
+					}
+				} else if maps.Equal(h.kept(), was) && !strings.Contains(toastText(followed), "이미") {
+					t.Fatalf("%s의 %s %v: 아무것도 적지 않았는데 알림이 %q", at, p.action, p.form, toastText(followed))
 				}
 				for _, row := range shownRow.FindAllStringSubmatch(followed, -1) {
 					first := strings.Fields(row[2])[0]

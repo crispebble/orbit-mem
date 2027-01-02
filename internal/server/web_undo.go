@@ -23,13 +23,15 @@ import (
 //   - 성공은 303 뒤의 화면, 거절은 409와 까닭이 든 같은 화면이다. 거절은 아무것도 바꾸지 않는다.
 //   - 서버에 알림의 상태를 두지 않는다. 303의 주소는 id와 정해 둔 말만 싣고, 화면은 원장에 그 일이 방금 적힌 때에만 알린다. 남이 만든
 //     링크는 글을 정하지 못하고 없는 일을 알리지도 못한다.
+//   - 한 번 누름이 한 일은 원장에서 구한다: 한 트랜잭션이 이어 적은 줄의 처음과 끝만 주소와 알림의 폼에 싣는다. 알림의 수, 지나친 것,
+//     알림의 「다시 적용」이 다루는 것이 모두 거기서 나온다.
 
-const (
-	// noticeFor is how long after a write its notice shows. 303 뒤의 화면은 곧 읽힌다: 새로 고친 화면에 다시 나오지 않게 짧게 둔다.
-	noticeFor = 20 * time.Second
-	// passedNamed is how many passed changes an address names. 더 많으면 돌아갈 주소의 길이(longestReturn)를 넘는다.
-	passedNamed = 20
-)
+// noticeFor is how long after a write its notice shows. 303 뒤의 화면은 곧 읽힌다: 새로 고친 화면에 다시 나오지 않게 짧게 둔다.
+const noticeFor = 20 * time.Second
+
+// pressRead is called, when set, after pressChange read the ledger and before the store writes. 시험만 쓴다: 두 누름이
+// 그 사이에서 겹치는 때를 만든다.
+var pressRead func()
 
 // formField is a hidden field of a writeForm.
 type formField struct{ Name, Value string }
@@ -81,30 +83,30 @@ type screenOpts struct {
 // checked against the ledger before it is told (notice).
 type doneNote struct {
 	what    string // undo, redo, restore, keep, take
-	at      string // 첫 변경
+	at      string // 첫 변경. 이미 되어 있었다면 바라던 대로인 것 하나다
 	all     bool   // 묶음의 단추였다
 	again   bool   // 이미 그렇게 되어 있었다
-	n       int    // 바뀐 줄
-	passed  []string
-	version int // 되살린 버전
+	wrote   string // 되돌리기와 다시 적용이 적은 처음 줄과 끝 줄(batchOf)
+	of      string // 알림의 단추였으면 그 알림의 누름이 적은 것(wrote). 그 안에서만 다뤘다
+	version int    // 되살린 버전
+	// passed are the changes a refusal passed by, for its screen alone. 주소로 읽지 않는다: 남의 링크가 단추를 줄인다.
+	passed []string
 }
 
 // doneOf reads the note of an address. 모르는 값은 없는 것으로 본다.
 func doneOf(v url.Values) doneNote {
-	d := doneNote{what: v.Get("done"), at: v.Get("at"), all: v.Get("all") == "1", again: v.Get("again") == "1"}
+	d := doneNote{what: v.Get("done"), at: v.Get("at"), all: v.Get("all") == "1", again: v.Get("again") == "1", wrote: v.Get("wrote"), of: v.Get("of")}
 	if !slices.Contains([]string{"undo", "redo", "restore", "keep", "take"}, d.what) || !memory.ValidOp(d.at) {
 		return doneNote{}
 	}
-	d.n, _ = strconv.Atoi(v.Get("n"))
 	d.version, _ = strconv.Atoi(v.Get("v"))
-	d.passed = passedOf(v.Get("passed"))
 	return d
 }
 
-// passedOf is the ids of the comma list s.
+// passedOf is the ids of the comma list s, which the form of a group button carries.
 func passedOf(s string) (out []string) {
 	for _, id := range strings.Split(s, ",") {
-		if memory.ValidOp(id) && len(out) < passedNamed {
+		if memory.ValidOp(id) {
 			out = append(out, id)
 		}
 	}
@@ -120,11 +122,11 @@ func (d doneNote) addTo(back string) string {
 	if d.again {
 		v.Set("again", "1")
 	}
-	if d.n > 0 {
-		v.Set("n", strconv.Itoa(d.n))
+	if d.wrote != "" {
+		v.Set("wrote", d.wrote)
 	}
-	if len(d.passed) > 0 {
-		v.Set("passed", strings.Join(d.passed[:min(len(d.passed), passedNamed)], ","))
+	if d.of != "" {
+		v.Set("of", d.of)
 	}
 	if d.version > 0 {
 		v.Set("v", strconv.Itoa(d.version))
@@ -134,6 +136,102 @@ func (d doneNote) addTo(back string) string {
 		sep = "&"
 	}
 	return back + sep + v.Encode()
+}
+
+// ── 한 번 누름이 한 일 ──
+
+// batch are the lines that one press wrote, as the ledger has them.
+type batch struct {
+	from    int             // 처음 줄의 자리(ledger.heads)
+	changes map[string]bool // 그 줄들이 되돌리거나 다시 적용한 첫 변경
+}
+
+// wroteBy names the lines that reverted the lines reverted: the first and the last of them, "" for none.
+func (l ledger) wroteBy(reverted []string) string {
+	var first, last string
+	for _, h := range l.heads {
+		if h.RevertOf == "" || !slices.Contains(reverted, h.RevertOf) {
+			continue
+		}
+		if first == "" {
+			first = h.ID
+		}
+		last = h.ID
+	}
+	if first == "" {
+		return ""
+	}
+	return first + "," + last
+}
+
+// batchOf reads the lines that wrote names (wroteBy). ok is false unless every line from the first to the last is a revert
+// written over the web, as the one transaction of a press writes them.
+func (l ledger) batchOf(wrote string) (b batch, ok bool) {
+	first, last, _ := strings.Cut(wrote, ",")
+	b.from = l.index(first)
+	to := l.index(last)
+	if b.from < 0 || to < b.from {
+		return batch{}, false
+	}
+	b.changes = map[string]bool{}
+	for _, h := range l.heads[b.from : to+1] {
+		if h.Channel != channelWeb || h.RevertOf == "" {
+			return batch{}, false
+		}
+		b.changes[l.firstOf(h)] = true
+	}
+	return b, true
+}
+
+// holds says whether the press changed the row.
+func (b batch) holds(r memview.Row) bool {
+	return slices.ContainsFunc(r.Changes, func(id string) bool { return b.changes[id] })
+}
+
+// passedBy are the changes of rows that the press which wrote b passed by: still as they were before it, and not written
+// since. redo says that the press applied again.
+func (l ledger) passedBy(rows []memview.Row, b batch, redo bool) (out []string) {
+	for _, r := range rows {
+		if !r.Bulk || r.Reverted != redo {
+			continue
+		}
+		for _, id := range r.Changes {
+			if !b.changes[id] && l.index(l.standings[id].Last.ID) < b.from {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// passedIn are the changes of rows that the press of d passed by, none when it did not just write.
+func (p *memoriesPager) passedIn(l ledger, rows []memview.Row, d doneNote) []string {
+	b, ok := l.batchOf(d.wrote)
+	if !ok || !p.justWeb(l.heads[b.from]) {
+		return nil
+	}
+	if d.of != "" { // 알림의 단추는 그 알림의 누름이 바꾼 것만 다뤘다
+		before, ok := l.batchOf(d.of)
+		rows = slices.DeleteFunc(slices.Clone(rows), func(r memview.Row) bool { return !ok || !before.holds(r) })
+	}
+	return l.passedBy(rows, b, d.what == "redo")
+}
+
+// index is the place of the line id in the ledger, -1 for none.
+func (l ledger) index(id string) int {
+	return slices.IndexFunc(l.heads, func(h memory.LedgerHead) bool { return h.ID == id })
+}
+
+// firstOf is the first change of the chain of the line h.
+func (l ledger) firstOf(h memory.LedgerHead) string {
+	for h.RevertOf != "" {
+		before, ok := l.head[h.RevertOf]
+		if !ok {
+			break
+		}
+		h = before
+	}
+	return h.ID
 }
 
 // ── 단추 ──
@@ -381,13 +479,8 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 		}
 		return &message{Text: p.say("web.memory.done.already_undo")}, nil
 	}
-	passed := 0
-	for _, id := range d.passed {
-		if s, ok := l.standings[id]; ok && s.Live != redo {
-			passed++
-		}
-	}
-	if standing.Live != redo || standing.Last.RevertOf == "" || !p.justWeb(standing.Last) {
+	b, ok := l.batchOf(d.wrote)
+	if !ok || !p.justWeb(l.heads[b.from]) || !b.changes[d.at] || standing.Live != redo {
 		return nil, nil
 	}
 	one, many := "web.memory.done.undo", "web.memory.done.undo.many"
@@ -396,35 +489,32 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 	}
 	out := &message{Text: p.say(one)}
 	g, found := p.groupOf(l, l.latest(), d.at)
-	if d.all && found {
-		// 주소의 수는 방금 이 묶음에 한 일보다 클 수 없다.
-		done := 0
-		for _, id := range g.Changes {
-			if s := l.standings[id]; s.Live == redo && s.Last.RevertOf != "" && p.justWeb(s.Last) {
-				done++
-			}
-		}
-		out.Text = p.say(many, max(1, min(d.n, done)))
-	}
-	if passed > 0 {
-		out.Text += ". " + p.say("web.memory.done.passed", passed)
-	}
-	if redo || !found {
+	if !found {
 		return out, nil
 	}
 	var keep func(memview.Row) bool
 	if d.all {
-		keep = shownOn(l, back, d.passed)
+		keep = shownOn(l, back, nil)
 	}
 	rows, err := p.groupRowsOf(st, l, g, keep)
 	if err != nil {
 		return nil, err
 	}
+	// pressed are the rows the press changed that are still as it left them.
+	pressed := slices.DeleteFunc(slices.Clone(rows), func(r memview.Row) bool { return r.Reverted == redo || !b.holds(r) })
+	if d.all {
+		out.Text = p.say(many, max(1, len(pressed)))
+		if passed := p.passedIn(l, rows, d); len(passed) > 0 {
+			out.Text += ". " + p.say("web.memory.done.passed", len(passed))
+		}
+	}
+	if redo {
+		return out, nil
+	}
 	var form *writeForm
 	if r, ok := buttonRow(rows, d.at); d.all {
-		form = p.pressForm(toastButton, l, d.at, l.latest(), back, rows, true, true)
-		if form != nil && len(d.passed) > 0 {
-			form.Fields = append(form.Fields, formField{"passed", strings.Join(d.passed, ",")})
+		if form = p.pressForm(toastButton, l, d.at, l.latest(), back, pressed, true, true); form != nil {
+			form.Fields = append(form.Fields, formField{"wrote", d.wrote})
 		}
 	} else if ok && r.Button && r.Reverted {
 		form = p.pressForm(toastButton, l, d.at, l.latest(), back, []memview.Row{r}, true, false)
@@ -590,12 +680,18 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		verb = "redo"
 	}
 	back := cmp.Or(s.returnTo(form.Get("back")), "/changes")
-	passed := passedOf(form.Get("passed"))
+	passed, wrote := passedOf(form.Get("passed")), form.Get("wrote")
 	keep := func(l ledger) func(memview.Row) bool {
 		if !all {
 			return nil
 		}
-		return shownOn(l, back, passed)
+		shown := shownOn(l, back, passed)
+		if wrote == "" {
+			return shown
+		}
+		// 알림의 단추는 그 누름이 바꾼 것만 다룬다.
+		b, ok := l.batchOf(wrote)
+		return func(r memview.Row) bool { return ok && shown(r) && b.holds(r) }
 	}
 	// selected are the rows the button took, in the ledger l.
 	selected := func(st *memory.Store, l ledger) ([]memview.Row, error) {
@@ -618,7 +714,7 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		}
 		return []memview.Row{row}, nil
 	}
-	done := doneNote{what: verb, at: change, all: all}
+	done := doneNote{what: verb, at: change, all: all, of: wrote}
 	s.answerWrite(w, r, p, user, verb, back, func(st *memory.Store, who memory.Who) (doneNote, error) {
 		l, err := ledgerOf(st)
 		if err != nil {
@@ -632,23 +728,33 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		if err != nil {
 			return done, err
 		}
+		if pressRead != nil {
+			pressRead()
+		}
 		n, now := memview.Bulk(rows, l.standings, redo)
 		if memview.SeenHash(now) != form.Get("seen") {
-			if n == 0 && slices.ContainsFunc(rows, func(row memview.Row) bool { return row.Bulk && row.Reverted != redo }) {
-				done.again = true
+			// asAsked is a row of the button that stands as asked.
+			asAsked := slices.IndexFunc(rows, func(row memview.Row) bool { return row.Bulk && row.Reverted != redo })
+			if n == 0 && asAsked >= 0 {
+				done.again, done.at = true, rows[asAsked].Change
 				return done, nil
 			}
 			// 한 번 더 누른 것이면 화면이 본 것은 웹이 방금 적은 줄을 뺀 원장이다. 그렇게 본 것을 그대로 주면 저장소가 가린다.
 			g, _ := p.groupOf(l, through, change)
-			before := l.unpressed(g)
-			was, err := selected(st, before)
-			if err != nil {
+			found := false
+			for _, before := range l.unpressed(g) {
+				was, err := selected(st, before)
+				if err != nil {
+					continue
+				}
+				if m, then := memview.Bulk(was, before.standings, redo); m > 0 && memview.SeenHash(then) == form.Get("seen") {
+					rows, now, found = was, then, true
+					break
+				}
+			}
+			if !found {
 				return done, memory.ErrChangedSince
 			}
-			if n, now = memview.Bulk(was, before.standings, redo); n == 0 || memview.SeenHash(now) != form.Get("seen") {
-				return done, memory.ErrChangedSince
-			}
-			rows = was
 		}
 		in := memory.ChangesRevert{Redo: redo}
 		for _, c := range now {
@@ -658,25 +764,25 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		if err != nil {
 			return done, err
 		}
-		done.passed = res.Passed
+		// 읽은 뒤에 다른 누름이 썼을 수 있다: 쓴 것과 이미 된 것은 지금의 원장에서 본다.
+		after, err := ledgerOf(st)
+		if err != nil {
+			return done, err
+		}
 		if res.Already {
 			// 이번 청의 것 가운데 이미 바라던 대로인 것이 있으면 한 번 더 누른 것이고, 없으면 처음부터 모두 앞의 글이다. 뒤의 것은
 			// 아무것도 바꾸지 않았다는 거절이다: 원장에 남은 것이 없어 303의 주소로는 확인할 길이 없다.
-			i := slices.IndexFunc(now, func(c memview.Seen) bool { return l.standings[c.First].Live == redo })
+			i := slices.IndexFunc(now, func(c memview.Seen) bool { return after.standings[c.First].Live == redo })
 			if len(res.Passed) > 0 && i < 0 {
 				return done, allPassed{res.Passed}
 			}
-			done.again, done.passed = true, nil
+			done.again = true
 			if i >= 0 {
 				done.at = now[i].First
 			}
 			return done, nil
 		}
-		for _, row := range rows {
-			if row.Bulk && row.Reverted == redo && !isPassed(row, res.Passed) {
-				done.n++
-			}
-		}
+		done.wrote = after.wroteBy(res.Reverted)
 		if i := slices.IndexFunc(now, func(c memview.Seen) bool { return !slices.Contains(res.Passed, c.First) }); all && i >= 0 {
 			done.at = now[i].First
 		}
@@ -711,16 +817,19 @@ func (q changesQuery) from(h memory.LedgerHead) bool {
 	return memory.ConnectionDevice(h.Connection) == q.From
 }
 
-// unpressed is the ledger without the lines the web wrote last on the changes of g.
-func (l ledger) unpressed(g memview.Group) ledger {
-	last := map[string]bool{}
-	for _, id := range g.Changes {
-		if h := l.standings[id].Last; h.Channel == channelWeb && h.RevertOf != "" {
-			last[h.ID] = true
+// unpressed are the ledgers without the last one, two, … lines that the web wrote on the changes of g: what the screen of
+// a button just pressed showed is one of them.
+func (l ledger) unpressed(g memview.Group) (out []ledger) {
+	gone := map[string]bool{}
+	for _, h := range slices.Backward(l.heads) {
+		if h.Channel != channelWeb || h.RevertOf == "" || !slices.Contains(g.Changes, l.firstOf(h)) {
+			continue
 		}
+		gone[h.ID] = true
+		heads := slices.DeleteFunc(slices.Clone(l.heads), func(h memory.LedgerHead) bool { return gone[h.ID] })
+		out = append(out, ledger{heads: heads, standings: memory.Standings(heads), head: l.head})
 	}
-	heads := slices.DeleteFunc(slices.Clone(l.heads), func(h memory.LedgerHead) bool { return last[h.ID] })
-	return ledger{heads: heads, standings: memory.Standings(heads), head: l.head}
+	return out
 }
 
 // restoreMemory puts a version of a memory back, if the memory is still at the version the screen showed.
