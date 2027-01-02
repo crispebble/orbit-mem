@@ -159,15 +159,16 @@
 
     function label(text, x, y, strong, taken, mode, r) {
       g.font = (strong ? '600 13px ' : '500 12px ') + font;
-      const most = o.local ? (W < 520 ? 15 : 22) : 26, letters = Array.from(text), t = letters.length > most ? letters.slice(0, most).join('').trimEnd() + '…' : text, w = g.measureText(t).width + 14, h = strong ? 24 : 21;
+      const most = o.local ? (W < 520 ? 10 : 22) : 26, letters = Array.from(text), t = letters.length > most ? letters.slice(0, most).join('').trimEnd() + '…' : text, w = g.measureText(t).width + 14, h = strong ? 24 : 21;
       // 제자리, 반대쪽, 한 줄 위아래 차례로 빈 곳을 찾고, 없으면 숨는다. 고른 것과 가리킨 것은 늘 보인다.
       const right = x + r + 9, left = x - r - 9 - w, mid = y - h / 2, up = y - r - h - 9, down = y + r + 9, c = x - w / 2, row = h + 3;
-      const tries = mode === 'up' ? [[c, up], [c, up - row], [c, down]] : mode === 'down' ? [[c, down], [c, down + row], [c, up]]
+      const tries = mode === 'up' ? [[c, up], [c, up - row], [c, down], [right, mid], [left, mid], [c, up - 2 * row]]
+        : mode === 'down' ? [[c, down], [c, down + row], [c, up], [right, mid], [left, mid], [c, down + 2 * row]]
         : (mode === 'left' ? [left, right] : [right, left]).map((q) => [q, mid]).concat([[right, mid + row], [right, mid - row], [left, mid + row], [left, mid - row], [c, down + 2], [c, up - 2]]);
       const fits = ([q, v]) => q >= pad.l + 6 && q + w <= W - pad.r - 6 && v >= pad.t + 2 && v + h <= H - pad.b - 2;
       const free = ([q, v]) => !taken.some((z) => q < z[0] + z[2] + 3 && q + w + 3 > z[0] && v < z[1] + z[3] + 2 && v + h + 2 > z[1]);
       let found = tries.find((p) => fits(p) && free(p));
-      if (!found && (strong || o.local)) found = [clamp(tries[0][0], pad.l + 6, W - pad.r - w - 6), clamp(tries[0][1], pad.t + 2, H - pad.b - h - 2)];
+      if (!found && strong) found = [clamp(tries[0][0], pad.l + 6, W - pad.r - w - 6), clamp(tries[0][1], pad.t + 2, H - pad.b - h - 2)];
       if (!found) return;
       const [bx, top] = found;
       taken.push([bx, top, w, h]);
@@ -263,7 +264,8 @@
     }
 
     /* ── 도는 때 ── */
-    // 한 장에 걸린 시간을 본다. 이어 도는 동안에는 앞 장부터의 사이가 실제로 걸린 시간이다(그리기 명령만 잰 것보다 길다).
+    // 한 장에 걸린 시간을 본다. 캔버스는 그리기 명령 뒤에 더 칠해서, 명령이 가볍지 않으면 앞 장부터의 사이가 걸린 시간이다.
+    // 명령이 가벼운데 사이만 긴 것(절전으로 30프레임, 바쁜 기기)은 이 그림 탓이 아니다.
     const spent = [];
     function weigh(ms) {
       spent.push(ms > SLOW ? 1 : 0); if (spent.length > 12) spent.shift();
@@ -273,11 +275,11 @@
       raf = 0; if (dead) return; if (!canvas.isConnected) { end(); return; }
       const gap = now - last, dt = Math.min(.05, gap / 1000 || .016); last = now;
       if (!calm()) time += dt;
-      const from = performance.now();
-      const shaped = shape;
-      if (size()) { draw(dt); took = performance.now() - from; if (!calm() && shape === shaped) weigh(chained ? Math.max(took, gap) : took); }
+      const from = performance.now(), shaped = shape, moving = !calm();
+      if (size()) { draw(dt); took = performance.now() - from; if (moving && shape === shaped) weigh(chained && took > SLOW / 3 ? Math.max(took, gap) : took); }
       chained = !calm() && !document.hidden && now - touched < IDLE;
-      if (chained) raf = requestAnimationFrame(frame);
+      // 느린 기기로 바뀐 장은 밝기와 자리가 가던 중이다: 멈춘 모양으로 한 장 더 그린다
+      if (chained || (moving && slow)) raf = requestAnimationFrame(frame);
     }
     const wake = () => { if (dead) return; touched = performance.now(); if (!raf) { chained = false; last = performance.now(); raf = requestAnimationFrame(frame); } };
     const seen = () => { if (!document.hidden) wake(); };

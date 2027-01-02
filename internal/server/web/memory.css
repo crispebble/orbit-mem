@@ -250,7 +250,7 @@ body.graph-on {
   body.graph-on { --glass: var(--glass-solid); --glass-bar: var(--glass-solid); }
 }
 .graph-on .sky { display: none; }
-.graph-on .side { z-index: 2; }
+@media (min-width: 1100px) { .graph-on .side { z-index: 2; } } /* 더 좁으면 서랍이라 style.css의 높이를 둔다 */
 #graph { position: fixed; z-index: 0; inset: 0; }
 body:not(.graph-on) #graph { display: none; }
 #graph > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
