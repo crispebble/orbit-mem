@@ -23,8 +23,8 @@ import (
 // splitEnd is a ledger line that went past the losing text of a mark knowing of it, and how: splitContinued, splitMerged, splitKept,
 // or the state it left the memory in.
 //
-// A writer that saw only what had taken the place of the text went past it too, which is kept once the line before it is undone (followTx). Via is then
-// the line that wrote over the text first.
+// A writer that saw only what had taken the place of the text went past it too. That matters once every line that saw the text is undone: then the last such
+// line in effect is kept, with Via the line it came by way of (followTx).
 // With How splitBack the line is a revert that made the text stand again, for its own writer at least, and what went past by way
 // of Via counts no more. Beside is set instead when the text stood in a mark beside: no revert of the line makes it the current
 // value.
@@ -57,15 +57,6 @@ func (m *splitMark) end(e splitEnd) {
 	if m.By != "" && e.By != m.By && !m.endedBy(e.By) {
 		m.Ends = append(m.Ends, e)
 	}
-}
-
-// after is what line did to the text of m when it went on from what the line of e wrote.
-func (e splitEnd) after(line string) splitEnd {
-	next := splitEnd{By: line, How: splitContinued, Beside: e.Beside}
-	if !e.Beside {
-		next.Via = cmp.Or(e.Via, e.By)
-	}
-	return next
 }
 
 // back adds that line made the text of m stand again in undoing another.
@@ -128,13 +119,18 @@ type splitWork struct {
 	texts map[string]*Content
 	lives map[string]bool
 	pasts map[string]*textPast
+	// next are the lines that went on from what each line wrote, and about and made its memories and when it was made, in the memories of gone (goOnTx).
+	next, about map[string][]string
+	made        map[string]int64
+	gone        map[string]bool
 	// broken are the memories with a mark that cannot be read.
 	broken map[string]bool
 }
 
 func (s *Store) newSplitWork(tx *sql.Tx, line changeLine) *splitWork {
 	w := &splitWork{s: s, tx: tx, line: line, now: s.recordedAt(s.nowMs()), read: map[string]bool{}, wrote: map[string]string{},
-		texts: map[string]*Content{}, lives: map[string]bool{}, pasts: map[string]*textPast{}, broken: map[string]bool{}}
+		texts: map[string]*Content{}, lives: map[string]bool{}, pasts: map[string]*textPast{}, broken: map[string]bool{},
+		next: map[string][]string{}, about: map[string][]string{}, made: map[string]int64{}, gone: map[string]bool{}}
 	if l := s.late(tx); l != nil && !l.First {
 		w.l = l
 	}
@@ -377,13 +373,9 @@ func (w *splitWork) heirTx(id string) (Memory, error) {
 
 // endsTx are the lines in effect that went past the text of m, but for those a revert made it stand again after (splitBack).
 func (w *splitWork) endsTx(m *splitMark) (out []splitEnd, err error) {
-	back := map[string]bool{}
-	for _, e := range m.Ends {
-		if e.How == splitBack && !back[e.Via] {
-			if back[e.Via], err = w.aliveTx(e.By); err != nil {
-				return nil, err
-			}
-		}
+	back, err := w.backTx(m)
+	if err != nil {
+		return nil, err
 	}
 	for _, e := range m.Ends {
 		if e.How == splitBack || e.Via != "" && back[e.Via] {
@@ -396,6 +388,19 @@ func (w *splitWork) endsTx(m *splitMark) (out []splitEnd, err error) {
 		}
 	}
 	return out, nil
+}
+
+// backTx are the lines whose undoing made the text of m stand again, and is in effect.
+func (w *splitWork) backTx(m *splitMark) (back map[string]bool, err error) {
+	back = map[string]bool{}
+	for _, e := range m.Ends {
+		if e.How == splitBack && !back[e.Via] {
+			if back[e.Via], err = w.aliveTx(e.By); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return back, nil
 }
 
 // placesTx is where each mark read is now, and reads those beside the same memories. Of several with one text beside one memory the

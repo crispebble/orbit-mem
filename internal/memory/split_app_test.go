@@ -54,7 +54,9 @@ var appKinds = []string{appTag, appEdit, appEdit, appEdit, appToLost, appReview,
 type appSaid struct {
 	line, body string
 	ends       []string
-	settled    bool // 되돌릴 줄이 없는 치우기나, 표시를 보고 한 고침·확인
+	chose      []string // 그 글을 도로 고른 앱의 줄
+	moved      bool     // 그렇게 고른 글이 앞의 일을 되살린 되돌리기에 물러났다: 표시되어도 고른 줄의 것이다
+	settled    bool     // 되돌릴 줄이 없는 치우기나, 표시를 보고 한 고침·확인
 }
 
 type appWorld struct {
@@ -181,6 +183,9 @@ func (w *appWorld) do(p step) string {
 		}
 	}
 	w.learn(p.what, before, open, mark.Lost.Body)
+	for _, d := range w.said {
+		d.moved = d.moved || (p.what == appRevert || p.what == appSession) && says(before, d.body) && !says(w.heir(), d.body) && slices.ContainsFunc(d.chose, w.alive)
+	}
 	return w.look()
 }
 
@@ -207,7 +212,7 @@ func (w *appWorld) learn(what string, before Memory, open []string, settled stri
 	away := before.State == StateCurrent && (now.ID != before.ID || now.State != StateCurrent)
 	changed := before.State == StateCurrent && (away || now.Body != before.Body)
 	for _, d := range w.said {
-		stands, shown := before.Body == d.body, slices.Contains(open, d.body)
+		stands, shown := says(before, d.body), slices.Contains(open, d.body)
 		switch {
 		case (what == appMerge || what == appKeep) && d.body == settled,
 			changed && stands, changed && !shown && slices.Contains(w.knows[before.Body], d.body), away && shown:
@@ -217,13 +222,19 @@ func (w *appWorld) learn(what string, before Memory, open []string, settled stri
 			(what == appMerge && d.body == settled || changed && now.ID != "" && (stands || !shown && slices.Contains(w.knows[before.Body], d.body))) {
 			w.knows[now.Body] = append(knows, d.body)
 		}
-		if w.s.Guarded && shown && now.Body != d.body && (what == appReview || what == appAgain || !away && changed && what != appMerge) {
+		if changed && says(now, d.body) {
+			d.chose = append(d.chose, line)
+		}
+		if w.s.Guarded && shown && !says(now, d.body) && (what == appReview || what == appAgain || !away && changed && what != appMerge) {
 			d.settled = true
 		}
 	}
 }
 
 func (w *appWorld) heir() Memory { return heirOf(w.t, w.s, oldID) }
+
+// says는 기억의 글이 밀린 글 body인지다. 대신한 기억은 본문이 같아도 제목이 다르다.
+func says(m Memory, body string) bool { return m.Title == "기억" && m.Body == body }
 
 func (w *appWorld) alive(line string) bool {
 	var by string
@@ -240,7 +251,7 @@ func (w *appWorld) open() (out []string) {
 		return nil
 	}
 	for _, d := range w.said {
-		if !d.settled && d.body != now.Body && w.alive(d.line) && !slices.ContainsFunc(d.ends, w.alive) {
+		if !d.settled && !says(now, d.body) && w.alive(d.line) && !slices.ContainsFunc(d.ends, w.alive) {
 			out = append(out, d.body)
 		}
 	}
@@ -259,6 +270,9 @@ func (w *appWorld) look() string {
 			got = append(got, one.Lost.Body)
 		}
 	}
+	got = slices.DeleteFunc(got, func(body string) bool {
+		return !slices.Contains(want, body) && slices.ContainsFunc(w.said, func(d *appSaid) bool { return d.body == body && d.moved })
+	})
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

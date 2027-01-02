@@ -76,7 +76,7 @@ type splitNote struct {
 	// Said is when By said it (Unix ms), when that is not the time of the version Lost: the text stood already then.
 	Said int64 `json:"said,omitempty"`
 	// Ends are the lines that went past the text knowing of it. They stay when they are undone: whether one counts is
-	// asked each time (placeTx). A line that went on from one of them is added only once that one is undone (followTx).
+	// asked each time (placeTx). Of the lines that went on from those, one is kept at most (followTx).
 	Ends []splitEnd `json:"ends,omitempty"`
 }
 

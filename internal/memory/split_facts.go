@@ -12,12 +12,12 @@ import (
 //
 //	E1 글을 이어 고침             제가 본 글의 표시에 ends로 이 줄을 더한다. 닫혀 있는 표시에도 더한다(wentTx)
 //	E2 기억을 치우거나 대체함     그 글의 표시와, 곁에 보이던 표시에 더한다(putAwayTx)
-//	E3 앞의 줄을 거쳐 지나감      그 앞의 줄이 되돌려진 뒤에만 더한다(followTx). 살아 있으면 표시는 이미 끝나 있다
+//	E3 앞의 줄을 거쳐 지나감      지나간 줄이 모두 되돌려졌을 때만, 이어 쓴 줄 가운데 살아 있는 마지막 것 하나를 둔다(followTx)
 //	E4 표시를 보고 고치거나 확인  같은 글의 표시와, 그 글이 이어 쓴 앞의 표시를 끝낸다(endSplitsTx)
 //	E5 글을 말함                  밀렸거나 이미 선 글과 같으면 제 표시를 둔다. 표시는 그 글을 말한 줄마다 하나다(sayTx)
 //	E6 본 적 없는 글을 밀어냄     그 글을 말한 줄마다 표시를 두고, 이 줄이 지나간 것으로는 적지 않는다(loseTx, untoldTx)
 //	E7 되돌려서 글이 드러남       그 글의 표시를 이력에서 만들고, 지나갔던 줄은 세지 않게 한다(revealTx, splitBack)
-//	E8 되돌려서 글이 물러남       되돌린 줄의 글은 P2가 닫는다. 함께 물러난 다른 글만 지나간 것이다(passedTx)
+//	E8 되돌려서 글이 물러남       되돌린 줄의 글은 P2가 닫는다. 되돌리기는 이미 있는 표시의 글을 지나가지 않는다: 남이 말한 글은 다시 보인다
 //	E9 바뀐 것이 없는 늦은 쓰기   위의 사실을 말하면 원장에 줄을 남긴다(passesTx)
 //
 // 표시의 by는 되돌리기 줄이 아니다. 그 글을 말한 줄이 모두 되돌려져 있거나 남이 같은 줄을 먼저 되돌렸을 때만 그 글을 세운 되돌리기의
@@ -251,9 +251,6 @@ func (w *splitWork) markTx(holder string, text Content, s sayer, note splitNote)
 			m.end(e)
 		}
 	}
-	if err := w.followTx(m); err != nil {
-		return nil, err
-	}
 	for _, e := range ends {
 		if e.How == splitBack && e.By != w.line.id {
 			m.back(e.By, e.Via)
@@ -340,70 +337,122 @@ func (p *textPast) wrote(l memoryLine) (was Content, from int, left Content, ok 
 	return ContentOf(l.Before.Memories[i]), l.Before.Memories[i].Version, ContentOf(p.versions[k].Memory), true
 }
 
-// followTx gives m the lines that went on from what one in m.Ends wrote, once that one is undone. While it is in effect m has ended anyway, so none is kept
-// for the writes that go on from it (E3): the ledger tells of them when it matters.
+// followTx answers one question of m: once no line that went past its text is in effect any more, is one that went on from what such a line wrote,
+// knowing of it? The last of those is kept in m.Ends, with the line it came by way of, and asked again whenever a line is undone or comes late. A revert goes on from nothing: it
+// makes a text stand again (E3). Neither does a line of a memory that stands in the place of this one no longer.
 func (w *splitWork) followTx(m *splitMark) error {
-	for i := 0; i < len(m.Ends); i++ { // end가 늘린다
-		e := m.Ends[i]
-		if e.How == splitBack {
-			continue
+	m.Ends = slices.DeleteFunc(slices.Clone(m.Ends), func(e splitEnd) bool { return e.Via != "" && e.How != splitBack })
+	if ends, err := w.endsTx(m); err != nil || len(ends) > 0 {
+		return err
+	}
+	back, err := w.backTx(m)
+	if err != nil {
+		return err
+	}
+	via, lines := map[string]string{}, []string{} // 이어 쓴 줄마다 그것이 거쳐 온 끝낸 줄이다
+	add := func(line, by string) {
+		if via[line] == "" {
+			via[line], lines = by, append(lines, line)
 		}
-		if alive, err := w.aliveTx(e.By); err != nil {
-			return err
-		} else if alive {
-			continue
+	}
+	for _, e := range m.Ends {
+		if e.How != splitBack && !back[e.By] {
+			add(e.By, e.By)
 		}
-		l, err := ledgerLineTx(w.tx, e.By)
-		if errors.Is(err, ErrInvalid) {
-			continue
-		} else if err != nil {
-			return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if err := w.goOnTx(m.holder()); err != nil {
+		return err
+	}
+	heir, err := w.heirTx(m.holder())
+	if err != nil {
+		if missing(err) {
+			err = nil // 더 물을 것이 없다(P4)
 		}
-		ids := lineMemories(l)
-		if err := w.loadTx(ids); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			ends, err := w.passersOfTx(id, e.By)
-			if err != nil {
+		return err
+	}
+	last := ""
+	for i := 0; i < len(lines); i++ { // 아래에서 늘어난다
+		line := lines[i]
+		for _, id := range w.about[line] {
+			if err := w.goOnTx(id); err != nil {
 				return err
 			}
-			for _, next := range ends {
-				if next.How != splitBack && !next.Beside {
-					m.end(e.after(next.By))
+		}
+		if alive, err := w.aliveTx(line); err != nil {
+			return err
+		} else if alive && slices.Contains(w.about[line], heir.ID) && (last == "" || w.made[line] > w.made[last]) {
+			last = line
+		}
+		for _, next := range w.next[line] {
+			add(next, via[line])
+		}
+		for _, o := range w.rows { // 밀린 글을 이어 쓴 줄은 그 글의 표시가 안다
+			for _, e := range o.Ends {
+				if o.By == line && e.How != splitBack && e.Via == "" && !e.Beside {
+					add(e.By, via[line])
 				}
 			}
+		}
+	}
+	if last != "" {
+		m.end(splitEnd{By: last, How: splitContinued, Via: via[last]})
+	}
+	return nil
+}
+
+// goOnTx reads which lines went on from what each line wrote in memory id, in one pass of its history.
+func (w *splitWork) goOnTx(id string) error {
+	if w.gone[id] {
+		return nil
+	}
+	w.gone[id] = true
+	if err := w.loadTx([]string{id}); err != nil {
+		return err
+	}
+	past, err := w.pastTx(id)
+	if err != nil {
+		return err
+	}
+	for _, l := range past.lines {
+		w.about[l.ID], w.made[l.ID] = lineMemories(l.LedgerEntry), l.madeAt()
+		was, n, left, ok := past.wrote(l)
+		if _, went := wentFrom(was, left); !ok || !went || l.undoes() {
+			continue
+		}
+		from, by := past.origin(n), sayer{}
+		if k := past.place(from); k >= 0 {
+			by.conn = past.lines[k].Connection
+		}
+		if unaware, err := w.unawareTx(id, was, l, by); err != nil {
+			return err
+		} else if !unaware && from != "" {
+			w.next[from] = append(w.next[from], l.ID)
 		}
 	}
 	return nil
 }
 
-// passersOfTx are the lines that went past what line said in memory id: those its mark has, else passersTx.
-func (w *splitWork) passersOfTx(id, line string) ([]splitEnd, error) {
-	if i := slices.IndexFunc(w.rows, func(o *splitMark) bool { return o.By == line && o.holder() == id }); i >= 0 {
-		return w.rows[i].Ends, nil
+// origin is the line that wrote the text of version n. One that a revert made stand again is still of the line that wrote it.
+func (p *textPast) origin(n int) string {
+	for range p.lines {
+		line := p.stoodBy(n)
+		k := p.place(line)
+		if k < 0 || !p.lines[k].undoes() {
+			return line
+		}
+		if k = p.place(p.lines[k].RevertOf); k < 0 {
+			break
+		}
+		_, from, _, ok := p.wrote(p.lines[k])
+		if !ok {
+			break
+		}
+		n = from
 	}
-	past, err := w.pastTx(id)
-	if err != nil {
-		return nil, err
-	}
-	k := past.place(line)
-	if k < 0 {
-		return nil, nil
-	}
-	i := slices.IndexFunc(past.versions, func(v Version) bool { return v.Version == past.lines[k].version })
-	if i < 0 {
-		return nil, nil
-	}
-	text := ContentOf(past.versions[i].Memory)
-	by, err := w.sayersTx(id, text)
-	if err != nil {
-		return nil, err
-	}
-	if i := slices.IndexFunc(by, func(s sayer) bool { return s.line == line }); i >= 0 {
-		return w.passersTx(id, text, by[i])
-	}
-	return nil, nil
+	return ""
 }
 
 // stoodBy is the line that made the text of version n stand, "" when none is known to. Whoever undoes that line takes its text back, and
@@ -570,7 +619,7 @@ func (w *splitWork) tellsTx(id string, text Content) (bool, error) {
 
 // untoldTx makes the marks of text, which the line went past in the history of memory id, that nothing else makes: of each line that said it and that the writer
 // does not know (E6), and with all of each other too, unless what the line said shows that it went on from text.
-func (w *splitWork) untoldTx(id string, text Content, seenAt int64, all bool, undone []string) error {
+func (w *splitWork) untoldTx(id string, text Content, seenAt int64, all bool) error {
 	if !all && w.l == nil {
 		return nil
 	}
@@ -579,7 +628,7 @@ func (w *splitWork) untoldTx(id string, text Content, seenAt int64, all bool, un
 		return err
 	}
 	for _, s := range by {
-		if s.again || s.line == w.line.id || slices.Contains(undone, s.line) {
+		if s.again || s.line == w.line.id {
 			continue
 		}
 		knows, err := w.knowsSaidTx(s.line, s.at, seenAt)
@@ -620,9 +669,9 @@ func (w *splitWork) untoldTx(id string, text Content, seenAt int64, all bool, un
 
 // wentTx has the marks of text, in the history of one of holders, know that the line went past it. all is that of untoldTx: nothing else here tells of
 // the text, as it did not stand when the line came.
-func (w *splitWork) wentTx(holders []string, text Content, how string, seenAt int64, all bool, undone []string) error {
+func (w *splitWork) wentTx(holders []string, text Content, how string, seenAt int64, all bool) error {
 	for _, id := range holders {
-		if err := w.untoldTx(id, text, seenAt, all, undone); err != nil {
+		if err := w.untoldTx(id, text, seenAt, all); err != nil {
 			return err
 		}
 	}
@@ -631,9 +680,6 @@ func (w *splitWork) wentTx(holders []string, text Content, how string, seenAt in
 		return err
 	}
 	for _, m := range marks {
-		if slices.Contains(undone, m.By) {
-			continue // 되돌린 줄의 글은 그 줄과 함께 산다
-		}
 		if knows, err := w.knowsTx(m, seenAt); err != nil {
 			return err
 		} else if knows {
@@ -820,8 +866,7 @@ func (w *splitWork) passingTx(judged bool) (out []passedText, err error) {
 }
 
 // passedTx keeps the texts the line went past (passingTx). A memory it put away takes the marks beside it that the writer was shown along.
-// undone are the lines a revert takes back: their own texts go with them.
-func (w *splitWork) passedTx(judged bool, undone ...string) error {
+func (w *splitWork) passedTx(judged bool) error {
 	texts, err := w.passingTx(judged)
 	if err != nil {
 		return err
@@ -850,61 +895,33 @@ func (w *splitWork) passedTx(judged bool, undone ...string) error {
 			create = i < 0 || !SameText(ContentOf(w.line.before[i]), t.text) ||
 				SameText(ContentOf(now), t.text) && (w.line.before[i].State != StateCurrent || now.State == StateCurrent)
 		}
-		if undone != nil {
-			if stood, err := w.stoodTx(t, judged); err != nil {
-				return err
-			} else if stood == "" && judged || slices.Contains(undone, stood) {
-				continue // 아직 보내지 않은 제 글의 때는 모른다
-			}
-		}
-		if err := w.wentTx(holders, t.text, t.how, t.at, create, undone); err != nil {
+		if err := w.wentTx(holders, t.text, t.how, t.at, create); err != nil {
 			return err
 		}
 	}
-	if len(away) == 0 || len(w.rows) == 0 || undone != nil {
+	if len(away) == 0 || len(w.rows) == 0 {
 		return nil
 	}
 	return w.putAwayTx(away)
 }
 
-// stoodTx is the line that had made the text of t stand where the writer saw it, "" when none is known to.
-func (w *splitWork) stoodTx(t passedText, judged bool) (string, error) {
-	past, err := w.pastTx(t.id)
-	if err != nil {
-		return "", err
-	}
-	for _, v := range slices.Backward(past.versions) {
-		if judged && v.At > t.at || v.Action == actionSplitLost || !SameText(ContentOf(v.Memory), t.text) {
-			continue
-		}
-		return past.stoodBy(v.Version), nil
-	}
-	return "", nil
-}
-
 // putAwayTx has the marks that stood beside memories ids, which the line put away, and that its writer was shown, know of it.
 func (w *splitWork) putAwayTx(ids []string) error {
-	beside := map[*splitMark]bool{}
+	var at []*splitMark // 그 기억들 곁의, 글을 읽을 수 있는 표시
 	for _, m := range w.rows {
 		if text, err := w.textTx(m); err != nil {
 			return err
-		} else if text != nil && !m.finished() && slices.Contains(ids, m.MemoryID) && (m.ResolvedAt == 0 || m.Resolution == splitSame) {
-			beside[m] = true
+		} else if text != nil && !m.finished() && slices.Contains(ids, m.MemoryID) {
+			at = append(at, m)
 		}
 	}
-	for m := range beside {
-		knows := w.l == nil
-		for o := range beside {
-			knows = knows || slices.Contains(w.l.Splits, o.ID) && o.MemoryID == m.MemoryID && SameText(*w.texts[o.ID], *w.texts[m.ID])
-		}
-		if !knows {
-			continue
-		}
-		now, err := getTx(w.tx, m.MemoryID)
-		if err != nil {
+	for _, m := range at {
+		if now, err := getTx(w.tx, m.MemoryID); err != nil {
 			return err
-		}
-		if now.State != StateCurrent {
+		} else if now.State != StateCurrent && slices.ContainsFunc(at, func(o *splitMark) bool { // 글이 같으면 갈라짐은 하나다: 누가 말한 것이든 함께 끝난다
+			return o.MemoryID == m.MemoryID && SameText(*w.texts[o.ID], *w.texts[m.ID]) && (o.ResolvedAt == 0 || o.Resolution == splitSame) &&
+				(w.l == nil || slices.Contains(w.l.Splits, o.ID))
+		}) {
 			m.end(splitEnd{By: w.line.id, How: now.State, Beside: true})
 		}
 	}
@@ -956,11 +973,6 @@ func (w *splitWork) revealedTx() error {
 	if err := w.loadLinesTx(append(chain, w.line.id)); err != nil {
 		return err
 	}
-	if undoing { // 되돌리기를 되돌린 것은 앞의 줄을 다시 세울 뿐이고, 그 줄이 모르던 글을 본 것이 아니다
-		if err := w.passedTx(w.l != nil, chain...); err != nil {
-			return err
-		}
-	}
 	if turns > 0 && !said.undoes() {
 		for _, b := range said.Before.Memories {
 			left, ok, err := versionSnapshotTx(w.tx, b.ID, said.Before.After[b.ID])
@@ -970,6 +982,9 @@ func (w *splitWork) revealedTx() error {
 				return err
 			}
 			text := ContentOf(b)
+			if _, went := wentFrom(text, ContentOf(left)); !went && left.State == b.State {
+				continue // 그대로 둔 것이나 제 글이 밀린 것이다: 되돌려도 다시 서는 글이 없다
+			}
 			if turns%2 == 0 {
 				text = ContentOf(left)
 			}
