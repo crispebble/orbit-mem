@@ -404,7 +404,7 @@ func cmdImport(a *app, args []string) error {
 			return err
 		}
 	}
-	reason := "import: " + filepath.Base(pos[0])
+	reason := memory.ImportReason(filepath.Base(pos[0]))
 	var added []memory.Memory
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)

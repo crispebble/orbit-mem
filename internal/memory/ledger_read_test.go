@@ -272,7 +272,7 @@ func TestLedgerRead_쓴_이와_세션이_빈_옛_기록도_준다(t *testing.T) 
 
 func TestLedgerReadChanges_서버로_옮길_때_생긴_연결과_핵심은_Imported다(t *testing.T) {
 	s, _ := newTestStore(t)
-	const reason = "import: dev:d-1"
+	reason := ImportReason("dev:d-1")
 	who := Who{Actor: ActorUser, Connection: DeviceConnection("d-1")}
 	for _, id := range []string{oldID, cID} {
 		m := Memory{ID: id, Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: "옮긴 " + id, Body: "글", Version: 1}
@@ -309,7 +309,7 @@ func TestLedgerReadChanges_서버로_옮길_때_생긴_연결과_핵심은_Impor
 // 옮겨 오기(server/import.go)는 넣고 곧바로 같은 연결로 핵심에 올린다. 그 뒤에 사람이 처음 올린 것은 아니다.
 func TestLedgerReadChanges_옮긴_뒤에_따로_올린_핵심은_Imported가_아니다(t *testing.T) {
 	s, c := newTestStore(t)
-	const reason = "import: dev:d-1"
+	reason := ImportReason("dev:d-1")
 	pin := func(id, device string, after time.Duration) string {
 		t.Helper()
 		m := Memory{ID: id, Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: "옮긴 " + id, Body: "글", Version: 1}
@@ -521,6 +521,95 @@ func TestLedgerRead_가리키는_줄이_없는_되돌리기는_첫_변경이고_
 		t.Errorf("%+v", st)
 	}
 	allStuck(t, s, ErrNotRevertable, blank.ID)
+}
+
+// 끊긴 컴퓨터가 고침의 되돌리기를 적어 둔 사이 여기서 되돌리고 다시 적용하면, 도착한 쓰기의 줄은 RevertOf 없이 글을 바꾼다.
+func TestLedgerRead_가리키는_줄이_없어도_글을_바꾼_되돌리기는_되돌릴_수_있다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	edit := changeBy(t, s, bodyEdit(oldID, "고친 글"))
+	c.t = c.t.Add(time.Hour)
+	w := goOffline(t, s, c, 1)
+	undo := w.pcs[0].writes(h10, "", []string{oldID}, reverting(edit))
+	c.t = c.t.Add(time.Hour)
+	back := changeBy(t, s, reverting(edit))
+	changeBy(t, s, reverting(back))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(undo)
+	bodyIs(oldID, "바탕")(t, s)
+	heads := headsOf(t, s)
+	blank := heads[len(heads)-1]
+	if blank.Kind != ChangeRevert || blank.RevertOf != "" {
+		t.Fatalf("바탕이 되는 줄이 아니다: %+v", blank)
+	}
+	standings := Standings(heads)
+	if !standings[edit].Live || !standings[blank.ID].Live {
+		t.Errorf("Live %v %v", standings[edit].Live, standings[blank.ID].Live)
+	}
+	if got := changeOfLine(t, s, blank.ID); got.Stuck != nil {
+		t.Errorf("%v", got.Stuck)
+	}
+	if _, err := s.Revert(blank.ID, ai); err != nil {
+		t.Fatal(err)
+	}
+	bodyIs(oldID, "고친 글")(t, s)
+}
+
+func TestLedgerRead_끝줄은_괜찮아도_첫_줄을_되돌릴_수_없으면_막는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	edit := changeBy(t, s, bodyEdit(oldID, "고친 글"))
+	undo := changeBy(t, s, reverting(edit))
+	setLedger(t, s, `before=json_set(before,'$.file',json('{"path":"AGENTS.md"}'))`, edit)
+	allStuck(t, s, ErrNotRevertable, edit, undo)
+}
+
+// 이미 쌓인 기록과 같은 글자여야 옮겨 온 것을 알아본다.
+func TestImportReason_까닭의_글자는_그대로다(t *testing.T) {
+	if got := ImportReason("dev:d-1"); got != "import: dev:d-1" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestStandings_두_늦은_쓰기에_걸친_사슬은_세_변경을_한_덩어리로_잇는다(t *testing.T) {
+	// 사슬 a는 쓰기 x와 y의 되돌리기를 모두 가진다. b와 c는 a보다 먼저 적혔다.
+	heads := []LedgerHead{{ID: "b"}, {ID: "c"}, {ID: "a"},
+		{ID: "b1", RevertOf: "b", Op: "x"}, {ID: "a1", RevertOf: "a", Op: "x"},
+		{ID: "c1", RevertOf: "c", Op: "y"}, {ID: "a2", RevertOf: "a1", Op: "y"}}
+	got := Standings(heads)
+	oneBlock(t, got, []string{"b", "c", "a"})
+	if got["a"].Last.ID != "a2" || !got["a"].Live || got["b"].Live {
+		t.Errorf("%+v %+v", got["a"], got["b"])
+	}
+}
+
+// 쓰기 트랜잭션 안에서 부르므로 덩어리가 커도 한 줄에 드는 일은 같아야 한다. 시간 대신 할당 수를 잰다: 8배 덩어리에서 제곱이면 64배가 된다.
+func TestLedgerRead_덩어리를_판정하는_일은_덩어리_크기에_비례한다(t *testing.T) {
+	cost := func(size int) float64 {
+		s, _ := newTestStore(t)
+		seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+		var ids []string
+		for i := range size {
+			first, undo := fmt.Sprintf("l-%012x", 2*i+1), fmt.Sprintf("l-%012x", 2*i+2)
+			for _, e := range []LedgerEntry{{ID: first}, {ID: undo, RevertOf: first, Notes: map[string]any{NoteOp: "l-00000000ffff"}}} {
+				e.ProposalKind, e.TargetKind, e.Targets = ChangeUpdate, TargetMemory, []string{oldID}
+				if err := insertLedgerTx(s.db, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ids = append(ids, first, undo)
+		}
+		heads := headsOf(t, s)
+		return testing.AllocsPerRun(1, func() {
+			stuck, err := blockStuck(s.db, heads, ids)
+			if err != nil || len(stuck) != len(ids) || stuck[ids[0]] != nil {
+				t.Fatal(len(stuck), stuck[ids[0]], err)
+			}
+		})
+	}
+	if small, big := cost(50), cost(400); big > 16*small {
+		t.Errorf("덩어리 50에 %.0f번, 400에 %.0f번", small, big)
+	}
 }
 
 func TestLedgerRead_읽기만_하게_연_저장소에서도_된다(t *testing.T) {

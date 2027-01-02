@@ -94,12 +94,19 @@ func ledgerHeads(q querier) ([]LedgerHead, error) {
 // Standings gives how each first change of heads stands, by its id. heads are all the lines in the order they were
 // written (LedgerHeads).
 func Standings(heads []LedgerHead) map[string]ChangeStanding {
-	standings, _ := standingsOf(heads)
+	standings, _, blocks := standingsOf(heads)
+	for id, block := range blocks {
+		st := standings[id]
+		st.With = slices.DeleteFunc(slices.Clone(block), func(member string) bool { return member == id })
+		standings[id] = st
+	}
 	return standings
 }
 
-// standingsOf는 Standings와, 줄마다 그 줄이 든 사슬의 첫 변경이다. 사슬이 끊긴 되돌리기 줄(가리키는 줄이 없다)은 어느 쪽에도 없다.
-func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]string) {
+// standingsOf는 With를 채우지 않은 Standings와, 줄마다 그 줄이 든 사슬의 첫 변경과, 함께 움직이는 첫 변경마다 그 덩어리(저를 넣어
+// 적힌 차례, 덩어리의 것이 한 조각을 나눠 쓴다)다. 혼자 움직이는 것은 덩어리가 없고, 사슬이 끊긴 되돌리기 줄(가리키는 줄이 없다)은 어느
+// 쪽에도 없다.
+func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]string, map[string][]string) {
 	reverts := map[string]LedgerHead{}
 	for _, h := range heads {
 		if h.RevertOf != "" {
@@ -138,21 +145,20 @@ func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]stri
 		}
 		standings[h.ID] = ChangeStanding{Live: live, Last: last}
 	}
-	blocks := map[string][]string{}
+	roots := map[string][]string{}
 	for _, id := range firsts {
-		blocks[root(id)] = append(blocks[root(id)], id)
+		roots[root(id)] = append(roots[root(id)], id)
 	}
-	for _, block := range blocks {
+	blocks := map[string][]string{}
+	for _, block := range roots {
 		if len(block) == 1 {
 			continue
 		}
-		for i, id := range block {
-			st := standings[id]
-			st.With = slices.Concat(block[:i], block[i+1:])
-			standings[id] = st
+		for _, id := range block {
+			blocks[id] = block
 		}
 	}
-	return standings, firstOf
+	return standings, firstOf, blocks
 }
 
 // blockStuck says, for each of the lines ids, why the block of its chain cannot be reverted or applied again, nil when
@@ -160,11 +166,20 @@ func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]stri
 // them can never be reverted here or they are not all in effect or all reverted. heads are all the lines (ledgerHeads),
 // read by q as the rest is. 화면과 함께 되돌리는 쓰기가 이 함수 하나로 같은 답을 낸다. 화면의 묶음이 갈리는지는 보지 않는다.
 func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, error) {
-	standings, firstOf := standingsOf(heads)
+	standings, firstOf, blocks := standingsOf(heads)
+	blockOf := func(first string) []string {
+		if block, ok := blocks[first]; ok {
+			return block
+		}
+		return []string{first}
+	}
+	// 덩어리마다 한 번만 읽고 판정한다: 쓰기 트랜잭션 안에서도 부르고, 덩어리는 수백일 수 있다.
 	var need []string
+	read := map[string]bool{}
 	for _, id := range ids {
-		if first, ok := firstOf[id]; ok {
-			for _, member := range append([]string{first}, standings[first].With...) {
+		if first, ok := firstOf[id]; ok && !read[first] {
+			for _, member := range blockOf(first) {
+				read[member] = true
 				need = append(need, member, standings[member].Last.ID)
 			}
 		}
@@ -177,15 +192,41 @@ func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, 
 	if err != nil {
 		return nil, err
 	}
-	never := func(first string) error {
+	// never는 첫 변경 first의 사슬을 여기서 아예 되돌릴 수 없는 까닭(why)이다. err는 읽지 못한 것이다.
+	never := func(first string) (why, err error) {
 		for _, id := range []string{first, standings[first].Last.ID} {
 			e := lines[id]
-			if e.ProposalKind == ChangeRevert && e.RevertOf == "" { // 되돌릴 것을 가리키지 않는 되돌리기
-				return fmt.Errorf("%w: %s", ErrNotRevertable, e.ID)
+			// 되돌릴 것을 가리키지 않는 되돌리기는 늦게 온 쓰기가 남긴다. 아무것도 바꾸지 않았을 때만 되돌릴 것이 없다.
+			if e.ProposalKind == ChangeRevert && e.RevertOf == "" {
+				if nothing, err := changedNothing(q, e); err != nil {
+					return nil, err
+				} else if nothing {
+					return fmt.Errorf("%w: %s", ErrNotRevertable, e.ID), nil
+				}
 			}
-			if err := sessionLineRefusal(e, f); err != nil {
+			if why := sessionLineRefusal(e, f); why != nil {
+				return why, nil
+			}
+		}
+		return nil, nil
+	}
+	verdicts := map[string]error{}
+	judge := func(block []string) error {
+		own := make([]error, len(block))
+		held := false
+		for i, member := range block {
+			why, err := never(member)
+			if err != nil {
 				return err
 			}
+			own[i] = why
+			held = held || why != nil || standings[member].Live != standings[block[0]].Live
+		}
+		for i, member := range block {
+			if own[i] == nil && held && len(block) > 1 {
+				own[i] = ErrMovesTogether
+			}
+			verdicts[member] = own[i]
 		}
 		return nil
 	}
@@ -196,16 +237,30 @@ func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, 
 			out[id] = fmt.Errorf("%w: %s", ErrNotRevertable, id)
 			continue
 		}
-		st := standings[first]
-		why := never(first)
-		if why == nil && slices.ContainsFunc(st.With, func(member string) bool {
-			return standings[member].Live != st.Live || never(member) != nil
-		}) {
-			why = ErrMovesTogether
+		if _, done := verdicts[first]; !done {
+			if err := judge(blockOf(first)); err != nil {
+				return nil, err
+			}
 		}
-		out[id] = why
+		out[id] = verdicts[first]
 	}
 	return out, nil
+}
+
+// changedNothing says whether line e left the text, state, seat and links of every memory as it found them.
+func changedNothing(q querier, e LedgerEntry) (bool, error) {
+	if len(e.Before.Created)+len(linksMade(e.Before))+len(e.Before.LinksGone) > 0 {
+		return false, nil
+	}
+	after, err := leftBy(q, e)
+	if err != nil {
+		return false, err
+	}
+	written := writtenMemories(e)
+	return !slices.ContainsFunc(e.Before.Memories, func(m Memory) bool {
+		left, ok := after[m.ID]
+		return slices.Contains(written, m.ID) && (!ok || !sameHeld(m, left))
+	}), nil
 }
 
 // linesByID reads the lines ids, by id; one that is not there is left out.
@@ -354,9 +409,12 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 	return out, nil
 }
 
-// importReason은 옮겨 오기가 남기는 까닭의 머리고 그 뒤가 옮긴 연결이다(server/import.go). 연결은 OriginRef에, 핵심은 그 앞 버전의
-// 까닭에 남는다.
+// importReason은 ImportReason의 머리다. 서버로 옮길 때는 연결이 뒤에 오고, 연결은 OriginRef에, 핵심은 그 앞 버전의 까닭에 남는다.
 const importReason = "import: "
+
+// ImportReason is the reason a move of memories writes on what it brings in, from saying where from: the connection of
+// the computer for a move to a server (LedgerChange.Imported reads it back), else the address or the file.
+func ImportReason(from string) string { return importReason + from }
 
 // importPinWithin은 옮겨 오기가 기억을 넣고 핵심에 올리기까지로 보는 때(ms)다. 앞 버전의 까닭만 보면 옮긴 뒤 아무도 고치지 않은 기억을
 // 며칠 뒤 사람이 처음 올린 것도 옮겨 온 것이 된다. 다시 옮길 때 늦게 올라간 핵심은 보통 줄로 남는다.

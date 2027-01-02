@@ -22,7 +22,7 @@ func (s *Server) importIn(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	out := cloudapi.ImportOut{Status: map[string]string{}}
-	reason := "import: " + memory.DeviceConnection(id.Device)
+	reason := memory.ImportReason(memory.DeviceConnection(id.Device))
 	who := memory.Who{Actor: memory.ActorUser, Connection: memory.DeviceConnection(id.Device)}
 	err := s.spaces.write(id, func(st *memory.Store) error {
 		for _, m := range in.Memories {
