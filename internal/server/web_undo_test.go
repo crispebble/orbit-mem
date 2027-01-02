@@ -613,8 +613,9 @@ func TestUndo_묶음을_두_번_누르면_늘_이미_되돌렸다고_한다(t *t
 		a, b := saved(h)
 		h.revise(h.session("s-a"), a.ID, "가의 고침.")
 		h.revise(h.session("s-a"), b.ID, "나의 고침.")
+		h.save(h.session("s-a"), memory.KindFact, "바", "바 글.", "")
 		h.revise(h.session("s-b"), a.ID, "가의 처음.")
-		twice(h, t, "/changes", "모두 되돌리기 2")
+		twice(h, t, "/changes", "모두 되돌리기 3") // 첫 누름이 두 줄을 적는다: 둘 다 빼야 누르기 전이다
 	})
 	t.Run("따로 되돌린 줄이 있고 지나친 것이 남았다", func(t *testing.T) {
 		h := newHistory(t)
@@ -746,13 +747,35 @@ func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 		return out
 	}
 	crafted := "/changes?done=undo&all=1&at=" + id + "&passed=" + id + "&wrote=" + id + "," + id
-	if got, want := names(crafted), names("/changes"); !slices.Equal(got, want) {
-		t.Errorf("링크가 단추를 바꿨다: %q, 원래 %q", got, want)
+	for _, path := range []string{crafted, crafted + "&again=1"} {
+		if got, want := names(path), names("/changes"); !slices.Equal(got, want) {
+			t.Errorf("%s: 링크가 단추를 바꿨다: %q, 원래 %q", path, got, want)
+		}
 	}
 	// 방금 한 것은 나오고, 한참 뒤에 다시 열면 나오지 않는다.
 	body, at := h.follow(one(t, h.page("/changes"), "되돌리기: 포트"))
 	if toastText(body) != "되돌렸습니다" {
 		t.Fatalf("알림 %q (%s)", toastText(body), at)
+	}
+	// 웹의 줄에서 터미널의 줄까지를 한 누름이라고 한 링크는 거짓이다.
+	u, err := url.Parse(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, _, _ := strings.Cut(u.Query().Get("wrote"), ",")
+	other := h.save(h.session("s-a"), memory.KindFact, "터미널", "터미널 글.", "")
+	h.revert(h.terminal(h.laptop), other.ID)
+	var terminal string
+	h.write(func(st *memory.Store) error {
+		lines, err := st.LedgerAbout(other.ID) // 새것부터다
+		terminal = lines[0].ID
+		return err
+	})
+	query := u.Query()
+	query.Set("all", "1")
+	query.Set("wrote", web+","+terminal)
+	if got := toastText(h.page("/changes?" + query.Encode())); got != "" {
+		t.Errorf("터미널의 줄까지 실은 링크의 알림 %q", got)
 	}
 	h.w.later(time.Minute)
 	if got := toastText(h.page(at)); got != "" {
