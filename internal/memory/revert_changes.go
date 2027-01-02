@@ -300,8 +300,8 @@ func (s *Store) pressedTx(tx *sql.Tx, in ChangesRevert, met []SeenChange, who Wh
 	for _, c := range in.Changes {
 		seen[c.First] = c.Last
 	}
-	undo := func(in ChangesRevert) (undone []string, err error) {
-		p, err := pickChangesTx(tx, in)
+	undo := func(these ChangesRevert) (undone []string, err error) {
+		p, err := pickChangesTx(tx, these)
 		if err != nil {
 			return nil, err
 		}
@@ -309,12 +309,15 @@ func (s *Store) pressedTx(tx *sql.Tx, in ChangesRevert, met []SeenChange, who Wh
 		if err != nil {
 			return nil, err
 		}
-		// 도로 적용하며 적힌 줄이 가장 새것이 되었다. 처음 누를 때의 차례로 되돌린다: 차례가 다르면 지나치는 것도 다르다.
-		order := map[string]int{}
-		for _, c := range p.todo {
-			order[c.Last] = at[seen[c.First]]
+		if these.Redo == in.Redo {
+			// 물리며 적힌 줄이 가장 새것이 되었다. 처음 누를 때의 차례로 되돌린다: 차례가 다르면 지나치는 것도 다르다. 물리는 것은 누르며 적힌
+			// 줄의 새것부터라 그대로 둔다.
+			order := map[string]int{}
+			for _, c := range p.todo {
+				order[c.Last] = at[seen[c.First]]
+			}
+			slices.SortFunc(plan.set, func(a, b LedgerEntry) int { return order[b.ID] - order[a.ID] })
 		}
-		slices.SortFunc(plan.set, func(a, b LedgerEntry) int { return order[b.ID] - order[a.ID] })
 		var res RevertResult
 		if err := s.undoPlannedTx(tx, plan, who, "", &res); err != nil {
 			return nil, err

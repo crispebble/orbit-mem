@@ -655,6 +655,28 @@ func TestRevertChanges_지나친_것을_이제_되돌릴_수_있어도_같은_�
 	sameTables(t, "둘째", before, allRows(t, s))
 }
 
+// 되밟아 볼 때 도로 적용하는 것은 처음 누른 차례의 반대다: 기억 둘의 것이 섞이면 차례가 틀린 것이 드러난다.
+func TestRevertChanges_기억_둘의_올림과_내림이_섞여도_같은_단추는_Already다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억 A", "하나", ""))
+	seedMemory(t, s, cID, fact("기억 C", "둘", ""))
+	pin := func(session, id string, on bool) string {
+		return changeBy(t, s, func(s *Store) error { _, _, err := s.SetPin(id, on, aiIn(session)); return err })
+	}
+	first := []string{pin("s-1", oldID, true), pin("s-1", cID, true), pin("s-1", oldID, false), pin("s-1", cID, false)}
+	pin("s-2", oldID, true)
+	seen := ChangesRevert{Changes: seenNowOf(t, s, first...)}
+	got, err := s.RevertChanges(seen, webWho)
+	if err != nil || len(got.Reverted) != 3 || !slices.Equal(got.Passed, first[2:3]) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	before := allRows(t, s)
+	if again, err := s.RevertChanges(seen, webWho); err != nil || !again.Already || !slices.Equal(again.Passed, got.Passed) {
+		t.Errorf("%+v %v", again, err)
+	}
+	sameTables(t, "둘째", before, allRows(t, s))
+}
+
 func TestRevertChanges_없는_변경과_되돌리기_줄은_첫_변경이_아니다(t *testing.T) {
 	s, c := newTestStore(t)
 	first := threeChanges(t, s, c)

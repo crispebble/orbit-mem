@@ -507,6 +507,75 @@ func TestRevertChanges_무작위로_섞어도_모두_되거나_하나도_안_되
 	}
 }
 
+// 앞의 것으로 자주 돌아가는 쓰기만 섞어 지나치는 일을 많이 만든다: 두 세션이 기억 몇을 핵심에 올리고 내리고, 두 글 사이를 오간다. 그사이
+// 쓴 것이 없으면 같은 단추의 둘째는 늘 Already다.
+func TestRevertChanges_지나치는_것을_무작위로_섞어도_같은_단추의_둘째는_Already다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	pressed, passed, ran := 0, 0, 0
+	const seeds = 100
+	for seed := range uint64(seeds) {
+		t.Run(fmt.Sprintf("씨앗 %d", seed), func(t *testing.T) {
+			ran++
+			s, c := newTestStore(t)
+			r := rand.New(rand.NewPCG(seed, 13))
+			ids := []string{oldID, cID, "m-000000000077"}[:1+r.IntN(3)]
+			for i, id := range ids {
+				seedMemory(t, s, id, fact(fmt.Sprintf("기억 %d", i), fmt.Sprintf("바탕 %d", i), ""))
+			}
+			for range 4 + r.IntN(8) {
+				c.t = c.t.Add(time.Minute)
+				m, who := mustGet(t, s, ids[r.IntN(len(ids))]), aiIn([]string{"s-1", "s-1", "s-2"}[r.IntN(3)])
+				var err error
+				if r.IntN(3) > 0 {
+					_, _, err = s.SetPin(m.ID, !m.Pinned, who)
+				} else {
+					text, changed := strings.CutSuffix(m.Body, " 고침")
+					if !changed {
+						text += " 고침"
+					}
+					_, err = s.Update(UpdateInput{ID: m.ID, Body: &text, Who: who})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, redo := range []bool{false, true, false} {
+				heads := headsOf(t, s)
+				standings := Standings(heads)
+				var first []string
+				for _, h := range firstChanges(heads) {
+					if h.Session == "s-1" && standings[h.ID].Live != redo {
+						first = append(first, h.ID)
+					}
+				}
+				if len(first) == 0 {
+					continue
+				}
+				in := ChangesRevert{Changes: seenNowOf(t, s, first...), Redo: redo}
+				c.t = c.t.Add(time.Minute)
+				got, err := s.RevertChanges(in, webWho)
+				if err != nil {
+					continue
+				}
+				pressed++
+				if len(got.Passed) > 0 {
+					passed++
+				}
+				before := allRows(t, s)
+				again, err := s.RevertChanges(in, webWho)
+				if err != nil || !again.Already || !slices.Equal(again.Passed, got.Passed) {
+					t.Errorf("씨앗 %d redo=%v: 첫째 %+v, 둘째 %+v %v", seed, redo, got, again, err)
+				}
+				sameTables(t, "둘째", before, allRows(t, s))
+			}
+		})
+	}
+	t.Logf("됨 %d, 지나침 %d", pressed, passed)
+	if ran == seeds && !t.Failed() && passed < 15 {
+		t.Errorf("섞은 것이 한쪽으로 쏠렸다: 지나침 %d번", passed)
+	}
+}
+
 // stood는 held에 태그, 출처, 만료일, 재검토일을 더한 것이다.
 func stood(t *testing.T, s *Store) map[string]string {
 	t.Helper()
