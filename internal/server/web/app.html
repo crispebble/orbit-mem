@@ -1,0 +1,43 @@
+{{/* 로그인한 화면의 틀: 사이드바와 그 옆의 일하는 자리. 화면은 "main"만 정하면 한 칸짜리가 되고, 칸을 나누려면 "work"를,
+     좁은 화면의 머리 줄 오른쪽을 채우려면 "top-end"를 다시 정한다. 서랍은 스크립트 없이 :target으로 여닫는다:
+     #menu를 가리키면 열리고, 여는 링크(#menu-open)로 돌아가면 닫히며 초점도 거기서 이어진다. */}}
+{{/* 칸을 나누는 화면은 "work"만 정한다: 그때의 빈 "main" */}}
+{{define "main"}}{{end}}
+{{define "app"}}<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+{{template "head" .}}
+</head>
+<body class="page-{{.Page}}{{if .Wide}} wide{{end}}">
+{{template "sky" ""}}
+<div class="frame">
+<aside class="side glass" id="menu" tabindex="-1" aria-label="{{.T "web.menu.label"}}">
+<div class="brand">{{template "logo"}}orbit-mem<a class="ic close" href="#menu-open" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a></div>
+<nav class="menu" aria-label="{{.T "web.menu.label"}}">
+<div class="navs">{{/* 기억의 메뉴와 적용 대상이 놓일 자리 */}}{{block "nav-memory" .}}{{end}}{{block "nav-places" .}}{{end}}</div>
+<div class="foot">
+<a href="/connections"{{if eq .Menu.Section "connections"}} aria-current="page"{{end}}>{{template "icon" "link"}}<span>{{.T "web.menu.connections"}}</span></a>
+{{if .Menu.Admin}}<a href="/users"{{if eq .Menu.Section "users"}} aria-current="page"{{end}}>{{template "icon" "users"}}<span>{{.T "web.menu.users"}}</span>{{if .Menu.Waiting}} <b class="count" role="img" aria-label="{{.T "web.users.requests" .Menu.Waiting}}">{{.Menu.Waiting}}</b>{{end}}</a>
+<a href="/settings"{{if eq .Menu.Section "settings"}} aria-current="page"{{end}}>{{template "icon" "settings"}}<span>{{.T "web.menu.settings"}}</span></a>
+{{end}}<a href="/account"{{if eq .Menu.Section "account"}} aria-current="page"{{end}}>{{template "icon" "account"}}<span>{{.T "web.menu.account"}}</span></a>
+</div>
+</nav>
+<div class="me"><i class="face" aria-hidden="true">{{.Initial}}</i><form method="post" action="/logout"><span>{{.User}}</span><button class="ic" aria-label="{{.T "web.list.logout"}}" title="{{.T "web.list.logout"}}">{{template "icon" "out"}}</button></form></div>
+</aside>
+<a class="scrim" href="#menu-open" tabindex="-1" aria-hidden="true"></a>
+<main class="work">
+{{block "work" .}}<div class="col pg">
+{{template "bar" .}}
+<div class="scroll"><div class="pane">
+{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+{{end}}{{template "main" .}}
+</div></div>
+</div>{{end}}
+</main>
+</div>
+</body>
+</html>
+{{end}}
+
+{{/* 폭이 좁아 사이드바를 접었을 때의 머리 줄. 글은 화면의 h1과 같아 읽어 주지 않는다 */}}
+{{define "bar"}}<div class="top"><div class="piece glass title"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a><b aria-hidden="true">{{.Title}}</b></div>{{block "top-end" .}}{{end}}</div>{{end}}

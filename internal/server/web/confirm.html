@@ -1,10 +1,10 @@
-{{define "main"}}<h1 id="subject">{{template "phrase" .Data.Ask}}</h1>
+{{define "main"}}<h1 class="keep" id="subject">{{template "phrase" .Data.Ask}}</h1>
 {{range .Data.Lines}}<p class="lead">{{.}}</p>
-{{end}}{{if .Data.List}}<ul class="chosen">
+{{end}}<form class="plate pad" method="post" action="{{.Data.Action}}">
+{{if .Data.List}}<ul class="chosen">
 {{range .Data.List}}<li><bdi>{{.Name}}</bdi>{{if .Note}} <small><bdi>{{.Note}}</bdi></small>{{end}}</li>
 {{end}}</ul>
-{{end}}<form class="narrow" method="post" action="{{.Data.Action}}">
-{{range .Data.IDs}}<input type="hidden" name="id" value="{{.}}">
+{{end}}{{range .Data.IDs}}<input type="hidden" name="id" value="{{.}}">
 {{end}}<div class="actions">
 <a class="button" href="{{.Data.Back}}">{{.T "web.cancel"}}</a>
 <button class="danger" aria-describedby="subject">{{.Data.Submit}}</button>
