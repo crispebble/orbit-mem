@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memview"
 )
 
-// 바뀐 것(/changes)과 바뀐 것 하나(/changes/{change}/{id}). 읽기만 한다.
+// 바뀐 것(/changes)과 바뀐 것 하나(/changes/{change}/{id}). 화면은 읽기만 하고, 단추가 보내는 쓰기는 web_undo.go에 있다.
 //
 // 지키는 것:
 //   - 화면과 메뉴의 수는 같은 함수(ledger.rows)로 줄을 만든다. 수를 따로 세면 화면과 어긋난다. 제목 옆의 수는 메뉴의 수다.
@@ -39,6 +40,7 @@ type changesQuery struct {
 	Through string // 첫 쪽을 연 때의 마지막 원장 줄
 	After   string // 앞쪽 마지막 묶음의 ID
 	Split   string // 두 글을 여는 기억
+	Open    string // 접어 둔 줄을 펼칠 묶음
 }
 
 var fromForm = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`) // 연결의 기기 id와 "web"
@@ -61,10 +63,11 @@ func changesQueryOf(v url.Values) changesQuery {
 		Through: pick("through", memory.ValidOp),
 		After:   pick("after", memory.ValidOp),
 		Split:   pick("split", memory.ValidMemoryID),
+		Open:    pick("open", memory.ValidOp),
 	}
 }
 
-// href is path with the filters and the page of q. Split is not one of them: a link sets it by itself.
+// href is path with the filters and the page of q. Split and Open are not among them: a link sets them by itself.
 func (q changesQuery) href(path string) string {
 	v := url.Values{}
 	set := func(name, value string) {
@@ -109,9 +112,24 @@ type groupRows struct {
 	rows  []memview.Row
 }
 
+// back is the address the screen at path comes back to after a write: that of the filters and the page, with the
+// ledger it was grouped from and what is open beside it.
+func (q changesQuery) back(path string) string {
+	v := url.Values{}
+	for name, value := range map[string]string{"type": q.Type, "from": q.From, "through": q.Through, "after": q.After, "split": q.Split} {
+		if value != "" {
+			v.Set(name, value)
+		}
+	}
+	if len(v) == 0 {
+		return path
+	}
+	return path + "?" + v.Encode()
+}
+
 // rows makes the rows of groups. changes are their first changes that only says which to take (nil takes all); a row
 // that keep refuses is left out, and a group with none is not returned. lines gets every line read, by id.
-// 되돌리기 단추(T13)도 같은 차례(Held, Rows, Fold)를 써야 화면과 같은 것을 다룬다.
+// 되돌리기 단추의 쓰기도 이 함수로 줄을 만들어야 화면과 같은 것을 다룬다.
 func (l ledger) rows(st *memory.Store, groups []memview.Group, only func(id string) bool, keep func(memview.Row) bool,
 	lines map[string]memory.LedgerChange, say memview.Say) ([]groupRows, error) {
 	var ids []string
@@ -181,6 +199,8 @@ type changesData struct {
 	Newest   string // 첫 쪽으로. 첫 쪽이면 빈 값
 	Empty    bool   // 보일 것이 없다
 	Memory   *memoryData
+	Notice   *message // 방금 한 일
+	Refusal  *message // 하지 못한 까닭. 기억을 연 화면이면 Memory에 둔다
 }
 
 type choiceLink struct {
@@ -197,6 +217,7 @@ type changeGroup struct {
 	Icon, Who, When string
 	Rows, Rest      []changeRow // Rest는 접어 둔다
 	Open            bool        // 접어 둔 것에 연 줄이 있다
+	All             *writeForm  // 묶음째 되돌리거나 다시 적용하는 단추
 }
 
 type changeRow struct {
@@ -212,6 +233,9 @@ type changeRow struct {
 	Off            bool
 	Current, First bool
 	Changes        string // 줄이 담은 첫 변경들
+	With           string // 함께 움직이는 변경이 있다는 말
+	Why            string // 단추가 없는 까닭
+	Press          *writeForm
 	change, memory string // Href가 여는 변경과 기억
 	again          bool   // 앞의 줄이 같은 것을 연다
 }
@@ -232,10 +256,12 @@ type splitSide struct {
 	Icon, Name, When, Source string
 	Now                      bool
 	Title, Body              []memview.Piece
+	Press                    *writeForm
+	Why                      string // 이 글로 바꿀 수 없는 까닭
 }
 
 func (s *Server) changesPage(w http.ResponseWriter, r *http.Request, id Identity) {
-	v, err := s.changesView(r, id.User, changesQueryOf(r.URL.Query()), "", "")
+	v, err := s.changesView(r, id.User, changesQueryOf(r.URL.Query()), "", "", screenOpts{done: doneOf(r.URL.Query())})
 	s.answerChanges(w, r, v, err)
 }
 
@@ -245,7 +271,7 @@ func (s *Server) oneChange(w http.ResponseWriter, r *http.Request, id Identity) 
 	var v *view
 	err := memory.ErrNotFound
 	if memory.ValidOp(change) && memory.ValidMemoryID(mid) {
-		v, err = s.changesView(r, id.User, changesQueryOf(r.URL.Query()), change, mid)
+		v, err = s.changesView(r, id.User, changesQueryOf(r.URL.Query()), change, mid, screenOpts{done: doneOf(r.URL.Query())})
 	}
 	s.answerChanges(w, r, v, err)
 }
@@ -263,7 +289,7 @@ func (s *Server) answerChanges(w http.ResponseWriter, r *http.Request, v *view, 
 
 // changesView is the page of changes that q asks for, with the memory mid of the change change open beside it. Without
 // one the first row that has a memory is beside it, or the split texts of q.Split.
-func (s *Server) changesView(r *http.Request, user string, q changesQuery, change, mid string) (*view, error) {
+func (s *Server) changesView(r *http.Request, user string, q changesQuery, change, mid string, opts screenOpts) (*view, error) {
 	token := s.sessionToken(r)
 	u, err := s.accounts.Session(token)
 	if err != nil {
@@ -278,11 +304,14 @@ func (s *Server) changesView(r *http.Request, user string, q changesQuery, chang
 		return nil, err
 	}
 	v := newView(r, "web.menu.changes")
-	p := &changesPager{memoriesPager: memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}},
-		q: q, change: change, mid: mid, c: &changesData{Show: "list"}}
+	p := &changesPager{memoriesPager: memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}, swap: swapChanges},
+		q: q, change: change, mid: mid, opts: opts, c: &changesData{Show: "list"}}
 	names := map[string]string{}
 	for _, d := range devices {
 		p.devices[d.ID], names[d.ID] = d, d.Name
+	}
+	if err := s.askRoom(token, &p.memoriesPager); err != nil {
+		return nil, err
 	}
 	err = s.spaces.readOwn(token, func(st *memory.Store) error {
 		all, err := st.List()
@@ -296,7 +325,7 @@ func (s *Server) changesView(r *http.Request, user string, q changesQuery, chang
 		if len(all) == 0 && len(l.heads) == 0 && change == "" {
 			start := s.start()
 			p.c.Start = &start
-			return nil
+			return p.refusedHere(st, l)
 		}
 		p.place(u.Space, all, pairs, names)
 		p.c.Places = p.d.Places
@@ -317,6 +346,7 @@ type changesPager struct {
 	memoriesPager
 	q           changesQuery
 	change, mid string // 연 줄. 비면 연 것이 없다
+	opts        screenOpts
 	c           *changesData
 	lines       map[string]memory.LedgerChange
 	listed      map[string]bool // 목록에 든 주소
@@ -362,24 +392,45 @@ func (p *changesPager) fill(st *memory.Store, l ledger) error {
 		c.Groups = append(c.Groups, p.changeGroup(l, g))
 	}
 	c.Empty = len(c.Groups) == 0 && len(c.Splits) == 0
-	return p.open(st, l)
+	if err := p.open(st, l); err != nil {
+		return err
+	}
+	if c.Notice, err = p.notice(st, l, p.opts.done, p.screenBack()); err != nil {
+		return err
+	}
+	return p.refusedHere(st, l)
+}
+
+// refusedHere puts the refusal of the screen where the eyes are: on the memory opened, else above the list.
+func (p *changesPager) refusedHere(st *memory.Store, l ledger) error {
+	if p.opts.refusal == nil {
+		return nil
+	}
+	said, err := p.opts.refusal(&p.memoriesPager, st, l)
+	if p.c.Show == "memory" && p.c.Memory != nil {
+		p.c.Memory.Refusal = said
+	} else {
+		p.c.Refusal = said
+	}
+	return err
+}
+
+// screenBack is the address of this screen, as a form of it comes back to it.
+func (p *changesPager) screenBack() string {
+	path := "/changes"
+	if p.change != "" {
+		path += "/" + p.change + "/" + p.mid
+	}
+	return p.q.back(path)
 }
 
 // page are the groups of the page with their rows, and whether more follow them.
 func (p *changesPager) page(st *memory.Store, l ledger, groups []memview.Group) (out []groupRows, more bool, err error) {
-	matches := func(h memory.LedgerHead) bool {
-		if p.q.From == channelWeb {
-			return h.Channel == channelWeb
-		}
-		return memory.ConnectionDevice(h.Connection) == p.q.From
-	}
-	keep := func(r memview.Row) bool {
-		return (p.q.Type == "" || string(r.Kind) == p.q.Type) && (p.q.From == "" || matches(l.head[r.Change]))
-	}
+	keep := func(r memview.Row) bool { return p.q.keeps(l.head[r.Change], r) }
 	left := memview.Page(groups, p.q.After, 0)
 	if p.q.From != "" {
 		left = slices.DeleteFunc(slices.Clone(left), func(g memview.Group) bool {
-			return !slices.ContainsFunc(g.Changes, func(id string) bool { return matches(l.head[id]) })
+			return !slices.ContainsFunc(g.Changes, func(id string) bool { return p.q.from(l.head[id]) })
 		})
 	}
 	// 거르면 줄이 남는 묶음이 드물 수 있어 읽는 묶음을 늘려 간다: 한 번 읽을 때마다 원장의 머리를 다시 읽는다.
@@ -520,6 +571,14 @@ func (p *changesPager) row(r memview.Row) changeRow {
 	}
 	out := changeRow{Href: p.rowHref(r), Icon: rowIcon(r.Kind), Title: r.Title, Own: true, Kind: kindOfRow(p.say, r.Kind), Text: r.Text,
 		Off: r.Reverted, Changes: strings.Join(r.Changes, " ")}
+	switch r.Block {
+	case memview.BlockTogether, memview.BlockMoved, memview.BlockFile, memview.BlockOther:
+		out.Why = r.Why
+	case "":
+		if len(r.With) > 0 {
+			out.With = p.say("web.memory.with", r.Moves)
+		}
+	}
 	m, here := p.byID[r.Memory]
 	// 한 기억의 줄인데 제목을 남기지 않은 것(연결 하나를 옮겨 온 줄)은 줄의 글이 제목이다.
 	if out.Title == "" {
@@ -553,9 +612,30 @@ func (p *changesPager) row(r memview.Row) changeRow {
 
 func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 	icon, who := p.groupHead(g.group)
-	out := changeGroup{Icon: icon, Who: who, When: p.when(g.group.At)}
+	out := changeGroup{Icon: icon, Who: who, When: p.when(g.group.At), Open: g.group.ID == p.q.Open}
+	back := p.screenBack()
 	for i, r := range g.rows {
 		row := p.row(r)
+		at := back
+		if i >= rowsShown {
+			folded := p.q
+			folded.Open = g.group.ID
+			at = p.screenBackOpen(folded)
+		}
+		if r.Button {
+			row.Press = p.pressForm(l, r.Change, p.q.Through, at, []memview.Row{r}, r.Reverted, false)
+		}
+		if row.Press != nil {
+			verb := p.say("web.memory.undo")
+			if r.Reverted {
+				verb = p.say("web.memory.redo")
+			}
+			row.Press.Class, row.Press.Icon, row.Press.Title = "ic", "undo", verb
+			if r.Reverted {
+				row.Press.Icon = "redo"
+			}
+			row.Press.Label = p.say("web.memory.button.of", verb, row.Title)
+		}
 		if i < rowsShown {
 			out.Rows = append(out.Rows, row)
 		} else {
@@ -563,7 +643,52 @@ func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 			out.Open = out.Open || row.Current
 		}
 	}
+	out.All = p.allForm(l, g, back)
 	return out
+}
+
+// screenBackOpen is screenBack with the rows that q folds open: the address of a button among them.
+func (p *changesPager) screenBackOpen(q changesQuery) string {
+	back := p.screenBack()
+	sep := "?"
+	if strings.Contains(back, "?") {
+		sep = "&"
+	}
+	return back + sep + "open=" + q.Open
+}
+
+// allForm is the button of the group g as the screen shows it: it reverts the rows in effect, and when none is, applies
+// all of them again. A group whose one row has its own button has none.
+func (p *changesPager) allForm(l ledger, g groupRows, back string) *writeForm {
+	passed := p.opts.done.passed
+	rows := slices.DeleteFunc(slices.Clone(g.rows), func(r memview.Row) bool { return isPassed(r, passed) })
+	n, _ := memview.Bulk(rows, l.standings, false)
+	redo := n == 0
+	if redo {
+		n, _ = memview.Bulk(rows, l.standings, true)
+	}
+	// 줄이 하나뿐이고 그 줄에 단추가 있으면 머리의 단추는 같은 것이라 두지 않는다.
+	taken, alone := 0, true
+	for _, r := range rows {
+		if r.Bulk {
+			taken, alone = taken+1, alone && r.Button
+		}
+	}
+	if taken < 2 && alone {
+		return nil
+	}
+	form := p.pressForm(l, g.group.Changes[0], p.q.Through, back, rows, redo, true)
+	if form == nil {
+		return nil
+	}
+	form.Class, form.Text = "button quiet end", p.say("web.memory.undo.all", n)
+	if redo {
+		form.Text = p.say("web.memory.redo.all")
+	}
+	if len(passed) > 0 {
+		form.Fields = append(form.Fields, formField{"passed", strings.Join(passed, ",")})
+	}
+	return form
 }
 
 // textName is the name of the connection that wrote one of two texts.
@@ -604,7 +729,7 @@ func (p *changesPager) splitRows() {
 }
 
 // splitTexts are the two texts of the newest mark of the memory id, with the words that differ marked.
-func (p *changesPager) splitTexts(id string) *splitView {
+func (p *changesPager) splitTexts(id, back string) *splitView {
 	marks := p.splits[id]
 	s := marks[0]
 	side := func(t memory.OtherText, now bool, other memory.OtherText) splitSide {
@@ -640,6 +765,18 @@ func (p *changesPager) splitTexts(id string) *splitView {
 	}
 	_, now := p.textName(s.Now)
 	out := &splitView{Lead: p.say("web.memory.split.lead", now), Sides: []splitSide{side(s.Now, true, s.Lost), side(s.Lost, false, s.Now)}}
+	press := func(to, key string) *writeForm {
+		form := p.button("/memories/"+id+"/split", back, formField{"mark", s.ID}, formField{"seen", strconv.Itoa(p.byID[id].Version)}, formField{"side", to})
+		form.Class, form.Text = "button", p.say(key)
+		return form
+	}
+	out.Sides[0].Press = press("keep", "web.memory.split.keep")
+	// 믿는 출처가 없는 글로는 바꾸지 못한다: 저장소의 거절과 같은 조건이다.
+	if s.Lost.Trust == "" || memory.Untrusted(s.Lost.Trust) {
+		out.Sides[1].Why = p.say("web.memory.refused.untrusted")
+	} else {
+		out.Sides[1].Press = press("take", "web.memory.split.take")
+	}
 	switch n := len(marks); {
 	case n >= memory.MaxSplitsShown: // 읽어 온 수에 끝이 있어 몇 개인지 모른다
 		out.More = p.say("web.memory.split.more_unknown")
@@ -702,12 +839,16 @@ func (p *changesPager) open(st *memory.Store, l ledger) error {
 	}
 	c.Memory = m
 	m.Back = c.ListHref
+	back := p.screenBack()
 	if change == "" {
 		if len(p.splits[id]) > 0 {
-			m.Split = p.splitTexts(id)
+			m.Split = p.splitTexts(id, p.q.back("/changes"))
 		}
 	} else {
 		m.Change, m.When = view, when
+	}
+	if err := p.buttons(st, l, m, change, back); err != nil {
+		return err
 	}
 	if at >= 0 {
 		m.At, m.Of = at+1, len(items)

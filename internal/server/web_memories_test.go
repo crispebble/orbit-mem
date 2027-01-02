@@ -303,10 +303,9 @@ func TestMemories_기억_하나는_이어진_기억과_이력을_보인다(t *te
 	page = p.get("/memories/"+old.ID, who.cookie)
 	wantMemory(t, page, 200, "새 기억으로 대체되어 AI가 떠올리지 않습니다", "이 기억을 대신하는 지금 기억입니다", `href="/memories/`+id+`"`, "이어진 기억")
 	wantMemory(t, p.get("/memories/"+dropped.ID, who.cookie), 200, "치운 기억이라 AI가 떠올리지 않습니다")
-	// 읽기만 한다: 쓰는 단추를 아직 내지 않는다.
-	for _, at := range []string{"/memories/" + id, "/memories/" + old.ID} {
-		lacks(t, p.get(at, who.cookie), "되돌리기", "되살리기", "다시 적용")
-	}
+	// 바꾼 기억에는 마지막 변경 되돌리기와 앞 버전의 되살리기가 있고, 원장에 줄이 없고 버전이 하나인 옛 기억에는 없다.
+	wantMemory(t, p.get("/memories/"+id, who.cookie), 200, "마지막 변경 되돌리기", `aria-label="되살리기: 버전 1"`)
+	lacks(t, p.get("/memories/"+old.ID, who.cookie), "되돌리기", "되살리기", "다시 적용")
 }
 
 // named is a computer of who with a name of its own.

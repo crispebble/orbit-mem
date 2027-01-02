@@ -359,7 +359,8 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
 		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
-		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /memories"},
+		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /changes/{change}/redo",
+			"POST /changes/{change}/undo", "POST /memories", "POST /memories/{id}/restore", "POST /memories/{id}/split"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
 		needAsset:  {"GET /memory.css", "GET /style.css"},
@@ -451,6 +452,52 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	}
 	if !seen["maintain"] || !seen["with"] || !seen["look"] || !seen["memory.WebConnection"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
+	}
+}
+
+// 웹의 쓰기는 되돌리기, 되살리기, 두 글 고르기뿐이다(web_undo.go). 저장소의 다른 쓰기는 기기의 토큰을 받는 두 파일의 정한 것만 부른다.
+// 이름으로 보는 시험이라 다른 형의 같은 이름 메서드를 부르는 것도 여기 걸린다.
+func TestSource_웹의_길은_정한_저장소_쓰기만_부른다(t *testing.T) {
+	inside := map[string][]string{ // 부를 수 있는 파일
+		"RevertChanges": {"web_undo.go"}, "RestoreSeen": {"web_undo.go"}, "ChooseSplit": {"web_undo.go"},
+		"Forget": {"http.go"}, "SetPin": {"import.go"}, "Link": {"import.go"},
+		"Revert": nil, "RevertSession": nil, "RestoreVersion": nil, "ResolveFlag": nil, "SetState": nil, "Supersede": nil, "SupersedeAs": nil,
+		"AddSource": nil, "UnlinkID": nil, "Update": nil, "Save": nil, "MoveOut": nil, "Import": nil,
+	}
+	for name := range inside {
+		if _, ok := reflect.TypeFor[*memory.Store]().MethodByName(name); !ok {
+			t.Errorf("memory.Store.%s가 없다: 이 시험이 보는 이름이 낡았다", name)
+		}
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for name, f := range pkgs["server"].Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if files, ok := inside[sel.Sel.Name]; ok {
+				seen[sel.Sel.Name] = true
+				if !slices.Contains(files, name) {
+					t.Errorf("%s: %s는 %v에서만 부른다", fset.Position(sel.Pos()), sel.Sel.Name, files)
+				}
+			}
+			return true
+		})
+	}
+	for name, files := range inside {
+		if files != nil && !seen[name] {
+			t.Errorf("%s를 부르는 곳이 없다: 이 시험이 보는 이름이 낡았다", name)
+		}
 	}
 }
 

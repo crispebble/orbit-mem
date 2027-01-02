@@ -51,6 +51,8 @@ func TestReturnTo_아는_화면의_주소만_새로_만들어_준다(t *testing.
 		"/changes?through=l-0123456789ab&after=x":                        "/changes?through=l-0123456789ab",
 		"/changes?notice=ended&next=//evil.example":                      "/changes",
 		"/changes?after=l-0123456789ab&through=l-ffffffffffff&in=3fa2c1": "/changes?after=l-0123456789ab&in=3fa2c1&through=l-ffffffffffff",
+		"/changes?open=l-0123456789ab&done=undo&at=l-0123456789ab":       "/changes?open=l-0123456789ab",
+		"/changes?open=x&passed=l-0123456789ab&seen=x":                   "/changes",
 		"/graph": "", // 이 서버에 아직 없는 화면이다
 	} {
 		if got := s.returnTo(raw); got != want {
@@ -419,6 +421,16 @@ var memoryAsks = map[string]func(id, change string) url.Values{
 	"GET /memories":      nil,
 	"GET /memories/{id}": nil,
 	"POST /memories":     func(string, string) url.Values { return url.Values{"q": {"글"}} },
+	"POST /changes/{change}/undo": func(_, change string) url.Values {
+		return url.Values{"through": {change}, "seen": {"0"}}
+	},
+	"POST /changes/{change}/redo": func(_, change string) url.Values {
+		return url.Values{"through": {change}, "seen": {"0"}}
+	},
+	"POST /memories/{id}/restore": func(string, string) url.Values { return url.Values{"version": {"1"}, "seen": {"1"}} },
+	"POST /memories/{id}/split": func(string, string) url.Values {
+		return url.Values{"mark": {"f-000000000000"}, "side": {"keep"}, "seen": {"1"}}
+	},
 }
 
 // memoryReads are the routes of the memories that take a form and change nothing: the words of a search do not go into an address.
@@ -477,7 +489,11 @@ func TestMemories_남의_id로는_아무것도_읽거나_바꾸지_못한다(t *
 			if !strings.Contains(rt.pattern, "{") && got.Code != 200 { // 거절만 하는 길은 아무것도 보이지 않는다
 				t.Errorf("%s: 제 화면에 %d", rt.pattern, got.Code)
 			}
-			if strings.Contains(rt.pattern, "{") && got.Code != 404 {
+			refused := 404 // 쓰는 길은 하지 못한 까닭을 보인다
+			if strings.HasPrefix(rt.pattern, "POST ") {
+				refused = 409
+			}
+			if strings.Contains(rt.pattern, "{") && got.Code != refused {
 				t.Errorf("%s: 남의 id에 %d", rt.pattern, got.Code)
 			}
 		}
@@ -492,35 +508,31 @@ func TestMemories_다른_계정으로_연_화면의_폼은_아무것도_바꾸�
 	m := fact("두 계정에 옮긴 기억")
 	w, _, a, b := peopleWith(t, m)
 	p := w.browser()
-	for _, rt := range memoryRoutes(w.server) {
-		if strings.HasPrefix(rt.pattern, "POST ") && !slices.Contains(memoryReads, rt.pattern) {
-			t.Errorf("쓰는 길 %s를 이 시험이 보내지 않는다", rt.pattern)
-		}
-	}
-	// 쓰는 길은 아직 없다. 길이 생기면 이 자리의 것을 그 길로 바꾼다.
-	restore := route{"POST /memories/{id}/restore", needMemory, func(rw http.ResponseWriter, r *http.Request, _ Identity) {
-		switch err := w.server.spaces.writeOwn(p.server.sessionToken(r), r.PostForm.Get("account"), restores(r.PathValue("id"))); {
-		case err == nil:
-			rw.WriteHeader(204)
-		case errors.Is(err, ErrOtherAccount):
-			rw.WriteHeader(409)
-		default:
-			rw.WriteHeader(500)
-		}
-	}}
-	w.server.mux = w.server.newMux(append(w.server.routes(), restore))
 	before := w.memoryRows(b.User)
-	at := "/memories/" + m.ID + "/restore"
-	if got := p.post(at, b.cookie, url.Values{"account": {accountMark(a.ID)}}); got.Code != 409 {
-		t.Errorf("하영의 폼을 민서의 로그인으로: %d", got.Code)
+	sent := 0
+	for _, rt := range memoryRoutes(w.server) {
+		method, at, _ := strings.Cut(rt.pattern, " ")
+		if method != "POST" || slices.Contains(memoryReads, rt.pattern) {
+			continue
+		}
+		sent++
+		at = strings.NewReplacer("{id}", m.ID, "{change}", "l-000000000000").Replace(at)
+		form := memoryAsks[rt.pattern](m.ID, "l-000000000000")
+		// 하영의 화면에서 만든 폼을 민서의 로그인으로 보낸다.
+		form.Set("account", accountMark(a.ID))
+		if got := p.post(at, b.cookie, form); got.Code != 409 || !strings.Contains(got.Body.String(), "다른 계정으로 로그인해 있습니다") {
+			t.Errorf("%s: %d", rt.pattern, got.Code)
+		}
+		// 주소에 실은 표시는 읽지 않는다.
+		form.Del("account")
+		if got := p.post(at+"?account="+accountMark(b.ID), b.cookie, form); got.Code != 409 {
+			t.Errorf("%s, 표시를 주소에: %d", rt.pattern, got.Code)
+		}
 	}
-	if got := p.post(at+"?account="+accountMark(b.ID), b.cookie, url.Values{}); got.Code != 409 {
-		t.Errorf("표시를 주소에: %d", got.Code)
+	if sent != 4 {
+		t.Errorf("쓰는 길 %d개", sent)
 	}
 	sameRows(t, "민서", before, w.memoryRows(b.User))
-	if got := p.post(at, b.cookie, url.Values{"account": {accountMark(b.ID)}}); got.Code != 204 {
-		t.Errorf("민서의 폼: %d", got.Code)
-	}
 }
 
 // 늘 지켜야 할 것: 찾는 말은 주소에 없다. 주소로 들어온 것도 링크, 폼, 이동, 기록으로 이어지지 않는다.
