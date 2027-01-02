@@ -114,6 +114,51 @@ func TestRevert_같은_세션이_다시_저장한_기억은_되돌린다(t *test
 	}
 }
 
+// 뒤의 확인이나 고침이 모두 제 세션의 것이면 거절하면서 없는 다른 세션을 말하지 않는다.
+func TestRevert_제_확인으로_거절하면_다른_세션을_말하지_않는다(t *testing.T) {
+	port := fact("배포 포트", "7070", "포트")
+	quote := Source{Kind: SourceQuote, Excerpt: "포트는 7070이 맞다"}
+	for name, c := range map[string]struct {
+		later  []string // 그 글을 다시 고친 세션
+		others bool
+	}{
+		"제 세션": {[]string{"s-a"}, false}, "제 서브에이전트": {[]string{"s-a/agent-1"}, false},
+		"다른 세션": {[]string{"s-b"}, true}, "둘 다": {[]string{"s-a", "s-b"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, clock := newTestStore(t)
+			line := changeBy(t, s, saidBy("s-a", port))
+			id := currentValuesOne(t, s)
+			var later []string
+			for i, session := range c.later {
+				clock.t = clock.t.Add(time.Hour)
+				said := quote
+				said.Excerpt += strings.Repeat(".", i)
+				edit := UpdateInput{ID: id, Body: textOf("7070"), Sources: []Source{said}, Who: Who{Session: session, Actor: ActorAI}}
+				later = append(later, changeBy(t, s, updateAs(edit)))
+			}
+			err := reverting(line)(s)
+			var conflict *RevertConflict
+			if !errors.As(err, &conflict) || !conflict.Confirmed {
+				t.Fatalf("되돌리기가 %v, 확인된 글이라는 거절이어야 한다", err)
+			}
+			msg := err.Error()
+			if got := strings.Contains(msg, "another session"); got != c.others || conflict.SameSession == c.others {
+				t.Errorf("다른 세션을 말했는지 %v, 바라는 것 %v: %q", got, c.others, msg)
+			}
+			for _, l := range later {
+				if !strings.Contains(msg, l) {
+					t.Errorf("뒤의 변경 %s를 말하지 않았다: %q", l, msg)
+				}
+			}
+			for _, l := range slices.Backward(later) { // 말한 대로 하면 되돌려진다
+				doing(t, s, reverting(l))
+			}
+			doing(t, s, reverting(line))
+		})
+	}
+}
+
 // 세션 전체를 되돌릴 때 그 세션의 다시 저장은 함께 되돌리는 줄이다.
 func TestRevertSession_제_다시_저장은_저를_막지_않는다(t *testing.T) {
 	s, clock := newTestStore(t)

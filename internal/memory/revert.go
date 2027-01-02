@@ -790,6 +790,9 @@ type RevertConflict struct {
 	// Confirmed says that Memory still holds what Change left, and that the lines Later, of other sessions, gave it sources of
 	// their own since: what it says is theirs too.
 	Confirmed bool `json:"confirmed,omitempty"`
+	// SameSession says with Confirmed that the lines Later are of the session of Change after all: it said the same again in a way
+	// that is no mere save, which only the revert of those takes back.
+	SameSession bool `json:"sameSession,omitempty"`
 	// Rest are the changes of the session, newest first, that Revert undoes one after the other in this order as things stand
 	// now: each was tried (Store.undoable). Only with Confirmed, and empty for the revert of one change.
 	Rest []string `json:"rest,omitempty"`
@@ -809,6 +812,9 @@ func (c *RevertConflict) Error() string {
 	if c.Confirmed {
 		// 「다시 바뀌었습니다」(ErrMemoryChanged)를 앞에 붙이지 않는다: 근거만 늘었고 글은 그대로다.
 		msg := i18n.T("memory.err.revert_confirmed", c.Memory, c.Change, later)
+		if c.SameSession {
+			msg = i18n.T("memory.err.revert_confirmed_same", c.Memory, c.Change, later)
+		}
 		if len(c.Rest) > 0 {
 			msg += i18n.T("memory.err.revert_confirmed_rest", strings.Join(c.Rest[:min(len(c.Rest), restNamed)], ", "))
 		}
@@ -1797,6 +1803,7 @@ type revertFacts struct {
 	Later map[string]map[string][]string // 줄 id → 기억 id → 뒤의 줄 id(오래된 것부터)
 	Steps map[string]map[string]undoStep // 되돌릴 줄 id → 그 줄이 쓴 기억 id
 	Said  map[string]map[string][]string // 되돌릴 줄 id → 기억 id → 그 줄이 남긴 글에 근거를 더한 다른 쪽의 줄 id(오래된 것부터)
+	Same  map[string]bool                // Said의 줄이 어느 기억에서나 모두 제 세션의 것인 되돌릴 줄
 	Moved map[string]bool                // Now에 없지만 지운 기록도 없는 것(MoveOut)
 }
 
@@ -1813,7 +1820,7 @@ const (
 // conflict is the refusal to undo line e for memory id. outside are the later lines to name, none for all of them.
 func (f revertFacts) conflict(e LedgerEntry, id string, outside []string) *RevertConflict {
 	if said := f.Said[e.ID][id]; len(said) > 0 {
-		return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: said, Confirmed: true}
+		return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: said, Confirmed: true, SameSession: f.Same[e.ID]}
 	}
 	if len(outside) == 0 {
 		outside = f.Later[e.ID][id]
@@ -1877,6 +1884,11 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 				// 기억이 밀려난다.
 				changes := i < 0 || !sameHeld(before, m) || len(writtenMemories(e)) > 1
 				if len(said) > 0 && changes {
+					same, err := allOfSessionTx(tx, e, said)
+					if err != nil {
+						return err
+					}
+					f.Same[e.ID] = same && (len(f.Said[e.ID]) == 0 || f.Same[e.ID])
 					f.Said[e.ID][id] = said
 				} else if len(said) > 0 {
 					undo = version == after
@@ -2069,6 +2081,16 @@ type ownLine func(LedgerEntry) (bool, error)
 // that they were not.
 func sameSession(a, b LedgerEntry) bool { return SessionKey(a.Session) == SessionKey(b.Session) }
 
+// allOfSessionTx says whether the lines ids were all made in the session of e, which is known.
+func allOfSessionTx(tx *sql.Tx, e LedgerEntry, ids []string) (bool, error) {
+	for _, id := range ids {
+		if l, err := ledgerLineTx(tx, id); err != nil || SessionKey(e.Session) == "" || !sameSession(l, e) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // resavesTx is the ownLine of an undo of line e, made at made: the lines undone, and those of the session of e that, before the
 // undo, only said again what memory id said. The undo here and the one that comes late both go by it, so a memory another
 // session confirmed stays in both.
@@ -2117,7 +2139,7 @@ func lineMemories(e LedgerEntry) []string {
 
 // revertFactsTx reads the facts about the lines of p.
 func revertFactsTx(tx *sql.Tx, p undoPlan) (revertFacts, error) {
-	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}, Steps: map[string]map[string]undoStep{}, Said: map[string]map[string][]string{}, Moved: map[string]bool{}}
+	f := revertFacts{Now: map[string]int{}, Later: map[string]map[string][]string{}, Steps: map[string]map[string]undoStep{}, Said: map[string]map[string][]string{}, Same: map[string]bool{}, Moved: map[string]bool{}}
 	for _, e := range p.read {
 		f.Later[e.ID] = map[string][]string{}
 		for _, id := range lineMemories(e) {
