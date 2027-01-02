@@ -285,6 +285,7 @@
   "web.memory.undo.this": "Revert this change",
   "web.memory.undo.this.together": "Undo this change together",
   "web.memory.undone": "Undone",
+  "web.memory.unlisted": "The change was made, but the list could not be read again. Reload the page to see the current list.",
   "web.memory.unsure": "No answer from the server. Reload the page to see whether the change was made.",
   "web.memory.version": "Version %d",
   "web.memory.versions": "Versions: %d",

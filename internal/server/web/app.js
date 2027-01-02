@@ -36,7 +36,8 @@
   const keepNotice = () => { for (const t of flying) t.quiet = true; };
   const calm = () => document.getElementById('failed')?.remove();
 
-  // key는 #words의 어느 글인가다: 'failed'는 바뀐 것이 없고, 'unsure'는 쓰기의 답을 받지 못해 됐는지 알 수 없다
+  // key는 #words의 어느 글인가다: 'failed'는 바뀐 것이 없고, 'unsure'는 쓰기의 답을 받지 못해 됐는지 알 수 없고,
+  // 'unlisted'는 쓰기는 됐는데 찾던 목록만 다시 읽지 못했다
   function tell(key = 'failed') {
     keepNotice();
     calm();
@@ -627,7 +628,8 @@
     if (got.res.status === 409 && !search) [...document.querySelectorAll('.mnote[role="alert"]')].find(seen)?.scrollIntoView({ block: 'center' });
     settled = true;
     save();
-    if (got.unlisted && latest.get('list') === got.ticket) tell();
+    // 거절(409)은 바뀐 것이 없다
+    if (got.unlisted && latest.get('list') === got.ticket) tell(got.res.status === 409 ? 'failed' : 'unlisted');
   }
 
   /* ── 지금 이력의 화면 다시 받기 ── */

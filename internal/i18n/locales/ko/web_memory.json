@@ -285,6 +285,7 @@
   "web.memory.undo.this": "이 변경 되돌리기",
   "web.memory.undo.this.together": "이 변경 함께 되돌리기",
   "web.memory.undone": "되돌림",
+  "web.memory.unlisted": "바꾸는 일은 끝났지만 목록을 다시 읽지 못했습니다. 새로 고치면 지금 목록이 보입니다.",
   "web.memory.unsure": "서버의 답을 받지 못했습니다. 바뀌었는지는 새로 고쳐 확인해 주십시오.",
   "web.memory.version": "버전 %d",
   "web.memory.versions": "버전 %d개",
