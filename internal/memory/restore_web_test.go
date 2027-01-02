@@ -168,6 +168,254 @@ func TestRestoreSeen_바깥_글은_그보다_믿는_기억의_지금_글이_되�
 	}
 }
 
+// webUnder는 바깥 글의 기억 W와, 그것과 어긋난다고 표시된 사용자의 규칙 A다: W의 저장이 A를 대체하려다 거절됐다.
+func webUnder(t *testing.T, s *Store, c *clock) (web, rule string) {
+	t.Helper()
+	mine := fact("내 규칙", "내 글", "주제")
+	mine.Source = byWords
+	a, err := s.Save(mine)
+	must(t, err)
+	c.t = c.t.Add(time.Minute)
+	in := fromWebSave("바깥 글")
+	in.Topic, in.Supersedes = "주제", []string{a.ID}
+	w, err := s.Save(in)
+	must(t, err)
+	if got := mustGet(t, s, a.ID); got.State != StateCurrent {
+		t.Fatalf("바깥 글이 대체했다: %+v", got)
+	}
+	c.t = c.t.Add(time.Minute)
+	return w.ID, a.ID
+}
+
+// 사용자의 말은 기억을 대체하거나 치우면서도, 태그를 바꾸면서도 그 기억에 붙는다. 그 말은 그 글을 말한 것이 아니다.
+func TestRestoreSeen_다른_일을_시킨_사용자의_말은_그_글을_말한_것이_아니다(t *testing.T) {
+	quoted := Who{Actor: ActorAI, UserQuote: "내 규칙이 맞다"}
+	removed := StateRemoved
+	asked := func(s *Store, in UpdateInput) error { in.Who = quoted; _, err := s.Update(in); return err }
+	for name, k := range map[string]struct {
+		run  func(s *Store, c *clock, web, rule string) error
+		want []int
+	}{
+		"내 규칙을 다시 저장해 대체": {func(s *Store, _ *clock, _, rule string) error {
+			again := fact("내 규칙", "내 글", "주제")
+			again.Source = byWords
+			return s.changeBySave(again)
+		}, []int{1, 2}},
+		"지목한 대체": {func(s *Store, _ *clock, web, rule string) error {
+			_, err := s.SupersedeAs(web, rule, "낡음", quoted)
+			return err
+		}, []int{1, 2}},
+		"원장 줄 밖에서 말을 붙이는 대체": {func(s *Store, _ *clock, web, rule string) error {
+			_, err := s.AutoApply(AutoInput{Kind: ProposalSupersede, Title: "낡음", MemoryIDs: []string{web, rule}, Who: quoted})
+			return err
+		}, []int{1, 2}},
+		"치움": {func(s *Store, _ *clock, web, _ string) error { return asked(s, UpdateInput{ID: web, State: &removed}) }, []int{1, 2}},
+		"태그": {func(s *Store, _ *clock, web, _ string) error {
+			return asked(s, UpdateInput{ID: web, Tags: &[]string{"태그"}})
+		}, []int{1, 2}},
+		"대체한 뒤 출처 없이 고침": {func(s *Store, _ *clock, web, rule string) error {
+			if _, err := s.SupersedeAs(web, rule, "낡음", quoted); err != nil {
+				return err
+			}
+			return bodyEdit(web, "바깥 글을 보고 고친 글")(s)
+		}, []int{1, 2, 3}},
+		"잇기를 시킨 뒤 출처 없이 고침": {func(s *Store, c *clock, web, rule string) error {
+			if _, err := s.AutoApply(AutoInput{Kind: ProposalLink, Title: "함께 읽기", MemoryIDs: []string{web, rule}, Who: quoted}); err != nil {
+				return err
+			}
+			c.t = c.t.Add(time.Second)
+			return bodyEdit(web, "바깥 글을 보고 고친 글")(s)
+		}, []int{1, 2}},
+		"기록이 없던 때에 대체한 뒤 출처 없이 고침": {func(s *Store, _ *clock, web, rule string) error {
+			if _, err := s.SupersedeAs(web, rule, "낡음", quoted); err != nil {
+				return err
+			}
+			if err := bodyEdit(web, "바깥 글을 보고 고친 글")(s); err != nil {
+				return err
+			}
+			_, err := s.db.Exec(`DELETE FROM ledger`)
+			return err
+		}, []int{1, 2, 3}},
+
+		"글을 바꾸며 치움": {func(s *Store, _ *clock, web, _ string) error {
+			return asked(s, UpdateInput{ID: web, Body: textOf("내가 바꾼 글"), State: &removed})
+		}, []int{1}},
+		"그 글을 다시 저장하며 딴 기억을 대체": {func(s *Store, _ *clock, _, rule string) error {
+			again := fromWebSave("바깥 글")
+			again.Source, again.Supersedes, again.Topic = byWords, []string{rule}, "주제"
+			return s.changeBySave(again)
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			web, rule := webUnder(t, s, c)
+			must(t, k.run(s, c, web, rule))
+			c.t = c.t.Add(time.Minute)
+			if m := mustGet(t, s, web); m.Trust != TrustOwner {
+				t.Fatalf("사용자의 말이 붙지 않았다: %+v", m)
+			}
+			restoresAs(t, s, c, web, k.want...)
+		})
+	}
+}
+
+// 앱의 고침은 사용자의 말을 AI의 것으로 낮추고, 그 고침을 되돌린 줄은 옛 글을 쓰면서 그 말을 도로 붙인다. 그 말이 다른 일을 시킨 것이면
+// 그 글을 말한 것이 아니다.
+func TestRestoreSeen_되돌린_줄이_도로_붙인_말은_그_글을_말한_것이_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	web, _ := webUnder(t, s, c)
+	_, err := s.Update(UpdateInput{ID: web, Tags: &[]string{"태그"}, Who: Who{Actor: ActorAI, UserQuote: "태그를 달아 줘"}})
+	must(t, err)
+	c.t = c.t.Add(time.Minute)
+	s.Guarded = true
+	edit := changeBy(t, s, bodyEdit(web, "앱이 고친 글"))
+	s.Guarded = false
+	c.t = c.t.Add(time.Minute)
+	back, err := s.Revert(edit, Who{})
+	must(t, err)
+	if m := mustGet(t, s, web); m.Body != "바깥 글" || m.Trust != TrustOwner || len(mustLine(t, s, back.ChangeID).Before.SourceIDs) == 0 {
+		t.Fatalf("말이 도로 붙지 않았다: %+v", m)
+	}
+	restoresAs(t, s, c, web, 1, 2, 3, 4)
+}
+
+// 대체하며 붙은 사용자의 말은 두 글 고르기와 정리가 읽는 그 글의 출처도 아니다.
+func TestSourcesOfText_대체하며_붙은_말은_그_글의_출처가_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	web, rule := webUnder(t, s, c)
+	_, err := s.SupersedeAs(web, rule, "낡음", Who{Actor: ActorAI, UserQuote: "내 규칙이 맞다"})
+	must(t, err)
+	for version := 1; version <= 2; version++ {
+		if got, err := otherTextTx(s.db, web, version); err != nil || got.UserWords || got.Trust != TrustUntrusted {
+			t.Errorf("버전 %d: %+v %v", version, got, err)
+		}
+	}
+}
+
+// 들여온 기억은 원장 줄이 없고, 출처의 때는 보낸 컴퓨터의 시계다.
+func TestRestoreSeen_들여온_버전은_함께_들어온_출처로_가린다(t *testing.T) {
+	old := fromWeb
+	for _, skew := range []time.Duration{-time.Hour, 0, 5 * time.Second, time.Hour} {
+		at := func(src Source, now time.Time, later time.Duration) Source {
+			src.At = now.Add(skew + later).UnixMilli()
+			return src
+		}
+		for name, k := range map[string]struct {
+			state string
+			srcs  []Source
+			want  []int
+		}{
+			"바깥 글":             {StateCurrent, []Source{old}, []int{1}},
+			"내가 고친 바깥 글":       {StateCurrent, []Source{old, byWords}, nil},
+			"내 글":              {StateCurrent, []Source{byWords}, nil},
+			"출처가 없는 글":         {StateCurrent, nil, nil},
+			"내 말로 대체됐을 수 있는 글": {StateSuperseded, []Source{old, byWords}, []int{1}},
+			"대체된 내 글":          {StateSuperseded, []Source{byWords}, nil},
+		} {
+			t.Run(fmt.Sprintf("%s/%v", name, skew), func(t *testing.T) {
+				s, c := newTestStore(t)
+				m := Memory{ID: oldID, Kind: KindFact, Scope: ScopeGlobal, State: k.state, Title: "기억", Body: "들여온 글", Version: 1}
+				for i, src := range k.srcs {
+					m.Sources = append(m.Sources, at(src, c.t, time.Duration(i)*time.Second))
+				}
+				if status, err := s.Import(m, "시험", false); err != nil || status != ImportDone {
+					t.Fatal(status, err)
+				}
+				c.t = c.t.Add(time.Second)
+				must(t, bodyEdit(oldID, "보고 고친 글")(s))
+				c.t = c.t.Add(time.Second)
+				must(t, saidEdit("내 다음 글")(s))
+				want := k.want
+				if want != nil { // 바깥 글을 보고 출처 없이 고친 글도 바깥 글이다
+					want = []int{1, 2}
+				}
+				restoresAs(t, s, c, oldID, want...)
+			})
+		}
+	}
+}
+
+// 두 글 고르기도 들여온 출처의 때를 믿지 않는다: 바깥 글을 보고 여기서 출처 없이 고친 글은 밀렸을 때 고를 수 없다.
+func TestChooseSplit_시계가_빠른_컴퓨터에서_들여온_바깥_글을_보고_고친_글은_고르지_못한다(t *testing.T) {
+	s, c := newTestStore(t)
+	src := fromWeb
+	src.At = c.t.Add(48 * time.Hour).UnixMilli()
+	_, err := s.Import(Memory{ID: oldID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "기억", Body: "들여온 글", Version: 1, Sources: []Source{src}}, "시험", false)
+	must(t, err)
+	w := goOffline(t, s, c, 2)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, lostBody))
+	w.pcs[1].writes(h11, "", []string{oldID}, saidEdit(nowBody))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(w.pcs[0].waiting[0])
+	c.t = c.t.Add(time.Minute)
+	w.mustSend(w.pcs[1].waiting[0])
+	choiceRefused(t, s, SplitChoice{Mark: splitOf(t, s, oldID), Memory: oldID, Lost: true, Seen: mustGet(t, s, oldID).Version}, webWho, ErrUntrusted)
+}
+
+// 쓰이지 않은 버전이 지닌 출처는 표시보다 앞선다: 표시가 없어도 바깥 글이고, 바깥 글에서 갈라졌어도 내가 말했으면 내 글이다.
+func TestRestoreSeen_쓰이지_않은_글은_그_버전이_지닌_출처로_가린다(t *testing.T) {
+	t.Run("표시가 없는 바깥 글", func(t *testing.T) {
+		s, c := newTestStore(t)
+		giveSource(t, s, twoTexts(t, s, c, nil, []Source{byWords}), fromWeb)
+		_, err := s.db.Exec(`DELETE FROM audit_flags`)
+		must(t, err)
+		restoresAs(t, s, c, oldID, 3)
+	})
+	t.Run("표시도 출처도 없는 글", func(t *testing.T) { // 바깥에서 다시 말한 기억을 보고 쓴 것일 수 있다
+		s, c := newTestStore(t)
+		twoTexts(t, s, c, nil, []Source{byWords})
+		_, err := s.db.Exec(`DELETE FROM audit_flags`)
+		must(t, err)
+		restoresAs(t, s, c, oldID)
+		must(t, s.AddSource(oldID, fromWeb))
+		restoresAs(t, s, c, oldID, 3)
+	})
+	t.Run("바깥 글에서 갈라진 내 글", func(t *testing.T) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, fromWebSave("바깥 글"))
+		w := goOffline(t, s, c, 2)
+		w.pcs[0].writes(h10, "", []string{oldID}, saidEdit("밀린 내 글"))
+		w.pcs[1].writes(h11, "", []string{oldID}, saidEdit("내 글"))
+		c.t = c.t.Add(24 * time.Hour)
+		w.mustSend(w.pcs[1].waiting[0])
+		w.mustSend(w.pcs[0].waiting[0])
+		vs, err := s.History(oldID)
+		must(t, err)
+		if !slices.ContainsFunc(vs, func(v Version) bool { return v.Action == actionSplitLost && v.Memory.Body == "밀린 내 글" }) {
+			t.Fatalf("밀린 글이 없다: %+v", vs)
+		}
+		restoresAs(t, s, c, oldID, 1)
+	})
+}
+
+// 출처 없이 쓴 글의 등급은 쓸 때의 것이다. 그 버전이 지금 글인 동안 출처가 붙고 떨어진 것은 세지 않는다.
+func TestRestoreSeen_글을_쓴_뒤에_되돌리거나_다시_적용한_출처는_그_글의_것이_아니다(t *testing.T) {
+	again := fromWebSave("바깥 글")
+	again.Source = byWords
+	for _, k := range []struct {
+		name   string
+		undone bool // 내 말을 되돌려 둔 사이에 쓴다
+		want   []int
+	}{{"내 말이 붙어 있을 때 쓴 글", false, nil}, {"내 말을 되돌려 둔 사이에 쓴 글", true, []int{2}}} {
+		t.Run(k.name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fromWebSave("바깥 글"))
+			c.t = c.t.Add(time.Minute)
+			words := changeBy(t, s, func(s *Store) error { return s.changeBySave(again) })
+			if k.undone {
+				mustFlip(t, s, false, words)
+			}
+			c.t = c.t.Add(time.Minute)
+			must(t, bodyEdit(oldID, "보고 고친 글")(s))
+			c.t = c.t.Add(time.Minute)
+			mustFlip(t, s, k.undone, words)
+			c.t = c.t.Add(time.Minute)
+			must(t, saidEdit("내 글")(s))
+			restoresAs(t, s, c, oldID, k.want...)
+		})
+	}
+}
+
 // 표시의 공통 글은 다른 기억의 버전일 수 있다(splitNote.BaseOf): 그 기억의 이력으로 가린다.
 func TestRestoreSeen_다른_기억의_바깥_글에서_시작한_밀린_글도_바깥_글이다(t *testing.T) {
 	for _, k := range []struct {

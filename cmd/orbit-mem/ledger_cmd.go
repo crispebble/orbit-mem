@@ -106,7 +106,8 @@ func cmdLedger(a *app, args []string) error {
 }
 
 // accountLines are the newest n lines (all for 0) of the account's ledger as this computer has it, with the changes made here that
-// the server does not have yet: unsent holds the ids of those. None when the computer is not connected or cannot read its copy.
+// the server does not have yet: unsent holds the ids of those. None when the computer has no copy (it is not connected) or the copy
+// has a schema this version does not read. Any other failure to read the copy is the error.
 func accountLines(n int) (rows []memory.LedgerEntry, unsent map[string]bool, err error) {
 	view, info, err := cloudDir().OpenView()
 	if errors.Is(err, fs.ErrNotExist) {
