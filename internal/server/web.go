@@ -34,12 +34,13 @@ const (
 //go:embed web
 var pageFiles embed.FS
 
-// pageTemplates are the pages, each the layout with its own "main".
+// pageTemplates are the pages, each with its own "main" inside one of two frames: "app" (layout of a logged-in page, with
+// the sidebar) and "layout" (a page without a web login).
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
 	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
 		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account"} {
-		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/drawing.html", "web/"+name+".html"))
+		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/app.html", "web/drawing.html", "web/"+name+".html"))
 	}
 	return out
 }()
@@ -76,6 +77,9 @@ func (v *view) Around(key string) [2]string {
 	before, after, _ := strings.Cut(v.T(key, "\x00"), "\x00")
 	return [2]string{before, after}
 }
+
+// Initial is the letter in the circle beside the name of who is logged in: "" when the name has no letter or number.
+func (v *view) Initial() string { return nodeOf(connectionView{Name: v.User}).Initial }
 
 func newView(r *http.Request, title string) *view {
 	v := &view{Lang: pageLang(r.Header.Get("Accept-Language"))}
@@ -204,8 +208,12 @@ func (s *Server) clearCookie(w http.ResponseWriter) {
 // show answers with the page name. It is made whole before it is sent: a page that fails half way is not.
 func (s *Server) show(w http.ResponseWriter, status int, name string, v *view) {
 	v.Page, v.Exposed = name, s.exposed()
+	frame := "layout"
+	if v.Menu != nil {
+		frame = "app"
+	}
 	var b bytes.Buffer
-	if err := pageTemplates[name].ExecuteTemplate(&b, "layout", v); err != nil {
+	if err := pageTemplates[name].ExecuteTemplate(&b, frame, v); err != nil {
 		s.log.Printf("page %s: %v", name, err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return

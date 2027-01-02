@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -26,13 +29,23 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, _ Identity) {
 }
 
 func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
-	css, err := pageFiles.ReadFile("web/style.css")
+	s.asset(w, r, "style.css", "text/css; charset=utf-8")
+}
+
+// asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
+// the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
+func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	b, err := pageFiles.ReadFile("web/" + name)
 	if err != nil {
 		s.showServerError(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	_, _ = w.Write(css)
+	sum := sha256.Sum256(b)
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", "no-cache") // 화면의 no-store를 바꾼다
+	h.Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b)) // If-None-Match가 맞으면 304
 }
 
 type loginData struct {
