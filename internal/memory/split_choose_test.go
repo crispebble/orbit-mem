@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -279,6 +280,13 @@ func TestChooseSplit_근거가_있는_AI의_글은_AI의_글로_남는다(t *tes
 
 // 고른 글에 딸려 온 사용자의 말이 그 전에 출처 없이 쓴 바깥 글까지 믿는 글로 만들면, 그 글을 이어서 고를 수 있게 된다.
 func TestChooseSplit_내가_한_말을_골라도_남은_바깥_글은_바깥_글이다(t *testing.T) {
+	for _, across := range []bool{false, true} {
+		t.Run(fmt.Sprintf("다른 기억에 한 말 %v", across), func(t *testing.T) { outsideStays(t, across) })
+	}
+}
+
+// outsideStays는 내가 한 말이 그 기억의 밀린 글 전용 버전에(across면 그 기억이 대신한 다른 기억에) 바깥 글보다 이른 때로 적혀 있는 것이다.
+func outsideStays(t *testing.T, across bool) {
 	s, c := newTestStore(t)
 	web := fact("서버의 포트", "포트는 8080이다", "")
 	web.Source = fromWeb
@@ -299,7 +307,17 @@ func TestChooseSplit_내가_한_말을_골라도_남은_바깥_글은_바깥_글
 	for _, one := range open[oldID] {
 		marks[one.Lost.Body] = one.ID
 	}
-	giveSource(t, s, marks["내가 한 말"], said)
+	if across {
+		old := fact("옛 기억", "다른 기억에 한 내 말", "")
+		old.Source = said
+		seedMemory(t, s, bID, old)
+		_, err := s.db.Exec(`UPDATE memories SET state=?, superseded_by=? WHERE id=?`, StateSuperseded, oldID, bID)
+		must(t, err)
+		_, err = s.db.Exec(`UPDATE audit_flags SET other_id=?, note=json_set(note,'$.lost',1) WHERE id=?`, bID, marks["내가 한 말"])
+		must(t, err)
+	} else {
+		giveSource(t, s, marks["내가 한 말"], said)
+	}
 	_, err = s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.base',-1) WHERE id=?`, marks["바깥 글"]) // 공통 글을 모르면 그 등급도 모른다
 	must(t, err)
 	chosen(t, s, oldID, marks["내가 한 말"], true)
@@ -565,4 +583,82 @@ func TestChooseSplit_한도를_넘는_글을_고르면_핵심에서_빠지고_�
 		t.Errorf("되돌린 뒤 핵심 %v, 글 %q", m.Pinned, m.Body)
 	}
 	markIs(t, s, mark, "")
+}
+
+// 어느 말이 나중인지는 말한 때로 정한다(precedes). 오래전에 한 말을 오늘 골라도 그사이 다른 기억에 한 말보다 새 말이 되지 않는다.
+func TestChooseSplit_내가_한_말을_나중에_골라도_말한_때는_그대로다(t *testing.T) {
+	s, c := newTestStore(t)
+	mark := twoTexts(t, s, c, []Source{byWords}, nil)
+	said, err := s.quoteAt(oldID)
+	must(t, err)
+	c.t = c.t.Add(9 * 24 * time.Hour)
+	again := fact("다른 기억", "시간 제한은 60초다", "")
+	again.Source = Source{Kind: SourceQuote, Excerpt: "60초로 하자"}
+	seedMemory(t, s, bID, again)
+	c.t = c.t.Add(20 * 24 * time.Hour)
+	sameTime := func(when string) {
+		t.Helper()
+		if at, err := s.quoteAt(oldID); err != nil || at != said {
+			t.Errorf("%s: 말한 때 %d %v, 처음 %d", when, at, err, said)
+		}
+		if why, err := s.precedes(mustGet(t, s, oldID), mustGet(t, s, bID)); err != nil || why == "" {
+			t.Errorf("%s: 먼저 한 말이 나중 말을 이긴다: %v", when, err)
+		}
+	}
+	sameTime("고르기 전")
+	change := chosen(t, s, oldID, mark, true)
+	sameTime("고른 뒤")
+	change = mustRevert(t, s, change, webWho).ChangeID
+	sameTime("되돌린 뒤")
+	mustRevert(t, s, change, webWho)
+	sameTime("다시 적용한 뒤")
+}
+
+// 이미 그 기억에 붙어 있던 말을 그 때로 한 번 더 붙이는 것은, 그 앞뒤에 출처 없이 쓴 글의 등급을 바꾸지 않는다.
+func TestChooseSplit_말한_때를_지켜도_다른_글의_등급은_그대로다(t *testing.T) {
+	s, c := newTestStore(t)
+	web := fact("서버의 포트", "포트는 8080이다", "")
+	web.Source = fromWeb
+	seedMemory(t, s, oldID, web)
+	w := goOffline(t, s, c, 4)
+	for i, k := range []struct {
+		body string
+		srcs []Source
+	}{{"말하기 전의 바깥 글", nil}, {"내가 한 말", []Source{byWords}}, {"말한 뒤의 글", nil}, {nowBody, []Source{{Kind: SourceWork, Ref: "작업"}}}} {
+		w.pcs[i].writes(h10+time.Duration(i)*time.Minute, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: textOf(k.body), Sources: k.srcs}))
+	}
+	c.t = c.t.Add(24 * time.Hour)
+	for _, pc := range w.pcs {
+		w.mustSend(pc.waiting[0])
+	}
+	bodyIs(oldID, nowBody)(t, s)
+	_, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.base',-1)`) // 공통 글의 등급이 가리지 않게 한다
+	must(t, err)
+	trusts := func() (map[string]string, string) {
+		t.Helper()
+		open, err := s.OpenSplits([]string{oldID})
+		must(t, err)
+		out, mark := map[string]string{}, ""
+		for _, one := range open[oldID] {
+			if one.Lost.Body == "내가 한 말" {
+				mark = one.ID
+			} else {
+				out[one.Lost.Body] = one.Lost.Trust
+			}
+		}
+		return out, mark
+	}
+	was, mark := trusts()
+	if len(was) != 2 || mark == "" || was["말하기 전의 바깥 글"] != TrustUntrusted {
+		t.Fatalf("시험 전제: %v %q", was, mark)
+	}
+	c.t = c.t.Add(time.Hour)
+	change := chosen(t, s, oldID, mark, true)
+	if got, _ := trusts(); !maps.Equal(got, was) {
+		t.Errorf("고른 뒤 %v, 앞 %v", got, was)
+	}
+	mustRevert(t, s, change, webWho)
+	if got, _ := trusts(); !maps.Equal(got, was) {
+		t.Errorf("되돌린 뒤 %v, 앞 %v", got, was)
+	}
 }

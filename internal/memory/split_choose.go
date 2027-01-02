@@ -2,7 +2,6 @@ package memory
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -156,11 +155,12 @@ func (s *Store) takeLostTx(tx *sql.Tx, cs *changeSet, in SplitChoice, mark split
 	return nil
 }
 
-// lostSourcesTx are the sources the losing text of mark was written with, those writtenTextTx tells its trust by: none for a
-// text written without one of its own. They are to be attached anew, so they have neither id nor time.
+// lostSourcesTx are the sources the losing text of mark was written with (sourcesOfTextTx), to be attached anew: none for a text
+// written without one of its own.
 //
-// 밀린 글이 같은 기억의 것이라 출처가 이미 붙어 있어도 준다: 글의 등급은 그 글을 쓴 줄이 붙인 출처로 읽는다. 때를 그대로 옮기지 않는 까닭은
-// 그사이 출처 없이 쓴 바깥 글이 먼저 있던 출처를 따라 믿는 글이 되기 때문이다(trustByThenTx).
+// 밀린 글이 같은 기억의 것이라 출처가 이미 붙어 있어도 준다: 글의 등급은 그 글을 쓴 줄이 붙인 출처로 읽는다. 그런 출처는 때도 그대로
+// 옮긴다: 사용자의 말끼리는 말한 때로 앞뒤를 가리고(precedes), 같은 때와 등급의 출처가 이미 있으니 다른 글의 등급은 달라지지 않는다.
+// 이 기억에 처음 붙는 출처의 때는 고른 때다. 옛 때로 붙이면 그 뒤 출처 없이 쓴 바깥 글까지 믿는 글로 읽힌다(trustByThenTx).
 func lostSourcesTx(tx *sql.Tx, mark splitMark) ([]Source, error) {
 	id := mark.holder()
 	vs, err := historyTx(tx, id)
@@ -171,41 +171,23 @@ func lostSourcesTx(tx *sql.Tx, mark splitMark) ([]Source, error) {
 	if i < 0 {
 		return nil, nil
 	}
-	var out []Source
-	add := func(src Source) { // 등급을 적어 둔다: 비우면 고침의 상한(사용자)이 된다
-		out = append(out, Source{Kind: src.Kind, Ref: src.Ref, Excerpt: src.Excerpt, Hash: src.Hash, Trust: SourceTrust(src)})
-	}
-	if vs[i].Action == actionSplitLost {
-		for _, src := range vs[i].Memory.Sources {
-			add(src)
-		}
-		return out, nil
-	}
 	lines, err := linesOfTx(tx, id)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for _, l := range lines {
-		if l.version >= vs[textSince(vs, i)].Version && l.version <= mark.Lost {
-			ids = append(ids, l.Before.SourceIDs...)
-		}
-	}
-	list, err := json.Marshal(nonNil(ids))
+	srcs, err := sourcesOfTextTx(tx, id, vs, i, lines)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT kind, ref, excerpt, hash, trust FROM sources WHERE memory_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY at, rowid`, id, string(list))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var src Source
-		if err := rows.Scan(&src.Kind, &src.Ref, &src.Excerpt, &src.Hash, &src.Trust); err != nil {
-			return nil, err
+	attached := id == mark.MemoryID && vs[i].Action != actionSplitLost
+	out := make([]Source, 0, len(srcs))
+	for _, src := range srcs {
+		// 등급을 적어 둔다: 비우면 고침의 상한(사용자)이 된다.
+		one := Source{Kind: src.Kind, Ref: src.Ref, Excerpt: src.Excerpt, Hash: src.Hash, Trust: SourceTrust(src)}
+		if attached {
+			one.At = src.At
 		}
-		add(src)
+		out = append(out, one)
 	}
-	return out, rows.Err()
+	return out, nil
 }
