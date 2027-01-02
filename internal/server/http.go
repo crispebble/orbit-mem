@@ -56,6 +56,9 @@ type Server struct {
 	direct   bool             // WithoutProxy
 	mcp      http.Handler     // remote.go
 	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
+
+	memoryPaths map[string]bool // 이 서버에 있는 기억 화면의 길(web_return.go)
+	searches    searchQueue     // 로그인마다 도는 찾기 하나(searches.go)
 }
 
 // New is a Server on the data folder dir. logs may be nil.
@@ -65,7 +68,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	}
 	now := func() time.Time { return accounts.Now() }
 	s := &Server{accounts: accounts, log: logs, lang: i18n.Current(),
-		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, session: accounts.Session, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
 		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},
@@ -79,7 +82,9 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	if s.setup && s.public != nil {
 		s.gate = &gate{now: now, any: func() (bool, error) { users, err := accounts.Users(); return len(users) > 0, err }}
 	}
-	s.mux = s.newMux(s.routes())
+	routes := s.routes()
+	s.memoryPaths = memoryPaths(routes)
+	s.mux = s.newMux(routes)
 	return s
 }
 

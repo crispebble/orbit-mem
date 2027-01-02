@@ -49,7 +49,7 @@ func (w *web) identity(token string) Identity {
 // authorization server. A new need is not among them, so its routes are asked with the
 // tokens of the devices until it is put here on purpose.
 func takesNoToken(n need) bool {
-	return n == needPublic || n == needPage || n == needWeb || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
+	return n == needPublic || n == needPage || n == needWeb || n == needMemory || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
 }
 
 // rowsOf is every row of every table, by "table rowid-or-place", but those skip takes away.
@@ -358,9 +358,11 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"GET /users/{id}/link", "GET /users/{id}/stop", "POST /account", "POST /connections/{id}/access",
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
+		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
+		needMemory: {"GET /memories", "GET /memories/{id}", "POST /memories"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
-		needAsset:  {"GET /style.css"},
+		needAsset:  {"GET /memory.css", "GET /style.css"},
 		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
@@ -391,7 +393,8 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 	}
 }
 
-// 공간을 여는 네 길(read, write, call, maintain) 밖에서 기억 DB를 열면 권한 확인을 지나지 않는다.
+// 공간을 여는 정한 길(spaces.go의 머리말) 밖에서 기억 DB를 열면 권한 확인을 지나지 않는다. 웹의 통로는
+// writeOwn만 적는다. 쓰는 이(Who)를 만드는 것은 TestSource_웹에서_쓰는_이는…이 본다.
 func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바꾼다(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
@@ -399,7 +402,8 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 		t.Fatal(err)
 	}
 	inside := map[string][]string{ // 부를 수 있는 파일
-		"with": {"spaces.go"}, "service": {"spaces.go"}, "openReady": {"spaces.go"}, "maintain": {"spaces.go", "upkeep.go"},
+		"with": {"spaces.go"}, "service": {"spaces.go"}, "openReady": {"spaces.go"}, "maintain": {"spaces.go", "upkeep.go"}, "look": {"spaces.go"},
+		"memory.WebConnection": {"spaces.go"}, "memory.ChannelWeb": {"spaces.go"},
 		"memory.Open": {"spaces.go"}, "memory.OpenRead": {"spaces.go"}, "memory.OpenReadOnly": {"spaces.go"}, "host.New": {"spaces.go"},
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
@@ -445,8 +449,123 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 			return true
 		})
 	}
-	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
+	if !seen["maintain"] || !seen["with"] || !seen["look"] || !seen["memory.WebConnection"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
+	}
+}
+
+// whoMade are the places of f that make a memory.Who of their own instead of writing with the one they were given: a writer that
+// says no channel is a person at a terminal, who may forget a memory for good. The type may be named only as that of a parameter.
+// carriers are the structs of package memory with a field Who: one is made only with that field, since leaving it out makes an
+// empty writer too. 이름으로 보는 시험이라, 받은 who의 칸을 고치는 것과 Who를 받지 않는 저장소의 함수(SetState 같은 것)는 잡지 못한다.
+func whoMade(f *ast.File, carriers map[string]bool) (out []ast.Node) {
+	allowed := map[ast.Expr]bool{}
+	named := func(e ast.Expr) string {
+		if sel, ok := e.(*ast.SelectorExpr); ok {
+			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "memory" {
+				return sel.Sel.Name
+			}
+		}
+		return ""
+	}
+	ast.Inspect(f, func(n ast.Node) bool { // 겉의 마디를 먼저 지난다
+		switch n := n.(type) {
+		case *ast.FuncType:
+			for _, in := range n.Params.List {
+				allowed[in.Type] = named(in.Type) == "Who"
+			}
+		case *ast.CompositeLit:
+			allowed[n.Type] = carriers[named(n.Type)] && slices.ContainsFunc(n.Elts, func(e ast.Expr) bool {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					return false
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				return ok && key.Name == "Who"
+			})
+		case *ast.SelectorExpr:
+			if name := named(n); (name == "Who" || carriers[name]) && !allowed[n] {
+				out = append(out, n)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// whoCarriers are the exported structs of package memory with a field Who.
+func whoCarriers(t *testing.T) map[string]bool {
+	t.Helper()
+	pkgs, err := parser.ParseDir(token.NewFileSet(), "../memory", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, f := range pkgs["memory"].Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			spec, ok := n.(*ast.TypeSpec)
+			if !ok {
+				return true
+			}
+			if st, ok := spec.Type.(*ast.StructType); ok && spec.Name.IsExported() {
+				for _, field := range st.Fields.List {
+					if slices.ContainsFunc(field.Names, func(id *ast.Ident) bool { return id.Name == "Who" }) {
+						out[spec.Name.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	if !out["ForgetInput"] || !out["SaveInput"] || !out["UpdateInput"] {
+		t.Fatalf("Who를 싣는 것 %v: 이 시험이 보는 이름이 낡았다", out)
+	}
+	return out
+}
+
+// 웹에서 쓰는 이는 writeOwn만 만든다. 기기의 이름으로 쓰는 두 파일(http.go, import.go)은 기기의 토큰을 받는 길만 처리한다.
+func TestSource_웹에서_쓰는_이는_writeOwn만_만든다(t *testing.T) {
+	carriers := whoCarriers(t)
+	for code, want := range map[string]bool{
+		`func f(st *memory.Store, who memory.Who) error { return st.Revert("l", who) }`:                                      false,
+		`var f = func(st *memory.Store, who memory.Who) { st.Forget(memory.ForgetInput{IDs: nil, Who: who}) }`:               false,
+		`func f(st *memory.Store, _ memory.Who) { st.Forget(memory.ForgetInput{Who: memory.Who{Actor: memory.ActorUser}}) }`: true,
+		`var x = memory.Who{}`:                   true,
+		`var x = &memory.Who{}`:                  true,
+		`var x = []memory.Who{{Actor: "user"}}`:  true,
+		`var x = []*memory.Who{{}}`:              true,
+		`var x = map[string]memory.Who{"a": {}}`: true,
+		`var x memory.Who`:                       true,
+		`var x = new(memory.Who)`:                true,
+		`func f() (who memory.Who) { return }`:   true,
+		`type w memory.Who`:                      true,
+		`type w struct{ memory.Who }`:            true,
+		`func f(st *memory.Store) { st.Forget(memory.ForgetInput{IDs: nil}) }`: true,
+		`var in memory.ForgetInput`: true,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "web_x.go", "package server\n"+code, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(whoMade(f, carriers)) > 0; got != want {
+			t.Errorf("%s: 막음 %v, 바라는 것 %v", code, got, want)
+		}
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"spaces.go", "http.go", "import.go"} {
+		if len(whoMade(pkgs["server"].Files[name], carriers)) == 0 {
+			t.Errorf("%s는 이제 Who를 만들지 않는다: 허용한 파일에서 뺀다", name)
+		}
+		delete(pkgs["server"].Files, name)
+	}
+	for _, f := range pkgs["server"].Files {
+		for _, n := range whoMade(f, carriers) {
+			t.Errorf("%s: 쓰는 이를 만든다. writeOwn이 준 who로 쓴다", fset.Position(n.Pos()))
+		}
 	}
 }
 

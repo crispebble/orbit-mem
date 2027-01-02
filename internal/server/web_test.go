@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -115,7 +116,7 @@ func (p *pages) login(name, password string) *http.Cookie {
 	p.t.Helper()
 	w := p.post("/login", nil, url.Values{"user": {name}, "password": {password}})
 	c := sessionCookie(w)
-	if w.Code != 303 || w.Header().Get("Location") != "/connections" || c == nil {
+	if at := w.Header().Get("Location"); w.Code != 303 || at != "/connections" && at != "/memories" || c == nil { // 어느 쪽인지는 TestFirstPage가 본다
 		p.t.Fatalf("로그인: %d %q", w.Code, w.Header().Get("Location"))
 	}
 	return c
@@ -446,7 +447,7 @@ func TestWeb_로그인_없이_목록을_열면_로그인한_뒤_목록으로_간
 	if w := p.get("/connections", nil); w.Code != 303 || w.Header().Get("Location") != "/login" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Location"))
 	}
-	// 돌아갈 곳은 요청에서 받지 않는다
+	// 모르는 곳으로는 보내지 않는다. 받는 주소는 web_return_test.go가 본다
 	w := p.post("/login?next=https://evil.example.com/&return_to=//evil.example.com", nil,
 		url.Values{"user": {"하영"}, "password": {goodPassword}, "next": {"https://evil.example.com/"}})
 	if w.Code != 303 || w.Header().Get("Location") != "/connections" {
@@ -764,6 +765,31 @@ func TestWeb_기록에_비밀번호와_코드와_토큰과_이름이_없다(t *t
 	}
 }
 
+// builtKeys are the keys memview puts together from its own lists: web.memory.change.<name> (.many for the ones of several
+// memories) and web.memory.block.<name>. 글 안에 통째로 적힌 키만 세면 쓰지 않는 키를 잡지 못하므로 그 목록을 원문에서 읽는다.
+func builtKeys(t *testing.T) (out []string) {
+	t.Helper()
+	b, err := os.ReadFile("../memview/rows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentences := regexp.MustCompile(`\{name: "([a-z_]+)"(?:, args: \d+)?(, many: true)?\}`).FindAllStringSubmatch(string(b), -1)
+	blocks := regexp.MustCompile(`(?m)^\s*Block\w+\s+Block = "([a-z_]+)"`).FindAllStringSubmatch(string(b), -1)
+	if len(sentences) < 30 || len(blocks) < 8 {
+		t.Fatalf("memview의 글 %d개, 까닭 %d개만 읽었다", len(sentences), len(blocks))
+	}
+	for _, m := range sentences {
+		out = append(out, "web.memory.change."+m[1])
+		if m[2] != "" {
+			out = append(out, "web.memory.change."+m[1]+".many")
+		}
+	}
+	for _, m := range blocks {
+		out = append(out, "web.memory.block."+m[1])
+	}
+	return out
+}
+
 // 화면의 글은 키로만 둔다: 템플릿과 코드가 부르는 web.* 키가 두 언어에 있고, 쓰지 않는 키가 없다.
 func TestWebText_화면의_글은_두_언어에_있고_모두_쓰인다(t *testing.T) {
 	used := map[string]bool{}
@@ -781,7 +807,11 @@ func TestWebText_화면의_글은_두_언어에_있고_모두_쓰인다(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range append(files, sources...) {
+	shared, err := filepath.Glob("../memview/*.go")
+	if err != nil || len(shared) == 0 {
+		t.Fatal(shared, err)
+	}
+	for _, f := range append(append(files, sources...), shared...) {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
@@ -791,6 +821,14 @@ func TestWebText_화면의_글은_두_언어에_있고_모두_쓰인다(t *testi
 		}
 		read(path.Base(f), b)
 	}
+	for _, key := range builtKeys(t) {
+		used[key] = true
+	}
+	for key := range used {
+		if strings.HasSuffix(key, ".") { // 코드가 이어 붙이는 키의 앞부분: builtKeys가 편다
+			delete(used, key)
+		}
+	}
 	for key := range maps.Keys(used) {
 		for _, l := range i18n.Langs {
 			if got := i18n.TIn(l, key); got == key {
@@ -799,13 +837,15 @@ func TestWebText_화면의_글은_두_언어에_있고_모두_쓰인다(t *testi
 		}
 	}
 	for _, l := range i18n.Langs {
-		b, err := os.ReadFile("../i18n/locales/" + string(l) + "/web.json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range regexp.MustCompile(`(?m)^\s*"(web\.[a-z0-9_.]+)":`).FindAllStringSubmatch(string(b), -1) {
-			if !used[m[1]] {
-				t.Errorf("%s: 쓰지 않는 키 %s", l, m[1])
+		for _, name := range []string{"web.json", "web_memory.json"} {
+			b, err := os.ReadFile("../i18n/locales/" + string(l) + "/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range regexp.MustCompile(`(?m)^\s*"(web\.[a-z0-9_.]+)":`).FindAllStringSubmatch(string(b), -1) {
+				if !used[m[1]] {
+					t.Errorf("%s의 %s: 쓰지 않는 키 %s", l, name, m[1])
+				}
 			}
 		}
 	}
@@ -994,5 +1034,36 @@ func TestWeb_쿠키_없는_로그아웃은_DB를_기다리지_않는다(t *testi
 	cleared := w.Result().Cookies()
 	if w.Code != 303 || w.Header().Get("Location") != "/login?notice=out" || len(cleared) != 1 || cleared[0].MaxAge >= 0 {
 		t.Errorf("%d %q %v", w.Code, w.Header().Get("Location"), cleared)
+	}
+}
+
+// 기억의 글은 글자로만 나온다. html/template이 글을 그대로 내보내는 형으로 바꾸면 그 지킴이 풀린다.
+func TestWebText_글을_그대로_내보내는_형을_쓰지_않는다(t *testing.T) {
+	raw := regexp.MustCompile(`\btemplate\.(HTML|HTMLAttr|JS|JSStr|CSS|URL|Srcset)\b`)
+	// 돌아갈 주소의 href 하나다. consent.go가 html.EscapeString으로 감싼다.
+	allowed := map[string]int{"consent.go template.HTMLAttr": 2}
+	var files []string
+	for _, pattern := range []string{"*.go", "../memview/*.go"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil || len(found) == 0 {
+			t.Fatal("볼 파일이 없다:", pattern, err)
+		}
+		files = append(files, found...)
+	}
+	seen := map[string]int{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, use := range raw.FindAllString(string(b), -1) {
+			seen[f+" "+use]++
+		}
+	}
+	if !maps.Equal(seen, allowed) {
+		t.Errorf("글을 그대로 내보내는 형의 쓰임: %v, 바라는 것 %v", seen, allowed)
 	}
 }

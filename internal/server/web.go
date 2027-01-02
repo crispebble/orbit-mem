@@ -14,16 +14,18 @@ import (
 )
 
 // 웹 화면의 바탕: 화면의 길이 지나는 확인과 머리글, 템플릿으로 답하기. 화면마다의 일은 web_pages.go, web_setup.go, web_signup.go, web_admin.go,
-// consent.go에 있다.
+// web_return.go, consent.go에 있다.
 //
 // 지키는 것:
 //   - 화면의 길(need.page)은 모두 guardPage를 지난다. 다른 사이트에서 온 바꾸기의 거절, 머리글, 폼의 크기, 웹 로그인을 거기서
 //     본다. 공개 주소의 Host는 그 앞에서 admit이 본다. 처리하는 쪽은 이것들을 다시 하지 않고, 빠뜨릴 수도 없다.
 //   - GET은 아무것도 바꾸지 않는다. 바꾸는 것은 POST뿐이고, 값은 주소가 아니라 폼 본문(PostForm)에서만 읽는다. guardPage가
 //     POST의 주소 값을 비워서, 처리하는 쪽은 어떻게 읽어도 본문의 값만 얻는다.
-//   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 주소로 받지 않는다.
+//   - 비밀번호, 코드, 토큰은 주소에도 기록에도 넣지 않는다. 돌아갈 곳을 요청에서 받는 것은 로그인 하나뿐이고, 아는
+//     기억 화면이 아니면 쓰지 않는다(returnTo).
 //   - 글은 모두 web.* 키로 두고 브라우저의 언어로 고른다. 오류의 글(err.Error())은 서버의 언어라 화면에 내지 않는다.
-//   - 자바스크립트와 밖의 글꼴, 그림, 요청이 없다. CSP가 그것을 지킨다.
+//   - 밖의 글꼴, 그림, 요청이 없고 CSP가 그것을 지킨다. 이 서버의 스크립트는 로그인한 사람의 기억 화면(needMemory)에서만 쓴다. 그 길인지는
+//     guardPage가 정해 머리글과 태그의 자리(app.html의 "scripts")를 함께 연다. 화면이 스스로 켜는 깃발은 없다.
 
 const (
 	maxForm = 64 << 10 // 가장 긴 비밀번호 두 칸을 주소 꼴로 적어도 이 안이다
@@ -34,13 +36,20 @@ const (
 //go:embed web
 var pageFiles embed.FS
 
+// pageParts are the other files a page takes templates from.
+var pageParts = map[string][]string{"memories": {"memory.html"}}
+
 // pageTemplates are the pages, each with its own "main" inside one of two frames: "app" (layout of a logged-in page, with
 // the sidebar) and "layout" (a page without a web login).
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
 	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
-		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account"} {
-		out[name] = template.Must(template.ParseFS(pageFiles, "web/layout.html", "web/app.html", "web/drawing.html", "web/"+name+".html"))
+		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account", "memories"} {
+		files := []string{"web/layout.html", "web/app.html", "web/drawing.html"}
+		for _, part := range pageParts[name] {
+			files = append(files, "web/"+part)
+		}
+		out[name] = template.Must(template.ParseFS(pageFiles, append(files, "web/"+name+".html")...))
 	}
 	return out
 }()
@@ -65,8 +74,11 @@ type view struct {
 // menu is the menu of a logged-in page.
 type menu struct {
 	Admin   bool
-	Section string // 지금 있는 곳
-	Waiting int    // 승인을 기다리는 가입 요청
+	Section string       // 지금 있는 곳
+	Waiting int          // 승인을 기다리는 가입 요청
+	Pages   []memoryPage // 이 서버에 있는 기억 화면
+	Mark    string       // 로그인한 계정의 표시(accountMark)
+	Scripts bool         // 스크립트를 쓸 수 있는 길인가. guardPage만 정한다
 }
 
 // T is the text of key in the language of the page.
@@ -86,7 +98,7 @@ func newView(r *http.Request, title string) *view {
 	v.Title = v.T(title)
 	if who, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
 		v.User, v.Disk = who.name, who.disk
-		v.Menu = &menu{who.admin, who.section, who.waiting}
+		v.Menu = &menu{who.admin, who.section, who.waiting, who.pages, who.mark, who.scripts}
 	}
 	return v
 }
@@ -116,9 +128,15 @@ func pageLang(header string) i18n.Lang {
 	return best
 }
 
+// What a page may load and do: pagePolicy for every page, and memoryPolicy for a page of the memories once the login is checked.
+const (
+	pagePolicy   = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	memoryPolicy = pagePolicy + "; script-src 'self'; connect-src 'self'"
+)
+
 // setPageHeaders are the headers of every page.
 func setPageHeaders(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", pagePolicy)
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin") // 주소에 실린 코드(/setup, /password)가 다음 요청의 Referer로 앞단의 기록에 남지 않는다
@@ -150,30 +168,27 @@ func (s *Server) guardPage(rt route) http.HandlerFunc {
 			r.Form, r.URL.RawQuery = r.PostForm, "" // 주소의 값은 앞단의 기록에 남는다: 받지 않는다
 		}
 		var id Identity
-		if rt.need == needWeb {
+		if rt.need.login() {
 			u, ok := s.signedIn(w, r)
 			if !ok {
 				return
 			}
 			id.User = u.ID // 연결이 아니다: 권한이 비어 있어 공간을 열지 못한다
-			r = s.withViewer(r, u)
+			r = s.withViewer(r, u, rt.need)
+			if rt.need == needMemory { // 거절과 이동에는 스크립트를 열 까닭이 없다
+				w.Header().Set("Content-Security-Policy", memoryPolicy)
+			}
 		}
 		rt.handle(w, r, id)
 	}
 }
 
-// signedIn is the account of the request's web session. Without one it sends the person to the login page, which says that
-// the login has ended when there was one to end.
+// signedIn is the account of the request's web session, or it has answered (loggedOut).
 func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) (User, bool) {
-	token := s.sessionToken(r)
-	u, err := s.accounts.Session(token)
+	u, err := s.accounts.Session(s.sessionToken(r))
 	switch {
 	case errors.Is(err, ErrNoSession):
-		to := "/login"
-		if token != "" || r.Method == http.MethodPost {
-			to += "?notice=ended"
-		}
-		http.Redirect(w, r, to, http.StatusSeeOther)
+		s.loggedOut(w, r)
 	case err != nil:
 		s.showServerError(w, r, err)
 	default:

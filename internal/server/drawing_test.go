@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -154,6 +155,22 @@ func TestConsentPage_그림과_권한의_설명은_무엇이_연결되는지를_
 	has(t, renderConsent(t, true, app, "ko", nil).Body.String(), "link-none")
 }
 
+// noInline fails on what the CSP of the pages blocks: an inline style, a script that is not a file of this server, what is
+// from elsewhere.
+func noInline(t *testing.T, name, body string) {
+	t.Helper()
+	body = scriptFile.ReplaceAllString(body, "")
+	for _, bad := range []string{" style=", "<style", "<script", " onclick", "<img", "http-equiv"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("%s: %q가 있다", name, bad)
+		}
+	}
+}
+
+// scriptFile is the one form of a script tag a page may have: src of this server and nothing inside. 어느 화면에 있어도 되는지는
+// TestMemories_보안_설정은…이 본다.
+var scriptFile = regexp.MustCompile(`<script src="/[a-z]+\.js" defer></script>`)
+
 // CSP가 막는 것은 화면에 두지 않는다: 인라인 style과 스크립트, 밖의 것.
 func TestPages_인라인_style과_스크립트가_없다(t *testing.T) {
 	bodies := map[string]string{
@@ -161,10 +178,9 @@ func TestPages_인라인_style과_스크립트가_없다(t *testing.T) {
 		"고르기": renderConsent(t, false, consentFor("https://claude.ai/cb"), "ko", ErrBadName).Body.String(),
 	}
 	for name, body := range bodies {
-		for _, bad := range []string{" style=", "<style", "<script", " onclick", "<img", "http-equiv"} {
-			if strings.Contains(body, bad) {
-				t.Errorf("%s: %q가 있다", name, bad)
-			}
+		noInline(t, name, body)
+		if strings.Contains(body, "<script") {
+			t.Errorf("%s: 기억 화면이 아닌데 스크립트가 있다", name)
 		}
 	}
 }

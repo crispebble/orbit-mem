@@ -1,0 +1,52 @@
+{{/* 모든 기억(/memories)과 기억 하나(/memories/{id}). 목록과 기억이 한 화면에 있고, 좁으면 하나만 보인다(show-list, show-memory).
+   스크립트 없이 링크와 폼만으로 모든 일이 된다. data-part는 스크립트가 바꿔 끼우는 자리, data-swap은 그 링크와 폼이
+   바꾸는 자리, data-scroll은 따로 넘기는 칸이다. */}}
+{{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
+
+{{define "nav-places"}}{{with .Data}}{{if .Places}}<h2 class="places">{{$.T "web.memory.places"}}</h2>
+{{range .Places}}<a class="place{{if .Sub}} sub{{end}}" id="place-{{.ID}}" href="{{.Href}}" data-swap="nav list memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<span>{{.Name}}</span><small class="count">{{.Count}}</small></a>
+{{end}}{{end}}{{end}}{{end}}
+
+{{/* 목록의 머리 줄: 넓은 화면에서도 보이고 찾기 칸이 든다. 메뉴를 여는 링크는 사이드바를 접은 폭에서만 보인다 */}}
+{{define "bar"}}<div class="top"><div class="piece glass find"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a>{{with .Data}}{{if .Start}}<b aria-hidden="true">{{$.Title}}</b>{{else}}{{template "micon" "search"}}<input id="q" type="search" name="q" value="{{.Query.Q}}" placeholder="{{$.T "web.memory.search"}}" aria-label="{{$.T "web.memory.search"}}" autocomplete="off" enterkeyhint="search">
+{{if .Query.Q}}<button class="ic" id="q-clear" name="q" value="" aria-label="{{$.T "web.memory.clear"}}" title="{{$.T "web.memory.clear"}}">{{template "micon" "x"}}</button>{{end}}<details class="filter{{if .Filtered}} changed{{end}}"><summary class="ic" id="filter" aria-label="{{$.T "web.memory.filter"}}" title="{{$.T "web.memory.filter"}}">{{template "micon" "filter"}}</summary><div class="pop">
+<h3>{{$.T "web.memory.filter.status"}}</h3>{{range .Statuses}}<button id="status-{{.Value}}" name="status" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}{{if .On}}{{template "micon" "check"}}{{end}}</button>{{end}}
+<h3>{{$.T "web.memory.filter.only"}}</h3>{{range .Onlys}}<button id="only-{{.Value}}" name="only" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}{{if .On}}{{template "micon" "check"}}{{end}}</button>{{end}}
+<h3>{{$.T "web.memory.filter.order"}}</h3>{{range .Orders}}<button id="order-{{.Value}}" name="order" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}{{if .On}}{{template "micon" "check"}}{{end}}</button>{{end}}
+</div></details>{{end}}{{end}}</div></div>{{end}}
+
+{{define "marked"}}{{range .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{define "work"}}<div class="cols mem{{with .Data}} show-{{.Show}}{{if .Start}} solo{{end}}{{end}}">
+<div class="col list" data-part="list">
+<form class="finder" method="post" action="/memories" data-swap="list notice">
+{{with .Data}}{{if not .Start}}{{/* Enter는 첫 단추를 누른다: 이름 없는 이 단추가 그것이다. 숨은 칸은 누른 단추보다 앞이라 단추의 값이 이긴다 */}}<button class="enter" tabindex="-1" aria-hidden="true">{{$.T "web.memory.search"}}</button>
+<input type="hidden" name="kind" value="{{.Query.Kind}}"><input type="hidden" name="status" value="{{.Query.Status}}"><input type="hidden" name="only" value="{{.Query.Only}}"><input type="hidden" name="order" value="{{.Query.Order}}"><input type="hidden" name="in" value="{{.Query.In}}"><input type="hidden" name="near" value="1">
+{{end}}{{end}}{{template "bar" .}}
+<div class="scroll" data-scroll="list">
+<div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+{{end}}{{template "exposed" .}}</div></div>
+{{with .Data}}{{if .Start}}<section class="plate welcome">{{template "logo"}}<h1 tabindex="-1">{{$.T "web.memory.empty"}}</h1>
+<p>{{$.T "web.memory.empty.text"}}</p>
+{{with .Start}}<p class="command">orbit-mem login {{.Address}}</p>
+<p>{{$.T .Computer}}</p>
+{{if .NeedsNew}}<p>{{$.T "web.start.computer_new"}}</p>
+{{end}}{{if .AppAddress}}<h2>{{$.T "web.start.apps"}}</h2>
+<p>{{$.T .Apps}}</p>
+<p class="command">{{.AppAddress}}</p>
+{{end}}{{end}}<a class="button" href="/connections">{{$.T "web.memory.empty.more"}}</a>
+</section>
+{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
+<div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div>{{with .Capped}}<p class="capped">{{.}}</p>{{end}}</div>
+{{range .Groups}}<section class="group plate"><div class="ghead"><h2>{{.Name}}</h2></div><ul>
+{{range .Rows}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="row-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<b lang="">{{template "marked" .Title}}</b>{{if .Excerpt}}<p class="clip" lang="">{{template "marked" .Excerpt}}</p>{{end}}<p class="rowmeta"><span>{{.Kind}}</span><span>{{.Place}}</span>{{range .Tags}}<span class="tag{{if .Warn}} warn{{end}}">{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</span>{{end}}</p></a></li>
+{{end}}</ul></section>
+{{end}}{{if .Left}}<div class="more-row"><button class="button" id="more" name="n" value="{{.More}}">{{$.T "web.memory.more"}} <small>{{$.T "web.memory.left" .Left}}</small></button></div>
+{{end}}{{with .Blank}}<section class="plate mblank"><h2>{{.Title}}</h2><p>{{.Text}}</p>{{if .Words}}<button class="button" id="blank-clear" name="q" value="">{{$.T "web.memory.clear"}}</button>{{else if .Past}}<button class="button" id="blank-past" name="status" value="past">{{$.T "web.memory.none.past"}}</button>{{else}}<a class="button" id="blank-reset" href="{{$.Data.ListHref}}" data-swap="list notice">{{$.T "web.memory.none.reset"}}</a>{{end}}</section>
+{{end}}<p class="tail">{{$.T "web.memory.tail"}} <a href="/connections">{{$.T "web.memory.tail.link"}}</a></p>
+{{end}}{{end}}</div>
+</form>
+</div>
+<div class="col detail" data-part="memory">{{with .Data}}{{with .Memory}}{{template "memory" .}}{{end}}{{end}}</div>
+<div hidden id="words" data-failed="{{.T "web.memory.failed"}}"></div>
+</div>{{end}}
