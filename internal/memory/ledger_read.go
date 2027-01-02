@@ -59,6 +59,9 @@ type LedgerChange struct {
 	// Imported says that the line is a link or a core place that came with the move of memories into this store. A core
 	// place counts only when the connection that moved the memory gave it within a minute of the move.
 	Imported bool
+	// Lost are the memories for which the line wrote a text that was never in use (a late write that lost), as their
+	// history says of that version.
+	Lost []string
 	// Stuck is why the chain of the line cannot be reverted or applied again, nil when it can: ErrLedgerForgotten,
 	// ErrLedgerMoved, ErrNotRevertable, or ErrMovesTogether for a change that is held by those it moves with. It does
 	// not tell whether later changes refuse the revert; the revert itself does.
@@ -396,6 +399,15 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 				c.Reasons[id] = left.reason
 			}
 		}
+		for id, v := range leftNumbers(e) {
+			lost, err := lostBetween(s.db, id, targetVersion(e, id), v)
+			if err != nil {
+				return nil, err
+			}
+			if lost {
+				c.Lost = append(c.Lost, id)
+			}
+		}
 		have[e.ID] = e
 		for _, id := range uniq(slices.Concat(linksMade(e.Before), e.Before.LinksGone)) {
 			if l, err := s.linkByID(id); err == nil {
@@ -446,6 +458,16 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 		}
 	}
 	return out, nil
+}
+
+// lostBetween은 기억 id의 버전 from과 to 사이에 쓰인 적 없는 글의 버전이 있는지다. 한 줄이 버전을 하나만 남기면 묻지 않는다.
+func lostBetween(q querier, id string, from, to int) (lost bool, err error) {
+	if from == 0 || to-from < 2 {
+		return false, nil
+	}
+	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=? AND version>? AND version<? AND action=?)`,
+		id, from, to, actionSplitLost).Scan(&lost)
+	return lost, err
 }
 
 type versionKey struct {

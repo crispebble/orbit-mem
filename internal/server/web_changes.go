@@ -477,13 +477,19 @@ func kindOfRow(say memview.Say, k memview.RowKind) string {
 	case memview.RowRemoved:
 		return say("web.memory.type.removed")
 	}
+	if k == memview.RowImported {
+		return say("web.memory.type.imported")
+	}
 	return say("web.memory.type.edited")
 }
 
 // rowIcon is the icon of a row (memory.html의 "micon").
 func rowIcon(k memview.RowKind) string {
-	if k == memview.RowRemoved {
+	switch k {
+	case memview.RowRemoved:
 		return "remove"
+	case memview.RowImported:
+		return "saved"
 	}
 	return string(k)
 }

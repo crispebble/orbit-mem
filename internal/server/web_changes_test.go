@@ -322,6 +322,12 @@ func TestChanges_옮겨_온_기억만_있으면_아직_바뀐_것이_없고_연�
 	if got := menuNumber(menuRecent, h.page("/changes")); got != 1 {
 		t.Errorf("메뉴의 수 %d", got)
 	}
+	if row := gs[0].Rows[0]; !strings.HasSuffix(row, " 옮겨 옴") {
+		t.Errorf("옮겨 온 줄의 종류: %q", row)
+	}
+	if gs := groupsShown(h.page("/changes?type=edited")); len(gs) != 0 {
+		t.Errorf("고침으로 거른 화면: %+v", gs)
+	}
 }
 
 func TestChanges_기억이_없으면_되는_연결_방법만_안내한다(t *testing.T) {
@@ -798,4 +804,15 @@ func (h *history) stillGone(gone []string) (out []string) {
 		}
 	}
 	return out
+}
+
+func TestChanges_밀려서_쓰이지_않은_고침의_줄은_그렇게_적는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+	text := plainText(h.page("/changes"))
+	if !strings.Contains(text, "고쳤지만 쓰이지 않았습니다") || strings.Contains(text, "기억을 바꿨습니다") {
+		t.Errorf("밀린 줄:\n%s", text)
+	}
 }

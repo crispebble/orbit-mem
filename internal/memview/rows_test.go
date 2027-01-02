@@ -370,6 +370,9 @@ func TestFold_옮겨_온_연결과_핵심은_한_줄이다(t *testing.T) {
 	if n, seen := Bulk(got[:1], standings, false); n != 1 || len(seen) != 300 {
 		t.Errorf("%d %d", n, len(seen))
 	}
+	if got[0].Kind != RowImported {
+		t.Errorf("옮겨 온 줄의 종류 %q", got[0].Kind)
+	}
 	add("l-pin", memory.ChangePin)
 	if got := Fold(rows, korean(t)); len(got) != 1 || got[0].Text != "옮겨 온 연결 300개, 핵심 1개" {
 		t.Errorf("%q", brief(got))
@@ -378,6 +381,22 @@ func TestFold_옮겨_온_연결과_핵심은_한_줄이다(t *testing.T) {
 	if got := Fold(rows, korean(t)); len(got) != 1 || got[0].Text != "옮겨 온 핵심 1개" {
 		t.Errorf("%q", brief(got))
 	}
+}
+
+// 밀린 쓰기의 줄은 밀린 글의 버전과 지금 글 그대로의 버전을 남긴다. 이력과 같이 「고쳤지만 쓰이지 않았습니다」라고 적는다.
+func TestRows_밀려서_쓰이지_않은_고침은_바꿨다고_적지_않는다(t *testing.T) {
+	a := mem("a", "휴지통", "30일 동안 둔다.")
+	c := line(memory.ChangeUpdate, []memory.Memory{a}, next(next(a)))
+	c.Lost = []string{"a"}
+	rows := wantRows(t, c, "edited a 고쳤지만 쓰이지 않았습니다")
+	if rows[0].Words != nil {
+		t.Errorf("바뀐 낱말 %+v", rows[0].Words)
+	}
+	c.Before.SourceIDs = []string{"s-1"} // 말을 함께 온 밀린 쓰기
+	wantRows(t, c, "edited a 고쳤지만 쓰이지 않았습니다")
+	two := line(memory.ChangeUpdate, []memory.Memory{a, mem("b", "보관함", "7일")}, next(next(a)), next(next(mem("b", "보관함", "7일"))))
+	two.Lost = []string{"a", "b"}
+	wantRows(t, two, "edited a 고쳤지만 쓰이지 않은 기억 2개")
 }
 
 func TestHeld_함께_움직이는_변경이_화면의_묶음이_다르면_모두_단추가_없다(t *testing.T) {
