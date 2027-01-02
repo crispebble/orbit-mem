@@ -334,6 +334,25 @@ func TestChanges_기억이_없으면_되는_연결_방법만_안내한다(t *tes
 	}
 }
 
+func TestChanges_세션이_없는_쓰기는_서버의_시간대의_날로_묶는다(t *testing.T) {
+	seoul, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testtier.Heavy(t, "SQLite")
+	// 자정을 사이에 둔 두 쓰기는 서울에서는 두 날이고 UTC에서는 한 날이다.
+	for zone, want := range map[*time.Location]int{seoul: 2, time.UTC: 1} {
+		h := newHistory(t)
+		for i, at := range []time.Time{time.Date(2027, 1, 1, 23, 50, 0, 0, seoul), time.Date(2027, 1, 2, 0, 10, 0, 0, seoul)} {
+			h.w.clock.t = at.In(zone)
+			h.save(h.terminal(h.laptop), memory.KindFact, fmt.Sprintf("글 %d", i), "본문.", "")
+		}
+		if gs := groupsShown(h.page("/changes")); len(gs) != want {
+			t.Errorf("%s: 묶음 %+v, 바라는 수 %d", zone, gs, want)
+		}
+	}
+}
+
 func TestChanges_때는_서버의_시간대로_말하고_UTC면_그렇다고_적는다(t *testing.T) {
 	seoul, err := time.LoadLocation("Asia/Seoul")
 	if err != nil {
@@ -494,6 +513,12 @@ func TestChanges_메뉴의_수는_화면의_줄_수다(t *testing.T) {
 			t.Errorf("%s에 수가 있다", path)
 		}
 	}
+	// 연결 관리와 계정 화면은 기억을 읽지 않아 수가 없다.
+	for _, path := range []string{"/connections", "/account"} {
+		if body := h.page(path); menuRecent.MatchString(body) {
+			t.Errorf("%s: 메뉴에 수가 있다", path)
+		}
+	}
 }
 
 func TestChanges_변경_하나는_바뀐_곳과_기억을_보인다(t *testing.T) {
@@ -516,10 +541,24 @@ func TestChanges_변경_하나는_바뀐_곳과_기억을_보인다(t *testing.T
 	if !strings.Contains(body, "show-memory") || !strings.Contains(body, `id="at">1 / 2<`) {
 		t.Errorf("좁은 화면의 칸이나 자리:\n%s", body)
 	}
-	for _, path := range []string{"/changes/l-000000000000/" + m.ID, strings.Replace(links[0], m.ID, "m-000000000000", 1), "/changes/x/" + m.ID} {
+	// 있는 기억이라도 그 줄이 다루지 않았으면 없는 것이다.
+	other := h.save(h.session("s-b"), memory.KindFact, "다른 것", "다른 본문.", "")
+	for _, path := range []string{"/changes/l-000000000000/" + m.ID, strings.Replace(links[0], m.ID, "m-000000000000", 1), "/changes/x/" + m.ID,
+		strings.Replace(links[0], m.ID, other.ID, 1)} {
 		if got := h.get(path); got.Code != 404 {
 			t.Errorf("%s: %d", path, got.Code)
 		}
+	}
+	// 되돌린 일을 적은 줄은 줄이 아니다.
+	change := strings.Split(strings.TrimPrefix(links[0], "/changes/"), "/")[0]
+	var reverted string
+	h.write(func(st *memory.Store) error {
+		r, err := st.Revert(change, h.terminal(h.laptop))
+		reverted = r.ChangeID
+		return err
+	})
+	if got := h.get("/changes/" + reverted + "/" + m.ID); reverted == "" || got.Code != 404 {
+		t.Errorf("되돌린 줄 %q: %d", reverted, got.Code)
 	}
 	// 완전히 지운 기억의 줄은 글 없이, 열 곳 없이 남는다.
 	h.write(func(st *memory.Store) error {
@@ -527,7 +566,7 @@ func TestChanges_변경_하나는_바뀐_곳과_기억을_보인다(t *testing.T
 		return err
 	})
 	body = h.page("/changes")
-	if len(hrefs(rowHref, body)) != 0 || !strings.Contains(body, "완전히 지운 기억") || strings.Contains(body, "4311") || strings.Contains(body, "포트") {
+	if strings.Contains(strings.Join(hrefs(rowHref, body), " "), m.ID) || !strings.Contains(body, "완전히 지운 기억") || strings.Contains(body, "4311") || strings.Contains(body, "포트") {
 		t.Errorf("지운 뒤:\n%s", body)
 	}
 	if got := h.get(links[0]); got.Code != 404 {
