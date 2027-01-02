@@ -12,7 +12,7 @@
 {{template "sky" ""}}
 <div class="frame">
 <aside class="side glass" id="menu" tabindex="-1" aria-label="{{.T "web.menu.label"}}">
-<div class="brand">{{template "logo"}}orbit-mem<a class="ic close" href="#menu-open" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a></div>
+<div class="brand">{{template "logo"}}orbit-mem<a class="ic close" href="#menu-open" aria-label="{{.T "web.menu.close"}}">{{template "icon" "panel"}}</a></div>
 <nav class="menu" aria-label="{{.T "web.menu.label"}}">
 <div class="navs">{{/* 기억의 메뉴와 적용 대상이 놓일 자리 */}}{{block "nav-memory" .}}{{end}}{{block "nav-places" .}}{{end}}</div>
 <div class="foot">
