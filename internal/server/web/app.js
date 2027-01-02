@@ -611,7 +611,8 @@
     // 목록에서 누른 것이 기억을 열었으면(막은 기억) 이력에 쌓는다: 뒤로 가면 그 목록이다
     const opened = mine && !search && !left && !oneMemory(path()) && oneMemory(to);
     place(got, mine ? to : path());
-    if (opened) push(to, 1); else if (mine) replace(to);
+    // 바뀐 것에서 처음 찾으면 이력에 쌓는다: 뒤로 가면 바뀐 것이다. 이어지는 찾기는 모든 기억의 주소라 바꿔 간다
+    if (opened) push(to, 1); else if (mine && search && !under) push(to, 0); else if (mine) replace(to);
     if (search && has('list')) entry.form = filtered = [...body];
     if (has('memory')) shown = oneMemory(path()) ? path() : got.first ?? inColumn();
     markRow();
