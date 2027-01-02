@@ -50,6 +50,9 @@ type LedgerChange struct {
 	// After is the version of each memory as the line left it, without its sources and links. A memory that was deleted
 	// for good or moved to another store is not in it.
 	After map[string]Memory
+	// Reasons is, for the memories of After, the reason written on the version the line left: why it was removed, for
+	// one. A memory without one, and one deleted for good, is not in it.
+	Reasons map[string]string
 	// Linked are the links the line made or removed; Before.Links and Before.LinksGone say which.
 	Linked []Link
 	// Imported says that the line is a link or a core place that came with the move of memories into this store. A core
@@ -363,6 +366,9 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 		if c.After, err = leftBy(s.db, e); err != nil {
 			return nil, err
 		}
+		if c.Reasons, err = reasonsLeft(s.db, e, c.After); err != nil {
+			return nil, err
+		}
 		for _, id := range uniq(slices.Concat(linksMade(e.Before), e.Before.LinksGone)) {
 			if l, err := s.linkByID(id); err == nil {
 				c.Linked = append(c.Linked, l)
@@ -404,6 +410,25 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 			return nil, err
 		} else if ok {
 			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+// reasonsLeft는 줄 e가 남긴 버전(after)에 적힌 까닭이다. 완전히 지운 기억의 것은 지운 글을 담을 수 있어 뺀다.
+func reasonsLeft(q querier, e LedgerEntry, after map[string]Memory) (map[string]string, error) {
+	out := map[string]string{}
+	for id, m := range after {
+		if slices.Contains(e.Before.Forgotten, id) {
+			continue
+		}
+		var reason string
+		err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, id, m.Version).Scan(&reason)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			out[id] = reason
 		}
 	}
 	return out, nil

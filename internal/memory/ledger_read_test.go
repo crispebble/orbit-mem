@@ -635,3 +635,37 @@ func TestLedgerRead_읽기만_하게_연_저장소에서도_된다(t *testing.T)
 		})
 	}
 }
+
+func TestLedgerReadChanges_남긴_버전의_까닭을_싣고_완전히_지운_기억의_것은_뺀다(t *testing.T) {
+	s, _ := newTestStore(t)
+	m, err := s.Save(SaveInput{Kind: KindFact, Title: "서버 주소", Body: "시험 서버", Scope: ScopeGlobal,
+		Source: Source{Kind: SourceQuote, Excerpt: "시험 서버"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := changeBy(t, s, func(s *Store) error { _, err := s.SetState(m.ID, StateRemoved, "서버를 없앴다"); return err })
+	if got := changeOfLine(t, s, line).Reasons; len(got) != 1 || got[m.ID] != "서버를 없앴다" {
+		t.Errorf("%q", got)
+	}
+	if _, err := s.Forget(ForgetInput{IDs: []string{m.ID}, Who: Who{Actor: ActorUser}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := changeOfLine(t, s, line).Reasons; len(got) != 0 {
+		t.Errorf("완전히 지운 기억의 까닭 %q", got)
+	}
+}
+
+// 배우는 정리가 치운 까닭은 저장된 앞머리와 실행 이름 없이 AI가 적은 말만 보인다.
+func TestLearnRemoveNote_앞머리를_뗀다(t *testing.T) {
+	for in, want := range map[string]string{
+		learnRemoveHead + learnBasis("run-1", "안 쓰는 규칙"): "안 쓰는 규칙",
+		learnRemoveHead + learnBasis("run-1", "두 줄\n까닭"): "두 줄\n까닭",
+		learnRemoveHead + learnBasis("run-1", ""):        "",
+		"서버를 없앴다":                                        "서버를 없앴다",
+		"":                                               "",
+	} {
+		if got := LearnRemoveNote(in); got != want {
+			t.Errorf("%q → %q, 바라는 것 %q", in, got, want)
+		}
+	}
+}
