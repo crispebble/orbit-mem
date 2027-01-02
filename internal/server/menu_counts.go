@@ -26,9 +26,10 @@ type menuCache struct {
 	byEpoch map[string]countedMenu
 }
 
-// menuCounts are the numbers of the menu of who is logged in with token. All are 0 when the memories cannot be read.
+// menuCounts are the numbers of the menu of who is logged in with token. All are 0 when the memories cannot be read and
+// for an account that has no memory DB, which is not made.
 func (s *Server) menuCounts(token string) (n menuNumbers) {
-	err := s.spaces.readOwn(token, func(st *memory.Store) (err error) {
+	err := s.spaces.madeOwn(token, func(st *memory.Store) (err error) {
 		// 순번을 먼저 읽는다: 세는 사이에 쓴 것이 들어가도 다음 화면이 순번이 다른 것을 보고 다시 센다.
 		clock, err := st.Clock()
 		if err != nil {

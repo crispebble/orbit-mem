@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1160,4 +1161,20 @@ func TestChanges_늦게_온_변경의_때는_이력이_말하는_쓴_때이고_�
 			t.Errorf("목록의 줄에 되돌린 때 %q가 없다:\n%s", m[1], list)
 		}
 	})
+}
+
+// 메뉴의 수를 세느라 기억 DB를 만들지 않는다.
+func TestChanges_기억을_저장한_적_없는_계정은_메뉴를_보아도_DB가_생기지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	for _, path := range []string{"/connections", "/account"} {
+		got := w.browser().get(path, who.cookie)
+		if body := got.Body.String(); got.Code != http.StatusOK || menuCurrent.MatchString(body) {
+			t.Fatalf("%s: %d\n%s", path, got.Code, body)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(w.spaceFile(who.User))); !os.IsNotExist(err) {
+		t.Errorf("메뉴를 보기만 했는데 폴더가 생겼다: %v", err)
+	}
 }
