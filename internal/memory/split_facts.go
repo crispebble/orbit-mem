@@ -1216,7 +1216,8 @@ func (s *Store) passesTx(tx *sql.Tx, conn string, undoes bool) error {
 	return nil
 }
 
-// wroteFromTx says whether whoever wrote the text of m, as it is now, went on from text.
+// wroteFromTx says whether whoever wrote the text of m, as it is now, is known to have gone on from text: the ledger has it written over text, and no mark tells
+// that its writer had not seen that (unaware). A mark too many is better than a text nobody is told of, so what is not known is no.
 func (s *Store) wroteFromTx(tx *sql.Tx, m Memory, text Content) (bool, error) {
 	w := s.newSplitWork(tx, changeLine{})
 	past, err := w.pastTx(m.ID)
@@ -1227,11 +1228,16 @@ func (s *Store) wroteFromTx(tx *sql.Tx, m Memory, text Content) (bool, error) {
 	if i < 0 {
 		return false, nil
 	}
-	if err := w.loadTx([]string{m.ID}); err != nil {
-		return false, err
+	l := past.lines[i]
+	was, n, _, ok := past.wrote(l)
+	if !ok || !SameText(was, text) {
+		return false, nil
 	}
-	from, ok, err := w.baseOfTx(past.lines[i], m.ID)
-	return ok && SameText(from, text), err
+	if k := past.place(past.stoodBy(n)); k >= 0 && past.lines[k].Connection != l.Connection && past.lines[k].At > l.madeAt() {
+		return false, nil // 쓴 뒤에 서버에 온 글이다. 서 있지 않던 글은 모르고 밀어냈어도 표시가 없어 때로 본다
+	}
+	marks, err := w.aboutTx([]string{m.ID}, text)
+	return err == nil && !slices.ContainsFunc(marks, func(o *splitMark) bool { return unaware(o, l.ID) }), err
 }
 
 // goesOnTx gives the common text of the mark of text, in the history of one of holders, for what the writer of tx wrote from it: the
