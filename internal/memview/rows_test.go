@@ -3,6 +3,7 @@ package memview
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -188,8 +189,9 @@ func TestRows_설계의_줄_표(t *testing.T) {
 		other := mem("d", "안내 글", "쉬운 말")
 		old := mem("e", "타이머 소리", "다섯 가지")
 		c := line(memory.ChangeLearnReport, []memory.Memory{keep, a, other, old},
-			next(keep, func(m *memory.Memory) { m.Body = "쉬운 존댓말" }), next(a, superseded("c")), next(other, superseded("c")), next(old, removed("새 결정이 있습니다")))
+			next(keep, func(m *memory.Memory) { m.Body = "쉬운 존댓말" }), next(a, superseded("c")), next(other, superseded("c")), next(old, removed("")))
 		c.Channel = memory.ChannelLearnReport
+		c.Reasons = map[string]string{"e": "배우는 정리 치움: 배우는 정리 run-1\n새 결정이 있습니다"}
 		rows := wantRows(t, c, "merged c 「배포 시간」, 「안내 글」 기억을 여기에 합쳤습니다", "removed e 치웠습니다")
 		if rows[1].Reason != "새 결정이 있습니다" || rows[0].Button || rows[0].Block != BlockLearn || rows[0].Why == "" || !rows[0].Bulk {
 			t.Errorf("%+v", rows)
@@ -204,13 +206,17 @@ func TestRows_설계의_줄_표(t *testing.T) {
 		wantRows(t, c, "merged n 「배포 시간」, 「빌드」 기억을 여기에 합쳤습니다")
 	})
 	t.Run("치움", func(t *testing.T) {
-		rows := wantRows(t, line(memory.ChangeRemove, []memory.Memory{a}, next(a, removed("이제 안 씁니다"))), "removed a 치웠습니다")
+		c := line(memory.ChangeRemove, []memory.Memory{a}, next(a, removed("")))
+		c.Reasons = map[string]string{"a": "이제 안 씁니다"}
+		rows := wantRows(t, c, "removed a 치웠습니다")
 		if rows[0].Reason != "이제 안 씁니다" {
 			t.Errorf("%+v", rows[0])
 		}
 	})
 	t.Run("치움: 기한 만료", func(t *testing.T) {
-		rows := wantRows(t, line(memory.ChangeExpire, []memory.Memory{a}, next(a, removed("휘발 기한 지남"))), "removed a 기한이 지나 치웠습니다")
+		c := line(memory.ChangeExpire, []memory.Memory{a}, next(a, removed("")))
+		c.Reasons = map[string]string{"a": "휘발 기한 지남"}
+		rows := wantRows(t, c, "removed a 기한이 지나 치웠습니다")
 		if rows[0].Reason != "" {
 			t.Errorf("저장된 설명은 쓰지 않는다: %q", rows[0].Reason)
 		}
@@ -286,6 +292,7 @@ func TestRows_완전히_지운_기억은_글도_제목도_남기지_않는다(t 
 	}
 	// After에 남아 있어도 지운 것의 글은 내지 않는다
 	c = line(memory.ChangeRemove, []memory.Memory{kept}, next(kept, removed("비밀 글")))
+	c.Reasons = map[string]string{kept.ID: "비밀 글"} // 저장소는 싣지 않지만, 지운 글을 담은 줄에서는 어느 까닭도 보이지 않는다
 	c.Before.Forgotten, c.Stuck = []string{"k"}, memory.ErrLedgerForgotten
 	rows = Rows(c, live, korean(t))
 	if s := fmt.Sprintf("%+v", rows); strings.Contains(s, "남는") || strings.Contains(s, "비밀") {
@@ -458,5 +465,109 @@ func TestKeys_이_패키지의_글은_두_언어에_있다(t *testing.T) {
 	}
 	if got := (Place{Kind: PlaceRepo, Name: "web"}).Label(say); got != "web" {
 		t.Error(got)
+	}
+}
+
+// 연결은 id가 작은 쪽이 앞이라 주어가 될 끝은 어느 쪽이든 될 수 있다.
+func TestRows_만들거나_뗀_연결은_방향이_어느_쪽이든_모두_나온다(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	ids := []string{"a", "b", "c", "d", "e"}
+	for n := range 500 {
+		var before, after []memory.Memory
+		for _, id := range ids {
+			m := mem(id, "제목 "+id, "글")
+			before = append(before, m)
+			if rng.IntN(4) == 0 { // 이미 다른 일의 줄이 있는 기억
+				m = next(m, func(m *memory.Memory) { m.Body = "고친 글" })
+			}
+			after = append(after, m)
+		}
+		c := line(memory.ChangeLearnReport, before, after...)
+		c.Channel = memory.ChannelLearnReport
+		var pairs [][2]string
+		for i, a := range ids {
+			for _, b := range ids[i+1:] {
+				if rng.IntN(4) == 0 {
+					pairs = append(pairs, [2]string{a, b})
+				}
+			}
+		}
+		for i, p := range pairs {
+			if rng.IntN(2) == 0 {
+				p[0], p[1] = p[1], p[0]
+			}
+			id := fmt.Sprint("k", i)
+			c.Linked = append(c.Linked, memory.Link{ID: id, A: p[0], B: p[1]})
+			if i%3 == 2 {
+				c.Before.LinksGone = append(c.Before.LinksGone, id)
+			} else {
+				c.Before.Links = append(c.Before.Links, id)
+			}
+			pairs[i] = p
+		}
+		rows := Rows(c, live, korean(t))
+		for i, p := range pairs {
+			end := " 기억과 이었습니다"
+			if i%3 == 2 {
+				end = " 기억과의 연결을 뗐습니다"
+			}
+			if !slices.ContainsFunc(rows, func(r Row) bool {
+				return strings.HasSuffix(r.Text, end) && (r.Memory == p[0] && strings.Contains(r.Text, "「제목 "+p[1]+"」") ||
+					r.Memory == p[1] && strings.Contains(r.Text, "「제목 "+p[0]+"」"))
+			}) {
+				t.Fatalf("%d번째: 연결 %v가 없다: %q", n, p, brief(rows))
+			}
+		}
+	}
+}
+
+func TestRows_여러_기억을_모은_줄에는_한_기억의_낱말_차이와_까닭이_없다(t *testing.T) {
+	var before, after []memory.Memory
+	reasons := map[string]string{}
+	for _, id := range []string{"a", "b"} {
+		m := mem(id, "제목 "+id, "처음 "+id, removed(""))
+		before = append(before, m)
+		after = append(after, next(m, func(m *memory.Memory) { m.State, m.Body = memory.StateCurrent, "고친 "+id }))
+		reasons[id] = id + "의 까닭"
+	}
+	for _, kind := range []string{memory.ChangeUpdate, memory.ChangeRestore} {
+		c := line(kind, before, after...)
+		c.Reasons = reasons
+		rows := Rows(c, live, korean(t))
+		if len(rows) != 1 || rows[0].Count != 2 || rows[0].Words != nil || rows[0].Reason != "" || rows[0].Title != "" {
+			t.Errorf("%s: %+v", kind, rows)
+		}
+	}
+}
+
+// 까닭을 가진 줄이 모이는 것은 되돌리기가 치울 때다.
+func TestRows_여러_기억을_치운_되돌리기의_줄에는_까닭이_없다(t *testing.T) {
+	a, b := mem("a", "배포", "글"), mem("b", "빌드", "글")
+	c := line(memory.ChangeRevert, []memory.Memory{a, b}, next(a, removed("")), next(b, removed("")))
+	c.Reasons = map[string]string{"a": "a의 까닭", "b": "b의 까닭"}
+	if rows := Rows(c, live, korean(t)); len(rows) != 1 || rows[0].Kind != RowRemoved || rows[0].Count != 2 || rows[0].Reason != "" {
+		t.Errorf("%+v", rows)
+	}
+}
+
+func TestLookedUp_찾은_제목을_넣고_없으면_지운_기억이라고만_한다(t *testing.T) {
+	a := mem("a", "합칠 것", "글")
+	c := line(memory.ChangeLearnReport, []memory.Memory{a}, next(a, superseded("z")))
+	c.Channel = memory.ChannelLearnReport
+	r := Rows(c, live, korean(t))[0]
+	if !r.Lookup {
+		t.Fatalf("%+v", r)
+	}
+	got := LookedUp(r, "남긴 것", true, korean(t))
+	if got.Lookup || got.Gone || got.Title != "남긴 것" || got.Text != r.Text {
+		t.Errorf("찾음: %+v", got)
+	}
+	got = LookedUp(r, "", false, korean(t))
+	if got.Lookup || !got.Gone || got.Title != "" || got.Text != "완전히 지운 기억" || got.Words != nil || got.Reason != "" || got.Change != r.Change {
+		t.Errorf("없음: %+v", got)
+	}
+	r.Lookup, r.Title = false, "그대로"
+	if got = LookedUp(r, "", false, korean(t)); got.Title != "그대로" || got.Text != r.Text {
+		t.Errorf("찾을 것이 없는 줄: %+v", got)
 	}
 }

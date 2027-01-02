@@ -132,7 +132,7 @@ func Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row {
 	for _, e := range events {
 		if n, ok := at[string(e.kind)+e.name]; ok {
 			out[n].Count++
-			out[n].Title, out[n].Lookup = "", false
+			out[n].Title, out[n].Lookup, out[n].Words, out[n].Reason = "", false, nil, ""
 			continue
 		}
 		r := Row{Kind: e.kind, Memory: e.id, Gone: e.gone, Lookup: e.lookup, Words: e.words, Reason: e.reason, Count: 1,
@@ -277,7 +277,7 @@ func eventsOf(c memory.LedgerChange) []event {
 		a, here := c.After[id]
 		switch {
 		case forgotten(c, id):
-			e.gone = true
+			e.name, e.names, e.gone = "gone", nil, true // 남은 기억이 없으니 다른 기억의 제목도 말하지 않는다
 		case !here:
 			e.lookup = true
 		default:
@@ -298,7 +298,7 @@ func eventsOf(c memory.LedgerChange) []event {
 			continue
 		}
 		if a := c.After[id]; a.State == memory.StateRemoved {
-			add(event{kind: RowRemoved, name: "removed", id: id, reason: reasonOf(c, a)})
+			add(event{kind: RowRemoved, name: "removed", id: id, reason: reasonOf(c, id)})
 		} else {
 			add(event{kind: RowSaved, name: "saved", id: id})
 		}
@@ -381,28 +381,58 @@ func eventsOf(c memory.LedgerChange) []event {
 	return out
 }
 
-// linkEvents는 줄의 연결 ids를 앞쪽 끝 기억의 일로 더한다. 이미 줄이 있는 기억의 연결은 따로 적지 않는다.
+// linkEvents는 줄의 연결 ids를 연결의 줄로 더한다. 연결은 id가 작은 쪽이 앞이라 어느 끝이든 주어일 수 있으니, 가장
+// 많은 연결에 공통인 끝을 주어로 삼아 남은 끝의 이름을 모은다. 이미 다른 일의 줄이 있는 기억이어도 연결은 따로 적는다.
+// 어느 연결도 빠지지 않는다.
 func linkEvents(c memory.LedgerChange, ids []string, name string, done map[string]bool, out *[]event) {
-	own := map[string]int{} // 앞쪽 끝 → 이 이름의 줄
+	var left []memory.Link
 	for _, l := range c.Linked {
-		if !slices.Contains(ids, l.ID) {
-			continue
+		if slices.Contains(ids, l.ID) {
+			left = append(left, l)
 		}
-		if n, ok := own[l.A]; ok {
-			(*out)[n].names = append((*out)[n].names, l.B)
-			done[l.B] = true
-			continue
+	}
+	for len(left) > 0 {
+		degree := map[string]int{}
+		for _, l := range left {
+			degree[l.A]++
+			degree[l.B]++
 		}
-		if done[l.A] || done[l.B] {
-			continue
+		subject := left[0].A
+		for _, l := range left {
+			for _, id := range []string{l.A, l.B} {
+				// 완전히 지운 기억은 이름을 말할 수 없으니 주어는 남은 기억이 먼저다.
+				x, y := forgotten(c, id), forgotten(c, subject)
+				if x != y && y || x == y && degree[id] > degree[subject] {
+					subject = id
+				}
+			}
 		}
-		e := event{kind: RowEdited, name: name, id: l.A, names: []string{l.B}}
-		if _, ok := c.After[l.A]; !ok || forgotten(c, l.A) {
-			e.gone = forgotten(c, l.A)
+		e := event{kind: RowEdited, name: name, id: subject}
+		left = slices.DeleteFunc(left, func(l memory.Link) bool {
+			switch subject {
+			case l.A:
+				e.names = append(e.names, l.B)
+			case l.B:
+				e.names = append(e.names, l.A)
+			default:
+				return false
+			}
+			return true
+		})
+		if _, ok := c.After[subject]; !ok || forgotten(c, subject) {
+			e.gone = forgotten(c, subject)
 			e.lookup = !e.gone
 		}
-		own[l.A] = len(*out)
-		done[l.A], done[l.B] = true, true
+		if e.gone {
+			if done[subject] {
+				continue // 이미 지운 기억이라고 적은 줄이 있다
+			}
+			e.name, e.names = "gone", nil
+		}
+		done[subject] = true
+		for _, id := range e.names {
+			done[id] = true
+		}
 		*out = append(*out, e)
 	}
 }
@@ -416,7 +446,7 @@ func changed(c memory.LedgerChange, b, a memory.Memory, revert bool) (event, boo
 	}
 	switch {
 	case a.State == memory.StateRemoved && b.State != memory.StateRemoved:
-		e.kind, e.name, e.reason = RowRemoved, "removed", reasonOf(c, a)
+		e.kind, e.name, e.reason = RowRemoved, "removed", reasonOf(c, b.ID)
 	case a.State == memory.StateCurrent && b.State != memory.StateCurrent:
 		e.name = "revived"
 	case text && a.Body != b.Body:
@@ -476,12 +506,12 @@ func changed(c memory.LedgerChange, b, a memory.Memory, revert bool) (event, boo
 	return e, true
 }
 
-// reasonOf는 치운 까닭이다. 기한 만료의 것은 저장된 설명이고, 완전 삭제를 겪은 줄의 것은 지운 글을 담을 수 있다.
-func reasonOf(c memory.LedgerChange, a memory.Memory) string {
+// reasonOf는 기억 id를 치운 까닭이다. 기한 만료의 것은 저장된 설명이고, 완전 삭제를 겪은 줄의 것은 지운 글을 담을 수 있다.
+func reasonOf(c memory.LedgerChange, id string) string {
 	if c.ProposalKind == memory.ChangeExpire || len(c.Before.Forgotten) > 0 {
 		return ""
 	}
-	return a.StaleReason
+	return memory.LearnRemoveNote(c.Reasons[id])
 }
 
 // textWords는 본문을 견주고, 본문이 같으면 제목을 견준다.
@@ -500,6 +530,23 @@ func importedText(links, pins int, say Say) string {
 		return say("web.memory.change.imported.pins", pins)
 	}
 	return say("web.memory.change.imported.both", links, pins)
+}
+
+// LookedUp completes a row that says Lookup with what the caller read: title is the title of its memory and found
+// says that the memory is there. Without it the row says only that the memory is gone for good. A row that does not
+// say Lookup is returned as it is.
+func LookedUp(r Row, title string, found bool, say Say) Row {
+	if !r.Lookup {
+		return r
+	}
+	r.Lookup = false
+	if found {
+		r.Title = title
+		return r
+	}
+	r.Gone, r.Title, r.Words, r.Reason = true, "", nil, ""
+	r.Text = say("web.memory.change.gone")
+	return r
 }
 
 // Fold joins the rows of a group that came with the move of memories into one, at the place of the first. Those that

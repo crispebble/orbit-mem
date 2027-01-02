@@ -39,7 +39,8 @@ type Group struct {
 
 // Groups makes the groups of heads, the lines of the ledger in the order they were written, the group with the
 // latest change first. A line that reverts another makes no group. Days are those of loc. To keep pages steady
-// while changes arrive, give only the lines up to the one the first page ended with.
+// while changes arrive, give for every page the lines up to the one that was last in the ledger when the first
+// page was made. That is not the ID of a group of that page: a group can have lines before and after it.
 func Groups(heads []memory.LedgerHead, loc *time.Location) []Group {
 	type key struct {
 		by                     GroupBy
