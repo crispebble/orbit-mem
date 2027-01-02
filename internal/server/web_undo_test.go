@@ -1438,6 +1438,62 @@ func TestRestore_바깥_글이면_단추_대신_까닭이_있고_직접_보내�
 	}
 }
 
+// 되돌리기와 다시 적용은 남는 글이 바깥 글이면 거절하고, 화면은 어느 기억 때문인지 말한다.
+func TestUndo_남는_글이_바깥에서_온_글이면_제목을_말하고_거절한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	outside := func(h *history) string {
+		id := madeID(t, h.on("memory_save", map[string]any{"kind": "fact", "title": "휴지통", "body": "바깥의 글.", "appliesTo": "user",
+			"source": map[string]any{"kind": "file", "ref": "https://example.com/a", "trust": "untrusted"}}))
+		h.w.later(time.Hour)
+		return id
+	}
+	words := func(h *history, id, text string) {
+		h.again(id, "s-b", func(in *memory.SaveInput) {
+			in.Title, in.Body = "휴지통", text
+			in.Source, in.TrustLimit = memory.Source{Kind: memory.SourceQuote, Excerpt: "그 글로 하자"}, memory.TrustOwner
+		})
+		if m := h.w.memory(h.who.User, id); m.Trust != memory.TrustOwner {
+			t.Fatalf("말이 붙지 않았다: %+v", m)
+		}
+	}
+	t.Run("되돌리기", func(t *testing.T) {
+		h := newHistory(t)
+		id := outside(h)
+		h.revise(h.session("s-b"), id, "보고 고친 글.")
+		h.w.later(time.Hour)
+		words(h, id, "보고 고친 글.")
+		other := h.save(h.session("s-b"), "fact", "딴 기억", "딴 글.", "")
+		var edit string
+		for _, e := range h.w.lines(h.who.User) {
+			if e.ProposalKind == memory.ChangeUpdate {
+				edit = e.ID
+			}
+		}
+		undo := slices.DeleteFunc(buttonsNamed(h.page("/changes"), "되돌리기: 휴지통"), func(p pressable) bool { return p.action != "/changes/"+edit+"/undo" })
+		if len(undo) != 1 {
+			t.Fatalf("고침의 단추 %+v", undo)
+		}
+		h.refused(undo[0], "되돌리지 못했습니다", "「휴지통」: 되돌아갈 글이 바깥에서 온 글이라 바꿀 수 없습니다")
+		if got := h.body(id); got != "보고 고친 글." || h.body(other.ID) != "딴 글." {
+			t.Errorf("지금 글 %q", got)
+		}
+	})
+	t.Run("다시 적용", func(t *testing.T) {
+		h := newHistory(t)
+		id := outside(h)
+		words(h, id, "바깥의 글.")
+		change := h.firstChanges()[0]
+		h.follow(one(t, h.page("/changes"), "되돌리기: 휴지통"))
+		redo := one(t, h.page("/changes/"+change+"/"+id), "다시 적용: 휴지통")
+		h.w.later(time.Hour)
+		h.revise(h.session("s-c"), id, "보고 고친 글.")
+		h.refused(redo, "다시 적용하지 못했습니다", "「휴지통」: 다시 적용하면 남는 글이 바깥에서 온 글이라 바꿀 수 없습니다")
+		if m := h.w.memory(h.who.User, id); m.Trust != memory.TrustUntrusted {
+			t.Errorf("%+v", m)
+		}
+	})
+}
+
 // linkOnly links the memory from to to with a memory_update that changes nothing else, and gives the line it wrote,
 // "" when it wrote none.
 func (h *history) linkOnly(from, to string) (line string) {

@@ -669,6 +669,9 @@ func (p *memoriesPager) chosen(st *memory.Store, l ledger, head memory.LedgerHea
 var failedKeys = map[string]string{"undo": "web.memory.failed.undo", "redo": "web.memory.failed.redo",
 	"restore": "web.memory.failed.restore", "choose": "web.memory.failed.choose"}
 
+// outsideKeys are the texts that say which memory the write would leave with a text from outside (memory.BecomesOutside).
+var outsideKeys = map[string]string{"undo": "web.memory.refused.outside.undo", "redo": "web.memory.refused.outside.redo"}
+
 // allPassed says that every change the button would have acted on is at the text it would have left already.
 type allPassed struct{ changes []string }
 
@@ -1025,6 +1028,13 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, user, verb, back
 		out := &message{Text: why}
 		if conflict != nil {
 			if err := p.conflict(st, l, conflict, screen.String(), out); err != nil {
+				return nil, err
+			}
+		}
+		if outside, ok := errors.AsType[*memory.BecomesOutside](err); ok {
+			if m, err := st.Get(outside.Memory); err == nil {
+				out.Text = p.say(outsideKeys[verb], m.Title)
+			} else if !errors.Is(err, memory.ErrNotFound) {
 				return nil, err
 			}
 		}

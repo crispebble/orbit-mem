@@ -221,6 +221,8 @@
   "web.memory.refused.later_when": "“%s” changed again %s.",
   "web.memory.refused.made": "“%s” was made by this change and changed since, so there is no version to go back to.",
   "web.memory.refused.nothing": "Nothing was changed.",
+  "web.memory.refused.outside.redo": "“%s”: the text this would leave came from outside, so it cannot be applied.",
+  "web.memory.refused.outside.undo": "“%s”: the text to go back to came from outside, so it cannot be used.",
   "web.memory.refused.screen": "The text of that version does not pass the rules for saving now.",
   "web.memory.refused.settled": "The two texts were settled in the meantime.",
   "web.memory.refused.since": "It changed in the meantime. Check this screen and choose again.",

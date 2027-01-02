@@ -4,9 +4,15 @@ package memory
 // 것은 restore_web_test.go에 있다.
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
+
+// editBy은 기억 id를 출처 없이 고치는 것이다.
+func editBy(id, body string, who Who) func(*Store) error {
+	return func(s *Store) error { _, err := s.Update(UpdateInput{ID: id, Body: &body, Who: who}); return err }
+}
 
 // next는 1분 뒤에 한 변경 하나다.
 func (c *clock) next(t *testing.T, s *Store, run func(*Store) error) string {
@@ -22,6 +28,15 @@ func webText(t *testing.T, s *Store, c *clock, body string) (id, change string) 
 	in.Title = "기억 " + body
 	change = c.next(t, s, func(s *Store) error { m, err := s.Save(in); id = m.ID; return err })
 	return id, change
+}
+
+// outsideRefused는 in이 기억 id의 글 때문에 거절되고 아무것도 바뀌지 않는지 본다.
+func outsideRefused(t *testing.T, s *Store, in ChangesRevert, id string) {
+	t.Helper()
+	err := refusedWhole(t, s, in)
+	if b, ok := errors.AsType[*BecomesOutside](err); !ok || b.Memory != id || !errors.Is(err, ErrUntrusted) {
+		t.Errorf("거절 %v, 바라는 것은 기억 %s의 것", err, id)
+	}
 }
 
 // 바깥 글의 저장을 되돌리면 출처가 떨어진다. 그래도 그 글을 보고 쓴 글은 바깥 글이다.
@@ -118,6 +133,34 @@ func TestChooseSplit_공통_글을_처음_쓴_때와_본_때를_함께_본다(t 
 	})
 }
 
+// 바깥 출처가 지금 붙어 있지 않은 기억도 가린다.
+func TestRevertChanges_터미널이_되살린_바깥_글을_되돌린_뒤_다시_적용하지_못한다(t *testing.T) {
+	for name, make := range map[string]func(t *testing.T, s *Store, c *clock) (id string, version int){
+		"저장을 되돌려 출처를 뗐다": func(t *testing.T, s *Store, c *clock) (string, int) {
+			id, saved := webText(t, s, c, "바깥 글")
+			mustFlip(t, s, false, saved)
+			return id, 1
+		},
+		"딴 기억의 바깥 글에서 온 밀린 글이다": func(t *testing.T, s *Store, c *clock) (string, int) {
+			mark := twoTexts(t, s, c, nil, []Source{byWords})
+			seedMemory(t, s, bID, fromWebSave("바깥 글"))
+			_, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.baseOf',?,'$.base',1) WHERE id=?`, bID, mark)
+			must(t, err)
+			_, err = s.db.Exec(`UPDATE sources SET at=0 WHERE memory_id=?`, bID)
+			must(t, err)
+			return oldID, 3
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			id, version := make(t, s, c)
+			back := c.next(t, s, func(s *Store) error { _, err := s.RestoreVersion(id, version, Who{}); return err })
+			mustFlip(t, s, false, back)
+			outsideRefused(t, s, ChangesRevert{Changes: seenNowOf(t, s, back), Redo: true}, id)
+		})
+	}
+}
+
 // 믿는 기억의 지금 글이 바깥 글인 채 두 쪽이 고쳤다: 그 글을 보고 출처 없이 쓴 글은 밀렸을 때 고를 수 없다.
 func TestChooseSplit_믿는_기억에_서_있던_바깥_글을_보고_쓴_글은_고르지_못한다(t *testing.T) {
 	s, c := newTestStore(t)
@@ -133,6 +176,65 @@ func TestChooseSplit_믿는_기억에_서_있던_바깥_글을_보고_쓴_글은
 	w.mustSend(w.pcs[1].waiting[0])
 	w.mustSend(w.pcs[0].waiting[0])
 	choiceRefused(t, s, SplitChoice{Mark: splitOf(t, s, oldID), Memory: oldID, Lost: true, Seen: mustGet(t, s, oldID).Version}, webWho, ErrUntrusted)
+}
+
+func TestRevertChanges_바깥_글을_믿는_기억의_지금_글로_만들면_모두_거절한다(t *testing.T) {
+	one := aiIn("s-1")
+	t.Run("고친 세션이 사용자의 말로 다시 저장한 뒤 고침만 되돌린다", func(t *testing.T) {
+		s, c := newTestStore(t)
+		id, _ := webText(t, s, c, "바깥 글")
+		title := mustGet(t, s, id).Title
+		edit := c.next(t, s, editBy(id, "고친 글", one))
+		c.next(t, s, func(s *Store) error {
+			in := fact(title, "고친 글", "")
+			in.Source, in.Who = byWords, one
+			return s.changeBySave(in)
+		})
+		if m := mustGet(t, s, id); m.Trust != TrustOwner {
+			t.Fatalf("말이 붙지 않았다: %+v", m)
+		}
+		// 함께 고른 멀쩡한 기억도 그대로 남는다.
+		other, _ := webText(t, s, c, "딴 글")
+		fine := c.next(t, s, editBy(other, "딴 글을 고친 글", one))
+		outsideRefused(t, s, ChangesRevert{Changes: seenNowOf(t, s, edit)}, id)
+		outsideRefused(t, s, ChangesRevert{Changes: seenNowOf(t, s, fine, edit)}, id)
+		mustFlip(t, s, false, fine)
+	})
+	t.Run("출처만 붙인 줄을 되돌리고 출처 없이 고친 뒤 다시 적용한다", func(t *testing.T) {
+		s, c := newTestStore(t)
+		id, _ := webText(t, s, c, "바깥 글")
+		title := mustGet(t, s, id).Title
+		words := c.next(t, s, func(s *Store) error {
+			in := fact(title, "바깥 글", "")
+			in.Source, in.Who = byWords, one
+			return s.changeBySave(in)
+		})
+		mustFlip(t, s, false, words)
+		mustFlip(t, s, true, words) // 그 글을 말한 말은 전처럼 다시 붙는다
+		if m := mustGet(t, s, id); m.Trust != TrustOwner {
+			t.Errorf("%+v", m)
+		}
+		mustFlip(t, s, false, words)
+		c.next(t, s, editBy(id, "바깥 글을 보고 고친 글", one))
+		outsideRefused(t, s, ChangesRevert{Changes: seenNowOf(t, s, words), Redo: true}, id)
+	})
+}
+
+func TestRevertChanges_누르기_전에도_바깥_글이던_믿는_기억은_막지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	id, _ := webText(t, s, c, "바깥 글")
+	c.next(t, s, func(s *Store) error {
+		_, err := s.Update(UpdateInput{ID: id, Body: textOf("내 글"), Sources: []Source{byWords}, TrustLimit: TrustOwner})
+		return err
+	})
+	c.next(t, s, func(s *Store) error { _, err := s.RestoreVersion(id, 1, Who{}); return err })
+	tagged := c.next(t, s, tagEdit(id, "태그"))
+	for _, redo := range []bool{false, true} {
+		mustFlip(t, s, redo, tagged)
+		if m := mustGet(t, s, id); m.Body != "바깥 글" || m.Trust != TrustOwner {
+			t.Errorf("redo=%v: %+v", redo, m)
+		}
+	}
 }
 
 // 두 글 고르기가 받은 글이면 그 고르기를 되돌렸다가 다시 적용할 수도 있다.
