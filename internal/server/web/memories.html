@@ -20,7 +20,7 @@
 {{end}}{{end}}{{template "bar" .}}
 <div class="scroll" data-scroll="list">
 <div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
-{{end}}{{template "exposed" .}}</div></div>
+{{end}}{{template "exposed" .}}{{with .Data}}{{with .Refusal}}{{template "refusal" .}}{{end}}{{end}}</div></div>
 {{with .Data}}{{if .Start}}{{template "welcome" $}}
 {{else}}<div class="mlead">{{if not .AtPlace}}{{template "view-tabs" $}}{{end}}<h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{else if not (or .Filtered .Query.Q .Query.Kind)}} class="under"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
 <div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div>{{with .Capped}}<p class="capped">{{.}}</p>{{end}}</div>

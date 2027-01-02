@@ -373,6 +373,55 @@ func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) {
 	return s.shownChanges(slices.DeleteFunc(lines, func(e LedgerEntry) bool { return !slices.Contains(e.Targets, memoryID) }))
 }
 
+// replacedByCond는 그 기억(두 번 넣는다)에 대체된 적이 있는 기억이 든 줄이다. 대체된 적이 있는지는 지금 상태가 아니라 버전 이력에만
+// 남는다. 이력은 한 번만 훑어 목록으로 둔다: 줄마다 훑으면 기억과 변경이 함께 늘 때 화면이 열리지 않는다. 앞의 조건은 글이 긴
+// 버전의 JSON을 모두 풀지 않게 한다.
+const replacedByCond = `rowid IN (SELECT l.rowid FROM ledger l, json_each(l.targets) t WHERE t.value IN (
+	SELECT memory_id FROM memory_versions WHERE instr(snapshot,?)>0 AND json_extract(snapshot,'$.supersededBy')=?))`
+
+// LedgerReplacedBy reads the lines that put another memory out of use for memory memoryID, reverts among them, newest
+// first. A replacement that was undone since is one of them, and so is a line that does not have memoryID among its
+// Targets (SupersedeAs writes only the replaced one). Nothing is known of a replaced memory that was deleted for good.
+func (s *Store) LedgerReplacedBy(memoryID string) ([]LedgerChange, error) {
+	lines, err := ledgerLinesTx(s.db, replacedByCond, memoryID, memoryID)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := s.shownChanges(lines)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(changes, func(c LedgerChange) bool {
+		return !slices.ContainsFunc(c.Before.Memories, func(old Memory) bool {
+			now, ok := c.After[old.ID]
+			return ok && now.SupersededBy == memoryID && old.SupersededBy != memoryID
+		})
+	}), nil
+}
+
+// linkingCond는 기억들(JSON 배열 하나)의 연결을 더하거나 뗀 줄이다. 뗀 연결도 memory_links에 남아 있다. instr은 연결이 없는 줄의
+// JSON을 풀지 않게 한다.
+const linkingCond = `rowid IN (WITH ours AS MATERIALIZED (SELECT id FROM memory_links
+		WHERE a IN (SELECT value FROM json_each(?1)) OR b IN (SELECT value FROM json_each(?1)))
+	SELECT l.rowid FROM ledger l, json_each(l.before,'$.links') t WHERE instr(l.before,'"links":')>0 AND t.value IN (SELECT id FROM ours)
+	UNION ALL
+	SELECT l.rowid FROM ledger l, json_each(l.before,'$.linksGone') t WHERE instr(l.before,'"linksGone":')>0 AND t.value IN (SELECT id FROM ours)
+	UNION ALL
+	SELECT rowid FROM ledger WHERE instr(before,'"link":')>0 AND json_extract(before,'$.link') IN (SELECT id FROM ours))`
+
+// LedgerLinking reads the lines that made or removed a link of one of the memories ids, reverts among them, newest first.
+func (s *Store) LedgerLinking(ids []string) ([]LedgerChange, error) {
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := ledgerLinesTx(s.db, linkingCond, string(list))
+	if err != nil {
+		return nil, err
+	}
+	return s.shownChanges(lines)
+}
+
 // shownChanges는 lines에 화면이 보일 것을 붙인다.
 func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 	if len(lines) == 0 {
