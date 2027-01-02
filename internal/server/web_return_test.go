@@ -57,6 +57,25 @@ func TestReturnTo_아는_화면의_주소만_새로_만들어_준다(t *testing.
 	}
 }
 
+// 긴 주소를 폼에 실으면 로그인의 본문이 maxForm을 넘어 로그인까지 막힌다.
+func TestLogin_긴_돌아올_주소는_버리고_로그인은_된다(t *testing.T) {
+	long := func(n int) string { return "/memories/m-" + strings.Repeat("a", n-len("/memories/m-")) }
+	s := &Server{memoryPaths: map[string]bool{"/memories": true, "/memories/{id}": true}}
+	for n, want := range map[int]string{512: long(512), 513: "", 70000: ""} {
+		if got := s.returnTo(long(n)); got != want {
+			t.Errorf("%d바이트: %d바이트를 줬다", n, len(got))
+		}
+	}
+	p := newPages(t, publicURL)
+	p.server.memoryPaths = s.memoryPaths
+	userWith(t, p.accounts, "하영", goodPassword)
+	page := p.get("/login?next="+long(70000), nil)
+	w := p.post("/login", nil, url.Values{"user": {"하영"}, "password": {goodPassword}, "next": {nextOf(page)}})
+	if location(w) != "303 /connections" {
+		t.Errorf("로그인 %s", location(w))
+	}
+}
+
 func TestMemories_로그인이_없으면_로그인으로_가고_스크립트에는_401이다(t *testing.T) {
 	p := newPages(t, publicURL)
 	userWith(t, p.accounts, "하영", goodPassword)

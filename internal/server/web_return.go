@@ -42,6 +42,8 @@ var (
 	placeForm    = regexp.MustCompile(`^[0-9a-f]{6}$`) // memview.PlaceID
 )
 
+const longestReturn = 512 // 돌아올 주소(바이트)
+
 // memoryPaths are the paths of routes that show a page of the memories.
 func memoryPaths(routes []route) map[string]bool {
 	out := map[string]bool{}
@@ -64,8 +66,11 @@ func (s *Server) menuPages() (out []memoryPage) {
 }
 
 // returnTo is the address of the page of the memories that raw, which came with a request, names: made anew from the parts that
-// are known, with nothing else of raw. It is "" for anything but such a page.
+// are known, with nothing else of raw. It is "" for anything but such a page, and for more than longestReturn bytes.
 func (s *Server) returnTo(raw string) string {
+	if len(raw) > longestReturn { // 로그인 폼에 실으면 본문이 maxForm을 넘어 로그인까지 막힌다
+		return ""
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil {
 		return ""
