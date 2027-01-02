@@ -170,6 +170,7 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 .open .why { color: var(--muted); }
 .group { container-type: inline-size; }
 .ghead > .end { margin-left: auto; }
+.mem .ghead > .end:disabled, .mem .ghead > .end:disabled:hover { background: none; } /* 바탕이 있으면 켜진 것보다 도드라진다 */
 /* 좁은 칸: 이름 아래에 때를 두고 단추를 옆에 세운다 */
 @container (max-width: 340px) {
   .ghead:has(> .end) { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; align-content: center; column-gap: 8px; height: auto; min-height: 44px; }

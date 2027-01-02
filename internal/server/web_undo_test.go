@@ -361,7 +361,7 @@ func TestUndo_모두_되돌리고_모두_다시_적용하면_셋이_함께_돌�
 	both("처음")
 	// 하나만 되돌렸다가 다시 적용한 뒤에 해도 같다.
 	body, _ = h.follow(one(t, body, "되돌리기: 둘째"))
-	if one(t, body, "모두 되돌리기").name != "모두 되돌리기 2" {
+	if !strings.HasPrefix(one(t, body, "모두 되돌리기").name, "모두 되돌리기 2: ") {
 		t.Errorf("따로 되돌린 뒤의 단추: %q", one(t, body, "모두 되돌리기").name)
 	}
 	body, _ = h.follow(one(t, body, "다시 적용: 둘째"))
@@ -982,7 +982,7 @@ func TestUndo_배우는_정리의_줄에는_단추가_없고_직접_보내도_�
 	body := h.page("/changes")
 	learned := groupBlock.FindString(body)
 	forms := pressablesIn(body, learned)
-	if len(forms) != 1 || forms[0].name != "모두 되돌리기 1" {
+	if len(forms) != 1 || !strings.HasPrefix(forms[0].name, "모두 되돌리기 1: ") {
 		t.Fatalf("정리의 단추: %+v", forms)
 	}
 	// 마지막 변경이 정리인 기억의 화면에도 「마지막 변경 되돌리기」가 없다.
@@ -1087,6 +1087,26 @@ func TestUndo_다른_기억도_함께_바뀌는_마지막_변경은_단추가_�
 	alone := h.save(h.session("s-c"), memory.KindFact, "홀로", "홀로 글.", "")
 	if p := one(t, h.page("/memories/"+alone.ID), "마지막 변경"); p.name != "마지막 변경 되돌리기" {
 		t.Errorf("혼자인 단추의 이름 %q", p.name)
+	}
+}
+
+func TestUndo_묶음의_단추_이름에는_묶음의_머리글이_있다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	for i, session := range []string{"s-a", "s-b"} {
+		for j := range 2 {
+			h.save(h.session(session), memory.KindFact, fmt.Sprintf("%d-%d", i, j), fmt.Sprintf("%d번 묶음의 %d번 글.", i, j), "")
+		}
+		h.w.later(time.Hour)
+	}
+	found := buttonsByID(h.page("/changes"), "all-")
+	if len(found) != 2 || found[0].name == found[1].name {
+		t.Fatalf("묶음의 단추: %+v", found)
+	}
+	for _, p := range found {
+		if !strings.HasPrefix(p.name, "모두 되돌리기 2: ") || !strings.Contains(p.name, "Claude Code") {
+			t.Errorf("이름 %q", p.name)
+		}
 	}
 }
 

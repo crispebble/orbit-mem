@@ -646,7 +646,10 @@ func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 			out.Open = out.Open || row.Current
 		}
 	}
-	out.All = p.allForm(l, g, back)
+	if out.All = p.allForm(l, g, back); out.All != nil {
+		// 글만으로는 묶음마다 같다: 읽어 주는 이름에 묶음의 머리글을 붙인다.
+		out.All.Label = p.say("web.memory.button.of", out.All.Text, out.Who+" "+out.When)
+	}
 	return out
 }
 
