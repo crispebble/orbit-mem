@@ -259,7 +259,13 @@ func TestWeb_모든_화면에_머리글이_있다(t *testing.T) {
 		wantPage(t, p.get(at, c), 200, `<html lang="ko">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`)
 	}
 	css := p.get("/style.css", nil)
-	wantHeaders(t, css)
+	// 꾸밈 파일은 브라우저가 갖고 있다가 다시 묻는다(no-cache). 나머지 머리글은 화면과 같다
+	for name, want := range map[string]string{"Content-Security-Policy": strictCSP, "X-Frame-Options": "DENY",
+		"Referrer-Policy": "strict-origin", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"} {
+		if got := css.Header().Get(name); got != want {
+			t.Errorf("style.css %s: %q, 바라는 것 %q", name, got, want)
+		}
+	}
 	if css.Code != 200 || !strings.HasPrefix(css.Header().Get("Content-Type"), "text/css") || !strings.Contains(css.Body.String(), "prefers-color-scheme: dark") {
 		t.Errorf("style.css %d %q", css.Code, css.Header().Get("Content-Type"))
 	}

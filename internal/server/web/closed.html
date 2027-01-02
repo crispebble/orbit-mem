@@ -1,10 +1,10 @@
 {{/* 사용 중이 아닌 서버. Data는 서버의 상태다 */}}
 {{define "main"}}<h1>{{.Title}}</h1>
 {{if eq .Data "setup"}}<p class="lead">{{.T "web.unset.lead"}}</p>
-<p class="notice">{{.T "web.unset.next"}}</p>
+<div class="notice">{{template "icon" "fact"}}<div><p>{{.T "web.unset.next"}}</p></div></div>
 {{else if eq .Data "closed"}}<p class="lead">{{.T "web.closed.lead"}}</p>
 <p class="command">sh deploy/start.sh</p>
 <p class="hint">{{.T "web.closed.hint"}}</p>
 {{else}}<p class="lead">{{.T "web.halted.lead"}}</p>
-<p class="notice">{{.T "web.halted.next"}}</p>
+<div class="notice">{{template "icon" "fact"}}<div><p>{{.T "web.halted.next"}}</p></div></div>
 {{end}}{{end}}

@@ -1,4 +1,4 @@
-{{define "main"}}<h1>{{.T "web.setup.title"}}</h1>
+{{define "main"}}{{template "stage" .}}<h1>{{.T "web.setup.title"}}</h1>
 {{$lead := .Around "web.setup.lead"}}<p class="lead">{{index $lead 0}}<strong>{{.Data.Left}}</strong>{{index $lead 1}}</p>
 {{template "exposed" .}}
 <form method="post" action="/setup">

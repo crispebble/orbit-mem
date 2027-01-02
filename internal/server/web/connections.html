@@ -1,9 +1,13 @@
-{{define "main"}}<h1>{{.T "web.list.title"}}</h1>
+{{define "work"}}<div class="cols">
+<div class="col list">
+{{template "bar" .}}
+<div class="scroll">
+<div class="title-line"><h1>{{.T "web.list.title"}}</h1>{{if .Data.Active}}<small>{{len .Data.Active}}</small>{{end}}</div>
 <p class="lead">{{.T "web.list.lead"}}</p>
 {{template "notices" .}}
-{{if .Data.Active}}<ul class="connections">
+{{if .Data.Active}}<ul class="connections plate">
 {{range .Data.Active}}<li id="row-{{.ID}}">
-<span class="sign{{if .Writes}} writes{{end}}" aria-hidden="true"><svg viewBox="-20 -20 40 40">{{template "sign" .Node}}</svg></span>
+<span class="seat" aria-hidden="true">{{if .App}}{{with .Node.Initial}}{{.}}{{else}}{{template "icon" "chat"}}{{end}}{{else}}{{template "icon" "laptop"}}{{end}}</span>
 <div class="about">
 <h2 class="name" id="name-{{.ID}}">{{.Name}}</h2>
 <p class="meta">{{.Kind}}, {{if .When}}<time datetime="{{.Machine}}" title="{{.Exact}}">{{$.T "web.list.used" .When}}</time>{{else}}{{$.T "web.list.unused"}}{{end}}</p>
@@ -13,21 +17,31 @@
 {{if .Writes}}<input type="hidden" name="access" value="read"><button aria-label="{{$.T "web.list.to_read"}}" aria-describedby="name-{{.ID}}">{{$.T "web.access.read"}}</button><span aria-current="true">{{$.T "web.access.write"}}</span>
 {{else}}<span aria-current="true">{{$.T "web.access.read"}}</span><a href="/connections/{{.ID}}/access" aria-label="{{$.T "web.list.to_write"}}" aria-describedby="name-{{.ID}}">{{$.T "web.access.write"}}</a>
 {{end}}</form>
-<a class="end" href="/connections/{{.ID}}/revoke" aria-describedby="name-{{.ID}}">{{$.T "web.list.end"}}</a>
+<a class="end text" href="/connections/{{.ID}}/revoke" aria-describedby="name-{{.ID}}">{{$.T "web.list.end"}}</a>
 </div>
 </li>
 {{end}}</ul>
-{{else}}<p class="empty">{{.T "web.list.empty"}}</p>
-{{template "start" .}}{{end}}{{if .Data.Active}}<details>
-<summary>{{.T "web.start.title"}}</summary>
-{{template "start" .}}</details>
-{{end}}{{if .Data.Ended}}<details>
+{{else}}<div class="plate blank"><p class="empty">{{.T "web.list.empty"}}</p></div>
+{{end}}{{if .Data.Ended}}<details class="plate fold">
 <summary>{{.T "web.list.ended" (len .Data.Ended)}}</summary>
 <ul>
 {{range .Data.Ended}}<li><span class="name">{{.Name}}</span> <span class="meta">{{.Kind}}, <time datetime="{{.Machine}}" title="{{.Exact}}">{{$.T "web.list.ended_at" .When}}</time></span></li>
 {{end}}</ul>
 </details>
-{{end}}{{end}}
+{{end}}</div>
+</div>
+<div class="col detail">
+<div class="scroll">
+<div class="stage night system" aria-hidden="true">
+{{template "drawing" .}}</div>
+{{if .Data.Active}}<details class="plate fold way">
+<summary>{{.T "web.start.title"}}</summary>
+{{template "start" .}}</details>
+{{else}}<div class="plate way">
+{{template "start" .}}</div>
+{{end}}</div>
+</div>
+</div>{{end}}
 
 {{define "start"}}{{with .Data.Start}}<h2 class="part">{{$.T "web.start.computer"}}</h2>
 <p class="lead">{{$.T .Computer}}</p>

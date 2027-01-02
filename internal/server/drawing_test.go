@@ -77,6 +77,20 @@ func TestDrawConnections_많아도_겹치지_않는다(t *testing.T) {
 	}
 }
 
+// 이름 뒤에서는 궤도가 끊긴다: 궤도는 가림을 쓰고, 가림에는 그린 이름이 모두 이름의 자리에 있다.
+func TestDrawing_궤도는_이름의_자리에서_끊긴다(t *testing.T) {
+	p := newPages(t, publicURL)
+	u, c := p.signedIn("하영")
+	connect(t, p.accounts, u.ID, "작업용 노트북")
+	body := p.get("/connections", c).Body.String()
+	_, mask, _ := strings.Cut(body, `<mask id="under-names"`)
+	mask, _, _ = strings.Cut(mask, `</mask>`)
+	has(t, mask, ">작업용 노트북</text>")
+	if n := strings.Count(body, `mask="url(#under-names)"`); n != 2 {
+		t.Errorf("가림을 쓰는 궤도 %d개, 바라는 것 2개", n)
+	}
+}
+
 // drawn is how many connections nodes stand for.
 func drawn(nodes []node) (n int) {
 	for _, x := range nodes {
