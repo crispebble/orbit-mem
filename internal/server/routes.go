@@ -59,6 +59,7 @@ func (s *Server) routes() []route {
 		{"GET " + cloudapi.PathChanges, needRead, s.changes},
 		{"POST " + cloudapi.PathForget, needWrite, s.forget},
 		{"POST " + cloudapi.PathImport, needWrite, s.importIn},
+		{"PUT " + cloudapi.PathProducts, needWrite, s.setProducts},
 		{"GET " + cloudapi.PathRoom, needRead, s.roomLeft},
 		{"GET " + cloudapi.PathDevices, needWrite, s.devices},
 		{"DELETE " + cloudapi.PathDevices + "/{id}", needSelf, s.revoke},

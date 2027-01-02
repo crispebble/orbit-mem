@@ -28,7 +28,8 @@ import (
 	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
-// 계정 DB(server.db): 계정, 공간, 기기, 연결 코드, 서버의 설정(settings.go), 계정과 기기의 변경 기록. 기억의 글은 두지 않는다.
+// 계정 DB(server.db): 계정, 공간, 기기, 연결 코드, 서버의 설정(settings.go), 기기가 알려 준 제품과 저장소의 짝(products.go), 계정과
+// 기기의 변경 기록. 기억의 글은 두지 않는다.
 //
 // 지키는 것:
 //   - 토큰과 연결 코드는 만든 순간 한 번만 보이고 해시만 남는다. 토큰은 무작위 32바이트라 소금이나 느린 해시가 필요 없다.
@@ -36,7 +37,7 @@ import (
 //   - 누구인지는 토큰만 정한다(Authenticate). 멈춘 계정, 끊은 기기, 틀린 토큰은 까닭을 가리지 않고 같은 오류다.
 //   - 밖에서 온 요청으로 계정을 바꾸는 메서드는 부른 쪽이 가진 것을 받고, 바꾸는 트랜잭션 안에서 그것을 다시 확인한다. 확인하는
 //     것은 이렇다.
-//       Identity(/v1의 연결): CodeFrom, RevokeFrom. 지금의 권한을 다시 읽는다. 요청을 확인한 뒤에 낮아졌으면 바꾸지 못한다.
+//       Identity(/v1의 연결): CodeFrom, RevokeFrom, SetProducts(products.go). 지금의 권한을 다시 읽는다. 요청을 확인한 뒤에 낮아졌으면 바꾸지 못한다.
 //       연결 코드: Connect.
 //       허락 코드, 앱이나 컴퓨터의 토큰: Redeem, Refresh, EndToken(grants.go). 가진 것 자체가 증거라 권한은 보지 않는다. 읽기
 //       전용인 연결도 스스로 갱신하고 끝낼 수 있다.
@@ -52,7 +53,7 @@ import (
 //   - 읽기 전용으로 낮추거나 끊은 연결이 만든 코드는 그때 함께 지운다. 남으면 그 코드로 쓰는 연결을 새로 만들 수 있다.
 //
 // 버전 2(0.28)는 연결의 종류와 권한, 로그인과 앱의 표를 더했다. 버전 3(0.29)은 users.disabled_at을 state로 바꾸고 관리자 표시와
-// settings 표를 더했다. 옛 파일은 UpgradeAccounts가 올린다.
+// settings 표를 더했다. 버전 4는 product_pairs 표만 더했다. 옛 파일은 UpgradeAccounts가 올린다.
 
 const accountsSchema = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
@@ -81,10 +82,12 @@ CREATE TABLE IF NOT EXISTS app_tokens (token_hash TEXT PRIMARY KEY, device_id TE
   expires_at INTEGER NOT NULL, replaced_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS app_tokens_device ON app_tokens(device_id);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS product_pairs (device_id TEXT NOT NULL REFERENCES devices(id), key TEXT NOT NULL, product TEXT NOT NULL,
+  at INTEGER NOT NULL, PRIMARY KEY (device_id, key));
 `
 
 // accountsVersion is the schema version of server.db (user_version).
-const accountsVersion = 3
+const accountsVersion = 4
 
 const spacePersonal = "personal"
 
@@ -279,7 +282,7 @@ func OpenAccounts(dir string) (*Accounts, error) {
 	return a, nil
 }
 
-// 계정 DB를 버전 1(0.27)이나 2(0.28)에서 3으로 올리기. 기억 DB의 스키마 올리기(memory의 migrateWithCopy)와 같은 차례다.
+// 계정 DB를 버전 1(0.27), 2(0.28), 3(0.29와 0.30)에서 4로 올리기. 기억 DB의 스키마 올리기(memory의 migrateWithCopy)와 같은 차례다.
 //
 // 지키는 것:
 //   - 사본 없이는 바꾸지 않는다. 사본은 임시 폴더에서 다 만들고 올리기 전의 버전인 것을 확인한 뒤에만 이름을 얻는다.
@@ -290,6 +293,8 @@ func OpenAccounts(dir string) (*Accounts, error) {
 //     이름으로 남는다(renameAccounts).
 //   - 함께 켜진 서버들은 사본 폴더의 잠금으로 차례를 선다. 잠금을 얻지 못해도(잠금이 없는 파일 시스템) 트랜잭션 안에서 버전을 다시
 //     보므로 한 번만 올라간다. 그때는 사본이 여럿일 수 있을 뿐이다.
+//   - 관리자, 가입 방식, 용량은 그것이 없던 버전 1과 2에서만 정한다. 버전 3에는 사람이 정한 것이 있다: 다시 정하면 일반 계정이
+//     관리자가 되거나 가입이 닫힌다. 버전 3에서는 있던 줄을 하나도 고치지 않는다.
 //   - 관리자는 쓰는 계정이 하나일 때만 정한다. 남의 비밀번호를 바꿀 수 있는 권한이라, 둘 이상이면 짐작하지 않는다.
 //
 // 되돌리기: 서버를 멈추고 server.db와 -wal, -shm을 치운 뒤 사본을 server.db로 놓는다. 옛 서버는 새 버전을 열지 않는다. 사본 뒤에
@@ -325,7 +330,7 @@ ALTER TABLE users DROP COLUMN disabled_at;
 `
 
 // UpgradeAccounts is OpenAccounts for the server: it first brings a server.db of an older version to this one, after a copy
-// of it is kept as backups/before-accounts-3-<time>.sqlite. No copy, no change. Call it once the server holds its port, so
+// of it is kept as backups/before-accounts-4-<time>.sqlite. No copy, no change. Call it once the server holds its port, so
 // that no server of the older version still answers there: such a server would not keep the accesses.
 func UpgradeAccounts(dir string) (*Accounts, error) {
 	a, err := OpenAccounts(dir)
@@ -361,7 +366,11 @@ func (a *Accounts) upgrade(dir string) error {
 	if err := a.copyBeforeUpgrade(copies, from); err != nil {
 		return err
 	}
-	largest := largestSpace(dir) // 공간이 많으면 오래 걸린다: 쓰기 잠금을 잡기 전에 잰다
+	stateless := from < 3 // 계정의 상태, 관리자, 설정이 없던 버전
+	var largest int64
+	if stateless {
+		largest = largestSpace(dir) // 공간이 많으면 오래 걸린다: 쓰기 잠금을 잡기 전에 잰다
+	}
 	var renamed int
 	err = a.inTx(func(tx *sql.Tx) error {
 		if v, err := accountsVersionOf(tx); err != nil || v != from {
@@ -372,7 +381,12 @@ func (a *Accounts) upgrade(dir string) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(upgradeFrom2 + accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion)); err != nil {
+		if stateless {
+			if _, err := tx.Exec(upgradeFrom2); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(accountsSchema + fmt.Sprintf(`PRAGMA user_version=%d;`, accountsVersion)); err != nil {
 			return err
 		}
 		if from == 1 { // 버전 2부터는 이름이 이미 nameKey의 꼴이다
@@ -380,6 +394,9 @@ func (a *Accounts) upgrade(dir string) error {
 			if renamed, err = a.renameAccounts(tx); err != nil {
 				return err
 			}
+		}
+		if !stateless {
+			return nil
 		}
 		// 0.28의 중지는 이것들을 지우지 않았다: 남기면 다시 사용할 때 옛 로그인이 살아난다
 		if err := dropLogins(tx, `SELECT id FROM users WHERE state='stopped'`); err != nil {
@@ -807,7 +824,7 @@ func (a *Accounts) CodeFrom(id Identity, access Access) (string, time.Time, erro
 	return a.makeCode(id.User, access, id.Device, func(tx *sql.Tx) error { return mayManage(tx, id) })
 }
 
-// mayManage says with nil that id may now make connect codes and end other connections: a device that writes. It reads
+// mayManage says with nil that id may now make connect codes, end other connections and say its products: a device that writes. It reads
 // the connection in tx, beside the change it guards, as it may have been changed since id was read.
 func mayManage(tx *sql.Tx, id Identity) error {
 	if id.Kind != KindDevice {
@@ -1071,8 +1088,8 @@ func dropCodesOf(tx *sql.Tx, device string) error {
 	return err
 }
 
-// Revoke ends a connection of the account: its token no longer works, nor do the connect codes it made. A connection of
-// another account is ErrNoDevice.
+// Revoke ends a connection of the account: its token no longer works, nor do the connect codes it made, and what it said of
+// its products is gone. A connection of another account is ErrNoDevice.
 func (a *Accounts) Revoke(user, device string) error {
 	return a.inTx(func(tx *sql.Tx) error { return a.revoke(tx, user, device) })
 }
@@ -1099,6 +1116,9 @@ func (a *Accounts) revoke(tx *sql.Tx, user, device string) error {
 		return errors.Join(err, ErrNoDevice)
 	}
 	if err := dropCodesOf(tx, device); err != nil {
+		return err
+	}
+	if err := dropProducts(tx, device); err != nil {
 		return err
 	}
 	return a.note(tx, user, device, auditDeviceRevoked)

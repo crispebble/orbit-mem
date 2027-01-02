@@ -527,7 +527,30 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, id Identity) {
 			out.Connections = &names
 		}
 	}
+	if id.Access.allows(AccessWrite) { // 읽기 전용 연결은 짝을 보내지 않는다
+		if tag, err := s.accounts.ProductsTag(id); err != nil { // 이름처럼, 읽지 못해도 바뀐 것은 준다
+			s.log.Printf("products: %v", err)
+		} else {
+			out.Products = &tag
+		}
+	}
 	writePacked(w, r, out)
+}
+
+// setProducts keeps what the device says of its products in place of what it said before.
+func (s *Server) setProducts(w http.ResponseWriter, r *http.Request, id Identity) {
+	var in cloudapi.ProductsIn
+	if !read(w, r, &in) {
+		return
+	}
+	switch err := s.accounts.SetProducts(id, in.Pairs); {
+	case errors.Is(err, errPairs): // 까닭에 키를 싣지 않는다: 저장소의 이름과 폴더의 경로다
+		writeError(w, http.StatusBadRequest, cloudapi.CodeBadRequest, "")
+	case err != nil:
+		s.fail(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
 }
 
 // names is Accounts.ConnectionNames, false when they cannot be read: what they go with is right without them.

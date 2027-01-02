@@ -1279,7 +1279,7 @@ func TestUpgradeCopies_올리기_전_사본만_센다(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := a.UpgradeCopies()
-	if want := filepath.Join(dir, "backups", "before-accounts-3-"); err != nil || len(got) != 1 || !strings.HasPrefix(got[0], want) || !exists(got[0]) || len(upgradeCopies(t, dir)) != 2 {
+	if want := filepath.Join(dir, "backups", "before-accounts-4-"); err != nil || len(got) != 1 || !strings.HasPrefix(got[0], want) || !exists(got[0]) || len(upgradeCopies(t, dir)) != 2 {
 		t.Errorf("%v %v", got, err)
 	}
 	fresh, _, _ := newAccounts(t)

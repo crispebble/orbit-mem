@@ -34,7 +34,7 @@ const (
 	defaultPort = "8377"
 	// publicURLNone is the --public-url that takes the public address away.
 	publicURLNone = "none"
-	lookNewest    = 3 // Look이 읽는 가장 새 버전
+	lookNewest    = 4 // Look이 읽는 가장 새 버전
 	settingsSince = 3 // settings 표가 생긴 버전
 	lookWait      = 5 * time.Second
 )
@@ -51,7 +51,7 @@ type Standing struct {
 	From     string // FromGiven, FromFound, FromNone. 버전 3 전이거나 아직 적지 않았으면 ""
 }
 
-// Look reads the Standing of the data folder dir without changing server.db, of the versions 1 to 3. Only a folder
+// Look reads the Standing of the data folder dir without changing server.db, of the versions 1 to 4. Only a folder
 // without that file is a new server: a file that cannot be read is an error, and a newer version is ErrNewerAccounts.
 func Look(dir string) (Standing, error) {
 	s, err := lookAt(filepath.Join(dir, "server.db"))

@@ -436,7 +436,8 @@ func (a *Accounts) dropUser(tx *sql.Tx, user string) error {
 		return err
 	}
 	for _, from := range []string{`app_tokens WHERE device_id IN (SELECT id FROM devices WHERE user_id=?)`, `auth_codes WHERE user_id=?`,
-		`connect_codes WHERE user_id=?`, `password_codes WHERE user_id=?`, `web_sessions WHERE user_id=?`, `devices WHERE user_id=?`,
+		`connect_codes WHERE user_id=?`, `password_codes WHERE user_id=?`, `web_sessions WHERE user_id=?`,
+		`product_pairs WHERE device_id IN (SELECT id FROM devices WHERE user_id=?)`, `devices WHERE user_id=?`,
 		`spaces WHERE owner=?`, `audit WHERE user_id=?`, `users WHERE id=?`} {
 		if _, err := tx.Exec(`DELETE FROM `+from, user); err != nil {
 			return err

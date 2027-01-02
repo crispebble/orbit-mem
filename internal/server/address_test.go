@@ -185,7 +185,7 @@ func lookData(t *testing.T, statements string) string {
 	return dir
 }
 
-func TestLook_버전_1_2_3의_계정_수와_저장한_주소(t *testing.T) {
+func TestLook_버전_1_2_3_4의_계정_수와_저장한_주소(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	v1, err := os.ReadFile(filepath.Join("testdata", "accounts-v1.sql"))
 	if err != nil {
@@ -205,6 +205,8 @@ func TestLook_버전_1_2_3의_계정_수와_저장한_주소(t *testing.T) {
 		"버전 2": {lookData(t, lookSchema2+two+`PRAGMA user_version=2;`), Standing{Version: 2, Accounts: 2}},
 		"버전 3": {lookData(t, lookSchema3+two+`INSERT INTO settings VALUES ('address','https://mem.example.com'), ('address_from','given'), ('signup','open');
 			PRAGMA user_version=3;`), Standing{Version: 3, Accounts: 2, Address: "https://mem.example.com", From: FromGiven}},
+		"버전 4": {lookData(t, lookSchema3+two+`INSERT INTO settings VALUES ('address_from','found'); PRAGMA user_version=4;`),
+			Standing{Version: 4, Accounts: 2, From: FromFound}},
 		"버전 3의 빈 설정":   {lookData(t, lookSchema3+`PRAGMA user_version=3;`), Standing{Version: 3}},
 		"표를 만들기 전의 파일": {lookData(t, ``), Standing{}},
 	} {
@@ -246,7 +248,7 @@ func TestLook_파일이_없을_때만_새_서버다(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	if _, err := Look(lookData(t, `PRAGMA user_version=4;`)); !errors.Is(err, ErrNewerAccounts) {
+	if _, err := Look(lookData(t, `PRAGMA user_version=5;`)); !errors.Is(err, ErrNewerAccounts) {
 		t.Errorf("더 새 버전: %v", err)
 	}
 	if accountsVersion > lookNewest || settingsSince > lookNewest {
