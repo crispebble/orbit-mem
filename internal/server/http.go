@@ -58,6 +58,7 @@ type Server struct {
 	schemas  *mcp.SchemaCache // 도구 입력의 꼴. 요청마다 다시 만들지 않는다
 
 	memoryPaths map[string]bool // 이 서버에 있는 기억 화면의 길(web_return.go)
+	searches    searchQueue     // 로그인마다 도는 찾기 하나(searches.go)
 }
 
 // New is a Server on the data folder dir. logs may be nil.

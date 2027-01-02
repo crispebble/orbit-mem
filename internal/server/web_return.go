@@ -183,15 +183,3 @@ func (s *Server) logMemories(err error) {
 	}
 	s.log.Printf("memories: %T", err)
 }
-
-// memoriesPage is all memories. 아직 수만 보인다.
-func (s *Server) memoriesPage(w http.ResponseWriter, r *http.Request, _ Identity) {
-	n := 0
-	if err := s.spaces.readOwn(s.sessionToken(r), func(st *memory.Store) (err error) { n, err = st.Count(); return err }); err != nil {
-		s.memoryProblem(w, r, err)
-		return
-	}
-	v := newView(r, "web.menu.memories")
-	v.Data = n
-	s.show(w, http.StatusOK, "memories", v)
-}

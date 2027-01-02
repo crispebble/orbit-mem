@@ -117,7 +117,6 @@
   "web.login.password_set_all": "비밀번호를 설정하고 모든 연결을 해제했습니다. 로그인해 주세요.",
   "web.login.submit": "로그인",
   "web.login.title": "로그인",
-  "web.memories.count": "기억 %d개",
   "web.menu.account": "내 계정",
   "web.menu.changes": "바뀐 것",
   "web.menu.close": "메뉴 닫기",

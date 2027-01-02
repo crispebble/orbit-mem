@@ -1,5 +1,5 @@
 {{/* 로그인한 화면의 틀: 사이드바와 그 옆의 일하는 자리. 화면은 "main"만 정하면 한 칸짜리가 되고, 칸을 나누려면 "work"를,
-     좁은 화면의 머리 줄 오른쪽을 채우려면 "top-end"를 다시 정한다. 스크립트 태그는 "scripts"에 둔다:
+     좁은 화면의 머리 줄 오른쪽을 채우려면 "top-end"를 다시 정한다. 화면만의 스타일시트는 "styles"에 둔다. 스크립트 태그는 "scripts"에 둔다:
      스크립트를 쓸 수 있는 길(needMemory)에서만 나간다. 서랍은 스크립트 없이 :target으로 여닫는다: #menu를 가리키면 열리고,
      여는 링크(#menu-open)로 돌아가면 닫히며 초점도 거기서 이어진다. */}}
 {{/* 칸을 나누는 화면은 "work"만 정한다: 그때의 빈 "main" */}}
@@ -7,7 +7,7 @@
 {{define "app"}}<!doctype html>
 <html lang="{{.Lang}}">
 <head>
-{{template "head" .}}{{if .Menu.Scripts}}{{block "scripts" .}}{{end}}{{end}}
+{{template "head" .}}{{block "styles" .}}{{end}}{{if .Menu.Scripts}}{{block "scripts" .}}{{end}}{{end}}
 </head>
 <body class="page-{{.Page}}{{if .Wide}} wide{{end}}">
 {{template "sky" ""}}

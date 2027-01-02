@@ -240,7 +240,7 @@ func TestMemories_보안_설정은_기억_화면에서만_스크립트를_연다
 // memoriesTemplate is the page of all memories with more in it.
 func memoriesTemplate(t *testing.T, more string) *template.Template {
 	t.Helper()
-	page, err := template.ParseFS(pageFiles, "web/layout.html", "web/app.html", "web/drawing.html", "web/memories.html")
+	page, err := template.ParseFS(pageFiles, "web/layout.html", "web/app.html", "web/drawing.html", "web/memory.html", "web/memories.html")
 	if err == nil {
 		page, err = page.Parse(more)
 	}
@@ -413,7 +413,9 @@ func TestMemoryProblem_오류의_글은_기록하지_않고_종류만_남긴다(
 
 // memoryAsks are the requests of the routes of the memories. id is a memory and change a ledger line, which may be another's.
 var memoryAsks = map[string]func(id, change string) url.Values{
-	"GET /memories": nil,
+	"GET /memories":      nil,
+	"GET /memories/{id}": nil,
+	"POST /memories":     func(string, string) url.Values { return url.Values{"q": {"글"}} },
 }
 
 // memoryReads are the routes of the memories that take a form and change nothing: the words of a search do not go into an address.
