@@ -1234,3 +1234,42 @@ func TestMenu_연결의_수는_연결_화면의_제목과_같다(t *testing.T) {
 		t.Errorf("세지 못한 메뉴:\n%s", body)
 	}
 }
+
+// 연결은 원장의 줄에 한 끝을 주어로 적힌다. 반대쪽 끝의 기억으로 연 화면도 「바꿨습니다」가 아니라 이은 일로 말한다.
+func TestChanges_이은_변경은_어느_끝으로_열어도_이은_일로_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	said := func(change, id, want string) {
+		t.Helper()
+		if got := whenOf(h.page("/changes/" + change + "/" + id)); !strings.HasSuffix(got, " "+want) {
+			t.Errorf("제목 아래 %q, 바라는 끝 %q", got, want)
+		}
+	}
+	newest := func() string { return h.w.lines(h.who.User)[0].ID }
+	ids := h.plain("가", "나")
+
+	// 두 기억만 이은 줄은 두 끝이 같은 말을 한다.
+	line := h.linkOnly(ids["가"], ids["나"])
+	first := whenOf(h.page("/changes/" + line + "/" + ids["가"]))
+	if second := whenOf(h.page("/changes/" + line + "/" + ids["나"])); second != first || !strings.HasSuffix(first, " 기억을 이었습니다") {
+		t.Errorf("두 끝의 말 %q, %q", first, second)
+	}
+
+	// 새 기억이 이으며 저장되면 줄의 주어는 새 기억이다.
+	h.w.later(time.Minute)
+	from := h.saveLinked(h.session("s-c"), "다", ids["가"])
+	said(newest(), ids["가"], "「이은 다」 기억과 이었습니다")
+
+	// 뗀 것은 뗀 일로 말한다.
+	h.w.later(time.Minute)
+	h.must(func(st *memory.Store) error {
+		_, err := st.Unlink(from.ID, ids["가"], memory.LinkOriginAI, "뗌", h.session("s-d"))
+		return err
+	})
+	change := newest()
+	for _, id := range []string{ids["가"], from.ID} {
+		if got := whenOf(h.page("/changes/" + change + "/" + id)); !strings.HasSuffix(got, "연결을 뗐습니다") {
+			t.Errorf("뗀 줄의 제목 아래 %q", got)
+		}
+	}
+}

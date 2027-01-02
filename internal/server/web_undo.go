@@ -245,7 +245,19 @@ func (p *memoriesPager) passedIn(l ledger, rows []memview.Row, d doneNote) []str
 
 // index is the place of the line id in the ledger, -1 for none.
 func (l ledger) index(id string) int {
-	return slices.IndexFunc(l.heads, func(h memory.LedgerHead) bool { return h.ID == id })
+	if i, ok := l.at[id]; ok {
+		return i
+	}
+	return -1
+}
+
+// places is the place of every line of heads by its id.
+func places(heads []memory.LedgerHead) map[string]int {
+	at := make(map[string]int, len(heads))
+	for i, h := range heads {
+		at[h.ID] = i
+	}
+	return at
 }
 
 // firstOf is the first change of the chain of the line h.
@@ -856,7 +868,7 @@ func (l ledger) unpressed(g memview.Group) (out []ledger) {
 		}
 		gone[h.ID] = true
 		heads := slices.DeleteFunc(slices.Clone(l.heads), func(h memory.LedgerHead) bool { return gone[h.ID] })
-		out = append(out, ledger{heads: heads, standings: memory.Standings(heads), head: l.head})
+		out = append(out, ledger{heads: heads, standings: memory.Standings(heads), head: l.head, at: places(heads)})
 	}
 	return out
 }
@@ -1109,13 +1121,14 @@ func (p *memoriesPager) conflict(st *memory.Store, l ledger, c *memory.RevertCon
 		out.Text = p.say("web.memory.refused.made", m.Title)
 	default:
 		who := p.writer(&memory.LedgerChange{LedgerEntry: memory.LedgerEntry{Channel: later.Channel, Connection: later.Connection, Host: later.Host}})
+		wrote := p.when(later.Written) // 닿은 때(At)가 아니다: 다른 화면처럼 글을 쓴 때다
 		switch {
 		case later.ID == "":
 			out.Text = p.say("web.memory.refused.later_alone", m.Title)
 		case who == "":
-			out.Text = p.say("web.memory.refused.later_when", m.Title, p.when(later.At))
+			out.Text = p.say("web.memory.refused.later_when", m.Title, wrote)
 		default:
-			out.Text = p.say("web.memory.refused.later", m.Title, p.when(later.At), who)
+			out.Text = p.say("web.memory.refused.later", m.Title, wrote, who)
 		}
 	}
 	here := "/memories/" + c.Memory

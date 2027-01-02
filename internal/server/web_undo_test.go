@@ -406,6 +406,31 @@ func TestUndo_뒤에_다시_바뀌었으면_때와_곳을_말하고_되살리는
 	}
 }
 
+// 끊겨 있던 컴퓨터의 쓰기는 서버에 늦게 닿는다. 거절의 글은 다른 화면처럼 그 글을 쓴 때를 말한다.
+func TestUndo_늦게_온_변경으로_거절하면_닿은_때가_아니라_쓴_때를_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	id := h.seed("가")
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), id, "고친 글이다.")
+	h.save(h.session("s-a"), memory.KindFact, "곁의 것", "곁의 글.", "")
+	all := one(t, h.page("/changes"), "모두 되돌리기 2")
+	h.desk.sync()
+	late := h.desk.make("memory_update", edit(id, "늦게 온 글이다."))
+	h.w.later(3 * time.Hour)
+	h.desk.send(late, time.Second)
+	when := whenOf(h.page("/changes/" + h.w.lines(h.who.User)[0].ID + "/" + id))
+	wrote := regexp.MustCompile(`^(.*? UTC)에 `).FindStringSubmatch(when)
+	came := regexp.MustCompile(`서버에는 (.*? UTC)에 도착했습니다`).FindStringSubmatch(when)
+	if wrote == nil || came == nil || wrote[1] == came[1] {
+		t.Fatalf("제목 아래 %q", when)
+	}
+	said := alertText(h.refused(all, "다시 바뀌었습니다"))
+	if !strings.Contains(said, wrote[1]+"에 ") || strings.Contains(said, came[1]) {
+		t.Errorf("쓴 때 %q가 아니라 닿은 때 %q를 말한다: %q", wrote[1], came[1], said)
+	}
+}
+
 func TestUndo_되돌리지_않는_때마다_까닭과_다음에_할_일을_말한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	// 이 변경으로 생긴 기억이 그 뒤에 바뀌었다: 되돌아갈 버전이 없다.
