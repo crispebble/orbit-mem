@@ -296,7 +296,8 @@ func (s *Store) ReviewDue() (ReviewResult, error) {
 
 // Reviewed records that a memory was looked at and still holds: its review
 // date moves on by its cadence (90 days when it has none) from now. It keeps
-// the memory's content. Any writer may mark it (「reviewed는 아무나」).
+// the memory's content. Any writer whose channel may edit may mark it (「reviewed는 아무나」); the web page may
+// not (ErrNotAllowed).
 func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 	m, _, err := s.ReviewedWith(id, 0, w)
 	return m, err
@@ -305,6 +306,9 @@ func (s *Store) Reviewed(id string, w Who) (Memory, error) {
 // ReviewedWith is Reviewed that also gives the ledger line of the change. days, when not 0, is the memory's review
 // period from now on (1 to 3,650).
 func (s *Store) ReviewedWith(id string, days int, w Who) (Memory, string, error) {
+	if _, err := checkWrite(w, OpEdit, ""); err != nil {
+		return Memory{}, "", err
+	}
 	if days != 0 {
 		if err := checkReviewDays(days); err != nil {
 			return Memory{}, "", err

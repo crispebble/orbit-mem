@@ -56,10 +56,15 @@ func (w Who) actor() string {
 
 func (w Who) human() bool { return w.actor() == ActorUser }
 
-// channel is the channel of the change: the one given, else the one the actor writes by — the person by the
-// command line, the AI in a conversation, an automation by the daily tidy (the cleanup agent's report names its
-// own channel, as two automations cannot be told apart by the actor, 계획 P-8).
+// channel is the channel of the change: ChannelWeb for a web connection, whatever else w says; else the one given,
+// else the one the actor writes by — the person by the command line, the AI in a conversation, an automation by the
+// daily tidy (the cleanup agent's report names its own channel, as two automations cannot be told apart by the
+// actor, 계획 P-8).
 func (w Who) channel() string {
+	// Channel보다 먼저 본다: 통로를 빠뜨리거나 잘못 준 웹 요청이 터미널의 권한(완전 삭제까지)을 얻지 않게 한다.
+	if strings.HasPrefix(w.Connection, webConnection) {
+		return ChannelWeb
+	}
 	if w.Channel != "" {
 		return w.Channel
 	}
@@ -82,8 +87,15 @@ var ErrProtected = i18n.Err("memory.err.protected")
 // words that ask for it. Forget returns it so that it is ErrProtected as well.
 var ErrForgetNeedsWords = i18n.Err("memory.err.forget_words")
 
-// ErrForgetAutomation means an automation tried to forget memories: it never does, words or not.
-var ErrForgetAutomation = i18n.Err("memory.err.forget_automation")
+// ErrForgetAutomation means an automation, or a channel the write policy never lets forget, tried to forget
+// memories: it never does, words or not. It is ErrNotAllowed as well.
+var ErrForgetAutomation error = notAllowed{i18n.Err("memory.err.forget_automation")}
+
+// notAllowed is a refusal with its own message that callers looking for ErrNotAllowed find too: wrapping
+// ErrNotAllowed with fmt.Errorf would put its text in front of the message.
+type notAllowed struct{ error }
+
+func (notAllowed) Is(target error) bool { return target == ErrNotAllowed }
 
 // ErrForgotten means a memory or a save request points at a memory that was forgotten (deleted for good).
 var ErrForgotten = i18n.Err("memory.err.forgotten")
@@ -97,6 +109,12 @@ var ErrLedgerMoved = i18n.Err("memory.err.ledger_moved")
 
 // ErrAutoSkip means an automatic change has nothing left to do (already done another way).
 var ErrAutoSkip = i18n.Err("memory.err.auto_skip")
+
+// ErrSplitSettled means the mark of a split text to choose from is settled already: nothing was changed.
+var ErrSplitSettled = i18n.Err("memory.err.split_settled")
+
+// ErrChangedSince means the changes to revert are not as the caller saw them any more: nothing was changed.
+var ErrChangedSince = i18n.Err("memory.err.changed_since")
 
 // Policy holds the store's write settings. CorrectionSessions (E2) starts
 // as a recommended value; Audit marks it policyPending.
@@ -148,6 +166,7 @@ const (
 	OpForget    = "forget"    // 영구 삭제
 	OpRevert    = "revert"    // 되돌리기·판 복원
 	OpPin       = "pin"       // 상시 핵심에 올림
+	OpChoose    = "choose"    // 두 글 가운데 고르기
 )
 
 // Permit is what the write policy allows for one write.
@@ -176,19 +195,27 @@ var channelTable = map[string]map[string]channelCell{
 		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpRemove: {true, ""}, OpRevert: {true, ""}, OpPin: {true, ""},
 		// F-1 가: AI는 치움만 하고 영구 삭제는 사람 명령만이다(MCP에 영구 삭제 도구가 없다).
 		OpForget: {false, "F-1: AI는 치움(remove)만"},
+		OpChoose: {false, "두 글 고르기는 웹에서만"},
 	},
 	ChannelLearnReport: {
 		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpPin: {true, ""},
 		OpRemove: {true, "상시 핵심 내리기·치움은 보고 한 번에 5개까지(보고 실행이 센다, 계획 P-8)"},
-		OpForget: {false, ""}, OpRevert: {false, "되돌리기는 사람·대화 AI가 한다"},
+		OpForget: {false, ""}, OpRevert: {false, "되돌리기는 사람·대화 AI가 한다"}, OpChoose: {false, ""},
 	},
 	ChannelDaily: {
 		OpEdit:   {true, "product:? 기억을 제품 지도로 옮기기만"},
 		OpRemove: {true, "날이 지난 휘발 기억의 만료만"},
 		OpAdd:    {false, ""}, OpSupersede: {false, ""}, OpForget: {false, ""}, OpRevert: {false, ""}, OpPin: {false, ""},
+		OpChoose: {false, ""},
 	},
 	ChannelCLI: {
 		OpAdd: {true, ""}, OpEdit: {true, ""}, OpSupersede: {true, ""}, OpRemove: {true, ""}, OpForget: {true, ""}, OpRevert: {true, ""}, OpPin: {true, ""},
+		OpChoose: {false, ""},
+	},
+	// 웹은 되돌리기와 두 글 고르기만이다. 화면을 잘못 만들어도 저장 계층이 막는다.
+	ChannelWeb: {
+		OpRevert: {true, ""}, OpChoose: {true, ""},
+		OpAdd: {false, ""}, OpEdit: {false, ""}, OpSupersede: {false, ""}, OpRemove: {false, ""}, OpForget: {false, ""}, OpPin: {false, ""},
 	},
 }
 
@@ -204,11 +231,12 @@ type trustCell struct {
 var trustTable = map[bool]map[string]trustCell{
 	false: { // 믿을 수 있음(owner·agent)
 		OpAdd: {true, true, true}, OpEdit: {true, true, true}, OpSupersede: {true, true, true}, OpRemove: {true, true, true},
-		OpForget: {true, true, true}, OpRevert: {true, true, true}, OpPin: {true, true, true},
+		OpForget: {true, true, true}, OpRevert: {true, true, true}, OpPin: {true, true, true}, OpChoose: {true, true, true},
 	},
 	true: { // 믿을 수 없음(untrusted·system)
 		OpAdd: {true, false, false}, OpEdit: {true, false, false}, OpSupersede: {true, false, false}, OpRemove: {true, false, false},
 		OpForget: {true, false, false}, OpRevert: {true, false, false}, OpPin: {false, false, false},
+		OpChoose: {false, false, false}, // 바깥 글은 골라도 지금 글이 되지 않는다
 	},
 }
 
@@ -216,7 +244,7 @@ var trustTable = map[bool]map[string]trustCell{
 // level of trust.go; "" is agent). It is a pure function of its arguments and reads no database (계획 P-10), so
 // the same table holds whatever store is behind it. The callers in this package check it before they write:
 // save (add, supersede), update (edit, remove), the replacement of a named memory (supersede), the topic seat
-// (seatOf), pin (core.go) and forget.
+// (seatOf), pin (core.go), forget, and the links, review marks and audit marks (as edit).
 func writePolicy(channel, op, trust string) Permit {
 	c, ok := channelTable[channel][op]
 	if !ok || !c.allowed {

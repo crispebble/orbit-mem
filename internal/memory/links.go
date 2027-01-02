@@ -95,7 +95,11 @@ func scanLink(row interface{ Scan(...any) error }) (Link, error) {
 
 // Link links two memories, as one change with its ledger line: reverting
 // the line removes the link. A live link of the same pair is returned as is (created=false) and writes nothing.
+// A writer whose channel may not edit (the web page) gets ErrNotAllowed.
 func (s *Store) Link(in LinkInput) (Link, bool, error) {
+	if _, err := checkWrite(in.Who, OpEdit, ""); err != nil {
+		return Link{}, false, err
+	}
 	if err := in.check(); err != nil {
 		return Link{}, false, err
 	}
@@ -147,8 +151,11 @@ func (s *Store) linkChangeTx(tx *sql.Tx, in LinkInput) (Link, bool, error) {
 
 // LinkSaved links memory id with the memories of link by an AI's hand, for a save whose idempotency key was applied before:
 // the links of this call, all or none. Each is a change of its own, as Link makes it; a pair linked already and a link to id
-// itself make none.
+// itself make none. A writer whose channel may not edit gets ErrNotAllowed.
 func (s *Store) LinkSaved(id string, link []LinkTo, who Who) error {
+	if _, err := checkWrite(who, OpEdit, ""); err != nil {
+		return err
+	}
 	if len(link) == 0 {
 		return nil
 	}
@@ -323,7 +330,11 @@ func linkedAtTx(tx *sql.Tx, id string) (int64, error) {
 
 // Unlink removes the live link between two memories (keeping the row), by writer who, as one change with its
 // ledger line (ChangeUnlink): reverting the line brings the link back. No link is not an error and writes nothing.
+// A writer whose channel may not edit gets ErrNotAllowed, link or not.
 func (s *Store) Unlink(x, y, origin, reason string, who Who) (bool, error) {
+	if _, err := checkWrite(who, OpEdit, ""); err != nil {
+		return false, err
+	}
 	a, b := pair(x, y)
 	var id string
 	err := s.db.QueryRow(`SELECT id FROM memory_links WHERE a=? AND b=? AND removed_at=0`, a, b).Scan(&id)
@@ -491,8 +502,12 @@ func relinkTx(tx *sql.Tx, id string, link []LinkTo, unlink []UnlinkOf, now int64
 }
 
 // Relink links and unlinks memory id as one change with one ledger line (ChangeLink), by writer who: the line of a
-// memory_update that only changes links. It returns the change id, empty when nothing changed.
+// memory_update that only changes links. It returns the change id, empty when nothing changed. A writer whose
+// channel may not edit gets ErrNotAllowed.
 func (s *Store) Relink(id string, link []LinkTo, unlink []UnlinkOf, who Who) (string, error) {
+	if _, err := checkWrite(who, OpEdit, ""); err != nil {
+		return "", err
+	}
 	var change string
 	err := s.changeThenTx(func(tx *sql.Tx) error {
 		if err := s.late(tx).edits(id); err != nil {
