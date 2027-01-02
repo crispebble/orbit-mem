@@ -816,3 +816,16 @@ func TestChanges_밀려서_쓰이지_않은_고침의_줄은_그렇게_적는다
 		t.Errorf("밀린 줄:\n%s", text)
 	}
 }
+
+func TestChanges_서버로_온_쓰기의_머리에_앱_이름이_나온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	h.laptop.sync()
+	in := h.laptop.make("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통"))
+	in.Person = false // AI가 쓴 것이다
+	h.laptop.send(in, time.Second)
+	gs := groupsShown(h.page("/changes"))
+	if len(gs) != 1 || gs[0].Who != "거실 노트북의 Claude Code" {
+		t.Errorf("머리: %+v", gs)
+	}
+}

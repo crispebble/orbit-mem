@@ -837,7 +837,7 @@ func TestMemories_이력의_줄은_그_버전을_쓴_변경의_때와_곳을_말
 	args := rule("셋째 규칙", "셋째 글.", "셋")
 	args["supersedes"] = []string{b}
 	c := madeID(t, h.on("memory_save", args))
-	if line := versionLine(t, p.get("/memories/"+c, h.who.cookie).Body.String(), 1); !strings.Contains(line, "거실 노트북에서 옛 기억 대신 저장했습니다") {
+	if line := versionLine(t, p.get("/memories/"+c, h.who.cookie).Body.String(), 1); !strings.Contains(line, "거실 노트북의 Claude Code에서 옛 기억 대신 저장했습니다") {
 		t.Errorf("대신 저장한 기억의 첫 줄 %q", line)
 	}
 }
