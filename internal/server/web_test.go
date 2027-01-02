@@ -1036,3 +1036,34 @@ func TestWeb_쿠키_없는_로그아웃은_DB를_기다리지_않는다(t *testi
 		t.Errorf("%d %q %v", w.Code, w.Header().Get("Location"), cleared)
 	}
 }
+
+// 기억의 글은 글자로만 나온다. html/template이 글을 그대로 내보내는 형으로 바꾸면 그 지킴이 풀린다.
+func TestWebText_글을_그대로_내보내는_형을_쓰지_않는다(t *testing.T) {
+	raw := regexp.MustCompile(`\btemplate\.(HTML|HTMLAttr|JS|JSStr|CSS|URL|Srcset)\b`)
+	// 돌아갈 주소의 href 하나다. consent.go가 html.EscapeString으로 감싼다.
+	allowed := map[string]int{"consent.go template.HTMLAttr": 2}
+	var files []string
+	for _, pattern := range []string{"*.go", "../memview/*.go"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil || len(found) == 0 {
+			t.Fatal("볼 파일이 없다:", pattern, err)
+		}
+		files = append(files, found...)
+	}
+	seen := map[string]int{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, use := range raw.FindAllString(string(b), -1) {
+			seen[f+" "+use]++
+		}
+	}
+	if !maps.Equal(seen, allowed) {
+		t.Errorf("글을 그대로 내보내는 형의 쓰임: %v, 바라는 것 %v", seen, allowed)
+	}
+}
