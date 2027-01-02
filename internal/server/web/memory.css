@@ -249,14 +249,20 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   --g-spark: #dce8ff;
 }
 body:not(.graph-on) .gonly, body:not(.graph-on) .gresults { display: none; }
-/* 그래프를 그릴 수 없다는 안내. 스크립트가 켜진 화면에서는 그리기 전에 번쩍이지 않게 늦게 나온다: 스크립트가 돌면
-   그 전에 graph-on(그린다)이나 graph-off(못 그린다)를 붙이고, 끝내 돌지 않으면 늦게라도 나온다 */
-.gfallback { margin-top: 12px; animation: gshow 0s 4s backwards; }
+/* 그래프가 없는 화면의 「모든 기억」 단추. 까닭(그래프를 그릴 수 없다)은 스크립트가 꺼졌거나(scripting: none) 캔버스를 못
+   쓸 때(graph-off)만 말한다. 스크립트가 켜진 화면에서는 그리기 전에 번쩍이지 않게 단추만 늦게 나온다: 스크립트가 돌면 그
+   전에 graph-on(그린다)이나 graph-off를 붙이고, 늦거나 끝내 돌지 않으면 단추만 나온다. 자료를 못 받았을 때(graph-lost)도
+   단추만이다. */
+.gfallback { margin: 0; padding: 12px 0; background: none; box-shadow: none; animation: gshow 0s 4s backwards; }
+.gfallback > :not(.button) { display: none; }
 @keyframes gshow { from { visibility: hidden; } }
-.graph-off .gfallback { animation: none; }
-@media (scripting: none) { .gfallback { animation: none; } }
-.graph-lost .gfallback { margin: 0; padding: 12px 0; animation: none; background: none; box-shadow: none; }
-.graph-lost .gfallback > :not(.button) { display: none; }
+.graph-off .gfallback { margin-top: 12px; padding: 26px 22px 24px; background: var(--plate); box-shadow: var(--sh-plate); animation: none; }
+.graph-off .gfallback > :not(.button) { display: block; }
+.graph-lost .gfallback { animation: none; }
+@media (scripting: none) {
+  .gfallback { margin-top: 12px; padding: 26px 22px 24px; background: var(--plate); box-shadow: var(--sh-plate); animation: none; }
+  .gfallback > :not(.button) { display: block; }
+}
 .graph-on .gfallback { display: contents; background: none; box-shadow: none; animation: none; } /* 상자가 없어도 animation의 visibility는 단추에 물려진다 */
 .graph-on .gfallback > :not(.button) { display: none; }
 .page-graph .find .menu-on { display: none; margin-left: -8px; }
@@ -375,9 +381,16 @@ body:not(.graph-on) #graph { display: none; }
 .gmore { margin-top: 4px; color: var(--faint); font-size: 12px; }
 .gcard .gopen { display: flex; height: var(--form); margin-top: 14px; font-size: var(--ui); }
 
-/* 기억 하나의 작은 그래프(orbitGraph.around) */
-.gorbit { height: 340px; margin-top: 12px; }
+/* 기억 하나의 작은 그래프(orbitGraph.around). 스크립트와 캔버스가 있는 화면(html.orbits)에서만 자리가 있고, 자료를 못 받으면
+   hidden이다. 밝은 화면에서도 밤하늘이다. 위로 끌면 화면이 넘어가게 세로 밀기는 브라우저에 둔다. */
+.gorbit { display: none; }
+.orbits .gorbit:not([hidden]) { display: block; position: relative; height: 340px; margin-top: 12px; overflow: hidden; border-radius: 16px; background: radial-gradient(90% 80% at 50% 46%, #14213f 0, #0a1020 52%, #060910) #0a1020; box-shadow: 0 18px 40px -26px #0a1020; }
 .gorbit > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
+.gorbit > canvas.point { cursor: pointer; }
+.gorbit > a.ic { position: absolute; z-index: 2; top: 10px; right: 10px; --glass: #141a28b8; border-color: #dce4f524; border-radius: 9px; background: var(--glass); color: #dce6fa; }
+.gorbit > a.ic:hover { background: #2a3346; color: #fff; }
+.ties a.lit { background: var(--wash); }
+@media (max-width: 767px) { .orbits .gorbit:not([hidden]) { height: 350px; margin-inline: -6px; } }
 .gorbit > canvas.point { cursor: pointer; }
 
 @media (max-width: 1099px) {

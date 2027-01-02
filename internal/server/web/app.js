@@ -105,9 +105,10 @@
    * said in the notice part; a success takes that notice away.
    * @param {string} url
    * @param {URLSearchParams=} form
+   * @param {boolean=} quiet leave the notice part as it is: a failure is not said there
    * @returns {Promise<any>} the JSON of the answer; null for a 204, for a failure and when the whole page moves
    */
-  async function json(url, form) {
+  async function json(url, form, quiet) {
     const res = await ask(url, form);
     if (!res) return null;
     const theirs = res.headers?.get('Orbit-Account');
@@ -118,11 +119,11 @@
     if (res.ok && theirs) {
       try {
         const data = await res.json();
-        calm();
+        if (!quiet) calm();
         return data;
       } catch { /* 아래에서 알린다 */ }
     }
-    if (!leaving) tell();
+    if (!leaving && !quiet) tell();
     return null;
   }
 

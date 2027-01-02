@@ -7,8 +7,11 @@
 //   - 사람이 읽는 글은 #words의 data-…에서만 읽는다.
 //   - 색은 자료의 color와 CSS 변수(--g-…)에서 읽고, style 속성을 만들지 않는다.
 //
-// window.orbitGraph.around(box, id, { label, onPick })는 box에 기억 하나의 작은 그래프를 그린다. label은 그림을 읽어 주는 글,
-// onPick(id)은 점을 눌렀을 때의 일이다(없으면 그 기억의 화면으로 간다). { hover(id), end() }를 주고, 그리지 못하면 null이다.
+// window.orbitGraph.around(box, id, { label, onPick, onHover })는 box에 기억 하나의 작은 그래프를 그린다. label은 그림을 읽어
+// 주는 글, onPick(id)은 점을 눌렀을 때, onHover(id)는 손이 가리키는 점이 바뀌었을 때의 일이다(없으면 id는 null). { hover(id),
+// end() }를 주고, 그리지 못하면 null이다. 못 그린 까닭은 알리지 않는다: 아래 목록이 같은 내용이다.
+//
+// 기억 화면에서는 "이어진 기억"의 [data-orbit] 칸에 스스로 그린다. app.js가 기억 칸을 바꿔 끼우면 앞의 것을 끝내고 다시 그린다.
 (() => {
   'use strict';
   const TAU = Math.PI * 2, GOLD = 2.399963, DEPTH = 900;
@@ -75,7 +78,8 @@
       // 카드가 열려도 점은 제자리에 있다: 배치는 카드가 없을 때의 빈 자리로 정한다.
       const room = o.pad(false);
       const aspect = clamp((W - room.l - room.r) / Math.max(1, H - room.t - room.b), .45, 2.2), sx = Math.sqrt(aspect), sy = 1 / sx;
-      const key = Math.round(aspect * 6); if (key === shape) return; shape = key;
+      // 배치가 달라질 만큼 모양이 바뀐 때만 새로 놓는다. 경계 언저리에서 폭이 조금 바뀌는 것은 그대로 둔다
+      if (shape && Math.abs(aspect * 6 - shape) < .75) return; shape = Math.round(aspect * 6);
       const count = new Map(); for (const n of nodes) count.set(n.group, (count.get(n.group) || 0) + 1);
       for (const x of groups) { x.n = count.get(x.key) || 0; x.R = 8.6 * Math.sqrt(x.n) + 10; }
       // 여러 배치를 만들어 보고 이 화면을 가장 크게 채우는 것을 고른다. 같은 자료와 같은 모양이면 늘 같은 배치다.
@@ -110,13 +114,14 @@
     function size() {
       const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return false;
       pad = o.pad(!!sel);
-      const d = Math.min(2, window.devicePixelRatio || 1), wide = w !== W, was = shape;
-      if (wide || h !== H || d !== D) { W = w; H = h; D = d; canvas.width = W * D; canvas.height = H * D; }
+      const d = Math.min(2, window.devicePixelRatio || 1), was = shape;
+      if (w !== W || h !== H || d !== D) { W = w; H = h; D = d; canvas.width = W * D; canvas.height = H * D; }
       place();
       base = Math.max(.01, Math.min((W - pad.l - pad.r) / extent[0], (H - pad.t - pad.b) / extent[1]) * (o.local ? .98 : .97));
-      // 폭이나 배치가 바뀌면 보던 곳이 옮겨 간다: 고른 기억은 다시 따라가고, 고른 적용 대상은 다시 겨눈다
-      if (was && (wide || shape !== was)) {
-        if (sel) follow = true; else if (focus) toZone(); else if (shape !== was) goal.x = goal.y = goal.z = 0;
+      // 배치가 바뀌면 보던 곳이 옮겨 간다: 고른 기억은 다시 따라가고, 고른 적용 대상은 다시 겨눈다. 배치가 그대로면 사람이
+      // 끌거나 키워 둔 자리를 둔다
+      if (was && shape !== was) {
+        if (sel) follow = true; else if (focus) toZone(); else goal.x = goal.y = goal.z = 0;
       }
       return true;
     }
@@ -305,7 +310,8 @@
     /* ── 손 ── */
     const hitAt = (x, y, slack) => { let best = null, far = slack; for (const n of nodes) { if (n.lit < .05 || (o.local && n.ring === 0)) continue; const d = Math.hypot(n.sx - x, n.sy - y) - (n.R || 0); if (d < far) { far = d; best = n.id; } } return best; };
     const local = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-    const cursor = (point, drag) => { canvas.classList.toggle('point', point); canvas.classList.toggle('drag', drag); };
+    const cursor = (on, drag) => { canvas.classList.toggle('point', on); canvas.classList.toggle('drag', drag); };
+    const point = (id) => { if (id === hover) return; hover = id; o.onHover?.(id); }; // 손이 가리키는 점
     const hands = new Map(); let moved = 0, pinch = 0, finger = false;
     function zoomAt(f, x, y) { const z = clamp(goal.zoom * f, .7, 9), r = z / goal.zoom; if (x !== undefined) { const k = base * goal.zoom; goal.x += (x - cam.cx) / k * (1 - 1 / r); goal.y += (y - cam.cy) / k * (1 - 1 / r); follow = false; } goal.zoom = z; wake(); }
     canvas.addEventListener('pointerdown', (e) => { const p = local(e); finger = e.pointerType !== 'mouse'; if (!hands.size) moved = 0; hands.set(e.pointerId, p); pinch = 0; if (!o.local) canvas.setPointerCapture(e.pointerId); wake(); });
@@ -316,14 +322,14 @@
         if (hands.size === 2) { const other = [...hands.entries()].find(([i]) => i !== e.pointerId)[1], d = Math.hypot(p[0] - other[0], p[1] - other[1]); if (pinch) zoomAt(d / pinch, (p[0] + other[0]) / 2, (p[1] + other[1]) / 2); pinch = d; moved = 99; }
         else if (hands.size === 1) { const dx = p[0] - was[0], dy = p[1] - was[1]; moved += Math.abs(dx) + Math.abs(dy); if (moved > 5) { const k = base * cam.zoom; follow = false; goal.x -= dx / k; goal.y -= dy / k; cam.x -= dx / k; cam.y -= dy / k; cursor(false, true); } }
         hands.set(e.pointerId, p);
-      } else if (e.pointerType === 'mouse') { hover = hitAt(p[0], p[1], 9); cursor(!!hover, false); }
+      } else if (e.pointerType === 'mouse') { point(hitAt(p[0], p[1], 9)); cursor(!!hover, false); }
       wake();
     });
     const up = (e) => { hands.delete(e.pointerId); pinch = 0; cursor(false, false); wake(); };
     canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
     // 고르기는 click에서 한다. 손을 뗄 때 하면 바뀐 화면의 다른 것이 이어서 눌린다.
     canvas.addEventListener('click', (e) => { if (moved > 5) return; const p = local(e), id = hitAt(p[0], p[1], finger ? 22 : 9); if (id || !o.local) o.onPick(id); wake(); });
-    canvas.addEventListener('pointerleave', () => { mouse = null; hover = null; wake(); });
+    canvas.addEventListener('pointerleave', () => { mouse = null; point(null); wake(); });
     if (!o.local) canvas.addEventListener('wheel', (e) => { e.preventDefault(); const p = local(e); zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0016)), p[0], p[1]); }, { passive: false });
 
     const api = {
@@ -393,15 +399,67 @@
   async function around(box, id, o = {}) {
     const server = window.orbitMem, canvas = document.createElement('canvas');
     if (!server || !canvas.getContext('2d')) return null;
-    const data = await server.json('/graph.json?around=' + encodeURIComponent(id));
+    const data = await server.json('/graph.json?around=' + encodeURIComponent(id), undefined, true);
     if (!data || !box.isConnected || !data.memories.some((m) => m.id === id)) return null;
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', o.label || '');
     box.classList.add('gorbit');
+    box.hidden = false;
     box.prepend(canvas);
-    return engine(canvas, ringsOf(sceneOf(data), id), { local: true, center: id, pad: () => ({ l: 20, r: 20, t: 44, b: 28 }), onPick: o.onPick || ((v) => location.assign(pageOf(v))) });
+    return engine(canvas, ringsOf(sceneOf(data), id), { local: true, center: id, pad: () => ({ l: 20, r: 20, t: 44, b: 28 }), onPick: o.onPick || ((v) => location.assign(pageOf(v))), onHover: o.onHover });
   }
   window.orbitGraph = { around };
+
+  /* ── 기억 화면 ── */
+  const column = document.querySelector('[data-part="memory"]');
+  if (column && window.orbitMem && document.createElement('canvas').getContext('2d')) orbits(column);
+
+  // 기억 칸(column)의 작은 그래프를 칸의 내용과 함께 새로 그린다. 그래프는 화면에 보일 때 그린다: 좁은 화면의 목록만 보는
+  // 사람은 받지 않는다. 점과 목록의 줄은 서로를 밝히고, 점을 누르면 줄을 누른 것과 같다(app.js가 부분만 바꾼다).
+  function orbits(column) {
+    document.documentElement.classList.add('orbits'); // 칸의 자리를 연다(memory.css): 그리기 전부터 높이가 같다
+    let graph = null, seen = null, turn = 0;
+    function draw() {
+      const mine = ++turn;
+      seen?.disconnect();
+      graph?.end();
+      graph = null;
+      const box = column.querySelector('[data-orbit]');
+      if (!box) return;
+      const rows = new Map([...column.querySelectorAll('.ties a')].map((a) => [a.id.slice('tie-'.length), a]));
+      for (const [id, a] of rows) {
+        const on = () => graph?.hover(id), off = () => graph?.hover(null);
+        a.addEventListener('pointerenter', on);
+        a.addEventListener('focus', on);
+        a.addEventListener('pointerleave', off);
+        a.addEventListener('blur', off);
+      }
+      function pick(id) {
+        let a = id && rows.get(id);
+        if (a) { a.click(); return; }
+        if (!id) return;
+        // 두 걸음 건너의 기억은 줄이 없다: 같은 꼴의 링크를 만들어 누른다. 거르기(주소의 뒷부분)는 다른 줄의 것이다
+        a = document.createElement('a');
+        a.href = pageOf(id) + (rows.values().next().value?.search ?? '');
+        a.dataset.swap = 'memory notice';
+        box.append(a);
+        a.click();
+        a.remove();
+      }
+      seen = new IntersectionObserver(async (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        seen.disconnect();
+        const made = await around(box, box.dataset.orbit, { label: box.dataset.label, onPick: pick,
+          onHover: (id) => { for (const [k, a] of rows) a.classList.toggle('lit', k === id); } });
+        if (mine !== turn) made?.end(); // 그사이 다른 기억을 끼웠다
+        else if (made) graph = made;
+        else box.hidden = true;
+      });
+      seen.observe(box);
+    }
+    new MutationObserver(draw).observe(column, { childList: true });
+    draw();
+  }
 
   /* ── 그래프 화면 ── */
   const holder = document.getElementById('graph');
@@ -461,6 +519,8 @@
     // 연 자리가 없으면 키보드로 닫았을 때만 찾기 칸으로 간다.
     function select(id, from, by) {
       sel = dotsAt.has(id) ? id : '';
+      // 고른 기억은 이 이력에 적어 둔다: 「기억 열기」로 갔다가 돌아오면 같은 카드다. 주소는 바꾸지 않는다
+      history.replaceState({ ...history.state, at: sel }, '');
       const mine = ++asked;
       // 단추를 눌러도 초점을 주지 않는 브라우저에서는 닫을 때 body다
       const held = card.contains(document.activeElement) || (!!by && document.activeElement === document.body);
@@ -632,6 +692,10 @@
       if (e.target === search && search.value) return; // 찾는 칸의 Escape는 말을 지운다
       if (sel) select('', null, 'keys'); else reset();
     });
+    // 「그래프에서 보기」(?at=)로 왔으면 그 기억을 고른다. 돌아온 화면이면 고르고 있던 것이다. 그래프에 없는 id(남의 것, 없는 것)는
+    // 아무것도 고르지 않는다
+    const at = history.state?.at ?? new URLSearchParams(location.search).get('at');
+    if (at && dotsAt.has(at)) select(at, null);
     // 자료를 기다리는 동안 친 찾는 말과, 브라우저가 되살린 시간 막대를 화면에 맞춘다
     if (search.value.trim()) search.dispatchEvent(new Event('input'));
     if (Number(when.value) < 1000) scrub(Number(when.value));
