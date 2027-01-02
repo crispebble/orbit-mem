@@ -1,0 +1,30 @@
+{{/* 그래프(/graph). 스크립트가 없거나 캔버스를 쓸 수 없으면 제목과 그 까닭, #graph-list(.gfallback)만 보인다. 스크립트(graph.js)가 그리기 시작하면 body에
+   graph-on을 붙여 화면 전체를 밤하늘로 바꾸고, 여기 둔 찾기 칸, 단추 줄, 카드를 켠다(.gonly). 자료는 data-src와 data-find에서
+   받는다. 스크립트가 쓰는 글은 #words의 data-…에 있다. */}}
+{{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
+{{define "scripts"}}<script src="/graph.js" defer></script>{{end}}
+
+{{/* 머리 줄: 그리기 전에는 제목, 그린 뒤에는 찾기 칸. 찾은 기억의 목록은 키보드로 들어갔을 때만 보인다(점은 키보드로 누를 수 없다) */}}
+{{define "bar"}}<div class="top"><div class="piece glass find"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a><b aria-hidden="true">{{.Title}}</b>{{if not .Data.Start}}<span class="gfind gonly">{{template "micon" "search"}}<input id="gq" type="search" placeholder="{{.T "web.memory.graph.search"}}" aria-label="{{.T "web.memory.graph.search"}}" autocomplete="off" enterkeyhint="search"><small id="gcount" aria-live="polite"></small></span><ul class="gresults" id="gresults" aria-label="{{.T "web.memory.graph.results"}}"></ul>{{end}}</div></div>{{end}}
+
+{{define "work"}}<div class="col pg">
+{{template "bar" .}}
+<div class="scroll"><div class="pane">
+<div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+{{end}}{{template "exposed" .}}</div></div>
+{{if .Data.Start}}<div class="mem">{{template "welcome" .}}</div>
+{{else}}<h1 id="graph-title" tabindex="-1">{{.Title}}</h1>
+<div id="graph" data-src="/graph.json" data-find="/graph/find">
+<div class="gchips gonly" role="group" aria-label="{{.T "web.memory.places"}}"></div>
+<div class="gdock glass gonly"><button type="button" class="ic" id="gplay" aria-label="{{.T "web.memory.graph.play"}}" title="{{.T "web.memory.graph.play"}}">{{template "gicon" "play"}}{{template "gicon" "pause"}}</button><span class="gtime"><svg viewBox="0 0 1000 3" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="3"/><rect id="gfill" width="1000" height="3"/></svg><input type="range" id="gwhen" min="0" max="1000" value="1000" aria-label="{{.T "web.memory.graph.time"}}"></span><output id="gday" for="gwhen">{{.T "web.memory.day.today"}}</output><span class="gbar"></span><button type="button" class="ic gwide" id="gout" aria-label="{{.T "web.memory.graph.zoom_out"}}" title="{{.T "web.memory.graph.zoom_out"}}">{{template "gicon" "minus"}}</button><button type="button" class="ic gwide" id="gin" aria-label="{{.T "web.memory.graph.zoom_in"}}" title="{{.T "web.memory.graph.zoom_in"}}">{{template "gicon" "plus"}}</button><button type="button" class="ic" id="gfit" aria-label="{{.T "web.memory.graph.fit"}}" title="{{.T "web.memory.graph.fit"}}">{{template "gicon" "fit"}}</button></div>
+<aside class="gcard glass" id="gcard" aria-live="polite" hidden></aside>
+</div>
+<section class="plate mblank gfallback"><h2>{{.T "web.memory.graph.off"}}</h2>
+<p>{{.T "web.memory.graph.off_text"}}</p>
+<a class="button" id="graph-list" href="/memories">{{.T "web.menu.memories"}}</a></section>
+{{end}}</div></div>
+<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-search="{{.T "web.memory.graph.search"}}" data-found="{{.T "web.memory.graph.found"}}" data-canvas="{{.T "web.memory.graph.canvas"}}" data-close="{{.T "web.memory.graph.close"}}" data-open="{{.T "web.memory.graph.open"}}" data-ties="{{.T "web.memory.ties"}}" data-no-ties="{{.T "web.memory.graph.no_ties"}}" data-zoom-in="{{.T "web.memory.graph.zoom_in"}}" data-zoom-out="{{.T "web.memory.graph.zoom_out"}}" data-fit="{{.T "web.memory.graph.fit"}}" data-play="{{.T "web.memory.graph.play"}}" data-pause="{{.T "web.memory.graph.pause"}}" data-time="{{.T "web.memory.graph.time"}}" data-today="{{.T "web.memory.day.today"}}" data-tz="{{.Data.Zone}}" data-tz-offset="{{.Data.Offset}}" data-more="{{.T "web.memory.graph.more"}}" data-zones="{{.T "web.memory.places"}}"></div>
+</div>{{end}}
+
+{{/* 단추 줄의 아이콘. Lucide(ISC)의 길이다 */}}
+{{define "gicon"}}<svg class="mi g-{{.}}" viewBox="0 0 24 24" aria-hidden="true">{{if eq . "play"}}<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>{{else if eq . "pause"}}<rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/>{{else if eq . "minus"}}<path d="M5 12h14"/>{{else if eq . "plus"}}<path d="M5 12h14"/><path d="M12 5v14"/>{{else if eq . "fit"}}<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>{{end}}</svg>{{end}}
