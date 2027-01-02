@@ -30,7 +30,8 @@ func productsOf() place.Map {
 	return cfg.Products
 }
 
-// productsWait is the longest that sending the product pairs holds up a sync.
+// productsWait is the longest a sync waits for the request that sends the product pairs. The waits for the cloud folder's lock
+// and for the replica's writes are not counted in it.
 var productsWait = 5 * time.Second
 
 // sendProducts tells the server of d the product pairs of this computer, after a sync that received everything. Nothing is

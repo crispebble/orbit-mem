@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -136,5 +139,53 @@ func TestCloudSync_Products_보내기가_실패해도_출력과_종료_코드가
 	}
 	if asked != 2 {
 		t.Errorf("보내기 %d번", asked)
+	}
+}
+
+// 받기가 실패하면 짝을 보내지 않는다. 해시는 받은 쪽마다 적히므로 첫 쪽만 받은 때도 그렇다.
+func TestCloudSync_Products_받기가_실패하면_보내지_않는다(t *testing.T) {
+	c := newCloud(t)
+	home(t)
+	c.repoMemory(t, productRepo)
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+
+	pages := 0 // 이만큼의 쪽은 더 있다고 하며 주고 그 다음은 실패한다
+	left := 0
+	h := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != cloudapi.PathChanges {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if left == 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		left--
+		r.Header.Del("Accept-Encoding")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var out cloudapi.ChangesOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Products == nil {
+			t.Errorf("%d %s %v", rec.Code, rec.Body, err)
+		}
+		out.More = true
+		_ = json.NewEncoder(w).Encode(out)
+	})
+	round := 0
+	for _, pages = range []int{0, 1} {
+		for _, args := range [][]string{{"cloud", "sync"}, {"cloud", "sync", "--auto"}} {
+			round++ // 앞 차례가 잘못 보냈어도 보낼 것이 남게 제품을 바꾼다
+			writeConfig(t, shopConfig(fmt.Sprint("shop", round)))
+			c.requests()
+			left = pages
+			run(t, "", args...)
+			if left != 0 {
+				t.Fatalf("%v: 첫 쪽을 받지 않았다", args)
+			}
+			if sent := c.requests(); strings.Contains(sent, cloudapi.PathProducts) {
+				t.Errorf("%d쪽 받고 실패, %v: %s", pages, args, sent)
+			}
+		}
 	}
 }

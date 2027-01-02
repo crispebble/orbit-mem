@@ -2,7 +2,9 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -59,6 +61,8 @@ type productsRig struct {
 
 	mu   sync.Mutex
 	sent []cloudapi.ProductsIn
+	// put, when set, runs while a send of the pairs is under way; true says that it has answered in the server's place.
+	put func(w http.ResponseWriter) bool
 }
 
 func newProductsRig(t *testing.T) *productsRig {
@@ -76,6 +80,9 @@ func newProductsRig(t *testing.T) *productsRig {
 			r.mu.Lock()
 			r.sent = append(r.sent, in)
 			r.mu.Unlock()
+			if r.put != nil && r.put(w) {
+				return
+			}
 		}
 		h.ServeHTTP(w, req)
 	})
@@ -245,5 +252,76 @@ func TestProducts_2000쌍을_넘으면_최근에_바뀐_기억의_저장소부�
 	got := r.pairs()
 	if _, ok := got[lines[oldest]]; ok || len(got) != cloudapi.MaxProductPairs {
 		t.Errorf("%d쌍, 가장 오래된 것 %v", len(got), ok)
+	}
+}
+
+// 짝은 그것을 읽은 때의 연결로만 가고, 다른 연결의 사본과 상태를 바꾸지 않는다.
+func TestProducts_보내는_사이에_다른_연결이_되면_새_사본을_건드리지_않는다(t *testing.T) {
+	r := newProductsRig(t)
+	r.memoryOf("project:github.com/acme/web")
+	m := productMap(map[string][]string{"shop": {"github.com/acme/web"}})
+	if _, err := r.d.Sync(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := r.device("다시").Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.put = func(http.ResponseWriter) bool {
+		r.put = nil
+		if err := r.d.Connect(next); err != nil {
+			t.Error(err)
+		}
+		if _, err := r.d.Sync(context.Background(), 0); err != nil {
+			t.Error(err)
+		}
+		return false
+	}
+	if sent := r.send(m); len(sent) != 1 {
+		t.Fatalf("%+v", sent)
+	}
+	// 새 연결의 짝은 아직 서버에 없다: 앞 연결의 해시가 적혔으면 보내지 않는다
+	if sent := r.send(m); len(sent) != 1 {
+		t.Errorf("새 연결이 %+v", sent)
+	}
+}
+
+func TestProducts_거절당해도_연결의_상태는_그대로다(t *testing.T) {
+	r := newProductsRig(t)
+	r.memoryOf("project:github.com/acme/web")
+	if _, err := r.d.Sync(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	before := r.d.State()
+	r.put = func(w http.ResponseWriter) bool {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(cloudapi.Error{Code: cloudapi.CodeUnauthorized})
+		return true
+	}
+	err := r.d.SendProducts(t.Context(), productMap(map[string][]string{"shop": {"github.com/acme/web"}}))
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	if after := r.d.State(); after != before {
+		t.Errorf("%+v, 전에는 %+v", after, before)
+	}
+}
+
+func TestProducts_받는_중에는_읽지도_보내지도_않는다(t *testing.T) {
+	r := newProductsRig(t)
+	r.memoryOf("project:github.com/acme/web")
+	if _, err := r.d.Sync(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := r.d.lock(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	err = r.d.SendProducts(t.Context(), productMap(map[string][]string{"shop": {"github.com/acme/web"}}))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !errors.Is(err, ErrBusy) || len(r.sent) != 0 {
+		t.Errorf("%v %+v", err, r.sent)
 	}
 }
