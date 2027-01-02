@@ -131,6 +131,9 @@ func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
 		}
 	}
 	s.clearCookie(w)
+	// app.js는 찾은 말을 탭의 sessionStorage에 둔다. app.js가 없는 화면에서 로그아웃해도 남지 않게 브라우저가 지운다
+	// (암호화된 연결에서만 듣는다. 다른 연결에서는 다음 기억 화면의 app.js가 다른 계정의 것을 지운다)
+	w.Header().Set("Clear-Site-Data", `"storage"`)
 	toLogin(w, r, "out")
 }
 
