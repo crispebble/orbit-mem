@@ -73,6 +73,7 @@ func (s *Server) routes() []route {
 		{"GET /style.css", needAsset, s.style},
 		{"GET /memory.css", needAsset, s.memoryStyle},
 		{"GET /app.js", needAsset, s.appScript},
+		{"GET /graph.js", needAsset, s.graphScript},
 		{"GET /login", needPage, s.loginPage},
 		{"POST /login", needPage, s.logIn},
 		{"POST /logout", needPage, s.logOut}, // 로그인이 이미 끝났어도 쿠키를 지운다
@@ -87,6 +88,9 @@ func (s *Server) routes() []route {
 		{"GET /memories", needMemory, s.memoriesPage},
 		{"POST /memories", needMemory, s.findMemories},
 		{"GET /memories/{id}", needMemory, s.oneMemory},
+		{"GET /graph", needMemory, s.graphPage},
+		{"GET /graph.json", needMemory, s.graphJSON},
+		{"POST /graph/find", needMemory, s.findInGraph},
 
 		{"GET /connections", needWeb, s.connections},
 		{"GET /connections/{id}/access", needWeb, s.accessPage},

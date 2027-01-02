@@ -263,24 +263,15 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 		return nil, memory.ErrNotFound
 	}
 	token := s.sessionToken(r)
-	u, err := s.accounts.Session(token)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := s.accounts.Devices(user)
-	if err != nil {
-		return nil, err
-	}
-	pairs, err := s.accounts.ProductPairs(user)
+	from, err := s.placing(token, user)
 	if err != nil {
 		return nil, err
 	}
 	v := newView(r, "web.menu.memories")
 	page := &memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
 		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}}
-	names := map[string]string{}
-	for _, d := range devices {
-		page.devices[d.ID], names[d.ID] = d, d.Name
+	for _, d := range from.devices {
+		page.devices[d.ID] = d
 	}
 	err = s.spaces.readOwn(token, func(st *memory.Store) error {
 		all, err := st.List()
@@ -292,7 +283,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 			page.d.Start = &start
 			return nil
 		}
-		page.place(u.Space, all, pairs, names)
+		page.place(from.space, all, from.pairs, from.names)
 		return page.fill(st, all)
 	})
 	if err != nil {
@@ -303,6 +294,32 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 	}
 	v.Data = page.d
 	return v, nil
+}
+
+// placing is what the places of the memories of an account are made of, beside the memories.
+type placing struct {
+	space        string
+	devices      []Device          // 해제한 것도 있다
+	pairs, names map[string]string // memview.Places
+}
+
+// placing reads what the places of user, who is logged in with token, are made of.
+func (s *Server) placing(token, user string) (out placing, err error) {
+	u, err := s.accounts.Session(token)
+	if err != nil {
+		return out, err
+	}
+	out = placing{space: u.Space, names: map[string]string{}}
+	if out.devices, err = s.accounts.Devices(user); err != nil {
+		return out, err
+	}
+	if out.pairs, err = s.accounts.ProductPairs(user); err != nil {
+		return out, err
+	}
+	for _, d := range out.devices {
+		out.names[d.ID] = d.Name
+	}
+	return out, nil
 }
 
 // memoriesPager makes a memoriesData of the memories of one store.
@@ -321,8 +338,8 @@ type memoriesPager struct {
 	splits map[string][]memory.Split
 }
 
-// place fills the places of the sidebar and the heading. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
-func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names map[string]string) {
+// place fills the places of the sidebar and the heading, and gives the places it made. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
+func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names map[string]string) []memview.Place {
 	list := memview.Identify(space, memview.Places(all, pairs, names))
 	p.places, p.byID = map[string]memview.Place{}, map[string]memory.Memory{}
 	for _, at := range list {
@@ -358,6 +375,7 @@ func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names ma
 	} else {
 		p.d.ListHref = "/memories?in=" + p.q.In
 	}
+	return list
 }
 
 // here says whether m applies to the place of the query. 제품은 그 저장소와 폴더의 것을 담는다.
@@ -378,12 +396,24 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 		p.q.sort(out)
 		return out, false, nil
 	}
+	if out, err = p.matching(st, len(all), keep); err != nil {
+		return nil, false, err
+	}
+	capped = len(out) > searchMost
+	out = out[:min(len(out), searchMost)]
+	p.q.sort(out)
+	return out, capped, nil
+}
+
+// matching are the memories keep accepts that a search for the words of the query finds, the most relevant first, all of them.
+// of is how many memories the store holds.
+func (p *memoriesPager) matching(st *memory.Store, of int, keep func(memory.Memory) bool) (out []memory.Memory, err error) {
 	// AI가 쓰는 찾기와 같은 것이다. 한도를 화면의 거르기보다 먼저 걸면 뒤에 있는 맞는 기억이 사라지므로 모두 받는다.
 	// Enter(Near)는 처음부터 비슷한 말까지 보고, 치는 동안에는 낱말이 맞는 것이 없을 때만 본다.
 	for _, related := range []bool{p.q.Near, true} {
-		hits, err := st.Find(memory.FindInput{Query: p.q.Q, AllProjects: true, States: p.q.states(), Related: related, Limit: len(all) + 1})
+		hits, err := st.Find(memory.FindInput{Query: p.q.Q, AllProjects: true, States: p.q.states(), Related: related, Limit: of + 1})
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		for _, h := range hits {
 			if m, ok := p.byID[h.ID]; ok && keep(m) {
@@ -394,10 +424,7 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 			break
 		}
 	}
-	capped = len(out) > searchMost
-	out = out[:min(len(out), searchMost)]
-	p.q.sort(out)
-	return out, capped, nil
+	return out, nil
 }
 
 // openSplits reads the marks of split texts. One that cannot be read is logged and left out: the page still opens.
