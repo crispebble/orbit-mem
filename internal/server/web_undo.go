@@ -93,6 +93,8 @@ type doneNote struct {
 	version int    // 되살린 버전
 	// upto is the last ledger line of the screen a revert or a re-apply was pressed on (its through).
 	upto string
+	// pressed is when (ms) a press found everything as asked already: nothing was written that could say when.
+	pressed int64
 	// passed are the changes a refusal passed by, for its screen alone. 주소로 읽지 않는다: 남의 링크가 단추를 줄인다.
 	passed []string
 }
@@ -105,6 +107,7 @@ func doneOf(v url.Values) doneNote {
 	}
 	d.upto = v.Get("upto")
 	d.version, _ = strconv.Atoi(v.Get("v"))
+	d.pressed, _ = strconv.ParseInt(v.Get("t"), 10, 64)
 	return d
 }
 
@@ -126,6 +129,7 @@ func (d doneNote) addTo(back string) string {
 	}
 	if d.again {
 		v.Set("again", "1")
+		v.Set("t", strconv.FormatInt(d.pressed, 10))
 	}
 	if d.wrote != "" {
 		v.Set("wrote", d.wrote)
@@ -419,8 +423,13 @@ func (l ledger) latest() string {
 
 // justWeb says whether the line h was written over the web just now.
 func (p *memoriesPager) justWeb(h memory.LedgerHead) bool {
-	since := p.now.UnixMilli() - h.At
-	return h.Channel == channelWeb && since >= 0 && since < noticeFor.Milliseconds()
+	return h.Channel == channelWeb && p.justNow(h.At)
+}
+
+// justNow says whether the time at (ms) is within noticeFor before now.
+func (p *memoriesPager) justNow(at int64) bool {
+	since := p.now.UnixMilli() - at
+	return since >= 0 && since < noticeFor.Milliseconds()
 }
 
 // notice is what the screen says of the write d, nil when the ledger does not have it. back is the address of the
@@ -447,7 +456,7 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 	redo := d.what == "redo"
 	standing := l.standings[d.at]
 	if d.again {
-		if standing.Live != redo {
+		if standing.Live != redo || !p.justNow(d.pressed) {
 			return nil, nil
 		}
 		if redo {
@@ -919,6 +928,9 @@ func (s *Server) answerWrite(w http.ResponseWriter, r *http.Request, p *memories
 	})
 	switch {
 	case err == nil:
+		if done.again {
+			done.pressed = s.accounts.Now().UnixMilli()
+		}
 		http.Redirect(w, r, done.addTo(current(back)), http.StatusSeeOther)
 	case errors.Is(err, ErrNoSession):
 		s.loggedOut(w, r)
@@ -989,7 +1001,8 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, user, verb, back
 		s.memoryProblem(w, r, err)
 		return
 	}
-	u, perr := url.Parse(back)
+	// 거절의 화면은 지금의 것이다: 처음 쪽은 그사이 적힌 줄까지 묶는다.
+	u, perr := url.Parse(current(back))
 	if perr != nil {
 		u = &url.URL{Path: "/changes"}
 	}
@@ -1027,6 +1040,8 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, user, verb, back
 		s.memoryProblem(w, r, serr)
 		return
 	}
+	// 스크립트는 부분만 끼우므로 이 화면이 어느 주소의 것인지 알아야 한다: 막은 기억을 열었거나 없는 것 대신 목록이면 다르다.
+	w.Header().Set("Content-Location", screen.String())
 	s.show(w, http.StatusConflict, name, v)
 }
 

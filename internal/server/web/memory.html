@@ -27,7 +27,7 @@
 {{define "scripts"}}<script src="/graph.js" defer></script>{{end}}
 
 {{/* app.js가 넣는 글. 스크립트 안에는 글을 두지 않는다 */}}
-{{define "words"}}<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-prev="{{.T "web.memory.prev"}}" data-next="{{.T "web.memory.next"}}" data-ties="{{.T "web.memory.ties"}}"></div>{{end}}
+{{define "words"}}<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-unsure="{{.T "web.memory.unsure"}}" data-prev="{{.T "web.memory.prev"}}" data-next="{{.T "web.memory.next"}}" data-ties="{{.T "web.memory.ties"}}"></div>{{end}}
 
 {{/* 기억을 바꾸는 단추와 그 폼(writeForm). 스크립트 없이 보내고, 지금 계정의 표시를 함께 보낸다. */}}
 {{define "write"}}{{if .Form}}{{template "write-button" .}}{{else}}<form class="act" {{template "write-to" .}}>{{template "write-fields" .}}{{template "write-button" .}}</form>{{end}}{{end}}
