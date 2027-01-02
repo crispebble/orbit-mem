@@ -516,6 +516,25 @@ func TestUndo_화면을_연_뒤에_더한_변경은_되돌리지_않는다(t *te
 	}
 }
 
+func TestUndo_화면을_연_뒤에_그_줄이_달라졌으면_아무것도_바꾸지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	a := h.save(h.session("s-a"), memory.KindFact, "첫째", "첫째 글.", "")
+	h.save(h.session("s-a"), memory.KindFact, "둘째", "둘째 글.", "")
+	body := h.page("/changes")
+	all, single := one(t, body, "모두 되돌리기 2"), one(t, body, "되돌리기: 첫째")
+	who := h.terminal(h.laptop)
+	// 다른 곳에서 하나를 되돌렸다: 묶음의 단추는 남은 하나만 되돌리지 않는다.
+	h.w.later(time.Minute)
+	h.revert(who, a.ID)
+	h.refused(all, "그사이 바뀌었습니다")
+	// 다시 적용해 글이 같아져도 본 것과 다른 사슬이다.
+	h.w.later(time.Minute)
+	h.revert(who, a.ID)
+	h.refused(single, "그사이 바뀌었습니다")
+	h.refused(all, "그사이 바뀌었습니다")
+}
+
 func TestUndo_두_번_누르면_한_번만_적용되고_둘째는_이미_되돌렸다고_한다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
@@ -723,6 +742,13 @@ func TestUndo_로그인이_끝났으면_다시_로그인해도_저절로_실행�
 	if !maps.Equal(h.kept(), was) || toastText(body) != "" || h.w.memory(h.who.User, m.ID).State != memory.StateCurrent {
 		t.Errorf("저절로 실행됐다: %q", toastText(body))
 	}
+	// 문을 지난 뒤에 끝난 로그인도 쓰기가 다시 본다.
+	again := one(t, h.page("/changes?type=saved"), "되돌리기: 포트")
+	h.w.server.spaces.session = func(string) (User, error) { return User{}, ErrNoSession }
+	if got := h.press(again); got.Code != 303 || !strings.HasPrefix(got.Header().Get("Location"), "/login?") || !maps.Equal(h.kept(), was) {
+		t.Errorf("문 뒤에 끝난 로그인: %d %q", got.Code, got.Header().Get("Location"))
+	}
+	h.w.server.spaces.session = h.w.accounts.Session
 	// 중지된 계정도 같다. 마지막 관리자는 중지할 수 없어 관리자를 하나 더 둔다.
 	if err := h.w.accounts.SetAdmin(h.w.someone("민수").ID, true); err != nil {
 		t.Fatal(err)
