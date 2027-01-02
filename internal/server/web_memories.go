@@ -198,6 +198,8 @@ type memoryData struct {
 	Ties             []tie
 	Versions         []versionData // 새것부터
 	Count            int           // 쓰인 적이 있는 버전의 수
+	Change           *changeView   // 바뀐 것에서 연 기억: 본문 자리에 바뀐 곳을 함께 보인다
+	Split            *splitView    // 바뀐 것에서 연 두 글: 본문 자리에 두 글을 보인다
 }
 
 type chip struct {
@@ -274,7 +276,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 		return nil, err
 	}
 	v := newView(r, "web.menu.memories")
-	page := &memoriesPager{say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
+	page := &memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
 		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}}
 	names := map[string]string{}
 	for _, d := range devices {
@@ -305,6 +307,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 
 // memoriesPager makes a memoriesData of the memories of one store.
 type memoriesPager struct {
+	warn    func(error) // 화면을 막지 않는 읽기 실패를 기록한다
 	say     memview.Say
 	view    *view
 	now     time.Time
@@ -397,15 +400,21 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 	return out, capped, nil
 }
 
+// openSplits reads the marks of split texts. One that cannot be read is logged and left out: the page still opens.
+func (p *memoriesPager) openSplits(st *memory.Store) {
+	var err error
+	if p.splits, err = st.OpenSplits(nil); err != nil {
+		p.warn(err)
+	}
+}
+
 // fill makes the list and the memory beside it.
 func (p *memoriesPager) fill(st *memory.Store, all []memory.Memory) (err error) {
 	found, capped, err := p.found(st, all)
 	if err != nil {
 		return err
 	}
-	if p.splits, err = st.OpenSplits(nil); err != nil {
-		return err
-	}
+	p.openSplits(st)
 	d := p.d
 	d.Count = len(found)
 	if capped {
@@ -766,7 +775,10 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		if !lost && i > 0 && history[i-1].Action == versionLost && history[i-1].At == v.At && was != nil && looksSame(was.Memory, v.Memory) {
 			continue
 		}
-		line := lineOf(lines, m.ID, v.Version)
+		var line *memory.LedgerChange
+		if v.Action != memory.VersionImport { // 옮겨 온 버전을 쓴 줄은 이 저장소에 없다
+			line = lineOf(lines, m.ID, v.Version)
+		}
 		did := didText(p.say, v.Action)
 		switch {
 		case v.Action == "create" && replacedOthers(line, m.ID):
@@ -774,7 +786,7 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		case lost:
 			did = p.say("web.memory.did.edited")
 		case did != "":
-		case was != nil && was.Memory.Title == v.Memory.Title && was.Memory.Body == v.Memory.Body:
+		case was != nil && was.Memory.Title == v.Memory.Title && was.Memory.Body == v.Memory.Body && was.Memory.SupersededBy == v.Memory.SupersededBy:
 			did = changedWhat(p.say, was.Memory, v.Memory)
 		default:
 			did = p.say("web.memory.did.edited")
@@ -841,6 +853,8 @@ func (p *memoriesPager) sentence(at int64, who, did string) string {
 
 // lineOf is the ledger line that wrote the version of the memory id, nil when none did: a memory moved here has no line, and
 // a line that only linked it or attached a source to it wrote no version. 줄은 고치기 전의 버전 뒤부터 남긴 버전까지를 썼다.
+// 완전 삭제는 지운 기억의 앞 값을 줄에서 비운다(Before.Forgotten). 비운 줄이 쓴 버전은 못 찾으므로, 그 버전을 남긴 가장 오래된
+// 비운 줄로 본다.
 func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerChange {
 	for i := range lines {
 		l := &lines[i]
@@ -850,6 +864,11 @@ func lineOf(lines []memory.LedgerChange, id string, version int) *memory.LedgerC
 		if slices.Contains(l.Before.Created, id) ||
 			slices.ContainsFunc(l.Before.Memories, func(m memory.Memory) bool { return m.ID == id && version > m.Version }) {
 			return l
+		}
+	}
+	for i := len(lines) - 1; i >= 0; i-- { // lines는 새것부터다
+		if after, ok := lines[i].After[id]; ok && after.Version == version && len(lines[i].Before.Forgotten) > 0 {
+			return &lines[i]
 		}
 	}
 	return nil

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -58,6 +59,9 @@ type LedgerChange struct {
 	// Imported says that the line is a link or a core place that came with the move of memories into this store. A core
 	// place counts only when the connection that moved the memory gave it within a minute of the move.
 	Imported bool
+	// Lost are the memories for which the line wrote a text that was never in use (a late write that lost), as their
+	// history says of that version.
+	Lost []string
 	// Stuck is why the chain of the line cannot be reverted or applied again, nil when it can: ErrLedgerForgotten,
 	// ErrLedgerMoved, ErrNotRevertable, or ErrMovesTogether for a change that is held by those it moves with. It does
 	// not tell whether later changes refuse the revert; the revert itself does.
@@ -169,6 +173,11 @@ func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]stri
 // them can never be reverted here or they are not all in effect or all reverted. heads are all the lines (ledgerHeads),
 // read by q as the rest is. 화면과 함께 되돌리는 쓰기가 이 함수 하나로 같은 답을 낸다. 화면의 묶음이 갈리는지는 보지 않는다.
 func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, error) {
+	return blockStuckWith(q, heads, ids, nil)
+}
+
+// blockStuckWith는 have에 있는 줄을 다시 읽지 않는 blockStuck이다. 화면은 보일 줄을 이미 읽었다.
+func blockStuckWith(q querier, heads []LedgerHead, ids []string, have map[string]LedgerEntry) (map[string]error, error) {
 	standings, firstOf, blocks := standingsOf(heads)
 	blockOf := func(first string) []string {
 		if block, ok := blocks[first]; ok {
@@ -187,9 +196,20 @@ func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, 
 			}
 		}
 	}
-	lines, err := linesByID(q, need)
-	if err != nil {
-		return nil, err
+	lines, missing := map[string]LedgerEntry{}, []string{}
+	for _, id := range need {
+		if e, ok := have[id]; ok {
+			lines[id] = e
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		more, err := linesByID(q, missing)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(lines, more)
 	}
 	f, err := presentTx(q, lines)
 	if err != nil {
@@ -360,15 +380,35 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 	}
 	out := make([]LedgerChange, len(lines))
 	ids := make([]string, len(lines))
+	have := map[string]LedgerEntry{}
+	// 남긴 버전은 줄마다 묻지 않고 한 번에 읽는다: 메뉴의 수는 화면마다 7일 치 줄을 모두 읽는다.
+	versions, err := leftVersionsOf(s.db, lines)
+	if err != nil {
+		return nil, err
+	}
 	for i, e := range lines {
-		c := LedgerChange{LedgerEntry: e}
-		var err error
-		if c.After, err = leftBy(s.db, e); err != nil {
-			return nil, err
+		c := LedgerChange{LedgerEntry: e, After: map[string]Memory{}, Reasons: map[string]string{}}
+		for id, v := range leftNumbers(e) {
+			left, ok := versions[versionKey{id, v}]
+			if !ok {
+				continue
+			}
+			c.After[id] = left.memory
+			// 완전히 지운 기억의 까닭은 지운 글을 담을 수 있어 뺀다.
+			if left.reason != "" && !slices.Contains(e.Before.Forgotten, id) {
+				c.Reasons[id] = left.reason
+			}
 		}
-		if c.Reasons, err = reasonsLeft(s.db, e, c.After); err != nil {
-			return nil, err
+		for id, v := range leftNumbers(e) {
+			lost, err := lostBetween(s.db, id, targetVersion(e, id), v)
+			if err != nil {
+				return nil, err
+			}
+			if lost {
+				c.Lost = append(c.Lost, id)
+			}
 		}
+		have[e.ID] = e
 		for _, id := range uniq(slices.Concat(linksMade(e.Before), e.Before.LinksGone)) {
 			if l, err := s.linkByID(id); err == nil {
 				c.Linked = append(c.Linked, l)
@@ -385,7 +425,7 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	stuck, err := blockStuck(s.db, heads, ids)
+	stuck, err := blockStuckWith(s.db, heads, ids, have)
 	if err != nil {
 		return nil, err
 	}
@@ -395,8 +435,8 @@ func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 	return out, nil
 }
 
-// leftBy는 줄 e가 남긴 버전이다. 바꾼 뒤의 버전을 적지 않은 옛 줄은 바로 다음 버전을 남겼다고 본다(wroteVersion과 같다).
-func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
+// leftNumbers는 줄 e가 남긴 버전의 번호다. 바꾼 뒤의 버전을 적지 않은 옛 줄은 바로 다음 버전을 남겼다고 본다(wroteVersion과 같다).
+func leftNumbers(e LedgerEntry) map[string]int {
 	versions := map[string]int{}
 	for _, id := range writtenMemories(e) {
 		versions[id] = targetVersion(e, id) + 1
@@ -404,8 +444,13 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 	for id, v := range e.Before.After {
 		versions[id] = v
 	}
+	return versions
+}
+
+// leftBy는 줄 e가 남긴 버전이다.
+func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 	out := map[string]Memory{}
-	for id, v := range versions {
+	for id, v := range leftNumbers(e) {
 		if m, ok, err := versionSnapshotTx(q, id, v); err != nil {
 			return nil, err
 		} else if ok {
@@ -415,25 +460,61 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 	return out, nil
 }
 
-// reasonsLeft는 줄 e가 남긴 버전(after)에 적힌 까닭이다. 완전히 지운 기억의 것은 지운 글을 담을 수 있어 뺀다.
-func reasonsLeft(q querier, e LedgerEntry, after map[string]Memory) (map[string]string, error) {
-	out := map[string]string{}
-	for id, m := range after {
-		if slices.Contains(e.Before.Forgotten, id) {
-			continue
-		}
-		var reason string
-		err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, id, m.Version).Scan(&reason)
-		if errors.Is(err, sql.ErrNoRows) { // 남긴 버전을 읽은 뒤에 완전히 지웠다
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		if reason != "" {
-			out[id] = reason
+// lostBetween은 기억 id의 버전 from과 to 사이에 쓰인 적 없는 글의 버전이 있는지다. 한 줄이 버전을 하나만 남기면 묻지 않는다.
+func lostBetween(q querier, id string, from, to int) (lost bool, err error) {
+	if from == 0 || to-from < 2 {
+		return false, nil
+	}
+	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=? AND version>? AND version<? AND action=?)`,
+		id, from, to, actionSplitLost).Scan(&lost)
+	return lost, err
+}
+
+type versionKey struct {
+	id      string
+	version int
+}
+
+type leftVersion struct {
+	memory Memory
+	reason string
+}
+
+// leftVersionsOf는 lines가 남긴 버전을 질의 하나로 읽는다. 없는 버전은 빠진다.
+func leftVersionsOf(q querier, lines []LedgerEntry) (map[versionKey]leftVersion, error) {
+	var want [][2]any
+	for _, e := range lines {
+		for id, v := range leftNumbers(e) {
+			want = append(want, [2]any{id, v})
 		}
 	}
-	return out, nil
+	list, err := json.Marshal(want)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(`SELECT v.memory_id, v.version, v.snapshot, v.reason FROM json_each(?) w
+		CROSS JOIN memory_versions v ON v.memory_id=json_extract(w.value,'$[0]') AND v.version=json_extract(w.value,'$[1]')`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[versionKey]leftVersion{}
+	for rows.Next() {
+		var k versionKey
+		var raw, reason string
+		if err := rows.Scan(&k.id, &k.version, &raw, &reason); err != nil {
+			return nil, err
+		}
+		if _, ok := out[k]; ok {
+			continue
+		}
+		m, err := decodeSnapshot([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		out[k] = leftVersion{m, reason}
+	}
+	return out, rows.Err()
 }
 
 // RemovalNote is what a screen shows of the reason of a removal: the words a person or an AI wrote. Of one a learning

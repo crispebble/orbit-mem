@@ -38,8 +38,9 @@ var returnPaths = []string{"/memories", "/memories/{id}", "/changes", "/changes/
 
 var (
 	returnIDs    = map[string]func(string) bool{"{id}": memory.ValidMemoryID, "{change}": memory.ValidOp}
-	returnValues = map[string]func(string) bool{"in": placeForm.MatchString, "through": memory.ValidOp, "after": memory.ValidOp}
-	placeForm    = regexp.MustCompile(`^[0-9a-f]{6}$`) // memview.PlaceID
+	returnValues = map[string]func(string) bool{"in": placeForm.MatchString, "through": memory.ValidOp, "after": memory.ValidOp,
+		"type": validRowKind, "from": fromForm.MatchString, "split": memory.ValidMemoryID}
+	placeForm = regexp.MustCompile(`^[0-9a-f]{6}$`) // memview.PlaceID
 )
 
 const longestReturn = 512 // 돌아올 주소(바이트)

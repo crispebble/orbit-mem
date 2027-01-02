@@ -59,6 +59,7 @@ type Server struct {
 
 	memoryPaths map[string]bool // 이 서버에 있는 기억 화면의 길(web_return.go)
 	searches    searchQueue     // 로그인마다 도는 찾기 하나(searches.go)
+	counted     menuCache       // 메뉴의 수(menu_counts.go)
 }
 
 // New is a Server on the data folder dir. logs may be nil.

@@ -46,8 +46,8 @@ type OtherText struct {
 	Trust string `json:"trust,omitempty"`
 }
 
-// maxSplitsShown is how many marks of one memory OpenSplits gives.
-const maxSplitsShown = 3
+// MaxSplitsShown is how many marks of one memory OpenSplits gives: at that many there may be more.
+const MaxSplitsShown = 3
 
 // The bases of a mark that name no version (splitNote.Base).
 const (
@@ -203,7 +203,7 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	out := map[string][]Split{}
 	for _, m := range marks {
 		have := out[m.MemoryID]
-		if len(have) == maxSplitsShown {
+		if len(have) == MaxSplitsShown {
 			continue
 		}
 		one, err := splitTx(s.db, m, have)

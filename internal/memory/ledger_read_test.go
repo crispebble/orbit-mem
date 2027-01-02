@@ -678,8 +678,8 @@ func TestLearnRemoveNote_사람이나_AI가_적은_말만_남긴다(t *testing.T
 // 목록을 읽는 사이 기억이 완전히 지워지면 그 버전이 없다.
 func TestLedgerReadChanges_읽는_사이_지워진_버전의_까닭은_건너뛴다(t *testing.T) {
 	s, _ := newTestStore(t)
-	got, err := reasonsLeft(s.DB(), LedgerEntry{}, map[string]Memory{"m-000000000000": {Version: 1}})
+	got, err := leftVersionsOf(s.DB(), []LedgerEntry{{Before: LedgerBefore{After: map[string]int{"m-000000000000": 1}}}})
 	if err != nil || len(got) != 0 {
-		t.Errorf("%q %v", got, err)
+		t.Errorf("%v %v", got, err)
 	}
 }

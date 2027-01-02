@@ -20,6 +20,7 @@ const (
 	RowReplaced RowKind = "replaced" // 대체
 	RowMerged   RowKind = "merged"   // 합침
 	RowRemoved  RowKind = "removed"  // 치움
+	RowImported RowKind = "imported" // 옮겨 옴: 옮겨 온 연결과 핵심. 변경의 갈래로 거르지 않는다
 )
 
 // Block is why a row has no button of its own.
@@ -96,7 +97,7 @@ type sentence struct {
 
 var sentences = []sentence{
 	{name: "saved"}, {name: "edited"}, {name: "retitled"}, {name: "chose"}, {name: "kept"}, {name: "nothing"},
-	{name: "removed"}, {name: "file"},
+	{name: "removed"}, {name: "file"}, {name: "lost", many: true},
 	{name: "linked", args: 1}, {name: "unlinked", args: 1}, {name: "replaced", args: 1}, {name: "merged", args: 1},
 	{name: "gone", many: true}, {name: "away", many: true},
 	{name: "restored", many: true}, {name: "reverted", many: true}, {name: "revived", many: true},
@@ -152,7 +153,7 @@ func Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row {
 		}
 		r.setBlock(block, say)
 		if c.Imported {
-			r.imported = true
+			r.imported, r.Kind = true, RowImported
 			if c.ProposalKind == memory.ChangeLink {
 				r.links = max(1, len(linksMade(c)))
 			} else {
@@ -523,6 +524,10 @@ func changed(c memory.LedgerChange, b, a memory.Memory, revert bool) (event, boo
 		} else {
 			e.name = "reverted"
 		}
+	}
+	// 밀린 쓰기는 지금 글 그대로의 버전을 남긴다: 이력과 같이 그 글이 쓰이지 않았다고 적는다.
+	if slices.Contains(c.Lost, b.ID) && (e.name == "changed" || e.name == "sourced" || e.name == "reviewed") {
+		e.name = "lost"
 	}
 	return e, true
 }
