@@ -364,7 +364,7 @@ func TestLate_여기서_바꾼_것이_없던_쓰기의_되돌리기는_받고_�
 			did := w.pcs[0].writes(h10, "", []string{oldID}, x.mine)
 			undo := w.pcs[0].writes(h11, "", []string{oldID}, reverting(did.late.Op))
 			again := w.pcs[0].writes(h12, "", []string{oldID}, reverting(undo.late.Op))
-			c.t = w.left.Add(h13) // 그보다 나중에 치운 것이면 그때가 원장에 남는다
+			c.t = c.t.Add(time.Hour)
 			if err := x.other(s); err != nil {
 				t.Fatal(err)
 			}

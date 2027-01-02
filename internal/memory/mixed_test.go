@@ -590,7 +590,7 @@ func (w *mixed) about(op *mixedWrite, l *Late) bool {
 }
 
 // movedOn은 컴퓨터가 쓴 본문 body가 이제 어느 컴퓨터에도 서 있지 않은지다. 쓴 쪽이 그 글을 지나갔는데 다른 쓰기의 되돌리기가 서버에서만 도로 세운
-// 것이면, 밀려도 알릴 글이 아니다.
+// 것이면, 밀려도 알릴 글이 아니다(씨앗 12: 서 있지 않은 글은 약속에 들지 않는다).
 func (w *mixed) movedOn(body string) bool {
 	wrote := false
 	for _, pc := range w.pcs {
@@ -628,7 +628,7 @@ func (w *mixed) followed(id, body string, shown func(id, body string) bool, seen
 			next := id
 			if mine.Body == body {
 				if next = mine.SupersededBy; mine.State == StateRemoved {
-					return true
+					return w.movedOn(body)
 				}
 				mine = op.late.Mine[next]
 			}
@@ -823,7 +823,7 @@ func (w *mixed) alsoSet(undo *mixedWrite, id, body string) bool {
 	return false
 }
 
-// redoes는 쓰기 op가 같은 컴퓨터의 쓰기 sent 가운데 되돌리기를 되돌렸는지다. 둘을 합치면 그 컴퓨터가 바꾼 것은 없다.
+// redoes는 쓰기 op가 같은 컴퓨터의 쓰기 sent 가운데 되돌리기를 되돌렸는지다. 둘을 합치면 그 컴퓨터가 바꾼 것은 없다(씨앗 365).
 func redoes(sent []*mixedWrite, op *mixedWrite) bool {
 	return strings.HasSuffix(op.what, "되돌리기") && slices.ContainsFunc(sent, func(o *mixedWrite) bool {
 		return strings.HasSuffix(o.what, "되돌리기") && slices.Contains(op.late.Undone, o.late.Op)
@@ -1117,7 +1117,8 @@ func (w *mixed) undone(op *mixedWrite, before, after mixedStand) {
 		}
 	}
 	for _, m := range w.marks() {
-		// 다른 세션이 같은 글을 다시 저장했으면 그 글은 그 세션의 것이기도 하다: 밀렸으면 표시로 보여야 한다
+		// 다른 세션이 같은 글을 다시 저장했으면 그 글은 그 세션의 것이기도 하다: 밀렸으면 표시로 보여야 한다.
+		// 되살리기가 다시 고른 글도 그렇다: 처음 쓴 줄만 되돌렸으면 되살린 말이 남는다(씨앗 57)
 		resaid := slices.ContainsFunc(claims, func(c claim) bool { return c.others && c.id == m.holder && c.body == m.lost }) ||
 			slices.ContainsFunc(before.lines, func(l mixedLine) bool { return !mine[l.id] && w.restated(l.id, m.holder, m.lost) })
 		if key := m.holder + " " + m.lost; m.ResolvedAt == 0 && wrote[key] && !others[key] && !resaid {
