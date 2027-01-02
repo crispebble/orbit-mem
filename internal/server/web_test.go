@@ -115,7 +115,7 @@ func (p *pages) login(name, password string) *http.Cookie {
 	p.t.Helper()
 	w := p.post("/login", nil, url.Values{"user": {name}, "password": {password}})
 	c := sessionCookie(w)
-	if w.Code != 303 || w.Header().Get("Location") != "/connections" || c == nil {
+	if at := w.Header().Get("Location"); w.Code != 303 || at != "/connections" && at != "/memories" || c == nil { // 어느 쪽인지는 TestFirstPage가 본다
 		p.t.Fatalf("로그인: %d %q", w.Code, w.Header().Get("Location"))
 	}
 	return c
@@ -446,7 +446,7 @@ func TestWeb_로그인_없이_목록을_열면_로그인한_뒤_목록으로_간
 	if w := p.get("/connections", nil); w.Code != 303 || w.Header().Get("Location") != "/login" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Location"))
 	}
-	// 돌아갈 곳은 요청에서 받지 않는다
+	// 모르는 곳으로는 보내지 않는다. 받는 주소는 web_return_test.go가 본다
 	w := p.post("/login?next=https://evil.example.com/&return_to=//evil.example.com", nil,
 		url.Values{"user": {"하영"}, "password": {goodPassword}, "next": {"https://evil.example.com/"}})
 	if w.Code != 303 || w.Header().Get("Location") != "/connections" {

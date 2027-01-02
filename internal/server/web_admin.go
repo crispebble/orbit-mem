@@ -25,17 +25,21 @@ import (
 type viewer struct {
 	name    string
 	admin   bool
-	section string // 메뉴에서 지금 있는 곳: 길의 첫 마디
-	waiting int    // 승인을 기다리는 가입 요청. 관리자에게만 센다
-	disk    string // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	section string       // 메뉴에서 지금 있는 곳: 길의 첫 마디
+	waiting int          // 승인을 기다리는 가입 요청. 관리자에게만 센다
+	disk    string       // 디스크가 모자라다는 글의 키. 관리자의 화면에만 있다
+	pages   []memoryPage // 메뉴에 놓을 기억 화면
+	mark    string       // 계정의 표시(accountMark)
+	scripts bool         // 스크립트를 쓸 수 있는 길인가
 }
 
 type viewerKey struct{}
 
-// withViewer is r with the account u of its web session, for the pages made for it.
-func (s *Server) withViewer(r *http.Request, u User) *http.Request {
+// withViewer is r, for a route of need n, with the account u of its web session, for the pages made for it. 기억 DB는 읽지 않는다: 그것이
+// 깨져도 연결 관리와 계정은 나온다.
+func (s *Server) withViewer(r *http.Request, u User, n need) *http.Request {
 	section, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	who := &viewer{name: u.Name, admin: u.Admin, section: section}
+	who := &viewer{name: u.Name, admin: u.Admin, section: section, pages: s.menuPages(), mark: accountMark(u.ID), scripts: n == needMemory}
 	if u.Admin {
 		waiting, err := s.accounts.Applicants()
 		if err != nil {

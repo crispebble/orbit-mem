@@ -107,7 +107,7 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request, _ Identity) {
 		toLogin(w, r, "requested"+then)
 		return
 	}
-	if err := s.signIn(w, r, u); err != nil { // 계정은 만들었다: 로그인만 남았다
+	if _, err := s.signIn(w, r, u); err != nil { // 계정은 만들었다: 로그인만 남았다
 		s.log.Printf("error %v", err)
 		toLogin(w, r, "signed-up"+then)
 		return
