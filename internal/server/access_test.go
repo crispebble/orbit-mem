@@ -6,13 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -359,7 +364,8 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
 		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
-		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /memories"},
+		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /changes/{change}/redo",
+			"POST /changes/{change}/undo", "POST /memories", "POST /memories/{id}/restore", "POST /memories/{id}/split"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
 		needAsset:  {"GET /memory.css", "GET /style.css"},
@@ -452,6 +458,109 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 	if !seen["maintain"] || !seen["with"] || !seen["look"] || !seen["memory.WebConnection"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
 	}
+}
+
+// 웹의 쓰기는 되돌리기, 되살리기, 두 글 고르기뿐이다(web_undo.go). 서버가 부르는 저장소의 메서드는 모두 여기에 적는다: 읽는 것이거나,
+// 정한 파일에서만 부르는 쓰기다. 형을 보고 고른다: 부르지 않고 값으로 넘기는 것과, 인터페이스를 거친 쓰기의 이름도 본다.
+func TestSource_웹의_길은_정한_저장소_쓰기만_부른다(t *testing.T) {
+	writes := map[string][]string{
+		"RevertChanges": {"web_undo.go"}, "RestoreSeen": {"web_undo.go"}, "ChooseSplit": {"web_undo.go"},
+		// 기기의 토큰을 받는 길
+		"Forget": {"http.go"}, "SetPin": {"import.go"}, "Link": {"import.go"}, "ImportWith": {"import.go"}, "ApplyLearn": {"learn.go"},
+		// 하루 손질과 백업(사람의 글을 바꾸는 길이 아니다)
+		"Tidy": {"upkeep.go"}, "ClaimDay": {"upkeep.go"}, "DailyBackup": {"upkeep.go"}, "RestoreCopy": {"upkeep.go"},
+		"EraseLeft": {"upkeep.go"}, "PruneToolRecords": {"upkeep.go"},
+	}
+	reads := []string{"Changes", "Clock", "Close", "Core", "Count", "CurrentCount", "Exists", "Find", "Get", "History", "IsForgotten",
+		"LateAt", "LearnAt", "LedgerAbout", "LedgerChanges", "LedgerHeads", "List", "OpenSplits", "Used", "Viewer"}
+	store, who := reflect.TypeFor[*memory.Store](), reflect.TypeFor[memory.Who]()
+	takesWho := func(m reflect.Method) bool {
+		for i := range m.Type.NumIn() {
+			in := m.Type.In(i)
+			if in == who {
+				return true
+			}
+			if in.Kind() == reflect.Struct {
+				for j := range in.NumField() {
+					if in.Field(j).Type == who {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	// 이 시험이 쓰는 이를 알아보는지: 직접 받는 것과 칸에 싣는 것.
+	for name, want := range map[string]bool{"RevertChange": true, "Unpin": true, "Unlink": true, "UpdateWith": true, "SaveWith": true,
+		"Decide": true, "Forget": true, "LedgerHeads": false} {
+		if m, ok := store.MethodByName(name); !ok || takesWho(m) != want {
+			t.Errorf("memory.Store.%s: 있는가 %v, 쓰는 이를 받는가가 %v여야 한다", name, ok, want)
+		}
+	}
+	for _, name := range reads {
+		if m, ok := store.MethodByName(name); !ok || takesWho(m) {
+			t.Errorf("읽는 것의 memory.Store.%s: 없거나 쓰는 이를 받는다", name)
+		}
+	}
+	seen := map[string]bool{}
+	for _, use := range storeUses(t, writes) {
+		seen[use.name] = true
+		if files, write := writes[use.name]; write {
+			if !slices.Contains(files, use.file) {
+				t.Errorf("%s: %s는 %v에서만 부른다", use.at, use.name, files)
+			}
+		} else if !slices.Contains(reads, use.name) {
+			t.Errorf("%s: 저장소의 %s는 적어 두지 않은 메서드다", use.at, use.name)
+		}
+	}
+	for _, name := range append(slices.Collect(maps.Keys(writes)), reads...) {
+		if !seen[name] {
+			t.Errorf("%s를 부르는 곳이 없다: 이 시험이 보는 이름이 낡았다", name)
+		}
+	}
+}
+
+// storeUse is a method of *memory.Store that a file of this package names.
+type storeUse struct{ name, file, at string }
+
+// storeUses type checks this package and gives every use of a method of *memory.Store, and every method of an interface
+// whose name is one of writes.
+func storeUses(t *testing.T, writes map[string][]string) (out []storeUse) {
+	testtier.Heavy(t, "go list")
+	t.Helper()
+	list, err := exec.Command("go", "list", "-export", "-deps", "-f", "{{.ImportPath}}={{.Export}}", ".").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exports := map[string]string{}
+	for _, line := range strings.Fields(string(list)) {
+		path, file, _ := strings.Cut(line, "=")
+		exports[path] = file
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := slices.Collect(maps.Values(pkgs["server"].Files))
+	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	config := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) { return os.Open(exports[path]) })}
+	if _, err := config.Check("github.com/crispebble/orbit-mem/internal/server", fset, files, info); err != nil {
+		t.Fatal(err)
+	}
+	for sel, chosen := range info.Selections {
+		if chosen.Kind() == types.FieldVal {
+			continue
+		}
+		recv := chosen.Obj().Type().(*types.Signature).Recv().Type()
+		_, write := writes[sel.Sel.Name]
+		if recv.String() != "*github.com/crispebble/orbit-mem/internal/memory.Store" && !(write && types.IsInterface(recv)) {
+			continue
+		}
+		at := fset.Position(sel.Pos())
+		out = append(out, storeUse{sel.Sel.Name, filepath.Base(at.Filename), at.String()})
+	}
+	return out
 }
 
 // whoMade are the places of f that make a memory.Who of their own instead of writing with the one they were given: a writer that

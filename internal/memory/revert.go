@@ -793,8 +793,10 @@ type RevertConflict struct {
 	// SameSession says with Confirmed that the lines Later are of the session of Change after all: it said the same again in a way
 	// that is no mere save, which only the revert of those takes back.
 	SameSession bool `json:"sameSession,omitempty"`
+	// Back says that Memory already holds what it held before Change: nothing is left to undo on it.
+	Back bool `json:"back,omitempty"`
 	// Rest are the changes of the session, newest first, that Revert undoes one after the other in this order as things stand
-	// now: each was tried (Store.undoable). Only with Confirmed, and empty for the revert of one change.
+	// now: each was tried (Store.undoable). Only with Confirmed, and empty for the revert of one change and of chosen ones (RevertChanges).
 	Rest []string `json:"rest,omitempty"`
 }
 
@@ -848,26 +850,37 @@ func (s *Store) Revert(changeID string, who Who) (RevertResult, error) {
 
 func (s *Store) revertChange(changeID string, who Who, reason string) (RevertResult, error) {
 	return s.revertPlanned(who, reason, func(tx *sql.Tx) (undoPlan, error) {
-		e, err := ledgerLineTx(tx, changeID)
+		p, err := onlyLineTx(tx, changeID)
 		if errors.Is(err, ErrInvalid) {
 			if did, ok := s.changedNothingTx(tx, changeID); ok {
 				return undoPlan{unchanged: &did}, nil
 			}
 		}
-		only := []LedgerEntry{e}
-		return undoPlan{read: only, set: only, about: only}, err
+		return p, err
 	})
+}
+
+// onlyLineTx is the plan that undoes ledger line id alone.
+func onlyLineTx(tx *sql.Tx, id string) (undoPlan, error) {
+	e, err := ledgerLineTx(tx, id)
+	only := []LedgerEntry{e}
+	return undoPlan{read: only, set: only, about: only}, err
 }
 
 // undoPlan is the lines a revert is about, newest first: read are all it looks at, set those it undoes, revived the changes
 // of the session that another one brought back, and about those its writer undid, undone here already or not. session is
-// empty for the revert of one change.
+// empty for the revert of one change and of chosen ones.
 type undoPlan struct {
 	read, set, about []LedgerEntry
 	revived          []revivedLine
 	session          string
+	chosen           [][]string   // 사람이 골라 함께 되돌리는 줄(RevertChanges). 한 조각은 모두 되거나 하나도 안 되는 줄들이다
 	unchanged        *SaveRequest // 되돌릴 쓰기가 여기서 바꾼 것이 없다(changedNothingTx). 있으면 다른 칸은 비어 있다
 }
+
+// several says whether the lines are undone together (RevertSession, RevertChanges): each on what the ones before it left, and
+// those with nothing left to undo passed by.
+func (p undoPlan) several() bool { return p.session != "" || p.chosen != nil }
 
 // revertPlanned undoes the lines plan finds, in one transaction.
 func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (undoPlan, error)) (RevertResult, error) {
@@ -897,14 +910,17 @@ func (s *Store) revertPlanned(who Who, reason string, plan func(tx *sql.Tx) (und
 	return res, nil
 }
 
-// undoPlannedTx undoes the lines of p, each as one change of its own, or refuses them all. A line of a session that left
-// nothing here any more is passed by; when that is all of them there is nothing to revert.
+// undoPlannedTx undoes the lines of p, each as one change of its own, or refuses them all. One of several that left nothing here
+// any more is passed by; when that is all of them there is nothing to revert.
 func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	*res = RevertResult{}
 	if p.unchanged != nil {
 		return nil
 	}
 	nothing := i18n.Errorf("memory.err.session_nothing", ErrNothingToRevert, p.session)
+	if p.chosen != nil {
+		nothing = i18n.Errorf("memory.err.nothing_to_revert", ErrNothingToRevert, p.set[0].ID)
+	}
 	f, err := revertFactsTx(tx, p)
 	if err != nil {
 		return err
@@ -913,7 +929,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 		l.run.undoes = p.set
 	}
 	var left map[string]int
-	if p.session == "" {
+	if !p.several() {
 		if err := revertRefusal(p.set[0], f); err != nil {
 			return err
 		}
@@ -923,7 +939,7 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 			return nothing
 		}
 		if err := sessionRefusal(p, f); err != nil {
-			if c, ok := errors.AsType[*RevertConflict](err); ok && c.Confirmed {
+			if c, ok := errors.AsType[*RevertConflict](err); ok && c.Confirmed && p.chosen == nil {
 				if c.Rest, err = s.undoable(tx, p.set, who, reason); err != nil {
 					return err
 				}
@@ -957,7 +973,25 @@ func (s *Store) undoPlannedTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 	if len(res.Reverted) == 0 {
 		return nothing
 	}
+	if e, ok := p.torn(res.Reverted); ok {
+		back := slices.IndexFunc(writtenMemories(e), func(id string) bool { return f.Steps[e.ID][id] == stepBack })
+		return f.conflict(e, writtenMemories(e)[back], f.outside(p.read, e, writtenMemories(e)[back]))
+	}
 	return nil
+}
+
+// torn finds a line that was passed by while others that go only together with it (chosen) were undone.
+//
+// 한 덩어리의 일부만 움직이면 그 덩어리는 다시는 되돌릴 수 없다(ErrMovesTogether). 변경 하나를 되돌릴 때처럼 거절한다.
+func (p undoPlan) torn(undone []string) (LedgerEntry, bool) {
+	for _, whole := range p.chosen {
+		passed := slices.DeleteFunc(slices.Clone(whole), func(id string) bool { return slices.Contains(undone, id) })
+		if len(passed) > 0 && len(passed) < len(whole) {
+			i := slices.IndexFunc(p.set, func(e LedgerEntry) bool { return e.ID == passed[0] })
+			return p.set[i], true
+		}
+	}
+	return LedgerEntry{}, false
 }
 
 // RevertSession undoes every change made in session, newest first, in one transaction: when any of them cannot
@@ -1044,7 +1078,7 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 
 // undoChange is the change that undoes line e.
 func undoChange(e LedgerEntry, reason string) Change {
-	c := Change{Kind: ChangeRevert, RevertOf: e.ID, Basis: strings.TrimSpace("되돌림 " + e.ID + " (" + e.ProposalKind + ")\n" + ClipRunes(MaskSecrets(reason), 300))}
+	c := Change{Kind: ChangeRevert, RevertOf: e.ID, Basis: strings.TrimSpace(revertReasonHead + e.ID + " (" + e.ProposalKind + ")\n" + ClipRunes(MaskSecrets(reason), 300))}
 	// 활동 줄: 되돌림은 그 줄이 넣은 활동 줄을 뺐고 뺀 줄을 다시 넣었다. 이 되돌림을 되돌릴 때 반대로 한다(S4-8).
 	c.Before.Activity, c.Before.ActivityGone = e.Before.ActivityGone, e.Before.Activity
 	return c
@@ -1073,7 +1107,7 @@ func (r *RevertResult) add(id, undone string, changed []string, cs *changeSet) {
 // before the memories, as their trust says which topic seat and core place a memory can have.
 func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, left map[string]int) ([]string, error) {
 	now := s.nowMs()
-	why := "되돌림 " + e.ID
+	why := revertReasonHead + e.ID
 	snaps := e.Before.Memories
 	inSnaps := func(id string) bool { return slices.ContainsFunc(snaps, func(m Memory) bool { return m.ID == id }) }
 	took, err := takeSourcesTx(tx, cs, e.Before)
@@ -1825,7 +1859,7 @@ func (f revertFacts) conflict(e LedgerEntry, id string, outside []string) *Rever
 	if len(outside) == 0 {
 		outside = f.Later[e.ID][id]
 	}
-	return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: outside}
+	return &RevertConflict{Change: e.ID, Memory: id, Now: f.Now[id], Target: targetVersion(e, id), Later: outside, Back: f.Steps[e.ID][id] == stepBack}
 }
 
 // outside are the later lines that changed memory id after line e and are not among read.
@@ -1858,7 +1892,7 @@ func (f *revertFacts) stepsTx(tx *sql.Tx, p undoPlan) error {
 			version := same(id, m.Version)
 			undo := known && version == after
 			if !known { // 바꾼 뒤의 버전을 적지 않은 옛 줄이다
-				undo = p.session == "" || len(f.outside(p.read, e, id)) == 0
+				undo = !p.several() || len(f.outside(p.read, e, id)) == 0
 			} else if !undo {
 				left, ok, err := versionSnapshotTx(tx, id, after)
 				if err != nil {
@@ -2620,6 +2654,28 @@ func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, e
 // it at once. A pinned version gets its core place back when it fits (pinIfFits); else it is
 // restored without the pin and the result and the ledger note say so. The write policy is that of a revert.
 func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore, error) {
+	return s.restoreVersion(id, version, who, func(*sql.Tx) error { return nil })
+}
+
+// RestoreSeen is RestoreVersion for one who saw the memory at version seen: when it is at another one now it changes nothing
+// (ErrVersionConflict), and when it was deleted for good or moved away it is ErrNotFound. No memory is at version 0, so a caller
+// that does not say what it saw is refused. It is not for a late write (Store.Late), whose versions are not those here.
+func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionRestore, error) {
+	if s.Late != nil {
+		return VersionRestore{}, ErrUnseen
+	}
+	return s.restoreVersion(id, version, who, func(tx *sql.Tx) error {
+		if m, err := getTx(tx, id); err != nil {
+			return err
+		} else if m.Version != seen {
+			return ErrVersionConflict
+		}
+		return nil
+	})
+}
+
+// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes.
+func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
 	var res VersionRestore
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
@@ -2627,6 +2683,9 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 	reason := fmt.Sprintf("판 %d 복원", version)
 	err := s.changeThenTx(func(tx *sql.Tx) error {
 		if err := s.late(tx).edits(id); err != nil {
+			return err
+		}
+		if err := asSeen(tx); err != nil {
 			return err
 		}
 		snap, ok, err := versionSnapshotTx(tx, id, version)

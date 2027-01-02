@@ -122,6 +122,8 @@ func (q listQuery) sort(ms []memory.Memory) {
 
 // memoriesData is what memories.html shows.
 type memoriesData struct {
+	Refusal *message // 기억 없이 남은 화면의 거절
+
 	Start  *startData // 기억이 하나도 없는 계정: 다른 것은 비어 있다
 	Show   string     // 좁은 화면이 보이는 칸: "list" 또는 "memory"
 	Query  listQuery
@@ -187,6 +189,11 @@ type blankList struct {
 
 // memoryData is what the template "memory" shows of one memory.
 type memoryData struct {
+	Press   *writeForm // 위의 되돌리기(다시 적용) 단추
+	Notice  *message   // 모든 기억에서 방금 한 일
+	Refusal *message
+	version int // 지금 버전
+
 	V                *view  // 글의 말
 	ID, Back         string // Back은 목록의 주소
 	Prev, Next       string // 목록의 앞뒤 기억. 없으면 빈 값
@@ -213,6 +220,10 @@ type tie struct {
 }
 
 type versionData struct {
+	Restore *writeForm // 이 버전의 글로 되살리는 단추. 지금 버전에는 없다
+	n       int
+	lost    bool // 고쳤지만 쓰이지 않은 글
+
 	Name, Line          string
 	Current             bool
 	TitleDiff, BodyDiff []memview.Piece
@@ -220,7 +231,7 @@ type versionData struct {
 
 // memoriesPage is all memories, at the place the address names.
 func (s *Server) memoriesPage(w http.ResponseWriter, r *http.Request, id Identity) {
-	v, err := s.memoriesView(r, id.User, listQueryOf(url.Values{"in": r.URL.Query()["in"]}), "")
+	v, err := s.memoriesView(r, id.User, listQueryOf(url.Values{"in": r.URL.Query()["in"]}), "", screenOpts{done: doneOf(r.URL.Query())})
 	s.answerMemories(w, r, v, err)
 }
 
@@ -229,7 +240,7 @@ func (s *Server) findMemories(w http.ResponseWriter, r *http.Request, id Identit
 	q := listQueryOf(r.PostForm)
 	var v *view
 	var err error
-	read := func() { v, err = s.memoriesView(r, id.User, q, "") }
+	read := func() { v, err = s.memoriesView(r, id.User, q, "", screenOpts{}) }
 	if q.Q == "" {
 		read()
 	} else if !s.searches.run(r.Context(), searchKey(s.sessionToken(r)), read) {
@@ -241,7 +252,7 @@ func (s *Server) findMemories(w http.ResponseWriter, r *http.Request, id Identit
 
 // oneMemory is one memory beside the list.
 func (s *Server) oneMemory(w http.ResponseWriter, r *http.Request, id Identity) {
-	v, err := s.memoriesView(r, id.User, listQueryOf(url.Values{"in": r.URL.Query()["in"]}), r.PathValue("id"))
+	v, err := s.memoriesView(r, id.User, listQueryOf(url.Values{"in": r.URL.Query()["in"]}), r.PathValue("id"), screenOpts{done: doneOf(r.URL.Query())})
 	s.answerMemories(w, r, v, err)
 }
 
@@ -258,7 +269,7 @@ func (s *Server) answerMemories(w http.ResponseWriter, r *http.Request, v *view,
 
 // memoriesView is the page of the list that q asks for, with the memory open beside it: the first of the list when open is
 // empty. It is memory.ErrNotFound when the account has no memory open.
-func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open string) (*view, error) {
+func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open string, opts screenOpts) (*view, error) {
 	if open != "" && !memory.ValidMemoryID(open) {
 		return nil, memory.ErrNotFound
 	}
@@ -282,6 +293,9 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 	for _, d := range devices {
 		page.devices[d.ID], names[d.ID] = d, d.Name
 	}
+	if err := s.askRoom(token, page); err != nil {
+		return nil, err
+	}
 	err = s.spaces.readOwn(token, func(st *memory.Store) error {
 		all, err := st.List()
 		if err != nil {
@@ -290,10 +304,13 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 		if len(all) == 0 && open == "" {
 			start := s.start()
 			page.d.Start = &start
-			return nil
+		} else {
+			page.place(u.Space, all, pairs, names)
+			if err := page.fill(st, all); err != nil {
+				return err
+			}
 		}
-		page.place(u.Space, all, pairs, names)
-		return page.fill(st, all)
+		return page.write(st, opts)
 	})
 	if err != nil {
 		return nil, err
@@ -303,6 +320,37 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 	}
 	v.Data = page.d
 	return v, nil
+}
+
+// write puts on the screen what can be changed from it, and what was just done or refused.
+func (p *memoriesPager) write(st *memory.Store, opts screenOpts) error {
+	m := p.d.Memory
+	if m == nil && opts.refusal == nil {
+		return nil
+	}
+	l, err := ledgerOf(st)
+	if err != nil {
+		return err
+	}
+	if m != nil {
+		back := p.href(m.ID)
+		if err := p.buttons(st, l, m, "", back); err != nil {
+			return err
+		}
+		if m.Notice, err = p.notice(st, l, opts.done, back); err != nil {
+			return err
+		}
+	}
+	if opts.refusal == nil {
+		return nil
+	}
+	said, err := opts.refusal(p, st, l)
+	if m != nil {
+		m.Refusal = said
+	} else if said != nil { // 목록의 칸은 찾기 폼 안이라 단추를 둘 수 없다
+		p.d.Refusal = &message{Text: said.Text}
+	}
+	return err
 }
 
 // memoriesPager makes a memoriesData of the memories of one store.
@@ -319,6 +367,8 @@ type memoriesPager struct {
 	places map[string]memview.Place // scope → 적용 대상
 	byID   map[string]memory.Memory
 	splits map[string][]memory.Split
+
+	off bool // 용량이나 디스크가 모자라 단추를 끈다
 }
 
 // place fills the places of the sidebar and the heading. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
@@ -664,7 +714,7 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 	if err != nil {
 		return nil, err
 	}
-	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body}
+	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body, version: m.Version}
 	p.chips(d, m)
 	switch m.State {
 	case memory.StateSuperseded:
@@ -791,9 +841,9 @@ func (p *memoriesPager) versions(d *memoryData, m memory.Memory, history []memor
 		default:
 			did = p.say("web.memory.did.edited")
 		}
-		out := versionData{Name: p.say("web.memory.version", v.Version), Line: p.sentence(v.At, p.writer(line), did)}
+		out := versionData{Name: p.say("web.memory.version", v.Version), Line: p.sentence(v.At, p.writer(line), did), n: v.Version}
 		if lost {
-			out.Name = p.say("web.memory.did.lost")
+			out.Name, out.lost = p.say("web.memory.did.lost"), true
 		}
 		if was != nil {
 			out.TitleDiff = changedWords(was.Memory.Title, v.Memory.Title)
