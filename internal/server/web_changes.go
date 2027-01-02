@@ -92,6 +92,7 @@ type ledger struct {
 	heads     []memory.LedgerHead
 	standings map[string]memory.ChangeStanding
 	head      map[string]memory.LedgerHead // id → 줄
+	at        map[string]int               // id → heads의 자리
 }
 
 func ledgerOf(st *memory.Store) (ledger, error) {
@@ -99,7 +100,7 @@ func ledgerOf(st *memory.Store) (ledger, error) {
 	if err != nil {
 		return ledger{}, err
 	}
-	l := ledger{heads: heads, standings: memory.Standings(heads), head: map[string]memory.LedgerHead{}}
+	l := ledger{heads: heads, standings: memory.Standings(heads), head: map[string]memory.LedgerHead{}, at: places(heads)}
 	for _, h := range heads {
 		l.head[h.ID] = h
 	}
