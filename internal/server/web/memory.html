@@ -21,7 +21,7 @@
 
 {{/* 두 글: 지금 쓰는 글과 밀린 글을 나란히 놓고 서로 다른 낱말을 표시한다. 고르는 단추는 아직 없다 */}}
 {{define "split-texts"}}{{$v := .V}}<p class="when">{{.Split.Lead}}</p>
-<div class="two">{{range .Split.Sides}}<section><h2>{{template "icon" .Icon}}<span>{{.Name}}</span>{{if .Now}}<span class="tag">{{$v.T "web.memory.split.now"}}</span>{{end}}</h2><p class="tmeta"><span>{{.When}}</span>{{with .Source}}<span>{{.}}</span>{{end}}</p>{{with .Title}}<p class="vtitle" lang="">{{template "sides" .}}</p>{{end}}<p class="text" lang="">{{template "sides" .Body}}</p></section>{{end}}</div>
+<div class="two">{{range .Split.Sides}}<section><h2>{{template "icon" .Icon}}<span>{{.Name}}</span>{{if .Now}}<span class="tag">{{$v.T "web.memory.split.now"}}</span>{{end}}</h2><p class="tmeta"><span>{{.When}}</span>{{with .Source}}<span>{{.}}</span>{{end}}</p>{{with .Title}}<p class="vtitle" lang="">{{template "sides" .}}</p>{{end}}<p class="said-text" lang="">{{template "sides" .Body}}</p></section>{{end}}</div>
 {{with .Split.More}}<p class="when">{{.}}</p>
 {{end}}{{end}}
 

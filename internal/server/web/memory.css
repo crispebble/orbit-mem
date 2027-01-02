@@ -83,7 +83,7 @@
 .tag { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--wash2); color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
 .tag .mi { width: 11px; height: 11px; }
 .tag.warn { background: var(--warn-bg); color: var(--warn); }
-.mem mark { background: var(--add); color: var(--text); } /* 옅은 글 안에서도 표시 위의 글자는 읽혀야 한다 */
+.mem mark, .open ins { background: var(--add); color: var(--text); } /* 옅은 글 안에서도 표시 위의 글자는 읽혀야 한다 */
 .more-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 4px 0 10px; }
 .more-row small { display: inline; }
 .tail { padding: 6px 10px 12px; color: var(--faint); font-size: var(--small); line-height: 18px; }
@@ -155,7 +155,7 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 .two h2 .tag { flex: none; }
 .two .tmeta { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 2px 0 0; color: var(--faint); font-size: var(--small); }
 .two .vtitle { margin: 10px 0 0; font-weight: 600; overflow-wrap: anywhere; }
-.two .text { margin: 10px 0 0; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.two .said-text { margin: 10px 0 0; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ── 기억이 하나도 없을 때: 한 칸 ── */
 .mem.solo { display: block; }
