@@ -200,13 +200,13 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]Split{}
+	out, texts := map[string][]Split{}, readOnce(s.db)
 	for _, m := range marks {
 		have := out[m.MemoryID]
 		if len(have) == MaxSplitsShown {
 			continue
 		}
-		one, err := splitTx(s.db, m, have)
+		one, err := splitTx(texts, m, have)
 		if err != nil {
 			if failed == nil || !unreadable(err) { // DB의 오류는 깨진 표시에 가려지지 않는다
 				failed = err
@@ -218,8 +218,8 @@ func (s *Store) OpenSplits(ids []string) (map[string][]Split, error) {
 	return out, failed
 }
 
-// splitTx is the mark m with its texts. have are those of the same memory read before it.
-func splitTx(q querier, m splitMark, have []Split) (one Split, err error) {
+// splitTx is the mark m with its texts, the losing one as ChooseSplit reads it (choosableTx). have are those of the same memory read before it.
+func splitTx(q *readTexts, m splitMark, have []Split) (one Split, err error) {
 	one = Split{ID: m.ID, Memory: m.MemoryID, At: m.At}
 	if len(have) > 0 {
 		one.Now = have[0].Now
@@ -228,7 +228,7 @@ func splitTx(q querier, m splitMark, have []Split) (one Split, err error) {
 	} else if one.Now, err = otherTextTx(q, current.ID, current.Version); err != nil {
 		return one, err
 	}
-	if one.Lost, err = lostTextTx(q, m); err != nil {
+	if one.Lost, err = choosableTx(q, m); err != nil {
 		return one, err
 	}
 	if m.Base > 0 {
@@ -281,20 +281,26 @@ func otherTextTx(q querier, id string, version int) (OtherText, error) {
 // 다시 저장해 출처만 붙은 기억은 버전이 오르지 않는다. 그것을 받지 못한 쪽이 웹의 글을 보고 쓴 것이, 이쪽에 붙은 사용자의 말 덕에 믿는
 // 글이 되면 안 된다.
 func lostTextTx(q querier, m splitMark) (OtherText, error) {
-	out, sourced, err := writtenTextTx(q, m.holder(), m.Lost)
+	out, _, err := lostWrittenTx(q, m)
+	return out, err
+}
+
+// lostWrittenTx is lostTextTx, and whether the text was written with a source of its own.
+func lostWrittenTx(q querier, m splitMark) (out OtherText, sourced bool, err error) {
+	out, sourced, err = writtenTextTx(q, m.holder(), m.Lost)
 	if err != nil || sourced || out.Trust == "" || Untrusted(out.Trust) || m.Base <= 0 {
-		return out, err
+		return out, sourced, err
 	}
 	base, err := otherTextTx(q, m.BaseOf, m.Base)
 	if err != nil || base == (OtherText{}) {
-		return out, err
+		return out, false, err
 	}
 	if by, err := trustByThenTx(q, m.BaseOf, base.At); err != nil {
-		return OtherText{}, err
+		return OtherText{}, false, err
 	} else if Untrusted(by) {
 		out.Trust = by
 	}
-	return out, nil
+	return out, false, nil
 }
 
 // writtenTextTx is otherTextTx, and whether the text was written with a source of its own.
