@@ -37,11 +37,14 @@ var ErrPushFull = i18n.Err("cloud.err.push_full")
 // maxImportBytes is about how large the memories of one request are, well under cloudapi.MaxBody.
 const maxImportBytes = 512 << 10
 
-// PushSecret and PushDiffers are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
+// PushSecret and the others are reasons a memory stays on the device, beside the server's (cloudapi.ImportOut).
 const (
-	PushSecret  = "secret"  // 비밀값이나 막힌 글이 들었다: 보내지 않았다
-	PushDiffers = "differs" // 같은 id의 다른 글이 이미 클라우드에 있다
-	PushMissing = "missing" // 보냈는데 받은 사본에 없다
+	PushSecret    = "secret"    // 비밀값이나 막힌 글이 들었다: 보내지 않았다
+	PushDiffers   = "differs"   // 같은 id의 기억이 다른 내용으로 이미 클라우드에 있다
+	PushMissing   = "missing"   // 보냈는데 받은 사본에 없다
+	PushWaits     = "waits"     // 아직 보내지 못한 쓰기와 겹친다(PushBehind): 보내지 않았다
+	PushElsewhere = "elsewhere" // 클라우드에서는 다른 연결의 폴더에 묶여 있다
+	PushChanged   = "changed"   // 옮기는 사이에 이 기기에서 바뀌었다: 클라우드에는 바뀌기 전의 것이 있다
 )
 
 // Pushed is what a push did.
@@ -50,22 +53,45 @@ type Pushed struct {
 	Stayed   map[string]string `json:"stayed,omitempty"`   // 이 기기에 남은 것과 까닭
 	Unpinned []string          `json:"unpinned,omitempty"` // 상시 핵심에 자리가 없던 것
 	Linked   int               `json:"linked"`
+	Unlinked int               `json:"unlinked,omitempty"` // 한쪽만 옮겨져 없어진 연결
+	Erased   []string          `json:"erased,omitempty"`   // 옮기는 사이에 이 기기에서 영구 삭제한 것: 클라우드에는 있다
 }
 
-// ToPush are the memories of s the choice takes, whole. Those put away stay on the device.
-func (c Choice) ToPush(s *memory.Store) ([]memory.Memory, error) {
-	list, err := s.Export(memory.StateCurrent, memory.StateSuperseded)
-	return slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) }), err
+// ToPush are the memories of s the choice takes, whole. Those put away stay on the device. read is where the ledger of s stood
+// before they were read, for Push.
+func (c Choice) ToPush(s *memory.Store) (list []memory.Memory, read int64, err error) {
+	if read, err = s.LedgerHead(); err != nil { // 기억보다 먼저 읽는다: 그사이 바뀐 것은 바뀐 것으로 본다
+		return nil, 0, err
+	}
+	list, err = s.Export(memory.StateCurrent, memory.StateSuperseded)
+	return slices.DeleteFunc(list, func(m memory.Memory) bool { return !c.Takes(m.Scope) }), read, err
 }
 
 // Push sends list to the space, takes the space's memories, and only then deletes from s those whose words came back
-// the same. A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
-// room for list, nothing is sent: ErrNoRoom. ErrPushCut and ErrPushFull are pushes that stopped with part of it sent.
-func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (Pushed, error) {
+// the same and that were not changed here since they were read (ToPush gives list and read). A push that stopped on the way can be run again. The caller has kept a copy of s. When the account has no
+// room for list, nothing is sent: ErrNoRoom. Those that a write which waits deals with stay (PushBehind). ErrPushCut
+// and ErrPushFull are pushes that stopped with part of it sent.
+func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory, read int64) (Pushed, error) {
 	out := Pushed{Moved: []string{}, Stayed: map[string]string{}}
 	a, ok, err := d.Account()
 	if err != nil || !ok {
 		return out, err
+	}
+	behind, err := d.PushBehind(list)
+	if err != nil {
+		return out, err
+	}
+	all := list
+	list = nil
+	for _, m := range all {
+		switch {
+		case !behind[m.ID]:
+			list = append(list, m)
+		case !Clean(m): // 저장이 간 뒤에도 남는다
+			out.Stayed[m.ID] = PushSecret
+		default:
+			out.Stayed[m.ID] = PushWaits
+		}
 	}
 	c := d.Client(a)
 	if err := d.fits(ctx, c, list); err != nil {
@@ -73,7 +99,12 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	}
 	var batch cloudapi.ImportIn
 	size := 0
-	took := false // 서버가 받은 요청이 있다
+	took := false             // 서버가 받은 요청이 있다
+	made := map[string]bool{} // 지금 들어간 것: 서버의 것이 곧 보낸 것이다
+	epoch, err := d.epoch()
+	if err != nil {
+		return out, err
+	}
 	flush := func() error {
 		if len(batch.Memories)+len(batch.Links) == 0 {
 			return nil
@@ -90,10 +121,18 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 			return err
 		}
 		took = true
-		for id, status := range res.Status {
-			if status != memory.ImportDone && status != memory.ImportExists {
-				out.Stayed[id] = status
+		shared := map[string]memory.SharedAt{}
+		for _, m := range batch.Memories {
+			switch status := res.Status[m.ID]; status {
+			case memory.ImportDone:
+				shared[m.ID], made[m.ID] = memory.SharedAt{Row: read, Epoch: epoch, Version: m.Version}, true
+			case memory.ImportExists, "":
+			default:
+				out.Stayed[m.ID] = status
 			}
+		}
+		if err := s.MarkShared(shared); err != nil {
+			return err
 		}
 		out.Unpinned = append(out.Unpinned, res.Unpinned...)
 		out.Linked += res.Linked
@@ -103,7 +142,7 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 	var links []cloudapi.ImportLink
 	seen := map[string]bool{}
 	for _, m := range list {
-		if !clean(m) {
+		if !Clean(m) {
 			out.Stayed[m.ID] = PushSecret
 			continue
 		}
@@ -142,24 +181,112 @@ func (d Dir) Push(ctx context.Context, s *memory.Store, list []memory.Memory) (P
 		return out, err
 	}
 	defer got.Close()
+	unchanged, err := s.Unchanged()
+	if err != nil {
+		return out, err
+	}
+	now, err := got.ReplicaPosition()
+	if err != nil {
+		return out, err
+	}
+	linked := map[string]bool{} // 클라우드의 연결: 두 기억의 id
 	for _, m := range list {
 		if out.Stayed[m.ID] != "" {
 			continue
 		}
 		there, err := got.Get(m.ID)
-		switch {
-		case errors.Is(err, memory.ErrNotFound):
+		if errors.Is(err, memory.ErrNotFound) {
 			out.Stayed[m.ID] = PushMissing
-		case err != nil:
+			continue
+		}
+		if err != nil {
 			return out, err
-		case there.Title != m.Title || there.Body != m.Body:
+		}
+		if slices.Contains(out.Unpinned, m.ID) {
+			there.Pinned = m.Pinned // 자리가 없던 것은 따로 말한다
+		}
+		if !made[m.ID] && elsewhere(there, m, a.Device) { // 서버의 것이 나중 것이어도, 여기서 빼면 이 폴더에서는 보이지 않는다
+			out.Stayed[m.ID] = PushElsewhere
+			continue
+		}
+		if then, ok := unchanged[m.ID]; !made[m.ID] && !mayGo(there, asThere(m, a.Device), then, ok && then.Epoch == now.Epoch, s.Exists) {
 			out.Stayed[m.ID] = PushDiffers
-		default:
-			out.Moved = append(out.Moved, m.ID)
+			continue
+		}
+		out.Moved = append(out.Moved, m.ID)
+		for _, l := range there.Links {
+			linked[pairOf(m.ID, l.MemoryID)] = true
 		}
 	}
-	out.Moved, err = s.MoveOut(out.Moved)
-	return out, err
+	gone, err := s.MoveOut(out.Moved, read)
+	if err != nil {
+		return out, err
+	}
+	out.Moved, out.Erased = append([]string{}, gone.Moved...), gone.Forgotten
+	for _, id := range gone.Changed {
+		out.Stayed[id] = PushChanged
+	}
+	out.Unlinked = cutLinks(list, out.Moved, linked)
+	_ = d.keepStayed(all, out.Stayed) // 옮기기는 끝났다: 못 적으면 cloud status가 옮길 수 있는 것으로 셀 뿐이다
+	return out, nil
+}
+
+// mayGo says whether m, a memory of this device, may go for there, the one that the server had already: they are the same, or m was
+// not changed since they were (unchanged, as then says) and the server's was. here says which memories this device has.
+//
+// 서버의 버전이 그때보다 높지 않은데 다르면 옛 사본으로 되살린 서버다: 이 기기의 것이 나중 것이다.
+func mayGo(there, m memory.Memory, then memory.SharedAt, unchanged bool, here func(id string) bool) bool {
+	if unchanged && then.Unpinned {
+		there.Pinned = m.Pinned // 자리가 없어 못 올린 것이지 사람이 내린 것이 아니다
+	}
+	if unchanged && there.Version > then.Version {
+		return true
+	}
+	return memory.Same(there, m) && (unchanged || !slices.ContainsFunc(there.Links, func(l memory.MemoryLink) bool { // 여기서 뗀 연결
+		return here(l.MemoryID) && !slices.ContainsFunc(m.Links, func(own memory.MemoryLink) bool { return own.MemoryID == l.MemoryID })
+	}))
+}
+
+// elsewhere says whether there is of a folder of another device than device that has the path of the folder of m.
+func elsewhere(there, m memory.Memory, device string) bool {
+	old := place.DeviceOf(there.Scope, there.Project)
+	scope, project, _ := place.FromDevice(there.Scope, there.Project, old)
+	return old != "" && old != device && scope == m.Scope && project == m.Project
+}
+
+// epoch names the store that the replica is of.
+func (d Dir) epoch() (string, error) {
+	s, _, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	at, err := s.ReplicaPosition()
+	return at.Epoch, err
+}
+
+// asThere is m with the names the server has for where it applies.
+func asThere(m memory.Memory, device string) memory.Memory {
+	m.Scope, m.Project = place.ToDevice(m.Scope, m.Project, device)
+	return m
+}
+
+func pairOf(a, b string) string { return min(a, b) + " " + max(a, b) }
+
+// cutLinks is how many links of list MoveOut deleted with one end, moved, while the server (linked) has none for them.
+func cutLinks(list []memory.Memory, moved []string, linked map[string]bool) int {
+	went, cut := map[string]bool{}, map[string]bool{}
+	for _, id := range moved {
+		went[id] = true
+	}
+	for _, m := range list {
+		for _, l := range m.Links {
+			if went[m.ID] != went[l.MemoryID] && !linked[pairOf(m.ID, l.MemoryID)] {
+				cut[l.ID] = true
+			}
+		}
+	}
+	return len(cut)
 }
 
 // fits refuses, before anything is sent, a push that the account has no room for. The replica is brought up to date
@@ -204,7 +331,7 @@ func (d Dir) sizeOfNew(list []memory.Memory) (int64, error) {
 		return 0, err
 	}
 	for _, m := range list {
-		if !clean(m) || have.Exists(m.ID) {
+		if !Clean(m) || have.Exists(m.ID) {
 			continue
 		}
 		if _, err := s.ImportWith(m, "room", false); err != nil {
@@ -222,10 +349,11 @@ func sizeText(bytes int64) string {
 	return fmt.Sprintf("%.1fMB", float64(bytes)/(1<<20))
 }
 
-// clean says whether m may leave the device: the check a save has.
-func clean(m memory.Memory) bool {
+// Clean says whether m may leave the device: the check a save has. Push leaves every other memory where it is (PushSecret),
+// however often it is run. m has its sources, as Store.Get and Store.Export give it.
+func Clean(m memory.Memory) bool {
 	texts := append([]string{m.Title, m.Body, m.Topic}, m.Tags...)
-	if memory.ScreenEntry(append(texts, m.Aliases...), m.Sources) != nil {
+	if memory.ScreenEntry(append(texts, m.Aliases...), m.Sources) != nil || memory.ScreenScope(m.Scope, m.Project) != nil {
 		return false
 	}
 	return !slices.ContainsFunc(m.Sources, func(src memory.Source) bool {
@@ -233,12 +361,38 @@ func clean(m memory.Memory) bool {
 	})
 }
 
+// The parts of a memory Unclean names. A topic, the sources and where it applies cannot be edited.
+const (
+	PartTitle   = "title"
+	PartBody    = "body"
+	PartTopic   = "topic"
+	PartTags    = "tags"
+	PartAliases = "aliases"
+	PartSources = "sources"
+	PartScope   = "scope"
+)
+
+// Unclean are the parts of m, which is not Clean, that hold what keeps it on the device. It is empty when no part does by itself.
+func Unclean(m memory.Memory) (parts []string) {
+	for _, p := range []struct {
+		name string
+		only memory.Memory
+	}{{PartTitle, memory.Memory{Title: m.Title}}, {PartBody, memory.Memory{Body: m.Body}}, {PartTopic, memory.Memory{Topic: m.Topic}},
+		{PartTags, memory.Memory{Tags: m.Tags}}, {PartAliases, memory.Memory{Aliases: m.Aliases}}, {PartSources, memory.Memory{Sources: m.Sources}},
+		{PartScope, memory.Memory{Scope: m.Scope, Project: m.Project}}} {
+		if !Clean(p.only) {
+			parts = append(parts, p.name)
+		}
+	}
+	return parts
+}
+
 func (c Client) importIn(ctx context.Context, in cloudapi.ImportIn) (out cloudapi.ImportOut, err error) {
 	for try := 0; ; try++ {
 		err = func() error {
 			ctx, cancel := context.WithTimeout(ctx, pushWait)
 			defer cancel()
-			return c.do(ctx, http.MethodPost, cloudapi.PathImport, in, &out)
+			return ofRequest(c.do(ctx, http.MethodPost, cloudapi.PathImport, in, &out))
 		}()
 		if !errors.Is(err, ErrTooMany) || try == 5 {
 			return out, err
@@ -306,7 +460,12 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	if err != nil {
 		return out, err
 	}
-	var unseen []Queued // 읽는 것에 담기지 않은 줄
+	erasing, err := d.Erasing()
+	if err != nil {
+		return out, err
+	}
+	list = slices.DeleteFunc(list, func(m memory.Memory) bool { return slices.Contains(erasing, m.ID) }) // 완전히 지웠는데 사본에서 못 뺀 것이다
+	var unseen []Queued                                                                                  // 읽는 것에 담기지 않은 줄
 	for _, q := range lines {
 		if there, err := applied(from, q.Op); err != nil {
 			return out, err
@@ -374,6 +533,9 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 			}
 		}
 	}
+	if err := d.markKept(s, taken, out.Kept, a.Device); err != nil {
+		return out, err
+	}
 	aims, err := aimsOf(from, a.Device, lines)
 	if err != nil {
 		return out, err
@@ -384,6 +546,46 @@ func (d Dir) Keep(s *memory.Store) (Kept, error) {
 	}
 	out.Left, err = differing(s, taken, differs, out.Left)
 	return out, err
+}
+
+// markKept keeps, for a push to the same server later, which memories of taken s has as the server has them: not those with a write
+// that is not there, nor those that s had already with other contents. added are the ids that were not in s before.
+func (d Dir) markKept(s *memory.Store, taken []memory.Memory, added []string, device string) error {
+	server, _, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return err
+	}
+	defer server.Close()
+	at, err := server.ReplicaPosition()
+	if err != nil {
+		return err
+	}
+	row, err := s.LedgerHead() // 견주기 전에 읽는다: 그 뒤에 바뀐 것은 바뀐 것으로 본다
+	if err != nil {
+		return err
+	}
+	shared := map[string]memory.SharedAt{}
+	for _, m := range taken {
+		there, err := server.Get(m.ID)
+		if errors.Is(err, memory.ErrNotFound) || err == nil && !memory.Same(there, asThere(m, device)) { // 보내지 못한 쓰기가 들었다
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		here, err := s.Get(m.ID)
+		if errors.Is(err, memory.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		unpinned := m.Pinned && !here.Pinned && slices.Contains(added, m.ID)
+		if m.Pinned = m.Pinned && !unpinned; memory.Same(here, m) {
+			shared[m.ID] = memory.SharedAt{Row: row, Epoch: at.Epoch, Version: there.Version, Unpinned: unpinned}
+		}
+	}
+	return s.MarkShared(shared)
 }
 
 // keptFrom opens what Keep copies and gives the lines that wait, were sent or were turned down. It does not fall back to the replica
@@ -450,8 +652,13 @@ func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
 	if err := empty.Close(); err != nil {
 		return memory.Memory{}, false, err
 	}
+	file, _, err := memory.OpenOnce(path, true)
+	if err != nil {
+		return memory.Memory{}, false, err
+	}
+	defer file.Close()
 	at := time.UnixMilli(q.MadeAt)
-	r := run{path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
+	r := run{file: file, path: path, now: at, sent: q.MadeAt, left: map[string]memory.Content{}, s: newSender(d)}
 	made := q
 	made.Request = request
 	if _, _, err := r.tool(made, true, nil); refusedBy(err) != nil {
@@ -459,10 +666,7 @@ func (d Dir) madeBy(q Queued, lines []Queued) (memory.Memory, bool, error) {
 	} else if err != nil {
 		return memory.Memory{}, false, err
 	}
-	st, _, err := memory.OpenRead(path)
-	if err != nil {
-		return memory.Memory{}, false, err
-	}
+	st := file.Store()
 	defer st.Close()
 	m, err := st.Get(q.Memory)
 	if err != nil {

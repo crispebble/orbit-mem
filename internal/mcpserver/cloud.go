@@ -355,6 +355,9 @@ func (h handlers) cloudUpdate(sp *space, in UpdateIn) (MemoryOut, error) {
 		if err != nil {
 			return MemoryOut{}, err
 		}
+		if err := memory.ScreenScope(scope, label); err != nil { // 이 컴퓨터를 떠나기 전에 본다
+			return MemoryOut{}, err
+		}
 		warns = w
 		in.AppliesTo, in.Scope, in.Project = place.AppliesTo(scope), "", ""
 		req.Folder = h.folderFor(scope, label)
@@ -466,6 +469,7 @@ func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
 	res.Reverted = append(res.Reverted, mine.Reverted...)
 	res.Changed = append(res.Changed, mine.Changed...)
 	res.PinDropped = append(res.PinDropped, mine.PinDropped...)
+	res.Unchanged = res.Unchanged && mine.Unchanged
 	return res, nil
 }
 

@@ -249,7 +249,7 @@ func (s *Store) RevertChange(ref string, w Who, reason string) (DecideResult, er
 		return DecideResult{}, err
 	}
 	_ = s.RecordEvent(Event{Kind: EventProposalDecided}, map[string]any{"ledgerId": e.ID, "revertId": r.ChangeID, "decision": "revert", "actor": w.actor()})
-	return DecideResult{LedgerID: r.ChangeID, Changed: r.Changed}, nil
+	return DecideResult{LedgerID: r.ChangeID, Changed: r.Changed, Unchanged: r.Unchanged}, nil
 }
 
 // ChangeOutcome says what happened to a change an automation submitted. A

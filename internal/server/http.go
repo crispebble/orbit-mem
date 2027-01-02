@@ -285,7 +285,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request, _ Identity) {
 	if !read(w, r, &in) {
 		return
 	}
-	token, d, err := s.accounts.Connect(in.Code, in.Name)
+	token, d, err := s.accounts.ConnectAgain(in.Code, in.Name, in.Was)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -396,7 +396,7 @@ func ended(outcome string) bool {
 // 여기가 「끝났다」, 「나중에 다시 보낸다」, 「거절이다」를 가르는 한 곳이다. 모르는 것은 나중에 다시 보내게 한다: 다시 온 것은 op가 막지만,
 // 거절로 잘못 알린 쓰기는 사라진다.
 func (s *Server) written(id Identity, name string, l *memory.Late, res any, herr *host.Error, err error) (out cloudapi.WriteOut) {
-	if err != nil { // 도구가 돌기 전이다
+	if err = s.spaces.low(err); err != nil { // 도구가 돌기 전이다
 		if !roomless(err) {
 			s.log.Printf("error %v", err)
 			out.Retry, out.Error = true, &host.Error{Code: host.CodeInternal, Name: name}
@@ -430,7 +430,7 @@ func (s *Server) written(id Identity, name string, l *memory.Late, res any, herr
 		s.log.Printf("write %s: no outcome %s", name, id.Device)
 		herr = &host.Error{Code: host.CodeInternal, Name: name}
 		out.Retry = true
-	case herr.Code == host.CodeTool && roomless(l.Err):
+	case herr.Code == host.CodeTool && (roomless(l.Err) || herr.NoRoom):
 		out.Retry, out.Why = true, herr.Message
 	case herr.Code == host.CodeTool && l.Err != nil && memory.Fault(l.Err) == nil, herr.Code == host.CodeUsage:
 		out.Why = herr.Message
@@ -470,7 +470,12 @@ func toolOptions(id Identity, person bool) host.Options {
 
 // runTool runs one memory tool for the connection id, whichever way its request came: runWith with the toolOptions.
 func (s *Server) runTool(id Identity, req host.Request, person bool) (any, *host.Error, error) {
-	return s.runWith(id, req, toolOptions(id, person))
+	o := toolOptions(id, person)
+	o.ConnectionNames = func() map[string]string {
+		names, _ := s.names(id)
+		return names.Names
+	}
+	return s.runWith(id, req, o)
 }
 
 // runWith runs one memory tool for the connection id: the tool's answer (host.CallOut), or the contract's error without what is
@@ -509,15 +514,29 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request, id Identity) {
 		}
 		at.Seq = n
 	}
-	var c memory.Changes
+	var out cloudapi.ChangesOut
 	if err := s.spaces.read(id, func(st *memory.Store) (err error) {
-		c, err = st.Changes(at, pageItems)
+		out.Changes, err = st.Changes(at, pageItems)
 		return err
 	}); err != nil {
 		s.fail(w, err)
 		return
 	}
-	writePacked(w, r, c)
+	if q := r.URL.Query(); q.Has(cloudapi.QueryNames) {
+		if names, ok := s.names(id); ok && names.Tag != q.Get(cloudapi.QueryNames) {
+			out.Connections = &names
+		}
+	}
+	writePacked(w, r, out)
+}
+
+// names is Accounts.ConnectionNames, false when they cannot be read: what they go with is right without them.
+func (s *Server) names(id Identity) (memory.ConnectionNames, bool) {
+	names, err := s.accounts.ConnectionNames(id)
+	if err != nil {
+		s.log.Printf("connection names: %v", err)
+	}
+	return names, err == nil
 }
 
 // writePacked is writeJSON, compressed for a device that takes it: a first page is megabytes of text.

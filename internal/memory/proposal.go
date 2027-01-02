@@ -358,11 +358,13 @@ type DecideResult struct {
 	collect *changeSet
 
 	Proposal Proposal `json:"proposal,omitzero"`
-	Changed  []string `json:"changed,omitempty"`  // 바뀐 기억 id
-	Created  string   `json:"created,omitempty"`  // 새로 만든 기억 id
-	File     string   `json:"file,omitempty"`     // 바꾼 파일
-	LedgerID string   `json:"ledgerId,omitempty"` // 승인한 변경의 원장 줄
-	Link     string   `json:"link,omitempty"`     // 이은 연결(link), 뗀 연결(link 되돌리기)
+	Changed  []string `json:"changed,omitempty"` // 바뀐 기억 id
+	// Unchanged says that the change reverted had changed nothing (RevertResult.Unchanged).
+	Unchanged bool   `json:"unchanged,omitempty"`
+	Created   string `json:"created,omitempty"`  // 새로 만든 기억 id
+	File      string `json:"file,omitempty"`     // 바꾼 파일
+	LedgerID  string `json:"ledgerId,omitempty"` // 승인한 변경의 원장 줄
+	Link      string `json:"link,omitempty"`     // 이은 연결(link), 뗀 연결(link 되돌리기)
 }
 
 // Decide approves or rejects a proposal and applies it.

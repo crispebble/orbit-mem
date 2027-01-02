@@ -321,3 +321,18 @@ func TestNamed_쓰기가_이름을_댄_기억을_준다(t *testing.T) {
 		t.Error("읽지 못한 입력에 오류가 없다")
 	}
 }
+
+// 빈 id를 떼는 고침은 이미 받은 것이다: 쓴 사람은 성공으로 들었으니, 뗄 것이 없을 뿐 나머지는 적는다.
+func TestLate_빈_id를_떼는_늦은_고침의_글을_버리지_않는다(t *testing.T) {
+	tools, s := lateTools(t)
+	m := mustSaveIn(t, tools, lateSaveIn("기억")).Memory
+	body := "고친 글"
+	withLate(s, &memory.Late{Op: lateOp, Seen: seenOf(t, s)}, func() {
+		if _, err := tools.Update(UpdateIn{ID: m.ID, Body: &body, Unlink: []UnlinkIn{{}}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got, err := s.Get(m.ID); err != nil || got.Body != body {
+		t.Errorf("%q %v", got.Body, err)
+	}
+}

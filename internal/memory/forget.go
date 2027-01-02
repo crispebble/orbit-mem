@@ -128,7 +128,8 @@ func (e *ForgetMissingError) Unwrap() error { return ErrNotFound }
 //
 // A memory outside the set that the forgotten ones superseded stays stale: its superseded_by is cleared and
 // its stale reason says the successor was forgotten, without a new version (ForgetResult.Touched). Ledger
-// and proposal text are blanked by scrubAuditTx in the same transaction. Backup copies and text copied into
+// and proposal text are blanked by scrubAuditTx in the same transaction. The bytes of the text are then erased from the file,
+// now or, while another process reads it, when it is next opened for writing (erase.go). Backup copies and text copied into
 // other memories are not touched, except that a memory put aside for saying what a forgotten one says (two computers saved
 // the same text while apart) is forgotten with it and named in ForgetResult.Forgotten.
 func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
@@ -173,9 +174,13 @@ func (s *Store) Forget(in ForgetInput) (ForgetResult, error) {
 			return ForgetResult{}, err
 		}
 	}
+	if err := markEraseTx(tx, now); err != nil {
+		return ForgetResult{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return ForgetResult{}, err
 	}
+	s.eraseNow()
 	return ForgetResult{Forgotten: ids, Touched: touched}, nil
 }
 
@@ -218,37 +223,6 @@ func dropMemoriesTx(tx *sql.Tx, ids []string) error {
 		}
 	}
 	return nil
-}
-
-// MoveOut deletes from this store memories that another one has now, so that each is in one place. Unlike Forget it
-// leaves no note that they are gone (they may come back by an import) and keeps the ledger lines as they are. The caller
-// has kept a copy of the DB: the versions of before the move are nowhere else. An id that is not here is left out of the
-// result. A memory that stays and was superseded by one that goes is told so (clearSuccessorTx).
-func (s *Store) MoveOut(ids []string) ([]string, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var here []string
-	for _, id := range uniq(ids) {
-		if _, err := getTx(tx, id); errors.Is(err, ErrNotFound) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		here = append(here, id)
-	}
-	if len(here) == 0 {
-		return nil, nil
-	}
-	if _, err := clearSuccessorTx(tx, here); err != nil {
-		return nil, err
-	}
-	if err := dropMemoriesTx(tx, here); err != nil {
-		return nil, err
-	}
-	return here, tx.Commit()
 }
 
 // ForgetSet is ids with the memories that Forget would delete with them, as their text is the same: what a person is shown

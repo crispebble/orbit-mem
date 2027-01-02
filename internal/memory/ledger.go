@@ -568,5 +568,9 @@ func (s *Store) recordLedgerTx(q dbtx, p Proposal, before LedgerBefore, res Deci
 			return e.ID, err
 		}
 	}
-	return e.ID, nil
+	line := changeLine{id: e.ID, conn: e.Connection, kind: e.ProposalKind, revertOf: e.RevertOf, before: before.Memories, created: before.Created}
+	if tx, ok := q.(*sql.Tx); ok {
+		return e.ID, s.settleSplitsTx(tx, line, splitFacts{})
+	}
+	return e.ID, s.inTx(func(tx *sql.Tx) error { return s.settleSplitsTx(tx, line, splitFacts{}) })
 }

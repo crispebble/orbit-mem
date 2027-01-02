@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/crispebble/orbit-mem/internal/i18n"
@@ -347,10 +349,11 @@ type TextView struct {
 // trustUnknown is TextView.Trust of a text whose sources the history does not have.
 const trustUnknown = "unknown"
 
-// splitView shapes the open marks of m, newest first, for device, this computer's id at the server.
-func splitView(m memory.Memory, marks []memory.Split, device string) *SplitView {
+// splitView shapes the open marks of m, newest first, for device, this computer's id at the server. names are those of the
+// other connections, by id.
+func splitView(m memory.Memory, marks []memory.Split, device string, names map[string]string) *SplitView {
 	text := func(t memory.OtherText) TextView {
-		out := TextView{At: t.At, From: connectionWords(t.Connection, device), UserWords: t.UserWords}
+		out := TextView{At: t.At, From: connectionWords(t.Connection, device, names), UserWords: t.UserWords}
 		switch {
 		case t.Trust == "": // 모르는 것은 믿는 것으로 보이지 않게 한다
 			out.Trust, out.Note = trustUnknown, i18n.T("memory.split.trust_unknown")
@@ -371,15 +374,30 @@ func splitView(m memory.Memory, marks []memory.Split, device string) *SplitView 
 	return out
 }
 
-// connectionWords says which connection wrote a text: the replica has no names of the others, so they go by id.
-func connectionWords(connection, device string) string {
+// connectionNameRunes is how much of the name of a connection is shown.
+const connectionNameRunes = 40
+
+// connectionName is a name a person gave a connection, as one short line of letters that show. "" when nothing is left.
+func connectionName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) { // 줄바꿈, 제어 문자, 글의 방향을 바꾸는 문자
+			return ' '
+		}
+		return r
+	}, name)
+	return clip(oneLine(name), connectionNameRunes)
+}
+
+// connectionWords says which connection wrote a text: another one by its name, or by its id when names does not have it (a
+// server that gives none, a connection that was ended).
+func connectionWords(connection, device string, names map[string]string) string {
 	switch id := memory.ConnectionDevice(connection); {
 	case connection == "":
 		return ""
 	case connection == memory.ConnectionLocal || id != "" && id == device:
 		return i18n.T("memory.split.from_here")
 	case id != "":
-		return i18n.T("memory.split.from_other", id)
+		return i18n.T("memory.split.from_other", cmp.Or(connectionName(names[id]), id))
 	}
 	return i18n.T("memory.split.from_web")
 }

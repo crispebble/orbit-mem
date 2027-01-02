@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/crispebble/orbit-mem/internal/version"
 )
 
@@ -197,14 +199,24 @@ func stateCode(st memory.SchemaState) string {
 	}
 }
 
+// internal is err as an error of the operation itself. One of a full disk says so in words.
+func (c *call) internal(err error) *Error {
+	err = sqlitedb.Told(err, filepath.Dir(c.svc.setup.DB))
+	return &Error{Code: CodeInternal, Message: err.Error(), NoRoom: errors.Is(err, sqlitedb.ErrNoRoom)}
+}
+
 // openRead opens the DB for a read operation: no migration, no copy, no new file.
 func (c *call) openRead() *Error {
+	if open := c.svc.setup.Open; open != nil {
+		c.adopt(open())
+		return c.inTime()
+	}
 	s, info, err := memory.OpenRead(c.svc.setup.DB)
 	if err != nil {
 		if info.State == memory.SchemaMissing {
 			return fail(CodeNoDB)
 		}
-		return &Error{Code: CodeInternal, Message: err.Error()}
+		return c.internal(err)
 	}
 	if code := stateCode(info.State); code != "" {
 		s.Close()
@@ -217,12 +229,16 @@ func (c *call) openRead() *Error {
 // openWrite opens the DB for a write tool: it migrates an older DB and makes a missing one,
 // and never touches a newer one.
 func (c *call) openWrite() *Error {
+	if open := c.svc.setup.Open; open != nil {
+		c.adopt(open())
+		return c.inTime()
+	}
 	s, err := memory.Open(c.svc.setup.DB)
 	if errors.Is(err, memory.ErrSchemaNewer) {
 		return &Error{Code: CodeSchemaNewer, Message: err.Error()}
 	}
 	if err != nil {
-		return &Error{Code: CodeInternal, Message: err.Error()}
+		return c.internal(err)
 	}
 	c.adopt(s)
 	return c.inTime()
@@ -469,7 +485,7 @@ func (c *call) version() (any, *Error) {
 	out := VersionOut{Binary: version.Version, Contract: c.req.Contract, Contracts: Contracts, Schema: memory.SchemaVersion} // 부른 쪽이 말한 판(1·2)
 	s, info, err := memory.OpenReadOnly(c.svc.setup.DB)
 	if err != nil && info.State != memory.SchemaMissing {
-		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		return nil, c.internal(err)
 	}
 	if s != nil {
 		s.Close()
@@ -701,12 +717,12 @@ func (c *call) tool() (any, *Error) {
 		changed = func() { c.after = append(c.after, f) } // 알리는 일이 답을 늦추지 않게 기록 단계로 미룬다
 	}
 	t := mcpserver.NewTools(c.store, mcpserver.Options{Project: c.p.Scope, ProjectLabel: c.p.Label, Dir: c.p.Dir, Git: c.p.Git, Temp: c.p.Temp, Top: top, Folder: sent, Evidence: c.req.evidence.sent(), Connection: c.opts.Connection,
-		Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin, Unread: c.opts.Unread,
+		ConnectionNames: c.opts.ConnectionNames, Actor: actor, TrustLimit: c.opts.TrustLimit, Products: c.cfg.Products, SaveNearMin: c.cfg.SaveNearMin, Unread: c.opts.Unread,
 		LoadFindStripParticles: func() bool { return c.cfg.FindStripParticles }, Meaning: c.meaning(), Changed: changed, Cloud: c.svc.setup.Cloud})
 	if lvl, _ := c.req.trustLevel(); lvl != "" { // check가 이미 걸러 냈다
 		var lerr error
 		if t, lerr = t.Lower(lvl); lerr != nil {
-			return nil, &Error{Code: CodeInternal, Message: lerr.Error()}
+			return nil, c.internal(lerr)
 		}
 	}
 	callTool := t.Call
@@ -715,7 +731,7 @@ func (c *call) tool() (any, *Error) {
 	}
 	out, terr := callTool(name, c.req.callArgs(), c.req.Host, c.req.key())
 	if terr != nil {
-		return nil, &Error{Code: CodeTool, Message: terr.Error(), Name: name}
+		return nil, &Error{Code: CodeTool, Message: terr.Error(), Name: name, NoRoom: errors.Is(terr, sqlitedb.ErrNoRoom)}
 	}
 	return CallOut{Name: name, Result: out}, nil
 }
@@ -725,7 +741,7 @@ func (c *call) delivered() (any, *Error) {
 		return nil, err
 	}
 	if err := c.store.RecordEvent(memory.Event{Kind: memory.EventInjectDelivered, Host: c.req.Host, Session: c.req.key()}, map[string]any{"memoryIds": c.req.MemoryIDs}); err != nil {
-		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		return nil, c.internal(err)
 	}
 	return OK{OK: true}, nil
 }
@@ -764,17 +780,31 @@ func (c *call) subagentTask() string {
 	return task
 }
 
+// resetWait is how long a reset waits for another process's lock: emptying deleted text out of a large file holds it for about a
+// second (memory.Forget). The session start hook runs the reset and then the context, and has more time than both.
+const resetWait = 2 * time.Second
+
+// untilFree runs write again while another process holds the DB, until until at most.
+func (c *call) untilFree(until time.Time, write func() error) error {
+	for { // 한 번마다 SQLite가 readBusy만큼 기다린다
+		if err := write(); !sqlitedb.IsBusy(err) || c.late() || time.Now().After(until) {
+			return err
+		}
+	}
+}
+
 func (c *call) reset() (any, *Error) {
 	if err := c.openRead(); err != nil {
 		return nil, err
 	}
 	// 표시를 지우지 못한 reset을 성공으로 숨기지 않는다: 숨기면 압축 뒤 회상에서 기억이 「이미 보인 것」으로 빠진다.
-	if err := c.store.ResetSession(c.req.Host, c.req.Session); err != nil {
-		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+	until := time.Now().Add(resetWait) // 두 저장소가 함께 쓴다: 연산의 한도를 넘긴 쓰기는 뒤이은 문맥의 것을 지운다
+	if err := c.untilFree(until, func() error { return c.store.ResetSession(c.req.Host, c.req.Session) }); err != nil {
+		return nil, c.internal(err)
 	}
 	if c.openCloud(); c.cloud != nil {
-		if err := c.cloud.Store.ResetSession(c.req.Host, c.req.Session); err != nil {
-			return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		if err := c.untilFree(until, func() error { return c.cloud.Store.ResetSession(c.req.Host, c.req.Session) }); err != nil {
+			return nil, c.internal(err)
 		}
 	}
 	// 지표: 압축 뒤에 같은 기억이 다시 들어가는 것은 재주입이 아니다.
@@ -788,7 +818,7 @@ func (c *call) sessionEnd() (any, *Error) {
 	}
 	// 이 세션이 맡기고 아무도 가져가지 않은 위임 글도, 가져간 글도 세션과 함께 끝난다.
 	if err := c.store.DropDelegations(c.req.Host, c.req.Session); err != nil {
-		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		return nil, c.internal(err)
 	}
 	c.endActivity()
 	return OK{OK: true}, nil

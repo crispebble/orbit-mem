@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crispebble/orbit-mem/internal/backup"
+	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
@@ -200,5 +202,51 @@ func TestRestore_사본으로_되살리면_기기가_처음부터_다시_받는�
 	got := w.server.after(Identity{Space: u.Space, Access: AccessRead}, memory.Position{Epoch: before.Epoch, Seq: before.Next})
 	if got == nil || got.Epoch == before.Epoch || got.After != 0 || len(got.Items) == 0 {
 		t.Errorf("되살린 뒤 바뀐 것: %+v", got)
+	}
+}
+
+// 지울 때 다른 쪽이 읽는 중이었으면 지운 글이 공간의 파일에 남는다. 돌보기가 하루를 기다리지 않고 비운다.
+func TestUpkeep_지울_때_비우지_못한_글을_비운다(t *testing.T) {
+	w := newWeb(t)
+	token, u, _ := w.deviceOf("하영")
+	const words = "qzxwvkjhgq"
+	id, _ := w.save(token, words, "지울 것")
+	file, err := w.server.spaces.file(u.Space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := func() bool {
+		for _, p := range []string{file, file + "-wal"} {
+			if raw, err := os.ReadFile(p); err == nil && bytes.Contains(raw, []byte(words)) {
+				return true
+			}
+		}
+		return false
+	}
+	reader, _, err := memory.OpenReadOnly(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	tx, err := reader.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(new(int)); err != nil {
+		t.Fatal(err)
+	}
+	var out cloudapi.ForgetOut
+	if st, code := w.do("POST", cloudapi.PathForget, token, cloudapi.ForgetIn{IDs: []string{id}}, &out); st != 200 || len(out.Forgotten) != 1 {
+		t.Fatal(st, code, out)
+	}
+	if !left() {
+		t.Fatal("읽는 중인데 비워져 시험하지 못한다")
+	}
+	tx.Rollback()
+	if err := w.server.keepSpace(u.Space, 0); err != nil {
+		t.Fatal(err)
+	}
+	if left() {
+		t.Error("지운 글이 남았다")
 	}
 }

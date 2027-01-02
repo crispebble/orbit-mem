@@ -192,12 +192,13 @@ func (s *Store) ResetSession(host, session string) error {
 	if err := s.DropDelegations(host, session); err != nil {
 		return err
 	}
-	db := s.stateDB()
-	if _, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND session=?`, host, session); err != nil {
+	return s.stateTx(func(tx *sql.Tx) error {
+		if err := dropBundlesTx(tx, `host=? AND session=?`, host, session); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM session_marks WHERE host=? AND session=?`, host, session)
 		return err
-	}
-	_, err := db.Exec(`DELETE FROM session_marks WHERE host=? AND session=?`, host, session)
-	return err
+	})
 }
 
 // SessionBundleAt is when the session's bundle was made (Unix ms), or 0 without one.

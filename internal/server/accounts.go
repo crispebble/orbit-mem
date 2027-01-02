@@ -918,6 +918,12 @@ func hashOf(secret string) string {
 
 // Connect trades a connect code for a new device of its account, with the access of the code. The token is given here only.
 func (a *Accounts) Connect(code, name string) (token string, d Device, err error) {
+	return a.ConnectAgain(code, name, "")
+}
+
+// ConnectAgain is Connect of a computer that was the connection was before it disconnected, "" when it was none: it goes on
+// with that one when it may (follow), as the memories of its folders go by it.
+func (a *Accounts) ConnectAgain(code, name, was string) (token string, d Device, err error) {
 	if name, err = cleanName(name); err != nil {
 		return "", Device{}, err
 	}
@@ -935,6 +941,23 @@ func (a *Accounts) Connect(code, name string) (token string, d Device, err error
 		}
 		if err != nil {
 			return err
+		}
+		before, err := follow(tx, user, was)
+		if err != nil {
+			return err
+		}
+		if there, err := isDevice(tx, before); err != nil {
+			return err
+		} else if there {
+			got, err := a.connectComputer(tx, user, Grant{Name: name, Access: d.Access, Connection: before})
+			token, d = got.Access, got.Device
+			return err
+		}
+		if before != "" {
+			d.ID = before
+			if err := dropCodesOf(tx, before); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`INSERT INTO devices(id, user_id, name, token_hash, created_at, used_at, kind, access) VALUES(?,?,?,?,?,?,?,?)`,
 			d.ID, user, name, hashOf(token), now, now, d.Kind, d.Access); err != nil {
@@ -991,6 +1014,25 @@ func (a *Accounts) Devices(user string) ([]Device, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// ConnectionNames are the names of the connections of id's account, for the connection id: none when it may only read, as it
+// may not list them (cloudapi.PathDevices). The revoked ones are left out.
+func (a *Accounts) ConnectionNames(id Identity) (memory.ConnectionNames, error) {
+	if !id.Access.allows(AccessWrite) {
+		return memory.ConnectionNames{}, nil
+	}
+	all, err := a.Devices(id.User)
+	if err != nil {
+		return memory.ConnectionNames{}, err
+	}
+	names := map[string]string{}
+	for _, d := range all {
+		if d.RevokedAt == 0 {
+			names[d.ID] = d.Name
+		}
+	}
+	return memory.NewConnectionNames(names), nil
 }
 
 // SetAccess changes what a connection of the account may do, from its next request on. The connect codes a connection

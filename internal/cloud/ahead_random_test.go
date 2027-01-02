@@ -17,10 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"database/sql"
+	"errors"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/testtier"
+	"os"
 )
 
 var (
@@ -680,4 +683,148 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 			}
 		}
 	})
+}
+
+// 한 번 연 파일에 모아 돌리며 기억해 두는 것(자리, 마지막으로 쓴 때, 이미 있는 줄)이 있어도, 파일을 줄마다 새로 열어 하나씩 돌린 것과
+// 모든 표와 목록에 채운 것이 같다.
+func TestAhead_모아_만든_파일이_한_줄씩_따로_돌린_것과_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	eachSeed(t, 4, func(t *testing.T, seed uint64, r *rand.Rand) {
+		c, other := madeAway(t, r)
+		if seed%2 == 0 { // 사본이 쓴 때의 자리를 떠났으면 채우는 길이 다르다
+			other.act(r, 900, nil, nil)
+			must(t, other.sync())
+			_, err := c.d.receive(t.Context(), time.Second)
+			must(t, err)
+		}
+		c.unfill(2)
+		now := time.Now()
+		made := func(do func(s sender, w *WaitingList) (path string)) (file, list []string) {
+			d := Dir(t.TempDir() + "/cloud")
+			must(t, os.CopyFS(string(d), os.DirFS(string(c.d))))
+			must(t, d.dropAhead())
+			s := sender{Dir: d, now: func() time.Time { return now }, pause: func(stop) {}}
+			w, err := s.open()
+			must(t, err)
+			defer w.Close()
+			path := do(s, w)
+			st, _, err := memory.OpenRead(path)
+			must(t, err)
+			defer st.Close()
+			return allRows(t, st.DB()), allRows(t, w.db)
+		}
+		file, list := made(func(s sender, w *WaitingList) string {
+			out, _, err := s.make(t.Context(), w, c.a.Device)
+			must(t, err)
+			return string(s.Dir) + "/" + out.File
+		})
+		wantFile, wantList := made(func(s sender, w *WaitingList) string {
+			path := t.TempDir() + "/one.db"
+			at, err := copyReplica(s.DB(), path)
+			must(t, err)
+			replica, _, err := memory.OpenRead(s.DB())
+			must(t, err)
+			defer replica.Close()
+			left := map[string]memory.Content{}
+			lines, err := w.List(c.a.Device, StateWaiting, StateSent)
+			must(t, err)
+			if len(lines) < 8 {
+				t.Fatalf("줄이 %d개뿐이라 시험하지 못했다", len(lines))
+			}
+			for _, q := range lines {
+				one, err := s.runOn(w, path, false)
+				must(t, err)
+				one.replica, one.left = replica, left
+				must(t, errors.Join(one.lines(t.Context(), w, []Queued{q}, at, map[int64]error{}), one.file.Close()))
+			}
+			return path
+		})
+		sameRows(t, file, wantFile)
+		sameRows(t, list, wantList)
+	})
+}
+
+// madeAway is a computer with writes made while it was away, some of them not run, and another one of the same person.
+func madeAway(t *testing.T, r *rand.Rand) (c, other computer) {
+	t.Helper()
+	both := computers(t, 0, 0)
+	c, other = both[0], both[1]
+	var ids, changes []string
+	act := func(n int) {
+		did := c.act(r, n, ids, changes)
+		if did.err != nil {
+			return
+		}
+		if did.id != "" && !slices.Contains(ids, did.id) {
+			ids = append(ids, did.id)
+		}
+		if did.change != "" {
+			changes = append(changes, did.change)
+		}
+	}
+	for n := range 10 {
+		act(n)
+	}
+	c.unplug()
+	for n := range 24 {
+		act(100 + n)
+	}
+	return c, other
+}
+
+var drawnIDs = regexp.MustCompile(`[ls]-[0-9a-f]{12}`)
+
+// allRows are the rows of every table of db with their numbers. The ids of links and sources are drawn when they are made, so
+// each is named by where it comes first.
+func allRows(t *testing.T, db *sql.DB) (out []string) {
+	t.Helper()
+	testtier.Heavy(t, "SQLite")
+	names, err := db.Query(`SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE '%WITHOUT ROWID%' AND name NOT LIKE '%_fts%' ORDER BY name`)
+	must(t, err)
+	var tables []string
+	for names.Next() {
+		var name string
+		must(t, names.Scan(&name))
+		tables = append(tables, name)
+	}
+	must(t, errors.Join(names.Err(), names.Close()))
+	met := map[string]string{}
+	for _, table := range tables {
+		rows, err := db.Query(`SELECT rowid, * FROM "` + table + `" ORDER BY rowid`)
+		must(t, err)
+		columns, err := rows.Columns()
+		must(t, err)
+		for rows.Next() {
+			values, into := make([]sql.NullString, len(columns)), make([]any, len(columns))
+			for i := range values {
+				into[i] = &values[i]
+			}
+			must(t, rows.Scan(into...))
+			line := table
+			for i, v := range values {
+				line += fmt.Sprintf(" %s=%q", columns[i], v.String)
+			}
+			out = append(out, drawnIDs.ReplaceAllStringFunc(line, func(id string) string {
+				if met[id] == "" {
+					met[id] = fmt.Sprintf("%.2s%d번째", id, len(met))
+				}
+				return met[id]
+			}))
+		}
+		must(t, errors.Join(rows.Err(), rows.Close()))
+	}
+	return out
+}
+
+func sameRows(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) < 5 {
+		t.Fatalf("%q", got)
+	}
+	for i := range max(len(got), len(want)) {
+		if i >= len(got) || i >= len(want) || got[i] != want[i] {
+			t.Fatalf("%d줄과 %d줄, %d째부터 다르다\n  %s\n원하는 것\n  %s", len(got), len(want), i,
+				strings.Join(got[min(i, len(got)):min(i+1, len(got))], ""), strings.Join(want[min(i, len(want)):min(i+1, len(want))], ""))
+		}
+	}
 }

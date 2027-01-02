@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 )
 
@@ -419,6 +420,102 @@ func TestApplyLearn_자리를_얻지_못한_기억은_저장한_것으로_답하
 	}))
 	if m := mustGet(t, s, bare.ID); m.State != StateCurrent || m.Topic != "" || mustGet(t, s, holder.ID).State != StateCurrent {
 		t.Fatalf("%+v", m)
+	}
+}
+
+// 주제만 다는 것은 글을 읽고 맞다고 한 것이 아니다: 재검토일이 뒤로 밀리면 낡은 글이 재검토에서 빠진다. 서버에 늦게 온 정리도 같다.
+func TestLearnTopic_주제만_달면_재검토일과_확인한_때가_그대로다(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		for _, dated := range []bool{true, false} {
+			t.Run(fmt.Sprintf("늦음=%v 재검토일=%v", late, dated), func(t *testing.T) {
+				s, c := newTestStore(t)
+				m, _ := savedAs(t, s, fact("주제가 없는 기억", "본문", ""))
+				if !dated { // 재검토일이 없던 때의 기억은 고친 때에서 센다
+					_, err := s.db.Exec(`UPDATE memories SET review_at=0 WHERE id=?`, m.ID)
+					must(t, err)
+				}
+				due := m.ReviewAt
+				c.t = c.t.Add(80 * 24 * time.Hour)
+				run := func(s *Store) error {
+					got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnTopic, MemoryID: m.ID, Topic: "주제"})
+					wantResult(t, got[0], true, "")
+					return nil
+				}
+				if late {
+					must(t, asLate(s, &Late{Op: lateOp, Seen: seenNow(t, s)}, c.t.Add(-time.Hour), c.t, run))
+				} else {
+					must(t, run(s))
+				}
+				got := mustGet(t, s, m.ID)
+				if got.Topic != "주제" || got.ReviewAt != due || lastConfirmed(got) != lastConfirmed(m) {
+					t.Errorf("주제 %q, 재검토일 %v, 바라는 것 %v", got.Topic, time.UnixMilli(got.ReviewAt), time.UnixMilli(due))
+				}
+				if got.Freshness(c.t.Add(20*24*time.Hour)) != FreshReviewDue {
+					t.Error("재검토 후보가 되지 않는다")
+				}
+			})
+		}
+	}
+}
+
+// 고침 항목도 이름표(주제, 태그)만 바꾸면 주제 항목과 같다. 글이나 종류, 적용 대상을 바꾸는 것은 그 기억을 보고 정한 것이라 확인이다.
+func TestLearnEdit_이름표만_바꾸면_확인이_아니다(t *testing.T) {
+	for name, k := range map[string]struct {
+		item     LearnItem
+		confirms bool
+	}{
+		"주제":        {LearnItem{Topic: "주제"}, false},
+		"태그":        {LearnItem{Tags: []string{"배포"}}, false},
+		"주제와 태그":    {LearnItem{Topic: "주제", Tags: []string{"배포"}}, false},
+		"주제와 같은 글":  {LearnItem{Topic: "주제", Title: "기억", Body: "본문", MemoryKind: KindFact, AppliesTo: "user"}, false},
+		"주제와 다른 본문": {LearnItem{Topic: "주제", Body: "다른 본문"}, true},
+		"주제와 다른 제목": {LearnItem{Topic: "주제", Title: "다른 기억"}, true},
+		"주제와 종류":    {LearnItem{Topic: "주제", MemoryKind: KindLesson}, true},
+		"주제와 적용 대상": {LearnItem{Topic: "주제", AppliesTo: "product:app"}, true},
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 늦음=%v", name, late), func(t *testing.T) {
+				s, c := newTestStore(t)
+				var m Memory
+				line := changeBy(t, s, func(s *Store) (err error) {
+					in := fact("기억", "본문", "")
+					in.Session = "s-a"
+					m, err = s.Save(in)
+					return err
+				})
+				srcs := sourceCount(t, s, m.ID)
+				c.t = c.t.Add(80 * 24 * time.Hour)
+				item := k.item
+				item.Kind, item.MemoryID, item.Host, item.Session = LearnEdit, m.ID, learnHost, "s1"
+				run := func(s *Store) error {
+					got, _ := applyLearn(t, s, learnRoomy(), item)
+					wantResult(t, got[0], true, "")
+					return nil
+				}
+				if late {
+					must(t, asLate(s, &Late{Op: lateOp, Seen: seenNow(t, s)}, c.t.Add(-time.Hour), c.t, run))
+				} else {
+					must(t, run(s))
+				}
+				got := mustGet(t, s, m.ID)
+				if moved := got.ReviewAt != m.ReviewAt; moved != k.confirms {
+					t.Errorf("재검토일 %v, 앞 %v", time.UnixMilli(got.ReviewAt), time.UnixMilli(m.ReviewAt))
+				}
+				if more := sourceCount(t, s, m.ID) > srcs; more != k.confirms {
+					t.Errorf("출처가 늘었는지 %v", more)
+				}
+				if got.Topic != item.Topic || len(item.Tags) > 0 && !slices.Equal(got.Tags, item.Tags) {
+					t.Errorf("주제 %q 태그 %q", got.Topic, got.Tags)
+				}
+				if !k.confirms { // 이름표는 그 글을 함께 말한 것이 아니다
+					err := reverting(line)(s)
+					var conflict *RevertConflict
+					if errors.As(err, &conflict) && conflict.Confirmed {
+						t.Errorf("이름표를 남의 확인으로 셌다: %v", err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -843,7 +940,7 @@ func splitFrom(t *testing.T, s *Store, in SaveInput, lost, now string) string {
 	return splitOf(t, s, oldID)
 }
 
-func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글만_돌아온다(t *testing.T) {
+func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글과_표시가_돌아온다(t *testing.T) {
 	s, c := newTestStore(t)
 	mark := splitWithin(t, s)
 	c.t = c.t.Add(time.Hour)
@@ -863,9 +960,10 @@ func TestResolve_밀린_글의_새_값을_더해_닫고_되돌리면_글만_돌�
 	}
 	mustRevert(t, s, change, aiIn("s-1"))
 	bodyIs(oldID, "포트는 9090이다")(t, s)
-	if closed, _ := flagState(t, s, mark); !closed {
-		t.Fatal("되돌린 사람이 지금 글을 골랐는데 표시가 다시 열렸다")
+	if closed, _ := flagState(t, s, mark); closed {
+		t.Fatal("합침을 되돌렸는데 밀린 글이 표시 없이 남았다")
 	}
+	// 되돌린 것을 정리가 또 하지 않는다
 	for _, again := range []LearnItem{merged, {Kind: LearnResolve, MemoryID: oldID, Split: mark, Keep: true}} {
 		got, _ = applyLearn(t, s, learnRoomy(), again)
 		wantResult(t, got[0], false, LearnRejectSkipped)
@@ -889,8 +987,11 @@ func TestResolve_그대로_두면_글은_같고_원장_줄이_남는다(t *testi
 	if err != nil || !slices.Equal(e.Targets, []string{oldID}) || !strings.Contains(e.Change, mark) || strings.Contains(e.Change, "9090") {
 		t.Fatalf("%+v %v", e, err)
 	}
-	mustRevert(t, s, e.ID, aiIn("s-1")) // 바꾼 글이 없어 되돌릴 것도 없지만 거절하지 않는다
+	mustRevert(t, s, e.ID, aiIn("s-1")) // 바꾼 글은 없고 닫은 표시만 다시 열린다
 	bodyIs(oldID, was.Body)(t, s)
+	if closed, how := flagState(t, s, mark); closed {
+		t.Errorf("표시 %v %q", closed, how)
+	}
 }
 
 func TestResolve_어긋난_합침은_까닭을_주고_기억도_표시도_그대로다(t *testing.T) {
@@ -976,8 +1077,79 @@ func TestResolve_다른_기억에_밀린_나중_고침은_그대로_닫지_못�
 		wantResult(t, got[2], false, LearnRejectKeepNotAllowed)
 		got2, _ := applyLearn(t, s, learnRoomy(), keep) // 앞 보고가 고친 때도
 		wantResult(t, got2[0], false, LearnRejectKeepNotAllowed)
-		got, _ = applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: "포트는 9090이다. 고침. 시간 제한은 30초다"})
-		wantResult(t, got[0], true, "")
+		merged := func(body string) LearnItemResult {
+			got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: body})
+			return got[0]
+		}
+		// 밀린 글의 8080은 그 글이 고친 값이 아니라 함께 알던 글의 것이다
+		wantResult(t, merged("포트는 8080이다. 시간 제한은 30초다"), false, LearnRejectMergeCheck)
+		wantResult(t, merged("포트는 9090이다. 시간 제한은 30초다"), true, "")
+	}
+}
+
+// 밀린 글이 전부터 지닌 값(위 시험의 8080)까지 옮기면 거절되므로, 안내는 그 글이 새로 쓴 값만 따르라고 말한다.
+func TestResolve_그대로_닫지_못할_때의_안내가_합치는_규칙과_같다(t *testing.T) {
+	defer i18n.Set(i18n.Current())
+	for lang, says := range map[i18n.Lang][]string{i18n.KO: {"새로 쓴 값만", "나머지는 지금 글"}, i18n.EN: {"only the values this later text newly wrote", "the rest as the current text"}} {
+		i18n.Set(lang)
+		for _, want := range says {
+			if got := learnReasonText(LearnRejectKeepNotAllowed); !strings.Contains(got, want) {
+				t.Errorf("%s: 안내 %q에 %q가 없다", lang, got, want)
+			}
+		}
+	}
+}
+
+// 새 기억에 밀린 글이 더 나중이면 어긋나는 값은 나중 글의 것이다. 그러지 않으면 반대되는 두 글은 합칠 수도 닫을 수도 없다.
+func TestResolve_밀린_글이_더_나중이면_나중_글의_값으로_합친다(t *testing.T) {
+	split := func(t *testing.T, after time.Duration) (*Store, string) {
+		s, c := newTestStore(t)
+		seedMemory(t, s, oldID, fact("옛 기억", "포트는 8080이다", "포트"))
+		w := goOffline(t, s, c, 2)
+		w.pcs[0].writes(h11+after, "", []string{oldID}, bodyEdit(oldID, "포트는 7070이고 서버는 3대다"))
+		w.pcs[1].writes(h11, bID, nil, saveBy(fact("새 기억", "포트는 9090이고 시간 제한은 30초다", "포트")))
+		c.t = c.t.Add(24 * time.Hour)
+		w.mustSend(w.pcs[1].waiting[0])
+		w.mustSend(w.pcs[0].waiting[0])
+		return s, splitOf(t, s, bID)
+	}
+	for name, c := range map[string]struct {
+		after        time.Duration
+		body         string
+		want         string
+		says, silent string
+	}{
+		"나중 글의 값으로 바꾼다":     {time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", "", "", ""},
+		"앞의 글의 값은 빠져도 된다":   {time.Minute, "포트는 7070이고 서버는 3대다", "", "", ""},
+		"나중 글의 값이 빠졌다":      {time.Minute, "포트는 9090이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "7070", "9090"},
+		"어디에도 없던 값이 들어왔다":   {time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 60초다", LearnRejectMergeCheck, "60", "30"},
+		"지금 글이 더 나중이면 그대로다": {-time.Minute, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "9090", "7070"},
+		"지금 글이 더 나중이면 더하기만": {-time.Minute, "포트는 9090이고 서버는 3대다. 시간 제한은 30초다", "", "", ""},
+		"같은 때면 지금 글을 따른다":   {0, "포트는 7070이고 서버는 3대다. 시간 제한은 30초다", LearnRejectMergeCheck, "9090", "7070"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, mark := split(t, c.after)
+			before := dumpOf(t, s, lateTables...)
+			got, _ := applyLearn(t, s, learnRoomy(), LearnItem{Kind: LearnResolve, MemoryID: bID, Split: mark, Body: c.body})
+			wantResult(t, got[0], c.want == "", c.want)
+			if c.want != "" {
+				if !strings.Contains(got[0].Detail, c.says) || strings.Contains(got[0].Detail, c.silent) {
+					t.Errorf("까닭 %q", got[0].Detail)
+				}
+				sameDump(t, before, dumpOf(t, s, lateTables...))
+				return
+			}
+			bodyIs(bID, c.body)(t, s)
+			if closed, how := flagState(t, s, mark); !closed || how != splitMerged && how != splitSame {
+				t.Fatalf("표시 %v %q", closed, how)
+			}
+			if len(got[0].LedgerIDs) != 1 {
+				t.Fatalf("원장 줄 %v", got[0].LedgerIDs)
+			}
+			mustRevert(t, s, got[0].LedgerIDs[0], aiIn("s-1"))
+			bodyIs(bID, "포트는 9090이고 시간 제한은 30초다")(t, s)
+			stateIs(oldID, StateSuperseded, bID)(t, s)
+		})
 	}
 }
 
@@ -1028,4 +1200,72 @@ func TestResolve_핵심에서_빠뜨리는_합침은_핵심_몫을_쓴다(t *tes
 	if used != (LearnUsed{Changes: 1, CoreDown: 1}) || mustGet(t, s, oldID).Pinned {
 		t.Fatalf("쓴 몫 %+v", used)
 	}
+}
+
+// 들여온 기억은 파일의 옛 날짜를 지니고 원장 줄도 없다. 그래도 재료를 준 뒤에 들어왔으면 정리는 그것을 모른다.
+func TestApplyLearn_재료_뒤에_들여온_기억은_건드리지_않는다(t *testing.T) {
+	old := Memory{ID: aID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "들여온 값", Body: "8080", Topic: "포트", Version: 3,
+		CreatedAt: 1, UpdatedAt: 2, Sources: []Source{{Kind: SourceWork, Ref: "file"}}}
+	imports := func(t *testing.T, s *Store, m Memory) {
+		t.Helper()
+		if res, err := s.Import(m, "옮김", false); err != nil || res != ImportDone {
+			t.Fatalf("들여오기 %q %v", res, err)
+		}
+	}
+	add := addItem("s1", "새 값", "9090")
+	add.Topic = old.Topic
+	named := add
+	named.Kind, named.MemoryID = LearnSupersede, oldID
+	for _, c := range []struct {
+		name string
+		it   LearnItem
+	}{{"같은 주제의 더하기", add}, {"같은 주제의 대체", named}, {"고침", editItem(aID, "정리의 글")}} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, after := range []bool{false, true} {
+				s, _ := newTestStore(t)
+				seedMemory(t, s, oldID, fact("다른 기억", "본문", ""))
+				if !after {
+					imports(t, s, old)
+				}
+				o := learnRoomy()
+				o.Since = here(t, s)
+				if after {
+					imports(t, s, old)
+				}
+				got, _ := applyLearn(t, s, o, c.it)
+				if !after {
+					wantResult(t, got[0], true, "")
+					continue
+				}
+				wantResult(t, got[0], false, LearnRejectStale)
+				if m := mustGet(t, s, aID); m.State != StateCurrent || m.Body != "8080" {
+					t.Errorf("들여온 기억이 %s %q", m.State, m.Body)
+				}
+				stateIs(oldID, StateCurrent, "")(t, s)
+			}
+		})
+	}
+}
+
+// 재료보다 먼저 들여온 기억은 그 뒤에 연결이나 이 실행의 앞 보고가 닿았어도 정리가 아는 기억이다. 다른 DB에서 들어온 자리는 여기의 것이 아니다.
+func TestApplyLearn_재료보다_먼저_들여온_기억은_그_뒤에_닿았어도_고친다(t *testing.T) {
+	s, _ := newTestStore(t)
+	seedMemory(t, s, oldID, fact("다른 기억", "본문", ""))
+	for _, id := range []string{aID, bID} {
+		if res, err := s.Import(Memory{ID: id, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "들여온 " + id, Body: "8080"}, "옮김", false); err != nil || res != ImportDone {
+			t.Fatalf("들여오기 %q %v", res, err)
+		}
+	}
+	o := learnRoomy()
+	o.Since = here(t, s)
+	got, _ := applyLearn(t, s, o, editItem(aID, "하나"), LearnItem{Kind: LearnLink, MemoryID: oldID, OtherID: bID})
+	wantResult(t, got[0], true, "")
+	got, _ = applyLearn(t, s, o, editItem(aID, "둘"), editItem(bID, "둘"))
+	wantResult(t, got[0], true, "")
+	wantResult(t, got[1], true, "")
+	if _, err := s.db.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot,'$.entered',?) WHERE action=?`, strings.Repeat("0", len(o.Since.Epoch))+":999999", VersionImport); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = applyLearn(t, s, o, editItem(aID, "셋"))
+	wantResult(t, got[0], true, "")
 }

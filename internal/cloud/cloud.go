@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/filelock"
 	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 // 기기의 클라우드 폴더($ORBIT_HOME/cloud). 지키는 것:
@@ -88,6 +92,10 @@ type State struct {
 	Error string `json:"error,omitempty"` // 마지막에 실패한 까닭(Problem…)
 	Tidy  int64  `json:"tidy,omitempty"`  // 마지막으로 끝난 세션의 표시를 치운 때
 }
+
+// Received says whether the replica has ever been brought up to date. Until it has, what is in it is no count of the memories of
+// the server: a sync makes the file, empty, before it asks.
+func (s State) Received() bool { return s.OK != 0 }
 
 // Problems of a State: those a person has to do something about, and the rest.
 const (
@@ -176,7 +184,13 @@ func (d Dir) lock(wait time.Duration) (func(), error) {
 // Connect keeps the connection a and starts with an empty replica: the one of an earlier account must not stay. While the
 // connection that is there has writes the server does not have, it is *UnsentError and nothing changes.
 func (d Dir) Connect(a Account) error {
-	return d.leaving(false, nil, func() error { return d.writeJSON(d.account(), a) })
+	return d.leaving(false, nil, func() error {
+		err := d.writeJSON(d.account(), a)
+		if err == nil {
+			d.forgetBefore(a.URL)
+		}
+		return err
+	})
 }
 
 // Disconnect is Leave of nothing: it forgets the connection and deletes the replica, unless writes are not on the server.
@@ -366,6 +380,7 @@ func (d Dir) clearHeld(drop bool) error {
 			errs = append(errs, err)
 		}
 	}
+	sqlitedb.RemoveRewrites(string(d)) // 사본을 다시 쓰다 꺼진 프로세스가 남긴 것
 	return errors.Join(errs...)
 }
 
@@ -470,6 +485,13 @@ func unanswered(err error) bool {
 // oldSent is the file that kept the keys of saves before there was a list. Nothing reads it.
 func (d Dir) oldSent() string { return filepath.Join(string(d), "sent.json") }
 
+// receive is Changes with the names of the account's connections, when they are not those of the tag names. A server that
+// gives no names leaves them out.
+func (c Client) receive(ctx context.Context, at memory.Position, names string) (out cloudapi.ChangesOut, err error) {
+	q := url.Values{cloudapi.QueryEpoch: {at.Epoch}, cloudapi.QueryAfter: {strconv.FormatInt(at.Seq, 10)}, cloudapi.QueryNames: {names}}
+	return out, c.do(ctx, http.MethodGet, cloudapi.PathChanges+"?"+q.Encode(), nil, &out)
+}
+
 // pull takes the changes to the end; tidy also drops the session state of old sessions.
 func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
 	var did Synced
@@ -483,17 +505,20 @@ func (d Dir) pull(ctx context.Context, c Client, tidy bool) (Synced, error) {
 		if err != nil {
 			return did, err
 		}
-		page, err := c.Changes(ctx, at)
+		page, err := c.receive(ctx, at, s.ConnectionNames().Tag)
 		if err != nil {
 			return did, err
 		}
-		if err := d.applyPage(s, page); errors.Is(err, memory.ErrReplicaGap) { // 저장의 답이 먼저 들어왔다: 새 위치에서 다시
+		if err := d.applyPage(s, page.Changes); errors.Is(err, memory.ErrReplicaGap) { // 저장의 답이 먼저 들어왔다: 새 위치에서 다시
 			if ctx.Err() != nil {
 				return did, ctx.Err()
 			}
 			continue
 		} else if err != nil {
 			return did, err
+		}
+		if page.Connections != nil {
+			_ = s.SetConnectionNames(*page.Connections) // 적지 못해도 기억은 받았다: Tag가 그대로라 다음 받기에서 다시 온다
 		}
 		did.Changes += len(page.Items)
 		if !page.More {

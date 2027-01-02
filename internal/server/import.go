@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"net/http"
 	"strings"
 
@@ -78,5 +79,5 @@ func unpinned(st *memory.Store, m memory.Memory) bool {
 // screenImport is the entry check of an imported memory: every way into the space has it.
 func screenImport(m memory.Memory) error {
 	texts := append([]string{m.Title, m.Body, m.Topic}, m.Tags...)
-	return memory.ScreenEntry(append(texts, m.Aliases...), m.Sources)
+	return cmp.Or(memory.ScreenEntry(append(texts, m.Aliases...), m.Sources), memory.ScreenScope(m.Scope, m.Project))
 }

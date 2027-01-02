@@ -147,6 +147,9 @@ func (s *Server) keepSpace(space string, keep int) error {
 	}
 	err := s.spaces.maintain(space, func(st *memory.Store) error {
 		var errs []error
+		if err := st.EraseLeft(); err != nil { // 지울 때 누가 읽는 중이어서 못 비운 것
+			errs = append(errs, err)
+		}
 		if dir := s.spaces.copies(space); keep > 0 && backup.Due(dir, s.accounts.Now()) { // 오늘 것이 있으면 자리를 볼 까닭이 없다
 			used, err := st.Used()
 			errs = append(errs, dropOldCopies(dir, backup.PrefixMemory, keep))

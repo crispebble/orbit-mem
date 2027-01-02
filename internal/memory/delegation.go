@@ -90,8 +90,15 @@ func (s *Store) TakeDelegation(host, session, kind, taker string) (string, bool,
 	n := utf8.RuneCountInString(prefix)
 	oldest := s.nowMs() - DelegationTTL.Milliseconds() // 이보다 앞에 적힌 대기 행은 시작되지 않은 위임이다
 	db := s.stateDB()
-	if _, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND substr(session,1,?)=? AND at<?`, host, n, prefix, oldest); err != nil {
+	const late = `host=? AND substr(session,1,?)=? AND at<?`
+	var some bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM session_bundles WHERE `+late+`)`, host, n, prefix, oldest).Scan(&some); err != nil {
 		return "", false, err
+	}
+	if some { // 없으면 쓰기 잠금을 잡지 않는다
+		if err := s.stateTx(func(tx *sql.Tx) error { return dropBundlesTx(tx, late, host, n, prefix, oldest) }); err != nil {
+			return "", false, err
+		}
 	}
 	for range 16 { // 다른 프로세스가 같은 줄을 먼저 가져가면 다음 줄로
 		var key string
@@ -140,8 +147,8 @@ func (s *Store) DropDelegations(host, session string) error {
 	}
 	waiting := delegationWaiting + session + delegationSep
 	taken := delegationTaken + session + delegationSep
-	db := s.stateDB()
-	_, err := db.Exec(`DELETE FROM session_bundles WHERE host=? AND (substr(session,1,?)=? OR substr(session,1,?)=?)`,
-		host, utf8.RuneCountInString(waiting), waiting, utf8.RuneCountInString(taken), taken)
-	return err
+	return s.stateTx(func(tx *sql.Tx) error {
+		return dropBundlesTx(tx, `host=? AND (substr(session,1,?)=? OR substr(session,1,?)=?)`,
+			host, utf8.RuneCountInString(waiting), waiting, utf8.RuneCountInString(taken), taken)
+	})
 }

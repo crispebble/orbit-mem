@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/crispebble/orbit-mem/internal/cloud"
@@ -509,6 +510,21 @@ func agentShell() bool {
 	return os.Getenv("CLAUDECODE") == "1" || strings.TrimSpace(os.Getenv("AI_AGENT")) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != ""
 }
 
+// besides are the stores that plan deletes nothing from and that may have the text of its memories all the same: this
+// computer's own, where a memory was before it moved, and the replica, whose session bundles show what was not sent yet. A
+// memory the server deletes is erased from the replica when it is received.
+func besides(own *memory.Store, d cloud.Dir, plan cloud.ForgetPlan) (stores []*memory.Store, end func()) {
+	if len(plan.Local) > 0 {
+		if replica, info, err := memory.OpenRead(d.DB()); err == nil {
+			if info.State == memory.SchemaOK {
+				return []*memory.Store{own, replica}, func() { replica.Close() }
+			}
+			replica.Close()
+		}
+	}
+	return []*memory.Store{own}, func() {}
+}
+
 // cmdForget deletes memories for good. A person runs it: it first shows each memory's id and title, and
 // without --yes it changes nothing (on a terminal it asks). It calls Store.Forget itself instead of the MCP
 // tool, as core --pin does: the writer is ORBIT_ACTOR (default user). Only the person forgets here: an AI or an
@@ -552,11 +568,23 @@ func cmdForget(a *app, args []string) error {
 	if err != nil {
 		return err
 	}
+	erasing, err := d.Erasing()
+	if err != nil {
+		return err
+	}
+	replica, end := t.Space()
+	defer end()
+	var both []string // 양쪽에 있는 것: 완전히 지우라는 것은 어디에 있든 지우라는 것이다
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		asked[id] = true
 		if m, err := s.Get(id); err == nil {
-			lines = append(lines, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+			if replica != nil && replica.Exists(id) {
+				lines = append(lines, i18n.T("cli.forget.item_both", m.ID, oneLine(m.Title, 100)))
+				both, theirs = append(both, id), append(theirs, id)
+			} else {
+				lines = append(lines, i18n.T("cli.forget.item", m.ID, oneLine(m.Title, 100)))
+			}
 		} else if t.InCloud(id) {
 			title := ""
 			if got, err := t.Get(mcpserver.GetIn{IDs: []string{id}}); err == nil {
@@ -568,6 +596,10 @@ func cmdForget(a *app, args []string) error {
 		} else if i := slices.IndexFunc(inList, func(u cloud.Unsent) bool { return u.Memory == id }); i >= 0 {
 			// 서버가 받지 않은 새 기억처럼 목록에만 있는 것이다.
 			lines = append(lines, i18n.T("cli.forget.item_cloud", id, oneLine(inList[i].Title, 100)))
+			theirs = append(theirs, id)
+			continue
+		} else if slices.Contains(erasing, id) {
+			lines = append(lines, i18n.T("cli.forget.item_left", id))
 			theirs = append(theirs, id)
 			continue
 		} else {
@@ -599,10 +631,8 @@ func cmdForget(a *app, args []string) error {
 	var plan cloud.ForgetPlan
 	if len(theirs) > 0 {
 		all := theirs
-		if replica, end := t.Space(); replica != nil {
-			all, err = also(replica, theirs, func(id, title string) string { return i18n.T("cli.forget.item_same_cloud", id, title) })
-			end()
-			if err != nil {
+		if replica != nil {
+			if all, err = also(replica, theirs, func(id, title string) string { return i18n.T("cli.forget.item_same_cloud", id, title) }); err != nil {
 				return err
 			}
 		}
@@ -618,12 +648,19 @@ func cmdForget(a *app, args []string) error {
 			plan.Server = named
 		}
 	}
+	// 읽기만 할 수 있는 연결이 이 컴퓨터의 것까지 못 지우게 하지 않는다. 클라우드에만 있는 것이 섞였으면 아무것도 지우지 않는다.
+	hereOnly := func(err error) bool {
+		return errors.Is(err, mcpserver.ErrReadOnly) && len(plan.Local) == 0 && !slices.ContainsFunc(plan.Server, func(id string) bool { return !slices.Contains(both, id) })
+	}
 	fmt.Fprintln(preview, i18n.T("cli.forget.plan", len(lines)))
 	for _, line := range lines {
 		fmt.Fprintln(preview, line)
 	}
 	if len(plan.Server) > 0 { // 지우지 못할 것을 확인해 달라고 묻지 않는다
-		if err := mustWrite(context.Background(), d); err != nil {
+		if err := mustWrite(context.Background(), d); hereOnly(err) {
+			fmt.Fprintln(preview, i18n.T("cli.forget.both_read", strings.Join(plan.Server, ", ")))
+			plan = cloud.ForgetPlan{}
+		} else if err != nil {
 			return err
 		}
 	}
@@ -642,16 +679,23 @@ func cmdForget(a *app, args []string) error {
 	}
 	var res memory.ForgetResult
 	if len(plan.Server)+len(plan.Local) > 0 { // 서버에 닿지 못할 수 있는 쪽을 먼저 한다: 이 컴퓨터의 것은 그 뒤다
-		out, err := d.Forget(plan, *reason, strings.TrimSpace(*quote))
-		if err != nil {
-			if len(out.Forgotten) > 0 {
-				rest := slices.DeleteFunc(slices.Concat(plan.Server, mine), func(id string) bool { return slices.Contains(out.Forgotten, id) })
-				if len(rest) == 0 { // 서버에서는 지웠고 목록의 글을 못 뺀 것이다
-					fmt.Fprintln(a.stderr, i18n.T("cli.forget.list_left", strings.Join(out.Forgotten, " ")))
-				} else {
-					fmt.Fprintln(a.stderr, i18n.T("cli.forget.partly", strings.Join(out.Forgotten, ", "), strings.Join(rest, ", ")))
-				}
+		beside, end := besides(s, d, plan)
+		defer end()
+		for _, st := range beside { // 지우기보다 먼저 적는다: 지운 뒤에 꺼져도 남는다
+			if err := st.DeletedElsewhere(); err != nil {
+				return err
 			}
+		}
+		out, err := d.Forget(plan, *reason, strings.TrimSpace(*quote))
+		eraseMoved(s)
+		for _, st := range beside {
+			_ = st.DeletedElsewhere() // 지우는 사이에 적힌 묶음까지. 못 해도 앞의 표시가 있다
+			_ = st.EraseLeft()
+		}
+		if hereOnly(err) { // 이 컴퓨터가 아직 듣지 못한 사이에 바뀌었다
+			fmt.Fprintln(preview, i18n.T("cli.forget.both_read", strings.Join(plan.Server, ", ")))
+		} else if err != nil {
+			a.sayForgotten(err, out.Forgotten, plan, mine)
 			return err
 		}
 		res.Forgotten, res.Touched = out.Forgotten, out.Touched
@@ -668,7 +712,12 @@ func cmdForget(a *app, args []string) error {
 			}
 			return err
 		}
-		res.Forgotten, res.Touched = append(res.Forgotten, out.Forgotten...), append(res.Touched, out.Touched...)
+		for _, id := range out.Forgotten {
+			if !slices.Contains(res.Forgotten, id) {
+				res.Forgotten = append(res.Forgotten, id)
+			}
+		}
+		res.Touched = append(res.Touched, out.Touched...)
 	}
 	// 기억은 이미 지워졌다. 벡터를 못 지운 것은 알리기만 한다: 다음 채우기가 없는 기억의 벡터를 지운다.
 	if err := pack.Forget(paths().Home, res.Forgotten); err != nil {
@@ -682,4 +731,29 @@ func cmdForget(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.forget.touched", strings.Join(res.Touched, ", ")))
 	}
 	return nil
+}
+
+// sayForgotten says, before err of cloud.Dir.Forget, what it deleted all the same and what is left to do. mine are the memories of
+// this computer, which were to be deleted after it.
+func (a *app) sayForgotten(err error, forgotten []string, plan cloud.ForgetPlan, mine []string) {
+	if len(forgotten) == 0 {
+		return
+	}
+	not := func(ids, in []string) []string {
+		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(in, id) })
+	}
+	rest := not(slices.Concat(plan.Server, mine), forgotten)
+	if _, left := errors.AsType[*cloud.TextLeft](err); !left {
+		fmt.Fprintln(a.stderr, i18n.T("cli.forget.partly", strings.Join(forgotten, ", "), strings.Join(rest, ", ")))
+		return
+	}
+	// 서버의 것까지 갔으면 이 컴퓨터에만 있던 것은 다 지웠다. 그 id는 이제 없으니 다시 적게 하지 않는다.
+	if there := not(forgotten, plan.Local); len(there) > 0 {
+		fmt.Fprintln(a.stderr, i18n.T("cli.forget.list_left", strings.Join(slices.Concat(there, rest), " ")))
+	} else {
+		fmt.Fprintln(a.stderr, i18n.T("cli.forget.files_left", strings.Join(slices.Concat(forgotten, rest), " ")))
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(a.stderr, i18n.T("cli.forget.rest", strings.Join(rest, ", ")))
+	}
 }

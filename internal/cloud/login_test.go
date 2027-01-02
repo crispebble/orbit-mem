@@ -121,7 +121,7 @@ func listen(t *testing.T, token http.HandlerFunc, connection string) *Login {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := found.Listen(connection, "노트북 & 1")
+	l, err := found.Listen(connection, "", "노트북 & 1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestLogin_토큰_길의_421은_공개_주소가_아니라고_한다(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := s.Listen("", "노트북")
+	l, err := s.Listen("", "", "노트북")
 	if err != nil {
 		t.Fatal(err)
 	}

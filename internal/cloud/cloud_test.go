@@ -48,7 +48,7 @@ func (s *cloudServer) device(name string) Dir {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	out, err := Client{URL: s.http.URL}.Connect(context.Background(), code, name)
+	out, err := Client{URL: s.http.URL}.Connect(context.Background(), code, name, "")
 	if err != nil {
 		s.t.Fatal(err)
 	}

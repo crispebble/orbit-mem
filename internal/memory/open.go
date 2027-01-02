@@ -64,6 +64,12 @@ func OpenRead(path string) (*Store, SchemaInfo, error) {
 	return openKept(path, sqlitedb.Options{Busy: readBusy, Pragmas: storePragmas, Existing: true})
 }
 
+// OpenWrite is OpenRead for an operation whose write must not be dropped: it waits for another process's lock as Open does, as
+// long as erasing the text of a deleted memory from a large file keeps it (erase.go).
+func OpenWrite(path string) (*Store, SchemaInfo, error) {
+	return openKept(path, sqlitedb.Options{Busy: writeBusy, Pragmas: storePragmas, Existing: true})
+}
+
 // OpenReadOnly opens an existing memory DB read only (doctor, version, copies): every
 // write fails. Otherwise it is OpenRead.
 func OpenReadOnly(path string) (*Store, SchemaInfo, error) {

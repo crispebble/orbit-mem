@@ -227,3 +227,65 @@ func TestAccounts_파일에_토큰과_코드가_없다(t *testing.T) {
 		}
 	}
 }
+
+// 폴더에 묶인 기억은 기기의 id를 따라간다. 끊었던 컴퓨터가 다시 이으면 그 기기로 돌아오되, 이름을 아는 것만으로 남을 밀어내지는 못한다.
+func TestConnectAgain_끊긴_제_연결만_이어_쓴다(t *testing.T) {
+	a, _, _ := newAccounts(t)
+	u, other := userWith(t, a, "하영", goodPassword), addUser(t, a, "민")
+	_, live := connect(t, a, u.ID, "거실 컴퓨터")
+	oldToken, ended := connect(t, a, u.ID, "노트북")
+	_, theirs := connect(t, a, other.ID, "민의 노트북")
+	app := connected(t, a, "하영", appGrant(AccessWrite)).Device
+	for _, x := range []struct{ user, device string }{{u.ID, ended.ID}, {other.ID, theirs.ID}, {u.ID, app.ID}} {
+		if err := a.Revoke(x.user, x.device); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again := func(was string) (string, Device) {
+		t.Helper()
+		token, d, err := a.ConnectAgain(newCode(t, a, u.ID), "새 이름", was)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := a.Authenticate(token); err != nil || id != (Identity{u.ID, u.Space, d.ID, KindDevice, AccessWrite}) {
+			t.Errorf("%s: %+v %v", was, id, err)
+		}
+		return token, d
+	}
+	before := count(t, a, `SELECT COUNT(*) FROM devices`)
+	if _, d := again(ended.ID); d.ID != ended.ID || d.Name != "새 이름" || d.CreatedAt != ended.CreatedAt {
+		t.Errorf("끊긴 제 연결: %+v", d)
+	}
+	if n := count(t, a, `SELECT COUNT(*) FROM devices`); n != before {
+		t.Errorf("기기가 늘었다: %d", n-before)
+	}
+	if _, err := a.Authenticate(oldToken); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("앞의 토큰이 통한다: %v", err)
+	}
+	// 옛 사본으로 되살린 서버는 그 뒤에 이은 기기를 모른다
+	if _, d := again("d-0123456789ab"); d.ID != "d-0123456789ab" {
+		t.Errorf("모르는 연결: %+v", d)
+	}
+	if n := count(t, a, `SELECT COUNT(*) FROM audit WHERE device_id='d-0123456789ab' AND what='device.added'`); n != 1 {
+		t.Errorf("더한 기록 %d", n)
+	}
+	for what, was := range map[string]string{"이어진 것": live.ID, "남의 것": theirs.ID, "앱의 것": app.ID, "꼴이 틀린 것": "d-../x", "없음": ""} {
+		if _, d := again(was); d.ID == was || d.ID == "" {
+			t.Errorf("%s을 이었다: %+v", what, d)
+		}
+	}
+	if got := connection(t, a, u, live); got != "write" {
+		t.Errorf("이어진 연결이 %s", got)
+	}
+	// 읽기 코드는 읽기 연결이 된다
+	if err := a.Revoke(u.ID, ended.ID); err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := a.NewAccessCode(u.ID, AccessRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, d, err := a.ConnectAgain(code, "노트북", ended.ID); err != nil || d.ID != ended.ID || d.Access != AccessRead {
+		t.Errorf("%+v %v", d, err)
+	}
+}

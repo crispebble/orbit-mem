@@ -13,7 +13,8 @@ import (
 )
 
 // 합친 글의 기계 확인. 합치기는 밀린 글이 새로 쓴 것을 지금 글에 더하는 일이라, 지금 글의 값이 빠지거나 밀린 글의 새 값이 아닌
-// 것이 들어오면 잘못 합친 것이다. 뜻은 보지 못한다: 「쓴다」가 「쓰지 않는다」로 바뀌거나 두 값의 자리가 뒤바뀐 것, 같은 수를 다른
+// 것이 들어오면 잘못 합친 것이다. 밀린 글이 더 나중에 쓴 것이면 그 글이 새로 쓴 값이
+// 지금 글의 값을 이긴다(MergeFollows). 뜻은 보지 못한다: 「쓴다」가 「쓰지 않는다」로 바뀌거나 두 값의 자리가 뒤바뀐 것, 같은 수를 다른
 // 뜻으로 쓴 것은 지나간다. 그것은 이력과 되돌리기에 기댄다.
 
 // MergeKeeps checks a text that merges a losing text into the current one by the values in them, and gives nil or an error
@@ -27,11 +28,42 @@ import (
 // The meaning of the texts is not looked at.
 func MergeKeeps(base, now, lost, merged string) error {
 	was, have, other, got := valuesIn(base), valuesIn(now), valuesIn(lost), valuesIn(merged)
-	missing := have.without(got.has)
-	added := got.without(func(v textValue) bool { return have.has(v) || other.has(v) && !was.has(v) })
+	return mergeFault(have.without(got.has), nil, mergeAdded(was, have, other, got))
+}
+
+// MergeFollows is MergeKeeps for a losing text, later, that was written later than the current one, now. What later brought is what
+// holds: each value in later and not in base must be in merged. What it only kept of base is no word against now, so a value now
+// took out of base does not come back, as in MergeKeeps.
+//
+// A value of now may be gone, as later may speak against it, but for two kinds: one all three texts have, and, when each side only
+// put new values in the place of others and later still has those now replaced, the new ones of now. Without a base ("") every value
+// of later must be there.
+func MergeFollows(base, now, later, merged string) error {
+	was, have, other, got := valuesIn(base), valuesIn(now), valuesIn(later), valuesIn(merged)
+	brought := other.without(was.has)
+	took, put := was.without(have.has), have.without(was.has)
+	// 저마다 다른 값을 바꾸기만 했으면(더한 것이 없으면) 지금 글의 새 값은 나중 글과 부딪치지 않는다. 더한 것이 있으면 가릴 수 없다.
+	apart := len(put) <= len(took) && len(took.without(other.has)) == 0 && len(brought) <= len(was.without(other.has))
+	kept := have.without(func(v textValue) bool {
+		return got.has(v) || brought.has(v) || !(was.has(v) && other.has(v) || apart && put.has(v))
+	})
+	return mergeFault(kept, brought.without(got.has), mergeAdded(was, have, other, got))
+}
+
+// mergeAdded are the values of got, a merged text, that are neither in now nor brought by lost: in it and not in base.
+func mergeAdded(base, now, lost, got textValues) textValues {
+	return got.without(func(v textValue) bool { return now.has(v) || lost.has(v) && !base.has(v) })
+}
+
+// mergeFault is the error that names the values at fault, nil when there are none: those of the current text that are missing, those
+// that a later losing text brought and are missing, and those that cannot be in.
+func mergeFault(missing, later, added textValues) error {
 	var says []string
 	if len(missing) > 0 {
 		says = append(says, i18n.T("learn.merge.missing", missing.String()))
+	}
+	if len(later) > 0 {
+		says = append(says, i18n.T("learn.merge.missing_later", later.String()))
 	}
 	if len(added) > 0 {
 		says = append(says, i18n.T("learn.merge.added", added.String()))

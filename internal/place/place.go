@@ -268,6 +268,17 @@ func ToDevice(scope, label, id string) (string, string) {
 	return scope, label
 }
 
+// DeviceOf is the device whose folder the scope or the label of a memory names (ToDevice), empty when neither names one.
+func DeviceOf(scope, label string) string {
+	if key, ok := strings.CutPrefix(scope, projectPrefix); ok {
+		if id, _ := splitDevice(key); id != "" {
+			return id
+		}
+	}
+	id, _ := splitDevice(label)
+	return id
+}
+
 // FromDevice is ToDevice undone on device id. ok is false for a folder of another device: it is nowhere here.
 func FromDevice(scope, label, id string) (_, _ string, ok bool) {
 	plain := func(key string) (string, bool) {

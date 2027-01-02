@@ -23,6 +23,7 @@ import (
 	"github.com/crispebble/orbit-mem/internal/place"
 	"github.com/crispebble/orbit-mem/internal/project"
 	"github.com/crispebble/orbit-mem/internal/sessionlink"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -65,7 +66,8 @@ type Options struct {
 	// set, reads it on every save instead.
 	SaveNearMin     float64
 	LoadSaveNearMin func() float64
-	// Unread says that nobody reads the answers: a save does not look for the close memories.
+	// Unread says that nobody reads the answers: a save does not look for the close memories, and how full the core is is not
+	// counted.
 	Unread bool
 	// LoadFindStripParticles, when set, says on every memory_find whether the stems of the query's words are
 	// added (config findStripParticles, 명세 Q-2), so a long-lived server follows config.json. Unset, they are
@@ -85,6 +87,9 @@ type Options struct {
 	Host string
 	// Connection is what the changes of this connection come over (memory.Who.Connection), set by the assembly point only.
 	Connection string
+	// ConnectionNames gives the names of the connections that wrote the memories of the store, by id (host.Options). Those of
+	// the space are in its replica (memory.Store.ConnectionNames).
+	ConnectionNames func() map[string]string
 	// Transcript reads a session's conversation record for the cleanup material's digest and the check of a
 	// correction's quote (learn_tools.go). nil: the material leaves every digest out and no quote is accepted.
 	Transcript Transcript
@@ -287,10 +292,11 @@ type handlers struct {
 	o Options
 }
 
-// track records each call of a tool as a "tool.<name>" event.
+// track records each call of a tool as a "tool.<name>" event, and words its error when the disk was full.
 func track[In, Out any](h handlers, name string, f mcp.ToolHandlerFor[In, Out], data func(In, Out) map[string]any) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := f(ctx, req, in)
+		h.tellRoom(res)
 		ok := err == nil && (res == nil || !res.IsError)
 		d := map[string]any{}
 		if ok {
@@ -383,6 +389,19 @@ type FindOut struct {
 func (h handlers) changed() {
 	if h.o.Changed != nil {
 		h.o.Changed()
+	}
+}
+
+// tellRoom gives the error of res in words that name the full disk, when that is what it came of.
+func (h handlers) tellRoom(res *mcp.CallToolResult) {
+	if res == nil || res.GetError() == nil {
+		return
+	}
+	// 클라우드의 사본과 보낼 목록도 이 DB와 같은 폴더 아래에 있다
+	if dir := filepath.Dir(h.s.Path()); sqlitedb.NoRoom(res.GetError(), dir) {
+		err := sqlitedb.Told(res.GetError(), dir)
+		res.Content = nil // SetError는 있는 글을 바꾸지 않는다
+		res.SetError(err)
 	}
 }
 
@@ -601,11 +620,13 @@ func (h handlers) get(_ context.Context, _ *mcp.CallToolRequest, in GetIn) (*mcp
 		}
 		var split *SplitView
 		if marks := from.split[m.ID]; len(marks) > 0 {
-			device := ""
+			device, names := "", map[string]string(nil)
 			if from != mine {
-				device = sp.Device
+				device, names = sp.Device, sp.s.ConnectionNames().Names
+			} else if h.o.ConnectionNames != nil {
+				names = h.o.ConnectionNames()
 			}
-			split = splitView(m, marks, device)
+			split = splitView(m, marks, device, names)
 		}
 		out.Items = append(out.Items, memoryViewSplit(m, noticeOf(m, vis.Why, successor), conflict, review, split, from.peers, in.Full))
 		if from != mine {
@@ -745,6 +766,23 @@ func (h handlers) checkLinks(self string, ids ...string) error {
 		}
 		if _, err := h.s.Get(id); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// namesLinks refuses a link to make or to remove that names no memory. An unlink of a late write is left as it is: its writer
+// was told that it was done, and it changes nothing.
+func (h handlers) namesLinks(links []LinkIn, unlinks []UnlinkIn) error {
+	ids := linkIDs(links)
+	if h.s.Late == nil {
+		for _, u := range unlinks {
+			ids = append(ids, u.ID)
+		}
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return i18n.Errorf("memory.err.link_empty", memory.ErrInvalid)
 		}
 	}
 	return nil
@@ -912,7 +950,7 @@ func (h handlers) appliesTo(applies, oldScope, dir string, def bool, text string
 
 // everywhere is the warning of a memory that applies to all work, with how full the core of h's store is.
 func (h handlers) everywhere(scope string) []string {
-	if scope != memory.ScopeGlobal {
+	if scope != memory.ScopeGlobal || h.o.Unread {
 		return nil
 	}
 	core, _ := h.s.Core(memory.ScopeGlobal)
@@ -981,6 +1019,10 @@ func (h handlers) saveIn(in SaveIn, refused bool) (*mcp.CallToolResult, SaveOut,
 	}
 	if len(in.Source.Excerpts) > 0 && in.Source.Kind != memory.SourceQuote || len(in.Source.Excerpts) > maxExcerpts {
 		r, _ := toolError(fmt.Errorf("%w: excerpts는 quote 출처에만, %d개 이하로 줍니다", memory.ErrInvalid, maxExcerpts))
+		return r, SaveOut{}, nil
+	}
+	if err := h.namesLinks(in.Links, nil); err != nil {
+		r, _ := toolError(err)
 		return r, SaveOut{}, nil
 	}
 	if !remote {
@@ -1189,6 +1231,9 @@ func (h handlers) saveNow(si memory.SaveInput) (SaveOut, error) {
 	if rep.TopicMade != "" {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.topic_made", rep.TopicMade))
 	}
+	for _, old := range rep.TopicReplaced {
+		out.Warnings = append(out.Warnings, i18n.T("memory.save.topic_replaced", old.Topic, old.Title, old.ID))
+	}
 	if len(rep.FieldsKept) > 0 {
 		out.Warnings = append(out.Warnings, i18n.T("memory.save.fields_kept", strings.Join(rep.FieldsKept, "·"), m.ID))
 	}
@@ -1319,6 +1364,9 @@ func (h handlers) update(_ context.Context, _ *mcp.CallToolRequest, in UpdateIn)
 			m, _ = h.s.Get(in.ID)
 		}
 		return nil, MemoryOut{Memory: m, ChangeID: r.ChangeID}, nil
+	}
+	if err := h.namesLinks(in.Link, in.Unlink); err != nil {
+		return fail(err)
 	}
 	sp := h.cloud()
 	defer func() { sp.close() }()

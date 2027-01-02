@@ -232,7 +232,8 @@ func replicaPosition(q rowQuerier) (Position, error) {
 }
 
 // ApplyChanges puts a page of the original's Changes into this replica, all of it or nothing. The page must go on from
-// ReplicaPosition (ErrReplicaGap: another process took it further, ask again), or start a new epoch at 0.
+// ReplicaPosition (ErrReplicaGap: another process took it further, ask again), or start a new epoch at 0. The text of
+// memories deleted for good is erased from the file too, after the last page (erase.go).
 func (s *Store) ApplyChanges(c Changes) error {
 	if c.Schema != SchemaVersion {
 		return fmt.Errorf("%w (%d, %d)", ErrReplicaSchema, c.Schema, SchemaVersion)
@@ -268,18 +269,31 @@ func (s *Store) ApplyChanges(c Changes) error {
 	default:
 		return fmt.Errorf("%w: at %d of %s, got %d of %s", ErrReplicaGap, at.Seq, at.Epoch, c.After, c.Epoch)
 	}
-	if err := putRowsTx(tx, c.Items, now); err != nil {
+	gone, err := putRowsTx(tx, c.Items, now)
+	if err != nil {
 		return err
 	}
-	if err := freshTx(tx, c.Items, c.More); err != nil {
+	left, err := freshTx(tx, c.Items, c.More)
+	if err != nil {
 		return err
+	}
+	if gone || left {
+		if err := markEraseTx(tx, now); err != nil {
+			return err
+		}
 	}
 	for k, v := range map[string]string{metaReplicaEpoch: c.Epoch, metaReplicaSeq: strconv.FormatInt(c.Next, 10)} {
 		if err := setMetaTx(tx, k, v); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if !c.More { // 지운 기억의 옛 글을 담은 원장 줄이 뒤의 쪽에서 바뀔 수 있다. 앞에서 못 비운 것도 여기서 한다
+		s.eraseNow()
+	}
+	return nil
 }
 
 func setMetaTx(tx *sql.Tx, key, value string) error {
@@ -287,13 +301,14 @@ func setMetaTx(tx *sql.Tx, key, value string) error {
 	return err
 }
 
-// putRowsTx writes the rows of items over what the replica has of them.
-func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) error {
+// putRowsTx writes the rows of items over what the replica has of them. erased says that some of the memories were deleted for
+// good. The replica need not have had them: one this device sent was in its session bundles before.
+func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) (erased bool, err error) {
 	ids := map[string][]string{}
 	var gone []string
 	for _, it := range items {
 		if it.Kind != ChangedMemory && it.Kind != ChangedLedger || it.ID == "" {
-			return fmt.Errorf("%w: %s %q", ErrInvalid, it.Kind, it.ID)
+			return false, fmt.Errorf("%w: %s %q", ErrInvalid, it.Kind, it.ID)
 		}
 		ids[it.Kind] = append(ids[it.Kind], it.ID)
 		if it.Kind == ChangedMemory && len(it.Rows["memories"]) == 0 {
@@ -307,15 +322,15 @@ func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) error {
 		}
 		cond, args := src.holds(ids[src.kind])
 		if _, err := tx.Exec(`DELETE FROM `+src.table+` WHERE `+cond, args...); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := dropTx(tx, gone); err != nil {
-		return err
+		return false, err
 	}
 	for _, id := range gone { // 받은 세션에 「지움」을 알리는 근거다. 까닭과 말은 원본에만 있다
 		if _, err := tx.Exec(`INSERT INTO forgotten(id, at, actor, reason, quote) VALUES(?,?,?,'','') ON CONFLICT(id) DO NOTHING`, id, now, ActorAutomation); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for _, src := range changeSources {
@@ -323,7 +338,7 @@ func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) error {
 		for _, it := range items {
 			for _, row := range it.Rows[src.table] {
 				if err := w.put(it.Changed, row); err != nil {
-					return err
+					return false, err
 				}
 			}
 		}
@@ -331,19 +346,19 @@ func putRowsTx(tx *sql.Tx, items []ChangedRows, now int64) error {
 	for _, it := range items { // 모르는 표의 줄을 말없이 버리지 않는다
 		for table := range it.Rows {
 			if !slices.ContainsFunc(changeSources, func(c changeSource) bool { return c.table == table && c.kind == it.Kind }) {
-				return fmt.Errorf("%w: table %s of %s", ErrReplicaSchema, table, it.Kind)
+				return false, fmt.Errorf("%w: table %s of %s", ErrReplicaSchema, table, it.Kind)
 			}
 		}
 		if it.Kind == ChangedMemory && len(it.Rows["memories"]) > 0 {
 			if _, err := tx.Exec(`DELETE FROM forgotten WHERE id=?`, it.ID); err != nil { // 원본을 삭제 전으로 되살렸다
-				return err
+				return false, err
 			}
 			if err := indexTx(tx, it.ID); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return nil
+	return len(gone) > 0, nil
 }
 
 // rowWriter inserts rows into one table. The names of the columns come from the replica's own table, never from the row.
@@ -445,48 +460,49 @@ func startOverTx(tx *sql.Tx) error {
 	return setMetaTx(tx, metaReplicaFresh, "1")
 }
 
-// freshTx, while a new epoch is coming in, notes the items and after the last page deletes what did not come.
-func freshTx(tx *sql.Tx, items []ChangedRows, more bool) error {
+// freshTx, while a new epoch is coming in, notes the items and after the last page deletes what did not come: erased
+// says that there was such a memory.
+func freshTx(tx *sql.Tx, items []ChangedRows, more bool) (erased bool, err error) {
 	var on string
 	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM meta WHERE key=?),'')`, metaReplicaFresh).Scan(&on); err != nil || on == "" {
-		return err
+		return false, err
 	}
 	for _, it := range items {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO replica_seen(kind, id) VALUES(?,?)`, it.Kind, it.ID); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if more {
-		return nil
+		return false, nil
 	}
 	rows, err := tx.Query(`SELECT id FROM memories WHERE id NOT IN (SELECT id FROM replica_seen WHERE kind=?)`, ChangedMemory)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var gone []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		gone = append(gone, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if err := dropTx(tx, gone); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.Exec(`DELETE FROM ledger WHERE id NOT IN (SELECT id FROM replica_seen WHERE kind=?)`, ChangedLedger); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.Exec(`DROP TABLE replica_seen`); err != nil {
-		return err
+		return false, err
 	}
 	_, err = tx.Exec(`DELETE FROM meta WHERE key=?`, metaReplicaFresh)
-	return err
+	return len(gone) > 0, err
 }
 
 // PruneReplica removes the session state (bundles, marks) of sessions nothing was written for in SessionStateDays: a

@@ -19,9 +19,10 @@ test-affected:
 	go test $(if $(filter 1,$(SHORT)),-short) $$(sh scripts/affected.sh $(PKG))
 
 # 릴리스 전: 형식·vet·무거운 층 전체(캐시 없이)·스크립트 시험·판 일치.
+# internal/memory와 internal/cloud가 함께 돌면 Go의 기본 제한(패키지마다 10분)을 넘을 수 있어 30분으로 둔다.
 release-check: fmt-check
 	go vet ./...
-	go test -count=1 ./...
+	go test -count=1 -timeout 30m ./...
 	sh scripts/affected_test.sh
 	sh scripts/install_test.sh
 	sh scripts/start_test.sh

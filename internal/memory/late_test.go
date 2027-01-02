@@ -50,13 +50,29 @@ func savedAs(t *testing.T, s *Store, in SaveInput) (Memory, SaveReport) {
 	return m, rep
 }
 
+// lateConns는 끊긴 컴퓨터의 쓰기(*Late)마다 그 컴퓨터의 연결이다: 서버는 늦게 온 쓰기를 어느 컴퓨터가 보냈는지 안다.
+var lateConns sync.Map
+
+// whoOn은 지금 s에서 도는 쓰기의 주체다. 연결을 적지 않은 늦은 쓰기는 그것을 쓴 컴퓨터의 것이다.
+func whoOn(s *Store, who Who) Who {
+	if conn, ok := lateConns.Load(s.Late); ok && who.Connection == "" {
+		who.Connection = conn.(string)
+	}
+	return who
+}
+
 func saveBy(in SaveInput) func(s *Store) error {
-	return func(s *Store) error { _, _, err := s.SaveWith(in); return err }
+	return func(s *Store) error {
+		in := in
+		in.Who = whoOn(s, in.Who)
+		_, _, err := s.SaveWith(in)
+		return err
+	}
 }
 
 func updateBy(in UpdateInput) func(s *Store) error {
 	in.Who = ai
-	return func(s *Store) error { _, _, err := s.UpdateWith(in); return err }
+	return updateAs(in)
 }
 
 // openPair는 같은 자리의 어긋남 쌍이다: 사용자의 핵심 규칙 old와, 그것과 어긋난다고 표시된 새 기억 neu. 종류 무리가 달라 둘 다 현재값이다.
@@ -98,7 +114,7 @@ var lateKinds = []lateKind{
 		m, _ := savedAs(t, s, lateSave("같은 글", "본문", ""))
 		return lateCase{victim: m.ID, run: saveBy(lateSave("같은 글", "본문", ""))}
 	}},
-	{name: "출처 없는 같은 글의 다시 저장", saves: true, silent: true, setup: func(t *testing.T, s *Store) lateCase {
+	{name: "출처 없는 같은 글의 다시 저장", saves: true, setup: func(t *testing.T, s *Store) lateCase {
 		m, _ := savedAs(t, s, lateSave("출처 없는 글", "본문", ""))
 		in := lateSave("출처 없는 글", "본문", "")
 		in.Source = Source{Kind: SourceWork}
@@ -234,7 +250,7 @@ func seenNow(t *testing.T, s *Store) map[string]Basis {
 	}
 	seen := map[string]Basis{}
 	for _, m := range ms {
-		seen[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt}
+		seen[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt, Trust: m.Trust}
 	}
 	return seen
 }
@@ -881,7 +897,8 @@ func TestLate_되짚은_확인의_때는_서버의_지금을_넘지_않는다(t 
 	}
 }
 
-// 세션이 고치고 같은 글로 다시 저장한 것은 그 세션의 확인이라 세션과 함께 물린다. 남이 한 확인은 남는다.
+// 세션이 고치고 같은 글로 다시 저장한 것은 그 세션의 확인이라 세션과 함께 물린다. 남도 확인했으면 그 글은 남의 것이기도 해서 되돌리지
+// 않고, 재검토일도 그대로다.
 func TestLate_세션_되돌리기는_그_세션의_다시_저장을_남의_확인으로_보지_않는다(t *testing.T) {
 	body := "세션의 본문"
 	in := lateSave("기억", "본문", "")
@@ -915,6 +932,16 @@ func TestLate_세션_되돌리기는_그_세션의_다시_저장을_남의_확�
 				ahead, made := copyOf(t, s, c), c.t.AddDate(0, 0, 1)
 				first := &Late{Op: lateOp, First: true}
 				undo := func(s *Store) error { _, err := s.RevertSession("s-1", ai); return err }
+				if others > 0 {
+					var conflict *RevertConflict
+					if err := asLate(ahead, first, made, made, undo); !errors.As(err, &conflict) || !conflict.Confirmed {
+						t.Errorf("되돌리기가 %v, 거절이어야 한다", err)
+					}
+					if got := mustGet(t, ahead, m.ID); got.ReviewAt != was || got.Body != body {
+						t.Errorf("거절한 뒤 %q의 재검토일 %v, 바랐던 것 %v", got.Body, time.UnixMilli(got.ReviewAt), time.UnixMilli(was))
+					}
+					return
+				}
 				if err := asLate(ahead, first, made, made, undo); err != nil {
 					t.Fatal(err)
 				}

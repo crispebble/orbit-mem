@@ -28,6 +28,10 @@ var (
 	ErrNotServer    = i18n.Err("cloud.err.not_server")
 	ErrTooMany      = i18n.Err("cloud.err.too_many")
 	ErrServer       = i18n.Err("cloud.err.server")
+	// ErrCutShort is a 408, of the server or of something in front of it: the request did not reach it whole. Another one may.
+	ErrCutShort = i18n.Err("cloud.err.cut_short")
+	// ErrFrontLimit is a write that something in front of the server takes to be too large. A smaller one may go.
+	ErrFrontLimit = i18n.Err("cloud.err.front_limit")
 	// ErrMisdirected is the server's 421: it does not answer at the address it was asked at, usually because its public
 	// address changed. The connection stays good for the new one (Dir.Move). Its text does not say what to do: the error
 	// of a request wraps it with the address and that.
@@ -121,7 +125,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	res, err := h.Do(req)
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	defer res.Body.Close()
 	if access := res.Header.Get(cloudapi.HeaderAccess); c.Answered != nil && (access == cloudapi.AccessRead || access == cloudapi.AccessWrite) {
@@ -129,7 +133,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer))
 	if err != nil {
-		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+		return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	if res.StatusCode/100 == 2 {
 		if out != nil && json.Unmarshal(b, out) != nil {
@@ -145,7 +149,7 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 		if res.StatusCode >= 500 {
 			return i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, frontStatus(res.Status))
 		}
-		return ErrNotServer
+		return frontAnswer{res.StatusCode, ErrNotServer}
 	}
 	switch e.Code {
 	case cloudapi.CodeUnauthorized:
@@ -163,8 +167,42 @@ func (c Client) do(ctx context.Context, method, path string, in, out any) error 
 		}
 	case cloudapi.CodeInternal:
 		return ErrServer
+	case cloudapi.CodeNotReady:
+		if res.StatusCode == http.StatusRequestTimeout { // code는 503과 같다. 503은 서버의 일이고 이것은 이 요청의 일이다
+			return cutShort{&e}
+		}
+	}
+	if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusRequestEntityTooLarge && e.Code != cloudapi.CodeTooLarge {
+		return frontAnswer{res.StatusCode, &e} // 서버는 두 상태를 이 code로 답하지 않는다
 	}
 	return &e
+}
+
+// cutShort is the server's answer that is ErrCutShort.
+type cutShort struct{ answer *cloudapi.Error }
+
+func (c cutShort) Error() string   { return ErrCutShort.Error() }
+func (c cutShort) Unwrap() []error { return []error{ErrCutShort, c.answer} }
+
+// frontAnswer is the error of an answer that something in front of the server gave, with its status.
+type frontAnswer struct {
+	status int
+	error
+}
+
+func (f frontAnswer) Unwrap() error { return f.error }
+
+// ofRequest is the error of a write for err: a 408 and a 413 of something in front of the server are about the time and the size of
+// that one request. They say nothing of whether the server takes writes, nor whether it got this one.
+func ofRequest(err error) error {
+	front, _ := errors.AsType[frontAnswer](err)
+	switch front.status {
+	case http.StatusRequestTimeout:
+		return ErrCutShort
+	case http.StatusRequestEntityTooLarge:
+		return ErrFrontLimit
+	}
+	return err
 }
 
 // frontStatus is the status of a failure that something in front of the server answered with.
@@ -172,19 +210,10 @@ type frontStatus string
 
 func (s frontStatus) Error() string { return string(s) }
 
-// unwrapURL drops the method and the address net/http puts before an error.
-func unwrapURL(err error) error {
-	var u *url.Error
-	if errors.As(err, &u) {
-		return u.Err
-	}
-	return err
-}
-
-// Connect trades a connect code for this device's token.
-func (c Client) Connect(ctx context.Context, code, name string) (cloudapi.ConnectOut, error) {
+// Connect trades a connect code for this device's token. was is the device it was before (Dir.Before).
+func (c Client) Connect(ctx context.Context, code, name, was string) (cloudapi.ConnectOut, error) {
 	var out cloudapi.ConnectOut
-	err := c.do(ctx, http.MethodPost, cloudapi.PathConnect, cloudapi.ConnectIn{Code: code, Name: name}, &out)
+	err := c.do(ctx, http.MethodPost, cloudapi.PathConnect, cloudapi.ConnectIn{Code: code, Name: name, Was: was}, &out)
 	if err == nil && (out.Token == "" || out.Device == "") {
 		err = ErrNotServer
 	}

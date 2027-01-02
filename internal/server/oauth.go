@@ -129,7 +129,7 @@ func (s *Server) resourceOf(client string) string {
 // computer has besides. What else an app sends is ignored.
 var (
 	requestFields = []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "resource", "state", "scope"}
-	loginFields   = []string{"connection", "device_name"}
+	loginFields   = []string{"connection", "previous", "device_name"}
 )
 
 // asked is a request for a connection. Its app and return address are good.
@@ -352,7 +352,7 @@ func (s *Server) agree(w http.ResponseWriter, r *http.Request, q asked) {
 	}
 	token, name := r.PostForm.Get(consentField), r.PostForm.Get("name")
 	code, err := s.accounts.Allow(token, q.text(), Grant{Client: q.app.ID, ReturnTo: q.get("redirect_uri"), Challenge: q.get("code_challenge"),
-		Resource: s.resourceOf(q.app.ID), Name: name, Access: access, Connection: q.get("connection")})
+		Resource: s.resourceOf(q.app.ID), Name: name, Access: access, Connection: q.get("connection"), Previous: q.get("previous")})
 	page := q.page()
 	switch {
 	case err == nil:

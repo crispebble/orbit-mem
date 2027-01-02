@@ -173,6 +173,11 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 	if err := versionTx(tx, m, VersionImport, reason, now); err != nil {
 		return res, err
 	}
+	// 들여온 기억은 파일의 옛 날짜를 지니고 원장 줄이 없다. 이 DB에 언제 들어왔는지는 여기에만 남는다(importedSinceTx).
+	if _, err := tx.Exec(`UPDATE memory_versions SET snapshot=json_set(snapshot,'$.entered',(SELECT epoch||':'||seq FROM space_clock WHERE id=1))
+		WHERE memory_id=? AND version=?`, m.ID, m.Version); err != nil {
+		return res, err
+	}
 	// 출처가 다 붙은 뒤에 주제 자리를 맞춘다: 믿을 수 없는 출처뿐인 기억은 자리를 차지하지 않는다.
 	displaced, err := settleSeatTx(tx, m.ID, now)
 	if err != nil {
@@ -188,10 +193,14 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 			notes = map[string]any{NotePinDropped: drops}
 			res.PinDropped = append(res.PinDropped, drops...)
 		}
-		if _, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
+		id, err := s.recordChangeTx(tx, Change{Kind: ChangeImportSeat, Actor: ActorUser, Channel: ChannelCLI,
 			Targets: []string{d.Before.ID, d.Winner}, Before: LedgerBefore{Memories: before}, Notes: notes,
 			Summary: "들여오기: 같은 자리의 현재값 " + d.Before.ID + "를 더 새 " + d.Winner + "가 대체함",
-			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason}); err != nil {
+			Basis:   "같은 범위·종류 무리·주제의 현재값은 하나다(최신이 이긴다): " + reason})
+		if err != nil {
+			return res, err
+		}
+		if err := s.settleSplitsTx(tx, changeLine{id: id, kind: ChangeImportSeat, before: before}, splitFacts{}); err != nil {
 			return res, err
 		}
 	}
@@ -203,6 +212,26 @@ func (s *Store) ImportWith(m Memory, reason string, dry bool) (ImportResult, err
 	}
 	res.Status = ImportDone
 	return res, nil
+}
+
+// importedSinceTx gives the memories ImportWith added to this DB after at. One imported before it kept the place is not among
+// them.
+func importedSinceTx(tx *sql.Tx, at Position) (ids []string, err error) {
+	rows, err := tx.Query(`SELECT memory_id FROM memory_versions WHERE memory_id IN (SELECT id FROM changed WHERE kind=? AND seq>?) AND action=?
+		AND CASE WHEN json_valid(snapshot) THEN json_extract(snapshot,'$.entered') LIKE ? AND CAST(substr(json_extract(snapshot,'$.entered'),?) AS INTEGER)>? END`,
+		ChangedMemory, at.Seq, VersionImport, at.Epoch+":%", len(at.Epoch)+2, at.Seq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func nullIfEmpty(s string) any {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,9 +35,14 @@ import (
 //   - 줄은 서버와 같은 길(host.Service와 memory.Late)로 돌린다. 규칙이 한 벌이라 미리 본 것과 서버의 것이 같고, id도 같다.
 //   - ahead.json은 다 만든 파일만 가리킨다. 만들다 꺼지면 앞의 파일이 그대로 쓰인다.
 //   - ahead.lock을 쥔 프로세스만 파일을 만들고 고친다. 쥔 채로 서버나 다른 잠금을 기다리지 않는다. 차례는 send.lock, ahead.lock이다.
+//   - 새로 만드는 동안에는 디스크를 기다리지 않는다. 대신 ahead.json이 가리키기 전에 파일을 디스크까지 내린다(OpenedOnce.Settle).
 //   - 파일의 번호는 다시 쓰지 않는다. 읽는 쪽은 연 다음에 ahead.json이 그대로인지 본다: 그대로면 열 때까지 그 파일은 지워지지 않았고,
 //     연 다음에 지워져도 읽던 것은 끝까지 읽는다.
 //   - 결과(Mine)가 없는 줄은 여기서 채운다. 줄에 처음 적은 바탕은 바꾸지 않는다: 그새 받은 남의 글이 본 글이 되면 표시 없이 덮인다.
+//   - 채운 결과는 줄을 돌린 끝에 모아 목록에 적는다. 그사이 바뀐 줄(Queued.Turn)에는 적지 않는다: 아주 지운 글이 되살아난다.
+//   - 아주 지운 글은 그 뒤에 쓰이는 파일에 없다. 지우는 쪽(Dir.erase)은 ahead.lock을 쥔 채 목록과 사본에서 글을 빼고 파일을 지운다. 만드는
+//     쪽은 그만두라는 번호(WaitingList.erasures)를 줄마다, 그리고 ahead.json을 쓰기 바로 앞에서 보고 잠금을 내준다.
+//   - 만드는 시간이 줄의 수만큼만 늘게 한다. 파일은 한 번 열고, 줄마다 모든 기억이나 원장을 훑지 않는다.
 
 // ahead is what ahead.json says: the file, and what it was made of.
 type ahead struct {
@@ -62,12 +68,16 @@ var aheadWait = 1500 * time.Millisecond
 const aheadTries = 3
 
 const (
-	stopMaking stop = "making" // the next file is made and ahead.json does not name it yet
-	stopRan    stop = "ran"    // the write is run on the file and is no line yet
+	stopFilling stop = "filling" // lines are run and the list does not have yet what they left
+	stopMaking  stop = "making"  // the next file is made and ahead.json does not name it yet
+	stopRan     stop = "ran"     // the write is run on the file and is no line yet
 )
 
 var (
-	errMoved   = errors.New("the replica or the list changed meanwhile")
+	errMoved = errors.New("the replica or the list changed meanwhile")
+	// errErased is errMoved because memories were deleted for good, or are to be and who does it waits for ahead.lock: whoever holds it
+	// gives it up.
+	errErased  = fmt.Errorf("%w: memories were deleted for good", errMoved)
 	errCopy    = errors.New("the copy of the replica is not like it")
 	errNoAhead = i18n.Err("cloud.err.no_ahead")
 	// errNotReceived is a write on a device that is receiving the memories of the server for the first time.
@@ -219,10 +229,12 @@ func (d Dir) sweep(keep string) {
 }
 
 // make makes the file anew and has ahead.json name it. A waiting line that does not say what it left (Queued.Mine) gets that
-// here; refused is why the tools refuse those that cannot get it. The caller holds ahead.lock.
+// here, and keeps it when the file is not finished in time, so that the next try has less to do; refused is why the tools
+// refuse those that cannot get it. Lines added meanwhile are in the file too. It is errErased when memories are deleted for good
+// meanwhile, and the caller is to let go of ahead.lock, which it holds: the one that deletes them waits for it.
 func (s sender) make(ctx context.Context, w *WaitingList, device string) (out ahead, refused map[int64]error, err error) {
 	for range aheadTries {
-		if out, refused, err = s.makeOnce(ctx, w, device); !errors.Is(err, errMoved) {
+		if out, refused, err = s.makeOnce(ctx, w, device); !errors.Is(err, errMoved) || errors.Is(err, errErased) {
 			break
 		}
 	}
@@ -230,6 +242,10 @@ func (s sender) make(ctx context.Context, w *WaitingList, device string) (out ah
 }
 
 func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (out ahead, refused map[int64]error, err error) {
+	asOf, err := w.stops()
+	if err != nil {
+		return ahead{}, nil, err
+	}
 	rev, err := w.Rev() // 줄보다 먼저 읽는다: 그사이 바뀌면 이 파일이 옛것으로 보여 다시 만든다
 	if err != nil {
 		return ahead{}, nil, err
@@ -250,23 +266,33 @@ func (s sender) makeOnce(ctx context.Context, w *WaitingList, device string) (ou
 		return ahead{}, nil, err
 	}
 	out.Epoch, out.Seq = at.Epoch, at.Seq
-	r, err := s.runOn(w, path)
+	replica, _, err := memory.OpenRead(s.DB())
 	if err != nil {
 		return ahead{}, nil, err
 	}
+	defer replica.Close()
+	r, err := s.runOn(w, path, true)
+	if err != nil {
+		return ahead{}, nil, err
+	}
+	r.replica, r.asOf = replica, asOf
 	refused = map[int64]error{}
-	for _, q := range lines {
-		if q.Kind != KindTool {
-			continue
-		}
-		if ctx.Err() != nil {
-			return ahead{}, nil, ctx.Err()
-		}
-		if err := r.line(w, q, at, refused); err != nil {
-			return ahead{}, nil, err
+	for more := lines; err == nil && len(more) > 0; {
+		if err = r.lines(ctx, w, more, at, refused); err == nil {
+			more, out.Rev, err = w.after(device, lines, out.Rev)
+			lines = append(lines, more...)
 		}
 	}
+	if err != nil {
+		return ahead{}, nil, errors.Join(err, r.file.Close())
+	}
+	if err := r.file.Settle(); err != nil {
+		return ahead{}, nil, err
+	}
 	s.pause(stopMaking)
+	if err := stoppedSince(w.db, asOf); err != nil {
+		return ahead{}, nil, err
+	}
 	if err := s.writeJSON(s.aheadPath(), out); err != nil {
 		return ahead{}, nil, err
 	}
@@ -350,34 +376,40 @@ func rowsOf(db *sql.DB) (sum string, at memory.Position, err error) {
 
 // run runs lines on one file.
 type run struct {
+	file *memory.OpenedOnce
 	path string
 	salt string                    // of the names of places (metaSalt)
 	now  time.Time                 // 줄을 돌리는 때
 	sent int64                     // 그때의 이 컴퓨터 시계. 줄마다 다시 읽으면 돌리는 데 걸린 만큼 쓴 때가 앞당겨진다
 	left map[string]memory.Content // what the lines run so far left of each memory
-	s    sender
+	held *heldPlaces
+	// replica is for fill alone.
+	replica *memory.Store
+	asOf    int64 // WaitingList.stops from before anything was read, for lines
+	s       sender
 	// unread says that the answers are thrown away (host.Options.Unread)
 	unread bool
 }
 
 // runOn is the run on the file at path. Its clock is this computer's, but not behind what the server has recorded already: a
-// clock that is slow would else make a write earlier than what it was made on.
-func (s sender) runOn(w *WaitingList, path string) (run, error) {
+// clock that is slow would else make a write earlier than what it was made on. making says that the file is only being made
+// (memory.OpenOnce). The caller closes the file.
+func (s sender) runOn(w *WaitingList, path string, making bool) (run, error) {
 	salt, err := w.salt()
 	if err != nil {
 		return run{}, err
 	}
-	st, _, err := memory.OpenRead(path)
-	if err != nil {
-		return run{}, err
-	}
-	defer st.Close()
-	last, err := st.Ledger(memory.LedgerFilter{Limit: 1})
+	file, _, err := memory.OpenOnce(path, making)
 	if err != nil {
 		return run{}, err
 	}
 	now := s.now()
-	r := run{path: path, salt: salt, now: now, sent: now.UnixMilli(), left: map[string]memory.Content{}, s: s}
+	r := run{file: file, path: path, salt: salt, now: now, sent: now.UnixMilli(), left: map[string]memory.Content{}, held: &heldPlaces{}, s: s}
+	st := file.Store()
+	last, err := st.Ledger(memory.LedgerFilter{Limit: 1})
+	if err = errors.Join(err, st.Close()); err != nil {
+		return run{}, errors.Join(err, file.Close())
+	}
 	if len(last) > 0 && last[0].At > r.now.UnixMilli() {
 		r.now = time.UnixMilli(last[0].At)
 	}
@@ -398,13 +430,14 @@ func refusedBy(err error) error {
 }
 
 // tool runs the write q on the file as the server does (server.write): with first as its writer's own (memory.Late.First, with
-// named the memories it names), else held to what q says its writer saw and left. The error is a refusal, or the file's trouble.
+// named the memories it names), else held to what q says its writer saw and left. The file must not hold q yet. The error is a
+// refusal, or the file's trouble.
 func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memory.Late, error) {
 	req, herr := host.Decode(q.Request)
 	if herr != nil {
 		return nil, nil, refusal{herr}
 	}
-	l := &memory.Late{Op: q.Op, Memory: q.Memory, Splits: q.Splits, Made: q.MadeAt}
+	l := &memory.Late{Op: q.Op, Memory: q.Memory, Unapplied: true, Splits: q.Splits, Made: q.MadeAt}
 	if first {
 		l.First, l.Named = true, named
 	} else {
@@ -412,18 +445,16 @@ func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memor
 	}
 	o := host.DeviceOptions(q.Device, q.Person)
 	o.Late, o.Unread = l, r.unread
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
-		return nil, nil, err
-	}
+	st := r.file.Store()
 	st.Now = func() time.Time { return r.now }
 	when := *l
 	when.Seen, when.Mine = q.Seen, q.Mine
-	o.At, err = st.LateAt(o.Connection, r.sent, &when)
+	var err error
+	o.At, err = r.file.LateAt(st, o.Connection, r.sent, &when)
 	if err = errors.Join(err, st.Close()); err != nil {
 		return nil, nil, err
 	}
-	svc := host.New(host.Setup{DB: r.path, Launcher: "ahead", Now: func() time.Time { return r.now }})
+	svc := host.New(host.Setup{DB: r.path, Open: r.file.Store, Launcher: "ahead", Now: func() time.Time { return r.now }})
 	defer svc.Wait() // 시간이 넘은 계산이 파일을 쥔 채 남지 않게 한다
 	res, herr := svc.Do(host.OpCall, req, o)
 	switch {
@@ -438,38 +469,72 @@ func (r run) tool(q Queued, first bool, named []string) (json.RawMessage, *memor
 	return nil, nil, herr
 }
 
-// line runs the line q of the list on the file, and fills it first when it does not say what it left. at is where the replica
-// was when the file was made.
-func (r run) line(w *WaitingList, q Queued, at memory.Position, refused map[int64]error) error {
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
+// lines runs the lines on the file, one after another, and keeps in the list what it fills them with, also when one fails or
+// the time is up. at is where the replica was when the file was made.
+func (r run) lines(ctx context.Context, w *WaitingList, lines []Queued, at memory.Position, refused map[int64]error) (err error) {
+	// 채운 것은 모아 한 번에 적는다: 목록은 적을 때마다 디스크의 쓰기 캐시까지 기다린다.
+	var filled []replayOf
+	defer func() {
+		r.s.pause(stopFilling)
+		kept := w.replayed(filled)
+		if errors.Is(kept, ErrNotWaiting) || errors.Is(kept, ErrTurned) {
+			kept = errMoved
+		}
+		err = cmp.Or(err, kept)
+	}()
+	var ops []string
+	for _, q := range lines {
+		ops = append(ops, q.Op)
+	}
+	st := r.file.Store()
+	there, err := st.AppliedOf(ops)
+	if err = errors.Join(err, st.Close()); err != nil {
 		return err
 	}
-	there, err := applied(st, q.Op)
-	if err = errors.Join(err, st.Close()); err != nil || there { // 받기가 이미 가져온 줄이다
-		return err
+	for _, q := range lines {
+		if q.Kind != KindTool || there[q.Op] { // 받기가 이미 가져온 줄이다
+			continue
+		}
+		if err := cmp.Or(ctx.Err(), stoppedSince(w.db, r.asOf)); err != nil {
+			return err
+		}
+		with, err := r.line(q, at)
+		if with != nil {
+			filled = append(filled, replayOf{q.Seq, *with})
+		}
+		if why := refusedBy(err); why != nil {
+			refused[q.Seq] = why
+		} else if err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// line runs the line q of the list on the file, and works out first what fills it when it does not say what it left: with, nil
+// when there is nothing to fill. A refusal is why the tools refuse one that cannot be filled.
+func (r run) line(q Queued, at memory.Position) (with *Replay, err error) {
 	again := r // 줄의 답은 이미 있다
 	again.unread = true
 	if !q.whole() {
 		if q.State == StateSent { // 서버가 적었다: 무엇을 남겼는지 더 보낼 일이 없다
 			_, _, _, err := again.first(q)
-			return passRefusal(err)
+			return nil, passRefusal(err)
 		}
-		filled, err := r.fill(w, q, at)
-		if why := refusedBy(err); why != nil {
-			refused[q.Seq] = why
-			return nil
-		} else if err != nil {
-			return err
+		re, err := r.fill(q, at)
+		if err != nil {
+			return nil, err
 		}
-		q = filled
+		if q, err = q.replayed(re); err != nil {
+			return nil, err
+		}
+		with = &re
 	}
 	if _, _, err = again.tool(q, false, nil); err != nil {
-		return passRefusal(err)
+		return with, passRefusal(err)
 	}
 	maps.Copy(r.left, q.Mine)
-	return nil
+	return with, nil
 }
 
 // passRefusal is err without the refusals: such a line stays to be refused by the server, and is not seen ahead.
@@ -483,20 +548,35 @@ func passRefusal(err error) error {
 // first runs the write q on the file as its writer's own. touches is what it dealt with (Queued.Touches): the memories, and the
 // places that one took or left.
 func (r run) first(q Queued) (answer json.RawMessage, l *memory.Late, touches []string, err error) {
+	if err := r.lookUp(); err != nil {
+		return nil, nil, nil, err
+	}
+	return r.firstAfter(q, nil)
+}
+
+// firstAfter is first of a write before which aside were put away, in a file that is as lookUp found it but for that.
+func (r run) firstAfter(q Queued, aside []string) (answer json.RawMessage, l *memory.Late, touches []string, err error) {
 	named, err := r.named(q.Request)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	before, err := r.places()
-	if err != nil {
+	st := r.file.Store()
+	from, err := st.Clock()
+	if err = errors.Join(err, st.Close()); err != nil {
 		return nil, nil, nil, err
 	}
 	if answer, l, err = r.tool(q, true, named); err != nil {
 		return nil, nil, nil, err
 	}
-	after, err := r.places()
+	changed, after, err := r.placesSince(from.Seq)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	before := map[string]places{}
+	for _, id := range changed {
+		if was, ok := r.held.of[id]; ok && !slices.Contains(aside, id) {
+			before[id] = was
+		}
 	}
 	full, err := r.unpinned(answer, l.Notes)
 	if err != nil {
@@ -507,20 +587,75 @@ func (r run) first(q Queued) (answer json.RawMessage, l *memory.Late, touches []
 	return answer, l, slices.Compact(touches), nil
 }
 
-// places are what each current memory holds that no other may, or that a save finds it by, or that leaves less room to others:
-// its topic with its seat, its title, and its core layer.
+// heldPlaces are the places of the current memories of a file as it was at the change upTo; of is nil until they are read.
+type heldPlaces struct {
+	of   map[string]places
+	upTo int64
+}
+
+// lookUp brings r.held up to the file as it is now. Only the memories changed since are read again: a line changes a few of
+// thousands.
+func (r run) lookUp() error {
+	st := r.file.Store()
+	now, err := st.Clock()
+	if err = errors.Join(err, st.Close()); err != nil {
+		return err
+	}
+	if r.held.of == nil {
+		if r.held.of, err = r.places(nil); err != nil {
+			return err
+		}
+	} else if now.Seq != r.held.upTo {
+		changed, after, err := r.placesSince(r.held.upTo)
+		if err != nil {
+			return err
+		}
+		for _, id := range changed {
+			delete(r.held.of, id)
+		}
+		maps.Copy(r.held.of, after)
+	}
+	r.held.upTo = now.Seq
+	return nil
+}
+
+// placesSince are the memories changed after the change seq, and the places of those of them that are current.
+func (r run) placesSince(seq int64) (changed []string, now map[string]places, err error) {
+	st := r.file.Store()
+	all, err := st.ChangedSince(seq, math.MaxInt)
+	if err = errors.Join(err, st.Close()); err != nil {
+		return nil, nil, err
+	}
+	for _, c := range all {
+		if c.Kind == memory.ChangedMemory {
+			changed = append(changed, c.ID)
+		}
+	}
+	if len(changed) > 0 {
+		now, err = r.places(changed)
+	}
+	return changed, now, err
+}
+
+// places are what each current memory, or each of ids when it is not nil, holds that no other may, or that a save finds it by,
+// or that leaves less room to others: its topic with its seat, its title, and its core layer.
 //
 // 줄이 겹치는지는 기억의 id만으로 알 수 없다. 기억을 치운 뒤 같은 제목이나 주제로 새로 저장하면 두 줄이 다룬 기억이 서로 다르다. 새
 // 저장이 먼저 나가면 옛 기억에 합쳐지고, 뒤따라간 치움이 그것까지 치운다. 핵심의 한도도 층마다 함께 쓴다: 하나를 내려 난 자리에 다른
 // 것을 올렸는데 올림이 먼저 나가면 서버에는 자리가 없다.
-func (r run) places() (map[string]places, error) {
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
-		return nil, err
+func (r run) places(ids []string) (map[string]places, error) {
+	query, args := `SELECT id, kind, scope, project, title, topic, topic_seat<>'', pinned,
+		CASE pinned WHEN 0 THEN '' ELSE body END FROM memories WHERE state=?`, []any{memory.StateCurrent}
+	if ids != nil {
+		of, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		query, args = query+` AND id IN (SELECT value FROM json_each(?))`, append(args, string(of))
 	}
+	st := r.file.Store()
 	defer st.Close()
-	rows, err := st.DB().Query(`SELECT id, kind, scope, project, title, topic, topic_seat<>'', pinned,
-		CASE pinned WHEN 0 THEN '' ELSE body END FROM memories WHERE state=?`, memory.StateCurrent)
+	rows, err := st.DB().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -638,10 +773,7 @@ func (r run) unpinned(answer json.RawMessage, notes []memory.LateNote) (out []st
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
-		return nil, err
-	}
+	st := r.file.Store()
 	defer st.Close()
 	for _, id := range ids {
 		m, err := st.Get(id)
@@ -736,10 +868,7 @@ func (r run) named(request json.RawMessage) ([]string, error) {
 	if herr != nil {
 		return nil, refusal{herr}
 	}
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
-		return nil, err
-	}
+	st := r.file.Store()
 	defer st.Close()
 	named, err := mcpserver.NewTools(st, mcpserver.Options{}).Named(req.Name, req.Args)
 	if err != nil && memory.Fault(err) == nil {
@@ -748,25 +877,25 @@ func (r run) named(request json.RawMessage) ([]string, error) {
 	return named, err
 }
 
-// fill works out what the write of q left (Queued.Mine and Undoes) by running it as its writer's own on a copy of the file, and
-// keeps it in the list. at is where the replica is.
+// fill works out what the write of q left (Queued.Mine and Undoes) by running it as its writer's own on the file, of which
+// nothing is left there. at is where the replica is.
 //
 // 사본이 쓴 때의 자리에 그대로면 이 파일이 쓴 쪽이 보던 것이라, 바탕에 없던 기억도 본 것이다. 그새 움직였으면 본 적 없는 것이 섞여
 // 있다: 바탕에 없는 기억은 결과에서도 빼 서버가 갈라짐으로 다루게 하고, 바탕에 있는 기억은 이 쓰기가 바꾼 것만 처음 바탕에 옮긴다.
 // 바탕에 없어도 이 컴퓨터가 쓴 그대로인 기억(own)은 본 것이다: 앞의 줄을 못 돌린 채 이 줄을 받았을 뿐이다.
-func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) {
+func (r run) fill(q Queued, at memory.Position) (Replay, error) {
 	var aside []string // 치워 둘, 쓴 쪽이 본 적 없는 기억
 	for {
 		answer, l, touches, err := r.trial(q, aside)
 		if err != nil {
-			return Queued{}, err
+			return Replay{}, err
 		}
 		same := at == q.At
 		own := map[string]bool{}
 		for id, found := range l.Seen {
 			if _, had := q.Seen[id]; !had && !same {
 				if own[id], err = r.own(q.Device, id, found.Content); err != nil {
-					return Queued{}, err
+					return Replay{}, err
 				}
 			}
 		}
@@ -796,11 +925,11 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 				mine[id] = basis.Content
 			}
 		}
-		if seen, err = r.s.serverTimes(seen); err != nil {
-			return Queued{}, err
+		if seen, err = timesIn(r.replica, seen); err != nil {
+			return Replay{}, err
 		}
-		if ours, err = r.s.serverTimes(ours); err != nil {
-			return Queued{}, err
+		if ours, err = timesIn(r.replica, ours); err != nil {
+			return Replay{}, err
 		}
 		re := Replay{Turn: q.Turn, At: at, Seen: seen, Own: ours, Mine: mine, Undoes: l.Undone, Touches: touches, Answer: answer}
 		if q.Memory != "" && into != q.Memory {
@@ -814,20 +943,11 @@ func (r run) fill(w *WaitingList, q Queued, at memory.Position) (Queued, error) 
 		maps.Copy(full.Seen, seen)
 		maps.Copy(full.Seen, ours)
 		if size, err := bodySize(full); err != nil {
-			return Queued{}, err
+			return Replay{}, err
 		} else if size > cloudapi.MaxBody {
-			return Queued{}, refusal{tooBig(q)}
+			return Replay{}, refusal{tooBig(q)}
 		}
-		if err := w.Replayed(q.Seq, re); errors.Is(err, ErrNotWaiting) || errors.Is(err, ErrTurned) {
-			return Queued{}, errMoved
-		} else if err != nil {
-			return Queued{}, err
-		}
-		now, ok, err := w.Get(q.Seq)
-		if err == nil && !ok {
-			err = errMoved
-		}
-		return now, err
+		return re, nil
 	}
 }
 
@@ -841,54 +961,42 @@ func (r run) own(device, id string, found memory.Content) (own bool, err error) 
 			return err == nil, err
 		}
 	}
-	st, _, err := memory.OpenRead(r.path)
-	if err != nil {
-		return false, err
-	}
+	st := r.file.Store()
 	defer st.Close()
 	err = st.DB().QueryRow(`SELECT count(*)>0 AND count(*)=count(*) FILTER (WHERE connection=?) FROM ledger WHERE instr(targets||before, ?)>0`,
 		memory.DeviceConnection(device), id).Scan(&own)
 	return own, err
 }
 
-// trial runs q as its writer's own on a copy of the file, from which aside are put away, and throws the copy away. The revert of
+// trial runs q as its writer's own on the file, from which aside are put away, and throws away all that it writes. The revert of
 // a session deals only with the changes its writer had of the session (Queued.Touches).
-func (r run) trial(q Queued, aside []string) (json.RawMessage, *memory.Late, []string, error) {
-	path := strings.TrimSuffix(r.path, ".db") + "-try.db"
-	defer removeDB(path)
-	src, err := sqlitedb.OpenWith(r.path, sqlitedb.Options{Busy: waitingFor, Existing: true})
+func (r run) trial(q Queued, aside []string) (answer json.RawMessage, l *memory.Late, touches []string, err error) {
+	known, err := json.Marshal(q.Touches)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	err = copyDB(src, path)
-	if err = errors.Join(err, src.Close()); err != nil {
+	if err := r.lookUp(); err != nil { // 무를 것을 읽어 두지 않게 해 보기 전에 읽는다
 		return nil, nil, nil, err
 	}
-	session := q.revertedSession()
-	if len(aside) > 0 || session != "" {
-		known, err := json.Marshal(q.Touches)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		st, _, err := memory.OpenRead(path)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		for _, id := range aside { // 버릴 복사본이라 기억의 규칙을 거치지 않는다
+	var ran error
+	if err := r.file.Try(func() error {
+		st := r.file.Store()
+		for _, id := range aside { // 무를 것이라 기억의 규칙을 거치지 않는다
 			_, werr := st.DB().Exec(`UPDATE memories SET state=? WHERE id=?`, memory.StateRemoved, id)
-			err = errors.Join(err, werr)
+			ran = errors.Join(ran, werr)
 		}
-		if session != "" { // 쓴 뒤에 받은 같은 세션의 변경은 쓴 쪽이 본 적 없다: 이 세션의 것이 아닌 것으로 둔다
+		if session := q.revertedSession(); session != "" { // 쓴 뒤에 받은 같은 세션의 변경은 쓴 쪽이 본 적 없다: 이 세션의 것이 아닌 것으로 둔다
 			_, werr := st.DB().Exec(`UPDATE ledger SET session='' WHERE session=? AND id NOT IN (SELECT value FROM json_each(?))`, session, string(known))
-			err = errors.Join(err, werr)
+			ran = errors.Join(ran, werr)
 		}
-		if err = errors.Join(err, st.Close()); err != nil {
-			return nil, nil, nil, err
+		if ran = errors.Join(ran, st.Close()); ran == nil {
+			answer, l, touches, ran = r.firstAfter(q, aside)
 		}
+		return nil // 거절은 여기서 알리지 않는다: 무르지 못한 오류에 섞이면 상한 파일에 다음 줄을 돌린다
+	}); err != nil {
+		return nil, nil, nil, err
 	}
-	on := r
-	on.path = path
-	return on.first(q)
+	return answer, l, touches, ran
 }
 
 // answerMemory is the id of the memory in the answer of a save or an update, "" when it has none.
@@ -911,6 +1019,11 @@ func (s sender) serverTimes(seen map[string]memory.Basis) (map[string]memory.Bas
 		return nil, err
 	}
 	defer r.Close()
+	return timesIn(r, seen)
+}
+
+// timesIn is sender.serverTimes by the replica r.
+func timesIn(r *memory.Store, seen map[string]memory.Basis) (map[string]memory.Basis, error) {
 	out := map[string]memory.Basis{}
 	for id, basis := range seen {
 		m, err := r.Get(id)
@@ -1011,11 +1124,12 @@ func noAhead(why error) error {
 
 // runAndAdd is addAhead of q on the file at path. After an error the write may be in the file.
 func (s sender) runAndAdd(w *WaitingList, path string, q Queued) (Added, error) {
-	r, err := s.runOn(w, path)
+	r, err := s.runOn(w, path, false)
 	if err != nil {
 		return Added{}, noAhead(err)
 	}
 	answer, l, touches, err := r.first(q)
+	err = cmp.Or(err, r.file.Close())
 	if why := refusedBy(err); why != nil {
 		return Added{}, why
 	} else if err != nil {
@@ -1081,6 +1195,7 @@ func (s sender) add(w *WaitingList, q Queued) (Added, error) {
 	if err != nil {
 		return Added{}, err
 	}
+	q.asOf = s.asOf
 	added, err := w.Add(q, size)
 	if errors.Is(err, ErrWaitingTooBig) {
 		err = tooBig(q)

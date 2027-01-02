@@ -362,3 +362,16 @@ func TestErrorsAreInTheCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 목록의 까닭은 다른 언어의 프로세스가 적은 것일 수 있다.
+func TestSays_어느_언어로_적었든_알아본다(t *testing.T) {
+	why := Err("cloud.err.line_cut")
+	for _, l := range Langs {
+		if !Says(TIn(l, "cloud.err.line_cut"), why) {
+			t.Errorf("%s: 알아보지 못했다", l)
+		}
+	}
+	if Says(TIn(KO, "cloud.err.line_too_large"), why) {
+		t.Error("다른 글을 같다고 했다")
+	}
+}

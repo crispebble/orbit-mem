@@ -3,6 +3,8 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -168,7 +170,42 @@ func TestCall_읽을_쪽이_없는_답에는_가까운_기억을_찾지_않는�
 	if out := save("배포 공지는 팀 채널에 미리 알린다", host.Options{}); out.Near == "" {
 		t.Fatalf("no close memory to leave out: %+v", out)
 	}
-	if out := save("배포 공지는 영어로 쓴다", host.Options{Unread: true}); !out.Saved || out.Near != "" {
+	if out := save("배포 공지는 영어로 쓴다", host.Options{Unread: true}); !out.Saved || out.Near != "" || len(out.Warnings) != 0 {
 		t.Errorf("unread answer: %+v", out)
+	}
+}
+
+// 여러 op를 한 파일에 잇는 쪽(미리 본 파일을 만드는 쪽)은 열어 둔 것을 준다. 읽기와 쓰기 모두 그것을 쓰고, 끝나면 돌려준다.
+func TestCall_부른_쪽이_연_파일로_읽고_쓴다(t *testing.T) {
+	e := newEnv(t)
+	e.store()
+	file, _, err := memory.OpenOnce(e.db, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	given := 0
+	svc := host.New(host.Setup{DB: e.dir + "/other.db", Open: func() *memory.Store { given++; return file.Store() }, LocalFiles: true})
+	defer svc.Wait()
+	a := e.adapter("c-1")
+	for i, call := range []map[string]any{
+		{"name": "memory_save", "args": json.RawMessage(`{"kind":"fact","appliesTo":"user","title":"사실","source":{"kind":"session","ref":"x:s"}}`)},
+		{"name": "memory_find", "args": json.RawMessage(`{"query":"사실"}`)},
+	} {
+		out, err := svc.Do(host.OpCall, a.request(call), host.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := json.Marshal(out); !strings.Contains(string(b), "사실") || given != i+1 {
+			t.Errorf("%d번 열었다: %s", given, b)
+		}
+	}
+	if _, err := os.Stat(e.dir + "/other.db"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("경로로도 열었다: %v", err)
+	}
+	st := file.Store() // 앞의 것을 닫았어야 쓸 수 있다
+	defer st.Close()
+	if all, err := st.List(); err != nil || len(all) != 1 {
+		t.Errorf("%+v %v", all, err)
 	}
 }

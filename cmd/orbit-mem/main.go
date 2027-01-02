@@ -21,6 +21,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/config"
 	"github.com/crispebble/orbit-mem/internal/i18n"
+	"github.com/crispebble/orbit-mem/internal/sqlitedb"
 )
 
 type app struct {
@@ -126,7 +127,7 @@ func (a *app) main(args []string) int {
 			fmt.Fprintln(a.stderr, i18n.T("cli.usage_line", i18n.T(c.usage)))
 			return 2
 		}
-		fmt.Fprintln(a.stderr, "orbit-mem "+c.name+": "+err.Error())
+		fmt.Fprintln(a.stderr, "orbit-mem "+c.name+": "+sqlitedb.Told(err, config.Home()).Error())
 		return 1
 	}
 	fmt.Fprintln(a.stderr, i18n.T("cli.unknown_command", args[0]))

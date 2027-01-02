@@ -540,7 +540,7 @@ type doctorReport struct {
 	Home           string             `json:"home"`
 	DB             bool               `json:"db"` // memory.db exists
 	Config         config.Config      `json:"config"`
-	Memories       map[string]int     `json:"memories"`
+	Memories       map[string]int     `json:"memories"` // of this computer's database alone, by state
 	Pending        int                `json:"pendingProposals"`
 	Activity       activityStatus     `json:"activity"`
 	Tidy           tidyStatus         `json:"tidy"`
@@ -553,6 +553,9 @@ type doctorReport struct {
 	Problems       []problem          `json:"problems"`
 	// Cloud are the writes of this device that are not on the server. Absent when there are none.
 	Cloud *cloudDoctor `json:"cloud,omitempty"`
+	// CloudMemories are the memories of the server by state, as the replica here has them. Absent when this device is not
+	// connected, has no replica that it can read or has received nothing yet.
+	CloudMemories map[string]int `json:"cloudMemories,omitzero"`
 	// OtherMemory are the other memory systems that are on (Claude auto memory, Codex memories, a memory plugin or
 	// MCP server). Information only: orbit-mem does not ask to turn them off.
 	OtherMemory []otherMemory `json:"otherMemory"`
@@ -791,6 +794,11 @@ func cmdDoctor(a *app, args []string) error {
 			add("cloud-waiting-old", "orbit-mem cloud sync", left.Waiting, clockOf(left.Oldest))
 		}
 	}
+	_, ok, err := cloudDir().Account()
+	connected := ok || err != nil // 연결 파일이 상했어도 기억은 두 곳에 있다
+	if connected {
+		rep.CloudMemories = replicaStates(cloudDir())
+	}
 	if a.wantJSON(*asJSON) {
 		return a.json(rep)
 	}
@@ -812,7 +820,17 @@ func cmdDoctor(a *app, args []string) error {
 	if c := rep.Cloud; c != nil {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.cloud", cmp.Or(cloud.Counts{Waiting: c.Waiting, Refused: c.Refused}.Words(), i18n.T("cli.doctor.no"))))
 	}
-	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories", rep.Memories[memory.StateCurrent], rep.Memories[memory.StateSuperseded], rep.Memories[memory.StateRemoved], rep.Pending))
+	here := []any{rep.Memories[memory.StateCurrent], rep.Memories[memory.StateSuperseded], rep.Memories[memory.StateRemoved], rep.Pending}
+	if !connected {
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories", here...))
+	} else {
+		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories_here", here...))
+		if there := rep.CloudMemories; there != nil {
+			fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories_cloud", there[memory.StateCurrent], there[memory.StateSuperseded], there[memory.StateRemoved]))
+		} else {
+			fmt.Fprintln(a.stdout, i18n.T("cli.doctor.memories_cloud_unread"))
+		}
+	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.doctor.recall", cfg.RecallMode(), cfg.PromptRecallChars(), onOff(rep.Tidy.Auto), orNone(rep.Tidy.LastDay)))
 	for _, line := range waitingLines(rep.Tidy.Retention, cfg) {
 		fmt.Fprintln(a.stdout, line)
@@ -848,6 +866,31 @@ func cmdDoctor(a *app, args []string) error {
 		fmt.Fprintln(a.stdout, i18n.T("cli.doctor.problem", pr.Message, pr.Fix))
 	}
 	return nil
+}
+
+// replicaStates counts the memories of the replica of d by state, nil when there is none that can be read or nothing was received
+// yet. Writes that wait are not in it.
+func replicaStates(d cloud.Dir) map[string]int {
+	if !d.State().Received() {
+		return nil
+	}
+	s, info, err := memory.OpenRead(d.DB())
+	if err != nil {
+		return nil
+	}
+	defer s.Close()
+	if info.State != memory.SchemaOK {
+		return nil
+	}
+	list, err := s.List()
+	if err != nil {
+		return nil
+	}
+	out := map[string]int{}
+	for _, m := range list {
+		out[m.State]++
+	}
+	return out
 }
 
 // duplicateFix is the line that leaves one orbit-mem plugin when more than one is installed, else

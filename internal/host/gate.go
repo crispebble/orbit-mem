@@ -101,7 +101,7 @@ func (c *call) trail() (any, *Error) {
 		return nil, err
 	}
 	if err := src.Record(c.store, c.req.Host, c.req.Session, c.req.Trail); err != nil {
-		return nil, &Error{Code: CodeInternal, Message: err.Error()}
+		return nil, c.internal(err)
 	}
 	if c.late() {
 		return nil, fail(CodeTimeout)

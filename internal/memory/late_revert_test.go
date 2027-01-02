@@ -11,15 +11,15 @@ import (
 // 갈라진 되돌리기와 앞 버전으로 되살리기, 그리고 갈라진 쓰기의 되돌리기다.
 
 func restoring(id string, version int) func(*Store) error {
-	return func(s *Store) error { _, err := s.RestoreVersion(id, version, ai); return err }
+	return func(s *Store) error { _, err := s.RestoreVersion(id, version, whoOn(s, ai)); return err }
 }
 
 func reverting(change string) func(*Store) error {
-	return func(s *Store) error { _, err := s.Revert(change, ai); return err }
+	return func(s *Store) error { _, err := s.Revert(change, whoOn(s, ai)); return err }
 }
 
 func revertingSession(session string) func(*Store) error {
-	return func(s *Store) error { _, err := s.RevertSession(session, ai); return err }
+	return func(s *Store) error { _, err := s.RevertSession(session, whoOn(s, ai)); return err }
 }
 
 // changeOf는 run이 남긴 원장 줄이다.
@@ -102,10 +102,9 @@ func TestLate_갈라진_되살리기는_어느_차례로_와도_같다(t *testin
 			lost: []string{oldID + ": B의 글 < 둘째 글"}, want: bodyIs(oldID, "처음 글")},
 		{name: "남의 고침보다 먼저", setup: edited, writes: two(h10, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
 			lost: []string{oldID + ": 처음 글 < 둘째 글"}, want: bodyIs(oldID, "B의 글")},
-		// 되살리기가 먼저 오면 B의 글이 남는다: B는 되살린 글을 보고 고쳤고, 서버의 글은 B가 본 것과 같아 남이 고친 것이 아니다(Judge).
+		// 되살리기가 먼저 오면 서버의 글은 B가 본 것과 같지만, A가 B보다 나중에 그 글을 골랐다(Standing.ChosenAt).
 		{name: "글이 그대로인 버전을 나중에", setup: retagged, writes: two(h12, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
-			loose: "한쪽만 글을 고쳤으면 때를 견주지 않는다", ends: map[int][]string{0: {oldID + ": B의 글 < 글"}, 1: nil}, texts: []string{"B의 글", "글"},
-			want: tagsAre(oldID, "처음")},
+			lost: []string{oldID + ": B의 글 < 글"}, want: all(bodyIs(oldID, "글"), tagsAre(oldID, "처음"))},
 		{name: "글이 그대로인 버전을 먼저", setup: retagged, writes: two(h10, restoring(oldID, 1), h11, bodyEdit(oldID, "B의 글")),
 			want: all(bodyIs(oldID, "B의 글"), tagsAre(oldID, "처음"))},
 		{name: "남이 치운 뒤", setup: edited, writes: two(h12, restoring(oldID, 2), h11, removal(oldID)),
@@ -255,12 +254,16 @@ func TestRevert_갈라진_쓰기의_줄을_되돌리면_그_쓰기가_단_표시
 				t.Error("밀린 글이 이력에 없다")
 			}
 			soundStore(t, s)
-			// 되돌리기를 되돌려도 닫힌 표시는 다시 열리지 않는다
+			// 되돌리기를 되돌리면 진 글은 다시 밀린 글이다. 그 사이에 섰던 남의 글도 그렇다
 			if _, err := s.Revert(r.ChangeID, ai); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := s.SplitCount(); err != nil || n != 0 {
-				t.Errorf("다시 열린 표시 %d %v", n, err)
+			want := []string{oldID + ": A의 글 < 바탕"}
+			if name == "이긴 쪽" {
+				want = []string{oldID + ": B의 글 < 바탕"}
+			}
+			if got := lostTexts(t, s); !slices.Equal(got, want) {
+				t.Errorf("다시 되돌린 뒤 표시 %q, 바라는 것 %q", got, want)
 			}
 		})
 	}

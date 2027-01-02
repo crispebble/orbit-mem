@@ -504,7 +504,7 @@ func TestJudge_JSON으로_갔다_와도_판정이_같다(t *testing.T) {
 		Title: "제목", Body: "본문", Retention: RetentionDurable, Tags: []string{"a"}, Aliases: []string{"b"}, Tools: []string{"Bash"},
 		Pinned: true, ReviewDays: 30, ReviewAt: 123, ExpiresAt: 456,
 	}
-	full := Basis{Content: ContentOf(m), At: 99}
+	full := Basis{Content: ContentOf(m), At: 99, Trust: TrustUntrusted}
 	// 칸이 늘었는데 ContentOf나 위의 기억에서 빠지면 여기서 걸린다.
 	for _, v := range []reflect.Value{reflect.ValueOf(full), reflect.ValueOf(full.Content)} {
 		for i := range v.NumField() {
@@ -529,8 +529,10 @@ func TestJudge_JSON으로_갔다_와도_판정이_같다(t *testing.T) {
 			t.Errorf("%s json %q, want %q", f.Name, got, want)
 		}
 	}
-	if f, _ := reflect.TypeFor[Basis]().FieldByName("At"); f.Tag.Get("json") != "at,omitempty" {
-		t.Errorf("At json %q", f.Tag.Get("json"))
+	for name, want := range map[string]string{"At": "at,omitempty", "Trust": "trust,omitempty"} {
+		if f, _ := reflect.TypeFor[Basis]().FieldByName(name); f.Tag.Get("json") != want {
+			t.Errorf("%s json %q", name, f.Tag.Get("json"))
+		}
 	}
 
 	roundTrip := func(b Basis) Basis {

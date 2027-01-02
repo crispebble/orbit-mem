@@ -58,8 +58,15 @@ func (s *Store) SessionBundle(host, session string) (string, []string, bool) {
 // longer written and stay as they are.
 func (s *Store) PruneSessionState(days int) error {
 	cutoff := s.Now().AddDate(0, 0, -days).UnixMilli()
-	db := s.stateDB()
-	_, err := db.Exec(`DELETE FROM session_bundles WHERE at<?`, cutoff)
+	return s.stateTx(func(tx *sql.Tx) error { return dropBundlesTx(tx, `at<?`, cutoff) })
+}
+
+// dropBundlesTx deletes the session bundles that where picks.
+func dropBundlesTx(tx *sql.Tx, where string, args ...any) error {
+	if err := markEraseBundlesTx(tx, where, args...); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM session_bundles WHERE `+where, args...)
 	return err
 }
 
@@ -103,8 +110,11 @@ func (s *Store) putBundle(host, session, text string, ids, dropped []string, row
 	newIDs, _ := json.Marshal(nonNil(ids))
 	done := false
 	err := s.stateTx(func(tx *sql.Tx) error { // _txlock=immediate: 바꾸기와 표시가 다른 연결의 쓰기와 차례로 돈다
-		res, err := tx.Exec(`UPDATE session_bundles SET text=?, memory_ids=? WHERE host=? AND session=? AND `+cond,
-			text, string(newIDs), host, session, arg)
+		where := `host=? AND session=? AND ` + cond
+		if err := markEraseBundlesTx(tx, where, host, session, arg); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE session_bundles SET text=?, memory_ids=? WHERE `+where, text, string(newIDs), host, session, arg)
 		if err != nil {
 			return err
 		}

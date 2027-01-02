@@ -113,12 +113,12 @@ func (c Client) httpClient() *http.Client {
 func answerOf(h *http.Client, req *http.Request) (*http.Response, []byte, error) {
 	res, err := h.Do(req)
 	if err != nil {
-		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, unwrapURL(err))
+		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxLoginAnswer))
 	if err != nil {
-		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, err)
+		return nil, nil, i18n.Errorf("cloud.err.unreachable_why", ErrUnreachable, plain(err))
 	}
 	return res, b, nil
 }
@@ -180,6 +180,7 @@ func (a Answer) Name() string {
 type Login struct {
 	server     ServerLogin
 	connection string
+	previous   string
 	name       string
 	state      string
 	verifier   string
@@ -206,9 +207,9 @@ func challengeOf(verifier string) string {
 }
 
 // Listen starts a login: of the connection this device has at the server, or of a new one when connection is "", which
-// the person is offered name for.
-func (s ServerLogin) Listen(connection, name string) (*Login, error) {
-	l := &Login{server: s, connection: connection, name: name, answers: make(chan Answer, 1)}
+// the person is offered name for. The new one is previous again, the device this was before (Dir.Before), when the server lets it.
+func (s ServerLogin) Listen(connection, previous, name string) (*Login, error) {
+	l := &Login{server: s, connection: connection, previous: previous, name: name, answers: make(chan Answer, 1)}
 	var err error
 	if l.state, err = secret(); err != nil {
 		return nil, err
@@ -237,6 +238,8 @@ func (l *Login) URL() string {
 		"code_challenge": {challengeOf(l.verifier)}, "code_challenge_method": {"S256"}, "state": {l.state}, "device_name": {l.name}}
 	if l.connection != "" {
 		v.Set("connection", l.connection)
+	} else if l.previous != "" {
+		v.Set("previous", l.previous)
 	}
 	return l.server.Authorize + "?" + v.Encode()
 }
@@ -491,6 +494,7 @@ func (d Dir) logIn(asked string, check func(Account) error, redeem func() (Accou
 	}
 	if err == nil {
 		err = d.writeJSON(d.account(), keep)
+		d.forgetBefore(keep.URL)
 	}
 	if err != nil {
 		return got, i18n.Errorf("cloud.err.unreachable_why", ErrNotKept, err)

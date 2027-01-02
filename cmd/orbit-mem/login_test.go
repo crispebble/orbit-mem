@@ -1092,3 +1092,139 @@ func TestLogin_이름이_아닌_오류_값은_보이지_않는다(t *testing.T) 
 		})
 	}
 }
+
+// 폴더에 묶인 기억은 기기의 id를 따라간다.
+func TestConnect_끊었던_컴퓨터는_코드로도_로그인으로도_앞의_기기로_돌아온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	c := newLoginCloud(t)
+	home(t)
+	t.Chdir(t.TempDir())
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	tl, _ := ai(t)
+	mustSave(t, tl, fact("이 폴더의 이야기", "product:?"))
+	runOK(t, "", "cloud", "add", "--all")
+	pushed(t)
+	first := statusOf(t).Device
+	again := func(how string) {
+		t.Helper()
+		if now := statusOf(t).Device; now != first {
+			t.Errorf("%s: 기기 %s, 전에는 %s", how, now, first)
+		}
+		if out := runOK(t, "", "search", "이 폴더의 이야기"); !strings.Contains(out, "이 폴더의 이야기") {
+			t.Errorf("%s: 폴더의 기억이 보이지 않는다: %s", how, out)
+		}
+	}
+	runOK(t, "", "disconnect", "--drop")
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	again("코드")
+	runOK(t, "", "disconnect", "--drop")
+	mustLogin(t, &browse{access: "write"}, c.url)
+	again("로그인")
+	// 서버에 닿지 않아 끊었다고 말하지 못했다: 다음에 연결하기 전에 말한다
+	serve := c.http.Config.Handler
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	runOK(t, "", "disconnect", "--drop")
+	c.http.Config.Handler = serve
+	runOK(t, "", "connect", c.url, "--code", c.code(t))
+	again("끊지 못하고 떠난 뒤")
+	// 적어 둔 것은 끊겨 있는 동안만 있다
+	if b := cloudDir().Before(c.url); b.Device != "" {
+		t.Errorf("%+v", b)
+	}
+	runOK(t, "", "disconnect", "--drop")
+	if b := cloudDir().Before(c.url); b.Device != first || b.Token != "" {
+		t.Errorf("끝낸 연결의 토큰을 남겼다: %+v", b)
+	}
+}
+
+// 앞 연결이 살아 있으면 이어 쓸 수 없다. 그대로 연결하면 새 기기가 되어 폴더의 기억이 보이지 않고, 앞 연결은 끊을 길이 없어진다.
+func TestConnect_앞_연결을_끝내지_못하면_연결하지_않고_다시_할_수_있다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	c := newLoginCloud(t)
+	home(t)
+	code := c.code(t)
+	runOK(t, "", "connect", c.url, "--code", code)
+	first := statusOf(t).Device
+	serve := c.http.Config.Handler
+	busy := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	c.http.Config.Handler = busy
+	runOK(t, "", "disconnect", "--drop")
+	c.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			busy(w, r)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	code = c.code(t)
+	b := &browse{access: "write"}
+	for what, try := range map[string]func() (string, string, int){
+		"코드":  func() (string, string, int) { return run(t, "", "connect", c.url, "--code", code) },
+		"로그인": func() (string, string, int) { return loginBy(t, b, c.url) },
+	} {
+		if _, errOut, exit := try(); exit == 0 || !strings.Contains(errOut, first) || !strings.Contains(errOut, "cloud devices revoke") {
+			t.Errorf("%s: %d %s", what, exit, errOut)
+		}
+		if statusOf(t).Connected {
+			t.Fatalf("%s: 연결했다", what)
+		}
+	}
+	if len(b.opened) != 0 {
+		t.Error("될 수 없는 로그인을 열었다")
+	}
+	c.http.Config.Handler = serve
+	runOK(t, "", "connect", c.url, "--code", code) // 코드를 쓰지 않았다
+	if now := statusOf(t).Device; now != first {
+		t.Errorf("기기 %s, 전에는 %s", now, first)
+	}
+}
+
+func TestConnect_앞_연결의_이름은_새_이름을_주지_않을_때만_쓴다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	c := newLoginCloud(t)
+	home(t)
+	runOK(t, "", "connect", c.url, "--code", c.code(t), "--name", "거실 컴퓨터")
+	for _, x := range []struct {
+		how, name, want string
+	}{{"로그인", "", "거실 컴퓨터"}, {"코드", "", "거실 컴퓨터"}, {"로그인", "서재 컴퓨터", "서재 컴퓨터"}, {"코드", "부엌 컴퓨터", "부엌 컴퓨터"}} {
+		runOK(t, "", "disconnect", "--drop")
+		args := []string{c.url}
+		if x.name != "" {
+			args = append(args, "--name", x.name)
+		}
+		if x.how == "로그인" {
+			mustLogin(t, &browse{access: "write"}, args...)
+		} else {
+			runOK(t, "", append([]string{"connect", "--code", c.code(t)}, args...)...)
+		}
+		if ds := c.devices(t, c.user.ID); len(ds) != 1 || ds[0].Name != x.want || account(t).Name != x.want {
+			t.Errorf("%+v: %+v", x, ds)
+		}
+	}
+}
+
+// 서버마다 따로 적는다: 한 서버의 것을 다른 서버에 말하지 않고, 다른 서버를 다녀와도 잊지 않는다.
+func TestConnect_다른_서버를_다녀와도_앞의_기기로_돌아온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	one, two := newLoginCloud(t), newLoginCloud(t)
+	home(t)
+	runOK(t, "", "connect", one.url, "--code", one.code(t))
+	first := statusOf(t).Device
+	serve := one.http.Config.Handler
+	one.http.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	runOK(t, "", "disconnect", "--drop") // 끊었다고 말하지 못했다
+	one.http.Config.Handler = serve
+	runOK(t, "", "connect", two.url, "--code", two.code(t))
+	second := statusOf(t).Device
+	if second == first {
+		t.Error("한 서버의 기기를 다른 서버에 말했다")
+	}
+	runOK(t, "", "disconnect", "--drop")
+	runOK(t, "", "connect", one.url, "--code", one.code(t))
+	if now := statusOf(t).Device; now != first {
+		t.Errorf("기기 %s, 전에는 %s", now, first)
+	}
+	if b := cloudDir().Before(two.url); b.Device != second {
+		t.Errorf("다른 서버의 것을 잊었다: %+v", b)
+	}
+}

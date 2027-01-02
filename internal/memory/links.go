@@ -123,6 +123,9 @@ func (in *LinkInput) check() error {
 	if in.Kind != LinkRelated || !contains(LinkOrigins, in.Origin) {
 		return i18n.Errorf("memory.err.link_kind_origin", ErrInvalid, LinkRelated)
 	}
+	if in.From == "" || in.To == "" {
+		return i18n.Errorf("memory.err.link_empty", ErrInvalid)
+	}
 	if in.From == in.To {
 		return i18n.Errorf("memory.err.link_self", ErrInvalid)
 	}
@@ -460,6 +463,9 @@ func relinkTx(tx *sql.Tx, id string, link []LinkTo, unlink []UnlinkOf, now int64
 	for _, l := range link {
 		if l.ID == id {
 			continue
+		}
+		if l.ID == "" {
+			return i18n.Errorf("memory.err.link_empty", ErrInvalid)
 		}
 		if err := ScreenEntry([]string{l.Note}, nil); err != nil {
 			return err
