@@ -3,6 +3,7 @@ package memory
 // 이력의 어느 버전이 바깥에서 온 글인지 가린다. 웹의 되살리기(RestoreSeen)와 그 단추를 그리는 화면이 함께 쓴다.
 
 import (
+	"cmp"
 	"database/sql"
 	"fmt"
 	"math"
@@ -50,7 +51,9 @@ func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 //  1. 그 글을 쓰거나 다시 저장한 줄이 붙인 출처(pastSources.trustOf). 기억을 물리거나 태그를 바꾸며 붙은 사용자의 말은 세지 않는다.
 //     되돌리기로 떼어 낸 출처는 센다: 저장을 되돌려도 그 글을 쓴 쪽은 그대로다. 출처 없이 쓴 글을 바깥에서 다시 말한 것은 그 글을 낮추지
 //     않는다.
-//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(sinceTakenOffTx). 그쪽처럼 누가 썼는지 모르는 글도 바깥 글로 본다.
+//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(lostVersionsTx). 누가 썼는지 모르는 글만 다르다: 두 글 고르기는 늘 막고, 여기서는 바깥
+//     출처가 있던 기억일 때만 막는다. 고르기는 지금 글을 그대로 두면 되지만, 되돌리기와 되살리기까지 막으면 원장이 생기기 전에 썼거나 출처 없이
+//     들여온 보통의 글이 늦은 쓰기에 밀린 뒤 돌아올 길이 없다.
 //  3. 앞서 같은 글이 있었으면 그때의 등급. 바깥 글을 되살리거나 되돌려 다시 선 글이 AI의 글로 읽히지 않게 한다.
 //  4. 출처 없이 쓴 글은 그때 서 있던 글을 보고 쓴 것이다. 그 글이 바깥 글이거나 그때의 기억이 바깥 글뿐이면 바깥 글이다. 쓰이지 않은 글은
 //     표시가 말하는 공통 글을 따르고, 그것도 모르면 바깥 출처가 있던 기억이면 그렇다. 앞의 글이 없으면 AI의 글이다.
@@ -211,7 +214,7 @@ func (r *readTexts) linesOf(id string) ([]memoryLine, error) {
 
 // lostVersion is a version that is the losing text of a mark, open or closed.
 type lostVersion struct {
-	refused bool // 두 글 고르기가 받지 않는다(sinceTakenOffTx)
+	refused bool // 바깥 글이다
 	// base is the version of the same memory whose text it went on from without a source of its own, 0 when that is not told.
 	base int
 }
@@ -232,7 +235,16 @@ func lostVersionsTx(q *readTexts, id string) (map[int]lostVersion, error) {
 		if err != nil {
 			return nil, err
 		}
-		one := lostVersion{refused: !believedText(text)}
+		one := lostVersion{refused: Untrusted(text.Trust)}
+		if text.Trust == "" { // 누가 썼는지 모른다
+			for _, of := range uniq([]string{id, cmp.Or(m.BaseOf, id)}) {
+				past, err := q.sourcesOf(of)
+				if err != nil {
+					return nil, err
+				}
+				one.refused = one.refused || past.outside
+			}
+		}
 		if based && m.BaseOf == id {
 			one.base = m.Base
 		}

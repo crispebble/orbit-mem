@@ -343,3 +343,42 @@ func TestRestoreSeen_바깥_출처와_내_말이_섞인_기억을_나눈_조각�
 		})
 	}
 }
+
+// 쓴 이를 모를 뿐 바깥 출처가 한 번도 없던 글은, 늦은 쓰기에 밀렸다가 그 쓰기를 되돌려도 다시 선다.
+func TestRevertChanges_쓴_이를_모르는_옛_글에_밀린_늦은_쓰기를_되돌린다(t *testing.T) {
+	for name, make := range map[string]func(t *testing.T, s *Store){
+		"원장이 생기기 전의 글": func(t *testing.T, s *Store) {
+			seedMemory(t, s, oldID, fact("기억", "옛 글", ""))
+			for _, table := range []string{"ledger", "sources"} {
+				_, err := s.db.Exec(`DELETE FROM ` + table)
+				must(t, err)
+			}
+		},
+		"출처 없이 들여온 글": func(t *testing.T, s *Store) {
+			m := Memory{ID: oldID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "기억", Body: "옛 글", Version: 1}
+			if status, err := s.Import(m, "시험", false); err != nil || status != ImportDone {
+				t.Fatal(status, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			make(t, s)
+			seen := ContentOf(mustGet(t, s, oldID))
+			mine := seen
+			seen.Body, mine.Body = "그 컴퓨터가 보던 글", "늦은 글"
+			c.t = c.t.Add(time.Hour)
+			late := changeBy(t, s, func(s *Store) error {
+				return asLate(s, &Late{Op: "l-222200000000", Seen: map[string]Basis{oldID: {Content: seen}}, Mine: map[string]Content{oldID: mine}}, c.t, c.t, bodyEdit(oldID, "늦은 글"))
+			})
+			bodyIs(oldID, "늦은 글")(t, s)
+			// 두 글 고르기는 쓴 이를 모르는 글을 받지 않는다.
+			choiceRefused(t, s, SplitChoice{Mark: splitOf(t, s, oldID), Memory: oldID, Lost: true, Seen: mustGet(t, s, oldID).Version}, webWho, ErrUntrusted)
+			restoresAs(t, s, c, oldID)
+			c.t = c.t.Add(time.Minute)
+			mustFlip(t, s, false, late)
+			bodyIs(oldID, "옛 글")(t, s)
+			mustFlip(t, s, true, late)
+		})
+	}
+}
