@@ -186,7 +186,7 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 - 꾸밈 파일 넷은 처리 함수 하나가 준다. 내용의 해시를 `ETag`로 내고 `Cache-Control: no-cache`다.
 - `returnTo(raw string) string`은 받은 글을 쓰지 않는다. 아는 길, id의 꼴, `in`, `through`, `after`만 읽어 주소를 새로 만들고, 아니면 첫 화면이다.
 - 첫 화면은 `firstPage(token)` 하나가 정한다. `/`, 로그인 성공, 이미 로그인한 `/login`이 함께 부른다.
-- 메뉴의 7일 수(화면의 줄 수)와 두 글의 수는 `withViewer` 한 곳에서 읽고, 실패하면 수 없이 낸다. 연결 관리는 기억 DB 없이도 나와야 한다. 줄의 수는 `memview.Rows`가 있어야 세므로 T9가 넣고, T6은 수 없는 메뉴를 만든다.
+- 메뉴의 7일 수(화면의 줄 수)와 두 글의 수는 `withViewer` 한 곳에서 읽고, 실패하면 수 없이 낸다. 연결 관리는 기억 DB 없이도 나와야 한다. 센 수는 DB의 순번(`memory.Clock`)과 7일이 지나는 때로 기억해 둔다(`menu_counts.go`). 줄의 수는 `memview.Rows`가 있어야 세므로 T9가 넣고, T6은 수 없는 메뉴를 만든다.
 - 기억 화면의 오류는 `showServerError`에 그대로 넘기지 않는다. 오류 글에 기억의 글이 들 수 있다(`http.go:439`). `memory.Fault(err)`나 오류의 종류만 기록한다.
 - 연결 이름은 `Accounts.Devices`에서 읽는다. `ConnectionNames`는 해제한 연결을 뺀다.
 
