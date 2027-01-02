@@ -15,19 +15,29 @@
 {{else}}<a class="node" href="#row-{{.ID}}" tabindex="-1"><g transform="translate({{.X}} {{.Y}})"><circle class="seat" r="25"/><g transform="scale(.8)">{{template "sign" .}}</g><foreignObject x="-49" y="{{.LabelY}}" width="98" height="18"><p class="label">{{.Label}}</p></foreignObject></g></a>
 {{end}}{{end}}{{end}}
 
+{{/* 이름 뒤에서 궤도를 끊는 가림: 이름의 칸에 같은 글자를 굵은 테두리로 적어 글자를 따라 지운다. 판이 아니라서 밤 무대의
+     바탕이 그대로 보인다. 칸의 값은 "nodes"의 것과 같아야 하고, 긴 이름은 칸에서 잘린다 */}}
+{{define "gaps"}}{{range .}}{{if not .More}}<g transform="translate({{.X}} {{.Y}})"><svg x="-49" y="{{.LabelY}}" width="98" height="18"><text class="gap" x="49" y="13">{{.Label}}</text></svg></g>
+{{end}}{{end}}{{end}}
+
 {{/* 밤 무대에 놓은 작은 궤도 그림. 그림을 말하지 않는 화면(표식뿐인 것)에는 두지 않는다 */}}
 {{define "stage"}}{{if or .Drawing.Link .Drawing.One}}<div class="stage night draw{{if not .Drawing.One}} bare{{end}}" aria-hidden="true">{{template "drawing" .}}</div>
 {{end}}{{end}}
 
 {{define "drawing"}}{{with .Drawing}}{{if .Map}}<svg class="map" viewBox="-290 -275 580 565" aria-hidden="true">
-<circle class="path" r="128"/><circle class="path" r="232"/>
+<mask id="under-names" maskUnits="userSpaceOnUse" x="-290" y="-275" width="580" height="565"><rect x="-290" y="-275" width="580" height="565" fill="#fff"/>
+{{template "gaps" .Inner}}{{template "gaps" .Outer}}</mask>
+<circle class="path" r="128" mask="url(#under-names)"/><circle class="path" r="232" mask="url(#under-names)"/>
 <text class="orbit-name" y="-105">{{$.T "web.access.write"}}</text><text class="orbit-name" y="-209">{{$.T "web.access.read"}}</text>
 <g transform="scale(.36)">{{template "mark"}}</g>
 {{template "nodes" .Inner}}{{template "nodes" .Outer}}</svg>
 {{else}}<svg class="orbit{{if .One}} one{{end}}{{if .Link}} link-{{.Link}}{{end}}" viewBox="{{if eq .Link "ended"}}-200 -355 540 525{{else if .One}}-215 -215 430 400{{else}}-166 -166 332 332{{end}}" aria-hidden="true">
 {{if eq .Link "ended"}}<circle class="gone" cx="106.1" cy="-106.1" r="30.5"/>{{end}}
+{{if .One}}<mask id="under-one" maskUnits="userSpaceOnUse" x="-215" y="-355" width="540" height="570"><rect x="-215" y="-355" width="540" height="570" fill="#fff"/>
+<g transform="translate(106.1 -106.1)"><svg x="-110" y="-84" width="220" height="50"><text class="gap" x="110" y="28">{{.One.Label}}</text></svg></g></mask>
+{{end}}<g{{if .One}} mask="url(#under-one)"{{end}}>
 <path class="track" d="M-125.8 81.7A150 150 0 0 1 23.5 -148.2"/><path class="track" d="M-23.5 148.2A150 150 0 0 0 125.8 -81.7"/>
-<path class="arc write" pathLength="1" d="M-125.8 81.7A150 150 0 0 1 23.5 -148.2"/><path class="arc read" pathLength="1" d="M-23.5 148.2A150 150 0 0 0 125.8 -81.7"/>
+<path class="arc write" pathLength="1" d="M-125.8 81.7A150 150 0 0 1 23.5 -148.2"/><path class="arc read" pathLength="1" d="M-23.5 148.2A150 150 0 0 0 125.8 -81.7"/></g>
 <circle class="ring" r="46"/><circle class="ring" cx="-106.1" cy="106.1" r="30.5"/>
 {{with .One}}<g class="sat" transform="translate(106.1 -106.1)"><circle class="seat" r="40"/><g transform="scale(1.45)">{{template "sign" .}}</g><foreignObject class="of-one" x="-110" y="-84" width="220" height="36"><p class="label">{{.Label}}</p></foreignObject></g><text class="label hub" x="30" y="102">{{$.T "web.drawing.memory"}}</text>
 {{else}}<circle class="ring" cx="106.1" cy="-106.1" r="30.5"/>

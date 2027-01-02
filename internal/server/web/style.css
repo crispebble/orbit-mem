@@ -425,13 +425,14 @@ p.notice { display: block; }
 
 /* ── 밤 무대와 궤도 그림 ── */
 .stage { position: relative; display: flex; justify-content: center; border-radius: 16px; overflow: hidden; background: var(--night); box-shadow: inset 0 0 0 1px var(--night-line), var(--night-shadow); color: var(--night-text); }
-.stage svg { display: block; width: 100%; fill: none; stroke-linecap: round; }
+/* svg는 바로 아래 것만: 그림 안의 svg(가림의 이름 칸)는 제 크기를 쓴다 */
+.stage > svg { display: block; width: 100%; fill: none; stroke-linecap: round; }
 .draw { height: 196px; padding: 12px; }
-.draw svg { height: 100%; }
+.draw > svg { height: 100%; }
 .draw.bare { height: 128px; }
 
 .system { margin-bottom: 10px; padding: 12px 20px; }
-.system svg { max-width: 560px; max-height: min(460px, 60vh); aspect-ratio: 580 / 565; }
+.system > svg { max-width: 560px; max-height: min(460px, 60vh); aspect-ratio: 580 / 565; }
 
 .arc, .ring, .track, .path { fill: none; stroke-width: 20; stroke-linecap: round; }
 .stage .arc { stroke: var(--band); }
@@ -453,11 +454,15 @@ p.notice { display: block; }
 .more { font-size: 16px; font-weight: 600; }
 .label { margin: 0; overflow: hidden; color: var(--night-text); font-weight: 500; line-height: 1.35; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .map .label { font-size: 13px; }
+/* 가림에 적는 이름(drawing.html). 글자 모양과 크기는 그 이름의 것과 같아야 한다 */
+.gap { fill: #000; stroke: #000; stroke-width: 10; stroke-linejoin: round; font-weight: 500; text-anchor: middle; }
+.map .gap { font-size: 13px; }
+.one .gap { font-size: 30px; stroke-width: 26; } /* 작은 그림은 더 줄어 그려진다 */
 .orbit-name { fill: var(--night-faint); font-size: 12px; }
 .of-one { overflow: visible; }
 .of-one .label, .hub { font-size: 30px; }
 .of-one .label { padding-top: calc(36px - 1.2em); line-height: 1.2; } /* 자리 쪽에 붙인다. grid나 flex면 넘친 이름의 …이 사라진다 */
-.stage .hub { fill: var(--muted); font-weight: 500; }
+.stage .hub { font-weight: 500; }
 .draw .hub { fill: var(--night-faint); }
 .sat .initial { font-size: 25px; }
 
@@ -574,6 +579,7 @@ body:has([name=access][value=write]:checked) .link-choose .write { stroke-dashof
   .fold { margin: 6px 0 0; padding: 4px 16px; }
   .system { margin: 12px 12px 10px; }
   .map .label { font-size: 16px; line-height: 18px; }
+  .map .gap { font-size: 16px; }
   .orbit-name { font-size: 17px; }
   .way { padding: 16px; }
 
@@ -589,6 +595,11 @@ body:has([name=access][value=write]:checked) .link-choose .write { stroke-dashof
   .ic { width: 36px; height: 36px; }
   .side .brand { height: 44px; }
   label.check, label.choice { min-height: 44px; }
+}
+
+/* 손가락이나 좁은 화면에서는 그림의 점이 44px보다 작다: 누르는 곳으로 두지 않는다. 같은 일을 하는 목록이 곁에 있다 */
+@media (pointer: coarse), (max-width: 767px) {
+  .map .node { pointer-events: none; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
