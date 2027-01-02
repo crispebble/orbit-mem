@@ -326,6 +326,8 @@ type splitCase struct {
 	want  func(t *testing.T, s *Store)
 	// ends는 마지막에 온 쓰기의 컴퓨터마다의 lost다. 공통 글을 누가 알았는지가 차례에 달린 줄에만 쓴다.
 	ends map[int][]string
+	// lostBy는 lost가 차례마다 다를 때 그것을 구한다.
+	lostBy func(order []int) []string
 	// loose는 두 차례의 현재값 비교에서 빼는 까닭이다.
 	loose string
 }
@@ -361,6 +363,8 @@ func (k splitCase) run(t *testing.T) {
 			lost := k.lost
 			if k.ends != nil {
 				lost = k.ends[order[len(order)-1]]
+			} else if k.lostBy != nil {
+				lost = k.lostBy(order)
 			}
 			if got := lostTexts(t, s); !slices.Equal(got, lost) {
 				t.Errorf("열린 표시 %q, 바라는 것 %q", got, lost)
@@ -1606,7 +1610,15 @@ func TestSplit_완전히_지우면_밀린_글과_표시도_남지_않는다(t *t
 }
 
 func TestLate_같은_글로_합친_뒤_그_id의_고침은_남은_기억에_적용한다(t *testing.T) {
-	splitCase{setup: seeded(fact("기억", "바탕", "")), counts: []int{2, 1}, loose: "먼저 온 기억이 남는다", writes: func(w *apart) {
+	splitCase{setup: seeded(fact("기억", "바탕", "")), counts: []int{2, 1}, loose: "먼저 온 기억이 남는다", lostBy: func(order []int) []string {
+		switch { // 한 기억으로 합친 뒤에 고치면 다른 컴퓨터에는 앞의 글이 서 있다
+		case order[2] == 1:
+			return nil
+		case order[0] == 0:
+			return []string{aID + ": 같은 글 < "}
+		}
+		return []string{bID + ": 같은 글 < "}
+	}, writes: func(w *apart) {
 		w.pcs[0].writes(h10, aID, nil, saveBy(fact("같은 제목", "같은 글", "")))
 		w.pcs[0].writes(h12, "", []string{aID}, bodyEdit(aID, "이어 고친 글"))
 		w.pcs[1].writes(h11, bID, nil, saveBy(fact("같은 제목", "같은 글", "")))

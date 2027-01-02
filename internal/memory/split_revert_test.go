@@ -629,8 +629,6 @@ func TestRevert_표시를_닫은_변경을_되돌리면_표시가_다시_열린�
 					if how == "세션" {
 						open = !open
 					}
-					if i == 0 {
-					}
 					if got := lostTexts(t, s); open && !slices.Equal(got, shown) || !open && len(got) != 0 {
 						t.Errorf("%d번 되돌린 뒤 표시 %q, 열려야 하나 %v", i+1, got, open)
 					}

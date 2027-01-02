@@ -27,7 +27,8 @@ var (
 )
 
 // orderScripts는 컴퓨터 하나가 하는 일이다. 글자마다 쓰기 하나다: E 글을 고침, S 모두가 쓰는 같은 글로 고침, R 치움, P 새 기억으로 지목해
-// 대체, T 같은 주제로 새로 저장, U 제 마지막 줄을 되돌림.
+// 대체, T 같은 주제로 새로 저장, U 제 마지막 줄을 되돌림, Q 제가 만든 새 기억을 또 새 기억으로 대체, B 앞 버전으로 되살림. 맨 앞의 G는 쓰기가 아니다: 그때까지 앞 컴퓨터들이 쓴 것을
+// 서버에서 받고 시작한다.
 var orderScripts = []string{"E", "EE", "EU", "EUU", "S", "R", "RU", "P", "PU", "T"}
 
 // orderFixed는 만들어 내는 장면보다 긴 것 가운데 어긋난 적이 있는 것이다. only가 있으면 그 차례만 본다.
@@ -53,6 +54,31 @@ var orderFixed = []orderScene{
 	{scripts: []string{"EEB", "E"}},
 	{scripts: []string{"EPB", "E"}},
 	{scripts: []string{"EPB", "P"}},
+	{scripts: []string{"S", "SE"}},
+	{scripts: []string{"S", "SE", "E"}},
+	{scripts: []string{"EEB", "P"}},
+	{scripts: []string{"EEB", "PQ"}},
+	{scripts: []string{"EEB", "QQ"}},
+	{scripts: []string{"EEB", "RB"}},
+	{scripts: []string{"EEB", "S", "E"}},
+	{scripts: []string{"SEB", "S"}},
+	{scripts: []string{"SEB", "P"}},
+	{scripts: []string{"E", "GE", "E"}},
+	{scripts: []string{"E", "GE", "EE"}},
+	{scripts: []string{"E", "GE", "S"}},
+	{scripts: []string{"E", "GS", "SE"}},
+	{scripts: []string{"E", "GEU", "E"}},
+	{scripts: []string{"E", "GSU", "SE"}},
+	{scripts: []string{"E", "GSU", "SE"}, turns: true},
+	{scripts: []string{"S", "GEU", "S"}},
+	{scripts: []string{"EE", "GEU", "E"}, turns: true},
+	{scripts: []string{"E", "GR", "E"}},
+	{scripts: []string{"E", "GRU", "E"}},
+	{scripts: []string{"E", "GP", "E"}},
+	{scripts: []string{"E", "GPU", "E"}},
+	{scripts: []string{"P", "GR", "E"}},
+	{scripts: []string{"E", "GEB", "E"}},
+	{scripts: []string{"EU", "GE", "E"}},
 }
 
 type orderScene struct {
@@ -113,6 +139,7 @@ type orderWorld struct {
 	server *Store
 	writes [][]*orderWrite
 	stands []map[string]Memory // 컴퓨터마다 끝에 서 있는, 그 쪽이 바꾼 현재값
+	first  []int               // 누군가 받고 시작한 것(G): 이 차례로 먼저 왔다
 }
 
 type orderWrite struct {
@@ -123,20 +150,18 @@ type orderWrite struct {
 
 func orderStore(t *testing.T, c *clock, from *Store) *Store { return (&mixed{t: t, c: c}).open(from) }
 
-// write는 컴퓨터 pc가 s에서 처음 돌린 쓰기다. 이름을 댄 기억은 oldID다.
-func (w *orderWorld) write(s *Store, pc int, made time.Time, run func(*Store) error) (*orderWrite, error) {
+// write는 컴퓨터 pc가 s에서 처음 돌린 쓰기다. 이름을 댄 기억은 named다.
+func (w *orderWorld) write(s *Store, pc int, received map[string]int64, named string, made time.Time, run func(*Store) error) (*orderWrite, error) {
 	n := 0
 	for _, ops := range w.writes {
 		n += len(ops)
 	}
-	op := &orderWrite{made: made, run: run, late: Late{Op: fmt.Sprintf("l-%012x", n+1), Memory: fmt.Sprintf("m-%012x", 0xa0+n), First: true, Named: []string{oldID}}}
+	op := &orderWrite{made: made, run: run, late: Late{Op: fmt.Sprintf("l-%012x", n+1), Memory: fmt.Sprintf("m-%012x", 0xa0+n), First: true, Named: []string{named}}}
 	if err := asLate(s, &op.late, made, made, run); err != nil {
 		return nil, err
 	}
 	for id, b := range op.late.Seen { // 아직 보내지 않은 쓰기의 때는 서버가 준 것이 아니다
-		if b.At = w.c.t.UnixMilli(); id != oldID {
-			b.At = 0
-		}
+		b.At = received[id]
 		op.late.Seen[id] = b
 	}
 	w.writes[pc] = append(w.writes[pc], op)
@@ -150,9 +175,10 @@ func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 		return nil, err
 	}
 	for pc, script := range k.scripts {
-		s := orderStore(t, c, w.server)
-		defer s.Close()
-		name := string(rune('A' + pc))
+		s, received := orderStore(t, c, w.server), map[string]int64{oldID: c.t.UnixMilli()}
+		defer func() { s.Close() }()
+		var got []Memory                          // 받고 시작했을 때 서 있던 것
+		name, heir := string(rune('A'+pc)), oldID // heir는 제가 마지막으로 만든 기억이다
 		who := Who{Actor: ActorAI, Session: "s-" + name, Connection: DeviceConnection("d-" + name)}
 		save := func(title, body, topic string) SaveInput {
 			in := fact(title, body, topic)
@@ -165,16 +191,33 @@ func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 				after = time.Duration(i*60+pc) * time.Minute
 			}
 			var run func(*Store) error
+			named := oldID
 			switch what {
+			case 'G':
+				s.Close()
+				var err error
+				if s, err = w.receives(t, pc, c.t.Add(time.Hour+after)); err != nil {
+					return nil, err
+				}
+				for id, b := range seenNow(t, s) {
+					received[id] = b.At
+				}
+				if got, err = s.List(StateCurrent); err != nil {
+					return nil, err
+				}
+				continue
 			case 'E':
 				run = updateAs(UpdateInput{ID: oldID, Body: textOf(fmt.Sprintf("%s의 글 %d", name, i+1)), Who: who})
 			case 'S':
 				run = updateAs(UpdateInput{ID: oldID, Body: textOf("같은 글"), Who: who})
 			case 'R':
 				run = updateAs(UpdateInput{ID: oldID, State: textOf(StateRemoved), Action: "remove", Who: who})
-			case 'P':
-				in := save(name+"의 새 기억", name+"의 새 글", "")
-				in.Supersedes = []string{oldID}
+			case 'P', 'Q':
+				in := save(name+"의 새 기억", fmt.Sprintf("%s의 새 글 %d", name, i+1), "")
+				if what == 'Q' {
+					named = heir
+				}
+				in.Supersedes = []string{named}
 				run = saveBy(in)
 			case 'T':
 				run = saveBy(save(name+"의 새 기억", name+"의 새 글", "주제"))
@@ -187,22 +230,27 @@ func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 					return err
 				}
 			case 'U':
-				last := w.writes[pc][i-1].late.Op
+				last := w.writes[pc][len(w.writes[pc])-1].late.Op
 				run = func(s *Store) error { _, err := s.Revert(last, who); return err }
 			}
-			if _, err := w.write(s, pc, c.t.Add(time.Hour+after), run); err != nil {
+			op, err := w.write(s, pc, received, named, c.t.Add(time.Hour+after), run)
+			if err != nil {
 				return nil, fmt.Errorf("컴퓨터 %s의 %c: %w", name, what, err)
 			}
+			if what == 'P' || what == 'Q' {
+				heir = op.late.Memory
+			}
 		}
-		if err := w.standsOn(s); err != nil {
+		if err := w.standsOn(s, got); err != nil {
 			return nil, err
 		}
 	}
 	return w, nil
 }
 
-// standsOn은 끊긴 컴퓨터의 DB s에 서 있는 현재값을 더한다. 끊기기 전의 글 그대로인 것은 그 쪽이 바꾼 글이 아니다.
-func (w *orderWorld) standsOn(s *Store) error {
+// standsOn은 끊긴 컴퓨터의 DB s에 서 있는 현재값을 더한다. 끊기기 전의 글 그대로인 것은 그 쪽이 바꾼 글이 아니고, 받은 글(got)은 그것을 쓴
+// 쪽의 것이다. 받은 글이 끝에 서 있지 않으면 알고 지나간 것이니, 쓴 쪽에서도 뺀다.
+func (w *orderWorld) standsOn(s *Store, got []Memory) error {
 	ms, err := s.List(StateCurrent)
 	if err != nil {
 		return err
@@ -211,11 +259,17 @@ func (w *orderWorld) standsOn(s *Store) error {
 	if err != nil {
 		return err
 	}
+	in := func(list []Memory, m Memory) bool {
+		return slices.ContainsFunc(list, func(b Memory) bool { return b.ID == m.ID && SameText(ContentOf(b), ContentOf(m)) })
+	}
 	out := map[string]Memory{}
 	for _, m := range ms {
-		if !slices.ContainsFunc(before, func(b Memory) bool { return b.ID == m.ID && SameText(ContentOf(b), ContentOf(m)) }) {
+		if !in(before, m) && !in(got, m) {
 			out[m.ID] = m
 		}
+	}
+	for _, stands := range w.stands {
+		maps.DeleteFunc(stands, func(_ string, m Memory) bool { return in(got, m) && !in(ms, m) })
 	}
 	w.stands = append(w.stands, out)
 	return nil
@@ -223,20 +277,57 @@ func (w *orderWorld) standsOn(s *Store) error {
 
 // after는 쓰기를 order의 차례로 보낸 끝이다.
 func (w *orderWorld) after(t *testing.T, order []int) orderStand {
-	c := &clock{t: w.c.t.Add(48 * time.Hour)}
-	s := orderStore(t, c, w.server)
+	s, err := w.sent(t, order)
 	defer s.Close()
-	next := make([]int, len(w.writes))
-	for _, pc := range order {
-		op := w.writes[pc][next[pc]]
-		next[pc]++
-		c.t = c.t.Add(time.Second)
-		l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Undone: op.late.Undone, Made: op.made.UnixMilli()}
-		if err := asLate(s, l, op.made, c.t, op.run); err != nil {
-			return orderStand{wrong: orderRefused, what: err.Error()}
-		}
+	if err != nil {
+		return orderStand{wrong: orderRefused, what: err.Error()}
 	}
 	return w.look(t, s)
+}
+
+// sent는 쓰기를 order의 차례로 보낸 서버다. 누군가 받고 시작한 것(first)은 쓴 뒤 바로 왔고, 나머지는 이틀 뒤에 왔다.
+func (w *orderWorld) sent(t *testing.T, order []int) (*Store, error) {
+	c := &clock{t: w.c.t}
+	s := orderStore(t, c, w.server)
+	next := make([]int, len(w.writes))
+	for i, pc := range order {
+		op := w.writes[pc][next[pc]]
+		next[pc]++
+		if c.t = op.made.Add(time.Second); i >= len(w.first) {
+			c.t = w.c.t.Add(48*time.Hour + time.Duration(i+1)*time.Second)
+		}
+		l := &Late{Op: op.late.Op, Memory: op.late.Memory, Seen: op.late.Seen, Mine: op.late.Mine, Undone: op.late.Undone, Made: op.made.UnixMilli()}
+		if err := asLate(s, l, op.made, c.t, op.run); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// receives는 컴퓨터 pc가 at에 서버에서 받은 것이다: 앞 컴퓨터들이 그때까지 쓴 것이 쓴 차례로 와 있다.
+func (w *orderWorld) receives(t *testing.T, pc int, at time.Time) (*Store, error) {
+	type one struct {
+		pc   int
+		made time.Time
+	}
+	var all []one
+	for i, ops := range w.writes[:pc] {
+		for _, op := range ops {
+			if op.made.Before(at) {
+				all = append(all, one{i, op.made})
+			}
+		}
+	}
+	slices.SortFunc(all, func(a, b one) int { return a.made.Compare(b.made) })
+	w.first = nil
+	for _, o := range all {
+		w.first = append(w.first, o.pc)
+	}
+	s, err := w.sent(t, w.first)
+	if err != nil {
+		return s, err
+	}
+	return s, nil
 }
 
 // look은 서버 s를 약속과 견준다: 쓴 쪽에 선 글에서 서버의 현재값을 뺀 것이 열린 표시다.
@@ -307,13 +398,14 @@ func orderWrong(t *testing.T, k orderScene) (wrong map[string]string, ran int, e
 	}
 	defer w.server.Close()
 	var counts []int
-	for _, s := range k.scripts {
-		counts = append(counts, len(s))
+	for _, ops := range w.writes {
+		counts = append(counts, len(ops))
 	}
 	all := orders(counts...)
 	if k.only != nil {
 		all = [][]int{k.only}
 	}
+	all = slices.DeleteFunc(all, func(order []int) bool { return !slices.Equal(order[:len(w.first)], w.first) })
 	wrong = map[string]string{}
 	say := func(kind, what string) {
 		if *ordersOnly != "" {
@@ -442,10 +534,11 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 // ordersKnown은 아직 어긋나는 장면이다. 줄기만 한다: 여기 없는 장면이 어긋나거나, 있는 장면이 맞으면 실패한다.
 var ordersKnown = map[string][]string{
 	orderBases: {
-		"SE S E",
+		"E GSU SE", "EE GEU E 번갈아", "P GR E", "SE S E",
 	},
 	orderValues: {
 		"EPB E", "ETB E", // 되살리기는 서버에 있던 앞 글로 돌아간다
+		"P GR E", // 이미 대체된 기억을 치운 것과 더 나중의 고침
 	},
 	orderExtra: {
 		"EU EU", "EU PU", "EU RU 번갈아", "PU EU",

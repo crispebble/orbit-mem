@@ -23,7 +23,8 @@ import (
 // splitEnd is a ledger line that went past the losing text of a mark knowing of it, and how: splitContinued, splitMerged, splitKept,
 // or the state it left the memory in.
 //
-// A writer that saw only what had taken the place of the text went past it too. Via is then the line that wrote over the text first.
+// A writer that saw only what had taken the place of the text went past it too, which is kept once the line before it is undone (followTx). Via is then
+// the line that wrote over the text first.
 // With How splitBack the line is a revert that made the text stand again, for its own writer at least, and what went past by way
 // of Via counts no more. Beside is set instead when the text stood in a mark beside: no revert of the line makes it the current
 // value.
@@ -607,14 +608,53 @@ func (s *Store) tellSplitsTx(tx *sql.Tx) error {
 	return nil
 }
 
+// endSplitsTx closes, for how, the marks that picks says, and gives those closed. With each go all of the same text there, whichever line said it, and those
+// of the texts it went on from: whoever settled it settled what came of them.
+func (w *splitWork) endSplitsTx(places map[*splitMark]splitPlace, how string, picks func(*splitMark) bool) (out []*splitMark, err error) {
+	ends := map[*splitMark][]splitEnd{}
+	for m := range places {
+		if picks(m) {
+			out = append(out, m)
+		}
+		if ends[m], err = w.endsTx(m); err != nil {
+			return nil, err
+		}
+	}
+	picked := slices.Clone(out)
+	for i := 0; i < len(out); i++ { // 아래에서 늘어난다
+		for m := range places {
+			if !slices.Contains(out, m) && slices.ContainsFunc(ends[m], func(e splitEnd) bool { return e.By == out[i].By }) {
+				out = append(out, m)
+			}
+		}
+	}
+	for m := range places {
+		if !slices.Contains(out, m) && slices.ContainsFunc(picked, func(o *splitMark) bool {
+			return places[m].memory == places[o].memory && SameText(*w.texts[o.ID], *w.texts[m.ID])
+		}) {
+			out = append(out, m)
+		}
+	}
+	for _, m := range out {
+		if m.Resolution = how; m.ResolvedAt == 0 {
+			m.ResolvedAt = max(m.At, w.now)
+		}
+		if err := w.putTx(m); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // closeSeenSplitsTx closes the marks of memory id that the writer of tx was shown, once it changed the text or said that it
 // holds: an app reads the memory as it is now, so all of them, and a late write those it says (Late.Splits). Any other write
-// closes none. With each go those of the same text, and of the texts that one went on from: whoever saw it saw what came of them.
+// closes none.
 func (s *Store) closeSeenSplitsTx(tx *sql.Tx, id, how string) error {
-	w := s.newSplitWork(tx, changeLine{})
-	if !s.Guarded && (s.late(tx) == nil || len(s.late(tx).Splits) == 0) {
+	l := s.late(tx)
+	if !s.Guarded && (l == nil || len(l.Splits) == 0) {
 		return nil
 	}
+	w := s.newSplitWork(tx, changeLine{})
 	if err := w.loadTx([]string{id}); err != nil || len(w.rows) == 0 {
 		return err
 	}
@@ -622,62 +662,46 @@ func (s *Store) closeSeenSplitsTx(tx *sql.Tx, id, how string) error {
 	if err != nil {
 		return err
 	}
-	var seen []*splitMark
-	for m, p := range places {
-		if p.memory == id && p.how == "" && (s.Guarded || w.shown(m, places)) {
-			seen = append(seen, m)
-		}
-	}
-	for m := range places {
-		ends, err := w.endsTx(m)
-		if err != nil {
-			return err
-		}
-		if slices.ContainsFunc(seen, func(o *splitMark) bool {
-			return o == m || slices.ContainsFunc(ends, func(e splitEnd) bool { return e.By == o.By }) || m.holder() == o.holder() && SameText(*w.texts[o.ID], *w.texts[m.ID]) ||
-				places[m].twin && places[m].memory == id && SameText(*w.texts[o.ID], *w.texts[m.ID])
-		}) {
-			if m.Resolution = how; m.ResolvedAt == 0 {
-				m.ResolvedAt = max(m.At, w.now)
-			}
-			if err := w.putTx(m); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err = w.endSplitsTx(places, how, func(m *splitMark) bool {
+		p := places[m]
+		return p.memory == id && p.how == "" && (s.Guarded || l == nil || w.shown(m, places))
+	})
+	return err
 }
 
 // shown says whether the writer was shown m or a mark of the same text beside the same memory.
 func (w *splitWork) shown(m *splitMark, places map[*splitMark]splitPlace) bool {
-	if w.s.late(w.tx) == nil {
-		return true
-	}
-	seen := w.s.late(w.tx).Splits
 	for o, p := range places {
-		if slices.Contains(seen, o.ID) && p.memory == places[m].memory && SameText(*w.texts[o.ID], *w.texts[m.ID]) {
+		if slices.Contains(w.s.late(w.tx).Splits, o.ID) && p.memory == places[m].memory && SameText(*w.texts[o.ID], *w.texts[m.ID]) {
 			return true
 		}
 	}
 	return false
 }
 
-// settleSplitTx closes mark id as the cleanup settled it, until the line of the change of tx is undone.
-func (s *Store) settleSplitTx(tx *sql.Tx, id, how string) error {
+// settleSplitTx closes mark id for how, as the cleanup or a person settled it. The cleanup's holds until the line of the change of tx is undone.
+func (s *Store) settleSplitTx(tx *sql.Tx, id, how string) ([]*splitMark, error) {
 	w := s.newSplitWork(tx, changeLine{})
 	if err := w.addTx(`id=?`, id); err != nil {
-		return err
+		return nil, err
 	}
-	for _, m := range w.rows {
-		if m.Resolution = how; m.ResolvedAt == 0 {
-			m.ResolvedAt = max(m.At, w.now)
-		}
-		if err := w.putTx(m); err != nil {
-			return err
+	places, err := w.placesTx()
+	if err != nil {
+		return nil, err
+	}
+	for m := range places { // 닫힌 표시와 같은 글의 것도 읽는다
+		if err := w.loadTx([]string{m.holder(), m.MemoryID}); err != nil {
+			return nil, err
 		}
 	}
+	if places, err = w.placesTx(); err != nil {
+		return nil, err
+	}
+	ended, err := w.endSplitsTx(places, how, func(m *splitMark) bool { return m.ID == id })
 	if cs := changeOf(tx); cs != nil {
-		cs.facts.ends = append(cs.facts.ends, splitEnd{By: id, How: how})
+		for _, m := range ended {
+			cs.facts.ends = append(cs.facts.ends, splitEnd{By: m.ID, How: how})
+		}
 	}
-	return nil
+	return ended, err
 }

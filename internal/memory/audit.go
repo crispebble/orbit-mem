@@ -132,12 +132,31 @@ func (s *Store) flagConflictTx(tx *sql.Tx, memoryID, ruleID, note string, w Who)
 // (revertedOldTx). The user's words on the newer side make it the current value then (settleConflictsAfterQuote
 // reads the dismissed pair as a kept one).
 func (s *Store) ResolveFlag(id, resolution string, w Who) error {
-	res, err := s.db.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=?, resolved_by=? WHERE id=? AND resolved_at=0`, s.nowMs(), resolution, w.actor(), id)
-	if err != nil {
+	if err := s.inTx(func(tx *sql.Tx) error {
+		ids := []string{id}
+		var split bool
+		if err := tx.QueryRow(`SELECT kind=? FROM audit_flags WHERE id=? AND resolved_at=0`, FlagSplit, id).Scan(&split); errors.Is(err, sql.ErrNoRows) {
+			return i18n.Errorf("memory.err.no_flag", ErrInvalid, id)
+		} else if err != nil {
+			return err
+		}
+		if split {
+			ended, err := s.settleSplitTx(tx, id, resolution)
+			if err != nil {
+				return err
+			}
+			for _, m := range ended {
+				ids = append(ids, m.ID)
+			}
+		}
+		list, err := json.Marshal(ids)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE audit_flags SET resolved_at=?, resolution=?, resolved_by=? WHERE id IN (SELECT value FROM json_each(?))`, s.nowMs(), resolution, w.actor(), string(list))
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return i18n.Errorf("memory.err.no_flag", ErrInvalid, id)
+	}, func(int64) error { return nil }); err != nil { // 닫는 것은 자리가 모자라도 한다
+		return err
 	}
 	// 사람이(또는 사용자 말을 들고) 어긋남을 dismissed로 닫는 것은 옛 기억을 유지하기로 한 것이다: 어긋나는 새 것이 아닌 옛 기억
 	// 쪽을 확인한 것으로 센다(L-1). revertedOldTx도 이 쌍의 옛 기억을 사람이 고른 값으로 본다.
