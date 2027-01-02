@@ -304,7 +304,7 @@ func (s *Server) changesView(r *http.Request, user string, q changesQuery, chang
 		return nil, err
 	}
 	v := newView(r, "web.menu.changes")
-	p := &changesPager{memoriesPager: memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}, swap: swapChanges},
+	p := &changesPager{memoriesPager: memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, d: &memoriesData{}},
 		q: q, change: change, mid: mid, opts: opts, c: &changesData{Show: "list"}}
 	names := map[string]string{}
 	for _, d := range devices {
@@ -398,6 +398,7 @@ func (p *changesPager) fill(st *memory.Store, l ledger) error {
 	if c.Notice, err = p.notice(st, l, p.opts.done, p.screenBack()); err != nil {
 		return err
 	}
+	c.Notice.apart() // 목록의 알림은 찾기 폼 안이다
 	return p.refusedHere(st, l)
 }
 
@@ -410,6 +411,7 @@ func (p *changesPager) refusedHere(st *memory.Store, l ledger) error {
 	if p.c.Show == "memory" && p.c.Memory != nil {
 		p.c.Memory.Refusal = said
 	} else {
+		said.apart()
 		p.c.Refusal = said
 	}
 	return err
@@ -623,7 +625,7 @@ func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 			at = p.screenBackOpen(folded)
 		}
 		if r.Button {
-			row.Press = p.pressForm(l, r.Change, p.q.Through, at, []memview.Row{r}, r.Reverted, false)
+			row.Press = p.pressForm("press-"+r.Change, l, r.Change, p.q.Through, at, []memview.Row{r}, r.Reverted, false)
 		}
 		if row.Press != nil {
 			verb := p.say("web.memory.undo")
@@ -635,6 +637,7 @@ func (p *changesPager) changeGroup(l ledger, g groupRows) changeGroup {
 				row.Press.Icon = "redo"
 			}
 			row.Press.Label = p.say("web.memory.button.of", verb, row.Title)
+			row.Press.apart()
 		}
 		if i < rowsShown {
 			out.Rows = append(out.Rows, row)
@@ -677,11 +680,12 @@ func (p *changesPager) allForm(l ledger, g groupRows, back string) *writeForm {
 	if taken < 2 && alone {
 		return nil
 	}
-	form := p.pressForm(l, g.group.Changes[0], p.q.Through, back, rows, redo, true)
+	form := p.pressForm("all-"+g.group.ID, l, g.group.Changes[0], p.q.Through, back, rows, redo, true)
 	if form == nil {
 		return nil
 	}
-	form.Class, form.Text = "button quiet end", p.say("web.memory.undo.all", n)
+	form.Class, form.Text = "text end", p.say("web.memory.undo.all", n)
+	form.apart()
 	if redo {
 		form.Text = p.say("web.memory.redo.all")
 	}
@@ -766,7 +770,7 @@ func (p *changesPager) splitTexts(id, back string) *splitView {
 	_, now := p.textName(s.Now)
 	out := &splitView{Lead: p.say("web.memory.split.lead", now), Sides: []splitSide{side(s.Now, true, s.Lost), side(s.Lost, false, s.Now)}}
 	press := func(to, key string) *writeForm {
-		form := p.button("/memories/"+id+"/split", back, formField{"mark", s.ID}, formField{"seen", strconv.Itoa(p.byID[id].Version)}, formField{"side", to})
+		form := p.button("split-"+to, "/memories/"+id+"/split", back, formField{"mark", s.ID}, formField{"seen", strconv.Itoa(p.byID[id].Version)}, formField{"side", to})
 		form.Class, form.Text = "button", p.say(key)
 		return form
 	}

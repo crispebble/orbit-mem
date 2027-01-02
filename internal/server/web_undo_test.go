@@ -1,8 +1,8 @@
 package server
 
 import (
-	"html"
 	"fmt"
+	"html"
 	"maps"
 	"math/rand/v2"
 	"net/http"
@@ -20,37 +20,136 @@ import (
 
 // pressable is a button that changes memories, as a page draws it: what its form sends and where.
 type pressable struct {
+	id     string // 단추의 id
 	action string
 	form   url.Values
 	name   string // 읽어 주는 이름: aria-label, 없으면 단추의 글
 	off    bool
+	apart  bool // 폼이 단추와 떨어져 있다(form 속성)
 }
 
 var (
-	actForm     = regexp.MustCompile(`(?s)<form class="act[^"]*" method="post" action="([^"]*)"[^>]*>(.*?)</form>`)
-	hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
-	buttonTag   = regexp.MustCompile(`(?s)<button([^>]*)>(.*?)</button>`)
-	ariaName    = regexp.MustCompile(`aria-label="([^"]*)"`)
-	toastBlock  = regexp.MustCompile(`(?s)<div class="toast" role="status">(.*?)</div>`)
-	alertBlock  = regexp.MustCompile(`(?s)<div class="mnote warn" role="alert">(.*?)</div></div>`)
+	writeFormTag = regexp.MustCompile(`(?s)<form (?:class="act"|hidden id="([^"]*)") method="post" action="([^"]*)" data-swap="list memory notice nav">(.*?)</form>`)
+	hiddenField  = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
+	buttonTag    = regexp.MustCompile(`(?s)<button([^>]*)>(.*?)</button>`)
+	formAttr     = regexp.MustCompile(` form="([^"]*)"`)
+	ariaName     = regexp.MustCompile(`aria-label="([^"]*)"`)
+	toastBlock   = regexp.MustCompile(`(?s)<div class="toast" role="status">(.*?)</div>`)
+	alertBlock   = regexp.MustCompile(`(?s)<div class="mnote warn" role="alert">(.*?)</div></div>`)
 )
 
+// pressables are the buttons of body that change memories, in the order they stand.
 func pressables(body string) (out []pressable) {
-	for _, m := range actForm.FindAllStringSubmatch(body, -1) {
-		p := pressable{action: html.UnescapeString(m[1]), form: url.Values{}}
-		for _, f := range hiddenField.FindAllStringSubmatch(m[2], -1) {
+	take := func(action, fields string) pressable {
+		p := pressable{action: html.UnescapeString(action), form: url.Values{}}
+		for _, f := range hiddenField.FindAllStringSubmatch(fields, -1) {
 			p.form.Add(f[1], html.UnescapeString(f[2]))
 		}
-		if b := buttonTag.FindStringSubmatch(m[2]); b != nil {
-			p.name, p.off = plainText(b[2]), strings.Contains(b[1], " disabled")
-			if l := ariaName.FindStringSubmatch(b[1]); l != nil {
-				p.name = html.UnescapeString(l[1])
+		return p
+	}
+	type around struct {
+		from, to int
+		p        pressable
+	}
+	apart, inline := map[string]pressable{}, []around{}
+	for _, m := range writeFormTag.FindAllStringSubmatchIndex(body, -1) {
+		p := take(body[m[4]:m[5]], body[m[6]:m[7]])
+		if m[2] >= 0 {
+			p.apart = true
+			apart[body[m[2]:m[3]]] = p
+		} else {
+			inline = append(inline, around{m[0], m[1], p})
+		}
+	}
+	for _, m := range buttonTag.FindAllStringSubmatchIndex(body, -1) {
+		attrs, text := body[m[2]:m[3]], body[m[4]:m[5]]
+		var p pressable
+		if f := formAttr.FindStringSubmatch(attrs); f != nil {
+			var ok bool
+			if p, ok = apart[f[1]]; !ok {
+				continue
 			}
+		} else if i := slices.IndexFunc(inline, func(a around) bool { return a.from < m[0] && m[1] <= a.to }); i >= 0 {
+			p = inline[i].p
+		} else {
+			continue
+		}
+		p.name, p.off = plainText(text), strings.Contains(attrs, " disabled")
+		if l := ariaName.FindStringSubmatch(attrs); l != nil {
+			p.name = html.UnescapeString(l[1])
+		}
+		if id := idAttr.FindStringSubmatch(attrs); id != nil {
+			p.id = id[1]
 		}
 		out = append(out, p)
 	}
 	return out
 }
+
+// pressablesIn are the buttons of body that stand in part, a piece of it.
+func pressablesIn(body, part string) []pressable {
+	return slices.DeleteFunc(pressables(body), func(p pressable) bool { return !strings.Contains(part, ` id="`+p.id+`"`) })
+}
+
+var (
+	anyForm   = regexp.MustCompile(`<form\b|</form>`)
+	writeTag  = regexp.MustCompile(`<form\b[^>]*action="/(?:changes/[^"]*/(?:undo|redo)|memories/[^"]*/(?:restore|split))"[^>]*>`)
+	scriptPut = []string{`<div class="frame" data-account="`, `data-part="list"`, `data-part="memory"`, `data-part="notice"`, `data-part="nav"`}
+)
+
+// promised checks what the script of the pages counts on in a screen with buttons: the parts it swaps and the account,
+// forms that do not nest and are never sent again by themselves, buttons with one id each, and in the list column, which
+// the search form covers, buttons whose form stands apart.
+func promised(t *testing.T, at, body string) {
+	t.Helper()
+	for _, want := range scriptPut {
+		if !strings.Contains(body, want) {
+			t.Errorf("%s: %s가 없다", at, want)
+		}
+	}
+	depth := 0
+	for _, tag := range anyForm.FindAllString(body, -1) {
+		if tag == "</form>" {
+			depth--
+		} else if depth++; depth > 1 {
+			t.Errorf("%s: 폼이 겹친다", at)
+		}
+	}
+	forms := writeTag.FindAllString(body, -1)
+	if whole := writeFormTag.FindAllString(body, -1); len(whole) != len(forms) {
+		t.Errorf("%s: 쓰는 폼 %d개 가운데 %d개만 약속한 꼴이다: %q", at, len(forms), len(whole), forms)
+	}
+	for _, f := range forms {
+		if strings.Contains(f, "data-resend") {
+			t.Errorf("%s: 다시 보내는 쓰기 폼: %s", at, f)
+		}
+	}
+	memory := strings.Index(body, `data-part="memory"`)
+	ids := map[string]bool{}
+	for _, m := range idAttr.FindAllStringSubmatch(body, -1) {
+		if ids[m[1]] {
+			t.Errorf("%s: id %q가 둘이다", at, m[1])
+		}
+		ids[m[1]] = true
+	}
+	found := pressables(body)
+	if len(found) != len(forms) {
+		t.Errorf("%s: 쓰는 폼 %d개에 단추 %d개", at, len(forms), len(found))
+	}
+	for _, p := range found {
+		if where := strings.Index(body, ` id="`+p.id+`"`); p.id == "" || where < memory && !p.apart {
+			t.Errorf("%s: 단추 %q (id %q, 떨어진 폼 %v)", at, p.name, p.id, p.apart)
+		}
+	}
+}
+
+// buttonsByID are the buttons of body whose id starts with prefix.
+func buttonsByID(body, prefix string) []pressable {
+	return slices.DeleteFunc(pressables(body), func(p pressable) bool { return !strings.HasPrefix(p.id, prefix) })
+}
+
+// toastButtons are the buttons of the notice of body.
+func toastButtons(body string) []pressable { return buttonsByID(body, "toast-") }
 
 // named are the buttons of body whose name starts with name.
 func buttonsNamed(body, name string) []pressable {
@@ -70,12 +169,28 @@ func one(t *testing.T, body, name string) pressable {
 	return found[0]
 }
 
+// withoutButtons is the words of a block without its forms and buttons.
+func withoutButtons(s string) string {
+	return buttonTag.ReplaceAllString(writeFormTag.ReplaceAllString(s, ""), "")
+}
+
+// toasted is the button name of the notice of body.
+func toasted(t *testing.T, body, name string) pressable {
+	t.Helper()
+	found := toastButtons(body)
+	i := slices.IndexFunc(found, func(p pressable) bool { return p.name == name })
+	if i < 0 {
+		t.Fatalf("알림에 단추 %q가 없다: %+v\n%s", name, found, plainText(body))
+	}
+	return found[i]
+}
+
 func toastText(body string) string {
 	m := toastBlock.FindStringSubmatch(body)
 	if m == nil {
 		return ""
 	}
-	return plainText(actForm.ReplaceAllString(m[1], ""))
+	return plainText(withoutButtons(m[1]))
 }
 
 func alertText(body string) string {
@@ -83,7 +198,7 @@ func alertText(body string) string {
 	if m == nil {
 		return ""
 	}
-	return plainText(actForm.ReplaceAllString(m[1], ""))
+	return plainText(withoutButtons(m[1]))
 }
 
 func (h *history) press(p pressable) *httptest.ResponseRecorder {
@@ -99,7 +214,9 @@ func (h *history) follow(p pressable) (body, at string) {
 		h.w.t.Fatalf("%s %v: %d\n%s\n%s", p.action, p.form, got.Code, plainText(got.Body.String()), h.w.log)
 	}
 	at = got.Header().Get("Location")
-	return h.page(at), at
+	body = h.page(at)
+	promised(h.w.t, at, body)
+	return body, at
 }
 
 // kept is everything the store of who holds.
@@ -122,6 +239,7 @@ func (h *history) refused(p pressable, wants ...string) string {
 	if !maps.Equal(h.kept(), was) {
 		t.Errorf("거절했는데 바뀌었다: %s %v", p.action, p.form)
 	}
+	promised(t, p.action, body)
 	said := alertText(body)
 	for _, want := range append(wants, "아무것도 바꾸지 않았습니다") {
 		if !strings.Contains(said, want) {
@@ -179,14 +297,14 @@ func TestUndo_한_줄을_되돌리고_다시_적용하기를_세_번_되풀이�
 			t.Errorf("%d: 줄 %+v", i, gs)
 		}
 		again := buttonsNamed(body, "다시 적용: 개발 포트")
-		toasted := toastBlock.FindString(body)
-		if len(again) == 0 || len(pressables(toasted)) != 1 || pressables(toasted)[0].name != "다시 적용" {
-			t.Fatalf("%d: 다시 적용하는 단추가 없다: %s", i, toasted)
+		toasted := toastButtons(body)
+		if len(again) == 0 || len(toasted) != 1 || toasted[0].name != "다시 적용" {
+			t.Fatalf("%d: 다시 적용하는 단추가 없다: %+v", i, toasted)
 		}
 		// 알림의 단추와 줄의 단추를 번갈아 누른다.
 		p := again[0]
 		if i%2 == 1 {
-			p = pressables(toasted)[0]
+			p = toasted[0]
 		}
 		body, _ = h.follow(p)
 		if got := h.body(m.ID); got != "개발 서버는 4311 포트를 쓴다." {
@@ -195,7 +313,7 @@ func TestUndo_한_줄을_되돌리고_다시_적용하기를_세_번_되풀이�
 		if got := toastText(body); got != "다시 적용했습니다" {
 			t.Errorf("%d: 알림 %q", i, got)
 		}
-		if len(pressables(toastBlock.FindString(body))) != 0 {
+		if len(toastButtons(body)) != 0 {
 			t.Errorf("다시 적용한 알림에 단추가 있다: %s", toastBlock.FindString(body))
 		}
 	}
@@ -459,6 +577,34 @@ func TestUndo_알림은_방금_한_일에만_나온다(t *testing.T) {
 	}
 }
 
+func TestUndo_누른_단추의_자리에는_같은_id의_단추가_온다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	m := h.save(h.session("s-a"), memory.KindFact, "개발 포트", "개발 서버는 4310 포트를 쓴다.", "")
+	h.save(h.session("s-a"), memory.KindFact, "시험 포트", "시험 서버는 4320 포트를 쓴다.", "")
+	h.w.later(time.Hour)
+	h.revise(h.session("s-b"), m.ID, "개발 서버는 4311 포트를 쓴다.")
+	h.w.later(time.Hour) // 맨 위의 묶음: 모두 되돌릴 수 있다
+	h.save(h.session("s-c"), memory.KindFact, "배포 날", "배포는 금요일에 한다.", "")
+	h.save(h.session("s-c"), memory.KindFact, "배포 곳", "배포는 서울에 한다.", "")
+	for at, names := range map[string][]string{
+		"/changes":          {"되돌리기: 개발 포트", "모두 되돌리기"},
+		"/memories/" + m.ID: {"마지막 변경 되돌리기"},
+	} {
+		for _, name := range names {
+			body := h.page(at)
+			promised(t, at, body)
+			p := one(t, body, name)
+			after, _ := h.follow(p)
+			again := buttonsByID(after, p.id)
+			if len(again) != 1 || !strings.Contains(again[0].name, "다시 적용") {
+				t.Fatalf("%s의 %q(%s) 뒤: %+v", at, name, p.id, again)
+			}
+			h.follow(again[0])
+		}
+	}
+}
+
 func TestUndo_쓴_뒤에는_보던_화면으로_돌아온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
 	h := newHistory(t)
@@ -468,7 +614,7 @@ func TestUndo_쓴_뒤에는_보던_화면으로_돌아온다(t *testing.T) {
 	body := h.page("/changes?type=saved")
 	// 접힌 묶음의 줄을 누르면 접힌 것이 열린 채로 돌아온다.
 	rest := body[strings.Index(body, `<details class="rest">`):]
-	p := pressables(rest)[0]
+	p := pressablesIn(body, rest)[0]
 	got := h.press(p)
 	at := got.Header().Get("Location")
 	u, err := url.Parse(at)
@@ -517,7 +663,7 @@ func TestUndo_다른_계정의_화면에서_보낸_쓰기는_모두_아무것도
 		if got.Code != http.StatusConflict || !strings.Contains(alertText(got.Body.String()), "다른 계정") {
 			t.Errorf("%s: %d %q", p.action, got.Code, alertText(got.Body.String()))
 		}
-		if len(pressables(alertBlock.FindString(got.Body.String()))) != 0 {
+		if len(buttonsByID(got.Body.String(), "refused-")) != 0 {
 			t.Errorf("%s: 거절에 단추가 있다", p.action)
 		}
 	}
@@ -645,7 +791,7 @@ func TestUndo_배우는_정리의_줄에는_단추가_없고_직접_보내도_�
 	h.laptop.learned(h.laptop.report(h.laptop.at(), memory.LearnItem{Kind: memory.LearnMerge, MemoryID: a.ID, Absorb: []string{b.ID}}))
 	body := h.page("/changes")
 	learned := groupBlock.FindString(body)
-	forms := pressables(learned)
+	forms := pressablesIn(body, learned)
 	if len(forms) != 1 || forms[0].name != "모두 되돌리기 1" {
 		t.Fatalf("정리의 단추: %+v", forms)
 	}
@@ -709,7 +855,7 @@ func TestUndo_기억_하나의_마지막_변경을_되돌린다(t *testing.T) {
 	if !strings.HasPrefix(at, "/memories/"+m.ID+"?") || h.body(m.ID) != "4300." || toastText(body) != "되돌렸습니다" {
 		t.Fatalf("%s %q %q", at, h.body(m.ID), toastText(body))
 	}
-	body, _ = h.follow(one(t, toastBlock.FindString(body), "다시 적용"))
+	body, _ = h.follow(toasted(t, body, "다시 적용"))
 	if h.body(m.ID) != "4310." || toastText(body) != "다시 적용했습니다" {
 		t.Errorf("%q %q", h.body(m.ID), toastText(body))
 	}
@@ -733,7 +879,7 @@ func TestRestore_첫_버전을_되살리면_넷째_버전이_생기고_되돌리
 	if !strings.Contains(plainText(body), "버전 4") || toastText(body) != "버전 1의 글로 되살렸습니다" {
 		t.Errorf("알림 %q", toastText(body))
 	}
-	h.follow(one(t, toastBlock.FindString(body), "되돌리기"))
+	h.follow(toasted(t, body, "되돌리기"))
 	if got := h.body(m.ID); got != "4320." {
 		t.Errorf("되돌린 뒤 %q", got)
 	}
@@ -812,7 +958,7 @@ func TestChooseSplit_두_단추는_글을_고르고_되돌리면_표시가_돌�
 			if got := toastText(body); got != c.said {
 				t.Errorf("알림 %q", got)
 			}
-			body, _ = h.follow(one(t, toastBlock.FindString(body), "되돌리기"))
+			body, _ = h.follow(toasted(t, body, "되돌리기"))
 			if got := h.body(id); got != "지운 것은 30일 동안 둔다." {
 				t.Errorf("되돌린 뒤의 글 %q", got)
 			}
@@ -945,6 +1091,7 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 				switch got.Code {
 				case http.StatusConflict:
 					refusals++
+					promised(t, p.action, got.Body.String())
 					if !maps.Equal(h.kept(), was) {
 						t.Fatalf("%s의 %s %v: 거절했는데 바뀌었다", at, p.action, p.form)
 					}
@@ -959,6 +1106,7 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 				done++
 				location := got.Header().Get("Location")
 				followed = h.page(location)
+				promised(t, location, followed)
 				u, err := url.Parse(location)
 				if err != nil {
 					t.Fatal(err)
@@ -989,7 +1137,7 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 					followed := press(at, p)
 					// 알림의 단추도 번갈아 누른다.
 					if followed != "" && (i+j)%2 == 0 {
-						for _, q := range pressables(toastBlock.FindString(followed)) {
+						for _, q := range toastButtons(followed) {
 							press("알림", q)
 						}
 					}

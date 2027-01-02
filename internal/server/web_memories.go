@@ -288,7 +288,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 	}
 	v := newView(r, "web.menu.memories")
 	page := &memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
-		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}, swap: swapMemories}
+		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}}
 	names := map[string]string{}
 	for _, d := range devices {
 		page.devices[d.ID], names[d.ID] = d, d.Name
@@ -368,8 +368,7 @@ type memoriesPager struct {
 	byID   map[string]memory.Memory
 	splits map[string][]memory.Split
 
-	swap string // 쓰는 폼의 data-swap
-	off  bool   // 용량이나 디스크가 모자라 단추를 끈다
+	off bool // 용량이나 디스크가 모자라 단추를 끈다
 }
 
 // place fills the places of the sidebar and the heading. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.

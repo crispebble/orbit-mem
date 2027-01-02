@@ -22,7 +22,15 @@
 {{end}}</article></div>{{with .Notice}}{{template "toast" .}}{{end}}{{end}}
 
 {{/* 기억을 바꾸는 단추와 그 폼(writeForm). 스크립트 없이 보내고, 지금 계정의 표시를 함께 보낸다. */}}
-{{define "write"}}<form class="act" method="post" action="{{.Action}}" data-swap="{{.Swap}}">{{template "own-account" .V}}{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<button class="{{.Class}}"{{if .Label}} aria-label="{{.Label}}"{{end}}{{if .Title}} title="{{.Title}}"{{end}}{{if .Off}} disabled{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</button></form>{{end}}
+{{define "write"}}{{if .Form}}{{template "write-button" .}}{{else}}<form class="act" {{template "write-to" .}}>{{template "write-fields" .}}{{template "write-button" .}}</form>{{end}}{{end}}
+
+{{/* 단추와 떨어진 폼: 목록의 단추는 찾기 폼 안이라 form 속성으로 잇는다 */}}
+{{define "write-apart"}}{{if .Form}}<form hidden id="{{.Form}}" {{template "write-to" .}}>{{template "write-fields" .}}</form>
+{{end}}{{end}}
+
+{{define "write-to"}}method="post" action="{{.Action}}" data-swap="list memory notice nav"{{end}}
+{{define "write-fields"}}{{template "own-account" .V}}{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}{{end}}
+{{define "write-button"}}<button id="{{.ID}}"{{with .Form}} form="{{.}}"{{end}} class="{{.Class}}"{{if .Label}} aria-label="{{.Label}}"{{end}}{{if .Title}} title="{{.Title}}"{{end}}{{if .Off}} disabled{{end}}>{{if .Icon}}{{template "micon" .Icon}}{{end}}{{.Text}}</button>{{end}}
 
 {{/* 방금 한 일. 안에 div를 두지 않는다 */}}
 {{define "toast"}}<div class="toast" role="status"><p>{{.Text}}</p>{{range .Forms}}{{template "write" .}}{{end}}</div>{{end}}

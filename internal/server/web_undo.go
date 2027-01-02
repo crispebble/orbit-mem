@@ -24,13 +24,6 @@ import (
 //   - 서버에 알림의 상태를 두지 않는다. 303의 주소는 id와 정해 둔 말만 싣고, 화면은 원장에 그 일이 방금 적힌 때에만 알린다. 남이 만든
 //     링크는 글을 정하지 못하고 없는 일을 알리지도 못한다.
 
-// The parts of a screen that the script replaces after a write. 모든 기억의 목록은 주소에 없는 거르기와 찾은 말로 만든 것이라 서버가
-// 다시 만들지 못한다: 그 화면의 폼은 목록을 두고 나머지만 바꾼다.
-const (
-	swapChanges  = "nav list memory notice"
-	swapMemories = "nav memory notice"
-)
-
 const (
 	// noticeFor is how long after a write its notice shows. 303 뒤의 화면은 곧 읽힌다: 새로 고친 화면에 다시 나오지 않게 짧게 둔다.
 	noticeFor = 20 * time.Second
@@ -43,12 +36,33 @@ type formField struct{ Name, Value string }
 
 // writeForm is a button that changes memories, with the form it sends (the template "write").
 type writeForm struct {
-	V                               *view // 지금 계정의 표시
-	Action, Swap                    string
+	V *view // 지금 계정의 표시
+	// ID is that of the button. 누른 뒤의 화면에서도 같은 자리의 단추는 같은 id다: 스크립트가 초점을 돌려놓는다.
+	ID string
+	// Form is the id of the form of a button that stands apart from it, "" when the form is around the button.
+	// 목록은 찾기 폼 안이고 폼은 겹칠 수 없다.
+	Form                            string
+	Action                          string
 	Class, Icon, Text, Label, Title string
 	Fields                          []formField
 	Off                             bool // 용량이나 디스크가 모자란다
 }
+
+// apart puts the form of the button outside what holds the button.
+func (f *writeForm) apart() { f.Form = "w-" + f.ID }
+
+// apart puts the forms of the buttons of m, which may be nil, outside the message.
+func (m *message) apart() {
+	if m == nil {
+		return
+	}
+	for _, f := range m.Forms {
+		f.apart()
+	}
+}
+
+// toastButton is the id of the button of the notice.
+const toastButton = "toast-act"
 
 // message is what a screen says of the write just made, or of why one was not made.
 type message struct {
@@ -124,15 +138,15 @@ func (d doneNote) addTo(back string) string {
 
 // ── 단추 ──
 
-// button is a form of this screen that posts to action and comes back to back.
-func (p *memoriesPager) button(action, back string, fields ...formField) *writeForm {
-	return &writeForm{V: p.view, Action: action, Swap: p.swap, Off: p.off, Fields: append([]formField{{"back", back}}, fields...)}
+// button is the button id of this screen, whose form posts to action and comes back to back.
+func (p *memoriesPager) button(id, action, back string, fields ...formField) *writeForm {
+	return &writeForm{V: p.view, ID: id, Action: action, Off: p.off, Fields: append([]formField{{"back", back}}, fields...)}
 }
 
 // pressForm is the button that reverts, or with redo applies again, what memview.Bulk takes of rows: those of one line,
 // or with all those of a group. It is nil when it takes none. through names the ledger the groups were made of, and
 // change one of the group.
-func (p *memoriesPager) pressForm(l ledger, change, through, back string, rows []memview.Row, redo, all bool) *writeForm {
+func (p *memoriesPager) pressForm(id string, l ledger, change, through, back string, rows []memview.Row, redo, all bool) *writeForm {
 	n, seen := memview.Bulk(rows, l.standings, redo)
 	if n == 0 {
 		return nil
@@ -145,7 +159,7 @@ func (p *memoriesPager) pressForm(l ledger, change, through, back string, rows [
 	if all {
 		fields = append(fields, formField{"all", "1"})
 	}
-	return p.button("/changes/"+change+"/"+verb, back, fields...)
+	return p.button(id, "/changes/"+change+"/"+verb, back, fields...)
 }
 
 // groupOf is the group of the change, as the ledger up to the line through has it.
@@ -182,7 +196,7 @@ func buttonRow(rows []memview.Row, change string) (memview.Row, bool) {
 
 // changeForm is the button of the one change, as its row has it: nil when it cannot be reverted by itself. reverted
 // says that it applies the change again.
-func (p *memoriesPager) changeForm(st *memory.Store, l ledger, change, through, back string) (form *writeForm, reverted bool, err error) {
+func (p *memoriesPager) changeForm(id string, st *memory.Store, l ledger, change, through, back string) (form *writeForm, reverted bool, err error) {
 	g, ok := p.groupOf(l, through, change)
 	if !ok {
 		return nil, false, nil
@@ -195,12 +209,12 @@ func (p *memoriesPager) changeForm(st *memory.Store, l ledger, change, through, 
 	if !ok || !r.Button {
 		return nil, false, nil
 	}
-	return p.pressForm(l, change, through, back, []memview.Row{r}, r.Reverted, false), r.Reverted, nil
+	return p.pressForm(id, l, change, through, back, []memview.Row{r}, r.Reverted, false), r.Reverted, nil
 }
 
 // paneButton is the button above the memory opened: undo, the name of the button in words (key), or apply again.
 func (p *memoriesPager) paneButton(st *memory.Store, l ledger, change, through, back, key string) (*writeForm, error) {
-	form, reverted, err := p.changeForm(st, l, change, through, back)
+	form, reverted, err := p.changeForm("press-memory", st, l, change, through, back)
 	if form == nil {
 		return nil, err
 	}
@@ -246,7 +260,7 @@ func (s *Server) askRoom(token string, p *memoriesPager) error {
 func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, change, back string) error {
 	for i := range m.Versions {
 		if v := &m.Versions[i]; !v.Current {
-			form := p.button("/memories/"+m.ID+"/restore", back, formField{"version", strconv.Itoa(v.n)}, formField{"seen", strconv.Itoa(m.version)})
+			form := p.button("restore-"+strconv.Itoa(v.n), "/memories/"+m.ID+"/restore", back, formField{"version", strconv.Itoa(v.n)}, formField{"seen", strconv.Itoa(m.version)})
 			form.Class, form.Text = "button small", p.say("web.memory.restore")
 			name := v.Name
 			if v.lost {
@@ -361,12 +375,12 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 	}
 	var form *writeForm
 	if r, ok := buttonRow(rows, d.at); d.all {
-		form = p.pressForm(l, d.at, l.latest(), back, rows, true, true)
+		form = p.pressForm(toastButton, l, d.at, l.latest(), back, rows, true, true)
 		if form != nil && len(d.passed) > 0 {
 			form.Fields = append(form.Fields, formField{"passed", strings.Join(d.passed, ",")})
 		}
 	} else if ok && r.Button && r.Reverted {
-		form = p.pressForm(l, d.at, l.latest(), back, []memview.Row{r}, true, false)
+		form = p.pressForm(toastButton, l, d.at, l.latest(), back, []memview.Row{r}, true, false)
 	}
 	if form != nil {
 		form.Class, form.Text = "button small", p.say("web.memory.redo")
@@ -389,7 +403,7 @@ func (p *memoriesPager) webLine(st *memory.Store, l ledger, head memory.LedgerHe
 
 // undoNew puts on out the button that takes back the change of head.
 func (p *memoriesPager) undoNew(st *memory.Store, l ledger, out *message, change, back string) error {
-	form, _, err := p.changeForm(st, l, change, l.latest(), back)
+	form, _, err := p.changeForm(toastButton, st, l, change, l.latest(), back)
 	if form != nil {
 		form.Class, form.Text = "button small", p.say("web.memory.undo")
 		out.Forms = []*writeForm{form}
@@ -896,7 +910,7 @@ func (p *memoriesPager) conflict(st *memory.Store, l ledger, c *memory.RevertCon
 	}
 	here := "/memories/" + c.Memory
 	if c.Target > 0 && !c.Back {
-		form := p.button(here+"/restore", back, formField{"version", strconv.Itoa(c.Target)}, formField{"seen", strconv.Itoa(c.Now)})
+		form := p.button("refused-restore", here+"/restore", back, formField{"version", strconv.Itoa(c.Target)}, formField{"seen", strconv.Itoa(c.Now)})
 		key := "web.memory.restore.version"
 		if n := c.Target % 10; n == 0 || n == 3 || n == 6 { // 영, 삼, 육에는 「으로」가 붙는다
 			key = "web.memory.restore.version.eu"

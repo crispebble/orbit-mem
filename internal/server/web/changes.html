@@ -1,7 +1,9 @@
 {{/* 바뀐 것(/changes)과 바뀐 것 하나(/changes/{change}/{id}). 목록과 기억이 한 화면에 있고, 좁으면 하나만 보인다(show-list, show-memory).
    스크립트 없이 링크와 폼만으로 모든 일이 된다. data-part, data-swap, data-scroll은 memories.html과 같다.
    묶음은 8줄까지 보이고 나머지는 details에 접는다. 줄과 묶음 머리의 되돌리기 단추, 방금 한 일의 알림, 거절의 글은 memory.html의
-   "write", "toast", "refusal"이다. */}}
+   "write", "toast", "refusal"이다.
+   목록의 단추는 찾기 폼 안에 드는 자리라 폼을 목록 칸의 끝에 따로 두고 form 속성으로 잇는다. 알림과 거절의 폼은 기억 칸에 둔다:
+   스크립트가 찾던 목록을 다시 끼워도 기억 칸의 것은 남는다. */}}
 {{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
 
 {{/* 목록의 머리 줄: 찾기 칸은 모든 기억에서 찾고(POST /memories), 거르기는 어느 연결에서 바꿨는가다(GET). 종류는 아래의 알약이다 */}}
@@ -32,8 +34,8 @@
 {{end}}<p class="tail">{{$.T "web.memory.tail"}} <a href="/connections">{{$.T "web.memory.tail.link"}}</a></p>
 {{end}}{{end}}</div>
 </div>
-</div>
-<div class="col detail" data-part="memory">{{with .Data}}{{with .Memory}}{{template "memory" .}}{{end}}{{end}}</div>
+{{with .Data}}{{range .Groups}}{{with .All}}{{template "write-apart" .}}{{end}}{{range .Rows}}{{with .Press}}{{template "write-apart" .}}{{end}}{{end}}{{range .Rest}}{{with .Press}}{{template "write-apart" .}}{{end}}{{end}}{{end}}{{end}}</div>
+<div class="col detail" data-part="memory">{{with .Data}}{{with .Memory}}{{template "memory" .}}{{end}}{{with .Notice}}{{range .Forms}}{{template "write-apart" .}}{{end}}{{end}}{{with .Refusal}}{{range .Forms}}{{template "write-apart" .}}{{end}}{{end}}{{end}}</div>
 <div hidden id="words" data-failed="{{.T "web.memory.failed"}}"></div>
 </div>{{end}}
 
