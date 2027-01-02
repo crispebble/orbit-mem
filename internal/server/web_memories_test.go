@@ -364,7 +364,7 @@ func TestMemories_스크립트가_바꿔_끼울_자리를_표시한다(t *testin
 	page := p.get("/memories/"+a.ID, who.cookie)
 	wantMemory(t, page, 200,
 		`data-part="nav"`, `data-part="list"`, `data-part="notice"`, `data-part="memory"`, `data-scroll="list"`, `data-scroll="memory"`,
-		`id="words" data-failed="`, `action="/memories" data-swap="list notice"`,
+		`id="words" data-failed="`, `data-unlisted="`, `action="/memories" data-swap="list notice"`,
 		`id="place-`+place+`" href="/memories?in=`+place+`" data-swap="nav list memory notice"`,
 		`id="row-`+b.ID+`" href="/memories/`+b.ID+`" data-swap="memory notice"`,
 		`<h1 id="list-title" tabindex="-1"`, `<h1 id="memory-title" tabindex="-1"`)
