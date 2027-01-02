@@ -553,6 +553,9 @@ func (p *memoriesPager) displacedBy(st *memory.Store, l ledger, d doneNote) (out
 	if err != nil {
 		return "", err
 	}
+	if !slices.ContainsFunc(wrote, func(c memory.LedgerChange) bool { return p.displaced(c) != "" }) {
+		return "", nil
+	}
 	read, err := st.LedgerChanges(firsts)
 	if err != nil {
 		return "", err

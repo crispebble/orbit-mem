@@ -57,6 +57,10 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 		}
 	}
 	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(l.index(b.ID), l.index(a.ID)) })
+	m, err := st.Get(id)
+	if err != nil {
+		return c, nil, false, err
+	}
 	for _, c := range lines {
 		if c.RevertOf != "" || memview.Rows(c, l.standings[c.ID], p.say)[0].Block == memview.BlockNothing {
 			continue
@@ -64,16 +68,17 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 		if wrote(c, id) || replacedOthers(&c, id) || !wroteOthers(c, id) {
 			return c, lines, !c.Imported, nil // 옮겨 온 줄의 단추는 그때 온 것 모두를 다룬다
 		}
-		if only, err := linkedOnly(st, c, lines, id); !only || err != nil {
+		if only, err := linkedOnly(m, c, lines); !only || err != nil {
 			return c, lines, false, err
 		}
 	}
 	return c, lines, false, nil
 }
 
-// linkedOnly says whether it is certain that the change c has the memory id only as an end of a link. lines are the lines
+// linkedOnly says whether it is certain that the change c has the memory m only as an end of a link. lines are the lines
 // about the memory.
-func linkedOnly(st *memory.Store, c memory.LedgerChange, lines []memory.LedgerChange, id string) (bool, error) {
+func linkedOnly(m memory.Memory, c memory.LedgerChange, lines []memory.LedgerChange) (bool, error) {
+	id := m.ID
 	links := slices.Concat(c.Before.Links, c.Before.LinksGone)
 	if c.Before.Link != "" {
 		links = append(links, c.Before.Link)
@@ -83,10 +88,6 @@ func linkedOnly(st *memory.Store, c memory.LedgerChange, lines []memory.LedgerCh
 	}
 	// 줄의 덧말(notes)은 버전을 만들지 않고 다시 말했거나 확인한 기억을 적는다.
 	if notes, err := json.Marshal(c.Notes); err != nil || strings.Contains(string(notes), id) {
-		return false, err
-	}
-	m, err := st.Get(id)
-	if err != nil {
 		return false, err
 	}
 	// 줄은 단 출처의 id만 적는다: 지금 이 기억에 있거나 뗀 적이 있는 출처면 이 기억에도 달았다.
@@ -148,9 +149,11 @@ func (p *memoriesPager) outcomeOf(st *memory.Store, l ledger, changes []string) 
 			return out, err
 		}
 	}
-	firsts, err := st.LedgerChanges(changes)
-	if err != nil {
-		return out, err
+	firsts := lines // 되돌린 적이 없으면 마지막 줄이 곧 첫 변경이다
+	if slices.ContainsFunc(changes, func(id string) bool { return !slices.Contains(lasts, id) }) {
+		if firsts, err = st.LedgerChanges(changes); err != nil {
+			return out, err
+		}
 	}
 	return out, out.links(st, l, firsts, changes)
 }
@@ -252,9 +255,6 @@ type linkEnds struct{ a, b, kind string }
 
 func endsOf(l memory.Link) linkEnds { return linkEnds{l.A, l.B, l.Kind} }
 
-// fewEnds is how many memories the lines are read for one by one; more read the whole ledger once.
-const fewEnds = 4
-
 // links adds the ends of the links that come or go when the first changes firsts, which are all of ids, turn over.
 // 연결은 마지막 줄이 정하지 않는다: 두 기억 사이에 일어난 일 가운데 서 있는 것만 차례로 적용한 대로 남는다(memory의 linkLeft).
 func (o outcome) links(st *memory.Store, l ledger, firsts []memory.LedgerChange, ids []string) error {
@@ -271,35 +271,17 @@ func (o outcome) links(st *memory.Store, l ledger, firsts []memory.LedgerChange,
 	if err != nil {
 		return err
 	}
-	var lines []memory.LedgerChange
-	if len(ends) > fewEnds {
-		all := make([]string, len(l.heads))
-		for i, h := range l.heads {
-			all[i] = h.ID
-		}
-		if lines, err = st.LedgerChanges(all); err != nil {
-			return err
-		}
-	} else {
-		about := map[string]memory.LedgerChange{}
-		for id := range ends {
-			found, err := st.LedgerAbout(id)
-			if err != nil {
-				return err
-			}
-			for _, c := range found {
-				about[c.ID] = c
-			}
-		}
-		lines = slices.Collect(maps.Values(about))
+	live := map[linkEnds]string{}
+	for _, link := range links {
+		live[endsOf(link)] = link.ID
+	}
+	lines, err := st.LedgerLinking(slices.Collect(maps.Keys(ends)))
+	if err != nil {
+		return err
 	}
 	slices.SortFunc(lines, func(a, b memory.LedgerChange) int { return cmp.Compare(l.index(a.ID), l.index(b.ID)) })
 	for pair := range pairs {
-		live := ""
-		if i := slices.IndexFunc(links, func(l memory.Link) bool { return endsOf(l) == pair }); i >= 0 {
-			live = links[i].ID
-		}
-		if l.linkAfter(lines, pair, live, ids) != live {
+		if l.linkAfter(lines, pair, live[pair], ids) != live[pair] {
 			o.changed[pair.a], o.changed[pair.b] = true, true
 		}
 	}

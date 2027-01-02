@@ -875,12 +875,9 @@ func TestUndo_연결의_끝으로만_든_것이_분명해야_건너뛴다(t *tes
 		"대상이 아님":      {line(func(c *memory.LedgerChange) { c.Targets = []string{na} }), false},
 		"지운 기억이 있는 줄": {line(func(c *memory.LedgerChange) { c.Before.Forgotten = []string{da} }), false},
 	} {
-		h.write(func(st *memory.Store) error {
-			if got, err := linkedOnly(st, c.line, nil, ga); got != c.want || err != nil {
-				t.Errorf("%s: %v %v", name, got, err)
-			}
-			return nil
-		})
+		if got, err := linkedOnly(h.w.memory(h.who.User, ga), c.line, nil); got != c.want || err != nil {
+			t.Errorf("%s: %v %v", name, got, err)
+		}
 	}
 }
 
