@@ -198,6 +198,8 @@ type memoryData struct {
 	Ties             []tie
 	Versions         []versionData // 새것부터
 	Count            int           // 쓰인 적이 있는 버전의 수
+	Change           *changeView   // 바뀐 것에서 연 기억: 본문 자리에 바뀐 곳을 함께 보인다
+	Split            *splitView    // 바뀐 것에서 연 두 글: 본문 자리에 두 글을 보인다
 }
 
 type chip struct {

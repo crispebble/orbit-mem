@@ -3,10 +3,6 @@
    바꾸는 자리, data-scroll은 따로 넘기는 칸이다. */}}
 {{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
 
-{{define "nav-places"}}{{with .Data}}{{if .Places}}<h2 class="places">{{$.T "web.memory.places"}}</h2>
-{{range .Places}}<a class="place{{if .Sub}} sub{{end}}" id="place-{{.ID}}" href="{{.Href}}" data-swap="nav list memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<span>{{.Name}}</span><small class="count">{{.Count}}</small></a>
-{{end}}{{end}}{{end}}{{end}}
-
 {{/* 목록의 머리 줄: 넓은 화면에서도 보이고 찾기 칸이 든다. 메뉴를 여는 링크는 사이드바를 접은 폭에서만 보인다 */}}
 {{define "bar"}}<div class="top"><div class="piece glass find"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a>{{with .Data}}{{if .Start}}<b aria-hidden="true">{{$.Title}}</b>{{else}}{{template "micon" "search"}}<input id="q" type="search" name="q" value="{{.Query.Q}}" placeholder="{{$.T "web.memory.search"}}" aria-label="{{$.T "web.memory.search"}}" autocomplete="off" enterkeyhint="search">
 {{if .Query.Q}}<button class="ic" id="q-clear" name="q" value="" aria-label="{{$.T "web.memory.clear"}}" title="{{$.T "web.memory.clear"}}">{{template "micon" "x"}}</button>{{end}}<details class="filter{{if .Filtered}} changed{{end}}"><summary class="ic" id="filter" aria-label="{{$.T "web.memory.filter"}}" title="{{$.T "web.memory.filter"}}">{{template "micon" "filter"}}</summary><div class="pop">
@@ -14,8 +10,6 @@
 <h3>{{$.T "web.memory.filter.only"}}</h3>{{range .Onlys}}<button id="only-{{.Value}}" name="only" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}{{if .On}}{{template "micon" "check"}}{{end}}</button>{{end}}
 <h3>{{$.T "web.memory.filter.order"}}</h3>{{range .Orders}}<button id="order-{{.Value}}" name="order" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}{{if .On}}{{template "micon" "check"}}{{end}}</button>{{end}}
 </div></details>{{end}}{{end}}</div></div>{{end}}
-
-{{define "marked"}}{{range .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
 {{define "work"}}<div class="cols mem{{with .Data}} show-{{.Show}}{{if .Start}} solo{{end}}{{end}}">
 <div class="col list" data-part="list">
@@ -26,16 +20,7 @@
 <div class="scroll" data-scroll="list">
 <div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
 {{end}}{{template "exposed" .}}</div></div>
-{{with .Data}}{{if .Start}}<section class="plate welcome">{{template "logo"}}<h1 tabindex="-1">{{$.T "web.memory.empty"}}</h1>
-<p>{{$.T "web.memory.empty.text"}}</p>
-{{with .Start}}<p class="command">orbit-mem login {{.Address}}</p>
-<p>{{$.T .Computer}}</p>
-{{if .NeedsNew}}<p>{{$.T "web.start.computer_new"}}</p>
-{{end}}{{if .AppAddress}}<h2>{{$.T "web.start.apps"}}</h2>
-<p>{{$.T .Apps}}</p>
-<p class="command">{{.AppAddress}}</p>
-{{end}}{{end}}<a class="button" href="/connections">{{$.T "web.memory.empty.more"}}</a>
-</section>
+{{with .Data}}{{if .Start}}{{template "welcome" $}}
 {{else}}<div class="mlead"><h1 id="list-title" tabindex="-1"{{if .AtPlace}} class="keep"{{end}}>{{.Heading}} <small id="list-count">{{.Count}}</small></h1>
 <div class="seg" role="group" aria-label="{{$.T "web.memory.kinds"}}">{{range .Kinds}}<button id="kind-{{.Value}}" name="kind" value="{{.Value}}" aria-pressed="{{.On}}">{{.Text}}</button>{{end}}</div>{{with .Capped}}<p class="capped">{{.}}</p>{{end}}</div>
 {{range .Groups}}<section class="group plate"><div class="ghead"><h2>{{.Name}}</h2></div><ul>

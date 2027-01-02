@@ -36,6 +36,8 @@ func TestReturnTo_아는_화면의_주소만_새로_만들어_준다(t *testing.
 		}
 	}
 	for raw, want := range map[string]string{
+		"/changes?type=saved&from=web&split=m-0123456789ab&kind=rule":    "/changes?from=web&split=m-0123456789ab&type=saved",
+		"/changes?type=x&from=a%20b&split=x":                             "/changes",
 		"/memories":                                                      "/memories",
 		"/memories#menu":                                                 "/memories",
 		"/memories/m-0123456789ab":                                       "/memories/m-0123456789ab",
@@ -188,7 +190,7 @@ func TestFirstPage_기억이나_살아_있는_연결이_있으면_기억_화면�
 	}
 	firsts("빈 계정", "/connections")
 	device, _, d := w.deviceOf("하영")
-	firsts("연결만", "/memories")
+	firsts("연결만", "/changes")
 	if err := w.accounts.Revoke(u.ID, d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -198,9 +200,9 @@ func TestFirstPage_기억이나_살아_있는_연결이_있으면_기억_화면�
 	if err := w.accounts.Revoke(u.ID, d.ID); err != nil {
 		t.Fatal(err)
 	}
-	firsts("기억만", "/memories")
+	firsts("기억만", "/changes")
 	w.unopened(u, false)
-	firsts("열 수 없는 기억", "/memories") // 까닭은 그 화면이 말한다
+	firsts("열 수 없는 기억", "/changes") // 까닭은 그 화면이 말한다
 	if got := location(p.get("/", nil)); got != "303 /connections" {
 		t.Errorf("로그인 없이 /: %s", got) // 그 길이 로그인으로 보낸다
 	}
@@ -363,7 +365,7 @@ func TestMemories_기억을_열_수_없어도_연결_관리와_계정과_로그�
 			if got.Code != 500 || !strings.Contains(got.Body.String(), "기억을 읽지 못했습니다") || !strings.Contains(got.Body.String(), `href="/memories?in=3fa2c1"`) {
 				t.Errorf("%d\n%s", got.Code, got.Body)
 			}
-			if c := p.login("하영", goodPassword); location(p.get("/", c)) != "303 /memories" {
+			if c := p.login("하영", goodPassword); location(p.get("/", c)) != "303 /changes" {
 				t.Error("첫 화면이 달라졌다")
 			}
 			if got := location(p.post("/logout", a.cookie, nil)); got != "303 /login?notice=out" {
@@ -413,6 +415,7 @@ func TestMemoryProblem_오류의_글은_기록하지_않고_종류만_남긴다(
 
 // memoryAsks are the requests of the routes of the memories. id is a memory and change a ledger line, which may be another's.
 var memoryAsks = map[string]func(id, change string) url.Values{
+	"GET /changes": nil, "GET /changes/{change}/{id}": nil,
 	"GET /memories":      nil,
 	"GET /memories/{id}": nil,
 	"POST /memories":     func(string, string) url.Values { return url.Values{"q": {"글"}} },

@@ -116,7 +116,7 @@ func (p *pages) login(name, password string) *http.Cookie {
 	p.t.Helper()
 	w := p.post("/login", nil, url.Values{"user": {name}, "password": {password}})
 	c := sessionCookie(w)
-	if at := w.Header().Get("Location"); w.Code != 303 || at != "/connections" && at != "/memories" || c == nil { // 어느 쪽인지는 TestFirstPage가 본다
+	if at := w.Header().Get("Location"); w.Code != 303 || at != "/connections" && at != "/changes" || c == nil { // 어느 쪽인지는 TestFirstPage가 본다
 		p.t.Fatalf("로그인: %d %q", w.Code, w.Header().Get("Location"))
 	}
 	return c

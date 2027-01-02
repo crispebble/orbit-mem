@@ -1,0 +1,41 @@
+{{/* 바뀐 것(/changes)과 바뀐 것 하나(/changes/{change}/{id}). 목록과 기억이 한 화면에 있고, 좁으면 하나만 보인다(show-list, show-memory).
+   스크립트 없이 링크와 폼만으로 모든 일이 된다. data-part, data-swap, data-scroll은 memories.html과 같다.
+   묶음은 8줄까지 보이고 나머지는 details에 접는다. 되돌리기 단추와 두 글을 고르는 단추는 아직 없다. */}}
+{{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
+
+{{/* 목록의 머리 줄: 찾기 칸은 모든 기억에서 찾고(POST /memories), 거르기는 어느 연결에서 바꿨는가다(GET). 종류는 아래의 알약이다 */}}
+{{define "bar"}}<div class="top"><div class="piece glass find"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a>{{with .Data}}{{if .Start}}<b aria-hidden="true">{{$.Title}}</b>{{else}}<form class="ask" method="post" action="/memories" data-swap="list notice"><button class="enter" tabindex="-1" aria-hidden="true">{{$.T "web.memory.search"}}</button><input type="hidden" name="near" value="1">{{template "micon" "search"}}<input id="q" type="search" name="q" placeholder="{{$.T "web.memory.search"}}" aria-label="{{$.T "web.memory.search"}}" autocomplete="off" enterkeyhint="search"></form><details class="filter{{if .Filtered}} changed{{end}}"><summary class="ic" id="filter" aria-label="{{$.T "web.memory.filter"}}" title="{{$.T "web.memory.filter"}}">{{template "micon" "filter"}}</summary><div class="pop">
+<h3>{{$.T "web.memory.from"}}</h3>{{range $i, $f := .Froms}}<a class="pick" id="from-{{$i}}" href="{{$f.Href}}" data-swap="list notice"{{if $f.On}} aria-current="true"{{end}}>{{$f.Text}}{{if $f.On}}{{template "micon" "check"}}{{end}}</a>{{end}}
+</div></details>{{end}}{{end}}</div></div>{{end}}
+
+{{define "work"}}<div class="cols mem changes{{with .Data}} show-{{.Show}}{{if .Start}} solo{{end}}{{end}}">
+<div class="col list" data-part="list">
+<div class="finder">
+{{template "bar" .}}
+<div class="scroll" data-scroll="list">
+<div class="live" aria-live="polite"><div data-part="notice">{{if .Disk}}<div class="notice warn" role="status">{{template "icon" "alert"}}<div><p>{{.T .Disk}}</p></div></div>
+{{end}}{{template "exposed" .}}</div></div>
+{{with .Data}}{{if .Start}}{{template "welcome" $}}
+{{else}}<div class="mlead"><h1 id="list-title" tabindex="-1">{{$.T "web.menu.changes"}}{{if .Recent}} <small id="list-count">{{$.T "web.memory.recent" .Recent}}</small>{{end}}</h1>
+<div class="seg" role="group" aria-label="{{$.T "web.memory.types"}}">{{range $i, $t := .Types}}<a id="type-{{$i}}" href="{{$t.Href}}" data-swap="list notice"{{if $t.On}} aria-current="true"{{end}}>{{$t.Text}}</a>{{end}}</div></div>
+{{if .Splits}}<section class="group plate"><div class="ghead">{{template "micon" "alert"}}<h2>{{$.T "web.memory.first"}}</h2></div><ul>
+{{range .Splits}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}"><a class="open" id="split-{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" "split"}}<b lang="">{{.Title}}</b><p>{{.Why}}</p></a></li>
+{{end}}</ul></section>
+{{end}}{{range .Groups}}<section class="group plate cg"><div class="ghead">{{template "icon" .Icon}}<h2>{{.Who}}</h2><span class="nw">{{.When}}</span></div><ul>
+{{range .Rows}}{{template "change-row" .}}
+{{end}}</ul>{{if .Rest}}<details class="rest"{{if .Open}} open{{end}}><summary>{{$.T "web.memory.rest" (len .Rest)}}</summary><ul>
+{{range .Rest}}{{template "change-row" .}}
+{{end}}</ul></details>{{end}}</section>
+{{end}}{{if .Empty}}<section class="plate mblank">{{if .Filtered}}<h2>{{$.T "web.memory.changes.none_filter"}}</h2><p>{{$.T "web.memory.changes.none_filter_text"}}</p><a class="button" id="blank-reset" href="/changes" data-swap="list notice">{{$.T "web.memory.none.reset"}}</a>{{else}}<h2>{{$.T "web.memory.changes.empty"}}</h2><p>{{$.T "web.memory.changes.empty_text"}}</p><a class="button" href="/memories">{{$.T "web.memory.changes.all"}}</a>{{end}}</section>
+{{end}}{{if or .Older .Newest}}<div class="more-row">{{with .Newest}}<a class="button" id="newest" href="{{.}}" data-swap="list notice">{{$.T "web.memory.newest"}}</a>{{end}}{{with .Older}}<a class="button" id="older" href="{{.}}" data-swap="list notice">{{$.T "web.memory.older"}}</a>{{end}}</div>
+{{end}}<p class="tail">{{$.T "web.memory.tail"}} <a href="/connections">{{$.T "web.memory.tail.link"}}</a></p>
+{{end}}{{end}}</div>
+</div>
+</div>
+<div class="col detail" data-part="memory">{{with .Data}}{{with .Memory}}{{template "memory" .}}{{end}}{{end}}</div>
+<div hidden id="words" data-failed="{{.T "web.memory.failed"}}"></div>
+</div>{{end}}
+
+{{define "change-row"}}<li class="row{{if .Current}} on{{end}}{{if .First}} first{{end}}{{if .Off}} off{{end}}" data-changes="{{.Changes}}">{{if .Href}}<a class="open" id="{{.ID}}" href="{{.Href}}" data-swap="memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "row-text" .}}</a>{{else}}<div class="open">{{template "row-text" .}}</div>{{end}}</li>{{end}}
+
+{{define "row-text"}}{{template "micon" .Icon}}<b{{if .Own}} lang=""{{end}}>{{.Title}}</b><p class="clip"><em>{{.Kind}}</em>{{if .Words}}<span lang="">{{template "diff" .Words}}</span>{{else if .Excerpt}}<span lang="">{{template "marked" .Excerpt}}</span>{{else if .Reason}}<span lang="">{{.Reason}}</span>{{else}}{{.Text}}{{end}}</p>{{with .Outside}}<p class="rowmeta"><span class="tag warn">{{.}}</span></p>{{end}}{{end}}
