@@ -131,15 +131,21 @@ func TestRestoreSeen_바깥_글은_그보다_믿는_기억의_지금_글이_되�
 			mark := twoTexts(t, s, c, nil, []Source{byWords})
 			giveSource(t, s, mark, fromWeb)
 		}, []int{3}},
-		"누가 썼는지 모르는 밀린 글": {func(t *testing.T, s *Store, c *clock) {
+		"누가 썼는지 모르는 밀린 글, 바깥 출처가 있던 기억": {func(t *testing.T, s *Store, c *clock) {
 			splitWithin(t, s)
 			_, err := s.db.Exec(`DELETE FROM ledger WHERE id='l-222200000000'`)
 			must(t, err)
+			must(t, s.AddSource(oldID, fromWeb))
 		}, []int{2}},
 		"기록이 없는 버전은 그때 붙어 있던 출처로 읽는다": {func(t *testing.T, s *Store, c *clock) {
 			seeds(t, s, c, fromWebSave("바깥 글"), saidEdit("내 글"), bodyEdit(oldID, "AI의 글"), noLines)
 		}, []int{1}},
 
+		"누가 썼는지 모르는 밀린 글, 바깥 출처가 없던 기억": {func(t *testing.T, s *Store, c *clock) {
+			splitWithin(t, s)
+			_, err := s.db.Exec(`DELETE FROM ledger WHERE id='l-222200000000'`)
+			must(t, err)
+		}, nil},
 		"두 쪽이 고친 AI의 글": {func(t *testing.T, s *Store, c *clock) { splitWithin(t, s) }, nil},
 		"지금도 바깥 글뿐이다": {func(t *testing.T, s *Store, c *clock) {
 			seeds(t, s, c, fromWebSave("바깥 글"), bodyEdit(oldID, "보고 고친 글"), bodyEdit(oldID, "다시 고친 글"))

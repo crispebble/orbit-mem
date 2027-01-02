@@ -5,6 +5,7 @@ package memory
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -340,6 +341,169 @@ func TestRestoreSeen_바깥_출처와_내_말이_섞인_기억을_나눈_조각�
 			_, err = s.Update(UpdateInput{ID: ids[0], Body: textOf("내 글"), Sources: []Source{byWords}, TrustLimit: TrustOwner})
 			must(t, err)
 			restoresAs(t, s, c, ids[0], k.want...)
+		})
+	}
+}
+
+// standingOutside는 바깥 글을 지금 글로 지닌 믿는 기억 id다(버전 3). 터미널에서 되살리면 그렇게 된다.
+func standingOutside(t *testing.T, s *Store, c *clock, id string) {
+	t.Helper()
+	in := fromWebSave("바깥 글")
+	in.Title = "기억 " + id
+	seedMemory(t, s, id, in)
+	c.t = c.t.Add(time.Minute)
+	_, err := s.Update(UpdateInput{ID: id, Body: textOf("내 글 " + id), Sources: []Source{byWords}, TrustLimit: TrustOwner})
+	must(t, err)
+	c.t = c.t.Add(time.Minute)
+	_, err = s.RestoreVersion(id, 1, Who{})
+	must(t, err)
+	if m := mustGet(t, s, id); m.Trust != TrustOwner || m.Version != 3 {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// basedOn은 표시 mark의 공통 글을 기억 id의 버전 version으로 바꾼다.
+func basedOn(t *testing.T, s *Store, mark, id string, version int) {
+	t.Helper()
+	_, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.baseOf',?,'$.base',?) WHERE id=?`, id, version, mark)
+	must(t, err)
+}
+
+// 되살리기와 두 글 고르기는 밀린 글을 같게 가린다: 고를 수 있으면 되살릴 수도, 고른 것을 되돌렸다가 다시 적용할 수도 있다.
+func TestChooseSplit_되살리기와_같은_밀린_글을_받는다(t *testing.T) {
+	for name, k := range map[string]struct {
+		make    func(t *testing.T, s *Store, c *clock) (mark string)
+		refused bool
+	}{
+		"딴 믿는 기억에 서 있던 바깥 글에서 온 글": {func(t *testing.T, s *Store, c *clock) string {
+			mark := twoTexts(t, s, c, nil, []Source{byWords})
+			standingOutside(t, s, c, bID)
+			basedOn(t, s, mark, bID, 3)
+			return mark
+		}, true},
+		// 그 번호의 버전이 이 기억에서는 바깥 글이다.
+		"딴 기억의 내 글에서 온 글": {func(t *testing.T, s *Store, c *clock) string {
+			standingOutside(t, s, c, bID)
+			c.t = c.t.Add(time.Minute)
+			standingOutside(t, s, c, oldID)
+			w := goOffline(t, s, c, 2)
+			w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, lostBody))
+			w.pcs[1].writes(h11, "", []string{oldID}, saidEdit(nowBody))
+			c.t = c.t.Add(24 * time.Hour)
+			w.mustSend(w.pcs[1].waiting[0])
+			w.mustSend(w.pcs[0].waiting[0])
+			mark := splitOf(t, s, oldID)
+			_, err := s.Update(UpdateInput{ID: bID, Body: textOf("내 다음 글"), Sources: []Source{byWords}, TrustLimit: TrustOwner})
+			must(t, err)
+			basedOn(t, s, mark, bID, 2)
+			_, err = s.db.Exec(`UPDATE memory_versions SET version=version+10 WHERE memory_id=? AND version<>2`, bID)
+			must(t, err)
+			return mark
+		}, false},
+		"딴 기억의 바깥 글을 보고 누가 썼는지 모르는 글": {func(t *testing.T, s *Store, c *clock) string {
+			mark := twoTexts(t, s, c, nil, nil)
+			seedMemory(t, s, bID, fromWebSave("바깥 글"))
+			basedOn(t, s, mark, bID, 1)
+			lines, err := s.LedgerAbout(oldID)
+			must(t, err)
+			_, err = s.db.Exec(`DELETE FROM ledger WHERE id=?`, lines[1].ID) // 밀린 글을 쓴 줄
+			must(t, err)
+			return mark
+		}, true},
+		"바탕을 모르고 바깥 출처가 있던 기억의 글": {func(t *testing.T, s *Store, c *clock) string {
+			mark := twoTexts(t, s, c, nil, []Source{byWords})
+			must(t, s.AddSource(oldID, fromWeb))
+			basedOn(t, s, mark, "", baseUnknown)
+			return mark
+		}, true},
+		"바탕을 모르고 바깥 출처가 없던 기억의 글": {func(t *testing.T, s *Store, c *clock) string {
+			mark := twoTexts(t, s, c, nil, []Source{byWords})
+			basedOn(t, s, mark, "", baseUnknown)
+			return mark
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			mark := k.make(t, s, c)
+			m := mustGet(t, s, oldID)
+			vs, err := s.History(oldID)
+			must(t, err)
+			lost := vs[slices.IndexFunc(vs, func(v Version) bool { return v.Memory.Body == lostBody })].Version
+			if got := slices.Contains(shownOutside(t, s, oldID), lost); got != k.refused {
+				t.Errorf("되살리기가 막는다 %v, 바라는 것 %v", got, k.refused)
+			}
+			if k.refused {
+				choiceRefused(t, s, SplitChoice{Mark: mark, Memory: oldID, Lost: true, Seen: m.Version}, webWho, ErrUntrusted)
+				// 터미널에서 되살려 새 버전에 서도 같은 글이다.
+				c.t = c.t.Add(time.Minute)
+				back, err := s.RestoreVersion(oldID, lost, Who{})
+				must(t, err)
+				if got := shownOutside(t, s, oldID); !slices.Contains(got, back.Memory.Version) {
+					t.Errorf("다시 선 버전 %d를 막지 않는다: %v", back.Memory.Version, got)
+				}
+				return
+			}
+			c.t = c.t.Add(time.Minute)
+			change := chosen(t, s, oldID, mark, true)
+			mustFlip(t, s, false, change)
+			mustFlip(t, s, true, change)
+		})
+	}
+}
+
+// 쓰이지 않은 글이 보고 쓴 글은, 그것이 밀릴 때 아직 서 있던 글일 수 있다.
+func TestRestoreSeen_서_있는_바깥_글을_보고_쓴_쓰이지_않은_글도_바깥_글이다(t *testing.T) {
+	s, c := newTestStore(t)
+	standingOutside(t, s, c, oldID)
+	w := goOffline(t, s, c, 1)
+	w.pcs[0].writes(h10, "", []string{oldID}, bodyEdit(oldID, lostBody))
+	c.t = c.t.Add(h11)
+	must(t, removal(oldID)(s))
+	c.t = c.t.Add(24 * time.Hour)
+	w.mustSend(w.pcs[0].waiting[0])
+	vs, err := s.History(oldID)
+	must(t, err)
+	if v := vs[4]; v.Action != actionSplitLost || v.Memory.Body != lostBody || vs[5].Memory.Body != "바깥 글" {
+		t.Fatalf("밀린 글이 서 있는 글의 사이에 있지 않다: %+v", vs)
+	}
+	restoresAs(t, s, c, oldID, 1, 3, 4, 5, 6)
+}
+
+// 쓴 이를 모를 뿐 바깥 출처가 한 번도 없던 글은, 늦은 쓰기에 밀렸다가 그 쓰기를 되돌려도 다시 선다.
+func TestRevertChanges_쓴_이를_모르는_옛_글에_밀린_늦은_쓰기를_되돌린다(t *testing.T) {
+	for name, make := range map[string]func(t *testing.T, s *Store){
+		"원장이 생기기 전의 글": func(t *testing.T, s *Store) {
+			seedMemory(t, s, oldID, fact("기억", "옛 글", ""))
+			for _, table := range []string{"ledger", "sources"} {
+				_, err := s.db.Exec(`DELETE FROM ` + table)
+				must(t, err)
+			}
+		},
+		"출처 없이 들여온 글": func(t *testing.T, s *Store) {
+			m := Memory{ID: oldID, Kind: KindFact, Scope: ScopeGlobal, State: StateCurrent, Title: "기억", Body: "옛 글", Version: 1}
+			if status, err := s.Import(m, "시험", false); err != nil || status != ImportDone {
+				t.Fatal(status, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			make(t, s)
+			seen := ContentOf(mustGet(t, s, oldID))
+			mine := seen
+			seen.Body, mine.Body = "그 컴퓨터가 보던 글", "늦은 글"
+			c.t = c.t.Add(time.Hour)
+			late := changeBy(t, s, func(s *Store) error {
+				return asLate(s, &Late{Op: "l-222200000000", Seen: map[string]Basis{oldID: {Content: seen}}, Mine: map[string]Content{oldID: mine}}, c.t, c.t, bodyEdit(oldID, "늦은 글"))
+			})
+			bodyIs(oldID, "늦은 글")(t, s)
+			// 두 글 고르기는 쓴 이를 모르는 글을 받지 않는다.
+			choiceRefused(t, s, SplitChoice{Mark: splitOf(t, s, oldID), Memory: oldID, Lost: true, Seen: mustGet(t, s, oldID).Version}, webWho, ErrUntrusted)
+			restoresAs(t, s, c, oldID)
+			c.t = c.t.Add(time.Minute)
+			mustFlip(t, s, false, late)
+			bodyIs(oldID, "옛 글")(t, s)
+			mustFlip(t, s, true, late)
 		})
 	}
 }
