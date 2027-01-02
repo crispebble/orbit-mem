@@ -530,7 +530,9 @@
   };
 
   // 쓰기 폼의 돌아올 곳(back)은 그 단추를 만든 때의 주소다. 스크립트는 단추를 두고 다른 부분만 바꾸므로(기억 열기, 거르기),
-  // 그 뒤에 연 기억과 목록이 남게 지금 주소로 바꾼다. 알림의 단추는 그 누름이 다룬 줄을 back의 거르기로 고르므로 목록이
+  // 그 뒤에 연 기억과 목록이 남게 지금 주소로 바꾼다. 기억 칸의 단추는 칸의 기억(shown)을 지금 목록에 놓은 주소다:
+  // 뒤로 간 기억의 답이 실패했거나 아직이면 주소의 기억은 칸의 것이 아니고, 거른 뒤에도 만든 때의 back은 기억의 것이다.
+  // 목록 주소의 첫 줄을 보이는 칸은 back도 목록이라 목록에 남는다. 알림의 단추는 그 누름이 다룬 줄을 back의 거르기로 고르므로 목록이
   // 다르면 바꾸지 않고 true를 돌려준다: 그 답의 화면은 지금 것이 아니다. 두 글의 단추는 서버가 정한 목록으로 간다
   function backHere(body, button, base) {
     const back = body.get('back');
@@ -538,7 +540,9 @@
     const told = !!part('notice')?.contains(button), same = listOf(back) === listOf(base);
     if (told && !same) return true;
     const section = (url) => new URL(url, location.origin).pathname.split('/')[1];
-    if (section(back) === section(base) && (oneMemory(base) || (!told && !oneMemory(back)))) body.set('back', base);
+    if (section(back) !== section(base)) return false;
+    if (part('memory')?.contains(button) && (oneMemory(base) || oneMemory(back))) body.set('back', onList(base, shown));
+    else if (oneMemory(base) || (!told && !oneMemory(back))) body.set('back', base);
     return false;
   }
 
