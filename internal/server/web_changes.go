@@ -897,6 +897,8 @@ func (p *changesPager) changed(st *memory.Store, l ledger, change, id string) (*
 	text := p.say("web.memory.change.changed")
 	if at >= 0 {
 		text = rows[at].Text
+	} else if said := p.farEnd(c, id, rows); said != "" {
+		text = said
 	}
 	line := l.head[change]
 	when := p.sentence(line.Written, p.writer(&c), text)
@@ -918,6 +920,51 @@ func (p *changesPager) changed(st *memory.Store, l ledger, change, id string) (*
 		}
 	}
 	return view, when, nil
+}
+
+// farEnd is what the change c, with the rows of a list, did to the memory id that it has only as an end of a link, ""
+// when no link of c is to id. 줄은 연결의 한 끝만 주어로 삼아 반대쪽 끝에는 제 줄이 없다. 두 끝을 함께 말하는 줄이
+// 있으면 그 글을 그대로 쓰고, 없으면 같은 말에 상대의 이름을 넣는다.
+func (p *changesPager) farEnd(c memory.LedgerChange, id string, rows []memview.Row) string {
+	name := func(of string) string {
+		title := c.After[of].Title
+		if title == "" || slices.Contains(c.Before.Forgotten, of) {
+			title = p.say("web.memory.gone")
+		}
+		return p.say("web.memory.name", title)
+	}
+	var made, gone []string
+	for _, l := range c.Linked {
+		other := l.A
+		switch id {
+		case l.A:
+			other = l.B
+		case l.B:
+		default:
+			continue
+		}
+		if slices.Contains(c.Before.LinksGone, l.ID) {
+			gone = append(gone, other)
+		} else {
+			made = append(made, other)
+		}
+	}
+	key, others := "web.memory.change.linked", made
+	if len(others) == 0 {
+		key, others = "web.memory.change.unlinked", gone
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	names := make([]string, len(others))
+	for i, other := range others {
+		names[i] = name(other)
+		both := p.say(key+".both", names[i], name(id))
+		if slices.ContainsFunc(rows, func(r memview.Row) bool { return r.Text == both }) {
+			return both
+		}
+	}
+	return p.say(key, strings.Join(names, ", "))
 }
 
 // before is the memory the change of id started from: its own earlier version, or for a new memory that replaced just
