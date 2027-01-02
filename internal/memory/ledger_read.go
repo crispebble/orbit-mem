@@ -52,7 +52,8 @@ type LedgerChange struct {
 	After map[string]Memory
 	// Linked are the links the line made or removed; Before.Links and Before.LinksGone say which.
 	Linked []Link
-	// Imported says that the line is a link or a core place that came with the move of memories into this store.
+	// Imported says that the line is a link or a core place that came with the move of memories into this store. A core
+	// place counts only when the connection that moved the memory gave it within a minute of the move.
 	Imported bool
 	// Stuck is why the chain of the line cannot be reverted or applied again, nil when it can: ErrLedgerForgotten,
 	// ErrLedgerMoved, ErrNotRevertable, or ErrMovesTogether for a change that is held by those it moves with. It does
@@ -353,8 +354,13 @@ func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
 	return out, nil
 }
 
-// importReason은 옮겨 오기가 남기는 까닭의 머리다(server/import.go). 연결은 OriginRef에, 핵심은 그 앞 버전의 까닭에 남는다.
+// importReason은 옮겨 오기가 남기는 까닭의 머리고 그 뒤가 옮긴 연결이다(server/import.go). 연결은 OriginRef에, 핵심은 그 앞 버전의
+// 까닭에 남는다.
 const importReason = "import: "
+
+// importPinWithin은 옮겨 오기가 기억을 넣고 핵심에 올리기까지로 보는 때(ms)다. 앞 버전의 까닭만 보면 옮긴 뒤 아무도 고치지 않은 기억을
+// 며칠 뒤 사람이 처음 올린 것도 옮겨 온 것이 된다. 다시 옮길 때 늦게 올라간 핵심은 보통 줄로 남는다.
+const importPinWithin = 60_000
 
 // imported는 c가 옮겨 올 때 생긴 연결이거나 핵심인지다. 옮겨 온 기억 자체는 원장에 줄이 없다.
 func imported(q querier, c LedgerChange) (bool, error) {
@@ -367,11 +373,16 @@ func imported(q querier, c LedgerChange) (bool, error) {
 	case ChangePin:
 		for _, m := range c.Before.Memories {
 			var reason string
-			err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, m.ID, m.Version).Scan(&reason)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !strings.HasPrefix(reason, importReason) {
+			var at int64
+			err := q.QueryRow(`SELECT reason,at FROM memory_versions WHERE memory_id=? AND version=?`, m.ID, m.Version).Scan(&reason, &at)
+			if errors.Is(err, sql.ErrNoRows) {
 				return false, nil
 			} else if err != nil {
 				return false, err
+			}
+			connection, ok := strings.CutPrefix(reason, importReason)
+			if !ok || connection != c.Connection || c.At-at > importPinWithin {
+				return false, nil
 			}
 		}
 		return len(c.Before.Memories) > 0, nil

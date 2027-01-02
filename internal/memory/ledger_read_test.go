@@ -306,6 +306,36 @@ func TestLedgerReadChanges_서버로_옮길_때_생긴_연결과_핵심은_Impor
 	}
 }
 
+// 옮겨 오기(server/import.go)는 넣고 곧바로 같은 연결로 핵심에 올린다. 그 뒤에 사람이 처음 올린 것은 아니다.
+func TestLedgerReadChanges_옮긴_뒤에_따로_올린_핵심은_Imported가_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	const reason = "import: dev:d-1"
+	pin := func(id, device string, after time.Duration) string {
+		t.Helper()
+		m := Memory{ID: id, Kind: KindRule, Scope: ScopeGlobal, State: StateCurrent, Title: "옮긴 " + id, Body: "글", Version: 1}
+		if res, err := s.ImportWith(m, reason, false); err != nil || res.Status != ImportDone {
+			t.Fatal(res, err)
+		}
+		c.t = c.t.Add(after)
+		who := Who{Actor: ActorUser, Connection: DeviceConnection(device)}
+		return changeBy(t, s, func(s *Store) error { _, _, err := s.SetPin(id, true, who); return err })
+	}
+	for name, x := range map[string]struct {
+		id, device string
+		after      time.Duration
+		want       bool
+	}{
+		"옮길 때":       {oldID, "d-1", time.Second, true},
+		"1분 안":       {cID, "d-1", time.Minute, true},
+		"하루 뒤":       {bID, "d-1", 24 * time.Hour, false},
+		"바로 뒤 다른 연결": {"m-00000000000d", "d-2", time.Second, false},
+	} {
+		if got := changeOfLine(t, s, pin(x.id, x.device, x.after)).Imported; got != x.want {
+			t.Errorf("%s: Imported %v", name, got)
+		}
+	}
+}
+
 // 끊겨 있던 컴퓨터가 세션을 되돌릴 때의 바탕: 세션 s-1이 두 기억을 세 번 고쳤다.
 func lateSession(t *testing.T, s *Store) []string {
 	t.Helper()
