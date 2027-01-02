@@ -79,6 +79,9 @@ func cmdLedger(a *app, args []string) error {
 			verdict = i18n.T("cli.ledger.no_evidence", verdict)
 		}
 		title, _, _ := strings.Cut(e.Basis, "\n")
+		if e.Channel == memory.ChannelWeb {
+			title = "[" + i18n.T("cli.ledger.web") + "] " + title
+		}
 		if slices.ContainsFunc(unsent, func(u memory.LedgerEntry) bool { return u.ID == e.ID }) {
 			title = "[" + i18n.T("cli.unsent_mark") + "] " + title
 		}

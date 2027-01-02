@@ -367,8 +367,13 @@ type DecideResult struct {
 	Link      string `json:"link,omitempty"`     // 이은 연결(link), 뗀 연결(link 되돌리기)
 }
 
-// Decide approves or rejects a proposal and applies it.
+// Decide approves or rejects a proposal and applies it. A writer whose channel may not edit (the web page) gets
+// ErrNotAllowed, whatever the proposal and the decision, and nothing is written.
 func (s *Store) Decide(in DecideInput) (DecideResult, error) {
+	// 읽기보다 먼저 본다: 적용 가운데 태그 묶기와 파일 반영은 기억 쓰기의 검사를 거치지 않고, 거절도 제안을 닫는다.
+	if _, err := checkWrite(in.Who, OpEdit, ""); err != nil {
+		return DecideResult{}, err
+	}
 	p, err := s.GetProposal(in.ID)
 	if err != nil {
 		return DecideResult{}, err

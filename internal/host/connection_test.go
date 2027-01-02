@@ -55,28 +55,34 @@ func TestConnection_같은_경로의_두_기기는_섞이지_않는다(t *testin
 	}
 }
 
-// 원장 줄은 어느 연결이 바꿨는지 남긴다. 요청으로는 정하지 못한다.
+// 원장 줄은 어느 연결이 바꿨는지 남긴다. 요청으로는 정하지 못한다. 웹은 저장하지 못하므로 다른 연결이 저장한 것을 되돌린다.
 func TestConnection_원장에_쓴_연결이_남는다(t *testing.T) {
 	e := serverEnv(t)
 	s := e.store()
 	at := map[string]any{"where": remoteAt("/home/ha/app"), "connection": "dev:거짓"}
-	for _, c := range []struct{ send, want string }{{"", memory.ConnectionLocal}, {memory.DeviceConnection("dev-1"), "dev:dev-1"}, {memory.WebConnection("u-1"), "web:u-1"}} {
-		a := e.adapter("s-1").over(c.send)
+	logged := func(what, id, want string) {
+		t.Helper()
+		l, err := s.LedgerEntry(id)
+		if err != nil || l.Connection != want {
+			t.Errorf("%s: 연결 %q, 기대 %q (%v)", what, l.Connection, want, err)
+		}
+	}
+	for _, c := range []struct{ save, revert, saved, reverted string }{
+		{"", "", memory.ConnectionLocal, memory.ConnectionLocal},
+		{memory.DeviceConnection("dev-1"), memory.DeviceConnection("dev-1"), "dev:dev-1", "dev:dev-1"},
+		{memory.DeviceConnection("dev-1"), memory.WebConnection("u-1"), "dev:dev-1", "web:u-1"},
+	} {
 		in := portFact("repo")
-		in["title"], in["topic"] = "포트 "+c.want, c.want
-		saved, err := tool[mcpserver.SaveOut](t, a, at, "memory_save", in)
+		in["title"], in["topic"] = "포트 "+c.reverted, c.reverted
+		saved, err := tool[mcpserver.SaveOut](t, e.adapter("s-1").over(c.save), at, "memory_save", in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reverted, err := tool[mcpserver.RevertOut](t, a, at, "memory_revert", map[string]any{"change": saved.ChangeID})
+		reverted, err := tool[mcpserver.RevertOut](t, e.adapter("s-1").over(c.revert), at, "memory_revert", map[string]any{"change": saved.ChangeID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for what, id := range map[string]string{"저장": saved.ChangeID, "되돌리기": reverted.ChangeID} {
-			l, lerr := s.LedgerEntry(id)
-			if lerr != nil || l.Connection != c.want {
-				t.Errorf("%s %q: %q %v", what, c.send, l.Connection, lerr)
-			}
-		}
+		logged("저장 "+c.reverted, saved.ChangeID, c.saved)
+		logged("되돌리기 "+c.reverted, reverted.ChangeID, c.reverted)
 	}
 }

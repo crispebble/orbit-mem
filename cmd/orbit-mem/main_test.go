@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/testtier"
 	"github.com/crispebble/orbit-mem/internal/version"
@@ -315,6 +316,33 @@ func TestLedger_승인한_변경을_보여_준다(t *testing.T) {
 	var rows []struct{ ID, Verdict string }
 	if json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 2 || rows[0].ID != res.LedgerID {
 		t.Fatalf("json: %s", out)
+	}
+}
+
+// 웹에서 한 변경은 줄에 그렇게 적는다. 다른 줄에는 적지 않는다.
+func TestLedger_웹에서_한_변경을_표시한다(t *testing.T) {
+	home(t)
+	s := seed(t)
+	_, rep, err := s.SaveWith(memory.SaveInput{Kind: "lesson", Title: "빌드는 make로 한다", Source: memory.Source{Kind: "session"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Revert(rep.ChangeID, memory.Who{Connection: memory.WebConnection("u-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := run(t, "", "ledger")
+	mark := "[" + i18n.T("cli.ledger.web") + "]"
+	marked := map[string]bool{}
+	for line := range strings.Lines(out) {
+		for _, id := range []string{rep.ChangeID, res.ChangeID} {
+			if strings.Contains(line, " "+id+" ") {
+				marked[id] = strings.Contains(line, mark)
+			}
+		}
+	}
+	if code != 0 || len(marked) != 2 || !marked[res.ChangeID] || marked[rep.ChangeID] {
+		t.Fatalf("ledger %v:\n%s", marked, out)
 	}
 }
 
