@@ -17,7 +17,7 @@ import (
 // 바뀐 것(/changes)과 바뀐 것 하나(/changes/{change}/{id}). 읽기만 한다.
 //
 // 지키는 것:
-//   - 화면과 메뉴의 수는 같은 함수(ledger.rows)로 줄을 만든다. 수를 따로 세면 화면과 어긋난다.
+//   - 화면과 메뉴의 수는 같은 함수(ledger.rows)로 줄을 만든다. 수를 따로 세면 화면과 어긋난다. 제목 옆의 수는 메뉴의 수다.
 //   - 첫 변경은 한 묶음에 한 번 나온다. 쪽은 첫 쪽을 연 때의 마지막 줄(through)까지로 묶고, 되돌림의 상태는 지금 것이다.
 //   - 완전히 지운 기억은 글과 제목을 내지 않고 여는 링크도 두지 않는다. 줄의 링크는 지금 있는 기억으로만 간다.
 //   - 주소에는 id와 정해 둔 말만 싣는다(changesQuery). 찾는 말과 폴더 경로는 없다.
@@ -376,10 +376,8 @@ func (p *changesPager) fill(st *memory.Store, l ledger) error {
 	} else if !c.Filtered {
 		p.splitRows()
 	}
-	if !c.Filtered {
-		if c.Recent, err = l.recentRows(st, p.now, p.say); err != nil {
-			return err
-		}
+	if !c.Filtered && p.view.Menu != nil {
+		c.Recent = p.view.Menu.Recent // 메뉴의 수를 다시 세지 않는다: 원장이 크면 그만큼 느리다
 	}
 	if more {
 		next := p.q
