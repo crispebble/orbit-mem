@@ -429,6 +429,7 @@
   "cli.core.quote_ignored": "--quote is not used any more and was ignored (a pin needs no user's words).",
   "cli.revert.done": "Reverted: %s (revert change %s, memories changed %s)",
   "cli.revert.pin_dropped": "%s: could not give the core place back (%s)",
+  "cli.revert.unchanged": "The change had changed nothing, so no memory changed",
   "cli.restore.done": "Restored %s to version %d (new version %d, change %s)",
   "cli.history.none": "No records.",
   "cli.history.version": "  version %d  %s  %s  %s",

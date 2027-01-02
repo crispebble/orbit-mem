@@ -53,7 +53,7 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 	} else {
 		var d memory.DecideResult
 		if d, err = s.RevertChange(pos[0], who, note); err == nil {
-			res.RevertResult = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed}
+			res.RevertResult = memory.RevertResult{ChangeID: d.LedgerID, Changes: []string{d.LedgerID}, Reverted: []string{pos[0]}, Changed: d.Changed, Unchanged: d.Unchanged}
 		}
 	}
 	if err != nil {
@@ -63,6 +63,9 @@ func revertCommand(a *app, pos []string, session, note string, asJSON bool) erro
 		return a.json(res)
 	}
 	fmt.Fprintln(a.stdout, i18n.T("cli.revert.done", strings.Join(res.Reverted, ", "), strings.Join(res.Changes, ", "), strings.Join(res.Changed, ", ")))
+	if res.Unchanged {
+		fmt.Fprintln(a.stdout, i18n.T("cli.revert.unchanged"))
+	}
 	for _, d := range res.PinDropped {
 		fmt.Fprintln(a.stdout, i18n.T("cli.revert.pin_dropped", d.Memory, d.Reason))
 	}

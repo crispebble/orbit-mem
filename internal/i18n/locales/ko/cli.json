@@ -429,6 +429,7 @@
   "cli.core.quote_ignored": "--quote는 2판에서 쓰이지 않아 무시했습니다(승격에 사용자 말이 필요 없습니다).",
   "cli.revert.done": "되돌렸습니다: %s (되돌리기 변경 %s, 바뀐 기억 %s)",
   "cli.revert.pin_dropped": "%s: 상시 핵심 자리를 돌려주지 못했습니다(%s)",
+  "cli.revert.unchanged": "되돌린 변경이 바꾼 것이 없어 바뀐 기억이 없습니다",
   "cli.restore.done": "%s를 판 %d로 복원했습니다(새 판 %d, 변경 %s)",
   "cli.history.none": "기록이 없습니다.",
   "cli.history.version": "  판 %d  %s  %s  %s",

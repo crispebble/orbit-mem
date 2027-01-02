@@ -469,6 +469,7 @@ func (h handlers) revertBoth(sp *space, session string) (RevertOut, error) {
 	res.Reverted = append(res.Reverted, mine.Reverted...)
 	res.Changed = append(res.Changed, mine.Changed...)
 	res.PinDropped = append(res.PinDropped, mine.PinDropped...)
+	res.Unchanged = res.Unchanged && mine.Unchanged
 	return res, nil
 }
 

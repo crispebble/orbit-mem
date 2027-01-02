@@ -758,6 +758,8 @@ type RevertResult struct {
 	Reverted []string `json:"reverted"`
 	// Changed are the memories the revert wrote.
 	Changed []string `json:"changed,omitempty"`
+	// Unchanged says that the lines undone had changed nothing here, so neither did the revert.
+	Unchanged bool `json:"unchanged,omitempty"`
 	// PinDropped are the core places the revert could not give back (the layer is full now).
 	PinDropped []PinDrop `json:"pinDropped,omitempty"`
 	// Unlinked are the links the revert removed.
@@ -1044,6 +1046,7 @@ func undoChange(e LedgerEntry, reason string) Change {
 
 // add adds change id, the undo of line undone ("" when that was undone before), which wrote changed and cs.
 func (r *RevertResult) add(id, undone string, changed []string, cs *changeSet) {
+	r.Unchanged = (r.Unchanged || len(r.Changes) == 0) && cs.empty() && r.File == ""
 	if id != "" {
 		r.ChangeID = id
 		r.Changes = append(r.Changes, id)

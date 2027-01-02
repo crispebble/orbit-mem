@@ -162,6 +162,18 @@ func TestLate_바꾼_것_없이_남긴_줄은_소식이_아니다(t *testing.T) 
 					t.Errorf("바뀌지 않은 기억의 소식 %+v", l)
 				}
 			}
+			if name != "두 번 치움" {
+				return // 대체는 새 기억을 만들었다
+			}
+			res, err := s.Revert(ops[1].late.Op, ai)
+			must(t, err)
+			if !res.Unchanged || len(res.Changed) != 0 {
+				t.Errorf("되돌린 답 %+v", res)
+			}
+			if res, err = s.Revert(ops[0].late.Op, ai); err != nil || res.Unchanged {
+				t.Errorf("첫 치움을 되돌린 답 %+v %v", res, err)
+			}
+			stateIs(oldID, StateCurrent, "")(t, s)
 		})
 	}
 }
