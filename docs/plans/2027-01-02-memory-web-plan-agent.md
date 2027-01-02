@@ -46,7 +46,7 @@ func (s *spaces) roomOwn(token string) error // nil, ErrFull, ErrDiskLow, ErrNoM
 - `channelTable[ChannelWeb]`는 `OpRevert`와 `OpChoose`만 참이다. 나머지 통로에서 `OpChoose`는 거짓이다.
 - `trustTable`의 두 줄에도 `OpChoose`를 넣는다. 믿을 수 없는 쪽은 `{false, false, false}`다. `Trust`가 빈 글은 넘기기 전에 바깥 글로 바꾼다. 표는 빈 값을 AI의 글로 본다.
 - `Who.channel()`은 `Connection`이 `web:`으로 시작하면 늘 `ChannelWeb`이다. `Channel`을 빠뜨려도 터미널의 권한이 되지 않는다.
-- `setPin` 첫머리에 `checkWrite(who, OpPin, "")`를, `Link`, `Unlink`, `Reviewed`, `FlagConflict`, `ResolveFlag` 첫머리에 `checkWrite(who, OpEdit, "")`를 둔다. 지금은 통로를 보지 않아 웹으로도 된다. 다른 네 통로는 고치기가 모두 되므로 지금과 같다. 하루 정리의 핵심 올리기는 표에서 거짓이지만, 지금 `SetPin`을 부르는 곳(옮겨 오기, 명령, 도구)은 모두 사람이나 대화의 통로다.
+- `setPin`은 웹 통로일 때만 거절한다. 통로를 적지 않은 자동화(`--actor automation`)는 하루 정리의 통로가 되고 표에서는 핵심을 올리지 못하지만, 지금은 표를 보지 않아 된다. 그것을 줄이지 않는다. `Link`, `LinkSaved`, `Unlink`, `Relink`, `Reviewed`, `FlagConflict`, `ResolveFlag`, `Acknowledge`, `Decide`, `AutoApply`는 첫머리에서 `checkWrite(who, OpEdit, "")`를 본다. 다른 네 통로는 고치기가 모두 되므로 지금과 같다.
 - 고르기의 변경 종류는 `ChangeChoose = "choose"`다. 그대로 두기와 바꾸기 둘 다 이것이다.
 - 새 오류 `ErrSplitSettled`, `ErrChangedSince`와 그 글(`locales/{ko,en}/memory.json`)은 이 작업이 한꺼번에 넣는다. T11과 T12가 같은 파일을 고치지 않게 하려는 것이다.
 - `UpdateInput`에 안쪽 칸 `op`를 더하고 `permitted`가 비어 있지 않으면 그것으로 표를 본다.
