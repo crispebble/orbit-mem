@@ -327,3 +327,32 @@ func TestSplitApp_합친_뒤에_한_일과_합침을_모두_되돌리면_밀린_
 		}
 	}
 }
+
+// 무작위 시험이 찾은 것이다. 씨앗은 앞의 쓰기가 온 모양을 정한다.
+func TestSplitApp_무작위로_찾은_걸음(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	for _, k := range []struct {
+		name    string
+		seed    int64
+		guarded bool
+		steps   []step
+	}{
+		{"밀린 글을 골랐다가 모두 되돌림", 1176, true, []step{
+			{appToLost, 1, 702, 451, 0, 57 * time.Minute}, {appEdit, 1, 131, 846, 0, 28 * time.Minute}, {appSession, 1, 506, 53, 0, 38 * time.Minute}}},
+		{"대신한 기억만 이어 쓴 뒤 대체를 되돌림", 3320, true, []step{
+			{appReplace, 1, 177, 903, 0, 60 * time.Minute}, {appEdit, 1, 457, 497, 0, 4 * time.Minute},
+			{appRestore, 0, 112, 260, 0, 20 * time.Minute}, {appSession, 1, 302, 806, 0, 13 * time.Minute}}},
+		{"같은 글의 표시 둘이 있는 기억을 치움", 2103, false, []step{
+			{appRevert, 0, 957, 593, 0, 16 * time.Minute}, {appReview, 0, 848, 158, 0, 60 * time.Minute}, {appRemove, 1, 900, 748, 0, 17 * time.Minute},
+			{appRestore, 1, 340, 671, 0, 56 * time.Minute}, {appRevert, 0, 927, 888, 0, 33 * time.Minute}}},
+		{"그대로 둔 것을 되돌림", 5842, true, []step{
+			{appKeep, 1, 174, 78, 0, 19 * time.Minute}, {appRestore, 0, 77, 529, 0, 54 * time.Minute},
+			{appRevert, 1, 983, 143, 0, 16 * time.Minute}, {appRevert, 0, 747, 99, 0, 41 * time.Minute}}},
+	} {
+		t.Run(k.name, func(t *testing.T) {
+			if why := runApp(t, k.seed, k.guarded, k.steps); why != "" {
+				t.Error(why)
+			}
+		})
+	}
+}
