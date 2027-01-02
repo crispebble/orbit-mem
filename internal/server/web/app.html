@@ -14,7 +14,7 @@
 <div class="frame" data-account="{{.Menu.Mark}}">{{/* 지금 계정의 표시: 스크립트가 받은 답이 같은 계정의 것인지 본다 */}}
 <aside class="side glass" id="menu" tabindex="-1" aria-label="{{.T "web.menu.label"}}">
 <div class="brand">{{template "logo"}}orbit-mem<a class="ic close" href="#menu-open" aria-label="{{.T "web.menu.close"}}">{{template "icon" "panel"}}</a></div>
-<nav class="menu" aria-label="{{.T "web.menu.label"}}">
+<nav class="menu" aria-label="{{.T "web.menu.label"}}" data-part="nav">
 <div class="navs">{{template "nav-memory" .}}{{/* 적용 대상이 놓일 자리 */}}{{block "nav-places" .}}{{end}}</div>
 <div class="foot">
 <a href="/connections"{{if eq .Menu.Section "connections"}} aria-current="page"{{end}}>{{template "icon" "link"}}<span>{{.T "web.menu.connections"}}</span></a>

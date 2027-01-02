@@ -4,7 +4,7 @@
 {{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
 
 {{define "nav-places"}}{{with .Data}}{{if .Places}}<h2 class="places">{{$.T "web.memory.places"}}</h2>
-{{range .Places}}<a class="place{{if .Sub}} sub{{end}}" href="{{.Href}}" data-swap="list notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<span>{{.Name}}</span><small class="count">{{.Count}}</small></a>
+{{range .Places}}<a class="place{{if .Sub}} sub{{end}}" id="place-{{.ID}}" href="{{.Href}}" data-swap="nav list memory notice"{{if .Current}} aria-current="true"{{end}}>{{template "micon" .Icon}}<span>{{.Name}}</span><small class="count">{{.Count}}</small></a>
 {{end}}{{end}}{{end}}{{end}}
 
 {{/* 목록의 머리 줄: 넓은 화면에서도 보이고 찾기 칸이 든다. 메뉴를 여는 링크는 사이드바를 접은 폭에서만 보인다 */}}

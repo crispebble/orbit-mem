@@ -147,9 +147,9 @@ type choice struct {
 }
 
 type placeLink struct {
-	Href, Icon, Name string
-	Count            int
-	Sub, Current     bool
+	ID, Href, Icon, Name string
+	Count                int
+	Sub, Current         bool
 }
 
 type dayGroup struct {
@@ -342,7 +342,7 @@ func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names ma
 			p.d.Heading, p.d.AtPlace, p.d.Count = at.Label(p.say), true, counts[at.ID]
 		}
 		if counts[at.ID] > 0 || here {
-			p.d.Places = append(p.d.Places, placeLink{Href: "/memories?in=" + at.ID, Icon: placeIcon(at.Kind), Name: at.Label(p.say),
+			p.d.Places = append(p.d.Places, placeLink{ID: at.ID, Href: "/memories?in=" + at.ID, Icon: placeIcon(at.Kind), Name: at.Label(p.say),
 				Count: counts[at.ID], Sub: at.Under != "", Current: here})
 		}
 	}

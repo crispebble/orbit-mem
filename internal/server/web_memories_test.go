@@ -344,6 +344,50 @@ func TestMemories_밀린_글은_한_줄이고_글을_쓴_곳은_바뀌지_않는
 	}
 }
 
+// 스크립트(app.js)는 이 표시만 보고 화면의 부분을 바꿔 끼운다.
+func TestMemories_스크립트가_바꿔_끼울_자리를_표시한다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	a, b := w.aged(memory.KindFact, "하나", 10, 10), w.aged(memory.KindFact, "둘", 20, 20)
+	w.imports(who, a, b)
+	p := w.browser()
+	place := memview.PlaceID(who.Space, memory.ScopeGlobal)
+	page := p.get("/memories/"+a.ID, who.cookie)
+	wantMemory(t, page, 200,
+		`data-part="nav"`, `data-part="list"`, `data-part="notice"`, `data-part="memory"`, `data-scroll="list"`, `data-scroll="memory"`,
+		`id="words" data-failed="`, `action="/memories" data-swap="list notice"`,
+		`id="place-`+place+`" href="/memories?in=`+place+`" data-swap="nav list memory notice"`,
+		`id="row-`+b.ID+`" href="/memories/`+b.ID+`" data-swap="memory notice"`,
+		`<h1 id="list-title" tabindex="-1"`, `<h1 id="memory-title" tabindex="-1"`)
+	// 적용 대상은 기억 화면에만 있다.
+	lacks(t, p.get("/connections", who.cookie), `class="places"`, place)
+}
+
+// 폴더에 묶인 기억의 범위에는 그 컴퓨터의 경로가 든다. 주소에는 Place.ID만 둔다.
+func TestMemories_폴더_경로는_주소에_없다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	m := w.aged(memory.KindFact, "폴더의 기억", 10, 10, inScope("project:/home/ha/private-notes", "/home/ha/private-notes"))
+	w.imports(who, m)
+	p := w.browser()
+	address := regexp.MustCompile(`(href|action)="[^"]*"`)
+	list := p.get("/memories", who.cookie)
+	wantRows(t, "폴더", list, m)
+	at := regexp.MustCompile(`href="(/memories\?in=[0-9a-f]+)"`).FindStringSubmatch(list.Body.String())
+	if at == nil {
+		t.Fatal("적용 대상의 주소가 없다:", list.Body)
+	}
+	for _, path := range []string{"/memories", "/memories/" + m.ID, at[1]} {
+		page := p.get(path, who.cookie)
+		wantMemory(t, page, 200, "private-notes") // 이름은 글로 보인다
+		for _, a := range address.FindAllString(page.Body.String(), -1) {
+			if strings.Contains(a, "private-notes") || strings.Contains(a, "home") {
+				t.Errorf("%s: 폴더 경로가 주소에 있다: %s", path, a)
+			}
+		}
+	}
+}
+
 func TestMemories_없는_기억은_404다(t *testing.T) {
 	w := newPublicWeb(t)
 	who := w.someone("하영")
