@@ -189,6 +189,7 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 /* 단추가 무엇을 되돌리는지: 단추 아래의 줄에, 단추의 글과 오른쪽을 맞춘다 */
 .says { flex: 1 0 100%; margin: -2px 0 0; padding: 0 12px; color: var(--faint); font-size: var(--small); line-height: 18px; text-align: right; text-wrap: balance; }
 .ver .button { margin: 4px 0 2px; }
+.ver .why { margin: 4px 0 2px; color: var(--faint); font-size: var(--small); line-height: 18px; }
 .two section { display: flex; flex-direction: column; }
 .two .said-text { flex: 1; }
 .two .button { align-self: flex-start; margin-top: 12px; }

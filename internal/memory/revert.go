@@ -2655,28 +2655,35 @@ func versionSnapshotTx(tx querier, id string, version int) (m Memory, ok bool, e
 // it at once. A pinned version gets its core place back when it fits (pinIfFits); else it is
 // restored without the pin and the result and the ledger note say so. The write policy is that of a revert.
 func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore, error) {
-	return s.restoreVersion(id, version, who, func(*sql.Tx) error { return nil })
+	return s.restoreVersion(id, version, who, false, func(*sql.Tx) error { return nil })
 }
 
 // RestoreSeen is RestoreVersion for one who saw the memory at version seen: when it is at another one now it changes nothing
 // (ErrVersionConflict), and when it was deleted for good or moved away it is ErrNotFound. No memory is at version 0, so a caller
 // that does not say what it saw is refused. It is not for a late write (Store.Late), whose versions are not those here.
+//
+// A version whose text came from outside is refused (ErrUntrusted) unless the memory itself is from outside (OutsideVersions): a restore keeps the
+// sources of the memory, so the text would be believed as much as they are.
+//
+// Whether the version was in the core does not count: a memory that is in the core now stays when it fits (else PinReason says why not),
+// and one that is not goes in only in the place of a core memory it puts out of its topic seat, as by a save (inheritPinsTx).
 func (s *Store) RestoreSeen(id string, version, seen int, who Who) (VersionRestore, error) {
 	if s.Late != nil {
 		return VersionRestore{}, ErrUnseen
 	}
-	return s.restoreVersion(id, version, who, func(tx *sql.Tx) error {
+	return s.restoreVersion(id, version, who, true, func(tx *sql.Tx) error {
 		if m, err := getTx(tx, id); err != nil {
 			return err
 		} else if m.Version != seen {
 			return ErrVersionConflict
 		}
-		return nil
+		return refuseOutside(tx, id, version)
 	})
 }
 
-// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes.
-func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
+// restoreVersion is RestoreVersion once asSeen, which reads the same transaction, passes. keepsCore goes by whether the memory is
+// in the core now (RestoreSeen) instead of whether the version was.
+func (s *Store) restoreVersion(id string, version int, who Who, keepsCore bool, asSeen func(tx *sql.Tx) error) (VersionRestore, error) {
 	var res VersionRestore
 	if _, err := checkWrite(who, OpRevert, ""); err != nil {
 		return res, err
@@ -2709,6 +2716,7 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()
+		inCore := m.State == StateCurrent && m.Pinned
 		confirmed, same := s.late(tx).confirmed(m, snap, now), SameText(ContentOf(m), ContentOf(snap))
 		m.Kind, m.Scope, m.Project, m.Title, m.Body = snap.Kind, snap.Scope, snap.Project, snap.Title, snap.Body
 		m.Tags, m.Topic, m.Tools, m.Aliases = snap.Tags, snap.Topic, snap.Tools, snap.Aliases
@@ -2717,8 +2725,8 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 			m.Tags = []string{}
 		}
 		// 판을 pin 없이 먼저 쓰고(자리를 잡는다), 그 판이 pin이었으면 pinIfFits로 자리가 있을 때만 다시 올린다: 한도를 넘어도
-		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」).
-		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", false
+		// 복원은 된다(명세 10절 「pin 한도를 넘으면 pin 없이 복원」). 핵심을 그대로 두는 복원은 고침처럼 쓴다: 맞지 않을 때만 쓰면서 빠진다.
+		m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateCurrent, "", "", keepsCore && inCore
 		// 복원은 사람·AI가 그 판을 다시 보고 고른 것이라 한 번의 확인으로 센다: 재검토일은 지금부터 그 주기로(검토 3).
 		reviewDays := m.ReviewDays
 		if reviewDays <= 0 {
@@ -2743,7 +2751,7 @@ func (s *Store) restoreVersion(id string, version int, who Who, asSeen func(tx *
 		for _, d := range displaced {
 			res.Displaced = append(res.Displaced, d.Before.ID)
 		}
-		if snap.Pinned {
+		if keepsCore && inCore || !keepsCore && snap.Pinned {
 			pinned, why, err := s.pinIfFits(tx, id, who)
 			if err != nil {
 				return err

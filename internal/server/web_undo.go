@@ -387,10 +387,11 @@ func (s *Server) askRoom(token string, p *memoriesPager) error {
 }
 
 // buttons puts on the memory opened the button above it and those of its history. change is the change it was opened
-// from, "" when it was opened as itself: then the button is that of its last change.
+// from, "" when it was opened as itself: then the button is that of its last change. A version that the store would not
+// restore (versionData.Why) has none.
 func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, change, back string) error {
 	for i := range m.Versions {
-		if v := &m.Versions[i]; !v.Current {
+		if v := &m.Versions[i]; !v.Current && v.Why == "" {
 			form := p.button("restore-"+strconv.Itoa(v.n), "/memories/"+m.ID+"/restore", back, formField{"version", strconv.Itoa(v.n)}, formField{"seen", strconv.Itoa(m.version)})
 			form.Class, form.Text = "button small", p.say("web.memory.restore")
 			name := v.Name
@@ -614,7 +615,8 @@ func (p *memoriesPager) restored(st *memory.Store, l ledger, head memory.LedgerH
 		return nil, nil
 	}
 	out := &message{Text: p.say("web.memory.done.restore", version) + p.displaced(line, shown)}
-	if history[i].Memory.Pinned && !after.Pinned {
+	// 이 기억이 핵심에서 빠졌거나, 핵심이던 기억을 대체하고 그 자리를 잇지 못했다
+	if !after.Pinned && slices.ContainsFunc(line.Before.Memories, func(m memory.Memory) bool { return m.Pinned && m.State == memory.StateCurrent }) {
 		out.Text += ". " + p.say("web.memory.done.unpinned")
 	}
 	return out, p.undoNew(st, l, out, head.ID, back)
@@ -1132,7 +1134,11 @@ func (p *memoriesPager) conflict(st *memory.Store, l ledger, c *memory.RevertCon
 		}
 	}
 	here := "/memories/" + c.Memory
-	if c.Target > 0 && !c.Back {
+	outside, err := st.OutsideVersions(c.Memory)
+	if err != nil {
+		return err
+	}
+	if c.Target > 0 && !c.Back && !outside[c.Target] {
 		form := p.button("refused-restore", here+"/restore", back, formField{"version", strconv.Itoa(c.Target)}, formField{"seen", strconv.Itoa(c.Now)})
 		key := "web.memory.restore.version"
 		if n := c.Target % 10; n == 0 || n == 3 || n == 6 { // 영, 삼, 육에는 「으로」가 붙는다

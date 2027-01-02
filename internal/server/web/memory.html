@@ -19,7 +19,7 @@
 {{range .Ties}}<li><a id="tie-{{.ID}}" href="{{.Href}}" data-swap="memory notice">{{template "micon" .Icon}}<b lang="">{{.Title}}</b><span{{if .Own}} lang=""{{end}}>{{.Reason}}</span></a></li>
 {{end}}</ul></section>
 {{end}}{{if .Versions}}<section class="mpart"><h2>{{$v.T "web.memory.history"}} <small>{{$v.T "web.memory.versions" .Count}}</small></h2><ol class="ver">
-{{range .Versions}}<li{{if .Current}} class="now"{{end}}><p class="vline"><b>{{.Name}}</b>{{if .Current}}<span class="tag">{{$v.T "web.memory.current"}}</span>{{end}}<span>{{.Line}}</span></p>{{if or .TitleDiff .BodyDiff}}<details><summary>{{$v.T "web.memory.changed"}}</summary><blockquote>{{with .TitleDiff}}<p class="vtitle" lang="">{{template "diff" .}}</p>{{end}}{{with .BodyDiff}}<p lang="">{{template "diff" .}}</p>{{end}}</blockquote></details>{{end}}{{with .Restore}}{{template "write" .}}{{end}}</li>
+{{range .Versions}}<li{{if .Current}} class="now"{{end}}><p class="vline"><b>{{.Name}}</b>{{if .Current}}<span class="tag">{{$v.T "web.memory.current"}}</span>{{end}}<span>{{.Line}}</span></p>{{if or .TitleDiff .BodyDiff}}<details><summary>{{$v.T "web.memory.changed"}}</summary><blockquote>{{with .TitleDiff}}<p class="vtitle" lang="">{{template "diff" .}}</p>{{end}}{{with .BodyDiff}}<p lang="">{{template "diff" .}}</p>{{end}}</blockquote></details>{{end}}{{with .Restore}}{{template "write" .}}{{end}}{{with .Why}}<p class="why">{{.}}</p>{{end}}</li>
 {{end}}</ol></section>
 {{end}}</article></div>{{with .Notice}}{{template "toast" .}}{{end}}{{end}}
 

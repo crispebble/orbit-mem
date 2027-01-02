@@ -221,7 +221,8 @@ type tie struct {
 }
 
 type versionData struct {
-	Restore *writeForm // 이 버전의 글로 되살리는 단추. 지금 버전에는 없다
+	Restore *writeForm // 이 버전의 글로 되살리는 단추. 지금 버전과 되살리지 못하는 버전에는 없다
+	Why     string     // 되살리지 못하는 까닭
 	n       int
 	lost    bool // 고쳤지만 쓰이지 않은 글
 
@@ -763,6 +764,16 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 	}
 	p.ties(d, m, olds)
 	p.versions(d, m, history, lines)
+	outside, err := st.OutsideVersionsIn(m, history, lines)
+	if err != nil {
+		return nil, err
+	}
+	why := p.say("web.memory.refused.untrusted")
+	for i := range d.Versions {
+		if v := &d.Versions[i]; !v.Current && outside[v.n] {
+			v.Why = why
+		}
+	}
 	return d, nil
 }
 

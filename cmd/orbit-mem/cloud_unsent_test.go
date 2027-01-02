@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/crispebble/orbit-mem/internal/cloud"
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
+	"github.com/crispebble/orbit-mem/internal/i18n"
 	"github.com/crispebble/orbit-mem/internal/mcpserver"
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/server"
@@ -705,6 +707,77 @@ func TestLedger_json도_아직_보내지_않은_줄을_표시한다(t *testing.T
 	offline(t, "표시할 줄")
 	if out := runOK(t, "", "ledger", "--json"); !strings.Contains(out, `"unsent":true`) && !strings.Contains(out, `"unsent": true`) {
 		t.Errorf("%s", out)
+	}
+}
+
+// 기억이 모두 서버에 있는 컴퓨터도 받아 둔 사본의 줄을 보인다.
+func TestLedger_연결한_컴퓨터는_받은_웹의_변경과_제_줄을_함께_새것부터_보인다(t *testing.T) {
+	c, _ := connectedHome(t)
+	m := c.save(t, "배포는 금요일에 하지 않는다")
+	s, err := memory.Open(c.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	made, err := s.LedgerAbout(m.ID)
+	if err != nil || len(made) != 1 {
+		t.Fatal(made, err)
+	}
+	web, err := s.Revert(made[0].ID, memory.Who{Connection: memory.WebConnection("u-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "", "cloud", "add")
+	runOK(t, "", "cloud", "sync")
+	mine := seed(t) // 이 컴퓨터에만 있는 기억
+	_, rep, err := mine.SaveWith(memory.SaveInput{Kind: "lesson", Title: "빌드는 make로 한다", Source: memory.Source{Kind: "session"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(args ...string) (ids []string, unsent int) {
+		t.Helper()
+		var rows []struct {
+			ID     string
+			Unsent bool
+		}
+		if err := json.Unmarshal([]byte(runOK(t, "", append([]string{"ledger", "--json"}, args...)...)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+			if r.Unsent {
+				unsent++
+			}
+		}
+		return ids, unsent
+	}
+	want := []string{rep.ChangeID, web.ChangeID, made[0].ID}
+	if got, unsent := read(); !slices.Equal(got, want) || unsent != 0 {
+		t.Errorf("줄 %v, 바라는 것 %v, 못 보낸 것 %d", got, want, unsent)
+	}
+	if got, _ := read("-n", "2"); !slices.Equal(got, want[:2]) {
+		t.Errorf("-n 2: %v", got)
+	}
+	out, mark := runOK(t, "", "ledger"), "["+i18n.T("cli.ledger.web")+"]"
+	if strings.Count(out, mark) != 1 {
+		t.Errorf("웹의 표시:\n%s", out)
+	}
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, mark) && strings.Fields(line)[1] != web.ChangeID {
+			t.Errorf("웹의 변경이 아닌 줄: %s", line)
+		}
+	}
+	// 사본을 읽을 수 없으면 이 컴퓨터의 것만 보인다.
+	db, err := sql.Open("sqlite", cloudDir().DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE meta SET value='999' WHERE key='schema.version'; PRAGMA user_version=999`); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := read(); !slices.Equal(got, want[:1]) {
+		t.Errorf("사본의 판이 다르다: %v", got)
 	}
 }
 

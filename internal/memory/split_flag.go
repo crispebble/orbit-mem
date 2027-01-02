@@ -411,6 +411,9 @@ type memoryLine struct {
 
 // linesOfTx are the ledger lines about memory id, newest first.
 func linesOfTx(q querier, id string) ([]memoryLine, error) {
+	if r, ok := q.(*readTexts); ok {
+		return r.linesOf(id)
+	}
 	m, err := getTx(q, id)
 	if err != nil {
 		return nil, err
@@ -419,6 +422,12 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 	if err != nil {
 		return nil, err
 	}
+	return memoryLines(m, lines), nil
+}
+
+// memoryLines are lines, those about m from the newest on, each with the version m had once it was written. Pure.
+func memoryLines(m Memory, lines []LedgerEntry) []memoryLine {
+	id := m.ID
 	out, version := make([]memoryLine, 0, len(lines)), m.Version
 	for _, e := range lines {
 		l := memoryLine{LedgerEntry: e, version: version}
@@ -432,7 +441,7 @@ func linesOfTx(q querier, id string) ([]memoryLine, error) {
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return out
 }
 
 // splitLedger is a querier that has read the ledger once for many marks: to tell one takes several looks at the whole of it

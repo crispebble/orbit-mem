@@ -1337,6 +1337,107 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	}
 }
 
+// 옛 버전이 핵심이었다고 올리지 않는다. 핵심의 자리가 없어질 때만 알림이 말한다.
+func TestRestore_핵심은_되살리기_앞_그대로고_빠지면_알림이_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const left = "핵심에서는 내렸습니다"
+	h := newHistory(t)
+	pin := func(id string, on bool) {
+		h.write(func(st *memory.Store) error {
+			_, _, err := st.SetPin(id, on, h.terminal(h.laptop))
+			return err
+		})
+	}
+	restore := func(id string) string {
+		body, _ := h.follow(one(t, h.page("/memories/"+id), "되살리기: 버전 1"))
+		return toastText(body)
+	}
+	long := strings.Repeat("긴 글 ", 220)
+	a := h.save(h.session("s-a"), memory.KindRule, "배포 요일", "월요일에 배포한다.", "배포 요일")
+	h.revise(h.session("s-a"), a.ID, "화요일에 배포한다.")
+	pin(a.ID, true)
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || !h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("지금 핵심인 기억: 알림 %q", got)
+	}
+	remove := func() {
+		h.write(func(st *memory.Store) error {
+			state := memory.StateRemoved
+			_, err := st.Update(memory.UpdateInput{ID: a.ID, State: &state, Who: h.terminal(h.laptop)})
+			return err
+		})
+	}
+	// 치운 기억은 이미 핵심이 아니다: 이번에 빠진 것이 아니다.
+	remove()
+	if got := restore(a.ID); got != "버전 1의 글로 되살렸습니다" || h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("치운 핵심: 알림 %q", got)
+	}
+	// 대체한 기억이 핵심이면 그 자리를 잇는다.
+	remove()
+	b := h.save(h.session("s-b"), memory.KindRule, "새 배포 요일", "수요일에 배포한다.", "배포 요일")
+	pin(b.ID, true)
+	if got := restore(a.ID); !strings.Contains(got, "「새 배포 요일」 기억은 대체됐습니다") || strings.Contains(got, left) || !h.w.memory(h.who.User, a.ID).Pinned {
+		t.Errorf("핵심을 대체함: 알림 %q", got)
+	}
+	// 되살린 글이 길어 자리가 모자란다.
+	c := h.save(h.session("s-c"), memory.KindRule, "긴 규칙", long, "긴 규칙")
+	h.revise(h.session("s-c"), c.ID, "짧은 규칙.")
+	pin(c.ID, true)
+	for _, title := range []string{"채움 하나", "채움 둘", "채움 셋"} {
+		pin(h.save(h.session("s-d"), memory.KindRule, title, long, title).ID, true)
+	}
+	if got := restore(c.ID); !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("자리가 모자람: 알림 %q", got)
+	}
+	// 대체한 핵심의 자리도 되살린 글이 길면 잇지 못한다.
+	d := h.save(h.session("s-e"), memory.KindRule, "짧은 규칙", "짧게 쓴다.", "긴 규칙")
+	pin(d.ID, true)
+	if got := restore(c.ID); !strings.Contains(got, "「짧은 규칙」 기억은 대체됐습니다") || !strings.Contains(got, left) || h.w.memory(h.who.User, c.ID).Pinned {
+		t.Errorf("대체한 핵심의 자리가 모자람: 알림 %q", got)
+	}
+}
+
+// 바깥에서 온 글은 더 믿는 기억으로 되살리지 못한다. 단추 자리에 까닭이 있고, 거절의 화면에도 그 단추가 없다.
+func TestRestore_바깥_글이면_단추_대신_까닭이_있고_직접_보내도_거절된다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	const why = "바깥에서 온 글이라 이 글로 바꿀 수 없습니다"
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", map[string]any{"kind": "fact", "title": "휴지통", "body": "바깥의 글.", "appliesTo": "user",
+		"source": map[string]any{"kind": "file", "ref": "https://example.com/a", "trust": "untrusted"}}))
+	h.w.later(time.Hour)
+	h.revise(h.session("s-a"), id, "바깥의 글을 보고 쓴 글.")
+	// 기억도 바깥 글뿐이면 전처럼 되살린다.
+	body := h.page("/memories/" + id)
+	first := one(t, body, "되살리기: 버전 1")
+	if strings.Contains(plainText(body), why) {
+		t.Errorf("바깥 글뿐인 기억인데 막는다")
+	}
+	h.w.later(time.Hour)
+	say := func(who memory.Who, text string) {
+		h.write(func(st *memory.Store) error {
+			_, err := st.Update(memory.UpdateInput{ID: id, Body: &text, Sources: []memory.Source{{Kind: memory.SourceQuote, Excerpt: text}}, TrustLimit: memory.TrustOwner, Who: who})
+			return err
+		})
+	}
+	say(h.session("s-b"), "내 글.")
+	undo := one(t, h.page("/changes"), "되돌리기: 휴지통")
+	h.w.later(time.Hour)
+	say(h.session("s-c"), "내 다음 글.")
+	body = h.page("/memories/" + id)
+	if got := buttonsNamed(body, "되살리기: "); len(got) != 1 || got[0].name != "되살리기: 버전 3" || strings.Count(plainText(body), why) != 2 {
+		t.Errorf("단추 %+v\n%s", got, plainText(body))
+	}
+	first.form.Set("seen", "4")
+	h.refused(first, "되살리지 못했습니다", why)
+	if got := h.body(id); got != "내 다음 글." {
+		t.Errorf("지금 글 %q", got)
+	}
+	// 버전 3의 고침을 되돌리려다 막힌 화면: 되돌아갈 버전 2가 바깥 글이라 기억을 여는 길만 있다.
+	got := h.refused(undo, "되돌리지 못했습니다", "다시 바뀌었습니다")
+	if len(buttonsNamed(got, "버전 2로 되살리기")) != 0 || !strings.Contains(got, ">기억 열기</a>") {
+		t.Errorf("다음에 할 일: %s", alertBlock.FindString(got))
+	}
+}
+
 // linkOnly links the memory from to to with a memory_update that changes nothing else, and gives the line it wrote,
 // "" when it wrote none.
 func (h *history) linkOnly(from, to string) (line string) {
