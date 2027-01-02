@@ -100,7 +100,7 @@
 .turn .off { display: grid; place-items: center; opacity: .35; }
 .turn .back { display: none; }
 .turn [hidden] { display: none; }
-.mem .detail > .top { justify-content: flex-start; }
+.mem .detail > .top { flex-wrap: wrap; justify-content: flex-start; }
 .mem .scroll > .sheet { flex: 1 0 auto; }
 .sheet { padding: 30px clamp(20px, 6cqw, 52px) 36px; }
 .sheet > * { max-width: 680px; margin-inline: auto; }
@@ -182,6 +182,8 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
 .mem .press.piece { margin-left: auto; padding: 0 5px; }
 .press button { height: 28px; background: none; box-shadow: none; }
 .press button:hover { background: var(--wash2); }
+/* 단추가 무엇을 되돌리는지: 단추 아래의 줄에, 단추의 글과 오른쪽을 맞춘다 */
+.says { flex: 1 0 100%; margin: -2px 0 0; padding: 0 12px; color: var(--faint); font-size: var(--small); line-height: 18px; text-align: right; text-wrap: balance; }
 .ver .button { margin: 4px 0 2px; }
 .two section { display: flex; flex-direction: column; }
 .two .said-text { flex: 1; }
@@ -248,6 +250,8 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   .mem.show-memory .live .notice, .mem .live .mnote { margin: 10px 12px 0; }
   .toast { bottom: 16px; }
   .mem .top { position: sticky; z-index: 3; top: 0; gap: 0; margin-bottom: 0; }
+  .mem .detail > .top:has(.says) { height: auto; }
+  .says { margin-top: -10px; padding: 0 16px 8px; }
   .find.piece { padding: 0 4px; }
   .find input[type=search] { height: 44px; padding: 0 12px; border-block: 5px solid transparent; border-radius: 9px / 14px; background: var(--wash2) padding-box; font-size: 16px; }
   .find > .mi, .ask > .mi { display: none; }

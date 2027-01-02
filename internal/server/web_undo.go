@@ -48,6 +48,8 @@ type writeForm struct {
 	Class, Icon, Text, Label, Title string
 	Fields                          []formField
 	Off                             bool // 용량이나 디스크가 모자란다
+	// Says is what stands beside the button, outside it: what it takes back and what becomes of the memory. "" for none.
+	Says string
 }
 
 // apart puts the form of the button outside what holds the button.
@@ -312,128 +314,50 @@ func buttonRow(rows []memview.Row, change string) (memview.Row, bool) {
 	return rows[i], true
 }
 
-// changeForm is the button of the one change, as its row has it: nil when it cannot be reverted by itself. reverted
-// says that it applies the change again.
-func (p *memoriesPager) changeForm(id string, st *memory.Store, l ledger, change, through, back string) (form *writeForm, reverted bool, err error) {
+// changeForm is the button of the one change, as its row has it, and that row: nil when it cannot be reverted by itself.
+func (p *memoriesPager) changeForm(id string, st *memory.Store, l ledger, change, through, back string) (*writeForm, memview.Row, error) {
 	g, ok := p.groupOf(l, through, change)
 	if !ok {
-		return nil, false, nil
+		return nil, memview.Row{}, nil
 	}
 	rows, err := p.groupRowsOf(st, l, g, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, memview.Row{}, err
 	}
 	r, ok := buttonRow(rows, change)
 	if !ok || !r.Button {
-		return nil, false, nil
+		return nil, memview.Row{}, nil
 	}
-	return p.pressForm(id, l, change, through, back, []memview.Row{r}, r.Reverted, false), r.Reverted, nil
+	return p.pressForm(id, l, change, through, back, []memview.Row{r}, r.Reverted, false), r, nil
 }
 
 // paneButton is the button above the memory mid: undo, the name of the button in words (key), or apply again. A change
-// that other memories change with says so, and names how many.
-func (p *memoriesPager) paneButton(st *memory.Store, l ledger, mid, change, through, back, key string) (*writeForm, error) {
-	form, reverted, err := p.changeForm("press-memory", st, l, change, through, back)
+// that other memories change with says so, and names how many. told says that the line under the title is about the change.
+func (p *memoriesPager) paneButton(st *memory.Store, l ledger, mid string, c memory.LedgerChange, back, key string, told bool) (*writeForm, error) {
+	form, r, err := p.changeForm("press-memory", st, l, c.ID, l.latest(), back)
 	if form == nil {
 		return nil, err
 	}
-	others, err := p.others(st, l, change, mid)
+	left, err := p.outcomeOf(st, l, slices.Concat(r.Changes, r.With))
 	if err != nil {
 		return nil, err
 	}
+	others := left.others(mid)
 	redo := "web.memory.redo"
 	if others > 0 {
 		key = map[string]string{"web.memory.undo.this": "web.memory.undo.this.together", "web.memory.undo.last": "web.memory.undo.last.together"}[key]
 		redo = "web.memory.redo.together"
 	}
 	form.Class, form.Icon, form.Text = "button", "undo", p.say(key)
-	if reverted {
+	if r.Reverted {
 		form.Icon, form.Text = "redo", p.say(redo)
 	}
 	if others > 0 {
 		form.Label = p.say("web.memory.together.name", form.Text, others)
 		form.Title = form.Label
 	}
+	form.Says = p.says(c, mid, left, told)
 	return form, nil
-}
-
-// others counts the memories but mid that the change, and those that move with it, gave a new version: reverting it
-// changes them too.
-func (p *memoriesPager) others(st *memory.Store, l ledger, change, mid string) (int, error) {
-	lines, err := st.LedgerChanges(append([]string{change}, l.standings[change].With...))
-	if err != nil {
-		return 0, err
-	}
-	out := map[string]bool{}
-	for _, c := range lines {
-		for _, id := range rewritten(c) {
-			if id != mid {
-				out[id] = true
-			}
-		}
-	}
-	return len(out), nil
-}
-
-// rewrote says whether the change c gave the memory id a new version: it made it, or left another version than it
-// found. A line that only linked the memory or attached a source to it did not.
-func rewrote(c memory.LedgerChange, id string) bool {
-	if slices.Contains(c.Before.Created, id) {
-		return true
-	}
-	after, ok := c.After[id]
-	return ok && slices.ContainsFunc(c.Before.Memories, func(m memory.Memory) bool { return m.ID == id && m.Version != after.Version })
-}
-
-// rewritten are the memories the change c gave a new version.
-func rewritten(c memory.LedgerChange) []string {
-	ids := slices.Clone(c.Before.Created)
-	for _, m := range c.Before.Memories {
-		ids = append(ids, m.ID)
-	}
-	return slices.DeleteFunc(ids, func(id string) bool { return !rewrote(c, id) })
-}
-
-// isChangeOf says whether the change c is one of the memory id: it gave id a new version, or gave no memory one and was
-// made on id. first is the memory of its first row, the one such a change was made on, unless the ledger says which
-// end of a link was written (linkedFrom).
-func isChangeOf(c memory.LedgerChange, first, id string) bool {
-	if wrote := rewritten(c); len(wrote) > 0 {
-		return slices.Contains(wrote, id)
-	}
-	return cmp.Or(linkedFrom(c), first) == id
-}
-
-// linkedFrom is the memory whose links the change c wrote, "" when the ledger does not say. 연결 줄의 대상과 첫 줄은 id의
-// 차례를 따라서 어느 기억에서 썼는지는 까닭에만 남는다(memory.Store.Relink가 적는 「연결 <id>」). 두 끝을 적은 줄은 걸리지 않는다.
-func linkedFrom(c memory.LedgerChange) string {
-	id, ok := strings.CutPrefix(c.Basis, "연결 ")
-	if !ok || c.ProposalKind != memory.ChangeLink || !memory.ValidMemoryID(id) {
-		return ""
-	}
-	return id
-}
-
-// lastChange is the newest change of the memory id (isChangeOf), which the button above it reverts; "" for none. 남의 저장과
-// 남이 단 연결은 이 기억의 변경이 아니다: 되돌리면 남의 기억이 치워진다.
-func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (string, error) {
-	lines, err := st.LedgerAbout(id)
-	if err != nil {
-		return "", err
-	}
-	last, at := "", -1
-	for _, c := range lines {
-		i := l.index(c.ID)
-		if c.RevertOf != "" || i <= at {
-			continue
-		}
-		rows := memview.Rows(c, l.standings[c.ID], p.say)
-		if len(rows) == 0 || rows[0].Block == memview.BlockNothing || !isChangeOf(c, rows[0].Memory, id) {
-			continue
-		}
-		last, at = c.ID, i
-	}
-	return last, nil
 }
 
 // askRoom turns the buttons of p off and says why on its screen when there is no room to write.
@@ -464,16 +388,22 @@ func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, chang
 	if m.Split != nil || len(l.heads) == 0 {
 		return nil
 	}
-	key := "web.memory.undo.this"
+	var err error
 	if change == "" {
-		key = "web.memory.undo.last"
-		var err error
-		if change, err = p.lastChange(st, l, m.ID); err != nil || change == "" {
+		c, lines, ok, err := p.lastChange(st, l, m.ID)
+		if !ok || err != nil {
 			return err
 		}
+		now := lineOf(lines, m.ID, m.version) // 제목 아래의 문장은 지금 버전을 쓴 줄의 것이다
+		m.Press, err = p.paneButton(st, l, m.ID, c, back, "web.memory.undo.last", now != nil && now.ID == c.ID)
+		return err
 	}
-	var err error
-	m.Press, err = p.paneButton(st, l, m.ID, change, l.latest(), back, key)
+	read, err := st.LedgerChanges([]string{change})
+	if err != nil || len(read) == 0 {
+		return err
+	}
+	told := slices.ContainsFunc(memview.Rows(read[0], l.standings[change], p.say), func(r memview.Row) bool { return r.Memory == m.ID })
+	m.Press, err = p.paneButton(st, l, m.ID, read[0], back, "web.memory.undo.this", told)
 	return err
 }
 
@@ -534,8 +464,13 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 		one, many = "web.memory.done.redo", "web.memory.done.redo.many"
 	}
 	out := &message{Text: p.say(one)}
+	displaced, err := p.displacedBy(st, l, d)
+	if err != nil {
+		return nil, err
+	}
 	g, found := p.groupOf(l, l.latest(), d.at)
 	if !found {
+		out.Text += displaced
 		return out, nil
 	}
 	var keep func(memview.Row) bool
@@ -554,6 +489,7 @@ func (p *memoriesPager) pressed(st *memory.Store, l ledger, d doneNote, back str
 			out.Text += ". " + p.say("web.memory.done.passed", len(passed))
 		}
 	}
+	out.Text += displaced
 	if redo {
 		return out, nil
 	}
@@ -594,6 +530,46 @@ func (p *memoriesPager) undoNew(st *memory.Store, l ledger, out *message, change
 	return err
 }
 
+// displaced says which memories the line put out of use, each in a sentence after the others: "" for none. own are those the
+// press was about.
+func (p *memoriesPager) displaced(line memory.LedgerChange, own ...string) (out string) {
+	for _, was := range line.Before.Memories {
+		if now, ok := line.After[was.ID]; ok && !slices.Contains(own, was.ID) && was.State != memory.StateSuperseded && now.State == memory.StateSuperseded {
+			out += ". " + p.say("web.memory.done.displaced", was.Title)
+		}
+	}
+	return out
+}
+
+// displacedBy is displaced for the lines that the press d wrote: a memory of the change itself is not told, as its replacement is
+// what was asked for. 자리는 그사이 저장되거나 옮겨 온 기억이 차지하고 있을 수 있다.
+func (p *memoriesPager) displacedBy(st *memory.Store, l ledger, d doneNote) (out string, err error) {
+	from, to, _ := strings.Cut(d.wrote, ",")
+	var ids, firsts []string
+	for _, h := range l.heads[l.index(from) : l.index(to)+1] {
+		ids, firsts = append(ids, h.ID), append(firsts, l.firstOf(h))
+	}
+	wrote, err := st.LedgerChanges(ids)
+	if err != nil {
+		return "", err
+	}
+	read, err := st.LedgerChanges(firsts)
+	if err != nil {
+		return "", err
+	}
+	own := map[string][]string{}
+	for _, c := range read {
+		own[c.ID] = slices.Clone(c.Before.Created)
+		for _, m := range c.Before.Memories {
+			own[c.ID] = append(own[c.ID], m.ID)
+		}
+	}
+	for _, c := range wrote {
+		out += p.displaced(c, own[l.firstOf(l.head[c.ID])]...)
+	}
+	return out, nil
+}
+
 // restored is the notice of the restore of a version, by the line head.
 func (p *memoriesPager) restored(st *memory.Store, l ledger, head memory.LedgerHead, version int, back string) (*message, error) {
 	line, ok, err := p.webLine(st, l, head, memory.ChangeRestore)
@@ -613,12 +589,7 @@ func (p *memoriesPager) restored(st *memory.Store, l ledger, head memory.LedgerH
 	if i < 0 || !looksSame(history[i].Memory, after) && (history[i].Memory.Title != after.Title || history[i].Memory.Body != after.Body) {
 		return nil, nil
 	}
-	out := &message{Text: p.say("web.memory.done.restore", version)}
-	for _, was := range line.Before.Memories {
-		if now, ok := line.After[was.ID]; ok && was.ID != shown && now.State == memory.StateSuperseded && now.SupersededBy == shown {
-			out.Text += ". " + p.say("web.memory.done.displaced", was.Title)
-		}
-	}
+	out := &message{Text: p.say("web.memory.done.restore", version) + p.displaced(line, shown)}
 	if history[i].Memory.Pinned && !after.Pinned {
 		out.Text += ". " + p.say("web.memory.done.unpinned")
 	}

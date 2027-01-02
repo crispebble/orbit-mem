@@ -283,6 +283,8 @@ func TestMemories_기억_하나는_이어진_기억과_이력을_보인다(t *te
 	if st, code := w.tool(who.device, callBody(t, "memory_update", map[string]any{"id": id, "body": "배포 시간은 오후 2시다.", "version": 1}), &out); st != 200 || out.Error != nil {
 		t.Fatal(st, code, out.Error, ch)
 	}
+	// 바꾼 기억에는 마지막 변경 되돌리기와 앞 버전의 되살리기가 있다.
+	wantMemory(t, w.browser().get("/memories/"+id, who.cookie), 200, "마지막 변경 되돌리기", `aria-label="되살리기: 버전 1"`)
 	old := w.aged(memory.KindFact, "옛 배포 시간", 100_000, 50_000, func(m *memory.Memory) { m.State, m.SupersededBy = memory.StateSuperseded, id })
 	peer := w.aged(memory.KindLesson, "배포 전에 백업한다", 100_000, 40_000)
 	dropped := w.aged(memory.KindLesson, "치운 이웃", 100_000, 30_000, func(m *memory.Memory) { m.State = memory.StateRemoved })
@@ -303,8 +305,10 @@ func TestMemories_기억_하나는_이어진_기억과_이력을_보인다(t *te
 	page = p.get("/memories/"+old.ID, who.cookie)
 	wantMemory(t, page, 200, "새 기억으로 대체되어 AI가 떠올리지 않습니다", "이 기억을 대신하는 지금 기억입니다", `href="/memories/`+id+`"`, "이어진 기억")
 	wantMemory(t, p.get("/memories/"+dropped.ID, who.cookie), 200, "치운 기억이라 AI가 떠올리지 않습니다")
-	// 바꾼 기억에는 마지막 변경 되돌리기와 앞 버전의 되살리기가 있고, 원장에 줄이 없고 버전이 하나인 옛 기억에는 없다.
-	wantMemory(t, p.get("/memories/"+id, who.cookie), 200, "마지막 변경 되돌리기", `aria-label="되살리기: 버전 1"`)
+	// 옮겨 온 연결이 마지막이면 되살리기만 남고, 원장에 줄이 없고 버전이 하나인 옛 기억에는 아무 단추도 없다.
+	page = p.get("/memories/"+id, who.cookie)
+	wantMemory(t, page, 200, `aria-label="되살리기: 버전 1"`)
+	lacks(t, page, "마지막 변경")
 	lacks(t, p.get("/memories/"+old.ID, who.cookie), "되돌리기", "되살리기", "다시 적용")
 }
 
@@ -630,6 +634,7 @@ type history struct {
 	w            *web
 	who          someone
 	laptop, desk *computer
+	loose        map[string]bool // 치워진 기억에 대체된 채 남은 적이 있는 것(noteLoose)
 }
 
 func newHistory(t *testing.T) *history {
