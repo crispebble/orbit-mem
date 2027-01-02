@@ -324,6 +324,32 @@ func TestLedgerRead_깨진_줄이_있어도_대체와_연결을_읽는다(t *tes
 	}
 }
 
+// schema 8 전에 연결 제안을 받아들인 줄은 만든 연결을 before.link 하나에만 적는다: links만 보면 그 줄이 빠진다.
+func TestLedgerReadLinking_links가_없는_연결_제안의_줄도_준다(t *testing.T) {
+	s, _ := newTestStore(t)
+	a, b := "m-0000000000a1", "m-0000000000a2"
+	seedMemory(t, s, a, fact("하나", "하나의 글", ""))
+	seedMemory(t, s, b, fact("둘", "둘의 글", ""))
+	p, err := s.Propose(ProposalInput{Kind: ProposalLink, Title: "잇기", MemoryIDs: []string{a, b}, Payload: Payload{Note: "함께 본다"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Decide(DecideInput{ID: p.ID, Decision: "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`UPDATE ledger SET before=json_remove(before,'$.links') WHERE id=?`, res.LedgerID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LedgerLinking([]string{a})
+	if err != nil || !slices.Equal(lineIDs(got), []string{res.LedgerID}) {
+		t.Fatalf("%v %v, 바라는 줄 %s", lineIDs(got), err, res.LedgerID)
+	}
+	if got[0].Before.Link == "" || len(got[0].Before.Links) != 0 {
+		t.Fatalf("바탕: 줄이 link만 적지 않는다: %+v", got[0].Before)
+	}
+}
+
 // 줄마다 버전 이력이나 연결을 다시 훑으면 기억과 변경이 함께 늘 때 화면이 열리지 않는다: 찾을 것은 한 번만 읽어 둔다.
 func TestLedgerRead_줄마다_다른_표를_다시_읽지_않는다(t *testing.T) {
 	s, _ := newTestStore(t)
