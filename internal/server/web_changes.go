@@ -554,7 +554,7 @@ func (p *changesPager) groupHead(g memview.Group) (icon, who string) {
 // undone says who took the change back and when.
 func (p *changesPager) undone(by memory.LedgerHead) string {
 	who := p.writer(&memory.LedgerChange{LedgerEntry: memory.LedgerEntry{Channel: by.Channel, Connection: by.Connection, Host: by.Host}})
-	return p.sentence(by.At, who, p.say("web.memory.did.reverted"))
+	return p.sentence(by.Written, who, p.say("web.memory.did.reverted"))
 }
 
 // rowHref is the address of the change of r, "" for a row with no one memory to open: one of several memories, one
@@ -898,7 +898,11 @@ func (p *changesPager) changed(st *memory.Store, l ledger, change, id string) (*
 		text = rows[at].Text
 	}
 	line := l.head[change]
-	when := p.sentence(line.At, p.writer(&c), text)
+	when := p.sentence(line.Written, p.writer(&c), text)
+	// 끊겨 있던 컴퓨터의 쓰기는 이력에는 쓴 때로, 묶음에는 닿은 때로 놓인다: 둘이 다르면 닿은 때를 따로 말한다.
+	if came := p.when(line.At); came != p.when(line.Written) {
+		when += " · " + p.say("web.memory.arrived", came)
+	}
 	view := &changeView{}
 	if !standing.Live {
 		// 되돌린 변경의 바뀐 곳은 지금 글에 없다: 지금 글과 누가 되돌렸는지만 보인다.

@@ -21,7 +21,10 @@ import (
 // LedgerHead is a ledger line without its text and without what it replaced.
 type LedgerHead struct {
 	ID string
-	At int64 // Unix ms
+	At int64 // Unix ms, when the line was recorded
+	// Written is when the change was made (Unix ms), the time the history of a memory gives its version. It is At
+	// but for a late write, which is recorded later than it was made.
+	Written int64
 	// Kind is the kind of the change (ChangeSave and the others).
 	Kind string
 	// Actor, Channel, Session, Host and Connection are those of LedgerEntry.
@@ -68,6 +71,9 @@ type LedgerChange struct {
 	Stuck error
 }
 
+// Written is when the change of the line was made (LedgerHead.Written).
+func (c LedgerChange) Written() int64 { return c.madeAt() }
+
 // ErrMovesTogether is the ErrNotRevertable of a change that moves with others (ChangeStanding.With) when one of them
 // cannot be reverted or some are in effect and some are not.
 var ErrMovesTogether error = movesTogether{ErrNotRevertable}
@@ -82,7 +88,8 @@ func (s *Store) LedgerHeads() ([]LedgerHead, error) { return ledgerHeads(s.db) }
 // ledgerHeads는 LedgerHeads다. 차례는 rowid다: 때(at)는 같을 수도, 시계가 뒤로 가 거꾸로일 수도 있다.
 func ledgerHeads(q querier) ([]LedgerHead, error) {
 	rows, err := q.Query(`SELECT id,at,proposal_kind,actor,channel,session,host,connection,revert_of,reverted_by,
-		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteOp + `'),'') ELSE '' END FROM ledger ORDER BY rowid`)
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteOp + `'),'') ELSE '' END,
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteMade + `'),at) ELSE at END FROM ledger ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +97,7 @@ func ledgerHeads(q querier) ([]LedgerHead, error) {
 	var out []LedgerHead
 	for rows.Next() {
 		var h LedgerHead
-		if err := rows.Scan(&h.ID, &h.At, &h.Kind, &h.Actor, &h.Channel, &h.Session, &h.Host, &h.Connection, &h.RevertOf, &h.RevertedBy, &h.Op); err != nil {
+		if err := rows.Scan(&h.ID, &h.At, &h.Kind, &h.Actor, &h.Channel, &h.Session, &h.Host, &h.Connection, &h.RevertOf, &h.RevertedBy, &h.Op, &h.Written); err != nil {
 			return nil, err
 		}
 		out = append(out, h)

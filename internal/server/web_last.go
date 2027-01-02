@@ -335,11 +335,8 @@ func (p *memoriesPager) says(c memory.LedgerChange, id string, o outcome, told b
 	did := p.didTo(c, id)
 	var out []string
 	if !told {
-		at := c.At
-		if wrote(c, id) { // 이력은 버전을 쓴 때를 적는다: 늦게 온 쓰기의 줄은 그보다 나중에 적힌다
-			at = cmp.Or(c.After[id].UpdatedAt, at)
-		}
-		out = append(out, p.say("web.memory.press.change", p.when(at), strings.Join(did, ", ")))
+		// 이력은 버전을 쓴 때를 적는다: 늦게 온 쓰기의 줄은 그보다 나중에 적힌다.
+		out = append(out, p.say("web.memory.press.change", p.when(c.Written()), strings.Join(did, ", ")))
 	} else if len(did) > 1 {
 		out = append(out, strings.Join(did, ", "))
 	}

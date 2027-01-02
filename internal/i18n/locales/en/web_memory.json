@@ -1,4 +1,5 @@
 {
+  "web.memory.arrived": "reached the server %s",
   "web.memory.back": "Back to the list",
   "web.memory.block.file": "This change also changed a file, so it cannot be undone here",
   "web.memory.block.forgotten": "It cannot be undone: a memory was deleted for good",

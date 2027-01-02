@@ -949,3 +949,19 @@ func TestUndo_대신해_저장한_뒤_옛_기억이_되살아나면_단추가_�
 	h.w.later(time.Minute)
 	h.refused(buttonAt(h, id, "마지막 변경 함께 되돌리기"), "이미 앞의 글입니다")
 }
+
+// 연결만 한 늦은 쓰기는 버전을 남기지 않지만, 단추 곁의 때도 변경 화면의 제목 아래처럼 쓴 때다.
+func TestUndo_늦게_온_연결의_단추_곁의_때는_변경_화면의_때와_같다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	ids := h.plain("가", "나")
+	h.desk.sync()
+	late := h.desk.make("memory_update", map[string]any{"id": ids["나"], "link": []any{map[string]any{"id": ids["가"]}}})
+	h.w.later(3 * time.Hour)
+	h.desk.send(late, time.Second)
+	change := h.w.lines(h.who.User)[0].ID
+	at, ok := strings.CutSuffix(saidOf(h.page("/memories/"+ids["나"])), " 연결")
+	if when := whenOf(h.page("/changes/" + change + "/" + ids["나"])); !ok || !strings.HasPrefix(when, at+"에 ") {
+		t.Errorf("곁의 때 %q, 제목 아래 %q", at, when)
+	}
+}

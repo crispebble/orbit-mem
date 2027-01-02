@@ -1,4 +1,5 @@
 {
+  "web.memory.arrived": "서버에는 %s에 도착했습니다",
   "web.memory.back": "목록으로",
   "web.memory.block.file": "파일을 함께 바꾼 변경이라 여기서 되돌릴 수 없습니다",
   "web.memory.block.forgotten": "완전히 지운 기억이 있어 되돌릴 수 없습니다",
