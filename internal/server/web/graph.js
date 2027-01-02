@@ -378,6 +378,7 @@
       return [...out.values()];
     };
     const lines = new Map(), line = (a, b, old) => { const key = a < b ? a + ' ' + b : b + ' ' + a; if (!lines.has(key)) lines.set(key, { a, b, old }); };
+    // 안쪽 궤도는 아홉까지다: 승인된 시안의 수이고, 더 많으면 점이 겹친다. 모든 이어진 기억은 아래 목록에 있다
     const inner = ties(center).slice(0, 9), taken = new Set([center].concat(inner.map((t) => t.id)));
     const start = inner.length === 1 ? -32 : inner.length === 2 ? -152 : inner.length === 3 ? -148 : -90;
     const nodes = [Object.assign(by.get(center), { ring: 0, deg0: 0, size: 7, old: false })];
@@ -412,12 +413,13 @@
 
   /* ── 기억 화면 ── */
   const column = document.querySelector('[data-part="memory"]');
-  if (column && window.orbitMem && document.createElement('canvas').getContext('2d')) orbits(column);
+  if (column) orbits(column);
 
   // 기억 칸(column)의 작은 그래프를 칸의 내용과 함께 새로 그린다. 그래프는 화면에 보일 때 그린다: 좁은 화면의 목록만 보는
   // 사람은 받지 않는다. 점과 목록의 줄은 서로를 밝히고, 점을 누르면 줄을 누른 것과 같다(app.js가 부분만 바꾼다).
   function orbits(column) {
-    document.documentElement.classList.add('orbits'); // 칸의 자리를 연다(memory.css): 그리기 전부터 높이가 같다
+    // 상자의 자리는 처음부터 있다(memory.css). 그리지 못하는 화면에서는 감춘다
+    const able = window.orbitMem && document.createElement('canvas').getContext('2d');
     let graph = null, seen = null, turn = 0;
     function draw() {
       const mine = ++turn;
@@ -426,6 +428,7 @@
       graph = null;
       const box = column.querySelector('[data-orbit]');
       if (!box) return;
+      if (!able) { box.hidden = true; return; }
       const rows = new Map([...column.querySelectorAll('.ties a')].map((a) => [a.id.slice('tie-'.length), a]));
       for (const [id, a] of rows) {
         const on = () => graph?.hover(id), off = () => graph?.hover(null);
@@ -519,7 +522,7 @@
     // 연 자리가 없으면 키보드로 닫았을 때만 찾기 칸으로 간다.
     function select(id, from, by) {
       sel = dotsAt.has(id) ? id : '';
-      // 고른 기억은 이 이력에 적어 둔다: 「기억 열기」로 갔다가 돌아오면 같은 카드다. 주소는 바꾸지 않는다
+      // 고른 기억은 이 이력의 at(기억 id)에 적어 둔다(app.js의 key 곁에는 이것뿐이다): 「기억 열기」로 갔다가 돌아오면 같은 카드다. 주소는 바꾸지 않는다
       history.replaceState({ ...history.state, at: sel }, '');
       const mine = ++asked;
       // 단추를 눌러도 초점을 주지 않는 브라우저에서는 닫을 때 body다

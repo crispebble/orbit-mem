@@ -302,10 +302,14 @@ body.graph-on {
   background: radial-gradient(70% 60% at 62% 44%, #101a33 0, #070b16 58%, #04060c) #04060c;
   color: var(--text);
 }
+/* 작은 그래프의 상자는 밝은 화면에서도 밤하늘이라 그 위의 유리는 그래프 화면의 값이다. 아래의 불투명 규칙보다 앞에 둔다 */
+.gorbit { --glass: #141a28b8; --glass-solid: #121826; --glass-line: #dce4f524; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .gorbit { --glass: var(--glass-solid); }
   body.graph-on { --glass: var(--glass-solid); --glass-bar: var(--glass-solid); }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .gorbit { --glass: var(--glass-solid); }
   body.graph-on { --glass: var(--glass-solid); --glass-bar: var(--glass-solid); }
 }
 .graph-on .sky { display: none; }
@@ -381,17 +385,19 @@ body:not(.graph-on) #graph { display: none; }
 .gmore { margin-top: 4px; color: var(--faint); font-size: 12px; }
 .gcard .gopen { display: flex; height: var(--form); margin-top: 14px; font-size: var(--ui); }
 
-/* 기억 하나의 작은 그래프(orbitGraph.around). 스크립트와 캔버스가 있는 화면(html.orbits)에서만 자리가 있고, 자료를 못 받으면
-   hidden이다. 밝은 화면에서도 밤하늘이다. 위로 끌면 화면이 넘어가게 세로 밀기는 브라우저에 둔다. */
+/* 기억 하나의 작은 그래프(orbitGraph.around). 스크립트가 켜진 화면에서는 처음부터 제 높이의 자리가 있다: 그린 뒤에 열면
+   글이 밀리고, app.js가 되돌린 자리가 어긋난다. 그리지 못하면(캔버스 없음, 자료 실패) graph.js가 hidden으로 감춘다.
+   밝은 화면에서도 밤하늘이다. 위로 끌면 화면이 넘어가게 세로 밀기는 브라우저에 둔다. */
 .gorbit { display: none; }
-.orbits .gorbit:not([hidden]) { display: block; position: relative; height: 340px; margin-top: 12px; overflow: hidden; border-radius: 16px; background: radial-gradient(90% 80% at 50% 46%, #14213f 0, #0a1020 52%, #060910) #0a1020; box-shadow: 0 18px 40px -26px #0a1020; }
+@media (scripting: enabled) {
+  .gorbit:not([hidden]) { display: block; position: relative; height: 340px; margin-top: 12px; overflow: hidden; border-radius: 16px; background: radial-gradient(90% 80% at 50% 46%, #14213f 0, #0a1020 52%, #060910) #0a1020; box-shadow: 0 18px 40px -26px #0a1020; }
+}
 .gorbit > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
 .gorbit > canvas.point { cursor: pointer; }
-.gorbit > a.ic { position: absolute; z-index: 2; top: 10px; right: 10px; --glass: #141a28b8; border-color: #dce4f524; border-radius: 9px; background: var(--glass); color: #dce6fa; }
+.gorbit > a.ic { position: absolute; z-index: 2; top: 10px; right: 10px; border-radius: 9px; background: var(--glass); color: #dce6fa; }
 .gorbit > a.ic:hover { background: #2a3346; color: #fff; }
 .ties a.lit { background: var(--wash); }
-@media (max-width: 767px) { .orbits .gorbit:not([hidden]) { height: 350px; margin-inline: -6px; } }
-.gorbit > canvas.point { cursor: pointer; }
+@media (scripting: enabled) and (max-width: 767px) { .gorbit:not([hidden]) { height: 350px; margin-inline: -6px; } }
 
 @media (max-width: 1099px) {
   .page-graph .find .menu-on { display: grid; }
