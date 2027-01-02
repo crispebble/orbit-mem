@@ -127,3 +127,41 @@ func TestPlaces_이름이_겹치는_저장소는_앞의_이름까지_붙인다(t
 		t.Errorf("%q, 바라는 것 %q", got, want)
 	}
 }
+
+func TestPlaces_처음_다섯_제품은_정한_색이고_저장소는_그_옅은_색이다(t *testing.T) {
+	var ms []memory.Memory
+	pairs := map[string]string{}
+	for i := range 6 {
+		name := fmt.Sprintf("p%d", i)
+		ms = append(ms, scoped(int64(100+i), "product:"+name), scoped(int64(200+i), "project:example.com/acme/"+name))
+		pairs["example.com/acme/"+name] = name
+	}
+	ms = append(ms, scoped(1, "global"))
+	by := placesBy(Places(ms, pairs, nil))
+	if got := by["global"].Color; got != "#cbd7f0" {
+		t.Errorf("모든 일 %s", got)
+	}
+	for i, want := range []string{"#5b93ff", "#f5b75c", "#ff7f8e", "#4fd6c4", "#a98bff"} {
+		if got := by[fmt.Sprintf("product:p%d", i)].Color; got != want {
+			t.Errorf("%d번째 %s, 바라는 것 %s", i+1, got, want)
+		}
+	}
+	channels := func(c string) (out [3]int) {
+		if _, err := fmt.Sscanf(c, "#%02x%02x%02x", &out[0], &out[1], &out[2]); err != nil {
+			t.Fatal(c, err)
+		}
+		return out
+	}
+	for i := range 6 {
+		product := channels(by[fmt.Sprintf("product:p%d", i)].Color)
+		repo := channels(by[fmt.Sprintf("project:example.com/acme/p%d", i)].Color)
+		if repo == product {
+			t.Errorf("%d번째 저장소가 제품과 같은 색이다", i+1)
+		}
+		for n := range 3 {
+			if repo[n] < product[n] {
+				t.Errorf("%d번째 저장소 %v가 제품 %v의 옅은 색이 아니다", i+1, repo, product)
+			}
+		}
+	}
+}

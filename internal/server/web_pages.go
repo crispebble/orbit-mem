@@ -43,6 +43,11 @@ func (s *Server) appScript(w http.ResponseWriter, r *http.Request, _ Identity) {
 	s.asset(w, r, "app.js", "text/javascript; charset=utf-8")
 }
 
+// graphScript draws the graph page, which alone loads it.
+func (s *Server) graphScript(w http.ResponseWriter, r *http.Request, _ Identity) {
+	s.asset(w, r, "graph.js", "text/javascript; charset=utf-8")
+}
+
 // asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
 // the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
 func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {

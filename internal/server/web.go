@@ -37,14 +37,14 @@ const (
 var pageFiles embed.FS
 
 // pageParts are the other files a page takes templates from.
-var pageParts = map[string][]string{"memories": {"memory.html"}, "changes": {"memory.html"}}
+var pageParts = map[string][]string{"memories": {"memory.html"}, "changes": {"memory.html"}, "graph": {"memory.html"}}
 
 // pageTemplates are the pages, each with its own "main" inside one of two frames: "app" (layout of a logged-in page, with
 // the sidebar) and "layout" (a page without a web login).
 var pageTemplates = func() map[string]*template.Template {
 	out := map[string]*template.Template{}
 	for _, name := range []string{"login", "password", "connections", "access", "revoke", "consent", "return", "setup", "signup", "closed", "problem",
-		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account", "memories", "changes"} {
+		"users", "user", "adduser", "link", "linkask", "confirm", "settings", "account", "memories", "changes", "graph"} {
 		files := []string{"web/layout.html", "web/app.html", "web/drawing.html"}
 		for _, part := range pageParts[name] {
 			files = append(files, "web/"+part)

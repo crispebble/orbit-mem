@@ -203,6 +203,7 @@ type memoryData struct {
 	When, Note, Why  string
 	Said, Unverified []string
 	Ties             []tie
+	InGraph          bool          // 그래프 화면에 점이 있다: 작은 그래프의 자리를 낸다
 	Versions         []versionData // 새것부터
 	Count            int           // 쓰인 적이 있는 버전의 수
 	Change           *changeView   // 바뀐 것에서 연 기억: 본문 자리에 바뀐 곳을 함께 보인다
@@ -274,24 +275,15 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 		return nil, memory.ErrNotFound
 	}
 	token := s.sessionToken(r)
-	u, err := s.accounts.Session(token)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := s.accounts.Devices(user)
-	if err != nil {
-		return nil, err
-	}
-	pairs, err := s.accounts.ProductPairs(user)
+	from, err := s.placing(token, user)
 	if err != nil {
 		return nil, err
 	}
 	v := newView(r, "web.menu.memories")
 	page := &memoriesPager{warn: s.logMemories, say: v.T, view: v, now: s.accounts.Now(), devices: map[string]Device{}, q: q, open: open,
 		d: &memoriesData{Show: "list", Query: q, ListHref: "/memories"}}
-	names := map[string]string{}
-	for _, d := range devices {
-		page.devices[d.ID], names[d.ID] = d, d.Name
+	for _, d := range from.devices {
+		page.devices[d.ID] = d
 	}
 	if err := s.askRoom(token, page); err != nil {
 		return nil, err
@@ -305,7 +297,7 @@ func (s *Server) memoriesView(r *http.Request, user string, q listQuery, open st
 			start := s.start()
 			page.d.Start = &start
 		} else {
-			page.place(u.Space, all, pairs, names)
+			page.place(from.space, all, from.pairs, from.names)
 			if err := page.fill(st, all); err != nil {
 				return err
 			}
@@ -353,6 +345,32 @@ func (p *memoriesPager) write(st *memory.Store, opts screenOpts) error {
 	return err
 }
 
+// placing is what the places of the memories of an account are made of, beside the memories.
+type placing struct {
+	space        string
+	devices      []Device          // 해제한 것도 있다
+	pairs, names map[string]string // memview.Places
+}
+
+// placing reads what the places of user, who is logged in with token, are made of.
+func (s *Server) placing(token, user string) (out placing, err error) {
+	u, err := s.accounts.Session(token)
+	if err != nil {
+		return out, err
+	}
+	out = placing{space: u.Space, names: map[string]string{}}
+	if out.devices, err = s.accounts.Devices(user); err != nil {
+		return out, err
+	}
+	if out.pairs, err = s.accounts.ProductPairs(user); err != nil {
+		return out, err
+	}
+	for _, d := range out.devices {
+		out.names[d.ID] = d.Name
+	}
+	return out, nil
+}
+
 // memoriesPager makes a memoriesData of the memories of one store.
 type memoriesPager struct {
 	warn    func(error) // 화면을 막지 않는 읽기 실패를 기록한다
@@ -364,6 +382,8 @@ type memoriesPager struct {
 	open    string // 연 기억. 비면 목록만 연 것이다
 	d       *memoriesData
 
+	all    []memory.Memory          // place가 받은 모든 기억
+	listed []memview.Place          // place가 만든 적용 대상
 	places map[string]memview.Place // scope → 적용 대상
 	byID   map[string]memory.Memory
 	splits map[string][]memory.Split
@@ -371,9 +391,10 @@ type memoriesPager struct {
 	off bool // 용량이나 디스크가 모자라 단추를 끈다
 }
 
-// place fills the places of the sidebar and the heading. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
-func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names map[string]string) {
+// place fills the places of the sidebar and the heading, and gives the places it made. 색과 순서가 흔들리지 않게 치운 것과 대체된 것까지 모든 기억을 준다.
+func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names map[string]string) []memview.Place {
 	list := memview.Identify(space, memview.Places(all, pairs, names))
+	p.all, p.listed = all, list
 	p.places, p.byID = map[string]memview.Place{}, map[string]memory.Memory{}
 	for _, at := range list {
 		p.places[at.Scope] = at
@@ -408,6 +429,7 @@ func (p *memoriesPager) place(space string, all []memory.Memory, pairs, names ma
 	} else {
 		p.d.ListHref = "/memories?in=" + p.q.In
 	}
+	return list
 }
 
 // here says whether m applies to the place of the query. 제품은 그 저장소와 폴더의 것을 담는다.
@@ -428,12 +450,24 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 		p.q.sort(out)
 		return out, false, nil
 	}
+	if out, err = p.matching(st, len(all), keep); err != nil {
+		return nil, false, err
+	}
+	capped = len(out) > searchMost
+	out = out[:min(len(out), searchMost)]
+	p.q.sort(out)
+	return out, capped, nil
+}
+
+// matching are the memories keep accepts that a search for the words of the query finds, the most relevant first, all of them.
+// of is how many memories the store holds.
+func (p *memoriesPager) matching(st *memory.Store, of int, keep func(memory.Memory) bool) (out []memory.Memory, err error) {
 	// AI가 쓰는 찾기와 같은 것이다. 한도를 화면의 거르기보다 먼저 걸면 뒤에 있는 맞는 기억이 사라지므로 모두 받는다.
 	// Enter(Near)는 처음부터 비슷한 말까지 보고, 치는 동안에는 낱말이 맞는 것이 없을 때만 본다.
 	for _, related := range []bool{p.q.Near, true} {
-		hits, err := st.Find(memory.FindInput{Query: p.q.Q, AllProjects: true, States: p.q.states(), Related: related, Limit: len(all) + 1})
+		hits, err := st.Find(memory.FindInput{Query: p.q.Q, AllProjects: true, States: p.q.states(), Related: related, Limit: of + 1})
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		for _, h := range hits {
 			if m, ok := p.byID[h.ID]; ok && keep(m) {
@@ -444,10 +478,7 @@ func (p *memoriesPager) found(st *memory.Store, all []memory.Memory) (out []memo
 			break
 		}
 	}
-	capped = len(out) > searchMost
-	out = out[:min(len(out), searchMost)]
-	p.q.sort(out)
-	return out, capped, nil
+	return out, nil
 }
 
 // openSplits reads the marks of split texts. One that cannot be read is logged and left out: the page still opens.
@@ -714,7 +745,8 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 	if err != nil {
 		return nil, err
 	}
-	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body, version: m.Version}
+	d := &memoryData{V: p.view, ID: id, Back: p.d.ListHref, Title: m.Title, Body: m.Body, version: m.Version,
+		InGraph: memview.InGraph(p.all, p.listed, id)}
 	p.chips(d, m)
 	switch m.State {
 	case memory.StateSuperseded:
