@@ -354,6 +354,15 @@ func undoCases() []undoCase {
 				})
 			}
 		}},
+		// 대체 줄은 살아 있지만 다가 그 뒤로 바뀌어 되돌릴 수 없다. 가를 쓴 줄도 아니라 가의 화면에서 더 할 일이 없다.
+		{name: "가로 대체된 다를 되살림", want: map[string]string{"가": wantNoButton, "다": wantAsBefore}, make: func(h *history, _ bool) (map[string]string, func()) {
+			ids := h.plain("다", "가")
+			h.must(func(st *memory.Store) error {
+				_, err := st.SupersedeAs(ids["다"], ids["가"], "새것", who(h))
+				return err
+			})
+			return ids, func() { h.follow(buttonAt(h, ids["다"], "되살리기: 버전 1")) }
+		}},
 		{name: "배우는 정리가 다를 가에 합침", want: all(wantNoButton, "가", "다"), make: func(h *history, _ bool) (map[string]string, func()) {
 			ids := h.plain("다", "가")
 			return ids, func() { h.mergeInto(ids["가"], ids["다"]) }
@@ -921,4 +930,22 @@ func TestUndo_옮겨_온_변경의_화면은_함께_떼이는_기억을_모두_�
 		return
 	}
 	t.Fatal("옮겨 온 변경의 단추가 없다")
+}
+
+// 가를 쓴 대체 줄은 다가 그 뒤로 바뀌었어도 가의 마지막 변경이다: 단추를 두고, 누르면 까닭을 말한다.
+func TestUndo_대신해_저장한_뒤_옛_기억이_되살아나면_단추가_까닭을_말한다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	old := h.seed("다")
+	var id string
+	h.must(func(st *memory.Store) error {
+		m, err := st.Save(memory.SaveInput{Kind: memory.KindFact, Title: "가", Body: "가의 글이다.", Scope: memory.ScopeGlobal, Supersedes: []string{old},
+			Who: h.session("s-가"), Source: memory.Source{Kind: memory.SourceQuote, Excerpt: "가의 글이다."}})
+		id = m.ID
+		return err
+	})
+	h.w.later(time.Minute)
+	h.follow(buttonAt(h, old, "되살리기: 버전 1"))
+	h.w.later(time.Minute)
+	h.refused(buttonAt(h, id, "마지막 변경 함께 되돌리기"), "이미 앞의 글입니다")
 }

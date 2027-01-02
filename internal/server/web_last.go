@@ -66,13 +66,22 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (c mem
 			continue
 		}
 		if wrote(c, id) || replacedOthers(&c, id) || !wroteOthers(c, id) {
-			return c, lines, !c.Imported, nil // 옮겨 온 줄의 단추는 그때 온 것 모두를 다룬다
+			// 옮겨 온 줄의 단추는 그때 온 것 모두를 다룬다.
+			return c, lines, !c.Imported && !(l.standings[c.ID].Live && p.overtaken(c, id)), nil
 		}
 		if only, err := linkedOnly(m, c, lines); !only || err != nil {
 			return c, lines, false, err
 		}
 	}
 	return c, lines, false, nil
+}
+
+// overtaken says whether the change c only put others out of use for the memory id, without writing it, and one of them is not
+// so any more: undoing c is always refused then, and the memory itself has nothing to take back.
+func (p *memoriesPager) overtaken(c memory.LedgerChange, id string) bool {
+	return !wrote(c, id) && slices.ContainsFunc(c.Before.Memories, func(old memory.Memory) bool {
+		return old.State != memory.StateSuperseded && c.After[old.ID].SupersededBy == id && p.byID[old.ID].SupersededBy != id
+	})
 }
 
 // linkedOnly says whether it is certain that the change c has the memory m only as an end of a link. lines are the lines
