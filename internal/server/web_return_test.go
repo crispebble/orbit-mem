@@ -489,12 +489,20 @@ func TestMemories_남의_id로는_아무것도_읽거나_바꾸지_못한다(t *
 			if !strings.Contains(rt.pattern, "{") && got.Code != 200 { // 거절만 하는 길은 아무것도 보이지 않는다
 				t.Errorf("%s: 제 화면에 %d", rt.pattern, got.Code)
 			}
-			refused := 404 // 쓰는 길은 하지 못한 까닭을 보인다
-			if strings.HasPrefix(rt.pattern, "POST ") {
-				refused = 409
+			if !strings.Contains(rt.pattern, "{") {
+				continue
 			}
-			if strings.Contains(rt.pattern, "{") && got.Code != refused {
-				t.Errorf("%s: 남의 id에 %d", rt.pattern, got.Code)
+			// 남의 id는 지어낸 id와 같은 답이다: 있는지도 알 수 없다.
+			invented := p.asksMemory(rt, me, "m-ffffffffffff", "l-ffffffffffff")
+			if got.Code != 404 || invented.Code != 404 || got.Body.String() != invented.Body.String() {
+				t.Errorf("%s: 남의 id에 %d, 지어낸 id에 %d, 글이 같은가 %v", rt.pattern, got.Code, invented.Code, got.Body.String() == invented.Body.String())
+			}
+			// 화면이 본 마지막 줄이 제 것이어도 남의 변경은 없는 변경이다.
+			if method, at, _ := strings.Cut(rt.pattern, " "); method == "POST" && strings.Contains(at, "{change}") {
+				form := url.Values{"account": {accountMark(me.ID)}, "through": {lines[me.ID][0]}, "seen": {"0"}}
+				if got := p.post(strings.Replace(at, "{change}", lines[other.ID][0], 1), me.cookie, form); got.Code != 404 {
+					t.Errorf("%s, 제 through: 남의 변경에 %d", rt.pattern, got.Code)
+				}
 			}
 		}
 	}

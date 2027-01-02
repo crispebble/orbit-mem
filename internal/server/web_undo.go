@@ -499,6 +499,10 @@ type rowBlocked struct{ why string }
 
 func (e rowBlocked) Error() string { return "the row has no button" }
 
+// errMissing refuses a write that names a change or a memory the account does not have and did not delete. It is
+// answered as the screen of an id that is not there (404): 남의 id와 지어낸 id의 답은 같다.
+var errMissing = errors.New("the account has no such change or memory")
+
 func (s *Server) undoChange(w http.ResponseWriter, r *http.Request, id Identity) {
 	s.pressChange(w, r, id.User, false)
 }
@@ -572,6 +576,10 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		l, err := ledgerOf(st)
 		if err != nil {
 			return done, err
+		}
+		// 완전히 지운 기억의 줄은 원장에 남는다: 없는 것은 이 계정의 것이 아니다.
+		if _, ok := l.head[change]; !ok {
+			return done, errMissing
 		}
 		rows, err := selected(st, l)
 		if err != nil {
@@ -706,14 +714,19 @@ func (s *Server) writeMemory(w http.ResponseWriter, r *http.Request, user, verb,
 		return
 	}
 	s.answerWrite(w, r, p, user, verb, cmp.Or(s.returnTo(r.PostForm.Get("back")), "/memories/"+mid), func(st *memory.Store, who memory.Who) (doneNote, error) {
-		d, err := do(st, who)
 		// 지운 기억은 「없는 기억」이 아니라 지웠다고 말한다.
-		if errors.Is(err, memory.ErrNotFound) {
-			if gone, e := st.IsForgotten(mid, ""); e != nil {
-				return d, e
-			} else if gone {
-				return d, memory.ErrForgotten
+		gone := func() error {
+			if forgotten, err := st.IsForgotten(mid, ""); err != nil || !forgotten {
+				return err
 			}
+			return memory.ErrForgotten
+		}
+		if _, err := st.Get(mid); errors.Is(err, memory.ErrNotFound) {
+			return doneNote{}, cmp.Or(gone(), errMissing)
+		}
+		d, err := do(st, who)
+		if errors.Is(err, memory.ErrNotFound) { // 묻고 쓰는 사이에 지웠다
+			return d, cmp.Or(gone(), err)
 		}
 		return d, err
 	})
@@ -733,6 +746,12 @@ func (s *Server) answerWrite(w http.ResponseWriter, r *http.Request, p *memories
 		http.Redirect(w, r, done.addTo(back), http.StatusSeeOther)
 	case errors.Is(err, ErrNoSession):
 		s.loggedOut(w, r)
+	case errors.Is(err, errMissing):
+		list := problemData{"/memories", "web.memory.missing.back"}
+		if strings.HasPrefix(r.URL.Path, "/changes") {
+			list = problemData{"/changes", "web.memory.changes.back"}
+		}
+		s.titledProblem(w, r, http.StatusNotFound, "web.problem.title", "web.memory.missing", list)
 	default:
 		s.refuse(w, r, user, verb, back, err)
 	}
