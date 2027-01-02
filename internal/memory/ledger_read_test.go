@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -200,6 +201,107 @@ func TestLedgerReadAbout_기억_하나의_줄만_새것부터_준다(t *testing.
 	for _, id := range []string{"m-ffffffffffff", "%"} {
 		if none, err := s.LedgerAbout(id); err != nil || len(none) != 0 {
 			t.Errorf("%q: %q %v", id, lineIDs(none), err)
+		}
+	}
+}
+
+// 대체한 줄은 대신한 기억을 Targets에 적지 않을 수 있고, 되돌린 대체는 지금의 상태에 없다.
+func TestLedgerReadReplacedBy_되돌린_대체도_주고_다른_줄은_주지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	winner, loser := "m-0000000000a1", "m-0000000000a2"
+	seedMemory(t, s, winner, fact("새것", "새 글", ""))
+	seedMemory(t, s, loser, fact("옛것", "옛 글", ""))
+	c.t = c.t.Add(time.Hour)
+	changeBy(t, s, bodyEdit(loser, "고친 옛 글"))
+	if got, err := s.LedgerReplacedBy(winner); err != nil || len(got) != 0 {
+		t.Fatalf("대체하기 전: %v %v", lineIDs(got), err)
+	}
+	c.t = c.t.Add(time.Hour)
+	if _, err := s.SupersedeAs(loser, winner, "새것", ai); err != nil {
+		t.Fatal(err)
+	}
+	heads := headsOf(t, s)
+	line := heads[len(heads)-1].ID
+	about, err := s.LedgerAbout(winner)
+	if err != nil || slices.Contains(lineIDs(about), line) {
+		t.Fatalf("바탕: 대체한 줄이 대신한 기억의 줄이다: %v %v", lineIDs(about), err)
+	}
+	want := func(at string, ids ...string) {
+		t.Helper()
+		if got, err := s.LedgerReplacedBy(winner); err != nil || !slices.Equal(lineIDs(got), ids) {
+			t.Errorf("%s: %v %v, 바라는 것 %v", at, lineIDs(got), err, ids)
+		}
+	}
+	want("대체한 뒤", line)
+	c.t = c.t.Add(time.Hour)
+	back := changeBy(t, s, reverting(line))
+	want("되돌린 뒤", line)
+	c.t = c.t.Add(time.Hour)
+	want("다시 적용한 뒤", changeBy(t, s, reverting(back)), line)
+	if got, err := s.LedgerReplacedBy(loser); err != nil || len(got) != 0 {
+		t.Errorf("대체된 쪽: %v %v", lineIDs(got), err)
+	}
+}
+
+func TestLedgerReadLinking_그_기억들의_연결을_더하거나_뗀_줄만_준다(t *testing.T) {
+	s, c := newTestStore(t)
+	a, b, other, far := "m-0000000000a1", "m-0000000000a2", "m-0000000000a3", "m-0000000000a4"
+	for i, id := range []string{a, b, other, far} {
+		seedMemory(t, s, id, fact(fmt.Sprintf("사실 %d", i), fmt.Sprintf("%d번 글", i), ""))
+	}
+	last := func() string {
+		heads := headsOf(t, s)
+		return heads[len(heads)-1].ID
+	}
+	link := func(from, to string) string {
+		c.t = c.t.Add(time.Hour)
+		if _, _, err := s.Link(LinkInput{From: from, To: to, Origin: LinkOriginAI, Who: ai}); err != nil {
+			t.Fatal(err)
+		}
+		return last()
+	}
+	made, away := link(a, b), link(other, far)
+	c.t = c.t.Add(time.Hour)
+	changeBy(t, s, bodyEdit(a, `"links":["l-1"]을 말하는 글`)) // 연결을 말하는 글이지 연결이 아니다
+	c.t = c.t.Add(time.Hour)
+	if _, err := s.Unlink(a, b, LinkOriginAI, "", ai); err != nil {
+		t.Fatal(err)
+	}
+	gone := last()
+	back := changeBy(t, s, reverting(gone))
+	for _, x := range []struct {
+		ids, want []string
+	}{{[]string{a}, []string{back, gone, made}}, {[]string{b}, []string{back, gone, made}}, {[]string{far}, []string{away}},
+		{[]string{a, other}, []string{back, gone, away, made}}, {nil, nil}} {
+		if got, err := s.LedgerLinking(x.ids); err != nil || !slices.Equal(lineIDs(got), x.want) {
+			t.Errorf("%v: %v %v, 바라는 것 %v", x.ids, lineIDs(got), err, x.want)
+		}
+	}
+}
+
+// 줄마다 버전 이력이나 연결을 다시 훑으면 기억과 변경이 함께 늘 때 화면이 열리지 않는다: 찾을 것은 한 번만 읽어 둔다.
+func TestLedgerRead_줄마다_다른_표를_다시_읽지_않는다(t *testing.T) {
+	s, _ := newTestStore(t)
+	for name, cond := range map[string]string{"LedgerReplacedBy": replacedByCond, "LedgerLinking": linkingCond} {
+		rows, err := s.DB().Query(`EXPLAIN QUERY PLAN SELECT `+ledgerCols+` FROM ledger WHERE `+cond+` ORDER BY rowid DESC`, `["`+oldID+`"]`, oldID)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err := rows.Err(); err != nil || len(plan) == 0 {
+			t.Fatal(name, plan, err)
+		}
+		rows.Close()
+		if got := strings.Join(plan, "\n"); strings.Contains(got, "CORRELATED") {
+			t.Errorf("%s의 질의 계획:\n%s", name, got)
 		}
 	}
 }

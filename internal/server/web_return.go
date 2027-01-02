@@ -39,7 +39,7 @@ var returnPaths = []string{"/memories", "/memories/{id}", "/changes", "/changes/
 var (
 	returnIDs    = map[string]func(string) bool{"{id}": memory.ValidMemoryID, "{change}": memory.ValidOp}
 	returnValues = map[string]func(string) bool{"in": placeForm.MatchString, "through": memory.ValidOp, "after": memory.ValidOp,
-		"type": validRowKind, "from": fromForm.MatchString, "split": memory.ValidMemoryID}
+		"type": validRowKind, "from": fromForm.MatchString, "split": memory.ValidMemoryID, "open": memory.ValidOp}
 	placeForm = regexp.MustCompile(`^[0-9a-f]{6}$`) // memview.PlaceID
 )
 
@@ -154,7 +154,7 @@ func (s *Server) loggedOut(w http.ResponseWriter, r *http.Request) {
 	if s.sessionToken(r) != "" || r.Method == http.MethodPost {
 		with.Set("notice", "ended")
 	}
-	if next := s.returnTo(r.URL.RequestURI()); next != "" {
+	if next := s.screenOf(r); next != "" {
 		with.Set("next", next)
 	}
 	to := "/login"
@@ -162,6 +162,11 @@ func (s *Server) loggedOut(w http.ResponseWriter, r *http.Request) {
 		to += "?" + with.Encode()
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// screenOf is the screen to come back to after r: that of a write's "back" field, else the address of r.
+func (s *Server) screenOf(r *http.Request) string {
+	return cmp.Or(s.returnTo(r.PostForm.Get("back")), s.returnTo(r.URL.RequestURI()))
 }
 
 // memoryProblem answers a request of a page of the memories that err, of spaces or the store, stopped. Errors that a page tells in
@@ -172,7 +177,7 @@ func (s *Server) memoryProblem(w http.ResponseWriter, r *http.Request, err error
 		return
 	}
 	s.logMemories(err)
-	again := cmp.Or(s.returnTo(r.URL.RequestURI()), "/memories")
+	again := cmp.Or(s.screenOf(r), "/memories")
 	s.titledProblem(w, r, http.StatusInternalServerError, "web.problem.title", "web.problem.memories", problemData{again, "web.problem.again"})
 }
 
