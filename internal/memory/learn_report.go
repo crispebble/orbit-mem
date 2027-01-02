@@ -1505,20 +1505,6 @@ func learnBasis(runID, note string) string {
 	return strings.TrimSpace(learnBasisHead + runID + "\n" + ClipRunes(MaskSecrets(note), 300))
 }
 
-// LearnRemoveNote is what a screen shows of the reason of a removal: for one a learning cleanup wrote, the agent's note
-// alone, without the words before it and the run it names; any other reason as it is.
-func LearnRemoveNote(reason string) string {
-	basis, ok := strings.CutPrefix(reason, learnRemoveHead)
-	if !ok {
-		return reason
-	}
-	if strings.HasPrefix(basis, learnBasisHead) {
-		_, note, _ := strings.Cut(basis, "\n")
-		return note
-	}
-	return basis
-}
-
 // learnCorrection keeps a correction once. Its quote is the cleanup agent's reading of the session, so it is matched
 // against the user's words in that session (userSaid, 명세 F-2): an item whose quote is not among them is rejected, as one
 // whose session's record could not be read.

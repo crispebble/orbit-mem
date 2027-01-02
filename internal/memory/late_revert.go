@@ -14,6 +14,10 @@ import (
 //     있다: 돌아가는 것은 여기서 그 변경 앞에 있던 값이다. 답대로 적으면 그 변경이 밀어냈던 남의 글 위에 공통 글이 올라간다.
 //   - 아니면 기억마다 그 변경이 여기서 한 일을 거둔 값을 지금과 합쳐 적는다(late_takeback.go). 출처와 연결은 원장이 아는 대로 되돌린다.
 
+// revertReasonHead는 되돌리기가 바꾼 것에 저장소가 적는 까닭의 머리다(undoTx의 것도 같은 말이다). RemovalNote가 이것으로
+// 알아본다.
+const revertReasonHead = "되돌림 "
+
 // revertLateTx undoes the lines of p for the late write of tx whose memories are not as its writer saw them.
 func (s *Store) revertLateTx(tx *sql.Tx, p undoPlan, who Who, reason string, res *RevertResult) error {
 	l := s.late(tx)
@@ -111,7 +115,7 @@ func (s *Store) undoAsEditsTx(tx *sql.Tx, p undoPlan, who Who, reason string, re
 		l.linePerRevert()
 	}
 	j := &judging{s: s, tx: tx, l: l, now: s.nowMs(), undone: p.about,
-		w: lateWrite{who: who, action: actionUndo, reason: "되돌림 " + p.about[0].ID}}
+		w: lateWrite{who: who, action: actionUndo, reason: revertReasonHead + p.about[0].ID}}
 	first := Change{Kind: ChangeRevert, Basis: strings.TrimSpace(j.w.reason + "\n" + ClipRunes(MaskSecrets(reason), 300))}
 	var plan map[string]*taken
 	var lines []*besideUndo
@@ -268,7 +272,7 @@ func (j *judging) undoBesideTx(u *besideUndo) error {
 			return err
 		}
 	}
-	if err := undoLinksTx(j.tx, e, "되돌림 "+e.ID, j.now); err != nil {
+	if err := undoLinksTx(j.tx, e, revertReasonHead+e.ID, j.now); err != nil {
 		return err
 	}
 	return undoActivityTx(j.tx, e)

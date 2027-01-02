@@ -655,17 +655,31 @@ func TestLedgerReadChanges_남긴_버전의_까닭을_싣고_완전히_지운_�
 	}
 }
 
-// 배우는 정리가 치운 까닭은 저장된 앞머리와 실행 이름 없이 AI가 적은 말만 보인다.
-func TestLearnRemoveNote_앞머리를_뗀다(t *testing.T) {
+// 저장소가 치우며 스스로 적은 까닭은 비우고, 배우는 정리의 것은 AI가 적은 말만 남긴다.
+func TestLearnRemoveNote_사람이나_AI가_적은_말만_남긴다(t *testing.T) {
 	for in, want := range map[string]string{
 		learnRemoveHead + learnBasis("run-1", "안 쓰는 규칙"): "안 쓰는 규칙",
 		learnRemoveHead + learnBasis("run-1", "두 줄\n까닭"): "두 줄\n까닭",
 		learnRemoveHead + learnBasis("run-1", ""):        "",
+		proposalApprovedHead + "p-0123456789ab: 낡은 기억":   "",
+		revertReasonHead + "l-0123456789ab":              "",
+		JournalReason + ": s-1":                          "",
 		"서버를 없앴다":                                        "서버를 없앴다",
+		"되돌림 절차가 바뀌었다":                                   "되돌림 절차가 바뀌었다",
+		"제안 승인 없이 쓰던 것":                                  "제안 승인 없이 쓰던 것",
 		"":                                               "",
 	} {
-		if got := LearnRemoveNote(in); got != want {
+		if got := RemovalNote(in); got != want {
 			t.Errorf("%q → %q, 바라는 것 %q", in, got, want)
 		}
+	}
+}
+
+// 목록을 읽는 사이 기억이 완전히 지워지면 그 버전이 없다.
+func TestLedgerReadChanges_읽는_사이_지워진_버전의_까닭은_건너뛴다(t *testing.T) {
+	s, _ := newTestStore(t)
+	got, err := reasonsLeft(s.DB(), LedgerEntry{}, map[string]Memory{"m-000000000000": {Version: 1}})
+	if err != nil || len(got) != 0 {
+		t.Errorf("%q %v", got, err)
 	}
 }

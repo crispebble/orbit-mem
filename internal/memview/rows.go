@@ -511,7 +511,7 @@ func reasonOf(c memory.LedgerChange, id string) string {
 	if c.ProposalKind == memory.ChangeExpire || len(c.Before.Forgotten) > 0 {
 		return ""
 	}
-	return memory.LearnRemoveNote(c.Reasons[id])
+	return memory.RemovalNote(c.Reasons[id])
 }
 
 // textWords는 본문을 견주고, 본문이 같으면 제목을 견준다.

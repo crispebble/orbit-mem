@@ -340,3 +340,16 @@ func TestPage_실제_원장의_쪽_넘기는_사이의_변경(t *testing.T) {
 		t.Errorf("%v, 바라는 것 %v", got, want)
 	}
 }
+
+// 저장소가 스스로 적은 까닭은 보이지 않는다.
+func TestRows_실제_원장의_저장소가_적은_치움의_까닭은_비운다(t *testing.T) {
+	r := newReal(t)
+	m := r.save("지난 일", "끝난 일이다")
+	p, err := r.s.Propose(memory.ProposalInput{Kind: memory.ProposalStale, Title: "낡은 기억", MemoryIDs: []string{m}})
+	r.must(err)
+	_, err = r.s.Decide(memory.DecideInput{ID: p.ID, Decision: "approve", Who: memory.Who{Actor: memory.ActorUser}})
+	r.must(err)
+	if rows := r.rows(r.last()); rows[0].Kind != RowRemoved || rows[0].Reason != "" {
+		t.Errorf("%+v", rows)
+	}
+}
