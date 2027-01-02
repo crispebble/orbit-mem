@@ -362,7 +362,7 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		needMemory: {"GET /graph", "GET /graph.json", "GET /memories", "GET /memories/{id}", "POST /graph/find", "POST /memories"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
-		needAsset:  {"GET /memory.css", "GET /style.css"},
+		needAsset:  {"GET /graph.js", "GET /memory.css", "GET /style.css"},
 		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",

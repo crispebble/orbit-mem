@@ -100,6 +100,7 @@
   "web.memory.graph.open": "Open memory",
   "web.memory.graph.pause": "Pause",
   "web.memory.graph.play": "Play in the order saved",
+  "web.memory.graph.results": "Found memories",
   "web.memory.graph.search": "Search the graph",
   "web.memory.graph.time": "Time",
   "web.memory.graph.zoom_in": "Zoom in",

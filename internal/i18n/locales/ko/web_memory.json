@@ -100,6 +100,7 @@
   "web.memory.graph.open": "기억 열기",
   "web.memory.graph.pause": "멈추기",
   "web.memory.graph.play": "쌓인 차례로 보기",
+  "web.memory.graph.results": "찾은 기억",
   "web.memory.graph.search": "그래프에서 찾기",
   "web.memory.graph.time": "때",
   "web.memory.graph.zoom_in": "가까이",

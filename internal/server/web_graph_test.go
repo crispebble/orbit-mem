@@ -11,9 +11,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/memory"
@@ -355,6 +357,13 @@ func TestGraph_화면은_틀과_그래프의_자리와_목록_링크와_글을_�
 		`data-no-ties="`, `data-zoom-in="`, `data-zoom-out="`, `data-fit="`, `data-play="`, `data-pause="`, `data-time="`,
 		`data-today="`, `data-zones="`, `/memory.css`)
 	noInline(t, "/graph", page.Body.String())
+	if !strings.Contains(page.Body.String(), `<script src="/graph.js" defer></script>`) {
+		t.Error("그래프 스크립트가 없다")
+	}
+	script := p.get("/graph.js", nil)
+	if got := script.Header(); script.Code != 200 || got.Get("Content-Type") != "text/javascript; charset=utf-8" || got.Get("ETag") == "" {
+		t.Errorf("/graph.js %d %v", script.Code, got)
+	}
 	english := p.do(ask{method: "GET", path: "/graph", cookie: who.cookie, lang: "en"})
 	wantMemory(t, english, 200, `data-found="{n} found"`)
 }
@@ -442,4 +451,26 @@ func TestGraph_자료는_브라우저가_받으면_압축한다(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), m.ID) {
 		t.Errorf("%v %s", err, b)
 	}
+}
+
+// 기억의 글은 글자로만 화면에 넣고, 서버에 묻는 일은 window.orbitMem만 한다(로그인, 계정, 끊김을 한 곳에서 본다).
+func TestGraph_스크립트는_글을_HTML로_넣지_않고_스스로_묻지_않는다(t *testing.T) {
+	b, err := pageFiles.ReadFile("web/graph.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "createContextualFragment",
+		"DOMParser", "fetch(", "XMLHttpRequest", `setAttribute('style'`} {
+		if strings.Contains(string(b), name) {
+			t.Errorf("web/graph.js에 %q가 있다", name)
+		}
+	}
+	if i := strings.IndexFunc(string(noComments(b)), func(r rune) bool { return unicode.Is(unicode.Hangul, r) }); i >= 0 {
+		t.Error("web/graph.js에 사람이 읽는 글이 있다: 글은 #words에서 읽는다")
+	}
+}
+
+// noComments is b without its line comments.
+func noComments(b []byte) []byte {
+	return regexp.MustCompile(`(?m)(^|\s)//.*$|(?s)/\*.*?\*/`).ReplaceAll(b, nil)
 }
