@@ -27,8 +27,8 @@ var (
 )
 
 // orderScripts는 컴퓨터 하나가 하는 일이다. 글자마다 쓰기 하나다: E 글을 고침, S 모두가 쓰는 같은 글로 고침, R 치움, P 새 기억으로 지목해
-// 대체, T 같은 주제로 새로 저장, U 제 마지막 줄을 되돌림, Q 제가 만든 새 기억을 또 새 기억으로 대체, B 앞 버전으로 되살림. 맨 앞의 G는 쓰기가 아니다: 그때까지 앞 컴퓨터들이 쓴 것을
-// 서버에서 받고 시작한다.
+// 대체, T 같은 주제로 새로 저장, U 제 마지막 줄을 되돌림, Q 제가 만든 새 기억을 또 새 기억으로 대체, B 앞 버전으로 되살림, C 사용자의 말로 고침, A 사용자의 말로 바탕을 다시
+// 저장, W 웹의 글로 고침, N 웹의 글을 같은 주제로 새로 저장. 맨 앞의 G는 쓰기가 아니다: 그때까지 앞 컴퓨터들이 쓴 것을 서버에서 받고 시작한다.
 var orderScripts = []string{"E", "EE", "EU", "EUU", "S", "R", "RU", "P", "PU", "T"}
 
 // orderFixed는 만들어 내는 장면보다 긴 것 가운데 어긋난 적이 있는 것이다. only가 있으면 그 차례만 본다.
@@ -79,11 +79,51 @@ var orderFixed = []orderScene{
 	{scripts: []string{"P", "GR", "E"}},
 	{scripts: []string{"E", "GEB", "E"}},
 	{scripts: []string{"EU", "GE", "E"}},
+	{scripts: []string{"EPB", "EE"}},
+	{scripts: []string{"EPB", "SE"}},
+	{scripts: []string{"EPB", "RB"}},
+	{scripts: []string{"EPB", "EEB"}},
+	{scripts: []string{"EPB", "EEBU"}},
+	{scripts: []string{"P", "GEBU", "E"}},
+	{scripts: []string{"P", "GEBU", "P"}},
+	{scripts: []string{"P", "GEBU", "S"}},
+	{scripts: []string{"R", "GEBU", "E"}},
+	{scripts: []string{"R", "GEBU", "P"}},
+	{scripts: []string{"R", "GEBU", "S"}},
+	{scripts: []string{"T", "GEBU", "E"}},
+	{scripts: []string{"T", "GEBU", "P"}},
+	{scripts: []string{"T", "GEBU", "S"}},
+}
+
+// trustScenes는 웹에서 온 기억을 여럿이 고친 장면이다: 둘이 하는 일의 모든 쌍과, 셋이 하나씩 하는 것 모두다. 믿는 쪽과 웹의 글이 함께 있는
+// 것만 본다.
+func trustScenes() (out []orderScene) {
+	add := func(k ...string) {
+		if all := strings.Join(k, ""); strings.ContainsAny(all, "CA") && strings.ContainsAny(all, "WN") {
+			out = append(out, orderScene{scripts: k, web: true})
+		}
+	}
+	pairs := []string{"C", "A", "W", "N", "R", "P", "T", "CC", "CU", "AU", "WW", "WU", "WR", "WP", "CR", "RU", "PU"}
+	for _, a := range pairs {
+		for _, b := range pairs {
+			add(a, b)
+		}
+	}
+	ones := []string{"C", "A", "W", "R", "P"}
+	for _, a := range ones {
+		for _, b := range ones {
+			for _, c := range ones {
+				add(a, b, c)
+			}
+		}
+	}
+	return out
 }
 
 type orderScene struct {
 	scripts []string
 	turns   bool // 컴퓨터들이 번갈아 쓴다. 아니면 하나가 다 쓴 뒤에 다음이 쓴다
+	web     bool // 바탕이 웹에서 온 글이다
 	only    []int
 }
 
@@ -91,6 +131,9 @@ func (k orderScene) String() string {
 	name := strings.Join(k.scripts, " ")
 	if k.turns {
 		name += " 번갈아"
+	}
+	if k.web {
+		name += " 웹"
 	}
 	return name
 }
@@ -121,6 +164,7 @@ const (
 	orderOther   = "다른 글이 표시됨"
 	orderBases   = "공통 글이 갈림"
 	orderValues  = "현재값이나 상태가 갈림"
+	orderTrust   = "믿을 수 없는 글이 이김"
 	orderRefused = "거절됨"
 )
 
@@ -135,11 +179,13 @@ type orderStand struct {
 
 // orderWorld는 한 장면의 서버와, 거기서 끊긴 컴퓨터들이 쓴 것이다.
 type orderWorld struct {
-	c      *clock
-	server *Store
-	writes [][]*orderWrite
-	stands []map[string]Memory // 컴퓨터마다 끝에 서 있는, 그 쪽이 바꾼 현재값
-	first  []int               // 누군가 받고 시작한 것(G): 이 차례로 먼저 왔다
+	c       *clock
+	server  *Store
+	writes  [][]*orderWrite
+	stands  []map[string]Memory // 컴퓨터마다 끝에 서 있는, 그 쪽이 바꾼 현재값
+	again   []time.Time         // 컴퓨터마다 바탕을 사용자의 말로 다시 저장한 때. 그 글이 서 있을 때만 있다
+	trusted bool                // 누군가의 쪽에 사용자나 AI의 글이 서 있다
+	first   []int               // 누군가 받고 시작한 것(G): 이 차례로 먼저 왔다
 }
 
 type orderWrite struct {
@@ -147,6 +193,9 @@ type orderWrite struct {
 	made time.Time
 	run  func(*Store) error
 }
+
+// byWords는 사용자의 말이다.
+var byWords = Source{Kind: SourceQuote, Excerpt: "그 글로 하자"}
 
 func orderStore(t *testing.T, c *clock, from *Store) *Store { return (&mixed{t: t, c: c}).open(from) }
 
@@ -171,7 +220,11 @@ func (w *orderWorld) write(s *Store, pc int, received map[string]int64, named st
 func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 	c := &clock{t: time.Date(2026, 10, 27, 10, 0, 0, 0, time.Local)}
 	w := &orderWorld{c: c, server: orderStore(t, c, nil), writes: make([][]*orderWrite, len(k.scripts))}
-	if err := asLate(w.server, &Late{Op: "l-1111000000aa", Memory: oldID}, c.t, c.t, saveBy(fact("기억", "바탕", "주제"))); err != nil {
+	base := fact("기억", "바탕", "주제")
+	if k.web {
+		base.Source = fromWeb
+	}
+	if err := asLate(w.server, &Late{Op: "l-1111000000aa", Memory: oldID}, c.t, c.t, saveBy(base)); err != nil {
 		return nil, err
 	}
 	for pc, script := range k.scripts {
@@ -219,8 +272,22 @@ func newOrderWorld(t *testing.T, k orderScene) (*orderWorld, error) {
 				}
 				in.Supersedes = []string{named}
 				run = saveBy(in)
-			case 'T':
-				run = saveBy(save(name+"의 새 기억", name+"의 새 글", "주제"))
+			case 'T', 'N':
+				in := save(name+"의 새 기억", name+"의 새 글", "주제")
+				if what == 'N' {
+					in.Source = fromWeb
+				}
+				run = saveBy(in)
+			case 'A':
+				in := save("기억", "바탕", "주제")
+				in.Source = byWords
+				run = saveBy(in)
+			case 'C', 'W':
+				in := UpdateInput{ID: oldID, Body: textOf(fmt.Sprintf("%s의 글 %d", name, i+1)), Who: who, Sources: []Source{byWords}}
+				if what == 'W' {
+					in.Sources = []Source{fromWeb}
+				}
+				run = updateAs(in)
 			case 'B':
 				run = func(s *Store) error {
 					m, err := s.Get(oldID)
@@ -264,6 +331,7 @@ func (w *orderWorld) standsOn(s *Store, got []Memory) error {
 	}
 	out := map[string]Memory{}
 	for _, m := range ms {
+		w.trusted = w.trusted || !Untrusted(m.Trust)
 		if !in(before, m) && !in(got, m) {
 			out[m.ID] = m
 		}
@@ -271,7 +339,12 @@ func (w *orderWorld) standsOn(s *Store, got []Memory) error {
 	for _, stands := range w.stands {
 		maps.DeleteFunc(stands, func(_ string, m Memory) bool { return in(got, m) && !in(ms, m) })
 	}
-	w.stands = append(w.stands, out)
+	again := time.Time{}
+	if m, err := s.Get(oldID); err == nil && m.State == StateCurrent && m.Body == "바탕" && m.Trust == TrustOwner {
+		ops := w.writes[len(w.stands)]
+		again = ops[len(ops)-1].made
+	}
+	w.stands, w.again = append(w.stands, out), append(w.again, again)
 	return nil
 }
 
@@ -347,6 +420,15 @@ func (w *orderWorld) look(t *testing.T, s *Store) orderStand {
 			}
 		}
 	}
+	heir := heirOf(t, s, oldID)
+	for _, again := range w.again { // 이긴 글보다 나중에 다시 저장한 바탕은 밀린 글이다
+		for pc, stands := range w.stands {
+			if ops := w.writes[pc]; heir.State == StateCurrent && ops[len(ops)-1].made.Before(again) &&
+				slices.ContainsFunc(slices.Collect(maps.Values(stands)), func(m Memory) bool { return m.Body == heir.Body }) {
+				want[heir.ID+": 바탕"] = true
+			}
+		}
+	}
 	out := orderStand{marks: lostTexts(t, s)}
 	var hidden, extra []string
 	for _, l := range out.marks {
@@ -365,6 +447,9 @@ func (w *orderWorld) look(t *testing.T, s *Store) orderStand {
 	case len(extra) > 0:
 		out.wrong = orderExtra
 	}
+	if w.trusted && heir.State == StateCurrent && Untrusted(heir.Trust) {
+		out.wrong = orderTrust
+	}
 	if out.wrong != "" {
 		out.what = fmt.Sprintf("없는 표시 %q, 더 있는 표시 %q", hidden, extra)
 	}
@@ -379,6 +464,16 @@ func (w *orderWorld) look(t *testing.T, s *Store) orderStand {
 	}
 	out.now, out.bodies = strings.Join(now, "\n"), strings.Join(bodies, "\n")
 	return out
+}
+
+// heirOf는 기억 id를 지금 대신하는 것이다.
+func heirOf(t *testing.T, s *Store, id string) Memory {
+	t.Helper()
+	m := mustGet(t, s, id)
+	for m.State == StateSuperseded && m.SupersededBy != "" {
+		m = mustGet(t, s, m.SupersededBy)
+	}
+	return m
 }
 
 // orderName은 차례를 컴퓨터의 이름으로 적은 것이다.
@@ -443,7 +538,7 @@ func orderWrong(t *testing.T, k orderScene) (wrong map[string]string, ran int, e
 
 func TestOrders_무엇을_어느_차례로_보내도_쓴_쪽에_선_글은_현재값이거나_표시_하나다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
-	scenes := append(orderScenes(*ordersMax), orderFixed...)
+	scenes := slices.Concat(orderScenes(*ordersMax), orderFixed, trustScenes())
 	if *ordersOnly != "" {
 		scenes = slices.DeleteFunc(scenes, func(k orderScene) bool { return k.String() != *ordersOnly })
 	}
