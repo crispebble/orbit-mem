@@ -508,7 +508,30 @@ func TestUndo_화면을_연_뒤에_더한_변경은_되돌리지_않는다(t *te
 	all := one(t, h.page("/changes"), "모두 되돌리기 2")
 	h.w.later(time.Minute)
 	c := h.save(h.session("s-a"), memory.KindFact, "셋째", "셋째 글.", "")
-	h.follow(all)
+	third := h.firstChanges()[0]
+	body, at := h.follow(all)
+	// 알림은 누른 것과 누를 때 보던 것만 말한다: 그 뒤에 저장한 것은 지나친 것이 아니다.
+	if got := toastText(body); !strings.Contains(got, "2개를 되돌렸습니다") || strings.Contains(got, "지나친") {
+		t.Errorf("알림 %q", got)
+	}
+	// 첫 쪽은 지금의 것을 모두 보인다: 셋째의 줄과 그 한 줄만 남은 묶음 단추.
+	if strings.Contains(at, "through=") || !strings.Contains(body, `data-changes="`+third) {
+		t.Errorf("셋째가 보이지 않는다: %s", at)
+	}
+	var names []string
+	for _, p := range buttonsNamed(body, "모두 ") {
+		names = append(names, p.name)
+	}
+	if len(names) != 1 || !strings.HasPrefix(names[0], "모두 되돌리기 1") {
+		t.Errorf("묶음의 단추 %q", names)
+	}
+	// 알림의 「다시 적용」은 누른 둘만 다룬다.
+	again := h.press(toastButtons(body)[0])
+	if got := toastText(h.page(again.Header().Get("Location"))); again.Code != 303 || !strings.Contains(got, "2개를 다시 적용했습니다") || strings.Contains(got, "지나친") {
+		t.Errorf("다시 적용: %d %q", again.Code, got)
+	}
+	h.follow(one(t, h.page("/changes"), "되돌리기: 첫째"))
+	h.follow(one(t, h.page("/changes"), "되돌리기: 둘째"))
 	for id, want := range map[string]string{a.ID: memory.StateRemoved, b.ID: memory.StateRemoved, c.ID: memory.StateCurrent} {
 		if got := h.w.memory(h.who.User, id).State; got != want {
 			t.Errorf("%s: %s, 바라는 것 %s", id, got, want)
@@ -824,7 +847,8 @@ func TestUndo_쓴_뒤에는_보던_화면으로_돌아온다(t *testing.T) {
 	got := h.press(p)
 	at := got.Header().Get("Location")
 	u, err := url.Parse(at)
-	if got.Code != 303 || err != nil || u.Path != "/changes" || u.Query().Get("type") != "saved" || u.Query().Get("through") == "" {
+	// 첫 쪽으로는 through 없이 돌아온다: 그 사이의 것도 보인다.
+	if got.Code != 303 || err != nil || u.Path != "/changes" || u.Query().Get("type") != "saved" || u.Query().Get("through") != "" {
 		t.Fatalf("%d %q", got.Code, at)
 	}
 	if !strings.Contains(h.page(at), `<details class="rest" open>`) {
@@ -836,6 +860,20 @@ func TestUndo_쓴_뒤에는_보던_화면으로_돌아온다(t *testing.T) {
 	at = h.press(open).Header().Get("Location")
 	if !strings.HasPrefix(at, strings.Split(href, "?")[0]) {
 		t.Errorf("%q에서 누르고 %q로 갔다", href, at)
+	}
+	// 뒤쪽 쪽으로는 through를 둔 채 돌아온다: 빼면 쪽의 줄이 밀린다.
+	for i := range groupsPerPage {
+		h.save(h.session(fmt.Sprintf("s-%d", i)), memory.KindFact, fmt.Sprintf("뒤 %d", i), fmt.Sprintf("뒤 %d 글.", i), "")
+	}
+	first := h.page("/changes")
+	older := regexp.MustCompile(`href="(/changes\?[^"]*after=[^"]*)"`).FindStringSubmatch(first)
+	if older == nil {
+		t.Fatal("다음 쪽이 없다")
+	}
+	page := html.UnescapeString(older[1])
+	at = h.press(one(t, h.page(page), "되돌리기: ")).Header().Get("Location")
+	if u, err = url.Parse(at); err != nil || u.Query().Get("after") == "" || u.Query().Get("through") == "" {
+		t.Errorf("%q에서 누르고 %q로 갔다", page, at)
 	}
 	// 아는 꼴이 아닌 주소로는 보내지 않는다.
 	open = one(t, h.page("/changes"), "되돌리기: ")

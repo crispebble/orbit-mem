@@ -89,6 +89,8 @@ type doneNote struct {
 	wrote   string // 되돌리기와 다시 적용이 적은 처음 줄과 끝 줄(batchOf)
 	of      string // 알림의 단추였으면 그 알림의 누름이 적은 것(wrote). 그 안에서만 다뤘다
 	version int    // 되살린 버전
+	// upto is the last ledger line of the screen a revert or a re-apply was pressed on (its through).
+	upto string
 	// passed are the changes a refusal passed by, for its screen alone. 주소로 읽지 않는다: 남의 링크가 단추를 줄인다.
 	passed []string
 }
@@ -99,6 +101,7 @@ func doneOf(v url.Values) doneNote {
 	if !slices.Contains([]string{"undo", "redo", "restore", "keep", "take"}, d.what) || !memory.ValidOp(d.at) {
 		return doneNote{}
 	}
+	d.upto = v.Get("upto")
 	d.version, _ = strconv.Atoi(v.Get("v"))
 	return d
 }
@@ -128,6 +131,9 @@ func (d doneNote) addTo(back string) string {
 	if d.of != "" {
 		v.Set("of", d.of)
 	}
+	if d.upto != "" {
+		v.Set("upto", d.upto)
+	}
 	if d.version > 0 {
 		v.Set("v", strconv.Itoa(d.version))
 	}
@@ -136,6 +142,19 @@ func (d doneNote) addTo(back string) string {
 		sep = "&"
 	}
 	return back + sep + v.Encode()
+}
+
+// current is back without the line its list was grouped at, on the first page: what was written meanwhile shows. 뒤쪽 쪽은
+// through를 둔다: 빼면 쪽의 줄이 밀린다.
+func current(back string) string {
+	u, err := url.Parse(back)
+	if err != nil || u.Query().Get("after") != "" {
+		return back
+	}
+	q := u.Query()
+	q.Del("through")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // ── 한 번 누름이 한 일 ──
@@ -189,14 +208,15 @@ func (b batch) holds(r memview.Row) bool {
 }
 
 // passedBy are the changes of rows that the press which wrote b passed by: still as they were before it, and not written
-// since. redo says that the press applied again.
-func (l ledger) passedBy(rows []memview.Row, b batch, redo bool) (out []string) {
+// since. redo says that the press applied again. upto is the place of the last line the pressed screen had: a change
+// made after it was not there to pass by.
+func (l ledger) passedBy(rows []memview.Row, b batch, redo bool, upto int) (out []string) {
 	for _, r := range rows {
 		if !r.Bulk || r.Reverted != redo {
 			continue
 		}
 		for _, id := range r.Changes {
-			if !b.changes[id] && l.index(l.standings[id].Last.ID) < b.from {
+			if !b.changes[id] && l.index(id) <= upto && l.index(l.standings[id].Last.ID) < b.from {
 				out = append(out, id)
 			}
 		}
@@ -214,7 +234,7 @@ func (p *memoriesPager) passedIn(l ledger, rows []memview.Row, d doneNote) []str
 		before, ok := l.batchOf(d.of)
 		rows = slices.DeleteFunc(slices.Clone(rows), func(r memview.Row) bool { return !ok || !before.holds(r) })
 	}
-	return l.passedBy(rows, b, d.what == "redo")
+	return l.passedBy(rows, b, d.what == "redo", l.index(d.upto))
 }
 
 // index is the place of the line id in the ledger, -1 for none.
@@ -740,7 +760,7 @@ func (s *Server) pressChange(w http.ResponseWriter, r *http.Request, user string
 		}
 		return []memview.Row{row}, nil
 	}
-	done := doneNote{what: verb, at: change, all: all, of: wrote}
+	done := doneNote{what: verb, at: change, all: all, of: wrote, upto: through}
 	s.answerWrite(w, r, p, user, verb, back, func(st *memory.Store, who memory.Who) (doneNote, error) {
 		l, err := ledgerOf(st)
 		if err != nil {
@@ -925,7 +945,7 @@ func (s *Server) answerWrite(w http.ResponseWriter, r *http.Request, p *memories
 	})
 	switch {
 	case err == nil:
-		http.Redirect(w, r, done.addTo(back), http.StatusSeeOther)
+		http.Redirect(w, r, done.addTo(current(back)), http.StatusSeeOther)
 	case errors.Is(err, ErrNoSession):
 		s.loggedOut(w, r)
 	case errors.Is(err, errMissing):
