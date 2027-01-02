@@ -471,6 +471,9 @@ func (w *splitWork) writeTx() error {
 		if p, ok := places[m]; ok {
 			holder := m.holder()
 			was := m.Flag
+			if p.covered && m.ResolvedAt == 0 && w.line.id != "" {
+				w.ask(m) // 열려 있던 남의 글이 기억과 함께 물러났다
+			}
 			if m.MemoryID, m.OtherID = p.memory, holder; holder == p.memory {
 				m.OtherID = ""
 			}

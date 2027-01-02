@@ -177,3 +177,30 @@ func TestLate_바꾼_것_없이_남긴_줄은_소식이_아니다(t *testing.T) 
 		})
 	}
 }
+
+// 쓴 쪽이 보지 못한 글이 치움과 함께 안 보이게 되면, 어느 차례로 와도 누군가는 그것을 안다.
+func TestLate_대체와_고침과_치움이_어느_차례로_와도_안_보이게_된_글을_알린다(t *testing.T) {
+	for _, order := range orders(1, 1, 1) {
+		t.Run(orderName(order), func(t *testing.T) {
+			s, c := newTestStore(t)
+			seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+			w := goOffline(t, s, c, 3)
+			ops := []*offlineWrite{
+				w.pcs[0].writes(h10, bID, []string{oldID}, replacing(fact("대신", "대신하는 글", ""), oldID)),
+				w.pcs[1].writes(h11, "", []string{oldID}, bodyEdit(oldID, "고친 글")),
+				w.pcs[2].writes(h12, "", []string{oldID}, removal(oldID)),
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			told := 0
+			for _, pc := range order {
+				if l := w.mustSend(ops[pc]); slices.Contains(l.Notes, LateNote{Kind: noteKeptRemoved, Memory: oldID}) {
+					told++
+				}
+			}
+			stateIs(oldID, StateRemoved, "")(t, s)
+			if told != 1 {
+				t.Errorf("알림 %d번, 표시 %v", told, flagRows(t, s))
+			}
+		})
+	}
+}

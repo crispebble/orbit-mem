@@ -558,7 +558,7 @@ func (w *splitWork) tellsTx(id string, text Content) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	i := slices.IndexFunc(past.lines, func(l memoryLine) bool { return l.ID == w.line.id })
+	i := past.place(w.line.id)
 	if i < 0 {
 		return false, nil
 	}
@@ -721,7 +721,7 @@ func (w *splitWork) sayTx(t saidText) (*splitMark, error) {
 			return nil, err
 		}
 		if slices.ContainsFunc(by, func(s sayer) bool { return s.line == w.line.id && !s.again }) {
-			k := slices.IndexFunc(past.lines, func(l memoryLine) bool { return l.ID == w.line.id })
+			k := past.place(w.line.id)
 			from, err := w.baseNoteTx(past.lines[k], t.holder)
 			if err != nil {
 				return nil, err
@@ -1138,7 +1138,7 @@ func (w *splitWork) baseTx(id string, text Content, s sayer, line string) (split
 		note := splitNote{}
 		if i := slices.IndexFunc(w.rows, func(m *splitMark) bool { return m.By == line && m.holder() == id }); i >= 0 {
 			note = splitNote{Base: w.rows[i].Base, BaseOf: w.rows[i].BaseOf}
-		} else if i := slices.IndexFunc(past.lines, func(l memoryLine) bool { return l.ID == line }); i >= 0 {
+		} else if i := past.place(line); i >= 0 {
 			note = splitNote{Base: past.lines[i].version, BaseOf: id}
 		}
 		if base, ok, err := w.versionTx(id, note); err != nil {
