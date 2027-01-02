@@ -695,6 +695,18 @@ func TestWeb_로그아웃하면_로그인이_끝난다(t *testing.T) {
 	wantPage(t, p.get("/login?notice=out", nil), 200, "로그아웃했습니다")
 }
 
+// app.js가 없는 화면에서 로그아웃해도 그 탭의 sessionStorage에 둔 찾은 말이 남지 않는다. 로그인이 이미 끝난 로그아웃도
+// 같다.
+func TestWeb_로그아웃의_답은_브라우저에_둔_것을_지우게_한다(t *testing.T) {
+	p := newPages(t, publicURL)
+	_, c := p.signedIn("하영")
+	for what, w := range map[string]*httptest.ResponseRecorder{"로그인한 채": p.post("/logout", c, nil), "쿠키 없이": p.post("/logout", nil, nil)} {
+		if got := w.Header().Get("Clear-Site-Data"); w.Code != 303 || got != `"storage"` {
+			t.Errorf("%s: %d, Clear-Site-Data %q", what, w.Code, got)
+		}
+	}
+}
+
 func TestWeb_큰_폼은_받지_않는다(t *testing.T) {
 	p := newPages(t, publicURL)
 	userWith(t, p.accounts, "하영", goodPassword)

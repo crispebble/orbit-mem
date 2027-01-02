@@ -37,6 +37,12 @@ func (s *Server) memoryStyle(w http.ResponseWriter, r *http.Request, _ Identity)
 	s.asset(w, r, "memory.css", "text/css; charset=utf-8")
 }
 
+// appScript is the script that changes parts of a page in place. Only a page that may run a script loads it
+// (needMemory), and the pages work without it.
+func (s *Server) appScript(w http.ResponseWriter, r *http.Request, _ Identity) {
+	s.asset(w, r, "app.js", "text/javascript; charset=utf-8")
+}
+
 // asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
 // the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
 func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
@@ -125,6 +131,9 @@ func (s *Server) logOut(w http.ResponseWriter, r *http.Request, _ Identity) {
 		}
 	}
 	s.clearCookie(w)
+	// app.js는 찾은 말을 탭의 sessionStorage에 둔다. app.js가 없는 화면에서 로그아웃해도 남지 않게 브라우저가 지운다
+	// (암호화된 연결에서만 듣는다. 다른 연결에서는 다음 기억 화면의 app.js가 다른 계정의 것을 지운다)
+	w.Header().Set("Clear-Site-Data", `"storage"`)
 	toLogin(w, r, "out")
 }
 

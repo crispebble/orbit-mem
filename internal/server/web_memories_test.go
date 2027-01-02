@@ -1068,7 +1068,7 @@ func TestMemories_앞뒤와_자리의_칸은_늘_있고_이어진_것이_없으�
 	}
 	page = p.get("/memories/"+gone.ID, who.cookie)
 	wantMemory(t, page, 200, `<small id="at"></small>`)
-	lacks(t, page, "이어진 기억")
+	lacks(t, page, ">이어진 기억") // 보이는 글로는 없다. #words의 data-ties는 스크립트의 것이다
 	if n := len(slots.FindAllString(page.Body.String(), -1)); n != 2 {
 		t.Errorf("목록에 없는 기억의 앞뒤 칸 %d개", n)
 	}

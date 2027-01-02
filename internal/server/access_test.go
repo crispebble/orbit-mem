@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
 	"github.com/crispebble/orbit-mem/internal/host"
@@ -362,7 +364,7 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 		needMemory: {"GET /changes", "GET /changes/{change}/{id}", "GET /memories", "GET /memories/{id}", "POST /memories"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
-		needAsset:  {"GET /memory.css", "GET /style.css"},
+		needAsset:  {"GET /app.js", "GET /memory.css", "GET /style.css"},
 		needSetup:  {"GET /setup", "POST /setup"},
 		// 앱과 컴퓨터의 프로그램이 부르는 길: 공개 주소가 있을 때만 있다. 다른 사이트 검사를 지나지 않는다
 		needOAuth: {"GET /.well-known/oauth-authorization-server", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/mcp",
@@ -1223,5 +1225,88 @@ func TestCodes_11번째는_429_too_many와_까닭을_답한다(t *testing.T) {
 	}
 	if res.StatusCode != 429 || out.Code != cloudapi.CodeTooMany || out.Message != ErrTooManyCodes.Error() {
 		t.Errorf("%d %+v", res.StatusCode, out)
+	}
+}
+
+// 스크립트 태그는 기억 화면에만 한 번 나오고, 화면만의 스크립트(graph.js)보다 앞이다: 그것이 window.orbitMem을 쓴다.
+func TestScripts_app_js는_기억_화면에만_한_번_있고_화면의_것보다_앞이다(t *testing.T) {
+	const tag = `<script src="/app.js" defer></script>`
+	w, _, a, _ := peopleWith(t, fact("기억"))
+	p := w.browser()
+	for _, at := range []string{"/memories", "/changes"} {
+		got := p.get(at, a.cookie)
+		if got.Code != 200 || strings.Count(got.Body.String(), tag) != 1 {
+			t.Errorf("%s: %d, 태그 %d개", at, got.Code, strings.Count(got.Body.String(), tag))
+		}
+		noInline(t, at, got.Body.String())
+	}
+	for _, at := range []string{"/connections", "/account", "/login"} {
+		if got := p.get(at, a.cookie); strings.Contains(got.Body.String(), "<script") {
+			t.Errorf("%s: 스크립트가 있다", at)
+		}
+	}
+	old := pageTemplates["memories"]
+	defer func() { pageTemplates["memories"] = old }()
+	pageTemplates["memories"] = memoriesTemplate(t, `{{define "scripts"}}<script src="/graph.js" defer></script>{{end}}`)
+	body := p.get("/memories", a.cookie).Body.String()
+	if at, of := strings.Index(body, tag), strings.Index(body, `<script src="/graph.js"`); at < 0 || of < 0 || at > of {
+		t.Errorf("app.js %d, graph.js %d", at, of)
+	}
+}
+
+func TestScripts_app_js는_내용의_해시로_낸다(t *testing.T) {
+	p := newPages(t, publicURL)
+	got := p.get("/app.js", nil)
+	tag := got.Header().Get("ETag")
+	if got.Code != 200 || got.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || got.Header().Get("Cache-Control") != "no-cache" || len(tag) < 10 {
+		t.Fatalf("%d %v", got.Code, got.Header())
+	}
+	again := p.do(ask{method: "GET", path: "/app.js", change: func(r *http.Request) { r.Header.Set("If-None-Match", tag) }})
+	if again.Code != 304 {
+		t.Errorf("같은 내용에 %d", again.Code)
+	}
+}
+
+// 기억의 글은 글자로만 나온다: 스크립트는 글을 HTML로 읽히지 않고, HTML을 읽는 곳은 부분을 꺼내는 한 곳이다. 사람이 읽는
+// 글은 화면의 #words에서 읽고 스크립트에 두지 않는다. 보안 설정이 막는 style 속성도 만들지 않는다.
+func TestSource_스크립트는_글을_HTML로_넣지_않고_글을_갖지_않는다(t *testing.T) {
+	files, err := filepath.Glob("web/*.js")
+	if err != nil || !slices.Contains(files, filepath.Join("web", "app.js")) {
+		t.Fatal("볼 파일이 없다:", files, err)
+	}
+	banned := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|setAttribute\(\s*['"]style['"]`)
+	comments := regexp.MustCompile(`(?s)/\*.*?\*/|(?m)(^|\s)//.*?$`)
+	parsers := 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := comments.ReplaceAllString(string(b), "$1")
+		for _, use := range banned.FindAllString(code, -1) {
+			t.Errorf("%s: %s", f, use)
+		}
+		parsers += strings.Count(code, "DOMParser")
+		if strings.ContainsFunc(code, func(r rune) bool { return unicode.Is(unicode.Hangul, r) }) {
+			t.Errorf("%s: 사람이 읽는 글이 있다", f)
+		}
+	}
+	if parsers != 1 {
+		t.Errorf("DOMParser를 %d곳에서 쓴다", parsers)
+	}
+}
+
+// 스크립트가 넣는 글은 그 화면의 #words에 있고, 찾기 폼만 다시 보낼 수 있다고 적는다: 스크립트는 그 폼만 저장해 두었다가 다시
+// 보낸다. 쓰는 폼이 다시 나가면 사람이 누르지 않은 일이 된다.
+func TestScripts_화면은_스크립트가_쓸_글과_다시_보낼_폼을_적는다(t *testing.T) {
+	w, _, a, _ := peopleWith(t, fact("기억"))
+	p := w.browser()
+	for at, swap := range map[string]string{"/memories": "list notice", "/changes": "nav list notice"} {
+		body := p.get(at, a.cookie).Body.String()
+		has(t, body, `<form class="finder" method="post" action="/memories" data-swap="`+swap+`" data-resend>`,
+			`data-failed="`, `data-prev="앞 기억"`, `data-next="다음 기억"`, `data-ties="이어진 기억"`)
+		if n := strings.Count(body, "data-resend"); n != 1 {
+			t.Errorf("%s: 다시 보내는 폼 %d개", at, n)
+		}
 	}
 }
