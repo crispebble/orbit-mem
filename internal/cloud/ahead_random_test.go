@@ -580,8 +580,9 @@ func (x *mixed) app(r *rand.Rand, n int, user string) {
 // 본 적 없는 글을 덮으면 표시가 남는다.
 func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_덮이지_않는다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
-	var edits, forgets int // 씨앗 하나에는 한 번도 없을 수 있어 모두 더해 본다
-	eachSeed(t, 2, func(t *testing.T, _ uint64, r *rand.Rand) {
+	const few = 2
+	var seeds, edits, forgets int // 씨앗 하나에는 한 번도 없을 수 있어 기본 씨앗을 모두 돌린 때에만 더해 본다
+	eachSeed(t, few, func(t *testing.T, _ uint64, r *rand.Rand) {
 		cs := computers(t, 0, 0)
 		x := &mixed{t: t, path: cs[0].server(), said: map[string]string{}, deleted: map[string]bool{}, gone: map[string]bool{}, reads: map[string]map[string]bool{}, knew: map[string]map[string]bool{}, wrote: map[string]map[string]bool{}}
 		cut := *cs[0].front.Load()
@@ -687,9 +688,11 @@ func TestOffline_무작위로_섞어도_답한_글이_사라지거나_말없이_
 				t.Errorf("답한 글이 사라졌다: %q (%s)", text, id)
 			}
 		}
-		edits, forgets = edits+x.edits, forgets+x.forgets
+		seeds, edits, forgets = seeds+1, edits+x.edits, forgets+x.forgets
 	})
-	if !t.Failed() && (edits == 0 || forgets == 0) {
+	// 씨앗을 골라 돌리면(-random.seed, -random.seeds, -run) 그 씨앗의 확인만 남긴다.
+	whole := *randomSeed == 1 && *randomSeeds == 0 && seeds == few
+	if whole && !t.Failed() && (edits == 0 || forgets == 0) {
 		t.Errorf("앱의 고침 %d번, 완전 삭제 %d번: 앱의 쓰기를 섞지 않았다", edits, forgets)
 	}
 }
