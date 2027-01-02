@@ -206,6 +206,16 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   --g-spark: #dce8ff;
 }
 body:not(.graph-on) .gonly, body:not(.graph-on) .gresults { display: none; }
+/* 그래프를 그릴 수 없다는 안내. 스크립트가 켜진 화면에서는 그리기 전에 번쩍이지 않게 늦게 나온다: 스크립트가 돌면
+   그 전에 graph-on(그린다)이나 graph-off(못 그린다)를 붙이고, 끝내 돌지 않으면 늦게라도 나온다 */
+.gfallback { margin-top: 12px; animation: gshow 0s 4s backwards; }
+@keyframes gshow { from { visibility: hidden; } }
+.graph-off .gfallback { animation: none; }
+@media (scripting: none) { .gfallback { animation: none; } }
+.graph-lost .gfallback { margin: 0; padding: 12px 0; animation: none; background: none; box-shadow: none; }
+.graph-lost .gfallback > :not(.button) { display: none; }
+.graph-on .gfallback { display: contents; background: none; box-shadow: none; animation: none; } /* 상자가 없어도 animation의 visibility는 단추에 물려진다 */
+.graph-on .gfallback > :not(.button) { display: none; }
 .page-graph .find .menu-on { display: none; margin-left: -8px; }
 
 body.graph-on {
@@ -275,7 +285,21 @@ body:not(.graph-on) #graph { display: none; }
 .gresults button span { overflow: hidden; text-overflow: ellipsis; }
 
 .gdock { position: absolute; left: calc(50% + 126px); bottom: 14px; display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px; border-radius: 999px; box-shadow: var(--sh-piece); transform: translateX(-50%); }
-.gdock input[type=range] { width: 210px; height: 28px; margin: 0; padding: 0; background: none; box-shadow: none; accent-color: #7fb2ff; cursor: pointer; }
+/* 시간 막대: 가는 줄과 흰 손잡이다. 지난 만큼은 뒤의 그림(#gfill의 너비)이 칠한다 */
+.gtime { position: relative; display: flex; align-items: center; width: 210px; }
+.gtime svg { position: absolute; left: 0; width: 100%; height: 3px; overflow: hidden; border-radius: 3px; fill: #ffffff26; }
+.gtime #gfill { fill: #7fb2ff; }
+.gdock input[type=range] { position: relative; width: 100%; height: 28px; margin: 0; padding: 0; background: none; box-shadow: none; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.gdock input[type=range]::-webkit-slider-runnable-track { height: 13px; background: none; }
+.gdock input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%; background: #f3f7ff; box-shadow: 0 0 12px #5b93ff; }
+.gdock input[type=range]::-moz-range-track { background: none; }
+.gdock input[type=range]::-moz-range-thumb { width: 13px; height: 13px; border: 0; border-radius: 50%; background: #f3f7ff; box-shadow: 0 0 12px #5b93ff; }
+@media (forced-colors: active) {
+  .gtime svg { fill: GrayText; }
+  .gtime #gfill { fill: Highlight; }
+  .gdock input[type=range]::-webkit-slider-thumb { background: CanvasText; }
+  .gdock input[type=range]::-moz-range-thumb { background: CanvasText; }
+}
 .gdock output { min-width: 74px; padding-left: 8px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gbar { width: 1px; height: 18px; margin: 0 4px; background: var(--line); }
 .gdock .g-pause, .gdock .playing .g-play { display: none; }
@@ -288,13 +312,15 @@ body:not(.graph-on) #graph { display: none; }
 .menu a .gdot { margin: 0 4px; }
 .menu a.sub .gdot { width: 6px; height: 6px; margin: 0 4px; }
 
-.gcard { position: absolute; top: 10px; right: 10px; width: 348px; max-height: calc(100% - 20px); padding: 16px 18px 18px; overflow-y: auto; border-radius: 16px; box-shadow: var(--sh-side); overscroll-behavior: contain; scrollbar-width: none; }
+/* 적용 대상과 닫기, 「기억 열기」는 늘 보이고 가운데(제목, 글, 이어진 기억)만 밀린다 */
+.gcard { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; width: 348px; max-height: calc(100% - 20px); padding: 16px 0 18px; border-radius: 16px; box-shadow: var(--sh-side); }
+.gcard > * { flex: none; margin-inline: 18px; }
+.gcard > .gmid { flex: 0 1 auto; min-height: 0; margin: 0; padding: 0 18px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .gcard[hidden] { display: none; }
 .gcard .facts { align-items: center; margin-bottom: 8px; }
 .gcard .facts .ic { margin: 0 -6px 0 auto; }
 .gcard h2 { font-size: 17px; font-weight: 600; line-height: 25px; letter-spacing: -.014em; }
-.gcard h2:focus { outline: none; }
-.gcard h2:focus-visible { outline: 3px solid var(--ring); }
+.gcard h2:focus { outline: none; } /* 제목의 초점은 스크립트가 옮긴 것이고 누르는 것이 아니다 */
 .gtext { display: -webkit-box; margin-top: 8px; overflow: hidden; color: var(--muted); line-height: 22px; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
 .gcard h3 { margin: 18px 0 0; color: var(--faint); font-size: 12px; font-weight: 500; }
 .gties li + li { border-top: 1px solid var(--line); }
@@ -303,7 +329,8 @@ body:not(.graph-on) #graph { display: none; }
 .gties b { font-weight: 500; }
 .gties span { grid-column: 2; color: var(--faint); font-size: 12px; font-weight: 400; line-height: 18px; }
 .gnone { margin-top: 18px; color: var(--faint); }
-.gcard .gopen { display: flex; width: 100%; height: var(--form); margin-top: 14px; font-size: var(--ui); }
+.gmore { margin-top: 4px; color: var(--faint); font-size: 12px; }
+.gcard .gopen { display: flex; height: var(--form); margin-top: 14px; font-size: var(--ui); }
 
 /* 기억 하나의 작은 그래프(orbitGraph.around) */
 .gorbit { height: 340px; margin-top: 12px; }
@@ -323,7 +350,7 @@ body:not(.graph-on) #graph { display: none; }
   .gfind .mi { display: none; }
   .gchips { position: absolute; right: 0; bottom: 70px; left: 0; display: flex; gap: 8px; padding: 5px 14px; overflow-x: auto; scrollbar-width: none; }
   .gdock { right: 14px; bottom: 16px; left: 14px; transform: none; }
-  .gdock input[type=range] { flex: 1; width: auto; }
+  .gtime { flex: 1; width: auto; min-width: 0; }
   .gcard { top: auto; right: 8px; bottom: 8px; left: 8px; width: auto; max-height: 46%; }
   .has-card .gchips, .has-card .gdock { visibility: hidden; }
 }

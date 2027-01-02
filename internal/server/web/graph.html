@@ -1,4 +1,4 @@
-{{/* 그래프(/graph). 스크립트가 없거나 캔버스를 쓸 수 없으면 제목과 #graph-list만 보인다. 스크립트(graph.js)가 그리기 시작하면 body에
+{{/* 그래프(/graph). 스크립트가 없거나 캔버스를 쓸 수 없으면 제목과 그 까닭, #graph-list(.gfallback)만 보인다. 스크립트(graph.js)가 그리기 시작하면 body에
    graph-on을 붙여 화면 전체를 밤하늘로 바꾸고, 여기 둔 찾기 칸, 단추 줄, 카드를 켠다(.gonly). 자료는 data-src와 data-find에서
    받는다. 스크립트가 쓰는 글은 #words의 data-…에 있다. */}}
 {{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
@@ -16,12 +16,14 @@
 {{else}}<h1 id="graph-title" tabindex="-1">{{.Title}}</h1>
 <div id="graph" data-src="/graph.json" data-find="/graph/find">
 <div class="gchips gonly" role="group" aria-label="{{.T "web.memory.places"}}"></div>
-<div class="gdock glass gonly"><button type="button" class="ic" id="gplay" aria-label="{{.T "web.memory.graph.play"}}" title="{{.T "web.memory.graph.play"}}">{{template "gicon" "play"}}{{template "gicon" "pause"}}</button><input type="range" id="gwhen" min="0" max="1000" value="1000" aria-label="{{.T "web.memory.graph.time"}}"><output id="gday" for="gwhen">{{.T "web.memory.day.today"}}</output><span class="gbar"></span><button type="button" class="ic gwide" id="gout" aria-label="{{.T "web.memory.graph.zoom_out"}}" title="{{.T "web.memory.graph.zoom_out"}}">{{template "gicon" "minus"}}</button><button type="button" class="ic gwide" id="gin" aria-label="{{.T "web.memory.graph.zoom_in"}}" title="{{.T "web.memory.graph.zoom_in"}}">{{template "gicon" "plus"}}</button><button type="button" class="ic" id="gfit" aria-label="{{.T "web.memory.graph.fit"}}" title="{{.T "web.memory.graph.fit"}}">{{template "gicon" "fit"}}</button></div>
+<div class="gdock glass gonly"><button type="button" class="ic" id="gplay" aria-label="{{.T "web.memory.graph.play"}}" title="{{.T "web.memory.graph.play"}}">{{template "gicon" "play"}}{{template "gicon" "pause"}}</button><span class="gtime"><svg viewBox="0 0 1000 3" preserveAspectRatio="none" aria-hidden="true"><rect width="1000" height="3"/><rect id="gfill" width="1000" height="3"/></svg><input type="range" id="gwhen" min="0" max="1000" value="1000" aria-label="{{.T "web.memory.graph.time"}}"></span><output id="gday" for="gwhen">{{.T "web.memory.day.today"}}</output><span class="gbar"></span><button type="button" class="ic gwide" id="gout" aria-label="{{.T "web.memory.graph.zoom_out"}}" title="{{.T "web.memory.graph.zoom_out"}}">{{template "gicon" "minus"}}</button><button type="button" class="ic gwide" id="gin" aria-label="{{.T "web.memory.graph.zoom_in"}}" title="{{.T "web.memory.graph.zoom_in"}}">{{template "gicon" "plus"}}</button><button type="button" class="ic" id="gfit" aria-label="{{.T "web.memory.graph.fit"}}" title="{{.T "web.memory.graph.fit"}}">{{template "gicon" "fit"}}</button></div>
 <aside class="gcard glass" id="gcard" aria-live="polite" hidden></aside>
 </div>
-<p><a class="button" id="graph-list" href="/memories">{{.T "web.menu.memories"}}</a></p>
+<section class="plate mblank gfallback"><h2>{{.T "web.memory.graph.off"}}</h2>
+<p>{{.T "web.memory.graph.off_text"}}</p>
+<a class="button" id="graph-list" href="/memories">{{.T "web.menu.memories"}}</a></section>
 {{end}}</div></div>
-<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-search="{{.T "web.memory.graph.search"}}" data-found="{{.T "web.memory.graph.found"}}" data-canvas="{{.T "web.memory.graph.canvas"}}" data-close="{{.T "web.memory.graph.close"}}" data-open="{{.T "web.memory.graph.open"}}" data-ties="{{.T "web.memory.ties"}}" data-no-ties="{{.T "web.memory.graph.no_ties"}}" data-zoom-in="{{.T "web.memory.graph.zoom_in"}}" data-zoom-out="{{.T "web.memory.graph.zoom_out"}}" data-fit="{{.T "web.memory.graph.fit"}}" data-play="{{.T "web.memory.graph.play"}}" data-pause="{{.T "web.memory.graph.pause"}}" data-time="{{.T "web.memory.graph.time"}}" data-today="{{.T "web.memory.day.today"}}" data-zones="{{.T "web.memory.places"}}"></div>
+<div hidden id="words" data-failed="{{.T "web.memory.failed"}}" data-search="{{.T "web.memory.graph.search"}}" data-found="{{.T "web.memory.graph.found"}}" data-canvas="{{.T "web.memory.graph.canvas"}}" data-close="{{.T "web.memory.graph.close"}}" data-open="{{.T "web.memory.graph.open"}}" data-ties="{{.T "web.memory.ties"}}" data-no-ties="{{.T "web.memory.graph.no_ties"}}" data-zoom-in="{{.T "web.memory.graph.zoom_in"}}" data-zoom-out="{{.T "web.memory.graph.zoom_out"}}" data-fit="{{.T "web.memory.graph.fit"}}" data-play="{{.T "web.memory.graph.play"}}" data-pause="{{.T "web.memory.graph.pause"}}" data-time="{{.T "web.memory.graph.time"}}" data-today="{{.T "web.memory.day.today"}}" data-tz="{{.Data.Zone}}" data-tz-offset="{{.Data.Offset}}" data-more="{{.T "web.memory.graph.more"}}" data-zones="{{.T "web.memory.places"}}"></div>
 </div>{{end}}
 
 {{/* 단추 줄의 아이콘. Lucide(ISC)의 길이다 */}}

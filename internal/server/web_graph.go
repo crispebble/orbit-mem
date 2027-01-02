@@ -4,6 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/crispebble/orbit-mem/internal/memory"
 	"github.com/crispebble/orbit-mem/internal/memview"
@@ -25,6 +28,26 @@ const accountHeader = "Orbit-Account"
 type graphData struct {
 	Start  *startData // 기억이 하나도 없는 계정: 다른 것은 비어 있다
 	Places []placeLink
+	// Zone and Offset are the time zone of the server, in which every page says its times: the name a browser knows it by, ""
+	// when there is none, and the minutes it is ahead of UTC now, for a browser that does not know the name.
+	Zone   string
+	Offset int
+}
+
+// zoneName is the name of the zone of loc in the time zone database, which time.Local does not say.
+func zoneName(loc *time.Location) string {
+	if name := loc.String(); name != "Local" {
+		return name
+	}
+	if tz, ok := os.LookupEnv("TZ"); ok {
+		return strings.TrimPrefix(tz, ":")
+	}
+	if to, err := os.Readlink("/etc/localtime"); err == nil {
+		if _, name, ok := strings.Cut(to, "zoneinfo/"); ok {
+			return name
+		}
+	}
+	return ""
 }
 
 // graphSource is what a graph is made of.
@@ -58,7 +81,9 @@ func (s *Server) readGraph(r *http.Request, user string, q listQuery, f func(g g
 }
 
 func (s *Server) graphPage(w http.ResponseWriter, r *http.Request, id Identity) {
-	d := &graphData{}
+	now := s.accounts.Now()
+	_, offset := now.Zone()
+	d := &graphData{Zone: zoneName(now.Location()), Offset: offset / 60}
 	err := s.readGraph(r, id.User, listQuery{}, func(g graphSource) error {
 		if len(g.all) == 0 {
 			start := s.start()

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/crispebble/orbit-mem/internal/cloudapi"
@@ -473,4 +474,43 @@ func TestGraph_스크립트는_글을_HTML로_넣지_않고_스스로_묻지_않
 // noComments is b without its line comments.
 func noComments(b []byte) []byte {
 	return regexp.MustCompile(`(?m)(^|\s)//.*$|(?s)/\*.*?\*/`).ReplaceAll(b, nil)
+}
+
+// 그래프의 날짜는 다른 화면의 때와 같은 시간대다. 화면이 그 이름과, 브라우저가 이름을 모를 때 쓸 지금의 차이(분)를 준다.
+func TestGraph_화면은_서버의_시간대를_알려_준다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	seoul, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	w.imports(who, w.aged(memory.KindFact, "기억", 10, 10))
+	now := w.accounts.Now
+	w.accounts.Now = func() time.Time { return now().In(seoul) }
+	wantMemory(t, w.browser().get("/graph", who.cookie), 200, `data-tz="Asia/Seoul" data-tz-offset="540"`)
+}
+
+func TestZoneName_브라우저가_아는_이름을_찾는다(t *testing.T) {
+	seoul, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TZ", ":America/New_York")
+	for loc, want := range map[*time.Location]string{seoul: "Asia/Seoul", time.UTC: "UTC", time.Local: "America/New_York"} {
+		if got := zoneName(loc); got != want && !(loc == time.Local && loc.String() != "Local") {
+			t.Errorf("%s: %q, 바라는 것 %q", loc, got, want)
+		}
+	}
+}
+
+// 스크립트나 캔버스를 쓸 수 없는 화면은 빈 상태와 같은 모양으로 까닭과 모든 기억 단추를 보인다.
+func TestGraph_그리지_못하는_화면은_까닭과_목록_단추를_보인다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	w.imports(who, w.aged(memory.KindFact, "기억", 10, 10))
+	page := w.browser().get("/graph", who.cookie)
+	wantMemory(t, page, 200, `<section class="plate mblank gfallback">`, "<h2>그래프를 그릴 수 없습니다</h2>",
+		"<p>스크립트와 캔버스를 쓸 수 있는 브라우저에서 보입니다.</p>", `<a class="button" id="graph-list" href="/memories">`)
 }

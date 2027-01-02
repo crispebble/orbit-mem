@@ -409,13 +409,13 @@
 
   async function page(holder) {
     const server = window.orbitMem, canvas = document.createElement('canvas');
-    if (!server || !canvas.getContext('2d')) return; // 제목과 모든 기억으로 가는 링크만 남는다
+    if (!server || !canvas.getContext('2d')) { document.body.classList.add('graph-off'); return; } // 까닭과 모든 기억 단추를 바로 보인다
     const words = document.getElementById('words').dataset;
     const $ = (id) => document.getElementById(id);
     const body = document.body;
     body.classList.add('graph-on'); // 자료를 기다리는 동안 밝은 화면이 번쩍이지 않게 먼저 켠다
     const data = await server.json(holder.dataset.src);
-    if (!data || !data.memories.length) { body.classList.remove('graph-on'); return; }
+    if (!data || !data.memories.length) { body.classList.replace('graph-on', 'graph-lost'); return; } // 실패는 notice가 말한다
 
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', words.canvas);
@@ -456,28 +456,32 @@
 
     /* 카드 */
     let sel = '', asked = 0, opener = null;
-    // from은 고른 곳이다: 목록이나 카드 안의 단추면 카드로 초점을 옮긴다. 그림을 눌렀으면 null이다.
-    function select(id, from) {
+    // from은 고른 곳이다: 목록이나 카드 안의 단추면 카드로 초점을 옮긴다. 그림을 눌렀으면 null이다. by는 닫기 단추나
+    // Escape로 닫을 때의 손('keys', 'pointer')이다. 닫으면 초점은 카드를 연 자리(opener)로 돌아가고, 그림에서 연 카드처럼
+    // 연 자리가 없으면 키보드로 닫았을 때만 찾기 칸으로 간다.
+    function select(id, from, by) {
       sel = dotsAt.has(id) ? id : '';
       const mine = ++asked;
-      const within = card.contains(document.activeElement);
+      // 단추를 눌러도 초점을 주지 않는 브라우저에서는 닫을 때 body다
+      const held = card.contains(document.activeElement) || (!!by && document.activeElement === document.body);
       graph.select(sel || null);
       body.classList.toggle('has-card', !!sel);
       card.hidden = !sel;
       if (!sel) {
         card.replaceChildren();
-        if (within) (opener && opener.isConnected && opener.getClientRects().length ? opener : search).focus();
+        const back = opener && opener.isConnected && opener.getClientRects().length ? opener : null;
+        opener = null;
+        if (held) { if (back) back.focus(); else if (by === 'keys') search.focus(); }
         return;
       }
-      if (from && !card.contains(from)) opener = from;
+      if (!from) opener = null; else if (!card.contains(from)) opener = from;
       const m = data.memories[dotsAt.get(sel)], at = placeOf(sel);
       const close = el('button', { type: 'button', class: 'ic', 'aria-label': words.close, title: words.close }, cross());
-      close.addEventListener('click', () => select('', null));
+      close.addEventListener('click', (e) => select('', null, e.detail === 0 ? 'keys' : 'pointer'));
       const facts = el('div', { class: 'facts' }, el('span', { class: 'chip', lang: '' }, colorDot(at.color), at.name), close);
       const title = el('h2', { tabindex: '-1', lang: '', text: m.title });
       const more = el('div');
-      card.replaceChildren(facts, title, more, el('a', { class: 'button primary gopen', href: pageOf(sel), text: words.open }));
-      card.scrollTop = 0;
+      card.replaceChildren(facts, el('div', { class: 'gmid' }, title, more), el('a', { class: 'button primary gopen', href: pageOf(sel), text: words.open }));
       if (from) title.focus();
       fill(sel, mine, facts, more);
     }
@@ -509,6 +513,7 @@
         list.append(el('li', null, row));
       }
       more.append(el('h3', { text: words.ties + ' ' + ties.length }), list);
+      if (ties.length > 6) more.append(el('p', { class: 'gmore', text: words.more.replace('{n}', ties.length - 6) }));
     }
 
     /* 찾기. 치는 동안은 낱말이 맞는 것(near 빈 칸), Enter는 비슷한 말까지다. 늦게 온 답은 버린다. */
@@ -587,11 +592,17 @@
 
     /* 단추 줄: 쌓인 차례, 가까이와 멀리, 모두 보기 */
     const when = $('gwhen'), day = $('gday'), play = $('gplay');
-    const lang = document.documentElement.lang, thisYear = new Date().getFullYear();
-    const dayOf = (ms) => { const d = new Date(ms); return new Intl.DateTimeFormat(lang, { month: 'long', day: 'numeric', ...(d.getFullYear() === thisYear ? {} : { year: 'numeric' }) }).format(d); };
+    const lang = document.documentElement.lang;
+    // 날짜는 다른 화면의 때처럼 서버의 시간대로 센다. 브라우저가 그 이름을 모르면 지금의 차이만큼 옮겨 센다.
+    let tz = words.tz, shift = 0;
+    try { new Intl.DateTimeFormat(lang, { timeZone: tz }); } catch { tz = 'UTC'; shift = Number(words.tzOffset) * 60000; }
+    const inZone = (language, parts, ms) => new Intl.DateTimeFormat(language, { timeZone: tz, ...parts }).format(ms + shift);
+    const yearOf = (ms) => inZone('en', { year: 'numeric' }, ms), thisYear = yearOf(Date.now());
+    const dayOf = (ms) => inZone(lang, { month: 'long', day: 'numeric', ...(yearOf(ms) === thisYear ? {} : { year: 'numeric' }) }, ms);
     function scrub(v) {
       const n = graph.cut(v / 1000);
       when.value = v;
+      $('gfill').setAttribute('width', v);
       const text = v >= 1000 || !n ? words.today : dayOf(n.born);
       day.value = text;
       when.setAttribute('aria-valuetext', text);
