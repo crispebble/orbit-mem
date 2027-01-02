@@ -1431,6 +1431,9 @@ type UpdateInput struct {
 	// labels says that the writer only put a label on the memory and did not look at what it says (a topic item of a cleanup
 	// report, or an edit item of its topic or tags alone): the update is no confirmation (confirmsReview).
 	labels bool
+	// merges says that the update merges a split text (LearnResolve): the mark closes with that, until it is undone, and not for
+	// being seen (closeSeenSplitsTx).
+	merges bool
 	// ReviewAfterDays is the review period in days from now on, 1 to 3,650; 0 leaves it. A held memory
 	// (HeldForReview) takes a period of DefaultReviewDays or longer only with an edit of its title or body, or with a
 	// reviewed mark (ReviewedWith): the period alone would put it in again with nobody having looked at it.
@@ -1714,7 +1717,7 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 	if _, err := writeSeatTx(tx, m, action, in.Reason, m.UpdatedAt); err != nil {
 		return m, nil, err
 	}
-	if saysOtherwise(before, m) {
+	if saysOtherwise(before, m) && !in.merges {
 		if err := s.closeSeenSplitsTx(tx, m.ID, splitEdited); err != nil {
 			return m, nil, err
 		}

@@ -672,7 +672,8 @@ func (s *Store) closeSeenSplitsTx(tx *sql.Tx, id, how string) error {
 	}
 	_, err = w.endSplitsTx(places, how, func(m *splitMark) bool {
 		p := places[m]
-		return p.memory == id && p.how == "" && (s.Guarded || l == nil || w.shown(m, places))
+		// 이 쓰기가 방금 밀어낸 글의 표시는 곁에 보이던 것이 아니다: 되돌리면 열린다.
+		return p.memory == id && p.how == "" && (s.Guarded && m.ResolvedAt == 0 || l != nil && w.shown(m, places))
 	})
 	return err
 }

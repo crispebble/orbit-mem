@@ -1177,7 +1177,7 @@ func (b *learnBundle) apply(it LearnItem, said int64) (learnApplied, error) {
 			return reject(LearnRejectMergeCheck)
 		}
 		_, post, err := s.update(tx, UpdateInput{ID: it.MemoryID, Title: &title, Body: &body, Action: "edit", ExpectState: StateCurrent,
-			Reason: "배우는 정리 갈라진 글 합침: " + basis, Who: who})
+			Reason: "배우는 정리 갈라진 글 합침: " + basis, Who: who, merges: true})
 		if err != nil {
 			return out, err
 		}
