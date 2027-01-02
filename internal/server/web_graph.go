@@ -14,7 +14,8 @@ import (
 // 지키는 것:
 //   - 자료와 찾기의 답에는 기억의 본문과 폴더 경로가 없다. 적용 대상의 색과 이름은 사이드바를 만드는 것(memoriesPager.place)의 것이다.
 //   - 찾기는 모든 기억의 찾기(memoriesPager.matching)를 같은 차례표로 지난다. 찾는 말은 POST 본문으로만 받는다.
-//   - 자료의 길의 답에는 계정 표시가 머리글(accountHeader)에 있다. 실패는 상태 번호뿐이고 본문이 없다.
+//   - 자료의 길의 답에는 계정 표시가 머리글(accountHeader)에 있다. 처리하는 쪽의 실패는 상태 번호뿐이고 본문이 없다. 문 앞의
+//     거절(다른 사이트, 폼 크기, 서버 상태)은 HTML 화면이니 스크립트는 상태 번호로 가른다.
 
 // accountHeader carries the accountMark of who an answer of data is for, as the frame of a page does (data-account): the script
 // puts nothing of an answer of another account into its page.

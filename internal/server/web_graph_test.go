@@ -259,6 +259,49 @@ func TestGraph_찾기는_본문까지_보고_그래프에_있는_id만_준다(t 
 	}
 }
 
+// 치는 동안(near가 비었음)에는 낱말이 맞는 것만, Enter(near=1)에는 비슷한 말로 맞는 것까지 켠다.
+func TestGraph_Enter로_찾으면_비슷한_말까지_준다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	literal := w.aged(memory.KindFact, "배포 창", 100, 20)
+	near := w.aged(memory.KindFact, "Deploy 시간", 100, 10)
+	w.imports(who, literal, near)
+	p := w.browser()
+	for value, want := range map[string][]string{"": sortedIDs(literal), "1": sortedIDs(literal, near)} {
+		got := p.post("/graph/find", who.cookie, url.Values{"q": {"배포"}, "near": {value}})
+		wantData(t, got, who)
+		ids := answered[map[string][]string](t, got)["ids"]
+		slices.Sort(ids)
+		if !slices.Equal(ids, want) {
+			t.Errorf("near=%q: %v, 바라는 것 %v", value, ids, want)
+		}
+	}
+}
+
+// 문을 지난 뒤, 차례를 기다리는 사이에 로그인이 끝나도 스크립트는 401을 받는다.
+func TestGraph_기다리는_사이에_로그인이_끝나면_스크립트는_401이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	w.imports(who, w.aged(memory.KindFact, "배포 시간", 100, 10))
+	p := w.browser()
+	release, started := make(chan struct{}), make(chan struct{})
+	go w.server.searches.run(context.Background(), searchKey(who.session()), func() { close(started); <-release })
+	<-started
+	found := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		found <- p.do(ask{method: "POST", path: "/graph/find", cookie: who.cookie, form: url.Values{"q": {"배포"}},
+			change: func(r *http.Request) { r.Header.Set("Orbit-Script", "1") }})
+	}()
+	waitingIn(t, &w.server.searches, searchKey(who.session()), nil)
+	p.post("/logout", who.cookie, nil)
+	close(release)
+	if got := <-found; got.Code != 401 || got.Body.Len() != 0 {
+		t.Errorf("%d %q", got.Code, got.Body)
+	}
+}
+
 // 목록의 한도(60)는 그래프의 점에 걸지 않는다: 점은 모두 켜져야 한다.
 func TestGraph_찾기는_목록의_한도보다_많아도_모두_준다(t *testing.T) {
 	testtier.Heavy(t, "SQLite")
