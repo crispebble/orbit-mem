@@ -13,7 +13,6 @@
 .menu a.sub { padding-left: 33px; font-weight: 400; }
 .menu a.sub .mi { width: 14px; height: 14px; }
 .menu a .count { display: inline; }
-.menu a .count.split { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-weight: 600; line-height: 18px; text-align: center; }
 
 /* ── 칸 ── */
 .mem > .col { display: flex; flex-direction: column; position: sticky; top: 10px; height: calc(100vh - 10px); height: calc(100dvh - 10px); }

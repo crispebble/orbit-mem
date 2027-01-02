@@ -314,6 +314,7 @@ p.notice { display: block; }
 .menu a[aria-current] { background: var(--wash2); color: var(--text); }
 .menu a[aria-current] .i { color: var(--text); }
 .count { color: var(--faint); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.menu a .count.split { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-weight: 600; line-height: 18px; text-align: center; }
 .me { display: flex; flex: none; align-items: center; gap: 9px; margin-top: 8px; padding: 8px 2px 0 8px; border-top: 1px solid var(--line); }
 .me form { display: flex; flex: 1; align-items: center; gap: 8px; margin: 0; }
 .me form span { flex: 1; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
