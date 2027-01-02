@@ -1413,7 +1413,7 @@ func TestScripts_화면은_스크립트가_쓸_글과_다시_보낼_폼을_적�
 	for at, swap := range map[string]string{"/memories": "list notice", "/changes": "nav list notice"} {
 		body := p.get(at, a.cookie).Body.String()
 		has(t, body, `<form class="finder" method="post" action="/memories" data-swap="`+swap+`" data-resend>`,
-			`data-failed="`, `data-prev="앞 기억"`, `data-next="다음 기억"`, `data-ties="이어진 기억"`)
+			`data-failed="`, `data-unsure="서버의 답을 받지 못했습니다. 바뀌었는지는 새로 고쳐 확인해 주십시오."`, `data-prev="앞 기억"`, `data-next="다음 기억"`, `data-ties="이어진 기억"`)
 		if n := strings.Count(body, "data-resend"); n != 1 {
 			t.Errorf("%s: 다시 보내는 폼 %d개", at, n)
 		}
