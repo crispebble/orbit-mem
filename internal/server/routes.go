@@ -24,6 +24,7 @@ const (
 	needAlways      // 토큰 없이, 어떤 상태에서나 답한다(gate.go)
 	needAsset       // 화면이 쓰는 파일. 어떤 상태에서나 답하고, 나머지는 화면과 같다
 	needSetup       // 첫 설정의 화면. 상태마다 스스로 답한다(web_setup.go)
+	needMemory      // 기억의 화면. needWeb과 같은 확인을 지나고, 이 서버의 스크립트를 쓸 수 있다
 	needOAuth       // 앱과 컴퓨터의 프로그램이 부르는 인증 서버의 길. 화면이 아니고, 토큰 없이 연다
 )
 
@@ -34,11 +35,14 @@ func (n need) published() bool {
 
 // page says whether a browser asks for a route of this need.
 func (n need) page() bool {
-	return n == needPage || n == needWeb || n == needAsset || n == needSetup
+	return n == needPage || n.login() || n == needAsset || n == needSetup
 }
 
-// deviceHandler answers a request of the connection id. id has only the User of the web session on a needWeb route, and
-// is the zero Identity on every other route that takes no token.
+// login says whether a route of this need takes a web login.
+func (n need) login() bool { return n == needWeb || n == needMemory }
+
+// deviceHandler answers a request of the connection id. id has only the User of the web session on a route that
+// takes a web login (need.login), and is the zero Identity on every other route that takes no token.
 type deviceHandler func(w http.ResponseWriter, r *http.Request, id Identity)
 
 // route is one path of the server. Every path is one, with what it needs: nothing is added to the mux by another way.
@@ -76,6 +80,8 @@ func (s *Server) routes() []route {
 		{"POST " + signupPath, needPage, s.signUp},
 		{"GET " + setupPath, needSetup, s.setupPage},
 		{"POST " + setupPath, needSetup, s.setUp},
+		{"GET /memories", needMemory, s.memoriesPage},
+
 		{"GET /connections", needWeb, s.connections},
 		{"GET /connections/{id}/access", needWeb, s.accessPage},
 		{"POST /connections/{id}/access", needWeb, s.changeAccessPage},
@@ -147,7 +153,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 	switch rt.need {
 	case needPublic, needAlways:
 		return func(w http.ResponseWriter, r *http.Request) { rt.handle(w, r, Identity{}) }
-	case needPage, needWeb, needAsset, needSetup:
+	case needPage, needWeb, needMemory, needAsset, needSetup:
 		return s.guardPage(rt)
 	case needOAuth:
 		return s.guardOAuth(rt)

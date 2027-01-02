@@ -49,7 +49,7 @@ func (w *web) identity(token string) Identity {
 // authorization server. A new need is not among them, so its routes are asked with the
 // tokens of the devices until it is put here on purpose.
 func takesNoToken(n need) bool {
-	return n == needPublic || n == needPage || n == needWeb || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
+	return n == needPublic || n == needPage || n == needWeb || n == needMemory || n == needOAuth || n == needAlways || n == needAsset || n == needSetup
 }
 
 // rowsOf is every row of every table, by "table rowid-or-place", but those skip takes away.
@@ -358,6 +358,8 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 			"GET /users/{id}/link", "GET /users/{id}/stop", "POST /account", "POST /connections/{id}/access",
 			"POST /connections/{id}/revoke", "POST /settings", "POST /users/deny-all", "POST /users/new", "POST /users/{id}/approve",
 			"POST /users/{id}/deny", "POST /users/{id}/link", "POST /users/{id}/resume", "POST /users/{id}/stop"},
+		// 기억의 화면: 웹 로그인이 있어야 하고, 처리하는 쪽은 readOwn과 writeOwn으로만 기억을 연다
+		needMemory: {"GET /memories"},
 		// 상태와 상관없이 여는 길(gate.go): 살아 있는지, 화면의 꾸밈, 첫 설정. 다른 길은 사용 중일 때만 연다
 		needAlways: {"GET " + cloudapi.PathHealth},
 		needAsset:  {"GET /style.css"},

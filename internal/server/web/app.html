@@ -1,20 +1,21 @@
 {{/* 로그인한 화면의 틀: 사이드바와 그 옆의 일하는 자리. 화면은 "main"만 정하면 한 칸짜리가 되고, 칸을 나누려면 "work"를,
-     좁은 화면의 머리 줄 오른쪽을 채우려면 "top-end"를 다시 정한다. 서랍은 스크립트 없이 :target으로 여닫는다:
-     #menu를 가리키면 열리고, 여는 링크(#menu-open)로 돌아가면 닫히며 초점도 거기서 이어진다. */}}
+     좁은 화면의 머리 줄 오른쪽을 채우려면 "top-end"를 다시 정한다. 스크립트 태그는 "scripts"에 둔다:
+     스크립트를 쓸 수 있는 길(needMemory)에서만 나간다. 서랍은 스크립트 없이 :target으로 여닫는다: #menu를 가리키면 열리고,
+     여는 링크(#menu-open)로 돌아가면 닫히며 초점도 거기서 이어진다. */}}
 {{/* 칸을 나누는 화면은 "work"만 정한다: 그때의 빈 "main" */}}
 {{define "main"}}{{end}}
 {{define "app"}}<!doctype html>
 <html lang="{{.Lang}}">
 <head>
-{{template "head" .}}
+{{template "head" .}}{{if .Menu.Scripts}}{{block "scripts" .}}{{end}}{{end}}
 </head>
 <body class="page-{{.Page}}{{if .Wide}} wide{{end}}">
 {{template "sky" ""}}
-<div class="frame">
+<div class="frame" data-account="{{.Menu.Mark}}">{{/* 지금 계정의 표시: 스크립트가 받은 답이 같은 계정의 것인지 본다 */}}
 <aside class="side glass" id="menu" tabindex="-1" aria-label="{{.T "web.menu.label"}}">
 <div class="brand">{{template "logo"}}orbit-mem<a class="ic close" href="#menu-open" aria-label="{{.T "web.menu.close"}}">{{template "icon" "panel"}}</a></div>
 <nav class="menu" aria-label="{{.T "web.menu.label"}}">
-<div class="navs">{{/* 기억의 메뉴와 적용 대상이 놓일 자리 */}}{{block "nav-memory" .}}{{end}}{{block "nav-places" .}}{{end}}</div>
+<div class="navs">{{template "nav-memory" .}}{{/* 적용 대상이 놓일 자리 */}}{{block "nav-places" .}}{{end}}</div>
 <div class="foot">
 <a href="/connections"{{if eq .Menu.Section "connections"}} aria-current="page"{{end}}>{{template "icon" "link"}}<span>{{.T "web.menu.connections"}}</span></a>
 {{if .Menu.Admin}}<a href="/users"{{if eq .Menu.Section "users"}} aria-current="page"{{end}}>{{template "icon" "users"}}<span>{{.T "web.menu.users"}}</span>{{if .Menu.Waiting}} <b class="count" role="img" aria-label="{{.T "web.users.requests" .Menu.Waiting}}">{{.Menu.Waiting}}</b>{{end}}</a>
@@ -38,6 +39,13 @@
 </body>
 </html>
 {{end}}
+
+{{/* 길이 있는 기억 화면만 나온다(memoryPages). 켜고 끄는 것은 routes의 표다 */}}
+{{define "nav-memory"}}{{range .Menu.Pages}}<a href="/{{.Name}}"{{if eq $.Menu.Section .Name}} aria-current="page"{{end}}>{{template "icon" .Icon}}<span>{{$.T .Text}}</span></a>
+{{end}}{{end}}
+
+{{/* 기억을 바꾸는 폼은 모두 이 칸을 갖는다: 다른 계정으로 다시 로그인한 뒤에 보낸 옛 화면의 폼을 writeOwn이 가려낸다 */}}
+{{define "own-account"}}<input type="hidden" name="account" value="{{.Menu.Mark}}">{{end}}
 
 {{/* 폭이 좁아 사이드바를 접었을 때의 머리 줄. 글은 화면의 h1과 같아 읽어 주지 않는다 */}}
 {{define "bar"}}<div class="top"><div class="piece glass title"><a class="ic menu-on" id="menu-open" href="#menu" aria-label="{{.T "web.menu.label"}}">{{template "icon" "panel"}}</a><b aria-hidden="true">{{.Title}}</b></div>{{block "top-end" .}}{{end}}</div>{{end}}
