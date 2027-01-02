@@ -1078,7 +1078,7 @@ func (s *Store) revertOneTx(tx *sql.Tx, e LedgerEntry, who Who, reason string, l
 
 // undoChange is the change that undoes line e.
 func undoChange(e LedgerEntry, reason string) Change {
-	c := Change{Kind: ChangeRevert, RevertOf: e.ID, Basis: strings.TrimSpace("되돌림 " + e.ID + " (" + e.ProposalKind + ")\n" + ClipRunes(MaskSecrets(reason), 300))}
+	c := Change{Kind: ChangeRevert, RevertOf: e.ID, Basis: strings.TrimSpace(revertReasonHead + e.ID + " (" + e.ProposalKind + ")\n" + ClipRunes(MaskSecrets(reason), 300))}
 	// 활동 줄: 되돌림은 그 줄이 넣은 활동 줄을 뺐고 뺀 줄을 다시 넣었다. 이 되돌림을 되돌릴 때 반대로 한다(S4-8).
 	c.Before.Activity, c.Before.ActivityGone = e.Before.ActivityGone, e.Before.Activity
 	return c
@@ -1107,7 +1107,7 @@ func (r *RevertResult) add(id, undone string, changed []string, cs *changeSet) {
 // before the memories, as their trust says which topic seat and core place a memory can have.
 func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, left map[string]int) ([]string, error) {
 	now := s.nowMs()
-	why := "되돌림 " + e.ID
+	why := revertReasonHead + e.ID
 	snaps := e.Before.Memories
 	inSnaps := func(id string) bool { return slices.ContainsFunc(snaps, func(m Memory) bool { return m.ID == id }) }
 	took, err := takeSourcesTx(tx, cs, e.Before)
