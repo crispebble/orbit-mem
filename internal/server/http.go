@@ -65,7 +65,7 @@ func New(dir string, accounts *Accounts, logs *log.Logger, opts ...Option) *Serv
 	}
 	now := func() time.Time { return accounts.Now() }
 	s := &Server{accounts: accounts, log: logs, lang: i18n.Current(),
-		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
+		spaces: &spaces{dir: dir, now: now, stillWrites: accounts.stillWrites, session: accounts.Session, limit: accounts.LimitOf, free: diskfree.Of, services: map[string]*host.Service{}},
 		calls:  limiter{max: callsPerMinute, window: time.Minute, now: now},
 		codes:  limiter{max: codesPerMinute, window: time.Minute, now: now},
 		tokens: limiter{max: tokensPerMinute, window: time.Minute, now: now},

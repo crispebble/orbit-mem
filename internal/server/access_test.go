@@ -391,7 +391,8 @@ func TestRoutes_넓게_여는_길과_읽는_도구는_이것뿐이다(t *testing
 	}
 }
 
-// 공간을 여는 네 길(read, write, call, maintain) 밖에서 기억 DB를 열면 권한 확인을 지나지 않는다.
+// 공간을 여는 정한 길(spaces.go의 머리말) 밖에서 기억 DB를 열면 권한 확인을 지나지 않는다. 웹에서 쓰는 이(Who)도 writeOwn만 만든다:
+// 통로를 비우면 사람의 터미널이 되어 완전히 지우기까지 열린다.
 func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바꾼다(t *testing.T) {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
@@ -399,7 +400,8 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 		t.Fatal(err)
 	}
 	inside := map[string][]string{ // 부를 수 있는 파일
-		"with": {"spaces.go"}, "service": {"spaces.go"}, "openReady": {"spaces.go"}, "maintain": {"spaces.go", "upkeep.go"},
+		"with": {"spaces.go"}, "service": {"spaces.go"}, "openReady": {"spaces.go"}, "maintain": {"spaces.go", "upkeep.go"}, "look": {"spaces.go"},
+		"memory.WebConnection": {"spaces.go"}, "memory.ChannelWeb": {"spaces.go"},
 		"memory.Open": {"spaces.go"}, "memory.OpenRead": {"spaces.go"}, "memory.OpenReadOnly": {"spaces.go"}, "host.New": {"spaces.go"},
 	}
 	// 계정 id만 받는 메서드는 연결의 권한을 보지 않는다. 요청을 처리하는 파일은 Identity를 받는 CodeFrom과 RevokeFrom을 쓴다.
@@ -445,7 +447,7 @@ func TestSource_다른_파일은_정한_길로만_공간을_열고_계정을_바
 			return true
 		})
 	}
-	if !seen["maintain"] || !seen["with"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
+	if !seen["maintain"] || !seen["with"] || !seen["look"] || !seen["memory.WebConnection"] || !seen["memory.OpenReadOnly"] || !seen["db"] || !seen["inTx"] || !seen["makeCode"] || !seen["setState"] || !seen["dropUser"] {
 		t.Errorf("찾은 부르기 %v: 이 시험이 보는 이름이 낡았다", seen)
 	}
 }
