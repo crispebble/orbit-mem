@@ -67,12 +67,12 @@ func (s *spaces) roomOwn(token string) error // nil, ErrFull, ErrDiskLow, ErrNoM
 type LedgerHead struct{ ID string; At int64; Kind, Actor, Channel, Session, Host, Connection, RevertOf, RevertedBy, Op string }
 func (s *Store) LedgerHeads() ([]LedgerHead, error) // 적힌 차례, 옛것부터. 바뀌기 전 값과 글은 읽지 않는다
 
-type Standing struct {
+type ChangeStanding struct { // memory.Standing은 judge.go에 이미 있다
 	Live bool
 	Last LedgerHead
 	With []string // 늘 함께 움직이는 다른 첫 변경
 }
-func Standings(heads []LedgerHead) map[string]Standing // 첫 변경 id마다. 순수 함수
+func Standings(heads []LedgerHead) map[string]ChangeStanding // 첫 변경 id마다. 순수 함수
 
 type LedgerChange struct {
 	LedgerEntry
@@ -88,10 +88,10 @@ func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) // 새것�
 - 첫 변경은 `RevertOf`가 빈 줄이다. 그 줄에서 시작한 되돌리기의 사슬에서 끝줄이 `Last`이고, 첫 변경이 지금 살아 있으면 `Live`다.
 - `Op`는 늦은 쓰기가 남긴 `notes`의 `NoteOp`다(`late.go:100`). 늦게 온 세션 되돌리기가 갈라지면 첫 줄이 모든 기억의 값을 들고 나머지 줄은 비어 있다(`late_revert.go:118`). 한 줄씩 다시 적용하면 화면의 줄과 실제가 어긋난다. 그래서 사슬의 어디에서든 `Op`가 같은 되돌리기를 나눠 가진 첫 변경들을 `With`로 묶고, 그 뒤의 되돌리기와 다시 적용도 늘 함께 한다.
 - `With`로 묶인 것들은 한 덩어리다. 하나라도 되돌릴 수 없거나, `Live`가 서로 다르거나, 화면의 묶음이 서로 다르면 모두 되돌릴 수 없는 것이다. 까닭은 「끊겨 있던 컴퓨터가 함께 되돌린 변경이라 여기서 되돌릴 수 없습니다」이고, 단추를 두지 않고 개수에서도 뺀다. 그 기억은 이력에서 되살린다. 일부만 움직이면 다른 묶음의 기억이 말없이 바뀌거나, 성공했다고 하고 아무것도 바뀌지 않는다.
-- 되돌릴 수 없는지와 `Live`는 `memory`의 함수 하나가 정하고 화면과 `RevertChanges`가 함께 쓴다. 묶음이 다른지는 `memview`의 함수 하나가 정하고 화면과 `web_undo.go`가 함께 쓴다.
+- 되돌릴 수 없는지와 `Live`는 `memory`의 함수 하나(`blockStuck`, `ledger_read.go`)가 정하고 화면(`LedgerChange.Stuck`)과 `RevertChanges`가 함께 쓴다. 덩어리 때문에 막힌 것은 `ErrMovesTogether`다. 묶음이 다른지는 `memview`의 함수 하나가 정하고 화면과 `web_undo.go`가 함께 쓴다.
 - 종류가 `revert`인데 `RevertOf`가 빈 줄이 있다(`late_revert.go:141`). 이미 되돌려진 것을 늦게 온 쓰기가 또 되돌린 것이다. 첫 변경으로 치고, 화면에는 「이미 되돌린 것을 되돌리려 했습니다」로 보이며 단추를 두지 않는다.
 - `LedgerChanges`는 `ledgerLinesTx`, `versionSnapshotTx`, `linkByID`를 쓴다.
-- `Imported`는 연결이면 `OriginRef`가 `import: `로 시작할 때, 핵심이면 바로 앞 버전의 까닭이 `import: `로 시작할 때다.
+- `Imported`는 연결이면 `OriginRef`가 `import: `로 시작할 때, 핵심이면 바로 앞 버전의 까닭이 `import: `로 시작하고, 그 연결이 줄의 연결과 같고, 그 버전이 생긴 지 1분 안일 때다.
 - `Stuck`은 `sessionLineRefusal`(`revert.go:2480`)과 같은 규칙을 쓴다. 되돌리기와 화면의 단추가 다른 답을 내면 안 된다.
 
 ### 4. 함께 되돌리기와 되살리기: `internal/memory/revert_changes.go`, `revert.go`
@@ -139,7 +139,7 @@ DB, 공간, 계정을 열지 않는다. 가벼운 시험으로 끝난다.
 | 파일 | 함수 |
 | --- | --- |
 | `groups.go` | `Groups(heads []memory.LedgerHead, loc *time.Location) []Group`, `Page(groups []Group, after string, n int) []Group` |
-| `rows.go` | `Rows(c memory.LedgerChange, st memory.Standing, say Say) []Row`. 종류는 `saved`, `edited`, `replaced`, `merged`, `removed` |
+| `rows.go` | `Rows(c memory.LedgerChange, st memory.ChangeStanding, say Say) []Row`. 종류는 `saved`, `edited`, `replaced`, `merged`, `removed` |
 | `words.go` | `Diff(a, b string) []Piece`, `Around(ps []Piece, n int) []Piece`. `Piece{Text, Mark}`의 `Mark`는 `same`, `added`, `gone` |
 | `places.go` | `Places(ms []memory.Memory, pairs, names map[string]string) []Place`. `Place{ID, Name, Kind, Under, Color}` |
 | `graph.go` | `GraphOf(ms, links, places, around) Graph` (T14) |
