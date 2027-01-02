@@ -23,11 +23,16 @@
 .mem .detail { container-type: inline-size; }
 .mem .top { display: flex; flex: none; position: relative; z-index: 3; top: 0; gap: 8px; margin-bottom: 8px; }
 
+/* ── app.js ── 0.3초를 넘게 기다리는 칸에는 도는 고리를 보인다. 돌아온 화면이 저장한 찾기를 다시 보내는 동안에는 처음 목록을 감춘다 */
+.mem > .col[aria-busy=true]::after { content: ""; position: absolute; z-index: 8; top: 64px; left: calc(50% - 12px); width: 24px; height: 24px; border: 2px solid var(--field-line); border-top-color: var(--band); border-radius: 50%; background: var(--raised); animation: turn .8s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+.restoring .mem .list .scroll > :not(.live) { visibility: hidden; }
+@media (max-width: 767px) { .mem > .col[aria-busy=true]::after { position: fixed; } }
+
 /* ── 찾기와 거르기 ── */
 .find.piece { flex: 1; gap: 8px; padding: 0 5px 0 12px; }
 .find:focus-within { border-color: var(--band); }
-.find > .mi, .ask > .mi { color: var(--icon); }
-.ask { display: contents; } /* 찾기 폼의 칸이 머리 줄의 칸이다 */
+.find > .mi { color: var(--icon); }
 .find > b { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .mem .menu-on { display: none; margin-left: -8px; }
 .find input[type=search] { flex: 1; width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: 0; font-size: var(--entry); }
@@ -205,7 +210,7 @@ del { background: var(--del-bg); color: var(--del); text-decoration: line-throug
   .mem .top { position: sticky; z-index: 3; top: 0; gap: 0; margin-bottom: 0; }
   .find.piece { padding: 0 4px; }
   .find input[type=search] { height: 44px; padding: 0 12px; border-block: 5px solid transparent; border-radius: 9px / 14px; background: var(--wash2) padding-box; font-size: 16px; }
-  .find > .mi, .ask > .mi { display: none; }
+  .find > .mi { display: none; }
   .find > b { flex: 1; }
   .mem .menu-on { margin-left: 0; }
   .turn .back { display: grid; }

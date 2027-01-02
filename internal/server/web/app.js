@@ -1,0 +1,599 @@
+// 기억 화면의 스크립트. 서버는 늘 화면 전체를 만들고, 여기서는 그 가운데 필요한 부분(data-part)만 꺼내 바꿔 끼운다.
+// 스크립트가 없거나 멈춰도 링크와 폼은 그대로 움직인다.
+//
+// 지키는 것:
+//   - 받은 화면은 parse 한 곳에서 읽고 노드를 옮긴다. 글을 HTML로 넣지 않고, 사람이 읽는 글은 #words에서 읽는다.
+//   - 서버에 묻는 길은 ask 하나다. 로그인이 끝났으면 로그인 화면으로, 계정이 다르면 새 화면으로 옮긴다.
+//   - 부분마다 마지막에 물은 답만 끼운다. 바라는 부분이 하나라도 없는 답은 아무것도 바꾸지 않고 알림만 보인다.
+//   - 찾은 말은 주소와 history.state에 두지 않는다. history.state는 key만이고, 나머지는 계정 표시로 시작하는 sessionStorage의
+//     칸에 있다.
+//   - data-resend 폼(찾기)만 저장해 두었다가 다시 보낸다. 기억을 바꾸는 폼은 저절로 다시 나가지 않는다.
+(() => {
+  'use strict';
+  const frame = document.querySelector('.frame');
+  if (!frame) return;
+  const mark = frame.dataset.account;
+
+  const part = (name) => document.querySelector(`[data-part="${name}"]`);
+  const cols = () => document.querySelector('.cols.mem');
+  const scroller = (name) => document.querySelector(`[data-scroll="${name}"]`);
+  const path = () => location.pathname + location.search;
+  const narrow = () => matchMedia('(max-width: 767px)').matches;
+  const seen = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('details:not([open]) > :not(summary)');
+  const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+  let leaving = false; // 이 화면을 떠나는 중이다: 끊긴 요청을 실패라고 알리지 않는다
+  const leave = (url) => { leaving = true; location.assign(url); };
+
+  /* ── 알림 ── */
+
+  const calm = () => document.getElementById('failed')?.remove();
+
+  function tell() {
+    calm();
+    const box = part('notice');
+    if (!box) return;
+    const note = document.createElement('div'), inner = document.createElement('div'), text = document.createElement('p');
+    note.id = 'failed';
+    note.className = 'notice warn';
+    note.setAttribute('role', 'status');
+    text.textContent = document.getElementById('words')?.dataset.failed ?? '';
+    inner.append(text);
+    note.append(inner);
+    box.append(note);
+    note.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ── 서버에 묻기 ── */
+
+  // 더 할 일이 없으면(204, 로그인으로 옮김, 새 것에 밀려 끊음) null, 닿지 않았으면 상태 번호 0이다
+  async function ask(url, body, signal) {
+    try {
+      const res = await fetch(url, { method: body ? 'POST' : 'GET', body, signal, headers: { 'Orbit-Script': '1' } });
+      if (res.status === 401) leave('/login?notice=ended&next=' + encodeURIComponent(path()));
+      return res.status === 204 || leaving ? null : res;
+    } catch {
+      return signal?.aborted || leaving ? null : { status: 0 };
+    }
+  }
+
+  // 화면을 받는다: { doc, res }, { failed }, null
+  async function page(url, body, signal) {
+    const res = await ask(url, body, signal);
+    if (!res) return null;
+    // 문 앞의 거절(403, 413, 503)은 틀이 없는 화면일 수 있어 상태 번호로 가른다
+    if ([0, 403, 413, 503].includes(res.status)) return { failed: true };
+    let doc;
+    try {
+      doc = parse(await res.text());
+    } catch {
+      return signal?.aborted || leaving ? null : { failed: true };
+    }
+    const theirs = doc.querySelector('.frame')?.dataset.account;
+    if (theirs && theirs !== mark) {
+      leave(body ? path() : url);
+      return null;
+    }
+    return theirs && (res.status === 200 || res.status === 409) ? { doc, res } : { failed: true };
+  }
+
+  /**
+   * Fetches the page at url and gives its element whose data-part is name, for the caller to read or move.
+   * A login that ended or another account moves the whole page; a failure is said in the notice part.
+   * @param {string} url
+   * @param {string} name
+   * @returns {Promise<Element|null>}
+   */
+  async function load(url, name) {
+    const got = await page(url);
+    if (!got) return null;
+    const found = got.doc?.querySelector(`[data-part="${name}"]`);
+    if (found) calm(); else tell();
+    return found ?? null;
+  }
+
+  /**
+   * Asks the server for data: a POST with form as the body when there is one, else a GET. The answer must carry the
+   * account of the page in Orbit-Account. A login that ended or another account moves the whole page.
+   * @param {string} url
+   * @param {URLSearchParams=} form
+   * @returns {Promise<any>} the JSON of the answer; null for a 204 and for a failure, which is said in the notice part
+   */
+  async function json(url, form) {
+    const res = await ask(url, form);
+    if (!res) return null;
+    const theirs = res.headers?.get('Orbit-Account');
+    if (theirs && theirs !== mark) {
+      leave(path());
+      return null;
+    }
+    if (res.ok && theirs) {
+      try {
+        const data = await res.json();
+        calm();
+        return data;
+      } catch { /* 아래에서 알린다 */ }
+    }
+    if (!leaving) tell();
+    return null;
+  }
+
+  window.orbitMem = Object.freeze({ load, json });
+
+  /* ── 바꿔 끼우기 ── */
+
+  // el의 data-swap이 가리키는 자리. 하나라도 이 화면에 없으면 null이고 브라우저의 보통 이동이다
+  const swapParts = (el) => {
+    const names = el.dataset.swap?.split(' ').filter(Boolean);
+    return names?.length && names.every(part) ? names : null;
+  };
+
+  const latest = new Map(); // 부분 → 마지막에 물은 것
+  function take(parts) {
+    const ticket = { parts, stop: new AbortController() };
+    for (const name of parts) {
+      const old = latest.get(name);
+      latest.set(name, ticket);
+      if (old && old.parts.every((p) => latest.get(p) !== old)) old.stop.abort();
+    }
+    return ticket;
+  }
+
+  // 0.3초를 넘기면 기다리는 칸에 표시한다. 바꿀 칸이 안 보이면(좁은 화면) 누른 칸에 한다
+  const waiting = new Map(); // 칸 → 기다리는 요청 수
+  function busy(parts, from) {
+    let marked = [];
+    const timer = setTimeout(() => {
+      marked = parts.filter((p) => p === 'list' || p === 'memory').map(part).filter(seen);
+      if (!marked.length) marked = [(from?.isConnected && from.closest('.mem > .col')) || part('list')].filter(Boolean);
+      for (const el of marked) {
+        waiting.set(el, (waiting.get(el) ?? 0) + 1);
+        el.setAttribute('aria-busy', 'true');
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      for (const el of marked) {
+        waiting.set(el, waiting.get(el) - 1);
+        if (!waiting.get(el)) el.removeAttribute('aria-busy');
+      }
+    };
+  }
+
+  // 부분을 바꿀 답을 받는다. 그사이 새로 물은 부분이 있으면 버린다. 알림은 누구나 함께 바꾸므로 밀려남을 따지지 않는다
+  async function swap(parts, from, fetcher) {
+    const ticket = take(parts), done = busy(parts, from);
+    try {
+      const got = await fetcher(ticket.stop.signal);
+      if (!got || parts.some((p) => p !== 'notice' && latest.get(p) !== ticket)) return null;
+      if (got.failed || parts.some((p) => !got.doc.querySelector(`[data-part="${p}"]`))) {
+        tell();
+        return null;
+      }
+      got.parts = parts.filter((p) => latest.get(p) === ticket);
+      return got;
+    } finally {
+      done();
+    }
+  }
+
+  const childToward = (root, node) => {
+    while (node && node.parentNode !== root) node = node.parentNode;
+    return node;
+  };
+
+  // old의 자식을 neu의 것으로 바꾸되, keep의 앞쪽 노드와 그 조상은 문서에서 빼지 않는다. 치는 칸을 빼면 한글을 짜던
+  // 것이 끊기고, aria-live 칸을 빼면 새 알림을 읽어 주지 않는다
+  function graft(old, neu, keep) {
+    const stay = new Map(); // neu의 자식 → 남길 old의 자식
+    for (const [a, b] of keep) {
+      const o = childToward(old, a), n = childToward(neu, b);
+      if (o && n && o.nodeName === n.nodeName) stay.set(n, o);
+    }
+    const kept = new Set(stay.values());
+    for (const child of [...old.childNodes]) if (!kept.has(child)) child.remove();
+    let next = old.firstChild;
+    for (const n of [...neu.childNodes]) {
+      const o = stay.get(n);
+      if (!o) {
+        old.insertBefore(n, next);
+        continue;
+      }
+      next = o.nextSibling;
+      if (keep.some(([a]) => a === o)) continue;
+      for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
+      for (const { name, value } of n.attributes) o.setAttribute(name, value);
+      graft(o, n, keep);
+    }
+  }
+
+  function place(doc, parts) {
+    const theirs = (name) => doc.querySelector(`[data-part="${name}"]`);
+    const list = parts.includes('list'), memory = parts.includes('memory');
+    const next = doc.querySelector('.cols.mem');
+    if ((list || memory) && cols() && next) cols().className = next.className;
+    if (parts.includes('nav')) part('nav').replaceChildren(...theirs('nav').childNodes);
+    // 알림은 목록 안에 있다: 목록을 바꾼 뒤에 넣는다
+    const notice = parts.includes('notice') ? theirs('notice') : part('notice');
+    const notes = notice && (list || parts.includes('notice')) ? [...notice.childNodes] : null;
+    if (list) {
+      const old = part('list'), neu = theirs('list'), typed = document.activeElement;
+      const keep = [[old.querySelector('.live'), neu.querySelector('.live')]];
+      if (typed?.type === 'search' && old.contains(typed)) keep.push([typed, neu.querySelector('#' + CSS.escape(typed.id))]);
+      graft(old, neu, keep.filter(([a, b]) => a && b));
+    }
+    if (memory) part('memory').replaceChildren(...theirs('memory').childNodes);
+    if (notes) part('notice')?.replaceChildren(...notes);
+    if (list || memory) document.title = doc.title;
+  }
+
+  /* ── 화면의 상태 ── */
+
+  let entry = { key: history.state?.key, form: null, depth: 0 }; // 지금 이력: 목록의 찾기 폼, 목록까지 돌아갈 걸음
+  let settled = true;  // 화면이 이 이력의 것인가. 돌아온 화면을 받는 동안에는 자리를 적지 않는다
+  let filtered = null; // 화면의 목록을 만든 찾기 폼
+  let shown = '';      // 기억 칸에 있는 기억의 주소
+  let at = path();
+
+  const showing = () => (cols()?.classList.contains('show-memory') ? 'memory' : 'list');
+  const show = (which) => {
+    cols()?.classList.toggle('show-memory', which === 'memory');
+    cols()?.classList.toggle('show-list', which !== 'memory');
+  };
+
+  const oneMemory = (url) => /^\/memories\/[^?]|^\/changes\/[^/?]+\/|^\/changes\?(.*&)?split=/.test(url);
+  // 기억 칸의 기억: 주소가 기억 하나면 그것이고, 목록만 열었으면 첫 줄의 것이다
+  const firstRow = (root) => root.querySelector('[data-part="list"] li.first > a.open')?.getAttribute('href') ?? '';
+  const inColumn = () => (oneMemory(path()) ? path() : firstRow(document));
+
+  function find(rows, url) {
+    if (!url) return -1;
+    const to = new URL(url, location.origin);
+    const exact = rows.findIndex((a) => a.pathname === to.pathname && a.search === to.search);
+    if (exact >= 0) return exact;
+    // ?in이나 ?type이 달라도 같은 기억이다
+    const split = to.searchParams.get('split'), id = split ?? to.pathname.split('/').pop();
+    return rows.findIndex((a) => (a.id.startsWith('row-') ? a.id === 'row-' + id : a.id.startsWith('split-') ? a.id === 'split-' + id : !split && a.pathname === to.pathname));
+  }
+
+  function markRow() {
+    const rows = [...(part('list')?.querySelectorAll('li.row > a.open') ?? [])];
+    const here = rows[find(rows, shown)], open = showing() === 'memory';
+    for (const a of rows) {
+      a.parentElement.classList.toggle('on', a === here && open);
+      a.parentElement.classList.toggle('first', a === here && !open);
+      if (a === here && open) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    }
+  }
+
+  // 서버의 답은 처음 목록을 기준으로 센다: 「N / M」과 앞뒤를 화면의 목록에서 다시 센다
+  function recount() {
+    const detail = part('memory'), list = part('list'), where = detail?.querySelector('#at');
+    if (!where || !list) return;
+    const urls = new Set();
+    const rows = [...list.querySelectorAll('a[id^="row-"], a[id^="ch-"], a[id^="split-"]')]
+      .filter((a) => !urls.has(a.getAttribute('href')) && urls.add(a.getAttribute('href')));
+    const n = find(rows, shown);
+    // 모든 기억은 아직 펴지 않은 줄도 센다. 바뀐 것의 제목 옆 수는 다른 수다
+    const total = (rows[0]?.id.startsWith('row-') && parseInt(list.querySelector('#list-count')?.textContent, 10)) || rows.length;
+    const { ties } = document.getElementById('words')?.dataset ?? {};
+    where.textContent = n >= 0 ? `${n + 1} / ${total}` : detail.querySelector('.ties') ? ties : '';
+    arrow(detail, 'prev', rows[n - 1], n >= 0);
+    arrow(detail, 'next', n >= 0 ? rows[n + 1] : undefined, n >= 0);
+  }
+
+  function arrow(detail, id, row, listed) {
+    const old = detail.querySelector('#' + id);
+    const el = document.createElement(row ? 'a' : 'span');
+    el.id = id;
+    el.className = row ? 'ic' : 'ic off';
+    if (row) {
+      const label = document.getElementById('words').dataset[id];
+      for (const [k, v] of Object.entries({ href: row.getAttribute('href'), 'data-swap': 'memory notice', 'aria-label': label, title: label })) el.setAttribute(k, v);
+    } else {
+      el.setAttribute('aria-hidden', 'true');
+      el.hidden = !listed;
+    }
+    el.append(...old.childNodes);
+    old.replaceWith(el);
+  }
+
+  /* ── 탭에 두는 것 ── */
+
+  const memo = new Map(); // sessionStorage를 못 쓰는 브라우저도 이 문서 안에서는 돌아온다
+  const storage = (() => { try { return window.sessionStorage; } catch { return null; } })();
+  let forgotten = false; // 로그아웃했다: 더 적지 않는다
+  const read = (key) => { try { return memo.get(key) ?? JSON.parse(storage.getItem(mark + ':' + key)); } catch { return null; } };
+  function write(key, value) {
+    memo.set(key, value);
+    try { storage.setItem(mark + ':' + key, JSON.stringify(value)); } catch { /* 찼거나 못 쓴다 */ }
+  }
+  // mine이면 이 계정의 것을, 아니면 다른 계정이 이 탭에 남긴 것을 지운다
+  function wipe(mine) {
+    if (mine) memo.clear();
+    try {
+      for (const k of Object.keys(storage)) if (/^[0-9a-f]{12}:/.test(k) && k.startsWith(mark + ':') === mine) storage.removeItem(k);
+    } catch { /* 못 쓴다 */ }
+  }
+
+  const positions = () => ({
+    y: scrollY, list: scroller('list')?.scrollTop ?? 0, memory: scroller('memory')?.scrollTop ?? 0,
+    open: [...document.querySelectorAll('details.rest')].map((d) => d.open),
+  });
+  function scrollBack(p) {
+    document.querySelectorAll('details.rest').forEach((d, i) => { d.open = p.open?.[i] ?? d.open; });
+    if (scroller('list')) scroller('list').scrollTop = p.list ?? 0;
+    if (scroller('memory')) scroller('memory').scrollTop = p.memory ?? 0;
+    window.scrollTo(0, p.y ?? 0);
+  }
+  const snapshot = () => ({ ...entry, show: showing(), ...positions() });
+  const save = () => { if (settled && !forgotten) write(entry.key, snapshot()); };
+
+  const newKey = () => Math.random().toString(36).slice(2, 10);
+  function replace(url) {
+    history.replaceState({ key: entry.key }, '', url);
+    at = path();
+  }
+  function push(url, depth) {
+    entry = { key: newKey(), form: entry.form, depth };
+    history.pushState({ key: entry.key }, '', url);
+    at = path();
+  }
+
+  /* ── 초점 ── */
+
+  const heading = (parts) => document.getElementById(!parts.includes('list') || (showing() === 'memory' && narrow()) ? 'memory-title' : 'list-title');
+
+  // 바꾸기 전에 부르고, 돌려받은 것을 바꾼 뒤에 부른다. 초점이 있던 것이 사라졌거나 안 보이면 같은 id, 없으면 그 부분의 제목이다
+  function keepFocus(parts) {
+    const node = document.activeElement, id = node?.id;
+    return () => {
+      if (!node || node === document.body || (node.isConnected && seen(node))) return;
+      let to = id && document.getElementById(id);
+      if (to && !seen(to)) to = to.closest('details')?.querySelector(':scope > summary'); // 닫힌 거르기 안의 단추
+      if (!to || !seen(to) || !to.matches('a[href], button, input, summary, [tabindex]')) to = heading(parts);
+      to?.focus({ preventScroll: true });
+    };
+  }
+
+  /* ── 링크와 폼 ── */
+
+  let typing = 0; // 치기를 멈추기를 기다리는 찾기
+  const sending = new Set(); // 답을 기다리는 쓰기 폼
+
+  async function follow(a, parts) {
+    const back = a.classList.contains('back');
+    if (back && entry.depth > 0) {
+      history.go(-entry.depth);
+      return;
+    }
+    const opening = !parts.includes('list');
+    if (!opening) clearTimeout(typing);
+    const url = a.pathname + a.search;
+    const again = back ? entry.form : null; // 「목록으로」는 찾던 목록으로 간다
+    const got = await swap(parts, a, (signal) => (again ? page('/memories', new URLSearchParams(again), signal) : page(url, null, signal)));
+    if (!got) return;
+    const depth = !opening ? 0 : showing() === 'list' ? 1 : entry.depth && entry.depth + 1;
+    const refocus = keepFocus(got.parts), fromDrawer = drawerOpen() && part('nav').contains(a);
+    save();
+    place(got.doc, got.parts);
+    if (url !== path()) push(url, depth); else replace(url);
+    if (!opening) entry.form = filtered = again;
+    if (got.parts.includes('memory')) shown = inColumn();
+    if (fromDrawer) drawer(false, false);
+    markRow();
+    if (filtered || !got.parts.includes('memory')) recount();
+    if (!opening && scroller('list')) scroller('list').scrollTop = 0;
+    if (narrow()) window.scrollTo(0, 0);
+    if (fromDrawer) heading(got.parts)?.focus({ preventScroll: true }); else refocus();
+    settled = true;
+    save();
+  }
+
+  // typed는 치는 동안의 찾기다: 낱말이 맞는 것부터 본다(near를 비운다)
+  async function send(form, button, typed) {
+    const parts = swapParts(form);
+    if (!parts) return;
+    const search = form.hasAttribute('data-resend');
+    if (search) clearTimeout(typing); else if (sending.has(form)) return; // 같은 쓰기를 겹쳐 보내지 않는다
+    const body = new URLSearchParams(new FormData(form));
+    if (typed) body.set('near', '');
+    if (button?.name) {
+      body.append(button.name, button.value);
+      // 누른 값을 칸에도 적는다: 답이 오기 전에 친 글로 다시 찾아도 고른 거르기가 남는다
+      const field = search && form.querySelector(`input[name="${CSS.escape(button.name)}"]`);
+      if (field) field.value = button.value;
+    }
+    const action = button?.getAttribute('formaction') ?? form.getAttribute('action') ?? path();
+    const post = (button?.getAttribute('formmethod') ?? form.getAttribute('method'))?.toLowerCase() === 'post';
+    sending.add(form);
+    // 쓰기는 끊지 않는다: 끊어도 서버는 이미 바꿨을 수 있다
+    const got = await swap(parts, button ?? form, (signal) => (post ? page(action, body, search ? signal : undefined) : page(`${action}?${body}`, null, signal)));
+    sending.delete(form);
+    if (!got) return;
+    const refocus = keepFocus(got.parts), moved = got.res.redirected ? new URL(got.res.url) : null;
+    save();
+    place(got.doc, got.parts);
+    const under = location.pathname === action || location.pathname.startsWith(action + '/');
+    replace(moved ? moved.pathname + moved.search : search && !under ? action : path());
+    if (search) entry.form = filtered = [...body];
+    if (got.parts.includes('memory')) shown = inColumn();
+    // 쓰기의 답은 처음 목록이다: 찾던 목록이었으면 다시 찾는다
+    else if (!search && got.parts.includes('list') && entry.form) await research(entry.form);
+    markRow();
+    recount();
+    if (search && button?.id !== 'more') {
+      if (scroller('list')) scroller('list').scrollTop = 0;
+      if (narrow()) window.scrollTo(0, 0);
+    }
+    refocus();
+    settled = true;
+    save();
+  }
+
+  // 저장한 찾기를 다시 보내 목록만 바꾼다
+  async function research(form) {
+    const got = await swap(['list', 'notice'], null, (signal) => page('/memories', new URLSearchParams(form), signal));
+    if (!got) return;
+    const was = showing(), refocus = keepFocus(got.parts);
+    place(got.doc, got.parts);
+    show(was);
+    filtered = form;
+    markRow();
+    recount();
+    refocus();
+  }
+
+  // 다시 온 화면(뒤로, 앞으로, 브라우저가 그대로 꺼낸 옛 화면)은 지금 상태를 다시 받고 자리를 되돌린다
+  async function revisit(was) {
+    clearTimeout(typing);
+    if (!part('list') || !part('memory')) { // 그래프: 로그인과 계정만 본다
+      if ((await page(path()))?.failed) tell();
+      return;
+    }
+    settled = false;
+    const parts = ['nav', 'list', 'memory', 'notice'].filter(part);
+    const same = JSON.stringify(was.form) === JSON.stringify(filtered);
+    const refocus = keepFocus(parts);
+    if (same && was.show === 'list') { // 목록은 화면에 있다: 받기 전에 보인다
+      show('list');
+      scrollBack(was);
+      refocus();
+    }
+    const got = await swap(parts, null, async (signal) => {
+      const [asked, found] = await Promise.all([page(path(), null, signal), was.form ? page('/memories', new URLSearchParams(was.form), signal) : undefined]);
+      if (!asked?.doc) return asked;
+      asked.first = firstRow(asked.doc);
+      if (was.form) {
+        if (!found?.doc) return found;
+        const list = found.doc.querySelector('[data-part="list"]');
+        if (!list) return { failed: true };
+        asked.doc.querySelector('[data-part="list"]')?.replaceWith(list);
+      }
+      return asked;
+    });
+    if (!got) return;
+    const back = same ? positions() : was;
+    place(got.doc, got.parts);
+    show(was.show ?? showing());
+    filtered = was.form;
+    shown = oneMemory(path()) ? path() : got.first;
+    markRow();
+    if (filtered) recount();
+    scrollBack(back);
+    refocus();
+    settled = true;
+    save();
+  }
+
+  /* ── 메뉴 서랍 ── */
+
+  const menu = document.getElementById('menu');
+  const drawerOpen = () => !!menu?.matches(':target') && seen(menu.querySelector('.close'));
+
+  // 서랍은 :target으로 열린다. :target은 #자리로 옮겨야 바뀌므로, 이력을 늘리지 않게 바꿔 가고 주소와 state는 되돌린다
+  function drawer(open, focus = true) {
+    const state = history.state, y = scrollY, url = path();
+    location.replace(open ? '#menu' : '#menu-open');
+    history.replaceState(state, '', url);
+    window.scrollTo(0, y);
+    if (focus) document.getElementById(open ? 'menu' : 'menu-open')?.focus({ preventScroll: true });
+  }
+
+  /* ── 듣기 ── */
+
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href');
+    if (href === '#menu' || href === '#menu-open') {
+      e.preventDefault();
+      drawer(href === '#menu');
+      return;
+    }
+    const parts = swapParts(a);
+    if (!parts || a.target || a.hasAttribute('download') || a.origin !== location.origin) return;
+    e.preventDefault();
+    follow(a, parts);
+  });
+
+  document.addEventListener('submit', (e) => {
+    const form = e.target, button = e.submitter;
+    if (e.defaultPrevented) return;
+    if (form.getAttribute('action') === '/logout') {
+      forgotten = true;
+      wipe(true);
+      return;
+    }
+    if (!swapParts(form) || form.target || button?.hasAttribute('formtarget')) return;
+    e.preventDefault();
+    send(form, button);
+  });
+
+  document.addEventListener('input', (e) => {
+    const form = e.target.id === 'q' && e.target.form;
+    if (!form || !form.hasAttribute('data-resend') || !swapParts(form)) return;
+    clearTimeout(typing);
+    typing = setTimeout(() => { if (form.isConnected) send(form, null, true); }, 250);
+  });
+
+  // graph.js보다 먼저 듣는다: 서랍을 닫은 Escape는 그래프에 가지 않는다
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing || !drawerOpen()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    drawer(false);
+  });
+
+  addEventListener('popstate', (e) => {
+    const key = e.state?.key;
+    if (!key || key === entry.key) {
+      if (!key && path() !== at) location.reload();
+      return; // 같은 화면 안의 #자리로 옮겼다
+    }
+    save();
+    const was = read(key) ?? { form: null, depth: 0 };
+    entry = { key, form: was.form, depth: was.depth };
+    at = path();
+    revisit(was);
+  });
+
+  addEventListener('pagehide', () => {
+    save();
+    leaving = true;
+  });
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    leaving = forgotten = false;
+    revisit(snapshot());
+  });
+
+  /* ── 처음 ── */
+
+  history.scrollRestoration = 'manual';
+  wipe(false);
+  const was = entry.key ? read(entry.key) : null;
+  if (was) entry = { key: entry.key, form: was.form, depth: was.depth };
+  if (!entry.key) {
+    entry.key = newKey();
+    replace(location.href);
+  }
+  shown = inColumn();
+  if (was?.form && part('list')) { // 찾던 화면이 새로 읽혔다: 저장한 찾기를 다시 보낸다
+    const box = document.getElementById('q');
+    if (box) box.value = new URLSearchParams(was.form).getAll('q').pop() ?? '';
+    settled = false;
+    document.documentElement.classList.add('restoring');
+    research(was.form).finally(() => {
+      document.documentElement.classList.remove('restoring');
+      show(was.show);
+      markRow();
+      scrollBack(was);
+      settled = true;
+    });
+  } else if (was) {
+    scrollBack(was);
+  } else {
+    save();
+  }
+})();

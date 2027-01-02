@@ -1,6 +1,7 @@
 {{/* 모든 기억(/memories)과 기억 하나(/memories/{id}). 목록과 기억이 한 화면에 있고, 좁으면 하나만 보인다(show-list, show-memory).
    스크립트 없이 링크와 폼만으로 모든 일이 된다. data-part는 스크립트가 바꿔 끼우는 자리, data-swap은 그 링크와 폼이
-   바꾸는 자리, data-scroll은 따로 넘기는 칸이다. */}}
+   바꾸는 자리, data-scroll은 따로 넘기는 칸이다. data-resend는 찾기 폼이다: app.js가 저장해 두었다가 다시 보내므로
+   기억을 바꾸는 폼에는 달지 않는다. */}}
 {{define "styles"}}<link rel="stylesheet" href="/memory.css">{{end}}
 
 {{/* 목록의 머리 줄: 넓은 화면에서도 보이고 찾기 칸이 든다. 메뉴를 여는 링크는 사이드바를 접은 폭에서만 보인다 */}}
@@ -13,7 +14,7 @@
 
 {{define "work"}}<div class="cols mem{{with .Data}} show-{{.Show}}{{if .Start}} solo{{end}}{{end}}">
 <div class="col list" data-part="list">
-<form class="finder" method="post" action="/memories" data-swap="list notice">
+<form class="finder" method="post" action="/memories" data-swap="list notice" data-resend>
 {{with .Data}}{{if not .Start}}{{/* Enter는 첫 단추를 누른다: 이름 없는 이 단추가 그것이다. 숨은 칸은 누른 단추보다 앞이라 단추의 값이 이긴다 */}}<button class="enter" tabindex="-1" aria-hidden="true">{{$.T "web.memory.search"}}</button>
 <input type="hidden" name="kind" value="{{.Query.Kind}}"><input type="hidden" name="status" value="{{.Query.Status}}"><input type="hidden" name="only" value="{{.Query.Only}}"><input type="hidden" name="order" value="{{.Query.Order}}"><input type="hidden" name="in" value="{{.Query.In}}"><input type="hidden" name="near" value="1">
 {{end}}{{end}}{{template "bar" .}}
@@ -33,5 +34,5 @@
 </form>
 </div>
 <div class="col detail" data-part="memory">{{with .Data}}{{with .Memory}}{{template "memory" .}}{{end}}{{end}}</div>
-<div hidden id="words" data-failed="{{.T "web.memory.failed"}}"></div>
+{{template "words" .}}
 </div>{{end}}

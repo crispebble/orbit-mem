@@ -258,14 +258,14 @@ func TestMemories_스크립트_태그의_자리는_길이_연다(t *testing.T) {
 	_, c := p.signedIn("하영")
 	old := pageTemplates["memories"]
 	defer func() { pageTemplates["memories"] = old }()
-	pageTemplates["memories"] = memoriesTemplate(t, `{{define "scripts"}}<script src="/app.js" defer></script>{{end}}`)
+	pageTemplates["memories"] = memoriesTemplate(t, `{{define "scripts"}}<script src="/graph.js" defer></script>{{end}}`)
 	h := func(w http.ResponseWriter, r *http.Request, _ Identity) {
 		p.server.show(w, 200, "memories", newView(r, "web.menu.memories"))
 	}
 	p.server.mux = p.server.newMux([]route{{"GET /open", needMemory, h}, {"GET /shut", needWeb, h}, {"GET /out", needPage, h}})
 	for at, want := range map[string]bool{"/open": true, "/shut": false, "/out": false} {
 		w := p.get(at, c)
-		if got := strings.Contains(w.Body.String(), `<script src="/app.js"`); w.Code != 200 || got != want {
+		if got := strings.Contains(w.Body.String(), `<script src="/graph.js"`); w.Code != 200 || got != want {
 			t.Errorf("%s: %d, 스크립트 %v", at, w.Code, got)
 		}
 	}

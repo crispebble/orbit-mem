@@ -37,6 +37,11 @@ func (s *Server) memoryStyle(w http.ResponseWriter, r *http.Request, _ Identity)
 	s.asset(w, r, "memory.css", "text/css; charset=utf-8")
 }
 
+// appScript changes parts of the pages in place. Only a page that may run a script loads it (needMemory).
+func (s *Server) appScript(w http.ResponseWriter, r *http.Request, _ Identity) {
+	s.asset(w, r, "app.js", "text/javascript; charset=utf-8")
+}
+
 // asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
 // the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
 func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {

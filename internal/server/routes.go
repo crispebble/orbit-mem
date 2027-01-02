@@ -72,6 +72,7 @@ func (s *Server) routes() []route {
 		{"GET /{$}", needPage, s.home},
 		{"GET /style.css", needAsset, s.style},
 		{"GET /memory.css", needAsset, s.memoryStyle},
+		{"GET /app.js", needAsset, s.appScript},
 		{"GET /login", needPage, s.loginPage},
 		{"POST /login", needPage, s.logIn},
 		{"POST /logout", needPage, s.logOut}, // 로그인이 이미 끝났어도 쿠키를 지운다
