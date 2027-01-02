@@ -246,3 +246,46 @@ func TestGraphOf_무작위_입력에서_선은_두_끝이_모두_나온_것뿐�
 		}
 	}
 }
+
+func TestGraphOf_around는_바로_이어진_대체를_늘_보인다(t *testing.T) {
+	chain := []memory.Memory{graphReplaced("m-a", "m-b", 1), graphReplaced("m-b", "m-c", 2), graphReplaced("m-c", "m-d", 3), graphNow("m-d", 4)}
+	// 치운 m-x는 m-w를 대신했다. m-v는 치운 m-u로 대체되었다.
+	gone := []memory.Memory{graphReplaced("m-w", "m-x", 1), graphRemoved("m-x", 2), graphReplaced("m-v", "m-u", 3), graphRemoved("m-u", 4)}
+	// m-p와 m-q를 m-r로 합쳤고, m-r은 다시 m-s로 대체되었다. m-o는 m-p보다 앞이다.
+	merged := []memory.Memory{
+		graphReplaced("m-o", "m-p", 1), graphReplaced("m-p", "m-r", 2), graphReplaced("m-q", "m-r", 3),
+		graphReplaced("m-r", "m-s", 4), graphNow("m-s", 5),
+	}
+	for _, c := range []struct {
+		ms         []memory.Memory
+		around     string
+		ids, lines []string
+	}{
+		{chain, "m-a", []string{"m-a", "m-b", "m-c"}, []string{"replaced m-a m-b", "replaced m-b m-c"}},
+		{chain, "m-b", []string{"m-a", "m-b", "m-c", "m-d"}, []string{"replaced m-a m-b", "replaced m-b m-c", "replaced m-c m-d"}},
+		{chain, "m-c", []string{"m-b", "m-c", "m-d"}, []string{"replaced m-b m-c", "replaced m-c m-d"}},
+		{chain, "m-d", []string{"m-c", "m-d"}, []string{"replaced m-c m-d"}},
+		{gone, "m-x", []string{"m-w", "m-x"}, []string{"replaced m-w m-x"}},
+		{gone, "m-v", []string{"m-v"}, []string{}},
+		{merged, "m-r", []string{"m-p", "m-q", "m-r", "m-s"}, []string{"replaced m-p m-r", "replaced m-q m-r", "replaced m-r m-s"}},
+	} {
+		g := graphOf(c.ms, nil, c.around)
+		if got := graphIDs(g); !slices.Equal(got, c.ids) {
+			t.Errorf("%s: 기억 %q, 바라는 것 %q", c.around, got, c.ids)
+		}
+		if got := graphLines(g); !slices.Equal(got, c.lines) {
+			t.Errorf("%s: 선 %q, 바라는 것 %q", c.around, got, c.lines)
+		}
+	}
+	// 전체 그래프는 바로 대신한 옛 기억까지다
+	if got, want := graphIDs(graphOf(chain, nil, "")), []string{"m-c", "m-d"}; !slices.Equal(got, want) {
+		t.Errorf("전체: 기억 %q, 바라는 것 %q", got, want)
+	}
+}
+
+func TestGraphOf_기억은_저장한_때의_순서다(t *testing.T) {
+	g := graphOf([]memory.Memory{graphNow("m-a", 2), graphNow("m-c", 1), graphNow("m-b", 2)}, nil, "")
+	if got, want := graphIDs(g), []string{"m-c", "m-a", "m-b"}; !slices.Equal(got, want) {
+		t.Errorf("기억 %q, 바라는 것 %q", got, want)
+	}
+}

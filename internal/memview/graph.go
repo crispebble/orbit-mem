@@ -77,8 +77,10 @@ func (l GraphLine) MarshalJSON() ([]byte, error) {
 // whose place is not among places is left out. The name of a place is copied as it is, so PlaceAll and PlaceUnknown
 // have none unless the caller puts their Label in Name first.
 //
-// A non-empty around narrows the graph to the memories at most two lines away from that memory. The memory itself
-// is in it even when it is superseded or removed; an id that ms does not hold gives an empty graph.
+// A non-empty around narrows the graph to the memories at most two lines away from that memory. The memory itself,
+// the memories it replaced directly and the one that replaced it are then in it too, even when the graph of the
+// whole space would not show them; a removed memory is in it only as the memory itself. An id that ms does not
+// hold gives an empty graph.
 //
 // The same input gives the same result, whatever the order of ms and links.
 func GraphOf(ms []memory.Memory, links []memory.Link, places []Place, around string) Graph {
@@ -129,21 +131,29 @@ func GraphOf(ms []memory.Memory, links []memory.Link, places []Place, around str
 	return g
 }
 
-// shownInGraph는 지금 쓰는 기억, 그것이 바로 대신한 기억, around의 기억을 고른다. 적용 대상이 places에 없는 것은 뺀다.
+// shownInGraph는 지금 쓰는 기억과 그것이 바로 대신한 기억을 고른다. around가 있으면 그 기억, 그것이 바로 대신한 기억,
+// 그것을 대신한 기억(치운 것은 빼고)을 더한다. 적용 대상이 places에 없는 것은 뺀다.
 func shownInGraph(ms []memory.Memory, places []Place, around string) []memory.Memory {
 	placed := make(map[string]bool, len(places))
 	for _, p := range places {
 		placed[p.Scope] = true
 	}
 	current := make(map[string]bool, len(ms))
+	heir := "" // around를 대신한 기억의 id
 	for _, m := range ms {
 		if m.State == memory.StateCurrent {
 			current[m.ID] = true
 		}
+		if m.ID == around && m.State == memory.StateSuperseded {
+			heir = m.SupersededBy
+		}
 	}
 	var out []memory.Memory
 	for _, m := range ms {
-		if placed[m.Scope] && (current[m.ID] || m.State == memory.StateSuperseded && current[m.SupersededBy] || m.ID == around) {
+		replaced := m.State == memory.StateSuperseded &&
+			(current[m.SupersededBy] || around != "" && m.SupersededBy == around)
+		beside := around != "" && (m.ID == around || m.ID == heir && m.State != memory.StateRemoved)
+		if placed[m.Scope] && (current[m.ID] || replaced || beside) {
 			out = append(out, m)
 		}
 	}
