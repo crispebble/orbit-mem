@@ -48,9 +48,9 @@ func (s *Server) menuCounts(token string) (n menuNumbers) {
 		if err != nil {
 			return err
 		}
-		marks, err := st.OpenSplits(nil)
-		if err != nil {
-			s.logMemories(err) // 읽은 표시로 센다
+		marks, splitsErr := st.OpenSplits(nil)
+		if splitsErr != nil {
+			s.logMemories(splitsErr) // 읽은 표시로 센다
 		}
 		n.Splits = len(marks)
 		if n.Current, err = st.CurrentCount(); err != nil {
@@ -59,6 +59,10 @@ func (s *Server) menuCounts(token string) (n menuNumbers) {
 		// 글을 내지 않으니 어느 언어든 수는 같다.
 		if n.Recent, err = l.recentRows(st, now, func(key string, _ ...any) string { return key }); err != nil {
 			return err
+		}
+		// DB의 오류로 덜 센 수는 기억해 두지 않는다: 순번이 그대로라 다시 세지 않게 된다. 깨진 표시는 다시 읽어도 같다.
+		if memory.Fault(splitsErr) != nil {
+			return nil
 		}
 		until := int64(math.MaxInt64)
 		for _, h := range l.heads {

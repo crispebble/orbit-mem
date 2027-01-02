@@ -1178,3 +1178,26 @@ func TestChanges_기억을_저장한_적_없는_계정은_메뉴를_보아도_DB
 		t.Errorf("메뉴를 보기만 했는데 폴더가 생겼다: %v", err)
 	}
 }
+
+// 두 글의 표시를 DB의 오류로 못 읽고 센 수는 기억해 두지 않는다: 순번이 그대로라 다시 세지 않게 된다.
+func TestChanges_읽기_오류로_센_메뉴의_수는_기억해_두지_않는다(t *testing.T) {
+	testtier.Heavy(t, "SQLite, localhost 서버")
+	h := newHistory(t)
+	id := madeID(t, h.on("memory_save", rule("휴지통", "지운 것은 휴지통에 둔다.", "휴지통")))
+	h.late(edit(id, "지운 것은 7일 동안 둔다."), edit(id, "지운 것은 30일 동안 둔다."))
+	// 표의 칸 이름을 잠깐 바꿔 두 글의 표시만 못 읽게 한다.
+	rename := func(from, to string) {
+		h.must(func(st *memory.Store) error {
+			_, err := st.DB().Exec(`ALTER TABLE audit_flags RENAME COLUMN ` + from + ` TO ` + to)
+			return err
+		})
+	}
+	rename("resolved_at", "resolved_at_away")
+	if body := h.page("/connections"); menuSplits.MatchString(body) || menuNumber(menuCurrent, body) != 1 {
+		t.Fatalf("바탕: 두 글만 못 읽어야 한다 %s", h.w.log)
+	}
+	rename("resolved_at_away", "resolved_at")
+	if got := menuNumber(menuSplits, h.page("/connections")); got != 1 {
+		t.Errorf("두 글의 수 %d", got)
+	}
+}
