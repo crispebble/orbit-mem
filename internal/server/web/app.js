@@ -176,6 +176,23 @@
     }
   }
 
+  // url의 화면에 찾던 목록을 끼운 답을 받는다. 서버의 화면은 처음 목록이라, 합친 뒤에 한 번에 바꾼다.
+  // first는 합치기 전의 첫 줄(기억 칸의 기억)이다
+  async function pageWithSearch(screen, form) {
+    const [asked, found] = await Promise.all([screen, form ? page('/memories', new URLSearchParams(form)) : undefined]);
+    if (!asked?.doc) return asked;
+    asked.first = firstRow(asked.doc);
+    if (form) {
+      if (!found?.doc) return found;
+      const list = found.doc.querySelector('[data-part="list"]');
+      if (!list) return { failed: true };
+      const notice = asked.doc.querySelector('[data-part="notice"]'); // 알림은 목록 안에 있다: 화면의 답의 것을 둔다
+      asked.doc.querySelector('[data-part="list"]')?.replaceWith(list);
+      if (notice) list.querySelector('[data-part="notice"]')?.replaceWith(notice);
+    }
+    return asked;
+  }
+
   const childToward = (root, node) => {
     while (node && node.parentNode !== root) node = node.parentNode;
     return node;
@@ -219,7 +236,11 @@
       const old = part('list'), neu = theirs('list'), typed = document.activeElement;
       const keep = [[old.querySelector('.live'), neu.querySelector('.live')]];
       if (typed?.type === 'search' && old.contains(typed)) keep.push([typed, neu.querySelector('#' + CSS.escape(typed.id))]);
+      // 초점이 있던 줄을 빼면 브라우저가 그 자리에서 배치를 다시 해 스크롤을 자른다: 넘긴 자리를 되돌린다
+      const top = scroller('list')?.scrollTop, y = scrollY;
       graft(old, neu, keep.filter(([a, b]) => a && b));
+      if (scroller('list')) scroller('list').scrollTop = top;
+      window.scrollTo(0, y);
     }
     if (memory) part('memory').replaceChildren(...theirs('memory').childNodes);
     if (notes) part('notice')?.replaceChildren(...notes);
@@ -404,10 +425,13 @@
       if (field) field.value = button.value;
     }
     const action = button?.getAttribute('formaction') ?? form.getAttribute('action') ?? path();
-    const post = (button?.getAttribute('formmethod') ?? form.getAttribute('method'))?.toLowerCase() === 'post';
     sending.add(form);
-    // 쓰기는 끊지 않는다: 끊어도 서버는 이미 바꿨을 수 있다
-    const got = await swap(parts, button ?? form, (signal) => (post ? page(action, body, search ? signal : undefined) : page(`${action}?${body}`, null, signal)));
+    // 쓰기는 끊지 않는다: 끊어도 서버는 이미 바꿨을 수 있다. 쓰기의 답의 목록은 처음 것이라 찾던 목록이면 다시 찾는다
+    const got = await swap(parts, button ?? form, async (signal) => {
+      if (search) return page(action, body, signal);
+      const written = await page(action, body);
+      return pageWithSearch(written, parts.includes('list') ? entry.form : null);
+    });
     sending.delete(form);
     if (!got) return;
     const refocus = keepFocus(got.parts), moved = got.res.redirected ? new URL(got.res.url) : null;
@@ -416,9 +440,7 @@
     const under = location.pathname === action || location.pathname.startsWith(action + '/');
     replace(moved ? moved.pathname + moved.search : search && !under ? action : path());
     if (search) entry.form = filtered = [...body];
-    if (got.parts.includes('memory')) shown = inColumn();
-    // 쓰기의 답은 처음 목록이다: 찾던 목록이었으면 다시 찾는다
-    else if (!search && got.parts.includes('list') && entry.form) await research(entry.form);
+    if (got.parts.includes('memory')) shown = oneMemory(path()) ? path() : got.first;
     markRow();
     recount();
     if (search && button?.id !== 'more') {
@@ -452,27 +474,17 @@
     }
     settled = false;
     const parts = ['nav', 'list', 'memory', 'notice'].filter(part);
-    const same = JSON.stringify(was.form) === JSON.stringify(filtered);
+    // 같은 목록으로 돌아왔으면 목록은 화면에 있다: 받기 전에 보인다
+    const early = was.show === 'list' && JSON.stringify(was.form) === JSON.stringify(filtered);
     const refocus = keepFocus(parts);
-    if (same && was.show === 'list') { // 목록은 화면에 있다: 받기 전에 보인다
+    if (early) {
       show('list');
       scrollBack(was);
       refocus();
     }
-    const got = await swap(parts, null, async (signal) => {
-      const [asked, found] = await Promise.all([page(path(), null, signal), was.form ? page('/memories', new URLSearchParams(was.form), signal) : undefined]);
-      if (!asked?.doc) return asked;
-      asked.first = firstRow(asked.doc);
-      if (was.form) {
-        if (!found?.doc) return found;
-        const list = found.doc.querySelector('[data-part="list"]');
-        if (!list) return { failed: true };
-        asked.doc.querySelector('[data-part="list"]')?.replaceWith(list);
-      }
-      return asked;
-    });
+    const got = await swap(parts, null, (signal) => pageWithSearch(page(path(), null, signal), was.form));
     if (!got) return;
-    const back = same ? positions() : was;
+    const back = early ? positions() : was; // 미리 보인 목록은 그사이 사람이 넘겼을 수 있다
     place(got.doc, got.parts);
     show(was.show ?? showing());
     filtered = was.form;
@@ -525,7 +537,9 @@
       wipe(true);
       return;
     }
-    if (!swapParts(form) || form.target || button?.hasAttribute('formtarget')) return;
+    // POST 폼만 가로챈다: GET 폼은 칸의 값이 주소가 되므로 브라우저에 맡긴다
+    const method = button?.getAttribute('formmethod') ?? form.getAttribute('method');
+    if (method?.toLowerCase() !== 'post' || !swapParts(form) || form.target || button?.hasAttribute('formtarget')) return;
     e.preventDefault();
     send(form, button);
   });

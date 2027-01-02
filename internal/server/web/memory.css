@@ -101,7 +101,7 @@
 /* ── 기억 하나 ── */
 .mem .turn.piece { gap: 2px; padding: 0 5px; }
 .turn small { display: inline; padding: 0 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.turn .off { display: grid; place-items: center; opacity: .35; }
+.turn .off { position: relative; display: grid; place-items: center; opacity: .35; } /* position이 없으면 넓게 받는 자리(::after)가 머리 줄을 덮는다 */
 .turn .back { display: none; }
 .turn [hidden] { display: none; }
 .mem .detail > .top { justify-content: flex-start; }
