@@ -452,7 +452,7 @@
         const made = await around(box, box.dataset.orbit, { label: box.dataset.label, onPick: pick,
           onHover: (id) => { for (const [k, a] of rows) a.classList.toggle('lit', k === id); } });
         if (mine !== turn) made?.end(); // 그사이 다른 기억을 끼웠다
-        else if (made) graph = made;
+        else if (made) graph = window.orbitGraph.memory = made; // 화면 확인 도구가 점의 자리를 읽는다
         else box.hidden = true;
       });
       seen.observe(box);
