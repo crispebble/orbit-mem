@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,33 @@ func TestSplit_닫은_갈라짐은_글을_고치지_않는_어떤_일로도_다�
 				}
 			}
 		})
+	}
+}
+
+// A의 글은 B가 쓰기 전에 서버에 와 있었으나 B는 받지 못했다. A가 그 글을 되살린 것이 B의 더 나중 글에 지면, B가 이어 쓴 글이 아니라 밀린 글이다.
+func TestSplit_받지_못한_글을_밀어낸_것은_이어_쓴_것이_아니다(t *testing.T) {
+	s, c := newTestStore(t)
+	seedMemory(t, s, oldID, fact("기억", "바탕", ""))
+	start := c.t
+	w := goOffline(t, s, c, 2)
+	edit := w.pcs[0].writes(h10, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: textOf("A의 글")}))
+	in := fact("새 기억", "A의 새 글", "")
+	in.Supersedes = []string{oldID}
+	replace := w.pcs[0].writes(h10+time.Minute, aID, []string{oldID}, saveBy(in))
+	restore := w.pcs[0].writes(h11, "", []string{oldID}, func(s *Store) error {
+		_, err := s.RestoreVersion(oldID, mustGet(t, s, oldID).Version-1, Who{Actor: ActorAI})
+		return err
+	})
+	theirs := w.pcs[1].writes(h13, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: textOf("B의 글")}))
+	c.t = start.Add(h10 + time.Second)
+	w.mustSend(edit)
+	c.t = start.Add(24 * time.Hour)
+	w.mustSend(theirs)
+	for _, op := range []*offlineWrite{replace, restore} {
+		c.t = c.t.Add(time.Second)
+		w.mustSend(op)
+	}
+	if got := lostTexts(t, s); !slices.ContainsFunc(got, func(m string) bool { return strings.HasPrefix(m, oldID+": A의 글 < ") }) {
+		t.Errorf("A의 글의 표시가 없다: %q", got)
 	}
 }
