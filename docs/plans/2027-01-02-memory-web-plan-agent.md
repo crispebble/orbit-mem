@@ -77,6 +77,7 @@ func Standings(heads []LedgerHead) map[string]ChangeStanding // 첫 변경 id마
 type LedgerChange struct {
 	LedgerEntry
 	After    map[string]Memory // 그 줄이 남긴 버전. 완전히 지운 기억은 없다
+	Reasons  map[string]string // 그 버전에 적힌 까닭(치운 까닭이 여기 있다). 완전히 지운 기억은 없다
 	Linked   []Link            // 뗀 것도 든다
 	Imported bool              // 서버로 옮길 때 생긴 연결과 핵심
 	Stuck    error             // 되돌릴 수 없는 까닭. 되돌릴 수 있으면 nil
