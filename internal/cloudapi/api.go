@@ -55,9 +55,13 @@ const (
 // ChangesOut is the answer of PathChanges. Connections are the names of the connections of the account, all of them, when the
 // request has QueryNames and they are not those it names. A connection that may only read gets none, as it may not list the
 // connections either (PathDevices). A server of before this field ignores the query, and a computer of before it the field.
+//
+// Products is the ProductsTag of the pairs the server has of this connection, that of no pairs when it has none. nil is a
+// connection that may only read, a server of before this field, or one that could not read them: send no pairs then.
 type ChangesOut struct {
 	memory.Changes
 	Connections *memory.ConnectionNames `json:"connections,omitempty"`
+	Products    *string                 `json:"products,omitempty"`
 }
 
 // MaxBody is the size of the largest request body the server reads.
