@@ -1080,6 +1080,13 @@ func TestUndo_기억_화면의_마지막_변경은_그_기억이_바뀐_변경�
 	ga := h.save(h.session("s-a"), memory.KindFact, "가", "가 글.", "")
 	na := h.saveLinked(h.session("s-b"), "나 글.", ga.ID)
 	was := h.w.memory(h.who.User, ga.ID).Version
+	lines := h.firstChanges()
+	if got := h.paneChange(na.ID); got != lines[0] {
+		t.Errorf("나의 단추는 %s, 바라는 것 나의 저장 %s", got, lines[0])
+	}
+	if got := h.paneChange(ga.ID); got != lines[1] {
+		t.Errorf("가의 단추는 %s, 바라는 것 가의 저장 %s", got, lines[1])
+	}
 	p := one(t, h.page("/memories/"+ga.ID), "마지막 변경 되돌리기")
 	h.follow(p)
 	if m := h.w.memory(h.who.User, na.ID); m.State != memory.StateCurrent {
@@ -1201,6 +1208,88 @@ func TestRestore_연_뒤에_바뀌었거나_지운_기억은_되살리지_않는
 	p.form.Set("version", "x")
 	if got := h.press(p); got.Code != http.StatusBadRequest {
 		t.Errorf("%d", got.Code)
+	}
+}
+
+// linkOnly links the memory from to to with a memory_update that changes nothing else, and gives the line it wrote,
+// "" when it wrote none.
+func (h *history) linkOnly(from, to string) (line string) {
+	h.w.t.Helper()
+	newest := func() (id string) {
+		h.w.store(h.who.User, func(st *memory.Store) error {
+			lines, err := st.LedgerAbout(from)
+			if len(lines) > 0 {
+				id = lines[0].ID
+			}
+			return err
+		})
+		return id
+	}
+	was := newest()
+	h.on("memory_update", map[string]any{"id": from, "link": []any{map[string]any{"id": to}}})
+	if now := newest(); now != was {
+		return now
+	}
+	return ""
+}
+
+// linked says whether the memory id has a live link.
+func (h *history) linked(id string) (ok bool) {
+	h.w.t.Helper()
+	h.w.store(h.who.User, func(st *memory.Store) error {
+		links, err := st.Links()
+		ok = slices.ContainsFunc(links, func(l memory.Link) bool { return l.A == id || l.B == id })
+		return err
+	})
+	return ok
+}
+
+// paneChange is the change that the button above the memory id reverts.
+func (h *history) paneChange(id string) string {
+	h.w.t.Helper()
+	p := one(h.w.t, h.page("/memories/"+id), "마지막 변경 되돌리기")
+	return strings.TrimSuffix(strings.TrimPrefix(p.action, "/changes/"), "/undo")
+}
+
+func TestUndo_연결만_바꾼_것은_연결을_쓴_기억의_마지막_변경이다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	// 원장의 연결 줄은 두 기억을 id의 차례로 적는다: 두 차례를 모두 본다.
+	seen := map[bool]bool{}
+	for i := 0; len(seen) < 2; i++ {
+		ga := h.save(h.session("s-a"), memory.KindFact, fmt.Sprintf("가%d", i), fmt.Sprintf("가%d 글.", i), "")
+		na := h.save(h.session("s-b"), memory.KindFact, fmt.Sprintf("나%d", i), fmt.Sprintf("나%d 글.", i), "")
+		saved := map[string]string{ga.ID: h.paneChange(ga.ID), na.ID: h.paneChange(na.ID)}
+		if seen[ga.ID < na.ID] {
+			continue
+		}
+		seen[ga.ID < na.ID] = true
+		line := h.linkOnly(ga.ID, na.ID)
+		if got := h.paneChange(ga.ID); got != line {
+			t.Errorf("가<나 %v: 가의 단추는 %s, 바라는 것 연결 줄 %s", ga.ID < na.ID, got, line)
+		}
+		if got := h.paneChange(na.ID); got != saved[na.ID] {
+			t.Errorf("가<나 %v: 나의 단추는 %s, 바라는 것 나의 저장 %s", ga.ID < na.ID, got, saved[na.ID])
+		}
+		h.follow(one(t, h.page("/memories/"+ga.ID), "마지막 변경 되돌리기"))
+		if m := h.w.memory(h.who.User, ga.ID); m.State != memory.StateCurrent || h.linked(ga.ID) {
+			t.Errorf("가<나 %v: 연결만 떼여야 한다: 가 %s, 연결 %v", ga.ID < na.ID, m.State, h.linked(ga.ID))
+		}
+	}
+}
+
+func TestUndo_그대로_두기_뒤의_마지막_변경은_표시를_다시_연다(t *testing.T) {
+	testtier.Heavy(t, "SQLite")
+	h := newHistory(t)
+	id := h.splitMemory()
+	h.follow(one(t, h.page("/changes?split="+id), "이 글 그대로 두기"))
+	was := h.w.memory(h.who.User, id)
+	h.follow(one(t, h.page("/memories/"+id), "마지막 변경 되돌리기"))
+	if got := h.w.memory(h.who.User, id); got.Version != was.Version || got.Body != was.Body {
+		t.Errorf("앞의 고침이 되돌려졌다: 버전 %d %q", got.Version, got.Body)
+	}
+	if body := h.page("/changes?split=" + id); len(buttonsNamed(body, "이 글 그대로 두기")) == 0 {
+		t.Errorf("표시가 다시 열리지 않았다")
 	}
 }
 
@@ -1360,7 +1449,7 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	shownRow := regexp.MustCompile(`<li class="row([^"]*)" data-changes="([^"]*)">`)
 	pressAction := regexp.MustCompile(`^/changes/(l-[0-9a-f]+)/(undo|redo)$`)
-	done, refusals, last := 0, 0, 0
+	done, refusals, last, onLink := 0, 0, 0, 0
 	for seed := range uint64(3) {
 		t.Run(fmt.Sprintf("무작위 %d", seed), func(t *testing.T) {
 			h := newHistory(t)
@@ -1436,33 +1525,86 @@ func TestUndo_어떤_이력의_어느_단추를_눌러도_되거나_아무것도
 					press(at, ps[len(ps)-1])
 				}
 			}
-			// 기억 화면의 마지막 변경 단추는 그 기억의 버전을 반드시 바꾼다. 남이 연결만 단 것이 마지막 줄인 기억을 만들어 둔다.
-			for i, id := range ids {
-				if i%2 == 0 && h.w.memory(h.who.User, id).State == memory.StateCurrent {
-					h.saveLinked(h.session("s-end"), fmt.Sprintf("%d번 기억에 잇는 글은 %d일 동안 둔다.", i, i+1), id)
-				}
-			}
-			for _, id := range ids {
-				found := buttonsByID(h.page("/memories/"+id), "press-memory")
-				if len(found) == 0 {
-					continue
-				}
-				was := h.w.memory(h.who.User, id).Version
-				got := h.press(found[0])
-				if got.Code != http.StatusSeeOther || strings.Contains(got.Header().Get("Location"), "again=") {
-					continue
-				}
-				last++
-				if h.w.memory(h.who.User, id).Version == was {
-					t.Fatalf("/memories/%s의 %q: 됐다는데 이 기억은 그대로다", id, found[0].name)
-				}
-			}
+			h.paneIsItsOwn(ids, &last, &onLink)
 		})
 	}
-	if last < 10 {
-		t.Errorf("마지막 변경을 누른 것 %d", last)
+	if last < 10 || onLink == 0 {
+		t.Errorf("마지막 변경을 누른 것 %d, 그 가운데 연결만 바꾼 것 %d", last, onLink)
 	}
 	if done < 30 || refusals < 10 {
 		t.Errorf("된 것 %d, 거절한 것 %d: 시험이 두 길을 보지 못한다", done, refusals)
+	}
+}
+
+// paneIsItsOwn presses the button above every memory of ids, and wants the change it took to be one of that memory,
+// with no newer live one of it. A change is a memory's when it gave that memory a new version, or gave none a new
+// version and was made on it. 제품의 판정을 부르지 않고 원장의 줄과 이 시험이 쓴 것으로 다시 구한다.
+func (h *history) paneIsItsOwn(ids []string, pressed, onLink *int) {
+	t := h.w.t
+	t.Helper()
+	// 남이 연결을 달며 저장한 것과, 연결만 바꾼 것이 마지막 줄인 기억을 만들어 둔다. madeOn은 뒤의 것을 어느 기억에 썼는지다.
+	madeOn := map[string]string{}
+	for i, id := range ids {
+		if h.w.memory(h.who.User, id).State != memory.StateCurrent {
+			continue
+		}
+		switch i % 3 {
+		case 0:
+			h.saveLinked(h.session("s-end"), fmt.Sprintf("%d번 기억에 잇는 글은 %d일 동안 둔다.", i, i+1), id)
+		case 1:
+			if line := h.linkOnly(id, ids[(i+4)%len(ids)]); line != "" {
+				madeOn[line] = id
+			}
+		}
+	}
+	entry := func(id string) (e memory.LedgerEntry) {
+		h.w.store(h.who.User, func(st *memory.Store) (err error) { e, err = st.LedgerEntry(id); return err })
+		return e
+	}
+	owns := func(line, id string) bool {
+		e := entry(line)
+		gave := func(id string) bool {
+			return slices.Contains(e.Before.Created, id) || slices.ContainsFunc(e.Before.Memories, func(m memory.Memory) bool {
+				v, ok := e.Before.After[m.ID]
+				return m.ID == id && ok && v != m.Version
+			})
+		}
+		wrote := slices.ContainsFunc(e.Before.Created, gave) ||
+			slices.ContainsFunc(e.Before.Memories, func(m memory.Memory) bool { return gave(m.ID) })
+		if wrote {
+			return gave(id)
+		}
+		if on := madeOn[line]; on != "" {
+			return on == id
+		}
+		// 연결 줄이 아니면 대상이 하나다.
+		return slices.Equal(e.Targets, []string{id})
+	}
+	action := regexp.MustCompile(`^/changes/(l-[0-9a-f]+)/(undo|redo)$`)
+	for _, id := range ids {
+		found := buttonsByID(h.page("/memories/"+id), "press-memory")
+		if len(found) == 0 {
+			continue
+		}
+		m := action.FindStringSubmatch(found[0].action)
+		got := h.press(found[0])
+		if got.Code != http.StatusSeeOther || strings.Contains(got.Header().Get("Location"), "again=") {
+			continue
+		}
+		change, live := m[1], m[2] == "redo"
+		*pressed++
+		if madeOn[change] != "" {
+			*onLink++
+		}
+		standings := h.standings()
+		if standings[change].Live != live || !owns(change, id) {
+			t.Fatalf("/memories/%s의 %q: %s는 이 기억의 것이 아니거나 그대로다", id, found[0].name, change)
+		}
+		lines := h.firstChanges() // 새것부터
+		for _, newer := range lines[:slices.Index(lines, change)] {
+			if standings[newer].Live && owns(newer, id) {
+				t.Fatalf("/memories/%s의 %q: %s를 눌렀는데 더 새로운 제 변경 %s가 살아 있다", id, found[0].name, change, newer)
+			}
+		}
 	}
 }

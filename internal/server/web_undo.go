@@ -346,12 +346,8 @@ func (p *memoriesPager) others(st *memory.Store, l ledger, change, mid string) (
 	}
 	out := map[string]bool{}
 	for _, c := range lines {
-		ids := slices.Clone(c.Before.Created)
-		for _, m := range c.Before.Memories {
-			ids = append(ids, m.ID)
-		}
-		for _, id := range ids {
-			if id != mid && rewrote(c, id) {
+		for _, id := range rewritten(c) {
+			if id != mid {
 				out[id] = true
 			}
 		}
@@ -369,8 +365,37 @@ func rewrote(c memory.LedgerChange, id string) bool {
 	return ok && slices.ContainsFunc(c.Before.Memories, func(m memory.Memory) bool { return m.ID == id && m.Version != after.Version })
 }
 
-// lastChange is the newest change of the memory id that gave it a new version, which the button above it reverts; "" for
-// none. 남이 연결만 단 것은 이 기억의 변경이 아니다: 되돌리면 남의 기억이 치워진다.
+// rewritten are the memories the change c gave a new version.
+func rewritten(c memory.LedgerChange) []string {
+	ids := slices.Clone(c.Before.Created)
+	for _, m := range c.Before.Memories {
+		ids = append(ids, m.ID)
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !rewrote(c, id) })
+}
+
+// isChangeOf says whether the change c is one of the memory id: it gave id a new version, or gave no memory one and was
+// made on id. first is the memory of its first row, the one such a change was made on, unless the ledger says which
+// end of a link was written (linkedFrom).
+func isChangeOf(c memory.LedgerChange, first, id string) bool {
+	if wrote := rewritten(c); len(wrote) > 0 {
+		return slices.Contains(wrote, id)
+	}
+	return cmp.Or(linkedFrom(c), first) == id
+}
+
+// linkedFrom is the memory whose links the change c wrote, "" when the ledger does not say. 연결 줄의 대상과 첫 줄은 id의
+// 차례를 따라서 어느 기억에서 썼는지는 까닭에만 남는다(memory.Store.Relink가 적는 「연결 <id>」). 두 끝을 적은 줄은 걸리지 않는다.
+func linkedFrom(c memory.LedgerChange) string {
+	id, ok := strings.CutPrefix(c.Basis, "연결 ")
+	if !ok || c.ProposalKind != memory.ChangeLink || !memory.ValidMemoryID(id) {
+		return ""
+	}
+	return id
+}
+
+// lastChange is the newest change of the memory id (isChangeOf), which the button above it reverts; "" for none. 남의 저장과
+// 남이 단 연결은 이 기억의 변경이 아니다: 되돌리면 남의 기억이 치워진다.
 func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (string, error) {
 	lines, err := st.LedgerAbout(id)
 	if err != nil {
@@ -378,11 +403,12 @@ func (p *memoriesPager) lastChange(st *memory.Store, l ledger, id string) (strin
 	}
 	last, at := "", -1
 	for _, c := range lines {
-		i := slices.IndexFunc(l.heads, func(h memory.LedgerHead) bool { return h.ID == c.ID })
-		if c.RevertOf != "" || i <= at || !rewrote(c, id) {
+		i := l.index(c.ID)
+		if c.RevertOf != "" || i <= at {
 			continue
 		}
-		if rows := memview.Rows(c, l.standings[c.ID], p.say); len(rows) == 0 || rows[0].Block == memview.BlockNothing {
+		rows := memview.Rows(c, l.standings[c.ID], p.say)
+		if len(rows) == 0 || rows[0].Block == memview.BlockNothing || !isChangeOf(c, rows[0].Memory, id) {
 			continue
 		}
 		last, at = c.ID, i
