@@ -807,7 +807,8 @@ func (j *judging) saidLaterTx(m Memory) (bool, error) {
 	return false, nil
 }
 
-// awayBeforeTx is the version in which m, a current memory, was removed until the text it has now made it current again. nil when that text did not.
+// awayBeforeTx is the version in which m, a current memory, was removed until an edit to the text it has now made it current again. nil when none did: a
+// restore or an undo took the removal back.
 func awayBeforeTx(tx *sql.Tx, m Memory) (*Version, error) {
 	vs, err := historyTx(tx, m.ID)
 	if err != nil || len(vs) == 0 {
@@ -815,7 +816,8 @@ func awayBeforeTx(tx *sql.Tx, m Memory) (*Version, error) {
 	}
 	vs = slices.DeleteFunc(vs, func(v Version) bool { return v.Action == actionSplitLost })
 	i := textSince(vs, len(vs)-1) - 1
-	if m.State != StateCurrent || i < 0 || vs[i].Memory.State != StateRemoved {
+	if m.State != StateCurrent || i < 0 || vs[i].Memory.State != StateRemoved ||
+		vs[i+1].Action == actionRestore || vs[i+1].Action == actionUndo {
 		return nil, nil
 	}
 	for i > 0 && vs[i-1].Memory.State == StateRemoved {

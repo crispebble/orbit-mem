@@ -1162,6 +1162,28 @@ func TestLate_출처는_말한_글이_지금_글일_때만_기억에_붙는다(t
 	}
 }
 
+// 웹 글이 되살린 기억만 그 앞의 치움과 견준다. 사람이 되살린 것은 웹의 글이어도 치움을 거둔 것이다.
+func TestLate_되살리기가_거둔_치움은_늦게_온_믿는_글에도_돌아오지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	web := fact("기억", "바탕", "")
+	web.Source = fromWeb
+	seedMemory(t, s, oldID, web)
+	w := goOffline(t, s, c, 1)
+	op := w.pcs[0].writes(h10, "", []string{oldID}, updateBy(UpdateInput{ID: oldID, Body: textOf("사용자의 글"), Sources: []Source{byWords}}))
+	c.t = c.t.Add(24 * time.Hour)
+	for _, run := range []func(*Store) error{
+		updateBy(UpdateInput{ID: oldID, Body: textOf("다른 웹 글"), Sources: []Source{fromWeb}}),
+		updateBy(UpdateInput{ID: oldID, State: textOf(StateRemoved), Action: "remove"}),
+		func(s *Store) error { _, err := s.RestoreVersion(oldID, 1, Who{Actor: ActorUser}); return err },
+	} {
+		c.t = c.t.Add(time.Minute)
+		must(t, run(s))
+	}
+	w.mustSend(op)
+	bodyIs(oldID, "사용자의 글")(t, s)
+	stateIs(oldID, StateCurrent, "")(t, s)
+}
+
 // 믿을 수 있는 기억도 같다. 요청한 값은 적고, 말은 말한 글과 함께 이력에 둔다.
 func TestLate_남이_고친_글을_핵심에_올려도_말은_그_글에_붙지_않는다(t *testing.T) {
 	s, c := newTestStore(t)
