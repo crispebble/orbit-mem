@@ -32,6 +32,11 @@ func (s *Server) style(w http.ResponseWriter, r *http.Request, _ Identity) {
 	s.asset(w, r, "style.css", "text/css; charset=utf-8")
 }
 
+// memoryStyle is the look of the pages of the memories, which only they load.
+func (s *Server) memoryStyle(w http.ResponseWriter, r *http.Request, _ Identity) {
+	s.asset(w, r, "memory.css", "text/css; charset=utf-8")
+}
+
 // asset answers with the file name of the pages that the browser may keep: it asks each time whether what it has is still
 // the same, so a new server shows its own look at once. 꾸밈 파일의 길은 모두 이것으로 답한다.
 func (s *Server) asset(w http.ResponseWriter, r *http.Request, name, contentType string) {
