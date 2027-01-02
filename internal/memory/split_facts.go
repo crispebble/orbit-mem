@@ -997,6 +997,9 @@ func (w *splitWork) revealedTx() error {
 			if turns%2 == 0 {
 				text = ContentOf(left)
 			}
+			if text.State != StateCurrent {
+				continue // 치워진 채로 돌아간다: 다시 서는 글이 아니다
+			}
 			if err := w.revealTx(b.ID, text, said.ID); err != nil {
 				return err
 			}

@@ -660,7 +660,7 @@ var ordersKnown = map[string][]string{
 	},
 	orderExtra: {
 		"EU EU", "EU PU", "EU RU 번갈아", "PU EU", "CU WU 웹", "WU CU 웹",
-		"P GEBU E", "P GEBU P", "P GEBU S", "R GEBU E", "R GEBU P", "R GEBU S", "T GEBU E", "T GEBU P", "T GEBU S",
+		"P GEBU E", "P GEBU S", "T GEBU E", "T GEBU S", // 대체된 것을 알고 고친 글이, 되살리기를 되돌린 뒤에도 표시로 남는다
 		"A WP 웹", // 남이 대체하기 전에 다시 저장한 글이다
 	},
 }
