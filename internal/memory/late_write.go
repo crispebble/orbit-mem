@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"database/sql"
 	"fmt"
 	"maps"
@@ -523,19 +524,10 @@ func (j *judging) editTx(id string) error {
 	}
 	if mine.State == StateRemoved && seen.State == StateCurrent && now.State == StateSuperseded {
 		// 이 치움보다 나중에 온 글이 대체한 기억 옆에 밀려 있다: 치움은 그 글에 졌다.
-		if later, _, err := j.saidLaterTx(now.ID); err != nil {
+		if later, err := j.saidLaterTx(now); err != nil {
 			return err
-		} else if later != nil {
+		} else if later {
 			mine.State, mine.StaleReason = seen.State, seen.StaleReason
-		}
-	}
-	if w.restores && now.State == StateSuperseded && mine.State == StateCurrent {
-		// 대체된 기억을 되살리는데, 그보다 나중에 온 글이 대체한 기억 옆에 밀려 있다: 되살린 기억에는 그 글이 선다.
-		if later, at, err := j.saidLaterTx(now.ID); err != nil {
-			return err
-		} else if later != nil {
-			now.Title, now.Body, times.Title, times.Body, times.TextAt, times.ChosenAt = later.Title, later.Body, later.Title, later.Body, at, at
-			edited, seen.Title, seen.Body = true, later.Title, later.Body
 		}
 	}
 	v := Judge(seen.Content, times, Edit{Content: mine, At: j.now, Restates: restates, MayOverwrite: mayOver})
@@ -570,7 +562,7 @@ func (j *judging) editTx(id string) error {
 		}
 		if where == "" && seen.State == StateCurrent && !w.restores {
 			// 치움은 이 글에 졌지만, 그 앞의 대체는 옛 글을 나중에 고쳐도 지지 않는다.
-			if where, err = replacedByTx(tx, now); err != nil {
+			if where, err = replacedByTx(tx, now, nil); err != nil {
 				return err
 			}
 		}
@@ -729,16 +721,16 @@ func (j *judging) newerHolderTx(next Memory, times Standing) (string, error) {
 	return id, nil
 }
 
-// replacedByTx is the memory that stands in the place of m, a removed one, for a line in effect that replaced m before it was removed, or was
-// made before and came after (replaceTx). It is "" when there is none.
-func replacedByTx(tx *sql.Tx, m Memory) (string, error) {
+// replacedByTx is the memory that stands in the place of m, a removed one, for a line in effect that replaced m: before it was removed, or
+// made before that and come after (NoteBehind). It is "" when there is none. undone are lines being undone, which are not in effect.
+func replacedByTx(tx *sql.Tx, m Memory, undone []LedgerEntry) (string, error) {
 	lines, err := linesOfTx(tx, m.ID)
 	if err != nil {
 		return "", err
 	}
 	for _, l := range lines {
-		i := slices.IndexFunc(l.Before.Memories, func(b Memory) bool { return b.ID == m.ID })
-		if i < 0 || l.undoes() {
+		if l.undoes() || !slices.ContainsFunc(l.Before.Memories, func(b Memory) bool { return b.ID == m.ID }) ||
+			slices.ContainsFunc(undone, func(u LedgerEntry) bool { return u.ID == l.ID }) {
 			continue
 		}
 		if undone, err := undoneBeforeTx(tx, l.ID, ""); err != nil {
@@ -750,10 +742,7 @@ func replacedByTx(tx *sql.Tx, m Memory) (string, error) {
 		if err != nil || !ok || left.State == StateCurrent {
 			return "", err
 		}
-		by := left.SupersededBy
-		if b := l.Before.Memories[i]; left.State == StateRemoved && b.State == StateRemoved && len(l.Before.Created) == 1 {
-			by = l.Before.Created[0]
-		}
+		by := cmp.Or(left.SupersededBy, l.behind(m.ID))
 		if by == "" {
 			continue
 		}
@@ -769,27 +758,30 @@ func replacedByTx(tx *sql.Tx, m Memory) (string, error) {
 	return "", nil
 }
 
-// saidLaterTx is the last text said after the write was made that waits in a mark of memory id, and when it was said. It is nil when there is
-// none.
-func (j *judging) saidLaterTx(id string) (text *Content, at int64, err error) {
+// saidLaterTx says whether a text said after the write was made waits in a mark of memory m. One that came with sources not
+// believed does not count for a memory that they may not overwrite.
+func (j *judging) saidLaterTx(m Memory) (bool, error) {
 	w := j.s.newSplitWork(j.tx, changeLine{conn: j.w.who.Connection})
-	if err := w.loadTx([]string{id}); err != nil {
-		return nil, 0, err
+	if err := w.loadTx([]string{m.ID}); err != nil {
+		return false, err
 	}
-	at = j.now
-	for _, m := range w.rows {
-		if p, ok, err := w.placeTx(m); err != nil {
-			return nil, 0, err
-		} else if !ok || m.holder() != id || p.how != "" && !p.covered {
+	for _, o := range w.rows {
+		if p, ok, err := w.placeTx(o); err != nil {
+			return false, err
+		} else if !ok || o.holder() != m.ID || p.how != "" && !p.covered {
 			continue
 		}
-		if said, err := w.saidAtTx(m); err != nil {
-			return nil, 0, err
-		} else if said > at {
-			text, at = w.texts[m.ID], said
+		if said, err := w.saidAtTx(o); err != nil {
+			return false, err
+		} else if said <= j.now {
+			continue
+		}
+		text, sourced, err := writtenTextTx(j.tx, m.ID, o.Lost)
+		if err != nil || !sourced || !Untrusted(text.Trust) || Untrusted(m.Trust) {
+			return err == nil, err
 		}
 	}
-	return text, at, nil
+	return false, nil
 }
 
 // behindHolderTx is m, which a write would have made current again but for memory holder in its topic seat: out of date for that one,
@@ -1034,6 +1026,7 @@ func (j *judging) replaceTx(id string) error {
 			if err := noteBeforeTx(j.tx, old); err != nil {
 				return err
 			}
+			j.cs.behind[old] = id
 		}
 		if b.State != StateCurrent && b.Pinned && !touched && j.l.Seen[old].Pinned {
 			if err := j.pinTx(id); err != nil {
@@ -1532,7 +1525,8 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 			st.Expired = put && e.ProposalKind == ChangeExpire
 		}
 		// 치워진 것을 또 치운 것도 버전을 남기지 않는다(passesTx). 그 사이에 쓴 것이 늦게 오면 나중 치움이 이긴다.
-		if m.State == StateRemoved && e.ProposalKind == ChangeRemove && e.version >= away && e.madeAt() > st.StateAt {
+		if m.State == StateRemoved && e.ProposalKind == ChangeRemove && e.version >= away && e.madeAt() > st.StateAt &&
+			slices.ContainsFunc(e.Before.Memories, func(b Memory) bool { return b.ID == m.ID }) {
 			undone, err := undoneBeforeTx(tx, e.ID, "")
 			if err != nil {
 				return st, err
@@ -1562,6 +1556,13 @@ func bundleTimesTx(tx querier, m Memory) (Standing, error) {
 	}
 	st.TextAt, st.Undone = max(textAt, st.SaidAt), st.SaidAt < textAt
 	return st, nil
+}
+
+// behind is the memory e replaced memory id with, a removed one that stayed so (NoteBehind), "" when it did not.
+func (e LedgerEntry) behind(id string) string {
+	by, _ := e.Notes[NoteBehind].(map[string]any)
+	heir, _ := by[id].(string)
+	return heir
 }
 
 // madeAt is when the change of e was made: for a late write that is before the line was written (NoteMade).

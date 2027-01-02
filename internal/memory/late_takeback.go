@@ -502,6 +502,11 @@ func (j *judging) writeTakenTx(t *taken, plan map[string]*taken, lines []*beside
 				return err
 			}
 		}
+		if where == "" && now.State == StateRemoved { // 치움보다 먼저 한 대체가 늦게 와 있다
+			if where, err = replacedByTx(tx, now, j.undone); err != nil {
+				return err
+			}
+		}
 		if stateBundle(base) == stateBundle(mine) { // 되돌리기는 그 줄이 치운 것일 때만 되살린다
 			next, lost = next.leftAway(now), true
 		} else if where != "" {

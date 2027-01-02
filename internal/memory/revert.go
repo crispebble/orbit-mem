@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -69,6 +70,10 @@ const NotePinDropped = "pin_dropped"
 // NoteExpiryReset is the notes key of a revert or restore that brought back a volatile memory past its end date
 // and started its end date again from now; its value is the list of those memory ids.
 const NoteExpiryReset = "expiry_reset"
+
+// NoteBehind is the notes key of a change that replaced memories someone had removed after it was made: each stays removed, with the
+// memory that stands in its place should the removal not hold (replacedByTx).
+const NoteBehind = "behind"
 
 // NoteSaidAgain is the notes key of a change that saved the text a memory had once more with a source that points at nothing, so
 // that no source of the memory tells of it: the ids of such memories. Who made the change said that text too.
@@ -131,9 +136,10 @@ type changeSet struct {
 	displaced   []string // 되살린 기억에 주제 자리를 내준, 그 줄과 무관한 기억(되돌리기·복원 결과에 실음)
 	expiryReset []string // 만료일을 지금부터 새로 잡은 휘발 기억
 	moves       []reviewMove
-	said        []string   // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
-	seated      []string   // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
-	facts       splitFacts // 갈라진 글에 대해 줄이 스스로 말하지 않는 것(split_facts.go)
+	said        []string          // 가리키는 것이 없는 출처로 같은 글을 다시 저장한 기억(NoteSaidAgain)
+	behind      map[string]string // 치워진 채 이 변경에 대체된 기억 → 대신한 기억(NoteBehind)
+	seated      []string          // 쓴 쪽에서 이 저장으로 주제의 자리를 얻은 기억(NoteSeated)
+	facts       splitFacts        // 갈라진 글에 대해 줄이 스스로 말하지 않는 것(split_facts.go)
 }
 
 // reviewMove is a review date a change moved by itself, with no version of the memory (a save of the same title
@@ -224,7 +230,7 @@ func beginChange(tx *sql.Tx) *changeSet {
 func (cs *changeSet) collect(tx *sql.Tx) { changeSets.Store(tx, cs) }
 
 func newChangeSet() *changeSet {
-	return &changeSet{before: map[string]Memory{}, owners: map[string]string{}, back: map[string]GoneSource{}}
+	return &changeSet{before: map[string]Memory{}, owners: map[string]string{}, behind: map[string]string{}, back: map[string]GoneSource{}}
 }
 
 // mergeInto adds what cs collected to dst, keeping in dst the earliest before of each memory (a memory dst already
@@ -256,6 +262,7 @@ func (cs *changeSet) mergeInto(dst *changeSet) {
 	dst.moves = append(dst.moves, cs.moves...)
 	dst.said = append(dst.said, cs.said...)
 	dst.seated = append(dst.seated, cs.seated...)
+	maps.Copy(dst.behind, cs.behind)
 	dst.facts.ends = append(dst.facts.ends, cs.facts.ends...)
 }
 
@@ -620,6 +627,12 @@ func (s *Store) finishChangeTx(tx *sql.Tx, cs *changeSet, c Change, w Who) (stri
 		}
 		c.Notes[NoteSaidAgain] = uniq(cs.said)
 		c.Targets = uniq(append(c.Targets, cs.said...))
+	}
+	if len(cs.behind) > 0 {
+		if c.Notes == nil {
+			c.Notes = map[string]any{}
+		}
+		c.Notes[NoteBehind] = cs.behind
 	}
 	if len(cs.seated) > 0 {
 		if c.Notes == nil {
@@ -1185,6 +1198,17 @@ func (s *Store) undoTx(tx *sql.Tx, cs *changeSet, e LedgerEntry, reason string, 
 		if after, ok := e.Before.After[snap.ID]; s.late(tx) != nil || ok && after != cur.Version {
 			if m.ReviewAt, err = undoneReviewTx(tx, e, cur, m); err != nil {
 				return nil, err
+			}
+		}
+		if cur.State == StateRemoved && m.State == StateCurrent { // 치움보다 먼저 한 대체가 늦게 와 있다
+			if by, err := replacedByTx(tx, cur, []LedgerEntry{e}); err != nil {
+				return nil, err
+			} else if by != "" {
+				heir, err := getTx(tx, by)
+				if err != nil {
+					return nil, err
+				}
+				m.State, m.SupersededBy, m.StaleReason, m.Pinned = StateSuperseded, by, seatReason+heir.Title, false
 			}
 		}
 		m.Version++

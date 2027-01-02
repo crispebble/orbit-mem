@@ -444,6 +444,9 @@ var ordersKnown = map[string][]string{
 	orderBases: {
 		"SE S E",
 	},
+	orderValues: {
+		"EPB E", "ETB E", // 되살리기는 서버에 있던 앞 글로 돌아간다
+	},
 	orderExtra: {
 		"EU EU", "EU PU", "EU RU 번갈아", "PU EU",
 	},
