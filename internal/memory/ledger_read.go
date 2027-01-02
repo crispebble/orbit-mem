@@ -1,0 +1,380 @@
+package memory
+
+// 화면이 읽는 변경 기록이다. 여기서는 쓰지 않는다.
+//
+// 읽는 것은 묶음과 되돌리기 상태를 구하는 얇은 줄(LedgerHeads, Standings)과, 보일 줄만 통째로 읽는 것(LedgerChanges, LedgerAbout)의 둘로
+// 나뉜다. 원장이 커도 목록을 만들 때 바뀌기 전 값과 글을 읽지 않으려는 것이다.
+//
+// 읽기 트랜잭션을 쓰지 않는다: 질의 사이에 들어온 쓰기가 섞여 보일 수 있고, 바꾸는 쪽은 제 트랜잭션에서 다시 본다.
+
+import (
+	"cmp"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// LedgerHead is a ledger line without its text and without what it replaced.
+type LedgerHead struct {
+	ID string
+	At int64 // Unix ms
+	// Kind is the kind of the change (ChangeSave and the others).
+	Kind string
+	// Actor, Channel, Session, Host and Connection are those of LedgerEntry.
+	Actor, Channel, Session, Host, Connection string
+	// RevertOf is the line this one reverted and RevertedBy the line that reverted this one, both "" for none.
+	RevertOf, RevertedBy string
+	// Op is the id of the late write that made this line (NoteOp), "" for a line made at once and for a line whose own
+	// id is that of the write.
+	Op string
+}
+
+// ChangeStanding is how a first change stands now. A first change is a line that reverts none (RevertOf is empty); the
+// revert of it, the revert of that revert and so on are its chain.
+type ChangeStanding struct {
+	// Live says that the change is in effect: its chain holds an even number of reverts.
+	Live bool
+	// Last is the last line of the chain, the change itself when it has no revert. Reverting Last flips Live.
+	Last LedgerHead
+	// With are the other first changes that always move with this one, in the order they were written: one late write
+	// reverted a line of each chain. Nil when it moves alone.
+	With []string
+}
+
+// LedgerChange is a ledger line with what a screen shows of it.
+type LedgerChange struct {
+	LedgerEntry
+	// After is the version of each memory as the line left it, without its sources and links. A memory that was deleted
+	// for good or moved to another store is not in it.
+	After map[string]Memory
+	// Linked are the links the line made or removed; Before.Links and Before.LinksGone say which.
+	Linked []Link
+	// Imported says that the line is a link or a core place that came with the move of memories into this store.
+	Imported bool
+	// Stuck is why the chain of the line cannot be reverted or applied again, nil when it can: ErrLedgerForgotten,
+	// ErrLedgerMoved, ErrNotRevertable, or ErrMovesTogether for a change that is held by those it moves with. It does
+	// not tell whether later changes refuse the revert; the revert itself does.
+	Stuck error
+}
+
+// ErrMovesTogether is the ErrNotRevertable of a change that moves with others (ChangeStanding.With) when one of them
+// cannot be reverted or some are in effect and some are not.
+var ErrMovesTogether error = movesTogether{ErrNotRevertable}
+
+type movesTogether struct{ error }
+
+func (e movesTogether) Unwrap() error { return e.error }
+
+// LedgerHeads reads every line of the ledger in the order it was written, oldest first.
+func (s *Store) LedgerHeads() ([]LedgerHead, error) { return ledgerHeads(s.db) }
+
+// ledgerHeads는 LedgerHeads다. 차례는 rowid다: 때(at)는 같을 수도, 시계가 뒤로 가 거꾸로일 수도 있다.
+func ledgerHeads(q querier) ([]LedgerHead, error) {
+	rows, err := q.Query(`SELECT id,at,proposal_kind,actor,channel,session,host,connection,revert_of,reverted_by,
+		CASE WHEN json_valid(notes) THEN COALESCE(json_extract(notes,'$.` + NoteOp + `'),'') ELSE '' END FROM ledger ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LedgerHead
+	for rows.Next() {
+		var h LedgerHead
+		if err := rows.Scan(&h.ID, &h.At, &h.Kind, &h.Actor, &h.Channel, &h.Session, &h.Host, &h.Connection, &h.RevertOf, &h.RevertedBy, &h.Op); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// Standings gives how each first change of heads stands, by its id. heads are all the lines in the order they were
+// written (LedgerHeads).
+func Standings(heads []LedgerHead) map[string]ChangeStanding {
+	standings, _ := standingsOf(heads)
+	return standings
+}
+
+// standingsOf는 Standings와, 줄마다 그 줄이 든 사슬의 첫 변경이다. 사슬이 끊긴 되돌리기 줄(가리키는 줄이 없다)은 어느 쪽에도 없다.
+func standingsOf(heads []LedgerHead) (map[string]ChangeStanding, map[string]string) {
+	reverts := map[string]LedgerHead{}
+	for _, h := range heads {
+		if h.RevertOf != "" {
+			reverts[h.RevertOf] = h
+		}
+	}
+	standings, firstOf := map[string]ChangeStanding{}, map[string]string{}
+	var firsts []string
+	// 한 덩어리는 서로소 집합으로 잇는다: 사슬 하나가 늦은 쓰기 둘에 걸치면 두 쓰기의 것이 모두 함께 움직인다.
+	parent, owner := map[string]string{}, map[string]string{}
+	var root func(string) string
+	root = func(id string) string {
+		if p, ok := parent[id]; ok {
+			parent[id] = root(p)
+			return parent[id]
+		}
+		return id
+	}
+	for _, h := range heads {
+		if h.RevertOf != "" {
+			continue // RevertOf가 없는 revert 줄(이미 되돌린 것을 늦게 또 되돌렸다)은 첫 변경이다
+		}
+		last, live := h, true
+		firstOf[h.ID] = h.ID
+		firsts = append(firsts, h.ID)
+		for r, ok := reverts[last.ID]; ok; r, ok = reverts[last.ID] {
+			last, live = r, !live
+			firstOf[r.ID] = h.ID
+			// 쓰기의 첫 줄은 id가 op고 notes에 적지 않는다.
+			op := cmp.Or(r.Op, r.ID)
+			if other, ok := owner[op]; !ok {
+				owner[op] = h.ID
+			} else if a, b := root(other), root(h.ID); a != b {
+				parent[b] = a
+			}
+		}
+		standings[h.ID] = ChangeStanding{Live: live, Last: last}
+	}
+	blocks := map[string][]string{}
+	for _, id := range firsts {
+		blocks[root(id)] = append(blocks[root(id)], id)
+	}
+	for _, block := range blocks {
+		if len(block) == 1 {
+			continue
+		}
+		for i, id := range block {
+			st := standings[id]
+			st.With = slices.Concat(block[:i], block[i+1:])
+			standings[id] = st
+		}
+	}
+	return standings, firstOf
+}
+
+// blockStuck says, for each of the lines ids, why the block of its chain cannot be reverted or applied again, nil when
+// it can. The block is the first change and those it moves with (ChangeStanding.With): it is refused whole when one of
+// them can never be reverted here or they are not all in effect or all reverted. heads are all the lines (ledgerHeads),
+// read by q as the rest is. 화면과 함께 되돌리는 쓰기가 이 함수 하나로 같은 답을 낸다. 화면의 묶음이 갈리는지는 보지 않는다.
+func blockStuck(q querier, heads []LedgerHead, ids []string) (map[string]error, error) {
+	standings, firstOf := standingsOf(heads)
+	var need []string
+	for _, id := range ids {
+		if first, ok := firstOf[id]; ok {
+			for _, member := range append([]string{first}, standings[first].With...) {
+				need = append(need, member, standings[member].Last.ID)
+			}
+		}
+	}
+	lines, err := linesByID(q, need)
+	if err != nil {
+		return nil, err
+	}
+	f, err := presentTx(q, lines)
+	if err != nil {
+		return nil, err
+	}
+	never := func(first string) error {
+		for _, id := range []string{first, standings[first].Last.ID} {
+			e := lines[id]
+			if e.ProposalKind == ChangeRevert && e.RevertOf == "" { // 되돌릴 것을 가리키지 않는 되돌리기
+				return fmt.Errorf("%w: %s", ErrNotRevertable, e.ID)
+			}
+			if err := sessionLineRefusal(e, f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	out := map[string]error{}
+	for _, id := range ids {
+		first, ok := firstOf[id]
+		if !ok {
+			out[id] = fmt.Errorf("%w: %s", ErrNotRevertable, id)
+			continue
+		}
+		st := standings[first]
+		why := never(first)
+		if why == nil && slices.ContainsFunc(st.With, func(member string) bool {
+			return standings[member].Live != st.Live || never(member) != nil
+		}) {
+			why = ErrMovesTogether
+		}
+		out[id] = why
+	}
+	return out, nil
+}
+
+// linesByID reads the lines ids, by id; one that is not there is left out.
+func linesByID(q querier, ids []string) (map[string]LedgerEntry, error) {
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := ledgerLinesTx(q, `id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]LedgerEntry{}
+	for _, e := range lines {
+		out[e.ID] = e
+	}
+	return out, nil
+}
+
+// presentTx is the part of revertFacts that says which memories of lines are still here (lineRefusal).
+func presentTx(q querier, lines map[string]LedgerEntry) (revertFacts, error) {
+	f := revertFacts{Now: map[string]int{}, Moved: map[string]bool{}}
+	var ids []string
+	for _, e := range lines {
+		ids = append(ids, lineMemories(e)...)
+	}
+	ids = uniq(ids)
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return f, err
+	}
+	rows, err := q.Query(`SELECT id,version FROM memories WHERE id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return f, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var version int
+		if err := rows.Scan(&id, &version); err != nil {
+			return f, err
+		}
+		f.Now[id] = version
+	}
+	if err := rows.Err(); err != nil {
+		return f, err
+	}
+	rows.Close() // 저장소의 연결은 하나다
+	for _, id := range ids {
+		if _, ok := f.Now[id]; ok {
+			continue
+		}
+		if forgotten, err := forgottenTx(q, id, ""); err != nil {
+			return f, err
+		} else if !forgotten {
+			f.Moved[id] = true
+		}
+	}
+	return f, nil
+}
+
+// LedgerChanges reads the lines ids whole, in the order of ids. An id that is in no line is left out, and one given twice
+// comes once.
+func (s *Store) LedgerChanges(ids []string) ([]LedgerChange, error) {
+	found, err := linesByID(s.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	var lines []LedgerEntry
+	for _, id := range ids {
+		if e, ok := found[id]; ok {
+			lines = append(lines, e)
+			delete(found, id)
+		}
+	}
+	return s.shownChanges(lines)
+}
+
+// LedgerAbout reads the lines that are about memory memoryID, reverts among them, newest first. A line that changed only
+// a link or a source of it is one of them.
+func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) {
+	lines, err := linesAboutTx(s.db, memoryID)
+	if err != nil {
+		return nil, err
+	}
+	// linesAboutTx는 targets를 글자로 찾는다: id가 아닌 글을 받아도 남의 줄을 주지 않는다.
+	return s.shownChanges(slices.DeleteFunc(lines, func(e LedgerEntry) bool { return !slices.Contains(e.Targets, memoryID) }))
+}
+
+// shownChanges는 lines에 화면이 보일 것을 붙인다.
+func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	out := make([]LedgerChange, len(lines))
+	ids := make([]string, len(lines))
+	for i, e := range lines {
+		c := LedgerChange{LedgerEntry: e}
+		var err error
+		if c.After, err = leftBy(s.db, e); err != nil {
+			return nil, err
+		}
+		for _, id := range uniq(slices.Concat(linksMade(e.Before), e.Before.LinksGone)) {
+			if l, err := s.linkByID(id); err == nil {
+				c.Linked = append(c.Linked, l)
+			} else if !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+		}
+		if c.Imported, err = imported(s.db, c); err != nil {
+			return nil, err
+		}
+		out[i], ids[i] = c, e.ID
+	}
+	heads, err := ledgerHeads(s.db)
+	if err != nil {
+		return nil, err
+	}
+	stuck, err := blockStuck(s.db, heads, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Stuck = stuck[out[i].ID]
+	}
+	return out, nil
+}
+
+// leftBy는 줄 e가 남긴 버전이다. 바꾼 뒤의 버전을 적지 않은 옛 줄은 바로 다음 버전을 남겼다고 본다(wroteVersion과 같다).
+func leftBy(q querier, e LedgerEntry) (map[string]Memory, error) {
+	versions := map[string]int{}
+	for _, id := range writtenMemories(e) {
+		versions[id] = targetVersion(e, id) + 1
+	}
+	for id, v := range e.Before.After {
+		versions[id] = v
+	}
+	out := map[string]Memory{}
+	for id, v := range versions {
+		if m, ok, err := versionSnapshotTx(q, id, v); err != nil {
+			return nil, err
+		} else if ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+// importReason은 옮겨 오기가 남기는 까닭의 머리다(server/import.go). 연결은 OriginRef에, 핵심은 그 앞 버전의 까닭에 남는다.
+const importReason = "import: "
+
+// imported는 c가 옮겨 올 때 생긴 연결이거나 핵심인지다. 옮겨 온 기억 자체는 원장에 줄이 없다.
+func imported(q querier, c LedgerChange) (bool, error) {
+	switch c.ProposalKind {
+	case ChangeLink:
+		made := linksMade(c.Before)
+		return len(made) > 0 && !slices.ContainsFunc(c.Linked, func(l Link) bool {
+			return slices.Contains(made, l.ID) && !strings.HasPrefix(l.OriginRef, importReason)
+		}) && slices.ContainsFunc(c.Linked, func(l Link) bool { return slices.Contains(made, l.ID) }), nil
+	case ChangePin:
+		for _, m := range c.Before.Memories {
+			var reason string
+			err := q.QueryRow(`SELECT reason FROM memory_versions WHERE memory_id=? AND version=?`, m.ID, m.Version).Scan(&reason)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !strings.HasPrefix(reason, importReason) {
+				return false, nil
+			} else if err != nil {
+				return false, err
+			}
+		}
+		return len(c.Before.Memories) > 0, nil
+	}
+	return false, nil
+}
