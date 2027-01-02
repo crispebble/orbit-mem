@@ -270,6 +270,75 @@ func TestOffline_다시_보내기_전에_남의_글을_받아도_표시를_남�
 	}
 }
 
+// 웹 글을 보고 출처 없이 고친 글은 웹의 글이다. 사본을 받으면 이 컴퓨터에서도 그 글이 먼저 밀려, 그 뒤의 고침은 믿는 글을 보고 쓴 것이다.
+func TestOffline_웹_글을_보고_고친_글은_그새_믿게_된_글을_이기지_못한다(t *testing.T) {
+	from := func(src mcpserver.SourceIn) mcpserver.Sending {
+		in := saving("기억", "")
+		args := in.Args.(mcpserver.SaveIn)
+		args.Source = src
+		in.Args = args
+		return in
+	}
+	web := from(mcpserver.SourceIn{Kind: memory.SourceCommand, Ref: "curl https://example.com/1", Trust: memory.TrustUntrusted})
+	known := from(mcpserver.SourceIn{Kind: memory.SourceWork, Excerpt: "일하며 확인했다"})
+	for name, k := range map[string]struct {
+		again    string // 이어 고친 글
+		receives bool   // 이어 고치기 전에 사본을 받는다
+		lost     []string
+	}{
+		"한 번 고쳤다":       {"", false, []string{"내 글"}},
+		"이어서 고쳤다":       {"이어 쓴 글", false, []string{"이어 쓴 글"}},
+		"사본을 받고 다시 고쳤다": {"이어 쓴 글", true, nil},
+	} {
+		for theirs, write := range map[string]func(o *sending, id string) error{
+			"다시 저장": func(o *sending, _ string) error { _, err := o.write(known); return err },
+			"다시 저장하고 고침": func(o *sending, id string) error {
+				if _, err := o.write(known); err != nil {
+					return err
+				}
+				_, err := o.write(rewriting(id, "남의 글"))
+				return err
+			},
+		} {
+			t.Run(name+"/"+theirs, func(t *testing.T) {
+				s := newSending(t)
+				was, err := s.write(web)
+				must(t, err)
+				id := was.Memory.ID
+				o := s.beside("데스크톱")
+				s.off()
+				s.now = s.now.Add(time.Second)
+				s.waits(rewriting(id, "내 글"))
+				if k.again != "" && !k.receives {
+					s.now = s.now.Add(time.Second)
+					s.waits(rewriting(id, k.again))
+				}
+				s.on()
+				must(t, write(o, id))
+				want := s.serverMemory(id)
+				if memory.Untrusted(want.Trust) {
+					t.Fatalf("남의 쓰기 뒤의 등급 %q", want.Trust)
+				}
+				if k.receives {
+					s.off() // 쓰기는 기다리고 받기만 한다
+					must(t, s.sync())
+					s.now = s.now.Add(time.Minute)
+					s.waits(rewriting(id, k.again))
+					s.on()
+					if got := s.list(); len(got) != 2 || got[1].Seen[id].Body != want.Body || got[1].Seen[id].Trust != want.Trust {
+						t.Fatalf("이어 쓴 줄 %+v", got)
+					}
+					want.Body = k.again
+				}
+				s.done()
+				if m := s.serverMemory(id); m.Body != want.Body || m.Trust != want.Trust || !slices.Equal(s.lost(), k.lost) {
+					t.Errorf("%q %q, 밀린 글 %q, 바라는 것 %q와 %q", m.Body, m.Trust, s.lost(), want.Body, k.lost)
+				}
+			})
+		}
+	}
+}
+
 func (s *sending) inHistory(id, body string) bool {
 	s.t.Helper()
 	testtier.Heavy(s.t, "SQLite")

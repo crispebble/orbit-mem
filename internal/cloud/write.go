@@ -793,7 +793,7 @@ func (s sender) lineOf(a Account, in mcpserver.Sending, st *memory.Store, at mem
 		if id == edit.ID && expected != 0 && m.Version != expected {
 			return Queued{}, false, memory.ErrVersionConflict
 		}
-		q.Seen[id] = memory.Basis{Content: memory.ContentOf(m), At: m.UpdatedAt}
+		q.Seen[id] = memory.Basis{Content: memory.ContentOf(m), At: m.UpdatedAt, Trust: m.Trust}
 	}
 	splits, err := st.OpenSplits(names)
 	if err := memory.Fault(err); err != nil {

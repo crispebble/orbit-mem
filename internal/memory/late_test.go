@@ -250,7 +250,7 @@ func seenNow(t *testing.T, s *Store) map[string]Basis {
 	}
 	seen := map[string]Basis{}
 	for _, m := range ms {
-		seen[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt}
+		seen[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt, Trust: m.Trust}
 	}
 	return seen
 }

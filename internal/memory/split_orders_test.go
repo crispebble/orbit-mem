@@ -643,9 +643,6 @@ func TestOrders_되돌린_줄의_글을_남의_되돌리기가_세웠어도_표�
 
 // ordersKnown은 아직 어긋나는 장면이다. 줄기만 한다: 여기 없는 장면이 어긋나거나, 있는 장면이 맞으면 실패한다.
 var ordersKnown = map[string][]string{
-	orderTrust: { // 웹 글을 보고 출처 없이 고친 것은 AI가 쓴 글이라, 그새 믿게 된 기억도 고친다(webSplit)
-		"A E 웹", "C E 웹", "CC E 웹", "CR E 웹", "E A 웹",
-	},
 	orderHidden: {
 		"EPB EEBU", // 하나의 차례(BBBAABA)에서만이다. 그 글은 B의 되돌리기가 도로 세웠다
 	},

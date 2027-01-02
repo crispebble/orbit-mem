@@ -772,7 +772,7 @@ func (r *lateRun) keep(m Memory) {
 	if _, ok := r.was[m.ID]; ok || slices.Contains(r.created, m.ID) {
 		return
 	}
-	r.was[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt}
+	r.was[m.ID] = Basis{Content: ContentOf(m), At: m.UpdatedAt, Trust: m.Trust}
 	r.order = append(r.order, m.ID)
 }
 
@@ -892,6 +892,14 @@ func (l *Late) outdatesSaidSince(now int64) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// sawUnbelieved says whether text, written without a source on memory id, would stand in place of a believed one of now though
+// its writer saw the memory as one that is not believed. Such a text has the trust its writer saw: it does not win.
+//
+// 등급을 말하지 않는 쪽(Basis.Trust가 빈 것)의 글은 믿는다: 그쪽이 무엇을 보았는지 모르는 채 사용자의 고침을 밀어낼 수는 없다.
+func (l *Late) sawUnbelieved(id string, now Memory, text Content) bool {
+	return l != nil && Untrusted(l.Seen[id].Trust) && !Untrusted(now.Trust) && !SameText(text, ContentOf(now))
 }
 
 // onlySeen says whether the write has so far touched only memories its writer saw, and gathers the ones it touched.

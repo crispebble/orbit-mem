@@ -521,7 +521,7 @@ func (j *judging) editTx(id string) error {
 		times.State, times.SupersededBy, times.StaleReason = StateCurrent, "", ""
 		j.weighed = append(j.weighed, id)
 	}
-	mayOver := w.mayOver == nil || w.mayOver(now)
+	mayOver := (w.mayOver == nil || w.mayOver(now)) && !(edited && len(w.srcs) == 0 && l.sawUnbelieved(id, now, mine))
 	if mayOver && now.State == StateRemoved && len(w.srcs) > 0 && !trusted {
 		// 치워진 기억 곁에서 믿는 글이 기다린다: 믿을 수 없는 글로 되살리면 그 글을 이긴 것이 된다.
 		waits, err := j.believedTx(now.ID)

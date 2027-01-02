@@ -79,10 +79,12 @@ type Verdict struct {
 	Revives bool
 }
 
-// Basis is a memory as a writer saw it, and At, when it was last changed (Unix ms, as the server gave it).
+// Basis is a memory as a writer saw it, At, when it was last changed (Unix ms, as the server gave it), and Trust, the trust it
+// had there: empty is not known, from a writer that does not say it.
 type Basis struct {
 	Content
-	At int64 `json:"at,omitempty"`
+	At    int64  `json:"at,omitempty"`
+	Trust string `json:"trust,omitempty"`
 }
 
 // Edit is one side's write: Content is the memory the writer saw with the write applied.

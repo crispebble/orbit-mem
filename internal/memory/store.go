@@ -1704,6 +1704,9 @@ func (s *Store) update(tx *sql.Tx, in UpdateInput) (Memory, *updatePost, error) 
 		got, err := getTx(tx, m.ID)
 		return got, nil, err
 	}
+	if len(srcs) == 0 && in.Who.quote() == "" && s.late(tx).sawUnbelieved(m.ID, was, ContentOf(m)) {
+		return m, nil, ErrUnseen // 글은 본 그대로여도 등급이 그새 올랐다: 판정이 이 글을 밀린 글로 둔다
+	}
 	m.Version++
 	m.UpdatedAt = s.nowMs()
 	if confirmsReview(in, srcs, held, before, m) && m.State == StateCurrent {

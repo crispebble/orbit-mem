@@ -2621,6 +2621,9 @@ func (s *Store) RestoreVersion(id string, version int, who Who) (VersionRestore,
 		if err != nil {
 			return err
 		}
+		if s.late(tx).sawUnbelieved(id, m, ContentOf(snap)) {
+			return ErrUnseen // 고침(update)과 같다
+		}
 		cs := beginChange(tx)
 		defer cs.close(tx)
 		now := s.nowMs()

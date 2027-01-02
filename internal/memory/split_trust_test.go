@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -42,15 +43,123 @@ func TestSplit_글의_등급은_이력에_줄이_없을_때만_알_수_없다(t 
 
 var fromWeb = Source{Kind: SourceCommand, Ref: "curl https://example.com/1", Excerpt: "쪽의 글", Trust: TrustUntrusted}
 
+// 늦게 온 고침에 출처가 없으면 그 글의 등급은 쓴 쪽이 보던 기억의 것이다. 웹 글을 보고 쓴 것은 그새 사용자가 말한 글을 이기지도, 그 등급을 얻지도
+// 못하고 밀린 글로 남는다.
+func TestSplit_웹_글을_보고_출처_없이_고친_글은_그새_믿게_된_글을_이기지_못한다(t *testing.T) {
+	theirs := textOf("B의 글")
+	again := fact("기억", "바탕", "")
+	again.Source = byWords
+	said := func(body string) func(*Store) error {
+		return updateBy(UpdateInput{ID: oldID, Body: textOf(body), Sources: []Source{byWords}})
+	}
+	edit := updateBy(UpdateInput{ID: oldID, Body: theirs})
+	for name, k := range map[string]struct {
+		first    Source
+		trusted  func(*Store) error
+		untold   bool // 보던 등급을 말하지 않는 컴퓨터다(0.30.0)
+		run      func(*Store) error
+		body     string
+		trust    string
+		marks    []string
+		outcomes [2]string
+	}{
+		"그새 다시 저장했다":   {fromWeb, saveBy(again), false, edit, "바탕", TrustOwner, []string{"B의 글 < 바탕"}, [2]string{LateApplied, LateSplit}},
+		"그새 고쳤다":       {fromWeb, said("A의 글"), false, edit, "A의 글", TrustOwner, []string{"B의 글 < 바탕"}, [2]string{LateApplied, LateSplit}},
+		"그새 같은 글을 말했다": {fromWeb, said("B의 글"), false, edit, "B의 글", TrustOwner, nil, [2]string{LateApplied, LateApplied}},
+		"태그만 고쳤다": {fromWeb, saveBy(again), false, updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}}), "바탕", TrustOwner, nil,
+			[2]string{LateApplied, LateApplied}},
+		"믿는 글을 보고 썼다": {Source{Kind: SourceWork}, saveBy(again), false, edit, "B의 글", TrustOwner, nil, [2]string{LateApplied, LateApplied}},
+		"그새 고친 것의 태그만 고쳤다": {fromWeb, said("A의 글"), false, updateBy(UpdateInput{ID: oldID, Tags: &[]string{"태그"}}), "A의 글", TrustOwner, nil,
+			[2]string{LateApplied, LateApplied}},
+		"옛 글로 되살렸다": {fromWeb, saveBy(again), false, func(s *Store) error {
+			_, err := s.RestoreVersion(oldID, 1, Who{Actor: ActorAI})
+			return err
+		}, "바탕", TrustOwner, []string{"옛 글 < 바탕"}, [2]string{LateApplied, LateSplit}},
+		"보던 등급을 모른다": {fromWeb, saveBy(again), true, edit, "B의 글", TrustOwner, nil, [2]string{LateApplied, LateApplied}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newTestStore(t)
+			in := fact("기억", "바탕", "")
+			in.Source = k.first
+			in.Body = "옛 글"
+			seedMemory(t, s, oldID, in)
+			must(t, updateBy(UpdateInput{ID: oldID, Body: textOf("바탕"), Sources: []Source{k.first}})(s))
+			w := goOffline(t, s, c, 2)
+			ops := []*offlineWrite{w.pcs[0].writes(h10, "", []string{oldID}, k.trusted), w.pcs[1].writes(h11, "", []string{oldID}, k.run)}
+			if k.untold {
+				untold(ops[1].late.Seen)
+			}
+			c.t = c.t.Add(24 * time.Hour)
+			for i, op := range ops {
+				if l := w.mustSend(op); l.Outcome != k.outcomes[i] {
+					t.Errorf("%d번째 쓰기 %q %v, 바라는 것 %q", i+1, l.Outcome, l.Notes, k.outcomes[i])
+				}
+			}
+			bodyIs(oldID, k.body)(t, s)
+			if m := mustGet(t, s, oldID); m.Trust != k.trust {
+				t.Errorf("등급 %q, 바라는 것 %q", m.Trust, k.trust)
+			}
+			var want []string
+			for _, m := range k.marks {
+				want = append(want, oldID+": "+m)
+			}
+			if got := lostTexts(t, s); !slices.Equal(got, want) {
+				t.Errorf("표시 %q, 바라는 것 %q", got, want)
+			}
+			open, err := s.OpenSplits([]string{oldID})
+			must(t, err)
+			for _, one := range open[oldID] {
+				if !Untrusted(one.Lost.Trust) {
+					t.Errorf("밀린 글의 등급 %q", one.Lost.Trust)
+				}
+			}
+		})
+	}
+}
+
+// 결과를 싣지 않고 온 것은 거절하지 않는다: 쓴 쪽이 결과를 채워 다시 보내야 그 글이 밀린 글로 남는다.
+func TestSplit_웹_글을_보고_고친_것이_결과_없이_오면_아무것도_쓰지_않고_다시_보내게_한다(t *testing.T) {
+	s, _ := newTestStore(t)
+	in := fact("기억", "바탕", "")
+	in.Source = fromWeb
+	seedMemory(t, s, oldID, in)
+	seen := seenNow(t, s)
+	in.Source = byWords
+	must(t, saveBy(in)(s))
+	was := dumpOf(t, s, lateTables...)
+	l := &Late{Op: "l-222200000000", Seen: seen}
+	err := asLate(s, l, s.Now().Add(time.Minute), s.Now().Add(time.Minute), updateBy(UpdateInput{ID: oldID, Body: textOf("B의 글")}))
+	if !errors.Is(err, ErrUnseen) || l.Outcome != LateUnseen || !reflect.DeepEqual(dumpOf(t, s, lateTables...), was) {
+		t.Errorf("%v %q", err, l.Outcome)
+	}
+}
+
+// untold는 seen에서 쓴 쪽이 보던 등급을 뺀다.
+func untold(seen map[string]Basis) {
+	for id, b := range seen {
+		b.Trust = ""
+		seen[id] = b
+	}
+}
+
 // webSplit은 first에서 온 기억에, 이 컴퓨터만 아는 사용자의 말(byUser)이 붙은 뒤 저마다 고친 갈라짐을 만든다. 밀린 글은 lost가 있으면
 // 그 출처로 썼고, 없으면 출처 없이 썼다.
 func webSplit(t *testing.T, s *Store, first Source, byUser bool, lost ...Source) string {
+	t.Helper()
+	return webSplitOf(t, s, false, first, byUser, lost...)
+}
+
+// webSplitOf는 webSplit이다. old면 쓴 쪽이 보던 등급을 말하지 않는 컴퓨터다(0.30.0).
+func webSplitOf(t *testing.T, s *Store, old bool, first Source, byUser bool, lost ...Source) string {
 	t.Helper()
 	at := s.Now()
 	in := fact("서버의 포트", "포트는 8080이다", "")
 	in.Source = first
 	seedMemory(t, s, oldID, in)
-	seen := map[string]Basis{oldID: {Content: ContentOf(mustGet(t, s, oldID)), At: at.UnixMilli()}}
+	seen := seenNow(t, s)
+	if old {
+		untold(seen)
+	}
 	if byUser {
 		in.Source = Source{Kind: SourceQuote, Excerpt: "포트는 8080으로 하자"}
 		when := at.Add(time.Minute)
@@ -65,6 +174,8 @@ func webSplit(t *testing.T, s *Store, first Source, byUser bool, lost ...Source)
 		edit := UpdateInput{ID: oldID, Body: &body}
 		if i == 0 {
 			edit.Sources = lost
+		} else if byUser { // 웹의 글을 보고 출처 없이 쓴 것은 사용자의 말을 이기지 못한다: 남을 글은 사용자의 말로 쓴다
+			edit.Sources = []Source{{Kind: SourceQuote, Excerpt: "포트는 9090으로 하자"}}
 		}
 		when := at.Add(time.Duration(i+2) * time.Minute)
 		must(t, asLate(s, &Late{Op: fmt.Sprintf("l-33330000000%d", i), Seen: seen, Mine: map[string]Content{oldID: mine}}, when, when, updateBy(edit)))
@@ -87,18 +198,20 @@ func TestSplit_출처_없이_쓴_밀린_글은_보고_쓴_글의_등급을_따�
 		"웹의 글에 사용자의 말로 썼다":  {fromWeb, true, []Source{quote}, TrustOwner},
 		"일하며 안 것에 웹의 글로 썼다": {Source{Kind: SourceWork}, true, []Source{fromWeb}, TrustUntrusted},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s, _ := newTestStore(t)
-			webSplit(t, s, c.first, c.byUser, c.lost...)
-			open, err := s.OpenSplits([]string{oldID})
-			if err != nil || open[oldID][0].Lost.Trust != c.want {
-				t.Errorf("%+v %v, 바라는 등급 %q", open, err, c.want)
-			}
-			news, err := s.SplitNews()
-			if err != nil || len(news) != 1 {
-				t.Errorf("%+v %v", news, err)
-			}
-		})
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/등급을 말하지 않는 컴퓨터 %v", name, old), func(t *testing.T) {
+				s, _ := newTestStore(t)
+				webSplitOf(t, s, old, c.first, c.byUser, c.lost...)
+				open, err := s.OpenSplits([]string{oldID})
+				if err != nil || open[oldID][0].Lost.Trust != c.want {
+					t.Errorf("%+v %v, 바라는 등급 %q", open, err, c.want)
+				}
+				news, err := s.SplitNews()
+				if err != nil || len(news) != 1 {
+					t.Errorf("%+v %v", news, err)
+				}
+			})
+		}
 	}
 }
 
