@@ -154,15 +154,15 @@ func stillPinned(q querier, m Memory) bool {
 }
 
 // Pin puts a confirmed user or product memory into the core of its layer, if it fits (D2). Any writer pins
-// without the user's words; words who carries stay on the memory as a quote source. A writer whose channel may
-// not pin (writePolicy OpPin: the web page, the daily tidy) gets ErrNotAllowed.
+// without the user's words; words who carries stay on the memory as a quote source. The web page gets
+// ErrNotAllowed.
 func (s *Store) Pin(id string, who Who) (Memory, error) {
 	m, _, err := s.setPin(id, true, who)
 	return m, err
 }
 
 // Unpin takes a memory out of the core. It stays confirmed and comes through the work recall. Like Pin it
-// needs no user's words, and is refused to the same channels.
+// needs no user's words, and is refused to the web page as well.
 func (s *Store) Unpin(id string, who Who) (Memory, error) {
 	m, _, err := s.setPin(id, false, who)
 	return m, err
@@ -177,7 +177,9 @@ func (s *Store) SetPin(id string, on bool, who Who) (Memory, string, error) {
 // setPin pins or unpins memory id in one transaction with its ledger line, and keeps the user's words who carries on it.
 // The core place a replaced memory leaves is not passed on here but by the replacement itself (inheritPinsTx).
 func (s *Store) setPin(id string, on bool, who Who) (Memory, string, error) {
-	if _, err := checkWrite(who, OpPin, ""); err != nil {
+	// 웹만 거절한다: 통로 없는 자동화는 daily로 읽혀 표의 pin 칸이 거짓이지만, 명령과 도구에서 올리고 내리던 것은 그대로 된다.
+	if who.channel() == ChannelWeb {
+		_, err := checkWrite(who, OpPin, "")
 		return Memory{}, "", err
 	}
 	var change string

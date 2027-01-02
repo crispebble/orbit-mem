@@ -192,3 +192,16 @@ func TestPolicy_웹은_고르기의_고침만_한다(t *testing.T) {
 		t.Errorf("터미널의 고르기: %v", err)
 	}
 }
+
+// 통로를 주지 않은 자동화(ORBIT_ACTOR=automation의 명령과 도구)는 하루 정리 통로로 읽힌다. 핵심 올리기와 내리기는 그대로 된다.
+func TestPolicy_통로_없는_자동화의_Pin과_Unpin은_된다(t *testing.T) {
+	s := supStore(t)
+	m, _ := mustSave(t, s, userSays(KindRule, "커밋은 나눠서 한다", "커밋"))
+	auto := Who{Actor: ActorAutomation}
+	if got, err := s.Pin(m.ID, auto); err != nil || !got.Pinned {
+		t.Fatalf("올리기: %+v %v", got, err)
+	}
+	if got, err := s.Unpin(m.ID, auto); err != nil || got.Pinned {
+		t.Fatalf("내리기: %+v %v", got, err)
+	}
+}
