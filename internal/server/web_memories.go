@@ -764,6 +764,16 @@ func (p *memoriesPager) memory(st *memory.Store, id string) (*memoryData, error)
 	}
 	p.ties(d, m, olds)
 	p.versions(d, m, history, lines)
+	outside, err := st.OutsideVersionsIn(m, history, lines)
+	if err != nil {
+		return nil, err
+	}
+	why := p.say("web.memory.refused.untrusted")
+	for i := range d.Versions {
+		if v := &d.Versions[i]; !v.Current && outside[v.n] {
+			v.Why = why
+		}
+	}
 	return d, nil
 }
 

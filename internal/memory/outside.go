@@ -12,15 +12,19 @@ import (
 // refuses them (ErrUntrusted). None for a memory that is itself from outside. ErrNotFound when the memory is not there.
 func (s *Store) OutsideVersions(id string) (map[int]bool, error) { return outsideVersionsTx(s.db, id) }
 
-// outsideVersionsTx is OutsideVersions. It reads the history, the ledger lines and the sources of the memory once, whatever the number of versions.
-//
-// 잇닿은 같은 글은 한 덩이로 본다(textSince). 덩이의 등급은 앞의 것이 있으면 그것으로 정한다.
-//
-//  1. 그 글을 쓰거나 다시 말한 줄이 붙인 출처(sourcesOfTextTx와 같다). 되돌리기로 떼어 낸 출처도 센다: 저장을 되돌려도 그 글을 쓴 쪽은
-//     그대로다. 출처 없이 쓴 글을 바깥에서 다시 말한 것은 그 글을 낮추지 않는다.
-//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(lostTextTx). 그쪽처럼 누가 썼는지 모르는 글도 바깥 글로 본다.
-//  3. 앞서 같은 글이 있었으면 그때의 등급. 바깥 글을 되살리거나 되돌려 다시 선 글이 AI의 글로 읽히지 않게 한다.
-//  4. 글을 쓸 때 붙어 있던 출처(trustByThenTx와 같다). 하나도 없으면 AI의 글이다: 출처 없이 쓴 보통의 글을 막지 않는다.
+// OutsideVersionsIn is OutsideVersions for one who has read m, its history (History) and its ledger lines (LedgerAbout) already.
+func (s *Store) OutsideVersionsIn(m Memory, history []Version, lines []LedgerChange) (map[int]bool, error) {
+	if Untrusted(m.Trust) {
+		return nil, nil
+	}
+	entries := make([]LedgerEntry, len(lines))
+	for i, l := range lines {
+		entries[i] = l.LedgerEntry
+	}
+	return outsideOfTx(s.db, m, history, memoryLines(m, entries))
+}
+
+// outsideVersionsTx is OutsideVersions. It reads the history and the ledger lines of the memory once, whatever the number of versions.
 func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 	m, err := getTx(q, id)
 	if err != nil || Untrusted(m.Trust) {
@@ -30,15 +34,28 @@ func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines, err := linesOfTx(q, id)
+	lines, err := linesAboutTx(q, id)
 	if err != nil {
 		return nil, err
 	}
-	past, err := pastSourcesTx(q, id, lines)
+	return outsideOfTx(q, m, vs, memoryLines(m, lines))
+}
+
+// outsideOfTx is OutsideVersions of m, which is believed, from its versions vs, oldest first, and its ledger lines (linesOfTx).
+//
+// 잇닿은 같은 글은 한 덩이로 본다(textSince). 덩이의 등급은 앞의 것이 있으면 그것으로 정한다.
+//
+//  1. 그 글을 쓰거나 다시 말한 줄이 붙인 출처(sourcesOfTextTx와 같다). 되돌리기로 떼어 낸 출처도 센다: 저장을 되돌려도 그 글을 쓴 쪽은
+//     그대로다. 출처 없이 쓴 글을 바깥에서 다시 말한 것은 그 글을 낮추지 않는다.
+//  2. 갈라진 글의 밀린 글이면 두 글 고르기가 읽는 등급(lostTextTx). 그쪽처럼 누가 썼는지 모르는 글도 바깥 글로 본다.
+//  3. 앞서 같은 글이 있었으면 그때의 등급. 바깥 글을 되살리거나 되돌려 다시 선 글이 AI의 글로 읽히지 않게 한다.
+//  4. 글을 쓸 때 붙어 있던 출처(trustByThenTx와 같다). 하나도 없으면 AI의 글이다: 출처 없이 쓴 보통의 글을 막지 않는다.
+func outsideOfTx(q querier, m Memory, vs []Version, lines []memoryLine) (map[int]bool, error) {
+	past, err := pastSourcesTx(q, m.ID, lines)
 	if err != nil {
 		return nil, err
 	}
-	lost, err := unbelievedLostTx(q, id)
+	lost, err := unbelievedLostTx(&readTexts{q, map[string][]Version{m.ID: vs}, map[string][]memoryLine{m.ID: lines}}, m.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +104,36 @@ func outsideVersionsTx(q querier, id string) (map[int]bool, error) {
 		judge(run, text)
 	}
 	return out, nil
+}
+
+// readTexts is a querier that reads the history and the ledger lines of a memory once (historyTx, linesOfTx): to read the text of a mark
+// takes the whole of both, and a memory keeps the marks closed long ago. What it gives is shared: a reader does not change it.
+type readTexts struct {
+	querier
+	vs    map[string][]Version
+	lines map[string][]memoryLine
+}
+
+func (r *readTexts) history(id string) ([]Version, error) {
+	if vs, ok := r.vs[id]; ok {
+		return vs, nil
+	}
+	vs, err := historyTx(r.querier, id)
+	if err == nil {
+		r.vs[id] = vs
+	}
+	return vs, err
+}
+
+func (r *readTexts) linesOf(id string) ([]memoryLine, error) {
+	if lines, ok := r.lines[id]; ok {
+		return lines, nil
+	}
+	lines, err := linesOfTx(r.querier, id)
+	if err == nil {
+		r.lines[id] = lines
+	}
+	return lines, err
 }
 
 // unbelievedLostTx are the versions of memory id that are the losing text of a mark, open or closed, which ChooseSplit would not take.

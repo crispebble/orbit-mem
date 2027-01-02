@@ -30,6 +30,13 @@ func shownOutside(t *testing.T, s *Store, id string) []int {
 	t.Helper()
 	out, err := s.OutsideVersions(id)
 	must(t, err)
+	vs, err := s.History(id)
+	must(t, err)
+	lines, err := s.LedgerAbout(id)
+	must(t, err)
+	if in, err := s.OutsideVersionsIn(mustGet(t, s, id), vs, lines); err != nil || !maps.Equal(in, out) {
+		t.Errorf("읽은 이력으로 가린 것 %v %v, 저장소가 가린 것 %v", in, err, out)
+	}
 	return slices.Sorted(maps.Keys(out))
 }
 
@@ -133,6 +140,7 @@ func TestRestoreSeen_바깥_글은_그보다_믿는_기억의_지금_글이_되�
 			seeds(t, s, c, fromWebSave("바깥 글"), saidEdit("내 글"), bodyEdit(oldID, "AI의 글"), noLines)
 		}, []int{1}},
 
+		"두 쪽이 고친 AI의 글": {func(t *testing.T, s *Store, c *clock) { splitWithin(t, s) }, nil},
 		"지금도 바깥 글뿐이다": {func(t *testing.T, s *Store, c *clock) {
 			seeds(t, s, c, fromWebSave("바깥 글"), bodyEdit(oldID, "보고 고친 글"), bodyEdit(oldID, "다시 고친 글"))
 		}, nil},
@@ -157,6 +165,28 @@ func TestRestoreSeen_바깥_글은_그보다_믿는_기억의_지금_글이_되�
 			k.make(t, s, c)
 			restoresAs(t, s, c, onlyMemory(t, s), k.want...)
 		})
+	}
+}
+
+// 표시의 공통 글은 다른 기억의 버전일 수 있다(splitNote.BaseOf): 그 기억의 이력으로 가린다.
+func TestRestoreSeen_다른_기억의_바깥_글에서_시작한_밀린_글도_바깥_글이다(t *testing.T) {
+	for _, k := range []struct {
+		base SaveInput
+		want []int
+	}{{fact("딴 기억", "AI의 글", ""), nil}, {fromWebSave("바깥 글"), []int{2}}} {
+		s, _ := newTestStore(t)
+		mark := splitWithin(t, s)
+		seedMemory(t, s, bID, k.base)
+		for i := range 4 { // 그 버전이 표시를 든 기억에는 없게 한다
+			must(t, tagEdit(bID, fmt.Sprint("태그", i))(s))
+		}
+		_, err := s.db.Exec(`UPDATE audit_flags SET note=json_set(note,'$.baseOf',?,'$.base',5) WHERE id=?`, bID, mark)
+		must(t, err)
+		_, err = s.db.Exec(`UPDATE sources SET at=0 WHERE memory_id=?`, bID) // 공통 글이 생길 때 이미 붙어 있었다
+		must(t, err)
+		if got := shownOutside(t, s, oldID); !slices.Equal(got, k.want) {
+			t.Errorf("%s: 막힌 버전 %v, 바라는 것 %v", k.base.Body, got, k.want)
+		}
 	}
 }
 

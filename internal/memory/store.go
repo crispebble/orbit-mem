@@ -1950,6 +1950,9 @@ func (s *Store) History(id string) ([]Version, error) {
 
 // historyTx is History that gives none for a memory that is not there.
 func historyTx(q querier, id string) ([]Version, error) {
+	if r, ok := q.(*readTexts); ok {
+		return r.history(id)
+	}
 	rows, err := q.Query(`SELECT version,action,reason,at,snapshot FROM memory_versions WHERE memory_id=? ORDER BY version`, id)
 	if err != nil {
 		return nil, err

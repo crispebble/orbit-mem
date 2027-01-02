@@ -375,17 +375,11 @@ func (s *Server) askRoom(token string, p *memoriesPager) error {
 }
 
 // buttons puts on the memory opened the button above it and those of its history. change is the change it was opened
-// from, "" when it was opened as itself: then the button is that of its last change. A version the store would not restore has
-// the reason in place of its button.
+// from, "" when it was opened as itself: then the button is that of its last change. A version that the store would not
+// restore (versionData.Why) has none.
 func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, change, back string) error {
-	outside, err := st.OutsideVersions(m.ID)
-	if err != nil {
-		return err
-	}
 	for i := range m.Versions {
-		if v := &m.Versions[i]; !v.Current && outside[v.n] {
-			v.Why = p.say("web.memory.refused.untrusted")
-		} else if !v.Current {
+		if v := &m.Versions[i]; !v.Current && v.Why == "" {
 			form := p.button("restore-"+strconv.Itoa(v.n), "/memories/"+m.ID+"/restore", back, formField{"version", strconv.Itoa(v.n)}, formField{"seen", strconv.Itoa(m.version)})
 			form.Class, form.Text = "button small", p.say("web.memory.restore")
 			name := v.Name
@@ -399,6 +393,7 @@ func (p *memoriesPager) buttons(st *memory.Store, l ledger, m *memoryData, chang
 	if m.Split != nil || len(l.heads) == 0 {
 		return nil
 	}
+	var err error
 	if change == "" {
 		c, lines, ok, err := p.lastChange(st, l, m.ID)
 		if !ok || err != nil {

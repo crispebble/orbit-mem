@@ -474,7 +474,7 @@ func TestSource_웹의_길은_정한_저장소_쓰기만_부른다(t *testing.T)
 		"EraseLeft": {"upkeep.go"}, "PruneToolRecords": {"upkeep.go"},
 	}
 	reads := []string{"Changes", "Clock", "Close", "Core", "Count", "CurrentCount", "Exists", "Find", "Get", "History", "IsForgotten",
-		"LateAt", "LearnAt", "LedgerAbout", "LedgerChanges", "LedgerHeads", "LedgerLinking", "LedgerReplacedBy", "Links", "List", "OpenSplits", "OutsideVersions", "Used", "Viewer"}
+		"LateAt", "LearnAt", "LedgerAbout", "LedgerChanges", "LedgerHeads", "LedgerLinking", "LedgerReplacedBy", "Links", "List", "OpenSplits", "OutsideVersions", "OutsideVersionsIn", "Used", "Viewer"}
 	store, who := reflect.TypeFor[*memory.Store](), reflect.TypeFor[memory.Who]()
 	takesWho := func(m reflect.Method) bool {
 		for i := range m.Type.NumIn() {
