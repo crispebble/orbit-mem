@@ -1,4 +1,4 @@
-{{define "main"}}<h1>{{if .Data.Computer}}{{.T "web.consent.asks_computer"}}{{else}}{{.T "web.consent.asks" .Data.App}}{{end}}</h1>
+{{define "main"}}{{template "stage" .}}<h1>{{if .Data.Computer}}{{.T "web.consent.asks_computer"}}{{else}}{{.T "web.consent.asks" .Data.App}}{{end}}</h1>
 {{if .Data.Login}}<p class="lead">{{.T "web.consent.login_first"}}</p>
 {{end}}{{with $.Around .Data.Returns}}<p class="lead">{{index . 0}}<strong>{{$.Data.Where}}</strong>{{index . 1}}</p>
 {{end}}{{if .Data.Own}}<p class="notice">{{.T "web.consent.own_advice"}}</p>

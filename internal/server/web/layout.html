@@ -1,40 +1,31 @@
 {{define "layout"}}<!doctype html>
 <html lang="{{.Lang}}">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>{{if .Error}}{{.T "web.error_title"}} {{end}}{{.Title}} · orbit-mem</title>
-<link rel="stylesheet" href="/style.css">
+{{template "head" .}}
 </head>
 <body class="page-{{.Page}}{{if .Wide}} wide{{end}}">
-<header class="stage">
-<svg class="lines" viewBox="-300 -300 600 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle r="236"/><circle r="318"/><circle r="406"/></svg>
-<div class="top">
-<p class="brand"><svg viewBox="-166 -166 332 332" aria-hidden="true">{{template "mark"}}</svg>orbit-mem</p>
-{{if .User}}<form class="account" method="post" action="/logout"><span>{{.User}}</span><button>{{.T "web.list.logout"}}</button></form>
-{{end}}</div>
-{{template "drawing" .}}</header>
-<main>
-<div class="column">
-{{with .Menu}}<nav class="menu" aria-label="{{$.T "web.menu.label"}}">
-<a href="/connections"{{if eq .Section "connections"}} aria-current="page"{{end}}>{{$.T "web.menu.connections"}}</a>
-{{if .Admin}}<a href="/users"{{if eq .Section "users"}} aria-current="page"{{end}}>{{$.T "web.menu.users"}}{{if .Waiting}} <b class="count" role="img" aria-label="{{$.T "web.users.requests" .Waiting}}">{{.Waiting}}</b>{{end}}</a>
-<a href="/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>{{$.T "web.menu.settings"}}</a>
-{{end}}<a href="/account"{{if eq .Section "account"}} aria-current="page"{{end}}>{{$.T "web.menu.account"}}</a>
-</nav>
-{{end}}{{if .Disk}}<p class="notice warn" role="status">{{.T .Disk}}</p>
-{{end}}{{template "main" .}}
-</div>
+{{template "sky" "big"}}
+<div class="out">
+<p class="brand piece glass">{{template "logo"}}orbit-mem</p>
+<main class="card glass">
+{{template "main" .}}
 </main>
+</div>
 </body>
 </html>
 {{end}}
 
-{{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{range .Notice}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
+{{/* 로그인한 화면(app.html)과 아닌 화면이 함께 쓰는 머리 */}}
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{if .Error}}{{.T "web.error_title"}} {{end}}{{.Title}} · orbit-mem</title>
+<link rel="stylesheet" href="/style.css">{{end}}
+
+{{define "notices"}}{{if .Notice}}<div class="notice" role="status">{{template "icon" "fact"}}<div>{{range .Notice}}<p>{{.}}</p>{{end}}</div></div>{{end}}{{end}}
 
 {{/* 비밀번호를 묻는 화면에만 둔다 */}}
-{{define "exposed"}}{{if .Exposed}}<p class="notice">{{.T .Exposed}}</p>
+{{define "exposed"}}{{if .Exposed}}<div class="notice warn">{{template "icon" "alert"}}<div><p>{{.T .Exposed}}</p></div></div>
 {{end}}{{end}}
 
 {{/* 이름이 같은 연결을 가릴 수 있게 하는 줄 */}}
@@ -43,9 +34,6 @@
 {{/* 아이디가 든 글: 이름은 앞뒤 글의 방향과 떼어 보인다 */}}
 {{define "phrase"}}{{.Before}}{{if .Name}}<bdi>{{.Name}}</bdi>{{end}}{{.After}}{{end}}
 
-{{/* 계정과 가입 요청의 동그라미 안 */}}
-{{define "letter"}}{{if .Initial}}<text class="initial" text-anchor="middle" y=".36em">{{.Initial}}</text>{{else}}<circle class="dot" r="5"/>{{end}}{{end}}
-
 {{/* 칸의 오류는 그 칸 아래에, 폼 전체의 오류는 폼 맨 위에 둔다 */}}
-{{define "error"}}<p class="error" id="form-error" role="alert">{{.Error}}</p>{{end}}
-{{define "form-error"}}<p class="error whole" id="form-error" role="alert">{{.Error}}</p>{{end}}
+{{define "error"}}<p class="error" id="form-error" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></p>{{end}}
+{{define "form-error"}}<p class="error whole" id="form-error" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></p>{{end}}

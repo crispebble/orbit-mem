@@ -1,4 +1,6 @@
 {{define "main"}}<h1>{{.Title}}</h1>
+<div class="plate pad problem">
 <p class="lead" role="alert">{{.Error}}</p>
 {{if .Data.To}}<div class="actions"><a class="button" href="{{.Data.To}}">{{.T .Data.Back}}</a></div>
-{{end}}{{end}}
+{{end}}</div>
+{{end}}

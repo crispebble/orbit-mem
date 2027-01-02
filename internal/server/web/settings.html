@@ -1,6 +1,6 @@
 {{define "main"}}<h1>{{.T "web.settings.title"}}</h1>
 <p class="lead">{{.T "web.settings.lead"}}</p>
-{{template "notices" .}}<form class="narrow" method="post" action="/settings">
+{{template "notices" .}}<form class="plate pad" method="post" action="/settings">
 <input type="hidden" name="was_signup" value="{{.Data.Was.Signup}}">
 <input type="hidden" name="was_accounts" value="{{.Data.Was.Accounts}}">
 <input type="hidden" name="was_storage" value="{{.Data.Was.Storage}}">
@@ -19,6 +19,6 @@
 <div class="unit"><input id="storage" name="storage" value="{{.Data.Storage}}" inputmode="numeric" autocomplete="off" required{{if eq .Field "storage"}} aria-invalid="true" aria-describedby="form-error storage-hint" autofocus{{else}} aria-describedby="storage-hint"{{end}}><span>MB</span></div>
 {{if eq .Field "storage"}}{{template "error" .}}{{end}}
 <p class="hint" id="storage-hint">{{.T "web.settings.storage_hint"}}</p>
-<div class="actions one"><button class="primary">{{.T "web.settings.save"}}</button></div>
+<div class="actions"><button class="primary">{{.T "web.settings.save"}}</button></div>
 </form>
 {{end}}

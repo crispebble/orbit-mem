@@ -516,6 +516,10 @@ func TestCloudPush_겹침을_가를_수_없으면_아무것도_옮기지_않는�
 func TestCloudPush_폴더_기억은_이_기기의_이름으로_갔다가_돌아온다(t *testing.T) {
 	testtier.Heavy(t, "SQLite, localhost 서버")
 	c, dir := connectedHome(t)
+	dir, err := filepath.EvalSymlinks(dir) // 기억은 푼 경로에 묶인다. macOS의 기본 임시 폴더는 심볼릭 링크를 지난다
+	if err != nil {
+		t.Fatal(err)
+	}
 	tl, _ := ai(t)
 	id := mustSave(t, tl, fact("이 폴더만의 사실", "product:?")).Memory.ID
 	runOK(t, "", "cloud", "add", "--all")
