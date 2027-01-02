@@ -204,6 +204,44 @@ func TestLedgerReadAbout_기억_하나의_줄만_새것부터_준다(t *testing.
 	}
 }
 
+// 대체한 줄은 대신한 기억을 Targets에 적지 않을 수 있고, 되돌린 대체는 지금의 상태에 없다.
+func TestLedgerReadReplacedBy_되돌린_대체도_주고_다른_줄은_주지_않는다(t *testing.T) {
+	s, c := newTestStore(t)
+	winner, loser := "m-0000000000a1", "m-0000000000a2"
+	seedMemory(t, s, winner, fact("새것", "새 글", ""))
+	seedMemory(t, s, loser, fact("옛것", "옛 글", ""))
+	c.t = c.t.Add(time.Hour)
+	changeBy(t, s, bodyEdit(loser, "고친 옛 글"))
+	if got, err := s.LedgerReplacedBy(winner); err != nil || len(got) != 0 {
+		t.Fatalf("대체하기 전: %v %v", lineIDs(got), err)
+	}
+	c.t = c.t.Add(time.Hour)
+	if _, err := s.SupersedeAs(loser, winner, "새것", ai); err != nil {
+		t.Fatal(err)
+	}
+	heads := headsOf(t, s)
+	line := heads[len(heads)-1].ID
+	about, err := s.LedgerAbout(winner)
+	if err != nil || slices.Contains(lineIDs(about), line) {
+		t.Fatalf("바탕: 대체한 줄이 대신한 기억의 줄이다: %v %v", lineIDs(about), err)
+	}
+	want := func(at string, ids ...string) {
+		t.Helper()
+		if got, err := s.LedgerReplacedBy(winner); err != nil || !slices.Equal(lineIDs(got), ids) {
+			t.Errorf("%s: %v %v, 바라는 것 %v", at, lineIDs(got), err, ids)
+		}
+	}
+	want("대체한 뒤", line)
+	c.t = c.t.Add(time.Hour)
+	back := changeBy(t, s, reverting(line))
+	want("되돌린 뒤", line)
+	c.t = c.t.Add(time.Hour)
+	want("다시 적용한 뒤", changeBy(t, s, reverting(back)), line)
+	if got, err := s.LedgerReplacedBy(loser); err != nil || len(got) != 0 {
+		t.Errorf("대체된 쪽: %v %v", lineIDs(got), err)
+	}
+}
+
 func TestLedgerReadChanges_완전히_지운_기억은_남긴_버전이_없고_되돌릴_수_없다(t *testing.T) {
 	s, _ := newTestStore(t)
 	seedMemory(t, s, oldID, fact("지울 기억", "지울 글", ""))

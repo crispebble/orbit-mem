@@ -373,6 +373,28 @@ func (s *Store) LedgerAbout(memoryID string) ([]LedgerChange, error) {
 	return s.shownChanges(slices.DeleteFunc(lines, func(e LedgerEntry) bool { return !slices.Contains(e.Targets, memoryID) }))
 }
 
+// LedgerReplacedBy reads the lines that put another memory out of use for memory memoryID, reverts among them, newest
+// first. A replacement that was undone since is one of them, and so is a line that does not have memoryID among its
+// Targets (SupersedeAs writes only the replaced one). Nothing is known of a replaced memory that was deleted for good.
+func (s *Store) LedgerReplacedBy(memoryID string) ([]LedgerChange, error) {
+	// 대체된 적이 있는지는 지금 상태가 아니라 버전 이력에만 남는다. 앞의 조건은 글이 긴 버전의 JSON을 모두 풀지 않게 한다.
+	lines, err := ledgerLinesTx(s.db, `EXISTS(SELECT 1 FROM (SELECT DISTINCT memory_id FROM memory_versions
+		WHERE instr(snapshot,?)>0 AND json_extract(snapshot,'$.supersededBy')=?) r WHERE instr(targets,'"'||r.memory_id||'"')>0)`, memoryID, memoryID)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := s.shownChanges(lines)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(changes, func(c LedgerChange) bool {
+		return !slices.ContainsFunc(c.Before.Memories, func(old Memory) bool {
+			now, ok := c.After[old.ID]
+			return ok && now.SupersededBy == memoryID && old.SupersededBy != memoryID
+		})
+	}), nil
+}
+
 // shownChanges는 lines에 화면이 보일 것을 붙인다.
 func (s *Store) shownChanges(lines []LedgerEntry) ([]LedgerChange, error) {
 	if len(lines) == 0 {
