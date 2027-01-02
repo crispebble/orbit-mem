@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -386,6 +389,19 @@ func TestMemories_폴더_경로는_주소에_없다(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMemories_저장소를_열_수_없으면_다시_읽기를_보이고_연결_관리는_된다(t *testing.T) {
+	w := newPublicWeb(t)
+	who := w.someone("하영")
+	dir := filepath.Join(w.server.spaces.dir, "spaces", who.Space)
+	if err := errors.Join(os.MkdirAll(dir, 0o700),
+		os.WriteFile(filepath.Join(dir, "memory.db"), []byte(strings.Repeat("DB가 아니다", 100)), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	p := w.browser()
+	wantMemory(t, p.get("/memories", who.cookie), 500, "기억을 읽지 못했습니다", `href="/memories"`, "다시 열기")
+	wantPage(t, p.get("/connections", who.cookie), 200, `action="/logout"`)
 }
 
 func TestMemories_없는_기억은_404다(t *testing.T) {
